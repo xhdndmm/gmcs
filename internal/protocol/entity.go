@@ -379,6 +379,16 @@ const EntityMetadataHealthIndex = 9
 // （索引 12，VarInt）：插在实体身上的箭数量。
 const EntityMetadataArrowCountIndex = 12
 
+// EntityMetadataSpellCastingIndex 是 SpellcasterIllager.DATA_SPELL_CASTING_ID
+// （索引 17，Byte）。1.21.11 中 IllagerSpell 枚举序号：NONE=0、DISAPPEAR=4、
+// BLINDNESS=5；Evoker 的 SUMMON_VEX/FANGS/WOLOLO 分别为 1/2/3。客户端的
+// 施法手臂姿态与粒子颜色由该字段驱动，服务端必须在开始/结束施法时同步。
+const EntityMetadataSpellCastingIndex = 17
+
+// EntityMetadataSalmonVariantIndex 是 Salmon.DATA_TYPE（索引 17，Int/VarInt）：
+// 0=small、1=medium（默认）、2=large；客户端据此缩放鲑鱼模型尺寸。
+const EntityMetadataSalmonVariantIndex = 17
+
 // EntityMetadataArrowEffectColorIndex 是药水箭（Arrow）ID_EFFECT_COLOR 的
 // 元数据索引（11，INT）：药水颜色的 ARGB 值，-1 表示无粒子效果。AbstractArrow
 // 家族（箭/光灵箭/三叉戟）的索引 8 是 DATA_ID_FLAGS（Byte），不是 item_stack；

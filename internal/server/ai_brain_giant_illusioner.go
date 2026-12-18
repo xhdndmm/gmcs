@@ -5,16 +5,22 @@
 package server
 
 import (
+	"gmcs/internal/config"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 )
 
-// Phase 4.2.1：Giant / Illusioner Brain/Activity 迁移。
+// Phase 4.2.1 / 阶段 D1：Giant / Illusioner Brain/Activity 迁移。
 //
 //   - Giant：通用 Brain FIGHT/IDLE 近战/游荡。
-//   - Illusioner：FIGHT/IDLE + 法术轮换近似（每 180 tick）：
-//     失明目标（200 tick）与自身隐身（120 tick）交替；仍执行通用近战。
-//     原版镜像分身实体未建模（作为已知近似保留），Raider prey pre-AI 保持。
+//   - Illusioner：按原版 SpellcasterIllager 实现施法状态机：
+//     IllusionerMirrorSpellGoal（优先级 4，冷却 340 tick）在无隐身时施放
+//     DISAPPEAR（id 4），warmup 后获得 1200 tick 隐身；IllusionerBlindnessSpellGoal
+//     （优先级 5，冷却 180 tick）仅 Hard 难度且目标 ID 改变时施放 BLINDNESS
+//     （id 5），warmup 后目标失明 400 tick。施法期间同步 DATA_SPELL_CASTING_ID
+//     （索引 17）并停止走位/攻击。原版镜像分身是客户端根据 isInvisible 与
+//     受伤/1200 tick 计时本地渲染的 4 个偏移副本，服务端不生成假实体；这里
+//     通过隐身效果与共享 flags 同步让客户端渲染镜像。Raider prey pre-AI 保持。
 
 func init() {
 	registerBrainMob(mobGiant, &brainSpec{
@@ -24,6 +30,7 @@ func init() {
 		},
 	})
 	registerBrainMob(mobIllusioner, &brainSpec{
+		memory: illusionerBrainMemory,
 		activities: []brainActivitySpec{
 			{activity: brainActivityFight, priority: 0, canUse: brainMeleeTargetInRange, canContinue: brainMeleeTargetInRange, tick: illusionerFightTick},
 			{activity: brainActivityIdle, priority: 1, canUse: alwaysTrueBrain, canContinue: alwaysTrueBrain, tick: illusionerIdleTick},
@@ -31,39 +38,131 @@ func init() {
 	})
 }
 
-const illusionerSpellCooldownTicks = 180
+const (
+	illusionerSpellMirrorID           uint8 = 4 // SpellcasterIllager.IllagerSpell.DISAPPEAR
+	illusionerSpellBlindnessID        uint8 = 5 // SpellcasterIllager.IllagerSpell.BLINDNESS
+	illusionerSpellCastTicks                = 20
+	illusionerSpellWarmupTicks              = 10 // adjustedTickDelay(20) = ceil(20/2)
+	illusionerMirrorIntervalTicks           = 340
+	illusionerBlindnessIntervalTicks        = 180
+	illusionerMirrorInvisibilityTicks       = 1200
+	illusionerBlindnessTicks                = 400
+)
 
-func illusionerFightTick(ctx *aiContext) {
-	m := ctx.m
-	if m.IllusionerSpellCooldown > 0 {
-		m.IllusionerSpellCooldown--
+func illusionerBrainMemory(m *mob) aiBrainMemory {
+	if m == nil {
+		return aiBrainMemory{}
 	}
-	nearest := ctx.senses.nearest
-	if nearest != nil && ctx.senses.nearestDistance <= 12 && m.IllusionerSpellCooldown <= 0 {
-		m.IllusionerSpellCooldown = illusionerSpellCooldownTicks
-		if m.IllusionerSpellStep%2 == 0 {
-			if packet := nearest.applyEffect(registry.MobEffectBlindness, 200, 0, false); packet != nil {
-				nearest.tryWrite(packet)
+	return aiBrainMemory{
+		state:    uint32(m.IllusionerSpellID),
+		timer:    int32(m.IllusionerSpellCastTicks),
+		targetID: m.IllusionerLastBlindTargetID,
+		cooldown: int32(m.IllusionerMirrorCooldown),
+	}
+}
+
+func illusionerCooldownTick(m *mob) {
+	if m.IllusionerMirrorCooldown > 0 {
+		m.IllusionerMirrorCooldown--
+	}
+	if m.IllusionerBlindnessCooldown > 0 {
+		m.IllusionerBlindnessCooldown--
+	}
+}
+
+func illusionerStartSpell(ctx *aiContext, spellID uint8, cooldown *int, interval int) {
+	m := ctx.m
+	m.IllusionerSpellID = spellID
+	m.IllusionerSpellCastTicks = illusionerSpellCastTicks
+	m.IllusionerSpellWarmup = illusionerSpellWarmupTicks
+	*cooldown = interval
+	ctx.queueEnv(mobEnvironment{
+		dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z,
+		packets: [][]byte{
+			protocol.EncodeEntityMetadataByte(m.ID, protocol.EntityMetadataSpellCastingIndex, spellID),
+		},
+	})
+}
+
+// illusionerTickCasting 推进施法倒计时：warmup 到 0 时结算当前法术，施法总
+// 时长结束时清空 DATA_SPELL_CASTING_ID；期间停止走位/攻击并看向目标。
+func illusionerTickCasting(ctx *aiContext, nearest *session) {
+	m := ctx.m
+	if nearest != nil {
+		px, py, pz, _, _ := nearest.playerPosition()
+		ctx.lookAt(px, py+1, pz)
+	}
+	if m.IllusionerSpellWarmup > 0 {
+		m.IllusionerSpellWarmup--
+		if m.IllusionerSpellWarmup == 0 {
+			switch m.IllusionerSpellID {
+			case illusionerSpellMirrorID:
+				applyMobEffectInstance(&m.Effects, registry.MobEffectInvisibility, illusionerMirrorInvisibilityTicks, 0)
+				effect := m.Effects[registry.MobEffectInvisibility]
+				ctx.queueEnv(mobEnvironment{
+					dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z,
+					packets: [][]byte{
+						mobEffectPacket(m.ID, registry.MobEffectInvisibility, effect),
+						protocol.EncodeEntityMetadataByte(m.ID, entityMetadataSharedFlagsIndex, mobSharedFlags(m)),
+					},
+				})
+			case illusionerSpellBlindnessID:
+				if nearest != nil {
+					if packet := nearest.applyEffect(registry.MobEffectBlindness, illusionerBlindnessTicks, 0, false); packet != nil {
+						nearest.tryWrite(packet)
+					}
+				}
 			}
-		} else {
-			applyMobEffectInstance(&m.Effects, registry.MobEffectInvisibility, 120, 0)
-			effect := m.Effects[registry.MobEffectInvisibility]
+		}
+	}
+	if m.IllusionerSpellCastTicks > 0 {
+		m.IllusionerSpellCastTicks--
+		if m.IllusionerSpellCastTicks == 0 {
+			m.IllusionerSpellID = 0
 			ctx.queueEnv(mobEnvironment{
 				dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z,
 				packets: [][]byte{
-					mobEffectPacket(m.ID, registry.MobEffectInvisibility, effect),
-					protocol.EncodeEntityMetadataByte(m.ID, entityMetadataSharedFlagsIndex, mobSharedFlags(m)),
+					protocol.EncodeEntityMetadataByte(m.ID, protocol.EntityMetadataSpellCastingIndex, 0),
 				},
 			})
 		}
-		m.IllusionerSpellStep++
+	}
+	ctx.queueMove()
+}
+
+func illusionerFightTick(ctx *aiContext) {
+	m := ctx.m
+	nearest := ctx.senses.nearest
+	illusionerCooldownTick(m)
+	if m.IllusionerSpellCastTicks > 0 {
+		illusionerTickCasting(ctx, nearest)
+		return
+	}
+	if nearest != nil {
+		if m.IllusionerMirrorCooldown <= 0 && !m.Effects[registry.MobEffectInvisibility].active {
+			illusionerStartSpell(ctx, illusionerSpellMirrorID, &m.IllusionerMirrorCooldown, illusionerMirrorIntervalTicks)
+			ctx.queueMove()
+			return
+		}
+		targetID := int32(nearest.entityID)
+		if m.IllusionerBlindnessCooldown <= 0 &&
+			ctx.s.difficultyID() == uint8(config.DifficultyHard) &&
+			targetID != m.IllusionerLastBlindTargetID {
+			m.IllusionerLastBlindTargetID = targetID
+			illusionerStartSpell(ctx, illusionerSpellBlindnessID, &m.IllusionerBlindnessCooldown, illusionerBlindnessIntervalTicks)
+			ctx.queueMove()
+			return
+		}
 	}
 	brainMeleeFightTick(ctx)
 }
 
 func illusionerIdleTick(ctx *aiContext) {
-	if ctx.m.IllusionerSpellCooldown > 0 {
-		ctx.m.IllusionerSpellCooldown--
+	m := ctx.m
+	illusionerCooldownTick(m)
+	if m.IllusionerSpellCastTicks > 0 {
+		illusionerTickCasting(ctx, nil)
+		return
 	}
 	brainWanderTick(ctx)
 }

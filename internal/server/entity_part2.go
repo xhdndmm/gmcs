@@ -2276,6 +2276,9 @@ func mobMetadataPackets(m *mob) [][]byte {
 	if m.Kind == mobPufferfish {
 		packets = append(packets, pufferfishPuffMetadata(m.ID, m.PufferPuffState))
 	}
+	if m.Kind == mobSalmon {
+		packets = append(packets, salmonVariantMetadata(m.ID, m.SalmonVariant))
+	}
 	if (m.Kind == mobMagmaCube || m.Kind == mobSlime) && m.Size > 0 {
 		packets = append(packets, protocol.EncodeEntityMetadataVarInt(m.ID, protocol.EntityMetadataSlimeSizeIndex, int32(m.Size)))
 	}
@@ -2349,6 +2352,12 @@ func mobMetadataPackets(m *mob) [][]byte {
 	}
 	if m.Kind == mobAllay && m.AllayDancing {
 		packets = append(packets, allayDancingMetadata(m.ID, true))
+	}
+	if m.Kind == mobIllusioner && m.IllusionerSpellID != 0 {
+		// SpellcasterIllager.DATA_SPELL_CASTING_ID（索引 17，Byte）：迟到跟踪
+		// 的玩家需要当前施法手势；施法结束会广播 0 清除。
+		packets = append(packets, protocol.EncodeEntityMetadataByte(
+			m.ID, protocol.EntityMetadataSpellCastingIndex, m.IllusionerSpellID))
 	}
 	if m.Kind == mobAllay && !m.AllayHeld.IsEmpty() {
 		// 迟到跟踪/生成时让客户端看到 Allay 主手携带的物品（AllayHeld 与
@@ -2767,6 +2776,23 @@ func (s *Server) addMobSpawnWithPandaGenes(dim world.Dimension, kind mobKind, x,
 	s.rollMobEquipment(m)
 	if kind == mobFrog {
 		m.FrogVariant = s.frogVariantAt(dim, x, z)
+	}
+	if kind == mobSalmon {
+		// Salmon.finalizeSpawn：small 30 / medium 50 / large 15（默认 medium）。
+		roll := s.nextRandom() % 95
+		switch {
+		case roll < 30:
+			m.SalmonVariant = 0
+		case roll < 80:
+			m.SalmonVariant = 1
+		default:
+			m.SalmonVariant = 2
+		}
+	}
+	if fishSchoolingKind(kind) {
+		m.FishSchoolSize = 1
+		// FollowFlockLeaderGoal.nextStartTick：reducedTickDelay(200 + rand(200)%20)。
+		m.FishSchoolNextJoinTicks = (200 + int(s.nextRandom()%200)%20 + 1) / 2
 	}
 	if kind == mobPanda {
 		if mainGene >= 0 {

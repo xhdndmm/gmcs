@@ -279,6 +279,13 @@ func aquaticIdleTick(ctx *aiContext) {
 	}
 	ctx.attemptedMove = attemptedMove
 	ctx.moved = moved
+	aquaticFinishStep(ctx, attemptedMove, moved)
+}
+
+// aquaticFinishStep 是 aquaticIdleTick 与鱼群 follower 路径共用的公共尾部：
+// 卡住侧移、冷却、朝向同步与移动广播。
+func aquaticFinishStep(ctx *aiContext, attemptedMove, moved bool) {
+	m := ctx.m
 	if moved || ctx.fluidMoved {
 		m.StuckTicks = 0
 	} else if attemptedMove && !ctx.stats.aquatic {

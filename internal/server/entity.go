@@ -1465,9 +1465,25 @@ type mob struct {
 	TargetName string
 	// LifeTicks 是唤魔者召唤的恼鬼剩余寿命（原版 Vex 约 60 秒）。
 	LifeTicks int
-	// IllusionerSpellCooldown/IllusionerSpellStep 是幻术师法术冷却与轮换计数。
-	IllusionerSpellCooldown int
-	IllusionerSpellStep     uint8
+	// Illusioner 法术状态对应原版 IllusionerMirrorSpellGoal /
+	// IllusionerBlindnessSpellGoal / SpellcasterIllager.SpellcasterUseSpellGoal：
+	// mirror/blindness 各自独立冷却，施法期间 spellCastingTickCount 非零并同步
+	// DATA_SPELL_CASTING_ID；warmup 为 adjustedTickDelay(20)=10，到 0 时结算。
+	IllusionerMirrorCooldown    int
+	IllusionerBlindnessCooldown int
+	IllusionerSpellCastTicks    int
+	IllusionerSpellWarmup       int
+	IllusionerSpellID           uint8
+	IllusionerLastBlindTargetID int32
+	// 鱼群 FollowFlockLeaderGoal / AbstractSchoolingFish 状态：LeaderID=0 表示
+	// 非跟随者；SchoolSize 仅领队维护（含自身，初始 1）；PathTicks=5 对应
+	// adjustedTickDelay(10) 的重新寻路间隔。
+	FishSchoolLeaderID      int32
+	FishSchoolSize          int
+	FishSchoolNextJoinTicks int
+	FishSchoolPathTicks     int
+	// SalmonVariant 是 Salmon.DATA_TYPE（0 small / 1 medium / 2 large）。
+	SalmonVariant uint8
 	// ZombieEggBreak 是僵尸踩碎海龟蛋的破坏进度（Phase 2 遗留接线）。
 	ZombieEggBreak zombieTurtleEggBreakState
 	// PhantomTargetX/Y/Z、PhantomAnchor* 与角度/半径/高度/方向对应原版
