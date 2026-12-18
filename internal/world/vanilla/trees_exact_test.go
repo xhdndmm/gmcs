@@ -152,3 +152,94 @@ func TestTreeLogAndDirtCaptureOutsideChunk(t *testing.T) {
 		t.Fatal("越界树干污染了源区块")
 	}
 }
+
+func TestTreeWritesVisibleWithinFeatureWorld(t *testing.T) {
+	source := NewGeneratedChunk(0, 0, -64, 384)
+	neighbor := NewGeneratedChunk(1, 0, -64, 384)
+	world := f32WorldgenFeatureWorldWithNeighbor(t, source, neighbor)
+	oak := SurfaceBlock{Name: "minecraft:oak_leaves", Properties: map[string]string{"persistent": "false"}}
+	birch := SurfaceBlock{Name: "minecraft:birch_leaves", Properties: map[string]string{"persistent": "false"}}
+	log := SurfaceBlock{Name: "minecraft:oak_log"}
+	world.prior = map[biomeKey]uint16{makeBiomeKey(15, 64, 8): internBlock(oak)}
+	var writes []compactFeatureWrite
+	source.captureCompact = &writes
+
+	var router Router
+	router.placeTreeLog(source, world, treeConfiguration{trunk: log}, 15, 64, 8)
+	if got := world.BlockAt(15, 64, 8); !got.Equal(log) {
+		t.Fatalf("log over prior write = %v, want %v", got, log)
+	}
+
+	attachment := treeAttachment{x: 16, y: 64, z: 8}
+	random := newLegacyRandom(1)
+	var leaves []featurePosition
+	router.placeTreeLeavesRow(source, world, random, treeConfiguration{leaves: oak}, attachment, 16, 64, 8, 0, &leaves, nil)
+	router.placeTreeLeavesRow(source, world, random, treeConfiguration{leaves: birch}, attachment, 16, 64, 8, 0, &leaves, nil)
+	if got := world.BlockAt(16, 64, 8); !got.Equal(oak) {
+		t.Fatalf("neighbor canopy = %v, want %v", got, oak)
+	}
+	if len(leaves) != 1 || len(writes) != 2 || writes[1].x != 16 || writes[1].blockID != internBlock(oak) {
+		t.Fatalf("leaves = %v, writes = %v, want one neighbor leaf write after the trunk", leaves, writes)
+	}
+	if got := neighbor.BlockAt(16, 64, 8); !got.IsAir() {
+		t.Fatalf("neighbor terrain snapshot was mutated: %v", got)
+	}
+}
+
+func TestPlaceOnGroundCrossesChunkBoundary(t *testing.T) {
+	source := NewGeneratedChunk(0, 0, -64, 384)
+	neighbor := NewGeneratedChunk(1, 0, -64, 384)
+	neighbor.SetBlock(16, 63, 8, SurfaceBlock{Name: "minecraft:grass_block"})
+	world := f32WorldgenFeatureWorldWithNeighbor(t, source, neighbor)
+	var writes []compactFeatureWrite
+	source.captureCompact = &writes
+	state := SurfaceBlock{Name: "minecraft:leaf_litter"}
+	configuration := treeConfiguration{decorators: []treeDecorator{{
+		kind: "minecraft:place_on_ground", radius: 1, tries: 80,
+		provider: &stateProvider{kind: "minecraft:simple_state_provider", entries: []weightedState{{state: state, weight: 1}}},
+	}}}
+	router := Router{treeLogs: []featurePosition{{x: 15, y: 63, z: 8}}}
+	router.applyTreeDecorators(source, world, newLegacyRandom(1), configuration, 15, 63, 8, 1, nil)
+	if got := world.BlockAt(16, 64, 8); !got.Equal(state) {
+		t.Fatalf("neighbor decoration = %v, want %v", got, state)
+	}
+	if len(writes) != 1 || writes[0].x != 16 || writes[0].y != 64 || writes[0].z != 8 || writes[0].blockID != internBlock(state) {
+		t.Fatalf("writes = %v, want one neighbor decoration", writes)
+	}
+	if got := neighbor.BlockAt(16, 64, 8); !got.IsAir() {
+		t.Fatalf("neighbor terrain snapshot was mutated: %v", got)
+	}
+}
+
+func TestTreeLeafVinesCrossChunkBoundary(t *testing.T) {
+	source := NewGeneratedChunk(0, 0, -64, 384)
+	neighbor := NewGeneratedChunk(1, 0, -64, 384)
+	wall := SurfaceBlock{Name: "minecraft:stone"}
+	neighbor.SetBlock(16, 62, 8, wall)
+	world := f32WorldgenFeatureWorldWithNeighbor(t, source, neighbor)
+	var writes []compactFeatureWrite
+	source.captureCompact = &writes
+	configuration := treeConfiguration{decorators: []treeDecorator{{
+		kind: "minecraft:leave_vine", probability: 1,
+	}}}
+	var router Router
+	router.applyTreeDecorators(source, world, newLegacyRandom(1), configuration, 15, 64, 8, 1,
+		[]featurePosition{{x: 15, y: 64, z: 8}})
+	var captured int
+	for _, write := range writes {
+		if write.x == 16 && write.z == 8 && SurfaceBlockByID(write.blockID).Name == "minecraft:vine" {
+			captured++
+		}
+	}
+	if captured != 2 {
+		t.Fatalf("captured %d vines in neighboring chunk, want 2", captured)
+	}
+	for _, y := range []int{63, 64} {
+		if got := world.BlockAt(16, y, 8); got.Name != "minecraft:vine" {
+			t.Fatalf("neighbor block at y=%d = %v, want vine", y, got)
+		}
+	}
+	if got := world.BlockAt(16, 62, 8); !got.Equal(wall) {
+		t.Fatalf("neighbor obstruction = %v, want %v", got, wall)
+	}
+}

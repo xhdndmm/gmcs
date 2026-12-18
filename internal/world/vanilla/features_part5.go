@@ -21,14 +21,28 @@ func sortFeaturePositionsByY(positions []featurePosition) {
 
 // treeViewBlockAt 在树/装饰器执行时优先通过 featureWorld 读取 3×3
 // 邻域（原版 WorldGenRegion），没有 world 的单元测试回退到中心区块。
-// 中心区块内的写入已经直接落在 chunk 上，只有越界位置才需要走
-// featureWorld；这样跨区块判断正确，同时避免森林高频路径多做一次
-// overlay/map 查询。
+// 中心区块内的写入直接落在 chunk 上，装饰器通过 featureWorld 读取越界位置。
 func treeViewBlockAt(chunk *GeneratedChunk, world *featureWorld, x, y, z int) SurfaceBlock {
 	if world != nil && !chunk.InRange(x, y, z) {
 		return world.BlockAt(x, y, z)
 	}
 	return chunk.BlockAt(x, y, z)
+}
+
+func treeViewInRange(chunk *GeneratedChunk, world *featureWorld, x, y, z int) bool {
+	if world != nil {
+		return world.InRange(x, y, z)
+	}
+	return chunk.InRange(x, y, z)
+}
+
+// setTreeBlock 让本次写入对后续树冠和装饰器可见，并保留区块合并所需的写入记录。
+func setTreeBlock(chunk *GeneratedChunk, world *featureWorld, x, y, z int, block SurfaceBlock) {
+	if world != nil {
+		world.SetBlock(x, y, z, block)
+		return
+	}
+	chunk.SetBlock(x, y, z, block)
 }
 
 func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, configuration treeConfiguration, x, y, z, height int, leaves []featurePosition) {
@@ -41,7 +55,7 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, world *featureWorld,
 						continue
 					}
 					px, pz := x+direction[0], z+direction[2]
-					if chunk.InRange(px, trunkY, pz) && treeViewBlockAt(chunk, world, px, trunkY, pz).IsAir() {
+					if treeViewInRange(chunk, world, px, trunkY, pz) && treeViewBlockAt(chunk, world, px, trunkY, pz).IsAir() {
 						properties := map[string]string{"north": "false", "south": "false", "east": "false", "west": "false", "up": "false", "down": "false"}
 						switch direction {
 						case [3]int{0, 0, -1}:
@@ -53,7 +67,7 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, world *featureWorld,
 						case [3]int{1, 0, 0}:
 							properties["east"] = "true"
 						}
-						chunk.SetBlock(px, trunkY, pz, SurfaceBlock{Name: "minecraft:vine", Properties: properties})
+						setTreeBlock(chunk, world, px, trunkY, pz, SurfaceBlock{Name: "minecraft:vine", Properties: properties})
 					}
 				}
 			}
@@ -65,7 +79,7 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, world *featureWorld,
 					}
 					px, pz := leaf.x+direction[0], leaf.z+direction[2]
 					py := leaf.y
-					if !chunk.InRange(px, py, pz) || !treeViewBlockAt(chunk, world, px, py, pz).IsAir() {
+					if !treeViewInRange(chunk, world, px, py, pz) || !treeViewBlockAt(chunk, world, px, py, pz).IsAir() {
 						continue
 					}
 					properties := map[string]string{"north": "false", "south": "false", "east": "false", "west": "false", "up": "false", "down": "false"}
@@ -79,12 +93,12 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, world *featureWorld,
 					case [3]int{1, 0, 0}:
 						properties["east"] = "true"
 					}
-					chunk.SetBlock(px, py, pz, SurfaceBlock{Name: "minecraft:vine", Properties: properties})
+					setTreeBlock(chunk, world, px, py, pz, SurfaceBlock{Name: "minecraft:vine", Properties: properties})
 					for extension := 1; extension <= 4; extension++ {
-						if !chunk.InRange(px, py-extension, pz) || !treeViewBlockAt(chunk, world, px, py-extension, pz).IsAir() {
+						if !treeViewInRange(chunk, world, px, py-extension, pz) || !treeViewBlockAt(chunk, world, px, py-extension, pz).IsAir() {
 							break
 						}
-						chunk.SetBlock(px, py-extension, pz, SurfaceBlock{Name: "minecraft:vine", Properties: properties})
+						setTreeBlock(chunk, world, px, py-extension, pz, SurfaceBlock{Name: "minecraft:vine", Properties: properties})
 					}
 				}
 			}
@@ -157,11 +171,7 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, world *featureWorld,
 				ty := lowestY - vertical + random.nextIntBounded(2*vertical+1)
 				tz := minZ - radius + random.nextIntBounded(depth)
 				targetY := ty + 1
-				if world != nil {
-					if !world.InRange(tx, ty, tz) || !world.InRange(tx, targetY, tz) {
-						continue
-					}
-				} else if !chunk.InRange(tx, ty, tz) || !chunk.InRange(tx, targetY, tz) {
+				if !treeViewInRange(chunk, world, tx, ty, tz) || !treeViewInRange(chunk, world, tx, targetY, tz) {
 					continue
 				}
 				ground := treeViewBlockAt(chunk, world, tx, ty, tz)
@@ -180,10 +190,7 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, world *featureWorld,
 				if treeViewHeightmap(chunk, world, tx, tz, "MOTION_BLOCKING_NO_LEAVES")+1 > targetY {
 					continue
 				}
-				placed := decorator.provider.sample(random)
-				if chunk.InRange(tx, targetY, tz) {
-					chunk.SetBlock(tx, targetY, tz, placed)
-				}
+				setTreeBlock(chunk, world, tx, targetY, tz, decorator.provider.sample(random))
 			}
 		case "minecraft:attached_to_leaves":
 			if decorator.provider == nil || len(decorator.directions) == 0 {
@@ -578,7 +585,7 @@ func (r *Router) placeFoliageLayer(chunk *GeneratedChunk, world *featureWorld, r
 			if !treeLeafCanReplace(target) {
 				continue
 			}
-			chunk.SetBlock(x+dx, layerY, z+dz, configuration.leaves)
+			setTreeBlock(chunk, world, x+dx, layerY, z+dz, configuration.leaves)
 			*leaves = append(*leaves, featurePosition{x: x + dx, y: layerY, z: z + dz})
 		}
 	}

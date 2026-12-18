@@ -984,7 +984,7 @@ func (r *Router) placeTree(chunk *GeneratedChunk, world *featureWorld, random *l
 	for dx := 0; dx < width; dx++ {
 		for dz := 0; dz < width; dz++ {
 			for offset := 0; offset < height; offset++ {
-				chunk.SetBlock(x+dx, y+offset, z+dz, configuration.trunk)
+				setTreeBlock(chunk, world, x+dx, y+offset, z+dz, configuration.trunk)
 				r.treeLogs = append(r.treeLogs, featurePosition{x: x + dx, y: y + offset, z: z + dz})
 			}
 		}
@@ -1002,7 +1002,7 @@ func (r *Router) placeTree(chunk *GeneratedChunk, world *featureWorld, random *l
 				if !place {
 					return
 				}
-				chunk.SetBlock(bx, by, bz, configuration.trunk)
+				setTreeBlock(chunk, world, bx, by, bz, configuration.trunk)
 				if chunk.InRange(bx, by, bz) {
 					r.treeLogs = append(r.treeLogs, featurePosition{x: bx, y: by, z: bz})
 				}
@@ -1060,7 +1060,7 @@ func (r *Router) placeTreeBranches(chunk *GeneratedChunk, world *featureWorld, r
 			bz += direction[1]
 			by++
 			if chunk.InRange(bx, by, bz) {
-				chunk.SetBlock(bx, by, bz, configuration.trunk)
+				setTreeBlock(chunk, world, bx, by, bz, configuration.trunk)
 				r.treeLogs = append(r.treeLogs, featurePosition{x: bx, y: by, z: bz})
 			}
 		}

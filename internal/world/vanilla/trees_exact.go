@@ -241,7 +241,7 @@ func (r *Router) setTreeDirt(chunk *GeneratedChunk, world *featureWorld, x, y, z
 		current = world.BlockAt(x, y, z)
 	}
 	if current.Name == "minecraft:grass_block" || treeCanReplace(current) || current.Name == "minecraft:dirt" || current.Name == "minecraft:coarse_dirt" || current.Name == "minecraft:podzol" || current.Name == "minecraft:mycelium" || current.Name == "minecraft:rooted_dirt" || current.Name == "minecraft:mud" {
-		chunk.SetBlock(x, y, z, SurfaceBlock{Name: "minecraft:dirt"})
+		setTreeBlock(chunk, world, x, y, z, SurfaceBlock{Name: "minecraft:dirt"})
 		r.treeRoots = append(r.treeRoots, featurePosition{x: x, y: y, z: z})
 	}
 }
@@ -310,7 +310,7 @@ func (r *Router) placeTreeLog(chunk *GeneratedChunk, world *featureWorld, config
 	}
 	// 树干/树枝可以跨出源区块。SetBlock 会记录越界写入，合并邻域时
 	// 再落到真正拥有该坐标的区块；直接拒绝越界会让边界树缺失枝干。
-	chunk.SetBlock(x, y, z, configuration.trunk)
+	setTreeBlock(chunk, world, x, y, z, configuration.trunk)
 	r.treeLogs = append(r.treeLogs, featurePosition{x: x, y: y, z: z})
 	return true
 }
@@ -460,7 +460,7 @@ func (r *Router) placeTreeLeavesRow(chunk *GeneratedChunk, world *featureWorld, 
 			if !treeLeafCanReplace(target) {
 				continue
 			}
-			chunk.SetBlock(x, y, z, configuration.leaves)
+			setTreeBlock(chunk, world, x, y, z, configuration.leaves)
 			*leaves = append(*leaves, featurePosition{x: x, y: y, z: z})
 		}
 	}
@@ -762,7 +762,7 @@ func (r *Router) placeRandomSpreadFoliage(chunk *GeneratedChunk, world *featureW
 		// RandomSpreadFoliagePlacer 同样在 WorldGenRegion 上判断能否放叶；
 		// 弯曲/向上分枝树冠经常跨区块，必须读取邻区块的已有方块。
 		if treeCanReplace(treeViewBlockAt(chunk, world, x, y, z)) {
-			chunk.SetBlock(x, y, z, configuration.leaves)
+			setTreeBlock(chunk, world, x, y, z, configuration.leaves)
 			*leaves = append(*leaves, featurePosition{x: x, y: y, z: z})
 		}
 	}
@@ -843,7 +843,7 @@ func (r *Router) placeCherryFoliage(chunk *GeneratedChunk, world *featureWorld, 
 						if !treeLeafCanReplace(target) {
 							return
 						}
-						chunk.SetBlock(hx, hy, hz, configuration.leaves)
+						setTreeBlock(chunk, world, hx, hy, hz, configuration.leaves)
 						*leaves = append(*leaves, featurePosition{x: hx, y: hy, z: hz})
 						leafSet[[3]int{hx, hy, hz}] = struct{}{}
 					}
