@@ -3155,6 +3155,10 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 		spikeReflect = 2
 	}
 	kind := m.Kind
+	if kind == mobPhantom && !m.Dead {
+		m.PanicTicks = mobPanicTicks
+		m.PanicX, m.PanicZ = px, pz
+	}
 	m.HurtByName = player.name
 	m.HurtByTicks = 200 // 10 秒仇恨窗口；原版 HurtByTargetGoal 持续到目标失效。
 	if kind == mobZombieNautilus {

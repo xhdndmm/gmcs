@@ -19,15 +19,22 @@ func init() {
 	registerBrainMob(mobPhantom, &brainSpec{
 		activities: []brainActivitySpec{
 			{
-				activity:    brainActivityFight,
+				activity:    brainActivityPanic,
 				priority:    0,
+				canUse:      phantomPanicCanUse,
+				canContinue: phantomPanicCanUse,
+				tick:        phantomPanicTick,
+			},
+			{
+				activity:    brainActivityFight,
+				priority:    1,
 				canUse:      phantomFightCanUse,
 				canContinue: phantomFightCanUse,
 				tick:        phantomFightTick,
 			},
 			{
 				activity:    brainActivityIdle,
-				priority:    1,
+				priority:    2,
 				canUse:      alwaysTrueBrain,
 				canContinue: alwaysTrueBrain,
 				tick:        phantomIdleTick,
@@ -87,4 +94,22 @@ func phantomIdleTick(ctx *aiContext) {
 	m.PhantomSwoopTicks = 0
 	m.Yaw += 2
 	finishBrainAction(ctx, false, false)
+}
+
+func phantomPanicCanUse(ctx *aiContext) bool {
+	return ctx != nil && ctx.m != nil && ctx.m.PanicTicks > 0
+}
+
+func phantomPanicTick(ctx *aiContext) {
+	m := ctx.m
+	m.PanicTicks--
+	dx, dz := m.X-m.PanicX, m.Z-m.PanicZ
+	if math.Hypot(dx, dz) < 1e-3 {
+		dx, dz = 0, 1
+	}
+	targetX := m.X + dx*4
+	targetZ := m.Z + dz*4
+	moved := ctx.s.moveFlyingMobTowardWorld(ctx.w, m, targetX, m.Y+2, targetZ,
+		ctx.stats.walkSpeed*mobPanicSpeed)
+	finishBrainAction(ctx, true, moved)
 }
