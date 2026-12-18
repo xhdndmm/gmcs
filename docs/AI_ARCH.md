@@ -1,20 +1,24 @@
-# 生物 AI 架构（Goal/Selector Phase 1）
+# 生物 AI 架构（Goal/Selector 与 Brain/Activity）
 
-> 状态：Phase 1 完成。Goal/Selector、感知、上下文与注册表已就绪；**生产生物仍走
-> legacy 分支**，迁移按本文清单逐个进行。legacy 路径保持零额外成本。
+> 状态：Phase 1–6 迁移完成。Goal/Selector、Brain/Activity、感知、上下文与
+> 注册表已就绪；除 `mobArmorStand`/`mobMannequin` 静态实体外，所有 `mobKind`
+> 已注册 Goal 或 Brain。`tickMobs` 内联 legacy AI 分支已删除，仅保留共享
+> pre-AI 逻辑与静态实体分支。
 
-## 为什么保留 legacy
+## 为什么保留 pre-AI / 共享前置逻辑
 
-`tickMobs` 是一个约 2550 行的单循环，所有特殊 AI 都用 `if Kind == ...` + `continue`
+`tickMobs` 是一个约 2550 行的单循环，所有特殊 AI 曾用 `if Kind == ...` + `continue`
 内联，并通过 `pending*` 切片排队副作用。一次性重写会同时改变目标选择、移动、
 攻击、掉落和 RNG 消耗顺序，风险不可控。
 
-因此 Phase 1 采用 **opt-in 覆盖**：
+因此采用 **opt-in 覆盖**，并在全部家族迁移后删除内联 legacy AI：
 
-- `mobAISpecs[kind].tick == nil`：继续走原来的内联 legacy 分支，不创建 AI 上下文。
-- `mobAISpecs[kind].tick != nil`：该 kind 完全由 Goal/Selector 接管，legacy 特殊
-  分支被跳过；副作用通过 `aiContext` 排队。
-- 迁移一个家族不会影响其他生物；回滚只需把该 kind 的注册删掉。
+- `mobAISpecs[kind].tick != nil`：该 kind 完全由 Goal/Selector 或 Brain/Activity
+  接管；副作用通过 `aiContext` 排队。
+- `mobAISpecs[kind].tick == nil`：仅剩 `mobArmorStand`/`mobMannequin` 静态实体，
+  在共享前置阶段按无 AI 处理；`TestAllMobKindsRegisteredOrStatic` 守卫。
+- 反弃用、模拟距离、目标快照、环境/流体/气泡柱、NoAI、繁殖与生物专属 pre-AI
+  行为仍先于挂接点执行，保证迁移后的行为与 RNG 顺序不变。
 
 ## 文件
 
@@ -88,8 +92,8 @@ legacy 生物不会触碰 `tickScratch.ai`。
 2. target selector。
 3. behavior selector。
 
-`ai_sensing.go` 是 `tickMobs` 原扫描的 Goal 版本；legacy 路径暂时保留同一段内联
-扫描，避免为未迁移生物写堆上下文。最后一个家族迁移后可以删除 legacy 扫描。
+`ai_sensing.go` 是目标感知的 Goal/Brain 版本；`tickMobs` 仍保留共享前置玩家
+扫描（反弃用、pre-AI 行为与目标快照），`senseMob` 为迁移路径提供独立解析。
 
 ## 注册一个 Goal 生物
 
@@ -169,7 +173,7 @@ legacy 行为，也不迁移其他家族（骷髅/苦力怕/蜘蛛及 2.3 扩展
 
 本 PR 严格只迁移 `minecraft:skeletons` 相关一组 `mobKind`：
 `mobSkeleton`、`mobStray`、`mobBogged`、`mobWitherSkeleton`；不改动其他家族
-与扩展变体（`mobParched`、`mobPillager` 仍走 legacy）。
+与扩展变体（`mobParched`、`mobPillager` 当时仍走 legacy，随后在 Phase 4 迁移）。
 
 - [x] 新增 `internal/server/ai_skeleton_goal.go`：
   - `goalSkeletonTarget`（target selector）：复用 `senseMob` 最近可见玩家、
@@ -277,8 +281,9 @@ legacy 行为，也不迁移其他家族（骷髅/苦力怕/蜘蛛及 2.3 扩展
   `TestPhase3PassiveTargetNameCleared`、`TestPassiveMobAITrace`（cow_wander /
   cow_panic / cow_follow / cow_breed / rabbit_hop / strider_cold），以及
   `BenchmarkPassiveMobAITick`。
-- [ ] 未迁移：驯服/中立/防御型（猫/豹猫/狼/鹦鹉/熊猫/北极熊/山羊/羊驼/
-  蜜蜂/铁傀儡/雪傀儡/末影人）、铜傀儡、1.21.11 新生物后续批次。
+- [x] 后续已迁移：驯服/中立/防御型（猫/豹猫/狼/鹦鹉/熊猫/北极熊/山羊/羊驼/
+  蜜蜂/铁傀儡/雪傀儡/末影人）在 Phase 3.3a–c 完成；铜傀儡/1.21.11 新生物在
+  Phase 5 完成。
 
 ## Phase 3.2 已迁移：被动特殊状态 / 水生 / 飞行（2026-12-17）
 
@@ -306,8 +311,8 @@ legacy 行为，也不迁移其他家族（骷髅/苦力怕/蜘蛛及 2.3 扩展
   happy_ghast / sniffer / armadillo / villager）；其中 `cod_water` 现由
   Phase 6.1 Brain 鱼群驱动，golden 随合并后的 Brain 实现更新，其余 15 个
   passive 场景与迁移前逐 tick 哈希一致。
-- [ ] 仍未迁移：驯服/中立/防御型（狼/熊猫/北极熊/山羊/羊驼/蜜蜂/铁傀儡/
-  雪傀儡/末影人）、铜傀儡、1.21.11 新生物后续批次。
+- [x] 后续已迁移：驯服/中立/防御型（狼/熊猫/北极熊/山羊/羊驼/蜜蜂/铁傀儡/
+  雪傀儡/末影人）、铜傀儡、1.21.11 新生物在 Phase 3.3a–c/Phase 4/5 完成。
 
 ## Phase 3.3a 已迁移：猫 / 豹猫 / 鹦鹉（2026-12-17）
 
@@ -318,7 +323,8 @@ legacy 行为，也不迁移其他家族（骷髅/苦力怕/蜘蛛及 2.3 扩展
 - [x] `goalParrotCore`：已驯服跟随主人，之后保留飞行分支的 `Yaw += 2` 与尾部。
 - [x] trace：新增 `cat_follow`、`ocelot_avoid`、`parrot_tame`；与迁移前
   legacy golden 逐 tick 一致。
-- [ ] 未迁移：羊驼/蜜蜂/铁傀儡/雪傀儡/末影人、铜傀儡等。
+- [x] 后续已迁移：羊驼/蜜蜂/铁傀儡/雪傀儡/末影人（见 Phase 3.3c）；铜傀儡等
+  在 Phase 5 完成。
 
 ## Phase 3.3b 已迁移：中立陆生（熊猫/北极熊/山羊/狼）（2026-12-17）
 
@@ -329,10 +335,10 @@ legacy 行为，也不迁移其他家族（骷髅/苦力怕/蜘蛛及 2.3 扩展
   `goalGoatCore` 保留山羊冲撞 `goatRamStep`/`goatRamEvent`/`goatRamSound` 与
   无目标时结束冲撞；`goalWolfCore` 保留主人保护 `tickWolfDefense`（命中时
   按 legacy `continue` 只排队移动/递减 HurtCooldown）与已驯服跟随主人。
-- [x] 迁移后跳过 pre-hook 狼防御分支（`mobAISpecs[m.Kind].tick == nil` 守卫）。
+- [x] 迁移后删除 pre-hook 狼防御分支（已随 Phase 3 清理一并删除）。
 - [x] trace：新增 `TestNeutralMobAITrace`（panda_aggressive / polar_bear_angry /
   goat_ram / wolf_angry / wolf_tamed），迁移前后 golden 一致。
-- [ ] 未迁移：铜傀儡等（猪灵/疣猪兽等 Brain 类由 Phase 4 分支处理）。
+- [x] 后续已迁移：铜傀儡/新生物在 Phase 5 完成（猪灵/疣猪兽等由 Phase 4.2.1 完成）。
 
 ## Phase 3.3c 已迁移：末影人/蜜蜂/傀儡/羊驼（2026-12-17）
 
@@ -349,7 +355,7 @@ legacy 行为，也不迁移其他家族（骷髅/苦力怕/蜘蛛及 2.3 扩展
 - [x] `neutralRangedFallthroughStep` 原样保留 legacy 羊驼/雪傀儡未命中远程
   条件后的 WARDEN/VEX-BEE fallthrough 行为（含 sonic boom 队列与
   `WardenAnger` 副作用）；注释标记为后续独立 bugfix。
-- [x] pre-hook 铁傀儡/雪傀儡目标分支加 `tick == nil` 守卫，Goal 接管后不重复执行。
+- [x] pre-hook 铁傀儡/雪傀儡目标分支已随 Phase 3 清理删除（Goal 接管后不重复执行）。
 - [x] trace：`TestNeutralMobAITrace` 扩展到 11 场景（新增 bee_angry / bee_idle /
   iron_golem_angry / iron_golem_patrol / snow_golem_angry / llama_spit），
   与迁移前 legacy golden 一致；既有 `enderman_gaze` golden 保持不变。
@@ -372,8 +378,9 @@ legacy 行为，也不迁移其他家族（骷髅/苦力怕/蜘蛛及 2.3 扩展
   （11 场景）通过；128 牛 `BenchmarkPassiveMobAITick` 约 544µs/op、
   130 allocs/op（无分配回归）。注：工作区未跟踪的 `tools/gmcsmcp` e2e 测试
   失败与本次无关（不在仓库分支内）。
-- [ ] legacy 被动大分支清理：已注册种类由 Goal hook 接管并跳过 legacy；
-  Phase 4/5/固定实体的分支仍需保留，待后续统一删除。
+- [x] legacy 被动大分支已删除：`tickMobs` 挂接点之后的 legacy AI 分支（被动/
+  中立/敌对旧内联逻辑）已整体移除；pre-hook 铁傀儡/雪傀儡/狼死分支已删除；
+  仅保留共享 pre-AI 与静态实体。`TestAllMobKindsRegisteredOrStatic` 守卫覆盖。
 - 已知保留：羊驼/雪傀儡未命中 2–12 格远程条件时的 legacy WARDEN/VEX-BEE
   fallthrough 由 `neutralRangedFallthroughStep` 原样复刻，已在代码与文档
   标记为后续独立 bugfix。
@@ -393,8 +400,9 @@ legacy 行为，也不迁移其他家族（骷髅/苦力怕/蜘蛛及 2.3 扩展
   - 进入新 Activity 时 `start` 后当帧即 `tick`，保持 legacy 首帧行为。
 - [x] `mobAIState` 增加 `brainActivity` 字段（每生物 1 字节状态），未补
   per-mob map；`aiContext` 增加 `ageUps` / `froglightDrops` 队列并由 hook 回写。
-- [x] trace 支持：`hashMobTrace` 记录 `brainActivity`、FrogTongueState/Ticks/
-  TargetID、FrogEatCooldown；golden 因 hash schema 扩展统一更新。
+- [x] trace 支持：`hashMobTrace` 通过 `brainSpec.memory` 读取通用
+  `aiBrainMemory`（state/timer/targetID/cooldown）快照；Frog/Pufferfish 已接入，
+  不再为新生物追加专用字段；`TestBrainTraceMemorySnapshot` 覆盖。
 - [x] 单元测试：`TestBrainActivityPriorityPreemptionAndMemoryExpiry`（IDLE→HUNT
   抢占/记忆过期→IDLE 与 stop 清理）、`TestBrainSpecValidation`。
 
@@ -412,14 +420,13 @@ legacy 行为，也不迁移其他家族（骷髅/苦力怕/蜘蛛及 2.3 扩展
 - [x] trace 场景：`frog_idle`、`frog_hunt`、`tadpole_idle`、`tadpole_panic`
   已加入 golden。
 
-### 4.3 未迁移 Brain/Activity 候选（仍走 legacy，后续分批迁移）
+### 4.3 其余 Brain/Activity 候选（已迁移，PR #40–#54）
 
-以下原版 Brain/Activity 或复杂状态机生物保留 legacy 分支，后续按“一次
-一个家族”逐批迁移：
+以下候选已全部注册 Goal 或 Brain，不再走 legacy：
 
 - 中级敌对/下界：`mobPiglin`、`mobPiglinBrute`、`mobHoglin`、`mobZoglin`、
   `mobWarden`、`mobBreeze`、`mobEvoker`、`mobVex`、`mobRavager`、
-  `mobGiant`、`mobIllusioner`、`mobCamelHusk`、`mobParched`
+  `mobGiant`、`mobIllusioner`、`mobCamelHusk`、`mobParched`、`mobPillager`
 - 水域/特殊：`mobAxolotl`、`mobAllay`、`mobDolphin`、`mobSquid`、
   `mobGlowSquid`、`mobGuardian`、`mobElderGuardian`、`mobShulker`
 - Boss：`mobWither`、独立 `dragonEntity`（EnderDragon 路径点 AI）
@@ -552,18 +559,20 @@ legacy 行为，也不迁移其他家族（骷髅/苦力怕/蜘蛛及 2.3 扩展
 - [x] 守卫者/远古守卫者近战尖刺反弹 2 点（PR #49；`f79`）。
 - [x] 海豚 4800 tick 氧气/水面换气/耗尽溺水（PR #49；`f79`）。
 - [x] Johnny 命名卫道士攻击非灾厄活体（PR #50；`f80`）。
-- 已知残余：海豚引路结构查询、幻术师专属法术、4.1 sensors/doActivity
-  收尾与 4.3 trace/benchmark 未完成。
+- 已知残余：原记录的海豚引路、幻术师法术、4.1 收尾已由 PR #51–#55 收口；
+  剩余为 Phase 4.3/4.4 的全家族 2 trace/benchmark 验证清单。
 
 ### Phase 4.1 接口收尾（2026-12-17）
 
 - [x] `aiBrainSensors`：Brain tick 结构化快照（时间/天气/水域/脚下方块/主手/
   生命/仇恨），复用 `ai_senses.go` 且不分配 map。
 - [x] `(*aiContext).doActivity`：统一低层 behavior 执行入口。
+- [x] 通用 trace memory：`brainSpec.memory` 返回 `aiBrainMemory`
+  （state/timer/targetID/cooldown），Frog/Pufferfish 已接入。
 - [x] 测试：`TestBrainFullActivitySequence`（IDLE→WORK→PLAY→REST→PANIC→IDLE）、
-  `TestBrainSensorSnapshot`。
-- [ ] 仍保留：Dolphin 引路、Illusioner 专属法术、Phase 4.3 全家族 2 trace /
-  benchmark 清单。
+  `TestBrainSensorSnapshot`、`TestBrainTraceMemorySnapshot`。
+- [ ] 仍保留：Phase 4.3 全家族 2 trace（`BenchmarkBrainMobAITick` 与特殊 AI
+  测试已覆盖）。
 
 ### Phase 4 残余继续收口（2026-12-17）
 
@@ -571,6 +580,7 @@ legacy 行为，也不迁移其他家族（骷髅/苦力怕/蜘蛛及 2.3 扩展
   镜像分身实体仍为已知近似。
 - [x] 海豚引路（PR #54）：喂食生鱼查询最近 buried_treasure，1200 tick 引路
   记忆与水中目标游动，f82。
+- [x] 文档收口（PR #55）与 4.1 通用 trace memory（2026-12-18）。
 
 ### Phase 2/4/6 收尾（2026-12-17，PR #56）
 
@@ -587,3 +597,11 @@ legacy 行为，也不迁移其他家族（骷髅/苦力怕/蜘蛛及 2.3 扩展
   （BRAIN PANIC 优先级 0 > FIGHT 1 > IDLE 2）；f84 测试。
 - [x] Slime/MagmaCube 落地粒子（item_slime / flame）；f84 测试。
 - [ ] Phantom 精确盘旋路径点仍为近似。
+
+### Phase 3 清理与 4.1 trace memory（2026-12-18）
+
+- [x] 删除 `tickMobs` 挂接点后的内联 legacy AI 大分支及 pre-hook 铁傀儡/雪傀儡/
+  狼死分支；保留共享 pre-AI 与静态实体分支。
+- [x] 新增 `TestAllMobKindsRegisteredOrStatic` 守卫所有非静态 `mobKind` 已注册。
+- [x] 通用 `aiBrainMemory` + `brainSpec.memory` trace 快照，
+  `TestBrainTraceMemorySnapshot`；pufferfish 场景 golden 因 schema 收缩更新。

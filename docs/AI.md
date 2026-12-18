@@ -4,7 +4,21 @@
 `docs/TODO.md` 是总清单；本文件只描述 AI 的实现边界，不把近似实现写成完整对齐。
 
 > Goal/Selector 架构、上下文安全边界与迁移清单见
-> [AI_ARCH.md](./AI_ARCH.md)。Phase 1 只建立框架，生产生物仍走 legacy。
+> [AI_ARCH.md](./AI_ARCH.md)。Phase 1–6 迁移完成：除 `mobArmorStand`/`mobMannequin`
+> 静态实体外，所有 `mobKind` 均已注册 Goal/Selector 或 Brain/Activity；
+> `tickMobs` 内联 legacy AI 大分支已删除，仅保留共享 pre-AI 与静态分支。
+
+## 2026-12-18 Phase 3 清理与 Phase 4.1 trace memory
+
+- 清理 `tickMobs` 挂接点后的内联 legacy AI 分支及 pre-hook 铁傀儡/雪傀儡/狼
+  死分支；新增 `TestAllMobKindsRegisteredOrStatic` 守卫所有非静态 mobKind 注册。
+- 新增通用 `aiBrainMemory` 快照（`brainSpec.memory` 返回 state/timer/targetID/
+  cooldown）；`hashMobTrace` 不再为单个生物追加专用字段，Frog/Pufferfish 已接入，
+  `TestBrainTraceMemorySnapshot` 覆盖；pufferfish 场景 golden 随 schema 更新。
+- Phase 4.2.1 全部敌对/下界候选（Piglin/PiglinBrute/Hoglin/Zoglin/Warden/
+  Breeze/Evoker/Vex/Ravager/Giant/Illusioner/CamelHusk/Parched/Pillager）已在
+  PR #40–#46、#53、#54 迁移；`BenchmarkBrainMobAITick`（128 Frog 约 `3.99ms/op`、
+  `70 allocs/op`）与特殊 AI 测试通过，4.3/4.4 的全家族 2 trace 验证仍待补。
 
 ## 2026-12-17 Phase 4.2.2 / 4.2.3：Brain 迁移
 
@@ -13,7 +27,8 @@
   与 12 点环形路径点），不修改 `mob` 结构。
 - Axolotl 增加 HUNT（axolotl_always_hostiles / hunt_targets）；GlowSquid
   受击改用 glow_squid_ink 粒子与音效。
-- 测试：`f54`–`f59`；已知未完成：Dolphin 水面换气/引路、Guardian 尖刺反弹。
+- 测试：`f54`–`f59`；当时记录的 Dolphin 水面换气/引路、Guardian 尖刺反弹
+  已由后续 PR #49/#54 补齐（见下文 2026-12-17 Phase 4 残余补全）。
 - CI 触发优化：仅 main push 与 PR 触发，并启用 concurrency 取消旧运行。
 
 ## 2026-12-17 Phase 6.1：鱼群与河豚 Brain 迁移
@@ -40,8 +55,8 @@
   看向玩家与位置/朝向同步；保留炽足兽寒冷速度与兔子跳跃。
 - 繁殖仍是 tickMobs 的共享前置逻辑，迁移后先于 Goal 执行；产仔轨迹与
   legacy 一致。
-- 未被 Phase 3.2 覆盖的驯服/中立/防御型家族（猫/狼/豹猫/鹦鹉/熊猫/山羊/
-  羊驼/蜜蜂/傀儡/末影人等）仍走 legacy；详见 `docs/AI_ARCH.md`。
+- Phase 3.2 未覆盖的驯服/中立/防御型家族（猫/狼/豹猫/鹦鹉/熊猫/山羊/
+  羊驼/蜜蜂/傀儡/末影人等）随后在 Phase 3.3a–c/Phase 4 完成；详见 `docs/AI_ARCH.md`。
 
 ## 2026-12-17 Phase 3.4：完成状态
 
@@ -201,8 +216,8 @@
   - 删除 legacy 青蛙舌头调用分支；NoAI 特例保留。
 - 新增 trace：`frog_idle`、`frog_hunt`、`tadpole_idle`、`tadpole_panic`；
   既有 trace 因 hash schema 扩展统一更新。
-- 其余 Brain/Activity 候选（猪灵/疣猪兽/监守者/旋风人/唤魔者/悦灵/美西螈/
-  海豚/守卫者/潜影贝/凋灵/末影龙等）仍走 legacy，按家族分批迁移。
+- 当时其余 Brain/Activity 候选（猪灵/疣猪兽/监守者/旋风人/唤魔者/悦灵/美西螈/
+  海豚/守卫者/潜影贝/凋灵/末影龙等）随后由 PR #40–#55 迁移完成。
 
 ## 2026-12-17 Phase 4 第二批：水域/两栖 Brain
 
