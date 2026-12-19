@@ -71,7 +71,11 @@
 
 #### A6. 性能可观测性与基线补全
 
-- [ ] 补单玩家/10/20 玩家 tick P50/P95/P99 矩阵。
+- [x] 补单玩家/10/20 玩家 tick P50/P95/P99 矩阵：新增可复现测试
+      `TestTickLatencyPlayerMatrix`（轻量会话、出生点 32 只静止盔甲架，
+      每 10 tick 批平均后取 100 个样本）；本机 Windows/amd64 记录见
+      `docs/PERFORMANCE.md` 阶段 A6。该矩阵为无网络服务端 tick，不含
+      客户端渲染与真实网络负载。
 - [x] `MetricsSnapshot` 增加区块帧压缩指标：`CompressCalls/Nanos/MaxNanos`、
       `CompressP50/P95/P99Nanos` 与 `CompressInputBytes/OutputBytes`；首次
       编码压缩时计时，命中帧缓存不重复计入。回归：

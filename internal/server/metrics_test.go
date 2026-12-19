@@ -127,17 +127,19 @@ func TestMetricsCompressionStats(t *testing.T) {
 	if after.CompressCalls != before.CompressCalls+1 {
 		t.Fatalf("CompressCalls = %d, want %d", after.CompressCalls, before.CompressCalls+1)
 	}
-	if after.CompressNanos <= before.CompressNanos || after.CompressNanos <= 0 {
+	if after.CompressNanos < before.CompressNanos || after.CompressNanos < 0 {
 		t.Fatalf("CompressNanos = %d, before=%d", after.CompressNanos, before.CompressNanos)
 	}
-	if after.CompressMaxNanos <= 0 || after.CompressMaxNanos > after.CompressNanos {
+	// Windows 计时器分辨率下极快的压缩可能测得 0ns；只校验统计一致性。
+	if after.CompressMaxNanos < 0 || after.CompressMaxNanos > after.CompressNanos {
 		t.Fatalf("CompressMaxNanos = %d, total=%d", after.CompressMaxNanos, after.CompressNanos)
 	}
 	if after.CompressInputBytes <= 0 || after.CompressOutputBytes <= 0 {
 		t.Fatalf("compress bytes in=%d out=%d", after.CompressInputBytes, after.CompressOutputBytes)
 	}
-	if after.CompressP50Nanos <= 0 || after.CompressP99Nanos < after.CompressP50Nanos {
-		t.Fatalf("compress percentiles = %d/%d/%d",
+	if after.CompressP50Nanos < 0 || after.CompressP50Nanos > after.CompressP95Nanos ||
+		after.CompressP95Nanos > after.CompressP99Nanos {
+		t.Fatalf("compress percentiles not monotonic = %d/%d/%d",
 			after.CompressP50Nanos, after.CompressP95Nanos, after.CompressP99Nanos)
 	}
 	// 命中帧缓存不应再次压缩。

@@ -3894,3 +3894,26 @@ nautilus、tadpole、phantom）存在 2–3 alloc/op，主要来自三维水生/
 
 回归：`TestMetricsCompressionStats`、`TestCompressPercentilesRingWrap`。
 该指标只覆盖区块帧实际压缩，不包含编码 NBT/调色板与网络写出耗时。
+
+### 阶段 A6：单玩家/10/20 玩家 tick 延迟矩阵（2026-12-19）
+
+环境：Windows amd64 开发机，Go 1.27.5。测试使用轻量内存会话（`writer=io.Discard`，
+不经过网络），出生点附近 32 只静止盔甲架；先预热 10 tick，再以每 10 tick
+批平均耗时作为单 tick 样本，共 100 个样本。Windows 定时器分辨率下单 tick
+可能测成 0，因此批平均结果代表服务端逻辑 tick 成本，不含客户端渲染、真实
+网络与磁盘 IO。
+
+命令：
+
+```bash
+go test ./internal/server -run TestTickLatencyPlayerMatrix -count=1 -v
+```
+
+| 玩家数 | P50 | P95 | P99 | 最大批平均 |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 73.38 µs | 127.06 µs | 166.92 µs | 178.41 µs |
+| 10 | 100.00 µs | 177.43 µs | 199.81 µs | 199.92 µs |
+| 20 | 100.23 µs | 204.15 µs | 255.30 µs | 299.41 µs |
+
+这是开发机上的一次运行记录，用于回归量级参考；测试断言仅防止 P99 超过
+1 秒的数量级回退，不将绝对阈值作为 CI 性能门禁。
