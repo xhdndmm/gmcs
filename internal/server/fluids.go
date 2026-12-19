@@ -232,6 +232,29 @@ func (s *Server) fluidCanBeReplacedWith(targetState uint16, incoming string, dir
 
 // 流体计划刻：位置的挂起 tick（受 fluidMu 保护）。
 
+// scheduleWorldgenLavaTicks 为世界生成的岩浆源补计划刻：生成器写入的
+// source 不经过 SetBlock 的 updateFluidsAround/scheduleFluidTick 路径。
+// 只有向下或水平相邻存在空气/水的源才需要 tick；完全被岩浆/固体包围的
+// 湖内部源跳过，避免大岩浆湖满载计划刻。
+func (s *Server) scheduleWorldgenLavaTicks(w *world.World, dim world.Dimension, pos world.ChunkPos) {
+	for _, block := range w.ChunkBlockStatePositions(pos.X, pos.Z, func(state uint16) bool {
+		return state == world.LavaBlock
+	}) {
+		x, y, z := block[0], block[1], block[2]
+		exposed := false
+		for _, dir := range [][3]int{{0, -1, 0}, {1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1}} {
+			next := w.BlockAtNoLoad(x+dir[0], y+dir[1], z+dir[2])
+			if next == world.AirBlock || next == world.WaterBlock {
+				exposed = true
+				break
+			}
+		}
+		if exposed {
+			s.scheduleFluidTick(dim, [3]int{x, y, z}, 0)
+		}
+	}
+}
+
 // scheduleFluidTick 安排位置的流体计划刻；已有计划刻时取更早的延迟
 // （原版 LevelTicks.schedule 对同位置同类计划刻保留更早时间）。
 func (s *Server) scheduleFluidTick(dim world.Dimension, pos [3]int, ticks int) {

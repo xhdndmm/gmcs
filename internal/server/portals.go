@@ -663,6 +663,20 @@ func (s *Server) findExistingNetherPortal(w *world.World, x, y, z int) (float64,
 		slog.Warn("加载传送门目标区块失败", "dimension", w.Dimension(), "error", err)
 	}
 	positions := w.BlockStatePositionsInRadius(x, z, searchRadius, isNetherPortalState)
+	if len(positions) == 0 {
+		// 原版传送门搜索会读取半径内其它区块；gmcs 只查已加载区块。返回
+		// 主世界/下界时，旧门因坐标缩放可能只差 0–4 格而落在相邻且已卸载
+		// 的区块里，直接建门会形成相邻双门。这里补加载目标 3×3 区块后重查
+		// （不需要加载 128 格半径；缩放后旧门必然在目标附近）。
+		for dz := -1; dz <= 1; dz++ {
+			for dx := -1; dx <= 1; dx++ {
+				if _, err := w.Chunk(targetChunkX+dx, targetChunkZ+dz); err != nil {
+					slog.Warn("加载传送门邻近区块失败", "dimension", w.Dimension(), "error", err)
+				}
+			}
+		}
+		positions = w.BlockStatePositionsInRadius(x, z, searchRadius, isNetherPortalState)
+	}
 	bestX, bestY, bestZ := 0, 0, 0
 	bestDistance := math.MaxFloat64
 	for _, pos := range positions {
@@ -744,6 +758,26 @@ func (s *Server) buildNetherPortal(w *world.World, dim world.Dimension, x, y, z 
 	return float64(x) + 0.5, float64(feetY), float64(z) + 0.5
 }
 
+// netherPortalHasOpenSide 报告 (x, y, z) 的水平四邻中是否至少有一列在
+// y..y+2 有可站立空气。用于避免把传送门选在四面封闭的 1×4 空气柱里。
+func netherPortalHasOpenSide(w *world.World, x, y, z int) bool {
+	for _, dir := range [][2]int{{1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
+		nx, nz := x+dir[0], z+dir[1]
+		open := true
+		for dy := 0; dy <= 2; dy++ {
+			state := w.BlockAtNoLoad(nx, y+dy, nz)
+			if state != world.AirBlock && !isNetherPortalState(state) {
+				open = false
+				break
+			}
+		}
+		if open {
+			return true
+		}
+	}
+	return false
+}
+
 // portalFeetY 选择新建传送门的脚部高度：下界从内存高度向下搜索实体地面；
 // 主世界取列支撑面（水面以上）。
 func (s *Server) portalFeetY(w *world.World, dim world.Dimension, x, y, z int) int {
@@ -767,6 +801,12 @@ func (s *Server) portalFeetY(w *world.World, dim world.Dimension, x, y, z int) i
 					clear = false
 					break
 				}
+			}
+			// 只有竖直空气柱而四面都是实心方块时，清出 4×5×5 区域后会形成
+			// 封闭石室（玩家传进去像“门生成在石头里”）。要求至少一侧已有
+			// 可通行的空气，优先落在洞穴/开阔空间。
+			if clear && !netherPortalHasOpenSide(w, x, scanY, z) {
+				clear = false
 			}
 			if clear {
 				return scanY
