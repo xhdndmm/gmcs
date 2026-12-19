@@ -49,6 +49,7 @@ func (s *session) handleSetDifficulty(difficulty int32) {
 		return
 	}
 	s.server.broadcastPacket(packet)
+	_ = s.server.saveLevelState()
 }
 
 // handleConfigurationAcknowledged 处理 Configuration Acknowledged（0x0F）。
@@ -94,6 +95,7 @@ func (s *session) handleLockDifficulty(locked bool) {
 		return
 	}
 	s.server.broadcastPacket(s.server.setDifficultyLockFlag(locked))
+	_ = s.server.saveLevelState()
 }
 
 // handlePickItemFromBlock 处理 Pick Item From Block（0x23）。

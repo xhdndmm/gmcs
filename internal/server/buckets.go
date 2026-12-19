@@ -47,6 +47,7 @@ const (
 	// internal/item 没有美西螈桶的专用字段，因此本文件按原始网络负载读写。
 	bucketEntityDataComponentID = 57 // NBT Compound：原版存 Age 等实体字段
 	axolotlVariantComponentID   = 99 // VarInt：变体 ID（0 lucy、1 wild、2 gold、3 cyan、4 blue）
+	axolotlVariantBlue          = 4
 	axolotlVariantCount         = 5
 )
 
@@ -151,6 +152,7 @@ func (s *Server) tryUseBucket(player *session, w *world.World, use protocol.UseI
 			}
 			s.playBucketSound(dim, use.X, use.Y, use.Z, "minecraft:item.bucket.fill")
 			s.replaceHeldItemWithRemainder(player, filled)
+			advancementTriggerFilledBucket(s, player, item.Stack{ItemID: filled, Count: 1})
 			return true
 		}
 		if !isFluid || !info.source {
@@ -167,6 +169,7 @@ func (s *Server) tryUseBucket(player *session, w *world.World, use protocol.UseI
 		s.updateFluidsAround(dim, use.X, use.Y, use.Z)
 		s.playBucketSound(dim, use.X, use.Y, use.Z, bucketFillSound(info.name))
 		s.replaceHeldItemWithRemainder(player, filled)
+		advancementTriggerFilledBucket(s, player, item.Stack{ItemID: filled, Count: 1})
 		return true
 	}
 	// 美西螈桶：在点击面外侧的水面释放美西螈并变回空桶。
@@ -239,6 +242,7 @@ func (s *Server) tryBucketAxolotl(player *session, details protocol.InteractDeta
 	}
 	player.inventory.Set(handSlot, bucket)
 	player.syncInventorySlot(handSlot)
+	advancementTriggerFilledBucket(s, player, bucket)
 	return true
 }
 
@@ -280,8 +284,8 @@ func isWaterBlockState(state uint16) bool {
 
 // applyAxolotlBucketState 把桶里保存的变体/年龄写回新生成的生物。
 // 年龄按原版 getAge 语义换算：负值表示幼年，取反得到剩余成长 tick。
-// 变体只保存在服务端状态（元数据同步见已知限制）；幼年标记生成包已按随机
-// 年龄发出，因此需要变化时补发 AgeableMob 的 Baby 元数据。
+// 变体与年龄都要在生成包/后续同步中体现：若与 addMob 的随机初始值不同，
+// 补发 DATA_VARIANT_ID 与 AgeableMob 的 Baby 元数据。
 func (s *Server) applyAxolotlBucketState(m *mob, variant uint8, age int32) {
 	if variant >= axolotlVariantCount {
 		variant = 0
@@ -292,13 +296,18 @@ func (s *Server) applyAxolotlBucketState(m *mob, variant uint8, age int32) {
 		ageTicks = int(min(max(-int64(age), 1), int64(mobBabyGrowTicks)))
 	}
 	s.entityMu.Lock()
+	variantChanged := m.AxolotlVariant != variant
 	m.AxolotlVariant = variant
-	changed := m.Baby != baby || m.AgeTicks != ageTicks
+	ageChanged := m.Baby != baby || m.AgeTicks != ageTicks
 	m.Baby = baby
 	m.AgeTicks = ageTicks
 	id, dim, x, z := m.ID, m.Dim, m.X, m.Z
 	s.entityMu.Unlock()
-	if changed {
+	if variantChanged {
+		s.broadcastToNearby(dim, protocol.EncodeEntityMetadataVarInt(id,
+			protocol.EntityMetadataAxolotlVariantIndex, int32(variant)), x, z, s.playerSnapshot())
+	}
+	if ageChanged {
 		s.broadcastToNearby(dim, protocol.EncodeEntityMetadataBool(id,
 			protocol.EntityMetadataAgeableBabyIndex, baby), x, z, s.playerSnapshot())
 	}

@@ -70,7 +70,7 @@ func TestElytraFireworkBoostDoesNotSpawnRocket(t *testing.T) {
 	player.elytraGliding.Store(true)
 	// 用一个记录 writer 检查 Entity Velocity 包。
 	var buf bytes.Buffer
-	player.writer = &buf
+	setSessionWriter(player, &buf)
 	rocket, _ := item.FromName("minecraft:firework_rocket", 1)
 	player.inventory.Set(player.selectedHotbarSlot(), rocket)
 	instance.handleUseItem(player, 0)

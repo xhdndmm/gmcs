@@ -36,6 +36,16 @@ type serverMetrics struct {
 	chunkStreamCatchUpMaxNanos  atomic.Int64
 	chunkStreamQueueLast        atomic.Int64
 	chunkStreamQueueMax         atomic.Int64
+
+	// 区块数据包压缩耗时样本（纳秒）：observeCompression 记录每次实际压缩
+	// 的输入/输出字节与耗时；命中帧缓存不会重复压缩。
+	compressCalls       atomic.Int64
+	compressNanos       atomic.Int64
+	compressMaxNanos    atomic.Int64
+	compressInputBytes  atomic.Int64
+	compressOutputBytes atomic.Int64
+	compressSamples     [tickDurationSamples]atomic.Int64
+	compressSampleCount atomic.Uint64
 }
 
 // MetricsSnapshot 是 Server.MetricsSnapshot 的只读结果。
@@ -107,6 +117,19 @@ type MetricsSnapshot struct {
 	// 预取/流送积压规模，不代表发送速率。
 	ChunkStreamQueueLast int64
 	ChunkStreamQueueMax  int64
+	// CompressCalls / CompressNanos / CompressMaxNanos 是区块帧实际压缩的
+	// 累计次数、累计 CPU 耗时与单次最大耗时（纳秒）；命中帧缓存的发送不计入。
+	// CompressP50Nanos / CompressP95Nanos / CompressP99Nanos 是最近 1024 次
+	// 压缩耗时的近似分位数。CompressInputBytes / CompressOutputBytes 是累计
+	// 压缩前/后字节数（用于估算压缩比）。
+	CompressCalls       int64
+	CompressNanos       int64
+	CompressMaxNanos    int64
+	CompressP50Nanos    int64
+	CompressP95Nanos    int64
+	CompressP99Nanos    int64
+	CompressInputBytes  int64
+	CompressOutputBytes int64
 }
 
 // MetricsSnapshot 返回当前服务器指标（用于诊断/压测；不改变世界状态）。
@@ -157,6 +180,12 @@ func (s *Server) MetricsSnapshot() MetricsSnapshot {
 	snapshot.ChunkStreamCatchUpMaxNanos = s.metrics.chunkStreamCatchUpMaxNanos.Load()
 	snapshot.ChunkStreamQueueLast = s.metrics.chunkStreamQueueLast.Load()
 	snapshot.ChunkStreamQueueMax = s.metrics.chunkStreamQueueMax.Load()
+	snapshot.CompressCalls = s.metrics.compressCalls.Load()
+	snapshot.CompressNanos = s.metrics.compressNanos.Load()
+	snapshot.CompressMaxNanos = s.metrics.compressMaxNanos.Load()
+	snapshot.CompressP50Nanos, snapshot.CompressP95Nanos, snapshot.CompressP99Nanos = s.metrics.compressPercentiles()
+	snapshot.CompressInputBytes = s.metrics.compressInputBytes.Load()
+	snapshot.CompressOutputBytes = s.metrics.compressOutputBytes.Load()
 	s.entityMu.Lock()
 	snapshot.Mobs = len(s.mobs)
 	snapshot.Items = len(s.items)
@@ -170,10 +199,8 @@ func (s *Server) MetricsSnapshot() MetricsSnapshot {
 	return snapshot
 }
 
-// tickPercentiles 返回最近 tick 样本的 P50/P95/P99（纳秒）。样本不足时
-// 使用现有样本；没有样本时返回 0。
-func (m *serverMetrics) tickPercentiles() (p50, p95, p99 int64) {
-	total := m.tickSampleCount.Load()
+// ringPercentiles 返回环形原子样本最近窗口的 P50/P95/P99（纳秒）。
+func ringPercentiles(samples *[tickDurationSamples]atomic.Int64, total uint64) (p50, p95, p99 int64) {
 	if total == 0 {
 		return 0, 0, 0
 	}
@@ -181,22 +208,52 @@ func (m *serverMetrics) tickPercentiles() (p50, p95, p99 int64) {
 	if count > tickDurationSamples {
 		count = tickDurationSamples
 	}
-	samples := make([]int64, 0, count)
+	values := make([]int64, 0, count)
 	for i := 0; i < count; i++ {
 		index := int((total - 1 - uint64(i)) % tickDurationSamples)
-		if value := m.tickSamples[index].Load(); value > 0 {
-			samples = append(samples, value)
+		if value := samples[index].Load(); value > 0 {
+			values = append(values, value)
 		}
 	}
-	if len(samples) == 0 {
+	if len(values) == 0 {
 		return 0, 0, 0
 	}
-	sort.Slice(samples, func(i, j int) bool { return samples[i] < samples[j] })
+	sort.Slice(values, func(i, j int) bool { return values[i] < values[j] })
 	at := func(percent int) int64 {
-		index := (len(samples) - 1) * percent / 100
-		return samples[index]
+		index := (len(values) - 1) * percent / 100
+		return values[index]
 	}
 	return at(50), at(95), at(99)
+}
+
+// tickPercentiles 返回最近 tick 样本的 P50/P95/P99（纳秒）。样本不足时
+// 使用现有样本；没有样本时返回 0。
+func (m *serverMetrics) tickPercentiles() (p50, p95, p99 int64) {
+	return ringPercentiles(&m.tickSamples, m.tickSampleCount.Load())
+}
+
+// compressPercentiles 返回最近区块压缩耗时样本的 P50/P95/P99（纳秒）。
+func (m *serverMetrics) compressPercentiles() (p50, p95, p99 int64) {
+	return ringPercentiles(&m.compressSamples, m.compressSampleCount.Load())
+}
+
+// observeCompression 记录一次数据包压缩的 CPU 耗时（纳秒）与输入/输出字节。
+// 调用方负责计时起止；并发调用只做原子累加与近似环形样本，不持有锁。
+func (m *serverMetrics) observeCompression(nanos, inputBytes, outputBytes int64) {
+	if nanos < 0 {
+		nanos = 0
+	}
+	m.compressCalls.Add(1)
+	m.compressNanos.Add(nanos)
+	raiseAtomicMax(&m.compressMaxNanos, nanos)
+	if inputBytes > 0 {
+		m.compressInputBytes.Add(inputBytes)
+	}
+	if outputBytes > 0 {
+		m.compressOutputBytes.Add(outputBytes)
+	}
+	index := m.compressSampleCount.Add(1) - 1
+	m.compressSamples[index%tickDurationSamples].Store(nanos)
 }
 
 // observeChunkFill 记录一次“进入世界铺满中心窗口”的耗时样本（纳秒）。

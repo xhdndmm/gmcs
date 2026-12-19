@@ -148,6 +148,7 @@ func (s *Server) tryStartRaidFromBell(player *session, dim world.Dimension, x, y
 	if packet := player.removeEffect(registry.MobEffectBadOmen); packet != nil {
 		player.tryWrite(packet)
 	}
+	player.awardCustomStat(protocol.CustomStatRaidTrigger, 1)
 	s.spawnRaidWave(raid, 0)
 	s.broadcastRaidTitle(dim, cx, cz, "Raid started!")
 	return true
@@ -335,6 +336,7 @@ func (s *Server) finishRaid(ending raidEnding) {
 			if dx*dx+dz*dz > raidPlayerRadius*raidPlayerRadius {
 				continue
 			}
+			player.awardCustomStat(protocol.CustomStatRaidWin, 1)
 			// 每个玩家的效果包携带自己的实体 ID，不能复用同一个包。
 			if packet := player.applyEffect(registry.MobEffectHeroOfTheVillage, raidHeroTicks, amplifier, true); packet != nil {
 				player.tryWrite(packet)

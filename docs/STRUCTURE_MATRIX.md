@@ -19,7 +19,7 @@ vancmp 参数基准：
 
 | 家族 | 参考世界/区域 | 区块范围 | 残差 | 状态 |
 | --- | --- | --- | ---: | --- |
-| 村庄 plains | `refstruct/region/r.-5.2.mca` | (-136..-133, 73..76) | 1,735 / 1,572,864 | 部分；bell 已精确对齐（2026-12-09 模板空气修复后；旧 3,221） |
+| 村庄 plains | `refstruct/region/r.-5.2.mca` | (-136..-133, 73..76) | 13 / 1,572,864（隔离参考） | 布局已对齐；bell 已精确对齐（2026-12-09 模板空气修复后；旧 3,221） |
 | 矿洞 mineshaft | `refdefault/region/r.0.1.mca` | (8..11, 31..34) | 62,938 / 884,736 | 不可采信：参考世界含其他结构/地物，需专门结构参考 |
 | 试炼密室 trial_chambers | `refstruct/region/r.-5.2.mca` | (-130..-127, 69..72) | 0 / 0 | blocked：参考区块 status=structure_starts，不是 full |
 | 下界要塞 fortress | `refcurrent/world/DIM-1/region/r.-1.0.mca` | (-10..-7, 0..3) | 0 / 0 | blocked：参考区块未到 full |
@@ -33,20 +33,40 @@ vancmp 参数基准：
 
 ## Beardifier 对比
 
-村庄参考：
-
-```text
-2026-12-06 修复前对比（模板空气修复后村庄残差已降至 1,735）：
+村庄 2026-12-06 历史对比（随后模板空气修复后的记录为 1,735）：
 
 ```text
 -beard=true   3,221 / 1,572,864
 -beard=false   9,960 / 1,572,864
 ```
 
-当时启用 Beardifier 反而多 84 个方块差异，因此**不能**宣称
-“每个结构家族启用后都变好”。在修正 Beardifier 的 ground delta/子盒
-或地形适配前，不能仅凭这一项切换生产行为；2026-12-10 的默认启用
-是为了补齐“服务器完全不放置结构”的生产缺口，不代表逐方块已对齐。
+### 阶段 B 村庄样本
+
+用官方 1.21.11、种子 4321、原版地物和雕刻器重新生成 `(-136..-133,73..76)`。
+`r.-5.2.mca` 的 SHA-256 为 `98ac288f72fd483cb0614babd46b6c64d756a6bb947756d6f5c10808a5720c0d`。
+官方与 gmcs 在 `(-136,73)` 都生成 174 个片段。回归锁定中心喷泉、钟的坐标，以及
+街道 `crossroad_03` 的旋转和模板包围盒。原版 `PoolElementStructurePiece` 在展开时使用
+扩展碰撞盒，在读取存档时从模板重建包围盒。
+
+> 2026-12-19 重新用官方 1.21.11、seed 4321、关闭群系地物/雕刻器/矿脉并
+> `tick freeze` 生成隔离参考后，残差复现为 **13 / 1,572,864**。同时把官方
+> 区块 NBT 的 174 个 `Children` 与 gmcs `StructureStart` 全量对比：模板名、
+> PosX/Y/Z、BB 尺寸、rotation 全部一致，回归见
+> `internal/world/vanilla/b4_village_full_layout_test.go`。
+> 13 处残差已拆分：2 处 FeaturePool oak 下方 dirt/grass、9 处 FeaturePool
+> `pile_hay` 位置、2 处 FeaturePool flower。jigsaw 布局/片段包围盒本身已不是
+> 当前残差来源；剩余问题在 `StructureStart.placeInChunk` 共享随机流下
+> template/processor/loot 与 FeaturePoolElement 的消费顺序。
+>
+> 在该默认参考上用 `-features=false -carvers=false -ore-veins=false -structures=true`
+测试 Beardifier，开启时 84,913 / 1,572,864，关闭时 92,616 / 1,572,864。
+两个数字都包含地物、雕刻器与矿脉的差异。用无结构底图和模板方块名筛选后，
+方块集合出入 92 处，另有 84,723 处因底图不一致而跳过。村庄隔离参考仍需复跑。
+
+随后使用同一版本的官方数据包关闭群系地物、雕刻器和矿脉，并冻结游戏刻生成
+`(-136..-133,73..76)`。该隔离参考的结构差异为 Beardifier 开启 **13 / 1,572,864**，
+关闭 **8,607 / 1,572,864**。剩余开启 Beardifier 的差异包括两处地表 dirt/grass、
+村庄 FeaturePool 的 hay block 方向，以及两处花草。该结果不能替代完整结构家族矩阵。
 
 ## Processor、方块实体与持久化
 
@@ -81,6 +101,12 @@ TestWorldStructureStartCacheSurvivesRestart
 1202 个模板方块实体分类、刷怪笼/告示牌往返、34 张战利品表引用；
 并修复了 1.21 模板告示牌 `front_text.messages` 为 NBT compound 时文本
 被清空的问题。
+
+2026-12-18 新增家族内容覆盖测试 `TestStructureFamilyContentCoverage`：
+海底神殿（程序化方块/箱子战利品）、林地府邸（1x1 房间、走廊、入口、
+方块实体）、远古城市/试炼密室/堡垒遗迹（jigsaw 展开、模板片段、方块
+实体/战利品引用）。该测试只锁定内容存在性，不替代下方“缺参考”家族
+的官方逐方块对拍。
 
 仍缺：从完整官方区块逐方块验证告示牌文本、刷怪笼实体、箱子战利品 RNG、
 processor 随机种子与原版逐字节对拍，以及结构逐方块验收。结构起点在真实

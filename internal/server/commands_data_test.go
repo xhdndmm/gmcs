@@ -274,6 +274,62 @@ func TestDataMutationTagsAndHealth(t *testing.T) {
 	buffer.Reset()
 }
 
+// TestDataModifyTagsPrependInsertAndFrom 验证 /data modify 的 prepend、insert
+// 下标与 from 形式，并确认保持列表顺序。
+func TestDataModifyTagsPrependInsertAndFrom(t *testing.T) {
+	instance, player, buffer := newExecuteTestServer(t)
+	player.uuid = [16]byte{78}
+	player.markJoined()
+	instance.players[player.uuid] = player
+	w := instance.testWorld()
+	if err := w.SetBlockEntity(0, 100, 0, world.BlockEntity{
+		TypeID: 1, LootTable: "minecraft:chests/simple_dungeon",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	instance.handleCommand(player, `/data merge entity @s {Tags:["alpha","gamma"]}`)
+	instance.handleCommand(player, `/data modify entity @s Tags prepend "beta"`)
+	instance.tagMu.Lock()
+	got := append([]string(nil), instance.entityTags[player.uuid]...)
+	instance.tagMu.Unlock()
+	if strings.Join(got, ",") != "beta,alpha,gamma" {
+		t.Fatalf("Tags after prepend = %v, want beta,alpha,gamma", got)
+	}
+
+	instance.handleCommand(player, `/data modify entity @s Tags insert 1 "delta"`)
+	instance.tagMu.Lock()
+	got = append([]string(nil), instance.entityTags[player.uuid]...)
+	instance.tagMu.Unlock()
+	if strings.Join(got, ",") != "beta,delta,alpha,gamma" {
+		t.Fatalf("Tags after insert = %v, want beta,delta,alpha,gamma", got)
+	}
+
+	instance.handleCommand(player, `/data modify entity @s Tags insert 0 from block 0 100 0 LootTable`)
+	instance.tagMu.Lock()
+	got = append([]string(nil), instance.entityTags[player.uuid]...)
+	instance.tagMu.Unlock()
+	if strings.Join(got, ",") != "minecraft:chests/simple_dungeon,beta,delta,alpha,gamma" {
+		t.Fatalf("Tags after insert from = %v", got)
+	}
+
+	buffer.Reset()
+	instance.handleCommand(player, `/data modify entity @s Tags insert 99 "oops"`)
+	if output := sessionOutputText(t, buffer.Bytes()); !strings.Contains(output, "超出范围") {
+		t.Fatalf("out-of-range insert should be rejected: %q", output)
+	}
+	buffer.Reset()
+	instance.handleCommand(player, `/data modify entity @s Tags insert -1 "oops"`)
+	if output := sessionOutputText(t, buffer.Bytes()); !strings.Contains(output, "下标无效") {
+		t.Fatalf("negative insert should be rejected: %q", output)
+	}
+	buffer.Reset()
+	instance.handleCommand(player, `/data modify entity @s Inventory prepend {Slot:0b,id:"minecraft:stone",count:1}`)
+	if output := sessionOutputText(t, buffer.Bytes()); !strings.Contains(output, "暂不支持") {
+		t.Fatalf("Inventory prepend should be rejected clearly: %q", output)
+	}
+}
+
 // TestScoreboardSetDisplay 验证 sidebar 显示槽命令与持久化字段。
 func TestScoreboardSetDisplay(t *testing.T) {
 	instance, player, buffer := newExecuteTestServer(t)

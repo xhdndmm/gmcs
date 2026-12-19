@@ -44,6 +44,10 @@ const (
 	// ComponentBundleContents 是收纳袋的嵌套物品列表（原版 BundleContents）。
 	// 收纳袋不使用 ComponentContainer：两者负载结构相同，但是不同的组件。
 	ComponentBundleContents = 48
+	// ComponentChargedProjectiles 是已装填弩的弹射物列表
+	// （minecraft:charged_projectiles，1.21.11 data_component_type ID 47）。
+	// 负载为 PrefixedArray<Slot>，与 container 相同但不使用槽位语义。
+	ComponentChargedProjectiles = 47
 	// ComponentOminousBottleAmplifier 是不祥之瓶饮用后不祥之兆的等级
 	// （minecraft:ominous_bottle_amplifier，VarInt 0–4）。
 	ComponentOminousBottleAmplifier = 61
@@ -818,6 +822,36 @@ func (s Stack) WithContainerContents(slots []Stack) Stack {
 	return s.WithComponent(ComponentContainer, dst)
 }
 
+// ChargedProjectiles 解析弩的 charged_projectiles 组件。组件缺失时返回
+// nil 与 ok=true；负载损坏或超出上限时 ok=false（不得当作空列表覆盖）。
+func (s Stack) ChargedProjectiles() ([]Stack, bool) {
+	payload, present := s.Component(ComponentChargedProjectiles)
+	if !present {
+		return nil, true
+	}
+	return readContainerContents(payload, 0)
+}
+
+// WithChargedProjectiles 返回带 charged_projectiles 组件的副本；空列表移除
+// 组件（原版未装填的弩不保留空组件）。
+func (s Stack) WithChargedProjectiles(projectiles []Stack) Stack {
+	filled := false
+	for _, projectile := range projectiles {
+		if !projectile.IsEmpty() {
+			filled = true
+			break
+		}
+	}
+	if !filled {
+		return s.WithoutComponent(ComponentChargedProjectiles)
+	}
+	dst := protocol.AppendVarInt(nil, int32(len(projectiles)))
+	for _, projectile := range projectiles {
+		dst = appendNestedStack(dst, projectile.normalizeTypedComponents())
+	}
+	return s.WithComponent(ComponentChargedProjectiles, dst)
+}
+
 // appendNestedStack 按 protocol.skipItemStackPayload 的结构追加一个嵌套
 // ItemStack：count；count > 0 时依次为 itemId、添加的组件数、组件数据、
 // 移除的组件 ID 数。空堆栈只写 count = 0（OPTIONAL 编码）。
@@ -1124,7 +1158,7 @@ func readNestedStack(payload []byte, offset, depth int) (Stack, int, error) {
 			return Stack{}, offset, fmt.Errorf("invalid nested component %d", id)
 		}
 		offset = end
-		if id == ComponentContainer {
+		if id == ComponentContainer || id == ComponentChargedProjectiles {
 			if _, ok := readContainerContents(payload[start:end], depth+1); !ok {
 				return Stack{}, offset, fmt.Errorf("invalid nested container")
 			}

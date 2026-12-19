@@ -88,8 +88,6 @@ const (
 	evokerSummonVexCount = 3
 
 	// 苦力怕：引信与爆炸。
-	creeperTriggerRange    = 3.0
-	creeperResetRange      = 6.0
 	creeperFuseTicks       = 30
 	creeperExplosionRadius = 3.0
 	// creeperExplosionPower 是爆心最大伤害（按距离线性衰减）。
@@ -1017,6 +1015,8 @@ type mob struct {
 	// Split 防止死亡动画期间重复分裂。
 	Size  int
 	Split bool
+	// SlimeJumpTicks 是史莱姆/岩浆怪下一次跳跃的剩余 tick（Brain 活动）。
+	SlimeJumpTicks int
 	// Saddle 表示可骑乘生物已装备鞍/挽具（猪、快乐恶魂、鹦鹉螺等；
 	// 具体同步方式由各生物分支决定）。
 	Saddle bool
@@ -1110,6 +1110,15 @@ type mob struct {
 	AttackCooldown int
 	// PufferPoisonCooldown 是河豚下一次给附近玩家施加中毒的冷却 tick。
 	PufferPoisonCooldown int
+	// PufferPuffState 是 Pufferfish.DATA_PUFF_STATE（0 未膨胀、1 半膨胀、
+	// 2 全膨胀），由 Brain PANIC 活动推进并同步元数据索引 17。
+	PufferPuffState uint8
+	// DolphinGuideTicks/DolphinGuideX/DolphinGuideZ/DolphinGuidePlayer 是
+	// 玩家喂食生鱼后海豚引路记忆（目标为最近 buried_treasure 中心坐标）。
+	DolphinGuideTicks  int
+	DolphinGuideX      float64
+	DolphinGuideZ      float64
+	DolphinGuidePlayer string
 	// DolphinGraceCooldown 是海豚下一次扫描并刷新“海豚的恩惠”的剩余冷却
 	// tick（见 dolphin.go）；0 表示本 tick 扫描并给附近水中玩家施加效果。
 	DolphinGraceCooldown int
@@ -1296,6 +1305,9 @@ type mob struct {
 	// ShulkerTeleportCooldown 是潜影贝距离下一次可尝试传送的剩余 tick
 	// （受击传送与失支撑传送共用，见 shulker.go）。
 	ShulkerTeleportCooldown int
+	// ShulkerPeek 是 Shulker.DATA_PEEK_ID 的开壳进度（0–100），由 Brain
+	// FIGHT/IDLE 活动推进并在变化时同步元数据。
+	ShulkerPeek byte
 	// RoarCooldown 是劫掠兽咆哮的剩余冷却。
 	RoarCooldown int
 	// SilverfishWakeTicks 是蠹虫“唤醒同伴”的剩余倒计时（原版 daf$b /
@@ -1412,11 +1424,16 @@ type mob struct {
 	// 移动与攻击，结束后自动恢复。
 	AxolotlPlayingDead   bool
 	AxolotlPlayDeadTicks int
+	// AxolotlTargetID 是美西螈 Brain HUNT 活动当前追踪的猎物实体 ID
+	// （0 表示无目标），对应原版 axolotl_always_hostiles / hunt_targets。
+	AxolotlTargetID int32
 	// AxolotlVariant 是美西螈变体（0 lucy、1 wild、2 gold、3 cyan、4 blue）。
-	// 原版在 Axolotl.finalizeSpawn 的生成组数据里从 5 种变体随机选取；
-	// 当前生成路径还没随机（自然生成固定为 0 lucy），只由美西螈桶
-	// 收起/释放往返这个值。
+	// 原版自然生成只在 4 种非蓝色变体中随机；繁殖时若随机 1/1200 命中则
+	// 生成蓝色变体，否则随机继承父母之一；桶收起/释放保留并同步该值。
 	AxolotlVariant uint8
+	// MooshroomVariant 是哞菇变体（0 red、1 brown）；默认红色，繁殖/剪取
+	// 按原版 MushroomCow 规则继承或掉落对应蘑菇。
+	MooshroomVariant uint8
 	// BeeNectar/BeeStay/BeeCooldown/BeeTarget* 是蜜蜂授粉与归巢状态。
 	// BeeTarget 为花朵或蜂巢坐标；BeeStay 表示在蜂巢内停留的剩余 tick。
 	BeeNectar   bool
@@ -1450,6 +1467,38 @@ type mob struct {
 	TargetName string
 	// LifeTicks 是唤魔者召唤的恼鬼剩余寿命（原版 Vex 约 60 秒）。
 	LifeTicks int
+	// Illusioner 法术状态对应原版 IllusionerMirrorSpellGoal /
+	// IllusionerBlindnessSpellGoal / SpellcasterIllager.SpellcasterUseSpellGoal：
+	// mirror/blindness 各自独立冷却，施法期间 spellCastingTickCount 非零并同步
+	// DATA_SPELL_CASTING_ID；warmup 为 adjustedTickDelay(20)=10，到 0 时结算。
+	IllusionerMirrorCooldown    int
+	IllusionerBlindnessCooldown int
+	IllusionerSpellCastTicks    int
+	IllusionerSpellWarmup       int
+	IllusionerSpellID           uint8
+	IllusionerLastBlindTargetID int32
+	// 鱼群 FollowFlockLeaderGoal / AbstractSchoolingFish 状态：LeaderID=0 表示
+	// 非跟随者；SchoolSize 仅领队维护（含自身，初始 1）；PathTicks=5 对应
+	// adjustedTickDelay(10) 的重新寻路间隔。
+	FishSchoolLeaderID      int32
+	FishSchoolSize          int
+	FishSchoolNextJoinTicks int
+	FishSchoolPathTicks     int
+	// SalmonVariant 是 Salmon.DATA_TYPE（0 small / 1 medium / 2 large）。
+	SalmonVariant uint8
+	// ZombieEggBreak 是僵尸踩碎海龟蛋的破坏进度（Phase 2 遗留接线）。
+	ZombieEggBreak zombieTurtleEggBreakState
+	// PhantomTargetX/Y/Z、PhantomAnchor* 与角度/半径/高度/方向对应原版
+	// Phantom.PhantomCircleAroundAnchorGoal 的 moveTargetPoint / anchorPoint /
+	// 盘旋 memory；俯冲阶段由 PhantomAttackPhase 与 PhantomNextSweepTicks 驱动。
+	// PhantomFlags bit0=anchorSet、bit1=orbitActive。
+	PhantomTargetX, PhantomTargetY, PhantomTargetZ float64
+	PhantomAnchorX, PhantomAnchorY, PhantomAnchorZ int32
+	PhantomAngle, PhantomDistance, PhantomHeight   float32
+	PhantomClockwise                               float32
+	PhantomNextSweepTicks                          int32
+	PhantomAttackPhase                             uint8
+	PhantomFlags                                   uint8
 	// RaidCaptain 标记该生物是袭击波次/巡逻队生成的袭击队长（原版
 	// Raider 的 isCaptain）：每个波次只标记一只劫掠者，死亡时给击杀玩家
 	// 施加不祥之兆。该标记通过 Raider.DATA_IS_CAPTAIN 元数据同步给客户端
@@ -1524,6 +1573,9 @@ type mob struct {
 	IronGolemPatrolX, IronGolemPatrolZ float64
 	IronGolemPatrolSet                 bool
 	IronGolemPatrolWait                int
+
+	// AI 是新 Goal/Selector 架构的每生物运行状态；legacy 生物保持 0。
+	AI mobAIState
 }
 
 // armadilloState 是 1.21.11 Armadillo.State 的枚举序号，同时作为
@@ -1816,6 +1868,9 @@ type pendingAttack struct {
 	// 6 点（不参与力量/虚弱修正），击退用原版 push(dx/d²*4, 0.2, dz/d²*4)，
 	// 且不发送近战挥击动画（咆哮由 roarTick 驱动）。
 	roar bool
+	// disablesShield 表示这次命中来自持斧卫道士：正面命中格挡中的玩家时
+	// 先按原版禁用盾牌 5 秒，再结算伤害。
+	disablesShield bool
 }
 
 // pendingArrow 是一次待发射的骷髅箭矢（位置/目标为判定时的快照）。
@@ -1968,6 +2023,11 @@ func (s *Server) tickFrame(players []*session, simulateEntities bool) {
 		s.metrics.tickSamples[index%tickDurationSamples].Store(elapsed.Nanoseconds())
 	}()
 	s.gameTicks.Add(1)
+	for _, player := range players {
+		if player != nil && player.isJoined() {
+			player.awardCustomStat(protocol.CustomStatPlayTime, 1)
+		}
+	}
 	s.tickPlayerEffects(players)
 	s.tickPlayerAttackCharge(players)
 	s.tickPlayerArrowCount(players)
@@ -2538,6 +2598,53 @@ type pendingPandaDrop struct {
 	x, y, z float64
 }
 
+// axolotlOffspringVariant 复刻原版 Axolotl.getBreedOffspring：
+// 先以 1/1200 概率直接产出蓝色变体，否则按 50% 随机继承母亲或父亲的
+// 当前变体（母亲变体字段由调用方传入的 m 提供）。
+func (s *Server) axolotlOffspringVariant(mother, father *mob) uint8 {
+	if s.nextRandom()%1200 == 0 {
+		_ = s.nextRandom() // 原版 b(random) 从单元素集合随机抽取，仍消费一次随机数
+		return axolotlVariantBlue
+	}
+	if s.nextRandom()&1 == 0 {
+		return mother.AxolotlVariant
+	}
+	return father.AxolotlVariant
+}
+
+// mooshroomOffspringVariant 复刻原版 MushroomCow.getOffspringVariant：
+// 双亲同色时以 1/1024 概率翻转为另一色，否则按 50% 继承任一亲代。
+func (s *Server) mooshroomOffspringVariant(mother, father *mob) uint8 {
+	a, b := mother.MooshroomVariant, father.MooshroomVariant
+	if a == b && s.nextRandom()%1024 == 0 {
+		if a == 1 {
+			return 0
+		}
+		return 1
+	}
+	if s.nextRandom()&1 == 0 {
+		return a
+	}
+	return b
+}
+
+// llamaOffspringStrength 复刻原版 Llama.getBreedOffspring 的强度遗传：
+// strength = uniform(1..max(父母强度))，另有 3% 概率再 +1，最终夹到 1..5。
+func (s *Server) llamaOffspringStrength(mother, father *mob) int {
+	parentMax := max(mother.LlamaStrength, father.LlamaStrength)
+	if parentMax < 1 {
+		parentMax = 1
+	}
+	if parentMax > 5 {
+		parentMax = 5
+	}
+	strength := s.nextInt(parentMax) + 1
+	if s.nextRandomFloat24() < 0.03 {
+		strength++
+	}
+	return min(max(strength, 1), 5)
+}
+
 // pandaGeneFromRoll 复刻原版 Panda.Gene.getRandom：先 nextInt(16)，
 // 再按 1 lazy、2 worried、3 playful、4 aggressive、5–8 weak、9–10 brown、
 // 其余 normal 映射。
@@ -2898,6 +3005,7 @@ func (s *Server) tickMobs(players []*session) {
 	// 生成/丢弃需要重入 entityMu，投递要按 containerTransferMu → entityMu
 	// 的顺序获取容器与实体锁。
 	var villageGolemSpawns []pendingVillageGolemSpawn
+	var zombieEggBreaks []pendingZombieTurtleEggBreak
 	var copperPickups []pendingCopperPickup
 	var copperSources []pendingCopperSource
 	var copperDeliveries []pendingCopperDelivery
@@ -2947,6 +3055,8 @@ func (s *Server) tickMobs(players []*session) {
 	// Equipment 包：AllayHeld 与通用 Equipment 分离，拾取/投递/死亡都只在
 	// 锁内排队，解锁后广播。
 	var allayEquipmentPackets []pendingPacket
+	// witherBreaks 承载凋灵阶段破坏的方块位置，解锁后统一 SetBlock/广播。
+	var witherBreaks []pendingWitherBreak
 	// dancePackets 承载 Allay 跳舞元数据的待广播包（状态变化时才发包的表现
 	// 事件）。Parrot 没有 DATA_DANCING 字段，跳舞动画由客户端本地驱动。
 	var dancePackets []pendingPacket
@@ -3075,7 +3185,28 @@ func (s *Server) tickMobs(players []*session) {
 			}
 			if !m.EquipmentDropped && mobHasEquipment(m) {
 				m.EquipmentDropped = true
-				equipmentDrops = append(equipmentDrops, mobEquipmentDrop{dim: m.Dim, x: m.X, y: m.Y, z: m.Z, equipment: m.Equipment})
+				// 原版 Mob.dropCustomDeathLoot：只有玩家击杀时每件装备独立按
+				// 8.5% 基础概率掉落；盔甲架破坏则保留全部掉落。
+				if m.Kind == mobArmorStand {
+					equipmentDrops = append(equipmentDrops, mobEquipmentDrop{dim: m.Dim, x: m.X, y: m.Y, z: m.Z, equipment: m.Equipment})
+				} else if m.HurtByName != "" {
+					var dropped [protocol.EquipmentSlotCount]item.Stack
+					anyDropped := false
+					for slot, stack := range m.Equipment {
+						if stack.IsEmpty() {
+							continue
+						}
+						if s.nextRandom()%1000 < 85 {
+							dropped[slot] = stack
+							anyDropped = true
+						}
+					}
+					if anyDropped {
+						equipmentDrops = append(equipmentDrops, mobEquipmentDrop{
+							dim: m.Dim, x: m.X, y: m.Y, z: m.Z, equipment: dropped,
+						})
+					}
+				}
 			}
 			if m.Kind == mobArmorStand && m.ArmorStandDropStandItem && !m.ArmorStandItemDropped {
 				// ArmorStand.brokenByPlayer：破坏时把带自定义名称的盔甲架物品
@@ -3351,7 +3482,9 @@ func (s *Server) tickMobs(players []*session) {
 		// 视线判定的候选，后续移动/AI 分支复用同一份副本。
 		stats := mobKinds[m.Kind]
 		// 寻找最近的玩家（含旁观者，用于反弃用检查）与最近的可攻击玩家（AI 目标）。
-		// 只有同维度的玩家可见/可攻击该生物。
+		// 只有同维度的玩家可见/可攻击该生物。Goal 迁移生物的挂接点放在公共
+		// 前置逻辑（反弃用、模拟距离、环境/流体、NoAI）之后，保证迁移不会
+		// 绕过这些所有生物共享的结算。
 		var (
 			nearest                 *session
 			nearestDistance         = math.MaxFloat64
@@ -3359,12 +3492,6 @@ func (s *Server) tickMobs(players []*session) {
 			nearestPlayer           *session
 			nearestPlayerDistanceSq = math.MaxFloat64
 			ownerPlayer             *session
-			ownerAttacker           *session
-			ownerAttackDist         = math.MaxFloat64
-			ownerAttackDistSq       = math.MaxFloat64
-			ownerTarget             *session
-			ownerTargetDist         = math.MaxFloat64
-			ownerTargetDistSq       = math.MaxFloat64
 			attackerPlayer          *session
 			attackerDistance        = math.MaxFloat64
 			attackerDistanceSq      = math.MaxFloat64
@@ -3390,19 +3517,6 @@ func (s *Server) tickMobs(players []*session) {
 			}
 			if m.Tamed && m.Owner != "" && target.player.name == m.Owner {
 				ownerPlayer = target.player
-			}
-			// 驯服狼的主人的最近攻击者（玩家）优先级高于普通索敌。
-			if m.Kind == mobWolf && m.Tamed && ownerPlayer != nil && target.attackable &&
-				target.player.entityID == ownerPlayer.lastHurtEntityID.Load() &&
-				s.worldAge.Load()-ownerPlayer.lastHurtAt.Load() <= 200 {
-				ownerAttacker = target.player
-				ownerAttackDistSq = horizontalDistanceSq
-			}
-			if m.Kind == mobWolf && m.Tamed && ownerPlayer != nil && target.attackable &&
-				target.player.entityID == ownerPlayer.lastAttackEntityID.Load() &&
-				s.worldAge.Load()-ownerPlayer.lastAttackAt.Load() <= 200 {
-				ownerTarget = target.player
-				ownerTargetDistSq = horizontalDistanceSq
 			}
 			if m.HurtByName != "" && target.player.name == m.HurtByName && target.attackable &&
 				!(horizontalDistanceSq > 4 && target.invisible) {
@@ -3434,12 +3548,6 @@ func (s *Server) tickMobs(players []*session) {
 		}
 		if nearest != nil {
 			nearestDistance = math.Sqrt(nearestDistanceSq)
-		}
-		if ownerAttacker != nil {
-			ownerAttackDist = math.Sqrt(ownerAttackDistSq)
-		}
-		if ownerTarget != nil {
-			ownerTargetDist = math.Sqrt(ownerTargetDistSq)
 		}
 		if attackerPlayer != nil {
 			attackerDistance = math.Sqrt(attackerDistanceSq)
@@ -3647,8 +3755,9 @@ func (s *Server) tickMobs(players []*session) {
 			s.tickTraderLlamaFollow(s.worldFor(m.Dim), m, &moves, &traderLlamaLinks)
 		}
 		m.tickAllayDuplicationCooldown()
-		if m.Kind == mobCreaking {
-			// 绑定边界、裂纹/无敌计时与注视冻结（原版 Creaking.checkCanMove）。
+		if m.Kind == mobCreaking && m.NoAI {
+			// NoAI 鸣骇者不会进入下方 Brain 挂接点；保留原有绑定/裂纹/注视
+			// 结算，确保既有 NoAI 裂纹计时与心脏联动行为不变。
 			s.tickCreakingHeartBindingLocked(m)
 			if m.Dead {
 				continue
@@ -3661,18 +3770,6 @@ func (s *Server) tickMobs(players []*session) {
 			}
 			if !s.tickCreakingGazeLocked(m, targets) {
 				continue
-			}
-		}
-		if m.Kind == mobPufferfish {
-			// 河豚膨胀时使附近玩家中毒；原版在接触时施加，gmcs 用 2.5 格
-			// 邻近 + 100 tick 冷却近似（客户端膨胀动画未实现）。
-			if m.PufferPoisonCooldown > 0 {
-				m.PufferPoisonCooldown--
-			}
-			if nearestPlayer != nil && playerDistance <= 2.5 && m.PufferPoisonCooldown <= 0 &&
-				nearestPlayer.gameModeID() != uint8(config.GameModeSpectator) {
-				m.PufferPoisonCooldown = 100
-				pufferPoisonTargets = append(pufferPoisonTargets, nearestPlayer)
 			}
 		}
 		if m.Kind == mobDolphin {
@@ -3778,28 +3875,6 @@ func (s *Server) tickMobs(players []*session) {
 			s.tickPandaEating(m, &ageUps)
 		}
 		mobWorld := s.worldFor(m.Dim)
-		// 僵尸鹦鹉螺（1.21.11 ZombieNautilusAi）只主动攻击
-		// #minecraft:nautilus_hostiles（数据包当前仅河豚），且只在水中
-		// 搜索该目标；受到攻击时按 NautilusAi.setAngerTarget 反击
-		// 400 tick。它不会像普通敌对生物那样主动追击附近玩家。
-		if m.Kind == mobZombieNautilus {
-			if handled, moved := s.tickF23ZNautilusHostile(mobWorld, m, stats, targets, &attacks, &envs); handled {
-				if moved {
-					appendMobMove(m, mobWorld, &moves, &insides, &heads)
-				}
-				if m.HurtCooldown > 0 {
-					m.HurtCooldown--
-				}
-				if m.AttackCooldown > 0 {
-					m.AttackCooldown--
-				}
-				continue
-			}
-			// 未找到合法目标时清除通用玩家索敌，保留后面的水生游荡。
-			nearest = nil
-			nearestDistance = math.MaxFloat64
-			m.TargetName = ""
-		}
 		if m.Kind == mobCopperGolem && s.tickCopperGolemWeathering(
 			mobWorld, m, s.worldAge.Load(), &envs, &copperStatues) {
 			// 原版 turnToStatue 在移除实体前掉落装备；CopperHeld 是 gmcs 的
@@ -3924,32 +3999,6 @@ func (s *Server) tickMobs(players []*session) {
 			}
 			continue
 		}
-		// 原版 Axolotl 装死时 AxolotlMoveControl/AxolotlLookControl 不 tick：
-		// 停止游荡、逃跑、寻路与看向目标，保留环境/受击结算。
-		if m.Kind == mobAxolotl && m.AxolotlPlayingDead {
-			m.PanicTicks = 0
-			m.WanderTicks = 0
-			m.Path = nil
-			m.PathStep = 0
-			if m.HurtCooldown > 0 {
-				m.HurtCooldown--
-			}
-			if m.AttackCooldown > 0 {
-				m.AttackCooldown--
-			}
-			continue
-		}
-		if m.Kind == mobFrog {
-			if s.tickFrogTongue(m, mobWorld, stats, &froglightDrops, &removals, &ageUps, &moves, &insides, &heads) {
-				if m.HurtCooldown > 0 {
-					m.HurtCooldown--
-				}
-				if m.AttackCooldown > 0 {
-					m.AttackCooldown--
-				}
-				continue
-			}
-		}
 		// 求偶与繁殖：喂食后的成年动物会靠近同类求偶个体，接触后生成幼年
 		// 个体（原版 BreedGoal + Animal.spawnChildFromBreeding）。
 		// HappyGhast.canFallInLove 恒为 false，即使命令/NBT 写入了 InLove
@@ -3978,10 +4027,19 @@ func (s *Server) tickMobs(players []*session) {
 								dim: m.Dim, x: birthX, y: m.Y, z: birthZ, main: main, hidden: hidden,
 							})
 						} else {
-							births = append(births, pendingBirth{
+							birth := pendingBirth{
 								dim: m.Dim, kind: m.Kind,
 								x: birthX, y: m.Y, z: birthZ,
-							})
+							}
+							switch m.Kind {
+							case mobAxolotl:
+								birth.axolotlVariant = s.axolotlOffspringVariant(m, partner)
+							case mobMooshroom:
+								birth.mooshroomVariant = s.mooshroomOffspringVariant(m, partner)
+							case mobLlama, mobTraderLlama:
+								birth.llamaStrength = s.llamaOffspringStrength(m, partner)
+							}
+							births = append(births, birth)
 						}
 						ageUps = append(ageUps,
 							pendingPacket{dim: m.Dim, packet: protocol.EncodeEntityEvent(m.ID, protocol.EntityEventLove), x: m.X, z: m.Z},
@@ -4038,100 +4096,9 @@ func (s *Server) tickMobs(players []*session) {
 			}
 		}
 		if stats.stationary {
-			// 固定结构实体（潜影贝等）不执行寻路/游荡；潜影贝仍会开壳射击。
-			if m.Kind == mobShulker {
-				// 失去支撑（附着方块被破坏）时周期性尝试传送到可站立位置。
-				if s.tickShulkerTeleport(mobWorld, m) {
-					appendMobMove(m, mobWorld, &moves, &insides, &heads)
-				}
-				if nearest != nil && nearestDistance <= 16 {
-					px, py, pz, _, _ := nearest.playerPosition()
-					if attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz) {
-						m.Yaw = float32(math.Atan2(-(px-m.X), pz-m.Z) * 180 / math.Pi)
-						if m.ShootCooldown > 0 {
-							m.ShootCooldown--
-						}
-						if m.ShootCooldown <= 0 {
-							m.ShootCooldown = skeletonShootCooldown
-							shulkerShots = append(shulkerShots, pendingShulkerShot{
-								dim: m.Dim, x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
-								target: nearest,
-							})
-						}
-					}
-				}
-			}
-			if m.HurtCooldown > 0 {
-				m.HurtCooldown--
-			}
-			continue
-		}
-		// 铁傀儡主动寻找敌对生物（原版 IronGolem 的 ActiveTargetGoal：
-		// 排除苦力怕/其他傀儡，且不需要先被激怒）；正在威胁村民的敌对生物
-		// 优先（原版 DefendVillageTargetGoal，见 ironGolemTargetLocked）。
-		if m.Kind == mobIronGolem {
-			if target := s.ironGolemTargetLocked(m); target != nil {
-				tx, ty, tz := target.X, target.Y, target.Z
-				distance := math.Hypot(tx-m.X, tz-m.Z)
-				if distance <= 2.2 && math.Abs(ty-m.Y) <= 2 {
-					if m.AttackCooldown > 0 {
-						m.AttackCooldown--
-					}
-					if m.AttackCooldown <= 0 && attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, tx, ty+mobEyeHeight, tz) {
-						m.AttackCooldown = mobAttackCooldown
-						m.Yaw = float32(math.Atan2(-(tx-m.X), tz-m.Z) * 180 / math.Pi)
-						var env mobEnvironment
-						s.damageMobFrom(m, target, stats.damage, s.mobAttackDamageTypeID, &env)
-						envs = append(envs, env)
-					}
-				} else {
-					s.navigateMob(mobWorld, m, tx, ty, tz, stats.walkSpeed)
-				}
-				if m.HurtCooldown > 0 {
-					m.HurtCooldown--
-				}
-				continue
-			}
-		}
-		// 雪傀儡同样会向敌对生物投掷雪球；箭矢碰撞已支持生物目标，
-		// 因此不需要额外投射物类型。
-		if m.Kind == mobSnowGolem {
-			if target := s.nearestHostileMobLocked(m); target != nil {
-				tx, ty, tz := target.X, target.Y, target.Z
-				distance := math.Hypot(tx-m.X, tz-m.Z)
-				if distance >= 2 && distance <= 12 &&
-					attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, tx, ty+mobEyeHeight, tz) {
-					if m.ShootCooldown > 0 {
-						m.ShootCooldown--
-					}
-					if m.ShootCooldown <= 0 {
-						m.ShootCooldown = skeletonShootCooldown
-						arrows = append(arrows, pendingArrow{
-							mobID: m.ID, dim: m.Dim,
-							x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
-							targetX: tx, targetY: ty + 1.0, targetZ: tz, damage: 1,
-							typeID: s.snowballTypeID, speed: 0.8, name: "a snowball", noDrop: true,
-						})
-					}
-				} else if distance < 2 {
-					s.moveMobAway(mobWorld, m, tx, tz, stats.walkSpeed)
-				} else {
-					s.navigateMob(mobWorld, m, tx, ty, tz, stats.walkSpeed)
-				}
-				if m.HurtCooldown > 0 {
-					m.HurtCooldown--
-				}
-				continue
-			}
-		}
-		// 驯服狼保护主人：主人最近被生物攻击时优先攻击该生物；否则
-		// 攻击主人附近 10 格内的敌对生物（原版 OwnerHurtByTargetGoal +
-		// DefendOwnerGoal 的简化）。狼仍不会主动攻击玩家。
-		if m.Kind == mobWolf && m.Tamed && ownerPlayer != nil {
-			if handled, moved := s.tickWolfDefense(mobWorld, m, ownerPlayer, stats, &envs); handled {
-				if moved {
-					appendMobMove(m, mobWorld, &moves, &insides, &heads)
-				}
+			// Brain 驱动的固定实体（如潜影贝）在下方统一挂接点接管；
+			// 未迁移的固定实体仍保留旧的无 AI 分支。
+			if mobAISpecs[m.Kind].tick == nil {
 				if m.HurtCooldown > 0 {
 					m.HurtCooldown--
 				}
@@ -4157,95 +4124,6 @@ func (s *Server) tickMobs(players []*session) {
 				}
 			}
 		}
-		// 蜘蛛在白天（非夜晚）且未被激怒时保持中立；夜间或受击后敌对。
-		// 原版 Spider 还要求光照/亮度判定，这里用昼夜近似，洞穴蜘蛛不适用。
-		if m.Kind == mobSpider && !m.Angry && !s.isNight() {
-			nearest = nil
-		}
-		// 被动生物只游荡；猪灵未被激怒时保持中立；末影人未被激怒
-		// （被注视/受击）时同样不索敌。
-		neutral := mobNeutralUntilProvoked(m.Kind) && !m.Angry
-		if m.Kind == mobPanda && pandaVariant(m) == pandaGeneAggressive {
-			neutral = false // aggressive 变体的熊猫主动攻击玩家
-		}
-		if stats.passive || neutral {
-			nearest = nil
-		}
-		if m.Kind == mobEnderman && !m.Angry {
-			if nearest != nil && playerLooksAtMob(nearest, m) {
-				m.Angry = true
-			} else {
-				nearest = nil
-			}
-		}
-		// 主人被玩家攻击：驯服狼把该玩家设为当前目标，并进入激怒状态，
-		// 避免后面的中性生物清除逻辑把目标清空。
-		if ownerAttacker != nil && ownerAttackDist <= stats.followRange {
-			nearest = ownerAttacker
-			nearestDistance = ownerAttackDist
-			m.Angry = true
-		} else if ownerTarget != nil && ownerTargetDist <= stats.followRange {
-			nearest = ownerTarget
-			nearestDistance = ownerTargetDist
-			m.Angry = true
-		}
-		if nearest != nil {
-			m.TargetName = nearest.name
-		} else {
-			m.TargetName = ""
-		}
-		attemptedMove := false
-		moved := false
-		// 苦力怕躲避猫/豹猫（原版 Creeper 的 AvoidEntityGoal(Cat/Ocelot,
-		// 6.0) 近似）：在攻击/引信逻辑之前接管本 tick，避免同一 tick 又
-		// 朝玩家追击。已点燃的苦力怕由 helper 跳过，保留既有引信行为。
-		if moved, handled := s.tickCreeperAvoidCats(mobWorld, m, stats); handled {
-			if moved {
-				appendMobMove(m, mobWorld, &moves, &insides, &heads)
-			}
-			if m.HurtCooldown > 0 {
-				m.HurtCooldown--
-			}
-			if m.AttackCooldown > 0 {
-				m.AttackCooldown--
-			}
-			continue
-		}
-		// 已驯服且未坐下的宠物跟随主人（原版 FollowOwnerGoal 的简化版）。
-		// 鹦鹉螺是 TamableAnimal 但原版没有 FollowOwnerGoal；驯服只用于
-		// 打开背包/骑乘，因此不套用宠物跟随。
-		if m.Tamed && !m.Sitting && ownerPlayer != nil && isTamableMob(m.Kind) &&
-			m.Kind != mobZombieNautilus {
-			ox, _, oz, _, _ := ownerPlayer.playerPosition()
-			if distance := math.Hypot(ox-m.X, oz-m.Z); distance > 3 {
-				attemptedMove = true
-				moved = s.navigateMob(mobWorld, m, ox, m.Y, oz, stats.walkSpeed)
-			}
-		}
-		// 未信任的豹猫躲避附近玩家（原版 Ocelot 的 AvoidEntityGoal 简化）；
-		// 信任后的豹猫不再躲避，见 handleInteract 的喂食分支。
-		if handled, moved := s.tickOcelotAvoid(mobWorld, m, targets, stats); handled {
-			if moved {
-				appendMobMove(m, mobWorld, &moves, &insides, &heads)
-			}
-			if m.HurtCooldown > 0 {
-				m.HurtCooldown--
-			}
-			if m.AttackCooldown > 0 {
-				m.AttackCooldown--
-			}
-			continue
-		}
-		// 僵尸家族会主动攻击村民/傀儡（原版 Zombie 的 NearestAttackableTargetGoal）。
-		if handled, moved := s.tickZombiePrey(mobWorld, m, stats, targets, &envs); handled {
-			if moved {
-				appendMobMove(m, mobWorld, &moves, &insides, &heads)
-			}
-			if m.HurtCooldown > 0 {
-				m.HurtCooldown--
-			}
-			continue
-		}
 		// 灾厄村民会主动攻击村民/流浪商人/铁傀儡（原版 Raider 的
 		// NearestAttackableTargetGoal；袭击波次同样复用该路径）。
 		if handled, moved := s.tickRaiderPrey(mobWorld, m, stats, targets, &envs); handled {
@@ -4257,804 +4135,56 @@ func (s *Server) tickMobs(players []*session) {
 			}
 			continue
 		}
-		// 成年猪灵狩猎疣猪兽（原版 PiglinAi 的 HUNTING 活动；猪灵蛮兵
-		// 的目标集合不同，未纳入）。
-		if handled, moved := s.tickPiglinHunt(mobWorld, m, stats, targets, &envs); handled {
-			if moved {
-				appendMobMove(m, mobWorld, &moves, &insides, &heads)
+		// Phase 1 opt-in Goal 挂接点：到这里为止的公共前置逻辑（反弃用、
+		// 模拟距离、目标快照、环境/流体/气泡柱、NoAI 与生物专属前置行为）
+		// 已经完成；Goal 生物在这里接管 AI，并跳过 legacy 目标选择/行为。
+		if spec := mobAISpecs[m.Kind]; spec.tick != nil {
+			ctx := s.resetAIContext(m, mobWorld, targets, stats)
+			ctx.players = players
+			ctx.fluidMoved = fluidMoved
+			ctx.q = aiQueues{
+				attacks: attacks, arrows: arrows, potions: potions,
+				summons: summons, fangs: fangs, priming: priming,
+				explosions: explosions, moves: moves, heads: heads,
+				insides: insides, envs: envs, removals: removals,
+				ageUps: ageUps, froglightDrops: froglightDrops, snifferDigs: snifferDigs,
+				doorBreakPackets: doorBreakPackets, zombieDoorBreaks: zombieDoorBreaks,
+				allayPickups: allayPickups, allayEquipmentPacket: allayEquipmentPackets,
+				sonicBooms:           sonicBooms,
+				shulkerShots:         shulkerShots,
+				witherBreaks:         witherBreaks,
+				pufferPoison:         pufferPoisonTargets,
+				copperPickups:        copperPickups,
+				copperSources:        copperSources,
+				copperDeliveries:     copperDeliveries,
+				zombieEggBreaks:      zombieEggBreaks,
+				endermanCarryChanges: endermanCarryChanges, endermanBlockPlaces: endermanBlockPlaces,
 			}
-			if m.HurtCooldown > 0 {
-				m.HurtCooldown--
-			}
+			spec.tick(ctx)
+			attacks, arrows, potions = ctx.q.attacks, ctx.q.arrows, ctx.q.potions
+			summons, fangs, priming = ctx.q.summons, ctx.q.fangs, ctx.q.priming
+			explosions = ctx.q.explosions
+			moves, heads, insides = ctx.q.moves, ctx.q.heads, ctx.q.insides
+			envs = ctx.q.envs
+			removals = ctx.q.removals
+			ageUps = ctx.q.ageUps
+			froglightDrops = ctx.q.froglightDrops
+			snifferDigs = ctx.q.snifferDigs
+			doorBreakPackets = ctx.q.doorBreakPackets
+			zombieDoorBreaks = ctx.q.zombieDoorBreaks
+			allayPickups = ctx.q.allayPickups
+			allayEquipmentPackets = ctx.q.allayEquipmentPacket
+			sonicBooms = ctx.q.sonicBooms
+			shulkerShots = ctx.q.shulkerShots
+			witherBreaks = ctx.q.witherBreaks
+			pufferPoisonTargets = ctx.q.pufferPoison
+			copperPickups = ctx.q.copperPickups
+			copperSources = ctx.q.copperSources
+			copperDeliveries = ctx.q.copperDeliveries
+			zombieEggBreaks = ctx.q.zombieEggBreaks
+			endermanCarryChanges = ctx.q.endermanCarryChanges
+			endermanBlockPlaces = ctx.q.endermanBlockPlaces
 			continue
-		}
-		if nearest != nil && nearestDistance <= stats.followRange {
-			px, py, pz, _, _ := nearest.playerPosition()
-			switch m.Kind {
-			case mobDrowned:
-				if !mobHoldsTrident(m) || s.tridentTypeID == 0 {
-					// 无三叉戟：按普通近战处理。
-					inAttack := nearestDistance <= mobAttackRange && math.Abs(py-m.Y) < mobAttackVerticalRange
-					clear := inAttack && attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
-					if clear && !m.WasInRange && m.AttackCooldown < mobAttackWindupTicks {
-						m.AttackCooldown = mobAttackWindupTicks
-					}
-					m.WasInRange = clear
-					if clear && m.AttackCooldown <= 0 {
-						m.AttackCooldown = mobAttackCooldown
-						attacks = append(attacks, pendingAttack{
-							mobID: m.ID, dim: m.Dim, player: nearest, damage: stats.damage,
-							name: stats.name, kind: m.Kind, x: m.X, y: m.Y, z: m.Z, source: m,
-						})
-					} else if !clear {
-						attemptedMove = true
-						moved = s.navigateMob(mobWorld, m, px, py, pz, stats.walkSpeed)
-					}
-					break
-				}
-				fallthrough
-			case mobSkeleton, mobStray, mobBogged, mobPillager, mobParched:
-				minRange, maxRange := skeletonMinRange, skeletonMaxRange
-				damageName, typeID, itemID := "", int32(0), int32(0)
-				speed := 0.0
-				cooldown := skeletonShootCooldown
-				if m.Kind == mobDrowned {
-					minRange, maxRange = 3.0, 10.0
-					speed = 1.5
-					damageName, typeID, itemID = "a trident", s.tridentTypeID, tridentItemID()
-				}
-				if m.Kind == mobParched {
-					// Parched 继承 AbstractSkeleton 的 RangedBowAttackGoal
-					// （攻击半径 15）；它没有骷髅分支的贴脸后退近似。
-					minRange, maxRange = 0, 15.0
-					cooldown = parchedShootCooldown(s.difficultyID())
-				}
-				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
-				switch {
-				case clear && nearestDistance >= minRange && nearestDistance <= maxRange:
-					// 在射程内且视线通畅：站定射击（转向目标）。
-					m.Yaw = float32(math.Atan2(-(px-m.X), pz-m.Z) * 180 / math.Pi)
-					if m.ShootCooldown > 0 {
-						m.ShootCooldown--
-					}
-					if m.ShootCooldown <= 0 {
-						m.ShootCooldown = cooldown
-						arrows = append(arrows, pendingArrow{
-							mobID: m.ID, dim: m.Dim, player: nearest,
-							x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
-							targetX: px, targetY: py + 1.0, targetZ: pz, damage: stats.damage,
-							potionID: strayArrowPotion(m.Kind), poisonTicks: strayArrowPoisonTicks(m.Kind),
-							weaknessTicks: parchedArrowWeaknessTicksFor(m.Kind),
-							typeID:        typeID, itemID: itemID,
-							speed: speed, name: damageName,
-						})
-					}
-				case clear && nearestDistance < minRange:
-					// 玩家贴脸：后退保持距离。
-					attemptedMove = true
-					moved = s.moveMobAway(mobWorld, m, px, pz, stats.walkSpeed)
-				default:
-					attemptedMove = true
-					moved = s.navigateMob(mobWorld, m, px, py, pz, stats.walkSpeed)
-				}
-			case mobWitch:
-				// 饮用期间移动速度为 0（原版 "Drinking speed penalty"，见
-				// witchDrinkSpeedScale）：既不后退也不追击，但仍照常消耗远程
-				// 攻击冷却（原版 performRangedAttack 在饮用时早退）。
-				walkSpeed := stats.walkSpeed * witchDrinkSpeedScale(m)
-				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
-				if clear && nearestDistance >= 3 && nearestDistance <= 10 {
-					m.Yaw = float32(math.Atan2(-(px-m.X), pz-m.Z) * 180 / math.Pi)
-					if m.ShootCooldown > 0 {
-						m.ShootCooldown--
-					}
-					if m.ShootCooldown <= 0 {
-						m.ShootCooldown = skeletonShootCooldown
-						// 原版 daj.a(chl,float) 开头在 isDrinkingPotion() 为 true 时
-						// 直接返回：自饮期间不投掷。原版 RangedAttackGoal 无论
-						// performRangedAttack 是否早退都会重置 attackTime，因此这里的
-						// 冷却也照常重置。
-						if m.WitchDrinkTicks == 0 {
-							targetHealth, _, _ := nearest.healthStatus()
-							dx, dy, dz := px-m.X, py+1.0-(m.Y+mobEyeHeight), pz-m.Z
-							distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
-							if distance > 1e-3 {
-								const speed = 0.5
-								target := aiWitchAttackTarget{
-									health: targetHealth, distance: nearestDistance,
-									hasPoison:   nearest.hasEffect(registry.MobEffectPoison),
-									hasSlowness: nearest.hasEffect(registry.MobEffectSlowness),
-									hasWeakness: nearest.hasEffect(registry.MobEffectWeakness),
-								}
-								// 原版 nextFloat()<0.25 只在真正进入虚弱分支时消耗：
-								// 距离<=3 排除缓慢分支，生命<8 或已中毒排除中毒分支。
-								weaknessRoll := 100
-								if target.distance <= 3 && !target.hasWeakness &&
-									(target.health < 8 || target.hasPoison) {
-									weaknessRoll = s.nextInt(100)
-								}
-								potions = append(potions, pendingPotion{
-									dim: m.Dim, x: m.X + dx/distance, y: m.Y + mobEyeHeight, z: m.Z + dz/distance,
-									vx: dx / distance * speed, vy: dy / distance * speed, vz: dz / distance * speed,
-									potionID: aiWitchAttackPotion(target, weaknessRoll), itemID: splashPotionItemID(),
-								})
-							}
-						}
-					}
-				} else if walkSpeed > 0 && clear && nearestDistance < 3 {
-					attemptedMove = true
-					moved = s.moveMobAway(mobWorld, m, px, pz, walkSpeed)
-				} else if walkSpeed > 0 {
-					attemptedMove = true
-					moved = s.navigateMob(mobWorld, m, px, py, pz, walkSpeed)
-				}
-			case mobLlama:
-				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
-				if clear && nearestDistance >= 2 && nearestDistance <= 12 {
-					if m.ShootCooldown > 0 {
-						m.ShootCooldown--
-					}
-					if m.ShootCooldown <= 0 {
-						m.ShootCooldown = skeletonShootCooldown
-						arrows = append(arrows, pendingArrow{
-							mobID: m.ID, dim: m.Dim, player: nearest,
-							x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
-							targetX: px, targetY: py + 1.0, targetZ: pz, damage: stats.damage,
-							typeID: s.llamaSpitTypeID, speed: 0.7, name: "a llama spit", noDrop: true,
-						})
-					}
-					break
-				}
-				fallthrough
-			case mobSnowGolem:
-				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
-				if clear && nearestDistance >= 2 && nearestDistance <= 12 {
-					if m.ShootCooldown > 0 {
-						m.ShootCooldown--
-					}
-					if m.ShootCooldown <= 0 {
-						m.ShootCooldown = skeletonShootCooldown
-						arrows = append(arrows, pendingArrow{
-							mobID: m.ID, dim: m.Dim, player: nearest,
-							x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
-							targetX: px, targetY: py + 1.0, targetZ: pz, damage: 1,
-							typeID: s.snowballTypeID, speed: 0.8, name: "a snowball", noDrop: true,
-						})
-					}
-					break
-				}
-				fallthrough
-			case mobWarden:
-				// 监守者愤怒随近距离玩家增加；愤怒分档见 warden.go 的
-				// wardenAngerLevelFor（39/79 分界）。只有 ANGRY（>= 80）才施加黑暗，
-				// 射程外每 20 tick 衰减 1 点并夹在 [0, 150]。
-				if nearestDistance <= 16 {
-					m.WardenAnger = wardenSetAnger(m.WardenAnger + wardenAngerGainNearby)
-					if wardenAngerLevelFor(m.WardenAnger) == wardenAngerAngry {
-						if m.WardenDarknessCooldown > 0 {
-							m.WardenDarknessCooldown--
-						} else {
-							m.WardenDarknessCooldown = 200
-							if packet := nearest.applyEffect(registry.MobEffectDarkness, 200, 0, false); packet != nil {
-								nearest.tryWrite(packet)
-							}
-						}
-					}
-				} else if m.WardenAnger > 0 && s.worldAge.Load()%wardenAngerDecayInterval == 0 {
-					m.WardenAnger = wardenDecayAnger(m.WardenAnger)
-				}
-				// 声波：射程内蓄力 34 tick 后发射，发射后 100 tick 周期内不再发射
-				// （见 warden.go 的常量注释）。倒计时只在射程内推进，射程外保留
-				// 已累积的蓄力进度。原版 SonicBoom 是声波，不要求视线畅通，
-				// 隔着方块也能命中；近战仍走下面的 default 分支做视线判定。
-				if wardenSonicBoomInRange(nearestDistance, py-m.Y) {
-					if m.ShootCooldown > 0 {
-						m.ShootCooldown--
-					}
-					if m.ShootCooldown <= 0 {
-						m.ShootCooldown = wardenSonicBoomCycleTicks
-						sonicBooms = append(sonicBooms, pendingSonicBoom{
-							mobID: m.ID, dim: m.Dim, player: nearest,
-							x: px, y: py, z: pz,
-							damage: wardenSonicBoomDamage, name: "a sonic boom",
-							damageTypeID: wardenSonicBoomDamageTypeID(s.magicDamageTypeID),
-							darkness:     true,
-						})
-					}
-					break
-				}
-				fallthrough
-			case mobPhantom, mobVex, mobBee:
-				// 已失去螫针的蜜蜂不再攻击（蜇刺后约 1 秒内死亡）。
-				inRange := nearestDistance <= 2.2 && math.Abs(py-m.Y) <= 2 &&
-					!(m.Kind == mobBee && m.BeeStung)
-				if inRange && !m.WasInRange && m.AttackCooldown < mobAttackWindupTicks {
-					m.AttackCooldown = mobAttackWindupTicks
-				}
-				m.WasInRange = inRange
-				if inRange && m.AttackCooldown <= 0 {
-					m.AttackCooldown = mobAttackCooldown
-					if m.Kind == mobBee {
-						// 蜇刺后失去螫针，倒计时由 tickBeeStinger 推进。
-						m.beeSting()
-					}
-					attacks = append(attacks, pendingAttack{
-						mobID: m.ID, dim: m.Dim, player: nearest, damage: stats.damage,
-						name: stats.name, kind: m.Kind, x: m.X, y: m.Y, z: m.Z, source: m,
-					})
-				} else if !inRange {
-					attemptedMove = true
-					if m.Kind == mobPhantom {
-						moved = s.moveFlyingMobTowardWorld(mobWorld, m, px, py+1, pz, stats.walkSpeed)
-					} else {
-						moved = s.moveFlyingMobToward(m, px, py+1, pz, stats.walkSpeed)
-					}
-				}
-			case mobGuardian, mobElderGuardian:
-				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
-				if clear && nearestDistance <= 20 {
-					if m.ShootCooldown > 0 {
-						m.ShootCooldown--
-					}
-					if m.ShootCooldown <= 0 {
-						m.ShootCooldown = skeletonShootCooldown
-						beamDamage := float32(8)
-						miningFatigue := true
-						if m.Kind == mobGuardian {
-							beamDamage = 4
-							miningFatigue = false
-						}
-						sonicBooms = append(sonicBooms, pendingSonicBoom{
-							mobID: m.ID, dim: m.Dim, player: nearest,
-							x: px, y: py, z: pz, damage: beamDamage, name: "a guardian beam",
-							damageTypeID: s.magicDamageTypeID, miningFatigue: miningFatigue,
-						})
-					}
-					break
-				}
-				fallthrough
-			case mobWither:
-				if m.WitherBreakTicks <= 0 {
-					s.witherBreakAround(mobWorld, m)
-					m.WitherBreakTicks = 20
-				} else {
-					m.WitherBreakTicks--
-				}
-				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
-				// 阶段 1/2 缩短凋灵头颅冷却（原版护甲阶段的狂暴化近似）。
-				phase := witherPhase(m.Health)
-				if phase >= 1 && !m.WitherSummoned {
-					m.WitherSummoned = true
-					for i := 0; i < 3; i++ {
-						summons = append(summons, pendingSummon{
-							dim: m.Dim, x: m.X + float64(i-1), y: m.Y, z: m.Z,
-							kind: mobWitherSkeleton,
-						})
-					}
-				}
-				cooldown := skeletonShootCooldown
-				if phase >= 1 {
-					cooldown = 30
-				}
-				if phase >= 2 {
-					cooldown = 20
-				}
-				if clear && nearestDistance >= 4 && nearestDistance <= 30 {
-					if m.ShootCooldown > 0 {
-						m.ShootCooldown--
-					}
-					if m.ShootCooldown <= 0 {
-						m.ShootCooldown = cooldown
-						arrows = append(arrows, pendingArrow{
-							mobID: m.ID, dim: m.Dim, player: nearest,
-							x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
-							targetX: px, targetY: py + 1.0, targetZ: pz, damage: 8,
-							typeID: s.witherSkullTypeID, speed: 0.6, name: "a wither skull",
-							noDrop: true, witherSkull: true,
-						})
-					}
-					break
-				}
-				fallthrough
-			case mobEvoker:
-				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
-				if clear && nearestDistance >= 2 && nearestDistance <= 12 {
-					if m.ShootCooldown > 0 {
-						m.ShootCooldown--
-					}
-					if m.ShootCooldown <= 0 {
-						m.ShootCooldown = skeletonShootCooldown
-						if s.evokerFangTypeID == 0 {
-							// 注册表缺少尖牙实体时退回即时伤害。
-							sonicBooms = append(sonicBooms, pendingSonicBoom{
-								mobID: m.ID, dim: m.Dim, player: nearest,
-								x: px, y: py, z: pz, damage: evokerFangDamage, name: "Evoker Fangs",
-								damageTypeID: s.magicDamageTypeID,
-							})
-						} else {
-							fangs = append(fangs, pendingEvokerFang{
-								dim: m.Dim, x: m.X, y: m.Y, z: m.Z, target: nearest,
-								ownerID: m.ID, ownerName: mobKinds[m.Kind].name,
-							})
-						}
-					}
-					if m.SummonCooldown > 0 {
-						m.SummonCooldown--
-					}
-					if m.SummonCooldown <= 0 {
-						// 10 秒召唤冷却（原版 Evoker 召唤间隔近似）。
-						m.SummonCooldown = 200
-						// 原版 16 格内已有 8 只及以上恼鬼时不施放召唤法术；gmcs 仍重置
-						// 冷却，避免每 tick 扫描恼鬼表（近似）。
-						if s.evokerCanSummonVexLocked(m) {
-							for i := 0; i < evokerSummonVexCount; i++ {
-								summons = append(summons, pendingSummon{dim: m.Dim, x: m.X, y: m.Y, z: m.Z, kind: mobVex})
-							}
-						}
-					}
-					break
-				}
-				// 视线受阻或超出召唤范围：寻路接近；唤魔者不进入旋风人分支，
-				// 避免非旋风人生物发射风弹。
-				attemptedMove = true
-				moved = s.navigateMob(mobWorld, m, px, py, pz, stats.walkSpeed)
-			case mobBreeze:
-				// 风弹间隔与原版 Brain 记忆一致地每 tick 递减，与是否在射程内无关。
-				if m.ShootCooldown > 0 {
-					m.ShootCooldown--
-				}
-				// 玩家贴脸时旋风人先向上跳跃拉开距离；服务端用一次位置
-				// 上移近似原版 Breeze 的跳跃，下一 tick 由重力/地面吸附回落。
-				if nearestDistance < breezeShootMinRange && m.LeapCooldown <= 0 {
-					m.LeapCooldown = 40
-					dx, dz := m.X-px, m.Z-pz
-					if distance := math.Hypot(dx, dz); distance > 1e-3 && mobWorld != nil {
-						targetX := m.X + dx/distance*1.5
-						targetZ := m.Z + dz/distance*1.5
-						// 原版 Breeze 的 LongJump 会选择不会被方块阻挡的跳跃落点；
-						// gmcs 不做完整落点搜索，只拒绝跳进实心方块（否则会穿模），
-						// 被挡住时改为原地向上跳。
-						if s.insideBorder(targetX, targetZ) &&
-							!mobWorld.Collides(mobBox(targetX, m.Y+1.5, targetZ)) {
-							m.X, m.Z = targetX, targetZ
-						}
-					}
-					m.Y += 1.5
-					m.Yaw = float32(math.Atan2(-(m.X-px), m.Z-pz) * 180 / math.Pi)
-					moved = true
-					break
-				}
-				if m.LeapCooldown > 0 {
-					m.LeapCooldown--
-				}
-				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
-				switch {
-				case clear && nearestDistance <= breezeShootRange:
-					m.Yaw = float32(math.Atan2(-(px-m.X), pz-m.Z) * 180 / math.Pi)
-					if m.ShootCooldown <= 0 {
-						m.ShootCooldown = breezeShootCooldown
-						arrows = append(arrows, pendingArrow{
-							mobID: m.ID, dim: m.Dim, player: nearest,
-							x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
-							targetX: px, targetY: py + 1.0, targetZ: pz, damage: stats.damage,
-							typeID: s.breezeWindChargeTypeID, speed: breezeWindChargeSpeed,
-							name: "a wind charge", noDrop: true, windCharge: true,
-						})
-					}
-				case nearestDistance < breezeShootMinRange:
-					attemptedMove = true
-					moved = s.moveMobAway(mobWorld, m, px, pz, stats.walkSpeed)
-				default:
-					// 视线受阻或超出射程：滑行接近目标；旋风人不再复用烈焰人
-					// 分支，避免发射小火球。
-					attemptedMove = true
-					moved = s.navigateMob(mobWorld, m, px, py, pz, stats.walkSpeed)
-				}
-			case mobBlaze:
-				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
-				switch {
-				case clear && nearestDistance >= 4 && nearestDistance <= 24:
-					m.Yaw = float32(math.Atan2(-(px-m.X), pz-m.Z) * 180 / math.Pi)
-					if m.ShootCooldown > 0 {
-						m.ShootCooldown--
-					}
-					if m.ShootCooldown <= 0 {
-						m.ShootCooldown = skeletonShootCooldown
-						arrows = append(arrows, pendingArrow{
-							mobID: m.ID, dim: m.Dim, player: nearest,
-							x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
-							targetX: px, targetY: py + 1.0, targetZ: pz, damage: stats.damage,
-							typeID: s.smallFireballTypeID, speed: 0.7, name: "a fireball",
-							flame: true, noDrop: true,
-						})
-					}
-				case clear && nearestDistance < 4:
-					attemptedMove = true
-					moved = s.moveMobAway(mobWorld, m, px, pz, stats.walkSpeed)
-				default:
-					attemptedMove = true
-					moved = s.navigateMob(mobWorld, m, px, py, pz, stats.walkSpeed)
-				}
-			case mobGhast:
-				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
-				switch {
-				case clear && nearestDistance >= 8 && nearestDistance <= 32:
-					m.Yaw = float32(math.Atan2(-(px-m.X), pz-m.Z) * 180 / math.Pi)
-					if m.ShootCooldown > 0 {
-						m.ShootCooldown--
-					}
-					if m.ShootCooldown <= 0 {
-						m.ShootCooldown = skeletonShootCooldown
-						arrows = append(arrows, pendingArrow{
-							mobID: m.ID, dim: m.Dim, player: nearest,
-							x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
-							targetX: px, targetY: py + 1.0, targetZ: pz, damage: stats.damage,
-							typeID: s.largeFireballTypeID, speed: 0.4, name: "a fireball",
-							flame: true, noDrop: true, explode: true,
-						})
-					}
-				default:
-					// 恶魂是飞行生物，不能使用地表寻路；用三维空气路径绕开方块。
-					attemptedMove = true
-					moved = s.moveFlyingMobTowardWorld(mobWorld, m, px, py+1, pz, stats.walkSpeed)
-				}
-			case mobCreeper:
-				clear := nearestDistance <= creeperResetRange && math.Abs(py-m.Y) < 3 &&
-					attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
-				if clear && nearestDistance <= creeperTriggerRange {
-					if m.Fuse == 0 {
-						priming = append(priming, pendingPriming{mobID: m.ID, dim: m.Dim, x: m.X, y: m.Y, z: m.Z})
-					}
-					m.Fuse++
-					if m.Fuse >= creeperFuseTicks {
-						// 引信结束：从表中移除并在锁外结算爆炸。
-						delete(s.mobs, id)
-						removals = append(removals, id)
-						explosions = append(explosions, pendingExplosion{
-							mobID: m.ID, dim: m.Dim, x: m.X, y: m.Y + 0.5, z: m.Z,
-							charged: m.Charged,
-						})
-					}
-				} else {
-					m.Fuse = 0
-					attemptedMove = true
-					moved = s.navigateMob(mobWorld, m, px, py, pz, stats.walkSpeed)
-				}
-			case mobRavager:
-				// 劫掠兽在近距离（但够不着）发出咆哮：原版 Ravager#roar 对 4 格包围盒
-				// 内所有非灾厄村民活体（玩家也算）造成 6 点伤害并击退。gmcs 以
-				// 2.2–8 格近似该半径（见 ai_raider.go 的常量注释）。
-				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
-				if clear && nearestDistance > ravagerRoarMinRange && nearestDistance <= ravagerRoarRange {
-					if m.RoarCooldown > 0 {
-						m.RoarCooldown--
-					}
-					if m.RoarCooldown <= 0 {
-						m.RoarCooldown = ravagerRoarCooldownTicks
-						m.Yaw = float32(math.Atan2(-(px-m.X), pz-m.Z) * 180 / math.Pi)
-						for _, target := range players {
-							if target == nil || !target.canBeAttacked() || target.dimensionID() != m.Dim {
-								continue
-							}
-							tx, ty, tz, _, _ := target.playerPosition()
-							roarDistance := math.Hypot(tx-m.X, tz-m.Z)
-							if roarDistance <= ravagerRoarMinRange || roarDistance > ravagerRoarRange ||
-								math.Abs(ty-m.Y) > 4 {
-								continue
-							}
-							attacks = append(attacks, pendingAttack{
-								mobID: m.ID, dim: m.Dim, player: target, damage: ravagerRoarDamage,
-								name: "Ravager", kind: m.Kind, x: m.X, y: m.Y, z: m.Z, source: m, roar: true,
-							})
-						}
-						// 同一道咆哮也伤害附近非灾厄村民的生物（灾厄村民与劫掠兽
-						// 自身免疫）。这里在 entityMu 内结算，envs 解锁后广播/掉落。
-						for _, other := range s.mobs {
-							if other == m || !ravagerRoarAffectsMob(other) || other.Dim != m.Dim {
-								continue
-							}
-							roarDistance := math.Hypot(other.X-m.X, other.Z-m.Z)
-							if roarDistance <= ravagerRoarMinRange || roarDistance > ravagerRoarRange ||
-								math.Abs(other.Y-m.Y) > 4 {
-								continue
-							}
-							var env mobEnvironment
-							if s.damageMobFrom(m, other, ravagerRoarDamage, s.mobAttackDamageTypeID, &env) {
-								envs = append(envs, env)
-							}
-						}
-					}
-					break
-				}
-				fallthrough
-			default:
-				moveSpeed := stats.walkSpeed
-				damage := stats.damage
-				ramHit := false
-				if m.Kind == mobGoat {
-					// 山羊冲撞（Ram）：3–8 格外、视线畅通、站在可站立地面且
-					// 不在水中时低头蓄力，蓄力结束后加速冲刺；冲刺命中按冲撞
-					// 结算并进入冷却，冷却期间或已经贴身时走普通近战。
-					ramClear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
-					ram := goatRamStep(mobWorld, m, nearestDistance, py, ramClear)
-					if ram.started {
-						ageUps = append(ageUps, goatRamEvent(m, protocol.EntityEventGoatRamStart))
-					} else if ram.stopped {
-						ageUps = append(ageUps, goatRamEvent(m, protocol.EntityEventGoatRamEnd))
-					}
-					if m.Ramming {
-						if m.RamChargeTicks >= goatRamPrepareTicks {
-							if m.RamChargeTicks == goatRamPrepareTicks {
-								// 蓄力结束的一瞬：原版在此刻播放 prepare_ram。
-								if packet, ok := goatRamSound(m, "minecraft:entity.goat.prepare_ram"); ok {
-									ageUps = append(ageUps, packet)
-								}
-							}
-							moveSpeed *= goatRamSpeedMultiplier
-							damage *= goatRamDamageMultiplier
-							ramHit = true
-						} else {
-							moveSpeed *= goatRamPrepareSpeedMultiplier
-						}
-					}
-				}
-				// 僵尸/蜘蛛：抬手近战。
-				inAttack := nearestDistance <= mobAttackRange && math.Abs(py-m.Y) < mobAttackVerticalRange
-				clear := inAttack && attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
-				if m.Ramming && m.RamChargeTicks < goatRamPrepareTicks {
-					// 低头蓄力阶段不做普通近战（原版此时只有 PrepareRamTask，
-					// 伤害只由蓄力结束后的 RamImpactTask 结算）。
-					clear = false
-				}
-				if clear && !m.WasInRange && m.AttackCooldown < mobAttackWindupTicks {
-					// 刚进入攻击距离：先抬手 0.5 秒再出手。
-					m.AttackCooldown = mobAttackWindupTicks
-				}
-				m.WasInRange = clear
-				if clear && m.AttackCooldown <= 0 {
-					m.AttackCooldown = mobAttackCooldown
-					if m.Kind == mobCreaking {
-						// CreakingAi 的 MeleeAttack 冷却为 ATTACK_INTERVAL=40。
-						m.AttackCooldown = creakingAttackIntervalTicks
-					}
-					if ramHit {
-						// 冲撞命中：广播结束低头动画、播放撞击音效并写入随机
-						// 冷却，结束本次冲刺，避免每 tick 反复击退。
-						m.RamCooldown = s.goatRamCooldownTicks()
-						m.Ramming = false
-						m.RamChargeTicks = 0
-						ageUps = append(ageUps, goatRamEvent(m, protocol.EntityEventGoatRamEnd))
-						if packet, ok := goatRamSound(m, "minecraft:entity.goat.ram_impact"); ok {
-							ageUps = append(ageUps, packet)
-						}
-					}
-					attacks = append(attacks, pendingAttack{
-						mobID: m.ID, dim: m.Dim, player: nearest, damage: damage, ram: ramHit,
-						name: stats.name, kind: m.Kind, x: m.X, y: m.Y, z: m.Z, source: m,
-					})
-				} else if !clear {
-					attemptedMove = true
-					// 僵尸破门（原版 BreakDoorGoal）：只在僵尸与目标之间夹着
-					// 关闭木门且距离足够近时推进；村民开门路径不受影响。
-					if zombieFamily(m.Kind) && nearestDistance <= 5 {
-						if packets, broken := s.zombieDoorBreakStepLocked(mobWorld, m, px, pz); len(packets) > 0 || broken != nil {
-							doorBreakPackets = append(doorBreakPackets, packets...)
-							if broken != nil {
-								zombieDoorBreaks = append(zombieDoorBreaks, *broken)
-							}
-						}
-					}
-					moved = s.navigateMob(mobWorld, m, px, py, pz, moveSpeed)
-				}
-			}
-		} else {
-			// 没有可攻击目标（或目标超出索敌范围）：结束山羊的冲刺/蓄力，
-			// 冲撞冷却仍每 tick 独立倒数。
-			doorBreakPackets = append(doorBreakPackets, s.resetZombieDoorBreakLocked(m)...)
-			if m.Kind == mobGoat {
-				if m.Ramming {
-					ageUps = append(ageUps, goatRamEvent(m, protocol.EntityEventGoatRamEnd))
-				}
-				m.Ramming = false
-				m.RamChargeTicks = 0
-			}
-			// 铜傀儡：空手时走向铜箱子取物（没有铜箱子时退回掉落物近似）；
-			// 携带时走向最近的箱子/陷阱箱并排队投递。没有任务时交回普通
-			// 被动生物游荡。
-			copperHandled, copperMoved := false, false
-			if m.Kind == mobCopperGolem {
-				copperHandled, copperMoved = s.tickCopperGolem(mobWorld, m,
-					&copperPickups, &copperSources, &copperDeliveries, &envs)
-			}
-			// 村民工作/休息日程：受击逃跑优先，其余时间走向工作站/床；
-			// 没有可执行目标时交回下面的普通游荡。
-			villagerScheduleHandled, villagerScheduleMoved := false, false
-			if m.Kind == mobVillager && m.PanicTicks == 0 {
-				villagerScheduleHandled, villagerScheduleMoved = s.tickVillagerSchedule(mobWorld, m, stats)
-			}
-			// 铁傀儡没有敌对目标时围绕首次 tick 的位置巡逻（原版
-			// MoveThroughVillageGoal/RandomStrollGoal 的最小近似）。
-			ironGolemPatrolHandled, ironGolemPatrolMoved := false, false
-			if m.Kind == mobIronGolem {
-				ironGolemPatrolHandled, ironGolemPatrolMoved = s.tickIronGolemPatrol(mobWorld, m, stats)
-			}
-			switch {
-			case copperHandled:
-				attemptedMove = true
-				moved = copperMoved
-			case villagerScheduleHandled:
-				moved = villagerScheduleMoved
-			case ironGolemPatrolHandled:
-				moved = ironGolemPatrolMoved
-			case m.Kind == mobSilverfish && s.nextRandom()%100 == 0 && s.silverfishCanHide(mobWorld, m):
-				// 蠹虫空闲时钻进附近的 infested 方块（原版 MergeWithStoneGoal）。
-				delete(s.mobs, id)
-				removals = append(removals, id)
-				continue
-			case stats.flying:
-				// 蝙蝠有独立的倒挂/唤醒状态；休息时保持身体朝向不动，
-				// 位置与元数据由 tickBat 处理，清醒时保留原有的盘旋转向。
-				if m.Kind == mobBat {
-					var batPackets [][]byte
-					if s.tickBat(m, mobWorld, nearestPlayerDistanceSq, &batPackets) {
-						appendMobMove(m, mobWorld, &moves, &insides, &heads)
-					}
-					if len(batPackets) > 0 {
-						envs = append(envs, mobEnvironment{
-							dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z, packets: batPackets,
-						})
-					}
-					if m.BatResting {
-						break
-					}
-					// 清醒时保留原有的缓慢盘旋转向。
-					m.Yaw += 2
-					break
-				}
-				// 蜜蜂有独立的授粉/归巢目标；其他飞行生物无目标时缓慢盘旋。
-				if m.Kind == mobBee && s.tickBee(mobWorld, m) {
-					attemptedMove = true
-					moved = true
-					break
-				}
-				// Allay 有掉落物目标时向它飞行（位置经本函数末尾的移动同步
-				// 广播给客户端）；没有目标时保持原来的缓慢盘旋，不与之打架。
-				if m.Kind == mobAllay && s.tickAllayChase(m, &allayPickups, &allayEquipmentPackets) {
-					moved = true
-					break
-				}
-				m.Yaw += 2
-			case stats.aquatic:
-				// 水生生物：在水体内三维游动（受击后加速游动）。
-				swimSpeed := stats.walkSpeed
-				if m.PanicTicks > 0 {
-					m.PanicTicks--
-					swimSpeed *= mobPanicSpeed
-				}
-				attemptedMove = true
-				moved = s.swimMob(mobWorld, m, swimSpeed)
-			case m.Kind == mobSniffer && s.tickSniffer(mobWorld, m, &snifferDigs):
-				// 嗅探/挖掘动画期间原地不动（原版 Sniffer 在这些状态停止移动）；
-				// 返回 false 时交给下面的受击逃跑/游荡分支。
-			case m.Kind == mobArmadillo && m.ArmadilloState != armadilloIdle:
-				// 蜷缩/窥视/展开动画期间停止游荡与逃跑（原版状态机由
-				// Armadillo AI 接管移动）；PanicTicks 仍递减，避免解除蜷缩后
-				// 一直保留逃跑计时。
-				if m.PanicTicks > 0 {
-					m.PanicTicks--
-				}
-				m.WanderTicks = 0
-			case m.Kind == mobFox && m.FoxSleeping:
-				// 睡觉中的狐狸不游荡（原版 Fox 睡觉时停止移动），直到
-				// tickFoxSleep 因受伤/玩家靠近/夜晚将其唤醒。
-				m.WanderTicks = 0
-			case stats.passive && m.PanicTicks > 0:
-				// 受击逃跑（原版 PanicGoal）：受伤后 100 tick 内远离攻击者。
-				m.PanicTicks--
-				attemptedMove = true
-				moved = s.fleeMob(mobWorld, m, stats.walkSpeed*mobPanicSpeed)
-			default:
-				if witchDrinkSpeedScale(m) == 0 {
-					// 女巫自饮期间移动速度为 0（见 witchDrinkSpeedScale）：
-					// 不游荡，也不累积“被挡住”的侧移计时。
-					m.WanderTicks = 0
-					break
-				}
-				if m.Sitting || (m.Kind == mobRabbit && m.PandaHopVelocity != 0) ||
-					(m.Kind == mobPanda &&
-						(m.PandaFlags&(pandaFlagSitting|pandaFlagOnBack) != 0 || m.PandaHopVelocity != 0)) {
-					// 坐下/仰卧时停止游荡/跟随；熊猫喷嚏跳跃与兔子跳跃期间也
-					// 不驱动 AI 水平移动，避免与垂直位置同步互相覆盖。
-					m.WanderTicks = 0
-					break
-				}
-				// 幼年个体跟随 8 格内的同类成年个体（原版 FollowParentGoal）。
-				if m.Baby {
-					if parent := s.findParentLocked(m); parent != nil {
-						if distance := math.Hypot(parent.X-m.X, parent.Z-m.Z); distance > 3 {
-							attemptedMove = true
-							moved = s.navigateMob(mobWorld, m, parent.X, parent.Y, parent.Z, stats.walkSpeed)
-							break
-						}
-					}
-				}
-				m.WanderTicks--
-				if m.WanderTicks <= 0 {
-					m.WanderTicks = 40 + int(s.nextRandom()%80)
-					angle := float64(s.nextRandom()%6283185) / 1000000
-					m.WanderX = m.X + math.Cos(angle)*6
-					m.WanderZ = m.Z + math.Sin(angle)*6
-				}
-				attemptedMove = true
-				wanderSpeed := mobWanderSpeed
-				if m.Kind == mobStrider && m.StriderCold {
-					// 普通被动游荡使用 mobWanderSpeed 而不是 stats.walkSpeed；
-					// 寒冷状态同样要降低这个分支的速度。
-					wanderSpeed *= striderColdSpeedMultiplier
-				}
-				moved = s.navigateMob(mobWorld, m, m.WanderX, m.Y, m.WanderZ, wanderSpeed)
-			}
-		}
-
-		// 末影人传送：箭矢/投掷物在 tickMobs 之外结算伤害，因此在这里
-		// 根据生命值下降与伤害来源触发传送（见 tickEndermanTeleport）。
-		// 放在 AI 之后，保证本帧的位置同步包含传送落点。
-		if env, teleported := s.tickEndermanTeleport(m); teleported {
-			envs = append(envs, env)
-			moved = true
-		}
-		// 末影人拾取方块（原版 EnderManPickUpBlockGoal）：与传送一样放在
-		// AI 之后，空手且 mobGriefing 开启时按 1/20 概率尝试。
-		if env, picked := s.tickEndermanCarry(mobWorld, m, &endermanCarryChanges); picked {
-			envs = append(envs, env)
-		}
-		// 末影人放置携带方块（原版 EnderManLeaveBlockGoal）：与世界变更一样
-		// 在锁内排队，解锁后广播方块更新与振动。
-		if place, placed := s.tickEndermanLeaveBlockLocked(mobWorld, m, players); placed {
-			endermanBlockPlaces = append(endermanBlockPlaces, place)
-		}
-		// 兔子跳跃：着地且本 tick 在移动时按概率起跳，空中按弹道推进高度。
-		// 与熊猫共用垂直跳跃字段与物理（见 mob_ai.go 的 tickRabbitHop）。
-		if m.Kind == mobRabbit && s.tickRabbitHop(m, moved) {
-			moved = true
-		}
-		if moved || fluidMoved {
-			m.StuckTicks = 0
-		} else if attemptedMove && !stats.aquatic {
-			// 被挡住：积累一段时间后随机侧移一步（简单避障，无寻路）。
-			m.StuckTicks++
-			if m.StuckTicks >= mobStuckTicks {
-				m.StuckTicks = 0
-				moved = s.trySideStep(mobWorld, m)
-			}
-		}
-
-		if m.HurtCooldown > 0 {
-			m.HurtCooldown--
-		}
-		if m.AttackCooldown > 0 {
-			m.AttackCooldown--
-		}
-		// 看向玩家（原版 Monster 的 LookAtPlayerGoal）：只在未移动时转动身体，
-		// 避免与行走朝向互相覆盖（原版由 LookControl 与 tickHeadTurn 细分，
-		// gmcs 用同一角度近似）。
-		rotated := false
-		if !moved && !fluidMoved && !(m.Kind == mobBat && m.BatResting) {
-			rotated = s.tickMobLook(m, nearestPlayer, playerDistance)
-		}
-		if moved || fluidMoved {
-			moves = append(moves, pendingMove{id: m.ID, dim: m.Dim, x: m.X, y: m.Y, z: m.Z, yaw: m.Yaw, pitch: m.Pitch})
-			insides = append(insides, insideCheck{dim: m.Dim, box: mobBox(m.X, m.Y, m.Z), w: mobWorld})
-			if absAngleDelta(m.Yaw, m.HeadYaw) >= mobHeadYawThreshold {
-				m.HeadYaw = m.Yaw
-				heads = append(heads, pendingMove{id: m.ID, dim: m.Dim, x: m.X, y: m.Y, z: m.Z, yaw: m.Yaw, pitch: m.Pitch})
-			}
-		} else if rotated {
-			moves = append(moves, pendingMove{id: m.ID, dim: m.Dim, x: m.X, y: m.Y, z: m.Z, yaw: m.Yaw, pitch: m.Pitch})
-			if absAngleDelta(m.Yaw, m.HeadYaw) >= mobHeadYawThreshold {
-				m.HeadYaw = m.Yaw
-				heads = append(heads, pendingMove{id: m.ID, dim: m.Dim, x: m.X, y: m.Y, z: m.Z, yaw: m.Yaw, pitch: m.Pitch})
-			}
 		}
 	}
 	s.entityMu.Unlock()
@@ -5121,6 +4251,15 @@ func (s *Server) tickMobs(players []*session) {
 		dirt, ok := registry.BlockStateIDs["minecraft:dirt"]
 		if ok && w.SetBlock(eat.x, eat.y, eat.z, dirt) {
 			s.broadcastBlockUpdate(eat.dim, eat.x, eat.y, eat.z, int32(dirt))
+		}
+	}
+	for _, br := range witherBreaks {
+		w := s.worldFor(br.dim)
+		if w == nil {
+			continue
+		}
+		if w.SetBlock(br.x, br.y, br.z, world.AirBlock) {
+			s.broadcastBlockUpdate(br.dim, br.x, br.y, br.z, int32(world.AirBlock))
 		}
 	}
 	for _, drop := range froglightDrops {
@@ -5355,7 +4494,24 @@ func (s *Server) tickMobs(players []*session) {
 		s.explode(explosion.dim, explosion.x, explosion.y, explosion.z, radius, power, "Creeper", explosion.charged)
 	}
 	for _, birth := range births {
-		child := s.addMob(birth.dim, birth.kind, birth.x, birth.y, birth.z)
+		var configure func(*mob)
+		switch birth.kind {
+		case mobAxolotl:
+			variant := birth.axolotlVariant
+			configure = func(child *mob) { child.AxolotlVariant = variant }
+		case mobMooshroom:
+			variant := birth.mooshroomVariant
+			configure = func(child *mob) { child.MooshroomVariant = variant }
+		case mobLlama, mobTraderLlama:
+			strength := birth.llamaStrength
+			configure = func(child *mob) { child.LlamaStrength = strength }
+		}
+		var child *mob
+		if configure != nil {
+			child = s.addMobSpawnConfigured(birth.dim, birth.kind, birth.x, birth.y, birth.z, 0, false, configure)
+		} else {
+			child = s.addMob(birth.dim, birth.kind, birth.x, birth.y, birth.z)
+		}
 		if child == nil {
 			continue
 		}
@@ -5395,6 +4551,9 @@ func (s *Server) tickMobs(players []*session) {
 	}
 	for _, broken := range zombieDoorBreaks {
 		s.applyZombieDoorBreak(broken)
+	}
+	for _, broken := range zombieEggBreaks {
+		s.applyZombieTurtleEggBreak(broken)
 	}
 	for _, dance := range dancePackets {
 		s.broadcastToNearby(dance.dim, dance.packet, dance.x, dance.z, players)
@@ -5460,6 +4619,11 @@ func (s *Server) performMobAttack(attack pendingAttack) {
 	if attack.kind == mobBee {
 		// 蜇刺固定造成 1 点伤害（见 beeStingDamage）。
 		damage = beeStingDamage
+	}
+	if attack.disablesShield && attack.player != nil &&
+		attack.player.canBlockDamage(damage, s.mobAttackDamageTypeID, &position) {
+		// 原版 Vindicator 持斧命中格挡中的玩家会禁用盾牌 5 秒。
+		attack.player.disableShield()
 	}
 	s.damagePlayer(attack.player, damage, attack.name, attack.mobID, s.mobAttackDamageTypeID, &position)
 	if effect, ok := mobAttackEffectFor(attack.kind, s.difficultyID()); ok {

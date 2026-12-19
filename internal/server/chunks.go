@@ -685,7 +685,10 @@ func (s *Server) chunkPacket(dim world.Dimension, pos world.ChunkPos, chunk *wor
 
 		buffer := chunkEncodePool.Get().(*[]byte)
 		packet := world.AppendChunkDataPacket((*buffer)[:0], chunk)
+		compressStart := time.Now()
 		frame, err := protocol.CompressPacketFrame(packet, compressionThreshold)
+		s.metrics.observeCompression(time.Since(compressStart).Nanoseconds(),
+			int64(len(packet)), int64(len(frame)))
 		chunkEncodePool.Put(buffer)
 
 		s.chunkPackets.mu.Lock()

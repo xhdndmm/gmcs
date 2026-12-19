@@ -906,7 +906,7 @@ func (s *Server) handleMoveVehicle(player *session, move protocol.MoveVehicle) {
 			s.entityMu.Unlock()
 			return
 		}
-		if math.Hypot(move.X-m.X, move.Z-m.Z) > maxMoveDistance {
+		if math.Sqrt((move.X-m.X)*(move.X-m.X)+(move.Y-m.Y)*(move.Y-m.Y)+(move.Z-m.Z)*(move.Z-m.Z)) > maxMoveDistance {
 			s.entityMu.Unlock()
 			player.resyncPosition()
 			return
@@ -935,8 +935,8 @@ func (s *Server) handleMoveVehicle(player *session, move protocol.MoveVehicle) {
 		s.entityMu.Unlock()
 		return
 	}
-	// 基本防作弊：单包位移不超过载具硬上限。
-	if math.Hypot(move.X-v.X, move.Z-v.Z) > maxMoveDistance {
+	// 基本防作弊：单包三维位移不超过载具硬上限。
+	if math.Sqrt((move.X-v.X)*(move.X-v.X)+(move.Y-v.Y)*(move.Y-v.Y)+(move.Z-v.Z)*(move.Z-v.Z)) > maxMoveDistance {
 		s.entityMu.Unlock()
 		player.resyncPosition()
 		return
@@ -1044,6 +1044,10 @@ const (
 	boatBlueIceFriction    = 0.989
 	maxBoatIceSpeed        = 0.6
 	maxBoatBlueIceSpeed    = 0.8
+	// 船在气泡柱内逐 tick 加速并限制垂直速度（与实体气泡柱常量一致），
+	// 实际位移经过逐轴 ClipMove，撞到方块/船底时清零速度。
+	boatBubbleAccel = 0.05
+	boatBubbleCap   = 0.4
 )
 
 // mountedMobSeatHeightFor 返回不同可骑乘生物的乘客座位高度；快乐恶魂的
@@ -1879,9 +1883,11 @@ func railCurveAxes(shape string) (zSign, xSign float64, ok bool) {
 	}
 }
 
-// applyRailVelocity 把矿车速度约束到当前轨道形状，并在弯轨处完成 90 度转向。
-// 原版用轨道连接/坡道曲线插值；这里用轴约束与弯轨出口方向近似，保证矿车
-// 不会沿对角线漂出轨道，且坡道有正确的相对高度。
+// applyRailVelocity 把矿车速度约束到当前轨道形状。
+// 直轨/坡道：垂直轴吸附到方块中心，坡道按沿轴位置线性抬升 Y（原版
+// RailState 的坡道 Y 插值）。弯轨：按四分之一圆弧插值位置与切线速度，
+// 方向由进入边决定（原版 RailState.getPos / getSlopeCheck 的曲线语义）。
+// 弯轨的位移在本函数内完成；调用方对直轨/坡道才需要再按速度推进位置。
 func applyRailVelocity(v *vehicle, rail railInfo) {
 	v.Y = float64(rail.baseY) + minecartRailHeight
 	speed := math.Hypot(v.VelX, v.VelZ)
@@ -1889,17 +1895,27 @@ func applyRailVelocity(v *vehicle, rail railInfo) {
 		speed = minecartMinRollSpeed
 	}
 	if zSign, xSign, ok := railCurveAxes(rail.shape); ok {
-		// 以进入方向较大的分量作为入口轴，出口转到另一轴。
+		if moveMinecartAlongCurve(v, rail, speed) {
+			return
+		}
+		// 不在圆弧上的异常进入（例如测试/编辑位置后直接落在弯轨内部）：
+		// 保持旧的轴向转向兜底，并把本 tick 位移一并结算。
 		if math.Abs(v.VelX) > math.Abs(v.VelZ) {
 			v.X = math.Floor(v.X) + 0.5
 			v.VelZ = zSign * speed
 			v.VelX = 0
+			v.Z += v.VelZ
 		} else {
 			v.Z = math.Floor(v.Z) + 0.5
 			v.VelX = xSign * speed
 			v.VelZ = 0
+			v.X += v.VelX
 		}
 		return
+	}
+	speed = math.Hypot(v.VelX, v.VelZ)
+	if speed < minecartMinRollSpeed {
+		speed = minecartMinRollSpeed
 	}
 	axis, dir, ascending, ok := railShapeAxes(rail.shape)
 	if !ok {
@@ -1938,6 +1954,96 @@ func applyRailVelocity(v *vehicle, rail railInfo) {
 			v.Y = float64(rail.baseY) + minecartRailHeight + fraction
 		}
 	}
+}
+
+// moveMinecartAlongCurve 沿弯轨四分之一圆弧推进矿车 speed 格，并写入
+// 切线方向速度。原版 RailState 把弯轨视为半径 0.5 的圆弧，连接相邻两边
+// 的中点（如 south_east 连接 +Z 边中点与 +X 边中点）。本函数按当前相对
+// 圆弧圆心的极角投影到圆弧，再沿速度切向推进；越过圆弧端点后的剩余位移
+// 沿出口切线继续，因此能平滑跨入下一格轨道而不是在方块中心突然直角转向。
+func moveMinecartAlongCurve(v *vehicle, rail railInfo, speed float64) bool {
+	zSign, xSign, ok := railCurveAxes(rail.shape)
+	if !ok || speed <= 0 {
+		return false
+	}
+	bx, bz := math.Floor(v.X), math.Floor(v.Z)
+	cornerX, cornerZ := bx, bz
+	if xSign > 0 {
+		cornerX = bx + 1
+	}
+	if zSign > 0 {
+		cornerZ = bz + 1
+	}
+	// 圆弧从 Z 侧边中点角 thetaZ 扫到 X 侧边中点；扫掠方向由符号乘积决定。
+	thetaZ := 0.0
+	if xSign > 0 {
+		thetaZ = math.Pi
+	}
+	diff := math.Pi / 2
+	if xSign*zSign < 0 {
+		diff = -math.Pi / 2
+	}
+	thetaEnd := thetaZ + diff
+	lo, hi := thetaZ, thetaEnd
+	if lo > hi {
+		lo, hi = hi, lo
+	}
+	// 只有位于圆弧附近（半径 0.5 格）的矿车才走精确圆弧插值；
+	// 偏离圆弧的异常位置退回调用方的轴向转向兜底。
+	dx0, dz0 := v.X-cornerX, v.Z-cornerZ
+	if math.Abs(math.Hypot(dx0, dz0)-0.5) > 0.05 {
+		return false
+	}
+	// 把当前位置极角规范化到最近的圆弧等价角度（±2π），再夹到圆弧范围。
+	theta := math.Atan2(dz0, dx0)
+	bestTheta, bestDist := theta, math.Inf(1)
+	for k := -2; k <= 2; k++ {
+		cand := theta + 2*math.Pi*float64(k)
+		clamped := cand
+		if clamped < lo {
+			clamped = lo
+		}
+		if clamped > hi {
+			clamped = hi
+		}
+		if d := math.Abs(cand - clamped); d < bestDist {
+			bestDist = d
+			bestTheta = clamped
+		}
+	}
+	dirSign := 0.0
+	tanIncX := -math.Sin(bestTheta) * math.Copysign(1, diff)
+	tanIncZ := math.Cos(bestTheta) * math.Copysign(1, diff)
+	if math.Hypot(v.VelX, v.VelZ) > 1e-12 {
+		if v.VelX*tanIncX+v.VelZ*tanIncZ < 0 {
+			dirSign = -1
+		} else {
+			dirSign = 1
+		}
+	} else {
+		dirSign = 1
+	}
+	// dθ/ds = ±1/r = ±2；正负由扫掠方向与行进方向共同决定。
+	newTheta := bestTheta + dirSign*2*math.Copysign(1, diff)*speed
+	excess := 0.0
+	if newTheta < lo {
+		excess = (lo - newTheta) * 0.5
+		newTheta = lo
+	} else if newTheta > hi {
+		excess = (newTheta - hi) * 0.5
+		newTheta = hi
+	}
+	px := cornerX + 0.5*math.Cos(newTheta)
+	pz := cornerZ + 0.5*math.Sin(newTheta)
+	tx := dirSign * math.Copysign(1, diff) * -math.Sin(newTheta)
+	tz := dirSign * math.Copysign(1, diff) * math.Cos(newTheta)
+	if excess > 0 {
+		px += tx * excess
+		pz += tz * excess
+	}
+	v.X, v.Y, v.Z = px, float64(rail.baseY)+minecartRailHeight, pz
+	v.VelX, v.VelY, v.VelZ = tx*speed, 0, tz*speed
+	return true
 }
 
 // tickVehicles 推进载具基础物理并同步骑手/附近玩家。
@@ -1979,12 +2085,11 @@ func (s *Server) tickVehicles(players []*session) {
 		}
 		waterState := w.BlockAtNoLoad(int(math.Floor(v.X)), int(math.Floor(v.Y)), int(math.Floor(v.Z)))
 		inWater := isWaterState(waterState)
-		waterName, _ := registry.BlockNameByState(waterState)
 		belowName := ""
 		if belowState := w.BlockAtNoLoad(int(math.Floor(v.X)), int(math.Floor(v.Y))-1, int(math.Floor(v.Z))); true {
 			belowName, _ = registry.BlockNameByState(belowState)
 		}
-		inBubble := waterName == "minecraft:bubble_column"
+		inBubble, bubbleUp := bubbleColumnAt(w, v.X, v.Y, v.Z)
 		onIce := strings.Contains(belowName, "ice")
 		if v.Kind == vehicleBoat && (inWater || inBubble || onIce) {
 			boatFriction, boatSpeedCap := boatWaterFriction, maxBoatSpeed
@@ -1994,25 +2099,36 @@ func (s *Server) tickVehicles(players []*session) {
 					boatFriction, boatSpeedCap = boatBlueIceFriction, maxBoatBlueIceSpeed
 				}
 			}
-			v.VelY = 0
+			if !inBubble {
+				v.VelY = 0
+			}
+			if inBubble {
+				// 气泡柱：灵魂沙向上、岩浆块向下；垂直位移逐轴裁剪并保持有界。
+				if bubbleUp {
+					v.VelY = math.Min(boatBubbleCap, v.VelY+boatBubbleAccel)
+				} else {
+					v.VelY = math.Max(-boatBubbleCap, v.VelY-boatBubbleAccel)
+				}
+			}
 			// Player Input：bit0 前进、bit1 后退；划桨方向同时用于转向。
 			forward := boatForwardInput(v)
 			angle := float64(v.Yaw) * math.Pi / 180
 			v.VelX += math.Sin(angle) * forward * boatPaddleAcceleration
 			v.VelZ += math.Cos(angle) * forward * boatPaddleAcceleration
 			if v.VelX == 0 && v.VelZ == 0 {
-				v.VelX = float64(s.nextRandom()%3-1) * 0.001
+				v.VelX = (float64(s.nextRandom()%3) - 1) * 0.001
 			}
 			if speed := math.Hypot(v.VelX, v.VelZ); speed > boatSpeedCap {
 				scale := boatSpeedCap / speed
 				v.VelX *= scale
 				v.VelZ *= scale
 			}
-			if inBubble {
-				v.VelY = 0.2
-				v.Y += v.VelY
-			} else {
-				v.VelY = 0
+			if inBubble && v.VelY != 0 {
+				dy := w.ClipMove(vehicleBox(v), 1, v.VelY)
+				v.Y += dy
+				if dy != v.VelY {
+					v.VelY = 0
+				}
 			}
 			// 水/冰面均做逐轴碰撞，避免船穿过岸边方块。
 			dx := w.ClipMove(vehicleBox(v), 0, v.VelX)
@@ -2055,8 +2171,18 @@ func (s *Server) tickVehicles(players []*session) {
 					v.VelX *= vehicleDrag
 					v.VelZ *= vehicleDrag
 				}
-				// 轨道形状约束：直轨吸到中心轴，坡道按进入位置抬升，
-				// 弯轨把速度转到另一轴，避免沿对角线漂出轨道。
+				if v.Passenger != nil {
+					if speed := math.Hypot(v.VelX, v.VelZ); speed > minecartMaxRiderSpeed {
+						scale := minecartMaxRiderSpeed / speed
+						v.VelX *= scale
+						v.VelZ *= scale
+					}
+				} else if speed := math.Hypot(v.VelX, v.VelZ); speed > minecartMaxSpeed {
+					scale := minecartMaxSpeed / speed
+					v.VelX *= scale
+					v.VelZ *= scale
+				}
+				_, _, curve := railCurveAxes(rail.shape)
 				applyRailVelocity(v, rail)
 				if rail.name == "minecraft:detector_rail" {
 					detectorRails = append(detectorRails, detectorRailPress{
@@ -2103,19 +2229,10 @@ func (s *Server) tickVehicles(players []*session) {
 						}
 					}
 				}
-				if v.Passenger != nil {
-					if speed := math.Hypot(v.VelX, v.VelZ); speed > minecartMaxRiderSpeed {
-						scale := minecartMaxRiderSpeed / speed
-						v.VelX *= scale
-						v.VelZ *= scale
-					}
-				} else if speed := math.Hypot(v.VelX, v.VelZ); speed > minecartMaxSpeed {
-					scale := minecartMaxSpeed / speed
-					v.VelX *= scale
-					v.VelZ *= scale
+				if !curve {
+					v.X += v.VelX
+					v.Z += v.VelZ
 				}
-				v.X += v.VelX
-				v.Z += v.VelZ
 			} else {
 				// 脱轨后按实体重力落地；水平方向同样必须逐轴裁剪，
 				// 否则脱轨矿车会直接穿过墙体。

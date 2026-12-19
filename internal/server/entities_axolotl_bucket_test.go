@@ -5,6 +5,7 @@
 package server
 
 import (
+	"bytes"
 	"testing"
 
 	"gmcs/internal/config"
@@ -244,4 +245,28 @@ func findAxolotlNear(t *testing.T, instance *Server, x, y, z float64) *mob {
 		t.Fatalf("在 (%.1f,%.1f,%.1f) 附近找不到美西螈", x, y, z)
 	}
 	return best
+}
+
+// TestAxolotlBucketVariantSync 验证桶释放/状态写回变体变化时补发
+// DATA_VARIANT_ID（索引 17），不会让客户端继续显示 addMob 的随机初始变体。
+func TestAxolotlBucketVariantSync(t *testing.T) {
+	instance, player, buffer := newExecuteTestServer(t)
+	player.uuid = [16]byte{0x79}
+	player.markJoined()
+	instance.players[player.uuid] = player
+	player.setPlayerPosition(0.5, 64, 0.5, 0, 0)
+	axolotl := instance.addMob(world.DimensionOverworld, mobAxolotl, 1.5, 64, 0.5)
+	if axolotl == nil {
+		t.Fatal("生成美西螈失败")
+	}
+	instance.entityMu.Lock()
+	axolotl.AxolotlVariant = 1
+	instance.entityMu.Unlock()
+	buffer.Reset()
+	instance.applyAxolotlBucketState(axolotl, axolotlVariantBlue, 0)
+	want := protocol.EncodeEntityMetadataVarInt(axolotl.ID,
+		protocol.EntityMetadataAxolotlVariantIndex, axolotlVariantBlue)
+	if !bytes.Contains(buffer.Bytes(), want) {
+		t.Fatalf("变体变化未广播元数据包 %x，输出 %x", want, buffer.Bytes())
+	}
 }

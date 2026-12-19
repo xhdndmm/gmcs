@@ -70,18 +70,19 @@ func cloneMerchantOffers(offers []merchantOffer) []merchantOffer {
 
 // merchantState 是一个打开中的交易窗口。
 type merchantState struct {
-	mu        sync.Mutex
-	mobID     int32
-	kind      mobKind
-	dim       world.Dimension
-	x, y, z   float64
-	offers    []merchantOffer
-	selected  int32
-	level     int32
-	xp        int32
-	heroLevel int32
-	restockAt int64
-	title     string
+	mu         sync.Mutex
+	mobID      int32
+	kind       mobKind
+	profession uint8
+	dim        world.Dimension
+	x, y, z    float64
+	offers     []merchantOffer
+	selected   int32
+	level      int32
+	xp         int32
+	heroLevel  int32
+	restockAt  int64
+	title      string
 }
 
 func (m *merchantState) target() (int32, world.Dimension, float64, float64, float64) {
@@ -398,11 +399,30 @@ func (s *Server) restockMerchantIfDue(m *mob) {
 	m.TradeRestockAt = 0
 }
 
-// villagerTrade 是一份固定报价模板（单一购买物、固定数量）。原版按职业
-// 等级逐步解锁多组报价；gmcs 只保留每个职业的基础一组。
+// villagerTrade 是一条村民报价模板。buy/sell 为物品名，缺省的
+// maxUses/xp/priceMultiplier 使用常见默认（12/2/0.05）；buyB 非空时
+// 表示需要第二种购买物（原版 MerchantOffer 的双输入报价）。
 type villagerTrade struct {
 	buy, sell           string
 	buyCount, sellCount int32
+	buyB                string
+	buyBCount           int32
+	maxUses             int32
+	xp                  int32
+	priceMultiplier     float32
+}
+
+func (t villagerTrade) normalized() villagerTrade {
+	if t.maxUses <= 0 {
+		t.maxUses = 12
+	}
+	if t.xp <= 0 {
+		t.xp = 2
+	}
+	if t.priceMultiplier == 0 {
+		t.priceMultiplier = 0.05
+	}
+	return t
 }
 
 // unemployedVillagerTrades 是无业村民的兜底报价（也是旧存档与未知职业的
@@ -414,8 +434,10 @@ var unemployedVillagerTrades = []villagerTrade{
 	{buy: "minecraft:emerald", buyCount: 1, sell: "minecraft:book", sellCount: 1},
 }
 
-// villagerProfessionTrades 是每个工作站职业的基础报价模板。物品名必须存在
-// 于 item.FromName 的注册表，否则该条报价会被丢弃。
+// villagerProfessionTrades 是每个工作站职业 1 级的基础报价池。每个职业在
+// 1 级解锁其中的全部基础报价；2–5 级再按 villagerProfessionLevelTrades
+// 逐级追加报价。物品名必须存在于 item.FromName 的注册表，否则该条报价
+// 会被丢弃。
 var villagerProfessionTrades = map[uint8][]villagerTrade{
 	villagerProfessionFarmer: {
 		{buy: "minecraft:wheat", buyCount: 20, sell: "minecraft:emerald", sellCount: 1},
@@ -676,44 +698,19 @@ func generateWanderingTraderOffers(s *Server) []merchantOffer {
 	return offers
 }
 
-// generateMerchantOffers 为村民/流浪商人创建基础报价。村民按职业选择固定
-// 交易表；无业与未知职业使用兜底表。流浪商人使用原版三组报价（不受职业
-// 影响），确定性选择用于存档恢复。
+// generateMerchantOffers 为村民/流浪商人创建基础报价。村民按职业生成
+// 1 级基础报价（确定性顺序，兼容旧存档与固定回归）；流浪商人使用原版
+// 三组报价（不受职业影响），确定性选择用于存档恢复。
 func generateMerchantOffers(kind mobKind, profession uint8) []merchantOffer {
+	return generateMerchantOffersForLevel(kind, profession, 1, nil)
+}
+
+// generateMerchantOffersForLevel 按等级生成报价；random 为 nil 时确定性。
+func generateMerchantOffersForLevel(kind mobKind, profession uint8, level int32, random func(int) int) []merchantOffer {
 	if kind == mobWanderingTrader {
 		return generateWanderingTraderOffers(nil)
 	}
-	makeStack := func(name string, count int32) item.Stack {
-		stack, err := item.FromName(name, count)
-		if err != nil {
-			return item.Empty()
-		}
-		return stack
-	}
-	makeOffer := func(buyName string, buyCount int32, sellName string, sellCount int32) (merchantOffer, bool) {
-		buy := makeStack(buyName, buyCount)
-		sell := makeStack(sellName, sellCount)
-		if buy.IsEmpty() || sell.IsEmpty() {
-			return merchantOffer{}, false
-		}
-		return merchantOffer{
-			Buy: buy, Sell: sell, MaxUses: 12, XP: 2, PriceMultiplier: 0.05,
-		}, true
-	}
-	var offers []merchantOffer
-	add := func(offer merchantOffer, ok bool) {
-		if ok {
-			offers = append(offers, offer)
-		}
-	}
-	trades := unemployedVillagerTrades
-	if table, ok := villagerProfessionTrades[profession]; ok {
-		trades = table
-	}
-	for _, trade := range trades {
-		add(makeOffer(trade.buy, trade.buyCount, trade.sell, trade.sellCount))
-	}
-	return offers
+	return generateVillagerOffers(profession, level, random)
 }
 
 // ---------------------------------------------------------------------------
@@ -824,7 +821,7 @@ func (s *Server) tryOpenMerchant(player *session, targetID int32) bool {
 		if m.Kind == mobWanderingTrader {
 			m.TradeOffers = generateWanderingTraderOffers(s)
 		} else {
-			m.TradeOffers = generateMerchantOffers(m.Kind, m.Profession)
+			m.TradeOffers = generateMerchantOffersForLevel(m.Kind, m.Profession, m.TradeLevel, s.nextInt)
 		}
 	}
 	s.restockMerchantIfDue(m)
@@ -833,6 +830,7 @@ func (s *Server) tryOpenMerchant(player *session, targetID int32) bool {
 	if level < 1 {
 		level = 1
 	}
+	profession := m.Profession
 	restockAt := m.TradeRestockAt
 	title := "Villager"
 	if m.Kind == mobWanderingTrader {
@@ -882,7 +880,7 @@ func (s *Server) tryOpenMerchant(player *session, targetID int32) bool {
 	}
 
 	state := &merchantState{
-		mobID: targetID, kind: mobKind, dim: player.dimensionID(), x: mobX, y: mobY, z: mobZ,
+		mobID: targetID, kind: mobKind, profession: profession, dim: player.dimensionID(), x: mobX, y: mobY, z: mobZ,
 		offers: offers, level: level, xp: xp,
 		heroLevel: merchantHeroLevelForKind(player, mobKind), restockAt: restockAt, title: title,
 	}
@@ -981,7 +979,13 @@ func (s *Server) merchantResultClick(player *session, backing merchantSlotBackin
 	if state.kind != mobWanderingTrader {
 		state.xp += xpReward
 		if level := merchantLevelForXP(state.xp); level > state.level {
+			oldLevel := state.level
 			state.level = level
+			// 升级后立即解锁新等级的报价（原版 Villager.updateTrades 在升级时
+			// 追加当前等级的交易）。
+			for l := oldLevel + 1; l <= level; l++ {
+				state.offers = appendVillagerOffersForLevel(state.offers, state.profession, l, s.nextInt)
+			}
 		}
 		if offer.Uses >= offer.MaxUses && state.restockAt == 0 {
 			state.restockAt = s.worldAge.Load() + merchantRestockTicks
@@ -993,6 +997,7 @@ func (s *Server) merchantResultClick(player *session, backing merchantSlotBackin
 
 	// 原版 CriteriaTriggers.TRADE 在 MerchantMenu 成功结算交易后以出售结果
 	// 触发；这里在释放窗口锁后授予条件（奖励可能生成掉落物实体）。
+	player.awardCustomStat(protocol.CustomStatTradedWithVillager, 1)
 	advancementTriggerVillagerTrade(s, player, mobKinds[merchantKind].name, result)
 
 	_, dim, x, y, z := state.target()

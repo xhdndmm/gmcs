@@ -93,7 +93,7 @@ func TestScoreboardDeathAndPvPCriteria(t *testing.T) {
 
 	killer := &session{name: "Killer", entityID: 9001}
 	// 广播路径会向在线玩家写包；给假会话一个丢弃型 writer，避免 nil conn。
-	killer.writer = protocol.NewStreamWriter(io.Discard, nopCipherStream{})
+	setSessionWriter(killer, protocol.NewStreamWriter(io.Discard, nopCipherStream{}))
 	killerUUID := [16]byte{0x99, 0x01}
 	instance.mu.Lock()
 	instance.players[killerUUID] = killer

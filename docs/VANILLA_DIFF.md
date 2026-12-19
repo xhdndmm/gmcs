@@ -1,5 +1,7 @@
 # 与原版 1.21.11 的差异复核（2026-12-11）
 
+> 阶段 B 的新基线、边界对拍和树叶状态结果见 [阶段 B 复跑](#阶段-b-复跑)。
+
 > 2026-12-13 已完成 128×128 区块全量参考对比，详见
 > [`VANILLA_DIFF_128.md`](VANILLA_DIFF_128.md)。完整默认世界差异
 > 19,712,962 / 1,610,612,736（1.2239%）；无结构参考差异
@@ -8,6 +10,135 @@
 
 本文记录本轮实际执行的原版对拍、发现的差异、修正与仍未收敛的项目。
 所有“通过/残差”均注明参考世界、种子与命令；没有运行的项目明确标为未验证。
+
+## 阶段 B 复跑
+
+### 主世界 2048×2048 基线
+
+使用 `543be63d` 和 [128×128 区块报告](VANILLA_DIFF_128.md) 的两份无数据包官方
+1.21.11 参考。种子为 4321，区块范围为 `0..127 × 0..127`。两个窗口均比较了
+16,384 个区块，缺失数为零。地物、雕刻器、矿脉和含水层均启用。
+
+| 参考 | 2026-12-13 残差 | `543be63d` 残差 |
+| --- | ---: | ---: |
+| 有结构 | 19,712,962 | 8,185,635 / 1,610,612,736（0.5082%） |
+| 无结构 | 15,336,072 | 4,516,549 / 1,610,612,736（0.2804%） |
+
+```bash
+go build -o /tmp/vancmp ./tools/vancmp
+python scripts/compare-reference-128.py --vancmp /tmp/vancmp \
+  --ref <full> --out <report-full> --seed 4321 --start 0 --end 128 \
+  --structures=true --window 8 --jobs 2
+python scripts/compare-reference-128.py --vancmp /tmp/vancmp \
+  --ref <no-structures> --out <report-ns> --seed 4321 --start 0 --end 128 \
+  --structures=false --window 8 --jobs 2
+```
+
+4096×4096 主世界及下界完整报告待复跑。下界 `genref-dims-smoke` 在 `0..7 × 0..7`
+中只有 3 个 `full` 区块可比较，结果是 2,359 / 196,608。
+
+### 纯地形和远区边界
+
+重新生成官方 1.21.11 参考。数据包从同版服务端资源复制各群系 JSON，清空
+`features` 和 `carvers`，并将主世界噪声设置的 `ore_veins_enabled` 置为 `false`。
+种子为 4321，关闭结构，在 `forceload` 前执行 `tick freeze`，再执行 `save-all flush`
+和 `stop`。扩圈参考 `r.3.3.mca` 的 SHA-256 为
+`51300d84df5fcc6d6d459c997f113ce9115520399fd56e7421de8befa8c05641`。
+
+```text
+forceload add 1536 1536 1727 1727
+forceload add -64 -64 63 63
+```
+
+```bash
+vancmp -mca <reference>/world/region/r.3.3.mca -seed 4321 -limit 100 \
+  -cx-min 100 -cx-max 103 -cz-min 100 -cz-max 103 \
+  -features=false -carvers=false -ore-veins=false -structures=false -halo 0
+```
+
+扩圈参考和独立生成的窄窗口参考均使用 `-halo 0/1/3`，六次结果都是
+**0 / 1,572,864**。窄窗口执行 `forceload add 1600 1600 1663 1663`，区域文件
+SHA-256 为 `20eb5c0adba6994500c809ef23a5eef04b053a1521a344f801312c02df1d5b32`。
+近区在同样开关下按 `-4..3 × -4..3` 扫描四个区域文件，合计 **0 / 6,291,456**。
+历史 1,239 个差异在两份新参考上均未复现，旧快照中的具体成因仍未确认。
+
+### 雕刻器组合
+
+种子 4321，官方 1.21.11，区块 `0..7 × 0..7`，关闭结构、地物和矿脉。
+每份参考的数据包保留所选雕刻器原有的群系配置与顺序。服务器冻结游戏刻后执行
+`forceload add 0 0 127 127`，再保存并退出。
+
+| `-only-carver` | 方块名残差（每组 6,291,456 个位置） | 官方水方块状态 |
+| --- | ---: | --- |
+| `cave` | 16 | 14 个 `level=1`，2 个 `level=0` |
+| `cave,cave_extra_underground` | 20 | 16 个 `level=1`，4 个 `level=0` |
+| `cave,cave_extra_underground,canyon` | 20 | 16 个 `level=1`，4 个 `level=0` |
+
+差异坐标在 gmcs 中均为空气，且在原版存档中均有对应的待执行流体刻。后两组的
+差异坐标完全一致。仍需在原版区块转为 `full` 前采样同一坐标，区分雕刻器输出与
+区块后处理造成的变化。
+
+### 森林树叶状态
+
+修复树叶 `distance` 传播，使它读写树冠的邻域视图，并以跨区块原木、树叶和捕获写入回归覆盖。
+复用 §2 的官方快照与命令，加入 `-leaf-distance` 可额外比较同坐标、同名树叶的状态。
+`-leaf-distance-out` 可输出 `x y z 官方距离 gmcs距离`。
+
+| 森林 4×4 主窗口 | `543be63d` | 2026-12-19 B3 对齐后 |
+| --- | ---: | ---: |
+| 橡木和白桦原木及树叶 | 7,672 | 7,165 / 1,572,864 |
+| 其中橡木/白桦原木 | — | 537 / 1,572,864 |
+| 其中橡木/白桦树叶 | — | 6,762 / 1,572,864 |
+| 全树种原木及树叶（`*_log`、`*_leaves`） | 12,299 | 10,378 / 1,572,864 |
+| 同名树叶的 `distance` | 919 / 1,550 | 1,718 / 3,470 |
+
+分母表示各自运行中同坐标、同名的树叶数量；树叶几何对齐后同名树叶分母由
+1,567 增至 3,470，distance 不一致比例由 54.3% 降至 49.5%。本轮同一
+`mcref128ns`（seed 4321，区块 7..10×36..39，无结构）基线为
+橡木/白桦原木+树叶 7,521、全树种原木+树叶 11,709 / 1,572,864。
+
+### 2.3 B3 树木实现对齐与单树对拍
+
+**实现对齐（2026-12-19）**：
+
+- TreeFeature 严格按反编译顺序：`height → foliageHeight → foliageRadius →
+  getFreeHeight → placeTrunk → createFoliage`；`treeFits` 使用
+  `isFree = air || #minecraft:replaceable_by_trees || #minecraft:logs`，
+  并正确应用 `ignore_vines` 与 `min_clipped_height`。`treeReplaceableByTrees`
+  与 `#minecraft:replaceable_by_trees`/小花的实际标签同步。
+- trunk/foliage/dirt provider 改为按每次写入采样（支持 weighted_state_provider，
+  例如 azalea 的 azalea_leaves / flowering_azalea_leaves），并引入
+  Java `HashSet<BlockPos>` 迭代顺序模拟，使装饰器上下文按原版顺序消费随机数。
+- 逐类重写/对齐：straight + blob（含顶层/角点 skip 随机消费）、bush、
+  forking/acacia、fancy（float32 形状、轴线属性、per-attachment offset）、
+  dark oak、giant/mega pine、mega jungle、upwards branching、bending、
+  cherry（含分支水平和垂直轴属性和 hanging leaves）、spruce/pine/random spread。
+- 装饰器按反编译对齐：`place_on_ground`、`alter_ground`、
+  `attached_to_leaves`、`beehive`、`pale_moss`、`creaking_heart`、
+  `trunk_vine`、`leave_vine`、`cocoa`；fallen tree 改为使用
+  `featureWorld` 跨区块读写、官方方向/长度/支撑/装饰顺序。
+
+**官方隔离单树参考**（官方 1.21.11 server jar，seed 4321，区块
+7..10×36..39，数据包把非目标 configured_feature 覆盖为
+`minecraft:no_op`，并把 `trees_birch_and_oak_leaf_litter` 覆盖为目标树
+配置、placed_feature count=1；gmcs 使用
+`-override-feature minecraft:trees_birch_and_oak_leaf_litter
+-override-configured <目标树 JSON> -override-count 1
+-feature-filter minecraft:trees_birch_and_oak_leaf_litter -feature-exact`）：
+
+| 单树类型 | 4 区块（8..9×37..38）残差 | 无邻树干扰 `(9,38)` |
+| --- | ---: | ---: |
+| dark oak | 0 / 393,216 | 0 / 98,304 |
+| giant（mega pine） | 0 / 393,216 | 0 / 98,304 |
+| acacia | 0 / 393,216 | 0 / 98,304 |
+| mega jungle | 77（相邻树冠/藤蔓冲突） | 0 / 98,304 |
+| cherry | 63（相邻树冠冲突） | 0 / 98,304 |
+| bending（azalea） | 100（相邻树冠冲突） | 0 / 98,304 |
+
+**残留结论**：树形、单树随机流和装饰器实现已与反编译一致；完整 4×4
+参考剩余差异主要来自官方并行 worldgen worker 的跨区块 feature 执行顺序
+（树冠/藤蔓/叶落覆盖冲突），同一官方快照下固定 raster R0/R1/R2 或 8 种
+邻区升降顺序均无法复现该并行顺序；因此不声称森林残差已归零。
 
 ## 1. 协议：官方客户端 oracle
 
@@ -124,7 +255,33 @@ placement/feature 调度的 3 次随机数消费**。最终修复仍需要与官
 `below/above`、`solidRender`、`MOTION_BLOCKING_NO_LEAVES` 高度和 provider
 采样条件，确认是哪一个成功分支多触发。
 
-### 2.2 已修正：FallenTreeFeature 语义
+### 2.2 跨区块树冠和装饰器写入
+
+原版 1.21.11 的 `TreeFeature` 和 `PlaceOnGroundDecorator` 在同一个
+`WorldGenRegion` 中读写。gmcs 的树干、树叶此前直接写入源区块，越界写入虽然
+会在区块合并时重放，同一次地物执行中的后续读取却看不到它们。树下装饰和藤蔓
+还会丢弃越界位置。现在这些写入经过 `featureWorld`，后续放置立即可见，邻区块
+地形快照继续共享，最终由区块合并重放。
+
+用 §2 的命令和同一份无数据包的 `r.0.1.mca` 对比修改前的 `136a942d`。
+该参考文件 SHA-256 为 `c093d62ff23ce91ecbad8332bf3716fbb6f2871ecc6682754fe761e4a1dc6dbc`。
+每个窗口比较 1,572,864 个位置，统计按方块名，差异任一侧命中即计入相应行。
+
+| 窗口和统计范围 | 修改前 | 修改后 |
+| --- | ---: | ---: |
+| 主窗口 `(7..10, 36..39)` 橡木和白桦原木及树叶 | 9,623 | 7,672 |
+| 主窗口 橡木和白桦原木 | 671 | 505 |
+| 主窗口 橡木和白桦树叶 | 9,082 | 7,235 |
+| 主窗口 全树种原木及树叶（`*_log`、`*_leaves`） | 13,706 | 12,299 |
+| 主窗口 全部方块 | 17,765 | 17,017 |
+| 东侧窗口 `(11..14, 36..39)` 橡木和白桦原木及树叶 | 10,210 | 10,047 |
+| 东侧窗口 全树种原木及树叶 | 17,709 | 17,525 |
+| 东侧窗口 全部方块 | 23,907 | 24,017 |
+
+原木与树叶互换的位置在各自的明细行中均出现一次。`vancmp` 的方块名比较不含
+`distance` 等状态属性。树叶距离、单树参考矩阵和区域执行顺序仍待对拍。
+
+### 2.3 已修正：FallenTreeFeature 语义
 
 用官方客户端 jar 的 ProGuard mappings 定位 `FallenTreeFeature`（`exw`）并用
 Vineflower 反编译后，发现旧实现有三处差异：
@@ -143,7 +300,7 @@ Vineflower 反编译后，发现旧实现有三处差异：
 基准（4 个方块）。该修正没有使本森林窗口总残差下降；它修正的是倒木
 本身的可观察形状与后续随机流，不能据此宣称森林残差已收敛。
 
-### 2.3 仍未收敛的主因
+### 2.4 仍未收敛的主因
 
 残差主体是树木/藤蔓的**位置与覆盖顺序**，而不是单棵树几何：
 同一区块内第一棵树可以匹配，但多棵树/跨区块树冠合并后位置出现偏移。
@@ -358,11 +515,13 @@ y=23 为 stone（密度 -0.00127 被压力判成固体）；`-features=false
   （`smooth_basalt` 差 2,750、`calcite` 差 2,096，反向均为 0）→ 位置与数量
   都有偏差，尚未定位；
 - **`cave_air -> deepslate` 4,091**：gmcs 雕刻出的洞穴体积偏小（反向 0）；
-- **试炼密室（trial chambers）**：gmcs 未实现该结构，`tuff_bricks` 等方块
-  缺失；
+- **试炼密室（trial chambers）**：本节数字来自旧快照；当时 gmcs 尚未实现
+  该结构。2026-12-14 后已接入 trial_chambers jigsaw、模板池别名、
+  `tuff_bricks`/战利品/方块实体路径，旧“未实现”结论已过期；最新隔离残差
+  见 `docs/TODO.md` §P1-2 与 `docs/STRUCTURE_MATRIX.md`。
 - **海草/海带**：双向约 2k，仍是位置漂移。
 
-本批未修改地物顺序、晶洞与试炼密室实现。
+本批未修改地物顺序与晶洞；试炼密室已在后续批次接入，但本节仍是历史 128×128 快照数字。
 
 ## 9. 2026-12-14 晶洞与滴水石地物精确对齐
 

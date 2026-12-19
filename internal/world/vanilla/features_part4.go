@@ -701,7 +701,7 @@ func (r *Router) applyFeatureRef(chunk *GeneratedChunk, world *featureWorld, ran
 		case placed.fossil != nil:
 			r.placeFossil(chunk, random, *placed.fossil, x, y, z)
 		case placed.fallenTree != nil:
-			r.placeFallenTree(chunk, random, *placed.fallenTree, x, y, z)
+			r.placeFallenTreeInWorld(chunk, world, random, *placed.fallenTree, x, y, z)
 		case placed.geode != nil:
 			r.placeGeodeExact(chunk, random, *placed.geode, x, y, z)
 		case placed.extra != nil:
@@ -849,7 +849,7 @@ func (r *Router) applyFeatureRef(chunk *GeneratedChunk, world *featureWorld, ran
 		case placed.fossil != nil:
 			r.placeFossil(chunk, random, *placed.fossil, position.x, position.y, position.z)
 		case placed.fallenTree != nil:
-			r.placeFallenTree(chunk, random, *placed.fallenTree, position.x, position.y, position.z)
+			r.placeFallenTreeInWorld(chunk, world, random, *placed.fallenTree, position.x, position.y, position.z)
 		case placed.geode != nil:
 			r.placeGeodeExact(chunk, random, *placed.geode, position.x, position.y, position.z)
 		case placed.extra != nil:
@@ -915,39 +915,12 @@ func (r *Router) placeTree(chunk *GeneratedChunk, world *featureWorld, random *l
 		return
 	}
 	height := configuration.baseHeight + random.nextIntBounded(configuration.heightRandA+1) + random.nextIntBounded(configuration.heightRandB+1)
-	// 原版 TreeFeature 在采样树干高度后检查
-	// minY >= getMinY()+1 且 origin.y+trunkHeight+1 <= getMaxY()+1；
-	// 不把 foliageHeight 计入上界，也不允许树干落在世界底部一格。
-	if height <= 0 || y < chunk.MinY+1 || y+height+1 > chunk.MinY+chunk.Height {
-		return
-	}
 	// 原版 TreeFeature.place 在 placeTrunk 之前先采样 foliageHeight 与
 	// foliageRadius；直树干（橡木/白桦等）必须保持这个随机数顺序，否则
 	// 后续树的候选位置会整体错位。
 	foliageHeight, foliageRadius := r.sampleStraightFoliage(random, configuration, height)
-	freeHeight := height
-	for checkY := 0; checkY <= height+1; checkY++ {
-		radius := treeMinimumWidth(configuration, height, checkY)
-		blocked := false
-		for dx := -radius; dx <= radius && !blocked; dx++ {
-			for dz := -radius; dz <= radius; dz++ {
-				block := chunk.BlockAt(x+dx, y+checkY, z+dz)
-				if world != nil {
-					block = world.BlockAt(x+dx, y+checkY, z+dz)
-				}
-				if block.IsAir() || block.Name == "minecraft:vine" {
-					continue
-				}
-				freeHeight = checkY - 2
-				blocked = true
-				break
-			}
-		}
-		if blocked {
-			break
-		}
-	}
-	if freeHeight < height && (configuration.minClippedHeight == 0 || freeHeight < configuration.minClippedHeight) {
+	freeHeight, ok := r.treeFits(chunk, world, configuration, x, y, z, height)
+	if !ok {
 		return
 	}
 	if freeHeight < height && freeHeight > 0 {
@@ -971,21 +944,14 @@ func (r *Router) placeTree(chunk *GeneratedChunk, world *featureWorld, random *l
 	if configuration.threeLayers && width == 2 && configuration.minimumSizeLimit <= 0 {
 		return
 	}
+	// StraightTrunkPlacer.placeTrunk：先 placeDirt，再逐格 placeLog。
+	// placeLog 只在空气/#replaceable_by_trees 写入，不能覆盖其它原木；
+	// 逐格失败不返回，树干仍继续向上并返回顶部 foliage attachment。
 	for dx := 0; dx < width; dx++ {
 		for dz := 0; dz < width; dz++ {
+			r.setTreeDirt(chunk, world, configuration, random, x+dx, y-1, z+dz)
 			for offset := 0; offset < height; offset++ {
-				block := chunk.BlockAt(x+dx, y+offset, z+dz)
-				if !block.IsAir() && block.Name != configuration.leaves.Name {
-					return
-				}
-			}
-		}
-	}
-	for dx := 0; dx < width; dx++ {
-		for dz := 0; dz < width; dz++ {
-			for offset := 0; offset < height; offset++ {
-				chunk.SetBlock(x+dx, y+offset, z+dz, configuration.trunk)
-				r.treeLogs = append(r.treeLogs, featurePosition{x: x + dx, y: y + offset, z: z + dz})
+				r.placeTreeLog(chunk, world, configuration, random, x+dx, y+offset, z+dz)
 			}
 		}
 	}
@@ -1002,7 +968,7 @@ func (r *Router) placeTree(chunk *GeneratedChunk, world *featureWorld, random *l
 				if !place {
 					return
 				}
-				chunk.SetBlock(bx, by, bz, configuration.trunk)
+				setTreeBlock(chunk, world, bx, by, bz, configuration.trunk)
 				if chunk.InRange(bx, by, bz) {
 					r.treeLogs = append(r.treeLogs, featurePosition{x: bx, y: by, z: bz})
 				}
@@ -1025,6 +991,8 @@ func (r *Router) placeTree(chunk *GeneratedChunk, world *featureWorld, random *l
 		r.placeSpruceFoliage(chunk, world, random, configuration, leafX, y, leafZ, height, foliageHeight, foliageRadius, &leaves)
 	case "minecraft:pine_foliage_placer":
 		r.placePineFoliage(chunk, world, random, configuration, leafX, y, leafZ, height, foliageHeight, foliageRadius, &leaves)
+	case "minecraft:bush_foliage_placer":
+		r.placeBushFoliage(chunk, world, random, configuration, leafX, y, leafZ, height, foliageHeight, foliageRadius, &leaves)
 	default:
 		r.placeBlobFoliage(chunk, world, random, configuration, leafX, y, leafZ, height, foliageHeight, foliageRadius, &leaves)
 	}
@@ -1060,7 +1028,7 @@ func (r *Router) placeTreeBranches(chunk *GeneratedChunk, world *featureWorld, r
 			bz += direction[1]
 			by++
 			if chunk.InRange(bx, by, bz) {
-				chunk.SetBlock(bx, by, bz, configuration.trunk)
+				setTreeBlock(chunk, world, bx, by, bz, configuration.trunk)
 				r.treeLogs = append(r.treeLogs, featurePosition{x: bx, y: by, z: bz})
 			}
 		}

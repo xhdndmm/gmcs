@@ -62,6 +62,9 @@ type tickScratch struct {
 	// 复用；同维度生物只扫描本桶，跳过跨维度比较）。
 	mobTargetsByDim [tickDimensionBucketCount][]mobTargetPlayer
 
+	// ai 是 tickMobs 复用的 AI 上下文；每只生物重置，避免每 tick 分配。
+	ai aiContext
+
 	// 实体跟踪 Tick（entity_tracking.go）。
 	trackAdds      []trackAddOp
 	trackRemoves   []trackRemoveOp
@@ -110,10 +113,17 @@ type insideCheck struct {
 }
 
 // pendingBirth 是一次动物繁殖产生的幼年个体（解锁后生成，避免 addMob 重入）。
+// 带变体/强度的物种在出生时先调用 configure 再发 Add Entity/元数据，避免
+// 客户端先看到随机值再收到补发更新。
 type pendingBirth struct {
 	dim     world.Dimension
 	kind    mobKind
 	x, y, z float64
+	// axolotlVariant/mooshroomVariant/llamaStrength 仅在对应物种的
+	// 繁殖产仔中有效；llamaStrength 为 0 时由 addMob 按生成规则随机。
+	axolotlVariant   uint8
+	mooshroomVariant uint8
+	llamaStrength    int
 }
 
 // pendingEgg 是一次鸡下蛋（解锁后生成掉落物，避免 spawnItem 重入 entityMu）。

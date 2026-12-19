@@ -53,7 +53,8 @@ type mobEnvironment struct {
 // burnsInDaylight 报告该生物是否会在阳光下燃烧（原版 #burn_in_daylight
 // 实体标签：僵尸/骷髅/尸壳/溺尸等亡灵；苦力怕/蜘蛛/末影人不会）。
 func burnsInDaylight(kind mobKind) bool {
-	return kind == mobZombie || kind == mobSkeleton || kind == mobStray || kind == mobDrowned
+	return kind == mobZombie || kind == mobSkeleton || kind == mobStray ||
+		kind == mobDrowned || kind == mobPhantom
 }
 
 // mobSensitiveToWater 报告该生物是否水敏感（原版 Entity.isSensitiveToWater：
@@ -176,7 +177,9 @@ func (s *Server) tickMobEnvironment(w *world.World, m *mob) (env mobEnvironment,
 	if !m.Dead && burnsInDaylight(m.Kind) && m.Dim == world.DimensionOverworld &&
 		!inWater && !s.isNight() && !inRain &&
 		canSeeSky(w, int(math.Floor(m.X)), int(math.Floor(m.Y)), int(math.Floor(m.Z))) {
-		if m.FireTicks < mobFireBlockTicks {
+		// 原版头盔会挡住阳光点燃，并改为消耗头部装备耐久（下一次 RNG 由
+		// 耐久损耗分支消费），因此有头盔时不设置 FireTicks。
+		if !s.damageMobHeadEquipmentLocked(m, &env) && m.FireTicks < mobFireBlockTicks {
 			m.FireTicks = mobFireBlockTicks
 		}
 	}
@@ -226,6 +229,10 @@ func (s *Server) damageMobFrom(source, m *mob, damage float32, damageTypeID int3
 	if source != nil && source != m {
 		m.HurtByMobID = source.ID
 		m.HurtByMobTicks = 200
+	}
+	if m.Kind == mobPhantom && !m.Dead && source != nil && source != m {
+		m.PanicTicks = mobPanicTicks
+		m.PanicX, m.PanicZ = source.X, source.Z
 	}
 	// 抗火效果免疫火焰/岩浆伤害（与原版 MobEffectInstance Fire Resistance 一致）。
 	if m.Effects[registry.MobEffectFireResistance].active &&
@@ -288,13 +295,17 @@ func (s *Server) damageMobFrom(source, m *mob, damage float32, damageTypeID int3
 		}
 	}
 	if damage > 0 && (m.Kind == mobSquid || m.Kind == mobGlowSquid) {
-		// 鱿鱼受击喷墨：原版由客户端生成 InkParticle；服务器发送粒子事件，
-		// 让附近客户端看到墨云（不施加失明，Java 版没有该效果）。
-		if particleID, ok := registry.StaticEntryID("minecraft:particle_type", "minecraft:squid_ink"); ok {
+		// 鱿鱼/发光鱿鱼受击喷墨：普通鱿鱼使用 squid_ink 粒子与 squirt 音效，
+		// 发光鱿鱼使用 glow_squid_ink 粒子与 glow_squid.squirt 音效。
+		particleName, soundName := "minecraft:squid_ink", "minecraft:entity.squid.squirt"
+		if m.Kind == mobGlowSquid {
+			particleName, soundName = "minecraft:glow_squid_ink", "minecraft:entity.glow_squid.squirt"
+		}
+		if particleID, ok := registry.StaticEntryID("minecraft:particle_type", particleName); ok {
 			env.packets = append(env.packets, protocol.EncodeLevelParticles(
 				m.X, m.Y+0.5, m.Z, 0.3, 0.3, 0.3, 0.0, 30, particleID, false))
 		}
-		if soundID, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.squid.squirt"); ok {
+		if soundID, ok := registry.StaticEntryID("minecraft:sound_event", soundName); ok {
 			env.packets = append(env.packets, protocol.EncodeEntitySoundEffect(
 				soundID, protocol.SoundCategoryNeutral, m.ID, 1, 1, 0))
 		}

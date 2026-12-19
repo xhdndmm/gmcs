@@ -329,6 +329,10 @@ func (s *Server) registerLoadedChunkBlocks() {
 			for _, block := range loaded.world.ChunkBlockStatePositions(pos.X, pos.Z, isDriedGhastState) {
 				s.registerDriedGhast(loaded.dim, [3]int{block[0], block[1], block[2]})
 			}
+			// 世界生成的岩浆泉/岩浆湖边缘是 source + 空气，不会经过
+			// SetBlock 运行时路径；区块加载时补一次流体计划刻，避免岩浆源
+			// 永远静止不流动。
+			s.scheduleWorldgenLavaTicks(loaded.world, loaded.dim, pos)
 		}
 	}
 }

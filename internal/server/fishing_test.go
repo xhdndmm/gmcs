@@ -9,6 +9,7 @@ import (
 
 	"gmcs/internal/config"
 	"gmcs/internal/item"
+	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
@@ -172,6 +173,9 @@ func TestFishingBobberBiteCatchesLoot(t *testing.T) {
 	}
 	if rod := player.inventory.Get(slot); rod.Damage != 1 {
 		t.Fatalf("鱼竿耐久损耗 = %d, want 1", rod.Damage)
+	}
+	if got := player.statValue(protocol.StatTypeCustom, protocol.CustomStatFishCaught); got != 1 {
+		t.Fatalf("fish_caught = %d, want 1", got)
 	}
 }
 

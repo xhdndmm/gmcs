@@ -33,11 +33,11 @@ type leafDistanceEntry struct {
 // 原版还会把本棵树之外已有 distance 的树叶接入 BFS（neighbor 的
 // `eei.r(state)` 非空时取 min），这里同样读取已有属性，因此相邻树冠
 // 之间也能得到较小的正确距离。
-func (r *Router) updateLeavesDistance(chunk *GeneratedChunk, configuration treeConfiguration, x, y, z, height int, leaves []featurePosition) {
+func (r *Router) updateLeavesDistance(chunk *GeneratedChunk, world *featureWorld, configuration treeConfiguration, x, y, z, height int, leaves []featurePosition) {
 	if len(leaves) == 0 {
 		return
 	}
-	logs := r.treeLogPositions(chunk, nil, configuration, x, y, z, height)
+	logs := r.treeLogPositions(chunk, world, configuration, x, y, z, height)
 	if len(logs) == 0 {
 		return
 	}
@@ -51,7 +51,7 @@ func (r *Router) updateLeavesDistance(chunk *GeneratedChunk, configuration treeC
 		best[key] = distance
 		queue = append(queue, leafDistanceEntry{pos: pos, distance: distance})
 		if !isLog && distance < 7 {
-			setLeafDistance(chunk, pos, distance)
+			setLeafDistance(chunk, world, pos, distance)
 		}
 	}
 	for _, log := range logs {
@@ -68,7 +68,7 @@ func (r *Router) updateLeavesDistance(chunk *GeneratedChunk, configuration treeC
 				y: entry.pos.y + direction[1],
 				z: entry.pos.z + direction[2],
 			}
-			block := chunk.BlockAt(next.x, next.y, next.z)
+			block := treeViewBlockAt(chunk, world, next.x, next.y, next.z)
 			switch {
 			case isLogSurfaceName(block.Name):
 				push(next, 0, true)
@@ -102,11 +102,11 @@ func leafBlockDistance(block SurfaceBlock) int {
 
 // setLeafDistance 写入树叶的 minecraft:distance 属性；属性表按方块复制，
 // 避免多个树叶共享 configuration.leaves 的 map。
-func setLeafDistance(chunk *GeneratedChunk, pos featurePosition, distance int) {
+func setLeafDistance(chunk *GeneratedChunk, world *featureWorld, pos featurePosition, distance int) {
 	if distance < 1 || distance > 7 {
 		return
 	}
-	block := chunk.BlockAt(pos.x, pos.y, pos.z)
+	block := treeViewBlockAt(chunk, world, pos.x, pos.y, pos.z)
 	if !isLeafBlock(block.Name) {
 		return
 	}
@@ -120,5 +120,5 @@ func setLeafDistance(chunk *GeneratedChunk, pos featurePosition, distance int) {
 	}
 	properties["distance"] = raw
 	block.Properties = properties
-	chunk.SetBlock(pos.x, pos.y, pos.z, block)
+	setTreeBlock(chunk, world, pos.x, pos.y, pos.z, block)
 }

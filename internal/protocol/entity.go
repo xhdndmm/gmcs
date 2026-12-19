@@ -379,6 +379,16 @@ const EntityMetadataHealthIndex = 9
 // （索引 12，VarInt）：插在实体身上的箭数量。
 const EntityMetadataArrowCountIndex = 12
 
+// EntityMetadataSpellCastingIndex 是 SpellcasterIllager.DATA_SPELL_CASTING_ID
+// （索引 17，Byte）。1.21.11 中 IllagerSpell 枚举序号：NONE=0、DISAPPEAR=4、
+// BLINDNESS=5；Evoker 的 SUMMON_VEX/FANGS/WOLOLO 分别为 1/2/3。客户端的
+// 施法手臂姿态与粒子颜色由该字段驱动，服务端必须在开始/结束施法时同步。
+const EntityMetadataSpellCastingIndex = 17
+
+// EntityMetadataSalmonVariantIndex 是 Salmon.DATA_TYPE（索引 17，Int/VarInt）：
+// 0=small、1=medium（默认）、2=large；客户端据此缩放鲑鱼模型尺寸。
+const EntityMetadataSalmonVariantIndex = 17
+
 // EntityMetadataArrowEffectColorIndex 是药水箭（Arrow）ID_EFFECT_COLOR 的
 // 元数据索引（11，INT）：药水颜色的 ARGB 值，-1 表示无粒子效果。AbstractArrow
 // 家族（箭/光灵箭/三叉戟）的索引 8 是 DATA_ID_FLAGS（Byte），不是 item_stack；
@@ -762,10 +772,26 @@ const EntityMetadataPandaEatCounterIndex = 19
 // EntityMetadataCreeperPoweredIndex 是苦力怕 Powered 布尔字段的元数据索引。
 const EntityMetadataCreeperPoweredIndex = 17
 
+// EntityMetadataPufferfishPuffStateIndex 是 1.21.11 Pufferfish.DATA_PUFF_STATE
+// 的元数据索引（VarInt，0 未膨胀、1 半膨胀、2 全膨胀）。
+const EntityMetadataPufferfishPuffStateIndex = 17
+
+// EntityMetadataShulkerPeekIndex 是 1.21.11 Shulker.DATA_PEEK_ID 的元数据索引
+// （Byte，0–100，表示开壳进度）。
+const EntityMetadataShulkerPeekIndex = 17
+
 // EntityMetadataAllayDancingIndex 是 Allay DATA_DANCING 布尔字段的元数据索引
 // （1.21.11 Allay.cB，BOOLEAN serializer 类型 8；Entity 0–7、LivingEntity 8–14、
 // Mob 15 之后为 16）。
 const EntityMetadataAllayDancingIndex = 16
+
+// EntityMetadataAxolotlVariantIndex 是 1.21.11 Axolotl.DATA_VARIANT_ID：
+// 索引 17，VarInt 枚举序号（0 lucy、1 wild、2 gold、3 cyan、4 blue）。
+const EntityMetadataAxolotlVariantIndex = 17
+
+// EntityMetadataMooshroomVariantIndex 是 1.21.11 MushroomCow.DATA_TYPE_ID：
+// 索引 17，VarInt 枚举序号（0 red、1 brown）。
+const EntityMetadataMooshroomVariantIndex = 17
 
 // EntityMetadataAxolotlPlayingDeadIndex 是 1.21.11 Axolotl.DATA_PLAYING_DEAD
 // 的元数据索引。Axolotl.defineSynchedData 在 Entity 0–7、LivingEntity 8–14、

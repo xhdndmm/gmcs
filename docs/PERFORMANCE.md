@@ -3834,3 +3834,132 @@ GOMEMLIMIT=400MiB go test ./internal/world -run '^$' \
 直接复用预计算 lattice，避免逐方块再次经过求值器节点分派；结果仍与
 `K` 点采样一致（`TestChunkSamplerMatchesPointwise`）。
 
+### 阶段 D3：Brain 家族 benchmark 基线（2026-12-18）
+
+命令（本机 `-24` 并发，每家族 32 只，无玩家目标，夜间固定 RNG）：
+
+```bash
+go test ./internal/server -run '^$' \
+  -bench '^BenchmarkBrainFamilyMatrix$' -benchmem -benchtime=100ms -count=1
+```
+
+本轮只采集基线；后续 E2 优化用同一命令/代表生物对比前后 CPU/alloc。
+
+| 家族 | ns/op（32 只） | B/op | allocs/op |
+| --- | ---: | ---: | ---: |
+| allay | 607,370 | 3,662 | 0 |
+| axolotl | 395,137 | 30,350 | 3 |
+| aquatic_squid | 338,460 | 16,259 | 2 |
+| blaze | 75,177 | 9 | 0 |
+| breeze | 84,295 | 7 | 0 |
+| creaking | 84,454 | 7 | 0 |
+| endermite | 86,770 | 7 | 0 |
+| evoker | 81,060 | 8 | 0 |
+| fish_cod | 360,322 | 19,704 | 2 |
+| frog | 100,252 | 10 | 0 |
+| ghast | 74,049 | 1 | 0 |
+| giant | 68,991 | 8 | 0 |
+| guardian | 305,264 | 21,790 | 2 |
+| illusioner | 85,396 | 10 | 0 |
+| nautilus | 169,940 | 21,118 | 2 |
+| parched | 77,748 | 8 | 0 |
+| phantom | 109,716 | 26,408 | 2 |
+| pillager | 95,379 | 219 | 0 |
+| pufferfish | 304,064 | 19,594 | 2 |
+| ravager | 89,215 | 9 | 0 |
+| shulker | 68,042 | 1 | 0 |
+| silverfish | 151,271 | 17 | 0 |
+| slime | 88,562 | 71 | 2 |
+| tadpole | 361,897 | 24,113 | 3 |
+| vex | 82,910 | 2 | 0 |
+| warden | 75,316 | 9 | 0 |
+| witch | 77,840 | 9 | 0 |
+| wither | 71,334 | 11 | 0 |
+
+注：水生/飞行家族（squid/dolphin、axolotl、fish、guardian、pufferfish、
+nautilus、tadpole、phantom）存在 2–3 alloc/op，主要来自三维水生/飞行路径
+缓冲；本轮不改变行为，仅作为 E2 优化基线。
+
+
+### 阶段 A6：区块帧压缩指标（2026-12-18）
+
+`Server.MetricsSnapshot` / `/debug/metrics` 新增区块数据包压缩观测字段：
+
+- `CompressCalls` / `CompressNanos` / `CompressMaxNanos`：实际压缩调用数、
+  累计耗时与单次最大耗时（纳秒）；命中共享帧缓存不重复计入。
+- `CompressP50Nanos` / `CompressP95Nanos` / `CompressP99Nanos`：最近 1024 次
+  压缩耗时的环形样本分位数。
+- `CompressInputBytes` / `CompressOutputBytes`：累计压缩前/后字节数，可用于
+  估算压缩比。
+
+回归：`TestMetricsCompressionStats`、`TestCompressPercentilesRingWrap`。
+该指标只覆盖区块帧实际压缩，不包含编码 NBT/调色板与网络写出耗时。
+
+### 阶段 A6：单玩家/10/20 玩家 tick 延迟矩阵（2026-12-19）
+
+环境：Windows amd64 开发机，Go 1.27.5。测试使用轻量内存会话（`writer=io.Discard`，
+不经过网络），出生点附近 32 只静止盔甲架；先预热 10 tick，再以每 10 tick
+批平均耗时作为单 tick 样本，共 100 个样本。Windows 定时器分辨率下单 tick
+可能测成 0，因此批平均结果代表服务端逻辑 tick 成本，不含客户端渲染、真实
+网络与磁盘 IO。
+
+命令：
+
+```bash
+go test ./internal/server -run TestTickLatencyPlayerMatrix -count=1 -v
+```
+
+| 玩家数 | P50 | P95 | P99 | 最大批平均 |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 73.38 µs | 127.06 µs | 166.92 µs | 178.41 µs |
+| 10 | 100.00 µs | 177.43 µs | 199.81 µs | 199.92 µs |
+| 20 | 100.23 µs | 204.15 µs | 255.30 µs | 299.41 µs |
+
+这是开发机上的一次运行记录，用于回归量级参考；测试断言仅防止 P99 超过
+1 秒的数量级回退，不将绝对阈值作为 CI 性能门禁。
+
+#### 固定入口基线（2026-12-19）
+
+环境：Windows amd64，Intel i5-10210U @ 1.60GHz，Go 1.27.5。命令：
+
+```bash
+bash scripts/bench-baseline.sh 1
+```
+
+| Benchmark | ns/op | B/op | allocs/op |
+| --- | ---: | ---: | ---: |
+| `BenchmarkGenerateChunk` | 1,041,022,300 | 206,454,048 | 307,485 |
+| `BenchmarkGenerateChunkWarm` | 31,769,573 | 3,404,896 | 16,192 |
+| `BenchmarkEncodeChunkPayload` | 39,634 | 106,496 | 1 |
+| `BenchmarkSaveChunkPayload` | 15,344,515 | 33,429 | 47 |
+| `BenchmarkLoadChunkPayload` | 133,619 | 43,535 | 19 |
+| `BenchmarkServerTick` | 140,098 | 347 | 1 |
+| `BenchmarkServerTickManyPlayers` | 462,083 | 5,976 | 46 |
+| `BenchmarkEntityTracking` | 5,020 | 0 | 0 |
+
+`BenchmarkGenerateChunk` 首次运行包含测试内一次性初始化/冷缓存成本；本表
+仅作为本机基线记录，后续性能改动使用同一命令补优化前后对比。
+
+### 阶段 E1/E2：协议写与输出溢出缓冲（2026-12-19）
+
+本轮在不改变协议字节与队列顺序的前提下做两项低风险分配优化：
+
+- `protocol.WritePacketWithCompression` 同步写路径不再构造中间的完整
+  `frame` 切片：VarInt 前缀在栈上编码，压缩负载直接写入调用方 writer，
+  复用既有压缩缓冲池；`CompressPacketFrame` 的共享帧返回语义保持不变。
+- `sessionOutput.loop` 从溢出缓冲取消息时直接追加到循环复用的批次切片
+  （`appendSpill`），不再每批分配临时 `[]outboundMessage`；溢出 FIFO
+  顺序由 `TestSessionOutputSpillKeepsOrder` 继续覆盖。
+
+同机基准（Windows amd64，Intel i5-10210U，Go 1.27.5，
+`go test ./internal/protocol -run '^$' -bench BenchmarkWritePacketWithCompression
+-benchmem -benchtime=1000x`）：
+
+| 版本 | ns/op | B/op | allocs/op | 说明 |
+| --- | ---: | ---: | ---: | --- |
+| 优化前 | 121,247–118,430 | 1,299 | 1 | 中间 frame 切片 |
+| 优化后 | 121,247 | 1,099 | 1 | 栈上前缀 + 池化压缩缓冲 |
+
+注：zlib 首次初始化仍有一次分配，计时受 Windows 抖动影响；本记录仅说明
+移除中间 frame 复制后每包分配字节下降，不声称吞吐提升。E1 的完整 region
+worker、零拷贝队列与 E2 的 AI/寻路分区并行仍待后续 profile 驱动推进。

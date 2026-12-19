@@ -41,6 +41,8 @@ func TestF35StatsCustomStatNames(t *testing.T) {
 		id   int32
 		name string
 	}{
+		{CustomStatLeaveGame, "minecraft:leave_game"},
+		{CustomStatPlayTime, "minecraft:play_time"},
 		{CustomStatWalkOneCm, "minecraft:walk_one_cm"},
 		{CustomStatCrouchOneCm, "minecraft:crouch_one_cm"},
 		{CustomStatSprintOneCm, "minecraft:sprint_one_cm"},
@@ -52,7 +54,18 @@ func TestF35StatsCustomStatNames(t *testing.T) {
 		{CustomStatAviateOneCm, "minecraft:aviate_one_cm"},
 		{CustomStatSwimOneCm, "minecraft:swim_one_cm"},
 		{CustomStatJump, "minecraft:jump"},
+		{CustomStatDrop, "minecraft:drop"},
 		{CustomStatDeaths, "minecraft:deaths"},
+		{CustomStatMobKills, "minecraft:mob_kills"},
+		{CustomStatPlayerKills, "minecraft:player_kills"},
+		{CustomStatFishCaught, "minecraft:fish_caught"},
+		{CustomStatTradedWithVillager, "minecraft:traded_with_villager"},
+		{CustomStatEatCakeSlice, "minecraft:eat_cake_slice"},
+		{CustomStatEnchantItem, "minecraft:enchant_item"},
+		{CustomStatSleepInBed, "minecraft:sleep_in_bed"},
+		{CustomStatBellRing, "minecraft:bell_ring"},
+		{CustomStatRaidTrigger, "minecraft:raid_trigger"},
+		{CustomStatRaidWin, "minecraft:raid_win"},
 	}
 	for _, tc := range cases {
 		if id, ok := CustomStatID(tc.name); !ok || id != tc.id {
@@ -62,10 +75,10 @@ func TestF35StatsCustomStatNames(t *testing.T) {
 			t.Fatalf("CustomStatName(%d) = (%q, %v), want %q", tc.id, name, ok, tc.name)
 		}
 	}
-	if _, ok := CustomStatID("minecraft:play_time"); ok {
+	if _, ok := CustomStatID("minecraft:total_world_time"); ok {
 		t.Fatal("未接入的自定义统计不应有映射")
 	}
-	if _, ok := CustomStatName(0); ok {
+	if _, ok := CustomStatName(2); ok {
 		t.Fatal("未接入的自定义统计 ID 不应有映射")
 	}
 }

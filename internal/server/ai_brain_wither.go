@@ -1,0 +1,158 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package server
+
+import "math"
+
+// Phase 4.2.3：Wither Brain/Activity 迁移。
+//
+//   - FIGHT（priority 0）：有 followRange 内目标时按阶段破坏周围方块、
+//     半血（phase>=1）召唤一次 3 只凋灵骷髅、缩短头颅冷却并发射凋灵头颅；
+//     目标不在射击窗口时寻路接近/近战。
+//   - IDLE（priority 1）：无目标时原地/地面游荡，保留原有冷却递减。
+//
+// 阶段减伤仍由 mobDamageMultiplier 实现，Boss 血条仍由 bossBarSnapshot
+// 统一同步；方块破坏经 aiQueues.witherBreaks 在解锁后结算。
+
+func init() {
+	registerBrainMob(mobWither, &brainSpec{
+		activities: []brainActivitySpec{
+			{
+				activity:    brainActivityFight,
+				priority:    0,
+				canUse:      witherFightCanUse,
+				canContinue: witherFightCanUse,
+				tick:        witherFightTick,
+			},
+			{
+				activity:    brainActivityIdle,
+				priority:    1,
+				canUse:      alwaysTrueBrain,
+				canContinue: alwaysTrueBrain,
+				tick:        witherIdleTick,
+			},
+		},
+	})
+}
+
+func witherFightCanUse(ctx *aiContext) bool {
+	return ctx != nil && ctx.m != nil && ctx.senses.nearest != nil &&
+		ctx.senses.nearestDistance <= ctx.stats.followRange
+}
+
+func witherFightTick(ctx *aiContext) {
+	m := ctx.m
+	if m.WitherBreakTicks <= 0 {
+		ctx.q.witherBreaks = append(ctx.q.witherBreaks, ctx.s.witherBreakTargets(ctx.w, m)...)
+		m.WitherBreakTicks = 20
+	} else {
+		m.WitherBreakTicks--
+	}
+	nearest := ctx.senses.nearest
+	px, py, pz, _, _ := nearest.playerPosition()
+	phase := witherPhase(m.Health)
+	if phase >= 1 && !m.WitherSummoned {
+		m.WitherSummoned = true
+		for i := 0; i < 3; i++ {
+			ctx.q.summons = append(ctx.q.summons, pendingSummon{
+				dim: m.Dim, x: m.X + float64(i-1), y: m.Y, z: m.Z,
+				kind: mobWitherSkeleton,
+			})
+		}
+	}
+	cooldown := skeletonShootCooldown
+	if phase >= 1 {
+		cooldown = 30
+	}
+	if phase >= 2 {
+		cooldown = 20
+	}
+	clear := attackPathClear(ctx.w, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
+	if clear && ctx.senses.nearestDistance >= 4 && ctx.senses.nearestDistance <= 30 {
+		if m.ShootCooldown > 0 {
+			m.ShootCooldown--
+		}
+		if m.ShootCooldown <= 0 {
+			m.ShootCooldown = cooldown
+			ctx.q.arrows = append(ctx.q.arrows, pendingArrow{
+				mobID: m.ID, dim: m.Dim, player: nearest,
+				x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
+				targetX: px, targetY: py + 1.0, targetZ: pz, damage: 8,
+				typeID: ctx.s.witherSkullTypeID, speed: 0.6, name: "a wither skull",
+				noDrop: true, witherSkull: true,
+			})
+		}
+		witherFinishFight(ctx, false)
+		return
+	}
+	// 目标过近/视线受阻：地面接近并在近战距离攻击。
+	inAttack := ctx.senses.nearestDistance <= mobAttackRange && math.Abs(py-m.Y) < mobAttackVerticalRange
+	meleeClear := inAttack && attackPathClear(ctx.w, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
+	if !meleeClear {
+		if !m.WasInRange && m.AttackCooldown < mobAttackWindupTicks {
+			m.AttackCooldown = mobAttackWindupTicks
+		}
+		m.WasInRange = false
+		ctx.attemptedMove = true
+		ctx.moved = ctx.s.navigateMob(ctx.w, m, px, py, pz, ctx.stats.walkSpeed)
+		witherFinishFight(ctx, ctx.moved)
+		return
+	}
+	if !m.WasInRange && m.AttackCooldown < mobAttackWindupTicks {
+		m.AttackCooldown = mobAttackWindupTicks
+	}
+	m.WasInRange = true
+	if m.AttackCooldown <= 0 {
+		m.AttackCooldown = mobAttackCooldown
+		ctx.attackPlayer(nearest, ctx.stats.damage)
+	}
+	witherFinishFight(ctx, false)
+}
+
+func witherFinishFight(ctx *aiContext, moved bool) {
+	m := ctx.m
+	if moved || ctx.fluidMoved {
+		m.StuckTicks = 0
+	} else if ctx.attemptedMove && !ctx.stats.aquatic {
+		m.StuckTicks++
+		if m.StuckTicks >= mobStuckTicks {
+			m.StuckTicks = 0
+			moved = ctx.sideStepCore()
+			ctx.moved = moved
+		}
+	}
+	if m.HurtCooldown > 0 {
+		m.HurtCooldown--
+	}
+	if m.AttackCooldown > 0 {
+		m.AttackCooldown--
+	}
+	rotated := false
+	if !moved && !ctx.fluidMoved {
+		rotated = ctx.s.tickMobLook(m, ctx.senses.nearestPlayer, ctx.senses.playerDistance)
+	}
+	if moved || ctx.fluidMoved {
+		ctx.queueMove()
+	} else if rotated {
+		ctx.queueLookSync()
+	}
+}
+
+func witherIdleTick(ctx *aiContext) {
+	m := ctx.m
+	if m.WitherBreakTicks > 0 {
+		m.WitherBreakTicks--
+	}
+	m.WanderTicks--
+	if m.WanderTicks <= 0 {
+		m.WanderTicks = 40 + int(ctx.random()%80)
+		angle := float64(ctx.random()%6283185) / 1000000
+		m.WanderX = m.X + math.Cos(angle)*6
+		m.WanderZ = m.Z + math.Sin(angle)*6
+	}
+	ctx.attemptedMove = true
+	ctx.moved = ctx.s.navigateMob(ctx.w, m, m.WanderX, m.Y, m.WanderZ, mobWanderSpeed)
+	witherFinishFight(ctx, ctx.moved)
+}

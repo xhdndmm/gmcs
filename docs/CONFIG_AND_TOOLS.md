@@ -161,6 +161,7 @@ gmcs 自定义文件（**不是**原版 `level.dat`），保存世界时间、�
 | `thunder_ticks` | int32 | 剩余雷暴刻数 |
 | `gamerules` | object | 已实现游戏规则的持久化值；键为规则名，值为 JSON 原始类型。未知规则名会报错（不会静默忽略），支持范围见 `internal/server/gamerules.go` 与 `/gamerule` |
 | `difficulty` | int | 运行时难度（0–3）；缺省时保留 `gmcs.json` 的 `difficulty`。由于配置文件启动时强制覆盖，该字段通常只反映本次运行内的 `/difficulty` 修改 |
+| `difficulty_locked` | bool | 难度锁定标志（原版 level.dat DifficultyLocked）；配置未强制锁定时从存档恢复 |
 | `border_center_x` / `border_center_z` | float | 世界边界中心（缺省时用配置/默认值） |
 | `border_size` | float | 世界边界边长 |
 | `border_damage_amount` | float | 边界外每方块伤害 |
@@ -171,6 +172,11 @@ gmcs 自定义文件（**不是**原版 `level.dat`），保存世界时间、�
 
 > 该文件由服务器维护。手工编辑时请保持 JSON 合法；世界已生成的种子不要
 > 在此处改动，否则会与 `gmcs.json` 冲突或产生区块接缝。
+>
+> 保存时同时把可表达字段镜像到原版 gzip NBT `level.dat`（保留已有文件中
+> 未识别的原版字段）和 `scoreboard.dat`；当对应 JSON 文件不存在时，启动会
+> 尝试从原版文件读取。该兼容层只覆盖 gmcs 支持的时间/天气/难度/锁定/规则/
+> 边界与记分板/队伍/显示槽，不写原版 `playerdata`，也不是完整存档转换器。
 
 ### 1.3 世界目录下的其它 JSON 状态文件
 
@@ -423,6 +429,8 @@ gmcs 存档与原版 Anvil 地图的双向转换工具，子命令 `gmcs2vanilla
 | --- | --- | --- |
 | `-hist` | `false` | 打印按 Y 的差异直方图 |
 | `-diff-out` | 空 | 把逐方块差异写入文件（`x y z 官方 gmcs`） |
+| `-leaf-distance` | `false` | 额外统计同坐标、同名树叶的 `distance` 差异 |
+| `-leaf-distance-out` | 空 | 启用树叶距离统计并导出差异（`x y z 官方距离 gmcs距离`） |
 | `-only-block` | 空 | 只比较指定方块名（逗号分隔），用于隔离单个地物 |
 | `-block-out` | 空 | 把 `-only-block` 选中方块的全部坐标写入文件 |
 | `-dumpblock` | 空 | 打印指定方块在官方与生成结果中的前若干坐标 |

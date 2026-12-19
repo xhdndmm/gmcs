@@ -48,6 +48,12 @@ func (s *Server) respawnPlayer(player *session) {
 	if err := player.writePacket(protocol.EncodeRespawn(spawn, 0)); err != nil {
 		return
 	}
+	// Respawn 会让客户端重建玩家实体并清空 permissionLevel；重发 op 权限事件，
+	// 否则 OP 死亡重生后客户端会禁用 F3+F4 等管理员快捷操作。
+	if err := player.writePacket(protocol.EncodeEntityEvent(player.entityID,
+		playerPermissionLevelEvent(s.opLevel(player.name)))); err != nil {
+		return
+	}
 	if err := player.writePacket(s.difficultyPacket()); err != nil {
 		return
 	}
@@ -403,6 +409,13 @@ func (s *Server) resolveMobRegistryIDs() {
 		{"minecraft:entity.arrow.shoot", &s.soundArrowShoot},
 		{"minecraft:entity.arrow.hit", &s.soundArrowHit},
 		{"minecraft:entity.arrow.hit", &s.soundArrowHitBlock},
+		{"minecraft:item.trident.throw", &s.soundTridentThrow},
+		{"minecraft:item.trident.hit", &s.soundTridentHit},
+		{"minecraft:item.trident.hit_ground", &s.soundTridentHitGround},
+		{"minecraft:item.trident.return", &s.soundTridentReturn},
+		{"minecraft:item.trident.riptide_1", &s.soundTridentRiptide1},
+		{"minecraft:item.trident.riptide_2", &s.soundTridentRiptide2},
+		{"minecraft:item.trident.riptide_3", &s.soundTridentRiptide3},
 		{"minecraft:entity.creeper.primed", &s.soundCreeperPrime},
 		{"minecraft:entity.player.hurt", &s.soundPlayerHurt},
 		{"minecraft:item.flintandsteel.use", &s.soundFlintUse},

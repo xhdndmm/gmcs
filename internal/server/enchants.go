@@ -499,6 +499,9 @@ func (s *session) damageInventoryItem(slot int, amount int32) {
 		return
 	}
 	if stack.Damage >= maxDamage {
+		if name, ok := registry.ItemName(stack.ItemID); ok {
+			s.server.awardPlayerStat(s, statCategoryBroken, name, 1)
+		}
 		s.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), item.Empty().AppendSlot(nil)))
 		// 原版物品损坏：Range/Entity Event 0（播放损坏音效）。
 		x, _, z, _, _ := s.playerPosition()

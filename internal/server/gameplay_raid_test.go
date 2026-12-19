@@ -7,6 +7,7 @@ package server
 import (
 	"testing"
 
+	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
@@ -50,6 +51,14 @@ func TestRaidTriggersFromBellAndClearsWaves(t *testing.T) {
 	groundY := hopperTestPad(t, instance, 8, 8, 6)
 	x, y, z := 8, groundY+1, 8
 	player := trialChamberTestPlayer(t, instance, float64(x)+0.5, float64(y), float64(z)+0.5)
+	player.uuid = [16]byte{0xEE}
+	instance.mu.Lock()
+	if instance.players == nil {
+		instance.players = make(map[[16]byte]*session)
+	}
+	instance.players[player.uuid] = player
+	instance.publishPlayersSnapshotLocked()
+	instance.mu.Unlock()
 	player.applyEffect(registry.MobEffectBadOmen, 120000, 1, false)
 
 	if !instance.tryStartRaidFromBell(player, world.DimensionOverworld, x, y, z) {
@@ -96,6 +105,12 @@ func TestRaidTriggersFromBellAndClearsWaves(t *testing.T) {
 	tickRaidOnce(instance, []*session{player})
 	if _, ok := raidTestRaid(t, instance); ok {
 		t.Fatal("最后一波清空后袭击未结束")
+	}
+	if got := player.statValue(protocol.StatTypeCustom, protocol.CustomStatRaidTrigger); got != 1 {
+		t.Fatalf("raid_trigger = %d, want 1", got)
+	}
+	if got := player.statValue(protocol.StatTypeCustom, protocol.CustomStatRaidWin); got != 1 {
+		t.Fatalf("raid_win = %d, want 1", got)
 	}
 }
 

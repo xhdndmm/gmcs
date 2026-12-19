@@ -32,14 +32,14 @@ func TestWaterCauldronExtinguishesPlayerFireAndFreeze(t *testing.T) {
 		}
 		player.setPlayerPosition(float64(x)+0.5, campfireTopY(y), float64(z)+0.5, 0, 0)
 		player.fireTicks.Store(mobFireBlockTicks)
-		player.ticksFrozen = mobFreezeTicksRequired
+		player.ticksFrozen.Store(mobFreezeTicksRequired)
 
 		player.tickEnvironment(spec.server, []*session{player})
 
 		if ticks := player.fireTicks.Load(); ticks != 0 {
 			t.Fatalf("水炼药锅 level=%d 中着火 tick = %d, want 0", level, ticks)
 		}
-		if frozen := player.ticksFrozen; frozen != 0 {
+		if frozen := player.ticksFrozen.Load(); frozen != 0 {
 			t.Fatalf("水炼药锅 level=%d 中冻结 tick = %d, want 0", level, frozen)
 		}
 		if health, _, _ := player.healthStatus(); health != maxPlayerHealth {
@@ -90,14 +90,14 @@ func TestEmptyCauldronDoesNotExtinguish(t *testing.T) {
 	player.setPlayerPosition(float64(x)+0.5, campfireTopY(y), float64(z)+0.5, 0, 0)
 	// 101 tick 不落在每秒火焰伤害的结算点上，避免无关掉血干扰断言。
 	player.fireTicks.Store(101)
-	player.ticksFrozen = 100
+	player.ticksFrozen.Store(100)
 
 	player.tickEnvironment(spec.server, []*session{player})
 
 	if ticks := player.fireTicks.Load(); ticks != 100 {
 		t.Fatalf("空炼药锅中着火 tick = %d, want 100（仅自然递减）", ticks)
 	}
-	if frozen := player.ticksFrozen; frozen != 98 {
+	if frozen := player.ticksFrozen.Load(); frozen != 98 {
 		t.Fatalf("空炼药锅中冻结 tick = %d, want 98（仅自然衰减）", frozen)
 	}
 	if health, _, _ := player.healthStatus(); health != maxPlayerHealth {

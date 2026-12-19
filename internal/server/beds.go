@@ -197,6 +197,7 @@ func (s *session) startSleeping(point bedSpawnPoint) {
 		// 原版 CriteriaTriggers.SLEPT_IN_BED 在 ServerPlayer.startSleeping 中
 		// 触发；此时已确认玩家成功入睡（夜晚、床完整且未被占用）。
 		advancementTriggerSleptInBed(s.server, s)
+		s.awardCustomStat(protocol.CustomStatSleepInBed, 1)
 		s.server.broadcastPlayerPose(s, playerPoseSleeping)
 	}
 }

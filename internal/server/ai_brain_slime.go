@@ -1,0 +1,161 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package server
+
+import (
+	"math"
+
+	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
+)
+
+// Phase 6.2：Slime / MagmaCube Brain/Activity 迁移。
+//
+//   - FIGHT（priority 0）：followRange 内有玩家目标时面向目标跳跃、近战；
+//   - IDLE（priority 1）：无目标时随机方向跳跃；
+//   - 跳跃使用现有 PandaHopVelocity/GroundY 弹道字段（初速 0.42、重力 0.08、
+//     阻力 0.98），水平移动通过 moveMobToward 做碰撞；跳跃间隔按体型
+//     `10 + nextInt(20*size + 10)`。
+//   - 体型初始化：Slime 最大生命 size²、MagmaCube size²×4；两者均同步
+//     DATA_SIZE（索引 16，VarInt）。死亡分裂继续由 tickMobs 全局路径处理。
+//
+// 随机数与伤害副作用遵守既有顺序；近战伤害按体型计算：
+// Slime=size，MagmaCube=2+size。
+
+func init() {
+	registerBrainMob(mobSlime, slimeBrainSpec())
+	registerBrainMob(mobMagmaCube, slimeBrainSpec())
+}
+
+func slimeBrainSpec() *brainSpec {
+	return &brainSpec{
+		activities: []brainActivitySpec{
+			{
+				activity:    brainActivityFight,
+				priority:    0,
+				canUse:      slimeFightCanUse,
+				canContinue: slimeFightCanUse,
+				tick:        func(ctx *aiContext) { slimeCoreTick(ctx, true) },
+			},
+			{
+				activity:    brainActivityIdle,
+				priority:    1,
+				canUse:      alwaysTrueBrain,
+				canContinue: alwaysTrueBrain,
+				tick:        func(ctx *aiContext) { slimeCoreTick(ctx, false) },
+			},
+		},
+	}
+}
+
+func slimeFightCanUse(ctx *aiContext) bool {
+	return ctx != nil && ctx.m != nil && ctx.senses.nearest != nil &&
+		ctx.senses.nearestDistance <= ctx.stats.followRange
+}
+
+func slimeSizeOf(m *mob) int {
+	if m == nil || m.Size <= 0 {
+		return 1
+	}
+	if m.Size > 4 {
+		return 4
+	}
+	return m.Size
+}
+
+func slimeAttackDamage(m *mob) float32 {
+	size := slimeSizeOf(m)
+	if m.Kind == mobMagmaCube {
+		return float32(2 + size)
+	}
+	return float32(size)
+}
+
+func slimeCoreTick(ctx *aiContext, hasTarget bool) {
+	m := ctx.m
+	if m.PandaHopVelocity != 0 {
+		wasAirborne := m.PandaHopVelocity > 0
+		moved := ctx.s.tickMobHop(m)
+		if wasAirborne && m.PandaHopVelocity == 0 {
+			ctx.s.queueSlimeJumpParticles(ctx)
+		}
+		finishBrainAction(ctx, false, moved)
+		return
+	}
+	nearest := ctx.senses.nearest
+	clear := false
+	var px, py, pz float64
+	if hasTarget && nearest != nil {
+		px, py, pz, _, _ = nearest.playerPosition()
+		inAttack := ctx.senses.nearestDistance <= mobAttackRange &&
+			math.Abs(py-m.Y) < mobAttackVerticalRange
+		clear = inAttack && attackPathClear(ctx.w, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
+		if clear && !m.WasInRange && m.AttackCooldown < mobAttackWindupTicks {
+			m.AttackCooldown = mobAttackWindupTicks
+		}
+		m.WasInRange = clear
+		if clear && m.AttackCooldown <= 0 {
+			m.AttackCooldown = mobAttackCooldown
+			ctx.q.attacks = append(ctx.q.attacks, pendingAttack{
+				mobID: m.ID, dim: m.Dim, player: nearest, damage: slimeAttackDamage(m),
+				name: ctx.stats.name, kind: m.Kind, x: m.X, y: m.Y, z: m.Z, source: m,
+			})
+		}
+	} else {
+		m.WasInRange = false
+	}
+
+	attempted, moved := false, false
+	m.SlimeJumpTicks--
+	if m.SlimeJumpTicks <= 0 {
+		size := slimeSizeOf(m)
+		m.SlimeJumpTicks = 10 + ctx.nextInt(20*size+10)
+		angle := float64(ctx.random()%6283185) / 1000000
+		if hasTarget && nearest != nil {
+			angle = math.Atan2(px-m.X, pz-m.Z) // 注意 game yaw 轴：dx=sin, dz=cos
+		}
+		dirX, dirZ := math.Sin(angle), math.Cos(angle)
+		speed := ctx.stats.walkSpeed * (0.8 + 0.2*float64(size))
+		moved = ctx.s.moveMobToward(ctx.w, m, m.X+dirX*2, m.Z+dirZ*2, speed)
+		// 即使水平被挡住也起跳（原版跳跃动画仍发生）。
+		m.PandaHopGroundY = m.Y
+		m.PandaHopVelocity = mobJumpVelocity
+		if ctx.s.tickMobHop(m) {
+			moved = true
+		}
+		sound := "minecraft:entity.magma_cube.jump"
+		if m.Kind == mobSlime {
+			sound = "minecraft:entity.slime.jump"
+		}
+		if soundID, ok := registry.StaticEntryID("minecraft:sound_event", sound); ok {
+			ctx.queueEnv(mobEnvironment{
+				dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z,
+				packets: [][]byte{protocol.EncodeEntitySoundEffect(
+					soundID, protocol.SoundCategoryHostile, m.ID, 1, 1, 0)},
+			})
+		}
+		attempted = true
+	}
+	finishBrainAction(ctx, attempted, moved)
+}
+
+func (s *Server) queueSlimeJumpParticles(ctx *aiContext) {
+	m := ctx.m
+	name := "minecraft:item_slime"
+	count := int32(8)
+	if m.Kind == mobMagmaCube {
+		name = "minecraft:flame"
+		count = int32(4)
+	}
+	particleID, ok := registry.StaticEntryID("minecraft:particle_type", name)
+	if !ok {
+		return
+	}
+	ctx.queueEnv(mobEnvironment{
+		dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z,
+		packets: [][]byte{protocol.EncodeLevelParticles(
+			m.X, m.Y+0.2, m.Z, 0.25, 0.1, 0.25, 0.0, count, particleID, false)},
+	})
+}

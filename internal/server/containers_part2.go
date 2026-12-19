@@ -903,6 +903,10 @@ func (s *Server) dropFromContainer(player *session, stack item.Stack) {
 	if stack.IsEmpty() {
 		return
 	}
+	if name, ok := registry.ItemName(stack.ItemID); ok {
+		s.awardPlayerStat(player, statCategoryDropped, name, stack.Count)
+	}
+	player.awardCustomStat(protocol.CustomStatDrop, stack.Count)
 	x, y, z, yaw, pitch := player.playerPosition()
 	yawRad := float64(yaw) * math.Pi / 180
 	pitchRad := float64(pitch) * math.Pi / 180

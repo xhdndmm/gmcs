@@ -223,6 +223,7 @@ func (s *session) runPlay() {
 	s.server.closeEnchanting(s, false)
 	s.server.closeEnderChest(s, false)
 	s.server.returnInventoryCraft(s)
+	s.awardCustomStat(protocol.CustomStatLeaveGame, 1)
 	s.server.auditLog("leave", "player", s.name, "uuid", uuidString(s.uuid))
 	slog.Info("player disconnected", "name", s.name)
 }

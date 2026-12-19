@@ -5,34 +5,93 @@
 package server
 
 import (
+	"gmcs/internal/config"
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 )
 
+// equipmentRandomFloat 返回 [0,1) 随机数（一次 nextRandom 调用，对应原版
+// RandomSource.nextFloat 的 24 位尾数）。
+func (s *Server) equipmentRandomFloat() float32 {
+	return float32(s.nextRandom()&0xFFFFFF) / float32(1<<24)
+}
+
+// equipmentDifficultyMultiplier 返回原版 Difficulty.getSpecialMultiplier()。
+func (s *Server) equipmentDifficultyMultiplier() float32 {
+	switch s.difficultyID() {
+	case uint8(config.DifficultyEasy):
+		return 0.75
+	case uint8(config.DifficultyHard):
+		return 1.5
+	default:
+		return 1
+	}
+}
+
+// 原版 Mob.getEquipmentForSlot 的护甲表（0 leather .. 5 diamond）。
+var mobArmorByType = [6][4]string{
+	{"minecraft:leather_helmet", "minecraft:leather_chestplate", "minecraft:leather_leggings", "minecraft:leather_boots"},
+	{"minecraft:copper_helmet", "minecraft:copper_chestplate", "minecraft:copper_leggings", "minecraft:copper_boots"},
+	{"minecraft:golden_helmet", "minecraft:golden_chestplate", "minecraft:golden_leggings", "minecraft:golden_boots"},
+	{"minecraft:chainmail_helmet", "minecraft:chainmail_chestplate", "minecraft:chainmail_leggings", "minecraft:chainmail_boots"},
+	{"minecraft:iron_helmet", "minecraft:iron_chestplate", "minecraft:iron_leggings", "minecraft:iron_boots"},
+	{"minecraft:diamond_helmet", "minecraft:diamond_chestplate", "minecraft:diamond_leggings", "minecraft:diamond_boots"},
+}
+
 // rollMobEquipment 为自然生成的僵尸/骷髅随机装备武器与盔甲。
-// 原版装备概率受难度影响；这里使用固定的低概率表，避免生物过强。
+// 僵尸按原版 Mob.populateDefaultEquipmentSlots + Zombie.populateDefaultEquipmentSlots：
+//   - 15% × 难度倍率触发盔甲，单次选择材质并可能向上偏移；
+//   - 首件之后普通难度每槽 25%、困难 10% 继续补齐，避免满地满甲僵尸；
+//   - 主手武器仅 1%（困难 5%）触发。
 func (s *Server) rollMobEquipment(m *mob) {
 	switch m.Kind {
 	case mobZombie:
-		if s.nextRandom()%100 < 40 {
-			// 僵尸主手：铁剑/铁锹等；这里用铁剑。
-			if stack, err := item.FromName("minecraft:iron_sword", 1); err == nil {
-				m.Equipment[protocol.EquipmentMainHand] = stack
+		hard := s.difficultyID() == uint8(config.DifficultyHard)
+		if s.equipmentRandomFloat() < 0.15*s.equipmentDifficultyMultiplier() {
+			armorType := s.nextInt(3)
+			for i := 0; i < 3; i++ {
+				if s.equipmentRandomFloat() < 0.1087 {
+					armorType++
+				}
+			}
+			if armorType > 5 {
+				armorType = 5
+			}
+			partialChance := float32(0.25)
+			if hard {
+				partialChance = 0.1
+			}
+			first := true
+			for index, slot := range []int{protocol.EquipmentHead, protocol.EquipmentChest, protocol.EquipmentLegs, protocol.EquipmentFeet} {
+				if !first && s.equipmentRandomFloat() < partialChance {
+					break
+				}
+				first = false
+				if !m.Equipment[slot].IsEmpty() {
+					continue
+				}
+				if stack, err := item.FromName(mobArmorByType[armorType][index], 1); err == nil {
+					m.Equipment[slot] = stack
+				}
 			}
 		}
-		for _, slot := range []int{protocol.EquipmentHead, protocol.EquipmentChest, protocol.EquipmentLegs, protocol.EquipmentFeet} {
-			if s.nextRandom()%100 >= 18 {
-				continue
+		weaponChance := float32(0.01)
+		if hard {
+			weaponChance = 0.05
+		}
+		if s.equipmentRandomFloat() < weaponChance && m.Equipment[protocol.EquipmentMainHand].IsEmpty() {
+			roll := s.nextInt(6)
+			name := "minecraft:iron_shovel"
+			if roll == 0 {
+				name = "minecraft:iron_sword"
+			} else if roll == 1 {
+				if _, err := registry.ItemID("minecraft:iron_spear"); err == nil {
+					name = "minecraft:iron_spear"
+				}
 			}
-			name := map[int]string{
-				protocol.EquipmentHead:  "minecraft:iron_helmet",
-				protocol.EquipmentChest: "minecraft:iron_chestplate",
-				protocol.EquipmentLegs:  "minecraft:iron_leggings",
-				protocol.EquipmentFeet:  "minecraft:iron_boots",
-			}[slot]
 			if stack, err := item.FromName(name, 1); err == nil {
-				m.Equipment[slot] = stack
+				m.Equipment[protocol.EquipmentMainHand] = stack
 			}
 		}
 	case mobPillager:
@@ -80,16 +139,15 @@ func mobHasEquipment(m *mob) bool {
 
 // mobEquipmentPacket 编码生物全部 7 个装备槽；没有装备时返回 nil。
 func mobEquipmentPacket(m *mob) []byte {
-	hasEquipment := false
-	for _, stack := range m.Equipment {
-		if !stack.IsEmpty() {
-			hasEquipment = true
-			break
-		}
-	}
-	if !hasEquipment {
+	if !mobHasEquipment(m) {
 		return nil
 	}
+	return mobEquipmentPacketAlways(m)
+}
+
+// mobEquipmentPacketAlways 编码生物全部 7 个装备槽（即使全部为空也下发，
+// 用于清空客户端最后一格装备）。
+func mobEquipmentPacketAlways(m *mob) []byte {
 	entries := make([]protocol.EquipmentSlotEntry, 0, protocol.EquipmentSlotCount)
 	for slot := byte(0); slot < protocol.EquipmentSlotCount; slot++ {
 		entries = append(entries, protocol.EquipmentSlotEntry{
@@ -98,6 +156,30 @@ func mobEquipmentPacket(m *mob) []byte {
 		})
 	}
 	return protocol.EncodeSetEquipment(m.ID, entries)
+}
+
+// damageMobHeadEquipmentLocked 处理阳光点燃前的头部装备损耗（原版
+// Zombie/AbstractSkeleton.aiStep）：有头盔时不点燃，随机消耗 0–1 点耐久，
+// 耐久归零则移除并广播装备槽。返回 true 表示头部装备挡住了阳光燃烧。
+// 调用方必须持有 entityMu。
+func (s *Server) damageMobHeadEquipmentLocked(m *mob, env *mobEnvironment) bool {
+	stack := m.Equipment[protocol.EquipmentHead]
+	if stack.IsEmpty() {
+		return false
+	}
+	if maxDamage, ok := registry.MaxDamage(stack.ItemID); ok && maxDamage > 0 {
+		if s.nextInt(2) > 0 {
+			stack.Damage++
+			if stack.Damage >= maxDamage {
+				stack = item.Empty()
+			}
+			m.Equipment[protocol.EquipmentHead] = stack
+			if packet := mobEquipmentPacketAlways(m); packet != nil {
+				env.packets = append(env.packets, packet)
+			}
+		}
+	}
+	return true
 }
 
 // mobArmorValues 汇总生物盔甲的护甲值与韧性。

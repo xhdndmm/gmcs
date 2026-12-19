@@ -40,8 +40,10 @@ const (
 	StatTypeCustom   int32 = 8 // minecraft:custom
 
 	// CustomStat* 是 minecraft:custom_stat 注册表条目 ID 中 gmcs 实际累加的
-	// 子集（距离/跳跃/死亡）。其余原版自定义统计（play_time、leave_game、
-	// drop 等）尚未接入，收发两端都不会出现这些 ID。
+	// 子集（时间/距离/跳跃/死亡/丢弃/附魔/离开）。其余原版自定义统计
+	// （total_world_time 等）尚未接入，收发两端都不会出现这些 ID。
+	CustomStatLeaveGame           int32 = 0
+	CustomStatPlayTime            int32 = 1
 	CustomStatWalkOneCm           int32 = 6
 	CustomStatCrouchOneCm         int32 = 7
 	CustomStatSprintOneCm         int32 = 8
@@ -53,7 +55,18 @@ const (
 	CustomStatAviateOneCm         int32 = 19
 	CustomStatSwimOneCm           int32 = 20
 	CustomStatJump                int32 = 22
+	CustomStatDrop                int32 = 23
 	CustomStatDeaths              int32 = 31
+	CustomStatMobKills            int32 = 32
+	CustomStatPlayerKills         int32 = 34
+	CustomStatFishCaught          int32 = 35
+	CustomStatTradedWithVillager  int32 = 37
+	CustomStatEatCakeSlice        int32 = 38
+	CustomStatEnchantItem         int32 = 54
+	CustomStatSleepInBed          int32 = 59
+	CustomStatBellRing            int32 = 70
+	CustomStatRaidTrigger         int32 = 71
+	CustomStatRaidWin             int32 = 72
 )
 
 // customStatEntries 是已接入的自定义统计（注册表 ID → 资源位置），用于
@@ -63,6 +76,8 @@ var customStatEntries = []struct {
 	id   int32
 	name string
 }{
+	{CustomStatLeaveGame, "minecraft:leave_game"},
+	{CustomStatPlayTime, "minecraft:play_time"},
 	{CustomStatWalkOneCm, "minecraft:walk_one_cm"},
 	{CustomStatCrouchOneCm, "minecraft:crouch_one_cm"},
 	{CustomStatSprintOneCm, "minecraft:sprint_one_cm"},
@@ -74,7 +89,18 @@ var customStatEntries = []struct {
 	{CustomStatAviateOneCm, "minecraft:aviate_one_cm"},
 	{CustomStatSwimOneCm, "minecraft:swim_one_cm"},
 	{CustomStatJump, "minecraft:jump"},
+	{CustomStatDrop, "minecraft:drop"},
 	{CustomStatDeaths, "minecraft:deaths"},
+	{CustomStatMobKills, "minecraft:mob_kills"},
+	{CustomStatPlayerKills, "minecraft:player_kills"},
+	{CustomStatFishCaught, "minecraft:fish_caught"},
+	{CustomStatTradedWithVillager, "minecraft:traded_with_villager"},
+	{CustomStatEatCakeSlice, "minecraft:eat_cake_slice"},
+	{CustomStatEnchantItem, "minecraft:enchant_item"},
+	{CustomStatSleepInBed, "minecraft:sleep_in_bed"},
+	{CustomStatBellRing, "minecraft:bell_ring"},
+	{CustomStatRaidTrigger, "minecraft:raid_trigger"},
+	{CustomStatRaidWin, "minecraft:raid_win"},
 }
 
 // CustomStatID 返回自定义统计资源位置对应的 minecraft:custom_stat 注册表 ID。

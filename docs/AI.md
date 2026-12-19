@@ -3,6 +3,276 @@
 本文件记录 gmcs 1.21.11 生物 AI 的目标选择、寻路、特殊行为与验证状态。
 `docs/TODO.md` 是总清单；本文件只描述 AI 的实现边界，不把近似实现写成完整对齐。
 
+> Goal/Selector 架构、上下文安全边界与迁移清单见
+> [AI_ARCH.md](./AI_ARCH.md)。Phase 1–6 迁移完成：除 `mobArmorStand`/`mobMannequin`
+> 静态实体外，所有 `mobKind` 均已注册 Goal/Selector 或 Brain/Activity；
+> `tickMobs` 内联 legacy AI 大分支已删除，仅保留共享 pre-AI 与静态分支。
+
+## 2026-12-18 阶段 D1/D3/D4：AI 残余收口
+
+### D1 Illusioner 镜像与法术
+
+- 核对原版：镜像分身是客户端在 `isInvisible()` 时本地渲染的 4 个偏移副本
+  （受伤/1200 tick 刷新），不存在服务端假实体；服务端不生成假实体，只同步
+  隐身效果与 Entity shared flags。
+- 实现 `SpellcasterIllager` 状态机：Mirror（DISAPPEAR=4，冷却 340）优先，
+  Blindness（BLINDNESS=5，冷却 180，仅 Hard 且目标 ID 变化）其次；施法
+  warmup 10（`adjustedTickDelay(20)`）、总时长 20；`DATA_SPELL_CASTING_ID`
+  （索引 17，Byte）开始/结束及迟到跟踪同步，施法期间停止走位/攻击并看向目标。
+- `f81_ai_phase4_illusioner_test.go` 重写并新增 `illusioner_mirror` trace。
+
+### D3 全 Brain 家族 trace 与 benchmark
+
+- `mobTraceScenarios()` 统一汇总 `TestMobAITrace`；新增 41 个场景，覆盖全部
+  28 个 Brain 家族至少 2 个 trace（IDLE/FIGHT/PANIC/HUNT/WORK/PLAY/
+  PLAY_DEAD/CORE），`TestBrainFamilyTraceCoverage` 守卫家族映射与数量。
+- 新增 `BenchmarkBrainFamilyMatrix`（28 家族代表生物、每家族 32 只）；
+  `docs/PERFORMANCE.md` 记录命令与基线 ns/op、B/op、allocs/op。
+- 本轮只记录基线，优化前后差值留给 E2。
+
+### D4 复杂 AI 定向对拍
+
+- Warden：`TestD4WardenSonicBoomIgnoresWall` 验证穿墙声波；既有振动/愤怒
+  与蓄力/冷却测试见 `f22`、`entities_warden_sonic_test.go`。
+- Breeze：`TestD4BreezeCloseRangeLeap` 验证贴脸跳跃后撤（冷却 40、Y+1.5）；
+  风弹/击退见 `entities_breeze_test.go`。客户端风弹动画/天气交互未验证。
+- 鱼群：`fishIdleTick` 接入 `FollowFlockLeaderGoal` 版聚合（8 格、容量
+  Cod/TropicalFish=4、Salmon=5、11 格解除、5 tick 重新寻路、领队 1/200 清理）；
+  Salmon 生成权重 30/50/15 并同步 `DATA_TYPE`（索引 17，VarInt）；测试
+  `TestD4FishSchoolingLeaderAndRange`、`TestD4SalmonVariantMetadata`。
+- Piglin 家族、Raider 家族、Wither/EnderDragon 由既有定向测试与 D3 trace
+  覆盖，索引见 `docs/NEXT_TODO.md` D4。
+
+## 2026-12-18 Phase 3 清理与 Phase 4.1 trace memory
+
+- 清理 `tickMobs` 挂接点后的内联 legacy AI 分支及 pre-hook 铁傀儡/雪傀儡/狼
+  死分支；新增 `TestAllMobKindsRegisteredOrStatic` 守卫所有非静态 mobKind 注册。
+- 新增通用 `aiBrainMemory` 快照（`brainSpec.memory` 返回 state/timer/targetID/
+  cooldown）；`hashMobTrace` 不再为单个生物追加专用字段，Frog/Pufferfish 已接入，
+  `TestBrainTraceMemorySnapshot` 覆盖；pufferfish 场景 golden 随 schema 更新。
+- Phase 4.2.1 全部敌对/下界候选（Piglin/PiglinBrute/Hoglin/Zoglin/Warden/
+  Breeze/Evoker/Vex/Ravager/Giant/Illusioner/CamelHusk/Parched/Pillager）已在
+  PR #40–#46、#53、#54 迁移；`BenchmarkBrainMobAITick`（128 Frog 约 `3.99ms/op`、
+  `70 allocs/op`）与特殊 AI 测试通过；4.3/4.4 的全家族 2 trace 验证已由下方
+  2026-12-18 阶段 D3 补齐。
+
+## 2026-12-18 阶段 D2：Phantom 精确盘旋路径点
+
+- 按原版 `PhantomAttackStrategyGoal` / `PhantomCircleAroundAnchorGoal` /
+  `PhantomSweepAttackGoal` 实现锚点盘旋：半径 5–15、高度 -4..5、每 tick
+  15° 步进，随机高度/半径/角度刷新延迟（350/250/450 半速率），目标上方
+  20–39 格锚点，初始 5 tick sweep、后续 80–110 tick 周期。
+- 无目标/IDLE 也绕锚点盘旋；俯冲把 moveTargetPoint 设为玩家并保留既有攻击
+  窗口与冷却；命中后回到 CIRCLE。日光燃烧与受击 PANIC 保留。
+- `f63` 覆盖盘旋目标点几何/半径/高度、俯冲切换、命中回 CIRCLE 与无目标
+  IDLE；`f84` 通过；`phantom_swoop` trace golden 按新精确路径更新。
+
+## 2026-12-17 Phase 4.2.2 / 4.2.3：Brain 迁移
+
+- 迁移 Allay、Guardian/ElderGuardian、Shulker、Wither 到 Brain/Activity；
+  EnderDragon 使用独立 `dragonBrainState` 适配器（ORBIT/DIVE/PERCH/TAKEOFF
+  与 12 点环形路径点），不修改 `mob` 结构。
+- Axolotl 增加 HUNT（axolotl_always_hostiles / hunt_targets）；GlowSquid
+  受击改用 glow_squid_ink 粒子与音效。
+- 测试：`f54`–`f59`；当时记录的 Dolphin 水面换气/引路、Guardian 尖刺反弹
+  已由后续 PR #49/#54 补齐（见下文 2026-12-17 Phase 4 残余补全）。
+- CI 触发优化：仅 main push 与 PR 触发，并启用 concurrency 取消旧运行。
+
+## 2026-12-17 Phase 6.1：鱼群与河豚 Brain 迁移
+
+- Cod/Salmon/TropicalFish 迁移到 Brain IDLE，复用三维游动与受击 panic，
+  新增离水窒息；Pufferfish 迁移到 PANIC/IDLE，补齐 DATA_PUFF_STATE 状态机、
+  中毒队列与接触伤害。
+- trace 新增 `fish_idle`、`fish_panic`、`puffer_inflate`；新增 f60 测试。
+
+## 2026-12-17 Phase 6.2：下界/末地/洞穴敌对 Brain 迁移
+
+- 迁移 Silverfish/Endermite、Blaze/Ghast、Phantom、Slime/MagmaCube 到
+  Brain/Activity；Slime/MagmaCube 共用跳跃并按体型初始化生命/伤害/元数据，
+  Phantom 增加周期俯冲；新增通用 `ai_brain_melee.go`。
+- trace 新增 slime/magma、silverfish/endermite、blaze、ghast、phantom 场景；
+  新增 f61–f64 测试。已知残余：Slime/Magma 跳跃音效/粒子、Phantom 受击逃跑
+  与精确昼夜/路径点。
+
+## 2026-12-17 Phase 3.1：通用被动陆生动物
+
+- 迁移牛/猪/羊/鸡/蘑菇牛/马/驴/骡/骷髅马/僵尸马/骆驼/炽足兽/兔到
+  `internal/server/ai_passive.go` 的 `goalPassiveCore`。
+- 覆盖 panic、幼年跟随成年同类、随机游荡、坐下/跳跃暂停、卡住侧移、
+  看向玩家与位置/朝向同步；保留炽足兽寒冷速度与兔子跳跃。
+- 繁殖仍是 tickMobs 的共享前置逻辑，迁移后先于 Goal 执行；产仔轨迹与
+  legacy 一致。
+- Phase 3.2 未覆盖的驯服/中立/防御型家族（猫/狼/豹猫/鹦鹉/熊猫/山羊/
+  羊驼/蜜蜂/傀儡/末影人等）随后在 Phase 3.3a–c/Phase 4 完成；详见 `docs/AI_ARCH.md`。
+
+## 2026-12-17 Phase 3.4：完成状态
+
+- Phase 3 覆盖通用被动、特殊被动、海龟/蝙蝠/快乐恶魂、流浪商人与商队羊驼、
+  猫/豹猫/鹦鹉、中立陆生、蜜蜂/羊驼/傀儡/末影人；`TestPhase3PassiveNeutralCoverage`
+  守卫覆盖面，延后项为 Phase 4/5/固定实体。
+- 繁殖仍为共享 pre-AI；羊驼/雪傀儡 legacy fallthrough 原样保留并标记后续修复。
+- `go test ./... -count=1`（internal 包）与 `go vet`、三类 trace golden 通过；
+  128 牛 benchmark 130 allocs/op。
+
+## 2026-12-17 Phase 3.3c：末影人/蜜蜂/傀儡/羊驼
+
+- 新增 `goalBeeCore`、`goalIronGolemTarget`/`Core`、`goalSnowGolemTarget`/`Core`、
+  `goalLlamaCore`；末影人复用 `goalNeutralTarget` + `neutralMeleeCore`。
+- 保留铁傀儡/雪傀儡 pre-hook 敌对目标优先级与 legacy `continue` 尾部语义；
+  保留羊驼/雪傀儡远程未命中后的 legacy fallthrough（注释标记后续独立修复）。
+- `TestNeutralMobAITrace` 扩展到 11 场景，迁移前后 golden 一致。
+
+## 2026-12-17 Phase 3.3b：中立陆生（熊猫/北极熊/山羊/狼）
+
+- 新增 `ai_neutral.go`：`goalNeutralTarget` + 通用 `neutralMeleeStep`，
+  `goalNeutralMeleeCore`（熊猫/北极熊）、`goalGoatCore`（保留冲撞事件与音效）、
+  `goalWolfCore`（保留主人保护与驯服跟随）。
+- 新增 `TestNeutralMobAITrace` 5 个场景，迁移前后 golden 一致。
+
+## 2026-12-17 Phase 3.3a：猫 / 豹猫 / 鹦鹉
+
+- 新增 `goalCatCore`（已驯服跟随主人 + 共享 passive 行为）、
+  `goalOcelotCore`（未信任躲避，命中时保留 legacy `continue` 语义）、
+  `goalParrotCore`（已驯服跟随主人 + 飞行盘旋）。
+- 新增 `cat_follow`、`ocelot_avoid`、`parrot_tame` trace 场景，迁移前后
+  golden 一致。
+
+## 2026-12-17 Phase 3.2：被动特殊状态 / 水生 / 飞行
+
+- 流浪商人、商队羊驼复用 `goalPassiveCore`；公共尾部抽成 `passiveTail`。
+- 狐狸睡眠、嗅探兽、犰狳、村民日程、海龟、蝙蝠、快乐恶魂分别接入
+  `goalFoxCore` / `goalSnifferCore` / `goalArmadilloCore` /
+  `goalVillagerCore` / `goalAquaticCore` / `goalBatCore` /
+  `goalFlyingHover`；普通鱼群与河豚保留 Phase 6.1 Brain（不重复注册）。
+- `snifferDigs` 加入 `aiQueues` 队列；所有 Goal 保留 enderman 尾部 RNG 调用。
+- `TestPassiveMobAITrace` 扩展到 16 个场景，迁移前后 golden 一致。
+
+## 2026-12-17 Phase 6.3：女巫与卫道士迁移
+
+- Witch 迁移到 Brain FIGHT/IDLE，保留 pre-AI 自饮与随机顺序；
+  Vindicator 迁移到 Goal/Selector `goalVindicatorCore`，保留 raider prey
+  pre-AI 并通过 `pendingAttack.disablesShield` 实现持斧破盾。
+- trace 新增 `witch_attack`；新增 f65/f66 测试；已知残余：Johnny 行为。
+
+## 2026-12-17 Phase 6.4–6.6 收尾
+
+- 贡献者 PR #29/#33 完成 Phase 3 被动/中立家族（含 Fox/Bat/HappyGhast）；
+  Creaking 迁移 Brain CORE（绑定/裂纹/注视/近战/游荡），NoAI 保留兼容
+  pre-AI；新增 f67 与 ArmorStand 无 AI 回归测试。Phase 6 全部条目收口。
+
+## 2026-12-17 Phase 5：1.21.11 新生物与 SpearUseGoal
+
+- Nautilus/ZombieNautilus 迁移 Brain CORE；Parched 迁移 Brain；
+  CamelHusk/CopperGolem 接入 Goal/Selector；Mannequin 静态无 AI 回归测试。
+- 新增共享长矛判定、goalSpearUse 与玩家蓄力释放（距离/视线/冷却/骑乘）。
+- f68–f71 测试与 6 个新 trace 场景；已知近似：长矛客户端前冲/lunge 动画、
+  CopperGolem 3 秒检查/开箱客户端动画未建模。
+
+## 2026-12-17 Phase 4.2.1 中级敌对/下界生物迁移
+
+- Warden/Breeze/Evoker/Vex/Ravager/Pillager/Giant/Illusioner 迁移 Brain；
+  Piglin/PiglinBrute/Hoglin/Zoglin/ZombifiedPiglin 迁移 Goal/Selector；
+  保留猪灵交易/金甲、Hoglin 转化/排斥、Zoglin 猎物、Raider prey 等 pre-AI。
+- 测试 f72–f78；除 ArmorStand/Mannequin 静态实体外所有 mobKind 已有 AI 注册。
+- 已知残余：幻术师专属法术等原版细节仍为既有近似。
+
+## 2026-12-17 Phase 4 残余补全
+
+- Guardian/ElderGuardian 近战受击反弹 2 点尖刺伤害；Dolphin 增加 4800 tick
+  氧气、水面换气与耗尽溺水；Vindicator 支持 Johnny 命名攻击非灾厄生物。
+- f79/f80 测试通过；仍保留海豚引路、幻术师法术与 4.1/4.3 收尾残余。
+
+## 2026-12-17 Phase 4.1 接口收尾
+
+- 新增 `aiBrainSensors` 结构化环境/状态快照与 `doActivity` 执行入口；
+  `TestBrainFullActivitySequence` 覆盖完整活动切换序列，新增传感器快照测试。
+
+## 2026-12-17 Phase 4 残余继续收口
+
+- Illusioner 增加失明/隐身法术轮换；Dolphin 支持喂食生鱼引路到最近
+  buried_treasure（结构查询+引路记忆）。f81/f82 测试。
+
+## 2026-12-17 最后残余收尾（PR #56）
+
+- 僵尸海龟蛋破坏接入 Goal 与锁外队列；trace 新增 `zombie_attack_villager`。
+- Slime/MagmaCube 跳跃音效；新增 128 Frog Brain benchmark（约 3.99ms/op、
+  70 allocs/op）。
+
+## 2026-12-17 Phase 6 残余继续（PR #58）
+
+- Phantom 增加日光燃烧与受击 PANIC 飞行逃跑；Slime/MagmaCube 落地粒子。
+
+## 2026-12-17 Phase 2.3：僵尸家族 Goal/Selector 迁移
+
+- 仅迁移 `zombieFamily`：`mobZombie`、`mobHusk`、`mobDrowned`、
+  `mobZombieVillager`；新增 `internal/server/ai_zombie.go`。
+- `goalZombieTarget` 负责玩家目标（最近可见/保留/HurtByName）与成年僵尸
+  猎物（村民/流浪商人/傀儡）；`goalZombieCore` 负责猎物优先、近战、
+  Drowned 三叉戟远程、无目标游荡、破门、幼年跟随、卡住侧移、看向玩家与
+  移动同步。
+- 迁移前后 `zombie_wall` / `zombie_door` trace golden 保持一致；其他家族
+  与扩展变体仍走 legacy，不在本 PR 范围内。
+
+## 2026-12-17 Phase 2.4：骷髅家族 Goal/Selector 迁移
+
+- 仅迁移 `mobSkeleton`、`mobStray`、`mobBogged`、`mobWitherSkeleton`；
+  新增 `internal/server/ai_skeleton_goal.go`。
+- 弓骷髅保留射击冷却/箭矢字段与贴脸后退，并接线既有侧向走位 helper；
+  凋灵骷髅走 Goal 近战；无目标游荡、卡住侧移、看向玩家与同步顺序保持
+  legacy 行为。
+- `skeleton_bow` trace golden 因侧向走位更新，其余 trace 哈希不变；
+  `mobParched` / `mobPillager` 与其他家族仍走 legacy。
+
+## 2026-12-17 Phase 2.5：苦力怕 Goal/Selector 迁移
+
+- 仅迁移 `mobCreeper`，新增 `internal/server/ai_creeper_goal.go`。
+- 保留猫/豹猫 6 格躲避；接线 `creeperSwellStep`（3 格内开始、3–7 格保持、
+  >7 格/失去视线逐 tick 衰减、30 tick 爆炸）；爆炸仅排队 `pendingExplosion`
+  与移除，不持锁直接结算。
+- trace 新增 `creeper_swell`；`creeper_cat` 因新膨胀规则按预期更新，其余
+  trace 哈希不变。
+
+## 2026-12-17 Phase 2.6：蜘蛛家族 Goal/Selector 迁移
+
+- 仅迁移 `mobSpider`、`mobCaveSpider`，新增 `internal/server/ai_spider_goal.go`。
+- 目标选择保留普通蜘蛛白天未激怒中立、夜间/受击敌对及洞穴蜘蛛常敌对；
+  追击先探测贴墙攀爬再回退地表寻路；近战、游荡、卡住侧移与同步顺序保持
+  legacy 一致，并保留同帧 RNG 消费顺序。
+- 新增 `spider_climb` trace 场景；`spider_day` 哈希不变。
+
+## 2026-12-17 Phase 2 收尾
+
+- Phase 2 四个家族迁移完成：僵尸家族、骷髅家族、苦力怕、蜘蛛家族均有
+  `registerGoalMob` 注册。
+- 已清理迁移生物的 legacy 专属分支（蜘蛛白天中立、苦力怕躲避调用、
+  僵尸猎物调用、Drowned/Skeleton 远程 legacy case、Creeper legacy case），
+  保留 `mobPillager`/`mobParched` 等未迁移生物的 legacy 行为。
+- 僵尸目标解析增加每 tick 缓存，避免 target selector 重复扫描 `s.mobs`；
+  同机 benchmark 约 `0.71–0.74 ms/op`、`18 allocs/op`（Phase 1 基线约
+  `1.08–1.57 ms/op`、`19–24 allocs/op`）。
+- trace golden 全部通过；完整 server 测试由 CI 分片确认。
+
+## 2026-12-17 Phase 4：Brain / Activity 骨架与 Frog/Tadpole 迁移
+
+- 新增 `internal/server/ai_brain.go`：brainActivity 枚举、brainActivitySpec
+  （priority/canUse/canContinue/start/tick/stop）、brainSpec、registerBrainMob、
+  抢占/记忆过期测试与 trace 字段（brainActivity、青蛙舌头 memory）。
+- 首批迁移 **Frog / Tadpole**（`ai_frog_brain.go`）：
+  - Frog：HUNT（舌头状态机）→ IDLE（tickFrogEat/锁定目标、panic、幼年跟随、
+    游荡与尾部结算）；Tadpole：IDLE（水生游动/Panic 加速/尾部结算）。
+  - 删除 legacy 青蛙舌头调用分支；NoAI 特例保留。
+- 新增 trace：`frog_idle`、`frog_hunt`、`tadpole_idle`、`tadpole_panic`；
+  既有 trace 因 hash schema 扩展统一更新。
+- 当时其余 Brain/Activity 候选（猪灵/疣猪兽/监守者/旋风人/唤魔者/悦灵/美西螈/
+  海豚/守卫者/潜影贝/凋灵/末影龙等）随后由 PR #40–#55 迁移完成。
+
+## 2026-12-17 Phase 4 第二批：水域/两栖 Brain
+
+- 新增 `ai_brain_aquatic.go`，迁移 `mobAxolotl` / `mobSquid` /
+  `mobGlowSquid` / `mobDolphin`：Axolotl PLAY_DEAD/IDLE，其余 IDLE 水生游动；
+  删除 legacy Axolotl 装死停移动分支。
+- 新增 `f53_ai_phase4_aquatic_test.go`。
+
 ## 2026-12-12 AI 残差批次
 
 本批补四处可观察残差，均有定向测试：

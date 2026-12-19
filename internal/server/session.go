@@ -248,6 +248,13 @@ type session struct {
 	tridentItemID   int32
 	tridentStart    time.Time
 
+	// 长矛使用/蓄力状态（Phase 5.3）。
+	spearCharging      bool
+	spearSlot          int
+	spearItemID        int32
+	spearStart         time.Time
+	spearCooldownUntil time.Time
+
 	// 盾牌格挡状态：伤害结算在 Tick 线程读取，因此用原子字段发布。
 	blocking    atomic.Bool
 	blockSlot   atomic.Int32
@@ -515,7 +522,7 @@ type session struct {
 	// freezeHurtCooldown 是完全冻结后下一次冻结伤害的倒计时，envFreezeSynced
 	// 是最近同步给客户端的冻结 tick（Entity Data 索引 7）。三者都只由服务器
 	// Tick goroutine 访问（不随玩家数据持久化）。
-	ticksFrozen        int
+	ticksFrozen        atomic.Int32
 	freezeHurtCooldown int
 	envFreezeSynced    int32
 

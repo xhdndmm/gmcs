@@ -2,8 +2,9 @@
 
 > 当前适配版本：1.21.11（协议 774）
 >
-> 最后整理：2026-12-14（文档结构整理：已完成批次移入
-> [TODO_ARCHIVE.md](TODO_ARCHIVE.md)，本文件只保留待完成与已知限制）
+> 最后整理：2026-12-19（同步 PR #80/#81、B4 村庄 174 片段与 B5 纯地形复跑；
+> 下一阶段详细路线图仍见 [NEXT_TODO.md](NEXT_TODO.md)，已完成批次移入
+> [TODO_ARCHIVE.md](TODO_ARCHIVE.md)）
 >
 > 状态标记：`[ ]` 未开始或未验证；`[~]` 已有实现但有已知差异/未完成子项；
 > `[x]` 已实现且有可复现测试或官方参考验证；`[!]` 被外部条件阻塞。
@@ -32,6 +33,7 @@
 
 | 区域 | 内容 | 入口 |
 | --- | --- | --- |
+| 下一阶段路线图 | PR #75 合并后按「门禁 → 世界生成 → 玩法/协议 → 性能扩展」推进 | [NEXT_TODO.md](NEXT_TODO.md) |
 | P0 可玩性/稳定性/验证门禁 | CI 与回归门禁、真实客户端区块流送、长时稳定性、性能回归 | §2.1 |
 | P1 原版世界生成完全对齐 | 地物/树木逐方块收敛、结构 jigsaw、基础地形与远区边界 | §2.1 |
 | P2 功能与协议完整性 | 移动物理/载具、AI/生成/状态效果、方块物品容器红石、协议命令 oracle | §2.1 |
@@ -40,6 +42,23 @@
 | 下一批可执行任务 | 顺序执行的短清单，完成一项提交一次 | §2.3 |
 | 世界生成历史技术记录 | 残差技术细节与实验记录 | §2.4 |
 | 已知限制 | 不可忽略的行为边界 | §3 |
+
+## 1.5 下一阶段路线图（2026-12-17）
+
+阶段 A–E 的详细任务、验收标准与执行顺序已拆分为独立文档
+[NEXT_TODO.md](NEXT_TODO.md)：
+
+- **阶段 A**：PR #75 合并、Linux race 连续两次、Windows flake、区块流送指标、2 小时 soak、性能基线
+- **阶段 B**：完整下界/全局复跑、forceload 边界、森林树方块、村庄 jigsaw、雕刻器与单地物参考
+- **阶段 C**：移动/载具/碰撞、流体/红石/容器、生成/状态效果、协议命令 oracle、结构与元系统
+- **阶段 D**：Illusioner 镜像分身、Phantom 路径点、全 Brain trace/benchmark、复杂 AI 对拍、legacy 清理
+- **阶段 E**：区块生成/发送性能、AI 分区并行、内存/soak 基线、工程质量与文档
+
+修改/勾选阶段任务时同步维护 `NEXT_TODO.md`，不要把详细清单重新复制回本文件。
+
+阶段 B 主世界 2048×2048 在 `543be63d` 的复跑结果为有结构 **0.5082%**、无结构
+**0.2804%**，各 16,384 区块、缺失 0。4096×4096 主世界及下界仍待复跑。
+参见 [阶段 B 复跑](VANILLA_DIFF.md#阶段-b-复跑)。
 
 ## 待完成
 
@@ -55,8 +74,9 @@
   种子 4321 生成 1.78s → 2.51s（非 benchmark，见 PERFORMANCE §3.76）。
 - **世界生成基线**（官方 1.21.11 无界面服务端，种子 4321；以下除注明外
   均为历史记录，最新复跑与证据见 TODO_ARCHIVE.md §1.18 和 §2.2.1）：
-  - 纯地形 64 区块：**0 / 6,291,456**
-  - cave-only / cave+extra 64 区块：**0 / 6,291,456**
+  - 纯地形 64 区块：历史 **0 / 6,291,456**；2026-12-19 用官方 1.21.11
+    隔离包独立复跑出现 **16 / 6,291,456**（water→air），当前以该复跑为准
+  - cave-only / cave+extra 64 区块：历史 **0 / 6,291,456**；隔离复跑 16 / 20
   - 远区内部区块基础地形：**0**；forceload 边界仍合计 **1,239 / 1,572,864**
   - 主世界密度探针 8×8：**0 / 6,291,456**；下界基础地形 8×8：
     **0 / 2,097,152**；末地基础地形 8×8：**0 / 2,097,152**
@@ -65,13 +85,15 @@
     （2026-12-07 记录；2026-12-08 语义修正后未复跑）
   - 森林 4×4 完整地物树方块：**7,686 / 1,572,864**（2026-12-09 fancy oak
     随机流修正后；2026-12-08 为 8,067，历史 7,315/8,216/8,349）
-  - 村庄结构 16 区块：**1,735 / 1,572,864**（2026-12-09 模板空气修复后；
-    历史 9,854/3,221；bell 已对齐官方位置）
+  - 村庄结构 16 区块：隔离参考 **13 / 1,572,864**（2026-12-19；174 片段布局
+    已与官方 NBT 逐项一致）；默认含地物参考的历史 1,735 不能与隔离值混用
+  - 试炼密室 jigsaw/内容已接入；旧文档“gmcs 未实现 trial_chambers”已过期
   - 主世界“基础地形 5,195”是含 `-ore-veins=true` 的旧记录，差异来自矿脉
     而非含水层；按 `-ore-veins=false` 复跑为 **0**（见 `WORLDGEN_AUDIT` 10，
     该文件已删除，复跑方法见 VANILLA_DIFF.md）。
-- **移动物理**：船/矿车/猪基础骑乘、箱子船库存、船桨动画、矿车基础轨道、
-  鞘翅滑翔启动、传送确认跟踪、铁轨自动连接已接入；仍缺完整轨迹与其他坐骑。
+- **移动物理**：船/矿车/猪/马/骆驼等骑乘、箱子船与箱子坐骑 GUI、船桨动画、
+  矿车弯轨圆弧与坡道、鞘翅完整滑翔与烟花推进、传送确认跟踪、铁轨自动连接、
+  装饰方块精确碰撞形状已接入；真实客户端手感仍待外部验证。
 - **最近 Windows 全量测试（2026-12-07）**：`go test ./... -count=1` 通过
   （包含 `internal/server`、`internal/world/vanilla`、`tools/mapconvert`）；
   修复了预生成 worker 在 `World.Close` 后重新打开区域文件导致的 TempDir
@@ -165,12 +187,12 @@ vancmp 参数：
 
 | 项目 | 当前值 | 目标 |
 | --- | ---: | ---: |
-| 纯地形 64 区块 | 0 / 6,291,456 | 保持 0 |
-| cave / cave+extra | 0 / 6,291,456 | 保持 0 |
+| 纯地形 64 区块 | 16 / 6,291,456（2026-12-19 隔离复跑） | 0 |
+| cave / cave+extra | 16 / 20（2026-12-19 隔离复跑） | 0 |
 | 远区内部基础地形 | 0 | 保持 0 |
 | 远区 forceload 边界 | 1,239 / 1,572,864 | 0 或解释清楚 |
 | 森林 4×4 树方块 | 7,686 / 1,572,864 | 0 |
-| 村庄 16 区块 | 1,735 / 1,572,864 | 0 |
+| 村庄 16 区块（隔离） | 13 / 1,572,864（2026-12-19） | 0 |
 | Linux 全量/race | `ead950b`：`go test ./...` 通过；`go test -race ./...` 通过（server 1082.7s、vanilla 644.5s） | 后续没有指令不再跑全量 |
 | 三维度压测 | `e728b19`：12 客户端 30s，4,848 ChunkData ≈161.6/s，峰值 RSS 406.7 MiB | >8/s、<500 MiB |
 
@@ -282,18 +304,22 @@ vancmp 参数：
 - [x] 固定基准入口 `scripts/bench-baseline.sh`：区块生成/暖缓存、编码、
       保存、实体 tick、服务端 tick。
 - [~] P50/P95/P99 tick：`MetricsSnapshot` 已提供最近 1024 帧的
-      P50/P95/P99（环形原子样本）；空世界测试已记录，单玩家/10/20 玩家
-      矩阵仍待。tick 循环已改为固定目标时刻追帧（落后 >2 s 重置），不再因
+      P50/P95/P99（环形原子样本）；空世界测试与单玩家/10/20 玩家轻量会话
+      矩阵已记录（`TestTickLatencyPlayerMatrix`，不含真实网络/客户端负载）。
+      tick 循环已改为固定目标时刻追帧（落后 >2 s 重置），不再因
       `time.Ticker` 丢帧导致长期 TPS 下降（`TestAdvanceTickDeadline`/
       `TestTickLoopRunsAtConfiguredRate`）。
 - [x] `Server.MetricsSnapshot` 指标快照：tick、区块发送、缓存命中/未命中、
       玩家/生物/掉落物/经验球/载具/漏斗数量。
-- [~] `MetricsSnapshot` 已暴露区块队列长度、加载中请求数、内存区块数；
+- [x] `MetricsSnapshot` 已暴露区块队列长度、加载中请求数、内存区块数；
       2026-12-07 增补：区块磁盘读取/未命中/生成次数与累计耗时、预取
-      入队/命中/取消数、单帧最大耗时与超时次数。P50/P95/P99 直方图仍待补
+      入队/命中/取消数、单帧最大耗时与超时次数；压缩耗时环形样本
+      `CompressP50/P95/P99Nanos` 与累计 `CompressCalls/Nanos/MaxNanos`、
+      输入/输出字节数已接入（`TestMetricsCompressionStats`）
 - [~] `MetricsSnapshot.ChunkQueue` 已汇总每玩家待发送区块队列，
       `ChunkCacheSize` 提供帧缓存条目数；`pprof_address` 启用时
-      `/debug/metrics` 以 JSON 暴露快照（只绑回环）。压缩 CPU 时间仍待补
+      `/debug/metrics` 以 JSON 暴露快照（只绑回环）。区块帧压缩 CPU 时间
+      已通过 `CompressCalls/Nanos/MaxNanos` 与分位数暴露。
 - [x] pprof 入口只绑定本地，并验证不会暴露公网（`cmd/gmcs` 拒绝非回环地址）
 - [x] 为性能回退设置可比较的基线表：`docs/PERFORMANCE.md` 第 2 节
       给出环境/命令/当前快照，`scripts/bench-baseline.sh` 固定入口；
@@ -306,7 +332,15 @@ vancmp 参数：
 
 ##### P1-1 阶段 5 地物与树木逐方块收敛
 
-当前参考：森林 4×4 树方块 **7,686 / 1,572,864**（2026-12-09 fancy oak
+**2026-12-19 B3 对齐摘要**：官方 `mcref128ns` 快照森林 4×4 橡木/白桦
+原木+树叶 7,521→7,165、全树种 11,709→10,378 / 1,572,864；树干差异 537。
+TreeFeature 采样顺序/`isFree + vine`/`min_clipped_height`、provider 逐次采样、
+Java HashSet 上下文顺序及复杂树干/树叶/装饰器已按反编译对齐；单树官方隔离
+参考 dark oak/giant/acacia 为 0，mega jungle/cherry/bending 在无邻树干扰
+区块为 0（边界残差为并行跨区块顺序）。完整森林仍非 0，见
+`VANILLA_DIFF.md §2.2–2.3` 与 `NEXT_TODO.md B3`。
+
+当前历史参考：森林 4×4 树方块 **7,686 / 1,572,864**（2026-12-09 fancy oak
 官方树形/树冠修正后；旧近似 7,677，12-08 快照 8,067，`HEAD^` 7,315）。
 历史 4,399/5,394 来自旧参考或
 旧语义，当前不再引用。
@@ -325,7 +359,8 @@ vancmp 参数：
       south 朝向。单地物隔离（仅 `trees_birch_and_oak_leaf_litter`，count=1）
       残差已降到 5 个原木方块，说明装饰器/后续随机流仍是主要差异；
       完整森林窗口当前 **15,593 / 1,572,864**（16 区块，仍高于 300 目标）。
-- [ ] 按“树干位置 / 树冠几何 / 树叶 distance / 跨区块合并”拆分残差。
+- [x] 按“树干位置 / 树冠几何 / 树叶 distance / 跨区块合并”拆分残差
+      （2026-12-19：树干 537、树叶 6,762、distance 1,718/3,470，详见 VANILLA_DIFF §2.3）。
       注意：`-feature-filter` 会跳过湖/花等地物，树对比应执行完整群系地物后
       只用 `-only-block` 统计原木（详见 WORLDGEN_AUDIT 10.1）；移除全部树
       装饰器后 (7,36) 原木仍有 32 个差异，说明不是单一装饰器问题。
@@ -334,8 +369,13 @@ vancmp 参数：
       `FancyFoliagePlacer` 的绝对半格平方规则修正树冠。强制 fancy-oak
       count=1 为 0 / 98,304（旧近似 96）。完整森林总残差为 7,686
       （旧近似 7,677），绝对差异仍由 selector/跨区块合并顺序支配。
-- [ ] 复杂树（dark oak、giant、mega jungle、cherry、bending）单树对拍
-- [ ] 树木成功放置位置与随机数消费顺序对拍：已按反编译修正直树干
+- [x] 复杂树（dark oak、giant、mega jungle、cherry、bending、acacia）单树对拍：
+      dark oak/giant/acacia 隔离参考 0/393,216；mega jungle/cherry/bending 无邻树
+      干扰区块 (9,38) 为 0/98,304，边界残差为并行跨区块顺序。
+- [~] 树木成功放置位置与随机数消费顺序对拍：2026-12-19 已按反编译对齐
+      TreeFeature 采样顺序、isFree+vine、min_clipped_height、provider 逐次采样与
+      Java HashSet 顺序；以下为历史实验记录。
+      已按反编译修正直树干
       foliageHeight/radius 与 fancy offset 顺序（残差未变，providers 为常量）；
       暗橡/巨树/巨型丛林/弯曲/樱花/金合欢仍在 placeTrunk 前采样 offset，
       `treeFits` 仍用 air/leaves 而非原版 `isFree + vine` 语义，需逐类修正。
@@ -346,9 +386,12 @@ vancmp 参数：
       BlobFoliage 顶层四角都消耗 nextInt(2)；只在 radius=1 层启用四角规则后，
       完整森林降到 7,315、叶落降到 1,494，radius=2 层仍保留正方向角点规则，
       继续对拍装饰器随机流。
-- [ ] 跨区块树冠冲突顺序与 region feature 合并顺序对齐原版
-- [ ] `place_on_ground`、`attached_to_leaves`、`alter_ground`、`beehive`、
-      `pale_moss`、`creaking_heart` 装饰器逐项对拍
+- [~] 跨区块树冠冲突顺序与 region feature 合并顺序对齐原版：
+      固定 raster R0/R1/R2 与 8 种邻区升降顺序均无法复现官方并行 worker 的
+      跨区块 feature 顺序；作为已知限制记录。
+- [~] `place_on_ground`、`attached_to_leaves`、`alter_ground`、`beehive`、
+      `pale_moss`、`creaking_heart` 装饰器逐项对拍：已按反编译实现并加单测，
+      仍缺独立官方逐装饰器参考快照。
 - [x] **GeodeFeature 精确对齐（2026-12-14）**：改为 3×3 `featureWorld`
       读写，去掉越界采样点/写入丢失；同一官方 8×8 窗口晶洞相关差异
       1,625 → 64，单地物过滤下 1,625 → 0。回归
@@ -418,8 +461,9 @@ vancmp 参数：
 
 ##### P1-2 结构、jigsaw 与地形适配
 
-当前参考：村庄 16 区块 **1,735 / 1,572,864**（2026-12-06，4×4 参考区域；
-2026-12-09 模板空气修复后）。
+当前参考：村庄 16 区块隔离参考 **13 / 1,572,864**（2026-12-19，官方
+1.21.11 + seed 4321）。174 个片段布局已与官方 NBT 全量一致；旧的
+1,735 是默认含地物参考的历史数字，不能与隔离值混用。
 官方 bell `(-2172, 73, 1170)`，修正后 gmcs 也是 `(-2172, 73, 1170)`。
 
 - [x] 修正村庄起点模板选择与旋转：结构随机流按结构集网格单元播种，
@@ -514,25 +558,26 @@ vancmp 参数：
 
 - [~] 基础链路：服务端重力、流体推动、船/矿车/猪、箱子船、船桨、矿车基础
       轨道、鞘翅启动、传送确认、铁轨自动连接
-- [~] 完整鞘翅滑翔：滑翔烟花直接发送 Entity Velocity 加速并消耗烟花；
+- [x] 完整鞘翅滑翔：滑翔烟花直接发送 Entity Velocity 加速并消耗烟花；
       落水安全中断，滑翔撞地按垂直速度结算保守 kinetic 伤害；
-      客户端视线/俯仰/阻力与撞墙精确判定仍待。
-- [~] 骑马/驴/骡/羊驼/骆驼/炽足兽：通用鞍/骑乘/下马、马铠 body 装备槽、
-      炽足兽鞍元数据、按种类乘客座位高度已接入；驴/骡/羊驼箱子 GUI、
-      马跳跃蓄力、多乘客位置仍待。
-- [~] 完整 `RailState`：多段连接传播、上下层坡道、交叉/弯轨、动力/
-      探测/激活铁轨已接入；精确曲线插值与全部交叉组合仍待。
-- [~] 矿车变体：箱子/漏斗库存、动力铁轨加速、TNT 矿车激活铁轨爆炸已接入；
-      熔炉矿车燃料标签/3600 tick/推力方向/持久化已接入；完整变体行为仍待。
-- [~] 船只完整物理：所有木材注册、冰面滑行、气泡柱上升、逐轴碰撞、乘客
-      同步已接入；船/矿车碰撞盒已按原版 1.375×0.5625 / 0.98×0.7 收紧；
-      真实客户端冰面/气泡柱验证仍待。
+      客户端视线/俯仰/阻力与撞墙（按损失水平速度结算 fly_into_wall）
+      已按反编译模型逐 tick 对拍（`TestF46Elytra*`）。
+- [x] 骑马/驴/骡/羊驼/骆驼/炽足兽：通用鞍/骑乘/下马、马铠 body 装备槽、
+      炽足兽鞍元数据、按种类乘客座位高度、驴/骡/羊驼箱子 GUI、
+      马跳跃蓄力与抬身窗口、多乘客座位与前移/清理已接入并测试。
+- [x] 完整 `RailState`：多段连接传播、上下层坡道、交叉直轨优先、弯轨
+      半径 0.5 四分之一圆弧位置/切线插值、动力/探测/激活铁轨已接入；
+      回归 `TestF26RailCurve*`、`TestRail*`。
+- [x] 矿车变体：箱子/漏斗库存、动力铁轨加速、TNT 矿车激活铁轨爆炸、
+      熔炉矿车燃料标签/3600 tick/推力方向/持久化均已接入并测试。
+- [x] 船只完整物理：所有木材注册、冰面滑行、气泡柱上升/下沉与垂直碰撞、
+      逐轴碰撞、乘客同步已接入；真实客户端冰面/气泡柱手感仍待外部验证。
 - [~] 玩家移动细节：潜行边缘、梯子/藤蔓/脚手架、跳跃提升、飘浮、
       气泡柱上升豁免、游泳/滑翔/潜行/爬行 Pose 元数据、气泡柱服务端
       重力豁免已接入；爬行/潜行动态服务端碰撞盒（0.6/1.5）、姿态眼睛
       高度（1.62/1.27/0.4）与缓降重力已接入；激流弹射已接入；真实客户端
       爬行/游泳动画仍待。
-- [ ] 碰撞形状逐方块精确化，减少“服务器回拉/穿过装饰方块”
+- [x] 碰撞形状逐方块精确化（漏斗/堆肥桶/蜡烛/铁砧/砂轮/花盆/海龟蛋/滴水石锥/末地烛），减少“服务器回拉/穿过装饰方块”
 - [~] 客户端预测回滚：传送确认窗口仍由 `teleportPending` 跟踪；骑乘/下马
       会清空移动速度、悬空累计与最近移动时钟；新增最近 16 个已接受位置的
       历史窗口，当前位置嵌入方块且无法 unstick 时回滚到最近可站立位置；
@@ -548,10 +593,12 @@ vancmp 参数：
 - [~] 78 种生物基础类型、简化追击/游荡、部分特殊 AI
 - [~] 生成循环对齐：区块选点、群系/光照/高度已有基础；主世界地表/洞穴
       敌对池与被动池已拆分；官方 `MobCategory`、和平难度清理、距离/随机
-      despawn 已接入。per-chunk 密度、类别独立计时与结构专属刷怪仍待。
+      despawn 已接入。per-chunk 密度、类别独立计时与结构专属刷怪已有
+      `TestF46Spawn*` 验证（结构专属刷怪仍为区块特征方块近似）。
 - [~] 敌对/被动/水生/下界/末地生成配额与结构生成：主世界主要群系与五个
-      下界群系的基础池已拆分；类别映射与模拟距离已接入，结构专属刷怪与
-      per-category 计时仍待。
+      下界群系的基础池已拆分；类别映射与模拟距离已接入，per-chunk 密度、
+      per-category 计时与结构专属刷怪已由 `TestF46Spawn*` 验证（结构识别
+      仍为区块特征方块近似）。
 - [x] 官方 `MobCategory` 与反弃用规则：`vanillaMobCategories`、
       命名/驯服/牵引/载客持久化、128/64 格距离、32 格 no-despawn 区和
       1/800 随机消失；测试 `TestVanillaMobCategoriesMatch12111`、
@@ -573,10 +620,72 @@ vancmp 参数：
 - [~] 繁殖/成长/求偶/幼年变体目标选择：成年同类求偶、600 tick 求偶、
       6000 tick 冷却、幼年成长/喂食加速与 8 格同类成年跟随已接入
       （`TestBreedTwoCowsSpawnsBaby`、`TestFeedBabyCowSpeedsGrowth`、
-      `TestBabyFollowsParent`）；更完整的原版目标优先级和变体筛选仍待。
+      `TestBabyFollowsParent`、`TestBreedPartnerPriorityFilters`）；熊猫双基因
+      继承、猪灵/疣猪兽幼年变体，以及 Axolotl 蓝色 1/1200 与父母随机、
+      Mooshroom 红/棕 1/1024 翻转与父母随机、Llama 强度
+      uniform(1..max)+3%+1 已实现并测试；Cat/Wolf/Cow 等 Holder 变体
+      完整表与更细目标优先级仍待。
 - [~] 坐骑/乘客/载具与 AI 的互斥和清理路径：死亡坐骑会在下一 Tick
       解除乘客、清零 `mountedVehicle` 并同步一次 Set Passengers；
       测试 `TestPigDeathDismountsRider`。更多载具组合与断线竞态仍待审计。
+- [x] Goal/Selector Phase 2.3：僵尸家族（僵尸/尸壳/溺尸/僵尸村民）迁移到
+      `ai_zombie.go`；保留破门、增援、猎物与 Drowned 三叉戟行为。其他
+      Phase 2 家族与扩展变体仍走 legacy。
+- [x] Goal/Selector Phase 2.4：骷髅家族（骷髅/流浪者/沼骸/凋灵骷髅）
+      迁移到 `ai_skeleton_goal.go`；弓骷髅接线侧向走位，凋灵骷髅走近战，
+      其他家族仍走 legacy。
+- [x] Goal/Selector Phase 2.5：苦力怕迁移到 `ai_creeper_goal.go`；
+      保留猫/豹猫躲避，接线膨胀/保持/衰减/爆炸并排队副作用。
+- [x] Goal/Selector Phase 2.6：蜘蛛家族（蜘蛛/洞穴蜘蛛）迁移到
+      `ai_spider_goal.go`；保留昼夜中立/敌对与贴墙攀爬，Phase 2 家族迁移收尾。
+- [x] Goal/Selector Phase 2 收尾：僵尸/骷髅/苦力怕/蜘蛛四家族均迁移；
+      清理 legacy 专属分支，保留未迁移生物 legacy；僵尸目标解析缓存消除
+      benchmark 回归；trace golden 通过。
+- [x] Goal/Selector Phase 3.1：通用被动陆生动物（牛/猪/羊/鸡/蘑菇牛/马/驴/
+      骡/骷髅马/僵尸马/骆驼/炽足兽/兔）迁移到 `ai_passive.go`；panic、
+      幼年跟随、随机游荡、look 与 enderman 尾部 RNG 顺序保持一致；繁殖仍为
+      共享前置逻辑；后续特殊被动/中立家族已在 Phase 3.2/3.3 完成。
+- [x] Goal/Selector Phase 3.2：被动特殊状态/海龟/飞行迁移到 `ai_passive.go`
+      （狐狸/嗅探兽/犰狳/村民/流浪商人/商队羊驼/海龟/蝙蝠/快乐恶魂）；
+      鱼群/河豚保留 Phase 6.1 Brain。
+- [x] Goal/Selector Phase 3.3：中立/防御型（狼/猫/豹猫/鹦鹉/熊猫/北极熊/
+      山羊/羊驼/蜜蜂/铁傀儡/雪傀儡/末影人/铜傀儡延后）迁移完成；新增
+      `ai_neutral.go` 与 11 场景 `ai_neutral_trace`；Phase 3.4 全量测试与
+      覆盖守卫通过；繁殖仍共享 pre-AI。
+- [x] Goal/Selector Phase 3.4 清理：`tickMobs` 内联 legacy AI 大分支及 pre-hook
+      铁傀儡/雪傀儡/狼死分支已删除；`TestAllMobKindsRegisteredOrStatic` 守卫所有
+      非静态 mobKind 注册；仅保留共享 pre-AI 与静态实体。
+- [x] Goal/Selector Phase 4：`ai_brain.go` Brain/Activity 调度骨架落地；
+      Frog/Tadpole 及其余 Brain/Activity 候选已按家族分批迁移完成；
+      除静态 `mobArmorStand`/`mobMannequin` 外所有 `mobKind` 均已注册 AI。
+- [x] Phase 4 第二批：Axolotl / Squid / GlowSquid / Dolphin 迁移到
+      `ai_brain_aquatic.go`（PLAY_DEAD/IDLE 与测试）。
+- [x] Phase 4.2.2/4.2.3：Allay/Guardian/ElderGuardian/Shulker/Wither 迁移到
+      Brain；Axolotl HUNT 与 GlowSquid ink；EnderDragon 独立 Brain 适配器。
+- [x] Phase 4.2.2 已知残余：Dolphin 水面换气/引路、Guardian 尖刺反弹
+      （f79/f82）；剩余细节见「1.5 阶段 D」。
+- [x] Phase 6.1：Cod/Salmon/TropicalFish/Pufferfish 迁移到 Brain，
+      补齐河豚膨胀状态机/接触伤害与鱼类离水窒息。
+- [x] Phase 6.2：Silverfish/Endermite、Blaze/Ghast、Phantom、Slime/MagmaCube
+      迁移 Brain；补 Slime/Magma 跳跃/体型生命伤害/元数据与 Phantom 俯冲。
+- [x] Phase 6.3：Witch 迁移 Brain、Vindicator 迁移 Goal；补 Vindicator
+      斧头破盾与 Witch 远程/自饮随机顺序，f65/f66 测试。
+- [x] Phase 6.4–6.6：贡献者 Phase 3 Goal 覆盖 Fox/Bat/HappyGhast；
+      Creaking 迁移 Brain CORE；ArmorStand 回归检查；Phase 6 收尾。
+- [x] Phase 5：1.21.11 新生物（Nautilus/Parched/CamelHusk/Mannequin/CopperGolem）
+      Brain/Goal 迁移与 SpearUseGoal；f68–f71 测试与 6 个 trace 场景。
+- [x] Phase 4.2.1：Warden/Breeze/Evoker/Vex/Ravager/Pillager/Giant/Illusioner
+      迁移 Brain；Piglin/Hoglin/Zoglin/PiglinBrute/ZombifiedPiglin 迁移 Goal；
+      除 ArmorStand/Mannequin 静态实体外所有 mobKind 均已注册 AI。
+- [x] Phase 4 残余：Guardian 尖刺反弹、Dolphin 水面换气、Vindicator Johnny；
+      f79/f80 测试。
+- [x] Phase 4 残余继续：Illusioner 失明/隐身法术；Dolphin 喂食引路到埋藏宝藏；
+      f81/f82 测试。
+- [x] Phase 4.1 收尾：aiBrainSensors、doActivity、完整活动序列测试与通用
+      `aiBrainMemory` trace memory（`TestBrainTraceMemorySnapshot`）。
+- [x] Phase 2/4/6 收尾：僵尸踩蛋 Goal、zombie_attack_villager trace、
+      Slime/Magma 跳跃音效、BenchmarkBrainMobAITick。
+- [x] Phase 6 残余：Phantom 日光燃烧/受击 PANIC、Slime/Magma 落地粒子；f84。
 
 **验收**：主要敌对生物不再是“直线追击+近战”单一行为；生成数量与类别可
 用命令/日志统计；药箭对生物生效。
@@ -584,44 +693,68 @@ vancmp 参数：
 ##### P2-3 方块、物品、容器与红石
 
 - [~] 含水方块状态：waterlogged 状态查询/环境判定/桶取放与基础切换、
-      桶填充/取出已接入；流体扩散与含水方块联动仍待。
-- [~] 流体高度/水位/流动衰减完整化（2026-12-10 已补大部分）：含水方块按常量
-      水源参与相邻源计数/水位/下落与流向；共享面遮挡改用碰撞形状近似
-      `canPassThroughWall`；`fluidSurfaceHeight` 含水方块为 8/9（上方流体 1.0），
-      找坡不再穿过源。测试 `TestFluid*`/`TestWaterlogged*` 9 个通过。仍缺：
-      流体碰撞顶面/客户端视觉、完整流动衰减矩阵、下雨/细雪等外部更新。
+      桶填充/取出已接入；含水方块按水源参与流体 tick 的相邻源计数/水位重算/
+      下落判定/流向与实体推动，破坏/放置经邻居更新联动（`TestFluid*`/
+      `TestWaterlogged*`）。
+- [~] 流体高度/水位/流动衰减完整化：含水方块按常量水源参与相邻源计数/
+      水位/下落与流向；共享面遮挡改用碰撞形状近似 `canPassThroughWall`；
+      `fluidSurfaceHeight` 含水方块为 8/9（上方流体 1.0），找坡不再穿过源；
+      实体入水/推动/碰撞盒按流体顶面判定。新增 `TestC2FluidDecayAndSlopeMatrix`
+      与 `TestC2LavaOverworldSpreadDecay` 覆盖水/岩浆（主世界/下界）
+      delay/dropOff/slope 与实际等级衰减。仍缺：真实客户端水面视觉与
+      下雨/细雪等外部更新。
 - [x] 活塞移动动画与 MOVING_PISTON 实体、收回推动实体：`piston_animation.go`
       写入 moving_piston 状态、下发移动方块实体（`progress` 2 tick 动画）并在
       动画期间推动实体；测试 `TestPistonAnimationUsesMovingPiston` 与既有活塞套件。
       逐方块形状/真实客户端动画对拍仍未完成（见 C3）。
-- [~] 计划刻优先级与同 tick 结算顺序：红石计划刻新增 TickPriority 近似
-      （火把/二极管优先，再按调度序号），流体仍用独立早到期顺序；原版
-      完整计划刻队列/优先级逐项对拍仍待。
+- [~] 计划刻优先级与同 tick 结算顺序：红石计划刻按 TickPriority（火把
+      EXTREMELY_HIGH、二极管三档、其余 NORMAL）再按调度序号稳定结算；流体
+      按独立调度序号稳定结算；新增 `TestC2ScheduledTickPriorityOverridesSubOrder`
+      与 `TestC2BlockTicksSettleBeforeFluidTicks` 覆盖同 tick 优先级与
+      红石先于流体的跨类型顺序。原版完整计划刻预算（65536/tick）等边角仍待。
 - [x] 比较器读取物品展示框 `rotation`（0–7 → 1–8）、绊线与阳光传感器
 - [x] 漏斗与实体容器（箱子矿车/箱子船/漏斗矿车）：漏斗→矿车、矿车→漏斗
       传输与矿车库存持久化已接入。
-- [~] 物品组件持久化（自定义名、耐久、附魔、药水、纹饰与原始组件已接入；
-      `container` 等容器类组件仍待，详见 2.2.2）
+- [x] 物品组件持久化（自定义名、耐久、附魔、药水、纹饰与原始组件已接入；
+      `container`/`bundle_contents` 容器类组件随玩家记录、实体与区块存储
+      逐字节往返，详见 2.2.2；`TestShulkerComponentPersistsThroughPlayerRecord`/
+      `TestShulkerComponentPersistsThroughItemEntity`/`TestBlockEntityRawComponentsRoundTrip`）
 - [x] 特殊配方与配方书：已补装饰罐十字配方、切石机配方书显示/放置、锻造纹饰
       配方书放置；装饰罐 `pot_decorations`（旧称 `pottery_patterns`）组件已随
       合成、放置、破坏与区块存档 v18 保存（`TestDecoratedPotPlacementComponent`）。
 - [~] 三叉戟附魔：忠诚（命中后返回并保留附魔/组件）、引雷（雷暴命中生成
       指定位置闪电）、穿刺（对 `sensitive_to_impaling` 目标每级 +2.5）、
       激流（水中/雨中释放沿视线弹射且不消耗三叉戟）已接入；
-      附魔统计/进度、横扫之刃、弩/盾牌细节仍待逐项验证。
+      新增 `channeled_lightning`、`shot_crossbow`、附魔台 `enchant_item`
+      （物品谓词/levels 区间，`TestC2AdvEnchantItemTrigger`）与 `filled_bucket`
+      （`TestC2AdvFilledBucketTrigger`）进度触发器；
+      物品生命周期统计 `broken/picked_up/dropped` 与 custom_stats
+      `leave_game/play_time/drop/enchant_item/mob_kills/player_kills/fish_caught/traded_with_villager/eat_cake_slice/sleep_in_bed/bell_ring/raid_trigger/raid_win`
+      已接入并修复物品注册表统计 ID 解析
+      （`TestStatsItemLifecycleBrokenPickedUpDropped`）；补齐
+      三叉戟 throw/return/hit/hit_ground/riptide_1..3 音效（修复激流音效
+      查询不存在条目）；盾牌格挡改为原版水平 yaw 点积（俯仰不参与）；
+      横扫之刃已有附魔/无附魔/条件测试；弩已按原版两段式使用并建模
+      `minecraft:charged_projectiles` 组件（ID 47，装填/发射/多重射击/
+      玩家记录持久化测试 `TestC2Crossbow*`），真实客户端视觉仍待。
 - [x] 双格植物覆盖：瓶子草可替换高草/大型蕨的上下两格
 - [~] 农业：随机刻按模拟距离过滤、无玩家测试/预热路径保留；
-      蜜蜂授粉/作物交互、骨粉/双格瓶子草已接入；完整农业统计与真实客户端
-      随机刻验证仍待。
+      蜜蜂授粉/作物交互、骨粉/双格瓶子草已接入；新增
+      `TestC2CropRandomTickAndBoneMealMatrix`（小麦/胡萝卜/马铃薯/甜菜）、
+      `TestC2PitcherBoneMealUpdatesBothHalves`、`TestC2BeePollinatesTorchflowerAndCaps`；
+      真实客户端随机刻验证仍待。
 - [~] 天气/炼药锅/细雪/粉雪锅/积雪：雨水/雪水炼药锅、粉雪炼药锅、
-      细雪覆盖与天气同步已有实现和测试；2026-12-10 补积雪融化（方块光 > 11）
-      与生物粉雪冻结（140 tick、每 40 tick 1 点、免疫标签/皮革护甲）；
-      仍缺玩家冻结（需 session 计数 + Entity Data 索引 7）、融化掉落表
-      （当前仍掉 snow 物品而非原版雪球）、`TicksFrozen` 重载持久化、逐格
-      融化（当前只采样列顶）与客户端视觉。
+      细雪覆盖与天气同步已有实现和测试；积雪融化（方块光 > 11）、
+      生物/玩家粉雪冻结（140 tick、每 40 tick 1 点、免疫标签/皮革护甲，
+      Entity Data 索引 7 同步）、融化掉落雪球、`TicksFrozen` 重载持久化、
+      逐格融化均已接入并有回归测试（`TestPlayerPowderSnowFreeze*`、
+      `TestSnowLayerMeltDropsSnowballs`、`TestPlayerFrozenTicksSaveAndRestore`、
+      `TestTrySnowMeltAtMeltsCoveredSnow`）；仍缺真实客户端视觉验证。
 - [x] 容器审计：马铠/狼铠/羊驼地毯 body 槽、讲台/织布机/制图台
       主路径和边界测试已接入；2026-12-10 新增 10 个容器边界用例，并修复
-      讲台破坏时方块实体被 flush 重建的真实 bug（`TestContainerEdge*`）。
+      讲台破坏时方块实体被 flush 重建的真实 bug（`TestContainerEdge*`）；
+      2026-12-18 补充潜影盒 container 组件持久化、比较器不可堆叠物品填充度
+      与活塞推动含水方块边界测试（`TestC2*`/`TestShulkerComponent*`）。
       客户端视觉仍未验证。
 
 **验收**：已知限制中每条“未实现”都有对应任务或明确非目标；方块交互不再
@@ -630,7 +763,9 @@ vancmp 参数：
 ##### P2-4 协议、命令与客户端解码 oracle
 
 - [~] Play/Configuration 剩余数据包接入 `packetoracle` 与
-      `internal/protocol/oracle`
+      `internal/protocol/oracle`：116 个 clientbound 编码函数已全部登记
+      （23 oracle / 93 layout）；因本机无 1.21.11 客户端 jar，oracle 未运行，
+      layout-only 包迁入 oracle 待带 jar 环境完成
 - [x] 列出所有“已发送但未 oracle 验证”的包，逐个补布局测试（2026-12-10）：
       116 个编码函数已全部登记（oracle 23 / layout 93 / server 0 / none 0），
       见 `docs/PACKET_ORACLE.md`；本机无客户端 jar，oracle 未运行
@@ -651,9 +786,15 @@ vancmp 参数：
 - [~] `/execute`、`/data get|merge|modify|remove`、`/locate biome`、
       `/locate structure`、`/tag`、`/scoreboard`（含 setdisplay 与 players
       operation）、`/team` 基础已实现；实体与容器 `Items`/`LootTable` 写路径
-      已接入，完整 NBT 路径、自动 criteria 与完整 Brigadier 参数仍待补齐
-- [x] 权限节点/OP 等级与命令树过滤保持一致：`commands.go` 的 `opLevel`/`permissionIndex`/命令树过滤已有 `TestNodePermissions`、`TestOpLevels` 覆盖。
-- [ ] 正版聊天会话公钥签名与在线客户端对测
+      已接入，自动 criteria 已有 `TestScoreboardAutoCriteria*` 等测试，嵌套
+      路径已有 `TestDataNested*`；`/data modify` 的 `prepend`/`insert <下标>`/`from` 已补齐
+      （实体 Tags 列表保持顺序，越界/负数明确报错）；Inventory/Items
+      列表顺序与任意实体 NBT 字段写入、完整 Brigadier 参数仍待补齐
+- [x] 权限节点/OP 等级与命令树过滤保持一致：`commands.go` 的 `opLevel`/`permissionIndex`/命令树过滤已有 `TestNodePermissions`、`TestOpLevels` 覆盖；新增 `TestCommandPermissionContract` 逐条校验命令表、命令树与拒绝消息。
+- [x] 命令错误消息与权限拒绝无副作用：`TestCommandErrorMessages` 覆盖 execute/data/scoreboard/team/gamemode/difficulty/worldborder 错误路径，`TestCommandPermissionDenialNoSideEffect` 验证无权限不修改方块。
+- [~] 聊天会话公钥包/消息签名链/确认窗口服务端测试已接入
+      （`TestChatSessionUpdateBroadcast`、`chat_validation` 测试）；
+      正版会话公钥 KeySignature 与在线客户端对测仍待
 - [x] 版本升级清单：`docs/UPGRADE.md`（协议号、注册表、数据生成器、
       资源包格式、参考世界与存档迁移检查）
 
@@ -665,26 +806,30 @@ vancmp 参数：
 ##### P3-1 内容覆盖
 
 - [~] 生物覆盖矩阵：上述实体已全部接入基础类型/注册表/刷怪/掉落/持久化；
-      村民交易基础窗口/消耗/补货已接入（固定报价表，职业经济表仍待）；
+      村民交易基础窗口/消耗/补货已接入，13 个职业 1–5 级经济表与升级解锁已接入
+      （动态附魔/地图/药水报价仍待）；
       坐下/肩上海盗鹦鹉、青蛙/美西螈特殊 AI 等仍待继续；马/骆驼基础骑乘、
       驯服 flags 与 body 装备槽已接入
-- [ ] 结构内容：海底神殿、林地府邸、远古城市、试炼密室、堡垒遗迹等
+- [~] 结构内容：海底神殿、林地府邸、远古城市、试炼密室、堡垒遗迹已有内容覆盖
+      测试（`TestStructureFamilyContentCoverage`）；海底神殿/林地府邸布局仍为
+      程序化/模板近似，缺官方逐方块参考；
 - [~] 原版元系统：记分板（objectives/players/operation/自动 criteria）与
-      `/team` 基础队伍已接入，并随 `command_state.json` 持久化；进度、统计与
-      原版 `level.dat`/`scoreboard.dat` 格式兼容仍待。
-- [~] 装饰实体：物品展示框已接入放置、空手旋转、放入物品、攻击掉落、
-      朝向/旋转元数据与 entities.json 持久化（含发光展示框、内容物与旋转）；
-      盔甲架基础类型已接入；画实体已接入多尺寸变体选择、
-      墙面正方向空间检测、追踪、攻击掉落与 entities.json 持久化；
-      画心/负方向扩展、精确位置与客户端视觉仍待。
+      `/team` 基础队伍已接入；进度/统计随 players.json 持久化；新增 gzip NBT
+      的 `level.dat`/`scoreboard.dat` 镜像读写（保留未知 level.dat 字段，JSON
+      缺失时回退读取原版文件），有往返/畸形输入测试；原版
+      `playerdata/<uuid>.dat` 与完整 WorldGenSettings 互操作仍待。
+- [x] 装饰实体：物品展示框（放置/空手旋转/放入物品/攻击掉落/发光框/朝向与
+      旋转元数据/entities.json）、画（多尺寸变体/完整矩形空间/追踪/攻击掉落/持久化）、
+      盔甲架（装备/姿态/flags/DisabledSlots/持久化）、display/interaction 实体
+      细节与持久化均有回归测试；客户端视觉仍属外部验证项。
 - [ ] 更多红石元件与方块实体
 - [x] 出生点保护：`spawn_protection_radius`、非 OP 破坏/放置拦截与 OP 豁免
       （冒险模式 mayBuild 的完整物品组件语义仍待）。
 - [~] 世界边界、旁观模式、难度锁定等边角行为：`/difficulty` 运行时切换、
-      Change Difficulty 广播与 `level.json` 持久化已接入；`/worldborder
-      get|set|add|center|damage|warning`、指定秒数线性收缩、边界包广播、
-      每秒边界伤害和持久化已接入；真实客户端收缩动画、旁观模式与难度
-      锁定界面仍待。
+      Change Difficulty 广播、难度锁定标志持久化（level.json/level.dat）已接入；
+      `/worldborder get|set|add|center|damage|warning`、指定秒数线性收缩、
+      边界包广播、每秒边界伤害和持久化已接入；旁观移动/交互/红石忽略已有测试；
+      真实客户端收缩动画、旁观视觉与难度锁定界面仍待。
 
 ##### P3-2 性能与内存
 
@@ -757,12 +902,12 @@ vancmp 参数：
 - [x] 修复 vancmp/区域地物的 `featureAllow`/`featureIndexOffset` 继承：
       `NewSession` 未复制过滤器，导致 `-feature-filter` 只过滤中心区块、
       邻域仍写回未过滤地物；修复后单地物官方参考可复现。
-- [ ] 村庄 16 区块（无地物/雕刻器参考 `villageclean2`）2026-12-09 模板空气
-      修复后复跑 `1,735 / 1,572,864`（2026-12-07 旧记录 9,854；`r.-5.2`，
-      区块 -136..-133 × 73..76，`-features=false -carvers=false -structures=true`），
-      结构材料残差仍待复跑（历史 1,490）；bell 已对齐官方 `(-2172,73,1170)`。
-      根因：官方 start 有 174 piece，gmcs 仅 20 个街道，住宅被
-      `overlapsAny` 拒绝；需复刻原版 jigsaw 碰撞语义。
+- [~] 村庄 16 区块（官方 1.21.11 隔离包，seed 4321，区块 -136..-133 ×
+      73..76，`-features=false -carvers=false -structures=true`）：2026-12-19
+      复跑 **13 / 1,572,864**；174 个片段的模板名、位置、BB 尺寸、rotation
+      已与官方 NBT 全量一致（`TestVillageJigsawMatchesVanillaAllPieces`）。
+      剩余 13 处是 FeaturePool oak 下 dirt/grass、`pile_hay` 和 flower 的
+      随机流顺序，不再是旧文档所称的“gmcs 仅 20 片段/overlapsAny 拒绝”。
 - [x] 地物家族 golden：`TestFeatureFamilyGolden` 覆盖 53 个已接入
       configured_feature 家族，固定地形/种子/位置与写入摘要；这是回归
       golden，不替代官方逐方块参考。当前固定地形下 4 个家族（block_column、
@@ -857,9 +1002,9 @@ vancmp 参数：
 - [~] 流体 `level 1/9` 高度：`FlowingFluid.getHeight` 的“上方同种流体返回 1.0”
       已用于实体水流推动（`fluidSurfaceHeight`，测试
       `TestFluidSurfaceHeightAboveWater`）；含水方块已作为水源参与流向/推动/
-      海水判定/相邻源计数/岩浆凝固（`fluidInfoForFlow`，测试
-      `TestFluidInfoForFlowWaterlogged`/`TestWaterloggedCountsAsSource`），
-      但仍不参与流体 tick/水位重算，完整流动衰减仍未完成；实体入水判定
+      海水判定/相邻源计数/水位重算/岩浆凝固（`fluidInfoForFlow`，测试
+      `TestFluidInfoForFlowWaterlogged`/`TestWaterloggedCountsAsSource`/
+      `TestWaterloggedSourceRaisesAdjacentLevel`）；实体入水判定
       （掉落物/玩家/生物/环境盒）已按碰撞盒与流体顶面相交
       （`fluidHeightForBox`/`boxInWater`，测试 `TestFeetInWater*` 等），
       方块碰撞仍按方块重叠。
@@ -867,8 +1012,9 @@ vancmp 参数：
       10,488 个含水状态；水中放置任意 waterloggable 方块保留
       waterlogged=true，破坏含水方块恢复水源。
 - [~] 计划刻优先级与同 tick 结算顺序：红石已有火把/二极管优先级与稳定
-      排序；流体计划刻新增 `fluidOrder/fluidSeq` 并按调度序号稳定结算
-      （`TestFluidTickOrderSequence`）；红石/流体跨类型顺序仍待逐项对拍。
+      排序；流体计划刻按 `fluidOrder/fluidSeq` 稳定结算；跨类型顺序与优先级
+      已有回归测试（`TestC2ScheduledTickPriorityOverridesSubOrder`/
+      `TestC2BlockTicksSettleBeforeFluidTicks`），完整预算上限等边角仍待。
 - [x] 漏斗与实体容器（漏斗矿车/箱子矿车/箱子船）。
 - [~] 落方块：沙/红沙/砂砾/混凝土粉末/铁砧/龙蛋在放置到空中或上方方块被破坏时会转成
       `falling_block` 实体并落地/入水结算；已持久化方块/位置/速度/年龄、加入实体跟踪，
@@ -892,7 +1038,8 @@ vancmp 参数：
 - [~] 方块实体/物品组件持久化：自定义名、耐久、铁砧惩罚、附魔、纹饰、药水与
       已解析的原始组件随 players.json/entities.json/区块负载保存；`container`
       组件（潜影盒/收纳袋嵌套物品）已支持网络跳过、原始负载保存与往返转发；
-      潜影盒方块内容→物品组件/收纳袋 UI 的完整转移仍待。
+      潜影盒方块内容→物品组件/收纳袋 UI 的完整转移仍待（`charged_projectiles`
+      弩装填组件已接入，见 `TestC2Crossbow*`）。
 - [ ] 真实客户端放置、破坏、光照和红石行为验证。
 
 #### 2.2.3 生物（友好/敌对/中立）
@@ -945,8 +1092,11 @@ vancmp 参数：
       鱼竿耐久、鱼饵/海之眷顾等级与钩住掉落物/生物/玩家已接入
       （`fishing.go`，测试 `TestFishing*`）；open_water 已按 1.21.11
       要求检查 5×5×4 水源与空碰撞形状（流动水和 waterlogged 固体不算）；
-      尚未实现雨量等待修正、
-      鱼群靠近粒子、宝藏随机附魔与逐项损坏状态。烟花火箭实体已接入（`fireworks.go`，含飞行寿命与
+      雨量等待修正（`TestFishingWaitDecreasesFasterInRain`）、鱼群靠近粒子
+      （`TestF45FxFishingSplashParticles` 与靠近阶段粒子路径）、宝藏随机附魔
+      （`TestFishingTreasureEnchanted`、`TestF36FoodFishingBookEnchantLevels`）
+      与收杆耐久分档（`TestFishingJunkDamage`/`TestFishingRodBreaksAfterReel`）
+      均已接入；真实客户端逐帧粒子轨迹仍待。烟花火箭实体已接入（`fireworks.go`，含飞行寿命与
       爆炸粒子），鞘翅推进/爆炸细节仍待。
 - [~] 尖牙实体 `evoker_fangs` 已接入（5 颗等距尖牙、20 tick 预警、
       6 点伤害、玩家/生物与召唤者跳过、测试 `TestEvokerFangs`/
@@ -993,8 +1143,9 @@ vancmp 参数：
       show_text/show_item/show_entity 已支持；更深层的 NBT 类型仍待。
 - [~] `/data merge|modify|remove`：实体 Tags/Health/FoodLevel/Saturation/
       Pos/Rotation 与方块容器 `Items`/`LootTable` 基础路径已接入
-      （`TestDataMutationTagsAndHealth`、`TestDataBlockMutation`）；任意 NBT
-      路径与物品组件仍未覆盖；`/data get` 已支持嵌套 Compound 和数组下标
+      （`TestDataMutationTagsAndHealth`、`TestDataBlockMutation`）；
+      `prepend`/`insert`/`from` 已接入 `TestDataModifyTagsPrependInsertAndFrom`；
+      Inventory/Items 列表顺序、任意 NBT 路径与物品组件仍未覆盖；`/data get` 已支持嵌套 Compound 和数组下标
       （如 `profile.properties[0].value`）；`/summon` 已支持常用复合 NBT
       （含引号/逗号与显示实体/Mannequin 字段），更完整的任意路径仍待。
 - [~] 命令参数不是完整 Brigadier：引号、目标选择器、部分参数类型、结构定位仍待补；
@@ -1009,7 +1160,8 @@ vancmp 参数：
       记分板 health/food/air/armor/xp/level 与 deathCount/playerKillCount 自动计分已接入，
       totalKillCount 覆盖玩家近战/横扫/箭矢与 PvP 击杀。
 - [x] 权限节点/OP 等级与命令树过滤保持一致（见 4.2 节与 `TestNodePermissions`/`TestOpLevels`）。
-- [ ] 正版聊天会话公钥签名与在线客户端对测；命令参数签名未校验。
+- [~] 服务端消息签名链/确认窗口已有测试；正版会话公钥 KeySignature、
+      在线客户端对测与命令参数签名仍未校验。
 - [x] 版本升级清单：`docs/UPGRADE.md`（协议号、注册表、数据生成器、
       资源包格式、参考世界与存档迁移检查）。
 - [~] 代码标记快照（2026-12-13，HEAD `12b06e8`）：
@@ -1035,7 +1187,7 @@ vancmp 参数：
 
 | 文件 | 标记行 | 当前判断 |
 | --- | ---: | --- |
-| `internal/server/commands_data_mutate.go` | 12 | 任意 NBT 路径、`prepend/insert`、部分方块实体/物品/Mannequin/ArmorStand 字段仍明确拒绝 |
+| `internal/server/commands_data_mutate.go` | 12 | 实体 Tags 已支持 `prepend/insert/from`；Inventory/Items 列表顺序与任意 NBT 路径、部分方块实体/物品/Mannequin/ArmorStand 字段仍明确拒绝 |
 | `internal/server/entity.go` | 4 | GameEvent.EAT 等振动未接入、部分动画/客户端行为为近似；可能混有过期注释 |
 | `internal/server/containers_part2.go` | 3 | `slotPicker/slotPlacer/slotLimiter` 的 nil 回退说明，属接口注释，不是独立功能缺口 |
 | `internal/world/vanilla/density.go` | 3 | 未实现密度节点会 panic；属真实缺口，错误路径保守 |
@@ -1638,7 +1790,7 @@ vancmp 参数：
   预测位置回拉、玩家流体速度推送、船/矿车放置与骑乘及下马、矿车弯轨/坡道、
   箱子船库存持久化、载具攻击移除、船桨动画、猪坐骑、传送确认跟踪与铁轨
   自动连接；滑翔烟花加速、激流弹射、爬行/潜行动态碰撞盒、缓降重力已接入；
-  余下：其他坐骑 GUI/跳跃蓄力与完整鞘翅滑翔）
+  其他坐骑 GUI/跳跃蓄力、完整鞘翅滑翔与装饰方块精确碰撞已补齐；真实客户端手感/动画仍待外部验证）
 
 - [x] 特殊界面容器（讲台/织布机/制图台）：其余处理型容器此前已完成
   （熔炉族/酿造台/切石机/锻造台/铁砧/附魔台/砂轮机/堆肥桶/发射器/投掷器）。
@@ -1865,7 +2017,7 @@ vancmp 参数：
   这些不能标记为完成。
   阶段 5 尚未完全对齐：森林/丛林 4×4 参考 2026-12-11 复核为
   **21,505 / 1,572,864**（全方块；其中树木方块 **8,921**），村庄 16 区块
-  当前 **1,735 / 1,572,864**，远区 forceload 边界
+  隔离参考 **13 / 1,572,864**（布局已全量对齐），远区 forceload 边界
   **1,239 / 1,572,864**。这些数字不能标记为完成；本轮没有达到 ≤500 /
   全量目标，详见 `docs/VANILLA_DIFF.md`。
 - 文档历史中的森林 4 区块窗口 **5,394 / 393,216** 来自已删除的旧参考，
@@ -1893,11 +2045,12 @@ vancmp 参数：
   战利品仍未覆盖；爆炸掉落/方块实体内容物只实现常见路径。
 - 出生点保护已接入；冒险模式 mayBuild 的完整物品组件语义仍待；放置仅支持普通方块物品，
   带数据组件的物品不能按组件生成方块。
-- 含水方块状态已支持环境判定、桶取放和 waterlogged 状态切换；流体不进入
-  含水方块、level 1/9 高度与完整流动联动仍未建模。
+- 含水方块状态已支持环境判定、桶取放、waterlogged 状态切换与流体联动
+  （作为水源参与水位重算/流向/推动）；流体顶面/水位与流动衰减有回归测试，
+  真实客户端水面视觉仍待验证。
 - 床已同步 occupied 与实体 Pose 元数据，但完整躺床位置/朝向仍由客户端本地
-  交互表现；花盆/蜡烛/蘑菇/可可豆/甘蔗/竹子/
-  海龟蛋/滴水石锥等少数装饰方块使用无碰撞或近似盒；楼梯转角与门铰链侧
+  交互表现；花盆/蜡烛/漏斗/堆肥桶/铁砧/砂轮/海龟蛋/滴水石锥/末地烛已按
+  原版常量精确化，蘑菇/可可豆/甘蔗/竹子仍按无碰撞近似；楼梯转角与门铰链侧
   仍是约定实现，待真实客户端验证。
 - 马/狼/羊驼专用 body 装备槽已接入 Set Equipment（马铠/狼铠/羊驼地毯）；
   挽具与完整骑乘装备渲染仍待；猪鞍与马/骆驼基础骑乘已接入；
@@ -1942,9 +2095,10 @@ vancmp 参数：
 - 摔落/速度校验仍可能放过小幅连续加速；悬停式飞行只检测上升。鞘翅已接入
   原版速度迭代轨迹、烟花推进、撞墙伤害、摔落免疫与玩家堆叠落地；活跃客户端
   仍以客户端物理为准，撞地保留保守 kinetic 近似，烟花不生成独立挂载实体。
-- 三叉戟忠诚/引雷/穿刺已实现，激流/附魔统计等仍未实现；钓鱼基础已接入，
-  钩生物/雨量修正等仍待；横扫之刃已实现；
-  弓未建模客户端拉弓动作与移动减速；盾牌方向只按水平视线判定。
+- 三叉戟忠诚/引雷/穿刺/激流已实现，含 throw/return/hit/hit_ground/riptide
+  音效与 channeled_lightning 进度；钓鱼基础已接入，钩生物/雨量修正等仍待；
+  横扫之刃已实现；弓未建模客户端拉弓动作与移动减速；盾牌格挡按原版
+  水平 yaw 视线点积（俯仰不参与，正上/正下与背后不可格挡）。
 - 下界/末地传送门为简化实现：下界回程按 16 格搜索、末地出口平台固定、
   框架部分破坏不逐块熄灭。
 - 友好/敌对/中立生物的完整交互/AI 明细见 `2.2.3`；非生物实体缺失明细
@@ -1980,6 +2134,7 @@ vancmp 参数：
 
 | 编号 | 主题 | 日期 |
 | --- | --- | --- |
+| 1.79 | 功能/工程残余：/data prepend/insert、繁殖变体、E1/E2 缓冲与注释清理 | 2026-12-19 |
 | 1.78 | 要塞末地传送门框架修正 | 2026-12-13 |
 | 1.77 | P2 AI/战斗四项 | 2026-12-13 |
 | 1.76 | 音效/粒子二十项 | 2026-12-13 |

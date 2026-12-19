@@ -1,8 +1,17 @@
 name: CI
 
 on:
+  # main 合并后验证；PR 分支只在 pull_request 事件触发，避免 push 与 PR
+  # 重复排队。未开 PR 的临时分支不触发 CI。
   push:
+    branches: [main]
   pull_request:
+    branches: [main]
+
+# 同一 PR/main ref 的新提交取消旧运行，避免连续提交/合并时堆积。
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -37,6 +46,9 @@ jobs:
 
       - name: 测试分组完整性
         run: python3 scripts/test-groups.py --verify
+
+      - name: 文档链接检查
+        run: python3 scripts/check_docs_links.py
 
   # 单元测试与 race 按包分组并行：保留全部覆盖，同时把 PR 反馈时间从
   # “全仓顺序执行”降到最慢分组。server/vanilla 等大包再按源码职责拆分，

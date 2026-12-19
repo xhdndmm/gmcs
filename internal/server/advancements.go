@@ -31,7 +31,8 @@ import (
 // 奖励；玩家移动时，enter_block/location 触发器按脚下方块、维度与群系
 // 授予匹配条件并发放同样的奖励。物品消耗（consume_item）、方块放置
 // （placed_block）、驯服（tame_animal）、村民交易（villager_trade）、
-// 入睡（slept_in_bed）与维度变化（changed_dimension）也走同一套授予/发奖
+// 入睡（slept_in_bed）、维度变化（changed_dimension）、发射弩
+// （shot_crossbow）与引雷闪电（channeled_lightning）也走同一套授予/发奖
 // 流程。玩家进度写入 players.json
 // 并在进入世界时恢复（见 players_file.go）。进度变化会按需下发完整的
 // Update Advancements 快照与增量包（见 advancement_packet.go）；新完成
@@ -1554,11 +1555,15 @@ func advancementPositionAxisMatches(raw json.RawMessage, value float64) bool {
 // 完成时通过 awardAdvancementRewards 发放奖励。
 
 const (
-	advancementTriggerConsumeItemName   = "minecraft:consume_item"
-	advancementTriggerPlacedBlockName   = "minecraft:placed_block"
-	advancementTriggerTameAnimalName    = "minecraft:tame_animal"
-	advancementTriggerVillagerTradeName = "minecraft:villager_trade"
-	advancementTriggerSleptInBedName    = "minecraft:slept_in_bed"
+	advancementTriggerConsumeItemName        = "minecraft:consume_item"
+	advancementTriggerPlacedBlockName        = "minecraft:placed_block"
+	advancementTriggerTameAnimalName         = "minecraft:tame_animal"
+	advancementTriggerVillagerTradeName      = "minecraft:villager_trade"
+	advancementTriggerSleptInBedName         = "minecraft:slept_in_bed"
+	advancementTriggerShotCrossbowName       = "minecraft:shot_crossbow"
+	advancementTriggerChanneledLightningName = "minecraft:channeled_lightning"
+	advancementTriggerEnchantItemName        = "minecraft:enchant_item"
+	advancementTriggerFilledBucketName       = "minecraft:filled_bucket"
 )
 
 // advancementGrantTriggerMatches 遍历预索引的某个触发器的条件，按 matches
@@ -1613,6 +1618,168 @@ func advancementConsumeItemConditionsMatch(raw json.RawMessage, consumed item.St
 				return false
 			}
 		default:
+			return false
+		}
+	}
+	return true
+}
+
+// advancementTriggerShotCrossbow 在玩家成功发射弩后授予 shot_crossbow 条件。
+//
+// 原版依据：CriteriaTriggers.SHOT_CROSSBOW 在 CrossbowItem.performShooting
+// 成功发射（箭或烟花火箭）时以弩物品堆栈触发；conditions 形状与
+// consume_item 相同，只有 {"item": ItemPredicate}。
+func advancementTriggerShotCrossbow(server *Server, player *session, crossbow item.Stack) {
+	if crossbow.IsEmpty() {
+		return
+	}
+	advancementGrantTriggerMatches(server, player, advancementTriggerShotCrossbowName, func(criterion advancementCriterion) bool {
+		return advancementConsumeItemConditionsMatch(criterion.Conditions, crossbow)
+	})
+}
+
+// advancementTriggerChanneledLightning 在引雷三叉戟闪电命中实体后授予
+// channeled_lightning 条件。victims 是落雷范围内被命中的实体类型注册名。
+//
+// 原版依据：CriteriaTriggers.CHANNELED_LIGHTNING 的 conditions 形状为
+// {"victims": [EntityPredicate...]}，列表中的每个谓词都必须至少命中一个
+// 受害者实体。gmcs 用现有 advancementEntityPredicateMatches 匹配
+// EntityPredicate（支持 condition=entity_properties 包装与 type/tag 字段）。
+func advancementTriggerChanneledLightning(server *Server, player *session, victims []string) {
+	if len(victims) == 0 {
+		return
+	}
+	advancementGrantTriggerMatches(server, player, advancementTriggerChanneledLightningName, func(criterion advancementCriterion) bool {
+		return advancementChanneledLightningConditionsMatch(criterion.Conditions, victims)
+	})
+}
+
+// advancementChanneledLightningConditionsMatch 报告 channeled_lightning 的
+// conditions 是否匹配本次落雷受害者集合。每个 victim 谓词都必须在受害者
+// 集合中找到至少一个匹配实体；未知字段/形状保守地不匹配。
+func advancementChanneledLightningConditionsMatch(raw json.RawMessage, victims []string) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return true
+	}
+	var conditions map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &conditions); err != nil {
+		return false
+	}
+	if len(conditions) == 0 {
+		return true
+	}
+	victimsRaw, ok := conditions["victims"]
+	if !ok || len(conditions) != 1 {
+		return false
+	}
+	var predicates []json.RawMessage
+	if err := json.Unmarshal(victimsRaw, &predicates); err != nil {
+		return false
+	}
+	for _, predicate := range predicates {
+		matched := false
+		for _, victim := range victims {
+			if advancementEntityPredicateMatches(predicate, victim) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	return true
+}
+
+// advancementTriggerFilledBucket 在玩家用桶收集流体/生物后授予 filled_bucket 条件。
+// 原版依据：CriteriaTriggers.FILLED_BUCKET 在 BucketItem/Bucketable 成功生成
+// 装满的桶物品堆栈时触发；conditions 形状与 consume_item 相同（item 谓词）。
+func advancementTriggerFilledBucket(server *Server, player *session, filled item.Stack) {
+	if filled.IsEmpty() {
+		return
+	}
+	advancementGrantTriggerMatches(server, player, advancementTriggerFilledBucketName, func(criterion advancementCriterion) bool {
+		return advancementConsumeItemConditionsMatch(criterion.Conditions, filled)
+	})
+}
+
+// advancementTriggerEnchantItem 在附魔台成功附魔后授予 enchant_item 条件。
+//
+// 原版依据：CriteriaTriggers.ENCHANTED_ITEM 在 EnchantmentMenu 取走附魔结果时
+// 以附魔后的物品堆栈和本次消耗的等级数触发；conditions 支持 item（ItemPredicate）
+// 与 levels（MinMaxBounds.Ints，用于匹配本次附魔等级成本）。未知字段保守不匹配。
+func advancementTriggerEnchantItem(server *Server, player *session, enchanted item.Stack, levels int32) {
+	if enchanted.IsEmpty() {
+		return
+	}
+	advancementGrantTriggerMatches(server, player, advancementTriggerEnchantItemName, func(criterion advancementCriterion) bool {
+		return advancementEnchantItemConditionsMatch(criterion.Conditions, enchanted, levels)
+	})
+}
+
+// advancementEnchantItemConditionsMatch 报告 enchant_item 的 conditions 是否
+// 匹配本次附魔结果。levels 支持精确整数或 {"min":n,"max":m} 闭区间。
+func advancementEnchantItemConditionsMatch(raw json.RawMessage, enchanted item.Stack, levels int32) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return true
+	}
+	var conditions map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &conditions); err != nil {
+		return false
+	}
+	if len(conditions) == 0 {
+		return true
+	}
+	for key, value := range conditions {
+		switch key {
+		case "item":
+			if !advancementItemPredicateMatches(value, enchanted) {
+				return false
+			}
+		case "levels":
+			if !advancementIntBoundsMatch(value, levels) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// advancementIntBoundsMatch 匹配 MinMaxBounds.Ints 形状：整数或 {min,max} 闭区间。
+func advancementIntBoundsMatch(raw json.RawMessage, value int32) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return false
+	}
+	if trimmed[0] != '{' {
+		var exact int32
+		if err := json.Unmarshal(trimmed, &exact); err != nil {
+			return false
+		}
+		return value == exact
+	}
+	var bounds map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &bounds); err != nil {
+		return false
+	}
+	for key := range bounds {
+		if key != "min" && key != "max" {
+			return false
+		}
+	}
+	if rawMin, ok := bounds["min"]; ok {
+		var minValue int32
+		if err := json.Unmarshal(rawMin, &minValue); err != nil || value < minValue {
+			return false
+		}
+	}
+	if rawMax, ok := bounds["max"]; ok {
+		var maxValue int32
+		if err := json.Unmarshal(rawMax, &maxValue); err != nil || value > maxValue {
 			return false
 		}
 	}

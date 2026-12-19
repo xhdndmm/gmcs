@@ -74,6 +74,9 @@ func TestBellRingsAndGlowsRaiders(t *testing.T) {
 	if zombieGlow.active || zombieGlowing {
 		t.Fatal("非袭击者不应获得钟的发光")
 	}
+	if got := player.statValue(protocol.StatTypeCustom, protocol.CustomStatBellRing); got != 1 {
+		t.Fatalf("bell_ring = %d, want 1", got)
+	}
 }
 
 // TestBellWithoutNearbyRaiderDoesNotGlow 验证 32 格内没有袭击者时不共鸣，

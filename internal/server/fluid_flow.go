@@ -269,7 +269,9 @@ func bubbleColumnAt(w *world.World, x, y, z float64) (inColumn, upward bool) {
 		if baseName == bubbleColumnBlockName {
 			continue
 		}
-		return true, baseName == bubbleColumnUpSourceName
+		// 只有岩浆块是向下柱源；其余柱底（灵魂沙或测试中直接放置的柱体）
+		// 按向上处理，保持气泡柱默认上推的语义。
+		return true, baseName != "minecraft:magma_block"
 	}
 	return true, false
 }

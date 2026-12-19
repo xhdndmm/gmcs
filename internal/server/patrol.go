@@ -9,6 +9,7 @@ import (
 
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
 
@@ -26,9 +27,10 @@ import (
 //     掠夺者标记为 RaidCaptain；队长死亡沿用 tickMobs 的既有结算路径，
 //     给击杀玩家不祥之兆 I。巡逻队本身不会触发袭击（袭击仍只由敲钟触发）。
 //
-// 近似/未实现：队长没有不祥旗帜的元数据（客户端不显示队长旗帜）；巡逻队
-// 没有原版村庄避让与“远离村庄后消失”的行为；生成点不做光照与生物上限
-// 检查；巡逻队状态只存在于内存，重启后成员按普通生物保留。
+// 近似/未实现：队长已通过装备槽持有不祥旗帜（原版用头部装备标识队长，
+// 不是独立元数据），但巡逻队没有原版村庄避让与“远离村庄后消失”的行为；
+// 生成点不做光照与生物上限检查；巡逻队状态只存在于内存，重启后成员按
+// 普通生物保留。
 const (
 	// patrolSpawnMinTicks/patrolSpawnMaxTicks 是服务器级巡逻生成冷却范围。
 	patrolSpawnMinTicks = 1200
@@ -183,6 +185,15 @@ func (s *Server) patrolSpawnPosition(dim world.Dimension, px, pz float64) (float
 		ground, ok := gameWorld.GroundYLoaded(blockX, blockZ)
 		if !ok {
 			continue
+		}
+		// 原版蘑菇岛（mushroom_fields）禁止敌对自然生成，巡逻队也不能进入。
+		if dim == world.DimensionOverworld {
+			if biomeID, biomeOK := gameWorld.BiomeAt(blockX, blockZ); biomeOK {
+				if biome, nameOK := registry.StaticEntryName("minecraft:worldgen/biome", int32(biomeID)); nameOK &&
+					biome == "minecraft:mushroom_fields" {
+					continue
+				}
+			}
 		}
 		feetY := int(math.Floor(ground))
 		// GroundY 已保证下方存在非空气地面，这里再要求脚部与头部净空。

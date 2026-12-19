@@ -114,6 +114,6 @@ func newFishingUseServer(t *testing.T, name string) (*Server, *session) {
 	cfg.SpawnMonsters = false
 	instance, _ := joinServer(t, cfg, name)
 	player := findSession(t, instance, name)
-	player.writer = &bytes.Buffer{}
+	setSessionWriter(player, &bytes.Buffer{})
 	return instance, player
 }

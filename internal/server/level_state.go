@@ -42,6 +42,8 @@ type levelState struct {
 	GameRules map[string]json.RawMessage `json:"gamerules,omitempty"`
 	// Difficulty 是运行时难度（0–3）；缺省时保留 server.properties 配置。
 	Difficulty *int `json:"difficulty,omitempty"`
+	// DifficultyLocked 是难度锁定标志（原版 level.dat DifficultyLocked）。
+	DifficultyLocked *bool `json:"difficulty_locked,omitempty"`
 	// 世界边界运行时状态；缺省时保留 server.properties 配置。
 	BorderCenterX      *float64 `json:"border_center_x,omitempty"`
 	BorderCenterZ      *float64 `json:"border_center_z,omitempty"`
@@ -94,7 +96,15 @@ func (s *Server) loadLevelState() error {
 	content, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil
+			// 兼容原版存档：没有 level.json 时尝试读取同目录的 level.dat。
+			data, datErr := readVanillaLevelDat(s.config.WorldDir)
+			if datErr != nil {
+				if errors.Is(datErr, os.ErrNotExist) {
+					return nil
+				}
+				return datErr
+			}
+			return s.applyVanillaLevelDat(data)
 		}
 		return fmt.Errorf("读取 %s：%w", path, err)
 	}
@@ -135,6 +145,9 @@ func (s *Server) loadLevelState() error {
 		}
 	} else if state.Difficulty != nil && *state.Difficulty >= 0 && *state.Difficulty <= 3 {
 		s.difficulty.Store(uint32(*state.Difficulty))
+	}
+	if state.DifficultyLocked != nil && !s.config.DifficultyLocked {
+		s.difficultyLockFlag.Store(*state.DifficultyLocked)
 	}
 	if state.BorderSize != nil && *state.BorderSize >= 0 {
 		cx, cz := 0.0, 0.0
@@ -223,7 +236,8 @@ func (s *Server) saveLevelState() error {
 	}
 	s.worldMu.Unlock()
 	s.spawnMu.Unlock()
-	state := levelState{WorldSeed: s.config.WorldSeed, WorldAge: s.worldAge.Load(), GameRules: s.rules.raw(), Difficulty: &difficulty,
+	locked := s.difficultyLocked()
+	state := levelState{WorldSeed: s.config.WorldSeed, WorldAge: s.worldAge.Load(), GameRules: s.rules.raw(), Difficulty: &difficulty, DifficultyLocked: &locked,
 		BorderCenterX: &borderX, BorderCenterZ: &borderZ, BorderSize: &borderSize,
 		BorderDamageAmount: &borderAmount, BorderDamageBuffer: &borderBuffer,
 		BorderWarnBlocks: &borderWarnBlocks, BorderWarnTime: &borderWarnTime,
@@ -252,5 +266,5 @@ func (s *Server) saveLevelState() error {
 		_ = os.Remove(temp)
 		return fmt.Errorf("重命名 %s：%w", path, err)
 	}
-	return nil
+	return s.mirrorVanillaLevelDat(state)
 }

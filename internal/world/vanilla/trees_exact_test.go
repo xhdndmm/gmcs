@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"strconv"
 	"testing"
+
+	"gmcs/internal/registry"
 )
 
 // TestComplexTreePlacersProduceCanopy 覆盖从原版反编译逐条移植的复杂树干/树叶
@@ -91,8 +93,11 @@ func TestComplexTreePlacersProduceCanopy(t *testing.T) {
 			t.Fatalf("%s 未记录 treeRoots", name)
 		}
 		for _, pos := range router.treeRoots {
-			if got := chunk.BlockAt(pos.x, pos.y, pos.z).Name; got != "minecraft:dirt" {
-				t.Fatalf("%s treeRoots 含非泥土方块 %s @ (%d,%d,%d)", name, got, pos.x, pos.y, pos.z)
+			got := chunk.BlockAt(pos.x, pos.y, pos.z).Name
+			// alter_ground 等装饰器可在 placeDirt 之后把泥土改成 podzol 等
+			// #dirt 变体；这里只要求 roots 不是原木且仍属于 #dirt。
+			if got == tree.trunk.Name || !registry.BlockNameInTag("minecraft:dirt", got) {
+				t.Fatalf("%s treeRoots 含非法方块 %s @ (%d,%d,%d)", name, got, pos.x, pos.y, pos.z)
 			}
 		}
 		// 树叶 distance 必须由 updateLeavesDistance 写入，并且与 BFS 语义
@@ -137,10 +142,10 @@ func TestTreeLogAndDirtCaptureOutsideChunk(t *testing.T) {
 	router := &Router{}
 	configuration := treeConfiguration{trunk: SurfaceBlock{Name: "minecraft:oak_log"}}
 
-	if !router.placeTreeLog(chunk, nil, configuration, 16, 200, 0) {
+	if !router.placeTreeLog(chunk, nil, configuration, newLegacyRandom(1), 16, 200, 0) {
 		t.Fatal("越界树干写入被拒绝")
 	}
-	router.setTreeDirt(chunk, nil, 16, 199, 0)
+	router.setTreeDirt(chunk, nil, treeConfiguration{}, newLegacyRandom(1), 16, 199, 0)
 	if len(writes) != 2 {
 		t.Fatalf("越界写入数 = %d，want 2", len(writes))
 	}
@@ -150,5 +155,124 @@ func TestTreeLogAndDirtCaptureOutsideChunk(t *testing.T) {
 	// 越界写入只进入 capture，不能改变源区块。
 	if !chunk.BlockAt(16, 200, 0).IsAir() {
 		t.Fatal("越界树干污染了源区块")
+	}
+}
+
+func TestTreeWritesVisibleWithinFeatureWorld(t *testing.T) {
+	source := NewGeneratedChunk(0, 0, -64, 384)
+	neighbor := NewGeneratedChunk(1, 0, -64, 384)
+	world := f32WorldgenFeatureWorldWithNeighbor(t, source, neighbor)
+	oak := SurfaceBlock{Name: "minecraft:oak_leaves", Properties: map[string]string{"persistent": "false"}}
+	birch := SurfaceBlock{Name: "minecraft:birch_leaves", Properties: map[string]string{"persistent": "false"}}
+	log := SurfaceBlock{Name: "minecraft:oak_log"}
+	world.prior = map[biomeKey]uint16{makeBiomeKey(15, 64, 8): internBlock(oak)}
+	var writes []compactFeatureWrite
+	source.captureCompact = &writes
+
+	var router Router
+	router.placeTreeLog(source, world, treeConfiguration{trunk: log}, newLegacyRandom(1), 15, 64, 8)
+	if got := world.BlockAt(15, 64, 8); !got.Equal(log) {
+		t.Fatalf("log over prior write = %v, want %v", got, log)
+	}
+
+	attachment := treeAttachment{x: 16, y: 64, z: 8}
+	random := newLegacyRandom(1)
+	var leaves []featurePosition
+	router.placeTreeLeavesRow(source, world, random, treeConfiguration{leaves: oak}, attachment, 16, 64, 8, 0, &leaves, nil)
+	router.placeTreeLeavesRow(source, world, random, treeConfiguration{leaves: birch}, attachment, 16, 64, 8, 0, &leaves, nil)
+	if got := world.BlockAt(16, 64, 8); !got.Equal(oak) {
+		t.Fatalf("neighbor canopy = %v, want %v", got, oak)
+	}
+	if len(leaves) != 1 || len(writes) != 2 || writes[1].x != 16 || writes[1].blockID != internBlock(oak) {
+		t.Fatalf("leaves = %v, writes = %v, want one neighbor leaf write after the trunk", leaves, writes)
+	}
+	if got := neighbor.BlockAt(16, 64, 8); !got.IsAir() {
+		t.Fatalf("neighbor terrain snapshot was mutated: %v", got)
+	}
+}
+
+func TestPlaceOnGroundCrossesChunkBoundary(t *testing.T) {
+	source := NewGeneratedChunk(0, 0, -64, 384)
+	neighbor := NewGeneratedChunk(1, 0, -64, 384)
+	neighbor.SetBlock(16, 63, 8, SurfaceBlock{Name: "minecraft:grass_block"})
+	world := f32WorldgenFeatureWorldWithNeighbor(t, source, neighbor)
+	var writes []compactFeatureWrite
+	source.captureCompact = &writes
+	state := SurfaceBlock{Name: "minecraft:leaf_litter"}
+	configuration := treeConfiguration{decorators: []treeDecorator{{
+		kind: "minecraft:place_on_ground", radius: 1, tries: 80,
+		provider: &stateProvider{kind: "minecraft:simple_state_provider", entries: []weightedState{{state: state, weight: 1}}},
+	}}}
+	router := Router{treeLogs: []featurePosition{{x: 15, y: 63, z: 8}}}
+	router.applyTreeDecorators(source, world, newLegacyRandom(1), configuration, 15, 63, 8, 1, nil)
+	if got := world.BlockAt(16, 64, 8); !got.Equal(state) {
+		t.Fatalf("neighbor decoration = %v, want %v", got, state)
+	}
+	if len(writes) != 1 || writes[0].x != 16 || writes[0].y != 64 || writes[0].z != 8 || writes[0].blockID != internBlock(state) {
+		t.Fatalf("writes = %v, want one neighbor decoration", writes)
+	}
+	if got := neighbor.BlockAt(16, 64, 8); !got.IsAir() {
+		t.Fatalf("neighbor terrain snapshot was mutated: %v", got)
+	}
+}
+
+func TestTreeLeafDistanceCrossesChunkBoundary(t *testing.T) {
+	source := NewGeneratedChunk(0, 0, -64, 384)
+	neighbor := NewGeneratedChunk(1, 0, -64, 384)
+	log := SurfaceBlock{Name: "minecraft:oak_log"}
+	leaf := SurfaceBlock{Name: "minecraft:oak_leaves", Properties: map[string]string{
+		"distance": "7", "persistent": "false", "waterlogged": "false",
+	}}
+	source.SetBlock(15, 64, 8, log)
+	neighbor.SetBlock(16, 64, 8, leaf)
+	world := f32WorldgenFeatureWorldWithNeighbor(t, source, neighbor)
+	var writes []compactFeatureWrite
+	source.captureCompact = &writes
+	router := Router{treeLogs: []featurePosition{{x: 15, y: 64, z: 8}}}
+
+	router.updateLeavesDistance(source, world, treeConfiguration{trunk: log}, 15, 64, 8, 1,
+		[]featurePosition{{x: 16, y: 64, z: 8}})
+
+	if got := leafBlockDistance(world.BlockAt(16, 64, 8)); got != 1 {
+		t.Fatalf("cross-chunk leaf distance = %d, want 1", got)
+	}
+	if len(writes) != 1 || writes[0].x != 16 || leafBlockDistance(SurfaceBlockByID(writes[0].blockID)) != 1 {
+		t.Fatalf("writes = %v, want one distance=1 leaf write in the neighboring chunk", writes)
+	}
+	if got := leafBlockDistance(neighbor.BlockAt(16, 64, 8)); got != 7 {
+		t.Fatalf("neighbor terrain snapshot distance = %d, want unchanged 7", got)
+	}
+}
+
+func TestTreeLeafVinesCrossChunkBoundary(t *testing.T) {
+	source := NewGeneratedChunk(0, 0, -64, 384)
+	neighbor := NewGeneratedChunk(1, 0, -64, 384)
+	wall := SurfaceBlock{Name: "minecraft:stone"}
+	neighbor.SetBlock(16, 62, 8, wall)
+	world := f32WorldgenFeatureWorldWithNeighbor(t, source, neighbor)
+	var writes []compactFeatureWrite
+	source.captureCompact = &writes
+	configuration := treeConfiguration{decorators: []treeDecorator{{
+		kind: "minecraft:leave_vine", probability: 1,
+	}}}
+	var router Router
+	router.applyTreeDecorators(source, world, newLegacyRandom(1), configuration, 15, 64, 8, 1,
+		[]featurePosition{{x: 15, y: 64, z: 8}})
+	var captured int
+	for _, write := range writes {
+		if write.x == 16 && write.z == 8 && SurfaceBlockByID(write.blockID).Name == "minecraft:vine" {
+			captured++
+		}
+	}
+	if captured != 2 {
+		t.Fatalf("captured %d vines in neighboring chunk, want 2", captured)
+	}
+	for _, y := range []int{63, 64} {
+		if got := world.BlockAt(16, y, 8); got.Name != "minecraft:vine" {
+			t.Fatalf("neighbor block at y=%d = %v, want vine", y, got)
+		}
+	}
+	if got := world.BlockAt(16, 62, 8); !got.Equal(wall) {
+		t.Fatalf("neighbor obstruction = %v, want %v", got, wall)
 	}
 }

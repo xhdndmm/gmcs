@@ -40,7 +40,11 @@ func TestCrossbowFiresFireworkRocket(t *testing.T) {
 	player.crossbowStart = time.Now().Add(-2 * time.Second)
 	player.setPlayerPosition(0.5, 70, 0.5, 0, 0)
 
-	instance.firePlayerCrossbow(player)
+	instance.loadPlayerCrossbow(player)
+	if got := player.inventory.Get(item.SlotHotbarStart + 1); !got.IsEmpty() {
+		t.Fatalf("装填烟花后未被消耗：%+v", got)
+	}
+	instance.firePlayerCrossbow(player, slot)
 
 	instance.entityMu.Lock()
 	found := false

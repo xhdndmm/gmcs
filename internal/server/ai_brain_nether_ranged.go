@@ -1,0 +1,135 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package server
+
+import "math"
+
+// Phase 6.2：下界远程敌对 Blaze / Ghast Brain/Activity 迁移。
+//
+//   - Blaze：FIGHT（followRange 24）在 4–24 格视线畅通时发射小火球，
+//     贴脸 <4 格后退，否则地面寻路接近；IDLE 地面游荡。
+//   - Ghast：FIGHT（followRange 32）在 8–32 格视线畅通时发射带爆炸的大火球，
+//     否则使用三维飞行避障接近；IDLE 保持原 flying 分支的缓慢盘旋转向。
+//
+// 投射物经 aiQueues.arrows 在解锁后生成；移动/冷却/看向同步由
+// finishBrainAction 统一收尾。
+
+func init() {
+	registerBrainMob(mobBlaze, &brainSpec{
+		activities: []brainActivitySpec{
+			{
+				activity:    brainActivityFight,
+				priority:    0,
+				canUse:      brainRangedTargetInRange,
+				canContinue: brainRangedTargetInRange,
+				tick:        blazeFightTick,
+			},
+			{
+				activity:    brainActivityIdle,
+				priority:    1,
+				canUse:      alwaysTrueBrain,
+				canContinue: alwaysTrueBrain,
+				tick:        brainWanderTick,
+			},
+		},
+	})
+	registerBrainMob(mobGhast, &brainSpec{
+		activities: []brainActivitySpec{
+			{
+				activity:    brainActivityFight,
+				priority:    0,
+				canUse:      brainRangedTargetInRange,
+				canContinue: brainRangedTargetInRange,
+				tick:        ghastFightTick,
+			},
+			{
+				activity:    brainActivityIdle,
+				priority:    1,
+				canUse:      alwaysTrueBrain,
+				canContinue: alwaysTrueBrain,
+				tick:        ghastIdleTick,
+			},
+		},
+	})
+}
+
+func brainRangedTargetInRange(ctx *aiContext) bool {
+	return ctx != nil && ctx.m != nil && ctx.senses.nearest != nil &&
+		ctx.senses.nearestDistance <= ctx.stats.followRange
+}
+
+func blazeFightTick(ctx *aiContext) {
+	m := ctx.m
+	nearest := ctx.senses.nearest
+	if nearest == nil {
+		finishBrainAction(ctx, false, false)
+		return
+	}
+	px, py, pz, _, _ := nearest.playerPosition()
+	clear := attackPathClear(ctx.w, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
+	attempted, moved := false, false
+	switch {
+	case clear && ctx.senses.nearestDistance >= 4 && ctx.senses.nearestDistance <= 24:
+		m.Yaw = float32(math.Atan2(-(px-m.X), pz-m.Z) * 180 / math.Pi)
+		if m.ShootCooldown > 0 {
+			m.ShootCooldown--
+		}
+		if m.ShootCooldown <= 0 {
+			m.ShootCooldown = skeletonShootCooldown
+			ctx.q.arrows = append(ctx.q.arrows, pendingArrow{
+				mobID: m.ID, dim: m.Dim, player: nearest,
+				x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
+				targetX: px, targetY: py + 1.0, targetZ: pz, damage: ctx.stats.damage,
+				typeID: ctx.s.smallFireballTypeID, speed: 0.7, name: "a fireball",
+				flame: true, noDrop: true,
+			})
+		}
+	case clear && ctx.senses.nearestDistance < 4:
+		attempted = true
+		moved = ctx.s.moveMobAway(ctx.w, m, px, pz, ctx.stats.walkSpeed)
+	default:
+		attempted = true
+		moved = ctx.s.navigateMob(ctx.w, m, px, py, pz, ctx.stats.walkSpeed)
+	}
+	finishBrainAction(ctx, attempted, moved)
+}
+
+func ghastFightTick(ctx *aiContext) {
+	m := ctx.m
+	nearest := ctx.senses.nearest
+	if nearest == nil {
+		finishBrainAction(ctx, false, false)
+		return
+	}
+	px, py, pz, _, _ := nearest.playerPosition()
+	clear := attackPathClear(ctx.w, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
+	attempted, moved := false, false
+	switch {
+	case clear && ctx.senses.nearestDistance >= 8 && ctx.senses.nearestDistance <= 32:
+		m.Yaw = float32(math.Atan2(-(px-m.X), pz-m.Z) * 180 / math.Pi)
+		if m.ShootCooldown > 0 {
+			m.ShootCooldown--
+		}
+		if m.ShootCooldown <= 0 {
+			m.ShootCooldown = skeletonShootCooldown
+			ctx.q.arrows = append(ctx.q.arrows, pendingArrow{
+				mobID: m.ID, dim: m.Dim, player: nearest,
+				x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
+				targetX: px, targetY: py + 1.0, targetZ: pz, damage: ctx.stats.damage,
+				typeID: ctx.s.largeFireballTypeID, speed: 0.4, name: "a fireball",
+				flame: true, noDrop: true, explode: true,
+			})
+		}
+	default:
+		attempted = true
+		moved = ctx.s.moveFlyingMobTowardWorld(ctx.w, m, px, py+1, pz, ctx.stats.walkSpeed)
+	}
+	finishBrainAction(ctx, attempted, moved)
+}
+
+func ghastIdleTick(ctx *aiContext) {
+	ctx.m.Yaw += 2
+	finishBrainAction(ctx, false, false)
+}

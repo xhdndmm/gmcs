@@ -25,9 +25,9 @@ import (
 //     FenceGateBlock/DoorBlock/TrapDoorBlock/StairBlock 的字节码常量；
 //   - 栅栏/墙“碰撞 1.5 格高、轮廓 1 格高”与 wiki 行为一致。
 //
-// 少数装饰性方块（花盆、蜡烛、蘑菇、灯笼挂链、末地烛等）未逐一核对原版形状，
-// 按“无碰撞”或略小的近似盒处理，避免服务器碰撞盒大于客户端导致移动回拉；
-// 近似项在 switch 中以“近似”注释标出。
+// 装饰性方块（花盆、蜡烛、漏斗、堆肥桶、铁砧、砂轮、海龟蛋、滴水石锥、
+// 末地烛等）已按 1.21.4/1.21.11 反编译常量精确化；仍有极少数未逐一核对的
+// 近似盒在 switch 中以“近似”注释标出。
 //
 // 盒子单位为 1/16 格（坐标 0–16，栅栏/墙的 y 可达 24）。
 
@@ -99,8 +99,8 @@ var (
 		"minecraft:cactus_flower": true, "minecraft:sapling": true,
 		"minecraft:fungus": true, "minecraft:roots": true,
 		"minecraft:nether_sprouts": true, "minecraft:bamboo_sapling": true,
-		"minecraft:flower_pot": true, "minecraft:mushroom": true,
-		"minecraft:azalea": true,
+		"minecraft:mushroom": true,
+		"minecraft:azalea":   true,
 		// 作物
 		"minecraft:crop": true, "minecraft:beetroot": true,
 		"minecraft:carrot": true, "minecraft:potato": true,
@@ -137,10 +137,10 @@ var (
 		"minecraft:web": true, "minecraft:powder_snow": true,
 		"minecraft:scaffolding": true, "minecraft:ladder": true,
 		"minecraft:moving_piston": true, "minecraft:piston_head": true,
-		"minecraft:amethyst_cluster": true, "minecraft:end_rod": true,
-		"minecraft:sea_pickle": true, "minecraft:turtle_egg": true,
-		"minecraft:sniffer_egg": true, "minecraft:frogspawn": true,
-		"minecraft:dried_ghast": true, "minecraft:pointed_dripstone": true,
+		"minecraft:amethyst_cluster": true,
+		"minecraft:sea_pickle":       true,
+		"minecraft:sniffer_egg":      true, "minecraft:frogspawn": true,
+		"minecraft:dried_ghast":  true,
 		"minecraft:big_dripleaf": true, "minecraft:big_dripleaf_stem": true,
 		"minecraft:small_dripleaf": true, "minecraft:chorus_plant": true,
 		"minecraft:chorus_flower": true, "minecraft:shelf": true,
@@ -262,27 +262,26 @@ func stateShape(defType, name string, props map[string]string) ([]shapeBox, erro
 	case "minecraft:bell":
 		return []shapeBox{{4, 4, 4, 12, 6, 12}, {5, 6, 5, 11, 13, 11}}, nil
 	case "minecraft:cauldron", "minecraft:lava_cauldron", "minecraft:layered_cauldron":
-		// 近似：底 4 + 四壁 2 厚。
+		// 原版 AbstractCauldronBlock/BaseCauldronBlock 的碰撞外框：底 4 + 四壁 2 厚。
 		return []shapeBox{
 			{0, 0, 0, 16, 4, 16},
 			{0, 4, 0, 16, 16, 2}, {0, 4, 14, 16, 16, 16},
 			{0, 4, 2, 2, 16, 14}, {14, 4, 2, 16, 16, 14},
 		}, nil
 	case "minecraft:composter":
-		// 近似：底 2 + 四壁 2 厚至 12 高。
+		// 原版 ComposterBlock.getCollisionShape 固定返回 SHAPES[0]：
+		// 整块减去内腔 box(2,2,2,14,16,14)。
 		return []shapeBox{
 			{0, 0, 0, 16, 2, 16},
-			{0, 2, 0, 16, 12, 2}, {0, 2, 14, 16, 12, 16},
-			{0, 2, 2, 2, 12, 14}, {14, 2, 2, 16, 12, 14},
+			{0, 2, 0, 2, 16, 16}, {14, 2, 0, 16, 16, 16},
+			{2, 2, 0, 14, 16, 2}, {2, 2, 14, 14, 16, 16},
 		}, nil
 	case "minecraft:hopper":
-		// 近似：底 6 + 上口 4 宽。
-		return []shapeBox{{0, 0, 0, 16, 6, 16}, {4, 6, 4, 12, 10, 12}}, nil
+		return hopperBoxes(props), nil
 	case "minecraft:enchantment_table":
 		return []shapeBox{{0, 0, 0, 16, 12, 16}}, nil
 	case "minecraft:grindstone":
-		// 近似：底座 + 磨轮。
-		return []shapeBox{{2, 0, 2, 14, 7, 14}, {4, 7, 4, 12, 13, 12}}, nil
+		return grindstoneBoxes(props), nil
 	case "minecraft:daylight_detector":
 		return []shapeBox{{0, 0, 0, 16, 6, 16}}, nil
 	case "minecraft:soul_sand", "minecraft:honey", "minecraft:mangrove_roots":
@@ -302,13 +301,30 @@ func stateShape(defType, name string, props map[string]string) ([]shapeBox, erro
 		// 底座仍为 13/16（原版 getShape 合并 d + 小顶块，gmcs 取底座）。
 		return []shapeBox{{0, 0, 0, 16, 13, 16}}, nil
 	case "minecraft:candle":
-		// 近似：忽略蜡烛数量，取单支蜡烛的盒。
-		return []shapeBox{{6, 0, 6, 10, 6, 10}}, nil
+		return candleBoxes(atoi(props["candles"])), nil
 	case "minecraft:anvil":
-		// 近似：底座 + 柱 + 顶板。
-		return []shapeBox{
-			{2, 0, 2, 14, 4, 14}, {5, 4, 5, 11, 10, 11}, {2, 10, 2, 14, 14, 14},
-		}, nil
+		return anvilBoxes(props), nil
+	case "minecraft:flower_pot":
+		// 原版 FlowerPotBlock.SHAPE = box(5,0,5,11,6,11)；盆栽植物方块
+		// 使用同一 defType/碰撞盒。
+		return []shapeBox{{5, 0, 5, 11, 6, 11}}, nil
+	case "minecraft:turtle_egg":
+		if atoi(props["eggs"]) > 1 {
+			return []shapeBox{{1, 0, 1, 15, 7, 15}}, nil
+		}
+		return []shapeBox{{3, 0, 3, 12, 7, 12}}, nil
+	case "minecraft:pointed_dripstone":
+		return pointedDripstoneBoxes(props), nil
+	case "minecraft:end_rod":
+		// 原版 RodBlock：竖直 4×16×4，水平截面对应轴 16×4×4。
+		switch props["facing"] {
+		case "north", "south":
+			return []shapeBox{{6, 6, 0, 10, 10, 16}}, nil
+		case "east", "west":
+			return []shapeBox{{0, 6, 6, 16, 10, 10}}, nil
+		default:
+			return []shapeBox{{6, 0, 6, 10, 16, 10}}, nil
+		}
 	case "minecraft:waterlily":
 		return []shapeBox{{1, 0, 1, 15, 1, 15}}, nil
 	}
@@ -527,6 +543,143 @@ func paneBoxes(props map[string]string) []shapeBox {
 	return boxes
 }
 
+// hopperBoxes 计算漏斗碰撞盒，对照 1.21.4 HopperBlock：
+// BASE = (FUNNEL ∪ TOP) \ INSIDE，再按 facing 接上漏斗嘴。
+func hopperBoxes(props map[string]string) []shapeBox {
+	boxes := []shapeBox{
+		{0, 10, 0, 16, 11, 16}, // TOP 在 INSIDE(y=11) 下方的薄层
+		{0, 11, 0, 2, 16, 16}, {14, 11, 0, 16, 16, 16},
+		{2, 11, 0, 14, 16, 2}, {2, 11, 14, 14, 16, 16},
+		{4, 4, 4, 12, 10, 12}, // FUNNEL
+	}
+	switch props["facing"] {
+	case "north":
+		boxes = append(boxes, shapeBox{6, 4, 0, 10, 8, 4})
+	case "south":
+		boxes = append(boxes, shapeBox{6, 4, 12, 10, 8, 16})
+	case "west":
+		boxes = append(boxes, shapeBox{0, 4, 6, 4, 8, 10})
+	case "east":
+		boxes = append(boxes, shapeBox{12, 4, 6, 16, 8, 10})
+	default: // down
+		boxes = append(boxes, shapeBox{6, 0, 6, 10, 4, 10})
+	}
+	return boxes
+}
+
+// candleBoxes 计算蜡烛碰撞盒，对照 1.21.4 CandleBlock 的 CANDLES 四档常量。
+func candleBoxes(candles int) []shapeBox {
+	switch candles {
+	case 2:
+		return []shapeBox{{5, 0, 6, 11, 6, 9}}
+	case 3:
+		return []shapeBox{{5, 0, 6, 10, 6, 11}}
+	case 4:
+		return []shapeBox{{5, 0, 5, 11, 6, 10}}
+	default:
+		return []shapeBox{{7, 0, 7, 9, 6, 9}}
+	}
+}
+
+// anvilBoxes 计算铁砧碰撞盒，对照 1.21.4 AnvilBlock：
+// 只有 X/Z 两轴形状，facing=east/west 用 X 轴，其余用 Z 轴。
+func anvilBoxes(props map[string]string) []shapeBox {
+	base := shapeBox{2, 0, 2, 14, 4, 14}
+	if props["facing"] == "east" || props["facing"] == "west" {
+		return []shapeBox{
+			base,
+			{3, 4, 4, 13, 5, 12}, {4, 5, 6, 12, 10, 10},
+			{0, 10, 3, 16, 16, 13},
+		}
+	}
+	return []shapeBox{
+		base,
+		{4, 4, 3, 12, 5, 13}, {6, 5, 4, 10, 10, 12},
+		{3, 10, 0, 13, 16, 16},
+	}
+}
+
+// grindstoneBoxes 计算砂轮碰撞盒，对照 1.21.4 GrindstoneBlock 的
+// FLOOR/WALL/CEILING 及 FACING 组合常量。
+func grindstoneBoxes(props map[string]string) []shapeBox {
+	face, facing := props["face"], props["facing"]
+	ns := facing == "north" || facing == "south"
+	if face == "floor" || face == "" {
+		if ns {
+			return []shapeBox{
+				{2, 0, 6, 4, 7, 10}, {2, 7, 5, 4, 13, 11},
+				{12, 0, 6, 14, 7, 10}, {12, 7, 5, 14, 13, 11},
+				{4, 4, 2, 12, 16, 14},
+			}
+		}
+		return []shapeBox{
+			{6, 0, 2, 10, 7, 4}, {5, 7, 2, 11, 13, 4},
+			{6, 0, 12, 10, 7, 14}, {5, 7, 12, 11, 13, 14},
+			{2, 4, 4, 14, 16, 12},
+		}
+	}
+	if face == "ceiling" {
+		if ns {
+			return []shapeBox{
+				{2, 9, 6, 4, 16, 10}, {2, 3, 5, 4, 9, 11},
+				{12, 9, 6, 14, 16, 10}, {12, 3, 5, 14, 9, 11},
+				{4, 0, 2, 12, 12, 14},
+			}
+		}
+		return []shapeBox{
+			{6, 9, 2, 10, 16, 4}, {5, 3, 2, 11, 9, 4},
+			{6, 9, 12, 10, 16, 14}, {5, 3, 12, 11, 9, 14},
+			{2, 0, 4, 14, 12, 12},
+		}
+	}
+	switch facing {
+	case "north":
+		return []shapeBox{
+			{2, 6, 7, 4, 10, 16}, {2, 5, 3, 4, 11, 9},
+			{12, 6, 7, 14, 10, 16}, {12, 5, 3, 14, 11, 9},
+			{4, 2, 0, 12, 14, 12},
+		}
+	case "south":
+		return []shapeBox{
+			{2, 6, 0, 4, 10, 7}, {2, 5, 7, 4, 11, 13},
+			{12, 6, 0, 14, 10, 7}, {12, 5, 7, 14, 11, 13},
+			{4, 2, 4, 12, 14, 16},
+		}
+	case "east":
+		return []shapeBox{
+			{0, 6, 2, 9, 10, 4}, {7, 5, 2, 13, 11, 4},
+			{0, 6, 12, 9, 10, 14}, {7, 5, 12, 13, 11, 14},
+			{4, 2, 4, 16, 14, 12},
+		}
+	default: // west
+		return []shapeBox{
+			{7, 6, 2, 16, 10, 4}, {3, 5, 2, 9, 11, 4},
+			{7, 6, 12, 16, 10, 14}, {3, 5, 12, 9, 11, 14},
+			{0, 2, 4, 12, 14, 12},
+		}
+	}
+}
+
+// pointedDripstoneBoxes 计算滴水石簇碰撞盒，对照 1.21.4
+// PointedDripstoneBlock 的 thickness/vertical_direction 常量。
+func pointedDripstoneBoxes(props map[string]string) []shapeBox {
+	switch props["thickness"] {
+	case "tip_merge":
+		return []shapeBox{{5, 0, 5, 11, 16, 11}}
+	case "frustum":
+		return []shapeBox{{4, 0, 4, 12, 16, 12}}
+	case "middle":
+		return []shapeBox{{3, 0, 3, 13, 16, 13}}
+	case "base":
+		return []shapeBox{{2, 0, 2, 14, 16, 14}}
+	default: // tip
+		if props["vertical_direction"] == "down" {
+			return []shapeBox{{5, 5, 5, 11, 16, 11}}
+		}
+		return []shapeBox{{5, 0, 5, 11, 11, 11}}
+	}
+}
+
 // writeBlockShapes 生成 block_shapes_generated.go。
 func writeBlockShapes(outDir, version string, blocks map[string]blockShapeData) error {
 	names := make([]string, 0, len(blocks))
@@ -589,17 +742,17 @@ func writeBlockShapes(outDir, version string, blocks map[string]blockShapeData) 
 	fmt.Fprintf(&b, "//\n")
 	fmt.Fprintf(&b, "// 方块状态 → 碰撞盒表（1/16 单位；坐标 0–16，栅栏/墙 y 可达 24）。\n")
 	fmt.Fprintf(&b, "// 形状常量取自原版方块类字节码（见 tools/genregistries/shapes.go 注释）；\n")
-	fmt.Fprintf(&b, "// 少数装饰性方块为近似或按无碰撞处理，见 docs/TODO.md 已知限制。\n\n")
+	fmt.Fprintf(&b, "// 常见装饰性方块已按原版常量精确化（见 block_shapes_exact.go）。\n\n")
 	fmt.Fprintf(&b, "package registry\n\n")
 
 	fmt.Fprintf(&b, "// ShapeBox 是 1/16 单位的碰撞盒。\ntype ShapeBox struct {\n\tX1, Y1, Z1, X2, Y2, Z2 uint8\n}\n\n")
-	fmt.Fprintf(&b, "// blockShapeBoxes 扁平保存全部形状的碰撞盒。\nvar blockShapeBoxes = [...]ShapeBox{\n")
+	fmt.Fprintf(&b, "// blockShapeBoxes 扁平保存全部形状的碰撞盒。\nvar blockShapeBoxes = []ShapeBox{\n")
 	for _, box := range boxes {
 		fmt.Fprintf(&b, "\t{%d, %d, %d, %d, %d, %d},\n", box.x1, box.y1, box.z1, box.x2, box.y2, box.z2)
 	}
 	fmt.Fprintf(&b, "}\n\n")
 
-	fmt.Fprintf(&b, "// blockShapeSpans[i] 是形状 i 在 blockShapeBoxes 中的 [start, end)。\nvar blockShapeSpans = [...][2]uint16{\n")
+	fmt.Fprintf(&b, "// blockShapeSpans[i] 是形状 i 在 blockShapeBoxes 中的 [start, end)。\nvar blockShapeSpans = [][2]uint16{\n")
 	for _, s := range spans {
 		fmt.Fprintf(&b, "\t{%d, %d},\n", s.start, s.start+s.count)
 	}

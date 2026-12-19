@@ -1005,9 +1005,16 @@ func (s *Server) trySpawnMobCategory(players []*session, category mobCategoryCla
 			return
 		}
 	}
+	biomeName, biomeKnown := "", false
+	if dim == world.DimensionOverworld {
+		if biomeID, biomeOK := w.BiomeAt(blockX, blockZ); biomeOK {
+			biomeName, biomeKnown = registry.StaticEntryName("minecraft:worldgen/biome", int32(biomeID))
+		}
+	}
+	hostileBlockedByBiome := biomeKnown && biomeBlocksHostileSpawns(biomeName)
 	// 原版洞穴刷怪：主世界敌对生物不依赖地表光照，白天也会在洞穴内生成。
 	// 这里以一半概率优先尝试同一列下方的洞穴空间，失败后再走地表路径。
-	if dim == world.DimensionOverworld && !s.peaceful() &&
+	if dim == world.DimensionOverworld && !s.peaceful() && !hostileBlockedByBiome &&
 		(category == mobCategoryCount || category == mobCategoryMonster) && s.nextRandom()%2 == 0 {
 		if caveKind, caveKindOK := s.pickCaveHostileKind(); caveKindOK &&
 			s.naturalSpawnAllowed(dim, caveKind, counts, players) {
@@ -1038,20 +1045,18 @@ func (s *Server) trySpawnMobCategory(players []*session, category mobCategoryCla
 			}
 		}
 		if hostile && dim == world.DimensionOverworld {
-			if biomeID, biomeOK := w.BiomeAt(blockX, blockZ); biomeOK {
-				if biome, nameOK := registry.StaticEntryName("minecraft:worldgen/biome", int32(biomeID)); nameOK {
-					kind, ok = s.pickBiomeHostileKind(biome)
-				}
+			if biomeKnown && !hostileBlockedByBiome {
+				kind, ok = s.pickBiomeHostileKind(biomeName)
 			}
 		}
 		if !hostile && dim == world.DimensionOverworld {
-			if biomeID, biomeOK := w.BiomeAt(blockX, blockZ); biomeOK {
-				if biome, nameOK := registry.StaticEntryName("minecraft:worldgen/biome", int32(biomeID)); nameOK {
-					kind, ok = s.pickBiomePassiveKind(biome)
-				}
+			if biomeKnown {
+				kind, ok = s.pickBiomePassiveKind(biomeName)
 			}
 		}
-		if !ok {
+		// 黑名单群系（如 mushroom_fields 的 hostile 候选为空）禁止回退到通用池。
+		blocked := hostile && dim == world.DimensionOverworld && hostileBlockedByBiome
+		if !ok && !blocked {
 			kind, ok = s.pickSpawnKind(dim, hostile)
 		}
 	}
@@ -1337,6 +1342,13 @@ var biomeHostileMobs = map[string][]mobKind{
 	"minecraft:lush_caves":               {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
 	"minecraft:dripstone_caves":          {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
 	"minecraft:deep_dark":                {mobZombie, mobSkeleton, mobSpider, mobCreeper, mobEnderman},
+}
+
+// biomeBlocksHostileSpawns 报告群系是否在 hostile 表中显式列为空列表
+// （目前是 mushroom_fields）：这类群系禁止自然敌对生成，也不能回退通用池。
+func biomeBlocksHostileSpawns(biome string) bool {
+	kinds, ok := biomeHostileMobs[biome]
+	return ok && len(kinds) == 0
 }
 
 // pickBiomeHostileKind 按主世界群系权重挑选敌对生物；未列出的群系回退通用池。
@@ -2259,9 +2271,19 @@ func mobMetadataPackets(m *mob) [][]byte {
 				m.ID, protocol.EntityMetadataPoseIndex, frogTonguePoseUsing))
 		}
 	}
-	if m.Kind == mobAxolotl && m.AxolotlPlayingDead {
-		packets = append(packets, protocol.EncodeEntityMetadataBool(
-			m.ID, protocol.EntityMetadataAxolotlPlayingDeadIndex, true))
+	if m.Kind == mobAxolotl {
+		// Axolotl.DATA_VARIANT_ID（索引 17，VarInt 枚举序号 0–4）。
+		packets = append(packets, protocol.EncodeEntityMetadataVarInt(
+			m.ID, protocol.EntityMetadataAxolotlVariantIndex, int32(m.AxolotlVariant)))
+		if m.AxolotlPlayingDead {
+			packets = append(packets, protocol.EncodeEntityMetadataBool(
+				m.ID, protocol.EntityMetadataAxolotlPlayingDeadIndex, true))
+		}
+	}
+	if m.Kind == mobMooshroom {
+		// MushroomCow.DATA_TYPE_ID（索引 17，VarInt 枚举序号 0 red/1 brown）。
+		packets = append(packets, protocol.EncodeEntityMetadataVarInt(
+			m.ID, protocol.EntityMetadataMooshroomVariantIndex, int32(m.MooshroomVariant)))
 	}
 	if m.Kind == mobEnderman && m.CarriedBlock != 0 {
 		// 迟到跟踪的玩家需要当前 DATA_CARRY_STATE（索引 16）。
@@ -2273,7 +2295,13 @@ func mobMetadataPackets(m *mob) [][]byte {
 		packets = append(packets, protocol.EncodeEntityMetadataWeatheringCopperState(
 			m.ID, int32(m.CopperWeatherState)))
 	}
-	if m.Kind == mobMagmaCube && m.Size > 0 {
+	if m.Kind == mobPufferfish {
+		packets = append(packets, pufferfishPuffMetadata(m.ID, m.PufferPuffState))
+	}
+	if m.Kind == mobSalmon {
+		packets = append(packets, salmonVariantMetadata(m.ID, m.SalmonVariant))
+	}
+	if (m.Kind == mobMagmaCube || m.Kind == mobSlime) && m.Size > 0 {
 		packets = append(packets, protocol.EncodeEntityMetadataVarInt(m.ID, protocol.EntityMetadataSlimeSizeIndex, int32(m.Size)))
 	}
 	if m.Kind == mobPig && m.Saddle {
@@ -2346,6 +2374,12 @@ func mobMetadataPackets(m *mob) [][]byte {
 	}
 	if m.Kind == mobAllay && m.AllayDancing {
 		packets = append(packets, allayDancingMetadata(m.ID, true))
+	}
+	if m.Kind == mobIllusioner && m.IllusionerSpellID != 0 {
+		// SpellcasterIllager.DATA_SPELL_CASTING_ID（索引 17，Byte）：迟到跟踪
+		// 的玩家需要当前施法手势；施法结束会广播 0 清除。
+		packets = append(packets, protocol.EncodeEntityMetadataByte(
+			m.ID, protocol.EntityMetadataSpellCastingIndex, m.IllusionerSpellID))
 	}
 	if m.Kind == mobAllay && !m.AllayHeld.IsEmpty() {
 		// 迟到跟踪/生成时让客户端看到 Allay 主手携带的物品（AllayHeld 与
@@ -2748,17 +2782,43 @@ func (s *Server) addMobSpawnWithPandaGenes(dim world.Dimension, kind mobKind, x,
 		// 504000–552000 tick 的随机氧化时刻。
 		m.CopperWeatherAt = copperGolemWeatherAtUnset
 	}
-	if kind == mobMagmaCube {
+	if kind == mobMagmaCube || kind == mobSlime {
 		if size <= 0 {
 			size = 2
 		}
 		size = min(max(size, 1), 4)
 		m.Size = size
-		m.Health = float32(size * size * 4)
+		if kind == mobMagmaCube {
+			m.Health = float32(size * size * 4)
+		} else {
+			m.Health = float32(size * size)
+		}
+		m.PrevHealth = m.Health
 	}
 	s.rollMobEquipment(m)
 	if kind == mobFrog {
 		m.FrogVariant = s.frogVariantAt(dim, x, z)
+	}
+	if kind == mobAxolotl {
+		// Axolotl.finalizeSpawn 的生成组数据只从 4 种非蓝色变体随机。
+		m.AxolotlVariant = uint8(s.nextRandom() % 4)
+	}
+	if kind == mobSalmon {
+		// Salmon.finalizeSpawn：small 30 / medium 50 / large 15（默认 medium）。
+		roll := s.nextRandom() % 95
+		switch {
+		case roll < 30:
+			m.SalmonVariant = 0
+		case roll < 80:
+			m.SalmonVariant = 1
+		default:
+			m.SalmonVariant = 2
+		}
+	}
+	if fishSchoolingKind(kind) {
+		m.FishSchoolSize = 1
+		// FollowFlockLeaderGoal.nextStartTick：reducedTickDelay(200 + rand(200)%20)。
+		m.FishSchoolNextJoinTicks = (200 + int(s.nextRandom()%200)%20 + 1) / 2
 	}
 	if kind == mobPanda {
 		if mainGene >= 0 {
@@ -2807,6 +2867,10 @@ func (s *Server) addMobSpawnWithPandaGenes(dim world.Dimension, kind mobKind, x,
 		m.ShootCooldown = wardenSonicBoomChargeTicks
 	}
 	m.AirTicks = 300 // 原版 Mob 默认 300 tick 氧气
+	if kind == mobDolphin {
+		// 海豚在水下停留较久后需要上浮换气（原版水生哺乳动物 4800 tick 近似）。
+		m.AirTicks = 4800
+	}
 	if kind == mobChicken || kind == mobTurtle {
 		// 鸡与海龟共用 EggTicks（原版两者都是 6000–12000 tick 的下蛋
 		// 倒计时）；两者由 Kind 分流，互不影响。
@@ -3137,7 +3201,16 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	// 荆棘：被近战攻击的生物按护甲上的荆棘等级概率把伤害反弹给攻击者
 	// （原版 post_attack；反弹在解锁后结算，用 minecraft:thorns 伤害类型）。
 	thornsReflect := s.mobThornsReflect(m)
+	// 守卫者/远古守卫者的尖刺：被近战命中时反弹 2 点伤害（既有近似）。
+	var spikeReflect float32
+	if m.Kind == mobGuardian || m.Kind == mobElderGuardian {
+		spikeReflect = 2
+	}
 	kind := m.Kind
+	if kind == mobPhantom && !m.Dead {
+		m.PanicTicks = mobPanicTicks
+		m.PanicX, m.PanicZ = px, pz
+	}
 	m.HurtByName = player.name
 	m.HurtByTicks = 200 // 10 秒仇恨窗口；原版 HurtByTargetGoal 持续到目标失效。
 	if kind == mobZombieNautilus {
@@ -3256,6 +3329,10 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	if thornsReflect > 0 {
 		position := [3]float64{x, y, z}
 		s.damagePlayer(player, thornsReflect, mobKinds[kind].name, m.ID, thornsDamageTypeID(), &position)
+	}
+	if spikeReflect > 0 {
+		position := [3]float64{x, y, z}
+		s.damagePlayer(player, spikeReflect, mobKinds[kind].name, m.ID, s.mobAttackDamageTypeID, &position)
 	}
 	// 重锤下落攻击命中后重置下落起点（原版把 fallDistance 归零）：命中前
 	// 累计的摔落伤害不再结算，之后继续下落从当前高度重新累计。

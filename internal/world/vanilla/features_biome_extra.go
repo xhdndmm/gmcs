@@ -48,15 +48,21 @@ func parseHugeMushroomConfiguration(raw json.RawMessage) (*hugeMushroomConfigura
 	return &hugeMushroomConfiguration{capState: capState, stemState: stemState, foliageRadius: encoded.FoliageRadius}, nil
 }
 
-func (r *Router) placeHugeMushroom(chunk *GeneratedChunk, random *legacyRandom, kind string, raw json.RawMessage, x, y, z int) {
+func (r *Router) placeHugeMushroom(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, kind string, raw json.RawMessage, x, y, z int) {
 	config, err := parseHugeMushroomConfiguration(raw)
 	if err != nil || config.foliageRadius <= 0 {
 		return
 	}
-	if !chunk.InRange(x, y, z) || !chunk.BlockAt(x, y, z).IsAir() {
+	if world == nil {
+		world = r.newFeatureWorld(chunk)
+	}
+	// 原版 HugeMushroomFeature 通过 WorldGenRegion 读写，可跨区块写入蘑菇帽。
+	// 这里用 featureWorld（3×3 邻域 + overlay/capture），避免边缘蘑菇帽被当前
+	// 区块边界裁掉一半。
+	if !world.InRange(x, y, z) || !world.BlockAt(x, y, z).IsAir() {
 		return
 	}
-	switch chunk.BlockAt(x, y-1, z).Name {
+	switch world.BlockAt(x, y-1, z).Name {
 	case "minecraft:grass_block", "minecraft:dirt", "minecraft:coarse_dirt",
 		"minecraft:mycelium", "minecraft:podzol", "minecraft:moss_block",
 		"minecraft:rooted_dirt", "minecraft:mud", "minecraft:stone":
@@ -70,12 +76,12 @@ func (r *Router) placeHugeMushroom(chunk *GeneratedChunk, random *legacyRandom, 
 	// HugeMushroomFeature.isValidPosition 要求整个树干列都是空气；
 	// 否则建筑/洞穴顶会被蘑菇茎直接覆盖。
 	for dy := 0; dy < height; dy++ {
-		if !chunk.InRange(x, y+dy, z) || !chunk.BlockAt(x, y+dy, z).IsAir() {
+		if !world.InRange(x, y+dy, z) || !world.BlockAt(x, y+dy, z).IsAir() {
 			return
 		}
 	}
 	for dy := 0; dy < height; dy++ {
-		chunk.SetBlock(x, y+dy, z, config.stemState)
+		world.SetBlock(x, y+dy, z, config.stemState)
 	}
 	capY := y + height - 1
 	radius := config.foliageRadius
@@ -96,19 +102,19 @@ func (r *Router) placeHugeMushroom(chunk *GeneratedChunk, random *legacyRandom, 
 					continue
 				}
 				px, pz := x+dx, z+dz
-				if !chunk.InRange(px, cy, pz) {
+				if !world.InRange(px, cy, pz) {
 					continue
 				}
-				current := chunk.BlockAt(px, cy, pz)
+				current := world.BlockAt(px, cy, pz)
 				if current.IsAir() || current.HasFluid() || current.Name == "minecraft:short_grass" ||
 					current.Name == "minecraft:fern" {
-					chunk.SetBlock(px, cy, pz, config.capState)
+					world.SetBlock(px, cy, pz, config.capState)
 				}
 			}
 		}
 	}
-	if config.foliageRadius > 0 {
-		chunk.SetBlock(x, capY+3, z, config.capState)
+	if config.foliageRadius > 0 && world.InRange(x, capY+3, z) {
+		world.SetBlock(x, capY+3, z, config.capState)
 	}
 }
 

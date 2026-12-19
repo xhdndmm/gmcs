@@ -872,6 +872,9 @@ func (s *session) teleportTo(dim world.Dimension, x, y, z float64, yaw, pitch fl
 	if previous != dim {
 		packets = append(packets,
 			protocol.EncodeRespawn(s.server.spawnInfo(dim, s.gameModeID()), 0),
+			// Respawn 会重建客户端玩家实体并清空 permissionLevel；跨维度后重发
+			// op 权限事件，保持 F3+F4 等管理员能力。
+			protocol.EncodeEntityEvent(s.entityID, playerPermissionLevelEvent(s.server.opLevel(s.name))),
 			s.server.difficultyPacket(),
 			// 1.20.2+ 协议：Respawn 后必须重发“开始等待区块”。
 			protocol.EncodeGameEvent(13, 0),

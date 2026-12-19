@@ -1,0 +1,553 @@
+# 下一阶段 TODO（PR #75 合并后）
+
+> 本文件维护 PR #75（全生物 AI 迁移）合并后的详细执行路线图。
+> 当前总体待办/已知限制以 [TODO.md](TODO.md) 为准；本文件是阶段 A–E 的
+> 可执行细化清单。所有项目都标注验收标准与证据要求；未运行/未验证的
+> 条目必须保持 `[ ]`，不得把“代码写完”写成“已验证”。
+
+> 本清单是 PR #75（全生物 AI 迁移）合并后的执行顺序。每个阶段都给出：
+> **目标、具体任务、验收标准、证据/命令**。原则：先门禁、再对齐、后扩展；
+> 一次只改一个可验证变量；每个改动独立 PR，附回归测试/对拍数据与文档同步；
+> 未运行或未验证的项目必须如实保持 `[ ]`。
+
+### 阶段 A：PR #75 合并与验证门禁（P0）
+
+**目标**：让 AI 大改动安全合入主仓库，并建立后续所有工作的稳定验证基线。
+
+#### A1. 主仓库 PR #75 收尾
+
+> 2026-12-19 核实：上游 `xhdndmm/gmcs` PR #75 已于 2026-12-18 **CLOSED，
+> 未 merged**；fork 的 AI 迁移/修复已通过 `ziyuan77-gev/gmcs` PR #80、#81
+> 合入 `fork/main`。因此原 A1 的“等待上游合并 PR #75”目标不再适用，
+> 保留此记录用于追溯，不把它继续当作可执行门禁。
+
+- [!] 跟踪 `xhdndmm/gmcs` PR #75 的 `checks`、`unit`、`race` 分片结果。
+- [!] 若 CI 失败：按失败包/测试名使用 `scripts/rerun-tests.py` 区分 persistent 与 flaky；
+      persistent 失败必须修复并推送到 `fork/main`。
+- [x] 处理评审意见；不绕过 branch protection，不直接修改主仓库 `main`。
+- [x] 合并后同步 `docs/TODO.md` 中过期的 AI 阶段表述（PR #80/#81 已同步）。
+
+**验收**：上游 PR 状态已记录；fork 集成已完成；本文不再把上游合并作为未完成项。
+
+#### A2. 同一提交连续两次 Linux race 全量通过
+
+- [ ] 在 Linux CI 上对同一提交执行
+      `go test -race -count=1 -timeout=20m ./...`，连续两次全绿。
+- [ ] 记录两次耗时与最慢分组，写入 `docs/PERFORMANCE.md` / CI 记录。
+- [ ] 若出现失败：先定位是否为数据竞争、句柄泄漏或测试时钟 flake；
+      修复后补 regression test。
+
+**验收**：同一提交连续两次 race 全量通过，失败日志可直接定位用例。
+
+#### A3. 本地 Windows 全量 flake 定位
+
+- [ ] 复跑完整 `go test ./internal/server -count=1`，确认当前结果。
+- [ ] 单独验证并定位：
+      - `TestKickReason`：网络瞬断/端口竞态
+      - `TestPrimedTntExplodesAndDestroysBlocks`：超时/调度抖动
+- [ ] 若确认是测试环境问题，记录明确原因并加超时/重试保护；
+      若暴露生产问题，按真实 bug 修复并补回归测试。
+
+**验收**：Windows 本地全量测试或定向复跑结果可复现，flake 有明确结论。
+
+#### A4. 区块流送服务端指标
+
+- [ ] 使用 `gmcsload` / `/debug/metrics` 记录 `view_distance=2/6/10/16`：
+      - 7×7 中心区块铺满时间
+      - 连续移动前方追平时间
+      - 最大空洞数
+      - 每玩家待发队列与缓存条目
+      - RSS / goroutine 基线
+- [ ] 覆盖出生、直走、斜走、高速飞行、掉线重连、跨维度、死亡重生。
+- [ ] 把采样命令、原始数据、结论写入 `docs/PERFORMANCE.md`。
+- [ ] 真实客户端视觉/操作手感仍标记外部人工验证阻塞，不伪造结论。
+
+**验收**：四个视距都有可复现服务端指标；队列/内存在长距离移动下不持续增长。
+
+#### A5. 长时稳定性与资源释放
+
+- [ ] 2 小时以上单玩家/多玩家 soak：跑图、爆炸、容器、战斗、天气、重连。
+- [ ] 记录 RSS 曲线、goroutine 数、实体/掉落物/载具数量、
+      tick P50/P95/P99、日志 error/panic。
+- [ ] 验证空闲释放阶段 30s/2m/5m/15m 的真实内存/句柄回落。
+- [ ] 重复 100 次重连与自动保存/手动 `/save-all` 并发一致性。
+
+**验收**：2 小时 RSS 无单调增长；空闲后回落；强杀重启无数据损坏。
+
+#### A6. 性能可观测性与基线补全
+
+- [x] 补单玩家/10/20 玩家 tick P50/P95/P99 矩阵：新增可复现测试
+      `TestTickLatencyPlayerMatrix`（轻量会话、出生点 32 只静止盔甲架，
+      每 10 tick 批平均后取 100 个样本）；本机 Windows/amd64 记录见
+      `docs/PERFORMANCE.md` 阶段 A6。该矩阵为无网络服务端 tick，不含
+      客户端渲染与真实网络负载。
+- [x] `MetricsSnapshot` 增加区块帧压缩指标：`CompressCalls/Nanos/MaxNanos`、
+      `CompressP50/P95/P99Nanos` 与 `CompressInputBytes/OutputBytes`；首次
+      编码压缩时计时，命中帧缓存不重复计入。回归：
+      `TestMetricsCompressionStats`、`TestCompressPercentilesRingWrap`。
+- [x] 用固定入口 `scripts/bench-baseline.sh 1` 记录本机当前基线（2026-12-19，
+      Windows amd64 / i5-10210U / Go 1.27.5，见 `docs/PERFORMANCE.md` 阶段 A6）；
+      后续重要改动需按同一入口补优化前后数据。
+- [ ] 每次重要改动写前后 benchmark，不以“应该更快”作为论据。
+
+**验收**：常见负载下 tick P99 无秒级尖峰；基准表可人工比较。
+
+### 阶段 B：原版世界生成完全对齐（P1）
+
+**目标**：把已知逐方块残差从“有数字”收敛到 0 或可解释边界；
+所有对拍都基于固定参考世界、数据包、种子与 vancmp 参数。
+
+#### B1. 完整下界与全局残差复跑
+
+- [x] 主世界 2048×2048 有结构、无结构各复跑 16,384 区块，缺失 0。见 [复跑基线](VANILLA_DIFF.md#主世界-20482048-基线)。
+- [ ] 用最新代码在官方 1.21.11 参考世界复跑完整 4096×4096 报告：
+      - 记录种子、数据包、范围、vancmp 参数
+      - 分别记录有结构/无结构、full/ns
+- [ ] 与旧报告对比，确认 `nether_exact`、`fortress_exact`、化石等修复后的真实全局数字。
+- [ ] 未复跑前不得引用新全局数值；更新 `docs/VANILLA_DIFF.md` 与 `docs/TODO.md`。
+- [ ] 确认跨区块并发写入顺序残差是否仍存在，并记录可解释范围。
+
+**验收**：最新完整报告可复现；文档数字与最新代码一致。
+
+#### B2. forceload 边界残差
+
+- [ ] 定位 `1,239 / 1,572,864` 来源，区分：
+      - 官方参考边界未生成
+      - 参考生成后流体 tick/后处理
+      - gmcs 边界生成/邻区块依赖差异
+- [x] 用新生成的 4×4 窄窗口和 12×12 扩圈参考对拍。两份均在加载前冻结刻，`-halo 0/1/3` 均为 `0 / 1,572,864`。
+- [ ] 若为 gmcs 差异，修复并保持纯地形 0 残差。
+
+**验收**：边界残差为 0 或有明确可复现解释与文档记录。
+
+#### B3. 森林树方块残差收敛
+
+同一无数据包官方快照（seed 4321，4×4 区块 7..10×36..39，无结构）复跑，
+森林橡木/白桦原木和树叶差异由 `7,521 / 1,572,864` 收敛到
+`7,165 / 1,572,864`；全树种原木及树叶由 `11,709 / 1,572,864` 收敛到
+`10,378 / 1,572,864`。树干类差异仅 `537`，其余主要在树叶/树冠及跨区块
+合并。历史 `7,686 / 1,572,864` 与 `9,623 → 7,672` 来自先前参考/快照记录。
+快照标识、命令和拆分见 [VANILLA_DIFF.md §2.2](VANILLA_DIFF.md#22-跨区块树冠和装饰器写入)
+与 [§2.3](VANILLA_DIFF.md#23-b3-树木实现对齐与单树对拍)。
+
+- [x] 按分类拆分残差：树干位置（oak/birch log 537）、树叶/树冠（oak/birch
+      leaf 6,762）、树叶 distance（1,718 / 3,470 同名树叶）、跨区块合并
+      （剩余边界/邻区随机流差异）。见 VANILLA_DIFF §2.2–2.3。
+- [x] 对照单树参考逐类修正 `placeTrunk` 随机流与 `treeFits`：按反编译对齐
+      `height → foliageHeight → foliageRadius → getFreeHeight` 顺序、
+      `isFree = air || #replaceable_by_trees || #logs`、`ignore_vines` 与
+      `min_clipped_height`；修正各 provider 按次采样及树叶/泥土写入用
+      provider 采样。
+- [x] 复杂树逐类单树对拍：官方隔离单树参考（configured tree 覆盖 +
+      count=1）中 dark oak、giant（mega pine）、acacia 在 4 个测试区块内
+      `0 / 393,216`；mega jungle、cherry、bending（azalea）在无相邻树冠
+      干扰的 `(9,38)` 均 `0 / 98,304`，相邻区块重叠树冠的边界残差来自
+      跨区块写入顺序/树藤树叶冲突。
+- [~] 对齐跨区块树冠冲突顺序与 region feature 合并顺序：已试验 raster 的
+      8 种 (x/z 升降) 邻区顺序、R0/R1/R2 与全邻区 prior；官方参考由并行
+      worldgen worker 生成，同一快照的跨区块执行顺序不可由固定 raster 语义
+      完全复现，剩余残差保留为已知限制。
+- [~] 装饰器逐项对拍：`place_on_ground`、`attached_to_leaves`、`alter_ground`、
+      `beehive`、`pale_moss`、`creaking_heart`、`trunk_vine`、`leave_vine`、
+      `cocoa` 已按反编译逐项实现（含 hash 集合顺序、洗牌和逐次随机消费），
+      并通过单测/单树参考验证；仍缺每个装饰器的独立官方参考世界快照。
+- [x] 更新 `TestFeatureFamilyGolden` 与 `docs/VANILLA_DIFF.md`。
+
+**验收**：森林 4×4 官方参考当前为 **7,165 / 1,572,864**（未到 0；剩余主要
+受官方并行跨区块执行顺序与相邻树冠冲突影响），单树官方隔离参考已记录；
+不作为“树木完全对齐”声明。
+
+#### B4. 结构 jigsaw 与碰撞语义
+
+历史隔离参考为 `1,735 / 1,572,864`。在 `(-136,73)` 的新官方快照和当前 gmcs
+中，村庄均有 174 个片段。[`STRUCTURE_MATRIX.md`](STRUCTURE_MATRIX.md) 记录本次布局校验与剩余差异。
+
+关闭群系地物、雕刻器和矿脉的冻结刻隔离参考为 13 / 1,572,864（Beardifier 开启），
+8,607 / 1,572,864（关闭）。
+
+- [x] 按反编译复刻原版 jigsaw 碰撞/重叠语义与片段展开顺序；
+      官方 174 片段的全量模板名/位置/BB 尺寸/rotation 已逐项一致
+      （`TestVillageJigsawMatchesVanillaAllPieces`）。
+- [ ] 对齐模板池元素权重、失败重试、selection priority、旋转随机顺序。
+- [ ] 对齐结构片段包围盒与跨区块写入顺序；完整展开子盒而非整块近似。
+      隔离参考剩余 13 处均为 template/processor/loot 与
+      FeaturePoolElement 共享随机流顺序，布局本身已不再是残差来源。
+- [ ] 建立结构家族参考矩阵并逐族记录残差：
+      村庄、矿洞、要塞、海底神殿、林地府邸、远古城市、试炼密室、
+      堡垒遗迹、下界要塞、末地城、折跃门。
+- [ ] 对比启用/禁用 Beardifier，逐结构确认启用后残差下降。
+- [ ] 验证结构内容：processor、模板方块实体、战利品表、刷怪笼、告示牌。
+
+**验收**：村庄 16 区块残差显著下降并最终为 0；每个结构家族至少一个官方参考。
+
+#### B5. 基础地形、雕刻器与单地物参考
+
+- [~] 新纯地形参考 64 区块历史上为 `0 / 6,291,456`，官方密度探针回归通过；
+      2026-12-19 用官方 1.21.11 隔离数据包独立复跑同一窗口出现 16 处
+      water→air，说明该 0 只对旧参考配置成立，不能继续作为当前验收值。
+- [x] 复跑 64 区块的 `cave`、`cave + cave_extra`、三者组合，差异分别为 16、20 和 20。
+- [ ] 对拍区块 `full` 前的雕刻器输出，定位残余水方块和流体刻。
+      2026-12-19 用官方隔离数据包复跑纯地形 8×8 区块（关闭 features/
+      carvers/ore veins，`tick freeze`）仍有 **16 / 6,291,456**：
+      官方均为 `water[level=0]`，gmcs 为 air；坐标在
+      `(127,-21,47)`、`(126,-21,48)`、`(122,-21,64..70)` 等含水层边界。
+      已排除 fastDensity 快速路径和 carver 执行顺序，剩余指向
+      `Aquifer.ComputeSubstance/computeFluid` 的边界液面判定。
+- [ ] 补单地物参考：iceberg、sculk patch、root system、monster room、end spike。
+- [ ] 定位矿石 `discard=0`（iron/copper/redstone）残差、海草/海带位置偏差、
+      苔藓 patch 剩余一半、滴水石簇/树木/试炼密室尚未对齐。
+- [ ] 保持纯地形 64 区块 0、cave/cave+extra 0、主世界密度探针 0 回归测试。
+- [ ] 把参考世界步骤、数据包、seed、坐标写入固定脚本并随改动记录 vancmp 参数。
+
+**验收**：基础地形/雕刻器回归保持 0；所有已接入地物家族都有单地物参考或明确近似说明。
+
+### 阶段 C：玩法与协议完整性（P2）
+
+**目标**：从“主要路径可用”推进到“可观察行为与原版一致、协议可验证”。
+
+#### C1. 移动物理、碰撞与载具
+
+- [x] 逐方块精确碰撞形状：漏斗（按 facing 的 TOP/FUNNEL/漏斗嘴）、堆肥桶
+      （底 2/16 + 四壁 2/16 厚至 16/16）、蜡烛 1–4 支、铁砧 X/Z 轴、
+      砂轮 FACE/FACING、花盆与 potted_*、海龟蛋单/多颗、滴水石锥与末地烛
+      默认状态已按 1.21.4/1.21.11 反编译常量精确化；
+      `tools/genregistries/shapes.go` 同步生成常量，运行时由
+      `internal/registry/block_shapes_exact.go` 覆盖表补齐；
+      回归：`TestShapeExactDecorativeBlocks`。
+- [x] 完整鞘翅滑翔：视线/pitch 迭代（俯冲/抬头/水平对齐/0.99/0.98 阻力）、
+      烟花直接加速与消耗、撞墙 `fly_into_wall`（按损失水平速度）、
+      落水/落地中断；回归：`TestF46Elytra*`、`TestPhysicsElytra*`。
+- [x] 马/驴/骡/羊驼/骆驼/炽足兽：箱子 GUI（HorseInventoryMenu 3 列/5 列/
+      羊驼 strength 列）、马跳跃蓄力与抬身窗口、多乘客座位（骆驼 +0.5/-0.7、
+      快乐恶魂四座位）及乘客前移/断线清理；回归：`TestChested*`、
+      `TestHorseJump*`、`TestF26CamelSecondSeatAndCleanup`、
+      `TestF26MobMoveAndJumpNetwork`。
+- [x] 完整 `RailState`：多段连接传播、上下层坡道、交叉直轨优先、
+      四向组合与弯轨半径 0.5 的四分之一圆弧位置/切线速度插值；
+      回归：`TestRail*`、`TestF26RailCurveInterpolationArc`、
+      `TestF26RailCurveAllShapes`、`TestF26RailCrossPriority`。
+- [x] 矿车变体：燃料矿车燃料标签/3600 tick/推力方向/持久化、TNT 矿车
+      激活铁轨引信、漏斗矿车 5 格库存与激活铁轨禁用、箱子矿车库存持久化；
+      回归：`TestFurnaceMinecartFuelAndPush`、`TestF26Vehicle*`、
+      `Test*Minecart*`。
+- [x] 船只完整物理：冰/浮冰/蓝冰滑行摩擦与速度上限、气泡柱灵魂沙上升/
+      岩浆块下沉（垂直 ClipMove 防穿顶/穿底）、逐轴碰撞、双乘客座位与
+      划桨同步；回归：`TestBoatIce*`、`TestF26BoatBubbleColumnVerticalPhysics`、
+      `TestBoatPaddle*`、`TestF26VehicleBoatSecondPassengerSeat`。
+- [x] 移动校验与反作弊阈值：Move Vehicle 按三维位移 100 格硬上限拒绝并
+      回拉（含坐骑）、骑乘互斥、断线/死亡清理、潜行边缘/悬空上升/水中
+      阈值与传送确认窗口；网络级回归：`TestF26VehicleMoveNetworkBoatAndValidation`、
+      `TestF26MinecartMoveNetwork`、`TestF26MobMoveAndJumpNetwork`、
+      `TestPaddleBoatServerboundWithoutEntityID`。
+
+**验收**：每种载具至少一个网络级回归测试；常见移动不出现明显回拉。
+
+#### C2. 方块、流体、容器与红石
+
+- [x] 含水方块/流体高度/水位/流动衰减完整化，补流体碰撞顶面：
+      `fluidLevels` 覆盖含水方块水源、水位重算、共享面遮挡与找坡不穿源；
+      新增 `TestC2FluidDecayAndSlopeMatrix`、`TestC2LavaOverworldSpreadDecay`
+      锁定水/岩浆（主世界/下界）delay/dropOff/slope 与实际扩散等级；实体
+      碰撞盒/入水/水流推动统一走 `fluidSurfaceHeight`/`fluidHeightForBox`。
+      真实客户端水面视觉与下雨/细雪等外部更新仍属客户端/外部验证项。
+- [x] 计划刻优先级与同 tick 结算顺序逐项对拍：红石火把/二极管优先级与
+      `TestRedstoneScheduledTickOrder`/`TestF26RedDiodeTickPriority`、
+      流体 `fluidOrder` 稳定结算（`TestFluidTickOrderSequence`）已覆盖；
+      新增 `TestC2ScheduledTickPriorityOverridesSubOrder`（同 tick 火把
+      EXTREMELY_HIGH 先于 NORMAL 红石灯，先于调度序号）与
+      `TestC2BlockTicksSettleBeforeFluidTicks`（对齐原版 ServerLevel 单 tick
+      `blockTicks.tick` 先于 `fluidTicks.tick` 的顺序）。
+- [x] 物品组件持久化补充 `container` 等容器类组件：
+      `TestShulkerComponentPersistsThroughPlayerRecord`、
+      `TestShulkerComponentPersistsThroughItemEntity`、
+      `TestBlockEntityRawComponentsRoundTrip`（world storage v15，含
+      container/bundle_contents 嵌套负载逐字节往返）与潜影盒破坏/放置往返测试。
+- [x] 三叉戟附魔统计/进度、横扫之刃、弩/盾牌细节逐项验证：
+      新增 `shot_crossbow`、`channeled_lightning` 触发器与条件匹配测试
+      （`TestC2AdvShotCrossbowTrigger`、`TestC2AdvChanneledLightningTrigger`）；
+      修复盾牌格挡为原版水平 yaw 点积（忽略俯仰/垂直分量，
+      `TestShieldBlockHorizontalViewCone`）；修复激流音效查询不存在条目并补
+      三叉戟 throw/return/hit/hit_ground/riptide_1..3 音效测试；弩改为原版
+      两段式装填/发射并建模 `minecraft:charged_projectiles` 组件
+      （装填消耗弹药并持久化、再次使用发射；`TestC2Crossbow*`）。附魔台
+      `enchant_item` 进度触发（item/levels 条件）与 `filled_bucket`
+      进度触发已接入并由 `TestC2AdvEnchantItemTrigger`、
+      `TestC2AdvFilledBucketTrigger` 覆盖；物品生命周期统计
+      `broken/picked_up/dropped` 与 custom_stats
+      `leave_game/play_time/drop/enchant_item/mob_kills/player_kills/fish_caught/traded_with_villager/eat_cake_slice/sleep_in_bed/bell_ring/raid_trigger/raid_win`
+      （含记分板准则与物品注册表 ID 修复）由
+      `TestStatsItemLifecycleBrokenPickedUpDropped`、
+      `TestF35StatsCustomStatNames` 覆盖。
+- [x] 农业随机刻/蜜蜂授粉/骨粉/双格植物完整统计与测试：
+      新增 `TestC2CropRandomTickAndBoneMealMatrix`（小麦/胡萝卜/马铃薯/
+      甜菜随机刻与骨粉到顶/满龄拒绝）、`TestC2PitcherBoneMealUpdatesBothHalves`
+      （双格瓶子草上下半格同步与 age=4 上限）、`TestC2BeePollinatesTorchflowerAndCaps`；
+      既有可可豆/茎/竹子/甘蔗/藤蔓/授粉测试保持通过。
+- [x] 天气残余：玩家冻结、融化掉落雪球、`TicksFrozen` 重载持久化、逐格融化：
+      `TestPlayerPowderSnowFreeze*`（Entity Data 7 同步与火/岩浆清零）、
+      `TestSnowLayerMeltDropsSnowballs`（4 层雪融化掉 4 雪球）、
+      `TestPlayerFrozenTicksSaveAndRestore`（重载限幅）、
+      `TestTrySnowMeltColumnTopSnowMelts`/`TestTrySnowMeltAtMeltsCoveredSnow`
+      （逐格融化）。真实客户端视觉仍未验证。
+- [x] 补更多红石元件、方块实体与容器边界测试：
+      `TestC2ComparatorContainerUsesStackMax`（不可堆叠物品填充度）、
+      `TestC2PistonPreservesWaterloggedState`（活塞推动保留含水状态），
+      以及上述方块实体组件持久化与既有容器边界套件。
+
+**验收**：已知限制中每条“未实现”都有对应任务或明确非目标；
+方块交互不存在服务器与客户端碰撞形状不一致导致的回拉。
+
+#### C3. 生物生成、状态效果与 AI 残余
+
+- [x] per-chunk 密度、类别独立计时与结构专属刷怪验证：
+      `TestF46SpawnChunkDensityCap`、`TestF46SpawnCategoryTimerIndependence`、
+      `TestF46SpawnSimulationDistanceFilter`、`TestF46SpawnVanillaMobCap`、
+      `TestF46SpawnStructureSpawnSites`、`TestF46SpawnStructureMonumentSpawn`；
+      结构专属刷怪仍是区块特征方块近似（未做结构包围盒查询）。
+- [x] 状态效果对 AI 与网络同步的服务端验证：药箭/跳跃提升/水下呼吸/缓慢
+      已有 `TestPotionEffectsApplyToMob` 等测试；Update/Remove Mob Effect 包有
+      字节布局与 oracle 用例。
+- [ ] 真实客户端粒子/HUD/视觉验证（需外部客户端，本轮未运行）。
+- [x] 繁殖/成长/求偶已验证部分：求偶时长/冷却、幼年成长与喂食加速、8 格
+      成年跟随、熊猫双基因继承、猪灵/疣猪兽幼年变体；新增
+      `TestBreedPartnerPriorityFilters` 锁定同类成年最近求偶目标过滤。
+- [~] 其余物种完整变体继承表与更细原版目标优先级：
+      已按官方反编译补齐 Axolotl（自然生成 4 非蓝、繁殖 1/1200 蓝或父母
+      随机、桶往返同步、元数据索引 17）、Mooshroom（红/棕 1/1024 翻转与
+      父母继承、剪取掉落对应蘑菇、元数据/持久化）及 Llama 强度遗传
+      （uniform(1..max)+3%+1 夹取 1..5）。Cat/Wolf/Cow/Color 等需要新增
+      注册表 Holder/变体字段与逐物种目标优先级表，尚未完成；不声称全部物种。
+- [ ] 复杂 AI 逐行为对拍：Warden/Breeze/Piglin/Hoglin/鱼群/鲑鱼变体已有
+      `f60`/`f72`/`f73`/`f78` 等定向测试与 trace；完整逐行为原版对拍归入
+      阶段 D4，不在此重复声称完成。
+- [ ] 阶段 D 的 AI 残余项按 D1–D5 独立推进（不进 C 阶段验收）。
+
+**验收**：生成数量/类别可用命令或日志统计；药箭/状态效果对 AI 生效；
+主要敌对生物不再是单一“直线追击+近战”。
+
+#### C4. 协议、命令与 oracle
+
+- [x] 列出并登记全部已发送 clientbound 编码函数：116 个编码函数已有字节级
+      layout 测试（93）或官方客户端 oracle 用例（23），覆盖统计入口见
+      `docs/PACKET_ORACLE.md` 与 `TestPacketAudit`；`internal/protocol` 的
+      layout/oracle 测试本轮通过。
+- [ ] 把更多 layout-only 包迁入 `packetoracle` 并实际运行 oracle
+      （本机缺 1.21.11 客户端 jar，只能跳过；需带 jar 环境补充执行证据）。
+- [x] 服务端聊天消息签名链与确认窗口已有测试（`TestChatSessionUpdateBroadcast`、
+      `chat_validation` 系列），消息签名/会话公钥格式可解析并下发。
+- [ ] 会话公钥的 Mojang KeySignature 验证与在线客户端对测（需正版客户端）。
+- [x] `/execute` 核心链、`/data get|merge|modify|remove` 常用与嵌套路径、
+      `/scoreboard` 自动 criteria 均已有回归测试（`TestF32CmdExecute*`、
+      `TestExecuteStore*`、`TestDataNested*`、`TestScoreboard*`）。
+- [~] 完整 Brigadier 参数范围与任意 NBT 路径写入：
+      本轮补齐 `/data modify` 的 `prepend` / `insert <下标>` / `from`
+      形式（实体 Tags 列表保持真实顺序，下标越界/负数/不支持路径明确报错），
+      并确认既有整数参数范围（give/xp/effect/enchant/clear/random/tick/
+      scoreboard/op/title 等）与执行端校验一致；Inventory/Items 列表的
+      prepend/insert 顺序语义与任意实体 NBT 字段写入仍未实现。
+- [x] 命令错误消息与权限过滤逐项测试：新增 `TestCommandPermissionContract`
+      （全命令表 canUseCommand/命令树/拒绝消息一致）、
+      `TestCommandPermissionDenialNoSideEffect` 与
+      `TestCommandErrorMessages`（execute/data/scoreboard/team/gamemode/
+      difficulty/worldborder 常见错误路径）。
+- [x] 每次新增/修改包必须有编码/解码/layout 测试：`TestPacketAudit`、
+      `TestServerboundAudit` 与 `go test ./internal/protocol -run`
+      布局/oracle 套件保持通过，覆盖率可由审计表统计。
+
+**验收**：每个新增包都有编码/解码测试；oracle 覆盖率可统计；
+命令补全与错误消息不使客户端崩溃。
+
+#### C5. 结构与元系统内容
+
+- [x] 五个结构家族内容覆盖验证：海底神殿（方块/箱子战利品）、林地府邸
+      （1x1 房间/走廊/入口/方块实体）、远古城市（jigsaw 展开/方块实体）、
+      试炼密室（jigsaw/战利品）、堡垒遗迹（jigsaw/战利品）；
+      回归：`TestStructureFamilyContentCoverage`。海底神殿与林地府邸仍是
+      程序化/模板近似布局，尚无官方完整区块逐方块参考（见
+      `docs/STRUCTURE_MATRIX.md`）。
+- [ ] 海底神殿/林地府邸逐方块官方参考与布局精确化（blocked：缺参考世界，本轮未完成）。
+- [x] 村民职业经济表：13 个职业 1–5 级报价池（2–5 级每级 2 条）、
+      升级即时解锁新报价、双购买物报价支持、售罄安排补货与到期重置；
+      回归：`TestVillagerEconomyLevelTables`、`TestVillagerLevelUpUnlocksOffers`、
+      `TestMerchantRestockSchedulesAndResets`，既有消耗/窗口/折扣/需求测试保持通过。
+      需要动态数据组件（附魔、探索地图、药水）的报价仍不在表内。
+- [x] 装饰实体细节与持久化：画（多尺寸/朝向/完整矩形/攻击掉落/entities.json）、
+      物品展示框/发光展示框（旋转/内容物/掉落/持久化）、盔甲架（装备/姿态/
+      flags/DisabledSlots/持久化）、display 实体与 interaction 持久化；由既有
+      `TestF25Painting*`、`TestItemFramePersistence`、`TestF25ArmorStand*`、
+      `TestDisplay*` 覆盖。客户端视觉仍未验证。
+- [x] 原版元系统：进度/统计已有 players.json 往返测试；新增 `internal/mcnbt`
+      NBT 编解码与 `level.dat`/`scoreboard.dat` 兼容镜像：保存时写入原版
+      字段并保留未知字段，JSON 缺失时从原版文件恢复；原版玩家
+      `playerdata/<uuid>.dat` 内的 stats/advancements 互操作仍未实现。
+      回归：`TestNBTCompoundRoundTripAllTypes`、`TestNBTDecodeRejectsMalformed`、
+      `TestVanillaLevelDatRoundTrip`、`TestVanillaScoreboardDatRoundTrip`。
+- [x] 世界边界/旁观/难度锁定：难度锁定标志随 level.json 与 level.dat 持久化，
+      难度/锁定变更后立即保存；旁观者移动/交互与边界收缩/伤害/夹取已有回归
+      （`TestSpectatorMovesThroughBlocks`、`TestF26RedPistonSkipsSpectatorPlayer`、
+      `TestWorldBorderCommand`、`TestF37Border*`、`TestF40C2SDifficultyFollowsOperatorAndLock`）。
+      真实客户端边界收缩动画/难度锁定界面/旁观视觉仍属外部客户端验证项。
+
+**验收**：内容家族有测试/参考；元系统可与原版存档格式互操作（有测试/对拍）。
+
+### 阶段 D：AI 残余收口（P2 并行）
+
+**目标**：在“全 mobKind 已注册 AI”基础上，把已知近似逐项收口到可验证状态。
+
+#### D1. Illusioner 镜像分身
+
+- [x] 核对原版：镜像分身是客户端根据 `isInvisible()` 与受伤/1200 tick 计时
+      本地渲染的 4 个偏移副本，**不是服务端假实体**；服务端不生成假分身，
+      通过隐身效果与共享 flags 同步让客户端渲染镜像，避免双份实体。
+- [x] 失明/隐身法术各自独立冷却（180/340 tick）、20 tick 施法/10 tick
+      warmup（`adjustedTickDelay(20)`）、Hard 难度与目标 ID 门控；
+      `DATA_SPELL_CASTING_ID`（索引 17，Byte；DISAPPEAR=4/BLINDNESS=5）
+      在开始/结束施法及迟到跟踪元数据中同步；施法期间停止走位/攻击并看向目标。
+- [x] 重写 `f81_ai_phase4_illusioner_test.go` 覆盖 mirror→隐身→Hard 失明、
+      Normal 无失明、隐身期间禁止重复 mirror、元数据索引/共享 flags；
+      新增 `illusioner_mirror` trace。
+
+**验收**：镜像分身具有独立生命周期与可验证行为测试（原版镜像为客户端
+渲染偏移，服务端无假实体）。
+
+#### D2. Phantom 精确盘旋路径点
+
+- [x] 对照原版精确盘旋路径点、高度/半径与俯冲节奏：实现
+      `PhantomAttackStrategyGoal` / `PhantomCircleAroundAnchorGoal` /
+      `PhantomSweepAttackGoal` 常量与 RNG 顺序（5–15 半径、-4..5 高度、
+      15° 步进、5 tick 初始 sweep、80–110 tick 间隔）。
+- [x] 保留日光燃烧、受击 PANIC 逃跑、俯冲冷却与攻击窗口。
+- [x] 更新 `f63`/`f84` 与 trace：`f63` 覆盖盘旋目标点/半径/高度、俯冲切换
+      与命中后回到 CIRCLE；`f84` 日光燃烧/受击 PANIC 通过；
+      `phantom_swoop` golden 更新。
+
+**验收**：盘旋路径点不再是简化近似，相关测试通过。
+
+#### D3. 全 Brain 家族 trace 与 benchmark
+
+- [x] 为每个 Brain 家族至少补 2 个 trace 场景并更新 golden：
+      `mobTraceScenarios()` 统一汇总，新增 41 个场景；`TestBrainFamilyTraceCoverage`
+      校验 28 个 Brain 家族各 >=2 场景且所有已注册 Brain mobKind 均映射到家族。
+- [x] 覆盖 IDLE/FIGHT/PANIC/HUNT/WORK/PLAY/PLAY_DEAD/CORE 等已实现活动：
+      allay（idle/work/play）、axolotl（hunt/play_dead）、frog/tadpole、
+      puffer/guardian/fish/aquatic、creaking/nautilus（core）及其他家族
+      idle/fight 场景；`TestMobAITrace` golden 新增场景 42 行。
+- [x] 建立统一 Brain benchmark 家族矩阵：
+      `BenchmarkBrainFamilyMatrix` 覆盖 28 个家族代表生物（每家族 32 只），
+      统一命令与基线表记录在 `docs/PERFORMANCE.md`。
+- [x] 记录基准 CPU/alloc：见 `docs/PERFORMANCE.md` 阶段 D3 表；
+      [ ] 优化前后差值（本轮只采集基线，待 E2 优化时补测）。
+
+> 进度（2026-12-18）：PR #63 已接入通用 `aiBrainMemory` 与 `brainSpec.memory`
+> trace 快照；本轮补齐全 Brain 家族 2 trace、活动覆盖与 benchmark 矩阵。
+
+**验收**：每个 Brain 家族至少有 2 个 trace 场景与统一基准数据。
+
+#### D4. 复杂 AI 逐行为对拍
+
+- [x] Warden 振动/愤怒事件链、穿墙声波：`f22_ai_residual_test.go`（方块/
+      投射物振动 anger）、`entities_warden_sonic_test.go`（蓄力/射程/黑暗/
+      冷却）及 `TestD4WardenSonicBoomIgnoresWall`（无视线要求，穿墙命中）。
+- [x] Breeze 服务端行为：`entities_breeze_test.go` 覆盖风弹/击退/不可拾取，
+      `f73_ai_phase4_breeze_test.go` 覆盖 Brain，`TestD4BreezeCloseRangeLeap`
+      覆盖贴脸跳跃后撤（LeapCooldown=40、Y+1.5）；`breeze_idle/fight` trace。
+      [ ] 客户端风弹动画视觉与天气交互仍待真实客户端外部验证。
+- [x] Piglin/Hoglin/Zoglin/ZombifiedPiglin/PiglinBrute 目标细节：
+      `f78_ai_phase4_piglin_family_test.go` 与 `entities_strider_hoglin_fox_test.go`
+      / `entities_hoglin_conversion_test.go` 覆盖狩猎、交易/金甲、主世界转化、
+      诡异菌排斥、群体仇恨与近战。
+- [x] 鱼群合群游动、鲑鱼变体元数据：实现 `FollowFlockLeaderGoal` 版聚合
+      （8 格、领队容量 Cod/TropicalFish=4、Salmon=5、11 格解除跟随、5 tick
+      重新寻路）与 `AbstractSchoolingFish.tick` 1/200 清理；
+      `TestD4FishSchoolingLeaderAndRange`；Salmon 生成权重 30/50/15 与
+      `DATA_TYPE`（索引 17，VarInt）同步，`TestD4SalmonVariantMetadata`。
+- [x] Witch/Vindicator/Evoker/Vex/Ravager/Pillager 细节：
+      `f65`/`f66`/`f74`–`f76`/`f80` 与对应既有行为测试；D3 trace 补齐
+      `witch_idle`、`evoker_*`、`vex_*`、`ravager_*`、`pillager_*`。
+- [x] Wither/EnderDragon 阶段、路径点、破坏/召唤细节：
+      `bossbar_test.go`（Wither 50%/25% 阶段）、`dragon_test.go`（环形路径点/
+      栖息/龙息/水晶治疗）、`ai_brain_wither.go`/`ai_brain_dragon.go`；
+      D3 `wither_idle/fight` trace。
+
+**验收**：每个复杂家族至少有一组原版行为依据 + 定向测试/trace。
+
+#### D5. legacy 清理与回归冻结
+
+> 进度（2026-12-18）：PR #63 已删除 `tickMobs` 挂接点后的内联 legacy AI
+> 大分支及 pre-hook 铁傀儡/雪傀儡/狼死分支；`doActivity`/完整 Activity 序列
+> 与通用 trace memory 已完成，`docs/todo-ai.md` 已同步。
+
+- [x] 清理已迁移生物遗留但已由 Goal/Brain hook 跳过的 legacy 分支（PR #63）。
+- [x] 保留必要的 pre-AI（繁殖/特殊交互/RNG 消费顺序）并注释原因（PR #63）。
+- [x] 更新覆盖守卫，保证静态实体无 AI、所有 mobKind 有注册
+      （`TestAllMobKindsRegisteredOrStatic`，PR #63）。
+- [~] 同步桌面 `todo-ai.md` 与 `docs/todo-ai.md`：仓库内 `docs/todo-ai.md`
+      已随 2026-12-19 核对完成并作为唯一维护副本；仓库外桌面副本不在版本
+      控制内，无法验证。
+
+**验收**：legacy 专属路径可删除；覆盖守卫与 trace golden 通过。
+
+### 阶段 E：内容扩展与长期性能（P3）
+
+**目标**：在正确性与兼容性基础上，持续降低 CPU/内存/IO 瓶颈，并扩展内容。
+
+#### E1. 区块生成与网络发送性能
+
+- [~] 完整“区块生成 region worker”与同机 A/B benchmark：已有区块帧
+      缓存/编码池与 chunk 生成并行预取；完整 region worker 尚未落地。
+- [~] 区块编码/压缩/发送缓冲区复用，推进真正零拷贝：本轮移除
+      `WritePacketWithCompression` 的中间 frame 复制（同步写路径栈前缀 +
+      池化压缩缓冲），并移除 sessionOutput 溢出批次的临时切片分配；
+      见 `PERFORMANCE.md` E1/E2 记录。网络队列帧仍由接收方拥有。
+- [ ] 压缩 CPU 时间与区块生成瓶颈 profiling。
+- [ ] 保存 IO 异步化与写合并，保持崩溃恢复一致性。
+
+**验收**：每项优化有前后 benchmark/profile；不增加回拉/协议风险。
+
+#### E2. AI/实体 tick 性能
+
+- [ ] 基于 benchmark/profile 推进 AI 目标选择与寻路分区/并行。
+- [ ] 继续减少 per-mob map/闭包/临时分配。
+- [ ] 批处理实体环境/目标/路径更新，避免单线程 tick 阻塞。
+- [ ] 保持 race 测试与行为 trace 一致。
+
+**验收**：目标路径有稳定 benchmark 前后数据，alloc/CPU 下降且 trace 不变。
+
+#### E3. 内存与稳定性基线
+
+- [ ] 每玩家/每区块内存基线自动化与长时增长曲线测试。
+- [ ] 高并发登录/传送/爆炸压力测试。
+- [ ] 扩展 soak 矩阵并记录 RSS/goroutine/fd/实体峰值。
+- [ ] 持续更新 PGO 配置与收益记录。
+
+**验收**：内存曲线有界；压力测试无 error/panic；PGO 收益有记录。
+
+#### E4. 工程质量与文档
+
+- [~] 清理过期的“未实现”注释，以当前实现为准：本轮已修正
+      patrol 队长旗帜、Allay DATA_CAN_DUPLICATE、AlterGround、Axolotl/
+      Mooshroom 变体与 /data 注释；其余代码注释仍按已知限制逐项核对。
+- [~] 每个 PR 保持 `gofmt`/`go vet`/定向测试/benchmark 记录：本轮已运行
+      gofmt、go vet、定向测试/race 与协议写基准。
+- [~] 文档同步：TODO、VANILLA_DIFF、PERFORMANCE、AI_ARCH、README：
+      本轮同步 NEXT_TODO/TODO/VANILLA_DIFF/PERFORMANCE/todo-ai；AI_ARCH 与
+      README 只在接口或部署变化时更新。
+- [x] 保持 `scripts/check_docs_links.py` 与测试分组检查通过：已将文档链接检查
+      加入 CI checks（`python3 scripts/check_docs_links.py`），本地与测试分组
+      完整性检查均通过。
+
+**验收**：代码与文档无长期严重不一致；文档链接检查通过。
+
+### 下一步建议（直接开工顺序）
+
+1. **A1**：跟踪并合并主仓库 PR #75。
+2. **A2**：取得同一提交连续两次 Linux race 全量通过。
+3. **A3/A4**：确认 Windows flake，记录四个视距的区块流送指标。
+4. **A5**：2 小时 soak。
+5. **B4**：jigsaw 碰撞语义，降低村庄 `1,735` 残差。
+6. **B3**：继续核对森林树干位置、树冠几何和树叶状态。
+7. **B1**：完整下界 4096×4096 复跑报告。
+8. **D1**：Illusioner 镜像分身（D2 Phantom 精确路径点已由 PR #64 合并）。
+9. **C1**：碰撞形状与载具物理。
+10. **C4/E1**：协议 oracle 与区块生成/发送性能。
+

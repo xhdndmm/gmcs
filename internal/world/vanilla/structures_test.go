@@ -1189,6 +1189,26 @@ func TestVillageStartTemplateAndBellPosition(t *testing.T) {
 	if first.origin != [3]int{-2176, 71, 1168} || first.rotation != rotateNone {
 		t.Fatalf("村庄起点 origin/rotation = %v/%v", first.origin, first.rotation)
 	}
+	if len(start.pieces) != 174 {
+		t.Fatalf("村庄子片段数 = %d，官方参考为 174", len(start.pieces))
+	}
+	const streetTemplate = "minecraft:village/plains/streets/crossroad_03"
+	streetPosition := [3]int{-2180, 70, 1167}
+	streetMatches := 0
+	for _, piece := range start.pieces {
+		if piece.templateName != streetTemplate || piece.position != streetPosition {
+			continue
+		}
+		streetMatches++
+		// PoolElementStructurePiece rebuilds its bounds from the template when loaded from NBT.
+		box := runtime.jigsawElementBox(piece.element, piece.template, piece.position, piece.rotation)
+		if box != (jigsawRect{minX: -2180, minY: 70, minZ: 1152, maxX: -2165, maxY: 71, maxZ: 1167}) || piece.rotation != rotateCounterClockwise90 {
+			t.Fatalf("official street template box/rotation = %v/%v", box, piece.rotation)
+		}
+	}
+	if streetMatches != 1 {
+		t.Fatalf("官方街道片段匹配数 = %d，want 1", streetMatches)
+	}
 	for _, block := range first.template.Blocks {
 		if block.State >= 0 && block.State < len(first.template.Palette) &&
 			first.template.Palette[block.State].Name == "minecraft:bell" {

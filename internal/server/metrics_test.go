@@ -101,3 +101,75 @@ func TestTickPercentiles(t *testing.T) {
 		t.Fatalf("分位数未单调: %d/%d/%d", p50, p95, p99)
 	}
 }
+
+// TestMetricsCompressionStats 验证区块数据包实际压缩会记入 MetricsSnapshot：
+// 首次编码并压缩增加调用/字节/耗时与分位数，命中帧缓存不重复计入。
+func TestMetricsCompressionStats(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer instance.closeWorlds()
+	gameWorld := instance.testWorld()
+	chunk, err := gameWorld.Chunk(4, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pos := world.ChunkPos{X: 4, Z: 4}
+	before := instance.MetricsSnapshot()
+	if frame := instance.chunkPacket(world.DimensionOverworld, pos, chunk); len(frame) == 0 {
+		t.Fatal("chunkPacket returned empty frame")
+	}
+	after := instance.MetricsSnapshot()
+	if after.CompressCalls != before.CompressCalls+1 {
+		t.Fatalf("CompressCalls = %d, want %d", after.CompressCalls, before.CompressCalls+1)
+	}
+	if after.CompressNanos < before.CompressNanos || after.CompressNanos < 0 {
+		t.Fatalf("CompressNanos = %d, before=%d", after.CompressNanos, before.CompressNanos)
+	}
+	// Windows 计时器分辨率下极快的压缩可能测得 0ns；只校验统计一致性。
+	if after.CompressMaxNanos < 0 || after.CompressMaxNanos > after.CompressNanos {
+		t.Fatalf("CompressMaxNanos = %d, total=%d", after.CompressMaxNanos, after.CompressNanos)
+	}
+	if after.CompressInputBytes <= 0 || after.CompressOutputBytes <= 0 {
+		t.Fatalf("compress bytes in=%d out=%d", after.CompressInputBytes, after.CompressOutputBytes)
+	}
+	if after.CompressP50Nanos < 0 || after.CompressP50Nanos > after.CompressP95Nanos ||
+		after.CompressP95Nanos > after.CompressP99Nanos {
+		t.Fatalf("compress percentiles not monotonic = %d/%d/%d",
+			after.CompressP50Nanos, after.CompressP95Nanos, after.CompressP99Nanos)
+	}
+	// 命中帧缓存不应再次压缩。
+	if frame := instance.chunkPacket(world.DimensionOverworld, pos, chunk); len(frame) == 0 {
+		t.Fatal("cached chunkPacket returned empty frame")
+	}
+	cached := instance.MetricsSnapshot()
+	if cached.CompressCalls != after.CompressCalls {
+		t.Fatalf("cache hit incremented CompressCalls: %d -> %d", after.CompressCalls, cached.CompressCalls)
+	}
+}
+
+// TestCompressPercentilesRingWrap 验证压缩耗时环形样本分位数与窗口环绕。
+func TestCompressPercentilesRingWrap(t *testing.T) {
+	var metrics serverMetrics
+	for value := int64(1); value <= 100; value++ {
+		metrics.observeCompression(value, 10, 5)
+	}
+	p50, p95, p99 := metrics.compressPercentiles()
+	if p50 != 50 || p95 != 95 || p99 != 99 {
+		t.Fatalf("分位数 = %d/%d/%d, want 50/95/99", p50, p95, p99)
+	}
+	for value := int64(1000); value < 1000+tickDurationSamples; value++ {
+		metrics.observeCompression(value, 10, 5)
+	}
+	p50, p95, p99 = metrics.compressPercentiles()
+	if p50 < 1000 || p95 < 1000 || p99 < 1000 || p50 > p95 || p95 > p99 {
+		t.Fatalf("环绕后分位数 = %d/%d/%d", p50, p95, p99)
+	}
+	if metrics.compressCalls.Load() != 100+tickDurationSamples {
+		t.Fatalf("compressCalls = %d", metrics.compressCalls.Load())
+	}
+}

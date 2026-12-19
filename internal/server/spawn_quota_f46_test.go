@@ -49,14 +49,14 @@ func TestF46SpawnChunkDensityCap(t *testing.T) {
 }
 
 // TestF46SpawnCategoryTimerIndependence 验证类别独立刷怪计时：被动动物按原版
-// ServerChunkCache.tickChunks 的 400 tick 周期，其余类别按 gmcs 的
-// spawnCheckInterval 限流，两类计时器互不影响。
+// ServerChunkCache.tickChunks 的 400 tick 周期，怪物按原版每 tick；其余类别
+// 仍按 gmcs 的 spawnCheckInterval 限流，计时器互不影响。
 func TestF46SpawnCategoryTimerIndependence(t *testing.T) {
 	if got := mobCategorySpawnInterval(mobCategoryCreature); got != mobCreatureSpawnInterval {
 		t.Fatalf("被动动物刷怪周期 = %d tick, want %d", got, mobCreatureSpawnInterval)
 	}
-	if got := mobCategorySpawnInterval(mobCategoryMonster); got != spawnCheckInterval {
-		t.Fatalf("怪物刷怪周期 = %d tick, want %d", got, spawnCheckInterval)
+	if got := mobCategorySpawnInterval(mobCategoryMonster); got != 1 {
+		t.Fatalf("怪物刷怪周期 = %d tick, want 1", got)
 	}
 
 	instance := &Server{}
@@ -73,8 +73,8 @@ func TestF46SpawnCategoryTimerIndependence(t *testing.T) {
 			}
 		}
 	}
-	if want := mobCreatureSpawnInterval / spawnCheckInterval; monsterDue != want {
-		t.Fatalf("400 tick 内怪物到期次数 = %d, want %d", monsterDue, want)
+	if monsterDue != mobCreatureSpawnInterval {
+		t.Fatalf("400 tick 内怪物到期次数 = %d, want %d", monsterDue, mobCreatureSpawnInterval)
 	}
 	if waterDue != mobCreatureSpawnInterval/spawnCheckInterval {
 		t.Fatalf("400 tick 内水生生物到期次数 = %d, want %d", waterDue, mobCreatureSpawnInterval/spawnCheckInterval)

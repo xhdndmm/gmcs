@@ -114,8 +114,8 @@ func (o *sessionOutput) loop() {
 		// 溢出缓冲优先：它在主队列满期间累积，必须先于之后入队的帧写出，
 		// 否则客户端会看到乱序的数据包。
 		coalesce := false
-		if spill := o.takeSpill(sessionOutputBatch); len(spill) > 0 {
-			batch = append(batch[:0], spill...)
+		if batch = o.appendSpill(batch[:0], sessionOutputBatch); len(batch) > 0 {
+			coalesce = batch[0].coalesce
 		} else {
 			select {
 			case <-o.stop:
@@ -171,13 +171,12 @@ func (o *sessionOutput) loop() {
 				}
 			}
 			if len(batch) < sessionOutputBatch {
-				if spill := o.takeSpill(sessionOutputBatch - len(batch)); len(spill) > 0 {
-					batch = append(batch, spill...)
-					for _, item := range spill {
-						if item.closeAfter {
-							closeAfter = true
-							break
-						}
+				before := len(batch)
+				batch = o.appendSpill(batch, sessionOutputBatch-len(batch))
+				for _, item := range batch[before:] {
+					if item.closeAfter {
+						closeAfter = true
+						break
 					}
 				}
 			}
@@ -185,25 +184,30 @@ func (o *sessionOutput) loop() {
 				_ = o.session.conn.Close()
 				return
 			}
+			// 同步路径（测试/登录阶段）可能与 writer goroutine 并发替换或
+			// 写入 writer；整批写入期间持有 writeMu，保证 writer 读写无竞态。
+			o.session.writeMu.Lock()
+			var writeErr error
 			for _, item := range batch {
 				if len(item.frame) > 0 {
 					// 直接写入会话已有的 writer（可能包裹加密流和 bufio）：
 					// 不能在这里再套一层 bufio，否则外层 Flush 只会写进内层
 					// 缓冲区，数据不会到达连接。
-					if _, err := o.session.writer.Write(item.frame); err != nil {
-						_ = o.session.conn.Close()
-						return
+					if _, writeErr = o.session.writer.Write(item.frame); writeErr != nil {
+						break
 					}
 				}
 				if item.closeAfter {
 					closeAfter = true
 				}
 			}
-			if o.session.buffered != nil {
-				if err := o.session.buffered.Flush(); err != nil {
-					_ = o.session.conn.Close()
-					return
-				}
+			if writeErr == nil && o.session.buffered != nil {
+				writeErr = o.session.buffered.Flush()
+			}
+			o.session.writeMu.Unlock()
+			if writeErr != nil {
+				_ = o.session.conn.Close()
+				return
 			}
 			if closeAfter {
 				_ = o.session.conn.Close()
@@ -282,20 +286,21 @@ func (o *sessionOutput) enqueueMessage(message outboundMessage) error {
 	return nil
 }
 
-// takeSpill 取出溢出缓冲的前 n 条消息（FIFO），返回的切片由调用方独占。
-func (o *sessionOutput) takeSpill(n int) []outboundMessage {
+// appendSpill 从溢出缓冲取出最多 n 条消息（FIFO），追加到调用方提供的
+// dst 切片并返回；正常路径直接复用 loop 的批次缓冲，不再为每批溢出消息
+// 分配临时切片。调用方必须保证 dst 不被其他 goroutine 使用。
+func (o *sessionOutput) appendSpill(dst []outboundMessage, n int) []outboundMessage {
 	o.spillMu.Lock()
 	defer o.spillMu.Unlock()
-	if len(o.spill) == 0 {
-		return nil
+	if len(o.spill) == 0 || n <= 0 {
+		return dst
 	}
-	if n <= 0 || n > len(o.spill) {
+	if n > len(o.spill) {
 		n = len(o.spill)
 	}
-	out := make([]outboundMessage, n)
-	copy(out, o.spill[:n])
+	dst = append(dst, o.spill[:n]...)
 	o.spill = append(o.spill[:0], o.spill[n:]...)
-	return out
+	return dst
 }
 
 func (o *sessionOutput) closeAfter(frame []byte) {
@@ -308,6 +313,11 @@ func (o *sessionOutput) closeAfter(frame []byte) {
 	default:
 		o.fail("断连帧无法入队（发送队列已满）")
 	}
+}
+
+// takeSpill 是测试与调试使用的包装：返回独立切片，避免共享溢出缓冲。
+func (o *sessionOutput) takeSpill(n int) []outboundMessage {
+	return o.appendSpill(nil, n)
 }
 
 // fail 因发送队列/溢出缓冲溢出而断开连接，并记录一次 WARN 让服主能定位

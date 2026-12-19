@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"gmcs/internal/config"
+	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
@@ -268,6 +269,10 @@ func TestSunlightBurnsUndead(t *testing.T) {
 	if zombie == nil {
 		t.Fatal("生成僵尸失败")
 	}
+	// 随机自然装备可能给僵尸头盔；本用例只验证无头盔时会被阳光点燃。
+	instance.entityMu.Lock()
+	zombie.Equipment[protocol.EquipmentHead] = item.Empty()
+	instance.entityMu.Unlock()
 	instance.tick()
 	instance.entityMu.Lock()
 	dayFire := zombie.FireTicks

@@ -78,6 +78,8 @@ type playerRecord struct {
 	Air *int32 `json:"air,omitempty"`
 	// FireTicks 是剩余着火 tick（原版 Fire）。
 	FireTicks int32 `json:"fire_ticks,omitempty"`
+	// TicksFrozen stores the player freeze counter; legacy records default to zero.
+	TicksFrozen int32 `json:"ticks_frozen,omitempty"`
 	// Exhaustion 是饥饿疲劳度（原版 foodExhaustionLevel）。
 	Exhaustion float32 `json:"exhaustion,omitempty"`
 	// FoodTimer 是饥饿系统计时（原版 foodTickTimer，0–80）。
@@ -718,6 +720,7 @@ func playerRecordFromSession(player *session) playerRecord {
 		SelectedSlot: int32(player.selectedHotbarSlot()),
 		Air:          new(player.air.Load()),
 		FireTicks:    player.fireTicks.Load(),
+		TicksFrozen:  player.ticksFrozen.Load(),
 		Exhaustion:   exhaustion,
 		FoodTimer:    int32(foodTimer),
 		Effects:      storedEffects(player.activeEffects()),
@@ -896,6 +899,7 @@ func (s *session) applyPlayerRecord(record playerRecord) {
 		fireTicks = maxStoredFireTicks
 	}
 	s.fireTicks.Store(fireTicks)
+	s.ticksFrozen.Store(min(max(record.TicksFrozen, 0), mobFreezeTicksRequired))
 
 	// 持续状态效果（旧记录缺省为空；非法 ID/持续时间直接跳过）。
 	s.stateMu.Lock()

@@ -43,6 +43,9 @@ func (s *Server) tryUseBell(player *session, w *world.World, dim world.Dimension
 	if !ok || name != "minecraft:bell" {
 		return false
 	}
+	if player != nil {
+		player.awardCustomStat(protocol.CustomStatBellRing, 1)
+	}
 	// 音效与方块事件先广播，客户端看到摆动与听到声音不依赖实体效果。
 	if soundID, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:block.bell.use"); ok {
 		s.writeToNearbyPlayers(protocol.EncodeSoundEffect(soundID, protocol.SoundCategoryBlock,
