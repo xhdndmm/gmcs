@@ -40,8 +40,9 @@ const (
 	StatTypeCustom   int32 = 8 // minecraft:custom
 
 	// CustomStat* 是 minecraft:custom_stat 注册表条目 ID 中 gmcs 实际累加的
-	// 子集（时间/距离/跳跃/死亡/丢弃/附魔）。其余原版自定义统计（leave_game
-	// 等）尚未接入，收发两端都不会出现这些 ID。
+	// 子集（时间/距离/跳跃/死亡/丢弃/附魔/离开）。其余原版自定义统计
+	// （total_world_time 等）尚未接入，收发两端都不会出现这些 ID。
+	CustomStatLeaveGame           int32 = 0
 	CustomStatPlayTime            int32 = 1
 	CustomStatWalkOneCm           int32 = 6
 	CustomStatCrouchOneCm         int32 = 7
@@ -66,6 +67,7 @@ var customStatEntries = []struct {
 	id   int32
 	name string
 }{
+	{CustomStatLeaveGame, "minecraft:leave_game"},
 	{CustomStatPlayTime, "minecraft:play_time"},
 	{CustomStatWalkOneCm, "minecraft:walk_one_cm"},
 	{CustomStatCrouchOneCm, "minecraft:crouch_one_cm"},

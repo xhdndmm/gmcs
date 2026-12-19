@@ -705,7 +705,7 @@ vancmp 参数：
       （物品谓词/levels 区间，`TestC2AdvEnchantItemTrigger`）与 `filled_bucket`
       （`TestC2AdvFilledBucketTrigger`）进度触发器；
       物品生命周期统计 `broken/picked_up/dropped` 与 custom_stats
-      `play_time/drop/enchant_item` 已接入并修复物品注册表统计 ID 解析
+      `leave_game/play_time/drop/enchant_item` 已接入并修复物品注册表统计 ID 解析
       （`TestStatsItemLifecycleBrokenPickedUpDropped`）；补齐
       三叉戟 throw/return/hit/hit_ground/riptide_1..3 音效（修复激流音效
       查询不存在条目）；盾牌格挡改为原版水平 yaw 点积（俯仰不参与）；

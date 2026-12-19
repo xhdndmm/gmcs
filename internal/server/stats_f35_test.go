@@ -294,7 +294,7 @@ func TestF35StatsPersistByName(t *testing.T) {
 
 	// 新会话恢复：统计值按注册名解析回注册表 ID，并标记为待下发。
 	restored := newOfflineTestSession(t, instance, "F35PersistRestored", 67, nil)
-	restored.restorePlayerStats(append(records, storedStat{Category: "custom", Stat: "minecraft:leave_game", Value: 7}))
+	restored.restorePlayerStats(append(records, storedStat{Category: "custom", Stat: "minecraft:total_world_time", Value: 7}))
 	if got := restored.statValue(protocol.StatTypeMined, stoneID); got != 3 {
 		t.Fatalf("恢复后 mined.minecraft:stone = %d, want 3", got)
 	}
@@ -302,7 +302,7 @@ func TestF35StatsPersistByName(t *testing.T) {
 		t.Fatalf("恢复后 walk_one_cm = %d, want 1250", got)
 	}
 	if entries := restored.drainDirtyStats(); len(entries) != 2 {
-		t.Fatalf("恢复后待下发条目数 = %d, want 2（未接入的 leave_game 必须被跳过）", len(entries))
+		t.Fatalf("恢复后待下发条目数 = %d, want 2（未接入的 total_world_time 必须被跳过）", len(entries))
 	}
 }
 

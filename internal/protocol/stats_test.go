@@ -41,6 +41,7 @@ func TestF35StatsCustomStatNames(t *testing.T) {
 		id   int32
 		name string
 	}{
+		{CustomStatLeaveGame, "minecraft:leave_game"},
 		{CustomStatPlayTime, "minecraft:play_time"},
 		{CustomStatWalkOneCm, "minecraft:walk_one_cm"},
 		{CustomStatCrouchOneCm, "minecraft:crouch_one_cm"},
@@ -65,7 +66,7 @@ func TestF35StatsCustomStatNames(t *testing.T) {
 			t.Fatalf("CustomStatName(%d) = (%q, %v), want %q", tc.id, name, ok, tc.name)
 		}
 	}
-	if _, ok := CustomStatID("minecraft:leave_game"); ok {
+	if _, ok := CustomStatID("minecraft:total_world_time"); ok {
 		t.Fatal("未接入的自定义统计不应有映射")
 	}
 	if _, ok := CustomStatName(2); ok {
