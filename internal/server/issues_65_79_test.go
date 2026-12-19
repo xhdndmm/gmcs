@@ -242,3 +242,26 @@ func TestIssue72PortalSearchLoadsNeighborChunk(t *testing.T) {
 		t.Fatalf("found portal at (%.1f,%.0f,%.1f), want (16.5,64,0.5)", x, y, z)
 	}
 }
+
+// TestIssue78FluidSpreadDoesNotGenerateChunk 验证 Tick 线程的流体扩散不会
+// 因为目标格位于未加载区块而触发同步区块生成（PR #78 回归）。
+func TestIssue78FluidSpreadDoesNotGenerateChunk(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "FluidBorder")
+	w := instance.testWorld()
+	sourcePos := world.ChunkPos{X: 1000, Z: 1000}
+	if _, err := w.Chunk(sourcePos.X, sourcePos.Z); err != nil {
+		t.Fatal(err)
+	}
+	x, y, z := sourcePos.X*16+15, 80, sourcePos.Z*16+15
+	neighbor := world.ChunkPos{X: sourcePos.X + 1, Z: sourcePos.Z}
+	if _, ok := w.ChunkAt(neighbor); ok {
+		t.Fatal("测试前提失败：相邻区块一开始应未加载")
+	}
+	instance.fluidSpreadTo(w, world.DimensionOverworld, [3]int{x + 1, y, z}, world.AirBlock, world.WaterBlock)
+	if _, ok := w.ChunkAt(neighbor); ok {
+		t.Fatal("流体扩散写入未加载区块，触发了同步区块生成")
+	}
+}

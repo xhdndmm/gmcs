@@ -37,7 +37,7 @@ func newSpawnEggTestServer(t *testing.T, name string, difficulty config.Difficul
 		t.Skip("生物系统未启用")
 	}
 	player := findSession(t, instance, name)
-	player.writer = &bytes.Buffer{}
+	setSessionWriter(player, &bytes.Buffer{})
 	return instance, player
 }
 

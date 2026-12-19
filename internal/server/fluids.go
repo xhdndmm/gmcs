@@ -456,7 +456,7 @@ func (s *Server) tickFluid(w *world.World, dim world.Dimension, pos [3]int, stat
 	}
 	// 水在下界蒸发（近似原版：流体 tick 时移除 + 咝咝声）。
 	if info.name == waterBlockName && ultraWarm(dim) {
-		if w.SetBlock(pos[0], pos[1], pos[2], world.AirBlock) {
+		if w.SetBlockLoaded(pos[0], pos[1], pos[2], world.AirBlock) {
 			s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(world.AirBlock))
 			s.updateFluidsAround(dim, pos[0], pos[1], pos[2])
 		}
@@ -466,14 +466,14 @@ func (s *Server) tickFluid(w *world.World, dim world.Dimension, pos [3]int, stat
 		newState, ok := s.fluidNewLiquid(w, dim, pos, info.name)
 		if !ok || newState == 0 {
 			// 无法流动：消失（原版 newLiquid 为空 → 置空气）。
-			if w.SetBlock(pos[0], pos[1], pos[2], world.AirBlock) {
+			if w.SetBlockLoaded(pos[0], pos[1], pos[2], world.AirBlock) {
 				s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(world.AirBlock))
 				s.updateFluidsAround(dim, pos[0], pos[1], pos[2])
 			}
 			return
 		}
 		if newState != state {
-			if !w.SetBlock(pos[0], pos[1], pos[2], newState) {
+			if !w.SetBlockLoaded(pos[0], pos[1], pos[2], newState) {
 				return
 			}
 			s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(newState))
@@ -840,7 +840,10 @@ func (s *Server) fluidSpreadTo(w *world.World, dim world.Dimension, pos [3]int, 
 	// 原版流动流体会摧毁可替换的小方块并产生掉落物；此前直接覆盖，
 	// 草/花/树苗等会静默消失。这里在写入流体前生成对应方块物品。
 	s.dropFluidReplacedBlock(dim, pos, targetState)
-	if !w.SetBlock(pos[0], pos[1], pos[2], newState) {
+	// Tick 线程的流体扩散只能写入已加载区块；BlockAtNoLoad 会把未加载
+	// 区块当空气，若用 SetBlock 会把流体扩散变成同步区块生成（PR #78 实测
+	// 世界生成岩浆源跨区块扩散时引发数秒 tick 卡顿）。
+	if !w.SetBlockLoaded(pos[0], pos[1], pos[2], newState) {
 		return
 	}
 	s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(newState))

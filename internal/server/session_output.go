@@ -185,25 +185,30 @@ func (o *sessionOutput) loop() {
 				_ = o.session.conn.Close()
 				return
 			}
+			// 同步路径（测试/登录阶段）可能与 writer goroutine 并发替换或
+			// 写入 writer；整批写入期间持有 writeMu，保证 writer 读写无竞态。
+			o.session.writeMu.Lock()
+			var writeErr error
 			for _, item := range batch {
 				if len(item.frame) > 0 {
 					// 直接写入会话已有的 writer（可能包裹加密流和 bufio）：
 					// 不能在这里再套一层 bufio，否则外层 Flush 只会写进内层
 					// 缓冲区，数据不会到达连接。
-					if _, err := o.session.writer.Write(item.frame); err != nil {
-						_ = o.session.conn.Close()
-						return
+					if _, writeErr = o.session.writer.Write(item.frame); writeErr != nil {
+						break
 					}
 				}
 				if item.closeAfter {
 					closeAfter = true
 				}
 			}
-			if o.session.buffered != nil {
-				if err := o.session.buffered.Flush(); err != nil {
-					_ = o.session.conn.Close()
-					return
-				}
+			if writeErr == nil && o.session.buffered != nil {
+				writeErr = o.session.buffered.Flush()
+			}
+			o.session.writeMu.Unlock()
+			if writeErr != nil {
+				_ = o.session.conn.Close()
+				return
 			}
 			if closeAfter {
 				_ = o.session.conn.Close()

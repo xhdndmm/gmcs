@@ -414,7 +414,7 @@ func TestF35StatsSendStatsWithoutWriter(t *testing.T) {
 		t.Fatalf("统计值 = %d, want 100", got)
 	}
 	buffer := &bytes.Buffer{}
-	player.writer = buffer
+	setSessionWriter(player, buffer)
 	if !player.sendStats() {
 		t.Fatal("有写通道后应发送成功")
 	}

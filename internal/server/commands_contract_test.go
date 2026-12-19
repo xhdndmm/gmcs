@@ -130,7 +130,7 @@ func TestCommandPermissionDenialNoSideEffect(t *testing.T) {
 	instance.permissionIndex = buildPermissionIndex(cfg)
 	player := &session{name: "Guest"}
 	var buffer strings.Builder
-	player.writer = &buffer
+	setSessionWriter(player, &buffer)
 	player.server = instance
 
 	instance.handleCommand(player, "/setblock 0 100 0 minecraft:diamond_block")

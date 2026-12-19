@@ -59,7 +59,7 @@ func TestHelpCommandHint(t *testing.T) {
 	instance, op := newHintTestServer(t)
 	op.server = instance
 	var buf bytes.Buffer
-	op.writer = &buf
+	setSessionWriter(op, &buf)
 	instance.handleCommand(op, "/help gamemode")
 	if output := sessionOutputText(t, buf.Bytes()); !strings.Contains(output, "/gamemode <模式>") {
 		t.Fatalf("/help gamemode output = %q", output)

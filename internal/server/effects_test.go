@@ -58,7 +58,7 @@ func TestDrinkPotionAppliesEffects(t *testing.T) {
 	defer instance.testWorld().Close()
 	player := newTestSession([16]byte{0xD1, 0x02}, false)
 	player.server = instance
-	player.writer = &bytes.Buffer{}
+	setSessionWriter(player, &bytes.Buffer{})
 	potionID, err := registry.ItemID("minecraft:potion")
 	if err != nil {
 		t.Fatal(err)
@@ -148,7 +148,7 @@ func TestGivePotionComponentCarriesPotionID(t *testing.T) {
 	defer instance.testWorld().Close()
 	player := newTestSession([16]byte{0xD1, 0x03}, false)
 	player.server = instance
-	player.writer = &bytes.Buffer{}
+	setSessionWriter(player, &bytes.Buffer{})
 
 	instance.handleGiveCommand(player, commandSourceForSession(player), `minecraft:potion[potion_contents={potion:"minecraft:regeneration"}]`)
 	found := false
@@ -177,7 +177,7 @@ func TestGoldenAppleAppliesEffectsAtFullHunger(t *testing.T) {
 	defer instance.testWorld().Close()
 	player := newTestSession([16]byte{0xD1, 0x04}, false)
 	player.server = instance
-	player.writer = &bytes.Buffer{}
+	setSessionWriter(player, &bytes.Buffer{})
 	appleID, err := registry.ItemID("minecraft:golden_apple")
 	if err != nil {
 		t.Fatal(err)
@@ -239,7 +239,7 @@ func TestAbsorptionShieldsGoldenAppleDamage(t *testing.T) {
 	defer instance.testWorld().Close()
 	player := newTestSession([16]byte{0xD1, 0x05}, false)
 	player.server = instance
-	player.writer = &bytes.Buffer{}
+	setSessionWriter(player, &bytes.Buffer{})
 	player.healImmediate(0)
 	player.stateMu.Lock()
 	player.health = maxPlayerHealth
