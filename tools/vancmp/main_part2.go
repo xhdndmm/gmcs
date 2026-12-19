@@ -15,6 +15,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"sort"
+	"strings"
 )
 
 func (r *nbtReader) i32() (int32, error) {
@@ -154,7 +155,7 @@ func (r *nbtReader) payload(kind byte) (tag, error) {
 }
 
 // decodeChunk 从区块 NBT 解出全部方块名（y 从 minY 到 minY+height，z、x 依次）。
-func decodeChunk(payload []byte, minY, height int) ([]string, string, error) {
+func decodeChunk(payload []byte, minY, height int, leafDistances []byte) ([]string, string, error) {
 	reader := &nbtReader{data: payload}
 	kind, err := reader.u8()
 	if err != nil {
@@ -237,12 +238,19 @@ func decodeChunk(payload []byte, minY, height int) ([]string, string, error) {
 			continue
 		}
 		palette := make([]string, 0, len(paletteTag.list))
-		for _, entry := range paletteTag.list {
+		var paletteDistances []byte
+		if leafDistances != nil {
+			paletteDistances = make([]byte, len(paletteTag.list))
+		}
+		for i, entry := range paletteTag.list {
 			name := "minecraft:air"
 			if value, ok := entry.comp["Name"]; ok {
 				name = value.str
 			}
 			palette = append(palette, name)
+			if leafDistances != nil && strings.HasSuffix(name, "_leaves") {
+				paletteDistances[i] = leafDistanceValue(entry.comp["Properties"].comp["distance"].str)
+			}
 		}
 		if len(palette) == 0 {
 			continue
@@ -254,6 +262,9 @@ func decodeChunk(payload []byte, minY, height int) ([]string, string, error) {
 		if len(palette) == 1 {
 			for i := 0; i < 4096; i++ {
 				names[base+i] = palette[0]
+				if leafDistances != nil {
+					leafDistances[base+i] = paletteDistances[0]
+				}
 			}
 			continue
 		}
@@ -276,9 +287,20 @@ func decodeChunk(payload []byte, minY, height int) ([]string, string, error) {
 			value := (uint64(dataTag.lngs[word]) >> shift) & mask
 			if int(value) < len(palette) {
 				names[base+i] = palette[value]
+				if leafDistances != nil {
+					leafDistances[base+i] = paletteDistances[value]
+				}
 			}
 		}
 	}
 	status := root.comp["Status"].str
 	return names, status, nil
+}
+
+// A leaf block with no explicit state properties uses the default distance of 7.
+func leafDistanceValue(value string) byte {
+	if len(value) == 1 && value[0] >= '1' && value[0] <= '7' {
+		return value[0] - '0'
+	}
+	return 7
 }

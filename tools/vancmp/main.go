@@ -106,6 +106,8 @@ func main() {
 	onlyCarver := flag.String("only-carver", "", "只保留指定雕刻器（用于逐类对比）")
 	diffOut := flag.String("diff-out", "", "把逐方块差异写入该文件（x y z 官方 gmcs）")
 	baseMCA := flag.String("base-mca", "", "纯地形参考区域文件；只统计基础地形与 gmcs 一致的位置（用于隔离地物残差）")
+	leafDistance := flag.Bool("leaf-distance", false, "compare leaf distance for matching leaf block names")
+	leafDistanceOut := flag.String("leaf-distance-out", "", "write mismatched leaf coordinates and official/gmcs distance values")
 	onlyBlock := flag.String("only-block", "", "只比较指定方块名（逗号分隔，如 minecraft:tuff），用于隔离单个地物")
 	featureIndexOffset := flag.Int("feature-index-offset", 0, "诊断：给 setFeatureSeed 的 feature index 加偏移")
 	overrideFeature := flag.String("override-feature", "", "诊断：覆盖指定的 placed_feature")
@@ -188,14 +190,18 @@ func main() {
 	}
 
 	officialMinY, officialHeight := dimensionBounds(*dimension)
-	region, statuses, err := readRegion(*mca, officialMinY, officialHeight, *cxMin, *cxMax, *czMin, *czMax)
+	var referenceLeafDistances map[chunkPos][]byte
+	if *leafDistance || *leafDistanceOut != "" {
+		referenceLeafDistances = make(map[chunkPos][]byte)
+	}
+	region, statuses, err := readRegion(*mca, officialMinY, officialHeight, *cxMin, *cxMax, *czMin, *czMax, referenceLeafDistances)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "读取区域文件失败: %v\n", err)
 		os.Exit(1)
 	}
 	var baseRegion map[chunkPos][]string
 	if *baseMCA != "" {
-		baseRegion, _, err = readRegion(*baseMCA, officialMinY, officialHeight, *cxMin, *cxMax, *czMin, *czMax)
+		baseRegion, _, err = readRegion(*baseMCA, officialMinY, officialHeight, *cxMin, *cxMax, *czMin, *czMax, nil)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "读取基础地形参考区域失败: %v\n", err)
 			os.Exit(1)
@@ -564,6 +570,16 @@ func main() {
 		}
 		defer diffFile.Close()
 	}
+	var leafDistanceFile *os.File
+	if *leafDistanceOut != "" {
+		var err error
+		leafDistanceFile, err = os.Create(*leafDistanceOut)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "创建树叶 distance 差异文件失败: %v\n", err)
+			os.Exit(1)
+		}
+		defer leafDistanceFile.Close()
+	}
 	var blockFile *os.File
 	if *blockOut != "" {
 		var err error
@@ -586,6 +602,7 @@ func main() {
 	}
 	totalBlocks, totalMismatch, baseSkips := 0, 0, 0
 	compared := 0
+	leafDistanceTotal, leafDistanceMismatch := 0, 0
 	for _, pos := range positions {
 		if !officialFull(statuses[pos]) {
 			continue
@@ -595,6 +612,7 @@ func main() {
 		}
 		compared++
 		official := region[pos]
+		distances := referenceLeafDistances[pos]
 		for dz := -*halo; dz <= *halo; dz++ {
 			for dx := -*halo; dx <= *halo; dx++ {
 				if dx == 0 && dz == 0 {
@@ -673,7 +691,19 @@ func main() {
 						continue
 					}
 					want := official[index]
-					got := chunk.BlockAt(pos.x*16+x, y, pos.z*16+z).Name
+					block := chunk.BlockAt(pos.x*16+x, y, pos.z*16+z)
+					got := block.Name
+					if distances != nil && want == got && distances[index] != 0 {
+						leafDistanceTotal++
+						gotDistance := leafDistanceValue(block.Properties["distance"])
+						if gotDistance != distances[index] {
+							leafDistanceMismatch++
+							if leafDistanceFile != nil {
+								fmt.Fprintf(leafDistanceFile, "%d %d %d %d %d\n", pos.x*16+x, y, pos.z*16+z,
+									distances[index], gotDistance)
+							}
+						}
+					}
 					if len(onlyBlocks) != 0 {
 						if baseChunk != nil {
 							officialBase := baseRegion[pos][index]
@@ -745,7 +775,10 @@ func main() {
 		fmt.Printf("基础地形不一致而跳过的位置：%d\n", baseSkips)
 	}
 	fmt.Printf("合计：%d / %d 个方块不一致\n", totalMismatch, totalBlocks)
-	if totalMismatch != 0 {
+	if referenceLeafDistances != nil {
+		fmt.Printf("leaf distance mismatch: %d / %d\n", leafDistanceMismatch, leafDistanceTotal)
+	}
+	if totalMismatch != 0 || leafDistanceMismatch != 0 {
 		os.Exit(1)
 	}
 }
@@ -903,7 +936,7 @@ func dimensionBounds(name string) (int, int) {
 	}
 }
 
-func readRegion(path string, minY, height int, cxMin, cxMax, czMin, czMax int) (map[chunkPos][]string, map[chunkPos]string, error) {
+func readRegion(path string, minY, height int, cxMin, cxMax, czMin, czMax int, leafDistances map[chunkPos][]byte) (map[chunkPos][]string, map[chunkPos]string, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, nil, err
@@ -946,12 +979,19 @@ func readRegion(path string, minY, height int, cxMin, cxMax, czMin, czMax int) (
 		if err != nil {
 			continue
 		}
-		names, status, err := decodeChunk(decoded, minY, height)
+		var distances []byte
+		if leafDistances != nil {
+			distances = make([]byte, height*256)
+		}
+		names, status, err := decodeChunk(decoded, minY, height, distances)
 		if err != nil {
 			continue
 		}
 		result[pos] = names
 		statuses[pos] = status
+		if distances != nil {
+			leafDistances[pos] = distances
+		}
 	}
 	return result, statuses, nil
 }

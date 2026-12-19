@@ -429,6 +429,8 @@ gmcs 存档与原版 Anvil 地图的双向转换工具，子命令 `gmcs2vanilla
 | --- | --- | --- |
 | `-hist` | `false` | 打印按 Y 的差异直方图 |
 | `-diff-out` | 空 | 把逐方块差异写入文件（`x y z 官方 gmcs`） |
+| `-leaf-distance` | `false` | 额外统计同坐标、同名树叶的 `distance` 差异 |
+| `-leaf-distance-out` | 空 | 启用树叶距离统计并导出差异（`x y z 官方距离 gmcs距离`） |
 | `-only-block` | 空 | 只比较指定方块名（逗号分隔），用于隔离单个地物 |
 | `-block-out` | 空 | 把 `-only-block` 选中方块的全部坐标写入文件 |
 | `-dumpblock` | 空 | 打印指定方块在官方与生成结果中的前若干坐标 |

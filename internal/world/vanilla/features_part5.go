@@ -347,7 +347,7 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, world *featureWorld,
 	}
 	// 原版 TreeFeature 在全部装饰器之后执行 updateLeavesDistance；
 	// creaking_heart 等装饰器会替换树干日志，顺序必须保持一致。
-	r.updateLeavesDistance(chunk, configuration, x, y, z, height, leaves)
+	r.updateLeavesDistance(chunk, world, configuration, x, y, z, height, leaves)
 }
 
 // treeLogPositions 收集树干/树枝的原木位置，供 pale_moss 与 creaking_heart

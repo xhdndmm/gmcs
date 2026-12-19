@@ -211,6 +211,34 @@ func TestPlaceOnGroundCrossesChunkBoundary(t *testing.T) {
 	}
 }
 
+func TestTreeLeafDistanceCrossesChunkBoundary(t *testing.T) {
+	source := NewGeneratedChunk(0, 0, -64, 384)
+	neighbor := NewGeneratedChunk(1, 0, -64, 384)
+	log := SurfaceBlock{Name: "minecraft:oak_log"}
+	leaf := SurfaceBlock{Name: "minecraft:oak_leaves", Properties: map[string]string{
+		"distance": "7", "persistent": "false", "waterlogged": "false",
+	}}
+	source.SetBlock(15, 64, 8, log)
+	neighbor.SetBlock(16, 64, 8, leaf)
+	world := f32WorldgenFeatureWorldWithNeighbor(t, source, neighbor)
+	var writes []compactFeatureWrite
+	source.captureCompact = &writes
+	router := Router{treeLogs: []featurePosition{{x: 15, y: 64, z: 8}}}
+
+	router.updateLeavesDistance(source, world, treeConfiguration{trunk: log}, 15, 64, 8, 1,
+		[]featurePosition{{x: 16, y: 64, z: 8}})
+
+	if got := leafBlockDistance(world.BlockAt(16, 64, 8)); got != 1 {
+		t.Fatalf("cross-chunk leaf distance = %d, want 1", got)
+	}
+	if len(writes) != 1 || writes[0].x != 16 || leafBlockDistance(SurfaceBlockByID(writes[0].blockID)) != 1 {
+		t.Fatalf("writes = %v, want one distance=1 leaf write in the neighboring chunk", writes)
+	}
+	if got := leafBlockDistance(neighbor.BlockAt(16, 64, 8)); got != 7 {
+		t.Fatalf("neighbor terrain snapshot distance = %d, want unchanged 7", got)
+	}
+}
+
 func TestTreeLeafVinesCrossChunkBoundary(t *testing.T) {
 	source := NewGeneratedChunk(0, 0, -64, 384)
 	neighbor := NewGeneratedChunk(1, 0, -64, 384)
