@@ -30,9 +30,9 @@ import (
 //     restorePlayerStats。
 //
 // 与原版的差异（近似点）：
-//   - 只接入 gmcs 已有事件源的类别（mined/crafted/used/killed/killed_by）
-//     与本文件新增的移动/跳跃/摔落/死亡自定义统计；play_time、leave_game、
-//     drop 等其余自定义统计尚未累加，数值恒为 0（不会出现在包里）；
+//   - 已接入 mined/crafted/used/broken/picked_up/dropped/killed/killed_by
+//     与移动/跳跃/摔落/死亡自定义统计；play_time、leave_game 等其余自定义
+//     统计尚未累加，数值恒为 0（不会出现在包里）；
 //   - 统计准则的分数仍由 awardPlayerStat 直接累加，不读统计表回填历史，
 //     因此“先发生事件、后创建统计准则”不会补算（与 1.60 起的既有做法一致）。
 const (
@@ -319,6 +319,18 @@ func statRegistryID(category int32, name string) (int32, bool) {
 	if category == protocol.StatTypeCustom {
 		return protocol.CustomStatID(name)
 	}
+	// 物品类统计使用 registry.ItemIDs（minecraft:item 注册表），不能走
+	// StaticEntryIDs：后者只包含 block/entity_type/menu 等静态内置表，
+	// 没有 minecraft:item，曾导致 crafted/used/broken/picked_up/dropped 统计
+	// 始终无法落到客户端注册表 ID。
+	switch category {
+	case protocol.StatTypeCrafted, protocol.StatTypeUsed, protocol.StatTypeBroken,
+		protocol.StatTypePickedUp, protocol.StatTypeDropped:
+		if id, err := registry.ItemID(name); err == nil {
+			return id, true
+		}
+		return 0, false
+	}
 	registryName, ok := statCategoryRegistryName(category)
 	if !ok {
 		return 0, false
@@ -330,6 +342,11 @@ func statRegistryID(category int32, name string) (int32, bool) {
 func statRegistryName(category int32, stat int32) (string, bool) {
 	if category == protocol.StatTypeCustom {
 		return protocol.CustomStatName(stat)
+	}
+	switch category {
+	case protocol.StatTypeCrafted, protocol.StatTypeUsed, protocol.StatTypeBroken,
+		protocol.StatTypePickedUp, protocol.StatTypeDropped:
+		return registry.ItemName(stat)
 	}
 	registryName, ok := statCategoryRegistryName(category)
 	if !ok {

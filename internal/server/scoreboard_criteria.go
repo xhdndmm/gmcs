@@ -32,6 +32,9 @@ const (
 	scoreboardStatMined    = "mined"
 	scoreboardStatCrafted  = "crafted"
 	scoreboardStatUsed     = "used"
+	scoreboardStatBroken   = statCategoryBroken
+	scoreboardStatPickedUp = statCategoryPickedUp
+	scoreboardStatDropped  = statCategoryDropped
 	scoreboardStatKilled   = "killed"
 	scoreboardStatKilledBy = "killed_by"
 )
@@ -40,6 +43,7 @@ const (
 func isScoreboardStatCategory(category string) bool {
 	switch category {
 	case scoreboardStatMined, scoreboardStatCrafted, scoreboardStatUsed,
+		scoreboardStatBroken, scoreboardStatPickedUp, scoreboardStatDropped,
 		scoreboardStatKilled, scoreboardStatKilledBy:
 		return true
 	default:

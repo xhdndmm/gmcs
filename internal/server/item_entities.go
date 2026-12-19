@@ -171,6 +171,9 @@ func (s *Server) dropItemFromPlayer(player *session, dropStack bool) {
 	if !dropStack {
 		dropped.Count = 1
 	}
+	if name, ok := registry.ItemName(dropped.ItemID); ok {
+		s.awardPlayerStat(player, statCategoryDropped, name, dropped.Count)
+	}
 	stack.Count -= dropped.Count
 	player.inventory.Set(slot, stack)
 	player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), stack.AppendSlot(nil)))
@@ -346,6 +349,7 @@ func (s *Server) mergeItems(e *itemEntity, updates [][]byte, removals []int32) (
 type itemPickup struct {
 	player   *session
 	entityID int32
+	itemID   int32
 	x, y, z  float64
 	added    int32
 	slots    []int
@@ -549,7 +553,8 @@ func (s *Server) tickItems(players []*session) {
 					continue
 				}
 				pickups = append(pickups, itemPickup{
-					player: player, entityID: id, x: e.X, y: e.Y, z: e.Z, added: added, slots: changed,
+					player: player, entityID: id, itemID: e.Stack.ItemID,
+					x: e.X, y: e.Y, z: e.Z, added: added, slots: changed,
 				})
 				if remaining == 0 {
 					delete(s.items, id)
@@ -586,7 +591,11 @@ func (s *Server) tickItems(players []*session) {
 		dim := pickup.player.dimensionID()
 		s.writeToNearbyPlayers(protocol.EncodeCollect(pickup.entityID, pickup.player.entityID, pickup.added), dim, pickup.x, pickup.z, nil)
 		s.writeToNearbyPlayers(protocol.EncodeSoundEffect(s.soundItemPickup, protocol.SoundCategoryPlayer, pickup.x, pickup.y, pickup.z, 0.2, 2.0, 0), dim, pickup.x, pickup.z, nil)
-		// 原版 ItemEntity.playerTouch 在拾取成功时发出 ENTITY_INTERACT 振动。
+		// 原版 ItemEntity.playerTouch 在拾取成功时发出 ENTITY_INTERACT 振动并
+		// 累加 picked_up 统计（按实际拾取数量）。
+		if name, ok := registry.ItemName(pickup.itemID); ok {
+			s.awardPlayerStat(pickup.player, statCategoryPickedUp, name, pickup.added)
+		}
 		s.emitVibration(dim, pickup.x, pickup.y, pickup.z, vibrationEntityInteract)
 	}
 	if len(removals) > 0 {
