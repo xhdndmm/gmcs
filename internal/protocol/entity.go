@@ -785,6 +785,14 @@ const EntityMetadataShulkerPeekIndex = 17
 // Mob 15 之后为 16）。
 const EntityMetadataAllayDancingIndex = 16
 
+// EntityMetadataAxolotlVariantIndex 是 1.21.11 Axolotl.DATA_VARIANT_ID：
+// 索引 17，VarInt 枚举序号（0 lucy、1 wild、2 gold、3 cyan、4 blue）。
+const EntityMetadataAxolotlVariantIndex = 17
+
+// EntityMetadataMooshroomVariantIndex 是 1.21.11 MushroomCow.DATA_TYPE_ID：
+// 索引 17，VarInt 枚举序号（0 red、1 brown）。
+const EntityMetadataMooshroomVariantIndex = 17
+
 // EntityMetadataAxolotlPlayingDeadIndex 是 1.21.11 Axolotl.DATA_PLAYING_DEAD
 // 的元数据索引。Axolotl.defineSynchedData 在 Entity 0–7、LivingEntity 8–14、
 // Mob 15、AgeableMob 16 之后依次注册 DATA_VARIANT(17)、DATA_PLAYING_DEAD(18)、

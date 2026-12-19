@@ -412,6 +412,10 @@ type mobRecord struct {
 	CamelDashCooldown int `json:"camel_dash_cooldown,omitempty"`
 	// FrogVariant 是青蛙变体（0 temperate、1 warm、2 cold）。
 	FrogVariant uint8 `json:"frog_variant,omitempty"`
+	// AxolotlVariant 是美西螈变体（0 lucy、1 wild、2 gold、3 cyan、4 blue）；
+	// MooshroomVariant 是哞菇变体（0 red、1 brown）。
+	AxolotlVariant   uint8 `json:"axolotl_variant,omitempty"`
+	MooshroomVariant uint8 `json:"mooshroom_variant,omitempty"`
 	// PandaVariant/PandaHiddenVariant 是熊猫主基因与隐藏基因（0–6）。
 	// 旧存档缺少隐藏基因时按 normal(0) 恢复。
 	PandaVariant       uint8 `json:"panda_variant,omitempty"`
@@ -753,6 +757,8 @@ func (s *Server) saveEntities() error {
 			Storage:                    storedStackSlots(m.Storage),
 			Sheared:                    m.Sheared,
 			FrogVariant:                m.FrogVariant,
+			AxolotlVariant:             m.AxolotlVariant,
+			MooshroomVariant:           m.MooshroomVariant,
 			PandaVariant:               m.PandaVariant,
 			PandaHiddenVariant:         m.PandaHiddenVariant,
 			CarriedBlockStateID:        m.CarriedBlock,
@@ -1305,6 +1311,12 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		}
 		if kind == mobFrog {
 			m.FrogVariant = min(record.FrogVariant, frogVariantCold)
+		}
+		if kind == mobAxolotl {
+			m.AxolotlVariant = min(record.AxolotlVariant, axolotlVariantBlue)
+		}
+		if kind == mobMooshroom {
+			m.MooshroomVariant = min(record.MooshroomVariant, uint8(1))
 		}
 		for _, stored := range record.Equipment {
 			if stored.Slot < 0 || stored.Slot >= protocol.EquipmentSlotCount || stored.Count <= 0 {

@@ -311,7 +311,12 @@
 - [x] 繁殖/成长/求偶已验证部分：求偶时长/冷却、幼年成长与喂食加速、8 格
       成年跟随、熊猫双基因继承、猪灵/疣猪兽幼年变体；新增
       `TestBreedPartnerPriorityFilters` 锁定同类成年最近求偶目标过滤。
-- [ ] 其余物种完整变体继承表与更细原版目标优先级（未逐物种对拍）。
+- [~] 其余物种完整变体继承表与更细原版目标优先级：
+      已按官方反编译补齐 Axolotl（自然生成 4 非蓝、繁殖 1/1200 蓝或父母
+      随机、桶往返同步、元数据索引 17）、Mooshroom（红/棕 1/1024 翻转与
+      父母继承、剪取掉落对应蘑菇、元数据/持久化）及 Llama 强度遗传
+      （uniform(1..max)+3%+1 夹取 1..5）。Cat/Wolf/Cow/Color 等需要新增
+      注册表 Holder/变体字段与逐物种目标优先级表，尚未完成；不声称全部物种。
 - [ ] 复杂 AI 逐行为对拍：Warden/Breeze/Piglin/Hoglin/鱼群/鲑鱼变体已有
       `f60`/`f72`/`f73`/`f78` 等定向测试与 trace；完整逐行为原版对拍归入
       阶段 D4，不在此重复声称完成。
@@ -334,8 +339,12 @@
 - [x] `/execute` 核心链、`/data get|merge|modify|remove` 常用与嵌套路径、
       `/scoreboard` 自动 criteria 均已有回归测试（`TestF32CmdExecute*`、
       `TestExecuteStore*`、`TestDataNested*`、`TestScoreboard*`）。
-- [ ] 完整 Brigadier 参数范围与任意 NBT 路径写入（当前未覆盖路径会返回
-      明确错误，不伪造成功）。
+- [~] 完整 Brigadier 参数范围与任意 NBT 路径写入：
+      本轮补齐 `/data modify` 的 `prepend` / `insert <下标>` / `from`
+      形式（实体 Tags 列表保持真实顺序，下标越界/负数/不支持路径明确报错），
+      并确认既有整数参数范围（give/xp/effect/enchant/clear/random/tick/
+      scoreboard/op/title 等）与执行端校验一致；Inventory/Items 列表的
+      prepend/insert 顺序语义与任意实体 NBT 字段写入仍未实现。
 - [x] 命令错误消息与权限过滤逐项测试：新增 `TestCommandPermissionContract`
       （全命令表 canUseCommand/命令树/拒绝消息一致）、
       `TestCommandPermissionDenialNoSideEffect` 与
@@ -472,8 +481,9 @@
 - [x] 保留必要的 pre-AI（繁殖/特殊交互/RNG 消费顺序）并注释原因（PR #63）。
 - [x] 更新覆盖守卫，保证静态实体无 AI、所有 mobKind 有注册
       （`TestAllMobKindsRegisteredOrStatic`，PR #63）。
-- [ ] 同步桌面 `todo-ai.md` 与 `docs/todo-ai.md`：仓库内 `docs/todo-ai.md`
-      已随 PR #63 更新；仓库外桌面副本不在版本控制内，尚未验证。
+- [~] 同步桌面 `todo-ai.md` 与 `docs/todo-ai.md`：仓库内 `docs/todo-ai.md`
+      已随 2026-12-19 核对完成并作为唯一维护副本；仓库外桌面副本不在版本
+      控制内，无法验证。
 
 **验收**：legacy 专属路径可删除；覆盖守卫与 trace golden 通过。
 
@@ -483,8 +493,12 @@
 
 #### E1. 区块生成与网络发送性能
 
-- [ ] 完整“区块生成 region worker”与同机 A/B benchmark。
-- [ ] 区块编码/压缩/发送缓冲区复用，推进真正零拷贝。
+- [~] 完整“区块生成 region worker”与同机 A/B benchmark：已有区块帧
+      缓存/编码池与 chunk 生成并行预取；完整 region worker 尚未落地。
+- [~] 区块编码/压缩/发送缓冲区复用，推进真正零拷贝：本轮移除
+      `WritePacketWithCompression` 的中间 frame 复制（同步写路径栈前缀 +
+      池化压缩缓冲），并移除 sessionOutput 溢出批次的临时切片分配；
+      见 `PERFORMANCE.md` E1/E2 记录。网络队列帧仍由接收方拥有。
 - [ ] 压缩 CPU 时间与区块生成瓶颈 profiling。
 - [ ] 保存 IO 异步化与写合并，保持崩溃恢复一致性。
 
@@ -510,9 +524,14 @@
 
 #### E4. 工程质量与文档
 
-- [ ] 清理过期的“未实现”注释，以当前实现为准。
-- [ ] 每个 PR 保持 `gofmt`/`go vet`/定向测试/benchmark 记录。
-- [ ] 文档同步：TODO、VANILLA_DIFF、PERFORMANCE、AI_ARCH、README。
+- [~] 清理过期的“未实现”注释，以当前实现为准：本轮已修正
+      patrol 队长旗帜、Allay DATA_CAN_DUPLICATE、AlterGround、Axolotl/
+      Mooshroom 变体与 /data 注释；其余代码注释仍按已知限制逐项核对。
+- [~] 每个 PR 保持 `gofmt`/`go vet`/定向测试/benchmark 记录：本轮已运行
+      gofmt、go vet、定向测试/race 与协议写基准。
+- [~] 文档同步：TODO、VANILLA_DIFF、PERFORMANCE、AI_ARCH、README：
+      本轮同步 NEXT_TODO/TODO/VANILLA_DIFF/PERFORMANCE/todo-ai；AI_ARCH 与
+      README 只在接口或部署变化时更新。
 - [x] 保持 `scripts/check_docs_links.py` 与测试分组检查通过：已将文档链接检查
       加入 CI checks（`python3 scripts/check_docs_links.py`），本地与测试分组
       完整性检查均通过。

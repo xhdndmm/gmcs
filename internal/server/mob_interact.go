@@ -334,6 +334,7 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	snowPumpkinDrop := false
 	shearDamaged := false
 	mooshroomSheared := false
+	mooshroomVariant := uint8(0)
 	var mooshroomID int32
 	var mooshroomName string
 	var mooshroomNameVisible bool
@@ -460,6 +461,7 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 		m.Dead = true
 		delete(s.mobs, m.ID)
 		mooshroomSheared = true
+		mooshroomVariant = m.MooshroomVariant
 		mooshroomID = m.ID
 		mooshroomName, mooshroomNameVisible = m.CustomName, m.CustomNameVisible
 		mooshroomYaw, mooshroomPitch = m.Yaw, m.Pitch
@@ -610,9 +612,13 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 			cow.Yaw = mooshroomYaw
 			cow.Pitch = mooshroomPitch
 		})
-		// 原版哞菇固定掉落 5 个红蘑菇（gmcs 只建模红色变体）。
+		// 原版根据变体掉落 5 个对应颜色蘑菇。
+		mushroom := "minecraft:red_mushroom"
+		if mooshroomVariant == 1 {
+			mushroom = "minecraft:brown_mushroom"
+		}
 		for i := 0; i < 5; i++ {
-			s.spawnMobLootItem(dim, x, y, z, "minecraft:red_mushroom", 1)
+			s.spawnMobLootItem(dim, x, y, z, mushroom, 1)
 		}
 	}
 	if shearDamaged && player.gameModeID() != uint8(config.GameModeCreative) {

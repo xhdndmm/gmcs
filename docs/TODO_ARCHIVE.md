@@ -1,6 +1,6 @@
 # TODO 归档：已完成批次
 
-> 本文件是 [TODO.md](TODO.md) 的已完成工作归档，保存编号 `1.1`–`1.78` 的
+> 本文件是 [TODO.md](TODO.md) 的已完成工作归档，保存编号 `1.1`–`1.79` 的
 > 批次记录与早期功能明细。**当前可执行工作不在这里**：路线图、待完成项与
 > 已知限制见 [TODO.md](TODO.md)。
 >
@@ -19,6 +19,7 @@
 
 | 编号 | 主题 | 日期 |
 | --- | --- | --- |
+| [1.79](#179-功能工程残余2026-12-19) | 功能/工程残余（2026-12-19） | 2026-12-19 |
 | [1.78](#178-要塞末地传送门框架修正2026-12-13) | 要塞末地传送门框架修正（2026-12-13） | 2026-12-13 |
 | [1.77](#177-p2-ai战斗四项2026-12-13) | P2 AI/战斗四项（2026-12-13） | 2026-12-13 |
 | [1.76](#176-音效粒子二十项2026-12-13) | 音效/粒子二十项（2026-12-13） | 2026-12-13 |
@@ -102,6 +103,28 @@
 
 > 编号 1.47 在历史批次中从未使用（空缺）；为不破坏历史引用，其余编号
 > 保持原样，未重新编号。
+
+## 1.79 功能/工程残余（2026-12-19）
+
+- **C4 /data**：补齐 `/data modify` 的 `prepend`、`insert <下标>` 与
+  `from` 形式；实体 Tags 保持列表顺序，越界/负数/不支持路径明确报错
+  （`TestDataModifyTagsPrependInsertAndFrom`）。
+- **C3 变体**：Axolotl 自然生成 4 种非蓝变体、繁殖 1/1200 蓝色或随机
+  继承父母、元数据索引 17 与桶往返同步；Mooshroom 红/棕 1/1024 翻转、
+  父母继承、剪取对应蘑菇、元数据/持久化；Llama 强度遗传；新增
+  `TestBreedingVariantInheritanceRules`、
+  `TestAxolotlMooshroomVariantMetadataAndPersistence`、
+  `TestAxolotlBucketVariantSync`；更新 `ai_trace.golden` 两个 Axolotl
+  场景（自然生成变体消费一次随机数）。
+- **E1/E2**：`WritePacketWithCompression` 移除中间 frame 复制（同步写
+  路径栈前缀 + 池化压缩缓冲）；`sessionOutput` 溢出批次复用批次缓冲
+  （`appendSpill`），见 `PERFORMANCE.md`。
+- **D5/E4**：更新 `todo-ai.md`、清理巡逻队长/Allay/AlterGround/变体/
+  `/data` 过期注释，同步 NEXT_TODO/TODO/VANILLA_DIFF/PERFORMANCE。
+
+验证：定向 server/protocol/worldgen 测试、WSL `-race` 定向测试、
+`go vet`、`test-groups.py --verify`、`check_docs_links.py` 通过；
+`TestMobAITrace` 更新 golden 后通过。
 
 ## 1.78 要塞末地传送门框架修正（2026-12-13）
 

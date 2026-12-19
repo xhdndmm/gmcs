@@ -213,7 +213,8 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, world *featureWorld,
 			if decorator.provider == nil {
 				continue
 			}
-			// AlterGroundDecorator（fcp）：未实现单独分支会错误复用 POG。
+			// AlterGroundDecorator 与 place_on_ground 不同：只替换草/泥土列，
+			// 并在命中列上方按 provider 采样（见 fcp 反编译）。
 			logs := r.treeLogPositions(chunk, world, configuration, x, y, z, height)
 			if len(logs) == 0 {
 				continue

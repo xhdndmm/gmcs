@@ -2271,9 +2271,19 @@ func mobMetadataPackets(m *mob) [][]byte {
 				m.ID, protocol.EntityMetadataPoseIndex, frogTonguePoseUsing))
 		}
 	}
-	if m.Kind == mobAxolotl && m.AxolotlPlayingDead {
-		packets = append(packets, protocol.EncodeEntityMetadataBool(
-			m.ID, protocol.EntityMetadataAxolotlPlayingDeadIndex, true))
+	if m.Kind == mobAxolotl {
+		// Axolotl.DATA_VARIANT_ID（索引 17，VarInt 枚举序号 0–4）。
+		packets = append(packets, protocol.EncodeEntityMetadataVarInt(
+			m.ID, protocol.EntityMetadataAxolotlVariantIndex, int32(m.AxolotlVariant)))
+		if m.AxolotlPlayingDead {
+			packets = append(packets, protocol.EncodeEntityMetadataBool(
+				m.ID, protocol.EntityMetadataAxolotlPlayingDeadIndex, true))
+		}
+	}
+	if m.Kind == mobMooshroom {
+		// MushroomCow.DATA_TYPE_ID（索引 17，VarInt 枚举序号 0 red/1 brown）。
+		packets = append(packets, protocol.EncodeEntityMetadataVarInt(
+			m.ID, protocol.EntityMetadataMooshroomVariantIndex, int32(m.MooshroomVariant)))
 	}
 	if m.Kind == mobEnderman && m.CarriedBlock != 0 {
 		// 迟到跟踪的玩家需要当前 DATA_CARRY_STATE（索引 16）。
@@ -2788,6 +2798,10 @@ func (s *Server) addMobSpawnWithPandaGenes(dim world.Dimension, kind mobKind, x,
 	s.rollMobEquipment(m)
 	if kind == mobFrog {
 		m.FrogVariant = s.frogVariantAt(dim, x, z)
+	}
+	if kind == mobAxolotl {
+		// Axolotl.finalizeSpawn 的生成组数据只从 4 种非蓝色变体随机。
+		m.AxolotlVariant = uint8(s.nextRandom() % 4)
 	}
 	if kind == mobSalmon {
 		// Salmon.finalizeSpawn：small 30 / medium 50 / large 15（默认 medium）。

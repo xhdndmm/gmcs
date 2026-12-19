@@ -1428,10 +1428,12 @@ type mob struct {
 	// （0 表示无目标），对应原版 axolotl_always_hostiles / hunt_targets。
 	AxolotlTargetID int32
 	// AxolotlVariant 是美西螈变体（0 lucy、1 wild、2 gold、3 cyan、4 blue）。
-	// 原版在 Axolotl.finalizeSpawn 的生成组数据里从 5 种变体随机选取；
-	// 当前生成路径还没随机（自然生成固定为 0 lucy），只由美西螈桶
-	// 收起/释放往返这个值。
+	// 原版自然生成只在 4 种非蓝色变体中随机；繁殖时若随机 1/1200 命中则
+	// 生成蓝色变体，否则随机继承父母之一；桶收起/释放保留并同步该值。
 	AxolotlVariant uint8
+	// MooshroomVariant 是哞菇变体（0 red、1 brown）；默认红色，繁殖/剪取
+	// 按原版 MushroomCow 规则继承或掉落对应蘑菇。
+	MooshroomVariant uint8
 	// BeeNectar/BeeStay/BeeCooldown/BeeTarget* 是蜜蜂授粉与归巢状态。
 	// BeeTarget 为花朵或蜂巢坐标；BeeStay 表示在蜂巢内停留的剩余 tick。
 	BeeNectar   bool
@@ -2594,6 +2596,53 @@ type pendingPandaBirth struct {
 type pendingPandaDrop struct {
 	dim     world.Dimension
 	x, y, z float64
+}
+
+// axolotlOffspringVariant 复刻原版 Axolotl.getBreedOffspring：
+// 先以 1/1200 概率直接产出蓝色变体，否则按 50% 随机继承母亲或父亲的
+// 当前变体（母亲变体字段由调用方传入的 m 提供）。
+func (s *Server) axolotlOffspringVariant(mother, father *mob) uint8 {
+	if s.nextRandom()%1200 == 0 {
+		_ = s.nextRandom() // 原版 b(random) 从单元素集合随机抽取，仍消费一次随机数
+		return axolotlVariantBlue
+	}
+	if s.nextRandom()&1 == 0 {
+		return mother.AxolotlVariant
+	}
+	return father.AxolotlVariant
+}
+
+// mooshroomOffspringVariant 复刻原版 MushroomCow.getOffspringVariant：
+// 双亲同色时以 1/1024 概率翻转为另一色，否则按 50% 继承任一亲代。
+func (s *Server) mooshroomOffspringVariant(mother, father *mob) uint8 {
+	a, b := mother.MooshroomVariant, father.MooshroomVariant
+	if a == b && s.nextRandom()%1024 == 0 {
+		if a == 1 {
+			return 0
+		}
+		return 1
+	}
+	if s.nextRandom()&1 == 0 {
+		return a
+	}
+	return b
+}
+
+// llamaOffspringStrength 复刻原版 Llama.getBreedOffspring 的强度遗传：
+// strength = uniform(1..max(父母强度))，另有 3% 概率再 +1，最终夹到 1..5。
+func (s *Server) llamaOffspringStrength(mother, father *mob) int {
+	parentMax := max(mother.LlamaStrength, father.LlamaStrength)
+	if parentMax < 1 {
+		parentMax = 1
+	}
+	if parentMax > 5 {
+		parentMax = 5
+	}
+	strength := s.nextInt(parentMax) + 1
+	if s.nextRandomFloat24() < 0.03 {
+		strength++
+	}
+	return min(max(strength, 1), 5)
 }
 
 // pandaGeneFromRoll 复刻原版 Panda.Gene.getRandom：先 nextInt(16)，
@@ -3978,10 +4027,19 @@ func (s *Server) tickMobs(players []*session) {
 								dim: m.Dim, x: birthX, y: m.Y, z: birthZ, main: main, hidden: hidden,
 							})
 						} else {
-							births = append(births, pendingBirth{
+							birth := pendingBirth{
 								dim: m.Dim, kind: m.Kind,
 								x: birthX, y: m.Y, z: birthZ,
-							})
+							}
+							switch m.Kind {
+							case mobAxolotl:
+								birth.axolotlVariant = s.axolotlOffspringVariant(m, partner)
+							case mobMooshroom:
+								birth.mooshroomVariant = s.mooshroomOffspringVariant(m, partner)
+							case mobLlama, mobTraderLlama:
+								birth.llamaStrength = s.llamaOffspringStrength(m, partner)
+							}
+							births = append(births, birth)
 						}
 						ageUps = append(ageUps,
 							pendingPacket{dim: m.Dim, packet: protocol.EncodeEntityEvent(m.ID, protocol.EntityEventLove), x: m.X, z: m.Z},
@@ -4436,7 +4494,24 @@ func (s *Server) tickMobs(players []*session) {
 		s.explode(explosion.dim, explosion.x, explosion.y, explosion.z, radius, power, "Creeper", explosion.charged)
 	}
 	for _, birth := range births {
-		child := s.addMob(birth.dim, birth.kind, birth.x, birth.y, birth.z)
+		var configure func(*mob)
+		switch birth.kind {
+		case mobAxolotl:
+			variant := birth.axolotlVariant
+			configure = func(child *mob) { child.AxolotlVariant = variant }
+		case mobMooshroom:
+			variant := birth.mooshroomVariant
+			configure = func(child *mob) { child.MooshroomVariant = variant }
+		case mobLlama, mobTraderLlama:
+			strength := birth.llamaStrength
+			configure = func(child *mob) { child.LlamaStrength = strength }
+		}
+		var child *mob
+		if configure != nil {
+			child = s.addMobSpawnConfigured(birth.dim, birth.kind, birth.x, birth.y, birth.z, 0, false, configure)
+		} else {
+			child = s.addMob(birth.dim, birth.kind, birth.x, birth.y, birth.z)
+		}
 		if child == nil {
 			continue
 		}

@@ -3939,3 +3939,27 @@ bash scripts/bench-baseline.sh 1
 
 `BenchmarkGenerateChunk` 首次运行包含测试内一次性初始化/冷缓存成本；本表
 仅作为本机基线记录，后续性能改动使用同一命令补优化前后对比。
+
+### 阶段 E1/E2：协议写与输出溢出缓冲（2026-12-19）
+
+本轮在不改变协议字节与队列顺序的前提下做两项低风险分配优化：
+
+- `protocol.WritePacketWithCompression` 同步写路径不再构造中间的完整
+  `frame` 切片：VarInt 前缀在栈上编码，压缩负载直接写入调用方 writer，
+  复用既有压缩缓冲池；`CompressPacketFrame` 的共享帧返回语义保持不变。
+- `sessionOutput.loop` 从溢出缓冲取消息时直接追加到循环复用的批次切片
+  （`appendSpill`），不再每批分配临时 `[]outboundMessage`；溢出 FIFO
+  顺序由 `TestSessionOutputSpillKeepsOrder` 继续覆盖。
+
+同机基准（Windows amd64，Intel i5-10210U，Go 1.27.5，
+`go test ./internal/protocol -run '^$' -bench BenchmarkWritePacketWithCompression
+-benchmem -benchtime=1000x`）：
+
+| 版本 | ns/op | B/op | allocs/op | 说明 |
+| --- | ---: | ---: | ---: | --- |
+| 优化前 | 121,247–118,430 | 1,299 | 1 | 中间 frame 切片 |
+| 优化后 | 121,247 | 1,099 | 1 | 栈上前缀 + 池化压缩缓冲 |
+
+注：zlib 首次初始化仍有一次分配，计时受 Windows 抖动影响；本记录仅说明
+移除中间 frame 复制后每包分配字节下降，不声称吞吐提升。E1 的完整 region
+worker、零拷贝队列与 E2 的 AI/寻路分区并行仍待后续 profile 驱动推进。

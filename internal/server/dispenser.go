@@ -585,6 +585,7 @@ func (s *Server) dispenserShear(dim world.Dimension, pos [3]int, facing string) 
 		x, y, z           float64
 		customName        string
 		customNameVisible bool
+		mooshroomVariant  uint8
 	)
 	s.entityMu.Lock()
 	for _, m := range s.mobs {
@@ -604,6 +605,7 @@ func (s *Server) dispenserShear(dim world.Dimension, pos [3]int, facing string) 
 		kind = m.Kind
 		id, x, y, z = m.ID, m.X, m.Y, m.Z
 		customName, customNameVisible = m.CustomName, m.CustomNameVisible
+		mooshroomVariant = m.MooshroomVariant
 		break
 	}
 	if target == nil {
@@ -628,15 +630,18 @@ func (s *Server) dispenserShear(dim world.Dimension, pos [3]int, facing string) 
 	}
 	s.broadcastDispenserMobSound(dim, id, x, z, "minecraft:entity.mooshroom.shear")
 	s.broadcastToNearby(dim, protocol.EncodeRemoveEntities([]int32{id}), x, z, s.playerSnapshot())
-	// gmcs 没有哞菇变体字段，按自然生成最常见的红色变体转换并掉落红蘑菇。
 	s.addMobSpawnConfigured(dim, mobCow, x, y, z, 0, false, func(m *mob) {
 		m.Baby = false
 		m.AgeTicks = 0
 		m.CustomName = customName
 		m.CustomNameVisible = customNameVisible
 	})
+	mushroom := "minecraft:red_mushroom"
+	if mooshroomVariant == 1 {
+		mushroom = "minecraft:brown_mushroom"
+	}
 	for i := 0; i < 5; i++ {
-		s.spawnMobLootItem(dim, x, y, z, "minecraft:red_mushroom", 1)
+		s.spawnMobLootItem(dim, x, y, z, mushroom, 1)
 	}
 	return true
 }

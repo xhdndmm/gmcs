@@ -621,7 +621,10 @@ Java HashSet 上下文顺序及复杂树干/树叶/装饰器已按反编译对�
       6000 tick 冷却、幼年成长/喂食加速与 8 格同类成年跟随已接入
       （`TestBreedTwoCowsSpawnsBaby`、`TestFeedBabyCowSpeedsGrowth`、
       `TestBabyFollowsParent`、`TestBreedPartnerPriorityFilters`）；熊猫双基因
-      继承与猪灵/疣猪兽幼年变体已有测试，其余物种完整变体表与目标优先级仍待。
+      继承、猪灵/疣猪兽幼年变体，以及 Axolotl 蓝色 1/1200 与父母随机、
+      Mooshroom 红/棕 1/1024 翻转与父母随机、Llama 强度
+      uniform(1..max)+3%+1 已实现并测试；Cat/Wolf/Cow 等 Holder 变体
+      完整表与更细目标优先级仍待。
 - [~] 坐骑/乘客/载具与 AI 的互斥和清理路径：死亡坐骑会在下一 Tick
       解除乘客、清零 `mountedVehicle` 并同步一次 Set Passengers；
       测试 `TestPigDeathDismountsRider`。更多载具组合与断线竞态仍待审计。
@@ -784,7 +787,9 @@ Java HashSet 上下文顺序及复杂树干/树叶/装饰器已按反编译对�
       `/locate structure`、`/tag`、`/scoreboard`（含 setdisplay 与 players
       operation）、`/team` 基础已实现；实体与容器 `Items`/`LootTable` 写路径
       已接入，自动 criteria 已有 `TestScoreboardAutoCriteria*` 等测试，嵌套
-      路径已有 `TestDataNested*`；完整任意 NBT 路径与完整 Brigadier 参数仍待补齐
+      路径已有 `TestDataNested*`；`/data modify` 的 `prepend`/`insert <下标>`/`from` 已补齐
+      （实体 Tags 列表保持顺序，越界/负数明确报错）；Inventory/Items
+      列表顺序与任意实体 NBT 字段写入、完整 Brigadier 参数仍待补齐
 - [x] 权限节点/OP 等级与命令树过滤保持一致：`commands.go` 的 `opLevel`/`permissionIndex`/命令树过滤已有 `TestNodePermissions`、`TestOpLevels` 覆盖；新增 `TestCommandPermissionContract` 逐条校验命令表、命令树与拒绝消息。
 - [x] 命令错误消息与权限拒绝无副作用：`TestCommandErrorMessages` 覆盖 execute/data/scoreboard/team/gamemode/difficulty/worldborder 错误路径，`TestCommandPermissionDenialNoSideEffect` 验证无权限不修改方块。
 - [~] 聊天会话公钥包/消息签名链/确认窗口服务端测试已接入
@@ -1138,8 +1143,9 @@ Java HashSet 上下文顺序及复杂树干/树叶/装饰器已按反编译对�
       show_text/show_item/show_entity 已支持；更深层的 NBT 类型仍待。
 - [~] `/data merge|modify|remove`：实体 Tags/Health/FoodLevel/Saturation/
       Pos/Rotation 与方块容器 `Items`/`LootTable` 基础路径已接入
-      （`TestDataMutationTagsAndHealth`、`TestDataBlockMutation`）；任意 NBT
-      路径与物品组件仍未覆盖；`/data get` 已支持嵌套 Compound 和数组下标
+      （`TestDataMutationTagsAndHealth`、`TestDataBlockMutation`）；
+      `prepend`/`insert`/`from` 已接入 `TestDataModifyTagsPrependInsertAndFrom`；
+      Inventory/Items 列表顺序、任意 NBT 路径与物品组件仍未覆盖；`/data get` 已支持嵌套 Compound 和数组下标
       （如 `profile.properties[0].value`）；`/summon` 已支持常用复合 NBT
       （含引号/逗号与显示实体/Mannequin 字段），更完整的任意路径仍待。
 - [~] 命令参数不是完整 Brigadier：引号、目标选择器、部分参数类型、结构定位仍待补；
@@ -1181,7 +1187,7 @@ Java HashSet 上下文顺序及复杂树干/树叶/装饰器已按反编译对�
 
 | 文件 | 标记行 | 当前判断 |
 | --- | ---: | --- |
-| `internal/server/commands_data_mutate.go` | 12 | 任意 NBT 路径、`prepend/insert`、部分方块实体/物品/Mannequin/ArmorStand 字段仍明确拒绝 |
+| `internal/server/commands_data_mutate.go` | 12 | 实体 Tags 已支持 `prepend/insert/from`；Inventory/Items 列表顺序与任意 NBT 路径、部分方块实体/物品/Mannequin/ArmorStand 字段仍明确拒绝 |
 | `internal/server/entity.go` | 4 | GameEvent.EAT 等振动未接入、部分动画/客户端行为为近似；可能混有过期注释 |
 | `internal/server/containers_part2.go` | 3 | `slotPicker/slotPlacer/slotLimiter` 的 nil 回退说明，属接口注释，不是独立功能缺口 |
 | `internal/world/vanilla/density.go` | 3 | 未实现密度节点会 panic；属真实缺口，错误路径保守 |
@@ -2128,6 +2134,7 @@ Java HashSet 上下文顺序及复杂树干/树叶/装饰器已按反编译对�
 
 | 编号 | 主题 | 日期 |
 | --- | --- | --- |
+| 1.79 | 功能/工程残余：/data prepend/insert、繁殖变体、E1/E2 缓冲与注释清理 | 2026-12-19 |
 | 1.78 | 要塞末地传送门框架修正 | 2026-12-13 |
 | 1.77 | P2 AI/战斗四项 | 2026-12-13 |
 | 1.76 | 音效/粒子二十项 | 2026-12-13 |

@@ -940,3 +940,11 @@
 - D4：Warden 穿墙声波、Breeze 贴身跳跃测试；鱼群
   `FollowFlockLeaderGoal` 聚合/11 格解除/容量 4-5、Salmon 30/50/15 权重与
   `DATA_TYPE` 元数据（f86 测试）；其余复杂家族由既有测试 + D3 trace 索引。
+
+### 2026-12-19：D5 仓库文档与残余核对
+
+- D1–D4 的 Phase 4/5/6 迁移、legacy 清理与 trace/benchmark 状态已与仓库
+  代码和 `docs/NEXT_TODO.md` 对齐；本文件作为仓库内唯一维护副本，桌面副本
+  不在版本控制范围内。
+- 本次残余清理同时对齐了 Axolotl/Mooshroom 变体元数据与繁殖继承、Llama
+  强度遗传；AI 行为 trace 与既有 AI benchmark 基线未改变。

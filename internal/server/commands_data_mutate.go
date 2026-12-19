@@ -87,29 +87,45 @@ func (s *Server) handleDataMutation(player *session, source commandSource, field
 		player.tryWrite(protocol.EncodeSystemChat("已移除实体数据。"))
 	case "modify":
 		if len(fields) < 6 {
-			player.tryWrite(protocol.EncodeSystemChat("用法：/data modify entity <目标> <路径> <set|append|merge> <值> | <操作> from entity|block ..."))
+			player.tryWrite(protocol.EncodeSystemChat("用法：/data modify entity <目标> <路径> <set|append|prepend|merge|insert> ..."))
 			return true
 		}
 		operation := strings.ToLower(fields[4])
-		if operation != "set" && operation != "append" && operation != "merge" {
+		insertIndex := -1
+		valueIndex := 5
+		switch operation {
+		case "set", "append", "prepend", "merge":
+		case "insert":
+			if len(fields) < 7 {
+				player.tryWrite(protocol.EncodeSystemChat("用法：/data modify entity <目标> <路径> insert <下标> <值>"))
+				return true
+			}
+			parsed, err := strconv.Atoi(fields[5])
+			if err != nil || parsed < 0 {
+				player.tryWrite(protocol.EncodeSystemChat("插入下标无效：" + fields[5]))
+				return true
+			}
+			insertIndex = parsed
+			valueIndex = 6
+		default:
 			player.tryWrite(protocol.EncodeSystemChat("不支持的 /data modify 操作：" + fields[4]))
 			return true
 		}
-		value := fields[5]
+		value := fields[valueIndex]
 		if strings.EqualFold(value, "from") {
 			// 原版 DataCommands.modify 的 from 形式：
 			// /data modify entity <目标> <路径> <操作> from entity|block ...
-			resolved, err := s.commandDataModifySource(player, source, fields[5:])
+			resolved, err := s.commandDataModifySource(player, source, fields[valueIndex:])
 			if err != nil {
 				player.tryWrite(protocol.EncodeSystemChat(err.Error()))
 				return true
 			}
 			value = resolved
-		} else if len(fields) != 6 {
-			player.tryWrite(protocol.EncodeSystemChat("用法：/data modify entity <目标> <路径> <set|append|merge> <值>"))
+		} else if len(fields) != valueIndex+1 {
+			player.tryWrite(protocol.EncodeSystemChat("用法：/data modify entity <目标> <路径> <操作> <值>"))
 			return true
 		}
-		if err := s.setCommandEntityField(entity, fields[3], value, operation); err != nil {
+		if err := s.setCommandEntityFieldAt(entity, fields[3], value, operation, insertIndex); err != nil {
 			player.tryWrite(protocol.EncodeSystemChat(err.Error()))
 			return true
 		}
@@ -202,27 +218,43 @@ func (s *Server) handleDataBlockMutation(player *session, source commandSource, 
 		player.tryWrite(protocol.EncodeSystemChat("已移除方块实体数据。"))
 	case "modify":
 		if len(fields) < 8 {
-			player.tryWrite(protocol.EncodeSystemChat("用法：/data modify block <x> <y> <z> <路径> <set|append|merge> <值> | <操作> from entity|block ..."))
+			player.tryWrite(protocol.EncodeSystemChat("用法：/data modify block <x> <y> <z> <路径> <set|append|prepend|merge|insert> ..."))
 			return true
 		}
 		operation := strings.ToLower(fields[6])
-		if operation != "set" && operation != "append" && operation != "merge" {
+		insertIndex := -1
+		valueIndex := 7
+		switch operation {
+		case "set", "append", "prepend", "merge":
+		case "insert":
+			if len(fields) < 9 {
+				player.tryWrite(protocol.EncodeSystemChat("用法：/data modify block <x> <y> <z> <路径> insert <下标> <值>"))
+				return true
+			}
+			parsed, err := strconv.Atoi(fields[7])
+			if err != nil || parsed < 0 {
+				player.tryWrite(protocol.EncodeSystemChat("插入下标无效：" + fields[7]))
+				return true
+			}
+			insertIndex = parsed
+			valueIndex = 8
+		default:
 			player.tryWrite(protocol.EncodeSystemChat("不支持的 /data modify 操作：" + fields[6]))
 			return true
 		}
-		value := fields[7]
+		value := fields[valueIndex]
 		if strings.EqualFold(value, "from") {
-			resolved, err := s.commandDataModifySource(player, source, fields[7:])
+			resolved, err := s.commandDataModifySource(player, source, fields[valueIndex:])
 			if err != nil {
 				player.tryWrite(protocol.EncodeSystemChat(err.Error()))
 				return true
 			}
 			value = resolved
-		} else if len(fields) != 8 {
-			player.tryWrite(protocol.EncodeSystemChat("用法：/data modify block <x> <y> <z> <路径> <set|append|merge> <值>"))
+		} else if len(fields) != valueIndex+1 {
+			player.tryWrite(protocol.EncodeSystemChat("用法：/data modify block <x> <y> <z> <路径> <操作> <值>"))
 			return true
 		}
-		if err := applyBlockEntityField(&entity, fields[5], value, operation); err != nil {
+		if err := applyBlockEntityFieldAt(&entity, fields[5], value, operation, insertIndex); err != nil {
 			player.tryWrite(protocol.EncodeSystemChat(err.Error()))
 			return true
 		}
@@ -241,7 +273,8 @@ func (s *Server) handleDataBlockMutation(player *session, source commandSource, 
 //	from entity <目标> <路径> | from block <x> <y> <z> <路径>
 //
 // gmcs 把来源值重新送入现有的内联赋值路径，因此支持的操作与内联形式
-// 保持一致（set/append/merge）；prepend/insert 仍未实现。
+// 保持一致（set/append/prepend/merge/insert）；目前 insert/prepend 仅对
+// 实体 Tags 列表提供完整顺序语义，其余路径明确报错。
 func (s *Server) commandDataModifySource(player *session, source commandSource, fields []string) (string, error) {
 	if len(fields) < 4 || !strings.EqualFold(fields[0], "from") {
 		return "", fmt.Errorf("用法：from entity <来源> <路径> | from block <x> <y> <z> <路径>")
@@ -290,6 +323,19 @@ func (s *Server) commandDataModifySource(player *session, source commandSource, 
 }
 
 func applyBlockEntityField(entity *world.BlockEntity, path, value, action string) error {
+	return applyBlockEntityFieldAt(entity, path, value, action, -1)
+}
+
+func applyBlockEntityFieldAt(entity *world.BlockEntity, path, value, action string, insertIndex int) error {
+	if action == "prepend" || action == "insert" {
+		key, _, _, err := parseDataPathSegment(path)
+		if err != nil {
+			return err
+		}
+		if !strings.EqualFold(key, "tags") {
+			return fmt.Errorf("方块实体路径 %s 暂不支持 %s 操作", path, action)
+		}
+	}
 	key, index, rest, err := parseDataPathSegment(path)
 	if err != nil {
 		return err
@@ -964,8 +1010,15 @@ func (s *Server) removeCommandEntityIndexedField(entity commandEntity, path stri
 }
 
 func (s *Server) setCommandEntityField(entity commandEntity, key, value, action string) error {
+	return s.setCommandEntityFieldAt(entity, key, value, action, -1)
+}
+
+func (s *Server) setCommandEntityFieldAt(entity commandEntity, key, value, action string, insertIndex int) error {
 	normalizedKey := strings.ToLower(key)
 	if normalizedKey == "inventory" {
+		if action == "prepend" || action == "insert" {
+			return fmt.Errorf("Inventory 列表暂不支持 %s 操作", action)
+		}
 		return s.setCommandPlayerInventory(entity, value, action)
 	}
 	if strings.Contains(key, "[") {
@@ -1105,10 +1158,23 @@ func (s *Server) setCommandEntityField(entity commandEntity, key, value, action 
 				next = []string{scalar}
 			}
 		}
-		if action == "append" {
+		switch action {
+		case "append", "merge":
 			next = append(current, next...)
-		} else if action == "merge" {
-			next = append(current, next...)
+		case "prepend":
+			next = append(next, current...)
+		case "insert":
+			if insertIndex < 0 || insertIndex > len(current) {
+				return fmt.Errorf("Tags 插入下标超出范围：%d（有效范围 0–%d）", insertIndex, len(current))
+			}
+			combined := make([]string, 0, len(current)+len(next))
+			combined = append(combined, current[:insertIndex]...)
+			combined = append(combined, next...)
+			combined = append(combined, current[insertIndex:]...)
+			next = combined
+		case "set":
+		default:
+			return fmt.Errorf("Tags 不支持 %s 操作", action)
 		}
 		s.setEntityTags(entity.uuid, next)
 		return nil
