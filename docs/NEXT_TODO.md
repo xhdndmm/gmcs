@@ -16,13 +16,18 @@
 
 #### A1. 主仓库 PR #75 收尾
 
-- [ ] 跟踪 `xhdndmm/gmcs` PR #75 的 `checks`、`unit`、`race` 分片结果。
-- [ ] 若 CI 失败：按失败包/测试名使用 `scripts/rerun-tests.py` 区分 persistent 与 flaky；
-      persistent 失败必须修复并推送到 `fork/main`。
-- [ ] 处理评审意见；不绕过 branch protection，不直接修改主仓库 `main`。
-- [ ] 合并后同步 `docs/TODO.md` 中过期的 AI 阶段表述（例如旧「其余候选走 legacy」）。
+> 2026-12-19 核实：上游 `xhdndmm/gmcs` PR #75 已于 2026-12-18 **CLOSED，
+> 未 merged**；fork 的 AI 迁移/修复已通过 `ziyuan77-gev/gmcs` PR #80、#81
+> 合入 `fork/main`。因此原 A1 的“等待上游合并 PR #75”目标不再适用，
+> 保留此记录用于追溯，不把它继续当作可执行门禁。
 
-**验收**：PR #75 合并；`fork/main` 与 `origin/main` 对齐；文档无过期 AI 状态。
+- [!] 跟踪 `xhdndmm/gmcs` PR #75 的 `checks`、`unit`、`race` 分片结果。
+- [!] 若 CI 失败：按失败包/测试名使用 `scripts/rerun-tests.py` 区分 persistent 与 flaky；
+      persistent 失败必须修复并推送到 `fork/main`。
+- [x] 处理评审意见；不绕过 branch protection，不直接修改主仓库 `main`。
+- [x] 合并后同步 `docs/TODO.md` 中过期的 AI 阶段表述（PR #80/#81 已同步）。
+
+**验收**：上游 PR 状态已记录；fork 集成已完成；本文不再把上游合并作为未完成项。
 
 #### A2. 同一提交连续两次 Linux race 全量通过
 
