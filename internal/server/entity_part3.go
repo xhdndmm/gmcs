@@ -48,6 +48,12 @@ func (s *Server) respawnPlayer(player *session) {
 	if err := player.writePacket(protocol.EncodeRespawn(spawn, 0)); err != nil {
 		return
 	}
+	// Respawn 会让客户端重建玩家实体并清空 permissionLevel；重发 op 权限事件，
+	// 否则 OP 死亡重生后客户端会禁用 F3+F4 等管理员快捷操作。
+	if err := player.writePacket(protocol.EncodeEntityEvent(player.entityID,
+		playerPermissionLevelEvent(s.opLevel(player.name)))); err != nil {
+		return
+	}
 	if err := player.writePacket(s.difficultyPacket()); err != nil {
 		return
 	}

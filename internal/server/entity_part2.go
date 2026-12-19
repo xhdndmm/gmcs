@@ -1005,9 +1005,16 @@ func (s *Server) trySpawnMobCategory(players []*session, category mobCategoryCla
 			return
 		}
 	}
+	biomeName, biomeKnown := "", false
+	if dim == world.DimensionOverworld {
+		if biomeID, biomeOK := w.BiomeAt(blockX, blockZ); biomeOK {
+			biomeName, biomeKnown = registry.StaticEntryName("minecraft:worldgen/biome", int32(biomeID))
+		}
+	}
+	hostileBlockedByBiome := biomeKnown && biomeBlocksHostileSpawns(biomeName)
 	// 原版洞穴刷怪：主世界敌对生物不依赖地表光照，白天也会在洞穴内生成。
 	// 这里以一半概率优先尝试同一列下方的洞穴空间，失败后再走地表路径。
-	if dim == world.DimensionOverworld && !s.peaceful() &&
+	if dim == world.DimensionOverworld && !s.peaceful() && !hostileBlockedByBiome &&
 		(category == mobCategoryCount || category == mobCategoryMonster) && s.nextRandom()%2 == 0 {
 		if caveKind, caveKindOK := s.pickCaveHostileKind(); caveKindOK &&
 			s.naturalSpawnAllowed(dim, caveKind, counts, players) {
@@ -1038,20 +1045,18 @@ func (s *Server) trySpawnMobCategory(players []*session, category mobCategoryCla
 			}
 		}
 		if hostile && dim == world.DimensionOverworld {
-			if biomeID, biomeOK := w.BiomeAt(blockX, blockZ); biomeOK {
-				if biome, nameOK := registry.StaticEntryName("minecraft:worldgen/biome", int32(biomeID)); nameOK {
-					kind, ok = s.pickBiomeHostileKind(biome)
-				}
+			if biomeKnown && !hostileBlockedByBiome {
+				kind, ok = s.pickBiomeHostileKind(biomeName)
 			}
 		}
 		if !hostile && dim == world.DimensionOverworld {
-			if biomeID, biomeOK := w.BiomeAt(blockX, blockZ); biomeOK {
-				if biome, nameOK := registry.StaticEntryName("minecraft:worldgen/biome", int32(biomeID)); nameOK {
-					kind, ok = s.pickBiomePassiveKind(biome)
-				}
+			if biomeKnown {
+				kind, ok = s.pickBiomePassiveKind(biomeName)
 			}
 		}
-		if !ok {
+		// 黑名单群系（如 mushroom_fields 的 hostile 候选为空）禁止回退到通用池。
+		blocked := hostile && dim == world.DimensionOverworld && hostileBlockedByBiome
+		if !ok && !blocked {
 			kind, ok = s.pickSpawnKind(dim, hostile)
 		}
 	}
@@ -1337,6 +1342,13 @@ var biomeHostileMobs = map[string][]mobKind{
 	"minecraft:lush_caves":               {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
 	"minecraft:dripstone_caves":          {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
 	"minecraft:deep_dark":                {mobZombie, mobSkeleton, mobSpider, mobCreeper, mobEnderman},
+}
+
+// biomeBlocksHostileSpawns 报告群系是否在 hostile 表中显式列为空列表
+// （目前是 mushroom_fields）：这类群系禁止自然敌对生成，也不能回退通用池。
+func biomeBlocksHostileSpawns(biome string) bool {
+	kinds, ok := biomeHostileMobs[biome]
+	return ok && len(kinds) == 0
 }
 
 // pickBiomeHostileKind 按主世界群系权重挑选敌对生物；未列出的群系回退通用池。

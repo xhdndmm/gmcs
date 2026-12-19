@@ -773,6 +773,20 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 		}
 		return
 	}
+	// 非方块物品（喷溅药水、末影珍珠、雪球、食物、弓等）：原版
+	// ServerPlayerGameMode.useItemOn 在方块交互未消费后会回退到 Item.use；
+	// 这里必须进入 handleUseItem，否则玩家对着方块右键掷药水完全无反应。
+	if _, placeable := registry.BlockStateIDs[name]; !placeable {
+		if _, override := itemBlockOverrides[name]; !override {
+			// 投掷药水在瞄准方块时由 UseItemOn 走到这里；原版随后会调用
+			// Item.use。雪球等已有专门方块交互的物品不能无条件 fallback，
+			// 否则会在雪层满层等场景被误消耗。
+			if name == "minecraft:splash_potion" || name == "minecraft:lingering_potion" {
+				s.handleUseItem(player, use.Hand)
+				return
+			}
+		}
+	}
 	existing := w.BlockAtNoLoad(placeX, placeY, placeZ)
 	// 目标位置必须可替换：空气/水/岩浆，或属于 #minecraft:replaceable 的
 	// 方块（雪层、草、花等，放置会直接覆盖它们）。

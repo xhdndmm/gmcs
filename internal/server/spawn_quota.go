@@ -212,12 +212,15 @@ func (s *Server) withinMobSpawnDistance(dim world.Dimension, x, z float64, playe
 // mobCategorySpawnInterval 返回各类别的刷怪尝试间隔（tick）。
 //
 // 原版 ServerChunkCache.tickChunks 每个 tick 都尝试 MONSTER/AMBIENT/水生类别，
-// 只有被动动物（CREATURE）按 gameTime % 400 == 0 尝试。gmcs 把“每 tick”的
-// 类别退化为既有 spawnCheckInterval 的限流，但保留被动动物 400 tick 的差距：
-// 被动动物不会以 5 秒一次的频率尝试，两个类别也不会互相挤占同一次尝试。
+// 只有被动动物（CREATURE）按 gameTime % 400 == 0 尝试。gmcs 之前把怪物也限制为
+// 每 100 tick 才尝试一次，导致夜间几乎不刷怪；现在 MONSTER 按原版每 tick 尝试，
+// 其余旧限流类别保持原有近似。
 func mobCategorySpawnInterval(category mobCategoryClass) int {
 	if category == mobCategoryCreature {
 		return mobCreatureSpawnInterval
+	}
+	if category == mobCategoryMonster {
+		return 1
 	}
 	return spawnCheckInterval
 }

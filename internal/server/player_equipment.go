@@ -128,11 +128,19 @@ func (s *session) refreshEquipmentSnapshot() {
 			break
 		}
 	}
+	var attributePackets [][]byte
 	if changed {
 		s.equipSnapshot = current
 		s.equipPending = true
 		// 装备变化同时重建护甲/韧性属性修饰符；固定 ID 保证替换而非累积。
 		s.replaceEquipmentAttributeModifiersLocked(equipmentAttributeModifiers(&current))
+		// 装备属性修饰符（护甲/韧性/主手攻击）必须随装备变化同步给客户端，
+		// 否则客户端护甲条与属性缓存不会更新。
+		for _, id := range []attributeID{attrArmor, attrArmorToughness, attrAttackDamage} {
+			if packet := s.attributeUpdatePacketLocked(id); packet != nil {
+				attributePackets = append(attributePackets, packet)
+			}
+		}
 	}
 	// 呼吸附魔影响氧气上限：与装备快照一起更新（Tick 线程只读）。
 	if level := enchantLevel(current[protocol.EquipmentHead], enchants().respiration); level > 0 {
@@ -141,6 +149,9 @@ func (s *session) refreshEquipmentSnapshot() {
 		s.airCapacity.Store(maxPlayerAir)
 	}
 	s.stateMu.Unlock()
+	for _, packet := range attributePackets {
+		s.tryWrite(packet)
+	}
 }
 
 // equipmentSnapshot 返回当前装备快照（只读，不清除待广播标记）。

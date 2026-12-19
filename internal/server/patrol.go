@@ -9,6 +9,7 @@ import (
 
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
 
@@ -183,6 +184,15 @@ func (s *Server) patrolSpawnPosition(dim world.Dimension, px, pz float64) (float
 		ground, ok := gameWorld.GroundYLoaded(blockX, blockZ)
 		if !ok {
 			continue
+		}
+		// 原版蘑菇岛（mushroom_fields）禁止敌对自然生成，巡逻队也不能进入。
+		if dim == world.DimensionOverworld {
+			if biomeID, biomeOK := gameWorld.BiomeAt(blockX, blockZ); biomeOK {
+				if biome, nameOK := registry.StaticEntryName("minecraft:worldgen/biome", int32(biomeID)); nameOK &&
+					biome == "minecraft:mushroom_fields" {
+					continue
+				}
+			}
 		}
 		feetY := int(math.Floor(ground))
 		// GroundY 已保证下方存在非空气地面，这里再要求脚部与头部净空。
