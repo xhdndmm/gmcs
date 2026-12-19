@@ -515,11 +515,13 @@ y=23 为 stone（密度 -0.00127 被压力判成固体）；`-features=false
   （`smooth_basalt` 差 2,750、`calcite` 差 2,096，反向均为 0）→ 位置与数量
   都有偏差，尚未定位；
 - **`cave_air -> deepslate` 4,091**：gmcs 雕刻出的洞穴体积偏小（反向 0）；
-- **试炼密室（trial chambers）**：gmcs 未实现该结构，`tuff_bricks` 等方块
-  缺失；
+- **试炼密室（trial chambers）**：本节数字来自旧快照；当时 gmcs 尚未实现
+  该结构。2026-12-14 后已接入 trial_chambers jigsaw、模板池别名、
+  `tuff_bricks`/战利品/方块实体路径，旧“未实现”结论已过期；最新隔离残差
+  见 `docs/TODO.md` §P1-2 与 `docs/STRUCTURE_MATRIX.md`。
 - **海草/海带**：双向约 2k，仍是位置漂移。
 
-本批未修改地物顺序、晶洞与试炼密室实现。
+本批未修改地物顺序与晶洞；试炼密室已在后续批次接入，但本节仍是历史 128×128 快照数字。
 
 ## 9. 2026-12-14 晶洞与滴水石地物精确对齐
 

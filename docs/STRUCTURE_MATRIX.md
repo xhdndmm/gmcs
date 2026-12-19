@@ -19,7 +19,7 @@ vancmp 参数基准：
 
 | 家族 | 参考世界/区域 | 区块范围 | 残差 | 状态 |
 | --- | --- | --- | ---: | --- |
-| 村庄 plains | `refstruct/region/r.-5.2.mca` | (-136..-133, 73..76) | 1,735 / 1,572,864 | 部分；bell 已精确对齐（2026-12-09 模板空气修复后；旧 3,221） |
+| 村庄 plains | `refstruct/region/r.-5.2.mca` | (-136..-133, 73..76) | 13 / 1,572,864（隔离参考） | 布局已对齐；bell 已精确对齐（2026-12-09 模板空气修复后；旧 3,221） |
 | 矿洞 mineshaft | `refdefault/region/r.0.1.mca` | (8..11, 31..34) | 62,938 / 884,736 | 不可采信：参考世界含其他结构/地物，需专门结构参考 |
 | 试炼密室 trial_chambers | `refstruct/region/r.-5.2.mca` | (-130..-127, 69..72) | 0 / 0 | blocked：参考区块 status=structure_starts，不是 full |
 | 下界要塞 fortress | `refcurrent/world/DIM-1/region/r.-1.0.mca` | (-10..-7, 0..3) | 0 / 0 | blocked：参考区块未到 full |
@@ -48,7 +48,17 @@ vancmp 参数基准：
 街道 `crossroad_03` 的旋转和模板包围盒。原版 `PoolElementStructurePiece` 在展开时使用
 扩展碰撞盒，在读取存档时从模板重建包围盒。
 
-在该默认参考上用 `-features=false -carvers=false -ore-veins=false -structures=true`
+> 2026-12-19 重新用官方 1.21.11、seed 4321、关闭群系地物/雕刻器/矿脉并
+> `tick freeze` 生成隔离参考后，残差复现为 **13 / 1,572,864**。同时把官方
+> 区块 NBT 的 174 个 `Children` 与 gmcs `StructureStart` 全量对比：模板名、
+> PosX/Y/Z、BB 尺寸、rotation 全部一致，回归见
+> `internal/world/vanilla/b4_village_full_layout_test.go`。
+> 13 处残差已拆分：2 处 FeaturePool oak 下方 dirt/grass、9 处 FeaturePool
+> `pile_hay` 位置、2 处 FeaturePool flower。jigsaw 布局/片段包围盒本身已不是
+> 当前残差来源；剩余问题在 `StructureStart.placeInChunk` 共享随机流下
+> template/processor/loot 与 FeaturePoolElement 的消费顺序。
+>
+> 在该默认参考上用 `-features=false -carvers=false -ore-veins=false -structures=true`
 测试 Beardifier，开启时 84,913 / 1,572,864，关闭时 92,616 / 1,572,864。
 两个数字都包含地物、雕刻器与矿脉的差异。用无结构底图和模板方块名筛选后，
 方块集合出入 92 处，另有 84,723 处因底图不一致而跳过。村庄隔离参考仍需复跑。
