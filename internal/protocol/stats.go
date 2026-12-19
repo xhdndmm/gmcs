@@ -63,6 +63,7 @@ const (
 	CustomStatTradedWithVillager  int32 = 37
 	CustomStatEatCakeSlice        int32 = 38
 	CustomStatEnchantItem         int32 = 54
+	CustomStatSleepInBed          int32 = 59
 	CustomStatBellRing            int32 = 70
 	CustomStatRaidTrigger         int32 = 71
 	CustomStatRaidWin             int32 = 72
@@ -96,6 +97,7 @@ var customStatEntries = []struct {
 	{CustomStatTradedWithVillager, "minecraft:traded_with_villager"},
 	{CustomStatEatCakeSlice, "minecraft:eat_cake_slice"},
 	{CustomStatEnchantItem, "minecraft:enchant_item"},
+	{CustomStatSleepInBed, "minecraft:sleep_in_bed"},
 	{CustomStatBellRing, "minecraft:bell_ring"},
 	{CustomStatRaidTrigger, "minecraft:raid_trigger"},
 	{CustomStatRaidWin, "minecraft:raid_win"},

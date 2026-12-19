@@ -45,6 +45,9 @@ func TestBedOccupiedSyncOnSleepAndWake(t *testing.T) {
 	if !player.isSleeping() {
 		t.Fatal("玩家未进入睡眠状态")
 	}
+	if got := player.statValue(protocol.StatTypeCustom, protocol.CustomStatSleepInBed); got != 1 {
+		t.Fatalf("sleep_in_bed = %d, want 1", got)
+	}
 	if got := w.BlockAt(x, y, z); got != foot-2 {
 		t.Fatalf("脚格 occupied 状态 = %d，want %d", got, foot-2)
 	}

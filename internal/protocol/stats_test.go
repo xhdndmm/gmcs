@@ -62,6 +62,7 @@ func TestF35StatsCustomStatNames(t *testing.T) {
 		{CustomStatTradedWithVillager, "minecraft:traded_with_villager"},
 		{CustomStatEatCakeSlice, "minecraft:eat_cake_slice"},
 		{CustomStatEnchantItem, "minecraft:enchant_item"},
+		{CustomStatSleepInBed, "minecraft:sleep_in_bed"},
 		{CustomStatBellRing, "minecraft:bell_ring"},
 		{CustomStatRaidTrigger, "minecraft:raid_trigger"},
 		{CustomStatRaidWin, "minecraft:raid_win"},
