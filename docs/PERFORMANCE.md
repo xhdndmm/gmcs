@@ -3917,3 +3917,25 @@ go test ./internal/server -run TestTickLatencyPlayerMatrix -count=1 -v
 
 这是开发机上的一次运行记录，用于回归量级参考；测试断言仅防止 P99 超过
 1 秒的数量级回退，不将绝对阈值作为 CI 性能门禁。
+
+#### 固定入口基线（2026-12-19）
+
+环境：Windows amd64，Intel i5-10210U @ 1.60GHz，Go 1.27.5。命令：
+
+```bash
+bash scripts/bench-baseline.sh 1
+```
+
+| Benchmark | ns/op | B/op | allocs/op |
+| --- | ---: | ---: | ---: |
+| `BenchmarkGenerateChunk` | 1,041,022,300 | 206,454,048 | 307,485 |
+| `BenchmarkGenerateChunkWarm` | 31,769,573 | 3,404,896 | 16,192 |
+| `BenchmarkEncodeChunkPayload` | 39,634 | 106,496 | 1 |
+| `BenchmarkSaveChunkPayload` | 15,344,515 | 33,429 | 47 |
+| `BenchmarkLoadChunkPayload` | 133,619 | 43,535 | 19 |
+| `BenchmarkServerTick` | 140,098 | 347 | 1 |
+| `BenchmarkServerTickManyPlayers` | 462,083 | 5,976 | 46 |
+| `BenchmarkEntityTracking` | 5,020 | 0 | 0 |
+
+`BenchmarkGenerateChunk` 首次运行包含测试内一次性初始化/冷缓存成本；本表
+仅作为本机基线记录，后续性能改动使用同一命令补优化前后对比。

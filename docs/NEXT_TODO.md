@@ -80,7 +80,9 @@
       `CompressP50/P95/P99Nanos` 与 `CompressInputBytes/OutputBytes`；首次
       编码压缩时计时，命中帧缓存不重复计入。回归：
       `TestMetricsCompressionStats`、`TestCompressPercentilesRingWrap`。
-- [ ] 用固定入口 `scripts/bench-baseline.sh` 记录同机前后数据。
+- [x] 用固定入口 `scripts/bench-baseline.sh 1` 记录本机当前基线（2026-12-19，
+      Windows amd64 / i5-10210U / Go 1.27.5，见 `docs/PERFORMANCE.md` 阶段 A6）；
+      后续重要改动需按同一入口补优化前后数据。
 - [ ] 每次重要改动写前后 benchmark，不以“应该更快”作为论据。
 
 **验收**：常见负载下 tick P99 无秒级尖峰；基准表可人工比较。
