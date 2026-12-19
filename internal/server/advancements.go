@@ -1563,6 +1563,7 @@ const (
 	advancementTriggerShotCrossbowName       = "minecraft:shot_crossbow"
 	advancementTriggerChanneledLightningName = "minecraft:channeled_lightning"
 	advancementTriggerEnchantItemName        = "minecraft:enchant_item"
+	advancementTriggerFilledBucketName       = "minecraft:filled_bucket"
 )
 
 // advancementGrantTriggerMatches 遍历预索引的某个触发器的条件，按 matches
@@ -1689,6 +1690,18 @@ func advancementChanneledLightningConditionsMatch(raw json.RawMessage, victims [
 		}
 	}
 	return true
+}
+
+// advancementTriggerFilledBucket 在玩家用桶收集流体/生物后授予 filled_bucket 条件。
+// 原版依据：CriteriaTriggers.FILLED_BUCKET 在 BucketItem/Bucketable 成功生成
+// 装满的桶物品堆栈时触发；conditions 形状与 consume_item 相同（item 谓词）。
+func advancementTriggerFilledBucket(server *Server, player *session, filled item.Stack) {
+	if filled.IsEmpty() {
+		return
+	}
+	advancementGrantTriggerMatches(server, player, advancementTriggerFilledBucketName, func(criterion advancementCriterion) bool {
+		return advancementConsumeItemConditionsMatch(criterion.Conditions, filled)
+	})
 }
 
 // advancementTriggerEnchantItem 在附魔台成功附魔后授予 enchant_item 条件。

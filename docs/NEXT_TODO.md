@@ -244,8 +244,9 @@
       三叉戟 throw/return/hit/hit_ground/riptide_1..3 音效测试；弩改为原版
       两段式装填/发射并建模 `minecraft:charged_projectiles` 组件
       （装填消耗弹药并持久化、再次使用发射；`TestC2Crossbow*`）。附魔台
-      `enchant_item` 进度触发（item/levels 条件）已接入并由
-      `TestC2AdvEnchantItemTrigger` 覆盖；物品生命周期统计
+      `enchant_item` 进度触发（item/levels 条件）与 `filled_bucket`
+      进度触发已接入并由 `TestC2AdvEnchantItemTrigger`、
+      `TestC2AdvFilledBucketTrigger` 覆盖；物品生命周期统计
       `broken/picked_up/dropped` 与 custom_stats `drop/enchant_item`
       （含记分板准则与物品注册表 ID 修复）由
       `TestStatsItemLifecycleBrokenPickedUpDropped`、

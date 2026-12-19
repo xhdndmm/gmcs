@@ -151,6 +151,7 @@ func (s *Server) tryUseBucket(player *session, w *world.World, use protocol.UseI
 			}
 			s.playBucketSound(dim, use.X, use.Y, use.Z, "minecraft:item.bucket.fill")
 			s.replaceHeldItemWithRemainder(player, filled)
+			advancementTriggerFilledBucket(s, player, item.Stack{ItemID: filled, Count: 1})
 			return true
 		}
 		if !isFluid || !info.source {
@@ -167,6 +168,7 @@ func (s *Server) tryUseBucket(player *session, w *world.World, use protocol.UseI
 		s.updateFluidsAround(dim, use.X, use.Y, use.Z)
 		s.playBucketSound(dim, use.X, use.Y, use.Z, bucketFillSound(info.name))
 		s.replaceHeldItemWithRemainder(player, filled)
+		advancementTriggerFilledBucket(s, player, item.Stack{ItemID: filled, Count: 1})
 		return true
 	}
 	// 美西螈桶：在点击面外侧的水面释放美西螈并变回空桶。
@@ -239,6 +241,7 @@ func (s *Server) tryBucketAxolotl(player *session, details protocol.InteractDeta
 	}
 	player.inventory.Set(handSlot, bucket)
 	player.syncInventorySlot(handSlot)
+	advancementTriggerFilledBucket(s, player, bucket)
 	return true
 }
 

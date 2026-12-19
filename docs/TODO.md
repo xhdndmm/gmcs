@@ -701,8 +701,9 @@ vancmp 参数：
 - [~] 三叉戟附魔：忠诚（命中后返回并保留附魔/组件）、引雷（雷暴命中生成
       指定位置闪电）、穿刺（对 `sensitive_to_impaling` 目标每级 +2.5）、
       激流（水中/雨中释放沿视线弹射且不消耗三叉戟）已接入；
-      新增 `channeled_lightning`、`shot_crossbow` 与附魔台 `enchant_item`
-      进度触发器（物品谓词/levels 区间，`TestC2AdvEnchantItemTrigger`）；
+      新增 `channeled_lightning`、`shot_crossbow`、附魔台 `enchant_item`
+      （物品谓词/levels 区间，`TestC2AdvEnchantItemTrigger`）与 `filled_bucket`
+      （`TestC2AdvFilledBucketTrigger`）进度触发器；
       物品生命周期统计 `broken/picked_up/dropped` 与 custom_stats
       `drop/enchant_item` 已接入并修复物品注册表统计 ID 解析
       （`TestStatsItemLifecycleBrokenPickedUpDropped`）；补齐
