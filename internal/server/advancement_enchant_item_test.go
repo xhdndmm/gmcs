@@ -9,6 +9,7 @@ import (
 
 	"gmcs/internal/config"
 	"gmcs/internal/item"
+	"gmcs/internal/protocol"
 )
 
 // TestC2AdvEnchantItemTrigger 验证附魔台成功附魔会触发 enchant_item：
@@ -76,5 +77,8 @@ func TestC2AdvEnchantItemTrigger(t *testing.T) {
 	}
 	if instance.advancementCompleted(player, "test:enchant_too_high") {
 		t.Fatal("成本 2 不应完成 levels.min=100 条件")
+	}
+	if got := player.statValue(protocol.StatTypeCustom, protocol.CustomStatEnchantItem); got != 1 {
+		t.Fatalf("custom enchant_item stat = %d, want 1", got)
 	}
 }

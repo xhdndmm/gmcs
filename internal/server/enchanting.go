@@ -16,7 +16,7 @@ package server
 // 9 附魔种子。
 //
 // 附魔的数值效果见 enchants.go（护甲减伤/近战/挖掘/掉落/耐久）。
-// 附魔进度 trigger（enchant_item）已接入；原版自定义统计中的附魔次数尚未接入。
+// 附魔进度 trigger（enchant_item）与 custom_stat `minecraft:enchant_item` 已接入。
 
 import (
 	"math"
@@ -640,7 +640,8 @@ func (s *Server) applyEnchantment(player *session, state *enchantingState, slot,
 	// F45：附魔台符文粒子只新增广播，不改变附魔结算。
 	s.playEnchantingGlyphParticlesF45(state)
 	// 原版 CriteriaTriggers.ENCHANTED_ITEM：在取走附魔结果时以附魔后物品和
-	// 本次等级成本触发。
+	// 本次等级成本触发；同时累加 custom_stat `minecraft:enchant_item`。
+	player.awardCustomStat(protocol.CustomStatEnchantItem, 1)
 	advancementTriggerEnchantItem(s, player, input, cost)
 }
 

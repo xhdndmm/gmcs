@@ -40,8 +40,8 @@ const (
 	StatTypeCustom   int32 = 8 // minecraft:custom
 
 	// CustomStat* 是 minecraft:custom_stat 注册表条目 ID 中 gmcs 实际累加的
-	// 子集（距离/跳跃/死亡）。其余原版自定义统计（play_time、leave_game、
-	// drop 等）尚未接入，收发两端都不会出现这些 ID。
+	// 子集（距离/跳跃/死亡/丢弃/附魔）。其余原版自定义统计（play_time、
+	// leave_game 等）尚未接入，收发两端都不会出现这些 ID。
 	CustomStatWalkOneCm           int32 = 6
 	CustomStatCrouchOneCm         int32 = 7
 	CustomStatSprintOneCm         int32 = 8
@@ -53,7 +53,9 @@ const (
 	CustomStatAviateOneCm         int32 = 19
 	CustomStatSwimOneCm           int32 = 20
 	CustomStatJump                int32 = 22
+	CustomStatDrop                int32 = 23
 	CustomStatDeaths              int32 = 31
+	CustomStatEnchantItem         int32 = 54
 )
 
 // customStatEntries 是已接入的自定义统计（注册表 ID → 资源位置），用于
@@ -74,7 +76,9 @@ var customStatEntries = []struct {
 	{CustomStatAviateOneCm, "minecraft:aviate_one_cm"},
 	{CustomStatSwimOneCm, "minecraft:swim_one_cm"},
 	{CustomStatJump, "minecraft:jump"},
+	{CustomStatDrop, "minecraft:drop"},
 	{CustomStatDeaths, "minecraft:deaths"},
+	{CustomStatEnchantItem, "minecraft:enchant_item"},
 }
 
 // CustomStatID 返回自定义统计资源位置对应的 minecraft:custom_stat 注册表 ID。

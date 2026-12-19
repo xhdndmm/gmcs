@@ -52,7 +52,9 @@ func TestF35StatsCustomStatNames(t *testing.T) {
 		{CustomStatAviateOneCm, "minecraft:aviate_one_cm"},
 		{CustomStatSwimOneCm, "minecraft:swim_one_cm"},
 		{CustomStatJump, "minecraft:jump"},
+		{CustomStatDrop, "minecraft:drop"},
 		{CustomStatDeaths, "minecraft:deaths"},
+		{CustomStatEnchantItem, "minecraft:enchant_item"},
 	}
 	for _, tc := range cases {
 		if id, ok := CustomStatID(tc.name); !ok || id != tc.id {

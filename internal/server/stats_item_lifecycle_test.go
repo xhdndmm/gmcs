@@ -68,11 +68,17 @@ func TestStatsItemLifecycleBrokenPickedUpDropped(t *testing.T) {
 	if got := player.statValue(protocol.StatTypeDropped, pickaxe.ItemID); got != 1 {
 		t.Fatalf("dropped stat after Q = %d, want 1", got)
 	}
+	if got := player.statValue(protocol.StatTypeCustom, protocol.CustomStatDrop); got != 1 {
+		t.Fatalf("custom drop stat after Q = %d, want 1", got)
+	}
 	two := pickaxe
 	two.Count = 2
 	instance.dropFromContainer(player, two)
 	if got := player.statValue(protocol.StatTypeDropped, pickaxe.ItemID); got != 3 {
 		t.Fatalf("dropped stat after container drop = %d, want 3", got)
+	}
+	if got := player.statValue(protocol.StatTypeCustom, protocol.CustomStatDrop); got != 3 {
+		t.Fatalf("custom drop stat after container drop = %d, want 3", got)
 	}
 
 	// 3) 拾取：在玩家位置生成掉落物并推进一帧 items tick。

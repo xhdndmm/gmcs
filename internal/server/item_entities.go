@@ -174,6 +174,7 @@ func (s *Server) dropItemFromPlayer(player *session, dropStack bool) {
 	if name, ok := registry.ItemName(dropped.ItemID); ok {
 		s.awardPlayerStat(player, statCategoryDropped, name, dropped.Count)
 	}
+	player.awardCustomStat(protocol.CustomStatDrop, dropped.Count)
 	stack.Count -= dropped.Count
 	player.inventory.Set(slot, stack)
 	player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), stack.AppendSlot(nil)))

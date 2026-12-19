@@ -246,8 +246,10 @@
       （装填消耗弹药并持久化、再次使用发射；`TestC2Crossbow*`）。附魔台
       `enchant_item` 进度触发（item/levels 条件）已接入并由
       `TestC2AdvEnchantItemTrigger` 覆盖；物品生命周期统计
-      `broken/picked_up/dropped`（含记分板准则与物品注册表 ID 修复）由
-      `TestStatsItemLifecycleBrokenPickedUpDropped` 覆盖。
+      `broken/picked_up/dropped` 与 custom_stats `drop/enchant_item`
+      （含记分板准则与物品注册表 ID 修复）由
+      `TestStatsItemLifecycleBrokenPickedUpDropped`、
+      `TestF35StatsCustomStatNames` 覆盖。
 - [x] 农业随机刻/蜜蜂授粉/骨粉/双格植物完整统计与测试：
       新增 `TestC2CropRandomTickAndBoneMealMatrix`（小麦/胡萝卜/马铃薯/
       甜菜随机刻与骨粉到顶/满龄拒绝）、`TestC2PitcherBoneMealUpdatesBothHalves`
