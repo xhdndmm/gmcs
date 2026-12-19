@@ -1323,6 +1323,7 @@ func (s *Server) tryUseCake(player *session, w *world.World, use protocol.UseIte
 	if !player.eatCakeSlice() {
 		return true
 	}
+	player.awardCustomStat(protocol.CustomStatEatCakeSlice, 1)
 	// bites 达到最大值时最后一片被吃掉，方块移除（原版 removeBlock）。
 	nextState := world.AirBlock
 	if bites < cakeMaxBites {

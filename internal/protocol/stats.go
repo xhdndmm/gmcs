@@ -61,7 +61,11 @@ const (
 	CustomStatPlayerKills         int32 = 34
 	CustomStatFishCaught          int32 = 35
 	CustomStatTradedWithVillager  int32 = 37
+	CustomStatEatCakeSlice        int32 = 38
 	CustomStatEnchantItem         int32 = 54
+	CustomStatBellRing            int32 = 70
+	CustomStatRaidTrigger         int32 = 71
+	CustomStatRaidWin             int32 = 72
 )
 
 // customStatEntries 是已接入的自定义统计（注册表 ID → 资源位置），用于
@@ -90,7 +94,11 @@ var customStatEntries = []struct {
 	{CustomStatPlayerKills, "minecraft:player_kills"},
 	{CustomStatFishCaught, "minecraft:fish_caught"},
 	{CustomStatTradedWithVillager, "minecraft:traded_with_villager"},
+	{CustomStatEatCakeSlice, "minecraft:eat_cake_slice"},
 	{CustomStatEnchantItem, "minecraft:enchant_item"},
+	{CustomStatBellRing, "minecraft:bell_ring"},
+	{CustomStatRaidTrigger, "minecraft:raid_trigger"},
+	{CustomStatRaidWin, "minecraft:raid_win"},
 }
 
 // CustomStatID 返回自定义统计资源位置对应的 minecraft:custom_stat 注册表 ID。

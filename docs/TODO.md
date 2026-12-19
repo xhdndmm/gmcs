@@ -705,7 +705,7 @@ vancmp 参数：
       （物品谓词/levels 区间，`TestC2AdvEnchantItemTrigger`）与 `filled_bucket`
       （`TestC2AdvFilledBucketTrigger`）进度触发器；
       物品生命周期统计 `broken/picked_up/dropped` 与 custom_stats
-      `leave_game/play_time/drop/enchant_item/mob_kills/player_kills/fish_caught/traded_with_villager`
+      `leave_game/play_time/drop/enchant_item/mob_kills/player_kills/fish_caught/traded_with_villager/eat_cake_slice/bell_ring/raid_trigger/raid_win`
       已接入并修复物品注册表统计 ID 解析
       （`TestStatsItemLifecycleBrokenPickedUpDropped`）；补齐
       三叉戟 throw/return/hit/hit_ground/riptide_1..3 音效（修复激流音效

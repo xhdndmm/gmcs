@@ -248,7 +248,7 @@
       进度触发已接入并由 `TestC2AdvEnchantItemTrigger`、
       `TestC2AdvFilledBucketTrigger` 覆盖；物品生命周期统计
       `broken/picked_up/dropped` 与 custom_stats
-      `leave_game/play_time/drop/enchant_item/mob_kills/player_kills/fish_caught/traded_with_villager`
+      `leave_game/play_time/drop/enchant_item/mob_kills/player_kills/fish_caught/traded_with_villager/eat_cake_slice/bell_ring/raid_trigger/raid_win`
       （含记分板准则与物品注册表 ID 修复）由
       `TestStatsItemLifecycleBrokenPickedUpDropped`、
       `TestF35StatsCustomStatNames` 覆盖。

@@ -130,6 +130,9 @@ func TestCakePlacementAndFirstSlice(t *testing.T) {
 	if saturation-0.4 > 1e-5 || 0.4-saturation > 1e-5 {
 		t.Fatalf("吃一片后 saturation = %v, want 0.4", saturation)
 	}
+	if got := player.statValue(protocol.StatTypeCustom, protocol.CustomStatEatCakeSlice); got != 1 {
+		t.Fatalf("eat_cake_slice = %d, want 1", got)
+	}
 }
 
 // TestCakeSlicesUntilRemoved 验证逐片食用：bites 每次 +1，吃满 7 片后移除方块。

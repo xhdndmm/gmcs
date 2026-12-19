@@ -60,7 +60,11 @@ func TestF35StatsCustomStatNames(t *testing.T) {
 		{CustomStatPlayerKills, "minecraft:player_kills"},
 		{CustomStatFishCaught, "minecraft:fish_caught"},
 		{CustomStatTradedWithVillager, "minecraft:traded_with_villager"},
+		{CustomStatEatCakeSlice, "minecraft:eat_cake_slice"},
 		{CustomStatEnchantItem, "minecraft:enchant_item"},
+		{CustomStatBellRing, "minecraft:bell_ring"},
+		{CustomStatRaidTrigger, "minecraft:raid_trigger"},
+		{CustomStatRaidWin, "minecraft:raid_win"},
 	}
 	for _, tc := range cases {
 		if id, ok := CustomStatID(tc.name); !ok || id != tc.id {
