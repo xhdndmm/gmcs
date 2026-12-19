@@ -67,7 +67,7 @@ func TestF43FeatHugeMushroomRequiresClearStem(t *testing.T) {
 	chunk := NewGeneratedChunk(0, 0, router.setting.MinY, router.setting.Height)
 	chunk.SetBlock(8, 63, 8, SurfaceBlock{Name: "minecraft:grass_block"})
 	chunk.SetBlock(8, 65, 8, SurfaceBlock{Name: "minecraft:stone"})
-	router.placeHugeMushroom(chunk, newLegacyRandom(3), "minecraft:huge_brown_mushroom", raw, 8, 64, 8)
+	router.placeHugeMushroom(chunk, router.newFeatureWorld(chunk), newLegacyRandom(3), "minecraft:huge_brown_mushroom", raw, 8, 64, 8)
 	if got := chunk.BlockAt(8, 65, 8).Name; got != "minecraft:stone" {
 		t.Fatalf("巨型蘑菇覆盖了树干列里的石头：%s", got)
 	}

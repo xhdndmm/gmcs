@@ -23,7 +23,7 @@ func TestTeamCommandsAndFriendlyFire(t *testing.T) {
 	leader := findSession(t, instance, "Leader")
 
 	victim := &session{name: "Victim", entityID: 9102}
-	victim.writer = protocol.NewStreamWriter(io.Discard, nopCipherStream{})
+	setSessionWriter(victim, protocol.NewStreamWriter(io.Discard, nopCipherStream{}))
 	victim.stateMu.Lock()
 	victim.health = 20
 	victim.food = 20

@@ -3136,7 +3136,28 @@ func (s *Server) tickMobs(players []*session) {
 			}
 			if !m.EquipmentDropped && mobHasEquipment(m) {
 				m.EquipmentDropped = true
-				equipmentDrops = append(equipmentDrops, mobEquipmentDrop{dim: m.Dim, x: m.X, y: m.Y, z: m.Z, equipment: m.Equipment})
+				// 原版 Mob.dropCustomDeathLoot：只有玩家击杀时每件装备独立按
+				// 8.5% 基础概率掉落；盔甲架破坏则保留全部掉落。
+				if m.Kind == mobArmorStand {
+					equipmentDrops = append(equipmentDrops, mobEquipmentDrop{dim: m.Dim, x: m.X, y: m.Y, z: m.Z, equipment: m.Equipment})
+				} else if m.HurtByName != "" {
+					var dropped [protocol.EquipmentSlotCount]item.Stack
+					anyDropped := false
+					for slot, stack := range m.Equipment {
+						if stack.IsEmpty() {
+							continue
+						}
+						if s.nextRandom()%1000 < 85 {
+							dropped[slot] = stack
+							anyDropped = true
+						}
+					}
+					if anyDropped {
+						equipmentDrops = append(equipmentDrops, mobEquipmentDrop{
+							dim: m.Dim, x: m.X, y: m.Y, z: m.Z, equipment: dropped,
+						})
+					}
+				}
 			}
 			if m.Kind == mobArmorStand && m.ArmorStandDropStandItem && !m.ArmorStandItemDropped {
 				// ArmorStand.brokenByPlayer：破坏时把带自定义名称的盔甲架物品

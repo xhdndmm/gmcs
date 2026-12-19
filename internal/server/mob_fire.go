@@ -177,7 +177,9 @@ func (s *Server) tickMobEnvironment(w *world.World, m *mob) (env mobEnvironment,
 	if !m.Dead && burnsInDaylight(m.Kind) && m.Dim == world.DimensionOverworld &&
 		!inWater && !s.isNight() && !inRain &&
 		canSeeSky(w, int(math.Floor(m.X)), int(math.Floor(m.Y)), int(math.Floor(m.Z))) {
-		if m.FireTicks < mobFireBlockTicks {
+		// 原版头盔会挡住阳光点燃，并改为消耗头部装备耐久（下一次 RNG 由
+		// 耐久损耗分支消费），因此有头盔时不设置 FireTicks。
+		if !s.damageMobHeadEquipmentLocked(m, &env) && m.FireTicks < mobFireBlockTicks {
 			m.FireTicks = mobFireBlockTicks
 		}
 	}

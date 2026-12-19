@@ -135,6 +135,7 @@ SUITES: dict[str, dict[str, object]] = {
                     "player_attack_reach",
                     "cartography",
                     "regression_fixes",
+                    "issues_",
                     "creative_components",
                 ),
             ),
@@ -261,6 +262,7 @@ SUITES: dict[str, dict[str, object]] = {
                     "official_ore",
                     "testdata",
                     "ai_lava",
+                    "issues_",
                 ),
             ),
             (

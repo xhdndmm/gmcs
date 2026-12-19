@@ -6,6 +6,7 @@ package server
 
 import (
 	"context"
+	"io"
 	"math"
 	"net"
 	"testing"
@@ -21,6 +22,13 @@ import (
 // joinServer 启动一台测试服务器并完成一名玩家的完整登录流程
 // （握手 → 登录 → 配置 → 进入世界），返回服务器实例与已就绪的连接。
 // 后台实体 Tick 被禁用，测试通过 instance.tick() 手动驱动以获得确定性。
+// setSessionWriter 在 writeMu 下替换会话 writer，避免与 Play 阶段异步写循环竞态。
+func setSessionWriter(player *session, writer io.Writer) {
+	player.writeMu.Lock()
+	player.writer = writer
+	player.writeMu.Unlock()
+}
+
 func joinServer(t *testing.T, cfg config.Config, name string) (*Server, net.Conn) {
 	t.Helper()
 	return joinServerObserved(t, cfg, name)

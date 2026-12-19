@@ -133,7 +133,7 @@ func (r *Router) placeExtra(chunk *GeneratedChunk, world *featureWorld, random *
 	case "minecraft:root_system":
 		r.placeRootSystem(chunk, random, feature.config, x, y, z)
 	case "minecraft:huge_brown_mushroom", "minecraft:huge_red_mushroom":
-		r.placeHugeMushroom(chunk, random, feature.kind, feature.config, x, y, z)
+		r.placeHugeMushroom(chunk, world, random, feature.kind, feature.config, x, y, z)
 	case "minecraft:coral_tree", "minecraft:coral_claw", "minecraft:coral_mushroom":
 		r.placeCoral(chunk, random, feature.kind, x, y, z)
 	case "minecraft:void_start_platform":

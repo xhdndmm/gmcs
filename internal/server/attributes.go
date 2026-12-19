@@ -463,8 +463,7 @@ func attributeProtocolID(id attributeID) (int32, bool) {
 // attributeUpdatePacketLocked 构造只包含 id 一个条目的 Update Attributes 包。
 // 包内携带基础值与全部可编码修饰符（客户端按原版顺序自行结算最终值）。
 // 修饰符 ID 按 attributeModifierProtocolID 映射成 Identifier；装备派生修饰符
-// （gmcs:equipment/...）保持既有行为不下发，只在服务端参与结算。调用方必须
-// 持有 stateMu。
+// 也必须下发，否则客户端护甲属性/护甲条一直为 0。调用方必须持有 stateMu。
 func (s *session) attributeUpdatePacketLocked(id attributeID) []byte {
 	registryID, ok := attributeProtocolID(id)
 	if !ok {
@@ -475,9 +474,6 @@ func (s *session) attributeUpdatePacketLocked(id attributeID) []byte {
 	if instance := s.attributes[id]; instance != nil {
 		base = instance.Base
 		for _, modifier := range instance.Modifiers {
-			if isEquipmentAttributeModifier(modifier.ID) {
-				continue
-			}
 			identifier, ok := attributeModifierProtocolID(modifier.ID)
 			if !ok {
 				continue
