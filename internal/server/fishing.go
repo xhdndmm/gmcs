@@ -551,6 +551,7 @@ func (s *Server) retrieveFishingBobber(player *session, id int32, slot int, stac
 			}
 			s.spawnItem(dim, loot, x, y, z,
 				dx/distance*0.12, 0.2, dz/distance*0.12, itemPickupDelayPlayer)
+			player.awardCustomStat(protocol.CustomStatFishCaught, 1)
 		}
 		s.spawnXPOrbs(dim, x, y, z, int32(1+s.nextInt(6)))
 	}

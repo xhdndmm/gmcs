@@ -157,6 +157,13 @@ func (s *Server) awardPlayerStat(player *session, category, object string, delta
 			player.awardStat(categoryID, stat, delta)
 		}
 	}
+	if category == scoreboardStatKilled {
+		if object == "minecraft:player" {
+			player.awardCustomStat(protocol.CustomStatPlayerKills, delta)
+		} else {
+			player.awardCustomStat(protocol.CustomStatMobKills, delta)
+		}
+	}
 	s.incrementScoreboardCriteria(player.name, scoreboardStatCriterion(category, object), delta)
 }
 

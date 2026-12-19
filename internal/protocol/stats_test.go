@@ -56,6 +56,10 @@ func TestF35StatsCustomStatNames(t *testing.T) {
 		{CustomStatJump, "minecraft:jump"},
 		{CustomStatDrop, "minecraft:drop"},
 		{CustomStatDeaths, "minecraft:deaths"},
+		{CustomStatMobKills, "minecraft:mob_kills"},
+		{CustomStatPlayerKills, "minecraft:player_kills"},
+		{CustomStatFishCaught, "minecraft:fish_caught"},
+		{CustomStatTradedWithVillager, "minecraft:traded_with_villager"},
 		{CustomStatEnchantItem, "minecraft:enchant_item"},
 	}
 	for _, tc := range cases {
