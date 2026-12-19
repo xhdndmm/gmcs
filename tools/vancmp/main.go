@@ -308,9 +308,15 @@ func main() {
 	}
 	if *overrideFeature != "" {
 		if *overrideCount >= 0 {
-			if err := overridePlacedFeatureCount(data, *overrideFeature, *overrideCount); err != nil {
-				fmt.Fprintf(os.Stderr, "覆盖 placed_feature count 失败: %v\n", err)
-				os.Exit(1)
+			for _, name := range strings.Split(*overrideFeature, ",") {
+				name = strings.TrimSpace(name)
+				if name == "" {
+					continue
+				}
+				if err := overridePlacedFeatureCount(data, name, *overrideCount); err != nil {
+					fmt.Fprintf(os.Stderr, "覆盖 placed_feature count 失败: %v\n", err)
+					os.Exit(1)
+				}
 			}
 		}
 		if *overrideConfigured != "" {

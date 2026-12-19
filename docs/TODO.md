@@ -329,7 +329,15 @@ vancmp 参数：
 
 ##### P1-1 阶段 5 地物与树木逐方块收敛
 
-当前参考：森林 4×4 树方块 **7,686 / 1,572,864**（2026-12-09 fancy oak
+**2026-12-19 B3 对齐摘要**：官方 `mcref128ns` 快照森林 4×4 橡木/白桦
+原木+树叶 7,521→7,165、全树种 11,709→10,378 / 1,572,864；树干差异 537。
+TreeFeature 采样顺序/`isFree + vine`/`min_clipped_height`、provider 逐次采样、
+Java HashSet 上下文顺序及复杂树干/树叶/装饰器已按反编译对齐；单树官方隔离
+参考 dark oak/giant/acacia 为 0，mega jungle/cherry/bending 在无邻树干扰
+区块为 0（边界残差为并行跨区块顺序）。完整森林仍非 0，见
+`VANILLA_DIFF.md §2.2–2.3` 与 `NEXT_TODO.md B3`。
+
+当前历史参考：森林 4×4 树方块 **7,686 / 1,572,864**（2026-12-09 fancy oak
 官方树形/树冠修正后；旧近似 7,677，12-08 快照 8,067，`HEAD^` 7,315）。
 历史 4,399/5,394 来自旧参考或
 旧语义，当前不再引用。
@@ -348,7 +356,8 @@ vancmp 参数：
       south 朝向。单地物隔离（仅 `trees_birch_and_oak_leaf_litter`，count=1）
       残差已降到 5 个原木方块，说明装饰器/后续随机流仍是主要差异；
       完整森林窗口当前 **15,593 / 1,572,864**（16 区块，仍高于 300 目标）。
-- [ ] 按“树干位置 / 树冠几何 / 树叶 distance / 跨区块合并”拆分残差。
+- [x] 按“树干位置 / 树冠几何 / 树叶 distance / 跨区块合并”拆分残差
+      （2026-12-19：树干 537、树叶 6,762、distance 1,718/3,470，详见 VANILLA_DIFF §2.3）。
       注意：`-feature-filter` 会跳过湖/花等地物，树对比应执行完整群系地物后
       只用 `-only-block` 统计原木（详见 WORLDGEN_AUDIT 10.1）；移除全部树
       装饰器后 (7,36) 原木仍有 32 个差异，说明不是单一装饰器问题。
@@ -357,8 +366,13 @@ vancmp 参数：
       `FancyFoliagePlacer` 的绝对半格平方规则修正树冠。强制 fancy-oak
       count=1 为 0 / 98,304（旧近似 96）。完整森林总残差为 7,686
       （旧近似 7,677），绝对差异仍由 selector/跨区块合并顺序支配。
-- [ ] 复杂树（dark oak、giant、mega jungle、cherry、bending）单树对拍
-- [ ] 树木成功放置位置与随机数消费顺序对拍：已按反编译修正直树干
+- [x] 复杂树（dark oak、giant、mega jungle、cherry、bending、acacia）单树对拍：
+      dark oak/giant/acacia 隔离参考 0/393,216；mega jungle/cherry/bending 无邻树
+      干扰区块 (9,38) 为 0/98,304，边界残差为并行跨区块顺序。
+- [~] 树木成功放置位置与随机数消费顺序对拍：2026-12-19 已按反编译对齐
+      TreeFeature 采样顺序、isFree+vine、min_clipped_height、provider 逐次采样与
+      Java HashSet 顺序；以下为历史实验记录。
+      已按反编译修正直树干
       foliageHeight/radius 与 fancy offset 顺序（残差未变，providers 为常量）；
       暗橡/巨树/巨型丛林/弯曲/樱花/金合欢仍在 placeTrunk 前采样 offset，
       `treeFits` 仍用 air/leaves 而非原版 `isFree + vine` 语义，需逐类修正。
@@ -369,9 +383,12 @@ vancmp 参数：
       BlobFoliage 顶层四角都消耗 nextInt(2)；只在 radius=1 层启用四角规则后，
       完整森林降到 7,315、叶落降到 1,494，radius=2 层仍保留正方向角点规则，
       继续对拍装饰器随机流。
-- [ ] 跨区块树冠冲突顺序与 region feature 合并顺序对齐原版
-- [ ] `place_on_ground`、`attached_to_leaves`、`alter_ground`、`beehive`、
-      `pale_moss`、`creaking_heart` 装饰器逐项对拍
+- [~] 跨区块树冠冲突顺序与 region feature 合并顺序对齐原版：
+      固定 raster R0/R1/R2 与 8 种邻区升降顺序均无法复现官方并行 worker 的
+      跨区块 feature 顺序；作为已知限制记录。
+- [~] `place_on_ground`、`attached_to_leaves`、`alter_ground`、`beehive`、
+      `pale_moss`、`creaking_heart` 装饰器逐项对拍：已按反编译实现并加单测，
+      仍缺独立官方逐装饰器参考快照。
 - [x] **GeodeFeature 精确对齐（2026-12-14）**：改为 3×3 `featureWorld`
       读写，去掉越界采样点/写入丢失；同一官方 8×8 窗口晶洞相关差异
       1,625 → 64，单地物过滤下 1,625 → 0。回归

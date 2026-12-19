@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"strconv"
 	"testing"
+
+	"gmcs/internal/registry"
 )
 
 // TestComplexTreePlacersProduceCanopy 覆盖从原版反编译逐条移植的复杂树干/树叶
@@ -91,8 +93,11 @@ func TestComplexTreePlacersProduceCanopy(t *testing.T) {
 			t.Fatalf("%s 未记录 treeRoots", name)
 		}
 		for _, pos := range router.treeRoots {
-			if got := chunk.BlockAt(pos.x, pos.y, pos.z).Name; got != "minecraft:dirt" {
-				t.Fatalf("%s treeRoots 含非泥土方块 %s @ (%d,%d,%d)", name, got, pos.x, pos.y, pos.z)
+			got := chunk.BlockAt(pos.x, pos.y, pos.z).Name
+			// alter_ground 等装饰器可在 placeDirt 之后把泥土改成 podzol 等
+			// #dirt 变体；这里只要求 roots 不是原木且仍属于 #dirt。
+			if got == tree.trunk.Name || !registry.BlockNameInTag("minecraft:dirt", got) {
+				t.Fatalf("%s treeRoots 含非法方块 %s @ (%d,%d,%d)", name, got, pos.x, pos.y, pos.z)
 			}
 		}
 		// 树叶 distance 必须由 updateLeavesDistance 写入，并且与 BFS 语义
@@ -137,10 +142,10 @@ func TestTreeLogAndDirtCaptureOutsideChunk(t *testing.T) {
 	router := &Router{}
 	configuration := treeConfiguration{trunk: SurfaceBlock{Name: "minecraft:oak_log"}}
 
-	if !router.placeTreeLog(chunk, nil, configuration, 16, 200, 0) {
+	if !router.placeTreeLog(chunk, nil, configuration, newLegacyRandom(1), 16, 200, 0) {
 		t.Fatal("越界树干写入被拒绝")
 	}
-	router.setTreeDirt(chunk, nil, 16, 199, 0)
+	router.setTreeDirt(chunk, nil, treeConfiguration{}, newLegacyRandom(1), 16, 199, 0)
 	if len(writes) != 2 {
 		t.Fatalf("越界写入数 = %d，want 2", len(writes))
 	}
@@ -165,7 +170,7 @@ func TestTreeWritesVisibleWithinFeatureWorld(t *testing.T) {
 	source.captureCompact = &writes
 
 	var router Router
-	router.placeTreeLog(source, world, treeConfiguration{trunk: log}, 15, 64, 8)
+	router.placeTreeLog(source, world, treeConfiguration{trunk: log}, newLegacyRandom(1), 15, 64, 8)
 	if got := world.BlockAt(15, 64, 8); !got.Equal(log) {
 		t.Fatalf("log over prior write = %v, want %v", got, log)
 	}

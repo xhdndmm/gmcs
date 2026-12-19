@@ -421,31 +421,37 @@ func parseTreeDecoratorList(raws []json.RawMessage) []treeDecorator {
 	out := make([]treeDecorator, 0, len(raws))
 	for _, raw := range raws {
 		var encoded struct {
-			Type               string          `json:"type"`
-			Probability        float32         `json:"probability"`
-			Tries              int             `json:"tries"`
-			Radius             int             `json:"radius"`
-			Height             int             `json:"height"`
-			GroundProbability  float32         `json:"ground_probability"`
-			LeavesProbability  float32         `json:"leaves_probability"`
-			TrunkProbability   float32         `json:"trunk_probability"`
-			BlockStateProvider json.RawMessage `json:"block_state_provider"`
-			Provider           json.RawMessage `json:"provider"`
-			Directions         []string        `json:"directions"`
+			Type                string          `json:"type"`
+			Probability         float32         `json:"probability"`
+			Tries               int             `json:"tries"`
+			Radius              int             `json:"radius"`
+			Height              int             `json:"height"`
+			GroundProbability   float32         `json:"ground_probability"`
+			LeavesProbability   float32         `json:"leaves_probability"`
+			TrunkProbability    float32         `json:"trunk_probability"`
+			BlockStateProvider  json.RawMessage `json:"block_state_provider"`
+			Provider            json.RawMessage `json:"provider"`
+			Directions          []string        `json:"directions"`
+			ExclusionRadiusXZ   int             `json:"exclusion_radius_xz"`
+			ExclusionRadiusY    int             `json:"exclusion_radius_y"`
+			RequiredEmptyBlocks int             `json:"required_empty_blocks"`
 		}
 		if json.Unmarshal(raw, &encoded) != nil || encoded.Type == "" {
 			continue
 		}
 		decorator := treeDecorator{
-			kind:              qualify(encoded.Type),
-			probability:       encoded.Probability,
-			tries:             encoded.Tries,
-			radius:            encoded.Radius,
-			height:            encoded.Height,
-			groundProbability: encoded.GroundProbability,
-			leavesProbability: encoded.LeavesProbability,
-			trunkProbability:  encoded.TrunkProbability,
-			directions:        encoded.Directions,
+			kind:                qualify(encoded.Type),
+			probability:         encoded.Probability,
+			tries:               encoded.Tries,
+			radius:              encoded.Radius,
+			height:              encoded.Height,
+			groundProbability:   encoded.GroundProbability,
+			leavesProbability:   encoded.LeavesProbability,
+			trunkProbability:    encoded.TrunkProbability,
+			directions:          encoded.Directions,
+			exclusionRadiusXZ:   encoded.ExclusionRadiusXZ,
+			exclusionRadiusY:    encoded.ExclusionRadiusY,
+			requiredEmptyBlocks: encoded.RequiredEmptyBlocks,
 		}
 		providerRaw := encoded.BlockStateProvider
 		if len(providerRaw) == 0 {
@@ -702,19 +708,12 @@ func parseSpringConfiguration(raw json.RawMessage) (*springConfiguration, error)
 
 func parseTreeConfiguration(raw json.RawMessage) (*treeConfiguration, error) {
 	var encoded struct {
-		TrunkProvider struct {
-			State   json.RawMessage `json:"state"`
-			Entries []struct {
-				Data json.RawMessage `json:"data"`
-			} `json:"entries"`
-		} `json:"trunk_provider"`
-		FoliageProvider struct {
-			State   json.RawMessage `json:"state"`
-			Entries []struct {
-				Data json.RawMessage `json:"data"`
-			} `json:"entries"`
-		} `json:"foliage_provider"`
-		TrunkPlacer struct {
+		TrunkProvider   json.RawMessage `json:"trunk_provider"`
+		FoliageProvider json.RawMessage `json:"foliage_provider"`
+		DirtProvider    json.RawMessage `json:"dirt_provider"`
+		IgnoreVines     bool            `json:"ignore_vines"`
+		ForceDirt       bool            `json:"force_dirt"`
+		TrunkPlacer     struct {
 			Type               string          `json:"type"`
 			BaseHeight         int             `json:"base_height"`
 			HeightRandA        int             `json:"height_rand_a"`
@@ -740,17 +739,20 @@ func parseTreeConfiguration(raw json.RawMessage) (*treeConfiguration, error) {
 			MinClippedHeight *int   `json:"min_clipped_height"`
 		} `json:"minimum_size"`
 		Decorators []struct {
-			Type               string          `json:"type"`
-			Probability        float32         `json:"probability"`
-			Tries              int             `json:"tries"`
-			Radius             int             `json:"radius"`
-			Height             int             `json:"height"`
-			GroundProbability  float32         `json:"ground_probability"`
-			LeavesProbability  float32         `json:"leaves_probability"`
-			TrunkProbability   float32         `json:"trunk_probability"`
-			BlockStateProvider json.RawMessage `json:"block_state_provider"`
-			Provider           json.RawMessage `json:"provider"`
-			Directions         []string        `json:"directions"`
+			Type                string          `json:"type"`
+			Probability         float32         `json:"probability"`
+			Tries               int             `json:"tries"`
+			Radius              int             `json:"radius"`
+			Height              int             `json:"height"`
+			GroundProbability   float32         `json:"ground_probability"`
+			LeavesProbability   float32         `json:"leaves_probability"`
+			TrunkProbability    float32         `json:"trunk_probability"`
+			BlockStateProvider  json.RawMessage `json:"block_state_provider"`
+			Provider            json.RawMessage `json:"provider"`
+			Directions          []string        `json:"directions"`
+			ExclusionRadiusXZ   int             `json:"exclusion_radius_xz"`
+			ExclusionRadiusY    int             `json:"exclusion_radius_y"`
+			RequiredEmptyBlocks int             `json:"required_empty_blocks"`
 		} `json:"decorators"`
 		FoliagePlacer struct {
 			Type                   string          `json:"type"`
@@ -784,14 +786,21 @@ func parseTreeConfiguration(raw json.RawMessage) (*treeConfiguration, error) {
 	if !knownTrunk || !strings.HasSuffix(foliageType, "_foliage_placer") {
 		return nil, nil
 	}
-	trunk, err := parseProviderFirstState(encoded.TrunkProvider.State, encoded.TrunkProvider.Entries)
+	trunkProvider, err := parseStateProvider(encoded.TrunkProvider)
 	if err != nil {
 		return nil, err
 	}
-	leaves, err := parseProviderFirstState(encoded.FoliageProvider.State, encoded.FoliageProvider.Entries)
+	foliageProvider, err := parseStateProvider(encoded.FoliageProvider)
 	if err != nil {
 		return nil, err
 	}
+	dirtProvider, dirtErr := parseStateProvider(encoded.DirtProvider)
+	if dirtErr != nil {
+		dirtProvider = stateProvider{kind: "minecraft:simple_state_provider", entries: []weightedState{{state: SurfaceBlock{Name: "minecraft:dirt"}, weight: 1}}}
+	}
+	trunk := stateProviderFirstState(trunkProvider)
+	leaves := stateProviderFirstState(foliageProvider)
+	dirt := stateProviderFirstState(dirtProvider)
 	radius, err := parseIntProvider(encoded.FoliagePlacer.Radius)
 	if err != nil {
 		return nil, nil
@@ -834,15 +843,18 @@ func parseTreeConfiguration(raw json.RawMessage) (*treeConfiguration, error) {
 	decorators := make([]treeDecorator, 0, len(encoded.Decorators))
 	for _, rawDecorator := range encoded.Decorators {
 		decorator := treeDecorator{
-			kind:              qualify(rawDecorator.Type),
-			probability:       rawDecorator.Probability,
-			tries:             rawDecorator.Tries,
-			radius:            rawDecorator.Radius,
-			height:            rawDecorator.Height,
-			groundProbability: rawDecorator.GroundProbability,
-			leavesProbability: rawDecorator.LeavesProbability,
-			trunkProbability:  rawDecorator.TrunkProbability,
-			directions:        rawDecorator.Directions,
+			kind:                qualify(rawDecorator.Type),
+			probability:         rawDecorator.Probability,
+			tries:               rawDecorator.Tries,
+			radius:              rawDecorator.Radius,
+			height:              rawDecorator.Height,
+			groundProbability:   rawDecorator.GroundProbability,
+			leavesProbability:   rawDecorator.LeavesProbability,
+			trunkProbability:    rawDecorator.TrunkProbability,
+			directions:          rawDecorator.Directions,
+			exclusionRadiusXZ:   rawDecorator.ExclusionRadiusXZ,
+			exclusionRadiusY:    rawDecorator.ExclusionRadiusY,
+			requiredEmptyBlocks: rawDecorator.RequiredEmptyBlocks,
 		}
 		providerRaw := rawDecorator.BlockStateProvider
 		if len(providerRaw) == 0 {
@@ -858,6 +870,17 @@ func parseTreeConfiguration(raw json.RawMessage) (*treeConfiguration, error) {
 	return &treeConfiguration{
 		trunk:                     trunk,
 		leaves:                    leaves,
+		trunkProvider:             trunkProvider,
+		hasTrunkProvider:          true,
+		foliageProvider:           foliageProvider,
+		hasFoliageProvider:        true,
+		dirtProvider:              dirtProvider,
+		hasDirtProvider:           true,
+		dirt:                      dirt,
+		hasDirt:                   true,
+		ignoreVines:               encoded.IgnoreVines,
+		forceDirt:                 encoded.ForceDirt,
+		minClippedHeightSet:       encoded.MinimumSize.MinClippedHeight != nil,
 		baseHeight:                encoded.TrunkPlacer.BaseHeight,
 		heightRandA:               encoded.TrunkPlacer.HeightRandA,
 		heightRandB:               encoded.TrunkPlacer.HeightRandB,
@@ -913,6 +936,16 @@ func intValueOrZero(value *int) int {
 		return 0
 	}
 	return *value
+}
+
+func stateProviderFirstState(provider stateProvider) SurfaceBlock {
+	if len(provider.entries) > 0 {
+		return provider.entries[0].state
+	}
+	if provider.defaultState.Name != "" {
+		return provider.defaultState
+	}
+	return SurfaceBlock{}
 }
 
 func parseProviderFirstState(state json.RawMessage, entries []struct {

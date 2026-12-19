@@ -84,15 +84,61 @@ SHA-256 为 `20eb5c0adba6994500c809ef23a5eef04b053a1521a344f801312c02df1d5b32`�
 复用 §2 的官方快照与命令，加入 `-leaf-distance` 可额外比较同坐标、同名树叶的状态。
 `-leaf-distance-out` 可输出 `x y z 官方距离 gmcs距离`。
 
-| 森林 4×4 主窗口 | `543be63d` | 本次修改后 |
+| 森林 4×4 主窗口 | `543be63d` | 2026-12-19 B3 对齐后 |
 | --- | ---: | ---: |
-| 全部方块名 | 17,017 / 1,572,864 | 17,010 / 1,572,864 |
-| 橡木和白桦原木及树叶 | 7,672 | 7,673 |
-| 全树种原木及树叶（`*_log`、`*_leaves`） | 12,299 | 12,294 |
-| 同名树叶的 `distance` | 919 / 1,550 | 850 / 1,567 |
+| 橡木和白桦原木及树叶 | 7,672 | 7,165 / 1,572,864 |
+| 其中橡木/白桦原木 | — | 537 / 1,572,864 |
+| 其中橡木/白桦树叶 | — | 6,762 / 1,572,864 |
+| 全树种原木及树叶（`*_log`、`*_leaves`） | 12,299 | 10,378 / 1,572,864 |
+| 同名树叶的 `distance` | 919 / 1,550 | 1,718 / 3,470 |
 
-分母表示各自运行中同坐标、同名的树叶数量。森林剩余的树干位置、树冠几何、跨区块
-冲突顺序和复杂单树对拍继续跟踪。
+分母表示各自运行中同坐标、同名的树叶数量；树叶几何对齐后同名树叶分母由
+1,567 增至 3,470，distance 不一致比例由 54.3% 降至 49.5%。本轮同一
+`mcref128ns`（seed 4321，区块 7..10×36..39，无结构）基线为
+橡木/白桦原木+树叶 7,521、全树种原木+树叶 11,709 / 1,572,864。
+
+### 2.3 B3 树木实现对齐与单树对拍
+
+**实现对齐（2026-12-19）**：
+
+- TreeFeature 严格按反编译顺序：`height → foliageHeight → foliageRadius →
+  getFreeHeight → placeTrunk → createFoliage`；`treeFits` 使用
+  `isFree = air || #minecraft:replaceable_by_trees || #minecraft:logs`，
+  并正确应用 `ignore_vines` 与 `min_clipped_height`。`treeReplaceableByTrees`
+  与 `#minecraft:replaceable_by_trees`/小花的实际标签同步。
+- trunk/foliage/dirt provider 改为按每次写入采样（支持 weighted_state_provider，
+  例如 azalea 的 azalea_leaves / flowering_azalea_leaves），并引入
+  Java `HashSet<BlockPos>` 迭代顺序模拟，使装饰器上下文按原版顺序消费随机数。
+- 逐类重写/对齐：straight + blob（含顶层/角点 skip 随机消费）、bush、
+  forking/acacia、fancy（float32 形状、轴线属性、per-attachment offset）、
+  dark oak、giant/mega pine、mega jungle、upwards branching、bending、
+  cherry（含分支水平和垂直轴属性和 hanging leaves）、spruce/pine/random spread。
+- 装饰器按反编译对齐：`place_on_ground`、`alter_ground`、
+  `attached_to_leaves`、`beehive`、`pale_moss`、`creaking_heart`、
+  `trunk_vine`、`leave_vine`、`cocoa`；fallen tree 改为使用
+  `featureWorld` 跨区块读写、官方方向/长度/支撑/装饰顺序。
+
+**官方隔离单树参考**（官方 1.21.11 server jar，seed 4321，区块
+7..10×36..39，数据包把非目标 configured_feature 覆盖为
+`minecraft:no_op`，并把 `trees_birch_and_oak_leaf_litter` 覆盖为目标树
+配置、placed_feature count=1；gmcs 使用
+`-override-feature minecraft:trees_birch_and_oak_leaf_litter
+-override-configured <目标树 JSON> -override-count 1
+-feature-filter minecraft:trees_birch_and_oak_leaf_litter -feature-exact`）：
+
+| 单树类型 | 4 区块（8..9×37..38）残差 | 无邻树干扰 `(9,38)` |
+| --- | ---: | ---: |
+| dark oak | 0 / 393,216 | 0 / 98,304 |
+| giant（mega pine） | 0 / 393,216 | 0 / 98,304 |
+| acacia | 0 / 393,216 | 0 / 98,304 |
+| mega jungle | 77（相邻树冠/藤蔓冲突） | 0 / 98,304 |
+| cherry | 63（相邻树冠冲突） | 0 / 98,304 |
+| bending（azalea） | 100（相邻树冠冲突） | 0 / 98,304 |
+
+**残留结论**：树形、单树随机流和装饰器实现已与反编译一致；完整 4×4
+参考剩余差异主要来自官方并行 worldgen worker 的跨区块 feature 执行顺序
+（树冠/藤蔓/叶落覆盖冲突），同一官方快照下固定 raster R0/R1/R2 或 8 种
+邻区升降顺序均无法复现该并行顺序；因此不声称森林残差已归零。
 
 ## 1. 协议：官方客户端 oracle
 

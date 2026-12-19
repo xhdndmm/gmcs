@@ -317,6 +317,17 @@ type blockPredicate struct {
 type treeConfiguration struct {
 	trunk                     SurfaceBlock
 	leaves                    SurfaceBlock
+	trunkProvider             stateProvider
+	hasTrunkProvider          bool
+	foliageProvider           stateProvider
+	hasFoliageProvider        bool
+	dirtProvider              stateProvider
+	hasDirtProvider           bool
+	dirt                      SurfaceBlock
+	hasDirt                   bool
+	ignoreVines               bool
+	forceDirt                 bool
+	minClippedHeightSet       bool
 	baseHeight                int
 	heightRandA               int
 	heightRandB               int
@@ -359,16 +370,19 @@ type treeConfiguration struct {
 }
 
 type treeDecorator struct {
-	kind              string
-	probability       float32
-	tries             int
-	radius            int
-	height            int
-	groundProbability float32
-	leavesProbability float32
-	trunkProbability  float32
-	provider          *stateProvider
-	directions        []string
+	kind                string
+	probability         float32
+	tries               int
+	radius              int
+	height              int
+	groundProbability   float32
+	leavesProbability   float32
+	trunkProbability    float32
+	provider            *stateProvider
+	directions          []string
+	exclusionRadiusXZ   int
+	exclusionRadiusY    int
+	requiredEmptyBlocks int
 }
 
 type intProvider struct {

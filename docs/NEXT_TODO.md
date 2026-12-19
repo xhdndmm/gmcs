@@ -117,31 +117,40 @@
 
 #### B3. 森林树方块残差收敛
 
-同一无数据包官方快照复跑，森林 4×4 橡木/白桦原木和树叶差异
-`9,623 → 7,672 / 1,572,864`。跨区块树冠、树下装饰和藤蔓写入已纳入
-`featureWorld`。历史 `7,686 / 1,572,864` 来自先前的对拍记录。
-快照标识、原木/树叶拆分和相邻窗口见 [VANILLA_DIFF.md §2.2](VANILLA_DIFF.md#22-跨区块树冠和装饰器写入)。
+同一无数据包官方快照（seed 4321，4×4 区块 7..10×36..39，无结构）复跑，
+森林橡木/白桦原木和树叶差异由 `7,521 / 1,572,864` 收敛到
+`7,165 / 1,572,864`；全树种原木及树叶由 `11,709 / 1,572,864` 收敛到
+`10,378 / 1,572,864`。树干类差异仅 `537`，其余主要在树叶/树冠及跨区块
+合并。历史 `7,686 / 1,572,864` 与 `9,623 → 7,672` 来自先前参考/快照记录。
+快照标识、命令和拆分见 [VANILLA_DIFF.md §2.2](VANILLA_DIFF.md#22-跨区块树冠和装饰器写入)
+与 [§2.3](VANILLA_DIFF.md#23-b3-树木实现对齐与单树对拍)。
 
-跨区块树叶 `distance` 已纳入邻域视图，同名树叶差异从 `919 / 1,550` 降至
-`850 / 1,567`。位置和树冠几何仍待收敛。
+- [x] 按分类拆分残差：树干位置（oak/birch log 537）、树叶/树冠（oak/birch
+      leaf 6,762）、树叶 distance（1,718 / 3,470 同名树叶）、跨区块合并
+      （剩余边界/邻区随机流差异）。见 VANILLA_DIFF §2.2–2.3。
+- [x] 对照单树参考逐类修正 `placeTrunk` 随机流与 `treeFits`：按反编译对齐
+      `height → foliageHeight → foliageRadius → getFreeHeight` 顺序、
+      `isFree = air || #replaceable_by_trees || #logs`、`ignore_vines` 与
+      `min_clipped_height`；修正各 provider 按次采样及树叶/泥土写入用
+      provider 采样。
+- [x] 复杂树逐类单树对拍：官方隔离单树参考（configured tree 覆盖 +
+      count=1）中 dark oak、giant（mega pine）、acacia 在 4 个测试区块内
+      `0 / 393,216`；mega jungle、cherry、bending（azalea）在无相邻树冠
+      干扰的 `(9,38)` 均 `0 / 98,304`，相邻区块重叠树冠的边界残差来自
+      跨区块写入顺序/树藤树叶冲突。
+- [~] 对齐跨区块树冠冲突顺序与 region feature 合并顺序：已试验 raster 的
+      8 种 (x/z 升降) 邻区顺序、R0/R1/R2 与全邻区 prior；官方参考由并行
+      worldgen worker 生成，同一快照的跨区块执行顺序不可由固定 raster 语义
+      完全复现，剩余残差保留为已知限制。
+- [~] 装饰器逐项对拍：`place_on_ground`、`attached_to_leaves`、`alter_ground`、
+      `beehive`、`pale_moss`、`creaking_heart`、`trunk_vine`、`leave_vine`、
+      `cocoa` 已按反编译逐项实现（含 hash 集合顺序、洗牌和逐次随机消费），
+      并通过单测/单树参考验证；仍缺每个装饰器的独立官方参考世界快照。
+- [x] 更新 `TestFeatureFamilyGolden` 与 `docs/VANILLA_DIFF.md`。
 
-- [ ] 按分类拆分残差：树干位置、树冠几何、树叶 distance、跨区块合并。
-- [ ] 对照单树参考逐类修正 `placeTrunk` 随机流与 `treeFits`：
-      - 原版 `isFree + vine` 语义
-      - 候选位置、树干几何与随机消费一起改，禁止单独回退导致残差变差
-- [ ] 复杂树逐类单树对拍：
-      - dark oak
-      - giant
-      - mega jungle
-      - cherry
-      - bending
-      - acacia
-- [ ] 对齐跨区块树冠冲突顺序与 region feature 合并顺序。
-- [ ] 装饰器逐项对拍：`place_on_ground`、`attached_to_leaves`、`alter_ground`、
-      `beehive`、`pale_moss`、`creaking_heart`。
-- [ ] 更新 `TestFeatureFamilyGolden` 与 `docs/VANILLA_DIFF.md`。
-
-**验收**：森林 4×4 参考为 0，且单树/单地物参考全部有记录。
+**验收**：森林 4×4 官方参考当前为 **7,165 / 1,572,864**（未到 0；剩余主要
+受官方并行跨区块执行顺序与相邻树冠冲突影响），单树官方隔离参考已记录；
+不作为“树木完全对齐”声明。
 
 #### B4. 结构 jigsaw 与碰撞语义
 

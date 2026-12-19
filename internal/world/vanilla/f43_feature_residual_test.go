@@ -13,7 +13,7 @@ import (
 // 甘蔗、南瓜/西瓜、海带、珊瑚、矿石、滴水石、紫水晶、雪/冰与
 // sand/clay/gravel 圆盘。每个测试只覆盖一个可独立定位的配置或运行时行为。
 
-func TestF43FeatTreeRejectsLeavesInTrunkSpace(t *testing.T) {
+func TestF43FeatTreeGrowsThroughReplaceableLeaves(t *testing.T) {
 	router := mustRouter(t, 4321)
 	placed, ok := router.features.placed["minecraft:oak"]
 	if !ok || placed.tree == nil {
@@ -23,11 +23,11 @@ func TestF43FeatTreeRejectsLeavesInTrunkSpace(t *testing.T) {
 	chunk.SetBlock(8, 63, 8, SurfaceBlock{Name: "minecraft:grass_block"})
 	chunk.SetBlock(8, 66, 8, SurfaceBlock{Name: "minecraft:oak_leaves"})
 	router.placeTree(chunk, nil, newLegacyRandom(7), *placed.tree, 8, 64, 8)
-	if got := chunk.BlockAt(8, 64, 8).Name; got == "minecraft:oak_log" {
-		t.Fatal("树干穿过了树冠：树叶不应被 getFreeHeight 当作可穿越方块")
+	if got := chunk.BlockAt(8, 64, 8).Name; got != "minecraft:oak_log" {
+		t.Fatal("树干未生成：STD replaceable_by_trees 树叶应允许 getFreeHeight 穿越")
 	}
-	if got := chunk.BlockAt(8, 66, 8).Name; got != "minecraft:oak_leaves" {
-		t.Fatalf("原有树叶被改写为 %s", got)
+	if got := chunk.BlockAt(8, 66, 8).Name; got != "minecraft:oak_log" {
+		t.Fatalf("树干内的树叶应被 replaceable_by_trees 覆盖为原木，实际 %s", got)
 	}
 }
 
