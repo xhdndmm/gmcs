@@ -47,6 +47,9 @@ jobs:
       - name: 测试分组完整性
         run: python3 scripts/test-groups.py --verify
 
+      - name: 文档链接检查
+        run: python3 scripts/check_docs_links.py
+
   # 单元测试与 race 按包分组并行：保留全部覆盖，同时把 PR 反馈时间从
   # “全仓顺序执行”降到最慢分组。server/vanilla 等大包再按源码职责拆分，
   # 每个测试只进入一个分组；分组不完整会由 checks 立即拒绝。

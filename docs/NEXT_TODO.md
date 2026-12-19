@@ -477,7 +477,9 @@
 - [ ] 清理过期的“未实现”注释，以当前实现为准。
 - [ ] 每个 PR 保持 `gofmt`/`go vet`/定向测试/benchmark 记录。
 - [ ] 文档同步：TODO、VANILLA_DIFF、PERFORMANCE、AI_ARCH、README。
-- [ ] 保持 `scripts/check_docs_links.py` 与测试分组检查通过。
+- [x] 保持 `scripts/check_docs_links.py` 与测试分组检查通过：已将文档链接检查
+      加入 CI checks（`python3 scripts/check_docs_links.py`），本地与测试分组
+      完整性检查均通过。
 
 **验收**：代码与文档无长期严重不一致；文档链接检查通过。
 
