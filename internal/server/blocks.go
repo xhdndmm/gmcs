@@ -21,9 +21,10 @@ import (
 // 修改世界，并把 Block Update 广播给附近玩家；体素修改会随区块保存
 // （Flush/卸载）持久化。
 //
-// 破坏走完整的挖掘系统（硬度/工具速度/正确工具判定/进度动画，见 mining.go）；
-// 掉落物按简化掉落表生成（无精准采集/时运与概率掉落，见 block_drops.go），
-// 放置只支持不携带数据组件的方块物品；冒险与旁观模式不支持交互。
+// 破坏走挖掘系统（硬度/工具速度/正确工具判定/进度动画，见 mining.go）；
+// 掉落物按 1.21.11 方块战利品表语义生成（精准采集/时运/剪刀/概率表，见
+// block_drops.go）；放置只支持不携带数据组件的方块物品；冒险与旁观模式
+// 不支持交互。
 
 const (
 	// playerEyeHeight 是站立姿态的眼睛相对脚部高度。
@@ -1657,12 +1658,11 @@ func (s *Server) broadcastLightUpdatesAroundTo(players []*session, dim world.Dim
 // 与 1.21.11 的已知差异（gmcs 状态模型限制）：
 //   - 掉落池固定 1 个蛋：海龟蛋的 eggs 属性（1–4）不改变掉落数量，与原版
 //     战利品表一致（rolls = 1），见 blockDrops；
-//   - 逐蛋递减未实现：注册表没有生成海龟蛋的 eggs/hatch 属性
-//     （registry.StateProps 对状态 14888–14899 返回 false），无法在不硬编码
-//     状态布局的前提下把多蛋方块改成“少一个蛋”，因此命中后整块移除；
-//   - fallOn 概率已实现但暂无生产接线：玩家落地结算在
-//     session.updateFallState、生物寻路落地在 tryMoveMob，两者不在本次
-//     改动范围内；tick 中的玩家与生物踩踏按 stepOn 概率结算。
+//   - 踩踏/僵尸破坏整块移除，不按 eggs 属性逐蛋递减；随机刻孵化路径会按
+//     eggs 逐只减蛋（见 turtle_egg.go）；
+//   - fallOn 概率（fall>0.5 时 1/3）在 tryTrampleTurtleEgg 中实现，但当前
+//     生产 tick 的玩家/生物踩踏调用传入 fall=0（按 stepOn 1/100 结算），
+//     玩家落地与生物寻路落地的 fallOn 接线仍待补。
 
 // turtleEggBlockName 是海龟蛋方块名。
 const turtleEggBlockName = "minecraft:turtle_egg"

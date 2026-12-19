@@ -27,8 +27,8 @@ import (
 //     （60 tick 内 8 次→熄灭 160 tick）；
 //   - 侦测器观察 facing 方向的方块变化，输出 2 tick 脉冲到反方向。
 //
-// 已知近似（见 docs/TODO.md）：计划刻按调度序号稳定结算但未逐项对拍；
-// 比较器读取展示框时按 rotation+1 近似。
+// 已知近似（见 docs/TODO.md）：计划刻按调度序号稳定结算；
+// 比较器读取展示框按原版 ItemFrameComparatorSignal（有物品 rotation+1，空框 0）。
 
 const (
 	// repeaterTicksPerDelay 是每级延迟对应的 tick 数（1 红石刻 = 2 tick）。
@@ -434,8 +434,7 @@ func (s *Server) comparatorInputSignal(w *world.World, pos [3]int, state uint16)
 	if signal < 15 && s.conductorState(backState) {
 		further := offsetDir(back, facing)
 		furtherState := s.blockIfLoaded(w, further)
-		// gmcs 无物品展示框实体：仅检查更后方的容器（原版把展示框信号与
-		// 容器信号取最大值后覆盖输入）。
+		// facing 侧展示框信号已在上面读取；后一格导体后方继续检查容器/炼药锅。
 		if s.hasAnalogOutputSignal(furtherState) {
 			signal = s.containerAnalogSignal(w, further)
 		}
