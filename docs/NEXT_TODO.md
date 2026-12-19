@@ -72,7 +72,10 @@
 #### A6. 性能可观测性与基线补全
 
 - [ ] 补单玩家/10/20 玩家 tick P50/P95/P99 矩阵。
-- [ ] `MetricsSnapshot` 增加压缩 CPU 时间与必要直方图。
+- [x] `MetricsSnapshot` 增加区块帧压缩指标：`CompressCalls/Nanos/MaxNanos`、
+      `CompressP50/P95/P99Nanos` 与 `CompressInputBytes/OutputBytes`；首次
+      编码压缩时计时，命中帧缓存不重复计入。回归：
+      `TestMetricsCompressionStats`、`TestCompressPercentilesRingWrap`。
 - [ ] 用固定入口 `scripts/bench-baseline.sh` 记录同机前后数据。
 - [ ] 每次重要改动写前后 benchmark，不以“应该更快”作为论据。
 

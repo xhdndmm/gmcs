@@ -307,12 +307,15 @@ vancmp 参数：
       `TestTickLoopRunsAtConfiguredRate`）。
 - [x] `Server.MetricsSnapshot` 指标快照：tick、区块发送、缓存命中/未命中、
       玩家/生物/掉落物/经验球/载具/漏斗数量。
-- [~] `MetricsSnapshot` 已暴露区块队列长度、加载中请求数、内存区块数；
+- [x] `MetricsSnapshot` 已暴露区块队列长度、加载中请求数、内存区块数；
       2026-12-07 增补：区块磁盘读取/未命中/生成次数与累计耗时、预取
-      入队/命中/取消数、单帧最大耗时与超时次数。P50/P95/P99 直方图仍待补
+      入队/命中/取消数、单帧最大耗时与超时次数；压缩耗时环形样本
+      `CompressP50/P95/P99Nanos` 与累计 `CompressCalls/Nanos/MaxNanos`、
+      输入/输出字节数已接入（`TestMetricsCompressionStats`）
 - [~] `MetricsSnapshot.ChunkQueue` 已汇总每玩家待发送区块队列，
       `ChunkCacheSize` 提供帧缓存条目数；`pprof_address` 启用时
-      `/debug/metrics` 以 JSON 暴露快照（只绑回环）。压缩 CPU 时间仍待补
+      `/debug/metrics` 以 JSON 暴露快照（只绑回环）。区块帧压缩 CPU 时间
+      已通过 `CompressCalls/Nanos/MaxNanos` 与分位数暴露。
 - [x] pprof 入口只绑定本地，并验证不会暴露公网（`cmd/gmcs` 拒绝非回环地址）
 - [x] 为性能回退设置可比较的基线表：`docs/PERFORMANCE.md` 第 2 节
       给出环境/命令/当前快照，`scripts/bench-baseline.sh` 固定入口；

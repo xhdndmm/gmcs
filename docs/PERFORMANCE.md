@@ -3880,3 +3880,17 @@ go test ./internal/server -run '^$' \
 nautilus、tadpole、phantom）存在 2–3 alloc/op，主要来自三维水生/飞行路径
 缓冲；本轮不改变行为，仅作为 E2 优化基线。
 
+
+### 阶段 A6：区块帧压缩指标（2026-12-18）
+
+`Server.MetricsSnapshot` / `/debug/metrics` 新增区块数据包压缩观测字段：
+
+- `CompressCalls` / `CompressNanos` / `CompressMaxNanos`：实际压缩调用数、
+  累计耗时与单次最大耗时（纳秒）；命中共享帧缓存不重复计入。
+- `CompressP50Nanos` / `CompressP95Nanos` / `CompressP99Nanos`：最近 1024 次
+  压缩耗时的环形样本分位数。
+- `CompressInputBytes` / `CompressOutputBytes`：累计压缩前/后字节数，可用于
+  估算压缩比。
+
+回归：`TestMetricsCompressionStats`、`TestCompressPercentilesRingWrap`。
+该指标只覆盖区块帧实际压缩，不包含编码 NBT/调色板与网络写出耗时。
