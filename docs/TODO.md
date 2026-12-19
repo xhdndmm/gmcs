@@ -1063,8 +1063,11 @@ vancmp 参数：
       鱼竿耐久、鱼饵/海之眷顾等级与钩住掉落物/生物/玩家已接入
       （`fishing.go`，测试 `TestFishing*`）；open_water 已按 1.21.11
       要求检查 5×5×4 水源与空碰撞形状（流动水和 waterlogged 固体不算）；
-      尚未实现雨量等待修正、
-      鱼群靠近粒子、宝藏随机附魔与逐项损坏状态。烟花火箭实体已接入（`fireworks.go`，含飞行寿命与
+      雨量等待修正（`TestFishingWaitDecreasesFasterInRain`）、鱼群靠近粒子
+      （`TestF45FxFishingSplashParticles` 与靠近阶段粒子路径）、宝藏随机附魔
+      （`TestFishingTreasureEnchanted`、`TestF36FoodFishingBookEnchantLevels`）
+      与收杆耐久分档（`TestFishingJunkDamage`/`TestFishingRodBreaksAfterReel`）
+      均已接入；真实客户端逐帧粒子轨迹仍待。烟花火箭实体已接入（`fireworks.go`，含飞行寿命与
       爆炸粒子），鞘翅推进/爆炸细节仍待。
 - [~] 尖牙实体 `evoker_fangs` 已接入（5 颗等距尖牙、20 tick 预警、
       6 点伤害、玩家/生物与召唤者跳过、测试 `TestEvokerFangs`/
