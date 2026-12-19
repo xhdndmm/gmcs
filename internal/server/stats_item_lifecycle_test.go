@@ -96,6 +96,12 @@ func TestStatsItemLifecycleBrokenPickedUpDropped(t *testing.T) {
 		t.Fatalf("picked_up stat = %d, want 1", got)
 	}
 
+	// 每 tick 的 play_time 在会话存活期间累加。
+	instance.tick()
+	if got := player.statValue(protocol.StatTypeCustom, protocol.CustomStatPlayTime); got < 1 {
+		t.Fatalf("custom play_time stat = %d, want >= 1", got)
+	}
+
 	// 统计准则记分项同步累加。
 	instance.scoreboardMu.Lock()
 	brokenScore := instance.scores["broken_stat"][player.name]

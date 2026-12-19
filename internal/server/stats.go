@@ -31,8 +31,8 @@ import (
 //
 // 与原版的差异（近似点）：
 //   - 已接入 mined/crafted/used/broken/picked_up/dropped/killed/killed_by
-//     与移动/跳跃/摔落/死亡自定义统计；play_time、leave_game 等其余自定义
-//     统计尚未累加，数值恒为 0（不会出现在包里）；
+//     与 play_time 及移动/跳跃/摔落/死亡/丢弃/附魔自定义统计；leave_game
+//     等其余自定义统计尚未累加，数值恒为 0（不会出现在包里）；
 //   - 统计准则的分数仍由 awardPlayerStat 直接累加，不读统计表回填历史，
 //     因此“先发生事件、后创建统计准则”不会补算（与 1.60 起的既有做法一致）。
 const (

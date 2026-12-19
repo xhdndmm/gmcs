@@ -2021,6 +2021,11 @@ func (s *Server) tickFrame(players []*session, simulateEntities bool) {
 		s.metrics.tickSamples[index%tickDurationSamples].Store(elapsed.Nanoseconds())
 	}()
 	s.gameTicks.Add(1)
+	for _, player := range players {
+		if player != nil && player.isJoined() {
+			player.awardCustomStat(protocol.CustomStatPlayTime, 1)
+		}
+	}
 	s.tickPlayerEffects(players)
 	s.tickPlayerAttackCharge(players)
 	s.tickPlayerArrowCount(players)

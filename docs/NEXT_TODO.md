@@ -247,7 +247,7 @@
       `enchant_item` 进度触发（item/levels 条件）与 `filled_bucket`
       进度触发已接入并由 `TestC2AdvEnchantItemTrigger`、
       `TestC2AdvFilledBucketTrigger` 覆盖；物品生命周期统计
-      `broken/picked_up/dropped` 与 custom_stats `drop/enchant_item`
+      `broken/picked_up/dropped` 与 custom_stats `play_time/drop/enchant_item`
       （含记分板准则与物品注册表 ID 修复）由
       `TestStatsItemLifecycleBrokenPickedUpDropped`、
       `TestF35StatsCustomStatNames` 覆盖。
