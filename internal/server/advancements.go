@@ -1562,6 +1562,7 @@ const (
 	advancementTriggerSleptInBedName         = "minecraft:slept_in_bed"
 	advancementTriggerShotCrossbowName       = "minecraft:shot_crossbow"
 	advancementTriggerChanneledLightningName = "minecraft:channeled_lightning"
+	advancementTriggerEnchantItemName        = "minecraft:enchant_item"
 )
 
 // advancementGrantTriggerMatches 遍历预索引的某个触发器的条件，按 matches
@@ -1684,6 +1685,88 @@ func advancementChanneledLightningConditionsMatch(raw json.RawMessage, victims [
 			}
 		}
 		if !matched {
+			return false
+		}
+	}
+	return true
+}
+
+// advancementTriggerEnchantItem 在附魔台成功附魔后授予 enchant_item 条件。
+//
+// 原版依据：CriteriaTriggers.ENCHANTED_ITEM 在 EnchantmentMenu 取走附魔结果时
+// 以附魔后的物品堆栈和本次消耗的等级数触发；conditions 支持 item（ItemPredicate）
+// 与 levels（MinMaxBounds.Ints，用于匹配本次附魔等级成本）。未知字段保守不匹配。
+func advancementTriggerEnchantItem(server *Server, player *session, enchanted item.Stack, levels int32) {
+	if enchanted.IsEmpty() {
+		return
+	}
+	advancementGrantTriggerMatches(server, player, advancementTriggerEnchantItemName, func(criterion advancementCriterion) bool {
+		return advancementEnchantItemConditionsMatch(criterion.Conditions, enchanted, levels)
+	})
+}
+
+// advancementEnchantItemConditionsMatch 报告 enchant_item 的 conditions 是否
+// 匹配本次附魔结果。levels 支持精确整数或 {"min":n,"max":m} 闭区间。
+func advancementEnchantItemConditionsMatch(raw json.RawMessage, enchanted item.Stack, levels int32) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return true
+	}
+	var conditions map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &conditions); err != nil {
+		return false
+	}
+	if len(conditions) == 0 {
+		return true
+	}
+	for key, value := range conditions {
+		switch key {
+		case "item":
+			if !advancementItemPredicateMatches(value, enchanted) {
+				return false
+			}
+		case "levels":
+			if !advancementIntBoundsMatch(value, levels) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// advancementIntBoundsMatch 匹配 MinMaxBounds.Ints 形状：整数或 {min,max} 闭区间。
+func advancementIntBoundsMatch(raw json.RawMessage, value int32) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return false
+	}
+	if trimmed[0] != '{' {
+		var exact int32
+		if err := json.Unmarshal(trimmed, &exact); err != nil {
+			return false
+		}
+		return value == exact
+	}
+	var bounds map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &bounds); err != nil {
+		return false
+	}
+	for key := range bounds {
+		if key != "min" && key != "max" {
+			return false
+		}
+	}
+	if rawMin, ok := bounds["min"]; ok {
+		var minValue int32
+		if err := json.Unmarshal(rawMin, &minValue); err != nil || value < minValue {
+			return false
+		}
+	}
+	if rawMax, ok := bounds["max"]; ok {
+		var maxValue int32
+		if err := json.Unmarshal(rawMax, &maxValue); err != nil || value > maxValue {
 			return false
 		}
 	}
