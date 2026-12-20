@@ -2,7 +2,7 @@
 
 > 适配版本：Minecraft Java 1.21.11（协议 774）
 >
-> 生成/核对：2026-12-10（HEAD `e4fc2c7`）
+> 生成/核对：2026-12-20（HEAD `24be89bd`）
 >
 > 对应任务：`docs/TODO.md` §2.2.5 / §2.1 P2-4 的
 > “列出所有‘已接收但未完整解析’的 serverbound 包”。
@@ -13,7 +13,8 @@
 ## 1. 范围与不声称的内容
 
 - 本表只覆盖 **gmcs 已经声明包 ID 常量并实际接收处理** 的 serverbound 包，
-  共 43 行：登录阶段 3、配置阶段 5、Play 阶段 35。
+  共 **64** 行：登录阶段 3、配置阶段 7、Play 阶段 54；按完整性分为
+  full 44、partial 5、ignored 15。
 - **不声称覆盖 1.21.11 官方全部 serverbound 包。** 仓库内没有官方的 serverbound
   包清单（`docs/PACKET_ORACLE.md` 是 clientbound 方向，数据源
   `generated/reports/packets.json` 也不在仓库里）。因此凡是 gmcs 没有声明
@@ -60,102 +61,132 @@ go test ./internal/server -run '^(TestServerboundIgnoredAndUnknownPacketsKeepSes
 
 | 常量 | ID | 解析函数 | 分发处理 | 完整性 | 依据测试 | 说明 |
 | --- | ---: | --- | --- | --- | --- | --- |
-| `LoginPacketIDStart` | 0x00 | `ParseLoginStart` | `session.runLogin`（`validUsername` / `OfflineUUID`） | full | `TestParseLoginStart` | 用户名 + 16 字节 UUID；离线模式忽略客户端 UUID，按用户名推导。 |
-| `LoginServerboundPacketIDEncryptionResponse` | 0x01 | `ParseEncryptionResponse` | `session.runOnlineAuthentication`（RSA PKCS#1 v1.5 解密 + 令牌比对） | full | `TestParseEncryptionResponse` | 两个长度前缀字节数组（共享密钥、验证令牌）。 |
-| `LoginServerboundPacketIDAcknowledged` | 0x03 | `ParseLoginAcknowledged` | `session.runLogin`（切到配置阶段） | full | `TestParseLoginAcknowledged` | 空负载确认；尾部多余字节即格式错误。 |
+| `LoginPacketIDStart` | 0x00 | `ParseLoginStart` | session.runLogin（validUsername / OfflineUUID） | full | `TestParseLoginStart` | 用户名 + 16 字节 UUID；离线模式忽略客户端 UUID，按用户名推导（与原版离线服务器一致）。 |
+| `LoginServerboundPacketIDEncryptionResponse` | 0x01 | `ParseEncryptionResponse` | session.runOnlineAuthentication（RSA PKCS#1 v1.5 解密 + 令牌比对） | full | `TestParseEncryptionResponse` | 两个长度前缀字节数组（共享密钥、验证令牌）；长度由帧大小与解密后 16 字节校验约束。 |
+| `LoginServerboundPacketIDAcknowledged` | 0x03 | `ParseLoginAcknowledged` | session.runLogin（切换到配置阶段） | full | `TestParseLoginAcknowledged` | 空负载确认包；尾部有多余字节即视为格式错误（原版解码同样拒绝）。 |
 
-### 4.2 配置阶段（5）
-
-| 常量 | ID | 解析函数 | 分发处理 | 完整性 | 依据测试 | 说明 |
-| --- | ---: | --- | --- | --- | --- | --- |
-| `ConfigPacketIDClientInformation` | 0x00 | `ParseClientInformation` | `session.setClientInfo` | full | `TestParseClientInformation` | 与 Play 0x0D 共用解析；皮肤层与主手会广播给其他玩家，locale/chat_mode/particle_status 仅保存。 |
-| `ConfigPacketIDFinishConfiguration` | 0x03 | `ParseFinishConfigurationAck` | `session.awaitConfigurationFinished` | full | `TestParseFinishConfigurationAck` | 空负载确认，成功后进入 Play。 |
-| `ConfigPacketIDKeepAlive` | 0x04 | `ParseConfigurationKeepAlive` | —（default 丢弃） | ignored | `TestServerboundLayoutConfigurationPackets` | 配置阶段不发送 Keep Alive，见 §6。 |
-| `ConfigPacketIDPong` | 0x05 | `ParseConfigurationPong` | —（default 丢弃） | ignored | `TestServerboundLayoutConfigurationPackets` | 配置阶段不发送 Ping，没有对应请求，见 §6。 |
-| `ConfigServerboundPacketIDKnownPacks` | 0x07 | `ParseKnownPacksResponse` | `session.runConfiguration`（`containsCorePack` → `sendRegistries`） | full | `TestParseKnownPacksResponse`、`TestServerboundLayoutAllocationLimits` | 数量上限 64（超限不按声明长度分配），尾部字节拒绝。 |
-
-### 4.3 Play 阶段（35）
+### 4.2 配置阶段（7）
 
 | 常量 | ID | 解析函数 | 分发处理 | 完整性 | 依据测试 | 说明 |
 | --- | ---: | --- | --- | --- | --- | --- |
-| `PlayServerboundPacketIDConfirmTeleportation` | 0x00 | `ParseConfirmTeleportation` | `session.confirmTeleport` | full | `TestParseConfirmTeleportation`、`TestServerboundLayoutConfirmTeleportation` | teleport id 唯一字段；尾部多余字节拒绝。 |
-| `PlayServerboundPacketIDChangeGameMode` | 0x04 | `ParseChangeGameMode` | `server.handleChangeGameModePacket` | full | `TestParseChangeGameMode` | F3+F4 游戏模式切换；枚举 0–3 校验。 |
-| `PlayServerboundPacketIDChatCommand` | 0x06 | `ParseChatCommand` | `server.handleCommand` | full | `TestParseChatCommand` | 只有命令文本字段（非空、≤ `maxChatCommandLength`）。 |
-| `PlayServerboundPacketIDChatCommandSigned` | 0x07 | `ParseChatCommand` | `server.handleCommand` | partial | `TestParseChatCommand` | 只取命令文本；时间戳/盐/参数签名/消息确认未解析，命令签名未校验（见 5.1）。 |
-| `PlayServerboundPacketIDChatMessage` | 0x08 | `ParseSignedChatMessage` | `session.applyChatLastSeenUpdate` + `session.resolveChatMessage` → `server.broadcastChatMessage` | full | `TestParseSignedChatMessage` | 文本（≤256 字符）、时间戳、盐、可选 256 字节签名、消息确认窗口全部解析并校验。 |
-| `PlayServerboundPacketIDChatSessionUpdate` | 0x09 | `ParseChatSessionUpdate` | `session.acceptChatSession` → `server.broadcastPacketExcluding` | full | `TestParseChatSessionUpdate` | 会话 UUID/过期时间/公钥/签名；公钥与签名长度上限 4096。 |
-| `PlayServerboundPacketIDChunkBatchReceived` | 0x0A | `ParseChunkBatchReceived` | `session.desiredChunksPerTick`（区块流控预算） | full | `TestChunkBatchPackets` | 客户端期望的每 tick 区块数（f32）；负数/NaN 拒绝，接入 50ms 窗口预算。 |
-| `PlayServerboundPacketIDClientCommand` | 0x0B | `ParsePlayClientCommand` | `server.respawnPlayer`（action 0）、`session.sendStats`（action 1） | partial | `TestParsePlayClientCommand` | action 0 重生、1 请求统计；2–6 丢弃（见 5.3）。 |
-| `PlayServerboundPacketIDClientTickEnd` | 0x0C | — | —（default 丢弃） | ignored | `TestServerboundIgnoredAndUnknownPacketsKeepSessionAlive` | 客户端每 tick 结束通知，见 §6。 |
-| `PlayServerboundPacketIDClientInformation` | 0x0D | `ParseClientInformation` | `session.setClientInfo`（+ 皮肤层/主手元数据广播 + 视距重排） | full | `TestParseClientInformation`、`TestF35ProtoClientViewDistance*` | 字段全解析；`view_distance` 接入区块窗口，`main_hand`/皮肤层广播。 |
-| `PlayServerboundPacketIDTabComplete` | 0x0E | `ParseTabCompleteRequest` | `server.handleTabComplete` | full | `TestParseTabCompleteRequest` | transaction id + 文本；受令牌桶限流。 |
-| `PlayServerboundPacketIDContainerButtonClick` | 0x10 | `ParseContainerButtonClick` | `server.handleStonecutterButton` / `handleEnchantingButton` / `handleLoomButton` / `handleLecternButton` | full | `TestServerboundLayoutContainerButtonClick` | 窗口 ID + 按钮编号；只处理窗口匹配的点击。 |
-| `PlayServerboundPacketIDContainerClick` | 0x11 | `ParseContainerClick` | `server.handleContainerClick` | partial | `TestServerboundLayoutContainerClick` | `changed_slots`/光标物品/`state_id` 未使用（见 5.4）。 |
-| `PlayServerboundPacketIDContainerClose` | 0x12 | `ParseContainerClose` | `server.closeContainer` / `closeCrafting` / `closeStonecutter` / `closeSmithing` / `closeAnvil` / `closeLoom` / `closeCartography` / `closeLectern` / `closeGrindstone` / `closeEnchanting` / `closeEnderChest` | full | `TestServerboundLayoutContainerClose` | 窗口 ID 唯一字段；仅窗口匹配时关闭。 |
-| `PlayServerboundPacketIDInteract` | 0x19 | `ParseInteractDetails` | `server.handleAttack` / `server.handleInteract` | full | `TestParseInteractDetails` | 实体 ID、动作、交互位置、手（0/1）、潜行标志。 |
-| `PlayServerboundPacketIDKeepAlive` | 0x1B | `ParsePlayKeepAlive` | `session.playReadLoop`（`pendingKeepAlive` 匹配，否则 `disconnect.timeout`） | full | `TestParsePlayKeepAlive` | id 全解析。 |
-| `PlayServerboundPacketIDPlayerPosition` | 0x1D | `ParsePlayerPosition` | `session.handleMove` + `setPlayerOnGround` | full | `TestParsePlayerMovement` | 3×double + flags（bit0 着地）；NaN/Inf 拒绝。 |
-| `PlayServerboundPacketIDPlayerPositionRotation` | 0x1E | `ParsePlayerPositionRotation` | `session.handleMove` | full | `TestParsePlayerMovement` | 3×double + yaw/pitch + flags（bit0 着地）。 |
-| `PlayServerboundPacketIDPlayerRotation` | 0x1F | `ParsePlayerRotation` | `session.setPlayerRotation` + `setPlayerOnGround` + `server.broadcastPlayerMove` | full | `TestParsePlayerMovement` | yaw/pitch + 末尾 flags bit0 着地全部解析并接入。 |
-| `PlayServerboundPacketIDPlayerMovementFlags` | 0x20 | `ParsePlayerMovementFlags` | `session.setPlayerMovementFlags` | full | `TestF35ProtoPlayerMovementFlagsState` | 保存 onGround 与水平碰撞位；尾部字节拒绝。 |
-| `PlayServerboundPacketIDMoveVehicle` | 0x21 | `ParseMoveVehicle` | `server.handleMoveVehicle` | full | `TestMoveVehicleRoundTrip`、`TestServerboundLayoutVehiclePackets` | 3×double + 2×float + 着地；尾部字节拒绝。 |
-| `PlayServerboundPacketIDPaddleBoat` | 0x22 | `ParsePaddleBoat` | `server.handlePaddleBoat` | full | `TestPaddleBoatRoundTrip`、`TestServerboundLayoutVehiclePackets`、`TestPaddleBoatServerboundWithoutEntityID` | 只左右桨两个布尔（无 entity ID，船由玩家骑乘状态定位）；尾部字节拒绝。 |
-| `PlayServerboundPacketIDPlaceRecipe` | 0x26 | `ParsePlaceRecipe` | `server.handlePlaceRecipe` | full | `TestServerboundLayoutPlaceRecipe` | 窗口 ID、配方显示编号、`makeAll`（仅 0/1）。 |
-| `PlayServerboundPacketIDPlayerAction` | 0x28 | `ParsePlayerAction` | `server.handlePlayerAction` | full | `TestParsePlayerAction` | 状态、位置、面、`sequence`（回 Block Changed Ack）。 |
-| `PlayServerboundPacketIDPlayerInput` | 0x2A | `ParsePlayerInput` | `session.playReadLoop`（潜行/疾跑/载具输入/鞘翅起跳） | full | `TestServerboundLayoutPlayerInput` | 输入位标志单字节，缺失即报错。 |
-| `PlayServerboundPacketIDPlayerLoaded` | 0x2B | — | —（default 丢弃） | ignored | `TestServerboundIgnoredAndUnknownPacketsKeepSessionAlive` | 见 §6。 |
-| `PlayServerboundPacketIDRecipeBookChangeSettings` | 0x2D | `ParseRecipeBookChangeSettings` | `session.setRecipeBookSettings` | full | `TestServerboundLayoutRecipeBookSettings` | 配方书 ID + 开关/过滤；纯 UI 偏好，只记录。 |
-| `PlayServerboundPacketIDRecipeBookSeenRecipe` | 0x2E | `ParseRecipeBookSeenRecipe` | —（case 内 `_ = packet`） | ignored | `TestServerboundLayoutRecipeBookSettings`、`TestServerboundIgnoredAndUnknownPacketsKeepSessionAlive` | 见 §6。 |
-| `PlayServerboundPacketIDRenameItem` | 0x2F | `ParseRenameItem` | `server.handleRenameItem` | full | `TestParseRenameItem`、`TestServerboundLayoutRenameItem` | 单个字符串；尾部字节拒绝；名称长度上限属客户端输入框约束。 |
-| `PlayServerboundPacketIDSelectTrade` | 0x32 | `ParseSelectTrade` | `server.handleSelectTrade` | full | `TestServerboundLayoutSelectTrade` | 报价下标唯一字段；尾部字节拒绝。 |
-| `PlayServerboundPacketIDSetCarriedItem` | 0x34 | `ParseSetCarriedItem` | `server.handleSetCarriedItem` | full | `TestParseSetCarriedItem` | 槽位 0–8，越界拒绝。 |
-| `PlayServerboundPacketIDSetCreativeSlot` | 0x37 | `ParseSetCreativeSlot` | `server.handleSetCreativeSlot` | partial | `TestParseSetCreativeSlot`、`TestServerboundLayoutAllocationLimits` | 只保留可安全解析的数据组件（见 5.6）。 |
-| `PlayServerboundPacketIDSwingArm` | 0x3C | `ParseSwingArm` | `server.broadcastSwing` | full | `TestParseSwingArm`、`TestServerboundLayoutSwingArmHand` | hand 0 广播主动画、1 广播副手动画（3）。 |
-| `PlayServerboundPacketIDUseItemOn` | 0x3F | `ParseUseItemOn` | `server.handleUseItemOn` | full | `TestParseUseItemOn` | 全部字段解析；`world_border_hit` 读入后丢弃，放置以服务端权威状态为准。 |
-| `PlayServerboundPacketIDUseItem` | 0x40 | `ParseUseItem` | `server.handleUseItem`（+ `markBlockChangedAck`） | partial | `TestParseUseItem` | `hand`/`sequence`/`rotation` 全解析；`yaw`/`pitch` 未参与判定（见 5.8）。 |
+| `ConfigPacketIDClientInformation` | 0x00 | `ParseClientInformation` | session.setClientInfo | full | `TestParseClientInformation`、`TestF35ProtoClientViewDistanceClamp` | 字段全部解析（配置/Play 共用，见 0x0D 行）；配置阶段调用 setClientInfo，视距在进入世界时参与区块窗口计算。locale/chat_mode/particle_status 仅保存。 |
+| `ConfigServerboundPacketIDCookieResponse` | 0x01 | `ParseCookieResponse` | session.handleCookieResponse | full | `TestParseCookieResponse`、`TestServerboundLayoutCookieResponse`、`TestCookieResponseStoresPayload` | Identifier key + Prefixed Optional 负载（bool + VarInt 长度 + 字节，长度上限 5120）；只有服务端登记过的 key 会保存，未知 key/超长/截断负载丢弃。 |
+| `ConfigServerboundPacketIDPluginMessage` | 0x02 | `ParseCustomPayload` | session.handleCustomPayload | full | `TestF33ProtoParseCustomPayload`、`TestF33ProtoBrandFromConfigPayload` | Identifier 通道 + 剩余字节负载；通道按原版 Identifier 语法校验，负载上限 32767。原版服务端监听器对 Custom Payload 为空处理，gmcs 只保存 minecraft:brand，其余通道丢弃。 |
+| `ConfigPacketIDFinishConfiguration` | 0x03 | `ParseFinishConfigurationAck` | session.awaitConfigurationFinished | full | `TestParseFinishConfigurationAck` | 空负载确认包，尾部多余字节被拒绝；成功后连接进入 Play 阶段。 |
+| `ConfigPacketIDKeepAlive` | 0x04 | `ParseConfigurationKeepAlive` | — | ignored | `TestServerboundLayoutConfigurationPackets`、`TestServerboundIgnoredAndUnknownPacketsKeepSessionAlive` | 配置阶段不发送 Keep Alive（阶段在单次往返内结束），服务端也不等待该包；分发器 default 分支丢弃，不 panic、不断线，丢弃不会造成状态差异。 |
+| `ConfigPacketIDPong` | 0x05 | `ParseConfigurationPong` | — | ignored | `TestServerboundLayoutConfigurationPackets`、`TestServerboundIgnoredAndUnknownPacketsKeepSessionAlive` | 配置阶段不发送 Ping，因此没有对应 Pong 请求；分发器 default 分支丢弃，不 panic、不断线，丢弃不会造成状态差异。 |
+| `ConfigServerboundPacketIDKnownPacks` | 0x07 | `ParseKnownPacksResponse` | session.runConfiguration（containsCorePack → sendRegistries） | full | `TestParseKnownPacksResponse`、`TestServerboundLayoutAllocationLimits` | 已知数据包三元组列表；数量上限 64（超限直接报错，不做按声明长度的分配），尾部字节被拒绝。 |
+
+### 4.3 Play 阶段（54）
+
+| 常量 | ID | 解析函数 | 分发处理 | 完整性 | 依据测试 | 说明 |
+| --- | ---: | --- | --- | --- | --- | --- |
+| `PlayServerboundPacketIDConfirmTeleportation` | 0x00 | `ParseConfirmTeleportation` | session.confirmTeleport | full | `TestParseConfirmTeleportation`、`TestServerboundLayoutConfirmTeleportation` | teleport id 是唯一字段，尾部多余字节被拒绝；与 session.teleportID 比对，过期确认仅记录。 |
+| `PlayServerboundPacketIDQueryBlockNBT` | 0x01 | `ParseQueryBlockNBT` | — | ignored | `TestF39C2SParseQueryBlockNBT` | 1.21.11 的 Query Block NBT（F3+I 调试查询）：transaction id + BlockPos。gmcs 没有该包的分发分支，default 丢弃（不 panic、不断线）；只影响调试查询的响应，不改变世界或玩家状态。 |
+| `PlayServerboundPacketIDBundleItemSelected` | 0x02 | `ParseSelectBundleItem` | server.handleSelectBundleItem（窗口槽位映射到物品栏槽位后） | full | `TestF33ProtoParseSelectBundleItem`、`TestF33ProtoBundleItemSelectedPacket` | 窗口槽位 + bundle_contents 下标两个 VarInt；按原版 BundleContents.Mutable.toggleSelectedItem语义结算（同下标/越界清除选择）。专用窗口（铁砧/工作台等）的槽位映射暂不支持，见 handleSelectBundleItemPacket。 |
+| `PlayServerboundPacketIDSetDifficulty` | 0x03 | `ParseSetDifficulty` | — | ignored | `TestF39C2SParseSetDifficulty` | 1.21.11 的 Set Difficulty：单个 VarInt（0–3）。gmcs 的难度由服务端配置/命令维护，不采纳客户端改难度请求，play switch 没有该分支，default 丢弃不会改变权威难度。 |
+| `PlayServerboundPacketIDChangeGameMode` | 0x04 | `ParseChangeGameMode` | server.handleChangeGameModePacket | full | `TestParseChangeGameMode` | F3+F4 游戏模式切换器；GameType 枚举 0–3 已校验，越界拒绝。 |
+| `PlayServerboundPacketIDChatAck` | 0x05 | `ParseChatAck` | session.applyChatAckOffset | full | `TestF33ProtoParseChatAck`、`TestF33ProtoChatAckOffset` | 单个 VarInt 确认偏移，交给 LastSeenMessagesValidator.applyOffset；非法偏移按原版断开（chat_validation_failed）。 |
+| `PlayServerboundPacketIDChatCommand` | 0x06 | `ParseChatCommand` | server.handleCommand | full | `TestParseChatCommand`、`TestServerboundLayoutAllocationLimits` | 无签名变体只有命令文本字段（长度非 0 且不超过 maxChatCommandLength）。 |
+| `PlayServerboundPacketIDChatCommandSigned` | 0x07 | `ParseSignedChatCommand` | session.applySignedChatCommandLastSeen + server.handleCommand | partial | `TestF35ProtoParseSignedChatCommand`、`TestF35ProtoSignedChatCommandSeenMessages` | 命令文本、时间戳、盐、参数签名与 LastSeenMessages.Update（偏移/确认位图/校验和）全部解析，确认窗口在命令执行前落地（失败按原版 chat_validation_failed 断开）；命令参数签名仍未校验（docs/TODO.md §2.2.5 记录的已知限制）。 |
+| `PlayServerboundPacketIDChatMessage` | 0x08 | `ParseSignedChatMessage` | session.applyChatLastSeenUpdate + session.resolveChatMessage → server.broadcastChatMessage | full | `TestParseSignedChatMessage`、`TestServerboundLayoutAllocationLimits` | 文本（≤256 字符）、时间戳、盐、可选 256 字节签名与消息确认窗口全部解析并参与校验。 |
+| `PlayServerboundPacketIDChatSessionUpdate` | 0x09 | `ParseChatSessionUpdate` | session.acceptChatSession → server.broadcastPacketExcluding | full | `TestParseChatSessionUpdate` | 会话 UUID、过期时间、公钥与 Mojang 签名全部解析；公钥/签名长度上限 4096 字节防内存滥用。 |
+| `PlayServerboundPacketIDChunkBatchReceived` | 0x0A | `ParseChunkBatchReceived` | session.desiredChunksPerTick（区块流控预算） | full | `TestChunkBatchPackets` | 唯一字段为客户端期望的每 tick 区块数（f32）；负数与 NaN 拒绝，接入 50ms 窗口发送预算。 |
+| `PlayServerboundPacketIDClientCommand` | 0x0B | `ParsePlayClientCommand` | server.respawnPlayer（action 0 = 重生）/ session.sendStats（action 1 = 请求统计） | full | `TestParsePlayClientCommand`、`TestF35StatsRequestStatisticsResponds` | 包只有一个 action VarInt；1.21.11 的 Action 只有 0（Perform respawn）与 1（Request stats），两者都已接入：0 走重生，1 按原版 ServerGamePacketListenerImpl 的 REQUEST_STATS 分支回送 Award Statistics（0x03）。 |
+| `PlayServerboundPacketIDClientTickEnd` | 0x0C | — | — | ignored | `TestServerboundIgnoredAndUnknownPacketsKeepSessionAlive` | 客户端每 tick 结束通知。play switch 无对应分支，default 丢弃；读循环在每个包到达后推进进食/窗口有效性检查，不依赖该包内容，因此丢弃不产生状态差异，也不会 panic 或断线。 |
+| `PlayServerboundPacketIDClientInformation` | 0x0D | `ParseClientInformation` | session.setClientInfo（+ 皮肤层/主手元数据广播 + 视距重排） | full | `TestParseClientInformation`、`TestF35ProtoClientViewDistanceClamp`、`TestF35ProtoClientViewDistanceChunkWindow` | 字段全部解析且尾部校验；skin_parts 与 main_hand 变化会广播对应实体元数据（索引 16/15）。view_distance 按原版 ChunkMap.b 取 clamp(client, 2, server) 作为区块发送视距，变化时立即重排区块队列；locale/chat_mode/particle_status 仅保存，不参与服务端判定。 |
+| `PlayServerboundPacketIDTabComplete` | 0x0E | `ParseTabCompleteRequest` | server.handleTabComplete | full | `TestParseTabCompleteRequest` | transaction id 与待补全文本两个字段；受 tab 令牌桶限流。 |
+| `PlayServerboundPacketIDConfigurationAcknowledged` | 0x0F | `ParseConfigurationAcknowledged` | — | ignored | `TestF39C2SParseConfigurationAcknowledged` | 1.21.11 的 Configuration Acknowledged：空负载，客户端确认服务端发起的重配置。gmcs 不发送 Start Configuration，因而不存在等待该确认的状态，default 丢弃不 panic、不断线。 |
+| `PlayServerboundPacketIDContainerButtonClick` | 0x10 | `ParseContainerButtonClick` | server.handleStonecutterButton / handleEnchantingButton / handleLoomButton / handleLecternButton | full | `TestServerboundLayoutContainerButtonClick` | 窗口 ID + 按钮编号；只处理窗口匹配的点击，新增包 ID 与尾部字节校验。 |
+| `PlayServerboundPacketIDContainerClick` | 0x11 | `ParseContainerClick` | server.handleContainerClick | partial | `TestServerboundLayoutContainerClick` | changed_slots 与光标物品提示不解析：服务端以自身权威状态重算并回发槽位，客户端提示只用于它的本地反同步；state_id 解析后未使用（原版仅用于抑制冗余槽位更新）。不解析它们的另一个原因是这些槽位可能带任意数据组件，强制解析会拒绝合法包。 |
+| `PlayServerboundPacketIDContainerClose` | 0x12 | `ParseContainerClose` | server.closeContainer/closeCrafting/closeStonecutter/closeSmithing/closeAnvil/closeLoom/closeCartography/closeLectern/closeGrindstone/closeEnchanting/closeEnderChest | full | `TestServerboundLayoutContainerClose` | 窗口 ID 是唯一字段；只有与当前窗口匹配时才关闭，尾部字节被拒绝。 |
+| `PlayServerboundPacketIDSetSlotState` | 0x13 | `ParseSetSlotState` | — | ignored | `TestF39C2SParseSetSlotState` | 1.21.11 的 Set Slot State：slot id + window id 两个 VarInt 与一个状态布尔。gmcs 尚未实现需要该槽位状态的 UI 逻辑，play switch 没有分支，default 丢弃不改变权威物品栏。 |
+| `PlayServerboundPacketIDCookieResponse` | 0x14 | `ParseCookieResponse` | session.handleCookieResponse | full | `TestParseCookieResponse`、`TestServerboundLayoutCookieResponse`、`TestCookieResponseStoresPayload` | Identifier key + Prefixed Optional 负载（bool + VarInt 长度 + 字节，长度上限 5120）；只有服务端登记过的 key 会保存，未知 key/超长/截断负载丢弃。 |
+| `PlayServerboundPacketIDCustomPayload` | 0x15 | `ParseCustomPayload` | session.handleCustomPayload | full | `TestF33ProtoParseCustomPayload`、`TestF33ProtoBrandFromPlayPayload` | Identifier 通道 + 剩余字节负载；原版 handleCustomPayload 为空处理，gmcs 只保存 minecraft:brand 并丢弃其余通道。Play 阶段与配置阶段共用解析，负载上限 32767。 |
+| `PlayServerboundPacketIDQueryEntityNBT` | 0x18 | `ParseQueryEntityNBT` | — | ignored | `TestF39C2SParseQueryEntityNBT` | 1.21.11 的 Query Entity NBT（F3+I 调试查询）：transaction id + entity id。gmcs 没有该查询的回包路径，default 丢弃只让调试查询无响应，不改变实体或玩家状态。 |
+| `PlayServerboundPacketIDInteract` | 0x19 | `ParseInteractDetails` | server.handleAttack / server.handleInteract | full | `TestParseInteractDetails` | 实体 ID、动作、交互位置（仅 interact_at）、手（0/1 校验）与潜行标志；攻击动作无手字段。 |
+| `PlayServerboundPacketIDKeepAlive` | 0x1B | `ParsePlayKeepAlive` | session.playReadLoop（pendingKeepAlive 匹配，否则 disconnect.timeout） | full | `TestParsePlayKeepAlive` | id 全解析；与待回应 id 不一致或未请求时按原版断开。 |
+| `PlayServerboundPacketIDLockDifficulty` | 0x1C | `ParseLockDifficulty` | — | ignored | `TestF39C2SParseLockDifficulty` | 1.21.11 的 Lock Difficulty：单个布尔，原版用于锁定/解锁难度。gmcs 未提供难度锁 UI，服务端难度保持配置值，play switch 没有分支，default 丢弃不改变已实现状态。 |
+| `PlayServerboundPacketIDPlayerPosition` | 0x1D | `ParsePlayerPosition` | session.handleMove + session.setPlayerOnGround | full | `TestParsePlayerMovement` | 三个 double + flags 字节（bit0 = 着地）；NaN/Inf 坐标拒绝。 |
+| `PlayServerboundPacketIDPlayerPositionRotation` | 0x1E | `ParsePlayerPositionRotation` | session.handleMove | full | `TestParsePlayerMovement` | 三个 double + yaw/pitch + flags 字节（bit0 = 着地）；NaN/Inf 拒绝。 |
+| `PlayServerboundPacketIDPlayerRotation` | 0x1F | `ParsePlayerRotation` | session.setPlayerRotation + setPlayerOnGround + server.broadcastPlayerMove | full | `TestParsePlayerMovement` | yaw/pitch 与末尾 flags 字节（bit0 = 着地）全部解析；rotation-only 包同样更新着地状态。 |
+| `PlayServerboundPacketIDPlayerMovementFlags` | 0x20 | `ParsePlayerMovementFlags` | session.setPlayerMovementFlags | full | `TestF35ProtoParsePlayerMovementFlags`、`TestF35ProtoPlayerMovementFlagsState` | 单字节 MovementFlags：bit0 着地、bit1 水平碰撞（原版 ServerboundMovePlayerPacket$StatusOnly，与 0x1D–0x1F 的 flags 布局一致）；两个位都写入会话状态，尾部多余字节被拒绝。 |
+| `PlayServerboundPacketIDMoveVehicle` | 0x21 | `ParseMoveVehicle` | server.handleMoveVehicle | full | `TestMoveVehicleRoundTrip`、`TestServerboundLayoutVehiclePackets` | 位置（3×double）、朝向（2×float）与着地标志；尾部字节被拒绝。 |
+| `PlayServerboundPacketIDPaddleBoat` | 0x22 | `ParsePaddleBoat` | server.handlePaddleBoat | full | `TestPaddleBoatRoundTrip`、`TestServerboundLayoutVehiclePackets` | 左右桨布尔（无 entity ID，船由骑乘状态定位）；尾部字节被拒绝。 |
+| `PlayServerboundPacketIDPickItemFromBlock` | 0x23 | `ParsePickItemFromBlock` | — | ignored | `TestF39C2SParsePickItemFromBlock` | 1.21.11 的 Pick Item From Block：BlockPos + includeData 布尔（创造模式中键选取）。gmcs 未实现该快捷操作的回包，default 丢弃只影响客户端本地选取，不改变权威物品栏。 |
+| `PlayServerboundPacketIDPickItemFromEntity` | 0x24 | `ParsePickItemFromEntity` | — | ignored | `TestF39C2SParsePickItemFromEntity` | 1.21.11 的 Pick Item From Entity：entity id VarInt + includeData 布尔（创造模式中键选取）。gmcs 未实现该快捷操作的回包，default 丢弃只影响客户端本地选取，不改变权威物品栏。 |
+| `PlayServerboundPacketIDPingRequest` | 0x25 | `ParsePingRequest` | session.handlePingRequest | full | `TestF33ProtoParsePingRequest`、`TestF33ProtoPingRequestPong` | 单个 int64 时间戳；原版把同值放进 Clientbound Pong Response（0x3C）回送，用于客户端延迟显示。 |
+| `PlayServerboundPacketIDPlaceRecipe` | 0x26 | `ParsePlaceRecipe` | server.handlePlaceRecipe | full | `TestServerboundLayoutPlaceRecipe` | 窗口 ID、配方显示编号与 makeAll（只接受 0/1）；新增包 ID 与尾部校验。 |
+| `PlayServerboundPacketIDPlayerAbilities` | 0x27 | `ParsePlayerAbilities` | session.handlePlayerAbilities | full | `TestF33ProtoParsePlayerAbilities`、`TestF33ProtoPlayerAbilitiesFlightToggle` | 单字节飞行标志；原版 flying = packet.isFlying() && mayfly，只有创造/旁观生效，其余模式丢弃，不回声。 |
+| `PlayServerboundPacketIDPlayerAction` | 0x28 | `ParsePlayerAction` | server.handlePlayerAction | full | `TestParsePlayerAction` | 状态、方块位置、面与 sequence（sequence 经 markBlockChangedAck 回 Block Changed Ack）。 |
+| `PlayServerboundPacketIDPlayerInput` | 0x2A | `ParsePlayerInput` | session.playReadLoop（潜行/疾跑/载具输入/鞘翅起跳） | full | `TestServerboundLayoutPlayerInput` | 输入位标志单字节（前进/后退/左/右/跳跃/潜行/疾跑）；缺少该字节即报错。 |
+| `PlayServerboundPacketIDPlayerLoaded` | 0x2B | — | — | ignored | `TestServerboundIgnoredAndUnknownPacketsKeepSessionAlive` | gmcs 声明了该常量但 play switch 没有对应分支，default 丢弃（不 panic、不断线）；仓库内没有留下该包的官方字段参考，本表不声称其内容，作为已知缺口记录；玩家加入流程不等待客户端加载完成信号，丢弃不会造成已实现功能的状态差异。 |
+| `PlayServerboundPacketIDPong` | 0x2C | `ParsePlayPong` | — | ignored | `TestF39C2SParsePlayPong` | 1.21.11 的 Pong（0x2C）：单个 i32，回应服务端 Play Ping（clientbound 0x3B）。gmcs 不在 Play 阶段发送 Ping，没有待匹配的请求，default 丢弃不 panic、不断线。 |
+| `PlayServerboundPacketIDRecipeBookChangeSettings` | 0x2D | `ParseRecipeBookChangeSettings` | session.setRecipeBookSettings | full | `TestServerboundLayoutRecipeBookSettings` | 配方书 ID + 开关/过滤两个布尔（纯客户端 UI 偏好）；解析后仅记录，不参与玩法判定。 |
+| `PlayServerboundPacketIDRecipeBookSeenRecipe` | 0x2E | — | — | ignored | `TestServerboundLayoutRecipeBookSettings`、`TestServerboundIgnoredAndUnknownPacketsKeepSessionAlive` | play switch 中有对应的 case，但只做 `_ = packet`（不解析、不建状态）：gmcs 发送 Recipe Book Add 时不置高亮标志（Flags=0），也没有“新配方”通知需要取消，因此查看记录落地不产生任何可观察差异；解析函数 ParseRecipeBookSeenRecipe 仍保留并已有布局测试。丢弃不会 panic 或断线。 |
+| `PlayServerboundPacketIDRenameItem` | 0x2F | `ParseRenameItem` | server.handleRenameItem | full | `TestParseRenameItem`、`TestServerboundLayoutRenameItem` | 单个字符串字段，尾部字节被拒绝；名称长度上限属客户端输入框约束，服务端未额外强制。 |
+| `PlayServerboundPacketIDAdvancementTab` | 0x31 | `ParseAdvancementTab` | — | ignored | `TestF39C2SParseAdvancementTab` | 1.21.11 的 Advancement Tab（原版 ServerboundSeenAdvancementsPacket）：action + 可选页签 Identifier。gmcs 不按该包维护进度界面状态，play switch 没有分支，default 丢弃不改变已保存的进度数据。 |
+| `PlayServerboundPacketIDSelectTrade` | 0x32 | `ParseSelectTrade` | server.handleSelectTrade | full | `TestServerboundLayoutSelectTrade` | 报价下标是唯一字段；尾部字节被拒绝。 |
+| `PlayServerboundPacketIDSetBeacon` | 0x33 | `ParseSetBeaconEffect` | server.handleSetBeaconEffect | full | `TestParseSetBeaconEffect`、`TestBeaconButtonClickPacketSelectsEffect` | 主/副效果各为 Prefixed Optional VarInt；两个 Optional 与尾部字节均校验，效果 ID/基座等级由信标逻辑复核。 |
+| `PlayServerboundPacketIDSetCarriedItem` | 0x34 | `ParseSetCarriedItem` | server.handleSetCarriedItem | full | `TestParseSetCarriedItem` | 快捷栏槽位 0–8，越界拒绝。 |
+| `PlayServerboundPacketIDSetCreativeSlot` | 0x37 | `ParseSetCreativeSlot` | server.handleSetCreativeSlot | partial | `TestParseSetCreativeSlot`、`TestServerboundLayoutAllocationLimits` | 槽位、数量、物品 ID 与可安全解析的数据组件已解析；带无法安全解析的组件或removed-components 的堆栈整体拒绝（不静默降级为默认物品），因此带附魔/耐久等组件的创造模式物品无法通过该包设置，记为已知限制。 |
+| `PlayServerboundPacketIDSignUpdate` | 0x3B | `ParseSignUpdate` | server.handleSignUpdate | full | `TestF31SignParseSignUpdateLayout` | BlockPos（打包 int64）、isFrontText 布尔、4 行各 ≤384 个 UTF-16 code unit（readUtf(384)）；四行之后拒绝尾随字节。提交时服务端另行校验编辑者 UUID、蜡封与交互距离（见 handleSignUpdate）。 |
+| `PlayServerboundPacketIDSwingArm` | 0x3C | `ParseSwingArm` | server.broadcastSwing | full | `TestParseSwingArm`、`TestServerboundLayoutSwingArmHand`、`TestSwingArmOffHandBroadcastsOffhandAnimation` | hand 字段解析并校验 0/1；广播按 hand 保留手臂：主手 → Animate 动画 0，副手 → Animate 动画 3（server.broadcastSwing 与测试均覆盖两种 hand）。 |
+| `PlayServerboundPacketIDSpectate` | 0x3D | `ParseSpectate` | session.handleSpectate → server.findSpectateTarget | partial | `TestF35ProtoParseSpectate`、`TestF35ProtoSpectateTargetValidation` | 16 字节目标 UUID；仅旁观模式生效，目标按 UUID 在在线玩家/生物/载具中解析，找不到静默忽略。原版 ServerLevel.getEntity(UUID) 还能命中掉落物、箭矢、展示实体等，gmcs 只覆盖旁观菜单实际会发送的实体类别。 |
+| `PlayServerboundPacketIDUseItemOn` | 0x3F | `ParseUseItemOn` | server.handleUseItemOn | full | `TestParseUseItemOn` | 手、方块位置、面、光标坐标、inside_block、sequence 全部解析；world_border_hit 读入后丢弃（放置判定以服务端权威状态为准）。 |
+| `PlayServerboundPacketIDUseItem` | 0x40 | `ParseUseItem` | server.handleUseItem（+ markBlockChangedAck） | partial | `TestParseUseItem` | hand（0/1 校验并选择主/副手槽位）、sequence 与 rotation 全部解析；sequence 接入 Block Changed Ack，yaw/pitch 解析后不参与服务端判定（没有对应校验路径）。 |
 
 ## 5. 已知缺口（partial 汇总）
 
-### 5.1 带签名的聊天命令（0x07）
+当前共有 **5** 个 partial 行；其余非 ignored 行为 full。
 
-`ParseChatCommand` 只取开头的命令文本；0x07 变体的时间戳、盐、参数签名与消息
-确认字段未解析，命令签名未校验。这与 `docs/TODO.md` §2.2.5 记录的
-“命令参数签名未校验”一致，属已知限制而非本次新增。
 
-### 5.2 客户端信息 `main_hand`（0x0D / 配置 0x00）
+### 5.1 PlayServerboundPacketIDChatCommandSigned（0x07 / play）
 
-已修复：主手 `HumanoidArm` 通过玩家实体元数据随 Add Entity/状态同步广播，皮肤层也通过索引 16 广播。`locale`、`chat_mode`、`particle_status` 仍只保存不参与服务端判定；这些是客户端偏好，没有对应服务端权威逻辑，不构成功能缺口。
+- 解析：`ParseSignedChatCommand`
+- 处理：session.applySignedChatCommandLastSeen + server.handleCommand
+- 说明：命令文本、时间戳、盐、参数签名与 LastSeenMessages.Update（偏移/确认位图/校验和）全部解析，确认窗口在命令执行前落地（失败按原版 chat_validation_failed 断开）；命令参数签名仍未校验（docs/TODO.md §2.2.5 记录的已知限制）。
+- 依据测试：`TestF35ProtoParseSignedChatCommand`、`TestF35ProtoSignedChatCommandSeenMessages`
 
-### 5.3 Client Command 的 action 1–6（0x0B）
+### 5.2 PlayServerboundPacketIDContainerClick（0x11 / play）
 
-action 0（重生）与 action 1（请求统计）已接入；action 2–6 在原版只打开成就/统计等客户端界面，不改变世界或玩家状态，当前忽略不会造成服务端状态差异。
+- 解析：`ParseContainerClick`
+- 处理：server.handleContainerClick
+- 说明：changed_slots 与光标物品提示不解析：服务端以自身权威状态重算并回发槽位，客户端提示只用于它的本地反同步；state_id 解析后未使用（原版仅用于抑制冗余槽位更新）。不解析它们的另一个原因是这些槽位可能带任意数据组件，强制解析会拒绝合法包。
+- 依据测试：`TestServerboundLayoutContainerClick`
 
-### 5.4 Container Click 的 `changed_slots`/光标物品/`state_id`（0x11）
+### 5.3 PlayServerboundPacketIDSetCreativeSlot（0x37 / play）
 
-服务端以自身权威状态重算点击结果并回发槽位，客户端的 `changed_slots` 与光标
-物品只用于它自己的本地反同步；`state_id` 在原版只用于抑制冗余槽位更新。
-另一个不解析的原因是这些槽位可能携带任意数据组件，强制解析会拒绝合法包。
-因此这仍然是 `partial`，不是“已完整解析”。
+- 解析：`ParseSetCreativeSlot`
+- 处理：server.handleSetCreativeSlot
+- 说明：槽位、数量、物品 ID 与可安全解析的数据组件已解析；带无法安全解析的组件或removed-components 的堆栈整体拒绝（不静默降级为默认物品），因此带附魔/耐久等组件的创造模式物品无法通过该包设置，记为已知限制。
+- 依据测试：`TestParseSetCreativeSlot`、`TestServerboundLayoutAllocationLimits`
 
-### 5.5 Player Rotation 的 flags 字节（0x1F）
+### 5.4 PlayServerboundPacketIDSpectate（0x3D / play）
 
-已修复：`ParsePlayerRotation` 解析末尾 flags，bit0 通过 `setPlayerOnGround` 更新着地状态，与位置包一致。
+- 解析：`ParseSpectate`
+- 处理：session.handleSpectate → server.findSpectateTarget
+- 说明：16 字节目标 UUID；仅旁观模式生效，目标按 UUID 在在线玩家/生物/载具中解析，找不到静默忽略。原版 ServerLevel.getEntity(UUID) 还能命中掉落物、箭矢、展示实体等，gmcs 只覆盖旁观菜单实际会发送的实体类别。
+- 依据测试：`TestF35ProtoParseSpectate`、`TestF35ProtoSpectateTargetValidation`
 
-### 5.6 创造模式槽位的数据组件（0x37）
+### 5.5 PlayServerboundPacketIDUseItem（0x40 / play）
 
-只保留能安全解析/原样转发的组件；带无法安全解析的组件或 removed-components 的
-堆栈整体拒绝，而不是静默降级成默认物品。因此带附魔/耐久等组件的创造模式物品
-无法通过该包设置。
+- 解析：`ParseUseItem`
+- 处理：server.handleUseItem（+ markBlockChangedAck）
+- 说明：hand（0/1 校验并选择主/副手槽位）、sequence 与 rotation 全部解析；sequence 接入 Block Changed Ack，yaw/pitch 解析后不参与服务端判定（没有对应校验路径）。
+- 依据测试：`TestParseUseItem`
 
-### 5.7 Swing Arm 的 hand（0x3C）
+#### 已修复的历史缺口（保留结论）
 
-已修复：hand 0 广播主动画，hand 1 广播副手动画（`EncodeAnimate(entityID, 3)`）。
-
-### 5.8 Use Item 的 yaw/pitch（0x40）
-
-`hand`、`sequence`、`yaw`、`pitch` 全部解析，`hand` 用于选择主/副手槽位，
-`sequence` 接入 Block Changed Ack；`yaw`/`pitch` 目前没有对应的服务端校验路径，
-解析后不使用。
+- `PlayServerboundPacketIDPlayerMovementFlags`（0x20）已由 `ParsePlayerMovementFlags`
+  解析并接入 `session.setPlayerMovementFlags`（着地/水平碰撞），不再是 ignored；
+  回归 `TestF35ProtoPlayerMovementFlagsState`。
+- `ParsePlayerRotation` 已解析末尾 flags 并更新着地状态。
+- `ParseSwingArm` 已校验 hand 0/1 并分别广播主动画/副手动画。
+- `ParsePlayClientCommand` 的 action 0（重生）与 1（请求统计）均已接入；
+  1.21.11 的 Action 只有这两个值。
+- `ServerboundChatCommandSigned`（0x07）已解析时间戳/盐/参数签名/确认窗口，
+  但命令参数签名仍未校验，因此保持 partial（见 §5）。
 
 ## 6. 明确忽略的包与原因
 
@@ -166,12 +197,22 @@ action 0（重生）与 action 1（请求统计）已接入；action 2–6 在�
 
 | 常量 | ID | 阶段 | 忽略原因 |
 | --- | ---: | --- | --- |
-| `PlayServerboundPacketIDClientTickEnd` | 0x0C | Play | 客户端每 tick 结束通知。gmcs 不按该包内容计时：读循环在**每个**包到达后统一推进进食进度与窗口有效性检查，因此丢弃不产生状态差异。 |
-| `PlayServerboundPacketIDPlayerMovementFlags` | 0x20 | Play | gmcs 声明了常量但 play switch 没有分支；仓库内没有该包的官方字段参考，本表不声称其内容（记为已知缺口）。移动/输入状态由 0x1D–0x1F 与 0x2A 提供，丢弃不影响已实现功能。 |
-| `PlayServerboundPacketIDPlayerLoaded` | 0x2B | Play | 同上：常量存在但无分支，仓库内没有官方字段参考（记为已知缺口）；玩家加入流程不等待客户端的加载完成信号。 |
-| `PlayServerboundPacketIDRecipeBookSeenRecipe` | 0x2E | Play | 有 `case`，但只做 `_ = packet`。gmcs 发送 Recipe Book Add 时不置高亮标志（Flags=0），没有“新配方”通知需要按查看记录取消，落地不产生可观察差异。解析函数仍保留并有布局测试。 |
-| `ConfigPacketIDKeepAlive` | 0x04 | 配置 | 配置阶段不发送 Keep Alive（阶段在单次往返内完成），服务端不等待该包。 |
-| `ConfigPacketIDPong` | 0x05 | 配置 | 配置阶段不发送 Ping，因此没有对应 Pong 请求。 |
+
+| `ConfigPacketIDKeepAlive` | 0x04 | config | 配置阶段不发送 Keep Alive（阶段在单次往返内结束），服务端也不等待该包；分发器 default 分支丢弃，不 panic、不断线，丢弃不会造成状态差异。 |
+| `ConfigPacketIDPong` | 0x05 | config | 配置阶段不发送 Ping，因此没有对应 Pong 请求；分发器 default 分支丢弃，不 panic、不断线，丢弃不会造成状态差异。 |
+| `PlayServerboundPacketIDQueryBlockNBT` | 0x01 | play | 1.21.11 的 Query Block NBT（F3+I 调试查询）：transaction id + BlockPos。gmcs 没有该包的分发分支，default 丢弃（不 panic、不断线）；只影响调试查询的响应，不改变世界或玩家状态。 |
+| `PlayServerboundPacketIDSetDifficulty` | 0x03 | play | 1.21.11 的 Set Difficulty：单个 VarInt（0–3）。gmcs 的难度由服务端配置/命令维护，不采纳客户端改难度请求，play switch 没有该分支，default 丢弃不会改变权威难度。 |
+| `PlayServerboundPacketIDClientTickEnd` | 0x0C | play | 客户端每 tick 结束通知。play switch 无对应分支，default 丢弃；读循环在每个包到达后推进进食/窗口有效性检查，不依赖该包内容，因此丢弃不产生状态差异，也不会 panic 或断线。 |
+| `PlayServerboundPacketIDConfigurationAcknowledged` | 0x0F | play | 1.21.11 的 Configuration Acknowledged：空负载，客户端确认服务端发起的重配置。gmcs 不发送 Start Configuration，因而不存在等待该确认的状态，default 丢弃不 panic、不断线。 |
+| `PlayServerboundPacketIDSetSlotState` | 0x13 | play | 1.21.11 的 Set Slot State：slot id + window id 两个 VarInt 与一个状态布尔。gmcs 尚未实现需要该槽位状态的 UI 逻辑，play switch 没有分支，default 丢弃不改变权威物品栏。 |
+| `PlayServerboundPacketIDQueryEntityNBT` | 0x18 | play | 1.21.11 的 Query Entity NBT（F3+I 调试查询）：transaction id + entity id。gmcs 没有该查询的回包路径，default 丢弃只让调试查询无响应，不改变实体或玩家状态。 |
+| `PlayServerboundPacketIDLockDifficulty` | 0x1C | play | 1.21.11 的 Lock Difficulty：单个布尔，原版用于锁定/解锁难度。gmcs 未提供难度锁 UI，服务端难度保持配置值，play switch 没有分支，default 丢弃不改变已实现状态。 |
+| `PlayServerboundPacketIDPickItemFromBlock` | 0x23 | play | 1.21.11 的 Pick Item From Block：BlockPos + includeData 布尔（创造模式中键选取）。gmcs 未实现该快捷操作的回包，default 丢弃只影响客户端本地选取，不改变权威物品栏。 |
+| `PlayServerboundPacketIDPickItemFromEntity` | 0x24 | play | 1.21.11 的 Pick Item From Entity：entity id VarInt + includeData 布尔（创造模式中键选取）。gmcs 未实现该快捷操作的回包，default 丢弃只影响客户端本地选取，不改变权威物品栏。 |
+| `PlayServerboundPacketIDPlayerLoaded` | 0x2B | play | gmcs 声明了该常量但 play switch 没有对应分支，default 丢弃（不 panic、不断线）；仓库内没有留下该包的官方字段参考，本表不声称其内容，作为已知缺口记录；玩家加入流程不等待客户端加载完成信号，丢弃不会造成已实现功能的状态差异。 |
+| `PlayServerboundPacketIDPong` | 0x2C | play | 1.21.11 的 Pong（0x2C）：单个 i32，回应服务端 Play Ping（clientbound 0x3B）。gmcs 不在 Play 阶段发送 Ping，没有待匹配的请求，default 丢弃不 panic、不断线。 |
+| `PlayServerboundPacketIDRecipeBookSeenRecipe` | 0x2E | play | play switch 中有对应的 case，但只做 `_ = packet`（不解析、不建状态）：gmcs 发送 Recipe Book Add 时不置高亮标志（Flags=0），也没有“新配方”通知需要取消，因此查看记录落地不产生任何可观察差异；解析函数 ParseRecipeBookSeenRecipe 仍保留并已有布局测试。丢弃不会 panic 或断线。 |
+| `PlayServerboundPacketIDAdvancementTab` | 0x31 | play | 1.21.11 的 Advancement Tab（原版 ServerboundSeenAdvancementsPacket）：action + 可选页签 Identifier。gmcs 不按该包维护进度界面状态，play switch 没有分支，default 丢弃不改变已保存的进度数据。 |
 
 **未知 ID**：任何不在上表、也不在覆盖表里的包 ID 都会被 Play/配置分发的
 `default` 分支丢弃；`session_serverbound_test.go` 里的
@@ -179,24 +220,15 @@ action 0（重生）与 action 1（请求统计）已接入；action 2–6 在�
 未知 ID）以及若干“明确忽略”的包，然后断言会话仍能处理后续位置包、玩家仍在
 服务器上——即不 panic、不断线。
 
-## 7. 本次一并收紧的解析校验
+## 7. 解析校验原则与历史修复
 
-审计时逐项阅读解析函数，发现以下 serverbound 解析缺少包 ID/长度校验或手枚举
-校验，已做最小修复（都有回归测试，见 §3 的表）：
-
-| 解析函数 | 修复 |
-| --- | --- |
-| `ParseContainerButtonClick` | 新增包 ID 校验（旧实现完全跳过）、尾部多余字节校验。 |
-| `ParsePlaceRecipe` | 新增包 ID 校验、尾部多余字节校验。 |
-| `ParseRecipeBookChangeSettings` | 新增包 ID 校验、尾部多余字节校验。 |
-| `ParseRecipeBookSeenRecipe` | 新增包 ID 校验、尾部多余字节校验。 |
-| `ParseRenameItem` | 新增尾部多余字节校验（单字段包）。 |
-| `ParseConfirmTeleportation` | 新增尾部多余字节校验。 |
-| `ParseSelectTrade` | 新增尾部多余字节校验。 |
-| `ParseContainerClose` | 新增尾部多余字节校验。 |
-| `ParseMoveVehicle` | 新增尾部多余字节校验。 |
-| `ParsePaddleBoat` | 新增尾部多余字节校验。 |
-| `ParseSwingArm` | 新增 `hand` 枚举校验（原版 InteractionHand 只有 0/1）。 |
+审计要求每个解析函数校验包 ID（若参数包含）、字段长度与尾部多余字节，枚举字段
+只接受原版枚举值。2026-12-10 一轮修复了 `ParseContainerButtonClick`、
+`ParsePlaceRecipe`、`ParseRecipeBookChangeSettings`、`ParseRecipeBookSeenRecipe`、
+`ParseRenameItem`、`ParseConfirmTeleportation`、`ParseSelectTrade`、
+`ParseContainerClose`、`ParseMoveVehicle`、`ParsePaddleBoat` 的包 ID/尾部校验，
+以及 `ParseSwingArm` 的 hand 枚举校验；之后新增/修改的解析函数必须配套布局测试，
+由上述静态审计与 `TestServerboundLayout*` 守卫。
 
 这些校验只拒绝“原版解码阶段同样会失败”的畸形包；对真实客户端发送的规范布局
 没有行为变化。

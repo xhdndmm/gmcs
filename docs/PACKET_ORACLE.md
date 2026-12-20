@@ -4,10 +4,15 @@
 覆盖 **Configuration（20）** 与 **Play（139）** 阶段的全部 clientbound 包。
 “编码函数”列列出 gmcs 当前实际用于该包的函数；`—` 表示尚未实现发包路径，
 不代表客户端不能接收该包。`world.*` 表示编码函数位于 `internal/world`。
-本表已于 2026-12-08 按 HEAD `7a78585` + 本地修复核对；2026-12-10
-按 HEAD `2ea57f8` 补全验证级别表（oracle 23 / layout 93 / none 0），
-发送路径存在但未接入 packet oracle 的包已逐个补上字节级布局测试，
+本表已于 2026-12-20 按 HEAD `24be89bd` 复核：`internal/protocol` 当前
+导出 **145** 个 `Encode*` 编码函数，验证级别为 oracle 23 / layout 122 /
+server 0 / none 0；发送路径存在但未接入 packet oracle 的包均有字节级布局
+测试。官方包表的 ID/名称沿用 `packets.json`，编码函数列按当前审计表生成，
 级别与测试名见下文“验证级别与测试覆盖”。
+
+Login 阶段的 5 个编码函数（`EncodeLoginDisconnect`、`EncodeEncryptionRequest`、
+`EncodeLoginSuccess`、`EncodeLoginSuccessWithProperties`、`EncodeSetCompression`）
+不在官方 Configuration/Play 包表内，见下文“验证级别与测试覆盖”。
 
 显示实体 `Set Entity Data`（Play 0x61）的字段索引由
 `tools/vgoracle/DisplayEntityData.java` 从官方 1.21.11 服务端 jar 反射导出：
@@ -59,7 +64,7 @@ registry-holder serializer 30（线上索引为 registry index + 1）；
 
 | ID | 官方包名 | gmcs 编码函数 |
 | ---: | --- | --- |
-| 0 | `minecraft:cookie_request` | — |
+| 0 | `minecraft:cookie_request` | `EncodeConfigurationCookieRequest` |
 | 1 | `minecraft:custom_payload` | `EncodeBrand` |
 | 2 | `minecraft:disconnect` | — |
 | 3 | `minecraft:finish_configuration` | `EncodeFinishConfiguration` |
@@ -75,7 +80,7 @@ registry-holder serializer 30（线上索引为 registry index + 1）；
 | 13 | `minecraft:update_tags` | `EncodeUpdateTags` |
 | 14 | `minecraft:select_known_packs` | `EncodeKnownPacks` |
 | 15 | `minecraft:custom_report_details` | — |
-| 16 | `minecraft:server_links` | — |
+| 16 | `minecraft:server_links` | `EncodeConfigurationServerLinks` |
 | 17 | `minecraft:clear_dialog` | — |
 | 18 | `minecraft:show_dialog` | — |
 | 19 | `minecraft:code_of_conduct` | — |
@@ -85,27 +90,27 @@ registry-holder serializer 30（线上索引为 registry index + 1）；
 | ID | 官方包名 | gmcs 编码函数 |
 | ---: | --- | --- |
 | 0 | `minecraft:bundle_delimiter` | — |
-| 1 | `minecraft:add_entity` | `EncodeAddEntity` |
+| 1 | `minecraft:add_entity` | `EncodeAddEntity` / `EncodeAddEntityWithData` |
 | 2 | `minecraft:animate` | `EncodeAnimate` |
-| 3 | `minecraft:award_stats` | — |
+| 3 | `minecraft:award_stats` | `EncodeAwardStatistics` |
 | 4 | `minecraft:block_changed_ack` | `EncodeBlockChangedAck` |
 | 5 | `minecraft:block_destruction` | `EncodeBlockDestruction` |
-| 6 | `minecraft:block_entity_data` | — |
+| 6 | `minecraft:block_entity_data` | `EncodeMovingPistonBlockEntity` |
 | 7 | `minecraft:block_event` | `EncodeBlockAction` |
 | 8 | `minecraft:block_update` | `EncodeBlockUpdate` |
-| 9 | `minecraft:boss_event` | `EncodeBossBarAdd / Health / Properties / Style / Title / Remove` |
+| 9 | `minecraft:boss_event` | `EncodeBossBarAdd` / `EncodeBossBarAddString` / `EncodeBossBarAddTranslatable` / `EncodeBossBarHealth` / `EncodeBossBarProperties` / `EncodeBossBarRemove` / `EncodeBossBarStyle` / `EncodeBossBarTitle` |
 | 10 | `minecraft:change_difficulty` | `EncodeChangeDifficulty` |
 | 11 | `minecraft:chunk_batch_finished` | `EncodeChunkBatchFinished` |
 | 12 | `minecraft:chunk_batch_start` | `EncodeChunkBatchStart` |
 | 13 | `minecraft:chunks_biomes` | — |
 | 14 | `minecraft:clear_titles` | `EncodeClearTitles` |
-| 15 | `minecraft:command_suggestions` | — |
+| 15 | `minecraft:command_suggestions` | `EncodeTabCompleteResponse` |
 | 16 | `minecraft:commands` | `EncodeDeclareCommands` |
 | 17 | `minecraft:container_close` | `EncodeContainerClose` |
 | 18 | `minecraft:container_set_content` | `EncodeContainerSetContent` |
 | 19 | `minecraft:container_set_data` | `EncodeSetContainerProperty` |
 | 20 | `minecraft:container_set_slot` | `EncodeSetContainerSlot` |
-| 21 | `minecraft:cookie_request` | — |
+| 21 | `minecraft:cookie_request` | `EncodeCookieRequest` |
 | 22 | `minecraft:cooldown` | `EncodeSetCooldown` |
 | 23 | `minecraft:custom_chat_completions` | — |
 | 24 | `minecraft:custom_payload` | — |
@@ -116,7 +121,7 @@ registry-holder serializer 30（线上索引为 registry index + 1）；
 | 29 | `minecraft:debug/event` | — |
 | 30 | `minecraft:debug_sample` | — |
 | 31 | `minecraft:delete_chat` | — |
-| 32 | `minecraft:disconnect` | `EncodePlayDisconnect` |
+| 32 | `minecraft:disconnect` | `EncodePlayDisconnect` / `EncodePlayDisconnectTranslatable` |
 | 33 | `minecraft:disguised_chat` | — |
 | 34 | `minecraft:entity_event` | `EncodeEntityEvent` |
 | 35 | `minecraft:entity_position_sync` | `EncodeEntityPositionSync` |
@@ -124,7 +129,7 @@ registry-holder serializer 30（线上索引为 registry index + 1）；
 | 37 | `minecraft:forget_level_chunk` | `EncodeForgetLevelChunk` |
 | 38 | `minecraft:game_event` | `EncodeGameEvent` |
 | 39 | `minecraft:game_test_highlight_pos` | — |
-| 40 | `minecraft:mount_screen_open` | — |
+| 40 | `minecraft:mount_screen_open` | `EncodeMountScreenOpen` |
 | 41 | `minecraft:hurt_animation` | `EncodeHurtAnimation` |
 | 42 | `minecraft:initialize_border` | `EncodeInitializeWorldBorder` |
 | 43 | `minecraft:keep_alive` | `EncodeKeepAlivePlay` |
@@ -140,26 +145,26 @@ registry-holder serializer 30（线上索引为 registry index + 1）；
 | 53 | `minecraft:move_minecart_along_track` | — |
 | 54 | `minecraft:move_entity_rot` | — |
 | 55 | `minecraft:move_vehicle` | `EncodeMoveVehicle` |
-| 56 | `minecraft:open_book` | — |
+| 56 | `minecraft:open_book` | `EncodeOpenBook` |
 | 57 | `minecraft:open_screen` | `EncodeOpenScreen` |
-| 58 | `minecraft:open_sign_editor` | — |
-| 59 | `minecraft:ping` | — |
-| 60 | `minecraft:pong_response` | — |
+| 58 | `minecraft:open_sign_editor` | `EncodeOpenSignEditor` |
+| 59 | `minecraft:ping` | `EncodePing` |
+| 60 | `minecraft:pong_response` | `EncodePongResponse` |
 | 61 | `minecraft:place_ghost_recipe` | `EncodePlaceGhostRecipe` |
-| 62 | `minecraft:player_abilities` | — |
+| 62 | `minecraft:player_abilities` | `EncodePlayerAbilities` |
 | 63 | `minecraft:player_chat` | `EncodePlayerChatMessage` |
 | 64 | `minecraft:player_combat_end` | — |
 | 65 | `minecraft:player_combat_enter` | — |
 | 66 | `minecraft:player_combat_kill` | `EncodePlayerCombatKill` |
 | 67 | `minecraft:player_info_remove` | `EncodePlayerInfoRemove` |
-| 68 | `minecraft:player_info_update` | `EncodePlayerInfoAddPlayer` |
+| 68 | `minecraft:player_info_update` | `EncodePlayerInfoAddPlayer` / `EncodePlayerInfoChatSession` |
 | 69 | `minecraft:player_look_at` | — |
 | 70 | `minecraft:player_position` | `EncodeSynchronizePlayerPosition` |
 | 71 | `minecraft:player_rotation` | — |
 | 72 | `minecraft:recipe_book_add` | `EncodeRecipeBookAdd` |
 | 73 | `minecraft:recipe_book_remove` | `EncodeRecipeBookRemove` |
 | 74 | `minecraft:recipe_book_settings` | `EncodeRecipeBookSettings` |
-| 75 | `minecraft:remove_entities` | `EncodeRemoveEntities` |
+| 75 | `minecraft:remove_entities` | `EncodeEntityDestroy` / `EncodeRemoveEntities` |
 | 76 | `minecraft:remove_mob_effect` | `EncodeRemoveMobEffect` |
 | 77 | `minecraft:reset_score` | `EncodeResetScore` |
 | 78 | `minecraft:resource_pack_pop` | — |
@@ -170,30 +175,30 @@ registry-holder serializer 30（线上索引为 registry index + 1）；
 | 83 | `minecraft:select_advancements_tab` | — |
 | 84 | `minecraft:server_data` | — |
 | 85 | `minecraft:set_action_bar_text` | `EncodeSetActionBarText` |
-| 86 | `minecraft:set_border_center` | — |
-| 87 | `minecraft:set_border_lerp_size` | — |
-| 88 | `minecraft:set_border_size` | — |
-| 89 | `minecraft:set_border_warning_delay` | — |
-| 90 | `minecraft:set_border_warning_distance` | — |
-| 91 | `minecraft:set_camera` | — |
+| 86 | `minecraft:set_border_center` | `EncodeSetBorderCenter` |
+| 87 | `minecraft:set_border_lerp_size` | `EncodeSetBorderLerpSize` |
+| 88 | `minecraft:set_border_size` | `EncodeSetBorderSize` |
+| 89 | `minecraft:set_border_warning_delay` | `EncodeSetBorderWarningDelay` |
+| 90 | `minecraft:set_border_warning_distance` | `EncodeSetBorderWarningDistance` |
+| 91 | `minecraft:set_camera` | `EncodeSetCamera` |
 | 92 | `minecraft:set_chunk_cache_center` | `EncodeSetCenterChunk` |
-| 93 | `minecraft:set_chunk_cache_radius` | — |
+| 93 | `minecraft:set_chunk_cache_radius` | `EncodeSetChunkCacheRadius` |
 | 94 | `minecraft:set_cursor_item` | `EncodeSetCursorItem` |
 | 95 | `minecraft:set_default_spawn_position` | `EncodeSetDefaultSpawnPosition` |
 | 96 | `minecraft:set_display_objective` | `EncodeSetDisplayObjective` |
-| 97 | `minecraft:set_entity_data` | `EncodeEntityMetadataByte / VarInt / Item / SkinParts` |
-| 98 | `minecraft:set_entity_link` | — |
+| 97 | `minecraft:set_entity_data` | `EncodeEntityMetadataArmadilloState` / `EncodeEntityMetadataBlockState` / `EncodeEntityMetadataBool` / `EncodeEntityMetadataByte` / `EncodeEntityMetadataComponent` / `EncodeEntityMetadataDirection` / `EncodeEntityMetadataFloat` / `EncodeEntityMetadataFrogVariant` / `EncodeEntityMetadataHumanoidArm` / `EncodeEntityMetadataItem` / `EncodeEntityMetadataItemAt` / `EncodeEntityMetadataOptionalBlockPos` / `EncodeEntityMetadataOptionalBlockState` / `EncodeEntityMetadataOptionalInt` / `EncodeEntityMetadataOptionalText` / `EncodeEntityMetadataPaintingVariant` / `EncodeEntityMetadataPose` / `EncodeEntityMetadataProfile` / `EncodeEntityMetadataSkinParts` / `EncodeEntityMetadataVarInt` / `EncodeEntityMetadataVillagerData` / `EncodeEntityMetadataWeatheringCopperState` |
+| 98 | `minecraft:set_entity_link` | `EncodeSetEntityLink` |
 | 99 | `minecraft:set_entity_motion` | `EncodeEntityVelocity` |
 | 100 | `minecraft:set_equipment` | `EncodeSetEquipment` |
 | 101 | `minecraft:set_experience` | `EncodeSetExperience` |
 | 102 | `minecraft:set_health` | `EncodeUpdateHealth` |
 | 103 | `minecraft:set_held_slot` | `EncodeSetHeldSlot` |
-| 104 | `minecraft:set_objective` | `EncodeSetObjective` |
+| 104 | `minecraft:set_objective` | `EncodeSetObjective` / `EncodeSetObjectiveWithRenderType` / `EncodeSetObjectiveWithRenderTypeComponent` |
 | 105 | `minecraft:set_passengers` | `EncodeSetPassengers` |
 | 106 | `minecraft:set_player_inventory` | `EncodeSetPlayerInventory` |
 | 107 | `minecraft:set_player_team` | `EncodeSetPlayerTeam` |
 | 108 | `minecraft:set_score` | `EncodeSetScore` |
-| 109 | `minecraft:set_simulation_distance` | — |
+| 109 | `minecraft:set_simulation_distance` | `EncodeSetSimulationDistance` |
 | 110 | `minecraft:set_subtitle_text` | `EncodeSetSubtitleText` |
 | 111 | `minecraft:set_time` | `EncodeUpdateTime` |
 | 112 | `minecraft:set_title_text` | `EncodeSetTitleText` |
@@ -203,7 +208,7 @@ registry-holder serializer 30（线上索引为 registry index + 1）；
 | 116 | `minecraft:start_configuration` | — |
 | 117 | `minecraft:stop_sound` | `EncodeStopSound` |
 | 118 | `minecraft:store_cookie` | — |
-| 119 | `minecraft:system_chat` | `EncodeSystemChat` |
+| 119 | `minecraft:system_chat` | `EncodeSystemChat` / `EncodeSystemChatComponent` |
 | 120 | `minecraft:tab_list` | — |
 | 121 | `minecraft:tag_query` | — |
 | 122 | `minecraft:take_item_entity` | `EncodeCollect` |
@@ -211,24 +216,24 @@ registry-holder serializer 30（线上索引为 registry index + 1）；
 | 124 | `minecraft:test_instance_block_status` | — |
 | 125 | `minecraft:ticking_state` | — |
 | 126 | `minecraft:ticking_step` | — |
-| 127 | `minecraft:transfer` | — |
+| 127 | `minecraft:transfer` | `EncodeTransfer` |
 | 128 | `minecraft:update_advancements` | — |
 | 129 | `minecraft:update_attributes` | `EncodeUpdateAttributes` |
 | 130 | `minecraft:update_mob_effect` | `EncodeUpdateMobEffect` |
 | 131 | `minecraft:update_recipes` | `EncodeUpdateRecipes` |
-| 132 | `minecraft:update_tags` | `EncodeUpdateTags` |
+| 132 | `minecraft:update_tags` | — |
 | 133 | `minecraft:projectile_power` | — |
 | 134 | `minecraft:custom_report_details` | — |
-| 135 | `minecraft:server_links` | — |
+| 135 | `minecraft:server_links` | `EncodeServerLinks` |
 | 136 | `minecraft:waypoint` | — |
 | 137 | `minecraft:clear_dialog` | — |
 | 138 | `minecraft:show_dialog` | — |
 
 ## 验证级别与测试覆盖
 
-本节逐项列出 `internal/protocol` 全部 **121** 个导出 `Encode*` 编码函数的验证
-级别与测试依据。唯一数据来源是 `internal/protocol/packet_audit_test.go` 的
-`clientboundPackets` 表：
+本节逐项列出 `internal/protocol` 全部 **145** 个导出 `Encode*` 编码函数的验证
+级别与测试依据（oracle **23** / layout **122** / server 0 / none 0）。唯一数据来源是
+`internal/protocol/packet_audit_test.go` 的 `clientboundPackets` 表：
 
 - `TestClientboundPacketAuditCoversAllEncoders` 用 `go/ast` 扫描本包非测试文件，
   保证每个导出 `Encode*` 函数都在表里，并校验每行引用的测试函数真实存在、
@@ -244,33 +249,29 @@ registry-holder serializer 30（线上索引为 registry index + 1）；
   `StreamCodec` 解码并校验“无剩余字节”。2026-12-11 已用官方客户端 jar 运行
   并通过；未提供 jar 时测试会 Skip。
 - **layout**：没有官方 codec 校验，但有字节级布局测试：逐字段断言顺序/类型/
-  宽度/可选标志，并断言包尾没有剩余字节。**本轮已实际运行。**
+  宽度/可选标志，并断言包尾没有剩余字节。
 - **server**：只有经服务端行为间接验证，没有直接字节断言。本轮没有函数处于该级别。
 - **none**：没有任何测试。本轮没有函数处于该级别。
 
-标记为 **oracle** 的行通常同时有本地布局测试（“测试依据”列里出现
-`TestClientboundLayout*` 或 `*Layout` 用例），oracle 只代表“已接入官方 codec
-用例”，不代表本机运行过。
+标记为 **oracle** 的行通常同时有本地布局测试；oracle 只代表“已接入官方 codec
+用例”，不代表本机每次运行都执行过 Java 解码。
 
-### 本机验证状态（本轮）
+### 本机验证状态（2026-12-20）
 
 | 检查 | 命令 | 结果 |
 | --- | --- | --- |
-| 布局测试与审计表 | `go test ./internal/protocol -run 'TestClientbound|TestPacketLayout' -count=1` | 通过 |
-| 协议包全部测试 | `go test ./internal/protocol -count=1` | 通过 |
-| 官方 oracle | `GMCS_ORACLE=1 GMCS_CLIENT_JAR=<1.21.11 client.jar> GMCS_MINECRAFT_LIBS=<官方依赖目录> go test ./internal/protocol -run TestClientboundOracle -count=1` | **通过**（2026-12-11，24 个用例逐包无剩余字节） |
-
-本轮新增的 55 个 `TestClientboundLayout<Packet>` 用例集中覆盖了此前只有包 ID
-前缀断言或完全没有字节断言的包，边界包括：VarInt 多字节编码（≥128）、
-int16/int32/int64 定长大端、optional 缺失/存在、UUID 16 字节二进制、
-字符串/数组的 VarInt 长度前缀、文本组件的网络 NBT（u16 长度前缀）、bool 单字节。
+| 协议包全部测试（含布局与审计表） | `go test ./internal/protocol -count=1` | 通过 |
+| 服务端全量 | `go test ./... -count=1` | 通过（2026-12-20，含 protocol） |
+| 官方 oracle | `GMCS_ORACLE=1 GMCS_CLIENT_JAR=<1.21.11 client.jar> GMCS_MINECRAFT_LIBS=<官方依赖目录> go test ./internal/protocol -run TestClientboundOracle -count=1` | 本轮未重跑；历史 2026-12-11 通过（24 个用例无剩余字节） |
 
 ### 逐函数级别与测试
 
 | 编码函数 | 阶段 | 包 ID | 级别 | 测试依据 |
 | --- | --- | ---: | --- | --- |
 | `EncodeAddEntity` | play | 0x01 | oracle | `TestEncodeAddEntity`、`TestClientboundOracleExplosionPackets` |
+| `EncodeAddEntityWithData` | play | 0x01 | layout | `TestEncodeAddEntityWithData` |
 | `EncodeAnimate` | play | 0x02 | layout | `TestClientboundLayoutAnimate` |
+| `EncodeAwardStatistics` | play | 0x03 | layout | `TestF35StatsEncodeAwardStatistics` |
 | `EncodeBlockAction` | play | 0x07 | layout | `TestClientboundLayoutBlockAction` |
 | `EncodeBlockChangedAck` | play | 0x04 | layout | `TestClientboundLayoutBlockChangedAck` |
 | `EncodeBlockDestruction` | play | 0x05 | layout | `TestClientboundLayoutBlockDestruction` |
@@ -289,8 +290,11 @@ int16/int32/int64 定长大端、optional 缺失/存在、UUID 16 字节二进�
 | `EncodeChunkBatchStart` | play | 0x0C | layout | `TestClientboundLayoutChunkBatchStart` |
 | `EncodeClearTitles` | play | 0x0E | layout | `TestEncodeTitlePackets`、`TestClientboundLayoutClearTitles` |
 | `EncodeCollect` | play | 0x7A | layout | `TestEncodeCollect` |
+| `EncodeConfigurationCookieRequest` | configuration | 0x00 | layout | `TestClientboundLayoutConfigurationCookieRequest` |
+| `EncodeConfigurationServerLinks` | configuration | 0x10 | layout | `TestClientboundLayoutConfigurationServerLinks` |
 | `EncodeContainerClose` | play | 0x11 | layout | `TestClientboundLayoutContainerClose` |
 | `EncodeContainerSetContent` | play | 0x12 | layout | `TestClientboundLayoutContainerSetContent` |
+| `EncodeCookieRequest` | play | 0x15 | layout | `TestClientboundLayoutCookieRequest` |
 | `EncodeDamageEvent` | play | 0x19 | layout | `TestEncodeDamageEvent` |
 | `EncodeDeclareCommands` | play | 0x10 | layout | `TestEncodeDeclareCommands` |
 | `EncodeEncryptionRequest` | login | 0x01 | layout | `TestEncodeEncryptionRequest` |
@@ -317,6 +321,8 @@ int16/int32/int64 定长大端、optional 缺失/存在、UUID 16 字节二进�
 | `EncodeEntityMetadataProfile` | play | 0x61 | layout | `TestEncodeEntityMetadataProfile` |
 | `EncodeEntityMetadataSkinParts` | play | 0x61 | layout | `TestEncodeEntityMetadataSkinParts` |
 | `EncodeEntityMetadataVarInt` | play | 0x61 | oracle | `TestClientboundLayoutEntityMetadataVarInt`、`TestClientboundOracleExplosionPackets` |
+| `EncodeEntityMetadataVillagerData` | play | 0x61 | layout | `TestEncodeEntityMetadataVillagerData` |
+| `EncodeEntityMetadataWeatheringCopperState` | play | 0x61 | layout | `TestEncodeEntityMetadataWeatheringCopperState` |
 | `EncodeEntityPositionSync` | play | 0x23 | layout | `TestEncodeEntityPositionSync` |
 | `EncodeEntitySoundEffect` | play | 0x72 | layout | `TestEncodeSoundPackets` |
 | `EncodeEntityVelocity` | play | 0x63 | oracle | `TestClientboundLayoutEntityVelocity`、`TestClientboundOracleExplosionPackets` |
@@ -329,25 +335,30 @@ int16/int32/int64 定长大端、optional 缺失/存在、UUID 16 字节二进�
 | `EncodeInitializeWorldBorder` | play | 0x2A | layout | `TestEncodeInitializeWorldBorder` |
 | `EncodeKeepAlivePlay` | play | 0x2B | layout | `TestClientboundLayoutKeepAlivePlay` |
 | `EncodeKnownPacks` | configuration | 0x0E | layout | `TestEncodeKnownPacks` |
-| `EncodeLevelParticles` | play | 0x2E | oracle | `TestEncodeLevelParticles`、`TestClientboundOracleExplosionPackets`；count 为定长 int32（2026-12-11 修正） |
+| `EncodeLevelParticles` | play | 0x2E | oracle | `TestEncodeLevelParticles`、`TestClientboundOracleExplosionPackets` |
 | `EncodeLoginDisconnect` | login | 0x00 | layout | `TestClientboundLayoutLoginDisconnect` |
 | `EncodeLoginPlay` | play | 0x30 | layout | `TestEncodeLoginPlay`、`TestClientboundLayoutLoginPlay` |
 | `EncodeLoginSuccess` | login | 0x02 | layout | `TestEncodeLoginSuccess` |
 | `EncodeLoginSuccessWithProperties` | login | 0x02 | layout | `TestClientboundLayoutLoginSuccessWithProperties` |
 | `EncodeMapItemData` | play | 0x31 | oracle | `TestClientboundLayoutMapItemData`、`TestClientboundOracleExplosionPackets` |
 | `EncodeMerchantOffers` | play | 0x32 | layout | `TestClientboundLayoutMerchantOffers` |
+| `EncodeMountScreenOpen` | play | 0x28 | layout | `TestEncodeMountScreenOpen` |
 | `EncodeMoveVehicle` | play | 0x37 | layout | `TestClientboundLayoutMoveVehicle` |
 | `EncodeMovingPistonBlockEntity` | play | 0x06 | layout | `TestEncodeMovingPistonBlockEntity` |
-| `EncodeMountScreenOpen` | play | 0x28 | layout | `TestEncodeMountScreenOpen` |
+| `EncodeOpenBook` | play | 0x38 | layout | `TestF39S2COpenBook` |
 | `EncodeOpenScreen` | play | 0x39 | layout | `TestClientboundLayoutOpenScreen` |
+| `EncodeOpenSignEditor` | play | 0x3A | layout | `TestF31SignEncodeOpenSignEditor` |
+| `EncodePing` | play | 0x3B | layout | `TestF39S2CPing` |
 | `EncodePlaceGhostRecipe` | play | 0x3D | layout | `TestClientboundLayoutPlaceGhostRecipe` |
 | `EncodePlayDisconnect` | play | 0x20 | layout | `TestClientboundLayoutPlayDisconnect` |
 | `EncodePlayDisconnectTranslatable` | play | 0x20 | layout | `TestClientboundLayoutPlayDisconnectTranslatable` |
+| `EncodePlayerAbilities` | play | 0x3E | layout | `TestEncodePlayerAbilities` |
 | `EncodePlayerChatMessage` | play | 0x3F | layout | `TestEncodePlayerChatMessageSignature`、`TestEncodePlayerChatMessageUnsigned` |
 | `EncodePlayerCombatKill` | play | 0x42 | oracle | `TestEncodePlayerCombatKillLayout`、`TestEncodePlayerCombatKillEmptyMessage`、`TestClientboundOracleExplosionPackets` |
 | `EncodePlayerInfoAddPlayer` | play | 0x44 | layout | `TestEncodePlayerInfoAddPlayer` |
 | `EncodePlayerInfoChatSession` | play | 0x44 | layout | `TestEncodePlayerInfoChatSession` |
 | `EncodePlayerInfoRemove` | play | 0x43 | layout | `TestEncodePlayerInfoRemove` |
+| `EncodePongResponse` | play | 0x3C | layout | `TestF33ProtoEncodePongResponse` |
 | `EncodeRecipeBookAdd` | play | 0x48 | layout | `TestEncodeRecipeBookAddShapedGrid`、`TestEncodeRecipeBookAddCraftingRequirements` |
 | `EncodeRecipeBookRemove` | play | 0x49 | layout | `TestClientboundLayoutRecipeBookRemove` |
 | `EncodeRecipeBookSettings` | play | 0x4A | layout | `TestClientboundLayoutRecipeBookSettings` |
@@ -356,8 +367,16 @@ int16/int32/int64 定长大端、optional 缺失/存在、UUID 16 字节二进�
 | `EncodeRemoveMobEffect` | play | 0x4C | oracle | `TestEncodeMobEffectPackets`、`TestClientboundOracleExplosionPackets` |
 | `EncodeResetScore` | play | 0x4D | layout | `TestClientboundLayoutResetScore` |
 | `EncodeRespawn` | play | 0x50 | layout | `TestEncodeRespawn` |
+| `EncodeServerLinks` | play | 0x87 | layout | `TestClientboundLayoutServerLinks` |
 | `EncodeSetActionBarText` | play | 0x55 | layout | `TestEncodeTitlePackets`、`TestClientboundLayoutSetActionBarText` |
+| `EncodeSetBorderCenter` | play | 0x56 | layout | `TestF39S2CSetBorderCenter` |
+| `EncodeSetBorderLerpSize` | play | 0x57 | layout | `TestF39S2CSetBorderLerpSize` |
+| `EncodeSetBorderSize` | play | 0x58 | layout | `TestF39S2CSetBorderSize` |
+| `EncodeSetBorderWarningDelay` | play | 0x59 | layout | `TestF39S2CSetBorderWarningDelay` |
+| `EncodeSetBorderWarningDistance` | play | 0x5A | layout | `TestF39S2CSetBorderWarningDistance` |
+| `EncodeSetCamera` | play | 0x5B | layout | `TestF39S2CSetCamera` |
 | `EncodeSetCenterChunk` | play | 0x5C | layout | `TestClientboundLayoutSetCenterChunk` |
+| `EncodeSetChunkCacheRadius` | play | 0x5D | layout | `TestF39S2CSetChunkCacheRadius` |
 | `EncodeSetCompression` | login | 0x03 | layout | `TestClientboundLayoutSetCompression` |
 | `EncodeSetContainerProperty` | play | 0x13 | layout | `TestClientboundLayoutSetContainerProperty` |
 | `EncodeSetContainerSlot` | play | 0x14 | layout | `TestClientboundLayoutSetContainerSlot` |
@@ -371,10 +390,12 @@ int16/int32/int64 定长大端、optional 缺失/存在、UUID 16 字节二进�
 | `EncodeSetHeldSlot` | play | 0x67 | layout | `TestEncodeSetHeldSlot` |
 | `EncodeSetObjective` | play | 0x68 | layout | `TestClientboundLayoutSetObjective` |
 | `EncodeSetObjectiveWithRenderType` | play | 0x68 | layout | `TestClientboundLayoutSetObjectiveWithRenderType`、`TestSetObjectiveRenderType` |
+| `EncodeSetObjectiveWithRenderTypeComponent` | play | 0x68 | layout | `TestClientboundLayoutSetObjectiveWithRenderType` |
 | `EncodeSetPassengers` | play | 0x69 | layout | `TestClientboundLayoutSetPassengers` |
 | `EncodeSetPlayerInventory` | play | 0x6A | layout | `TestEncodeSetPlayerInventory` |
 | `EncodeSetPlayerTeam` | play | 0x6B | layout | `TestSetPlayerTeamPacketLayout` |
 | `EncodeSetScore` | play | 0x6C | layout | `TestClientboundLayoutSetScore` |
+| `EncodeSetSimulationDistance` | play | 0x6D | layout | `TestF39S2CSetSimulationDistance` |
 | `EncodeSetSubtitleText` | play | 0x6E | layout | `TestEncodeTitlePackets`、`TestClientboundLayoutSetSubtitleText` |
 | `EncodeSetTitleText` | play | 0x70 | layout | `TestEncodeTitlePackets`、`TestClientboundLayoutSetTitleText` |
 | `EncodeSetTitlesAnimation` | play | 0x71 | layout | `TestEncodeTitlePackets`、`TestClientboundLayoutSetTitlesAnimation` |
@@ -384,6 +405,8 @@ int16/int32/int64 定长大端、optional 缺失/存在、UUID 16 字节二进�
 | `EncodeSystemChat` | play | 0x77 | layout | `TestEncodeSystemChat`、`TestClientboundLayoutSystemChat` |
 | `EncodeSystemChatComponent` | play | 0x77 | layout | `TestClientboundLayoutSystemChatComponent` |
 | `EncodeTabCompleteResponse` | play | 0x0F | layout | `TestEncodeTabCompleteResponse` |
+| `EncodeTransfer` | play | 0x7F | layout | `TestClientboundLayoutTransfer` |
+| `EncodeUpdateAttributes` | play | 0x81 | layout | `TestClientboundLayoutUpdateAttributes` |
 | `EncodeUpdateHealth` | play | 0x66 | oracle | `TestEncodeUpdateHealth`、`TestClientboundOracleExplosionPackets` |
 | `EncodeUpdateMobEffect` | play | 0x82 | oracle | `TestEncodeMobEffectPackets`、`TestClientboundOracleExplosionPackets` |
 | `EncodeUpdateRecipes` | play | 0x83 | layout | `TestEncodeUpdateRecipesIDSetPlainIDs` |
@@ -391,30 +414,21 @@ int16/int32/int64 定长大端、optional 缺失/存在、UUID 16 字节二进�
 | `EncodeUpdateTime` | play | 0x6F | layout | `TestClientboundLayoutUpdateTime` |
 | `EncodeWorldEvent` | play | 0x2D | layout | `TestEncodeWorldEvent` |
 
-### 2026-12-12 新增包
+### 新增包登记与说明
 
-| 编码函数 | 阶段 | 包 ID | 验证 | 测试 |
-| --- | --- | ---: | --- | --- |
-| `EncodeTransfer` | play | 0x7F | layout | `TestEncodeTransfer`、`TestTransferCommand` |
-| `EncodeCookieRequest` | play | 0x15 | layout | `TestClientboundLayoutCookieRequest`、`TestCookieResponseStoresPayload` |
-| `EncodeConfigurationCookieRequest` | configuration | 0x00 | layout | `TestClientboundLayoutConfigurationCookieRequest` |
-| `ParseCookieResponse` | serverbound | 0x14 / 0x01 | layout | `TestParseCookieResponse`、`TestServerboundLayoutCookieResponse` |
-| `EncodePlayerAbilities` | play | 0x3E | layout | `TestEncodePlayerAbilities` |
-| `EncodeServerLinks` | play | 0x87 | layout | `TestEncodeServerLinksWireFormat`、`TestClientboundLayoutServerLinks` |
-| `EncodeConfigurationServerLinks` | configuration | 0x10 | layout | `TestClientboundLayoutConfigurationServerLinks` |
-
-### 说明与待确认项
-
+- 2026-12-12 新增的 Transfer、Cookie、PlayerAbilities、ServerLinks 等编码函数
+  已并入上方逐函数表；`ParseCookieResponse` 属 serverbound，见
+  [SERVERBOUND_COVERAGE.md](SERVERBOUND_COVERAGE.md)。
 - `EncodeUpdateTags` 只发出 Configuration 阶段的 `update_tags`（0x0D），调用方是
-  配置阶段的 `internal/server/session_part2.go`（`buildRegistryPackets`）。
-  上面的包 ID 表把 `EncodeUpdateTags` 也列在 Play 132 行，是因为表按“该包由哪个
-  函数编码”映射；Play 阶段的 `update_tags`（0x84）目前没有独立的编码函数。
+  配置阶段的 `internal/server/session_part2.go`（`buildRegistryPackets`）；Play 阶段的
+  `update_tags`（0x84）目前没有独立编码函数，因此 Play 行写 `—`。
+- `EncodeBrand` 用于 Configuration 的 `custom_payload`（0x01）；Play 的
+  `custom_payload`（0x18）未发送。
 - `EncodeEntityDestroy` 与 `EncodeRemoveEntities` 编码出的字节完全相同（0x4B），
   两个函数各自保留调用点。
 - 以下两项仍只有布局测试（尚未加入 oracle 用例）：
   - `EncodeMerchantOffers` 的 `villagerLevel` / `villagerXP` 使用定长 int32。
   - `EncodeForgetLevelChunk` 的 Z、X 使用定长 int32 且顺序为 Z、X。
-
 ## Oracle 覆盖情况
 
 `internal/protocol/oracle_test.go`（`TestClientboundOracleExplosionPackets`）当前用官方客户端 `StreamCodec` 校验以下 **23** 个编码函数（2026-12-11 使用真实 1.21.11 客户端 jar 全量通过）：

@@ -10,7 +10,7 @@
 > Phase 1 合入目标分支，或把该分支 rebase/cherry-pick 到最新 `main`，再按本清单
 > 逐家族迁移。不要一次性重写整个 `tickMobs`。
 
-> **当前进度（2026-12-18）**
+> **当前进度（2026-12-20 复核）**
 > - Phase 1–6 家族迁移均已合入 `ziyuan77-gev/gmcs` main；除
 >   `mobArmorStand` / `mobMannequin` 静态实体外，所有 `mobKind` 已注册
 >   Goal/Selector 或 Brain/Activity（`TestAllMobKindsRegisteredOrStatic`）。
@@ -99,7 +99,7 @@
   - [ ] `NoAI` 下所有 goal 不启动、不消费随机数、不排队副作用。
   - [ ] `goalTarget` 只能进入 target selector。
 
-### 2.3 僵尸家族（主批次已完成，扩展变体待后续 PR）
+### 2.3 僵尸家族（主批次已完成；扩展变体已由后续 PR 迁移）
 
 > 状态：**主批次已完成**，fork PR #2（合并提交 `5891dd1a`）。
 > 只迁移 `zombieFamily` 一组：`mobZombie`、`mobHusk`、`mobDrowned`、
