@@ -247,6 +247,23 @@ func (s *Server) loadPlayerData() error {
 			slog.Warn("跳过无效的玩家记录", "uuid", record.UUID, "error", uuidErr)
 			continue
 		}
+		// 原版 JSON 是 players.json 缺失字段时的回退来源：旧 gmcs 存档
+		// 或从原版世界迁移的玩家记录没有统计/进度时从 stats/、
+		// advancements/ 读取。
+		if len(record.Stats) == 0 {
+			if stats, statsErr := readVanillaPlayerStats(s.config.WorldDir, uuid); statsErr != nil {
+				slog.Warn("读取原版玩家统计失败", "uuid", record.UUID, "error", statsErr)
+			} else {
+				record.Stats = stats
+			}
+		}
+		if len(record.Advancements) == 0 {
+			if advancements, advErr := readVanillaPlayerAdvancements(s.config.WorldDir, uuid); advErr != nil {
+				slog.Warn("读取原版玩家进度失败", "uuid", record.UUID, "error", advErr)
+			} else {
+				record.Advancements = advancements
+			}
+		}
 		s.playerData[uuid] = record
 	}
 	if len(s.playerData) > 0 {
@@ -347,7 +364,18 @@ func (s *Server) writePlayerFileLocked() error {
 		return err
 	}
 	content = append(content, '\n')
-	return writeAtomicFile(filepath.Join(s.config.WorldDir, playerFileName), content, 0o644)
+	if err := writeAtomicFile(filepath.Join(s.config.WorldDir, playerFileName), content, 0o644); err != nil {
+		return err
+	}
+	// 同步镜像原版 stats/<uuid>.json 与 advancements/<uuid>.json。
+	// 单个文件失败不阻止其余玩家写入，返回第一个错误由调用方记录。
+	var firstErr error
+	for _, record := range records {
+		if err := writeVanillaPlayerExtras(s.config.WorldDir, record); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
 }
 
 // sanitizePlayerRecord 隔离持久化记录中的非有限数值、非法属性条目与五个

@@ -43,6 +43,11 @@ func (s *session) runPlay() {
 	if record, ok := s.server.playerDataSnapshot(s.uuid); ok {
 		s.applyPlayerRecord(record)
 		restored = true
+	} else if stats, advancements := s.server.loadVanillaPlayerExtras(s.uuid); len(stats) > 0 || len(advancements) > 0 {
+		// players.json 没有记录，但原版 stats/advancements JSON 存在：
+		// 作为新玩家进入世界时仍恢复统计与进度。
+		restoreAdvancementProgress(s.server, s, advancements)
+		s.restorePlayerStats(stats)
 	}
 	// force_gamemode（原版 server.properties 的 force-gamemode）：开启时用配置
 	// 的 game_mode 覆盖存档中的模式，否则沿用存档。必须在构造 LoginPlay 之前
