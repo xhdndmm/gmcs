@@ -305,8 +305,11 @@
 
 ## 目标选择
 
-每 tick 对已加载生物构建一次玩家快照（位置、维度、可攻击、隐身、金甲懒计算），
-优先级从高到低：
+每 tick 对已加载生物构建一次玩家快照（位置、维度、可攻击、隐身、金甲懒计算）。
+玩家目标来源优先级按物种集中在 `aiTargetPriorityByKind`（`internal/server/ai_target_priority.go`）：
+默认 attacker > retained > nearest；驯服狼 ownerAttacker > ownerTarget >
+attacker > retained > nearest，zombie/skeleton/spider/creeper/neutral 等统一经
+`selectAITargetPlayer` 选择。全局优先级从高到低：
 
 1. 驯服狼：主人最近攻击者（玩家或生物）与主人附近 10 格敌对生物。
 2. 生物自身的 `HurtByName`（近战/玩家箭矢）在 follow range 内。

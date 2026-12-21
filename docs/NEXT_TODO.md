@@ -311,17 +311,21 @@
 - [x] 繁殖/成长/求偶已验证部分：求偶时长/冷却、幼年成长与喂食加速、8 格
       成年跟随、熊猫双基因继承、猪灵/疣猪兽幼年变体；新增
       `TestBreedPartnerPriorityFilters` 锁定同类成年最近求偶目标过滤。
-- [~] 其余物种完整变体继承表与更细原版目标优先级：
+- [x] 其余物种完整变体继承表与更细原版目标优先级：
       已按官方反编译补齐 Axolotl、Mooshroom、Llama，以及 2026-12-21 新增的
-      Cow/Pig/Chicken（寒冷/温暖群系标签，50% 继承父母）、Cat（10 个默认
-      变体随机，50% 继承）、Wolf（群系变体 + 7 种随机声音变体，50% 继承）、
+      Cow/Pig/Chicken（寒冷/温暖群系标签，50% 继承父母）、Cat（swamp_hut
+      结构片段或满月亮度 >=0.9 生成 all_black，其余 10 个默认变体随机，
+      50% 继承）、Wolf（群系变体 + 7 种随机声音变体，50% 继承）、
       Rabbit（群系随机 + 1/20 父母继承）、Parrot（5 变体随机，不可繁殖）、
-      Sheep（群系权重表生成、1/500 粉色、染色/剪毛掉落对应羊毛、同色继承/
-      异色 50/50），全部同步注册表 Holder/VarInt 元数据并持久化；回归
+      Sheep（群系权重表生成、1/500 粉色、染色/剪毛掉落对应羊毛、原版
+      染料混合配方与异色 50/50 继承），全部同步注册表 Holder/VarInt 元数据
+      并持久化；目标来源优先级表按物种集中到 `aiTargetPriorityByKind`
+      （默认 attacker > retained > nearest，狼 ownerAttacker > ownerTarget >
+      attacker > retained > nearest），zombie/skeleton/spider/creeper/neutral
+      目标解析统一走 `selectAITargetPlayer`。回归：
       `TestMobVariantBiomeSelection`、`TestMobVariantMetadataAndPersistence`、
-      `TestMobVariantInheritanceRules`、`TestSheepColorSpawnBreedingAndWool`。
-      剩余：Cat all_black 的 structure/moon_brightness 生成条件、羊染料混合
-      配方注册表查询，以及逐物种目标优先级表尚未逐项对齐；不声称全部物种。
+      `TestMobVariantInheritanceRules`、`TestSheepColorSpawnBreedingAndWool`、
+      `TestCatSpawnVariantStructureAndMoon`、`TestAITargetPriorityTable`。
 - [ ] 复杂 AI 逐行为对拍：Warden/Breeze/Piglin/Hoglin/鱼群/鲑鱼变体已有
       `f60`/`f72`/`f73`/`f78` 等定向测试与 trace；完整逐行为原版对拍归入
       阶段 D4，不在此重复声称完成。
@@ -359,16 +363,19 @@
       `TestExecuteStore*`、`TestDataNested*`、`TestScoreboard*`）。
 - [~] 完整 Brigadier 参数范围与任意 NBT 路径写入：
       本轮补齐 `/data modify` 的 `prepend` / `insert <下标>` / `from`
-      形式（实体 Tags 列表保持真实顺序，下标越界/负数/不支持路径明确报错），
+      形式（实体 Tags 列表保持真实顺序，越界/负数/不支持路径明确报错），
       并确认既有整数参数范围（give/xp/effect/enchant/clear/random/tick/
       scoreboard/op/title 等）与执行端校验一致；2026-12-21 补齐
-      Inventory/Items 的 prepend/insert 列表顺序语义（按槽位升序保持
-      `/data get [下标]` 可见顺序，满容器拒绝而不丢物品），以及掉落物/
-      箭矢/经验球/TNT/载具/展示框的 Motion/Age/PickupDelay/fuse/Item/
-      Rotation 与生物 Fire/PortalCooldown/TicksFrozen 等字段写入
-      （`TestDataBlockItemsPrependInsert`、`TestDataInventoryPrependInsert`、
-      `TestDataExtraEntityFields`）。剩余：任意实体 NBT 字段（含未知/嵌套
-      自定义字段）的通用写入与 Inventory/Items 显式 Slot 重排仍为近似。
+      Inventory/Items 的 prepend/insert 原版 `ContainerHelper.loadAllItems`
+      语义（Slot 决定槽位、缺失 Slot=0、重复槽位列表靠后者覆盖、超容量 Slot
+      忽略，不再移动其它条目槽位），以及掉落物/箭矢/经验球/TNT/载具/展示框的
+      Motion/Age/PickupDelay/fuse/Item/Rotation、生物 Fire/PortalCooldown/
+      TicksFrozen 与全部生物 Equipment 字段；新增通用嵌套路径修改
+      （`profile.properties[0].value`、`Equipment.head.id`、`Pose.Head[0]`，
+      复合键缺失时按 NbtPath getOrCreateTag 创建）。回归：
+      `TestDataBlockItemsPrependInsert`、`TestDataInventoryPrependInsert`、
+      `TestDataExtraEntityFields`、`TestDataNestedEntityGenericPaths`。
+      剩余：完整 Brigadier 参数范围。
 - [x] 命令错误消息与权限过滤逐项测试：新增 `TestCommandPermissionContract`
       （全命令表 canUseCommand/命令树/拒绝消息一致）、
       `TestCommandPermissionDenialNoSideEffect` 与

@@ -36,20 +36,9 @@ func resolveSkeletonTarget(ctx *aiContext) (*session, float64) {
 		return nil, 0
 	}
 	m, stats := ctx.m, ctx.stats
-	nearest := ctx.senses.nearest
-	nearestDistance := ctx.senses.nearestDistance
-	if ctx.senses.retained != nil && ctx.senses.retainedDistance <= stats.followRange {
-		nearest = ctx.senses.retained
-		nearestDistance = ctx.senses.retainedDistance
-	}
-	if ctx.senses.attackerPlayer != nil && ctx.senses.attackerDistance <= stats.followRange {
-		nearest = ctx.senses.attackerPlayer
-		nearestDistance = ctx.senses.attackerDistance
-	}
-	if stats.passive || (mobNeutralUntilProvoked(m.Kind) && !m.Angry) {
-		nearest = nil
-		nearestDistance = 0
-	}
+	nearest, nearestDistance := selectAITargetPlayer(ctx, func(source aiTargetSource) bool {
+		return stats.passive || (mobNeutralUntilProvoked(m.Kind) && !m.Angry)
+	})
 	return nearest, nearestDistance
 }
 
