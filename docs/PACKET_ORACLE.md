@@ -227,7 +227,7 @@ registry-holder serializer 30（线上索引为 registry index + 1）；
 
 ## 验证级别与测试覆盖
 
-本节逐项列出 `internal/protocol` 全部 **143** 个导出 `Encode*` 编码函数的验证
+本节逐项列出 `internal/protocol` 全部 **144** 个导出 `Encode*` 编码函数的验证
 级别与测试依据（2026-12-21 更新：oracle 132 / layout 12 / server 0 / none 0）。唯一数据来源是 `internal/protocol/packet_audit_test.go` 的
 `clientboundPackets` 表：
 
@@ -320,6 +320,7 @@ int16/int32/int64 定长大端、optional 缺失/存在、UUID 16 字节二进�
 | `EncodeEntityMetadataOptionalText` | play | 0x61 | oracle | `TestEncodeEntityMetadataOptionalText` |
 | `EncodeEntityMetadataPaintingVariant` | play | 0x61 | layout | `TestEncodeEntityMetadataDirectionAndPaintingVariant` |
 | `EncodeEntityMetadataPose` | play | 0x61 | oracle | `TestEncodeEntityMetadataPose` |
+| `EncodeEntityMetadataRegistryHolder` | play | 0x61 | layout | `TestEncodeEntityMetadataRegistryHolder` |
 | `EncodeEntityMetadataProfile` | play | 0x61 | oracle | `TestEncodeEntityMetadataProfile` |
 | `EncodeEntityMetadataSkinParts` | play | 0x61 | oracle | `TestEncodeEntityMetadataSkinParts` |
 | `EncodeEntityMetadataVarInt` | play | 0x61 | oracle | `TestClientboundLayoutEntityMetadataVarInt`、`TestClientboundOracleExplosionPackets` |
