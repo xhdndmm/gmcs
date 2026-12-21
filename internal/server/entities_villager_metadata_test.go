@@ -176,11 +176,11 @@ func assertVillagerMetadata(t *testing.T, conn net.Conn, entityID, wantTypeID, w
 		if !ok {
 			continue
 		}
-		if typeWire != wantTypeID+1 {
-			t.Fatalf("村民类型线上值 = %d, want 注册表 ID %d + 1", typeWire, wantTypeID)
+		if typeWire != wantTypeID {
+			t.Fatalf("村民类型线上值 = %d, want 注册表 ID %d", typeWire, wantTypeID)
 		}
-		if professionWire != wantProfessionID+1 {
-			t.Fatalf("职业线上值 = %d, want 注册表 ID %d + 1", professionWire, wantProfessionID)
+		if professionWire != wantProfessionID {
+			t.Fatalf("职业线上值 = %d, want 注册表 ID %d", professionWire, wantProfessionID)
 		}
 		if level != wantLevel {
 			t.Fatalf("村民等级 = %d, want %d", level, wantLevel)
@@ -189,8 +189,8 @@ func assertVillagerMetadata(t *testing.T, conn net.Conn, entityID, wantTypeID, w
 		want = protocol.AppendVarInt(want, entityID)
 		want = append(want, protocol.EntityMetadataVillagerDataIndex)
 		want = append(want, protocol.EntityMetadataVillagerDataType)
-		want = protocol.AppendVarInt(want, wantTypeID+1)
-		want = protocol.AppendVarInt(want, wantProfessionID+1)
+		want = protocol.AppendVarInt(want, wantTypeID)
+		want = protocol.AppendVarInt(want, wantProfessionID)
 		want = protocol.AppendVarInt(want, wantLevel)
 		want = append(want, 0xFF)
 		if !bytes.Equal(packet, want) {

@@ -1767,8 +1767,8 @@ func villagerDataUpdatePacketLocked(m *mob) []byte {
 }
 
 // frogVariantMetadata 返回青蛙 DATA_VARIANT_ID 的 Set Entity Data 包。
-// 1.21.11 的 Frog.DATA_VARIANT_ID 是 Holder<FrogVariant>（serializer 25），
-// 线上值为同步注册表 ID + 1。minecraft:frog_variant 的同步顺序是
+// 1.21.11 的 Frog.DATA_VARIANT_ID 是 Holder<FrogVariant>（serializer 25，
+// holderRegistry，线上值为同步注册表 ID 本身）。minecraft:frog_variant 的同步顺序是
 // cold=0、temperate=1、warm=2，而 mob.FrogVariant 使用服务端枚举
 // temperate=0、warm=1、cold=2，因此这里做显式映射。
 func frogVariantMetadata(id int32, variant uint8) []byte {

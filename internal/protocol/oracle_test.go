@@ -113,27 +113,23 @@ func TestClientboundOracleAuditSamples(t *testing.T) {
 		stage  string
 		packet []byte
 	}
-	// ClientOracle 只初始化 BuiltInRegistries，没有加载数据包动态注册表
-	// （dimension_type/chat_type/damage_type/frog_variant/painting_variant），
-	// 这些包的字段布局由定向 layout 测试与官方类映射核对覆盖。
-	dynamicRegistryEncoders := map[string]bool{
-		"EncodeDamageEvent":                   true,
-		"EncodeEntityMetadataFrogVariant":     true,
-		"EncodeEntityMetadataPaintingVariant": true,
-		"EncodeEntityMetadataRegistryHolder":  true,
-		"EncodeLoginPlay":                     true,
-		"EncodePlayerChatMessage":             true,
-		"EncodeRespawn":                       true,
-	}
+	// ClientOracle 会从客户端 jar 内嵌的 vanilla 数据包加载与官方客户端
+	// 相同的动态注册表，因此 login/configuration/play 全部编码函数都应能
+	// 交给真实 StreamCodec 解码。
 	cases := make([]oracleCase, 0, len(clientboundPackets))
 	for _, entry := range clientboundPackets {
-		if entry.stage != packetStagePlay && entry.stage != packetStageConfiguration {
+		switch entry.stage {
+		case packetStageLogin, packetStageConfiguration, packetStagePlay:
+		default:
 			continue
 		}
-		if entry.sample == nil || dynamicRegistryEncoders[entry.encode] {
+		if entry.sample == nil {
 			continue
 		}
 		cases = append(cases, oracleCase{name: entry.encode, stage: entry.stage, packet: entry.sample()})
+	}
+	if len(cases) != len(clientboundPackets) {
+		t.Fatalf("oracle 只收集到 %d 个编码函数，审计表共 %d 行", len(cases), len(clientboundPackets))
 	}
 	oracleCases := make([]oracle.Case, len(cases))
 	for i, c := range cases {
@@ -153,11 +149,19 @@ func TestClientboundOracleAuditSamples(t *testing.T) {
 	if failed == 0 {
 		t.Logf("official client oracle accepted %d encoders", len(cases))
 	}
+	if len(cases) != 146 {
+		t.Fatalf("oracle 覆盖 %d 个编码函数，期望审计表全部 146 个", len(cases))
+	}
 }
 
-// TestClientboundOracleAuditSamples 覆盖的编码函数（与 packet_audit_test.go 的
-// oracle 标记保持同步；动态注册表依赖的 6 个包见测试内跳过列表）：
+// TestClientboundOracleAuditSamples 覆盖审计表中的全部 146 个编码函数
+// （login / configuration / play，含依赖数据包动态注册表的包）：
 //
+//   EncodeEncryptionRequest
+//   EncodeLoginDisconnect
+//   EncodeLoginSuccess
+//   EncodeLoginSuccessWithProperties
+//   EncodeSetCompression
 //   EncodeAddEntity
 //   EncodeAddEntityWithData
 //   EncodeAnimate
@@ -185,6 +189,7 @@ func TestClientboundOracleAuditSamples(t *testing.T) {
 //   EncodeContainerClose
 //   EncodeContainerSetContent
 //   EncodeCookieRequest
+//   EncodeDamageEvent
 //   EncodeDeclareCommands
 //   EncodeEntityDestroy
 //   EncodeEntityEvent
@@ -196,6 +201,7 @@ func TestClientboundOracleAuditSamples(t *testing.T) {
 //   EncodeEntityMetadataComponent
 //   EncodeEntityMetadataDirection
 //   EncodeEntityMetadataFloat
+//   EncodeEntityMetadataFrogVariant
 //   EncodeEntityMetadataHumanoidArm
 //   EncodeEntityMetadataItem
 //   EncodeEntityMetadataItemAt
@@ -203,8 +209,10 @@ func TestClientboundOracleAuditSamples(t *testing.T) {
 //   EncodeEntityMetadataOptionalBlockState
 //   EncodeEntityMetadataOptionalInt
 //   EncodeEntityMetadataOptionalText
+//   EncodeEntityMetadataPaintingVariant
 //   EncodeEntityMetadataPose
 //   EncodeEntityMetadataProfile
+//   EncodeEntityMetadataRegistryHolder
 //   EncodeEntityMetadataSkinParts
 //   EncodeEntityMetadataVarInt
 //   EncodeEntityMetadataVillagerData
@@ -222,6 +230,7 @@ func TestClientboundOracleAuditSamples(t *testing.T) {
 //   EncodeKeepAlivePlay
 //   EncodeKnownPacks
 //   EncodeLevelParticles
+//   EncodeLoginPlay
 //   EncodeMapItemData
 //   EncodeMerchantOffers
 //   EncodeMountScreenOpen
@@ -235,6 +244,7 @@ func TestClientboundOracleAuditSamples(t *testing.T) {
 //   EncodePlayDisconnect
 //   EncodePlayDisconnectTranslatable
 //   EncodePlayerAbilities
+//   EncodePlayerChatMessage
 //   EncodePlayerCombatKill
 //   EncodePlayerInfoAddPlayer
 //   EncodePlayerInfoChatSession
@@ -247,6 +257,7 @@ func TestClientboundOracleAuditSamples(t *testing.T) {
 //   EncodeRemoveEntities
 //   EncodeRemoveMobEffect
 //   EncodeResetScore
+//   EncodeRespawn
 //   EncodeServerLinks
 //   EncodeSetActionBarText
 //   EncodeSetBorderCenter

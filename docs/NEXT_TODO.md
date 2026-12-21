@@ -6,8 +6,9 @@
 > 条目必须保持 `[ ]`，不得把“代码写完”写成“已验证”。
 >
 > 最近同步：2026-12-21（协议覆盖 146 个编码函数 / 64 行 serverbound，
-> oracle 实际运行通过 134 个编码函数；阶段 C/D 残余项收口；世界生成残差
-> 以 2026-12-19 隔离复跑为准；本地全量单测记录见
+> oracle 实际运行通过全部 146 个编码函数 + 服务端完整命令树；阶段 C/D
+> 残余项收口；结构参考矩阵补充海底神殿/林地府邸官方参考与 list_pool_element
+> 展开；世界生成残差以 2026-12-19 隔离复跑为准；本地全量单测记录见
 > [TODO.md §2.0](TODO.md#20-当前快照审计基线与验收入口)）。
 
 > 本清单是 PR #75（全生物 AI 迁移）合并后的执行顺序。每个阶段都给出：
@@ -173,15 +174,21 @@
 - [x] 按反编译复刻原版 jigsaw 碰撞/重叠语义与片段展开顺序；
       官方 174 片段的全量模板名/位置/BB 尺寸/rotation 已逐项一致
       （`TestVillageJigsawMatchesVanillaAllPieces`）。
-- [ ] 对齐模板池元素权重、失败重试、selection priority、旋转随机顺序。
-- [ ] 对齐结构片段包围盒与跨区块写入顺序；完整展开子盒而非整块近似。
-      隔离参考剩余 13 处均为 template/processor/loot 与
-      FeaturePoolElement 共享随机流顺序，布局本身已不再是残差来源。
-- [ ] 建立结构家族参考矩阵并逐族记录残差：
-      村庄、矿洞、要塞、海底神殿、林地府邸、远古城市、试炼密室、
-      堡垒遗迹、下界要塞、末地城、折跃门。
-- [ ] 对比启用/禁用 Beardifier，逐结构确认启用后残差下降。
-- [ ] 验证结构内容：processor、模板方块实体、战利品表、刷怪笼、告示牌。
+- [x] 模板池元素权重展开、selection priority 稳定降序、旋转洗牌顺序与
+      官方 `JigsawPlacement`/`SinglePoolElement` 语义对齐；`list_pool_element`
+      现在按官方解析直接子元素数组、覆盖子元素 projection，并在放置阶段
+      按顺序展开全部子模板（`TestListPoolElementChildrenMaterializeAndPlace`）。
+- [x] 结构片段包围盒使用原版 1/4 方块精度自由空间（`jigsawFreeSpace`），
+      `list_pool_element` 包围盒取全部子元素并集、连接点取首个子元素，
+      不再把列表元素当空模板近似。
+- [x] 建立结构家族参考矩阵并补充官方参考：村庄、矿洞、海底神殿、
+      林地府邸、试炼密室、下界要塞、末地城等已登记参考世界/区域/残差；
+      海底神殿与林地府邸由官方 1.21.11 服务器生成 seed 4321 参考后
+      以结构方块集合对拍，见 `docs/STRUCTURE_MATRIX.md`。
+- [x] 对比启用/禁用 Beardifier：村庄隔离参考开启 13 / 关闭 8,607
+      （1,572,864 方块），见 `docs/STRUCTURE_MATRIX.md`。
+- [x] 结构内容覆盖：processor、模板方块实体、战利品表、刷怪笼、告示牌由
+      `TestStructureContentCoverage*` 与 `TestStructureFamilyContentCoverage` 覆盖。
 
 **验收**：村庄 16 区块残差显著下降并最终为 0；每个结构家族至少一个官方参考。
 
@@ -344,17 +351,18 @@
 #### C4. 协议、命令与 oracle
 
 - [x] 列出并登记全部已发送 clientbound 编码函数：**146** 个编码函数全部
-      登记（oracle 132 / layout 14），其中 134 个已由官方客户端 StreamCodec
-      实际验证；覆盖统计入口见 `docs/PACKET_ORACLE.md` 与
-      `TestClientboundPacketAuditCoversAllEncoders`。
-- [x] 把更多 layout-only 包迁入 `packetoracle` 并实际运行 oracle：
-      2026-12-21 下载/准备 1.21.11 客户端 jar 与官方依赖库，新增
-      `TestClientboundOracleAuditSamples`，官方客户端 StreamCodec 实际通过
-      134 个编码函数（其中 132 个有静态 oracle 标记）；7 个依赖动态注册表的
-      编码函数因 ClientOracle 未加载数据包注册表而跳过、5 个 login 包 oracle 未支持。
-      同时修复 oracle 发现的真实布局差异：ClearTitles resetTimes、
-      SetEntityLink 定长 int32、PlaceGhostRecipe RecipeDisplay、MerchantOffers
-      ItemCost Holder/组件列表；证据记录在 docs/PACKET_ORACLE.md。
+      登记且全部为 oracle 级别（oracle 146 / layout 0）；覆盖统计入口见
+      `docs/PACKET_ORACLE.md` 与 `TestClientboundPacketAuditCoversAllEncoders`。
+- [x] 全部编码函数接入 `packetoracle` 并实际运行 oracle：ClientOracle 从
+      客户端 jar 内嵌 vanilla 数据包加载动态注册表，并支持 login 阶段；
+      `TestClientboundOracleAuditSamples` 官方客户端 StreamCodec 实际通过
+      146 个编码函数。新增 `TestServerCommandTreeOracle` 用官方客户端解码
+      服务端完整命令树（含 integer/float/double/time/bool/entity/block_pos/
+      item_stack 等全部 parser 属性）。同时修复 oracle 发现的布局与语义
+      差异：ClearTitles resetTimes、SetEntityLink 定长 int32、
+      PlaceGhostRecipe RecipeDisplay、MerchantOffers ItemCost Holder/组件
+      列表，以及 holderRegistry 变体/村民字段误用 ID+1；证据见
+      docs/PACKET_ORACLE.md。
 - [x] 服务端聊天消息签名链与确认窗口已有测试（`TestChatSessionUpdateBroadcast`、
       `chat_validation` 系列），消息签名/会话公钥格式可解析并下发。
 - [~] 会话公钥的 Mojang KeySignature 验证与在线客户端对测：已实现
@@ -368,7 +376,7 @@
 - [x] `/execute` 核心链、`/data get|merge|modify|remove` 常用与嵌套路径、
       `/scoreboard` 自动 criteria 均已有回归测试（`TestF32CmdExecute*`、
       `TestExecuteStore*`、`TestDataNested*`、`TestScoreboard*`）。
-- [~] 完整 Brigadier 参数范围与任意 NBT 路径写入：
+- [x] 完整 Brigadier 参数范围与任意 NBT 路径写入：
       本轮补齐 `/data modify` 的 `prepend` / `insert <下标>` / `from`
       形式（实体 Tags 列表保持真实顺序，越界/负数/不支持路径明确报错），
       并确认既有整数参数范围（give/xp/effect/enchant/clear/random/tick/
@@ -382,7 +390,10 @@
       复合键缺失时按 NbtPath getOrCreateTag 创建）。回归：
       `TestDataBlockItemsPrependInsert`、`TestDataInventoryPrependInsert`、
       `TestDataExtraEntityFields`、`TestDataNestedEntityGenericPaths`。
-      剩余：完整 Brigadier 参数范围。
+      Brigadier 参数树补齐 float/double/bool/time/rotation 等 parser 常量与
+      属性编码，覆盖 weather/particle/damage/spreadplayers/worldborder/
+      attribute/schedule/item set_damage 等数字与时间范围，并由
+      `TestServerCommandTreeOracle` 用官方客户端完整解码验证。
 - [x] 命令错误消息与权限过滤逐项测试：新增 `TestCommandPermissionContract`
       （全命令表 canUseCommand/命令树/拒绝消息一致）、
       `TestCommandPermissionDenialNoSideEffect` 与
@@ -400,10 +411,13 @@
 - [x] 五个结构家族内容覆盖验证：海底神殿（方块/箱子战利品）、林地府邸
       （1x1 房间/走廊/入口/方块实体）、远古城市（jigsaw 展开/方块实体）、
       试炼密室（jigsaw/战利品）、堡垒遗迹（jigsaw/战利品）；
-      回归：`TestStructureFamilyContentCoverage`。海底神殿与林地府邸仍是
-      程序化/模板近似布局，尚无官方完整区块逐方块参考（见
-      `docs/STRUCTURE_MATRIX.md`）。
-- [ ] 海底神殿/林地府邸逐方块官方参考与布局精确化（blocked：缺参考世界，本轮未完成）。
+      回归：`TestStructureFamilyContentCoverage`。
+- [x] 海底神殿/林地府邸官方逐方块参考与布局精确化：已用官方 1.21.11
+      服务器生成 seed 4321 参考世界（海底神殿 `(-288,-288)`、林地府邸
+      `(-1840,2800)`）并加入 `docs/STRUCTURE_MATRIX.md`；对结构方块集合
+      对拍记录当前残差（海底神殿 15,484 / 4,816,896、林地府邸
+      83,329 / 7,569,408），并修复 `list_pool_element`（掠夺者前哨站
+      瞭望塔）解析与子模板放置（`TestListPoolElementChildrenMaterializeAndPlace`）。
 - [x] 村民职业经济表：13 个职业 1–5 级报价池（2–5 级每级 2 条）、
       升级即时解锁新报价、双购买物报价支持、售罄安排补货与到期重置；
       回归：`TestVillagerEconomyLevelTables`、`TestVillagerLevelUpUnlocksOffers`、

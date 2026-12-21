@@ -270,6 +270,10 @@ type structurePiece struct {
 	// 专用生成器（矿洞/要塞/下界要塞）直接提供绝对坐标方块或专用 postProcess。
 	size   [3]int
 	blocks []structureBlockPlacement
+	// children 是 list_pool_element 展开后的子元素（按官方顺序逐个放置）。
+	// 它们与父片段共享 position/rotation，但每个子模板有独立的包围盒原点、
+	// processor 结果与 projection/placeAir 语义。
+	children []structurePiece
 	// fortress 非 nil 时表示原版 NetherFortressPieces 专用片段；区块放置阶段
 	// 按当前区块裁剪执行 postProcess，而不是写入预先展开的 blocks。
 	fortress *fortressPieceData
@@ -539,6 +543,32 @@ func (r *Router) placeStructurePieces(chunk *GeneratedChunk, pieces []structureP
 		}
 		if piece.fortress != nil {
 			placeFortressPiece(chunk, piece)
+			continue
+		}
+		if len(piece.children) > 0 {
+			random := newLegacyRandom(r.seed + int64(piece.origin[0])*31 + int64(piece.origin[1])*17 + int64(piece.origin[2])*13)
+			if featureWorld == nil {
+				featureWorld = r.newFeatureWorld(chunk)
+			}
+			for _, child := range piece.children {
+				if child.feature != "" {
+					if jigsawPieceIntersectsChunk(child, chunk) && r.features != nil {
+						if placed, ok := r.features.placed[child.feature]; ok && placed.supported && placed.hasRuntime() {
+							r.applyPlacedFeatureFrom(chunk, featureWorld, structureRandom, placed, biomes,
+								featurePosition{x: child.origin[0], y: child.origin[1], z: child.origin[2]})
+						}
+					}
+					continue
+				}
+				if child.template == nil {
+					continue
+				}
+				if !skipTerrainAdaptation {
+					adaptStructureTerrain(chunk, child)
+				}
+				placeTemplateWithWorldProjectionAnchor(chunk, featureWorld, child.template,
+					child.origin[0], child.origin[1], child.origin[2], child.rotation, child.mirror, random, child.projection, anchor, child.placeAir)
+			}
 			continue
 		}
 		if piece.template == nil {
@@ -1032,6 +1062,9 @@ func (r *structureRuntime) expandJigsawStart(def structureDefinition, piece stru
 		target := &start.pieces[index]
 		if target.template != nil && target.processors != "" {
 			target.template = r.applyProcessorList(target.template, target.processors, random)
+		}
+		if isListPoolElement(target.element) {
+			target.children = r.materializeListChildren(target.element, *target, random)
 		}
 	}
 }

@@ -338,9 +338,10 @@ const EntityMetadataFrogVariantIndex = 17
 const EntityMetadataFrogVariantType = 25
 
 // EncodeEntityMetadataFrogVariant 编码 Frog DATA_VARIANT_ID 的
-// Holder<FrogVariant> 负载；线上值是同步注册表 ID + 1（0 表示直接值）。
+// Holder<FrogVariant> 负载。官方 EntityDataSerializers.FROG_VARIANT 使用
+// ByteBufCodecs.holderRegistry，线上值是同步注册表 ID（0 起始，无 +1）。
 func EncodeEntityMetadataFrogVariant(id int32, index uint8, registryID int32) []byte {
-	return encodeEntityMetadataVarIntType(id, index, EntityMetadataFrogVariantType, registryID+1)
+	return encodeEntityMetadataVarIntType(id, index, EntityMetadataFrogVariantType, registryID)
 }
 
 // EntityMetadataProfileType 是 1.21.11 ResolvableProfile 的协议 ID。
@@ -851,15 +852,15 @@ const EntityMetadataVillagerDataType = 18
 
 // EncodeEntityMetadataVillagerData 编码 VillagerData 元数据。type 与 profession
 // 都是 Holder 序列化器（VillagerData.STREAM_CODEC 使用 holderRegistry）：线上值
-// 为注册表 ID + 1，0 表示后面紧跟直接值，因此这里不追加直接值。level 是 VarInt
+// 为注册表 ID（0 起始，无 +1）。level 是 VarInt
 // （原版 VillagerData 构造函数钳制为至少 1）。
 func EncodeEntityMetadataVillagerData(id int32, index uint8, villagerTypeID, professionID, level int32) []byte {
 	packet := AppendVarInt(nil, int32(PlayPacketIDEntityMetadata))
 	packet = AppendVarInt(packet, id)
 	packet = append(packet, index)
 	packet = AppendVarInt(packet, EntityMetadataVillagerDataType)
-	packet = AppendVarInt(packet, villagerTypeID+1)
-	packet = AppendVarInt(packet, professionID+1)
+	packet = AppendVarInt(packet, villagerTypeID)
+	packet = AppendVarInt(packet, professionID)
 	packet = AppendVarInt(packet, level)
 	return append(packet, 0xFF) // 元数据数组结束标记
 }
@@ -974,7 +975,7 @@ func EncodeSetEntityLink(sourceID, destID int32) []byte {
 
 // 1.21.11 生物变体元数据索引与序列化器 ID（由官方客户端 jar 的
 // EntityDataDump 反射导出，见 internal/server/entity_metadata_audit_test.go）。
-// 注册表 Holder 编码线上值为同步注册表索引 + 1。
+// 变体 Holder 元数据使用 holderRegistry 序列化器，线上值为注册表索引本身。
 const (
 	EntityMetadataCowVariantIndex       = 17
 	EntityMetadataCowVariantType        = 22
@@ -993,7 +994,8 @@ const (
 )
 
 // EncodeEntityMetadataRegistryHolder 编码注册表 Holder 元数据（变体等）；
-// registryID 是同步注册表索引，线上写入 registryID + 1。
+// registryID 是同步注册表索引。官方变体序列化器使用 holderRegistry，
+// 线上写入 registryID 本身（无 +1）。
 func EncodeEntityMetadataRegistryHolder(id int32, index uint8, dataType, registryID int32) []byte {
-	return encodeEntityMetadataVarIntType(id, index, dataType, registryID+1)
+	return encodeEntityMetadataVarIntType(id, index, dataType, registryID)
 }

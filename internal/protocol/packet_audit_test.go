@@ -282,6 +282,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeDamageEvent(5, 28, 3, 3, nil)
 		},
 		verifiedBy: []string{"TestEncodeDamageEvent"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:commands", id: 0x10, stage: packetStagePlay, encode: "EncodeDeclareCommands",
@@ -297,6 +298,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeEncryptionRequest("", []byte{1, 2, 3}, []byte{4, 5}, true)
 		},
 		verifiedBy: []string{"TestEncodeEncryptionRequest"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:remove_entities", id: 0x4B, stage: packetStagePlay, encode: "EncodeEntityDestroy",
@@ -384,6 +386,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeEntityMetadataFrogVariant(42, EntityMetadataFrogVariantIndex, 2)
 		},
 		verifiedBy: []string{"TestEncodeEntityMetadataFrogVariant"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:set_entity_data", id: 0x61, stage: packetStagePlay, encode: "EncodeEntityMetadataHumanoidArm",
@@ -448,6 +451,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeEntityMetadataPaintingVariant(42, 9, 3)
 		},
 		verifiedBy: []string{"TestEncodeEntityMetadataDirectionAndPaintingVariant"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:set_entity_data", id: 0x61, stage: packetStagePlay, encode: "EncodeEntityMetadataPose",
@@ -463,6 +467,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeEntityMetadataRegistryHolder(42, EntityMetadataCowVariantIndex, EntityMetadataCowVariantType, 1)
 		},
 		verifiedBy: []string{"TestEncodeEntityMetadataRegistryHolder"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:set_entity_data", id: 0x61, stage: packetStagePlay, encode: "EncodeEntityMetadataProfile",
@@ -614,6 +619,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeLoginDisconnect("banned")
 		},
 		verifiedBy: []string{"TestClientboundLayoutLoginDisconnect"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:login", id: 0x30, stage: packetStagePlay, encode: "EncodeLoginPlay",
@@ -633,6 +639,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			})
 		},
 		verifiedBy: []string{"TestEncodeLoginPlay", "TestClientboundLayoutLoginPlay"},
+		oracle:     true,
 	},
 	{
 		name: "login:login_success", id: 0x02, stage: packetStageLogin, encode: "EncodeLoginSuccess",
@@ -640,6 +647,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeLoginSuccess(packetAuditUUID, "Steve")
 		},
 		verifiedBy: []string{"TestEncodeLoginSuccess"},
+		oracle:     true,
 	},
 	{
 		name: "login:login_success", id: 0x02, stage: packetStageLogin, encode: "EncodeLoginSuccessWithProperties",
@@ -649,6 +657,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			})
 		},
 		verifiedBy: []string{"TestClientboundLayoutLoginSuccessWithProperties"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:map_item_data", id: 0x31, stage: packetStagePlay, encode: "EncodeMapItemData",
@@ -768,6 +777,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			})
 		},
 		verifiedBy: []string{"TestEncodePlayerChatMessageSignature", "TestEncodePlayerChatMessageUnsigned"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:player_combat_kill", id: 0x42, stage: packetStagePlay, encode: "EncodePlayerCombatKill",
@@ -895,6 +905,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			}, 0)
 		},
 		verifiedBy: []string{"TestEncodeRespawn"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:server_links", id: 0x87, stage: packetStagePlay, encode: "EncodeServerLinks",
@@ -982,6 +993,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeSetCompression(256)
 		},
 		verifiedBy: []string{"TestClientboundLayoutSetCompression"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:container_set_data", id: 0x13, stage: packetStagePlay, encode: "EncodeSetContainerProperty",

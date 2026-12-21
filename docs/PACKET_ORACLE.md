@@ -5,15 +5,16 @@
 “编码函数”列列出 gmcs 当前实际用于该包的函数；`—` 表示尚未实现发包路径，
 不代表客户端不能接收该包。`world.*` 表示编码函数位于 `internal/world`。
 本表已于 2026-12-21 按当前审计表复核：`internal/protocol` 当前导出
-**146** 个 `Encode*` 编码函数，验证级别为 **oracle 132 / layout 14** /
+**146** 个 `Encode*` 编码函数，验证级别为 **oracle 146 / layout 0** /
 server 0 / none 0。2026-12-21 使用真实 1.21.11 客户端 jar 与官方依赖库实际
-运行 `TestClientboundOracleAuditSamples`，**134** 个编码函数通过官方
-StreamCodec 解码且无剩余字节（5 个 login 包 oracle 未支持、7 个依赖数据包
-动态注册表的编码函数跳过并保留字节级 layout 测试）。
+运行 `TestClientboundOracleAuditSamples`，**146** 个编码函数全部通过官方
+StreamCodec 解码且无剩余字节：ClientOracle 现在从客户端 jar 内嵌的 vanilla
+数据包加载与官方客户端一致的动态注册表（dimension_type、chat_type、
+damage_type、生物变体等），并支持 login 阶段 codec。
 
 Login 阶段的 5 个编码函数（`EncodeLoginDisconnect`、`EncodeEncryptionRequest`、
 `EncodeLoginSuccess`、`EncodeLoginSuccessWithProperties`、`EncodeSetCompression`）
-不在官方 Configuration/Play 包表内，见下文“验证级别与测试覆盖”。
+不在官方 Configuration/Play 包表内，由 oracle 的 login 阶段单独解码校验。
 
 显示实体 `Set Entity Data`（Play 0x61）的字段索引由
 `tools/vgoracle/DisplayEntityData.java` 从官方 1.21.11 服务端 jar 反射导出：
@@ -34,7 +35,8 @@ registry-holder serializer 30（线上索引为 registry index + 1）；
 `TestEncodeEntityMetadataDirectionAndPaintingVariant`
 覆盖两个包的索引与负载。
 `internal/server/display_entities_test.go` 逐字段校验序列化器类型；
-该路径尚未接入 ClientOracle（客户端 jar 已可提供，但对应 oracle 用例尚未补）。
+`EncodeEntityMetadataComponent` 与 `EncodeEntityMetadataItemAt` 的审计示例
+已由 ClientOracle 实际解码通过。
 
 ## 实体元数据索引↔序列化器审计（2026-12-15）
 
@@ -233,7 +235,7 @@ registry-holder serializer 30（线上索引为 registry index + 1）；
 ## 验证级别与测试覆盖
 
 本节逐项列出 `internal/protocol` 全部 **146** 个导出 `Encode*` 编码函数的验证
-级别与测试依据（oracle **23** / layout **122** / server 0 / none 0）。唯一数据来源是
+级别与测试依据（oracle **146** / layout **0** / server 0 / none 0）。唯一数据来源是
 `internal/protocol/packet_audit_test.go` 的 `clientboundPackets` 表：
 
 - `TestClientboundPacketAuditCoversAllEncoders` 用 `go/ast` 扫描本包非测试文件，
@@ -263,7 +265,8 @@ registry-holder serializer 30（线上索引为 registry index + 1）；
 | --- | --- | --- |
 | 协议包全部测试（含布局与审计表） | `go test ./internal/protocol -count=1` | 通过 |
 | 服务端全量 | `go test ./... -count=1` | 通过（2026-12-20，含 protocol） |
-| 官方 oracle | `GMCS_ORACLE=1 GMCS_CLIENT_JAR=<1.21.11 client.jar> GMCS_MINECRAFT_LIBS=<官方依赖目录> go test ./internal/protocol -run TestClientboundOracle -count=1` | 本轮未重跑；历史 2026-12-11 通过（24 个用例无剩余字节） |
+| 官方 oracle | `GMCS_ORACLE=1 GMCS_CLIENT_JAR=<1.21.11 client.jar> GMCS_MINECRAFT_LIBS=<官方依赖目录> go test ./internal/protocol -run TestClientboundOracle -count=1` | 通过（146 个编码函数全部解码且无剩余字节） |
+| 服务端完整命令树 oracle | `GMCS_ORACLE=1 go test ./internal/server -run TestServerCommandTreeOracle -count=1` | 通过（所有 parser ID 与属性负载被官方客户端接受） |
 
 ### 逐函数级别与测试
 
@@ -296,9 +299,9 @@ registry-holder serializer 30（线上索引为 registry index + 1）；
 | `EncodeContainerClose` | play | 0x11 | oracle | `TestClientboundLayoutContainerClose` |
 | `EncodeContainerSetContent` | play | 0x12 | oracle | `TestClientboundLayoutContainerSetContent` |
 | `EncodeCookieRequest` | play | 0x15 | oracle | `TestClientboundLayoutCookieRequest` |
-| `EncodeDamageEvent` | play | 0x19 | layout | `TestEncodeDamageEvent` |
+| `EncodeDamageEvent` | play | 0x19 | oracle | `TestEncodeDamageEvent` |
 | `EncodeDeclareCommands` | play | 0x10 | oracle | `TestEncodeDeclareCommands` |
-| `EncodeEncryptionRequest` | login | 0x01 | layout | `TestEncodeEncryptionRequest` |
+| `EncodeEncryptionRequest` | login | 0x01 | oracle | `TestEncodeEncryptionRequest` |
 | `EncodeEntityDestroy` | play | 0x4B | oracle | `TestEncodeEntityDestroy` |
 | `EncodeEntityEvent` | play | 0x22 | oracle | `TestEncodeEntityEventAndHurtAnimation`、`TestClientboundOracleExplosionPackets` |
 | `EncodeEntityHeadRotation` | play | 0x51 | oracle | `TestClientboundLayoutEntityHeadRotation` |
@@ -309,7 +312,7 @@ registry-holder serializer 30（线上索引为 registry index + 1）；
 | `EncodeEntityMetadataComponent` | play | 0x61 | oracle | `TestDisplayEntityMetadataIndices` |
 | `EncodeEntityMetadataDirection` | play | 0x61 | oracle | `TestEncodeEntityMetadataDirectionAndPaintingVariant` |
 | `EncodeEntityMetadataFloat` | play | 0x61 | oracle | `TestClientboundLayoutEntityMetadataFloat` |
-| `EncodeEntityMetadataFrogVariant` | play | 0x61 | layout | `TestEncodeEntityMetadataFrogVariant` |
+| `EncodeEntityMetadataFrogVariant` | play | 0x61 | oracle | `TestEncodeEntityMetadataFrogVariant` |
 | `EncodeEntityMetadataHumanoidArm` | play | 0x61 | oracle | `TestEncodeEntityMetadataHumanoidArm` |
 | `EncodeEntityMetadataItem` | play | 0x61 | oracle | `TestEncodeEntityMetadataItem` |
 | `EncodeEntityMetadataItemAt` | play | 0x61 | oracle | `TestDisplayEntityMetadataIndices` |
@@ -317,9 +320,9 @@ registry-holder serializer 30（线上索引为 registry index + 1）；
 | `EncodeEntityMetadataOptionalBlockState` | play | 0x61 | oracle | `TestEncodeEntityMetadataOptionalBlockState` |
 | `EncodeEntityMetadataOptionalInt` | play | 0x61 | oracle | `TestEncodeEntityMetadataOptionalInt` |
 | `EncodeEntityMetadataOptionalText` | play | 0x61 | oracle | `TestEncodeEntityMetadataOptionalText` |
-| `EncodeEntityMetadataPaintingVariant` | play | 0x61 | layout | `TestEncodeEntityMetadataDirectionAndPaintingVariant` |
+| `EncodeEntityMetadataPaintingVariant` | play | 0x61 | oracle | `TestEncodeEntityMetadataDirectionAndPaintingVariant` |
 | `EncodeEntityMetadataPose` | play | 0x61 | oracle | `TestEncodeEntityMetadataPose` |
-| `EncodeEntityMetadataRegistryHolder` | play | 0x61 | layout | `TestEncodeEntityMetadataRegistryHolder` |
+| `EncodeEntityMetadataRegistryHolder` | play | 0x61 | oracle | `TestEncodeEntityMetadataRegistryHolder` |
 | `EncodeEntityMetadataProfile` | play | 0x61 | oracle | `TestEncodeEntityMetadataProfile` |
 | `EncodeEntityMetadataSkinParts` | play | 0x61 | oracle | `TestEncodeEntityMetadataSkinParts` |
 | `EncodeEntityMetadataVarInt` | play | 0x61 | oracle | `TestClientboundLayoutEntityMetadataVarInt`、`TestClientboundOracleExplosionPackets` |
@@ -338,10 +341,10 @@ registry-holder serializer 30（线上索引为 registry index + 1）；
 | `EncodeKeepAlivePlay` | play | 0x2B | oracle | `TestClientboundLayoutKeepAlivePlay` |
 | `EncodeKnownPacks` | configuration | 0x0E | oracle | `TestEncodeKnownPacks` |
 | `EncodeLevelParticles` | play | 0x2E | oracle | `TestEncodeLevelParticles`、`TestClientboundOracleExplosionPackets` |
-| `EncodeLoginDisconnect` | login | 0x00 | layout | `TestClientboundLayoutLoginDisconnect` |
-| `EncodeLoginPlay` | play | 0x30 | layout | `TestEncodeLoginPlay`、`TestClientboundLayoutLoginPlay` |
-| `EncodeLoginSuccess` | login | 0x02 | layout | `TestEncodeLoginSuccess` |
-| `EncodeLoginSuccessWithProperties` | login | 0x02 | layout | `TestClientboundLayoutLoginSuccessWithProperties` |
+| `EncodeLoginDisconnect` | login | 0x00 | oracle | `TestClientboundLayoutLoginDisconnect` |
+| `EncodeLoginPlay` | play | 0x30 | oracle | `TestEncodeLoginPlay`、`TestClientboundLayoutLoginPlay` |
+| `EncodeLoginSuccess` | login | 0x02 | oracle | `TestEncodeLoginSuccess` |
+| `EncodeLoginSuccessWithProperties` | login | 0x02 | oracle | `TestClientboundLayoutLoginSuccessWithProperties` |
 | `EncodeMapItemData` | play | 0x31 | oracle | `TestClientboundLayoutMapItemData`、`TestClientboundOracleExplosionPackets` |
 | `EncodeMerchantOffers` | play | 0x32 | oracle | `TestClientboundLayoutMerchantOffers` |
 | `EncodeMoveVehicle` | play | 0x37 | oracle | `TestClientboundLayoutMoveVehicle` |
@@ -355,7 +358,7 @@ registry-holder serializer 30（线上索引为 registry index + 1）；
 | `EncodePlayDisconnect` | play | 0x20 | oracle | `TestClientboundLayoutPlayDisconnect` |
 | `EncodePlayDisconnectTranslatable` | play | 0x20 | oracle | `TestClientboundLayoutPlayDisconnectTranslatable` |
 | `EncodePlayerAbilities` | play | 0x3E | oracle | `TestEncodePlayerAbilities` |
-| `EncodePlayerChatMessage` | play | 0x3F | layout | `TestEncodePlayerChatMessageSignature`、`TestEncodePlayerChatMessageUnsigned` |
+| `EncodePlayerChatMessage` | play | 0x3F | oracle | `TestEncodePlayerChatMessageSignature`、`TestEncodePlayerChatMessageUnsigned` |
 | `EncodePlayerCombatKill` | play | 0x42 | oracle | `TestEncodePlayerCombatKillLayout`、`TestEncodePlayerCombatKillEmptyMessage`、`TestClientboundOracleExplosionPackets` |
 | `EncodePlayerInfoAddPlayer` | play | 0x44 | oracle | `TestEncodePlayerInfoAddPlayer` |
 | `EncodePlayerInfoChatSession` | play | 0x44 | oracle | `TestEncodePlayerInfoChatSession` |
@@ -368,7 +371,7 @@ registry-holder serializer 30（线上索引为 registry index + 1）；
 | `EncodeRemoveEntities` | play | 0x4B | oracle | `TestEncodeRemoveEntities`、`TestClientboundOracleExplosionPackets` |
 | `EncodeRemoveMobEffect` | play | 0x4C | oracle | `TestEncodeMobEffectPackets`、`TestClientboundOracleExplosionPackets` |
 | `EncodeResetScore` | play | 0x4D | oracle | `TestClientboundLayoutResetScore` |
-| `EncodeRespawn` | play | 0x50 | layout | `TestEncodeRespawn` |
+| `EncodeRespawn` | play | 0x50 | oracle | `TestEncodeRespawn` |
 | `EncodeServerLinks` | play | 0x87 | oracle | `TestClientboundLayoutServerLinks` |
 | `EncodeSetActionBarText` | play | 0x55 | oracle | `TestEncodeTitlePackets`、`TestClientboundLayoutSetActionBarText` |
 | `EncodeSetBorderCenter` | play | 0x56 | oracle | `TestF39S2CSetBorderCenter` |
@@ -379,7 +382,7 @@ registry-holder serializer 30（线上索引为 registry index + 1）；
 | `EncodeSetCamera` | play | 0x5B | oracle | `TestF39S2CSetCamera` |
 | `EncodeSetCenterChunk` | play | 0x5C | oracle | `TestClientboundLayoutSetCenterChunk` |
 | `EncodeSetChunkCacheRadius` | play | 0x5D | oracle | `TestF39S2CSetChunkCacheRadius` |
-| `EncodeSetCompression` | login | 0x03 | layout | `TestClientboundLayoutSetCompression` |
+| `EncodeSetCompression` | login | 0x03 | oracle | `TestClientboundLayoutSetCompression` |
 | `EncodeSetContainerProperty` | play | 0x13 | oracle | `TestClientboundLayoutSetContainerProperty` |
 | `EncodeSetContainerSlot` | play | 0x14 | oracle | `TestClientboundLayoutSetContainerSlot` |
 | `EncodeSetCooldown` | play | 0x16 | oracle | `TestClientboundLayoutSetCooldown`、`TestEncodeSetCooldown` |
@@ -392,7 +395,7 @@ registry-holder serializer 30（线上索引为 registry index + 1）；
 | `EncodeSetHeldSlot` | play | 0x67 | oracle | `TestEncodeSetHeldSlot` |
 | `EncodeSetObjective` | play | 0x68 | oracle | `TestClientboundLayoutSetObjective` |
 | `EncodeSetObjectiveWithRenderType` | play | 0x68 | oracle | `TestClientboundLayoutSetObjectiveWithRenderType`、`TestSetObjectiveRenderType` |
-| `EncodeSetObjectiveWithRenderTypeComponent` | play | 0x68 | layout | `TestClientboundLayoutSetObjectiveWithRenderType` |
+| `EncodeSetObjectiveWithRenderTypeComponent` | play | 0x68 | oracle | `TestClientboundLayoutSetObjectiveWithRenderType` |
 | `EncodeSetPassengers` | play | 0x69 | oracle | `TestClientboundLayoutSetPassengers` |
 | `EncodeSetPlayerInventory` | play | 0x6A | oracle | `TestEncodeSetPlayerInventory` |
 | `EncodeSetPlayerTeam` | play | 0x6B | oracle | `TestSetPlayerTeamPacketLayout` |
@@ -412,7 +415,7 @@ registry-holder serializer 30（线上索引为 registry index + 1）；
 | `EncodeUpdateHealth` | play | 0x66 | oracle | `TestEncodeUpdateHealth`、`TestClientboundOracleExplosionPackets` |
 | `EncodeUpdateMobEffect` | play | 0x82 | oracle | `TestEncodeMobEffectPackets`、`TestClientboundOracleExplosionPackets` |
 | `EncodeUpdateRecipes` | play | 0x83 | oracle | `TestEncodeUpdateRecipesIDSetPlainIDs` |
-| `EncodeUpdateTags` | configuration | 0x0D | layout | `TestEncodeUpdateTags`、`TestEncodeUpdateTagsEmpty` |
+| `EncodeUpdateTags` | configuration | 0x0D | oracle | `TestEncodeUpdateTags`、`TestEncodeUpdateTagsEmpty` |
 | `EncodeUpdateTime` | play | 0x6F | oracle | `TestClientboundLayoutUpdateTime` |
 | `EncodeWorldEvent` | play | 0x2D | oracle | `TestEncodeWorldEvent` |
 
@@ -436,14 +439,18 @@ registry-holder serializer 30（线上索引为 registry index + 1）；
 - `EncodeMerchantOffers` 的 ItemCost 物品是 Holder（注册表 ID + 1），
   组件期望列表只有一个 VarInt（原实现多写了一个 removed 计数）。
 
-以下 7 个编码函数示例当前由 oracle 跳过：官方 `ClientOracle` 只初始化
-`BuiltInRegistries`，未加载数据包动态注册表（`dimension_type`、
-`chat_type`、`damage_type`、`frog_variant`、`painting_variant`、
-`cow_variant` 等），解码这些包会报 `Missing registry`；它们仍由字节级
-layout 测试与官方类映射核对覆盖：`EncodeDamageEvent`、
-`EncodeEntityMetadataFrogVariant`、`EncodeEntityMetadataPaintingVariant`、
-`EncodeEntityMetadataRegistryHolder`、`EncodeLoginPlay`、
-`EncodePlayerChatMessage`、`EncodeRespawn`。
+`ClientOracle` 此前只初始化 `BuiltInRegistries`，未加载数据包动态注册表，
+导致 7 个包被跳过；现在通过 `ban.c()` 打开客户端 jar 内嵌 vanilla 数据包，
+按 `WorldLoader` 相同顺序绑定内建注册表标签并加载 worldgen/dimension 动态
+注册表后再合并进 `RegistryAccess`，所有 146 个编码函数均已实际解码。
+
+oracle 还暴露并修正了注册表 Holder 语义差异：`EntityDataSerializers` 的
+变体字段与 `VillagerData.STREAM_CODEC` 使用 `ByteBufCodecs.holderRegistry`
+（线上值是从 0 开始的注册表 ID 本身），此前误写成 `ID + 1`；`SoundEvent`
+与 `PaintingVariant` 使用带内联值的 `holder` codec，仍保留 `ID + 1`。
+相关回归：`TestEncodeEntityMetadataFrogVariant`、
+`TestEncodeEntityMetadataVillagerData`、`TestEncodeEntityMetadataRegistryHolder`、
+`TestFrogVariantMetadataOnSpawnAndJoin`、`TestVillagerMetadataOnSpawnAndJoin`。
 
 ## 运行方式
 

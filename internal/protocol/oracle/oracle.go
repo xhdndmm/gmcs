@@ -69,7 +69,7 @@ func CheckBatch(cases []Case) ([]Result, error) {
 	var input bytes.Buffer
 	for _, c := range cases {
 		switch c.Stage {
-		case "play", "configuration":
+		case "play", "configuration", "login":
 		default:
 			return nil, fmt.Errorf("unknown oracle stage %q", c.Stage)
 		}

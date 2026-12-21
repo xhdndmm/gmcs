@@ -24,8 +24,8 @@ vancmp 参数基准：
 | 试炼密室 trial_chambers | `refstruct/region/r.-5.2.mca` | (-130..-127, 69..72) | 0 / 0 | blocked：参考区块 status=structure_starts，不是 full |
 | 下界要塞 fortress | `refcurrent/world/DIM-1/region/r.-1.0.mca` | (-10..-7, 0..3) | 0 / 0 | blocked：参考区块未到 full |
 | 要塞 stronghold | 无 | - | - | 缺参考 |
-| 海底神殿 monument | 无 | - | - | 缺参考 |
-| 林地府邸 mansion | 无 | - | - | 缺参考 |
+| 海底神殿 monument | 官方 1.21.11 参考（seed 4321，`(-288,-288)`，`refserver/world/region/r.-1.-1.mca`） | (-21..-15, -21..-15) | 15,484 / 4,816,896（结构方块集合对拍） | 已有官方参考；当前程序化布局仍为近似 |
+| 林地府邸 mansion | 官方 1.21.11 参考（seed 4321，`(-1840,2800)`，`refserver/world/region/r.-4.5.mca`） | (-118..-112, 170..180) | 83,329 / 7,569,408（结构方块集合对拍） | 已有官方参考；当前布局仍为近似 |
 | 远古城市 ancient_city | 无 | - | - | 缺参考 |
 | 堡垒遗迹 bastion | 无 | - | - | 缺参考 |
 | 末地城 end_city | `refend7` 尚未提取结构坐标 | - | - | 缺参考 |
@@ -101,6 +101,21 @@ TestWorldStructureStartCacheSurvivesRestart
 1202 个模板方块实体分类、刷怪笼/告示牌往返、34 张战利品表引用；
 并修复了 1.21 模板告示牌 `front_text.messages` 为 NBT compound 时文本
 被清空的问题。
+
+2026-12-21 使用官方 1.21.11 服务器 jar（seed 4321，默认生成开关）生成
+海底神殿 `(-288,-288)` 与林地府邸 `(-1840,2800)` 参考区块，并分别对
+结构方块集合做逐方块对拍：
+- 海底神殿 `(-21..-15,-21..-15)`：15,484 / 4,816,896（结构方块集合；
+  `-only-block` 过滤 prismarine/dark_prismarine/sea_lantern/sponge/gold_block
+  及对应 stairs/slab）。
+- 林地府邸 `(-118..-112,170..180)`：83,329 / 7,569,408（结构方块集合；
+  `-only-block` 过滤 dark_oak/birch/oak 的 planks/log/stairs/fence/door/slab/
+  trapdoor/pressure_plate、glass_pane、carpet、cobblestone、bookshelf 等）。
+这些数字表明程序化/近似布局尚未与原版逐方块一致；参考世界与命令已固定，
+后续改动应以此为基础收敛到 0。
+`list_pool_element`（pillager_outpost/towers）此前未解析直接子元素数组且
+放置阶段跳过子模板，现已按官方顺序展开并放置全部子模板
+（`TestListPoolElementChildrenMaterializeAndPlace`）。
 
 2026-12-18 新增家族内容覆盖测试 `TestStructureFamilyContentCoverage`：
 海底神殿（程序化方块/箱子战利品）、林地府邸（1x1 房间、走廊、入口、

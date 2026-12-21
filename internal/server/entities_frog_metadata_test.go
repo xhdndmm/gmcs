@@ -70,12 +70,12 @@ func TestFrogVariantMetadataOnSpawnAndJoin(t *testing.T) {
 
 			// 生成时已跟踪的玩家收到 Add Entity 后的变体元数据。
 			expectFrogAddEntity(t, connA, frog.ID)
-			assertFrogVariantMetadata(t, connA, frog.ID, tc.registryID+1)
+			assertFrogVariantMetadata(t, connA, frog.ID, tc.registryID)
 
 			// 后加入的玩家通过 sendExistingEntities 补发同一只青蛙。
 			connB := joinAt(t, cfg, connA.RemoteAddr().String(), "FrogMetaB"+tc.suffix)
 			expectFrogAddEntity(t, connB, frog.ID)
-			assertFrogVariantMetadata(t, connB, frog.ID, tc.registryID+1)
+			assertFrogVariantMetadata(t, connB, frog.ID, tc.registryID)
 		})
 	}
 }

@@ -2,8 +2,9 @@
 
 > 当前适配版本：1.21.11（协议 774）
 >
-> 最后整理：2026-12-21（协议覆盖 146/64 行、oracle 实际运行 134 个编码函数、
-> 阶段 C/D 残余项收口；2026-12-20 文档核对与全量测试记录保留在正文，
+> 最后整理：2026-12-21（协议覆盖 146/64 行、oracle 实际运行通过全部 146 个
+> 编码函数与服务端完整命令树、结构参考矩阵补充官方参考与 list_pool_element
+> 展开修复；2026-12-20 文档核对与全量测试记录保留在正文，
 > 下一阶段详细路线图仍见
 > [NEXT_TODO.md](NEXT_TODO.md)，已完成批次移入 [TODO_ARCHIVE.md](TODO_ARCHIVE.md)）
 >
@@ -786,29 +787,33 @@ B3 对齐后；全树种 **10,378**，树干 537、树叶 6,762、distance 1,718
 
 ##### P2-4 协议、命令与客户端解码 oracle
 
-- [x] Play/Configuration 剩余数据包接入 `packetoracle` 与
+- [x] Play/Configuration/Login 剩余数据包接入 `packetoracle` 与
       `internal/protocol/oracle`：2026-12-21 准备真实 1.21.11 客户端 jar 与
-      官方依赖后实际运行，新增 `TestClientboundOracleAuditSamples`，134 个
-      编码函数通过官方 StreamCodec（审计表 oracle 132 / layout 14；5 个 login
-      包 oracle 未支持、7 个动态注册表编码函数跳过）；oracle 发现并修复
-      ClearTitles/SetEntityLink/PlaceGhostRecipe/MerchantOffers 布局差异
+      官方依赖后实际运行，新增 `TestClientboundOracleAuditSamples`；ClientOracle
+      从客户端 jar 内嵌 vanilla 数据包加载动态注册表并支持 login 阶段，
+      **146** 个编码函数全部通过官方 StreamCodec；新增
+      `TestServerCommandTreeOracle` 用官方客户端解码完整命令树；oracle 发现并
+      修复 ClearTitles/SetEntityLink/PlaceGhostRecipe/MerchantOffers 布局差异
+      及 holderRegistry 变体/村民字段误用 ID+1 语义差异
 - [x] 列出所有“已发送但未 oracle 验证”的包，逐个补布局测试：**146** 个
-      编码函数全部登记（oracle 132 / layout 14，见 `docs/PACKET_ORACLE.md`
-      验证级别表）
+      编码函数全部登记且全部 oracle 验证（oracle 146 / layout 0，见
+      `docs/PACKET_ORACLE.md` 验证级别表）
 - [x] 列出所有“已接收但未完整解析”的 serverbound 包（2026-12-20 复核）：
       **64** 行覆盖表（full 44 / partial 5 / ignored 15）与 partial/ignored
       原因见 `docs/SERVERBOUND_COVERAGE.md`；补齐包 ID/尾部字节/SwingArm hand
       等解析校验
 - [x] 区块批处理按客户端回报速率限流（`Chunk Batch Received` → 50ms 窗口预算）
-- [~] 命令 Brigadier 语法（本批已补：引号/反斜杠转义；`@p/@a/@r/@s` 与
+- [x] 命令 Brigadier 语法（本批已补：引号/反斜杠转义；`@p/@a/@r/@s` 与
       `@e` 的 `distance/limit/sort/type/name` 过滤；`~`/`^` 坐标；`/execute`
       的 `as/at/positioned/rotated/run` 链；`/clear` 物品过滤与数量；
       Declare Commands 实体/方块/物品/维度参数类型与属性；`@e` 已覆盖
       玩家/生物/掉落物/箭矢/经验球/载具/TNT/展示框/末影龙/末地水晶；
       `/data get|merge|modify|remove` 实体与容器子集、`/locate biome`、`/tag`、
       内存 `/scoreboard`、`/team`、`/me`、`/msg|/tell|/w`、`/spawnpoint`、
-      `/setworldspawn`、简化版 `/playsound` 已接入；未覆盖
-      完整参数范围；记分板
+      `/setworldspawn`、简化版 `/playsound` 已接入；补 float/double/bool/time
+      parser 常量与属性编码（weather/damage/particle/spreadplayers/worldborder/
+      attribute/schedule/item 等参数范围），完整命令树由官方客户端 oracle
+      解码验证；记分板
       health/food/air/armor/xp/level 自动计分与 deathCount/playerKillCount 已接入）
 - [~] `/execute`、`/data get|merge|modify|remove`、`/locate biome`、
       `/locate structure`、`/tag`、`/scoreboard`（含 setdisplay 与 players
@@ -820,7 +825,8 @@ B3 对齐后；全树种 **10,378**，树干 537、树叶 6,762、distance 1,718
       语义（Slot 决定槽位、缺失 Slot=0、重复槽位后者覆盖、超容量忽略），
       更多实体字段与通用嵌套路径写入已补齐（`TestDataBlockItemsPrependInsert`、
       `TestDataInventoryPrependInsert`、`TestDataExtraEntityFields`、
-      `TestDataNestedEntityGenericPaths`）；完整 Brigadier 参数仍待补齐
+      `TestDataNestedEntityGenericPaths`）；Brigadier 参数范围已补齐并由
+      `TestServerCommandTreeOracle` 验证
 - [x] 权限节点/OP 等级与命令树过滤保持一致：`commands.go` 的 `opLevel`/`permissionIndex`/命令树过滤已有 `TestNodePermissions`、`TestOpLevels` 覆盖；新增 `TestCommandPermissionContract` 逐条校验命令表、命令树与拒绝消息。
 - [x] 命令错误消息与权限拒绝无副作用：`TestCommandErrorMessages` 覆盖 execute/data/scoreboard/team/gamemode/difficulty/worldborder 错误路径，`TestCommandPermissionDenialNoSideEffect` 验证无权限不修改方块。
 - [~] 聊天会话公钥包/消息签名链/确认窗口服务端测试已接入
@@ -1180,7 +1186,8 @@ B3 对齐后；全树种 **10,378**，树干 537、树叶 6,762、distance 1,718
       `TestDataNestedEntityGenericPaths`）；未识别字段仍明确报错；`/data get` 已支持嵌套 Compound 和数组下标
       （如 `profile.properties[0].value`）；`/summon` 已支持常用复合 NBT
       （含引号/逗号与显示实体/Mannequin 字段），更完整的任意路径仍待。
-- [~] 命令参数不是完整 Brigadier：引号、目标选择器、部分参数类型、结构定位仍待补；
+- [x] 命令参数按 Brigadier 声明并由官方客户端 oracle 验证：引号、目标选择器、
+      数字/浮点/双精度/时间/布尔/坐标/物品等 parser 属性已补齐；
       玩家/`@e` 选择器已支持 `tag`（含 `!`）、`team`（含 `!`）与
       `scores={objective=范围}`、`x/y/z` 与 `dx/dy/dz` 空间过滤
       （`TestTargetSelectorTeamFilter` / `TestTagCommandAndSelector`）；
@@ -2037,9 +2044,9 @@ B3 对齐后；全树种 **10,378**，树干 537、树叶 6,762、distance 1,718
 - 区块发送已按客户端 Chunk Batch Received 回报速率限制流 worker 每 50 ms
   窗口的区块数（`desiredChunksPerTick`）；区块卸载仍是 5 秒周期扫描而非
   即时；空闲释放依赖阶段定时器。
-- Play/Configuration 仍有 6 个动态注册表包与 5 个 login 包未接入实际运行的
-  oracle（均有 layout 覆盖）；命令参数不是完整 Brigadier
-  （部分参数类型未实现）；没有插件 API。
+- Play/Configuration/Login 的 146 个编码函数均已接入实际运行的 oracle，
+  服务端完整命令树也由官方客户端解码验证；没有插件 API。
+  oracle 验证的是字段布局/解码，不等于所有语义都与真实客户端在线对测。
 
 ### 3.3 C2：世界生成
 

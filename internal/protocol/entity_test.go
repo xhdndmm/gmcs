@@ -898,8 +898,8 @@ func TestEncodeEntityMetadataFrogVariant(t *testing.T) {
 		t.Fatalf("metadata type = %d (err=%v), want %d", metaType, err, EntityMetadataFrogVariantType)
 	}
 	value, offset, err := decodeVarIntAt(packet, offset)
-	if err != nil || value != 3 {
-		t.Fatalf("frog variant = %d (err=%v), want 3", value, err)
+	if err != nil || value != 2 {
+		t.Fatalf("frog variant = %d (err=%v), want 2", value, err)
 	}
 	if offset >= len(packet) || packet[offset] != 0xFF {
 		t.Fatalf("terminator missing")
@@ -952,12 +952,12 @@ func TestEncodeEntityMetadataVillagerData(t *testing.T) {
 		t.Fatalf("metadata type = %d (err=%v), want %d", metaType, err, EntityMetadataVillagerDataType)
 	}
 	villagerType, offset, err := decodeVarIntAt(packet, offset)
-	if err != nil || villagerType != 3 {
-		t.Fatalf("villager type wire value = %d (err=%v), want registry ID 2 + 1", villagerType, err)
+	if err != nil || villagerType != 2 {
+		t.Fatalf("villager type wire value = %d (err=%v), want registry ID 2", villagerType, err)
 	}
 	profession, offset, err := decodeVarIntAt(packet, offset)
-	if err != nil || profession != 6 {
-		t.Fatalf("profession wire value = %d (err=%v), want registry ID 5 + 1", profession, err)
+	if err != nil || profession != 5 {
+		t.Fatalf("profession wire value = %d (err=%v), want registry ID 5", profession, err)
 	}
 	level, offset, err := decodeVarIntAt(packet, offset)
 	if err != nil || level != 3 {
@@ -1333,7 +1333,7 @@ func TestEncodeSetEntityLink(t *testing.T) {
 }
 
 // TestEncodeEntityMetadataRegistryHolder 验证注册表 Holder 元数据编码：
-// 索引、序列化器类型 ID 与线上值 registryID + 1。
+// 索引、序列化器类型 ID 与线上值 registryID。
 func TestEncodeEntityMetadataRegistryHolder(t *testing.T) {
 	packet := EncodeEntityMetadataRegistryHolder(7, EntityMetadataCowVariantIndex, EntityMetadataCowVariantType, 2)
 	packetID, offset, err := DecodeVarInt(packet)
@@ -1354,8 +1354,8 @@ func TestEncodeEntityMetadataRegistryHolder(t *testing.T) {
 	} else {
 		offset = next
 	}
-	if value, next, err := decodeVarIntAt(packet, offset); err != nil || value != 3 {
-		t.Fatalf("value = %d (%v), want registryID+1=3", value, err)
+	if value, next, err := decodeVarIntAt(packet, offset); err != nil || value != 2 {
+		t.Fatalf("value = %d (%v), want registryID=2", value, err)
 	} else {
 		offset = next
 	}
