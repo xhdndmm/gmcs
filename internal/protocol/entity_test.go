@@ -1331,3 +1331,35 @@ func TestEncodeSetEntityLink(t *testing.T) {
 		t.Fatalf("dest = %d, err=%v", dest, err)
 	}
 }
+
+// TestEncodeEntityMetadataRegistryHolder 验证注册表 Holder 元数据编码：
+// 索引、序列化器类型 ID 与线上值 registryID + 1。
+func TestEncodeEntityMetadataRegistryHolder(t *testing.T) {
+	packet := EncodeEntityMetadataRegistryHolder(7, EntityMetadataCowVariantIndex, EntityMetadataCowVariantType, 2)
+	packetID, offset, err := DecodeVarInt(packet)
+	if err != nil || packetID != PlayPacketIDEntityMetadata {
+		t.Fatalf("packet id = %d (%v)", packetID, err)
+	}
+	if entityID, next, err := decodeVarIntAt(packet, offset); err != nil || entityID != 7 {
+		t.Fatalf("entity id = %d (%v)", entityID, err)
+	} else {
+		offset = next
+	}
+	if packet[offset] != EntityMetadataCowVariantIndex {
+		t.Fatalf("index = %d, want %d", packet[offset], EntityMetadataCowVariantIndex)
+	}
+	offset++
+	if dataType, next, err := decodeVarIntAt(packet, offset); err != nil || dataType != EntityMetadataCowVariantType {
+		t.Fatalf("type = %d (%v), want %d", dataType, err, EntityMetadataCowVariantType)
+	} else {
+		offset = next
+	}
+	if value, next, err := decodeVarIntAt(packet, offset); err != nil || value != 3 {
+		t.Fatalf("value = %d (%v), want registryID+1=3", value, err)
+	} else {
+		offset = next
+	}
+	if offset != len(packet)-1 || packet[offset] != 0xFF {
+		t.Fatalf("metadata terminator = %v", packet[offset:])
+	}
+}

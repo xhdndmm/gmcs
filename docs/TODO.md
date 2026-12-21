@@ -623,8 +623,10 @@ Java HashSet 上下文顺序及复杂树干/树叶/装饰器已按反编译对�
       `TestBabyFollowsParent`、`TestBreedPartnerPriorityFilters`）；熊猫双基因
       继承、猪灵/疣猪兽幼年变体，以及 Axolotl 蓝色 1/1200 与父母随机、
       Mooshroom 红/棕 1/1024 翻转与父母随机、Llama 强度
-      uniform(1..max)+3%+1 已实现并测试；Cat/Wolf/Cow 等 Holder 变体
-      完整表与更细目标优先级仍待。
+      uniform(1..max)+3%+1 已实现并测试；2026-12-21 补齐 Cow/Pig/Chicken/
+      Cat/Wolf/Rabbit/Parrot 变体生成/遗传/元数据/持久化与 Sheep 颜色
+      （含染色、剪毛掉落对应羊毛与繁殖继承）；Cat all_black 生成条件、
+      羊染料混合配方与逐物种目标优先级仍待。
 - [~] 坐骑/乘客/载具与 AI 的互斥和清理路径：死亡坐骑会在下一 Tick
       解除乘客、清零 `mountedVehicle` 并同步一次 Set Passengers；
       测试 `TestPigDeathDismountsRider`。更多载具组合与断线竞态仍待审计。
@@ -762,13 +764,14 @@ Java HashSet 上下文顺序及复杂树干/树叶/装饰器已按反编译对�
 
 ##### P2-4 协议、命令与客户端解码 oracle
 
-- [~] Play/Configuration 剩余数据包接入 `packetoracle` 与
-      `internal/protocol/oracle`：116 个 clientbound 编码函数已全部登记
-      （23 oracle / 93 layout）；因本机无 1.21.11 客户端 jar，oracle 未运行，
-      layout-only 包迁入 oracle 待带 jar 环境完成
+- [x] Play/Configuration 剩余数据包接入 `packetoracle` 与
+      `internal/protocol/oracle`：2026-12-21 准备真实 1.21.11 客户端 jar 与
+      官方依赖后实际运行，新增 `TestClientboundOracleAuditSamples`，134 个
+      编码函数通过官方 StreamCodec（审计表 oracle 132 / layout 11；5 个 login
+      包 oracle 未支持、6 个动态注册表包跳过）；oracle 发现并修复
+      ClearTitles/SetEntityLink/PlaceGhostRecipe/MerchantOffers 布局差异
 - [x] 列出所有“已发送但未 oracle 验证”的包，逐个补布局测试（2026-12-10）：
-      116 个编码函数已全部登记（oracle 23 / layout 93 / server 0 / none 0），
-      见 `docs/PACKET_ORACLE.md`；本机无客户端 jar，oracle 未运行
+      143 个编码函数全部登记（见 `docs/PACKET_ORACLE.md` 验证级别表）
 - [x] 列出所有“已接收但未完整解析”的 serverbound 包（2026-12-10）：
       43 行覆盖表与 partial/ignored 原因见 `docs/SERVERBOUND_COVERAGE.md`；
       补齐 4 个包 ID 校验、6 个尾部字节校验与 SwingArm hand 校验
@@ -788,13 +791,18 @@ Java HashSet 上下文顺序及复杂树干/树叶/装饰器已按反编译对�
       operation）、`/team` 基础已实现；实体与容器 `Items`/`LootTable` 写路径
       已接入，自动 criteria 已有 `TestScoreboardAutoCriteria*` 等测试，嵌套
       路径已有 `TestDataNested*`；`/data modify` 的 `prepend`/`insert <下标>`/`from` 已补齐
-      （实体 Tags 列表保持顺序，越界/负数明确报错）；Inventory/Items
-      列表顺序与任意实体 NBT 字段写入、完整 Brigadier 参数仍待补齐
+      （实体 Tags 列表保持顺序，越界/负数明确报错）；2026-12-21
+      Inventory/Items prepend/insert 列表顺序与更多实体字段写入已补齐
+      （`TestDataBlockItemsPrependInsert`、`TestDataInventoryPrependInsert`、
+      `TestDataExtraEntityFields`）；任意未识别 NBT 字段与完整 Brigadier
+      参数仍待补齐
 - [x] 权限节点/OP 等级与命令树过滤保持一致：`commands.go` 的 `opLevel`/`permissionIndex`/命令树过滤已有 `TestNodePermissions`、`TestOpLevels` 覆盖；新增 `TestCommandPermissionContract` 逐条校验命令表、命令树与拒绝消息。
 - [x] 命令错误消息与权限拒绝无副作用：`TestCommandErrorMessages` 覆盖 execute/data/scoreboard/team/gamemode/difficulty/worldborder 错误路径，`TestCommandPermissionDenialNoSideEffect` 验证无权限不修改方块。
 - [~] 聊天会话公钥包/消息签名链/确认窗口服务端测试已接入
       （`TestChatSessionUpdateBroadcast`、`chat_validation` 测试）；
-      正版会话公钥 KeySignature 与在线客户端对测仍待
+      2026-12-21 实现 Mojang KeySignature（SHA1withRSA，UUID+expiresAt+
+      DER 公钥）验证与可注入服务公钥列表（`TestMojangPlayerKeySignatureVerification`）；
+      自动拉取/轮换 publickeys 与在线客户端对测仍待
 - [x] 版本升级清单：`docs/UPGRADE.md`（协议号、注册表、数据生成器、
       资源包格式、参考世界与存档迁移检查）
 
@@ -816,8 +824,10 @@ Java HashSet 上下文顺序及复杂树干/树叶/装饰器已按反编译对�
 - [~] 原版元系统：记分板（objectives/players/operation/自动 criteria）与
       `/team` 基础队伍已接入；进度/统计随 players.json 持久化；新增 gzip NBT
       的 `level.dat`/`scoreboard.dat` 镜像读写（保留未知 level.dat 字段，JSON
-      缺失时回退读取原版文件），有往返/畸形输入测试；原版
-      `playerdata/<uuid>.dat` 与完整 WorldGenSettings 互操作仍待。
+      缺失时回退读取原版文件），有往返/畸形输入测试；2026-12-21 新增玩家
+      原版 `stats/<uuid>.json` / `advancements/<uuid>.json` 镜像读写与
+      players.json 缺字段回退（`TestVanillaPlayerStatsAndAdvancementsMirror`）；
+      原版 `playerdata/<uuid>.dat` 与完整 WorldGenSettings 互操作仍待。
 - [x] 装饰实体：物品展示框（放置/空手旋转/放入物品/攻击掉落/发光框/朝向与
       旋转元数据/entities.json）、画（多尺寸变体/完整矩形空间/追踪/攻击掉落/持久化）、
       盔甲架（装备/姿态/flags/DisabledSlots/持久化）、display/interaction 实体
@@ -1129,8 +1139,9 @@ Java HashSet 上下文顺序及复杂树干/树叶/装饰器已按反编译对�
 #### 2.2.5 协议、命令、网络与代码标记
 
 - [x] 列出所有“已发送但未 oracle 验证”的包，逐个补布局测试（2026-12-10）：
-      116 个编码函数全部有字节级布局测试或 oracle 覆盖，见
-      `docs/PACKET_ORACLE.md` 的验证级别表；oracle 本轮未运行（本机无 jar）。
+      143 个编码函数全部有字节级布局测试或 oracle 覆盖，见
+      `docs/PACKET_ORACLE.md` 的验证级别表；2026-12-21 oracle 实际运行
+      通过 134 个编码函数。
 - [x] 列出所有“已接收但未完整解析”的 serverbound 包（2026-12-10）：
       见 `docs/SERVERBOUND_COVERAGE.md`；ignored/partial 行均写明原因与缺口。
 - [x] `/execute if|unless block|blocks|entity|items|score|data|dimension|loaded|biome`
@@ -1145,7 +1156,9 @@ Java HashSet 上下文顺序及复杂树干/树叶/装饰器已按反编译对�
       Pos/Rotation 与方块容器 `Items`/`LootTable` 基础路径已接入
       （`TestDataMutationTagsAndHealth`、`TestDataBlockMutation`）；
       `prepend`/`insert`/`from` 已接入 `TestDataModifyTagsPrependInsertAndFrom`；
-      Inventory/Items 列表顺序、任意 NBT 路径与物品组件仍未覆盖；`/data get` 已支持嵌套 Compound 和数组下标
+      Inventory/Items 列表顺序（prepend/insert）与更多实体 NBT 字段已接入
+      （`TestDataBlockItemsPrependInsert`、`TestDataInventoryPrependInsert`、
+      `TestDataExtraEntityFields`）；任意未识别 NBT 路径与物品组件仍未覆盖；`/data get` 已支持嵌套 Compound 和数组下标
       （如 `profile.properties[0].value`）；`/summon` 已支持常用复合 NBT
       （含引号/逗号与显示实体/Mannequin 字段），更完整的任意路径仍待。
 - [~] 命令参数不是完整 Brigadier：引号、目标选择器、部分参数类型、结构定位仍待补；
@@ -1160,7 +1173,8 @@ Java HashSet 上下文顺序及复杂树干/树叶/装饰器已按反编译对�
       记分板 health/food/air/armor/xp/level 与 deathCount/playerKillCount 自动计分已接入，
       totalKillCount 覆盖玩家近战/横扫/箭矢与 PvP 击杀。
 - [x] 权限节点/OP 等级与命令树过滤保持一致（见 4.2 节与 `TestNodePermissions`/`TestOpLevels`）。
-- [~] 服务端消息签名链/确认窗口已有测试；正版会话公钥 KeySignature、
+- [~] 服务端消息签名链/确认窗口已有测试；2026-12-21 实现 Mojang 会话公钥
+      KeySignature 验证（配置服务公钥后生效）与单元测试；自动拉取公钥、
       在线客户端对测与命令参数签名仍未校验。
 - [x] 版本升级清单：`docs/UPGRADE.md`（协议号、注册表、数据生成器、
       资源包格式、参考世界与存档迁移检查）。
@@ -1187,7 +1201,7 @@ Java HashSet 上下文顺序及复杂树干/树叶/装饰器已按反编译对�
 
 | 文件 | 标记行 | 当前判断 |
 | --- | ---: | --- |
-| `internal/server/commands_data_mutate.go` | 12 | 实体 Tags 已支持 `prepend/insert/from`；Inventory/Items 列表顺序与任意 NBT 路径、部分方块实体/物品/Mannequin/ArmorStand 字段仍明确拒绝 |
+| `internal/server/commands_data_mutate.go` | 12 | 实体 Tags 与 Inventory/Items 已支持 `prepend/insert/from`；任意未识别 NBT 路径、部分方块实体/物品/Mannequin/ArmorStand 字段仍明确拒绝 |
 | `internal/server/entity.go` | 4 | GameEvent.EAT 等振动未接入、部分动画/客户端行为为近似；可能混有过期注释 |
 | `internal/server/containers_part2.go` | 3 | `slotPicker/slotPlacer/slotLimiter` 的 nil 回退说明，属接口注释，不是独立功能缺口 |
 | `internal/world/vanilla/density.go` | 3 | 未实现密度节点会 panic；属真实缺口，错误路径保守 |
@@ -2003,8 +2017,9 @@ Java HashSet 上下文顺序及复杂树干/树叶/装饰器已按反编译对�
 - 区块发送已按客户端 Chunk Batch Received 回报速率限制流 worker 每 50 ms
   窗口的区块数（`desiredChunksPerTick`）；区块卸载仍是 5 秒周期扫描而非
   即时；空闲释放依赖阶段定时器。
-- Play/Configuration 仍有未接入 `packetoracle` 的包；命令参数不是完整 Brigadier
-  （引号、目标选择器、部分参数类型未实现）；没有插件 API。
+- Play/Configuration 仍有 6 个动态注册表包与 5 个 login 包未接入实际运行的
+  oracle（均有 layout 覆盖）；命令参数不是完整 Brigadier
+  （部分参数类型未实现）；没有插件 API。
 
 ### 3.3 C2：世界生成
 

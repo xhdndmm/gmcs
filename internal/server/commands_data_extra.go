@@ -231,6 +231,9 @@ func (s *Server) setCommandExtraEntityField(entity commandEntity, key, value, ac
 		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
 		return true, nil
 	case "item":
+		if entity.kind != commandEntityItem && entity.kind != commandEntityFrame {
+			return false, nil // 显示实体等其它类型由各自字段处理器处理
+		}
 		return s.setCommandExtraEntityItem(entity, value, action)
 	}
 	return false, nil

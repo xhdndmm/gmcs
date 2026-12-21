@@ -312,11 +312,16 @@
       成年跟随、熊猫双基因继承、猪灵/疣猪兽幼年变体；新增
       `TestBreedPartnerPriorityFilters` 锁定同类成年最近求偶目标过滤。
 - [~] 其余物种完整变体继承表与更细原版目标优先级：
-      已按官方反编译补齐 Axolotl（自然生成 4 非蓝、繁殖 1/1200 蓝或父母
-      随机、桶往返同步、元数据索引 17）、Mooshroom（红/棕 1/1024 翻转与
-      父母继承、剪取掉落对应蘑菇、元数据/持久化）及 Llama 强度遗传
-      （uniform(1..max)+3%+1 夹取 1..5）。Cat/Wolf/Cow/Color 等需要新增
-      注册表 Holder/变体字段与逐物种目标优先级表，尚未完成；不声称全部物种。
+      已按官方反编译补齐 Axolotl、Mooshroom、Llama，以及 2026-12-21 新增的
+      Cow/Pig/Chicken（寒冷/温暖群系标签，50% 继承父母）、Cat（10 个默认
+      变体随机，50% 继承）、Wolf（群系变体 + 7 种随机声音变体，50% 继承）、
+      Rabbit（群系随机 + 1/20 父母继承）、Parrot（5 变体随机，不可繁殖）、
+      Sheep（群系权重表生成、1/500 粉色、染色/剪毛掉落对应羊毛、同色继承/
+      异色 50/50），全部同步注册表 Holder/VarInt 元数据并持久化；回归
+      `TestMobVariantBiomeSelection`、`TestMobVariantMetadataAndPersistence`、
+      `TestMobVariantInheritanceRules`、`TestSheepColorSpawnBreedingAndWool`。
+      剩余：Cat all_black 的 structure/moon_brightness 生成条件、羊染料混合
+      配方注册表查询，以及逐物种目标优先级表尚未逐项对齐；不声称全部物种。
 - [ ] 复杂 AI 逐行为对拍：Warden/Breeze/Piglin/Hoglin/鱼群/鲑鱼变体已有
       `f60`/`f72`/`f73`/`f78` 等定向测试与 trace；完整逐行为原版对拍归入
       阶段 D4，不在此重复声称完成。
@@ -331,11 +336,22 @@
       layout 测试（93）或官方客户端 oracle 用例（23），覆盖统计入口见
       `docs/PACKET_ORACLE.md` 与 `TestPacketAudit`；`internal/protocol` 的
       layout/oracle 测试本轮通过。
-- [ ] 把更多 layout-only 包迁入 `packetoracle` 并实际运行 oracle
-      （本机缺 1.21.11 客户端 jar，只能跳过；需带 jar 环境补充执行证据）。
+- [x] 把更多 layout-only 包迁入 `packetoracle` 并实际运行 oracle：
+      2026-12-21 下载/准备 1.21.11 客户端 jar 与官方依赖库，新增
+      `TestClientboundOracleAuditSamples`，官方客户端 StreamCodec 实际通过
+      134 个编码函数（其中 132 个有静态 oracle 标记）；6 个依赖动态注册表的
+      包因 ClientOracle 未加载数据包注册表而跳过、5 个 login 包 oracle 未支持。
+      同时修复 oracle 发现的真实布局差异：ClearTitles resetTimes、
+      SetEntityLink 定长 int32、PlaceGhostRecipe RecipeDisplay、MerchantOffers
+      ItemCost Holder/组件列表；证据记录在 docs/PACKET_ORACLE.md。
 - [x] 服务端聊天消息签名链与确认窗口已有测试（`TestChatSessionUpdateBroadcast`、
       `chat_validation` 系列），消息签名/会话公钥格式可解析并下发。
-- [ ] 会话公钥的 Mojang KeySignature 验证与在线客户端对测（需正版客户端）。
+- [~] 会话公钥的 Mojang KeySignature 验证与在线客户端对测：已实现
+      SHA1withRSA 负载（UUID + expiresAt + DER 公钥）验证与可注入的
+      `Server.chatServicesKeys`，无效签名会被拒绝；回归
+      `TestMojangPlayerKeySignatureVerification`、`TestServerVerifyChatKeySignature`。
+      剩余：启动时自动拉取/轮换 api.minecraftservices.com/publickeys 与
+      正版客户端在线对测（需正版客户端）。
 - [x] `/execute` 核心链、`/data get|merge|modify|remove` 常用与嵌套路径、
       `/scoreboard` 自动 criteria 均已有回归测试（`TestF32CmdExecute*`、
       `TestExecuteStore*`、`TestDataNested*`、`TestScoreboard*`）。
@@ -343,8 +359,14 @@
       本轮补齐 `/data modify` 的 `prepend` / `insert <下标>` / `from`
       形式（实体 Tags 列表保持真实顺序，下标越界/负数/不支持路径明确报错），
       并确认既有整数参数范围（give/xp/effect/enchant/clear/random/tick/
-      scoreboard/op/title 等）与执行端校验一致；Inventory/Items 列表的
-      prepend/insert 顺序语义与任意实体 NBT 字段写入仍未实现。
+      scoreboard/op/title 等）与执行端校验一致；2026-12-21 补齐
+      Inventory/Items 的 prepend/insert 列表顺序语义（按槽位升序保持
+      `/data get [下标]` 可见顺序，满容器拒绝而不丢物品），以及掉落物/
+      箭矢/经验球/TNT/载具/展示框的 Motion/Age/PickupDelay/fuse/Item/
+      Rotation 与生物 Fire/PortalCooldown/TicksFrozen 等字段写入
+      （`TestDataBlockItemsPrependInsert`、`TestDataInventoryPrependInsert`、
+      `TestDataExtraEntityFields`）。剩余：任意实体 NBT 字段（含未知/嵌套
+      自定义字段）的通用写入与 Inventory/Items 显式 Slot 重排仍为近似。
 - [x] 命令错误消息与权限过滤逐项测试：新增 `TestCommandPermissionContract`
       （全命令表 canUseCommand/命令树/拒绝消息一致）、
       `TestCommandPermissionDenialNoSideEffect` 与
@@ -378,8 +400,12 @@
       `TestDisplay*` 覆盖。客户端视觉仍未验证。
 - [x] 原版元系统：进度/统计已有 players.json 往返测试；新增 `internal/mcnbt`
       NBT 编解码与 `level.dat`/`scoreboard.dat` 兼容镜像：保存时写入原版
-      字段并保留未知字段，JSON 缺失时从原版文件恢复；原版玩家
-      `playerdata/<uuid>.dat` 内的 stats/advancements 互操作仍未实现。
+      字段并保留未知字段，JSON 缺失时从原版文件恢复；2026-12-21 新增
+      玩家 `stats/<uuid>.json` 与 `advancements/<uuid>.json` 原版 JSON 镜像
+      （players.json 缺字段时回退读取，未知注册条目跳过，进度条件时间戳
+      写出为保存时刻）；回归 `TestVanillaPlayerStatsAndAdvancementsMirror`、
+      `TestVanillaPlayerDataFallbackAndUnknownEntries`、
+      `TestVanillaPlayerExtrasAbsentFiles`。
       回归：`TestNBTCompoundRoundTripAllTypes`、`TestNBTDecodeRejectsMalformed`、
       `TestVanillaLevelDatRoundTrip`、`TestVanillaScoreboardDatRoundTrip`。
 - [x] 世界边界/旁观/难度锁定：难度锁定标志随 level.json 与 level.dat 持久化，

@@ -288,7 +288,10 @@ func sortStoredStats(records []storedStat) {
 // writeVanillaPlayerExtras 把一条玩家记录的统计/进度镜像到原版 JSON。
 // 没有数据且原文件不存在时不写文件。
 func writeVanillaPlayerExtras(worldDir string, record playerRecord) error {
-	uuid, err := parseMobUUID(record.UUID)
+	// players.json 的 UUID 通常是 32 位十六进制，旧测试/外部写入也可能使用
+	// 带连字符的 36 位标准形式；两种都接受。
+	uuidText := strings.ReplaceAll(record.UUID, "-", "")
+	uuid, err := parseMobUUID(uuidText)
 	if err != nil {
 		return fmt.Errorf("无效的玩家 UUID %q：%w", record.UUID, err)
 	}
