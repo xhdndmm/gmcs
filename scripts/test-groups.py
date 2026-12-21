@@ -251,7 +251,23 @@ SUITES: dict[str, dict[str, object]] = {
         "package": "./internal/world/vanilla",
         "directory": "internal/world/vanilla",
         "rules": (
-            ("structures", ("structure", "family", "jigsaw", "beardifier", "village", "ai_ruined", "f20_portal", "f22_portal")),
+            (
+                "structures",
+                (
+                    "structure",
+                    "family",
+                    "jigsaw",
+                    "beardifier",
+                    "village",
+                    "monument",
+                    "mansion",
+                    "end_city",
+                    "end_gateway",
+                    "ai_ruined",
+                    "f20_portal",
+                    "f22_portal",
+                ),
+            ),
             (
                 "features",
                 (
@@ -285,6 +301,7 @@ SUITES: dict[str, dict[str, object]] = {
                     "surface",
                     "f32_worldgen",
                     "worldgen_perf",
+                    "b5_diagnostic",
                 ),
             ),
             (
