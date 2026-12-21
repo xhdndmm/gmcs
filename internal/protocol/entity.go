@@ -971,3 +971,29 @@ func EncodeSetEntityLink(sourceID, destID int32) []byte {
 	packet = AppendInt32(packet, sourceID)
 	return AppendInt32(packet, destID)
 }
+
+// 1.21.11 生物变体元数据索引与序列化器 ID（由官方客户端 jar 的
+// EntityDataDump 反射导出，见 internal/server/entity_metadata_audit_test.go）。
+// 注册表 Holder 编码线上值为同步注册表索引 + 1。
+const (
+	EntityMetadataCowVariantIndex       = 17
+	EntityMetadataCowVariantType        = 22
+	EntityMetadataChickenVariantIndex   = 17
+	EntityMetadataChickenVariantType    = 27
+	EntityMetadataPigVariantIndex       = 18
+	EntityMetadataPigVariantType        = 26
+	EntityMetadataCatVariantIndex       = 19
+	EntityMetadataCatVariantType        = 21
+	EntityMetadataWolfVariantIndex      = 22
+	EntityMetadataWolfVariantType       = 23
+	EntityMetadataWolfSoundVariantIndex = 23
+	EntityMetadataWolfSoundVariantType  = 24
+	EntityMetadataRabbitVariantIndex    = 17
+	EntityMetadataParrotVariantIndex    = 19
+)
+
+// EncodeEntityMetadataRegistryHolder 编码注册表 Holder 元数据（变体等）；
+// registryID 是同步注册表索引，线上写入 registryID + 1。
+func EncodeEntityMetadataRegistryHolder(id int32, index uint8, dataType, registryID int32) []byte {
+	return encodeEntityMetadataVarIntType(id, index, dataType, registryID+1)
+}

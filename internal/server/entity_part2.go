@@ -2285,6 +2285,7 @@ func mobMetadataPackets(m *mob) [][]byte {
 		packets = append(packets, protocol.EncodeEntityMetadataVarInt(
 			m.ID, protocol.EntityMetadataMooshroomVariantIndex, int32(m.MooshroomVariant)))
 	}
+	packets = append(packets, mobVariantMetadataPackets(m)...)
 	if m.Kind == mobEnderman && m.CarriedBlock != 0 {
 		// 迟到跟踪的玩家需要当前 DATA_CARRY_STATE（索引 16）。
 		packets = append(packets, endermanCarriedMetadata(m.ID, m.CarriedBlock))
@@ -2798,6 +2799,23 @@ func (s *Server) addMobSpawnWithPandaGenes(dim world.Dimension, kind mobKind, x,
 	s.rollMobEquipment(m)
 	if kind == mobFrog {
 		m.FrogVariant = s.frogVariantAt(dim, x, z)
+	}
+	switch kind {
+	case mobCow:
+		m.CowVariant = s.farmAnimalVariantAt(dim, x, z)
+	case mobPig:
+		m.PigVariant = s.farmAnimalVariantAt(dim, x, z)
+	case mobChicken:
+		m.ChickenVariant = s.farmAnimalVariantAt(dim, x, z)
+	case mobCat:
+		m.CatVariant = s.catDefaultVariantAt()
+	case mobWolf:
+		m.WolfVariant = s.wolfVariantAt(dim, x, z)
+		m.WolfSoundVariant = uint8(s.nextInt(int(wolfSoundVariantCount)))
+	case mobRabbit:
+		m.RabbitVariant = s.rabbitVariantAt(dim, x, z)
+	case mobParrot:
+		m.ParrotVariant = uint8(s.nextInt(int(parrotVariantCount)))
 	}
 	if kind == mobAxolotl {
 		// Axolotl.finalizeSpawn 的生成组数据只从 4 种非蓝色变体随机。

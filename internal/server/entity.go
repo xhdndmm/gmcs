@@ -1434,6 +1434,20 @@ type mob struct {
 	// MooshroomVariant 是哞菇变体（0 red、1 brown）；默认红色，繁殖/剪取
 	// 按原版 MushroomCow 规则继承或掉落对应蘑菇。
 	MooshroomVariant uint8
+	// CowVariant/PigVariant/ChickenVariant 是 1.21.11 农场动物温度变体
+	// （0 cold、1 temperate、2 warm），按群系标签生成、50% 继承父母之一。
+	CowVariant     uint8
+	PigVariant     uint8
+	ChickenVariant uint8
+	// CatVariant/WolfVariant/WolfSoundVariant 是 1.21.11 注册表变体索引
+	// （见 mob_variants.go）；WolfSoundVariant 仅用于客户端声音选择。
+	CatVariant       uint8
+	WolfVariant      uint8
+	WolfSoundVariant uint8
+	// RabbitVariant 是 Rabbit.Variant 线上数字 ID（0–5、99 evil）；
+	// ParrotVariant 是 Parrot.Variant 枚举序号（0–4）。
+	RabbitVariant uint8
+	ParrotVariant uint8
 	// BeeNectar/BeeStay/BeeCooldown/BeeTarget* 是蜜蜂授粉与归巢状态。
 	// BeeTarget 为花朵或蜂巢坐标；BeeStay 表示在蜂巢内停留的剩余 tick。
 	BeeNectar   bool
@@ -4038,6 +4052,19 @@ func (s *Server) tickMobs(players []*session) {
 								birth.mooshroomVariant = s.mooshroomOffspringVariant(m, partner)
 							case mobLlama, mobTraderLlama:
 								birth.llamaStrength = s.llamaOffspringStrength(m, partner)
+							case mobCow:
+								birth.cowVariant = randomParentVariant(s, m.CowVariant, partner.CowVariant)
+							case mobPig:
+								birth.pigVariant = randomParentVariant(s, m.PigVariant, partner.PigVariant)
+							case mobChicken:
+								birth.chickenVariant = randomParentVariant(s, m.ChickenVariant, partner.ChickenVariant)
+							case mobCat:
+								birth.catVariant = randomParentVariant(s, m.CatVariant, partner.CatVariant)
+							case mobWolf:
+								birth.wolfVariant = randomParentVariant(s, m.WolfVariant, partner.WolfVariant)
+								birth.wolfSoundVariant = uint8(s.nextInt(int(wolfSoundVariantCount)))
+							case mobRabbit:
+								birth.rabbitVariant = s.rabbitOffspringVariant(m, partner, m.Dim, birthX, birthZ)
 							}
 							births = append(births, birth)
 						}
@@ -4505,6 +4532,27 @@ func (s *Server) tickMobs(players []*session) {
 		case mobLlama, mobTraderLlama:
 			strength := birth.llamaStrength
 			configure = func(child *mob) { child.LlamaStrength = strength }
+		case mobCow:
+			variant := birth.cowVariant
+			configure = func(child *mob) { child.CowVariant = variant }
+		case mobPig:
+			variant := birth.pigVariant
+			configure = func(child *mob) { child.PigVariant = variant }
+		case mobChicken:
+			variant := birth.chickenVariant
+			configure = func(child *mob) { child.ChickenVariant = variant }
+		case mobCat:
+			variant := birth.catVariant
+			configure = func(child *mob) { child.CatVariant = variant }
+		case mobWolf:
+			variant, sound := birth.wolfVariant, birth.wolfSoundVariant
+			configure = func(child *mob) {
+				child.WolfVariant = variant
+				child.WolfSoundVariant = sound
+			}
+		case mobRabbit:
+			variant := birth.rabbitVariant
+			configure = func(child *mob) { child.RabbitVariant = variant }
 		}
 		var child *mob
 		if configure != nil {
