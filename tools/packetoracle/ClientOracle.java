@@ -119,10 +119,26 @@ public final class ClientOracle {
             return "{\"ok\":true,\"class\":\"" + escape(className) + "\",\"remaining\":0}";
         } catch (InvocationTargetException e) {
             Throwable cause = e.getCause();
-            return errorJSON(cause == null ? e.toString() : cause.toString(), raw.readableBytes());
+            return errorJSON(describe(cause == null ? e : cause), raw.readableBytes());
         } catch (Throwable t) {
-            return errorJSON(t.toString(), raw.readableBytes());
+            return errorJSON(describe(t), raw.readableBytes());
         }
+    }
+
+
+    static String describe(Throwable t) {
+        StringBuilder out = new StringBuilder();
+        Throwable current = t;
+        int depth = 0;
+        while (current != null && depth < 6) {
+            if (depth > 0) {
+                out.append(" <- ");
+            }
+            out.append(current.getClass().getSimpleName()).append(": ").append(current.getMessage());
+            current = current.getCause();
+            depth++;
+        }
+        return out.toString();
     }
 
     static String errorJSON(String message, int remaining) {

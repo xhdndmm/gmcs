@@ -325,12 +325,14 @@ func merchantPacketCost(cost item.Stack) item.Stack {
 	return cost
 }
 
-// appendMerchantItemCost 编码 ItemCost：物品 ID、数量、数据组件补丁（空）。
+// appendMerchantItemCost 编码 ItemCost：物品 Holder（注册表 ID + 1）、数量、
+// DataComponentExactPredicate 的期望组件列表（空 = 数量 0）。
+// 1.21.11 ItemCost.STREAM_CODEC 由 Item.STREAM_CODEC（holderRegistry）+ VarInt
+// 数量 + 组件列表（只有 expected components，没有 removed 列表）组成。
 func appendMerchantItemCost(dst []byte, stack item.Stack) []byte {
-	dst = protocol.AppendVarInt(dst, stack.ItemID)
+	dst = protocol.AppendVarInt(dst, stack.ItemID+1)
 	dst = protocol.AppendVarInt(dst, stack.Count)
-	dst = protocol.AppendVarInt(dst, 0)  // 添加的组件数
-	return protocol.AppendVarInt(dst, 0) // 移除的组件数
+	return protocol.AppendVarInt(dst, 0) // expected components 数量
 }
 
 // sendMerchantOffers 把窗口报价按 merchantHeroLevelForKind 计算的实际

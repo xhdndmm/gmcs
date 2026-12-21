@@ -483,9 +483,15 @@ func TestLevelStatePersistence(t *testing.T) {
 }
 
 // TestGhostRecipePacketEncoding 验证 Place Ghost Recipe 的字段编码
-// （1.21.11：VarInt 窗口 ID + VarInt 配方显示编号）。
+// （1.21.11：VarInt 窗口 ID + RecipeDisplay 流编码）。
 func TestGhostRecipePacketEncoding(t *testing.T) {
-	packet := protocol.EncodePlaceGhostRecipe(protocol.PlayerInventoryWindowID, 42)
+	display := protocol.RecipeDisplay{
+		Type:        protocol.RecipeDisplayCraftingShapeless,
+		Ingredients: [][]int32{{1}},
+		ResultItem:  1,
+		ResultCount: 1,
+	}
+	packet := protocol.EncodePlaceGhostRecipe(protocol.PlayerInventoryWindowID, display)
 	id, offset, err := protocol.DecodeVarInt(packet)
 	if err != nil || id != protocol.PlayPacketIDPlaceGhostRecipe {
 		t.Fatalf("包 ID = %d (%v), want %d", id, err, protocol.PlayPacketIDPlaceGhostRecipe)
@@ -494,9 +500,8 @@ func TestGhostRecipePacketEncoding(t *testing.T) {
 	if err != nil || window != protocol.PlayerInventoryWindowID {
 		t.Fatalf("窗口 ID = %d (%v)", window, err)
 	}
-	offset += size
-	display, _, err := protocol.DecodeVarInt(packet[offset:])
-	if err != nil || display != 42 {
-		t.Fatalf("配方显示编号 = %d (%v)", display, err)
+	typeID, _, err := protocol.DecodeVarInt(packet[offset+size:])
+	if err != nil || typeID != protocol.RecipeDisplayCraftingShapeless {
+		t.Fatalf("配方显示类型 = %d (%v), want %d", typeID, err, protocol.RecipeDisplayCraftingShapeless)
 	}
 }

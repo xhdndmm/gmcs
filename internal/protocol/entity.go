@@ -966,6 +966,8 @@ const PlayPacketIDSetEntityLink = 0x62
 // EncodeSetEntityLink 编码实体牵引链接；destID=0 表示解除。
 func EncodeSetEntityLink(sourceID, destID int32) []byte {
 	packet := AppendVarInt(nil, PlayPacketIDSetEntityLink)
-	packet = AppendVarInt(packet, sourceID)
-	return AppendVarInt(packet, destID)
+	// 1.21.11 ClientboundSetEntityLinkPacket 的 sourceId/destId 是定长 int32
+	// （官方 write/readInt），不是 VarInt。
+	packet = AppendInt32(packet, sourceID)
+	return AppendInt32(packet, destID)
 }

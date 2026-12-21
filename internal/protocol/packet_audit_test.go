@@ -17,6 +17,7 @@ package protocol
 // 级别与测试名的完整清单见 docs/PACKET_ORACLE.md 的“验证级别与测试覆盖”。
 
 import (
+	"encoding/hex"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -73,6 +74,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeAddEntityWithData(42, packetAuditUUID, 7, 1.5, 64, -3.25, 0.1, 0.2, 0.3, 90, -45, 1234)
 		},
 		verifiedBy: []string{"TestEncodeAddEntityWithData"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:animate", id: 0x02, stage: packetStagePlay, encode: "EncodeAnimate",
@@ -80,6 +82,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeAnimate(300, 3)
 		},
 		verifiedBy: []string{"TestClientboundLayoutAnimate"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:award_stats", id: 0x03, stage: packetStagePlay, encode: "EncodeAwardStatistics",
@@ -87,6 +90,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeAwardStatistics([]StatisticEntry{{Category: StatTypeCustom, Stat: CustomStatWalkOneCm, Value: 1200}})
 		},
 		verifiedBy: []string{"TestF35StatsEncodeAwardStatistics"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:block_event", id: 0x07, stage: packetStagePlay, encode: "EncodeBlockAction",
@@ -94,6 +98,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeBlockAction(10, 64, -3, 1, 2, 54)
 		},
 		verifiedBy: []string{"TestClientboundLayoutBlockAction"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:block_changed_ack", id: 0x04, stage: packetStagePlay, encode: "EncodeBlockChangedAck",
@@ -101,6 +106,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeBlockChangedAck(300)
 		},
 		verifiedBy: []string{"TestClientboundLayoutBlockChangedAck"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:block_destruction", id: 0x05, stage: packetStagePlay, encode: "EncodeBlockDestruction",
@@ -108,6 +114,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeBlockDestruction(42, 10, 64, -3, -1)
 		},
 		verifiedBy: []string{"TestClientboundLayoutBlockDestruction"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:block_update", id: 0x08, stage: packetStagePlay, encode: "EncodeBlockUpdate",
@@ -123,6 +130,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeBossBarAdd(packetAuditUUID, AppendNBTString(nil, "Boss"), 0.5, BossBarColorPurple, BossBarOverlayProgress, BossBarFlagDarkenSky)
 		},
 		verifiedBy: []string{"TestEncodeBossBarAdd"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:boss_event", id: 0x09, stage: packetStagePlay, encode: "EncodeBossBarAddString",
@@ -130,6 +138,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeBossBarAddString(packetAuditUUID, "Boss", 0.5, BossBarColorPurple, BossBarOverlayProgress, BossBarFlagDarkenSky)
 		},
 		verifiedBy: []string{"TestEncodeBossBarAdd"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:boss_event", id: 0x09, stage: packetStagePlay, encode: "EncodeBossBarAddTranslatable",
@@ -177,6 +186,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeBossBarTitle(packetAuditUUID, AppendNBTString(nil, "Boss"))
 		},
 		verifiedBy: []string{"TestEncodeBossBarUpdates"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:custom_payload", id: 0x01, stage: packetStageConfiguration, encode: "EncodeBrand",
@@ -200,6 +210,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeChunkBatchFinished(300)
 		},
 		verifiedBy: []string{"TestClientboundLayoutChunkBatchFinished"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:chunk_batch_start", id: 0x0C, stage: packetStagePlay, encode: "EncodeChunkBatchStart",
@@ -207,13 +218,15 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeChunkBatchStart()
 		},
 		verifiedBy: []string{"TestClientboundLayoutChunkBatchStart"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:clear_titles", id: 0x0E, stage: packetStagePlay, encode: "EncodeClearTitles",
 		sample: func() []byte {
-			return EncodeClearTitles()
+			return EncodeClearTitles(false)
 		},
 		verifiedBy: []string{"TestEncodeTitlePackets", "TestClientboundLayoutClearTitles"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:take_item_entity", id: 0x7A, stage: packetStagePlay, encode: "EncodeCollect",
@@ -221,6 +234,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeCollect(7, 42, 3)
 		},
 		verifiedBy: []string{"TestEncodeCollect"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:cookie_request", id: 0x00, stage: packetStageConfiguration, encode: "EncodeConfigurationCookieRequest",
@@ -228,6 +242,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeConfigurationCookieRequest("gmcs:test")
 		},
 		verifiedBy: []string{"TestClientboundLayoutConfigurationCookieRequest"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:server_links", id: 0x10, stage: packetStageConfiguration, encode: "EncodeConfigurationServerLinks",
@@ -235,6 +250,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeConfigurationServerLinks([]ServerLink{{KnownType: ServerLinkStatus, URL: "https://status.example.com"}})
 		},
 		verifiedBy: []string{"TestClientboundLayoutConfigurationServerLinks"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:container_close", id: 0x11, stage: packetStagePlay, encode: "EncodeContainerClose",
@@ -242,13 +258,15 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeContainerClose(3)
 		},
 		verifiedBy: []string{"TestClientboundLayoutContainerClose"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:container_set_content", id: 0x12, stage: packetStagePlay, encode: "EncodeContainerSetContent",
 		sample: func() []byte {
-			return EncodeContainerSetContent(3, 7, [][]byte{{0x00}, {0x01, 0x02}}, []byte{0x00})
+			return EncodeContainerSetContent(3, 7, [][]byte{{0x00}, {0x00}}, []byte{0x00})
 		},
 		verifiedBy: []string{"TestClientboundLayoutContainerSetContent"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:cookie_request", id: 0x15, stage: packetStagePlay, encode: "EncodeCookieRequest",
@@ -256,6 +274,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeCookieRequest("gmcs:test")
 		},
 		verifiedBy: []string{"TestClientboundLayoutCookieRequest"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:damage_event", id: 0x19, stage: packetStagePlay, encode: "EncodeDamageEvent",
@@ -270,6 +289,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeDeclareCommands([]CommandDef{{Name: "help"}})
 		},
 		verifiedBy: []string{"TestEncodeDeclareCommands"},
+		oracle:     true,
 	},
 	{
 		name: "login:hello", id: 0x01, stage: packetStageLogin, encode: "EncodeEncryptionRequest",
@@ -284,6 +304,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeEntityDestroy([]int32{7, 42})
 		},
 		verifiedBy: []string{"TestEncodeEntityDestroy"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:entity_event", id: 0x22, stage: packetStagePlay, encode: "EncodeEntityEvent",
@@ -299,6 +320,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeEntityHeadRotation(42, 90)
 		},
 		verifiedBy: []string{"TestClientboundLayoutEntityHeadRotation"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:set_entity_data", id: 0x61, stage: packetStagePlay, encode: "EncodeEntityMetadataArmadilloState",
@@ -306,6 +328,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeEntityMetadataArmadilloState(42, 1)
 		},
 		verifiedBy: []string{"TestEncodeEntityMetadataArmadilloState"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:set_entity_data", id: 0x61, stage: packetStagePlay, encode: "EncodeEntityMetadataBlockState",
@@ -321,6 +344,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeEntityMetadataBool(42, 17, true)
 		},
 		verifiedBy: []string{"TestClientboundLayoutEntityMetadataBool"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:set_entity_data", id: 0x61, stage: packetStagePlay, encode: "EncodeEntityMetadataByte",
@@ -328,6 +352,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeEntityMetadataByte(42, 16, 0x7F)
 		},
 		verifiedBy: []string{"TestClientboundLayoutEntityMetadataByte"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:set_entity_data", id: 0x61, stage: packetStagePlay, encode: "EncodeEntityMetadataComponent",
@@ -335,6 +360,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeEntityMetadataComponent(42, 23, AppendNBTString(nil, "hello"))
 		},
 		verifiedBy: []string{"TestDisplayEntityMetadataIndices"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:set_entity_data", id: 0x61, stage: packetStagePlay, encode: "EncodeEntityMetadataDirection",
@@ -342,6 +368,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeEntityMetadataDirection(42, 8, 1)
 		},
 		verifiedBy: []string{"TestEncodeEntityMetadataDirectionAndPaintingVariant"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:set_entity_data", id: 0x61, stage: packetStagePlay, encode: "EncodeEntityMetadataFloat",
@@ -349,6 +376,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeEntityMetadataFloat(42, 9, 1.5)
 		},
 		verifiedBy: []string{"TestClientboundLayoutEntityMetadataFloat"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:set_entity_data", id: 0x61, stage: packetStagePlay, encode: "EncodeEntityMetadataFrogVariant",
@@ -363,20 +391,23 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeEntityMetadataHumanoidArm(42, 15, 1)
 		},
 		verifiedBy: []string{"TestEncodeEntityMetadataHumanoidArm"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:set_entity_data", id: 0x61, stage: packetStagePlay, encode: "EncodeEntityMetadataItem",
 		sample: func() []byte {
-			return EncodeEntityMetadataItem(42, []byte{0x01, 0x02})
+			return EncodeEntityMetadataItem(42, auditItemSlot(1, 1))
 		},
 		verifiedBy: []string{"TestEncodeEntityMetadataItem"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:set_entity_data", id: 0x61, stage: packetStagePlay, encode: "EncodeEntityMetadataItemAt",
 		sample: func() []byte {
-			return EncodeEntityMetadataItemAt(42, 23, []byte{0x01})
+			return EncodeEntityMetadataItemAt(42, 23, auditItemSlot(1, 1))
 		},
 		verifiedBy: []string{"TestDisplayEntityMetadataIndices"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:set_entity_data", id: 0x61, stage: packetStagePlay, encode: "EncodeEntityMetadataOptionalBlockPos",
@@ -384,6 +415,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeEntityMetadataOptionalBlockPos(42, 8, &[3]int{10, 64, -3})
 		},
 		verifiedBy: []string{"TestEncodeEntityMetadataOptionalBlockPos"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:set_entity_data", id: 0x61, stage: packetStagePlay, encode: "EncodeEntityMetadataOptionalBlockState",
@@ -391,6 +423,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeEntityMetadataOptionalBlockState(42, 16, 1234)
 		},
 		verifiedBy: []string{"TestEncodeEntityMetadataOptionalBlockState"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:set_entity_data", id: 0x61, stage: packetStagePlay, encode: "EncodeEntityMetadataOptionalInt",
@@ -399,6 +432,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeEntityMetadataOptionalInt(42, 19, &value)
 		},
 		verifiedBy: []string{"TestEncodeEntityMetadataOptionalInt"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:set_entity_data", id: 0x61, stage: packetStagePlay, encode: "EncodeEntityMetadataOptionalText",
@@ -406,6 +440,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeEntityMetadataOptionalText(42, 2, AppendNBTString(nil, "name"))
 		},
 		verifiedBy: []string{"TestEncodeEntityMetadataOptionalText"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:set_entity_data", id: 0x61, stage: packetStagePlay, encode: "EncodeEntityMetadataPaintingVariant",
@@ -420,13 +455,15 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeEntityMetadataPose(42, 6, 2)
 		},
 		verifiedBy: []string{"TestEncodeEntityMetadataPose"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:set_entity_data", id: 0x61, stage: packetStagePlay, encode: "EncodeEntityMetadataProfile",
 		sample: func() []byte {
-			return EncodeEntityMetadataProfile(42, 17, []byte{0x01, 0x02})
+			return EncodeEntityMetadataProfile(42, 17, auditProfilePayload())
 		},
 		verifiedBy: []string{"TestEncodeEntityMetadataProfile"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:set_entity_data", id: 0x61, stage: packetStagePlay, encode: "EncodeEntityMetadataSkinParts",
@@ -434,6 +471,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeEntityMetadataSkinParts(42, 0x7F)
 		},
 		verifiedBy: []string{"TestEncodeEntityMetadataSkinParts"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:set_entity_data", id: 0x61, stage: packetStagePlay, encode: "EncodeEntityMetadataVarInt",
@@ -449,6 +487,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeEntityMetadataWeatheringCopperState(42, 3)
 		},
 		verifiedBy: []string{"TestEncodeEntityMetadataWeatheringCopperState"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:set_entity_data", id: 0x61, stage: packetStagePlay, encode: "EncodeEntityMetadataVillagerData",
@@ -456,6 +495,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeEntityMetadataVillagerData(42, EntityMetadataVillagerDataIndex, 2, 5, 3)
 		},
 		verifiedBy: []string{"TestEncodeEntityMetadataVillagerData"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:entity_position_sync", id: 0x23, stage: packetStagePlay, encode: "EncodeEntityPositionSync",
@@ -463,6 +503,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeEntityPositionSync(42, 1.5, 64, -3.25, 0.1, 0.2, 0.3, 90, -45, true)
 		},
 		verifiedBy: []string{"TestEncodeEntityPositionSync"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:sound_entity", id: 0x72, stage: packetStagePlay, encode: "EncodeEntitySoundEffect",
@@ -470,6 +511,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeEntitySoundEffect(1807, 2, 42, 1.5, 0.8, 42)
 		},
 		verifiedBy: []string{"TestEncodeSoundPackets"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:set_entity_motion", id: 0x63, stage: packetStagePlay, encode: "EncodeEntityVelocity",
@@ -493,6 +535,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeFeatureFlags([]string{"minecraft:vanilla"})
 		},
 		verifiedBy: []string{"TestEncodeFeatureFlags"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:finish_configuration", id: 0x03, stage: packetStageConfiguration, encode: "EncodeFinishConfiguration",
@@ -508,6 +551,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeForgetLevelChunk(3, -7)
 		},
 		verifiedBy: []string{"TestClientboundLayoutForgetLevelChunk"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:game_event", id: 0x26, stage: packetStagePlay, encode: "EncodeGameEvent",
@@ -515,6 +559,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeGameEvent(13, 0)
 		},
 		verifiedBy: []string{"TestClientboundLayoutGameEvent"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:hurt_animation", id: 0x29, stage: packetStagePlay, encode: "EncodeHurtAnimation",
@@ -522,6 +567,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeHurtAnimation(42, -90)
 		},
 		verifiedBy: []string{"TestEncodeEntityEventAndHurtAnimation"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:initialize_border", id: 0x2A, stage: packetStagePlay, encode: "EncodeInitializeWorldBorder",
@@ -529,6 +575,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeInitializeWorldBorder(0, 0, 128, 128, 0, 29999984, 5, 15)
 		},
 		verifiedBy: []string{"TestEncodeInitializeWorldBorder"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:keep_alive", id: 0x2B, stage: packetStagePlay, encode: "EncodeKeepAlivePlay",
@@ -536,6 +583,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeKeepAlivePlay(1234567890123)
 		},
 		verifiedBy: []string{"TestClientboundLayoutKeepAlivePlay"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:select_known_packs", id: 0x0E, stage: packetStageConfiguration, encode: "EncodeKnownPacks",
@@ -543,6 +591,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeKnownPacks([]KnownPack{{Namespace: "minecraft", ID: "core", Version: "1.21.11"}})
 		},
 		verifiedBy: []string{"TestEncodeKnownPacks"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:level_particles", id: 0x2E, stage: packetStagePlay, encode: "EncodeLevelParticles",
@@ -606,9 +655,10 @@ var clientboundPackets = []clientboundPacketAudit{
 	{
 		name: "minecraft:merchant_offers", id: 0x32, stage: packetStagePlay, encode: "EncodeMerchantOffers",
 		sample: func() []byte {
-			return EncodeMerchantOffers(3, [][]byte{{0x01}}, 2, 100, true, false)
+			return EncodeMerchantOffers(3, [][]byte{auditMerchantOffer()}, 2, 100, true, false)
 		},
 		verifiedBy: []string{"TestClientboundLayoutMerchantOffers"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:move_vehicle", id: 0x37, stage: packetStagePlay, encode: "EncodeMoveVehicle",
@@ -616,6 +666,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeMoveVehicle(1.5, 64, -3.25, 90, -45)
 		},
 		verifiedBy: []string{"TestClientboundLayoutMoveVehicle"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:block_entity_data", id: 0x06, stage: packetStagePlay, encode: "EncodeMovingPistonBlockEntity",
@@ -623,6 +674,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeMovingPistonBlockEntity(10, 64, -3, "east", "minecraft:piston_head", nil, 0.5, true, false)
 		},
 		verifiedBy: []string{"TestEncodeMovingPistonBlockEntity"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:mount_screen_open", id: 0x28, stage: packetStagePlay, encode: "EncodeMountScreenOpen",
@@ -630,6 +682,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeMountScreenOpen(7, 5, 9001)
 		},
 		verifiedBy: []string{"TestEncodeMountScreenOpen"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:open_book", id: 0x38, stage: packetStagePlay, encode: "EncodeOpenBook",
@@ -637,6 +690,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeOpenBook(1)
 		},
 		verifiedBy: []string{"TestF39S2COpenBook"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:open_screen", id: 0x39, stage: packetStagePlay, encode: "EncodeOpenScreen",
@@ -644,6 +698,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeOpenScreen(3, MenuTypeGeneric9x3, "Chest")
 		},
 		verifiedBy: []string{"TestClientboundLayoutOpenScreen"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:open_sign_editor", id: 0x3A, stage: packetStagePlay, encode: "EncodeOpenSignEditor",
@@ -651,6 +706,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeOpenSignEditor(10, 64, -3, true)
 		},
 		verifiedBy: []string{"TestF31SignEncodeOpenSignEditor"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:ping", id: 0x3B, stage: packetStagePlay, encode: "EncodePing",
@@ -658,13 +714,15 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodePing(-123456789)
 		},
 		verifiedBy: []string{"TestF39S2CPing"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:place_ghost_recipe", id: 0x3D, stage: packetStagePlay, encode: "EncodePlaceGhostRecipe",
 		sample: func() []byte {
-			return EncodePlaceGhostRecipe(3, 7)
+			return EncodePlaceGhostRecipe(3, auditRecipeDisplay())
 		},
 		verifiedBy: []string{"TestClientboundLayoutPlaceGhostRecipe"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:disconnect", id: 0x20, stage: packetStagePlay, encode: "EncodePlayDisconnect",
@@ -672,6 +730,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodePlayDisconnect("Kicked")
 		},
 		verifiedBy: []string{"TestClientboundLayoutPlayDisconnect"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:disconnect", id: 0x20, stage: packetStagePlay, encode: "EncodePlayDisconnectTranslatable",
@@ -679,6 +738,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodePlayDisconnectTranslatable("chat.disabled.chain_broken")
 		},
 		verifiedBy: []string{"TestClientboundLayoutPlayDisconnectTranslatable"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:player_abilities", id: 0x3E, stage: packetStagePlay, encode: "EncodePlayerAbilities",
@@ -686,6 +746,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodePlayerAbilities(0x07, 0.05, 0.1)
 		},
 		verifiedBy: []string{"TestEncodePlayerAbilities"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:player_chat", id: 0x3F, stage: packetStagePlay, encode: "EncodePlayerChatMessage",
@@ -715,6 +776,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodePlayerInfoAddPlayer(packetAuditUUID, "Steve", nil)
 		},
 		verifiedBy: []string{"TestEncodePlayerInfoAddPlayer"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:player_info_update", id: 0x44, stage: packetStagePlay, encode: "EncodePlayerInfoChatSession",
@@ -722,11 +784,12 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodePlayerInfoChatSession(packetAuditUUID, ChatSession{
 				SessionUUID:  packetAuditUUID,
 				ExpireTime:   1,
-				PublicKey:    []byte{1},
+				PublicKey:    auditPlayerPublicKeyDER(),
 				KeySignature: []byte{2},
 			})
 		},
 		verifiedBy: []string{"TestEncodePlayerInfoChatSession"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:player_info_remove", id: 0x43, stage: packetStagePlay, encode: "EncodePlayerInfoRemove",
@@ -734,6 +797,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodePlayerInfoRemove([][16]byte{packetAuditUUID})
 		},
 		verifiedBy: []string{"TestEncodePlayerInfoRemove"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:pong_response", id: 0x3C, stage: packetStagePlay, encode: "EncodePongResponse",
@@ -741,6 +805,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodePongResponse(0x0102030405060708)
 		},
 		verifiedBy: []string{"TestF33ProtoEncodePongResponse"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:recipe_book_add", id: 0x48, stage: packetStagePlay, encode: "EncodeRecipeBookAdd",
@@ -757,6 +822,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			}}, false)
 		},
 		verifiedBy: []string{"TestEncodeRecipeBookAddShapedGrid", "TestEncodeRecipeBookAddCraftingRequirements"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:recipe_book_remove", id: 0x49, stage: packetStagePlay, encode: "EncodeRecipeBookRemove",
@@ -764,6 +830,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeRecipeBookRemove([]int32{7, 300})
 		},
 		verifiedBy: []string{"TestClientboundLayoutRecipeBookRemove"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:recipe_book_settings", id: 0x4A, stage: packetStagePlay, encode: "EncodeRecipeBookSettings",
@@ -776,6 +843,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			)
 		},
 		verifiedBy: []string{"TestClientboundLayoutRecipeBookSettings"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:registry_data", id: 0x07, stage: packetStageConfiguration, encode: "EncodeRegistryData",
@@ -783,6 +851,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeRegistryData("minecraft:test", []RegistryEntry{{Name: "test:entry"}})
 		},
 		verifiedBy: []string{"TestEncodeRegistryData", "TestEncodeRegistryDataWithNBT"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:remove_entities", id: 0x4B, stage: packetStagePlay, encode: "EncodeRemoveEntities",
@@ -806,6 +875,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeResetScore("Alice", "points", true)
 		},
 		verifiedBy: []string{"TestClientboundLayoutResetScore"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:respawn", id: 0x50, stage: packetStagePlay, encode: "EncodeRespawn",
@@ -825,6 +895,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeServerLinks([]ServerLink{{KnownType: ServerLinkBugReport, URL: "https://example.com/bugs"}})
 		},
 		verifiedBy: []string{"TestClientboundLayoutServerLinks"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:set_action_bar_text", id: 0x55, stage: packetStagePlay, encode: "EncodeSetActionBarText",
@@ -832,6 +903,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeSetActionBarText(AppendNBTString(nil, "Bar"))
 		},
 		verifiedBy: []string{"TestEncodeTitlePackets", "TestClientboundLayoutSetActionBarText"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:set_border_center", id: 0x56, stage: packetStagePlay, encode: "EncodeSetBorderCenter",
@@ -839,6 +911,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeSetBorderCenter(1234.5, -0.25)
 		},
 		verifiedBy: []string{"TestF39S2CSetBorderCenter"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:set_border_lerp_size", id: 0x57, stage: packetStagePlay, encode: "EncodeSetBorderLerpSize",
@@ -846,6 +919,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeSetBorderLerpSize(100, 200, 300)
 		},
 		verifiedBy: []string{"TestF39S2CSetBorderLerpSize"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:set_border_size", id: 0x58, stage: packetStagePlay, encode: "EncodeSetBorderSize",
@@ -853,6 +927,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeSetBorderSize(29999984)
 		},
 		verifiedBy: []string{"TestF39S2CSetBorderSize"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:set_border_warning_delay", id: 0x59, stage: packetStagePlay, encode: "EncodeSetBorderWarningDelay",
@@ -860,6 +935,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeSetBorderWarningDelay(128)
 		},
 		verifiedBy: []string{"TestF39S2CSetBorderWarningDelay"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:set_border_warning_distance", id: 0x5A, stage: packetStagePlay, encode: "EncodeSetBorderWarningDistance",
@@ -867,6 +943,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeSetBorderWarningDistance(300)
 		},
 		verifiedBy: []string{"TestF39S2CSetBorderWarningDistance"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:set_camera", id: 0x5B, stage: packetStagePlay, encode: "EncodeSetCamera",
@@ -874,6 +951,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeSetCamera(300)
 		},
 		verifiedBy: []string{"TestF39S2CSetCamera"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:set_chunk_cache_center", id: 0x5C, stage: packetStagePlay, encode: "EncodeSetCenterChunk",
@@ -881,6 +959,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeSetCenterChunk(3, -7)
 		},
 		verifiedBy: []string{"TestClientboundLayoutSetCenterChunk"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:set_chunk_cache_radius", id: 0x5D, stage: packetStagePlay, encode: "EncodeSetChunkCacheRadius",
@@ -888,6 +967,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeSetChunkCacheRadius(10)
 		},
 		verifiedBy: []string{"TestF39S2CSetChunkCacheRadius"},
+		oracle:     true,
 	},
 	{
 		name: "login:set_compression", id: 0x03, stage: packetStageLogin, encode: "EncodeSetCompression",
@@ -902,6 +982,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeSetContainerProperty(3, 2, 100)
 		},
 		verifiedBy: []string{"TestClientboundLayoutSetContainerProperty"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:container_set_slot", id: 0x14, stage: packetStagePlay, encode: "EncodeSetContainerSlot",
@@ -909,6 +990,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeSetContainerSlot(3, 7, 2, []byte{0x00})
 		},
 		verifiedBy: []string{"TestClientboundLayoutSetContainerSlot"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:cooldown", id: 0x16, stage: packetStagePlay, encode: "EncodeSetCooldown",
@@ -916,6 +998,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeSetCooldown("minecraft:shield", 100)
 		},
 		verifiedBy: []string{"TestClientboundLayoutSetCooldown", "TestEncodeSetCooldown"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:set_cursor_item", id: 0x5E, stage: packetStagePlay, encode: "EncodeSetCursorItem",
@@ -923,6 +1006,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeSetCursorItem([]byte{0x00})
 		},
 		verifiedBy: []string{"TestClientboundLayoutSetCursorItem"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:set_default_spawn_position", id: 0x5F, stage: packetStagePlay, encode: "EncodeSetDefaultSpawnPosition",
@@ -930,6 +1014,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeSetDefaultSpawnPosition("minecraft:overworld", 10, 64, -3, 90, 0)
 		},
 		verifiedBy: []string{"TestClientboundLayoutSetDefaultSpawnPosition"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:set_display_objective", id: 0x60, stage: packetStagePlay, encode: "EncodeSetDisplayObjective",
@@ -937,6 +1022,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeSetDisplayObjective(ScoreboardSlotSidebar, "points")
 		},
 		verifiedBy: []string{"TestClientboundLayoutSetDisplayObjective"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:set_entity_link", id: 0x62, stage: packetStagePlay, encode: "EncodeSetEntityLink",
@@ -944,16 +1030,18 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeSetEntityLink(12, 34)
 		},
 		verifiedBy: []string{"TestClientboundLayoutSetEntityLink", "TestEncodeSetEntityLink"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:set_equipment", id: 0x64, stage: packetStagePlay, encode: "EncodeSetEquipment",
 		sample: func() []byte {
 			return EncodeSetEquipment(42, []EquipmentSlotEntry{
-				{Slot: EquipmentMainHand, Data: []byte{0x01}},
+				{Slot: EquipmentMainHand, Data: []byte{0x00}},
 				{Slot: EquipmentHead, Data: []byte{0x00}},
 			})
 		},
 		verifiedBy: []string{"TestClientboundLayoutSetEquipment"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:set_experience", id: 0x65, stage: packetStagePlay, encode: "EncodeSetExperience",
@@ -961,6 +1049,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeSetExperience(0.5, 7, 100)
 		},
 		verifiedBy: []string{"TestClientboundLayoutSetExperience"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:set_held_slot", id: 0x67, stage: packetStagePlay, encode: "EncodeSetHeldSlot",
@@ -968,6 +1057,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeSetHeldSlot(7)
 		},
 		verifiedBy: []string{"TestEncodeSetHeldSlot"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:set_objective", id: 0x68, stage: packetStagePlay, encode: "EncodeSetObjective",
@@ -975,6 +1065,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeSetObjective("points", "Points", ObjectiveMethodAdd)
 		},
 		verifiedBy: []string{"TestClientboundLayoutSetObjective"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:set_objective", id: 0x68, stage: packetStagePlay, encode: "EncodeSetObjectiveWithRenderType",
@@ -982,6 +1073,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeSetObjectiveWithRenderType("points", "Points", ObjectiveMethodAdd, 1)
 		},
 		verifiedBy: []string{"TestClientboundLayoutSetObjectiveWithRenderType", "TestSetObjectiveRenderType"},
+		oracle:     true,
 	},
 	{
 		// /scoreboard objectives add 的 JSON 文本组件显示名使用已编码的组件
@@ -999,6 +1091,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeSetPassengers(42, []int32{7, 8})
 		},
 		verifiedBy: []string{"TestClientboundLayoutSetPassengers"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:set_player_inventory", id: 0x6A, stage: packetStagePlay, encode: "EncodeSetPlayerInventory",
@@ -1006,6 +1099,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeSetPlayerInventory(0, []byte{0x00})
 		},
 		verifiedBy: []string{"TestEncodeSetPlayerInventory"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:set_player_team", id: 0x6B, stage: packetStagePlay, encode: "EncodeSetPlayerTeam",
@@ -1013,6 +1107,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeSetPlayerTeam("red", TeamMethodAdd, TeamParameters{DisplayName: "Red", Color: 1}, []string{"Steve"})
 		},
 		verifiedBy: []string{"TestSetPlayerTeamPacketLayout"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:set_score", id: 0x6C, stage: packetStagePlay, encode: "EncodeSetScore",
@@ -1020,6 +1115,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeSetScore("Alice", "points", 7)
 		},
 		verifiedBy: []string{"TestClientboundLayoutSetScore"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:set_simulation_distance", id: 0x6D, stage: packetStagePlay, encode: "EncodeSetSimulationDistance",
@@ -1027,6 +1123,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeSetSimulationDistance(8)
 		},
 		verifiedBy: []string{"TestF39S2CSetSimulationDistance"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:set_subtitle_text", id: 0x6E, stage: packetStagePlay, encode: "EncodeSetSubtitleText",
@@ -1034,6 +1131,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeSetSubtitleText(AppendNBTString(nil, "Sub"))
 		},
 		verifiedBy: []string{"TestEncodeTitlePackets", "TestClientboundLayoutSetSubtitleText"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:set_title_text", id: 0x70, stage: packetStagePlay, encode: "EncodeSetTitleText",
@@ -1041,6 +1139,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeSetTitleText(AppendNBTString(nil, "Hi"))
 		},
 		verifiedBy: []string{"TestEncodeTitlePackets", "TestClientboundLayoutSetTitleText"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:set_titles_animation", id: 0x71, stage: packetStagePlay, encode: "EncodeSetTitlesAnimation",
@@ -1048,6 +1147,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeSetTitlesAnimation(10, 70, 20)
 		},
 		verifiedBy: []string{"TestEncodeTitlePackets", "TestClientboundLayoutSetTitlesAnimation"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:sound", id: 0x73, stage: packetStagePlay, encode: "EncodeSoundEffect",
@@ -1063,6 +1163,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeStopSound(nil, "")
 		},
 		verifiedBy: []string{"TestClientboundLayoutStopSound", "TestEncodeStopSound"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:player_position", id: 0x46, stage: packetStagePlay, encode: "EncodeSynchronizePlayerPosition",
@@ -1070,6 +1171,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeSynchronizePlayerPosition(9, 0.5, 64, -0.25, 1, 2, 3, 90, -45)
 		},
 		verifiedBy: []string{"TestEncodeSynchronizePlayerPosition"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:system_chat", id: 0x77, stage: packetStagePlay, encode: "EncodeSystemChat",
@@ -1077,6 +1179,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeSystemChat("hello")
 		},
 		verifiedBy: []string{"TestEncodeSystemChat", "TestClientboundLayoutSystemChat"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:system_chat", id: 0x77, stage: packetStagePlay, encode: "EncodeSystemChatComponent",
@@ -1084,6 +1187,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeSystemChatComponent(AppendNBTString(nil, "hello"), false)
 		},
 		verifiedBy: []string{"TestClientboundLayoutSystemChatComponent"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:command_suggestions", id: 0x0F, stage: packetStagePlay, encode: "EncodeTabCompleteResponse",
@@ -1091,6 +1195,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeTabCompleteResponse(9, 0, 4, []string{"/help"})
 		},
 		verifiedBy: []string{"TestEncodeTabCompleteResponse"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:transfer", id: 0x7F, stage: packetStagePlay, encode: "EncodeTransfer",
@@ -1098,6 +1203,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeTransfer("play.example.com", 25565)
 		},
 		verifiedBy: []string{"TestClientboundLayoutTransfer"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:update_attributes", id: 0x81, stage: packetStagePlay, encode: "EncodeUpdateAttributes",
@@ -1111,6 +1217,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			}})
 		},
 		verifiedBy: []string{"TestClientboundLayoutUpdateAttributes"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:set_health", id: 0x66, stage: packetStagePlay, encode: "EncodeUpdateHealth",
@@ -1134,6 +1241,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeUpdateRecipes(nil, []StonecutterRecipeEntry{{Input: []int32{5}, ResultItem: 42, ResultCount: 1}})
 		},
 		verifiedBy: []string{"TestEncodeUpdateRecipesIDSetPlainIDs"},
+		oracle:     true,
 	},
 	{
 		// EncodeUpdateTags 目前只在 Configuration 阶段发送（0x0D）；Play 阶段的
@@ -1154,6 +1262,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeUpdateTime(6000, 12000, true)
 		},
 		verifiedBy: []string{"TestClientboundLayoutUpdateTime"},
+		oracle:     true,
 	},
 	{
 		name: "minecraft:level_event", id: 0x2D, stage: packetStagePlay, encode: "EncodeWorldEvent",
@@ -1161,6 +1270,7 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeWorldEvent(WorldEventBrewingStandBrew, 10, 64, -3, 0, false)
 		},
 		verifiedBy: []string{"TestEncodeWorldEvent"},
+		oracle:     true,
 	},
 }
 
@@ -1323,4 +1433,55 @@ func TestClientboundPacketAuditSampleEncoding(t *testing.T) {
 			}
 		})
 	}
+}
+
+// auditItemSlot 返回合法的 1.21.11 物品槽位数据（count + itemID + 空组件补丁）。
+func auditItemSlot(count, itemID int32) []byte {
+	slot := AppendVarInt(nil, count)
+	slot = AppendVarInt(slot, itemID)
+	slot = AppendVarInt(slot, 0)
+	return AppendVarInt(slot, 0)
+}
+
+// auditMerchantOffer 返回一个合法 MerchantOffer 流编码（购买项、出售项与数值字段）。
+func auditMerchantOffer() []byte {
+	offer := AppendVarInt(nil, 2)  // ItemCost item Holder 编码：物品注册表 ID + 1（ID 1）
+	offer = AppendVarInt(offer, 1) // count
+	offer = AppendVarInt(offer, 0) // expected components 数量
+	offer = AppendVarInt(offer, 1) // sell count
+	offer = AppendVarInt(offer, 1) // sell item id
+	offer = AppendVarInt(offer, 0)
+	offer = AppendVarInt(offer, 0)
+	offer = AppendBool(offer, false) // no second buy item
+	offer = AppendBool(offer, false) // out of stock
+	offer = AppendInt32(offer, 0)    // uses
+	offer = AppendInt32(offer, 1)    // max uses
+	offer = AppendInt32(offer, 0)    // xp
+	offer = AppendInt32(offer, 0)    // special price
+	offer = AppendFloat32(offer, 1)  // price multiplier
+	return AppendInt32(offer, 0)     // demand
+}
+
+// auditProfilePayload 返回合法的 ResolvableProfile 负载：非完整档案、无名称/
+// UUID/属性，PlayerSkin.Patch 四个可选字段均 absent。
+func auditProfilePayload() []byte { return []byte{0, 0, 0, 0, 0, 0, 0, 0} }
+
+// auditRecipeDisplay 返回一个合法且最小的无序合成 RecipeDisplay。
+func auditRecipeDisplay() RecipeDisplay {
+	return RecipeDisplay{
+		Type:        RecipeDisplayCraftingShapeless,
+		Ingredients: [][]int32{{1}},
+		ResultItem:  1,
+		ResultCount: 1,
+	}
+}
+
+// auditPlayerPublicKeyDER 是测试用合法 RSA-2048 公钥 DER（仅用于解码器布局校验）。
+func auditPlayerPublicKeyDER() []byte {
+	const hexKey = "30820122300d06092a864886f70d01010105000382010f003082010a02820101009d1f07f1c882fd4c37d89d3db4609c17989a179fc6ca7e7bc1f7424eb1421ec370c1c2b8b24c4f34afdb7de3cb3694781bfffd54f2997b9c3276e1ed754cb5657ac30bbe342f9105e91c35ea2405fda10d1a7407c6db9852a25adcaaead8a4f953f54f3c84d063587bfc38b6dc88dfbbcaf9f57145cab18b37b36101662f5a565933bd155adc97745b8dfc1b3f94dcf81f1a8d51fed45308c282681b5dcf59c47e573aa3dea3c34d7d56ed1534d14961ee85048c575c13bc6a66223c35986a1ef2b532b6d0c8b7bcaa54fbc2fed2d0c550f85855e6596fc75726a9f9ee8fb7cfe8fc75343eec663ca15bb65527f2f3657aa198e8894c2b7164cfa5af6e8669ab0203010001"
+	key, err := hex.DecodeString(hexKey)
+	if err != nil {
+		panic(err)
+	}
+	return key
 }

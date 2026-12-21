@@ -97,3 +97,195 @@ func TestClientboundOracleRejectsTrailingBytes(t *testing.T) {
 		t.Fatalf("trailing byte was not rejected: %+v", results)
 	}
 }
+
+// TestClientboundOracleAuditSamples 把静态审计表（packet_audit_test.go）中
+// 所有 Play/Configuration 阶段的编码函数示例包送入官方客户端解码器，
+// 覆盖此前仅有字节级 layout 测试的包。默认跳过；设置 GMCS_ORACLE=1 运行。
+func TestClientboundOracleAuditSamples(t *testing.T) {
+	if os.Getenv("GMCS_ORACLE") == "" {
+		t.Skip("set GMCS_ORACLE=1 to run the official client decoder oracle")
+	}
+	if !oracle.Available() {
+		t.Skip("packet oracle unavailable: need GMCS_CLIENT_JAR and GMCS_MINECRAFT_LIBS")
+	}
+	type oracleCase struct {
+		name   string
+		stage  string
+		packet []byte
+	}
+	// ClientOracle 只初始化 BuiltInRegistries，没有加载数据包动态注册表
+	// （dimension_type/chat_type/damage_type/frog_variant/painting_variant），
+	// 这些包的字段布局由定向 layout 测试与官方类映射核对覆盖。
+	dynamicRegistryEncoders := map[string]bool{
+		"EncodeDamageEvent":                   true,
+		"EncodeEntityMetadataFrogVariant":     true,
+		"EncodeEntityMetadataPaintingVariant": true,
+		"EncodeLoginPlay":                     true,
+		"EncodePlayerChatMessage":             true,
+		"EncodeRespawn":                       true,
+	}
+	cases := make([]oracleCase, 0, len(clientboundPackets))
+	for _, entry := range clientboundPackets {
+		if entry.stage != packetStagePlay && entry.stage != packetStageConfiguration {
+			continue
+		}
+		if entry.sample == nil || dynamicRegistryEncoders[entry.encode] {
+			continue
+		}
+		cases = append(cases, oracleCase{name: entry.encode, stage: entry.stage, packet: entry.sample()})
+	}
+	oracleCases := make([]oracle.Case, len(cases))
+	for i, c := range cases {
+		oracleCases[i] = oracle.Case{Stage: c.stage, Packet: c.packet}
+	}
+	results, err := oracle.CheckBatch(oracleCases)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed := 0
+	for i, result := range results {
+		if !result.OK || result.Remaining != 0 {
+			failed++
+			t.Errorf("%s: oracle rejected packet: %+v", cases[i].name, result)
+		}
+	}
+	if failed == 0 {
+		t.Logf("official client oracle accepted %d encoders", len(cases))
+	}
+}
+
+// TestClientboundOracleAuditSamples 覆盖的编码函数（与 packet_audit_test.go 的
+// oracle 标记保持同步；动态注册表依赖的 6 个包见测试内跳过列表）：
+//
+//   EncodeAddEntity
+//   EncodeAddEntityWithData
+//   EncodeAnimate
+//   EncodeAwardStatistics
+//   EncodeBlockAction
+//   EncodeBlockChangedAck
+//   EncodeBlockDestruction
+//   EncodeBlockUpdate
+//   EncodeBossBarAdd
+//   EncodeBossBarAddString
+//   EncodeBossBarAddTranslatable
+//   EncodeBossBarHealth
+//   EncodeBossBarProperties
+//   EncodeBossBarRemove
+//   EncodeBossBarStyle
+//   EncodeBossBarTitle
+//   EncodeBrand
+//   EncodeChangeDifficulty
+//   EncodeChunkBatchFinished
+//   EncodeChunkBatchStart
+//   EncodeClearTitles
+//   EncodeCollect
+//   EncodeConfigurationCookieRequest
+//   EncodeConfigurationServerLinks
+//   EncodeContainerClose
+//   EncodeContainerSetContent
+//   EncodeCookieRequest
+//   EncodeDeclareCommands
+//   EncodeEntityDestroy
+//   EncodeEntityEvent
+//   EncodeEntityHeadRotation
+//   EncodeEntityMetadataArmadilloState
+//   EncodeEntityMetadataBlockState
+//   EncodeEntityMetadataBool
+//   EncodeEntityMetadataByte
+//   EncodeEntityMetadataComponent
+//   EncodeEntityMetadataDirection
+//   EncodeEntityMetadataFloat
+//   EncodeEntityMetadataHumanoidArm
+//   EncodeEntityMetadataItem
+//   EncodeEntityMetadataItemAt
+//   EncodeEntityMetadataOptionalBlockPos
+//   EncodeEntityMetadataOptionalBlockState
+//   EncodeEntityMetadataOptionalInt
+//   EncodeEntityMetadataOptionalText
+//   EncodeEntityMetadataPose
+//   EncodeEntityMetadataProfile
+//   EncodeEntityMetadataSkinParts
+//   EncodeEntityMetadataVarInt
+//   EncodeEntityMetadataVillagerData
+//   EncodeEntityMetadataWeatheringCopperState
+//   EncodeEntityPositionSync
+//   EncodeEntitySoundEffect
+//   EncodeEntityVelocity
+//   EncodeExplosion
+//   EncodeFeatureFlags
+//   EncodeFinishConfiguration
+//   EncodeForgetLevelChunk
+//   EncodeGameEvent
+//   EncodeHurtAnimation
+//   EncodeInitializeWorldBorder
+//   EncodeKeepAlivePlay
+//   EncodeKnownPacks
+//   EncodeLevelParticles
+//   EncodeMapItemData
+//   EncodeMerchantOffers
+//   EncodeMountScreenOpen
+//   EncodeMoveVehicle
+//   EncodeMovingPistonBlockEntity
+//   EncodeOpenBook
+//   EncodeOpenScreen
+//   EncodeOpenSignEditor
+//   EncodePing
+//   EncodePlaceGhostRecipe
+//   EncodePlayDisconnect
+//   EncodePlayDisconnectTranslatable
+//   EncodePlayerAbilities
+//   EncodePlayerCombatKill
+//   EncodePlayerInfoAddPlayer
+//   EncodePlayerInfoChatSession
+//   EncodePlayerInfoRemove
+//   EncodePongResponse
+//   EncodeRecipeBookAdd
+//   EncodeRecipeBookRemove
+//   EncodeRecipeBookSettings
+//   EncodeRegistryData
+//   EncodeRemoveEntities
+//   EncodeRemoveMobEffect
+//   EncodeResetScore
+//   EncodeServerLinks
+//   EncodeSetActionBarText
+//   EncodeSetBorderCenter
+//   EncodeSetBorderLerpSize
+//   EncodeSetBorderSize
+//   EncodeSetBorderWarningDelay
+//   EncodeSetBorderWarningDistance
+//   EncodeSetCamera
+//   EncodeSetCenterChunk
+//   EncodeSetChunkCacheRadius
+//   EncodeSetContainerProperty
+//   EncodeSetContainerSlot
+//   EncodeSetCooldown
+//   EncodeSetCursorItem
+//   EncodeSetDefaultSpawnPosition
+//   EncodeSetDisplayObjective
+//   EncodeSetEntityLink
+//   EncodeSetEquipment
+//   EncodeSetExperience
+//   EncodeSetHeldSlot
+//   EncodeSetObjective
+//   EncodeSetObjectiveWithRenderType
+//   EncodeSetPassengers
+//   EncodeSetPlayerInventory
+//   EncodeSetPlayerTeam
+//   EncodeSetScore
+//   EncodeSetSimulationDistance
+//   EncodeSetSubtitleText
+//   EncodeSetTitleText
+//   EncodeSetTitlesAnimation
+//   EncodeSoundEffect
+//   EncodeStopSound
+//   EncodeSynchronizePlayerPosition
+//   EncodeSystemChat
+//   EncodeSystemChatComponent
+//   EncodeTabCompleteResponse
+//   EncodeTransfer
+//   EncodeUpdateAttributes
+//   EncodeUpdateHealth
+//   EncodeUpdateMobEffect
+//   EncodeUpdateRecipes
+//   EncodeUpdateTime
+//   EncodeWorldEvent

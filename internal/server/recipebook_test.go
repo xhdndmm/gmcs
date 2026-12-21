@@ -210,8 +210,10 @@ func TestRecipeBookGhostRecipeWhenInsufficient(t *testing.T) {
 	if windowID != protocol.PlayerInventoryWindowID {
 		t.Fatalf("ghost 窗口 ID = %d, want %d", windowID, protocol.PlayerInventoryWindowID)
 	}
-	if got, _, err := protocol.DecodeVarInt(payload[offset+size:]); err != nil || got != displayID {
-		t.Fatalf("ghost 配方编号 = %d（%v），want %d", got, err, displayID)
+	// 1.21.11 Place Ghost Recipe 携带 RecipeDisplay 本体（类型在窗口 ID 之后），
+	// 不再回传 RecipeDisplayId；oak_planks 是无序合成配方（类型 0）。
+	if got, _, err := protocol.DecodeVarInt(payload[offset+size:]); err != nil || got != protocol.RecipeDisplayCraftingShapeless {
+		t.Fatalf("ghost 配方显示类型 = %d（%v），want %d", got, err, protocol.RecipeDisplayCraftingShapeless)
 	}
 	player := activeSession(t, instance, "GhostBook")
 	for _, stack := range player.invCraftState().gridSnapshot() {

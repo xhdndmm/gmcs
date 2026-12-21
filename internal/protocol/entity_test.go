@@ -1318,13 +1318,16 @@ func TestEncodeSetEntityLink(t *testing.T) {
 		t.Fatalf("packet id = %d, err=%v", id, err)
 	}
 	offset += n
-	source, n, err := DecodeVarInt(packet[offset:])
-	if err != nil || source != 12 {
+	if len(packet)-offset != 8 {
+		t.Fatalf("SetEntityLink payload size = %d, want 8（两个定长 int32）", len(packet)-offset)
+	}
+	source := int32(binary.BigEndian.Uint32(packet[offset : offset+4]))
+	if source != 12 {
 		t.Fatalf("source = %d, err=%v", source, err)
 	}
-	offset += n
-	dest, _, err := DecodeVarInt(packet[offset:])
-	if err != nil || dest != 34 {
+	offset += 4
+	dest := int32(binary.BigEndian.Uint32(packet[offset : offset+4]))
+	if dest != 34 {
 		t.Fatalf("dest = %d, err=%v", dest, err)
 	}
 }

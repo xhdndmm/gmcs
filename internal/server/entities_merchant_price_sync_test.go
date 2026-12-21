@@ -72,18 +72,20 @@ func decodeMerchantPacketInt32(t *testing.T, data []byte, offset *int) int32 {
 	return value
 }
 
-// decodeMerchantPacketCost 解析 ItemCost；测试报价不带数据组件。
+// decodeMerchantPacketCost 解析 ItemCost：物品 Holder（注册表 ID + 1）、
+// 数量、DataComponentExactPredicate 的期望组件数量；测试报价不带组件。
 func decodeMerchantPacketCost(t *testing.T, data []byte, offset *int) merchantPacketStack {
 	t.Helper()
+	holder := decodeMerchantPacketVarInt(t, data, offset)
+	if holder == 0 {
+		t.Fatalf("ItemCost item Holder = 0（直接值/inline），want 注册表 ID + 1")
+	}
 	cost := merchantPacketStack{
-		itemID: decodeMerchantPacketVarInt(t, data, offset),
+		itemID: holder - 1,
 		count:  decodeMerchantPacketVarInt(t, data, offset),
 	}
-	if added := decodeMerchantPacketVarInt(t, data, offset); added != 0 {
-		t.Fatalf("ItemCost added components = %d, want 0", added)
-	}
-	if removed := decodeMerchantPacketVarInt(t, data, offset); removed != 0 {
-		t.Fatalf("ItemCost removed components = %d, want 0", removed)
+	if expected := decodeMerchantPacketVarInt(t, data, offset); expected != 0 {
+		t.Fatalf("ItemCost expected components = %d, want 0", expected)
 	}
 	return cost
 }
