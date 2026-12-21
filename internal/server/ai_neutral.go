@@ -40,29 +40,25 @@ func init() {
 	registerGoalMob(mobLlama, []aiGoal{llamaCoreGoal}, []aiGoal{neutralTargetGoal})
 }
 
-// resolveNeutralTargets 按 legacy 顺序解析玩家目标。
+// resolveNeutralTargets 按物种目标优先级表解析玩家目标；中立未激怒生物
+// 忽略自身攻击者/保留目标/最近玩家（仍允许驯服狼的主人目标与攻击者来源）。
 func resolveNeutralTargets(ctx *aiContext) (*session, float64) {
 	if ctx == nil || ctx.m == nil {
 		return nil, 0
 	}
 	m, stats := ctx.m, ctx.stats
-	nearest := ctx.senses.nearest
-	nearestDistance := ctx.senses.nearestDistance
-	if ctx.senses.retained != nil && ctx.senses.retainedDistance <= stats.followRange {
-		nearest = ctx.senses.retained
-		nearestDistance = ctx.senses.retainedDistance
-	}
-	if ctx.senses.attackerPlayer != nil && ctx.senses.attackerDistance <= stats.followRange {
-		nearest = ctx.senses.attackerPlayer
-		nearestDistance = ctx.senses.attackerDistance
-	}
 	neutral := mobNeutralUntilProvoked(m.Kind) && !m.Angry
 	if m.Kind == mobPanda && pandaVariant(m) == pandaGeneAggressive {
 		neutral = false
 	}
+	var nearest *session
+	var nearestDistance float64
 	if stats.passive || neutral {
-		nearest = nil
-		nearestDistance = 0
+		nearest, nearestDistance = selectAITargetPlayer(ctx, func(source aiTargetSource) bool {
+			return source != targetSourceOwnerAttacker && source != targetSourceOwnerTarget
+		})
+	} else {
+		nearest, nearestDistance = selectAITargetPlayer(ctx, nil)
 	}
 	if m.Kind == mobEnderman && !m.Angry {
 		if nearest != nil && playerLooksAtMob(nearest, m) {
@@ -71,15 +67,6 @@ func resolveNeutralTargets(ctx *aiContext) (*session, float64) {
 			nearest = nil
 			nearestDistance = 0
 		}
-	}
-	if ctx.senses.ownerAttacker != nil && ctx.senses.ownerAttackerDistance <= stats.followRange {
-		nearest = ctx.senses.ownerAttacker
-		nearestDistance = ctx.senses.ownerAttackerDistance
-		m.Angry = true
-	} else if ctx.senses.ownerTarget != nil && ctx.senses.ownerTargetDistance <= stats.followRange {
-		nearest = ctx.senses.ownerTarget
-		nearestDistance = ctx.senses.ownerTargetDistance
-		m.Angry = true
 	}
 	return nearest, nearestDistance
 }

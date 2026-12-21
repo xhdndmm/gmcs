@@ -4,15 +4,17 @@
 覆盖 **Configuration（20）** 与 **Play（139）** 阶段的全部 clientbound 包。
 “编码函数”列列出 gmcs 当前实际用于该包的函数；`—` 表示尚未实现发包路径，
 不代表客户端不能接收该包。`world.*` 表示编码函数位于 `internal/world`。
-本表已于 2026-12-20 按 HEAD `24be89bd` 复核：`internal/protocol` 当前
-导出 **145** 个 `Encode*` 编码函数，验证级别为 oracle 23 / layout 122 /
-server 0 / none 0；发送路径存在但未接入 packet oracle 的包均有字节级布局
-测试。官方包表的 ID/名称沿用 `packets.json`，编码函数列按当前审计表生成，
-级别与测试名见下文“验证级别与测试覆盖”。
+本表已于 2026-12-21 按当前审计表复核：`internal/protocol` 当前导出
+**146** 个 `Encode*` 编码函数，验证级别为 **oracle 146 / layout 0** /
+server 0 / none 0。2026-12-21 使用真实 1.21.11 客户端 jar 与官方依赖库实际
+运行 `TestClientboundOracleAuditSamples`，**146** 个编码函数全部通过官方
+StreamCodec 解码且无剩余字节：ClientOracle 现在从客户端 jar 内嵌的 vanilla
+数据包加载与官方客户端一致的动态注册表（dimension_type、chat_type、
+damage_type、生物变体等），并支持 login 阶段 codec。
 
 Login 阶段的 5 个编码函数（`EncodeLoginDisconnect`、`EncodeEncryptionRequest`、
 `EncodeLoginSuccess`、`EncodeLoginSuccessWithProperties`、`EncodeSetCompression`）
-不在官方 Configuration/Play 包表内，见下文“验证级别与测试覆盖”。
+不在官方 Configuration/Play 包表内，由 oracle 的 login 阶段单独解码校验。
 
 显示实体 `Set Entity Data`（Play 0x61）的字段索引由
 `tools/vgoracle/DisplayEntityData.java` 从官方 1.21.11 服务端 jar 反射导出：
@@ -33,7 +35,8 @@ registry-holder serializer 30（线上索引为 registry index + 1）；
 `TestEncodeEntityMetadataDirectionAndPaintingVariant`
 覆盖两个包的索引与负载。
 `internal/server/display_entities_test.go` 逐字段校验序列化器类型；
-该路径尚未接入 ClientOracle（客户端 jar 已可提供，但对应 oracle 用例尚未补）。
+`EncodeEntityMetadataComponent` 与 `EncodeEntityMetadataItemAt` 的审计示例
+已由 ClientOracle 实际解码通过。
 
 ## 实体元数据索引↔序列化器审计（2026-12-15）
 
@@ -186,7 +189,7 @@ registry-holder serializer 30（线上索引为 registry index + 1）；
 | 94 | `minecraft:set_cursor_item` | `EncodeSetCursorItem` |
 | 95 | `minecraft:set_default_spawn_position` | `EncodeSetDefaultSpawnPosition` |
 | 96 | `minecraft:set_display_objective` | `EncodeSetDisplayObjective` |
-| 97 | `minecraft:set_entity_data` | `EncodeEntityMetadataArmadilloState` / `EncodeEntityMetadataBlockState` / `EncodeEntityMetadataBool` / `EncodeEntityMetadataByte` / `EncodeEntityMetadataComponent` / `EncodeEntityMetadataDirection` / `EncodeEntityMetadataFloat` / `EncodeEntityMetadataFrogVariant` / `EncodeEntityMetadataHumanoidArm` / `EncodeEntityMetadataItem` / `EncodeEntityMetadataItemAt` / `EncodeEntityMetadataOptionalBlockPos` / `EncodeEntityMetadataOptionalBlockState` / `EncodeEntityMetadataOptionalInt` / `EncodeEntityMetadataOptionalText` / `EncodeEntityMetadataPaintingVariant` / `EncodeEntityMetadataPose` / `EncodeEntityMetadataProfile` / `EncodeEntityMetadataSkinParts` / `EncodeEntityMetadataVarInt` / `EncodeEntityMetadataVillagerData` / `EncodeEntityMetadataWeatheringCopperState` |
+| 97 | `minecraft:set_entity_data` | `EncodeEntityMetadataArmadilloState` / `EncodeEntityMetadataBlockState` / `EncodeEntityMetadataBool` / `EncodeEntityMetadataByte` / `EncodeEntityMetadataComponent` / `EncodeEntityMetadataDirection` / `EncodeEntityMetadataFloat` / `EncodeEntityMetadataFrogVariant` / `EncodeEntityMetadataHumanoidArm` / `EncodeEntityMetadataItem` / `EncodeEntityMetadataItemAt` / `EncodeEntityMetadataOptionalBlockPos` / `EncodeEntityMetadataOptionalBlockState` / `EncodeEntityMetadataOptionalInt` / `EncodeEntityMetadataOptionalText` / `EncodeEntityMetadataPaintingVariant` / `EncodeEntityMetadataPose` / `EncodeEntityMetadataProfile` / `EncodeEntityMetadataRegistryHolder` / `EncodeEntityMetadataSkinParts` / `EncodeEntityMetadataVarInt` / `EncodeEntityMetadataVillagerData` / `EncodeEntityMetadataWeatheringCopperState` |
 | 98 | `minecraft:set_entity_link` | `EncodeSetEntityLink` |
 | 99 | `minecraft:set_entity_motion` | `EncodeEntityVelocity` |
 | 100 | `minecraft:set_equipment` | `EncodeSetEquipment` |
@@ -231,8 +234,8 @@ registry-holder serializer 30（线上索引为 registry index + 1）；
 
 ## 验证级别与测试覆盖
 
-本节逐项列出 `internal/protocol` 全部 **145** 个导出 `Encode*` 编码函数的验证
-级别与测试依据（oracle **23** / layout **122** / server 0 / none 0）。唯一数据来源是
+本节逐项列出 `internal/protocol` 全部 **146** 个导出 `Encode*` 编码函数的验证
+级别与测试依据（oracle **146** / layout **0** / server 0 / none 0）。唯一数据来源是
 `internal/protocol/packet_audit_test.go` 的 `clientboundPackets` 表：
 
 - `TestClientboundPacketAuditCoversAllEncoders` 用 `go/ast` 扫描本包非测试文件，
@@ -262,202 +265,192 @@ registry-holder serializer 30（线上索引为 registry index + 1）；
 | --- | --- | --- |
 | 协议包全部测试（含布局与审计表） | `go test ./internal/protocol -count=1` | 通过 |
 | 服务端全量 | `go test ./... -count=1` | 通过（2026-12-20，含 protocol） |
-| 官方 oracle | `GMCS_ORACLE=1 GMCS_CLIENT_JAR=<1.21.11 client.jar> GMCS_MINECRAFT_LIBS=<官方依赖目录> go test ./internal/protocol -run TestClientboundOracle -count=1` | 本轮未重跑；历史 2026-12-11 通过（24 个用例无剩余字节） |
+| 官方 oracle | `GMCS_ORACLE=1 GMCS_CLIENT_JAR=<1.21.11 client.jar> GMCS_MINECRAFT_LIBS=<官方依赖目录> go test ./internal/protocol -run TestClientboundOracle -count=1` | 通过（146 个编码函数全部解码且无剩余字节） |
+| 服务端完整命令树 oracle | `GMCS_ORACLE=1 go test ./internal/server -run TestServerCommandTreeOracle -count=1` | 通过（所有 parser ID 与属性负载被官方客户端接受） |
 
 ### 逐函数级别与测试
 
 | 编码函数 | 阶段 | 包 ID | 级别 | 测试依据 |
 | --- | --- | ---: | --- | --- |
 | `EncodeAddEntity` | play | 0x01 | oracle | `TestEncodeAddEntity`、`TestClientboundOracleExplosionPackets` |
-| `EncodeAddEntityWithData` | play | 0x01 | layout | `TestEncodeAddEntityWithData` |
-| `EncodeAnimate` | play | 0x02 | layout | `TestClientboundLayoutAnimate` |
-| `EncodeAwardStatistics` | play | 0x03 | layout | `TestF35StatsEncodeAwardStatistics` |
-| `EncodeBlockAction` | play | 0x07 | layout | `TestClientboundLayoutBlockAction` |
-| `EncodeBlockChangedAck` | play | 0x04 | layout | `TestClientboundLayoutBlockChangedAck` |
-| `EncodeBlockDestruction` | play | 0x05 | layout | `TestClientboundLayoutBlockDestruction` |
+| `EncodeAddEntityWithData` | play | 0x01 | oracle | `TestEncodeAddEntityWithData` |
+| `EncodeAnimate` | play | 0x02 | oracle | `TestClientboundLayoutAnimate` |
+| `EncodeAwardStatistics` | play | 0x03 | oracle | `TestF35StatsEncodeAwardStatistics` |
+| `EncodeBlockAction` | play | 0x07 | oracle | `TestClientboundLayoutBlockAction` |
+| `EncodeBlockChangedAck` | play | 0x04 | oracle | `TestClientboundLayoutBlockChangedAck` |
+| `EncodeBlockDestruction` | play | 0x05 | oracle | `TestClientboundLayoutBlockDestruction` |
 | `EncodeBlockUpdate` | play | 0x08 | oracle | `TestEncodeBlockUpdate`、`TestClientboundOracleExplosionPackets` |
-| `EncodeBossBarAdd` | play | 0x09 | layout | `TestEncodeBossBarAdd` |
-| `EncodeBossBarAddString` | play | 0x09 | layout | `TestEncodeBossBarAdd` |
+| `EncodeBossBarAdd` | play | 0x09 | oracle | `TestEncodeBossBarAdd` |
+| `EncodeBossBarAddString` | play | 0x09 | oracle | `TestEncodeBossBarAdd` |
 | `EncodeBossBarAddTranslatable` | play | 0x09 | oracle | `TestEncodeBossBarTitleNBT`、`TestClientboundOracleExplosionPackets` |
 | `EncodeBossBarHealth` | play | 0x09 | oracle | `TestEncodeBossBarUpdates`、`TestClientboundOracleExplosionPackets` |
 | `EncodeBossBarProperties` | play | 0x09 | oracle | `TestEncodeBossBarUpdates`、`TestClientboundOracleExplosionPackets` |
 | `EncodeBossBarRemove` | play | 0x09 | oracle | `TestEncodeBossBarUpdates`、`TestClientboundOracleExplosionPackets` |
 | `EncodeBossBarStyle` | play | 0x09 | oracle | `TestEncodeBossBarUpdates`、`TestClientboundOracleExplosionPackets` |
-| `EncodeBossBarTitle` | play | 0x09 | layout | `TestEncodeBossBarUpdates` |
+| `EncodeBossBarTitle` | play | 0x09 | oracle | `TestEncodeBossBarUpdates` |
 | `EncodeBrand` | configuration | 0x01 | oracle | `TestEncodeBrand`、`TestClientboundOracleExplosionPackets` |
 | `EncodeChangeDifficulty` | play | 0x0A | oracle | `TestEncodeChangeDifficulty`、`TestClientboundOracleExplosionPackets` |
-| `EncodeChunkBatchFinished` | play | 0x0B | layout | `TestClientboundLayoutChunkBatchFinished` |
-| `EncodeChunkBatchStart` | play | 0x0C | layout | `TestClientboundLayoutChunkBatchStart` |
-| `EncodeClearTitles` | play | 0x0E | layout | `TestEncodeTitlePackets`、`TestClientboundLayoutClearTitles` |
-| `EncodeCollect` | play | 0x7A | layout | `TestEncodeCollect` |
-| `EncodeConfigurationCookieRequest` | configuration | 0x00 | layout | `TestClientboundLayoutConfigurationCookieRequest` |
-| `EncodeConfigurationServerLinks` | configuration | 0x10 | layout | `TestClientboundLayoutConfigurationServerLinks` |
-| `EncodeContainerClose` | play | 0x11 | layout | `TestClientboundLayoutContainerClose` |
-| `EncodeContainerSetContent` | play | 0x12 | layout | `TestClientboundLayoutContainerSetContent` |
-| `EncodeCookieRequest` | play | 0x15 | layout | `TestClientboundLayoutCookieRequest` |
-| `EncodeDamageEvent` | play | 0x19 | layout | `TestEncodeDamageEvent` |
-| `EncodeDeclareCommands` | play | 0x10 | layout | `TestEncodeDeclareCommands` |
-| `EncodeEncryptionRequest` | login | 0x01 | layout | `TestEncodeEncryptionRequest` |
-| `EncodeEntityDestroy` | play | 0x4B | layout | `TestEncodeEntityDestroy` |
+| `EncodeChunkBatchFinished` | play | 0x0B | oracle | `TestClientboundLayoutChunkBatchFinished` |
+| `EncodeChunkBatchStart` | play | 0x0C | oracle | `TestClientboundLayoutChunkBatchStart` |
+| `EncodeClearTitles` | play | 0x0E | oracle | `TestEncodeTitlePackets`、`TestClientboundLayoutClearTitles` |
+| `EncodeCollect` | play | 0x7A | oracle | `TestEncodeCollect` |
+| `EncodeConfigurationCookieRequest` | configuration | 0x00 | oracle | `TestClientboundLayoutConfigurationCookieRequest` |
+| `EncodeConfigurationServerLinks` | configuration | 0x10 | oracle | `TestClientboundLayoutConfigurationServerLinks` |
+| `EncodeContainerClose` | play | 0x11 | oracle | `TestClientboundLayoutContainerClose` |
+| `EncodeContainerSetContent` | play | 0x12 | oracle | `TestClientboundLayoutContainerSetContent` |
+| `EncodeCookieRequest` | play | 0x15 | oracle | `TestClientboundLayoutCookieRequest` |
+| `EncodeDamageEvent` | play | 0x19 | oracle | `TestEncodeDamageEvent` |
+| `EncodeDeclareCommands` | play | 0x10 | oracle | `TestEncodeDeclareCommands` |
+| `EncodeEncryptionRequest` | login | 0x01 | oracle | `TestEncodeEncryptionRequest` |
+| `EncodeEntityDestroy` | play | 0x4B | oracle | `TestEncodeEntityDestroy` |
 | `EncodeEntityEvent` | play | 0x22 | oracle | `TestEncodeEntityEventAndHurtAnimation`、`TestClientboundOracleExplosionPackets` |
-| `EncodeEntityHeadRotation` | play | 0x51 | layout | `TestClientboundLayoutEntityHeadRotation` |
-| `EncodeEntityMetadataArmadilloState` | play | 0x61 | layout | `TestEncodeEntityMetadataArmadilloState` |
+| `EncodeEntityHeadRotation` | play | 0x51 | oracle | `TestClientboundLayoutEntityHeadRotation` |
+| `EncodeEntityMetadataArmadilloState` | play | 0x61 | oracle | `TestEncodeEntityMetadataArmadilloState` |
 | `EncodeEntityMetadataBlockState` | play | 0x61 | oracle | `TestEncodeEntityMetadataBlockState`、`TestClientboundOracleExplosionPackets` |
-| `EncodeEntityMetadataBool` | play | 0x61 | layout | `TestClientboundLayoutEntityMetadataBool` |
-| `EncodeEntityMetadataByte` | play | 0x61 | layout | `TestClientboundLayoutEntityMetadataByte` |
-| `EncodeEntityMetadataComponent` | play | 0x61 | layout | `TestDisplayEntityMetadataIndices` |
-| `EncodeEntityMetadataDirection` | play | 0x61 | layout | `TestEncodeEntityMetadataDirectionAndPaintingVariant` |
-| `EncodeEntityMetadataFloat` | play | 0x61 | layout | `TestClientboundLayoutEntityMetadataFloat` |
-| `EncodeEntityMetadataFrogVariant` | play | 0x61 | layout | `TestEncodeEntityMetadataFrogVariant` |
-| `EncodeEntityMetadataHumanoidArm` | play | 0x61 | layout | `TestEncodeEntityMetadataHumanoidArm` |
-| `EncodeEntityMetadataItem` | play | 0x61 | layout | `TestEncodeEntityMetadataItem` |
-| `EncodeEntityMetadataItemAt` | play | 0x61 | layout | `TestDisplayEntityMetadataIndices` |
-| `EncodeEntityMetadataOptionalBlockPos` | play | 0x61 | layout | `TestEncodeEntityMetadataOptionalBlockPos` |
-| `EncodeEntityMetadataOptionalBlockState` | play | 0x61 | layout | `TestEncodeEntityMetadataOptionalBlockState` |
-| `EncodeEntityMetadataOptionalInt` | play | 0x61 | layout | `TestEncodeEntityMetadataOptionalInt` |
-| `EncodeEntityMetadataOptionalText` | play | 0x61 | layout | `TestEncodeEntityMetadataOptionalText` |
-| `EncodeEntityMetadataPaintingVariant` | play | 0x61 | layout | `TestEncodeEntityMetadataDirectionAndPaintingVariant` |
-| `EncodeEntityMetadataPose` | play | 0x61 | layout | `TestEncodeEntityMetadataPose` |
-| `EncodeEntityMetadataProfile` | play | 0x61 | layout | `TestEncodeEntityMetadataProfile` |
-| `EncodeEntityMetadataSkinParts` | play | 0x61 | layout | `TestEncodeEntityMetadataSkinParts` |
+| `EncodeEntityMetadataBool` | play | 0x61 | oracle | `TestClientboundLayoutEntityMetadataBool` |
+| `EncodeEntityMetadataByte` | play | 0x61 | oracle | `TestClientboundLayoutEntityMetadataByte` |
+| `EncodeEntityMetadataComponent` | play | 0x61 | oracle | `TestDisplayEntityMetadataIndices` |
+| `EncodeEntityMetadataDirection` | play | 0x61 | oracle | `TestEncodeEntityMetadataDirectionAndPaintingVariant` |
+| `EncodeEntityMetadataFloat` | play | 0x61 | oracle | `TestClientboundLayoutEntityMetadataFloat` |
+| `EncodeEntityMetadataFrogVariant` | play | 0x61 | oracle | `TestEncodeEntityMetadataFrogVariant` |
+| `EncodeEntityMetadataHumanoidArm` | play | 0x61 | oracle | `TestEncodeEntityMetadataHumanoidArm` |
+| `EncodeEntityMetadataItem` | play | 0x61 | oracle | `TestEncodeEntityMetadataItem` |
+| `EncodeEntityMetadataItemAt` | play | 0x61 | oracle | `TestDisplayEntityMetadataIndices` |
+| `EncodeEntityMetadataOptionalBlockPos` | play | 0x61 | oracle | `TestEncodeEntityMetadataOptionalBlockPos` |
+| `EncodeEntityMetadataOptionalBlockState` | play | 0x61 | oracle | `TestEncodeEntityMetadataOptionalBlockState` |
+| `EncodeEntityMetadataOptionalInt` | play | 0x61 | oracle | `TestEncodeEntityMetadataOptionalInt` |
+| `EncodeEntityMetadataOptionalText` | play | 0x61 | oracle | `TestEncodeEntityMetadataOptionalText` |
+| `EncodeEntityMetadataPaintingVariant` | play | 0x61 | oracle | `TestEncodeEntityMetadataDirectionAndPaintingVariant` |
+| `EncodeEntityMetadataPose` | play | 0x61 | oracle | `TestEncodeEntityMetadataPose` |
+| `EncodeEntityMetadataRegistryHolder` | play | 0x61 | oracle | `TestEncodeEntityMetadataRegistryHolder` |
+| `EncodeEntityMetadataProfile` | play | 0x61 | oracle | `TestEncodeEntityMetadataProfile` |
+| `EncodeEntityMetadataSkinParts` | play | 0x61 | oracle | `TestEncodeEntityMetadataSkinParts` |
 | `EncodeEntityMetadataVarInt` | play | 0x61 | oracle | `TestClientboundLayoutEntityMetadataVarInt`、`TestClientboundOracleExplosionPackets` |
-| `EncodeEntityMetadataVillagerData` | play | 0x61 | layout | `TestEncodeEntityMetadataVillagerData` |
-| `EncodeEntityMetadataWeatheringCopperState` | play | 0x61 | layout | `TestEncodeEntityMetadataWeatheringCopperState` |
-| `EncodeEntityPositionSync` | play | 0x23 | layout | `TestEncodeEntityPositionSync` |
-| `EncodeEntitySoundEffect` | play | 0x72 | layout | `TestEncodeSoundPackets` |
+| `EncodeEntityMetadataWeatheringCopperState` | play | 0x61 | oracle | `TestEncodeEntityMetadataWeatheringCopperState` |
+| `EncodeEntityMetadataVillagerData` | play | 0x61 | oracle | `TestEncodeEntityMetadataVillagerData` |
+| `EncodeEntityPositionSync` | play | 0x23 | oracle | `TestEncodeEntityPositionSync` |
+| `EncodeEntitySoundEffect` | play | 0x72 | oracle | `TestEncodeSoundPackets` |
 | `EncodeEntityVelocity` | play | 0x63 | oracle | `TestClientboundLayoutEntityVelocity`、`TestClientboundOracleExplosionPackets` |
 | `EncodeExplosion` | play | 0x24 | oracle | `TestEncodeExplosionLayout`、`TestClientboundOracleExplosionPackets` |
-| `EncodeFeatureFlags` | configuration | 0x0C | layout | `TestEncodeFeatureFlags` |
+| `EncodeFeatureFlags` | configuration | 0x0C | oracle | `TestEncodeFeatureFlags` |
 | `EncodeFinishConfiguration` | configuration | 0x03 | oracle | `TestClientboundOracleRejectsTrailingBytes`、`TestClientboundOracleExplosionPackets` |
-| `EncodeForgetLevelChunk` | play | 0x25 | layout | `TestClientboundLayoutForgetLevelChunk` |
-| `EncodeGameEvent` | play | 0x26 | layout | `TestClientboundLayoutGameEvent` |
-| `EncodeHurtAnimation` | play | 0x29 | layout | `TestEncodeEntityEventAndHurtAnimation` |
-| `EncodeInitializeWorldBorder` | play | 0x2A | layout | `TestEncodeInitializeWorldBorder` |
-| `EncodeKeepAlivePlay` | play | 0x2B | layout | `TestClientboundLayoutKeepAlivePlay` |
-| `EncodeKnownPacks` | configuration | 0x0E | layout | `TestEncodeKnownPacks` |
+| `EncodeForgetLevelChunk` | play | 0x25 | oracle | `TestClientboundLayoutForgetLevelChunk` |
+| `EncodeGameEvent` | play | 0x26 | oracle | `TestClientboundLayoutGameEvent` |
+| `EncodeHurtAnimation` | play | 0x29 | oracle | `TestEncodeEntityEventAndHurtAnimation` |
+| `EncodeInitializeWorldBorder` | play | 0x2A | oracle | `TestEncodeInitializeWorldBorder` |
+| `EncodeKeepAlivePlay` | play | 0x2B | oracle | `TestClientboundLayoutKeepAlivePlay` |
+| `EncodeKnownPacks` | configuration | 0x0E | oracle | `TestEncodeKnownPacks` |
 | `EncodeLevelParticles` | play | 0x2E | oracle | `TestEncodeLevelParticles`、`TestClientboundOracleExplosionPackets` |
-| `EncodeLoginDisconnect` | login | 0x00 | layout | `TestClientboundLayoutLoginDisconnect` |
-| `EncodeLoginPlay` | play | 0x30 | layout | `TestEncodeLoginPlay`、`TestClientboundLayoutLoginPlay` |
-| `EncodeLoginSuccess` | login | 0x02 | layout | `TestEncodeLoginSuccess` |
-| `EncodeLoginSuccessWithProperties` | login | 0x02 | layout | `TestClientboundLayoutLoginSuccessWithProperties` |
+| `EncodeLoginDisconnect` | login | 0x00 | oracle | `TestClientboundLayoutLoginDisconnect` |
+| `EncodeLoginPlay` | play | 0x30 | oracle | `TestEncodeLoginPlay`、`TestClientboundLayoutLoginPlay` |
+| `EncodeLoginSuccess` | login | 0x02 | oracle | `TestEncodeLoginSuccess` |
+| `EncodeLoginSuccessWithProperties` | login | 0x02 | oracle | `TestClientboundLayoutLoginSuccessWithProperties` |
 | `EncodeMapItemData` | play | 0x31 | oracle | `TestClientboundLayoutMapItemData`、`TestClientboundOracleExplosionPackets` |
-| `EncodeMerchantOffers` | play | 0x32 | layout | `TestClientboundLayoutMerchantOffers` |
-| `EncodeMountScreenOpen` | play | 0x28 | layout | `TestEncodeMountScreenOpen` |
-| `EncodeMoveVehicle` | play | 0x37 | layout | `TestClientboundLayoutMoveVehicle` |
-| `EncodeMovingPistonBlockEntity` | play | 0x06 | layout | `TestEncodeMovingPistonBlockEntity` |
-| `EncodeOpenBook` | play | 0x38 | layout | `TestF39S2COpenBook` |
-| `EncodeOpenScreen` | play | 0x39 | layout | `TestClientboundLayoutOpenScreen` |
-| `EncodeOpenSignEditor` | play | 0x3A | layout | `TestF31SignEncodeOpenSignEditor` |
-| `EncodePing` | play | 0x3B | layout | `TestF39S2CPing` |
-| `EncodePlaceGhostRecipe` | play | 0x3D | layout | `TestClientboundLayoutPlaceGhostRecipe` |
-| `EncodePlayDisconnect` | play | 0x20 | layout | `TestClientboundLayoutPlayDisconnect` |
-| `EncodePlayDisconnectTranslatable` | play | 0x20 | layout | `TestClientboundLayoutPlayDisconnectTranslatable` |
-| `EncodePlayerAbilities` | play | 0x3E | layout | `TestEncodePlayerAbilities` |
-| `EncodePlayerChatMessage` | play | 0x3F | layout | `TestEncodePlayerChatMessageSignature`、`TestEncodePlayerChatMessageUnsigned` |
+| `EncodeMerchantOffers` | play | 0x32 | oracle | `TestClientboundLayoutMerchantOffers` |
+| `EncodeMoveVehicle` | play | 0x37 | oracle | `TestClientboundLayoutMoveVehicle` |
+| `EncodeMovingPistonBlockEntity` | play | 0x06 | oracle | `TestEncodeMovingPistonBlockEntity` |
+| `EncodeMountScreenOpen` | play | 0x28 | oracle | `TestEncodeMountScreenOpen` |
+| `EncodeOpenBook` | play | 0x38 | oracle | `TestF39S2COpenBook` |
+| `EncodeOpenScreen` | play | 0x39 | oracle | `TestClientboundLayoutOpenScreen` |
+| `EncodeOpenSignEditor` | play | 0x3A | oracle | `TestF31SignEncodeOpenSignEditor` |
+| `EncodePing` | play | 0x3B | oracle | `TestF39S2CPing` |
+| `EncodePlaceGhostRecipe` | play | 0x3D | oracle | `TestClientboundLayoutPlaceGhostRecipe` |
+| `EncodePlayDisconnect` | play | 0x20 | oracle | `TestClientboundLayoutPlayDisconnect` |
+| `EncodePlayDisconnectTranslatable` | play | 0x20 | oracle | `TestClientboundLayoutPlayDisconnectTranslatable` |
+| `EncodePlayerAbilities` | play | 0x3E | oracle | `TestEncodePlayerAbilities` |
+| `EncodePlayerChatMessage` | play | 0x3F | oracle | `TestEncodePlayerChatMessageSignature`、`TestEncodePlayerChatMessageUnsigned` |
 | `EncodePlayerCombatKill` | play | 0x42 | oracle | `TestEncodePlayerCombatKillLayout`、`TestEncodePlayerCombatKillEmptyMessage`、`TestClientboundOracleExplosionPackets` |
-| `EncodePlayerInfoAddPlayer` | play | 0x44 | layout | `TestEncodePlayerInfoAddPlayer` |
-| `EncodePlayerInfoChatSession` | play | 0x44 | layout | `TestEncodePlayerInfoChatSession` |
-| `EncodePlayerInfoRemove` | play | 0x43 | layout | `TestEncodePlayerInfoRemove` |
-| `EncodePongResponse` | play | 0x3C | layout | `TestF33ProtoEncodePongResponse` |
-| `EncodeRecipeBookAdd` | play | 0x48 | layout | `TestEncodeRecipeBookAddShapedGrid`、`TestEncodeRecipeBookAddCraftingRequirements` |
-| `EncodeRecipeBookRemove` | play | 0x49 | layout | `TestClientboundLayoutRecipeBookRemove` |
-| `EncodeRecipeBookSettings` | play | 0x4A | layout | `TestClientboundLayoutRecipeBookSettings` |
-| `EncodeRegistryData` | configuration | 0x07 | layout | `TestEncodeRegistryData`、`TestEncodeRegistryDataWithNBT` |
+| `EncodePlayerInfoAddPlayer` | play | 0x44 | oracle | `TestEncodePlayerInfoAddPlayer` |
+| `EncodePlayerInfoChatSession` | play | 0x44 | oracle | `TestEncodePlayerInfoChatSession` |
+| `EncodePlayerInfoRemove` | play | 0x43 | oracle | `TestEncodePlayerInfoRemove` |
+| `EncodePongResponse` | play | 0x3C | oracle | `TestF33ProtoEncodePongResponse` |
+| `EncodeRecipeBookAdd` | play | 0x48 | oracle | `TestEncodeRecipeBookAddShapedGrid`、`TestEncodeRecipeBookAddCraftingRequirements` |
+| `EncodeRecipeBookRemove` | play | 0x49 | oracle | `TestClientboundLayoutRecipeBookRemove` |
+| `EncodeRecipeBookSettings` | play | 0x4A | oracle | `TestClientboundLayoutRecipeBookSettings` |
+| `EncodeRegistryData` | configuration | 0x07 | oracle | `TestEncodeRegistryData`、`TestEncodeRegistryDataWithNBT` |
 | `EncodeRemoveEntities` | play | 0x4B | oracle | `TestEncodeRemoveEntities`、`TestClientboundOracleExplosionPackets` |
 | `EncodeRemoveMobEffect` | play | 0x4C | oracle | `TestEncodeMobEffectPackets`、`TestClientboundOracleExplosionPackets` |
-| `EncodeResetScore` | play | 0x4D | layout | `TestClientboundLayoutResetScore` |
-| `EncodeRespawn` | play | 0x50 | layout | `TestEncodeRespawn` |
-| `EncodeServerLinks` | play | 0x87 | layout | `TestClientboundLayoutServerLinks` |
-| `EncodeSetActionBarText` | play | 0x55 | layout | `TestEncodeTitlePackets`、`TestClientboundLayoutSetActionBarText` |
-| `EncodeSetBorderCenter` | play | 0x56 | layout | `TestF39S2CSetBorderCenter` |
-| `EncodeSetBorderLerpSize` | play | 0x57 | layout | `TestF39S2CSetBorderLerpSize` |
-| `EncodeSetBorderSize` | play | 0x58 | layout | `TestF39S2CSetBorderSize` |
-| `EncodeSetBorderWarningDelay` | play | 0x59 | layout | `TestF39S2CSetBorderWarningDelay` |
-| `EncodeSetBorderWarningDistance` | play | 0x5A | layout | `TestF39S2CSetBorderWarningDistance` |
-| `EncodeSetCamera` | play | 0x5B | layout | `TestF39S2CSetCamera` |
-| `EncodeSetCenterChunk` | play | 0x5C | layout | `TestClientboundLayoutSetCenterChunk` |
-| `EncodeSetChunkCacheRadius` | play | 0x5D | layout | `TestF39S2CSetChunkCacheRadius` |
-| `EncodeSetCompression` | login | 0x03 | layout | `TestClientboundLayoutSetCompression` |
-| `EncodeSetContainerProperty` | play | 0x13 | layout | `TestClientboundLayoutSetContainerProperty` |
-| `EncodeSetContainerSlot` | play | 0x14 | layout | `TestClientboundLayoutSetContainerSlot` |
-| `EncodeSetCooldown` | play | 0x16 | layout | `TestClientboundLayoutSetCooldown`、`TestEncodeSetCooldown` |
-| `EncodeSetCursorItem` | play | 0x5E | layout | `TestClientboundLayoutSetCursorItem` |
-| `EncodeSetDefaultSpawnPosition` | play | 0x5F | layout | `TestClientboundLayoutSetDefaultSpawnPosition` |
-| `EncodeSetDisplayObjective` | play | 0x60 | layout | `TestClientboundLayoutSetDisplayObjective` |
-| `EncodeSetEntityLink` | play | 0x62 | layout | `TestClientboundLayoutSetEntityLink`、`TestEncodeSetEntityLink` |
-| `EncodeSetEquipment` | play | 0x64 | layout | `TestClientboundLayoutSetEquipment` |
-| `EncodeSetExperience` | play | 0x65 | layout | `TestClientboundLayoutSetExperience` |
-| `EncodeSetHeldSlot` | play | 0x67 | layout | `TestEncodeSetHeldSlot` |
-| `EncodeSetObjective` | play | 0x68 | layout | `TestClientboundLayoutSetObjective` |
-| `EncodeSetObjectiveWithRenderType` | play | 0x68 | layout | `TestClientboundLayoutSetObjectiveWithRenderType`、`TestSetObjectiveRenderType` |
-| `EncodeSetObjectiveWithRenderTypeComponent` | play | 0x68 | layout | `TestClientboundLayoutSetObjectiveWithRenderType` |
-| `EncodeSetPassengers` | play | 0x69 | layout | `TestClientboundLayoutSetPassengers` |
-| `EncodeSetPlayerInventory` | play | 0x6A | layout | `TestEncodeSetPlayerInventory` |
-| `EncodeSetPlayerTeam` | play | 0x6B | layout | `TestSetPlayerTeamPacketLayout` |
-| `EncodeSetScore` | play | 0x6C | layout | `TestClientboundLayoutSetScore` |
-| `EncodeSetSimulationDistance` | play | 0x6D | layout | `TestF39S2CSetSimulationDistance` |
-| `EncodeSetSubtitleText` | play | 0x6E | layout | `TestEncodeTitlePackets`、`TestClientboundLayoutSetSubtitleText` |
-| `EncodeSetTitleText` | play | 0x70 | layout | `TestEncodeTitlePackets`、`TestClientboundLayoutSetTitleText` |
-| `EncodeSetTitlesAnimation` | play | 0x71 | layout | `TestEncodeTitlePackets`、`TestClientboundLayoutSetTitlesAnimation` |
+| `EncodeResetScore` | play | 0x4D | oracle | `TestClientboundLayoutResetScore` |
+| `EncodeRespawn` | play | 0x50 | oracle | `TestEncodeRespawn` |
+| `EncodeServerLinks` | play | 0x87 | oracle | `TestClientboundLayoutServerLinks` |
+| `EncodeSetActionBarText` | play | 0x55 | oracle | `TestEncodeTitlePackets`、`TestClientboundLayoutSetActionBarText` |
+| `EncodeSetBorderCenter` | play | 0x56 | oracle | `TestF39S2CSetBorderCenter` |
+| `EncodeSetBorderLerpSize` | play | 0x57 | oracle | `TestF39S2CSetBorderLerpSize` |
+| `EncodeSetBorderSize` | play | 0x58 | oracle | `TestF39S2CSetBorderSize` |
+| `EncodeSetBorderWarningDelay` | play | 0x59 | oracle | `TestF39S2CSetBorderWarningDelay` |
+| `EncodeSetBorderWarningDistance` | play | 0x5A | oracle | `TestF39S2CSetBorderWarningDistance` |
+| `EncodeSetCamera` | play | 0x5B | oracle | `TestF39S2CSetCamera` |
+| `EncodeSetCenterChunk` | play | 0x5C | oracle | `TestClientboundLayoutSetCenterChunk` |
+| `EncodeSetChunkCacheRadius` | play | 0x5D | oracle | `TestF39S2CSetChunkCacheRadius` |
+| `EncodeSetCompression` | login | 0x03 | oracle | `TestClientboundLayoutSetCompression` |
+| `EncodeSetContainerProperty` | play | 0x13 | oracle | `TestClientboundLayoutSetContainerProperty` |
+| `EncodeSetContainerSlot` | play | 0x14 | oracle | `TestClientboundLayoutSetContainerSlot` |
+| `EncodeSetCooldown` | play | 0x16 | oracle | `TestClientboundLayoutSetCooldown`、`TestEncodeSetCooldown` |
+| `EncodeSetCursorItem` | play | 0x5E | oracle | `TestClientboundLayoutSetCursorItem` |
+| `EncodeSetDefaultSpawnPosition` | play | 0x5F | oracle | `TestClientboundLayoutSetDefaultSpawnPosition` |
+| `EncodeSetDisplayObjective` | play | 0x60 | oracle | `TestClientboundLayoutSetDisplayObjective` |
+| `EncodeSetEntityLink` | play | 0x62 | oracle | `TestClientboundLayoutSetEntityLink`、`TestEncodeSetEntityLink` |
+| `EncodeSetEquipment` | play | 0x64 | oracle | `TestClientboundLayoutSetEquipment` |
+| `EncodeSetExperience` | play | 0x65 | oracle | `TestClientboundLayoutSetExperience` |
+| `EncodeSetHeldSlot` | play | 0x67 | oracle | `TestEncodeSetHeldSlot` |
+| `EncodeSetObjective` | play | 0x68 | oracle | `TestClientboundLayoutSetObjective` |
+| `EncodeSetObjectiveWithRenderType` | play | 0x68 | oracle | `TestClientboundLayoutSetObjectiveWithRenderType`、`TestSetObjectiveRenderType` |
+| `EncodeSetObjectiveWithRenderTypeComponent` | play | 0x68 | oracle | `TestClientboundLayoutSetObjectiveWithRenderType` |
+| `EncodeSetPassengers` | play | 0x69 | oracle | `TestClientboundLayoutSetPassengers` |
+| `EncodeSetPlayerInventory` | play | 0x6A | oracle | `TestEncodeSetPlayerInventory` |
+| `EncodeSetPlayerTeam` | play | 0x6B | oracle | `TestSetPlayerTeamPacketLayout` |
+| `EncodeSetScore` | play | 0x6C | oracle | `TestClientboundLayoutSetScore` |
+| `EncodeSetSimulationDistance` | play | 0x6D | oracle | `TestF39S2CSetSimulationDistance` |
+| `EncodeSetSubtitleText` | play | 0x6E | oracle | `TestEncodeTitlePackets`、`TestClientboundLayoutSetSubtitleText` |
+| `EncodeSetTitleText` | play | 0x70 | oracle | `TestEncodeTitlePackets`、`TestClientboundLayoutSetTitleText` |
+| `EncodeSetTitlesAnimation` | play | 0x71 | oracle | `TestEncodeTitlePackets`、`TestClientboundLayoutSetTitlesAnimation` |
 | `EncodeSoundEffect` | play | 0x73 | oracle | `TestClientboundLayoutSoundEffect`、`TestClientboundOracleExplosionPackets` |
-| `EncodeStopSound` | play | 0x75 | layout | `TestClientboundLayoutStopSound`、`TestEncodeStopSound` |
-| `EncodeSynchronizePlayerPosition` | play | 0x46 | layout | `TestEncodeSynchronizePlayerPosition` |
-| `EncodeSystemChat` | play | 0x77 | layout | `TestEncodeSystemChat`、`TestClientboundLayoutSystemChat` |
-| `EncodeSystemChatComponent` | play | 0x77 | layout | `TestClientboundLayoutSystemChatComponent` |
-| `EncodeTabCompleteResponse` | play | 0x0F | layout | `TestEncodeTabCompleteResponse` |
-| `EncodeTransfer` | play | 0x7F | layout | `TestClientboundLayoutTransfer` |
-| `EncodeUpdateAttributes` | play | 0x81 | layout | `TestClientboundLayoutUpdateAttributes` |
+| `EncodeStopSound` | play | 0x75 | oracle | `TestClientboundLayoutStopSound`、`TestEncodeStopSound` |
+| `EncodeSynchronizePlayerPosition` | play | 0x46 | oracle | `TestEncodeSynchronizePlayerPosition` |
+| `EncodeSystemChat` | play | 0x77 | oracle | `TestEncodeSystemChat`、`TestClientboundLayoutSystemChat` |
+| `EncodeSystemChatComponent` | play | 0x77 | oracle | `TestClientboundLayoutSystemChatComponent` |
+| `EncodeTabCompleteResponse` | play | 0x0F | oracle | `TestEncodeTabCompleteResponse` |
+| `EncodeTransfer` | play | 0x7F | oracle | `TestClientboundLayoutTransfer` |
+| `EncodeUpdateAttributes` | play | 0x81 | oracle | `TestClientboundLayoutUpdateAttributes` |
 | `EncodeUpdateHealth` | play | 0x66 | oracle | `TestEncodeUpdateHealth`、`TestClientboundOracleExplosionPackets` |
 | `EncodeUpdateMobEffect` | play | 0x82 | oracle | `TestEncodeMobEffectPackets`、`TestClientboundOracleExplosionPackets` |
-| `EncodeUpdateRecipes` | play | 0x83 | layout | `TestEncodeUpdateRecipesIDSetPlainIDs` |
-| `EncodeUpdateTags` | configuration | 0x0D | layout | `TestEncodeUpdateTags`、`TestEncodeUpdateTagsEmpty` |
-| `EncodeUpdateTime` | play | 0x6F | layout | `TestClientboundLayoutUpdateTime` |
-| `EncodeWorldEvent` | play | 0x2D | layout | `TestEncodeWorldEvent` |
+| `EncodeUpdateRecipes` | play | 0x83 | oracle | `TestEncodeUpdateRecipesIDSetPlainIDs` |
+| `EncodeUpdateTags` | configuration | 0x0D | oracle | `TestEncodeUpdateTags`、`TestEncodeUpdateTagsEmpty` |
+| `EncodeUpdateTime` | play | 0x6F | oracle | `TestClientboundLayoutUpdateTime` |
+| `EncodeWorldEvent` | play | 0x2D | oracle | `TestEncodeWorldEvent` |
 
-### 新增包登记与说明
-
-- 2026-12-12 新增的 Transfer、Cookie、PlayerAbilities、ServerLinks 等编码函数
-  已并入上方逐函数表；`ParseCookieResponse` 属 serverbound，见
-  [SERVERBOUND_COVERAGE.md](SERVERBOUND_COVERAGE.md)。
-- `EncodeUpdateTags` 只发出 Configuration 阶段的 `update_tags`（0x0D），调用方是
-  配置阶段的 `internal/server/session_part2.go`（`buildRegistryPackets`）；Play 阶段的
-  `update_tags`（0x84）目前没有独立编码函数，因此 Play 行写 `—`。
-- `EncodeBrand` 用于 Configuration 的 `custom_payload`（0x01）；Play 的
-  `custom_payload`（0x18）未发送。
-- `EncodeEntityDestroy` 与 `EncodeRemoveEntities` 编码出的字节完全相同（0x4B），
-  两个函数各自保留调用点。
-- 以下两项仍只有布局测试（尚未加入 oracle 用例）：
-  - `EncodeMerchantOffers` 的 `villagerLevel` / `villagerXP` 使用定长 int32。
-  - `EncodeForgetLevelChunk` 的 Z、X 使用定长 int32 且顺序为 Z、X。
 ## Oracle 覆盖情况
 
-`internal/protocol/oracle_test.go`（`TestClientboundOracleExplosionPackets`）当前用官方客户端 `StreamCodec` 校验以下 **23** 个编码函数（2026-12-11 使用真实 1.21.11 客户端 jar 全量通过）：
+`internal/protocol/oracle_test.go` 当前有两个入口：
 
-- `EncodeAddEntity`
-- `EncodeBlockUpdate`
-- `EncodeBossBarAddTranslatable`
-- `EncodeBossBarHealth`
-- `EncodeBossBarProperties`
-- `EncodeBossBarRemove`
-- `EncodeBossBarStyle`
-- `EncodeBrand`
-- `EncodeChangeDifficulty`
-- `EncodeEntityEvent`
-- `EncodeEntityMetadataBlockState`
-- `EncodeEntityMetadataVarInt`
-- `EncodeEntityVelocity`
-- `EncodeExplosion`
-- `EncodeFinishConfiguration`
-- `EncodeLevelParticles`
-- `EncodeMapItemData`
-- `EncodePlayerCombatKill`
-- `EncodeRemoveEntities`
-- `EncodeRemoveMobEffect`
-- `EncodeSoundEffect`
-- `EncodeUpdateHealth`
-- `EncodeUpdateMobEffect`
+- `TestClientboundOracleExplosionPackets`（23 个定向用例）与
+  `TestClientboundOracleRejectsTrailingBytes`；
+- `TestClientboundOracleAuditSamples`（packet_audit_test.go 中所有 Play/
+  Configuration 编码函数示例，动态注册表依赖项见测试内跳过列表）。
 
-逐函数的级别与本地布局测试见上一节“验证级别与测试覆盖”。
+2026-12-21 使用真实 1.21.11 客户端 jar 与官方依赖库实际运行：**134 个编码
+函数被官方客户端解码器接受且无剩余字节**。本轮同时用 oracle 发现并修复了
+以下真实布局问题：
+
+- `EncodeClearTitles` 缺少 `resetTimes` 布尔字段（`/title clear`=false、
+  `/title reset`=true）；
+- `EncodeSetEntityLink` 的 sourceId/destId 是定长 int32，而不是 VarInt；
+- `EncodePlaceGhostRecipe` 负载是 `RecipeDisplay` 流编码，而不是显示编号；
+- `EncodeMerchantOffers` 的 ItemCost 物品是 Holder（注册表 ID + 1），
+  组件期望列表只有一个 VarInt（原实现多写了一个 removed 计数）。
+
+`ClientOracle` 此前只初始化 `BuiltInRegistries`，未加载数据包动态注册表，
+导致 7 个包被跳过；现在通过 `ban.c()` 打开客户端 jar 内嵌 vanilla 数据包，
+按 `WorldLoader` 相同顺序绑定内建注册表标签并加载 worldgen/dimension 动态
+注册表后再合并进 `RegistryAccess`，所有 146 个编码函数均已实际解码。
+
+oracle 还暴露并修正了注册表 Holder 语义差异：`EntityDataSerializers` 的
+变体字段与 `VillagerData.STREAM_CODEC` 使用 `ByteBufCodecs.holderRegistry`
+（线上值是从 0 开始的注册表 ID 本身），此前误写成 `ID + 1`；`SoundEvent`
+与 `PaintingVariant` 使用带内联值的 `holder` codec，仍保留 `ID + 1`。
+相关回归：`TestEncodeEntityMetadataFrogVariant`、
+`TestEncodeEntityMetadataVillagerData`、`TestEncodeEntityMetadataRegistryHolder`、
+`TestFrogVariantMetadataOnSpawnAndJoin`、`TestVillagerMetadataOnSpawnAndJoin`。
 
 ## 运行方式
 

@@ -452,7 +452,7 @@ func (s *Server) handlePlaceRecipe(player *session, windowID, displayID int32, u
 			return // 合成格物品退不回背包：保持原样（原版 testClearGrid 失败）
 		}
 		s.writeBackCraft(player, backing, working, gridCount)
-		_ = player.writePacket(protocol.EncodePlaceGhostRecipe(windowID, displayID))
+		_ = player.writePacket(protocol.EncodePlaceGhostRecipe(windowID, book.addItems[displayID].Display))
 		return
 	}
 

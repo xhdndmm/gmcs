@@ -1084,6 +1084,25 @@ func (w *World) SetBiome(x, z int, biome uint16) bool {
 	return true
 }
 
+// StructureQuerier 是可选生成器能力：报告坐标是否落在指定结构片段内。
+// 目前由 VanillaGenerator 实现；其他生成器（平坦测试世界）返回 false。
+type StructureQuerier interface {
+	StructureContainsAt(structureName string, x, z int) bool
+}
+
+// StructureContainsAt 报告世界坐标 (x,z) 是否属于指定结构片段；
+// 生成器不支持结构查询时返回 false。
+func (w *World) StructureContainsAt(structureName string, x, z int) bool {
+	if w == nil {
+		return false
+	}
+	querier, ok := w.generator.(StructureQuerier)
+	if !ok {
+		return false
+	}
+	return querier.StructureContainsAt(structureName, x, z)
+}
+
 // SetBiomeArea 批量设置方块矩形 [minX, maxX]×[minZ, maxZ] 覆盖的 4×4
 // 群系单元，返回发生变化的单元数量。所有区块先加载成功后再写入，避免
 // 中途失败留下部分修改；每个被修改的区块只标记一次待保存。

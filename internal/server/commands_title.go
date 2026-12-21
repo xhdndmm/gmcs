@@ -44,11 +44,12 @@ func (s *Server) handleTitleCommand(player *session, source commandSource, argum
 			player.tryWrite(protocol.EncodeSystemChat("/title " + action + " 不接受额外参数"))
 			return
 		}
-		packet := protocol.EncodeClearTitles()
+		resetTimes := action == "reset"
+		packet := protocol.EncodeClearTitles(resetTimes)
 		for _, target := range targets {
 			target.tryWrite(packet)
 		}
-		if action == "reset" {
+		if resetTimes {
 			animation := protocol.EncodeSetTitlesAnimation(10, 70, 20)
 			for _, target := range targets {
 				target.tryWrite(animation)

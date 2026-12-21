@@ -124,6 +124,15 @@ type pendingBirth struct {
 	axolotlVariant   uint8
 	mooshroomVariant uint8
 	llamaStrength    int
+	// 1.21.11 其它物种繁殖变体（仅对应物种的有效）。
+	cowVariant       uint8
+	pigVariant       uint8
+	chickenVariant   uint8
+	catVariant       uint8
+	wolfVariant      uint8
+	wolfSoundVariant uint8
+	rabbitVariant    uint8
+	sheepColor       uint8
 }
 
 // pendingEgg 是一次鸡下蛋（解锁后生成掉落物，避免 spawnItem 重入 entityMu）。

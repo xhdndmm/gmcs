@@ -375,7 +375,12 @@ func commandEntityDataBase(entity commandEntity) commandData {
 			if entity.mob.CustomName != "" {
 				fields = append(fields, commandDataField{"CustomName", strconv.Quote(entity.mob.CustomName)})
 			}
-			fields = append(fields, commandDataField{"CustomNameVisible", fmt.Sprintf("%db", boolByte(entity.mob.CustomNameVisible))})
+			fields = append(fields,
+				commandDataField{"CustomNameVisible", fmt.Sprintf("%db", boolByte(entity.mob.CustomNameVisible))},
+				commandDataField{"Fire", fmt.Sprintf("%ds", entity.mob.FireTicks)},
+				commandDataField{"PortalCooldown", strconv.Itoa(entity.mob.PortalCooldown)},
+				commandDataField{"TicksFrozen", strconv.Itoa(entity.mob.TicksFrozen)},
+			)
 			if entity.mob.Kind == mobArmorStand {
 				fields = append(fields,
 					commandDataField{"Invisible", fmt.Sprintf("%db", boolByte(entity.mob.ArmorStandInvisible))},
@@ -389,6 +394,9 @@ func commandEntityDataBase(entity commandEntity) commandData {
 				if mobHasEquipment(entity.mob) {
 					fields = append(fields, commandDataField{"Equipment", formatMobEquipment(entity.mob.Equipment)})
 				}
+			}
+			if entity.mob.Kind != mobArmorStand && entity.mob.Kind != mobMannequin && mobHasEquipment(entity.mob) {
+				fields = append(fields, commandDataField{"Equipment", formatMobEquipment(entity.mob.Equipment)})
 			}
 			if entity.mob.Kind == mobMannequin {
 				fields = append(fields,
@@ -408,13 +416,19 @@ func commandEntityDataBase(entity commandEntity) commandData {
 	case commandEntityItem:
 		if entity.item != nil {
 			name, _ := registry.ItemName(entity.item.Stack.ItemID)
-			fields = append(fields, commandDataField{"Item", fmt.Sprintf("{id:%s,count:%d}", strconv.Quote(name), entity.item.Stack.Count)})
+			fields = append(fields,
+				commandDataField{"Item", fmt.Sprintf("{id:%s,count:%d}", strconv.Quote(name), entity.item.Stack.Count)},
+				commandDataField{"Age", fmt.Sprintf("%ds", entity.item.AgeTicks)},
+				commandDataField{"PickupDelay", fmt.Sprintf("%ds", entity.item.PickupDelayTicks)},
+				commandDataField{"Motion", formatDataFloat3(entity.item.VelX, entity.item.VelY, entity.item.VelZ)},
+			)
 		}
 	case commandEntityArrow:
 		if entity.arrow != nil {
 			fields = append(fields,
 				commandDataField{"Age", strconv.Itoa(entity.arrow.AgeTicks)},
 				commandDataField{"Damage", formatDataFloat(entity.arrow.Damage)},
+				commandDataField{"Motion", formatDataFloat3(entity.arrow.VelX, entity.arrow.VelY, entity.arrow.VelZ)},
 			)
 		}
 	case commandEntityXPOrb:
@@ -422,20 +436,31 @@ func commandEntityDataBase(entity commandEntity) commandData {
 			fields = append(fields,
 				commandDataField{"Value", strconv.Itoa(int(entity.xpOrb.Value))},
 				commandDataField{"Count", strconv.Itoa(int(entity.xpOrb.Count))},
+				commandDataField{"Age", fmt.Sprintf("%ds", entity.xpOrb.AgeTicks)},
+				commandDataField{"Motion", formatDataFloat3(entity.xpOrb.VelX, entity.xpOrb.VelY, entity.xpOrb.VelZ)},
 			)
 		}
 	case commandEntityVehicle:
 		if entity.vehicle != nil {
-			fields = append(fields, commandDataField{"Item", strconv.Quote(entity.vehicle.ItemName)})
+			fields = append(fields,
+				commandDataField{"Item", strconv.Quote(entity.vehicle.ItemName)},
+				commandDataField{"Motion", formatDataFloat3(entity.vehicle.VelX, entity.vehicle.VelY, entity.vehicle.VelZ)},
+			)
 		}
 	case commandEntityTNT:
 		if entity.tnt != nil {
-			fields = append(fields, commandDataField{"Fuse", strconv.Itoa(entity.tnt.Fuse)})
+			fields = append(fields,
+				commandDataField{"Fuse", strconv.Itoa(entity.tnt.Fuse)},
+				commandDataField{"Motion", formatDataFloat3(entity.tnt.VelX, entity.tnt.VelY, entity.tnt.VelZ)},
+			)
 		}
 	case commandEntityFrame:
 		if entity.frame != nil {
 			name, _ := registry.ItemName(entity.frame.ItemID)
-			fields = append(fields, commandDataField{"Item", fmt.Sprintf("{id:%s,count:1b}", strconv.Quote(name))})
+			fields = append(fields,
+				commandDataField{"Item", fmt.Sprintf("{id:%s,count:1b}", strconv.Quote(name))},
+				commandDataField{"Rotation", fmt.Sprintf("%db", entity.frame.Rotation)},
+			)
 		}
 	case commandEntityDragon:
 		if entity.dragon != nil {
@@ -704,6 +729,10 @@ func dimensionName(dim world.Dimension) string {
 	default:
 		return "minecraft:overworld"
 	}
+}
+
+func formatDataFloat3(x, y, z float64) string {
+	return "[" + strconv.FormatFloat(x, 'f', -1, 64) + "," + strconv.FormatFloat(y, 'f', -1, 64) + "," + strconv.FormatFloat(z, 'f', -1, 64) + "]"
 }
 
 func formatDataFloat(value float32) string {

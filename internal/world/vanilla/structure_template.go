@@ -243,10 +243,9 @@ func parsePoolElement(raw json.RawMessage) (templatePoolElementDef, error) {
 		Feature     string          `json:"feature"`
 		Projection  string          `json:"projection"`
 		Processors  json.RawMessage `json:"processors"`
-		Elements    []struct {
-			Weight  int             `json:"weight"`
-			Element json.RawMessage `json:"element"`
-		} `json:"elements"`
+		// list_pool_element 的 elements 是直接的元素数组（无 weight/element
+		// 包装）；为兼容两种形态先保留原始 JSON 再逐项解析。
+		Elements []json.RawMessage `json:"elements"`
 	}
 	if err := json.Unmarshal(raw, &encoded); err != nil {
 		return templatePoolElementDef{}, err
@@ -267,14 +266,26 @@ func parsePoolElement(raw json.RawMessage) (templatePoolElementDef, error) {
 			def.Processors = qualify(processor)
 		}
 	}
-	for _, entry := range encoded.Elements {
-		element, err := parsePoolElement(entry.Element)
-		if err != nil {
+	for _, rawEntry := range encoded.Elements {
+		var wrapped struct {
+			Weight  int             `json:"weight"`
+			Element json.RawMessage `json:"element"`
+		}
+		if err := json.Unmarshal(rawEntry, &wrapped); err != nil {
 			return templatePoolElementDef{}, err
 		}
-		weight := entry.Weight
+		weight := wrapped.Weight
 		if weight == 0 {
 			weight = 1
+		}
+		rawElement := wrapped.Element
+		if len(rawElement) == 0 {
+			// list_pool_element 的直接子元素：整项就是 element，权重默认 1。
+			rawElement = rawEntry
+		}
+		element, err := parsePoolElement(rawElement)
+		if err != nil {
+			return templatePoolElementDef{}, err
 		}
 		def.Elements = append(def.Elements, templatePoolElement{Weight: weight, Element: element})
 	}

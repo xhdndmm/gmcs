@@ -40,7 +40,11 @@ const BrigadierStringParser = 5
 // BrigadierIntegerParser 需要 flags + min/max；均通过 CommandArg.Properties
 // 写入。其余类型是无需额外属性的单例参数。
 const (
+	BrigadierBoolParser    = 0
+	BrigadierFloatParser   = 1
+	BrigadierDoubleParser  = 2
 	BrigadierIntegerParser = 3
+	BrigadierLongParser    = 4
 	EntityParser           = 6
 	BlockPosParser         = 8
 	Vec3Parser             = 10
@@ -49,6 +53,7 @@ const (
 	RotationParser         = 29
 	DimensionParser        = 41
 	GameModeParser         = 42
+	TimeParser             = 43
 )
 
 // StringGreedyPhrase 是 brigadier:string 的 greedy 属性（读入整行剩余内容）。

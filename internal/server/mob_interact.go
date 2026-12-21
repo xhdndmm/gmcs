@@ -330,6 +330,7 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	allayDuplicate := false
 	var barter *item.Stack
 	woolDrop := int32(0)
+	woolColor := uint8(0)
 	sheared := false
 	snowPumpkinDrop := false
 	shearDamaged := false
@@ -440,11 +441,18 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 		m.CatCollarColor = color
 		packets = append(packets, catCollarMetadata(m.ID, color))
 		consumed = true
+	} else if color, ok := catCollarColorForStack(held); ok && m.Kind == mobSheep &&
+		!m.Baby && color != m.SheepColor {
+		// 原版 Sheep.mobInteract：染料改变 DATA_WOOL_ID（索引 17 Byte）。
+		m.SheepColor = color
+		packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, 17, color))
+		consumed = true
 	}
 	// 剪刀剪羊毛：第一次剪下 1–3 个羊毛；羊进入 sheared 状态。
 	if !m.Baby && m.Kind == mobSheep && !m.Sheared && isItem(held, "minecraft:shears") {
 		m.Sheared = true
 		woolDrop = 1 + int32(s.nextRandom()%3)
+		woolColor = m.SheepColor
 		sheared = true
 	} else if m.Kind == mobSnowGolem && isItem(held, "minecraft:shears") &&
 		!m.Equipment[protocol.EquipmentHead].IsEmpty() {
@@ -591,7 +599,7 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	}
 
 	if woolDrop > 0 {
-		s.spawnMobLootItem(dim, x, y, z, "minecraft:white_wool", woolDrop)
+		s.spawnMobLootItem(dim, x, y, z, woolItemNameForColor(woolColor), woolDrop)
 	}
 	if snowPumpkinDrop {
 		s.spawnMobLootItem(dim, x, y, z, "minecraft:carved_pumpkin", 1)

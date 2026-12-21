@@ -6,6 +6,7 @@ package server
 
 import (
 	"encoding/binary"
+	"math"
 
 	"gmcs/internal/protocol"
 )
@@ -34,6 +35,37 @@ func commandArguments(name string) []protocol.CommandArg {
 		return protocol.CommandArg{
 			Name: name, Parser: protocol.BrigadierIntegerParser, Executable: executable,
 			Properties: properties, Children: children,
+		}
+	}
+	floatArg := func(name string, minValue, maxValue float32, executable bool, children ...protocol.CommandArg) protocol.CommandArg {
+		properties := []byte{3}
+		properties = binary.BigEndian.AppendUint32(properties, math.Float32bits(minValue))
+		properties = binary.BigEndian.AppendUint32(properties, math.Float32bits(maxValue))
+		return protocol.CommandArg{
+			Name: name, Parser: protocol.BrigadierFloatParser, Executable: executable,
+			Properties: properties, Children: children,
+		}
+	}
+	doubleArg := func(name string, minValue, maxValue float64, executable bool, children ...protocol.CommandArg) protocol.CommandArg {
+		properties := []byte{3}
+		properties = binary.BigEndian.AppendUint64(properties, math.Float64bits(minValue))
+		properties = binary.BigEndian.AppendUint64(properties, math.Float64bits(maxValue))
+		return protocol.CommandArg{
+			Name: name, Parser: protocol.BrigadierDoubleParser, Executable: executable,
+			Properties: properties, Children: children,
+		}
+	}
+	timeArg := func(name string, minTicks int32, executable bool, children ...protocol.CommandArg) protocol.CommandArg {
+		properties := binary.BigEndian.AppendUint32(nil, uint32(minTicks))
+		return protocol.CommandArg{
+			Name: name, Parser: protocol.TimeParser, Executable: executable,
+			Properties: properties, Children: children,
+		}
+	}
+	boolArg := func(name string, executable bool, children ...protocol.CommandArg) protocol.CommandArg {
+		return protocol.CommandArg{
+			Name: name, Parser: protocol.BrigadierBoolParser, Executable: executable,
+			Children: children,
 		}
 	}
 	entity := func(single, executable bool, children ...protocol.CommandArg) protocol.CommandArg {
@@ -87,14 +119,14 @@ func commandArguments(name string) []protocol.CommandArg {
 				lit("style", false, str("style", true)),
 				lit("value", false, intArg("value", 0, 2147483647, true)),
 				lit("max", false, intArg("max", 1, 2147483647, true)),
-				lit("visible", false, str("visible", true)),
+				lit("visible", false, boolArg("visible", true)),
 				lit("players", false, entity(false, true)))),
 		}
 	case "particle":
 		return []protocol.CommandArg{str("name", false,
 			arg("pos", protocol.Vec3Parser, false,
 				arg("delta", protocol.Vec3Parser, false,
-					str("speed", true,
+					floatArg("speed", 0, math.MaxFloat32, true,
 						intArg("count", 0, 1000000, true,
 							lit("force", true, entity(false, true)),
 							lit("normal", true, entity(false, true)))))))}
@@ -121,7 +153,11 @@ func commandArguments(name string) []protocol.CommandArg {
 			lit("query", true, str("mode", true)),
 		}
 	case "weather":
-		return []protocol.CommandArg{str("type", true, str("seconds", true))}
+		return []protocol.CommandArg{
+			lit("clear", false, timeArg("duration", 1, true)),
+			lit("rain", false, timeArg("duration", 1, true)),
+			lit("thunder", false, timeArg("duration", 1, true)),
+		}
 	case "gamerule":
 		return []protocol.CommandArg{str("rule", true, str("value", true))}
 	case "give":
@@ -139,11 +175,11 @@ func commandArguments(name string) []protocol.CommandArg {
 			lit("modify", false,
 				lit("entity", false, entity(true, false, str("slot", false,
 					lit("set_count", false, intArg("count", 1, 6400, true)),
-					lit("set_damage", false, str("damage", true)),
+					lit("set_damage", false, floatArg("damage", 0, 1, true)),
 					lit("set_name", false, greedy("name"))))),
 				lit("block", false, arg("pos", protocol.BlockPosParser, false, str("slot", false,
 					lit("set_count", false, intArg("count", 1, 6400, true)),
-					lit("set_damage", false, str("damage", true)),
+					lit("set_damage", false, floatArg("damage", 0, 1, true)),
 					lit("set_name", false, greedy("name")))))),
 		}
 	case "fetchprofile":
@@ -203,7 +239,7 @@ func commandArguments(name string) []protocol.CommandArg {
 			lit("dismount", true))}
 	case "damage":
 		return []protocol.CommandArg{entityAny(false, false,
-			str("amount", true, str("damageType", true,
+			floatArg("amount", 0, math.MaxFloat32, true, str("damageType", true,
 				lit("at", false, arg("pos", protocol.Vec3Parser, true)),
 				lit("by", false, str("entity", true, lit("from", false, str("cause", true)))))))}
 	case "kick":
@@ -279,8 +315,42 @@ func commandArguments(name string) []protocol.CommandArg {
 					str("operation", false, entityAny(false, false, str("source_objective", true)))))),
 				lit("list", true)),
 		}
+	case "attribute":
+		return []protocol.CommandArg{entity(false, false,
+			str("attribute", false,
+				lit("get", true),
+				lit("base", false,
+					lit("get", true),
+					lit("set", false, doubleArg("value", -math.MaxFloat64, math.MaxFloat64, true))),
+				lit("modifier", false,
+					lit("add", false, str("uuid", false, str("name", false,
+						doubleArg("value", -math.MaxFloat64, math.MaxFloat64, false,
+							str("operation", true))))),
+					lit("remove", false, str("uuid", true)),
+					lit("value", false, lit("get", false, str("uuid", true))))))}
+	case "schedule":
+		return []protocol.CommandArg{
+			lit("function", false, str("function", false, timeArg("time", 0, true))),
+			lit("clear", false, str("function", true)),
+		}
+	case "spreadplayers":
+		return []protocol.CommandArg{doubleArg("centerX", -30000000, 30000000, false,
+			doubleArg("centerZ", -30000000, 30000000, false,
+				floatArg("spreadDistance", 0, math.MaxFloat32, false,
+					floatArg("maxRange", 1, math.MaxFloat32, false,
+						boolArg("respectTeams", false,
+							entity(false, true))))))}
 	case "transfer":
 		return []protocol.CommandArg{str("host", true, intArg("port", 1, 65535, true))}
+	case "worldborder":
+		return []protocol.CommandArg{
+			lit("set", false, doubleArg("distance", 1, 59999968, true)),
+			lit("center", false, doubleArg("x", -30000000, 30000000, false, doubleArg("z", -30000000, 30000000, true))),
+			lit("damage", false, floatArg("damagePerBlock", 0, math.MaxFloat32, false, intArg("seconds", 0, 2147483647, false, intArg("maxDamage", 0, 2147483647, true)))),
+			lit("get", true), lit("list", true),
+			lit("warn", false, intArg("distance", 0, 2147483647, true, intArg("time", 0, 2147483647, true))),
+			lit("warning", false, doubleArg("distance", 0, 2147483647, false, intArg("time", 0, 2147483647, true))),
+		}
 	case "fillbiome":
 		return []protocol.CommandArg{arg("from", protocol.BlockPosParser, false,
 			arg("to", protocol.BlockPosParser, false, str("biome", true)))}

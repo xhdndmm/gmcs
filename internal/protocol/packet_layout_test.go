@@ -454,8 +454,9 @@ func TestClientboundLayoutForgetLevelChunk(t *testing.T) {
 }
 
 func TestClientboundLayoutClearTitles(t *testing.T) {
-	c := newPacketLayout(t, "clear_titles", EncodeClearTitles())
+	c := newPacketLayout(t, "clear_titles", EncodeClearTitles(false))
 	c.varInt("packet id", 0x0E)
+	c.boolean("reset times", false)
 	c.end()
 }
 
@@ -585,10 +586,16 @@ func TestClientboundLayoutRecipeBookSettings(t *testing.T) {
 }
 
 func TestClientboundLayoutPlaceGhostRecipe(t *testing.T) {
-	c := newPacketLayout(t, "place_ghost_recipe", EncodePlaceGhostRecipe(3, 7))
+	display := RecipeDisplay{
+		Type:        RecipeDisplayCraftingShapeless,
+		Ingredients: [][]int32{{1}},
+		ResultItem:  1,
+		ResultCount: 1,
+	}
+	c := newPacketLayout(t, "place_ghost_recipe", EncodePlaceGhostRecipe(3, display))
 	c.varInt("packet id", 0x3D)
 	c.varInt("window id", 3)
-	c.varInt("display id", 7)
+	c.raw("recipe display", appendRecipeDisplay(nil, display))
 	c.end()
 }
 
@@ -611,8 +618,8 @@ func TestClientboundLayoutSetCooldown(t *testing.T) {
 func TestClientboundLayoutSetEntityLink(t *testing.T) {
 	c := newPacketLayout(t, "set_entity_link", EncodeSetEntityLink(12, 300))
 	c.varInt("packet id", 0x62)
-	c.varInt("source id", 12)
-	c.varIntSized("dest id", 300, 2)
+	c.int32("source id", 12)
+	c.int32("dest id", 300)
 	c.end()
 }
 

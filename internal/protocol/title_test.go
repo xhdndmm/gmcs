@@ -16,7 +16,7 @@ func TestEncodeTitlePackets(t *testing.T) {
 		id   int32
 		pkt  []byte
 	}{
-		{"clear", PlayPacketIDClearTitles, EncodeClearTitles()},
+		{"clear", PlayPacketIDClearTitles, EncodeClearTitles(false)},
 		{"title", PlayPacketIDSetTitleText, EncodeSetTitleText(component)},
 		{"subtitle", PlayPacketIDSetSubtitleText, EncodeSetSubtitleText(component)},
 		{"actionbar", PlayPacketIDSetActionBarText, EncodeSetActionBarText(component)},
@@ -25,6 +25,9 @@ func TestEncodeTitlePackets(t *testing.T) {
 		id, offset, err := DecodeVarInt(c.pkt)
 		if err != nil || id != c.id {
 			t.Fatalf("%s 包 ID = %d, %v; want %d", c.name, id, err, c.id)
+		}
+		if c.name == "clear" && (len(c.pkt) != offset+1 || c.pkt[offset] != 0) {
+			t.Fatalf("clear 包应携带 resetTimes=false，实际 %x", c.pkt)
 		}
 		if c.name != "clear" && string(c.pkt[offset:]) != string(component) {
 			t.Fatalf("%s 组件负载不匹配", c.name)

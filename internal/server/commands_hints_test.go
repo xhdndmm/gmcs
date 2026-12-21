@@ -6,11 +6,13 @@ package server
 
 import (
 	"bytes"
+	"os"
 	"strings"
 	"testing"
 
 	"gmcs/internal/config"
 	"gmcs/internal/protocol"
+	"gmcs/internal/protocol/oracle"
 )
 
 func newHintTestServer(t *testing.T) (*Server, *session) {
@@ -87,5 +89,28 @@ func TestServerCommandTree(t *testing.T) {
 	}
 	if packet := protocol.EncodeDeclareCommands(defs); len(packet) < 16 {
 		t.Fatalf("Declare Commands 包长度 = %d", len(packet))
+	}
+}
+
+// TestServerCommandTreeOracle 把服务器实际声明给管理员的完整命令树交给
+// 1.21.11 官方客户端 StreamCodec 解码，校验所有 parser ID 与属性负载
+// （整数/浮点/双精度/时间/布尔/实体/坐标/物品等）都能被客户端接受。
+// 默认跳过；设置 GMCS_ORACLE=1 且提供客户端 jar 后运行。
+func TestServerCommandTreeOracle(t *testing.T) {
+	if os.Getenv("GMCS_ORACLE") == "" {
+		t.Skip("set GMCS_ORACLE=1 to run the official client decoder oracle")
+	}
+	if !oracle.Available() {
+		t.Skip("packet oracle unavailable: need GMCS_CLIENT_JAR and GMCS_MINECRAFT_LIBS")
+	}
+	instance, op := newHintTestServer(t)
+	op.server = instance
+	packet := protocol.EncodeDeclareCommands(instance.serverCommands(op))
+	results, err := oracle.CheckBatch([]oracle.Case{{Stage: "play", Packet: packet}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 1 || !results[0].OK || results[0].Remaining != 0 {
+		t.Fatalf("official client rejected server command tree: %+v", results)
 	}
 }

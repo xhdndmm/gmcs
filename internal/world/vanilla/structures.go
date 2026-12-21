@@ -270,6 +270,10 @@ type structurePiece struct {
 	// 专用生成器（矿洞/要塞/下界要塞）直接提供绝对坐标方块或专用 postProcess。
 	size   [3]int
 	blocks []structureBlockPlacement
+	// children 是 list_pool_element 展开后的子元素（按官方顺序逐个放置）。
+	// 它们与父片段共享 position/rotation，但每个子模板有独立的包围盒原点、
+	// processor 结果与 projection/placeAir 语义。
+	children []structurePiece
 	// fortress 非 nil 时表示原版 NetherFortressPieces 专用片段；区块放置阶段
 	// 按当前区块裁剪执行 postProcess，而不是写入预先展开的 blocks。
 	fortress *fortressPieceData
@@ -521,6 +525,11 @@ func (r *Router) placeStructurePieces(chunk *GeneratedChunk, pieces []structureP
 		}
 	}
 	for _, piece := range pieces {
+		// 原版 StructureStart.placeInChunk 只对与当前区块相交的片段调用
+		// postProcess；不相交片段既不写入方块，也不消耗当前区块共享随机流。
+		if piece.size != [3]int{} && !jigsawPieceIntersectsChunk(piece, chunk) {
+			continue
+		}
 		if piece.feature != "" {
 			// FeaturePoolElement 是结构 piece 本身：官方只在该 piece 的
 			// 1×1×1 包围盒与当前 chunk 相交时调用 PlacedFeature.place，
@@ -541,6 +550,32 @@ func (r *Router) placeStructurePieces(chunk *GeneratedChunk, pieces []structureP
 			placeFortressPiece(chunk, piece)
 			continue
 		}
+		if len(piece.children) > 0 {
+			random := newLegacyRandom(r.seed + int64(piece.origin[0])*31 + int64(piece.origin[1])*17 + int64(piece.origin[2])*13)
+			if featureWorld == nil {
+				featureWorld = r.newFeatureWorld(chunk)
+			}
+			for _, child := range piece.children {
+				if child.feature != "" {
+					if jigsawPieceIntersectsChunk(child, chunk) && r.features != nil {
+						if placed, ok := r.features.placed[child.feature]; ok && placed.supported && placed.hasRuntime() {
+							r.applyPlacedFeatureFrom(chunk, featureWorld, structureRandom, placed, biomes,
+								featurePosition{x: child.origin[0], y: child.origin[1], z: child.origin[2]})
+						}
+					}
+					continue
+				}
+				if child.template == nil {
+					continue
+				}
+				if !skipTerrainAdaptation {
+					adaptStructureTerrain(chunk, child)
+				}
+				placeTemplateWithWorldProjectionAnchor(chunk, featureWorld, child.template,
+					child.origin[0], child.origin[1], child.origin[2], child.rotation, child.mirror, random, structureRandom, child.projection, anchor, child.placeAir)
+			}
+			continue
+		}
 		if piece.template == nil {
 			placeStructureBlocks(chunk, piece)
 			continue
@@ -558,7 +593,7 @@ func (r *Router) placeStructurePieces(chunk *GeneratedChunk, pieces []structureP
 			placeRuinedPortalTemplate(chunk, featureWorld, piece, random)
 		} else {
 			placeTemplateWithWorldProjectionAnchor(chunk, featureWorld, piece.template,
-				piece.origin[0], piece.origin[1], piece.origin[2], piece.rotation, piece.mirror, random, piece.projection, anchor, piece.placeAir)
+				piece.origin[0], piece.origin[1], piece.origin[2], piece.rotation, piece.mirror, random, structureRandom, piece.projection, anchor, piece.placeAir)
 			if strings.HasPrefix(piece.templateName, "minecraft:nether_fossils/") {
 				postProcessNetherFossil(chunk, piece, r.seed)
 			}
@@ -1032,6 +1067,9 @@ func (r *structureRuntime) expandJigsawStart(def structureDefinition, piece stru
 		target := &start.pieces[index]
 		if target.template != nil && target.processors != "" {
 			target.template = r.applyProcessorList(target.template, target.processors, random)
+		}
+		if isListPoolElement(target.element) {
+			target.children = r.materializeListChildren(target.element, *target, random)
 		}
 	}
 }
@@ -1855,6 +1893,70 @@ func LocateStructure(seed int64, settingName, structureName string, centerX, cen
 		}
 	}
 	return bestX, bestZ, found
+}
+
+// StructureContainsAt 报告世界坐标 (x,z) 是否落在指定结构的任一已展开片段
+// 包围盒内（XZ 平面）。用于原版生成条件查询（例如猫的 swamp_hut 结构
+// 判定）；只检查坐标附近若干区块，避免全范围搜索。
+func (r *Router) StructureContainsAt(structureName string, x, z int) bool {
+	if r == nil || !r.structuresEnabled || structureName == "" {
+		return false
+	}
+	runtime, err := loadStructureRuntime()
+	if err != nil {
+		return false
+	}
+	biomes, err := r.Biomes()
+	if err != nil {
+		return false
+	}
+	target := qualify(structureName)
+	chunkX, chunkZ := floorDiv(x, 16), floorDiv(z, 16)
+	const radiusChunks = 3
+	for setIndex, set := range runtime.sets {
+		if set.PlacementType == "minecraft:concentric_rings" || set.Spacing <= 0 {
+			continue
+		}
+		hasTarget := false
+		for _, structure := range set.Structures {
+			if structure.Name == target {
+				hasTarget = true
+				break
+			}
+		}
+		if !hasTarget {
+			continue
+		}
+		startCellX := floorDiv(chunkX-radiusChunks, set.Spacing)
+		endCellX := floorDiv(chunkX+radiusChunks, set.Spacing)
+		startCellZ := floorDiv(chunkZ-radiusChunks, set.Spacing)
+		endCellZ := floorDiv(chunkZ+radiusChunks, set.Spacing)
+		for cellX := startCellX; cellX <= endCellX; cellX++ {
+			for cellZ := startCellZ; cellZ <= endCellZ; cellZ++ {
+				originX, originZ := randomSpreadOrigin(r.seed, set, cellX, cellZ)
+				if absInt(originX-chunkX) > radiusChunks || absInt(originZ-chunkZ) > radiusChunks {
+					continue
+				}
+				if !structureFrequencyAllows(r.seed, set, originX, originZ) {
+					continue
+				}
+				start := runtime.cachedStart(r.seed, setIndex, originX, originZ, biomes, r)
+				if start == nil || !structureStartMatchesTarget(start, target) {
+					continue
+				}
+				for _, piece := range start.pieces {
+					if piece.name != target && piece.templateName != target {
+						continue
+					}
+					if x >= piece.origin[0] && x < piece.origin[0]+piece.size[0] &&
+						z >= piece.origin[2] && z < piece.origin[2]+piece.size[2] {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
 }
 
 func structureStartMatchesTarget(start *structureStart, target string) bool {

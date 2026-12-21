@@ -64,7 +64,7 @@ func mobMetadataFieldsOf(t *testing.T, packets [][]byte, entityID int32) []mobMe
 					t.Fatalf("索引 %d 的元数据缺少 1 字节负载", index)
 				}
 				offset++
-			case 1: // varint
+			case 1, 21, 22, 23, 24, 25, 26, 27, 30: // varint / 注册表 Holder
 				_, n, err := protocol.DecodeVarInt(packet[offset:])
 				if err != nil {
 					t.Fatalf("解析索引 %d 的 varint 负载失败: %v", index, err)

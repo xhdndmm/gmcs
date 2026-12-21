@@ -294,9 +294,7 @@ func (r *structureRuntime) jigsawElementBox(element templatePoolElementDef, temp
 		have := false
 		for _, nested := range element.Elements {
 			child := nested.Element
-			if child.Projection == "" {
-				child.Projection = poolElementProjection(element)
-			}
+			child.Projection = poolElementProjection(element)
 			childTemplate, _ := r.jigsawElementTemplate(child)
 			if isEmptyPoolElement(child) {
 				continue
@@ -335,9 +333,7 @@ func (r *structureRuntime) jigsawElementJigsaws(element templatePoolElementDef, 
 		}}
 	case isListPoolElement(element) && len(element.Elements) > 0:
 		child := element.Elements[0].Element
-		if child.Projection == "" {
-			child.Projection = poolElementProjection(element)
-		}
+		child.Projection = poolElementProjection(element)
 		return r.jigsawElementJigsaws(child, rotation, random)
 	default:
 		return nil
@@ -537,6 +533,71 @@ func (r *structureRuntime) maxElementHeight(element templatePoolElementDef) int 
 	default:
 		return 0
 	}
+}
+
+// materializeListChildren 按官方 ListPoolElement.place 的顺序展开子元素：
+// 每个子元素继承列表的 projection（ListPoolElement.setProjection 会覆盖
+// 子元素自身的 projection），子模板独立应用各自的 processor_list 与
+// placeAir 语义。嵌套 list_pool_element 递归展开。
+func (r *structureRuntime) materializeListChildren(element templatePoolElementDef, parent structurePiece, random *legacyRandom) []structurePiece {
+	projection := poolElementProjection(element)
+	var result []structurePiece
+	var appendElement func(templatePoolElementDef)
+	appendElement = func(child templatePoolElementDef) {
+		child.Projection = projection
+		switch {
+		case isEmptyPoolElement(child):
+			return
+		case isListPoolElement(child):
+			for _, nested := range child.Elements {
+				next := nested.Element
+				next.Projection = projection
+				appendElement(next)
+			}
+		case isFeaturePoolElement(child):
+			result = append(result, structurePiece{
+				name:             child.Feature,
+				feature:          child.Feature,
+				element:          child,
+				projection:       projection,
+				position:         parent.position,
+				origin:           parent.position,
+				rotation:         parent.rotation,
+				mirror:           parent.mirror,
+				size:             [3]int{1, 1, 1},
+				groundLevelDelta: parent.groundLevelDelta,
+			})
+		case isSinglePoolElement(child):
+			template, ok := r.jigsawElementTemplate(child)
+			if !ok {
+				return
+			}
+			if child.Processors != "" {
+				template = r.applyProcessorList(template, child.Processors, random)
+			}
+			box := jigsawRectFromTemplate(parent.position, template, parent.rotation)
+			result = append(result, structurePiece{
+				name:              child.Location,
+				template:          template,
+				templateName:      child.Location,
+				processors:        child.Processors,
+				element:           child,
+				projection:        projection,
+				placeAir:          poolElementPlacesAir(child),
+				position:          parent.position,
+				origin:            [3]int{box.minX, box.minY, box.minZ},
+				rotation:          parent.rotation,
+				mirror:            parent.mirror,
+				size:              box.size(),
+				terrainAdaptation: parent.terrainAdaptation,
+				groundLevelDelta:  parent.groundLevelDelta,
+			})
+		}
+	}
+	for _, entry := range element.Elements {
+		appendElement(entry.Element)
+	}
+	return result
 }
 
 func minInt64(left, right int64) int64 {

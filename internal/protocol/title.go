@@ -18,9 +18,12 @@ const (
 	PlayPacketIDSetTitlesAnimation = 0x71
 )
 
-// EncodeClearTitles 编码 Clear Titles（无字段）。
-func EncodeClearTitles() []byte {
-	return AppendVarInt(nil, int32(PlayPacketIDClearTitles))
+// EncodeClearTitles 编码 Clear Titles 包。resetTimes 对应原版
+// ClientboundClearTitlesPacket.resetTimes：/title reset 为 true（同时把
+// 标题动画时间恢复默认），/title clear 为 false。
+func EncodeClearTitles(resetTimes bool) []byte {
+	packet := AppendVarInt(nil, int32(PlayPacketIDClearTitles))
+	return AppendBool(packet, resetTimes)
 }
 
 // EncodeSetTitleText 编码标题组件（componentNBT 为网络 NBT 组件）。

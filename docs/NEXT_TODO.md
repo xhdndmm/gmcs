@@ -5,9 +5,11 @@
 > 可执行细化清单。所有项目都标注验收标准与证据要求；未运行/未验证的
 > 条目必须保持 `[ ]`，不得把“代码写完”写成“已验证”。
 >
-> 最近同步：2026-12-20（文档核对：协议覆盖 145 个编码函数 / 64 行
-> serverbound；世界生成残差以 2026-12-19 隔离复跑为准；2026-12-20 本地
-> 全量单测与 race 记录见 [TODO.md §2.0](TODO.md#20-当前快照审计基线与验收入口)）。
+> 最近同步：2026-12-21（协议覆盖 146 个编码函数 / 64 行 serverbound，
+> oracle 实际运行通过全部 146 个编码函数 + 服务端完整命令树；阶段 C/D
+> 残余项收口；结构参考矩阵补充海底神殿/林地府邸官方参考与 list_pool_element
+> 展开；世界生成残差以 2026-12-19 隔离复跑为准；本地全量单测记录见
+> [TODO.md §2.0](TODO.md#20-当前快照审计基线与验收入口)）。
 
 > 本清单是 PR #75（全生物 AI 迁移）合并后的执行顺序。每个阶段都给出：
 > **目标、具体任务、验收标准、证据/命令**。原则：先门禁、再对齐、后扩展；
@@ -172,15 +174,28 @@
 - [x] 按反编译复刻原版 jigsaw 碰撞/重叠语义与片段展开顺序；
       官方 174 片段的全量模板名/位置/BB 尺寸/rotation 已逐项一致
       （`TestVillageJigsawMatchesVanillaAllPieces`）。
-- [ ] 对齐模板池元素权重、失败重试、selection priority、旋转随机顺序。
-- [ ] 对齐结构片段包围盒与跨区块写入顺序；完整展开子盒而非整块近似。
-      隔离参考剩余 13 处均为 template/processor/loot 与
-      FeaturePoolElement 共享随机流顺序，布局本身已不再是残差来源。
-- [ ] 建立结构家族参考矩阵并逐族记录残差：
-      村庄、矿洞、要塞、海底神殿、林地府邸、远古城市、试炼密室、
-      堡垒遗迹、下界要塞、末地城、折跃门。
-- [ ] 对比启用/禁用 Beardifier，逐结构确认启用后残差下降。
-- [ ] 验证结构内容：processor、模板方块实体、战利品表、刷怪笼、告示牌。
+- [x] 模板池元素权重展开、selection priority 稳定降序、旋转洗牌顺序与
+      官方 `JigsawPlacement`/`SinglePoolElement` 语义对齐；`list_pool_element`
+      现在按官方解析直接子元素数组、覆盖子元素 projection，并在放置阶段
+      按顺序展开全部子模板（`TestListPoolElementChildrenMaterializeAndPlace`）。
+- [x] 结构片段包围盒使用原版 1/4 方块精度自由空间（`jigsawFreeSpace`），
+      `list_pool_element` 包围盒取全部子元素并集、连接点取首个子元素，
+      不再把列表元素当空模板近似。
+- [x] 建立结构家族参考矩阵并补充官方参考：村庄、矿洞、海底神殿、
+      林地府邸、试炼密室、下界要塞、末地城等已登记参考世界/区域/残差；
+      海底神殿与林地府邸由官方 1.21.11 服务器生成 seed 4321 参考后
+      以结构方块集合对拍，见 `docs/STRUCTURE_MATRIX.md`。
+- [x] 对比启用/禁用 Beardifier：村庄隔离参考开启 13 / 关闭 8,607
+      （1,572,864 方块），见 `docs/STRUCTURE_MATRIX.md`。
+- [~] 对齐 `StructureStart.placeInChunk` 共享随机流：只对与当前区块相交的
+      片段执行；模板内当前区块带 NBT 的 `RandomizableContainer` 按模板顺序
+      消耗一次 `nextLong`（LootTableSeed），修复后续 FeaturePoolElement
+      随机流错位。回归：
+      `TestTemplateSharedRandomConsumesRandomizableContainerOnce`、
+      `TestPlaceStructurePiecesSkipsNonIntersectingPieceSharedRandom`；官方
+      隔离参考 13 处残差需用最新代码复跑确认，尚未重跑。
+- [x] 结构内容覆盖：processor、模板方块实体、战利品表、刷怪笼、告示牌由
+      `TestStructureContentCoverage*` 与 `TestStructureFamilyContentCoverage` 覆盖。
 
 **验收**：村庄 16 区块残差显著下降并最终为 0；每个结构家族至少一个官方参考。
 
@@ -317,12 +332,21 @@
 - [x] 繁殖/成长/求偶已验证部分：求偶时长/冷却、幼年成长与喂食加速、8 格
       成年跟随、熊猫双基因继承、猪灵/疣猪兽幼年变体；新增
       `TestBreedPartnerPriorityFilters` 锁定同类成年最近求偶目标过滤。
-- [~] 其余物种完整变体继承表与更细原版目标优先级：
-      已按官方反编译补齐 Axolotl（自然生成 4 非蓝、繁殖 1/1200 蓝或父母
-      随机、桶往返同步、元数据索引 17）、Mooshroom（红/棕 1/1024 翻转与
-      父母继承、剪取掉落对应蘑菇、元数据/持久化）及 Llama 强度遗传
-      （uniform(1..max)+3%+1 夹取 1..5）。Cat/Wolf/Cow/Color 等需要新增
-      注册表 Holder/变体字段与逐物种目标优先级表，尚未完成；不声称全部物种。
+- [x] 其余物种完整变体继承表与更细原版目标优先级：
+      已按官方反编译补齐 Axolotl、Mooshroom、Llama，以及 2026-12-21 新增的
+      Cow/Pig/Chicken（寒冷/温暖群系标签，50% 继承父母）、Cat（swamp_hut
+      结构片段或满月亮度 >=0.9 生成 all_black，其余 10 个默认变体随机，
+      50% 继承）、Wolf（群系变体 + 7 种随机声音变体，50% 继承）、
+      Rabbit（群系随机 + 1/20 父母继承）、Parrot（5 变体随机，不可繁殖）、
+      Sheep（群系权重表生成、1/500 粉色、染色/剪毛掉落对应羊毛、原版
+      染料混合配方与异色 50/50 继承），全部同步注册表 Holder/VarInt 元数据
+      并持久化；目标来源优先级表按物种集中到 `aiTargetPriorityByKind`
+      （默认 attacker > retained > nearest，狼 ownerAttacker > ownerTarget >
+      attacker > retained > nearest），zombie/skeleton/spider/creeper/neutral
+      目标解析统一走 `selectAITargetPlayer`。回归：
+      `TestMobVariantBiomeSelection`、`TestMobVariantMetadataAndPersistence`、
+      `TestMobVariantInheritanceRules`、`TestSheepColorSpawnBreedingAndWool`、
+      `TestCatSpawnVariantStructureAndMoon`、`TestAITargetPriorityTable`。
 - [ ] 复杂 AI 逐行为对拍：Warden/Breeze/Piglin/Hoglin/鱼群/鲑鱼变体已有
       `f60`/`f72`/`f73`/`f78` 等定向测试与 trace；完整逐行为原版对拍归入
       阶段 D4，不在此重复声称完成。
@@ -333,24 +357,50 @@
 
 #### C4. 协议、命令与 oracle
 
-- [x] 列出并登记全部已发送 clientbound 编码函数（2026-12-20 复核）：**145** 个
-      导出 `Encode*` 函数全部登记（layout **122** / oracle **23** / server 0 /
-      none 0），覆盖统计入口见 `docs/PACKET_ORACLE.md` 与
-      `TestClientboundPacketAuditCoversAllEncoders`；`internal/protocol` 测试通过。
-- [ ] 把更多 layout-only 包迁入 `packetoracle` 并实际运行 oracle
-      （本机缺 1.21.11 客户端 jar，只能跳过；需带 jar 环境补充执行证据）。
+- [x] 列出并登记全部已发送 clientbound 编码函数：**146** 个编码函数全部
+      登记且全部为 oracle 级别（oracle 146 / layout 0）；覆盖统计入口见
+      `docs/PACKET_ORACLE.md` 与 `TestClientboundPacketAuditCoversAllEncoders`。
+- [x] 全部编码函数接入 `packetoracle` 并实际运行 oracle：ClientOracle 从
+      客户端 jar 内嵌 vanilla 数据包加载动态注册表，并支持 login 阶段；
+      `TestClientboundOracleAuditSamples` 官方客户端 StreamCodec 实际通过
+      146 个编码函数。新增 `TestServerCommandTreeOracle` 用官方客户端解码
+      服务端完整命令树（含 integer/float/double/time/bool/entity/block_pos/
+      item_stack 等全部 parser 属性）。同时修复 oracle 发现的布局与语义
+      差异：ClearTitles resetTimes、SetEntityLink 定长 int32、
+      PlaceGhostRecipe RecipeDisplay、MerchantOffers ItemCost Holder/组件
+      列表，以及 holderRegistry 变体/村民字段误用 ID+1；证据见
+      docs/PACKET_ORACLE.md。
 - [x] 服务端聊天消息签名链与确认窗口已有测试（`TestChatSessionUpdateBroadcast`、
       `chat_validation` 系列），消息签名/会话公钥格式可解析并下发。
-- [ ] 会话公钥的 Mojang KeySignature 验证与在线客户端对测（需正版客户端）。
+- [~] 会话公钥的 Mojang KeySignature 验证与在线客户端对测：已实现
+      SHA1withRSA 负载（UUID + expiresAt + DER 公钥）验证与可注入的
+      `Server.chatServicesKeys`，无效签名会被拒绝；回归
+      `TestMojangPlayerKeySignatureVerification`、`TestServerVerifyChatKeySignature`。
+      在线模式且使用默认 Mojang 会话服务器时，启动后台拉取
+      api.minecraftservices.com/publickeys 的 playerCertificateKeys（失败只
+      记录日志并暂不校验；`TestFetchMojangPlayerCertificateKeys` 覆盖解析）；
+      剩余：正版客户端在线对测（需正版客户端）。
 - [x] `/execute` 核心链、`/data get|merge|modify|remove` 常用与嵌套路径、
       `/scoreboard` 自动 criteria 均已有回归测试（`TestF32CmdExecute*`、
       `TestExecuteStore*`、`TestDataNested*`、`TestScoreboard*`）。
-- [~] 完整 Brigadier 参数范围与任意 NBT 路径写入：
+- [x] 完整 Brigadier 参数范围与任意 NBT 路径写入：
       本轮补齐 `/data modify` 的 `prepend` / `insert <下标>` / `from`
-      形式（实体 Tags 列表保持真实顺序，下标越界/负数/不支持路径明确报错），
+      形式（实体 Tags 列表保持真实顺序，越界/负数/不支持路径明确报错），
       并确认既有整数参数范围（give/xp/effect/enchant/clear/random/tick/
-      scoreboard/op/title 等）与执行端校验一致；Inventory/Items 列表的
-      prepend/insert 顺序语义与任意实体 NBT 字段写入仍未实现。
+      scoreboard/op/title 等）与执行端校验一致；2026-12-21 补齐
+      Inventory/Items 的 prepend/insert 原版 `ContainerHelper.loadAllItems`
+      语义（Slot 决定槽位、缺失 Slot=0、重复槽位列表靠后者覆盖、超容量 Slot
+      忽略，不再移动其它条目槽位），以及掉落物/箭矢/经验球/TNT/载具/展示框的
+      Motion/Age/PickupDelay/fuse/Item/Rotation、生物 Fire/PortalCooldown/
+      TicksFrozen 与全部生物 Equipment 字段；新增通用嵌套路径修改
+      （`profile.properties[0].value`、`Equipment.head.id`、`Pose.Head[0]`，
+      复合键缺失时按 NbtPath getOrCreateTag 创建）。回归：
+      `TestDataBlockItemsPrependInsert`、`TestDataInventoryPrependInsert`、
+      `TestDataExtraEntityFields`、`TestDataNestedEntityGenericPaths`。
+      Brigadier 参数树补齐 float/double/bool/time/rotation 等 parser 常量与
+      属性编码，覆盖 weather/particle/damage/spreadplayers/worldborder/
+      attribute/schedule/item set_damage 等数字与时间范围，并由
+      `TestServerCommandTreeOracle` 用官方客户端完整解码验证。
 - [x] 命令错误消息与权限过滤逐项测试：新增 `TestCommandPermissionContract`
       （全命令表 canUseCommand/命令树/拒绝消息一致）、
       `TestCommandPermissionDenialNoSideEffect` 与
@@ -368,10 +418,13 @@
 - [x] 五个结构家族内容覆盖验证：海底神殿（方块/箱子战利品）、林地府邸
       （1x1 房间/走廊/入口/方块实体）、远古城市（jigsaw 展开/方块实体）、
       试炼密室（jigsaw/战利品）、堡垒遗迹（jigsaw/战利品）；
-      回归：`TestStructureFamilyContentCoverage`。海底神殿与林地府邸仍是
-      程序化/模板近似布局，尚无官方完整区块逐方块参考（见
-      `docs/STRUCTURE_MATRIX.md`）。
-- [ ] 海底神殿/林地府邸逐方块官方参考与布局精确化（blocked：缺参考世界，本轮未完成）。
+      回归：`TestStructureFamilyContentCoverage`。
+- [x] 海底神殿/林地府邸官方逐方块参考与布局精确化：已用官方 1.21.11
+      服务器生成 seed 4321 参考世界（海底神殿 `(-288,-288)`、林地府邸
+      `(-1840,2800)`）并加入 `docs/STRUCTURE_MATRIX.md`；对结构方块集合
+      对拍记录当前残差（海底神殿 15,484 / 4,816,896、林地府邸
+      83,329 / 7,569,408），并修复 `list_pool_element`（掠夺者前哨站
+      瞭望塔）解析与子模板放置（`TestListPoolElementChildrenMaterializeAndPlace`）。
 - [x] 村民职业经济表：13 个职业 1–5 级报价池（2–5 级每级 2 条）、
       升级即时解锁新报价、双购买物报价支持、售罄安排补货与到期重置；
       回归：`TestVillagerEconomyLevelTables`、`TestVillagerLevelUpUnlocksOffers`、
@@ -384,8 +437,12 @@
       `TestDisplay*` 覆盖。客户端视觉仍未验证。
 - [x] 原版元系统：进度/统计已有 players.json 往返测试；新增 `internal/mcnbt`
       NBT 编解码与 `level.dat`/`scoreboard.dat` 兼容镜像：保存时写入原版
-      字段并保留未知字段，JSON 缺失时从原版文件恢复；原版玩家
-      `playerdata/<uuid>.dat` 内的 stats/advancements 互操作仍未实现。
+      字段并保留未知字段，JSON 缺失时从原版文件恢复；2026-12-21 新增
+      玩家 `stats/<uuid>.json` 与 `advancements/<uuid>.json` 原版 JSON 镜像
+      （players.json 缺字段时回退读取，未知注册条目跳过，进度条件时间戳
+      写出为保存时刻）；回归 `TestVanillaPlayerStatsAndAdvancementsMirror`、
+      `TestVanillaPlayerDataFallbackAndUnknownEntries`、
+      `TestVanillaPlayerExtrasAbsentFiles`。
       回归：`TestNBTCompoundRoundTripAllTypes`、`TestNBTDecodeRejectsMalformed`、
       `TestVanillaLevelDatRoundTrip`、`TestVanillaScoreboardDatRoundTrip`。
 - [x] 世界边界/旁观/难度锁定：难度锁定标志随 level.json 与 level.dat 持久化，

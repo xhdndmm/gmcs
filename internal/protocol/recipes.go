@@ -375,12 +375,12 @@ func ParseRecipeBookChangeSettings(packet []byte) (bookID int32, open, filtering
 }
 
 // EncodePlaceGhostRecipe 编码 Place Ghost Recipe（0x3D）：
-// VarInt 窗口 ID + VarInt 配方显示编号（1.21.11 字段类型经客户端类核对：
-// containerId 为 CONTAINER_ID=VarInt，RecipeDisplayId 为 VarInt）。
-func EncodePlaceGhostRecipe(windowID, displayID int32) []byte {
+// VarInt 窗口 ID + RecipeDisplay 流编码（1.21.11 客户端
+// ClientboundPlaceGhostRecipePacket 的字段是 RecipeDisplay，不是显示编号）。
+func EncodePlaceGhostRecipe(windowID int32, display RecipeDisplay) []byte {
 	packet := AppendVarInt(nil, PlayPacketIDPlaceGhostRecipe)
 	packet = AppendVarInt(packet, windowID)
-	return AppendVarInt(packet, displayID)
+	return appendRecipeDisplay(packet, display)
 }
 
 // ParseRecipeBookSeenRecipe 解析配方书查看记录（0x2E）：配方显示编号。

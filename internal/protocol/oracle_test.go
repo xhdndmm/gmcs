@@ -97,3 +97,207 @@ func TestClientboundOracleRejectsTrailingBytes(t *testing.T) {
 		t.Fatalf("trailing byte was not rejected: %+v", results)
 	}
 }
+
+// TestClientboundOracleAuditSamples 把静态审计表（packet_audit_test.go）中
+// 所有 Play/Configuration 阶段的编码函数示例包送入官方客户端解码器，
+// 覆盖此前仅有字节级 layout 测试的包。默认跳过；设置 GMCS_ORACLE=1 运行。
+func TestClientboundOracleAuditSamples(t *testing.T) {
+	if os.Getenv("GMCS_ORACLE") == "" {
+		t.Skip("set GMCS_ORACLE=1 to run the official client decoder oracle")
+	}
+	if !oracle.Available() {
+		t.Skip("packet oracle unavailable: need GMCS_CLIENT_JAR and GMCS_MINECRAFT_LIBS")
+	}
+	type oracleCase struct {
+		name   string
+		stage  string
+		packet []byte
+	}
+	// ClientOracle 会从客户端 jar 内嵌的 vanilla 数据包加载与官方客户端
+	// 相同的动态注册表，因此 login/configuration/play 全部编码函数都应能
+	// 交给真实 StreamCodec 解码。
+	cases := make([]oracleCase, 0, len(clientboundPackets))
+	for _, entry := range clientboundPackets {
+		switch entry.stage {
+		case packetStageLogin, packetStageConfiguration, packetStagePlay:
+		default:
+			continue
+		}
+		if entry.sample == nil {
+			continue
+		}
+		cases = append(cases, oracleCase{name: entry.encode, stage: entry.stage, packet: entry.sample()})
+	}
+	if len(cases) != len(clientboundPackets) {
+		t.Fatalf("oracle 只收集到 %d 个编码函数，审计表共 %d 行", len(cases), len(clientboundPackets))
+	}
+	oracleCases := make([]oracle.Case, len(cases))
+	for i, c := range cases {
+		oracleCases[i] = oracle.Case{Stage: c.stage, Packet: c.packet}
+	}
+	results, err := oracle.CheckBatch(oracleCases)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed := 0
+	for i, result := range results {
+		if !result.OK || result.Remaining != 0 {
+			failed++
+			t.Errorf("%s: oracle rejected packet: %+v", cases[i].name, result)
+		}
+	}
+	if failed == 0 {
+		t.Logf("official client oracle accepted %d encoders", len(cases))
+	}
+	if len(cases) != 146 {
+		t.Fatalf("oracle 覆盖 %d 个编码函数，期望审计表全部 146 个", len(cases))
+	}
+}
+
+// TestClientboundOracleAuditSamples 覆盖审计表中的全部 146 个编码函数
+// （login / configuration / play，含依赖数据包动态注册表的包）：
+//
+//   EncodeEncryptionRequest
+//   EncodeLoginDisconnect
+//   EncodeLoginSuccess
+//   EncodeLoginSuccessWithProperties
+//   EncodeSetCompression
+//   EncodeAddEntity
+//   EncodeAddEntityWithData
+//   EncodeAnimate
+//   EncodeAwardStatistics
+//   EncodeBlockAction
+//   EncodeBlockChangedAck
+//   EncodeBlockDestruction
+//   EncodeBlockUpdate
+//   EncodeBossBarAdd
+//   EncodeBossBarAddString
+//   EncodeBossBarAddTranslatable
+//   EncodeBossBarHealth
+//   EncodeBossBarProperties
+//   EncodeBossBarRemove
+//   EncodeBossBarStyle
+//   EncodeBossBarTitle
+//   EncodeBrand
+//   EncodeChangeDifficulty
+//   EncodeChunkBatchFinished
+//   EncodeChunkBatchStart
+//   EncodeClearTitles
+//   EncodeCollect
+//   EncodeConfigurationCookieRequest
+//   EncodeConfigurationServerLinks
+//   EncodeContainerClose
+//   EncodeContainerSetContent
+//   EncodeCookieRequest
+//   EncodeDamageEvent
+//   EncodeDeclareCommands
+//   EncodeEntityDestroy
+//   EncodeEntityEvent
+//   EncodeEntityHeadRotation
+//   EncodeEntityMetadataArmadilloState
+//   EncodeEntityMetadataBlockState
+//   EncodeEntityMetadataBool
+//   EncodeEntityMetadataByte
+//   EncodeEntityMetadataComponent
+//   EncodeEntityMetadataDirection
+//   EncodeEntityMetadataFloat
+//   EncodeEntityMetadataFrogVariant
+//   EncodeEntityMetadataHumanoidArm
+//   EncodeEntityMetadataItem
+//   EncodeEntityMetadataItemAt
+//   EncodeEntityMetadataOptionalBlockPos
+//   EncodeEntityMetadataOptionalBlockState
+//   EncodeEntityMetadataOptionalInt
+//   EncodeEntityMetadataOptionalText
+//   EncodeEntityMetadataPaintingVariant
+//   EncodeEntityMetadataPose
+//   EncodeEntityMetadataProfile
+//   EncodeEntityMetadataRegistryHolder
+//   EncodeEntityMetadataSkinParts
+//   EncodeEntityMetadataVarInt
+//   EncodeEntityMetadataVillagerData
+//   EncodeEntityMetadataWeatheringCopperState
+//   EncodeEntityPositionSync
+//   EncodeEntitySoundEffect
+//   EncodeEntityVelocity
+//   EncodeExplosion
+//   EncodeFeatureFlags
+//   EncodeFinishConfiguration
+//   EncodeForgetLevelChunk
+//   EncodeGameEvent
+//   EncodeHurtAnimation
+//   EncodeInitializeWorldBorder
+//   EncodeKeepAlivePlay
+//   EncodeKnownPacks
+//   EncodeLevelParticles
+//   EncodeLoginPlay
+//   EncodeMapItemData
+//   EncodeMerchantOffers
+//   EncodeMountScreenOpen
+//   EncodeMoveVehicle
+//   EncodeMovingPistonBlockEntity
+//   EncodeOpenBook
+//   EncodeOpenScreen
+//   EncodeOpenSignEditor
+//   EncodePing
+//   EncodePlaceGhostRecipe
+//   EncodePlayDisconnect
+//   EncodePlayDisconnectTranslatable
+//   EncodePlayerAbilities
+//   EncodePlayerChatMessage
+//   EncodePlayerCombatKill
+//   EncodePlayerInfoAddPlayer
+//   EncodePlayerInfoChatSession
+//   EncodePlayerInfoRemove
+//   EncodePongResponse
+//   EncodeRecipeBookAdd
+//   EncodeRecipeBookRemove
+//   EncodeRecipeBookSettings
+//   EncodeRegistryData
+//   EncodeRemoveEntities
+//   EncodeRemoveMobEffect
+//   EncodeResetScore
+//   EncodeRespawn
+//   EncodeServerLinks
+//   EncodeSetActionBarText
+//   EncodeSetBorderCenter
+//   EncodeSetBorderLerpSize
+//   EncodeSetBorderSize
+//   EncodeSetBorderWarningDelay
+//   EncodeSetBorderWarningDistance
+//   EncodeSetCamera
+//   EncodeSetCenterChunk
+//   EncodeSetChunkCacheRadius
+//   EncodeSetContainerProperty
+//   EncodeSetContainerSlot
+//   EncodeSetCooldown
+//   EncodeSetCursorItem
+//   EncodeSetDefaultSpawnPosition
+//   EncodeSetDisplayObjective
+//   EncodeSetEntityLink
+//   EncodeSetEquipment
+//   EncodeSetExperience
+//   EncodeSetHeldSlot
+//   EncodeSetObjective
+//   EncodeSetObjectiveWithRenderType
+//   EncodeSetPassengers
+//   EncodeSetPlayerInventory
+//   EncodeSetPlayerTeam
+//   EncodeSetScore
+//   EncodeSetSimulationDistance
+//   EncodeSetSubtitleText
+//   EncodeSetTitleText
+//   EncodeSetTitlesAnimation
+//   EncodeSoundEffect
+//   EncodeStopSound
+//   EncodeSynchronizePlayerPosition
+//   EncodeSystemChat
+//   EncodeSystemChatComponent
+//   EncodeTabCompleteResponse
+//   EncodeTransfer
+//   EncodeUpdateAttributes
+//   EncodeUpdateHealth
+//   EncodeUpdateMobEffect
+//   EncodeUpdateRecipes
+//   EncodeUpdateTime
+//   EncodeWorldEvent

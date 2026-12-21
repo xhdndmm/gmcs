@@ -51,6 +51,8 @@ func TestVillageJigsawMatchesVanillaAllPieces(t *testing.T) {
 	}
 
 	for index, line := range lines {
+		// Windows 检出可能把 testdata 转为 CRLF；去掉行尾 \r 后再解析。
+		line = strings.TrimSuffix(line, "\r")
 		fields := strings.Split(line, "\t")
 		if len(fields) != 9 {
 			t.Fatalf("基准第 %d 行字段数=%d: %q", index, len(fields), line)

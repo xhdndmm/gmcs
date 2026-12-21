@@ -416,6 +416,17 @@ type mobRecord struct {
 	// MooshroomVariant 是哞菇变体（0 red、1 brown）。
 	AxolotlVariant   uint8 `json:"axolotl_variant,omitempty"`
 	MooshroomVariant uint8 `json:"mooshroom_variant,omitempty"`
+	// 1.21.11 物种变体（指针区分“未保存”与合法的 0 值）；旧存档缺省
+	// 按各物种默认变体恢复（见 mob_variants.go）。
+	CowVariant       *uint8 `json:"cow_variant,omitempty"`
+	PigVariant       *uint8 `json:"pig_variant,omitempty"`
+	ChickenVariant   *uint8 `json:"chicken_variant,omitempty"`
+	CatVariant       *uint8 `json:"cat_variant,omitempty"`
+	WolfVariant      *uint8 `json:"wolf_variant,omitempty"`
+	WolfSoundVariant *uint8 `json:"wolf_sound_variant,omitempty"`
+	RabbitVariant    *uint8 `json:"rabbit_variant,omitempty"`
+	ParrotVariant    *uint8 `json:"parrot_variant,omitempty"`
+	SheepColor       *uint8 `json:"sheep_color,omitempty"`
 	// PandaVariant/PandaHiddenVariant 是熊猫主基因与隐藏基因（0–6）。
 	// 旧存档缺少隐藏基因时按 normal(0) 恢复。
 	PandaVariant       uint8 `json:"panda_variant,omitempty"`
@@ -759,6 +770,15 @@ func (s *Server) saveEntities() error {
 			FrogVariant:                m.FrogVariant,
 			AxolotlVariant:             m.AxolotlVariant,
 			MooshroomVariant:           m.MooshroomVariant,
+			CowVariant:                 uint8Ptr(m.CowVariant),
+			PigVariant:                 uint8Ptr(m.PigVariant),
+			ChickenVariant:             uint8Ptr(m.ChickenVariant),
+			CatVariant:                 uint8Ptr(m.CatVariant),
+			WolfVariant:                uint8Ptr(m.WolfVariant),
+			WolfSoundVariant:           uint8Ptr(m.WolfSoundVariant),
+			RabbitVariant:              uint8Ptr(m.RabbitVariant),
+			ParrotVariant:              uint8Ptr(m.ParrotVariant),
+			SheepColor:                 uint8Ptr(m.SheepColor),
 			PandaVariant:               m.PandaVariant,
 			PandaHiddenVariant:         m.PandaHiddenVariant,
 			CarriedBlockStateID:        m.CarriedBlock,
@@ -1317,6 +1337,52 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		}
 		if kind == mobMooshroom {
 			m.MooshroomVariant = min(record.MooshroomVariant, uint8(1))
+		}
+		switch kind {
+		case mobCow:
+			m.CowVariant = cowVariantTemperate
+			if record.CowVariant != nil && *record.CowVariant < cowVariantCount {
+				m.CowVariant = *record.CowVariant
+			}
+		case mobPig:
+			m.PigVariant = pigVariantTemperate
+			if record.PigVariant != nil && *record.PigVariant < pigVariantCount {
+				m.PigVariant = *record.PigVariant
+			}
+		case mobChicken:
+			m.ChickenVariant = chickenVariantTemperate
+			if record.ChickenVariant != nil && *record.ChickenVariant < chickenVariantCount {
+				m.ChickenVariant = *record.ChickenVariant
+			}
+		case mobCat:
+			m.CatVariant = catVariantBlack
+			if record.CatVariant != nil && *record.CatVariant < catVariantCount {
+				m.CatVariant = *record.CatVariant
+			}
+		case mobWolf:
+			m.WolfVariant = wolfVariantPale
+			if record.WolfVariant != nil && *record.WolfVariant < wolfVariantCount {
+				m.WolfVariant = *record.WolfVariant
+			}
+			m.WolfSoundVariant = wolfSoundVariantClassic
+			if record.WolfSoundVariant != nil && *record.WolfSoundVariant < wolfSoundVariantCount {
+				m.WolfSoundVariant = *record.WolfSoundVariant
+			}
+		case mobRabbit:
+			m.RabbitVariant = rabbitVariantBrown
+			if record.RabbitVariant != nil && validRabbitVariant(*record.RabbitVariant) {
+				m.RabbitVariant = *record.RabbitVariant
+			}
+		case mobParrot:
+			m.ParrotVariant = parrotVariantRedBlue
+			if record.ParrotVariant != nil && *record.ParrotVariant < parrotVariantCount {
+				m.ParrotVariant = *record.ParrotVariant
+			}
+		case mobSheep:
+			m.SheepColor = sheepColorWhite
+			if record.SheepColor != nil && *record.SheepColor < sheepColorCount {
+				m.SheepColor = *record.SheepColor
+			}
 		}
 		for _, stored := range record.Equipment {
 			if stored.Slot < 0 || stored.Slot >= protocol.EquipmentSlotCount || stored.Count <= 0 {

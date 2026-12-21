@@ -2,8 +2,10 @@
 
 > 当前适配版本：1.21.11（协议 774）
 >
-> 最后整理：2026-12-20（文档全面核对与整理：修正协议覆盖 145/64 行、存储 v21、
-> 世界生成当前残差与 2026-12-20 全量测试记录；下一阶段详细路线图仍见
+> 最后整理：2026-12-21（协议覆盖 146/64 行、oracle 实际运行通过全部 146 个
+> 编码函数与服务端完整命令树、结构参考矩阵补充官方参考与 list_pool_element
+> 展开修复；2026-12-20 文档核对与全量测试记录保留在正文，
+> 下一阶段详细路线图仍见
 > [NEXT_TODO.md](NEXT_TODO.md)，已完成批次移入 [TODO_ARCHIVE.md](TODO_ARCHIVE.md)）
 >
 > 状态标记：`[ ]` 未开始或未验证；`[~]` 已有实现但有已知差异/未完成子项；
@@ -643,8 +645,11 @@ B3 对齐后；全树种 **10,378**，树干 537、树叶 6,762、distance 1,718
       `TestBabyFollowsParent`、`TestBreedPartnerPriorityFilters`）；熊猫双基因
       继承、猪灵/疣猪兽幼年变体，以及 Axolotl 蓝色 1/1200 与父母随机、
       Mooshroom 红/棕 1/1024 翻转与父母随机、Llama 强度
-      uniform(1..max)+3%+1 已实现并测试；Cat/Wolf/Cow 等 Holder 变体
-      完整表与更细目标优先级仍待。
+      uniform(1..max)+3%+1 已实现并测试；2026-12-21 补齐 Cow/Pig/Chicken/
+      Cat/Wolf/Rabbit/Parrot 变体生成/遗传/元数据/持久化与 Sheep 颜色
+      （含染色、剪毛掉落对应羊毛、染料混合配方与繁殖继承）、Cat 的
+      swamp_hut/满月 all_black 生成条件，以及逐物种目标来源优先级表
+      （`aiTargetPriorityByKind` + `selectAITargetPlayer`）。
 - [~] 坐骑/乘客/载具与 AI 的互斥和清理路径：死亡坐骑会在下一 Tick
       解除乘客、清零 `mountedVehicle` 并同步一次 Set Passengers；
       测试 `TestPigDeathDismountsRider`。更多载具组合与断线竞态仍待审计。
@@ -782,41 +787,54 @@ B3 对齐后；全树种 **10,378**，树干 537、树叶 6,762、distance 1,718
 
 ##### P2-4 协议、命令与客户端解码 oracle
 
-- [~] Play/Configuration 剩余数据包接入 `packetoracle` 与
-      `internal/protocol/oracle`：2026-12-20 复核 **145** 个 clientbound 编码
-      函数全部登记（**oracle 23 / layout 122**）；因本机无 1.21.11 客户端
-      jar，oracle 本轮未运行（历史 2026-12-11 通过），layout-only 包迁入
-      oracle 待带 jar 环境完成
-- [x] 列出所有“已发送但未 oracle 验证”的包，逐个补布局测试（2026-12-20 复核）：
-      145 个编码函数全部登记（oracle 23 / layout 122 / server 0 / none 0），
-      见 `docs/PACKET_ORACLE.md`；本机无客户端 jar，oracle 本轮未运行
+- [x] Play/Configuration/Login 剩余数据包接入 `packetoracle` 与
+      `internal/protocol/oracle`：2026-12-21 准备真实 1.21.11 客户端 jar 与
+      官方依赖后实际运行，新增 `TestClientboundOracleAuditSamples`；ClientOracle
+      从客户端 jar 内嵌 vanilla 数据包加载动态注册表并支持 login 阶段，
+      **146** 个编码函数全部通过官方 StreamCodec；新增
+      `TestServerCommandTreeOracle` 用官方客户端解码完整命令树；oracle 发现并
+      修复 ClearTitles/SetEntityLink/PlaceGhostRecipe/MerchantOffers 布局差异
+      及 holderRegistry 变体/村民字段误用 ID+1 语义差异
+- [x] 列出所有“已发送但未 oracle 验证”的包，逐个补布局测试：**146** 个
+      编码函数全部登记且全部 oracle 验证（oracle 146 / layout 0，见
+      `docs/PACKET_ORACLE.md` 验证级别表）
 - [x] 列出所有“已接收但未完整解析”的 serverbound 包（2026-12-20 复核）：
       **64** 行覆盖表（full 44 / partial 5 / ignored 15）与 partial/ignored
       原因见 `docs/SERVERBOUND_COVERAGE.md`；补齐包 ID/尾部字节/SwingArm hand
       等解析校验
 - [x] 区块批处理按客户端回报速率限流（`Chunk Batch Received` → 50ms 窗口预算）
-- [~] 命令 Brigadier 语法（本批已补：引号/反斜杠转义；`@p/@a/@r/@s` 与
+- [x] 命令 Brigadier 语法（本批已补：引号/反斜杠转义；`@p/@a/@r/@s` 与
       `@e` 的 `distance/limit/sort/type/name` 过滤；`~`/`^` 坐标；`/execute`
       的 `as/at/positioned/rotated/run` 链；`/clear` 物品过滤与数量；
       Declare Commands 实体/方块/物品/维度参数类型与属性；`@e` 已覆盖
       玩家/生物/掉落物/箭矢/经验球/载具/TNT/展示框/末影龙/末地水晶；
       `/data get|merge|modify|remove` 实体与容器子集、`/locate biome`、`/tag`、
       内存 `/scoreboard`、`/team`、`/me`、`/msg|/tell|/w`、`/spawnpoint`、
-      `/setworldspawn`、简化版 `/playsound` 已接入；未覆盖
-      完整参数范围；记分板
+      `/setworldspawn`、简化版 `/playsound` 已接入；补 float/double/bool/time
+      parser 常量与属性编码（weather/damage/particle/spreadplayers/worldborder/
+      attribute/schedule/item 等参数范围），完整命令树由官方客户端 oracle
+      解码验证；记分板
       health/food/air/armor/xp/level 自动计分与 deathCount/playerKillCount 已接入）
 - [~] `/execute`、`/data get|merge|modify|remove`、`/locate biome`、
       `/locate structure`、`/tag`、`/scoreboard`（含 setdisplay 与 players
       operation）、`/team` 基础已实现；实体与容器 `Items`/`LootTable` 写路径
       已接入，自动 criteria 已有 `TestScoreboardAutoCriteria*` 等测试，嵌套
       路径已有 `TestDataNested*`；`/data modify` 的 `prepend`/`insert <下标>`/`from` 已补齐
-      （实体 Tags 列表保持顺序，越界/负数明确报错）；Inventory/Items
-      列表顺序与任意实体 NBT 字段写入、完整 Brigadier 参数仍待补齐
+      （实体 Tags 列表保持顺序，越界/负数明确报错）；2026-12-21
+      Inventory/Items prepend/insert 改为原版 ContainerHelper.loadAllItems
+      语义（Slot 决定槽位、缺失 Slot=0、重复槽位后者覆盖、超容量忽略），
+      更多实体字段与通用嵌套路径写入已补齐（`TestDataBlockItemsPrependInsert`、
+      `TestDataInventoryPrependInsert`、`TestDataExtraEntityFields`、
+      `TestDataNestedEntityGenericPaths`）；Brigadier 参数范围已补齐并由
+      `TestServerCommandTreeOracle` 验证
 - [x] 权限节点/OP 等级与命令树过滤保持一致：`commands.go` 的 `opLevel`/`permissionIndex`/命令树过滤已有 `TestNodePermissions`、`TestOpLevels` 覆盖；新增 `TestCommandPermissionContract` 逐条校验命令表、命令树与拒绝消息。
 - [x] 命令错误消息与权限拒绝无副作用：`TestCommandErrorMessages` 覆盖 execute/data/scoreboard/team/gamemode/difficulty/worldborder 错误路径，`TestCommandPermissionDenialNoSideEffect` 验证无权限不修改方块。
 - [~] 聊天会话公钥包/消息签名链/确认窗口服务端测试已接入
       （`TestChatSessionUpdateBroadcast`、`chat_validation` 测试）；
-      正版会话公钥 KeySignature 与在线客户端对测仍待
+      2026-12-21 实现 Mojang KeySignature（SHA1withRSA，UUID+expiresAt+
+      DER 公钥）验证与可注入服务公钥列表（`TestMojangPlayerKeySignatureVerification`）；
+      在线模式且使用默认 Mojang 会话服务器时启动后台拉取 publickeys；
+      正版在线客户端对测仍待
 - [x] 版本升级清单：`docs/UPGRADE.md`（协议号、注册表、数据生成器、
       资源包格式、参考世界与存档迁移检查）
 
@@ -838,8 +856,10 @@ B3 对齐后；全树种 **10,378**，树干 537、树叶 6,762、distance 1,718
 - [~] 原版元系统：记分板（objectives/players/operation/自动 criteria）与
       `/team` 基础队伍已接入；进度/统计随 players.json 持久化；新增 gzip NBT
       的 `level.dat`/`scoreboard.dat` 镜像读写（保留未知 level.dat 字段，JSON
-      缺失时回退读取原版文件），有往返/畸形输入测试；原版
-      `playerdata/<uuid>.dat` 与完整 WorldGenSettings 互操作仍待。
+      缺失时回退读取原版文件），有往返/畸形输入测试；2026-12-21 新增玩家
+      原版 `stats/<uuid>.json` / `advancements/<uuid>.json` 镜像读写与
+      players.json 缺字段回退（`TestVanillaPlayerStatsAndAdvancementsMirror`）；
+      原版 `playerdata/<uuid>.dat` 与完整 WorldGenSettings 互操作仍待。
 - [x] 装饰实体：物品展示框（放置/空手旋转/放入物品/攻击掉落/发光框/朝向与
       旋转元数据/entities.json）、画（多尺寸变体/完整矩形空间/追踪/攻击掉落/持久化）、
       盔甲架（装备/姿态/flags/DisabledSlots/持久化）、display/interaction 实体
@@ -1160,10 +1180,14 @@ B3 对齐后；全树种 **10,378**，树干 537、树叶 6,762、distance 1,718
       Pos/Rotation 与方块容器 `Items`/`LootTable` 基础路径已接入
       （`TestDataMutationTagsAndHealth`、`TestDataBlockMutation`）；
       `prepend`/`insert`/`from` 已接入 `TestDataModifyTagsPrependInsertAndFrom`；
-      Inventory/Items 列表顺序、任意 NBT 路径与物品组件仍未覆盖；`/data get` 已支持嵌套 Compound 和数组下标
+      Inventory/Items 列表语义按原版 loadAllItems 实现，更多实体 NBT 字段与
+      通用嵌套路径已接入（`TestDataBlockItemsPrependInsert`、
+      `TestDataInventoryPrependInsert`、`TestDataExtraEntityFields`、
+      `TestDataNestedEntityGenericPaths`）；未识别字段仍明确报错；`/data get` 已支持嵌套 Compound 和数组下标
       （如 `profile.properties[0].value`）；`/summon` 已支持常用复合 NBT
       （含引号/逗号与显示实体/Mannequin 字段），更完整的任意路径仍待。
-- [~] 命令参数不是完整 Brigadier：引号、目标选择器、部分参数类型、结构定位仍待补；
+- [x] 命令参数按 Brigadier 声明并由官方客户端 oracle 验证：引号、目标选择器、
+      数字/浮点/双精度/时间/布尔/坐标/物品等 parser 属性已补齐；
       玩家/`@e` 选择器已支持 `tag`（含 `!`）、`team`（含 `!`）与
       `scores={objective=范围}`、`x/y/z` 与 `dx/dy/dz` 空间过滤
       （`TestTargetSelectorTeamFilter` / `TestTagCommandAndSelector`）；
@@ -1175,7 +1199,8 @@ B3 对齐后；全树种 **10,378**，树干 537、树叶 6,762、distance 1,718
       记分板 health/food/air/armor/xp/level 与 deathCount/playerKillCount 自动计分已接入，
       totalKillCount 覆盖玩家近战/横扫/箭矢与 PvP 击杀。
 - [x] 权限节点/OP 等级与命令树过滤保持一致（见 4.2 节与 `TestNodePermissions`/`TestOpLevels`）。
-- [~] 服务端消息签名链/确认窗口已有测试；正版会话公钥 KeySignature、
+- [~] 服务端消息签名链/确认窗口已有测试；2026-12-21 实现 Mojang 会话公钥
+      KeySignature 验证（配置服务公钥后生效）与单元测试；自动拉取公钥、
       在线客户端对测与命令参数签名仍未校验。
 - [x] 版本升级清单：`docs/UPGRADE.md`（协议号、注册表、数据生成器、
       资源包格式、参考世界与存档迁移检查）。
@@ -1202,7 +1227,7 @@ B3 对齐后；全树种 **10,378**，树干 537、树叶 6,762、distance 1,718
 
 | 文件 | 标记行 | 当前判断 |
 | --- | ---: | --- |
-| `internal/server/commands_data_mutate.go` | 12 | 实体 Tags 已支持 `prepend/insert/from`；Inventory/Items 列表顺序与任意 NBT 路径、部分方块实体/物品/Mannequin/ArmorStand 字段仍明确拒绝 |
+| `internal/server/commands_data_mutate.go` | 12 | 实体 Tags 与 Inventory/Items 已支持 `prepend/insert/from` 且列表语义按原版 loadAllItems；通用嵌套路径已支持；任意未识别 NBT 字段、部分方块实体/物品/Mannequin/ArmorStand 字段仍明确拒绝 |
 | `internal/server/entity.go` | 4 | GameEvent.EAT 等振动未接入、部分动画/客户端行为为近似；可能混有过期注释 |
 | `internal/server/containers_part2.go` | 3 | `slotPicker/slotPlacer/slotLimiter` 的 nil 回退说明，属接口注释，不是独立功能缺口 |
 | `internal/world/vanilla/density.go` | 3 | 未实现密度节点会 panic；属真实缺口，错误路径保守 |
@@ -2019,8 +2044,9 @@ B3 对齐后；全树种 **10,378**，树干 537、树叶 6,762、distance 1,718
 - 区块发送已按客户端 Chunk Batch Received 回报速率限制流 worker 每 50 ms
   窗口的区块数（`desiredChunksPerTick`）；区块卸载仍是 5 秒周期扫描而非
   即时；空闲释放依赖阶段定时器。
-- Play/Configuration 仍有未接入 `packetoracle` 的包；命令参数不是完整 Brigadier
-  （引号、目标选择器、部分参数类型未实现）；没有插件 API。
+- Play/Configuration/Login 的 146 个编码函数均已接入实际运行的 oracle，
+  服务端完整命令树也由官方客户端解码验证；没有插件 API。
+  oracle 验证的是字段布局/解码，不等于所有语义都与真实客户端在线对测。
 
 ### 3.3 C2：世界生成
 

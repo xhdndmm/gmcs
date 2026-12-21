@@ -56,6 +56,17 @@ func NewVanillaDimensionGenerator(dimension Dimension, settingName string, seed 
 	return generator, nil
 }
 
+// StructureContainsAt 实现 world.StructureQuerier：使用池化 Router 会话查询
+// 指定结构的片段包围盒，避免与区块生成 session 共享可变缓存。
+func (g *VanillaGenerator) StructureContainsAt(structureName string, x, z int) bool {
+	if g == nil || g.base == nil {
+		return false
+	}
+	session := g.pool.Get().(*vanilla.Router)
+	defer g.pool.Put(session)
+	return session.StructureContainsAt(structureName, x, z)
+}
+
 // ReleaseCaches 释放生成器在空闲时可丢弃的跨区块缓存。玩家重新加入后
 // 生成器仍可正常使用；此方法只清缓存，不改变方块数据。
 func (g *VanillaGenerator) ReleaseCaches() {

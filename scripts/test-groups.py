@@ -210,6 +210,7 @@ SUITES: dict[str, dict[str, object]] = {
                     "session",
                     "skin",
                     "vanilla_storage",
+                    "vanilla_player",
                     "sunburn",
                     "tick",
                     "weather",
