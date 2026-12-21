@@ -120,6 +120,7 @@ func TestClientboundOracleAuditSamples(t *testing.T) {
 		"EncodeDamageEvent":                   true,
 		"EncodeEntityMetadataFrogVariant":     true,
 		"EncodeEntityMetadataPaintingVariant": true,
+		"EncodeEntityMetadataRegistryHolder":  true,
 		"EncodeLoginPlay":                     true,
 		"EncodePlayerChatMessage":             true,
 		"EncodeRespawn":                       true,

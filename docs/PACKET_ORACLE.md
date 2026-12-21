@@ -6,8 +6,8 @@
 不代表客户端不能接收该包。`world.*` 表示编码函数位于 `internal/world`。
 本表已于 2026-12-08 按 HEAD `7a78585` + 本地修复核对；2026-12-21 使用
 真实 1.21.11 客户端 jar 运行 `TestClientboundOracleAuditSamples`，通过官方
-StreamCodec 校验 **132** 个编码函数，其余 **11** 个仅有字节级 layout 测试
-（5 个 login 阶段 oracle 未实现，6 个依赖数据包动态注册表）。级别与测试名
+StreamCodec 校验 **132** 个编码函数，其余 **12** 个仅有字节级 layout 测试
+（5 个 login 阶段 oracle 未实现，7 个依赖数据包动态注册表）。级别与测试名
 见下文“验证级别与测试覆盖”。
 
 显示实体 `Set Entity Data`（Play 0x61）的字段索引由
@@ -228,7 +228,7 @@ registry-holder serializer 30（线上索引为 registry index + 1）；
 ## 验证级别与测试覆盖
 
 本节逐项列出 `internal/protocol` 全部 **143** 个导出 `Encode*` 编码函数的验证
-级别与测试依据（2026-12-21 更新：oracle 132 / layout 11 / server 0 / none 0）。唯一数据来源是 `internal/protocol/packet_audit_test.go` 的
+级别与测试依据（2026-12-21 更新：oracle 132 / layout 12 / server 0 / none 0）。唯一数据来源是 `internal/protocol/packet_audit_test.go` 的
 `clientboundPackets` 表：
 
 - `TestClientboundPacketAuditCoversAllEncoders` 用 `go/ast` 扫描本包非测试文件，
@@ -434,12 +434,13 @@ int16/int32/int64 定长大端、optional 缺失/存在、UUID 16 字节二进�
 - `EncodeMerchantOffers` 的 ItemCost 物品是 Holder（注册表 ID + 1），
   组件期望列表只有一个 VarInt（原实现多写了一个 removed 计数）。
 
-以下 6 个编码函数的示例当前由 oracle 跳过：官方 `ClientOracle` 只初始化
+以下 7 个编码函数的示例当前由 oracle 跳过：官方 `ClientOracle` 只初始化
 `BuiltInRegistries`，未加载数据包动态注册表（`dimension_type`、
-`chat_type`、`damage_type`、`frog_variant`、`painting_variant`），解码这些包会
-报 `Missing registry`；它们仍由字节级 layout 测试与官方类映射核对覆盖：
-`EncodeDamageEvent`、`EncodeEntityMetadataFrogVariant`、
-`EncodeEntityMetadataPaintingVariant`、`EncodeLoginPlay`、
+`chat_type`、`damage_type`、`frog_variant`、`painting_variant`、
+`cow_variant` 等），解码这些包会报 `Missing registry`；它们仍由字节级
+layout 测试与官方类映射核对覆盖：`EncodeDamageEvent`、
+`EncodeEntityMetadataFrogVariant`、`EncodeEntityMetadataPaintingVariant`、
+`EncodeEntityMetadataRegistryHolder`、`EncodeLoginPlay`、
 `EncodePlayerChatMessage`、`EncodeRespawn`。
 
 ## 运行方式

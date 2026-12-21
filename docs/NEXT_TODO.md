@@ -339,8 +339,8 @@
 - [x] 把更多 layout-only 包迁入 `packetoracle` 并实际运行 oracle：
       2026-12-21 下载/准备 1.21.11 客户端 jar 与官方依赖库，新增
       `TestClientboundOracleAuditSamples`，官方客户端 StreamCodec 实际通过
-      134 个编码函数（其中 132 个有静态 oracle 标记）；6 个依赖动态注册表的
-      包因 ClientOracle 未加载数据包注册表而跳过、5 个 login 包 oracle 未支持。
+      134 个编码函数（其中 132 个有静态 oracle 标记）；7 个依赖动态注册表的
+      编码函数因 ClientOracle 未加载数据包注册表而跳过、5 个 login 包 oracle 未支持。
       同时修复 oracle 发现的真实布局差异：ClearTitles resetTimes、
       SetEntityLink 定长 int32、PlaceGhostRecipe RecipeDisplay、MerchantOffers
       ItemCost Holder/组件列表；证据记录在 docs/PACKET_ORACLE.md。
