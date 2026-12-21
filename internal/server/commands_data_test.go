@@ -325,8 +325,11 @@ func TestDataModifyTagsPrependInsertAndFrom(t *testing.T) {
 	}
 	buffer.Reset()
 	instance.handleCommand(player, `/data modify entity @s Inventory prepend {Slot:0b,id:"minecraft:stone",count:1}`)
-	if output := sessionOutputText(t, buffer.Bytes()); !strings.Contains(output, "暂不支持") {
-		t.Fatalf("Inventory prepend should be rejected clearly: %q", output)
+	if output := sessionOutputText(t, buffer.Bytes()); !strings.Contains(output, "已修改") {
+		t.Fatalf("Inventory prepend should succeed: %q", output)
+	}
+	if got := player.inventory.Get(0); got.Count != 1 {
+		t.Fatalf("Inventory prepend result = %+v, want stone x1 at slot 0", got)
 	}
 }
 
