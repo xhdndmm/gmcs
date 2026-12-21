@@ -117,7 +117,7 @@ func (r *Router) placeExtra(chunk *GeneratedChunk, world *featureWorld, random *
 	case "minecraft:end_spike":
 		r.placeEndSpike(chunk, feature.config, x, y, z)
 	case "minecraft:end_gateway":
-		r.placeEndGateway(chunk, random, feature.config, x, y, z)
+		r.placeEndGateway(chunk, world, feature.config, x, y, z)
 	case "minecraft:iceberg":
 		r.placeIceberg(chunk, random, feature.config, x, y, z)
 	case "minecraft:monster_room":

@@ -6,6 +6,7 @@ package vanilla
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"strings"
 )
@@ -76,16 +77,30 @@ func placeTemplateWithWorldProjection(chunk *GeneratedChunk, world templateWorld
 // 传入 nil 即可跳过这项共享流消耗。
 func placeTemplateWithWorldProjectionAnchor(chunk *GeneratedChunk, world templateWorld, template *structureTemplate,
 	originX, originY, originZ int, rotation templateRotation, mirror bool, random *legacyRandom, structureRandom *legacyRandom, projection string, anchor [3]int, placeAir bool) {
+	placeTemplateWithSettings(chunk, world, template, originX, originY, originZ, rotation, mirror, random, structureRandom, projection, anchor, placeAir, nil)
+}
+
+func placeTemplateWithSettings(chunk *GeneratedChunk, world templateWorld, template *structureTemplate,
+	originX, originY, originZ int, rotation templateRotation, mirror bool, random, structureRandom *legacyRandom,
+	projection string, anchor [3]int, placeAir bool, piece *structurePiece) {
 	if world == nil {
 		world = chunk
 	}
 	limits := make(map[int]int)
+	var written, pendingWater [][3]int
+	var placedSources map[[3]int]bool
+	transform := func(pos [3]int) [3]int {
+		if piece != nil && piece.mansionMirrorZ {
+			pos[2] = template.Size[2] - 1 - pos[2]
+		}
+		return transformTemplatePos(pos, template.Size, rotation, mirror)
+	}
 	for _, block := range template.Blocks {
 		if block.State < 0 || block.State >= len(template.Palette) {
 			continue
 		}
 		state := template.Palette[block.State]
-		pos := transformTemplatePos(block.Pos, template.Size, rotation, mirror)
+		pos := transform(block.Pos)
 		x, y, z := originX+pos[0], originY+pos[1], originZ+pos[2]
 		if state.Name == "minecraft:jigsaw" {
 			// 原版设置中 JigsawReplacementProcessor 在元素 processor（如
@@ -109,7 +124,9 @@ func placeTemplateWithWorldProjectionAnchor(chunk *GeneratedChunk, world templat
 			continue
 		}
 		if state.Name == "minecraft:structure_block" {
-			placeStructureMarker(chunk, block.NBT, x, y, z, rotation, mirror, random)
+			if piece == nil {
+				placeStructureMarker(chunk, block.NBT, x, y, z, rotation, mirror, random)
+			}
 			continue
 		}
 		if state.Name == "minecraft:structure_void" {
@@ -122,7 +139,30 @@ func placeTemplateWithWorldProjectionAnchor(chunk *GeneratedChunk, world templat
 			top := chunk.baseHeights[(z-chunk.MinZ)*16+(x-chunk.MinX)]
 			y = top + block.Pos[1]
 		}
-		state = rotateSurfaceBlock(state, rotation, mirror)
+		if piece != nil {
+			if !chunk.InRange(x, y, z) {
+				continue
+			}
+			state = rotateMansionBlock(state, rotation, mirror, piece.mansionMirrorZ)
+			placed := [3]int{x, y, z}
+			written = append(written, placed)
+			if templateWaterSource(state) {
+				if placedSources == nil {
+					placedSources = make(map[[3]int]bool)
+				}
+				placedSources[placed] = true
+			} else if state.Properties["waterlogged"] == "false" && !(state.IsWater() || state.IsLava()) {
+				replaced := world.BlockAt(x, y, z)
+				if templateWaterSource(replaced) {
+					state.Properties = maps.Clone(state.Properties)
+					state.Properties["waterlogged"] = "true"
+				} else if replaced.IsWater() {
+					pendingWater = append(pendingWater, placed)
+				}
+			}
+		} else {
+			state = rotateSurfaceBlock(state, rotation, mirror)
+		}
 		chunk.SetBlock(x, y, z, state)
 		if structureRandom != nil && block.NBT != nil &&
 			chunk.InRange(x, y, z) && isRandomizableContainerBlock(state.Name) {
@@ -140,6 +180,30 @@ func placeTemplateWithWorldProjectionAnchor(chunk *GeneratedChunk, world templat
 			chunk.SetBlockEntity(x, y, z, entity)
 		}
 	}
+	if piece != nil {
+		updateTemplateWater(chunk, world, pendingWater, placedSources)
+		// The official pass updates both sides of template boundaries, then
+		// updates the shape of each placed block against its neighbors.
+		for _, pos := range written {
+			x, y, z := pos[0], pos[1], pos[2]
+			for _, d := range [...][3]int{{0, 1, 0}, {0, 0, -1}, {1, 0, 0}, {0, 0, 1}, {-1, 0, 0}, {0, -1, 0}} {
+				refreshTemplateShape(chunk, world, x+d[0], y+d[1], z+d[2])
+			}
+			refreshTemplateShape(chunk, world, x, y, z)
+		}
+		for _, block := range template.Blocks {
+			if block.NBT == nil || block.State < 0 || block.State >= len(template.Palette) ||
+				template.Palette[block.State].Name != "minecraft:structure_block" {
+				continue
+			}
+			pos := transform(block.Pos)
+			if isMansionPiece(*piece) {
+				placeMansionMarker(chunk, block.NBT, originX+pos[0], originY+pos[1], originZ+pos[2], rotation, structureRandom)
+			} else {
+				placeEndCityMarker(chunk, block.NBT, originX+pos[0], originY+pos[1], originZ+pos[2], rotation, structureRandom)
+			}
+		}
+	}
 	// 模板自带的实体（村民/动物等）也转入生成阶段实体列表。服务器目前只
 	// 接管其中的展示框/潜影贝；其他类型保留给后续实体系统扩展。
 	for _, rawEntity := range template.Entities {
@@ -147,7 +211,10 @@ func placeTemplateWithWorldProjectionAnchor(chunk *GeneratedChunk, world templat
 		if !ok {
 			continue
 		}
-		transformed := transformTemplatePos([3]int{int(math.Floor(pos[0])), int(math.Floor(pos[1])), int(math.Floor(pos[2]))}, template.Size, rotation, mirror)
+		transformed := transform([3]int{int(math.Floor(pos[0])), int(math.Floor(pos[1])), int(math.Floor(pos[2]))})
+		if piece != nil && !chunk.InRange(originX+transformed[0], originY+transformed[1], originZ+transformed[2]) {
+			continue
+		}
 		entityType, _ := nbtStringValue(rawEntity["id"])
 		if entityType == "" {
 			continue

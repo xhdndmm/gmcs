@@ -12,8 +12,8 @@ import "encoding/json"
 // spawner/contents/{ranged,slow_ranged,melee,small_melee} 不是独立 JSON 池，
 // 而是这里声明的别名；不解析时刷怪笼连接点会被静默跳过。
 //
-// 随机流近似：原版在 JigsawPlacement 内解析别名；gmcs 在展开队列建立前用
-// 同一条布局随机流解析，保证同一结构起点稳定，但不逐项对拍官方消耗顺序。
+// PoolAliasLookup.create 使用世界种子派生的独立位置随机流。起点位置使用
+// 未经投影、命名锚点偏移和 ground level 调整的 start_height。
 
 type poolAliasBinding struct {
 	Type    string
@@ -111,6 +111,14 @@ func resolveStructurePoolAliases(def structureDefinition, random *legacyRandom) 
 	aliases := make(map[string]string)
 	applyPoolAliasBindings(def.PoolAliases, aliases, random)
 	return aliases
+}
+
+func structurePoolAliasesAt(def structureDefinition, seed int64, pos [3]int) map[string]string {
+	if len(def.PoolAliases) == 0 {
+		return nil
+	}
+	random := newLegacyRandom(seed).ForkPositional().At(pos[0], pos[1], pos[2])
+	return resolveStructurePoolAliases(def, random)
 }
 
 func applyPoolAliasBindings(bindings []poolAliasBinding, aliases map[string]string, random *legacyRandom) {

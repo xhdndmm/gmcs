@@ -89,9 +89,23 @@ func (s *Server) tickGeneratedEntities() {
 				if _, ok := s.mobTypeIDs[mobShulker]; ok {
 					s.addMob(entity.Dim, mobShulker, entity.X, entity.Y, entity.Z)
 				}
+			case "minecraft:elder_guardian":
+				s.addMob(entity.Dim, mobElderGuardian, entity.X, entity.Y, entity.Z)
+			case "minecraft:evoker":
+				s.spawnPersistentStructureMob(entity, mobEvoker)
+			case "minecraft:vindicator":
+				s.spawnPersistentStructureMob(entity, mobVindicator)
+			case "minecraft:allay":
+				s.spawnPersistentStructureMob(entity, mobAllay)
 			}
 		}
 	}
+}
+
+func (s *Server) spawnPersistentStructureMob(entity world.PendingEntity, kind mobKind) {
+	s.addMobSpawnConfigured(entity.Dim, kind, entity.X, entity.Y, entity.Z, 0, false, func(m *mob) {
+		m.PersistenceRequired = true
+	})
 }
 
 func (s *Server) spawnGeneratedFrame(entity world.PendingEntity) {

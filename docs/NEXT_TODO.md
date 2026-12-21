@@ -168,8 +168,8 @@
 历史隔离参考为 `1,735 / 1,572,864`。在 `(-136,73)` 的新官方快照和当前 gmcs
 中，村庄均有 174 个片段。[`STRUCTURE_MATRIX.md`](STRUCTURE_MATRIX.md) 记录本次布局校验与剩余差异。
 
-关闭群系地物、雕刻器和矿脉的冻结刻隔离参考为 13 / 1,572,864（Beardifier 开启），
-8,607 / 1,572,864（关闭）。
+关闭群系地物、雕刻器和矿脉的冻结刻隔离参考为 2 / 1,572,864（Beardifier 开启），
+8,597 / 1,572,864（关闭）。
 
 - [x] 按反编译复刻原版 jigsaw 碰撞/重叠语义与片段展开顺序；
       官方 174 片段的全量模板名/位置/BB 尺寸/rotation 已逐项一致
@@ -181,23 +181,25 @@
 - [x] 结构片段包围盒使用原版 1/4 方块精度自由空间（`jigsawFreeSpace`），
       `list_pool_element` 包围盒取全部子元素并集、连接点取首个子元素，
       不再把列表元素当空模板近似。
-- [x] 建立结构家族参考矩阵并补充官方参考：村庄、矿洞、海底神殿、
-      林地府邸、试炼密室、下界要塞、末地城等已登记参考世界/区域/残差；
-      海底神殿与林地府邸由官方 1.21.11 服务器生成 seed 4321 参考后
-      以结构方块集合对拍，见 `docs/STRUCTURE_MATRIX.md`。
-- [x] 对比启用/禁用 Beardifier：村庄隔离参考开启 13 / 关闭 8,607
+- [x] 为海底神殿、林地府邸和末地城实现原版布局生成。新增神殿方块集合、府邸
+      565 片段与完整包围盒、末地城 41 片段及选中方块名的回归。
+- [x] 扩充官方参考矩阵，登记远古城市、堡垒遗迹、要塞、末地城、试炼密室、
+      下界要塞和矿洞的窗口、筛选列表及残差，补充折跃门命令放置参考。
+- [x] 对比启用/禁用 Beardifier：村庄隔离参考开启 2 / 关闭 8,597
       （1,572,864 方块），见 `docs/STRUCTURE_MATRIX.md`。
 - [~] 对齐 `StructureStart.placeInChunk` 共享随机流：只对与当前区块相交的
       片段执行；模板内当前区块带 NBT 的 `RandomizableContainer` 按模板顺序
       消耗一次 `nextLong`（LootTableSeed），修复后续 FeaturePoolElement
       随机流错位。回归：
       `TestTemplateSharedRandomConsumesRandomizableContainerOnce`、
-      `TestPlaceStructurePiecesSkipsNonIntersectingPieceSharedRandom`；官方
-      隔离参考 13 处残差需用最新代码复跑确认，尚未重跑。
+      `TestPlaceStructurePiecesSkipsNonIntersectingPieceSharedRandom`；最新官方
+      隔离参考复跑为 2 处 flower_plain 差异，其中一处涉及跨区块写入。
 - [x] 结构内容覆盖：processor、模板方块实体、战利品表、刷怪笼、告示牌由
       `TestStructureContentCoverage*` 与 `TestStructureFamilyContentCoverage` 覆盖。
 
-**验收**：村庄 16 区块残差显著下降并最终为 0；每个结构家族至少一个官方参考。
+**当前验收结果**：村庄 16 区块残差降至 2。海底神殿、末地城、堡垒遗迹、试炼密室和
+下界要塞的筛选集合在对应样本内无残差。府邸包围盒仍有 309 个状态差异，远古城市仍有
+781 个筛选集合差异，要塞和矿洞仍需精确化。
 
 #### B5. 基础地形、雕刻器与单地物参考
 
@@ -421,9 +423,8 @@
       回归：`TestStructureFamilyContentCoverage`。
 - [x] 海底神殿/林地府邸官方逐方块参考与布局精确化：已用官方 1.21.11
       服务器生成 seed 4321 参考世界（海底神殿 `(-288,-288)`、林地府邸
-      `(-1840,2800)`）并加入 `docs/STRUCTURE_MATRIX.md`；对结构方块集合
-      对拍记录当前残差（海底神殿 15,484 / 4,816,896、林地府邸
-      83,329 / 7,569,408），并修复 `list_pool_element`（掠夺者前哨站
+      `(-1840,2800)`）并加入 `docs/STRUCTURE_MATRIX.md`。海底神殿筛选集合残差为
+      0 / 4,816,896，林地府邸完整 BB 状态残差为 309 / 149,389。另修复 `list_pool_element`（掠夺者前哨站
       瞭望塔）解析与子模板放置（`TestListPoolElementChildrenMaterializeAndPlace`）。
 - [x] 村民职业经济表：13 个职业 1–5 级报价池（2–5 级每级 2 条）、
       升级即时解锁新报价、双购买物报价支持、售罄安排补货与到期重置；
@@ -609,7 +610,7 @@
 2. **A4/A5**：记录四个视距的区块流送指标，补 2 小时 soak 的 RSS/goroutine/
    tick 曲线。
 3. **B5**：定位含水层边界 water→air（纯地形 16 / cave 16-20），恢复 0 残差。
-4. **B4**：按共享随机流顺序收敛村庄隔离参考 13 处差异，并扩展结构家族参考矩阵。
+4. **B4**：继续收敛村庄剩余 2 处 flower_plain 差异，精确化要塞和矿洞布局，并扩展结构家族参考矩阵。
 5. **B3**：继续核对森林跨区块树冠冲突/执行顺序（当前橡木/白桦 7,165）。
 6. **B1**：复跑完整 4096×4096 主世界与下界报告，更新全局数字。
 7. **C4**：带 1.21.11 客户端 jar 运行 packet oracle，推进 layout-only 包迁移。

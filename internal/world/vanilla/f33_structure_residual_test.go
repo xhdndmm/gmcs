@@ -6,6 +6,8 @@ package vanilla
 
 import (
 	"encoding/json"
+	"fmt"
+	"os"
 	"strings"
 	"testing"
 )
@@ -43,127 +45,45 @@ func f33StructRotRemovedBlocks(template *structureTemplate, integrity float32,
 	return removed
 }
 
-// TestF33StructMansionCorridorAndStairs 校验林地府邸在官方 1x1 房间网格外
-// 接入 corridor_floor 走廊、1x2_*_stairs 楼梯、entrance 入口与二层房间，
-// 并用空气覆盖层开门洞。原版依据：WoodlandMansionPieces 使用这些官方
-// 模板连接房间/走廊/楼梯；这里锁定近似布局的结构约束（一层 9 个 8 高房间、
-// 二层 9 个 11 高房间、16 格外圈走廊、一座外挂楼梯），不声称与原版递归
-// 5×5 布局或三层/屋顶一致。
+// TestF33StructMansionCorridorAndStairs checks the full ordered official
+// 1.21.11 start from seed 4321, chunk (-115,175).
 func TestF33StructMansionCorridorAndStairs(t *testing.T) {
 	runtime, err := loadStructureRuntime()
 	if err != nil {
 		t.Fatal(err)
 	}
+	raw, err := os.ReadFile("testdata/mansion_4321_-115_175_pieces.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) != 565 {
+		t.Fatalf("official fixture has %d pieces, want 565", len(lines))
+	}
 	router := mustRouter(t, 4321)
-	start := runtime.buildWoodlandMansion(4321, 0, 0, router)
-	if start == nil {
-		t.Fatal("林地府邸未生成")
-	}
-	const (
-		roomStride = 7
-		baseX      = 8
-		baseZ      = 8
-	)
-	baseY := runtime.projectStartHeight(router, "WORLD_SURFACE_WG", baseX, baseZ)
-	groundRooms, upperRooms, corridors, stairs, entrances, doorBlocks := 0, 0, 0, 0, 0, 0
-	groundCells := make(map[[2]int]bool)
-	var templatePieces []structurePiece
-	for _, piece := range start.pieces {
-		if piece.template != nil {
-			templatePieces = append(templatePieces, piece)
+	for attempt := 0; attempt < 2; attempt++ {
+		start := runtime.buildWoodlandMansion(4321, -115, 175, router)
+		if start == nil {
+			t.Fatal("mansion start missing")
 		}
-		switch {
-		case strings.HasPrefix(piece.name, "minecraft:woodland_mansion/1x1_b"):
-			upperRooms++
-			if piece.origin[1] != baseY+8 {
-				t.Fatalf("二层房间 %q origin.y=%d, want %d", piece.name, piece.origin[1], baseY+8)
-			}
-			if piece.template == nil || piece.template.Size[1] != 11 {
-				t.Fatalf("二层房间 %q 应使用 11 高 1x1_b* 模板", piece.name)
-			}
-		case strings.HasPrefix(piece.name, "minecraft:woodland_mansion/1x1_"):
-			groundRooms++
-			if piece.origin[1] != baseY {
-				t.Fatalf("一层房间 %q origin.y=%d, want %d", piece.name, piece.origin[1], baseY)
-			}
-			if piece.template == nil || piece.template.Size[1] != 8 {
-				t.Fatalf("一层房间 %q 应使用 8 高 1x1_a*/1x1_as* 模板", piece.name)
-			}
-			dx, dz := piece.origin[0]-baseX, piece.origin[2]-baseZ
-			if dx%roomStride != 0 || dz%roomStride != 0 {
-				t.Fatalf("%q origin=%v 不在 %d 格房间网格上", piece.name, piece.origin, roomStride)
-			}
-			cell := [2]int{dx / roomStride, dz / roomStride}
-			if cell[0] < 0 || cell[0] >= 3 || cell[1] < 0 || cell[1] >= 3 {
-				t.Fatalf("%q 房间单元格 %v 越界", piece.name, cell)
-			}
-			if groundCells[cell] {
-				t.Fatalf("一层房间单元格 %v 重复占用", cell)
-			}
-			groundCells[cell] = true
-		case piece.name == "minecraft:woodland_mansion/corridor_floor":
-			corridors++
-		case strings.HasSuffix(piece.name, "_stairs"):
-			stairs++
-			if piece.origin != [3]int{baseX - 2*roomStride, baseY, baseZ - roomStride} {
-				t.Fatalf("楼梯 origin=%v, want %v", piece.origin,
-					[3]int{baseX - 2*roomStride, baseY, baseZ - roomStride})
-			}
-		case piece.name == "minecraft:woodland_mansion/entrance":
-			entrances++
-			if piece.origin != [3]int{baseX, baseY, baseZ - 23} {
-				t.Fatalf("入口 origin=%v, want %v", piece.origin, [3]int{baseX, baseY, baseZ - 23})
-			}
-		case piece.name == "minecraft:woodland_mansion/doorways":
-			doorBlocks = len(piece.blocks)
-			for _, block := range piece.blocks {
-				if block.state.Name != "minecraft:air" {
-					t.Fatalf("门洞覆盖层写入了非空气方块 %q", block.state.Name)
-				}
-			}
-		default:
-			t.Fatalf("林地府邸出现未知片段 %q", piece.name)
+		if len(start.pieces) != len(lines) {
+			t.Errorf("mansion has %d pieces, want %d", len(start.pieces), len(lines))
 		}
-	}
-	if groundRooms != 9 {
-		t.Fatalf("一层房间数=%d, want 9", groundRooms)
-	}
-	if upperRooms != 9 {
-		t.Fatalf("二层房间数=%d, want 9", upperRooms)
-	}
-	if corridors != 32 {
-		t.Fatalf("走廊数=%d, want 32（5×5 外圈 16 格 × 2 层）", corridors)
-	}
-	if stairs != 1 {
-		t.Fatalf("楼梯片段数=%d, want 1", stairs)
-	}
-	if entrances != 1 {
-		t.Fatalf("入口片段数=%d, want 1", entrances)
-	}
-	if len(groundCells) != 9 {
-		t.Fatalf("一层房间覆盖 %d 个单元格, want 9", len(groundCells))
-	}
-	if doorBlocks != 112 {
-		t.Fatalf("门洞空气方块数=%d, want 112（每层 14 个门 × 4 方块）", doorBlocks)
-	}
-	for i := 0; i < len(templatePieces); i++ {
-		for j := i + 1; j < len(templatePieces); j++ {
-			if f33StructRectOverlaps(jigsawPieceBox(templatePieces[i]), jigsawPieceBox(templatePieces[j])) {
-				t.Fatalf("模板片段重叠：%q %v 与 %q %v", templatePieces[i].name, jigsawPieceBox(templatePieces[i]),
-					templatePieces[j].name, jigsawPieceBox(templatePieces[j]))
+		for index, piece := range start.pieces[:minInt(len(lines), len(start.pieces))] {
+			mirror := "NONE"
+			if piece.mirror {
+				mirror = "FRONT_BACK"
+			} else if piece.mansionMirrorZ {
+				mirror = "LEFT_RIGHT"
 			}
-		}
-	}
-	again := runtime.buildWoodlandMansion(4321, 0, 0, router)
-	if again == nil || len(again.pieces) != len(start.pieces) {
-		t.Fatal("林地府邸布局不稳定：两次构建片段数不同")
-	}
-	for index := range start.pieces {
-		if start.pieces[index].name != again.pieces[index].name ||
-			start.pieces[index].origin != again.pieces[index].origin ||
-			start.pieces[index].rotation != again.pieces[index].rotation ||
-			len(start.pieces[index].blocks) != len(again.pieces[index].blocks) {
-			t.Fatalf("林地府邸布局不稳定：片段 %d 两次构建不同", index)
+			rotations := [...]string{"NONE", "CLOCKWISE_90", "CLOCKWISE_180", "COUNTERCLOCKWISE_90"}
+			box := jigsawPieceBox(piece)
+			got := fmt.Sprintf("%s %d %d %d %s %s %d %d %d %d %d %d", strings.TrimPrefix(piece.name, "minecraft:woodland_mansion/"),
+				piece.position[0], piece.position[1], piece.position[2], rotations[piece.rotation], mirror,
+				box.minX, box.minY, box.minZ, box.maxX, box.maxY, box.maxZ)
+			if got != strings.TrimSpace(lines[index]) || piece.groundLevelDelta != 0 {
+				t.Fatalf("piece %d: got %s (GD %d), want %s (GD 0)", index, got, piece.groundLevelDelta, lines[index])
+			}
 		}
 	}
 }
