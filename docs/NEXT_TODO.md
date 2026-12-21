@@ -1,9 +1,14 @@
 # 下一阶段 TODO（PR #75 合并后）
 
-> 本文件维护 PR #75（全生物 AI 迁移）合并后的详细执行路线图。
+> 本文件维护 PR #75（全生物 AI 迁移）之后的阶段 A–E 详细执行路线图。
 > 当前总体待办/已知限制以 [TODO.md](TODO.md) 为准；本文件是阶段 A–E 的
 > 可执行细化清单。所有项目都标注验收标准与证据要求；未运行/未验证的
 > 条目必须保持 `[ ]`，不得把“代码写完”写成“已验证”。
+>
+> 最近同步：2026-12-21（协议覆盖 146 个编码函数 / 64 行 serverbound，
+> oracle 实际运行通过 134 个编码函数；阶段 C/D 残余项收口；世界生成残差
+> 以 2026-12-19 隔离复跑为准；本地全量单测记录见
+> [TODO.md §2.0](TODO.md#20-当前快照审计基线与验收入口)）。
 
 > 本清单是 PR #75（全生物 AI 迁移）合并后的执行顺序。每个阶段都给出：
 > **目标、具体任务、验收标准、证据/命令**。原则：先门禁、再对齐、后扩展；
@@ -31,8 +36,10 @@
 
 #### A2. 同一提交连续两次 Linux race 全量通过
 
-- [ ] 在 Linux CI 上对同一提交执行
-      `go test -race -count=1 -timeout=20m ./...`，连续两次全绿。
+- [~] 2026-12-20 本地 Linux（i7-12700F/20 逻辑核，Go 1.27.5）已执行一次
+      `go test -race -count=1 -timeout=20m ./...` 全量通过（0 data race；
+      server 993.7s、world 27.5s、vanilla 311.2s）；连续第二次与 CI 记录仍待。
+- [ ] 在 Linux CI 上对同一提交执行 `go test -race -count=1 -timeout=20m ./...`，连续两次全绿。
 - [ ] 记录两次耗时与最慢分组，写入 `docs/PERFORMANCE.md` / CI 记录。
 - [ ] 若出现失败：先定位是否为数据竞争、句柄泄漏或测试时钟 flake；
       修复后补 regression test。
@@ -111,14 +118,12 @@
 
 #### B2. forceload 边界残差
 
-- [ ] 定位 `1,239 / 1,572,864` 来源，区分：
-      - 官方参考边界未生成
-      - 参考生成后流体 tick/后处理
-      - gmcs 边界生成/邻区块依赖差异
+- [~] 历史 `1,239 / 1,572,864` 来源与旧快照成因：新参考未复现，仍需解释旧快照
+      （官方参考边界未生成 / 流体 tick/后处理 / gmcs 邻区块依赖之一）以便追溯。
 - [x] 用新生成的 4×4 窄窗口和 12×12 扩圈参考对拍。两份均在加载前冻结刻，`-halo 0/1/3` 均为 `0 / 1,572,864`。
-- [ ] 若为 gmcs 差异，修复并保持纯地形 0 残差。
+- [x] 新参考边界残差为 0；保持新参考为当前验收值（历史 1,239 仅作背景）。
 
-**验收**：边界残差为 0 或有明确可复现解释与文档记录。
+**验收**：新参考边界残差为 0；历史 1,239 已明确标注未复现及旧快照成因待查。
 
 #### B3. 森林树方块残差收敛
 
@@ -196,10 +201,12 @@
 - [ ] 补单地物参考：iceberg、sculk patch、root system、monster room、end spike。
 - [ ] 定位矿石 `discard=0`（iron/copper/redstone）残差、海草/海带位置偏差、
       苔藓 patch 剩余一半、滴水石簇/树木/试炼密室尚未对齐。
-- [ ] 保持纯地形 64 区块 0、cave/cave+extra 0、主世界密度探针 0 回归测试。
+- [ ] 保持主世界密度探针/下界/末地基础地形 0 回归；把纯地形 16、cave 16、
+      cave+cave_extra 20 作为 2026-12-19 隔离复跑后的当前基线继续收敛。
 - [ ] 把参考世界步骤、数据包、seed、坐标写入固定脚本并随改动记录 vancmp 参数。
 
-**验收**：基础地形/雕刻器回归保持 0；所有已接入地物家族都有单地物参考或明确近似说明。
+**验收**：密度探针/维度基础地形保持 0；纯地形与雕刻器当前 16/20 逐步收敛；
+所有已接入地物家族都有单地物参考或明确近似说明。
 
 ### 阶段 C：玩法与协议完整性（P2）
 
@@ -336,10 +343,10 @@
 
 #### C4. 协议、命令与 oracle
 
-- [x] 列出并登记全部已发送 clientbound 编码函数：116 个编码函数已有字节级
-      layout 测试（93）或官方客户端 oracle 用例（23），覆盖统计入口见
-      `docs/PACKET_ORACLE.md` 与 `TestPacketAudit`；`internal/protocol` 的
-      layout/oracle 测试本轮通过。
+- [x] 列出并登记全部已发送 clientbound 编码函数：**146** 个编码函数全部
+      登记（oracle 132 / layout 14），其中 134 个已由官方客户端 StreamCodec
+      实际验证；覆盖统计入口见 `docs/PACKET_ORACLE.md` 与
+      `TestClientboundPacketAuditCoversAllEncoders`。
 - [x] 把更多 layout-only 包迁入 `packetoracle` 并实际运行 oracle：
       2026-12-21 下载/准备 1.21.11 客户端 jar 与官方依赖库，新增
       `TestClientboundOracleAuditSamples`，官方客户端 StreamCodec 实际通过
@@ -565,24 +572,27 @@
 - [~] 每个 PR 保持 `gofmt`/`go vet`/定向测试/benchmark 记录：本轮已运行
       gofmt、go vet、定向测试/race 与协议写基准。
 - [~] 文档同步：TODO、VANILLA_DIFF、PERFORMANCE、AI_ARCH、README：
-      本轮同步 NEXT_TODO/TODO/VANILLA_DIFF/PERFORMANCE/todo-ai；AI_ARCH 与
-      README 只在接口或部署变化时更新。
+      2026-12-20 已核对并同步 TODO/NEXT_TODO/INDEX/PACKET_ORACLE/
+      SERVERBOUND_COVERAGE/CONFIG_AND_TOOLS/MIGRATION/MAP_CONVERT/README；
+      多份文档中过期的协议计数、存储版本 v21、命令表、forceload/森林残差与
+      pprof 校验说明已修正。
 - [x] 保持 `scripts/check_docs_links.py` 与测试分组检查通过：已将文档链接检查
       加入 CI checks（`python3 scripts/check_docs_links.py`），本地与测试分组
       完整性检查均通过。
 
 **验收**：代码与文档无长期严重不一致；文档链接检查通过。
 
-### 下一步建议（直接开工顺序）
+### 下一步建议（直接开工顺序，2026-12-20）
 
-1. **A1**：跟踪并合并主仓库 PR #75。
-2. **A2**：取得同一提交连续两次 Linux race 全量通过。
-3. **A3/A4**：确认 Windows flake，记录四个视距的区块流送指标。
-4. **A5**：2 小时 soak。
-5. **B4**：jigsaw 碰撞语义，降低村庄 `1,735` 残差。
-6. **B3**：继续核对森林树干位置、树冠几何和树叶状态。
-7. **B1**：完整下界 4096×4096 复跑报告。
-8. **D1**：Illusioner 镜像分身（D2 Phantom 精确路径点已由 PR #64 合并）。
-9. **C1**：碰撞形状与载具物理。
-10. **C4/E1**：协议 oracle 与区块生成/发送性能。
+1. **A2**：取得同一提交连续两次 Linux race 全量通过，并记录耗时。
+2. **A4/A5**：记录四个视距的区块流送指标，补 2 小时 soak 的 RSS/goroutine/
+   tick 曲线。
+3. **B5**：定位含水层边界 water→air（纯地形 16 / cave 16-20），恢复 0 残差。
+4. **B4**：按共享随机流顺序收敛村庄隔离参考 13 处差异，并扩展结构家族参考矩阵。
+5. **B3**：继续核对森林跨区块树冠冲突/执行顺序（当前橡木/白桦 7,165）。
+6. **B1**：复跑完整 4096×4096 主世界与下界报告，更新全局数字。
+7. **C4**：带 1.21.11 客户端 jar 运行 packet oracle，推进 layout-only 包迁移。
+8. **C3/C5**：补齐剩余生物变体继承、结构内容与元系统互操作。
+9. **E1/E2**：基于 profile 推进区块生成/发送与 AI/实体 tick 优化。
+10. **E3/E4**：持续维护内存基线、PGO 与文档一致性门禁。
 

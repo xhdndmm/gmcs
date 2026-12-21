@@ -115,12 +115,15 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 - **原版算法主世界**（`world_seed`）：主世界使用 `internal/world/vanilla` 的
   Noise Router、密度函数、含水层、表面规则、cave/canyon 雕刻器、全部群系地物
   与基础 jigsaw 结构；深层为深板岩、矿脉（铜/铁），海平面直接从噪声设置读取为 Y=63（最高水方块 Y=62），群系按原版多噪声群系源
-  采样并随区块下发。同种子同坐标结果恒定。2026-12-07 对官方 1.21.11
-  参考复跑：主世界密度探针、下界基础地形、末地基础地形与末地 8×8
-  完整地物+结构均为 0；主世界含水层、下界完整地物/结构和森林/村庄仍有
-  已知残差。现代树干/树冠放置器已按原版移植，树木/geode/dripstone 等
-  仍有已记录的逐方块残差；矿洞/要塞已有专用运行时但尚未逐方块验证；
-  旧版 gmcs 自研生成器已移除，旧存档不会自动转换。
+  采样并随区块下发。同种子同坐标结果恒定。最新对拍（2026-12-19 官方
+  1.21.11 隔离复跑）中，主世界纯地形/雕刻器仍有 16/20 处含水层边界差异，
+  主世界密度探针、下界/末地基础地形与末地 8×8 完整地物+结构为 0；主世界
+  完整地物、下界完整地物/结构和森林/村庄仍有已知残差。2026-12-19 B3 对齐
+  后森林 4×4 橡木/白桦原木+树叶残差为 7,165 / 1,572,864；村庄 174 个片段
+  布局已与官方 NBT 逐项一致，隔离参考残差 13 / 1,572,864。现代树干/树冠
+  放置器已按原版移植，树木/geode/dripstone 等仍有已记录的逐方块残差；
+  矿洞/要塞已有专用运行时但尚未逐方块验证；旧版 gmcs 自研生成器已移除，
+  旧存档不会自动转换。详见 [VANILLA_DIFF.md](VANILLA_DIFF.md)。
   2026-12-10 修复：`structuresEnabled` 此前默认关闭，生产服务器实际不放置
   结构；现默认开启（新生成区块会放置村庄等结构与 Beardifier），已有区块
   不会回溯生成。结构展开有额外生成开销（单次观测约 +40%，非 benchmark，
@@ -187,7 +190,7 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
   包含速度/缓慢移动乘数、跳跃提升上限、飘浮豁免与缓降摔落免疫
   （再生、中毒、凋零、瞬间治疗/伤害、饱和、抗性、火焰抗性、水下呼吸、
   急迫/挖掘疲劳），效果随 players.json 保存；吸收效果会先消耗黄心生命，
-  剩余吸收值也随玩家数据保存；`/gamerule` 支持 12 条规则。
+  剩余吸收值也随玩家数据保存；`/gamerule` 支持 13 条规则（含 doWeatherCycle/doDaylightCycle/keepInventory/mobGriefing/fire_spread_radius_around_player 等，完整列表见 [CONFIG_AND_TOOLS.md](CONFIG_AND_TOOLS.md) §6）。
   创造模式物品栏中的 `potion_contents` 与 `/give` 的药水组件会保留；
   金苹果在饥饿值已满时仍可食用并施加吸收/再生；生命提升每级 +4 最大生命，
   到期/移除/牛奶时夹回上限。喷溅药水（4 格、距离衰减）与滞留药水（3 格、
@@ -730,79 +733,20 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 
 ## 性能对比（实测）
 
-下面是 **gmcs 与官方 Minecraft 1.21.11 服务端** 在同一台机器、同一批
-`cmd/gmcsload` loopback 客户端下的 40 秒对照。完整参数与可复现步骤见
-[PERFORMANCE.md](PERFORMANCE.md)；这里只放结论，避免在 README 里
-堆叠历史样本。
+完整测试条件、原始指标与历史记录只维护在 [PERFORMANCE.md](PERFORMANCE.md)；
+这里只给结论摘要（数据采集于 2026-12-12 / 2026-12-15，均为服务端 loopback
+压测，不是真实客户端渲染、公网或长时间 soak 验收）：
 
-**测试条件**：Linux amd64，i7-12700F（20 逻辑核），32 GiB 内存；
-全新世界，种子 `12345`，`view_distance=10`、`simulation-distance=10`、
-`max-players=400`、离线模式、创造模式、和平难度、结构开启；官方服务端
-使用 Java 21 与 `-Xms4G -Xmx4G`，gmcs 使用 high 内存模式、`max_mobs=0`。
-客户端每 50 ms 移动一次、随机游走半径 256 格，所有客户端集中在出生点
-附近，属于“同屏”压力场景。官方服务端额外设置 `max-tick-time=-1`，避免
-看门狗在过载时直接退出，以便记录落后量。CPU 为进程区间采样，
-**100% = 1 个逻辑核**；Tick 指标来自 gmcs 内置指标 / 官方 `/tick query`。
-数据采集于 2026-12-12，gmcs 代码基线为提交 `0a1dddd`。这是服务端
-loopback 压测，不是真实客户端渲染、真实公网或长时间 soak 验收。
-
-### 100 名玩家
-
-| 指标 | gmcs | 官方 1.21.11 | 说明 |
-| --- | ---: | ---: | --- |
-| 成功进入世界 | **100 / 100** | 100 / 100 | 客户端 0 错误 |
-| 加入世界 p95 | **2 ms** | 2,525 ms | gmcs 不做登录期同步区块生成 |
-| Tick P50 | **2.08 ms** | 22.6 ms | 官方为最后可用 `/tick` 样本 |
-| Tick P95 | **6.71 ms** | 27.1 ms | 同上 |
-| Tick P99 | **9.94 ms** | 31.8 ms | 同上 |
-| CPU 平均 / 峰值 | **324% / 785%** | 533% / 1,291% | 区间采样 |
-| 峰值 RSS | **1.23 GiB** | 3.57 GiB | Java 进程使用 4 GiB 堆上限 |
-| loopback 流量 | 3.63 GiB | 1.23 GiB | gmcs 位置同步包更大，见下方说明 |
-
-### 300 名玩家（同屏压力）
-
-| 指标 | gmcs | 官方 1.21.11 | 说明 |
-| --- | ---: | ---: | --- |
-| 成功进入世界 | **300 / 300** | 300 / 300 | 官方加入耗时明显更高 |
-| 加入世界 p95 | **4 ms** | 2,355 ms | |
-| Tick P50 | **4.09 ms** | 14.2 ms | 官方最后一次可响应样本（负载约 8.5 s） |
-| Tick P95 | **17.60 ms** | 123.7 ms | 同上 |
-| Tick P99 | **28.61 ms** | 253.2 ms | 同上；之后 `/tick query` 超时 |
-| 单帧最大 Tick | **55.45 ms** | 未取得 | 官方日志记录落后 **40 tick（2.045 s）** |
-| >50 ms Tick 次数 | **1 / 40 s** | 未取得 | |
-| CPU 平均 / 峰值 | 492% / **862%** | 486% / 1,347% | 平均 CPU 接近，峰值与分布不同 |
-| 峰值 RSS | **1.39 GiB** | 3.72 GiB | |
-| loopback 流量 | 13.0 GiB | 1.22 GiB | 见下方说明 |
-
-### 如何解读
-
-- **100 人**：gmcs 的 tick 延迟、内存占用和加入世界耗时都明显更低；
-  官方服务端仍能稳定运行，但在 loopback 同屏广播下 tick 已到约 20 ms。
-- **300 人**：gmcs 仍保持 P99 约 29 ms、40 秒内仅 1 次超过 50 ms；
-  官方服务端最后一次可响应的 `/tick` 样本 P99 为 253 ms（负载约 8.5 s），
-  随后主线程忙到 RCON 查询超时，日志记录“Running 40 ticks behind”。
-- 300 人时两者**平均 CPU 接近**（约 490%）；gmcs 的优势主要来自更平滑的
-  tick 分布、更低的峰值 CPU 和约 1/2.7 的 RSS，而不是所有指标都更低。
-- gmcs 的 loopback 流量更高：目前玩家移动使用完整的 Entity Position Sync，
-  官方服务端会对小位移使用更紧凑的移动包。该差异是后续可优化项，不能把
-  流量列解读为 gmcs 的网络效率更高。
-- 官方服务端的最大 Tick、超时次数未提供与 gmcs 完全同口径的指标；表中
-  用最后可用 `/tick` 样本和日志落后量代替，已明确标注“未取得”。
-
-### 世界生成吞吐（与官方 1.21.11 同机对照，2026-12-15）
-
-同机（i7-13700HX / 24 逻辑核，Go 1.27.1，种子 `4321`，开启结构）对比官方
-Minecraft 1.21.11（OpenJDK 25，`-Xms2G -Xmx4G`，热 JIT `forceload` +
-`save-all flush`）；完整微基准、内存与口径差异见
-[PERFORMANCE.md §2.13](PERFORMANCE.md#213-世界生成器深度优化与官方-12111-区块生成对照2026-12-15最新)：
-
-| 场景（主世界） | 官方 1.21.11 | gmcs Low 档 | gmcs High 档 |
-| --- | ---: | ---: | ---: |
-| 16×16（256 区块 + 落盘） | 7,339 ms（34.9 chunks/s） | **2,850 ms（89.8 chunks/s）** | **1,197 ms（213.7 chunks/s）** |
-| 7×7（49 区块冷生成） | 2,654 ms（18.5 chunks/s） | **405 ms（120.9 chunks/s）** | **212 ms（230.2 chunks/s）** |
-
-复现时请使用相同世界、视距、客户端移动参数与 JVM 堆参数；不要把本表与
-历史版本的 benchmark 或真实公网服务器数据混用。
+- **多人 loopback（100/300 人同屏压力）**：gmcs 的 Tick 延迟分布、客户端加入
+  世界耗时与峰值 RSS 明显低于官方 1.21.11；300 人时两侧平均 CPU 接近而
+  gmcs 峰值更低。gmcs 的移动同步流量高于官方（目前使用完整 Entity Position
+  Sync），不能解读为网络效率更高。完整对照表与口径见 PERF §2.2。
+- **世界生成吞吐**：2026-12-15 同机、同种子、开启结构下，gmcs Low/High 档的
+  16×16 预取与 7×7 冷生成吞吐均高于官方 1.21.11（High 档约 6 倍），且生成
+  内存占用更低；复现条件与微基准见 PERF §2.13/§3.83。2026-12-20 当前代码
+  固定入口单次复测见 PERF §2.14（未重新做官方同机对照，样本为单次观测）。
+- **三档内存模式**：low/mid/high 模式在 500/100/20/5 人场景下的 tick 分位数与
+  RSS 见 PERF §2.1；部署前请按你的硬件、客户端与视距复测。
 
 ## 测试
 
@@ -819,6 +763,13 @@ go run ./cmd/gmcsload -addr 127.0.0.1:25565 -players 50 -duration 20s  # 负载�
 
 压测客户端的全部参数（随机漫游/密集换向/直线基线/混合游玩行为）与输出字段见
 [CONFIG_AND_TOOLS.md](CONFIG_AND_TOOLS.md) §3。
+
+**最近验证（2026-12-20，Linux amd64 / i7-12700F / Go 1.27.5）**：
+仓库共 18 个包、1,305 个 Go 文件（798 个测试文件）、3,740 个顶层
+Test/Example、69 个 benchmark；`scripts/test.sh --no-race` 与
+`go test -race -count=1 -timeout=20m ./...` 均通过（0 data race；server
+race 993.7s / vanilla 311.2s）。详细环境、耗时与未验证项见
+[TODO.md](TODO.md) §2.0。
 
 关键路径的 benchmark 方法与实测数据见 [PERFORMANCE.md](PERFORMANCE.md)。
 `-race` 需要 CGO 与受支持的平台（Windows 需安装 gcc）；Windows 上区域文件
@@ -872,6 +823,7 @@ docs                文档（索引、贡献指南、迁移指南、TODO、性�
 | 参与开发、提交 PR | [CONTRIBUTING.md](CONTRIBUTING.md)、[DOCS_CHECKLIST.md](DOCS_CHECKLIST.md) |
 | 核对协议覆盖 | [PACKET_ORACLE.md](PACKET_ORACLE.md)、[SERVERBOUND_COVERAGE.md](SERVERBOUND_COVERAGE.md) |
 | 核对世界生成差异 | [VANILLA_DIFF.md](VANILLA_DIFF.md)、[VANILLA_DIFF_128.md](VANILLA_DIFF_128.md)、[worldgen-features-notes.md](worldgen-features-notes.md) |
+| 了解生物 AI 架构与现状 | [AI_ARCH.md](AI_ARCH.md)、[AI.md](AI.md)、[todo-ai.md](todo-ai.md) |
 | 查询历史批次做过什么 | [TODO_ARCHIVE.md](TODO_ARCHIVE.md) |
 | 了解安全边界 | [SECURITY.md](SECURITY.md) |
 

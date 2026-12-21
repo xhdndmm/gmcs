@@ -25,9 +25,10 @@
 - 文件存在时以「默认值 + 文件字段」合并：**缺失字段回退默认值**，
   因此升级后新增字段无需手改旧配置。
 - 保存使用「写临时文件 + rename」的原子写入，避免部分写入。
-- 启动时执行校验（`internal/config.Validate`）。不合法时服务器拒绝启动并
-  打印原因，例如 `view_distance` 越界、未知 `game_mode`、`server_links`
-  缺 `url`、非回环 `pprof_address`。
+- 启动时先执行 `internal/config.Validate`，再由 `cmd/gmcs` 检查
+  `pprof_address` 必须为回环地址；不合法时服务器拒绝启动并打印原因，例如
+  `view_distance` 越界、未知 `game_mode`、`server_links` 缺 `url`、非回环
+  `pprof_address`。
 - 命令行 `-listen` 覆盖文件中的 `listen_address`。
 
 | 字段 | 类型 | 默认值 | 说明 |
@@ -550,22 +551,33 @@ gmcs 存档与原版 Anvil 地图的双向转换工具，子命令 `gmcs2vanilla
 | `/enchant [<目标>] <附魔> [等级]` | 给主手物品附加附魔；目标支持玩家名与选择器（等级 2） |
 | `/tp <目标> [<目的地>\|<x> <y> <z> [<yaw> <pitch>]]` | 传送自己/指定玩家到坐标或玩家；目标支持选择器，坐标支持 `~`/`^`，等级 2 |
 | `/give <目标> <物品> [数量]` | 与原版一致的目标/物品顺序（兼容旧顺序 `/give <物品> [数量] [目标]`）；成功时返回 `Gave N [物品] to 目标`。物品带/不带 `minecraft:` 前缀均可，放不下时掉落，支持 `potion[potion_contents={potion:"minecraft:regeneration"}]`，目标支持选择器，等级 2 |
+| `/item replace entity\|block ...` / `/item modify entity\|block ...` | 替换玩家槽位或容器槽位物品，或修改 `set_count`/`set_damage`/`set_name`；实体槽位支持 `hotbar.0-8`、`inventory.0-26`、`weapon.mainhand/offhand`、`armor.*` 与 0–40，方块容器仅数字槽位（等级 2） |
+| `/loot give\|spawn\|insert\|replace block ...` | 按战利品表发放/生成/插入容器/替换方块槽位；表 ID 缺省补 `minecraft:`，支持数据包战利品表惰性加载（等级 2） |
 | `/time set <day\|noon\|night\|midnight\|tick>` / `/time add <tick>` / `/time query` | 查询/修改世界时间（等级 2） |
 | `/weather <clear\|rain\|thunder> [秒]` | 设置天气（省略秒数时按原版区间随机，等级 2） |
-| `/gamerule [规则] [值]` | 查看/设置已实现的游戏规则（等级 2） |
+| `/difficulty [peaceful\|easy\|normal\|hard]` | 查询/切换世界难度，广播 Change Difficulty 并写入 `level.json`（等级 2） |
+| `/worldborder get\|set\|add\|center\|damage\|warning ...` | 查询/设置边界尺寸与中心、线性收缩/扩展动画、边界伤害与警告距离/时间，并广播边界包/保存 `level.json`（等级 2） |
+| `/gamerule [规则] [值]` | 查看/设置 13 条已实现规则：doWeatherCycle、doDaylightCycle、keepInventory、mobGriefing、fire_spread_radius_around_player、naturalRegeneration、doMobSpawning、showDeathMessages、doTileDrops、doMobLoot、doInsomnia、doEntityDrops、maxCommandChainLength（等级 2） |
 | `/xp add\|set\|query [数量] [目标]` | 增加/设置/查询经验值，目标支持玩家名与选择器（等级 2） |
 | `/experience add\|set\|query [数量] [玩家]` | `/xp` 的原版别名（等级 2） |
 | `/clear [目标] [物品\|*] [最大数量]` | 清空物品栏或指定物品；目标支持玩家名与选择器（等级 2） |
+| `/recipe give\|take <目标> <配方>` | 解锁/移除配方书条目（`*` 表示全部），覆盖写入玩家数据并在重连后重放（等级 2） |
+| `/fetchprofile <玩家名\|UUID>` | 通过 Mojang 档案 API 查询玩家名/UUID（网络失败或未找到明确报错；等级 2） |
 | `/kick <目标> [原因]` | 踢出在线玩家，目标支持玩家名与选择器；原因写入断开提示（等级 3） |
 | `/kill [目标]` | 击杀玩家或 `@e` 匹配的生物/掉落物；玩家走正常死亡流程（等级 3） |
 | `/damage <目标> <伤害> [伤害类型] [at <x y z>\|by <实体>]` | 对玩家/生物造成伤害；默认 `minecraft:generic`，支持位置与来源实体（等级 2） |
 | `/ride <目标> mount <载具>` / `/ride <目标> dismount` | 强制玩家骑乘可骑乘生物/载具或下坐骑；不要求鞍和距离（等级 2） |
 | `/tick freeze\|unfreeze\|step [次数]\|rate <1-10000>\|query` | 冻结/恢复/单步/调整 Tick 速率并查询状态（等级 3） |
 | `/random value <最小值> <最大值>` / `/random roll <最大值>` | 使用服务器确定性随机源生成随机数（等级 2） |
+| `/spreadplayers <x> <z> <spreadDistance> <maxRange> <respectTeams> <targets>` | 将玩家分散传送到目标区域；`respectTeams` 为 true 时同队玩家共享落点（等级 2） |
 | `/forceload add\|remove\|query` | 强制加载/释放/查询区块；状态保存到 `forceload.json`，最多 256 区块（等级 2） |
-| `/execute as\|at\|positioned\|rotated ... run <命令>` | 改变命令执行者/位置/朝向/维度后执行；`as` 支持玩家，`at` 支持玩家/生物/掉落物/箭矢/经验球/载具/TNT（等级 2） |
+| `/execute as\|at\|positioned\|rotated\|facing\|in\|anchored ... if\|unless ... store ... run <命令>` | 改变执行者/位置/朝向/维度/锚点，支持 `if`/`unless` 条件与 `store` 结果存储后再执行 `run`；`at` 支持玩家/生物/掉落物/箭矢/经验球/载具/TNT（等级 2） |
+| `/function <命名空间:路径>\|<#标签> [JSON 宏参数]` | 执行世界 `datapacks` 中的 `.mcfunction` 或函数标签；支持宏参数、嵌套深度上限 8 与 `maxCommandChainLength` 预算（等级 2） |
+| `/schedule function <函数\|#标签> <时间>` / `/schedule clear <函数\|#标签>` | 安排/取消延迟函数；时间支持 `t`/`s`/`d` 后缀（等级 2） |
+| `/advancement grant\|revoke <目标> <进度> [only <条件>]` | 授予/撤销进度或单个条件；新完成时发放一次经验/配方/战利品奖励（等级 2） |
+| `/attribute <目标> <属性> get\|base get\|base set\|<modifier ...>` | 查看/修改玩家属性基础值与修饰符（属性：max_health、movement_speed、attack_damage、armor、armor_toughness；等级 2） |
 | `/data get\|merge\|modify\|remove entity\|block ...` | 读取或修改实体/方块实体数据；支持常用实体字段、显示实体变换/文本/物品/方块状态，以及容器 `Items`/`LootTable` 的简化 NBT 路径（等级 2） |
-| `/locate biome <群系>` | 在附近有限范围内查找群系（等级 2） |
+| `/locate biome <群系>` / `/locate structure <结构>` | 在附近有限范围内查找群系或 `random_spread` 结构起点（要塞等 `concentric_rings` 不在本命令扫描范围；等级 2） |
 | `/tag <目标> add\|remove\|list [标签]` | 管理实体标签；标签可用于 `@e[tag=...]`（等级 2） |
 | `/scoreboard objectives add\|remove\|modify\|list\|setdisplay ...` / `/scoreboard players set\|add\|remove\|operation\|get\|reset\|list ...` | 记分板管理（`command_state.json` 持久化，等级 2）；`modify` 支持 displayname/rendertype，显示槽含 `sidebar.team.<color>`；`health/food/air/armor/xp/level` 自动计分，死亡/击杀计数；`operation` 支持 `= += -= *= /= %= < > ><` |
 | `/team add\|remove\|empty\|join\|leave\|list\|modify ...` | 队伍管理（`command_state.json` 持久化，等级 2）；支持颜色、前后缀、友伤、隐身可见性、名牌可见性与碰撞规则，Set Player Team 0x6B 下发 |
@@ -577,14 +589,25 @@ gmcs 存档与原版 Anvil 地图的双向转换工具，子命令 `gmcs2vanilla
 | `/save-all` | 立即保存世界、玩家、实体、地图、level/命令状态（等级 3） |
 | `/stop` | 请求优雅关闭服务器；保存世界后退出（等级 4） |
 | `/save-off` / `/save-on` | 关闭/开启自动保存；显式 `/save-all` 与关闭流程仍会保存（等级 4） |
+| `/reload` | 重新扫描世界 `datapacks` 并原子替换函数/标签注册表，重新执行 `#minecraft:load`；失败时保留旧注册表（等级 2） |
+| `/version` | 显示服务端名称、Minecraft 1.21.11 与协议号（所有玩家） |
+| `/fillbiome <x1> <y1> <z1> <x2> <y2> <z2> <群系>` | 按 x/z 矩形批量设置地表格 4×4 群系（Y 仅做世界范围校验），标记区块待保存（等级 2） |
+| `/place feature\|structure <名称> [x y z]` / `/place jigsaw <起点池> <目标池> [x y z]` | 放置地物、结构或 jigsaw 结构片段，单次最多写入 1,048,576 个方块（等级 2） |
+| `/transfer <主机> [端口]` | 向执行玩家发送 Transfer 包要求客户端连接目标地址（端口 1–65535，默认 25565；等级 3） |
 
 >命令补全（Tab）覆盖命令名、`/gamemode`/`/time`/`/weather`/`/dimension` 参数与玩家目标（在线玩家名及 `@p`/`@a`/`@r`/`@s`；`@e` 用于 `/execute at`、`/kill`、`/tp` 的实体目标（玩家/生物/掉落物/箭矢/经验球/载具/TNT/显示实体）），聊天输入时还会补全在线玩家名；目标选择器支持 `name`、`tag`、`team`、`scores={objective=范围}`、顶层 `nbt={字段:值}` 与 `x/y/z`、`dx/dy/dz` 空间过滤，`name`/`tag`/`team` 支持 `!` 取反；
 > 管理名单说明：`whitelist.json`、`banned-players.json`、`ops.json` 是 gmcs 自有 JSON 格式（按玩家名，不含 UUID），不等同于原版同名文件；文件格式与优先级见 §1.3。
 
 `ops` 名单项支持 `name`（等价 4 级）或 `name:level`（1–4 级，见
-§1.1.2），命令树按玩家等级过滤并在执行时再次校验
-（`/say`、`/gamemode`、`/setblock`、`/fill`、`/clone`、`/title`、`/bossbar`、`/particle`、`/stopsound`、`/summon`、`/effect`、`/enchant`、`/seed`、`/tp`、`/give`、`/time`、`/weather`、`/xp`、`/clear`、`/damage`、`/ride`、`/random`、`/forceload`、`/execute`、`/data`、`/locate`、`/tag`、`/scoreboard`、`/team` 需 2 级，
-`/kick`、`/kill`、`/dimension`、`/tick`、`/save-all`、`/whitelist`、`/ban`、`/pardon`、`/banlist`、`/ban-ip`、`/pardon-ip`、`/op`、`/deop` 需 3 级；`/stop`、`/save-off`、`/save-on` 需 4 级；`/help`、`/list`、`/spawn` 所有玩家可用）。
+§1.1.2），命令树按玩家等级过滤并在执行时再次校验。所需等级以命令表每行
+括号中的等级为准：2 级覆盖世界修改、物品/容器、消息/标题、传送、时间天气、
+游戏规则、记分板/队伍、`/execute`、`/function`、`/schedule`、`/advancement`、
+`/attribute`、`/data`、`/locate`、`/fillbiome`、`/place`、`/reload` 等；
+3 级覆盖 `/kick`、`/kill`、`/dimension`、`/tick`、`/save-all`、`/whitelist`、
+`/ban`、`/pardon`、`/banlist`、`/ban-ip`、`/pardon-ip`、`/op`、`/deop`、
+`/transfer`；4 级为 `/stop`、`/save-off`、`/save-on`；`/help`、`/list`、
+`/spawn`、`/me`、`/msg`、`/tell`、`/w`、`/teammsg`、`/tm`、`/version`
+所有玩家可用。
 也可以不改 `ops`，而在 `permissions` 中按玩家授予权限节点（如
 `"permissions": {"Alice": "gmcs.command.gamemode", "*": "gmcs.command.spawn"}`）：
 拥有节点即可使用对应命令，节点形式为 `gmcs.command.<命令名>`。

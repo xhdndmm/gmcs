@@ -64,7 +64,8 @@ type mobAIState struct {
 ```
 
 `mob.AI` 只占 8 字节；bit 与 `goalSpec.bit` 对应，最多 32 个 goal/selector。
-legacy 生物永远为 0。
+静态实体（ArmorStand/Mannequin）没有 AI，永远为 0；全部非静态 mobKind 已迁移，
+已无 legacy AI 生物。
 
 ## 上下文与副作用边界
 
@@ -82,7 +83,7 @@ legacy 生物永远为 0。
 
 `aiContext` 复用 `tickScratch.ai`，每只迁移后的生物重置一次；队列以值切片保存，
 `spec.tick` 后拷回 `tickMobs` 的局部切片，再由原有 flush 逻辑统一结算。
-legacy 生物不会触碰 `tickScratch.ai`。
+静态实体不会触碰 `tickScratch.ai`。
 
 ## 感知
 

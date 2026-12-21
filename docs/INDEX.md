@@ -1,7 +1,7 @@
 # 文档索引
 
 本文件是 gmcs 文档的地图：**按角色与任务说明每份文档回答什么问题、以谁为准、
-什么时候需要更新**。入口文档是 [README.md](README.md)（项目说明与快速开始）。
+什么时候需要更新**。项目说明与快速开始见 [docs/README.md](README.md)。
 
 ## 1. 按角色阅读路径
 
@@ -14,7 +14,7 @@
 | 做协议 / 客户端兼容 | [PACKET_ORACLE.md](PACKET_ORACLE.md)（Clientbound）→ [SERVERBOUND_COVERAGE.md](SERVERBOUND_COVERAGE.md)（Serverbound）→ [UPGRADE.md](UPGRADE.md)（换版本） |
 | 做世界生成对齐 | [VANILLA_DIFF.md](VANILLA_DIFF.md) → [worldgen-features-notes.md](worldgen-features-notes.md) → [VANILLA_DIFF_128.md](VANILLA_DIFF_128.md) → [STRUCTURE_MATRIX.md](STRUCTURE_MATRIX.md) |
 | 关注性能 | [PERFORMANCE.md](PERFORMANCE.md) §2 当前快照 → 同名文档 §3 历史记录 → [TODO.md](TODO.md) §2.1 P0/P3 |
-| 追溯历史批次 | [TODO_ARCHIVE.md](TODO_ARCHIVE.md)（编号 1.1–1.78，按时间倒序） |
+| 追溯历史批次 | [TODO_ARCHIVE.md](TODO_ARCHIVE.md)（编号 1.1–1.79，按时间倒序） |
 | 让 AI Agent 改代码 | 仓库根目录 [AGENTS.md](../AGENTS.md) → 本索引 → 对应专题文档 |
 
 ## 2. 文档清单
@@ -26,7 +26,7 @@
 | [README.md](README.md) | 项目定位、状态边界、快速开始、功能概览、性能结论摘要、测试与数据生成入口 | 功能“是否可用”的概述；细节以链接文档为准 |
 | [CONFIG_AND_TOOLS.md](CONFIG_AND_TOOLS.md) | `gmcs.json` / `world/level.json` / 日志与审计文件字段，全部工具与脚本参数，内置命令表 | **唯一字段与参数来源**；其它文档不得复制字段表 |
 | [MIGRATION.md](MIGRATION.md) | gmcs ↔ 原版服务器地图迁移步骤、会丢失什么、验证清单 | 迁移流程与已知丢失项 |
-| [MAP_CONVERT.md](MAP_CONVERT.md) | `tools/mapconvert` 用法、gmcs 存储格式（v18）与转换范围 | 转换工具行为 |
+| [MAP_CONVERT.md](MAP_CONVERT.md) | `tools/mapconvert` 用法、gmcs 存储格式（v21）与转换范围 | 转换工具行为 |
 
 ### 2.2 开发与流程
 
@@ -48,6 +48,8 @@
 | [worldgen-features-notes.md](worldgen-features-notes.md) | 地物逐方块对拍的阶段记录、复跑命令与修复来源 | 地物级对拍历史与回归测试索引 |
 | [STRUCTURE_MATRIX.md](STRUCTURE_MATRIX.md) | 各类官方结构的参考世界、残差与 blocked 项 | 结构覆盖与验证状态 |
 | [AI.md](AI.md) | 生物 AI 的目标选择、寻路、特殊 AI 矩阵与验证边界 | 生物 AI 现状与残差 |
+| [AI_ARCH.md](AI_ARCH.md) | Goal/Selector 与 Brain/Activity 架构、迁移清单与文件地图 | AI 架构与迁移状态 |
+| [todo-ai.md](todo-ai.md) | Phase 2–6 迁移执行清单与历史过程记录（非当前待办来源） | AI 迁移历史过程；当前残余以 TODO/AI.md 为准 |
 
 ### 2.4 状态与计划
 
@@ -55,7 +57,7 @@
 | --- | --- | --- |
 | [TODO.md](TODO.md) | 状态快照与验收入口、优先级路线图（P0–P3）、审计补充待办、已知限制 | **当前待办与限制的唯一来源** |
 | [NEXT_TODO.md](NEXT_TODO.md) | PR #75 后的阶段 A–E 详细执行清单、验收标准与开工顺序 | 阶段性可执行路线图；总体待办仍以 TODO.md 为准 |
-| [TODO_ARCHIVE.md](TODO_ARCHIVE.md) | 已完成批次 1.1–1.78 与早期功能明细（按时间倒序） | 历史记录，只增不改；数字反映当时版本 |
+| [TODO_ARCHIVE.md](TODO_ARCHIVE.md) | 已完成批次 1.1–1.79 与早期功能明细（按时间倒序） | 历史记录，只增不改；数字反映当时版本 |
 
 ### 2.5 安全
 
