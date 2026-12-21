@@ -1857,6 +1857,70 @@ func LocateStructure(seed int64, settingName, structureName string, centerX, cen
 	return bestX, bestZ, found
 }
 
+// StructureContainsAt 报告世界坐标 (x,z) 是否落在指定结构的任一已展开片段
+// 包围盒内（XZ 平面）。用于原版生成条件查询（例如猫的 swamp_hut 结构
+// 判定）；只检查坐标附近若干区块，避免全范围搜索。
+func (r *Router) StructureContainsAt(structureName string, x, z int) bool {
+	if r == nil || !r.structuresEnabled || structureName == "" {
+		return false
+	}
+	runtime, err := loadStructureRuntime()
+	if err != nil {
+		return false
+	}
+	biomes, err := r.Biomes()
+	if err != nil {
+		return false
+	}
+	target := qualify(structureName)
+	chunkX, chunkZ := floorDiv(x, 16), floorDiv(z, 16)
+	const radiusChunks = 3
+	for setIndex, set := range runtime.sets {
+		if set.PlacementType == "minecraft:concentric_rings" || set.Spacing <= 0 {
+			continue
+		}
+		hasTarget := false
+		for _, structure := range set.Structures {
+			if structure.Name == target {
+				hasTarget = true
+				break
+			}
+		}
+		if !hasTarget {
+			continue
+		}
+		startCellX := floorDiv(chunkX-radiusChunks, set.Spacing)
+		endCellX := floorDiv(chunkX+radiusChunks, set.Spacing)
+		startCellZ := floorDiv(chunkZ-radiusChunks, set.Spacing)
+		endCellZ := floorDiv(chunkZ+radiusChunks, set.Spacing)
+		for cellX := startCellX; cellX <= endCellX; cellX++ {
+			for cellZ := startCellZ; cellZ <= endCellZ; cellZ++ {
+				originX, originZ := randomSpreadOrigin(r.seed, set, cellX, cellZ)
+				if absInt(originX-chunkX) > radiusChunks || absInt(originZ-chunkZ) > radiusChunks {
+					continue
+				}
+				if !structureFrequencyAllows(r.seed, set, originX, originZ) {
+					continue
+				}
+				start := runtime.cachedStart(r.seed, setIndex, originX, originZ, biomes, r)
+				if start == nil || !structureStartMatchesTarget(start, target) {
+					continue
+				}
+				for _, piece := range start.pieces {
+					if piece.name != target && piece.templateName != target {
+						continue
+					}
+					if x >= piece.origin[0] && x < piece.origin[0]+piece.size[0] &&
+						z >= piece.origin[2] && z < piece.origin[2]+piece.size[2] {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
 func structureStartMatchesTarget(start *structureStart, target string) bool {
 	if start == nil {
 		return false

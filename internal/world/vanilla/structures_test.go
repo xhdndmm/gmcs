@@ -1308,3 +1308,30 @@ func TestStructureStartCacheReloads(t *testing.T) {
 			first.pieces[0].origin, first.pieces[0].templateName)
 	}
 }
+
+// TestRouterStructureContainsAt 验证结构片段包围盒查询：swamp_hut 中心坐标
+// 命中，远离结构的坐标不命中。
+func TestRouterStructureContainsAt(t *testing.T) {
+	data, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	router, err := NewRouter(data, "minecraft:overworld", 4321)
+	if err != nil {
+		t.Fatal(err)
+	}
+	originX, originZ, ok := LocateStructure(4321, "minecraft:overworld", "minecraft:swamp_hut", 0, 0, 600)
+	if !ok {
+		t.Skip("seed 4321 附近没有 swamp_hut")
+	}
+	centerX, centerZ := originX*16+8, originZ*16+8
+	if !router.StructureContainsAt("minecraft:swamp_hut", centerX, centerZ) {
+		t.Fatalf("swamp_hut center (%d,%d) not inside structure", centerX, centerZ)
+	}
+	if router.StructureContainsAt("minecraft:swamp_hut", centerX+64, centerZ+64) {
+		t.Fatalf("far position unexpectedly inside swamp_hut")
+	}
+	if router.StructureContainsAt("minecraft:woodland_mansion", centerX, centerZ) {
+		t.Fatalf("swamp_hut position reported as woodland_mansion")
+	}
+}

@@ -348,66 +348,19 @@ func applyBlockEntityFieldAt(entity *world.BlockEntity, path, value, action stri
 			}
 			return applyBlockEntityItemField(entity, index, rest, value, action)
 		}
-		if action == "prepend" || action == "insert" {
-			items, err := parseCommandContainerItems(value)
-			if err != nil {
-				return err
-			}
-			position := 0
-			if action == "insert" {
-				position = insertIndex
-			}
-			next, err := insertOrderedContainerItems(entity.Items, position, items, 0)
-			if err != nil {
-				return err
-			}
-			entity.Items = next
-			return nil
-		}
-		if index >= 0 {
+		if index >= 0 && action != "prepend" && action != "insert" {
 			return applyBlockEntityItemEntry(entity, index, value, action)
 		}
 		items, err := parseCommandContainerItems(value)
 		if err != nil {
 			return err
 		}
-		switch action {
-		case "append":
-			for _, entry := range items {
-				slot := entry.Slot
-				if slot < 0 || slot >= len(entity.Items) || !entity.Items[slot].IsEmpty() {
-					slot = findFreeContainerSlot(entity.Items)
-				}
-				if slot < 0 {
-					entity.Items = append(entity.Items, entry.Item)
-				} else {
-					entity.Items[slot] = entry.Item
-				}
-			}
-		case "merge":
-			for _, entry := range items {
-				if entry.Slot < 0 || entry.Slot >= len(entity.Items) {
-					continue
-				}
-				entity.Items[entry.Slot] = entry.Item
-			}
-		default:
-			next := make([]world.ContainerItem, 0, len(items))
-			for _, entry := range items {
-				slot := entry.Slot
-				if slot < 0 {
-					slot = findFreeContainerSlot(next)
-					if slot < 0 {
-						slot = len(next)
-					}
-				}
-				if slot >= len(next) {
-					next = append(next, make([]world.ContainerItem, slot-len(next)+1)...)
-				}
-				next[slot] = entry.Item
-			}
-			entity.Items = next
+		capacity := blockEntityItemCapacity(entity)
+		next, err := applyContainerListAction(entity.Items, items, action, insertIndex, capacity)
+		if err != nil {
+			return err
 		}
+		entity.Items = next
 	case "loottable":
 		if index >= 0 || rest != "" {
 			return fmt.Errorf("LootTable 不支持嵌套路径：%s", path)
@@ -421,6 +374,125 @@ func applyBlockEntityFieldAt(entity *world.BlockEntity, path, value, action stri
 		return fmt.Errorf("暂不支持的方块实体数据路径：%s", key)
 	}
 	return nil
+}
+
+// blockEntityItemCapacity 返回方块实体容器的槽位上限；未知类型返回 0
+// （允许按最高 Slot 扩展，与原实现一致）。
+func blockEntityItemCapacity(entity *world.BlockEntity) int {
+	return containerSlotsForBlockEntityType(entity.TypeID)
+}
+
+// containerSlotsForBlockEntityType 根据静态注册表 ID 查询容器槽位数。
+// 只覆盖常见容器；未知类型返回 0（不限制）。
+func containerSlotsForBlockEntityType(typeID int32) int {
+	name, ok := registry.StaticEntryName("minecraft:block_entity_type", typeID)
+	if !ok {
+		return 0
+	}
+	switch name {
+	case "minecraft:chest", "minecraft:trapped_chest", "minecraft:barrel":
+		return 27
+	case "minecraft:dispenser", "minecraft:dropper":
+		return 9
+	case "minecraft:hopper":
+		return 5
+	case "minecraft:furnace", "minecraft:blast_furnace", "minecraft:smoker":
+		return 3
+	case "minecraft:brewing_stand":
+		return 5
+	case "minecraft:shulker_box":
+		return 27
+	case "minecraft:crafter":
+		return 9
+	case "minecraft:chiseled_bookshelf":
+		return 6
+	}
+	return 0
+}
+
+// containerListEntry 是容器 NBT 列表的一个条目（Slot 字段决定最终槽位；
+// 原版缺失 Slot 时按 0 处理）。
+type containerListEntry struct {
+	slot int
+	item world.ContainerItem
+}
+
+// existingContainerList 返回容器当前非空槽位按槽位升序排列的列表。
+func existingContainerList(existing []world.ContainerItem) []containerListEntry {
+	list := make([]containerListEntry, 0, len(existing))
+	for slot, stack := range existing {
+		if stack.IsEmpty() {
+			continue
+		}
+		list = append(list, containerListEntry{slot: slot, item: stack})
+	}
+	return list
+}
+
+// applyContainerListAction 按原版 ContainerHelper.loadAllItems 语义应用
+// /data 的 Items/Inventory 列表操作：整个列表按顺序重新加载到容器，条目
+// 写入自己的 Slot（缺失 Slot=0）；重复槽位由列表中靠后的条目覆盖；超出
+// 容器容量的 Slot 被忽略。这样 insert/prepend 只影响列表中的重复槽位
+// 优先级，不会移动其它物品的 Slot（与原版 NBT 列表语义一致）。
+func applyContainerListAction(existing []world.ContainerItem, entries []commandContainerItem, action string, insertIndex, capacity int) ([]world.ContainerItem, error) {
+	current := existingContainerList(existing)
+	newEntries := make([]containerListEntry, 0, len(entries))
+	for _, entry := range entries {
+		if entry.Item.IsEmpty() || entry.Item.Count <= 0 {
+			return nil, fmt.Errorf("items 条目不能为空")
+		}
+		slot := entry.Slot
+		if slot < 0 {
+			slot = 0 // 原版 loadAllItems 对缺失 Slot 使用 0
+		}
+		newEntries = append(newEntries, containerListEntry{slot: slot, item: entry.Item})
+	}
+	var list []containerListEntry
+	switch action {
+	case "set":
+		list = newEntries
+	case "append", "merge":
+		list = append(append([]containerListEntry(nil), current...), newEntries...)
+	case "prepend":
+		list = append(append([]containerListEntry(nil), newEntries...), current...)
+	case "insert":
+		if insertIndex < 0 || insertIndex > len(current) {
+			return nil, fmt.Errorf("插入下标超出范围：%d（有效范围 0–%d）", insertIndex, len(current))
+		}
+		list = make([]containerListEntry, 0, len(current)+len(newEntries))
+		list = append(list, current[:insertIndex]...)
+		list = append(list, newEntries...)
+		list = append(list, current[insertIndex:]...)
+	default:
+		return nil, fmt.Errorf("不支持的 Items 操作：%s", action)
+	}
+	maxSlot := -1
+	for _, entry := range list {
+		if entry.slot < 0 || (capacity > 0 && entry.slot >= capacity) {
+			continue
+		}
+		if entry.slot > maxSlot {
+			maxSlot = entry.slot
+		}
+	}
+	size := len(existing)
+	if maxSlot+1 > size {
+		size = maxSlot + 1
+	}
+	if capacity > 0 && size > capacity {
+		size = capacity
+	}
+	if size < 0 {
+		size = 0
+	}
+	next := make([]world.ContainerItem, size)
+	for _, entry := range list {
+		if entry.slot < 0 || entry.slot >= size {
+			continue
+		}
+		next[entry.slot] = entry.item
+	}
+	return next, nil
 }
 
 // applyBlockEntityItemEntry 处理 Items[<下标>] 的 set/merge。
@@ -578,77 +650,6 @@ func removeBlockEntityField(entity *world.BlockEntity, path string) error {
 	default:
 		return fmt.Errorf("暂不支持的方块实体数据路径：%s", key)
 	}
-}
-
-// insertOrderedContainerItems 在容器“非空条目按槽位升序”的列表语义下
-// 插入新条目（prepend 是 index=0，insert 是指定下标）。原版 NBT 列表的
-// 插入不改变其他条目的 Slot；gmcs 的容器按槽位存储（没有独立的列表顺序
-// 字段），因此这里通过重新分配槽位保持 /data get Items/Inventory[下标]
-// 的可见顺序：先保留原有槽位，只有冲突/顺序不合法时才移动到下一个空槽。
-// maxSlots <= 0 表示不限制槽位上限（方块实体容器按需扩展）；玩家物品栏
-// 传入 item.InventorySlots，容量不足时返回错误而不是丢弃物品。
-func insertOrderedContainerItems(existing []world.ContainerItem, index int, entries []commandContainerItem, maxSlots int) ([]world.ContainerItem, error) {
-	type orderedItem struct {
-		stack world.ContainerItem
-		pref  int
-	}
-	ordered := make([]orderedItem, 0, len(existing)+len(entries))
-	for slot, stack := range existing {
-		if stack.IsEmpty() {
-			continue
-		}
-		ordered = append(ordered, orderedItem{stack: stack, pref: slot})
-	}
-	if index < 0 || index > len(ordered) {
-		return nil, fmt.Errorf("插入下标超出范围：%d（有效范围 0–%d）", index, len(ordered))
-	}
-	newItems := make([]orderedItem, 0, len(entries))
-	for _, entry := range entries {
-		if entry.Item.IsEmpty() || entry.Item.Count <= 0 {
-			return nil, fmt.Errorf("items 条目不能为空")
-		}
-		newItems = append(newItems, orderedItem{stack: entry.Item, pref: entry.Slot})
-	}
-	if len(newItems) == 0 {
-		return existing, nil
-	}
-	combined := make([]orderedItem, 0, len(ordered)+len(newItems))
-	combined = append(combined, ordered[:index]...)
-	combined = append(combined, newItems...)
-	combined = append(combined, ordered[index:]...)
-
-	used := make(map[int]bool, len(combined))
-	assigned := make([]orderedItem, 0, len(combined))
-	prev := -1
-	for _, item := range combined {
-		slot := item.pref
-		if slot <= prev || used[slot] || (maxSlots > 0 && slot >= maxSlots) {
-			slot = prev + 1
-			for used[slot] {
-				slot++
-			}
-		}
-		if maxSlots > 0 && slot >= maxSlots {
-			return nil, fmt.Errorf("容器槽位不足，无法插入条目")
-		}
-		used[slot] = true
-		prev = slot
-		assigned = append(assigned, orderedItem{stack: item.stack, pref: slot})
-	}
-	size := len(existing)
-	for _, item := range assigned {
-		if item.pref+1 > size {
-			size = item.pref + 1
-		}
-	}
-	if maxSlots > 0 && size > maxSlots {
-		size = maxSlots
-	}
-	next := make([]world.ContainerItem, size)
-	for _, item := range assigned {
-		next[item.pref] = item.stack
-	}
-	return next, nil
 }
 
 // commandContainerItem 是 /data 解析 Items 时的中间表示。
@@ -818,7 +819,7 @@ func parseTagValue(value string) []string {
 
 // setCommandEntityIndexedField 处理实体数据的列表下标路径（Pos[0]、
 // Rotation[1]、Inventory[0].Count 等）。不支持的路径明确报错。
-func (s *Server) setCommandEntityIndexedField(entity commandEntity, path, value, action string) error {
+func (s *Server) setCommandEntityIndexedField(entity commandEntity, path, value, action string, insertIndex int) error {
 	key, index, rest, err := parseDataPathSegment(path)
 	if err != nil {
 		return err
@@ -869,7 +870,7 @@ func (s *Server) setCommandEntityIndexedField(entity commandEntity, path, value,
 		}
 		return s.setCommandPlayerInventoryPath(entity.player, index, rest, value, action)
 	default:
-		return fmt.Errorf("暂不支持的实体数据路径：%s", path)
+		return s.setCommandEntityNestedPath(entity, path, value, action, insertIndex)
 	}
 }
 
@@ -897,8 +898,9 @@ func commandInventoryListSlots(player *session) []int {
 }
 
 // setCommandPlayerInventory 处理 /data merge|modify entity ... Inventory <列表>。
-// prepend/insert 在“非空槽位升序”的 Inventory 列表语义下插入条目，
-// 由 insertOrderedContainerItems 重新分配槽位以保持列表可见顺序。
+// 与原版 Inventory.load 一致：按 NBT 列表顺序写入槽位（缺失 Slot=0，重复
+// 槽位后者覆盖，超出 0..40 的 Slot 忽略）；prepend/insert 只改变列表顺序，
+// 不移动其它物品槽位。
 func (s *Server) setCommandPlayerInventory(entity commandEntity, value, action string, insertIndex int) error {
 	if entity.kind != commandEntityPlayer || entity.player == nil {
 		return fmt.Errorf("该实体没有 Inventory 字段")
@@ -908,51 +910,24 @@ func (s *Server) setCommandPlayerInventory(entity commandEntity, value, action s
 		return err
 	}
 	player := entity.player
-	if action == "prepend" || action == "insert" {
-		existing := make([]world.ContainerItem, item.InventorySlots)
-		old := make([]item.Stack, item.InventorySlots)
-		for slot := 0; slot < item.InventorySlots; slot++ {
-			old[slot] = player.inventory.Get(slot)
-			existing[slot] = stackToContainer(old[slot])
-		}
-		position := 0
-		if action == "insert" {
-			position = insertIndex
-		}
-		next, insertErr := insertOrderedContainerItems(existing, position, entries, item.InventorySlots)
-		if insertErr != nil {
-			return insertErr
-		}
-		for slot := 0; slot < item.InventorySlots; slot++ {
-			var updated item.Stack
-			if slot < len(next) {
-				updated = stackFromContainer(next[slot])
-			}
-			if !sameStoredStack(old[slot], updated) {
-				s.setCommandInventorySlot(player, slot, updated)
-			}
-		}
-		return nil
+	existing := make([]world.ContainerItem, item.InventorySlots)
+	old := make([]item.Stack, item.InventorySlots)
+	for slot := 0; slot < item.InventorySlots; slot++ {
+		old[slot] = player.inventory.Get(slot)
+		existing[slot] = stackToContainer(old[slot])
 	}
-	if action == "set" {
-		for slot := 0; slot < item.InventorySlots; slot++ {
-			if !player.inventory.Get(slot).IsEmpty() {
-				s.setCommandInventorySlot(player, slot, item.Empty())
-			}
-		}
+	next, err := applyContainerListAction(existing, entries, action, insertIndex, item.InventorySlots)
+	if err != nil {
+		return err
 	}
-	for _, entry := range entries {
-		slot := entry.Slot
-		if slot < 0 {
-			slot = 0
-			for slot < item.InventorySlots && !player.inventory.Get(slot).IsEmpty() {
-				slot++
-			}
+	for slot := 0; slot < item.InventorySlots; slot++ {
+		var updated item.Stack
+		if slot < len(next) {
+			updated = stackFromContainer(next[slot])
 		}
-		if slot < 0 || slot >= item.InventorySlots {
-			return fmt.Errorf("Inventory 槽位超出范围：%d", entry.Slot)
+		if !sameStoredStack(old[slot], updated) {
+			s.setCommandInventorySlot(player, slot, updated)
 		}
-		s.setCommandInventorySlot(player, slot, stackFromContainer(entry.Item))
 	}
 	return nil
 }
@@ -1151,17 +1126,16 @@ func (s *Server) setCommandEntityFieldAt(entity commandEntity, key, value, actio
 		return err
 	}
 	if normalizedKey == "inventory" {
-		if action == "prepend" || action == "insert" {
-			position := 0
-			if action == "insert" {
-				position = insertIndex
-			}
-			return s.setCommandPlayerInventory(entity, value, action, position)
+		position := -1
+		if action == "prepend" {
+			position = 0
+		} else if action == "insert" {
+			position = insertIndex
 		}
-		return s.setCommandPlayerInventory(entity, value, action, -1)
+		return s.setCommandPlayerInventory(entity, value, action, position)
 	}
 	if strings.Contains(key, "[") {
-		return s.setCommandEntityIndexedField(entity, key, value, action)
+		return s.setCommandEntityIndexedField(entity, key, value, action, insertIndex)
 	}
 	if normalizedKey == "persistencerequired" {
 		if entity.kind != commandEntityMob || entity.mob == nil {
@@ -1243,13 +1217,12 @@ func (s *Server) setCommandEntityFieldAt(entity commandEntity, key, value, actio
 		return nil
 	}
 	if entity.kind == commandEntityMob && entity.mob != nil && entity.mob.Kind == mobArmorStand {
-		if strings.HasPrefix(normalizedKey, "equipment.") {
-			slot, ok := mobEquipmentSlot(strings.TrimPrefix(normalizedKey, "equipment."))
-			if !ok {
-				return fmt.Errorf("未知 equipment 槽位：%s", key)
+		if suffix := strings.TrimPrefix(normalizedKey, "equipment."); suffix != normalizedKey &&
+			!strings.ContainsAny(suffix, ".[") {
+			if slot, ok := mobEquipmentSlot(suffix); ok {
+				return s.setMobEquipmentField(entity,
+					"{"+mobEquipmentSlotNames[slot]+":"+value+"}", "merge")
 			}
-			return s.setMobEquipmentField(entity,
-				"{"+mobEquipmentSlotNames[slot]+":"+value+"}", "merge")
 		}
 		switch normalizedKey {
 		case "invisible", "small", "showarms", "nobaseplate", "marker",
@@ -1261,18 +1234,28 @@ func (s *Server) setCommandEntityFieldAt(entity commandEntity, key, value, actio
 		}
 	}
 	if entity.kind == commandEntityMob && entity.isMannequin() {
-		if strings.HasPrefix(normalizedKey, "equipment.") {
-			slot, ok := mobEquipmentSlot(strings.TrimPrefix(normalizedKey, "equipment."))
-			if !ok {
-				return fmt.Errorf("未知 equipment 槽位：%s", key)
+		if suffix := strings.TrimPrefix(normalizedKey, "equipment."); suffix != normalizedKey &&
+			!strings.ContainsAny(suffix, ".[") {
+			if slot, ok := mobEquipmentSlot(suffix); ok {
+				return s.setMobEquipmentField(entity,
+					"{"+mobEquipmentSlotNames[slot]+":"+value+"}", "merge")
 			}
-			return s.setMobEquipmentField(entity,
-				"{"+mobEquipmentSlotNames[slot]+":"+value+"}", "merge")
 		}
 		switch normalizedKey {
 		case "hidden_layers", "main_hand", "pose", "immovable",
 			"description", "hide_description", "profile", "equipment":
 			return s.setMannequinCommandField(entity, normalizedKey, value, action)
+		}
+	}
+	if entity.kind == commandEntityMob && entity.mob != nil &&
+		(normalizedKey == "equipment" || strings.HasPrefix(normalizedKey, "equipment.")) {
+		if normalizedKey == "equipment" {
+			return s.setMobEquipmentField(entity, value, action)
+		}
+		if suffix := strings.TrimPrefix(normalizedKey, "equipment."); !strings.ContainsAny(suffix, ".[") {
+			if slot, ok := mobEquipmentSlot(suffix); ok {
+				return s.setMobEquipmentField(entity, "{"+mobEquipmentSlotNames[slot]+":"+value+"}", "merge")
+			}
 		}
 	}
 	if entity.kind == commandEntityDisplay {
@@ -1433,6 +1416,9 @@ func (s *Server) setCommandEntityFieldAt(entity commandEntity, key, value, actio
 			return err
 		}
 		return s.teleportCommandEntity(entity, entity.dim, entity.x, entity.y, entity.z, float32(values[0]), float32(values[1]))
+	}
+	if strings.Contains(key, ".") || strings.Contains(key, "[") {
+		return s.setCommandEntityNestedPath(entity, key, value, action, insertIndex)
 	}
 	return fmt.Errorf("暂不支持的实体数据路径：%s", key)
 }
@@ -1668,7 +1654,7 @@ func (s *Server) setMobEquipmentField(entity commandEntity, value, action string
 	}
 	s.entityMu.Lock()
 	m := s.mobs[entity.id]
-	if m == nil || m != entity.mob || (m.Kind != mobMannequin && m.Kind != mobArmorStand) {
+	if m == nil || m != entity.mob {
 		s.entityMu.Unlock()
 		return fmt.Errorf("实体已不存在")
 	}

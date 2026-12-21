@@ -2808,7 +2808,7 @@ func (s *Server) addMobSpawnWithPandaGenes(dim world.Dimension, kind mobKind, x,
 	case mobChicken:
 		m.ChickenVariant = s.farmAnimalVariantAt(dim, x, z)
 	case mobCat:
-		m.CatVariant = s.catDefaultVariantAt()
+		m.CatVariant = s.catSpawnVariantAt(dim, x, z)
 	case mobWolf:
 		m.WolfVariant = s.wolfVariantAt(dim, x, z)
 		m.WolfSoundVariant = uint8(s.nextInt(int(wolfSoundVariantCount)))

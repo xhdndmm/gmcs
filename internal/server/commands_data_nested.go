@@ -1,0 +1,250 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package server
+
+import (
+	"fmt"
+	"strings"
+)
+
+// setCommandEntityNestedPath 处理 /data 对实体数据中复合值/列表的任意嵌套路径
+// 写入（例如 profile.properties[0].value、equipment.head.id、Pose.Head[0]）。
+// 实现方式：读取当前字段的简化 SNBT 文本，递归按路径修改对应子树，再把
+// 完整的新字段值交给该字段原有的 set 处理器校验并写回实体状态。因此只
+// 支持 /data get 能读出的实体字段；路径不存在/类型不匹配会明确报错。
+func (s *Server) setCommandEntityNestedPath(entity commandEntity, path, value, action string, insertIndex int) error {
+	data := s.commandEntityData(entity)
+	rootKey, index, rest, err := parseDataPathSegment(path)
+	if err != nil {
+		return err
+	}
+	field, ok := lookupCommandDataField(data, rootKey)
+	if !ok {
+		// 空装备/空姿态等复合字段在 get 输出中可能省略：允许从空复合值开始。
+		if strings.EqualFold(rootKey, "equipment") && entity.kind == commandEntityMob && entity.mob != nil {
+			field = commandDataField{key: "equipment", value: "{}"}
+		} else {
+			return fmt.Errorf("暂不支持的实体数据路径：%s", path)
+		}
+	}
+	updated, err := mutateSNBTValue(field.value, index, rest, value, action, insertIndex)
+	if err != nil {
+		return err
+	}
+	return s.setCommandEntityField(entity, field.key, updated, "set")
+}
+
+// lookupCommandDataField 按字段名大小写不敏感查找原始字段（保留输出中的
+// 大小写，供 set 处理器识别）。
+func lookupCommandDataField(data commandData, key string) (commandDataField, bool) {
+	for _, field := range data.fields {
+		if field.key == key {
+			return field, true
+		}
+	}
+	for _, field := range data.fields {
+		if strings.EqualFold(field.key, key) {
+			return field, true
+		}
+	}
+	return commandDataField{}, false
+}
+
+// mutateSNBTValue 修改 raw 表示的一个 NBT 值：index >= 0 时先选择列表元素，
+// 再按 rest 路径继续；rest 为空时在当前值上执行 action（set/append/
+// prepend/insert/merge）。不修改输入字符串。
+func mutateSNBTValue(raw string, index int, rest, value, action string, insertIndex int) (string, error) {
+	rest = strings.TrimSpace(rest)
+	if index >= 0 {
+		prefix, elements, ok := parseSNBTList(raw)
+		if !ok {
+			return "", fmt.Errorf("路径下标只能用于列表：%s", raw)
+		}
+		if index >= len(elements) {
+			return "", fmt.Errorf("路径下标超出范围：%d（有效范围 0–%d）", index, len(elements)-1)
+		}
+		if rest == "" {
+			updated, err := applySNBTLeafAction(elements[index], value, action, insertIndex)
+			if err != nil {
+				return "", err
+			}
+			elements[index] = updated
+			return formatSNBTList(prefix, elements), nil
+		}
+		updated, err := mutateSNBTValue(elements[index], -1, rest, value, action, insertIndex)
+		if err != nil {
+			return "", err
+		}
+		elements[index] = updated
+		return formatSNBTList(prefix, elements), nil
+	}
+	if rest == "" {
+		return applySNBTLeafAction(raw, value, action, insertIndex)
+	}
+	key, nextIndex, nextRest, err := parseDataPathSegment(rest)
+	if err != nil {
+		return "", err
+	}
+	fields, ok := parseSNBTCompoundFields(raw)
+	if !ok {
+		return "", fmt.Errorf("路径需要复合值：%s", raw)
+	}
+	found := -1
+	for i, field := range fields {
+		if strings.EqualFold(field.key, key) {
+			found = i
+			break
+		}
+	}
+	if found < 0 {
+		if action == "set" {
+			if nextIndex < 0 && nextRest == "" {
+				fields = append(fields, commandDataField{key: key, value: strings.TrimSpace(value)})
+				return formatSNBTCompound(fields), nil
+			}
+			if nextIndex < 0 {
+				// 与 NbtPathArgument 的 CompoundChildNode.getOrCreateTag 一致：
+				// set 会为缺失的中间复合键创建空复合值。
+				created, err := mutateSNBTValue("{}", -1, nextRest, value, action, insertIndex)
+				if err != nil {
+					return "", err
+				}
+				fields = append(fields, commandDataField{key: key, value: created})
+				return formatSNBTCompound(fields), nil
+			}
+		}
+		return "", fmt.Errorf("路径不存在：%s", rest)
+	}
+	updated, err := mutateSNBTValue(fields[found].value, nextIndex, nextRest, value, action, insertIndex)
+	if err != nil {
+		return "", err
+	}
+	fields[found].value = updated
+	return formatSNBTCompound(fields), nil
+}
+
+// applySNBTLeafAction 在不存在的路径末端执行操作；append/prepend/insert
+// 要求当前值是列表，merge 要求当前值与新值都是复合值。
+func applySNBTLeafAction(raw, value, action string, insertIndex int) (string, error) {
+	raw = strings.TrimSpace(raw)
+	value = strings.TrimSpace(value)
+	switch action {
+	case "set":
+		return value, nil
+	case "merge":
+		target, ok := parseSNBTCompoundFields(raw)
+		if !ok {
+			return "", fmt.Errorf("merge 需要复合值：%s", raw)
+		}
+		incoming, ok := parseSNBTCompoundFields(value)
+		if !ok {
+			return "", fmt.Errorf("merge 需要复合值：%s", value)
+		}
+		for _, field := range incoming {
+			replaced := false
+			for i := range target {
+				if strings.EqualFold(target[i].key, field.key) {
+					target[i].value = field.value
+					replaced = true
+					break
+				}
+			}
+			if !replaced {
+				target = append(target, field)
+			}
+		}
+		return formatSNBTCompound(target), nil
+	case "append", "prepend", "insert":
+		prefix, elements, ok := parseSNBTList(raw)
+		if !ok {
+			return "", fmt.Errorf("%s 需要列表：%s", action, raw)
+		}
+		newElements := snbtListValues(value)
+		position := len(elements)
+		switch action {
+		case "prepend":
+			position = 0
+		case "insert":
+			if insertIndex < 0 || insertIndex > len(elements) {
+				return "", fmt.Errorf("插入下标超出范围：%d（有效范围 0–%d）", insertIndex, len(elements))
+			}
+			position = insertIndex
+		}
+		next := make([]string, 0, len(elements)+len(newElements))
+		next = append(next, elements[:position]...)
+		next = append(next, newElements...)
+		next = append(next, elements[position:]...)
+		return formatSNBTList(prefix, next), nil
+	default:
+		return "", fmt.Errorf("不支持的操作：%s", action)
+	}
+}
+
+// snbtListValues 把 append/prepend/insert 的值解析为列表元素：列表值展开
+// 为多个元素，其它值作为单个元素。
+func snbtListValues(value string) []string {
+	if _, elements, ok := parseSNBTList(value); ok {
+		return elements
+	}
+	return []string{strings.TrimSpace(value)}
+}
+
+// parseSNBTCompoundFields 解析简化 SNBT 复合值并保留字段顺序/原始值文本。
+func parseSNBTCompoundFields(raw string) ([]commandDataField, bool) {
+	raw = strings.TrimSpace(raw)
+	if len(raw) < 2 || raw[0] != '{' || raw[len(raw)-1] != '}' {
+		return nil, false
+	}
+	body := strings.TrimSpace(raw[1 : len(raw)-1])
+	if body == "" {
+		return nil, true
+	}
+	parts := splitTopLevel(body, ',')
+	fields := make([]commandDataField, 0, len(parts))
+	for _, part := range parts {
+		key, value, ok := strings.Cut(part, ":")
+		if !ok {
+			return nil, false
+		}
+		fields = append(fields, commandDataField{
+			key:   strings.Trim(strings.TrimSpace(key), `"'`),
+			value: strings.TrimSpace(value),
+		})
+	}
+	return fields, true
+}
+
+func formatSNBTCompound(fields []commandDataField) string {
+	parts := make([]string, 0, len(fields))
+	for _, field := range fields {
+		parts = append(parts, field.key+":"+field.value)
+	}
+	return "{" + strings.Join(parts, ",") + "}"
+}
+
+// parseSNBTList 解析简化 SNBT 列表（含 [I;]/[B;]/[L;] 类型前缀），返回
+// 列表类型前缀与元素原始文本。
+func parseSNBTList(raw string) (prefix string, elements []string, ok bool) {
+	raw = strings.TrimSpace(raw)
+	if len(raw) < 2 || raw[0] != '[' || raw[len(raw)-1] != ']' {
+		return "", nil, false
+	}
+	body := strings.TrimSpace(raw[1 : len(raw)-1])
+	for _, candidate := range []string{"B;", "I;", "L;"} {
+		if strings.HasPrefix(body, candidate) {
+			prefix = candidate
+			body = strings.TrimSpace(body[len(candidate):])
+			break
+		}
+	}
+	if body == "" {
+		return prefix, []string{}, true
+	}
+	return prefix, splitTopLevel(body, ','), true
+}
+
+func formatSNBTList(prefix string, elements []string) string {
+	return "[" + prefix + strings.Join(elements, ",") + "]"
+}

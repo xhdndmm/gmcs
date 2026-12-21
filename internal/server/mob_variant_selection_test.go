@@ -196,8 +196,9 @@ func TestMobVariantInheritanceRules(t *testing.T) {
 	}
 }
 
-// TestSheepColorSpawnBreedingAndWool 验证羊颜色：群系权重合法、异色双亲
-// 50% 继承、同色稳定继承，以及羊毛掉落物品名映射。
+// TestSheepColorSpawnBreedingAndWool 验证羊颜色：群系权重合法、染料混合
+// 配方（红+黄→橙、蓝+红→紫等）、无配方异色双亲 50% 继承、同色稳定继承，
+// 以及羊毛掉落物品名映射。
 func TestSheepColorSpawnBreedingAndWool(t *testing.T) {
 	instance := newHopperTestServer(t)
 	seenPink := false
@@ -215,24 +216,50 @@ func TestSheepColorSpawnBreedingAndWool(t *testing.T) {
 		t.Fatal("2000 个种子中未出现 1/500 粉色羊")
 	}
 
-	mother := &mob{SheepColor: sheepColorRed}
+	// 染料混合配方：无序、命中时不消耗随机数。
+	recipePairs := []struct{ a, b, want uint8 }{
+		{sheepColorRed, sheepColorYellow, sheepColorOrange},
+		{sheepColorYellow, sheepColorRed, sheepColorOrange},
+		{sheepColorBlue, sheepColorRed, sheepColorPurple},
+		{sheepColorGray, sheepColorWhite, sheepColorLightGray},
+		{sheepColorBlue, sheepColorWhite, sheepColorLightBlue},
+		{sheepColorBlack, sheepColorWhite, sheepColorGray},
+		{sheepColorGreen, sheepColorWhite, sheepColorLime},
+		{sheepColorPurple, sheepColorPink, sheepColorMagenta},
+		{sheepColorBlue, sheepColorGreen, sheepColorCyan},
+		{sheepColorRed, sheepColorWhite, sheepColorPink},
+	}
+	for _, tc := range recipePairs {
+		instance.randState.Store(123)
+		before := instance.randState.Load()
+		mother := &mob{SheepColor: tc.a}
+		father := &mob{SheepColor: tc.b}
+		if got := instance.sheepOffspringColor(mother, father); got != tc.want {
+			t.Fatalf("dye mix %d+%d = %d, want %d", tc.a, tc.b, got, tc.want)
+		}
+		if instance.randState.Load() != before {
+			t.Fatalf("dye mix %d+%d consumed random", tc.a, tc.b)
+		}
+	}
+
+	mother := &mob{SheepColor: sheepColorBrown}
 	father := &mob{SheepColor: sheepColorBlue}
 	seen := map[uint8]bool{}
 	for seed := uint64(0); seed < 200; seed++ {
 		instance.randState.Store(seed)
 		got := instance.sheepOffspringColor(mother, father)
-		if got != sheepColorRed && got != sheepColorBlue {
+		if got != sheepColorBrown && got != sheepColorBlue {
 			t.Fatalf("seed %d: sheep offspring color = %d", seed, got)
 		}
 		seen[got] = true
 	}
-	if !seen[sheepColorRed] || !seen[sheepColorBlue] {
-		t.Fatalf("异色双亲未覆盖 50/50 继承: %v", seen)
+	if !seen[sheepColorBrown] || !seen[sheepColorBlue] {
+		t.Fatalf("无配方异色双亲未覆盖 50/50 继承: %v", seen)
 	}
 	for seed := uint64(0); seed < 50; seed++ {
 		instance.randState.Store(seed)
-		if got := instance.sheepOffspringColor(mother, mother); got != sheepColorRed {
-			t.Fatalf("同色双亲子代颜色 = %d, want red", got)
+		if got := instance.sheepOffspringColor(mother, mother); got != sheepColorBrown {
+			t.Fatalf("同色双亲子代颜色 = %d, want brown", got)
 		}
 	}
 	if got := woolItemNameForColor(sheepColorRed); got != "minecraft:red_wool" {

@@ -114,11 +114,19 @@ const (
 // DyeColor 注册表顺序（0 white … 15 black）。
 const (
 	sheepColorWhite     uint8 = 0
+	sheepColorOrange    uint8 = 1
+	sheepColorMagenta   uint8 = 2
+	sheepColorLightBlue uint8 = 3
+	sheepColorYellow    uint8 = 4
+	sheepColorLime      uint8 = 5
 	sheepColorPink      uint8 = 6
 	sheepColorGray      uint8 = 7
 	sheepColorLightGray uint8 = 8
+	sheepColorCyan      uint8 = 9
+	sheepColorPurple    uint8 = 10
 	sheepColorBlue      uint8 = 11
 	sheepColorBrown     uint8 = 12
+	sheepColorGreen     uint8 = 13
 	sheepColorRed       uint8 = 14
 	sheepColorBlack     uint8 = 15
 	sheepColorCount     uint8 = 16
@@ -192,14 +200,37 @@ func (s *Server) sheepSpawnColorAt(dim world.Dimension, x, z float64) uint8 {
 	return primary
 }
 
-// sheepOffspringColor 复刻 Sheep.getBreedOffspring：同色直接继承，异色按
-// DyeColor.getMixedColor 的兜底逻辑 50% 取双亲之一（gmcs 未实现染料混合
-// 配方注册表查询；原版该查询在无配方时也回退到同一 50/50）。
+// dyeMixRecipe 是原版 1.21.11 数据包中两个染料无序合成（crafting_shapeless
+// 2 个染料）的配方结果表；DyeColor.getMixedColor 会用两个染料物品查询
+// 工作台配方，命中则直接采用配方产物颜色。
+var dyeMixRecipe = map[[2]uint8]uint8{
+	{sheepColorBlue, sheepColorGreen}:  sheepColorCyan,
+	{sheepColorBlack, sheepColorWhite}: sheepColorGray,
+	{sheepColorBlue, sheepColorWhite}:  sheepColorLightBlue,
+	{sheepColorGray, sheepColorWhite}:  sheepColorLightGray,
+	{sheepColorGreen, sheepColorWhite}: sheepColorLime,
+	{sheepColorPurple, sheepColorPink}: sheepColorMagenta,
+	{sheepColorRed, sheepColorYellow}:  sheepColorOrange,
+	{sheepColorRed, sheepColorWhite}:   sheepColorPink,
+	{sheepColorBlue, sheepColorRed}:    sheepColorPurple,
+}
+
+// dyeMixResult 返回两个 DyeColor 的无序合成结果。
+func dyeMixResult(a, b uint8) (uint8, bool) {
+	if result, ok := dyeMixRecipe[[2]uint8{a, b}]; ok {
+		return result, true
+	}
+	result, ok := dyeMixRecipe[[2]uint8{b, a}]
+	return result, ok
+}
+
+// sheepOffspringColor 复刻 Sheep.getBreedOffspring 调用的
+// DyeColor.getMixedColor：先查询染料混合配方（命中直接返回、不消耗随机数）；
+// 没有配方时回退为 50% 随机取双亲之一（同色时随机结果仍是自身，仍消耗一次）。
 func (s *Server) sheepOffspringColor(mother, father *mob) uint8 {
 	a, b := mother.SheepColor, father.SheepColor
-	if a == b {
-		_ = s.nextRandom()
-		return a
+	if mixed, ok := dyeMixResult(a, b); ok {
+		return mixed
 	}
 	if s.nextRandom()&1 == 0 {
 		return a
@@ -307,8 +338,36 @@ func rabbitDefaultVariantFromRoll(roll int) uint8 {
 	}
 }
 
+// moonBrightness 复刻原版 DimensionType.moonPhase 的亮度表：按世界天数
+// 取 8 个相位，满月（相位 0）亮度 1.0。
+func (s *Server) moonBrightness() float32 {
+	table := [...]float32{1.0, 0.75, 0.5, 0.25, 0.0, 0.25, 0.5, 0.75}
+	age := s.worldAge.Load()
+	if age < 0 {
+		age = -age
+	}
+	return table[(age/worldDayLength)%int64(len(table))]
+}
+
+// catSpawnVariantAt 复刻 Cat 的变体生成条件：
+//   - 落在 #minecraft:cats_spawn_as_black（swamp_hut）结构中 → all_black；
+//   - 月亮亮度 >= 0.9（满月）→ all_black；
+//   - 其余在 10 个默认猫变体中均匀随机。
+func (s *Server) catSpawnVariantAt(dim world.Dimension, x, z float64) uint8 {
+	if dim == world.DimensionOverworld {
+		if w := s.worldFor(dim); w != nil &&
+			w.StructureContainsAt("minecraft:swamp_hut", int(math.Floor(x)), int(math.Floor(z))) {
+			return catVariantAllBlack
+		}
+	}
+	if s.moonBrightness() >= 0.9 {
+		return catVariantAllBlack
+	}
+	return s.catDefaultVariantAt()
+}
+
 // catDefaultVariantAt 在 10 个默认猫变体（black…white，不含 all_black）
-// 中均匀随机；all_black 的生成条件（村庄结构/月亮亮度）尚未接入。
+// 中均匀随机。
 func (s *Server) catDefaultVariantAt() uint8 {
 	return catVariantBlack + uint8(s.nextInt(int(catVariantCount-catVariantBlack)))
 }

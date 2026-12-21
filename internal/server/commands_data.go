@@ -395,6 +395,9 @@ func commandEntityDataBase(entity commandEntity) commandData {
 					fields = append(fields, commandDataField{"Equipment", formatMobEquipment(entity.mob.Equipment)})
 				}
 			}
+			if entity.mob.Kind != mobArmorStand && entity.mob.Kind != mobMannequin && mobHasEquipment(entity.mob) {
+				fields = append(fields, commandDataField{"Equipment", formatMobEquipment(entity.mob.Equipment)})
+			}
 			if entity.mob.Kind == mobMannequin {
 				fields = append(fields,
 					commandDataField{"hidden_layers", formatMannequinHiddenLayers(entity.mob.MannequinLayers)},
