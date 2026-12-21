@@ -802,7 +802,8 @@ Java HashSet 上下文顺序及复杂树干/树叶/装饰器已按反编译对�
       （`TestChatSessionUpdateBroadcast`、`chat_validation` 测试）；
       2026-12-21 实现 Mojang KeySignature（SHA1withRSA，UUID+expiresAt+
       DER 公钥）验证与可注入服务公钥列表（`TestMojangPlayerKeySignatureVerification`）；
-      自动拉取/轮换 publickeys 与在线客户端对测仍待
+      在线模式且使用默认 Mojang 会话服务器时启动后台拉取 publickeys；
+      正版在线客户端对测仍待
 - [x] 版本升级清单：`docs/UPGRADE.md`（协议号、注册表、数据生成器、
       资源包格式、参考世界与存档迁移检查）
 

@@ -10,6 +10,10 @@ import (
 	"crypto/rsa"
 	"crypto/sha1"
 	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 )
 
@@ -110,5 +114,53 @@ func TestServerVerifyChatKeySignature(t *testing.T) {
 	}
 	if err := instance.verifyChatKeySignature(profileUUID, expire, encodedKey, []byte{1, 2, 3}); err == nil {
 		t.Fatal("invalid signature should fail when keys are configured")
+	}
+}
+
+// TestFetchMojangPlayerCertificateKeys 验证 /publickeys JSON 解析：
+// playerCertificateKeys[].publicKey 是 base64 的 DER 公钥；其他 keys 被忽略。
+func TestFetchMojangPlayerCertificateKeys(t *testing.T) {
+	serviceKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKIXPublicKey(&serviceKey.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal(map[string]any{
+		"profilePropertyKeys": []map[string]string{{"publicKey": "ignored"}},
+		"playerCertificateKeys": []map[string]string{
+			{"publicKey": base64.StdEncoding.EncodeToString(der)},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(body)
+	}))
+	defer server.Close()
+	keys, err := fetchMojangPlayerCertificateKeys(server.Client(), server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(keys) != 1 || keys[0].N.Cmp(serviceKey.PublicKey.N) != 0 || keys[0].E != serviceKey.PublicKey.E {
+		t.Fatalf("fetched keys = %v, want service key", keys)
+	}
+
+	// 非 200 与畸形 base64 都必须报错。
+	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer bad.Close()
+	if _, err := fetchMojangPlayerCertificateKeys(bad.Client(), bad.URL); err == nil {
+		t.Fatal("HTTP 500 should fail")
+	}
+	if _, err := parseMojangPlayerCertificateKeys([]byte(`{"playerCertificateKeys":[{"publicKey":"not-base64!"}]}`)); err == nil {
+		t.Fatal("malformed base64 should fail")
+	}
+	if _, err := parseMojangPlayerCertificateKeys([]byte(`{`)); err == nil {
+		t.Fatal("malformed JSON should fail")
 	}
 }

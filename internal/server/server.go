@@ -17,6 +17,7 @@ import (
 	"net"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -67,8 +68,10 @@ type Server struct {
 	serverLinks []protocol.ServerLink
 	// chatServicesKeys 是用于验证 Mojang 会话公钥 KeySignature 的服务
 	// 公钥列表（来自 api.minecraftservices.com/publickeys 的
-	// playerCertificateKeys）。为空时跳过 KeySignature 验证（保持旧行为）。
-	chatServicesKeys []*rsa.PublicKey
+	// playerCertificateKeys）。为空时跳过 KeySignature 验证（保持旧行为）；
+	// chatServicesKeyMu 保护启动时后台拉取与登录并发读取。
+	chatServicesKeyMu sync.RWMutex
+	chatServicesKeys  []*rsa.PublicKey
 	// resourcePack 是配置阶段推送的资源包（SetResourcePack 预编码）；
 	// nil 表示不推送。会话在 Known Packs 协商完成后读取一次。
 	resourcePack atomic.Pointer[resourcePackPush]
@@ -997,6 +1000,9 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 	} else {
 		server.audit = auditLogger
 		server.auditClose = auditCloser
+	}
+	if cfg.OnlineMode && strings.TrimRight(cfg.SessionServerURL, "/") == defaultMojangSessionServerURL {
+		go server.refreshChatServicesKeys()
 	}
 	return server, nil
 }

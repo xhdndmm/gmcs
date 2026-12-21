@@ -8,9 +8,25 @@ import (
 	"crypto"
 	"crypto/rsa"
 	"crypto/sha1"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
 )
+
+// defaultMojangPublicKeysURL 是 Mojang 玩家证书公钥接口。
+const defaultMojangPublicKeysURL = "https://api.minecraftservices.com/publickeys"
+
+// defaultMojangSessionServerURL 与 config 默认会话服务器一致；只有在线模式
+// 且仍使用 Mojang 官方会话服务器时才自动拉取玩家证书公钥（测试/自定义
+// 认证服务器不产生外网请求）。
+const defaultMojangSessionServerURL = "https://sessionserver.mojang.com"
 
 // Mojang 玩家证书（会话公钥）签名验证。
 //
@@ -52,15 +68,93 @@ func verifyMojangPlayerKeySignature(serviceKey *rsa.PublicKey, profileUUID [16]b
 	return nil
 }
 
+// mojangPublicKeysResponse 是 GET /publickeys 的 JSON 结构（只取玩家证书
+// 公钥；profilePropertyKeys/authenticationKeys 用于其它签名）。
+type mojangPublicKeysResponse struct {
+	PlayerCertificateKeys []struct {
+		PublicKey string `json:"publicKey"`
+	} `json:"playerCertificateKeys"`
+}
+
+// parseMojangPlayerCertificateKeys 解析 /publickeys JSON 中的
+// playerCertificateKeys（base64 编码的 SubjectPublicKeyInfo DER RSA 公钥）。
+func parseMojangPlayerCertificateKeys(body []byte) ([]*rsa.PublicKey, error) {
+	var response mojangPublicKeysResponse
+	if err := json.Unmarshal(body, &response); err != nil {
+		return nil, fmt.Errorf("解析 Mojang publickeys JSON：%w", err)
+	}
+	keys := make([]*rsa.PublicKey, 0, len(response.PlayerCertificateKeys))
+	for _, entry := range response.PlayerCertificateKeys {
+		der, err := base64.StdEncoding.DecodeString(strings.TrimSpace(entry.PublicKey))
+		if err != nil {
+			return nil, fmt.Errorf("解码 playerCertificateKey base64：%w", err)
+		}
+		parsed, err := x509.ParsePKIXPublicKey(der)
+		if err != nil {
+			return nil, fmt.Errorf("解析 playerCertificateKey DER：%w", err)
+		}
+		key, ok := parsed.(*rsa.PublicKey)
+		if !ok {
+			return nil, fmt.Errorf("playerCertificateKey 不是 RSA 公钥")
+		}
+		keys = append(keys, key)
+	}
+	return keys, nil
+}
+
+// fetchMojangPlayerCertificateKeys 从指定 URL 拉取 Mojang 玩家证书公钥。
+func fetchMojangPlayerCertificateKeys(client *http.Client, url string) ([]*rsa.PublicKey, error) {
+	if client == nil {
+		client = &http.Client{Timeout: 10 * time.Second}
+	}
+	response, err := client.Get(url)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("Mojang publickeys HTTP %d", response.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+	if err != nil {
+		return nil, err
+	}
+	return parseMojangPlayerCertificateKeys(body)
+}
+
+// refreshChatServicesKeys 在在线模式启动时后台拉取 Mojang 玩家证书公钥；
+// 失败只记录日志，不阻止服务器启动（下一次启动重试）。
+func (s *Server) refreshChatServicesKeys() {
+	keys, err := fetchMojangPlayerCertificateKeys(nil, defaultMojangPublicKeysURL)
+	if err != nil {
+		slog.Warn("拉取 Mojang 玩家证书公钥失败，会话公钥 KeySignature 暂不校验", "error", err)
+		return
+	}
+	if len(keys) == 0 {
+		slog.Warn("Mojang publickeys 未返回玩家证书公钥")
+		return
+	}
+	s.chatServicesKeyMu.Lock()
+	s.chatServicesKeys = keys
+	s.chatServicesKeyMu.Unlock()
+	slog.Info("loaded Mojang player certificate keys", "count", len(keys))
+}
+
 // verifyChatKeySignature 使用服务器配置的任意一个 Mojang 服务公钥验证
 // 会话公钥签名。服务器没有配置服务公钥时返回 nil（保持旧行为，由调用方
 // 在日志/文档中标注未验证）。
 func (s *Server) verifyChatKeySignature(profileUUID [16]byte, expireMillis int64, encodedKey, signature []byte) error {
-	if s == nil || len(s.chatServicesKeys) == 0 {
+	if s == nil {
+		return nil
+	}
+	s.chatServicesKeyMu.RLock()
+	keys := s.chatServicesKeys
+	s.chatServicesKeyMu.RUnlock()
+	if len(keys) == 0 {
 		return nil
 	}
 	var lastErr error
-	for _, key := range s.chatServicesKeys {
+	for _, key := range keys {
 		if err := verifyMojangPlayerKeySignature(key, profileUUID, expireMillis, encodedKey, signature); err == nil {
 			return nil
 		} else {

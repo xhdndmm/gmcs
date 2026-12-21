@@ -350,8 +350,10 @@
       SHA1withRSA 负载（UUID + expiresAt + DER 公钥）验证与可注入的
       `Server.chatServicesKeys`，无效签名会被拒绝；回归
       `TestMojangPlayerKeySignatureVerification`、`TestServerVerifyChatKeySignature`。
-      剩余：启动时自动拉取/轮换 api.minecraftservices.com/publickeys 与
-      正版客户端在线对测（需正版客户端）。
+      在线模式且使用默认 Mojang 会话服务器时，启动后台拉取
+      api.minecraftservices.com/publickeys 的 playerCertificateKeys（失败只
+      记录日志并暂不校验；`TestFetchMojangPlayerCertificateKeys` 覆盖解析）；
+      剩余：正版客户端在线对测（需正版客户端）。
 - [x] `/execute` 核心链、`/data get|merge|modify|remove` 常用与嵌套路径、
       `/scoreboard` 自动 criteria 均已有回归测试（`TestF32CmdExecute*`、
       `TestExecuteStore*`、`TestDataNested*`、`TestScoreboard*`）。
