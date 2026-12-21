@@ -65,11 +65,17 @@ func placeTemplateWithWorld(chunk *GeneratedChunk, world templateWorld, template
 // 非空气方块的最终 y = 该列 NOISE 阶段最高非空气 y + 模板局部 y。
 func placeTemplateWithWorldProjection(chunk *GeneratedChunk, world templateWorld, template *structureTemplate,
 	originX, originY, originZ int, rotation templateRotation, mirror bool, random *legacyRandom, projection string) {
-	placeTemplateWithWorldProjectionAnchor(chunk, world, template, originX, originY, originZ, rotation, mirror, random, projection, [3]int{}, false)
+	placeTemplateWithWorldProjectionAnchor(chunk, world, template, originX, originY, originZ, rotation, mirror, random, nil, projection, [3]int{}, false)
 }
 
+// placeTemplateWithWorldProjectionAnchor 的 structureRandom 是结构放置共享随机流
+// （ChunkGenerator.applyBiomeDecoration 的 WorldgenRandom）。原版模板放置中
+// 每个 BlockEntityInfo 若对应的方块实体实现 RandomizableContainer，且该方块
+// 落在当前区块内，就会调用 random.nextLong() 写入 LootTableSeed；该消耗会
+// 影响同一结构后续 FeaturePoolElement 等片段的随机流。普通模板放置/测试
+// 传入 nil 即可跳过这项共享流消耗。
 func placeTemplateWithWorldProjectionAnchor(chunk *GeneratedChunk, world templateWorld, template *structureTemplate,
-	originX, originY, originZ int, rotation templateRotation, mirror bool, random *legacyRandom, projection string, anchor [3]int, placeAir bool) {
+	originX, originY, originZ int, rotation templateRotation, mirror bool, random *legacyRandom, structureRandom *legacyRandom, projection string, anchor [3]int, placeAir bool) {
 	if world == nil {
 		world = chunk
 	}
@@ -118,6 +124,14 @@ func placeTemplateWithWorldProjectionAnchor(chunk *GeneratedChunk, world templat
 		}
 		state = rotateSurfaceBlock(state, rotation, mirror)
 		chunk.SetBlock(x, y, z, state)
+		if structureRandom != nil && block.NBT != nil &&
+			chunk.InRange(x, y, z) && isRandomizableContainerBlock(state.Name) {
+			// 原版 StructureTemplate.placeInWorld 对模板中带 NBT 的容器方块实体
+			// 会写入 LootTableSeed = sharedRandom.nextLong()，无论该容器是否
+			// 声明 LootTable。gmcs 战利品内容仍在生成阶段物化，但共享随机流
+			// 必须与官方保持同一次 nextLong 消耗。
+			structureRandom.nextLong()
+		}
 		if entity, ok := generatedBlockEntityFromNBT(state.Name, block.NBT); ok {
 			entity.Type = blockEntityTypeName(entity.Type)
 			if random != nil {
@@ -282,4 +296,18 @@ func rotateSurfaceBlock(state SurfaceBlock, rotation templateRotation, mirror bo
 		}
 	}
 	return SurfaceBlock{Name: state.Name, Properties: properties}
+}
+
+// isRandomizableContainerBlock 对应 1.21.11 中实现 RandomizableContainer 的
+// 方块实体（Chest/Barrel/ShulkerBox/Hopper/Dispenser/Dropper/Crafter/
+// DecoratedPot）。模板放置只在当前区块内的这类方块实体上消耗一次
+// sharedRandom.nextLong()；告示牌、刷怪笼、熔炉等不在此列。
+func isRandomizableContainerBlock(name string) bool {
+	switch name {
+	case "minecraft:chest", "minecraft:trapped_chest", "minecraft:barrel",
+		"minecraft:dispenser", "minecraft:dropper", "minecraft:hopper",
+		"minecraft:crafter", "minecraft:decorated_pot", "minecraft:shulker_box":
+		return true
+	}
+	return strings.HasSuffix(name, "_shulker_box")
 }

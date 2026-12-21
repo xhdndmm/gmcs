@@ -525,6 +525,11 @@ func (r *Router) placeStructurePieces(chunk *GeneratedChunk, pieces []structureP
 		}
 	}
 	for _, piece := range pieces {
+		// 原版 StructureStart.placeInChunk 只对与当前区块相交的片段调用
+		// postProcess；不相交片段既不写入方块，也不消耗当前区块共享随机流。
+		if piece.size != [3]int{} && !jigsawPieceIntersectsChunk(piece, chunk) {
+			continue
+		}
 		if piece.feature != "" {
 			// FeaturePoolElement 是结构 piece 本身：官方只在该 piece 的
 			// 1×1×1 包围盒与当前 chunk 相交时调用 PlacedFeature.place，
@@ -567,7 +572,7 @@ func (r *Router) placeStructurePieces(chunk *GeneratedChunk, pieces []structureP
 					adaptStructureTerrain(chunk, child)
 				}
 				placeTemplateWithWorldProjectionAnchor(chunk, featureWorld, child.template,
-					child.origin[0], child.origin[1], child.origin[2], child.rotation, child.mirror, random, child.projection, anchor, child.placeAir)
+					child.origin[0], child.origin[1], child.origin[2], child.rotation, child.mirror, random, structureRandom, child.projection, anchor, child.placeAir)
 			}
 			continue
 		}
@@ -588,7 +593,7 @@ func (r *Router) placeStructurePieces(chunk *GeneratedChunk, pieces []structureP
 			placeRuinedPortalTemplate(chunk, featureWorld, piece, random)
 		} else {
 			placeTemplateWithWorldProjectionAnchor(chunk, featureWorld, piece.template,
-				piece.origin[0], piece.origin[1], piece.origin[2], piece.rotation, piece.mirror, random, piece.projection, anchor, piece.placeAir)
+				piece.origin[0], piece.origin[1], piece.origin[2], piece.rotation, piece.mirror, random, structureRandom, piece.projection, anchor, piece.placeAir)
 			if strings.HasPrefix(piece.templateName, "minecraft:nether_fossils/") {
 				postProcessNetherFossil(chunk, piece, r.seed)
 			}

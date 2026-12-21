@@ -821,7 +821,7 @@ func TestSinglePoolElementPlacesTemplateAir(t *testing.T) {
 	if !placedAir {
 		t.Fatal("测试模板未找到目标区域的 air 方块")
 	}
-	placeTemplateWithWorldProjectionAnchor(chunk, nil, data, 5, 84, 790, rotateCounterClockwise90, false, newLegacyRandom(1), "rigid", [3]int{0, 32, 0}, true)
+	placeTemplateWithWorldProjectionAnchor(chunk, nil, data, 5, 84, 790, rotateCounterClockwise90, false, newLegacyRandom(1), nil, "rigid", [3]int{0, 32, 0}, true)
 	cleared := false
 	for x := 0; x < 16; x++ {
 		for z := 784; z < 800; z++ {

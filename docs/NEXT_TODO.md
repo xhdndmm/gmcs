@@ -187,6 +187,13 @@
       以结构方块集合对拍，见 `docs/STRUCTURE_MATRIX.md`。
 - [x] 对比启用/禁用 Beardifier：村庄隔离参考开启 13 / 关闭 8,607
       （1,572,864 方块），见 `docs/STRUCTURE_MATRIX.md`。
+- [~] 对齐 `StructureStart.placeInChunk` 共享随机流：只对与当前区块相交的
+      片段执行；模板内当前区块带 NBT 的 `RandomizableContainer` 按模板顺序
+      消耗一次 `nextLong`（LootTableSeed），修复后续 FeaturePoolElement
+      随机流错位。回归：
+      `TestTemplateSharedRandomConsumesRandomizableContainerOnce`、
+      `TestPlaceStructurePiecesSkipsNonIntersectingPieceSharedRandom`；官方
+      隔离参考 13 处残差需用最新代码复跑确认，尚未重跑。
 - [x] 结构内容覆盖：processor、模板方块实体、战利品表、刷怪笼、告示牌由
       `TestStructureContentCoverage*` 与 `TestStructureFamilyContentCoverage` 覆盖。
 

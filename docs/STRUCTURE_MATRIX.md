@@ -58,6 +58,15 @@ vancmp 参数基准：
 > 当前残差来源；剩余问题在 `StructureStart.placeInChunk` 共享随机流下
 > template/processor/loot 与 FeaturePoolElement 的消费顺序。
 >
+> 2026-12-21 已按 1.21.11 反编译对齐该共享随机流：`placeStructurePieces`
+> 只处理与当前区块相交的片段；模板放置时当前区块内每个带 NBT 的
+> `RandomizableContainer` 方块实体（chest/trapped_chest/barrel/shulker box/
+> hopper/dispenser/dropper/crafter/decorated_pot）按模板方块顺序消耗一次
+> `nextLong`，与官方 `StructureTemplate.placeInWorld` 写入 `LootTableSeed`
+> 的消耗一致；回归为 `TestTemplateSharedRandomConsumesRandomizableContainerOnce`
+> 与 `TestPlaceStructurePiecesSkipsNonIntersectingPieceSharedRandom`。
+> 官方隔离参考世界需用最新代码复跑后才能更新上面的 13 处残差数字（尚未重跑）。
+>
 > 在该默认参考上用 `-features=false -carvers=false -ore-veins=false -structures=true`
 测试 Beardifier，开启时 84,913 / 1,572,864，关闭时 92,616 / 1,572,864。
 两个数字都包含地物、雕刻器与矿脉的差异。用无结构底图和模板方块名筛选后，
