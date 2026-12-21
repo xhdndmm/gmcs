@@ -38,6 +38,7 @@ func TestDispenserShearsSheepAndDropsWool(t *testing.T) {
 	sheep := instance.addMob(world.DimensionOverworld, mobSheep,
 		float64(baseX+1)+0.5, float64(floorY), float64(baseZ)+0.5)
 	sheep.Baby = false
+	sheep.SheepColor = sheepColorWhite
 	triggerDispenser(t, instance, baseX, floorY, baseZ)
 
 	var wool int32

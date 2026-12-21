@@ -132,6 +132,7 @@ type pendingBirth struct {
 	wolfVariant      uint8
 	wolfSoundVariant uint8
 	rabbitVariant    uint8
+	sheepColor       uint8
 }
 
 // pendingEgg 是一次鸡下蛋（解锁后生成掉落物，避免 spawnItem 重入 entityMu）。

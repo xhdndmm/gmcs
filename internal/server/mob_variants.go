@@ -111,6 +111,102 @@ const (
 	parrotVariantCount
 )
 
+// DyeColor 注册表顺序（0 white … 15 black）。
+const (
+	sheepColorWhite     uint8 = 0
+	sheepColorPink      uint8 = 6
+	sheepColorGray      uint8 = 7
+	sheepColorLightGray uint8 = 8
+	sheepColorBlue      uint8 = 11
+	sheepColorBrown     uint8 = 12
+	sheepColorRed       uint8 = 14
+	sheepColorBlack     uint8 = 15
+	sheepColorCount     uint8 = 16
+)
+
+// woolItemNameForColor 返回 DyeColor 对应的羊毛物品名。
+func woolItemNameForColor(color uint8) string {
+	names := [...]string{
+		"white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray",
+		"light_gray", "cyan", "purple", "blue", "brown", "green", "red", "black",
+	}
+	if int(color) >= len(names) {
+		return "minecraft:white_wool"
+	}
+	return "minecraft:" + names[color] + "_wool"
+}
+
+// sheepSpawnColorAt 复刻 1.21.11 Sheep.getRandomSheepColor：按群系
+// （温暖/寒冷农场动物标签）选择权重表；每个群的最后一个条目是
+// “主色 499/500 或粉色的 1/500”，外层权重 82。
+func (s *Server) sheepSpawnColorAt(dim world.Dimension, x, z float64) uint8 {
+	biomeID, ok := s.biomeAtForVariant(dim, x, z)
+	warm := ok && registry.WorldgenBiomeInTag("minecraft:spawns_warm_variant_farm_animals", biomeID)
+	cold := ok && registry.WorldgenBiomeInTag("minecraft:spawns_cold_variant_farm_animals", biomeID)
+	roll := s.nextInt(100)
+	var primary uint8
+	switch {
+	case warm:
+		switch {
+		case roll < 5:
+			return sheepColorGray
+		case roll < 10:
+			return sheepColorLightGray
+		case roll < 15:
+			return sheepColorWhite
+		case roll < 18:
+			return sheepColorBlack
+		default:
+			primary = sheepColorBrown
+		}
+	case cold:
+		switch {
+		case roll < 5:
+			return sheepColorLightGray
+		case roll < 10:
+			return sheepColorGray
+		case roll < 15:
+			return sheepColorWhite
+		case roll < 18:
+			return sheepColorBrown
+		default:
+			primary = sheepColorBlack
+		}
+	default:
+		switch {
+		case roll < 5:
+			return sheepColorBlack
+		case roll < 10:
+			return sheepColorGray
+		case roll < 15:
+			return sheepColorLightGray
+		case roll < 18:
+			return sheepColorBrown
+		default:
+			primary = sheepColorWhite
+		}
+	}
+	if s.nextInt(500) == 0 {
+		return sheepColorPink
+	}
+	return primary
+}
+
+// sheepOffspringColor 复刻 Sheep.getBreedOffspring：同色直接继承，异色按
+// DyeColor.getMixedColor 的兜底逻辑 50% 取双亲之一（gmcs 未实现染料混合
+// 配方注册表查询；原版该查询在无配方时也回退到同一 50/50）。
+func (s *Server) sheepOffspringColor(mother, father *mob) uint8 {
+	a, b := mother.SheepColor, father.SheepColor
+	if a == b {
+		_ = s.nextRandom()
+		return a
+	}
+	if s.nextRandom()&1 == 0 {
+		return a
+	}
+	return b
+}
+
 // biomeNameByID 返回同步 biome 注册表 ID 对应的资源位置（如 minecraft:plains）。
 func biomeNameByID(id int32) (string, bool) {
 	names := registry.SyncEntryNames("minecraft:worldgen/biome")
@@ -273,6 +369,8 @@ func mobVariantMetadataPackets(m *mob) [][]byte {
 	case mobParrot:
 		return [][]byte{protocol.EncodeEntityMetadataVarInt(m.ID,
 			protocol.EntityMetadataParrotVariantIndex, int32(m.ParrotVariant))}
+	case mobSheep:
+		return [][]byte{protocol.EncodeEntityMetadataByte(m.ID, 17, m.SheepColor)}
 	default:
 		return nil
 	}

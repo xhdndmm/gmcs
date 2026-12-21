@@ -426,6 +426,7 @@ type mobRecord struct {
 	WolfSoundVariant *uint8 `json:"wolf_sound_variant,omitempty"`
 	RabbitVariant    *uint8 `json:"rabbit_variant,omitempty"`
 	ParrotVariant    *uint8 `json:"parrot_variant,omitempty"`
+	SheepColor       *uint8 `json:"sheep_color,omitempty"`
 	// PandaVariant/PandaHiddenVariant 是熊猫主基因与隐藏基因（0–6）。
 	// 旧存档缺少隐藏基因时按 normal(0) 恢复。
 	PandaVariant       uint8 `json:"panda_variant,omitempty"`
@@ -777,6 +778,7 @@ func (s *Server) saveEntities() error {
 			WolfSoundVariant:           uint8Ptr(m.WolfSoundVariant),
 			RabbitVariant:              uint8Ptr(m.RabbitVariant),
 			ParrotVariant:              uint8Ptr(m.ParrotVariant),
+			SheepColor:                 uint8Ptr(m.SheepColor),
 			PandaVariant:               m.PandaVariant,
 			PandaHiddenVariant:         m.PandaHiddenVariant,
 			CarriedBlockStateID:        m.CarriedBlock,
@@ -1375,6 +1377,11 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 			m.ParrotVariant = parrotVariantRedBlue
 			if record.ParrotVariant != nil && *record.ParrotVariant < parrotVariantCount {
 				m.ParrotVariant = *record.ParrotVariant
+			}
+		case mobSheep:
+			m.SheepColor = sheepColorWhite
+			if record.SheepColor != nil && *record.SheepColor < sheepColorCount {
+				m.SheepColor = *record.SheepColor
 			}
 		}
 		for _, stored := range record.Equipment {

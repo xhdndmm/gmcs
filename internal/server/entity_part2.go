@@ -2816,6 +2816,8 @@ func (s *Server) addMobSpawnWithPandaGenes(dim world.Dimension, kind mobKind, x,
 		m.RabbitVariant = s.rabbitVariantAt(dim, x, z)
 	case mobParrot:
 		m.ParrotVariant = uint8(s.nextInt(int(parrotVariantCount)))
+	case mobSheep:
+		m.SheepColor = s.sheepSpawnColorAt(dim, x, z)
 	}
 	if kind == mobAxolotl {
 		// Axolotl.finalizeSpawn 的生成组数据只从 4 种非蓝色变体随机。

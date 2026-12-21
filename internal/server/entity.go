@@ -1448,6 +1448,9 @@ type mob struct {
 	// ParrotVariant 是 Parrot.Variant 枚举序号（0–4）。
 	RabbitVariant uint8
 	ParrotVariant uint8
+	// SheepColor 是羊的羊毛 DyeColor ID（0 white … 15 black，原版
+	// Sheep.DATA_WOOL_ID 索引 17 Byte）；剪毛与繁殖按该颜色结算。
+	SheepColor uint8
 	// BeeNectar/BeeStay/BeeCooldown/BeeTarget* 是蜜蜂授粉与归巢状态。
 	// BeeTarget 为花朵或蜂巢坐标；BeeStay 表示在蜂巢内停留的剩余 tick。
 	BeeNectar   bool
@@ -4065,6 +4068,8 @@ func (s *Server) tickMobs(players []*session) {
 								birth.wolfSoundVariant = uint8(s.nextInt(int(wolfSoundVariantCount)))
 							case mobRabbit:
 								birth.rabbitVariant = s.rabbitOffspringVariant(m, partner, m.Dim, birthX, birthZ)
+							case mobSheep:
+								birth.sheepColor = s.sheepOffspringColor(m, partner)
 							}
 							births = append(births, birth)
 						}
@@ -4553,6 +4558,9 @@ func (s *Server) tickMobs(players []*session) {
 		case mobRabbit:
 			variant := birth.rabbitVariant
 			configure = func(child *mob) { child.RabbitVariant = variant }
+		case mobSheep:
+			color := birth.sheepColor
+			configure = func(child *mob) { child.SheepColor = color }
 		}
 		var child *mob
 		if configure != nil {

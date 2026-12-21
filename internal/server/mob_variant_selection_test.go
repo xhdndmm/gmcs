@@ -195,3 +195,53 @@ func TestMobVariantInheritanceRules(t *testing.T) {
 		t.Fatal("500 个种子中未出现父方兔子变体继承（1/20 * 1/2）")
 	}
 }
+
+// TestSheepColorSpawnBreedingAndWool 验证羊颜色：群系权重合法、异色双亲
+// 50% 继承、同色稳定继承，以及羊毛掉落物品名映射。
+func TestSheepColorSpawnBreedingAndWool(t *testing.T) {
+	instance := newHopperTestServer(t)
+	seenPink := false
+	for seed := uint64(0); seed < 2000; seed++ {
+		instance.randState.Store(seed)
+		color := instance.sheepSpawnColorAt(world.DimensionOverworld, 0.5, 0.5)
+		if color >= sheepColorCount {
+			t.Fatalf("seed %d: sheep color = %d 越界", seed, color)
+		}
+		if color == sheepColorPink {
+			seenPink = true
+		}
+	}
+	if !seenPink {
+		t.Fatal("2000 个种子中未出现 1/500 粉色羊")
+	}
+
+	mother := &mob{SheepColor: sheepColorRed}
+	father := &mob{SheepColor: sheepColorBlue}
+	seen := map[uint8]bool{}
+	for seed := uint64(0); seed < 200; seed++ {
+		instance.randState.Store(seed)
+		got := instance.sheepOffspringColor(mother, father)
+		if got != sheepColorRed && got != sheepColorBlue {
+			t.Fatalf("seed %d: sheep offspring color = %d", seed, got)
+		}
+		seen[got] = true
+	}
+	if !seen[sheepColorRed] || !seen[sheepColorBlue] {
+		t.Fatalf("异色双亲未覆盖 50/50 继承: %v", seen)
+	}
+	for seed := uint64(0); seed < 50; seed++ {
+		instance.randState.Store(seed)
+		if got := instance.sheepOffspringColor(mother, mother); got != sheepColorRed {
+			t.Fatalf("同色双亲子代颜色 = %d, want red", got)
+		}
+	}
+	if got := woolItemNameForColor(sheepColorRed); got != "minecraft:red_wool" {
+		t.Fatalf("red wool item = %q", got)
+	}
+	if got := woolItemNameForColor(sheepColorLightGray); got != "minecraft:light_gray_wool" {
+		t.Fatalf("light gray wool item = %q", got)
+	}
+	if got := woolItemNameForColor(200); got != "minecraft:white_wool" {
+		t.Fatalf("invalid color wool item = %q", got)
+	}
+}
