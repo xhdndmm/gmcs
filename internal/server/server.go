@@ -65,6 +65,10 @@ type Server struct {
 	clients chan struct{}
 	// serverLinks 是配置转换后的 Server Links 条目（启动时校验一次）。
 	serverLinks []protocol.ServerLink
+	// chatServicesKeys 是用于验证 Mojang 会话公钥 KeySignature 的服务
+	// 公钥列表（来自 api.minecraftservices.com/publickeys 的
+	// playerCertificateKeys）。为空时跳过 KeySignature 验证（保持旧行为）。
+	chatServicesKeys []*rsa.PublicKey
 	// resourcePack 是配置阶段推送的资源包（SetResourcePack 预编码）；
 	// nil 表示不推送。会话在 Known Packs 协商完成后读取一次。
 	resourcePack atomic.Pointer[resourcePackPush]

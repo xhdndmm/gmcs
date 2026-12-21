@@ -15,9 +15,10 @@ package server
 //   - LastSeenMessages.computeChecksum    → protocol.ChatLastSeenChecksum
 //   - ServerGamePacketListenerImpl.applyLastSeenMessages / handleChat 的踢出原因
 //
-// 与原版的已知差异（记录在 docs/TODO.md）：
-//   * 不校验会话公钥的 Mojang 签名（原版在 chat_session_update 时用内置的
-//     会话服务公钥验证 KeySignature）；gmcs 只保证公钥可解析、消息签名正确。
+// 与原版的差异（记录在 docs/TODO.md）：
+//   * 会话公钥的 Mojang KeySignature 只有在 Server.chatServicesKeys 配置了
+//     服务公钥时才验证（验证算法见 chat_key_signature.go）；gmcs 尚未在启动
+//     时自动拉取/轮换 api.minecraftservices.com/publickeys，未配置时保持旧行为。
 //   * ServerboundChatCommandSigned 的命令参数签名未校验。
 //   * 公钥过期只按客户端的过期时间戳判断（原版还会重新拉取档案密钥）。
 
@@ -209,6 +210,11 @@ func (s *session) acceptChatSession(session protocol.ChatSession) chatSessionRes
 	key, err := parseChatPublicKey(session.PublicKey)
 	if err != nil {
 		slog.Info("invalid chat public key", "name", s.name, "error", err)
+		s.kickWithComponent("multiplayer.disconnect.invalid_public_key_signature")
+		return chatSessionRejected
+	}
+	if err := s.server.verifyChatKeySignature(s.uuid, session.ExpireTime, session.PublicKey, session.KeySignature); err != nil {
+		slog.Info("invalid chat public key signature", "name", s.name, "error", err)
 		s.kickWithComponent("multiplayer.disconnect.invalid_public_key_signature")
 		return chatSessionRejected
 	}
