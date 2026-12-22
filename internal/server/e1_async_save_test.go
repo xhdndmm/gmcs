@@ -6,6 +6,7 @@ package server
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -91,5 +92,80 @@ func TestE1LoginInProgressDoesNotUnloadChunks(t *testing.T) {
 	}
 	if after := instance.testWorld().ChunkCount(); after != before {
 		t.Fatalf("登录中会话导致区块被卸载：%d -> %d", before, after)
+	}
+}
+
+// TestE1AsyncAutosaveAndSaveAllConcurrent 验证自动保存（异步队列）与显式
+// /save-all（同步 Flush）在区块持续修改下并发执行：不产生错误/死锁，停止
+// 后最后一次修改经异步队列落盘，重新打开世界可读取。
+func TestE1AsyncAutosaveAndSaveAllConcurrent(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := instance.testWorld()
+	w.SetAsyncSaveCoalesceForTest(5 * time.Millisecond)
+	chunk, err := w.Chunk(0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		instance.autosaveLoop(ctx, 5*time.Millisecond)
+		close(done)
+	}()
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 8)
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			for n := 0; n < 20; n++ {
+				chunk.SetBlockState(i, 100+n%4, n%16, world.StoneBlock)
+				w.MarkDirty(chunk)
+				w.QueueFlushAsync()
+				if n%5 == 0 {
+					if err := instance.saveAllWorlds(); err != nil {
+						errs <- err
+						return
+					}
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("autosaveLoop 未退出")
+	}
+	chunk.SetBlockState(0, 100, 0, world.SandBlock)
+	w.MarkDirty(chunk)
+	w.WaitAsyncSave()
+	if err := instance.closeWorlds(); err != nil {
+		t.Fatalf("closeWorlds: %v", err)
+	}
+	close(errs)
+	for err := range errs {
+		t.Fatalf("并发保存失败: %v", err)
+	}
+
+	reopened, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.closeWorlds()
+	reloaded, err := reopened.testWorld().Chunk(0, 0)
+	if err != nil {
+		t.Fatalf("重开读取区块: %v", err)
+	}
+	if got := reloaded.BlockStateAt(0, 100, 0); got != world.SandBlock {
+		t.Fatalf("重开后 (0,100,0) = %d, want SandBlock %d", got, world.SandBlock)
 	}
 }

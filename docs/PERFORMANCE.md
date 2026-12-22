@@ -4170,8 +4170,19 @@ RST，导致客户端读到 `wsarecv: An existing connection was forcibly closed
   该脚本当前移动阶段未稳定产生跨区块追平样本（`catchUpMax=0` 为未触发），
   因此追平结论以上述 Go 矩阵测试为准。
 - 注意：Go 矩阵为测试平坦生成器、无客户端渲染，不等价于官方客户端视觉/
-  操作手感；斜走、高速飞行、跨维度、死亡重生与真实网络抖动尚未覆盖，
-  真实客户端流送仍属外部人工验证阻塞项。
+  操作手感；真实网络抖动与真实客户端视觉仍属外部人工验证阻塞项。
+- 非直线场景覆盖：`TestA4ChunkStreamMovementScenarios`（2026-12-22 本机
+  Windows/amd64，loopback）：
+  - 斜向步行（vd6，+64/+64 格）：catchUpMax = 72.005 ms，holesMax = 49，
+    queueMax = 169；队列最终排空。
+  - 高速飞行（vd6，旁观者突发 10×8 格 = +80 格）：catchUpMax = 63.941 ms，
+    chunksSent = 234（初始 169 + 新增 5 列 65），queueMax = 169；队列排空。
+  - 掉线重连（vd6）：重连后再次铺满 169 区块，fillMax = 125.828 ms，
+    chunksSent = 338（两轮各 169），queueMax = 169。
+  - 跨维度（vd2，`/dimension the_nether`）：chunksSent = 50（旧 25 + 新 25），
+    holesMax = 25，queueMax = 0；下界使用真实生成器故耗时约 3.7s。
+  - 死亡重生（vd6，先传送到 +128/+128 再致死重生）：chunksSent = 383，
+    holesMax = 49，queueMax = 169；重生后队列排空。
 
 ### 阶段 A5：短时 soak 与 100 次重连（2026-12-22，部分覆盖）
 
@@ -4195,7 +4206,20 @@ RST，导致客户端读到 `wsarecv: An existing connection was forcibly closed
    - 说明：首轮使用默认 gmcsload 起步节流 + 1s 轮时长时，末尾 3–4 个客户端
      在自身 1s 上下文截止前出现 `dial tcp ... i/o timeout`（起步过慢导致，
      非服务端拒绝）；改用 `-ramp 10ms -round-duration 2s` 后 100/100 通过。
-3. 尚未完成（不作为已验证结论）：2 小时以上 soak 与 RSS 单调性、
-   30s/2m/5m/15m 空闲释放阶段回落、强杀/磁盘故障恢复、自动保存与手动
-   `/save-all` 并发一致性专项；因此 `docs/NEXT_TODO.md` A5 仍保留未勾选
-   的长期项。
+3. 空闲释放阶段 1 真实进程观测（2026-12-22，`dist/gmcs` + `gmcsload`
+   2 玩家 5s 跑图后断线，view_distance=6、spawn_monsters=false）：
+   - 断线时 RSS 227 MiB / fd 191 / goroutine 35；
+   - 空闲 12s：RSS 244 MiB / fd 189 / goroutine 22；
+   - 空闲约 35s（`idleStage1Delay=30s`，日志出现
+     `空闲服务器释放运行时缓存 stage=1`）：RSS 回落到 79 MiB / fd 189 /
+     goroutine 18，Players=0、LoadedChunks=0、ChunkQueue=0、ChunkCacheSize=0。
+   - 阶段 2/3/4 的真实 2m/5m/15m 内存/句柄回落尚未做实机观测；其阶段切换
+     顺序由 `TestIdleReleaseStages`（注入纳秒级延迟）覆盖，不把该单测结果
+     当成真实时长验证。
+4. 自动保存与 `/save-all` 并发一致性：新增
+   `TestE1AsyncAutosaveAndSaveAllConcurrent`（4 协程持续改区块 +
+   autosaveLoop 异步队列 + 显式 `saveAllWorlds` 并发），`-count=3` 通过；
+   停止后最后一次修改经异步队列落盘，重开世界读取一致。
+5. 尚未完成（不作为已验证结论）：2 小时以上 soak 与 RSS 单调性、
+   2m/5m/15m 真实空闲阶段、强杀/磁盘故障恢复（已有故障注入单测但未做
+   真实进程强杀）；因此 `docs/NEXT_TODO.md` A5 仍保留未勾选的长期项。

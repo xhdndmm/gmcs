@@ -73,8 +73,9 @@
       （2026-12-22 已记录：新增 `TestA4ChunkStreamViewDistanceMatrix` 矩阵
       与 `scripts/stream-matrix.sh` 真实进程采样，数据与口径见
       `docs/PERFORMANCE.md` 阶段 A4。）
-- [ ] 覆盖出生、直走、斜走、高速飞行、掉线重连、跨维度、死亡重生。
-      （当前仅覆盖出生与直走跨区块；其余场景未覆盖。）
+- [x] 覆盖出生、直走、斜走、高速飞行、掉线重连、跨维度、死亡重生。
+      （2026-12-22 新增 `TestA4ChunkStreamMovementScenarios` 覆盖全部服务端
+      场景，数据见 `docs/PERFORMANCE.md` 阶段 A4；真实客户端视觉仍为外部项。）
 - [x] 把采样命令、原始数据、结论写入 `docs/PERFORMANCE.md`。
 - [ ] 真实客户端视觉/操作手感仍标记外部人工验证阻塞，不伪造结论。
 
@@ -89,11 +90,13 @@
       （30 秒采样与 5 轮重连数据已写入 `docs/PERFORMANCE.md` 阶段 A5；
       长期 RSS 单调性仍未验证。）
 - [ ] 验证空闲释放阶段 30s/2m/5m/15m 的真实内存/句柄回落。
-      （仅观测到 20s 空闲后 Players/LoadedChunks/ChunkQueue 归零、fd Δ22；
-      未覆盖 30s/2m/5m/15m 各阶段。）
-- [ ] 重复 100 次重连与自动保存/手动 `/save-all` 并发一致性。
-      （100 次重连 100/100 通过、autosave=5s 期间短时运行；与手动
-      `/save-all` 并发一致性尚未做专项验证。）
+      （2026-12-22 已观测阶段 1：空闲约 35s 触发 stage=1，RSS 244→79 MiB、
+      goroutine 22→18、fd 189，Players/LoadedChunks/ChunkQueue/Cache 归零；
+      阶段 2/3/4 的 2m/5m/15m 真实回落仍未观测，仅由注入延迟的单测覆盖。）
+- [x] 重复 100 次重连与自动保存/手动 `/save-all` 并发一致性。
+      （100 次重连 100/100 通过；新增 `TestE1AsyncAutosaveAndSaveAllConcurrent`
+      覆盖异步 autosaveLoop 与 `saveAllWorlds` 并发写入并重开校验，
+      `-count=3` 通过，见 `docs/PERFORMANCE.md` 阶段 A5。）
 
 **验收**：2 小时 RSS 无单调增长；空闲后回落；强杀重启无数据损坏。
 

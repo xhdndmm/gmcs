@@ -30,6 +30,12 @@ const chunkBacklogViewDistance = 10
 // 本文件的断言需要较大视距才能让后台流队列留下有界积压。
 func joinServerWithViewDistance(t *testing.T, cfg config.Config, name string, viewDistance int) (*Server, net.Conn) {
 	t.Helper()
+	instance, conn, _ := startServerWithViewDistance(t, cfg, name, viewDistance)
+	return instance, conn
+}
+
+func startServerWithViewDistance(t *testing.T, cfg config.Config, name string, viewDistance int) (*Server, net.Conn, string) {
+	t.Helper()
 	cfg.ViewDistance = viewDistance
 	instance, err := newServer(cfg, testGenerator{})
 	if err != nil {
@@ -64,7 +70,9 @@ func joinServerWithViewDistance(t *testing.T, cfg config.Config, name string, vi
 			t.Error("Serve() did not stop after context cancellation")
 		}
 	})
-	return instance, joinAtStreamed(t, cfg, listener.Addr().String(), name, instance)
+	addr := listener.Addr().String()
+	conn := joinAtStreamed(t, cfg, addr, name, instance)
+	return instance, conn, addr
 }
 
 // joinAtStreamed 完成握手 → 登录 → 配置阶段，等待服务器把玩家标记为已进入
