@@ -2164,7 +2164,8 @@ func (s *Server) tickFrame(players []*session, simulateEntities bool) {
 	s.drainPlayerWrites()
 }
 
-// tickPortals 递减玩家的传送门冷却（传送后 300 tick 内不响应传送门方块）。
+// tickPortals 递减玩家的传送门冷却（传送后 300 tick 内不响应传送门方块），
+// 并推进站立/移动中的传送门进入计时与传送结算。
 func (s *Server) tickPortals(players []*session) {
 	for _, player := range players {
 		if !player.isJoined() {
@@ -2182,6 +2183,7 @@ func (s *Server) tickPortals(players []*session) {
 		if cooldown := player.chorusFruitCooldown.Load(); cooldown > 0 {
 			player.chorusFruitCooldown.Add(-1)
 		}
+		s.tickPlayerPortal(player)
 	}
 }
 

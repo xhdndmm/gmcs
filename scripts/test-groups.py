@@ -93,6 +93,7 @@ SUITES: dict[str, dict[str, object]] = {
             (
                 "gameplay",
                 (
+                    "adventure",
                     "advancement",
                     "anvil",
                     "beds",

@@ -56,7 +56,7 @@ func TestFireworkRocketUseAndExplode(t *testing.T) {
 	}
 }
 
-func TestElytraFireworkBoostDoesNotSpawnRocket(t *testing.T) {
+func TestElytraFireworkBoostSpawnsAttachedRocket(t *testing.T) {
 	cfg := config.Default()
 	cfg.WorldDir = t.TempDir()
 	cfg.SpawnMonsters = false
@@ -65,7 +65,7 @@ func TestElytraFireworkBoostDoesNotSpawnRocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer instance.closeWorlds()
-	player := &session{server: instance, name: "Glider", writer: io.Discard}
+	player := &session{server: instance, name: "Glider", writer: io.Discard, entityID: 42}
 	player.setPlayerPosition(8, 100, 8, 0, 0)
 	player.elytraGliding.Store(true)
 	// 用一个记录 writer 检查 Entity Velocity 包。
@@ -75,17 +75,43 @@ func TestElytraFireworkBoostDoesNotSpawnRocket(t *testing.T) {
 	player.inventory.Set(player.selectedHotbarSlot(), rocket)
 	instance.handleUseItem(player, 0)
 	instance.entityMu.Lock()
+	var rocketEntity *arrowEntity
 	for _, a := range instance.arrows {
 		if a.Firework {
-			instance.entityMu.Unlock()
-			t.Fatal("gliding firework spawned a rocket entity")
+			rocketEntity = a
 		}
 	}
 	instance.entityMu.Unlock()
+	if rocketEntity == nil {
+		t.Fatal("gliding firework did not spawn attached rocket entity")
+	}
+	if rocketEntity.FireworkAttachedPlayerID != player.entityID {
+		t.Fatalf("attached rocket player id = %d, want %d", rocketEntity.FireworkAttachedPlayerID, player.entityID)
+	}
 	if got := player.inventory.Get(player.selectedHotbarSlot()).Count; got != 0 {
 		t.Fatalf("rocket count = %d, want 0", got)
 	}
 	if buf.Len() == 0 {
 		t.Fatal("gliding firework did not send velocity")
+	}
+	// 挂载火箭随玩家位置移动，且不会因自身重力掉队。
+	player.setPlayerPosition(12, 105, 8, 0, 0)
+	for i := 0; i < 3; i++ {
+		instance.tickArrows([]*session{player})
+	}
+	instance.entityMu.Lock()
+	gotX, gotY, gotZ := rocketEntity.X, rocketEntity.Y, rocketEntity.Z
+	instance.entityMu.Unlock()
+	if gotX != 12 || gotY != 105.5 || gotZ != 8 {
+		t.Fatalf("attached rocket pos = (%v,%v,%v), want (12,105.5,8)", gotX, gotY, gotZ)
+	}
+	// 结束滑翔后挂载火箭立即失效移除。
+	player.elytraGliding.Store(false)
+	instance.tickArrows([]*session{player})
+	instance.entityMu.Lock()
+	_, still := instance.arrows[rocketEntity.ID]
+	instance.entityMu.Unlock()
+	if still {
+		t.Fatal("attached rocket should be removed when gliding stops")
 	}
 }

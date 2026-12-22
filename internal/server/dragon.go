@@ -304,11 +304,9 @@ func (s *Server) tickDragon(players []*session) {
 }
 
 // spawnDragonFireball 生成一枚从末影龙飞向目标点的龙火球。
-// 火球命中后由 tickArrows 走统一爆炸路径：该路径只对玩家与 s.mobs 结算
-// 伤害，末影龙和末地水晶不在其中，因此不会误伤龙/水晶；命中只会入队一次
-// 爆炸，不会与投射物直接伤害重复。精确的原版爆炸半径/伤害需要修改
-// arrows.go 的统一爆炸参数，超出本批允许修改的文件范围，故保留现有
-// 2 格/1 强度近似。
+// 原版 DragonFireball.onHit 不产生爆炸伤害/不破坏方块，只在命中点生成
+// 龙息 AreaEffectCloud；tickDragonBreath 根据火球跟踪项与箭矢消失时刻
+// 生成云（见 dragon_breath.go）。
 func (s *Server) spawnDragonFireball(ownerID int32, x, y, z, targetX, targetY, targetZ float64) *arrowEntity {
 	if s.dragonFireballTypeID == 0 {
 		return nil
@@ -326,7 +324,7 @@ func (s *Server) spawnDragonFireball(ownerID int32, x, y, z, targetX, targetY, t
 		return nil
 	}
 	s.entityMu.Lock()
-	arrow.Explode = true
+	arrow.DragonFireball = true
 	arrow.Flame = true
 	arrow.NoDrop = true
 	arrow.ShooterMobID = ownerID

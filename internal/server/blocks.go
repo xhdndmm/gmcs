@@ -471,7 +471,10 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	// 本地预测的方块（例如放置 TNT 后服务端已将其变为空气，客户端仍显示
 	// TNT，直到后续破坏动作确认了更大的序号）。
 	player.markBlockChangedAck(use.Sequence)
-	if !player.canInteractBlocks() || player.isDead() || use.Hand != 0 {
+	// 冒险模式仍允许方块交互（门/容器/按钮/拉杆等）；具体放置/破坏限制
+	// 在对应路径按原版 mayBuild（can_place_on / can_break）检查。旁观者与
+	// 死亡玩家不处理方块交互。
+	if player.isDead() || use.Hand != 0 || player.gameModeID() == uint8(config.GameModeSpectator) {
 		return
 	}
 	if use.Direction < 0 || int(use.Direction) >= len(blockFaceOffsets) {
@@ -710,6 +713,19 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	name, ok := registry.ItemName(stack.ItemID)
 	if !ok {
 		return
+	}
+	// 冒险模式放置方块物品需要 can_place_on 谓词匹配被点击方块（原版
+	// ItemStack.canPlaceOn(clickedState)）。
+	if player.gameModeID() == uint8(config.GameModeAdventure) {
+		if _, placeable := registry.BlockStateIDs[name]; placeable {
+			if !stack.AdventureCanPlaceOn(current) {
+				return
+			}
+		} else if _, override := itemBlockOverrides[name]; override {
+			if !stack.AdventureCanPlaceOn(current) {
+				return
+			}
+		}
 	}
 	// 雪层叠加：手持雪球/雪块（及雪层物品）点击未满 8 层的雪层时增加
 	// layers，而不是把新方块放到雪层上方（见 tryStackSnowLayer 的原版说明）。
@@ -951,6 +967,13 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	}
 	if s.spawnProtected(player, placeX, placeZ) {
 		return
+	}
+	// minecraft:block_state 组件：按组件覆盖放置后的方块属性（原版
+	// BlockItem.updateBlockStateFromTag / BlockItemStateProperties.apply）。
+	if props, ok := stack.BlockStateProperties(); ok && len(props) > 0 {
+		if next, applied := item.ApplyBlockStateProperties(state, props); applied {
+			state = next
+		}
 	}
 	// 在水中放置台阶/半砖时保留水源（原版 SimpleWaterloggedBlock 的
 	// getStateForPlacement：fluidState == WATER → waterlogged=true）。

@@ -21,11 +21,15 @@ import (
 // 近似实现说明（未与原版逐项对比，见 docs/TODO.md）：
 //   - 框架检测为有界矩形穷举（内部宽 2–21、高 3–21），不实现原版 PortalShape
 //     的搜索顺序细节；
-//   - 目标维度没有已存在的传送门时构建 2×3 传送门与黑曜石平台（布局为简化实现）；
+//   - 目标维度没有已存在的传送门时构建 2×3 传送门与黑曜石平台，门轴保持
+//     源门朝向（axis=x 宽度沿 X / axis=z 宽度沿 Z）；
 //   - 已存在传送门按维度搜索：下界水平 16 格、主世界水平 128 格，整个
 //     世界高度，按 3D 距离取最近（与原版 PortalForcer 一致，见
 //     findExistingNetherPortal）；只扫描已加载区块；
-//   - 进入传送门即传送（无原版进入延迟），传送后冷却 300 tick（15 秒）防回环；
+//   - 玩家进入下界传送门按原版 PortalProcessor 计数：站内 80 tick 后传送
+//     （创造模式 0 tick，下一 tick 即传），离开后每 tick 衰减 4；末地传送门
+//     与折跃门等待时间 0，下一 tick 立即结算；传送后冷却 300 tick（15 秒）
+//     防回环；传送门计时由服务器 tick 推进，站立不动也会传送；
 //   - 非玩家实体（生物/掉落物）在传送门方块内停留 entityPortalDelayTicks
 //     （近似值，原版各类实体的等待时间未逐项复刻）后传送，传送后同样冷却
 //     300 tick；落点从目标门面移出一格，避免立刻再次触发；
@@ -37,6 +41,17 @@ const (
 	// entityPortalDelayTicks 是非玩家实体在传送门方块内的进入延迟
 	// （近似值：原版不同实体的传送等待时间未逐项复刻）。
 	entityPortalDelayTicks = 20
+	// 玩家进入下界传送门的等待时间（原版 players_nether_portal_default_delay
+	// 80 tick；创造模式为 creative_delay 0，即下一 tick 立即传送）。
+	netherPortalWaitTicks         = 80
+	netherPortalCreativeWaitTicks = 0
+	// 离开传送门方块后 PortalProcessor 每 tick 衰减 4（原版 PortalProcessor.f）。
+	portalTicksDecay  = 4
+	portalKindNone    = 0
+	portalKindNether  = 1
+	portalKindEnd     = 2
+	portalKindGateway = 3
+
 	// 查找已有下界传送门的水平半径：下界 16 格、主世界 128 格（原版）；
 	// 垂直方向覆盖整个世界高度（原版按 3D 距离选择最近的门）。
 	portalSearchRadiusNether    = 16
@@ -350,34 +365,82 @@ func (s *Server) consumeSelectedItem(player *session, itemName string) {
 	player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), stack.AppendSlot(nil)))
 }
 
-// checkPortalTravel 检查玩家所在位置的传送门方块并执行维度传送。
-// 仅由会话读循环（移动处理后）调用；传送为即时（无原版进入延迟）。
-func (s *Server) checkPortalTravel(player *session) {
-	if !player.isJoined() || player.isDead() {
+// playerPortalKindAt 返回玩家脚部/头部的传送门类型（0 无）。
+func playerPortalKindAt(w *world.World, dim world.Dimension, x, y, z float64) int32 {
+	bx, bz := int(math.Floor(x)), int(math.Floor(z))
+	feet := w.BlockAtNoLoad(bx, int(math.Floor(y)), bz)
+	head := w.BlockAtNoLoad(bx, int(math.Floor(y+1)), bz)
+	if (dim == world.DimensionOverworld || dim == world.DimensionNether) &&
+		(isNetherPortalState(feet) || isNetherPortalState(head)) {
+		return portalKindNether
+	}
+	if isEndPortalState(feet) || isEndPortalState(head) {
+		return portalKindEnd
+	}
+	if isEndGatewayState(feet) || isEndGatewayState(head) {
+		return portalKindGateway
+	}
+	return portalKindNone
+}
+
+// tickPlayerPortal 推进单个玩家的传送门进入计时（原版 Entity.handlePortal/
+// PortalProcessor）：下界传送门需持续站内 80 tick（创造模式 0 tick），离开
+// 后每 tick 衰减 4；末地传送门与末地折跃门进入计时为 0，下一 tick 传送。
+// 由 tickPortals 串行调用，保证站立不动时也会推进。
+func (s *Server) tickPlayerPortal(player *session) {
+	if !player.isJoined() || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
+		player.portalKind.Store(portalKindNone)
+		player.portalTicks.Store(0)
 		return
 	}
-	if player.gameModeID() == 2 { // 旁观者不传送
-		return
-	}
+	// 传送后冷却期间不累计进入进度；原版冷却只阻止传送判定。
 	if player.portalCooldown.Load() > 0 {
+		player.portalKind.Store(portalKindNone)
+		player.portalTicks.Store(0)
 		return
 	}
 	x, y, z, yaw, pitch := player.playerPosition()
 	dim := player.dimensionID()
 	w := s.worldFor(dim)
-	feet := w.BlockAtNoLoad(int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z)))
-	head := w.BlockAtNoLoad(int(math.Floor(x)), int(math.Floor(y+1)), int(math.Floor(z)))
-	// F45：进入下界传送门时按节拍广播环境音（不改变传送判定）。
-	if isNetherPortalState(feet) || isNetherPortalState(head) {
-		s.playPortalAmbientSoundF45(dim, x, y, z)
+	kind := playerPortalKindAt(w, dim, x, y, z)
+	if kind == portalKindNone {
+		ticks := player.portalTicks.Load() - portalTicksDecay
+		if ticks < 0 {
+			ticks = 0
+		}
+		player.portalTicks.Store(ticks)
+		if ticks == 0 {
+			player.portalKind.Store(portalKindNone)
+		}
+		return
 	}
-	switch {
-	case (dim == world.DimensionOverworld || dim == world.DimensionNether) &&
-		(isNetherPortalState(feet) || isNetherPortalState(head)):
+	if player.portalKind.Load() != kind {
+		player.portalKind.Store(kind)
+		player.portalTicks.Store(0)
+	}
+	if kind == portalKindNether {
+		// F45：进入下界传送门时按节拍广播环境音（不改变传送判定）。
+		s.playPortalAmbientSoundF45(dim, x, y, z)
+		delay := int32(netherPortalWaitTicks)
+		if player.gameModeID() == uint8(config.GameModeCreative) {
+			delay = netherPortalCreativeWaitTicks
+		}
+		ticks := player.portalTicks.Add(1)
+		if ticks <= delay {
+			return
+		}
+		player.portalKind.Store(portalKindNone)
+		player.portalTicks.Store(0)
 		s.travelThroughNetherPortal(player, x, y, z, yaw, pitch)
-	case isEndPortalState(feet) || isEndPortalState(head):
+		return
+	}
+	// 末地传送门/折跃门原版等待时间为 0：进入后下一 tick 立即结算。
+	player.portalKind.Store(portalKindNone)
+	player.portalTicks.Store(0)
+	switch kind {
+	case portalKindEnd:
 		s.travelThroughEndPortal(player, x, y, z, yaw, pitch)
-	case isEndGatewayState(feet) || isEndGatewayState(head):
+	case portalKindGateway:
 		s.travelThroughEndGateway(player, x, y, z, yaw, pitch)
 	}
 }
@@ -386,6 +449,7 @@ func (s *Server) checkPortalTravel(player *session) {
 // 目标维度没有已存在传送门时构建传送门与平台）。
 func (s *Server) travelThroughNetherPortal(player *session, x, y, z float64, yaw, pitch float32) {
 	from := player.dimensionID()
+	sourceAxis := netherPortalAxisAt(s.worldFor(from), x, y, z)
 	var to world.Dimension
 	if from == world.DimensionNether {
 		to = world.DimensionOverworld
@@ -412,7 +476,22 @@ func (s *Server) travelThroughNetherPortal(player *session, x, y, z float64, yaw
 	if px, py, pz, ok := s.findExistingNetherPortal(w, blockX, blockY, blockZ); ok {
 		destX, destY, destZ = px, py, pz
 	} else {
-		destX, destY, destZ = s.buildNetherPortal(w, to, blockX, blockY, blockZ)
+		destX, destY, destZ = s.buildNetherPortal(w, to, blockX, blockY, blockZ, sourceAxis)
+	}
+	// 原版出传送门后朝向由目标门轴决定（而非照搬旧维度视角）：沿门面
+	// 宽度方向看出去。保留原版 axis 相同旋转 0、不同旋转 90 的语义。
+	if targetAxis := netherPortalAxisAt(w, destX, destY, destZ); targetAxis != "" && targetAxis != sourceAxis {
+		yaw += 90
+		if yaw > 180 {
+			yaw -= 360
+		}
+	} else if targetAxis != "" {
+		// 同一轴时保持北/南或东/西朝向门面法线。
+		if targetAxis == "x" {
+			yaw = 0
+		} else {
+			yaw = 90
+		}
 	}
 	s.playPortalSound(player, x, y, z)
 	if err := player.teleportTo(to, destX, destY, destZ, yaw, pitch); err != nil {
@@ -469,11 +548,12 @@ func (s *Server) netherPortalDestination(from world.Dimension, x, y, z float64) 
 		blockX = int(math.Max(centerX-limit, math.Min(centerX+limit, float64(blockX))))
 		blockZ = int(math.Max(centerZ-limit, math.Min(centerZ+limit, float64(blockZ))))
 	}
+	sourceAxis := netherPortalAxisAt(s.worldFor(from), x, y, z)
 	var destX, destY, destZ float64
 	if px, py, pz, ok := s.findExistingNetherPortal(w, blockX, blockY, blockZ); ok {
 		destX, destY, destZ = px, py, pz
 	} else {
-		destX, destY, destZ = s.buildNetherPortal(w, to, blockX, blockY, blockZ)
+		destX, destY, destZ = s.buildNetherPortal(w, to, blockX, blockY, blockZ, sourceAxis)
 	}
 	destX, destY, destZ = netherPortalExitPosition(w, destX, destY, destZ)
 	return to, destX, destY, destZ, true
@@ -718,10 +798,34 @@ func floorDiv16(coord int) int {
 	return -((-coord + world.SectionSize - 1) / world.SectionSize)
 }
 
+// netherPortalAxisAt 返回 (x,y,z) 脚部/头部下界传送门的轴（"x"/"z"）。
+// 默认按 x 处理，用于保持源门朝向。
+func netherPortalAxisAt(w *world.World, x, y, z float64) string {
+	if w == nil {
+		return "x"
+	}
+	bx, bz := int(math.Floor(x)), int(math.Floor(z))
+	for _, dy := range []float64{0, 1} {
+		state := w.BlockAtNoLoad(bx, int(math.Floor(y+dy)), bz)
+		if !isNetherPortalState(state) {
+			continue
+		}
+		if _, props, ok := registry.StateProps(state); ok && props["axis"] == "z" {
+			return "z"
+		}
+		return "x"
+	}
+	return "x"
+}
+
 // buildNetherPortal 在目标维度构建一个 2×3 的下界传送门与黑曜石平台，
-// 返回玩家落点；平台位置根据地形选择（下界选实体地面，主世界避开水面）。
-func (s *Server) buildNetherPortal(w *world.World, dim world.Dimension, x, y, z int) (float64, float64, float64) {
-	state, ok := portalBlockState("x")
+// 返回玩家落点；axis 保持源门朝向（"x" 宽度沿 X / "z" 宽度沿 Z）。
+// 平台位置根据地形选择（下界选实体地面，主世界避开水面）。
+func (s *Server) buildNetherPortal(w *world.World, dim world.Dimension, x, y, z int, axis string) (float64, float64, float64) {
+	if axis != "z" {
+		axis = "x"
+	}
+	state, ok := portalBlockState(axis)
 	if !ok {
 		return float64(x) + 0.5, float64(y), float64(z) + 0.5
 	}
@@ -731,31 +835,47 @@ func (s *Server) buildNetherPortal(w *world.World, dim world.Dimension, x, y, z 
 		x = int(math.Max(centerX-limit, math.Min(centerX+limit, float64(x))))
 		z = int(math.Max(centerZ-limit, math.Min(centerZ+limit, float64(z))))
 	}
-	// 平台与框架：内部 x..x+1（宽 2）、y..y+2（高 3），门面在 z 平面。
-	for dx := -1; dx <= 2; dx++ {
-		for dz := -2; dz <= 2; dz++ {
-			bx, bz := x+dx, z+dz
+	// 沿门宽/法线的单位向量：axis=x 时宽度沿 X、法线沿 Z；axis=z 反之。
+	ux, uz := 1, 0
+	if axis == "z" {
+		ux, uz = 0, 1
+	}
+	nx, nz := 1, 0
+	if axis == "z" {
+		nx, nz = 0, 1
+	}
+	// 清理 4×5×5 区域并铺底部黑曜石平台（原版平台布局）。
+	for du := -1; du <= 2; du++ {
+		for dn := -2; dn <= 2; dn++ {
+			bx, bz := x+ux*du+nx*dn, z+uz*du+nz*dn
 			setPortalBlock(s, w, dim, bx, feetY-1, bz, world.ObsidianBlock)
 			for dy := 0; dy <= 4; dy++ {
 				setPortalBlock(s, w, dim, bx, feetY+dy, bz, world.AirBlock)
 			}
 		}
 	}
-	// 侧面柱与上下横梁。
+	// 侧面柱与上下横梁（内部宽 2 高 3）。
 	for yy := feetY - 1; yy <= feetY+3; yy++ {
-		setPortalBlock(s, w, dim, x-1, yy, z, world.ObsidianBlock)
-		setPortalBlock(s, w, dim, x+2, yy, z, world.ObsidianBlock)
-	}
-	for dx := 0; dx <= 1; dx++ {
-		setPortalBlock(s, w, dim, x+dx, feetY+3, z, world.ObsidianBlock)
-	}
-	// 内部传送门方块。
-	for dx := 0; dx <= 1; dx++ {
-		for yy := feetY; yy <= feetY+2; yy++ {
-			setPortalBlock(s, w, dim, x+dx, yy, z, state)
+		for _, du := range []int{-1, 2} {
+			bx, bz := x+ux*du, z+uz*du
+			setPortalBlock(s, w, dim, bx, yy, bz, world.ObsidianBlock)
 		}
 	}
-	return float64(x) + 0.5, float64(feetY), float64(z) + 0.5
+	for du := 0; du <= 1; du++ {
+		bx, bz := x+ux*du, z+uz*du
+		setPortalBlock(s, w, dim, bx, feetY+3, bz, world.ObsidianBlock)
+	}
+	// 内部传送门方块。
+	for du := 0; du <= 1; du++ {
+		bx, bz := x+ux*du, z+uz*du
+		for yy := feetY; yy <= feetY+2; yy++ {
+			setPortalBlock(s, w, dim, bx, yy, bz, state)
+		}
+	}
+	// 返回两格宽内部中心的脚部位置。
+	destX := float64(x) + 0.5 + float64(ux)*0.5
+	destZ := float64(z) + 0.5 + float64(uz)*0.5
+	return destX, float64(feetY), destZ
 }
 
 // netherPortalHasOpenSide 报告 (x, y, z) 的水平四邻中是否至少有一列在

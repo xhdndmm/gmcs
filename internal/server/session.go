@@ -265,6 +265,10 @@ type session struct {
 	// portalCooldown 是传送门冷却剩余 tick（传送后 300 tick）：
 	// 读循环在传送后设置，服务器 Tick 线程递减。
 	portalCooldown atomic.Int32
+	// portalTicks/portalKind 对应原版 PortalProcessor 的进入计时与传送门
+	// 类型（0 无 / 1 下界 / 2 末地 / 3 折跃门）；由服务器 tick 串行推进。
+	portalTicks atomic.Int32
+	portalKind  atomic.Int32
 	// lastHurtEntityID/lastHurtAt 记录最近一次伤害来源（生物或玩家实体 ID）
 	// 与世界 tick；驯服狼据此保护主人。由伤害线程写，AI Tick 读。
 	lastHurtEntityID atomic.Int32
@@ -868,8 +872,9 @@ func (s *session) handleMove(x, y, z float64, yaw, pitch float32, rotate bool, n
 	s.server.broadcastPlayerMove(s)
 	s.server.refreshPlayerPose(s)
 	s.updateChunks(x, z)
-	// 进入传送门方块时立即传送（带冷却防回环）。
-	s.server.checkPortalTravel(s)
+	// 传送门进入计时/传送由 tickPortals 按服务器 tick 推进（下界传送门
+	// 需站立 80 tick、离开后每 tick 衰减 4；末地/折跃门仍即时）。这里不再
+	// 直接传送，避免移动包与 tick 并发重复切换维度。
 }
 
 // maxJumpRise 是一次腾空允许的累计上升（方块）。原版跳跃（初速度 0.42、

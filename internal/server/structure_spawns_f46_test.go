@@ -80,12 +80,22 @@ func TestF46SpawnStructureSpawnSites(t *testing.T) {
 			t.Skipf("%s 未注册，跳过生成列表断言", mobKinds[kind].name)
 		}
 	}
-	// 下界要塞生成列表只含烈焰人与凋灵骷髅（按 mobKinds.spawnWeight 加权）。
-	for attempt := 0; attempt < 64; attempt++ {
+	// 下界要塞生成列表按原版 spawn_overrides：烈焰人/僵尸猪灵/凋灵骷髅/
+	// 骷髅/岩浆怪（权重 10/5/8/2/3）。
+	allowed := map[mobKind]bool{
+		mobBlaze: true, mobZombifiedPiglin: true, mobWitherSkeleton: true,
+		mobSkeleton: true, mobMagmaCube: true,
+	}
+	seen := make(map[mobKind]bool)
+	for attempt := 0; attempt < 512; attempt++ {
 		kind, ok := instance.pickStructureSpawnKind(fortress)
-		if !ok || (kind != mobBlaze && kind != mobWitherSkeleton) {
+		if !ok || !allowed[kind] {
 			t.Fatalf("下界要塞生成列表返回 %q (ok=%v)", mobKinds[kind].name, ok)
 		}
+		seen[kind] = true
+	}
+	if !seen[mobBlaze] || !seen[mobWitherSkeleton] {
+		t.Fatalf("下界要塞生成列表未覆盖烈焰人/凋灵骷髅: %v", seen)
 	}
 	if kind, ok := instance.pickStructureSpawnKind(oceanMonumentSpawnSite); !ok || kind != mobGuardian {
 		t.Fatalf("海底神殿生成列表返回 %q (ok=%v), want %q", mobKinds[kind].name, ok, mobKinds[mobGuardian].name)

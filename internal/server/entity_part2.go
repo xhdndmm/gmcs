@@ -960,7 +960,7 @@ func (s *Server) trySpawnMobCategory(players []*session, category mobCategoryCla
 	// 所以命中结构时不再走水域/群系/洞穴分支。区块坐标为方块坐标算术右移 4 位
 	// （负数同样向下取整），与结构识别缓存一致。
 	if site, siteOK := s.structureSpawnSiteAt(dim, blockX>>4, blockZ>>4); siteOK && site.allowsCategory(category) {
-		s.spawnStructureMob(dim, w, site, blockX, int(math.Floor(py)), blockZ, counts, players)
+		s.spawnStructureMobForCategory(dim, w, site, category, blockX, int(math.Floor(py)), blockZ, counts, players)
 		return
 	}
 	column, ok := w.ColumnAtLoaded(blockX, blockZ)

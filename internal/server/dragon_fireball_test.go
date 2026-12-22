@@ -25,8 +25,9 @@ func TestSpawnDragonFireball(t *testing.T) {
 	if arrow.TypeID != 77 || arrow.Dim != world.DimensionEnd {
 		t.Fatalf("龙火球 type/dim = %d/%d", arrow.TypeID, arrow.Dim)
 	}
-	if !arrow.Explode || !arrow.Flame || !arrow.NoDrop {
-		t.Fatalf("龙火球标记 = explode:%v flame:%v noDrop:%v", arrow.Explode, arrow.Flame, arrow.NoDrop)
+	if arrow.Explode || !arrow.DragonFireball || !arrow.Flame || !arrow.NoDrop {
+		t.Fatalf("龙火球标记 = explode:%v dragon:%v flame:%v noDrop:%v, want false/true/true/true",
+			arrow.Explode, arrow.DragonFireball, arrow.Flame, arrow.NoDrop)
 	}
 	if arrow.ShooterMobID != 9 {
 		t.Fatalf("龙火球射手 = %d, want 9", arrow.ShooterMobID)

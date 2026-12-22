@@ -70,6 +70,9 @@ type arrowEntity struct {
 	NoDrop bool
 	// Explode 为 true 时命中后按恶魂火球结算爆炸而不是直接伤害。
 	Explode bool
+	// DragonFireball 标记末影龙火球：命中不爆炸、不破坏方块，只在命中点
+	// 生成龙息区域云（由 dragon_breath.go 的 tickDragonBreath 结算）。
+	DragonFireball bool
 	// EnderPearl 为 true 时命中后把射手传送到落点并造成摔落伤害。
 	EnderPearl bool
 	// WindCharge 为 true 时命中玩家后施加风弹击退。
@@ -85,6 +88,9 @@ type arrowEntity struct {
 	Firework           bool
 	FireworkLife       int
 	FireworkExplosions []item.FireworkExplosion
+	// FireworkAttachedPlayerID 非 0 表示滑翔烟花挂载到该玩家：实体位置
+	// 每 tick 跟随玩家，寿命内不施加重力/碰撞，仅作客户端可见的挂载火箭。
+	FireworkAttachedPlayerID int32
 	// Piercing 是穿透箭可命中的实体总数上限（原版 pierce_level）；0 表示
 	// 普通箭。弩的穿透等级 L 设为 L+1，因此可命中 L+1 个实体。
 	Piercing int32
@@ -653,20 +659,39 @@ func (s *Server) tickArrows(players []*session) {
 			continue
 		}
 		if a.Firework {
-			if a.AgeTicks >= a.FireworkLife {
+			expired := a.AgeTicks >= a.FireworkLife
+			if a.FireworkAttachedPlayerID != 0 {
+				var owner *session
+				for _, candidate := range players {
+					if candidate != nil && candidate.entityID == a.FireworkAttachedPlayerID {
+						owner = candidate
+						break
+					}
+				}
+				if owner == nil || owner.isDead() || owner.dimensionID() != a.Dim || !owner.elytraGliding.Load() {
+					expired = true
+				} else {
+					px, py, pz, _, _ := owner.playerPosition()
+					a.X, a.Y, a.Z = px, py+0.5, pz
+					a.VelX, a.VelY, a.VelZ = 0, 0, 0
+				}
+			}
+			if expired {
 				delete(s.arrows, id)
 				removals = append(removals, arrowRemoval{id: id, dim: a.Dim, x: a.X, y: a.Y, z: a.Z, trident: a.TypeID == s.tridentTypeID})
 				packet := protocol.EncodeExplosion(a.X, a.Y, a.Z, 0, 0, protocol.ParticleExplosion)
 				s.broadcastToNearby(a.Dim, packet, a.X, a.Z, players)
 				continue
 			}
-			a.VelY -= 0.04
-			a.VelX *= 0.98
-			a.VelY *= 0.98
-			a.VelZ *= 0.98
-			a.X += a.VelX
-			a.Y += a.VelY
-			a.Z += a.VelZ
+			if a.FireworkAttachedPlayerID == 0 {
+				a.VelY -= 0.04
+				a.VelX *= 0.98
+				a.VelY *= 0.98
+				a.VelZ *= 0.98
+				a.X += a.VelX
+				a.Y += a.VelY
+				a.Z += a.VelZ
+			}
 			moves = append(moves, arrowMove{
 				dim: a.Dim,
 				packet: protocol.EncodeEntityPositionSync(a.ID, a.X, a.Y, a.Z,
@@ -885,6 +910,10 @@ func (s *Server) tickArrows(players []*session) {
 					continue
 				}
 			}
+			if a.DragonFireball {
+				hitMob = true
+				break
+			}
 			if a.Explode {
 				explosions = append(explosions, fireballExplosion{dim: a.Dim, x: a.X, y: a.Y, z: a.Z})
 				hitMob = true
@@ -1055,6 +1084,10 @@ func (s *Server) tickArrows(players []*session) {
 				if !segmentIntersectsBox(startX, startY, startZ, a.X, a.Y, a.Z, box) {
 					continue
 				}
+				if a.DragonFireball {
+					hitPlayer = true
+					break
+				}
 				if a.Explode {
 					explosions = append(explosions, fireballExplosion{dim: a.Dim, x: a.X, y: a.Y, z: a.Z})
 					hitPlayer = true
@@ -1184,7 +1217,9 @@ func (s *Server) tickArrows(players []*session) {
 			if a.EnderPearl {
 				pearls = append(pearls, pearlTeleport{dim: a.Dim, x: a.X, y: a.Y, z: a.Z, ownerID: a.OwnerID})
 			} else if hitBlock && !hitMob && !hitPlayer {
-				if a.Explode {
+				if a.DragonFireball {
+					// 命中方块：仅移除投射物，由 tickDragonBreath 生成龙息云。
+				} else if a.Explode {
 					explosions = append(explosions, fireballExplosion{dim: a.Dim, x: a.X, y: a.Y, z: a.Z})
 				} else if s.sticksInGround(a) {
 					// 原版 inGround：箭矢/三叉戟停在命中点，等待拾取或超时

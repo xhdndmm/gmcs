@@ -27,10 +27,21 @@ func (s *Server) useFireworkRocket(player *session, slot int, stack item.Stack) 
 	px, py, pz, yaw, pitch := player.playerPosition()
 	// 滑翔中使用烟花：原版 FireworkRocketEntity 挂到滑翔实体上，并在火箭
 	// 寿命内每 tick 给实体施加一次加速（v += look×0.1 + (look×1.5-v)×0.5）。
-	// 挂载火箭实体由客户端自己渲染，gmcs 不再生成独立火箭实体（否则会多出
-	// 一个不受控的飞行实体），改为把同一条加速记到会话：寿命内由服务端
-	// 滑翔补算逐 tick 施加，并立即把首 tick 的速度同步给客户端。
+	// 这里同时生成一个挂载火箭实体（每 tick 跟随玩家位置，供其他客户端
+	// 看到滑翔加速特效）并把加速记到会话，由 tickElytraGlide 逐 tick 施加。
+	// 实体本身不重复施加物理加速，避免双倍推进。
 	if player.elytraGliding.Load() {
+		projectile := s.spawnProjectile(player.dimensionID(), px, py+0.5, pz,
+			0, 0, 0, 0, player.entityID, 0, false, 0,
+			s.fireworkRocketTypeID, s.fireworkRocketItemID, "")
+		if projectile != nil {
+			s.entityMu.Lock()
+			projectile.Firework = true
+			projectile.FireworkLife = life
+			projectile.FireworkExplosions = rocket.Explosions
+			projectile.FireworkAttachedPlayerID = player.entityID
+			s.entityMu.Unlock()
+		}
 		lookX, lookY, lookZ := elytraLookVector(yaw, pitch)
 		player.physicsMu.Lock()
 		velocity := elytraVelocity{

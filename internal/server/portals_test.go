@@ -117,6 +117,15 @@ func TestNetherPortalTravel(t *testing.T) {
 	expectPlayPacket(t, conn, protocol.PlayPacketIDSynchronizePlayerPos)
 	// 发送一个合法的微小移动包触发传送门检测。
 	sendPlayerPosition(t, conn, float64(baseX)+0.6, float64(y), float64(baseZ)+0.6, true)
+	// 下界传送门需要持续站立 80 tick（PortalProcessor 首 tick 开始计数，
+	// 第 81 tick 满足 >=80）才传送；提前一 tick 不应传送。
+	for i := 0; i < netherPortalWaitTicks; i++ {
+		instance.tick()
+	}
+	if player.dimensionID() != world.DimensionOverworld {
+		t.Fatalf("下界传送门在 %d tick 前提前传送（dim=%v）", netherPortalWaitTicks, player.dimensionID())
+	}
+	instance.tick()
 	expectPlayPacket(t, conn, protocol.PlayPacketIDRespawn)
 
 	// Respawn 包在 syncChunks 之前就已写出；下界首次生成在 -race 下可能需要
@@ -213,6 +222,8 @@ func TestEndPortalActivationAndTravel(t *testing.T) {
 	sendChatCommand(t, conn, fmt.Sprintf("/tp %d %d %d", baseX, y, baseZ))
 	expectPlayPacket(t, conn, protocol.PlayPacketIDSynchronizePlayerPos)
 	sendPlayerPosition(t, conn, float64(baseX)+0.6, float64(y), float64(baseZ)+0.6, true)
+	// 末地传送门原版等待时间为 0：服务器 tick 一次即结算并写出 Respawn。
+	instance.tick()
 	expectPlayPacket(t, conn, protocol.PlayPacketIDRespawn)
 
 	deadline := time.Now().Add(5 * time.Second)
@@ -252,5 +263,166 @@ func TestEnderEyePointsToStronghold(t *testing.T) {
 	instance.useEnderEye(player)
 	if out := sessionOutputText(t, player.writer.(*bytes.Buffer).Bytes()); !strings.Contains(out, "要塞") {
 		t.Fatalf("ender eye output = %q", out)
+	}
+}
+
+// buildPortalFrameWithAxis 在 (x,y,z) 搭建 2×3 黑曜石框；axis=z 时门面沿 Z。
+func buildPortalFrameWithAxis(t *testing.T, instance *Server, x, y, z int, axis string) {
+	t.Helper()
+	w := instance.testWorld()
+	set := func(bx, by, bz int, state uint16) {
+		if !w.SetBlock(bx, by, bz, state) {
+			t.Fatalf("SetBlock(%d,%d,%d) failed", bx, by, bz)
+		}
+	}
+	ux, uz := 1, 0
+	if axis == "z" {
+		ux, uz = 0, 1
+	}
+	for yy := y - 1; yy <= y+3; yy++ {
+		for _, du := range []int{-1, 2} {
+			set(x+ux*du, yy, z+uz*du, world.ObsidianBlock)
+		}
+	}
+	for du := 0; du <= 1; du++ {
+		set(x+ux*du, y-1, z+uz*du, world.ObsidianBlock)
+		set(x+ux*du, y+3, z+uz*du, world.ObsidianBlock)
+		for yy := y; yy <= y+2; yy++ {
+			set(x+ux*du, yy, z+uz*du, world.AirBlock)
+		}
+	}
+}
+
+// TestNetherPortalStandingWaitAndDecay 验证玩家站立不动时由服务器 tick
+// 推进传送门计时（80 tick 不提前、第 81 tick 传送），离开后每 tick 衰减 4
+// 且累计进度会被清空。
+func TestNetherPortalStandingWaitAndDecay(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	cfg.Ops = []string{"Waiter"}
+	instance, conn := joinServer(t, cfg, "Waiter")
+	player := findSession(t, instance, "Waiter")
+
+	spawnX, spawnY, spawnZ := instance.spawnPositionFor(world.DimensionOverworld)
+	baseX, baseZ := int(math.Floor(spawnX)), int(math.Floor(spawnZ))
+	y := int(math.Floor(spawnY))
+	clearTestArea(instance, baseX, y-1, baseZ, 4)
+	buildPortalFrame(t, instance, baseX, y, baseZ)
+	if !instance.tryUseFlintAndSteel(player, instance.testWorld(), baseX, y-1, baseZ, world.ObsidianBlock) {
+		t.Fatal("lighting failed")
+	}
+	sendChatCommand(t, conn, fmt.Sprintf("/tp %d %d %d", baseX, y, baseZ))
+	expectPlayPacket(t, conn, protocol.PlayPacketIDSynchronizePlayerPos)
+	sendPlayerPosition(t, conn, float64(baseX)+0.5, float64(y), float64(baseZ)+0.5, true)
+	waitForPosition(t, player, float64(baseX)+0.5, float64(y), float64(baseZ)+0.5)
+
+	for i := 0; i < netherPortalWaitTicks-10; i++ {
+		instance.tick()
+	}
+	if player.dimensionID() != world.DimensionOverworld {
+		t.Fatal("站立 70 tick 不应提前传送")
+	}
+	// 离开传送门：每 tick 衰减 4（70 → 30 → 0）；重新进入需重新等待 80 tick。
+	sendPlayerPosition(t, conn, float64(baseX)+4.5, float64(y), float64(baseZ)+0.5, true)
+	waitForPosition(t, player, float64(baseX)+4.5, float64(y), float64(baseZ)+0.5)
+	for i := 0; i < 10; i++ {
+		instance.tick()
+	}
+	if ticks := player.portalTicks.Load(); ticks != 30 {
+		t.Fatalf("离开传送门 10 tick 后 portalTicks = %d, want 30（每 tick -4）", ticks)
+	}
+	for i := 0; i < 10; i++ {
+		instance.tick()
+	}
+	if ticks := player.portalTicks.Load(); ticks != 0 {
+		t.Fatalf("离开传送门 20 tick 后 portalTicks = %d, want 0", ticks)
+	}
+	sendPlayerPosition(t, conn, float64(baseX)+0.5, float64(y), float64(baseZ)+0.5, true)
+	waitForPosition(t, player, float64(baseX)+0.5, float64(y), float64(baseZ)+0.5)
+	for i := 0; i < netherPortalWaitTicks; i++ {
+		instance.tick()
+	}
+	if player.dimensionID() != world.DimensionOverworld {
+		t.Fatal("重新进入后未满 80 tick 不应传送")
+	}
+	instance.tick()
+	deadline := time.Now().Add(5 * time.Second)
+	for player.dimensionID() != world.DimensionNether || player.portalCooldown.Load() <= 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("站立不动未触发下界传送（dim=%v cooldown=%d ticks=%d）",
+				player.dimensionID(), player.portalCooldown.Load(), player.portalTicks.Load())
+		}
+		instance.tick()
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// TestNetherPortalCreativeInstantAndAxisPreserved 验证创造模式进入等待 0
+// tick（下一 tick 立即传送），且目标门保持源门 axis=z 朝向。
+func TestNetherPortalCreativeInstantAndAxisPreserved(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	cfg.Ops = []string{"CreativeZ"}
+	instance, conn := joinServer(t, cfg, "CreativeZ")
+	player := findSession(t, instance, "CreativeZ")
+
+	spawnX, spawnY, spawnZ := instance.spawnPositionFor(world.DimensionOverworld)
+	baseX, baseZ := int(math.Floor(spawnX)), int(math.Floor(spawnZ))
+	y := int(math.Floor(spawnY))
+	clearTestArea(instance, baseX, y-1, baseZ, 4)
+	buildPortalFrameWithAxis(t, instance, baseX, y, baseZ, "z")
+	if !instance.tryUseFlintAndSteel(player, instance.testWorld(), baseX, y-1, baseZ, world.ObsidianBlock) {
+		t.Fatal("lighting axis=z portal failed")
+	}
+	instance.handleCommand(player, "/gamemode creative")
+	deadline := time.Now().Add(2 * time.Second)
+	for player.gameModeID() != uint8(config.GameModeCreative) {
+		if time.Now().After(deadline) {
+			t.Fatal("切换创造模式失败")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	sendChatCommand(t, conn, fmt.Sprintf("/tp %d %d %d", baseX, y, baseZ))
+	expectPlayPacket(t, conn, protocol.PlayPacketIDSynchronizePlayerPos)
+	sendPlayerPosition(t, conn, float64(baseX)+0.5, float64(y), float64(baseZ)+0.5, true)
+	waitForPosition(t, player, float64(baseX)+0.5, float64(y), float64(baseZ)+0.5)
+	instance.tick()
+	expectPlayPacket(t, conn, protocol.PlayPacketIDRespawn)
+	deadline = time.Now().Add(5 * time.Second)
+	for player.dimensionID() != world.DimensionNether || player.portalCooldown.Load() <= 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("创造模式未在下一 tick 传送（dim=%v）", player.dimensionID())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	px, py, pz, _, _ := player.playerPosition()
+	nether := instance.worldFor(world.DimensionNether)
+	if got := netherPortalAxisAt(nether, px, py, pz); got != "z" {
+		t.Fatalf("目标传送门轴 = %q, want z（应保持源门朝向）", got)
+	}
+	for dy := 0; dy <= 2; dy++ {
+		state := nether.BlockAtNoLoad(int(math.Floor(px)), int(math.Floor(py))+dy, int(math.Floor(pz)))
+		_, props, ok := registry.StateProps(state)
+		if !ok || props["axis"] != "z" {
+			t.Fatalf("目标传送门方块 y+%d 轴 = %q, want z", dy, props["axis"])
+		}
+	}
+}
+
+// waitForPosition 等待服务端读循环把会话位置更新到目标坐标（浮点容差 1e-6）。
+func waitForPosition(t *testing.T, player *session, x, y, z float64) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		px, py, pz, _, _ := player.playerPosition()
+		if math.Abs(px-x) < 1e-6 && math.Abs(py-y) < 1e-6 && math.Abs(pz-z) < 1e-6 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("位置未更新到 (%v,%v,%v)，当前 (%v,%v,%v)", x, y, z, px, py, pz)
+		}
+		time.Sleep(2 * time.Millisecond)
 	}
 }
