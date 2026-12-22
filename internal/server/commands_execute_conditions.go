@@ -112,8 +112,39 @@ func (s *Server) executeCondition(actor *session, source commandSource, tokens [
 		}
 		return ok != negate, true, nil
 	case "items":
+		if len(tokens) >= 3 && strings.EqualFold(tokens[2], "block") {
+			if len(tokens) < 8 {
+				return false, false, fmt.Errorf("用法：/execute if|unless items block <x> <y> <z> <槽位> <物品谓词>")
+			}
+			x, y, z, parseErr := commandBlockPositionFrom(source, tokens[3], tokens[4], tokens[5])
+			if parseErr != nil {
+				return false, false, fmt.Errorf("坐标无效：%w", parseErr)
+			}
+			if _, ok := world.SectionIndex(y); !ok {
+				return false, false, fmt.Errorf("Y 坐标超出世界范围")
+			}
+			w := s.worldFor(source.dim)
+			if w == nil {
+				return false, false, fmt.Errorf("目标维度不可用")
+			}
+			def, blockName, ok := s.containerForState(w.BlockAt(x, y, z))
+			if !ok || def == nil {
+				return false, false, fmt.Errorf("该方块不是容器：%s", blockName)
+			}
+			slotText := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(tokens[6]), "container."))
+			slot, parseErr := strconv.Atoi(slotText)
+			if parseErr != nil || slot < 0 || slot >= def.Slots {
+				return false, false, fmt.Errorf("无效容器槽位：%s", tokens[6])
+			}
+			stack := s.commandBlockContainerSlot(w, source.dim, x, y, z, slot)
+			matched, predicateErr := executeItemPredicate(stack, tokens[7])
+			if predicateErr != nil {
+				return false, false, predicateErr
+			}
+			return matched != negate, true, nil
+		}
 		if len(tokens) < 6 || !strings.EqualFold(tokens[2], "entity") {
-			return false, false, fmt.Errorf("用法：/execute if|unless items entity <目标> <槽位> <物品谓词>")
+			return false, false, fmt.Errorf("用法：/execute if|unless items entity <目标> <槽位> <物品谓词> | block <x> <y> <z> <槽位> <物品谓词>")
 		}
 		targets, resolveErr := s.resolveCommandEntitiesFrom(actor, source, tokens[3])
 		if resolveErr != nil || len(targets) == 0 {
@@ -350,6 +381,32 @@ func (s *Server) executeCondition(actor *session, source commandSource, tokens [
 	}
 }
 
+// commandBlockContainerSlot 读取方块容器指定槽位（优先打开中的运行时容器，
+// 否则从方块实体 Items 读取）。
+func (s *Server) commandBlockContainerSlot(w *world.World, dim world.Dimension, x, y, z, slot int) item.Stack {
+	key := containerKey{dim: dim, x: x, y: y, z: z}
+	s.containerMu.Lock()
+	container := s.containers[key]
+	s.containerMu.Unlock()
+	if container != nil {
+		container.mu.Lock()
+		if slot >= 0 && slot < len(container.slots) {
+			stack := container.slots[slot]
+			container.mu.Unlock()
+			if !stack.IsEmpty() {
+				return stack
+			}
+		} else {
+			container.mu.Unlock()
+		}
+	}
+	entity, err := w.BlockEntityAt(x, y, z)
+	if err != nil || slot < 0 || slot >= len(entity.Items) {
+		return item.Empty()
+	}
+	return stackFromContainer(entity.Items[slot])
+}
+
 // executeMobEquipmentSlot 把物品谓词槽位名映射到生物装备槽索引。
 func executeMobEquipmentSlot(text string) (int, bool) {
 	switch strings.ToLower(strings.TrimSpace(text)) {
@@ -547,6 +604,13 @@ func (s *Server) parseExecuteCondition(actor *session, source commandSource, tok
 		matched, _, err := s.executeCondition(actor, source, tokens[:consumed], negate)
 		return matched, consumed, err
 	case "items":
+		if len(tokens) >= 3 && strings.EqualFold(tokens[2], "block") {
+			if len(tokens) < 8 {
+				return false, 0, fmt.Errorf("用法：/execute if|unless items block <x> <y> <z> <槽位> <物品谓词>")
+			}
+			matched, _, err := s.executeCondition(actor, source, tokens[:8], negate)
+			return matched, 8, err
+		}
 		if len(tokens) < 6 {
 			return false, 0, fmt.Errorf("用法：/execute if|unless items entity <目标> <槽位> <物品谓词>")
 		}
