@@ -42,18 +42,18 @@ func TestDragonCrystalHealsPerLinkedCrystalEachInterval(t *testing.T) {
 		t.Fatalf("周期未满时生命 = %v, want 100", dragon.Health)
 	}
 
-	// 第 10 tick：3 颗相连水晶各恢复 1 点，范围外的 2 颗不计。
+	// 第 10 tick：有 3 颗相连水晶也只恢复 1 点（原版单次 +1），范围外不计。
 	instance.tickDragonHealLocked(dragon)
-	if dragon.Health != 103 {
-		t.Fatalf("一个周期后生命 = %v, want 103", dragon.Health)
+	if dragon.Health != 101 {
+		t.Fatalf("一个周期后生命 = %v, want 101", dragon.Health)
 	}
 
-	// 下一个周期同样按水晶累加，证明治疗可重复结算。
+	// 下一个周期再次恢复 1 点，证明治疗可重复结算且不按水晶数量累加。
 	for i := 0; i < dragonCrystalHealInterval; i++ {
 		instance.tickDragonHealLocked(dragon)
 	}
-	if dragon.Health != 106 {
-		t.Fatalf("两个周期后生命 = %v, want 106", dragon.Health)
+	if dragon.Health != 102 {
+		t.Fatalf("两个周期后生命 = %v, want 102", dragon.Health)
 	}
 }
 

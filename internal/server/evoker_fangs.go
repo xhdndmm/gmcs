@@ -24,12 +24,18 @@ import (
 // 含 Y 的三维距离平方。Y 由落点方块列的地面高度近似（原版 createSpellEntity
 // 在 [min(target.Y, evoker.Y)-1, max+1] 区间内向上找第一块可站立方块）。
 //
-// 结算时序：原版 EvokerFangs.tick 在 `--warmupDelay < 0` 时结算，delay=0 的
-// 尖牙在生成后的第 1 个 tick 命中；gmcs 的 tickEvokerFangs 与生成在同一 tick
-// 内、且会先递减一次，因此 Warmup 写 delay+evokerFangTickOffset，保证 delay=0
-// 的尖牙到下一个 tick 才结算。
+// 结算时序（反编译 ddw EvokerFangs.tick）：每 tick 先 `--warmupDelay`；当
+// warmupDelay < 0 时进入激活阶段：首 tick 广播实体事件 4（客户端播放尖牙
+// 伸出的音效/粒子），activeTicks 从 22 递减，减到 <0 后移除；warmupDelay
+// 恰好等于 -8 时对受击盒（宽 0.5+0.2 膨胀、高 0.8）内活体造成 6 点伤害。
+// gmcs 的尖牙在 tickMobs 后生成，下一 tick 才首次递减，因此 delay=0 的尖牙
+// 在生成后第 8 tick 命中、第 23 tick 移除。
 const (
-	evokerFangDamage float32 = 6
+	evokerFangDamage       float32 = 6
+	evokerFangActiveTicks          = 22
+	evokerFangDamageWarmup         = -8
+	evokerFangHitHalfWidth         = 0.45
+	evokerFangHitHeight            = 0.8
 	// evokerFangNearRangeSq 对应原版 `distanceToSqr(target) < 9.0`。
 	evokerFangNearRangeSq      = 9.0
 	evokerFangRingCount        = 5
@@ -42,8 +48,6 @@ const (
 	evokerFangOuterDelay       = 3
 	evokerFangLineCount        = 16
 	evokerFangLineSpacing      = 1.25
-	// evokerFangTickOffset 补偿 gmcs 在同一 tick 内先递减再结算的时序差。
-	evokerFangTickOffset = 2
 )
 
 // 原版唤魔者召唤恼鬼的数量上限：Evoker 在 16 格内已有 8 只及以上恼鬼时
@@ -117,7 +121,9 @@ func (s *Server) evokerCanSummonVexLocked(m *mob) bool {
 	return true
 }
 
-// evokerFang 是一颗唤魔者尖牙；只存在于内存，Warmup 归零后结算并移除。
+// evokerFang 是一颗唤魔者尖牙；只存在于内存。Warmup 对应原版
+// EvokerFangs.warmupDelay（每 tick 递减；<0 后 Activated 置真并开始计
+// Life=activeTicks，Warmup==-8 时结算伤害，Life<0 时移除）。
 type evokerFang struct {
 	ID         int32
 	UUID       [16]byte
@@ -125,6 +131,8 @@ type evokerFang struct {
 	X, Y, Z    float64
 	Yaw        float32
 	Warmup     int
+	Life       int
+	Activated  bool
 	OwnerMobID int32
 	OwnerName  string
 }
@@ -170,7 +178,8 @@ func (s *Server) spawnEvokerFangPattern(p pendingEvokerFang) {
 			Y:          y,
 			Z:          z,
 			Yaw:        float32(placement.angle * 180 / math.Pi),
-			Warmup:     placement.delay + evokerFangTickOffset,
+			Warmup:     placement.delay,
+			Life:       evokerFangActiveTicks,
 			OwnerMobID: p.ownerID,
 			OwnerName:  p.ownerName,
 		}
@@ -186,38 +195,62 @@ func (s *Server) spawnEvokerFangPattern(p pendingEvokerFang) {
 	}
 }
 
-// tickEvokerFangs 推进尖牙：Warmup 归零后移除并对周围玩家/生物造成伤害。
+// tickEvokerFangs 按原版 EvokerFangs.tick 推进尖牙：
+//   - 每 tick Warmup--；<0 时首次激活广播实体事件 4；
+//   - Warmup == -8 时对尖牙周围受击盒内玩家/生物结算 6 点伤害；
+//   - 激活后 Life--，<0 时移除实体。
 func (s *Server) tickEvokerFangs(players []*session) {
-	type fangTrigger struct {
-		fang *evokerFang
-	}
-	var due []fangTrigger
+	var activated []*evokerFang
+	var due []*evokerFang
+	var removed []*evokerFang
 	s.entityMu.Lock()
 	for id, fang := range s.evokerFangs {
 		fang.Warmup--
-		if fang.Warmup <= 0 {
-			due = append(due, fangTrigger{fang: fang})
+		if fang.Warmup >= 0 {
+			continue
+		}
+		if !fang.Activated {
+			fang.Activated = true
+			activated = append(activated, fang)
+		}
+		if fang.Warmup == evokerFangDamageWarmup {
+			due = append(due, fang)
+		}
+		fang.Life--
+		if fang.Life < 0 {
+			removed = append(removed, fang)
 			delete(s.evokerFangs, id)
 		}
 	}
 	s.entityMu.Unlock()
+	for _, fang := range activated {
+		s.broadcastToNearby(fang.Dim, protocol.EncodeEntityEvent(fang.ID, 4),
+			fang.X, fang.Z, players)
+	}
+	for _, fang := range removed {
+		s.broadcastToNearby(fang.Dim, protocol.EncodeRemoveEntities([]int32{fang.ID}),
+			fang.X, fang.Z, players)
+	}
 	if len(due) == 0 {
 		return
 	}
-	for _, trigger := range due {
-		fang := trigger.fang
-		s.broadcastToNearby(fang.Dim, protocol.EncodeRemoveEntities([]int32{fang.ID}),
-			fang.X, fang.Z, players)
-		position := [3]float64{fang.X, fang.Y + 1, fang.Z}
+	for _, fang := range due {
+		position := [3]float64{fang.X, fang.Y, fang.Z}
 		for _, player := range players {
 			if player == nil || !player.isJoined() || player.dimensionID() != fang.Dim ||
-				player.entityID == fang.OwnerMobID || !player.canBeAttacked() {
+				(fang.OwnerMobID != 0 && player.entityID == fang.OwnerMobID) || !player.canBeAttacked() {
 				continue
 			}
 			px, py, pz, _, _ := player.playerPosition()
-			if math.Hypot(px-fang.X, pz-fang.Z) <= 1.0 && math.Abs(py-fang.Y) <= 2 {
-				s.damagePlayer(player, evokerFangDamage, "Evoker Fangs", fang.OwnerMobID, s.mobAttackDamageTypeID, &position)
+			if math.Abs(px-fang.X) > evokerFangHitHalfWidth+0.3 ||
+				math.Abs(pz-fang.Z) > evokerFangHitHalfWidth+0.3 {
+				continue
 			}
+			// 玩家碰撞盒宽 0.6、高 1.8（脚部 py）；与尖牙受击盒相交才命中。
+			if py >= fang.Y+evokerFangHitHeight || py+1.8 <= fang.Y {
+				continue
+			}
+			s.damagePlayer(player, evokerFangDamage, "Evoker Fangs", fang.OwnerMobID, s.mobAttackDamageTypeID, &position)
 		}
 		// 尖牙也伤害周围生物（跳过召唤者）。damageMob 要求持有 entityMu。
 		s.entityMu.Lock()
@@ -230,7 +263,10 @@ func (s *Server) tickEvokerFangs(players []*session) {
 			if mob == nil || mob.Dead || mob.Dim != fang.Dim || mob.ID == fang.OwnerMobID {
 				continue
 			}
-			if math.Hypot(mob.X-fang.X, mob.Z-fang.Z) > 1.0 || math.Abs(mob.Y-fang.Y) > 2 {
+			box := mobBox(mob.X, mob.Y, mob.Z)
+			if box.MaxX < fang.X-evokerFangHitHalfWidth || box.MinX > fang.X+evokerFangHitHalfWidth ||
+				box.MaxZ < fang.Z-evokerFangHitHalfWidth || box.MinZ > fang.Z+evokerFangHitHalfWidth ||
+				box.MinY >= fang.Y+evokerFangHitHeight || box.MaxY <= fang.Y {
 				continue
 			}
 			env := mobEnvironment{dim: fang.Dim, kind: mob.Kind, x: mob.X, z: mob.Z}

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
 
@@ -184,12 +185,18 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 					return
 				}
 				for _, entity := range entities {
-					if entity.kind != commandEntityPlayer || entity.player == nil {
-						actor.tryWrite(protocol.EncodeSystemChat("execute as 暂只支持玩家目标"))
-						return
-					}
 					child := ctx
-					child.actor = entity.player
+					if entity.kind == commandEntityPlayer && entity.player != nil {
+						child.actor = entity.player
+						child.source.actorEntity = nil
+					} else {
+						// 非玩家 actor：保留消息执行者为原 actor，把实体快照
+						// 放入 source.actorEntity 供 @s 解析；位置来源同步到
+						// 实体位置（原版 execute as 不改位置，位置仍由
+						// positioned/at 控制；这里只更新 actor 引用）。
+						entityCopy := entity
+						child.source.actorEntity = &entityCopy
+					}
 					child.source.dim = entity.dim
 					next = append(next, child)
 				}
@@ -252,6 +259,34 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 				}
 				contexts = next
 				i += 3
+				continue
+			}
+			if strings.EqualFold(tokens[i+1], "over") {
+				if i+4 >= len(tokens) {
+					actor.tryWrite(protocol.EncodeSystemChat("用法：/execute positioned over <heightmap> <x> <z> ..."))
+					return
+				}
+				heightmap := strings.ToLower(strings.TrimPrefix(tokens[i+2], "minecraft:"))
+				for n := range contexts {
+					ctx := &contexts[n]
+					x, _, z, err := parseCommandPositionFrom(ctx.source, tokens[i+3], "~", tokens[i+4])
+					if err != nil {
+						actor.tryWrite(protocol.EncodeSystemChat("坐标无效：" + err.Error()))
+						return
+					}
+					w := s.worldFor(ctx.source.dim)
+					if w == nil {
+						actor.tryWrite(protocol.EncodeSystemChat("目标维度不可用"))
+						return
+					}
+					y, err := commandHeightmapY(w, heightmap, int(math.Floor(x)), int(math.Floor(z)))
+					if err != nil {
+						actor.tryWrite(protocol.EncodeSystemChat(err.Error()))
+						return
+					}
+					ctx.source.x, ctx.source.y, ctx.source.z = x, float64(y), z
+				}
+				i += 5
 				continue
 			}
 			if i+3 >= len(tokens) {
@@ -459,6 +494,48 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 		return
 	}
 	actor.tryWrite(protocol.EncodeSystemChat("用法：/execute ... run <命令>"))
+}
+
+// commandHeightmapY 实现 /execute positioned over 的高度图查询：返回指定
+// 列对应高度图最高方块上方一格（原版 Heightmap.getFirstAvailable）。
+func commandHeightmapY(w *world.World, heightmap string, x, z int) (int, error) {
+	switch heightmap {
+	case "world_surface", "motion_blocking", "motion_blocking_no_leaves", "ocean_floor":
+	default:
+		return 0, fmt.Errorf("未知高度图：%s（可用：world_surface、ocean_floor、motion_blocking、motion_blocking_no_leaves）", heightmap)
+	}
+	if _, ok := w.ColumnAt(x, z); !ok {
+		return 0, fmt.Errorf("目标区块不可用")
+	}
+	for y := world.WorldMinY + world.WorldHeight - 1; y >= world.WorldMinY; y-- {
+		state := w.BlockAtNoLoad(x, y, z)
+		if state == world.AirBlock {
+			continue
+		}
+		name, _ := registry.BlockNameByState(state)
+		isFluid := isWaterState(state) || isLavaState(state)
+		switch heightmap {
+		case "world_surface":
+			return y + 1, nil
+		case "ocean_floor":
+			if isFluid {
+				continue
+			}
+			return y + 1, nil
+		case "motion_blocking":
+			if isFluid || len(registry.BlockStateShape(state)) > 0 {
+				return y + 1, nil
+			}
+		case "motion_blocking_no_leaves":
+			if strings.HasSuffix(name, "_leaves") || strings.HasPrefix(name, "minecraft:azalea_leaves") {
+				continue
+			}
+			if isFluid || len(registry.BlockStateShape(state)) > 0 {
+				return y + 1, nil
+			}
+		}
+	}
+	return world.WorldMinY, nil
 }
 
 // isExecuteSubcommand 报告 token 是否是 execute 的链式子命令关键字。

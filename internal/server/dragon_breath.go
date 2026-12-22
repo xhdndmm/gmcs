@@ -14,29 +14,28 @@ import (
 
 // 末影龙火球命中后留下的龙息区域云。
 //
-// 原版 DragonFireball 命中后生成一片 AreaEffectCloud（粒子 DRAGON_BREATH），
-// 云内生物持续受到龙息伤害，并可用玻璃瓶收集龙之吐息。本实现是服务端伤害
-// 加客户端 AreaEffectCloud 显示的可玩近似：
-//   - 火球命中（箭矢从 s.arrows 移除且未达寿命上限）时在命中点生成云；
-//   - 每 dragonBreathInterval（20）tick 对云内玩家结算一次龙息伤害，数值复用
-//     栖息阶段龙息的 dragonBreathDamage（2 点），伤害类型沿用 magic；
-//     该数值按项目内既有龙息实现取齐，未与 jar 逐行校验；
-//   - 半径按 dragonBreathCloudShrinkPerTick 每 tick 线性收缩，
-//     dragonBreathCloudDuration（600 tick = 30 秒）后移除；
-//   - 每片云额外以独立的 minecraft:area_effect_cloud 实体下发给客户端，
-//     携带半径与 DRAGON_BREATH 粒子元数据；云过期/被采集/龙死亡后由实体
-//     跟踪补发 Remove Entities。客户端实体只负责显示，伤害仍由本文件结算。
-//     半径每 20 tick 同步一次（新观察者的初始半径由 Add 元数据下发）。
+// 原版依据（1.21.11 反编译 den DragonFireball、cga AreaEffectCloud）：
+//   - DragonFireball 命中不产生爆炸伤害/不破坏方块，只在命中点生成
+//     AreaEffectCloud（半径 3.0、duration 600、waitTime 20、reapplicationDelay 20）；
+//   - 云生成的 potion 为 HARMING，附加 InstantDamage duration=1 amplifier=1，
+//     AreaEffectCloud 以 proximity factor 0.5 结算：每次 6 点伤害（0.5 * (6 << 1)）；
+//   - 云在 waitTime 期间不结算伤害也不增长；等待结束后半径每 tick 增加
+//     (7.0 - 3.0) / 600，600 tick 后达到 7.0；寿命为 waitTime + duration = 620；
+//   - 云内玩家从 age=20 起每 20 tick 受到 6 点龙息伤害（magic 伤害类型）；
+//   - 每片云以独立 minecraft:area_effect_cloud 实体下发客户端，携带半径与
+//     DRAGON_BREATH 粒子元数据；云过期/被采集/龙死亡后由实体跟踪补发 Remove。
 //
 // 云的存活依附于末影龙状态（dragonEntity.BreathClouds），龙死亡时清空。
 
 const (
-	// dragonBreathCloudRadius/Duration 是原版龙火球效果云的初始半径与持续
-	// tick 数（资料值，未逐行比对 jar）。
-	dragonBreathCloudRadius   = 3.0
-	dragonBreathCloudDuration = 600
-	// dragonBreathCloudShrinkPerTick 是半径的线性收缩量：600 tick 收缩到 0。
-	dragonBreathCloudShrinkPerTick = -dragonBreathCloudRadius / dragonBreathCloudDuration
+	// 原版 DragonFireball / AreaEffectCloud 常量。
+	dragonBreathCloudRadius        = 3.0
+	dragonBreathCloudMaxRadius     = 7.0
+	dragonBreathCloudDuration      = 600
+	dragonBreathCloudWaitTicks     = 20
+	dragonBreathCloudReapplyTicks  = 20
+	dragonBreathCloudDamage        = 6.0
+	dragonBreathCloudRadiusPerTick = (dragonBreathCloudMaxRadius - dragonBreathCloudRadius) / dragonBreathCloudDuration
 )
 
 // dragonBreathCloud 是一片龙息区域云；字段由 Server.entityMu 保护。
@@ -48,9 +47,9 @@ type dragonBreathCloud struct {
 	dim     world.Dimension
 	x, y, z float64
 	radius  float64
-	// remaining 是剩余存活 tick，nextTick 是距下一次伤害结算的 tick。
+	// age/remaining 是云的已存活 tick 与剩余存活 tick（waitTime+duration）。
+	age       int
 	remaining int
-	nextTick  int
 	// ownerID 是造成该云的火球射手（末影龙实体 ID），作为伤害来源。
 	ownerID int32
 }
@@ -161,22 +160,28 @@ func (s *Server) tickDragonBreath(players []*session) {
 		s.entityMu.Unlock()
 		return
 	}
-	// 1. 收缩并结算已有云；本 tick 新建的云从下一 tick 开始计时，避免刚命中就
-	// 掉一次血。
+	// 1. 推进已有云：waitTime 内只等待；之后半径按原版 (7-3)/600 扩张，
+	// 从 age=20 起每 reapplyDelay=20 tick 结算一次伤害。本 tick 新建的云
+	// 从下一 tick 开始计时，避免刚命中就掉血。
 	activeClouds := dragon.BreathClouds[:0]
 	steps := make([]dragonBreathCloud, 0, len(dragon.BreathClouds))
 	for _, cloud := range dragon.BreathClouds {
+		cloud.age++
 		cloud.remaining--
-		cloud.radius += dragonBreathCloudShrinkPerTick
 		if cloud.remaining <= 0 {
 			continue
 		}
-		cloud.nextTick--
-		if cloud.nextTick <= 0 {
-			cloud.nextTick = dragonBreathInterval
+		activeClouds = append(activeClouds, cloud)
+		if cloud.age < dragonBreathCloudWaitTicks {
+			continue
+		}
+		cloud.radius += dragonBreathCloudRadiusPerTick
+		if cloud.radius > dragonBreathCloudMaxRadius {
+			cloud.radius = dragonBreathCloudMaxRadius
+		}
+		if (cloud.age-dragonBreathCloudWaitTicks)%dragonBreathCloudReapplyTicks == 0 {
 			steps = append(steps, *cloud)
 		}
-		activeClouds = append(activeClouds, cloud)
 	}
 	dragon.BreathClouds = activeClouds
 
@@ -200,8 +205,7 @@ func (s *Server) tickDragonBreath(players []*session) {
 			ID: s.entityIDs.Add(1), UUID: newEntityUUID(),
 			dim: track.arrow.Dim, x: track.arrow.X, y: track.arrow.Y, z: track.arrow.Z,
 			radius:    dragonBreathCloudRadius,
-			remaining: dragonBreathCloudDuration,
-			nextTick:  dragonBreathInterval,
+			remaining: dragonBreathCloudWaitTicks + dragonBreathCloudDuration,
 			ownerID:   dragon.ID,
 		})
 	}
@@ -211,7 +215,7 @@ func (s *Server) tickDragonBreath(players []*session) {
 	for _, cloud := range steps {
 		s.applyDragonBreathCloud(cloud, players)
 		// 半径每 20 tick 同步一次，客户端 AreaEffectCloud 的粒子范围随
-		// 服务端收缩；新建云的初始半径由实体跟踪的 Add 元数据下发。
+		// 服务端扩张；新建云的初始半径由实体跟踪的 Add 元数据下发。
 		if packet := dragonBreathCloudRadiusPacket(&cloud); packet != nil {
 			s.broadcastToNearby(cloud.dim, packet, cloud.x, cloud.z, players)
 		}
@@ -219,7 +223,7 @@ func (s *Server) tickDragonBreath(players []*session) {
 }
 
 // applyDragonBreathCloud 对云内玩家结算一次龙息伤害。范围取“以云心为球心、
-// 当前半径为半径”的球体（原版用方形碰撞盒，属近似），并随半径收缩而缩小。
+// 当前半径为半径”的球体（原版用方形碰撞盒，属近似），并随半径扩张而增大。
 func (s *Server) applyDragonBreathCloud(cloud dragonBreathCloud, players []*session) {
 	if cloud.radius <= 0 {
 		return
@@ -234,7 +238,7 @@ func (s *Server) applyDragonBreathCloud(cloud dragonBreathCloud, players []*sess
 			continue
 		}
 		position := [3]float64{cloud.x, cloud.y, cloud.z}
-		s.damagePlayer(player, dragonBreathDamage, "dragon breath", cloud.ownerID, s.magicDamageTypeID, &position)
+		s.damagePlayer(player, dragonBreathCloudDamage, "dragon breath", cloud.ownerID, s.magicDamageTypeID, &position)
 	}
 }
 

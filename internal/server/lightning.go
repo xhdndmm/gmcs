@@ -472,6 +472,19 @@ func (s *Server) strikeLightningAtPointOwned(dim world.Dimension, x, y, z float6
 	if dim != world.DimensionOverworld || !s.lightningEnabled || !s.isThundering() {
 		return
 	}
+	s.spawnLightningBoltAt(dim, x, y, z, ownerID)
+}
+
+// strikeLightningAtPointForced 生成一次不受雷暴天气限制的闪电（/summon
+// minecraft:lightning_bolt；原版召唤闪电不要求当前维度正在雷暴）。
+func (s *Server) strikeLightningAtPointForced(dim world.Dimension, x, y, z float64) {
+	if dim != world.DimensionOverworld || !s.lightningEnabled {
+		return
+	}
+	s.spawnLightningBoltAt(dim, x, y, z, 0)
+}
+
+func (s *Server) spawnLightningBoltAt(dim world.Dimension, x, y, z float64, ownerID int32) {
 	w := s.worldFor(dim)
 	if w == nil {
 		return

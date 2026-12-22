@@ -81,6 +81,8 @@ SUITES: dict[str, dict[str, object]] = {
                     "thrown_items",
                     "xp_orbs",
                     "ai_",
+                    "fangs",
+                    "flying_path",
                     "f46_path",
                     "trial_",
                     "f21_animal",
@@ -93,6 +95,7 @@ SUITES: dict[str, dict[str, object]] = {
             (
                 "gameplay",
                 (
+                    "adventure",
                     "advancement",
                     "anvil",
                     "beds",
@@ -192,6 +195,7 @@ SUITES: dict[str, dict[str, object]] = {
                     "cache",
                     "chat",
                     "chunk",
+                    "a4_",
                     "dimension",
                     "environment",
                     "idle",
@@ -228,7 +232,7 @@ SUITES: dict[str, dict[str, object]] = {
         "package": "./internal/world",
         "directory": "internal/world",
         "rules": (
-            ("storage", ("storage", "unload", "region", "memcheck")),
+            ("storage", ("storage", "unload", "region", "memcheck", "async_save")),
             (
                 "core",
                 (

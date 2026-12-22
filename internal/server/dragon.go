@@ -278,7 +278,7 @@ func (s *Server) tickDragon(players []*session) {
 	dragon.BeamTicks++
 	var beamTargets []dragonCrystalBeamTarget
 	if dragon.BeamTicks%5 == 0 {
-		beamTargets = dragonCrystalBeamTargets(s.dragonCrystals)
+		beamTargets = dragonCrystalBeamTargetsNear(s.dragonCrystals, x, y, z)
 	}
 	s.entityMu.Unlock()
 	var beamBroadcasts []dragonCrystalBeamBroadcast
@@ -304,11 +304,9 @@ func (s *Server) tickDragon(players []*session) {
 }
 
 // spawnDragonFireball 生成一枚从末影龙飞向目标点的龙火球。
-// 火球命中后由 tickArrows 走统一爆炸路径：该路径只对玩家与 s.mobs 结算
-// 伤害，末影龙和末地水晶不在其中，因此不会误伤龙/水晶；命中只会入队一次
-// 爆炸，不会与投射物直接伤害重复。精确的原版爆炸半径/伤害需要修改
-// arrows.go 的统一爆炸参数，超出本批允许修改的文件范围，故保留现有
-// 2 格/1 强度近似。
+// 原版 DragonFireball.onHit 不产生爆炸伤害/不破坏方块，只在命中点生成
+// 龙息 AreaEffectCloud；tickDragonBreath 根据火球跟踪项与箭矢消失时刻
+// 生成云（见 dragon_breath.go）。
 func (s *Server) spawnDragonFireball(ownerID int32, x, y, z, targetX, targetY, targetZ float64) *arrowEntity {
 	if s.dragonFireballTypeID == 0 {
 		return nil
@@ -326,7 +324,7 @@ func (s *Server) spawnDragonFireball(ownerID int32, x, y, z, targetX, targetY, t
 		return nil
 	}
 	s.entityMu.Lock()
-	arrow.Explode = true
+	arrow.DragonFireball = true
 	arrow.Flame = true
 	arrow.NoDrop = true
 	arrow.ShooterMobID = ownerID
@@ -364,9 +362,9 @@ func (s *Server) endExitPortalPresent() bool {
 }
 
 // tickDragonHealLocked 推进一次水晶治疗周期；调用方必须持有 entityMu。
-// 治疗只作用于存活的末影龙：已击败（Dead 或生命归零）的龙不会被水晶复活。
-// 与龙相连的水晶必须存活且位于末地（玩家在非末地放置的水晶只是实体），
-// 并且水平/垂直距离都在 dragonCrystalHealRange 内。
+// 原版 EnderDragon.tick（cyc.gQ）：每 10 tick 只要存在存活且距离 32 格内
+// 的末地水晶，就恢复 1 点生命（不是每颗水晶各恢复 1 点；多颗水晶只提升
+// 连接冗余，不叠加治疗速度）。治疗只作用于存活的末影龙。
 func (s *Server) tickDragonHealLocked(dragon *dragonEntity) {
 	if dragon == nil || dragon.Dead || dragon.Health <= 0 {
 		return
@@ -380,7 +378,7 @@ func (s *Server) tickDragonHealLocked(dragon *dragonEntity) {
 		return
 	}
 	for _, crystal := range s.dragonCrystals {
-		if crystal.Dead || crystal.Dim != world.DimensionEnd {
+		if crystal == nil || crystal.Dead || crystal.Dim != world.DimensionEnd {
 			continue
 		}
 		if math.Hypot(crystal.X-dragon.X, crystal.Z-dragon.Z) > dragonCrystalHealRange ||
@@ -388,6 +386,7 @@ func (s *Server) tickDragonHealLocked(dragon *dragonEntity) {
 			continue
 		}
 		dragon.Health = min(dragonMaxHealth, dragon.Health+1)
+		return
 	}
 }
 
@@ -489,6 +488,26 @@ func dragonBeamTarget(x, y, z float64) [3]int {
 type dragonCrystalBeamTarget struct {
 	id   int32
 	x, z float64
+}
+
+// dragonCrystalBeamTargetsNear 只收集距离龙 32 格内的存活末地水晶；原版
+// 只有处于治疗范围内的水晶才会向龙发射治疗光束（范围外水晶不应绘制光束）。
+// 调用方必须持有 entityMu。
+func dragonCrystalBeamTargetsNear(crystals []*endCrystal, x, y, z float64) []dragonCrystalBeamTarget {
+	targets := make([]dragonCrystalBeamTarget, 0, len(crystals))
+	for _, crystal := range crystals {
+		if crystal == nil || crystal.Dead || crystal.Dim != world.DimensionEnd {
+			continue
+		}
+		if math.Hypot(crystal.X-x, crystal.Z-z) > dragonCrystalHealRange ||
+			math.Abs(crystal.Y-y) > dragonCrystalHealRange {
+			continue
+		}
+		targets = append(targets, dragonCrystalBeamTarget{
+			id: crystal.ID, x: crystal.X, z: crystal.Z,
+		})
+	}
+	return targets
 }
 
 // dragonCrystalBeamTargets 收集所有存活末地水晶的 ID/位置；调用方必须持有

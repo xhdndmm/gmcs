@@ -5,9 +5,13 @@
 package server
 
 import (
+	"fmt"
+	"strconv"
 	"strings"
 
+	"gmcs/internal/item"
 	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
 
@@ -39,6 +43,12 @@ func (s *Server) handleSummonCommand(player *session, source commandSource, argu
 			return
 		}
 		nbt = strings.Join(fields[1:], " ")
+	}
+	if handled, ok := s.summonSimpleEntity(player, source.dim, wanted, x, y, z, nbt); ok {
+		if !handled {
+			return
+		}
+		return
 	}
 	if display, ok := displayKindFromName(wanted); ok {
 		if _, ok := world.SectionIndex(int(y)); !ok {
@@ -99,6 +109,291 @@ func (s *Server) handleSummonCommand(player *session, source commandSource, argu
 		}
 	}
 	player.tryWrite(protocol.EncodeSystemChat("已生成 " + mobKinds[kind].name))
+}
+
+// summonProjectileType 返回 /summon 投射物使用的实体类型名（空串表示不是
+// 投射物）；所有类型须已在客户端实体类型注册表存在。
+func summonProjectileType(wanted string) (string, bool) {
+	switch wanted {
+	case "minecraft:arrow", "minecraft:spectral_arrow", "minecraft:trident",
+		"minecraft:snowball", "minecraft:egg", "minecraft:ender_pearl",
+		"minecraft:splash_potion", "minecraft:lingering_potion",
+		"minecraft:experience_bottle", "minecraft:eye_of_ender",
+		"minecraft:fireball", "minecraft:dragon_fireball", "minecraft:wither_skull",
+		"minecraft:wind_charge", "minecraft:breeze_wind_charge":
+		return wanted, true
+	default:
+		return "", false
+	}
+}
+
+func summonProjectileItem(wanted string) string {
+	switch wanted {
+	case "minecraft:spectral_arrow":
+		return "minecraft:spectral_arrow"
+	case "minecraft:arrow":
+		return "minecraft:arrow"
+	case "minecraft:trident":
+		return "minecraft:trident"
+	case "minecraft:snowball":
+		return "minecraft:snowball"
+	case "minecraft:egg":
+		return "minecraft:egg"
+	case "minecraft:ender_pearl":
+		return "minecraft:ender_pearl"
+	case "minecraft:splash_potion":
+		return "minecraft:splash_potion"
+	case "minecraft:lingering_potion":
+		return "minecraft:lingering_potion"
+	case "minecraft:experience_bottle":
+		return "minecraft:experience_bottle"
+	case "minecraft:eye_of_ender":
+		return "minecraft:ender_eye"
+	case "minecraft:wind_charge", "minecraft:breeze_wind_charge":
+		return "minecraft:wind_charge"
+	case "minecraft:fireball":
+		return "minecraft:fire_charge"
+	default:
+		return ""
+	}
+}
+
+func parseSummonVector3(raw string) ([3]float64, error) {
+	text := strings.TrimSpace(raw)
+	if len(text) < 2 || text[0] != '[' || text[len(text)-1] != ']' {
+		return [3]float64{}, fmt.Errorf("需要 [x,y,z]")
+	}
+	parts := strings.Split(text[1:len(text)-1], ",")
+	if len(parts) != 3 {
+		return [3]float64{}, fmt.Errorf("需要三个分量")
+	}
+	var out [3]float64
+	for i, part := range parts {
+		value, err := strconv.ParseFloat(strings.TrimSpace(part), 64)
+		if err != nil {
+			return [3]float64{}, fmt.Errorf("分量 %d 无效", i)
+		}
+		out[i] = value
+	}
+	return out, nil
+}
+
+// summonSimpleEntity 处理 /summon 的常见非生物实体：tnt、item、
+// experience_orb 与 falling_block。返回 (handled, ok)：ok=false 表示不是这些
+// 类型，继续走生物/显示实体分支；handled=false 表示已报错，命令结束。
+func (s *Server) summonSimpleEntity(player *session, dim world.Dimension, wanted string,
+	x, y, z float64, nbt string) (handled, ok bool) {
+	vehicleKind, isVehicle := vehicleSpec(wanted)
+	projectileType, isProjectile := summonProjectileType(wanted)
+	if wanted != "minecraft:tnt" && wanted != "minecraft:item" &&
+		wanted != "minecraft:experience_orb" && wanted != "minecraft:falling_block" &&
+		wanted != "minecraft:lightning_bolt" && !isVehicle && !isProjectile {
+		return false, false
+	}
+	if _, inRange := world.SectionIndex(int(y)); !inRange {
+		player.tryWrite(protocol.EncodeSystemChat("Y 坐标超出世界范围。"))
+		return false, true
+	}
+	var values map[string]string
+	if strings.TrimSpace(nbt) != "" {
+		parsed, err := parseSimpleSNBT(nbt)
+		if err != nil {
+			player.tryWrite(protocol.EncodeSystemChat("NBT 解析失败：" + err.Error()))
+			return false, true
+		}
+		values = parsed
+	}
+	switch wanted {
+	case "minecraft:tnt":
+		fuse := tntFuseTicks
+		if raw, exists := values["Fuse"]; exists {
+			parsed, err := strconv.Atoi(strings.TrimSpace(raw))
+			if err != nil || parsed < 0 {
+				player.tryWrite(protocol.EncodeSystemChat("Fuse 无效。"))
+				return false, true
+			}
+			fuse = parsed
+		}
+		if fuse <= 0 {
+			fuse = tntFuseTicks
+		}
+		if s.spawnPrimedTntWithFuse(dim, x, y, z, false, fuse) == nil {
+			player.tryWrite(protocol.EncodeSystemChat("生成实体失败。"))
+			return false, true
+		}
+		player.tryWrite(protocol.EncodeSystemChat("已生成 minecraft:tnt"))
+		return true, true
+	case "minecraft:item":
+		itemRaw := strings.TrimSpace(values["Item"])
+		if itemRaw == "" {
+			player.tryWrite(protocol.EncodeSystemChat("minecraft:item 需要 Item:{id:...,count:...} NBT。"))
+			return false, true
+		}
+		itemFields, err := parseSimpleSNBT(itemRaw)
+		if err != nil {
+			player.tryWrite(protocol.EncodeSystemChat("Item NBT 解析失败：" + err.Error()))
+			return false, true
+		}
+		id := strings.Trim(itemFields["id"], `"'`)
+		if id == "" {
+			player.tryWrite(protocol.EncodeSystemChat("Item.id 缺失。"))
+			return false, true
+		}
+		count := int32(1)
+		if raw, exists := itemFields["count"]; exists {
+			parsed, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 32)
+			if err != nil || parsed <= 0 {
+				player.tryWrite(protocol.EncodeSystemChat("Item.count 无效。"))
+				return false, true
+			}
+			count = int32(parsed)
+		}
+		stack, err := item.FromName(id, count)
+		if err != nil {
+			player.tryWrite(protocol.EncodeSystemChat("未知物品：" + id))
+			return false, true
+		}
+		pickupDelay := 0
+		if raw, exists := values["PickupDelay"]; exists {
+			parsed, err := strconv.Atoi(strings.TrimSpace(raw))
+			if err != nil || parsed < 0 {
+				player.tryWrite(protocol.EncodeSystemChat("PickupDelay 无效。"))
+				return false, true
+			}
+			pickupDelay = parsed
+		}
+		if s.spawnItem(dim, stack, x, y, z, 0, 0, 0, pickupDelay) == nil {
+			player.tryWrite(protocol.EncodeSystemChat("生成实体失败。"))
+			return false, true
+		}
+		player.tryWrite(protocol.EncodeSystemChat("已生成 minecraft:item"))
+		return true, true
+	case "minecraft:experience_orb":
+		value := int32(1)
+		if raw, exists := values["Value"]; exists {
+			parsed, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 32)
+			if err != nil || parsed <= 0 {
+				player.tryWrite(protocol.EncodeSystemChat("Value 无效。"))
+				return false, true
+			}
+			value = int32(parsed)
+		}
+		if s.spawnXPOrb(dim, x, y, z, value) == nil {
+			player.tryWrite(protocol.EncodeSystemChat("生成实体失败。"))
+			return false, true
+		}
+		player.tryWrite(protocol.EncodeSystemChat("已生成 minecraft:experience_orb"))
+		return true, true
+	case "minecraft:lightning_bolt":
+		s.strikeLightningAtPointForced(dim, x, y, z)
+		player.tryWrite(protocol.EncodeSystemChat("已生成 minecraft:lightning_bolt"))
+		return true, true
+	case "minecraft:falling_block":
+		blockName := ""
+		if raw, exists := values["BlockState"]; exists {
+			raw = strings.TrimSpace(raw)
+			if strings.HasPrefix(raw, "{") {
+				fields, err := parseSimpleSNBT(raw)
+				if err != nil {
+					player.tryWrite(protocol.EncodeSystemChat("BlockState NBT 解析失败：" + err.Error()))
+					return false, true
+				}
+				blockName = strings.Trim(fields["Name"], `"'`)
+			} else {
+				blockName = strings.Trim(raw, `"'`)
+			}
+		}
+		blockName = qualifyEntityName(blockName)
+		state, okState := registry.BlockStateIDs[blockName]
+		if !okState || !fallingBlockNames[blockName] {
+			player.tryWrite(protocol.EncodeSystemChat("BlockState 不是可下落的方块：" + blockName))
+			return false, true
+		}
+		if s.fallingTypeID == 0 {
+			player.tryWrite(protocol.EncodeSystemChat("下落实体类型不可用。"))
+			return false, true
+		}
+		f := &fallingBlock{
+			ID: s.entityIDs.Add(1), UUID: newEntityUUID(), Dim: dim,
+			X: x, Y: y, Z: z, State: state,
+		}
+		snapshot := *f
+		s.entityMu.Lock()
+		if s.fallingBlocks == nil {
+			s.fallingBlocks = make(map[int32]*fallingBlock)
+		}
+		s.fallingBlocks[f.ID] = f
+		s.entityMu.Unlock()
+		s.broadcastFallingAdd(snapshot)
+		player.tryWrite(protocol.EncodeSystemChat("已生成 minecraft:falling_block"))
+		return true, true
+	}
+	if isProjectile {
+		entityTypeID, okType := registry.StaticEntryID("minecraft:entity_type", projectileType)
+		if !okType {
+			player.tryWrite(protocol.EncodeSystemChat("实体类型不可用：" + projectileType))
+			return false, true
+		}
+		var itemID int32
+		if itemName := summonProjectileItem(wanted); itemName != "" {
+			if id, err := registry.ItemID(itemName); err == nil {
+				itemID = id
+			}
+		}
+		vx, vy, vz := 0.0, 0.0, 0.0
+		if raw, exists := values["Motion"]; exists {
+			parsed, parseErr := parseSummonVector3(raw)
+			if parseErr != nil {
+				player.tryWrite(protocol.EncodeSystemChat("Motion 无效：" + parseErr.Error()))
+				return false, true
+			}
+			vx, vy, vz = parsed[0], parsed[1], parsed[2]
+		}
+		proj := s.spawnProjectile(dim, x, y, z, vx, vy, vz, 0, 0, 0, false, 0, entityTypeID, itemID, "")
+		if proj == nil {
+			player.tryWrite(protocol.EncodeSystemChat("生成投射物失败。"))
+			return false, true
+		}
+		s.entityMu.Lock()
+		switch wanted {
+		case "minecraft:spectral_arrow":
+			proj.Spectral = true
+		case "minecraft:snowball":
+			proj.Snowball = true
+		case "minecraft:egg":
+			proj.Egg = true
+		case "minecraft:ender_pearl":
+			proj.EnderPearl = true
+		case "minecraft:splash_potion":
+			proj.Splash = true
+		case "minecraft:lingering_potion":
+			proj.Lingering = true
+		case "minecraft:experience_bottle":
+			proj.ExperienceBottle = true
+		case "minecraft:fireball":
+			proj.Explode = true
+		case "minecraft:dragon_fireball":
+			proj.DragonFireball = true
+			proj.Flame = true
+		case "minecraft:wither_skull":
+			proj.WitherSkull = true
+		case "minecraft:wind_charge", "minecraft:breeze_wind_charge":
+			proj.WindCharge = true
+		}
+		s.entityMu.Unlock()
+		player.tryWrite(protocol.EncodeSystemChat("已生成 " + wanted))
+		return true, true
+	}
+	if isVehicle {
+		if s.spawnVehicleEntity(dim, wanted, vehicleKind, x, y, z, 0, nil) == nil {
+			player.tryWrite(protocol.EncodeSystemChat("生成载具失败（实体类型不可用或该位置已有载具）。"))
+			return false, true
+		}
+		player.tryWrite(protocol.EncodeSystemChat("已生成 " + wanted))
+		return true, true
+	}
+	player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("不支持的实体：%s", wanted)))
+	return false, true
 }
 
 func (s *Server) applySummonNBT(entity commandEntity, raw string) error {

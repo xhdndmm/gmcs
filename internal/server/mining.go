@@ -291,6 +291,9 @@ func (s *Server) broadcastBlockDestruction(dim world.Dimension, entityID int32, 
 // 方块状态纠正）：创造模式下持有 can_destroy_blocks_in_creative=false 的
 // 物品（剑/三叉戟/重锤），或方块为 GameMasterBlock（非管理员不可破坏）。
 func (s *Server) blockBreakDenied(player *session, held item.Stack, state uint16) bool {
+	if player.gameModeID() == uint8(config.GameModeAdventure) && !held.AdventureCanBreak(state) {
+		return true
+	}
 	if player.gameModeID() == uint8(config.GameModeCreative) {
 		if tool, ok := registry.ItemTool(held.ItemID); ok && !tool.CanDestroyInCreative {
 			return true
@@ -532,7 +535,8 @@ func (s *Server) startDestroyBlock(player *session, action protocol.PlayerAction
 		s.destroyBlockByPlayer(player, held, dim, action.X, action.Y, action.Z, state)
 		return
 	}
-	if !player.canInteractBlocks() {
+	if player.gameModeID() == uint8(config.GameModeSpectator) ||
+		(player.gameModeID() == uint8(config.GameModeAdventure) && !held.AdventureCanBreak(state)) {
 		// 旁观/冒险（原版 mayInteract/mayBuild 拒绝）：回发方块状态。
 		player.sendBlockCorrection(action.X, action.Y, action.Z)
 		return

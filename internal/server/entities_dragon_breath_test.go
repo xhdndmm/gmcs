@@ -18,10 +18,11 @@ import (
 
 // 末影龙火球的龙息区域云（内部 dragon_breath.go：独立
 // minecraft:area_effect_cloud 客户端实体 + 服务端伤害）。
-// 原版数值按资料近似、未逐行比对 jar：
-//   - 火球命中后在命中点生成半径 3、持续 600 tick 的效果云；
-//   - 云内玩家每 20 tick 受到一次 2 点龙息伤害，云外与异维度玩家不受影响；
-//   - 半径每 tick 线性收缩，600 tick 后云被移除；
+// 原版依据（1.21.11 den DragonFireball / cga AreaEffectCloud）：
+//   - 火球命中不爆炸/不破坏方块，在命中点生成半径 3、duration 600、
+//     waitTime 20 的效果云（总寿命 620 tick）；
+//   - waitTime 后半径每 tick 按 (7-3)/600 扩张，最终达到 7；
+//   - 云内玩家从 age=20 起每 20 tick 受到一次 6 点龙息伤害，云外与异维度不受影响；
 //   - 只有末影龙火球会生成云：同样爆炸的恶魂大火球不会。
 
 // TestDragonFireballHitCreatesBreathCloud 验证末影龙火球命中方块后，在命中点
@@ -91,8 +92,12 @@ func TestDragonFireballHitCreatesBreathCloud(t *testing.T) {
 	if cloud.radius <= 0 || cloud.radius > dragonBreathCloudRadius {
 		t.Fatalf("龙息云半径 = %v, want (0, %v]", cloud.radius, dragonBreathCloudRadius)
 	}
-	if cloud.remaining <= 0 || cloud.remaining > dragonBreathCloudDuration {
-		t.Fatalf("龙息云剩余 tick = %d, want (0, %d]", cloud.remaining, dragonBreathCloudDuration)
+	if cloud.remaining <= 0 || cloud.remaining > dragonBreathCloudWaitTicks+dragonBreathCloudDuration {
+		t.Fatalf("龙息云剩余 tick = %d, want (0, %d]", cloud.remaining, dragonBreathCloudWaitTicks+dragonBreathCloudDuration)
+	}
+	// 原版 DragonFireball.onHit 不破坏方块：石台必须仍在。
+	if got := end.BlockAt(8, 68, 8); got != world.StoneBlock {
+		t.Fatalf("龙火球命中后石台方块 = %d, want StoneBlock（龙火球不爆炸破坏方块）", got)
 	}
 	if tracked != 0 {
 		t.Fatalf("命中后仍有 %d 个火球跟踪项, want 0", tracked)
@@ -106,8 +111,8 @@ func TestDragonBreathCloudDamagesPlayersInside(t *testing.T) {
 	dragon := &dragonEntity{ID: 9, Dim: world.DimensionEnd, BreathClouds: []*dragonBreathCloud{{
 		dim: world.DimensionEnd, x: 0, y: 70, z: 0,
 		radius:    dragonBreathCloudRadius,
-		remaining: dragonBreathCloudDuration,
-		nextTick:  1, ownerID: 9,
+		remaining: dragonBreathCloudWaitTicks + dragonBreathCloudDuration,
+		ownerID:   9,
 	}}}
 	instance.dragon = dragon
 	newPlayer := func(dim world.Dimension, x, y, z float64) *session {
@@ -121,8 +126,15 @@ func TestDragonBreathCloudDamagesPlayersInside(t *testing.T) {
 	otherDim := newPlayer(world.DimensionOverworld, 0, 70, 0)
 	players := []*session{inside, outside, otherDim}
 
-	instance.tickDragonBreath(players)
-	if want := float32(maxPlayerHealth - dragonBreathDamage); inside.health != want {
+	// waitTime 内不结算伤害。
+	for i := 0; i < dragonBreathCloudWaitTicks-1; i++ {
+		instance.tickDragonBreath(players)
+	}
+	if inside.health != maxPlayerHealth {
+		t.Fatalf("waitTime 内云内玩家生命 = %v, want %v（waitTime 前不受伤）", inside.health, maxPlayerHealth)
+	}
+	instance.tickDragonBreath(players) // age=20：首次结算
+	if want := float32(maxPlayerHealth - dragonBreathCloudDamage); inside.health != want {
 		t.Fatalf("云内玩家生命 = %v, want %v", inside.health, want)
 	}
 	if outside.health != maxPlayerHealth {
@@ -134,50 +146,60 @@ func TestDragonBreathCloudDamagesPlayersInside(t *testing.T) {
 
 	// 下一次结算在 20 tick 后；清除受伤无敌帧后应再次掉血。
 	inside.lastHurt = time.Time{}
-	for i := 0; i < dragonBreathInterval; i++ {
+	for i := 0; i < dragonBreathCloudReapplyTicks; i++ {
 		instance.tickDragonBreath(players)
 	}
-	if want := float32(maxPlayerHealth - 2*dragonBreathDamage); inside.health != want {
+	if want := float32(maxPlayerHealth - 2*dragonBreathCloudDamage); inside.health != want {
 		t.Fatalf("两个周期后云内玩家生命 = %v, want %v", inside.health, want)
 	}
 }
 
-// TestDragonBreathCloudShrinksAndExpires 验证半径线性收缩并在持续时间结束后
-// 移除。
-func TestDragonBreathCloudShrinksAndExpires(t *testing.T) {
+// TestDragonBreathCloudExpandsAndExpires 验证原版 AreaEffectCloud 生命
+// 周期：waitTime 内半径保持 3，之后线性扩张到 7；总寿命 620 tick 后移除。
+func TestDragonBreathCloudExpandsAndExpires(t *testing.T) {
 	instance := &Server{}
 	dragon := &dragonEntity{ID: 9, Dim: world.DimensionEnd, BreathClouds: []*dragonBreathCloud{{
 		dim: world.DimensionEnd, x: 0, y: 70, z: 0,
 		radius:    dragonBreathCloudRadius,
-		remaining: dragonBreathCloudDuration,
-		nextTick:  dragonBreathInterval, ownerID: 9,
+		remaining: dragonBreathCloudWaitTicks + dragonBreathCloudDuration, ownerID: 9,
 	}}}
 	instance.dragon = dragon
 
+	for i := 0; i < dragonBreathCloudWaitTicks-1; i++ {
+		instance.tickDragonBreath(nil)
+	}
+	if len(dragon.BreathClouds) != 1 {
+		t.Fatalf("waitTime 中龙息云数量 = %d, want 1", len(dragon.BreathClouds))
+	}
+	if radius := dragon.BreathClouds[0].radius; math.Abs(radius-dragonBreathCloudRadius) > 1e-9 {
+		t.Fatalf("waitTime 内半径 = %v, want %v", radius, dragonBreathCloudRadius)
+	}
+	instance.tickDragonBreath(nil) // age=20：开始扩张
+	if radius := dragon.BreathClouds[0].radius; radius <= dragonBreathCloudRadius {
+		t.Fatalf("waitTime 后半径未开始扩张: %v", radius)
+	}
 	half := dragonBreathCloudDuration / 2
-	for i := 0; i < half; i++ {
+	for i := 0; i < half-1; i++ {
+		instance.tickDragonBreath(nil)
+	}
+	wantHalf := dragonBreathCloudRadius + dragonBreathCloudRadiusPerTick*float64(half)
+	if radius := dragon.BreathClouds[0].radius; math.Abs(radius-wantHalf) > 0.01 {
+		t.Fatalf("半程半径 = %v, want ≈ %v", radius, wantHalf)
+	}
+	// 走到 age=619（wait+600-1）：仍在，半径接近 7；下一 tick 移除。
+	for i := 0; i < dragonBreathCloudDuration-half; i++ {
 		instance.tickDragonBreath(nil)
 	}
 	if len(dragon.BreathClouds) != 1 {
-		t.Fatalf("半程后龙息云数量 = %d, want 1", len(dragon.BreathClouds))
+		t.Fatalf("第 %d tick 时龙息云已消失", dragonBreathCloudWaitTicks+dragonBreathCloudDuration-1)
 	}
-	if radius := dragon.BreathClouds[0].radius; math.Abs(radius-dragonBreathCloudRadius/2) > 0.05 {
-		t.Fatalf("半程半径 = %v, want ≈ %v", radius, dragonBreathCloudRadius/2)
-	}
-
-	// 倒数第二 tick：仍在但已收缩到接近 0。
-	for i := 0; i < dragonBreathCloudDuration-half-1; i++ {
-		instance.tickDragonBreath(nil)
-	}
-	if len(dragon.BreathClouds) != 1 {
-		t.Fatalf("第 %d tick 时龙息云已消失", dragonBreathCloudDuration-1)
-	}
-	if radius := dragon.BreathClouds[0].radius; radius > 0.05 {
-		t.Fatalf("过期前半径 = %v, want 接近 0", radius)
+	if radius := dragon.BreathClouds[0].radius; radius < dragonBreathCloudMaxRadius-0.05 {
+		t.Fatalf("过期前半径 = %v, want 接近 %v", radius, dragonBreathCloudMaxRadius)
 	}
 	instance.tickDragonBreath(nil)
 	if len(dragon.BreathClouds) != 0 {
-		t.Fatalf("第 %d tick 后龙息云仍存在: %d 片", dragonBreathCloudDuration, len(dragon.BreathClouds))
+		t.Fatalf("第 %d tick 后龙息云仍存在: %d 片",
+			dragonBreathCloudWaitTicks+dragonBreathCloudDuration, len(dragon.BreathClouds))
 	}
 }
 

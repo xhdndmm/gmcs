@@ -49,25 +49,34 @@
 
 #### A3. 本地 Windows 全量 flake 定位
 
-- [ ] 复跑完整 `go test ./internal/server -count=1`，确认当前结果。
-- [ ] 单独验证并定位：
-      - `TestKickReason`：网络瞬断/端口竞态
-      - `TestPrimedTntExplodesAndDestroysBlocks`：超时/调度抖动
-- [ ] 若确认是测试环境问题，记录明确原因并加超时/重试保护；
-      若暴露生产问题，按真实 bug 修复并补回归测试。
+- [x] 复跑完整 `go test ./internal/server -count=1`，确认当前结果：2026-12-22
+      全量运行中仅命中 `TestKickReason`，其余测试通过。
+- [x] 单独验证并定位：
+      - `TestKickReason`：确认是生产关闭时序问题——Play 阶段异步 writer
+        写完断连帧后立即 `conn.Close()`，Windows 上在有未读入站数据时可能
+        触发 RST 丢弃断连包；已改为 FIFO closeAfter + `CloseWrite` 半关闭
+        50ms 再 Close，`TestKickReason -count=20` 通过。
+      - `TestPrimedTntExplodesAndDestroysBlocks`：`-count=10` 通过，未复现。
+- [x] 已按真实 bug 修复并保留回归（`TestKickReason`），修复说明写入
+      `docs/PERFORMANCE.md` 阶段 A3。
 
 **验收**：Windows 本地全量测试或定向复跑结果可复现，flake 有明确结论。
 
 #### A4. 区块流送服务端指标
 
-- [ ] 使用 `gmcsload` / `/debug/metrics` 记录 `view_distance=2/6/10/16`：
+- [x] 使用 `gmcsload` / `/debug/metrics` 记录 `view_distance=2/6/10/16`：
       - 7×7 中心区块铺满时间
       - 连续移动前方追平时间
       - 最大空洞数
       - 每玩家待发队列与缓存条目
       - RSS / goroutine 基线
-- [ ] 覆盖出生、直走、斜走、高速飞行、掉线重连、跨维度、死亡重生。
-- [ ] 把采样命令、原始数据、结论写入 `docs/PERFORMANCE.md`。
+      （2026-12-22 已记录：新增 `TestA4ChunkStreamViewDistanceMatrix` 矩阵
+      与 `scripts/stream-matrix.sh` 真实进程采样，数据与口径见
+      `docs/PERFORMANCE.md` 阶段 A4。）
+- [x] 覆盖出生、直走、斜走、高速飞行、掉线重连、跨维度、死亡重生。
+      （2026-12-22 新增 `TestA4ChunkStreamMovementScenarios` 覆盖全部服务端
+      场景，数据见 `docs/PERFORMANCE.md` 阶段 A4；真实客户端视觉仍为外部项。）
+- [x] 把采样命令、原始数据、结论写入 `docs/PERFORMANCE.md`。
 - [ ] 真实客户端视觉/操作手感仍标记外部人工验证阻塞，不伪造结论。
 
 **验收**：四个视距都有可复现服务端指标；队列/内存在长距离移动下不持续增长。
@@ -75,10 +84,19 @@
 #### A5. 长时稳定性与资源释放
 
 - [ ] 2 小时以上单玩家/多玩家 soak：跑图、爆炸、容器、战斗、天气、重连。
-- [ ] 记录 RSS 曲线、goroutine 数、实体/掉落物/载具数量、
+      （2026-12-22 已跑 30 秒短时 soak，仅作冒烟数据，不能替代长期结论。）
+- [x] 记录 RSS 曲线、goroutine 数、实体/掉落物/载具数量、
       tick P50/P95/P99、日志 error/panic。
+      （30 秒采样与 5 轮重连数据已写入 `docs/PERFORMANCE.md` 阶段 A5；
+      长期 RSS 单调性仍未验证。）
 - [ ] 验证空闲释放阶段 30s/2m/5m/15m 的真实内存/句柄回落。
-- [ ] 重复 100 次重连与自动保存/手动 `/save-all` 并发一致性。
+      （2026-12-22 已观测阶段 1：空闲约 35s 触发 stage=1，RSS 244→79 MiB、
+      goroutine 22→18、fd 189，Players/LoadedChunks/ChunkQueue/Cache 归零；
+      阶段 2/3/4 的 2m/5m/15m 真实回落仍未观测，仅由注入延迟的单测覆盖。）
+- [x] 重复 100 次重连与自动保存/手动 `/save-all` 并发一致性。
+      （100 次重连 100/100 通过；新增 `TestE1AsyncAutosaveAndSaveAllConcurrent`
+      覆盖异步 autosaveLoop 与 `saveAllWorlds` 并发写入并重开校验，
+      `-count=3` 通过，见 `docs/PERFORMANCE.md` 阶段 A5。）
 
 **验收**：2 小时 RSS 无单调增长；空闲后回落；强杀重启无数据损坏。
 
@@ -626,7 +644,14 @@
       池化压缩缓冲），并移除 sessionOutput 溢出批次的临时切片分配；
       见 `PERFORMANCE.md` E1/E2 记录。网络队列帧仍由接收方拥有。
 - [ ] 压缩 CPU 时间与区块生成瓶颈 profiling。
-- [ ] 保存 IO 异步化与写合并，保持崩溃恢复一致性。
+- [x] 保存 IO 异步化与写合并，保持崩溃恢复一致性：新增
+      `World.QueueFlushAsync` 单 worker + coalesce 窗口、`WaitAsyncSave`、
+      `SaveStats`；`autosaveLoop`/`World.Autosave` 改异步入队，`Close` 排空
+      最终同步 Flush；`/save-all` 与 `saveAllWorlds` 仍同步保证立即持久化。
+      回归 `TestE1AsyncFlushCoalescesDirtyChunks`、
+      `TestE1CloseDrainsPendingAsyncFlush`、
+      `TestE1ServerAutosaveUsesAsyncCoalescedFlush`；同区域 16 区块合并写盘
+      24.2ms vs 逐个 438.4ms，提交延迟约 59ns，见 `PERFORMANCE.md` 阶段 E1。
 
 **验收**：每项优化有前后 benchmark/profile；不增加回拉/协议风险。
 

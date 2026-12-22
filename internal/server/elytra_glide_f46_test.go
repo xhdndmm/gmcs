@@ -105,7 +105,7 @@ func TestF46ElytraFireworkBoostAcceleratesAlongLook(t *testing.T) {
 		t.Fatalf("烟花加速未收敛到固定点 look×1.7: %v", velocity.z)
 	}
 
-	// 使用路径：滑翔中使用烟花消耗物品、不生成独立火箭实体、下发加速速度。
+	// 使用路径：滑翔中使用烟花消耗物品、生成挂载火箭实体、下发加速速度。
 	instance := newHopperTestServer(t)
 	floor := hopperTestPad(t, instance, 40, 40, 24)
 	w := instance.testWorld()
@@ -124,13 +124,20 @@ func TestF46ElytraFireworkBoostAcceleratesAlongLook(t *testing.T) {
 		t.Fatalf("滑翔烟花未消耗物品: count = %d", got)
 	}
 	instance.entityMu.Lock()
+	attached := false
 	for _, a := range instance.arrows {
 		if a.Firework {
-			instance.entityMu.Unlock()
-			t.Fatal("滑翔烟花生成了独立火箭实体")
+			if a.FireworkAttachedPlayerID != player.entityID {
+				instance.entityMu.Unlock()
+				t.Fatalf("挂载火箭关联玩家 = %d, want %d", a.FireworkAttachedPlayerID, player.entityID)
+			}
+			attached = true
 		}
 	}
 	instance.entityMu.Unlock()
+	if !attached {
+		t.Fatal("滑翔烟花未生成挂载火箭实体")
+	}
 	lookX, lookY, lookZ := elytraLookVector(0, 0)
 	want := elytraFireworkBoost(elytraVelocity{}, elytraVelocity{x: lookX, y: lookY, z: lookZ})
 	if !bytes.Contains(buf.Bytes(), protocol.EncodeEntityVelocity(player.entityID, want.x, want.y, want.z)) {

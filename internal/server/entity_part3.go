@@ -522,15 +522,34 @@ func (s *Server) followFlyingPath(w *world.World, m *mob, speed float64) bool {
 			continue
 		}
 		step := min(speed, distance)
-		nx, ny, nz := m.X+dx/distance*step, m.Y+dy/distance*step, m.Z+dz/distance*step
-		bx, by, bz := int(math.Floor(nx)), int(math.Floor(ny)), int(math.Floor(nz))
-		if !s.mobFlyingNodeClear(w, bx, by, bz, m.Kind) {
+		ux, uy, uz := dx/distance, dy/distance, dz/distance
+		tryMove := func(nx, ny, nz float64) bool {
+			bx, by, bz := int(math.Floor(nx)), int(math.Floor(ny)), int(math.Floor(nz))
+			if !s.mobFlyingNodeClear(w, bx, by, bz, m.Kind) {
+				return false
+			}
+			m.X, m.Y, m.Z = nx, ny, nz
+			return true
+		}
+		moved := tryMove(m.X+ux*step, m.Y+uy*step, m.Z+uz*step)
+		if !moved {
+			// A* 对角节点在相邻墙角的格子边界可能擦到实心方块：退化为
+			// 单轴滑动（先 X/Z 水平，再 Y），避免飞行生物在墙角卡死。
+			xs, ys, zs := math.Copysign(step, ux), math.Copysign(step, uy), math.Copysign(step, uz)
+			if ux != 0 && tryMove(m.X+xs, m.Y, m.Z) {
+				moved = true
+			} else if uz != 0 && tryMove(m.X, m.Y, m.Z+zs) {
+				moved = true
+			} else if uy != 0 && tryMove(m.X, m.Y+ys, m.Z) {
+				moved = true
+			}
+		}
+		if !moved {
 			m.clearPath()
 			m.PathStep = 0
 			m.Path3D = false
 			return false
 		}
-		m.X, m.Y, m.Z = nx, ny, nz
 		m.Yaw = float32(math.Atan2(-dx, dz) * 180 / math.Pi)
 		return true
 	}

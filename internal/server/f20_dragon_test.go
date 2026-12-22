@@ -166,7 +166,8 @@ func TestF20DragonCrystalBeamTargetUsesEyeHeight(t *testing.T) {
 func TestF20DragonCrystalBeamBroadcastNearCrystal(t *testing.T) {
 	instance := &Server{dragonTypeID: 1}
 	crystal := &endCrystal{ID: 11, Dim: world.DimensionEnd, X: 0, Y: 76, Z: 32}
-	instance.dragonCrystals = []*endCrystal{crystal}
+	far := &endCrystal{ID: 12, Dim: world.DimensionEnd, X: 0, Y: 76, Z: 70}
+	instance.dragonCrystals = []*endCrystal{crystal, far}
 	instance.dragon = &dragonEntity{
 		ID: 9, Dim: world.DimensionEnd, X: 0, Y: 70, Z: 0,
 		Health: dragonMaxHealth, PerchY: 70, PerchTicks: 100, BeamTicks: 4,
@@ -179,12 +180,20 @@ func TestF20DragonCrystalBeamBroadcastNearCrystal(t *testing.T) {
 	want := protocol.EncodeEntityMetadataOptionalBlockPos(
 		crystal.ID, protocol.EntityMetadataEndCrystalBeamTargetIndex, &target)
 	packets := f20DragonReadPackets(t, buf)
+	foundNear := false
+	farWant := protocol.EncodeEntityMetadataOptionalBlockPos(
+		far.ID, protocol.EntityMetadataEndCrystalBeamTargetIndex, &target)
 	for _, packet := range packets {
+		if bytes.Equal(packet, farWant) {
+			t.Fatal("范围外水晶不应收到治疗光束目标")
+		}
 		if bytes.Equal(packet, want) {
-			return
+			foundNear = true
 		}
 	}
-	t.Fatalf("水晶附近玩家未收到光束目标（读到 %d 个数据包）", len(packets))
+	if !foundNear {
+		t.Fatalf("水晶附近玩家未收到光束目标（读到 %d 个数据包）", len(packets))
+	}
 }
 
 // TestF20DragonCrystalBeamsClearedOnDeath 验证龙死亡时向水晶附近玩家下发

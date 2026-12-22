@@ -29,6 +29,45 @@ func (s *Server) resolveCommandTargets(source *session, text string) ([]*session
 	return s.resolveCommandTargetsFrom(source, commandSourceForSession(source), text)
 }
 
+// parseCommandGameModeOption 解析 gamemode 选择器选项（支持 ! 取反）。
+func parseCommandGameModeOption(value string) (uint8, bool, error) {
+	spec := strings.ToLower(strings.TrimSpace(value))
+	negate := false
+	if strings.HasPrefix(spec, "!") {
+		negate = true
+		spec = strings.TrimSpace(strings.TrimPrefix(spec, "!"))
+	}
+	var id uint8
+	switch spec {
+	case "survival", "0":
+		id = uint8(0)
+	case "creative", "1":
+		id = uint8(1)
+	case "adventure", "2":
+		id = uint8(2)
+	case "spectator", "3":
+		id = uint8(3)
+	default:
+		return 0, false, fmt.Errorf("gamemode 只能是 survival/creative/adventure/spectator 或 0..3")
+	}
+	return id, negate, nil
+}
+
+func commandGameModeMatches(actual uint8, id uint8, negate bool) bool {
+	if negate {
+		return actual != id
+	}
+	return actual == id
+}
+
+func parseCommandLevelOption(value string) (float64, float64, error) {
+	lower, upper, err := parseSelectorDistance(value)
+	if err != nil || lower < 0 {
+		return 0, 0, fmt.Errorf("level 选择器无效：%s", value)
+	}
+	return lower, upper, nil
+}
+
 // resolveCommandTargetsFrom 使用显式命令来源解析玩家目标；
 // 供 /execute positioned/at 后的 distance/nearest 过滤使用。
 func (s *Server) resolveCommandTargetsFrom(sourceSession *session, source commandSource, text string) ([]*session, error) {
@@ -68,6 +107,12 @@ func (s *Server) resolveCommandTargetsFrom(sourceSession *session, source comman
 		nbtOnly       string
 		nbtFilter     map[string]string
 		nbtEnabled    bool
+		gameModeValue uint8
+		gameModeSet   bool
+		gameModeNeg   bool
+		minLevel      = math.Inf(-1)
+		maxLevel      = math.Inf(1)
+		levelEnabled  bool
 	)
 	var spatial selectorSpatial
 	spatial.init(source.x, source.y, source.z)
@@ -123,6 +168,18 @@ func (s *Server) resolveCommandTargetsFrom(sourceSession *session, source comman
 					}
 				case "nbt":
 					nbtOnly = value
+				case "gamemode":
+					id, negate, err := parseCommandGameModeOption(value)
+					if err != nil {
+						return nil, err
+					}
+					gameModeValue, gameModeNeg, gameModeSet = id, negate, true
+				case "level":
+					lower, upper, err := parseCommandLevelOption(value)
+					if err != nil {
+						return nil, err
+					}
+					minLevel, maxLevel, levelEnabled = lower, upper, true
 				default:
 					return nil, fmt.Errorf("暂不支持目标选择器选项：%s", key)
 				}
@@ -171,6 +228,15 @@ func (s *Server) resolveCommandTargetsFrom(sourceSession *session, source comman
 		}
 		if nbtEnabled && !commandNBTMatches(s.commandEntityData(snapshotPlayerEntity(candidate)), nbtFilter) {
 			continue
+		}
+		if gameModeSet && !commandGameModeMatches(candidate.gameModeID(), gameModeValue, gameModeNeg) {
+			continue
+		}
+		if levelEnabled {
+			_, level, _ := candidate.experienceStatus()
+			if float64(level) < minLevel || float64(level) > maxLevel {
+				continue
+			}
 		}
 		sx, sy, sz := source.x, source.y, source.z
 		cx, cy, cz, _, _ := candidate.playerPosition()

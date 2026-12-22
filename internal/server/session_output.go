@@ -210,7 +210,7 @@ func (o *sessionOutput) loop() {
 				return
 			}
 			if closeAfter {
-				_ = o.session.conn.Close()
+				closeConnAfterFlush(o.session.conn)
 				return
 			}
 		}
@@ -308,11 +308,26 @@ func (o *sessionOutput) closeAfter(frame []byte) {
 		return
 	}
 	o.closing.Store(true)
-	select {
-	case o.messages <- outboundMessage{frame: frame, closeAfter: true}:
-	default:
+	// 与其他帧走同一 FIFO/溢出队列：队列满时断连帧不能越过已有帧，
+	// 也不会因为主队列瞬时满而直接关闭连接丢掉断连包。
+	if err := o.enqueueMessage(outboundMessage{frame: frame, closeAfter: true}); err != nil {
 		o.fail("断连帧无法入队（发送队列已满）")
 	}
+}
+
+// closeConnAfterFlush 在断连帧已写入并 Flush 后关闭连接。Windows 上立即
+// closesocket 且套接字仍有未读入站数据时可能发送 RST，导致客户端还没读完
+// 断连包就收到 connection forcibly closed；先半关闭写方向（FIN），留短暂
+// 窗口让对端读取完断连帧，再关闭完整连接。
+func closeConnAfterFlush(conn net.Conn) {
+	if conn == nil {
+		return
+	}
+	if tcp, ok := conn.(*net.TCPConn); ok {
+		_ = tcp.CloseWrite()
+		time.Sleep(50 * time.Millisecond)
+	}
+	_ = conn.Close()
 }
 
 // takeSpill 是测试与调试使用的包装：返回独立切片，避免共享溢出缓冲。

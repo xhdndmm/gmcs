@@ -413,7 +413,7 @@ func TestF22AIDragonBreathCloudClientEntityAndExpiry(t *testing.T) {
 	cloud := &dragonBreathCloud{
 		ID: 77, UUID: [16]byte{77}, dim: world.DimensionEnd,
 		x: 0, y: 70, z: 0, radius: dragonBreathCloudRadius,
-		remaining: dragonBreathCloudDuration, nextTick: dragonBreathInterval, ownerID: 9,
+		remaining: dragonBreathCloudDuration, ownerID: 9,
 	}
 	instance.entityMu.Lock()
 	instance.dragon = &dragonEntity{

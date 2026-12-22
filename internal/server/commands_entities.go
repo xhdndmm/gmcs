@@ -175,6 +175,17 @@ func (s *Server) resolveCommandEntitiesFrom(sourceSession *session, source comma
 	if text == "" {
 		return nil, fmt.Errorf("缺少目标")
 	}
+	if source.actorEntity != nil && (text == "@s" || strings.HasPrefix(text, "@s[")) {
+		entity := *source.actorEntity
+		if text == "@s" {
+			return []commandEntity{entity}, nil
+		}
+		rest := text[2:]
+		if !strings.HasPrefix(rest, "[") || !strings.HasSuffix(rest, "]") {
+			return nil, fmt.Errorf("目标选择器缺少 ]")
+		}
+		return s.resolveActorEntitySelectorWithSource(entity, source, rest[1:len(rest)-1])
+	}
 	if !strings.HasPrefix(text, "@") {
 		target := s.findJoinedPlayer(text)
 		if target == nil {
@@ -225,6 +236,12 @@ func (s *Server) resolveCommandEntitiesFrom(sourceSession *session, source comma
 		nbtOnly       string
 		nbtFilter     map[string]string
 		nbtEnabled    bool
+		gameModeValue uint8
+		gameModeSet   bool
+		gameModeNeg   bool
+		minLevel      = math.Inf(-1)
+		maxLevel      = math.Inf(1)
+		levelEnabled  bool
 	)
 	var spatial selectorSpatial
 	spatial.init(source.x, source.y, source.z)
@@ -273,6 +290,18 @@ func (s *Server) resolveCommandEntitiesFrom(sourceSession *session, source comma
 				}
 			case "nbt":
 				nbtOnly = value
+			case "gamemode":
+				id, negate, err := parseCommandGameModeOption(value)
+				if err != nil {
+					return nil, err
+				}
+				gameModeValue, gameModeNeg, gameModeSet = id, negate, true
+			case "level":
+				lower, upper, err := parseCommandLevelOption(value)
+				if err != nil {
+					return nil, err
+				}
+				minLevel, maxLevel, levelEnabled = lower, upper, true
 			default:
 				return nil, fmt.Errorf("暂不支持目标选择器选项：%s", key)
 			}
@@ -326,6 +355,20 @@ func (s *Server) resolveCommandEntitiesFrom(sourceSession *session, source comma
 		if nbtEnabled && !commandNBTMatches(s.commandEntityData(entity), nbtFilter) {
 			continue
 		}
+		if gameModeSet || levelEnabled {
+			if entity.kind != commandEntityPlayer || entity.player == nil {
+				continue
+			}
+			if gameModeSet && !commandGameModeMatches(entity.player.gameModeID(), gameModeValue, gameModeNeg) {
+				continue
+			}
+			if levelEnabled {
+				_, level, _ := entity.player.experienceStatus()
+				if float64(level) < minLevel || float64(level) > maxLevel {
+					continue
+				}
+			}
+		}
 		if !spatial.contains(entity.x, entity.y, entity.z) {
 			continue
 		}
@@ -362,6 +405,180 @@ func (s *Server) resolveCommandEntitiesFrom(sourceSession *session, source comma
 
 func (s *Server) shuffleCommandEntities(entities []commandEntity) {
 	rand.Shuffle(len(entities), func(i, j int) { entities[i], entities[j] = entities[j], entities[i] })
+}
+
+// filterActorEntitySelector 对 /execute as 的非玩家 @s[...] 做单实体过滤。
+// 支持与 @e 相同的 distance/type/name/tag/team/scores/x/y/z/dx/dy/dz/nbt/
+// gamemode/level 选项；不匹配返回“没有匹配的目标”。
+func (s *Server) filterActorEntitySelector(entity commandEntity, options string) ([]commandEntity, error) {
+	var (
+		typeName      string
+		nameOnly      string
+		tagOnly       string
+		teamOnly      string
+		scoresOnly    string
+		nbtOnly       string
+		gameModeValue uint8
+		gameModeSet   bool
+		gameModeNeg   bool
+		minDist       = 0.0
+		maxDist       = math.Inf(1)
+		minLevel      = math.Inf(-1)
+		maxLevel      = math.Inf(1)
+		levelEnabled  bool
+	)
+	var spatial selectorSpatial
+	spatial.init(entity.x, entity.y, entity.z)
+	if strings.TrimSpace(options) != "" {
+		for _, option := range splitTopLevel(options, ',') {
+			option = strings.TrimSpace(option)
+			key, value, ok := strings.Cut(option, "=")
+			if !ok {
+				return nil, fmt.Errorf("目标选择器选项无效：%s", option)
+			}
+			key = strings.ToLower(strings.TrimSpace(key))
+			value = strings.TrimSpace(value)
+			switch key {
+			case "distance":
+				lower, upper, err := parseSelectorDistance(value)
+				if err != nil {
+					return nil, err
+				}
+				minDist, maxDist = lower, upper
+			case "type":
+				typeName = strings.ToLower(strings.TrimSpace(value))
+			case "name":
+				nameOnly = strings.Trim(value, `"'`)
+			case "tag":
+				tagOnly = strings.Trim(value, `"'`)
+			case "team":
+				teamOnly = strings.Trim(value, `"'`)
+			case "scores":
+				scoresOnly = value
+			case "x", "y", "z", "dx", "dy", "dz":
+				if err := spatial.set(key, value); err != nil {
+					return nil, err
+				}
+			case "nbt":
+				nbtOnly = value
+			case "gamemode":
+				id, negate, err := parseCommandGameModeOption(value)
+				if err != nil {
+					return nil, err
+				}
+				gameModeValue, gameModeNeg, gameModeSet = id, negate, true
+			case "level":
+				lower, upper, err := parseCommandLevelOption(value)
+				if err != nil {
+					return nil, err
+				}
+				minLevel, maxLevel, levelEnabled = lower, upper, true
+			case "limit", "sort":
+				// 单实体 @s 上 limit/sort 不改变结果，仅校验语法。
+				if key == "limit" {
+					parsed, err := strconv.Atoi(value)
+					if err != nil || parsed <= 0 {
+						return nil, fmt.Errorf("limit 必须是正整数")
+					}
+				} else {
+					switch strings.ToLower(value) {
+					case "nearest", "furthest", "random":
+					default:
+						return nil, fmt.Errorf("sort 只能是 nearest/furthest/random")
+					}
+				}
+			default:
+				return nil, fmt.Errorf("暂不支持目标选择器选项：%s", key)
+			}
+		}
+	}
+	if typeName != "" && !commandEntityTypeMatches(entity, typeName) {
+		return nil, fmt.Errorf("没有匹配的目标")
+	}
+	if nameOnly != "" {
+		actualName := entity.customName
+		if entity.kind == commandEntityPlayer {
+			actualName = entity.name
+		}
+		if !commandNameMatches(actualName, nameOnly) {
+			return nil, fmt.Errorf("没有匹配的目标")
+		}
+	}
+	if tagOnly != "" && !commandTagMatches(entity.tags, tagOnly) {
+		return nil, fmt.Errorf("没有匹配的目标")
+	}
+	if teamOnly != "" && !commandTeamMatches(s.commandEntityTeam(entity.name), teamOnly) {
+		return nil, fmt.Errorf("没有匹配的目标")
+	}
+	if scoresOnly != "" {
+		filter, ok := parseCommandScoresFilter(scoresOnly)
+		if !ok {
+			return nil, fmt.Errorf("scores 选择器无效：%s", scoresOnly)
+		}
+		if !s.commandScoresMatchParsed(entity.name, filter) {
+			return nil, fmt.Errorf("没有匹配的目标")
+		}
+	}
+	if nbtOnly != "" {
+		filter, err := parseCommandNBTFilter(nbtOnly)
+		if err != nil {
+			return nil, fmt.Errorf("nbt 选择器无效：%w", err)
+		}
+		if !commandNBTMatches(s.commandEntityData(entity), filter) {
+			return nil, fmt.Errorf("没有匹配的目标")
+		}
+	}
+	if gameModeSet || levelEnabled {
+		if entity.kind != commandEntityPlayer || entity.player == nil {
+			return nil, fmt.Errorf("没有匹配的目标")
+		}
+		if gameModeSet && !commandGameModeMatches(entity.player.gameModeID(), gameModeValue, gameModeNeg) {
+			return nil, fmt.Errorf("没有匹配的目标")
+		}
+		if levelEnabled {
+			_, level, _ := entity.player.experienceStatus()
+			if float64(level) < minLevel || float64(level) > maxLevel {
+				return nil, fmt.Errorf("没有匹配的目标")
+			}
+		}
+	}
+	if !spatial.contains(entity.x, entity.y, entity.z) {
+		return nil, fmt.Errorf("没有匹配的目标")
+	}
+	_ = minDist
+	_ = maxDist
+	return []commandEntity{entity}, nil
+}
+
+// resolveActorEntitySelectorWithSource 封装非玩家 @s[...] 的 distance 过滤：
+// distance 以命令来源坐标（source.x/y/z）为基准。
+func (s *Server) resolveActorEntitySelectorWithSource(entity commandEntity, source commandSource, options string) ([]commandEntity, error) {
+	if err := validateActorSelectorDistance(entity, source, options); err != nil {
+		return nil, err
+	}
+	return s.filterActorEntitySelector(entity, options)
+}
+
+func validateActorSelectorDistance(entity commandEntity, source commandSource, options string) error {
+	if strings.TrimSpace(options) == "" {
+		return nil
+	}
+	for _, option := range splitTopLevel(options, ',') {
+		key, value, ok := strings.Cut(strings.TrimSpace(option), "=")
+		if !ok || !strings.EqualFold(strings.TrimSpace(key), "distance") {
+			continue
+		}
+		lower, upper, err := parseSelectorDistance(strings.TrimSpace(value))
+		if err != nil {
+			return err
+		}
+		dx, dy, dz := entity.x-source.x, entity.y-source.y, entity.z-source.z
+		distanceSq := dx*dx + dy*dy + dz*dz
+		if distanceSq < lower*lower || distanceSq > upper*upper {
+			return fmt.Errorf("没有匹配的目标")
+		}
+	}
+	return nil
 }
 
 func commandEntityTypeMatches(entity commandEntity, wanted string) bool {
@@ -736,7 +953,9 @@ func (s *Server) killCommandEntity(entity commandEntity) bool {
 }
 
 // teleportCommandEntity 把实体目标传送到指定维度/坐标。
-// 非玩家实体只支持同维度传送，避免缺失跨维度实体跟踪。
+// 非玩家实体跨维度时会从旧维度观察者移除并清除跟踪，下一 tick 由
+// tickEntityTracking 在新维度重新下发 Add Entity；末影龙/末地水晶固定在
+// 末地、载有玩家的载具不做跨维度直接搬运。
 func (s *Server) teleportCommandEntity(entity commandEntity, dim world.Dimension, x, y, z float64, yaw, pitch float32) error {
 	if entity.kind == commandEntityPlayer {
 		if entity.player == nil {
@@ -744,8 +963,32 @@ func (s *Server) teleportCommandEntity(entity commandEntity, dim world.Dimension
 		}
 		return entity.player.teleportTo(dim, x, y, z, yaw, pitch)
 	}
-	if entity.dim != dim {
-		return fmt.Errorf("非玩家实体暂不支持跨维度传送")
+	crossDim := entity.dim != dim
+	if crossDim {
+		switch entity.kind {
+		case commandEntityDragon, commandEntityCrystal:
+			return fmt.Errorf("该实体不支持跨维度传送")
+		case commandEntityVehicle:
+			if entity.vehicle != nil && entity.vehicle.Passenger != nil {
+				return fmt.Errorf("载有玩家的载具不支持跨维度传送")
+			}
+		}
+	}
+	oldDim, oldX, oldZ := entity.dim, entity.x, entity.z
+	finish := func(packet []byte) error {
+		if crossDim {
+			s.untrackEntityEverywhere(entity.id)
+			s.broadcastToNearby(oldDim, protocol.EncodeRemoveEntities([]int32{entity.id}),
+				oldX, oldZ, s.playerSnapshot())
+			return nil
+		}
+		if packet != nil {
+			s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+		}
+		return nil
+	}
+	positionPacket := func() []byte {
+		return protocol.EncodeEntityPositionSync(entity.id, x, y, z, 0, 0, 0, yaw, pitch, true)
 	}
 	switch entity.kind {
 	case commandEntityMob:
@@ -755,14 +998,15 @@ func (s *Server) teleportCommandEntity(entity commandEntity, dim world.Dimension
 			s.entityMu.Unlock()
 			return fmt.Errorf("实体已不存在")
 		}
+		m.Dim = dim
 		m.X, m.Y, m.Z = x, y, z
 		m.Yaw, m.Pitch = yaw, pitch
+		m.PrevX, m.PrevZ = x, z
 		m.clearPath()
 		m.PathStep = 0
+		m.PortalTicks = 0
 		s.entityMu.Unlock()
-		packet := protocol.EncodeEntityPositionSync(entity.id, x, y, z, 0, 0, 0, yaw, pitch, true)
-		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
-		return nil
+		return finish(positionPacket())
 	case commandEntityItem:
 		s.entityMu.Lock()
 		e := s.items[entity.id]
@@ -770,12 +1014,12 @@ func (s *Server) teleportCommandEntity(entity commandEntity, dim world.Dimension
 			s.entityMu.Unlock()
 			return fmt.Errorf("实体已不存在")
 		}
+		e.Dim = dim
 		e.X, e.Y, e.Z = x, y, z
 		e.VelX, e.VelY, e.VelZ = 0, 0, 0
+		e.PortalTicks = 0
 		s.entityMu.Unlock()
-		packet := protocol.EncodeEntityPositionSync(entity.id, x, y, z, 0, 0, 0, 0, 0, true)
-		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
-		return nil
+		return finish(protocol.EncodeEntityPositionSync(entity.id, x, y, z, 0, 0, 0, 0, 0, true))
 	case commandEntityArrow:
 		s.entityMu.Lock()
 		a := s.arrows[entity.id]
@@ -783,12 +1027,11 @@ func (s *Server) teleportCommandEntity(entity commandEntity, dim world.Dimension
 			s.entityMu.Unlock()
 			return fmt.Errorf("实体已不存在")
 		}
+		a.Dim = dim
 		a.X, a.Y, a.Z = x, y, z
 		a.VelX, a.VelY, a.VelZ = 0, 0, 0
 		s.entityMu.Unlock()
-		packet := protocol.EncodeEntityPositionSync(entity.id, x, y, z, 0, 0, 0, 0, 0, true)
-		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
-		return nil
+		return finish(protocol.EncodeEntityPositionSync(entity.id, x, y, z, 0, 0, 0, 0, 0, true))
 	case commandEntityXPOrb:
 		s.entityMu.Lock()
 		orb := s.xpOrbs[entity.id]
@@ -796,12 +1039,11 @@ func (s *Server) teleportCommandEntity(entity commandEntity, dim world.Dimension
 			s.entityMu.Unlock()
 			return fmt.Errorf("实体已不存在")
 		}
+		orb.Dim = dim
 		orb.X, orb.Y, orb.Z = x, y, z
 		orb.VelX, orb.VelY, orb.VelZ = 0, 0, 0
 		s.entityMu.Unlock()
-		packet := protocol.EncodeEntityPositionSync(entity.id, x, y, z, 0, 0, 0, 0, 0, true)
-		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
-		return nil
+		return finish(protocol.EncodeEntityPositionSync(entity.id, x, y, z, 0, 0, 0, 0, 0, true))
 	case commandEntityVehicle:
 		s.entityMu.Lock()
 		v := s.vehicles[entity.id]
@@ -809,6 +1051,7 @@ func (s *Server) teleportCommandEntity(entity commandEntity, dim world.Dimension
 			s.entityMu.Unlock()
 			return fmt.Errorf("实体已不存在")
 		}
+		v.Dim = dim
 		v.X, v.Y, v.Z = x, y, z
 		v.Yaw, v.Pitch = yaw, pitch
 		v.VelX, v.VelY, v.VelZ = 0, 0, 0
@@ -818,9 +1061,7 @@ func (s *Server) teleportCommandEntity(entity commandEntity, dim world.Dimension
 			passenger.setPlayerPosition(x, y+0.7, z, yaw, pitch)
 			passenger.resyncPosition()
 		}
-		packet := protocol.EncodeEntityPositionSync(entity.id, x, y, z, 0, 0, 0, yaw, pitch, true)
-		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
-		return nil
+		return finish(protocol.EncodeEntityPositionSync(entity.id, x, y, z, 0, 0, 0, yaw, pitch, true))
 	case commandEntityTNT:
 		s.entityMu.Lock()
 		t := s.tnts[entity.id]
@@ -828,12 +1069,11 @@ func (s *Server) teleportCommandEntity(entity commandEntity, dim world.Dimension
 			s.entityMu.Unlock()
 			return fmt.Errorf("实体已不存在")
 		}
+		t.Dim = dim
 		t.X, t.Y, t.Z = x, y, z
 		t.VelX, t.VelY, t.VelZ = 0, 0, 0
 		s.entityMu.Unlock()
-		packet := protocol.EncodeEntityPositionSync(entity.id, x, y, z, 0, 0, 0, 0, 0, true)
-		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
-		return nil
+		return finish(protocol.EncodeEntityPositionSync(entity.id, x, y, z, 0, 0, 0, 0, 0, true))
 	case commandEntityFrame:
 		s.entityMu.Lock()
 		f := s.frames[entity.id]
@@ -841,42 +1081,10 @@ func (s *Server) teleportCommandEntity(entity commandEntity, dim world.Dimension
 			s.entityMu.Unlock()
 			return fmt.Errorf("实体已不存在")
 		}
+		f.Dim = dim
 		f.X, f.Y, f.Z = x, y, z
 		s.entityMu.Unlock()
-		packet := protocol.EncodeEntityPositionSync(entity.id, x, y, z, 0, 0, 0, 0, 0, true)
-		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
-		return nil
-	case commandEntityDragon:
-		s.entityMu.Lock()
-		d := s.dragon
-		if d == nil || d != entity.dragon || d.Dead {
-			s.entityMu.Unlock()
-			return fmt.Errorf("实体已不存在")
-		}
-		d.X, d.Y, d.Z = x, y, z
-		d.Yaw = yaw
-		s.entityMu.Unlock()
-		packet := protocol.EncodeEntityPositionSync(entity.id, x, y, z, 0, 0, 0, yaw, pitch, true)
-		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
-		return nil
-	case commandEntityCrystal:
-		s.entityMu.Lock()
-		var target *endCrystal
-		for _, crystal := range s.dragonCrystals {
-			if crystal != nil && crystal.ID == entity.id && crystal == entity.crystal {
-				target = crystal
-				break
-			}
-		}
-		if target == nil {
-			s.entityMu.Unlock()
-			return fmt.Errorf("实体已不存在")
-		}
-		target.X, target.Y, target.Z = x, y, z
-		s.entityMu.Unlock()
-		packet := protocol.EncodeEntityPositionSync(entity.id, x, y, z, 0, 0, 0, 0, 0, true)
-		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
-		return nil
+		return finish(protocol.EncodeEntityPositionSync(entity.id, x, y, z, 0, 0, 0, 0, 0, true))
 	case commandEntityDisplay:
 		s.entityMu.Lock()
 		display := s.displays[entity.id]
@@ -884,11 +1092,10 @@ func (s *Server) teleportCommandEntity(entity commandEntity, dim world.Dimension
 			s.entityMu.Unlock()
 			return fmt.Errorf("实体已不存在")
 		}
+		display.Dim = dim
 		display.X, display.Y, display.Z = x, y, z
 		s.entityMu.Unlock()
-		packet := protocol.EncodeEntityPositionSync(entity.id, x, y, z, 0, 0, 0, 0, 0, true)
-		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
-		return nil
+		return finish(protocol.EncodeEntityPositionSync(entity.id, x, y, z, 0, 0, 0, 0, 0, true))
 	default:
 		return fmt.Errorf("不支持的实体类型")
 	}

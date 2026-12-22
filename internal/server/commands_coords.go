@@ -19,6 +19,9 @@ type commandSource struct {
 	x, y, z    float64
 	yaw, pitch float32
 	dim        world.Dimension
+	// actorEntity 是 /execute as 选中的非玩家执行实体；@s 在实体命令
+	// 解析中优先返回它（玩家 actor 仍通过 sourceSession 处理）。
+	actorEntity *commandEntity
 }
 
 func commandSourceForSession(player *session) commandSource {

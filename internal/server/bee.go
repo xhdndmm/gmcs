@@ -206,6 +206,9 @@ func (s *Server) tickBee(w *world.World, m *mob) bool {
 			m.BeeTargetX, m.BeeTargetY, m.BeeTargetZ = 0, 0, 0
 			return true
 		}
+		if w != nil {
+			return s.moveFlyingMobTowardWorld(w, m, m.BeeTargetX, m.BeeTargetY, m.BeeTargetZ, mobKinds[mobBee].walkSpeed)
+		}
 		return s.moveFlyingMobToward(m, m.BeeTargetX, m.BeeTargetY, m.BeeTargetZ, mobKinds[mobBee].walkSpeed)
 	}
 	// 白天/未降雨时，若目标仍是蜂箱（刚从蜂箱出来或天气转晴），
@@ -231,6 +234,9 @@ func (s *Server) tickBee(w *world.World, m *mob) bool {
 		s.pollinateNearbyCrops(w, m.Dim, m.X, m.Y, m.Z)
 		m.BeeTargetX, m.BeeTargetY, m.BeeTargetZ = 0, 0, 0
 		return true
+	}
+	if w != nil {
+		return s.moveFlyingMobTowardWorld(w, m, m.BeeTargetX, m.BeeTargetY, m.BeeTargetZ, mobKinds[mobBee].walkSpeed)
 	}
 	return s.moveFlyingMobToward(m, m.BeeTargetX, m.BeeTargetY, m.BeeTargetZ, mobKinds[mobBee].walkSpeed)
 }

@@ -11,9 +11,69 @@ import (
 	"strings"
 
 	"gmcs/internal/item"
+	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
+
+// commandBlockStateMatchesSpec 判定当前方块状态是否匹配命令方块谓词
+// `<方块>[属性=值,...]`（属性是子集匹配；不带属性时只比较方块名）。
+func commandBlockStateMatchesSpec(state uint16, spec string) (bool, error) {
+	name, _, ok := registry.StateProps(state)
+	if !ok {
+		name, ok = registry.BlockNameByState(state)
+		if !ok {
+			return false, nil
+		}
+	}
+	spec = strings.ToLower(strings.TrimSpace(spec))
+	if spec == "" {
+		return false, fmt.Errorf("方块状态为空")
+	}
+	namePart := spec
+	var props map[string]string
+	if open := strings.IndexByte(spec, '['); open >= 0 {
+		if !strings.HasSuffix(spec, "]") {
+			return false, fmt.Errorf("属性列表缺少 ]")
+		}
+		namePart = strings.TrimSpace(spec[:open])
+		parsed, err := parseBlockStateProps(spec[open+1 : len(spec)-1])
+		if err != nil {
+			return false, err
+		}
+		props = parsed
+	} else if strings.ContainsAny(spec, "]=") {
+		return false, fmt.Errorf("属性列表缺少 [")
+	}
+	wantName := qualifyBlockName(namePart)
+	if wantName == "" {
+		return false, fmt.Errorf("方块名为空")
+	}
+	if _, err := registry.BlockStateID(wantName); err != nil {
+		return false, fmt.Errorf("未知方块：%s", namePart)
+	}
+	if !strings.EqualFold(name, wantName) {
+		return false, nil
+	}
+	if len(props) == 0 {
+		return true, nil
+	}
+	if _, actual, ok := registry.StateProps(state); ok {
+		for key, value := range props {
+			if actual[key] != value {
+				return false, nil
+			}
+		}
+		return true, nil
+	}
+	// 楼梯/门等专用放置表状态：校验属性合法性后，用完整默认合并状态反查
+	// 精确 ID 作为回退（无法按部分属性反查时只匹配完整默认形态）。
+	parsedState, err := parseBlockStateSpec(spec)
+	if err != nil {
+		return false, err
+	}
+	return state == parsedState, nil
+}
 
 // executeCondition 实现 /execute if|unless 的常用条件。返回 consumed 表示
 // 消耗的 token 数；matched 表示条件是否成立。
@@ -37,39 +97,97 @@ func (s *Server) executeCondition(actor *session, source commandSource, tokens [
 		}
 		want := strings.TrimSpace(tokens[5])
 		state := w.BlockAt(int(x), int(y), int(z))
-		name, _ := s.blockNameOf(state)
 		ok := false
 		if strings.HasPrefix(want, "#") {
+			name, _ := s.blockNameOf(state)
 			if stateID, idErr := registry.BlockStateID(name); idErr == nil {
 				ok = registry.BlockTagContains(strings.TrimPrefix(want, "#"), stateID)
 			}
 		} else {
-			ok = strings.EqualFold(name, qualifyBlockName(want))
+			matched, matchErr := commandBlockStateMatchesSpec(state, want)
+			if matchErr != nil {
+				return false, false, matchErr
+			}
+			ok = matched
 		}
 		return ok != negate, true, nil
 	case "items":
+		if len(tokens) >= 3 && strings.EqualFold(tokens[2], "block") {
+			if len(tokens) < 8 {
+				return false, false, fmt.Errorf("用法：/execute if|unless items block <x> <y> <z> <槽位> <物品谓词>")
+			}
+			x, y, z, parseErr := commandBlockPositionFrom(source, tokens[3], tokens[4], tokens[5])
+			if parseErr != nil {
+				return false, false, fmt.Errorf("坐标无效：%w", parseErr)
+			}
+			if _, ok := world.SectionIndex(y); !ok {
+				return false, false, fmt.Errorf("Y 坐标超出世界范围")
+			}
+			w := s.worldFor(source.dim)
+			if w == nil {
+				return false, false, fmt.Errorf("目标维度不可用")
+			}
+			def, blockName, ok := s.containerForState(w.BlockAt(x, y, z))
+			if !ok || def == nil {
+				return false, false, fmt.Errorf("该方块不是容器：%s", blockName)
+			}
+			slotText := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(tokens[6]), "container."))
+			slot, parseErr := strconv.Atoi(slotText)
+			if parseErr != nil || slot < 0 || slot >= def.Slots {
+				return false, false, fmt.Errorf("无效容器槽位：%s", tokens[6])
+			}
+			stack := s.commandBlockContainerSlot(w, source.dim, x, y, z, slot)
+			matched, predicateErr := executeItemPredicate(stack, tokens[7])
+			if predicateErr != nil {
+				return false, false, predicateErr
+			}
+			return matched != negate, true, nil
+		}
 		if len(tokens) < 6 || !strings.EqualFold(tokens[2], "entity") {
-			return false, false, fmt.Errorf("用法：/execute if|unless items entity <目标> <槽位> <物品谓词>")
+			return false, false, fmt.Errorf("用法：/execute if|unless items entity <目标> <槽位> <物品谓词> | block <x> <y> <z> <槽位> <物品谓词>")
 		}
 		targets, resolveErr := s.resolveCommandEntitiesFrom(actor, source, tokens[3])
 		if resolveErr != nil || len(targets) == 0 {
 			return negate, true, nil
 		}
-		var target *session
+		slotName := tokens[4]
+		matchedTarget := false
+		var stack item.Stack
 		for _, candidate := range targets {
-			if candidate.kind == commandEntityPlayer && candidate.player != nil {
-				target = candidate.player
+			switch candidate.kind {
+			case commandEntityPlayer:
+				if candidate.player == nil {
+					continue
+				}
+				slot, ok := executeItemSlot(candidate.player, slotName)
+				if !ok {
+					return false, false, fmt.Errorf("未知槽位：%s", slotName)
+				}
+				stack = candidate.player.inventory.Get(slot)
+				matchedTarget = true
+			case commandEntityMob:
+				slot, ok := executeMobEquipmentSlot(slotName)
+				if !ok {
+					return false, false, fmt.Errorf("未知生物装备槽位：%s", slotName)
+				}
+				s.entityMu.Lock()
+				m := s.mobs[candidate.id]
+				if m != nil && m == candidate.mob && !m.Dead {
+					stack = m.Equipment[slot]
+					matchedTarget = true
+				}
+				s.entityMu.Unlock()
+			default:
+				continue
+			}
+			if matchedTarget {
 				break
 			}
 		}
-		if target == nil {
-			return false, false, fmt.Errorf("items 当前只支持玩家目标")
+		if !matchedTarget {
+			return negate, true, nil
 		}
-		slot, ok := executeItemSlot(target, tokens[4])
-		if !ok {
-			return false, false, fmt.Errorf("未知槽位：%s", tokens[4])
-		}
-		matched, predicateErr := executeItemPredicate(target.inventory.Get(slot), tokens[5])
+		matched, predicateErr := executeItemPredicate(stack, tokens[5])
 		if predicateErr != nil {
 			return false, false, predicateErr
 		}
@@ -263,6 +381,53 @@ func (s *Server) executeCondition(actor *session, source commandSource, tokens [
 	}
 }
 
+// commandBlockContainerSlot 读取方块容器指定槽位（优先打开中的运行时容器，
+// 否则从方块实体 Items 读取）。
+func (s *Server) commandBlockContainerSlot(w *world.World, dim world.Dimension, x, y, z, slot int) item.Stack {
+	key := containerKey{dim: dim, x: x, y: y, z: z}
+	s.containerMu.Lock()
+	container := s.containers[key]
+	s.containerMu.Unlock()
+	if container != nil {
+		container.mu.Lock()
+		if slot >= 0 && slot < len(container.slots) {
+			stack := container.slots[slot]
+			container.mu.Unlock()
+			if !stack.IsEmpty() {
+				return stack
+			}
+		} else {
+			container.mu.Unlock()
+		}
+	}
+	entity, err := w.BlockEntityAt(x, y, z)
+	if err != nil || slot < 0 || slot >= len(entity.Items) {
+		return item.Empty()
+	}
+	return stackFromContainer(entity.Items[slot])
+}
+
+// executeMobEquipmentSlot 把物品谓词槽位名映射到生物装备槽索引。
+func executeMobEquipmentSlot(text string) (int, bool) {
+	switch strings.ToLower(strings.TrimSpace(text)) {
+	case "weapon.mainhand":
+		return protocol.EquipmentMainHand, true
+	case "weapon.offhand":
+		return protocol.EquipmentOffHand, true
+	case "armor.head":
+		return protocol.EquipmentHead, true
+	case "armor.chest":
+		return protocol.EquipmentChest, true
+	case "armor.legs":
+		return protocol.EquipmentLegs, true
+	case "armor.feet":
+		return protocol.EquipmentFeet, true
+	case "armor.body", "body":
+		return protocol.EquipmentBody, true
+	}
+	return 0, false
+}
+
 func executeItemSlot(target *session, text string) (int, bool) {
 	text = strings.ToLower(strings.TrimSpace(text))
 	switch text {
@@ -439,6 +604,13 @@ func (s *Server) parseExecuteCondition(actor *session, source commandSource, tok
 		matched, _, err := s.executeCondition(actor, source, tokens[:consumed], negate)
 		return matched, consumed, err
 	case "items":
+		if len(tokens) >= 3 && strings.EqualFold(tokens[2], "block") {
+			if len(tokens) < 8 {
+				return false, 0, fmt.Errorf("用法：/execute if|unless items block <x> <y> <z> <槽位> <物品谓词>")
+			}
+			matched, _, err := s.executeCondition(actor, source, tokens[:8], negate)
+			return matched, 8, err
+		}
 		if len(tokens) < 6 {
 			return false, 0, fmt.Errorf("用法：/execute if|unless items entity <目标> <槽位> <物品谓词>")
 		}

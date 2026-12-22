@@ -26,7 +26,7 @@ func TestCollectDragonBreathWithGlassBottle(t *testing.T) {
 	cloud := &dragonBreathCloud{
 		dim: world.DimensionEnd, x: 0.5, y: 70, z: 0.5,
 		radius: dragonBreathCloudRadius, remaining: dragonBreathCloudDuration,
-		nextTick: dragonBreathInterval, ownerID: 9,
+		ownerID: 9,
 	}
 	instance.dragon = &dragonEntity{ID: 9, Dim: world.DimensionEnd, BreathClouds: []*dragonBreathCloud{cloud}}
 
@@ -54,7 +54,7 @@ func TestCollectDragonBreathRemovesLastLayer(t *testing.T) {
 	player.inventory.Set(0, item.Stack{ItemID: mustItemID(t, "minecraft:glass_bottle"), Count: 1})
 	instance.dragon = &dragonEntity{ID: 9, Dim: world.DimensionEnd, BreathClouds: []*dragonBreathCloud{{
 		dim: world.DimensionEnd, x: 0.5, y: 70, z: 0.5,
-		radius: 1, remaining: 100, nextTick: 10, ownerID: 9,
+		radius: 1, remaining: 100, ownerID: 9,
 	}}}
 
 	instance.handleUseItem(player, 0)
@@ -77,7 +77,7 @@ func TestCollectDragonBreathOutsideCloud(t *testing.T) {
 	player.inventory.Set(0, bottle)
 	instance.dragon = &dragonEntity{ID: 9, Dim: world.DimensionEnd, BreathClouds: []*dragonBreathCloud{{
 		dim: world.DimensionEnd, x: 0.5, y: 70, z: 0.5,
-		radius: 2, remaining: 100, nextTick: 10, ownerID: 9,
+		radius: 2, remaining: 100, ownerID: 9,
 	}}}
 
 	instance.handleUseItem(player, 0)

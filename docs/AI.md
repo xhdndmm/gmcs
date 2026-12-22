@@ -345,14 +345,15 @@ attacker > retained > nearest，zombie/skeleton/spider/creeper/neutral 等统一
 - 水体：`internal/world/pathfind3d.go` 三维 A*，只在脚部/身体均为水时成立；
   路径失效后回退到直接游动。
 - 飞行：幻翼/恶魂使用三维空气 A*，相邻节点按生物身体高度/宽度检查
-  碰撞盒净空（恶魂 3 格宽）；恼鬼/蜜蜂等保留直线飞行（恼鬼可穿墙）。
+  碰撞盒净空（恶魂 3 格宽）；蜜蜂/鹦鹉等中立飞行生物也使用三维空气 A*
+  （沿墙角单轴滑动避免卡死）；恼鬼保留可穿墙的直线飞行（原版 Vex 特性）。
   村民可打开木门，已打开的门对所有生物可通行。
 - 地表失败回退：目标有明显高度差且地表 A* 无路时，尝试三维洞穴/多层地面
   A*，沿路径逐节点移动；路径与地形不符时清空并回退。
 - 失败回退：直线受阻积累 `StuckTicks` 后侧移。
 
-仍缺：完整门/活板门交互（村民木门之外）、飞行生物通用碰撞盒（Allay 已补，
-幻翼/恶魂以外的直线飞行生物仍可能穿墙）、路径优先级与真实客户端验证。
+仍缺：完整门/活板门交互（村民木门之外）、部分直线飞行生物（如恼鬼按
+原版穿墙、其它小型飞行生物）的完整碰撞盒、路径优先级与真实客户端验证。
 
 ## 特殊 AI 矩阵
 
@@ -362,7 +363,7 @@ attacker > retained > nearest，zombie/skeleton/spider/creeper/neutral 等统一
 | 女巫 | 自饮药水 + 远程缓慢/中毒/虚弱/伤害药水；迅捷自饮缺 | `TestWitchThrowsSplashPotion`、`TestAIWitchAttackPotion*`、`TestWitchWaterBreathingDrink` |
 | 监守者 | 声波/近战、愤怒累积、黑暗脉冲 | `TestWardenSonicBoom`、`TestWardenDarknessPulse` |
 | 旋风人 | 风弹、贴脸跳跃后撤 | `TestBreezeFiresWindCharge`、`TestBreezeLeapsAwayWhenClose` |
-| 唤魔者/恼鬼 | 尖牙近似、召唤冷却、恼鬼寿命 | `TestEvokerFangs`、`TestEvokerSummonCooldown`、`TestVexLifetime` |
+| 唤魔者/恼鬼 | 尖牙 1.21.11 生命周期（warmup/事件4/第 -8 tick 伤害/22 tick 存活）、召唤冷却、恼鬼寿命 | `TestEvokerFangsExactLifecycle`、`TestEvokerFangsHitBox`、`TestEvokerFangs`、`TestEvokerSummonCooldown`、`TestVexLifetime` |
 | 劫掠兽 | 近战击退、近距离咆哮 | `TestRavagerType`、`TestRavagerRoar` |
 | 猪灵/疣猪兽 | 金甲中立、群体仇恨、幼年避战 | `TestPiglinGroupAnger`、`TestHoglinType` |
 | 凋灵 | 阶段减伤、凋灵头颅、半血召唤、破坏方块 | `TestWitherSkull`、`TestWitherSummonsSkeletonsAtHalfHealth`、`TestWitherBreaksNearbyBlocks` |
@@ -392,14 +393,17 @@ attacker > retained > nearest，zombie/skeleton/spider/creeper/neutral 等统一
   与冲撞音效未建模，距离/伤害/冷却均为近似值。
 - 熊猫：主/隐藏基因、元数据 20/22、翻滚/坐下/仰卧/进食/喷嚏与礼物表、
   lazy/playful 速度、weak 伤害、aggressive 主动索敌均已接入。
+- 雪傀儡/羊驼：RangedAttackGoal 射程改用原版 3D 距离判定（水平在射程内但垂直过高不射击，改为接近）。
 - 旋风人：风弹远程、玩家贴脸时跳跃后撤。
-- 唤魔者：尖牙近似 + 10 秒恼鬼召唤冷却；召唤的恼鬼有 60 秒寿命并持久化。
+- 唤魔者：尖牙按 1.21.11 `EvokerFangs.tick` 对齐（`--warmupDelay < 0`
+  广播实体事件 4、`warmupDelay == -8` 在宽 0.9×高 0.8 受击盒内结算 6 点
+  伤害、激活后 22 tick 移除）；10 秒恼鬼召唤冷却；召唤的恼鬼有 60 秒寿命并持久化。
 - 幻术师：镜像隐身/失明法术 + 15 格弓箭射击（施法期间停止射击）。
 - 劫掠兽：盾牌格挡近战 50% 眩晕 40 tick 后经 20 tick 咆哮窗口（第 10
   tick）对 4 格受击盒内非灾厄活体造成 6 点伤害并击退。
 - 凋灵：半血召唤 3 只凋灵骷髅、阶段伤害倍率、每 20 tick 破坏周围
   低抗性方块（保留黑曜石/基岩等）。
-- 末影龙：水晶治疗、环绕/俯冲/栖息与火球路径仍为近似。
+- 末影龙：水晶治疗每 10 tick 合计恢复 1 点、仅 32 格内水晶绘制治疗光束；环绕/俯冲/栖息与火球路径仍为近似。
 
 ## 状态效果对 AI
 

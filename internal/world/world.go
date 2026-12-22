@@ -66,6 +66,25 @@ type World struct {
 	// saveMu 串行化磁盘写入，防止并发 Flush 互相覆盖区域文件。
 	saveMu sync.Mutex
 
+	// 异步保存：QueueFlushAsync 递增 asyncRequested 并唤醒 worker；
+	// worker 等待短暂 coalesce 窗口后把窗口内累积的全部 dirty 区块一次
+	// Flush（同区域只做一次读改写），再推进 asyncCompleted。Flush/Close
+	// 仍保持同步语义，并在 Close 时先排空并停止 worker。
+	asyncMu        sync.Mutex
+	asyncCond      *sync.Cond
+	asyncRequested uint64
+	asyncCompleted uint64
+	asyncStarted   bool
+	asyncClosed    bool
+	asyncStop      chan struct{}
+	asyncStopOnce  sync.Once
+	asyncWg        sync.WaitGroup
+	// asyncCoalesce 是异步保存聚合窗口，默认 defaultAsyncSaveCoalesce。
+	asyncCoalesce time.Duration
+	// 保存观测计数：一次 SavePayloads 批次与包含的区块数。
+	saveBatches atomic.Int64
+	saveChunks  atomic.Int64
+
 	// unloadMu 串行化区块卸载与关闭，避免卸载与最终保存交错造成数据丢失。
 	unloadMu sync.Mutex
 
@@ -211,6 +230,10 @@ func Open(dir string, generator Generator) (*World, error) {
 	return OpenDimension(dir, generator, DimensionOverworld)
 }
 
+// defaultAsyncSaveCoalesce 是异步保存聚合窗口：窗口内多个 QueueFlushAsync
+// 请求与窗口内新增的 dirty 区块合并为一次 Flush/同区域单次写盘。
+const defaultAsyncSaveCoalesce = 20 * time.Millisecond
+
 // OpenDimension 打开（或创建）指定维度的世界目录。
 func OpenDimension(dir string, generator Generator, dimension Dimension) (*World, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -229,6 +252,8 @@ func OpenDimension(dir string, generator Generator, dimension Dimension) (*World
 		priorityQueue:   make(chan ChunkPos, 256),
 		priorityPending: make(map[ChunkPos]struct{}),
 		quit:            make(chan struct{}),
+		asyncStop:       make(chan struct{}),
+		asyncCoalesce:   defaultAsyncSaveCoalesce,
 	}
 	w.workerWg.Add(workers)
 	for i := 0; i < workers; i++ {
@@ -1157,6 +1182,125 @@ func (w *World) SetBiomeArea(minX, minZ, maxX, maxZ int, biome uint16) (int, err
 	return changed, nil
 }
 
+// QueueFlushAsync 请求后台异步保存当前 dirty 区块，不阻塞调用方（通常
+// 是自动保存循环）。worker 会在 coalesce 窗口结束后把所有 pending dirty
+// 区块一次 Flush；多次请求与窗口内新增修改会合并为同一批/同一区域写入。
+// 手动 /save-all、Close 与需要立即持久化的调用仍使用同步 Flush。
+func (w *World) QueueFlushAsync() {
+	w.asyncMu.Lock()
+	if w.asyncCond == nil {
+		w.asyncCond = sync.NewCond(&w.asyncMu)
+	}
+	if w.asyncStop == nil {
+		w.asyncStop = make(chan struct{})
+	}
+	if w.asyncClosed {
+		w.asyncMu.Unlock()
+		return
+	}
+	w.asyncRequested++
+	if !w.asyncStarted {
+		w.asyncStarted = true
+		w.asyncWg.Add(1)
+		go w.asyncSaveWorker()
+	}
+	w.asyncCond.Signal()
+	w.asyncMu.Unlock()
+}
+
+// WaitAsyncSave 等待当前已提交的异步保存请求全部完成（包括失败后记录）。
+// 没有启动过异步保存时立即返回；不会关闭后台 worker。
+func (w *World) WaitAsyncSave() {
+	w.asyncMu.Lock()
+	defer w.asyncMu.Unlock()
+	if w.asyncCond == nil || !w.asyncStarted {
+		return
+	}
+	target := w.asyncRequested
+	for w.asyncCompleted < target {
+		w.asyncCond.Wait()
+	}
+}
+
+// SetAsyncSaveCoalesceForTest 仅供测试调整异步保存聚合窗口。
+func (w *World) SetAsyncSaveCoalesceForTest(d time.Duration) {
+	w.asyncMu.Lock()
+	w.asyncCoalesce = d
+	w.asyncMu.Unlock()
+}
+
+// SaveStats 返回成功写入的保存批次与区块数（Flush/异步保存共用）。
+func (w *World) SaveStats() (batches, chunks int64) {
+	return w.saveBatches.Load(), w.saveChunks.Load()
+}
+
+// stopAsyncSaver 阻止新的异步保存请求并等待 worker 排空退出；Close 在
+// 最终同步 Flush 之前调用。
+func (w *World) stopAsyncSaver() {
+	w.asyncMu.Lock()
+	if w.asyncCond == nil || !w.asyncStarted {
+		w.asyncClosed = true
+		w.asyncMu.Unlock()
+		return
+	}
+	w.asyncClosed = true
+	w.asyncStopOnce.Do(func() {
+		if w.asyncStop != nil {
+			close(w.asyncStop)
+		}
+	})
+	w.asyncCond.Broadcast()
+	w.asyncMu.Unlock()
+	w.asyncWg.Wait()
+}
+
+// asyncSaveWorker 在 coalesce 窗口后执行一次 Flush；只把窗口开始前提交的
+// 请求标记完成，窗口期间/Flush 期间新提交的请求会触发下一批，从而既不
+// 丢失后续修改，又能把短时间内多次保存请求合并为一次写盘。
+func (w *World) asyncSaveWorker() {
+	defer w.asyncWg.Done()
+	for {
+		w.asyncMu.Lock()
+		for w.asyncRequested <= w.asyncCompleted && !w.asyncClosed {
+			w.asyncCond.Wait()
+		}
+		if w.asyncRequested <= w.asyncCompleted && w.asyncClosed {
+			w.asyncMu.Unlock()
+			return
+		}
+		delay := w.asyncCoalesce
+		if delay <= 0 {
+			delay = defaultAsyncSaveCoalesce
+		}
+		w.asyncMu.Unlock()
+
+		if delay > 0 {
+			timer := time.NewTimer(delay)
+			select {
+			case <-timer.C:
+			case <-w.asyncStop:
+				timer.Stop()
+			}
+		}
+
+		w.asyncMu.Lock()
+		target := w.asyncRequested
+		completed := w.asyncCompleted
+		w.asyncMu.Unlock()
+		if target > completed {
+			if err := w.Flush(); err != nil {
+				slog.Error("async world flush failed", "dir", w.dir, "error", err)
+			}
+		}
+		w.asyncMu.Lock()
+		if target > w.asyncCompleted {
+			w.asyncCompleted = target
+		}
+		w.asyncCond.Broadcast()
+		w.asyncMu.Unlock()
+	}
+}
+
 // Flush 把所有待保存的区块写入磁盘。
 // 编码 + 压缩在锁内完成（区块数据在锁内保持一致性）；磁盘 IO 在锁外执行。
 // 保存失败的区块会被重新标记为待保存以便重试。可被多个 goroutine 并发调用。
@@ -1209,6 +1353,8 @@ func (w *World) Flush() error {
 			w.mu.Unlock()
 			return err
 		}
+		w.saveBatches.Add(1)
+		w.saveChunks.Add(int64(len(payloads)))
 	}
 	slog.Debug("world flushed", "chunks", len(payloads))
 	return encodeErr
@@ -1410,9 +1556,7 @@ func (w *World) Autosave(ctx context.Context, interval time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if err := w.Flush(); err != nil {
-				slog.Error("autosave failed", "error", err)
-			}
+			w.QueueFlushAsync()
 		}
 	}
 }
@@ -1429,6 +1573,9 @@ func (w *World) ReleaseCaches() {
 // 与 UnloadFar 互斥，保证卸载不会在最终保存之后残留未保存数据。
 // 进行中的异步预生成请求会被解决为“世界已关闭”错误。
 func (w *World) Close() error {
+	// 先排空并停止异步保存 worker，再执行最终同步 Flush，保证异步队列中
+	// 的区块在关闭前落盘且没有 worker 在关闭后继续触碰世界/区域句柄。
+	w.stopAsyncSaver()
 	w.unloadMu.Lock()
 	defer w.unloadMu.Unlock()
 	err := w.Flush()
