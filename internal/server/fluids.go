@@ -76,37 +76,97 @@ type fluidInfo struct {
 	amount int
 }
 
-// fluidInfoOf 解析水/岩浆方块状态（非流体返回 false）。
+// 流体状态预计算表：流体判定在实体环境、流体高度与寻路热路径每帧调用
+// 数万次，state→level 的字符串属性/strconv 解析不能留在每次查询中。
+const (
+	fluidStateKindNone uint8 = iota
+	fluidStateKindWater
+	fluidStateKindLava
+
+	fluidStateFlagSource uint8 = 1 << iota
+	fluidStateFlagFalling
+)
+
+var (
+	fluidStateKind, fluidStateAmount, fluidStateFlags = buildFluidStateTables()
+)
+
+func buildFluidStateTables() ([]uint8, []uint8, []uint8) {
+	kinds := make([]uint8, registry.BlockWaterloggedStateCount)
+	amounts := make([]uint8, registry.BlockWaterloggedStateCount)
+	flags := make([]uint8, registry.BlockWaterloggedStateCount)
+	for _, def := range []struct {
+		name string
+		kind uint8
+	}{
+		{waterBlockName, fluidStateKindWater},
+		{lavaBlockName, fluidStateKindLava},
+	} {
+		for _, state := range registry.BlockPropertyStates[def.name] {
+			level, err := strconv.Atoi(state.Props["level"])
+			if err != nil || int(state.ID) >= len(kinds) {
+				continue
+			}
+			kinds[state.ID] = def.kind
+			switch {
+			case level == 0:
+				amounts[state.ID] = 8
+				flags[state.ID] |= fluidStateFlagSource
+			case level >= 8:
+				amounts[state.ID] = 8
+				flags[state.ID] |= fluidStateFlagFalling
+			default:
+				amounts[state.ID] = uint8(8 - level)
+			}
+		}
+	}
+	return kinds, amounts, flags
+}
+
+// fluidInfoOf 解析水/岩浆方块状态（非流体返回 false）。使用预计算的 O(1)
+// 状态表，避免在热路径重复解析方块属性字符串。
 func fluidInfoOf(state uint16) (fluidInfo, bool) {
-	name, props, ok := registry.StateProps(state)
-	if !ok || (name != waterBlockName && name != lavaBlockName) {
+	if int(state) >= len(fluidStateKind) {
 		return fluidInfo{}, false
 	}
-	level, err := strconv.Atoi(props["level"])
-	if err != nil {
-		return fluidInfo{}, false
-	}
-	info := fluidInfo{name: name}
-	switch {
-	case level == 0:
-		info.source = true
-		info.amount = 8
-	case level >= 8:
-		info.falling = true
-		info.amount = 8
+	var name string
+	switch fluidStateKind[state] {
+	case fluidStateKindWater:
+		name = waterBlockName
+	case fluidStateKindLava:
+		name = lavaBlockName
 	default:
-		info.amount = 8 - level
+		return fluidInfo{}, false
 	}
-	return info, true
+	flags := fluidStateFlags[state]
+	return fluidInfo{
+		name:    name,
+		source:  flags&fluidStateFlagSource != 0,
+		falling: flags&fluidStateFlagFalling != 0,
+		amount:  int(fluidStateAmount[state]),
+	}, true
 }
 
 // fluidInfoForFlow 把含水方块（waterlogged）视为水源参与流向、推动和
 // 相邻水位计算；它不参与流体方块的自身 tick，也不会被流体覆盖。
 func fluidInfoForFlow(state uint16) (fluidInfo, bool) {
+	kind := registry.StateKindOf(state)
+	return fluidInfoForFlowWithKind(state, kind)
+}
+
+// fluidInfoForFlowWithKind 是 fluidInfoForFlow 的已查类别位版本，供热路径
+// 避免重复访问 stateKindFlags。
+func fluidInfoForFlowWithKind(state uint16, kind registry.StateKind) (fluidInfo, bool) {
+	if kind&(registry.StateKindWater|registry.StateKindLava) == 0 {
+		if kind&registry.StateKindWaterlogged != 0 {
+			return fluidInfo{name: waterBlockName, source: true, amount: 8}, true
+		}
+		return fluidInfo{}, false
+	}
 	if info, ok := fluidInfoOf(state); ok {
 		return info, true
 	}
-	if registry.IsWaterloggedState(state) {
+	if kind&registry.StateKindWaterlogged != 0 {
 		return fluidInfo{name: waterBlockName, source: true, amount: 8}, true
 	}
 	return fluidInfo{}, false

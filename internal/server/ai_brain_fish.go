@@ -225,7 +225,7 @@ func fishSchoolFollowStep(ctx *aiContext) bool {
 	if m.FishSchoolPathTicks <= 0 {
 		m.FishSchoolPathTicks = 5
 		m.WanderX, m.WanderY, m.WanderZ = leader.X, leader.Y, leader.Z
-		m.Path = nil
+		m.clearPath()
 		m.PathStep = 0
 		m.Path3D = false
 		m.SwimTicks = 5

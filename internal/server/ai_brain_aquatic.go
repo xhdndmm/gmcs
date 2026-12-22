@@ -70,7 +70,7 @@ func axolotlPlayDeadTick(ctx *aiContext) {
 	m := ctx.m
 	m.PanicTicks = 0
 	m.WanderTicks = 0
-	m.Path = nil
+	m.clearPath()
 	m.PathStep = 0
 	if m.HurtCooldown > 0 {
 		m.HurtCooldown--

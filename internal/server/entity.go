@@ -1257,7 +1257,10 @@ type mob struct {
 	StuckTicks int
 	// Path/PathStep/PathGoalX/PathGoalZ 是 A* 寻路状态：路径跟随到完成为止；
 	// 目标移动超过 2 格（或路径与地形不符）时重算。
-	Path      []world.PathNode
+	Path []world.PathNode
+	// PathBuf 保存已清空/失效路径的底层数组容量，供下一次三维寻路复用
+	// （Path 对外仍按 nil 表示“无路径”，保持既有语义）。
+	PathBuf   []world.PathNode
 	PathStep  int
 	PathGoalX float64
 	PathGoalZ float64
@@ -2335,22 +2338,36 @@ func (s *Server) nearestHostileMobLocked(source *mob) *mob {
 			}
 		}
 	}
+	follow := sourceFollowRange(source)
+	followSq := follow * follow
+	idx := s.ensureMobQueryIndexLocked()
+	var candidates []*mob
+	if idx != nil {
+		candidates = idx.hostile
+	} else {
+		for _, candidate := range s.mobs {
+			if candidate != nil && !mobKinds[candidate.Kind].passive {
+				candidates = append(candidates, candidate)
+			}
+		}
+	}
 	var best *mob
-	bestDistance := math.MaxFloat64
-	for _, candidate := range s.mobs {
-		if candidate == nil || candidate == source || candidate.Dead || candidate.Dim != source.Dim {
+	bestDistanceSq := math.MaxFloat64
+	for _, candidate := range candidates {
+		if candidate == source || candidate.Dead || candidate.Dim != source.Dim {
 			continue
 		}
-		if mobKinds[candidate.Kind].passive {
+		if mobKinds[candidate.Kind].passive || !s.mobQueryStillPresentLocked(candidate) {
 			continue
 		}
 		switch candidate.Kind {
 		case mobCreeper, mobIronGolem, mobSnowGolem:
 			continue
 		}
-		distance := math.Hypot(candidate.X-source.X, candidate.Z-source.Z)
-		if distance <= sourceFollowRange(source) && distance < bestDistance {
-			best, bestDistance = candidate, distance
+		dx, dz := candidate.X-source.X, candidate.Z-source.Z
+		distanceSq := dx*dx + dz*dz
+		if distanceSq <= followSq && distanceSq < bestDistanceSq {
+			best, bestDistanceSq = candidate, distanceSq
 		}
 	}
 	return best
@@ -2386,37 +2403,62 @@ func (s *Server) nearestVillageThreatLocked(source *mob) *mob {
 	if source == nil {
 		return nil
 	}
+	idx := s.ensureMobQueryIndexLocked()
+	var villagerCandidates []*mob
+	if idx != nil && int(mobVillager) < len(idx.kindBuckets) {
+		villagerCandidates = idx.kindBuckets[mobVillager]
+	} else {
+		for _, candidate := range s.mobs {
+			if candidate != nil && candidate.Kind == mobVillager {
+				villagerCandidates = append(villagerCandidates, candidate)
+			}
+		}
+	}
 	var villagers []*mob
-	for _, candidate := range s.mobs {
-		if candidate != nil && !candidate.Dead && candidate.Kind == mobVillager &&
-			candidate.Dim == source.Dim {
+	for _, candidate := range villagerCandidates {
+		if !candidate.Dead && candidate.Kind == mobVillager && candidate.Dim == source.Dim &&
+			s.mobQueryStillPresentLocked(candidate) {
 			villagers = append(villagers, candidate)
 		}
 	}
 	if len(villagers) == 0 {
 		return nil
 	}
+	var hostileCandidates []*mob
+	if idx != nil {
+		hostileCandidates = idx.hostile
+	} else {
+		for _, candidate := range s.mobs {
+			if candidate != nil && !mobKinds[candidate.Kind].passive {
+				hostileCandidates = append(hostileCandidates, candidate)
+			}
+		}
+	}
 	followRange := sourceFollowRange(source)
+	followRangeSq := followRange * followRange
+	threatSq := ironGolemVillageThreatRange * ironGolemVillageThreatRange
 	var best *mob
-	bestDistance := math.MaxFloat64
-	for _, candidate := range s.mobs {
-		if candidate == nil || candidate == source || candidate.Dead || candidate.Dim != source.Dim {
+	bestDistanceSq := math.MaxFloat64
+	for _, candidate := range hostileCandidates {
+		if candidate == source || candidate.Dead || candidate.Dim != source.Dim {
 			continue
 		}
-		if mobKinds[candidate.Kind].passive {
+		if mobKinds[candidate.Kind].passive || !s.mobQueryStillPresentLocked(candidate) {
 			continue
 		}
 		switch candidate.Kind {
 		case mobCreeper, mobIronGolem, mobSnowGolem:
 			continue
 		}
-		distance := math.Hypot(candidate.X-source.X, candidate.Z-source.Z)
-		if distance > followRange || distance >= bestDistance {
+		dx, dz := candidate.X-source.X, candidate.Z-source.Z
+		distanceSq := dx*dx + dz*dz
+		if distanceSq > followRangeSq || distanceSq >= bestDistanceSq {
 			continue
 		}
 		for _, villager := range villagers {
-			if math.Hypot(candidate.X-villager.X, candidate.Z-villager.Z) <= ironGolemVillageThreatRange {
-				best, bestDistance = candidate, distance
+			vdx, vdz := candidate.X-villager.X, candidate.Z-villager.Z
+			if vdx*vdx+vdz*vdz <= threatSq {
+				best, bestDistanceSq = candidate, distanceSq
 				break
 			}
 		}
@@ -3134,6 +3176,8 @@ func (s *Server) tickMobs(players []*session) {
 		s.syncBossBars(players)
 		return
 	}
+	scratch.mobQuery.reset()
+	defer scratch.mobQuery.deactivate()
 	// 玩家快照只构建一次：后续每只生物的内层循环复用。隐身状态在 tick
 	// 期间不会变化（玩家效果在本函数之前推进），因此无需逐生物加锁读取。
 	// 快照按维度分桶：生物只扫描同维度玩家，内层循环不再比较维度。
@@ -3160,6 +3204,8 @@ func (s *Server) tickMobs(players []*session) {
 	}
 	simulationDistance := s.mobSimulationDistance()
 	for id, m := range s.mobs {
+		// 索引在遍历过程中按需构建；若已有缓存且本帧首次查询，确保能看到
+		// 当前已处理的删除状态（查询处会用 mobQueryStillPresentLocked 检查）。
 		var targets []mobTargetPlayer
 		if int(m.Dim) < len(targetsByDim) {
 			targets = targetsByDim[m.Dim]
@@ -3958,13 +4004,27 @@ func (s *Server) tickMobs(players []*session) {
 				continue
 			}
 		}
+		// 环境燃烧、细雪冻结与甜浆果丛共用同一次碰撞盒方块扫描，避免每只
+		// 生物每 tick 重复读取同一批方块。
+		mobEnvX, mobEnvY, mobEnvZ := m.X, m.Y, m.Z
+		mobEnvBox := mobBox(mobEnvX, mobEnvY, mobEnvZ)
+		mobEnvBlocks := environmentInBox(mobWorld, mobEnvBox)
+		mobEnvLavaCauldron, mobEnvWaterCauldron := standingCauldrons(mobWorld, mobEnvX, mobEnvY, mobEnvZ)
 		// 环境燃烧：接触火/岩浆的点燃、着火伤害与入水熄灭（原版 Entity.baseTick
 		// 与 BaseFireBlock 的方块内效果）。
-		if env, ok := s.tickMobEnvironment(mobWorld, m); ok {
+		if env, ok := s.tickMobEnvironmentWithBlocks(mobWorld, m, mobEnvBox, mobEnvBlocks,
+			mobEnvLavaCauldron, mobEnvWaterCauldron); ok {
 			envs = append(envs, env)
 			if m.Dead {
 				continue
 			}
+		}
+		// 水敏感末影人可能在环境结算中传送：位置变化后重新扫描碰撞盒，保持
+		// 后续冻结/甜浆果判定使用当前位置。
+		if m.X != mobEnvX || m.Y != mobEnvY || m.Z != mobEnvZ {
+			mobEnvBox = mobBox(m.X, m.Y, m.Z)
+			mobEnvBlocks = environmentInBox(mobWorld, mobEnvBox)
+			_, mobEnvWaterCauldron = standingCauldrons(mobWorld, m.X, m.Y, m.Z)
 		}
 		// 岩浆块踩踏：站在顶部时每 0.5 秒受到 1 点 hot_floor 伤害（原版
 		// MagmaBlock.stepOn；NoAI 生物同样生效）。
@@ -3977,7 +4037,7 @@ func (s *Server) tickMobs(players []*session) {
 		// 细雪冻结：累计冻结 tick，完全冻结后周期受到冻结伤害（原版
 		// InsideBlockEffectType.FREEZE 与 LivingEntity.tick 的 freezing 段）。
 		// NoAI 生物同样会冻结，因此放在 NoAI 分支之前。
-		if env, ok := s.tickMobFreeze(mobWorld, m); ok {
+		if env, ok := s.tickMobFreezeWithBlocks(mobWorld, m, mobEnvBlocks, mobEnvWaterCauldron); ok {
 			envs = append(envs, env)
 			if m.Dead {
 				continue
@@ -3986,7 +4046,11 @@ func (s *Server) tickMobs(players []*session) {
 		// 甜浆果丛：丛内水平移动的生物受到 1 点伤害，丛中移动减速（原版
 		// SweetBerryBushBlock.entityInside）。减速乘数只作用于服务端驱动的
 		// 移动速度（玩家的减速由原版客户端本地应用）。
-		berryEnv, berrySlow, berryHit := s.tickMobSweetBerry(mobWorld, m)
+		var berryEnv mobEnvironment
+		var berrySlow, berryHit bool
+		if mobWorld != nil {
+			berryEnv, berrySlow, berryHit = s.tickMobSweetBerryWithBlocks(m, mobEnvBlocks)
+		}
 		if berrySlow {
 			stats.walkSpeed *= sweetBerryStuckHorizontal
 		}
@@ -4768,17 +4832,38 @@ func absAngleDelta(a, b float32) float32 {
 
 // findParentLocked 在已持有 entityMu 时寻找 8 格内最近的同类成年个体，
 // 供幼年个体 FollowParentGoal 使用。
+// clearPath 清空活动路径但保留底层数组容量，供后续三维寻路复用，避免
+// 每次重算路径都重新分配节点切片。
+func (m *mob) clearPath() {
+	if cap(m.Path) > 0 {
+		m.PathBuf = m.Path[:0]
+	}
+	m.Path = nil
+}
+
 func (s *Server) findParentLocked(m *mob) *mob {
+	idx := s.ensureMobQueryIndexLocked()
+	var candidates []*mob
+	if idx != nil && int(m.Kind) < len(idx.kindBuckets) {
+		candidates = idx.kindBuckets[m.Kind]
+	} else {
+		for _, candidate := range s.mobs {
+			if candidate != nil && candidate.Kind == m.Kind {
+				candidates = append(candidates, candidate)
+			}
+		}
+	}
 	var best *mob
-	bestDistance := 8.0
-	for _, candidate := range s.mobs {
+	bestDistanceSq := 8.0 * 8.0
+	for _, candidate := range candidates {
 		if candidate == m || candidate.Dead || candidate.Kind != m.Kind ||
-			candidate.Dim != m.Dim || candidate.Baby {
+			candidate.Dim != m.Dim || candidate.Baby || !s.mobQueryStillPresentLocked(candidate) {
 			continue
 		}
-		distance := math.Hypot(candidate.X-m.X, candidate.Z-m.Z)
-		if distance < bestDistance {
-			best, bestDistance = candidate, distance
+		dx, dz := candidate.X-m.X, candidate.Z-m.Z
+		distanceSq := dx*dx + dz*dz
+		if distanceSq < bestDistanceSq {
+			best, bestDistanceSq = candidate, distanceSq
 		}
 	}
 	return best
@@ -4787,16 +4872,29 @@ func (s *Server) findParentLocked(m *mob) *mob {
 // findBreedPartnerLocked 在已持有 entityMu 时寻找最近的同类求偶个体
 // （原版 Animal.canMate：同类、均处于求偶状态、非幼年，距离不超过 8 格）。
 func (s *Server) findBreedPartnerLocked(m *mob) *mob {
+	idx := s.ensureMobQueryIndexLocked()
+	var candidates []*mob
+	if idx != nil && int(m.Kind) < len(idx.kindBuckets) {
+		candidates = idx.kindBuckets[m.Kind]
+	} else {
+		for _, candidate := range s.mobs {
+			if candidate != nil && candidate.Kind == m.Kind {
+				candidates = append(candidates, candidate)
+			}
+		}
+	}
 	var best *mob
-	bestDistance := 8.0
-	for _, candidate := range s.mobs {
+	bestDistanceSq := 8.0 * 8.0
+	for _, candidate := range candidates {
 		if candidate == m || candidate.Dead || candidate.Kind != m.Kind ||
-			candidate.Dim != m.Dim || candidate.Baby || candidate.LoveTicks <= 0 {
+			candidate.Dim != m.Dim || candidate.Baby || candidate.LoveTicks <= 0 ||
+			!s.mobQueryStillPresentLocked(candidate) {
 			continue
 		}
-		distance := math.Hypot(candidate.X-m.X, candidate.Z-m.Z)
-		if distance < bestDistance {
-			best, bestDistance = candidate, distance
+		dx, dz := candidate.X-m.X, candidate.Z-m.Z
+		distanceSq := dx*dx + dz*dz
+		if distanceSq < bestDistanceSq {
+			best, bestDistanceSq = candidate, distanceSq
 		}
 	}
 	return best

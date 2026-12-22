@@ -795,16 +795,30 @@ func isZombiePrey(kind mobKind) bool {
 // nearestZombiePreyLocked 查找僵尸附近最近的村民/傀儡目标。调用方必须
 // 持有 entityMu。
 func (s *Server) nearestZombiePreyLocked(source *mob) *mob {
+	idx := s.ensureMobQueryIndexLocked()
+	var candidates []*mob
+	if idx != nil {
+		candidates = idx.zombiePrey
+	} else {
+		for _, candidate := range s.mobs {
+			if candidate != nil && isZombiePrey(candidate.Kind) {
+				candidates = append(candidates, candidate)
+			}
+		}
+	}
 	var best *mob
-	bestDistance := math.MaxFloat64
-	for _, candidate := range s.mobs {
-		if candidate == nil || candidate == source || candidate.Dead ||
-			candidate.Dim != source.Dim || !isZombiePrey(candidate.Kind) {
+	bestDistanceSq := math.MaxFloat64
+	follow := sourceFollowRange(source)
+	followSq := follow * follow
+	for _, candidate := range candidates {
+		if candidate == source || candidate.Dead || candidate.Dim != source.Dim ||
+			!isZombiePrey(candidate.Kind) || !s.mobQueryStillPresentLocked(candidate) {
 			continue
 		}
-		distance := math.Hypot(candidate.X-source.X, candidate.Z-source.Z)
-		if distance <= sourceFollowRange(source) && distance < bestDistance {
-			best, bestDistance = candidate, distance
+		dx, dz := candidate.X-source.X, candidate.Z-source.Z
+		distanceSq := dx*dx + dz*dz
+		if distanceSq <= followSq && distanceSq < bestDistanceSq {
+			best, bestDistanceSq = candidate, distanceSq
 		}
 	}
 	return best
@@ -1202,7 +1216,7 @@ func (s *Server) tryEnterAxolotlPlayDead(m *mob, damage, healthBefore float32) [
 	m.AxolotlPlayDeadTicks = axolotlPlayDeadDurationTicks
 	m.PanicTicks = 0
 	m.WanderTicks = 0
-	m.Path = nil
+	m.clearPath()
 	m.PathStep = 0
 	m.TargetName = ""
 	return protocol.EncodeEntityMetadataBool(m.ID, protocol.EntityMetadataAxolotlPlayingDeadIndex, true)
@@ -1342,21 +1356,34 @@ func (s *Server) startFrogTongue(m *mob, w *world.World, packets *[]pendingPacke
 		return false
 	}
 	var target *mob
-	best := frogTongueTargetRange
-	for _, other := range s.mobs {
+	idx := s.ensureMobQueryIndexLocked()
+	var candidates []*mob
+	if idx != nil {
+		candidates = idx.frogPrey
+	}
+	if idx == nil {
+		// tick 之外直接调用（测试）：退回全表扫描。
+		for _, other := range s.mobs {
+			if other != nil && (other.Kind == mobSlime || other.Kind == mobMagmaCube) {
+				candidates = append(candidates, other)
+			}
+		}
+	}
+	bestSq := frogTongueTargetRange * frogTongueTargetRange
+	for _, other := range candidates {
 		if other == nil || other == m || other.Dead || other.Dim != m.Dim || other.Size != 1 ||
-			(other.Kind != mobSlime && other.Kind != mobMagmaCube) {
+			(other.Kind != mobSlime && other.Kind != mobMagmaCube) || !s.mobQueryStillPresentLocked(other) {
 			continue
 		}
 		dx, dy, dz := other.X-m.X, other.Y-m.Y, other.Z-m.Z
-		distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
-		if distance > best {
+		distanceSq := dx*dx + dy*dy + dz*dz
+		if distanceSq > bestSq {
 			continue
 		}
 		if !attackPathClear(w, m.X, m.Y+mobEyeHeight, m.Z, other.X, other.Y+0.5, other.Z) {
 			continue
 		}
-		best, target = distance, other
+		bestSq, target = distanceSq, other
 	}
 	if target == nil {
 		return false

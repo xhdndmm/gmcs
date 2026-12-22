@@ -1,0 +1,60 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package server
+
+import "gmcs/internal/world"
+
+// mobPathMode 选择三维寻路节点判定种类（地面洞穴/水体/飞行/Allay 空气）。
+type mobPathMode uint8
+
+const (
+	mobPathModeGround3D mobPathMode = iota + 1
+	mobPathModeWater
+	mobPathModeFlying
+	mobPathModeAllay
+)
+
+// mobPathCheck 实现 world.Path3DChecker；作为 Server 字段复用，避免 AI 每帧
+// 寻路为闭包产生一次堆分配。调用方必须持有 entityMu（或单线程测试独占）。
+type mobPathCheck struct {
+	s    *Server
+	w    *world.World
+	kind mobKind
+	mode mobPathMode
+}
+
+func (c *mobPathCheck) Passable(x, y, z int) bool {
+	switch c.mode {
+	case mobPathModeGround3D:
+		return c.s.mobGround3DPassable(c.w, c.kind, x, y, z)
+	case mobPathModeWater:
+		return c.s.waterBodyAt(c.w, float64(x)+0.5, float64(y), float64(z)+0.5)
+	case mobPathModeFlying:
+		return c.s.mobFlyingNodeClear(c.w, x, y, z, c.kind)
+	case mobPathModeAllay:
+		return c.s.mobNodeClear(c.w, x, y, z, c.kind)
+	default:
+		return false
+	}
+}
+
+// withPathCheck 设置复用的寻路检查器并返回接口视图（不逃逸分配）。
+func (s *Server) withPathCheck(w *world.World, kind mobKind, mode mobPathMode) world.Path3DChecker {
+	s.pathCheck = mobPathCheck{s: s, w: w, kind: kind, mode: mode}
+	return &s.pathCheck
+}
+
+// planMobPath3D 以 m.PathBuf 作为目标切片复用容量执行三维 A*；找到路径时
+// 写入 m.Path 并清空 PathBuf 所有权。调用方必须持有 entityMu。
+func (s *Server) planMobPath3D(m *mob, checker world.Path3DChecker, from, goal world.PathNode, limits world.Path3DLimits) []world.PathNode {
+	path := world.FindPath3DCheckerInto(checker, from, goal, limits, m.PathBuf)
+	if len(path) > 0 {
+		m.Path = path
+		m.PathBuf = nil
+	} else if path != nil {
+		m.PathBuf = path[:0]
+	}
+	return path
+}

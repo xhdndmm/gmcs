@@ -38,16 +38,29 @@ func (s *Server) nearestPiglinHuntPreyLocked(source *mob) *mob {
 	if source == nil || source.Dead || source.Baby || !piglinHunts(source.Kind) {
 		return nil
 	}
-	bestDistance := sourceFollowRange(source)
+	idx := s.ensureMobQueryIndexLocked()
+	var candidates []*mob
+	if idx != nil && int(mobHoglin) < len(idx.kindBuckets) {
+		candidates = idx.kindBuckets[mobHoglin]
+	} else {
+		for _, candidate := range s.mobs {
+			if candidate != nil && candidate.Kind == mobHoglin {
+				candidates = append(candidates, candidate)
+			}
+		}
+	}
+	follow := sourceFollowRange(source)
+	bestDistanceSq := follow * follow
 	var best *mob
-	for _, candidate := range s.mobs {
-		if candidate == nil || candidate == source || candidate.Dead ||
-			candidate.Dim != source.Dim || candidate.Kind != mobHoglin {
+	for _, candidate := range candidates {
+		if candidate == source || candidate.Dead || candidate.Dim != source.Dim ||
+			candidate.Kind != mobHoglin || !s.mobQueryStillPresentLocked(candidate) {
 			continue
 		}
-		distance := math.Hypot(candidate.X-source.X, candidate.Z-source.Z)
-		if distance <= bestDistance {
-			best, bestDistance = candidate, distance
+		dx, dz := candidate.X-source.X, candidate.Z-source.Z
+		distanceSq := dx*dx + dz*dz
+		if distanceSq <= bestDistanceSq {
+			best, bestDistanceSq = candidate, distanceSq
 		}
 	}
 	return best

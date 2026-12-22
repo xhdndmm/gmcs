@@ -60,11 +60,28 @@ func (s *Server) jukeboxPlayingNear(dim world.Dimension, x, y, z float64, radius
 		return false
 	}
 	centerX, centerY, centerZ := int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))
-	for dx := -radius; dx <= radius; dx++ {
-		for dy := -radius; dy <= radius; dy++ {
+	// 按 7×7 列批量读取（每列一次 LoadedColumn），替代 343 次逐格
+	// BlockAtNoLoad；半径固定为 3，栈上缓冲避免分配。
+	var column [2*mobDanceMusicRadius + 1]uint16
+	if radius != mobDanceMusicRadius {
+		buf := make([]uint16, 2*radius+1)
+		for dx := -radius; dx <= radius; dx++ {
 			for dz := -radius; dz <= radius; dz++ {
-				state := w.BlockAtNoLoad(centerX+dx, centerY+dy, centerZ+dz)
-				if state == playing {
+				n := w.LoadedColumn(centerX+dx, centerY-radius, centerY+radius, centerZ+dz, buf)
+				for i := 0; i < n; i++ {
+					if buf[i] == playing {
+						return true
+					}
+				}
+			}
+		}
+		return false
+	}
+	for dx := -radius; dx <= radius; dx++ {
+		for dz := -radius; dz <= radius; dz++ {
+			n := w.LoadedColumn(centerX+dx, centerY-radius, centerY+radius, centerZ+dz, column[:])
+			for i := 0; i < n; i++ {
+				if column[i] == playing {
 					return true
 				}
 			}

@@ -150,7 +150,22 @@ func (s *Server) tickMobFreeze(w *world.World, m *mob) (mobEnvironment, bool) {
 		return mobEnvironment{}, false
 	}
 	blocks := environmentInBox(w, mobBox(m.X, m.Y, m.Z))
-	inWaterCauldron := standingWaterCauldron(w, m.X, m.Y, m.Z)
+	_, inWaterCauldron := standingCauldrons(w, m.X, m.Y, m.Z)
+	return s.tickMobFreezeWithBlocks(w, m, blocks, inWaterCauldron)
+}
+
+// tickMobFreezeWithBlocks 使用 tickMobEnvironment 已扫描的环境方块结果，避免
+// 每只生物每 tick 重复扫描碰撞盒。
+func (s *Server) tickMobFreezeWithBlocks(w *world.World, m *mob, blocks environmentBlocks, inWaterCauldron bool) (mobEnvironment, bool) {
+	if w == nil || m == nil || m.Dead {
+		return mobEnvironment{}, false
+	}
+	// 绝大多数陆地/水生生物既不在细雪/火/岩浆/水炼药锅，也没有冻结 tick：
+	// 直接清零冷却返回，跳过 canFreeze 的实体类型标签与装备快照检查。
+	if m.TicksFrozen == 0 && !blocks.powderSnow {
+		m.FreezeHurtCooldown = 0
+		return mobEnvironment{}, false
+	}
 	canFreeze := s.mobCanFreeze(m)
 	switch {
 	// 火方块/岩浆/水炼药锅的 CLEAR_FREEZE 优先于进雪累加
@@ -294,8 +309,7 @@ func (s *session) tickEnvironment(server *Server, players []*session) {
 	// 而不是只看脚部与上方一格。
 	blocks := environmentInBox(w, playerBox(x, y, z))
 	inFire, inWater, inLava := blocks.fire, blocks.water, blocks.lava
-	inLavaCauldron := standingLavaCauldron(w, x, y, z)
-	inWaterCauldron := standingWaterCauldron(w, x, y, z)
+	inLavaCauldron, inWaterCauldron := standingCauldrons(w, x, y, z)
 
 	// 岩浆：点燃 15 秒 + 结算岩浆伤害（无敌帧限制频率）。
 	if inLava {
@@ -451,6 +465,10 @@ type environmentBlocks struct {
 	// powderSnowBlocks 是盒内细雪方块的数量：原版 checkInsideBlocks 对每个
 	// 重叠方块应用一次 InsideBlockEffectType.FREEZE，冻结 tick 按数量累加。
 	powderSnowBlocks int
+	// sweetBerry/sweetBerryAge 是由同一次碰撞盒扫描顺带得到的甜浆果丛
+	// 判定，供 tickMobSweetBerry 复用，避免每 tick 再扫描一次同一碰撞盒。
+	sweetBerry    bool
+	sweetBerryAge int
 }
 
 // environmentInBox 扫描实体盒覆盖的方块，报告是否包含火/灵魂火、
@@ -490,6 +508,12 @@ func environmentInBox(w *world.World, box world.Box) environmentBlocks {
 					case kind&registry.StateKindPowderSnow != 0:
 						blocks.powderSnow = true
 						blocks.powderSnowBlocks++
+					}
+					if isSweetBerryBushState(buf[i]) {
+						blocks.sweetBerry = true
+						if age, ok := registry.BlockStateAge(buf[i]); ok && age > blocks.sweetBerryAge {
+							blocks.sweetBerryAge = age
+						}
 					}
 				}
 			}

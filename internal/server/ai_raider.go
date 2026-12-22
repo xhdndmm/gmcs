@@ -70,16 +70,29 @@ func (s *Server) nearestRaiderPreyLocked(source *mob) *mob {
 	if source == nil || source.Dead || !mobRaiderKind(source.Kind) || source.Kind == mobWitch {
 		return nil
 	}
-	bestDistance := sourceFollowRange(source)
+	idx := s.ensureMobQueryIndexLocked()
+	var candidates []*mob
+	if idx != nil {
+		candidates = idx.raiderPrey
+	} else {
+		for _, candidate := range s.mobs {
+			if candidate != nil && raiderPreyKind(candidate.Kind) {
+				candidates = append(candidates, candidate)
+			}
+		}
+	}
+	follow := sourceFollowRange(source)
+	bestDistanceSq := follow * follow
 	var best *mob
-	for _, candidate := range s.mobs {
-		if candidate == nil || candidate == source || candidate.Dead ||
-			candidate.Dim != source.Dim || !raiderPreyKind(candidate.Kind) {
+	for _, candidate := range candidates {
+		if candidate == source || candidate.Dead || candidate.Dim != source.Dim ||
+			!raiderPreyKind(candidate.Kind) || !s.mobQueryStillPresentLocked(candidate) {
 			continue
 		}
-		distance := math.Hypot(candidate.X-source.X, candidate.Z-source.Z)
-		if distance <= bestDistance {
-			best, bestDistance = candidate, distance
+		dx, dz := candidate.X-source.X, candidate.Z-source.Z
+		distanceSq := dx*dx + dz*dz
+		if distanceSq <= bestDistanceSq {
+			best, bestDistanceSq = candidate, distanceSq
 		}
 	}
 	return best

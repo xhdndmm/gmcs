@@ -4,7 +4,10 @@
 
 package world
 
-import "math"
+import (
+	"math"
+	"sync"
+)
 
 // 三维 A* 寻路（水生/飞行生物使用）。
 //
@@ -14,6 +17,17 @@ import "math"
 
 // Path3DGrid 报告脚部节点 (x,y,z) 是否可通行。
 type Path3DGrid func(x, y, z int) bool
+
+// Path3DChecker 是避免闭包分配的三维网格接口。AI 热路径把查询上下文
+// 放在可复用的 Server 字段里实现该接口，避免每次寻路把闭包转成函数值
+// 逃逸到堆上（此前每个水生/飞行生物每次 A* 产生 1 次 alloc）。
+type Path3DChecker interface {
+	Passable(x, y, z int) bool
+}
+
+type path3DCheckerFunc Path3DGrid
+
+func (f path3DCheckerFunc) Passable(x, y, z int) bool { return f(x, y, z) }
 
 // Path3DLimits 限制一次三维寻路。
 type Path3DLimits struct {
@@ -104,9 +118,33 @@ func path3DHeuristic(n, goal PathNode) float64 {
 	return math.Sqrt(dx*dx + dy*dy + dz*dz)
 }
 
+type path3DScratch struct {
+	infos map[PathNode]path3DInfo
+	heap  path3DHeap
+}
+
+var path3DScratchPool = sync.Pool{New: func() any { return &path3DScratch{} }}
+
 // FindPath3D 在三维网格上执行 A*。返回不含起点的节点序列；起点已到达
 // 返回非 nil 空序列；无路径/超限返回 nil。
 func FindPath3D(grid Path3DGrid, from, goal PathNode, limits Path3DLimits) []PathNode {
+	return FindPath3DInto(grid, from, goal, limits, nil)
+}
+
+// FindPath3DInto 与 FindPath3D 相同，但把结果写入调用方提供的 dst 切片
+// 的复用容量中，并把 A* 的开放表/堆放入进程级 sync.Pool 复用，用于 AI
+// 每 tick 寻路热路径（避免每次寻路分配 map/堆/路径切片）。
+func FindPath3DInto(grid Path3DGrid, from, goal PathNode, limits Path3DLimits, dst []PathNode) []PathNode {
+	return findPath3DInto(path3DCheckerFunc(grid), from, goal, limits, dst)
+}
+
+// FindPath3DCheckerInto 使用 Path3DChecker 接口执行三维 A*，行为与
+// FindPath3DInto 相同但不产生闭包分配。
+func FindPath3DCheckerInto(grid Path3DChecker, from, goal PathNode, limits Path3DLimits, dst []PathNode) []PathNode {
+	return findPath3DInto(grid, from, goal, limits, dst)
+}
+
+func findPath3DInto(grid interface{ Passable(x, y, z int) bool }, from, goal PathNode, limits Path3DLimits, dst []PathNode) []PathNode {
 	if limits.MaxNodes <= 0 {
 		limits.MaxNodes = 768
 	}
@@ -122,18 +160,29 @@ func FindPath3D(grid Path3DGrid, from, goal PathNode, limits Path3DLimits) []Pat
 	if path3DChebyshev(from, goal) > limits.MaxRange {
 		return nil
 	}
-	if !grid(from.X, from.Y, from.Z) || !grid(goal.X, goal.Y, goal.Z) {
+	if !grid.Passable(from.X, from.Y, from.Z) || !grid.Passable(goal.X, goal.Y, goal.Z) {
 		return nil
 	}
 	if path3DArrived(from, goal) {
-		return []PathNode{}
+		if dst == nil {
+			return []PathNode{}
+		}
+		return dst[:0]
 	}
-	infos := make(map[PathNode]path3DInfo, limits.MaxNodes)
+	scratch := path3DScratchPool.Get().(*path3DScratch)
+	infos := scratch.infos
+	if infos == nil {
+		infos = make(map[PathNode]path3DInfo, limits.MaxNodes)
+	} else {
+		clear(infos)
+	}
+	heap := scratch.heap[:0]
 	infos[from] = path3DInfo{parent: from, g: 0}
-	heap := make(path3DHeap, 0, 128)
 	heap.push(path3DItem{node: from, f: path3DHeuristic(from, goal)})
 	closedCount := 0
+	var result []PathNode
 
+search:
 	for len(heap) > 0 {
 		item := heap.pop()
 		info, ok := infos[item.node]
@@ -141,20 +190,24 @@ func FindPath3D(grid Path3DGrid, from, goal PathNode, limits Path3DLimits) []Pat
 			continue // 懒删除
 		}
 		if path3DArrived(item.node, goal) {
-			var reversed []PathNode
+			out := dst[:0]
 			for node := item.node; node != from; node = infos[node].parent {
-				reversed = append(reversed, node)
+				out = append(out, node)
 			}
-			for i, j := 0, len(reversed)-1; i < j; i, j = i+1, j-1 {
-				reversed[i], reversed[j] = reversed[j], reversed[i]
+			for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+				out[i], out[j] = out[j], out[i]
 			}
-			return reversed
+			if out == nil {
+				out = []PathNode{}
+			}
+			result = out
+			break search
 		}
 		info.closed = true
 		infos[item.node] = info
 		closedCount++
 		if closedCount > limits.MaxNodes {
-			return nil
+			break search
 		}
 		for dy := -1; dy <= 1; dy++ {
 			if dy != 0 && !limits.AllowVertical {
@@ -169,7 +222,7 @@ func FindPath3D(grid Path3DGrid, from, goal PathNode, limits Path3DLimits) []Pat
 					if dy > limits.MaxStepUp || dy < -limits.MaxFall {
 						continue
 					}
-					if !grid(next.X, next.Y, next.Z) {
+					if !grid.Passable(next.X, next.Y, next.Z) {
 						continue
 					}
 					if existing, seen := infos[next]; seen && existing.closed {
@@ -186,5 +239,8 @@ func FindPath3D(grid Path3DGrid, from, goal PathNode, limits Path3DLimits) []Pat
 			}
 		}
 	}
-	return nil
+	scratch.infos = infos
+	scratch.heap = heap
+	path3DScratchPool.Put(scratch)
+	return result
 }

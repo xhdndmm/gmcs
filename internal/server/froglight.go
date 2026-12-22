@@ -102,16 +102,28 @@ func (s *Server) tickFrogEat(frog *mob, drops *[]pendingFroglight, removals *[]i
 	if s.worldFor(frog.Dim) == nil {
 		return
 	}
+	idx := s.ensureMobQueryIndexLocked()
+	var candidates []*mob
+	if idx != nil {
+		candidates = idx.frogPrey
+	} else {
+		for _, other := range s.mobs {
+			if other != nil && (other.Kind == mobSlime || other.Kind == mobMagmaCube) {
+				candidates = append(candidates, other)
+			}
+		}
+	}
 	var target *mob
-	best := 3.0
-	for _, other := range s.mobs {
+	bestSq := 3.0 * 3.0
+	for _, other := range candidates {
 		if other == nil || other == frog || other.Dead || other.Dim != frog.Dim || other.Size != 1 ||
-			(other.Kind != mobSlime && other.Kind != mobMagmaCube) {
+			(other.Kind != mobSlime && other.Kind != mobMagmaCube) || !s.mobQueryStillPresentLocked(other) {
 			continue
 		}
-		dist := math.Hypot(other.X-frog.X, other.Z-frog.Z)
-		if dist <= best {
-			best, target = dist, other
+		dx, dz := other.X-frog.X, other.Z-frog.Z
+		distSq := dx*dx + dz*dz
+		if distSq <= bestSq {
+			bestSq, target = distSq, other
 		}
 	}
 	if target == nil {

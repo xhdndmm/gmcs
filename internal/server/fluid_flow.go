@@ -158,6 +158,12 @@ func fluidSurfaceHeight(w *world.World, x, y, z int) float64 {
 	if !ok {
 		return 0
 	}
+	return fluidSurfaceHeightWithInfo(w, x, y, z, info)
+}
+
+// fluidSurfaceHeightWithInfo 使用调用方已解析的当前方块流体信息，避免重复
+// 读取当前方块。
+func fluidSurfaceHeightWithInfo(w *world.World, x, y, z int, info fluidInfo) float64 {
 	if _, ok := world.SectionIndex(y + 1); ok {
 		if above, aboveOK := fluidInfoForFlow(w.BlockAtNoLoad(x, y+1, z)); aboveOK && above.name == info.name {
 			return 1.0
@@ -179,7 +185,7 @@ func fluidTopAboveBox(w *world.World, bx, by, bz int, minY float64, name string)
 	if !ok || info.name != name {
 		return 0, false
 	}
-	height := float64(by) + fluidSurfaceHeight(w, bx, by, bz) - minY
+	height := float64(by) + fluidSurfaceHeightWithInfo(w, bx, by, bz, info) - minY
 	if height <= 0 {
 		return 0, false
 	}
@@ -203,7 +209,17 @@ func fluidHeightForBox(w *world.World, box world.Box, name string) float64 {
 		}
 		for bx := int(math.Floor(box.MinX)); bx <= x1; bx++ {
 			for bz := int(math.Floor(box.MinZ)); bz <= z1; bz++ {
-				if height, ok := fluidTopAboveBox(w, bx, by, bz, box.MinY, name); ok && height > maxHeight {
+				state := w.BlockAtNoLoad(bx, by, bz)
+				kind := registry.StateKindOf(state)
+				if kind&(registry.StateKindWater|registry.StateKindLava|registry.StateKindWaterlogged) == 0 {
+					continue
+				}
+				info, ok := fluidInfoForFlowWithKind(state, kind)
+				if !ok || info.name != name {
+					continue
+				}
+				height := float64(by) + fluidSurfaceHeightWithInfo(w, bx, by, bz, info) - box.MinY
+				if height > maxHeight {
 					maxHeight = height
 				}
 			}

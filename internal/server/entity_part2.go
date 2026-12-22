@@ -391,27 +391,36 @@ func mobSupportingState(state uint16) bool {
 // 逐格为空气（打开的门/栅栏门没有碰撞，视为空气）。
 // 用于地表 A* 失败时尝试洞穴/多层地形。
 func (s *Server) mobGround3DGrid(w *world.World, kind mobKind) world.Path3DGrid {
-	height := mobBodyHeight(kind)
 	return func(x, y, z int) bool {
-		if y <= world.WorldMinY || y >= world.WorldMinY+world.WorldHeight-1 {
-			return false
-		}
-		if !mobSupportingState(w.BlockAtNoLoad(x, y-1, z)) {
-			return false
-		}
-		for bodyY := y; bodyY < y+height; bodyY++ {
-			state := w.BlockAtNoLoad(x, bodyY, z)
-			if s.isAirState(state) {
-				continue
-			}
-			// 原版碰撞形状为空的可开合方块同样可以穿过。
-			if name, ok := s.blockNameOf(state); ok && s.mobOpenablePassable(name, state) {
-				continue
-			}
-			return false
-		}
-		return true
+		return s.mobGround3DPassable(w, kind, x, y, z)
 	}
+}
+
+// mobGround3DPassable 是 mobGround3DGrid 节点的无闭包实现，供复用的
+// mobPathCheck 调用。
+func (s *Server) mobGround3DPassable(w *world.World, kind mobKind, x, y, z int) bool {
+	if w == nil {
+		return false
+	}
+	height := mobBodyHeight(kind)
+	if y <= world.WorldMinY || y >= world.WorldMinY+world.WorldHeight-1 {
+		return false
+	}
+	if !mobSupportingState(w.BlockAtNoLoad(x, y-1, z)) {
+		return false
+	}
+	for bodyY := y; bodyY < y+height; bodyY++ {
+		state := w.BlockAtNoLoad(x, bodyY, z)
+		if s.isAirState(state) {
+			continue
+		}
+		// 原版碰撞形状为空的可开合方块同样可以穿过。
+		if name, ok := s.blockNameOf(state); ok && s.mobOpenablePassable(name, state) {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 // navigateMob 让生物朝目标位置移动一步：开阔地形直接直线移动（与旧行为
@@ -426,22 +435,22 @@ func (s *Server) navigateMob(w *world.World, m *mob, targetX, targetY, targetZ, 
 	// 推进上一次次开门后的关门倒计时（离开门或超时把门关回去）。
 	s.advanceMobDoorClose(w, m)
 	// 1) 沿活动路径前进；目标移动超过 2 格或路径走完/失效时丢弃。
-	if m.Path != nil {
+	if len(m.Path) > 0 {
 		if math.Abs(m.PathGoalX-targetX) > 2 || math.Abs(m.PathGoalZ-targetZ) > 2 {
-			m.Path = nil
+			m.clearPath()
 			m.PathStep = 0
 			m.Path3D = false
 		} else if m.Path3D {
 			if s.followMobPath3D(w, m, speed) {
 				return true
 			}
-			m.Path = nil
+			m.clearPath()
 			m.PathStep = 0
 			m.Path3D = false
 		} else if s.followMobPath(w, m, speed) {
 			return true
 		} else {
-			m.Path = nil
+			m.clearPath()
 			m.PathStep = 0
 		}
 	}
@@ -468,12 +477,12 @@ func (s *Server) navigateMob(w *world.World, m *mob, targetX, targetY, targetZ, 
 		limits3D.MaxRange = 32
 		limits3D.MaxStepUp = 1
 		limits3D.MaxFall = 3
-		m.Path = world.FindPath3D(s.mobGround3DGrid(w, m.Kind), from, goal, limits3D)
+		m.Path = s.planMobPath3D(m, s.withPathCheck(w, m.Kind, mobPathModeGround3D), from, goal, limits3D)
 		m.PathStep = 0
 		m.Path3D = len(m.Path) > 0
 	}
 	if len(m.Path) == 0 {
-		m.Path = nil
+		m.clearPath()
 		return false
 	}
 	m.PathGoalX, m.PathGoalZ = targetX, targetZ
@@ -655,7 +664,7 @@ func (s *Server) trySideStep(w *world.World, m *mob) bool {
 			continue
 		}
 		m.Yaw = float32(math.Atan2(-offset[0], offset[1]) * 180 / math.Pi)
-		m.Path = nil
+		m.clearPath()
 		m.PathStep = 0
 		m.Path3D = false
 		m.PathCooldown = 0
@@ -704,7 +713,7 @@ func (s *Server) followMobPath3D(w *world.World, m *mob, speed float64) bool {
 		switch {
 		case stats.aquatic:
 			if !s.waterBodyAt(w, nx, ny, nz) {
-				m.Path = nil
+				m.clearPath()
 				m.PathStep = 0
 				m.Path3D = false
 				return false
@@ -712,7 +721,7 @@ func (s *Server) followMobPath3D(w *world.World, m *mob, speed float64) bool {
 			m.X, m.Y, m.Z = nx, ny, nz
 		case stats.flying:
 			if !s.isAirState(w.BlockAtNoLoad(int(math.Floor(nx)), int(math.Floor(ny)), int(math.Floor(nz)))) {
-				m.Path = nil
+				m.clearPath()
 				m.PathStep = 0
 				m.Path3D = false
 				return false
@@ -720,13 +729,13 @@ func (s *Server) followMobPath3D(w *world.World, m *mob, speed float64) bool {
 			m.X, m.Y, m.Z = nx, ny, nz
 		default:
 			if !s.tryMoveMob(w, m, centerX, centerZ) {
-				m.Path = nil
+				m.clearPath()
 				m.PathStep = 0
 				m.Path3D = false
 				return false
 			}
 			if math.Abs(m.Y-centerY) > 1.1 {
-				m.Path = nil
+				m.clearPath()
 				m.PathStep = 0
 				m.Path3D = false
 				return false
@@ -747,7 +756,7 @@ func (s *Server) swimMob(w *world.World, m *mob, speed float64) bool {
 			m.SwimTicks--
 			return true
 		}
-		m.Path = nil
+		m.clearPath()
 		m.PathStep = 0
 		m.Path3D = false
 	}
@@ -772,15 +781,13 @@ func (s *Server) swimMob(w *world.World, m *mob, speed float64) bool {
 		}
 		// 新目标：尝试三维水体寻路，绕开海底/岸线；失败时回退到直线游动。
 		if s.waterBodyAt(w, m.WanderX, m.WanderY, m.WanderZ) {
-			grid := func(x, y, z int) bool {
-				return s.waterBodyAt(w, float64(x)+0.5, float64(y), float64(z)+0.5)
-			}
+			grid := s.withPathCheck(w, m.Kind, mobPathModeWater)
 			from := world.PathNode{X: int(math.Floor(m.X)), Y: int(math.Floor(m.Y)), Z: int(math.Floor(m.Z))}
 			goal := world.PathNode{X: int(math.Floor(m.WanderX)), Y: int(math.Floor(m.WanderY)), Z: int(math.Floor(m.WanderZ))}
 			limits := world.DefaultPath3DLimits()
 			limits.MaxNodes = 256
 			limits.MaxRange = 16
-			if path := world.FindPath3D(grid, from, goal, limits); len(path) > 0 {
+			if path := s.planMobPath3D(m, grid, from, goal, limits); len(path) > 0 {
 				m.Path = path
 				m.PathStep = 0
 				m.Path3D = true

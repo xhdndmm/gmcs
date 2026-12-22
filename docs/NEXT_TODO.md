@@ -632,12 +632,21 @@
 
 #### E2. AI/实体 tick 性能
 
-- [ ] 基于 benchmark/profile 推进 AI 目标选择与寻路分区/并行。
-- [ ] 继续减少 per-mob map/闭包/临时分配。
-- [ ] 批处理实体环境/目标/路径更新，避免单线程 tick 阻塞。
-- [ ] 保持 race 测试与行为 trace 一致。
+- [~] 基于 benchmark/profile 推进 AI 目标选择与寻路分区/并行：2026-12-22
+      已按 profile 优化目标/猎物扫描（每 tick 复用的 `mobQueryIndex`，消除
+      O(N²) 全表扫描）、环境方块扫描复用、流体状态表、海龟蛋/唱片机列读取、
+      三维 A* scratch 池 + 无闭包 checker + 路径缓冲复用；跨生物 AI 分区/并行
+      仍未实现（当前仅单 goroutine tick）。
+- [x] 继续减少 per-mob map/闭包/临时分配：128 僵尸 43→22 allocs/op
+      （940→约 300µs/op），128 青蛙 0 allocs 且 1.18ms→约 0.37ms/op；
+      水生/飞行家族 1–3 allocs/op→0，见 `docs/PERFORMANCE.md` 阶段 E2。
+- [~] 批处理实体环境/目标/路径更新，避免单线程 tick 阻塞：同 tick 内环境
+      碰撞盒扫描与目标索引已合并/缓存，路径 A* 表复用；未引入异步/并行分区。
+- [~] 保持 race 测试与行为 trace 一致：AI/neural trace golden 全部通过；
+      race 由 GitHub Actions 最新提交验证（本地 Windows 缺 CGO/gcc）。
 
 **验收**：目标路径有稳定 benchmark 前后数据，alloc/CPU 下降且 trace 不变。
+2026-12-22 前后 3 次中位数见 `docs/PERFORMANCE.md` 阶段 E2；追踪 golden 不变。
 
 #### E3. 内存与稳定性基线
 

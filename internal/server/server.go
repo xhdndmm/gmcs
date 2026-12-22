@@ -298,6 +298,8 @@ type Server struct {
 	tridentTypeID          int32
 	enderPearlTypeID       int32
 	breezeWindChargeTypeID int32
+	// pathCheck 是 AI 三维寻路复用的节点检查上下文（避免每帧闭包分配）。
+	pathCheck              mobPathCheck
 	witherSkullTypeID      int32
 	snowballTypeID         int32
 	eggTypeID              int32

@@ -68,7 +68,7 @@ func (s *Server) tickIronGolemPatrol(w *world.World, m *mob, stats mobStats) (ha
 		distance := math.Hypot(m.WanderX-m.X, m.WanderZ-m.Z)
 		if distance <= ironGolemPatrolArriveRange {
 			m.WanderTicks = 0
-			m.Path = nil
+			m.clearPath()
 			m.PathStep = 0
 			m.IronGolemPatrolWait = s.ironGolemPatrolWaitTicks()
 			return true, false
@@ -76,7 +76,7 @@ func (s *Server) tickIronGolemPatrol(w *world.World, m *mob, stats mobStats) (ha
 		m.WanderTicks--
 		if m.WanderTicks == 0 {
 			// 巡逻点不可达：放弃当前点，短暂停留后重新选点。
-			m.Path = nil
+			m.clearPath()
 			m.PathStep = 0
 			m.IronGolemPatrolWait = s.ironGolemPatrolWaitTicks()
 			return true, false
@@ -96,7 +96,7 @@ func (s *Server) tickIronGolemPatrol(w *world.World, m *mob, stats mobStats) (ha
 		return true, false
 	}
 	// 新目标会替换上一条路径，避免沿旧路径走到上个巡逻点。
-	m.Path = nil
+	m.clearPath()
 	m.PathStep = 0
 	m.WanderX, m.WanderZ = targetX, targetZ
 	m.WanderTicks = ironGolemPatrolTravelTicks

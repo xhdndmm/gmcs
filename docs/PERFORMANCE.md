@@ -4015,3 +4015,79 @@ bash scripts/bench-baseline.sh 1
 注：zlib 首次初始化仍有一次分配，计时受 Windows 抖动影响；本记录仅说明
 移除中间 frame 复制后每包分配字节下降，不声称吞吐提升。E1 的完整 region
 worker、零拷贝队列与 E2 的 AI/寻路分区并行仍待后续 profile 驱动推进。
+
+### 阶段 E2：AI/实体 tick 与寻路分配优化（2026-12-22）
+
+环境：Windows amd64，Intel i5-10210U @ 1.60GHz，Go 1.27.5。对比基线使用
+`git worktree add --detach /tmp/gmcs_e2_before HEAD`（`3a20eb2f`，未包含本轮
+E2 改动）与当前工作区，在同一命令下各跑 3 次取中位数：
+
+```bash
+go test ./internal/server -run '^$' \
+  -bench '^(BenchmarkBrainFamilyMatrix|BenchmarkMobAITick|BenchmarkBrainMobAITick)$' \
+  -benchmem -benchtime=200ms -count=3
+```
+
+profile 定位到的主要热点与对应改动：
+
+- **同类目标/猎物 O(N²) 扫描**：128 僵尸互相扫描猎物、128 青蛙扫描史莱姆
+  导致 `maps.(*Iter).Next` 与 `nearestZombiePreyLocked` 占 CPU 大头。新增
+  `mobQueryIndex`（随 `tickScratch` 跨帧复用、tick 内首次查询时按需构建），
+  预分桶 kind / 僵尸猎物 / 敌对 / 灾厄猎物 / 青蛙猎物；查询仍校验生物仍在
+  `s.mobs` 以避免 tick 中删除的实体被误用；tick 外测试路径退回原扫描。
+  同时把距离比较改为平方距离，并把 `findParentLocked` / `findBreedPartnerLocked`
+  改用同 kind 桶。
+- **环境方块重复扫描**：`tickMobs` 原来每只生物每 tick 分别调用
+  `tickMobEnvironment`、`tickMobFreeze`、`tickMobSweetBerry`，各自扫描同一
+  碰撞盒。现在一次 `environmentInBox` 结果（含甜浆果）在
+  `tickMobEnvironmentWithBlocks` / `tickMobFreezeWithBlocks` /
+  `tickMobSweetBerryWithBlocks` 间复用；末影人传送改变位置时重新扫描。
+  `tickMobFreeze` 增加“无细雪且 ticksFrozen=0”快路径，跳过 `canFreeze` 的
+  标签/装备检查。炼药锅脚部方块改为一次 `standingCauldrons` 同时判定。
+- **流体热路径字符串解析**：`fluidInfoOf` 原来对每个候选方块调用
+  `registry.StateProps` 且 `strconv.Atoi(level)`；新增状态表（水/岩浆
+  source/falling/amount 预计算），`fluidInfoForFlow` 先查 O(1) `StateKindOf`
+  位表；`fluidHeightForBox` 直接读取一次方块状态并复用已解析 fluidInfo，
+  不再在 `fluidTopAboveBox` 里二次读取当前方块。
+- **唱片机跳舞扫描**：`jukeboxPlayingNear` 从 7×7×7=343 次逐格
+  `BlockAtNoLoad` 改为按 7×7 列 `LoadedColumn`（49 次批量读取，栈上缓冲）。
+- **僵尸海龟蛋扫描**：3×3×3 扫描改为 9 列 `LoadedColumn` + 海龟蛋状态 ID
+  区间快速过滤，不再对每个石头/空气做方块名二分查找。
+- **三维 A* 分配**：`world.FindPath3D` 每次寻路分配 map/heap/返回切片，
+  且调用方闭包逃逸。新增 `sync.Pool` 复用的 A* 临时表、
+  `FindPath3DCheckerInto` 接口化节点检查（`mobPathCheck` 复用 Server 字段，
+  不再生成闭包），以及 `mob.PathBuf` 复用路径切片容量（`clearPath` 清空
+  `Path` 但保留底层数组）。水生/飞行/Allay 每 op 的 1–3 次分配降到 0。
+
+前后中位数对比（32 只/家族；热家族与整体基准）：
+
+| Benchmark | 前 ns/op | 后 ns/op | 前 allocs | 后 allocs | 前 B/op | 后 B/op |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `BenchmarkMobAITick`（128 僵尸） | 950,868 | 287,543 | 43 | 22 | 5,471 | 1,773 |
+| `BenchmarkBrainMobAITick`（128 青蛙） | 1,078,550 | 359,795 | 0 | 0 | 198 | 64 |
+| allay | 667,622 | 224,258 | 0 | 0 | 3 | 1 |
+| axolotl | 481,919 | 253,858 | 3 | 0 | 29,117 | 192 |
+| aquatic_squid | 448,412 | 207,268 | 1 | 0 | 16,113 | 113 |
+| fish_cod | 503,738 | 225,909 | 1 | 0 | 12,977 | 128 |
+| frog | 150,326 | 94,805 | 0 | 0 | 7 | 4 |
+| guardian | 438,135 | 197,712 | 2 | 0 | 21,115 | 157 |
+| nautilus | 251,373 | 111,013 | 2 | 0 | 20,704 | 66 |
+| pufferfish | 448,162 | 211,529 | 2 | 0 | 18,863 | 149 |
+| phantom | 193,988 | 141,375 | 3 | 0 | 28,907 | 266 |
+| tadpole | 472,768 | 265,103 | 2 | 0 | 24,139 | 154 |
+| parched | 118,270 | 93,671 | 0 | 0 | 5 | 3 |
+| slime | 123,250 | 74,335 | 2 | 2 | 65 | 61 |
+
+注：
+
+- 表内 B/op 为测试进程（含后台世界保存/初始化）统计，部分 0 alloc/op 的
+  条目仍可能出现几十至两百 B/op 的后台采样噪声；判断逐 op 分配以
+  allocs/op 为准。
+- `BenchmarkMobAITick` 剩余约 22 allocs/op 主要来自 128 僵尸攻击玩家时的
+  `performMobAttack`/音效/协议压缩编码，不在目标选择与寻路路径。
+- `slime` 每 op 仍有 2 次分配来自跳跃音效 `EncodeEntitySoundEffect` 编码。
+- 本轮**未**实现跨生物 AI tick 分区/并行；目标选择、环境扫描与寻路仍由
+  `tickMobs` 单 goroutine 驱动，仅消除了重复扫描、临时表/闭包/路径分配。
+- 行为 trace golden（`TestMobAITrace` / `TestNeutralMobAITrace` /
+  `TestBrainFamilyTraceCoverage`）保持不变；新增 `TestE2FluidStateTableMatchesProperties`、
+  `TestE2MobQueryIndexFallsBackOutsideTick` 守卫预计算表与索引 tick 外回退。

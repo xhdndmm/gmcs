@@ -757,7 +757,7 @@ func (s *Server) teleportCommandEntity(entity commandEntity, dim world.Dimension
 		}
 		m.X, m.Y, m.Z = x, y, z
 		m.Yaw, m.Pitch = yaw, pitch
-		m.Path = nil
+		m.clearPath()
 		m.PathStep = 0
 		s.entityMu.Unlock()
 		packet := protocol.EncodeEntityPositionSync(entity.id, x, y, z, 0, 0, 0, yaw, pitch, true)
