@@ -8,13 +8,14 @@ import (
 	"testing"
 
 	"gmcs/internal/config"
+	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
 
 // TestTeleportNonPlayerAcrossDimensions 验证 /tp 非玩家实体跨维度：
 // 更新 Mob.Dim 与坐标、清空旧维度跟踪并广播移除，旧坐标不再残留。
 func TestTeleportNonPlayerAcrossDimensions(t *testing.T) {
-	instance, _, buffer := newExecuteTestServer(t)
+	instance, player, buffer := newExecuteTestServer(t)
 	zombie := instance.addMob(world.DimensionOverworld, mobZombie, 8.5, 100, 9.5)
 	if zombie == nil {
 		t.Fatal("addMob returned nil")
@@ -29,18 +30,9 @@ func TestTeleportNonPlayerAcrossDimensions(t *testing.T) {
 	instance.entityMu.Unlock()
 	instance.tickEntityTracking([]*session{watcher})
 
-	var cmd commandEntity
-	for _, candidate := range instance.snapshotCommandEntities() {
-		if candidate.kind == commandEntityMob && candidate.id == zombie.ID {
-			cmd = candidate
-			break
-		}
-	}
-	if cmd.kind != commandEntityMob {
-		t.Fatal("未找到 zombie 命令实体快照")
-	}
-	if err := instance.teleportCommandEntity(cmd, world.DimensionNether, 3, 70, 4, 0, 0); err != nil {
-		t.Fatalf("跨维度 tp 报错: %v", err)
+	instance.handleCommand(player, "/execute as @e[type=zombie] in minecraft:the_nether run tp @s 3 70 4")
+	if out := sessionOutputText(t, buffer.Bytes()); out != "" && containsAny(out, "不支持", "不存在", "错误") {
+		t.Fatalf("跨维度 tp 报错: %q", out)
 	}
 	instance.entityMu.Lock()
 	dim, x, y, z := zombie.Dim, zombie.X, zombie.Y, zombie.Z
@@ -54,6 +46,14 @@ func TestTeleportNonPlayerAcrossDimensions(t *testing.T) {
 	}
 	if stillTracked {
 		t.Fatal("跨维度 tp 后旧维度仍保留 zombie 跟踪记录")
+	}
+	// /execute as 非玩家目标后，@s 可在实体命令中解析到该生物。
+	instance.handleCommand(player, "/execute in minecraft:the_nether as @e[type=zombie] run effect give @s minecraft:glowing 10 0 false")
+	instance.entityMu.Lock()
+	glowing := zombie.Effects[registry.MobEffectGlowing].active
+	instance.entityMu.Unlock()
+	if !glowing {
+		t.Fatal("execute as 非玩家实体后 @s 未作用于该生物")
 	}
 }
 
@@ -86,4 +86,15 @@ func TestTeleportCrossDimensionRestrictions(t *testing.T) {
 	if out := sessionOutputText(t, buffer.Bytes()); out == "" {
 		t.Fatal("空实体选择器应给出错误提示")
 	}
+}
+
+func containsAny(text string, needles ...string) bool {
+	for _, needle := range needles {
+		for i := 0; i+len(needle) <= len(text) && len(needle) > 0; i++ {
+			if text[i:i+len(needle)] == needle {
+				return true
+			}
+		}
+	}
+	return false
 }

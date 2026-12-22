@@ -184,12 +184,18 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 					return
 				}
 				for _, entity := range entities {
-					if entity.kind != commandEntityPlayer || entity.player == nil {
-						actor.tryWrite(protocol.EncodeSystemChat("execute as 暂只支持玩家目标"))
-						return
-					}
 					child := ctx
-					child.actor = entity.player
+					if entity.kind == commandEntityPlayer && entity.player != nil {
+						child.actor = entity.player
+						child.source.actorEntity = nil
+					} else {
+						// 非玩家 actor：保留消息执行者为原 actor，把实体快照
+						// 放入 source.actorEntity 供 @s 解析；位置来源同步到
+						// 实体位置（原版 execute as 不改位置，位置仍由
+						// positioned/at 控制；这里只更新 actor 引用）。
+						entityCopy := entity
+						child.source.actorEntity = &entityCopy
+					}
 					child.source.dim = entity.dim
 					next = append(next, child)
 				}

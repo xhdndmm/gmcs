@@ -175,6 +175,10 @@ func (s *Server) resolveCommandEntitiesFrom(sourceSession *session, source comma
 	if text == "" {
 		return nil, fmt.Errorf("缺少目标")
 	}
+	if text == "@s" && source.actorEntity != nil {
+		entity := *source.actorEntity
+		return []commandEntity{entity}, nil
+	}
 	if !strings.HasPrefix(text, "@") {
 		target := s.findJoinedPlayer(text)
 		if target == nil {
