@@ -61,14 +61,16 @@ func f26RedWireConnection(t *testing.T, instance *Server, w *world.World, pos [3
 // f26RedScheduledPriority 返回位置已安排计划刻的优先级（未安排时 fail）。
 func f26RedScheduledPriority(t *testing.T, instance *Server, pos [3]int) int {
 	t.Helper()
-	key := containerKey{dim: world.DimensionOverworld, x: pos[0], y: pos[1], z: pos[2]}
+	base := containerKey{dim: world.DimensionOverworld, x: pos[0], y: pos[1], z: pos[2]}
 	instance.redstoneMu.Lock()
 	defer instance.redstoneMu.Unlock()
-	priority, ok := instance.redstonePriority[key]
-	if !ok {
-		t.Fatalf("(%d,%d,%d) 未安排计划刻", pos[0], pos[1], pos[2])
+	for key, priority := range instance.redstonePriority {
+		if key.containerKey == base {
+			return priority
+		}
 	}
-	return priority
+	t.Fatalf("(%d,%d,%d) 未安排计划刻", pos[0], pos[1], pos[2])
+	return 0
 }
 
 // TestF26RedSignalSourceWireConnects 验证原版信号源集合：光照传感器、探测

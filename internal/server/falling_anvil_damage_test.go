@@ -105,8 +105,10 @@ func TestFallingAnvilSquashesMob(t *testing.T) {
 	if zombie.Dead {
 		t.Fatal("僵尸不应被 10 点铁砧伤害杀死")
 	}
-	if got := instance.testWorld().BlockAt(8, landY, 8); got != anvilState {
-		t.Fatalf("落点方块 = %d, want 铁砧 %d", got, anvilState)
+	// 原版落地存在概率损坏（anvil → chipped_anvil），因此落点允许两种状态。
+	chippedState := registry.BlockStateIDs[chippedAnvilBlockName]
+	if got := instance.testWorld().BlockAt(8, landY, 8); got != anvilState && got != chippedState {
+		t.Fatalf("落点方块 = %d, want 铁砧 %d 或 chipped_anvil %d", got, anvilState, chippedState)
 	}
 	if count := fallingTestBlockCount(instance); count != 0 {
 		t.Fatalf("落地后仍有 %d 个下落实体", count)
@@ -195,5 +197,60 @@ func TestFallingAnvilSquashesPlayer(t *testing.T) {
 	}
 	if count := fallingTestBlockCount(instance); count != 0 {
 		t.Fatalf("落地后仍有 %d 个下落实体", count)
+	}
+}
+
+// TestFallingAnvilDegradeChanceFormula 验证原版概率公式
+// 0.05 + ceil(fallDistance - 1) × 0.05；不足 1 格无损坏机会。
+func TestFallingAnvilDegradeChanceFormula(t *testing.T) {
+	cases := []struct {
+		fall float64
+		want float64
+	}{
+		{0, 0},
+		{1.0, 0},
+		{1.01, 0.10},
+		{2.5, 0.15},
+		{5.08, 0.30},
+		{20.0, 1.0},
+		{30.0, 1.5},
+	}
+	for _, c := range cases {
+		if got := anvilFallDegradeChance(c.fall); math.Abs(got-c.want) > 1e-9 {
+			t.Fatalf("anvilFallDegradeChance(%v) = %v, want %v", c.fall, got, c.want)
+		}
+	}
+}
+
+// TestFallingAnvilDegradeStatePreservesFacing 验证 anvil → chipped_anvil →
+// damaged_anvil → 破碎（不放置/不掉落）且保留 FACING。
+func TestFallingAnvilDegradeStatePreservesFacing(t *testing.T) {
+	instance := newHopperTestServer(t)
+	anvil, ok := registry.StateWithProps("minecraft:anvil", map[string]string{"facing": "east"})
+	if !ok {
+		t.Fatal("缺少 anvil facing=east 状态")
+	}
+	chipped, ok := registry.StateWithProps(chippedAnvilBlockName, map[string]string{"facing": "east"})
+	if !ok {
+		t.Fatal("缺少 chipped_anvil facing=east 状态")
+	}
+	damaged, ok := registry.StateWithProps(damagedAnvilBlockName, map[string]string{"facing": "east"})
+	if !ok {
+		t.Fatal("缺少 damaged_anvil facing=east 状态")
+	}
+	if got, shatter, ok := instance.degradeFallingAnvilState(anvil); !ok || shatter || got != chipped {
+		t.Fatalf("anvil 损坏结果 = (%d, shatter=%v, ok=%v)，want chipped %d", got, shatter, ok, chipped)
+	}
+	if got, shatter, ok := instance.degradeFallingAnvilState(chipped); !ok || shatter || got != damaged {
+		t.Fatalf("chipped 损坏结果 = (%d, shatter=%v, ok=%v)，want damaged %d", got, shatter, ok, damaged)
+	}
+	if _, shatter, ok := instance.degradeFallingAnvilState(damaged); !ok || !shatter {
+		t.Fatalf("damaged 损坏结果应 shatter，got shatter=%v ok=%v", shatter, ok)
+	}
+	// 高落差概率 >= 1，必触发损坏。
+	f := &fallingBlock{State: anvil, FallDistance: 30}
+	got, shatter, triggered := instance.maybeDegradeFallingAnvil(f)
+	if !triggered || shatter || got != chipped {
+		t.Fatalf("高落差必触发损坏结果 = (%d, shatter=%v, triggered=%v)", got, shatter, triggered)
 	}
 }

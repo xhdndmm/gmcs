@@ -969,7 +969,7 @@ func (s *Server) dropBlockTicksInChunks(dim world.Dimension, unloaded []world.Ch
 	}
 	s.redstoneMu.Lock()
 	for key := range s.redstoneTicks {
-		if inChunk(key) {
+		if inChunk(key.containerKey) {
 			delete(s.redstoneTicks, key)
 			delete(s.redstoneOrder, key)
 			delete(s.redstonePriority, key)
@@ -983,7 +983,7 @@ func (s *Server) dropBlockTicksInChunks(dim world.Dimension, unloaded []world.Ch
 	s.redstoneMu.Unlock()
 	s.fluidMu.Lock()
 	for key := range s.fluidTicks {
-		if inChunk(key) {
+		if inChunk(key.containerKey) {
 			delete(s.fluidTicks, key)
 			delete(s.fluidOrder, key)
 		}

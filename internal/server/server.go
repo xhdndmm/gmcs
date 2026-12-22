@@ -60,6 +60,15 @@ func (l *preAuthLease) release() {
 	})
 }
 
+// scheduledTickKey 是计划刻队列键：位置 + 类型名（方块名或流体名）。
+// 对应原版 LevelChunkTicks 的 ScheduledTick(type,pos) 去重语义：同一位置
+// 可以同时存在不同方块/流体类型的计划刻；换方块后旧类型的计划刻到期时因
+// 类型不匹配而被丢弃，不会误触发新方块。
+type scheduledTickKey struct {
+	containerKey
+	kind string
+}
+
 type Server struct {
 	config  config.Config
 	metrics serverMetrics
@@ -488,10 +497,10 @@ type Server struct {
 	// 容器系统：containerDefs 是方块名 → 容器定义（注册表数据缺失时为空）；
 	// 红石：计划刻表、火把熔断统计与 tick 计数（均受 redstoneMu 保护）。
 	redstoneMu    sync.Mutex
-	redstoneTicks map[containerKey]int
-	redstoneOrder map[containerKey]int64
+	redstoneTicks map[scheduledTickKey]int
+	redstoneOrder map[scheduledTickKey]int64
 	// redstonePriority 对应原版 TickPriority（越小越先执行）。
-	redstonePriority  map[containerKey]int
+	redstonePriority  map[scheduledTickKey]int
 	redstoneSeq       int64
 	torchToggles      map[containerKey][]int64
 	redstoneTickCount int64
@@ -515,10 +524,10 @@ type Server struct {
 
 	// 流体（水/岩浆）计划刻表（受 fluidMu 保护，见 fluids.go）。
 	fluidMu    sync.Mutex
-	fluidTicks map[containerKey]int
+	fluidTicks map[scheduledTickKey]int
 	// fluidOrder/fluidSeq 记录调度顺序，保证同一 tick 到期的流体计划刻
 	// 不依赖 map 遍历顺序（对应 LevelTicks 的 subTickOrder）。
-	fluidOrder map[containerKey]int64
+	fluidOrder map[scheduledTickKey]int64
 	fluidSeq   int64
 
 	// containers 是已打开容器（按维度 + 方块坐标索引），受 containerMu 保护。

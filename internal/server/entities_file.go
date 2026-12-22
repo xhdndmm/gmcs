@@ -60,13 +60,16 @@ type entityFile struct {
 
 // fallingBlockRecord 是一条持久化的下落实体。
 type fallingBlockRecord struct {
-	Block    string  `json:"block"`
-	UUID     string  `json:"uuid"`
-	X        float64 `json:"x"`
-	Y        float64 `json:"y"`
-	Z        float64 `json:"z"`
-	VelY     float64 `json:"velY,omitempty"`
-	AgeTicks int     `json:"age_ticks,omitempty"`
+	Block                 string  `json:"block"`
+	UUID                  string  `json:"uuid"`
+	X                     float64 `json:"x"`
+	Y                     float64 `json:"y"`
+	Z                     float64 `json:"z"`
+	VelY                  float64 `json:"velY,omitempty"`
+	AgeTicks              int     `json:"age_ticks,omitempty"`
+	HurtEntities          bool    `json:"hurt_entities,omitempty"`
+	FallDamagePerDistance float32 `json:"fall_damage_per_distance,omitempty"`
+	FallDamageMax         float32 `json:"fall_damage_max,omitempty"`
 }
 
 // vehicleRecord 是一条持久化的船/矿车。Storage 只对箱子船/箱子矿车有值。
@@ -901,6 +904,9 @@ func (s *Server) saveEntities() error {
 		file.falling = append(file.falling, fallingBlockRecord{
 			Block: name, UUID: hex.EncodeToString(f.UUID[:]),
 			X: f.X, Y: f.Y, Z: f.Z, VelY: f.VelY, AgeTicks: f.Age,
+			HurtEntities:          f.HurtEntities,
+			FallDamagePerDistance: f.FallDamagePerDistance,
+			FallDamageMax:         f.FallDamageMax,
 		})
 	}
 	for _, v := range s.vehicles {
@@ -1754,7 +1760,7 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		restoredDisplays++
 	}
 	for _, record := range file.Falling {
-		if s.fallingTypeID == 0 || !fallingBlockNames[record.Block] {
+		if s.fallingTypeID == 0 || (!fallingBlockNames[record.Block] && record.Block != pointedDripstoneBlockName) {
 			slog.Warn("跳过不支持的下落方块", "block", record.Block)
 			continue
 		}
@@ -1775,8 +1781,11 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		f := &fallingBlock{
 			ID: s.entityIDs.Add(1), UUID: uuid, Dim: dim, State: state,
 			X: record.X, Y: record.Y, Z: record.Z,
-			VelY: storedVelocity(record.VelY),
-			Age:  clampStoredInt(record.AgeTicks, 0, 600),
+			VelY:                  storedVelocity(record.VelY),
+			Age:                   clampStoredInt(record.AgeTicks, 0, 600),
+			HurtEntities:          record.HurtEntities,
+			FallDamagePerDistance: record.FallDamagePerDistance,
+			FallDamageMax:         record.FallDamageMax,
 		}
 		s.fallingBlocks[f.ID] = f
 		restoredFalling++

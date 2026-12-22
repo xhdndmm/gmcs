@@ -89,8 +89,16 @@ func placeDripstoneCauldronSetup(t *testing.T, instance *Server, cauldronState, 
 	return x, floorY + 1, z
 }
 
-// TestFillCauldronFromDripstoneRaisesLevel 验证空锅与水位 1–2 的水锅每次滴水
-// 只增加一级（原版 LayeredCauldronBlock.receiveStalactiteDrip）。
+// advanceCauldronDripTicks 推进指定数量的方块计划刻（测试辅助）。
+func advanceCauldronDripTicks(instance *Server, ticks int) {
+	for i := 0; i < ticks; i++ {
+		instance.tickRedstoneOnce()
+	}
+}
+
+// TestFillCauldronFromDripstoneRaisesLevel 验证空锅与水位 1–2 的水锅在
+// 50 + (tipY - cauldronY) tick 延迟后只增加一级（原版
+// PointedDripstoneBlock 调度 + LayeredCauldronBlock.receiveStalactiteDrip）。
 func TestFillCauldronFromDripstoneRaisesLevel(t *testing.T) {
 	for _, level := range []int{0, 1, 2} {
 		level := level
@@ -104,8 +112,17 @@ func TestFillCauldronFromDripstoneRaisesLevel(t *testing.T) {
 			tip := dripstoneStateForTest(t, pointedDripstoneThicknessTip, true, false)
 			x, tipY, z := placeDripstoneCauldronSetup(t, instance, cauldron, tip, dripstoneWaterSource(t))
 			if !instance.fillCauldronFromDripstone(w, world.DimensionOverworld, x, tipY, z, w.BlockAt(x, tipY, z)) {
-				t.Fatal("有效的滴水石锥结构应填充炼药锅")
+				t.Fatal("有效的滴水石锥结构应调度炼药锅计划刻")
 			}
+			// 原版延迟 = 50 + tipY - cauldronY = 51 tick。
+			if got := w.BlockAt(x, tipY-1, z); got != cauldron {
+				t.Fatalf("调度后未到期即改变炼药锅：state=%d want=%d", got, cauldron)
+			}
+			advanceCauldronDripTicks(instance, 50)
+			if got := w.BlockAt(x, tipY-1, z); got != cauldron {
+				t.Fatalf("第 50 tick 炼药锅提前变化：state=%d want=%d", got, cauldron)
+			}
+			advanceCauldronDripTicks(instance, 1)
 			got, ok := cauldronLevel(w.BlockAt(x, tipY-1, z))
 			if !ok || got != level+1 {
 				t.Fatalf("滴水后水位 = %d (ok=%v), want %d", got, ok, level+1)
@@ -114,7 +131,8 @@ func TestFillCauldronFromDripstoneRaisesLevel(t *testing.T) {
 	}
 }
 
-// TestFillCauldronFromDripstoneFullCauldron 验证满水锅保持不变。
+// TestFillCauldronFromDripstoneFullCauldron 验证满水锅仍会调度计划刻，
+// 但到期后保持满锅状态不变。
 func TestFillCauldronFromDripstoneFullCauldron(t *testing.T) {
 	instance := newHopperTestServer(t)
 	w := instance.testWorld()
@@ -124,9 +142,10 @@ func TestFillCauldronFromDripstoneFullCauldron(t *testing.T) {
 	}
 	tip := dripstoneStateForTest(t, pointedDripstoneThicknessTip, true, false)
 	x, tipY, z := placeDripstoneCauldronSetup(t, instance, full, tip, dripstoneWaterSource(t))
-	if instance.fillCauldronFromDripstone(w, world.DimensionOverworld, x, tipY, z, w.BlockAt(x, tipY, z)) {
-		t.Fatal("满水锅不应再被填充")
+	if !instance.fillCauldronFromDripstone(w, world.DimensionOverworld, x, tipY, z, w.BlockAt(x, tipY, z)) {
+		t.Fatal("满水锅仍应找到炼药锅并调度计划刻")
 	}
+	advanceCauldronDripTicks(instance, 51)
 	if got := w.BlockAt(x, tipY-1, z); got != full {
 		t.Fatalf("满水锅状态被改为 %d, want %d", got, full)
 	}
@@ -199,8 +218,9 @@ func TestFillCauldronFromDripstoneMultiBlockStalactite(t *testing.T) {
 		t.Fatal("搭建多格滴水石锥失败")
 	}
 	if !instance.fillCauldronFromDripstone(w, world.DimensionOverworld, x, floorY+2, z, w.BlockAt(x, floorY+2, z)) {
-		t.Fatal("多格滴水石锥应填充炼药锅")
+		t.Fatal("多格滴水石锥应调度炼药锅计划刻")
 	}
+	advanceCauldronDripTicks(instance, 51)
 	if got, ok := cauldronLevel(w.BlockAt(x, floorY, z)); !ok || got != 1 {
 		t.Fatalf("多格锥体滴水后水位 = %d (ok=%v), want 1", got, ok)
 	}
@@ -283,9 +303,49 @@ func TestPointedDripstoneWaterTransferChance(t *testing.T) {
 		t.Fatalf("被拒绝的 roll 改变了炼药锅：%d, want %d", got, empty)
 	}
 	if !instance.tryPointedDripstoneWaterTransfer(w, key, state, 0.17) {
-		t.Fatal("roll 0.17 应触发水滴转移（阈值 45/256）")
+		t.Fatal("roll 0.17 应调度水滴转移（阈值 45/256）")
 	}
+	if got := w.BlockAt(x, tipY-1, z); got != empty {
+		t.Fatalf("调度后未到期即改变炼药锅：%d, want %d", got, empty)
+	}
+	advanceCauldronDripTicks(instance, 51)
 	if got, ok := cauldronLevel(w.BlockAt(x, tipY-1, z)); !ok || got != 1 {
-		t.Fatalf("通过概率门槛后水位 = %d (ok=%v), want 1", got, ok)
+		t.Fatalf("通过概率门槛并到期后水位 = %d (ok=%v), want 1", got, ok)
+	}
+}
+
+// TestCauldronDripRevalidatesAtScheduledTick 验证计划刻到期时会重新检查
+// 上方锥尖/水源：结构在延迟期间被破坏后不再改变炼药锅。
+func TestCauldronDripRevalidatesAtScheduledTick(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		remove func(t *testing.T, w *world.World, x, floorY, z int)
+	}{
+		{"水源被移除", func(t *testing.T, w *world.World, x, floorY, z int) {
+			w.SetBlock(x, floorY+3, z, world.AirBlock)
+		}},
+		{"锥体被移除", func(t *testing.T, w *world.World, x, floorY, z int) {
+			w.SetBlock(x, floorY+1, z, world.AirBlock)
+		}},
+	} {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			instance := newHopperTestServer(t)
+			w := instance.testWorld()
+			empty, ok := cauldronWaterState(0)
+			if !ok {
+				t.Fatal("缺少空炼药锅状态")
+			}
+			tip := dripstoneStateForTest(t, pointedDripstoneThicknessTip, true, false)
+			x, tipY, z := placeDripstoneCauldronSetup(t, instance, empty, tip, dripstoneWaterSource(t))
+			if !instance.fillCauldronFromDripstone(w, world.DimensionOverworld, x, tipY, z, w.BlockAt(x, tipY, z)) {
+				t.Fatal("应调度炼药锅计划刻")
+			}
+			tc.remove(t, w, x, tipY-1, z)
+			advanceCauldronDripTicks(instance, 51)
+			if got := w.BlockAt(x, tipY-1, z); got != empty {
+				t.Fatalf("结构失效后炼药锅仍被改变：state=%d want=%d", got, empty)
+			}
+		})
 	}
 }

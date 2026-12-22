@@ -412,3 +412,107 @@ func TestShapeExactDecorativeBlocks(t *testing.T) {
 		t.Fatalf("末地烛默认形状 = %v", boxes)
 	}
 }
+
+// TestShapeAllStatesEndRodDripstoneBigDripleaf 锁定末地烛、滴水石锥与大滴水叶
+// 全部状态的碰撞形状（不再是只有默认状态精确/其余无碰撞）。
+//
+// 原版依据（1.21.11 反编译）：
+//   - EndRodBlock/RodBlock（ecl/egi）：按 FACING 轴取 4×4 截面；
+//   - PointedDripstoneBlock（efq）：thickness × vertical_direction 六类形状；
+//   - BigDripleafBlock.getCollisionShape（dzn）：SHAPE_LEAF[TILT]，full 为空。
+func TestShapeAllStatesEndRodDripstoneBigDripleaf(t *testing.T) {
+	// 末地烛：north,east,south,west,up,down 六个连续状态。
+	endRod, ok := BlockStateIDs["minecraft:end_rod"]
+	if !ok {
+		t.Fatal("缺少 minecraft:end_rod")
+	}
+	endRange, ok := BlockStateRangeOf(endRod)
+	if !ok || endRange.Name != "minecraft:end_rod" || endRange.End-endRange.Start != 5 {
+		t.Fatalf("end_rod 状态区间异常：%+v ok=%v", endRange, ok)
+	}
+	endWants := []ShapeBox{
+		{6, 6, 0, 10, 10, 16}, // north
+		{0, 6, 6, 16, 10, 10}, // east
+		{6, 6, 0, 10, 10, 16}, // south
+		{0, 6, 6, 16, 10, 10}, // west
+		{6, 0, 6, 10, 16, 10}, // up
+		{6, 0, 6, 10, 16, 10}, // down
+	}
+	for offset, want := range endWants {
+		boxes := BlockStateShape(endRange.Start + uint16(offset))
+		if len(boxes) != 1 || boxes[0] != want {
+			t.Fatalf("end_rod 状态偏移 %d 形状 = %v, want %v", offset, boxes, want)
+		}
+	}
+
+	// 滴水石锥：thickness(5) × vertical_direction(up/down) × waterlogged。
+	drip, ok := BlockStateIDs["minecraft:pointed_dripstone"]
+	if !ok {
+		t.Fatal("缺少 minecraft:pointed_dripstone")
+	}
+	dripRange, ok := BlockStateRangeOf(drip)
+	if !ok || dripRange.Name != "minecraft:pointed_dripstone" || dripRange.End-dripRange.Start != 19 {
+		t.Fatalf("pointed_dripstone 状态区间异常：%+v ok=%v", dripRange, ok)
+	}
+	for offset := 0; offset < 20; offset++ {
+		thickness := offset / 4
+		stalactite := (offset/2)%2 == 1
+		var want []ShapeBox
+		switch thickness {
+		case 0:
+			want = []ShapeBox{{5, 0, 5, 11, 16, 11}}
+		case 1:
+			if stalactite {
+				want = []ShapeBox{{5, 5, 5, 11, 16, 11}}
+			} else {
+				want = []ShapeBox{{5, 0, 5, 11, 11, 11}}
+			}
+		case 2:
+			want = []ShapeBox{{4, 0, 4, 12, 16, 12}}
+		case 3:
+			want = []ShapeBox{{3, 0, 3, 13, 16, 13}}
+		default:
+			want = []ShapeBox{{2, 0, 2, 14, 16, 14}}
+		}
+		boxes := BlockStateShape(dripRange.Start + uint16(offset))
+		if len(boxes) != len(want) {
+			t.Fatalf("pointed_dripstone 偏移 %d 形状 = %v, want %v", offset, boxes, want)
+		}
+		for i := range want {
+			if boxes[i] != want[i] {
+				t.Fatalf("pointed_dripstone 偏移 %d 形状[%d] = %v, want %v", offset, i, boxes[i], want[i])
+			}
+		}
+	}
+
+	// 大滴水叶：facing(4) × tilt(none,unstable,partial,full) × waterlogged。
+	dripLeaf, ok := BlockStateIDs["minecraft:big_dripleaf"]
+	if !ok {
+		t.Fatal("缺少 minecraft:big_dripleaf")
+	}
+	leafRange, ok := BlockStateRangeOf(dripLeaf)
+	if !ok || leafRange.Name != "minecraft:big_dripleaf" || leafRange.End-leafRange.Start != 31 {
+		t.Fatalf("big_dripleaf 状态区间异常：%+v ok=%v", leafRange, ok)
+	}
+	for offset := 0; offset < 32; offset++ {
+		tilt := (offset % 8) / 2
+		var want []ShapeBox
+		switch tilt {
+		case 2:
+			want = []ShapeBox{{0, 11, 0, 16, 13, 16}}
+		case 3:
+			want = nil
+		default:
+			want = []ShapeBox{{0, 11, 0, 16, 15, 16}}
+		}
+		boxes := BlockStateShape(leafRange.Start + uint16(offset))
+		if len(boxes) != len(want) {
+			t.Fatalf("big_dripleaf 偏移 %d (tilt=%d) 形状 = %v, want %v", offset, tilt, boxes, want)
+		}
+		for i := range want {
+			if boxes[i] != want[i] {
+				t.Fatalf("big_dripleaf 偏移 %d (tilt=%d) 形状[%d] = %v, want %v", offset, tilt, i, boxes[i], want[i])
+			}
+		}
+	}
+}

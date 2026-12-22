@@ -1461,6 +1461,9 @@ func (s *Server) applyBoneMeal(w *world.World, dim world.Dimension, pos [3]int, 
 	if name == bambooBlockName {
 		return s.applyBambooBoneMeal(w, dim, pos, state)
 	}
+	if name == bigDripleafBlockName {
+		return s.applyBigDripleafBoneMeal(w, dim, pos, state)
+	}
 	if name == netherWartBlockName || !isGrowableCropState(state) {
 		return false
 	}

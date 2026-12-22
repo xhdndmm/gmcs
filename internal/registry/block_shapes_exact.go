@@ -128,13 +128,67 @@ func init() {
 		}
 	})
 
-	// 滴水石簇与末地烛的默认状态先按默认属性覆盖（完整属性状态表由
-	// 生成器下次重建时写入；默认状态分别是 UP/TIP 与 UP）。
-	if id, ok := BlockStateIDs["minecraft:pointed_dripstone"]; ok {
-		setStateExactShape(id, []ShapeBox{{5, 0, 5, 11, 11, 11}})
+	// 滴水石锥全状态碰撞形状。1.21.11 PointedDripstoneBlock（反编译 efq）：
+	// SHAPE_TIP_MERGE=(5,0,5,11,16,11)、SHAPE_TIP_UP=(5,0,5,11,11,11)、
+	// SHAPE_TIP_DOWN=(5,5,5,11,16,11)、SHAPE_FRUSTUM=(4,0,4,12,16,12)、
+	// SHAPE_MIDDLE=(3,0,3,13,16,13)、SHAPE_BASE=(2,0,2,14,16,14)。
+	// blocks.json 状态布局为 thickness(5) × vertical_direction(up/down) ×
+	// waterlogged(true/false)，见 precipitation.go 的推导。
+	if def, ok := BlockStateIDs["minecraft:pointed_dripstone"]; ok {
+		if r, ok := BlockStateRangeOf(def); ok && r.Name == "minecraft:pointed_dripstone" && int(r.End-r.Start) == 19 {
+			for id := int(r.Start); id <= int(r.End); id++ {
+				offset := id - int(r.Start)
+				thickness := offset / 4
+				stalactite := (offset/2)%2 == 1
+				setStateExactShape(uint16(id), exactPointedDripstoneBoxes(thickness, stalactite))
+			}
+		}
 	}
-	if id, ok := BlockStateIDs["minecraft:end_rod"]; ok {
-		setStateExactShape(id, []ShapeBox{{6, 0, 6, 10, 16, 10}})
+
+	// 末地烛全状态碰撞形状。1.21.11 RodBlock（反编译 egi）：按 facing 的轴
+	// 取 4×4 截面；FACING 属性顺序为 north,east,south,west,up,down
+	// （BlockStateProperties.FACING），默认状态为 up（区间起点 + 4）。
+	if def, ok := BlockStateIDs["minecraft:end_rod"]; ok {
+		if r, ok := BlockStateRangeOf(def); ok && r.Name == "minecraft:end_rod" && int(r.End-r.Start) == 5 && def == r.Start+4 {
+			for offset := 0; offset < 6; offset++ {
+				var boxes []ShapeBox
+				switch offset {
+				case 0, 2: // north, south
+					boxes = []ShapeBox{{6, 6, 0, 10, 10, 16}}
+				case 1, 3: // east, west
+					boxes = []ShapeBox{{0, 6, 6, 16, 10, 10}}
+				default: // up, down
+					boxes = []ShapeBox{{6, 0, 6, 10, 16, 10}}
+				}
+				setStateExactShape(r.Start+uint16(offset), boxes)
+			}
+		}
+	}
+
+	// 大滴水叶碰撞形状。1.21.11 BigDripleafBlock（反编译 dzn）：
+	// getCollisionShape 取 SHAPE_LEAF[TILT]：none/unstable=(0,11,0,16,15,16)、
+	// partial=(0,11,0,16,13,16)、full=空。blocks.json 状态布局为
+	// facing(4) × tilt(none,unstable,partial,full) × waterlogged(true/false)，
+	// 见 blocks.go 的 bigDripleafRangeOf 推导。
+	if def, ok := BlockStateIDs["minecraft:big_dripleaf"]; ok {
+		if r, ok := BlockStateRangeOf(def); ok && r.Name == "minecraft:big_dripleaf" && int(r.End-r.Start) == 31 {
+			// facing 每组 8 个状态、tilt 每组 2 个状态（waterlogged 最内层）。
+			const bigDripleafFacingStride = 8
+			const bigDripleafTiltStride = 2
+			for id := int(r.Start); id <= int(r.End); id++ {
+				tilt := (id - int(r.Start)) % bigDripleafFacingStride / bigDripleafTiltStride
+				var boxes []ShapeBox
+				switch tilt {
+				case 2: // partial
+					boxes = []ShapeBox{{0, 11, 0, 16, 13, 16}}
+				case 3: // full
+					boxes = nil
+				default: // none, unstable
+					boxes = []ShapeBox{{0, 11, 0, 16, 15, 16}}
+				}
+				setStateExactShape(uint16(id), boxes)
+			}
+		}
 	}
 
 	// 花盆与全部 potted_* 方块共用 FlowerPotBlock.SHAPE。
@@ -175,6 +229,27 @@ func init() {
 			boxes := exactGrindstoneBoxes(faces[i/4], facings[i%4])
 			setStateExactShape(r.Start+uint16(i), boxes)
 		}
+	}
+}
+
+// exactPointedDripstoneBoxes 返回原版 PointedDripstoneBlock 的碰撞形状
+// （1/16 单位）。thickness 序号：0=tip_merge、1=tip、2=frustum、
+// 3=middle、4=base；stalactite 为 vertical_direction=down。
+func exactPointedDripstoneBoxes(thickness int, stalactite bool) []ShapeBox {
+	switch thickness {
+	case 0: // tip_merge
+		return []ShapeBox{{5, 0, 5, 11, 16, 11}}
+	case 1: // tip
+		if stalactite {
+			return []ShapeBox{{5, 5, 5, 11, 16, 11}}
+		}
+		return []ShapeBox{{5, 0, 5, 11, 11, 11}}
+	case 2: // frustum
+		return []ShapeBox{{4, 0, 4, 12, 16, 12}}
+	case 3: // middle
+		return []ShapeBox{{3, 0, 3, 13, 16, 13}}
+	default: // base
+		return []ShapeBox{{2, 0, 2, 14, 16, 14}}
 	}
 }
 

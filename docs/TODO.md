@@ -730,11 +730,19 @@ seed 4321）。174 个片段布局已与官方 NBT 全量一致。复现命令�
       写入 moving_piston 状态、下发移动方块实体（`progress` 2 tick 动画）并在
       动画期间推动实体；测试 `TestPistonAnimationUsesMovingPiston` 与既有活塞套件。
       逐方块形状/真实客户端动画对拍仍未完成（见 C3）。
-- [~] 计划刻优先级与同 tick 结算顺序：红石计划刻按 TickPriority（火把
+- [x] 计划刻优先级与同 tick 结算顺序：红石计划刻按 TickPriority（火把
       EXTREMELY_HIGH、二极管三档、其余 NORMAL）再按调度序号稳定结算；流体
       按独立调度序号稳定结算；新增 `TestC2ScheduledTickPriorityOverridesSubOrder`
       与 `TestC2BlockTicksSettleBeforeFluidTicks` 覆盖同 tick 优先级与
-      红石先于流体的跨类型顺序。原版完整计划刻预算（65536/tick）等边角仍待。
+      红石先于流体的跨类型顺序。方块/流体每类单 tick 预算 65536 已对齐原版
+      `LevelTicks.tick`：超出预算的到期计划刻保留原优先级/顺序到下一 tick
+      （`TestC2BlockTickBudgetPreservesOverflow`、`TestC2FluidTickBudgetPreservesOverflow`）。
+      计划刻队列按“位置 + 方块/流体类型”作为去重键（对齐原版 ScheduledTick
+      type+pos）：同位置不同类型计划刻可共存，换方块后旧类型到期因类型不匹配
+      被丢弃；卸载区块仍清理计划刻。回归：
+      `TestC2ScheduledTickStaleBlockTypeIgnored`、
+      `TestC2ScheduledTicksOfDifferentBlockTypesCoexist`、
+      `TestC2FluidTickTypeMismatchIgnored`。
 - [x] 比较器读取物品展示框 `rotation`（0–7 → 1–8）、绊线与阳光传感器
 - [x] 漏斗与实体容器（箱子矿车/箱子船/漏斗矿车）：漏斗→矿车、矿车→漏斗
       传输与矿车库存持久化已接入。
@@ -1042,28 +1050,60 @@ seed 4321）。174 个片段布局已与官方 NBT 全量一致。复现命令�
       `block_waterlogged_generated.go` 用全量 bitset 与 dry/wet 配对表识别
       10,488 个含水状态；水中放置任意 waterloggable 方块保留
       waterlogged=true，破坏含水方块恢复水源。
-- [~] 计划刻优先级与同 tick 结算顺序：红石已有火把/二极管优先级与稳定
+- [x] 计划刻优先级与同 tick 结算顺序：红石已有火把/二极管优先级与稳定
       排序；流体计划刻按 `fluidOrder/fluidSeq` 稳定结算；跨类型顺序与优先级
       已有回归测试（`TestC2ScheduledTickPriorityOverridesSubOrder`/
-      `TestC2BlockTicksSettleBeforeFluidTicks`），完整预算上限等边角仍待。
+      `TestC2BlockTicksSettleBeforeFluidTicks`），方块与流体各自的
+      65536/tick 预算及溢出保留已由 `TestC2BlockTickBudgetPreservesOverflow`/
+      `TestC2FluidTickBudgetPreservesOverflow` 覆盖；计划刻键包含类型名，
+      同位置不同类型可共存、换方块后旧类型丢弃（`TestC2ScheduledTickStaleBlockTypeIgnored`、
+      `TestC2ScheduledTicksOfDifferentBlockTypesCoexist`、`TestC2FluidTickTypeMismatchIgnored`）。
 - [x] 漏斗与实体容器（漏斗矿车/箱子矿车/箱子船）。
 - [~] 落方块：沙/红沙/砂砾/混凝土粉末/铁砧/龙蛋在放置到空中或上方方块被破坏时会转成
-      `falling_block` 实体并落地/入水结算；已持久化方块/位置/速度/年龄、加入实体跟踪，
-      支撑移除时沿同列向上传播；空气方块更新统一触发上方重力方块；铁砧伤害与画实体仍待。
+      `falling_block` 实体并落地/入水结算；已持久化方块/位置/速度/年龄/受伤参数、加入实体跟踪，
+      支撑移除时沿同列向上传播；空气方块更新统一触发上方重力方块。铁砧落地伤害与
+      概率损坏（anvil→chipped→damaged→破碎不掉落，保留 facing）已接入并覆盖
+      `TestFallingAnvilDegradeChanceFormula`、`TestFallingAnvilDegradeStatePreservesFacing`；
+      坠落石钟乳（按锥体长度设置 hurtEntities）与画实体交互仍待补齐验证。
 - [x] 铜氧化家族：蜜脾打蜡、斧头除蜡/刮氧化、音效与随机氧化：
       随机刻登记已加载/玩家放置的铜方块，按 ChangeOverTimeBlock 的
       3/4096 选中、0.05688889 基础概率与 4 格邻域比例推进；保留台阶/半砖
       朝向、含水等属性，氧化到 oxidized 后注销。回归测试见
       `TestCopperOxidationNames`、`TestCopperApplyOxidationPreservesProperties`。
-- [~] 花盆放入/取出与掉落、蜡烛叠加/点燃/掉落已实现；蘑菇、可可豆、
-      甘蔗、竹子、海龟蛋、滴水石锥等碰撞边界仍待。
+- [x] 花盆放入/取出与掉落、蜡烛叠加/点燃/掉落已实现；末地烛、滴水石锥、
+      大滴水叶全状态碰撞形状按 1.21.11 反编译补齐（`TestShapeAllStatesEndRodDripstoneBigDripleaf`），
+      修复石笋/石钟乳与末地烛非默认状态无碰撞或截面错误；蘑菇、可可豆、
+      甘蔗、竹子沿用原版 noCollission（仅形状判定不参与碰撞）。
 - [~] 甘蔗：支撑/邻水放置校验、随机刻 age 增长、三格高度限制、骨粉
       追加顶格、同层水源被移除后的整列掉落（`TestSugarCaneLosesWater`）
       已接入；掉落表/客户端视觉仍待。
 - [~] 脚手架：下方完整支撑/下方脚手架/水平相邻脚手架放置校验、放置时
   `distance`/`bottom`/`waterlogged` 计算、放置后邻居距离传播，以及支撑
   被移除后的整链掉落已完成；`minecraft:climbable` 标签下的持续上升与
-  支撑移除均有回归测试。大滴水叶、洞穴藤蔓等特殊交互仍待完成。
+  支撑移除均有回归测试。洞穴藤蔓（上方同族/完整底面支撑）与大滴水叶/茎
+  （下方 big_dripleaf/big_dripleaf_stem/big_dripleaf_placeable，茎另需上方
+  茎/叶片）的支撑移除链已按反编译补齐（`TestCaveVinesDropWhenCeilingRemoved`、
+  `TestCaveVinesKeepWhenSturdySlabAbove`、`TestBigDripleafChainDropsWhenGroundRemoved`、
+  `TestBigDripleafStemsDropWhenLeafRemoved`）。滴水石锥支撑判定与坠落石钟乳也已接入：
+  石笋支撑失效 1 tick 后破坏掉落，石钟乳支撑失效 2 tick 后转 falling_block（tip 带
+  hurtEntities），落地 canSurvive 失败则掉落物品（`TestPointedDripstoneStalagmiteDropsWhenSupportRemoved`、
+  `TestPointedDripstoneStalactiteFallsWhenSupportRemoved`、`TestFallingStalactiteDamageUsesHurtFields`）。
+  滴水石锥厚度重算（tip/frustum/middle/base/tip_merge）、随机刻生长/合并、放置
+  朝向与水中 waterlogged、高速弹射物破坏也已按反编译接入；回归：
+  `TestPointedDripstoneThicknessCalculation`、`TestPointedDripstoneThicknessUpdatesOnNeighborChange`、
+  `TestPointedDripstoneGrowthMergesAndGrows`、`TestPointedDripstonePlacementStateAndWaterlogged`、
+  `TestPointedDripstoneBrokenByFastProjectile`；真实客户端视觉仍待。
+- [x] 大滴水叶多阶段倾斜与骨粉：none → unstable(10t) → partial(10t) → full(100t) → none，
+  红石信号立即复位，骨粉把叶转为茎并在上方长出新叶，放置保留 facing/waterlogged；
+  回归：`TestBigDripleafTiltsAfterStandingTicks`、`TestBigDripleafRedstoneSignalResetsTilt`、
+  `TestBigDripleafBoneMealExtendsUpward`；真实客户端倾斜动画/视觉仍待。
+- [x] 容器方块实体重启矩阵：新增 `TestContainerBlockEntitiesPersistAcrossReopen`
+  覆盖保存→关闭世界→重开后箱子、熔炉、酿造台、营火、堆肥桶 level7 计时、
+  漏斗内容/冷却与重开后继续搬运。
+- [~] 炼药锅滴水：已改为原版两阶段（found cauldron 后广播 1504 并调度
+  50 + (tipY - cauldronY) tick 的炼药锅方块计划刻，到期重新验证锥尖/水源后
+  增加水位；满锅仍调度但不改状态）。回归：`TestFillCauldronFromDripstoneRaisesLevel`、
+  `TestCauldronDripRevalidatesAtScheduledTick`；真实客户端粒子/音效仍未验证。
 - [x] 装饰罐 `pot_decorations`（旧称 `pottery_patterns`）组件：合成、放置、
       破坏掉落与区块存档 v18 已接入。
 - [~] 方块实体/物品组件持久化：自定义名、耐久、铁砧惩罚、附魔、纹饰、药水与
@@ -1116,7 +1156,10 @@ seed 4321）。174 个片段布局已与官方 NBT 全量一致。复现命令�
 - [x] 画（`painting`）与物品展示框：画放置/攻击/持久化已有测试；普通
       与发光展示框使用独立实体类型，支持旋转、内容物、攻击掉落和
       entities.json 持久化（`TestGlowItemFramePlacementAndDrop`、
-      `TestItemFramePersistence`）。
+      `TestItemFramePersistence`）；展示框已补支撑/占位复核与爆炸批量摧毁后的
+      画/展示框刷新（`TestItemFrameDropsWhenSupportRemoved`、
+      `TestItemFrameDropsWhenSpaceOccupied`、`TestItemFramePlacementRejectsNonSolidSupport`、
+      `TestExplosionRemovesPaintingsAndFramesWithSupport`）。
 - [~] 钓鱼浮标（`fishing_bobber`）与钓鱼战利品：抛竿/收杆、浮标落水、
       100–599 tick 等待、20–80 tick 靠近与 20–40 tick 咬钩窗口、
       鱼/垃圾/宝藏三类战利品（原版 85/10/5 quality 权重）、经验球、
@@ -2088,9 +2131,10 @@ seed 4321）。174 个片段布局已与官方 NBT 全量一致。复现命令�
   （作为水源参与水位重算/流向/推动）；流体顶面/水位与流动衰减有回归测试，
   真实客户端水面视觉仍待验证。
 - 床已同步 occupied 与实体 Pose 元数据，但完整躺床位置/朝向仍由客户端本地
-  交互表现；花盆/蜡烛/漏斗/堆肥桶/铁砧/砂轮/海龟蛋/滴水石锥/末地烛已按
-  原版常量精确化，蘑菇/可可豆/甘蔗/竹子仍按无碰撞近似；楼梯转角与门铰链侧
-  仍是约定实现，待真实客户端验证。
+  交互表现；花盆/蜡烛/漏斗/堆肥桶/铁砧/砂轮/海龟蛋/末地烛/滴水石锥全部状态、
+  大滴水叶全部状态已按原版常量精确化；蘑菇/可可豆/甘蔗/竹子沿用原版
+  noCollission（无碰撞，仍有形状判定）；楼梯转角与门铰链侧仍是约定实现，
+  待真实客户端验证。
 - 马/狼/羊驼专用 body 装备槽已接入 Set Equipment（马铠/狼铠/羊驼地毯）；
   挽具与完整骑乘装备渲染仍待；猪鞍与马/骆驼基础骑乘已接入；
   物品自定义名/耐久/铁砧惩罚/附魔之外的组件不随槽位完整同步。
@@ -2106,8 +2150,14 @@ seed 4321）。174 个片段布局已与官方 NBT 全量一致。复现命令�
   `TestSugarCaneLosesWater`），脚手架已有整链掉落；甘蔗已覆盖同层水源
   移除，可可豆/睡莲已按附着方向/下方方块掉落，西瓜/南瓜附着茎会随果实
   移除恢复；藤蔓按面更新支撑（`TestVineFacesUpdateWithSupport`），
-  垂滴叶等多面附着方块仍未覆盖。
-  计划刻优先级为近似实现（未逐项对拍）；比较器已读取物品展示框精确 rotation；
+  洞穴藤蔓与大滴水叶/茎的上下支撑链已按反编译补齐
+  （`TestCaveVinesDropWhenCeilingRemoved`、`TestBigDripleafChainDropsWhenGroundRemoved`、
+  `TestBigDripleafStemsDropWhenLeafRemoved`）；滴水石锥支撑/坠落石钟乳已接入
+  （`TestPointedDripstoneStalagmiteDropsWhenSupportRemoved`、
+  `TestPointedDripstoneStalactiteFallsWhenSupportRemoved`）；铁砧落地概率损坏已接入
+  （`TestFallingAnvilDegradeChanceFormula`）。
+  计划刻优先级、65536/tick 预算与按类型键共存/旧类型丢弃已按反编译对齐；
+  比较器已读取物品展示框精确 rotation；
   阳光传感器与绊线电源已接入；
   压力板不参与漏斗/发射器读取容器。
 - 细雪与喷溅水瓶会熄灭实体着火；含水方块不参与燃烧；环境效果只覆盖

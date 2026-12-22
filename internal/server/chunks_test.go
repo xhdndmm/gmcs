@@ -436,11 +436,11 @@ func TestReleaseChunkCachesDropsBlockEntityState(t *testing.T) {
 		furnaces:         make(map[containerKey]*furnaceState),
 		brewings:         make(map[containerKey]*brewingState),
 		composterDue:     make(map[composterKey]int64),
-		redstoneTicks:    make(map[containerKey]int),
-		redstoneOrder:    make(map[containerKey]int64),
-		redstonePriority: make(map[containerKey]int),
+		redstoneTicks:    make(map[scheduledTickKey]int),
+		redstoneOrder:    make(map[scheduledTickKey]int64),
+		redstonePriority: make(map[scheduledTickKey]int),
 		torchToggles:     make(map[containerKey][]int64),
-		fluidTicks:       make(map[containerKey]int),
+		fluidTicks:       make(map[scheduledTickKey]int),
 		containers:       make(map[containerKey]*containerState),
 	}
 	dim := world.DimensionOverworld
@@ -452,16 +452,20 @@ func TestReleaseChunkCachesDropsBlockEntityState(t *testing.T) {
 	instance.brewings[keptKey] = &brewingState{}
 	instance.composterDue[composterKey{dim: dim, x: unloadedKey.x, y: unloadedKey.y, z: unloadedKey.z}] = 1
 	instance.composterDue[composterKey{dim: dim, x: keptKey.x, y: keptKey.y, z: keptKey.z}] = 1
-	instance.redstoneTicks[unloadedKey] = 1
-	instance.redstoneTicks[keptKey] = 1
-	instance.redstoneOrder[unloadedKey] = 1
-	instance.redstoneOrder[keptKey] = 1
-	instance.redstonePriority[unloadedKey] = 1
-	instance.redstonePriority[keptKey] = 1
+	unloadedTickKey := scheduledTickKey{containerKey: unloadedKey, kind: "minecraft:stone"}
+	keptTickKey := scheduledTickKey{containerKey: keptKey, kind: "minecraft:stone"}
+	unloadedFluidKey := scheduledTickKey{containerKey: unloadedKey, kind: waterBlockName}
+	keptFluidKey := scheduledTickKey{containerKey: keptKey, kind: waterBlockName}
+	instance.redstoneTicks[unloadedTickKey] = 1
+	instance.redstoneTicks[keptTickKey] = 1
+	instance.redstoneOrder[unloadedTickKey] = 1
+	instance.redstoneOrder[keptTickKey] = 1
+	instance.redstonePriority[unloadedTickKey] = 1
+	instance.redstonePriority[keptTickKey] = 1
 	instance.torchToggles[unloadedKey] = []int64{1}
 	instance.torchToggles[keptKey] = []int64{1}
-	instance.fluidTicks[unloadedKey] = 1
-	instance.fluidTicks[keptKey] = 1
+	instance.fluidTicks[unloadedFluidKey] = 1
+	instance.fluidTicks[keptFluidKey] = 1
 
 	instance.releaseChunkCaches(dim, []world.ChunkPos{{X: 40, Z: 40}})
 
@@ -474,28 +478,28 @@ func TestReleaseChunkCachesDropsBlockEntityState(t *testing.T) {
 	if _, ok := instance.composterDue[composterKey{dim: dim, x: unloadedKey.x, y: unloadedKey.y, z: unloadedKey.z}]; ok {
 		t.Fatal("已卸载区块的堆肥桶到期项未丢弃")
 	}
-	if _, ok := instance.redstoneTicks[unloadedKey]; ok {
+	if _, ok := instance.redstoneTicks[unloadedTickKey]; ok {
 		t.Fatal("已卸载区块的红石计划刻未丢弃")
 	}
-	if _, ok := instance.redstoneOrder[unloadedKey]; ok {
+	if _, ok := instance.redstoneOrder[unloadedTickKey]; ok {
 		t.Fatal("已卸载区块的红石调度序号未丢弃")
 	}
-	if _, ok := instance.redstonePriority[unloadedKey]; ok {
+	if _, ok := instance.redstonePriority[unloadedTickKey]; ok {
 		t.Fatal("已卸载区块的红石优先级未丢弃")
 	}
 	if _, ok := instance.torchToggles[unloadedKey]; ok {
 		t.Fatal("已卸载区块的火把熔断记录未丢弃")
 	}
-	if _, ok := instance.fluidTicks[unloadedKey]; ok {
+	if _, ok := instance.fluidTicks[unloadedFluidKey]; ok {
 		t.Fatal("已卸载区块的流体计划刻未丢弃")
 	}
 	if _, ok := instance.furnaces[keptKey]; !ok {
 		t.Fatal("其他区块的熔炉状态被误删")
 	}
-	if _, ok := instance.redstoneTicks[keptKey]; !ok {
+	if _, ok := instance.redstoneTicks[keptTickKey]; !ok {
 		t.Fatal("其他区块的红石计划刻被误删")
 	}
-	if _, ok := instance.fluidTicks[keptKey]; !ok {
+	if _, ok := instance.fluidTicks[keptFluidKey]; !ok {
 		t.Fatal("其他区块的流体计划刻被误删")
 	}
 }

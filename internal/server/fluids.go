@@ -255,20 +255,39 @@ func (s *Server) scheduleWorldgenLavaTicks(w *world.World, dim world.Dimension, 
 	}
 }
 
-// scheduleFluidTick 安排位置的流体计划刻；已有计划刻时取更早的延迟
-// （原版 LevelTicks.schedule 对同位置同类计划刻保留更早时间）。
+// scheduledFluidKindAt 返回位置当前流体类型名（water/lava），作为流体计划刻
+// 类型键（对应原版 ScheduledTick<Fluid> 的 type）。
+func (s *Server) scheduledFluidKindAt(dim world.Dimension, pos [3]int) string {
+	w := s.worldFor(dim)
+	if w == nil {
+		return ""
+	}
+	if _, ok := world.SectionIndex(pos[1]); !ok {
+		return ""
+	}
+	if info, ok := fluidInfoOf(w.BlockAtNoLoad(pos[0], pos[1], pos[2])); ok {
+		return info.name
+	}
+	return ""
+}
+
+// scheduleFluidTick 安排位置的流体计划刻；同位置同类型已有计划刻时取更早
+// 延迟（原版 LevelTicks.schedule 语义），不同类型可共存。
 func (s *Server) scheduleFluidTick(dim world.Dimension, pos [3]int, ticks int) {
 	if ticks < 1 {
 		ticks = 1
 	}
+	key := scheduledTickKey{
+		containerKey: containerKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]},
+		kind:         s.scheduledFluidKindAt(dim, pos),
+	}
 	s.fluidMu.Lock()
 	if s.fluidTicks == nil {
-		s.fluidTicks = make(map[containerKey]int)
+		s.fluidTicks = make(map[scheduledTickKey]int)
 	}
 	if s.fluidOrder == nil {
-		s.fluidOrder = make(map[containerKey]int64)
+		s.fluidOrder = make(map[scheduledTickKey]int64)
 	}
-	key := containerKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]}
 	if existing, ok := s.fluidTicks[key]; !ok || ticks < existing {
 		s.fluidTicks[key] = ticks
 		if _, exists := s.fluidOrder[key]; !exists {
@@ -287,7 +306,7 @@ func (s *Server) tickFluids() {
 		return
 	}
 	type scheduledFluid struct {
-		key   containerKey
+		key   scheduledTickKey
 		order int64
 	}
 	var fires []scheduledFluid
@@ -301,7 +320,6 @@ func (s *Server) tickFluids() {
 		}
 		s.fluidTicks[key] = remaining
 	}
-	s.fluidMu.Unlock()
 	// 原版 LevelTicks 同 tick 按 subTickOrder 结算；map 遍历顺序随机，
 	// 必须显式排序，否则相同输入可能产生不同的流体传播结果。
 	sort.SliceStable(fires, func(i, j int) bool {
@@ -318,8 +336,21 @@ func (s *Server) tickFluids() {
 		if a.y != b.y {
 			return a.y < b.y
 		}
-		return a.z < b.z
+		if a.z != b.z {
+			return a.z < b.z
+		}
+		return a.kind < b.kind
 	})
+	if len(fires) > maxScheduledTicksPerTick {
+		// 与方块计划刻相同：超出单 tick 预算的到期流体刻保留到下一 tick，
+		// 保持原调度顺序。
+		for _, fire := range fires[maxScheduledTicksPerTick:] {
+			s.fluidTicks[fire.key] = 1
+			s.fluidOrder[fire.key] = fire.order
+		}
+		fires = fires[:maxScheduledTicksPerTick]
+	}
+	s.fluidMu.Unlock()
 	for _, fire := range fires {
 		s.fireFluidTick(fire.key)
 	}
@@ -333,7 +364,7 @@ func (s *Server) tickFluids() {
 // 流入水的计划刻，但 ServerLevel.tickFluid 用位置上的 FluidState 类型
 // 比较（水源 vs 流动水）后会把该 tick 丢弃；这里同样直接返回，保持
 // 含水方块不变、不扩散。
-func (s *Server) fireFluidTick(key containerKey) {
+func (s *Server) fireFluidTick(key scheduledTickKey) {
 	w := s.worldFor(key.dim)
 	if w == nil {
 		return
@@ -343,7 +374,11 @@ func (s *Server) fireFluidTick(key containerKey) {
 		return
 	}
 	state := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
-	if _, ok := fluidInfoOf(state); !ok {
+	info, ok := fluidInfoOf(state)
+	if !ok {
+		return
+	}
+	if key.kind != "" && info.name != key.kind {
 		return
 	}
 	s.tickFluid(w, key.dim, pos, state)

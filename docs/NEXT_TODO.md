@@ -282,7 +282,45 @@
       新增 `TestC2ScheduledTickPriorityOverridesSubOrder`（同 tick 火把
       EXTREMELY_HIGH 先于 NORMAL 红石灯，先于调度序号）与
       `TestC2BlockTicksSettleBeforeFluidTicks`（对齐原版 ServerLevel 单 tick
-      `blockTicks.tick` 先于 `fluidTicks.tick` 的顺序）。
+      `blockTicks.tick` 先于 `fluidTicks.tick` 的顺序）。方块计划刻与流体计划刻
+      各自执行原版 LevelTicks.tick 的 65536/tick 预算，超出预算的到期计划刻
+      保留原优先级/调度顺序到下一 tick；回归：`TestC2BlockTickBudgetPreservesOverflow`、
+      `TestC2FluidTickBudgetPreservesOverflow`。计划刻队列键补充类型名（对齐原版
+      ScheduledTick type+pos）：同位置不同方块/流体类型计划刻可共存，换方块后旧类型
+      到期因类型不匹配丢弃，流体同理；回归：`TestC2ScheduledTickStaleBlockTypeIgnored`、
+      `TestC2ScheduledTicksOfDifferentBlockTypesCoexist`、`TestC2FluidTickTypeMismatchIgnored`。
+- [x] 特殊方块碰撞与支撑链补齐：末地烛、滴水石锥、大滴水叶全状态碰撞形状按
+      1.21.11 反编译常量写入 `block_shapes_exact.go`（`TestShapeAllStatesEndRodDripstoneBigDripleaf`）；
+      洞穴藤蔓按上方同族藤蔓/完整底面支撑整链移除，大滴水叶按下方
+      big_dripleaf/big_dripleaf_stem/big_dripleaf_placeable、茎按上下两端支撑
+      整链移除（`TestCaveVinesDropWhenCeilingRemoved`、`TestCaveVinesKeepWhenSturdySlabAbove`、
+      `TestBigDripleafChainDropsWhenGroundRemoved`、`TestBigDripleafStemsDropWhenLeafRemoved`、
+      支撑被替换为非空气非支撑方块 `TestSpecialSupportBreaksWhenSupportReplacedByNonSupportBlock`）。
+      滴水石锥支撑/坠落石钟乳按反编译补齐：石笋 1 tick 后破坏掉落、石钟乳 2 tick 后
+      整段转 falling_block（tip/tip_merge 打开 hurtEntities，落地无法存活则掉落物品）；
+      回归：`TestPointedDripstoneStalagmiteDropsWhenSupportRemoved`、
+      `TestPointedDripstoneStalactiteFallsWhenSupportRemoved`、`TestFallingStalactiteDamageUsesHurtFields`。
+      厚度重算、随机刻生长/合并、放置/含水与高速弹射物破坏由
+      `TestPointedDripstoneThicknessCalculation`、`TestPointedDripstoneThicknessUpdatesOnNeighborChange`、
+      `TestPointedDripstoneGrowthMergesAndGrows`、`TestPointedDripstonePlacementStateAndWaterlogged`、
+      `TestPointedDripstoneBrokenByFastProjectile` 覆盖；真实客户端视觉仍未验证。
+- [x] 大滴水叶原版多阶段倾斜：none→unstable(10t)→partial(10t)→full(100t)→none，
+      红石信号复位，骨粉向上延伸，放置保留 facing/waterlogged；回归：
+      `TestBigDripleafTiltsAfterStandingTicks`、`TestBigDripleafRedstoneSignalResetsTilt`、
+      `TestBigDripleafBoneMealExtendsUpward`。
+- [x] 容器持久化矩阵：`TestContainerBlockEntitiesPersistAcrossReopen` 覆盖保存、
+      关闭世界、重新打开后的箱子/熔炉/酿造台/营火/堆肥桶/漏斗恢复与漏斗继续搬运。
+- [x] 画/物品展示框交互边界：展示框支撑移除/占位侵入刷新与爆炸批量摧毁后刷新；
+      回归：`TestItemFrameDropsWhenSupportRemoved`、`TestItemFrameDropsWhenSpaceOccupied`、
+      `TestItemFramePlacementRejectsNonSolidSupport`、`TestExplosionRemovesPaintingsAndFramesWithSupport`。
+- [x] 炼药锅滴水改为计划刻两阶段：找到锅后广播 1504 并调度
+      50 + (tipY - cauldronY) tick 方块计划刻，到期重新验证上方锥尖/水源后
+      增加水位，满锅仍调度但不改状态；回归：`TestFillCauldronFromDripstoneRaisesLevel`、
+      `TestCauldronDripRevalidatesAtScheduledTick`。
+- [x] 铁砧落地伤害补概率损坏：按原版
+      `0.05 + ceil(fallDistance-1) × 0.05` 触发 anvil→chipped_anvil→damaged_anvil→
+      破碎（不放置、不掉落），保留 FACING；回归：`TestFallingAnvilDegradeChanceFormula`、
+      `TestFallingAnvilDegradeStatePreservesFacing`。
 - [x] 物品组件持久化补充 `container` 等容器类组件：
       `TestShulkerComponentPersistsThroughPlayerRecord`、
       `TestShulkerComponentPersistsThroughItemEntity`、
@@ -438,7 +476,9 @@
       物品展示框/发光展示框（旋转/内容物/掉落/持久化）、盔甲架（装备/姿态/
       flags/DisabledSlots/持久化）、display 实体与 interaction 持久化；由既有
       `TestF25Painting*`、`TestItemFramePersistence`、`TestF25ArmorStand*`、
-      `TestDisplay*` 覆盖。客户端视觉仍未验证。
+      `TestDisplay*` 覆盖；展示框支撑/占位与爆炸批量刷新由
+      `TestItemFrameDropsWhenSupportRemoved`、`TestItemFrameDropsWhenSpaceOccupied`、
+      `TestExplosionRemovesPaintingsAndFramesWithSupport` 覆盖。客户端视觉仍未验证。
 - [x] 原版元系统：进度/统计已有 players.json 往返测试；新增 `internal/mcnbt`
       NBT 编解码与 `level.dat`/`scoreboard.dat` 兼容镜像：保存时写入原版
       字段并保留未知字段，JSON 缺失时从原版文件恢复；2026-12-21 新增

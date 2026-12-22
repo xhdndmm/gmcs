@@ -145,7 +145,10 @@ func (s *Server) applyCopperOxidation(w *world.World, key containerKey, next str
 	if !loaded {
 		return false
 	}
-	_, props, _ := registry.StateProps(state)
+	oldName, props, propOK := registry.StateProps(state)
+	if !propOK {
+		oldName, _ = s.blockNameOf(state)
+	}
 	targetState, ok := registry.BlockStateWithProps(next, props)
 	if !ok {
 		targetState = registry.BlockStateIDs[next]
@@ -153,6 +156,9 @@ func (s *Server) applyCopperOxidation(w *world.World, key containerKey, next str
 	if !w.SetBlockLoaded(key.x, key.y, key.z, targetState) {
 		return false
 	}
+	// 铜氧化是同一功能家族的方块状态演化，保留挂起的计划刻（例如避雷针
+	// 雷击后的 powered 复位计时），但把类型键从旧方块名迁到新方块名。
+	s.migrateScheduledBlockTick(key, oldName, next)
 	s.broadcastBlockUpdate(key.dim, key.x, key.y, key.z, int32(targetState))
 	if !isOxidizableCopperState(targetState) {
 		s.unregisterCopperAt(key.dim, key.x, key.y, key.z)

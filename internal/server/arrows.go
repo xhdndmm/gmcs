@@ -560,6 +560,12 @@ type tntArrowIgnite struct {
 	x, y, z int
 }
 
+// dripstoneProjectileBreak 是高速弹射物命中滴水石锥后待破坏的方块位置。
+type dripstoneProjectileBreak struct {
+	dim     world.Dimension
+	x, y, z int
+}
+
 // arrowMove 是一条待广播的投射物位置同步包。
 type arrowMove struct {
 	dim    world.Dimension
@@ -589,6 +595,7 @@ func (s *Server) tickArrows(players []*session) {
 		eggHatches             []eggHatch
 		experienceBottleBreaks []experienceBottleBreak
 		tntArrowIgnites        []tntArrowIgnite
+		dripstoneBreaks        []dripstoneProjectileBreak
 		targetHits             []targetBlockHit
 		groundPickups          []arrowGroundPickup
 		vibrations             []vibrationEvent
@@ -1110,6 +1117,20 @@ func (s *Server) tickArrows(players []*session) {
 					})
 				}
 			}
+			// 原版 PointedDripstoneBlock.onProjectileHit：弹射物速度 > 0.6
+			// 命中时直接破坏锥体并掉落。
+			if hitBlock && !hitMob && !hitPlayer {
+				if speed := math.Sqrt(a.VelX*a.VelX + a.VelY*a.VelY + a.VelZ*a.VelZ); speed > 0.6 {
+					if hit, ok := projectileFirstBlockHit(w, startX, startY, startZ, a.X, a.Y, a.Z); ok {
+						state := w.BlockAtNoLoad(hit.pos[0], hit.pos[1], hit.pos[2])
+						if _, isDripstone := pointedDripstonePropertiesOf(state); isDripstone {
+							dripstoneBreaks = append(dripstoneBreaks, dripstoneProjectileBreak{
+								dim: a.Dim, x: hit.pos[0], y: hit.pos[1], z: hit.pos[2],
+							})
+						}
+					}
+				}
+			}
 			if a.Channeling && (hitMob || hitPlayer || hitBlock) {
 				strikes = append(strikes, lightningStrike{dim: a.Dim, x: a.X, y: a.Y, z: a.Z, ownerID: a.OwnerID})
 			}
@@ -1241,6 +1262,17 @@ func (s *Server) tickArrows(players []*session) {
 	}
 	for _, hit := range targetHits {
 		s.applyTargetHit(hit)
+	}
+	for _, hit := range dripstoneBreaks {
+		w := s.worldFor(hit.dim)
+		if w == nil {
+			continue
+		}
+		state := w.BlockAtNoLoad(hit.x, hit.y, hit.z)
+		if _, ok := pointedDripstonePropertiesOf(state); !ok {
+			continue
+		}
+		s.removeUnsupportedBlock(w, hit.dim, hit.x, hit.y, hit.z, state)
 	}
 	for _, drop := range drops {
 		var stack item.Stack
@@ -1569,6 +1601,10 @@ func (s *Server) explode(dim world.Dimension, x, y, z float64, radius float32, p
 		s.updateFluidsAround(dim, cell[0], cell[1], cell[2])
 		s.updateLeafLitterAbove(dim, w, cell[0], cell[1], cell[2])
 		s.decayLeavesAround(dim, w, cell[0], cell[1], cell[2], destroyedStates[i])
+		// 爆炸批量 SetBlock 不逐格走 broadcastBlockUpdate，这里显式复核
+		// 依赖支撑墙的画与物品展示框。
+		s.refreshPaintingsAt(dim, cell[0], cell[1], cell[2])
+		s.refreshFramesAt(dim, cell[0], cell[1], cell[2])
 	}
 
 	// 爆炸直接批量调用 World.SetBlock，没有逐方块 broadcastBlockUpdate；
