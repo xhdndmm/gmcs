@@ -43,9 +43,7 @@ import (
 // 距离，8 格略大于原版 4 格包围盒）与 200 tick 冷却。
 const (
 	ravagerRoarDamage        float32 = 6
-	ravagerRoarMinRange              = 2.2
-	ravagerRoarRange                 = 8.0
-	ravagerRoarCooldownTicks         = 200
+	ravagerRoarRange                 = 4.0
 	ravagerRoarKnockback             = 4.0
 	ravagerRoarKnockbackRise         = 0.2
 )

@@ -1458,16 +1458,15 @@ type aiWitchAttackTarget struct {
 //
 // 注意：原版没有“不死生物 -> healing”分支（healing 只用于生命 <=4 的袭击者
 // 队友），因此这里也不做不死生物特判。weaknessRoll 是调用方按原版短路顺序
-// 只在进入虚弱分支时消耗的 [0,100) 随机数，用 nextInt(100)<25 近似
-// nextFloat()<0.25。
-func aiWitchAttackPotion(target aiWitchAttackTarget, weaknessRoll int) int32 {
+// 只在进入虚弱分支时消耗的 nextFloat()，与 0.25 比较。
+func aiWitchAttackPotion(target aiWitchAttackTarget, weaknessRoll float64) int32 {
 	if target.distance >= 8 && !target.hasSlowness {
 		return aiWitchPotionSlowness
 	}
 	if target.health >= 8 && !target.hasPoison {
 		return aiWitchPotionPoison
 	}
-	if target.distance <= 3 && !target.hasWeakness && weaknessRoll < 25 {
+	if target.distance <= 3 && !target.hasWeakness && weaknessRoll < 0.25 {
 		return aiWitchPotionWeakness
 	}
 	return registryPotionHarming
@@ -1493,19 +1492,19 @@ func witchEyeInWater(w *world.World, m *mob) bool {
 // nextFloat() 再判目标），保证后续随机序列与原版一致。
 // 调用方必须持有 entityMu。
 func (s *Server) witchSelfPotionChoiceLocked(m *mob, w *world.World, targetDistanceSq float64) int32 {
-	if s.nextInt(100) < witchWaterBreathingChancePct && witchEyeInWater(w, m) &&
+	if s.nextRandomFloat24() < float64(witchWaterBreathingChancePct)/100 && witchEyeInWater(w, m) &&
 		!m.Effects[registry.MobEffectWaterBreathing].active {
 		return registry.PotionWaterBreathing + 1
 	}
-	if s.nextInt(100) < witchFireResistanceChancePct &&
+	if s.nextRandomFloat24() < float64(witchFireResistanceChancePct)/100 &&
 		(m.FireTicks > 0 || m.WitchFireHurtTicks > 0) &&
 		!m.Effects[registry.MobEffectFireResistance].active {
 		return registry.PotionFireResistance + 1
 	}
-	if s.nextInt(100) < witchHealingChancePct && m.Health < mobKinds[m.Kind].health {
+	if s.nextRandomFloat24() < float64(witchHealingChancePct)/100 && m.Health < mobKinds[m.Kind].health {
 		return registry.PotionHealing + 1
 	}
-	if s.nextInt(100) < witchSwiftnessChancePct && targetDistanceSq > witchSwiftnessMinDistanceSq &&
+	if s.nextRandomFloat24() < float64(witchSwiftnessChancePct)/100 && targetDistanceSq > witchSwiftnessMinDistanceSq &&
 		!m.Effects[registry.MobEffectSpeed].active {
 		return registry.PotionSwiftness + 1
 	}

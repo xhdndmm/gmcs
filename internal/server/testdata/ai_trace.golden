@@ -27,7 +27,7 @@ camel_husk_wander 34bad93f64dfeb95
 zombie_horse_wander 441e24c07023dfa5
 copper_golem_wander 162a7e4358560a11
 zombie_attack_villager 499b3e30762b21e6
-illusioner_mirror 1c3482f9ac3e91ac
+illusioner_mirror 6cc8b0f71634973c
 allay_idle c04014549320db22
 allay_work 68e41be9d0382ce3
 allay_play 60ca0a3dd8a1444e
@@ -58,7 +58,7 @@ vex_fight 7b775d17cb28986d
 pillager_idle 92405aed57624372
 pillager_fight 71764dd64cc97399
 ravager_idle ea2e9535ae2d5cae
-ravager_fight 682dead6545153b1
+ravager_fight 827421e890fe139d
 breeze_idle 8e2d27ae440661e6
 breeze_fight 381d3078edcb27c5
 warden_idle 2242f2daddb1589a

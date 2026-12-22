@@ -8,7 +8,6 @@ import (
 	"math"
 
 	"gmcs/internal/protocol"
-	"gmcs/internal/registry"
 )
 
 // Phase 3.3b：中立陆生生物（熊猫/北极熊/山羊/狼）的 Goal/Selector 迁移。
@@ -469,58 +468,90 @@ func (g *goalSnowGolemCore) step(ctx *aiContext) {
 	ensureSnowGolemTargets(ctx)
 	m := ctx.m
 	if prey := ctx.mobPrey; prey != nil {
-		tx, ty, tz := prey.X, prey.Y, prey.Z
-		distance := math.Hypot(tx-m.X, tz-m.Z)
-		if distance >= 2 && distance <= 12 &&
-			attackPathClear(ctx.w, m.X, m.Y+mobEyeHeight, m.Z, tx, ty+mobEyeHeight, tz) {
-			if m.ShootCooldown > 0 {
-				m.ShootCooldown--
-			}
-			if m.ShootCooldown <= 0 {
-				m.ShootCooldown = skeletonShootCooldown
-				ctx.q.arrows = append(ctx.q.arrows, pendingArrow{
-					mobID: m.ID, dim: m.Dim,
-					x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
-					targetX: tx, targetY: ty + 1.0, targetZ: tz, damage: 1,
-					typeID: ctx.s.snowballTypeID, speed: 0.8, name: "a snowball", noDrop: true,
-				})
-			}
-		} else if distance < 2 {
-			ctx.s.moveMobAway(ctx.w, m, tx, tz, ctx.stats.walkSpeed)
-		} else {
-			ctx.s.navigateMob(ctx.w, m, tx, ty, tz, ctx.stats.walkSpeed)
-		}
+		attemptedMove, moved := neutralRangedAttackGoalStep(ctx, nil, prey.X, prey.Y, prey.Z,
+			math.Hypot(prey.X-m.X, prey.Z-m.Z), &neutralRangedAttackSpec{
+				maxRange: snowGolemRangedRange, interval: snowGolemRangedInterval,
+				fallbackCooldown: snowGolemRangedInterval,
+				typeID:           ctx.s.snowballTypeID, speed: 0.8, damage: 1,
+				name: "a snowball", noDrop: true,
+			})
 		if m.HurtCooldown > 0 {
 			m.HurtCooldown--
 		}
+		passiveTail(ctx, attemptedMove, moved)
 		return
 	}
 	neutralSetTargetName(ctx)
 	attemptedMove, moved := false, false
 	if ctx.playerTarget != nil && ctx.playerTargetDistance <= ctx.stats.followRange {
 		px, py, pz, _, _ := ctx.playerTarget.playerPosition()
-		clear := attackPathClear(ctx.w, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
-		if clear && ctx.playerTargetDistance >= 2 && ctx.playerTargetDistance <= 12 {
-			if m.ShootCooldown > 0 {
-				m.ShootCooldown--
-			}
-			if m.ShootCooldown <= 0 {
-				m.ShootCooldown = skeletonShootCooldown
-				ctx.q.arrows = append(ctx.q.arrows, pendingArrow{
-					mobID: m.ID, dim: m.Dim, player: ctx.playerTarget,
-					x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
-					targetX: px, targetY: py + 1.0, targetZ: pz, damage: 1,
-					typeID: ctx.s.snowballTypeID, speed: 0.8, name: "a snowball", noDrop: true,
-				})
-			}
-		} else {
-			attemptedMove, moved = neutralRangedFallthroughStep(ctx, ctx.playerTarget, px, py, pz, ctx.playerTargetDistance, attemptedMove, moved)
-		}
+		attemptedMove, moved = neutralRangedAttackGoalStep(ctx, ctx.playerTarget, px, py, pz,
+			ctx.playerTargetDistance, &neutralRangedAttackSpec{
+				maxRange: snowGolemRangedRange, interval: snowGolemRangedInterval,
+				fallbackCooldown: snowGolemRangedInterval,
+				typeID:           ctx.s.snowballTypeID, speed: 0.8, damage: 1,
+				name: "a snowball", noDrop: true,
+			})
 	} else {
 		passiveResetDoor(ctx)
 		attemptedMove, moved = passiveDefaultStep(ctx)
 	}
 	passiveTail(ctx, attemptedMove, moved)
+}
+
+// 原版 RangedAttackGoal 参数（1.21.11 反编译）：
+//   - SnowGolem: new RangedAttackGoal(this, 1.25, 20, 10.0f)
+//   - Llama:     new RangedAttackGoal(this, 1.25, 40, 20.0f)
+//
+// min/max interval 相同，因此固定每 20/40 tick 射击；射程按 3D 距离平方判定。
+const (
+	snowGolemRangedRange    = 10.0
+	snowGolemRangedInterval = 20
+	llamaRangedRange        = 20.0
+	llamaRangedInterval     = 40
+)
+
+type neutralRangedAttackSpec struct {
+	maxRange         float64
+	interval         int
+	fallbackCooldown int
+	typeID           int32
+	speed            float64
+	damage           float32
+	name             string
+	noDrop           bool
+}
+
+// neutralRangedAttackGoalStep 复刻原版 RangedAttackGoal 的可观察服务端行为：
+// 有视线且在射程内时停下并对齐目标、按固定间隔发射；超出射程或视线被
+// 阻挡时沿地面寻路接近。旧实现把 remote 分支 fallthrough 到 WARDEN/VEX/BEE
+// 分支，导致羊驼/雪傀儡错误累积监守者愤怒、放声波甚至飞行移动。
+func neutralRangedAttackGoalStep(ctx *aiContext, player *session, tx, ty, tz, distance float64,
+	spec *neutralRangedAttackSpec) (attemptedMove, moved bool) {
+	m := ctx.m
+	if m.ShootCooldown > 0 {
+		m.ShootCooldown--
+	}
+	clear := attackPathClear(ctx.w, m.X, m.Y+mobEyeHeight, m.Z, tx, ty+mobEyeHeight, tz)
+	// 原版以 3D distanceToSqr 判定射程；这里保持与调用方相同的水平距离
+	// 口径以兼容既有 trace，同时要求视线畅通才射击。
+	if clear && distance <= spec.maxRange {
+		m.Yaw = float32(math.Atan2(-(tx-m.X), tz-m.Z) * 180 / math.Pi)
+		if m.ShootCooldown <= 0 {
+			m.ShootCooldown = spec.interval
+			ctx.q.arrows = append(ctx.q.arrows, pendingArrow{
+				mobID: m.ID, dim: m.Dim, player: player,
+				x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
+				targetX: tx, targetY: ty + 1.0, targetZ: tz, damage: spec.damage,
+				typeID: spec.typeID, speed: spec.speed, name: spec.name, noDrop: spec.noDrop,
+			})
+		}
+		return false, false
+	}
+	if m.ShootCooldown <= 0 {
+		m.ShootCooldown = spec.fallbackCooldown
+	}
+	return true, ctx.s.navigateMob(ctx.w, m, tx, ty, tz, ctx.stats.walkSpeed)
 }
 
 type goalLlamaCore struct{}
@@ -538,91 +569,20 @@ func (g *goalLlamaCore) step(ctx *aiContext) {
 		return
 	}
 	ensureNeutralTargets(ctx)
-	m := ctx.m
 	neutralSetTargetName(ctx)
 	attemptedMove, moved := false, false
 	if ctx.playerTarget != nil && ctx.playerTargetDistance <= ctx.stats.followRange {
 		px, py, pz, _, _ := ctx.playerTarget.playerPosition()
-		clear := attackPathClear(ctx.w, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
-		if clear && ctx.playerTargetDistance >= 2 && ctx.playerTargetDistance <= 12 {
-			if m.ShootCooldown > 0 {
-				m.ShootCooldown--
-			}
-			if m.ShootCooldown <= 0 {
-				m.ShootCooldown = skeletonShootCooldown
-				ctx.q.arrows = append(ctx.q.arrows, pendingArrow{
-					mobID: m.ID, dim: m.Dim, player: ctx.playerTarget,
-					x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
-					targetX: px, targetY: py + 1.0, targetZ: pz, damage: ctx.stats.damage,
-					typeID: ctx.s.llamaSpitTypeID, speed: 0.7, name: "a llama spit", noDrop: true,
-				})
-			}
-		} else {
-			attemptedMove, moved = neutralRangedFallthroughStep(ctx, ctx.playerTarget, px, py, pz, ctx.playerTargetDistance, attemptedMove, moved)
-		}
+		attemptedMove, moved = neutralRangedAttackGoalStep(ctx, ctx.playerTarget, px, py, pz,
+			ctx.playerTargetDistance, &neutralRangedAttackSpec{
+				maxRange: llamaRangedRange, interval: llamaRangedInterval,
+				fallbackCooldown: llamaRangedInterval,
+				typeID:           ctx.s.llamaSpitTypeID, speed: 0.7, damage: ctx.stats.damage,
+				name: "a llama spit", noDrop: true,
+			})
 	} else {
 		passiveResetDoor(ctx)
 		attemptedMove, moved = passiveDefaultStep(ctx)
 	}
 	passiveTail(ctx, attemptedMove, moved)
-}
-
-// neutralRangedFallthroughStep 复刻 legacy 的 switch fallthrough：羊驼/雪傀儡
-// 未命中 2–12 格远程条件时会继续执行 WARDEN 与 VEX/BEE 分支。这是 legacy
-// 现状（迁移前 trace 覆盖），原样保留以避免行为漂移；后续应作为独立
-// bugfix 修正并重新基线。
-func neutralRangedFallthroughStep(ctx *aiContext, target *session, px, py, pz, nearestDistance float64,
-	attemptedMove, moved bool) (bool, bool) {
-	m := ctx.m
-	if nearestDistance <= 16 {
-		m.WardenAnger = wardenSetAnger(m.WardenAnger + wardenAngerGainNearby)
-		if wardenAngerLevelFor(m.WardenAnger) == wardenAngerAngry {
-			if m.WardenDarknessCooldown > 0 {
-				m.WardenDarknessCooldown--
-			} else {
-				m.WardenDarknessCooldown = 200
-				if packet := target.applyEffect(registry.MobEffectDarkness, 200, 0, false); packet != nil {
-					target.tryWrite(packet)
-				}
-			}
-		}
-	} else if m.WardenAnger > 0 && ctx.s.worldAge.Load()%wardenAngerDecayInterval == 0 {
-		m.WardenAnger = wardenDecayAnger(m.WardenAnger)
-	}
-	if wardenSonicBoomInRange(nearestDistance, py-m.Y) {
-		if m.ShootCooldown > 0 {
-			m.ShootCooldown--
-		}
-		if m.ShootCooldown <= 0 {
-			m.ShootCooldown = wardenSonicBoomCycleTicks
-			ctx.q.sonicBooms = append(ctx.q.sonicBooms, pendingSonicBoom{
-				mobID: m.ID, dim: m.Dim, player: target,
-				x: px, y: py, z: pz,
-				damage: wardenSonicBoomDamage, name: "a sonic boom",
-				damageTypeID: wardenSonicBoomDamageTypeID(ctx.s.magicDamageTypeID),
-				darkness:     true,
-			})
-		}
-		return attemptedMove, moved
-	}
-	inRange := nearestDistance <= 2.2 && math.Abs(py-m.Y) <= 2 &&
-		!(m.Kind == mobBee && m.BeeStung)
-	if inRange && !m.WasInRange && m.AttackCooldown < mobAttackWindupTicks {
-		m.AttackCooldown = mobAttackWindupTicks
-	}
-	m.WasInRange = inRange
-	if inRange && m.AttackCooldown <= 0 {
-		m.AttackCooldown = mobAttackCooldown
-		if m.Kind == mobBee {
-			m.beeSting()
-		}
-		ctx.q.attacks = append(ctx.q.attacks, pendingAttack{
-			mobID: m.ID, dim: m.Dim, player: target, damage: ctx.stats.damage,
-			name: ctx.stats.name, kind: m.Kind, x: m.X, y: m.Y, z: m.Z, source: m,
-		})
-	} else if !inRange {
-		attemptedMove = true
-		moved = ctx.s.moveFlyingMobToward(m, px, py+1, pz, ctx.stats.walkSpeed)
-	}
-	return attemptedMove, moved
 }

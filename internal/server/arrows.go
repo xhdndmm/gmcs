@@ -566,11 +566,48 @@ type dripstoneProjectileBreak struct {
 	x, y, z int
 }
 
+// windChargeBurst 是风弹命中命中点后待结算的范围击退事件。
+// 原版 BreezeWindCharge.explode 半径为 3.0，damagesEntities=false，
+// 只对范围内实体施加击退，不造成范围伤害；直接命中玩家仍为 1 点伤害。
+type windChargeBurst struct {
+	dim             world.Dimension
+	x, y, z         float64
+	excludePlayerID int32
+}
+
+// windPlayerKick 是风弹爆炸对玩家施加的 Set Entity Motion 请求。
+type windPlayerKick struct {
+	dim        world.Dimension
+	player     *session
+	vx, vy, vz float64
+}
+
+const (
+	windChargeBurstRadius    = 3.0
+	windChargeBurstKnockback = 1.2
+	windChargeBurstRise      = 0.5
+)
+
 // arrowMove 是一条待广播的投射物位置同步包。
 type arrowMove struct {
 	dim    world.Dimension
 	packet []byte
 	x, z   float64
+}
+
+// playWindChargeBurstEffects 广播风弹爆炸的原版音效与 gust 粒子（仅表现，
+// 不参与伤害/击退结算）。
+func (s *Server) playWindChargeBurstEffects(dim world.Dimension, x, y, z float64, players []*session) {
+	if id, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.wind_charge.wind_burst"); ok {
+		s.broadcastToNearby(dim, protocol.EncodeSoundEffect(id, protocol.SoundCategoryBlock,
+			x, y, z, 1, 1, 0), x, z, players)
+	}
+	if id, ok := registry.StaticEntryID("minecraft:particle_type", "minecraft:gust_emitter_large"); ok {
+		s.broadcastToNearby(dim, protocol.EncodeLevelParticles(x, y, z, 0, 0, 0, 0, 1, id, false), x, z, players)
+	}
+	if id, ok := registry.StaticEntryID("minecraft:particle_type", "minecraft:gust_emitter_small"); ok {
+		s.broadcastToNearby(dim, protocol.EncodeLevelParticles(x, y, z, 0.5, 0.5, 0.5, 0.1, 8, id, false), x, z, players)
+	}
 }
 
 // tickArrows 推进全部箭矢：物理、方块碰撞、玩家命中与超时移除。
@@ -599,6 +636,8 @@ func (s *Server) tickArrows(players []*session) {
 		targetHits             []targetBlockHit
 		groundPickups          []arrowGroundPickup
 		vibrations             []vibrationEvent
+		windBursts             []windChargeBurst
+		windPlayerKicks        []windPlayerKick
 		// zombieReinforcements 是箭矢命中僵尸家族时排队的增援请求；
 		// entityMu 解锁后由 spawnZombieReinforcements 生成（与近战路径同机制）。
 		zombieReinforcements []zombieReinforcement
@@ -979,6 +1018,7 @@ func (s *Server) tickArrows(players []*session) {
 
 		// 玩家命中（同维度，扩张碰撞盒包含箭尖；跳过射手本人）。
 		hitPlayer := false
+		hitPlayerEntityID := int32(0)
 		shieldDeflected := false
 		if !hitMob {
 			// 偏转后的箭仍在目标碰撞盒内起步：离开该玩家碰撞盒前忽略对
@@ -1057,6 +1097,7 @@ func (s *Server) tickArrows(players []*session) {
 						break
 					}
 				}
+				hitPlayerEntityID = player.entityID
 				hits = append(hits, arrowHit{
 					player: player, ownerID: a.OwnerID, damage: damage, x: a.X, y: a.Y, z: a.Z,
 					srcX: srcX, srcY: srcY, srcZ: srcZ,
@@ -1090,6 +1131,12 @@ func (s *Server) tickArrows(players []*session) {
 		}
 
 		if hitMob || hitPlayer || hitBlock || a.Y < float64(world.WorldMinY)-16 {
+			if a.WindCharge {
+				windBursts = append(windBursts, windChargeBurst{
+					dim: a.Dim, x: a.X, y: a.Y, z: a.Z,
+					excludePlayerID: hitPlayerEntityID,
+				})
+			}
 			if hitMob || hitPlayer || hitBlock {
 				// 原版 Projectile.onHit 对方块与实体命中都发出 PROJECTILE_LAND。
 				vibrations = append(vibrations, vibrationEvent{
@@ -1201,8 +1248,57 @@ func (s *Server) tickArrows(players []*session) {
 			})
 		}
 	}
+	// 风弹范围击退在锁内处理生物（knockbackMob 需持有 entityMu），
+	// 玩家冲量在解锁后发送。
+	for _, burst := range windBursts {
+		for _, m := range s.mobs {
+			if m == nil || m.Dead || m.Dim != burst.dim {
+				continue
+			}
+			dx, dy, dz := m.X-burst.x, m.Y+mobEyeHeight-burst.y, m.Z-burst.z
+			distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
+			if distance >= windChargeBurstRadius || distance < 1e-6 {
+				continue
+			}
+			factor := 1 - distance/windChargeBurstRadius
+			horizontal := windChargeBurstKnockback * factor * math.Hypot(dx, dz) / distance
+			if packet := s.knockbackMob(m, burst.x, burst.z, horizontal); packet != nil {
+				moves = append(moves, arrowMove{dim: burst.dim, packet: packet, x: m.X, z: m.Z})
+			}
+		}
+		for _, player := range players {
+			if player == nil || player.dimensionID() != burst.dim || player.entityID == burst.excludePlayerID {
+				continue
+			}
+			px, py, pz, _, _ := player.playerPosition()
+			dx, dy, dz := px-burst.x, py+player.eyeHeight()-burst.y, pz-burst.z
+			distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
+			if distance >= windChargeBurstRadius {
+				continue
+			}
+			if distance < 1e-6 {
+				dx, dy, dz, distance = 0, 1, 0, 1
+			}
+			factor := 1 - distance/windChargeBurstRadius
+			if factor <= 0 {
+				continue
+			}
+			windPlayerKicks = append(windPlayerKicks, windPlayerKick{
+				dim: burst.dim, player: player,
+				vx: dx / distance * windChargeBurstKnockback * factor,
+				vy: dy / distance * windChargeBurstRise * factor,
+				vz: dz / distance * windChargeBurstKnockback * factor,
+			})
+		}
+	}
 	s.entityMu.Unlock()
 
+	for _, kick := range windPlayerKicks {
+		kick.player.tryWrite(protocol.EncodeEntityVelocity(kick.player.entityID, kick.vx, kick.vy, kick.vz))
+	}
+	for _, burst := range windBursts {
+		s.playWindChargeBurstEffects(burst.dim, burst.x, burst.y, burst.z, players)
+	}
 	s.spawnZombieReinforcements(zombieReinforcements)
 	for _, vibration := range vibrations {
 		s.emitVibration(vibration.dim, vibration.x, vibration.y, vibration.z, vibration.kind)

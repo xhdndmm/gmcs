@@ -38,6 +38,11 @@ const (
 	// wardenSonicBoomMinRange 是近战与声波的分界：目标贴身时交给近战
 	// （近似原版“近战距离内优先近战”的行为）。
 	wardenSonicBoomMinRange = 3.0
+	// wardenSonicBoomKnockbackHorizontal/KnockbackVertical 来自原版 SonicBoom：
+	// 命中结算 hurt 后把方向单位向量按 (2.5, 0.5, 2.5) × (1 - 击退抗性)
+	// 施加击退。
+	wardenSonicBoomKnockbackHorizontal = 2.5
+	wardenSonicBoomKnockbackVertical   = 0.5
 )
 
 // 监守者愤怒等级（原版 Warden 的 AngerLevelManager，server-1.21.11）：

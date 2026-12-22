@@ -10,29 +10,29 @@ import (
 
 // aiWitchRequireAttackPotion 断言女巫远程攻击药水选择结果，避免每个用例
 // 重复样板。
-func aiWitchRequireAttackPotion(t *testing.T, target aiWitchAttackTarget, weaknessRoll int, want int32) {
+func aiWitchRequireAttackPotion(t *testing.T, target aiWitchAttackTarget, weaknessRoll float64, want int32) {
 	t.Helper()
 	if got := aiWitchAttackPotion(target, weaknessRoll); got != want {
-		t.Fatalf("aiWitchAttackPotion(%+v, roll=%d) = %d, want %d", target, weaknessRoll, got, want)
+		t.Fatalf("aiWitchAttackPotion(%+v, roll=%.2f) = %d, want %d", target, weaknessRoll, got, want)
 	}
 }
 
 // TestAIWitchAttackPotionNoEffectsHarming 验证目标无效果且生命低于 8 时
 // 回落到伤害药水（原版 performRangedAttack 的默认 dns.A）。
 func TestAIWitchAttackPotionNoEffectsHarming(t *testing.T) {
-	aiWitchRequireAttackPotion(t, aiWitchAttackTarget{health: 6, distance: 6}, 100, registryPotionHarming)
+	aiWitchRequireAttackPotion(t, aiWitchAttackTarget{health: 6, distance: 6}, 1.0, registryPotionHarming)
 }
 
 // TestAIWitchAttackPotionPoisonForHealthyTarget 验证生命 >=8 且未中毒时选择
 // 中毒药水（dns.C）。
 func TestAIWitchAttackPotionPoisonForHealthyTarget(t *testing.T) {
-	aiWitchRequireAttackPotion(t, aiWitchAttackTarget{health: 8, distance: 6}, 100, aiWitchPotionPoison)
+	aiWitchRequireAttackPotion(t, aiWitchAttackTarget{health: 8, distance: 6}, 1.0, aiWitchPotionPoison)
 }
 
 // TestAIWitchAttackPotionLowHealthHarming 验证生命低于 8 时不再选择中毒，
 // 中距离且无其它分支条件时回落到伤害药水。
 func TestAIWitchAttackPotionLowHealthHarming(t *testing.T) {
-	aiWitchRequireAttackPotion(t, aiWitchAttackTarget{health: 7.99, distance: 6}, 100, registryPotionHarming)
+	aiWitchRequireAttackPotion(t, aiWitchAttackTarget{health: 7.99, distance: 6}, 1.0, registryPotionHarming)
 }
 
 // TestAIWitchAttackPotionPoisonAlreadyApplied 验证已中毒的目标不会重复中毒，
@@ -40,14 +40,14 @@ func TestAIWitchAttackPotionLowHealthHarming(t *testing.T) {
 func TestAIWitchAttackPotionPoisonAlreadyApplied(t *testing.T) {
 	aiWitchRequireAttackPotion(t, aiWitchAttackTarget{
 		health: 12, distance: 6, hasPoison: true,
-	}, 100, registryPotionHarming)
+	}, 1.0, registryPotionHarming)
 }
 
 // TestAIWitchAttackPotionSlownessAtRange 验证水平距离 >=8 且目标未缓慢时
 // 优先选择缓慢药水（dns.q），包括现有射程上限 10 格。
 func TestAIWitchAttackPotionSlownessAtRange(t *testing.T) {
-	aiWitchRequireAttackPotion(t, aiWitchAttackTarget{health: 6, distance: 8}, 100, aiWitchPotionSlowness)
-	aiWitchRequireAttackPotion(t, aiWitchAttackTarget{health: 12, distance: 10}, 100, aiWitchPotionSlowness)
+	aiWitchRequireAttackPotion(t, aiWitchAttackTarget{health: 6, distance: 8}, 1.0, aiWitchPotionSlowness)
+	aiWitchRequireAttackPotion(t, aiWitchAttackTarget{health: 12, distance: 10}, 1.0, aiWitchPotionSlowness)
 }
 
 // TestAIWitchAttackPotionSlownessAlreadyApplied 验证已缓慢的目标在远距离
@@ -55,29 +55,29 @@ func TestAIWitchAttackPotionSlownessAtRange(t *testing.T) {
 func TestAIWitchAttackPotionSlownessAlreadyApplied(t *testing.T) {
 	aiWitchRequireAttackPotion(t, aiWitchAttackTarget{
 		health: 12, distance: 9, hasSlowness: true,
-	}, 100, aiWitchPotionPoison)
+	}, 1.0, aiWitchPotionPoison)
 	aiWitchRequireAttackPotion(t, aiWitchAttackTarget{
 		health: 7.99, distance: 9, hasSlowness: true,
-	}, 100, registryPotionHarming)
+	}, 1.0, registryPotionHarming)
 }
 
 // TestAIWitchAttackPotionWeaknessClose 验证水平距离 <=3、生命低于 8、未虚弱
-// 且 nextInt(100)<25 时选择虚弱药水（dns.L）；随机数未命中或已有虚弱时
+// 且 nextFloat()<0.25 时选择虚弱药水（dns.L）；随机数未命中或已有虚弱时
 // 回落到伤害药水。
 func TestAIWitchAttackPotionWeaknessClose(t *testing.T) {
-	aiWitchRequireAttackPotion(t, aiWitchAttackTarget{health: 7, distance: 3}, 24, aiWitchPotionWeakness)
-	aiWitchRequireAttackPotion(t, aiWitchAttackTarget{health: 7, distance: 3}, 25, registryPotionHarming)
+	aiWitchRequireAttackPotion(t, aiWitchAttackTarget{health: 7, distance: 3}, 0.24, aiWitchPotionWeakness)
+	aiWitchRequireAttackPotion(t, aiWitchAttackTarget{health: 7, distance: 3}, 0.25, registryPotionHarming)
 	aiWitchRequireAttackPotion(t, aiWitchAttackTarget{
 		health: 7, distance: 3, hasWeakness: true,
-	}, 0, registryPotionHarming)
+	}, 0.0, registryPotionHarming)
 	// 生命 >=8 时中毒分支先于虚弱分支，即使贴身也选中毒。
-	aiWitchRequireAttackPotion(t, aiWitchAttackTarget{health: 12, distance: 3}, 0, aiWitchPotionPoison)
+	aiWitchRequireAttackPotion(t, aiWitchAttackTarget{health: 12, distance: 3}, 0.0, aiWitchPotionPoison)
 }
 
 // TestAIWitchAttackPotionDistanceBoundaries 验证 8 格/3 格边界与分支优先级。
 func TestAIWitchAttackPotionDistanceBoundaries(t *testing.T) {
-	aiWitchRequireAttackPotion(t, aiWitchAttackTarget{health: 7, distance: 7.99}, 100, registryPotionHarming)
-	aiWitchRequireAttackPotion(t, aiWitchAttackTarget{health: 7, distance: 8}, 100, aiWitchPotionSlowness)
-	aiWitchRequireAttackPotion(t, aiWitchAttackTarget{health: 7, distance: 3.01}, 0, registryPotionHarming)
-	aiWitchRequireAttackPotion(t, aiWitchAttackTarget{health: 7, distance: 3}, 0, aiWitchPotionWeakness)
+	aiWitchRequireAttackPotion(t, aiWitchAttackTarget{health: 7, distance: 7.99}, 1.0, registryPotionHarming)
+	aiWitchRequireAttackPotion(t, aiWitchAttackTarget{health: 7, distance: 8}, 1.0, aiWitchPotionSlowness)
+	aiWitchRequireAttackPotion(t, aiWitchAttackTarget{health: 7, distance: 3.01}, 0.0, registryPotionHarming)
+	aiWitchRequireAttackPotion(t, aiWitchAttackTarget{health: 7, distance: 3}, 0.0, aiWitchPotionWeakness)
 }

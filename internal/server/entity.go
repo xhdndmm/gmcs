@@ -1308,8 +1308,11 @@ type mob struct {
 	// ShulkerPeek 是 Shulker.DATA_PEEK_ID 的开壳进度（0–100），由 Brain
 	// FIGHT/IDLE 活动推进并在变化时同步元数据。
 	ShulkerPeek byte
-	// RoarCooldown 是劫掠兽咆哮的剩余冷却。
-	RoarCooldown int
+	// RavagerAttackTick/RavagerStunTick/RavagerRoarTick 对应原版 Ravager
+	// 的 attackTick/stunnedTick/roarTick（1.21.11 反编译常量 10/40/20）。
+	RavagerAttackTick int
+	RavagerStunTick   int
+	RavagerRoarTick   int
 	// SilverfishWakeTicks 是蠹虫“唤醒同伴”的剩余倒计时（原版 daf$b /
 	// SilverfishWakeUpFriendsGoal）：受击时置为 20，归零时扫描附近的
 	// infested 方块并生成蠹虫（见 silverfish.go）。
@@ -1938,6 +1941,11 @@ type pendingSonicBoom struct {
 	darkness      bool
 	miningFatigue bool
 	levitation    bool
+	// knockback 为 true 时按原版 SonicBoom 施加击退：方向由声源指向目标，
+	// 水平 2.5×(1-击退抗性)、垂直 0.5×(1-击退抗性)。
+	knockback bool
+	// srcX/srcY/srcZ 是监守者发射时的位置（用于击退方向）。
+	srcX, srcY, srcZ float64
 }
 
 type pendingPotion struct {
@@ -4500,7 +4508,22 @@ func (s *Server) tickMobs(players []*session) {
 	}
 	for _, boom := range sonicBooms {
 		position := [3]float64{boom.x, boom.y + 1, boom.z}
-		s.damagePlayer(boom.player, boom.damage, boom.name, boom.mobID, boom.damageTypeID, &position)
+		if s.damagePlayer(boom.player, boom.damage, boom.name, boom.mobID, boom.damageTypeID, &position) &&
+			boom.knockback {
+			px, py, pz, _, _ := boom.player.playerPosition()
+			dx := px - boom.srcX
+			dy := py + boom.player.eyeHeight() - (boom.srcY + mobEyeHeight)
+			dz := pz - boom.srcZ
+			distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
+			if distance > 1e-6 {
+				// 玩家当前没有装备/效果击退抗性属性；按 0 结算。
+				const resistance = 0.0
+				horizontal := wardenSonicBoomKnockbackHorizontal * (1 - resistance)
+				vertical := wardenSonicBoomKnockbackVertical * (1 - resistance)
+				boom.player.tryWrite(protocol.EncodeEntityVelocity(boom.player.entityID,
+					dx/distance*horizontal, dy/distance*vertical, dz/distance*horizontal))
+			}
+		}
 		if boom.darkness {
 			if packet := boom.player.applyEffect(registry.MobEffectDarkness, 10*20, 0, false); packet != nil {
 				boom.player.tryWrite(packet)
@@ -4680,6 +4703,14 @@ func (s *Server) performMobAttack(attack pendingAttack) {
 		attack.player.canBlockDamage(damage, s.mobAttackDamageTypeID, &position) {
 		// 原版 Vindicator 持斧命中格挡中的玩家会禁用盾牌 5 秒。
 		attack.player.disableShield()
+	}
+	if attack.kind == mobRavager && !attack.roar && attack.source != nil && attack.player != nil &&
+		attack.player.canBlockDamage(damage, s.mobAttackDamageTypeID, &position) {
+		// 原版 Ravager.blockedByItem：盾牌格挡近战时不掉血，50% 进入
+		// 40 tick 眩晕（之后触发咆哮），否则对格挡者施加强击退。
+		attack.player.tryBlockDamage(s, damage, s.mobAttackDamageTypeID, &position)
+		s.ravagerBlockedByItem(attack.source, attack.player, position[0], position[1], position[2])
+		return
 	}
 	s.damagePlayer(attack.player, damage, attack.name, attack.mobID, s.mobAttackDamageTypeID, &position)
 	if effect, ok := mobAttackEffectFor(attack.kind, s.difficultyID()); ok {

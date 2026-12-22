@@ -390,9 +390,11 @@
       `TestMobVariantBiomeSelection`、`TestMobVariantMetadataAndPersistence`、
       `TestMobVariantInheritanceRules`、`TestSheepColorSpawnBreedingAndWool`、
       `TestCatSpawnVariantStructureAndMoon`、`TestAITargetPriorityTable`。
-- [ ] 复杂 AI 逐行为对拍：Warden/Breeze/Piglin/Hoglin/鱼群/鲑鱼变体已有
-      `f60`/`f72`/`f73`/`f78` 等定向测试与 trace；完整逐行为原版对拍归入
-      阶段 D4，不在此重复声称完成。
+- [x] 复杂 AI 逐行为对拍：Warden/Breeze/Piglin/Hoglin/鱼群/鲑鱼变体已有
+      `f60`/`f72`/`f73`/`f78` 等定向测试与 trace；2026-12-22 在 D4 补齐
+      Warden 声波击退、Breeze 风弹范围击退、Ravager 盾牌格挡眩晕/咆哮状态机、
+      Illusioner 弓箭 Goal、Witch 浮点随机序列、SnowGolem/Llama RangedAttackGoal
+      并移除 legacy Warden/Vex/Bee fallthrough，回归见 `f87` 与更新后的 trace。
 - [ ] 阶段 D 的 AI 残余项按 D1–D5 独立推进（不进 C 阶段验收）。
 
 **验收**：生成数量/类别可用命令或日志统计；药箭/状态效果对 AI 生效；
@@ -554,10 +556,14 @@
 
 - [x] Warden 振动/愤怒事件链、穿墙声波：`f22_ai_residual_test.go`（方块/
       投射物振动 anger）、`entities_warden_sonic_test.go`（蓄力/射程/黑暗/
-      冷却）及 `TestD4WardenSonicBoomIgnoresWall`（无视线要求，穿墙命中）。
+      冷却）及 `TestD4WardenSonicBoomIgnoresWall`（无视线要求，穿墙命中）；
+      `TestD4WardenSonicBoomAppliesKnockback` 覆盖原版 `2.5/0.5 × 方向单位向量`
+      击退与伤害类型。
 - [x] Breeze 服务端行为：`entities_breeze_test.go` 覆盖风弹/击退/不可拾取，
       `f73_ai_phase4_breeze_test.go` 覆盖 Brain，`TestD4BreezeCloseRangeLeap`
-      覆盖贴脸跳跃后撤（LeapCooldown=40、Y+1.5）；`breeze_idle/fight` trace。
+      覆盖贴脸跳跃后撤（LeapCooldown=40、Y+1.5）；`breeze_idle/fight` trace；
+      `TestD4BreezeWindChargeBurstKnocksBackNearbyPlayer` 覆盖命中点半径 3.0
+      的范围击退（damagesEntities=false，直接命中才 1 点伤害）与音效/粒子包。
       [ ] 客户端风弹动画视觉与天气交互仍待真实客户端外部验证。
 - [x] Piglin/Hoglin/Zoglin/ZombifiedPiglin/PiglinBrute 目标细节：
       `f78_ai_phase4_piglin_family_test.go` 与 `entities_strider_hoglin_fox_test.go`
@@ -571,10 +577,23 @@
 - [x] Witch/Vindicator/Evoker/Vex/Ravager/Pillager 细节：
       `f65`/`f66`/`f74`–`f76`/`f80` 与对应既有行为测试；D3 trace 补齐
       `witch_idle`、`evoker_*`、`vex_*`、`ravager_*`、`pillager_*`。
+      - 女巫：自饮与远程虚弱分支改用真实 `nextFloat()` 24-bit 比较（0.15/0.15/
+        0.05/0.5/0.25），不再用 `nextInt(100)` 近似；迅捷自饮 `>121`（含 Y）
+        分支已有 `TestF21AIWitchDrinksSwiftnessAtDistantTarget`。
+      - 幻术师：补 `BowAttackGoal(1.0, 20, 15.0f)`（1.6 速度、基础伤害 2），
+        施法期间停止射击；`TestD4IllusionerBowAttackGoal` 覆盖射箭与冷却。
+      - 劫掠兽：以原版 `blockedByItem`/`stunnedTick=40`/`roarTick=20`（第 10
+        tick 执行）状态机替换按距离周期咆哮；`TestD4RavagerBlockedByShieldTriggersStunAndRoar`
+        覆盖盾牌格挡、耐久损耗、眩晕→咆哮链，`f29`/`f46`/`mob_ai_test` 按新状态触发更新。
 - [x] Wither/EnderDragon 阶段、路径点、破坏/召唤细节：
       `bossbar_test.go`（Wither 50%/25% 阶段）、`dragon_test.go`（环形路径点/
       栖息/龙息/水晶治疗）、`ai_brain_wither.go`/`ai_brain_dragon.go`；
       D3 `wither_idle/fight` trace。
+- [x] SnowGolem/Llama 远程 Goal 原版对齐：移除 legacy switch fallthrough
+      （原先会误执行 Warden/Vex/Bee 分支，错误累积监守者愤怒/发射声波/飞行移动）；
+      按原版 `RangedAttackGoal` 使用 SnowGolem 10 格/20 tick、Llama 20 格/40 tick，
+      超出射程或视线受阻时地面寻路；`TestD4SnowGolemAndLlamaRangedAttackGoal`
+      覆盖射程、间隔与不再污染 WardenAnger，neutral trace golden 已更新。
 
 **验收**：每个复杂家族至少有一组原版行为依据 + 定向测试/trace。
 

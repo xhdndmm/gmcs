@@ -4,17 +4,34 @@
 
 package server
 
-import "math"
+import (
+	"math"
 
-// Phase 4.2.1：Ravager Brain/Activity 迁移。
+	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
+)
+
+// Phase 4.2.1 / D4 原版对拍：Ravager Brain/Activity。
 //
-//   - FIGHT（priority 0）：followRange 内目标时，若视线畅通且处于 2.2–8 格
-//     则按 200 tick 冷却咆哮：对范围内全部可攻击玩家排队 roar pendingAttack，
-//     对范围内非灾厄活体经 damageMobFrom 追加环境包（灾厄/自身免疫）；
-//     否则走通用近战/寻路。
-//   - IDLE（priority 1）：无目标游荡。
+// 原版 Ravager（1.21.11 反编译 dad）：
+//   - MeleeAttackGoal 普通近战造成 12 点伤害并设置 attackTick=10（动画期间
+//     不移动/不攻击）；
+//   - 玩家用盾牌格挡近战时触发 blockedByItem：50% 概率进入 stunnedTick=40
+//     的眩晕（期间不攻击/不移动），否则对目标施加强击退 push(dx/d²*4,0.2,
+//     dz/d²*4)；
+//   - stunnedTick 归零时播放咆哮预备音效并设置 roarTick=20；roarTick 递减到
+//     10 时执行 roar：对碰撞盒 inflate(4.0) 内所有非灾厄村民活体造成 6 点
+//     伤害，对非玩家生物额外施加强击退，并排除其他 Ravager（谓词见
+//     ravagerRoarAffectsMob）。
 //
-// 咆哮伤害/击退标记与 performMobAttack 既有处理保持一致。
+// FIGHT/IDLE 均先推进上述状态；状态期间冻结移动与攻击。
+
+const (
+	ravagerAttackDurationTicks = 10
+	ravagerStunDurationTicks   = 40
+	ravagerRoarDurationTicks   = 20
+	ravagerRoarTriggerTick     = 10
+)
 
 func init() {
 	registerBrainMob(mobRavager, &brainSpec{
@@ -31,61 +48,136 @@ func init() {
 				priority:    1,
 				canUse:      alwaysTrueBrain,
 				canContinue: alwaysTrueBrain,
-				tick:        brainWanderTick,
+				tick:        ravagerIdleTick,
 			},
 		},
 	})
 }
 
-func ravagerFightTick(ctx *aiContext) {
+// ravagerStateTick 推进 attackTick / stunnedTick / roarTick 状态机。
+// 返回 true 表示本 tick 生物处于攻击/眩晕/咆哮状态，调用方应跳过移动与
+// 近战逻辑。调用方必须持有 entityMu（Brain tick 内）。
+func ravagerStateTick(ctx *aiContext) bool {
 	m := ctx.m
-	nearest := ctx.senses.nearest
-	if nearest == nil {
-		finishBrainAction(ctx, false, false)
-		return
+	attackActive := m.RavagerAttackTick > 0
+	if attackActive {
+		m.RavagerAttackTick--
 	}
-	px, py, pz, _, _ := nearest.playerPosition()
-	clear := attackPathClear(ctx.w, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
-	if clear && ctx.senses.nearestDistance > ravagerRoarMinRange &&
-		ctx.senses.nearestDistance <= ravagerRoarRange {
-		if m.RoarCooldown > 0 {
-			m.RoarCooldown--
+	if m.RavagerRoarTick > 0 {
+		m.RavagerRoarTick--
+		if m.RavagerRoarTick == ravagerRoarTriggerTick {
+			ravagerRoar(ctx)
 		}
-		if m.RoarCooldown <= 0 {
-			m.RoarCooldown = ravagerRoarCooldownTicks
-			m.Yaw = float32(math.Atan2(-(px-m.X), pz-m.Z) * 180 / math.Pi)
-			for _, target := range ctx.players {
-				if target == nil || !target.canBeAttacked() || target.dimensionID() != m.Dim {
-					continue
-				}
-				tx, ty, tz, _, _ := target.playerPosition()
-				roarDistance := math.Hypot(tx-m.X, tz-m.Z)
-				if roarDistance <= ravagerRoarMinRange || roarDistance > ravagerRoarRange ||
-					math.Abs(ty-m.Y) > 4 {
-					continue
-				}
-				ctx.q.attacks = append(ctx.q.attacks, pendingAttack{
-					mobID: m.ID, dim: m.Dim, player: target, damage: ravagerRoarDamage,
-					name: "Ravager", kind: m.Kind, x: m.X, y: m.Y, z: m.Z, source: m, roar: true,
+		finishBrainAction(ctx, false, false)
+		return true
+	}
+	if m.RavagerStunTick > 0 {
+		m.RavagerStunTick--
+		if m.RavagerStunTick == 0 {
+			m.RavagerRoarTick = ravagerRoarDurationTicks
+			if id, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.ravager.stunned"); ok {
+				ctx.q.envs = append(ctx.q.envs, mobEnvironment{
+					dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z,
+					packets: [][]byte{protocol.EncodeEntitySoundEffect(id, protocol.SoundCategoryHostile, m.ID, 1, 1, 0)},
 				})
 			}
-			for _, other := range ctx.s.mobs {
-				if other == m || !ravagerRoarAffectsMob(other) || other.Dim != m.Dim {
-					continue
-				}
-				roarDistance := math.Hypot(other.X-m.X, other.Z-m.Z)
-				if roarDistance <= ravagerRoarMinRange || roarDistance > ravagerRoarRange ||
-					math.Abs(other.Y-m.Y) > 4 {
-					continue
-				}
-				var env mobEnvironment
-				if ctx.s.damageMobFrom(m, other, ravagerRoarDamage, ctx.s.mobAttackDamageTypeID, &env) {
-					ctx.queueEnv(env)
-				}
-			}
 		}
 		finishBrainAction(ctx, false, false)
+		return true
+	}
+	if attackActive {
+		finishBrainAction(ctx, false, false)
+		return true
+	}
+	return false
+}
+
+// ravagerRoar 执行咆哮范围结算：当前实现遍历全部在线玩家与生物，使用
+// 原版碰撞盒 inflate(4.0) 的轴对齐近似（每轴额外留 0.5 格半宽）。
+func ravagerRoar(ctx *aiContext) {
+	m := ctx.m
+	for _, target := range ctx.players {
+		if target == nil || !target.canBeAttacked() || target.dimensionID() != m.Dim {
+			continue
+		}
+		tx, ty, tz, _, _ := target.playerPosition()
+		if math.Abs(tx-m.X) > ravagerRoarRange+1.0 ||
+			math.Abs(tz-m.Z) > ravagerRoarRange+1.0 ||
+			math.Abs(ty-m.Y) > ravagerRoarRange {
+			continue
+		}
+		ctx.q.attacks = append(ctx.q.attacks, pendingAttack{
+			mobID: m.ID, dim: m.Dim, player: target, damage: ravagerRoarDamage,
+			name: "Ravager", kind: m.Kind, x: m.X, y: m.Y, z: m.Z, source: m, roar: true,
+		})
+	}
+	for _, other := range ctx.s.mobs {
+		if other == m || !ravagerRoarAffectsMob(other) || other.Dim != m.Dim {
+			continue
+		}
+		if math.Abs(other.X-m.X) > ravagerRoarRange+1.0 ||
+			math.Abs(other.Z-m.Z) > ravagerRoarRange+1.0 ||
+			math.Abs(other.Y-m.Y) > ravagerRoarRange {
+			continue
+		}
+		var env mobEnvironment
+		if ctx.s.damageMobFrom(m, other, ravagerRoarDamage, ctx.s.mobAttackDamageTypeID, &env) {
+			ctx.queueEnv(env)
+		}
+	}
+	// 咆哮音效 / 粒子（原版 entity event 69，由客户端播放），服务端只同步
+	// 音效事件即可观察。
+	if id, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.ravager.roar"); ok {
+		ctx.q.envs = append(ctx.q.envs, mobEnvironment{
+			dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z,
+			packets: [][]byte{protocol.EncodeEntitySoundEffect(id, protocol.SoundCategoryHostile, m.ID, 1, 1, 0)},
+		})
+	}
+}
+
+func ravagerFightTick(ctx *aiContext) {
+	if ravagerStateTick(ctx) {
 		return
 	}
 	brainMeleeFightTick(ctx)
+}
+
+func ravagerIdleTick(ctx *aiContext) {
+	if ravagerStateTick(ctx) {
+		return
+	}
+	brainWanderTick(ctx)
+}
+
+// ravagerBlockedByItem 结算原版 Ravager.blockedByItem：护盾格挡成功时
+// 50% 进入 40 tick 眩晕（随后 20 tick 咆哮状态），否则对格挡者施加强击退。
+// 调用方不得持有 entityMu（performMobAttack 在锁外结算）。
+func (s *Server) ravagerBlockedByItem(m *mob, player *session, x, y, z float64) {
+	if m == nil || m.Kind != mobRavager || m.Dead {
+		return
+	}
+	var (
+		knock    bool
+		knockVX  float64
+		knockVZ  float64
+		playerID int32
+	)
+	s.entityMu.Lock()
+	if m.RavagerRoarTick == 0 {
+		m.RavagerAttackTick = ravagerAttackDurationTicks
+		if s.nextRandomFloat24() < 0.5 {
+			m.RavagerStunTick = ravagerStunDurationTicks
+		} else if player != nil {
+			px, _, pz, _, _ := player.playerPosition()
+			dx, dz := px-x, pz-z
+			d2 := math.Max(dx*dx+dz*dz, 0.001)
+			knock = true
+			knockVX, knockVZ = dx/d2*ravagerRoarKnockback, dz/d2*ravagerRoarKnockback
+			playerID = player.entityID
+		}
+	}
+	s.entityMu.Unlock()
+	if knock && player != nil {
+		player.tryWrite(protocol.EncodeEntityVelocity(playerID, knockVX, ravagerRoarKnockbackRise, knockVZ))
+	}
 }

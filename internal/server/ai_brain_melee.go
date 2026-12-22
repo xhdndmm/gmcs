@@ -70,6 +70,9 @@ func brainMeleeFightTick(ctx *aiContext) {
 			m.AttackCooldown = creakingAttackIntervalTicks
 		}
 		ctx.attackPlayer(nearest, ctx.stats.damage)
+		if m.Kind == mobRavager {
+			m.RavagerAttackTick = ravagerAttackDurationTicks
+		}
 	} else if !clear {
 		attempted = true
 		moved = ctx.s.navigateMob(ctx.w, m, px, py, pz, ctx.stats.walkSpeed)
