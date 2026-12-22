@@ -672,8 +672,11 @@ func TestEvokerFangs(t *testing.T) {
 	if fangs == 0 {
 		t.Fatal("evoker did not spawn fangs")
 	}
-	// 原版 EvokerFangs 有 20 tick 预警；到期才造成伤害并移除。
-	for i := 0; i < 20; i++ {
+	// 停掉后续施法，专注验证同一波尖牙生命周期。
+	evoker.ShootCooldown = 100000
+	// 原版 EvokerFangs：激活后 22 tick 才移除（远程 16 颗最大 delay=15，
+	// 最晚第 38 tick 移除）；Warmup==-8 时结算伤害。
+	for i := 0; i < 45; i++ {
 		instance.tick()
 	}
 	if health, _, _ := player.healthStatus(); health >= maxPlayerHealth {

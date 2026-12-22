@@ -1273,7 +1273,7 @@ seed 4321）。174 个片段布局已与官方 NBT 全量一致。复现命令�
 | `internal/server/containers_part2.go` | 3 | `slotPicker/slotPlacer/slotLimiter` 的 nil 回退说明，属接口注释，不是独立功能缺口 |
 | `internal/world/vanilla/density.go` | 3 | 未实现密度节点会 panic；属真实缺口，错误路径保守 |
 | `internal/protocol/serverbound_f39c2s.go` | 2 | NBT Query Response 未实现，查询包解析后忽略 |
-| `internal/server/commands_entities.go` | 2 | 目标选择器部分选项、非玩家跨维度传送仍不支持 |
+| `internal/server/commands_entities.go` | 2 | 非玩家跨维度传送仍不支持；目标选择器已补 gamemode/level，NBT 路径仍按明确拒绝项处理 |
 | `internal/server/loot.go` | 2 | 未知战利品条件/函数保守跳过，避免伪造成功 |
 | `internal/server/mining.go` | 2 | 导管之力等挖掘加成未实现 |
 | `internal/server/sculk.go` | 2 | 部分 sculk 振动/扩散仍为近似 |
@@ -2189,11 +2189,12 @@ seed 4321）。174 个片段布局已与官方 NBT 全量一致。复现命令�
   官方模板；堡垒遗迹依赖通用 jigsaw，尚未逐结构验证。
 - 特殊 AI 已完成 D4 服务端逐行为对拍（见 docs/AI.md 矩阵）。2026-12-22
   已按 1.21.11 反编译对齐末影龙火球（命中不爆炸/不破坏方块，只生成龙息
-  云）与龙息云（waitTime 20、半径 3→7、寿命 620 tick、每次 6 点伤害），
-  滑翔烟花改为生成跟随玩家的挂载火箭实体；仍为近似：末影龙盘旋路径、
-  水晶光束目标、唤魔者尖牙相对原版实体生命周期、羊驼/雪傀儡导航代价与
-  完整路径层；生物效果中的跳跃提升/水下呼吸对 AI 的影响仍不完整。
-  真实客户端视觉/音效未验证。
+  云）与龙息云（waitTime 20、半径 3→7、寿命 620 tick、每次 6 点伤害）、
+  唤魔者尖牙生命周期（warmup/实体事件 4/`warmupDelay == -8` 伤害/
+  0.45 半宽×0.8 高受击盒/激活 22 tick 后移除），滑翔烟花改为生成跟随
+  玩家的挂载火箭实体；仍为近似：末影龙盘旋路径、水晶光束目标、羊驼/
+  雪傀儡导航代价与完整路径层；生物效果中的跳跃提升/水下呼吸对 AI 的影响
+  仍不完整。真实客户端视觉/音效未验证。
 - 生物专用装备槽（马铠/狼铠/挽具）已接入；玩家实体同步范围 64/80 格的
   完整动态元数据仍待逐项验证。
   主手、吸收生命/分数的基础元数据已在加入时发送，吸收值变化的完整动态

@@ -5,9 +5,13 @@
 package server
 
 import (
+	"fmt"
+	"strconv"
 	"strings"
 
+	"gmcs/internal/item"
 	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
 
@@ -39,6 +43,12 @@ func (s *Server) handleSummonCommand(player *session, source commandSource, argu
 			return
 		}
 		nbt = strings.Join(fields[1:], " ")
+	}
+	if handled, ok := s.summonSimpleEntity(player, source.dim, wanted, x, y, z, nbt); ok {
+		if !handled {
+			return
+		}
+		return
 	}
 	if display, ok := displayKindFromName(wanted); ok {
 		if _, ok := world.SectionIndex(int(y)); !ok {
@@ -99,6 +109,153 @@ func (s *Server) handleSummonCommand(player *session, source commandSource, argu
 		}
 	}
 	player.tryWrite(protocol.EncodeSystemChat("已生成 " + mobKinds[kind].name))
+}
+
+// summonSimpleEntity 处理 /summon 的常见非生物实体：tnt、item、
+// experience_orb 与 falling_block。返回 (handled, ok)：ok=false 表示不是这些
+// 类型，继续走生物/显示实体分支；handled=false 表示已报错，命令结束。
+func (s *Server) summonSimpleEntity(player *session, dim world.Dimension, wanted string,
+	x, y, z float64, nbt string) (handled, ok bool) {
+	if wanted != "minecraft:tnt" && wanted != "minecraft:item" &&
+		wanted != "minecraft:experience_orb" && wanted != "minecraft:falling_block" {
+		return false, false
+	}
+	if _, inRange := world.SectionIndex(int(y)); !inRange {
+		player.tryWrite(protocol.EncodeSystemChat("Y 坐标超出世界范围。"))
+		return false, true
+	}
+	var values map[string]string
+	if strings.TrimSpace(nbt) != "" {
+		parsed, err := parseSimpleSNBT(nbt)
+		if err != nil {
+			player.tryWrite(protocol.EncodeSystemChat("NBT 解析失败：" + err.Error()))
+			return false, true
+		}
+		values = parsed
+	}
+	switch wanted {
+	case "minecraft:tnt":
+		fuse := tntFuseTicks
+		if raw, exists := values["Fuse"]; exists {
+			parsed, err := strconv.Atoi(strings.TrimSpace(raw))
+			if err != nil || parsed < 0 {
+				player.tryWrite(protocol.EncodeSystemChat("Fuse 无效。"))
+				return false, true
+			}
+			fuse = parsed
+		}
+		if fuse <= 0 {
+			fuse = tntFuseTicks
+		}
+		if s.spawnPrimedTntWithFuse(dim, x, y, z, false, fuse) == nil {
+			player.tryWrite(protocol.EncodeSystemChat("生成实体失败。"))
+			return false, true
+		}
+		player.tryWrite(protocol.EncodeSystemChat("已生成 minecraft:tnt"))
+		return true, true
+	case "minecraft:item":
+		itemRaw := strings.TrimSpace(values["Item"])
+		if itemRaw == "" {
+			player.tryWrite(protocol.EncodeSystemChat("minecraft:item 需要 Item:{id:...,count:...} NBT。"))
+			return false, true
+		}
+		itemFields, err := parseSimpleSNBT(itemRaw)
+		if err != nil {
+			player.tryWrite(protocol.EncodeSystemChat("Item NBT 解析失败：" + err.Error()))
+			return false, true
+		}
+		id := strings.Trim(itemFields["id"], `"'`)
+		if id == "" {
+			player.tryWrite(protocol.EncodeSystemChat("Item.id 缺失。"))
+			return false, true
+		}
+		count := int32(1)
+		if raw, exists := itemFields["count"]; exists {
+			parsed, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 32)
+			if err != nil || parsed <= 0 {
+				player.tryWrite(protocol.EncodeSystemChat("Item.count 无效。"))
+				return false, true
+			}
+			count = int32(parsed)
+		}
+		stack, err := item.FromName(id, count)
+		if err != nil {
+			player.tryWrite(protocol.EncodeSystemChat("未知物品：" + id))
+			return false, true
+		}
+		pickupDelay := 0
+		if raw, exists := values["PickupDelay"]; exists {
+			parsed, err := strconv.Atoi(strings.TrimSpace(raw))
+			if err != nil || parsed < 0 {
+				player.tryWrite(protocol.EncodeSystemChat("PickupDelay 无效。"))
+				return false, true
+			}
+			pickupDelay = parsed
+		}
+		if s.spawnItem(dim, stack, x, y, z, 0, 0, 0, pickupDelay) == nil {
+			player.tryWrite(protocol.EncodeSystemChat("生成实体失败。"))
+			return false, true
+		}
+		player.tryWrite(protocol.EncodeSystemChat("已生成 minecraft:item"))
+		return true, true
+	case "minecraft:experience_orb":
+		value := int32(1)
+		if raw, exists := values["Value"]; exists {
+			parsed, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 32)
+			if err != nil || parsed <= 0 {
+				player.tryWrite(protocol.EncodeSystemChat("Value 无效。"))
+				return false, true
+			}
+			value = int32(parsed)
+		}
+		if s.spawnXPOrb(dim, x, y, z, value) == nil {
+			player.tryWrite(protocol.EncodeSystemChat("生成实体失败。"))
+			return false, true
+		}
+		player.tryWrite(protocol.EncodeSystemChat("已生成 minecraft:experience_orb"))
+		return true, true
+	case "minecraft:falling_block":
+		blockName := ""
+		if raw, exists := values["BlockState"]; exists {
+			raw = strings.TrimSpace(raw)
+			if strings.HasPrefix(raw, "{") {
+				fields, err := parseSimpleSNBT(raw)
+				if err != nil {
+					player.tryWrite(protocol.EncodeSystemChat("BlockState NBT 解析失败：" + err.Error()))
+					return false, true
+				}
+				blockName = strings.Trim(fields["Name"], `"'`)
+			} else {
+				blockName = strings.Trim(raw, `"'`)
+			}
+		}
+		blockName = qualifyEntityName(blockName)
+		state, okState := registry.BlockStateIDs[blockName]
+		if !okState || !fallingBlockNames[blockName] {
+			player.tryWrite(protocol.EncodeSystemChat("BlockState 不是可下落的方块：" + blockName))
+			return false, true
+		}
+		if s.fallingTypeID == 0 {
+			player.tryWrite(protocol.EncodeSystemChat("下落实体类型不可用。"))
+			return false, true
+		}
+		f := &fallingBlock{
+			ID: s.entityIDs.Add(1), UUID: newEntityUUID(), Dim: dim,
+			X: x, Y: y, Z: z, State: state,
+		}
+		snapshot := *f
+		s.entityMu.Lock()
+		if s.fallingBlocks == nil {
+			s.fallingBlocks = make(map[int32]*fallingBlock)
+		}
+		s.fallingBlocks[f.ID] = f
+		s.entityMu.Unlock()
+		s.broadcastFallingAdd(snapshot)
+		player.tryWrite(protocol.EncodeSystemChat("已生成 minecraft:falling_block"))
+		return true, true
+	}
+	player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("不支持的实体：%s", wanted)))
+	return false, true
 }
 
 func (s *Server) applySummonNBT(entity commandEntity, raw string) error {

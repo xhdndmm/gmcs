@@ -81,6 +81,7 @@ SUITES: dict[str, dict[str, object]] = {
                     "thrown_items",
                     "xp_orbs",
                     "ai_",
+                    "fangs",
                     "f46_path",
                     "trial_",
                     "f21_animal",

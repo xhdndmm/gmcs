@@ -13,32 +13,30 @@ import (
 	"gmcs/internal/registry"
 )
 
-// handleEffectCommand 实现 /effect give|clear，target 支持玩家名与
-// @p/@a/@r/@s 目标选择器（多个目标会逐个应用）。
+// handleEffectCommand 实现 /effect give|clear，target 支持玩家/实体名与
+// @a/@p/@r/@s/@e 目标选择器；玩家与生物目标均可施加/清除状态效果。
 func (s *Server) handleEffectCommand(player *session, source commandSource, argument string) {
 	fields := strings.Fields(strings.ToLower(argument))
 	if len(fields) < 2 || len(fields) > 6 {
-		player.tryWrite(protocol.EncodeSystemChat("用法：/effect give <玩家> <效果> [秒] [等级] [隐藏粒子] | /effect clear <玩家> [效果]"))
+		player.tryWrite(protocol.EncodeSystemChat("用法：/effect give <目标> <效果> [秒] [等级] [隐藏粒子] | /effect clear <目标> [效果]"))
 		return
 	}
-	targets, err := s.resolveCommandTargetsFrom(player, source, fields[1])
+	targets, err := s.resolveCommandEntitiesFrom(player, source, fields[1])
 	if err != nil {
 		player.tryWrite(protocol.EncodeSystemChat(err.Error()))
 		return
 	}
 	if fields[0] == "clear" && len(fields) == 2 {
 		for _, target := range targets {
-			for _, packet := range target.clearEffects() {
-				target.tryWrite(packet)
+			if !s.clearCommandEntityEffects(player, target, 0, false) {
+				continue
 			}
-			health, food, saturation := target.healthStatus()
-			target.tryWrite(protocol.EncodeUpdateHealth(health, food, saturation))
-			player.tryWrite(protocol.EncodeSystemChat("已清除 " + target.name + " 的全部效果"))
+			player.tryWrite(protocol.EncodeSystemChat("已清除 " + commandEntityEffectName(target) + " 的全部效果"))
 		}
 		return
 	}
 	if len(fields) < 3 {
-		player.tryWrite(protocol.EncodeSystemChat("用法：/effect give <玩家> <效果> [秒] [等级] | /effect clear <玩家> [效果]"))
+		player.tryWrite(protocol.EncodeSystemChat("用法：/effect give <目标> <效果> [秒] [等级] | /effect clear <目标> [效果]"))
 		return
 	}
 	effectName := qualifyEntityName(fields[2])
@@ -82,50 +80,198 @@ func (s *Server) handleEffectCommand(player *session, source commandSource, argu
 			}
 			hideParticles = parsed
 		}
+		duration := int32(seconds * 20)
+		if infinite {
+			duration = -1
+		}
 		for _, target := range targets {
-			duration := int32(seconds * 20)
-			if infinite {
-				duration = -1
+			if !s.giveCommandEntityEffect(player, target, effectID, duration, amplifier, hideParticles) {
+				continue
 			}
-			// 瞬时效果（瞬间治疗/瞬间伤害/饱和）在施加时立即结算，不写入
-			// 持续效果列表（原版 LivingEntity.addEffect 的 isInstantenous
-			// 分支）；数值与药水路径 applyPotionEffects 保持一致。
-			switch effectID {
-			case registry.MobEffectInstantHealth:
-				target.healImmediate(float32(int32(4) << uint(max(amplifier, 0))))
-			case registry.MobEffectInstantDamage:
-				s.damagePlayer(target, float32(int32(6)<<uint(max(amplifier, 0))), "magic", 0, s.magicDamageTypeID, nil)
-			case registry.MobEffectSaturation:
-				target.addSaturation(float32(amplifier + 1))
-			default:
-				if packet := target.applyEffectWithVisibility(effectID, duration, amplifier, false, !hideParticles); packet != nil {
-					target.tryWrite(packet)
-				}
-			}
-			health, food, saturation := target.healthStatus()
-			target.tryWrite(protocol.EncodeUpdateHealth(health, food, saturation))
 			durationText := fmt.Sprintf("%d 秒", seconds)
 			if infinite {
 				durationText = "无限时长"
 			}
-			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已给予 %s 效果 %s（%s，等级 %d，隐藏粒子=%t）", target.name, effectName, durationText, amplifier, hideParticles)))
+			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已给予 %s 效果 %s（%s，等级 %d，隐藏粒子=%t）",
+				commandEntityEffectName(target), effectName, durationText, amplifier, hideParticles)))
 		}
 	case "clear":
 		for _, target := range targets {
 			if len(fields) >= 3 {
-				// clear <目标> <效果>：只移除一个效果。
-				if packet := target.removeEffect(effectID); packet != nil {
-					target.tryWrite(packet)
+				if !s.clearCommandEntityEffects(player, target, effectID, true) {
+					continue
 				}
-				player.tryWrite(protocol.EncodeSystemChat("已移除 " + target.name + " 的效果 " + effectName))
+				player.tryWrite(protocol.EncodeSystemChat("已移除 " + commandEntityEffectName(target) + " 的效果 " + effectName))
 				continue
 			}
-			for _, packet := range target.clearEffects() {
-				target.tryWrite(packet)
+			if s.clearCommandEntityEffects(player, target, 0, false) {
+				player.tryWrite(protocol.EncodeSystemChat("已清除 " + commandEntityEffectName(target) + " 的全部效果"))
 			}
-			player.tryWrite(protocol.EncodeSystemChat("已清除 " + target.name + " 的全部效果"))
 		}
 	default:
 		player.tryWrite(protocol.EncodeSystemChat("用法：/effect give|clear ..."))
+	}
+}
+
+func commandEntityEffectName(entity commandEntity) string {
+	if entity.kind == commandEntityPlayer && entity.player != nil {
+		return entity.player.name
+	}
+	if entity.customName != "" {
+		return entity.customName
+	}
+	if entity.name != "" {
+		return entity.name
+	}
+	return entity.typeName
+}
+
+// giveCommandEntityEffect 对单个命令目标施加效果；返回是否处理成功。
+func (s *Server) giveCommandEntityEffect(requester *session, target commandEntity,
+	effectID, duration, amplifier int32, hideParticles bool) bool {
+	switch target.kind {
+	case commandEntityPlayer:
+		p := target.player
+		if p == nil || p.isDead() {
+			requester.tryWrite(protocol.EncodeSystemChat("目标玩家已死亡或不存在。"))
+			return false
+		}
+		switch effectID {
+		case registry.MobEffectInstantHealth:
+			p.healImmediate(float32(int32(4) << uint(max(amplifier, 0))))
+		case registry.MobEffectInstantDamage:
+			s.damagePlayer(p, float32(int32(6)<<uint(max(amplifier, 0))), "magic", 0, s.magicDamageTypeID, nil)
+		case registry.MobEffectSaturation:
+			p.addSaturation(float32(amplifier + 1))
+		default:
+			if packet := p.applyEffectWithVisibility(effectID, duration, amplifier, false, !hideParticles); packet != nil {
+				p.tryWrite(packet)
+			}
+		}
+		health, food, saturation := p.healthStatus()
+		p.tryWrite(protocol.EncodeUpdateHealth(health, food, saturation))
+		return true
+	case commandEntityMob:
+		var env mobEnvironment
+		var packets [][]byte
+		s.entityMu.Lock()
+		m := s.mobs[target.id]
+		if m == nil || m != target.mob || m.Dead {
+			s.entityMu.Unlock()
+			requester.tryWrite(protocol.EncodeSystemChat("目标生物已不存在。"))
+			return false
+		}
+		env = mobEnvironment{dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z}
+		switch effectID {
+		case registry.MobEffectInstantHealth, registry.MobEffectInstantDamage:
+			s.applyPotionEffectsToMobLocked(m, []registry.PotionEffect{{
+				ID: effectID, Duration: duration, Amplifier: amplifier,
+			}}, &env)
+		case registry.MobEffectSaturation:
+			// 生物没有饥饿值。
+		default:
+			applyMobEffectInstance(&m.Effects, effectID, duration, amplifier)
+			if effectID == registry.MobEffectGlowing {
+				m.Glowing = true
+			}
+			instance := m.Effects[effectID]
+			instance.visible = !hideParticles
+			m.Effects[effectID] = instance
+			packets = append(packets, mobEffectPacket(m.ID, effectID, instance))
+			if effectID == registry.MobEffectGlowing || effectID == registry.MobEffectInvisibility {
+				packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, entityMetadataSharedFlagsIndex, mobSharedFlags(m)))
+			}
+		}
+		packets = append(packets, env.packets...)
+		drop := env.drop
+		kind := env.kind
+		lootX, lootY, lootZ := env.lootX, env.lootY, env.lootZ
+		baby := env.baby
+		dim := m.Dim
+		s.entityMu.Unlock()
+		for _, packet := range packets {
+			s.broadcastToNearby(dim, packet, target.x, target.z, s.playerSnapshot())
+		}
+		if drop {
+			s.dropMobLoot(kind, dim, lootX, lootY, lootZ, 0, baby, false)
+		}
+		return true
+	default:
+		requester.tryWrite(protocol.EncodeSystemChat("目标不是可施加效果的活体实体。"))
+		return false
+	}
+}
+
+// clearCommandEntityEffects 清除目标全部效果或指定单个效果。
+func (s *Server) clearCommandEntityEffects(requester *session, target commandEntity, onlyID int32, specific bool) bool {
+	switch target.kind {
+	case commandEntityPlayer:
+		p := target.player
+		if p == nil || p.isDead() {
+			requester.tryWrite(protocol.EncodeSystemChat("目标玩家已死亡或不存在。"))
+			return false
+		}
+		if specific {
+			if packet := p.removeEffect(onlyID); packet != nil {
+				p.tryWrite(packet)
+			}
+		} else {
+			for _, packet := range p.clearEffects() {
+				p.tryWrite(packet)
+			}
+			health, food, saturation := p.healthStatus()
+			p.tryWrite(protocol.EncodeUpdateHealth(health, food, saturation))
+		}
+		return true
+	case commandEntityMob:
+		var packets [][]byte
+		s.entityMu.Lock()
+		m := s.mobs[target.id]
+		if m == nil || m != target.mob || m.Dead {
+			s.entityMu.Unlock()
+			requester.tryWrite(protocol.EncodeSystemChat("目标生物已不存在。"))
+			return false
+		}
+		changedShared := false
+		if specific {
+			if onlyID >= 0 && onlyID < mobEffectCount && m.Effects[onlyID].active {
+				m.Effects[onlyID].active = false
+				packets = append(packets, protocol.EncodeRemoveMobEffect(m.ID, onlyID))
+				if onlyID == registry.MobEffectGlowing {
+					m.Glowing = false
+					changedShared = true
+				}
+				if onlyID == registry.MobEffectInvisibility {
+					changedShared = true
+				}
+			}
+		} else {
+			for id := range m.Effects {
+				if !m.Effects[id].active {
+					continue
+				}
+				m.Effects[id].active = false
+				packets = append(packets, protocol.EncodeRemoveMobEffect(m.ID, int32(id)))
+				if id == registry.MobEffectGlowing {
+					m.Glowing = false
+					changedShared = true
+				}
+				if id == registry.MobEffectInvisibility {
+					changedShared = true
+				}
+			}
+		}
+		if changedShared {
+			packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, entityMetadataSharedFlagsIndex, mobSharedFlags(m)))
+		}
+		dimID := m.Dim
+		s.entityMu.Unlock()
+		for _, packet := range packets {
+			s.broadcastToNearby(dimID, packet, target.x, target.z, s.playerSnapshot())
+		}
+		return true
+	default:
+		requester.tryWrite(protocol.EncodeSystemChat("目标不是可施加效果的活体实体。"))
+		return false
 	}
 }

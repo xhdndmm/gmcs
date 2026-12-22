@@ -225,6 +225,12 @@ func (s *Server) resolveCommandEntitiesFrom(sourceSession *session, source comma
 		nbtOnly       string
 		nbtFilter     map[string]string
 		nbtEnabled    bool
+		gameModeValue uint8
+		gameModeSet   bool
+		gameModeNeg   bool
+		minLevel      = math.Inf(-1)
+		maxLevel      = math.Inf(1)
+		levelEnabled  bool
 	)
 	var spatial selectorSpatial
 	spatial.init(source.x, source.y, source.z)
@@ -273,6 +279,18 @@ func (s *Server) resolveCommandEntitiesFrom(sourceSession *session, source comma
 				}
 			case "nbt":
 				nbtOnly = value
+			case "gamemode":
+				id, negate, err := parseCommandGameModeOption(value)
+				if err != nil {
+					return nil, err
+				}
+				gameModeValue, gameModeNeg, gameModeSet = id, negate, true
+			case "level":
+				lower, upper, err := parseCommandLevelOption(value)
+				if err != nil {
+					return nil, err
+				}
+				minLevel, maxLevel, levelEnabled = lower, upper, true
 			default:
 				return nil, fmt.Errorf("暂不支持目标选择器选项：%s", key)
 			}
@@ -325,6 +343,20 @@ func (s *Server) resolveCommandEntitiesFrom(sourceSession *session, source comma
 		}
 		if nbtEnabled && !commandNBTMatches(s.commandEntityData(entity), nbtFilter) {
 			continue
+		}
+		if gameModeSet || levelEnabled {
+			if entity.kind != commandEntityPlayer || entity.player == nil {
+				continue
+			}
+			if gameModeSet && !commandGameModeMatches(entity.player.gameModeID(), gameModeValue, gameModeNeg) {
+				continue
+			}
+			if levelEnabled {
+				_, level, _ := entity.player.experienceStatus()
+				if float64(level) < minLevel || float64(level) > maxLevel {
+					continue
+				}
+			}
 		}
 		if !spatial.contains(entity.x, entity.y, entity.z) {
 			continue

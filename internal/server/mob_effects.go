@@ -208,7 +208,13 @@ func mobEffectInterval(id int32) int32 {
 // mobEffectPacket 构造生物的 Update Mob Effect 包。生物效果不区分环境/图标，
 // 默认可见并显示图标，使客户端能播放原版的药水粒子与 HUD 效果。
 func mobEffectPacket(entityID, effectID int32, effect mobEffectInstance) []byte {
-	flags := uint8(protocol.MobEffectFlagVisible | protocol.MobEffectFlagShowIcon)
+	var flags uint8
+	if effect.visible {
+		flags |= protocol.MobEffectFlagVisible
+	}
+	if effect.showIcon {
+		flags |= protocol.MobEffectFlagShowIcon
+	}
 	if effect.ambient {
 		flags |= protocol.MobEffectFlagAmbient
 	}

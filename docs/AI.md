@@ -362,7 +362,7 @@ attacker > retained > nearest，zombie/skeleton/spider/creeper/neutral 等统一
 | 女巫 | 自饮药水 + 远程缓慢/中毒/虚弱/伤害药水；迅捷自饮缺 | `TestWitchThrowsSplashPotion`、`TestAIWitchAttackPotion*`、`TestWitchWaterBreathingDrink` |
 | 监守者 | 声波/近战、愤怒累积、黑暗脉冲 | `TestWardenSonicBoom`、`TestWardenDarknessPulse` |
 | 旋风人 | 风弹、贴脸跳跃后撤 | `TestBreezeFiresWindCharge`、`TestBreezeLeapsAwayWhenClose` |
-| 唤魔者/恼鬼 | 尖牙近似、召唤冷却、恼鬼寿命 | `TestEvokerFangs`、`TestEvokerSummonCooldown`、`TestVexLifetime` |
+| 唤魔者/恼鬼 | 尖牙 1.21.11 生命周期（warmup/事件4/第 -8 tick 伤害/22 tick 存活）、召唤冷却、恼鬼寿命 | `TestEvokerFangsExactLifecycle`、`TestEvokerFangsHitBox`、`TestEvokerFangs`、`TestEvokerSummonCooldown`、`TestVexLifetime` |
 | 劫掠兽 | 近战击退、近距离咆哮 | `TestRavagerType`、`TestRavagerRoar` |
 | 猪灵/疣猪兽 | 金甲中立、群体仇恨、幼年避战 | `TestPiglinGroupAnger`、`TestHoglinType` |
 | 凋灵 | 阶段减伤、凋灵头颅、半血召唤、破坏方块 | `TestWitherSkull`、`TestWitherSummonsSkeletonsAtHalfHealth`、`TestWitherBreaksNearbyBlocks` |
@@ -393,7 +393,9 @@ attacker > retained > nearest，zombie/skeleton/spider/creeper/neutral 等统一
 - 熊猫：主/隐藏基因、元数据 20/22、翻滚/坐下/仰卧/进食/喷嚏与礼物表、
   lazy/playful 速度、weak 伤害、aggressive 主动索敌均已接入。
 - 旋风人：风弹远程、玩家贴脸时跳跃后撤。
-- 唤魔者：尖牙近似 + 10 秒恼鬼召唤冷却；召唤的恼鬼有 60 秒寿命并持久化。
+- 唤魔者：尖牙按 1.21.11 `EvokerFangs.tick` 对齐（`--warmupDelay < 0`
+  广播实体事件 4、`warmupDelay == -8` 在宽 0.9×高 0.8 受击盒内结算 6 点
+  伤害、激活后 22 tick 移除）；10 秒恼鬼召唤冷却；召唤的恼鬼有 60 秒寿命并持久化。
 - 幻术师：镜像隐身/失明法术 + 15 格弓箭射击（施法期间停止射击）。
 - 劫掠兽：盾牌格挡近战 50% 眩晕 40 tick 后经 20 tick 咆哮窗口（第 10
   tick）对 4 格受击盒内非灾厄活体造成 6 点伤害并击退。
