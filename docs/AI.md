@@ -393,6 +393,7 @@ attacker > retained > nearest，zombie/skeleton/spider/creeper/neutral 等统一
   与冲撞音效未建模，距离/伤害/冷却均为近似值。
 - 熊猫：主/隐藏基因、元数据 20/22、翻滚/坐下/仰卧/进食/喷嚏与礼物表、
   lazy/playful 速度、weak 伤害、aggressive 主动索敌均已接入。
+- 雪傀儡/羊驼：RangedAttackGoal 射程改用原版 3D 距离判定（水平在射程内但垂直过高不射击，改为接近）。
 - 旋风人：风弹远程、玩家贴脸时跳跃后撤。
 - 唤魔者：尖牙按 1.21.11 `EvokerFangs.tick` 对齐（`--warmupDelay < 0`
   广播实体事件 4、`warmupDelay == -8` 在宽 0.9×高 0.8 受击盒内结算 6 点

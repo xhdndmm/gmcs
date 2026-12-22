@@ -537,9 +537,11 @@ func neutralRangedAttackGoalStep(ctx *aiContext, player *session, tx, ty, tz, di
 		m.ShootCooldown--
 	}
 	clear := attackPathClear(ctx.w, m.X, m.Y+mobEyeHeight, m.Z, tx, ty+mobEyeHeight, tz)
-	// 原版以 3D distanceToSqr 判定射程；这里保持与调用方相同的水平距离
-	// 口径以兼容既有 trace，同时要求视线畅通才射击。
-	if clear && distance <= spec.maxRange {
+	// 原版 RangedAttackGoal 使用目标与自身的 3D distanceToSqr 判定射程
+	// （tx/ty/tz 为目标中心/脚部；与 m 的三轴距离），并要求视线畅通。
+	dx, dy, dz := tx-m.X, ty-m.Y, tz-m.Z
+	distance3D := math.Sqrt(dx*dx + dy*dy + dz*dz)
+	if clear && distance3D <= spec.maxRange {
 		m.Yaw = float32(math.Atan2(-(tx-m.X), tz-m.Z) * 180 / math.Pi)
 		if m.ShootCooldown <= 0 {
 			m.ShootCooldown = spec.interval
