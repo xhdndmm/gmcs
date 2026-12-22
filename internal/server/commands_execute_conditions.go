@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"gmcs/internal/item"
+	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
@@ -118,21 +119,44 @@ func (s *Server) executeCondition(actor *session, source commandSource, tokens [
 		if resolveErr != nil || len(targets) == 0 {
 			return negate, true, nil
 		}
-		var target *session
+		slotName := tokens[4]
+		matchedTarget := false
+		var stack item.Stack
 		for _, candidate := range targets {
-			if candidate.kind == commandEntityPlayer && candidate.player != nil {
-				target = candidate.player
+			switch candidate.kind {
+			case commandEntityPlayer:
+				if candidate.player == nil {
+					continue
+				}
+				slot, ok := executeItemSlot(candidate.player, slotName)
+				if !ok {
+					return false, false, fmt.Errorf("未知槽位：%s", slotName)
+				}
+				stack = candidate.player.inventory.Get(slot)
+				matchedTarget = true
+			case commandEntityMob:
+				slot, ok := executeMobEquipmentSlot(slotName)
+				if !ok {
+					return false, false, fmt.Errorf("未知生物装备槽位：%s", slotName)
+				}
+				s.entityMu.Lock()
+				m := s.mobs[candidate.id]
+				if m != nil && m == candidate.mob && !m.Dead {
+					stack = m.Equipment[slot]
+					matchedTarget = true
+				}
+				s.entityMu.Unlock()
+			default:
+				continue
+			}
+			if matchedTarget {
 				break
 			}
 		}
-		if target == nil {
-			return false, false, fmt.Errorf("items 当前只支持玩家目标")
+		if !matchedTarget {
+			return negate, true, nil
 		}
-		slot, ok := executeItemSlot(target, tokens[4])
-		if !ok {
-			return false, false, fmt.Errorf("未知槽位：%s", tokens[4])
-		}
-		matched, predicateErr := executeItemPredicate(target.inventory.Get(slot), tokens[5])
+		matched, predicateErr := executeItemPredicate(stack, tokens[5])
 		if predicateErr != nil {
 			return false, false, predicateErr
 		}
@@ -324,6 +348,27 @@ func (s *Server) executeCondition(actor *session, source commandSource, tokens [
 	default:
 		return false, false, fmt.Errorf("不支持的 execute 条件：%s", kind)
 	}
+}
+
+// executeMobEquipmentSlot 把物品谓词槽位名映射到生物装备槽索引。
+func executeMobEquipmentSlot(text string) (int, bool) {
+	switch strings.ToLower(strings.TrimSpace(text)) {
+	case "weapon.mainhand":
+		return protocol.EquipmentMainHand, true
+	case "weapon.offhand":
+		return protocol.EquipmentOffHand, true
+	case "armor.head":
+		return protocol.EquipmentHead, true
+	case "armor.chest":
+		return protocol.EquipmentChest, true
+	case "armor.legs":
+		return protocol.EquipmentLegs, true
+	case "armor.feet":
+		return protocol.EquipmentFeet, true
+	case "armor.body", "body":
+		return protocol.EquipmentBody, true
+	}
+	return 0, false
 }
 
 func executeItemSlot(target *session, text string) (int, bool) {

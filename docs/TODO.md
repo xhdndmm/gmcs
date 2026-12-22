@@ -2130,6 +2130,7 @@ seed 4321）。174 个片段布局已与官方 NBT 全量一致。复现命令�
   战利品仍未覆盖；爆炸掉落/方块实体内容物只实现常见路径。
 - 命令：`/locate structure` 搜索半径由 12 区块扩为 64 区块（1024 格），
   避免村庄等结构稍远即报未找到；`/effect give|clear` 已支持玩家与 `@e` 生物目标；
+  `/execute if items entity` 支持生物装备槽（主手/副手/盔甲/body）与物品名/标签谓词；
   `/execute if|unless block` 支持方块状态属性子集匹配（如
   `minecraft:lever[facing=east]`）；目标选择器已补
   `gamemode`/`level`（含取反与范围）；`/summon` 已支持 `tnt`/`item`/
