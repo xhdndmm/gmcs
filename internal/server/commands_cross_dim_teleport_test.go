@@ -48,12 +48,24 @@ func TestTeleportNonPlayerAcrossDimensions(t *testing.T) {
 		t.Fatal("跨维度 tp 后旧维度仍保留 zombie 跟踪记录")
 	}
 	// /execute as 非玩家目标后，@s 可在实体命令中解析到该生物。
-	instance.handleCommand(player, "/execute in minecraft:the_nether as @e[type=zombie] run effect give @s minecraft:glowing 10 0 false")
+	instance.handleCommand(player, "/execute in minecraft:the_nether as @e[type=zombie] run effect give @s[type=zombie] minecraft:glowing 10 0 false")
 	instance.entityMu.Lock()
 	glowing := zombie.Effects[registry.MobEffectGlowing].active
 	instance.entityMu.Unlock()
 	if !glowing {
-		t.Fatal("execute as 非玩家实体后 @s 未作用于该生物")
+		t.Fatal("execute as 非玩家实体后 @s[type=zombie] 未作用于该生物")
+	}
+	// 不匹配的 @s[...] 选项应拒绝，不修改实体。
+	buffer.Reset()
+	instance.handleCommand(player, "/execute in minecraft:the_nether as @e[type=zombie] run effect give @s[type=creeper] minecraft:speed 10 0 false")
+	instance.entityMu.Lock()
+	speedActive := zombie.Effects[registry.MobEffectSpeed].active
+	instance.entityMu.Unlock()
+	if speedActive {
+		t.Fatal("@s[type=creeper] 不应匹配 zombie")
+	}
+	if out := sessionOutputText(t, buffer.Bytes()); !containsAny(out, "没有匹配") {
+		t.Fatalf("不匹配 @s[...] 未返回错误：%q", out)
 	}
 }
 

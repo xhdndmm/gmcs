@@ -175,9 +175,16 @@ func (s *Server) resolveCommandEntitiesFrom(sourceSession *session, source comma
 	if text == "" {
 		return nil, fmt.Errorf("缺少目标")
 	}
-	if text == "@s" && source.actorEntity != nil {
+	if source.actorEntity != nil && (text == "@s" || strings.HasPrefix(text, "@s[")) {
 		entity := *source.actorEntity
-		return []commandEntity{entity}, nil
+		if text == "@s" {
+			return []commandEntity{entity}, nil
+		}
+		rest := text[2:]
+		if !strings.HasPrefix(rest, "[") || !strings.HasSuffix(rest, "]") {
+			return nil, fmt.Errorf("目标选择器缺少 ]")
+		}
+		return s.resolveActorEntitySelectorWithSource(entity, source, rest[1:len(rest)-1])
 	}
 	if !strings.HasPrefix(text, "@") {
 		target := s.findJoinedPlayer(text)
@@ -398,6 +405,180 @@ func (s *Server) resolveCommandEntitiesFrom(sourceSession *session, source comma
 
 func (s *Server) shuffleCommandEntities(entities []commandEntity) {
 	rand.Shuffle(len(entities), func(i, j int) { entities[i], entities[j] = entities[j], entities[i] })
+}
+
+// filterActorEntitySelector 对 /execute as 的非玩家 @s[...] 做单实体过滤。
+// 支持与 @e 相同的 distance/type/name/tag/team/scores/x/y/z/dx/dy/dz/nbt/
+// gamemode/level 选项；不匹配返回“没有匹配的目标”。
+func (s *Server) filterActorEntitySelector(entity commandEntity, options string) ([]commandEntity, error) {
+	var (
+		typeName      string
+		nameOnly      string
+		tagOnly       string
+		teamOnly      string
+		scoresOnly    string
+		nbtOnly       string
+		gameModeValue uint8
+		gameModeSet   bool
+		gameModeNeg   bool
+		minDist       = 0.0
+		maxDist       = math.Inf(1)
+		minLevel      = math.Inf(-1)
+		maxLevel      = math.Inf(1)
+		levelEnabled  bool
+	)
+	var spatial selectorSpatial
+	spatial.init(entity.x, entity.y, entity.z)
+	if strings.TrimSpace(options) != "" {
+		for _, option := range splitTopLevel(options, ',') {
+			option = strings.TrimSpace(option)
+			key, value, ok := strings.Cut(option, "=")
+			if !ok {
+				return nil, fmt.Errorf("目标选择器选项无效：%s", option)
+			}
+			key = strings.ToLower(strings.TrimSpace(key))
+			value = strings.TrimSpace(value)
+			switch key {
+			case "distance":
+				lower, upper, err := parseSelectorDistance(value)
+				if err != nil {
+					return nil, err
+				}
+				minDist, maxDist = lower, upper
+			case "type":
+				typeName = strings.ToLower(strings.TrimSpace(value))
+			case "name":
+				nameOnly = strings.Trim(value, `"'`)
+			case "tag":
+				tagOnly = strings.Trim(value, `"'`)
+			case "team":
+				teamOnly = strings.Trim(value, `"'`)
+			case "scores":
+				scoresOnly = value
+			case "x", "y", "z", "dx", "dy", "dz":
+				if err := spatial.set(key, value); err != nil {
+					return nil, err
+				}
+			case "nbt":
+				nbtOnly = value
+			case "gamemode":
+				id, negate, err := parseCommandGameModeOption(value)
+				if err != nil {
+					return nil, err
+				}
+				gameModeValue, gameModeNeg, gameModeSet = id, negate, true
+			case "level":
+				lower, upper, err := parseCommandLevelOption(value)
+				if err != nil {
+					return nil, err
+				}
+				minLevel, maxLevel, levelEnabled = lower, upper, true
+			case "limit", "sort":
+				// 单实体 @s 上 limit/sort 不改变结果，仅校验语法。
+				if key == "limit" {
+					parsed, err := strconv.Atoi(value)
+					if err != nil || parsed <= 0 {
+						return nil, fmt.Errorf("limit 必须是正整数")
+					}
+				} else {
+					switch strings.ToLower(value) {
+					case "nearest", "furthest", "random":
+					default:
+						return nil, fmt.Errorf("sort 只能是 nearest/furthest/random")
+					}
+				}
+			default:
+				return nil, fmt.Errorf("暂不支持目标选择器选项：%s", key)
+			}
+		}
+	}
+	if typeName != "" && !commandEntityTypeMatches(entity, typeName) {
+		return nil, fmt.Errorf("没有匹配的目标")
+	}
+	if nameOnly != "" {
+		actualName := entity.customName
+		if entity.kind == commandEntityPlayer {
+			actualName = entity.name
+		}
+		if !commandNameMatches(actualName, nameOnly) {
+			return nil, fmt.Errorf("没有匹配的目标")
+		}
+	}
+	if tagOnly != "" && !commandTagMatches(entity.tags, tagOnly) {
+		return nil, fmt.Errorf("没有匹配的目标")
+	}
+	if teamOnly != "" && !commandTeamMatches(s.commandEntityTeam(entity.name), teamOnly) {
+		return nil, fmt.Errorf("没有匹配的目标")
+	}
+	if scoresOnly != "" {
+		filter, ok := parseCommandScoresFilter(scoresOnly)
+		if !ok {
+			return nil, fmt.Errorf("scores 选择器无效：%s", scoresOnly)
+		}
+		if !s.commandScoresMatchParsed(entity.name, filter) {
+			return nil, fmt.Errorf("没有匹配的目标")
+		}
+	}
+	if nbtOnly != "" {
+		filter, err := parseCommandNBTFilter(nbtOnly)
+		if err != nil {
+			return nil, fmt.Errorf("nbt 选择器无效：%w", err)
+		}
+		if !commandNBTMatches(s.commandEntityData(entity), filter) {
+			return nil, fmt.Errorf("没有匹配的目标")
+		}
+	}
+	if gameModeSet || levelEnabled {
+		if entity.kind != commandEntityPlayer || entity.player == nil {
+			return nil, fmt.Errorf("没有匹配的目标")
+		}
+		if gameModeSet && !commandGameModeMatches(entity.player.gameModeID(), gameModeValue, gameModeNeg) {
+			return nil, fmt.Errorf("没有匹配的目标")
+		}
+		if levelEnabled {
+			_, level, _ := entity.player.experienceStatus()
+			if float64(level) < minLevel || float64(level) > maxLevel {
+				return nil, fmt.Errorf("没有匹配的目标")
+			}
+		}
+	}
+	if !spatial.contains(entity.x, entity.y, entity.z) {
+		return nil, fmt.Errorf("没有匹配的目标")
+	}
+	_ = minDist
+	_ = maxDist
+	return []commandEntity{entity}, nil
+}
+
+// resolveActorEntitySelectorWithSource 封装非玩家 @s[...] 的 distance 过滤：
+// distance 以命令来源坐标（source.x/y/z）为基准。
+func (s *Server) resolveActorEntitySelectorWithSource(entity commandEntity, source commandSource, options string) ([]commandEntity, error) {
+	if err := validateActorSelectorDistance(entity, source, options); err != nil {
+		return nil, err
+	}
+	return s.filterActorEntitySelector(entity, options)
+}
+
+func validateActorSelectorDistance(entity commandEntity, source commandSource, options string) error {
+	if strings.TrimSpace(options) == "" {
+		return nil
+	}
+	for _, option := range splitTopLevel(options, ',') {
+		key, value, ok := strings.Cut(strings.TrimSpace(option), "=")
+		if !ok || !strings.EqualFold(strings.TrimSpace(key), "distance") {
+			continue
+		}
+		lower, upper, err := parseSelectorDistance(strings.TrimSpace(value))
+		if err != nil {
+			return err
+		}
+		dx, dy, dz := entity.x-source.x, entity.y-source.y, entity.z-source.z
+		distanceSq := dx*dx + dy*dy + dz*dz
+		if distanceSq < lower*lower || distanceSq > upper*upper {
+			return fmt.Errorf("没有匹配的目标")
+		}
+	}
+	return nil
 }
 
 func commandEntityTypeMatches(entity commandEntity, wanted string) bool {
