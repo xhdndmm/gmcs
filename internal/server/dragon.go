@@ -362,9 +362,9 @@ func (s *Server) endExitPortalPresent() bool {
 }
 
 // tickDragonHealLocked 推进一次水晶治疗周期；调用方必须持有 entityMu。
-// 治疗只作用于存活的末影龙：已击败（Dead 或生命归零）的龙不会被水晶复活。
-// 与龙相连的水晶必须存活且位于末地（玩家在非末地放置的水晶只是实体），
-// 并且水平/垂直距离都在 dragonCrystalHealRange 内。
+// 原版 EnderDragon.tick（cyc.gQ）：每 10 tick 只要存在存活且距离 32 格内
+// 的末地水晶，就恢复 1 点生命（不是每颗水晶各恢复 1 点；多颗水晶只提升
+// 连接冗余，不叠加治疗速度）。治疗只作用于存活的末影龙。
 func (s *Server) tickDragonHealLocked(dragon *dragonEntity) {
 	if dragon == nil || dragon.Dead || dragon.Health <= 0 {
 		return
@@ -378,7 +378,7 @@ func (s *Server) tickDragonHealLocked(dragon *dragonEntity) {
 		return
 	}
 	for _, crystal := range s.dragonCrystals {
-		if crystal.Dead || crystal.Dim != world.DimensionEnd {
+		if crystal == nil || crystal.Dead || crystal.Dim != world.DimensionEnd {
 			continue
 		}
 		if math.Hypot(crystal.X-dragon.X, crystal.Z-dragon.Z) > dragonCrystalHealRange ||
@@ -386,6 +386,7 @@ func (s *Server) tickDragonHealLocked(dragon *dragonEntity) {
 			continue
 		}
 		dragon.Health = min(dragonMaxHealth, dragon.Health+1)
+		return
 	}
 }
 
