@@ -94,8 +94,9 @@ func (s *Server) handleLocateCommand(player *session, source commandSource, argu
 		"最近的 %s 位于 (%d, %d, %d)，距离玩家 %.1f 格。", name, bestX, y, bestZ, bestDistance)))
 }
 
-// locateStructure 搜索 random_spread 结构集的最近起点；要塞等
-// concentric_rings 结构暂不在此命令中扫描。
+// locateStructure 搜索 random_spread 结构集与 concentric_rings 要塞的最近
+// 起点；搜索半径取 64 区块（1024 格），在覆盖常见结构距离的同时避免
+// 为 100 区块内每个候选起点构建完整结构片段的开销。
 func (s *Server) locateStructure(player *session, source commandSource, name string) {
 	setting := "minecraft:overworld"
 	switch source.dim {
@@ -106,9 +107,10 @@ func (s *Server) locateStructure(player *session, source commandSource, name str
 	}
 	px, pz := int(math.Floor(source.x)), int(math.Floor(source.z))
 	cx, cz := px>>4, pz>>4 // 算术右移等价于向负无穷取整除以 16
-	x, z, ok := vanilla.LocateStructure(s.config.WorldSeed, setting, name, cx, cz, 12)
+	const locateStructureRadiusChunks = 64
+	x, z, ok := vanilla.LocateStructure(s.config.WorldSeed, setting, name, cx, cz, locateStructureRadiusChunks)
 	if !ok {
-		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("在 %d 格范围内没有找到结构 %s。", 12*16, name)))
+		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("在 %d 格范围内没有找到结构 %s。", locateStructureRadiusChunks*16, name)))
 		return
 	}
 	w := s.worldFor(source.dim)

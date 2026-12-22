@@ -82,6 +82,7 @@ SUITES: dict[str, dict[str, object]] = {
                     "xp_orbs",
                     "ai_",
                     "fangs",
+                    "flying_path",
                     "f46_path",
                     "trial_",
                     "f21_animal",

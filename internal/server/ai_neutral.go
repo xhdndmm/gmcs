@@ -322,7 +322,11 @@ func (g *goalBeeCore) step(ctx *aiContext) {
 			})
 		} else if !inRange {
 			attemptedMove = true
-			moved = ctx.s.moveFlyingMobToward(m, px, py+1, pz, ctx.stats.walkSpeed)
+			if ctx.w != nil {
+				moved = ctx.s.moveFlyingMobTowardWorld(ctx.w, m, px, py+1, pz, ctx.stats.walkSpeed)
+			} else {
+				moved = ctx.s.moveFlyingMobToward(m, px, py+1, pz, ctx.stats.walkSpeed)
+			}
 		}
 	} else {
 		passiveResetDoor(ctx)
