@@ -278,7 +278,7 @@ func (s *Server) tickDragon(players []*session) {
 	dragon.BeamTicks++
 	var beamTargets []dragonCrystalBeamTarget
 	if dragon.BeamTicks%5 == 0 {
-		beamTargets = dragonCrystalBeamTargets(s.dragonCrystals)
+		beamTargets = dragonCrystalBeamTargetsNear(s.dragonCrystals, x, y, z)
 	}
 	s.entityMu.Unlock()
 	var beamBroadcasts []dragonCrystalBeamBroadcast
@@ -488,6 +488,26 @@ func dragonBeamTarget(x, y, z float64) [3]int {
 type dragonCrystalBeamTarget struct {
 	id   int32
 	x, z float64
+}
+
+// dragonCrystalBeamTargetsNear 只收集距离龙 32 格内的存活末地水晶；原版
+// 只有处于治疗范围内的水晶才会向龙发射治疗光束（范围外水晶不应绘制光束）。
+// 调用方必须持有 entityMu。
+func dragonCrystalBeamTargetsNear(crystals []*endCrystal, x, y, z float64) []dragonCrystalBeamTarget {
+	targets := make([]dragonCrystalBeamTarget, 0, len(crystals))
+	for _, crystal := range crystals {
+		if crystal == nil || crystal.Dead || crystal.Dim != world.DimensionEnd {
+			continue
+		}
+		if math.Hypot(crystal.X-x, crystal.Z-z) > dragonCrystalHealRange ||
+			math.Abs(crystal.Y-y) > dragonCrystalHealRange {
+			continue
+		}
+		targets = append(targets, dragonCrystalBeamTarget{
+			id: crystal.ID, x: crystal.X, z: crystal.Z,
+		})
+	}
+	return targets
 }
 
 // dragonCrystalBeamTargets 收集所有存活末地水晶的 ID/位置；调用方必须持有
