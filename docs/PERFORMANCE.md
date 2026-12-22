@@ -4091,3 +4091,111 @@ profile 定位到的主要热点与对应改动：
 - 行为 trace golden（`TestMobAITrace` / `TestNeutralMobAITrace` /
   `TestBrainFamilyTraceCoverage`）保持不变；新增 `TestE2FluidStateTableMatchesProperties`、
   `TestE2MobQueryIndexFallsBackOutsideTick` 守卫预计算表与索引 tick 外回退。
+
+### 阶段 E1：区块保存异步化与写合并（2026-12-22）
+
+实现：
+
+- `World.QueueFlushAsync`：自动保存循环只递增请求序号并唤醒单个后台
+  `asyncSaveWorker`，不阻塞调用方；worker 等待 `asyncCoalesce` 聚合窗口
+  （默认 20ms）后把窗口内所有 dirty 区块一次 `Flush`，同一区域只做一次
+  region 读改写。窗口期间/保存期间新到的请求与修改进入下一批，不丢修改。
+- `World.WaitAsyncSave` / `SaveStats` 用于测试与观测；`World.Close` 先
+  `stopAsyncSaver`（可立即中断 coalesce 等待）再执行最终同步 `Flush`。
+- `/save-all` 与 `saveAllWorlds` 保持同步 Flush（立即持久化、错误可返回），
+  `autosaveLoop` 与 `World.Autosave` 改用 `QueueFlushAsync`。
+- 崩溃恢复语义不变：异步路径仍调用同一个 `Flush` → `SavePayloads` →
+  `saveRegion`（copy-on-write + journal/原子替换）；失败时 dirty 重新标记，
+  由下一次保存/Close 重试。
+- 回归：`TestE1AsyncFlushCoalescesDirtyChunks`（5 次请求 + 4 个同区域区块
+  合并为 1 次保存批、Close 后重新加载内容一致）、
+  `TestE1CloseDrainsPendingAsyncFlush`（coalesce 等待为 1h 时 Close 仍立即
+  排空落盘）、`TestE1ServerAutosaveUsesAsyncCoalescedFlush`（服务端
+  autosaveLoop 经异步队列写入并清空 dirty）。
+
+同机基准（Windows amd64，Intel i5-10210U，Go 1.27.5，
+`go test ./internal/world -run '^$' -bench '^(BenchmarkSavePayloadsCoalesced16|BenchmarkSavePayloadsSeparate16|BenchmarkAsyncFlushEnqueue|BenchmarkFlushDirtyChunkSync)$' -benchmem -benchtime=100x -count=1`）：
+
+| Benchmark | ns/op | B/op | allocs/op | 说明 |
+| --- | ---: | ---: | ---: | --- |
+| `BenchmarkSavePayloadsCoalesced16` | 24,220,237 | 101,806 | 129 | 16 区块同区域合并为 1 次写盘 |
+| `BenchmarkSavePayloadsSeparate16` | 438,352,138 | 536,572 | 755 | 同 16 区块逐个保存（16 次区域读改写） |
+| `BenchmarkAsyncFlushEnqueue` | 59 | 5 | 0 | 异步保存提交调用方延迟（不含后台写盘） |
+| `BenchmarkFlushDirtyChunkSync` | 12,293,182 | 183,180 | 50 | 同区块同步落盘延迟 |
+
+合并后同一区域 16 区块写盘耗时约为逐个写盘的 1/18；自动保存提交从毫秒级
+同步落盘变为约 59ns 入队。
+
+### 阶段 A3：TestKickReason Windows flake 修复（2026-12-22）
+
+根因：Play 阶段踢出时，异步 writer 写完断连帧后立即 `conn.Close()`；
+Windows 上若套接字仍有未读入站数据/未完成发送，立即 closesocket 可能触发
+RST，导致客户端读到 `wsarecv: An existing connection was forcibly closed`
+而丢失断连包。修复：
+
+- `sessionOutput.closeAfter` 与普通帧共用 FIFO/溢出队列（不再因主队列瞬时满
+  直接关闭并丢弃断连帧），保证断连帧排在已入队帧之后。
+- 写完断连帧并 Flush 后，对 TCP 连接先 `CloseWrite()`（发送 FIN）并保留
+  50ms 排空窗口，再执行完整 `Close()`。
+- 回归：`TestKickReason` 连续 20 次通过；`TestPrimedTntExplodesAndDestroysBlocks`
+  连续 10 次通过（未发现需要修复的问题）。
+
+### 阶段 A4：区块流送视距矩阵（2026-12-22，部分覆盖）
+
+可复现入口：`go test ./internal/server -run '^TestA4ChunkStreamViewDistanceMatrix$' -count=1 -v`。
+测试使用真实 loopback 会话与测试平坦生成器，按 `view_distance=2/6/10/16`
+测量中心窗口铺满时间（`ChunkFillMaxNanos`）、跨区块追平时间
+（`ChunkStreamCatchUpMaxNanos`）、最大空洞数（`ChunkStreamHolesMax`）、
+流送队列峰值（`ChunkStreamQueueMax`）与缓存条目（`ChunkCacheSize`）；
+视距 > 3 时移动距离取 `vd-2` 个区块，使新 7×7 中心窗口超出旧视距网格。
+
+本机 Windows amd64 / i5-10210U / Go 1.27.5 单次结果：
+
+| view_distance | 视距网格区块 | fillMax | catchUpMax | holesMax | queueMax | cacheSize |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2 | 25 | 49.257 ms | 14.778 ms | 25 | 0 | 30 |
+| 6 | 169 | 108.229 ms | 32.630 ms | 49 | 169 | 180 |
+| 10 | 441 | 126.670 ms | 22.253 ms | 49 | 441 | 456 |
+| 16 | 1089 | 117.865 ms | 21.421 ms | 49 | 1089 | 1024 |
+
+真实服务端（`dist/gmcs` + `dist/gmcsload`）采样脚本：
+`scripts/stream-matrix.sh --duration 10s --players 1 --out logs/stream-matrix`
+（另可用 `--pprof` 采 goroutine/RSS；采样口径来自 `/debug/metrics`）。
+
+- `gmcsload` 静止站桩 + 命令脚本测试（本次运行，真实生成器，loopback）：
+  vd2 loadedMax=49 / queueMax=0 / chunksSent=50 / fillMax=1823 ms；
+  vd6 loadedMax=129 / queueMax=148 / chunksSent=198 / fillMax=4636 ms；
+  vd10 loadedMax=119 / queueMax=423 / chunksSent=212 / fillMax=5177 ms；
+  vd16 loadedMax=67 / queueMax=1075 / chunksSent=118 / fillMax=9669 ms。
+  该脚本当前移动阶段未稳定产生跨区块追平样本（`catchUpMax=0` 为未触发），
+  因此追平结论以上述 Go 矩阵测试为准。
+- 注意：Go 矩阵为测试平坦生成器、无客户端渲染，不等价于官方客户端视觉/
+  操作手感；斜走、高速飞行、跨维度、死亡重生与真实网络抖动尚未覆盖，
+  真实客户端流送仍属外部人工验证阻塞项。
+
+### 阶段 A5：短时 soak 与 100 次重连（2026-12-22，部分覆盖）
+
+1. 30 秒短时 soak（非 2 小时长期结论）：
+   `bash scripts/soak.sh --launch-config /tmp/a5/soak.json --duration 30s --interval 15 --players 2 --label a5soak --out logs/a5-soak --load-args "-random-move -move-radius 128 -move-interval 100ms -jump-interval 2s -attack-interval 1s -command-interval 5s -command '/weather rain'"`
+   （view_distance=6、max_mobs=20、autosave=5s；日志见 `logs/a5-soak/`）。
+   - RSS：215 → 峰值 344 → 末值 340 MiB（首末增长 125 MiB，处于世界/区块
+     缓存建立阶段，未达到稳态，不能据此判断长期无增长）；
+   - goroutine：35 → 峰值 35 → 末值 18；fd/句柄：191 → 峰值 193 → 末值 190；
+   - tick P99 峰值 19.07 ms，单帧最大 27.37 ms，推导 TPS 19.27；
+   - ChunkFillMax = 5443.32 ms，ChunkStreamCatchUpMax = 308.71 ms，
+     ChunkStreamQueueMax = 169，末次实体 20 只生物、0 掉落物/经验球/载具；
+   - 服务器错误/panic 日志 0。
+2. 100 次重连压测：
+   `bash scripts/reconnect-stress.sh --launch-config /tmp/a5/reconnect.json --connections 100 --players 20 --round-duration 2s --round-sleep 0 --settle 20 --out logs/a5-reconnect --client-args "-random-move -move-radius 32 -move-interval 100ms -ramp 10ms" --max-goroutine-delta 8 --max-fd-delta 32`
+   - 5 轮 × 20 客户端全部进入世界：100/100，失败 0；
+   - 空闲 20s 后 Players=0、LoadedChunks=0、ChunkQueue=0；
+   - goroutine 17 → 末值 18（Δ1）；fd/句柄 168 → 末值 190（Δ22，上限 32）；
+   - RSS 39 → 末值 254 MiB（世界/区块缓存尚未释放到基线，仅短时观测）；
+   - 服务器日志 error/panic 行数 0。
+   - 说明：首轮使用默认 gmcsload 起步节流 + 1s 轮时长时，末尾 3–4 个客户端
+     在自身 1s 上下文截止前出现 `dial tcp ... i/o timeout`（起步过慢导致，
+     非服务端拒绝）；改用 `-ramp 10ms -round-duration 2s` 后 100/100 通过。
+3. 尚未完成（不作为已验证结论）：2 小时以上 soak 与 RSS 单调性、
+   30s/2m/5m/15m 空闲释放阶段回落、强杀/磁盘故障恢复、自动保存与手动
+   `/save-all` 并发一致性专项；因此 `docs/NEXT_TODO.md` A5 仍保留未勾选
+   的长期项。

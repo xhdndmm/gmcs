@@ -809,10 +809,12 @@ func (s *Server) autosaveLoop(ctx context.Context, interval time.Duration) {
 				worlds = append(worlds, gameWorld)
 			}
 			s.worldMu.Unlock()
+			// 区块保存异步入队 + 写合并：不阻塞自动保存循环继续写
+			// level.dat/地图/命令状态，多次周期保存/短期修改由 World 的
+			// async worker 合并为同区域一次写盘；/save-all 与 Close 仍走
+			// 同步 Flush 保证立即持久化。
 			for _, gameWorld := range worlds {
-				if err := gameWorld.Flush(); err != nil {
-					slog.Error("autosave failed", "error", err)
-				}
+				gameWorld.QueueFlushAsync()
 			}
 			// 世界时间与天气（原版写入主世界 level.dat）。
 			if err := s.saveLevelState(); err != nil {

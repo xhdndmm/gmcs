@@ -509,6 +509,7 @@ gmcs 存档与原版 Anvil 地图的双向转换工具，子命令 `gmcs2vanilla
 | `scripts/observe.sh` | 启动 gmcsload 并采样服务器 RSS | `<server-pid> [address] [duration]`；环境变量 `GMCSLOAD`、`PLAYERS`、`INTERVAL` |
 | `scripts/soak.sh` | 长时稳定性采样（tick/RSS/goroutine/fd/区块队列） | `--pid` 或 `--launch-config`、`--duration`、`--interval`、`--pprof`、`--addr`、`--players`、`--load-args`、`--load-bin`、`--out`、`--max-rss-growth-mib`、`--min-tps` |
 | `scripts/reconnect-stress.sh` | 重复登录/断开的资源回收压测 | `--pid` 或 `--launch-config`、`--connections`、`--players`、`--round-duration`、`--round-sleep`、`--settle`、`--max-goroutine-delta`、`--max-fd-delta`、`--out` |
+| `scripts/stream-matrix.sh` | 视距区块流送矩阵采样（fill/catch-up/holes/队列/RSS/goroutine） | `--views`、`--duration`、`--players`、`--out`、`--addr`、`--pprof`、`--server-bin`、`--load-bin` |
 | `scripts/check_docs_links.py` | 检查 `docs/`、`README.md` 的相对链接目标是否存在 | 无 |
 | `scripts/check_gofmt.py` | 从 stdin 读 `gofmt -l` 结果，区分 CRLF 噪声与真实格式问题 | 无（管道使用） |
 
