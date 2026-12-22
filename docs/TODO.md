@@ -2131,7 +2131,7 @@ seed 4321）。174 个片段布局已与官方 NBT 全量一致。复现命令�
 - 命令：`/locate structure` 搜索半径由 12 区块扩为 64 区块（1024 格），
   避免村庄等结构稍远即报未找到；`/effect give|clear` 已支持玩家与 `@e` 生物目标；目标选择器已补
   `gamemode`/`level`（含取反与范围）；`/summon` 已支持 `tnt`/`item`/
-  `experience_orb`/`falling_block`/船与矿车及基础 NBT（2026-12-22）；
+  `experience_orb`/`falling_block`/船与矿车/`lightning_bolt` 及基础 NBT（2026-12-22）；
   非玩家实体跨维度传送与 `/execute as` 非玩家 actor（`@s` 与 `@s[...]` 选项
   实体命令）已接入。仍待：其余非生物实体与复杂 NBT、完整命令树参数候选。
 - 出生点保护已接入；冒险模式 `mayBuild` 已实现 `can_place_on` / `can_break`

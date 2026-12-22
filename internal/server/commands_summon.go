@@ -118,7 +118,8 @@ func (s *Server) summonSimpleEntity(player *session, dim world.Dimension, wanted
 	x, y, z float64, nbt string) (handled, ok bool) {
 	vehicleKind, isVehicle := vehicleSpec(wanted)
 	if wanted != "minecraft:tnt" && wanted != "minecraft:item" &&
-		wanted != "minecraft:experience_orb" && wanted != "minecraft:falling_block" && !isVehicle {
+		wanted != "minecraft:experience_orb" && wanted != "minecraft:falling_block" &&
+		wanted != "minecraft:lightning_bolt" && !isVehicle {
 		return false, false
 	}
 	if _, inRange := world.SectionIndex(int(y)); !inRange {
@@ -214,6 +215,10 @@ func (s *Server) summonSimpleEntity(player *session, dim world.Dimension, wanted
 			return false, true
 		}
 		player.tryWrite(protocol.EncodeSystemChat("已生成 minecraft:experience_orb"))
+		return true, true
+	case "minecraft:lightning_bolt":
+		s.strikeLightningAtPointForced(dim, x, y, z)
+		player.tryWrite(protocol.EncodeSystemChat("已生成 minecraft:lightning_bolt"))
 		return true, true
 	case "minecraft:falling_block":
 		blockName := ""

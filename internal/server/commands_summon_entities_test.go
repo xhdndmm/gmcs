@@ -69,6 +69,16 @@ func TestSummonSimpleEntities(t *testing.T) {
 		t.Fatalf("/summon falling_block 结果 = %+v", falling)
 	}
 
+	// 闪电实体：/summon lightning_bolt 立即触发落雷实体。
+	buffer.Reset()
+	instance.handleCommand(player, "/summon minecraft:lightning_bolt 10 70 10")
+	instance.entityMu.Lock()
+	bolts := len(instance.lightningBolts)
+	instance.entityMu.Unlock()
+	if bolts != 1 {
+		t.Fatalf("/summon lightning_bolt 后闪电实体数 = %d, want 1", bolts)
+	}
+
 	// 载具：矿车与船通过 vehicleSpec/实体类型注册表生成。
 	buffer.Reset()
 	instance.handleCommand(player, "/summon minecraft:minecart 9 70 9")
