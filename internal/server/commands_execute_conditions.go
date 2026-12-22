@@ -15,6 +15,65 @@ import (
 	"gmcs/internal/world"
 )
 
+// commandBlockStateMatchesSpec 判定当前方块状态是否匹配命令方块谓词
+// `<方块>[属性=值,...]`（属性是子集匹配；不带属性时只比较方块名）。
+func commandBlockStateMatchesSpec(state uint16, spec string) (bool, error) {
+	name, _, ok := registry.StateProps(state)
+	if !ok {
+		name, ok = registry.BlockNameByState(state)
+		if !ok {
+			return false, nil
+		}
+	}
+	spec = strings.ToLower(strings.TrimSpace(spec))
+	if spec == "" {
+		return false, fmt.Errorf("方块状态为空")
+	}
+	namePart := spec
+	var props map[string]string
+	if open := strings.IndexByte(spec, '['); open >= 0 {
+		if !strings.HasSuffix(spec, "]") {
+			return false, fmt.Errorf("属性列表缺少 ]")
+		}
+		namePart = strings.TrimSpace(spec[:open])
+		parsed, err := parseBlockStateProps(spec[open+1 : len(spec)-1])
+		if err != nil {
+			return false, err
+		}
+		props = parsed
+	} else if strings.ContainsAny(spec, "]=") {
+		return false, fmt.Errorf("属性列表缺少 [")
+	}
+	wantName := qualifyBlockName(namePart)
+	if wantName == "" {
+		return false, fmt.Errorf("方块名为空")
+	}
+	if _, err := registry.BlockStateID(wantName); err != nil {
+		return false, fmt.Errorf("未知方块：%s", namePart)
+	}
+	if !strings.EqualFold(name, wantName) {
+		return false, nil
+	}
+	if len(props) == 0 {
+		return true, nil
+	}
+	if _, actual, ok := registry.StateProps(state); ok {
+		for key, value := range props {
+			if actual[key] != value {
+				return false, nil
+			}
+		}
+		return true, nil
+	}
+	// 楼梯/门等专用放置表状态：校验属性合法性后，用完整默认合并状态反查
+	// 精确 ID 作为回退（无法按部分属性反查时只匹配完整默认形态）。
+	parsedState, err := parseBlockStateSpec(spec)
+	if err != nil {
+		return false, err
+	}
+	return state == parsedState, nil
+}
+
 // executeCondition 实现 /execute if|unless 的常用条件。返回 consumed 表示
 // 消耗的 token 数；matched 表示条件是否成立。
 func (s *Server) executeCondition(actor *session, source commandSource, tokens []string, negate bool) (matched, consumed bool, err error) {
@@ -37,14 +96,18 @@ func (s *Server) executeCondition(actor *session, source commandSource, tokens [
 		}
 		want := strings.TrimSpace(tokens[5])
 		state := w.BlockAt(int(x), int(y), int(z))
-		name, _ := s.blockNameOf(state)
 		ok := false
 		if strings.HasPrefix(want, "#") {
+			name, _ := s.blockNameOf(state)
 			if stateID, idErr := registry.BlockStateID(name); idErr == nil {
 				ok = registry.BlockTagContains(strings.TrimPrefix(want, "#"), stateID)
 			}
 		} else {
-			ok = strings.EqualFold(name, qualifyBlockName(want))
+			matched, matchErr := commandBlockStateMatchesSpec(state, want)
+			if matchErr != nil {
+				return false, false, matchErr
+			}
+			ok = matched
 		}
 		return ok != negate, true, nil
 	case "items":
