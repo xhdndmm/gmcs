@@ -649,6 +649,7 @@ func (r *Router) applyRegionFeaturesOrdered(chunk *GeneratedChunk, biomes *Biome
 			chunk.heights = beardedBase.heights
 			chunk.baseHeights = beardedBase.baseHeights
 			chunk.oceanHeights = beardedBase.oceanHeights
+			chunk.terrainFluids = beardedBase.terrainFluids
 			chunk.blockEntities = nil
 			chunk.entities = nil
 			chunk.featuresApplied = false

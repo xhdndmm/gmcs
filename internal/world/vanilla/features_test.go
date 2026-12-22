@@ -419,6 +419,60 @@ func TestFallenTreePlacement(t *testing.T) {
 	}
 }
 
+func TestForestSelectorPlacesFallenOakAndAdvancesSharedRandom(t *testing.T) {
+	data, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	router, err := NewRouter(data, "minecraft:overworld", 4321)
+	if err != nil {
+		t.Fatal(err)
+	}
+	makeChunk := func() *GeneratedChunk {
+		chunk := NewGeneratedChunk(0, 0, -64, 384)
+		for x := 0; x < 16; x++ {
+			for z := 0; z < 16; z++ {
+				chunk.SetBlock(x, 63, z, SurfaceBlock{Name: "minecraft:grass_block"})
+			}
+		}
+		return chunk
+	}
+	oak := router.features.placed["minecraft:fallen_oak_tree"]
+	if oak.fallenTree == nil || len(oak.fallenTree.logDecorators) == 0 || oak.fallenTree.logDecorators[0].provider == nil {
+		t.Fatal("official fallen oak is missing its mushroom provider")
+	}
+	selector := selectorConfiguration{defaultRef: &featureRef{name: "minecraft:fallen_oak_tree"}}
+	actual, direct := makeChunk(), makeChunk()
+	actualRandom, directRandom := newLegacyRandom(1234), newLegacyRandom(1234)
+	router.placeSelector(actual, router.newFeatureWorld(actual), actualRandom, selector, 7, 64, 7)
+	router.placeFallenTree(direct, directRandom, *oak.fallenTree, 7, 64, 7)
+	if got := actual.BlockAt(7, 64, 7); got.Name != "minecraft:oak_log" {
+		t.Fatalf("selector stump = %v, want oak_log", got)
+	}
+	if got, want := actualRandom.nextInt(), directRandom.nextInt(); got != want {
+		t.Errorf("random after nested placement = %d, want %d", got, want)
+	}
+	for z := 0; z < 16; z++ {
+		for x := 0; x < 16; x++ {
+			for y := 64; y <= 65; y++ {
+				if got, want := actual.BlockAt(x, y, z), direct.BlockAt(x, y, z); !got.Equal(want) {
+					t.Errorf("block at (%d,%d,%d) = %v, want %v", x, y, z, got, want)
+				}
+			}
+		}
+	}
+	rejected := makeChunk()
+	rejected.SetBlock(7, 63, 7, SurfaceBlock{Name: "minecraft:stone"})
+	random := newLegacyRandom(1234)
+	router.placeSelector(rejected, router.newFeatureWorld(rejected), random, selector, 7, 64, 7)
+	if got := rejected.BlockAt(7, 64, 7); !got.IsAir() {
+		t.Errorf("selector placed %v on invalid sapling ground", got)
+	}
+	if got, want := random.nextInt(), newLegacyRandom(1234).nextInt(); got != want {
+		t.Errorf("rejected placement consumed randomness: %d, want %d", got, want)
+	}
+}
+
 func TestExtraFeatureRuntime(t *testing.T) {
 	data, err := Load()
 	if err != nil {

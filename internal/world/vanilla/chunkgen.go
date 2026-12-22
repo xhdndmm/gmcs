@@ -33,6 +33,9 @@ type GeneratedChunk struct {
 	oceanHeights  [256]int
 	blockEntities map[[3]int]GeneratedBlockEntity
 	entities      []GeneratedEntity
+	// Indices marked during noise and carving, in postprocessing order.
+	// The list is immutable after base generation and shared with its snapshot.
+	terrainFluids []uint32
 	// capture 非 nil 时按执行顺序记录 SetBlock 调用（包括越界写入），
 	// 用于跨区块地物的 region 级结果缓存。使用有序切片而不是 map：
 	// 地物写入通常有大量连续/重复坐标，map 的每项键值开销和扩容抖动
@@ -67,17 +70,18 @@ func (c *GeneratedChunk) cloneTerrain() *GeneratedChunk {
 		return nil
 	}
 	return &GeneratedChunk{
-		ChunkX:       c.ChunkX,
-		ChunkZ:       c.ChunkZ,
-		MinX:         c.MinX,
-		MinZ:         c.MinZ,
-		MinY:         c.MinY,
-		Height:       c.Height,
-		blocks:       append([]uint16(nil), c.blocks...),
-		heights:      c.heights,
-		baseHeights:  c.baseHeights,
-		oceanHeights: c.oceanHeights,
-		bearded:      c.bearded,
+		ChunkX:        c.ChunkX,
+		ChunkZ:        c.ChunkZ,
+		MinX:          c.MinX,
+		MinZ:          c.MinZ,
+		MinY:          c.MinY,
+		Height:        c.Height,
+		blocks:        append([]uint16(nil), c.blocks...),
+		heights:       c.heights,
+		baseHeights:   c.baseHeights,
+		oceanHeights:  c.oceanHeights,
+		terrainFluids: c.terrainFluids,
+		bearded:       c.bearded,
 	}
 }
 
@@ -382,8 +386,7 @@ func (c *GeneratedChunk) RecalculateHeights() {
 	}
 }
 
-// GenerateChunk 用原版算法生成一个区块：
-// 密度 → 含水层（石头/水/岩浆/空气）→ 表面规则（草/沙/深板岩/冰/基岩等）。
+// GenerateChunk 生成地形并完成装饰和液体后处理。
 func (r *Router) GenerateChunk(chunkX, chunkZ int) (*GeneratedChunk, error) {
 	return r.generateChunkInternal(chunkX, chunkZ, true)
 }
@@ -462,6 +465,9 @@ func (r *Router) generateBaseChunkWithBeard(chunkX, chunkZ int, beard *Beardifie
 						chunk.blocks[rowBase+colSlot] = lavaID
 						chunk.heights[colSlot] = y
 					}
+					if kind != fluidAir && aquifer.ShouldScheduleFluidUpdate() {
+						chunk.markTerrainFluid(x, y, z)
+					}
 				}
 			}
 		}
@@ -482,6 +488,7 @@ func (r *Router) generateBaseChunkWithBeard(chunkX, chunkZ int, beard *Beardifie
 	if system != nil {
 		system.BuildSurface(chunk, biomes)
 	}
+	chunk.orderTerrainFluids(setting.CellWidth)
 	if err := r.carveChunk(chunk, sampler, biomes); err != nil {
 		return nil, nil, err
 	}
@@ -562,6 +569,7 @@ func (r *Router) generateChunkInternal(chunkX, chunkZ int, withStructures bool) 
 	if withStructures {
 		r.applyStructures(chunk, biomes, beardApplied)
 	}
+	r.postProcessTerrainFluids(chunk)
 	return chunk, nil
 }
 
@@ -1055,6 +1063,9 @@ func (r *Router) fillBaseChunkCells(chunk *GeneratedChunk, sampler *ChunkSampler
 								} else if kind == fluidLava {
 									blocks[row+lx] = lavaID
 									chunk.heights[colBase+lx] = y
+								}
+								if kind != fluidAir && aquifer.ShouldScheduleFluidUpdate() {
+									chunk.markTerrainFluid(x, y, z)
 								}
 							}
 						}

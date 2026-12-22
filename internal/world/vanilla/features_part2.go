@@ -430,6 +430,7 @@ func parseTreeDecoratorList(raws []json.RawMessage) []treeDecorator {
 			LeavesProbability   float32         `json:"leaves_probability"`
 			TrunkProbability    float32         `json:"trunk_probability"`
 			BlockStateProvider  json.RawMessage `json:"block_state_provider"`
+			BlockProvider       json.RawMessage `json:"block_provider"`
 			Provider            json.RawMessage `json:"provider"`
 			Directions          []string        `json:"directions"`
 			ExclusionRadiusXZ   int             `json:"exclusion_radius_xz"`
@@ -454,6 +455,9 @@ func parseTreeDecoratorList(raws []json.RawMessage) []treeDecorator {
 			requiredEmptyBlocks: encoded.RequiredEmptyBlocks,
 		}
 		providerRaw := encoded.BlockStateProvider
+		if len(providerRaw) == 0 {
+			providerRaw = encoded.BlockProvider
+		}
 		if len(providerRaw) == 0 {
 			providerRaw = encoded.Provider
 		}

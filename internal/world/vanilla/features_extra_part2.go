@@ -446,10 +446,3 @@ func (r *Router) placeVoidStartPlatform(chunk *GeneratedChunk, x, y, z int) {
 func (r *Router) placeSimpleBlockColumn(chunk *GeneratedChunk, random *legacyRandom, raw json.RawMessage, x, y, z int) {
 	r.placeBlockColumn(chunk, random, raw, x, y, z)
 }
-
-func shuffleDirections(random *legacyRandom, directions [][3]int) {
-	for i := len(directions) - 1; i > 0; i-- {
-		j := random.nextIntBounded(i + 1)
-		directions[i], directions[j] = directions[j], directions[i]
-	}
-}

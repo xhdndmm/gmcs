@@ -1030,24 +1030,13 @@ func (r *Router) applyFallenTreeDecorators(chunk *GeneratedChunk, world *feature
 			logs := javaBlockPosHashSetOrder(positions)
 			sortFeaturePositionsByY(logs)
 			for _, position := range logs {
-				for _, direction := range [][3]int{{-1, 0, 0}, {1, 0, 0}, {0, 0, -1}, {0, 0, 1}} {
+				for _, direction := range treeVineDirections {
 					if random.nextIntBounded(3) == 0 {
 						continue
 					}
-					px, pz := position.x+direction[0], position.z+direction[2]
+					px, pz := position.x+direction.dx, position.z+direction.dz
 					if treeViewInRange(chunk, world, px, position.y, pz) && treeViewBlockAt(chunk, world, px, position.y, pz).IsAir() {
-						properties := map[string]string{"north": "false", "south": "false", "east": "false", "west": "false", "up": "false", "down": "false"}
-						switch direction {
-						case [3]int{0, 0, -1}:
-							properties["north"] = "true"
-						case [3]int{0, 0, 1}:
-							properties["south"] = "true"
-						case [3]int{-1, 0, 0}:
-							properties["west"] = "true"
-						case [3]int{1, 0, 0}:
-							properties["east"] = "true"
-						}
-						setTreeBlock(chunk, world, px, position.y, pz, SurfaceBlock{Name: "minecraft:vine", Properties: properties})
+						setTreeBlock(chunk, world, px, position.y, pz, vineState(multifaceDirections[direction.opposite].name))
 					}
 				}
 			}
@@ -1078,7 +1067,7 @@ func (r *Router) applyFallenTreeDecorators(chunk *GeneratedChunk, world *feature
 					continue
 				}
 				tx, ty, tz := position.x+dx, position.y+dy, position.z+dz
-				if random.nextFloat() >= decorator.probability ||
+				if random.nextFloat() > decorator.probability ||
 					!treeViewInRange(chunk, world, tx, ty, tz) ||
 					!treeViewBlockAt(chunk, world, tx, ty, tz).IsAir() {
 					continue

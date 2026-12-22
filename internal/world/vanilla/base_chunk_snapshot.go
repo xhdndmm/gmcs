@@ -18,10 +18,11 @@ type baseChunk struct {
 	minX, minZ     int
 	minY, height   int
 
-	blocks      []uint16
-	heights     [256]int
-	baseHeights [256]int
-	ocean       [256]int
+	blocks        []uint16
+	heights       [256]int
+	baseHeights   [256]int
+	ocean         [256]int
+	terrainFluids []uint32
 	// plain 表示快照只含基础地形（密度/含水层/表面/雕刻器），没有叠加
 	// Beardifier。只有 plain 快照与同位置的冷生成结果逐方块一致；
 	// 叠加过 Beardifier 的地形只对生成它的区块有效，不能复用。
@@ -38,8 +39,9 @@ func newBaseChunk(c *GeneratedChunk) *baseChunk {
 		chunkX: c.ChunkX, chunkZ: c.ChunkZ,
 		minX: c.MinX, minZ: c.MinZ, minY: c.MinY, height: c.Height,
 		heights: c.heights, baseHeights: c.baseHeights, ocean: c.oceanHeights,
-		blocks: blocks,
-		plain:  !c.bearded,
+		blocks:        blocks,
+		terrainFluids: c.terrainFluids,
+		plain:         !c.bearded,
 	}
 }
 
@@ -82,7 +84,8 @@ func (b *baseChunk) materialize() *GeneratedChunk {
 		ChunkX: b.chunkX, ChunkZ: b.chunkZ,
 		MinX: b.minX, MinZ: b.minZ, MinY: b.minY, Height: b.height,
 		heights: b.heights, baseHeights: b.baseHeights, oceanHeights: b.ocean,
-		blocks: blocks,
+		blocks:        blocks,
+		terrainFluids: b.terrainFluids,
 	}
 }
 
@@ -96,6 +99,7 @@ func (b *baseChunk) restoreBaseInto(c *GeneratedChunk) {
 	c.heights = b.heights
 	c.baseHeights = b.baseHeights
 	c.oceanHeights = b.ocean
+	c.terrainFluids = b.terrainFluids
 	c.blockEntities = nil
 	c.entities = nil
 	c.featuresApplied = false

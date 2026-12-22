@@ -74,9 +74,33 @@ SHA-256 为 `20eb5c0adba6994500c809ef23a5eef04b053a1521a344f801312c02df1d5b32`�
 | `cave,cave_extra_underground` | 20 | 16 个 `level=1`，4 个 `level=0` |
 | `cave,cave_extra_underground,canyon` | 20 | 16 个 `level=1`，4 个 `level=0` |
 
-差异坐标在 gmcs 中均为空气，且在原版存档中均有对应的待执行流体刻。后两组的
-差异坐标完全一致。仍需在原版区块转为 `full` 前采样同一坐标，区分雕刻器输出与
-区块后处理造成的变化。
+上表为修复前数字。差异坐标在 gmcs 中均为空气，原版 `full` 存档中均有对应的待执行流体刻。
+
+### 地形液体后处理
+
+2026-12-22 用官方 1.21.11、seed 4321 新建隔离世界。清空群系的地物与雕刻器列表，
+关闭矿脉和结构，再执行 `tick freeze`、`forceload add 0 0 127 127`、`save-all flush`。
+对同一 `r.0.0.mca` 复跑，方块名残差从 **16 降到 0 / 6,291,456**。
+同一区块范围的三份雕刻器参考分别从 **16、20、20 降到 0**。远区
+`100..103 × 100..103` 的独立冻结参考为 **0 / 1,572,864**。
+
+原版 `LevelChunk.postProcessGeneration` 会让含水层标记的液体进行一次即时扩散，
+冻结游戏刻仍会执行这一步。纯地形快照的 16 处差异有 2 个源水和 14 个流动水。
+例如 `(126,-21,48)` 在官方 `carvers` 区块中为空气，转为 `full` 后收到
+来自 `(126,-21,47)` 的流动水。gmcs 保留噪声及雕刻阶段的标记，并在装饰后重放本区块
+及相邻区块边缘的液体扩散。回归比较全部 16 个坐标的水位，并覆盖基础地形缓存复用。
+
+```bash
+go run ./tools/vancmp -mca "$REF/world/region/r.0.0.mca" -seed 4321 -limit 64 \
+  -cx-min 0 -cx-max 7 -cz-min 0 -cz-max 7 \
+  -features=false -carvers=false -ore-veins=false -structures=false -diff-out terrain.tsv
+```
+
+雕刻器参考使用同一命令，移除 `-carvers=false` 并加上对应的 `-only-carver` 参数。
+上述统计比较方块名。完整范围的方块状态、运行时流体计划刻和其他种子尚未对拍。
+另用启用地物的无结构森林参考（`r.0.1.mca`、`7..10 × 36..39`，仅传 `-structures=false`）
+复跑，修复前后均为 **14,863 / 1,572,864**，主要差异是树叶、藤蔓和原木。
+后续地物修复见 [森林藤蔓与树冠边缘](#森林藤蔓与树冠边缘)。
 
 ### 森林树叶状态
 
@@ -96,6 +120,103 @@ SHA-256 为 `20eb5c0adba6994500c809ef23a5eef04b053a1521a344f801312c02df1d5b32`�
 1,567 增至 3,470，distance 不一致比例由 54.3% 降至 49.5%。本轮同一
 `mcref128ns`（seed 4321，区块 7..10×36..39，无结构）基线为
 橡木/白桦原木+树叶 7,521、全树种原木+树叶 11,709 / 1,572,864。
+
+### 森林藤蔓与树冠边缘
+
+官方 1.21.11 的 `VinesFeature` 跳过下方，按上、北、南、西、东检查
+支撑面，且不消耗随机数。旧代码洗牌后接受几乎任意相邻方块，随后同一地物
+的候选坐标也因此错位。树干、树叶和倒木装饰器的藤蔓属性现在指向支撑方块。
+树木放置结束时，树叶距离传播限制在本次放置的包围盒内，跳过装饰器已写
+位置。再按原版树形的边界面顺序检查藤蔓的连接和悬挂支撑。
+
+| 官方参考，种子 4321 | 修复前 | 修复后 |
+| --- | ---: | ---: |
+| `mcref128ns`，全部方块名 | 14,863 / 1,572,864 | **14,293 / 1,572,864** |
+| 同窗口，橡木和白桦原木及树叶 | 7,313 / 1,572,864 | **6,638 / 1,572,864** |
+| 同窗口，全树种原木及树叶 | 10,825 / 1,572,864 | **10,238 / 1,572,864** |
+| 同窗口，同坐标同名树叶的 `distance` | 1,718 / 3,470 | 1,740 / 3,446 |
+| 新建单 worker 参考，全部方块名 | 15,796 / 1,572,864 | **15,363 / 1,572,864** |
+| 新建单 worker 参考，同坐标同名树叶的 `distance` | 1,549 / 3,113 | 1,555 / 3,054 |
+| 单独启用 `minecraft:vines`，藤蔓坐标集合 | 38 / 1,572,864 | **0 / 1,572,864** |
+
+原快照沿用 §2.2 的 SHA-256。表中的修复前数字在同一工作树上重测，
+包括 B5 的流体修复。原木和树叶统计以任一侧命中为准。藤蔓隔离参考
+中官方和 gmcs 各有 17 个藤蔓坐标，坐标逐项一致。两份完整参考的
+树叶 `distance` 不一致比例均上升，仍需单独收敛。
+
+新参考均用官方 `java -Xmx2G -Dmax.bg.threads=1 -jar server.jar nogui`，
+`level-seed=4321`、`generate-structures=false`，保留原版雕刻器和矿脉。
+启动完成后执行 `tick freeze`、`forceload add 112 576 175 639`，确认
+16 个区块均已加载，再执行 `save-all flush` 和 `stop`。完整参考仅启用
+`vanilla`。隔离参考额外启用 `file/vines-only`（数据包格式 94.1），把
+官方 jar 中除 `vines.json` 外的 `configured_feature` JSON 覆盖成
+`{"type":"minecraft:no_op","config":{}}`，保留原版 `placed_feature` 和群系列表。
+
+| 新参考 `world/region/r.0.1.mca` | SHA-256 |
+| --- | --- |
+| `gmcs-forest-singleworker-4321` | `76858f07c14cc934f421eb49bb6cd3d1fe0d2da33cc9bf39d74fab05d77462f7` |
+| `gmcs-forest-vines-isolated-4321` | `1a1821f9d23c5816411628d6371567369090bc5a478c3172f6ee2852bb40eb0e` |
+
+```bash
+go run ./tools/vancmp -mca "$REF/world/region/r.0.1.mca" -seed 4321 -limit 100 \
+  -cx-min 7 -cx-max 10 -cz-min 36 -cz-max 39 -structures=false \
+  -leaf-distance -diff-out forest.tsv
+
+go run ./tools/vancmp -mca "$VINES_REF/world/region/r.0.1.mca" -seed 4321 -limit 100 \
+  -cx-min 7 -cx-max 10 -cz-min 36 -cz-max 39 -structures=false \
+  -feature-filter minecraft:vines -feature-exact -only-block minecraft:vine \
+  -diff-out vines.tsv -block-out vine-positions.tsv
+```
+
+中心区块统一读取邻区先写状态的试验在旧快照上使全窗残差从 14,863 增至
+15,915，未并入。完整参考仍有树冠、原木和跨区块放置差异。单 worker
+限制并行度，仍由官方的区块任务调度决定地物执行顺序。
+
+### 森林选择器内的倒木
+
+森林树木的 `random_selector` 会选到已注册的 `fallen_oak_tree`、
+`fallen_birch_tree` 或 `fallen_jungle_tree`。旧的子地物分派在 placement
+过滤通过后漏掉倒木，既漏写树桩和横木，也跳过共享随机流中的消耗。
+子地物现在复用主分派，`attached_to_logs` 同时读取原版的 `block_provider`，
+使蘑菇装饰及其采样进入同一随机流。
+
+| 官方参考，种子 4321 | 本轮修复前 | 本轮修复后 |
+| --- | ---: | ---: |
+| `mcref128ns`，全部方块名 | 14,293 | **13,782** |
+| 同窗口，橡木和白桦原木及树叶 | 6,638 | **6,179** |
+| 同窗口，全树种原木及树叶 | 10,238 | **9,765** |
+| 第二份单 worker 参考，全部方块名 | 15,363 | **14,429** |
+| 倒木隔离参考，全部方块名 | 434 | **63** |
+| 倒木隔离参考，原木、藤蔓及红棕蘑菇坐标 | 371 | **0** |
+
+每项覆盖 1,572,864 个位置。隔离参考两侧各有 196 个橡木原木、163 个藤蔓、
+8 个红蘑菇及 4 个棕蘑菇，方块名和坐标逐项一致。剩余 63 处均为官方草方块、
+gmcs 泥土，坐标与关闭地物后仍存在的同类差异完全相同。完整参考同坐标
+同名树叶的 `distance` 分别从 1,740 / 3,446 变为 1,783 / 3,451，
+从 1,555 / 3,054 变为 1,628 / 3,216。
+
+完整参考沿用上一节的存档和命令。倒木隔离参考按照上一节生成并冻结，
+数据包改为 `file/fallen-only`。保留官方 `fallen_oak_tree` 配置，将
+`trees_birch_and_oak_leaf_litter` 配置覆盖为以下 `selector.json`，
+其余 configured feature 覆盖为 `no_op`，保留原版 placed feature 和群系列表。
+
+```json
+{"type":"minecraft:random_selector","config":{"default":"minecraft:fallen_oak_tree","features":[]}}
+```
+
+`gmcs-forest-fallen-isolated-4321/world/region/r.0.1.mca` 的 SHA-256
+为 `4dd059e7b09a55f6128df147f4be77983633bd0bf9bbdfb5c44531f576479842`。
+
+```bash
+go run ./tools/vancmp -mca "$FALLEN_REF/world/region/r.0.1.mca" -seed 4321 -limit 16 \
+  -cx-min 7 -cx-max 10 -cz-min 36 -cz-max 39 -structures=false \
+  -override-feature minecraft:trees_birch_and_oak_leaf_litter \
+  -override-configured "$FALLEN_REF/selector.json" \
+  -feature-filter minecraft:trees_birch_and_oak_leaf_litter -feature-exact -diff-out fallen.tsv
+```
+
+追加 `-only-block minecraft:oak_log,minecraft:vine,minecraft:red_mushroom,minecraft:brown_mushroom`
+和 `-block-out fallen-positions.tsv` 可复查倒木方块坐标集合。
 
 ### 2.3 B3 树木实现对齐与单树对拍
 

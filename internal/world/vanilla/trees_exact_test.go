@@ -116,8 +116,8 @@ func TestComplexTreePlacersProduceCanopy(t *testing.T) {
 			}
 			adjacentLog := false
 			predecessor := false
-			for _, direction := range leafDistanceNeighbors {
-				neighbor := chunk.BlockAt(bx+direction[0], by+direction[1], bz+direction[2])
+			for _, direction := range multifaceDirections {
+				neighbor := chunk.BlockAt(bx+direction.dx, by+direction.dy, bz+direction.dz)
 				if isLogSurfaceName(neighbor.Name) {
 					adjacentLog = true
 				}
@@ -228,10 +228,8 @@ func TestTreeLeafDistanceCrossesChunkBoundary(t *testing.T) {
 	world := f32WorldgenFeatureWorldWithNeighbor(t, source, neighbor)
 	var writes []compactFeatureWrite
 	source.captureCompact = &writes
-	router := Router{treeLogs: []featurePosition{{x: 15, y: 64, z: 8}}}
-
-	router.updateLeavesDistance(source, world, treeConfiguration{trunk: log}, 15, 64, 8, 1,
-		[]featurePosition{{x: 16, y: 64, z: 8}})
+	finishTreePlacement(source, world, []featurePosition{{x: 15, y: 64, z: 8}},
+		[]featurePosition{{x: 16, y: 64, z: 8}}, nil)
 
 	if got := leafBlockDistance(world.BlockAt(16, 64, 8)); got != 1 {
 		t.Fatalf("cross-chunk leaf distance = %d, want 1", got)
@@ -248,6 +246,7 @@ func TestTreeLeafVinesCrossChunkBoundary(t *testing.T) {
 	source := NewGeneratedChunk(0, 0, -64, 384)
 	neighbor := NewGeneratedChunk(1, 0, -64, 384)
 	wall := SurfaceBlock{Name: "minecraft:stone"}
+	source.SetBlock(15, 64, 8, SurfaceBlock{Name: "minecraft:oak_leaves"})
 	neighbor.SetBlock(16, 62, 8, wall)
 	world := f32WorldgenFeatureWorldWithNeighbor(t, source, neighbor)
 	var writes []compactFeatureWrite
@@ -268,11 +267,95 @@ func TestTreeLeafVinesCrossChunkBoundary(t *testing.T) {
 		t.Fatalf("captured %d vines in neighboring chunk, want 2", captured)
 	}
 	for _, y := range []int{63, 64} {
-		if got := world.BlockAt(16, y, 8); got.Name != "minecraft:vine" {
-			t.Fatalf("neighbor block at y=%d = %v, want vine", y, got)
+		if got := world.BlockAt(16, y, 8); !got.Equal(vineState("west")) {
+			t.Fatalf("neighbor block at y=%d = %v, want west-facing vine", y, got)
 		}
 	}
 	if got := world.BlockAt(16, 62, 8); !got.Equal(wall) {
 		t.Fatalf("neighbor obstruction = %v, want %v", got, wall)
+	}
+}
+
+func TestTreeLeafDistanceStopsAtPlacementBounds(t *testing.T) {
+	chunk := NewGeneratedChunk(0, 0, -64, 384)
+	log := SurfaceBlock{Name: "minecraft:oak_log"}
+	leaf := SurfaceBlock{Name: "minecraft:oak_leaves", Properties: map[string]string{
+		"distance": "7", "persistent": "false", "waterlogged": "false",
+	}}
+	positions := []featurePosition{{x: 6, y: 64, z: 8}, {x: 7, y: 64, z: 8}, {x: 8, y: 64, z: 8}, {x: 9, y: 64, z: 8}}
+	chunk.SetBlock(5, 64, 8, log)
+	for _, pos := range positions {
+		chunk.SetBlock(pos.x, pos.y, pos.z, leaf)
+	}
+	finishTreePlacement(chunk, nil, []featurePosition{{x: 5, y: 64, z: 8}}, positions[:3], positions[1:2])
+	for i, want := range []int{1, 7, 7, 7} {
+		pos := positions[i]
+		if got := leafBlockDistance(chunk.BlockAt(pos.x, pos.y, pos.z)); got != want {
+			t.Errorf("leaf %v distance = %d, want %d", pos, got, want)
+		}
+	}
+	leaf = chunk.BlockAt(7, 64, 8)
+	finishTreePlacement(chunk, nil, []featurePosition{{x: 5, y: 64, z: 8}}, positions[:3], nil)
+	if got := leafBlockDistance(chunk.BlockAt(8, 64, 8)); got != 3 {
+		t.Errorf("leaf inside the box distance = %d, want 3", got)
+	}
+	if got := leafBlockDistance(chunk.BlockAt(9, 64, 8)); got != 7 {
+		t.Errorf("leaf outside the box distance = %d, want 7", got)
+	}
+	if got := leafBlockDistance(leaf); got != 7 {
+		t.Errorf("original leaf state was mutated: distance = %d, want 7", got)
+	}
+}
+
+func TestTreeVineEdgeDropsUnsupportedFace(t *testing.T) {
+	chunk := NewGeneratedChunk(0, 0, -64, 384)
+	log := featurePosition{x: 8, y: 64, z: 8}
+	vine := featurePosition{x: 9, y: 64, z: 8}
+	chunk.SetBlock(log.x, log.y, log.z, SurfaceBlock{Name: "minecraft:oak_log"})
+	state := vineState("west")
+	state.Properties["north"] = "true"
+	chunk.SetBlock(vine.x, vine.y, vine.z, state)
+	finishTreePlacement(chunk, nil, []featurePosition{log}, nil, []featurePosition{vine})
+	if got := chunk.BlockAt(vine.x, vine.y, vine.z); !got.Equal(vineState("west")) {
+		t.Errorf("vine = %v, want only the supported west face", got)
+	}
+	chunk.SetBlock(log.x, log.y, log.z, SurfaceBlock{Name: "minecraft:stone_slab", Properties: map[string]string{
+		"type": "top", "waterlogged": "false",
+	}})
+	finishTreePlacement(chunk, nil, nil, []featurePosition{log}, []featurePosition{vine})
+	if got := chunk.BlockAt(vine.x, vine.y, vine.z); !got.IsAir() {
+		t.Errorf("unsupported vine = %v, want air", got)
+	}
+}
+
+func TestVinesFeatureChecksNeighborInVanillaOrderWithoutRandom(t *testing.T) {
+	source := NewGeneratedChunk(0, 0, -64, 384)
+	neighbor := NewGeneratedChunk(1, 0, -64, 384)
+	world := f32WorldgenFeatureWorldWithNeighbor(t, source, neighbor)
+	stone := SurfaceBlock{Name: "minecraft:stone"}
+	source.SetBlock(15, 63, 8, stone)
+	source.SetBlock(15, 64, 7, SurfaceBlock{Name: "minecraft:short_grass"})
+	neighbor.SetBlock(16, 64, 8, stone)
+	router := &Router{}
+	random := newLegacyRandom(42)
+	wantRandom := newLegacyRandom(42)
+	feature := extraFeature{kind: "minecraft:vines"}
+
+	router.placeExtra(source, world, random, feature, 15, 64, 8)
+	if got := source.BlockAt(15, 64, 8); !got.Equal(vineState("east")) {
+		t.Fatalf("vine = %v, want east face supported by the neighboring chunk", got)
+	}
+	source.SetBlock(15, 64, 8, SurfaceBlock{Name: "minecraft:air"})
+	source.SetBlock(15, 65, 8, stone)
+	router.placeExtra(source, world, random, feature, 15, 64, 8)
+	if got := source.BlockAt(15, 64, 8); !got.Equal(vineState("up")) {
+		t.Fatalf("vine = %v, want the ceiling to take priority over the east wall", got)
+	}
+	router.placeExtra(source, world, random, feature, 10, 64, 10)
+	if got := source.BlockAt(10, 64, 10); !got.IsAir() {
+		t.Fatalf("unsupported position = %v, want air", got)
+	}
+	if got, want := random.nextInt(), wantRandom.nextInt(); got != want {
+		t.Fatalf("next random value = %d, want %d", got, want)
 	}
 }

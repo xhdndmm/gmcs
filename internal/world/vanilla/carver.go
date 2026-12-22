@@ -661,6 +661,9 @@ func (c *carvingContext) carveEllipsoid(centerX, centerY, centerZ, radiusX, radi
 				default:
 					c.chunk.SetBlock(x, y, z, SurfaceBlock{Name: "minecraft:air"})
 				}
+				if kind != fluidAir && c.aquifer.ShouldScheduleFluidUpdate() {
+					c.chunk.markTerrainFluid(x, y, z)
+				}
 			}
 		}
 	}
