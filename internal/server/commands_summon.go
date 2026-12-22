@@ -116,8 +116,9 @@ func (s *Server) handleSummonCommand(player *session, source commandSource, argu
 // 类型，继续走生物/显示实体分支；handled=false 表示已报错，命令结束。
 func (s *Server) summonSimpleEntity(player *session, dim world.Dimension, wanted string,
 	x, y, z float64, nbt string) (handled, ok bool) {
+	vehicleKind, isVehicle := vehicleSpec(wanted)
 	if wanted != "minecraft:tnt" && wanted != "minecraft:item" &&
-		wanted != "minecraft:experience_orb" && wanted != "minecraft:falling_block" {
+		wanted != "minecraft:experience_orb" && wanted != "minecraft:falling_block" && !isVehicle {
 		return false, false
 	}
 	if _, inRange := world.SectionIndex(int(y)); !inRange {
@@ -252,6 +253,14 @@ func (s *Server) summonSimpleEntity(player *session, dim world.Dimension, wanted
 		s.entityMu.Unlock()
 		s.broadcastFallingAdd(snapshot)
 		player.tryWrite(protocol.EncodeSystemChat("已生成 minecraft:falling_block"))
+		return true, true
+	}
+	if isVehicle {
+		if s.spawnVehicleEntity(dim, wanted, vehicleKind, x, y, z, 0, nil) == nil {
+			player.tryWrite(protocol.EncodeSystemChat("生成载具失败（实体类型不可用或该位置已有载具）。"))
+			return false, true
+		}
+		player.tryWrite(protocol.EncodeSystemChat("已生成 " + wanted))
 		return true, true
 	}
 	player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("不支持的实体：%s", wanted)))

@@ -69,6 +69,16 @@ func TestSummonSimpleEntities(t *testing.T) {
 		t.Fatalf("/summon falling_block 结果 = %+v", falling)
 	}
 
+	// 载具：矿车与船通过 vehicleSpec/实体类型注册表生成。
+	buffer.Reset()
+	instance.handleCommand(player, "/summon minecraft:minecart 9 70 9")
+	instance.entityMu.Lock()
+	vehicleCount := len(instance.vehicles)
+	instance.entityMu.Unlock()
+	if vehicleCount != 1 {
+		t.Fatalf("/summon minecart 后载具数 = %d, want 1", vehicleCount)
+	}
+
 	buffer.Reset()
 	instance.handleCommand(player, "/summon minecraft:item 8 70 8 {Item:{id:\"minecraft:not_a_block\",count:1}}")
 	if out := sessionOutputText(t, buffer.Bytes()); out == "" {
