@@ -192,6 +192,7 @@ SUITES: dict[str, dict[str, object]] = {
                     "cache",
                     "chat",
                     "chunk",
+                    "a4_",
                     "dimension",
                     "environment",
                     "idle",
@@ -228,7 +229,7 @@ SUITES: dict[str, dict[str, object]] = {
         "package": "./internal/world",
         "directory": "internal/world",
         "rules": (
-            ("storage", ("storage", "unload", "region", "memcheck")),
+            ("storage", ("storage", "unload", "region", "memcheck", "async_save")),
             (
                 "core",
                 (
