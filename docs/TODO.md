@@ -1273,7 +1273,7 @@ seed 4321）。174 个片段布局已与官方 NBT 全量一致。复现命令�
 | `internal/server/containers_part2.go` | 3 | `slotPicker/slotPlacer/slotLimiter` 的 nil 回退说明，属接口注释，不是独立功能缺口 |
 | `internal/world/vanilla/density.go` | 3 | 未实现密度节点会 panic；属真实缺口，错误路径保守 |
 | `internal/protocol/serverbound_f39c2s.go` | 2 | NBT Query Response 未实现，查询包解析后忽略 |
-| `internal/server/commands_entities.go` | 2 | 非玩家跨维度传送仍不支持；目标选择器已补 gamemode/level，NBT 路径仍按明确拒绝项处理 |
+| `internal/server/commands_entities.go` | 2 | 非玩家实体跨维度 teleportCommandEntity 已支持；但 `/execute as` 仍只接受玩家目标，命令侧暂无法选中旧维度非玩家后 `in <dim>` 传送；NBT 路径仍按明确拒绝项处理 |
 | `internal/server/loot.go` | 2 | 未知战利品条件/函数保守跳过，避免伪造成功 |
 | `internal/server/mining.go` | 2 | 导管之力等挖掘加成未实现 |
 | `internal/server/sculk.go` | 2 | 部分 sculk 振动/扩散仍为近似 |
@@ -2128,6 +2128,10 @@ seed 4321）。174 个片段布局已与官方 NBT 全量一致。复现命令�
 - 生物头颅已覆盖凋灵骷髅常规头与充能苦力怕炸死的僵尸/骷髅/苦力怕/
   凋灵骷髅/猪灵；骷髅射死苦力怕的唱片也已覆盖。末影龙/玩家头等非普通
   战利品仍未覆盖；爆炸掉落/方块实体内容物只实现常见路径。
+- 命令：`/effect give|clear` 已支持玩家与 `@e` 生物目标；目标选择器已补
+  `gamemode`/`level`（含取反与范围）；`/summon` 已支持 `tnt`/`item`/
+  `experience_orb`/`falling_block` 及基础 NBT（2026-12-22）。仍待：
+  `/execute as` 非玩家目标、其余非生物实体与复杂 NBT、完整命令树参数候选。
 - 出生点保护已接入；冒险模式 `mayBuild` 已实现 `can_place_on` / `can_break`
   的方块集合、标签与状态属性（精确/区间）谓词匹配，以及放置时
   `minecraft:block_state` 组件覆盖方块属性（2026-12-22，见

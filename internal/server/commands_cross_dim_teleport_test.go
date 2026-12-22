@@ -1,0 +1,89 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package server
+
+import (
+	"testing"
+
+	"gmcs/internal/config"
+	"gmcs/internal/world"
+)
+
+// TestTeleportNonPlayerAcrossDimensions 验证 /tp 非玩家实体跨维度：
+// 更新 Mob.Dim 与坐标、清空旧维度跟踪并广播移除，旧坐标不再残留。
+func TestTeleportNonPlayerAcrossDimensions(t *testing.T) {
+	instance, _, buffer := newExecuteTestServer(t)
+	zombie := instance.addMob(world.DimensionOverworld, mobZombie, 8.5, 100, 9.5)
+	if zombie == nil {
+		t.Fatal("addMob returned nil")
+	}
+	// 先记录一个旧维度跟踪会话，确认跨维度后跟踪 ID 被清除。
+	watcher := &session{server: instance, name: "Watcher", writer: buffer}
+	watcher.setPlayerPosition(8.5, 100, 9.5, 0, 0)
+	watcher.setDimension(world.DimensionOverworld)
+	watcher.markJoined()
+	instance.entityMu.Lock()
+	watcherTracker := instance.ensureTrackerLocked(watcher)
+	instance.entityMu.Unlock()
+	instance.tickEntityTracking([]*session{watcher})
+
+	var cmd commandEntity
+	for _, candidate := range instance.snapshotCommandEntities() {
+		if candidate.kind == commandEntityMob && candidate.id == zombie.ID {
+			cmd = candidate
+			break
+		}
+	}
+	if cmd.kind != commandEntityMob {
+		t.Fatal("未找到 zombie 命令实体快照")
+	}
+	if err := instance.teleportCommandEntity(cmd, world.DimensionNether, 3, 70, 4, 0, 0); err != nil {
+		t.Fatalf("跨维度 tp 报错: %v", err)
+	}
+	instance.entityMu.Lock()
+	dim, x, y, z := zombie.Dim, zombie.X, zombie.Y, zombie.Z
+	stillTracked := false
+	if watcherTracker != nil && watcherTracker.ids != nil {
+		stillTracked = watcherTracker.ids.has(zombie.ID)
+	}
+	instance.entityMu.Unlock()
+	if dim != world.DimensionNether || x != 3 || y != 70 || z != 4 {
+		t.Fatalf("跨维度 tp 后 zombie = dim:%v (%v,%v,%v), want nether (3,70,4)", dim, x, y, z)
+	}
+	if stillTracked {
+		t.Fatal("跨维度 tp 后旧维度仍保留 zombie 跟踪记录")
+	}
+}
+
+// TestTeleportCrossDimensionRestrictions 验证固定维度实体与载有玩家的载具
+// 拒绝跨维度传输。
+func TestTeleportCrossDimensionRestrictions(t *testing.T) {
+	instance, player, buffer := newExecuteTestServer(t)
+	dragon := &dragonEntity{ID: 77, Dim: world.DimensionEnd, X: 0, Y: 70, Z: 0}
+	instance.entityMu.Lock()
+	instance.dragon = dragon
+	instance.entityMu.Unlock()
+	cmd := commandEntity{
+		kind: commandEntityDragon, id: 77, dim: world.DimensionEnd,
+		x: 0, y: 70, z: 0, dragon: dragon,
+	}
+	if err := instance.teleportCommandEntity(cmd, world.DimensionOverworld, 1, 70, 1, 0, 0); err == nil {
+		t.Fatal("末影龙不应允许跨维度传送")
+	}
+	vehicle := &vehicle{ID: 88, Dim: world.DimensionOverworld, X: 0, Y: 70, Z: 0, Passenger: player}
+	cmdV := commandEntity{
+		kind: commandEntityVehicle, id: 88, dim: world.DimensionOverworld,
+		x: 0, y: 70, z: 0, vehicle: vehicle,
+	}
+	if err := instance.teleportCommandEntity(cmdV, world.DimensionNether, 1, 70, 1, 0, 0); err == nil {
+		t.Fatal("载有玩家的载具不应允许跨维度传送")
+	}
+	buffer.Reset()
+	player.setGameMode(uint8(config.GameModeCreative))
+	instance.handleCommand(player, "/tp @e[type=zombie] ~ ~ ~")
+	if out := sessionOutputText(t, buffer.Bytes()); out == "" {
+		t.Fatal("空实体选择器应给出错误提示")
+	}
+}

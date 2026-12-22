@@ -768,7 +768,9 @@ func (s *Server) killCommandEntity(entity commandEntity) bool {
 }
 
 // teleportCommandEntity 把实体目标传送到指定维度/坐标。
-// 非玩家实体只支持同维度传送，避免缺失跨维度实体跟踪。
+// 非玩家实体跨维度时会从旧维度观察者移除并清除跟踪，下一 tick 由
+// tickEntityTracking 在新维度重新下发 Add Entity；末影龙/末地水晶固定在
+// 末地、载有玩家的载具不做跨维度直接搬运。
 func (s *Server) teleportCommandEntity(entity commandEntity, dim world.Dimension, x, y, z float64, yaw, pitch float32) error {
 	if entity.kind == commandEntityPlayer {
 		if entity.player == nil {
@@ -776,8 +778,32 @@ func (s *Server) teleportCommandEntity(entity commandEntity, dim world.Dimension
 		}
 		return entity.player.teleportTo(dim, x, y, z, yaw, pitch)
 	}
-	if entity.dim != dim {
-		return fmt.Errorf("非玩家实体暂不支持跨维度传送")
+	crossDim := entity.dim != dim
+	if crossDim {
+		switch entity.kind {
+		case commandEntityDragon, commandEntityCrystal:
+			return fmt.Errorf("该实体不支持跨维度传送")
+		case commandEntityVehicle:
+			if entity.vehicle != nil && entity.vehicle.Passenger != nil {
+				return fmt.Errorf("载有玩家的载具不支持跨维度传送")
+			}
+		}
+	}
+	oldDim, oldX, oldZ := entity.dim, entity.x, entity.z
+	finish := func(packet []byte) error {
+		if crossDim {
+			s.untrackEntityEverywhere(entity.id)
+			s.broadcastToNearby(oldDim, protocol.EncodeRemoveEntities([]int32{entity.id}),
+				oldX, oldZ, s.playerSnapshot())
+			return nil
+		}
+		if packet != nil {
+			s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+		}
+		return nil
+	}
+	positionPacket := func() []byte {
+		return protocol.EncodeEntityPositionSync(entity.id, x, y, z, 0, 0, 0, yaw, pitch, true)
 	}
 	switch entity.kind {
 	case commandEntityMob:
@@ -787,14 +813,15 @@ func (s *Server) teleportCommandEntity(entity commandEntity, dim world.Dimension
 			s.entityMu.Unlock()
 			return fmt.Errorf("实体已不存在")
 		}
+		m.Dim = dim
 		m.X, m.Y, m.Z = x, y, z
 		m.Yaw, m.Pitch = yaw, pitch
+		m.PrevX, m.PrevZ = x, z
 		m.clearPath()
 		m.PathStep = 0
+		m.PortalTicks = 0
 		s.entityMu.Unlock()
-		packet := protocol.EncodeEntityPositionSync(entity.id, x, y, z, 0, 0, 0, yaw, pitch, true)
-		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
-		return nil
+		return finish(positionPacket())
 	case commandEntityItem:
 		s.entityMu.Lock()
 		e := s.items[entity.id]
@@ -802,12 +829,12 @@ func (s *Server) teleportCommandEntity(entity commandEntity, dim world.Dimension
 			s.entityMu.Unlock()
 			return fmt.Errorf("实体已不存在")
 		}
+		e.Dim = dim
 		e.X, e.Y, e.Z = x, y, z
 		e.VelX, e.VelY, e.VelZ = 0, 0, 0
+		e.PortalTicks = 0
 		s.entityMu.Unlock()
-		packet := protocol.EncodeEntityPositionSync(entity.id, x, y, z, 0, 0, 0, 0, 0, true)
-		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
-		return nil
+		return finish(protocol.EncodeEntityPositionSync(entity.id, x, y, z, 0, 0, 0, 0, 0, true))
 	case commandEntityArrow:
 		s.entityMu.Lock()
 		a := s.arrows[entity.id]
@@ -815,12 +842,11 @@ func (s *Server) teleportCommandEntity(entity commandEntity, dim world.Dimension
 			s.entityMu.Unlock()
 			return fmt.Errorf("实体已不存在")
 		}
+		a.Dim = dim
 		a.X, a.Y, a.Z = x, y, z
 		a.VelX, a.VelY, a.VelZ = 0, 0, 0
 		s.entityMu.Unlock()
-		packet := protocol.EncodeEntityPositionSync(entity.id, x, y, z, 0, 0, 0, 0, 0, true)
-		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
-		return nil
+		return finish(protocol.EncodeEntityPositionSync(entity.id, x, y, z, 0, 0, 0, 0, 0, true))
 	case commandEntityXPOrb:
 		s.entityMu.Lock()
 		orb := s.xpOrbs[entity.id]
@@ -828,12 +854,11 @@ func (s *Server) teleportCommandEntity(entity commandEntity, dim world.Dimension
 			s.entityMu.Unlock()
 			return fmt.Errorf("实体已不存在")
 		}
+		orb.Dim = dim
 		orb.X, orb.Y, orb.Z = x, y, z
 		orb.VelX, orb.VelY, orb.VelZ = 0, 0, 0
 		s.entityMu.Unlock()
-		packet := protocol.EncodeEntityPositionSync(entity.id, x, y, z, 0, 0, 0, 0, 0, true)
-		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
-		return nil
+		return finish(protocol.EncodeEntityPositionSync(entity.id, x, y, z, 0, 0, 0, 0, 0, true))
 	case commandEntityVehicle:
 		s.entityMu.Lock()
 		v := s.vehicles[entity.id]
@@ -841,6 +866,7 @@ func (s *Server) teleportCommandEntity(entity commandEntity, dim world.Dimension
 			s.entityMu.Unlock()
 			return fmt.Errorf("实体已不存在")
 		}
+		v.Dim = dim
 		v.X, v.Y, v.Z = x, y, z
 		v.Yaw, v.Pitch = yaw, pitch
 		v.VelX, v.VelY, v.VelZ = 0, 0, 0
@@ -850,9 +876,7 @@ func (s *Server) teleportCommandEntity(entity commandEntity, dim world.Dimension
 			passenger.setPlayerPosition(x, y+0.7, z, yaw, pitch)
 			passenger.resyncPosition()
 		}
-		packet := protocol.EncodeEntityPositionSync(entity.id, x, y, z, 0, 0, 0, yaw, pitch, true)
-		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
-		return nil
+		return finish(protocol.EncodeEntityPositionSync(entity.id, x, y, z, 0, 0, 0, yaw, pitch, true))
 	case commandEntityTNT:
 		s.entityMu.Lock()
 		t := s.tnts[entity.id]
@@ -860,12 +884,11 @@ func (s *Server) teleportCommandEntity(entity commandEntity, dim world.Dimension
 			s.entityMu.Unlock()
 			return fmt.Errorf("实体已不存在")
 		}
+		t.Dim = dim
 		t.X, t.Y, t.Z = x, y, z
 		t.VelX, t.VelY, t.VelZ = 0, 0, 0
 		s.entityMu.Unlock()
-		packet := protocol.EncodeEntityPositionSync(entity.id, x, y, z, 0, 0, 0, 0, 0, true)
-		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
-		return nil
+		return finish(protocol.EncodeEntityPositionSync(entity.id, x, y, z, 0, 0, 0, 0, 0, true))
 	case commandEntityFrame:
 		s.entityMu.Lock()
 		f := s.frames[entity.id]
@@ -873,42 +896,10 @@ func (s *Server) teleportCommandEntity(entity commandEntity, dim world.Dimension
 			s.entityMu.Unlock()
 			return fmt.Errorf("实体已不存在")
 		}
+		f.Dim = dim
 		f.X, f.Y, f.Z = x, y, z
 		s.entityMu.Unlock()
-		packet := protocol.EncodeEntityPositionSync(entity.id, x, y, z, 0, 0, 0, 0, 0, true)
-		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
-		return nil
-	case commandEntityDragon:
-		s.entityMu.Lock()
-		d := s.dragon
-		if d == nil || d != entity.dragon || d.Dead {
-			s.entityMu.Unlock()
-			return fmt.Errorf("实体已不存在")
-		}
-		d.X, d.Y, d.Z = x, y, z
-		d.Yaw = yaw
-		s.entityMu.Unlock()
-		packet := protocol.EncodeEntityPositionSync(entity.id, x, y, z, 0, 0, 0, yaw, pitch, true)
-		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
-		return nil
-	case commandEntityCrystal:
-		s.entityMu.Lock()
-		var target *endCrystal
-		for _, crystal := range s.dragonCrystals {
-			if crystal != nil && crystal.ID == entity.id && crystal == entity.crystal {
-				target = crystal
-				break
-			}
-		}
-		if target == nil {
-			s.entityMu.Unlock()
-			return fmt.Errorf("实体已不存在")
-		}
-		target.X, target.Y, target.Z = x, y, z
-		s.entityMu.Unlock()
-		packet := protocol.EncodeEntityPositionSync(entity.id, x, y, z, 0, 0, 0, 0, 0, true)
-		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
-		return nil
+		return finish(protocol.EncodeEntityPositionSync(entity.id, x, y, z, 0, 0, 0, 0, 0, true))
 	case commandEntityDisplay:
 		s.entityMu.Lock()
 		display := s.displays[entity.id]
@@ -916,11 +907,10 @@ func (s *Server) teleportCommandEntity(entity commandEntity, dim world.Dimension
 			s.entityMu.Unlock()
 			return fmt.Errorf("实体已不存在")
 		}
+		display.Dim = dim
 		display.X, display.Y, display.Z = x, y, z
 		s.entityMu.Unlock()
-		packet := protocol.EncodeEntityPositionSync(entity.id, x, y, z, 0, 0, 0, 0, 0, true)
-		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
-		return nil
+		return finish(protocol.EncodeEntityPositionSync(entity.id, x, y, z, 0, 0, 0, 0, 0, true))
 	default:
 		return fmt.Errorf("不支持的实体类型")
 	}
