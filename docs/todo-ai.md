@@ -948,3 +948,23 @@
   不在版本控制范围内。
 - 本次残余清理同时对齐了 Axolotl/Mooshroom 变体元数据与繁殖继承、Llama
   强度遗传；AI 行为 trace 与既有 AI benchmark 基线未改变。
+
+### 2026-12-22：D4 复杂 AI 残余逐行为补充
+
+- Warden：`pendingSonicBoom` 增加原版 SonicBoom 命中击退（方向单位向量 ×
+  `2.5/0.5`，乘 1-击退抗性）；`TestD4WardenSonicBoomAppliesKnockback`。
+- Breeze：风弹命中点按 `BreezeWindCharge.explode` 半径 3.0 施加范围击退
+  （`damagesEntities=false`，直接命中仍为 1 点伤害），并广播 wind_burst 音效
+  与 gust 粒子；`TestD4BreezeWindChargeBurstKnocksBackNearbyPlayer`。
+- Ravager：用原版 `blockedByItem`（盾牌格挡 50% 进入 `stunnedTick=40`，否则
+  强击退）与 `attackTick=10`/`roarTick=20`（第 10 tick 咆哮）状态机替换按
+  距离周期咆哮；围剿范围按碰撞盒 `inflate(4.0)`；f29/f46/mob_ai_test 与
+  `TestD4RavagerBlockedByShieldTriggersStunAndRoar` 覆盖。
+- Illusioner：补原版 `BowAttackGoal(1.0, 20, 15.0f)` 射箭（速度 1.6、基础
+  伤害 2、施法期间停止射击）；`TestD4IllusionerBowAttackGoal`。
+- Witch：自饮四分支与远程虚弱分支改为真实 `nextFloat()` 24-bit 阈值比较，
+  移除 `nextInt(100)` 近似；`ai_witch_potion_test.go` 更新。
+- SnowGolem/Llama：删除 legacy Warden/Vex/Bee switch fallthrough，按原版
+  `RangedAttackGoal` 使用 SnowGolem 10 格/20 tick、Llama 20 格/40 tick，
+  超程或遮挡改为地面寻路；`TestD4SnowGolemAndLlamaRangedAttackGoal`；
+  neutral trace 与 AI trace golden 已按新行为更新。

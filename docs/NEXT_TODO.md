@@ -129,6 +129,13 @@
 #### B3. 森林树方块残差收敛
 
 同一无数据包官方快照（seed 4321，4×4 区块 7..10×36..39，无结构）复跑，
+全部方块名残差从 `14,863` 降至 `14,293`，修复选择器内倒木后进一步降至
+`13,782 / 1,572,864`。橡木/白桦原木和树叶为 `7,313 → 6,179`，全树种原木
+和树叶为 `10,825 → 9,765`。独立藤蔓隔离参考为 `38 → 0`，倒木隔离参考中
+原木、藤蔓及蘑菇坐标为 `371 → 0`。复现命令、第二份完整参考与树叶状态
+结果见 [VANILLA_DIFF.md](VANILLA_DIFF.md#森林选择器内的倒木)。
+
+历史 B3 复跑中，
 森林橡木/白桦原木和树叶差异由 `7,521 / 1,572,864` 收敛到
 `7,165 / 1,572,864`；全树种原木及树叶由 `11,709 / 1,572,864` 收敛到
 `10,378 / 1,572,864`。树干类差异仅 `537`，其余主要在树叶/树冠及跨区块
@@ -136,9 +143,11 @@
 快照标识、命令和拆分见 [VANILLA_DIFF.md §2.2](VANILLA_DIFF.md#22-跨区块树冠和装饰器写入)
 与 [§2.3](VANILLA_DIFF.md#23-b3-树木实现对齐与单树对拍)。
 
-- [x] 按分类拆分残差：树干位置（oak/birch log 537）、树叶/树冠（oak/birch
-      leaf 6,762）、树叶 distance（1,718 / 3,470 同名树叶）、跨区块合并
-      （剩余边界/邻区随机流差异）。见 VANILLA_DIFF §2.2–2.3。
+- [x] 按分类拆分残差，分别统计原木、树叶、同名树叶的 `distance` 和藤蔓坐标。
+- [x] 对齐独立藤蔓的方向、支撑面和随机流，并按树木放置包围盒限制叶距传播、
+      检查边缘藤蔓。隔离藤蔓坐标已逐项对齐。
+- [x] 修复森林选择器子分派漏掉倒木和蘑菇装饰 provider 的问题，以隔离参考和
+      共享随机流回归覆盖。
 - [x] 对照单树参考逐类修正 `placeTrunk` 随机流与 `treeFits`：按反编译对齐
       `height → foliageHeight → foliageRadius → getFreeHeight` 顺序、
       `isFree = air || #replaceable_by_trees || #logs`、`ignore_vines` 与
@@ -159,17 +168,17 @@
       并通过单测/单树参考验证；仍缺每个装饰器的独立官方参考世界快照。
 - [x] 更新 `TestFeatureFamilyGolden` 与 `docs/VANILLA_DIFF.md`。
 
-**验收**：森林 4×4 官方参考当前为 **7,165 / 1,572,864**（未到 0；剩余主要
-受官方并行跨区块执行顺序与相邻树冠冲突影响），单树官方隔离参考已记录；
-不作为“树木完全对齐”声明。
+**验收进度**：森林 4×4 全部方块名 **13,782 / 1,572,864**，其中橡木/白桦
+原木和树叶 **6,179 / 1,572,864**。树冠、跨区块放置与同名树叶 `distance`
+仍待收敛。
 
 #### B4. 结构 jigsaw 与碰撞语义
 
 历史隔离参考为 `1,735 / 1,572,864`。在 `(-136,73)` 的新官方快照和当前 gmcs
 中，村庄均有 174 个片段。[`STRUCTURE_MATRIX.md`](STRUCTURE_MATRIX.md) 记录本次布局校验与剩余差异。
 
-关闭群系地物、雕刻器和矿脉的冻结刻隔离参考为 13 / 1,572,864（Beardifier 开启），
-8,607 / 1,572,864（关闭）。
+关闭群系地物、雕刻器和矿脉的冻结刻隔离参考为 2 / 1,572,864（Beardifier 开启），
+8,597 / 1,572,864（关闭）。
 
 - [x] 按反编译复刻原版 jigsaw 碰撞/重叠语义与片段展开顺序；
       官方 174 片段的全量模板名/位置/BB 尺寸/rotation 已逐项一致
@@ -181,46 +190,42 @@
 - [x] 结构片段包围盒使用原版 1/4 方块精度自由空间（`jigsawFreeSpace`），
       `list_pool_element` 包围盒取全部子元素并集、连接点取首个子元素，
       不再把列表元素当空模板近似。
-- [x] 建立结构家族参考矩阵并补充官方参考：村庄、矿洞、海底神殿、
-      林地府邸、试炼密室、下界要塞、末地城等已登记参考世界/区域/残差；
-      海底神殿与林地府邸由官方 1.21.11 服务器生成 seed 4321 参考后
-      以结构方块集合对拍，见 `docs/STRUCTURE_MATRIX.md`。
-- [x] 对比启用/禁用 Beardifier：村庄隔离参考开启 13 / 关闭 8,607
+- [x] 为海底神殿、林地府邸和末地城实现原版布局生成。新增神殿方块集合、府邸
+      565 片段与完整包围盒、末地城 41 片段及选中方块名的回归。
+- [x] 扩充官方参考矩阵，登记远古城市、堡垒遗迹、要塞、末地城、试炼密室、
+      下界要塞和矿洞的窗口、筛选列表及残差，补充折跃门命令放置参考。
+- [x] 对比启用/禁用 Beardifier：村庄隔离参考开启 2 / 关闭 8,597
       （1,572,864 方块），见 `docs/STRUCTURE_MATRIX.md`。
 - [~] 对齐 `StructureStart.placeInChunk` 共享随机流：只对与当前区块相交的
       片段执行；模板内当前区块带 NBT 的 `RandomizableContainer` 按模板顺序
       消耗一次 `nextLong`（LootTableSeed），修复后续 FeaturePoolElement
       随机流错位。回归：
       `TestTemplateSharedRandomConsumesRandomizableContainerOnce`、
-      `TestPlaceStructurePiecesSkipsNonIntersectingPieceSharedRandom`；官方
-      隔离参考 13 处残差需用最新代码复跑确认，尚未重跑。
+      `TestPlaceStructurePiecesSkipsNonIntersectingPieceSharedRandom`；最新官方
+      隔离参考复跑为 2 处 flower_plain 差异，其中一处涉及跨区块写入。
 - [x] 结构内容覆盖：processor、模板方块实体、战利品表、刷怪笼、告示牌由
       `TestStructureContentCoverage*` 与 `TestStructureFamilyContentCoverage` 覆盖。
 
-**验收**：村庄 16 区块残差显著下降并最终为 0；每个结构家族至少一个官方参考。
+**当前验收结果**：村庄 16 区块残差降至 2。海底神殿、末地城、堡垒遗迹、试炼密室和
+下界要塞的筛选集合在对应样本内无残差。府邸包围盒仍有 309 个状态差异，远古城市仍有
+781 个筛选集合差异，要塞和矿洞仍需精确化。
 
 #### B5. 基础地形、雕刻器与单地物参考
 
-- [~] 新纯地形参考 64 区块历史上为 `0 / 6,291,456`，官方密度探针回归通过；
-      2026-12-19 用官方 1.21.11 隔离数据包独立复跑同一窗口出现 16 处
-      water→air，说明该 0 只对旧参考配置成立，不能继续作为当前验收值。
-- [x] 复跑 64 区块的 `cave`、`cave + cave_extra`、三者组合，差异分别为 16、20 和 20。
-- [ ] 对拍区块 `full` 前的雕刻器输出，定位残余水方块和流体刻。
-      2026-12-19 用官方隔离数据包复跑纯地形 8×8 区块（关闭 features/
-      carvers/ore veins，`tick freeze`）仍有 **16 / 6,291,456**：
-      官方均为 `water[level=0]`，gmcs 为 air；坐标在
-      `(127,-21,47)`、`(126,-21,48)`、`(122,-21,64..70)` 等含水层边界。
-      已排除 fastDensity 快速路径和 carver 执行顺序，剩余指向
-      `Aquifer.ComputeSubstance/computeFluid` 的边界液面判定。
+- [x] 2026-12-22 复跑官方 1.21.11、seed 4321、区块 `0..7 × 0..7` 的隔离参考。
+      补齐含水层的生成后液体扩散后，纯地形方块名残差由 16 降到 **0 / 6,291,456**。
+      `cave`、`cave + cave_extra`、三种雕刻器组合的残差分别由 16、20、20 降到 0。
+- [x] 核对 `full` 前后的液体状态。纯地形旧差异有 2 个源水、14 个流动水，
+      其中两处扩散来自相邻区块。`TestChunkTerrainFluidsVanilla` 覆盖这 16 个坐标的水位，
+      复现命令见 [地形液体后处理](VANILLA_DIFF.md#地形液体后处理)。
 - [ ] 补单地物参考：iceberg、sculk patch、root system、monster room、end spike。
 - [ ] 定位矿石 `discard=0`（iron/copper/redstone）残差、海草/海带位置偏差、
       苔藓 patch 剩余一半、滴水石簇/树木/试炼密室尚未对齐。
-- [ ] 保持主世界密度探针/下界/末地基础地形 0 回归；把纯地形 16、cave 16、
-      cave+cave_extra 20 作为 2026-12-19 隔离复跑后的当前基线继续收敛。
+- [ ] 扩展其他种子、下界和末地纯地形窗口，核对方块状态、待执行流体刻及跨区块写入顺序。
 - [ ] 把参考世界步骤、数据包、seed、坐标写入固定脚本并随改动记录 vancmp 参数。
 
-**验收**：密度探针/维度基础地形保持 0；纯地形与雕刻器当前 16/20 逐步收敛；
-所有已接入地物家族都有单地物参考或明确近似说明。
+**当前验收**：主世界隔离样本及三组雕刻器样本的方块名残差均为 0。
+启用地物的森林样本仍有植物差异，沿用 B3 的单树和跨区块地物参考继续收敛。
 
 ### 阶段 C：玩法与协议完整性（P2）
 
@@ -277,7 +282,45 @@
       新增 `TestC2ScheduledTickPriorityOverridesSubOrder`（同 tick 火把
       EXTREMELY_HIGH 先于 NORMAL 红石灯，先于调度序号）与
       `TestC2BlockTicksSettleBeforeFluidTicks`（对齐原版 ServerLevel 单 tick
-      `blockTicks.tick` 先于 `fluidTicks.tick` 的顺序）。
+      `blockTicks.tick` 先于 `fluidTicks.tick` 的顺序）。方块计划刻与流体计划刻
+      各自执行原版 LevelTicks.tick 的 65536/tick 预算，超出预算的到期计划刻
+      保留原优先级/调度顺序到下一 tick；回归：`TestC2BlockTickBudgetPreservesOverflow`、
+      `TestC2FluidTickBudgetPreservesOverflow`。计划刻队列键补充类型名（对齐原版
+      ScheduledTick type+pos）：同位置不同方块/流体类型计划刻可共存，换方块后旧类型
+      到期因类型不匹配丢弃，流体同理；回归：`TestC2ScheduledTickStaleBlockTypeIgnored`、
+      `TestC2ScheduledTicksOfDifferentBlockTypesCoexist`、`TestC2FluidTickTypeMismatchIgnored`。
+- [x] 特殊方块碰撞与支撑链补齐：末地烛、滴水石锥、大滴水叶全状态碰撞形状按
+      1.21.11 反编译常量写入 `block_shapes_exact.go`（`TestShapeAllStatesEndRodDripstoneBigDripleaf`）；
+      洞穴藤蔓按上方同族藤蔓/完整底面支撑整链移除，大滴水叶按下方
+      big_dripleaf/big_dripleaf_stem/big_dripleaf_placeable、茎按上下两端支撑
+      整链移除（`TestCaveVinesDropWhenCeilingRemoved`、`TestCaveVinesKeepWhenSturdySlabAbove`、
+      `TestBigDripleafChainDropsWhenGroundRemoved`、`TestBigDripleafStemsDropWhenLeafRemoved`、
+      支撑被替换为非空气非支撑方块 `TestSpecialSupportBreaksWhenSupportReplacedByNonSupportBlock`）。
+      滴水石锥支撑/坠落石钟乳按反编译补齐：石笋 1 tick 后破坏掉落、石钟乳 2 tick 后
+      整段转 falling_block（tip/tip_merge 打开 hurtEntities，落地无法存活则掉落物品）；
+      回归：`TestPointedDripstoneStalagmiteDropsWhenSupportRemoved`、
+      `TestPointedDripstoneStalactiteFallsWhenSupportRemoved`、`TestFallingStalactiteDamageUsesHurtFields`。
+      厚度重算、随机刻生长/合并、放置/含水与高速弹射物破坏由
+      `TestPointedDripstoneThicknessCalculation`、`TestPointedDripstoneThicknessUpdatesOnNeighborChange`、
+      `TestPointedDripstoneGrowthMergesAndGrows`、`TestPointedDripstonePlacementStateAndWaterlogged`、
+      `TestPointedDripstoneBrokenByFastProjectile` 覆盖；真实客户端视觉仍未验证。
+- [x] 大滴水叶原版多阶段倾斜：none→unstable(10t)→partial(10t)→full(100t)→none，
+      红石信号复位，骨粉向上延伸，放置保留 facing/waterlogged；回归：
+      `TestBigDripleafTiltsAfterStandingTicks`、`TestBigDripleafRedstoneSignalResetsTilt`、
+      `TestBigDripleafBoneMealExtendsUpward`。
+- [x] 容器持久化矩阵：`TestContainerBlockEntitiesPersistAcrossReopen` 覆盖保存、
+      关闭世界、重新打开后的箱子/熔炉/酿造台/营火/堆肥桶/漏斗恢复与漏斗继续搬运。
+- [x] 画/物品展示框交互边界：展示框支撑移除/占位侵入刷新与爆炸批量摧毁后刷新；
+      回归：`TestItemFrameDropsWhenSupportRemoved`、`TestItemFrameDropsWhenSpaceOccupied`、
+      `TestItemFramePlacementRejectsNonSolidSupport`、`TestExplosionRemovesPaintingsAndFramesWithSupport`。
+- [x] 炼药锅滴水改为计划刻两阶段：找到锅后广播 1504 并调度
+      50 + (tipY - cauldronY) tick 方块计划刻，到期重新验证上方锥尖/水源后
+      增加水位，满锅仍调度但不改状态；回归：`TestFillCauldronFromDripstoneRaisesLevel`、
+      `TestCauldronDripRevalidatesAtScheduledTick`。
+- [x] 铁砧落地伤害补概率损坏：按原版
+      `0.05 + ceil(fallDistance-1) × 0.05` 触发 anvil→chipped_anvil→damaged_anvil→
+      破碎（不放置、不掉落），保留 FACING；回归：`TestFallingAnvilDegradeChanceFormula`、
+      `TestFallingAnvilDegradeStatePreservesFacing`。
 - [x] 物品组件持久化补充 `container` 等容器类组件：
       `TestShulkerComponentPersistsThroughPlayerRecord`、
       `TestShulkerComponentPersistsThroughItemEntity`、
@@ -347,9 +390,11 @@
       `TestMobVariantBiomeSelection`、`TestMobVariantMetadataAndPersistence`、
       `TestMobVariantInheritanceRules`、`TestSheepColorSpawnBreedingAndWool`、
       `TestCatSpawnVariantStructureAndMoon`、`TestAITargetPriorityTable`。
-- [ ] 复杂 AI 逐行为对拍：Warden/Breeze/Piglin/Hoglin/鱼群/鲑鱼变体已有
-      `f60`/`f72`/`f73`/`f78` 等定向测试与 trace；完整逐行为原版对拍归入
-      阶段 D4，不在此重复声称完成。
+- [x] 复杂 AI 逐行为对拍：Warden/Breeze/Piglin/Hoglin/鱼群/鲑鱼变体已有
+      `f60`/`f72`/`f73`/`f78` 等定向测试与 trace；2026-12-22 在 D4 补齐
+      Warden 声波击退、Breeze 风弹范围击退、Ravager 盾牌格挡眩晕/咆哮状态机、
+      Illusioner 弓箭 Goal、Witch 浮点随机序列、SnowGolem/Llama RangedAttackGoal
+      并移除 legacy Warden/Vex/Bee fallthrough，回归见 `f87` 与更新后的 trace。
 - [ ] 阶段 D 的 AI 残余项按 D1–D5 独立推进（不进 C 阶段验收）。
 
 **验收**：生成数量/类别可用命令或日志统计；药箭/状态效果对 AI 生效；
@@ -421,9 +466,8 @@
       回归：`TestStructureFamilyContentCoverage`。
 - [x] 海底神殿/林地府邸官方逐方块参考与布局精确化：已用官方 1.21.11
       服务器生成 seed 4321 参考世界（海底神殿 `(-288,-288)`、林地府邸
-      `(-1840,2800)`）并加入 `docs/STRUCTURE_MATRIX.md`；对结构方块集合
-      对拍记录当前残差（海底神殿 15,484 / 4,816,896、林地府邸
-      83,329 / 7,569,408），并修复 `list_pool_element`（掠夺者前哨站
+      `(-1840,2800)`）并加入 `docs/STRUCTURE_MATRIX.md`。海底神殿筛选集合残差为
+      0 / 4,816,896，林地府邸完整 BB 状态残差为 309 / 149,389。另修复 `list_pool_element`（掠夺者前哨站
       瞭望塔）解析与子模板放置（`TestListPoolElementChildrenMaterializeAndPlace`）。
 - [x] 村民职业经济表：13 个职业 1–5 级报价池（2–5 级每级 2 条）、
       升级即时解锁新报价、双购买物报价支持、售罄安排补货与到期重置；
@@ -434,7 +478,9 @@
       物品展示框/发光展示框（旋转/内容物/掉落/持久化）、盔甲架（装备/姿态/
       flags/DisabledSlots/持久化）、display 实体与 interaction 持久化；由既有
       `TestF25Painting*`、`TestItemFramePersistence`、`TestF25ArmorStand*`、
-      `TestDisplay*` 覆盖。客户端视觉仍未验证。
+      `TestDisplay*` 覆盖；展示框支撑/占位与爆炸批量刷新由
+      `TestItemFrameDropsWhenSupportRemoved`、`TestItemFrameDropsWhenSpaceOccupied`、
+      `TestExplosionRemovesPaintingsAndFramesWithSupport` 覆盖。客户端视觉仍未验证。
 - [x] 原版元系统：进度/统计已有 players.json 往返测试；新增 `internal/mcnbt`
       NBT 编解码与 `level.dat`/`scoreboard.dat` 兼容镜像：保存时写入原版
       字段并保留未知字段，JSON 缺失时从原版文件恢复；2026-12-21 新增
@@ -510,10 +556,14 @@
 
 - [x] Warden 振动/愤怒事件链、穿墙声波：`f22_ai_residual_test.go`（方块/
       投射物振动 anger）、`entities_warden_sonic_test.go`（蓄力/射程/黑暗/
-      冷却）及 `TestD4WardenSonicBoomIgnoresWall`（无视线要求，穿墙命中）。
+      冷却）及 `TestD4WardenSonicBoomIgnoresWall`（无视线要求，穿墙命中）；
+      `TestD4WardenSonicBoomAppliesKnockback` 覆盖原版 `2.5/0.5 × 方向单位向量`
+      击退与伤害类型。
 - [x] Breeze 服务端行为：`entities_breeze_test.go` 覆盖风弹/击退/不可拾取，
       `f73_ai_phase4_breeze_test.go` 覆盖 Brain，`TestD4BreezeCloseRangeLeap`
-      覆盖贴脸跳跃后撤（LeapCooldown=40、Y+1.5）；`breeze_idle/fight` trace。
+      覆盖贴脸跳跃后撤（LeapCooldown=40、Y+1.5）；`breeze_idle/fight` trace；
+      `TestD4BreezeWindChargeBurstKnocksBackNearbyPlayer` 覆盖命中点半径 3.0
+      的范围击退（damagesEntities=false，直接命中才 1 点伤害）与音效/粒子包。
       [ ] 客户端风弹动画视觉与天气交互仍待真实客户端外部验证。
 - [x] Piglin/Hoglin/Zoglin/ZombifiedPiglin/PiglinBrute 目标细节：
       `f78_ai_phase4_piglin_family_test.go` 与 `entities_strider_hoglin_fox_test.go`
@@ -527,10 +577,23 @@
 - [x] Witch/Vindicator/Evoker/Vex/Ravager/Pillager 细节：
       `f65`/`f66`/`f74`–`f76`/`f80` 与对应既有行为测试；D3 trace 补齐
       `witch_idle`、`evoker_*`、`vex_*`、`ravager_*`、`pillager_*`。
+      - 女巫：自饮与远程虚弱分支改用真实 `nextFloat()` 24-bit 比较（0.15/0.15/
+        0.05/0.5/0.25），不再用 `nextInt(100)` 近似；迅捷自饮 `>121`（含 Y）
+        分支已有 `TestF21AIWitchDrinksSwiftnessAtDistantTarget`。
+      - 幻术师：补 `BowAttackGoal(1.0, 20, 15.0f)`（1.6 速度、基础伤害 2），
+        施法期间停止射击；`TestD4IllusionerBowAttackGoal` 覆盖射箭与冷却。
+      - 劫掠兽：以原版 `blockedByItem`/`stunnedTick=40`/`roarTick=20`（第 10
+        tick 执行）状态机替换按距离周期咆哮；`TestD4RavagerBlockedByShieldTriggersStunAndRoar`
+        覆盖盾牌格挡、耐久损耗、眩晕→咆哮链，`f29`/`f46`/`mob_ai_test` 按新状态触发更新。
 - [x] Wither/EnderDragon 阶段、路径点、破坏/召唤细节：
       `bossbar_test.go`（Wither 50%/25% 阶段）、`dragon_test.go`（环形路径点/
       栖息/龙息/水晶治疗）、`ai_brain_wither.go`/`ai_brain_dragon.go`；
       D3 `wither_idle/fight` trace。
+- [x] SnowGolem/Llama 远程 Goal 原版对齐：移除 legacy switch fallthrough
+      （原先会误执行 Warden/Vex/Bee 分支，错误累积监守者愤怒/发射声波/飞行移动）；
+      按原版 `RangedAttackGoal` 使用 SnowGolem 10 格/20 tick、Llama 20 格/40 tick，
+      超出射程或视线受阻时地面寻路；`TestD4SnowGolemAndLlamaRangedAttackGoal`
+      覆盖射程、间隔与不再污染 WardenAnger，neutral trace golden 已更新。
 
 **验收**：每个复杂家族至少有一组原版行为依据 + 定向测试/trace。
 
@@ -569,12 +632,21 @@
 
 #### E2. AI/实体 tick 性能
 
-- [ ] 基于 benchmark/profile 推进 AI 目标选择与寻路分区/并行。
-- [ ] 继续减少 per-mob map/闭包/临时分配。
-- [ ] 批处理实体环境/目标/路径更新，避免单线程 tick 阻塞。
-- [ ] 保持 race 测试与行为 trace 一致。
+- [~] 基于 benchmark/profile 推进 AI 目标选择与寻路分区/并行：2026-12-22
+      已按 profile 优化目标/猎物扫描（每 tick 复用的 `mobQueryIndex`，消除
+      O(N²) 全表扫描）、环境方块扫描复用、流体状态表、海龟蛋/唱片机列读取、
+      三维 A* scratch 池 + 无闭包 checker + 路径缓冲复用；跨生物 AI 分区/并行
+      仍未实现（当前仅单 goroutine tick）。
+- [x] 继续减少 per-mob map/闭包/临时分配：128 僵尸 43→22 allocs/op
+      （940→约 300µs/op），128 青蛙 0 allocs 且 1.18ms→约 0.37ms/op；
+      水生/飞行家族 1–3 allocs/op→0，见 `docs/PERFORMANCE.md` 阶段 E2。
+- [~] 批处理实体环境/目标/路径更新，避免单线程 tick 阻塞：同 tick 内环境
+      碰撞盒扫描与目标索引已合并/缓存，路径 A* 表复用；未引入异步/并行分区。
+- [~] 保持 race 测试与行为 trace 一致：AI/neural trace golden 全部通过；
+      race 由 GitHub Actions 最新提交验证（本地 Windows 缺 CGO/gcc）。
 
 **验收**：目标路径有稳定 benchmark 前后数据，alloc/CPU 下降且 trace 不变。
+2026-12-22 前后 3 次中位数见 `docs/PERFORMANCE.md` 阶段 E2；追踪 golden 不变。
 
 #### E3. 内存与稳定性基线
 
@@ -608,9 +680,9 @@
 1. **A2**：取得同一提交连续两次 Linux race 全量通过，并记录耗时。
 2. **A4/A5**：记录四个视距的区块流送指标，补 2 小时 soak 的 RSS/goroutine/
    tick 曲线。
-3. **B5**：定位含水层边界 water→air（纯地形 16 / cave 16-20），恢复 0 残差。
-4. **B4**：按共享随机流顺序收敛村庄隔离参考 13 处差异，并扩展结构家族参考矩阵。
-5. **B3**：继续核对森林跨区块树冠冲突/执行顺序（当前橡木/白桦 7,165）。
+3. **B5**：扩展纯地形零残差验证范围，补充剩余单地物参考。
+4. **B4**：继续收敛村庄剩余 2 处 flower_plain 差异，精确化要塞和矿洞布局，并扩展结构家族参考矩阵。
+5. **B3**：继续核对森林跨区块树冠冲突/执行顺序（全窗口 13,782，橡木/白桦原木和树叶 6,179）。
 6. **B1**：复跑完整 4096×4096 主世界与下界报告，更新全局数字。
 7. **C4**：带 1.21.11 客户端 jar 运行 packet oracle，推进 layout-only 包迁移。
 8. **C3/C5**：补齐剩余生物变体继承、结构内容与元系统互操作。

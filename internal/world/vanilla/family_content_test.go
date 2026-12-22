@@ -107,20 +107,36 @@ func TestStructureFamilyContentCoverage(t *testing.T) {
 		if start == nil || len(start.pieces) != 1 {
 			t.Fatal("海底神殿未生成")
 		}
-		stats := collectStructureFamilyStats(start)
-		if stats.blockEntities == 0 || !hasLootPrefix(stats, "minecraft:chests/monument") {
-			t.Fatalf("海底神殿缺少箱子战利品表：%+v", stats.lootTables)
+		if start.pieces[0].monument == nil {
+			t.Fatal("ocean monument is missing its room graph")
 		}
-		blocks := start.pieces[0].blocks
-		seen := map[string]bool{}
-		for _, block := range blocks {
-			seen[block.state.Name] = true
-		}
-		for _, want := range []string{"minecraft:prismarine", "minecraft:prismarine_bricks", "minecraft:sea_lantern"} {
-			if !seen[want] {
-				t.Fatalf("海底神殿缺少方块 %s", want)
+		counts := make(map[string]int)
+		elders := 0
+		for cx := -2; cx <= 2; cx++ {
+			for cz := -2; cz <= 2; cz++ {
+				chunk := NewGeneratedChunk(cx, cz, -64, 384)
+				placeMonumentPiece(chunk, start.pieces[0], newFeatureRandom(1234), 63)
+				chunk.ForEachBlock(func(x, y, z int, state SurfaceBlock) { counts[state.Name]++ })
+				chunk.ForEachEntity(func(entity GeneratedEntity) {
+					if entity.Type == "minecraft:elder_guardian" {
+						elders++
+					}
+				})
+				chunk.ForEachBlockEntity(func(x, y, z int, entity GeneratedBlockEntity) {
+					t.Errorf("monument has unexpected block entity %s at %d,%d,%d", entity.Type, x, y, z)
+				})
+				chunk.Release()
 			}
 		}
+		for _, name := range []string{"minecraft:prismarine", "minecraft:prismarine_bricks", "minecraft:dark_prismarine", "minecraft:sea_lantern", "minecraft:gold_block"} {
+			if counts[name] == 0 {
+				t.Errorf("monument is missing %s", name)
+			}
+		}
+		if counts["minecraft:gold_block"] != 8 || elders != 3 {
+			t.Errorf("monument has %d gold blocks and %d elder guardians", counts["minecraft:gold_block"], elders)
+		}
+
 	})
 
 	t.Run("woodland_mansion", func(t *testing.T) {
@@ -129,7 +145,9 @@ func TestStructureFamilyContentCoverage(t *testing.T) {
 			t.Fatal("林地府邸未生成")
 		}
 		stats := collectStructureFamilyStats(start)
-		if countTemplatePrefix(stats, "minecraft:woodland_mansion/1x1_") < 9 {
+		if countTemplatePrefix(stats, "minecraft:woodland_mansion/1x1_") == 0 ||
+			countTemplatePrefix(stats, "minecraft:woodland_mansion/1x2_") == 0 ||
+			countTemplatePrefix(stats, "minecraft:woodland_mansion/2x2_") == 0 {
 			t.Fatalf("林地府邸 1x1 房间不足：%v", stats.templates)
 		}
 		if stats.templates["minecraft:woodland_mansion/corridor_floor"] == 0 ||

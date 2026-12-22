@@ -1461,6 +1461,9 @@ func (s *Server) applyBoneMeal(w *world.World, dim world.Dimension, pos [3]int, 
 	if name == bambooBlockName {
 		return s.applyBambooBoneMeal(w, dim, pos, state)
 	}
+	if name == bigDripleafBlockName {
+		return s.applyBigDripleafBoneMeal(w, dim, pos, state)
+	}
 	if name == netherWartBlockName || !isGrowableCropState(state) {
 		return false
 	}
@@ -2201,6 +2204,17 @@ func (s *Server) tickMobSweetBerry(w *world.World, m *mob) (env mobEnvironment, 
 	if w == nil || m.Dead || sweetBerryBushImmune(m.Kind) {
 		return mobEnvironment{}, false, false
 	}
+	blocks := environmentInBox(w, mobBox(m.X, m.Y, m.Z))
+	return s.tickMobSweetBerryWithBlocks(m, blocks)
+}
+
+// tickMobSweetBerryWithBlocks 使用 tickMobEnvironment 已扫描的碰撞盒结果
+// （environmentBlocks.sweetBerry/sweetBerryAge），避免每 tick 重复扫描同一
+// 碰撞盒。调用方必须持有 entityMu。
+func (s *Server) tickMobSweetBerryWithBlocks(m *mob, blocks environmentBlocks) (env mobEnvironment, slowed, ok bool) {
+	if m == nil || m.Dead || sweetBerryBushImmune(m.Kind) {
+		return mobEnvironment{}, false, false
+	}
 	// 每 tick 都推进基准位置（无论是否在丛中），否则进入丛的第一帧会把
 	// 整段历史位移当作一次移动结算。
 	movedX, movedZ := m.X-m.PrevX, m.Z-m.PrevZ
@@ -2210,10 +2224,10 @@ func (s *Server) tickMobSweetBerry(w *world.World, m *mob) (env mobEnvironment, 
 		movedX, movedZ = 0, 0
 	}
 	m.PrevX, m.PrevZ = m.X, m.Z
-	inBush, age := sweetBerryBushInBox(w, mobBox(m.X, m.Y, m.Z))
-	if !inBush {
+	if !blocks.sweetBerry {
 		return mobEnvironment{}, false, false
 	}
+	age := blocks.sweetBerryAge
 	slowed = true
 	if age <= 0 || (math.Abs(movedX) < sweetBerryMoveThreshold && math.Abs(movedZ) < sweetBerryMoveThreshold) {
 		return mobEnvironment{}, slowed, false

@@ -15,8 +15,12 @@ func jigsawStartAnchorOffset(template *structureTemplate, rotation templateRotat
 	if template == nil || name == "" {
 		return [3]int{}, false
 	}
+	return findJigsawStartAnchor(template.jigsawBlocks(), rotation, name)
+}
+
+func findJigsawStartAnchor(jigsaws []jigsawBlock, rotation templateRotation, name string) ([3]int, bool) {
 	wanted := qualify(name)
-	for _, jigsaw := range template.jigsawBlocks() {
+	for _, jigsaw := range jigsaws {
 		if jigsaw.Name != wanted {
 			continue
 		}

@@ -322,7 +322,7 @@ func (s *Server) tickVillagerSchedule(w *world.World, m *mob, stats mobStats) (h
 		m.VillagerSchedulePhase = uint8(phase)
 		m.VillagerScheduleTargetSet = false
 		m.VillagerScheduleCooldown = 0
-		m.Path = nil
+		m.clearPath()
 		m.PathStep = 0
 		m.WanderTicks = 0
 	}
@@ -361,7 +361,7 @@ func (s *Server) tickVillagerSchedule(w *world.World, m *mob, stats mobStats) (h
 	targetX := float64(target[0]) + 0.5
 	targetZ := float64(target[2]) + 0.5
 	if math.Hypot(targetX-m.X, targetZ-m.Z) <= villagerScheduleArriveRange {
-		m.Path = nil
+		m.clearPath()
 		m.PathStep = 0
 		m.WanderTicks = 0
 		if phase == villagerScheduleRest && !s.villagerBedAt(w, target) {

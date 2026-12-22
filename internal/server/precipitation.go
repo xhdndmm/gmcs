@@ -472,6 +472,9 @@ const (
 	// pointedDripstoneWaterTransferChance 是原版水的随机刻转移概率
 	// （PointedDripstoneBlock.WATER_TRANSFER_PROBABILITY_PER_RANDOM_TICK）。
 	pointedDripstoneWaterTransferChance = 45.0 / 256.0
+	// pointedDripstoneGrowthChance 是原版 GROWTH_PROBABILITY_PER_RANDOM_TICK
+	// = 0.011377778F。
+	pointedDripstoneGrowthChance = 0.011377778
 	// pointedDripstoneSearchLength 是原版 findBlockVertical 的 maxSteps：
 	// 搜索长度 11，从 1 开始循环，因此最多移动 10 格。
 	pointedDripstoneSearchLength = 11
@@ -663,11 +666,17 @@ func fillableWaterCauldronBelow(w *world.World, x, y, z int) ([3]int, int, bool)
 	return [3]int{}, 0, false
 }
 
-// tickPointedDripstoneAt 执行 pointed_dripstone 随机刻的滴水填锅部分。
-// 原版 randomTick 先以 45/256 的概率调用 maybeTransferFluid；生长部分不在本项
-// 范围内，因此这里只处理水滴转移。
+// tickPointedDripstoneAt 执行 pointed_dripstone 随机刻：先按原版 water/lava
+// 转移概率尝试滴液，再以 0.011377778 概率尝试锥体生长。
 func (s *Server) tickPointedDripstoneAt(w *world.World, key containerKey, state uint16) {
 	s.tryPointedDripstoneWaterTransfer(w, key, state, s.nextRandomFloat24())
+	if s.nextRandomFloat24() >= pointedDripstoneGrowthChance {
+		return
+	}
+	if !isPointedDripstoneStart(w, key.x, key.y, key.z, state) {
+		return
+	}
+	s.growPointedDripstoneIfPossible(w, key.dim, key.x, key.y, key.z, state)
 }
 
 // tryPointedDripstoneWaterTransfer 应用原版水的随机刻概率门槛。roll 是
@@ -679,9 +688,11 @@ func (s *Server) tryPointedDripstoneWaterTransfer(w *world.World, key containerK
 	return s.fillCauldronFromDripstone(w, key.dim, key.x, key.y, key.z, state)
 }
 
-// fillCauldronFromDripstone 是原版 maybeTransferFluid + 炼药锅计划刻的可观察
-// 结果：验证锥体起点、根部水源、锥尖与下方炼药锅后，把水位提高一级并广播
-// 方块更新与滴入音效事件。返回是否真的改变了炼药锅。
+// fillCauldronFromDripstone 执行原版 maybeTransferFluid 的“找到炼药锅并调度
+// 计划刻”阶段：验证锥体起点、根部水源、锥尖与下方炼药锅后，广播锥尖滴水
+// 粒子/音效，并给炼药锅安排 50 + (tipY - cauldronY) tick 的方块计划刻。
+// 真正的加水在 tickCauldronDripScheduled 中再次校验后执行。
+// 返回是否找到可接收水滴的炼药锅并成功调度（满锅也会调度，但到期不改状态）。
 func (s *Server) fillCauldronFromDripstone(w *world.World, dim world.Dimension, x, y, z int, state uint16) bool {
 	if !isPointedDripstoneStart(w, x, y, z, state) {
 		return false
@@ -698,21 +709,66 @@ func (s *Server) fillCauldronFromDripstone(w *world.World, dim world.Dimension, 
 	if !canDripFromPointedDripstone(tipState) {
 		return false
 	}
-	cauldron, level, ok := fillableWaterCauldronBelow(w, tip[0], tip[1], tip[2])
+	cauldron, _, ok := fillableWaterCauldronBelow(w, tip[0], tip[1], tip[2])
 	if !ok {
 		return false
 	}
-	// 原版找到锅后先播放锥尖的滴水粒子/音效；满锅随后由炼药锅计划刻
-	// 判定 isFull 而不再改变方块，所以 1504 仍会触发。
+	// 原版找到锅后立即播放锥尖滴水粒子/音效；满锅仍会调度，到期后由
+	// LayeredCauldronBlock.isFull 判定不改变方块。
 	s.broadcastWorldEvent(dim, tip, pointedDripstoneDripEvent, 0)
-	if level >= 3 {
+	delay := 50 + tip[1] - cauldron[1]
+	if delay < 1 {
+		delay = 1
+	}
+	s.scheduleRedstoneTick(dim, cauldron, delay)
+	return true
+}
+
+// stalactiteTipAboveCauldron 对应 PointedDripstoneBlock.findStalactiteTipAboveCauldron：
+// 从炼药锅上方穿过可滴水方块，最多 10 格寻找可滴水的石钟乳锥尖。
+func stalactiteTipAboveCauldron(w *world.World, x, cauldronY, z int) ([3]int, uint16, bool) {
+	for i := 1; i < pointedDripstoneSearchLength; i++ {
+		y := cauldronY + i
+		if _, ok := world.SectionIndex(y); !ok {
+			return [3]int{}, 0, false
+		}
+		state := w.BlockAtNoLoad(x, y, z)
+		if canDripFromPointedDripstone(state) {
+			return [3]int{x, y, z}, state, true
+		}
+		if !canDripThroughState(state) {
+			return [3]int{}, 0, false
+		}
+	}
+	return [3]int{}, 0, false
+}
+
+// waterSourceAboveStalactite 验证锥尖上方根部方块再上方一格仍是静止水源。
+func waterSourceAboveStalactite(w *world.World, tip [3]int, tipState uint16) bool {
+	rootY, ok := pointedDripstoneRoot(w, tip[0], tip[1], tip[2], tipState)
+	if !ok {
+		return false
+	}
+	return waterSourceAt(w, tip[0], rootY+1, tip[2])
+}
+
+// tickCauldronDripScheduled 是炼药锅的滴水方块计划刻（原版
+// AbstractCauldronBlock.tick）：重新寻找上方锥尖并验证水源，再执行
+// receiveStalactiteDrip 提升水位。满锅保持原状态。
+func (s *Server) tickCauldronDripScheduled(w *world.World, dim world.Dimension, pos [3]int, state uint16) bool {
+	tip, tipState, ok := stalactiteTipAboveCauldron(w, pos[0], pos[1], pos[2])
+	if !ok || !waterSourceAboveStalactite(w, tip, tipState) {
+		return false
+	}
+	level, ok := cauldronLevel(state)
+	if !ok || level >= 3 {
 		return false
 	}
 	next, ok := cauldronWaterState(level + 1)
-	if !ok || !w.SetBlock(cauldron[0], cauldron[1], cauldron[2], next) {
+	if !ok || !w.SetBlock(pos[0], pos[1], pos[2], next) {
 		return false
 	}
-	s.broadcastBlockUpdate(dim, cauldron[0], cauldron[1], cauldron[2], int32(next))
-	s.broadcastWorldEvent(dim, cauldron, cauldronDripWorldEvent, 0)
+	s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))
+	s.broadcastWorldEvent(dim, pos, cauldronDripWorldEvent, 0)
 	return true
 }

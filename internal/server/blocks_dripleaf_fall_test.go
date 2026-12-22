@@ -16,14 +16,11 @@ import (
 // 大滴水叶（minecraft:big_dripleaf）倾斜：
 //   - 状态布局派生（1.21.11 reports/blocks.json：facing 外层 × tilt 中层 ×
 //     waterlogged 内层，见 blocks.go 的 bigDripleafRangeOf 注释）；
-//   - 实体脚部站在叶面格内 20 tick 后倾斜为 full，并保留 facing/waterlogged；
-//   - 完全倾斜时把站着的玩家/生物下推到方块底面之下；
-//   - 实体离开后计划刻把倾斜恢复为 none；
+//   - 原版多阶段倾斜：none → unstable(10t) → partial(10t) → full(100t) → none，
+//     进入 full 时把站着的玩家/生物下推；
+//   - 红石信号会立即复位倾斜；
+//   - 骨粉让当前叶变茎并在上方长出新叶；
 //   - 其它方块不启动倾斜计时。
-//
-// 已知限制：gmcs 没有该方块的碰撞盒（tools/genregistries/shapes.go 的
-// emptyTypes），因此站立判定用“脚部所在格”近似、下落用位置下推近似，
-// 不表示服务端已实现该方块的碰撞或倾斜动画。
 
 // dripleafTestServer 创建只含主世界、无生物的测试服务器。
 func dripleafTestServer(t *testing.T) *Server {
@@ -161,18 +158,29 @@ func TestBigDripleafTiltsAfterStandingTicks(t *testing.T) {
 	state := registry.BlockStateIDs[bigDripleafBlockName]
 	x, y, z := placeDripleafTestBlock(t, instance, state)
 	player := dripleafTestPlayer(t, instance, "Dripleaf")
-	// 原版叶面站立高度是 11/16（见 blocks.go 的布局注释），脚部仍在该方块格内。
-	player.setPlayerPosition(float64(x)+0.5, float64(y)+0.6875, float64(z)+0.5, 0, 0)
+	// 原版叶面碰撞顶面 15/16；站立判定另要求脚部高于 y+0.6875 且 onGround。
+	player.setPlayerOnGround(true)
+	player.setPlayerPosition(float64(x)+0.5, float64(y)+0.9375, float64(z)+0.5, 0, 0)
 
-	for i := 0; i < bigDripleafTiltTicks-1; i++ {
+	dripleafTick(instance)
+	if tilt, ok := bigDripleafTiltOf(w.BlockAt(x, y, z)); !ok || tilt != bigDripleafTiltUnstable {
+		t.Fatalf("实体站上后应立即进入 unstable：tilt=%d（ok=%v）", tilt, ok)
+	}
+	for i := 1; i < bigDripleafUnstableTicks; i++ {
 		dripleafTick(instance)
 	}
-	if tilt, ok := bigDripleafTiltOf(w.BlockAt(x, y, z)); !ok || tilt != bigDripleafTiltNone {
-		t.Fatalf("第 %d tick 已倾斜：tilt=%d（ok=%v）", bigDripleafTiltTicks-1, tilt, ok)
+	if tilt, ok := bigDripleafTiltOf(w.BlockAt(x, y, z)); !ok || tilt != bigDripleafTiltPartial {
+		t.Fatalf("第 %d tick 应进入 partial：tilt=%d（ok=%v）", bigDripleafUnstableTicks, tilt, ok)
+	}
+	for i := 1; i < bigDripleafPartialTicks; i++ {
+		dripleafTick(instance)
+	}
+	if tilt, ok := bigDripleafTiltOf(w.BlockAt(x, y, z)); !ok || tilt != bigDripleafTiltPartial {
+		t.Fatalf("full 阶段提前：tilt=%d（ok=%v）", tilt, ok)
 	}
 	dripleafTick(instance)
 	if tilt, ok := bigDripleafTiltOf(w.BlockAt(x, y, z)); !ok || tilt != bigDripleafTiltFull {
-		t.Fatalf("第 %d tick 未完全倾斜：tilt=%d（ok=%v）", bigDripleafTiltTicks, tilt, ok)
+		t.Fatalf("第 %d tick 应进入 full：tilt=%d（ok=%v）", bigDripleafUnstableTicks+bigDripleafPartialTicks, tilt, ok)
 	}
 }
 
@@ -189,9 +197,10 @@ func TestBigDripleafKeepsFacingAndWaterlogged(t *testing.T) {
 	}
 	x, y, z := placeDripleafTestBlock(t, instance, state)
 	player := dripleafTestPlayer(t, instance, "WetDripleaf")
-	player.setPlayerPosition(float64(x)+0.5, float64(y)+0.6875, float64(z)+0.5, 0, 0)
+	player.setPlayerOnGround(true)
+	player.setPlayerPosition(float64(x)+0.5, float64(y)+0.9375, float64(z)+0.5, 0, 0)
 
-	for i := 0; i < bigDripleafTiltTicks; i++ {
+	for i := 0; i < bigDripleafUnstableTicks+bigDripleafPartialTicks; i++ {
 		dripleafTick(instance)
 	}
 	tilted := w.BlockAt(x, y, z)
@@ -212,9 +221,10 @@ func TestBigDripleafDropsStandingPlayer(t *testing.T) {
 	state := registry.BlockStateIDs[bigDripleafBlockName]
 	x, y, z := placeDripleafTestBlock(t, instance, state)
 	player := dripleafTestPlayer(t, instance, "Falling")
-	player.setPlayerPosition(float64(x)+0.5, float64(y)+0.6875, float64(z)+0.5, 0, 0)
+	player.setPlayerOnGround(true)
+	player.setPlayerPosition(float64(x)+0.5, float64(y)+0.9375, float64(z)+0.5, 0, 0)
 
-	for i := 0; i < bigDripleafTiltTicks; i++ {
+	for i := 0; i < bigDripleafUnstableTicks+bigDripleafPartialTicks; i++ {
 		dripleafTick(instance)
 	}
 	_, feetY, _, _, _ := player.playerPosition()
@@ -228,9 +238,9 @@ func TestBigDripleafDropsStandingMob(t *testing.T) {
 	instance := dripleafTestServer(t)
 	state := registry.BlockStateIDs[bigDripleafBlockName]
 	x, y, z := placeDripleafTestBlock(t, instance, state)
-	m := dripleafTestMob(t, instance, float64(x)+0.5, float64(y)+0.6875, float64(z)+0.5)
+	m := dripleafTestMob(t, instance, float64(x)+0.5, float64(y)+0.9375, float64(z)+0.5)
 
-	for i := 0; i < bigDripleafTiltTicks; i++ {
+	for i := 0; i < bigDripleafUnstableTicks+bigDripleafPartialTicks; i++ {
 		dripleafTick(instance)
 	}
 	instance.entityMu.Lock()
@@ -248,17 +258,19 @@ func TestBigDripleafRestoresAfterEntityLeaves(t *testing.T) {
 	state := registry.BlockStateIDs[bigDripleafBlockName]
 	x, y, z := placeDripleafTestBlock(t, instance, state)
 	player := dripleafTestPlayer(t, instance, "Leaving")
-	player.setPlayerPosition(float64(x)+0.5, float64(y)+0.6875, float64(z)+0.5, 0, 0)
+	player.setPlayerOnGround(true)
+	player.setPlayerPosition(float64(x)+0.5, float64(y)+0.9375, float64(z)+0.5, 0, 0)
 
-	for i := 0; i < bigDripleafTiltTicks; i++ {
+	for i := 0; i < bigDripleafUnstableTicks+bigDripleafPartialTicks; i++ {
 		dripleafTick(instance)
 	}
 	if tilt, ok := bigDripleafTiltOf(w.BlockAt(x, y, z)); !ok || tilt != bigDripleafTiltFull {
 		t.Fatalf("倾斜后 tilt = %d（ok=%v），want full", tilt, ok)
 	}
 	// 实体离开叶面格（换到相邻方块格），计划刻到期后恢复无倾斜。
+	player.setPlayerOnGround(false)
 	player.setPlayerPosition(float64(x)+3.5, float64(y), float64(z)+0.5, 0, 0)
-	for i := 0; i < bigDripleafTiltTicks; i++ {
+	for i := 0; i < bigDripleafFullTicks; i++ {
 		dripleafTick(instance)
 	}
 	if tilt, ok := bigDripleafTiltOf(w.BlockAt(x, y, z)); !ok || tilt != bigDripleafTiltNone {
@@ -277,7 +289,7 @@ func TestBigDripleafIgnoresOtherBlocks(t *testing.T) {
 	player := dripleafTestPlayer(t, instance, "Stone")
 	player.setPlayerPosition(float64(x)+0.5, float64(y), float64(z)+0.5, 0, 0)
 
-	for i := 0; i < bigDripleafTiltTicks; i++ {
+	for i := 0; i < bigDripleafUnstableTicks+bigDripleafPartialTicks; i++ {
 		dripleafTick(instance)
 	}
 	if got := w.BlockAt(x, y, z); got != world.StoneBlock {
@@ -286,4 +298,98 @@ func TestBigDripleafIgnoresOtherBlocks(t *testing.T) {
 	if instance.hasRedstoneTick(world.DimensionOverworld, [3]int{x, y, z}) {
 		t.Fatal("非大滴水叶方块不应安排倾斜计划刻")
 	}
+}
+
+// TestBigDripleafRequiresOnGroundAndHeight 验证站立触发条件：玩家必须 reported
+// onGround 且脚部高于方块 y+0.6875，否则不进入倾斜状态。
+func TestBigDripleafRequiresOnGroundAndHeight(t *testing.T) {
+	instance := dripleafTestServer(t)
+	w := instance.testWorld()
+	state := registry.BlockStateIDs[bigDripleafBlockName]
+	x, y, z := placeDripleafTestBlock(t, instance, state)
+	player := dripleafTestPlayer(t, instance, "Airborne")
+
+	// 高度足够但 onGround=false：不触发。
+	player.setPlayerOnGround(false)
+	player.setPlayerPosition(float64(x)+0.5, float64(y)+0.9375, float64(z)+0.5, 0, 0)
+	dripleafTick(instance)
+	if tilt, ok := bigDripleafTiltOf(w.BlockAt(x, y, z)); !ok || tilt != bigDripleafTiltNone {
+		t.Fatalf("未着地玩家不应触发倾斜：tilt=%d", tilt)
+	}
+	// onGround=true 但脚部 <= 0.6875：不触发。
+	player.setPlayerOnGround(true)
+	player.setPlayerPosition(float64(x)+0.5, float64(y)+0.6875, float64(z)+0.5, 0, 0)
+	dripleafTick(instance)
+	if tilt, ok := bigDripleafTiltOf(w.BlockAt(x, y, z)); !ok || tilt != bigDripleafTiltNone {
+		t.Fatalf("高度不足玩家不应触发倾斜：tilt=%d", tilt)
+	}
+}
+
+// TestBigDripleafRedstoneSignalResetsTilt 验证红石信号立即复位倾斜
+// （原版 neighborChanged / tick 的 hasNeighborSignal 分支）。
+func TestBigDripleafRedstoneSignalResetsTilt(t *testing.T) {
+	instance := dripleafTestServer(t)
+	w := instance.testWorld()
+	r := dripleafStateRange(t)
+	// 从 partial 状态开始，放入红石块提供信号。
+	state := r.Start + uint16(bigDripleafTiltPartial*bigDripleafTiltStride+1)
+	x, y, z := placeDripleafTestBlock(t, instance, state)
+	redstone := registry.BlockStateIDs[redstoneBlockName]
+	if !w.SetBlock(x+1, y, z, redstone) {
+		t.Fatal("放置红石块失败")
+	}
+	instance.broadcastBlockUpdate(world.DimensionOverworld, x+1, y, z, int32(redstone))
+	if tilt, ok := bigDripleafTiltOf(w.BlockAt(x, y, z)); !ok || tilt != bigDripleafTiltNone {
+		t.Fatalf("红石信号未复位倾斜：tilt=%d", tilt)
+	}
+}
+
+// TestBigDripleafBoneMealExtendsUpward 验证骨粉把当前叶变为茎并在上方生成
+// 新叶，保留 facing 与含水状态。
+func TestBigDripleafBoneMealExtendsUpward(t *testing.T) {
+	instance := dripleafTestServer(t)
+	w := instance.testWorld()
+	r := dripleafStateRange(t)
+	// facing=west 分组第 3 组，waterlogged=true（组内偏移 0）。
+	state := r.Start + uint16(2*bigDripleafFacingStride)
+	x, y, z := placeDripleafTestBlock(t, instance, state)
+	if !w.SetBlock(x, y-1, z, registry.BlockStateIDs["minecraft:dirt"]) {
+		t.Fatal("放置支撑失败")
+	}
+	if !w.SetBlock(x, y+1, z, world.AirBlock) {
+		t.Fatal("清空上方失败")
+	}
+	if !instance.applyBoneMeal(w, world.DimensionOverworld, [3]int{x, y, z}, state) {
+		t.Fatal("大滴水叶骨粉应成功")
+	}
+	if got := w.BlockAt(x, y, z); got != mustBigDripleafStemState(t, 2, true) {
+		t.Fatalf("当前叶未变为同朝向含水茎：state=%d", got)
+	}
+	upper := w.BlockAt(x, y+1, z)
+	if tilt, ok := bigDripleafTiltOf(upper); !ok || tilt != bigDripleafTiltNone {
+		t.Fatalf("上方新叶状态异常：state=%d tilt=%d", upper, tilt)
+	}
+	if facing, ok := bigDripleafFacingIndexOf(upper); !ok || facing != 2 {
+		t.Fatalf("上方新叶 facing=%d want 2", facing)
+	}
+	if registry.BlockStateWaterlogged(upper) {
+		t.Fatal("上方为空气时新叶不应含水")
+	}
+	// 上方已有方块后再次骨粉失败。
+	if instance.applyBoneMeal(w, world.DimensionOverworld, [3]int{x, y, z}, w.BlockAt(x, y, z)) {
+		t.Fatal("上方被占用时茎不应继续骨粉生长")
+	}
+}
+
+func mustBigDripleafStemState(t *testing.T, facing int, waterlogged bool) uint16 {
+	t.Helper()
+	base, ok := registry.BlockStateIDs[bigDripleafStemBlockName]
+	if !ok {
+		t.Fatal("缺少 big_dripleaf_stem 默认状态")
+	}
+	state, ok := bigDripleafStemStateFor(base, facing, waterlogged)
+	if !ok {
+		t.Fatalf("构造茎状态失败 facing=%d waterlogged=%v", facing, waterlogged)
+	}
+	return state
 }

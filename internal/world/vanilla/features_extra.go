@@ -73,7 +73,7 @@ func (r *Router) placeExtra(chunk *GeneratedChunk, world *featureWorld, random *
 	case "minecraft:random_boolean_selector":
 		r.placeRandomBooleanSelector(chunk, world, random, feature.config, x, y, z)
 	case "minecraft:vines":
-		r.placeVines(chunk, random, x, y, z)
+		placeVines(chunk, world, x, y, z)
 	case "minecraft:glowstone_blob":
 		r.placeGlowstoneBlobInWorld(chunk, world, random, x, y, z)
 	case "minecraft:netherrack_replace_blobs":
@@ -117,7 +117,7 @@ func (r *Router) placeExtra(chunk *GeneratedChunk, world *featureWorld, random *
 	case "minecraft:end_spike":
 		r.placeEndSpike(chunk, feature.config, x, y, z)
 	case "minecraft:end_gateway":
-		r.placeEndGateway(chunk, random, feature.config, x, y, z)
+		r.placeEndGateway(chunk, world, feature.config, x, y, z)
 	case "minecraft:iceberg":
 		r.placeIceberg(chunk, random, feature.config, x, y, z)
 	case "minecraft:monster_room":
@@ -213,43 +213,43 @@ func (r *Router) placeRandomBooleanSelector(chunk *GeneratedChunk, world *featur
 	r.applyFeatureRef(chunk, world, random, ref, x, y, z)
 }
 
-// placeVines 对应 VinesFeature：在空气方块上按方向随机选择一个可附着面。
-func (r *Router) placeVines(chunk *GeneratedChunk, random *legacyRandom, x, y, z int) {
-	if !chunk.InRange(x, y, z) || !chunk.BlockAt(x, y, z).IsAir() {
+// VinesFeature 依 Direction.values() 顺序检查支撑面，不消费随机数。
+func placeVines(chunk *GeneratedChunk, world *featureWorld, x, y, z int) {
+	if !treeViewInRange(chunk, world, x, y, z) || !treeViewBlockAt(chunk, world, x, y, z).IsAir() {
 		return
 	}
-	directions := [][3]int{{0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}, {-1, 0, 0}, {1, 0, 0}}
-	shuffleDirections(random, directions)
-	for _, dir := range directions {
-		support := chunk.BlockAt(x+dir[0], y+dir[1], z+dir[2])
-		if !vineSupport(support, dir) {
-			continue
+	for _, dir := range multifaceDirections[1:] {
+		support := treeViewBlockAt(chunk, world, x+dir.dx, y+dir.dy, z+dir.dz)
+		if vineSupport(support, dir) {
+			setTreeBlock(chunk, world, x, y, z, vineState(dir.name))
+			return
 		}
-		properties := map[string]string{}
-		switch {
-		case dir[1] == 1:
-			properties["up"] = "true"
-		case dir[1] == -1:
-			properties["down"] = "true"
-		case dir[0] == 1:
-			properties["east"] = "true"
-		case dir[0] == -1:
-			properties["west"] = "true"
-		case dir[2] == 1:
-			properties["south"] = "true"
-		default:
-			properties["north"] = "true"
-		}
-		chunk.SetBlock(x, y, z, SurfaceBlock{Name: "minecraft:vine", Properties: properties})
-		return
 	}
 }
 
-func vineSupport(block SurfaceBlock, dir [3]int) bool {
-	if block.IsAir() || block.HasFluid() {
+func vineState(face string) SurfaceBlock {
+	properties := map[string]string{"north": "false", "south": "false", "east": "false", "west": "false", "up": "false"}
+	properties[face] = "true"
+	return SurfaceBlock{Name: "minecraft:vine", Properties: properties}
+}
+
+func vineSupport(block SurfaceBlock, towardSupport multifaceDirection) bool {
+	// VineBlock delegates to MultifaceBlock.canAttachTo. For terrain blocks
+	// with a shared support and collision shape, test the face toward the vine.
+	switch towardSupport.name {
+	case "up":
+		return templateFaceCovers(block, 4, 0, 0, 16, 16)
+	case "north":
+		return templateFaceCovers(block, 2, 0, 0, 16, 16)
+	case "south":
+		return templateFaceCovers(block, 0, 0, 0, 16, 16)
+	case "west":
+		return templateFaceCovers(block, 1, 0, 0, 16, 16)
+	case "east":
+		return templateFaceCovers(block, 3, 0, 0, 16, 16)
+	default:
 		return false
 	}
-	return block.Name != "minecraft:vine"
 }
 
 // placeGlowstoneBlob 对应 GlowstoneFeature：在顶部基岩/下界岩下方生成悬挂团。

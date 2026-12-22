@@ -6,8 +6,10 @@ package server
 
 import (
 	"math"
+	"sync"
 
 	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
 
@@ -44,43 +46,75 @@ type pendingZombieTurtleEggBreak struct {
 	state   uint16
 }
 
+// turtleEggStateBounds 缓存海龟蛋方块状态的连续 ID 区间，使 3×3×3 扫描
+// 只需一次整数区间判断，不再对每个石头/空气状态做方块名二分查找。
+var turtleEggStateBounds = sync.OnceValue(func() [2]uint16 {
+	start, ok := registry.BlockStateIDs[turtleEggBlockName]
+	if !ok {
+		return [2]uint16{1, 0} // lo > hi：表示缺项
+	}
+	lo, hi := start, start
+	for lo > 0 {
+		name, ok := registry.BlockNameByState(lo - 1)
+		if !ok || name != turtleEggBlockName {
+			break
+		}
+		lo--
+	}
+	for int(hi)+1 < registry.BlockWaterloggedStateCount {
+		name, ok := registry.BlockNameByState(hi + 1)
+		if !ok || name != turtleEggBlockName {
+			break
+		}
+		hi++
+	}
+	return [2]uint16{lo, hi}
+})
+
 // zombieTurtleEggToBreakLocked 返回僵尸附近最近的海龟蛋。调用方必须持有
 // entityMu。
 func (s *Server) zombieTurtleEggToBreakLocked(w *world.World, m *mob) ([3]int, uint16, bool) {
 	if w == nil || m == nil {
 		return [3]int{}, 0, false
 	}
+	bounds := turtleEggStateBounds()
+	lo, hi := bounds[0], bounds[1]
+	if lo > hi {
+		return [3]int{}, 0, false
+	}
 	baseX := int(math.Floor(m.X))
 	baseY := int(math.Floor(m.Y))
 	baseZ := int(math.Floor(m.Z))
-	bestDistance := math.Inf(1)
+	bestDistanceSq := math.Inf(1)
+	reachSq := zombieTurtleEggReach * zombieTurtleEggReach
 	var bestPos [3]int
 	var bestState uint16
+	var column [3]uint16
 	for dx := -1; dx <= 1; dx++ {
-		for dy := -1; dy <= 1; dy++ {
-			for dz := -1; dz <= 1; dz++ {
-				bx, by, bz := baseX+dx, baseY+dy, baseZ+dz
-				state := w.BlockAtNoLoad(bx, by, bz)
-				if state == world.AirBlock {
+		for dz := -1; dz <= 1; dz++ {
+			bx, bz := baseX+dx, baseZ+dz
+			n := w.LoadedColumn(bx, baseY-1, baseY+1, bz, column[:])
+			for i := 0; i < n; i++ {
+				state := column[i]
+				if state < lo || state > hi {
 					continue
 				}
-				name, ok := s.blockNameOf(state)
-				if !ok || name != turtleEggBlockName {
+				by := baseY - 1 + i
+				ddx := float64(bx) + 0.5 - m.X
+				ddz := float64(bz) + 0.5 - m.Z
+				distanceSq := ddx*ddx + ddz*ddz
+				if distanceSq > reachSq || math.Abs(float64(by)-m.Y) > 1 {
 					continue
 				}
-				distance := math.Hypot(float64(bx)+0.5-m.X, float64(bz)+0.5-m.Z)
-				if distance > zombieTurtleEggReach || math.Abs(float64(by)-m.Y) > 1 {
-					continue
-				}
-				if distance < bestDistance {
-					bestDistance = distance
+				if distanceSq < bestDistanceSq {
+					bestDistanceSq = distanceSq
 					bestPos = [3]int{bx, by, bz}
 					bestState = state
 				}
 			}
 		}
 	}
-	if math.IsInf(bestDistance, 1) {
+	if math.IsInf(bestDistanceSq, 1) {
 		return [3]int{}, 0, false
 	}
 	return bestPos, bestState, true

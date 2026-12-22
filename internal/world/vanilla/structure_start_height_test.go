@@ -113,6 +113,11 @@ func TestCustomStructureGeneratorsProjectTerrain(t *testing.T) {
 					continue
 				}
 				want := runtime.projectStartHeight(router, c.heightmap, originX*16+8, originZ*16+8)
+				if c.name == "ocean_monument" {
+					// OCEAN_FLOOR_WG determines the generation stub biome, while
+					// MonumentBuilding places its bounding box at y=39.
+					want = 39
+				}
 				got := start.pieces[0].origin[1]
 				if got != want {
 					t.Fatalf("%s 起点 y=%d，高度图投影应为 %d（结构未投影地形）", c.name, got, want)

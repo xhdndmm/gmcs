@@ -87,9 +87,18 @@ func (s *Server) tickMobEnvironment(w *world.World, m *mob) (env mobEnvironment,
 	// 扫描碰撞盒覆盖的方块（按列批量读取；盒最多 2×2 列、每列 1–3 层）。
 	box := mobBox(m.X, m.Y, m.Z)
 	blocks := environmentInBox(w, box)
+	inLavaCauldron, inWaterCauldron := standingCauldrons(w, m.X, m.Y, m.Z)
+	return s.tickMobEnvironmentWithBlocks(w, m, box, blocks, inLavaCauldron, inWaterCauldron)
+}
+
+// tickMobEnvironmentWithBlocks 使用调用方已扫描的碰撞盒环境结果，供 tickMobs
+// 与 tickMobFreeze/tickMobSweetBerry 共享同一次碰撞盒扫描。
+func (s *Server) tickMobEnvironmentWithBlocks(w *world.World, m *mob, box world.Box,
+	blocks environmentBlocks, inLavaCauldron, inWaterCauldron bool) (env mobEnvironment, ok bool) {
+	if w == nil || m == nil || m.Dead {
+		return mobEnvironment{}, false
+	}
 	inFire, inWater, inLava := blocks.fire, blocks.water, blocks.lava
-	inLavaCauldron := standingLavaCauldron(w, m.X, m.Y, m.Z)
-	inWaterCauldron := standingWaterCauldron(w, m.X, m.Y, m.Z)
 	inRain := s.entityInRain(m.Dim, m.X, m.Y, m.Z, box.MaxY)
 
 	env = mobEnvironment{dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z}

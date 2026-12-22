@@ -302,12 +302,20 @@ func TestLecternWindowFlow(t *testing.T) {
 	}
 
 	// 创造模式取走书：书进入背包，讲台清空、has_book=false。
+	// 窗口书槽清空与方块状态更新分属同一处理流程的不同步骤，等待两者都完成，
+	// 避免在二者之间的瞬时窗口读到旧的 has_book=true。
+	noBookState := mustLecternState(t, false)
 	sendContainerButtonClick(t, conn, windowID, lecternButtonTakeBook)
 	waitFor(t, func() bool {
 		st := player.getLectern()
-		return st != nil && st.bookStack().IsEmpty()
-	}, "取书后讲台书槽应为空")
-	if state := instance.testWorld().BlockAt(x, y, z); state != mustLecternState(t, false) {
+		if st == nil || !st.bookStack().IsEmpty() ||
+			instance.testWorld().BlockAt(x, y, z) != noBookState {
+			return false
+		}
+		entity, err := instance.testWorld().BlockEntityAt(x, y, z)
+		return err == nil && len(entity.Items) == 0
+	}, "取书后讲台书槽、has_book 与方块实体应同步清空")
+	if state := instance.testWorld().BlockAt(x, y, z); state != noBookState {
 		t.Fatal("取书后 has_book 应为 false")
 	}
 	if entity, _ := instance.testWorld().BlockEntityAt(x, y, z); len(entity.Items) != 0 {

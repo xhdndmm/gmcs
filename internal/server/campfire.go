@@ -179,13 +179,30 @@ func standingCampfireDamage(w *world.World, x, y, z float64) (float32, bool) {
 	return campfireStandingDamage, true
 }
 
+// standingCauldrons 一次读取脚部方块并同时判定岩浆锅/水炼药锅，避免热路径
+// 对同一坐标重复读取方块与重复二分查找方块名。
+func standingCauldrons(w *world.World, x, y, z float64) (lava, water bool) {
+	if w == nil {
+		return false, false
+	}
+	name, ok := registry.BlockNameByState(w.BlockAtNoLoad(
+		int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))))
+	if !ok {
+		return false, false
+	}
+	switch name {
+	case "minecraft:lava_cauldron":
+		return true, false
+	case "minecraft:water_cauldron":
+		return false, true
+	}
+	return false, false
+}
+
 // standingLavaCauldron 报告实体脚部所在方块是否为岩浆锅。
 func standingLavaCauldron(w *world.World, x, y, z float64) bool {
-	if w == nil {
-		return false
-	}
-	name, ok := registry.BlockNameByState(w.BlockAtNoLoad(int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))))
-	return ok && name == "minecraft:lava_cauldron"
+	lava, _ := standingCauldrons(w, x, y, z)
+	return lava
 }
 
 // registerCampfire 注册（或返回已有的）营火运行时状态。

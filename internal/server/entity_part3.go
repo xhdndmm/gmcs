@@ -525,7 +525,7 @@ func (s *Server) followFlyingPath(w *world.World, m *mob, speed float64) bool {
 		nx, ny, nz := m.X+dx/distance*step, m.Y+dy/distance*step, m.Z+dz/distance*step
 		bx, by, bz := int(math.Floor(nx)), int(math.Floor(ny)), int(math.Floor(nz))
 		if !s.mobFlyingNodeClear(w, bx, by, bz, m.Kind) {
-			m.Path = nil
+			m.clearPath()
 			m.PathStep = 0
 			m.Path3D = false
 			return false
@@ -544,22 +544,20 @@ func (s *Server) moveFlyingMobTowardWorld(w *world.World, m *mob, x, y, z, speed
 		if s.followFlyingPath(w, m, speed) {
 			return true
 		}
-		m.Path = nil
+		m.clearPath()
 		m.PathStep = 0
 		m.Path3D = false
 	}
 	if m.PathCooldown > 0 {
 		m.PathCooldown--
 	} else {
-		grid := func(bx, by, bz int) bool {
-			return s.mobFlyingNodeClear(w, bx, by, bz, m.Kind)
-		}
+		grid := s.withPathCheck(w, m.Kind, mobPathModeFlying)
 		from := world.PathNode{X: int(math.Floor(m.X)), Y: int(math.Floor(m.Y)), Z: int(math.Floor(m.Z))}
 		goal := world.PathNode{X: int(math.Floor(x)), Y: int(math.Floor(y)), Z: int(math.Floor(z))}
 		limits := world.DefaultPath3DLimits()
 		limits.MaxNodes = 256
 		limits.MaxRange = 20
-		if path := world.FindPath3D(grid, from, goal, limits); len(path) > 0 {
+		if path := s.planMobPath3D(m, grid, from, goal, limits); len(path) > 0 {
 			m.Path = path
 			m.PathStep = 0
 			m.Path3D = true

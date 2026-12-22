@@ -257,9 +257,11 @@ type structurePiece struct {
 	origin            [3]int
 	rotation          templateRotation
 	mirror            bool
+	mansionMirrorZ    bool
 	connectors        []pieceConnector
 	terrainAdaptation string
 	groundLevelDelta  int
+	generationDepth   int32
 	// ruinedPortal 保存废弃传送门 setup 的 processor 快照与 postProcess
 	// 标志；structureStartStore 的磁盘格式会持久化它，重启后重建相同的
 	// 模板 processor 与 postProcess。
@@ -277,6 +279,7 @@ type structurePiece struct {
 	// fortress 非 nil 时表示原版 NetherFortressPieces 专用片段；区块放置阶段
 	// 按当前区块裁剪执行 postProcess，而不是写入预先展开的 blocks。
 	fortress *fortressPieceData
+	monument *monumentLayout
 }
 
 type structureBlockPlacement struct {
@@ -550,6 +553,10 @@ func (r *Router) placeStructurePieces(chunk *GeneratedChunk, pieces []structureP
 			placeFortressPiece(chunk, piece)
 			continue
 		}
+		if piece.monument != nil {
+			placeMonumentPiece(chunk, piece, structureRandom, r.setting.SeaLevel)
+			continue
+		}
 		if len(piece.children) > 0 {
 			random := newLegacyRandom(r.seed + int64(piece.origin[0])*31 + int64(piece.origin[1])*17 + int64(piece.origin[2])*13)
 			if featureWorld == nil {
@@ -591,6 +598,10 @@ func (r *Router) placeStructurePieces(chunk *GeneratedChunk, pieces []structureP
 			// 废弃传送门需要放置前快照来执行 protected_blocks /
 			// lava_submerged 边界；其它结构继续走通用放置路径。
 			placeRuinedPortalTemplate(chunk, featureWorld, piece, random)
+		} else if isMansionPiece(piece) || isEndCityPiece(piece) {
+			placeTemplateWithSettings(chunk, featureWorld, piece.template, piece.origin[0], piece.origin[1], piece.origin[2],
+				piece.rotation, piece.mirror, random, structureRandom, piece.projection, anchor, piece.placeAir,
+				&piece)
 		} else {
 			placeTemplateWithWorldProjectionAnchor(chunk, featureWorld, piece.template,
 				piece.origin[0], piece.origin[1], piece.origin[2], piece.rotation, piece.mirror, random, structureRandom, piece.projection, anchor, piece.placeAir)
@@ -600,7 +611,18 @@ func (r *Router) placeStructurePieces(chunk *GeneratedChunk, pieces []structureP
 		}
 		postProcessRuinedPortalPiece(chunk, piece)
 	}
+	if len(pieces) != 0 && isMansionPiece(pieces[0]) {
+		placeMansionFoundation(chunk, pieces, pieces[0].origin[1])
+	}
 	return featureWorld
+}
+
+func isMansionPiece(piece structurePiece) bool {
+	return piece.groundLevelDelta == 0 && strings.HasPrefix(piece.templateName, "minecraft:woodland_mansion/")
+}
+
+func isEndCityPiece(piece structurePiece) bool {
+	return piece.groundLevelDelta == 0 && strings.HasPrefix(piece.templateName, "minecraft:end_city/")
 }
 
 func jigsawPieceIntersectsChunk(piece structurePiece, chunk *GeneratedChunk) bool {
@@ -717,7 +739,18 @@ func (r *structureRuntime) selectStartStructure(seed int64, setIndex, originX, o
 		choice := remaining[index].Name
 		remaining = append(remaining[:index], remaining[index+1:]...)
 		def, ok := r.defs[choice]
-		if ok && r.biomeAllowed(def, biomes, originX*16+8, r.biomeSampleY(router, def, originX, originZ), originZ*16+8) {
+		if !ok {
+			continue
+		}
+		x, z := originX*16+8, originZ*16+8
+		y := r.biomeSampleY(router, def, originX, originZ)
+		if def.Type == "minecraft:ocean_monument" {
+			if !r.biomeAllowed(def, biomes, x, y, z) || !monumentSurroundingsAllowed(biomes, x+1, router.setting.SeaLevel, z+1) {
+				continue
+			}
+			y = r.projectStartHeight(router, "OCEAN_FLOOR_WG", x, z)
+		}
+		if r.biomeAllowed(def, biomes, x, y, z) {
 			return choice, def, true
 		}
 	}
@@ -806,7 +839,8 @@ func (r *structureRuntime) buildStructure(def structureDefinition, seed int64, o
 		heightOffset = 0
 	}
 	rotation := templateRotation(random.nextIntBounded(4))
-	element, ok := r.choosePoolElement(def.StartPool, random)
+	poolAliases := structurePoolAliasesAt(def, seed, [3]int{startX, heightOffset, startZ})
+	element, ok := r.choosePoolElement(resolvePoolAlias(poolAliases, def.StartPool), random)
 	if !ok {
 		return nil
 	}
@@ -819,7 +853,7 @@ func (r *structureRuntime) buildStructure(def structureDefinition, seed int64, o
 		// 原版 JigsawPlacement.addPieces 在 start_jigsaw_name 存在时用模板内
 		// 命名的 jigsaw 方块（ancient_city 的 city_anchor）对准生成点，模板
 		// 最小角不再等于生成点；不处理会让整座远古城市高 24 格并露出地表。
-		anchor, ok := jigsawStartAnchorOffset(template, rotation, def.StartJigsawName)
+		anchor, ok := findJigsawStartAnchor(shuffledJigsaws(template, random), rotation, def.StartJigsawName)
 		if !ok {
 			return nil
 		}
@@ -844,7 +878,16 @@ func (r *structureRuntime) buildStructure(def structureDefinition, seed int64, o
 	piece := makeJigsawPiece(r, element, template, startPosition[0], startPosition[1], startPosition[2], rotation)
 	piece.terrainAdaptation = def.TerrainAdaptation
 	start := &structureStart{pieces: []structurePiece{piece}}
-	r.expandJigsawStart(def, piece, start, random, router, "")
+	if (def.DimensionPaddingBottom != 0 || def.DimensionPaddingTop != 0) &&
+		(piece.origin[1] < router.setting.MinY+def.DimensionPaddingBottom ||
+			jigsawPieceBox(piece).maxY >= router.setting.MinY+router.chunkHeight-def.DimensionPaddingTop) {
+		return nil
+	}
+	centerY := heightOffset
+	if def.ProjectStart != "" {
+		centerY = piece.position[1] + piece.groundLevelDelta
+	}
+	r.expandJigsawStartAt(def, piece, start, random, router, "", poolAliases, centerY)
 	return start
 }
 
@@ -852,11 +895,13 @@ func (r *structureRuntime) buildStructure(def structureDefinition, seed int64, o
 // 最后应用处理器列表。poolOverride 非空时替换每个连接点的候选池
 // （供 /place jigsaw 的 target_pool 使用）；世界生成传空字符串保持原语义。
 func (r *structureRuntime) expandJigsawStart(def structureDefinition, piece structurePiece, start *structureStart, random *legacyRandom, router *Router, poolOverride string) {
-	// 原版 JigsawStructure 在展开前用布局随机流解析 pool_aliases；trial_chambers
-	// 的 spawner/contents/* 别名只有在这里落地，连接点才能找到刷怪笼模板池。
-	poolAliases := resolveStructurePoolAliases(def, random)
+	poolAliases := structurePoolAliasesAt(def, router.seed, piece.position)
+	r.expandJigsawStartAt(def, piece, start, random, router, poolOverride, poolAliases, piece.position[1])
+}
+
+func (r *structureRuntime) expandJigsawStartAt(def structureDefinition, piece structurePiece, start *structureStart, random *legacyRandom, router *Router, poolOverride string, poolAliases map[string]string, centerY int) {
 	startBox := jigsawPieceBox(piece)
-	center := [3]int{(startBox.minX + startBox.maxX) / 2, piece.position[1], (startBox.minZ + startBox.maxZ) / 2}
+	center := [3]int{(startBox.minX + startBox.maxX) / 2, centerY, (startBox.minZ + startBox.maxZ) / 2}
 	radius := def.MaxDistanceFromCenter
 	if radius <= 0 {
 		radius = 80
@@ -923,6 +968,16 @@ func (r *structureRuntime) expandJigsawStart(def structureDefinition, piece stru
 			if poolName == "" || poolName == "minecraft:empty" {
 				continue
 			}
+			normalPool, _ := r.pool(poolName)
+			if normalPool == nil || len(normalPool.Elements) == 0 {
+				continue
+			}
+			if normalPool.Fallback != "" && normalPool.Fallback != "minecraft:empty" {
+				fallback, _ := r.pool(normalPool.Fallback)
+				if fallback == nil || len(fallback.Elements) == 0 {
+					continue
+				}
+			}
 			sourceDirection := directionVector(sourceConnector.direction)
 			sourceFront := [3]int{
 				sourceConnector.pos[0] + sourceDirection[0],
@@ -942,8 +997,7 @@ func (r *structureRuntime) expandJigsawStart(def structureDefinition, piece stru
 			if depth != def.Size {
 				candidates = append(candidates, r.shuffledPoolElements(poolName, random)...)
 			}
-			normalPool, _ := r.pool(poolName)
-			if normalPool != nil && normalPool.Fallback != "" && normalPool.Fallback != "minecraft:empty" {
+			if normalPool.Fallback != "" && normalPool.Fallback != "minecraft:empty" {
 				candidates = append(candidates, r.shuffledPoolElements(normalPool.Fallback, random)...)
 			}
 			if len(candidates) == 0 {
@@ -1196,184 +1250,6 @@ func overlapsAny(piece structurePiece, pieces []structurePiece) bool {
 		}
 	}
 	return false
-}
-
-func (r *structureRuntime) buildEndCity(seed int64, originX, originZ int, router *Router) *structureStart {
-	// 复刻 EndCityPieces 的基础生成器：基础房间 -> 二/三层 -> 顶，
-	// 然后递归生成塔楼/桥梁/胖塔；船只在桥生成器内按原版概率出现。
-	random := newLegacyRandom(seed + int64(originX)*17 + int64(originZ)*31)
-	rotation := templateRotation(random.nextIntBounded(4))
-	startX, startZ := originX*16+8, originZ*16+8
-	startY := r.startHeight(router, structureDefinition{Type: "minecraft:end_city", ProjectStart: "WORLD_SURFACE_WG"}, startX, startZ)
-	if startY < 60 {
-		return nil
-	}
-	start := &structureStart{}
-	add := func(name string, parent *structurePiece, offset [3]int, rot templateRotation) *structurePiece {
-		template, err := r.data.ParsedTemplate(name)
-		if err != nil || template == nil {
-			return nil
-		}
-		origin := [3]int{startX, startY, startZ}
-		if parent != nil {
-			dx, dz := rotateHorizontalOffset(offset[0], offset[2], rot)
-			origin = [3]int{parent.origin[0] + dx, parent.origin[1] + offset[1], parent.origin[2] + dz}
-		}
-		piece := makePiece(r, name, template, origin[0], origin[1], origin[2], rot, false, "", random)
-		start.pieces = append(start.pieces, piece)
-		return &start.pieces[len(start.pieces)-1]
-	}
-	base := add("minecraft:end_city/base_floor", nil, [3]int{}, rotation)
-	if base == nil {
-		return nil
-	}
-	var top *structurePiece
-	switch random.nextIntBounded(3) {
-	case 0:
-		top = add("minecraft:end_city/base_roof", base, [3]int{-1, 4, -1}, rotation)
-	case 1:
-		second := add("minecraft:end_city/second_floor_2", base, [3]int{-1, 0, -1}, rotation)
-		top = add("minecraft:end_city/second_roof", second, [3]int{-1, 8, -1}, rotation)
-	default:
-		second := add("minecraft:end_city/second_floor_2", base, [3]int{-1, 0, -1}, rotation)
-		third := add("minecraft:end_city/third_floor_2", second, [3]int{-1, 4, -1}, rotation)
-		top = add("minecraft:end_city/third_roof", third, [3]int{-1, 8, -1}, rotation)
-	}
-	if top == nil {
-		return nil
-	}
-	// TOWER_GENERATOR；原版 tower generator 本身会继续递归。
-	r.endCityTower(start, add, top, rotation, 1, random)
-	return start
-}
-
-func (r *structureRuntime) endCityTower(start *structureStart, add func(string, *structurePiece, [3]int, templateRotation) *structurePiece, parent *structurePiece, rotation templateRotation, depth int, random *legacyRandom) {
-	if parent == nil || depth > 8 {
-		return
-	}
-	base := add("minecraft:end_city/tower_base", parent, [3]int{3 + random.nextIntBounded(2), -3, 3 + random.nextIntBounded(2)}, rotation)
-	if base == nil {
-		return
-	}
-	piece := add("minecraft:end_city/tower_piece", base, [3]int{0, 7, 0}, rotation)
-	if piece == nil {
-		return
-	}
-	branch := (*structurePiece)(nil)
-	if random.nextIntBounded(3) == 0 {
-		branch = piece
-	}
-	pieces := 1 + random.nextIntBounded(3)
-	for i := 0; i < pieces; i++ {
-		piece = add("minecraft:end_city/tower_piece", piece, [3]int{0, 4, 0}, rotation)
-		if piece == nil {
-			return
-		}
-		if i < pieces-1 && random.nextBoolean() {
-			branch = piece
-		}
-	}
-	if branch != nil {
-		for _, direction := range []struct {
-			offset [3]int
-			rot    templateRotation
-		}{
-			{[3]int{1, -1, 0}, rotateNone},
-			{[3]int{6, -1, 1}, rotateClockwise90},
-			{[3]int{0, -1, 5}, rotate180},
-			{[3]int{5, -1, 6}, rotateCounterClockwise90},
-		} {
-			if !random.nextBoolean() {
-				continue
-			}
-			end := add("minecraft:end_city/bridge_end", branch, direction.offset, rotation)
-			if end == nil {
-				continue
-			}
-			r.endCityBridge(start, add, end, rotation, depth+1, random)
-		}
-		piece = add("minecraft:end_city/tower_top", piece, [3]int{-1, 4, -1}, rotation)
-	} else if depth == 7 {
-		piece = add("minecraft:end_city/tower_top", piece, [3]int{-1, 4, -1}, rotation)
-	} else {
-		r.endCityFatTower(start, add, piece, rotation, depth+1, random)
-	}
-	_ = piece
-}
-
-func (r *structureRuntime) endCityBridge(start *structureStart, add func(string, *structurePiece, [3]int, templateRotation) *structurePiece, parent *structurePiece, rotation templateRotation, depth int, random *legacyRandom) {
-	if parent == nil || depth > 8 {
-		return
-	}
-	length := random.nextIntBounded(4) + 1
-	piece := add("minecraft:end_city/bridge_piece", parent, [3]int{0, 0, -4}, rotation)
-	if piece == nil {
-		return
-	}
-	verticalOffset := 0
-	for i := 0; i < length; i++ {
-		if random.nextBoolean() {
-			piece = add("minecraft:end_city/bridge_piece", piece, [3]int{0, verticalOffset, -4}, rotation)
-			verticalOffset = 0
-			continue
-		}
-		if random.nextBoolean() {
-			piece = add("minecraft:end_city/bridge_steep_stairs", piece, [3]int{0, verticalOffset, -4}, rotation)
-		} else {
-			piece = add("minecraft:end_city/bridge_gentle_stairs", piece, [3]int{0, verticalOffset, -8}, rotation)
-		}
-		verticalOffset = 4
-		if piece == nil {
-			return
-		}
-	}
-	if piece == nil {
-		return
-	}
-	if random.nextIntBounded(maxInt(1, 10-depth)) != 0 {
-		r.endCityTower(start, add, piece, rotation, depth+1, random)
-	} else {
-		add("minecraft:end_city/ship", piece, [3]int{-8 + random.nextIntBounded(8), verticalOffset, -70 + random.nextIntBounded(10)}, rotation)
-	}
-	add("minecraft:end_city/bridge_end", piece, [3]int{4, verticalOffset, 0}, rotation)
-}
-
-func (r *structureRuntime) endCityFatTower(start *structureStart, add func(string, *structurePiece, [3]int, templateRotation) *structurePiece, parent *structurePiece, rotation templateRotation, depth int, random *legacyRandom) {
-	if parent == nil || depth > 8 {
-		return
-	}
-	piece := add("minecraft:end_city/fat_tower_base", parent, [3]int{-3, 4, -3}, rotation)
-	if piece == nil {
-		return
-	}
-	piece = add("minecraft:end_city/fat_tower_middle", piece, [3]int{0, 4, 0}, rotation)
-	if piece == nil {
-		return
-	}
-	for i := 0; i < 2 && random.nextIntBounded(3) != 0; i++ {
-		piece = add("minecraft:end_city/fat_tower_middle", piece, [3]int{0, 8, 0}, rotation)
-		if piece == nil {
-			return
-		}
-		for _, direction := range []struct {
-			offset [3]int
-			rot    templateRotation
-		}{
-			{[3]int{4, -1, 0}, rotateNone},
-			{[3]int{12, -1, 4}, rotateClockwise90},
-			{[3]int{0, -1, 8}, rotate180},
-			{[3]int{8, -1, 12}, rotateCounterClockwise90},
-		} {
-			if !random.nextBoolean() {
-				continue
-			}
-			end := add("minecraft:end_city/bridge_end", piece, direction.offset, rotation)
-			if end != nil {
-				r.endCityBridge(start, add, end, rotation, depth+1, random)
-			}
-		}
-	}
-	add("minecraft:end_city/fat_tower_top", piece, [3]int{-2, 8, -2}, rotation)
 }
 
 func rotateHorizontalOffset(x, z int, rotation templateRotation) (int, int) {

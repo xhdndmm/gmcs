@@ -450,30 +450,6 @@ func (r *Router) placeSelector(chunk *GeneratedChunk, world *featureWorld, rando
 	r.applyFeatureRef(chunk, world, random, chosen, x, y, z)
 }
 
-func (r *Router) placePlacedAt(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, placed placedFeature, position featurePosition) {
-	if position.y < chunk.MinY || position.y >= chunk.MinY+chunk.Height {
-		return
-	}
-	switch {
-	case placed.ore != nil:
-		r.placeOre(world, random, *placed.ore, position.x, position.y, position.z)
-	case placed.tree != nil:
-		r.placeTree(chunk, world, random, *placed.tree, position.x, position.y, position.z)
-	case placed.selector != nil:
-		r.placeSelector(chunk, world, random, *placed.selector, position.x, position.y, position.z)
-	case placed.patch != nil:
-		r.placePatch(chunk, world, random, *placed.patch, position.x, position.y, position.z)
-	case placed.simple != nil:
-		r.placeSimpleAt(chunk, world, random, *placed.simple, position.x, position.y, position.z)
-	case placed.spring != nil:
-		r.placeSpringInWorld(chunk, world, *placed.spring, position.x, position.y, position.z)
-	case placed.seagrass != nil:
-		r.placeSeagrass(chunk, world, random, *placed.seagrass, position.x, position.y, position.z)
-	case placed.lake != nil:
-		r.placeLakeInWorld(chunk, world, random, *placed.lake, position.x, position.y, position.z)
-	}
-}
-
 func (r *Router) parseConfiguredFeature(placed placedFeature, config json.RawMessage) placedFeature {
 	switch placed.kind {
 	case "minecraft:ore", "minecraft:scattered_ore":
@@ -624,7 +600,9 @@ func (r *Router) applyFeatureRef(chunk *GeneratedChunk, world *featureWorld, ran
 				}
 			}
 			for _, position := range positions {
-				r.placePlacedAt(chunk, world, random, nested, position)
+				if position.y >= chunk.MinY && position.y < chunk.MinY+chunk.Height {
+					r.placePlacedFeatureAt(chunk, world, random, nested, position)
+				}
 			}
 			return
 		}

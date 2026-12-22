@@ -191,8 +191,8 @@ func TestFluidTickOrderSequence(t *testing.T) {
 	instance.scheduleFluidTick(dim, first, 1)
 	instance.scheduleFluidTick(dim, second, 1)
 	instance.fluidMu.Lock()
-	firstOrder := instance.fluidOrder[containerKey{dim: dim, x: first[0], y: first[1], z: first[2]}]
-	secondOrder := instance.fluidOrder[containerKey{dim: dim, x: second[0], y: second[1], z: second[2]}]
+	firstOrder := instance.fluidOrder[scheduledTickKey{containerKey: containerKey{dim: dim, x: first[0], y: first[1], z: first[2]}}]
+	secondOrder := instance.fluidOrder[scheduledTickKey{containerKey: containerKey{dim: dim, x: second[0], y: second[1], z: second[2]}}]
 	instance.fluidMu.Unlock()
 	if firstOrder == 0 || secondOrder == 0 || firstOrder >= secondOrder {
 		t.Fatalf("调度顺序 = %d, %d, want first < second", firstOrder, secondOrder)

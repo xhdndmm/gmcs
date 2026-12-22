@@ -47,6 +47,11 @@ const (
 	redstonePriorityHigh          = -1
 	redstonePriorityNormal        = 0
 
+	// maxScheduledTicksPerTick 是原版 ServerLevel.tick 传给 LevelTicks.tick
+	// 的单 tick 预算（65536）：每 tick 每类（方块/流体）最多结算这么多个
+	// 计划刻，未结算的到期计划刻保留到下一 tick，且仍保持原优先级/顺序。
+	maxScheduledTicksPerTick = 65536
+
 	wireName              = "minecraft:redstone_wire"
 	leverName             = "minecraft:lever"
 	lampName              = "minecraft:redstone_lamp"
@@ -213,21 +218,41 @@ func (s *Server) redstoneBlockPriority(dim world.Dimension, pos [3]int) int {
 	return redstonePriorityNormal
 }
 
+// scheduledBlockKindAt 返回位置当前方块名，作为计划刻类型键（对应原版
+// ScheduledTick<Block> 的 type）。未加载区块返回空串。
+func (s *Server) scheduledBlockKindAt(dim world.Dimension, pos [3]int) string {
+	w := s.worldFor(dim)
+	if w == nil {
+		return ""
+	}
+	if _, ok := world.SectionIndex(pos[1]); !ok {
+		return ""
+	}
+	name, ok := registry.BlockNameByState(w.BlockAtNoLoad(pos[0], pos[1], pos[2]))
+	if !ok {
+		return ""
+	}
+	return name
+}
+
 func (s *Server) scheduleRedstoneTickPriority(dim world.Dimension, pos [3]int, ticks, priority int) {
 	if ticks < 1 {
 		ticks = 1
 	}
+	key := scheduledTickKey{
+		containerKey: containerKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]},
+		kind:         s.scheduledBlockKindAt(dim, pos),
+	}
 	s.redstoneMu.Lock()
 	if s.redstoneTicks == nil {
-		s.redstoneTicks = make(map[containerKey]int)
+		s.redstoneTicks = make(map[scheduledTickKey]int)
 	}
 	if s.redstoneOrder == nil {
-		s.redstoneOrder = make(map[containerKey]int64)
+		s.redstoneOrder = make(map[scheduledTickKey]int64)
 	}
 	if s.redstonePriority == nil {
-		s.redstonePriority = make(map[containerKey]int)
+		s.redstonePriority = make(map[scheduledTickKey]int)
 	}
-	key := containerKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]}
 	if _, exists := s.redstoneTicks[key]; !exists {
 		s.redstoneTicks[key] = ticks
 		s.redstoneSeq++
@@ -245,17 +270,20 @@ func (s *Server) refreshRedstoneTick(dim world.Dimension, pos [3]int, ticks int)
 		ticks = 1
 	}
 	priority := s.redstoneBlockPriority(dim, pos)
+	key := scheduledTickKey{
+		containerKey: containerKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]},
+		kind:         s.scheduledBlockKindAt(dim, pos),
+	}
 	s.redstoneMu.Lock()
 	if s.redstoneTicks == nil {
-		s.redstoneTicks = make(map[containerKey]int)
+		s.redstoneTicks = make(map[scheduledTickKey]int)
 	}
 	if s.redstoneOrder == nil {
-		s.redstoneOrder = make(map[containerKey]int64)
+		s.redstoneOrder = make(map[scheduledTickKey]int64)
 	}
 	if s.redstonePriority == nil {
-		s.redstonePriority = make(map[containerKey]int)
+		s.redstonePriority = make(map[scheduledTickKey]int)
 	}
-	key := containerKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]}
 	if _, exists := s.redstoneTicks[key]; !exists {
 		s.redstoneSeq++
 		s.redstoneOrder[key] = s.redstoneSeq
@@ -265,10 +293,15 @@ func (s *Server) refreshRedstoneTick(dim world.Dimension, pos [3]int, ticks int)
 	s.redstoneMu.Unlock()
 }
 
-// hasRedstoneTick 报告位置是否已有挂起的红石计划刻。
+// hasRedstoneTick 报告位置是否已有当前方块类型挂起的计划刻（原版按
+// ScheduledTick(type,pos) 去重，与位置上的其他方块类型互不影响）。
 func (s *Server) hasRedstoneTick(dim world.Dimension, pos [3]int) bool {
+	key := scheduledTickKey{
+		containerKey: containerKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]},
+		kind:         s.scheduledBlockKindAt(dim, pos),
+	}
 	s.redstoneMu.Lock()
-	_, exists := s.redstoneTicks[containerKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]}]
+	_, exists := s.redstoneTicks[key]
 	s.redstoneMu.Unlock()
 	return exists
 }
@@ -298,7 +331,7 @@ func (s *Server) tickRedstoneOnce() {
 		s.pruneTorchTogglesLocked()
 	}
 	type scheduledFire struct {
-		key      containerKey
+		key      scheduledTickKey
 		order    int64
 		priority int
 	}
@@ -314,9 +347,8 @@ func (s *Server) tickRedstoneOnce() {
 		}
 		s.redstoneTicks[key] = remaining
 	}
-	s.redstoneMu.Unlock()
-
-	// 原版同一 tick 的计划刻按调度顺序执行；map 遍历是随机的，必须显式排序。
+	// 原版同一 tick 的计划刻按优先级再按调度顺序执行；map 遍历是随机的，
+	// 必须显式排序。
 	sort.SliceStable(fires, func(i, j int) bool {
 		if fires[i].priority != fires[j].priority {
 			return fires[i].priority < fires[j].priority
@@ -334,15 +366,32 @@ func (s *Server) tickRedstoneOnce() {
 		if a.y != b.y {
 			return a.y < b.y
 		}
-		return a.z < b.z
+		if a.z != b.z {
+			return a.z < b.z
+		}
+		return a.kind < b.kind
 	})
+	if len(fires) > maxScheduledTicksPerTick {
+		// 超出单 tick 预算的到期计划刻重新挂回队列（剩余 1 tick），
+		// 保留原优先级与调度序号，下一 tick 继续按原顺序结算。
+		for _, fire := range fires[maxScheduledTicksPerTick:] {
+			s.redstoneTicks[fire.key] = 1
+			s.redstoneOrder[fire.key] = fire.order
+			s.redstonePriority[fire.key] = fire.priority
+		}
+		fires = fires[:maxScheduledTicksPerTick]
+	}
+	s.redstoneMu.Unlock()
+
 	for _, fire := range fires {
 		s.fireRedstoneTick(fire.key)
 	}
 }
 
-// fireRedstoneTick 触发到期计划刻：按当前位置的方块类型分派。
-func (s *Server) fireRedstoneTick(key containerKey) {
+// fireRedstoneTick 触发到期计划刻：先验证当前方块类型仍与计划刻类型一致
+// （原版 ServerLevel.tickBlock 的 state.is(tick.type()) 门控），再按当前
+// 方块类型分派。
+func (s *Server) fireRedstoneTick(key scheduledTickKey) {
 	w := s.worldFor(key.dim)
 	if w == nil {
 		return
@@ -352,10 +401,28 @@ func (s *Server) fireRedstoneTick(key containerKey) {
 		return
 	}
 	state := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
+	if key.kind != "" {
+		currentName, ok := registry.BlockNameByState(state)
+		if !ok || currentName != key.kind {
+			return
+		}
+	}
 	// 大滴水叶不在 BlockPropertyStates 中，StateProps 查不到，必须先按状态
 	// 区间分派倾斜计划刻。
 	if _, ok := bigDripleafTiltOf(state); ok {
 		s.tickBigDripleafAt(w, key.dim, pos, state)
+		return
+	}
+	// 滴水石锥不在 BlockPropertyStates 中，支撑失效/坠落石钟乳走计划刻。
+	if _, ok := pointedDripstonePropertiesOf(state); ok {
+		s.tickPointedDripstoneScheduled(w, key.dim, pos, state)
+		return
+	}
+	// 炼药锅滴水计划刻（AbstractCauldronBlock.tick）；必须在 StateProps
+	// 分派前处理，避免属性表缺失的回退分支吞掉该计划刻。
+	if blockName, nameOK := registry.BlockNameByState(state); nameOK &&
+		(blockName == "minecraft:cauldron" || blockName == "minecraft:water_cauldron") {
+		s.tickCauldronDripScheduled(w, key.dim, pos, state)
 		return
 	}
 	// 光照传感器同样不在 BlockPropertyStates 中，按状态区间分派。
@@ -937,4 +1004,31 @@ func neighborsOf(pos [3]int) [][3]int {
 		neighbors = append(neighbors, [3]int{pos[0] + offset[0], pos[1] + offset[1], pos[2] + offset[2]})
 	}
 	return neighbors
+}
+
+// migrateScheduledBlockTick 把同一位置上 oldKind 类型的计划刻迁移到 newKind。
+// 用于铜氧化等“同一功能家族换方块名但应保留计时”的转换；普通换方块仍由
+// fireRedstoneTick 的类型校验丢弃旧计划刻。
+func (s *Server) migrateScheduledBlockTick(key containerKey, oldKind, newKind string) {
+	if oldKind == "" || newKind == "" || oldKind == newKind {
+		return
+	}
+	oldKey := scheduledTickKey{containerKey: key, kind: oldKind}
+	newKey := scheduledTickKey{containerKey: key, kind: newKind}
+	s.redstoneMu.Lock()
+	defer s.redstoneMu.Unlock()
+	ticks, ok := s.redstoneTicks[oldKey]
+	if !ok {
+		return
+	}
+	order := s.redstoneOrder[oldKey]
+	priority := s.redstonePriority[oldKey]
+	delete(s.redstoneTicks, oldKey)
+	delete(s.redstoneOrder, oldKey)
+	delete(s.redstonePriority, oldKey)
+	if existing, exists := s.redstoneTicks[newKey]; !exists || ticks < existing {
+		s.redstoneTicks[newKey] = ticks
+		s.redstoneOrder[newKey] = order
+		s.redstonePriority[newKey] = priority
+	}
 }

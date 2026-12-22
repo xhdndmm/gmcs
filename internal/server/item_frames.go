@@ -17,7 +17,7 @@ import (
 // tryPlaceItemFrame 处理物品展示框物品右键墙面放置（空展示框）。
 func (s *Server) tryPlaceItemFrame(player *session, w *world.World, dim world.Dimension, use protocol.UseItemOn, clicked uint16) bool {
 	if s.itemFrameTypeID == 0 || use.Direction < 2 || use.Direction > 5 ||
-		len(registry.BlockStateShape(clicked)) == 0 {
+		!paintingSupportState(clicked) {
 		return false
 	}
 	offset := blockFaceOffsets[use.Direction]
@@ -128,4 +128,78 @@ func (s *Server) tryAttackItemFrame(player *session, targetID int32) bool {
 		}
 	}
 	return true
+}
+
+// frameSupportValid 对应 ItemFrame.survives 的支撑与占位判定：后方支撑方块
+// 必须是 solid 方块或红石二极管，且框体所在格无碰撞方块。
+func frameSupportValid(w *world.World, frame *frameEntity) bool {
+	fx, fy, fz := int(math.Floor(frame.X)), int(math.Floor(frame.Y)), int(math.Floor(frame.Z))
+	if !w.ChunkLoaded(fx, fz) {
+		return true
+	}
+	if len(registry.BlockStateShape(w.BlockAtNoLoad(fx, fy, fz))) != 0 {
+		return false
+	}
+	normal := blockFaceOffsets[frame.Direction]
+	sx, sy, sz := fx-normal[0], fy-normal[1], fz-normal[2]
+	if !w.ChunkLoaded(sx, sz) {
+		return true
+	}
+	return paintingSupportState(w.BlockAtNoLoad(sx, sy, sz))
+}
+
+// refreshFramesAt 在方块变化后复核受影响物品展示框：支撑墙被移除/替换为
+// 非固体方块，或框体占位被方块侵入时移除展示框并掉落框与内容物。
+func (s *Server) refreshFramesAt(dim world.Dimension, x, y, z int) {
+	w := s.worldFor(dim)
+	if w == nil {
+		return
+	}
+	var removed []*frameEntity
+	if !s.entityMu.TryLock() {
+		return
+	}
+	for id, f := range s.frames {
+		if f == nil || f.Dim != dim {
+			continue
+		}
+		fx, fy, fz := int(math.Floor(f.X)), int(math.Floor(f.Y)), int(math.Floor(f.Z))
+		normal := blockFaceOffsets[f.Direction]
+		sx, sy, sz := fx-normal[0], fy-normal[1], fz-normal[2]
+		if !((x == fx && y == fy && z == fz) || (x == sx && y == sy && z == sz)) {
+			continue
+		}
+		if frameSupportValid(w, f) {
+			continue
+		}
+		delete(s.frames, id)
+		removed = append(removed, f)
+	}
+	s.entityMu.Unlock()
+	for _, f := range removed {
+		s.finishFrameRemoval(f)
+	}
+}
+
+// finishFrameRemoval 广播删除并掉落展示框与其内容物（不依赖攻击者）。
+func (s *Server) finishFrameRemoval(frame *frameEntity) {
+	dim, x, y, z, itemID := frame.Dim, frame.X, frame.Y, frame.Z, frame.ItemID
+	s.broadcastToNearby(dim, protocol.EncodeEntityDestroy([]int32{frame.ID}), x, z, s.playerSnapshot())
+	if !s.rules.doEntityDrops.Load() {
+		return
+	}
+	if itemID != 0 {
+		if name, ok := registry.ItemName(itemID); ok {
+			if stack, err := item.FromName(name, 1); err == nil {
+				s.spawnItem(dim, stack, x, y, z, 0, 0.1, 0, itemPickupDelayPlayer)
+			}
+		}
+	}
+	dropName := "minecraft:item_frame"
+	if frame.Glow {
+		dropName = "minecraft:glow_item_frame"
+	}
+	if stack, err := item.FromName(dropName, 1); err == nil {
+		s.spawnItem(dim, stack, x, y, z, 0, 0.1, 0, itemPickupDelayPlayer)
+	}
 }

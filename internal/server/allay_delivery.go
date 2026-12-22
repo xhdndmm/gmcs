@@ -511,13 +511,13 @@ func (s *Server) moveAllayFlightToward(w *world.World, m *mob, x, y, z, speed fl
 	// 的失效规则一致），避免追着旧目标留下的路线飞。
 	if m.Path3D && len(m.Path) > 0 {
 		if math.Abs(m.PathGoalX-x) > 2 || math.Abs(m.PathGoalZ-z) > 2 {
-			m.Path = nil
+			m.clearPath()
 			m.PathStep = 0
 			m.Path3D = false
 		} else if s.followAllayPath(w, m, speed) {
 			return true
 		} else {
-			m.Path = nil
+			m.clearPath()
 			m.PathStep = 0
 			m.Path3D = false
 		}
@@ -525,15 +525,13 @@ func (s *Server) moveAllayFlightToward(w *world.World, m *mob, x, y, z, speed fl
 	// 2) 没有路径且冷却结束：规划到目标方块的三维空气路径。A* 只把
 	// mobNodeClear 的节点当作可通行，因此路线会绕开实心方块。
 	if m.PathCooldown == 0 {
-		grid := func(bx, by, bz int) bool {
-			return s.mobNodeClear(w, bx, by, bz, m.Kind)
-		}
+		grid := s.withPathCheck(w, m.Kind, mobPathModeAllay)
 		from := world.PathNode{X: int(math.Floor(m.X)), Y: int(math.Floor(m.Y)), Z: int(math.Floor(m.Z))}
 		goal := world.PathNode{X: int(math.Floor(x)), Y: int(math.Floor(y)), Z: int(math.Floor(z))}
 		limits := world.DefaultPath3DLimits()
 		limits.MaxNodes = allayPathMaxNodes
 		limits.MaxRange = allayPathMaxRange
-		path := world.FindPath3D(grid, from, goal, limits)
+		path := s.planMobPath3D(m, grid, from, goal, limits)
 		if len(path) > 0 {
 			m.Path = path
 			m.PathStep = 0
@@ -544,7 +542,7 @@ func (s *Server) moveAllayFlightToward(w *world.World, m *mob, x, y, z, speed fl
 				return true
 			}
 			// 路径第一步就被方块挡住（地形刚变化）：丢弃路径，等待重算。
-			m.Path = nil
+			m.clearPath()
 			m.PathStep = 0
 			m.Path3D = false
 			m.PathCooldown = allayPathFailCooldownTicks
@@ -601,7 +599,7 @@ func (s *Server) allayCollect(m *mob, target *itemEntity, pickups *[]pendingAlla
 	m.AllayHeldTicks = allayDeliveryTicks
 	m.AllayTargetID = 0
 	// 丢弃上一目标的残余路径：投递完成后的新目标必须重新规划。
-	m.Path = nil
+	m.clearPath()
 	m.PathStep = 0
 	m.Path3D = false
 	removed := taken >= target.Stack.Count

@@ -130,11 +130,31 @@ func (r *Router) placeEndSpike(chunk *GeneratedChunk, raw json.RawMessage, x, y,
 	}
 }
 
-func (r *Router) placeEndGateway(chunk *GeneratedChunk, random *legacyRandom, raw json.RawMessage, x, y, z int) {
+func (r *Router) placeEndGateway(chunk *GeneratedChunk, world *featureWorld, raw json.RawMessage, x, y, z int) {
 	if !chunk.InRange(x, y, z) {
 		return
 	}
-	chunk.SetBlock(x, y, z, SurfaceBlock{Name: "minecraft:end_gateway"})
+	// EndGatewayFeature builds a 3x5x3 bedrock cross and clears the rest
+	// of the volume. The gateway itself is the center of the opening.
+	for dy := -2; dy <= 2; dy++ {
+		for dz := -1; dz <= 1; dz++ {
+			for dx := -1; dx <= 1; dx++ {
+				state := airState
+				center := dx == 0 && dz == 0
+				switch {
+				case dy == 0 && center:
+					state = SurfaceBlock{Name: "minecraft:end_gateway"}
+				case absInt(dy) == 2 && center, absInt(dy) == 1 && (dx == 0 || dz == 0):
+					state = SurfaceBlock{Name: "minecraft:bedrock"}
+				}
+				if world != nil {
+					world.SetBlock(x+dx, y+dy, z+dz, state)
+				} else {
+					chunk.SetBlock(x+dx, y+dy, z+dz, state)
+				}
+			}
+		}
+	}
 	entity := GeneratedBlockEntity{Type: "minecraft:end_gateway"}
 	var encoded struct {
 		Exact bool  `json:"exact"`
@@ -147,7 +167,6 @@ func (r *Router) placeEndGateway(chunk *GeneratedChunk, random *legacyRandom, ra
 		}
 	}
 	chunk.SetBlockEntity(x, y, z, entity)
-	_ = random
 }
 
 func (r *Router) placeIceberg(chunk *GeneratedChunk, random *legacyRandom, raw json.RawMessage, x, y, z int) {
@@ -426,11 +445,4 @@ func (r *Router) placeVoidStartPlatform(chunk *GeneratedChunk, x, y, z int) {
 
 func (r *Router) placeSimpleBlockColumn(chunk *GeneratedChunk, random *legacyRandom, raw json.RawMessage, x, y, z int) {
 	r.placeBlockColumn(chunk, random, raw, x, y, z)
-}
-
-func shuffleDirections(random *legacyRandom, directions [][3]int) {
-	for i := len(directions) - 1; i > 0; i-- {
-		j := random.nextIntBounded(i + 1)
-		directions[i], directions[j] = directions[j], directions[i]
-	}
 }

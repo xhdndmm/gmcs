@@ -253,6 +253,9 @@ func prepareFeatureFamilyChunk(t *testing.T, r *Router, family string) (*Generat
 			}
 		}
 		origin.y = 77
+	case family == "minecraft:vines":
+		// VinesFeature can attach to a ceiling or a wall.
+		chunk.SetBlock(origin.x, origin.y+1, origin.z, stone)
 	case family == "minecraft:disk":
 		for x := chunk.MinX; x < chunk.MinX+16; x++ {
 			for z := chunk.MinZ; z < chunk.MinZ+16; z++ {

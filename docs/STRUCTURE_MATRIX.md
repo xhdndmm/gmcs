@@ -1,8 +1,8 @@
 # 结构参考矩阵
 
-参考种子：4321。参考世界来自 `tmp-mcref/server`（官方 1.21.11 服务端）。
-本文件只记录有可复现命令的条目；没有完整区块参考的条目明确写为 blocked，
-不能把“结构能生成”当作“逐方块对齐”。
+参考世界用官方 Java Edition 1.21.11 服务端和种子 4321 生成。
+`-only-block` 统计筛选集合的坐标出入。同一坐标上两个不同的选中方块仍计为集合命中。
+完整方块状态与实体另由 fixture 回归比较。
 
 > 2026-12-10 起生产默认放置结构（此前 `structuresEnabled` 默认 false，
 > 服务器实际不放置结构、`structure_starts` 也不创建）；本表残差仍以
@@ -19,21 +19,21 @@ vancmp 参数基准：
 
 | 家族 | 参考世界/区域 | 区块范围 | 残差 | 状态 |
 | --- | --- | --- | ---: | --- |
-| 村庄 plains | `refstruct/region/r.-5.2.mca` | (-136..-133, 73..76) | 13 / 1,572,864（隔离参考） | 布局已对齐；bell 已精确对齐（2026-12-09 模板空气修复后；旧 3,221） |
-| 矿洞 mineshaft | `refdefault/region/r.0.1.mca` | (8..11, 31..34) | 62,938 / 884,736 | 不可采信：参考世界含其他结构/地物，需专门结构参考 |
-| 试炼密室 trial_chambers | `refstruct/region/r.-5.2.mca` | (-130..-127, 69..72) | 0 / 0 | blocked：参考区块 status=structure_starts，不是 full |
-| 下界要塞 fortress | `refcurrent/world/DIM-1/region/r.-1.0.mca` | (-10..-7, 0..3) | 0 / 0 | blocked：参考区块未到 full |
-| 要塞 stronghold | 无 | - | - | 缺参考 |
-| 海底神殿 monument | 官方 1.21.11 参考（seed 4321，`(-288,-288)`，`refserver/world/region/r.-1.-1.mca`） | (-21..-15, -21..-15) | 15,484 / 4,816,896（结构方块集合对拍） | 已有官方参考；当前程序化布局仍为近似 |
-| 林地府邸 mansion | 官方 1.21.11 参考（seed 4321，`(-1840,2800)`，`refserver/world/region/r.-4.5.mca`） | (-118..-112, 170..180) | 83,329 / 7,569,408（结构方块集合对拍） | 已有官方参考；当前布局仍为近似 |
-| 远古城市 ancient_city | 无 | - | - | 缺参考 |
-| 堡垒遗迹 bastion | 无 | - | - | 缺参考 |
-| 末地城 end_city | `refend7` 尚未提取结构坐标 | - | - | 缺参考 |
-| 折跃门 end_gateway | 无 | - | - | 缺参考 |
+| 村庄 plains | `gmcs-stage-b-village-isolated/world/region/r.-5.2.mca` | (-136..-133, 73..76) | 2 / 1,572,864（完整方块名对拍） | 174 片段布局已对齐；剩余 flower_plain 差异 |
+| 矿洞 mineshaft | `gmcs-b4-official/world/region/r.0.0.mca`、`r.0.1.mca` | (6..14, 29..37) | 1,702 / 7,962,624（筛选集合） | 已补官方隔离参考；生成器仍为近似 |
+| 试炼密室 trial_chambers | `gmcs-b4-official/world/region/r.-5.2.mca`、`r.-4.2.mca` | (-133..-125, 66..74) | 0 / 7,962,624（筛选集合） | 官方 273 片段布局逐项一致 |
+| 下界要塞 fortress | `gmcs-b4-official/world/DIM-1/region/r.0.0.mca`、`r.0.-1.mca` | (1..11, -1..9) | 0 / 7,929,856（筛选集合） | 本窗口筛选方块集合一致 |
+| 要塞 stronghold | `gmcs-b4-official/world/region/r.-3.0.mca`、`r.-3.1.mca` | (-94..-82, 31..43) | 25,402 / 16,613,376（筛选集合） | 已补官方隔离参考；生成器仍为近似 |
+| 海底神殿 monument | `gmcs-b4-official/world/region/r.-1.-1.mca`，起点 (-288,-288) | (-21..-15, -21..-15) | 0 / 4,816,896（筛选集合） | 13,569 个选中坐标的方块名也逐项一致 |
+| 林地府邸 mansion | `gmcs-b4-official/world/region/r.-4.5.mca`，起点 (-1840,2800) | (-118..-112, 170..180) | 309 / 149,389（完整 BB 方块状态） | 官方 565 片段逐项一致；32 个方块名差异 |
+| 远古城市 ancient_city | `gmcs-b4-official/world/region/r.3.2.mca`，起点 (1712,1376) | (102..112, 81..91) | 781 / 11,894,784（筛选集合） | 官方 88 片段布局逐项一致；放置仍有残差 |
+| 堡垒遗迹 bastion | `gmcs-b4-official/world/DIM-1/region/r.-1.-1.mca`，起点 (-288,-96) | (-23..-13, -11..-1) | 0 / 7,929,856（筛选集合） | 官方 81 片段布局逐项一致 |
+| 末地城 end_city | `gmcs-b4-official/world/DIM1/region/r.1.1.mca`、`r.2.1.mca`，起点 (992,672) | (57..67, 37..47) | 0 / 7,929,856（筛选集合） | 官方 41 片段布局逐项一致 |
+| 折跃门 end_gateway | 官方服务端 `/place feature`，末地 (1007,150,687) | (62..63, 42..43)，只比较 3×5×3 放置范围 | 0 / 45（完整方块名及状态） | NBT 出口 (100,50,0)、精确传送标记已核对；自然生成的位置待验证 |
 
 ## Beardifier 对比
 
-村庄 2026-12-06 历史对比（随后模板空气修复后的记录为 1,735）：
+村庄 2026-12-06 历史对比（随后模板空气修复后的旧记录为 1,735）：
 
 ```text
 -beard=true   3,221 / 1,572,864
@@ -49,7 +49,7 @@ vancmp 参数基准：
 扩展碰撞盒，在读取存档时从模板重建包围盒。
 
 > 2026-12-19 重新用官方 1.21.11、seed 4321、关闭群系地物/雕刻器/矿脉并
-> `tick freeze` 生成隔离参考后，残差复现为 **13 / 1,572,864**。同时把官方
+> `tick freeze` 生成隔离参考后，历史残差为 **13 / 1,572,864**。同时把官方
 > 区块 NBT 的 174 个 `Children` 与 gmcs `StructureStart` 全量对比：模板名、
 > PosX/Y/Z、BB 尺寸、rotation 全部一致，回归见
 > `internal/world/vanilla/b4_village_full_layout_test.go`。
@@ -65,15 +65,18 @@ vancmp 参数基准：
 > `nextLong`，与官方 `StructureTemplate.placeInWorld` 写入 `LootTableSeed`
 > 的消耗一致；回归为 `TestTemplateSharedRandomConsumesRandomizableContainerOnce`
 > 与 `TestPlaceStructurePiecesSkipsNonIntersectingPieceSharedRandom`。
-> 官方隔离参考世界需用最新代码复跑后才能更新上面的 13 处残差数字（尚未重跑）。
+> 最新代码已复跑同一隔离参考。开启 Beardifier 时残差降为 **2 / 1,572,864**，
+> 关闭时为 **8,597 / 1,572,864**。
+> `(-2137,77,1211)` 官方 cornflower、gmcs air；`(-2134,77,1217)` 官方 air、
+> gmcs dandelion。两处均落在 flower_plain FeaturePool，第一处涉及跨区块写入。
 >
 > 在该默认参考上用 `-features=false -carvers=false -ore-veins=false -structures=true`
 测试 Beardifier，开启时 84,913 / 1,572,864，关闭时 92,616 / 1,572,864。
 两个数字都包含地物、雕刻器与矿脉的差异。用无结构底图和模板方块名筛选后，
-方块集合出入 92 处，另有 84,723 处因底图不一致而跳过。村庄隔离参考仍需复跑。
+方块集合出入 92 处，另有 84,723 处因底图不一致而跳过。最新隔离参考见上文。
 
 随后使用同一版本的官方数据包关闭群系地物、雕刻器和矿脉，并冻结游戏刻生成
-`(-136..-133,73..76)`。该隔离参考的结构差异为 Beardifier 开启 **13 / 1,572,864**，
+`(-136..-133,73..76)`。该隔离参考的历史结构差异为 Beardifier 开启 **13 / 1,572,864**，
 关闭 **8,607 / 1,572,864**。剩余开启 Beardifier 的差异包括两处地表 dirt/grass、
 村庄 FeaturePool 的 hay block 方向，以及两处花草。该结果不能替代完整结构家族矩阵。
 
@@ -111,26 +114,26 @@ TestWorldStructureStartCacheSurvivesRestart
 并修复了 1.21 模板告示牌 `front_text.messages` 为 NBT compound 时文本
 被清空的问题。
 
-2026-12-21 使用官方 1.21.11 服务器 jar（seed 4321，默认生成开关）生成
-海底神殿 `(-288,-288)` 与林地府邸 `(-1840,2800)` 参考区块，并分别对
-结构方块集合做逐方块对拍：
-- 海底神殿 `(-21..-15,-21..-15)`：15,484 / 4,816,896（结构方块集合；
-  `-only-block` 过滤 prismarine/dark_prismarine/sea_lantern/sponge/gold_block
-  及对应 stairs/slab）。
-- 林地府邸 `(-118..-112,170..180)`：83,329 / 7,569,408（结构方块集合；
-  `-only-block` 过滤 dark_oak/birch/oak 的 planks/log/stairs/fence/door/slab/
-  trapdoor/pressure_plate、glass_pane、carpet、cobblestone、bookshelf 等）。
-这些数字表明程序化/近似布局尚未与原版逐方块一致；参考世界与命令已固定，
-后续改动应以此为基础收敛到 0。
+2026-12-21 使用官方 1.21.11 服务器 jar（seed 4321，关闭群系地物、雕刻器和矿脉，
+`tick freeze`，固定 forceload 窗口）生成下列结构参考区块。vancmp 使用
+`-features=false -carvers=false -ore-veins=false -structures=true -beard=true`，
+并用 `-only-block` 筛选结构方块集合：
+- 海底神殿 `(-21..-15,-21..-15)`：0 / 4,816,896，官方与 gmcs 选中坐标均为 13,569。
+- 林地府邸 `(-118..-112,170..180)`：完整 BB fixture 为 309 / 149,389 个状态差异，
+  其中 32 个方块名差异。
+- 远古城市 `r.3.2`：781 / 11,894,784；堡垒遗迹 `DIM-1/r.-1.-1`：0 / 7,929,856。
+- 末地城 `DIM1/r.1.1` 与 `r.2.1`：0 / 5,046,272 和 0 / 2,883,584。
+- 试炼密室 `r.-5.2` 与 `r.-4.2`：0 / 4,423,680 和 0 / 3,538,944。
+- 下界要塞 `DIM-1/r.0.0` 与 `r.0.-1`：0 / 7,208,960 和 0 / 720,896。
+- 矿洞 `r.0.1` 与 `r.0.0`：1,342 / 5,308,416 和 360 / 2,654,208。
+- 要塞 `r.-3.0`（z=31）与 `r.-3.1`（z=32..43）：0 / 1,277,952 和 25,402 / 15,335,424。
 `list_pool_element`（pillager_outpost/towers）此前未解析直接子元素数组且
 放置阶段跳过子模板，现已按官方顺序展开并放置全部子模板
 （`TestListPoolElementChildrenMaterializeAndPlace`）。
 
 2026-12-18 新增家族内容覆盖测试 `TestStructureFamilyContentCoverage`：
-海底神殿（程序化方块/箱子战利品）、林地府邸（1x1 房间、走廊、入口、
-方块实体）、远古城市/试炼密室/堡垒遗迹（jigsaw 展开、模板片段、方块
-实体/战利品引用）。该测试只锁定内容存在性，不替代下方“缺参考”家族
-的官方逐方块对拍。
+海底神殿（结构方块、金块、远古守卫者）、林地府邸（房间、走廊、入口和方块实体）、
+远古城市/试炼密室/堡垒遗迹（jigsaw 展开、模板片段、方块实体和战利品引用）。
 
 仍缺：从完整官方区块逐方块验证告示牌文本、刷怪笼实体、箱子战利品 RNG、
 processor 随机种子与原版逐字节对拍，以及结构逐方块验收。结构起点在真实
@@ -139,18 +142,85 @@ processor 随机种子与原版逐字节对拍，以及结构逐方块验收。�
 
 ## 复现命令
 
-村庄：
+### 官方隔离世界
+
+从官方 1.21.11 服务端内层 jar 复制 `data/minecraft/worldgen/biome/*.json` 和
+`data/minecraft/worldgen/noise_settings/{overworld,nether,end}.json` 到新世界的
+`world/datapacks/terrain`，保留 `data/minecraft/worldgen` 下的目录结构。
+将每个 biome 的 `features` 改成 11 个空列表、`carvers` 改成空列表。
+将三个 noise settings 的 `ore_veins_enabled` 改成 `false`。结构、模板池与 processor 均取自 vanilla。
+实际参考数据包的 `pack.mcmeta` 使用 `pack_format: 81`，由 1.21.11 服务端成功载入。
+
+```properties
+level-name=world
+level-seed=4321
+level-type=minecraft\:normal
+generate-structures=true
+initial-enabled-packs=vanilla,file/terrain
+view-distance=4
+simulation-distance=4
+```
+
+运行 `java -Xmx2G -jar server.jar nogui`。控制台执行 `datapack list enabled` 检查启用列表，
+然后执行 `tick freeze`。逐个加载以下窗口，等区块生成到 `minecraft:full` 并执行
+`save-all flush`。最后执行 `stop`。下列方块坐标按参考日志中的强加载区块范围换算。
+
+```text
+forceload add -2176 1168 -2128 1231
+forceload add -1904 2704 -1729 2911
+forceload add -336 -336 -225 -225
+forceload add 1632 1296 1807 1471
+forceload add -1504 496 -1297 703
+execute in minecraft:the_nether run forceload add -368 -176 -193 -1
+execute in minecraft:the_nether run forceload add 16 -16 191 159
+execute in minecraft:the_end run forceload add 912 592 1087 767
+forceload add -2128 1056 -1985 1199
+forceload add 96 464 239 607
+```
+
+折跃门另用同一隔离数据包生成新世界，在冻结状态下执行下面两条命令并保存。
+从 `DIM1/region/r.1.1.mca` 读出中心 3×5×3 的完整方块状态，以及中心方块实体的
+`exit_portal`、`ExactTeleport`。`TestEndGatewayVanillaFeature` 比较这 45 个方块和出口字段。
+
+```text
+execute in minecraft:the_end run forceload add 992 672 1023 703
+execute in minecraft:the_end run place feature minecraft:end_gateway_return 1007 150 687
+```
+
+### 区块对拍
+
+村庄使用独立的隔离世界目录。下例从仓库根目录运行，`REF` 和 `VILLAGE` 指向两份参考的 `world` 目录。
 
 ```bash
 go run ./tools/vancmp \
-  -mca tmp-mcref/server/refstruct/region/r.-5.2.mca \
+  -mca "$VILLAGE/region/r.-5.2.mca" \
   -seed 4321 -limit 100 \
   -cx-min -136 -cx-max -133 -cz-min 73 -cz-max 76 \
-  -features=false -carvers=false -ore-veins=false -structures=true
+  -features=false -carvers=false -ore-veins=false -structures=true -beard=true \
+  -diff-out village.tsv
+go run ./tools/vancmp \
+  -mca "$REF/region/r.-1.-1.mca" \
+  -seed 4321 -limit 1024 \
+  -cx-min -21 -cx-max -15 -cz-min -21 -cz-max -15 \
+  -features=false -carvers=false -ore-veins=false -structures=true -beard=true \
+  -only-block prismarine,prismarine_bricks,dark_prismarine,sea_lantern,sponge,wet_sponge,gold_block \
+  -block-out monument.blocks -diff-out monument.tsv
 ```
 
-关闭 Beardifier 对比：
+其余结构沿用神殿命令，替换为上表的 MCA、范围与下表的 `-only-block`。
+分别为下界和末地传入 `-dimension nether` 或 `-dimension end`，跨 region 窗口对每个 MCA 各跑一次。
+`-block-out` 可用于对比选中坐标上的具体方块名。
 
-```bash
-... -structures=true -beard=false
-```
+| 家族 | `-only-block` |
+| --- | --- |
+| 远古城市 | `reinforced_deepslate,soul_lantern,sculk_catalyst,sculk_shrieker,chiseled_deepslate,deepslate_bricks` |
+| 堡垒遗迹 | `blackstone,polished_blackstone,polished_blackstone_bricks,cracked_polished_blackstone_bricks,chiseled_polished_blackstone,gilded_blackstone,gold_block` |
+| 末地城 | `end_rod,end_stone_bricks,magenta_stained_glass,purpur_block,purpur_pillar,purpur_slab,purpur_stairs` |
+| 试炼密室 | `tuff_bricks,polished_tuff,chiseled_tuff,chiseled_tuff_bricks,trial_spawner,vault,copper_bulb` |
+| 下界要塞 | `nether_bricks,nether_brick_fence,nether_brick_stairs,spawner,nether_wart` |
+| 矿洞 | `oak_planks,oak_fence,rail,cobweb,spawner` |
+| 要塞 | `stone_bricks,mossy_stone_bricks,cracked_stone_bricks,stone_brick_stairs,stone_brick_slab,bookshelf,end_portal_frame,iron_bars,spawner` |
+
+府邸的主要验收使用 `go test ./internal/world/vanilla -run '^TestMansionVanillaBlocks$' -v -count=1`。
+fixture 来自官方结构起点的 565 个 `Children` 和其包围盒内所有方块状态，
+包围盒从 `(-1900,62,2788)` 开始，尺寸 `79×31×61`。

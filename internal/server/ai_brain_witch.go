@@ -80,10 +80,10 @@ func witchFightTick(ctx *aiContext) {
 						hasSlowness: nearest.hasEffect(registry.MobEffectSlowness),
 						hasWeakness: nearest.hasEffect(registry.MobEffectWeakness),
 					}
-					weaknessRoll := 100
+					weaknessRoll := 1.0
 					if target.distance <= 3 && !target.hasWeakness &&
 						(target.health < 8 || target.hasPoison) {
-						weaknessRoll = ctx.s.nextInt(100)
+						weaknessRoll = ctx.s.nextRandomFloat24()
 					}
 					ctx.q.potions = append(ctx.q.potions, pendingPotion{
 						dim: m.Dim, x: m.X + dx/distance, y: m.Y + mobEyeHeight, z: m.Z + dz/distance,

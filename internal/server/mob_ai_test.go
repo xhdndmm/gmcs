@@ -383,14 +383,14 @@ func TestRavagerRoar(t *testing.T) {
 	if ravager == nil {
 		t.Fatal("spawn ravager failed")
 	}
+	instance.entityMu.Lock()
+	ravager.RavagerRoarTick = ravagerRoarTriggerTick + 1
+	instance.entityMu.Unlock()
 	before := float32(maxPlayerHealth)
-	for i := 0; i < 20; i++ {
-		instance.tick()
-		if health, _, _ := player.healthStatus(); health < before {
-			return
-		}
+	instance.tick()
+	if health, _, _ := player.healthStatus(); health >= before {
+		t.Fatal("ravager roar did not damage player")
 	}
-	t.Fatal("ravager roar did not damage player")
 }
 
 func TestHostileTargetPrefersAttackerMob(t *testing.T) {

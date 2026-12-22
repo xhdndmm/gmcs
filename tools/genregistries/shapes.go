@@ -140,9 +140,9 @@ var (
 		"minecraft:amethyst_cluster": true,
 		"minecraft:sea_pickle":       true,
 		"minecraft:sniffer_egg":      true, "minecraft:frogspawn": true,
-		"minecraft:dried_ghast":  true,
-		"minecraft:big_dripleaf": true, "minecraft:big_dripleaf_stem": true,
-		"minecraft:small_dripleaf": true, "minecraft:chorus_plant": true,
+		"minecraft:dried_ghast":       true,
+		"minecraft:big_dripleaf_stem": true,
+		"minecraft:small_dripleaf":    true, "minecraft:chorus_plant": true,
 		"minecraft:chorus_flower": true, "minecraft:shelf": true,
 		"minecraft:copper_golem_statue":            true,
 		"minecraft:weathering_copper_golem_statue": true,
@@ -315,6 +315,17 @@ func stateShape(defType, name string, props map[string]string) ([]shapeBox, erro
 		return []shapeBox{{3, 0, 3, 12, 7, 12}}, nil
 	case "minecraft:pointed_dripstone":
 		return pointedDripstoneBoxes(props), nil
+	case "minecraft:big_dripleaf":
+		// 原版 BigDripleafBlock.getCollisionShape：none/unstable 高 15/16，
+		// partial 高 13/16，full 无碰撞（SHAPE_LEAF）。
+		switch props["tilt"] {
+		case "full":
+			return nil, nil
+		case "partial":
+			return []shapeBox{{0, 11, 0, 16, 13, 16}}, nil
+		default:
+			return []shapeBox{{0, 11, 0, 16, 15, 16}}, nil
+		}
 	case "minecraft:end_rod":
 		// 原版 RodBlock：竖直 4×16×4，水平截面对应轴 16×4×4。
 		switch props["facing"] {

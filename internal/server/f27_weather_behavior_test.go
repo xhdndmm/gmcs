@@ -147,7 +147,10 @@ func TestF27WeatherNewFireSchedulesTick(t *testing.T) {
 		t.Fatal("20000 次推进后火焰未蔓延到目标位置")
 	}
 
-	key := containerKey{dim: dim, x: targetPos[0], y: targetPos[1], z: targetPos[2]}
+	key := scheduledTickKey{
+		containerKey: containerKey{dim: dim, x: targetPos[0], y: targetPos[1], z: targetPos[2]},
+		kind:         fireBlockName,
+	}
 	instance.redstoneMu.Lock()
 	ticks, scheduled := instance.redstoneTicks[key]
 	instance.redstoneMu.Unlock()
@@ -177,7 +180,10 @@ func TestF27WeatherNewFireSchedulesTick(t *testing.T) {
 	if !ignited {
 		t.Fatal("2000 次燃烧判定后可燃方块未被点燃")
 	}
-	igniteKey := containerKey{dim: dim, x: ignitePos[0], y: ignitePos[1], z: ignitePos[2]}
+	igniteKey := scheduledTickKey{
+		containerKey: containerKey{dim: dim, x: ignitePos[0], y: ignitePos[1], z: ignitePos[2]},
+		kind:         fireBlockName,
+	}
 	instance.redstoneMu.Lock()
 	igniteTicks, igniteScheduled := instance.redstoneTicks[igniteKey]
 	instance.redstoneMu.Unlock()

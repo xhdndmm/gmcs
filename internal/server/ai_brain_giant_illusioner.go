@@ -47,6 +47,12 @@ const (
 	illusionerBlindnessIntervalTicks        = 180
 	illusionerMirrorInvisibilityTicks       = 1200
 	illusionerBlindnessTicks                = 400
+	// 原版 Illusioner.registerGoals: new BowAttackGoal(this, 1.0, 20, 15.0f)。
+	// performRangedAttack 以 1.6 速度射箭（箭矢基础伤害 2）。
+	illusionerBowRange            = 15.0
+	illusionerBowInterval         = 20
+	illusionerArrowSpeed          = 1.6
+	illusionerArrowDamage float32 = 2
 )
 
 func illusionerBrainMemory(m *mob) aiBrainMemory {
@@ -130,6 +136,40 @@ func illusionerTickCasting(ctx *aiContext, nearest *session) {
 	ctx.queueMove()
 }
 
+// illusionerBowFightTick 复刻原版 BowAttackGoal(1.0, 20, 15.0f)：
+// 目标在 15 格内且视线畅通时停下、转向目标并按 20 tick 间隔射箭；
+// 超出射程或视线被阻挡时寻路接近。Illusioner 没有近战 Goal。
+func illusionerBowFightTick(ctx *aiContext, nearest *session) {
+	m := ctx.m
+	if nearest == nil {
+		finishBrainAction(ctx, false, false)
+		return
+	}
+	px, py, pz, _, _ := nearest.playerPosition()
+	clear := attackPathClear(ctx.w, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
+	if clear && ctx.senses.nearestDistance <= illusionerBowRange {
+		ctx.lookAt(px, py+1, pz)
+		if m.ShootCooldown > 0 {
+			m.ShootCooldown--
+		}
+		if m.ShootCooldown <= 0 {
+			m.ShootCooldown = illusionerBowInterval
+			ctx.q.arrows = append(ctx.q.arrows, pendingArrow{
+				mobID: m.ID, dim: m.Dim, player: nearest,
+				x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
+				targetX: px, targetY: py + 1.0, targetZ: pz,
+				damage: illusionerArrowDamage, speed: illusionerArrowSpeed,
+				name: "an arrow", noDrop: true,
+			})
+		}
+		finishBrainAction(ctx, false, false)
+		return
+	}
+	attempted := true
+	moved := ctx.s.navigateMob(ctx.w, m, px, py, pz, ctx.stats.walkSpeed)
+	finishBrainAction(ctx, attempted, moved)
+}
+
 func illusionerFightTick(ctx *aiContext) {
 	m := ctx.m
 	nearest := ctx.senses.nearest
@@ -154,7 +194,11 @@ func illusionerFightTick(ctx *aiContext) {
 			return
 		}
 	}
-	brainMeleeFightTick(ctx)
+	if nearest != nil {
+		illusionerBowFightTick(ctx, nearest)
+		return
+	}
+	finishBrainAction(ctx, false, false)
 }
 
 func illusionerIdleTick(ctx *aiContext) {

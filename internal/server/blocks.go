@@ -830,6 +830,58 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	} else {
 		return
 	}
+	// 滴水石锥：只能沿竖直方向放置，朝向由点击面决定（点击顶面生成朝上
+	// 石笋，点击底面生成朝下石钟乳），厚度按相邻锥体计算，水中放置保留水源。
+	if name == pointedDripstoneBlockName {
+		if use.Direction != 0 && use.Direction != 1 {
+			return
+		}
+		stalactite := use.Direction == 0
+		if !pointedDripstoneSupportValid(w, placeX, placeY, placeZ, stalactite) {
+			return
+		}
+		thickness := pointedDripstoneThickness(w, placeX, placeY, placeZ, stalactite, !player.sneaking)
+		oriented, ok := pointedDripstoneStateFor(state, thickness, stalactite, isWaterState(existing))
+		if !ok {
+			return
+		}
+		state = oriented
+	}
+	// 大滴水叶：保留支撑检查，facing 继承下方叶片/茎或取玩家朝向反向，
+	// waterlogged 由目标位置水源决定。
+	if name == bigDripleafBlockName {
+		if !bigDripleafCanSurvive(w, placeX, placeY, placeZ, name) {
+			return
+		}
+		facing := -1
+		below := w.BlockAtNoLoad(placeX, placeY-1, placeZ)
+		if belowName, ok := registry.BlockNameByState(below); ok {
+			switch belowName {
+			case bigDripleafBlockName:
+				if f, ok := bigDripleafFacingIndexOf(below); ok {
+					facing = f
+				}
+			case bigDripleafStemBlockName:
+				if r, ok := registry.BlockStateRangeOf(below); ok && int(r.End-r.Start) == 7 {
+					facing = int(below-r.Start) / 2
+				}
+			}
+		}
+		if facing < 0 {
+			dir := oppositeDir(yawToFacing(placeYaw))
+			if f, ok := bigDripleafFacingIndexFromDir(dir); ok {
+				facing = f
+			}
+		}
+		if facing < 0 {
+			return
+		}
+		oriented, ok := bigDripleafStateFor(state, facing, bigDripleafTiltNone, isWaterState(existing))
+		if !ok {
+			return
+		}
+		state = oriented
+	}
 	// 架子：生成的放置表不含 shelf，这里按点击面/玩家水平朝向设置 facing，
 	// 并按目标位置的红石信号设置 powered（见 shelf.go 的近似说明）。
 	if isShelfBlockName(name) {
@@ -1565,11 +1617,15 @@ func (s *Server) broadcastBlockUpdate(dim world.Dimension, x, y, z int, state in
 	// survives() 都会在下一次检查失败。refreshPaintingsAt 只复核占位或
 	// 支撑墙命中的画，未命中的画仅做一次矩形包含判断。
 	s.refreshPaintingsAt(dim, x, y, z)
+	s.refreshFramesAt(dim, x, y, z)
 	// 甘蔗的水源可能在任意方块更新中被替换/移除；只在更新后四周检查，
 	// 避免每次空气更新都扫描甘蔗列。
 	if !registry.IsWaterState(uint16(state)) && !registry.IsWaterloggedState(uint16(state)) {
 		s.dropUnsupportedSugarCane(dim, x, y, z)
 	}
+	// 洞穴藤蔓与大滴水叶/茎的支撑来自上下相邻方块；任何方块替换都可能触发
+	// 整列失去支撑，按原版 canSurvive 关系即时移除并结算掉落。
+	s.updateSpecialSupportAround(dim, x, y, z)
 	// 铜栏杆连接与架子 side_chain/powered 需要跟随邻居方块变化；两者都
 	// 只扫描相邻格，非目标方块会快速返回。栅栏绳结在栅栏被替换/破坏时
 	// 标记失效，由下一实体 Tick 清理并返还拴绳。
@@ -1764,10 +1820,11 @@ func (s *Server) tickPlayerTurtleEgg(players []*session) {
 
 const (
 	bigDripleafBlockName = "minecraft:big_dripleaf"
-	// bigDripleafTiltTicks 是实体站在叶面上到完全倾斜的 tick 数（20 tick = 1 秒）。
-	// 原版 BigDripleafBlock 用 UNSTABLE/PARTIAL 两个中间态分步倾斜；这里按功能
-	// 规格简化为一次 20 tick 计时后直接进入 full。
-	bigDripleafTiltTicks = 20
+	// 原版 BigDripleafBlock.DELAY_UNTIL_NEXT_TILT_STATE：进入 unstable 与
+	// partial 各 10 tick，进入 full 100 tick（到 full 后下一次 tick 恢复 none）。
+	bigDripleafUnstableTicks = 10
+	bigDripleafPartialTicks  = 10
+	bigDripleafFullTicks     = 100
 	// bigDripleafStateCount 是大滴水叶的状态数：facing(4) × tilt(4) × waterlogged(2)。
 	bigDripleafStateCount = 32
 	// bigDripleafFacingStride/bigDripleafTiltStride 是状态布局的步长：每级 facing
@@ -1776,16 +1833,41 @@ const (
 	bigDripleafTiltStride   = 2
 	// bigDripleafDropNudge 是完全倾斜时把实体脚部推到方块底面之下的距离。
 	bigDripleafDropNudge = 0.01
+	// bigDripleafEntityTiltMinY 对应 BigDripleafBlock.canEntityTilt：实体脚部
+	// 高于方块 y + 0.6875 且 onGround。
+	bigDripleafEntityTiltMinY = 0.6875
 )
 
 // 大滴水叶的倾斜阶段，顺序与原版 BigDripleafBlock.Tilt 一致。
-// 本实现只用 none/full 两端：计时到期直接进入 full。
 const (
 	bigDripleafTiltNone = iota
 	bigDripleafTiltUnstable
 	bigDripleafTiltPartial
 	bigDripleafTiltFull
 )
+
+var bigDripleafTiltDownSoundID = sync.OnceValue(func() int32 {
+	id, _ := registry.StaticEntryID("minecraft:sound_event", "minecraft:block.big_dripleaf.tilt_down")
+	return id
+})
+
+var bigDripleafTiltUpSoundID = sync.OnceValue(func() int32 {
+	id, _ := registry.StaticEntryID("minecraft:sound_event", "minecraft:block.big_dripleaf.tilt_up")
+	return id
+})
+
+func bigDripleafTiltDelay(tilt int) int {
+	switch tilt {
+	case bigDripleafTiltUnstable:
+		return bigDripleafUnstableTicks
+	case bigDripleafTiltPartial:
+		return bigDripleafPartialTicks
+	case bigDripleafTiltFull:
+		return bigDripleafFullTicks
+	default:
+		return 0
+	}
+}
 
 // bigDripleafRangeOf 返回大滴水叶状态所属的状态区间，并校验派生倾斜阶段所需的
 // 布局前提：区间正好 32 个状态，且 waterlogged 是最快属性（dry/wet 状态相邻）。
@@ -1840,104 +1922,233 @@ func bigDripleafCellOf(x, y, z float64) [3]int {
 	return [3]int{int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))}
 }
 
-// bigDripleafStandingAt 报告是否有玩家或生物站在方块 (x, y, z) 的格内。
-// gmcs 没有该方块的碰撞盒（见 tools/genregistries/shapes.go 的 emptyTypes），
-// 无法用支撑面判定，因此按“脚部所在格”近似。由计划刻路径调用
-// （entityMu 在函数内自行加锁）。
-func (s *Server) bigDripleafStandingAt(dim world.Dimension, pos [3]int) bool {
-	for _, player := range s.playerSnapshot() {
-		if !player.isJoined() || player.dimensionID() != dim {
-			continue
-		}
-		if player.gameModeID() == uint8(config.GameModeSpectator) {
-			continue
-		}
-		x, y, z, _, _ := player.playerPosition()
-		if bigDripleafCellOf(x, y, z) == pos {
-			return true
-		}
+// bigDripleafStateFor 按 facing 序号（north,south,west,east）、tilt 与
+// waterlogged 构造状态。
+func bigDripleafStateFor(base uint16, facing, tilt int, waterlogged bool) (uint16, bool) {
+	r, ok := registry.BlockStateRangeOf(base)
+	if !ok || r.Name != bigDripleafBlockName || int(r.End-r.Start) != bigDripleafStateCount-1 {
+		return 0, false
 	}
-	s.entityMu.Lock()
-	defer s.entityMu.Unlock()
-	for _, m := range s.mobs {
-		if m.Dim != dim || m.Dead {
-			continue
-		}
-		if bigDripleafCellOf(m.X, m.Y, m.Z) == pos {
-			return true
-		}
+	if facing < 0 || facing > 3 || tilt < bigDripleafTiltNone || tilt > bigDripleafTiltFull {
+		return 0, false
 	}
-	return false
+	offset := facing*bigDripleafFacingStride + tilt*bigDripleafTiltStride
+	if !waterlogged {
+		offset++
+	}
+	state := r.Start + uint16(offset)
+	if got, ok := bigDripleafTiltOf(state); !ok || got != tilt {
+		return 0, false
+	}
+	if registry.BlockStateWaterlogged(state) != waterlogged {
+		return 0, false
+	}
+	return state, true
 }
 
-// startBigDripleafTimer 在实体的脚部格是尚未倾斜的大滴水叶时启动倾斜计时。
-// 同一位置已有计划刻时不重复安排（与原版“同一方块计划刻只保留一个”一致）。
-func (s *Server) startBigDripleafTimer(dim world.Dimension, cell [3]int) {
-	if _, ok := world.SectionIndex(cell[1]); !ok {
-		return
+func bigDripleafFacingIndexOf(state uint16) (int, bool) {
+	r, ok := bigDripleafRangeOf(state)
+	if !ok {
+		return 0, false
 	}
+	return int(state-r.Start) / bigDripleafFacingStride, true
+}
+
+func bigDripleafStemStateFor(base uint16, facing int, waterlogged bool) (uint16, bool) {
+	r, ok := registry.BlockStateRangeOf(base)
+	if !ok || r.Name != bigDripleafStemBlockName || int(r.End-r.Start) != 7 {
+		return 0, false
+	}
+	if facing < 0 || facing > 3 {
+		return 0, false
+	}
+	offset := facing * 2
+	if !waterlogged {
+		offset++
+	}
+	state := r.Start + uint16(offset)
+	if registry.BlockStateWaterlogged(state) != waterlogged {
+		return 0, false
+	}
+	return state, true
+}
+
+func bigDripleafFacingIndexFromDir(dir string) (int, bool) {
+	switch dir {
+	case "north":
+		return 0, true
+	case "south":
+		return 1, true
+	case "west":
+		return 2, true
+	case "east":
+		return 3, true
+	}
+	return 0, false
+}
+
+// bigDripleafCanEntityTilt 对应 BigDripleafBlock.canEntityTilt：实体必须
+// onGround 且脚部高于方块 y + 0.6875。
+func bigDripleafPlayerCanTilt(player *session, x, y, z float64, cell [3]int) bool {
+	return bigDripleafCellOf(x, y, z) == cell &&
+		y > float64(cell[1])+bigDripleafEntityTiltMinY && player.playerOnGround()
+}
+
+func (s *Server) triggerBigDripleafTilt(dim world.Dimension, cell [3]int) {
 	w := s.worldFor(dim)
 	if w == nil {
 		return
 	}
-	tilt, ok := bigDripleafTiltOf(w.BlockAtNoLoad(cell[0], cell[1], cell[2]))
+	if s.bestNeighborSignal(w, cell) > 0 {
+		return
+	}
+	state := w.BlockAtNoLoad(cell[0], cell[1], cell[2])
+	tilt, ok := bigDripleafTiltOf(state)
 	if !ok || tilt != bigDripleafTiltNone {
 		return
 	}
-	s.scheduleRedstoneTick(dim, cell, bigDripleafTiltTicks)
+	s.setBigDripleafTilt(w, dim, cell, state, bigDripleafTiltUnstable, false)
 }
 
-// tickBigDripleaf 为站在大滴水叶上的玩家与生物启动倾斜计时。由 Tick 帧调用，
-// 计时本身由计划刻推进（见 tickBigDripleafAt）。
+// tickBigDripleaf 近似原版 entityInside 触发：站在叶面上（onGround 且脚部
+// 高于 11/16）且无红石信号时进入 UNSTABLE。
 func (s *Server) tickBigDripleaf(players []*session) {
 	for _, player := range players {
 		if !player.isJoined() || player.gameModeID() == uint8(config.GameModeSpectator) {
 			continue
 		}
 		x, y, z, _, _ := player.playerPosition()
-		s.startBigDripleafTimer(player.dimensionID(), bigDripleafCellOf(x, y, z))
+		cell := bigDripleafCellOf(x, y, z)
+		if !bigDripleafPlayerCanTilt(player, x, y, z, cell) {
+			continue
+		}
+		s.triggerBigDripleafTilt(player.dimensionID(), cell)
 	}
+	type mobCell struct {
+		dim  world.Dimension
+		cell [3]int
+	}
+	var cells []mobCell
 	s.entityMu.Lock()
 	for _, m := range s.mobs {
 		if m.Dead {
 			continue
 		}
-		s.startBigDripleafTimer(m.Dim, bigDripleafCellOf(m.X, m.Y, m.Z))
+		cell := bigDripleafCellOf(m.X, m.Y, m.Z)
+		if m.Y > float64(cell[1])+bigDripleafEntityTiltMinY {
+			cells = append(cells, mobCell{dim: m.Dim, cell: cell})
+		}
 	}
 	s.entityMu.Unlock()
+	for _, mc := range cells {
+		s.triggerBigDripleafTilt(mc.dim, mc.cell)
+	}
 }
 
-// tickBigDripleafAt 结算大滴水叶的倾斜计划刻：
-//   - 格内没有玩家/生物：倾斜恢复为 none；
-//   - 有实体站着且尚未完全倾斜：状态改为 full（保留 facing/waterlogged），
-//     把站着的实体下推，并再安排一次检查以便实体离开后恢复；
-//   - 已经 full 且仍有实体站着：保持 full 并继续检查（不重复下推）。
+func (s *Server) playBigDripleafTiltSound(dim world.Dimension, pos [3]int, soundID int32) {
+	if soundID == 0 {
+		return
+	}
+	pitch := float32(0.8 + s.nextRandomFloat24()*0.4)
+	s.playFarmSound(dim, pos[0], pos[1], pos[2], soundID, 1, pitch)
+}
+
+// setBigDripleafTilt 对应 BigDripleafBlock.setTiltAndScheduleTick。
+func (s *Server) setBigDripleafTilt(w *world.World, dim world.Dimension, pos [3]int, state uint16, target int, playSound bool) {
+	next, ok := bigDripleafStateWithTilt(state, target)
+	if !ok || !w.SetBlockLoaded(pos[0], pos[1], pos[2], next) {
+		return
+	}
+	s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))
+	if playSound {
+		s.playBigDripleafTiltSound(dim, pos, bigDripleafTiltDownSoundID())
+	}
+	if target == bigDripleafTiltFull {
+		s.dropEntitiesIntoBigDripleaf(dim, pos)
+	}
+	if delay := bigDripleafTiltDelay(target); delay > 0 {
+		s.scheduleRedstoneTick(dim, pos, delay)
+	}
+}
+
+// resetBigDripleafTilt 对应 BigDripleafBlock.resetTilt：恢复 none 并播放
+// tilt_up 音效（仅实际改变状态时）。
+func (s *Server) resetBigDripleafTilt(w *world.World, dim world.Dimension, pos [3]int, state uint16) {
+	tilt, ok := bigDripleafTiltOf(state)
+	if !ok || tilt == bigDripleafTiltNone {
+		return
+	}
+	next, ok := bigDripleafStateWithTilt(state, bigDripleafTiltNone)
+	if !ok || !w.SetBlockLoaded(pos[0], pos[1], pos[2], next) {
+		return
+	}
+	s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))
+	s.playBigDripleafTiltSound(dim, pos, bigDripleafTiltUpSoundID())
+}
+
+// tickBigDripleafAt 结算原版 BigDripleafBlock.tick：有红石信号时复位；
+// UNSTABLE → PARTIAL（10 tick）、PARTIAL → FULL（100 tick）、FULL → NONE。
 func (s *Server) tickBigDripleafAt(w *world.World, dim world.Dimension, pos [3]int, state uint16) {
 	tilt, ok := bigDripleafTiltOf(state)
 	if !ok {
 		return
 	}
-	if !s.bigDripleafStandingAt(dim, pos) {
-		if tilt == bigDripleafTiltNone {
-			return
-		}
-		if next, ok := bigDripleafStateWithTilt(state, bigDripleafTiltNone); ok &&
-			w.SetBlockLoaded(pos[0], pos[1], pos[2], next) {
-			s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))
-		}
+	if s.bestNeighborSignal(w, pos) > 0 {
+		s.resetBigDripleafTilt(w, dim, pos, state)
 		return
 	}
-	if tilt == bigDripleafTiltFull {
-		s.scheduleRedstoneTick(dim, pos, bigDripleafTiltTicks)
-		return
+	switch tilt {
+	case bigDripleafTiltUnstable:
+		s.setBigDripleafTilt(w, dim, pos, state, bigDripleafTiltPartial, true)
+	case bigDripleafTiltPartial:
+		s.setBigDripleafTilt(w, dim, pos, state, bigDripleafTiltFull, true)
+	case bigDripleafTiltFull:
+		s.resetBigDripleafTilt(w, dim, pos, state)
 	}
-	next, ok := bigDripleafStateWithTilt(state, bigDripleafTiltFull)
-	if !ok || !w.SetBlockLoaded(pos[0], pos[1], pos[2], next) {
-		return
+}
+
+// applyBigDripleafBoneMeal 对应 BigDripleafBlock.performBonemeal：上方可替换时
+// 当前叶片变为茎，并在上方生成新的大滴水叶（保留 facing/waterlogged）。
+func (s *Server) applyBigDripleafBoneMeal(w *world.World, dim world.Dimension, pos [3]int, state uint16) bool {
+	facing, ok := bigDripleafFacingIndexOf(state)
+	if !ok {
+		return false
 	}
-	s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))
-	s.dropEntitiesIntoBigDripleaf(dim, pos)
-	s.scheduleRedstoneTick(dim, pos, bigDripleafTiltTicks)
+	aboveY := pos[1] + 1
+	if _, ok := world.SectionIndex(aboveY); !ok {
+		return false
+	}
+	above := w.BlockAtNoLoad(pos[0], aboveY, pos[2])
+	aboveName, _ := registry.BlockNameByState(above)
+	if above != world.AirBlock && !isWaterState(above) && aboveName != "minecraft:small_dripleaf" {
+		return false
+	}
+	waterlogged := registry.BlockStateWaterlogged(state)
+	stemBase, ok := registry.BlockStateIDs[bigDripleafStemBlockName]
+	if !ok {
+		return false
+	}
+	stemState, ok := bigDripleafStemStateFor(stemBase, facing, waterlogged)
+	if !ok {
+		return false
+	}
+	leafBase, ok := registry.BlockStateIDs[bigDripleafBlockName]
+	if !ok {
+		return false
+	}
+	leafState, ok := bigDripleafStateFor(leafBase, facing, bigDripleafTiltNone, isWaterState(above))
+	if !ok {
+		return false
+	}
+	if !w.SetBlockLoaded(pos[0], pos[1], pos[2], stemState) ||
+		!w.SetBlockLoaded(pos[0], aboveY, pos[2], leafState) {
+		return false
+	}
+	s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(stemState))
+	s.broadcastBlockUpdate(dim, pos[0], aboveY, pos[2], int32(leafState))
+	s.broadcastWorldEvent(dim, pos, boneMealGrowthEvent, 15)
+	s.playFarmSound(dim, pos[0], pos[1], pos[2], s.soundBoneMealUse, 1, 1)
+	return true
 }
 
 // dropEntitiesIntoBigDripleaf 把站在完全倾斜的大滴水叶上的玩家与生物下推到

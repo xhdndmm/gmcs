@@ -39,6 +39,8 @@ type diskStructurePiece struct {
 	Name              string               `json:"name"`
 	Template          string               `json:"template,omitempty"`
 	Origin            [3]int               `json:"origin"`
+	TemplatePosition  *[3]int              `json:"template_position,omitempty"`
+	MansionMirrorZ    bool                 `json:"mansion_mirror_z,omitempty"`
 	Rotation          int                  `json:"rotation"`
 	Mirror            bool                 `json:"mirror,omitempty"`
 	Materialized      bool                 `json:"materialized,omitempty"`
@@ -48,6 +50,8 @@ type diskStructurePiece struct {
 	Feature           string               `json:"feature,omitempty"`
 	TerrainAdaptation string               `json:"terrain_adaptation,omitempty"`
 	GroundLevelDelta  int                  `json:"ground_level_delta,omitempty"`
+	GenerationDepth   int32                `json:"generation_depth,omitempty"`
+	Monument          *diskMonument        `json:"monument,omitempty"`
 	Size              [3]int               `json:"size,omitempty"`
 	Blocks            []diskStructureBlock `json:"blocks,omitempty"`
 	RuinedPortal      *diskRuinedPortal    `json:"ruined_portal,omitempty"`
@@ -139,14 +143,19 @@ func (s *structureStartStore) load(key structureStartKey, runtime *structureRunt
 			origin:            item.Origin,
 			rotation:          templateRotation(item.Rotation),
 			mirror:            item.Mirror,
+			mansionMirrorZ:    item.MansionMirrorZ,
 			processors:        item.Processors,
 			projection:        item.Projection,
 			placeAir:          item.PlaceAir,
 			feature:           item.Feature,
 			terrainAdaptation: item.TerrainAdaptation,
 			groundLevelDelta:  item.GroundLevelDelta,
+			generationDepth:   item.GenerationDepth,
 			materialized:      item.Materialized,
 			size:              item.Size,
+		}
+		if item.TemplatePosition != nil {
+			piece.position = *item.TemplatePosition
 		}
 		if item.Template != "" && !item.Materialized {
 			template, err := runtime.data.ParsedTemplate(item.Template)
@@ -181,6 +190,13 @@ func (s *structureStartStore) load(key structureStartKey, runtime *structureRunt
 				},
 				selfSeed: item.Fortress.SelfSeed,
 				hasChest: item.Fortress.HasChest,
+			}
+		}
+		if item.Monument != nil {
+			var ok bool
+			piece.monument, ok = restoreMonument(*item.Monument)
+			if !ok {
+				return nil, false
 			}
 		}
 		start.pieces = append(start.pieces, piece)
@@ -244,8 +260,16 @@ func (s *structureStartStore) save(key structureStartKey, start *structureStart)
 			Feature:           piece.feature,
 			TerrainAdaptation: piece.terrainAdaptation,
 			GroundLevelDelta:  piece.groundLevelDelta,
+			GenerationDepth:   piece.generationDepth,
 			Size:              piece.size,
 			Template:          piece.templateName,
+		}
+		if isMansionPiece(piece) || isEndCityPiece(piece) {
+			item.TemplatePosition = &piece.position
+			item.MansionMirrorZ = piece.mansionMirrorZ
+		}
+		if piece.monument != nil {
+			item.Monument = snapshotMonument(piece.monument)
 		}
 		if piece.fortress != nil {
 			f := piece.fortress

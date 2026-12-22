@@ -64,8 +64,12 @@ func TestC2ScheduledTickPriorityOverridesSubOrder(t *testing.T) {
 	instance.scheduleRedstoneTick(dim, lampPos, 1)
 	instance.scheduleRedstoneTick(dim, torchPos, 1)
 	instance.redstoneMu.Lock()
-	lampPriority := instance.redstonePriority[containerKey{dim: dim, x: lampPos[0], y: lampPos[1], z: lampPos[2]}]
-	torchPriority := instance.redstonePriority[containerKey{dim: dim, x: torchPos[0], y: torchPos[1], z: torchPos[2]}]
+	lampPriority := instance.redstonePriority[scheduledTickKey{
+		containerKey: containerKey{dim: dim, x: lampPos[0], y: lampPos[1], z: lampPos[2]}, kind: lampName,
+	}]
+	torchPriority := instance.redstonePriority[scheduledTickKey{
+		containerKey: containerKey{dim: dim, x: torchPos[0], y: torchPos[1], z: torchPos[2]}, kind: redstoneTorchName,
+	}]
 	instance.redstoneMu.Unlock()
 	if lampPriority != redstonePriorityNormal || torchPriority != redstonePriorityExtremelyHigh {
 		t.Fatalf("计划刻优先级 = lamp %d / torch %d, want 0 / -3", lampPriority, torchPriority)

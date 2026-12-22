@@ -64,6 +64,9 @@ type tickScratch struct {
 
 	// ai 是 tickMobs 复用的 AI 上下文；每只生物重置，避免每 tick 分配。
 	ai aiContext
+	// mobQuery 是 tickMobs 期间按需构建的一次性生物查询索引，避免同类
+	// 目标/猎物扫描退化为每 tick 每只生物的 O(N²) 全表遍历。
+	mobQuery mobQueryIndex
 
 	// 实体跟踪 Tick（entity_tracking.go）。
 	trackAdds      []trackAddOp

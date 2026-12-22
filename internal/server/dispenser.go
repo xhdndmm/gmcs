@@ -137,17 +137,25 @@ func (s *Server) rescheduleRedstoneTick(dim world.Dimension, pos [3]int, ticks i
 	if ticks < 1 {
 		ticks = 1
 	}
+	priority := s.redstoneBlockPriority(dim, pos)
+	key := scheduledTickKey{
+		containerKey: containerKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]},
+		kind:         s.scheduledBlockKindAt(dim, pos),
+	}
 	s.redstoneMu.Lock()
 	if s.redstoneTicks == nil {
-		s.redstoneTicks = make(map[containerKey]int)
+		s.redstoneTicks = make(map[scheduledTickKey]int)
 	}
 	if s.redstoneOrder == nil {
-		s.redstoneOrder = make(map[containerKey]int64)
+		s.redstoneOrder = make(map[scheduledTickKey]int64)
 	}
-	key := containerKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]}
+	if s.redstonePriority == nil {
+		s.redstonePriority = make(map[scheduledTickKey]int)
+	}
 	s.redstoneTicks[key] = ticks
 	s.redstoneSeq++
 	s.redstoneOrder[key] = s.redstoneSeq
+	s.redstonePriority[key] = priority
 	s.redstoneMu.Unlock()
 }
 

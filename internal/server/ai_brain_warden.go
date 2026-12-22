@@ -91,7 +91,8 @@ func wardenFightTick(ctx *aiContext) {
 				x: px, y: py, z: pz,
 				damage: wardenSonicBoomDamage, name: "a sonic boom",
 				damageTypeID: wardenSonicBoomDamageTypeID(ctx.s.magicDamageTypeID),
-				darkness:     true,
+				darkness:     true, knockback: true,
+				srcX: m.X, srcY: m.Y, srcZ: m.Z,
 			})
 		}
 		finishBrainAction(ctx, false, false)

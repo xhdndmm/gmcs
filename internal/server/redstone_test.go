@@ -288,10 +288,10 @@ func TestRedstoneScheduledTickOrder(t *testing.T) {
 	s.rescheduleRedstoneTick(world.DimensionOverworld, [3]int{1, 2, 3}, 2)
 	s.redstoneMu.Lock()
 	defer s.redstoneMu.Unlock()
-	if got := s.redstoneOrder[containerKey{dim: world.DimensionOverworld, x: 4, y: 5, z: 6}]; got != 2 {
+	if got := s.redstoneOrder[scheduledTickKey{containerKey: containerKey{dim: world.DimensionOverworld, x: 4, y: 5, z: 6}}]; got != 2 {
 		t.Fatalf("second order = %d, want 2", got)
 	}
-	if got := s.redstoneOrder[containerKey{dim: world.DimensionOverworld, x: 1, y: 2, z: 3}]; got != 3 {
+	if got := s.redstoneOrder[scheduledTickKey{containerKey: containerKey{dim: world.DimensionOverworld, x: 1, y: 2, z: 3}}]; got != 3 {
 		t.Fatalf("rescheduled order = %d, want 3", got)
 	}
 }

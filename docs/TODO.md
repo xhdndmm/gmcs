@@ -76,9 +76,8 @@
   种子 4321 生成 1.78s → 2.51s（非 benchmark，见 PERFORMANCE §3.76）。
 - **世界生成基线**（官方 1.21.11 无界面服务端，种子 4321；以下除注明外
   均为历史记录，最新复跑与证据见 TODO_ARCHIVE.md §1.18 和 §2.2.1）：
-  - 纯地形 64 区块：历史 **0 / 6,291,456**；2026-12-19 用官方 1.21.11
-    隔离包独立复跑出现 **16 / 6,291,456**（water→air），当前以该复跑为准
-  - cave-only / cave+extra 64 区块：历史 **0 / 6,291,456**；隔离复跑 16 / 20
+  - 2026-12-22 官方隔离对拍，纯地形 64 区块 **0 / 6,291,456**，修复前 16
+  - cave-only、cave+extra、三种雕刻器组合均为 **0 / 6,291,456**，修复前分别为 16、20、20
   - 远区内部区块基础地形：**0**；forceload 边界 2026-12-19 新生成 4×4 窄窗口与
     12×12 扩圈参考在 `-halo 0/1/3` 下均为 **0 / 1,572,864**；历史快照
     **1,239 / 1,572,864** 未在新参考复现（见 VANILLA_DIFF.md）
@@ -87,10 +86,10 @@
   - 末地完整地物+结构 8×8：**0 / 2,097,152**；下界完整 8×8：
     **399,359 / 2,097,152**；主世界完整 8×8：**26,369 / 6,291,456**
     （2026-12-07 记录；2026-12-08 语义修正后未复跑）
-  - 森林 4×4 完整地物（橡木/白桦原木+树叶）：**7,165 / 1,572,864**
-    （2026-12-19 B3 对齐后；全树种原木+树叶 **10,378**、树干 537、树叶
-    6,762；历史 7,686 / 8,067 / 8,349 等见 VANILLA_DIFF.md）
-  - 村庄结构 16 区块：隔离参考 **13 / 1,572,864**（2026-12-19；174 片段布局
+  - 无结构森林 4×4 全部方块名 **13,782 / 1,572,864**，本轮修复前 14,293。
+    橡木/白桦原木和树叶 **6,179**，全树种原木和树叶 **9,765**。
+    参考与命令见 [森林选择器内的倒木](VANILLA_DIFF.md#森林选择器内的倒木)。
+  - 村庄结构 16 区块：隔离参考 **2 / 1,572,864**（2026-12-21；174 片段布局
     已与官方 NBT 逐项一致）；默认含地物参考的历史 1,735 不能与隔离值混用
   - 试炼密室 jigsaw/内容已接入；旧文档“gmcs 未实现 trial_chambers”已过期
   - 主世界“基础地形 5,195”是含 `-ore-veins=true` 的旧记录，差异来自矿脉
@@ -203,12 +202,12 @@ vancmp 参数：
 
 | 项目 | 当前值 | 目标 |
 | --- | ---: | ---: |
-| 纯地形 64 区块 | 16 / 6,291,456（2026-12-19 隔离复跑） | 0 |
-| cave / cave+extra | 16 / 20（2026-12-19 隔离复跑） | 0 |
+| 纯地形 64 区块 | 0 / 6,291,456（2026-12-22 隔离复跑） | 保持 0 |
+| cave / cave+extra | 两组均为 0 / 6,291,456（2026-12-22 隔离复跑） | 保持 0 |
 | 远区内部基础地形 | 0 | 保持 0 |
 | 远区 forceload 边界 | 0（2026-12-19 新参考；历史 1,239 未复现） | 保持 0 / 解释历史差异 |
-| 森林 4×4 树方块 | 7,165 / 1,572,864（2026-12-19 B3） | 0 |
-| 村庄 16 区块（隔离） | 13 / 1,572,864（2026-12-19） | 0 |
+| 森林 4×4 树方块（橡木/白桦原木和树叶） | 6,179 / 1,572,864 | 0 |
+| 村庄 16 区块（隔离） | 2 / 1,572,864（2026-12-21） | 0 |
 | Linux 全量/race | 2026-12-20：`go test ./...` 与 `go test -race -count=1 -timeout=20m ./...` 均通过（server 993.7s、world 27.5s、vanilla 311.2s，0 data race） | 连续两次同提交 race 仍待 |
 | 三维度压测 | `e728b19`：12 客户端 30s，4,848 ChunkData ≈161.6/s，峰值 RSS 406.7 MiB | >8/s、<500 MiB |
 
@@ -356,8 +355,10 @@ Java HashSet 上下文顺序及复杂树干/树叶/装饰器已按反编译对�
 区块为 0（边界残差为并行跨区块顺序）。完整森林仍非 0，见
 `VANILLA_DIFF.md §2.2–2.3` 与 `NEXT_TODO.md B3`。
 
-当前参考：森林 4×4 橡木/白桦原木+树叶 **7,165 / 1,572,864**（2026-12-19
-B3 对齐后；全树种 **10,378**，树干 537、树叶 6,762、distance 1,718/3,470）。
+当前参考为 `mcref128ns`。森林 4×4 全部方块名 **13,782 / 1,572,864**，
+橡木/白桦原木和树叶 **6,179**，全树种原木和树叶 **9,765**。独立藤蔓和
+倒木隔离参考的目标方块坐标差异均为 **0 / 1,572,864**。完整参考同坐标
+同名树叶的 `distance` 为 **1,783 / 3,451**。
 历史 **7,686 / 1,572,864**（2026-12-09 fancy oak 修正后）、旧近似 7,677、
 12-08 快照 8,067、`HEAD^` 7,315 与 4,399/5,394 来自旧参考或旧语义，保留为
 历史数字，当前不再引用。
@@ -479,9 +480,9 @@ B3 对齐后；全树种 **10,378**，树干 537、树叶 6,762、distance 1,718
 
 ##### P1-2 结构、jigsaw 与地形适配
 
-当前参考：村庄 16 区块隔离参考 **13 / 1,572,864**（2026-12-19，官方
-1.21.11 + seed 4321）。174 个片段布局已与官方 NBT 全量一致；旧的
-1,735 是默认含地物参考的历史数字，不能与隔离值混用。
+当前参考为村庄 16 区块隔离参考 **2 / 1,572,864**（2026-12-21，官方 1.21.11，
+seed 4321）。174 个片段布局已与官方 NBT 全量一致。复现命令与剩余坐标见
+[结构参考矩阵](STRUCTURE_MATRIX.md)。
 官方 bell `(-2172, 73, 1170)`，修正后 gmcs 也是 `(-2172, 73, 1170)`。
 
 - [x] 修正村庄起点模板选择与旋转：结构随机流按结构集网格单元播种，
@@ -563,15 +564,12 @@ B3 对齐后；全树种 **10,378**，树干 537、树叶 6,762、distance 1,718
       **0 / 6,291,456**。旧记录 5,195 不适用于该参考；保留
       `-ore-veins=true` 会多出 4,483 个矿脉差异。详见 WORLDGEN_AUDIT 10。
 - [ ] 用“非边界+新生成+未 tick”三层对照排除参考伪差
-- [~] 多种 carver 组合（cave/canyon/cave_extra）交互残差：2026-12-19 隔离
-      复跑 cave **16**、cave+cave_extra **20**、加 canyon **20 / 6,291,456**
-- [ ] 保持密度探针/远区内部 0 与当前纯地形 16、cave 16/20 基线回归；
-      定位含水层边界 water→air 后再回归 0
+- [x] 2026-12-22 复跑三组雕刻器和纯地形隔离样本，方块名残差均为 0。
+      修复及复现命令见 [地形液体后处理](VANILLA_DIFF.md#地形液体后处理)。
 - [x] 把参考世界生成步骤、数据包、seed、坐标写入
       `scripts/vancmp-reference.sh`（固定 flag 与区域矩阵）。
 
-**验收**：远区内部与边界都能解释；新参考边界保持 0（历史 1,239 记录成因）；
-纯地形/雕刻器当前 16/20 需继续收敛，不再把旧 0 当作当前值。
+**验收**：主世界纯地形、三组雕刻器及远区边界的对应样本保持 0，继续扩展种子和范围。
 
 #### P2：功能与协议完整性
 
@@ -627,9 +625,12 @@ B3 对齐后；全树种 **10,378**，树干 537、树叶 6,762、distance 1,718
       `TestMobRemoveWhenFarAwayPolicy`、`TestMobDespawnDistanceAndPersistence`。
 - [~] 寻路：地表对角切角 A*、水体/飞行 3D A*、村民木门、路径失败回退
       已接入；地面洞穴三维与完整门前路径覆盖仍待。
-- [~] 特殊 AI 矩阵：监守者、旋风人、唤魔者/恼鬼、劫掠兽、猪灵/疣猪兽、
+- [x] 特殊 AI 矩阵：监守者、旋风人、唤魔者/恼鬼、劫掠兽、猪灵/疣猪兽、
       凋灵、末影龙、远古守卫者、幻翼、铁/雪傀儡均有实现与定向测试；
-      原版逐行为对拍仍待（见 docs/AI.md 矩阵）。
+      2026-12-22 补齐 Warden 声波击退、Breeze 风弹范围击退、Ravager 盾牌
+      格挡眩晕/咆哮状态机、Illusioner 弓箭 Goal、Witch 浮点随机与 SnowGolem/
+      Llama RangedAttackGoal（移除 legacy fallthrough），见 `f87` 与 docs/AI.md
+      矩阵；真实客户端视觉/音效仍属外部验证项。
 - [x] 幻翼失眠生成：连续 3 天未睡觉、夜间生成 1–2 只并在睡觉后重置。
 - [x] 生物状态效果：药箭命中、跳跃提升、水下呼吸、缓慢对 AI 的影响
       （`TestPotionEffectsApplyToMob`/`TestMobJumpBoostAllowsHigherStep`/
@@ -732,11 +733,19 @@ B3 对齐后；全树种 **10,378**，树干 537、树叶 6,762、distance 1,718
       写入 moving_piston 状态、下发移动方块实体（`progress` 2 tick 动画）并在
       动画期间推动实体；测试 `TestPistonAnimationUsesMovingPiston` 与既有活塞套件。
       逐方块形状/真实客户端动画对拍仍未完成（见 C3）。
-- [~] 计划刻优先级与同 tick 结算顺序：红石计划刻按 TickPriority（火把
+- [x] 计划刻优先级与同 tick 结算顺序：红石计划刻按 TickPriority（火把
       EXTREMELY_HIGH、二极管三档、其余 NORMAL）再按调度序号稳定结算；流体
       按独立调度序号稳定结算；新增 `TestC2ScheduledTickPriorityOverridesSubOrder`
       与 `TestC2BlockTicksSettleBeforeFluidTicks` 覆盖同 tick 优先级与
-      红石先于流体的跨类型顺序。原版完整计划刻预算（65536/tick）等边角仍待。
+      红石先于流体的跨类型顺序。方块/流体每类单 tick 预算 65536 已对齐原版
+      `LevelTicks.tick`：超出预算的到期计划刻保留原优先级/顺序到下一 tick
+      （`TestC2BlockTickBudgetPreservesOverflow`、`TestC2FluidTickBudgetPreservesOverflow`）。
+      计划刻队列按“位置 + 方块/流体类型”作为去重键（对齐原版 ScheduledTick
+      type+pos）：同位置不同类型计划刻可共存，换方块后旧类型到期因类型不匹配
+      被丢弃；卸载区块仍清理计划刻。回归：
+      `TestC2ScheduledTickStaleBlockTypeIgnored`、
+      `TestC2ScheduledTicksOfDifferentBlockTypesCoexist`、
+      `TestC2FluidTickTypeMismatchIgnored`。
 - [x] 比较器读取物品展示框 `rotation`（0–7 → 1–8）、绊线与阳光传感器
 - [x] 漏斗与实体容器（箱子矿车/箱子船/漏斗矿车）：漏斗→矿车、矿车→漏斗
       传输与矿车库存持久化已接入。
@@ -919,11 +928,9 @@ B3 对齐后；全树种 **10,378**，树干 537、树叶 6,762、distance 1,718
 
 #### 2.2.1 世界生成与群系
 
-- [~] 按最新代码复跑纯地形、cave/cave_extra、远区内部与 forceload 边界：
-      2026-12-19 官方 1.21.11 隔离复跑纯地形 **16 / 6,291,456**、cave **16**、
-      cave+cave_extra **20**；远区内部保持 0，新参考 forceload 边界 **0**。
-      旧“纯地形 0”只对旧参考配置成立，当前以隔离复跑为准；详见
-      `VANILLA_DIFF.md`（原 `docs/WORLDGEN_AUDIT.md` 已删除）。
+- [x] 2026-12-22 官方 1.21.11 隔离复跑，纯地形与三组雕刻器各为
+      **0 / 6,291,456**，远区 forceload 窗口为 **0 / 1,572,864**。详见
+      [地形液体后处理](VANILLA_DIFF.md#地形液体后处理)。
 - [~] 远区 forceload 边界：历史 `1,239 / 1,572,864` 在 2026-12-19 新生成的
   4×4 窄窗口与 12×12 扩圈参考上均未复现（`-halo 0/1/3` 均为 **0**）；旧快照
   中具体成因仍未确认，保留为历史记录，不再作为当前阻塞。
@@ -939,11 +946,10 @@ B3 对齐后；全树种 **10,378**，树干 537、树叶 6,762、distance 1,718
       `NewSession` 未复制过滤器，导致 `-feature-filter` 只过滤中心区块、
       邻域仍写回未过滤地物；修复后单地物官方参考可复现。
 - [~] 村庄 16 区块（官方 1.21.11 隔离包，seed 4321，区块 -136..-133 ×
-      73..76，`-features=false -carvers=false -structures=true`）：2026-12-19
-      复跑 **13 / 1,572,864**；174 个片段的模板名、位置、BB 尺寸、rotation
+      73..76，`-features=false -carvers=false -ore-veins=false -structures=true`）：2026-12-21
+      复跑 **2 / 1,572,864**。174 个片段的模板名、位置、BB 尺寸、rotation
       已与官方 NBT 全量一致（`TestVillageJigsawMatchesVanillaAllPieces`）。
-      剩余 13 处是 FeaturePool oak 下 dirt/grass、`pile_hay` 和 flower 的
-      随机流顺序，不再是旧文档所称的“gmcs 仅 20 片段/overlapsAny 拒绝”。
+      剩余 2 处均涉及 `flower_plain`，其中一处跨区块。
 - [x] 地物家族 golden：`TestFeatureFamilyGolden` 覆盖 53 个已接入
       configured_feature 家族，固定地形/种子/位置与写入摘要；这是回归
       golden，不替代官方逐方块参考。当前固定地形下 4 个家族（block_column、
@@ -1047,28 +1053,60 @@ B3 对齐后；全树种 **10,378**，树干 537、树叶 6,762、distance 1,718
       `block_waterlogged_generated.go` 用全量 bitset 与 dry/wet 配对表识别
       10,488 个含水状态；水中放置任意 waterloggable 方块保留
       waterlogged=true，破坏含水方块恢复水源。
-- [~] 计划刻优先级与同 tick 结算顺序：红石已有火把/二极管优先级与稳定
+- [x] 计划刻优先级与同 tick 结算顺序：红石已有火把/二极管优先级与稳定
       排序；流体计划刻按 `fluidOrder/fluidSeq` 稳定结算；跨类型顺序与优先级
       已有回归测试（`TestC2ScheduledTickPriorityOverridesSubOrder`/
-      `TestC2BlockTicksSettleBeforeFluidTicks`），完整预算上限等边角仍待。
+      `TestC2BlockTicksSettleBeforeFluidTicks`），方块与流体各自的
+      65536/tick 预算及溢出保留已由 `TestC2BlockTickBudgetPreservesOverflow`/
+      `TestC2FluidTickBudgetPreservesOverflow` 覆盖；计划刻键包含类型名，
+      同位置不同类型可共存、换方块后旧类型丢弃（`TestC2ScheduledTickStaleBlockTypeIgnored`、
+      `TestC2ScheduledTicksOfDifferentBlockTypesCoexist`、`TestC2FluidTickTypeMismatchIgnored`）。
 - [x] 漏斗与实体容器（漏斗矿车/箱子矿车/箱子船）。
 - [~] 落方块：沙/红沙/砂砾/混凝土粉末/铁砧/龙蛋在放置到空中或上方方块被破坏时会转成
-      `falling_block` 实体并落地/入水结算；已持久化方块/位置/速度/年龄、加入实体跟踪，
-      支撑移除时沿同列向上传播；空气方块更新统一触发上方重力方块；铁砧伤害与画实体仍待。
+      `falling_block` 实体并落地/入水结算；已持久化方块/位置/速度/年龄/受伤参数、加入实体跟踪，
+      支撑移除时沿同列向上传播；空气方块更新统一触发上方重力方块。铁砧落地伤害与
+      概率损坏（anvil→chipped→damaged→破碎不掉落，保留 facing）已接入并覆盖
+      `TestFallingAnvilDegradeChanceFormula`、`TestFallingAnvilDegradeStatePreservesFacing`；
+      坠落石钟乳（按锥体长度设置 hurtEntities）与画实体交互仍待补齐验证。
 - [x] 铜氧化家族：蜜脾打蜡、斧头除蜡/刮氧化、音效与随机氧化：
       随机刻登记已加载/玩家放置的铜方块，按 ChangeOverTimeBlock 的
       3/4096 选中、0.05688889 基础概率与 4 格邻域比例推进；保留台阶/半砖
       朝向、含水等属性，氧化到 oxidized 后注销。回归测试见
       `TestCopperOxidationNames`、`TestCopperApplyOxidationPreservesProperties`。
-- [~] 花盆放入/取出与掉落、蜡烛叠加/点燃/掉落已实现；蘑菇、可可豆、
-      甘蔗、竹子、海龟蛋、滴水石锥等碰撞边界仍待。
+- [x] 花盆放入/取出与掉落、蜡烛叠加/点燃/掉落已实现；末地烛、滴水石锥、
+      大滴水叶全状态碰撞形状按 1.21.11 反编译补齐（`TestShapeAllStatesEndRodDripstoneBigDripleaf`），
+      修复石笋/石钟乳与末地烛非默认状态无碰撞或截面错误；蘑菇、可可豆、
+      甘蔗、竹子沿用原版 noCollission（仅形状判定不参与碰撞）。
 - [~] 甘蔗：支撑/邻水放置校验、随机刻 age 增长、三格高度限制、骨粉
       追加顶格、同层水源被移除后的整列掉落（`TestSugarCaneLosesWater`）
       已接入；掉落表/客户端视觉仍待。
 - [~] 脚手架：下方完整支撑/下方脚手架/水平相邻脚手架放置校验、放置时
   `distance`/`bottom`/`waterlogged` 计算、放置后邻居距离传播，以及支撑
   被移除后的整链掉落已完成；`minecraft:climbable` 标签下的持续上升与
-  支撑移除均有回归测试。大滴水叶、洞穴藤蔓等特殊交互仍待完成。
+  支撑移除均有回归测试。洞穴藤蔓（上方同族/完整底面支撑）与大滴水叶/茎
+  （下方 big_dripleaf/big_dripleaf_stem/big_dripleaf_placeable，茎另需上方
+  茎/叶片）的支撑移除链已按反编译补齐（`TestCaveVinesDropWhenCeilingRemoved`、
+  `TestCaveVinesKeepWhenSturdySlabAbove`、`TestBigDripleafChainDropsWhenGroundRemoved`、
+  `TestBigDripleafStemsDropWhenLeafRemoved`）。滴水石锥支撑判定与坠落石钟乳也已接入：
+  石笋支撑失效 1 tick 后破坏掉落，石钟乳支撑失效 2 tick 后转 falling_block（tip 带
+  hurtEntities），落地 canSurvive 失败则掉落物品（`TestPointedDripstoneStalagmiteDropsWhenSupportRemoved`、
+  `TestPointedDripstoneStalactiteFallsWhenSupportRemoved`、`TestFallingStalactiteDamageUsesHurtFields`）。
+  滴水石锥厚度重算（tip/frustum/middle/base/tip_merge）、随机刻生长/合并、放置
+  朝向与水中 waterlogged、高速弹射物破坏也已按反编译接入；回归：
+  `TestPointedDripstoneThicknessCalculation`、`TestPointedDripstoneThicknessUpdatesOnNeighborChange`、
+  `TestPointedDripstoneGrowthMergesAndGrows`、`TestPointedDripstonePlacementStateAndWaterlogged`、
+  `TestPointedDripstoneBrokenByFastProjectile`；真实客户端视觉仍待。
+- [x] 大滴水叶多阶段倾斜与骨粉：none → unstable(10t) → partial(10t) → full(100t) → none，
+  红石信号立即复位，骨粉把叶转为茎并在上方长出新叶，放置保留 facing/waterlogged；
+  回归：`TestBigDripleafTiltsAfterStandingTicks`、`TestBigDripleafRedstoneSignalResetsTilt`、
+  `TestBigDripleafBoneMealExtendsUpward`；真实客户端倾斜动画/视觉仍待。
+- [x] 容器方块实体重启矩阵：新增 `TestContainerBlockEntitiesPersistAcrossReopen`
+  覆盖保存→关闭世界→重开后箱子、熔炉、酿造台、营火、堆肥桶 level7 计时、
+  漏斗内容/冷却与重开后继续搬运。
+- [~] 炼药锅滴水：已改为原版两阶段（found cauldron 后广播 1504 并调度
+  50 + (tipY - cauldronY) tick 的炼药锅方块计划刻，到期重新验证锥尖/水源后
+  增加水位；满锅仍调度但不改状态）。回归：`TestFillCauldronFromDripstoneRaisesLevel`、
+  `TestCauldronDripRevalidatesAtScheduledTick`；真实客户端粒子/音效仍未验证。
 - [x] 装饰罐 `pot_decorations`（旧称 `pottery_patterns`）组件：合成、放置、
       破坏掉落与区块存档 v18 已接入。
 - [~] 方块实体/物品组件持久化：自定义名、耐久、铁砧惩罚、附魔、纹饰、药水与
@@ -1121,7 +1159,10 @@ B3 对齐后；全树种 **10,378**，树干 537、树叶 6,762、distance 1,718
 - [x] 画（`painting`）与物品展示框：画放置/攻击/持久化已有测试；普通
       与发光展示框使用独立实体类型，支持旋转、内容物、攻击掉落和
       entities.json 持久化（`TestGlowItemFramePlacementAndDrop`、
-      `TestItemFramePersistence`）。
+      `TestItemFramePersistence`）；展示框已补支撑/占位复核与爆炸批量摧毁后的
+      画/展示框刷新（`TestItemFrameDropsWhenSupportRemoved`、
+      `TestItemFrameDropsWhenSpaceOccupied`、`TestItemFramePlacementRejectsNonSolidSupport`、
+      `TestExplosionRemovesPaintingsAndFramesWithSupport`）。
 - [~] 钓鱼浮标（`fishing_bobber`）与钓鱼战利品：抛竿/收杆、浮标落水、
       100–599 tick 等待、20–80 tick 靠近与 20–40 tick 咬钩窗口、
       鱼/垃圾/宝藏三类战利品（原版 85/10/5 quality 权重）、经验球、
@@ -1275,8 +1316,8 @@ B3 对齐后；全树种 **10,378**，树干 537、树叶 6,762、distance 1,718
    完整森林仍需处理 selector 与跨区块 feature 合并顺序。
 4. [x] 实现 `Beardifier.ground_level_delta`，用村庄参考验证残差方向；
    `bounds` 先并集后外扩 24 格，核函数按官方 `float[]` 舍入；
-   历史 1,735 已由隔离参考 **13 / 1,572,864**（2026-12-19，174 片段布局
-   全量一致）替代；启用 Beardifier 时 13，关闭时 8,607。
+   2026-12-21 复跑村庄隔离参考，开启 Beardifier 为 **2 / 1,572,864**，关闭为
+   **8,597 / 1,572,864**。174 片段布局全量一致。
 5. [~] 整理 forceload 边界 1,239 差异：2026-12-19 新参考为 0；保留旧快照
    成因记录，不作为当前阻塞。
 6. [x] 骑马最小闭环：鞍、乘客、移动、下马、持久化。
@@ -2018,7 +2059,7 @@ B3 对齐后；全树种 **10,378**，树干 537、树叶 6,762、distance 1,718
 
 | 领域 | 当前结论 |
 | --- | --- |
-| 世界生成 | 纯地形/雕刻器当前隔离复跑 16/20；森林 4×4 7,165、村庄隔离 13；新参考远区 forceload 边界 0（历史 1,239 未复现）；128×128 参考已完成（16,384 区块、0 缺失），全量差异 1.2239%，不能标记为全部完成 |
+| 世界生成 | 纯地形与三组雕刻器当前隔离复跑均为 0。森林 4×4 树方块仍有差异，村庄隔离残差为 2。远区 forceload 边界为 0。128×128 全量历史参考差异为 1.2239%。 |
 | 群系 | 65/65 有参数/地物运行时，但全部 `[~]`；逐群系地表/气候/生成表/客户端视觉未完成 |
 | 地物 | 204/204 有运行时（旧口径 `[x]` 172、`[~]` 32、`[ ]` 0）；2026-12-10 严格审计 executed 22 / approximate 48 / unverified 134；32 个近似项未逐方块对齐 |
 | 结构 | 34/34 有生成路径；2026-12-10 起生产默认放置（此前 `structuresEnabled` 默认 false）；仍无逐方块参考验收 |
@@ -2050,10 +2091,9 @@ B3 对齐后；全树种 **10,378**，树干 537、树叶 6,762、distance 1,718
 
 ### 3.3 C2：世界生成
 
-- 2026-12-19 隔离复跑：主世界纯地形 **16 / 6,291,456**（含水层边界
-  water→air）、cave **16**、cave+cave_extra **20**；主世界密度探针 8×8
-  `0 / 6,291,456`；下界基础地形 8×8 `0 / 2,097,152`；末地基础地形与
-  完整地物+结构 8×8 `0 / 2,097,152`。历史“纯地形 0”只对旧参考配置成立。
+- 2026-12-22 主世界隔离复跑，纯地形与三组雕刻器均为 **0 / 6,291,456**。
+  历史主世界密度探针 8×8 为 `0 / 6,291,456`，下界基础地形、末地基础地形和末地
+  完整地物+结构各自的 8×8 参考为 `0 / 2,097,152`。
   主世界“基础地形 5,195”是含 `-ore-veins=true` 的旧记录，按
   `-ore-veins=false` 复跑为 0，差异不是含水层。
 - 下界完整地物+结构 8×8 为 `399,359 / 2,097,152`；主世界完整 8×8 为
@@ -2061,7 +2101,7 @@ B3 对齐后；全树种 **10,378**，树干 537、树叶 6,762、distance 1,718
   这些不能标记为完成。
   阶段 5 尚未完全对齐：森林 4×4 橡木/白桦原木+树叶 **7,165 / 1,572,864**
   （2026-12-19 B3；全树种 10,378；历史 2026-12-11 全方块 21,505 为旧快照），
-  村庄 16 区块隔离参考 **13 / 1,572,864**（174 片段布局全量对齐），新参考
+  村庄 16 区块隔离参考 **2 / 1,572,864**（174 片段布局全量对齐），新参考
   forceload 边界 **0 / 1,572,864**（历史 1,239 未复现）。这些数字不能标记
   为完成；详见 `docs/VANILLA_DIFF.md`。
 - 文档历史中的森林 4 区块窗口 **5,394 / 393,216** 来自已删除的旧参考，
@@ -2094,9 +2134,10 @@ B3 对齐后；全树种 **10,378**，树干 537、树叶 6,762、distance 1,718
   （作为水源参与水位重算/流向/推动）；流体顶面/水位与流动衰减有回归测试，
   真实客户端水面视觉仍待验证。
 - 床已同步 occupied 与实体 Pose 元数据，但完整躺床位置/朝向仍由客户端本地
-  交互表现；花盆/蜡烛/漏斗/堆肥桶/铁砧/砂轮/海龟蛋/滴水石锥/末地烛已按
-  原版常量精确化，蘑菇/可可豆/甘蔗/竹子仍按无碰撞近似；楼梯转角与门铰链侧
-  仍是约定实现，待真实客户端验证。
+  交互表现；花盆/蜡烛/漏斗/堆肥桶/铁砧/砂轮/海龟蛋/末地烛/滴水石锥全部状态、
+  大滴水叶全部状态已按原版常量精确化；蘑菇/可可豆/甘蔗/竹子沿用原版
+  noCollission（无碰撞，仍有形状判定）；楼梯转角与门铰链侧仍是约定实现，
+  待真实客户端验证。
 - 马/狼/羊驼专用 body 装备槽已接入 Set Equipment（马铠/狼铠/羊驼地毯）；
   挽具与完整骑乘装备渲染仍待；猪鞍与马/骆驼基础骑乘已接入；
   物品自定义名/耐久/铁砧惩罚/附魔之外的组件不随槽位完整同步。
@@ -2112,8 +2153,14 @@ B3 对齐后；全树种 **10,378**，树干 537、树叶 6,762、distance 1,718
   `TestSugarCaneLosesWater`），脚手架已有整链掉落；甘蔗已覆盖同层水源
   移除，可可豆/睡莲已按附着方向/下方方块掉落，西瓜/南瓜附着茎会随果实
   移除恢复；藤蔓按面更新支撑（`TestVineFacesUpdateWithSupport`），
-  垂滴叶等多面附着方块仍未覆盖。
-  计划刻优先级为近似实现（未逐项对拍）；比较器已读取物品展示框精确 rotation；
+  洞穴藤蔓与大滴水叶/茎的上下支撑链已按反编译补齐
+  （`TestCaveVinesDropWhenCeilingRemoved`、`TestBigDripleafChainDropsWhenGroundRemoved`、
+  `TestBigDripleafStemsDropWhenLeafRemoved`）；滴水石锥支撑/坠落石钟乳已接入
+  （`TestPointedDripstoneStalagmiteDropsWhenSupportRemoved`、
+  `TestPointedDripstoneStalactiteFallsWhenSupportRemoved`）；铁砧落地概率损坏已接入
+  （`TestFallingAnvilDegradeChanceFormula`）。
+  计划刻优先级、65536/tick 预算与按类型键共存/旧类型丢弃已按反编译对齐；
+  比较器已读取物品展示框精确 rotation；
   阳光传感器与绊线电源已接入；
   压力板不参与漏斗/发射器读取容器。
 - 细雪与喷溅水瓶会熄灭实体着火；含水方块不参与燃烧；环境效果只覆盖
@@ -2133,8 +2180,10 @@ B3 对齐后；全树种 **10,378**，树干 537、树叶 6,762、distance 1,718
   烈焰人/岩浆怪/猪灵/疣猪兽/僵尸疣猪兽/猪灵蛮兵/凋灵骷髅与炽足兽；
   下界要塞新增程序化主桥/房间/刷怪笼/下界疣/战利品箱生成器，下界化石使用
   官方模板；堡垒遗迹依赖通用 jigsaw，尚未逐结构验证。
-- 多数特殊 AI 仍是简化版（监守者、旋风人、唤魔者、劫掠兽、猪灵、凋灵、
-  末影龙等）；生物效果中的跳跃提升/水下呼吸对 AI 的影响仍不完整。
+- 特殊 AI 已完成 D4 服务端逐行为对拍（见 docs/AI.md 矩阵），但部分细节
+  仍为近似：末影龙火球/盘旋路径、唤魔者尖牙相对原版实体生命周期、羊驼/
+  雪傀儡导航代价与完整路径层；生物效果中的跳跃提升/水下呼吸对 AI 的影响
+  仍不完整。真实客户端视觉/音效未验证。
 - 生物专用装备槽（马铠/狼铠/挽具）已接入；玩家实体同步范围 64/80 格的
   完整动态元数据仍待逐项验证。
   主手、吸收生命/分数的基础元数据已在加入时发送，吸收值变化的完整动态

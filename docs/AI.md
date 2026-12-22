@@ -32,10 +32,25 @@
 
 ### D4 复杂 AI 定向对拍
 
-- Warden：`TestD4WardenSonicBoomIgnoresWall` 验证穿墙声波；既有振动/愤怒
-  与蓄力/冷却测试见 `f22`、`entities_warden_sonic_test.go`。
+- Warden：`TestD4WardenSonicBoomIgnoresWall` 验证穿墙声波，
+  `TestD4WardenSonicBoomAppliesKnockback` 验证命中后按方向单位向量施加
+  `2.5/0.5` 击退；既有振动/愤怒与蓄力/冷却测试见 `f22`、
+  `entities_warden_sonic_test.go`。
 - Breeze：`TestD4BreezeCloseRangeLeap` 验证贴脸跳跃后撤（冷却 40、Y+1.5）；
-  风弹/击退见 `entities_breeze_test.go`。客户端风弹动画/天气交互未验证。
+  风弹/直接命中见 `entities_breeze_test.go`；
+  `TestD4BreezeWindChargeBurstKnocksBackNearbyPlayer` 验证命中点半径 3.0 的
+  范围击退（只击退不造成范围伤害）与音效/粒子包。客户端风弹动画/天气交互未验证。
+- 女巫：自饮与远程虚弱分支改用真实 `nextFloat()` 24-bit 阈值比较；迅捷自饮
+  在目标 `distanceToSqr > 121` 时触发（已有 `f21` 回归）。
+- 幻术师：在镜像/失明法术之外补 `BowAttackGoal(1.0, 20, 15.0f)`，射速 1.6、
+  基础伤害 2，施法期间停止射击；`TestD4IllusionerBowAttackGoal` 覆盖。
+- 劫掠兽：按原版 `blockedByItem`/`attackTick=10`/`stunnedTick=40`/
+  `roarTick=20`（降到 10 时执行）状态机实现近战被盾牌格挡后的 50% 眩晕、
+  否则强击退，以及受击盒 `inflate(4.0)` 的 6 点咆哮与击退；
+  `TestD4RavagerBlockedByShieldTriggersStunAndRoar`、`f29`/`f46` 覆盖。
+- SnowGolem/Llama：移除 legacy switch fallthrough（不再误走 Warden/Vex/Bee
+  分支）；按原版 `RangedAttackGoal` 使用 10 格/20 tick 与 20 格/40 tick，
+  超出射程/无视线时地面寻路；`TestD4SnowGolemAndLlamaRangedAttackGoal`。
 - 鱼群：`fishIdleTick` 接入 `FollowFlockLeaderGoal` 版聚合（8 格、容量
   Cod/TropicalFish=4、Salmon=5、11 格解除、5 tick 重新寻路、领队 1/200 清理）；
   Salmon 生成权重 30/50/15 并同步 `DATA_TYPE`（索引 17，VarInt）；测试
@@ -360,8 +375,9 @@ attacker > retained > nearest，zombie/skeleton/spider/creeper/neutral 等统一
 ## 特殊 AI 摘要
 
 - 苦力怕：6 格内猫/豹猫触发远离；已点燃的引信不因猫而取消（速度/音效未逐帧对拍）。
-- 女巫：自饮水肺/抗火/治疗；远程按目标生命、已有中毒/缓慢/虚弱和距离选药水；
-  `nextFloat()<0.25` 用 `nextInt(100)<25` 近似，目标距离 >11 的迅捷自饮未实现。
+- 女巫：自饮水肺/抗火/治疗/迅捷；远程按目标生命、已有中毒/缓慢/虚弱和
+  水平距离选药水；所有阈值使用原版 `nextFloat()` 比较（含虚弱 0.25 与
+  迅捷 `distanceToSqr>121` 分支）。
 - 监守者：声波/近战、愤怒累积与附近黑暗脉冲。
 - 僵尸家族：村民/流浪商人/傀儡目标、16 格群体仇恨（远处 50% 概率）、
   半血凋灵召唤凋灵骷髅。
@@ -374,11 +390,13 @@ attacker > retained > nearest，zombie/skeleton/spider/creeper/neutral 等统一
   1.2–1.7、垂直 0.4–0.6，约为普通近战击退的两倍），随后进入约 100 tick
   冷却；冷却内或已经贴身时走普通近战。原版 RamAttackGoal 状态机、低头动画
   与冲撞音效未建模，距离/伤害/冷却均为近似值。
-- 熊猫：主基因元数据（20）、metadata 22 翻滚标志、lazy/playful 速度、
-  weak 伤害、aggressive 主动索敌；隐藏基因/坐下/打喷嚏仍待。
+- 熊猫：主/隐藏基因、元数据 20/22、翻滚/坐下/仰卧/进食/喷嚏与礼物表、
+  lazy/playful 速度、weak 伤害、aggressive 主动索敌均已接入。
 - 旋风人：风弹远程、玩家贴脸时跳跃后撤。
 - 唤魔者：尖牙近似 + 10 秒恼鬼召唤冷却；召唤的恼鬼有 60 秒寿命并持久化。
-- 劫掠兽：近距离咆哮伤害与击退。
+- 幻术师：镜像隐身/失明法术 + 15 格弓箭射击（施法期间停止射击）。
+- 劫掠兽：盾牌格挡近战 50% 眩晕 40 tick 后经 20 tick 咆哮窗口（第 10
+  tick）对 4 格受击盒内非灾厄活体造成 6 点伤害并击退。
 - 凋灵：半血召唤 3 只凋灵骷髅、阶段伤害倍率、每 20 tick 破坏周围
   低抗性方块（保留黑曜石/基岩等）。
 - 末影龙：水晶治疗、环绕/俯冲/栖息与火球路径仍为近似。
@@ -432,5 +450,5 @@ go test -race ./...（2026-12-06）
 ```
 
 未完成：真实 Minecraft 客户端视觉/音效验证（当前执行环境禁止启动游戏客户端）、
-完整目标选择器优先级矩阵、全特殊生物逐项对拍；Allay 速度/寻路参数、苦力怕
-躲避速度与女巫药水随机数尚未逐项对拍。
+完整目标选择器优先级矩阵、全特殊生物逐项对拍；Allay 速度/寻路参数与苦力怕
+躲避速度尚未逐帧对拍。女巫随机数已改为真实 `nextFloat()` 阈值比较。
