@@ -20,15 +20,19 @@ import (
 func (s *Server) setCommandExtraEntityField(entity commandEntity, key, value, action string) (bool, error) {
 	switch key {
 	case "fire", "fireticks":
-		if entity.kind != commandEntityMob || entity.mob == nil {
-			return true, fmt.Errorf("该实体没有 Fire 字段")
-		}
 		if action != "set" {
 			return true, fmt.Errorf("Fire 只支持 set 操作")
 		}
 		parsed, err := parseCommandInt32(value)
 		if err != nil || parsed < -1 || parsed > 32767 {
 			return true, fmt.Errorf("Fire 无效：%s", value)
+		}
+		if entity.kind == commandEntityPlayer && entity.player != nil {
+			entity.player.fireTicks.Store(parsed)
+			return true, nil
+		}
+		if entity.kind != commandEntityMob || entity.mob == nil {
+			return true, fmt.Errorf("该实体没有 Fire 字段")
 		}
 		s.entityMu.Lock()
 		m := s.mobs[entity.id]
@@ -39,16 +43,44 @@ func (s *Server) setCommandExtraEntityField(entity commandEntity, key, value, ac
 		m.FireTicks = int(parsed)
 		s.entityMu.Unlock()
 		return true, nil
-	case "portalcooldown":
-		if entity.kind != commandEntityMob || entity.mob == nil {
-			return true, fmt.Errorf("该实体没有 PortalCooldown 字段")
+	case "air":
+		if action != "set" {
+			return true, fmt.Errorf("Air 只支持 set 操作")
 		}
+		parsed, err := parseCommandInt32(value)
+		if err != nil || parsed < -32768 || parsed > 32767 {
+			return true, fmt.Errorf("Air 无效：%s", value)
+		}
+		if entity.kind == commandEntityPlayer && entity.player != nil {
+			entity.player.air.Store(parsed)
+			return true, nil
+		}
+		if entity.kind != commandEntityMob || entity.mob == nil {
+			return true, fmt.Errorf("该实体没有 Air 字段")
+		}
+		s.entityMu.Lock()
+		m := s.mobs[entity.id]
+		if m == nil || m != entity.mob {
+			s.entityMu.Unlock()
+			return true, fmt.Errorf("实体已不存在")
+		}
+		m.AirTicks = int(parsed)
+		s.entityMu.Unlock()
+		return true, nil
+	case "portalcooldown":
 		if action != "set" {
 			return true, fmt.Errorf("PortalCooldown 只支持 set 操作")
 		}
 		parsed, err := parseCommandInt32(value)
 		if err != nil || parsed < 0 {
 			return true, fmt.Errorf("PortalCooldown 无效：%s", value)
+		}
+		if entity.kind == commandEntityPlayer && entity.player != nil {
+			entity.player.portalCooldown.Store(parsed)
+			return true, nil
+		}
+		if entity.kind != commandEntityMob || entity.mob == nil {
+			return true, fmt.Errorf("该实体没有 PortalCooldown 字段")
 		}
 		s.entityMu.Lock()
 		m := s.mobs[entity.id]
@@ -60,15 +92,19 @@ func (s *Server) setCommandExtraEntityField(entity commandEntity, key, value, ac
 		s.entityMu.Unlock()
 		return true, nil
 	case "ticksfrozen":
-		if entity.kind != commandEntityMob || entity.mob == nil {
-			return true, fmt.Errorf("该实体没有 TicksFrozen 字段")
-		}
 		if action != "set" {
 			return true, fmt.Errorf("TicksFrozen 只支持 set 操作")
 		}
 		parsed, err := parseCommandInt32(value)
 		if err != nil || parsed < 0 || parsed > mobFreezeTicksRequired {
 			return true, fmt.Errorf("TicksFrozen 无效：%s", value)
+		}
+		if entity.kind == commandEntityPlayer && entity.player != nil {
+			entity.player.ticksFrozen.Store(parsed)
+			return true, nil
+		}
+		if entity.kind != commandEntityMob || entity.mob == nil {
+			return true, fmt.Errorf("该实体没有 TicksFrozen 字段")
 		}
 		s.entityMu.Lock()
 		m := s.mobs[entity.id]

@@ -212,7 +212,7 @@ const (
 	// v15 追加槽位原始数据组件，v16 追加讲台页码，v17 追加蜂箱蜜蜂，v18 追加装饰罐图案，
 	// v19 追加营火 4 槽烹饪进度/总时长，v20 追加雕纹书架最后交互槽位，
 	// v21 追加试炼刷怪笼/宝库运行时状态。
-	chunkVersion = 21
+	chunkVersion = 22
 	// maxChunkPayload 是解压后区块负载的大小上限（防压缩炸弹）。
 	maxChunkPayload = 1 << 20
 	// maxStoredNameLength 是容器槽位自定义名称的存储长度上限（协议字符串上限）。
@@ -616,6 +616,7 @@ func encodeChunkPayload(chunk *Chunk) []byte {
 		size += 5                                     // 雕纹书架最后交互槽位（v20）
 		size += 21 + len(entity.TrialSpawnerMobIDs)*5 // 试炼刷怪笼运行时状态（v21）
 		size += 27 + len(entity.VaultRewarded)*16     // 宝库运行时状态（v21）
+		size += len(entity.Command) + 12              // 命令方块字段（v22）
 		for _, line := range entity.FrontText {
 			size += len(line) + 2
 		}
@@ -809,6 +810,21 @@ func writeBlockEntities(dst []byte, offset int, chunk *Chunk) int {
 		for _, id := range rewarded {
 			offset += copy(dst[offset:], id[:])
 		}
+		// 命令方块字段（v22）。
+		offset += binary.PutUvarint(dst[offset:], uint64(len(entity.Command)))
+		offset += copy(dst[offset:], entity.Command)
+		offset += binary.PutUvarint(dst[offset:], uint64(uint32(entity.SuccessCount)))
+		commandFlags := uint64(0)
+		if entity.TrackOutput {
+			commandFlags |= 1
+		}
+		if entity.CommandBlockPowered {
+			commandFlags |= 2
+		}
+		if entity.CommandBlockAuto {
+			commandFlags |= 4
+		}
+		offset += binary.PutUvarint(dst[offset:], commandFlags)
 	}
 	return offset
 }

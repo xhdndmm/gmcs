@@ -575,35 +575,13 @@ func (r *Router) applyFeatureRef(chunk *GeneratedChunk, world *featureWorld, ran
 	}
 	if len(ref.inline) == 0 {
 		if nested, ok := r.features.placed[ref.name]; ok {
-			positions := []featurePosition{{x: x, y: y, z: z}}
-			modifiers := append(append([]placementModifier{}, nested.placements...), ref.placements...)
-			for _, modifier := range modifiers {
-				if !modifier.supported {
-					return
-				}
-				switch modifier.kind {
-				case "minecraft:block_predicate_filter":
-					filtered := positions[:0]
-					for _, position := range positions {
-						if r.blockPredicateMatchesAt(chunk, world, modifier.predicate, position.x, position.y, position.z) {
-							filtered = append(filtered, position)
-						}
-					}
-					positions = filtered
-				case "minecraft:heightmap":
-					for i := range positions {
-						positions[i].y = chunkHeightmap(chunk, positions[i].x, positions[i].z, modifier.heightmap) + 1
-					}
-				case "minecraft:surface_water_depth_filter", "minecraft:biome":
-				default:
-					return
-				}
-			}
-			for _, position := range positions {
-				if position.y >= chunk.MinY && position.y < chunk.MinY+chunk.Height {
-					r.placePlacedFeatureAt(chunk, world, random, nested, position)
-				}
-			}
+			// 1.21.11 的部分选择器条目直接引用 placed_feature（例如
+			// trees_grove 的 pine_on_snow/spruce_on_snow）。此时必须完整执行
+			// 该 placed_feature 的 placement 链，不能只保留 predicate/heightmap，
+			// 否则嵌套条目的 count/in_square/height_range 会让整棵树静默丢失。
+			combined := nested
+			combined.placements = append(append([]placementModifier{}, nested.placements...), ref.placements...)
+			r.applyPlacedFeatureFrom(chunk, world, random, combined, nil, featurePosition{x: x, y: y, z: z})
 			return
 		}
 	}

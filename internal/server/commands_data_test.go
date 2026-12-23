@@ -609,8 +609,13 @@ func TestDataNestedEntityInventoryMutation(t *testing.T) {
 	}
 	buffer.Reset()
 	instance.handleCommand(player, `/data modify entity @s foo.bar set 1`)
-	if output := sessionOutputText(t, buffer.Bytes()); !strings.Contains(output, "暂不支持") {
-		t.Fatalf("unknown entity nested path should be rejected: %q", output)
+	if output := sessionOutputText(t, buffer.Bytes()); !strings.Contains(output, "已修改") {
+		t.Fatalf("custom entity nested path should succeed: %q", output)
+	}
+	buffer.Reset()
+	instance.handleCommand(player, `/data get entity @s foo.bar`)
+	if output := sessionOutputText(t, buffer.Bytes()); !strings.Contains(output, "1") {
+		t.Fatalf("custom entity nested path get = %q", output)
 	}
 
 	zombie := instance.addMob(world.DimensionOverworld, mobZombie, 4.5, 100, 0.5)

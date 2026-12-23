@@ -247,6 +247,7 @@ func (s *Server) mirrorVanillaLevelDat(state levelState) error {
 		return err
 	}
 	data["DataVersion"] = vanillaDataVersion
+	data["WorldGenSettings"] = mergeVanillaWorldGenSettings(data["WorldGenSettings"], s.config.WorldSeed)
 	if _, ok := data["LevelName"].(string); !ok || data["LevelName"] == "" {
 		data["LevelName"] = "world"
 	}
@@ -327,6 +328,110 @@ func (s *Server) mirrorVanillaLevelDat(state levelState) error {
 		return fmt.Errorf("重命名 %s：%w", path, err)
 	}
 	return nil
+}
+
+// mergeVanillaWorldGenSettings 生成完整的原版 WorldGenSettings 复合标签：
+// 保留已有 Data 中未识别字段，补齐三个维度及 noise generator 的必填字段。
+func mergeVanillaWorldGenSettings(existing any, seed int64) mcnbt.Compound {
+	out := mcnbt.Compound{}
+	if old, ok := nbtCompound(existing); ok {
+		for key, value := range old {
+			out[key] = value
+		}
+	}
+	out["seed"] = seed
+	if _, ok := nbtBool(out["bonus_chest"]); !ok {
+		out["bonus_chest"] = int8(0)
+	}
+	if _, ok := nbtBool(out["generate_features"]); !ok {
+		out["generate_features"] = int8(1)
+	}
+	existingDims, _ := nbtCompound(out["dimensions"])
+	dims := mcnbt.Compound{}
+	for key, value := range existingDims {
+		dims[key] = value
+	}
+	defaults := []struct {
+		key       string
+		dimType   string
+		settings  string
+		biomeType string
+		preset    string
+	}{
+		{"minecraft:overworld", "minecraft:overworld", "minecraft:overworld", "minecraft:multi_noise", "minecraft:overworld"},
+		{"minecraft:the_nether", "minecraft:the_nether", "minecraft:nether", "minecraft:multi_noise", "minecraft:nether"},
+		{"minecraft:the_end", "minecraft:the_end", "minecraft:end", "minecraft:the_end", ""},
+	}
+	for _, def := range defaults {
+		dim := mcnbt.Compound{}
+		if old, ok := nbtCompound(dims[def.key]); ok {
+			for key, value := range old {
+				dim[key] = value
+			}
+		}
+		if _, ok := dim["type"]; !ok {
+			dim["type"] = def.dimType
+		}
+		gen := mcnbt.Compound{}
+		if old, ok := nbtCompound(dim["generator"]); ok {
+			for key, value := range old {
+				gen[key] = value
+			}
+		}
+		if _, ok := gen["type"]; !ok {
+			gen["type"] = "minecraft:noise"
+		}
+		if _, ok := gen["settings"]; !ok {
+			gen["settings"] = def.settings
+		}
+		if _, ok := gen["seed"]; !ok {
+			gen["seed"] = seed
+		}
+		bio := mcnbt.Compound{}
+		if old, ok := nbtCompound(gen["biome_source"]); ok {
+			for key, value := range old {
+				bio[key] = value
+			}
+		}
+		if _, ok := bio["type"]; !ok {
+			bio["type"] = def.biomeType
+		}
+		if def.preset != "" {
+			if _, ok := bio["preset"]; !ok {
+				bio["preset"] = def.preset
+			}
+		} else if _, ok := bio["seed"]; !ok {
+			bio["seed"] = seed
+		}
+		gen["biome_source"] = bio
+		dim["generator"] = gen
+		dims[def.key] = dim
+	}
+	out["dimensions"] = dims
+	return out
+}
+
+// vanillaWorldGenSettingsSeed 读取 level.dat 中 WorldGenSettings.seed。
+func vanillaWorldGenSettingsSeed(data mcnbt.Compound) (int64, bool) {
+	settings, ok := nbtCompound(data["WorldGenSettings"])
+	if !ok {
+		return 0, false
+	}
+	return nbtInt64Value(settings["seed"])
+}
+
+// readVanillaWorldSeed 从原版 level.dat 读取世界种子，供 level.json 缺失时
+// 与配置种子对拍，避免静默在旧世界上换种生成区块。
+func readVanillaWorldSeed(worldDir string) (int64, bool, error) {
+	data, err := readVanillaLevelDat(worldDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return 0, false, nil
+		}
+		return 0, false, err
+	}
+	seed, ok := vanillaWorldGenSettingsSeed(data)
+	return seed, ok, nil
 }
 
 // scoreboard.dat 兼容层 ----------------------------------------------------

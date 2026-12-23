@@ -1,0 +1,577 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package server
+
+import (
+	"encoding/binary"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"gmcs/internal/config"
+	"gmcs/internal/mcnbt"
+	"gmcs/internal/registry"
+)
+
+// 原版 playerdata/<uuid>.dat 兼容层。
+//
+// 以 gmcs 的 players.json 为主存储；保存时把可表达的玩家字段镜像进原版
+// gzip NBT，读取时在 players.json 缺失/字段缺失时回退。写入会保留已有
+// dat 中未识别的字段（例如原版插件附加数据），gmcs 私有的数据组件放在
+// 每个物品的 gmcs_components 字段中，保证自身往返无损。
+
+const vanillaPlayerDataDir = "playerdata"
+
+func vanillaPlayerDatUUIDString(uuid [16]byte) string {
+	raw := hex.EncodeToString(uuid[:])
+	return raw[0:8] + "-" + raw[8:12] + "-" + raw[12:16] + "-" + raw[16:20] + "-" + raw[20:32]
+}
+
+func vanillaPlayerDatPath(worldDir string, uuid [16]byte) string {
+	return filepath.Join(worldDir, vanillaPlayerDataDir, vanillaPlayerDatUUIDString(uuid)+".dat")
+}
+
+func nbtFloat64(value any) (float64, bool) {
+	switch v := value.(type) {
+	case float64:
+		return v, true
+	case float32:
+		return float64(v), true
+	case int64:
+		return float64(v), true
+	case int32:
+		return float64(v), true
+	}
+	return 0, false
+}
+
+func nbtFloat32(value any) (float32, bool) {
+	if v, ok := nbtFloat64(value); ok {
+		return float32(v), true
+	}
+	return 0, false
+}
+
+func nbtBoolByte(value bool) int8 {
+	if value {
+		return 1
+	}
+	return 0
+}
+
+func nbtPosList(compound mcnbt.Compound, key string) ([3]float64, bool) {
+	var out [3]float64
+	list, ok := compound[key].([]any)
+	if !ok || len(list) < 3 {
+		if raw, ok := compound[key].([]float64); ok && len(raw) >= 3 {
+			return [3]float64{raw[0], raw[1], raw[2]}, true
+		}
+		return out, false
+	}
+	for i := 0; i < 3; i++ {
+		v, ok := nbtFloat64(list[i])
+		if !ok {
+			return out, false
+		}
+		out[i] = v
+	}
+	return out, true
+}
+
+func vanillaPlayerDatUUID(compound mcnbt.Compound) ([16]byte, bool) {
+	var uuid [16]byte
+	raw, ok := compound["UUID"].([]int32)
+	if !ok || len(raw) != 4 {
+		return uuid, false
+	}
+	for i, part := range raw {
+		binary.BigEndian.PutUint32(uuid[i*4:], uint32(part))
+	}
+	return uuid, true
+}
+
+func vanillaPlayerDatItemToNBT(stored playerItem) mcnbt.Compound {
+	out := mcnbt.Compound{
+		"Slot":  int8(stored.Slot),
+		"id":    stored.Item,
+		"count": max(int32(1), stored.Count),
+	}
+	components := mcnbt.Compound{}
+	if stored.Damage > 0 {
+		components["minecraft:damage"] = stored.Damage
+	}
+	if stored.RepairCost > 0 {
+		components["minecraft:repair_cost"] = stored.RepairCost
+	}
+	if stored.CustomName != "" {
+		components["minecraft:custom_name"] = stored.CustomName
+	}
+	if stored.Potion > 0 {
+		if name := vanillaPotionComponentName(stored.Potion - 1); name != "" {
+			components["minecraft:potion_contents"] = mcnbt.Compound{"potion": name}
+		}
+	}
+	if len(stored.Enchantments) > 0 {
+		enchantName := "minecraft:enchantments"
+		if itemID, err := registry.ItemID(stored.Item); err == nil && registry.HasStoredEnchantments(itemID) {
+			enchantName = "minecraft:stored_enchantments"
+		}
+		enchantCompound := mcnbt.Compound{}
+		for _, enchant := range stored.Enchantments {
+			if name, ok := registry.EnchantmentName(enchant.ID); ok {
+				enchantCompound[name] = enchant.Level
+			}
+		}
+		if len(enchantCompound) > 0 {
+			components[enchantName] = enchantCompound
+		}
+	}
+	if len(components) > 0 {
+		out["components"] = components
+	}
+	// gmcs 私有组件：完整保留原始数据组件、纹饰等扩展字段，保证自身往返无损。
+	private := mcnbt.Compound{}
+	if stored.Potion > 0 {
+		private["potion"] = stored.Potion
+	}
+	if stored.RepairCost > 0 {
+		private["repair_cost"] = stored.RepairCost
+	}
+	if stored.TrimPattern != "" {
+		private["trim_pattern"] = stored.TrimPattern
+	}
+	if stored.TrimMaterial != "" {
+		private["trim_material"] = stored.TrimMaterial
+	}
+	if len(stored.Components) > 0 {
+		rawComponents := make([]any, 0, len(stored.Components))
+		for _, component := range stored.Components {
+			rawComponents = append(rawComponents, mcnbt.Compound{
+				"id": component.ID, "data": component.Data,
+			})
+		}
+		private["components"] = rawComponents
+	}
+	if len(private) > 0 {
+		out["gmcs_components"] = private
+	}
+	return out
+}
+
+func vanillaPlayerDatItemFromNBT(compound mcnbt.Compound) (playerItem, bool) {
+	name, ok := nbtString(compound["id"])
+	if !ok || name == "" {
+		return playerItem{}, false
+	}
+	itemName := qualifyEntityName(name)
+	slot := int32(0)
+	if v, ok := nbtInt32Value(compound["Slot"]); ok {
+		slot = v
+	} else if v, ok := nbtInt32Value(compound["slot"]); ok {
+		slot = v
+	}
+	count := int32(1)
+	for _, key := range []string{"count", "Count"} {
+		if v, ok := nbtInt32Value(compound[key]); ok && v > 0 {
+			count = v
+			break
+		}
+	}
+	out := playerItem{Slot: int(slot), Item: itemName, Count: count}
+	if components, ok := nbtCompound(compound["components"]); ok {
+		if v, ok := nbtInt32Value(components["minecraft:damage"]); ok {
+			out.Damage = v
+		}
+		if v, ok := nbtInt32Value(components["minecraft:repair_cost"]); ok {
+			out.RepairCost = v
+		}
+		if v, ok := nbtString(components["minecraft:custom_name"]); ok {
+			out.CustomName = v
+		}
+		if potion, ok := nbtCompound(components["minecraft:potion_contents"]); ok {
+			if potionName, ok := nbtString(potion["potion"]); ok {
+				if id, ok := registry.PotionIDByName(potionName); ok {
+					out.Potion = id + 1
+				}
+			}
+		}
+		for _, key := range []string{"minecraft:enchantments", "minecraft:stored_enchantments"} {
+			if enchants, ok := nbtCompound(components[key]); ok {
+				for enchantName, rawLevel := range enchants {
+					level, ok := nbtInt32Value(rawLevel)
+					if !ok {
+						continue
+					}
+					if id, ok := registry.EnchantmentID(enchantName); ok {
+						out.Enchantments = append(out.Enchantments, storedEnchantment{ID: id, Level: level})
+					}
+				}
+			}
+		}
+	}
+	if private, ok := nbtCompound(compound["gmcs_components"]); ok {
+		if v, ok := nbtInt32Value(private["potion"]); ok {
+			out.Potion = v
+		}
+		if v, ok := nbtInt32Value(private["repair_cost"]); ok {
+			out.RepairCost = v
+		}
+		if v, ok := nbtString(private["trim_pattern"]); ok {
+			out.TrimPattern = v
+		}
+		if v, ok := nbtString(private["trim_material"]); ok {
+			out.TrimMaterial = v
+		}
+		if raw, ok := private["components"].([]any); ok {
+			for _, entry := range raw {
+				component, ok := nbtCompound(entry)
+				if !ok {
+					continue
+				}
+				id, idOK := nbtInt32Value(component["id"])
+				data, dataOK := component["data"].([]byte)
+				if idOK && dataOK {
+					out.Components = append(out.Components, storedComponent{ID: id, Data: append([]byte(nil), data...)})
+				}
+			}
+		}
+	}
+	sort.Slice(out.Enchantments, func(i, j int) bool { return out.Enchantments[i].ID < out.Enchantments[j].ID })
+	return out, true
+}
+
+func vanillaPlayerDatItemsToNBT(slots []playerItem) []any {
+	out := make([]any, 0, len(slots))
+	for _, slot := range slots {
+		if slot.Item == "" || slot.Count <= 0 {
+			continue
+		}
+		out = append(out, vanillaPlayerDatItemToNBT(slot))
+	}
+	return out
+}
+
+func vanillaPlayerDatItemsFromNBT(compound mcnbt.Compound, key string) []playerItem {
+	raw, ok := compound[key].([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]playerItem, 0, len(raw))
+	for _, entry := range raw {
+		itemCompound, ok := nbtCompound(entry)
+		if !ok {
+			continue
+		}
+		if stored, ok := vanillaPlayerDatItemFromNBT(itemCompound); ok {
+			out = append(out, stored)
+		}
+	}
+	return out
+}
+
+// vanillaPotionComponentName 把 0 基药水注册表 ID 映射回注册名，用于原版
+// potion_contents 的 NBT 表示。
+func vanillaPotionComponentName(id int32) string {
+	names := []string{
+		"water", "mundane", "thick", "awkward", "night_vision", "long_night_vision",
+		"invisibility", "long_invisibility", "leaping", "long_leaping", "strong_leaping",
+		"fire_resistance", "long_fire_resistance", "swiftness", "long_swiftness", "strong_swiftness",
+		"slowness", "long_slowness", "strong_slowness", "turtle_master", "long_turtle_master",
+		"strong_turtle_master", "water_breathing", "long_water_breathing", "healing", "strong_healing",
+		"harming", "strong_harming", "poison", "long_poison", "strong_poison", "regeneration",
+		"long_regeneration", "strong_regeneration", "strength", "long_strength", "strong_strength",
+		"weakness", "long_weakness", "luck", "slow_falling", "long_slow_falling", "wind_charged",
+		"weaving", "oozing", "infested",
+	}
+	if id < 0 || int(id) >= len(names) {
+		return ""
+	}
+	return "minecraft:" + names[id]
+}
+
+// writeVanillaPlayerDat 把一条玩家记录写入 playerdata/<uuid>.dat；保留已有文件
+// 中未识别字段。文件路径不存在时创建目录。
+func writeVanillaPlayerDat(worldDir string, record playerRecord) error {
+	uuid, err := parseVanillaPlayerDatUUID(record.UUID)
+	if err != nil {
+		return fmt.Errorf("无效的玩家 UUID %q：%w", record.UUID, err)
+	}
+	path := vanillaPlayerDatPath(worldDir, uuid)
+	var data mcnbt.Compound
+	if existing, readErr := readVanillaPlayerDatCompound(path); readErr == nil {
+		data = existing
+	} else if !errors.Is(readErr, os.ErrNotExist) {
+		return readErr
+	} else {
+		data = mcnbt.Compound{}
+	}
+	data["DataVersion"] = vanillaDataVersion
+	data["UUID"] = []int32{
+		int32(binary.BigEndian.Uint32(uuid[0:4])),
+		int32(binary.BigEndian.Uint32(uuid[4:8])),
+		int32(binary.BigEndian.Uint32(uuid[8:12])),
+		int32(binary.BigEndian.Uint32(uuid[12:16])),
+	}
+	data["Pos"] = []any{record.X, record.Y, record.Z}
+	data["Rotation"] = []any{record.Yaw, record.Pitch}
+	if record.Dimension != "" {
+		data["Dimension"] = qualifyEntityName(record.Dimension)
+	} else if _, ok := data["Dimension"]; !ok {
+		data["Dimension"] = "minecraft:overworld"
+	}
+	data["Health"] = record.Health
+	if record.Dead {
+		data["Health"] = float32(0)
+	}
+	data["foodLevel"] = record.Food
+	data["foodSaturationLevel"] = record.Saturation
+	data["foodExhaustionLevel"] = record.Exhaustion
+	data["foodTickTimer"] = record.FoodTimer
+	data["XpTotal"] = record.Experience
+	data["SelectedItemSlot"] = record.SelectedSlot
+	if mode, ok := config.GameModeID(record.GameMode); ok {
+		data["playerGameType"] = int32(mode)
+	}
+	air := int32(300)
+	if record.Air != nil {
+		air = *record.Air
+	}
+	data["Air"] = int16(air)
+	data["Fire"] = int16(record.FireTicks)
+	data["TicksFrozen"] = record.TicksFrozen
+	// Inventory / EnderItems
+	data["Inventory"] = vanillaPlayerDatItemsToNBT(record.Inventory)
+	data["EnderItems"] = vanillaPlayerDatItemsToNBT(record.EnderItems)
+	if len(record.Effects) > 0 {
+		effects := make([]any, 0, len(record.Effects))
+		for _, effect := range record.Effects {
+			effects = append(effects, mcnbt.Compound{
+				"Id":            int8(effect.ID),
+				"Amplifier":     int8(effect.Amplifier),
+				"Duration":      effect.Duration,
+				"Ambient":       nbtBoolByte(effect.Ambient),
+				"ShowParticles": nbtBoolByte(effect.Visible),
+				"ShowIcon":      nbtBoolByte(effect.ShowIcon),
+			})
+		}
+		data["ActiveEffects"] = effects
+	} else {
+		delete(data, "ActiveEffects")
+	}
+	if record.Spawn != nil {
+		data["SpawnX"] = int32(record.Spawn.X)
+		data["SpawnY"] = int32(record.Spawn.Y)
+		data["SpawnZ"] = int32(record.Spawn.Z)
+		if record.Spawn.Dimension != "" {
+			data["SpawnDimension"] = qualifyEntityName(record.Spawn.Dimension)
+		}
+		data["SpawnForced"] = nbtBoolByte(record.Spawn.Kind == "forced")
+	} else {
+		delete(data, "SpawnX")
+		delete(data, "SpawnY")
+		delete(data, "SpawnZ")
+		delete(data, "SpawnDimension")
+		delete(data, "SpawnForced")
+	}
+	if record.Name != "" {
+		data["gmcs_name"] = record.Name
+	}
+	raw, err := mcnbt.Encode(data)
+	if err != nil {
+		return fmt.Errorf("编码 %s：%w", path, err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	if err := writeAtomicFile(path, raw, 0o644); err != nil {
+		return fmt.Errorf("写入 %s：%w", path, err)
+	}
+	return nil
+}
+
+func readVanillaPlayerDatCompound(path string) (mcnbt.Compound, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	data, err := mcnbt.Decode(raw)
+	if err != nil {
+		return nil, fmt.Errorf("解析 %s：%w", path, err)
+	}
+	return data, nil
+}
+
+// readVanillaPlayerDat 读取一个 playerdata/<uuid>.dat。
+func readVanillaPlayerDat(worldDir string, uuid [16]byte) (playerRecord, error) {
+	path := vanillaPlayerDatPath(worldDir, uuid)
+	data, err := readVanillaPlayerDatCompound(path)
+	if err != nil {
+		return playerRecord{}, err
+	}
+	record := playerRecord{UUID: uuidString(uuid), Dimension: "overworld", Food: 20, Saturation: 5, Health: 20}
+	if nbtUUID, ok := vanillaPlayerDatUUID(data); ok {
+		record.UUID = uuidString(nbtUUID)
+	}
+	if name, ok := nbtString(data["gmcs_name"]); ok {
+		record.Name = name
+	}
+	if pos, ok := nbtPosList(data, "Pos"); ok {
+		record.X, record.Y, record.Z = pos[0], pos[1], pos[2]
+	}
+	if raw, ok := data["Rotation"].([]any); ok && len(raw) >= 2 {
+		yaw, yawOK := nbtFloat64(raw[0])
+		pitch, pitchOK := nbtFloat64(raw[1])
+		if yawOK && pitchOK {
+			record.Yaw, record.Pitch = float32(yaw), float32(pitch)
+		}
+	}
+	if dim, ok := nbtString(data["Dimension"]); ok && dim != "" {
+		record.Dimension = strings.TrimPrefix(dim, "minecraft:")
+	}
+	if health, ok := nbtFloat32(data["Health"]); ok {
+		record.Health = health
+		if health <= 0 {
+			record.Dead = true
+		}
+	}
+	if food, ok := nbtInt32Value(data["foodLevel"]); ok {
+		record.Food = food
+	}
+	if sat, ok := nbtFloat32(data["foodSaturationLevel"]); ok {
+		record.Saturation = sat
+	}
+	if exhaust, ok := nbtFloat32(data["foodExhaustionLevel"]); ok {
+		record.Exhaustion = exhaust
+	}
+	if timer, ok := nbtInt32Value(data["foodTickTimer"]); ok {
+		record.FoodTimer = timer
+	}
+	if xp, ok := nbtInt32Value(data["XpTotal"]); ok {
+		record.Experience = xp
+	}
+	if slot, ok := nbtInt32Value(data["SelectedItemSlot"]); ok {
+		record.SelectedSlot = slot
+	}
+	if mode, ok := nbtInt32Value(data["playerGameType"]); ok {
+		if name, ok := config.GameModeName(config.GameMode(uint8(mode))); ok {
+			record.GameMode = name
+		}
+	}
+	if air, ok := nbtInt32Value(data["Air"]); ok {
+		value := air
+		record.Air = &value
+	}
+	if fire, ok := nbtInt32Value(data["Fire"]); ok {
+		record.FireTicks = fire
+	}
+	if frozen, ok := nbtInt32Value(data["TicksFrozen"]); ok {
+		record.TicksFrozen = frozen
+	}
+	record.Inventory = vanillaPlayerDatItemsFromNBT(data, "Inventory")
+	record.EnderItems = vanillaPlayerDatItemsFromNBT(data, "EnderItems")
+	if raw, ok := data["ActiveEffects"].([]any); ok {
+		for _, entry := range raw {
+			effectCompound, ok := nbtCompound(entry)
+			if !ok {
+				continue
+			}
+			effect := effectRecord{}
+			effect.ID, _ = nbtInt32Value(effectCompound["Id"])
+			effect.Duration, _ = nbtInt32Value(effectCompound["Duration"])
+			effect.Amplifier, _ = nbtInt32Value(effectCompound["Amplifier"])
+			effect.Ambient, _ = nbtBool(effectCompound["Ambient"])
+			effect.Visible, _ = nbtBool(effectCompound["ShowParticles"])
+			effect.ShowIcon, _ = nbtBool(effectCompound["ShowIcon"])
+			record.Effects = append(record.Effects, effect)
+		}
+	}
+	if sx, ok := nbtInt32Value(data["SpawnX"]); ok {
+		if sy, ok := nbtInt32Value(data["SpawnY"]); ok {
+			if sz, ok := nbtInt32Value(data["SpawnZ"]); ok {
+				spawn := &spawnRecord{X: float64(sx), Y: float64(sy), Z: float64(sz), Dimension: "overworld"}
+				if dim, ok := nbtString(data["SpawnDimension"]); ok && dim != "" {
+					spawn.Dimension = strings.TrimPrefix(dim, "minecraft:")
+				}
+				if forced, ok := nbtBool(data["SpawnForced"]); ok && forced {
+					spawn.Kind = "forced"
+				}
+				record.Spawn = spawn
+			}
+		}
+	}
+	return record, nil
+}
+
+// readAllVanillaPlayerData 扫描 playerdata/*.dat，返回全部可解析玩家记录。
+// UUID 损坏的文件跳过（保持其它玩家可恢复）。
+func readAllVanillaPlayerData(worldDir string) ([]playerRecord, error) {
+	dir := filepath.Join(worldDir, vanillaPlayerDataDir)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	records := make([]playerRecord, 0, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".dat") {
+			continue
+		}
+		rawUUID := strings.TrimSuffix(entry.Name(), ".dat")
+		uuid, err := parseVanillaPlayerDatUUID(rawUUID)
+		if err != nil {
+			continue
+		}
+		record, err := readVanillaPlayerDat(worldDir, uuid)
+		if err != nil {
+			continue
+		}
+		records = append(records, record)
+	}
+	sort.Slice(records, func(i, j int) bool { return records[i].UUID < records[j].UUID })
+	return records, nil
+}
+
+func parseVanillaPlayerDatUUID(text string) ([16]byte, error) {
+	clean := strings.ReplaceAll(strings.TrimSpace(text), "-", "")
+	if len(clean) != 32 {
+		return [16]byte{}, fmt.Errorf("invalid UUID %q", text)
+	}
+	var uuid [16]byte
+	_, err := hex.Decode(uuid[:], []byte(clean))
+	return uuid, err
+}
+
+// applyVanillaPlayerDatFallback 把 playerdata/*.dat 的玩家记录合并进内存
+// playerData；players.json 中已有同 UUID 记录时不覆盖。
+func (s *Server) applyVanillaPlayerDatFallback() (int, error) {
+	records, err := readAllVanillaPlayerData(s.config.WorldDir)
+	if err != nil {
+		return 0, err
+	}
+	s.playerDataMu.Lock()
+	defer s.playerDataMu.Unlock()
+	if s.playerData == nil {
+		s.playerData = make(map[[16]byte]playerRecord)
+	}
+	restored := 0
+	for _, record := range records {
+		uuid, err := parseMobUUID(record.UUID)
+		if err != nil {
+			continue
+		}
+		if _, exists := s.playerData[uuid]; exists {
+			continue
+		}
+		s.playerData[uuid] = record
+		restored++
+	}
+	return restored, nil
+}

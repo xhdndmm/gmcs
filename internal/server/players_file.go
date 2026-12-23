@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math"
 	"os"
@@ -229,9 +230,14 @@ func (s *Server) loadPlayerData() error {
 	var file playerFile
 	if _, err := loadJSONWithBackup(path, &file); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil
+			records, datErr := readAllVanillaPlayerData(s.config.WorldDir)
+			if datErr != nil {
+				return fmt.Errorf("读取原版 playerdata 失败：%w", datErr)
+			}
+			file.Players = records
+		} else {
+			return err
 		}
-		return err
 	}
 	s.playerDataMu.Lock()
 	defer s.playerDataMu.Unlock()

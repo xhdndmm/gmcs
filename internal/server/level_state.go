@@ -74,6 +74,15 @@ func checkWorldSeed(worldDir string, seed int64) error {
 	content, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
+			// 没有 level.json 时回退到原版 level.dat 的 WorldGenSettings.seed。
+			seedInDat, ok, readErr := readVanillaWorldSeed(worldDir)
+			if readErr != nil {
+				return readErr
+			}
+			if ok && seedInDat != seed {
+				return fmt.Errorf("世界种子冲突：level.dat 使用 %d，当前配置为 %d；请更换 world_dir 或删除旧世界",
+					seedInDat, seed)
+			}
 			return nil
 		}
 		return fmt.Errorf("读取 %s：%w", path, err)

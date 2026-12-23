@@ -80,6 +80,13 @@ func (s *Server) handleSetBlockCommand(player *session, source commandSource, ar
 			player.tryWrite(protocol.EncodeSystemChat("设置方块失败：区块不可用。"))
 			return
 		}
+		if isCommandBlockState(state) {
+			if be, err := w.BlockEntityAt(x, y, z); err != nil || be.TypeID == 0 {
+				if typeID, ok := registry.StaticEntryID("minecraft:block_entity_type", "minecraft:command_block"); ok {
+					_ = w.SetBlockEntity(x, y, z, world.BlockEntity{TypeID: typeID})
+				}
+			}
+		}
 		s.broadcastBlockUpdate(dim, x, y, z, int32(state))
 		s.updateRedstoneAround(dim, x, y, z)
 		s.updateFluidsAround(dim, x, y, z)

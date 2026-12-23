@@ -142,6 +142,7 @@ SUITES: dict[str, dict[str, object]] = {
                     "regression_fixes",
                     "issues_",
                     "creative_components",
+                    "client_visible",
                 ),
             ),
             (

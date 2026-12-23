@@ -62,6 +62,8 @@ type diskCommandState struct {
 	Display    map[string]string           `json:"display,omitempty"`
 	Teams      []diskCommandTeam           `json:"teams,omitempty"`
 	BossBars   []diskCommandBossBar        `json:"boss_bars,omitempty"`
+	// EntityData 保存 /data 写入的任意实体自定义字段（UUID hex -> 顶层键 -> SNBT）。
+	EntityData map[string]map[string]string `json:"entity_data,omitempty"`
 }
 
 func (s *Server) commandStatePath() string {
@@ -129,6 +131,21 @@ func (s *Server) saveCommandState() error {
 		disk.Tags[hex.EncodeToString(uuid[:])] = append([]string(nil), tags...)
 	}
 	s.tagMu.Unlock()
+	s.entityDataMu.Lock()
+	if len(s.entityCustomData) > 0 {
+		disk.EntityData = make(map[string]map[string]string, len(s.entityCustomData))
+		for uuid, fields := range s.entityCustomData {
+			if len(fields) == 0 {
+				continue
+			}
+			copyFields := make(map[string]string, len(fields))
+			for key, value := range fields {
+				copyFields[key] = value
+			}
+			disk.EntityData[uuid] = copyFields
+		}
+	}
+	s.entityDataMu.Unlock()
 	s.customBossMu.Lock()
 	for _, bar := range s.customBossBars {
 		players := make(map[string]string, len(bar.players))
@@ -144,7 +161,8 @@ func (s *Server) saveCommandState() error {
 	}
 	s.customBossMu.Unlock()
 	sort.Slice(disk.BossBars, func(i, j int) bool { return disk.BossBars[i].ID < disk.BossBars[j].ID })
-	empty := len(disk.Objectives) == 0 && len(disk.Scores) == 0 && len(disk.Tags) == 0 && len(disk.Teams) == 0 && len(disk.BossBars) == 0
+	empty := len(disk.Objectives) == 0 && len(disk.Scores) == 0 && len(disk.Tags) == 0 &&
+		len(disk.Teams) == 0 && len(disk.BossBars) == 0 && len(disk.EntityData) == 0
 	if empty {
 		// 删除全部记分板/队伍后不能留下旧文件，否则重启会“复活”已删除状态。
 		if err := os.Remove(s.commandStatePath()); err != nil && !os.IsNotExist(err) {
@@ -250,6 +268,21 @@ func (s *Server) loadCommandState() error {
 		s.entityTags[uuid] = append([]string(nil), tags...)
 	}
 	s.tagMu.Unlock()
+	if len(disk.EntityData) > 0 {
+		s.entityDataMu.Lock()
+		s.entityCustomData = make(map[string]map[string]string, len(disk.EntityData))
+		for uuid, fields := range disk.EntityData {
+			if len(fields) == 0 {
+				continue
+			}
+			copyFields := make(map[string]string, len(fields))
+			for key, value := range fields {
+				copyFields[key] = value
+			}
+			s.entityCustomData[uuid] = copyFields
+		}
+		s.entityDataMu.Unlock()
+	}
 	if len(disk.BossBars) > 0 {
 		s.customBossMu.Lock()
 		if s.customBossBars == nil {

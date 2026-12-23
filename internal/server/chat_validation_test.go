@@ -324,6 +324,66 @@ func TestChatMessageChainVerification(t *testing.T) {
 	}
 }
 
+// TestOnlineSignedChatChainWithServicePublicKey 端到端模拟正版在线模式：
+// Mojang 服务公钥验证客户端会话公钥签名，随后两条连续签名聊天消息通过
+// 序号链校验并广播，错误服务签名的会话则按原版断开。
+func TestOnlineSignedChatChainWithServicePublicKey(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	cfg.ViewDistance = 2
+	instance, conn := joinServer(t, cfg, "OnlineSigned")
+	defer conn.Close()
+	serviceKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	instance.chatServicesKeyMu.Lock()
+	instance.chatServicesKeys = []*rsa.PublicKey{&serviceKey.PublicKey}
+	instance.chatServicesKeyMu.Unlock()
+	playerKey, chatSession := testChatSession(t)
+	player := findSession(t, instance, "OnlineSigned")
+	chatSession.SessionUUID = [16]byte{0x71, 0x72, 0x73, 0x74}
+	chatSession.ExpireTime = time.Now().Add(time.Hour).UnixMilli()
+	chatSession.KeySignature = signMojangPlayerKey(t, serviceKey, player.uuid, chatSession.ExpireTime, chatSession.PublicKey)
+	sendChatSessionUpdate(t, conn, chatSession)
+	matrixSync(t, conn)
+	stored := player.chatSessionSnapshot()
+	if stored == nil || stored.SessionUUID != chatSession.SessionUUID ||
+		!bytes.Equal(stored.KeySignature, chatSession.KeySignature) {
+		t.Fatalf("服务公钥验证通过的会话未保存: %+v", stored)
+	}
+	timestamp := time.Now().UnixMilli()
+	for index := int32(0); index < 2; index++ {
+		text := "signed-" + string(rune('0'+index))
+		signature := signChatPayload(t, playerKey, player.uuid, chatSession.SessionUUID, index, 0x55+int64(index), timestamp+int64(index), text, nil)
+		sendChatMessagePacket(t, conn, text, timestamp+int64(index), 0x55+int64(index), signature, 0, [3]byte{}, 0)
+		chat := parsePlayerChatPacket(t, expectPlayPacket(t, conn, protocol.PlayPacketIDPlayerChat))
+		if chat.content != text || chat.index != index || !bytes.Equal(chat.signature, signature) {
+			t.Fatalf("第 %d 条签名消息广播异常: %+v", index, chat)
+		}
+	}
+
+	// 错误服务签名：第二个在线会话必须被断开。
+	cfg2 := config.Default()
+	cfg2.WorldDir = t.TempDir()
+	cfg2.SpawnMonsters = false
+	instance2, conn2 := joinServer(t, cfg2, "BadServiceSig")
+	defer conn2.Close()
+	instance2.chatServicesKeyMu.Lock()
+	instance2.chatServicesKeys = []*rsa.PublicKey{&serviceKey.PublicKey}
+	instance2.chatServicesKeyMu.Unlock()
+	otherKey, _ := testChatSession(t)
+	_, badSession := testChatSession(t)
+	badPlayer := findSession(t, instance2, "BadServiceSig")
+	badSession.KeySignature = signMojangPlayerKey(t, otherKey, badPlayer.uuid, badSession.ExpireTime, badSession.PublicKey)
+	sendChatSessionUpdate(t, conn2, badSession)
+	if got := expectKickComponent(t, conn2); got != "multiplayer.disconnect.invalid_public_key_signature" {
+		t.Fatalf("错误会话公钥签名断开原因 = %q", got)
+	}
+	_ = instance
+}
+
 // TestChatMessageChainErrors 验证链校验的各类失败原因。
 func TestChatMessageChainErrors(t *testing.T) {
 	key, chatSession := testChatSession(t)

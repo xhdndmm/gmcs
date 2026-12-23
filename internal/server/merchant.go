@@ -440,6 +440,8 @@ type villagerTrade struct {
 	maxUses             int32
 	xp                  int32
 	priceMultiplier     float32
+	// dynamic 标记需要运行时数据组件的报价（附魔书/探索地图/药水/药箭）。
+	dynamic string
 }
 
 func (t villagerTrade) normalized() villagerTrade {
@@ -737,10 +739,14 @@ func generateMerchantOffers(kind mobKind, profession uint8) []merchantOffer {
 
 // generateMerchantOffersForLevel 按等级生成报价；random 为 nil 时确定性。
 func generateMerchantOffersForLevel(kind mobKind, profession uint8, level int32, random func(int) int) []merchantOffer {
+	return generateMerchantOffersForLevelWithServer(kind, profession, level, random, nil)
+}
+
+func generateMerchantOffersForLevelWithServer(kind mobKind, profession uint8, level int32, random func(int) int, server *Server) []merchantOffer {
 	if kind == mobWanderingTrader {
-		return generateWanderingTraderOffers(nil)
+		return generateWanderingTraderOffers(server)
 	}
-	return generateVillagerOffers(profession, level, random)
+	return generateVillagerOffersWithServer(profession, level, random, server)
 }
 
 // ---------------------------------------------------------------------------
@@ -851,7 +857,7 @@ func (s *Server) tryOpenMerchant(player *session, targetID int32) bool {
 		if m.Kind == mobWanderingTrader {
 			m.TradeOffers = generateWanderingTraderOffers(s)
 		} else {
-			m.TradeOffers = generateMerchantOffersForLevel(m.Kind, m.Profession, m.TradeLevel, s.nextInt)
+			m.TradeOffers = generateMerchantOffersForLevelWithServer(m.Kind, m.Profession, m.TradeLevel, s.nextInt, s)
 		}
 	}
 	s.restockMerchantIfDue(m)
@@ -1019,7 +1025,7 @@ func (s *Server) merchantResultClick(player *session, backing merchantSlotBackin
 			// 升级后立即解锁新等级的报价（原版 Villager.updateTrades 在升级时
 			// 追加当前等级的交易）。
 			for l := oldLevel + 1; l <= level; l++ {
-				state.offers = appendVillagerOffersForLevel(state.offers, state.profession, l, s.nextInt)
+				state.offers = appendVillagerOffersForLevelWithServer(state.offers, state.profession, l, s.nextInt, s)
 			}
 		}
 		if offer.Uses >= offer.MaxUses && state.restockAt == 0 {

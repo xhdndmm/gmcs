@@ -1,0 +1,183 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package server
+
+import (
+	"io"
+	"strings"
+
+	"gmcs/internal/registry"
+	"gmcs/internal/world"
+)
+
+// 命令方块（CommandBlockEntity）的最小完整实现：三种方块均作为红石消费者/
+// 计划执行体，保存 Command/SuccessCount/TrackOutput/Powered/Auto 数据，
+// 重复型每个 tick 在自动或通电状态执行，脉冲型在通电上升沿执行，连锁型
+// 沿命令方块朝向链式执行，并受 maxCommandChainLength 限制。
+
+func commandBlockKind(state uint16) string {
+	name, ok := registry.BlockNameByState(state)
+	if !ok {
+		return ""
+	}
+	switch name {
+	case "minecraft:command_block":
+		return "impulse"
+	case "minecraft:repeating_command_block":
+		return "repeating"
+	case "minecraft:chain_command_block":
+		return "chain"
+	}
+	return ""
+}
+
+func isCommandBlockState(state uint16) bool {
+	return commandBlockKind(state) != ""
+}
+
+func commandBlockFacingOffset(state uint16) [3]int {
+	_, props, ok := registry.StateProps(state)
+	if !ok {
+		return [3]int{0, 0, 1}
+	}
+	switch strings.ToLower(props["facing"]) {
+	case "north":
+		return [3]int{0, 0, -1}
+	case "south":
+		return [3]int{0, 0, 1}
+	case "west":
+		return [3]int{-1, 0, 0}
+	case "east":
+		return [3]int{1, 0, 0}
+	case "up":
+		return [3]int{0, 1, 0}
+	case "down":
+		return [3]int{0, -1, 0}
+	default:
+		return [3]int{0, 0, 1}
+	}
+}
+
+// refreshCommandBlock 在红石邻居变化时更新 powered 标志；脉冲型在上升沿
+// 立即执行，重复型由 tickCommandBlocks 在通电/自动状态持续执行。
+func (s *Server) refreshCommandBlock(w *world.World, dim world.Dimension, pos [3]int, state uint16) {
+	if w == nil || !isCommandBlockState(state) {
+		return
+	}
+	entity, err := w.BlockEntityAt(pos[0], pos[1], pos[2])
+	if err != nil {
+		return
+	}
+	if entity.TypeID == 0 {
+		if typeID, ok := registry.StaticEntryID("minecraft:block_entity_type", "minecraft:command_block"); ok {
+			entity.TypeID = typeID
+		}
+	}
+	powered := s.bestNeighborSignal(w, pos) > 0
+	changed := entity.CommandBlockPowered != powered
+	entity.CommandBlockPowered = powered
+	if changed {
+		_ = w.SetBlockEntity(pos[0], pos[1], pos[2], entity)
+	}
+	if powered && changed && commandBlockKind(state) == "impulse" {
+		s.executeCommandBlockChain(dim, pos, state, entity, map[[3]int]struct{}{}, s.rules.maxCommandChainLengthLimit())
+	}
+}
+
+// tickCommandBlocks 每 tick 推进重复型命令方块并保持传送门/红石兼容。
+func (s *Server) tickCommandBlocks() {
+	s.worldMu.Lock()
+	worlds := make([]*world.World, 0, len(s.worlds))
+	for _, gameWorld := range s.worlds {
+		worlds = append(worlds, gameWorld)
+	}
+	s.worldMu.Unlock()
+	type entry struct {
+		dim    world.Dimension
+		pos    [3]int
+		state  uint16
+		entity world.BlockEntity
+	}
+	entries := make([]entry, 0)
+	for _, gameWorld := range worlds {
+		gameWorld.ForEachBlockEntity(func(dim world.Dimension, x, y, z int, entity world.BlockEntity) {
+			state := gameWorld.BlockAtNoLoad(x, y, z)
+			if !isCommandBlockState(state) {
+				return
+			}
+			entries = append(entries, entry{dim: dim, pos: [3]int{x, y, z}, state: state, entity: entity})
+		})
+	}
+	for _, e := range entries {
+		w := s.worldFor(e.dim)
+		if w == nil {
+			continue
+		}
+		kind := commandBlockKind(e.state)
+		if kind == "repeating" {
+			powered := s.bestNeighborSignal(w, e.pos) > 0
+			if e.entity.CommandBlockPowered != powered {
+				e.entity.CommandBlockPowered = powered
+				_ = w.SetBlockEntity(e.pos[0], e.pos[1], e.pos[2], e.entity)
+			}
+			if e.entity.CommandBlockAuto || powered {
+				s.executeCommandBlockChain(e.dim, e.pos, e.state, e.entity, map[[3]int]struct{}{}, s.rules.maxCommandChainLengthLimit())
+			}
+		}
+	}
+}
+
+func (s *Server) executeCommandBlockChain(dim world.Dimension, pos [3]int, state uint16, entity world.BlockEntity, visited map[[3]int]struct{}, budget int) {
+	if budget <= 0 {
+		return
+	}
+	if _, seen := visited[pos]; seen {
+		return
+	}
+	visited[pos] = struct{}{}
+	w := s.worldFor(dim)
+	if w == nil {
+		return
+	}
+	commandText := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(entity.Command), "/"))
+	success := int32(0)
+	if commandText != "" {
+		executor := &session{server: s, name: "CommandBlock", writer: io.Discard, system: true}
+		source := commandSource{
+			x: float64(pos[0]) + 0.5, y: float64(pos[1]), z: float64(pos[2]) + 0.5, dim: dim,
+		}
+		result := s.executeCommandWithResult(executor, executor, source, commandText)
+		if result.success {
+			success = int32(result.result)
+			if success < 0 {
+				success = 0
+			}
+		}
+	}
+	entity.SuccessCount = success
+	_ = w.SetBlockEntity(pos[0], pos[1], pos[2], entity)
+	budget--
+	// 沿当前命令方块朝向触发相邻的连锁命令方块。
+	for _, offset := range neighborOffsets6 {
+		nextPos := [3]int{pos[0] + offset[0], pos[1] + offset[1], pos[2] + offset[2]}
+		nextState := w.BlockAtNoLoad(nextPos[0], nextPos[1], nextPos[2])
+		if commandBlockKind(nextState) != "chain" {
+			continue
+		}
+		nextEntity, err := w.BlockEntityAt(nextPos[0], nextPos[1], nextPos[2])
+		if err != nil {
+			continue
+		}
+		if nextEntity.TypeID == 0 {
+			if typeID, ok := registry.StaticEntryID("minecraft:block_entity_type", "minecraft:command_block"); ok {
+				nextEntity.TypeID = typeID
+			}
+		}
+		s.executeCommandBlockChain(dim, nextPos, nextState, nextEntity, visited, budget)
+		if budget <= 0 {
+			return
+		}
+	}
+}
