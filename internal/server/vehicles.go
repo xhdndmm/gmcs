@@ -946,9 +946,23 @@ func (s *Server) handleMoveVehicle(player *session, move protocol.MoveVehicle) {
 	v.X, v.Y, v.Z, v.Yaw, v.Pitch = move.X, move.Y, move.Z, move.Yaw, move.Pitch
 	v.OnGround = move.OnGround
 	dim, x, z := v.Dim, v.X, v.Z
+	var riders [2]*session
+	var seats [2][3]float64
+	for seat, passenger := range f26VehiclePassengers(v) {
+		if passenger == nil {
+			continue
+		}
+		riders[seat] = passenger
+		seats[seat][0], seats[seat][1], seats[seat][2] = f26VehicleSeatPosition(v, seat)
+	}
 	s.entityMu.Unlock()
-	player.setPlayerPosition(move.X, move.Y+vehicleSeatHeight, move.Z, move.Yaw, move.Pitch)
-	player.lastMoveTime = time.Now()
+	for seat, rider := range riders {
+		if rider == nil {
+			continue
+		}
+		rider.setPlayerPosition(seats[seat][0], seats[seat][1], seats[seat][2], move.Yaw, move.Pitch)
+		rider.lastMoveTime = time.Now()
+	}
 	s.broadcastToNearby(dim, protocol.EncodeMoveVehicle(move.X, move.Y, move.Z, move.Yaw, move.Pitch), x, z, s.playerSnapshot())
 }
 
