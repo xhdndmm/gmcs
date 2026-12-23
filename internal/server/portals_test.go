@@ -7,9 +7,12 @@ package server
 import (
 	"bytes"
 	"fmt"
+	"net"
+
 	"gmcs/internal/item"
 	"math"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -303,6 +306,8 @@ func TestNetherPortalStandingWaitAndDecay(t *testing.T) {
 	cfg.Ops = []string{"Waiter"}
 	instance, conn := joinServer(t, cfg, "Waiter")
 	player := findSession(t, instance, "Waiter")
+	f35ProtoSendClientInformation(t, conn, 0)
+	processBarrier(t, conn)
 
 	spawnX, spawnY, spawnZ := instance.spawnPositionFor(world.DimensionOverworld)
 	baseX, baseZ := int(math.Floor(spawnX)), int(math.Floor(spawnZ))
@@ -313,7 +318,7 @@ func TestNetherPortalStandingWaitAndDecay(t *testing.T) {
 		t.Fatal("lighting failed")
 	}
 	sendChatCommand(t, conn, fmt.Sprintf("/tp %d %d %d", baseX, y, baseZ))
-	expectPlayPacket(t, conn, protocol.PlayPacketIDSynchronizePlayerPos)
+	expectResyncPosition(t, conn)
 	sendPlayerPosition(t, conn, float64(baseX)+0.5, float64(y), float64(baseZ)+0.5, true)
 	waitForPosition(t, player, float64(baseX)+0.5, float64(y), float64(baseZ)+0.5)
 
@@ -340,13 +345,17 @@ func TestNetherPortalStandingWaitAndDecay(t *testing.T) {
 	}
 	sendPlayerPosition(t, conn, float64(baseX)+0.5, float64(y), float64(baseZ)+0.5, true)
 	waitForPosition(t, player, float64(baseX)+0.5, float64(y), float64(baseZ)+0.5)
+	drain := startPortalPacketDrain(conn)
+	defer drain.stop(conn)
 	for i := 0; i < netherPortalWaitTicks; i++ {
 		instance.tick()
 	}
 	if player.dimensionID() != world.DimensionOverworld {
 		t.Fatal("重新进入后未满 80 tick 不应传送")
 	}
+	stopKeepAlive := startPortalKeepAlive(conn)
 	instance.tick()
+	stopKeepAlive()
 	deadline := time.Now().Add(5 * time.Second)
 	for player.dimensionID() != world.DimensionNether || player.portalCooldown.Load() <= 0 {
 		if time.Now().After(deadline) {
@@ -367,6 +376,8 @@ func TestNetherPortalCreativeInstantAndAxisPreserved(t *testing.T) {
 	cfg.Ops = []string{"CreativeZ"}
 	instance, conn := joinServer(t, cfg, "CreativeZ")
 	player := findSession(t, instance, "CreativeZ")
+	f35ProtoSendClientInformation(t, conn, 0)
+	processBarrier(t, conn)
 
 	spawnX, spawnY, spawnZ := instance.spawnPositionFor(world.DimensionOverworld)
 	baseX, baseZ := int(math.Floor(spawnX)), int(math.Floor(spawnZ))
@@ -385,18 +396,30 @@ func TestNetherPortalCreativeInstantAndAxisPreserved(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	sendChatCommand(t, conn, fmt.Sprintf("/tp %d %d %d", baseX, y, baseZ))
-	expectPlayPacket(t, conn, protocol.PlayPacketIDSynchronizePlayerPos)
+	expectResyncPosition(t, conn)
 	sendPlayerPosition(t, conn, float64(baseX)+0.5, float64(y), float64(baseZ)+0.5, true)
 	waitForPosition(t, player, float64(baseX)+0.5, float64(y), float64(baseZ)+0.5)
+	drain := startPortalPacketDrain(conn)
+	stopKeepAlive := startPortalKeepAlive(conn)
 	instance.tick()
-	expectPlayPacket(t, conn, protocol.PlayPacketIDRespawn)
+	stopKeepAlive()
 	deadline = time.Now().Add(5 * time.Second)
 	for player.dimensionID() != world.DimensionNether || player.portalCooldown.Load() <= 0 {
 		if time.Now().After(deadline) {
+			drain.stop(conn)
 			t.Fatalf("创造模式未在下一 tick 传送（dim=%v）", player.dimensionID())
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
+	respawnDeadline := time.Now().Add(5 * time.Second)
+	for !drain.seen(protocol.PlayPacketIDRespawn) {
+		if time.Now().After(respawnDeadline) {
+			drain.stop(conn)
+			t.Fatal("创造模式传送未发送 Respawn 包")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	drain.stop(conn)
 	px, py, pz, _, _ := player.playerPosition()
 	nether := instance.worldFor(world.DimensionNether)
 	if got := netherPortalAxisAt(nether, px, py, pz); got != "z" {
@@ -409,6 +432,82 @@ func TestNetherPortalCreativeInstantAndAxisPreserved(t *testing.T) {
 			t.Fatalf("目标传送门方块 y+%d 轴 = %q, want z", dy, props["axis"])
 		}
 	}
+}
+
+// startPortalKeepAlive 在 race/首次维度生成阻塞测试线程期间周期性发送
+// Client Tick End，保持服务端读循环活跃（默认 playTimeout=30s）。
+func startPortalKeepAlive(conn net.Conn) func() {
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(2 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				_ = protocol.WritePacketWithCompression(conn,
+					protocol.AppendVarInt(nil, protocol.PlayServerboundPacketIDClientTickEnd),
+					compressionThreshold)
+			}
+		}
+	}()
+	return func() {
+		close(stop)
+		<-done
+	}
+}
+
+// portalPacketDrain 在测试不读取连接期间持续消费数据包，避免大区块流
+// 填满套接字后触发服务端写超时断开（race/首次生成下界区块可能较慢）。
+type portalPacketDrain struct {
+	mu   sync.Mutex
+	ids  []int32
+	done chan struct{}
+}
+
+func startPortalPacketDrain(conn net.Conn) *portalPacketDrain {
+	_ = conn.SetDeadline(time.Time{}) // 清除 joinAt 的 30 秒总超时；慢速 race 生成区块可能超过该值
+	d := &portalPacketDrain{done: make(chan struct{})}
+	go func() {
+		defer close(d.done)
+		for {
+			packet, err := protocol.ReadPacketWithCompression(conn, compressionThreshold)
+			if err != nil {
+				return
+			}
+			id, _, err := protocol.DecodeVarInt(packet)
+			if err != nil {
+				continue
+			}
+			d.mu.Lock()
+			d.ids = append(d.ids, id)
+			d.mu.Unlock()
+		}
+	}()
+	return d
+}
+
+func (d *portalPacketDrain) seen(id int32) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, got := range d.ids {
+		if got == id {
+			return true
+		}
+	}
+	return false
+}
+
+func (d *portalPacketDrain) stop(conn net.Conn) {
+	_ = conn.SetReadDeadline(time.Now())
+	select {
+	case <-d.done:
+	case <-time.After(time.Second):
+	}
+	_ = conn.SetReadDeadline(time.Time{})
 }
 
 // waitForPosition 等待服务端读循环把会话位置更新到目标坐标（浮点容差 1e-6）。

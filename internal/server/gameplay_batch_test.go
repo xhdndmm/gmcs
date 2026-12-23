@@ -237,7 +237,7 @@ func TestStuckPlayerIsPushedOut(t *testing.T) {
 
 	// 任意移动包：应触发“已嵌入 → 推出到空位”，而不是无限回拉。
 	sendPlayerPosition(t, conn, x+0.4, y, z, false)
-	processBarrier(t, conn)
+	expectResyncPosition(t, conn)
 	px, py, pz, _, _ := player.playerPosition()
 	if !positionClear(instance.testWorld(), px, py, pz) {
 		t.Fatalf("玩家仍嵌在方块中：(%.2f,%.2f,%.2f)", px, py, pz)
