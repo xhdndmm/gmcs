@@ -6,6 +6,7 @@ package server
 
 import (
 	"fmt"
+	"strings"
 
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
@@ -88,6 +89,13 @@ func (s *Server) setCommandExtraEntityField(entity commandEntity, key, value, ac
 		}
 		s.entityMu.Lock()
 		switch entity.kind {
+		case commandEntityMob:
+			m := s.mobs[entity.id]
+			if m == nil || m != entity.mob {
+				s.entityMu.Unlock()
+				return true, fmt.Errorf("实体已不存在")
+			}
+			m.MotionX, m.MotionY, m.MotionZ = values[0], values[1], values[2]
 		case commandEntityItem:
 			e := s.items[entity.id]
 			if e == nil || e != entity.item {
@@ -128,6 +136,172 @@ func (s *Server) setCommandExtraEntityField(entity commandEntity, key, value, ac
 			return true, fmt.Errorf("该实体没有 Motion 字段")
 		}
 		s.entityMu.Unlock()
+		return true, nil
+	case "uuid":
+		if action != "set" {
+			return true, fmt.Errorf("UUID 只支持 set 操作")
+		}
+		uuid, err := parseSNBTUUID(value)
+		if err != nil {
+			return true, fmt.Errorf("UUID 无效：%w", err)
+		}
+		s.entityMu.Lock()
+		switch entity.kind {
+		case commandEntityMob:
+			m := s.mobs[entity.id]
+			if m == nil || m != entity.mob {
+				s.entityMu.Unlock()
+				return true, fmt.Errorf("实体已不存在")
+			}
+			old := m.UUID
+			m.UUID = uuid
+			// Tags 在 NBT 中可能先于/后于 UUID 处理；迁移旧 UUID 下的标签，
+			// 保证最终实体仍持有同一组 Tags。
+			if old != uuid {
+				if tags := s.entityTagsOf(old); len(tags) > 0 {
+					s.setEntityTags(old, nil)
+					s.setEntityTags(uuid, tags)
+				}
+			}
+		case commandEntityDisplay:
+			d := s.displays[entity.id]
+			if d == nil || d != entity.display {
+				s.entityMu.Unlock()
+				return true, fmt.Errorf("实体已不存在")
+			}
+			d.UUID = uuid
+		default:
+			s.entityMu.Unlock()
+			return true, fmt.Errorf("该实体没有 UUID 字段")
+		}
+		s.entityMu.Unlock()
+		return true, nil
+	case "passengers":
+		if action != "set" {
+			return true, fmt.Errorf("Passengers 只支持 set 操作")
+		}
+		if entity.kind != commandEntityMob || entity.mob == nil {
+			return true, fmt.Errorf("该实体没有 Passengers 字段")
+		}
+		if entity.nbtDepth >= 8 {
+			return true, fmt.Errorf("Passengers 嵌套过深")
+		}
+		raw := strings.TrimSpace(value)
+		if len(raw) < 2 || raw[0] != '[' || raw[len(raw)-1] != ']' {
+			return true, fmt.Errorf("Passengers 必须是列表")
+		}
+		body := strings.TrimSpace(raw[1 : len(raw)-1])
+		if body == "" {
+			return true, nil
+		}
+		parts := splitTopLevel(body, ',')
+		var spawned []*mob
+		for _, part := range parts {
+			compound := strings.TrimSpace(part)
+			if len(compound) < 2 || compound[0] != '{' || compound[len(compound)-1] != '}' {
+				return true, fmt.Errorf("Passengers 元素必须是复合值")
+			}
+			fields, err := parseSimpleSNBT(compound)
+			if err != nil {
+				return true, fmt.Errorf("Passengers 解析失败：%w", err)
+			}
+			typeName := qualifyEntityName(strings.Trim(strings.TrimSpace(snbtFieldValue(fields, "id")), `"'`))
+			var kind mobKind
+			found := false
+			for i := mobKind(0); i < mobKindCount; i++ {
+				if mobKinds[i].name == typeName {
+					kind, found = i, true
+					break
+				}
+			}
+			if !found {
+				return true, fmt.Errorf("Passengers 不支持的实体类型：%s", typeName)
+			}
+			child := s.addMob(entity.dim, kind, entity.x, entity.y, entity.z)
+			if child == nil {
+				return true, fmt.Errorf("Passengers 生成实体失败：%s", typeName)
+			}
+			if err := s.applySummonNBTDepth(commandEntity{
+				kind: commandEntityMob, id: child.ID, uuid: child.UUID,
+				name: typeName, typeName: typeName,
+				dim: child.Dim, x: child.X, y: child.Y, z: child.Z, mob: child,
+				nbtDepth: entity.nbtDepth + 1,
+			}, compound, entity.nbtDepth+1); err != nil {
+				s.removeSummonedMob(child)
+				return true, err
+			}
+			spawned = append(spawned, child)
+		}
+		s.entityMu.Lock()
+		parent := s.mobs[entity.id]
+		if parent == nil || parent != entity.mob {
+			s.entityMu.Unlock()
+			return true, fmt.Errorf("实体已不存在")
+		}
+		parent.MobPassengers = append(parent.MobPassengers, spawned...)
+		ids := mobPassengerIDs(parent)
+		packet := protocol.EncodeSetPassengers(parent.ID, ids)
+		dim, x, z := parent.Dim, parent.X, parent.Z
+		s.entityMu.Unlock()
+		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+		return true, nil
+	case "armoritems", "handitems":
+		if action != "set" && action != "merge" {
+			return true, fmt.Errorf("%s 只支持 set/merge 操作", key)
+		}
+		if entity.kind != commandEntityMob || entity.mob == nil {
+			return true, fmt.Errorf("该实体没有 %s 字段", key)
+		}
+		raw := strings.TrimSpace(value)
+		if len(raw) < 2 || raw[0] != '[' || raw[len(raw)-1] != ']' {
+			return true, fmt.Errorf("%s 必须是列表", key)
+		}
+		body := strings.TrimSpace(raw[1 : len(raw)-1])
+		var parts []string
+		if body != "" {
+			parts = splitTopLevel(body, ',')
+		}
+		var slots []int
+		if key == "armoritems" {
+			slots = []int{2, 3, 4, 5} // feet, legs, chest, head
+		} else {
+			slots = []int{0, 1} // mainhand, offhand
+		}
+		if len(parts) > len(slots) {
+			return true, fmt.Errorf("%s 元素过多：%d", key, len(parts))
+		}
+		updates := map[int]item.Stack{}
+		for i := 0; i < len(slots); i++ {
+			if i >= len(parts) {
+				if action == "set" {
+					updates[slots[i]] = item.Empty()
+				}
+				continue
+			}
+			stack, err := parseMobEquipmentStack(strings.TrimSpace(parts[i]))
+			if err != nil {
+				return true, err
+			}
+			updates[slots[i]] = stack
+		}
+		s.entityMu.Lock()
+		m := s.mobs[entity.id]
+		if m == nil || m != entity.mob {
+			s.entityMu.Unlock()
+			return true, fmt.Errorf("实体已不存在")
+		}
+		if action == "set" {
+			for slot := range m.Equipment {
+				m.Equipment[slot] = item.Empty()
+			}
+		}
+		for slot, stack := range updates {
+			m.Equipment[slot] = stack
+		}
+		packet := mobEquipmentSyncPacket(m)
+		dim, x, z := m.Dim, m.X, m.Z
+		s.entityMu.Unlock()
+		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
 		return true, nil
 	case "age":
 		if action != "set" {

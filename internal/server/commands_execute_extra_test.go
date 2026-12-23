@@ -62,6 +62,7 @@ func TestExecuteOnVehicleAndTargetRelations(t *testing.T) {
 
 func TestExecuteStoreResultEntityAndBossbar(t *testing.T) {
 	instance, player, _ := newExecuteTestServer(t)
+	instance.config.WorldSeed = 1
 	instance.handleCommand(player, "/execute store result entity @s Health float 10 run seed")
 	player.stateMu.Lock()
 	health := player.health

@@ -1298,6 +1298,11 @@ func mobPassengerIDs(m *mob) []int32 {
 			ids = append(ids, passenger.entityID)
 		}
 	}
+	for _, passenger := range m.MobPassengers {
+		if passenger != nil {
+			ids = append(ids, passenger.ID)
+		}
+	}
 	return ids
 }
 

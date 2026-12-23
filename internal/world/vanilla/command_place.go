@@ -285,6 +285,8 @@ type TemplateEntity struct {
 	Z      float64
 	Item   string
 	Facing string
+	// NBT 是模板实体的完整 SNBT（不含 id/pos），由服务器走 /summon 路径应用。
+	NBT string
 }
 
 // TemplatePlacementResult 是 /place template 的结果：方块变更与模板实体。
@@ -298,6 +300,13 @@ type TemplatePlacementResult struct {
 // （none/left_right/front_back），并可通过 blocks/entities 控制是否写入
 // 方块/收集模板实体。center 用于记录写入；越界写入也通过 capture 返回。
 func (p *Placement) PlaceTemplate(name string, x, y, z int, rotationName, mirrorName string, blocks, entities bool, center *GeneratedChunk, seed int64) (*TemplatePlacementResult, error) {
+	return p.PlaceTemplateWithProcessors(name, x, y, z, rotationName, mirrorName, "", blocks, entities, center, seed)
+}
+
+// PlaceTemplateWithProcessors 与 PlaceTemplate 相同，但会先对模板应用指定的
+// processor_list（空名称表示不应用处理器）。处理器列表来自原版
+// worldgen/processor_list 注册表；未知名称返回错误而不是静默忽略。
+func (p *Placement) PlaceTemplateWithProcessors(name string, x, y, z int, rotationName, mirrorName, processorName string, blocks, entities bool, center *GeneratedChunk, seed int64) (*TemplatePlacementResult, error) {
 	if center == nil {
 		return nil, fmt.Errorf("目标区块快照为空")
 	}
@@ -313,13 +322,20 @@ func (p *Placement) PlaceTemplate(name string, x, y, z int, rotationName, mirror
 	if err != nil {
 		return nil, err
 	}
-	data, err := LoadStructureData()
+	runtime, err := loadStructureRuntime()
 	if err != nil {
 		return nil, err
 	}
-	template, err := data.ParsedTemplate(name)
+	template, err := runtime.data.ParsedTemplate(name)
 	if err != nil {
 		return nil, fmt.Errorf("未知模板：%s", name)
+	}
+	processorName = qualify(strings.TrimSpace(processorName))
+	if processorName != "" {
+		if _, ok := runtime.data.ProcessorList(processorName); !ok {
+			return nil, fmt.Errorf("未知处理器列表：%s", processorName)
+		}
+		template = runtime.applyProcessorList(template, processorName, newFeatureRandom(seed))
 	}
 	result := &TemplatePlacementResult{}
 	if blocks {
@@ -367,6 +383,7 @@ func (p *Placement) PlaceTemplate(name string, x, y, z int, rotationName, mirror
 				Y:    float64(y+transformed[1]) + pos[1] - math.Floor(pos[1]),
 				Z:    float64(z+transformed[2]) + pos[2] - math.Floor(pos[2]),
 				Item: itemID, Facing: facing,
+				NBT: templateEntityNBTString(rawEntity),
 			})
 		}
 	}

@@ -131,7 +131,7 @@ func TestMerchantAdjustedBuy(t *testing.T) {
 		{"special-price-discount", merchantOffer{Buy: stick(10), SpecialPrice: -3}, 0, 7},
 		{"special-price-clamped", merchantOffer{Buy: stick(5), SpecialPrice: -50}, 0, 1},
 		{"hero-level-one", merchantOffer{Buy: stick(10)}, 1, 7},
-		{"hero-level-two", merchantOffer{Buy: stick(10)}, 2, 5},
+		{"hero-level-two", merchantOffer{Buy: stick(10)}, 2, 7},
 		{"hero-discount-clamped", merchantOffer{Buy: stick(2), SpecialPrice: -9}, 3, 1},
 	}
 	for _, test := range cases {
@@ -215,7 +215,7 @@ func TestMerchantHeroOfTheVillageDiscount(t *testing.T) {
 		wantCost  int32
 	}{
 		{"level-one", "HeroOne", 0, 1, 7},
-		{"level-two", "HeroTwo", 1, 2, 5},
+		{"level-two", "HeroTwo", 1, 2, 7},
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {

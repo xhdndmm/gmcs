@@ -974,6 +974,11 @@ type mob struct {
 	Yaw, Pitch float32
 	// HeadYaw 是最近一次发送给客户端的头部朝向（用于控制 Rotate Head 频率）。
 	HeadYaw float32
+	// MotionX/Y/Z 是 NBT Motion 速度（格/tick）；默认由 AI 驱动，NBT 显式
+	// 设置时保留供物理/命令读取。
+	MotionX, MotionY, MotionZ float64
+	// MobPassengers 是模板 NBT Passengers 生成的非玩家乘客（如蜘蛛骑士）。
+	MobPassengers []*mob
 
 	Health float32
 	// ArrowCount 是插在生物身上的箭矢数量（原版 LivingEntity.DATA_ARROW_COUNT_ID，

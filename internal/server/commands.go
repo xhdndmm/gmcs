@@ -1225,7 +1225,7 @@ func (s *Server) handleXPCommand(player *session, source commandSource, argument
 
 // handleClearCommand 实现 /clear [目标] [物品] [最大数量]：
 // 不带物品参数时清空整个物品栏；物品参数支持注册名或 *。
-func (s *Server) handleClearCommand(player *session, source commandSource, argument string) {
+func (s *Server) handleClearCommand(player *session, source commandSource, argument string) (out commandResult) {
 	fields := strings.Fields(argument)
 	targets := []*session{player}
 	index := 0
@@ -1291,6 +1291,7 @@ func (s *Server) handleClearCommand(player *session, source commandSource, argum
 		}
 		return stack.ItemID == itemID
 	}
+	totalRemoved := int32(0)
 	for _, target := range targets {
 		remaining := limit
 		removed := int32(0)
@@ -1334,6 +1335,7 @@ func (s *Server) handleClearCommand(player *session, source commandSource, argum
 			target.tryWrite(protocol.EncodeSystemChat("物品栏已清空。"))
 			continue
 		}
+		totalRemoved += removed
 		if removed == 0 {
 			player.tryWrite(protocol.EncodeSystemChat("没有可清除的物品。"))
 		} else if target == player {
@@ -1342,6 +1344,10 @@ func (s *Server) handleClearCommand(player *session, source commandSource, argum
 			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已从 %s 清除 %d 个 %s。", target.name, removed, clearItemName(anyItem, itemName))))
 		}
 	}
+	if totalRemoved > 0 {
+		return commandSuccess(int(totalRemoved))
+	}
+	return commandFailure()
 }
 
 func isClearItemToken(text string) bool {

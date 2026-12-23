@@ -170,6 +170,8 @@ type PendingEntity struct {
 	X, Y, Z float64
 	Item    string
 	Facing  string
+	// NBT 是模板携带的完整实体 SNBT（不含 id/pos）。
+	NBT string
 }
 
 // SetGeneratedEntities 由生成器写入待接管实体。

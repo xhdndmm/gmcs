@@ -21,6 +21,9 @@ type structureTemplate struct {
 	// location predicates such as "is this position water?" and cannot be
 	// materialized before the template is placed.
 	rules []processorRule
+	// protectedBlocks 是 protected_blocks 处理器的标签/方块集合；放置时若该
+	// 位置已存在的世界方块命中集合，则保留世界方块而不是覆盖模板方块。
+	protectedBlocks []map[string]struct{}
 }
 
 type templateBlock struct {

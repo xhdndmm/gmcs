@@ -102,40 +102,62 @@ func TestDragonBossBarIncludesDragon(t *testing.T) {
 	}
 }
 
-// TestDragonPerchAndBreath 验证 600 tick 后进入栖息并喷吐龙息。
+// TestDragonPerchAndBreath 验证原版栖息阶段：LANDING 到达传送门后进入
+// SITTING_SCANNING，扫描到近处玩家后经过 ROAR_DURATION 转入 SITTING_FLAMING，
+// 并在 WARMUP_TIME(10 tick) 生成 radius=5 / duration=200 的龙息云。
 func TestDragonPerchAndBreath(t *testing.T) {
 	instance := &Server{dragonTypeID: 1, endCrystalTypeID: 42}
 	player := &session{writer: &bytes.Buffer{}, server: instance, health: maxPlayerHealth, food: maxPlayerFood}
 	player.joined.Store(true)
-	player.pose.Store(&playerPose{dim: world.DimensionEnd, y: 70})
+	player.pose.Store(&playerPose{dim: world.DimensionEnd, x: 5, y: 70, z: 0})
 	instance.tickDragon([]*session{player}) // 首次生成
 	instance.entityMu.Lock()
 	dragon := instance.dragon
-	instance.entityMu.Unlock()
 	if dragon == nil {
+		instance.entityMu.Unlock()
 		t.Fatal("龙未生成")
 	}
-	instance.entityMu.Lock()
-	dragon.OrbitTicks = dragonPerchInterval - 1
+	dragon.X, dragon.Y, dragon.Z = 0.5, dragonPerchAltitude(dragon), 0.5
+	dragon.Yaw = 90
+	instance.setDragonPhaseLocked(dragon, dragonPhaseLanding)
 	instance.entityMu.Unlock()
 	instance.tickDragon([]*session{player})
 	instance.entityMu.Lock()
-	perch := dragon.PerchTicks
+	phase := dragon.Phase
 	instance.entityMu.Unlock()
-	if perch != dragonPerchTicks {
-		t.Fatalf("栖息 tick = %d, want %d", perch, dragonPerchTicks)
+	if phase != dragonPhaseSittingScanning {
+		t.Fatalf("栖息到达传送门后阶段 = %s, want SITTING_SCANNING", phase)
+	}
+	for i := 0; i < 200; i++ {
+		instance.tickDragon([]*session{player})
+		instance.entityMu.Lock()
+		if dragon.Phase == dragonPhaseSittingFlaming {
+			instance.entityMu.Unlock()
+			break
+		}
+		instance.entityMu.Unlock()
 	}
 	instance.entityMu.Lock()
-	dragon.PerchTicks = 1
-	dragon.BreathTicks = dragonBreathInterval - 1
+	phase = dragon.Phase
 	instance.entityMu.Unlock()
-	instance.tickDragon([]*session{player})
-	instance.entityMu.Lock()
-	breath := dragon.BreathTicks
-	instance.entityMu.Unlock()
-	if breath != 0 {
-		t.Fatalf("龙息计时 = %d, want 0（已喷发）", breath)
+	if phase != dragonPhaseSittingFlaming {
+		t.Fatalf("扫描/咆哮后阶段 = %s, want SITTING_FLAMING", phase)
 	}
+	for i := 0; i < dragonFlameWarmup+2; i++ {
+		instance.tickDragon([]*session{player})
+		instance.entityMu.Lock()
+		if len(dragon.BreathClouds) > 0 {
+			cloud := dragon.BreathClouds[0]
+			radius, remaining := cloud.radius, cloud.remaining
+			instance.entityMu.Unlock()
+			if radius != 5 || remaining != 200 {
+				t.Fatalf("龙息云 = radius:%v remaining:%d, want 5/200", radius, remaining)
+			}
+			return
+		}
+		instance.entityMu.Unlock()
+	}
+	t.Fatal("栖息吐息未在 WARMUP_TIME 生成龙息云")
 }
 
 func TestDragonDefeatBuildsExitPortalEggAndGateways(t *testing.T) {

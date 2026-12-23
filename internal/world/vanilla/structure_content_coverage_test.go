@@ -222,8 +222,12 @@ func TestStructureContentCoverageProcessorRuntime(t *testing.T) {
 	t.Run("protected_blocks", func(t *testing.T) {
 		processed := apply(t, `{"processors":[{"processor_type":"minecraft:protected_blocks",`+
 			`"value":"minecraft:stone"}]}`)
-		if got := strings.Join(coverageBlockNames(processed), ","); got != "minecraft:air,minecraft:dirt" {
-			t.Fatalf("protected_blocks 结果 = %s，期望 stone 被替换为空气", got)
+		// protected_blocks 是放置时保护处理器：不预先删除模板方块，只记录保护集合。
+		if got := strings.Join(coverageBlockNames(processed), ","); got != "minecraft:stone,minecraft:dirt" {
+			t.Fatalf("protected_blocks 结果 = %s，期望模板方块保持不变", got)
+		}
+		if len(processed.protectedBlocks) != 1 {
+			t.Fatalf("protected_blocks 保护集合数量 = %d, want 1", len(processed.protectedBlocks))
 		}
 	})
 

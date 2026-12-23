@@ -304,15 +304,15 @@ func flattenFunctionTags(functions, rawTags map[string][]string) map[string][]st
 // handleFunctionCommand 执行 /function <ID> [JSON 宏参数] 或
 // /function #<标签>。depth 为当前嵌套深度，顶层为 0。每次顶层调用
 // 开始一条新的命令链，按 maxCommandChainLength 限制执行行数。
-func (s *Server) handleFunctionCommand(executor, player *session, source commandSource, argument string, depth int) {
-	s.handleFunctionCommandWithExecution(executor, player, source, argument, depth,
+func (s *Server) handleFunctionCommand(executor, player *session, source commandSource, argument string, depth int) commandResult {
+	return s.handleFunctionCommandWithExecution(executor, player, source, argument, depth,
 		newFunctionExecution(s.rules.maxCommandChainLengthLimit()))
 }
 
 // handleFunctionCommandWithExecution 在给定命令链预算内执行函数。
 // 非宏函数收到参数对象时忽略参数（保守选择：不报错，避免破坏已有调用方）；
 // 函数标签不接受宏参数。
-func (s *Server) handleFunctionCommandWithExecution(executor, player *session, source commandSource, argument string, depth int, execution *functionExecution) {
+func (s *Server) handleFunctionCommandWithExecution(executor, player *session, source commandSource, argument string, depth int, execution *functionExecution) (out commandResult) {
 	if depth >= maxFunctionRecursionDepth {
 		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
 			"函数递归深度超过限制（%d），已停止执行", maxFunctionRecursionDepth)))
@@ -375,12 +375,14 @@ func (s *Server) handleFunctionCommandWithExecution(executor, player *session, s
 			lines = expanded
 		}
 	}
+	before := execution.executed
 	for _, line := range lines {
 		if !execution.allow(player) {
-			return
+			return commandSuccess(execution.executed - before)
 		}
 		s.executeFunctionLine(executor, player, source, line, depth+1, execution)
 	}
+	return commandSuccess(execution.executed - before)
 }
 
 // parseFunctionMacroCall 拆分 /function 的参数：函数/标签 ID 与可选的

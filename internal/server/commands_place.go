@@ -6,8 +6,10 @@ package server
 
 import (
 	"fmt"
+	"io"
 	"math"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -36,7 +38,7 @@ var commandPlacements sync.Map // commandPlacementKey -> *vanilla.Placement
 // 坐标省略时使用命令来源位置。结构只使用目标方块所在的区块（与原版
 // /place structure 一致），起点高度由结构生成器按地形决定；jigsaw 在
 // 指定坐标放置起点，并用 target_pool 覆盖连接展开。
-func (s *Server) handlePlaceCommand(player *session, source commandSource, argument string) {
+func (s *Server) handlePlaceCommand(player *session, source commandSource, argument string) (out commandResult) {
 	fields := strings.Fields(argument)
 	if len(fields) == 0 {
 		player.tryWrite(protocol.EncodeSystemChat(
@@ -45,8 +47,7 @@ func (s *Server) handlePlaceCommand(player *session, source commandSource, argum
 	}
 	kind := strings.ToLower(fields[0])
 	if kind == "template" {
-		s.handlePlaceTemplateCommand(player, source, fields)
-		return
+		return s.handlePlaceTemplateCommand(player, source, fields)
 	}
 	if kind != "feature" && kind != "structure" && kind != "jigsaw" {
 		player.tryWrite(protocol.EncodeSystemChat(
@@ -152,6 +153,7 @@ func (s *Server) handlePlaceCommand(player *session, source commandSource, argum
 		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
 			"已放置拼图结构（起点池 %s，目标池 %s），修改了 %d 个方块。", startPool, targetPool, changed)))
 	}
+	return commandSuccess(changed)
 }
 
 // commandPlacementFor 返回指定维度的放置器。Router 的基础数据不可变，
@@ -245,7 +247,7 @@ func (s *Server) applyPlacementChanges(dim world.Dimension, w *world.World, chan
 
 // handlePlaceTemplateCommand 实现 /place template <模板> [x y z] [rotation]
 // [mirror] [blocks|entities]。默认同时放置方块与模板实体；flags 可只选其一。
-func (s *Server) handlePlaceTemplateCommand(player *session, source commandSource, fields []string) {
+func (s *Server) handlePlaceTemplateCommand(player *session, source commandSource, fields []string) (out commandResult) {
 	const usage = "用法：/place template <模板> [x y z] [rotation] [mirror] [blocks|entities]"
 	if len(fields) < 2 {
 		player.tryWrite(protocol.EncodeSystemChat(usage))
@@ -261,6 +263,7 @@ func (s *Server) handlePlaceTemplateCommand(player *session, source commandSourc
 	z := int(math.Floor(source.z))
 	rotation := "none"
 	mirror := "none"
+	processorName := ""
 	blocks, entities := true, true
 	flagsSpecified := false
 	index := 2
@@ -306,6 +309,13 @@ func (s *Server) handlePlaceTemplateCommand(player *session, source commandSourc
 				flagsSpecified = true
 			}
 			entities = true
+		case "processors", "processor":
+			if index+1 >= len(fields) {
+				player.tryWrite(protocol.EncodeSystemChat(usage))
+				return
+			}
+			processorName = qualifyEntityName(fields[index+1])
+			index++
 		default:
 			player.tryWrite(protocol.EncodeSystemChat(usage))
 			return
@@ -337,7 +347,7 @@ func (s *Server) handlePlaceTemplateCommand(player *session, source commandSourc
 		player.tryWrite(protocol.EncodeSystemChat("加载世界生成数据失败：" + err.Error()))
 		return
 	}
-	result, err := placement.PlaceTemplate(name, x, y, z, rotation, mirror, blocks, entities, snapshot, s.config.WorldSeed)
+	result, err := placement.PlaceTemplateWithProcessors(name, x, y, z, rotation, mirror, processorName, blocks, entities, snapshot, s.config.WorldSeed)
 	if err != nil {
 		player.tryWrite(protocol.EncodeSystemChat(err.Error()))
 		return
@@ -352,7 +362,7 @@ func (s *Server) handlePlaceTemplateCommand(player *session, source commandSourc
 	}
 	spawned := 0
 	if entities {
-		spawned = s.spawnTemplateEntities(source.dim, result.Entities)
+		spawned = s.spawnTemplateEntities(player, source, result.Entities)
 	}
 	if changed == 0 && spawned == 0 {
 		player.tryWrite(protocol.EncodeSystemChat("放置失败：没有方块或实体被修改。"))
@@ -360,6 +370,7 @@ func (s *Server) handlePlaceTemplateCommand(player *session, source commandSourc
 	}
 	player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
 		"已放置模板 %s，修改了 %d 个方块，生成了 %d 个实体。", name, changed, spawned)))
+	return commandSuccess(changed + spawned)
 }
 
 const placeTemplateMaxEntities = 4096
@@ -367,41 +378,42 @@ const placeTemplateMaxEntities = 4096
 // spawnTemplateEntities 把 /place template 模板自带的实体生成到世界。
 // 覆盖已注册生物（PersistenceRequired=true）、物品展示框；未知/未支持实体
 // 跳过并计入未生成，避免单个模板失败整体放置。
-func (s *Server) spawnTemplateEntities(dim world.Dimension, entities []vanilla.TemplateEntity) int {
+func (s *Server) spawnTemplateEntities(player *session, source commandSource, entities []vanilla.TemplateEntity) int {
 	if len(entities) > placeTemplateMaxEntities {
 		entities = entities[:placeTemplateMaxEntities]
 	}
+	dim := source.dim
 	spawned := 0
+	silentName := ""
+	if player != nil {
+		silentName = player.name
+	}
 	for _, entity := range entities {
 		if _, ok := world.SectionIndex(int(math.Floor(entity.Y))); !ok {
 			continue
 		}
 		if entity.Type == "minecraft:item_frame" || entity.Type == "minecraft:glow_item_frame" {
-			if entity.Item == "" {
+			if entity.Item == "" && entity.NBT == "" {
 				continue
 			}
 			s.spawnGeneratedFrame(world.PendingEntity{
 				Dim: dim, Type: entity.Type, X: entity.X, Y: entity.Y, Z: entity.Z,
-				Item: entity.Item, Facing: entity.Facing,
+				Item: entity.Item, Facing: entity.Facing, NBT: entity.NBT,
 			})
 			spawned++
 			continue
 		}
-		var kind mobKind
-		found := false
-		for i := mobKind(0); i < mobKindCount; i++ {
-			if mobKinds[i].name == entity.Type {
-				kind = i
-				found = true
-				break
-			}
+		// 其余模板实体统一构造 /summon 命令并走 summon 路径，从而完整应用
+		// 模板实体 NBT（CustomName/Equipment/Rotation/Motion 等）。
+		argument := entity.Type + " " +
+			strconv.FormatFloat(entity.X, 'f', -1, 64) + " " +
+			strconv.FormatFloat(entity.Y, 'f', -1, 64) + " " +
+			strconv.FormatFloat(entity.Z, 'f', -1, 64)
+		if strings.TrimSpace(entity.NBT) != "" {
+			argument += " " + entity.NBT
 		}
-		if !found {
-			continue
-		}
-		if s.addMobSpawnConfigured(dim, kind, entity.X, entity.Y, entity.Z, 0, false, func(m *mob) {
-			m.PersistenceRequired = true
-		}) != nil {
+		silent := &session{server: s, name: silentName, writer: io.Discard, system: true}
+		if result := s.handleSummonCommand(silent, source, argument); result.success {
 			spawned++
 		}
 	}

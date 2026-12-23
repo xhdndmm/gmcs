@@ -9,8 +9,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -206,7 +208,7 @@ func (s *Server) evaluatePredicateJSON(raw json.RawMessage, actor *session, sour
 			if !ok {
 				return true, nil
 			}
-			return advancementEntityPredicateMatches(predicate, predicateEntityName(entity)), nil
+			return s.predicateEntityPropertiesMatches(predicate, entity), nil
 		case "minecraft:location_check":
 			predicate, ok := object["predicate"]
 			if !ok {
@@ -225,6 +227,64 @@ func (s *Server) evaluatePredicateJSON(raw json.RawMessage, actor *session, sour
 			state := w.BlockAt(int(source.x), int(source.y), int(source.z))
 			name, _ := s.blockNameOf(state)
 			return advancementBlockPredicateMatches(mustJSON(blockName), name), nil
+		case "minecraft:value_check":
+			valueRaw, ok := object["value"]
+			if !ok {
+				return false, nil
+			}
+			value, ok := s.predicateNumberProvider(valueRaw)
+			if !ok {
+				return false, nil
+			}
+			rangeRaw, ok := object["range"]
+			if !ok {
+				return false, nil
+			}
+			return predicateNumberRangeContains(rangeRaw, value), nil
+		case "minecraft:time_check":
+			valueRaw, ok := object["value"]
+			if !ok {
+				return false, nil
+			}
+			time := s.worldAge.Load() % 24000
+			var period int64
+			if periodRaw, ok := object["period"]; ok {
+				if json.Unmarshal(periodRaw, &period) != nil || period <= 0 {
+					return false, nil
+				}
+				time %= period
+			}
+			return predicateNumberRangeContains(valueRaw, float64(time)), nil
+		case "minecraft:weather_check":
+			if raw, ok := object["raining"]; ok {
+				var want bool
+				if json.Unmarshal(raw, &want) != nil {
+					return false, nil
+				}
+				if s.isRaining() != want {
+					return false, nil
+				}
+			}
+			if raw, ok := object["thundering"]; ok {
+				var want bool
+				if json.Unmarshal(raw, &want) != nil {
+					return false, nil
+				}
+				if s.isThundering() != want {
+					return false, nil
+				}
+			}
+			return true, nil
+		case "minecraft:entity_scores":
+			entity, _ := s.executeCurrentEntity(executeContext{source: source, actor: actor}, actor)
+			scoresRaw, ok := object["scores"]
+			if !ok {
+				return false, nil
+			}
+			return s.predicateEntityScoresMatch(entity, scoresRaw), nil
+		case "minecraft:has_nbt":
+			entity, _ := s.executeCurrentEntity(executeContext{source: source, actor: actor}, actor)
+			return s.predicateHasNBT(entity, object), nil
 		default:
 			return false, nil
 		}
@@ -371,4 +431,302 @@ func (s *Server) executeFunctionCondition(executor, actor *session, source comma
 		s.executeFunctionLine(executor, player, source, line, 1, execution)
 	}
 	return true, nil
+}
+
+// predicateNumberRangeContains 判断数值是否落在原版 NumberRange 形状中：
+// 直接数值为精确匹配，{min,max} 为闭区间。
+func predicateNumberRangeContains(raw json.RawMessage, value float64) bool {
+	if number, ok := predicateJSONNumber(raw); ok {
+		return value == number
+	}
+	var bounds struct {
+		Min *float64 `json:"min"`
+		Max *float64 `json:"max"`
+	}
+	if err := json.Unmarshal(raw, &bounds); err != nil {
+		return false
+	}
+	if bounds.Min == nil && bounds.Max == nil {
+		return false
+	}
+	if bounds.Min != nil && value < *bounds.Min {
+		return false
+	}
+	if bounds.Max != nil && value > *bounds.Max {
+		return false
+	}
+	return true
+}
+
+func predicateJSONNumber(raw json.RawMessage) (float64, bool) {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	var value any
+	if err := decoder.Decode(&value); err != nil {
+		return 0, false
+	}
+	switch number := value.(type) {
+	case json.Number:
+		parsed, err := number.Float64()
+		if err != nil || math.IsNaN(parsed) || math.IsInf(parsed, 0) {
+			return 0, false
+		}
+		return parsed, true
+	case float64:
+		if math.IsNaN(number) || math.IsInf(number, 0) {
+			return 0, false
+		}
+		return number, true
+	case int:
+		return float64(number), true
+	case bool:
+		if number {
+			return 1, true
+		}
+		return 0, true
+	}
+	return 0, false
+}
+
+// predicateNumberProvider 求值原版 NumberProvider：常数、uniform、binomial。
+func (s *Server) predicateNumberProvider(raw json.RawMessage) (float64, bool) {
+	if number, ok := predicateJSONNumber(raw); ok {
+		return number, true
+	}
+	var provider struct {
+		Type  string   `json:"type"`
+		Value *float64 `json:"value"`
+		Min   *float64 `json:"min"`
+		Max   *float64 `json:"max"`
+		N     *float64 `json:"n"`
+		P     *float64 `json:"p"`
+	}
+	if err := json.Unmarshal(raw, &provider); err != nil {
+		return 0, false
+	}
+	switch normalizeFunctionID(provider.Type) {
+	case "minecraft:constant":
+		if provider.Value == nil {
+			return 0, false
+		}
+		return *provider.Value, true
+	case "minecraft:uniform":
+		if provider.Min == nil || provider.Max == nil || *provider.Max < *provider.Min {
+			return 0, false
+		}
+		if *provider.Max == *provider.Min {
+			return *provider.Min, true
+		}
+		ratio := float64(s.nextRandom()%1_000_000) / 1_000_000
+		return *provider.Min + ratio*(*provider.Max-*provider.Min), true
+	case "minecraft:binomial":
+		if provider.N == nil || provider.P == nil || *provider.N < 0 || *provider.P < 0 || *provider.P > 1 {
+			return 0, false
+		}
+		n := int(math.Floor(*provider.N + 0.5))
+		if n > 100000 {
+			return 0, false
+		}
+		total := 0
+		for i := 0; i < n; i++ {
+			if float64(s.nextRandom()%1_000_000)/1_000_000 < *provider.P {
+				total++
+			}
+		}
+		return float64(total), true
+	}
+	return 0, false
+}
+
+// predicateEntityPropertiesMatches 在 execute 命令来源的当前实体上求值
+// entity_properties 谓词；支持 type、tag 与 nbt（其余字段保守返回不匹配）。
+func (s *Server) predicateEntityPropertiesMatches(raw json.RawMessage, entity commandEntity) bool {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return false
+	}
+	for key, value := range fields {
+		switch key {
+		case "type":
+			var typeName string
+			if err := json.Unmarshal(value, &typeName); err != nil || !advancementEntityTypeMatches(typeName, predicateEntityName(entity)) {
+				return false
+			}
+		case "tag":
+			var tag string
+			if err := json.Unmarshal(value, &tag); err != nil || !advancementEntityTagMatches(tag, predicateEntityName(entity)) {
+				return false
+			}
+		case "nbt":
+			expected, ok := predicateNBTExpression(value)
+			if !ok {
+				return false
+			}
+			data := commandEntityData(entity)
+			filter, err := parseCommandNBTFilter(expected)
+			if err != nil || !commandNBTMatches(data, filter) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Server) predicateEntityScoresMatch(entity commandEntity, raw json.RawMessage) bool {
+	var scores map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &scores); err != nil {
+		return false
+	}
+	holder := entity.name
+	if holder == "" {
+		return false
+	}
+	s.scoreboardMu.Lock()
+	defer s.scoreboardMu.Unlock()
+	for objective, rangeRaw := range scores {
+		score, ok := s.scores[objective][holder]
+		if !ok {
+			return false
+		}
+		matched := false
+		if number, isNumber := predicateJSONNumber(rangeRaw); isNumber {
+			matched = float64(score) == number
+		} else {
+			var bounds struct {
+				Min *int32 `json:"min"`
+				Max *int32 `json:"max"`
+			}
+			if json.Unmarshal(rangeRaw, &bounds) != nil || (bounds.Min == nil && bounds.Max == nil) {
+				return false
+			}
+			matched = true
+			if bounds.Min != nil && score < *bounds.Min {
+				matched = false
+			}
+			if bounds.Max != nil && score > *bounds.Max {
+				matched = false
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	return true
+}
+
+// predicateHasNBT 匹配 has_nbt 谓词：path 指定要检查的实体数据路径，
+// nbt/tag 给出期望的 SNBT 复合值（省略时只检查路径存在）。
+func (s *Server) predicateHasNBT(entity commandEntity, object map[string]json.RawMessage) bool {
+	data := commandEntityData(entity)
+	path := ""
+	if raw, ok := object["path"]; ok {
+		if json.Unmarshal(raw, &path) != nil {
+			return false
+		}
+	}
+	expected := ""
+	hasExpected := false
+	if raw, ok := object["nbt"]; ok {
+		expected, hasExpected = predicateNBTExpression(raw)
+		if !hasExpected {
+			return false
+		}
+	} else if raw, ok := object["tag"]; ok {
+		expected, hasExpected = predicateNBTExpression(raw)
+		if !hasExpected {
+			return false
+		}
+	}
+	if path != "" {
+		value, label, err := selectCommandData(data, path)
+		if err != nil {
+			return false
+		}
+		if !hasExpected {
+			_ = label
+			return true
+		}
+		return commandNBTScalarMatches(value, expected, 0)
+	}
+	if !hasExpected {
+		return true
+	}
+	filter, err := parseCommandNBTFilter(expected)
+	if err != nil {
+		return false
+	}
+	return commandNBTMatches(data, filter)
+}
+
+func predicateNBTExpression(raw json.RawMessage) (string, bool) {
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		return strings.TrimSpace(text), true
+	}
+	value, ok := jsonToSNBT(raw)
+	if !ok {
+		return "", false
+	}
+	return value, true
+}
+
+func jsonToSNBT(raw json.RawMessage) (string, bool) {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	var value any
+	if err := decoder.Decode(&value); err != nil {
+		return "", false
+	}
+	return jsonValueToSNBT(value)
+}
+
+func jsonValueToSNBT(value any) (string, bool) {
+	switch typed := value.(type) {
+	case string:
+		return strconv.Quote(typed), true
+	case json.Number:
+		return typed.String(), true
+	case float64:
+		return strconv.FormatFloat(typed, 'g', -1, 64), true
+	case bool:
+		if typed {
+			return "1b", true
+		}
+		return "0b", true
+	case nil:
+		return "", false
+	case map[string]any:
+		keys := make([]string, 0, len(typed))
+		for key := range typed {
+			keys = append(keys, key)
+		}
+		// 稳定输出顺序，便于比较与测试。
+		for i := 1; i < len(keys); i++ {
+			for j := i; j > 0 && keys[j] < keys[j-1]; j-- {
+				keys[j], keys[j-1] = keys[j-1], keys[j]
+			}
+		}
+		parts := make([]string, 0, len(keys))
+		for _, key := range keys {
+			encoded, ok := jsonValueToSNBT(typed[key])
+			if !ok {
+				return "", false
+			}
+			parts = append(parts, key+":"+encoded)
+		}
+		return "{" + strings.Join(parts, ",") + "}", true
+	case []any:
+		parts := make([]string, 0, len(typed))
+		for _, item := range typed {
+			encoded, ok := jsonValueToSNBT(item)
+			if !ok {
+				return "", false
+			}
+			parts = append(parts, encoded)
+		}
+		return "[" + strings.Join(parts, ",") + "]", true
+	}
+	return "", false
 }

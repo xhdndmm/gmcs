@@ -114,6 +114,12 @@ func placeTemplateWithSettingsMirror(chunk *GeneratedChunk, world templateWorld,
 		state := template.Palette[block.State]
 		pos := transform(block.Pos)
 		x, y, z := originX+pos[0], originY+pos[1], originZ+pos[2]
+		var blockNBT = block.NBT
+		if existing := world.BlockAt(x, y, z); templateWorldBlockProtected(template, existing) {
+			// 原版 ProtectedBlockProcessor 返回 null：该模板方块整体跳过，
+			// 保留世界已有受保护方块，也不再运行后续 rule/NBT 修改器。
+			continue
+		}
 		if state.Name == "minecraft:jigsaw" {
 			// 原版设置中 JigsawReplacementProcessor 在元素 processor（如
 			// bastion high_wall）之前执行：先把 jigsaw 替换为 final_state，
@@ -129,7 +135,7 @@ func placeTemplateWithSettingsMirror(chunk *GeneratedChunk, world templateWorld,
 				continue
 			}
 		}
-		state = applyTemplateRulesAt(template, state, world.BlockAt, x, y, z, limits, anchor)
+		state, blockNBT = applyTemplateRulesWithNBTAt(template, state, blockNBT, world.BlockAt, x, y, z, limits, anchor)
 		// SinglePoolElement 不忽略 air（只忽略 structure_block），需要按模板
 		// 写入空气清空结构空间；Legacy/化石/传送门等忽略模板 air。
 		if state.Name == "minecraft:air" && !placeAir {
@@ -178,7 +184,7 @@ func placeTemplateWithSettingsMirror(chunk *GeneratedChunk, world templateWorld,
 			state = rotateSurfaceBlock(state, rotation, mirror)
 		}
 		chunk.SetBlock(x, y, z, state)
-		if structureRandom != nil && block.NBT != nil &&
+		if structureRandom != nil && blockNBT != nil &&
 			chunk.InRange(x, y, z) && isRandomizableContainerBlock(state.Name) {
 			// 原版 StructureTemplate.placeInWorld 对模板中带 NBT 的容器方块实体
 			// 会写入 LootTableSeed = sharedRandom.nextLong()，无论该容器是否
@@ -186,7 +192,7 @@ func placeTemplateWithSettingsMirror(chunk *GeneratedChunk, world templateWorld,
 			// 必须与官方保持同一次 nextLong 消耗。
 			structureRandom.nextLong()
 		}
-		if entity, ok := generatedBlockEntityFromNBT(state.Name, block.NBT); ok {
+		if entity, ok := generatedBlockEntityFromNBT(state.Name, blockNBT); ok {
 			entity.Type = blockEntityTypeName(entity.Type)
 			if random != nil {
 				initLootBlockEntity(&entity, random)
@@ -236,6 +242,7 @@ func placeTemplateWithSettingsMirror(chunk *GeneratedChunk, world templateWorld,
 		entity := GeneratedEntity{
 			Type: qualify(entityType),
 			Pos:  [3]float64{float64(originX+transformed[0]) + pos[0] - math.Floor(pos[0]), float64(originY+transformed[1]) + pos[1] - math.Floor(pos[1]), float64(originZ+transformed[2]) + pos[2] - math.Floor(pos[2])},
+			NBT:  templateEntityNBTString(rawEntity),
 		}
 		if item, ok := nbtCompoundValue(rawEntity["Item"]); ok {
 			entity.Item, _ = nbtStringValue(item["id"])

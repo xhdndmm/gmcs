@@ -256,11 +256,11 @@ func parseExecuteStoreDataValue(value float64, dataType string) (string, error) 
 	return "", fmt.Errorf("未知 execute store 数据类型：%s（可用：byte、short、int、long、float、double）", dataType)
 }
 
-func (s *Server) applyExecuteStore(executor *session, ctx executeContext, store *executeStoreTarget, succeeded bool) {
+func (s *Server) applyExecuteStore(executor *session, ctx executeContext, store *executeStoreTarget, commandResult commandResult) {
 	if store == nil {
 		return
 	}
-	result := executeStoreValue(succeeded)
+	result := executeStoreValue(commandResult, store.mode)
 	switch store.kind {
 	case "score":
 		s.setExecuteStoreScore(store.holder, store.objective, result)

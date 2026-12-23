@@ -26,8 +26,8 @@ import (
 //
 // 已知近似：目标以实体 UUID 字符串索引（无 UUID 的测试实体退回名字）；
 // 击杀目击范围使用 16 格球形距离，未逐 tick 检查 visibility；传播相遇判定
-// 使用 8 格水平距离与 1200 tick 冷却；gossip 不写入 entities.json（与原
-// 简化实现一致，重载后从空容器开始）。
+// 使用 8 格水平距离与 1200 tick 冷却；gossip 与衰减/传播计时随
+// entities.json 持久化（见 villager_gossip_persist.go），重载后保留声望。
 
 type gossipType uint8
 
@@ -428,9 +428,20 @@ func (s *Server) tickVillagerGossipStateLocked(m *mob) {
 	if s == nil || m == nil || m.Kind != mobVillager || m.Dead {
 		return
 	}
+	// 未加载区块中的村民不 tick（原版 EntityTickList/区块加载语义）：既不
+	// 衰减也不与其它村民传播，避免卸载区块里的村民随时间变化或跨区块传染。
+	if w := s.worldFor(m.Dim); w != nil && !w.ChunkLoaded(int(math.Floor(m.X)), int(math.Floor(m.Z))) {
+		return
+	}
 	now := s.worldAge.Load()
 	if m.LastGossipDecayTime == 0 {
+		// 0 既是零值又是合法世界时间：若 now 已跨过一天，首次初始化时补一次
+		// 衰减，避免世界从 tick 0 开始时第二天只设置基准却漏掉衰减。
 		m.LastGossipDecayTime = now
+		if now >= gossipDecayTicks {
+			m.Gossips.decay()
+			syncVillagerGossipSummaryLocked(m, "")
+		}
 	} else if now >= m.LastGossipDecayTime+gossipDecayTicks {
 		m.Gossips.decay()
 		m.LastGossipDecayTime = now
@@ -443,15 +454,16 @@ func (s *Server) tickVillagerGossipStateLocked(m *mob) {
 		}
 	}
 	// 传播：两个村民相遇且都过了 1200 tick 冷却时，当前村民从对方复制
-	// 最多 10 条 gossip（数值先按类型衰减再取最大值）。
-	if m.Gossips.empty() {
-		return
-	}
+	// 最多 10 条 gossip（数值先按类型衰减再取最大值）。空容器也可以接收，
+	// 因此这里不能因 m.Gossips 为空提前返回。
 	if now < gossipTransferCooldownTicks || now < m.LastVillagerGossipTime+gossipTransferCooldownTicks {
 		return
 	}
 	for _, other := range s.mobs {
 		if other == nil || other == m || other.Dead || other.Kind != mobVillager || other.Dim != m.Dim {
+			continue
+		}
+		if w := s.worldFor(other.Dim); w != nil && !w.ChunkLoaded(int(math.Floor(other.X)), int(math.Floor(other.Z))) {
 			continue
 		}
 		if other.Gossips.empty() {
@@ -466,11 +478,12 @@ func (s *Server) tickVillagerGossipStateLocked(m *mob) {
 			continue
 		}
 		transferred := m.Gossips.transferFrom(&other.Gossips, s.nextRandom, gossipTransferMaxCount)
+		if transferred <= 0 {
+			continue
+		}
 		m.LastVillagerGossipTime = now
 		other.LastVillagerGossipTime = now
 		syncVillagerGossipSummaryLocked(m, "")
-		if transferred > 0 {
-			break
-		}
+		break
 	}
 }

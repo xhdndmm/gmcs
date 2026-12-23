@@ -483,6 +483,14 @@ type mobRecord struct {
 	// 旧存档缺少字段时按无业/无工作站恢复。
 	Profession uint8 `json:"profession,omitempty"`
 	JobSite    []int `json:"job_site,omitempty"`
+	// 村民 gossip 持久化（原版 Gossips / LastGossipDecayTime /
+	// LastVillagerGossipTime 及旧摘要字段）；旧存档缺省为空。
+	Gossips                  []mobGossipRecord `json:"gossips,omitempty"`
+	LastGossipDecayTime      int64             `json:"last_gossip_decay_time,omitempty"`
+	LastVillagerGossipTime   int64             `json:"last_villager_gossip_time,omitempty"`
+	VillagerGossipName       string            `json:"villager_gossip_name,omitempty"`
+	VillagerGossipReputation int               `json:"villager_gossip_reputation,omitempty"`
+	VillagerGossipTicks      int               `json:"villager_gossip_ticks,omitempty"`
 }
 
 // merchantOfferRecord 是交易报价的 JSON 形式（物品名 + 数量，避免存档依赖 ID）。
@@ -836,6 +844,13 @@ func (s *Server) saveEntities() error {
 			record.ArmadilloPeekTicks = m.ArmadilloPeekTicks
 		case mobCamel:
 			record.CamelDashCooldown = m.CamelDashCooldown
+		case mobVillager:
+			record.Gossips = storedVillagerGossips(&m.Gossips)
+			record.LastGossipDecayTime = m.LastGossipDecayTime
+			record.LastVillagerGossipTime = m.LastVillagerGossipTime
+			record.VillagerGossipName = m.VillagerGossipName
+			record.VillagerGossipReputation = m.VillagerGossipReputation
+			record.VillagerGossipTicks = m.VillagerGossipTicks
 		}
 		file.mobs = append(file.mobs, record)
 	}
@@ -1427,6 +1442,19 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 						m.HasJobSite = true
 					}
 				}
+				m.Gossips = loadVillagerGossips(record.Gossips)
+				now := s.worldAge.Load()
+				m.LastGossipDecayTime = record.LastGossipDecayTime
+				if m.LastGossipDecayTime < 0 || m.LastGossipDecayTime > now {
+					m.LastGossipDecayTime = now
+				}
+				m.LastVillagerGossipTime = record.LastVillagerGossipTime
+				if m.LastVillagerGossipTime < 0 || m.LastVillagerGossipTime > now {
+					m.LastVillagerGossipTime = now
+				}
+				m.VillagerGossipName = record.VillagerGossipName
+				m.VillagerGossipTicks = clampStoredInt(record.VillagerGossipTicks, 0, 1200)
+				syncVillagerGossipSummaryLocked(m, "")
 			}
 			if len(m.TradeOffers) == 0 {
 				m.TradeOffers = generateMerchantOffersForLevel(kind, m.Profession, m.TradeLevel, nil)

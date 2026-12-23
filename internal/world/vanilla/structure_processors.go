@@ -6,6 +6,7 @@ package vanilla
 
 import (
 	"encoding/json"
+	"math"
 	"strings"
 
 	"gmcs/internal/registry"
@@ -43,6 +44,11 @@ type processorRule struct {
 	Output              *SurfaceBlock
 	OutputAir           bool
 	Limit               int
+	// RuleBlockEntityModifier（1.20+ ProcessorRule.block_entity_modifier）：
+	// passthrough（默认）/ clear / append_static / append_loot。
+	BlockEntityModifierType string
+	BlockEntityData         nbtCompound
+	BlockEntityLootTable    string
 }
 
 // encodedProcessor 是一个 processor_list 条目的 JSON 结构。Delegate/Limit 供
@@ -81,7 +87,8 @@ type encodedRule struct {
 		MinChance     float32 `json:"min_chance"`
 		MaxChance     float32 `json:"max_chance"`
 	} `json:"position_predicate"`
-	OutputState json.RawMessage `json:"output_state"`
+	OutputState         json.RawMessage `json:"output_state"`
+	BlockEntityModifier json.RawMessage `json:"block_entity_modifier"`
 }
 
 type encodedProcessorList struct {
@@ -103,11 +110,12 @@ func (r *structureRuntime) applyProcessorList(template *structureTemplate, name 
 		return template
 	}
 	clone := &structureTemplate{
-		Size:     template.Size,
-		Palette:  append([]SurfaceBlock(nil), template.Palette...),
-		Blocks:   append([]templateBlock(nil), template.Blocks...),
-		Entities: append([]nbtCompound(nil), template.Entities...),
-		rules:    append([]processorRule(nil), template.rules...),
+		Size:            template.Size,
+		Palette:         append([]SurfaceBlock(nil), template.Palette...),
+		Blocks:          append([]templateBlock(nil), template.Blocks...),
+		Entities:        append([]nbtCompound(nil), template.Entities...),
+		rules:           append([]processorRule(nil), template.rules...),
+		protectedBlocks: append([]map[string]struct{}(nil), template.protectedBlocks...),
 	}
 	for _, processor := range encoded.Processors {
 		switch qualify(processor.Type) {
@@ -137,14 +145,11 @@ func (r *structureRuntime) applyProcessorList(template *structureTemplate, name 
 				}
 			}
 		case "minecraft:protected_blocks":
+			// 原版 ProtectedBlockProcessor 在放置时检查世界已有方块是否命中
+			// value 标签；命中则保留世界方块，绝不能预先删除模板方块。
 			protected := parseBlockList(processor.Value)
-			for i := range clone.Blocks {
-				if clone.Blocks[i].State < 0 || clone.Blocks[i].State >= len(clone.Palette) {
-					continue
-				}
-				if processorMatches(protected, clone.Palette[clone.Blocks[i].State].Name) {
-					clone.Blocks[i].State = -1
-				}
+			if len(protected) > 0 {
+				clone.protectedBlocks = append(clone.protectedBlocks, protected)
 			}
 		case "minecraft:block_ignore":
 			ignored := parseBlockList(processor.Blocks)
@@ -189,6 +194,123 @@ func (r *structureRuntime) applyProcessorList(template *structureTemplate, name 
 	return clone
 }
 
+// parseRuleBlockEntityModifier 解析 ProcessorRule 的 block_entity_modifier。
+// JSON 字段对照 1.20+ RuleBlockEntityModifier codec：
+//
+//	{"type":"minecraft:passthrough"}
+//	{"type":"minecraft:clear"}
+//	{"type":"minecraft:append_static","data":{...}}
+//	{"type":"minecraft:append_loot","loot_table":"minecraft:chests/..."}
+func parseRuleBlockEntityModifier(raw json.RawMessage) (string, nbtCompound, string) {
+	if len(raw) == 0 {
+		return "", nil, ""
+	}
+	var encoded struct {
+		Type      string          `json:"type"`
+		Data      json.RawMessage `json:"data"`
+		LootTable string          `json:"loot_table"`
+	}
+	if err := json.Unmarshal(raw, &encoded); err != nil {
+		return "", nil, ""
+	}
+	modifierType := qualify(encoded.Type)
+	if modifierType == "" {
+		modifierType = "minecraft:passthrough"
+	}
+	var data nbtCompound
+	if modifierType == "minecraft:append_static" && len(encoded.Data) > 0 {
+		var decoded any
+		if err := json.Unmarshal(encoded.Data, &decoded); err == nil {
+			if compound, ok := jsonNBTCompound(decoded); ok {
+				data = compound
+			}
+		}
+	}
+	return modifierType, data, qualify(encoded.LootTable)
+}
+
+// jsonNBTCompound 把 processor_list JSON 中的 compound 转换为 nbtCompound；
+// 整数优先保留为 int32（NBT 默认数值类型），小数保留 float64（double）。
+func jsonNBTCompound(value any) (nbtCompound, bool) {
+	converted, ok := jsonNBTValue(value)
+	if !ok {
+		return nil, false
+	}
+	compound, ok := converted.(nbtCompound)
+	return compound, ok
+}
+
+func jsonNBTValue(value any) (any, bool) {
+	switch typed := value.(type) {
+	case map[string]any:
+		out := make(nbtCompound, len(typed))
+		for key, item := range typed {
+			converted, ok := jsonNBTValue(item)
+			if !ok {
+				return nil, false
+			}
+			out[key] = converted
+		}
+		return out, true
+	case []any:
+		out := make([]any, len(typed))
+		for i, item := range typed {
+			converted, ok := jsonNBTValue(item)
+			if !ok {
+				return nil, false
+			}
+			out[i] = converted
+		}
+		return out, true
+	case float64:
+		if math.Trunc(typed) == typed && typed >= math.MinInt32 && typed <= math.MaxInt32 {
+			return int32(typed), true
+		}
+		return typed, true
+	case string, bool:
+		return typed, true
+	case nil:
+		return nil, false
+	default:
+		return typed, true
+	}
+}
+
+// applyRuleBlockEntityModifier 对命中规则的模板方块 NBT 应用修改器。
+func applyRuleBlockEntityModifier(rule processorRule, current nbtCompound, random *legacyRandom) nbtCompound {
+	switch rule.BlockEntityModifierType {
+	case "", "minecraft:passthrough":
+		return current
+	case "minecraft:clear":
+		return nil
+	case "minecraft:append_static":
+		out := nbtCompound{}
+		for key, value := range current {
+			out[key] = value
+		}
+		for key, value := range rule.BlockEntityData {
+			out[key] = value
+		}
+		return out
+	case "minecraft:append_loot":
+		out := nbtCompound{}
+		for key, value := range current {
+			out[key] = value
+		}
+		if rule.BlockEntityLootTable != "" {
+			out["LootTable"] = rule.BlockEntityLootTable
+		}
+		var seed int64
+		if random != nil {
+			seed = random.nextLong()
+		}
+		out["LootTableSeed"] = seed
+		return out
+	default:
+		return current
+	}
+}
+
 func parseProcessorRules(encoded []encodedRule, limit int) []processorRule {
 	rules := make([]processorRule, 0, len(encoded))
 	for _, rule := range encoded {
@@ -212,25 +334,29 @@ func parseProcessorRules(encoded []encodedRule, limit int) []processorRule {
 		if positionType == "" {
 			positionType = "minecraft:always_true"
 		}
+		modifierType, modifierData, modifierLoot := parseRuleBlockEntityModifier(rule.BlockEntityModifier)
 		rules = append(rules, processorRule{
-			InputType:           inputType,
-			Block:               qualify(rule.InputPredicate.Block),
-			Tag:                 strings.TrimPrefix(rule.InputPredicate.Tag, "#"),
-			Properties:          rule.InputPredicate.Properties,
-			Probability:         rule.InputPredicate.Probability,
-			LocationType:        locationType,
-			LocationBlock:       qualify(rule.LocationPredicate.Block),
-			LocationTag:         strings.TrimPrefix(rule.LocationPredicate.Tag, "#"),
-			LocationProperties:  rule.LocationPredicate.Properties,
-			LocationProbability: rule.LocationPredicate.Probability,
-			PositionType:        positionType,
-			PositionAxis:        rule.PositionPredicate.Axis,
-			PositionMinDist:     rule.PositionPredicate.MinDist,
-			PositionMaxDist:     rule.PositionPredicate.MaxDist,
-			PositionMinChance:   rule.PositionPredicate.MinChance,
-			PositionMaxChance:   rule.PositionPredicate.MaxChance,
-			Output:              &outputCopy,
-			Limit:               limit,
+			InputType:               inputType,
+			Block:                   qualify(rule.InputPredicate.Block),
+			Tag:                     strings.TrimPrefix(rule.InputPredicate.Tag, "#"),
+			Properties:              rule.InputPredicate.Properties,
+			Probability:             rule.InputPredicate.Probability,
+			LocationType:            locationType,
+			LocationBlock:           qualify(rule.LocationPredicate.Block),
+			LocationTag:             strings.TrimPrefix(rule.LocationPredicate.Tag, "#"),
+			LocationProperties:      rule.LocationPredicate.Properties,
+			LocationProbability:     rule.LocationPredicate.Probability,
+			PositionType:            positionType,
+			PositionAxis:            rule.PositionPredicate.Axis,
+			PositionMinDist:         rule.PositionPredicate.MinDist,
+			PositionMaxDist:         rule.PositionPredicate.MaxDist,
+			PositionMinChance:       rule.PositionPredicate.MinChance,
+			PositionMaxChance:       rule.PositionPredicate.MaxChance,
+			Output:                  &outputCopy,
+			Limit:                   limit,
+			BlockEntityModifierType: modifierType,
+			BlockEntityData:         modifierData,
+			BlockEntityLootTable:    modifierLoot,
 		})
 	}
 	return rules
@@ -246,8 +372,16 @@ func applyTemplateRules(template *structureTemplate, state SurfaceBlock, worldAt
 
 func applyTemplateRulesAt(template *structureTemplate, state SurfaceBlock, worldAt func(int, int, int) SurfaceBlock,
 	x, y, z int, limits map[int]int, anchor [3]int) SurfaceBlock {
+	state, _ = applyTemplateRulesWithNBTAt(template, state, nil, worldAt, x, y, z, limits, anchor)
+	return state
+}
+
+// applyTemplateRulesWithNBTAt 与 applyTemplateRulesAt 相同，同时返回 RuleProcessor
+// 的 block_entity_modifier 处理后的方块实体 NBT。
+func applyTemplateRulesWithNBTAt(template *structureTemplate, state SurfaceBlock, nbt nbtCompound,
+	worldAt func(int, int, int) SurfaceBlock, x, y, z int, limits map[int]int, anchor [3]int) (SurfaceBlock, nbtCompound) {
 	if template == nil || len(template.rules) == 0 {
-		return state
+		return state, nbt
 	}
 	random := newLegacyRandom(mthGetSeed(x, y, z))
 	for index, rule := range template.rules {
@@ -273,9 +407,10 @@ func applyTemplateRulesAt(template *structureTemplate, state SurfaceBlock, world
 		}
 		limits[index]++
 		state = *rule.Output
+		nbt = applyRuleBlockEntityModifier(rule, nbt, random)
 		break
 	}
-	return state
+	return state, nbt
 }
 
 // processorPositionPredicateMatches 对应位置谓词（fjf.position_predicate）。
@@ -423,6 +558,22 @@ func processorMatches(blocks map[string]struct{}, name string) bool {
 			if state, err := registry.BlockStateID(name); err == nil && registry.BlockTagContains(strings.TrimPrefix(key, "#"), state) {
 				return true
 			}
+		}
+	}
+	return false
+}
+
+// templateWorldBlockProtected 报告世界坐标处已有方块是否命中 protected_blocks。
+func templateWorldBlockProtected(template *structureTemplate, state SurfaceBlock) bool {
+	if template == nil || len(template.protectedBlocks) == 0 {
+		return false
+	}
+	if state.Name == "" || state.Name == "minecraft:air" {
+		return false
+	}
+	for _, protected := range template.protectedBlocks {
+		if processorMatches(protected, state.Name) {
+			return true
 		}
 	}
 	return false

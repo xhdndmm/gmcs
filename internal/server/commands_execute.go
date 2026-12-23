@@ -31,6 +31,9 @@ type executeContext struct {
 	// anchor 由 /execute anchored 设置，供后续 facing 计算视线原点；
 	// 零值对应原版默认的 feet。
 	anchor executeAnchor
+	// conditionResult 是最近一次 if/unless 条件产生的结果（if entity 为
+	// 匹配实体数量），供不带 run 结束的 store 使用。
+	conditionResult commandResult
 }
 
 // executeStoreScore 是 /execute store result|success score 的写入目标。
@@ -58,7 +61,7 @@ type executeStoreScore struct {
 // 子命令可链式组合；as 目前只接受玩家目标（生物不能执行玩家命令），
 // at 接受玩家、生物与掉落物。align/anchored/facing/in 只改命令来源，
 // 不改变 actor，因此后续 run 仍由原执行者派发。
-func (s *Server) handleExecuteCommand(executor, actor *session, source commandSource, argument string) {
+func (s *Server) handleExecuteCommand(executor, actor *session, source commandSource, argument string) (out commandResult) {
 	argument = strings.TrimSpace(argument)
 	spans, err := splitCommandTokensWithOffsets(argument)
 	if err != nil {
@@ -100,10 +103,13 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 				if ctx.actor == nil {
 					continue
 				}
-				succeeded := s.executeCommandSucceeds(executor, command)
-				s.handleCommandWithSource(executor, ctx.actor, ctx.source, command)
+				result := s.executeCommandWithResult(executor, ctx.actor, ctx.source, command)
+				if result.success {
+					out.result += result.result
+					out.success = true
+				}
 				if store != nil {
-					s.applyExecuteStore(executor, ctx, store, succeeded)
+					s.applyExecuteStore(executor, ctx, store, result)
 				}
 			}
 			return
@@ -124,12 +130,19 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 				if idx == 0 {
 					consumed = used
 				}
+				conditionResult := commandSuccess(1)
+				if matched && strings.EqualFold(tokens[i+1], "entity") && !negate {
+					if entities, resolveErr := s.resolveCommandEntitiesFrom(ctx.actor, ctx.source, conditionTokens[2]); resolveErr == nil {
+						conditionResult.result = len(entities)
+					}
+				}
 				if matched {
+					ctx.conditionResult = conditionResult
 					next = append(next, ctx)
 				} else if store != nil {
 					// 条件失败的上下文也属于这次 execute 的结果，
 					// 写入 0 让 store success 能观察到失败。
-					s.applyExecuteStore(executor, ctx, store, false)
+					s.applyExecuteStore(executor, ctx, store, commandFailure())
 				}
 			}
 			lastWasCondition = true
@@ -548,18 +561,34 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 	}
 	if store != nil && lastWasCondition {
 		// /execute store ... if|unless ... 可以不带 run 结束，条件成立时
-		// 结果为 1；条件失败的分支已经在过滤时写入 0。
+		// 结果为条件计数（if entity 为匹配实体数，其余为 1）；条件失败的
+		// 分支已经在过滤时写入 0。
 		for _, ctx := range contexts {
-			s.applyExecuteStore(executor, ctx, store, true)
+			conditionResult := ctx.conditionResult
+			if !conditionResult.success {
+				conditionResult = commandSuccess(1)
+			}
+			s.applyExecuteStore(executor, ctx, store, conditionResult)
+			out.result += conditionResult.result
+			out.success = true
 		}
 		return
 	}
 	if lastWasCondition {
 		// 原版允许 /execute if|unless ... 不带 run 结束：条件成立即成功，
 		// 不打印用法，也不执行任何命令。
+		for _, ctx := range contexts {
+			conditionResult := ctx.conditionResult
+			if !conditionResult.success {
+				conditionResult = commandSuccess(1)
+			}
+			out.result += conditionResult.result
+			out.success = true
+		}
 		return
 	}
 	actor.tryWrite(protocol.EncodeSystemChat("用法：/execute ... run <命令>"))
+	return commandFailure()
 }
 
 // commandHeightmapY 实现 /execute positioned over 的高度图查询：返回指定
@@ -715,22 +744,17 @@ func executeWrapDegrees(value float64) float64 {
 	return value
 }
 
-// executeStoreValue 把当前可观测的命令结果转换为 store 数值。
-func executeStoreValue(succeeded bool) int32 {
-	if succeeded {
-		return 1
+// executeStoreValue 把统一命令结果转换为 store 数值。
+func executeStoreValue(result commandResult, mode string) int32 {
+	value := result.storeResultValue()
+	if mode == "success" {
+		value = result.storeSuccessValue()
 	}
-	return 0
-}
-
-// executeCommandSucceeds 判断 run 后的命令能否派发（命令存在且执行者有权使用）。
-// 具体命令处理函数没有返回值，因此这里只能给出派发层面的成功与否。
-func (s *Server) executeCommandSucceeds(executor *session, commandLine string) bool {
-	fields, err := splitCommandTokens(commandLine)
-	if err != nil || len(fields) == 0 {
-		return false
+	if value > math.MaxInt32 {
+		return math.MaxInt32
 	}
-	name := strings.ToLower(strings.TrimPrefix(fields[0], "/"))
-	command, ok := commandByName(name)
-	return ok && s.canUseCommand(executor, command)
+	if value < math.MinInt32 {
+		return math.MinInt32
+	}
+	return int32(value)
 }

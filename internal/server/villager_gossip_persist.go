@@ -1,0 +1,86 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package server
+
+import "sort"
+
+// mobGossipRecord 是 entities.json 中单条 gossip 的持久化形式，字段对应原版
+// Gossips NBT 的 Target/Type/Value。
+type mobGossipRecord struct {
+	Target string `json:"target"`
+	Type   string `json:"type"`
+	Value  int    `json:"value"`
+}
+
+func gossipTypeByID(id string) (gossipType, bool) {
+	for typ := gossipType(0); typ < gossipTypeCount; typ++ {
+		if gossipTypes[typ].id == id {
+			return typ, true
+		}
+	}
+	return 0, false
+}
+
+// storedVillagerGossips 把容器编码为稳定的有序记录切片，便于 JSON 对比与
+// 跨重启恢复。低于丢弃阈值或目标为空的条目不会写入。
+func storedVillagerGossips(g *gossipContainer) []mobGossipRecord {
+	if g == nil || len(g.entries) == 0 {
+		return nil
+	}
+	targets := make([]string, 0, len(g.entries))
+	for target := range g.entries {
+		targets = append(targets, target)
+	}
+	sort.Strings(targets)
+	records := make([]mobGossipRecord, 0)
+	for _, target := range targets {
+		entry := g.entries[target]
+		if entry == nil {
+			continue
+		}
+		for typ := gossipType(0); typ < gossipTypeCount; typ++ {
+			value := entry.values[typ]
+			if value < gossipDiscardThreshold {
+				continue
+			}
+			info := gossipTypes[typ]
+			if value > info.max {
+				value = info.max
+			}
+			records = append(records, mobGossipRecord{Target: target, Type: info.id, Value: value})
+		}
+	}
+	if len(records) == 0 {
+		return nil
+	}
+	return records
+}
+
+// loadVillagerGossips 从 entities.json 记录恢复 gossip 容器，跳过未知类型、
+// 空目标与无效数值，并把数值钳制到对应类型上限。
+func loadVillagerGossips(records []mobGossipRecord) gossipContainer {
+	var g gossipContainer
+	for _, record := range records {
+		if record.Target == "" || record.Value < gossipDiscardThreshold {
+			continue
+		}
+		typ, ok := gossipTypeByID(record.Type)
+		if !ok {
+			continue
+		}
+		value := record.Value
+		if max := gossipTypes[typ].max; value > max {
+			value = max
+		}
+		if value < gossipDiscardThreshold {
+			continue
+		}
+		entry := g.getOrCreate(record.Target)
+		if value > entry.values[typ] {
+			entry.values[typ] = value
+		}
+	}
+	return g
+}

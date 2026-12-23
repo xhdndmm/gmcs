@@ -246,76 +246,34 @@ func f29AIDragonEndPlayer(instance *Server, x, y, z float64) *session {
 	return player
 }
 
-// TestF29AIDragonTakeoffPhase 验证末影龙栖息结束后先进入 40 tick 起飞阶段：
-// 从栖息高度线性爬升到环绕基准高度，期间不进入环绕/俯冲/火球分支，结束后
-// 恢复盘旋。原版 EnderDragon 的 DragonPhase.TAKEOFF 约 40 tick；gmcs
-// 用线性爬升近似其路径点运动。
+// TestF29AIDragonTakeoffPhase 验证原版 TAKEOFF 阶段：首 tick 选择脱离传送门
+// 的路径点，随后当与传送门中心（x/z/y 各 +0.5）平方距离 >=100（10 格）时
+// 返回 HOLDING_PATTERN；不再使用固定的 40 tick 线性爬升近似。
 func TestF29AIDragonTakeoffPhase(t *testing.T) {
-	if dragonTakeoffTicks != 40 {
-		t.Fatalf("dragonTakeoffTicks = %d, want 40", dragonTakeoffTicks)
-	}
 	instance := &Server{dragonTypeID: 1}
 	dragon := &dragonEntity{
 		ID: 9, Dim: world.DimensionEnd, Health: dragonMaxHealth,
-		PerchY: 70, PerchTicks: 1,
+		X: 20, Y: 70, Z: 0, PerchY: 70, Phase: dragonPhaseTakeoff,
+		Brain: dragonBrainState{Activity: dragonActivityTakeoff},
 	}
+	dragon.ensureDragonNodes(nil)
 	instance.dragon = dragon
 	players := []*session{f29AIDragonEndPlayer(instance, 0, 70, 0)}
 
-	// 栖息最后一 tick：进入起飞阶段，位置仍在栖息高度。
 	instance.tickDragon(players)
 	instance.entityMu.Lock()
-	perchTicks := dragon.PerchTicks
-	takeoffTicks := dragon.TakeoffTicks
-	startY := dragon.Y
+	phase := dragon.Phase
+	first := dragon.FirstTakeoffTick
+	pathValid := dragon.Path.Valid
 	instance.entityMu.Unlock()
-	if perchTicks != 0 {
-		t.Fatalf("栖息 tick = %d, want 0", perchTicks)
+	if phase != dragonPhaseTakeoff || first || !pathValid {
+		t.Fatalf("起飞首 tick 状态 = phase:%s first:%v path:%v, want TAKEOFF/false/true", phase, first, pathValid)
 	}
-	if takeoffTicks != dragonTakeoffTicks {
-		t.Fatalf("起飞 tick = %d, want %d", takeoffTicks, dragonTakeoffTicks)
-	}
-	if math.Abs(startY-70) > 1e-6 {
-		t.Fatalf("起飞起点 Y = %v, want 70", startY)
-	}
-
-	// 起飞一半：线性爬升到栖息高度与环绕基准高度的中点。
-	for i := 0; i < dragonTakeoffTicks/2; i++ {
-		instance.tickDragon(players)
-	}
-	instance.entityMu.Lock()
-	halfTicks := dragon.TakeoffTicks
-	halfY := dragon.Y
-	instance.entityMu.Unlock()
-	if halfTicks != dragonTakeoffTicks/2 {
-		t.Fatalf("起飞一半剩余 tick = %d, want %d", halfTicks, dragonTakeoffTicks/2)
-	}
-	wantHalfY := 70 + (float64(dragonOrbitBaseY)-70)/2
-	if math.Abs(halfY-wantHalfY) > 1e-6 {
-		t.Fatalf("起飞一半 Y = %v, want %v", halfY, wantHalfY)
-	}
-
-	// 起飞结束：到达环绕基准高度，仍未进入环绕；下一 tick 才恢复盘旋。
-	for i := 0; i < dragonTakeoffTicks/2; i++ {
-		instance.tickDragon(players)
-	}
-	instance.entityMu.Lock()
-	endedTicks := dragon.TakeoffTicks
-	endY := dragon.Y
-	orbitTicks := dragon.OrbitTicks
-	instance.entityMu.Unlock()
-	if endedTicks != 0 || orbitTicks != 0 {
-		t.Fatalf("起飞结束状态 = (takeoff %d, orbit %d), want (0, 0)", endedTicks, orbitTicks)
-	}
-	if math.Abs(endY-float64(dragonOrbitBaseY)) > 1e-6 {
-		t.Fatalf("起飞结束 Y = %v, want %d", endY, dragonOrbitBaseY)
-	}
-
 	instance.tickDragon(players)
 	instance.entityMu.Lock()
-	orbitTicks = dragon.OrbitTicks
+	phase = dragon.Phase
 	instance.entityMu.Unlock()
-	if orbitTicks != 1 {
-		t.Fatalf("起飞后盘旋 tick = %d, want 1", orbitTicks)
+	if phase != dragonPhaseHoldingPattern {
+		t.Fatalf("远离传送门后阶段 = %s, want HOLDING_PATTERN", phase)
 	}
 }

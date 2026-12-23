@@ -32,6 +32,7 @@ const (
 	dragonActivityDive
 	dragonActivityPerch
 	dragonActivityTakeoff
+	dragonActivityStrafe
 )
 
 func (a dragonBrainActivity) String() string {
@@ -44,6 +45,8 @@ func (a dragonBrainActivity) String() string {
 		return "perch"
 	case dragonActivityTakeoff:
 		return "takeoff"
+	case dragonActivityStrafe:
+		return "strafe"
 	default:
 		return "none"
 	}

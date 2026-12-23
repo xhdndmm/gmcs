@@ -70,6 +70,8 @@ type commandEntity struct {
 	dragon  *dragonEntity
 	crystal *endCrystal
 	display *displayEntity
+	// nbtDepth 限制 Passengers 递归深度。
+	nbtDepth int
 }
 
 func (e commandEntity) isMannequin() bool {
@@ -130,7 +132,13 @@ func commandNBTScalarMatches(actual, expected string, depth int) bool {
 	}
 	expected = strings.TrimSpace(expected)
 	if len(expected) < 2 || expected[0] != '{' || expected[len(expected)-1] != '}' {
-		return actual == expected
+		if actual == expected {
+			return true
+		}
+		// NBT 数值类型后缀（15.5f/7b/3L 等）与无后缀写法等价。
+		actualNumber, actualOK := parseDataNumericValue(actual)
+		expectedNumber, expectedOK := parseDataNumericValue(expected)
+		return actualOK && expectedOK && actualNumber == expectedNumber
 	}
 	expectedFields, err := parseSimpleSNBT(expected)
 	if err != nil {

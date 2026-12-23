@@ -61,6 +61,8 @@ type GeneratedEntity struct {
 	Pos    [3]float64
 	Item   string
 	Facing string
+	// NBT 是模板携带的完整实体 SNBT（不含 id/pos），供服务器 /summon 路径应用。
+	NBT string
 }
 
 // cloneTerrain 复制基础地形方块与高度图，不复制地物/方块实体。

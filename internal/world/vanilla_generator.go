@@ -229,6 +229,7 @@ func (g *VanillaGenerator) GenerateChunk(x, z int) *Chunk {
 			Z:      entity.Pos[2],
 			Item:   entity.Item,
 			Facing: entity.Facing,
+			NBT:    entity.NBT,
 		})
 	})
 	chunk.SetGeneratedEntities(pending)

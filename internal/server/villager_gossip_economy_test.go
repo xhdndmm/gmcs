@@ -85,7 +85,7 @@ func TestGossipReputationMerchantPriceStacking(t *testing.T) {
 		{"no-reputation", 0, 0, 10},
 		{"cured-reputation-discount", 125, 0, 4},
 		{"negative-reputation-markup", -25, 0, 12},
-		{"cured-plus-hero-one", 125, 1, 3},
+		{"cured-plus-hero-one", 125, 1, 1},
 		{"negative-plus-hero-one", -25, 1, 9},
 	}
 	for _, tc := range cases {

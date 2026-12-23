@@ -155,13 +155,14 @@ func merchantLevelForXP(xp int32) int32 {
 // merchantAdjustedBuy 返回本次交易实际需要的购买项：在报价基础数量上叠加
 // 需求、特殊价格与村庄英雄折扣，且不修改存储的报价。
 //
-// 前两步对齐原版 MerchantOffer.getModifiedCostA：
-//  1. 只有基础数量 > 1 的报价才调整；数量为 1 的绿宝石报价保持 1；
-//  2. 需求加成为 floor(基础数量 × PriceMultiplier × Demand)，Demand 按
-//     非负值处理（原版 updateDemand 保证 >= 0）；
-//  3. 再叠加 SpecialPrice（负数为折扣），并按物品最大堆叠数夹取；
-//  4. 村庄英雄折扣是文档化近似：I 级 -30%，每多一级额外 -20%，最多 100%；
-//  5. 最终数量至少为 1。
+// 对齐原版 MerchantOffer.getModifiedCostCount / Villager.updateSpecialPrices：
+//  1. 基础数量 <= 1 的报价不做调整（保持 1，不叠加需求/特殊价格/折扣）；
+//  2. 需求加成为 floor(基础数量 × PriceMultiplier × Demand)，Demand 为负
+//     按 0 处理（原版 updateDemand 保证 >= 0）；
+//  3. 叠加 SpecialPrice（负数为折扣）；
+//  4. 村庄英雄折扣为 floor(基础数量 × (0.3 + 0.0625 × amplifier))；
+//  5. 声望折扣为 floor(reputation × PriceMultiplier)（负声望加价）；
+//  6. 最终按物品最大堆叠数夹取且至少为 1。
 func merchantAdjustedBuy(offer merchantOffer, heroLevel int32) item.Stack {
 	return merchantAdjustedBuyWithReputation(offer, heroLevel, 0)
 }
@@ -172,23 +173,22 @@ func merchantAdjustedBuy(offer merchantOffer, heroLevel int32) item.Stack {
 // 流浪商人恒为 0。
 func merchantAdjustedBuyWithReputation(offer merchantOffer, heroLevel, reputation int32) item.Stack {
 	buy := offer.Buy
-	if buy.Count <= 1 && reputation == 0 {
+	if buy.Count <= 1 {
 		return buy
 	}
-	cost := buy.Count
+	base := buy.Count
+	cost := base
 	if offer.Demand > 0 && offer.PriceMultiplier != 0 {
-		cost += int32(math.Floor(float64(cost) * float64(offer.PriceMultiplier) * float64(offer.Demand)))
+		cost += int32(math.Floor(float64(base) * float64(offer.PriceMultiplier) * float64(offer.Demand)))
 	}
 	cost += offer.SpecialPrice
 	if reputation != 0 && offer.PriceMultiplier != 0 {
 		cost -= int32(math.Floor(float64(reputation) * float64(offer.PriceMultiplier)))
 	}
 	if heroLevel > 0 {
-		discount := merchantHeroBaseDiscountPercent + merchantHeroDiscountStepPercent*(heroLevel-1)
-		if discount > 100 {
-			discount = 100
-		}
-		cost -= cost * discount / 100
+		amplifier := float64(heroLevel - 1)
+		discount := math.Floor(float64(base) * (0.3 + 0.0625*amplifier))
+		cost -= int32(discount)
 	}
 	if maxStack := buy.MaxStack(); maxStack > 0 && cost > maxStack {
 		cost = maxStack

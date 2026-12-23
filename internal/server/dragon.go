@@ -59,13 +59,49 @@ type dragonEntity struct {
 	// PerchY 是栖息阶段的世界 Y，出生时由末地中心地形/出口传送门高度
 	// 计算（见 dragonPerchY）；手工构造的实体为 0 时回退旧近似值。
 	PerchY float64
-	// DiveTicks/DiveCooldown/DivePlayer 是简化的俯冲攻击阶段。
+	// Phase 是显式阶段状态机（与旧 tick 计数字段同步）。
+	Phase dragonPhase
+	// TargetPlayer 是当前追踪的最近末地玩家。
+	TargetPlayer *session
+	// DiveTicks/DiveCooldown/DivePlayer 是俯冲攻击阶段（CHARGING_PLAYER）。
 	DiveTicks    int
 	DiveCooldown int
 	DivePlayer   *session
 	DiveX        float64
 	DiveY        float64
 	DiveZ        float64
+	// StrafePlayer/StrafeTicks/StrafeCooldown/StrafeFireballTicks/StrafeAngle
+	// 保留给旧调用方；原版阶段状态见下方 Phase* 字段。
+	StrafePlayer        *session
+	StrafeTicks         int
+	StrafeCooldown      int
+	StrafeFireballTicks int
+	StrafeAngle         float64
+	// —— 原版 EnderDragon 阶段/飞行状态（对照 1.21.11 反编译） ——
+	VelocityX, VelocityY, VelocityZ float64
+	YawA                            float32
+	HeadYaw                         float32
+	FlightHistory                   [dragonHistoryLength]float64
+	FlightHistoryIndex              int
+	PhaseTarget                     dragonPathPoint
+	PhaseTargetValid                bool
+	LeftTargets                     [16]dragonPhaseTarget
+	Path                            dragonPathState
+	StrafeAttackTarget              *session
+	StrafeClockwise                 bool
+	StrafeFireballCharge            int
+	ChargeTarget                    dragonPathPoint
+	ChargeTargetValid               bool
+	TimeSinceCharge                 int
+	FlameTicks                      int
+	FlameCount                      int
+	FlameCloudID                    int32
+	ScanningTime                    int
+	AttackingTicks                  int
+	FirstTakeoffTick                bool
+	SittingDamage                   float32
+	Sensed                          map[*session]bool
+	PhaseTicks                      int
 	// FireballCooldown 是下一次末影龙火球的剩余 tick。
 	FireballCooldown int
 	// Fireballs 是仍在飞行、尚未结算的龙火球跟踪项；BreathClouds 是火球
@@ -157,121 +193,12 @@ func (s *Server) tickDragon(players []*session) {
 	// tickDragonHealLocked）。
 	s.tickDragonHealLocked(dragon)
 
-	breath := false
-	diveHit := false
-	fireball := false
-	var fireballX, fireballY, fireballZ float64
-	var divePlayer *session
-	if dragon.PerchTicks > 0 {
-		dragon.setBrainActivity(dragonActivityPerch)
-		dragon.PerchTicks--
-		dragon.X, dragon.Y, dragon.Z = 0, dragonPerchAltitude(dragon), 0
-		dragon.Yaw = 0
-		dragon.BreathTicks++
-		if dragon.BreathTicks >= dragonBreathInterval {
-			dragon.BreathTicks = 0
-			breath = true
-		}
-		if dragon.PerchTicks == 0 {
-			// 栖息结束进入起飞阶段：原版先向上爬升，再恢复盘旋。
-			dragon.TakeoffTicks = dragonTakeoffTicks
-			dragon.BreathTicks = 0
-			dragon.OrbitTicks = 0
-			dragon.setBrainActivity(dragonActivityTakeoff)
-		}
-	} else if dragon.TakeoffTicks > 0 {
-		// 起飞：从栖息高度线性爬升到环绕基准高度，期间不喷吐龙息、
-		// 不俯冲、不发射火球（原版 DragonPhase.TAKEOFF）。
-		dragon.setBrainActivity(dragonActivityTakeoff)
-		dragon.TakeoffTicks--
-		perchY := dragonPerchAltitude(dragon)
-		progress := float64(dragonTakeoffTicks-dragon.TakeoffTicks) / float64(dragonTakeoffTicks)
-		dragon.X, dragon.Z = 0, 0
-		dragon.Y = perchY + (dragonOrbitBaseY-perchY)*progress
-		dragon.Yaw = 0
-		if dragon.TakeoffTicks == 0 {
-			dragon.OrbitTicks = 0
-			dragon.setBrainActivity(dragonActivityOrbit)
-		}
-	} else if dragon.DiveTicks > 0 {
-		// 俯冲：直线逼近目标玩家，接近后造成一次撞击伤害，再回到环绕。
-		dragon.setBrainActivity(dragonActivityDive)
-		dragon.DiveTicks--
-		dx, dy, dz := dragon.DiveX-dragon.X, dragon.DiveY-dragon.Y, dragon.DiveZ-dragon.Z
-		distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
-		if distance > 1e-3 {
-			step := math.Min(0.9, distance)
-			dragon.X += dx / distance * step
-			dragon.Y += dy / distance * step
-			dragon.Z += dz / distance * step
-			dragon.Yaw = float32(math.Atan2(-dx, dz) * 180 / math.Pi)
-		}
-		if distance <= 2.5 && dragon.DivePlayer != nil && !dragon.DivePlayer.isDead() {
-			divePlayer = dragon.DivePlayer
-			diveHit = true
-			dragon.DiveTicks = 0
-			dragon.DiveCooldown = 200
-			dragon.OrbitTicks = 0
-			dragon.setBrainActivity(dragonActivityOrbit)
-		} else if dragon.DiveTicks == 0 {
-			dragon.DiveCooldown = 200
-			dragon.OrbitTicks = 0
-			dragon.setBrainActivity(dragonActivityOrbit)
-		}
-	} else {
-		dragon.setBrainActivity(dragonActivityOrbit)
-		dragon.OrbitTicks++
-		if dragon.OrbitTicks >= dragonPerchInterval {
-			dragon.PerchTicks = dragonPerchTicks
-			dragon.BreathTicks = 0
-			dragon.X, dragon.Y, dragon.Z = 0, dragonPerchAltitude(dragon), 0
-			dragon.Yaw = 0
-			dragon.setBrainActivity(dragonActivityPerch)
-		} else {
-			// 按原版 24 节点路径图盘旋：路径为空时按 clockwise 目标选择与
-			// A* 寻路生成路径，再朝当前路径节点移动。
-			s.advanceDragonOrbitLocked(dragon)
-			if dragon.DiveCooldown > 0 {
-				dragon.DiveCooldown--
-			}
-			if dragon.DiveCooldown == 0 && dragon.OrbitTicks%120 == 0 {
-				for _, player := range players {
-					if !player.isJoined() || player.dimensionID() != world.DimensionEnd || player.isDead() {
-						continue
-					}
-					px, py, pz, _, _ := player.playerPosition()
-					if math.Hypot(px-dragon.X, pz-dragon.Z) > 80 {
-						continue
-					}
-					dragon.DivePlayer = player
-					dragon.DiveX, dragon.DiveY, dragon.DiveZ = px, py, pz
-					dragon.DiveTicks = 45
-					dragon.setBrainActivity(dragonActivityDive)
-					break
-				}
-			}
-			// 环绕阶段周期性向末地玩家发射龙火球；这是原版 EnderDragon
-			// 火球攻击的可玩近似，命中后走现有爆炸投射物结算。
-			if dragon.FireballCooldown > 0 {
-				dragon.FireballCooldown--
-			}
-			if dragon.FireballCooldown == 0 && dragon.DiveTicks == 0 {
-				for _, player := range players {
-					if !player.isJoined() || player.dimensionID() != world.DimensionEnd || player.isDead() {
-						continue
-					}
-					px, py, pz, _, _ := player.playerPosition()
-					if math.Hypot(px-dragon.X, pz-dragon.Z) > 80 {
-						continue
-					}
-					fireball = true
-					fireballX, fireballY, fireballZ = px, py+1.0, pz
-					dragon.FireballCooldown = dragonFireballInterval
-					break
-				}
-			}
-		}
-	}
+	actions := s.tickDragonPhaseLocked(dragon, players)
+	breath := actions.breath
+	diveHit := actions.diveHit
+	fireball := actions.fireball
+	fireballX, fireballY, fireballZ := actions.fireballTarget.X, actions.fireballTarget.Y, actions.fireballTarget.Z
+	divePlayer := actions.divePlayer
 	x, y, z, yaw := dragon.X, dragon.Y, dragon.Z, dragon.Yaw
 	id := dragon.ID
 	// 每 5 tick 更新水晶光束目标；原版客户端根据 BeamTarget 绘制治疗光束。
@@ -640,10 +567,20 @@ func (s *Server) damageDragon(player *session, dragon *dragonEntity, damage floa
 		return
 	}
 	dragon.Health -= damage
+	// 原版 EnderDragon.hurtServer：栖息阶段累计受伤超过最大生命 25% 时
+	// 强制起飞（DragonPhase.TAKEOFF）。
+	wasSitting := isSittingDragonPhase(dragon.Phase)
+	if wasSitting {
+		dragon.SittingDamage += damage
+	}
 	died := dragon.Health <= 0
 	if died {
 		dragon.Health = 0
 		dragon.Dead = true
+		s.setDragonPhaseLocked(dragon, dragonPhaseDeath)
+	} else if wasSitting && dragon.SittingDamage > dragonSittingDamageShare*dragonMaxHealth {
+		dragon.SittingDamage = 0
+		s.setDragonPhaseLocked(dragon, dragonPhaseTakeoff)
 	}
 	x, y, z := dragon.X, dragon.Y, dragon.Z
 	id := dragon.ID
