@@ -1,0 +1,87 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package world
+
+import (
+	"gmcs/internal/registry"
+	"gmcs/internal/world/vanilla"
+)
+
+// BlockEntityFromVanilla 把原版生成/模板结果中的方块实体转换为服务器
+// 世界存储格式。未知方块实体类型返回 false，由调用方决定忽略还是报错。
+func BlockEntityFromVanilla(entity vanilla.GeneratedBlockEntity) (BlockEntity, bool) {
+	typeID, ok := registry.StaticEntryID("minecraft:block_entity_type", entity.Type)
+	if !ok {
+		return BlockEntity{}, false
+	}
+	blockEntity := BlockEntity{
+		TypeID:          typeID,
+		LootTable:       entity.LootTable,
+		SpawnerEntity:   entity.SpawnerEntity,
+		SpawnerDelay:    int32(entity.SpawnerDelay),
+		SpawnerMinDelay: int32(entity.SpawnerMinDelay),
+		SpawnerMaxDelay: int32(entity.SpawnerMaxDelay),
+		FrontText:       entity.FrontText,
+		BackText:        entity.BackText,
+	}
+	if entity.Type == "minecraft:end_gateway" {
+		if exact, ok := entity.Data["exact"].(bool); ok {
+			blockEntity.GatewayExact = exact
+		}
+		if exit, ok := generatedInts(entity.Data["exit"]); ok && len(exit) == 3 {
+			blockEntity.GatewayExit = [3]int{exit[0], exit[1], exit[2]}
+		}
+	}
+	for _, bee := range entity.Bees {
+		blockEntity.Bees = append(blockEntity.Bees, BeeEntry{
+			TicksInHive:    int32(bee.TicksInHive),
+			MinTicksInHive: int32(bee.MinTicksInHive),
+		})
+	}
+	for _, generatedItem := range entity.Items {
+		itemID, err := registry.ItemID(generatedItem.Name)
+		if err != nil {
+			continue
+		}
+		blockEntity.Items = append(blockEntity.Items, ContainerItem{ItemID: itemID, Count: int32(generatedItem.Count)})
+	}
+	return blockEntity, true
+}
+
+// MergePlacedBlockEntity 把模板放置得到的方块实体合并到世界已有方块实体：
+// 同类型实体保留已有槽位/运行状态，仅用非零的新字段覆盖；模板显式提供
+// 物品槽位时替换槽位。不同类型实体整体替换。
+func MergePlacedBlockEntity(existing, incoming BlockEntity) BlockEntity {
+	if existing.TypeID == 0 || existing.TypeID != incoming.TypeID {
+		return incoming
+	}
+	merged := existing
+	if len(incoming.Items) > 0 {
+		merged.Items = append([]ContainerItem(nil), incoming.Items...)
+	}
+	if incoming.LootTable != "" {
+		merged.LootTable = incoming.LootTable
+	}
+	if incoming.SpawnerEntity != "" {
+		merged.SpawnerEntity = incoming.SpawnerEntity
+		merged.SpawnerDelay = incoming.SpawnerDelay
+		merged.SpawnerMinDelay = incoming.SpawnerMinDelay
+		merged.SpawnerMaxDelay = incoming.SpawnerMaxDelay
+	}
+	if incoming.FrontText != ([4]string{}) {
+		merged.FrontText = incoming.FrontText
+	}
+	if incoming.BackText != ([4]string{}) {
+		merged.BackText = incoming.BackText
+	}
+	if len(incoming.Bees) > 0 {
+		merged.Bees = append([]BeeEntry(nil), incoming.Bees...)
+	}
+	if incoming.GatewayExit != ([3]int{}) || incoming.GatewayExact {
+		merged.GatewayExit = incoming.GatewayExit
+		merged.GatewayExact = incoming.GatewayExact
+	}
+	return merged
+}

@@ -40,9 +40,10 @@ type GeneratedChunk struct {
 	// 用于跨区块地物的 region 级结果缓存。使用有序切片而不是 map：
 	// 地物写入通常有大量连续/重复坐标，map 的每项键值开销和扩容抖动
 	// 会让区块生成的分配量成倍增加；重放时后写覆盖先写即可保持最终方块。
-	capture         *[]featureWrite
-	captureCompact  *[]compactFeatureWrite
-	captureEntities map[[3]int]GeneratedBlockEntity
+	capture                *[]featureWrite
+	captureCompact         *[]compactFeatureWrite
+	captureEntities        map[[3]int]GeneratedBlockEntity
+	captureClearedEntities map[[3]int]struct{}
 	// captureOutside 只记录越界写入，用于跨区块地物缓存；区块自身写入不需要
 	// 在邻域重放。
 	captureOutside bool

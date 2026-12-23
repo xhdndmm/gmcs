@@ -289,10 +289,20 @@ type TemplateEntity struct {
 	NBT string
 }
 
-// TemplatePlacementResult 是 /place template 的结果：方块变更与模板实体。
+// TemplateBlockEntityChange 是一次模板放置产生的方块实体写入。Clear 为 true
+// 表示规则 clear 修改器要求清除该位置已有方块实体；否则 Entity 是最终实体。
+type TemplateBlockEntityChange struct {
+	X, Y, Z int
+	Entity  GeneratedBlockEntity
+	Clear   bool
+}
+
+// TemplatePlacementResult 是 /place template 的结果：方块变更、模板实体与
+// 方块实体变更。
 type TemplatePlacementResult struct {
-	Changes  []BlockChange
-	Entities []TemplateEntity
+	Changes       []BlockChange
+	Entities      []TemplateEntity
+	BlockEntities []TemplateBlockEntityChange
 }
 
 // PlaceTemplate 在精确坐标 (x, y, z) 放置一个结构模板，支持原版
@@ -330,6 +340,14 @@ func (p *Placement) PlaceTemplateWithProcessors(name string, x, y, z int, rotati
 	if err != nil {
 		return nil, fmt.Errorf("未知模板：%s", name)
 	}
+	if len(template.Palettes) > 1 {
+		idx := newFeatureRandom(seed).nextIntBounded(len(template.Palettes))
+		copyTemplate := *template
+		copyTemplate.Palette = append([]SurfaceBlock(nil), template.Palettes[idx]...)
+		copyTemplate.Palettes = nil
+		copyTemplate.paletteRoll = len(template.Palettes)
+		template = &copyTemplate
+	}
 	processorName = qualify(strings.TrimSpace(processorName))
 	if processorName != "" {
 		if _, ok := runtime.data.ProcessorList(processorName); !ok {
@@ -340,13 +358,49 @@ func (p *Placement) PlaceTemplateWithProcessors(name string, x, y, z int, rotati
 	result := &TemplatePlacementResult{}
 	if blocks {
 		var writes []featureWrite
+		beCaptured := make(map[[3]int]GeneratedBlockEntity)
+		beCleared := make(map[[3]int]struct{})
 		center.capture = &writes
 		center.captureOutside = false
+		center.captureEntities = beCaptured
+		center.captureClearedEntities = beCleared
 		random := newFeatureRandom(seed)
 		placeTemplateWithSettingsMirror(center, center, template, x, y, z, rotation, mirrorX, mirrorZ,
 			random, nil, "rigid", [3]int{}, true, nil)
 		center.capture = nil
+		center.captureEntities = nil
+		center.captureClearedEntities = nil
 		result.Changes = blockChanges(writes)
+		positions := make([][3]int, 0, len(beCaptured)+len(beCleared))
+		for pos := range beCaptured {
+			positions = append(positions, pos)
+		}
+		for pos := range beCleared {
+			if _, ok := beCaptured[pos]; !ok {
+				positions = append(positions, pos)
+			}
+		}
+		sort.Slice(positions, func(i, j int) bool {
+			a, b := positions[i], positions[j]
+			if a[1] != b[1] {
+				return a[1] < b[1]
+			}
+			if a[2] != b[2] {
+				return a[2] < b[2]
+			}
+			return a[0] < b[0]
+		})
+		for _, pos := range positions {
+			if entity, ok := beCaptured[pos]; ok {
+				result.BlockEntities = append(result.BlockEntities, TemplateBlockEntityChange{
+					X: pos[0], Y: pos[1], Z: pos[2], Entity: entity,
+				})
+			} else {
+				result.BlockEntities = append(result.BlockEntities, TemplateBlockEntityChange{
+					X: pos[0], Y: pos[1], Z: pos[2], Clear: true,
+				})
+			}
+		}
 	}
 	if entities {
 		// 重新按相同的 rotation/mirror 变换模板实体位置；placeTemplateWithSettingsMirror

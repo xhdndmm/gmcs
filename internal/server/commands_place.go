@@ -245,6 +245,50 @@ func (s *Server) applyPlacementChanges(dim world.Dimension, w *world.World, chan
 	return changed, nil
 }
 
+// applyPlacementBlockEntities 把模板放置得到的方块实体合并/清除到世界，
+// 覆盖已有同类型实体时保留未在模板中出现的槽位与运行状态。clear 修改器
+// 即使目标方块状态未变化也会显式移除已有方块实体。
+func (s *Server) applyPlacementBlockEntities(dim world.Dimension, w *world.World, changes []vanilla.TemplateBlockEntityChange) (int, error) {
+	if len(changes) == 0 {
+		return 0, nil
+	}
+	changed := 0
+	for _, change := range changes {
+		if _, ok := world.SectionIndex(change.Y); !ok {
+			continue
+		}
+		if change.Clear {
+			existing, err := w.BlockEntityAt(change.X, change.Y, change.Z)
+			if err != nil {
+				return changed, err
+			}
+			if existing.TypeID == 0 && existing.Empty() {
+				continue
+			}
+			if err := w.RemoveBlockEntity(change.X, change.Y, change.Z); err != nil {
+				return changed, err
+			}
+			changed++
+			continue
+		}
+		incoming, ok := world.BlockEntityFromVanilla(change.Entity)
+		if !ok {
+			continue
+		}
+		existing, err := w.BlockEntityAt(change.X, change.Y, change.Z)
+		if err != nil {
+			return changed, err
+		}
+		merged := world.MergePlacedBlockEntity(existing, incoming)
+		if err := w.SetBlockEntity(change.X, change.Y, change.Z, merged); err != nil {
+			return changed, err
+		}
+		changed++
+	}
+	_ = dim
+	return changed, nil
+}
+
 // handlePlaceTemplateCommand 实现 /place template <模板> [x y z] [rotation]
 // [mirror] [blocks|entities]。默认同时放置方块与模板实体；flags 可只选其一。
 func (s *Server) handlePlaceTemplateCommand(player *session, source commandSource, fields []string) (out commandResult) {
@@ -353,8 +397,14 @@ func (s *Server) handlePlaceTemplateCommand(player *session, source commandSourc
 		return
 	}
 	changed := 0
+	blockEntitiesChanged := 0
 	if blocks {
 		changed, err = s.applyPlacementChanges(source.dim, w, result.Changes)
+		if err != nil {
+			player.tryWrite(protocol.EncodeSystemChat(err.Error()))
+			return
+		}
+		blockEntitiesChanged, err = s.applyPlacementBlockEntities(source.dim, w, result.BlockEntities)
 		if err != nil {
 			player.tryWrite(protocol.EncodeSystemChat(err.Error()))
 			return
@@ -364,7 +414,7 @@ func (s *Server) handlePlaceTemplateCommand(player *session, source commandSourc
 	if entities {
 		spawned = s.spawnTemplateEntities(player, source, result.Entities)
 	}
-	if changed == 0 && spawned == 0 {
+	if changed == 0 && blockEntitiesChanged == 0 && spawned == 0 {
 		player.tryWrite(protocol.EncodeSystemChat("放置失败：没有方块或实体被修改。"))
 		return
 	}

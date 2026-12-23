@@ -32,6 +32,9 @@ type structureTemplate struct {
 	// gravityHeightmap/gravityOffset 对应 gravity 处理器（高度图与偏移）。
 	gravityHeightmap string
 	gravityOffset    int
+	// paletteRoll 保存已预先选定多调色板时的原始调色板数量，使放置阶段仍
+	// 消费与原版相同次数/相同绑定的随机数，保持一致随机流。
+	paletteRoll int
 }
 
 type templateBlock struct {

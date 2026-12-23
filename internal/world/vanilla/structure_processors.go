@@ -193,6 +193,7 @@ func (r *structureRuntime) applyProcessorList(template *structureTemplate, name 
 		lavaSubmerged:    template.lavaSubmerged,
 		gravityHeightmap: template.gravityHeightmap,
 		gravityOffset:    template.gravityOffset,
+		paletteRoll:      template.paletteRoll,
 	}
 	if len(template.Palettes) > 0 {
 		clone.Palettes = append([][]SurfaceBlock(nil), template.Palettes...)
@@ -400,12 +401,12 @@ func jsonNBTValue(value any) (any, bool) {
 }
 
 // applyRuleBlockEntityModifier 对命中规则的模板方块 NBT 应用修改器。
-func applyRuleBlockEntityModifier(rule processorRule, current nbtCompound, random *legacyRandom) nbtCompound {
+func applyRuleBlockEntityModifier(rule processorRule, current nbtCompound, random *legacyRandom) (nbtCompound, bool) {
 	switch rule.BlockEntityModifierType {
 	case "", "minecraft:passthrough":
-		return current
+		return current, false
 	case "minecraft:clear":
-		return nil
+		return nil, true
 	case "minecraft:append_static":
 		out := nbtCompound{}
 		for key, value := range current {
@@ -414,7 +415,7 @@ func applyRuleBlockEntityModifier(rule processorRule, current nbtCompound, rando
 		for key, value := range rule.BlockEntityData {
 			out[key] = value
 		}
-		return out
+		return out, false
 	case "minecraft:append_loot":
 		out := nbtCompound{}
 		for key, value := range current {
@@ -428,9 +429,9 @@ func applyRuleBlockEntityModifier(rule processorRule, current nbtCompound, rando
 			seed = random.nextLong()
 		}
 		out["LootTableSeed"] = seed
-		return out
+		return out, false
 	default:
-		return current
+		return current, false
 	}
 }
 
@@ -590,7 +591,7 @@ func applyTemplateRules(template *structureTemplate, state SurfaceBlock, worldAt
 
 func applyTemplateRulesAt(template *structureTemplate, state SurfaceBlock, worldAt func(int, int, int) SurfaceBlock,
 	x, y, z int, limits map[int]int, anchor [3]int) SurfaceBlock {
-	state, _ = applyTemplateRulesWithNBTAt(template, state, nil, worldAt, x, y, z, limits, anchor)
+	state, _, _ = applyTemplateRulesWithNBTAtStatus(template, state, nil, worldAt, x, y, z, limits, anchor)
 	return state
 }
 
@@ -598,8 +599,15 @@ func applyTemplateRulesAt(template *structureTemplate, state SurfaceBlock, world
 // 的 block_entity_modifier 处理后的方块实体 NBT。
 func applyTemplateRulesWithNBTAt(template *structureTemplate, state SurfaceBlock, nbt nbtCompound,
 	worldAt func(int, int, int) SurfaceBlock, x, y, z int, limits map[int]int, anchor [3]int) (SurfaceBlock, nbtCompound) {
+	state, nbt, _ = applyTemplateRulesWithNBTAtStatus(template, state, nbt, worldAt, x, y, z, limits, anchor)
+	return state, nbt
+}
+
+// applyTemplateRulesWithNBTAtStatus 在上一函数基础上报告是否命中 clear 修改器。
+func applyTemplateRulesWithNBTAtStatus(template *structureTemplate, state SurfaceBlock, nbt nbtCompound,
+	worldAt func(int, int, int) SurfaceBlock, x, y, z int, limits map[int]int, anchor [3]int) (SurfaceBlock, nbtCompound, bool) {
 	if template == nil || len(template.rules) == 0 {
-		return state, nbt
+		return state, nbt, false
 	}
 	random := newLegacyRandom(mthGetSeed(x, y, z))
 	for index, rule := range template.rules {
@@ -635,10 +643,14 @@ func applyTemplateRulesWithNBTAt(template *structureTemplate, state SurfaceBlock
 		}
 		limits[index]++
 		state = *rule.Output
-		nbt = applyRuleBlockEntityModifier(rule, nbt, random)
+		var cleared bool
+		nbt, cleared = applyRuleBlockEntityModifier(rule, nbt, random)
+		if cleared {
+			return state, nbt, true
+		}
 		break
 	}
-	return state, nbt
+	return state, nbt, false
 }
 
 // processorPositionPredicateMatches 对应位置谓词（fjf.position_predicate）。
