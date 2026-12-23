@@ -81,6 +81,7 @@ type merchantState struct {
 	level      int32
 	xp         int32
 	heroLevel  int32
+	reputation int32
 	restockAt  int64
 	title      string
 }
@@ -109,7 +110,7 @@ func (m *merchantState) outputLocked(slots []item.Stack) item.Stack {
 	if offer == nil {
 		return item.Empty()
 	}
-	buy := merchantAdjustedBuy(*offer, m.heroLevel)
+	buy := merchantAdjustedBuyWithReputation(*offer, m.heroLevel, m.reputation)
 	if !merchantInputsMatch(*offer, buy, slots) {
 		return item.Empty()
 	}
@@ -162,8 +163,16 @@ func merchantLevelForXP(xp int32) int32 {
 //  4. 村庄英雄折扣是文档化近似：I 级 -30%，每多一级额外 -20%，最多 100%；
 //  5. 最终数量至少为 1。
 func merchantAdjustedBuy(offer merchantOffer, heroLevel int32) item.Stack {
+	return merchantAdjustedBuyWithReputation(offer, heroLevel, 0)
+}
+
+// merchantAdjustedBuyWithReputation 在 merchantAdjustedBuy 的基础上叠加
+// 原版村民声望折扣：specialPriceDiff += -floor(reputation × priceMultiplier)。
+// 负声望提高价格，正声望降低价格。reputation 来自村民 GossipContainer，
+// 流浪商人恒为 0。
+func merchantAdjustedBuyWithReputation(offer merchantOffer, heroLevel, reputation int32) item.Stack {
 	buy := offer.Buy
-	if buy.Count <= 1 {
+	if buy.Count <= 1 && reputation == 0 {
 		return buy
 	}
 	cost := buy.Count
@@ -171,6 +180,9 @@ func merchantAdjustedBuy(offer merchantOffer, heroLevel int32) item.Stack {
 		cost += int32(math.Floor(float64(cost) * float64(offer.PriceMultiplier) * float64(offer.Demand)))
 	}
 	cost += offer.SpecialPrice
+	if reputation != 0 && offer.PriceMultiplier != 0 {
+		cost -= int32(math.Floor(float64(reputation) * float64(offer.PriceMultiplier)))
+	}
 	if heroLevel > 0 {
 		discount := merchantHeroBaseDiscountPercent + merchantHeroDiscountStepPercent*(heroLevel-1)
 		if discount > 100 {
@@ -297,7 +309,11 @@ func (b merchantSlotBacking) CanPlace(slot int, stack item.Stack) bool {
 // 购买项使用 heroLevel 对应的调整后数量（与 merchantAdjustedBuy 的结算
 // 一致），其余字段保持存储值；传入的报价不会被修改。
 func appendMerchantOffer(dst []byte, offer merchantOffer, heroLevel int32) []byte {
-	dst = appendMerchantItemCost(dst, merchantPacketCost(merchantAdjustedBuy(offer, heroLevel)))
+	return appendMerchantOfferWithReputation(dst, offer, heroLevel, 0)
+}
+
+func appendMerchantOfferWithReputation(dst []byte, offer merchantOffer, heroLevel, reputation int32) []byte {
+	dst = appendMerchantItemCost(dst, merchantPacketCost(merchantAdjustedBuyWithReputation(offer, heroLevel, reputation)))
 	dst = offer.Sell.AppendSlot(dst)
 	if offer.BuyB == nil {
 		dst = protocol.AppendBool(dst, false)
@@ -346,12 +362,13 @@ func (s *Server) sendMerchantOffers(player *session, state *merchantState) {
 	heroLevel := merchantHeroLevelForKind(player, kind)
 	state.mu.Lock()
 	state.heroLevel = heroLevel
+	reputation := state.reputation
 	offers := cloneMerchantOffers(state.offers)
 	level, xp := state.level, state.xp
 	state.mu.Unlock()
 	encoded := make([][]byte, 0, len(offers))
 	for _, offer := range offers {
-		encoded = append(encoded, appendMerchantOffer(nil, offer, heroLevel))
+		encoded = append(encoded, appendMerchantOfferWithReputation(nil, offer, heroLevel, reputation))
 	}
 	// 流浪商人的 Merchant.canRestock 保持默认 false（反编译 dvk.gV）：
 	// 报价售罄后不会补货；村民仍可补货。
@@ -363,11 +380,22 @@ func (s *Server) sendMerchantOffers(player *session, state *merchantState) {
 // 让客户端显示的购买数量跟随当前等级（结算始终按当前等级计算）。
 func (s *Server) merchantSyncPrices(player *session, state *merchantState) {
 	state.mu.Lock()
-	kind := state.kind
+	kind, mobID := state.kind, state.mobID
 	state.mu.Unlock()
 	heroLevel := merchantHeroLevelForKind(player, kind)
+	reputation := int32(0)
+	if kind == mobVillager {
+		key := playerGossipKey(player)
+		s.entityMu.Lock()
+		if m := s.mobs[mobID]; m != nil && m.Kind == mobVillager {
+			reputation = int32(m.Gossips.reputation(key))
+		}
+		s.entityMu.Unlock()
+	}
 	state.mu.Lock()
-	changed := state.heroLevel != heroLevel
+	changed := state.heroLevel != heroLevel || state.reputation != reputation
+	state.heroLevel = heroLevel
+	state.reputation = reputation
 	state.mu.Unlock()
 	if !changed {
 		return
@@ -840,6 +868,10 @@ func (s *Server) tryOpenMerchant(player *session, targetID int32) bool {
 	}
 	mobX, mobY, mobZ := m.X, m.Y, m.Z
 	mobKind := m.Kind
+	reputation := int32(0)
+	if mobKind == mobVillager {
+		reputation = int32(m.Gossips.reputation(playerGossipKey(player)))
+	}
 	s.entityMu.Unlock()
 
 	if len(offers) == 0 {
@@ -884,7 +916,8 @@ func (s *Server) tryOpenMerchant(player *session, targetID int32) bool {
 	state := &merchantState{
 		mobID: targetID, kind: mobKind, profession: profession, dim: player.dimensionID(), x: mobX, y: mobY, z: mobZ,
 		offers: offers, level: level, xp: xp,
-		heroLevel: merchantHeroLevelForKind(player, mobKind), restockAt: restockAt, title: title,
+		heroLevel: merchantHeroLevelForKind(player, mobKind), reputation: reputation,
+		restockAt: restockAt, title: title,
 	}
 	def := &containerDef{MenuType: menuType, Slots: merchantSlotCount, Title: title}
 	container := &containerState{
@@ -944,7 +977,7 @@ func (s *Server) merchantResultClick(player *session, backing merchantSlotBackin
 		state.mu.Unlock()
 		return cursor
 	}
-	buy := merchantAdjustedBuy(*offer, heroLevel)
+	buy := merchantAdjustedBuyWithReputation(*offer, heroLevel, state.reputation)
 	if !merchantInputsMatch(*offer, buy, working) {
 		state.mu.Unlock()
 		return cursor
@@ -995,7 +1028,19 @@ func (s *Server) merchantResultClick(player *session, backing merchantSlotBackin
 	}
 	isWanderingTrader := state.kind == mobWanderingTrader
 	merchantKind := state.kind
+	mobID := state.mobID
 	state.mu.Unlock()
+	if merchantKind == mobVillager {
+		// 原版 Villager.customServerAiStep 在交易后的下一 tick 才把 TRADING
+		// gossip 写入并刷新特殊价格；本次响应保留当前窗口的声望，下一次
+		// 存活检查/重开窗口时 merchantSyncPrices 会同步新折扣。
+		key := playerGossipKey(player)
+		s.entityMu.Lock()
+		if m := s.mobs[mobID]; m != nil && m.Kind == mobVillager {
+			s.recordVillagerTradeGossipLocked(m, key)
+		}
+		s.entityMu.Unlock()
+	}
 
 	// 原版 CriteriaTriggers.TRADE 在 MerchantMenu 成功结算交易后以出售结果
 	// 触发；这里在释放窗口锁后授予条件（奖励可能生成掉落物实体）。

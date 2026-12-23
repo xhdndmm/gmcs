@@ -136,6 +136,10 @@ func (s *Server) reloadFunctionDatapack(root string) error {
 	s.functionsLoaded = true
 	s.functionLoadErr = nil
 	s.functionLoadTagDone = false
+	s.predicateMu.Lock()
+	s.predicatesLoaded = false
+	s.predicateLoadErr = nil
+	s.predicateMu.Unlock()
 	return nil
 }
 

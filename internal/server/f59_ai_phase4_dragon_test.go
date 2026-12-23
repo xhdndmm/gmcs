@@ -60,12 +60,11 @@ func TestPhase4DragonBrainActivityTransitions(t *testing.T) {
 }
 
 func TestPhase4DragonOrbitWaypointLoops(t *testing.T) {
-	d := &dragonEntity{X: dragonOrbitWaypointRadius, Y: dragonOrbitBaseY, Z: 0}
-	d.Brain = dragonBrainState{Activity: dragonActivityOrbit}
-	want := 1
+	d := &dragonEntity{X: 60, Y: 73, Z: 0}
+	d.Brain = dragonBrainState{Activity: dragonActivityOrbit, Clockwise: true}
 	d.advanceOrbitWaypoint()
-	if d.Brain.Waypoint != want {
-		t.Fatalf("到达路径点后 Waypoint = %d, want %d", d.Brain.Waypoint, want)
+	if len(d.Brain.Path) == 0 {
+		t.Fatal("节点路径为空")
 	}
 	for i := 0; i < 200; i++ {
 		d.advanceOrbitWaypoint()

@@ -1,0 +1,476 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package server
+
+import (
+	"encoding/hex"
+	"math"
+)
+
+// 村民 gossip 容器（对照 1.21.11/26.3 的 GossipContainer、GossipType 与
+// Villager.onReputationEventFrom）。
+//
+// 每个村民按目标（玩家/生物 UUID 字符串）保存最多 5 种 gossip 的正整数
+// 强度；声望 = Σ 强度 × 权重。与旧版“单条最近攻击者”近似相比，这里实现：
+//   - 类型权重/上限/每日衰减/传播衰减与原版一致；
+//   - 每 24000 tick（一天）按 decayPerDay 衰减，强度 < 2 的条目删除；
+//   - 村民相遇时按加权随机抽取最多 10 条 gossip 传播，传播值先减去
+//     decayPerTransfer 并取新旧最大值；
+//   - 受击写入 MINOR_NEGATIVE(25)，击杀时附近的村民目击者写入
+//     MAJOR_NEGATIVE(25)，治愈写入 MAJOR_POSITIVE(20) 与 MINOR_POSITIVE(25)，
+//     交易写入 TRADING(2)；
+//   - 报价折扣按原版 floor(reputation × priceMultiplier) 叠加，在窗口打开、
+//     交易后与存活检查时同步重发。
+//
+// 已知近似：目标以实体 UUID 字符串索引（无 UUID 的测试实体退回名字）；
+// 击杀目击范围使用 16 格球形距离，未逐 tick 检查 visibility；传播相遇判定
+// 使用 8 格水平距离与 1200 tick 冷却；gossip 不写入 entities.json（与原
+// 简化实现一致，重载后从空容器开始）。
+
+type gossipType uint8
+
+const (
+	gossipMajorNegative gossipType = iota
+	gossipMinorNegative
+	gossipMinorPositive
+	gossipMajorPositive
+	gossipTrading
+	gossipTypeCount
+)
+
+type gossipTypeInfo struct {
+	id               string
+	weight           int
+	max              int
+	decayPerDay      int
+	decayPerTransfer int
+}
+
+var gossipTypes = [gossipTypeCount]gossipTypeInfo{
+	gossipMajorNegative: {id: "major_negative", weight: -5, max: 100, decayPerDay: 10, decayPerTransfer: 10},
+	gossipMinorNegative: {id: "minor_negative", weight: -1, max: 200, decayPerDay: 20, decayPerTransfer: 20},
+	gossipMinorPositive: {id: "minor_positive", weight: 1, max: 25, decayPerDay: 1, decayPerTransfer: 5},
+	gossipMajorPositive: {id: "major_positive", weight: 5, max: 20, decayPerDay: 0, decayPerTransfer: 20},
+	gossipTrading:       {id: "trading", weight: 1, max: 25, decayPerDay: 2, decayPerTransfer: 20},
+}
+
+const (
+	gossipEventReputation       = 25
+	gossipEverlastingReputation = 20
+	gossipTradeReputation       = 2
+	gossipDiscardThreshold      = 2
+	gossipDecayTicks            = 24000
+	gossipTransferCooldownTicks = 1200
+	gossipTransferMaxCount      = 10
+	gossipMeetRange             = 8.0
+	gossipMeetVerticalRange     = 4.0
+	gossipMurderWitnessRange    = 16.0
+)
+
+// gossipContainer 是单个村民持有的多目标 gossip 表。零值可直接使用。
+type gossipContainer struct {
+	entries map[string]*gossipTargetEntries
+}
+
+type gossipTargetEntries struct {
+	values [gossipTypeCount]int
+}
+
+func (g *gossipContainer) empty() bool {
+	if g == nil {
+		return true
+	}
+	return len(g.entries) == 0
+}
+
+func (g *gossipContainer) getOrCreate(target string) *gossipTargetEntries {
+	if g.entries == nil {
+		g.entries = make(map[string]*gossipTargetEntries)
+	}
+	entry := g.entries[target]
+	if entry == nil {
+		entry = &gossipTargetEntries{}
+		g.entries[target] = entry
+	}
+	return entry
+}
+
+// add 复刻 GossipContainer.add：合并时不允许从上限继续反向减少数值；
+// 之后钳制到上限并丢弃 < 2 的条目。
+func (g *gossipContainer) add(target string, typ gossipType, amount int) {
+	if g == nil || target == "" || typ >= gossipTypeCount || amount == 0 {
+		return
+	}
+	info := gossipTypes[typ]
+	entry := g.getOrCreate(target)
+	oldValue := entry.values[typ]
+	newValue := oldValue + amount
+	if newValue > info.max {
+		if info.max > oldValue {
+			newValue = info.max
+		} else {
+			newValue = oldValue
+		}
+	}
+	entry.values[typ] = newValue
+	if newValue > info.max {
+		entry.values[typ] = info.max
+	}
+	if entry.values[typ] < gossipDiscardThreshold {
+		entry.values[typ] = 0
+	}
+	if entry.isEmpty() {
+		delete(g.entries, target)
+	}
+}
+
+func (e *gossipTargetEntries) isEmpty() bool {
+	for _, value := range e.values {
+		if value >= gossipDiscardThreshold {
+			return false
+		}
+	}
+	return true
+}
+
+// reputation 返回指定目标的加权声望总和；空容器或未知目标返回 0。
+func (g *gossipContainer) reputation(target string) int {
+	if g == nil || target == "" {
+		return 0
+	}
+	entry := g.entries[target]
+	if entry == nil {
+		return 0
+	}
+	total := 0
+	for typ := gossipType(0); typ < gossipTypeCount; typ++ {
+		value := entry.values[typ]
+		if value >= gossipDiscardThreshold {
+			total += value * gossipTypes[typ].weight
+		}
+	}
+	return total
+}
+
+// totalReputation 返回容器内所有目标声望之和，仅用于旧字段兼容汇总。
+func (g *gossipContainer) totalReputation() int {
+	if g == nil {
+		return 0
+	}
+	total := 0
+	for target := range g.entries {
+		total += g.reputation(target)
+	}
+	return total
+}
+
+// decay 复刻 EntityGossips.decay：每项减去 decayPerDay，< 2 删除。
+func (g *gossipContainer) decay() {
+	if g == nil {
+		return
+	}
+	for target, entry := range g.entries {
+		for typ := gossipType(0); typ < gossipTypeCount; typ++ {
+			value := entry.values[typ]
+			if value < gossipDiscardThreshold {
+				continue
+			}
+			value -= gossipTypes[typ].decayPerDay
+			if value < gossipDiscardThreshold {
+				value = 0
+			}
+			entry.values[typ] = value
+		}
+		if entry.isEmpty() {
+			delete(g.entries, target)
+		}
+	}
+}
+
+type gossipEntry struct {
+	target string
+	typ    gossipType
+	value  int
+}
+
+func (g *gossipContainer) unpack() []gossipEntry {
+	if g == nil {
+		return nil
+	}
+	var result []gossipEntry
+	for target, entry := range g.entries {
+		for typ := gossipType(0); typ < gossipTypeCount; typ++ {
+			value := entry.values[typ]
+			if value >= gossipDiscardThreshold {
+				result = append(result, gossipEntry{target: target, typ: typ, value: value})
+			}
+		}
+	}
+	return result
+}
+
+func (e gossipEntry) weightedValue() int {
+	return e.value * gossipTypes[e.typ].weight
+}
+
+// putAll 合并另一个容器（同类型条目直接覆盖，供治愈沿用僵尸村民 gossip）。
+func (g *gossipContainer) putAll(other *gossipContainer) {
+	if g == nil || other == nil {
+		return
+	}
+	for target, entry := range other.entries {
+		dst := g.getOrCreate(target)
+		for typ := gossipType(0); typ < gossipTypeCount; typ++ {
+			if entry.values[typ] >= gossipDiscardThreshold {
+				dst.values[typ] = entry.values[typ]
+			}
+		}
+		if dst.isEmpty() {
+			delete(g.entries, target)
+		}
+	}
+}
+
+func (g *gossipContainer) copy() gossipContainer {
+	var result gossipContainer
+	result.putAll(g)
+	return result
+}
+
+// transferFrom 从 source 按加权随机选择最多 maxCount 条 gossip，减去传播
+// 衰减后合并（同类型取新旧最大值），返回被选中的条数。
+func (g *gossipContainer) transferFrom(source *gossipContainer, random func() uint64, maxCount int) int {
+	if g == nil || source == nil || maxCount <= 0 {
+		return 0
+	}
+	entries := source.unpack()
+	if len(entries) == 0 {
+		return 0
+	}
+	ranges := make([]int, len(entries))
+	total := 0
+	for i, entry := range entries {
+		weight := entry.weightedValue()
+		if weight < 0 {
+			weight = -weight
+		}
+		total += weight
+		ranges[i] = total - 1
+	}
+	if total <= 0 {
+		return 0
+	}
+	selected := make(map[gossipEntry]struct{}, maxCount)
+	for i := 0; i < maxCount; i++ {
+		choice := int(random() % uint64(total))
+		index := 0
+		for index < len(ranges) && ranges[index] < choice {
+			index++
+		}
+		if index >= len(entries) {
+			index = len(entries) - 1
+		}
+		selected[entries[index]] = struct{}{}
+	}
+	count := 0
+	for entry := range selected {
+		decayed := entry.value - gossipTypes[entry.typ].decayPerTransfer
+		if decayed < gossipDiscardThreshold {
+			continue
+		}
+		target := g.getOrCreate(entry.target)
+		if decayed > target.values[entry.typ] {
+			target.values[entry.typ] = decayed
+		}
+		count++
+	}
+	return count
+}
+
+// gossipKeyFromUUID 返回稳定的目标索引键；UUID 为全零时返回空。
+func gossipKeyFromUUID(uuid [16]byte) string {
+	if uuid == [16]byte{} {
+		return ""
+	}
+	return "u:" + hex.EncodeToString(uuid[:])
+}
+
+func playerGossipKey(player *session) string {
+	if player == nil {
+		return ""
+	}
+	if key := gossipKeyFromUUID(player.uuid); key != "" {
+		return key
+	}
+	if player.name == "" {
+		return ""
+	}
+	return "n:" + player.name
+}
+
+func mobGossipTarget(m *mob) (key, name string) {
+	if m == nil {
+		return "", ""
+	}
+	key = gossipKeyFromUUID(m.UUID)
+	name = mobKinds[m.Kind].name
+	if key == "" {
+		if name != "" {
+			key = "mob:" + name
+		} else {
+			key = "mob:"
+		}
+	}
+	return key, name
+}
+
+func villagerGossipKey(m *mob) string {
+	if m == nil {
+		return ""
+	}
+	key := gossipKeyFromUUID(m.UUID)
+	if key == "" {
+		key = "villager:"
+	}
+	return key
+}
+
+// syncVillagerGossipSummaryLocked 把容器状态汇总回旧字段，保持既有测试与
+// 铁傀儡逻辑可观察；latestName 非空时刷新最近攻击者显示名。
+func syncVillagerGossipSummaryLocked(m *mob, latestName string) {
+	if m == nil {
+		return
+	}
+	m.VillagerGossipReputation = m.Gossips.totalReputation()
+	if latestName != "" {
+		m.VillagerGossipName = latestName
+		m.VillagerGossipTicks = 1200
+	}
+	if m.Gossips.empty() {
+		m.VillagerGossipName = ""
+		m.VillagerGossipReputation = 0
+		m.VillagerGossipTicks = 0
+	}
+}
+
+// recordVillagerHurtGossipLocked 写入一次村民受击 gossip（MINOR_NEGATIVE
+// 25）并标记下一次 tick 检查铁傀儡生成。调用方必须持有 entityMu。
+func (s *Server) recordVillagerHurtGossipLocked(m *mob, key, name string) {
+	if s == nil || m == nil || m.Kind != mobVillager || m.Dead || key == "" {
+		return
+	}
+	m.Gossips.add(key, gossipMinorNegative, gossipEventReputation)
+	m.VillagerGossipName = name
+	m.VillagerGossipTicks = 1200
+	syncVillagerGossipSummaryLocked(m, name)
+	m.VillageGolemSpawnPending = true
+}
+
+// recordVillagerGossipLocked 保留旧调用形式：以显示名作为目标索引写入
+// MINOR_NEGATIVE。新代码应优先使用 recordVillagerHurtGossipLocked。
+func (s *Server) recordVillagerGossipLocked(m *mob, attacker string) {
+	if attacker == "" {
+		return
+	}
+	s.recordVillagerHurtGossipLocked(m, "n:"+attacker, attacker)
+}
+
+// recordVillagerMurderGossipLocked 在村民被击杀时，向附近存活且同维度的
+// 村民目击者写入 MAJOR_NEGATIVE(25)。调用方必须持有 entityMu。
+func (s *Server) recordVillagerMurderGossipLocked(victim *mob, killerKey, killerName string) {
+	if s == nil || victim == nil || victim.Kind != mobVillager || killerKey == "" {
+		return
+	}
+	for _, witness := range s.mobs {
+		if witness == nil || witness == victim || witness.Dead || witness.Kind != mobVillager || witness.Dim != victim.Dim {
+			continue
+		}
+		dx := witness.X - victim.X
+		dy := witness.Y - victim.Y
+		dz := witness.Z - victim.Z
+		if math.Sqrt(dx*dx+dy*dy+dz*dz) > gossipMurderWitnessRange {
+			continue
+		}
+		witness.Gossips.add(killerKey, gossipMajorNegative, gossipEventReputation)
+		syncVillagerGossipSummaryLocked(witness, killerName)
+	}
+}
+
+// recordVillagerCureGossipLocked 在治愈完成时写入 MAJOR_POSITIVE(20) 与
+// MINOR_POSITIVE(25)。调用方必须持有 entityMu。
+func (s *Server) recordVillagerCureGossipLocked(m *mob, key, name string) {
+	if s == nil || m == nil || m.Kind != mobVillager || key == "" {
+		return
+	}
+	m.Gossips.add(key, gossipMajorPositive, gossipEverlastingReputation)
+	m.Gossips.add(key, gossipMinorPositive, gossipEventReputation)
+	syncVillagerGossipSummaryLocked(m, name)
+}
+
+// recordVillagerTradeGossipLocked 在村民交易成功后写入 TRADING(2)。
+// 调用方必须持有 entityMu；返回该玩家更新后的声望。
+func (s *Server) recordVillagerTradeGossipLocked(m *mob, key string) int {
+	if m == nil || m.Kind != mobVillager || key == "" {
+		if m == nil {
+			return 0
+		}
+		return m.Gossips.reputation(key)
+	}
+	m.Gossips.add(key, gossipTrading, gossipTradeReputation)
+	return m.Gossips.reputation(key)
+}
+
+// tickVillagerGossipStateLocked 推进单个村民的每日衰减、与附近村民的
+// gossip 传播以及旧字段倒计时。调用方必须持有 entityMu。
+func (s *Server) tickVillagerGossipStateLocked(m *mob) {
+	if s == nil || m == nil || m.Kind != mobVillager || m.Dead {
+		return
+	}
+	now := s.worldAge.Load()
+	if m.LastGossipDecayTime == 0 {
+		m.LastGossipDecayTime = now
+	} else if now >= m.LastGossipDecayTime+gossipDecayTicks {
+		m.Gossips.decay()
+		m.LastGossipDecayTime = now
+		syncVillagerGossipSummaryLocked(m, "")
+	}
+	if m.VillagerGossipTicks > 0 {
+		m.VillagerGossipTicks--
+		if m.VillagerGossipTicks == 0 {
+			m.VillagerGossipName = ""
+		}
+	}
+	// 传播：两个村民相遇且都过了 1200 tick 冷却时，当前村民从对方复制
+	// 最多 10 条 gossip（数值先按类型衰减再取最大值）。
+	if m.Gossips.empty() {
+		return
+	}
+	if now < gossipTransferCooldownTicks || now < m.LastVillagerGossipTime+gossipTransferCooldownTicks {
+		return
+	}
+	for _, other := range s.mobs {
+		if other == nil || other == m || other.Dead || other.Kind != mobVillager || other.Dim != m.Dim {
+			continue
+		}
+		if other.Gossips.empty() {
+			continue
+		}
+		if now < other.LastVillagerGossipTime+gossipTransferCooldownTicks {
+			continue
+		}
+		dx := math.Abs(other.X - m.X)
+		dz := math.Abs(other.Z - m.Z)
+		if dx > gossipMeetRange || dz > gossipMeetRange || math.Abs(other.Y-m.Y) > gossipMeetVerticalRange {
+			continue
+		}
+		transferred := m.Gossips.transferFrom(&other.Gossips, s.nextRandom, gossipTransferMaxCount)
+		m.LastVillagerGossipTime = now
+		other.LastVillagerGossipTime = now
+		syncVillagerGossipSummaryLocked(m, "")
+		if transferred > 0 {
+			break
+		}
+	}
+}

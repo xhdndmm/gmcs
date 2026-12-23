@@ -359,6 +359,7 @@ func commandArguments(name string) []protocol.CommandArg {
 			lit("feature", false, str("feature", true, arg("pos", protocol.BlockPosParser, true))),
 			lit("structure", false, str("structure", true, arg("pos", protocol.BlockPosParser, true))),
 			lit("jigsaw", false, str("start_pool", false, str("target_pool", true, arg("pos", protocol.BlockPosParser, true)))),
+			lit("template", false, str("template", true)),
 		}
 	case "execute":
 		run := lit("run", false, greedy("command"))

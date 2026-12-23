@@ -83,6 +83,12 @@ func placeTemplateWithWorldProjectionAnchor(chunk *GeneratedChunk, world templat
 func placeTemplateWithSettings(chunk *GeneratedChunk, world templateWorld, template *structureTemplate,
 	originX, originY, originZ int, rotation templateRotation, mirror bool, random, structureRandom *legacyRandom,
 	projection string, anchor [3]int, placeAir bool, piece *structurePiece) {
+	placeTemplateWithSettingsMirror(chunk, world, template, originX, originY, originZ, rotation, mirror, false, random, structureRandom, projection, anchor, placeAir, piece)
+}
+
+func placeTemplateWithSettingsMirror(chunk *GeneratedChunk, world templateWorld, template *structureTemplate,
+	originX, originY, originZ int, rotation templateRotation, mirror, mirrorZ bool, random, structureRandom *legacyRandom,
+	projection string, anchor [3]int, placeAir bool, piece *structurePiece) {
 	if world == nil {
 		world = chunk
 	}
@@ -93,7 +99,13 @@ func placeTemplateWithSettings(chunk *GeneratedChunk, world templateWorld, templ
 		if piece != nil && piece.mansionMirrorZ {
 			pos[2] = template.Size[2] - 1 - pos[2]
 		}
-		return transformTemplatePos(pos, template.Size, rotation, mirror)
+		if mirrorZ {
+			pos[2] = template.Size[2] - 1 - pos[2]
+		}
+		if mirror {
+			pos[0] = template.Size[0] - 1 - pos[0]
+		}
+		return transformTemplatePos(pos, template.Size, rotation, false)
 	}
 	for _, block := range template.Blocks {
 		if block.State < 0 || block.State >= len(template.Palette) {
@@ -160,6 +172,8 @@ func placeTemplateWithSettings(chunk *GeneratedChunk, world templateWorld, templ
 					pendingWater = append(pendingWater, placed)
 				}
 			}
+		} else if mirrorZ {
+			state = rotateMansionBlock(state, rotation, mirror, mirrorZ)
 		} else {
 			state = rotateSurfaceBlock(state, rotation, mirror)
 		}

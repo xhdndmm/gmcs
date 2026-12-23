@@ -40,13 +40,17 @@ func (s *Server) handlePlaceCommand(player *session, source commandSource, argum
 	fields := strings.Fields(argument)
 	if len(fields) == 0 {
 		player.tryWrite(protocol.EncodeSystemChat(
-			"用法：/place feature|structure <名称> [x y z] | /place jigsaw <起点池> <目标池> [x y z]"))
+			"用法：/place feature|structure <名称> [x y z] | /place jigsaw <起点池> <目标池> [x y z] | /place template <模板> [x y z] [rotation] [mirror] [blocks|entities]"))
 		return
 	}
 	kind := strings.ToLower(fields[0])
+	if kind == "template" {
+		s.handlePlaceTemplateCommand(player, source, fields)
+		return
+	}
 	if kind != "feature" && kind != "structure" && kind != "jigsaw" {
 		player.tryWrite(protocol.EncodeSystemChat(
-			"用法：/place feature|structure <名称> [x y z] | /place jigsaw <起点池> <目标池> [x y z]"))
+			"用法：/place feature|structure <名称> [x y z] | /place jigsaw <起点池> <目标池> [x y z] | /place template <模板> [x y z] [rotation] [mirror] [blocks|entities]"))
 		return
 	}
 	if kind == "jigsaw" {
@@ -57,7 +61,7 @@ func (s *Server) handlePlaceCommand(player *session, source commandSource, argum
 		}
 	} else if len(fields) != 2 && len(fields) != 5 {
 		player.tryWrite(protocol.EncodeSystemChat(
-			"用法：/place feature|structure <名称> [x y z] | /place jigsaw <起点池> <目标池> [x y z]"))
+			"用法：/place feature|structure <名称> [x y z] | /place jigsaw <起点池> <目标池> [x y z] | /place template <模板> [x y z] [rotation] [mirror] [blocks|entities]"))
 		return
 	}
 	var name, startPool, targetPool string
@@ -237,4 +241,169 @@ func (s *Server) applyPlacementChanges(dim world.Dimension, w *world.World, chan
 		s.broadcastLightUpdatesAroundTo(players, dim, chunk[0]<<4, chunk[1]<<4)
 	}
 	return changed, nil
+}
+
+// handlePlaceTemplateCommand 实现 /place template <模板> [x y z] [rotation]
+// [mirror] [blocks|entities]。默认同时放置方块与模板实体；flags 可只选其一。
+func (s *Server) handlePlaceTemplateCommand(player *session, source commandSource, fields []string) {
+	const usage = "用法：/place template <模板> [x y z] [rotation] [mirror] [blocks|entities]"
+	if len(fields) < 2 {
+		player.tryWrite(protocol.EncodeSystemChat(usage))
+		return
+	}
+	name := qualifyEntityName(fields[1])
+	if name == "" {
+		player.tryWrite(protocol.EncodeSystemChat("模板名称不能为空。"))
+		return
+	}
+	x := int(math.Floor(source.x))
+	y := int(math.Floor(source.y))
+	z := int(math.Floor(source.z))
+	rotation := "none"
+	mirror := "none"
+	blocks, entities := true, true
+	flagsSpecified := false
+	index := 2
+	if len(fields)-index >= 3 {
+		if px, py, pz, err := commandBlockPositionFrom(source, fields[index], fields[index+1], fields[index+2]); err == nil {
+			x, y, z = px, py, pz
+			index += 3
+		}
+	}
+	isRotation := func(text string) bool {
+		switch strings.ToLower(text) {
+		case "none", "clockwise_90", "180", "counterclockwise_90":
+			return true
+		}
+		return false
+	}
+	isMirror := func(text string) bool {
+		switch strings.ToLower(text) {
+		case "none", "left_right", "front_back":
+			return true
+		}
+		return false
+	}
+	if index < len(fields) && isRotation(fields[index]) {
+		rotation = strings.ToLower(fields[index])
+		index++
+	}
+	if index < len(fields) && isMirror(fields[index]) {
+		mirror = strings.ToLower(fields[index])
+		index++
+	}
+	for ; index < len(fields); index++ {
+		switch strings.ToLower(fields[index]) {
+		case "blocks":
+			if !flagsSpecified {
+				blocks, entities = false, false
+				flagsSpecified = true
+			}
+			blocks = true
+		case "entities":
+			if !flagsSpecified {
+				blocks, entities = false, false
+				flagsSpecified = true
+			}
+			entities = true
+		default:
+			player.tryWrite(protocol.EncodeSystemChat(usage))
+			return
+		}
+	}
+	if _, ok := world.SectionIndex(y); !ok {
+		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
+			"Y 坐标超出世界范围（%d..%d）", world.WorldMinY, world.WorldMinY+world.WorldHeight-1)))
+		return
+	}
+	w := s.worldFor(source.dim)
+	if w == nil {
+		player.tryWrite(protocol.EncodeSystemChat("目标维度不可用。"))
+		return
+	}
+	chunkX, chunkZ := x>>4, z>>4
+	if _, err := w.Chunk(chunkX, chunkZ); err != nil {
+		player.tryWrite(protocol.EncodeSystemChat("目标区块不可用：" + err.Error()))
+		return
+	}
+	snapshot, ok := w.VanillaChunkSnapshot(chunkX, chunkZ)
+	if !ok {
+		player.tryWrite(protocol.EncodeSystemChat("目标区块未加载。"))
+		return
+	}
+	defer snapshot.Release()
+	placement, err := commandPlacementFor(source.dim, s.config.WorldSeed)
+	if err != nil {
+		player.tryWrite(protocol.EncodeSystemChat("加载世界生成数据失败：" + err.Error()))
+		return
+	}
+	result, err := placement.PlaceTemplate(name, x, y, z, rotation, mirror, blocks, entities, snapshot, s.config.WorldSeed)
+	if err != nil {
+		player.tryWrite(protocol.EncodeSystemChat(err.Error()))
+		return
+	}
+	changed := 0
+	if blocks {
+		changed, err = s.applyPlacementChanges(source.dim, w, result.Changes)
+		if err != nil {
+			player.tryWrite(protocol.EncodeSystemChat(err.Error()))
+			return
+		}
+	}
+	spawned := 0
+	if entities {
+		spawned = s.spawnTemplateEntities(source.dim, result.Entities)
+	}
+	if changed == 0 && spawned == 0 {
+		player.tryWrite(protocol.EncodeSystemChat("放置失败：没有方块或实体被修改。"))
+		return
+	}
+	player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
+		"已放置模板 %s，修改了 %d 个方块，生成了 %d 个实体。", name, changed, spawned)))
+}
+
+const placeTemplateMaxEntities = 4096
+
+// spawnTemplateEntities 把 /place template 模板自带的实体生成到世界。
+// 覆盖已注册生物（PersistenceRequired=true）、物品展示框；未知/未支持实体
+// 跳过并计入未生成，避免单个模板失败整体放置。
+func (s *Server) spawnTemplateEntities(dim world.Dimension, entities []vanilla.TemplateEntity) int {
+	if len(entities) > placeTemplateMaxEntities {
+		entities = entities[:placeTemplateMaxEntities]
+	}
+	spawned := 0
+	for _, entity := range entities {
+		if _, ok := world.SectionIndex(int(math.Floor(entity.Y))); !ok {
+			continue
+		}
+		if entity.Type == "minecraft:item_frame" || entity.Type == "minecraft:glow_item_frame" {
+			if entity.Item == "" {
+				continue
+			}
+			s.spawnGeneratedFrame(world.PendingEntity{
+				Dim: dim, Type: entity.Type, X: entity.X, Y: entity.Y, Z: entity.Z,
+				Item: entity.Item, Facing: entity.Facing,
+			})
+			spawned++
+			continue
+		}
+		var kind mobKind
+		found := false
+		for i := mobKind(0); i < mobKindCount; i++ {
+			if mobKinds[i].name == entity.Type {
+				kind = i
+				found = true
+				break
+			}
+		}
+		if !found {
+			continue
+		}
+		if s.addMobSpawnConfigured(dim, kind, entity.X, entity.Y, entity.Z, 0, false, func(m *mob) {
+			m.PersistenceRequired = true
+		}) != nil {
+			spawned++
+		}
+	}
+	return spawned
 }

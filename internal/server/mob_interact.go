@@ -784,6 +784,11 @@ type pendingZombieVillagerCure struct {
 	trades     []merchantOffer
 	tradeXP    int32
 	tradeLevel int32
+	// starterKey/starterName 是开始治愈的玩家，治愈完成时写入正面 gossip。
+	starterKey  string
+	starterName string
+	// gossips 沿用僵尸村民已有的 gossip 容器（原版 ZombieVillager 字段）。
+	gossips gossipContainer
 }
 
 // tryCureZombieVillager 处理对带虚弱效果的僵尸村民使用金苹果，开始治愈
@@ -812,6 +817,8 @@ func (s *Server) tryCureZombieVillager(player *session, details protocol.Interac
 		return false
 	}
 	m.CureTicks = mobZombieVillagerCureMinTicks + s.nextInt(mobZombieVillagerCureSpanTicks)
+	m.CureStarterKey = playerGossipKey(player)
+	m.CureStarterName = player.name
 	id, dim, x, z := m.ID, m.Dim, m.X, m.Z
 	s.entityMu.Unlock()
 
@@ -852,6 +859,10 @@ func (s *Server) finishZombieVillagerCure(cure pendingZombieVillagerCure) {
 	villager.TradeOffers = cure.trades
 	villager.TradeXP = cure.tradeXP
 	villager.TradeLevel = cure.tradeLevel
+	villager.Gossips.putAll(&cure.gossips)
+	if cure.starterKey != "" {
+		s.recordVillagerCureGossipLocked(villager, cure.starterKey, cure.starterName)
+	}
 	// addMob 有 5% 的随机幼年判定，这里按僵尸村民的年龄状态覆盖。
 	becameBaby := cure.baby && !villager.Baby
 	if becameBaby {

@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -151,6 +152,11 @@ type Server struct {
 	functionTags    map[string][]string
 	functionsLoaded bool
 	functionLoadErr error
+	// predicates 是数据包谓词注册表（见 predicates.go），首次使用惰性加载。
+	predicateMu      sync.Mutex
+	predicates       map[string]json.RawMessage
+	predicatesLoaded bool
+	predicateLoadErr error
 	// advancements 是进度定义的惰性注册表（见 advancements.go）。
 	advancements advancementRegistry
 	// functionLoadTagDone 表示 #minecraft:load 已在本生命周期执行；

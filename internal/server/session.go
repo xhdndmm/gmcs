@@ -467,6 +467,14 @@ type session struct {
 	// airRise 是本次腾空累计上升（方块）：悬空上升限制（防飞行）用，
 	// 落地/入水时清零。
 	airRise float64
+	// airHoverTicks 是腾空且无支撑时近零竖直位移的连续包计数：防止
+	// 以恒定高度悬停绕过“只检测上升”的飞行检测（鞘翅/漂浮/水/蛛网等豁免）。
+	airHoverTicks int
+	// moveSpeedStreak/moveExcessBudget 累计连续小幅超速：单包不超旧上限但
+	// 持续高于合法水平速度时累计超额，超过预算回拉；一次正常击退/位移后
+	// 合法速度会清零 streak。
+	moveSpeedStreak  int
+	moveExcessBudget float64
 	// slimeBounceRise 是黏液块反弹剩余的允许上升量（方块，0 表示无反弹）：
 	// 客户端落在黏液块上会自行反弹，服务端把这次落差记为上升预算，
 	// acceptRise 在预算内不判飞行。仅由会话读循环访问（与 airRise 相同）；
@@ -883,6 +891,14 @@ func (s *session) handleMove(x, y, z float64, yaw, pitch float32, rotate bool, n
 // 留出余量取 1.3。创造/旁观豁免；生存/冒险模式超过即视为飞行并回拉。
 const maxJumpRise = 1.3
 
+// 悬停/连续加速检测参数。
+const (
+	hoverVerticalEpsilon     = 0.02
+	hoverMaxTicks            = 10
+	moveAccelerationBurstCap = 3.0
+	moveExcessBudgetLimit    = 1.75
+)
+
 // packetBudget 是简单的令牌桶（每会话）：限制高频数据包的处理速率。
 // 仅由会话读循环访问，无需加锁。
 type packetBudget struct {
@@ -934,34 +950,59 @@ const (
 func (s *session) acceptRise(w *world.World, prevX, prevY, x, y, z float64) bool {
 	switch s.gameModeID() {
 	case uint8(config.GameModeCreative), uint8(config.GameModeSpectator):
+		s.airRise = 0
+		s.airHoverTicks = 0
 		return true
 	}
 	if s.elytraGliding.Load() {
 		s.airRise = 0
+		s.airHoverTicks = 0
 		return true
 	}
 	if feetInWater(w, x, y, z) || feetInWater(w, prevX, prevY, z) || feetInBubbleColumn(w, x, y, z) {
 		s.airRise = 0
 		s.slimeBounceRise = 0
+		s.airHoverTicks = 0
 		return true
 	}
-	if feetOnClimbable(w, x, y, z) {
-		// 梯子/藤蔓/脚手架：客户端持续上升是合法的，不能按飞行回拉。
+	if feetOnClimbable(w, x, y, z) || playerInFallDamageResetting(w, x, y, z) ||
+		boxInPowderSnow(w, playerBox(x, y, z)) {
+		// 梯子/藤蔓/脚手架、蛛网、甜浆果丛与细雪可让客户端持续停留或缓降，
+		// 不作为悬停/飞行判定。
 		s.airRise = 0
 		s.slimeBounceRise = 0
+		s.airHoverTicks = 0
 		return true
 	}
 	if s.effectLevel(registry.MobEffectLevitation) > 0 {
 		// 漂浮效果会让客户端持续上升；服务端不再按普通跳跃高度回拉。
 		s.airRise = 0
 		s.slimeBounceRise = 0
+		s.airHoverTicks = 0
 		return true
 	}
 	if supportedAt(w, x, y, z) {
 		// 落到支撑面（落地/走上台阶）：本次腾空结束。
 		s.airRise = 0
 		s.slimeBounceRise = 0
+		s.airHoverTicks = 0
 		return true
+	}
+	// 腾空且没有悬浮豁免时，近零竖直位移的连续移动包视为悬停。原版跳跃弧
+	// 只在弧顶有 1–2 个近零点，正常下落会立即清零；缓降效果本身可能接近
+	// 零速下降，不参与该检测。
+	deltaY := y - prevY
+	if s.effectLevel(registry.MobEffectSlowFalling) == 0 {
+		if math.Abs(deltaY) <= hoverVerticalEpsilon && !s.landedOnEntity(x, y, z) {
+			s.airHoverTicks++
+			if s.airHoverTicks > hoverMaxTicks {
+				return false
+			}
+		} else if deltaY < -hoverVerticalEpsilon {
+			s.airHoverTicks = 0
+		}
+	} else {
+		s.airHoverTicks = 0
 	}
 	if y <= prevY {
 		// 悬空中的下降或水平移动：黏液块反弹的上升段已结束。
@@ -998,6 +1039,11 @@ func (s *session) movementSpeedMultiplier() float64 {
 	multiplier := 1 + 0.2*speed - 0.15*slowness
 	if s.sneaking && !s.airborne.Load() {
 		multiplier *= sneakSpeedMultiplier(s.swiftSneakLevel())
+	}
+	if s.isUsingItemForMovement() {
+		// 原版使用物品（拉弓/弩/三叉戟/进食/格挡/望远镜/刷子/收纳袋）时
+		// 移动速度降至 20%，服务端以此校验移动包。
+		multiplier *= playerUsingItemSpeedMultiplier
 	}
 	attribute := s.attributeValue(attrMovementSpeed)
 	if attribute <= 0 {
@@ -1094,13 +1140,81 @@ func (s *session) acceptMove(x, y, z float64, now time.Time) bool {
 		}
 	}
 	allowed := moveSpeedPerTick * speed * math.Sqrt(elapsedTicks)
+	inWater := false
 	if factor, ok := s.waterSpeedFactorAt(x, y, z); ok {
 		// 水中：水平允许位移按原版 travelInWater 模型缩放（深海探索者每级
 		// 降低 1/3 水中阻尼），垂直分量保持原上限——附魔只改水平阻尼，
 		// 原版水中垂直速度仍是 ×0.8。
-		return math.Hypot(dx, dz) <= allowed*factor && math.Abs(dy) <= allowed
+		inWater = true
+		if math.Hypot(dx, dz) > allowed*factor || math.Abs(dy) > allowed {
+			return false
+		}
+	} else if math.Sqrt(distanceSq) > allowed {
+		return false
 	}
-	return math.Sqrt(distanceSq) <= allowed
+	return s.acceptMoveAcceleration(dx, dz, elapsedTicks, inWater)
+}
+
+// acceptMoveAcceleration 对“每包都略高于合法水平速度”的连续小幅加速做
+// 累计校验：单包大幅位移（> moveAccelerationBurstCap，如命令传送/延迟
+// 补偿）维持旧行为并清空累计；连续超过合法水平速度时累计超额，超过
+// moveExcessBudgetLimit 后拒绝并回拉。正常行走/疾跑/游泳不会超过合法值。
+func (s *session) acceptMoveAcceleration(dx, dz, elapsedTicks float64, inWater bool) bool {
+	switch s.gameModeID() {
+	case uint8(config.GameModeCreative), uint8(config.GameModeSpectator):
+		s.moveSpeedStreak, s.moveExcessBudget = 0, 0
+		return true
+	}
+	if s.elytraGliding.Load() || s.flying.Load() || s.mountedVehicle.Load() != 0 ||
+		s.sneaking || s.effectLevel(registry.MobEffectLevitation) > 0 {
+		s.moveSpeedStreak, s.moveExcessBudget = 0, 0
+		return true
+	}
+	horizontal := math.Hypot(dx, dz) / elapsedTicks
+	if horizontal > moveAccelerationBurstCap {
+		s.moveSpeedStreak, s.moveExcessBudget = 0, 0
+		return true
+	}
+	legal := s.legalHorizontalMoveSpeed(inWater)
+	if horizontal <= legal {
+		s.moveSpeedStreak = 0
+		if s.moveExcessBudget > 0 {
+			s.moveExcessBudget = math.Max(0, s.moveExcessBudget-0.15*elapsedTicks)
+		}
+		return true
+	}
+	if s.moveSpeedStreak > 0 {
+		s.moveExcessBudget += (horizontal - legal) * elapsedTicks
+		if s.moveExcessBudget > moveExcessBudgetLimit {
+			return false
+		}
+	}
+	s.moveSpeedStreak++
+	return true
+}
+
+// legalHorizontalMoveSpeed 返回当前状态下每 tick 允许的水平速度近似上界：
+// 陆地步行/疾跑终端速度（含速度/缓慢与潜行、使用物品倍率）或水中模型，
+// 并留 1.5 倍 +0.1 的容差吸收跳跃弧、台阶与网络量化误差。
+func (s *session) legalHorizontalMoveSpeed(inWater bool) float64 {
+	speedMultiplier := s.movementSpeedMultiplier()
+	attribute := s.attributeValue(attrMovementSpeed)
+	if attribute <= 0 {
+		attribute = movementSpeedAttributeBaseline
+	}
+	var base float64
+	if inWater {
+		level := depthStriderLevel(s.inventory.Get(item.SlotFeet))
+		base = playerHorizontalSpeedPerTick(true, level, attribute, s.sprinting)
+	} else {
+		base = landHorizontalSpeedPerTick(attribute, s.sprinting)
+	}
+	// movementSpeedMultiplier 已包含属性、效果、潜行与使用物品倍率；
+	// 这里去掉属性比例避免重复乘，再叠加其余倍率。
+	if attributeRatio := attribute / movementSpeedAttributeBaseline; attributeRatio > 0 {
+		base *= speedMultiplier / attributeRatio
+	}
+	return base*1.5 + 0.1
 }
 
 // waterSpeedFactorAt 报告目标位置（或当前位置，覆盖进出水的那个位置包）
@@ -1481,9 +1595,29 @@ func (s *session) honeySlide(w *world.World, x, y, z float64) bool {
 
 // resetMovementState 清除传送/骑乘切换附近的移动预测状态，避免旧速度或
 // 旧确认窗口把新位置误判为作弊。
+const playerUsingItemSpeedMultiplier = 0.2
+
+// isUsingItemForMovement 报告玩家是否处于原版“使用物品”状态（拉弓/弩/
+// 三叉戟/长矛蓄力、进食/饮用、盾牌格挡、望远镜、刷子、收纳袋、望远镜）。
+func (s *session) isUsingItemForMovement() bool {
+	if s == nil {
+		return false
+	}
+	if s.bowCharging || s.crossbowCharging || s.tridentCharging || s.spearCharging ||
+		s.blocking.Load() {
+		return true
+	}
+	s.useMu.Lock()
+	defer s.useMu.Unlock()
+	return s.eating || s.scoping || s.brushing || s.bundleUsing
+}
+
 func (s *session) resetMovementState() {
 	s.lastMoveTime = time.Time{}
 	s.airRise = 0
+	s.airHoverTicks = 0
+	s.moveSpeedStreak = 0
+	s.moveExcessBudget = 0
 	s.physicsMu.Lock()
 	s.verticalVelocity = 0
 	s.horizontalVelocityX = 0

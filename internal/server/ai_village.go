@@ -59,22 +59,6 @@ type pendingVillageGolemSpawn struct {
 	x, y, z float64
 }
 
-// recordVillagerGossipLocked 记录一次对村民的攻击并标记下次 tick 检查
-// 铁傀儡生成条件。attack 是攻击者玩家名或生物类型名；空字符串（环境伤害）
-// 不写入 gossip。调用方必须持有 entityMu。
-func (s *Server) recordVillagerGossipLocked(m *mob, attacker string) {
-	if s == nil || m == nil || m.Kind != mobVillager || m.Dead || attacker == "" {
-		return
-	}
-	m.VillagerGossipName = attacker
-	m.VillagerGossipReputation -= villagerGossipPerHit
-	if m.VillagerGossipReputation < villagerGossipFloor {
-		m.VillagerGossipReputation = villagerGossipFloor
-	}
-	m.VillagerGossipTicks = villagerGossipTicks
-	m.VillageGolemSpawnPending = true
-}
-
 // tickVillagerGossipLocked 推进单个村民的 gossip 衰减，并在受击标记仍在
 // 时重新检查村庄铁傀儡生成条件。返回待生成的位置（没有生成时 ok=false）。
 // 调用方必须持有 entityMu。
@@ -85,13 +69,7 @@ func (s *Server) tickVillagerGossipLocked(m *mob) (pendingVillageGolemSpawn, boo
 	if m.VillageGolemCooldown > 0 {
 		m.VillageGolemCooldown--
 	}
-	if m.VillagerGossipTicks > 0 {
-		m.VillagerGossipTicks--
-		if m.VillagerGossipTicks == 0 {
-			m.VillagerGossipName = ""
-			m.VillagerGossipReputation = 0
-		}
-	}
+	s.tickVillagerGossipStateLocked(m)
 	if !m.VillageGolemSpawnPending {
 		return pendingVillageGolemSpawn{}, false
 	}

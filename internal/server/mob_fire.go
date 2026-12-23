@@ -274,10 +274,11 @@ func (s *Server) damageMobFrom(source, m *mob, damage float32, damageTypeID int3
 	}
 	damage *= mobDamageMultiplier(m)
 	m.Health -= damage
-	// 村民把生物攻击写入简化 gossip；负声望本身由 tickMobs 的村庄条件
-	// 检查消费（见 ai_village.go）。
-	if m.Kind == mobVillager && m.Health > 0 && source != nil && source != m {
-		s.recordVillagerGossipLocked(m, mobKinds[source.Kind].name)
+	// 村民把生物攻击写入 MINOR_NEGATIVE gossip；负声望本身由 tickMobs
+	// 的村庄条件检查消费（见 villager_gossip.go）。
+	if m.Kind == mobVillager && source != nil && source != m {
+		key, name := mobGossipTarget(source)
+		s.recordVillagerHurtGossipLocked(m, key, name)
 	}
 	// 狼的生命值随伤害变化；伤害路径立即同步，tickMobs 也会兜底覆盖
 	// 箭矢/爆炸/命令等其它来源。原版客户端据 health 计算尾巴角度。
@@ -331,6 +332,10 @@ func (s *Server) damageMobFrom(source, m *mob, damage float32, damageTypeID int3
 			s.mobHurtSound(m.Kind), protocol.SoundCategoryHostile, m.ID, 1, 1, 0))
 	}
 	if m.Health <= 0 {
+		if m.Kind == mobVillager && source != nil && source != m {
+			key, name := mobGossipTarget(source)
+			s.recordVillagerMurderGossipLocked(m, key, name)
+		}
 		m.Health = 0
 		m.Dead = true
 		m.DeadTicks = 0

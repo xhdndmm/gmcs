@@ -75,6 +75,9 @@ type dragonEntity struct {
 	BreathClouds []*dragonBreathCloud
 	// Brain 是独立于 mob 结构的末影龙 Brain 适配器状态（活动与路径点）。
 	Brain dragonBrainState
+	// Nodes 是 24 节点路径图坐标缓存（由末地高度图生成，见 dragon_nodes.go）。
+	Nodes      [dragonNodeCount]dragonNode
+	NodesReady bool
 }
 
 const (
@@ -138,7 +141,7 @@ func (s *Server) tickDragon(players []*session) {
 			ID: s.entityIDs.Add(1), UUID: newEntityUUID(), Dim: world.DimensionEnd,
 			X: 0, Y: dragonOrbitBaseY, Z: 0, Health: dragonMaxHealth,
 			PerchY: dragonPerchY(s.worldFor(world.DimensionEnd)),
-			Brain:  dragonBrainState{Activity: dragonActivityOrbit},
+			Brain:  dragonBrainState{Activity: dragonActivityOrbit, Clockwise: true},
 		}
 		s.dragon = dragon
 		s.spawnDragonCrystalsLocked()
@@ -225,9 +228,9 @@ func (s *Server) tickDragon(players []*session) {
 			dragon.Yaw = 0
 			dragon.setBrainActivity(dragonActivityPerch)
 		} else {
-			// 沿固定环形路径点循环盘旋（原版路径点 AI 的独立适配器版本）：
-			// 朝当前路径点移动，到达后切换到下一个路径点；Y 随路径点高度变化。
-			dragon.advanceOrbitWaypoint()
+			// 按原版 24 节点路径图盘旋：路径为空时按 clockwise 目标选择与
+			// A* 寻路生成路径，再朝当前路径节点移动。
+			s.advanceDragonOrbitLocked(dragon)
 			if dragon.DiveCooldown > 0 {
 				dragon.DiveCooldown--
 			}

@@ -1573,12 +1573,21 @@ type mob struct {
 	// 重复广播。由 entityMu 保护。
 	VillagerProfessionSynced uint8
 	VillagerLevelSynced      int32
-	// VillagerGossipName/Reputation/Ticks 是简化 gossip：只保存最近一次
-	// 攻击者的名字/类型名与负面声望，Ticks 归零后清空。原版维护最多
-	// MAX_GOSSIP_TOPICS 个条目并每天衰减；gmcs 用单槽近似（见 ai_village.go）。
+	// Gossips 是多目标 gossip 容器（见 villager_gossip.go）：按玩家/生物
+	// UUID 保存 5 类声望强度，随受击/击杀目击/治愈/交易写入，每天衰减并
+	// 在村民相遇时传播。不持久化。
+	Gossips                gossipContainer
+	LastGossipDecayTime    int64
+	LastVillagerGossipTime int64
+	// VillagerGossipName/Reputation/Ticks 是旧版单槽摘要字段，由 Gossips
+	// 同步维护，保留给既有测试与可观察状态。
 	VillagerGossipName       string
 	VillagerGossipReputation int
 	VillagerGossipTicks      int
+	// CureStarterKey/Name 是用金苹果开始治愈的玩家身份；治愈完成后用于
+	// 写入 MAJOR_POSITIVE(20)/MINOR_POSITIVE(25) gossip。
+	CureStarterKey  string
+	CureStarterName string
 	// VillageGolemSpawnPending 表示村民受击后需要在下一次 tick 重新检查
 	// 村庄铁傀儡生成条件。VillageGolemCooldown 防止连续受击反复生成。
 	VillageGolemSpawnPending bool
@@ -3405,6 +3414,8 @@ func (s *Server) tickMobs(players []*session) {
 				cures = append(cures, pendingZombieVillagerCure{
 					dim: m.Dim, x: m.X, y: m.Y, z: m.Z, baby: m.Baby,
 					trades: m.TradeOffers, tradeXP: m.TradeXP, tradeLevel: m.TradeLevel,
+					starterKey: m.CureStarterKey, starterName: m.CureStarterName,
+					gossips: m.Gossips.copy(),
 				})
 				continue
 			}
