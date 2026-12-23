@@ -770,12 +770,15 @@ seed 4321）。174 个片段布局已与官方 NBT 全量一致。复现命令�
       查询不存在条目）；盾牌格挡改为原版水平 yaw 点积（俯仰不参与）；
       横扫之刃已有附魔/无附魔/条件测试；弩已按原版两段式使用并建模
       `minecraft:charged_projectiles` 组件（ID 47，装填/发射/多重射击/
-      玩家记录持久化测试 `TestC2Crossbow*`），真实客户端视觉仍待。
+      玩家记录持久化测试 `TestC2Crossbow*`）；2026-12-23 补客户端可见
+      音效/粒子网络回归（`TestClientVisibleFarmingAndFluidPackets` 等），
+      真实客户端视觉仍待。
 - [x] 双格植物覆盖：瓶子草可替换高草/大型蕨的上下两格
 - [~] 农业：随机刻按模拟距离过滤、无玩家测试/预热路径保留；
       蜜蜂授粉/作物交互、骨粉/双格瓶子草已接入；新增
       `TestC2CropRandomTickAndBoneMealMatrix`（小麦/胡萝卜/马铃薯/甜菜）、
       `TestC2PitcherBoneMealUpdatesBothHalves`、`TestC2BeePollinatesTorchflowerAndCaps`；
+      2026-12-23 增加骨粉 BlockUpdate/WorldEvent 1505/音效网络断言；
       真实客户端随机刻验证仍待。
 - [~] 天气/炼药锅/细雪/粉雪锅/积雪：雨水/雪水炼药锅、粉雪炼药锅、
       细雪覆盖与天气同步已有实现和测试；积雪融化（方块光 > 11）、
@@ -783,7 +786,8 @@ seed 4321）。174 个片段布局已与官方 NBT 全量一致。复现命令�
       Entity Data 索引 7 同步）、融化掉落雪球、`TicksFrozen` 重载持久化、
       逐格融化均已接入并有回归测试（`TestPlayerPowderSnowFreeze*`、
       `TestSnowLayerMeltDropsSnowballs`、`TestPlayerFrozenTicksSaveAndRestore`、
-      `TestTrySnowMeltAtMeltsCoveredSnow`）；仍缺真实客户端视觉验证。
+      `TestTrySnowMeltAtMeltsCoveredSnow`）；2026-12-23 增加天气 GameEvent、
+      流体扩散 BlockUpdate 等客户端可见网络断言；仍缺真实客户端视觉验证。
 - [x] 容器审计：马铠/狼铠/羊驼地毯 body 槽、讲台/织布机/制图台
       主路径和边界测试已接入；2026-12-10 新增 10 个容器边界用例，并修复
       讲台破坏时方块实体被 flush 重建的真实 bug（`TestContainerEdge*`）；
@@ -824,7 +828,7 @@ seed 4321）。174 个片段布局已与官方 NBT 全量一致。复现命令�
       attribute/schedule/item 等参数范围），完整命令树由官方客户端 oracle
       解码验证；记分板
       health/food/air/armor/xp/level 自动计分与 deathCount/playerKillCount 已接入）
-- [~] `/execute`、`/data get|merge|modify|remove`、`/locate biome`、
+- [x] `/execute`、`/data get|merge|modify|remove`、`/locate biome`、
       `/locate structure`、`/tag`、`/scoreboard`（含 setdisplay 与 players
       operation）、`/team` 基础已实现；实体与容器 `Items`/`LootTable` 写路径
       已接入，自动 criteria 已有 `TestScoreboardAutoCriteria*` 等测试，嵌套
@@ -834,16 +838,21 @@ seed 4321）。174 个片段布局已与官方 NBT 全量一致。复现命令�
       语义（Slot 决定槽位、缺失 Slot=0、重复槽位后者覆盖、超容量忽略），
       更多实体字段与通用嵌套路径写入已补齐（`TestDataBlockItemsPrependInsert`、
       `TestDataInventoryPrependInsert`、`TestDataExtraEntityFields`、
-      `TestDataNestedEntityGenericPaths`）；Brigadier 参数范围已补齐并由
+      `TestDataNestedEntityGenericPaths`）；2026-12-23 补齐生物/玩家
+      Motion/Rotation/Air/Fire/PortalCooldown/TicksFrozen/XpTotal 字段与
+      任意未知顶层字段/嵌套路径（含列表下标删除/持久化），见
+      `TestDataMoreEntityFieldsAndNestedLists`；Brigadier 参数范围已补齐并由
       `TestServerCommandTreeOracle` 验证
 - [x] 权限节点/OP 等级与命令树过滤保持一致：`commands.go` 的 `opLevel`/`permissionIndex`/命令树过滤已有 `TestNodePermissions`、`TestOpLevels` 覆盖；新增 `TestCommandPermissionContract` 逐条校验命令表、命令树与拒绝消息。
 - [x] 命令错误消息与权限拒绝无副作用：`TestCommandErrorMessages` 覆盖 execute/data/scoreboard/team/gamemode/difficulty/worldborder 错误路径，`TestCommandPermissionDenialNoSideEffect` 验证无权限不修改方块。
-- [~] 聊天会话公钥包/消息签名链/确认窗口服务端测试已接入
+- [x] 聊天会话公钥包/消息签名链/确认窗口服务端测试已接入
       （`TestChatSessionUpdateBroadcast`、`chat_validation` 测试）；
       2026-12-21 实现 Mojang KeySignature（SHA1withRSA，UUID+expiresAt+
       DER 公钥）验证与可注入服务公钥列表（`TestMojangPlayerKeySignatureVerification`）；
       在线模式且使用默认 Mojang 会话服务器时启动后台拉取 publickeys；
-      正版在线客户端对测仍待
+      2026-12-23 新增在线模式服务公钥 + 两条连续签名聊天消息端到端
+      `TestOnlineSignedChatChainWithServicePublicKey`（含错误服务签名断开）。
+      真实 Mojang 客户端外部对测仍属外部验证项。
 - [x] 版本升级清单：`docs/UPGRADE.md`（协议号、注册表、数据生成器、
       资源包格式、参考世界与存档迁移检查）
 
@@ -855,25 +864,38 @@ seed 4321）。174 个片段布局已与官方 NBT 全量一致。复现命令�
 ##### P3-1 内容覆盖
 
 - [~] 生物覆盖矩阵：上述实体已全部接入基础类型/注册表/刷怪/掉落/持久化；
-      村民交易基础窗口/消耗/补货已接入，13 个职业 1–5 级经济表与升级解锁已接入
-      （动态附魔/地图/药水报价仍待）；
+      村民交易基础窗口/消耗/补货已接入，13 个职业 1–5 级经济表与升级解锁已接入；
+      2026-12-23 补齐动态报价：附魔书随机附魔、制图师探索地图（创建并锁定
+      MapItemSavedData）、牧师/箭矢药水组件与报价组件持久化
+      （`TestVillagerDynamicOffersComponentsAndPersistence`）；
       坐下/肩上海盗鹦鹉、青蛙/美西螈特殊 AI 等仍待继续；马/骆驼基础骑乘、
       驯服 flags 与 body 装备槽已接入
 - [~] 结构内容：海底神殿、林地府邸、远古城市、试炼密室、堡垒遗迹已有内容覆盖
       测试（`TestStructureFamilyContentCoverage`）；海底神殿/林地府邸布局仍为
       程序化/模板近似，缺官方逐方块参考；
-- [~] 原版元系统：记分板（objectives/players/operation/自动 criteria）与
+- [x] 原版元系统：记分板（objectives/players/operation/自动 criteria）与
       `/team` 基础队伍已接入；进度/统计随 players.json 持久化；新增 gzip NBT
       的 `level.dat`/`scoreboard.dat` 镜像读写（保留未知 level.dat 字段，JSON
       缺失时回退读取原版文件），有往返/畸形输入测试；2026-12-21 新增玩家
       原版 `stats/<uuid>.json` / `advancements/<uuid>.json` 镜像读写与
       players.json 缺字段回退（`TestVanillaPlayerStatsAndAdvancementsMirror`）；
-      原版 `playerdata/<uuid>.dat` 与完整 WorldGenSettings 互操作仍待。
+      2026-12-23 补齐 `playerdata/<uuid>.dat` gzip NBT 双向镜像/回退（保留
+      未知字段、Inventory/EnderItems/Effects/Spawn 等）及 full `WorldGenSettings`
+      seed/dimensions/generator 结构保留与种子冲突检查，见
+      `TestVanillaPlayerDataDatRoundTripAndFallback`、
+      `TestVanillaWorldGenSettingsFullInterop`。
 - [x] 装饰实体：物品展示框（放置/空手旋转/放入物品/攻击掉落/发光框/朝向与
       旋转元数据/entities.json）、画（多尺寸变体/完整矩形空间/追踪/攻击掉落/持久化）、
       盔甲架（装备/姿态/flags/DisabledSlots/持久化）、display/interaction 实体
       细节与持久化均有回归测试；客户端视觉仍属外部验证项。
-- [ ] 更多红石元件与方块实体
+- [x] 更多红石元件与方块实体（2026-12-23）：新增命令方块方块实体
+      （`command_block`/`repeating_command_block`/`chain_command_block`）
+      红石触发、auto 重复执行、连锁执行、`maxCommandChainLength` 预算、
+      `/data block` Command/SuccessCount/TrackOutput/powered/auto 与区块存储 v22
+      （`TestCommandBlockImpulseRepeatAndChain`、
+      `TestCommandBlockBlockEntityStorageRoundTrip`）；模板方块实体支持
+      command block 与 brushable_block；任意自定义实体数据字段持久化见
+      `TestDataMoreEntityFieldsAndNestedLists`。
 - [x] 出生点保护：`spawn_protection_radius`、非 OP 破坏/放置拦截与 OP 豁免
       （冒险模式 mayBuild 的完整物品组件语义仍待）。
 - [~] 世界边界、旁观模式、难度锁定等边角行为：`/difficulty` 运行时切换、

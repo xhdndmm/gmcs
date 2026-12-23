@@ -535,6 +535,50 @@ type merchantOfferRecord struct {
 	SpecialPrice    int32   `json:"special_price,omitempty"`
 	Demand          int32   `json:"demand,omitempty"`
 	PriceMultiplier float32 `json:"price_multiplier,omitempty"`
+	// 动态报价的额外物品组件（附魔、药水、地图 ID、纹饰/原始组件）。
+	BuyData  *merchantItemData `json:"buy_data,omitempty"`
+	BuyBData *merchantItemData `json:"buy_b_data,omitempty"`
+	SellData *merchantItemData `json:"sell_data,omitempty"`
+}
+
+// merchantItemData 保存报价物品除注册名/数量外的完整组件字段。
+type merchantItemData struct {
+	Potion       int32               `json:"potion,omitempty"`
+	Damage       int32               `json:"damage,omitempty"`
+	RepairCost   int32               `json:"repair_cost,omitempty"`
+	CustomName   string              `json:"custom_name,omitempty"`
+	Enchantments []storedEnchantment `json:"enchantments,omitempty"`
+	TrimPattern  string              `json:"trim_pattern,omitempty"`
+	TrimMaterial string              `json:"trim_material,omitempty"`
+	Components   []storedComponent   `json:"components,omitempty"`
+}
+
+func storedMerchantItemData(stack item.Stack) *merchantItemData {
+	if stack.PotionID == 0 && stack.Damage == 0 && stack.RepairCost == 0 &&
+		stack.CustomName == "" && len(stack.Enchantments) == 0 &&
+		stack.TrimPattern == "" && stack.TrimMaterial == "" && len(stack.Components) == 0 {
+		return nil
+	}
+	return &merchantItemData{
+		Potion: stack.PotionID, Damage: stack.Damage, RepairCost: stack.RepairCost,
+		CustomName: stack.CustomName, Enchantments: storedEnchantments(stack.Enchantments),
+		TrimPattern: stack.TrimPattern, TrimMaterial: stack.TrimMaterial,
+		Components: storedComponents(stack.Components),
+	}
+}
+
+func applyMerchantItemData(stack *item.Stack, data *merchantItemData) {
+	if stack == nil || data == nil {
+		return
+	}
+	stack.PotionID = data.Potion
+	stack.Damage = data.Damage
+	stack.RepairCost = data.RepairCost
+	stack.CustomName = data.CustomName
+	stack.Enchantments = itemEnchantments(data.Enchantments)
+	stack.TrimPattern = data.TrimPattern
+	stack.TrimMaterial = data.TrimMaterial
+	applyStoredComponents(stack, data.Components)
 }
 
 // storedMannequinHiddenLayers 把运行时的可见模型层掩码转回存档字段的
@@ -741,10 +785,13 @@ func storedMerchantOffers(offers []merchantOffer) []merchantOfferRecord {
 			Uses: offer.Uses, MaxUses: offer.MaxUses, XP: offer.XP,
 			SpecialPrice: offer.SpecialPrice, Demand: offer.Demand,
 			PriceMultiplier: offer.PriceMultiplier,
+			BuyData:         storedMerchantItemData(offer.Buy),
+			SellData:        storedMerchantItemData(offer.Sell),
 		}
 		if offer.BuyB != nil {
 			if name, ok := registry.ItemName(offer.BuyB.ItemID); ok {
 				record.BuyB, record.BuyBCount = name, offer.BuyB.Count
+				record.BuyBData = storedMerchantItemData(*offer.BuyB)
 			}
 		}
 		result = append(result, record)
@@ -764,6 +811,8 @@ func loadMerchantOffers(records []merchantOfferRecord) []merchantOffer {
 		if err != nil {
 			continue
 		}
+		applyMerchantItemData(&buy, record.BuyData)
+		applyMerchantItemData(&sell, record.SellData)
 		offer := merchantOffer{
 			Buy: buy, Sell: sell,
 			Uses: max(0, record.Uses), MaxUses: max(1, record.MaxUses), XP: max(0, record.XP),
@@ -772,6 +821,7 @@ func loadMerchantOffers(records []merchantOfferRecord) []merchantOffer {
 		}
 		if record.BuyB != "" {
 			if stack, err := item.FromName(record.BuyB, max(1, record.BuyBCount)); err == nil {
+				applyMerchantItemData(&stack, record.BuyBData)
 				offer.BuyB = &stack
 			}
 		}

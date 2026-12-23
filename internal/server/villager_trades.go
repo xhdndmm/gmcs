@@ -79,14 +79,14 @@ var villagerProfessionLevelTrades = map[uint8][6][]villagerTrade{
 			{buy: "minecraft:emerald", buyCount: 1, sell: "minecraft:arrow", sellCount: 32},
 		},
 		5: {
-			{buy: "minecraft:emerald", buyCount: 1, sell: "minecraft:tipped_arrow", sellCount: 5},
+			{buy: "minecraft:emerald", buyCount: 1, sell: "minecraft:tipped_arrow", sellCount: 5, dynamic: "potion"},
 			{buy: "minecraft:emerald", buyCount: 2, sell: "minecraft:spectral_arrow", sellCount: 5},
 		},
 	},
 	villagerProfessionLibrarian: {
 		2: {
 			{buy: "minecraft:emerald", buyCount: 1, sell: "minecraft:ink_sac", sellCount: 5},
-			{buy: "minecraft:emerald", buyCount: 1, sell: "minecraft:paper", sellCount: 24},
+			{buy: "minecraft:emerald", buyCount: 5, sell: "minecraft:enchanted_book", sellCount: 1, dynamic: "enchanted_book"},
 		},
 		3: {
 			{buy: "minecraft:emerald", buyCount: 1, sell: "minecraft:book", sellCount: 4},
@@ -104,11 +104,11 @@ var villagerProfessionLevelTrades = map[uint8][6][]villagerTrade{
 	villagerProfessionCartographer: {
 		2: {
 			{buy: "minecraft:emerald", buyCount: 1, sell: "minecraft:item_frame", sellCount: 1},
-			{buy: "minecraft:emerald", buyCount: 1, sell: "minecraft:map", sellCount: 1},
+			{buy: "minecraft:emerald", buyCount: 7, sell: "minecraft:map", sellCount: 1, dynamic: "ocean_explorer_map"},
 		},
 		3: {
 			{buy: "minecraft:emerald", buyCount: 1, sell: "minecraft:compass", sellCount: 1},
-			{buy: "minecraft:emerald", buyCount: 1, sell: "minecraft:white_banner", sellCount: 1},
+			{buy: "minecraft:emerald", buyCount: 8, sell: "minecraft:map", sellCount: 1, dynamic: "woodland_explorer_map"},
 		},
 		4: {
 			{buy: "minecraft:emerald", buyCount: 4, sell: "minecraft:item_frame", sellCount: 2},
@@ -130,7 +130,7 @@ var villagerProfessionLevelTrades = map[uint8][6][]villagerTrade{
 		},
 		4: {
 			{buy: "minecraft:emerald", buyCount: 5, sell: "minecraft:ender_pearl", sellCount: 1},
-			{buy: "minecraft:emerald", buyCount: 1, sell: "minecraft:sculk", sellCount: 1},
+			{buy: "minecraft:emerald", buyCount: 3, sell: "minecraft:potion", sellCount: 1, dynamic: "potion"},
 		},
 		5: {
 			{buy: "minecraft:emerald", buyCount: 1, sell: "minecraft:redstone_lamp", sellCount: 1},
@@ -321,13 +321,17 @@ func selectVillagerTrades(pool []villagerTrade, count int, random func(int) int)
 // appendVillagerOffersForLevel 把某一等级选出的报价追加到 dst。1 级保留
 // 基础报价池里的全部条目（旧存档兼容），2–5 级每级取 2 条。
 func appendVillagerOffersForLevel(dst []merchantOffer, profession uint8, level int32, random func(int) int) []merchantOffer {
+	return appendVillagerOffersForLevelWithServer(dst, profession, level, random, nil)
+}
+
+func appendVillagerOffersForLevelWithServer(dst []merchantOffer, profession uint8, level int32, random func(int) int, server *Server) []merchantOffer {
 	pool := villagerLevelPool(profession, level)
 	count := 2
 	if level <= 1 {
 		count = len(pool)
 	}
 	for _, trade := range selectVillagerTrades(pool, count, random) {
-		if offer, ok := buildVillagerOffer(trade); ok {
+		if offer, ok := buildVillagerOfferWithServer(trade, random, server); ok {
 			dst = append(dst, offer)
 		}
 	}
@@ -336,6 +340,10 @@ func appendVillagerOffersForLevel(dst []merchantOffer, profession uint8, level i
 
 // generateVillagerOffers 按职业与当前等级生成 1..level 的全部报价。
 func generateVillagerOffers(profession uint8, level int32, random func(int) int) []merchantOffer {
+	return generateVillagerOffersWithServer(profession, level, random, nil)
+}
+
+func generateVillagerOffersWithServer(profession uint8, level int32, random func(int) int, server *Server) []merchantOffer {
 	if level < 1 {
 		level = 1
 	}
@@ -344,7 +352,7 @@ func generateVillagerOffers(profession uint8, level int32, random func(int) int)
 	}
 	offers := make([]merchantOffer, 0, 3+2*int(level-1))
 	for l := int32(1); l <= level; l++ {
-		offers = appendVillagerOffersForLevel(offers, profession, l, random)
+		offers = appendVillagerOffersForLevelWithServer(offers, profession, l, random, server)
 	}
 	return offers
 }
