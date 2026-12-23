@@ -209,6 +209,11 @@ type stateProvider struct {
 	defaultState   SurfaceBlock
 	lowStates      []SurfaceBlock
 	highStates     []SurfaceBlock
+	// noise_provider / dual_noise_provider 的慢噪声与 variety。
+	slowNoise  *NormalNoise
+	slowScale  float32
+	varietyMin int
+	varietyMax int
 }
 
 type weightedState struct {
@@ -926,10 +931,97 @@ func parseFeatureSurfaceBlock(raw json.RawMessage) (SurfaceBlock, error) {
 // sampleAt 在指定方块坐标采样状态提供器；noise_threshold_provider 依赖
 // 位置噪声，其余 provider 与 sample 相同。
 func (p stateProvider) sampleAt(random *legacyRandom, x, y, z int) SurfaceBlock {
-	if p.kind == "minecraft:noise_threshold_provider" {
+	switch p.kind {
+	case "minecraft:noise_threshold_provider":
 		return p.sampleNoiseThreshold(random, x, y, z)
+	case "minecraft:noise_provider":
+		return p.sampleNoiseProvider(x, y, z)
+	case "minecraft:dual_noise_provider":
+		return p.sampleDualNoiseProvider(x, y, z)
 	}
 	return p.sample(random)
+}
+
+// sampleNoiseProvider / sampleDualNoiseProvider 复刻原版 NoiseProvider 与
+// DualNoiseProvider：噪声值线性映射到 states 下标（不消费随机数）。
+func (p stateProvider) sampleNoiseProvider(x, y, z int) SurfaceBlock {
+	if len(p.entries) == 0 {
+		return SurfaceBlock{Name: "minecraft:air"}
+	}
+	value := 0.0
+	if p.noise != nil {
+		value = p.noise.Value(float64(x)*float64(p.noiseScale), float64(y)*float64(p.noiseScale), float64(z)*float64(p.noiseScale))
+	}
+	state, _ := p.noiseProviderStateAt(p.entries, value)
+	return state
+}
+
+func (p stateProvider) sampleDualNoiseProvider(x, y, z int) SurfaceBlock {
+	if len(p.entries) == 0 {
+		return SurfaceBlock{Name: "minecraft:air"}
+	}
+	slowValue := 0.0
+	if p.slowNoise != nil {
+		slowValue = p.slowNoise.Value(float64(x)*float64(p.slowScale), float64(y)*float64(p.slowScale), float64(z)*float64(p.slowScale))
+	}
+	minVariety, maxVariety := p.varietyMin, p.varietyMax
+	if minVariety <= 0 {
+		minVariety = 1
+	}
+	if maxVariety < minVariety {
+		maxVariety = minVariety
+	}
+	clamped := (slowValue + 1.0) / 2.0
+	if clamped < 0 {
+		clamped = 0
+	} else if clamped > 1 {
+		clamped = 1
+	}
+	variety := int(float64(minVariety) + clamped*(float64(maxVariety+1)-float64(minVariety)))
+	if variety < minVariety {
+		variety = minVariety
+	}
+	if variety > maxVariety+1 {
+		variety = maxVariety + 1
+	}
+	var candidateBuf [65]weightedState
+	candidates := candidateBuf[:0]
+	for i := 0; i < variety; i++ {
+		value := 0.0
+		if p.slowNoise != nil {
+			ox := x + i*54545
+			oz := z + i*34234
+			value = p.slowNoise.Value(float64(ox)*float64(p.slowScale), float64(y)*float64(p.slowScale), float64(oz)*float64(p.slowScale))
+		}
+		state, _ := p.noiseProviderStateAt(p.entries, value)
+		candidates = append(candidates, weightedState{state: state, weight: 1})
+	}
+	value := 0.0
+	if p.noise != nil {
+		value = p.noise.Value(float64(x)*float64(p.noiseScale), float64(y)*float64(p.noiseScale), float64(z)*float64(p.noiseScale))
+	}
+	state, _ := p.noiseProviderStateAt(candidates, value)
+	return state
+}
+
+func (p stateProvider) noiseProviderStateAt(states []weightedState, value float64) (SurfaceBlock, bool) {
+	if len(states) == 0 {
+		return SurfaceBlock{}, false
+	}
+	mapped := (1.0 + value) / 2.0
+	if mapped < 0 {
+		mapped = 0
+	} else if mapped > 0.9999 {
+		mapped = 0.9999
+	}
+	index := int(mapped * float64(len(states)))
+	if index < 0 {
+		index = 0
+	}
+	if index >= len(states) {
+		index = len(states) - 1
+	}
+	return states[index].state, true
 }
 
 // sampleNoiseThreshold 按 NoiseThresholdProvider 规则采样；位置用于计算

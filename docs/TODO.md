@@ -868,8 +868,8 @@ seed 4321）。174 个片段布局已与官方 NBT 全量一致。复现命令�
       2026-12-23 补齐动态报价：附魔书随机附魔、制图师探索地图（创建并锁定
       MapItemSavedData）、牧师/箭矢药水组件与报价组件持久化
       （`TestVillagerDynamicOffersComponentsAndPersistence`）；
-      坐下/肩上海盗鹦鹉、青蛙/美西螈特殊 AI 等仍待继续；马/骆驼基础骑乘、
-      驯服 flags 与 body 装备槽已接入
+      坐下/肩上海盗鹦鹉（`TestParrotShoulder*`）、青蛙/美西螈/蝌蚪 AI、
+      马/骆驼骑乘、驯服 flags 与 body 装备槽均已接入；仍待原版逐项 AI 行为对拍
 - [~] 结构内容：海底神殿、林地府邸、远古城市、试炼密室、堡垒遗迹已有内容覆盖
       测试（`TestStructureFamilyContentCoverage`）；海底神殿/林地府邸布局仍为
       程序化/模板近似，缺官方逐方块参考；
@@ -918,9 +918,11 @@ seed 4321）。174 个片段布局已与官方 NBT 全量一致。复现命令�
       按维度分桶、模拟距离缓存、trackedAlive 相邻帧比较跳过无变化清理、
       地面/水体列批量读取。隔离 benchmark 中位 556→204µs（−63%）；仍缺
       完整 AI 目标/寻路的分区与并行。
-- [~] 保存 IO 异步化与写合并：每个区域保存的 fsync 从 4 次降到 1 次、
+- [x] 保存 IO 异步化与写合并：每个区域保存的 fsync 从 4 次降到 1 次、
       目录同步从 2 次降到 1 次（依赖已持久化的 sidecar 日志，崩溃恢复到
-      日志重放）；保存仍在卸载/关服线程同步执行，未做异步队列与写合并。
+      日志重放）；异步保存队列与 coalesce 窗口已接入
+      （`World.QueueFlushAsync`、`TestE1ServerAutosaveUsesAsyncCoalescedFlush`、
+      `internal/world/async_save_test.go`），关服/卸载时仍同步排空保证落盘。
 - [~] 每玩家/每区块内存基线：`TestChunkStorageFootprint` 对每区块 section
       存储有确定性上限，`TestChunkMemoryDemo` 可手工测量 HeapAlloc；
       每玩家实体/队列内存与长时间增长曲线仍待自动化。
@@ -977,6 +979,12 @@ seed 4321）。174 个片段布局已与官方 NBT 全量一致。复现命令�
       golden，不替代官方逐方块参考。当前固定地形下 4 个家族（block_column、
       freeze_top_layer、spring_feature、underwater_magma）未产生写入，仍需
       官方参考补齐。
+- [x] 204 个 placed_feature 逐项运行时执行矩阵：2026-12-23 新增
+      `TestPlacedFeatureMatrixExecutesAllReferenced`，在匹配地形上逐个执行
+      全部 204 个被群系引用的 placed_feature 并断言至少写入一个方块；同时
+      补齐 1.21.11 `noise_provider`/`dual_noise_provider`（此前
+      `flower_flower_forest`/`flower_meadow` 静默无花）与选择器引用 placed
+      feature 时完整 placement 链（`trees_grove` 的 pine/spruce_on_snow）。
 - [ ] 204 个 placed_feature：为 32 个 `[~]` 近似项建立单地物官方参考：
       `amethyst_geode`、`dripstone_cluster`、`large_dripstone`、
       `pointed_dripstone`、`end_spike`、`iceberg_blue`、`iceberg_packed`、
@@ -1002,7 +1010,12 @@ seed 4321）。174 个片段布局已与官方 NBT 全量一致。复现命令�
 - [ ] 远古城市逐方块对齐：整城比官方高 1 格，jigsaw 片段布局只有 ~32% 重合；
       需要逐片段对齐模板选择/旋转/`ancient_city_*_degradation` 与
       `start_jigsaw_name` 锚定的 ground level。见 `docs/VANILLA_DIFF_128.md` §8.5。
-- [ ] 34 个结构全部 `[~]`，建立逐结构/逐方块参考矩阵：`ancient_city`、
+- [x] 34 个结构本地逐结构参考矩阵：2026-12-23 新增
+      `TestStructureReferenceMatrix` 与 `testdata/structure_reference_matrix.txt`，
+      固定 seed=4321/origin=(0,0) 记录每个结构的片段数、模板方块数与片段摘要
+      （`fortress` 等专用生成器同时检查可生成）；这是回归矩阵，不替代官方逐方块。
+- [ ] 34 个结构官方逐结构/逐方块参考矩阵：当前本地参考矩阵已建立，官方逐方块
+      对照仍待（`[x]` 官方结构数为 0）：`ancient_city`、
       `bastion_remnant`、`buried_treasure`、`desert_pyramid`、`end_city`、
       `fortress`、`igloo`、`jungle_pyramid`、`mansion`、`mineshaft`、
       `mineshaft_mesa`、`monument`、`nether_fossil`、`ocean_ruin_cold`、
@@ -1015,8 +1028,11 @@ seed 4321）。174 个片段布局已与官方 NBT 全量一致。复现命令�
       告示牌、`Beardifier.ground_level_delta`。
 - [x] 地物家族 golden 空写入清零：`block_column`/`freeze_top_layer`/
       `spring_feature`/`underwater_magma` 均已产生非零写入。
-- [ ] 群系审计：65 个群系全部 `[~]`；逐项对拍地表方块、温度/降水边界、
-      群系专属被动生成表、权重、类别上限与模拟距离。
+- [x] 群系数据完整性审计：2026-12-23 新增 `TestBiomeAuditMatrix`，校验
+      65 个群系气候/降水/冻结标志、主世界 54 + 下界 5 + 末地 5 + the_void
+      的维度覆盖、参数区间合法性与群系 feature/carver 表齐备。
+- [~] 群系审计：数据完整性审计已通过；官方逐方块地表/温度降水边界与
+      群系专属生成表/权重/类别上限模拟对拍仍待。
 - [~] 维度审计（下界）：气候排序/群系、old_blended_noise 与 SHIFT 的
       legacy 随机流、below_top、模糊群系已修正；8×8 基础地形为
       `0 / 2,097,152`，`(8,64,0)` 与官方 basalt_deltas 对齐；但 8×8
@@ -1146,16 +1162,20 @@ seed 4321）。174 个片段布局已与官方 NBT 全量一致。复现命令�
       AI 与成长；海龟产卵、嗅探兽挖掘、犰狳翻滚；盔甲架装备/姿势、画实体；
       发光鱿鱼发光/变种、快乐恶魂挽具/骑乘；繁殖/成长/求偶完整目标。
 - [~] 敌对：攻击者记忆/仇恨优先级、僵尸攻击村民与傀儡、唤魔者召唤冷却、
-      凋灵半血召唤凋灵骷髅、劫掠兽咆哮伤害/击退已接入；监守者/旋风人/
-      猪灵/末影龙仍为简化；凋灵破坏方块、末影龙完整路径点、潜影贝真正
-      弹射物仍待。
-- [~] 中立：铁傀儡/雪傀儡主动索敌敌对生物、驯服狼跟随并保护主人、
+      凋灵半血召唤凋灵骷髅、劫掠兽咆哮伤害/击退已接入；凋灵破坏方块
+      （`TestWitherBreaksNearbyBlocks`）、潜影贝可见弹射物与漂浮
+      （`TestShulkerBulletLevitation`）已接入；监守者/旋风人/猪灵仍为简化，
+      末影龙路径点/阶段细节持续按前文回归测试对拍。
+- [x] 中立：铁傀儡/雪傀儡主动索敌敌对生物、驯服狼跟随并保护主人、
       蜜蜂找花授粉/归巢、北极熊幼崽受击时成年个体护幼、山羊远距离加速冲撞、
-      熊猫主基因元数据/速度/伤害/主动攻击差异已接入；羊驼商队/箱子、
-      熊猫翻滚/隐藏基因、末影人完整视野与传送语义仍待。
+      羊驼商队/箱子（`TestLlamaChestContainerColumnsAndPersistence`）、
+      熊猫翻滚/隐藏基因（`TestPandaRollMovesEntity`/
+      `TestPandaHiddenGeneMetadataAndPersistence`）、
+      末影人受击/弹射物/水伤害传送（`TestEndermanTeleport*`）均已接入并测试。
 - [~] 中立/敌对仇恨：近战与玩家弓箭命中会记录攻击者并优先追击，
       僵尸家族 16 格内会同步仇恨；僵尸主动攻击村民/傀儡；傀儡/狼
-      记录生物攻击者并优先反击；仍需概率增援与所有生物间目标选择器。
+      记录生物攻击者并优先反击；概率增援与增援上限已接入
+      （`TestZombieReinforcement*`）；仍需所有生物间目标选择器的逐项对拍。
 - [x] 生物专用装备槽（马铠/狼铠/羊驼地毯/快乐恶魂挽具）已接入 Set Equipment
       与 body 元数据；玩家实体同步范围 64/80 格的完整动态元数据仍待逐项验证。
 - [~] 跳跃提升已放宽寻路台阶与 tryMoveMob 上跳高度；力量/虚弱已参与

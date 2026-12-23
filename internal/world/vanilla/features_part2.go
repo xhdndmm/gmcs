@@ -333,6 +333,48 @@ func parseStateProvider(raw json.RawMessage) (stateProvider, error) {
 		provider = source
 		provider.randomizedProperty = encoded.Property
 		provider.randomizedValues = &values
+	case "minecraft:noise_provider", "minecraft:dual_noise_provider":
+		var noiseEncoded struct {
+			Seed  int64 `json:"seed"`
+			Noise struct {
+				FirstOctave int       `json:"firstOctave"`
+				Amplitudes  []float64 `json:"amplitudes"`
+			} `json:"noise"`
+			Scale     float32           `json:"scale"`
+			States    []json.RawMessage `json:"states"`
+			SlowNoise struct {
+				FirstOctave int       `json:"firstOctave"`
+				Amplitudes  []float64 `json:"amplitudes"`
+			} `json:"slow_noise"`
+			SlowScale float32         `json:"slow_scale"`
+			Variety   json.RawMessage `json:"variety"`
+		}
+		if err := json.Unmarshal(raw, &noiseEncoded); err != nil {
+			return stateProvider{}, err
+		}
+		provider.kind = qualify(encoded.Type)
+		provider.noiseScale = noiseEncoded.Scale
+		provider.noise = NewNormalNoiseLegacySource(
+			newLegacyRandom(noiseEncoded.Seed),
+			noiseEncoded.Noise.FirstOctave,
+			noiseEncoded.Noise.Amplitudes,
+		)
+		for _, rawState := range noiseEncoded.States {
+			state, err := parseFeatureSurfaceBlock(rawState)
+			if err != nil {
+				return stateProvider{}, err
+			}
+			provider.entries = append(provider.entries, weightedState{state: state, weight: 1})
+		}
+		if provider.kind == "minecraft:dual_noise_provider" {
+			provider.slowScale = noiseEncoded.SlowScale
+			provider.varietyMin, provider.varietyMax = parseNoiseVarietyRange(noiseEncoded.Variety)
+			provider.slowNoise = NewNormalNoiseLegacySource(
+				newLegacyRandom(noiseEncoded.Seed),
+				noiseEncoded.SlowNoise.FirstOctave,
+				noiseEncoded.SlowNoise.Amplitudes,
+			)
+		}
 	case "minecraft:noise_threshold_provider":
 		var noiseEncoded struct {
 			Seed  int64 `json:"seed"`
@@ -382,6 +424,30 @@ func parseStateProvider(raw json.RawMessage) (stateProvider, error) {
 		return stateProvider{}, fmt.Errorf("不支持的 state provider %q", encoded.Type)
 	}
 	return provider, nil
+}
+
+// parseNoiseVarietyRange 解析原版 InclusiveRange codec：对象 {min_inclusive,
+// max_inclusive}、二元数组 [min,max] 或整数简写。缺失时返回原版范围 1..1。
+func parseNoiseVarietyRange(raw json.RawMessage) (int, int) {
+	if len(raw) == 0 {
+		return 1, 1
+	}
+	var pair []int
+	if json.Unmarshal(raw, &pair) == nil && len(pair) == 2 {
+		return pair[0], pair[1]
+	}
+	var object struct {
+		Min int `json:"min_inclusive"`
+		Max int `json:"max_inclusive"`
+	}
+	if json.Unmarshal(raw, &object) == nil && (object.Min != 0 || object.Max != 0) {
+		return object.Min, object.Max
+	}
+	var single int
+	if json.Unmarshal(raw, &single) == nil {
+		return single, single
+	}
+	return 1, 1
 }
 
 func parseFallenTreeConfiguration(raw json.RawMessage) (*fallenTreeConfiguration, error) {

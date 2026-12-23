@@ -581,8 +581,7 @@ func (r *Router) applyPlacedFeatureFrom(chunk *GeneratedChunk, world *featureWor
 				apply(index+1, position)
 			}
 		case "minecraft:biome":
-			allowed := r.featureAllowedAt(placed.name, biomes, position)
-			if !allowed {
+			if biomes != nil && !r.featureAllowedAt(placed.name, biomes, position) {
 				return
 			}
 			apply(index+1, position)
