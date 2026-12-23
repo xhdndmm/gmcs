@@ -25,6 +25,7 @@ func BlockEntityFromVanilla(entity vanilla.GeneratedBlockEntity) (BlockEntity, b
 		SpawnerMaxDelay: int32(entity.SpawnerMaxDelay),
 		FrontText:       entity.FrontText,
 		BackText:        entity.BackText,
+		Command:         entity.Command,
 	}
 	if entity.Type == "minecraft:end_gateway" {
 		if exact, ok := entity.Data["exact"].(bool); ok {

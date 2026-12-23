@@ -26,7 +26,8 @@ func (s *Server) setCommandEntityNestedPath(entity commandEntity, path, value, a
 		if strings.EqualFold(rootKey, "equipment") && entity.kind == commandEntityMob && entity.mob != nil {
 			field = commandDataField{key: "equipment", value: "{}"}
 		} else {
-			return fmt.Errorf("暂不支持的实体数据路径：%s", path)
+			// 任意自定义顶层字段路径：写入 Server 自定义实体 NBT 存储。
+			return s.setCommandEntityNestedPathCustom(entity, path, value, action, insertIndex)
 		}
 	}
 	updated, err := mutateSNBTValue(field.value, index, rest, value, action, insertIndex)

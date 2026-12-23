@@ -371,6 +371,48 @@ func applyBlockEntityFieldAt(entity *world.BlockEntity, path, value, action stri
 			return fmt.Errorf("LootTable 不支持 %s 操作", action)
 		}
 		entity.LootTable = value
+	case "command":
+		if index >= 0 || rest != "" {
+			return fmt.Errorf("Command 不支持嵌套路径：%s", path)
+		}
+		if action != "set" {
+			return fmt.Errorf("Command 只支持 set 操作")
+		}
+		if unquoted, ok := parseSNBTQuotedString(value); ok {
+			value = unquoted
+		}
+		entity.Command = value
+	case "successcount":
+		if index >= 0 || rest != "" {
+			return fmt.Errorf("SuccessCount 不支持嵌套路径：%s", path)
+		}
+		if action != "set" {
+			return fmt.Errorf("SuccessCount 只支持 set 操作")
+		}
+		parsed, err := parseCommandInt32(value)
+		if err != nil {
+			return fmt.Errorf("SuccessCount 无效：%s", value)
+		}
+		entity.SuccessCount = parsed
+	case "trackoutput", "powered", "auto":
+		if index >= 0 || rest != "" {
+			return fmt.Errorf("%s 不支持嵌套路径：%s", key, path)
+		}
+		if action != "set" {
+			return fmt.Errorf("%s 只支持 set 操作", key)
+		}
+		parsed, err := parseSNBTBool(value)
+		if err != nil {
+			return fmt.Errorf("%s 无效：%s", key, value)
+		}
+		switch strings.ToLower(key) {
+		case "trackoutput":
+			entity.TrackOutput = parsed
+		case "powered":
+			entity.CommandBlockPowered = parsed
+		case "auto":
+			entity.CommandBlockAuto = parsed
+		}
 	default:
 		return fmt.Errorf("暂不支持的方块实体数据路径：%s", key)
 	}
@@ -647,6 +689,10 @@ func removeBlockEntityField(entity *world.BlockEntity, path string) error {
 			return fmt.Errorf("LootTable 不支持嵌套路径：%s", path)
 		}
 		entity.LootTable = ""
+		return nil
+	case "command":
+		entity.Command = ""
+		entity.SuccessCount = 0
 		return nil
 	default:
 		return fmt.Errorf("暂不支持的方块实体数据路径：%s", key)
@@ -1151,6 +1197,18 @@ func (s *Server) removeCommandEntityIndexedField(entity commandEntity, path stri
 	case "pos", "rotation":
 		return fmt.Errorf("不能移除实体坐标分量：%s", path)
 	default:
+		if handled, removeErr := s.removeCustomEntityPath(entity, path); handled {
+			if removeErr != nil {
+				return removeErr
+			}
+			root, _, _, parseErr := parseDataPathSegment(path)
+			if parseErr == nil {
+				if _, still := s.getCustomEntityField(entity.uuid, root); !still {
+					s.deleteCustomEntityField(entity, root)
+				}
+			}
+			return nil
+		}
 		return fmt.Errorf("暂不支持的实体数据路径：%s", path)
 	}
 }
@@ -1459,7 +1517,8 @@ func (s *Server) setCommandEntityFieldAt(entity commandEntity, key, value, actio
 	if strings.Contains(key, ".") || strings.Contains(key, "[") {
 		return s.setCommandEntityNestedPath(entity, key, value, action, insertIndex)
 	}
-	return fmt.Errorf("暂不支持的实体数据路径：%s", key)
+	// 未知顶层字段按原版自定义实体 NBT 处理。
+	return s.setCommandEntityNestedPathCustom(entity, key, value, action, insertIndex)
 }
 
 func (s *Server) setMannequinCommandField(entity commandEntity, key, value, action string) error {
@@ -2364,6 +2423,18 @@ func (s *Server) removeCommandEntityField(entity commandEntity, path string) err
 		if value, ok := defaults[strings.ToLower(path)]; ok {
 			return s.setCommandEntityField(entity, path, value, "set")
 		}
+	}
+	if handled, removeErr := s.removeCustomEntityPath(entity, path); handled {
+		if removeErr != nil {
+			return removeErr
+		}
+		root, _, _, parseErr := parseDataPathSegment(path)
+		if parseErr == nil {
+			if _, still := s.getCustomEntityField(entity.uuid, root); !still {
+				s.deleteCustomEntityField(entity, root)
+			}
+		}
+		return nil
 	}
 	return fmt.Errorf("暂不支持的实体数据路径：%s", path)
 }

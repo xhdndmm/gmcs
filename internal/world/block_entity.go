@@ -7,10 +7,18 @@ package world
 import (
 	"encoding/binary"
 	"encoding/json"
+	"sync"
 
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 )
+
+// commandBlockEntityTypeID 缓存命令方块实体类型 ID；命令方块即使尚未设置
+// 命令也必须在区块中保留方块实体，不能被 Empty 剪枝。
+var commandBlockEntityTypeID = sync.OnceValue(func() int32 {
+	id, _ := registry.StaticEntryID("minecraft:block_entity_type", "minecraft:command_block")
+	return id
+})
 
 // 方块实体（block entity）：目前仅支持容器类方块（箱子/陷阱箱/木桶等）的
 // 槽位内容。数据随区块负载持久化，并在 Chunk Data 包中发送给客户端。
@@ -124,6 +132,12 @@ type BlockEntity struct {
 	VaultUnlockTicks int32
 	VaultPlayerUUID  [16]byte
 	VaultRewarded    [][16]byte
+	// 命令方块数据（command_block / repeating_command_block / chain_command_block）。
+	Command             string
+	SuccessCount        int32
+	TrackOutput         bool
+	CommandBlockPowered bool
+	CommandBlockAuto    bool
 }
 
 // BeeEntry 是蜂箱/蜂巢中的一只蜜蜂（原版 BeehiveBlockEntity.BeeData）。
@@ -135,7 +149,10 @@ type BeeEntry struct {
 
 // Empty 报告方块实体是否没有任何内容（槽位全空且无处理进度）。
 func (b BlockEntity) Empty() bool {
-	if b.LootTable != "" || b.GatewayExact || b.GatewayExit != [3]int{} || b.SpawnerEntity != "" || b.SpawnerDelay > 0 || b.SpawnerMinDelay > 0 || b.SpawnerMaxDelay > 0 || b.FrontText != [4]string{} || b.BackText != [4]string{} || b.BurnRemaining > 0 || b.CookProgress > 0 || b.BrewTime > 0 || b.BrewFuel > 0 || b.TransferCooldown > 0 || b.LecternPage > 0 || len(b.Bees) > 0 || b.PotDecorations != [4]int32{} || b.CampfireCookProgress != [4]int32{} || b.CampfireCookTotal != [4]int32{} || b.ChiseledBookshelfLastSlot > 0 || b.TrialSpawnerStarting || b.TrialSpawnerActive || b.TrialSpawnerOminous || b.TrialSpawnerOminousReward || b.TrialSpawnerCooldown > 0 || b.TrialSpawnerRewardTicks > 0 || b.TrialSpawnerEjectTicks > 0 || len(b.TrialSpawnerMobIDs) > 0 || b.VaultOminous || b.VaultUnlockTicks > 0 || b.VaultPlayerUUID != [16]byte{} || len(b.VaultRewarded) > 0 {
+	if b.TypeID != 0 && b.TypeID == commandBlockEntityTypeID() {
+		return false
+	}
+	if b.LootTable != "" || b.GatewayExact || b.GatewayExit != [3]int{} || b.SpawnerEntity != "" || b.SpawnerDelay > 0 || b.SpawnerMinDelay > 0 || b.SpawnerMaxDelay > 0 || b.FrontText != [4]string{} || b.BackText != [4]string{} || b.BurnRemaining > 0 || b.CookProgress > 0 || b.BrewTime > 0 || b.BrewFuel > 0 || b.TransferCooldown > 0 || b.LecternPage > 0 || len(b.Bees) > 0 || b.PotDecorations != [4]int32{} || b.CampfireCookProgress != [4]int32{} || b.CampfireCookTotal != [4]int32{} || b.ChiseledBookshelfLastSlot > 0 || b.TrialSpawnerStarting || b.TrialSpawnerActive || b.TrialSpawnerOminous || b.TrialSpawnerOminousReward || b.TrialSpawnerCooldown > 0 || b.TrialSpawnerRewardTicks > 0 || b.TrialSpawnerEjectTicks > 0 || len(b.TrialSpawnerMobIDs) > 0 || b.VaultOminous || b.VaultUnlockTicks > 0 || b.VaultPlayerUUID != [16]byte{} || len(b.VaultRewarded) > 0 || b.Command != "" || b.SuccessCount > 0 || b.TrackOutput || b.CommandBlockPowered || b.CommandBlockAuto {
 		return false
 	}
 	for _, slot := range b.Items {

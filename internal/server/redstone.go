@@ -945,6 +945,8 @@ func (s *Server) refreshRedstoneConsumers(w *world.World, dim world.Dimension, p
 		case isTntBlockState(state):
 			// TNT：受到红石信号时立即点燃（原版 TntBlock.neighborChanged）。
 			s.refreshTnt(w, dim, candidate)
+		case isCommandBlockState(state):
+			s.refreshCommandBlock(w, dim, candidate, state)
 		}
 		if name, _, ok := registry.StateProps(state); ok && isDispenserBlockName(name) {
 			s.refreshDispenser(w, candidate, state)

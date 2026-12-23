@@ -138,8 +138,12 @@ type Server struct {
 	// bossSyncMu 线性化 tick 与 /bossbar 命令的 Boss 条快照/发送。
 	bossSyncMu sync.Mutex
 	// 命令标签（/tag）、记分板与队伍按实体 UUID / 名称保存，并随 command_state.json 持久化。
-	tagMu             sync.Mutex
-	entityTags        map[[16]byte][]string
+	tagMu      sync.Mutex
+	entityTags map[[16]byte][]string
+	// entityDataMu 保护 /data 写入的任意自定义 NBT 字段（按 UUID 与顶层键
+	// 保存简化 SNBT），随 command_state.json 持久化。
+	entityDataMu      sync.Mutex
+	entityCustomData  map[string]map[string]string
 	scoreboardMu      sync.Mutex
 	objectives        map[string]*scoreboardObjective
 	scores            map[string]map[string]int32

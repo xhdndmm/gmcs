@@ -324,7 +324,8 @@ func (s *Server) commandEntityData(entity commandEntity) commandData {
 		defer s.entityMu.Unlock()
 	}
 	data := commandEntityDataBase(entity)
-	return appendCommandEntityTags(data, entity.tags)
+	data = appendCommandEntityTags(data, entity.tags)
+	return s.appendCustomEntityData(data, entity.uuid)
 }
 
 func appendCommandEntityTags(data commandData, entityTags []string) commandData {
@@ -352,12 +353,19 @@ func commandEntityDataBase(entity commandEntity) commandData {
 	case commandEntityPlayer:
 		if entity.player != nil {
 			health, food, saturation := entity.player.healthStatus()
+			_, _, experienceTotal := entity.player.experienceStatus()
 			fields = append(fields,
 				commandDataField{"Health", formatDataFloat(health)},
 				commandDataField{"FoodLevel", strconv.Itoa(int(food))},
 				commandDataField{"Saturation", formatDataFloat(saturation)},
 			)
-			fields = append(fields, commandDataField{"Inventory", formatCommandPlayerInventory(entity.player)})
+			fields = append(fields,
+				commandDataField{"Inventory", formatCommandPlayerInventory(entity.player)},
+				commandDataField{"Air", fmt.Sprintf("%ds", entity.player.air.Load())},
+				commandDataField{"Fire", fmt.Sprintf("%ds", entity.player.fireTicks.Load())},
+				commandDataField{"TicksFrozen", strconv.Itoa(int(entity.player.ticksFrozen.Load()))},
+				commandDataField{"XpTotal", strconv.Itoa(int(experienceTotal))},
+			)
 		}
 	case commandEntityMob:
 		if entity.mob != nil {
@@ -380,6 +388,9 @@ func commandEntityDataBase(entity commandEntity) commandData {
 				commandDataField{"Fire", fmt.Sprintf("%ds", entity.mob.FireTicks)},
 				commandDataField{"PortalCooldown", strconv.Itoa(entity.mob.PortalCooldown)},
 				commandDataField{"TicksFrozen", strconv.Itoa(entity.mob.TicksFrozen)},
+				commandDataField{"Air", fmt.Sprintf("%ds", entity.mob.AirTicks)},
+				commandDataField{"Motion", formatDataFloat3(entity.mob.MotionX, entity.mob.MotionY, entity.mob.MotionZ)},
+				commandDataField{"Rotation", formatDataFloat3(float64(entity.mob.Yaw), float64(entity.mob.Pitch), 0)},
 			)
 			if entity.mob.Kind == mobArmorStand {
 				fields = append(fields,
@@ -699,6 +710,21 @@ func blockEntityData(entity world.BlockEntity) commandData {
 	}
 	if entity.LootTable != "" {
 		fields = append(fields, commandDataField{"LootTable", strconv.Quote(entity.LootTable)})
+	}
+	if entity.Command != "" {
+		fields = append(fields, commandDataField{"Command", strconv.Quote(entity.Command)})
+	}
+	if entity.SuccessCount != 0 {
+		fields = append(fields, commandDataField{"SuccessCount", strconv.Itoa(int(entity.SuccessCount))})
+	}
+	if entity.TrackOutput {
+		fields = append(fields, commandDataField{"TrackOutput", "1b"})
+	}
+	if entity.CommandBlockPowered {
+		fields = append(fields, commandDataField{"powered", "1b"})
+	}
+	if entity.CommandBlockAuto {
+		fields = append(fields, commandDataField{"auto", "1b"})
 	}
 	return commandData{fields: fields}
 }

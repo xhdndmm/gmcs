@@ -37,6 +37,8 @@ type GeneratedBlockEntity struct {
 	// 告示牌文本（front_text/back_text 的 messages，已去掉 JSON 引号）。
 	FrontText [4]string
 	BackText  [4]string
+	// 命令方块模板携带的命令（Command 字段）。
+	Command string
 	// Bees 是蜂箱/蜂巢内的蜜蜂（BeehiveDecorator 生成）。
 	Bees []GeneratedBee
 	Data nbtCompound
@@ -51,7 +53,9 @@ func blockEntityBlock(name string) bool {
 		"minecraft:brewing_stand", "minecraft:spawner", "minecraft:sign",
 		"minecraft:hanging_sign", "minecraft:lectern", "minecraft:beehive",
 		"minecraft:bee_nest", "minecraft:jukebox", "minecraft:decorated_pot",
-		"minecraft:crafter", "minecraft:chiseled_bookshelf", "minecraft:end_gateway":
+		"minecraft:crafter", "minecraft:chiseled_bookshelf", "minecraft:end_gateway",
+		"minecraft:brushable_block", "minecraft:command_block",
+		"minecraft:repeating_command_block", "minecraft:chain_command_block":
 		return true
 	}
 	// 模板中的告示牌使用具体木材变体（oak_sign / spruce_hanging_sign 等）。
@@ -106,6 +110,10 @@ func generatedBlockEntityFromNBT(name string, data nbtCompound) (GeneratedBlockE
 		entity.SpawnerDelay = nbtIntValue(data["Delay"])
 		entity.SpawnerMinDelay = nbtIntValue(data["MinSpawnDelay"])
 		entity.SpawnerMaxDelay = nbtIntValue(data["MaxSpawnDelay"])
+	}
+	if name == "minecraft:command_block" || name == "minecraft:repeating_command_block" ||
+		name == "minecraft:chain_command_block" {
+		entity.Command, _ = nbtStringValue(data["Command"])
 	}
 	if strings.HasSuffix(name, "_sign") || strings.HasSuffix(name, "_hanging_sign") ||
 		name == "minecraft:sign" || name == "minecraft:hanging_sign" {

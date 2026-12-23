@@ -398,6 +398,29 @@ func decodeBlockEntities(payload []byte, offset int, chunk *Chunk, version uint1
 				offset += 16
 			}
 		}
+		if version >= 22 {
+			commandLength, size := binary.Uvarint(payload[offset:])
+			if size <= 0 || commandLength > uint64(len(payload)-offset-size) {
+				return 0, fmt.Errorf("命令方块 Command 字段无效")
+			}
+			offset += size
+			entity.Command = string(payload[offset : offset+int(commandLength)])
+			offset += int(commandLength)
+			success, size := binary.Uvarint(payload[offset:])
+			if size <= 0 {
+				return 0, fmt.Errorf("命令方块 SuccessCount 字段无效")
+			}
+			offset += size
+			entity.SuccessCount = int32(uint32(success))
+			flags, size := binary.Uvarint(payload[offset:])
+			if size <= 0 {
+				return 0, fmt.Errorf("命令方块标志字段无效")
+			}
+			offset += size
+			entity.TrackOutput = flags&1 != 0
+			entity.CommandBlockPowered = flags&2 != 0
+			entity.CommandBlockAuto = flags&4 != 0
+		}
 		if chunk.blockEntities == nil {
 			chunk.blockEntities = make(map[int]BlockEntity)
 		}

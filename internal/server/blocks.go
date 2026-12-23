@@ -990,6 +990,11 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	if !w.SetBlockLoaded(placeX, placeY, placeZ, state) {
 		return
 	}
+	if isCommandBlockState(state) {
+		if typeID, ok := registry.StaticEntryID("minecraft:block_entity_type", "minecraft:command_block"); ok {
+			_ = w.SetBlockEntity(placeX, placeY, placeZ, world.BlockEntity{TypeID: typeID})
+		}
+	}
 	// F45：方块放置音效只新增广播，不改变放置流程或优先级。
 	s.playBlockPlaceSoundF45(dim, placeX, placeY, placeZ, state)
 	if isOxidizableCopperState(state) {
