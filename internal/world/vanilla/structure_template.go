@@ -13,8 +13,10 @@ import (
 
 // structureTemplate 是原版 structure/*.nbt 的内存表示。
 type structureTemplate struct {
-	Size     [3]int
-	Palette  []SurfaceBlock
+	Size    [3]int
+	Palette []SurfaceBlock
+	// Palettes 保存多调色板模板的全部原始调色板；Palette 是当前选中调色板。
+	Palettes [][]SurfaceBlock
 	Blocks   []templateBlock
 	Entities []nbtCompound
 	// rules execute against the placed world position. Street processors inspect
@@ -27,6 +29,9 @@ type structureTemplate struct {
 	// lavaSubmerged 对应 lava_submerged_block 处理器：放置时若世界位置为
 	// 熔岩则改写为黑曜石。
 	lavaSubmerged bool
+	// gravityHeightmap/gravityOffset 对应 gravity 处理器（高度图与偏移）。
+	gravityHeightmap string
+	gravityOffset    int
 }
 
 type templateBlock struct {
@@ -81,16 +86,9 @@ func parseStructureTemplate(raw []byte) (*structureTemplate, error) {
 	} else {
 		return nil, fmt.Errorf("结构模板缺少 size")
 	}
-	palette, paletteOK := root["palette"].([]any)
-	if !paletteOK {
-		// 沉船等多调色板模板使用 `palettes` 数组；当前运行时没有
-		// processor 选择逻辑，取第一个完整调色板即可正确放置结构。
-		if palettes, ok := root["palettes"].([]any); ok && len(palettes) > 0 {
-			palette, paletteOK = palettes[0].([]any)
-		}
-	}
-	if paletteOK {
-		for index, entry := range palette {
+	parsePalette := func(raw []any) ([]SurfaceBlock, error) {
+		palette := make([]SurfaceBlock, 0, len(raw))
+		for index, entry := range raw {
 			compound, ok := nbtCompoundValue(entry)
 			if !ok {
 				return nil, fmt.Errorf("palette[%d] 不是 compound", index)
@@ -104,8 +102,29 @@ func parseStructureTemplate(raw []byte) (*structureTemplate, error) {
 					}
 				}
 			}
-			template.Palette = append(template.Palette, SurfaceBlock{Name: qualify(name), Properties: properties})
+			palette = append(palette, SurfaceBlock{Name: qualify(name), Properties: properties})
 		}
+		return palette, nil
+	}
+	if palette, ok := root["palette"].([]any); ok {
+		parsed, err := parsePalette(palette)
+		if err != nil {
+			return nil, err
+		}
+		template.Palette = parsed
+	} else if palettes, ok := root["palettes"].([]any); ok && len(palettes) > 0 {
+		for _, rawPalette := range palettes {
+			raw, ok := rawPalette.([]any)
+			if !ok {
+				return nil, fmt.Errorf("palettes 项不是列表")
+			}
+			parsed, err := parsePalette(raw)
+			if err != nil {
+				return nil, err
+			}
+			template.Palettes = append(template.Palettes, parsed)
+		}
+		template.Palette = append([]SurfaceBlock(nil), template.Palettes[0]...)
 	}
 	if blocks, ok := root["blocks"].([]any); ok {
 		for index, entry := range blocks {

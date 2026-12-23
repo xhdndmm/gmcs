@@ -27,7 +27,28 @@ func matrixSync(t *testing.T, conn net.Conn) {
 	if err := protocol.WritePacketWithCompression(conn, packet, compressionThreshold); err != nil {
 		t.Fatal(err)
 	}
-	expectPlayPacket(t, conn, protocol.PlayPacketIDPongResponse)
+	var resyncID int32
+	var sawResync bool
+	expectPlayPacketObserved(t, conn, protocol.PlayPacketIDPongResponse, func(id int32, payload []byte) {
+		if id != protocol.PlayPacketIDSynchronizePlayerPos || sawResync {
+			return
+		}
+		_, offset, err := protocol.DecodeVarInt(payload)
+		if err != nil {
+			return
+		}
+		resyncID, _, err = protocol.DecodeVarInt(payload[offset:])
+		if err == nil {
+			sawResync = true
+		}
+	})
+	if sawResync {
+		confirm := protocol.AppendVarInt(nil, protocol.PlayServerboundPacketIDConfirmTeleportation)
+		confirm = protocol.AppendVarInt(confirm, resyncID)
+		if err := protocol.WritePacketWithCompression(conn, confirm, compressionThreshold); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 // sendMatrixReleaseUse 发送 Player Action(RELEASE_USE_ITEM=5) 释放使用键。

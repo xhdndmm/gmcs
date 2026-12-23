@@ -695,7 +695,7 @@ func (s *Server) tickEntityTracking(players []*session) {
 		}
 	}
 	for _, dragon := range dragons {
-		var p1 []byte
+		var p1, p2 []byte
 		built := false
 		for i := range tracked {
 			tp := &tracked[i]
@@ -706,11 +706,12 @@ func (s *Server) tickEntityTracking(players []*session) {
 				continue
 			}
 			if !built {
-				p1 = protocol.EncodeAddEntity(dragon.ID, dragon.UUID, s.dragonTypeID, dragon.X, dragon.Y, dragon.Z, 0, 0, 0, dragon.Yaw, 0)
+				p1 = protocol.EncodeAddEntity(dragon.ID, dragon.UUID, s.dragonTypeID, dragon.X, dragon.Y, dragon.Z, 0, 0, 0, dragon.Yaw, dragon.Pitch)
+				p2 = protocol.EncodeEntityMetadataVarInt(dragon.ID, protocol.EntityMetadataDragonPhaseIndex, int32(dragon.Phase))
 				built = true
 			}
 			tp.tr.ids.add(dragon.ID)
-			adds = append(adds, trackAddOp{player: tp.player, packets: [3][]byte{p1}, count: 1})
+			adds = append(adds, trackAddOp{player: tp.player, packets: [3][]byte{p1, p2}, count: 2})
 		}
 	}
 	// 龙息云：Add Entity + radius/particle 元数据。云 ID 为 0（手工构造/旧

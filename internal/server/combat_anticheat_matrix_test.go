@@ -68,11 +68,23 @@ func combatSyncNoResync(t *testing.T, conn net.Conn) bool {
 		t.Fatal(err)
 	}
 	sawResync := false
-	expectPlayPacketObserved(t, conn, protocol.PlayPacketIDPongResponse, func(id int32, _ []byte) {
-		if id == protocol.PlayPacketIDSynchronizePlayerPos {
+	var resyncID int32
+	expectPlayPacketObserved(t, conn, protocol.PlayPacketIDPongResponse, func(id int32, payload []byte) {
+		if id != protocol.PlayPacketIDSynchronizePlayerPos || sawResync {
+			return
+		}
+		_, offset, err := protocol.DecodeVarInt(payload)
+		if err != nil {
+			return
+		}
+		resyncID, _, err = protocol.DecodeVarInt(payload[offset:])
+		if err == nil {
 			sawResync = true
 		}
 	})
+	if sawResync {
+		combatSendConfirmTeleport(t, conn, resyncID)
+	}
 	return !sawResync
 }
 
@@ -334,10 +346,12 @@ func TestCombatUseItemReleaseRestoresMovement(t *testing.T) {
 			matrixSync(t, conn)
 			// 使用物品期间 3 格单包超过 2 格上限，应被回拉。
 			sendPlayerPosition(t, conn, x+3, y, z, true)
-			_, rx, ry, rz := combatExpectResyncID(t, conn)
+			resyncID, rx, ry, rz := combatExpectResyncID(t, conn)
+			combatSendConfirmTeleport(t, conn, resyncID)
 			if math.Abs(rx-x) > 1e-6 || math.Abs(ry-y) > 1e-6 || math.Abs(rz-z) > 1e-6 {
 				t.Fatalf("使用物品期间超速未被回拉: (%.3f,%.3f,%.3f)", rx, ry, rz)
 			}
+			matrixSync(t, conn)
 			sendMatrixReleaseUse(t, conn)
 			matrixSync(t, conn)
 			// 释放后的下一包 3 格移动应被接受。
@@ -405,11 +419,11 @@ func TestMovementFloodTeleportConfirmAndSegmentedRise(t *testing.T) {
 	combatSendConfirmTeleport(t, conn, id2)
 	matrixSync(t, conn)
 	sendPlayerPosition(t, conn, x, y+apex+0.1, z, false)
-	_, _, ry3, _ := combatExpectResyncID(t, conn)
+	id3, _, ry3, _ := combatExpectResyncID(t, conn)
 	if math.Abs(ry3-(y+apex)) > 1e-6 {
 		t.Fatalf("回拉后分段上升未被拒绝: 回拉 Y=%v, want %v（airRise 未重置）", ry3, y+apex)
 	}
-	combatSendConfirmTeleport(t, conn, id2+1)
+	combatSendConfirmTeleport(t, conn, id3)
 	matrixSync(t, conn)
 
 	// 3. 高频移动包：连续 600 个 0.1 格包远超 80 突发桶，超限静默丢弃，
@@ -468,6 +482,25 @@ func TestPacketBudgetBurstRefill(t *testing.T) {
 	}
 	if b.allow(later, moveRate, moveBurst) {
 		t.Fatal("补充的 60 个令牌用完后仍接受额外包")
+	}
+	// 交互/攻击包使用独立令牌桶：50/s 速率、100 突发容量。
+	var action packetBudget
+	for i := 0; i < int(actionBurst); i++ {
+		if !action.allow(now, actionRate, actionBurst) {
+			t.Fatalf("交互突发桶第 %d 个包被拒绝", i+1)
+		}
+	}
+	if action.allow(now, actionRate, actionBurst) {
+		t.Fatal("超过交互突发容量 100 的包仍被接受")
+	}
+	actionLater := now.Add(time.Second)
+	for i := 0; i < int(actionRate); i++ {
+		if !action.allow(actionLater, actionRate, actionBurst) {
+			t.Fatalf("1 秒补充后交互第 %d 个包被拒绝", i+1)
+		}
+	}
+	if action.allow(actionLater, actionRate, actionBurst) {
+		t.Fatal("补充的 50 个交互令牌用完后仍接受额外包")
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"time"
 
 	"gmcs/internal/config"
 	"gmcs/internal/item"
@@ -906,7 +907,7 @@ func (s *Server) handleMoveVehicle(player *session, move protocol.MoveVehicle) {
 			s.entityMu.Unlock()
 			return
 		}
-		if math.Sqrt((move.X-m.X)*(move.X-m.X)+(move.Y-m.Y)*(move.Y-m.Y)+(move.Z-m.Z)*(move.Z-m.Z)) > maxMoveDistance {
+		if !player.vehicleMoveWithinLimit(move.X, move.Y, move.Z, m.X, m.Y, m.Z) {
 			s.entityMu.Unlock()
 			player.resyncPosition()
 			return
@@ -935,8 +936,9 @@ func (s *Server) handleMoveVehicle(player *session, move protocol.MoveVehicle) {
 		s.entityMu.Unlock()
 		return
 	}
-	// 基本防作弊：单包三维位移不超过载具硬上限。
-	if math.Sqrt((move.X-v.X)*(move.X-v.X)+(move.Y-v.Y)*(move.Y-v.Y)+(move.Z-v.Z)*(move.Z-v.Z)) > maxMoveDistance {
+	// 基本防作弊：按经过 tick 折算的逐 tick 速度上限校验（同时保留 100 格
+	// 硬上限），避免单包瞬移超过正常载具速度。
+	if !player.vehicleMoveWithinLimit(move.X, move.Y, move.Z, v.X, v.Y, v.Z) {
 		s.entityMu.Unlock()
 		player.resyncPosition()
 		return
@@ -946,7 +948,25 @@ func (s *Server) handleMoveVehicle(player *session, move protocol.MoveVehicle) {
 	dim, x, z := v.Dim, v.X, v.Z
 	s.entityMu.Unlock()
 	player.setPlayerPosition(move.X, move.Y+vehicleSeatHeight, move.Z, move.Yaw, move.Pitch)
+	player.lastMoveTime = time.Now()
 	s.broadcastToNearby(dim, protocol.EncodeMoveVehicle(move.X, move.Y, move.Z, move.Yaw, move.Pitch), x, z, s.playerSnapshot())
+}
+
+func (s *session) vehicleMoveWithinLimit(x, y, z, prevX, prevY, prevZ float64) bool {
+	dx, dy, dz := x-prevX, y-prevY, z-prevZ
+	distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
+	if distance > maxMoveDistance {
+		return false
+	}
+	elapsedTicks := 1.0
+	if !s.lastMoveTime.IsZero() {
+		elapsedTicks = math.Max(1, time.Since(s.lastMoveTime).Seconds()*20)
+		if elapsedTicks > moveTicksReset {
+			elapsedTicks = 1
+		}
+	}
+	allowed := moveSpeedPerTick * math.Sqrt(elapsedTicks)
+	return distance <= allowed
 }
 
 // handlePaddleBoat 记录划桨输入；实际推进由 tickVehicles 的简化物理执行。

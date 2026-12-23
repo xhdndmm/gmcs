@@ -61,6 +61,7 @@ SUITES: dict[str, dict[str, object]] = {
                     "phantom",
                     "merchant",
                     "villager",
+                    "gossip",
                     "vehicle",
                     "leash",
                     "nametag",

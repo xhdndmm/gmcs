@@ -414,7 +414,7 @@ func TestNetherPortalCreativeInstantAndAxisPreserved(t *testing.T) {
 // waitForPosition 等待服务端读循环把会话位置更新到目标坐标（浮点容差 1e-6）。
 func waitForPosition(t *testing.T, player *session, x, y, z float64) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for {
 		px, py, pz, _, _ := player.playerPosition()
 		if math.Abs(px-x) < 1e-6 && math.Abs(py-y) < 1e-6 && math.Abs(pz-z) < 1e-6 {

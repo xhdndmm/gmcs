@@ -35,8 +35,12 @@ func (s *Server) placeEndCrystal(player *session, w *world.World, dim world.Dime
 	packet := protocol.EncodeAddEntity(crystal.ID, crystal.UUID, s.endCrystalTypeID, x, y, z, 0, 0, 0, 0, 0)
 	s.entityMu.Lock()
 	s.dragonCrystals = append(s.dragonCrystals, crystal)
+	resetDragon := dim == world.DimensionEnd && s.shouldRespawnDragonFightLocked()
 	s.entityMu.Unlock()
 	s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+	if resetDragon {
+		s.resetDragonFight()
+	}
 	if player.gameModeID() != uint8(config.GameModeCreative) {
 		s.consumeSelectedItem(player, "minecraft:end_crystal")
 	}

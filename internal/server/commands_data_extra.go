@@ -238,6 +238,9 @@ func (s *Server) setCommandExtraEntityField(entity commandEntity, key, value, ac
 			s.entityMu.Unlock()
 			return true, fmt.Errorf("实体已不存在")
 		}
+		for _, child := range spawned {
+			child.PassengerParentID = parent.ID
+		}
 		parent.MobPassengers = append(parent.MobPassengers, spawned...)
 		ids := mobPassengerIDs(parent)
 		packet := protocol.EncodeSetPassengers(parent.ID, ids)

@@ -24,11 +24,18 @@ func expectResyncPosition(t *testing.T, conn net.Conn) (float64, float64, float6
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, size, err := protocol.DecodeVarInt(payload[offset:]) // 传送 ID（相对偏移需累加）
+	teleportID, size, err := protocol.DecodeVarInt(payload[offset:]) // 传送 ID（相对偏移需累加）
 	if err != nil {
 		t.Fatal(err)
 	}
 	offset += size
+	// 模拟正常客户端：收到同步位置后立即回传 Confirm Teleportation，避免
+	// 后续移动包因“等待传送确认”被忽略。
+	confirm := protocol.AppendVarInt(nil, protocol.PlayServerboundPacketIDConfirmTeleportation)
+	confirm = protocol.AppendVarInt(confirm, teleportID)
+	if err := protocol.WritePacketWithCompression(conn, confirm, compressionThreshold); err != nil {
+		t.Fatal(err)
+	}
 	x, offset, err := protocol.DecodeFloat64(payload, offset)
 	if err != nil {
 		t.Fatal(err)

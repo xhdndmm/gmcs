@@ -344,6 +344,28 @@ type armorStandRecord struct {
 	Pose          armorStandPoseRecord `json:"pose"`
 }
 
+type mobPassengerRecord struct {
+	Type                string               `json:"type"`
+	UUID                string               `json:"uuid"`
+	X                   float64              `json:"x,omitempty"`
+	Y                   float64              `json:"y,omitempty"`
+	Z                   float64              `json:"z,omitempty"`
+	Yaw                 float32              `json:"yaw,omitempty"`
+	Pitch               float32              `json:"pitch,omitempty"`
+	Health              float32              `json:"health,omitempty"`
+	CustomName          string               `json:"custom_name,omitempty"`
+	CustomNameVisible   bool                 `json:"custom_name_visible,omitempty"`
+	NoAI                bool                 `json:"no_ai,omitempty"`
+	PersistenceRequired bool                 `json:"persistence_required,omitempty"`
+	Invulnerable        bool                 `json:"invulnerable,omitempty"`
+	Glowing             bool                 `json:"glowing,omitempty"`
+	MotionX             float64              `json:"motion_x,omitempty"`
+	MotionY             float64              `json:"motion_y,omitempty"`
+	MotionZ             float64              `json:"motion_z,omitempty"`
+	Passengers          []mobPassengerRecord `json:"passengers,omitempty"`
+	Equipment           []playerItem         `json:"equipment,omitempty"`
+}
+
 type mobRecord struct {
 	Type   string  `json:"type"`
 	UUID   string  `json:"uuid"`
@@ -459,6 +481,12 @@ type mobRecord struct {
 	Owner   string `json:"owner,omitempty"`
 	// Equipment 是生物装备槽（协议顺序 0–5）。
 	Equipment []playerItem `json:"equipment,omitempty"`
+	// Motion 是 NBT Motion/龙翼击退等通用速度。
+	MotionX float64 `json:"motion_x,omitempty"`
+	MotionY float64 `json:"motion_y,omitempty"`
+	MotionZ float64 `json:"motion_z,omitempty"`
+	// Passengers 是非玩家乘客（模板 NBT Passengers 深层挂接）的递归快照。
+	Passengers []mobPassengerRecord `json:"passengers,omitempty"`
 	// ArmorStand 只对 minecraft:armor_stand 写入；nil 表示非盔甲架或旧存档。
 	ArmorStand *armorStandRecord `json:"armor_stand,omitempty"`
 	// Mannequin 的装饰状态；旧存档缺省时使用官方默认值。
@@ -591,6 +619,90 @@ func storedMobHeldItem(stack item.Stack) *playerItem {
 		TrimPattern:  stack.TrimPattern, TrimMaterial: stack.TrimMaterial,
 		Components: storedComponents(stack.Components),
 	}
+}
+
+func storedMobPassengers(passengers []*mob) []mobPassengerRecord {
+	if len(passengers) == 0 {
+		return nil
+	}
+	out := make([]mobPassengerRecord, 0, len(passengers))
+	for _, m := range passengers {
+		if m == nil || m.Dead {
+			continue
+		}
+		out = append(out, mobPassengerRecord{
+			Type: mobKinds[m.Kind].name, UUID: hex.EncodeToString(m.UUID[:]),
+			X: m.X, Y: m.Y, Z: m.Z, Yaw: m.Yaw, Pitch: m.Pitch, Health: m.Health,
+			CustomName: m.CustomName, CustomNameVisible: m.CustomNameVisible,
+			NoAI: m.NoAI, PersistenceRequired: m.PersistenceRequired,
+			Invulnerable: m.Invulnerable, Glowing: m.Glowing,
+			MotionX: m.MotionX, MotionY: m.MotionY, MotionZ: m.MotionZ,
+			Passengers: storedMobPassengers(m.MobPassengers),
+			Equipment:  storedMobEquipment(m),
+		})
+	}
+	return out
+}
+
+func loadMobPassengerEquipment(entries []playerItem) [protocol.EquipmentSlotCount]item.Stack {
+	var equipment [protocol.EquipmentSlotCount]item.Stack
+	for _, stored := range entries {
+		if stored.Slot < 0 || stored.Slot >= protocol.EquipmentSlotCount || stored.Count <= 0 {
+			continue
+		}
+		stack, err := item.FromName(stored.Item, 1)
+		if err != nil {
+			continue
+		}
+		stack.Damage = stored.Damage
+		stack.RepairCost = stored.RepairCost
+		stack.PotionID = stored.Potion
+		stack.CustomName = stored.CustomName
+		stack.Enchantments = itemEnchantments(stored.Enchantments)
+		applyStoredTrim(&stack, stored)
+		applyStoredComponents(&stack, stored.Components)
+		equipment[stored.Slot] = sanitizeStoredStack(stack)
+	}
+	return equipment
+}
+
+func (s *Server) restoreMobPassengerLocked(record *mobPassengerRecord, dim world.Dimension, kindByName map[string]mobKind) *mob {
+	if record == nil {
+		return nil
+	}
+	kind, ok := kindByName[record.Type]
+	if !ok {
+		return nil
+	}
+	typeID, ok := s.mobTypeIDs[kind]
+	if !ok || !validStoredPosition(record.X, record.Y, record.Z) {
+		return nil
+	}
+	uuid, err := parseMobUUID(record.UUID)
+	if err != nil {
+		uuid = newEntityUUID()
+	}
+	health := record.Health
+	if !finiteFloat(float64(health)) || health <= 0 || health > mobKinds[kind].health {
+		health = mobKinds[kind].health
+	}
+	m := &mob{
+		ID: s.entityIDs.Add(1), UUID: uuid, TypeID: typeID, Kind: kind, Dim: dim,
+		X: record.X, Y: record.Y, Z: record.Z, Yaw: record.Yaw, Pitch: record.Pitch, Health: health,
+		CustomName: record.CustomName, CustomNameVisible: record.CustomNameVisible,
+		NoAI: record.NoAI, PersistenceRequired: record.PersistenceRequired,
+		Invulnerable: record.Invulnerable, Glowing: record.Glowing,
+		MotionX: record.MotionX, MotionY: record.MotionY, MotionZ: record.MotionZ,
+		Equipment: loadMobPassengerEquipment(record.Equipment),
+	}
+	s.mobs[m.ID] = m
+	for i := range record.Passengers {
+		if child := s.restoreMobPassengerLocked(&record.Passengers[i], dim, kindByName); child != nil {
+			child.PassengerParentID = m.ID
+			m.MobPassengers = append(m.MobPassengers, child)
+		}
+	}
+	return m
 }
 
 // loadMobHeldItem 恢复 storedMobHeldItem 写出的携带物品；缺字段/无效物品
@@ -750,6 +862,14 @@ func (s *Server) saveEntities() error {
 
 	s.entityMu.Lock()
 	for _, m := range s.mobs {
+		if m == nil {
+			continue
+		}
+		if m.PassengerParentID != 0 {
+			if parent := s.mobs[m.PassengerParentID]; parent != nil && !parent.Dead {
+				continue // 已递归保存到父实体 Passengers 字段
+			}
+		}
 		if m.Dead {
 			continue
 		}
@@ -852,6 +972,8 @@ func (s *Server) saveEntities() error {
 			record.VillagerGossipReputation = m.VillagerGossipReputation
 			record.VillagerGossipTicks = m.VillagerGossipTicks
 		}
+		record.MotionX, record.MotionY, record.MotionZ = m.MotionX, m.MotionY, m.MotionZ
+		record.Passengers = storedMobPassengers(m.MobPassengers)
 		file.mobs = append(file.mobs, record)
 	}
 	for _, e := range s.items {
@@ -1461,7 +1583,14 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 			}
 		}
 		m.HeadYaw = m.Yaw
+		m.MotionX, m.MotionY, m.MotionZ = record.MotionX, record.MotionY, record.MotionZ
 		s.mobs[m.ID] = m
+		for i := range record.Passengers {
+			if child := s.restoreMobPassengerLocked(&record.Passengers[i], dim, kindByName); child != nil {
+				child.PassengerParentID = m.ID
+				m.MobPassengers = append(m.MobPassengers, child)
+			}
+		}
 		restored++
 	}
 	for _, record := range file.Items {

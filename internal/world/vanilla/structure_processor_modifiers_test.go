@@ -263,3 +263,113 @@ func TestStructureProcessorExtraTypesAndBareArray(t *testing.T) {
 		}
 	})
 }
+
+type gravityTestWorld struct {
+	staticTemplateWorld
+	surface map[[2]int]int
+}
+
+func (w gravityTestWorld) SurfaceY(x, z int) int {
+	if y, ok := w.surface[[2]int{x, z}]; ok {
+		return y
+	}
+	return 0
+}
+
+func TestGravityProcessorSnapsToHeightmapColumn(t *testing.T) {
+	template := &structureTemplate{
+		Size: [3]int{2, 2, 1},
+		Palette: []SurfaceBlock{
+			{Name: "minecraft:stone"},
+		},
+		Blocks: []templateBlock{
+			{Pos: [3]int{0, 0, 0}, State: 0},
+			{Pos: [3]int{0, 1, 0}, State: 0},
+			{Pos: [3]int{1, 0, 0}, State: 0},
+			{Pos: [3]int{1, 1, 0}, State: 0},
+		},
+	}
+	list := `{"processors":[{"processor_type":"minecraft:gravity","heightmap":"WORLD_SURFACE_WG","offset":-1}]}`
+	processed := coverageProcessorRuntime(t, list).applyProcessorList(template, "minecraft:coverage", newLegacyRandom(1))
+	if processed.gravityHeightmap != "WORLD_SURFACE_WG" || processed.gravityOffset != -1 {
+		t.Fatalf("gravity 字段未解析: %q/%d", processed.gravityHeightmap, processed.gravityOffset)
+	}
+	world := gravityTestWorld{
+		staticTemplateWorld: map[[3]int]SurfaceBlock{},
+		surface: map[[2]int]int{
+			{0, 0}: 70,
+			{1, 0}: 72,
+		},
+	}
+	chunk := NewGeneratedChunk(0, 0, -64, 384)
+	defer chunk.Release()
+	placeTemplateWithWorld(chunk, world, processed, 0, 64, 0, rotateNone, false, newLegacyRandom(2))
+	if got := chunk.BlockAt(0, 69, 0).Name; got != "minecraft:stone" {
+		t.Fatalf("列 0 底层 y=69 方块 = %s", got)
+	}
+	if got := chunk.BlockAt(0, 70, 0).Name; got != "minecraft:stone" {
+		t.Fatalf("列 0 上层 y=70 方块 = %s", got)
+	}
+	if got := chunk.BlockAt(1, 71, 0).Name; got != "minecraft:stone" {
+		t.Fatalf("列 1 底层 y=71 方块 = %s", got)
+	}
+	if got := chunk.BlockAt(1, 72, 0).Name; got != "minecraft:stone" {
+		t.Fatalf("列 1 上层 y=72 方块 = %s", got)
+	}
+}
+
+func TestMultiPaletteTemplateSelectsPalette(t *testing.T) {
+	template := &structureTemplate{
+		Size:    [3]int{1, 1, 1},
+		Palette: []SurfaceBlock{{Name: "minecraft:stone"}},
+		Palettes: [][]SurfaceBlock{
+			{{Name: "minecraft:stone"}},
+			{{Name: "minecraft:gold_block"}},
+		},
+		Blocks: []templateBlock{{Pos: [3]int{0, 0, 0}, State: 0}},
+	}
+	seen := map[string]bool{}
+	for seed := int64(0); seed < 4096 && len(seen) < 2; seed++ {
+		chunk := NewGeneratedChunk(0, 0, -64, 384)
+		placeTemplateWithWorld(chunk, nil, template, 0, 64, 0, rotateNone, false, newLegacyRandom(seed*104729+17))
+		name := chunk.BlockAt(0, 64, 0).Name
+		if name != "minecraft:stone" && name != "minecraft:gold_block" {
+			t.Fatalf("多调色板选出了非法方块 %s", name)
+		}
+		seen[name] = true
+		chunk.Release()
+	}
+	if len(seen) < 2 {
+		t.Fatalf("多调色板随机选择未覆盖两个调色板: %v", seen)
+	}
+}
+
+func TestRuleCompositePredicates(t *testing.T) {
+	list := `{"processors":[{"processor_type":"minecraft:rule","rules":[{` +
+		`"input_predicate":{"predicate_type":"minecraft:all_of","rules":[` +
+		`{"predicate_type":"minecraft:block_match","block":"minecraft:stone"},` +
+		`{"predicate_type":"minecraft:height_match","min_inclusive":10,"max_inclusive":20}]},` +
+		`"location_predicate":{"predicate_type":"minecraft:any_of","rules":[` +
+		`{"predicate_type":"minecraft:block_match","block":"minecraft:air"},` +
+		`{"predicate_type":"minecraft:not","rule":{"predicate_type":"minecraft:block_match","block":"minecraft:water"}}]},` +
+		`"output_state":"minecraft:diamond_block"}]}]}`
+	processed := coverageProcessorRuntime(t, list).applyProcessorList(coverageProcessorTemplate(), "minecraft:coverage", newLegacyRandom(1))
+	if len(processed.rules) != 1 || processed.rules[0].InputTest == nil || processed.rules[0].LocationTest == nil {
+		t.Fatalf("复合谓词未解析: %+v", processed.rules)
+	}
+	stone := SurfaceBlock{Name: "minecraft:stone"}
+	air := SurfaceBlock{Name: "minecraft:air"}
+	water := SurfaceBlock{Name: "minecraft:water"}
+	limits := map[int]int{}
+	if state, _ := applyTemplateRulesWithNBTAt(processed, stone, nil, func(int, int, int) SurfaceBlock { return air }, 0, 15, 0, limits, [3]int{}); state.Name != "minecraft:diamond_block" {
+		t.Fatalf("all_of/height_match 范围内未命中: %s", state.Name)
+	}
+	limits = map[int]int{}
+	if state, _ := applyTemplateRulesWithNBTAt(processed, stone, nil, func(int, int, int) SurfaceBlock { return air }, 0, 25, 0, limits, [3]int{}); state.Name != "minecraft:stone" {
+		t.Fatalf("height_match 超范围仍命中: %s", state.Name)
+	}
+	limits = map[int]int{}
+	if state, _ := applyTemplateRulesWithNBTAt(processed, stone, nil, func(int, int, int) SurfaceBlock { return water }, 0, 15, 0, limits, [3]int{}); state.Name != "minecraft:stone" {
+		t.Fatalf("not 谓词未拦截 water: %s", state.Name)
+	}
+}

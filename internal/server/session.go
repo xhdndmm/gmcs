@@ -792,6 +792,9 @@ const (
 // （防飞行）与潜行边缘保护校验通过后更新位置并广播；否则回拉。
 // 仅由会话读循环调用。
 func (s *session) handleMove(x, y, z float64, yaw, pitch float32, rotate bool, now time.Time) {
+	if s.teleportAwaitingConfirmation() {
+		return // 原版：等待客户端 Confirm Teleportation 前忽略移动包
+	}
 	if !s.moveBudget.allow(now, moveRate, moveBurst) {
 		return // 移动包洪泛：静默丢弃（服务器位置保持不变）
 	}

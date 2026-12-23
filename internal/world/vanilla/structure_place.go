@@ -86,11 +86,32 @@ func placeTemplateWithSettings(chunk *GeneratedChunk, world templateWorld, templ
 	placeTemplateWithSettingsMirror(chunk, world, template, originX, originY, originZ, rotation, mirror, false, random, structureRandom, projection, anchor, placeAir, piece)
 }
 
+func templateGravityHeight(world templateWorld, x, z int, heightmap string) (int, bool) {
+	type surfaceProvider interface{ SurfaceY(int, int) int }
+	if provider, ok := world.(surfaceProvider); ok {
+		switch heightmap {
+		case "", "WORLD_SURFACE_WG", "WORLD_SURFACE", "MOTION_BLOCKING", "MOTION_BLOCKING_NO_LEAVES", "OCEAN_FLOOR", "OCEAN_FLOOR_WG":
+			return provider.SurfaceY(x, z), true
+		}
+	}
+	return 0, false
+}
+
 func placeTemplateWithSettingsMirror(chunk *GeneratedChunk, world templateWorld, template *structureTemplate,
 	originX, originY, originZ int, rotation templateRotation, mirror, mirrorZ bool, random, structureRandom *legacyRandom,
 	projection string, anchor [3]int, placeAir bool, piece *structurePiece) {
 	if world == nil {
 		world = chunk
+	}
+	if template != nil && len(template.Palettes) > 1 {
+		idx := 0
+		if random != nil {
+			idx = random.nextIntBounded(len(template.Palettes))
+		}
+		copyTemplate := *template
+		copyTemplate.Palette = append([]SurfaceBlock(nil), template.Palettes[idx]...)
+		copyTemplate.Palettes = nil
+		template = &copyTemplate
 	}
 	limits := make(map[int]int)
 	var written, pendingWater [][3]int
@@ -107,6 +128,19 @@ func placeTemplateWithSettingsMirror(chunk *GeneratedChunk, world templateWorld,
 		}
 		return transformTemplatePos(pos, template.Size, rotation, false)
 	}
+	gravityMinY := map[[2]int]int{}
+	if template.gravityHeightmap != "" {
+		for _, block := range template.Blocks {
+			if block.State < 0 || block.State >= len(template.Palette) {
+				continue
+			}
+			pos := transform(block.Pos)
+			key := [2]int{originX + pos[0], originZ + pos[2]}
+			if current, ok := gravityMinY[key]; !ok || pos[1] < current {
+				gravityMinY[key] = pos[1]
+			}
+		}
+	}
 	for _, block := range template.Blocks {
 		if block.State < 0 || block.State >= len(template.Palette) {
 			continue
@@ -114,6 +148,11 @@ func placeTemplateWithSettingsMirror(chunk *GeneratedChunk, world templateWorld,
 		state := template.Palette[block.State]
 		pos := transform(block.Pos)
 		x, y, z := originX+pos[0], originY+pos[1], originZ+pos[2]
+		if template.gravityHeightmap != "" {
+			if surface, ok := templateGravityHeight(world, x, z, template.gravityHeightmap); ok {
+				y = surface + template.gravityOffset + (pos[1] - gravityMinY[[2]int{x, z}])
+			}
+		}
 		var blockNBT = block.NBT
 		if existing := world.BlockAt(x, y, z); templateWorldBlockProtected(template, existing) {
 			// 原版 ProtectedBlockProcessor 返回 null：该模板方块整体跳过，

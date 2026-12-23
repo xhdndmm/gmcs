@@ -223,6 +223,36 @@ func TestVillagerGossipPropagationBoundaries(t *testing.T) {
 		}
 	})
 
+	t.Run("line_of_sight_blocked", func(t *testing.T) {
+		instance, giver, receiver, key := newPair(t)
+		w := instance.testWorld()
+		wallX := int(math.Floor((giver.X + receiver.X) / 2))
+		for dy := 0; dy <= 1; dy++ {
+			w.SetBlock(wallX, int(math.Floor(giver.Y))+dy, int(math.Floor(giver.Z)), world.StoneBlock)
+		}
+		for i := 0; i < 3; i++ {
+			instance.tickMobs(nil)
+		}
+		instance.entityMu.Lock()
+		blockedRep := receiver.Gossips.reputation(key)
+		instance.entityMu.Unlock()
+		if blockedRep != 0 {
+			t.Fatalf("被墙遮挡仍传播声望 = %d, want 0", blockedRep)
+		}
+		for dy := 0; dy <= 1; dy++ {
+			w.SetBlock(wallX, int(math.Floor(giver.Y))+dy, int(math.Floor(giver.Z)), world.AirBlock)
+		}
+		for i := 0; i < 3; i++ {
+			instance.tickMobs(nil)
+		}
+		instance.entityMu.Lock()
+		openRep := receiver.Gossips.reputation(key)
+		instance.entityMu.Unlock()
+		if openRep <= 0 {
+			t.Fatalf("移墙后未恢复传播: %d", openRep)
+		}
+	})
+
 	t.Run("unloaded_chunk_then_reload", func(t *testing.T) {
 		instance, giver, receiver, key := newPair(t)
 		w := instance.testWorld()

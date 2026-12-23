@@ -49,6 +49,21 @@ type processorRule struct {
 	BlockEntityModifierType string
 	BlockEntityData         nbtCompound
 	BlockEntityLootTable    string
+	// 复合规则谓词（all_of/any_of/not/height_match）；为空时回退上方扁平字段。
+	InputTest    *ruleTestSpec
+	LocationTest *ruleTestSpec
+}
+
+type ruleTestSpec struct {
+	Type         string
+	Block        string
+	Tag          string
+	Properties   map[string]string
+	Probability  float32
+	Rules        []ruleTestSpec
+	Rule         *ruleTestSpec
+	MinInclusive *int
+	MaxInclusive *int
 }
 
 // encodedProcessor 是一个 processor_list 条目的 JSON 结构。Delegate/Limit 供
@@ -57,6 +72,8 @@ type encodedProcessor struct {
 	Type      string          `json:"processor_type"`
 	Integrity float32         `json:"integrity"`
 	Mossiness float32         `json:"mossiness"`
+	Heightmap string          `json:"heightmap"`
+	Offset    int             `json:"offset"`
 	Rottable  json.RawMessage `json:"rottable_blocks"`
 	Value     json.RawMessage `json:"value"`
 	Blocks    json.RawMessage `json:"blocks"`
@@ -65,21 +82,23 @@ type encodedProcessor struct {
 	Limit     int32           `json:"limit"`
 }
 
+type encodedRuleTest struct {
+	PredicateType string            `json:"predicate_type"`
+	Block         string            `json:"block"`
+	Tag           string            `json:"tag"`
+	Properties    map[string]string `json:"properties"`
+	Probability   float32           `json:"probability"`
+	Rules         []encodedRuleTest `json:"rules"`
+	Rule          *encodedRuleTest  `json:"rule"`
+	MinInclusive  *int              `json:"min_inclusive"`
+	MaxInclusive  *int              `json:"max_inclusive"`
+	MinY          *int              `json:"min_y"`
+	MaxY          *int              `json:"max_y"`
+}
+
 type encodedRule struct {
-	InputPredicate struct {
-		PredicateType string            `json:"predicate_type"`
-		Block         string            `json:"block"`
-		Tag           string            `json:"tag"`
-		Properties    map[string]string `json:"properties"`
-		Probability   float32           `json:"probability"`
-	} `json:"input_predicate"`
-	LocationPredicate struct {
-		PredicateType string            `json:"predicate_type"`
-		Block         string            `json:"block"`
-		Tag           string            `json:"tag"`
-		Properties    map[string]string `json:"properties"`
-		Probability   float32           `json:"probability"`
-	} `json:"location_predicate"`
+	InputPredicate    encodedRuleTest `json:"input_predicate"`
+	LocationPredicate encodedRuleTest `json:"location_predicate"`
 	PositionPredicate struct {
 		PredicateType string  `json:"predicate_type"`
 		Axis          string  `json:"axis"`
@@ -165,13 +184,18 @@ func (r *structureRuntime) applyProcessorList(template *structureTemplate, name 
 		encoded.Processors = bare
 	}
 	clone := &structureTemplate{
-		Size:            template.Size,
-		Palette:         append([]SurfaceBlock(nil), template.Palette...),
-		Blocks:          append([]templateBlock(nil), template.Blocks...),
-		Entities:        append([]nbtCompound(nil), template.Entities...),
-		rules:           append([]processorRule(nil), template.rules...),
-		protectedBlocks: append([]map[string]struct{}(nil), template.protectedBlocks...),
-		lavaSubmerged:   template.lavaSubmerged,
+		Size:             template.Size,
+		Palette:          append([]SurfaceBlock(nil), template.Palette...),
+		Blocks:           append([]templateBlock(nil), template.Blocks...),
+		Entities:         append([]nbtCompound(nil), template.Entities...),
+		rules:            append([]processorRule(nil), template.rules...),
+		protectedBlocks:  append([]map[string]struct{}(nil), template.protectedBlocks...),
+		lavaSubmerged:    template.lavaSubmerged,
+		gravityHeightmap: template.gravityHeightmap,
+		gravityOffset:    template.gravityOffset,
+	}
+	if len(template.Palettes) > 0 {
+		clone.Palettes = append([][]SurfaceBlock(nil), template.Palettes...)
 	}
 	for _, processor := range encoded.Processors {
 		switch qualify(processor.Type) {
@@ -255,8 +279,11 @@ func (r *structureRuntime) applyProcessorList(template *structureTemplate, name 
 			}
 		case "minecraft:lava_submerged_block":
 			clone.lavaSubmerged = true
-		case "minecraft:nop", "minecraft:gravity":
-			// gravity 的地形吸附在放置阶段由 projection/高度图处理；nop 无操作。
+		case "minecraft:gravity":
+			clone.gravityHeightmap = strings.ToUpper(processor.Heightmap)
+			clone.gravityOffset = processor.Offset
+		case "minecraft:nop":
+			// 无操作占位处理器。
 		case "minecraft:rule":
 			clone.rules = append(clone.rules, parseProcessorRules(processor.Rules, 0)...)
 		case "minecraft:capped":
@@ -431,6 +458,8 @@ func parseProcessorRules(encoded []encodedRule, limit int) []processorRule {
 			positionType = "minecraft:always_true"
 		}
 		modifierType, modifierData, modifierLoot := parseRuleBlockEntityModifier(rule.BlockEntityModifier)
+		inputSpec := parseRuleTestSpec(rule.InputPredicate)
+		locationSpec := parseRuleTestSpec(rule.LocationPredicate)
 		rules = append(rules, processorRule{
 			InputType:               inputType,
 			Block:                   qualify(rule.InputPredicate.Block),
@@ -453,9 +482,102 @@ func parseProcessorRules(encoded []encodedRule, limit int) []processorRule {
 			BlockEntityModifierType: modifierType,
 			BlockEntityData:         modifierData,
 			BlockEntityLootTable:    modifierLoot,
+			InputTest:               inputSpec,
+			LocationTest:            locationSpec,
 		})
 	}
 	return rules
+}
+
+func parseRuleTestSpec(encoded encodedRuleTest) *ruleTestSpec {
+	if encoded.PredicateType == "" && encoded.Block == "" && encoded.Tag == "" &&
+		len(encoded.Rules) == 0 && encoded.Rule == nil && encoded.MinInclusive == nil &&
+		encoded.MaxInclusive == nil && encoded.MinY == nil && encoded.MaxY == nil {
+		return nil
+	}
+	spec := &ruleTestSpec{
+		Type: qualify(encoded.PredicateType), Block: qualify(encoded.Block),
+		Tag: strings.TrimPrefix(encoded.Tag, "#"), Properties: encoded.Properties,
+		Probability: encoded.Probability, MinInclusive: encoded.MinInclusive, MaxInclusive: encoded.MaxInclusive,
+	}
+	if spec.Type == "" {
+		spec.Type = "minecraft:block_match"
+	}
+	if spec.MinInclusive == nil {
+		spec.MinInclusive = encoded.MinY
+	}
+	if spec.MaxInclusive == nil {
+		spec.MaxInclusive = encoded.MaxY
+	}
+	for _, child := range encoded.Rules {
+		if converted := parseRuleTestSpec(child); converted != nil {
+			spec.Rules = append(spec.Rules, *converted)
+		}
+	}
+	if encoded.Rule != nil {
+		spec.Rule = parseRuleTestSpec(*encoded.Rule)
+	}
+	return spec
+}
+
+func ruleTestMatches(spec *ruleTestSpec, block SurfaceBlock, x, y, z int, random *legacyRandom) bool {
+	if spec == nil {
+		return true
+	}
+	switch spec.Type {
+	case "minecraft:always_true":
+		return true
+	case "minecraft:all_of":
+		for i := range spec.Rules {
+			if !ruleTestMatches(&spec.Rules[i], block, x, y, z, random) {
+				return false
+			}
+		}
+		return true
+	case "minecraft:any_of":
+		for i := range spec.Rules {
+			if ruleTestMatches(&spec.Rules[i], block, x, y, z, random) {
+				return true
+			}
+		}
+		return false
+	case "minecraft:not":
+		if spec.Rule == nil {
+			return false
+		}
+		return !ruleTestMatches(spec.Rule, block, x, y, z, random)
+	case "minecraft:height_match":
+		if spec.MinInclusive != nil && y < *spec.MinInclusive {
+			return false
+		}
+		if spec.MaxInclusive != nil && y > *spec.MaxInclusive {
+			return false
+		}
+		return true
+	case "minecraft:tag_match":
+		state, err := registry.BlockStateID(block.Name)
+		return err == nil && registry.BlockTagContains(spec.Tag, state)
+	case "minecraft:blockstate_match":
+		return processorInputMatches("minecraft:blockstate_match", spec.Block, spec.Tag, spec.Properties, block)
+	case "minecraft:block_match":
+		matched := block.Name == spec.Block
+		if matched && spec.Probability > 0 && random != nil && random.nextFloat() >= spec.Probability {
+			return false
+		}
+		return matched
+	case "minecraft:random_block_match":
+		if block.Name != spec.Block {
+			return false
+		}
+		return spec.Probability <= 0 || random == nil || random.nextFloat() < spec.Probability
+	case "minecraft:random_blockstate_match":
+		if !processorInputMatches("minecraft:blockstate_match", spec.Block, spec.Tag, spec.Properties, block) {
+			return false
+		}
+		return spec.Probability <= 0 || random == nil || random.nextFloat() < spec.Probability
+	default:
+		return processorInputMatches(spec.Type, spec.Block, spec.Tag, spec.Properties, block)
+	}
 }
 
 // applyTemplateRules 在真实世界坐标执行 rule processor。原版 RuleProcessor
@@ -487,14 +609,24 @@ func applyTemplateRulesWithNBTAt(template *structureTemplate, state SurfaceBlock
 		if rule.Limit > 0 && limits[index] >= rule.Limit {
 			continue
 		}
-		if !processorInputMatches(rule.InputType, rule.Block, rule.Tag, rule.Properties, state) {
-			continue
-		}
-		if rule.Probability > 0 && random.nextFloat() >= rule.Probability {
-			continue
+		if rule.InputTest != nil {
+			if !ruleTestMatches(rule.InputTest, state, x, y, z, random) {
+				continue
+			}
+		} else {
+			if !processorInputMatches(rule.InputType, rule.Block, rule.Tag, rule.Properties, state) {
+				continue
+			}
+			if rule.Probability > 0 && random.nextFloat() >= rule.Probability {
+				continue
+			}
 		}
 		location := worldAt(x, y, z)
-		if !processorLocationMatches(rule.LocationType, rule.LocationBlock, rule.LocationTag,
+		if rule.LocationTest != nil {
+			if !ruleTestMatches(rule.LocationTest, location, x, y, z, random) {
+				continue
+			}
+		} else if !processorLocationMatches(rule.LocationType, rule.LocationBlock, rule.LocationTag,
 			rule.LocationProperties, rule.LocationProbability, location, random) {
 			continue
 		}

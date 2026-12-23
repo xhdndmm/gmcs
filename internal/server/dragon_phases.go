@@ -106,6 +106,8 @@ type dragonTickActions struct {
 	divePlayer     *session
 	fireball       bool
 	fireballTarget dragonPathPoint
+	packets        [][]byte
+	blockBreaks    [][3]int
 }
 
 func isSittingDragonPhase(p dragonPhase) bool {
@@ -374,6 +376,12 @@ func (s *Server) beginDragonPhaseLocked(d *dragonEntity, phase dragonPhase) {
 }
 
 func (d *dragonEntity) recordFlightHistory(y float64) {
+	if !d.FlightHistoryInit {
+		for i := range d.FlightHistory {
+			d.FlightHistory[i] = y
+		}
+		d.FlightHistoryInit = true
+	}
 	d.FlightHistory[d.FlightHistoryIndex] = y
 	d.FlightHistoryIndex = (d.FlightHistoryIndex + 1) % dragonHistoryLength
 }
@@ -451,15 +459,25 @@ func (d *dragonEntity) dragonFly(phase dragonPhase, target dragonPathPoint, targ
 	d.VelocityX += float64(thrust * dragonJavaSinF(turned))
 	d.VelocityZ -= float64(thrust * dragonJavaCosF(turned))
 
-	movedX := here.X + d.VelocityX
-	movedY := here.Y + d.VelocityY
-	movedZ := here.Z + d.VelocityZ
+	step := 1.0
+	if d.Blocked {
+		step = float64(float32(0.8))
+	}
+	movedX := here.X + d.VelocityX*step
+	movedY := here.Y + d.VelocityY*step
+	movedZ := here.Z + d.VelocityZ*step
 	vx, vy, vz := dragonNormalizeF(float32(d.VelocityX), float32(d.VelocityY), float32(d.VelocityZ))
 	slide := float32(0.8 + 0.15*float64((dragonDotF(vx, vy, vz, fx, fy, fz)+1)/2))
 	d.VelocityX *= float64(slide)
 	d.VelocityY *= 0.91
 	d.VelocityZ *= float64(slide)
 	d.X, d.Y, d.Z = movedX, movedY, movedZ
+	horizontal := math.Hypot(d.VelocityX, d.VelocityZ)
+	if horizontal > 1e-4 {
+		d.Pitch = float32(-math.Atan2(d.VelocityY, horizontal) * 180 / math.Pi)
+	} else {
+		d.Pitch = 0
+	}
 }
 
 func (d *dragonEntity) dragonOffCourse() bool {
@@ -761,9 +779,10 @@ func (s *Server) dragonFlameTickLocked(d *dragonEntity) bool {
 	cloud := &dragonBreathCloud{
 		ID: s.entityIDs.Add(1), UUID: newEntityUUID(), dim: world.DimensionEnd,
 		x: x, y: math.Floor(y) + 1, z: z,
-		radius:    5,
-		remaining: 200,
-		ownerID:   d.ID,
+		radius: 5, remaining: 200, ownerID: d.ID,
+		configured: true, maxRadius: 5, radiusPerTick: 0,
+		waitTicks: 0, reapplyTicks: 20, damage: 6,
+		spawnParticle: "minecraft:dragon_breath",
 	}
 	d.BreathClouds = append(d.BreathClouds, cloud)
 	d.FlameCloudID = cloud.ID
@@ -854,6 +873,9 @@ func (s *Server) tickDragonPhaseLocked(d *dragonEntity, players []*session) drag
 	var actions dragonTickActions
 	d.Sensed = nil
 	d.PhaseTicks++
+	if d.HurtTime > 0 {
+		d.HurtTime--
+	}
 	d.Yaw = dragonWrapDegreesF(d.Yaw)
 	if d.Phase == dragonPhaseNone {
 		d.Phase = dragonPhaseHoldingPattern
@@ -876,6 +898,7 @@ func (s *Server) tickDragonPhaseLocked(d *dragonEntity, players []*session) drag
 		target, valid = left.point, left.valid
 	}
 	d.dragonFly(flying, target, valid)
+	s.updateDragonPartsLocked(d, players, &actions)
 	// BodyRotationControl.clientTick：实际发生位移时头部逐步转向身体，单 tick
 	// 最多保留 75° 滞后（Mob.getMaxHeadYRot）。
 	if dx, dz := d.X-fromX, d.Z-fromZ; dx*dx+dz*dz > 2.5000003e-7 {

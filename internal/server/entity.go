@@ -979,6 +979,9 @@ type mob struct {
 	MotionX, MotionY, MotionZ float64
 	// MobPassengers 是模板 NBT Passengers 生成的非玩家乘客（如蜘蛛骑士）。
 	MobPassengers []*mob
+	// PassengerParentID 非 0 表示该生物已作为父实体的递归 Passengers 子项，
+	// 持久化时只跟随父记录保存，避免根列表重复保存/重载。
+	PassengerParentID int32
 
 	Health float32
 	// ArrowCount 是插在生物身上的箭矢数量（原版 LivingEntity.DATA_ARROW_COUNT_ID，
@@ -3695,6 +3698,36 @@ func (s *Server) tickMobs(players []*session) {
 		// 仍保留效果/燃烧等前面的基础结算，并由玩家靠近后恢复。
 		if nearestPlayer != nil && playerDistance > simulationDistance {
 			continue
+		}
+		// NBT Motion 与龙翼击退写入的通用速度：每 tick 推进并衰减；默认 0
+		// 时完全跳过，不影响现有 AI 位移。
+		if m.MotionX != 0 || m.MotionY != 0 || m.MotionZ != 0 {
+			if w := s.worldFor(m.Dim); w != nil {
+				nx, ny, nz := m.X+m.MotionX, m.Y+m.MotionY, m.Z+m.MotionZ
+				feet := w.BlockAtNoLoad(int(math.Floor(nx)), int(math.Floor(ny)), int(math.Floor(nz)))
+				head := w.BlockAtNoLoad(int(math.Floor(nx)), int(math.Floor(ny+1)), int(math.Floor(nz)))
+				if registry.BlockStateCollides(feet) || registry.BlockStateCollides(head) {
+					m.MotionX, m.MotionZ = 0, 0
+					if m.MotionY < 0 {
+						m.MotionY = 0
+					}
+				} else {
+					m.X, m.Y, m.Z = nx, ny, nz
+					moves = append(moves, pendingMove{id: m.ID, dim: m.Dim, x: m.X, y: m.Y, z: m.Z, yaw: m.Yaw, pitch: m.Pitch})
+				}
+				m.MotionX *= 0.98
+				m.MotionY *= 0.98
+				m.MotionZ *= 0.98
+				if math.Abs(m.MotionX) < 1e-4 {
+					m.MotionX = 0
+				}
+				if math.Abs(m.MotionY) < 1e-4 {
+					m.MotionY = 0
+				}
+				if math.Abs(m.MotionZ) < 1e-4 {
+					m.MotionZ = 0
+				}
+			}
 		}
 		// 保留上一 tick 仍有效的玩家目标；攻击者/主人保护目标在下面覆盖。
 		if retained != nil && retainedDistance <= stats.followRange {

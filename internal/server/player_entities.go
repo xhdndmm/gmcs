@@ -163,9 +163,11 @@ func (s *Server) handlePlayerAttack(attacker *session, targetID int32, px, py, p
 	position := [3]float64{px, py + 1, pz}
 	attacker.refreshEquipmentSnapshot()
 	held := attacker.inventory.Get(attacker.selectedHotbarSlot())
-	// 斧头命中格挡中的玩家：本次伤害被盾牌挡住，但盾牌被禁用 5 秒。
+	// 斧头命中格挡中的玩家：仅当来源位于盾牌正面格挡锥内时，本次伤害
+	// 被挡住并禁用盾牌 5 秒；背后/侧方/顶底攻击应正常结算伤害。
 	if target.blocking.Load() {
-		if name, ok := registry.ItemName(held.ItemID); ok && isAxeItemName(name) {
+		if name, ok := registry.ItemName(held.ItemID); ok && isAxeItemName(name) &&
+			target.canBlockDamage(playerMeleeDamage(attacker), s.playerAttackDamageTypeID, &position) {
 			target.disableShield()
 			return
 		}

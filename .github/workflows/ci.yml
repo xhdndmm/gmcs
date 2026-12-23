@@ -128,6 +128,23 @@ jobs:
           TEST_TIMEOUT: 20m
         run: ${{ matrix.command }}
 
+  # 全量单元测试：除分组矩阵外再用标准 go test ./... 覆盖整个模块的包依赖图，
+  # 防止某个新包/构建标签未进入分组时漏测。
+  full-test:
+    name: Full go test ./...
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: 全量测试（go test ./...）
+        run: go test ./... -count=1
+
   # race 使用与 unit 相同的 shard 划分，保证同一功能在两种模式下覆盖面一致。
   race:
     name: Race (${{ matrix.group }})

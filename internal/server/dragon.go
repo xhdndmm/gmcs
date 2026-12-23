@@ -83,6 +83,7 @@ type dragonEntity struct {
 	HeadYaw                         float32
 	FlightHistory                   [dragonHistoryLength]float64
 	FlightHistoryIndex              int
+	FlightHistoryInit               bool
 	PhaseTarget                     dragonPathPoint
 	PhaseTargetValid                bool
 	LeftTargets                     [16]dragonPhaseTarget
@@ -102,6 +103,17 @@ type dragonEntity struct {
 	SittingDamage                   float32
 	Sensed                          map[*session]bool
 	PhaseTicks                      int
+	// Parts 是头/颈/身体/双翼/尾巴的独立世界坐标碰撞部位。
+	Parts dragonPartsState
+	// HurtTime 是受击后 10 tick 的碰撞攻击抑制计时。
+	HurtTime int
+	// Blocked 表示头/颈/身体撞到 dragon_immune 等不可破坏方块。
+	Blocked bool
+	// Pitch 是同步给客户端的身体俯仰角；SentHeadYaw/SentPhase 用于去重同步。
+	Pitch       float32
+	SentHeadYaw float32
+	SentPhase   dragonPhase
+	// HurtTime 之外的 damage cooldown 由 LivingEntity 伤害路径处理。
 	// FireballCooldown 是下一次末影龙火球的剩余 tick。
 	FireballCooldown int
 	// Fireballs 是仍在飞行、尚未结算的龙火球跟踪项；BreathClouds 是火球
@@ -194,12 +206,22 @@ func (s *Server) tickDragon(players []*session) {
 	s.tickDragonHealLocked(dragon)
 
 	actions := s.tickDragonPhaseLocked(dragon, players)
+	if dragon.Phase != dragon.SentPhase {
+		dragon.SentPhase = dragon.Phase
+		actions.packets = append(actions.packets,
+			protocol.EncodeEntityMetadataVarInt(dragon.ID, protocol.EntityMetadataDragonPhaseIndex, int32(dragon.Phase)))
+	}
+	if math.Abs(float64(dragon.HeadYaw-dragon.SentHeadYaw)) > 1e-3 {
+		dragon.SentHeadYaw = dragon.HeadYaw
+		actions.packets = append(actions.packets, protocol.EncodeEntityHeadRotation(dragon.ID, dragon.HeadYaw))
+	}
 	breath := actions.breath
 	diveHit := actions.diveHit
 	fireball := actions.fireball
 	fireballX, fireballY, fireballZ := actions.fireballTarget.X, actions.fireballTarget.Y, actions.fireballTarget.Z
 	divePlayer := actions.divePlayer
 	x, y, z, yaw := dragon.X, dragon.Y, dragon.Z, dragon.Yaw
+	pitch := dragon.Pitch
 	id := dragon.ID
 	// 每 5 tick 更新水晶光束目标；原版客户端根据 BeamTarget 绘制治疗光束。
 	// 目标取龙的眼睛高度（见 dragonBeamTarget），并按水晶位置分别广播，
@@ -219,8 +241,14 @@ func (s *Server) tickDragon(players []*session) {
 	if fireball {
 		s.spawnDragonFireball(id, x, y, z, fireballX, fireballY, fireballZ)
 	}
-	packet := protocol.EncodeEntityPositionSync(id, x, y, z, 0, 0, 0, yaw, 0, true)
+	packet := protocol.EncodeEntityPositionSync(id, x, y, z, 0, 0, 0, yaw, pitch, true)
 	s.broadcastToNearby(world.DimensionEnd, packet, x, z, players)
+	for _, blockPos := range actions.blockBreaks {
+		s.broadcastBlockUpdate(world.DimensionEnd, blockPos[0], blockPos[1], blockPos[2], int32(world.AirBlock))
+	}
+	for _, extraPacket := range actions.packets {
+		s.broadcastToNearby(world.DimensionEnd, extraPacket, x, z, players)
+	}
 	for _, beam := range beamBroadcasts {
 		s.broadcastToNearby(world.DimensionEnd, beam.packet, beam.x, beam.z, players)
 	}
@@ -266,6 +294,82 @@ func (s *Server) spawnDragonFireball(ownerID int32, x, y, z, targetX, targetY, t
 	}
 	s.entityMu.Unlock()
 	return arrow
+}
+
+// shouldRespawnDragonFightLocked 报告是否满足原版 4 颗末地水晶围绕出口
+// 传送门重生末影龙的条件。调用方持有 entityMu。
+func (s *Server) shouldRespawnDragonFightLocked() bool {
+	if !s.endExitPortalPresent() {
+		return false
+	}
+	if s.dragon != nil && !s.dragon.Dead {
+		return false
+	}
+	portalY := dragonPerchY(s.worldFor(world.DimensionEnd)) - dragonPerchHoverAboveExitPortal
+	count := 0
+	for _, crystal := range s.dragonCrystals {
+		if crystal == nil || crystal.Dead || crystal.Dim != world.DimensionEnd {
+			continue
+		}
+		dx, dz := crystal.X, crystal.Z
+		dy := crystal.Y - (portalY + 1)
+		if dx*dx+dz*dz <= 4*4 && math.Abs(dy) <= 4 {
+			count++
+		}
+	}
+	return count >= 4
+}
+
+// resetDragonFight 执行原版 EndDragonFight 重生流程：移除用于复活的 4 颗
+// 末地水晶，重新生成 10 根黑曜石柱顶端水晶并生成满血 HOLDING_PATTERN 龙。
+func (s *Server) resetDragonFight() {
+	s.entityMu.Lock()
+	if !s.shouldRespawnDragonFightLocked() {
+		s.entityMu.Unlock()
+		return
+	}
+	old := append([]*endCrystal(nil), s.dragonCrystals...)
+	for _, crystal := range old {
+		if crystal != nil {
+			crystal.Dead = true
+		}
+	}
+	s.dragonCrystals = nil
+	clearTargets := dragonCrystalBeamTargets(old)
+	s.dragon = &dragonEntity{
+		ID: s.entityIDs.Add(1), UUID: newEntityUUID(), Dim: world.DimensionEnd,
+		X: 0, Y: dragonOrbitBaseY, Z: 0, Health: dragonMaxHealth,
+		PerchY: dragonPerchY(s.worldFor(world.DimensionEnd)),
+		Brain:  dragonBrainState{Activity: dragonActivityOrbit, Clockwise: true},
+		Phase:  dragonPhaseHoldingPattern,
+	}
+	s.beginDragonPhaseLocked(s.dragon, dragonPhaseHoldingPattern)
+	s.spawnDragonCrystalsLocked()
+	dragon := s.dragon
+	x, y, z, id := dragon.X, dragon.Y, dragon.Z, dragon.ID
+	s.entityMu.Unlock()
+	players := s.playerSnapshot()
+	ids := make([]int32, 0, len(old))
+	for _, crystal := range old {
+		if crystal != nil {
+			ids = append(ids, crystal.ID)
+		}
+	}
+	if len(ids) > 0 {
+		s.broadcastToNearby(world.DimensionEnd, protocol.EncodeEntityDestroy(ids), x, z, players)
+	}
+	for _, beam := range dragonCrystalBeamBroadcasts(clearTargets, nil) {
+		s.broadcastToNearby(world.DimensionEnd, beam.packet, beam.x, beam.z, players)
+	}
+	s.broadcastToNearby(world.DimensionEnd, protocol.EncodeAddEntity(id, dragon.UUID, s.dragonTypeID, x, y, z, 0, 0, 0, dragon.Yaw, 0), x, z, players)
+	s.broadcastToNearby(world.DimensionEnd, protocol.EncodeEntityMetadataVarInt(id, protocol.EntityMetadataDragonPhaseIndex, int32(dragonPhaseHoldingPattern)), x, z, players)
+	for _, crystal := range s.dragonCrystals {
+		if crystal == nil || s.endCrystalTypeID == 0 {
+			continue
+		}
+		s.broadcastToNearby(world.DimensionEnd, protocol.EncodeAddEntity(crystal.ID, crystal.UUID, s.endCrystalTypeID,
+			crystal.X, crystal.Y, crystal.Z, 0, 0, 0, 0, 0), crystal.X, crystal.Z, players)
+	}
 }
 
 // endExitPortalPresent 报告已加载的末地世界中心是否存在出口传送门。
@@ -567,6 +671,7 @@ func (s *Server) damageDragon(player *session, dragon *dragonEntity, damage floa
 		return
 	}
 	dragon.Health -= damage
+	dragon.HurtTime = 10
 	// 原版 EnderDragon.hurtServer：栖息阶段累计受伤超过最大生命 25% 时
 	// 强制起飞（DragonPhase.TAKEOFF）。
 	wasSitting := isSittingDragonPhase(dragon.Phase)

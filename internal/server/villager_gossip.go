@@ -477,6 +477,10 @@ func (s *Server) tickVillagerGossipStateLocked(m *mob) {
 		if dx > gossipMeetRange || dz > gossipMeetRange || math.Abs(other.Y-m.Y) > gossipMeetVerticalRange {
 			continue
 		}
+		if w := s.worldFor(m.Dim); w != nil &&
+			!aiTargetSightSegmentClear(w, m.X, m.Y+mobEyeHeight, m.Z, other.X, other.Y+mobEyeHeight, other.Z) {
+			continue // 原版传播要求两名村民之间无方块遮挡（hasLineOfSight）
+		}
 		transferred := m.Gossips.transferFrom(&other.Gossips, s.nextRandom, gossipTransferMaxCount)
 		if transferred <= 0 {
 			continue
