@@ -183,40 +183,9 @@ func (g *VanillaGenerator) GenerateChunk(x, z int) *Chunk {
 		chunk.setBlockStateDirect(blockX&15, blockY, blockZ&15, state)
 	})
 	generated.ForEachBlockEntity(func(blockX, blockY, blockZ int, entity vanilla.GeneratedBlockEntity) {
-		typeID, ok := registry.StaticEntryID("minecraft:block_entity_type", entity.Type)
+		blockEntity, ok := BlockEntityFromVanilla(entity)
 		if !ok {
 			return
-		}
-		blockEntity := BlockEntity{
-			TypeID:          typeID,
-			LootTable:       entity.LootTable,
-			SpawnerEntity:   entity.SpawnerEntity,
-			SpawnerDelay:    int32(entity.SpawnerDelay),
-			SpawnerMinDelay: int32(entity.SpawnerMinDelay),
-			SpawnerMaxDelay: int32(entity.SpawnerMaxDelay),
-			FrontText:       entity.FrontText,
-			BackText:        entity.BackText,
-		}
-		if entity.Type == "minecraft:end_gateway" {
-			if exact, ok := entity.Data["exact"].(bool); ok {
-				blockEntity.GatewayExact = exact
-			}
-			if exit, ok := generatedInts(entity.Data["exit"]); ok && len(exit) == 3 {
-				blockEntity.GatewayExit = [3]int{exit[0], exit[1], exit[2]}
-			}
-		}
-		for _, bee := range entity.Bees {
-			blockEntity.Bees = append(blockEntity.Bees, BeeEntry{
-				TicksInHive:    int32(bee.TicksInHive),
-				MinTicksInHive: int32(bee.MinTicksInHive),
-			})
-		}
-		for _, generatedItem := range entity.Items {
-			itemID, err := registry.ItemID(generatedItem.Name)
-			if err != nil {
-				continue
-			}
-			blockEntity.Items = append(blockEntity.Items, ContainerItem{ItemID: itemID, Count: int32(generatedItem.Count)})
 		}
 		chunk.SetBlockEntity(blockX&15, blockY, blockZ&15, blockEntity)
 	})
@@ -229,6 +198,7 @@ func (g *VanillaGenerator) GenerateChunk(x, z int) *Chunk {
 			Z:      entity.Pos[2],
 			Item:   entity.Item,
 			Facing: entity.Facing,
+			NBT:    entity.NBT,
 		})
 	})
 	chunk.SetGeneratedEntities(pending)

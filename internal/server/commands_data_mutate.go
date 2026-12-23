@@ -7,6 +7,7 @@ package server
 import (
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -733,13 +734,51 @@ func parseSimpleSNBT(raw string) (map[string]string, error) {
 		return result, nil
 	}
 	for _, field := range splitTopLevel(body, ',') {
-		key, value, ok := strings.Cut(field, ":")
-		if !ok {
+		colon := snbtKeyValueColon(field)
+		if colon < 0 {
 			return nil, fmt.Errorf("NBT 字段无效：%s", field)
 		}
-		result[strings.Trim(strings.TrimSpace(key), `"'`)] = strings.TrimSpace(value)
+		key := strings.Trim(strings.TrimSpace(field[:colon]), `"'`)
+		value := strings.TrimSpace(field[colon+1:])
+		result[key] = value
 	}
 	return result, nil
+}
+
+// snbtKeyValueColon 返回顶层字段中不在引号/嵌套结构内的第一个冒号位置，
+// 支持带命名空间冒号的带引号键名（"minecraft:custom_name":"Crown"）。
+func snbtKeyValueColon(field string) int {
+	depth := 0
+	var quote byte
+	escaped := false
+	for i := 0; i < len(field); i++ {
+		ch := field[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if quote != 0 {
+			if ch == '\\' {
+				escaped = true
+			} else if ch == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch ch {
+		case '\'', '"':
+			quote = ch
+		case '{', '[':
+			depth++
+		case '}', ']':
+			depth--
+		case ':':
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
 }
 
 // snbtField 按大小写不敏感查找复合值字段（Count 与 count 等价）。
@@ -1600,7 +1639,198 @@ func parseMobEquipmentStack(value string) (item.Stack, error) {
 	if limit := registry.MaxStackSize(stack.ItemID); limit > 0 && stack.Count > limit {
 		stack.Count = limit
 	}
+	if rawComponents, ok := snbtField(fields, "components"); ok {
+		applySNBTItemComponents(&stack, rawComponents)
+	}
+	if rawTag, ok := snbtField(fields, "tag"); ok {
+		applySNBTItemLegacyTag(&stack, rawTag)
+	}
+	if rawDamage, ok := snbtField(fields, "damage"); ok {
+		if parsed, err := parseCommandInt32(rawDamage); err == nil && parsed >= 0 {
+			stack.Damage = parsed
+		}
+	}
+	if rawCount, ok := snbtField(fields, "Count"); ok {
+		if parsed, err := parseCommandInt(rawCount); err == nil && parsed > 0 {
+			stack.Count = int32(parsed)
+		}
+	}
 	return stack, nil
+}
+
+// applySNBTItemComponents 把模板/命令 NBT 中的 item components compound 映射到
+// 内部 Stack 可持久化字段（custom_name/damage/repair_cost/enchantments/trim/
+// potion_contents）并保留其余原始组件文本到组件表无法表达时尽力忽略。
+func applySNBTItemComponents(stack *item.Stack, raw string) {
+	fields, err := parseSimpleSNBT(raw)
+	if err != nil {
+		return
+	}
+	for key, value := range fields {
+		name := strings.Trim(strings.ToLower(strings.TrimSpace(key)), `"'`)
+		switch name {
+		case "minecraft:custom_name", "custom_name":
+			stack.CustomName = parseSNBTItemText(value)
+		case "minecraft:damage", "damage":
+			if parsed, err := parseCommandInt32(value); err == nil && parsed >= 0 {
+				stack.Damage = parsed
+			}
+		case "minecraft:repair_cost", "repair_cost":
+			if parsed, err := parseCommandInt32(value); err == nil && parsed >= 0 {
+				stack.RepairCost = parsed
+			}
+		case "minecraft:enchantments", "enchantments", "minecraft:stored_enchantments", "stored_enchantments":
+			applySNBTItemEnchantments(stack, value)
+		case "minecraft:trim", "trim":
+			applySNBTItemTrim(stack, value)
+		case "minecraft:potion_contents", "potion_contents":
+			if f, err := parseSimpleSNBT(value); err == nil {
+				if potion := strings.Trim(strings.TrimSpace(snbtFieldValue(f, "potion")), `"'`); potion != "" {
+					if id, ok := registry.PotionIDByName(potion); ok {
+						stack.PotionID = id
+					}
+				}
+			}
+		}
+	}
+}
+
+func parseSNBTItemText(value string) string {
+	value = strings.TrimSpace(value)
+	if strings.HasPrefix(value, "{") {
+		if fields, err := parseSimpleSNBT(value); err == nil {
+			if text, ok := snbtField(fields, "text"); ok {
+				return strings.Trim(strings.TrimSpace(text), `"'`)
+			}
+		}
+	}
+	value = strings.Trim(value, `"'`)
+	// 兼容旧 JSON 文本组件 {"text":"Name"} 或纯字符串。
+	if strings.HasPrefix(value, "{\"text\":") {
+		if trimmed := strings.TrimSuffix(strings.TrimPrefix(value, "{\"text\":"), "}"); trimmed != "" {
+			return strings.Trim(strings.TrimSpace(trimmed), `"'`)
+		}
+	}
+	return value
+}
+
+func applySNBTItemEnchantments(stack *item.Stack, value string) {
+	value = strings.TrimSpace(value)
+	if !strings.HasPrefix(value, "{") {
+		return
+	}
+	outer, err := parseSimpleSNBT(value)
+	if err != nil {
+		return
+	}
+	levelsRaw, ok := snbtField(outer, "levels")
+	if !ok {
+		levelsRaw = value
+	}
+	levels, err := parseSimpleSNBT(levelsRaw)
+	if err != nil {
+		return
+	}
+	entries := make([]item.EnchantmentEntry, 0, len(levels))
+	for name, rawLevel := range levels {
+		id, ok := registry.EnchantmentID(strings.Trim(strings.TrimSpace(name), `"'`))
+		if !ok {
+			continue
+		}
+		level, err := parseCommandInt32(rawLevel)
+		if err != nil || level <= 0 {
+			continue
+		}
+		entries = append(entries, item.EnchantmentEntry{ID: id, Level: level})
+	}
+	if len(entries) > 0 {
+		slices.SortFunc(entries, func(a, b item.EnchantmentEntry) int {
+			if a.ID < b.ID {
+				return -1
+			}
+			if a.ID > b.ID {
+				return 1
+			}
+			return 0
+		})
+		stack.Enchantments = entries
+	}
+}
+
+func applySNBTItemTrim(stack *item.Stack, value string) {
+	fields, err := parseSimpleSNBT(strings.TrimSpace(value))
+	if err != nil {
+		return
+	}
+	pattern := strings.Trim(strings.TrimSpace(snbtFieldValue(fields, "pattern")), `"'`)
+	material := strings.Trim(strings.TrimSpace(snbtFieldValue(fields, "material")), `"'`)
+	// 组件 Holder 也可能是 compound {asset_id/...}，取其中 asset_id/pattern 字段。
+	if strings.HasPrefix(pattern, "{") {
+		if f, err := parseSimpleSNBT(pattern); err == nil {
+			pattern = strings.Trim(strings.TrimSpace(snbtFieldValue(f, "asset_id")), `"'`)
+		}
+	}
+	if strings.HasPrefix(material, "{") {
+		if f, err := parseSimpleSNBT(material); err == nil {
+			material = strings.Trim(strings.TrimSpace(snbtFieldValue(f, "asset_id")), `"'`)
+		}
+	}
+	if item.IsValidTrim(pattern, material) {
+		stack.TrimPattern, stack.TrimMaterial = pattern, material
+	}
+}
+
+func applySNBTItemLegacyTag(stack *item.Stack, raw string) {
+	fields, err := parseSimpleSNBT(strings.TrimSpace(raw))
+	if err != nil {
+		return
+	}
+	if displayRaw, ok := snbtField(fields, "display"); ok {
+		if display, err := parseSimpleSNBT(displayRaw); err == nil {
+			if name, ok := snbtField(display, "Name"); ok {
+				stack.CustomName = parseSNBTItemText(name)
+			}
+		}
+	}
+	if v, ok := snbtField(fields, "Damage"); ok {
+		if parsed, err := parseCommandInt32(v); err == nil && parsed >= 0 {
+			stack.Damage = parsed
+		}
+	}
+	if v, ok := snbtField(fields, "RepairCost"); ok {
+		if parsed, err := parseCommandInt32(v); err == nil && parsed >= 0 {
+			stack.RepairCost = parsed
+		}
+	}
+	if rawEnch, ok := snbtField(fields, "Enchantments"); ok {
+		rawEnch = strings.TrimSpace(rawEnch)
+		if len(rawEnch) >= 2 && rawEnch[0] == '[' && rawEnch[len(rawEnch)-1] == ']' {
+			for _, entry := range splitTopLevel(rawEnch[1:len(rawEnch)-1], ',') {
+				entry = strings.TrimSpace(entry)
+				if !strings.HasPrefix(entry, "{") {
+					continue
+				}
+				ef, err := parseSimpleSNBT(entry)
+				if err != nil {
+					continue
+				}
+				id, ok := registry.EnchantmentID(strings.Trim(strings.TrimSpace(snbtFieldValue(ef, "id")), `"'`))
+				if !ok {
+					continue
+				}
+				level, err := parseCommandInt32(snbtFieldValue(ef, "lvl"))
+				if err != nil || level <= 0 {
+					continue
+				}
+				stack.Enchantments = append(stack.Enchantments, item.EnchantmentEntry{ID: id, Level: level})
+			}
+			if len(stack.Enchantments) > 1 {
+				slices.SortFunc(stack.Enchantments, func(a, b item.EnchantmentEntry) int {
+					return int(a.ID - b.ID)
+				})
+			}
+		}
+	}
 }
 
 // parseMobEquipment 解析 equipment 复合值；返回的 map 只包含显式出现的

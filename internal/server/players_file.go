@@ -9,7 +9,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"math"
 	"os"
@@ -227,16 +226,12 @@ func itemEnchantments(entries []storedEnchantment) []item.EnchantmentEntry {
 // 文件格式损坏时返回错误（服务器记录日志后继续运行）；单条记录损坏时跳过。
 func (s *Server) loadPlayerData() error {
 	path := filepath.Join(s.config.WorldDir, playerFileName)
-	content, err := os.ReadFile(path)
-	if err != nil {
+	var file playerFile
+	if _, err := loadJSONWithBackup(path, &file); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
-		return fmt.Errorf("读取 %s：%w", path, err)
-	}
-	var file playerFile
-	if err := json.Unmarshal(content, &file); err != nil {
-		return fmt.Errorf("解析 %s：%w", path, err)
+		return err
 	}
 	s.playerDataMu.Lock()
 	defer s.playerDataMu.Unlock()
@@ -364,7 +359,7 @@ func (s *Server) writePlayerFileLocked() error {
 		return err
 	}
 	content = append(content, '\n')
-	if err := writeAtomicFile(filepath.Join(s.config.WorldDir, playerFileName), content, 0o644); err != nil {
+	if err := writeAtomicFileWithBackup(filepath.Join(s.config.WorldDir, playerFileName), content, 0o644); err != nil {
 		return err
 	}
 	// 同步镜像原版 stats/<uuid>.json 与 advancements/<uuid>.json。

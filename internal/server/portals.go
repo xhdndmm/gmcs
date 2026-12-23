@@ -495,6 +495,7 @@ func (s *Server) travelThroughNetherPortal(player *session, x, y, z float64, yaw
 	}
 	s.playPortalSound(player, x, y, z)
 	if err := player.teleportTo(to, destX, destY, destZ, yaw, pitch); err != nil {
+		slog.Warn("下界传送失败", "name", player.name, "err", err)
 		player.tryWrite(protocol.EncodeSystemChat("传送失败。"))
 		return
 	}

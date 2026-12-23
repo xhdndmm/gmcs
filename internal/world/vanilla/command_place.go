@@ -7,6 +7,7 @@ package vanilla
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"sync"
@@ -269,6 +270,214 @@ func StructureNames() ([]string, error) {
 	}
 	names := make([]string, 0, len(runtime.defs))
 	for name := range runtime.defs {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names, nil
+}
+
+// TemplateEntity 是 /place template 放置模板时带出的实体（位置已按
+// rotation/mirror 变换到世界坐标）。
+type TemplateEntity struct {
+	Type   string
+	X      float64
+	Y      float64
+	Z      float64
+	Item   string
+	Facing string
+	// NBT 是模板实体的完整 SNBT（不含 id/pos），由服务器走 /summon 路径应用。
+	NBT string
+}
+
+// TemplateBlockEntityChange 是一次模板放置产生的方块实体写入。Clear 为 true
+// 表示规则 clear 修改器要求清除该位置已有方块实体；否则 Entity 是最终实体。
+type TemplateBlockEntityChange struct {
+	X, Y, Z int
+	Entity  GeneratedBlockEntity
+	Clear   bool
+}
+
+// TemplatePlacementResult 是 /place template 的结果：方块变更、模板实体与
+// 方块实体变更。
+type TemplatePlacementResult struct {
+	Changes       []BlockChange
+	Entities      []TemplateEntity
+	BlockEntities []TemplateBlockEntityChange
+}
+
+// PlaceTemplate 在精确坐标 (x, y, z) 放置一个结构模板，支持原版
+// rotation（none/clockwise_90/180/counterclockwise_90）与 mirror
+// （none/left_right/front_back），并可通过 blocks/entities 控制是否写入
+// 方块/收集模板实体。center 用于记录写入；越界写入也通过 capture 返回。
+func (p *Placement) PlaceTemplate(name string, x, y, z int, rotationName, mirrorName string, blocks, entities bool, center *GeneratedChunk, seed int64) (*TemplatePlacementResult, error) {
+	return p.PlaceTemplateWithProcessors(name, x, y, z, rotationName, mirrorName, "", blocks, entities, center, seed)
+}
+
+// PlaceTemplateWithProcessors 与 PlaceTemplate 相同，但会先对模板应用指定的
+// processor_list（空名称表示不应用处理器）。处理器列表来自原版
+// worldgen/processor_list 注册表；未知名称返回错误而不是静默忽略。
+func (p *Placement) PlaceTemplateWithProcessors(name string, x, y, z int, rotationName, mirrorName, processorName string, blocks, entities bool, center *GeneratedChunk, seed int64) (*TemplatePlacementResult, error) {
+	if center == nil {
+		return nil, fmt.Errorf("目标区块快照为空")
+	}
+	name = qualify(strings.TrimSpace(name))
+	if name == "" {
+		return nil, fmt.Errorf("模板名称为空")
+	}
+	rotation, err := parseTemplateRotationName(rotationName)
+	if err != nil {
+		return nil, err
+	}
+	mirrorX, mirrorZ, err := parseTemplateMirrorName(mirrorName)
+	if err != nil {
+		return nil, err
+	}
+	runtime, err := loadStructureRuntime()
+	if err != nil {
+		return nil, err
+	}
+	template, err := runtime.data.ParsedTemplate(name)
+	if err != nil {
+		return nil, fmt.Errorf("未知模板：%s", name)
+	}
+	if len(template.Palettes) > 1 {
+		idx := newFeatureRandom(seed).nextIntBounded(len(template.Palettes))
+		copyTemplate := *template
+		copyTemplate.Palette = append([]SurfaceBlock(nil), template.Palettes[idx]...)
+		copyTemplate.Palettes = nil
+		copyTemplate.paletteRoll = len(template.Palettes)
+		template = &copyTemplate
+	}
+	processorName = qualify(strings.TrimSpace(processorName))
+	if processorName != "" {
+		if _, ok := runtime.data.ProcessorList(processorName); !ok {
+			return nil, fmt.Errorf("未知处理器列表：%s", processorName)
+		}
+		template = runtime.applyProcessorList(template, processorName, newFeatureRandom(seed))
+	}
+	result := &TemplatePlacementResult{}
+	if blocks {
+		var writes []featureWrite
+		beCaptured := make(map[[3]int]GeneratedBlockEntity)
+		beCleared := make(map[[3]int]struct{})
+		center.capture = &writes
+		center.captureOutside = false
+		center.captureEntities = beCaptured
+		center.captureClearedEntities = beCleared
+		random := newFeatureRandom(seed)
+		placeTemplateWithSettingsMirror(center, center, template, x, y, z, rotation, mirrorX, mirrorZ,
+			random, nil, "rigid", [3]int{}, true, nil)
+		center.capture = nil
+		center.captureEntities = nil
+		center.captureClearedEntities = nil
+		result.Changes = blockChanges(writes)
+		positions := make([][3]int, 0, len(beCaptured)+len(beCleared))
+		for pos := range beCaptured {
+			positions = append(positions, pos)
+		}
+		for pos := range beCleared {
+			if _, ok := beCaptured[pos]; !ok {
+				positions = append(positions, pos)
+			}
+		}
+		sort.Slice(positions, func(i, j int) bool {
+			a, b := positions[i], positions[j]
+			if a[1] != b[1] {
+				return a[1] < b[1]
+			}
+			if a[2] != b[2] {
+				return a[2] < b[2]
+			}
+			return a[0] < b[0]
+		})
+		for _, pos := range positions {
+			if entity, ok := beCaptured[pos]; ok {
+				result.BlockEntities = append(result.BlockEntities, TemplateBlockEntityChange{
+					X: pos[0], Y: pos[1], Z: pos[2], Entity: entity,
+				})
+			} else {
+				result.BlockEntities = append(result.BlockEntities, TemplateBlockEntityChange{
+					X: pos[0], Y: pos[1], Z: pos[2], Clear: true,
+				})
+			}
+		}
+	}
+	if entities {
+		// 重新按相同的 rotation/mirror 变换模板实体位置；placeTemplateWithSettingsMirror
+		// 也会把实体追加到 center.entities，这里直接用变换结果构造返回列表。
+		for _, rawEntity := range template.Entities {
+			pos, ok := templateEntityPos(rawEntity["pos"])
+			if !ok {
+				continue
+			}
+			local := [3]int{int(math.Floor(pos[0])), int(math.Floor(pos[1])), int(math.Floor(pos[2]))}
+			if mirrorX {
+				local[0] = template.Size[0] - 1 - local[0]
+			}
+			if mirrorZ {
+				local[2] = template.Size[2] - 1 - local[2]
+			}
+			transformed := transformTemplatePos(local, template.Size, rotation, false)
+			entityType, _ := nbtStringValue(rawEntity["id"])
+			if entityType == "" {
+				continue
+			}
+			itemID := ""
+			if item, ok := nbtCompoundValue(rawEntity["Item"]); ok {
+				itemID, _ = nbtStringValue(item["id"])
+				itemID = qualify(itemID)
+			}
+			facing := ""
+			if raw, ok := rawEntity["facing"]; ok {
+				facing, _ = nbtStringValue(raw)
+			}
+			result.Entities = append(result.Entities, TemplateEntity{
+				Type: qualify(entityType),
+				X:    float64(x+transformed[0]) + pos[0] - math.Floor(pos[0]),
+				Y:    float64(y+transformed[1]) + pos[1] - math.Floor(pos[1]),
+				Z:    float64(z+transformed[2]) + pos[2] - math.Floor(pos[2]),
+				Item: itemID, Facing: facing,
+				NBT: templateEntityNBTString(rawEntity),
+			})
+		}
+	}
+	return result, nil
+}
+
+func parseTemplateRotationName(name string) (templateRotation, error) {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "", "none", "0":
+		return rotateNone, nil
+	case "clockwise_90", "90", "clockwise90":
+		return rotateClockwise90, nil
+	case "180":
+		return rotate180, nil
+	case "counterclockwise_90", "270", "counterclockwise90":
+		return rotateCounterClockwise90, nil
+	}
+	return rotateNone, fmt.Errorf("未知模板旋转：%s（可用：none、clockwise_90、180、counterclockwise_90）", name)
+}
+
+func parseTemplateMirrorName(name string) (mirrorX, mirrorZ bool, err error) {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "", "none":
+		return false, false, nil
+	case "left_right":
+		return true, false, nil
+	case "front_back":
+		return false, true, nil
+	}
+	return false, false, fmt.Errorf("未知模板镜像：%s（可用：none、left_right、front_back）", name)
+}
+
+// TemplateNames 返回全部已加载结构模板的注册名（排序），供 /place template 补全。
+func TemplateNames() ([]string, error) {
+	data, err := LoadStructureData()
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(data.Templates))
+	for name := range data.Templates {
 		names = append(names, name)
 	}
 	sort.Strings(names)

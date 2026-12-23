@@ -59,22 +59,6 @@ type pendingVillageGolemSpawn struct {
 	x, y, z float64
 }
 
-// recordVillagerGossipLocked 记录一次对村民的攻击并标记下次 tick 检查
-// 铁傀儡生成条件。attack 是攻击者玩家名或生物类型名；空字符串（环境伤害）
-// 不写入 gossip。调用方必须持有 entityMu。
-func (s *Server) recordVillagerGossipLocked(m *mob, attacker string) {
-	if s == nil || m == nil || m.Kind != mobVillager || m.Dead || attacker == "" {
-		return
-	}
-	m.VillagerGossipName = attacker
-	m.VillagerGossipReputation -= villagerGossipPerHit
-	if m.VillagerGossipReputation < villagerGossipFloor {
-		m.VillagerGossipReputation = villagerGossipFloor
-	}
-	m.VillagerGossipTicks = villagerGossipTicks
-	m.VillageGolemSpawnPending = true
-}
-
 // tickVillagerGossipLocked 推进单个村民的 gossip 衰减，并在受击标记仍在
 // 时重新检查村庄铁傀儡生成条件。返回待生成的位置（没有生成时 ok=false）。
 // 调用方必须持有 entityMu。
@@ -85,13 +69,7 @@ func (s *Server) tickVillagerGossipLocked(m *mob) (pendingVillageGolemSpawn, boo
 	if m.VillageGolemCooldown > 0 {
 		m.VillageGolemCooldown--
 	}
-	if m.VillagerGossipTicks > 0 {
-		m.VillagerGossipTicks--
-		if m.VillagerGossipTicks == 0 {
-			m.VillagerGossipName = ""
-			m.VillagerGossipReputation = 0
-		}
-	}
+	s.tickVillagerGossipStateLocked(m)
 	if !m.VillageGolemSpawnPending {
 		return pendingVillageGolemSpawn{}, false
 	}
@@ -331,6 +309,7 @@ func (s *Server) tickVillagerSchedule(w *world.World, m *mob, stats mobStats) (h
 	}
 	switch phase {
 	case villagerScheduleWork:
+		m.VillagerSleeping = false
 		if !m.HasJobSite {
 			// 无业/无工作站村民在 WORK 日程中不会走向工作站，交给游荡。
 			return false, false
@@ -347,6 +326,7 @@ func (s *Server) tickVillagerSchedule(w *world.World, m *mob, stats mobStats) (h
 			}
 			bed, ok := s.findVillagerBedLocked(w, m)
 			if !ok {
+				m.VillagerSleeping = false
 				m.VillagerScheduleCooldown = villagerScheduleRetryTicks
 				return true, false
 			}
@@ -354,6 +334,7 @@ func (s *Server) tickVillagerSchedule(w *world.World, m *mob, stats mobStats) (h
 			m.VillagerScheduleTargetSet = true
 		}
 	default:
+		m.VillagerSleeping = false
 		m.VillagerScheduleTargetSet = false
 		return false, false
 	}
@@ -365,10 +346,14 @@ func (s *Server) tickVillagerSchedule(w *world.World, m *mob, stats mobStats) (h
 		m.PathStep = 0
 		m.WanderTicks = 0
 		if phase == villagerScheduleRest && !s.villagerBedAt(w, target) {
+			m.VillagerSleeping = false
 			m.VillagerScheduleTargetSet = false
 			m.VillagerScheduleCooldown = villagerScheduleRetryTicks
+		} else if phase == villagerScheduleRest {
+			m.VillagerSleeping = true
 		}
 		return true, false
 	}
+	m.VillagerSleeping = false
 	return true, s.navigateMob(w, m, targetX, m.Y, targetZ, stats.walkSpeed)
 }

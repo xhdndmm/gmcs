@@ -107,8 +107,8 @@ func TestPlaceAndFillBiomeSuggestions(t *testing.T) {
 	cfg.Ops = []string{"Op"}
 	instance := &Server{config: cfg, permissionIndex: buildPermissionIndex(cfg)}
 	op := &session{name: "Op"}
-	if matches, _, _ := instance.commandSuggestions(op, "/place "); len(matches) != 3 ||
-		matches[0] != "feature" || matches[1] != "jigsaw" || matches[2] != "structure" {
+	if matches, _, _ := instance.commandSuggestions(op, "/place "); len(matches) != 4 ||
+		matches[0] != "feature" || matches[1] != "jigsaw" || matches[2] != "structure" || matches[3] != "template" {
 		t.Fatalf("/place suggestions = %v", matches)
 	}
 	if matches, _, _ := instance.commandSuggestions(op, "/place feature "); len(matches) == 0 {

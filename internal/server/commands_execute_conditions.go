@@ -299,6 +299,24 @@ func (s *Server) executeCondition(actor *session, source commandSource, tokens [
 			want = "minecraft:" + want
 		}
 		return (dimensionName(source.dim) == want) != negate, true, nil
+	case "function":
+		if len(tokens) < 3 {
+			return false, false, fmt.Errorf("用法：/execute if|unless function <函数>")
+		}
+		matched, err := s.executeFunctionCondition(actor, actor, source, tokens[2])
+		if err != nil {
+			return false, false, err
+		}
+		return matched != negate, true, nil
+	case "predicate":
+		if len(tokens) < 3 {
+			return false, false, fmt.Errorf("用法：/execute if|unless predicate <谓词>")
+		}
+		matched, err := s.evaluateExecutePredicate(actor, source, tokens[2])
+		if err != nil {
+			return false, false, err
+		}
+		return matched != negate, true, nil
 	case "entity":
 		if len(tokens) < 3 {
 			return false, false, fmt.Errorf("用法：/execute if|unless entity <目标>")
@@ -631,6 +649,18 @@ func (s *Server) parseExecuteCondition(actor *session, source commandSource, tok
 	case "dimension":
 		if len(tokens) < 3 {
 			return false, 0, fmt.Errorf("用法：/execute if|unless dimension <维度>")
+		}
+		matched, _, err := s.executeCondition(actor, source, tokens[:3], negate)
+		return matched, 3, err
+	case "function":
+		if len(tokens) < 3 {
+			return false, 0, fmt.Errorf("用法：/execute if|unless function <函数>")
+		}
+		matched, _, err := s.executeCondition(actor, source, tokens[:3], negate)
+		return matched, 3, err
+	case "predicate":
+		if len(tokens) < 3 {
+			return false, 0, fmt.Errorf("用法：/execute if|unless predicate <谓词>")
 		}
 		matched, _, err := s.executeCondition(actor, source, tokens[:3], negate)
 		return matched, 3, err

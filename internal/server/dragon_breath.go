@@ -52,6 +52,46 @@ type dragonBreathCloud struct {
 	remaining int
 	// ownerID 是造成该云的火球射手（末影龙实体 ID），作为伤害来源。
 	ownerID int32
+	// configured 区分新版显式参数云与旧构造/测试云；未配置时沿用火球云默认值。
+	configured    bool
+	maxRadius     float64
+	radiusPerTick float64
+	waitTicks     int
+	reapplyTicks  int
+	damage        float64
+	potionScale   float64
+	spawnParticle string
+}
+
+func (c *dragonBreathCloud) waitValue() int {
+	if c.configured {
+		return c.waitTicks
+	}
+	return dragonBreathCloudWaitTicks
+}
+func (c *dragonBreathCloud) reapplyValue() int {
+	if c.configured && c.reapplyTicks > 0 {
+		return c.reapplyTicks
+	}
+	return dragonBreathCloudReapplyTicks
+}
+func (c *dragonBreathCloud) maxRadiusValue() float64 {
+	if c.configured {
+		return c.maxRadius
+	}
+	return dragonBreathCloudMaxRadius
+}
+func (c *dragonBreathCloud) radiusPerTickValue() float64 {
+	if c.configured {
+		return c.radiusPerTick
+	}
+	return dragonBreathCloudRadiusPerTick
+}
+func (c *dragonBreathCloud) damageValue() float64 {
+	if c.configured && c.damage > 0 {
+		return c.damage
+	}
+	return dragonBreathCloudDamage
 }
 
 // dragonFireballTrack 是一枚仍在飞行的末影龙火球。箭矢从投射物表消失且
@@ -172,14 +212,18 @@ func (s *Server) tickDragonBreath(players []*session) {
 			continue
 		}
 		activeClouds = append(activeClouds, cloud)
-		if cloud.age < dragonBreathCloudWaitTicks {
+		wait := cloud.waitValue()
+		if cloud.age < wait {
 			continue
 		}
-		cloud.radius += dragonBreathCloudRadiusPerTick
-		if cloud.radius > dragonBreathCloudMaxRadius {
-			cloud.radius = dragonBreathCloudMaxRadius
+		cloud.radius += cloud.radiusPerTickValue()
+		if maxRadius := cloud.maxRadiusValue(); maxRadius > 0 && cloud.radius > maxRadius {
+			cloud.radius = maxRadius
 		}
-		if (cloud.age-dragonBreathCloudWaitTicks)%dragonBreathCloudReapplyTicks == 0 {
+		if cloud.radius < 0 {
+			cloud.radius = 0
+		}
+		if (cloud.age-wait)%cloud.reapplyValue() == 0 {
 			steps = append(steps, *cloud)
 		}
 	}
@@ -204,9 +248,16 @@ func (s *Server) tickDragonBreath(players []*session) {
 		newClouds = append(newClouds, &dragonBreathCloud{
 			ID: s.entityIDs.Add(1), UUID: newEntityUUID(),
 			dim: track.arrow.Dim, x: track.arrow.X, y: track.arrow.Y, z: track.arrow.Z,
-			radius:    dragonBreathCloudRadius,
-			remaining: dragonBreathCloudWaitTicks + dragonBreathCloudDuration,
-			ownerID:   dragon.ID,
+			radius:        dragonBreathCloudRadius,
+			remaining:     dragonBreathCloudWaitTicks + dragonBreathCloudDuration,
+			ownerID:       dragon.ID,
+			configured:    true,
+			maxRadius:     dragonBreathCloudMaxRadius,
+			radiusPerTick: dragonBreathCloudRadiusPerTick,
+			waitTicks:     dragonBreathCloudWaitTicks,
+			reapplyTicks:  dragonBreathCloudReapplyTicks,
+			damage:        dragonBreathCloudDamage,
+			spawnParticle: "minecraft:dragon_breath",
 		})
 	}
 	dragon.Fireballs = activeFireballs
@@ -238,7 +289,36 @@ func (s *Server) applyDragonBreathCloud(cloud dragonBreathCloud, players []*sess
 			continue
 		}
 		position := [3]float64{cloud.x, cloud.y, cloud.z}
-		s.damagePlayer(player, dragonBreathCloudDamage, "dragon breath", cloud.ownerID, s.magicDamageTypeID, &position)
+		s.damagePlayer(player, float32(cloud.damageValue()), "dragon breath", cloud.ownerID, s.magicDamageTypeID, &position)
+	}
+	// AreaEffectCloud 的 HARMING 药水内容同样作用于非玩家实体：每 20 tick
+	// 对云内 LivingEntity 施加 Instant Damage（6 点；亡灵按原版反转规则治疗）。
+	var envs []mobEnvironment
+	s.entityMu.Lock()
+	for _, m := range s.mobs {
+		if m == nil || m.Dead || m.Dim != cloud.dim {
+			continue
+		}
+		dx, dy, dz := m.X-cloud.x, m.Y+mobEyeHeight/2-cloud.y, m.Z-cloud.z
+		if math.Sqrt(dx*dx+dy*dy+dz*dz) > cloud.radius {
+			continue
+		}
+		env := mobEnvironment{dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z}
+		s.applyPotionEffectsToMobLocked(m, []registry.PotionEffect{{
+			ID: registry.MobEffectInstantDamage, Duration: 1, Amplifier: 0,
+		}}, &env)
+		if len(env.packets) > 0 || env.drop {
+			envs = append(envs, env)
+		}
+	}
+	s.entityMu.Unlock()
+	for _, env := range envs {
+		for _, packet := range env.packets {
+			s.broadcastToNearby(env.dim, packet, env.x, env.z, players)
+		}
+		if env.drop {
+			s.dropMobLoot(env.kind, env.dim, env.lootX, env.lootY, env.lootZ, 0, env.baby, false)
+		}
 	}
 }
 

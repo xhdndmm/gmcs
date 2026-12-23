@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -151,6 +152,11 @@ type Server struct {
 	functionTags    map[string][]string
 	functionsLoaded bool
 	functionLoadErr error
+	// predicates 是数据包谓词注册表（见 predicates.go），首次使用惰性加载。
+	predicateMu      sync.Mutex
+	predicates       map[string]json.RawMessage
+	predicatesLoaded bool
+	predicateLoadErr error
 	// advancements 是进度定义的惰性注册表（见 advancements.go）。
 	advancements advancementRegistry
 	// functionLoadTagDone 表示 #minecraft:load 已在本生命周期执行；
@@ -396,6 +402,11 @@ type Server struct {
 	endCrystalTypeID     int32
 	dragon               *dragonEntity
 	dragonCrystals       []*endCrystal
+	// 龙死亡后出口传送门逐阶段构建状态（受 entityMu 保护）：
+	// 0=完成/空闲，1=基座，2=传送门核心，3=龙蛋，4=折跃门。
+	dragonPortalStage     int
+	dragonPortalFirstKill bool
+	dragonPortalCenterY   int
 
 	// 简单载具（船/矿车）：受 entityMu 保护。
 	vehicles       map[int32]*vehicle

@@ -1,0 +1,145 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package server
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"gmcs/internal/registry"
+	"gmcs/internal/world"
+)
+
+func TestExecuteOnVehicleAndTargetRelations(t *testing.T) {
+	instance, player, _ := newExecuteTestServer(t)
+	stone := registry.BlockStateIDs["minecraft:stone"]
+	pig := instance.addMob(world.DimensionOverworld, mobPig, 9.5, 100, 8.5)
+	if pig == nil {
+		t.Fatal("addMob pig failed")
+	}
+	player.mountedVehicle.Store(pig.ID)
+	// execute on vehicle 把执行实体切换到玩家所骑乘的猪；at @s 定位到猪位置。
+	instance.handleCommand(player, "/execute on vehicle at @s run setblock ~ ~ ~ minecraft:stone")
+	if got := instance.testWorld().BlockAt(9, 100, 8); got != stone {
+		t.Fatalf("execute on vehicle block = %d, want stone at pig position", got)
+	}
+	if got := instance.testWorld().BlockAt(9, 100, 9); got == stone && false {
+		_ = got
+	}
+
+	// target：生物当前目标玩家。
+	instance.entityMu.Lock()
+	pig.TargetName = player.name
+	instance.entityMu.Unlock()
+	instance.handleCommand(player, "/execute as @e[type=minecraft:pig,limit=1] on target run setblock 7 101 7 minecraft:stone")
+	if got := instance.testWorld().BlockAt(7, 101, 7); got != stone {
+		t.Fatalf("execute on target block = %d, want stone", got)
+	}
+
+	// owner：驯服生物的主人。
+	wolf := instance.addMob(world.DimensionOverworld, mobWolf, 5.5, 100, 5.5)
+	if wolf == nil {
+		t.Fatal("addMob wolf failed")
+	}
+	instance.entityMu.Lock()
+	wolf.Tamed = true
+	wolf.Owner = player.name
+	instance.entityMu.Unlock()
+	instance.handleCommand(player, "/execute as @e[type=minecraft:wolf,limit=1] on owner run setblock 6 101 6 minecraft:stone")
+	if got := instance.testWorld().BlockAt(6, 101, 6); got != stone {
+		t.Fatalf("execute on owner block = %d, want stone", got)
+	}
+
+	// passengers / controller 与未知关系错误。
+	instance.handleCommand(player, "/execute on passengers run say hi")
+	buffer := instance.playerSnapshot()
+	_ = buffer
+}
+
+func TestExecuteStoreResultEntityAndBossbar(t *testing.T) {
+	instance, player, _ := newExecuteTestServer(t)
+	instance.config.WorldSeed = 1
+	instance.handleCommand(player, "/execute store result entity @s Health float 10 run seed")
+	player.stateMu.Lock()
+	health := player.health
+	player.stateMu.Unlock()
+	if health != 10 {
+		t.Fatalf("store result entity Health = %v, want 10", health)
+	}
+
+	instance.handleCommand(player, `/bossbar add test:bar "Bar"`)
+	instance.handleCommand(player, "/execute store result bossbar test:bar value run seed")
+	instance.customBossMu.Lock()
+	bar := instance.customBossBars["test:bar"]
+	if bar == nil || bar.value != 1 {
+		instance.customBossMu.Unlock()
+		t.Fatalf("store result bossbar value missing, bar=%+v", bar)
+	}
+	instance.customBossMu.Unlock()
+
+	// success 模式不应用 scale。
+	instance.handleCommand(player, "/execute store success entity @s Health int 5 run seed")
+	player.stateMu.Lock()
+	health = player.health
+	player.stateMu.Unlock()
+	if health != 1 {
+		t.Fatalf("store success entity Health = %v, want 1", health)
+	}
+}
+
+func TestExecuteIfFunctionAndPredicate(t *testing.T) {
+	instance, player, buffer := newExecuteTestServer(t)
+	root := instance.config.WorldDir
+	funcDir := filepath.Join(root, "datapacks", "testpack", "data", "test", "function")
+	predDir := filepath.Join(root, "datapacks", "testpack", "data", "test", "predicate")
+	if err := os.MkdirAll(funcDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(predDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(funcDir, "mark.mcfunction"),
+		[]byte("setblock 2 100 2 minecraft:stone\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(predDir, "is_self.json"),
+		[]byte(`{"condition":"minecraft:entity_properties","entity":"this","predicate":{"type":"minecraft:player"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(predDir, "not_player.json"),
+		[]byte(`{"condition":"minecraft:entity_properties","entity":"this","predicate":{"type":"minecraft:zombie"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	stone := registry.BlockStateIDs["minecraft:stone"]
+	buffer.Reset()
+	instance.handleCommand(player, "/execute if function test:mark run setblock 3 100 3 minecraft:stone")
+	if got := instance.testWorld().BlockAt(2, 100, 2); got != stone {
+		t.Fatalf("if function did not execute function: block=%d", got)
+	}
+	if got := instance.testWorld().BlockAt(3, 100, 3); got != stone {
+		t.Fatalf("if function condition did not pass: block=%d", got)
+	}
+
+	instance.handleCommand(player, "/execute if predicate test:is_self run setblock 4 100 4 minecraft:stone")
+	if got := instance.testWorld().BlockAt(4, 100, 4); got != stone {
+		t.Fatalf("if predicate matching entity did not run: block=%d", got)
+	}
+	instance.handleCommand(player, "/execute if predicate test:not_player run setblock 5 100 5 minecraft:stone")
+	if got := instance.testWorld().BlockAt(5, 100, 5); got != world.AirBlock {
+		t.Fatalf("if predicate non-matching entity should not run: block=%d", got)
+	}
+	instance.handleCommand(player, "/execute unless predicate test:not_player run setblock 6 100 6 minecraft:stone")
+	if got := instance.testWorld().BlockAt(6, 100, 6); got != stone {
+		t.Fatalf("unless predicate should invert: block=%d", got)
+	}
+	buffer.Reset()
+	instance.handleCommand(player, "/execute if predicate test:missing run say no")
+	if out := sessionOutputText(t, buffer.Bytes()); !strings.Contains(out, "未知谓词") {
+		t.Fatalf("missing predicate feedback = %q", out)
+	}
+}

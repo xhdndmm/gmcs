@@ -87,24 +87,24 @@ func TestF20DragonPerchYFollowsTerrain(t *testing.T) {
 		t.Fatalf("无世界数据栖息 Y = %v, want %v", got, dragonPerchYFallback)
 	}
 
-	// tickDragon 进入栖息阶段时必须使用 PerchY，而不是旧的固定 70。
+	// LANDING 阶段飞行目标是传送门中心 (0.5, PerchY, 0.5)，必须读取 PerchY。
 	light := &Server{dragonTypeID: 1}
 	dragon := &dragonEntity{
-		ID: 9, Dim: world.DimensionEnd, Health: dragonMaxHealth,
-		PerchY: 97, OrbitTicks: dragonPerchInterval - 1,
+		ID: 9, Dim: world.DimensionEnd, Health: dragonMaxHealth, Phase: dragonPhaseLanding,
+		PerchY: 97, X: 0.5, Y: 97, Z: 0.5,
 	}
 	light.dragon = dragon
 	player, _ := f20DragonJoinedPlayer(light, world.DimensionEnd, 0, 70, 0)
 	light.tickDragon([]*session{player})
 	light.entityMu.Lock()
-	perchY := dragon.Y
-	perchTicks := dragon.PerchTicks
+	targetY := dragon.PhaseTarget.Y
+	phase := dragon.Phase
 	light.entityMu.Unlock()
-	if perchTicks != dragonPerchTicks {
-		t.Fatalf("栖息 tick = %d, want %d", perchTicks, dragonPerchTicks)
+	if targetY != 97 {
+		t.Fatalf("LANDING 传送门目标 Y = %v, want PerchY 97", targetY)
 	}
-	if perchY != 97 {
-		t.Fatalf("tickDragon 栖息 Y = %v, want 97", perchY)
+	if phase != dragonPhaseSittingScanning {
+		t.Fatalf("LANDING 到达后阶段 = %s, want SITTING_SCANNING", phase)
 	}
 	// 手工构造且未设置 PerchY 的旧实体仍回退旧近似值，避免落到世界底部。
 	if got := dragonPerchAltitude(&dragonEntity{}); got != dragonPerchYFallback {
@@ -170,7 +170,7 @@ func TestF20DragonCrystalBeamBroadcastNearCrystal(t *testing.T) {
 	instance.dragonCrystals = []*endCrystal{crystal, far}
 	instance.dragon = &dragonEntity{
 		ID: 9, Dim: world.DimensionEnd, X: 0, Y: 70, Z: 0,
-		Health: dragonMaxHealth, PerchY: 70, PerchTicks: 100, BeamTicks: 4,
+		Health: dragonMaxHealth, PerchY: 70, Phase: dragonPhaseSittingScanning, BeamTicks: 4,
 	}
 	// 玩家距龙 80 格（超出 64 格广播半径），距水晶 48 格（仍在实体跟踪范围）。
 	player, buf := f20DragonJoinedPlayer(instance, world.DimensionEnd, 0, 70, 80)

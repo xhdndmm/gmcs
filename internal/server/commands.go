@@ -121,7 +121,7 @@ var commands = []commandSpec{
 	{Name: "deop", ArgName: "player", Level: 3, Node: "gmcs.command.op"},
 	{Name: "version"},
 	{Name: "fillbiome", ArgName: "from to biome", Level: 2, Node: "gmcs.command.fillbiome"},
-	{Name: "place", ArgName: "feature|structure|jigsaw", Level: 2, Node: "gmcs.command.place"},
+	{Name: "place", ArgName: "feature|structure|jigsaw|template", Level: 2, Node: "gmcs.command.place"},
 	{Name: "transfer", ArgName: "host [port]", Level: 3, Node: "gmcs.command.transfer"},
 }
 
@@ -1225,7 +1225,7 @@ func (s *Server) handleXPCommand(player *session, source commandSource, argument
 
 // handleClearCommand 实现 /clear [目标] [物品] [最大数量]：
 // 不带物品参数时清空整个物品栏；物品参数支持注册名或 *。
-func (s *Server) handleClearCommand(player *session, source commandSource, argument string) {
+func (s *Server) handleClearCommand(player *session, source commandSource, argument string) (out commandResult) {
 	fields := strings.Fields(argument)
 	targets := []*session{player}
 	index := 0
@@ -1291,6 +1291,7 @@ func (s *Server) handleClearCommand(player *session, source commandSource, argum
 		}
 		return stack.ItemID == itemID
 	}
+	totalRemoved := int32(0)
 	for _, target := range targets {
 		remaining := limit
 		removed := int32(0)
@@ -1334,6 +1335,7 @@ func (s *Server) handleClearCommand(player *session, source commandSource, argum
 			target.tryWrite(protocol.EncodeSystemChat("物品栏已清空。"))
 			continue
 		}
+		totalRemoved += removed
 		if removed == 0 {
 			player.tryWrite(protocol.EncodeSystemChat("没有可清除的物品。"))
 		} else if target == player {
@@ -1342,6 +1344,10 @@ func (s *Server) handleClearCommand(player *session, source commandSource, argum
 			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已从 %s 清除 %d 个 %s。", target.name, removed, clearItemName(anyItem, itemName))))
 		}
 	}
+	if totalRemoved > 0 {
+		return commandSuccess(int(totalRemoved))
+	}
+	return commandFailure()
 }
 
 func isClearItemToken(text string) bool {
@@ -1553,7 +1559,7 @@ var commandDescriptions = map[string]string{
 	"save-on":       "/save-on — 开启自动保存",
 	"version":       "/version — 显示服务端名称、Minecraft 版本与协议号",
 	"fillbiome":     "/fillbiome <x1> <y1> <z1> <x2> <y2> <z2> <群系> — 批量设置矩形区域的群系",
-	"place":         "/place feature <地物> [x y z] | /place structure <结构> [x y z] | /place jigsaw <起点池> <目标池> [x y z] — 在指定位置放置地物、结构或 jigsaw 结构起点",
+	"place":         "/place feature <地物> [x y z] | /place structure <结构> [x y z] | /place jigsaw <起点池> <目标池> [x y z] | /place template <模板> [x y z] [rotation] [mirror] [blocks|entities] — 在指定位置放置地物、结构、jigsaw 起点或结构模板",
 	"transfer":      "/transfer <主机> [端口] — 将当前玩家转移到另一台服务器（端口默认 25565）",
 }
 
@@ -1825,7 +1831,7 @@ func (s *Server) argumentSuggestions(player *session, command string, args []str
 		}
 	case "place":
 		if current == 0 {
-			return word("feature", "structure", "jigsaw")
+			return word("feature", "structure", "jigsaw", "template")
 		}
 		if current == 1 || current == 2 || (current == 3 && strings.EqualFold(args[0], "jigsaw") && args[2] == "") {
 			switch strings.ToLower(args[0]) {
@@ -1841,6 +1847,11 @@ func (s *Server) argumentSuggestions(player *session, command string, args []str
 				}
 			case "jigsaw":
 				names, err := vanilla.TemplatePoolNames()
+				if err == nil {
+					return strip(names)
+				}
+			case "template":
+				names, err := vanilla.TemplateNames()
 				if err == nil {
 					return strip(names)
 				}

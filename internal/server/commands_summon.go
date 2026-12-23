@@ -16,11 +16,11 @@ import (
 )
 
 // handleSummonCommand 实现 /summon <entity> [x y z] [NBT]。
-func (s *Server) handleSummonCommand(player *session, source commandSource, argument string) {
+func (s *Server) handleSummonCommand(player *session, source commandSource, argument string) (out commandResult) {
 	fields, err := splitSummonFields(argument)
 	if err != nil || len(fields) == 0 {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/summon <实体> [x y z] [NBT]"))
-		return
+		return commandFailure()
 	}
 	wanted := qualifyEntityName(fields[0])
 	x, y, z := source.x, source.y, source.z
@@ -46,9 +46,9 @@ func (s *Server) handleSummonCommand(player *session, source commandSource, argu
 	}
 	if handled, ok := s.summonSimpleEntity(player, source.dim, wanted, x, y, z, nbt); ok {
 		if !handled {
-			return
+			return commandFailure()
 		}
-		return
+		return commandSuccess(1)
 	}
 	if display, ok := displayKindFromName(wanted); ok {
 		if _, ok := world.SectionIndex(int(y)); !ok {
@@ -73,7 +73,7 @@ func (s *Server) handleSummonCommand(player *session, source commandSource, argu
 			}
 		}
 		player.tryWrite(protocol.EncodeSystemChat("已生成 " + displayTypeName(display)))
-		return
+		return commandSuccess(1)
 	}
 	var kind mobKind
 	found := false
@@ -109,6 +109,7 @@ func (s *Server) handleSummonCommand(player *session, source commandSource, argu
 		}
 	}
 	player.tryWrite(protocol.EncodeSystemChat("已生成 " + mobKinds[kind].name))
+	return commandSuccess(1)
 }
 
 // summonProjectileType 返回 /summon 投射物使用的实体类型名（空串表示不是
@@ -159,23 +160,11 @@ func summonProjectileItem(wanted string) string {
 }
 
 func parseSummonVector3(raw string) ([3]float64, error) {
-	text := strings.TrimSpace(raw)
-	if len(text) < 2 || text[0] != '[' || text[len(text)-1] != ']' {
-		return [3]float64{}, fmt.Errorf("需要 [x,y,z]")
+	values, err := parseCommandFloatList(raw, 3)
+	if err != nil {
+		return [3]float64{}, err
 	}
-	parts := strings.Split(text[1:len(text)-1], ",")
-	if len(parts) != 3 {
-		return [3]float64{}, fmt.Errorf("需要三个分量")
-	}
-	var out [3]float64
-	for i, part := range parts {
-		value, err := strconv.ParseFloat(strings.TrimSpace(part), 64)
-		if err != nil {
-			return [3]float64{}, fmt.Errorf("分量 %d 无效", i)
-		}
-		out[i] = value
-	}
-	return out, nil
+	return [3]float64{values[0], values[1], values[2]}, nil
 }
 
 // summonSimpleEntity 处理 /summon 的常见非生物实体：tnt、item、
@@ -397,11 +386,24 @@ func (s *Server) summonSimpleEntity(player *session, dim world.Dimension, wanted
 }
 
 func (s *Server) applySummonNBT(entity commandEntity, raw string) error {
+	return s.applySummonNBTDepth(entity, raw, 0)
+}
+
+func (s *Server) applySummonNBTDepth(entity commandEntity, raw string, depth int) error {
+	if depth > 8 {
+		return fmt.Errorf("Passengers 嵌套过深")
+	}
 	values, err := parseSimpleSNBT(raw)
 	if err != nil {
 		return err
 	}
+	entity.nbtDepth = depth
 	for _, key := range orderedCommandEntityFields(values) {
+		// 实体 id 由 /summon 参数决定；Passengers 递归时子实体 compound 也带
+		// id，跳过而不是当作可写字段报错。
+		if strings.EqualFold(key, "id") {
+			continue
+		}
 		if err := s.setCommandEntityField(entity, key, values[key], "set"); err != nil {
 			return err
 		}

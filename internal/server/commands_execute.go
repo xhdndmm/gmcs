@@ -7,6 +7,7 @@ package server
 import (
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 
 	"gmcs/internal/protocol"
@@ -30,6 +31,9 @@ type executeContext struct {
 	// anchor 由 /execute anchored 设置，供后续 facing 计算视线原点；
 	// 零值对应原版默认的 feet。
 	anchor executeAnchor
+	// conditionResult 是最近一次 if/unless 条件产生的结果（if entity 为
+	// 匹配实体数量），供不带 run 结束的 store 使用。
+	conditionResult commandResult
 }
 
 // executeStoreScore 是 /execute store result|success score 的写入目标。
@@ -57,7 +61,7 @@ type executeStoreScore struct {
 // 子命令可链式组合；as 目前只接受玩家目标（生物不能执行玩家命令），
 // at 接受玩家、生物与掉落物。align/anchored/facing/in 只改命令来源，
 // 不改变 actor，因此后续 run 仍由原执行者派发。
-func (s *Server) handleExecuteCommand(executor, actor *session, source commandSource, argument string) {
+func (s *Server) handleExecuteCommand(executor, actor *session, source commandSource, argument string) (out commandResult) {
 	argument = strings.TrimSpace(argument)
 	spans, err := splitCommandTokensWithOffsets(argument)
 	if err != nil {
@@ -73,7 +77,7 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 		return
 	}
 	contexts := []executeContext{{source: source, actor: actor}}
-	var store *executeStoreScore
+	var store *executeStoreTarget
 	lastWasCondition := false
 	for i := 0; i < len(tokens); {
 		clause := strings.ToLower(tokens[i])
@@ -99,34 +103,46 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 				if ctx.actor == nil {
 					continue
 				}
-				succeeded := s.executeCommandSucceeds(executor, command)
-				s.handleCommandWithSource(executor, ctx.actor, ctx.source, command)
+				result := s.executeCommandWithResult(executor, ctx.actor, ctx.source, command)
+				if result.success {
+					out.result += result.result
+					out.success = true
+				}
 				if store != nil {
-					s.setExecuteStoreScore(store.holder, store.objective, executeStoreValue(succeeded))
+					s.applyExecuteStore(executor, ctx, store, result)
 				}
 			}
 			return
 		case "if", "unless":
 			negate := clause == "unless"
-			probe := contexts[0]
-			_, consumed, err := s.parseExecuteCondition(probe.actor, probe.source, tokens[i:], negate)
-			if err != nil {
-				actor.tryWrite(protocol.EncodeSystemChat(err.Error()))
-				return
-			}
 			next := make([]executeContext, 0, len(contexts))
-			for _, ctx := range contexts {
-				matched, _, err := s.parseExecuteCondition(ctx.actor, ctx.source, tokens[i:i+consumed], negate)
+			consumed := 0
+			for idx, ctx := range contexts {
+				conditionTokens := tokens[i:]
+				if idx > 0 {
+					conditionTokens = tokens[i : i+consumed]
+				}
+				matched, used, err := s.parseExecuteCondition(ctx.actor, ctx.source, conditionTokens, negate)
 				if err != nil {
 					actor.tryWrite(protocol.EncodeSystemChat(err.Error()))
 					return
 				}
+				if idx == 0 {
+					consumed = used
+				}
+				conditionResult := commandSuccess(1)
+				if matched && strings.EqualFold(tokens[i+1], "entity") && !negate {
+					if entities, resolveErr := s.resolveCommandEntitiesFrom(ctx.actor, ctx.source, conditionTokens[2]); resolveErr == nil {
+						conditionResult.result = len(entities)
+					}
+				}
 				if matched {
+					ctx.conditionResult = conditionResult
 					next = append(next, ctx)
 				} else if store != nil {
 					// 条件失败的上下文也属于这次 execute 的结果，
 					// 写入 0 让 store success 能观察到失败。
-					s.setExecuteStoreScore(store.holder, store.objective, executeStoreValue(false))
+					s.applyExecuteStore(executor, ctx, store, commandFailure())
 				}
 			}
 			lastWasCondition = true
@@ -141,7 +157,7 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 				return
 			}
 			if i+2 >= len(tokens) {
-				actor.tryWrite(protocol.EncodeSystemChat("用法：/execute store <result|success> score <目标> <记分项> ..."))
+				actor.tryWrite(protocol.EncodeSystemChat("用法：/execute store <result|success> <score|entity|bossbar> ..."))
 				return
 			}
 			mode := strings.ToLower(tokens[i+1])
@@ -149,25 +165,76 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 				actor.tryWrite(protocol.EncodeSystemChat("execute store 模式必须是 result 或 success"))
 				return
 			}
-			if !strings.EqualFold(tokens[i+2], "score") {
-				actor.tryWrite(protocol.EncodeSystemChat("execute store 暂只支持 score 目标：" + tokens[i+2]))
+			targetKind := strings.ToLower(tokens[i+2])
+			switch targetKind {
+			case "score":
+				if i+4 >= len(tokens) {
+					actor.tryWrite(protocol.EncodeSystemChat("用法：/execute store <result|success> score <目标> <记分项> ..."))
+					return
+				}
+				holder, objective := tokens[i+3], tokens[i+4]
+				if holder == "" || strings.HasPrefix(holder, "@") {
+					actor.tryWrite(protocol.EncodeSystemChat("execute store score 目标目前只支持字面量记分持有者"))
+					return
+				}
+				if err := s.validateExecuteStoreScore(objective); err != nil {
+					actor.tryWrite(protocol.EncodeSystemChat(err.Error()))
+					return
+				}
+				store = &executeStoreTarget{mode: mode, kind: "score", holder: holder, objective: objective}
+				i += 5
+			case "entity":
+				if i+6 >= len(tokens) {
+					actor.tryWrite(protocol.EncodeSystemChat("用法：/execute store <result|success> entity <目标> <路径> <byte|short|int|long|float|double> <缩放> ..."))
+					return
+				}
+				selector, path, dataType := tokens[i+3], tokens[i+4], strings.ToLower(tokens[i+5])
+				switch dataType {
+				case "byte", "short", "int", "long", "float", "double":
+				default:
+					actor.tryWrite(protocol.EncodeSystemChat("未知 execute store 数据类型：" + tokens[i+5]))
+					return
+				}
+				scale, err := strconv.ParseFloat(tokens[i+6], 64)
+				if err != nil || math.IsNaN(scale) || math.IsInf(scale, 0) {
+					actor.tryWrite(protocol.EncodeSystemChat("execute store 缩放必须是有限数：" + tokens[i+6]))
+					return
+				}
+				if path == "" {
+					actor.tryWrite(protocol.EncodeSystemChat("execute store entity 路径不能为空"))
+					return
+				}
+				store = &executeStoreTarget{
+					mode: mode, kind: "entity", entitySelector: selector,
+					path: path, dataType: dataType, scale: scale,
+				}
+				i += 7
+			case "bossbar":
+				if i+4 >= len(tokens) {
+					actor.tryWrite(protocol.EncodeSystemChat("用法：/execute store <result|success> bossbar <id> <value|max> ..."))
+					return
+				}
+				id := normalizeBossBarID(tokens[i+3])
+				field := strings.ToLower(tokens[i+4])
+				if field != "value" && field != "max" {
+					actor.tryWrite(protocol.EncodeSystemChat("execute store bossbar 字段必须是 value 或 max"))
+					return
+				}
+				s.customBossMu.Lock()
+				_, exists := s.customBossBars[id]
+				s.customBossMu.Unlock()
+				if !exists {
+					actor.tryWrite(protocol.EncodeSystemChat("Boss 条不存在：" + id))
+					return
+				}
+				store = &executeStoreTarget{
+					mode: mode, kind: "bossbar", bossbarID: id, bossbarField: field,
+				}
+				i += 5
+			default:
+				actor.tryWrite(protocol.EncodeSystemChat("execute store 暂只支持 score、entity 或 bossbar 目标：" + tokens[i+2]))
 				return
 			}
-			if i+4 >= len(tokens) {
-				actor.tryWrite(protocol.EncodeSystemChat("用法：/execute store <result|success> score <目标> <记分项> ..."))
-				return
-			}
-			holder, objective := tokens[i+3], tokens[i+4]
-			if holder == "" || strings.HasPrefix(holder, "@") {
-				actor.tryWrite(protocol.EncodeSystemChat("execute store score 目标目前只支持字面量记分持有者"))
-				return
-			}
-			if err := s.validateExecuteStoreScore(objective); err != nil {
-				actor.tryWrite(protocol.EncodeSystemChat(err.Error()))
-				return
-			}
-			store = &executeStoreScore{holder: holder, objective: objective}
-			i += 5
 		case "as":
 			if i+1 >= len(tokens) {
 				actor.tryWrite(protocol.EncodeSystemChat("用法：/execute as <目标> ..."))
@@ -459,6 +526,18 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 				ctx.source.yaw, ctx.source.pitch = executeFacingRotation(fromX, fromY, fromZ, toX, toY, toZ)
 			}
 			i += 4
+		case "on":
+			if i+1 >= len(tokens) {
+				actor.tryWrite(protocol.EncodeSystemChat("用法：/execute on <vehicle|passenger|target|attacker|owner|leasher|controller|origin> ..."))
+				return
+			}
+			next, err := s.expandExecuteOn(executor, contexts, tokens[i+1])
+			if err != nil {
+				actor.tryWrite(protocol.EncodeSystemChat(err.Error()))
+				return
+			}
+			contexts = next
+			i += 2
 		case "in":
 			// 原版 execute in 只替换命令来源维度；坐标与 actor 保持不变。
 			// 选择器（distance/type/...）随后按 source.dim 过滤。
@@ -482,18 +561,34 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 	}
 	if store != nil && lastWasCondition {
 		// /execute store ... if|unless ... 可以不带 run 结束，条件成立时
-		// 结果为 1；条件失败的分支已经在过滤时写入 0。
-		for range contexts {
-			s.setExecuteStoreScore(store.holder, store.objective, executeStoreValue(true))
+		// 结果为条件计数（if entity 为匹配实体数，其余为 1）；条件失败的
+		// 分支已经在过滤时写入 0。
+		for _, ctx := range contexts {
+			conditionResult := ctx.conditionResult
+			if !conditionResult.success {
+				conditionResult = commandSuccess(1)
+			}
+			s.applyExecuteStore(executor, ctx, store, conditionResult)
+			out.result += conditionResult.result
+			out.success = true
 		}
 		return
 	}
 	if lastWasCondition {
 		// 原版允许 /execute if|unless ... 不带 run 结束：条件成立即成功，
 		// 不打印用法，也不执行任何命令。
+		for _, ctx := range contexts {
+			conditionResult := ctx.conditionResult
+			if !conditionResult.success {
+				conditionResult = commandSuccess(1)
+			}
+			out.result += conditionResult.result
+			out.success = true
+		}
 		return
 	}
 	actor.tryWrite(protocol.EncodeSystemChat("用法：/execute ... run <命令>"))
+	return commandFailure()
 }
 
 // commandHeightmapY 实现 /execute positioned over 的高度图查询：返回指定
@@ -649,22 +744,17 @@ func executeWrapDegrees(value float64) float64 {
 	return value
 }
 
-// executeStoreValue 把当前可观测的命令结果转换为 store 数值。
-func executeStoreValue(succeeded bool) int32 {
-	if succeeded {
-		return 1
+// executeStoreValue 把统一命令结果转换为 store 数值。
+func executeStoreValue(result commandResult, mode string) int32 {
+	value := result.storeResultValue()
+	if mode == "success" {
+		value = result.storeSuccessValue()
 	}
-	return 0
-}
-
-// executeCommandSucceeds 判断 run 后的命令能否派发（命令存在且执行者有权使用）。
-// 具体命令处理函数没有返回值，因此这里只能给出派发层面的成功与否。
-func (s *Server) executeCommandSucceeds(executor *session, commandLine string) bool {
-	fields, err := splitCommandTokens(commandLine)
-	if err != nil || len(fields) == 0 {
-		return false
+	if value > math.MaxInt32 {
+		return math.MaxInt32
 	}
-	name := strings.ToLower(strings.TrimPrefix(fields[0], "/"))
-	command, ok := commandByName(name)
-	return ok && s.canUseCommand(executor, command)
+	if value < math.MinInt32 {
+		return math.MinInt32
+	}
+	return int32(value)
 }

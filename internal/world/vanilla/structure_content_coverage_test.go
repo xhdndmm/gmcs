@@ -23,11 +23,17 @@ import (
 // 路径。TestStructureContentCoverageProcessorTypes 会把本表与代码的 switch
 // 分支双向比对，因此“表里声明支持、代码没有分支”同样会失败。
 var processorRuntimePaths = map[string]string{
-	"minecraft:block_rot":        "按 integrity 概率把 rottable_blocks 换成空气",
-	"minecraft:protected_blocks": "把 value 列出的方块换成空气",
-	"minecraft:block_ignore":     "把 blocks 列出的方块换成空气",
-	"minecraft:rule":             "记录到 template.rules，放置时按 input/location 谓词改写",
-	"minecraft:capped":           "解包 delegate（rule）并按 limit 限制改写次数",
+	"minecraft:block_rot":            "按 integrity 概率把 rottable_blocks 换成空气",
+	"minecraft:protected_blocks":     "记录保护集合，放置时世界方块命中则跳过模板方块",
+	"minecraft:block_ignore":         "把 blocks 列出的方块换成空气",
+	"minecraft:rule":                 "记录到 template.rules，放置时按 input/location 谓词改写并应用 block_entity_modifier",
+	"minecraft:capped":               "解包 delegate（rule）并按 limit 限制改写次数",
+	"minecraft:block_age":            "按 mossiness 概率把石砖系列裂纹/苔藓化",
+	"minecraft:blackstone_replace":   "把石砖/圆石系列替换为黑石变体",
+	"minecraft:jigsaw_replacement":   "按模板 NBT final_state 替换 jigsaw 方块",
+	"minecraft:lava_submerged_block": "记录标志，放置时目标位置为熔岩则改黑曜石",
+	"minecraft:gravity":              "记录高度图吸附兼容标志",
+	"minecraft:nop":                  "无操作占位处理器",
 }
 
 // applyProcessorListSwitchCases 用 go/ast 读出 applyProcessorList 中
@@ -222,8 +228,12 @@ func TestStructureContentCoverageProcessorRuntime(t *testing.T) {
 	t.Run("protected_blocks", func(t *testing.T) {
 		processed := apply(t, `{"processors":[{"processor_type":"minecraft:protected_blocks",`+
 			`"value":"minecraft:stone"}]}`)
-		if got := strings.Join(coverageBlockNames(processed), ","); got != "minecraft:air,minecraft:dirt" {
-			t.Fatalf("protected_blocks 结果 = %s，期望 stone 被替换为空气", got)
+		// protected_blocks 是放置时保护处理器：不预先删除模板方块，只记录保护集合。
+		if got := strings.Join(coverageBlockNames(processed), ","); got != "minecraft:stone,minecraft:dirt" {
+			t.Fatalf("protected_blocks 结果 = %s，期望模板方块保持不变", got)
+		}
+		if len(processed.protectedBlocks) != 1 {
+			t.Fatalf("protected_blocks 保护集合数量 = %d, want 1", len(processed.protectedBlocks))
 		}
 	})
 

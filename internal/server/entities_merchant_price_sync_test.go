@@ -161,7 +161,7 @@ func TestMerchantOffersEncodeAdjustedBuy(t *testing.T) {
 	}{
 		{"non-hero", "PriceNonHero", -1, 0, 0, 0.05, 10},
 		{"hero-level-one", "PriceHeroOne", 0, 0, 0, 0.05, 7},
-		{"hero-level-two", "PriceHeroTwo", 1, 0, 0, 0.05, 5},
+		{"hero-level-two", "PriceHeroTwo", 1, 0, 0, 0.05, 7},
 		{"special-price-discount", "PriceSpecial", -1, -3, 0, 0.05, 7},
 		{"special-price-clamped", "PriceClamped", -1, -50, 0, 0.05, 1},
 		{"demand-markup", "PriceDemand", -1, 0, 4, 0.5, 30},

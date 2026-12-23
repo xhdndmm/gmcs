@@ -24,12 +24,13 @@ func addExecuteStoreObjective(t *testing.T, instance *Server, player *session, n
 
 func TestExecuteStoreResultAndSuccessScore(t *testing.T) {
 	instance, player, buffer := newExecuteTestServer(t)
+	instance.config.WorldSeed = 987654321
 	addExecuteStoreObjective(t, instance, player, "execstore")
 	buffer.Reset()
 
 	instance.handleCommand(player, "/execute store result score Builder execstore run seed")
-	if got := instance.scoreboardScore("Builder", "execstore"); got != 1 {
-		t.Fatalf("store result = %d, want 1", got)
+	if got := instance.scoreboardScore("Builder", "execstore"); got != 987654321 {
+		t.Fatalf("store result = %d, want world seed 987654321", got)
 	}
 	if !strings.Contains(buffer.String(), "世界种子") {
 		t.Fatalf("run feedback missing: %q", buffer.String())
@@ -46,8 +47,8 @@ func TestExecuteStoreResultAndSuccessScore(t *testing.T) {
 
 	// 字面量记分持有者（原版常见的假玩家用法）。
 	instance.handleCommand(player, "/execute store result score #result execstore run seed")
-	if got := instance.scoreboardScore("#result", "execstore"); got != 1 {
-		t.Fatalf("store result for fake holder = %d, want 1", got)
+	if got := instance.scoreboardScore("#result", "execstore"); got != 987654321 {
+		t.Fatalf("store result for fake holder = %d, want world seed", got)
 	}
 
 	// store 可以包裹其它 execute 子命令。
@@ -109,8 +110,8 @@ func TestExecuteStoreInvalidTargets(t *testing.T) {
 		want    string
 	}{
 		{"/execute store result score Builder missing run say hi", "未知记分项"},
-		{"/execute store result bossbar gmcs:test value run say hi", "只支持 score"},
-		{"/execute store result block 0 0 0 Items run say hi", "只支持 score"},
+		{"/execute store result bossbar gmcs:test value run say hi", "Boss 条不存在"},
+		{"/execute store result block 0 0 0 Items run say hi", "只支持 score、entity 或 bossbar"},
 		{"/execute store success score @a execstore run say hi", "字面量"},
 		{"/execute store value score Builder execstore run say hi", "result 或 success"},
 		{"/execute store result score Builder execstore", "用法"},

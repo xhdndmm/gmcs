@@ -178,7 +178,7 @@ func TestPlacementPushesPlayerUp(t *testing.T) {
 	// 玩家应被推到石头顶面（y = baseY+1），水平位置不变。
 	// 位置包在方块更新之后发送，等待它到达再断言服务器侧位置（避免与推起
 	// 执行时序竞争）。
-	expectPlayPacket(t, conn, protocol.PlayPacketIDSynchronizePlayerPos)
+	expectResyncPosition(t, conn)
 	_, gotY, _, _, _ := player.playerPosition()
 	if math.Abs(gotY-float64(baseY+1)) > 1e-9 {
 		t.Fatalf("player y = %v, want %v", gotY, baseY+1)

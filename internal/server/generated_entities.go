@@ -5,6 +5,10 @@
 package server
 
 import (
+	"io"
+	"strconv"
+	"strings"
+
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
@@ -83,36 +87,114 @@ func (s *Server) tickGeneratedEntities() {
 	for _, gameWorld := range worlds {
 		for _, entity := range gameWorld.TakeGeneratedEntities() {
 			switch entity.Type {
-			case "minecraft:item_frame":
+			case "minecraft:item_frame", "minecraft:glow_item_frame":
 				s.spawnGeneratedFrame(entity)
 			case "minecraft:shulker":
 				if _, ok := s.mobTypeIDs[mobShulker]; ok {
-					s.addMob(entity.Dim, mobShulker, entity.X, entity.Y, entity.Z)
+					m := s.addMob(entity.Dim, mobShulker, entity.X, entity.Y, entity.Z)
+					s.applyGeneratedEntityNBT(m, mobShulker, entity)
 				}
 			case "minecraft:elder_guardian":
-				s.addMob(entity.Dim, mobElderGuardian, entity.X, entity.Y, entity.Z)
+				m := s.addMob(entity.Dim, mobElderGuardian, entity.X, entity.Y, entity.Z)
+				s.applyGeneratedEntityNBT(m, mobElderGuardian, entity)
 			case "minecraft:evoker":
 				s.spawnPersistentStructureMob(entity, mobEvoker)
 			case "minecraft:vindicator":
 				s.spawnPersistentStructureMob(entity, mobVindicator)
 			case "minecraft:allay":
 				s.spawnPersistentStructureMob(entity, mobAllay)
+			default:
+				// 其余模板实体（村民/动物/盔甲架等）统一走 /summon 路径，
+				// 完整应用模板 NBT。
+				if strings.TrimSpace(entity.NBT) != "" {
+					argument := entity.Type + " " +
+						strconv.FormatFloat(entity.X, 'f', -1, 64) + " " +
+						strconv.FormatFloat(entity.Y, 'f', -1, 64) + " " +
+						strconv.FormatFloat(entity.Z, 'f', -1, 64) + " " + entity.NBT
+					silent := &session{server: s, writer: io.Discard, system: true}
+					s.handleSummonCommand(silent, commandSource{dim: entity.Dim}, argument)
+				}
 			}
 		}
 	}
 }
 
 func (s *Server) spawnPersistentStructureMob(entity world.PendingEntity, kind mobKind) {
-	s.addMobSpawnConfigured(entity.Dim, kind, entity.X, entity.Y, entity.Z, 0, false, func(m *mob) {
+	m := s.addMobSpawnConfigured(entity.Dim, kind, entity.X, entity.Y, entity.Z, 0, false, func(m *mob) {
 		m.PersistenceRequired = true
 	})
+	s.applyGeneratedEntityNBT(m, kind, entity)
+}
+
+func (s *Server) applyGeneratedEntityNBT(m *mob, kind mobKind, entity world.PendingEntity) {
+	if m == nil || strings.TrimSpace(entity.NBT) == "" {
+		return
+	}
+	if err := s.applySummonNBT(commandEntity{
+		kind: commandEntityMob, id: m.ID, uuid: m.UUID,
+		name: mobKinds[kind].name, typeName: mobKinds[kind].name,
+		dim: m.Dim, x: m.X, y: m.Y, z: m.Z, mob: m,
+	}, entity.NBT); err != nil {
+		return
+	}
+	// 模板 NBT 可能没有 PersistenceRequired，结构生物保持持久化。
+	s.entityMu.Lock()
+	if current := s.mobs[m.ID]; current == m {
+		m.PersistenceRequired = true
+	}
+	s.entityMu.Unlock()
 }
 
 func (s *Server) spawnGeneratedFrame(entity world.PendingEntity) {
-	if s.itemFrameTypeID == 0 || entity.Item == "" {
+	if s.itemFrameTypeID == 0 {
 		return
 	}
-	itemID, err := registry.ItemID(entity.Item)
+	itemName := entity.Item
+	facing := entity.Facing
+	rotation := 0
+	glow := entity.Type == "minecraft:glow_item_frame"
+	if strings.TrimSpace(entity.NBT) != "" {
+		if values, err := parseSimpleSNBT(entity.NBT); err == nil {
+			if itemName == "" {
+				if raw, ok := values["Item"]; ok {
+					if fields, err := parseSimpleSNBT(raw); err == nil {
+						itemName = strings.Trim(fields["id"], "\"'")
+					}
+				}
+			}
+			if raw, ok := values["Rotation"]; ok {
+				if parsed, err := strconv.Atoi(strings.TrimRight(strings.TrimSpace(raw), "bBsSlL")); err == nil {
+					rotation = parsed
+				}
+			}
+			if facing == "" {
+				if raw, ok := values["facing"]; ok {
+					facing = strings.Trim(raw, "\"'")
+				} else if raw, ok := values["Facing"]; ok {
+					if parsed, err := strconv.Atoi(strings.TrimRight(strings.TrimSpace(raw), "bBsSlL")); err == nil {
+						switch parsed {
+						case 0:
+							facing = "down"
+						case 1:
+							facing = "up"
+						case 2:
+							facing = "north"
+						case 3:
+							facing = "south"
+						case 4:
+							facing = "west"
+						case 5:
+							facing = "east"
+						}
+					}
+				}
+			}
+		}
+	}
+	if itemName == "" {
+		return
+	}
+	itemID, err := registry.ItemID(itemName)
 	if err != nil {
 		return
 	}
@@ -124,8 +206,10 @@ func (s *Server) spawnGeneratedFrame(entity world.PendingEntity) {
 		Y:         entity.Y,
 		Z:         entity.Z,
 		ItemID:    itemID,
-		Facing:    entity.Facing,
-		Direction: frameDirectionByte(entity.Facing),
+		Facing:    facing,
+		Direction: frameDirectionByte(facing),
+		Rotation:  rotation,
+		Glow:      glow,
 	}
 	packets := s.framePackets(frame)
 	s.entityMu.Lock()

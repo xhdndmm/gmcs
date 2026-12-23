@@ -6,8 +6,10 @@ package server
 
 import (
 	"fmt"
+	"io"
 	"math"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -36,17 +38,20 @@ var commandPlacements sync.Map // commandPlacementKey -> *vanilla.Placement
 // 坐标省略时使用命令来源位置。结构只使用目标方块所在的区块（与原版
 // /place structure 一致），起点高度由结构生成器按地形决定；jigsaw 在
 // 指定坐标放置起点，并用 target_pool 覆盖连接展开。
-func (s *Server) handlePlaceCommand(player *session, source commandSource, argument string) {
+func (s *Server) handlePlaceCommand(player *session, source commandSource, argument string) (out commandResult) {
 	fields := strings.Fields(argument)
 	if len(fields) == 0 {
 		player.tryWrite(protocol.EncodeSystemChat(
-			"用法：/place feature|structure <名称> [x y z] | /place jigsaw <起点池> <目标池> [x y z]"))
+			"用法：/place feature|structure <名称> [x y z] | /place jigsaw <起点池> <目标池> [x y z] | /place template <模板> [x y z] [rotation] [mirror] [blocks|entities]"))
 		return
 	}
 	kind := strings.ToLower(fields[0])
+	if kind == "template" {
+		return s.handlePlaceTemplateCommand(player, source, fields)
+	}
 	if kind != "feature" && kind != "structure" && kind != "jigsaw" {
 		player.tryWrite(protocol.EncodeSystemChat(
-			"用法：/place feature|structure <名称> [x y z] | /place jigsaw <起点池> <目标池> [x y z]"))
+			"用法：/place feature|structure <名称> [x y z] | /place jigsaw <起点池> <目标池> [x y z] | /place template <模板> [x y z] [rotation] [mirror] [blocks|entities]"))
 		return
 	}
 	if kind == "jigsaw" {
@@ -57,7 +62,7 @@ func (s *Server) handlePlaceCommand(player *session, source commandSource, argum
 		}
 	} else if len(fields) != 2 && len(fields) != 5 {
 		player.tryWrite(protocol.EncodeSystemChat(
-			"用法：/place feature|structure <名称> [x y z] | /place jigsaw <起点池> <目标池> [x y z]"))
+			"用法：/place feature|structure <名称> [x y z] | /place jigsaw <起点池> <目标池> [x y z] | /place template <模板> [x y z] [rotation] [mirror] [blocks|entities]"))
 		return
 	}
 	var name, startPool, targetPool string
@@ -148,6 +153,7 @@ func (s *Server) handlePlaceCommand(player *session, source commandSource, argum
 		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
 			"已放置拼图结构（起点池 %s，目标池 %s），修改了 %d 个方块。", startPool, targetPool, changed)))
 	}
+	return commandSuccess(changed)
 }
 
 // commandPlacementFor 返回指定维度的放置器。Router 的基础数据不可变，
@@ -237,4 +243,229 @@ func (s *Server) applyPlacementChanges(dim world.Dimension, w *world.World, chan
 		s.broadcastLightUpdatesAroundTo(players, dim, chunk[0]<<4, chunk[1]<<4)
 	}
 	return changed, nil
+}
+
+// applyPlacementBlockEntities 把模板放置得到的方块实体合并/清除到世界，
+// 覆盖已有同类型实体时保留未在模板中出现的槽位与运行状态。clear 修改器
+// 即使目标方块状态未变化也会显式移除已有方块实体。
+func (s *Server) applyPlacementBlockEntities(dim world.Dimension, w *world.World, changes []vanilla.TemplateBlockEntityChange) (int, error) {
+	if len(changes) == 0 {
+		return 0, nil
+	}
+	changed := 0
+	for _, change := range changes {
+		if _, ok := world.SectionIndex(change.Y); !ok {
+			continue
+		}
+		if change.Clear {
+			existing, err := w.BlockEntityAt(change.X, change.Y, change.Z)
+			if err != nil {
+				return changed, err
+			}
+			if existing.TypeID == 0 && existing.Empty() {
+				continue
+			}
+			if err := w.RemoveBlockEntity(change.X, change.Y, change.Z); err != nil {
+				return changed, err
+			}
+			changed++
+			continue
+		}
+		incoming, ok := world.BlockEntityFromVanilla(change.Entity)
+		if !ok {
+			continue
+		}
+		existing, err := w.BlockEntityAt(change.X, change.Y, change.Z)
+		if err != nil {
+			return changed, err
+		}
+		merged := world.MergePlacedBlockEntity(existing, incoming)
+		if err := w.SetBlockEntity(change.X, change.Y, change.Z, merged); err != nil {
+			return changed, err
+		}
+		changed++
+	}
+	_ = dim
+	return changed, nil
+}
+
+// handlePlaceTemplateCommand 实现 /place template <模板> [x y z] [rotation]
+// [mirror] [blocks|entities]。默认同时放置方块与模板实体；flags 可只选其一。
+func (s *Server) handlePlaceTemplateCommand(player *session, source commandSource, fields []string) (out commandResult) {
+	const usage = "用法：/place template <模板> [x y z] [rotation] [mirror] [blocks|entities]"
+	if len(fields) < 2 {
+		player.tryWrite(protocol.EncodeSystemChat(usage))
+		return
+	}
+	name := qualifyEntityName(fields[1])
+	if name == "" {
+		player.tryWrite(protocol.EncodeSystemChat("模板名称不能为空。"))
+		return
+	}
+	x := int(math.Floor(source.x))
+	y := int(math.Floor(source.y))
+	z := int(math.Floor(source.z))
+	rotation := "none"
+	mirror := "none"
+	processorName := ""
+	blocks, entities := true, true
+	flagsSpecified := false
+	index := 2
+	if len(fields)-index >= 3 {
+		if px, py, pz, err := commandBlockPositionFrom(source, fields[index], fields[index+1], fields[index+2]); err == nil {
+			x, y, z = px, py, pz
+			index += 3
+		}
+	}
+	isRotation := func(text string) bool {
+		switch strings.ToLower(text) {
+		case "none", "clockwise_90", "180", "counterclockwise_90":
+			return true
+		}
+		return false
+	}
+	isMirror := func(text string) bool {
+		switch strings.ToLower(text) {
+		case "none", "left_right", "front_back":
+			return true
+		}
+		return false
+	}
+	if index < len(fields) && isRotation(fields[index]) {
+		rotation = strings.ToLower(fields[index])
+		index++
+	}
+	if index < len(fields) && isMirror(fields[index]) {
+		mirror = strings.ToLower(fields[index])
+		index++
+	}
+	for ; index < len(fields); index++ {
+		switch strings.ToLower(fields[index]) {
+		case "blocks":
+			if !flagsSpecified {
+				blocks, entities = false, false
+				flagsSpecified = true
+			}
+			blocks = true
+		case "entities":
+			if !flagsSpecified {
+				blocks, entities = false, false
+				flagsSpecified = true
+			}
+			entities = true
+		case "processors", "processor":
+			if index+1 >= len(fields) {
+				player.tryWrite(protocol.EncodeSystemChat(usage))
+				return
+			}
+			processorName = qualifyEntityName(fields[index+1])
+			index++
+		default:
+			player.tryWrite(protocol.EncodeSystemChat(usage))
+			return
+		}
+	}
+	if _, ok := world.SectionIndex(y); !ok {
+		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
+			"Y 坐标超出世界范围（%d..%d）", world.WorldMinY, world.WorldMinY+world.WorldHeight-1)))
+		return
+	}
+	w := s.worldFor(source.dim)
+	if w == nil {
+		player.tryWrite(protocol.EncodeSystemChat("目标维度不可用。"))
+		return
+	}
+	chunkX, chunkZ := x>>4, z>>4
+	if _, err := w.Chunk(chunkX, chunkZ); err != nil {
+		player.tryWrite(protocol.EncodeSystemChat("目标区块不可用：" + err.Error()))
+		return
+	}
+	snapshot, ok := w.VanillaChunkSnapshot(chunkX, chunkZ)
+	if !ok {
+		player.tryWrite(protocol.EncodeSystemChat("目标区块未加载。"))
+		return
+	}
+	defer snapshot.Release()
+	placement, err := commandPlacementFor(source.dim, s.config.WorldSeed)
+	if err != nil {
+		player.tryWrite(protocol.EncodeSystemChat("加载世界生成数据失败：" + err.Error()))
+		return
+	}
+	result, err := placement.PlaceTemplateWithProcessors(name, x, y, z, rotation, mirror, processorName, blocks, entities, snapshot, s.config.WorldSeed)
+	if err != nil {
+		player.tryWrite(protocol.EncodeSystemChat(err.Error()))
+		return
+	}
+	changed := 0
+	blockEntitiesChanged := 0
+	if blocks {
+		changed, err = s.applyPlacementChanges(source.dim, w, result.Changes)
+		if err != nil {
+			player.tryWrite(protocol.EncodeSystemChat(err.Error()))
+			return
+		}
+		blockEntitiesChanged, err = s.applyPlacementBlockEntities(source.dim, w, result.BlockEntities)
+		if err != nil {
+			player.tryWrite(protocol.EncodeSystemChat(err.Error()))
+			return
+		}
+	}
+	spawned := 0
+	if entities {
+		spawned = s.spawnTemplateEntities(player, source, result.Entities)
+	}
+	if changed == 0 && blockEntitiesChanged == 0 && spawned == 0 {
+		player.tryWrite(protocol.EncodeSystemChat("放置失败：没有方块或实体被修改。"))
+		return
+	}
+	player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
+		"已放置模板 %s，修改了 %d 个方块，生成了 %d 个实体。", name, changed, spawned)))
+	return commandSuccess(changed + spawned)
+}
+
+const placeTemplateMaxEntities = 4096
+
+// spawnTemplateEntities 把 /place template 模板自带的实体生成到世界。
+// 覆盖已注册生物（PersistenceRequired=true）、物品展示框；未知/未支持实体
+// 跳过并计入未生成，避免单个模板失败整体放置。
+func (s *Server) spawnTemplateEntities(player *session, source commandSource, entities []vanilla.TemplateEntity) int {
+	if len(entities) > placeTemplateMaxEntities {
+		entities = entities[:placeTemplateMaxEntities]
+	}
+	dim := source.dim
+	spawned := 0
+	silentName := ""
+	if player != nil {
+		silentName = player.name
+	}
+	for _, entity := range entities {
+		if _, ok := world.SectionIndex(int(math.Floor(entity.Y))); !ok {
+			continue
+		}
+		if entity.Type == "minecraft:item_frame" || entity.Type == "minecraft:glow_item_frame" {
+			if entity.Item == "" && entity.NBT == "" {
+				continue
+			}
+			s.spawnGeneratedFrame(world.PendingEntity{
+				Dim: dim, Type: entity.Type, X: entity.X, Y: entity.Y, Z: entity.Z,
+				Item: entity.Item, Facing: entity.Facing, NBT: entity.NBT,
+			})
+			spawned++
+			continue
+		}
+		// 其余模板实体统一构造 /summon 命令并走 summon 路径，从而完整应用
+		// 模板实体 NBT（CustomName/Equipment/Rotation/Motion 等）。
+		argument := entity.Type + " " +
+			strconv.FormatFloat(entity.X, 'f', -1, 64) + " " +
+			strconv.FormatFloat(entity.Y, 'f', -1, 64) + " " +
+			strconv.FormatFloat(entity.Z, 'f', -1, 64)
+		if strings.TrimSpace(entity.NBT) != "" {
+			argument += " " + entity.NBT
+		}
+		silent := &session{server: s, name: silentName, writer: io.Discard, system: true}
+		if result := s.handleSummonCommand(silent, source, argument); result.success {
+			spawned++
+		}
+	}
+	return spawned
 }

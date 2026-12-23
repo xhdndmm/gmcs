@@ -83,8 +83,129 @@ func placeTemplateWithWorldProjectionAnchor(chunk *GeneratedChunk, world templat
 func placeTemplateWithSettings(chunk *GeneratedChunk, world templateWorld, template *structureTemplate,
 	originX, originY, originZ int, rotation templateRotation, mirror bool, random, structureRandom *legacyRandom,
 	projection string, anchor [3]int, placeAir bool, piece *structurePiece) {
+	placeTemplateWithSettingsMirror(chunk, world, template, originX, originY, originZ, rotation, mirror, false, random, structureRandom, projection, anchor, placeAir, piece)
+}
+
+// templateHeightmapMatches 按原版 Heightmap.Types 的判定规则过滤方块：
+// WORLD_SURFACE 取最高非空气方块；OCEAN_FLOOR 忽略流体；MOTION_BLOCKING
+// 包含流体但忽略花草等非阻挡方块；MOTION_BLOCKING_NO_LEAVES 再忽略树叶。
+func templateHeightmapMatches(block SurfaceBlock, heightmap string) bool {
+	kind := strings.ToUpper(strings.TrimSpace(heightmap))
+	switch kind {
+	case "", "WORLD_SURFACE_WG", "WORLD_SURFACE":
+		return !block.IsAir()
+	case "OCEAN_FLOOR_WG", "OCEAN_FLOOR":
+		if block.IsAir() || block.HasFluid() || strings.HasSuffix(block.Name, "_leaves") {
+			return false
+		}
+		return !templateNonMotionBlocking(block.Name)
+	case "MOTION_BLOCKING", "MOTION_BLOCKING_NO_LEAVES":
+		if block.IsAir() {
+			return false
+		}
+		if strings.HasSuffix(block.Name, "_leaves") && kind == "MOTION_BLOCKING_NO_LEAVES" {
+			return false
+		}
+		if block.HasFluid() {
+			return true
+		}
+		return !templateNonMotionBlocking(block.Name)
+	default:
+		return false
+	}
+}
+
+// templateNonMotionBlocking 列出不阻挡移动的常见植物/装饰方块；完整碰撞
+// 形状仍由客户端/物理层处理，这里只用于高度图查询。
+func templateNonMotionBlocking(name string) bool {
+	n := strings.TrimPrefix(name, "minecraft:")
+	for _, suffix := range []string{
+		"_sapling", "_torch", "_wall_torch", "_sign", "_wall_sign", "_hanging_sign",
+		"_wall_hanging_sign", "_banner", "_wall_banner", "_carpet", "_pressure_plate",
+		"_button", "_rail", "_powered_rail", "_detector_rail", "_activator_rail",
+		"_flower", "_tulip", "_bush", "_grass", "_fern", "_vine", "_crop", "_stem",
+		"_wart", "_lily_pad", "_snow", "_sculk_vein", "_glow_lichen", "_hanging_roots",
+		"_cave_vines", "_kelp", "_seagrass", "_dead_bush", "_dandelion", "_poppy",
+		"_orchid", "_allium", "_bluet", "_daisy", "_cornflower", "_lilac", "_rose",
+		"_peony", "_sunflower", "short_grass", "tall_grass", "large_fern", "sweet_berry_bush",
+		"dead_bush", "brown_mushroom", "red_mushroom", "crimson_fungus", "warped_fungus",
+		"cobweb", "fire", "soul_fire", "lantern", "soul_lantern", "lever", "tripwire",
+		"tripwire_hook", "string", "redstone_wire", "repeater", "comparator", "sea_pickle",
+		"turtle_egg", "frogspawn", "pink_petals", "candle",
+	} {
+		if n == suffix || strings.HasSuffix(n, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *GeneratedChunk) HeightmapY(x, z int, heightmap string) (int, bool) {
+	if c == nil || !c.InRange(x, c.MinY, z) {
+		return 0, false
+	}
+	kind := strings.ToUpper(strings.TrimSpace(heightmap))
+	switch kind {
+	case "", "WORLD_SURFACE_WG", "WORLD_SURFACE", "OCEAN_FLOOR_WG", "OCEAN_FLOOR",
+		"MOTION_BLOCKING", "MOTION_BLOCKING_NO_LEAVES":
+	default:
+		return 0, false
+	}
+	for y := c.MinY + c.Height - 1; y >= c.MinY; y-- {
+		if templateHeightmapMatches(c.BlockAt(x, y, z), kind) {
+			return y, true
+		}
+	}
+	return c.MinY - 1, true
+}
+
+func templateGravityHeight(world templateWorld, x, z int, heightmap string) (int, bool) {
+	type heightmapProvider interface {
+		HeightmapY(int, int, string) (int, bool)
+	}
+	if provider, ok := world.(heightmapProvider); ok {
+		return provider.HeightmapY(x, z, heightmap)
+	}
+	kind := strings.ToUpper(strings.TrimSpace(heightmap))
+	switch kind {
+	case "", "WORLD_SURFACE_WG", "WORLD_SURFACE", "OCEAN_FLOOR_WG", "OCEAN_FLOOR",
+		"MOTION_BLOCKING", "MOTION_BLOCKING_NO_LEAVES":
+	default:
+		return 0, false
+	}
+	// 普通 templateWorld（如命令放置时的区块快照/自定义测试世界）从世界顶
+	// 向下扫描，按所选高度图类型返回真实最高方块。
+	for y := 319; y >= -64; y-- {
+		if templateHeightmapMatches(world.BlockAt(x, y, z), kind) {
+			return y, true
+		}
+	}
+	type surfaceProvider interface{ SurfaceY(int, int) int }
+	if provider, ok := world.(surfaceProvider); ok {
+		return provider.SurfaceY(x, z), true
+	}
+	return 0, false
+}
+
+func placeTemplateWithSettingsMirror(chunk *GeneratedChunk, world templateWorld, template *structureTemplate,
+	originX, originY, originZ int, rotation templateRotation, mirror, mirrorZ bool, random, structureRandom *legacyRandom,
+	projection string, anchor [3]int, placeAir bool, piece *structurePiece) {
 	if world == nil {
 		world = chunk
+	}
+	if template != nil && len(template.Palettes) > 1 {
+		idx := 0
+		if random != nil {
+			idx = random.nextIntBounded(len(template.Palettes))
+		}
+		copyTemplate := *template
+		copyTemplate.Palette = append([]SurfaceBlock(nil), template.Palettes[idx]...)
+		copyTemplate.Palettes = nil
+		template = &copyTemplate
+	} else if template != nil && template.paletteRoll > 0 && random != nil {
+		// 多调色板已在 PlaceTemplate 阶段结合 processor 预先选定；这里只消费
+		// 相同绑定的随机数，保持后续放置随机流与原版一致。
+		random.nextIntBounded(template.paletteRoll)
 	}
 	limits := make(map[int]int)
 	var written, pendingWater [][3]int
@@ -93,7 +214,26 @@ func placeTemplateWithSettings(chunk *GeneratedChunk, world templateWorld, templ
 		if piece != nil && piece.mansionMirrorZ {
 			pos[2] = template.Size[2] - 1 - pos[2]
 		}
-		return transformTemplatePos(pos, template.Size, rotation, mirror)
+		if mirrorZ {
+			pos[2] = template.Size[2] - 1 - pos[2]
+		}
+		if mirror {
+			pos[0] = template.Size[0] - 1 - pos[0]
+		}
+		return transformTemplatePos(pos, template.Size, rotation, false)
+	}
+	gravityMinY := map[[2]int]int{}
+	if template.gravityHeightmap != "" {
+		for _, block := range template.Blocks {
+			if block.State < 0 || block.State >= len(template.Palette) {
+				continue
+			}
+			pos := transform(block.Pos)
+			key := [2]int{originX + pos[0], originZ + pos[2]}
+			if current, ok := gravityMinY[key]; !ok || pos[1] < current {
+				gravityMinY[key] = pos[1]
+			}
+		}
 	}
 	for _, block := range template.Blocks {
 		if block.State < 0 || block.State >= len(template.Palette) {
@@ -102,6 +242,20 @@ func placeTemplateWithSettings(chunk *GeneratedChunk, world templateWorld, templ
 		state := template.Palette[block.State]
 		pos := transform(block.Pos)
 		x, y, z := originX+pos[0], originY+pos[1], originZ+pos[2]
+		if template.gravityHeightmap != "" {
+			if surface, ok := templateGravityHeight(world, x, z, template.gravityHeightmap); ok {
+				y = surface + template.gravityOffset + (pos[1] - gravityMinY[[2]int{x, z}])
+			}
+		}
+		var blockNBT = block.NBT
+		if existing := world.BlockAt(x, y, z); templateWorldBlockProtected(template, existing) {
+			// 原版 ProtectedBlockProcessor 返回 null：该模板方块整体跳过，
+			// 保留世界已有受保护方块，也不再运行后续 rule/NBT 修改器。
+			continue
+		} else if template.lavaSubmerged && existing.Name == "minecraft:lava" {
+			// LavaSubmergedBlockProcessor：目标位置世界方块为熔岩时改为黑曜石。
+			state = SurfaceBlock{Name: "minecraft:obsidian"}
+		}
 		if state.Name == "minecraft:jigsaw" {
 			// 原版设置中 JigsawReplacementProcessor 在元素 processor（如
 			// bastion high_wall）之前执行：先把 jigsaw 替换为 final_state，
@@ -117,7 +271,11 @@ func placeTemplateWithSettings(chunk *GeneratedChunk, world templateWorld, templ
 				continue
 			}
 		}
-		state = applyTemplateRulesAt(template, state, world.BlockAt, x, y, z, limits, anchor)
+		var clearedBlockEntity bool
+		state, blockNBT, clearedBlockEntity = applyTemplateRulesWithNBTAtStatus(template, state, blockNBT, world.BlockAt, x, y, z, limits, anchor)
+		if clearedBlockEntity && chunk.captureClearedEntities != nil {
+			chunk.captureClearedEntities[[3]int{x, y, z}] = struct{}{}
+		}
 		// SinglePoolElement 不忽略 air（只忽略 structure_block），需要按模板
 		// 写入空气清空结构空间；Legacy/化石/传送门等忽略模板 air。
 		if state.Name == "minecraft:air" && !placeAir {
@@ -160,11 +318,13 @@ func placeTemplateWithSettings(chunk *GeneratedChunk, world templateWorld, templ
 					pendingWater = append(pendingWater, placed)
 				}
 			}
+		} else if mirrorZ {
+			state = rotateMansionBlock(state, rotation, mirror, mirrorZ)
 		} else {
 			state = rotateSurfaceBlock(state, rotation, mirror)
 		}
 		chunk.SetBlock(x, y, z, state)
-		if structureRandom != nil && block.NBT != nil &&
+		if structureRandom != nil && blockNBT != nil &&
 			chunk.InRange(x, y, z) && isRandomizableContainerBlock(state.Name) {
 			// 原版 StructureTemplate.placeInWorld 对模板中带 NBT 的容器方块实体
 			// 会写入 LootTableSeed = sharedRandom.nextLong()，无论该容器是否
@@ -172,7 +332,7 @@ func placeTemplateWithSettings(chunk *GeneratedChunk, world templateWorld, templ
 			// 必须与官方保持同一次 nextLong 消耗。
 			structureRandom.nextLong()
 		}
-		if entity, ok := generatedBlockEntityFromNBT(state.Name, block.NBT); ok {
+		if entity, ok := generatedBlockEntityFromNBT(state.Name, blockNBT); ok {
 			entity.Type = blockEntityTypeName(entity.Type)
 			if random != nil {
 				initLootBlockEntity(&entity, random)
@@ -222,6 +382,7 @@ func placeTemplateWithSettings(chunk *GeneratedChunk, world templateWorld, templ
 		entity := GeneratedEntity{
 			Type: qualify(entityType),
 			Pos:  [3]float64{float64(originX+transformed[0]) + pos[0] - math.Floor(pos[0]), float64(originY+transformed[1]) + pos[1] - math.Floor(pos[1]), float64(originZ+transformed[2]) + pos[2] - math.Floor(pos[2])},
+			NBT:  templateEntityNBTString(rawEntity),
 		}
 		if item, ok := nbtCompoundValue(rawEntity["Item"]); ok {
 			entity.Item, _ = nbtStringValue(item["id"])

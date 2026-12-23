@@ -281,7 +281,8 @@ func TestF46AIEvokerFangLayoutFar(t *testing.T) {
 }
 
 // TestF46AIEvokerFangSpawnLayoutCounts 验证唤魔者实际生成的尖牙数量：3 格内
-// 13 颗（5+8 环），否则 16 颗，且全部在 20 tick 内结算完毕。
+// 13 颗（5+8 环），否则 16 颗，且全部在完整生命周期（warmup + 22 tick 激活）
+// 内结算移除。
 func TestF46AIEvokerFangSpawnLayoutCounts(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -305,7 +306,12 @@ func TestF46AIEvokerFangSpawnLayoutCounts(t *testing.T) {
 		if got := f46AIEvokerFangCount(instance); got != tc.want {
 			t.Fatalf("%s: 尖牙数量 = %d, want %d", tc.name, got, tc.want)
 		}
-		for i := 0; i < 20; i++ {
+		// 避免测试期间唤魔者再次施放产生新一波尖牙；等待最晚 delay=15
+		// 的尖牙完成 warmup + 22 tick 激活生命周期（共 38 tick）。
+		instance.entityMu.Lock()
+		evoker.ShootCooldown = 100000
+		instance.entityMu.Unlock()
+		for i := 0; i < 40; i++ {
 			instance.tick()
 		}
 		if got := f46AIEvokerFangCount(instance); got != 0 {

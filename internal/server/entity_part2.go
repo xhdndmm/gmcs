@@ -3081,11 +3081,16 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	s.entityMu.Lock()
 	if s.dragon != nil && s.dragon.ID == targetID {
 		dragon := s.dragon
+		part, hit := dragonAttackPart(player, dragon)
 		s.entityMu.Unlock()
-		if dragon.Dim != player.dimensionID() || math.Hypot(px-dragon.X, pz-dragon.Z) > 8 || math.Abs(py-dragon.Y) > 8 {
+		if dragon.Dim != player.dimensionID() || !hit {
 			return
 		}
-		s.damageDragon(player, dragon, playerMeleeDamage(player))
+		damage := dragonPartDamage(part, playerMeleeDamage(player))
+		if damage <= 0 {
+			return
+		}
+		s.damageDragon(player, dragon, damage)
 		return
 	}
 	m := s.mobs[targetID]
@@ -3203,6 +3208,9 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 		}
 	}
 	m.HurtCooldown = mobHurtCooldownTicks
+	if m.Kind == mobVillager {
+		m.VillagerSleeping = false
+	}
 	// 横扫判定必须使用主目标受击（击退前）的位置。
 	centerX, centerY, centerZ := m.X, m.Y, m.Z
 	var packets [][]byte
@@ -3214,9 +3222,9 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	// Wither 半血后的护甲阶段按倍率减伤。
 	damage *= mobDamageMultiplier(m)
 	m.Health -= damage
-	// 玩家攻击村民时写入简化 gossip；下一次 tickMobs 检查村庄条件。
-	if m.Kind == mobVillager && m.Health > 0 {
-		s.recordVillagerGossipLocked(m, player.name)
+	// 玩家攻击村民时写入 MINOR_NEGATIVE gossip；下一次 tickMobs 检查村庄条件。
+	if m.Kind == mobVillager {
+		s.recordVillagerHurtGossipLocked(m, playerGossipKey(player), player.name)
 	}
 	// 狼的生命值随伤害变化，玩家近战路径同样立即同步；原版客户端据此
 	// 更新生命条与尾巴角度。
@@ -3315,6 +3323,9 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 		}
 	}
 	if died {
+		if kind == mobVillager {
+			s.recordVillagerMurderGossipLocked(m, playerGossipKey(player), player.name)
+		}
 		m.Health = 0
 		m.Dead = true
 		m.DeadTicks = 0

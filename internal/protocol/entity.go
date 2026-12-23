@@ -207,6 +207,9 @@ func EncodeEntityDestroy(ids []int32) []byte {
 // 索引（0，Byte）：bit0 着火、bit1 潜行、bit3 疾跑、bit5 隐身、bit6 发光。
 const EntityMetadataSharedFlagsIndex = 0
 
+// EntityMetadataDragonPhaseIndex 是原版 EnderDragon.DATA_PHASE 的实体元数据索引。
+const EntityMetadataDragonPhaseIndex = 16
+
 // EntityMetadataLivingFlagsIndex 是 LivingEntity.DATA_LIVING_ENTITY_FLAGS 的
 // 元数据索引（8，Byte）：bit0 主手使用中、bit1 副手使用中。
 const EntityMetadataLivingFlagsIndex = 8

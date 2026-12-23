@@ -61,6 +61,7 @@ SUITES: dict[str, dict[str, object]] = {
                     "phantom",
                     "merchant",
                     "villager",
+                    "gossip",
                     "vehicle",
                     "leash",
                     "nametag",
@@ -96,6 +97,7 @@ SUITES: dict[str, dict[str, object]] = {
                 "gameplay",
                 (
                     "adventure",
+                    "anticheat",
                     "advancement",
                     "anvil",
                     "beds",
@@ -263,6 +265,8 @@ SUITES: dict[str, dict[str, object]] = {
                 "structures",
                 (
                     "structure",
+                    "processor",
+                    "heightmap",
                     "family",
                     "jigsaw",
                     "beardifier",

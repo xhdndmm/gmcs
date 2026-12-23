@@ -911,6 +911,10 @@ func parseOreConfiguration(raw json.RawMessage) (*oreConfiguration, error) {
 }
 
 func parseFeatureSurfaceBlock(raw json.RawMessage) (SurfaceBlock, error) {
+	var name string
+	if err := json.Unmarshal(raw, &name); err == nil {
+		return SurfaceBlock{Name: qualify(name)}, nil
+	}
 	var block SurfaceBlock
 	if err := json.Unmarshal(raw, &block); err != nil {
 		return SurfaceBlock{}, err

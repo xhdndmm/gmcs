@@ -974,6 +974,14 @@ type mob struct {
 	Yaw, Pitch float32
 	// HeadYaw 是最近一次发送给客户端的头部朝向（用于控制 Rotate Head 频率）。
 	HeadYaw float32
+	// MotionX/Y/Z 是 NBT Motion 速度（格/tick）；默认由 AI 驱动，NBT 显式
+	// 设置时保留供物理/命令读取。
+	MotionX, MotionY, MotionZ float64
+	// MobPassengers 是模板 NBT Passengers 生成的非玩家乘客（如蜘蛛骑士）。
+	MobPassengers []*mob
+	// PassengerParentID 非 0 表示该生物已作为父实体的递归 Passengers 子项，
+	// 持久化时只跟随父记录保存，避免根列表重复保存/重载。
+	PassengerParentID int32
 
 	Health float32
 	// ArrowCount 是插在生物身上的箭矢数量（原版 LivingEntity.DATA_ARROW_COUNT_ID，
@@ -1573,12 +1581,25 @@ type mob struct {
 	// 重复广播。由 entityMu 保护。
 	VillagerProfessionSynced uint8
 	VillagerLevelSynced      int32
-	// VillagerGossipName/Reputation/Ticks 是简化 gossip：只保存最近一次
-	// 攻击者的名字/类型名与负面声望，Ticks 归零后清空。原版维护最多
-	// MAX_GOSSIP_TOPICS 个条目并每天衰减；gmcs 用单槽近似（见 ai_village.go）。
+	// Gossips 是多目标 gossip 容器（见 villager_gossip.go）：按玩家/生物
+	// UUID 保存 5 类声望强度，随受击/击杀目击/治愈/交易写入，每天衰减并
+	// 在村民相遇时传播。不持久化。
+	Gossips                gossipContainer
+	LastGossipDecayTime    int64
+	LastVillagerGossipTime int64
+	// VillagerGossipName/Reputation/Ticks 是旧版单槽摘要字段，由 Gossips
+	// 同步维护，保留给既有测试与可观察状态。
 	VillagerGossipName       string
 	VillagerGossipReputation int
 	VillagerGossipTicks      int
+	// VillagerSleeping 表示村民已在休息日程到达床并处于睡眠姿态；睡眠中的
+	// 村民不与其他村民传播 gossip。TradeQuietTicks 是交易后的传播静默窗口。
+	VillagerSleeping bool
+	TradeQuietTicks  int
+	// CureStarterKey/Name 是用金苹果开始治愈的玩家身份；治愈完成后用于
+	// 写入 MAJOR_POSITIVE(20)/MINOR_POSITIVE(25) gossip。
+	CureStarterKey  string
+	CureStarterName string
 	// VillageGolemSpawnPending 表示村民受击后需要在下一次 tick 重新检查
 	// 村庄铁傀儡生成条件。VillageGolemCooldown 防止连续受击反复生成。
 	VillageGolemSpawnPending bool
@@ -3405,6 +3426,8 @@ func (s *Server) tickMobs(players []*session) {
 				cures = append(cures, pendingZombieVillagerCure{
 					dim: m.Dim, x: m.X, y: m.Y, z: m.Z, baby: m.Baby,
 					trades: m.TradeOffers, tradeXP: m.TradeXP, tradeLevel: m.TradeLevel,
+					starterKey: m.CureStarterKey, starterName: m.CureStarterName,
+					gossips: m.Gossips.copy(),
 				})
 				continue
 			}
@@ -3679,6 +3702,36 @@ func (s *Server) tickMobs(players []*session) {
 		// 仍保留效果/燃烧等前面的基础结算，并由玩家靠近后恢复。
 		if nearestPlayer != nil && playerDistance > simulationDistance {
 			continue
+		}
+		// NBT Motion 与龙翼击退写入的通用速度：每 tick 推进并衰减；默认 0
+		// 时完全跳过，不影响现有 AI 位移。
+		if m.MotionX != 0 || m.MotionY != 0 || m.MotionZ != 0 {
+			if w := s.worldFor(m.Dim); w != nil {
+				nx, ny, nz := m.X+m.MotionX, m.Y+m.MotionY, m.Z+m.MotionZ
+				feet := w.BlockAtNoLoad(int(math.Floor(nx)), int(math.Floor(ny)), int(math.Floor(nz)))
+				head := w.BlockAtNoLoad(int(math.Floor(nx)), int(math.Floor(ny+1)), int(math.Floor(nz)))
+				if registry.BlockStateCollides(feet) || registry.BlockStateCollides(head) {
+					m.MotionX, m.MotionZ = 0, 0
+					if m.MotionY < 0 {
+						m.MotionY = 0
+					}
+				} else {
+					m.X, m.Y, m.Z = nx, ny, nz
+					moves = append(moves, pendingMove{id: m.ID, dim: m.Dim, x: m.X, y: m.Y, z: m.Z, yaw: m.Yaw, pitch: m.Pitch})
+				}
+				m.MotionX *= 0.98
+				m.MotionY *= 0.98
+				m.MotionZ *= 0.98
+				if math.Abs(m.MotionX) < 1e-4 {
+					m.MotionX = 0
+				}
+				if math.Abs(m.MotionY) < 1e-4 {
+					m.MotionY = 0
+				}
+				if math.Abs(m.MotionZ) < 1e-4 {
+					m.MotionZ = 0
+				}
+			}
 		}
 		// 保留上一 tick 仍有效的玩家目标；攻击者/主人保护目标在下面覆盖。
 		if retained != nil && retainedDistance <= stats.followRange {

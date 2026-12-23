@@ -8,7 +8,6 @@ import (
 	"math"
 
 	"gmcs/internal/protocol"
-	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
 
@@ -47,6 +46,13 @@ type dragonEntity struct {
 	Health  float32
 	Angle   float64
 	Dead    bool
+	// DeathTicks 是 200 tick 死亡动画进度；DeathXPAwarded 记录已发放经验，
+	// DeathFirstKill 决定首次击杀 12000 与后续 500 经验。
+	DeathTicks     int
+	DeathXPAwarded int32
+	DeathFirstKill bool
+	DeathFinished  bool
+	DeathXP        int32
 	// OrbitTicks 是距离下一次栖息阶段的盘旋 tick；PerchTicks 是剩余栖息 tick。
 	OrbitTicks int
 	PerchTicks int
@@ -59,13 +65,64 @@ type dragonEntity struct {
 	// PerchY 是栖息阶段的世界 Y，出生时由末地中心地形/出口传送门高度
 	// 计算（见 dragonPerchY）；手工构造的实体为 0 时回退旧近似值。
 	PerchY float64
-	// DiveTicks/DiveCooldown/DivePlayer 是简化的俯冲攻击阶段。
+	// Phase 是显式阶段状态机（与旧 tick 计数字段同步）。
+	Phase dragonPhase
+	// TargetPlayer 是当前追踪的最近末地玩家。
+	TargetPlayer *session
+	// DiveTicks/DiveCooldown/DivePlayer 是俯冲攻击阶段（CHARGING_PLAYER）。
 	DiveTicks    int
 	DiveCooldown int
 	DivePlayer   *session
 	DiveX        float64
 	DiveY        float64
 	DiveZ        float64
+	// StrafePlayer/StrafeTicks/StrafeCooldown/StrafeFireballTicks/StrafeAngle
+	// 保留给旧调用方；原版阶段状态见下方 Phase* 字段。
+	StrafePlayer        *session
+	StrafeTicks         int
+	StrafeCooldown      int
+	StrafeFireballTicks int
+	StrafeAngle         float64
+	// —— 原版 EnderDragon 阶段/飞行状态（对照 1.21.11 反编译） ——
+	VelocityX, VelocityY, VelocityZ float64
+	YawA                            float32
+	HeadYaw                         float32
+	FlightHistory                   [dragonHistoryLength]float64
+	FlightHistoryX                  [dragonHistoryLength]float64
+	FlightHistoryZ                  [dragonHistoryLength]float64
+	FlightHistoryIndex              int
+	FlightHistoryInit               bool
+	FlightHistoryPosInit            bool
+	PhaseTarget                     dragonPathPoint
+	PhaseTargetValid                bool
+	LeftTargets                     [16]dragonPhaseTarget
+	Path                            dragonPathState
+	StrafeAttackTarget              *session
+	StrafeClockwise                 bool
+	StrafeFireballCharge            int
+	ChargeTarget                    dragonPathPoint
+	ChargeTargetValid               bool
+	TimeSinceCharge                 int
+	FlameTicks                      int
+	FlameCount                      int
+	FlameCloudID                    int32
+	ScanningTime                    int
+	AttackingTicks                  int
+	FirstTakeoffTick                bool
+	SittingDamage                   float32
+	Sensed                          map[*session]bool
+	PhaseTicks                      int
+	// Parts 是头/颈/身体/双翼/尾巴的独立世界坐标碰撞部位。
+	Parts dragonPartsState
+	// HurtTime 是受击后 10 tick 的碰撞攻击抑制计时。
+	HurtTime int
+	// Blocked 表示头/颈/身体撞到 dragon_immune 等不可破坏方块。
+	Blocked bool
+	// Pitch 是同步给客户端的身体俯仰角；SentHeadYaw/SentPhase 用于去重同步。
+	Pitch       float32
+	SentHeadYaw float32
+	SentPhase   dragonPhase
+	// HurtTime 之外的 damage cooldown 由 LivingEntity 伤害路径处理。
 	// FireballCooldown 是下一次末影龙火球的剩余 tick。
 	FireballCooldown int
 	// Fireballs 是仍在飞行、尚未结算的龙火球跟踪项；BreathClouds 是火球
@@ -75,6 +132,9 @@ type dragonEntity struct {
 	BreathClouds []*dragonBreathCloud
 	// Brain 是独立于 mob 结构的末影龙 Brain 适配器状态（活动与路径点）。
 	Brain dragonBrainState
+	// Nodes 是 24 节点路径图坐标缓存（由末地高度图生成，见 dragon_nodes.go）。
+	Nodes      [dragonNodeCount]dragonNode
+	NodesReady bool
 }
 
 const (
@@ -138,7 +198,7 @@ func (s *Server) tickDragon(players []*session) {
 			ID: s.entityIDs.Add(1), UUID: newEntityUUID(), Dim: world.DimensionEnd,
 			X: 0, Y: dragonOrbitBaseY, Z: 0, Health: dragonMaxHealth,
 			PerchY: dragonPerchY(s.worldFor(world.DimensionEnd)),
-			Brain:  dragonBrainState{Activity: dragonActivityOrbit},
+			Brain:  dragonBrainState{Activity: dragonActivityOrbit, Clockwise: true},
 		}
 		s.dragon = dragon
 		s.spawnDragonCrystalsLocked()
@@ -147,129 +207,39 @@ func (s *Server) tickDragon(players []*session) {
 	}
 	dragon := s.dragon
 	if dragon.Dead {
+		// 死亡动画（200 tick）完成后继续逐阶段构建出口传送门/龙蛋/折跃门；
+		// 全部完成后保持 Dead 实体占位，防止 tick 重新生成新龙。
+		if dragon.DeathFinished && s.dragonPortalStage == 0 {
+			s.entityMu.Unlock()
+			return
+		}
+		actions := s.tickDragonDeathLocked(dragon, players)
+		x, y, z, id := dragon.X, dragon.Y, dragon.Z, dragon.ID
 		s.entityMu.Unlock()
+		s.broadcastDragonDeathActions(actions, x, y, z, id, players)
 		return
 	}
 	// 水晶治疗：每 10 tick 由每颗存活且相连的末地水晶恢复 1 点生命（见
 	// tickDragonHealLocked）。
 	s.tickDragonHealLocked(dragon)
 
-	breath := false
-	diveHit := false
-	fireball := false
-	var fireballX, fireballY, fireballZ float64
-	var divePlayer *session
-	if dragon.PerchTicks > 0 {
-		dragon.setBrainActivity(dragonActivityPerch)
-		dragon.PerchTicks--
-		dragon.X, dragon.Y, dragon.Z = 0, dragonPerchAltitude(dragon), 0
-		dragon.Yaw = 0
-		dragon.BreathTicks++
-		if dragon.BreathTicks >= dragonBreathInterval {
-			dragon.BreathTicks = 0
-			breath = true
-		}
-		if dragon.PerchTicks == 0 {
-			// 栖息结束进入起飞阶段：原版先向上爬升，再恢复盘旋。
-			dragon.TakeoffTicks = dragonTakeoffTicks
-			dragon.BreathTicks = 0
-			dragon.OrbitTicks = 0
-			dragon.setBrainActivity(dragonActivityTakeoff)
-		}
-	} else if dragon.TakeoffTicks > 0 {
-		// 起飞：从栖息高度线性爬升到环绕基准高度，期间不喷吐龙息、
-		// 不俯冲、不发射火球（原版 DragonPhase.TAKEOFF）。
-		dragon.setBrainActivity(dragonActivityTakeoff)
-		dragon.TakeoffTicks--
-		perchY := dragonPerchAltitude(dragon)
-		progress := float64(dragonTakeoffTicks-dragon.TakeoffTicks) / float64(dragonTakeoffTicks)
-		dragon.X, dragon.Z = 0, 0
-		dragon.Y = perchY + (dragonOrbitBaseY-perchY)*progress
-		dragon.Yaw = 0
-		if dragon.TakeoffTicks == 0 {
-			dragon.OrbitTicks = 0
-			dragon.setBrainActivity(dragonActivityOrbit)
-		}
-	} else if dragon.DiveTicks > 0 {
-		// 俯冲：直线逼近目标玩家，接近后造成一次撞击伤害，再回到环绕。
-		dragon.setBrainActivity(dragonActivityDive)
-		dragon.DiveTicks--
-		dx, dy, dz := dragon.DiveX-dragon.X, dragon.DiveY-dragon.Y, dragon.DiveZ-dragon.Z
-		distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
-		if distance > 1e-3 {
-			step := math.Min(0.9, distance)
-			dragon.X += dx / distance * step
-			dragon.Y += dy / distance * step
-			dragon.Z += dz / distance * step
-			dragon.Yaw = float32(math.Atan2(-dx, dz) * 180 / math.Pi)
-		}
-		if distance <= 2.5 && dragon.DivePlayer != nil && !dragon.DivePlayer.isDead() {
-			divePlayer = dragon.DivePlayer
-			diveHit = true
-			dragon.DiveTicks = 0
-			dragon.DiveCooldown = 200
-			dragon.OrbitTicks = 0
-			dragon.setBrainActivity(dragonActivityOrbit)
-		} else if dragon.DiveTicks == 0 {
-			dragon.DiveCooldown = 200
-			dragon.OrbitTicks = 0
-			dragon.setBrainActivity(dragonActivityOrbit)
-		}
-	} else {
-		dragon.setBrainActivity(dragonActivityOrbit)
-		dragon.OrbitTicks++
-		if dragon.OrbitTicks >= dragonPerchInterval {
-			dragon.PerchTicks = dragonPerchTicks
-			dragon.BreathTicks = 0
-			dragon.X, dragon.Y, dragon.Z = 0, dragonPerchAltitude(dragon), 0
-			dragon.Yaw = 0
-			dragon.setBrainActivity(dragonActivityPerch)
-		} else {
-			// 沿固定环形路径点循环盘旋（原版路径点 AI 的独立适配器版本）：
-			// 朝当前路径点移动，到达后切换到下一个路径点；Y 随路径点高度变化。
-			dragon.advanceOrbitWaypoint()
-			if dragon.DiveCooldown > 0 {
-				dragon.DiveCooldown--
-			}
-			if dragon.DiveCooldown == 0 && dragon.OrbitTicks%120 == 0 {
-				for _, player := range players {
-					if !player.isJoined() || player.dimensionID() != world.DimensionEnd || player.isDead() {
-						continue
-					}
-					px, py, pz, _, _ := player.playerPosition()
-					if math.Hypot(px-dragon.X, pz-dragon.Z) > 80 {
-						continue
-					}
-					dragon.DivePlayer = player
-					dragon.DiveX, dragon.DiveY, dragon.DiveZ = px, py, pz
-					dragon.DiveTicks = 45
-					dragon.setBrainActivity(dragonActivityDive)
-					break
-				}
-			}
-			// 环绕阶段周期性向末地玩家发射龙火球；这是原版 EnderDragon
-			// 火球攻击的可玩近似，命中后走现有爆炸投射物结算。
-			if dragon.FireballCooldown > 0 {
-				dragon.FireballCooldown--
-			}
-			if dragon.FireballCooldown == 0 && dragon.DiveTicks == 0 {
-				for _, player := range players {
-					if !player.isJoined() || player.dimensionID() != world.DimensionEnd || player.isDead() {
-						continue
-					}
-					px, py, pz, _, _ := player.playerPosition()
-					if math.Hypot(px-dragon.X, pz-dragon.Z) > 80 {
-						continue
-					}
-					fireball = true
-					fireballX, fireballY, fireballZ = px, py+1.0, pz
-					dragon.FireballCooldown = dragonFireballInterval
-					break
-				}
-			}
-		}
+	actions := s.tickDragonPhaseLocked(dragon, players)
+	if dragon.Phase != dragon.SentPhase {
+		dragon.SentPhase = dragon.Phase
+		actions.packets = append(actions.packets,
+			protocol.EncodeEntityMetadataVarInt(dragon.ID, protocol.EntityMetadataDragonPhaseIndex, int32(dragon.Phase)))
 	}
+	if math.Abs(float64(dragon.HeadYaw-dragon.SentHeadYaw)) > 1e-3 {
+		dragon.SentHeadYaw = dragon.HeadYaw
+		actions.packets = append(actions.packets, protocol.EncodeEntityHeadRotation(dragon.ID, dragon.HeadYaw))
+	}
+	breath := actions.breath
+	diveHit := actions.diveHit
+	fireball := actions.fireball
+	fireballX, fireballY, fireballZ := actions.fireballTarget.X, actions.fireballTarget.Y, actions.fireballTarget.Z
+	divePlayer := actions.divePlayer
 	x, y, z, yaw := dragon.X, dragon.Y, dragon.Z, dragon.Yaw
+	pitch := dragon.Pitch
 	id := dragon.ID
 	// 每 5 tick 更新水晶光束目标；原版客户端根据 BeamTarget 绘制治疗光束。
 	// 目标取龙的眼睛高度（见 dragonBeamTarget），并按水晶位置分别广播，
@@ -289,8 +259,14 @@ func (s *Server) tickDragon(players []*session) {
 	if fireball {
 		s.spawnDragonFireball(id, x, y, z, fireballX, fireballY, fireballZ)
 	}
-	packet := protocol.EncodeEntityPositionSync(id, x, y, z, 0, 0, 0, yaw, 0, true)
+	packet := protocol.EncodeEntityPositionSync(id, x, y, z, 0, 0, 0, yaw, pitch, true)
 	s.broadcastToNearby(world.DimensionEnd, packet, x, z, players)
+	for _, blockPos := range actions.blockBreaks {
+		s.broadcastBlockUpdate(world.DimensionEnd, blockPos[0], blockPos[1], blockPos[2], int32(world.AirBlock))
+	}
+	for _, extraPacket := range actions.packets {
+		s.broadcastToNearby(world.DimensionEnd, extraPacket, x, z, players)
+	}
 	for _, beam := range beamBroadcasts {
 		s.broadcastToNearby(world.DimensionEnd, beam.packet, beam.x, beam.z, players)
 	}
@@ -336,6 +312,83 @@ func (s *Server) spawnDragonFireball(ownerID int32, x, y, z, targetX, targetY, t
 	}
 	s.entityMu.Unlock()
 	return arrow
+}
+
+// shouldRespawnDragonFightLocked 报告是否满足原版 4 颗末地水晶围绕出口
+// 传送门重生末影龙的条件。调用方持有 entityMu。
+func (s *Server) shouldRespawnDragonFightLocked() bool {
+	if !s.endExitPortalPresent() {
+		return false
+	}
+	if s.dragon != nil && !s.dragon.Dead {
+		return false
+	}
+	portalY := dragonPerchY(s.worldFor(world.DimensionEnd)) - dragonPerchHoverAboveExitPortal
+	count := 0
+	for _, crystal := range s.dragonCrystals {
+		if crystal == nil || crystal.Dead || crystal.Dim != world.DimensionEnd {
+			continue
+		}
+		dx, dz := crystal.X, crystal.Z
+		dy := crystal.Y - (portalY + 1)
+		if dx*dx+dz*dz <= 4*4 && math.Abs(dy) <= 4 {
+			count++
+		}
+	}
+	return count >= 4
+}
+
+// resetDragonFight 执行原版 EndDragonFight 重生流程：移除用于复活的 4 颗
+// 末地水晶，重新生成 10 根黑曜石柱顶端水晶并生成满血 HOLDING_PATTERN 龙。
+func (s *Server) resetDragonFight() {
+	s.entityMu.Lock()
+	if !s.shouldRespawnDragonFightLocked() {
+		s.entityMu.Unlock()
+		return
+	}
+	old := append([]*endCrystal(nil), s.dragonCrystals...)
+	for _, crystal := range old {
+		if crystal != nil {
+			crystal.Dead = true
+		}
+	}
+	s.dragonCrystals = nil
+	s.dragonPortalStage = 0
+	clearTargets := dragonCrystalBeamTargets(old)
+	s.dragon = &dragonEntity{
+		ID: s.entityIDs.Add(1), UUID: newEntityUUID(), Dim: world.DimensionEnd,
+		X: 0, Y: dragonOrbitBaseY, Z: 0, Health: dragonMaxHealth,
+		PerchY: dragonPerchY(s.worldFor(world.DimensionEnd)),
+		Brain:  dragonBrainState{Activity: dragonActivityOrbit, Clockwise: true},
+		Phase:  dragonPhaseHoldingPattern,
+	}
+	s.beginDragonPhaseLocked(s.dragon, dragonPhaseHoldingPattern)
+	s.spawnDragonCrystalsLocked()
+	dragon := s.dragon
+	x, y, z, id := dragon.X, dragon.Y, dragon.Z, dragon.ID
+	s.entityMu.Unlock()
+	players := s.playerSnapshot()
+	ids := make([]int32, 0, len(old))
+	for _, crystal := range old {
+		if crystal != nil {
+			ids = append(ids, crystal.ID)
+		}
+	}
+	if len(ids) > 0 {
+		s.broadcastToNearby(world.DimensionEnd, protocol.EncodeEntityDestroy(ids), x, z, players)
+	}
+	for _, beam := range dragonCrystalBeamBroadcasts(clearTargets, nil) {
+		s.broadcastToNearby(world.DimensionEnd, beam.packet, beam.x, beam.z, players)
+	}
+	s.broadcastToNearby(world.DimensionEnd, protocol.EncodeAddEntity(id, dragon.UUID, s.dragonTypeID, x, y, z, 0, 0, 0, dragon.Yaw, 0), x, z, players)
+	s.broadcastToNearby(world.DimensionEnd, protocol.EncodeEntityMetadataVarInt(id, protocol.EntityMetadataDragonPhaseIndex, int32(dragonPhaseHoldingPattern)), x, z, players)
+	for _, crystal := range s.dragonCrystals {
+		if crystal == nil || s.endCrystalTypeID == 0 {
+			continue
+		}
+		s.broadcastToNearby(world.DimensionEnd, protocol.EncodeAddEntity(crystal.ID, crystal.UUID, s.endCrystalTypeID,
+			crystal.X, crystal.Y, crystal.Z, 0, 0, 0, 0, 0), crystal.X, crystal.Z, players)
+	}
 }
 
 // endExitPortalPresent 报告已加载的末地世界中心是否存在出口传送门。
@@ -637,10 +690,32 @@ func (s *Server) damageDragon(player *session, dragon *dragonEntity, damage floa
 		return
 	}
 	dragon.Health -= damage
+	dragon.HurtTime = 10
+	// 原版 EnderDragon.hurtServer：栖息阶段累计受伤超过最大生命 25% 时
+	// 强制起飞（DragonPhase.TAKEOFF）。
+	wasSitting := isSittingDragonPhase(dragon.Phase)
+	if wasSitting {
+		dragon.SittingDamage += damage
+	}
 	died := dragon.Health <= 0
 	if died {
 		dragon.Health = 0
 		dragon.Dead = true
+		// 原版 EnderDragon.tickDeath：死亡动画 200 tick，首次击杀掉 12000 经验、
+		// 后续击杀 500；死亡动画结束后才发送 WIN_GAME 并逐阶段开启出口传送门。
+		dragon.DeathFirstKill = !s.endExitPortalPresent()
+		if dragon.DeathFirstKill {
+			dragon.DeathXP = 12000
+		} else {
+			dragon.DeathXP = 500
+		}
+		dragon.DeathTicks = 0
+		dragon.DeathXPAwarded = 0
+		dragon.DeathFinished = false
+		s.setDragonPhaseLocked(dragon, dragonPhaseDeath)
+	} else if wasSitting && dragon.SittingDamage > dragonSittingDamageShare*dragonMaxHealth {
+		dragon.SittingDamage = 0
+		s.setDragonPhaseLocked(dragon, dragonPhaseTakeoff)
 	}
 	x, y, z := dragon.X, dragon.Y, dragon.Z
 	id := dragon.ID
@@ -657,89 +732,37 @@ func (s *Server) damageDragon(player *session, dragon *dragonEntity, damage floa
 	if died {
 		// 原版 Player.awardKillScore 同样按受害者实体类型记录龙击杀。
 		s.awardPlayerStat(player, scoreboardStatKilled, "minecraft:ender_dragon", 1)
-		s.broadcastPacket(protocol.EncodeEntityEvent(id, protocol.EntityEventDeath))
-		s.broadcastPacket(protocol.EncodeEntityDestroy([]int32{id}))
+		// 立即清除水晶治疗光束；实体死亡事件、WIN_GAME、出口传送门与经验球
+		// 由 tickDragonDeathLocked 在 200 tick 死亡动画期间/结束时处理。
 		clearBeams := dragonCrystalBeamBroadcasts(clearTargets, nil)
 		players := s.playerSnapshot()
 		for _, beam := range clearBeams {
 			s.broadcastToNearby(world.DimensionEnd, beam.packet, beam.x, beam.z, players)
 		}
-		// 龙死亡后发送 WIN_GAME，客户端显示“结束/制作人员名单”。
-		s.broadcastToNearby(world.DimensionEnd, protocol.EncodeGameEvent(gameEventWinGame, 0), x, z, players)
-		s.spawnEndExitPortalAndGateways()
 	}
 }
 
 // endExitPortalRadius 是末地出口传送门平台外围半径的近似常量。
 const endExitPortalRadius = 3
 
-// spawnEndExitPortalAndGateways 在末影龙被击败后构建出口传送门、龙蛋
-// 与环绕主岛的折跃门。该函数幂等；由 damageDragon 在广播死亡后调用。
+// spawnEndExitPortalAndGateways 立即构建完整出口传送门、龙蛋（仅首次击败）
+// 与折跃门。正常死亡流程会经 tickDragonDeathLocked 逐 tick 调用同样四个
+// 阶段；本函数保留给直接构造/测试与幂等恢复使用。
 func (s *Server) spawnEndExitPortalAndGateways() {
 	w := s.worldFor(world.DimensionEnd)
 	if w == nil {
 		return
 	}
-	portalState, ok := registry.BlockStateIDs["minecraft:end_portal"]
-	if !ok {
+	if s.endExitPortalPresent() {
 		return
 	}
-	bedrock := world.BedrockBlock
-	air := world.AirBlock
 	centerY, ok := endExitPortalY(w)
 	if !ok {
 		centerY = endExitPortalYFallback
 	}
-	// 3×3 末地传送门，外圈 5×5 黑曜石平台；中心 Y 取已存在的出口传送门
-	// 或中心列地形表面上方一格，不再固定 64。
-	for dx := -2; dx <= 2; dx++ {
-		for dz := -2; dz <= 2; dz++ {
-			x, z := dx, dz
-			if w.SetBlock(x, centerY-1, z, bedrock) {
-				s.broadcastBlockUpdate(world.DimensionEnd, x, centerY-1, z, int32(bedrock))
-			}
-			state := air
-			if dx >= -1 && dx <= 1 && dz >= -1 && dz <= 1 {
-				state = portalState
-			}
-			if w.SetBlock(x, centerY, z, state) {
-				s.broadcastBlockUpdate(world.DimensionEnd, x, centerY, z, int32(state))
-			}
-			for dy := 1; dy <= 3; dy++ {
-				if w.SetBlock(x, centerY+dy, z, air) {
-					s.broadcastBlockUpdate(world.DimensionEnd, x, centerY+dy, z, int32(air))
-				}
-			}
-		}
-	}
-	eggState, hasEgg := registry.BlockStateIDs["minecraft:dragon_egg"]
-	if hasEgg && w.SetBlock(0, centerY+1, 0, eggState) {
-		s.broadcastBlockUpdate(world.DimensionEnd, 0, centerY+1, 0, int32(eggState))
-	}
-
-	// 20 个折跃门：目标指向主岛外的固定外岛落点，避免再次回到中心。
-	gatewayState, hasGateway := registry.BlockStateIDs["minecraft:end_gateway"]
-	if !hasGateway {
-		return
-	}
-	gatewayTypeID, hasGatewayType := registry.StaticEntryID("minecraft:block_entity_type", "minecraft:end_gateway")
-	for i := 0; i < 20; i++ {
-		angle := 2 * math.Pi * float64(i) / 20
-		gx := int(math.Round(math.Cos(angle) * 96))
-		gz := int(math.Round(math.Sin(angle) * 96))
-		gy := w.SurfaceY(gx, gz) + 2
-		if gy < 64 {
-			gy = 64
-		}
-		if w.SetBlock(gx, gy, gz, gatewayState) {
-			s.broadcastBlockUpdate(world.DimensionEnd, gx, gy, gz, int32(gatewayState))
-		}
-		if hasGatewayType {
-			_ = w.SetBlockEntity(gx, gy, gz, world.BlockEntity{
-				TypeID:       gatewayTypeID,
-				GatewayExit:  [3]int{gx * 4, gy, gz * 4},
-				GatewayExact: false,
-			})
+	for stage := dragonDeathPortalStageBase; stage <= dragonDeathPortalStageGates; stage++ {
+		for _, update := range buildDragonExitPortalStage(w, stage, centerY, true) {
+			s.broadcastBlockUpdate(world.DimensionEnd, update.x, update.y, update.z, int32(update.state))
 		}
 	}
 }

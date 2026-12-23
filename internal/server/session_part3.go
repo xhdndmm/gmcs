@@ -463,6 +463,9 @@ func (s *session) playReadLoop() {
 				slog.Debug("malformed interact packet", "name", s.name, "error", err)
 				continue
 			}
+			if !s.actionBudget.allow(time.Now(), actionRate, actionBurst) {
+				continue // 交互/攻击包洪泛：静默丢弃
+			}
 			if details.Action == protocol.InteractActionAttack {
 				s.server.handleAttack(s, details.TargetID)
 			} else {
@@ -525,6 +528,9 @@ func (s *session) playReadLoop() {
 		case protocol.PlayServerboundPacketIDPlayerRotation:
 			yaw, pitch, onGround, err := protocol.ParsePlayerRotation(packet)
 			if err != nil {
+				continue
+			}
+			if s.teleportAwaitingConfirmation() {
 				continue
 			}
 			if !s.moveBudget.allow(time.Now(), moveRate, moveBurst) {
