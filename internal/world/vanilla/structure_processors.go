@@ -56,6 +56,7 @@ type processorRule struct {
 type encodedProcessor struct {
 	Type      string          `json:"processor_type"`
 	Integrity float32         `json:"integrity"`
+	Mossiness float32         `json:"mossiness"`
 	Rottable  json.RawMessage `json:"rottable_blocks"`
 	Value     json.RawMessage `json:"value"`
 	Blocks    json.RawMessage `json:"blocks"`
@@ -95,6 +96,55 @@ type encodedProcessorList struct {
 	Processors []encodedProcessor `json:"processors"`
 }
 
+// appendTemplatePaletteState 把 SurfaceBlock 复用或追加到模板调色板。
+func appendTemplatePaletteState(template *structureTemplate, state SurfaceBlock) int {
+	for i, existing := range template.Palette {
+		if existing.Equal(state) {
+			return i
+		}
+	}
+	template.Palette = append(template.Palette, state)
+	return len(template.Palette) - 1
+}
+
+// agedBlockState 实现 BlockAgeProcessor 对石砖系列的裂纹/苔藓化近似：保留
+// facing/half/shape/type 等属性，并在 mossiness 概率下优先苔藓化。
+func agedBlockState(state SurfaceBlock, mossiness float32, random *legacyRandom) (SurfaceBlock, bool) {
+	mossy := random.nextFloat() < mossiness
+	cracked := random.nextFloat() < 0.5
+	var name string
+	switch state.Name {
+	case "minecraft:stone_bricks":
+		if mossy {
+			name = "minecraft:mossy_stone_bricks"
+		} else if cracked {
+			name = "minecraft:cracked_stone_bricks"
+		}
+	case "minecraft:stone_brick_stairs":
+		if mossy {
+			name = "minecraft:mossy_stone_brick_stairs"
+		}
+	case "minecraft:stone_brick_slab":
+		if mossy {
+			name = "minecraft:mossy_stone_brick_slab"
+		}
+	case "minecraft:stone_brick_wall":
+		if mossy {
+			name = "minecraft:mossy_stone_brick_wall"
+		}
+	case "minecraft:chiseled_stone_bricks":
+		if cracked {
+			name = "minecraft:cracked_stone_bricks"
+		}
+	default:
+		return SurfaceBlock{}, false
+	}
+	if name == "" {
+		return SurfaceBlock{}, false
+	}
+	return SurfaceBlock{Name: name, Properties: cloneStringMap(state.Properties)}, true
+}
+
 // applyProcessorList 对模板做一份副本并应用 processor_list。
 // 支持 block_rot / protected_blocks / block_ignore / rule / capped(rule)。
 func (r *structureRuntime) applyProcessorList(template *structureTemplate, name string, random *legacyRandom) *structureTemplate {
@@ -107,7 +157,12 @@ func (r *structureRuntime) applyProcessorList(template *structureTemplate, name 
 	}
 	var encoded encodedProcessorList
 	if err := json.Unmarshal(raw, &encoded); err != nil {
-		return template
+		// 原版 StructureProcessorType.DIRECT_CODEC 也接受裸数组形式。
+		var bare []encodedProcessor
+		if bareErr := json.Unmarshal(raw, &bare); bareErr != nil {
+			return template
+		}
+		encoded.Processors = bare
 	}
 	clone := &structureTemplate{
 		Size:            template.Size,
@@ -116,6 +171,7 @@ func (r *structureRuntime) applyProcessorList(template *structureTemplate, name 
 		Entities:        append([]nbtCompound(nil), template.Entities...),
 		rules:           append([]processorRule(nil), template.rules...),
 		protectedBlocks: append([]map[string]struct{}(nil), template.protectedBlocks...),
+		lavaSubmerged:   template.lavaSubmerged,
 	}
 	for _, processor := range encoded.Processors {
 		switch qualify(processor.Type) {
@@ -161,6 +217,46 @@ func (r *structureRuntime) applyProcessorList(template *structureTemplate, name 
 					clone.Blocks[i].State = -1
 				}
 			}
+		case "minecraft:block_age":
+			for i := range clone.Blocks {
+				if clone.Blocks[i].State < 0 || clone.Blocks[i].State >= len(clone.Palette) {
+					continue
+				}
+				next, ok := agedBlockState(clone.Palette[clone.Blocks[i].State], processor.Mossiness, random)
+				if !ok {
+					continue
+				}
+				clone.Blocks[i].State = appendTemplatePaletteState(clone, next)
+			}
+		case "minecraft:blackstone_replace":
+			applyRuinedPortalBlackstone(clone)
+		case "minecraft:jigsaw_replacement":
+			for i := range clone.Blocks {
+				if clone.Blocks[i].State < 0 || clone.Blocks[i].State >= len(clone.Palette) ||
+					clone.Palette[clone.Blocks[i].State].Name != "minecraft:jigsaw" {
+					continue
+				}
+				final, ok := nbtStringValue(clone.Blocks[i].NBT["final_state"])
+				if !ok {
+					continue
+				}
+				parsed, err := parseSimpleBlockState(final)
+				if err != nil {
+					if parsed.Name == "minecraft:structure_void" {
+						clone.Blocks[i].State = -1
+					}
+					continue
+				}
+				if parsed.Name == "minecraft:structure_void" {
+					clone.Blocks[i].State = -1
+					continue
+				}
+				clone.Blocks[i].State = appendTemplatePaletteState(clone, parsed)
+			}
+		case "minecraft:lava_submerged_block":
+			clone.lavaSubmerged = true
+		case "minecraft:nop", "minecraft:gravity":
+			// gravity 的地形吸附在放置阶段由 projection/高度图处理；nop 无操作。
 		case "minecraft:rule":
 			clone.rules = append(clone.rules, parseProcessorRules(processor.Rules, 0)...)
 		case "minecraft:capped":

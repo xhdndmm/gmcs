@@ -189,3 +189,77 @@ func TestRuleBlockEntityModifierPlacementIntegration(t *testing.T) {
 		t.Fatal("capped limit=1 不应改写第二个方块/生成方块实体")
 	}
 }
+
+func TestStructureProcessorExtraTypesAndBareArray(t *testing.T) {
+	t.Run("bare_array_rule", func(t *testing.T) {
+		list := `[{"processor_type":"minecraft:rule","rules":[` +
+			`{"input_predicate":{"predicate_type":"minecraft:always_true"},` +
+			`"location_predicate":{"predicate_type":"minecraft:always_true"},` +
+			`"output_state":"minecraft:emerald_block"}]}]`
+		processed := coverageProcessorRuntime(t, list).
+			applyProcessorList(coverageProcessorTemplate(), "minecraft:coverage", newLegacyRandom(1))
+		if len(processed.rules) != 1 || processed.rules[0].Output == nil ||
+			processed.rules[0].Output.Name != "minecraft:emerald_block" {
+			t.Fatalf("裸数组 processor_list 解析失败: %+v", processed.rules)
+		}
+	})
+	t.Run("block_age", func(t *testing.T) {
+		template := &structureTemplate{
+			Size:    [3]int{1, 1, 1},
+			Palette: []SurfaceBlock{{Name: "minecraft:stone_bricks"}},
+			Blocks:  []templateBlock{{Pos: [3]int{0, 0, 0}, State: 0}},
+		}
+		list := `{"processors":[{"processor_type":"minecraft:block_age","mossiness":1.0}]}`
+		processed := coverageProcessorRuntime(t, list).applyProcessorList(template, "minecraft:coverage", newLegacyRandom(1))
+		if got := coverageBlockNames(processed)[0]; got != "minecraft:mossy_stone_bricks" {
+			t.Fatalf("block_age mossiness=1 => %s, want minecraft:mossy_stone_bricks", got)
+		}
+	})
+	t.Run("blackstone_replace", func(t *testing.T) {
+		template := &structureTemplate{
+			Size:    [3]int{1, 1, 1},
+			Palette: []SurfaceBlock{{Name: "minecraft:stone_bricks"}},
+			Blocks:  []templateBlock{{Pos: [3]int{0, 0, 0}, State: 0}},
+		}
+		list := `{"processors":[{"processor_type":"minecraft:blackstone_replace"}]}`
+		processed := coverageProcessorRuntime(t, list).applyProcessorList(template, "minecraft:coverage", newLegacyRandom(1))
+		if got := coverageBlockNames(processed)[0]; got != "minecraft:polished_blackstone_bricks" {
+			t.Fatalf("blackstone_replace => %s", got)
+		}
+	})
+	t.Run("jigsaw_replacement", func(t *testing.T) {
+		template := &structureTemplate{
+			Size:    [3]int{1, 1, 1},
+			Palette: []SurfaceBlock{{Name: "minecraft:jigsaw"}},
+			Blocks:  []templateBlock{{Pos: [3]int{0, 0, 0}, State: 0, NBT: nbtCompound{"final_state": "minecraft:oak_planks"}}},
+		}
+		list := `{"processors":[{"processor_type":"minecraft:jigsaw_replacement"}]}`
+		processed := coverageProcessorRuntime(t, list).applyProcessorList(template, "minecraft:coverage", newLegacyRandom(1))
+		if got := coverageBlockNames(processed)[0]; got != "minecraft:oak_planks" {
+			t.Fatalf("jigsaw_replacement => %s", got)
+		}
+	})
+	t.Run("lava_submerged_block", func(t *testing.T) {
+		template := &structureTemplate{
+			Size:    [3]int{1, 1, 1},
+			Palette: []SurfaceBlock{{Name: "minecraft:stone"}},
+			Blocks:  []templateBlock{{Pos: [3]int{0, 0, 0}, State: 0}},
+		}
+		list := `{"processors":[{"processor_type":"minecraft:lava_submerged_block"}]}`
+		processed := coverageProcessorRuntime(t, list).applyProcessorList(template, "minecraft:coverage", newLegacyRandom(1))
+		world := staticTemplateWorld{[3]int{0, 0, 0}: {Name: "minecraft:lava"}}
+		chunk := NewGeneratedChunk(0, 0, -64, 384)
+		defer chunk.Release()
+		placeTemplateWithWorld(chunk, world, processed, 0, 0, 0, rotateNone, false, newLegacyRandom(1))
+		if got := chunk.BlockAt(0, 0, 0).Name; got != "minecraft:obsidian" {
+			t.Fatalf("lava_submerged_block => %s, want minecraft:obsidian", got)
+		}
+	})
+	t.Run("nop", func(t *testing.T) {
+		processed := coverageProcessorRuntime(t, `{"processors":[{"processor_type":"minecraft:nop"}]}`).
+			applyProcessorList(coverageProcessorTemplate(), "minecraft:coverage", newLegacyRandom(1))
+		if got := strings.Join(coverageBlockNames(processed), ","); got != "minecraft:stone,minecraft:dirt" {
+			t.Fatalf("nop 修改了模板: %s", got)
+		}
+	})
+}

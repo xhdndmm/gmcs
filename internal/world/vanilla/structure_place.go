@@ -119,6 +119,9 @@ func placeTemplateWithSettingsMirror(chunk *GeneratedChunk, world templateWorld,
 			// 原版 ProtectedBlockProcessor 返回 null：该模板方块整体跳过，
 			// 保留世界已有受保护方块，也不再运行后续 rule/NBT 修改器。
 			continue
+		} else if template.lavaSubmerged && existing.Name == "minecraft:lava" {
+			// LavaSubmergedBlockProcessor：目标位置世界方块为熔岩时改为黑曜石。
+			state = SurfaceBlock{Name: "minecraft:obsidian"}
 		}
 		if state.Name == "minecraft:jigsaw" {
 			// 原版设置中 JigsawReplacementProcessor 在元素 processor（如

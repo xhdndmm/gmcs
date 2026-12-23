@@ -24,6 +24,9 @@ type structureTemplate struct {
 	// protectedBlocks 是 protected_blocks 处理器的标签/方块集合；放置时若该
 	// 位置已存在的世界方块命中集合，则保留世界方块而不是覆盖模板方块。
 	protectedBlocks []map[string]struct{}
+	// lavaSubmerged 对应 lava_submerged_block 处理器：放置时若世界位置为
+	// 熔岩则改写为黑曜石。
+	lavaSubmerged bool
 }
 
 type templateBlock struct {
