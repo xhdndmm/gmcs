@@ -305,5 +305,8 @@ func writeVanillaPlayerExtras(worldDir string, record playerRecord) error {
 			return err
 		}
 	}
+	if err := writeVanillaPlayerDat(worldDir, record); err != nil {
+		return err
+	}
 	return nil
 }
