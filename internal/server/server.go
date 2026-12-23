@@ -402,6 +402,11 @@ type Server struct {
 	endCrystalTypeID     int32
 	dragon               *dragonEntity
 	dragonCrystals       []*endCrystal
+	// 龙死亡后出口传送门逐阶段构建状态（受 entityMu 保护）：
+	// 0=完成/空闲，1=基座，2=传送门核心，3=龙蛋，4=折跃门。
+	dragonPortalStage     int
+	dragonPortalFirstKill bool
+	dragonPortalCenterY   int
 
 	// 简单载具（船/矿车）：受 entityMu 保护。
 	vehicles       map[int32]*vehicle

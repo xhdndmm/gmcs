@@ -8,7 +8,6 @@ import (
 	"math"
 
 	"gmcs/internal/protocol"
-	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
 
@@ -47,6 +46,13 @@ type dragonEntity struct {
 	Health  float32
 	Angle   float64
 	Dead    bool
+	// DeathTicks 是 200 tick 死亡动画进度；DeathXPAwarded 记录已发放经验，
+	// DeathFirstKill 决定首次击杀 12000 与后续 500 经验。
+	DeathTicks     int
+	DeathXPAwarded int32
+	DeathFirstKill bool
+	DeathFinished  bool
+	DeathXP        int32
 	// OrbitTicks 是距离下一次栖息阶段的盘旋 tick；PerchTicks 是剩余栖息 tick。
 	OrbitTicks int
 	PerchTicks int
@@ -82,8 +88,11 @@ type dragonEntity struct {
 	YawA                            float32
 	HeadYaw                         float32
 	FlightHistory                   [dragonHistoryLength]float64
+	FlightHistoryX                  [dragonHistoryLength]float64
+	FlightHistoryZ                  [dragonHistoryLength]float64
 	FlightHistoryIndex              int
 	FlightHistoryInit               bool
+	FlightHistoryPosInit            bool
 	PhaseTarget                     dragonPathPoint
 	PhaseTargetValid                bool
 	LeftTargets                     [16]dragonPhaseTarget
@@ -198,7 +207,16 @@ func (s *Server) tickDragon(players []*session) {
 	}
 	dragon := s.dragon
 	if dragon.Dead {
+		// 死亡动画（200 tick）完成后继续逐阶段构建出口传送门/龙蛋/折跃门；
+		// 全部完成后保持 Dead 实体占位，防止 tick 重新生成新龙。
+		if dragon.DeathFinished && s.dragonPortalStage == 0 {
+			s.entityMu.Unlock()
+			return
+		}
+		actions := s.tickDragonDeathLocked(dragon, players)
+		x, y, z, id := dragon.X, dragon.Y, dragon.Z, dragon.ID
 		s.entityMu.Unlock()
+		s.broadcastDragonDeathActions(actions, x, y, z, id, players)
 		return
 	}
 	// 水晶治疗：每 10 tick 由每颗存活且相连的末地水晶恢复 1 点生命（见
@@ -335,6 +353,7 @@ func (s *Server) resetDragonFight() {
 		}
 	}
 	s.dragonCrystals = nil
+	s.dragonPortalStage = 0
 	clearTargets := dragonCrystalBeamTargets(old)
 	s.dragon = &dragonEntity{
 		ID: s.entityIDs.Add(1), UUID: newEntityUUID(), Dim: world.DimensionEnd,
@@ -682,6 +701,17 @@ func (s *Server) damageDragon(player *session, dragon *dragonEntity, damage floa
 	if died {
 		dragon.Health = 0
 		dragon.Dead = true
+		// 原版 EnderDragon.tickDeath：死亡动画 200 tick，首次击杀掉 12000 经验、
+		// 后续击杀 500；死亡动画结束后才发送 WIN_GAME 并逐阶段开启出口传送门。
+		dragon.DeathFirstKill = !s.endExitPortalPresent()
+		if dragon.DeathFirstKill {
+			dragon.DeathXP = 12000
+		} else {
+			dragon.DeathXP = 500
+		}
+		dragon.DeathTicks = 0
+		dragon.DeathXPAwarded = 0
+		dragon.DeathFinished = false
 		s.setDragonPhaseLocked(dragon, dragonPhaseDeath)
 	} else if wasSitting && dragon.SittingDamage > dragonSittingDamageShare*dragonMaxHealth {
 		dragon.SittingDamage = 0
@@ -702,89 +732,37 @@ func (s *Server) damageDragon(player *session, dragon *dragonEntity, damage floa
 	if died {
 		// 原版 Player.awardKillScore 同样按受害者实体类型记录龙击杀。
 		s.awardPlayerStat(player, scoreboardStatKilled, "minecraft:ender_dragon", 1)
-		s.broadcastPacket(protocol.EncodeEntityEvent(id, protocol.EntityEventDeath))
-		s.broadcastPacket(protocol.EncodeEntityDestroy([]int32{id}))
+		// 立即清除水晶治疗光束；实体死亡事件、WIN_GAME、出口传送门与经验球
+		// 由 tickDragonDeathLocked 在 200 tick 死亡动画期间/结束时处理。
 		clearBeams := dragonCrystalBeamBroadcasts(clearTargets, nil)
 		players := s.playerSnapshot()
 		for _, beam := range clearBeams {
 			s.broadcastToNearby(world.DimensionEnd, beam.packet, beam.x, beam.z, players)
 		}
-		// 龙死亡后发送 WIN_GAME，客户端显示“结束/制作人员名单”。
-		s.broadcastToNearby(world.DimensionEnd, protocol.EncodeGameEvent(gameEventWinGame, 0), x, z, players)
-		s.spawnEndExitPortalAndGateways()
 	}
 }
 
 // endExitPortalRadius 是末地出口传送门平台外围半径的近似常量。
 const endExitPortalRadius = 3
 
-// spawnEndExitPortalAndGateways 在末影龙被击败后构建出口传送门、龙蛋
-// 与环绕主岛的折跃门。该函数幂等；由 damageDragon 在广播死亡后调用。
+// spawnEndExitPortalAndGateways 立即构建完整出口传送门、龙蛋（仅首次击败）
+// 与折跃门。正常死亡流程会经 tickDragonDeathLocked 逐 tick 调用同样四个
+// 阶段；本函数保留给直接构造/测试与幂等恢复使用。
 func (s *Server) spawnEndExitPortalAndGateways() {
 	w := s.worldFor(world.DimensionEnd)
 	if w == nil {
 		return
 	}
-	portalState, ok := registry.BlockStateIDs["minecraft:end_portal"]
-	if !ok {
+	if s.endExitPortalPresent() {
 		return
 	}
-	bedrock := world.BedrockBlock
-	air := world.AirBlock
 	centerY, ok := endExitPortalY(w)
 	if !ok {
 		centerY = endExitPortalYFallback
 	}
-	// 3×3 末地传送门，外圈 5×5 黑曜石平台；中心 Y 取已存在的出口传送门
-	// 或中心列地形表面上方一格，不再固定 64。
-	for dx := -2; dx <= 2; dx++ {
-		for dz := -2; dz <= 2; dz++ {
-			x, z := dx, dz
-			if w.SetBlock(x, centerY-1, z, bedrock) {
-				s.broadcastBlockUpdate(world.DimensionEnd, x, centerY-1, z, int32(bedrock))
-			}
-			state := air
-			if dx >= -1 && dx <= 1 && dz >= -1 && dz <= 1 {
-				state = portalState
-			}
-			if w.SetBlock(x, centerY, z, state) {
-				s.broadcastBlockUpdate(world.DimensionEnd, x, centerY, z, int32(state))
-			}
-			for dy := 1; dy <= 3; dy++ {
-				if w.SetBlock(x, centerY+dy, z, air) {
-					s.broadcastBlockUpdate(world.DimensionEnd, x, centerY+dy, z, int32(air))
-				}
-			}
-		}
-	}
-	eggState, hasEgg := registry.BlockStateIDs["minecraft:dragon_egg"]
-	if hasEgg && w.SetBlock(0, centerY+1, 0, eggState) {
-		s.broadcastBlockUpdate(world.DimensionEnd, 0, centerY+1, 0, int32(eggState))
-	}
-
-	// 20 个折跃门：目标指向主岛外的固定外岛落点，避免再次回到中心。
-	gatewayState, hasGateway := registry.BlockStateIDs["minecraft:end_gateway"]
-	if !hasGateway {
-		return
-	}
-	gatewayTypeID, hasGatewayType := registry.StaticEntryID("minecraft:block_entity_type", "minecraft:end_gateway")
-	for i := 0; i < 20; i++ {
-		angle := 2 * math.Pi * float64(i) / 20
-		gx := int(math.Round(math.Cos(angle) * 96))
-		gz := int(math.Round(math.Sin(angle) * 96))
-		gy := w.SurfaceY(gx, gz) + 2
-		if gy < 64 {
-			gy = 64
-		}
-		if w.SetBlock(gx, gy, gz, gatewayState) {
-			s.broadcastBlockUpdate(world.DimensionEnd, gx, gy, gz, int32(gatewayState))
-		}
-		if hasGatewayType {
-			_ = w.SetBlockEntity(gx, gy, gz, world.BlockEntity{
-				TypeID:       gatewayTypeID,
-				GatewayExit:  [3]int{gx * 4, gy, gz * 4},
-				GatewayExact: false,
-			})
+	for stage := dragonDeathPortalStageBase; stage <= dragonDeathPortalStageGates; stage++ {
+		for _, update := range buildDragonExitPortalStage(w, stage, centerY, true) {
+			s.broadcastBlockUpdate(world.DimensionEnd, update.x, update.y, update.z, int32(update.state))
 		}
 	}
 }

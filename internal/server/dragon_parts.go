@@ -27,6 +27,7 @@ type dragonPartsState struct {
 	WingR dragonVec3
 	Tail1 dragonVec3
 	Tail2 dragonVec3
+	Tail3 dragonVec3
 }
 
 type dragonPartBox struct {
@@ -64,16 +65,110 @@ func (b dragonPartBox) intersectsMob(m *mob) bool {
 	if m == nil {
 		return false
 	}
+	// 非玩家实体使用服务端统一的 mobBox（0.6×1.95）。
 	return m.X+0.3 >= b.MinX && m.X-0.3 <= b.MaxX &&
-		m.Y+1.8 >= b.MinY && m.Y <= b.MaxY &&
+		m.Y+1.95 >= b.MinY && m.Y <= b.MaxY &&
 		m.Z+0.3 >= b.MinZ && m.Z-0.3 <= b.MaxZ
 }
 
-func (d *dragonEntity) dragonPartBoxes() [7]struct {
+// rayBoxIntersect 返回射线与 AABB 的进入距离 t（起点在盒内为 0）。
+func dragonRayBoxIntersect(ox, oy, oz, dx, dy, dz float64, b dragonPartBox) (float64, bool) {
+	tmin, tmax := 0.0, math.Inf(1)
+	axes := [3][5]float64{
+		{ox, dx, b.MinX, b.MaxX, 0},
+		{oy, dy, b.MinY, b.MaxY, 0},
+		{oz, dz, b.MinZ, b.MaxZ, 0},
+	}
+	for _, a := range axes {
+		o, d, minV, maxV := a[0], a[1], a[2], a[3]
+		if math.Abs(d) < 1e-9 {
+			if o < minV || o > maxV {
+				return 0, false
+			}
+			continue
+		}
+		t1 := (minV - o) / d
+		t2 := (maxV - o) / d
+		if t1 > t2 {
+			t1, t2 = t2, t1
+		}
+		if t1 > tmin {
+			tmin = t1
+		}
+		if t2 < tmax {
+			tmax = t2
+		}
+		if tmin > tmax {
+			return 0, false
+		}
+	}
+	return tmin, true
+}
+
+// dragonAttackPart 使用玩家眼睛位置与视线方向选择射线命中的最近部位；
+// 原版 EnderDragon.hurt 只对 head/neck 造成全额伤害，其它部位造成
+// amount/4 + min(amount,1)。返回部位名与是否命中。
+func dragonAttackPart(player *session, dragon *dragonEntity) (string, bool) {
+	if player == nil || dragon == nil {
+		return "", false
+	}
+	px, py, pz, yaw, pitch := player.playerPosition()
+	ey := py + playerEyeHeight
+	yawRad := float64(yaw) * math.Pi / 180
+	pitchRad := float64(pitch) * math.Pi / 180
+	dx := -math.Cos(pitchRad) * math.Sin(yawRad)
+	dy := -math.Sin(pitchRad)
+	dz := math.Cos(pitchRad) * math.Cos(yawRad)
+	reach := playerEntityInteractionRange(player)
+	bestT := reach + 1e-6
+	bestName := ""
+	for _, entry := range dragon.dragonPartBoxes() {
+		t, ok := dragonRayBoxIntersect(px, ey, pz, dx, dy, dz, entry.part)
+		if ok && t <= bestT {
+			bestT = t
+			bestName = entry.name
+		}
+	}
+	return bestName, bestName != ""
+}
+
+// dragonPartDamage 按原版 EnderDragon.hurt 对非头颈部位缩放伤害。
+func dragonPartDamage(part string, amount float32) float32 {
+	if part == "head" || part == "neck" {
+		return amount
+	}
+	damage := amount/4 + min32(amount, 1)
+	if damage < 0.01 {
+		return 0
+	}
+	return damage
+}
+
+func min32(a, b float32) float32 {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+// dragonWingKnockback 返回原版双翼碰撞对实体的击退速度向量：以身体中心
+// 到目标的水平平方距离 d2 归一化后乘 4，最小 d2=0.1，垂直 0.2。
+func dragonWingKnockback(x, z float64, body dragonPartBox) (vx, vy, vz float64) {
+	middleX := (body.MinX + body.MaxX) / 2
+	middleZ := (body.MinZ + body.MaxZ) / 2
+	dx, dz := x-middleX, z-middleZ
+	away := dx*dx + dz*dz
+	if away < 0.1 {
+		away = 0.1
+	}
+	return dx / away * 4, 0.2, dz / away * 4
+}
+
+func (d *dragonEntity) dragonPartBoxes() [8]struct {
 	part dragonPartBox
 	name string
 } {
-	var out [7]struct {
+	var out [8]struct {
 		part dragonPartBox
 		name string
 	}
@@ -105,6 +200,10 @@ func (d *dragonEntity) dragonPartBoxes() [7]struct {
 		part dragonPartBox
 		name string
 	}{dragonMakeBox(d.Parts.Tail2, 2, 2), "tail"}
+	out[7] = struct {
+		part dragonPartBox
+		name string
+	}{dragonMakeBox(d.Parts.Tail3, 2, 2), "tail"}
 	return out
 }
 
@@ -117,6 +216,16 @@ func (d *dragonEntity) dragonHeightAgo(ticks int) float64 {
 		index += dragonHistoryLength
 	}
 	return d.FlightHistory[index]
+}
+
+// dragonHistoryPosAgo 返回 ticks 个 tick 前的 X/Y/Z 历史位置。
+func (d *dragonEntity) dragonHistoryPosAgo(ticks int) dragonVec3 {
+	index := d.FlightHistoryIndex - 1 - ticks
+	index %= dragonHistoryLength
+	if index < 0 {
+		index += dragonHistoryLength
+	}
+	return dragonVec3{X: d.FlightHistoryX[index], Y: d.FlightHistory[index], Z: d.FlightHistoryZ[index]}
 }
 
 // updateDragonPartsLocked 更新头/颈/身体/双翼/尾巴并执行本 tick 的碰撞伤害
@@ -138,10 +247,17 @@ func (s *Server) updateDragonPartsLocked(d *dragonEntity, players []*session, ac
 	d.Parts.Body = at(float64(float32(sin*0.5)), 0, float64(float32(-cos*0.5)))
 	d.Parts.WingL = at(float64(float32(cos*4.5)), 2, float64(float32(sin*4.5)))
 	d.Parts.WingR = at(float64(float32(cos*-4.5)), 2, float64(float32(sin*-4.5)))
-	// 尾巴沿身体后方延伸（原版尾段由历史路径段插值；这里使用身体朝向的
-	// 两段延伸，保证独立碰撞盒和受击判定存在）。
-	d.Parts.Tail1 = at(float64(float32(-sin*8)), 1.0, float64(float32(cos*8)))
-	d.Parts.Tail2 = at(float64(float32(-sin*12)), 1.0, float64(float32(cos*12)))
+	// 尾段取原版延迟位置（latency position）：有位置历史时使用
+	// 6/8/10 tick 前的位置，否则回退到身体朝向的外推位置（轻量单元测试）。
+	if d.FlightHistoryPosInit {
+		d.Parts.Tail1 = d.dragonHistoryPosAgo(6)
+		d.Parts.Tail2 = d.dragonHistoryPosAgo(8)
+		d.Parts.Tail3 = d.dragonHistoryPosAgo(10)
+	} else {
+		d.Parts.Tail1 = at(float64(float32(-sin*8)), 1.0, float64(float32(cos*8)))
+		d.Parts.Tail2 = at(float64(float32(-sin*12)), 1.0, float64(float32(cos*12)))
+		d.Parts.Tail3 = at(float64(float32(-sin*16)), 1.0, float64(float32(cos*16)))
+	}
 	s.dragonTouchLocked(d, players, actions)
 	headYaw := float32(yaw - float32(d.YawA*float32(0.01)))
 	headSin := dragonJavaSinF(headYaw)
@@ -179,13 +295,11 @@ func (s *Server) dragonTouchLocked(d *dragonEntity, players []*session, actions 
 	headBox := dragonMakeBox(d.Parts.Head, 1, 1).grown(1, 1, 0)
 	neckBox := dragonMakeBox(d.Parts.Neck, 3, 3).grown(1, 1, 0)
 
+	_ = middleX
+	_ = middleZ
 	pushAway := func(x, z float64) (float64, float64) {
-		dx, dz := x-middleX, z-middleZ
-		away := dx*dx + dz*dz
-		if away < 0.1 {
-			away = 0.1
-		}
-		return dx / away * 4, dz / away * 4
+		vx, _, vz := dragonWingKnockback(x, z, bodyBox)
+		return vx, vz
 	}
 	for _, player := range players {
 		if player == nil || !player.isJoined() || player.dimensionID() != world.DimensionEnd || player.isDead() {

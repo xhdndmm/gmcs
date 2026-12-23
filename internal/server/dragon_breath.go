@@ -291,6 +291,35 @@ func (s *Server) applyDragonBreathCloud(cloud dragonBreathCloud, players []*sess
 		position := [3]float64{cloud.x, cloud.y, cloud.z}
 		s.damagePlayer(player, float32(cloud.damageValue()), "dragon breath", cloud.ownerID, s.magicDamageTypeID, &position)
 	}
+	// AreaEffectCloud 的 HARMING 药水内容同样作用于非玩家实体：每 20 tick
+	// 对云内 LivingEntity 施加 Instant Damage（6 点；亡灵按原版反转规则治疗）。
+	var envs []mobEnvironment
+	s.entityMu.Lock()
+	for _, m := range s.mobs {
+		if m == nil || m.Dead || m.Dim != cloud.dim {
+			continue
+		}
+		dx, dy, dz := m.X-cloud.x, m.Y+mobEyeHeight/2-cloud.y, m.Z-cloud.z
+		if math.Sqrt(dx*dx+dy*dy+dz*dz) > cloud.radius {
+			continue
+		}
+		env := mobEnvironment{dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z}
+		s.applyPotionEffectsToMobLocked(m, []registry.PotionEffect{{
+			ID: registry.MobEffectInstantDamage, Duration: 1, Amplifier: 0,
+		}}, &env)
+		if len(env.packets) > 0 || env.drop {
+			envs = append(envs, env)
+		}
+	}
+	s.entityMu.Unlock()
+	for _, env := range envs {
+		for _, packet := range env.packets {
+			s.broadcastToNearby(env.dim, packet, env.x, env.z, players)
+		}
+		if env.drop {
+			s.dropMobLoot(env.kind, env.dim, env.lootX, env.lootY, env.lootZ, 0, env.baby, false)
+		}
+	}
 }
 
 // dragonBreathBottleShrink 是每次用玻璃瓶收集龙息时云半径的缩减量。

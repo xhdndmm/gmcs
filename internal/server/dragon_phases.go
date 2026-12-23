@@ -386,6 +386,21 @@ func (d *dragonEntity) recordFlightHistory(y float64) {
 	d.FlightHistoryIndex = (d.FlightHistoryIndex + 1) % dragonHistoryLength
 }
 
+// recordFlightHistoryPos 同时记录 X/Y/Z 位置历史，供尾部三段碰撞盒按原版
+// 延迟位置（latency position）取样。
+func (d *dragonEntity) recordFlightHistoryPos(x, y, z float64) {
+	if !d.FlightHistoryPosInit {
+		for i := range d.FlightHistoryX {
+			d.FlightHistoryX[i] = x
+			d.FlightHistoryZ[i] = z
+		}
+		d.FlightHistoryPosInit = true
+	}
+	d.FlightHistoryX[d.FlightHistoryIndex] = x
+	d.FlightHistoryZ[d.FlightHistoryIndex] = z
+	d.recordFlightHistory(y)
+}
+
 func (d *dragonEntity) dragonHeadPoint() dragonPathPoint {
 	// 原版龙由多个 Part 组成；服务端头部约在身体前方 6 格、上方 4 格。
 	radians := float32(d.HeadYaw * dragonDegreesToRadians)
@@ -881,7 +896,7 @@ func (s *Server) tickDragonPhaseLocked(d *dragonEntity, players []*session) drag
 		d.Phase = dragonPhaseHoldingPattern
 		s.beginDragonPhaseLocked(d, d.Phase)
 	}
-	d.recordFlightHistory(d.Y)
+	d.recordFlightHistoryPos(d.X, d.Y, d.Z)
 	fromX, fromZ := d.X, d.Z
 	flying := d.Phase
 	s.dragonPhaseServerTickLocked(d, players, &actions)

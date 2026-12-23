@@ -3081,11 +3081,16 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	s.entityMu.Lock()
 	if s.dragon != nil && s.dragon.ID == targetID {
 		dragon := s.dragon
+		part, hit := dragonAttackPart(player, dragon)
 		s.entityMu.Unlock()
-		if dragon.Dim != player.dimensionID() || math.Hypot(px-dragon.X, pz-dragon.Z) > 8 || math.Abs(py-dragon.Y) > 8 {
+		if dragon.Dim != player.dimensionID() || !hit {
 			return
 		}
-		s.damageDragon(player, dragon, playerMeleeDamage(player))
+		damage := dragonPartDamage(part, playerMeleeDamage(player))
+		if damage <= 0 {
+			return
+		}
+		s.damageDragon(player, dragon, damage)
 		return
 	}
 	m := s.mobs[targetID]
@@ -3203,6 +3208,9 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 		}
 	}
 	m.HurtCooldown = mobHurtCooldownTicks
+	if m.Kind == mobVillager {
+		m.VillagerSleeping = false
+	}
 	// 横扫判定必须使用主目标受击（击退前）的位置。
 	centerX, centerY, centerZ := m.X, m.Y, m.Z
 	var packets [][]byte
