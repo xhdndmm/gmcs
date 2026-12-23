@@ -9,6 +9,15 @@ import (
 	"math"
 )
 
+const (
+	// gossipHurtQuietTicks 是受击后的传播静默窗口（原版 AI 受击/恐慌期间
+	// 不会主动靠近其他村民传播）。
+	gossipHurtQuietTicks = 40
+	// gossipTradeQuietTicks 是成功交易后的传播静默窗口（原版交易中的村民
+	// 暂停普通 AI 行为）。
+	gossipTradeQuietTicks = 100
+)
+
 // 村民 gossip 容器（对照 1.21.11/26.3 的 GossipContainer、GossipType 与
 // Villager.onReputationEventFrom）。
 //
@@ -424,9 +433,24 @@ func (s *Server) recordVillagerTradeGossipLocked(m *mob, key string) int {
 
 // tickVillagerGossipStateLocked 推进单个村民的每日衰减、与附近村民的
 // gossip 传播以及旧字段倒计时。调用方必须持有 entityMu。
+// mobGossipSpreadBlocked 报告村民当前状态是否阻止主动 gossip 传播：死亡
+// 动画、作为乘客、睡眠、刚受击（无敌帧/仇恨窗口）或处于交易静默窗口。
+func mobGossipSpreadBlocked(m *mob) bool {
+	if m == nil {
+		return true
+	}
+	if m.Dead || m.DeadTicks > 0 || m.Health <= 0 || m.PassengerParentID != 0 || m.VillagerSleeping {
+		return true
+	}
+	return m.HurtCooldown > 0 || m.HurtByTicks > 0 || m.TradeQuietTicks > 0
+}
+
 func (s *Server) tickVillagerGossipStateLocked(m *mob) {
 	if s == nil || m == nil || m.Kind != mobVillager || m.Dead {
 		return
+	}
+	if m.TradeQuietTicks > 0 {
+		m.TradeQuietTicks--
 	}
 	// 未加载区块中的村民不 tick（原版 EntityTickList/区块加载语义）：既不
 	// 衰减也不与其它村民传播，避免卸载区块里的村民随时间变化或跨区块传染。
@@ -459,8 +483,14 @@ func (s *Server) tickVillagerGossipStateLocked(m *mob) {
 	if now < gossipTransferCooldownTicks || now < m.LastVillagerGossipTime+gossipTransferCooldownTicks {
 		return
 	}
+	if mobGossipSpreadBlocked(m) {
+		return
+	}
 	for _, other := range s.mobs {
 		if other == nil || other == m || other.Dead || other.Kind != mobVillager || other.Dim != m.Dim {
+			continue
+		}
+		if mobGossipSpreadBlocked(other) {
 			continue
 		}
 		if w := s.worldFor(other.Dim); w != nil && !w.ChunkLoaded(int(math.Floor(other.X)), int(math.Floor(other.Z))) {

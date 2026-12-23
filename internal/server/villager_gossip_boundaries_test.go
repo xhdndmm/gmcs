@@ -223,6 +223,51 @@ func TestVillagerGossipPropagationBoundaries(t *testing.T) {
 		}
 	})
 
+	t.Run("spread_state_conditions", func(t *testing.T) {
+		cases := []struct {
+			name  string
+			apply func(giver, receiver *mob)
+			clear func(giver, receiver *mob)
+		}{
+			{"sleeping_giver", func(g, _ *mob) { g.VillagerSleeping = true }, func(g, _ *mob) { g.VillagerSleeping = false }},
+			{"sleeping_receiver", func(_, r *mob) { r.VillagerSleeping = true }, func(_, r *mob) { r.VillagerSleeping = false }},
+			{"passenger_giver", func(g, _ *mob) { g.PassengerParentID = 77 }, func(g, _ *mob) { g.PassengerParentID = 0 }},
+			{"passenger_receiver", func(_, r *mob) { r.PassengerParentID = 77 }, func(_, r *mob) { r.PassengerParentID = 0 }},
+			{"death_animation", func(g, _ *mob) { g.DeadTicks = 5 }, func(g, _ *mob) { g.DeadTicks = 0 }},
+			{"hurt_cooldown", func(g, _ *mob) { g.HurtCooldown = 10; g.HurtByTicks = 100 }, func(g, _ *mob) { g.HurtCooldown = 0; g.HurtByTicks = 0 }},
+			{"trade_quiet", func(g, _ *mob) { g.TradeQuietTicks = gossipTradeQuietTicks }, func(g, _ *mob) { g.TradeQuietTicks = 0 }},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				instance, giver, receiver, key := newPair(t)
+				instance.entityMu.Lock()
+				tc.apply(giver, receiver)
+				instance.entityMu.Unlock()
+				for i := 0; i < 3; i++ {
+					instance.tickMobs(nil)
+				}
+				instance.entityMu.Lock()
+				blocked := receiver.Gossips.reputation(key)
+				instance.entityMu.Unlock()
+				if blocked != 0 {
+					t.Fatalf("状态 %s 下仍传播声望 = %d, want 0", tc.name, blocked)
+				}
+				instance.entityMu.Lock()
+				tc.clear(giver, receiver)
+				instance.entityMu.Unlock()
+				for i := 0; i < 3; i++ {
+					instance.tickMobs(nil)
+				}
+				instance.entityMu.Lock()
+				recovered := receiver.Gossips.reputation(key)
+				instance.entityMu.Unlock()
+				if recovered <= 0 {
+					t.Fatalf("状态 %s 恢复后未传播声望: %d", tc.name, recovered)
+				}
+			})
+		}
+	})
+
 	t.Run("line_of_sight_blocked", func(t *testing.T) {
 		instance, giver, receiver, key := newPair(t)
 		w := instance.testWorld()

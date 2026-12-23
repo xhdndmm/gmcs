@@ -1592,6 +1592,10 @@ type mob struct {
 	VillagerGossipName       string
 	VillagerGossipReputation int
 	VillagerGossipTicks      int
+	// VillagerSleeping 表示村民已在休息日程到达床并处于睡眠姿态；睡眠中的
+	// 村民不与其他村民传播 gossip。TradeQuietTicks 是交易后的传播静默窗口。
+	VillagerSleeping bool
+	TradeQuietTicks  int
 	// CureStarterKey/Name 是用金苹果开始治愈的玩家身份；治愈完成后用于
 	// 写入 MAJOR_POSITIVE(20)/MINOR_POSITIVE(25) gossip。
 	CureStarterKey  string

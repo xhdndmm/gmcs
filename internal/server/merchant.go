@@ -1038,6 +1038,7 @@ func (s *Server) merchantResultClick(player *session, backing merchantSlotBackin
 		s.entityMu.Lock()
 		if m := s.mobs[mobID]; m != nil && m.Kind == mobVillager {
 			s.recordVillagerTradeGossipLocked(m, key)
+			m.TradeQuietTicks = gossipTradeQuietTicks
 		}
 		s.entityMu.Unlock()
 	}

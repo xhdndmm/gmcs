@@ -309,6 +309,7 @@ func (s *Server) tickVillagerSchedule(w *world.World, m *mob, stats mobStats) (h
 	}
 	switch phase {
 	case villagerScheduleWork:
+		m.VillagerSleeping = false
 		if !m.HasJobSite {
 			// 无业/无工作站村民在 WORK 日程中不会走向工作站，交给游荡。
 			return false, false
@@ -325,6 +326,7 @@ func (s *Server) tickVillagerSchedule(w *world.World, m *mob, stats mobStats) (h
 			}
 			bed, ok := s.findVillagerBedLocked(w, m)
 			if !ok {
+				m.VillagerSleeping = false
 				m.VillagerScheduleCooldown = villagerScheduleRetryTicks
 				return true, false
 			}
@@ -332,6 +334,7 @@ func (s *Server) tickVillagerSchedule(w *world.World, m *mob, stats mobStats) (h
 			m.VillagerScheduleTargetSet = true
 		}
 	default:
+		m.VillagerSleeping = false
 		m.VillagerScheduleTargetSet = false
 		return false, false
 	}
@@ -343,10 +346,14 @@ func (s *Server) tickVillagerSchedule(w *world.World, m *mob, stats mobStats) (h
 		m.PathStep = 0
 		m.WanderTicks = 0
 		if phase == villagerScheduleRest && !s.villagerBedAt(w, target) {
+			m.VillagerSleeping = false
 			m.VillagerScheduleTargetSet = false
 			m.VillagerScheduleCooldown = villagerScheduleRetryTicks
+		} else if phase == villagerScheduleRest {
+			m.VillagerSleeping = true
 		}
 		return true, false
 	}
+	m.VillagerSleeping = false
 	return true, s.navigateMob(w, m, targetX, m.Y, targetZ, stats.walkSpeed)
 }

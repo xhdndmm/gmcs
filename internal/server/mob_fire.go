@@ -258,6 +258,9 @@ func (s *Server) damageMobFrom(source, m *mob, damage float32, damageTypeID int3
 		}
 	}
 	m.HurtCooldown = mobHurtCooldownTicks
+	if m.Kind == mobVillager {
+		m.VillagerSleeping = false
+	}
 	// 女巫自饮药水的“最近一次伤害源”记忆（原版 daj.d_() 的
 	// getLastDamageSource().is(bdq.i)）：任何新伤害都会覆盖它，火焰类伤害
 	// （minecraft:is_fire）在 40 tick 内保持为真。

@@ -1169,7 +1169,7 @@ func (s *Server) saveEntities() error {
 		// 与 players.json 一致走 writeAtomicFile：临时文件先 fsync 再 rename。
 		// 直接 os.WriteFile + rename 只保证名字替换的原子性，掉电/强制终止后
 		// 可能出现“entities.json 存在但为空或被截断”的损坏存档。
-		if err := writeAtomicFile(path, content, 0o644); err != nil {
+		if err := writeAtomicFileWithBackup(path, content, 0o644); err != nil {
 			if firstErr == nil {
 				firstErr = fmt.Errorf("写入 %s：%w", path, err)
 			}
@@ -1182,16 +1182,12 @@ func (s *Server) saveEntities() error {
 // 未知类型与损坏的条目会被跳过（只记录警告）。
 func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 	path := s.entityFilePath(dim)
-	content, err := os.ReadFile(path)
-	if err != nil {
+	var file entityFile
+	if _, err := loadJSONWithBackup(path, &file); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
-		return fmt.Errorf("读取 %s：%w", path, err)
-	}
-	var file entityFile
-	if err := json.Unmarshal(content, &file); err != nil {
-		return fmt.Errorf("解析 %s：%w", path, err)
+		return err
 	}
 
 	kindByName := make(map[string]mobKind, mobKindCount)
