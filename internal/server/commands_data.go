@@ -84,6 +84,10 @@ func (s *Server) handleDataCommand(player *session, source commandSource, argume
 			return
 		}
 		data := blockEntityData(entity)
+		if blockName, ok := s.blockNameOf(w.BlockAtNoLoad(x, y, z)); ok && registry.IsSignName(blockName) {
+			state := signEditTableFor(s).get(signEditKey{dim: source.dim, pos: [3]int{x, y, z}})
+			data = signCommandData(entity, blockName, state)
+		}
 		path := ""
 		if len(fields) >= 6 {
 			path = strings.Join(fields[5:], " ")
@@ -467,9 +471,8 @@ func commandEntityDataBase(entity commandEntity) commandData {
 		}
 	case commandEntityFrame:
 		if entity.frame != nil {
-			name, _ := registry.ItemName(entity.frame.ItemID)
 			fields = append(fields,
-				commandDataField{"Item", fmt.Sprintf("{id:%s,count:1b}", strconv.Quote(name))},
+				commandDataField{"Item", formatCommandItemStack(frameItemStack(entity.frame))},
 				commandDataField{"Rotation", fmt.Sprintf("%db", entity.frame.Rotation)},
 			)
 		}
@@ -688,10 +691,18 @@ func formatDataStringMap(values map[string]string) string {
 }
 
 func formatCommandContainerItem(slot int, itemStack world.ContainerItem) string {
-	stack := stackFromContainer(itemStack)
+	body := strings.TrimSuffix(strings.TrimPrefix(formatCommandItemStack(stackFromContainer(itemStack)), "{"), "}")
+	return "{Slot:" + strconv.Itoa(slot) + "b," + body + "}"
+}
+
+// formatCommandItemStack 把完整物品堆栈格式化为 /data 可读的 SNBT 复合值，
+// 包含 id/count 与 Stack 可表达的组件（伤害/修复成本/名称/附魔/纹饰/药水）。
+func formatCommandItemStack(stack item.Stack) string {
+	if stack.IsEmpty() {
+		return "{id:\"minecraft:air\",count:0}"
+	}
 	name, _ := registry.ItemName(stack.ItemID)
 	parts := []string{
-		"Slot:" + strconv.Itoa(slot) + "b",
 		"id:" + strconv.Quote(name),
 		"count:" + strconv.Itoa(int(stack.Count)),
 	}
@@ -746,6 +757,36 @@ func formatDataIntArray(values []int32) string {
 	return "[I;" + strings.Join(parts, ",") + "]"
 }
 
+// signCommandData 把告示牌文本与运行时样式（color/glowing/waxed）格式化为
+// /data get 可见的字段；messages 与 color/has_glowing_text 形状对齐原版
+// SignText NBT。
+func signCommandData(entity world.BlockEntity, blockName string, state signState) commandData {
+	typeName := "minecraft:sign"
+	if typeID, ok := signBlockEntityTypeID(blockName); ok {
+		if name, ok := registry.StaticEntryName("minecraft:block_entity_type", typeID); ok {
+			typeName = name
+		}
+	} else if entity.TypeID != 0 {
+		if name, ok := registry.StaticEntryName("minecraft:block_entity_type", entity.TypeID); ok {
+			typeName = name
+		}
+	}
+	formatSide := func(lines [4]string, meta signTextMeta) string {
+		parts := make([]string, 0, 4)
+		for _, line := range lines {
+			parts = append(parts, strconv.Quote(line))
+		}
+		return fmt.Sprintf("{messages:[%s],color:%s,has_glowing_text:%db}",
+			strings.Join(parts, ","), strconv.Quote(signColorName(meta.color)), boolByte(meta.glowing))
+	}
+	return commandData{fields: []commandDataField{
+		{"id", strconv.Quote(typeName)},
+		{"front_text", formatSide(entity.FrontText, state.front)},
+		{"back_text", formatSide(entity.BackText, state.back)},
+		{"is_waxed", fmt.Sprintf("%db", boolByte(state.waxed))},
+	}}
+}
+
 func blockEntityData(entity world.BlockEntity) commandData {
 	fields := make([]commandDataField, 0, 20)
 	if entity.Empty() {
@@ -783,6 +824,14 @@ func blockEntityData(entity world.BlockEntity) commandData {
 	}
 	if entity.ChiseledBookshelfLastSlot != 0 || typeName == "minecraft:chiseled_bookshelf" {
 		fields = append(fields, commandDataField{"last_interacted_slot", strconv.Itoa(int(entity.ChiseledBookshelfLastSlot))})
+	}
+	if len(entity.Bees) > 0 {
+		entries := make([]string, 0, len(entity.Bees))
+		for _, bee := range entity.Bees {
+			entries = append(entries, fmt.Sprintf("{entity_data:{id:\"minecraft:bee\"},ticks_in_hive:%d,min_ticks_in_hive:%d}",
+				bee.TicksInHive, bee.MinTicksInHive))
+		}
+		fields = append(fields, commandDataField{"bees", "[" + strings.Join(entries, ",") + "]"})
 	}
 	if entity.PotDecorations != [4]int32{} {
 		parts := make([]string, 0, 4)

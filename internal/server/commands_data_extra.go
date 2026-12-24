@@ -509,17 +509,9 @@ func (s *Server) setCommandExtraEntityItem(entity commandEntity, value, action s
 			s.entityMu.Unlock()
 			return true, fmt.Errorf("实体已不存在")
 		}
-		if stack.IsEmpty() {
-			frame.ItemID = 0
-		} else {
-			frame.ItemID = stack.ItemID
-		}
-		itemStack := item.Stack{ItemID: frame.ItemID, Count: 1}
-		if frame.ItemID == 0 {
-			itemStack = item.Empty()
-		}
+		setFrameItem(frame, stack)
 		packet := protocol.EncodeEntityMetadataItemAt(frame.ID,
-			protocol.EntityMetadataItemFrameItemIndex, itemStack.AppendSlot(nil))
+			protocol.EntityMetadataItemFrameItemIndex, frameItemStack(frame).AppendSlot(nil))
 		dim, x, z := frame.Dim, frame.X, frame.Z
 		s.entityMu.Unlock()
 		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())

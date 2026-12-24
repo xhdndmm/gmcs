@@ -61,6 +61,9 @@ type dragonBreathCloud struct {
 	damage        float64
 	potionScale   float64
 	spawnParticle string
+	// harmless 用于 /summon 生成的无药水效果区域云：只推进半径/寿命，
+	// 不施加龙息伤害。
+	harmless bool
 }
 
 func (c *dragonBreathCloud) waitValue() int {
@@ -184,50 +187,71 @@ func dragonBreathCloudAddPackets(cloud *dragonBreathCloud) [][]byte {
 func (s *Server) tickDragonBreath(players []*session) {
 	s.entityMu.Lock()
 	dragon := s.dragon
+	steps := make([]dragonBreathCloud, 0, len(s.areaEffectClouds))
+	advanceClouds := func(clouds []*dragonBreathCloud) []*dragonBreathCloud {
+		active := clouds[:0]
+		for _, cloud := range clouds {
+			cloud.age++
+			cloud.remaining--
+			if cloud.remaining <= 0 {
+				continue
+			}
+			active = append(active, cloud)
+			wait := cloud.waitValue()
+			if cloud.age < wait {
+				continue
+			}
+			cloud.radius += cloud.radiusPerTickValue()
+			if maxRadius := cloud.maxRadiusValue(); maxRadius > 0 && cloud.radius > maxRadius {
+				cloud.radius = maxRadius
+			}
+			if cloud.radius < 0 {
+				cloud.radius = 0
+			}
+			if (cloud.age-wait)%cloud.reapplyValue() == 0 {
+				steps = append(steps, *cloud)
+			}
+		}
+		return active
+	}
+	if len(s.areaEffectClouds) > 0 {
+		s.areaEffectClouds = advanceClouds(s.areaEffectClouds)
+	}
 	if dragon == nil {
 		s.entityMu.Unlock()
+		for _, cloud := range steps {
+			s.applyDragonBreathCloud(cloud, players)
+			if packet := dragonBreathCloudRadiusPacket(&cloud); packet != nil {
+				s.broadcastToNearby(cloud.dim, packet, cloud.x, cloud.z, players)
+			}
+		}
 		return
 	}
 	if dragon.Dead {
-		// 龙死亡后不再推进云，也不应继续保留客户端 AreaEffectCloud；清空
-		// 后由 tickEntityTracking 给观察者补发 Remove Entities。
+		// 龙死亡后不再推进龙息云，也不应继续保留客户端 AreaEffectCloud；清空
+		// 后由 tickEntityTracking 给观察者补发 Remove Entities。独立 /summon
+		// 区域云仍在 steps/advanceClouds 中按自身寿命推进。
 		dragon.Fireballs = nil
 		dragon.BreathClouds = nil
 		s.entityMu.Unlock()
+		for _, cloud := range steps {
+			s.applyDragonBreathCloud(cloud, players)
+			if packet := dragonBreathCloudRadiusPacket(&cloud); packet != nil {
+				s.broadcastToNearby(cloud.dim, packet, cloud.x, cloud.z, players)
+			}
+		}
 		return
 	}
-	if len(dragon.Fireballs) == 0 && len(dragon.BreathClouds) == 0 {
+	if len(dragon.Fireballs) == 0 && len(dragon.BreathClouds) == 0 && len(steps) == 0 {
 		s.entityMu.Unlock()
 		return
 	}
-	// 1. 推进已有云：waitTime 内只等待；之后半径按原版 (7-3)/600 扩张，
+	// 1. 推进已有龙息云：waitTime 内只等待；之后半径按原版 (7-3)/600 扩张，
 	// 从 age=20 起每 reapplyDelay=20 tick 结算一次伤害。本 tick 新建的云
 	// 从下一 tick 开始计时，避免刚命中就掉血。
-	activeClouds := dragon.BreathClouds[:0]
-	steps := make([]dragonBreathCloud, 0, len(dragon.BreathClouds))
-	for _, cloud := range dragon.BreathClouds {
-		cloud.age++
-		cloud.remaining--
-		if cloud.remaining <= 0 {
-			continue
-		}
-		activeClouds = append(activeClouds, cloud)
-		wait := cloud.waitValue()
-		if cloud.age < wait {
-			continue
-		}
-		cloud.radius += cloud.radiusPerTickValue()
-		if maxRadius := cloud.maxRadiusValue(); maxRadius > 0 && cloud.radius > maxRadius {
-			cloud.radius = maxRadius
-		}
-		if cloud.radius < 0 {
-			cloud.radius = 0
-		}
-		if (cloud.age-wait)%cloud.reapplyValue() == 0 {
-			steps = append(steps, *cloud)
-		}
+	if len(dragon.BreathClouds) > 0 {
+		dragon.BreathClouds = advanceClouds(dragon.BreathClouds)
 	}
-	dragon.BreathClouds = activeClouds
 
 	// 2. 结算龙火球：箭矢已从投射物表移除、上一 tick 仍在飞、且未达寿命上限
 	// 才视为命中；寿命到期中途消散与投射物表被清空都不生成云。
@@ -276,7 +300,7 @@ func (s *Server) tickDragonBreath(players []*session) {
 // applyDragonBreathCloud 对云内玩家结算一次龙息伤害。范围取“以云心为球心、
 // 当前半径为半径”的球体（原版用方形碰撞盒，属近似），并随半径扩张而增大。
 func (s *Server) applyDragonBreathCloud(cloud dragonBreathCloud, players []*session) {
-	if cloud.radius <= 0 {
+	if cloud.harmless || cloud.radius <= 0 {
 		return
 	}
 	for _, player := range players {

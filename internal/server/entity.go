@@ -1316,6 +1316,13 @@ type mob struct {
 	// 召唤恼鬼的独立冷却，避免每 tick 重复召唤。
 	ShootCooldown  int
 	SummonCooldown int
+	// PillagerCharge 是掠夺者弩箭装填剩余 tick（原版弩装填 25 tick）；
+	// RavagerChargeTicks/Cooldown 与方向用于劫掠兽冲撞状态。
+	PillagerCharge        int
+	RavagerChargeTicks    int
+	RavagerChargeCooldown int
+	RavagerChargeDirX     float64
+	RavagerChargeDirZ     float64
 	// ShulkerTeleportCooldown 是潜影贝距离下一次可尝试传送的剩余 tick
 	// （受击传送与失支撑传送共用，见 shulker.go）。
 	ShulkerTeleportCooldown int

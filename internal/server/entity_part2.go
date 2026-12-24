@@ -478,7 +478,11 @@ func (s *Server) navigateMob(w *world.World, m *mob, targetX, targetY, targetZ, 
 		limits3D.MaxRange = 32
 		limits3D.MaxStepUp = 1
 		limits3D.MaxFall = 3
-		m.Path = s.planMobPath3D(m, s.withPathCheck(w, m.Kind, mobPathModeGround3D), from, goal, limits3D)
+		cost3D := &world.Path3DCost{
+			Terrain: s.mobPathTerrainCost3D(w), Openable: s.mobPathOpenable3D(w, m),
+			OpenableCost: world.DefaultPathLimits().OpenableCost,
+		}
+		m.Path = s.planMobPath3DWithCosts(m, s.withPathCheck(w, m.Kind, mobPathModeGround3D), cost3D, from, goal, limits3D)
 		m.PathStep = 0
 		m.Path3D = len(m.Path) > 0
 	}

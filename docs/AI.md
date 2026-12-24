@@ -197,6 +197,17 @@
   氧气、水面换气与耗尽溺水；Vindicator 支持 Johnny 命名攻击非灾厄生物。
 - f79/f80 测试通过；仍保留海豚引路、幻术师法术与 4.1/4.3 收尾残余。
 
+## 2026-12-24 弩手/劫掠兽与 3D 寻路代价接入
+
+- 掠夺者：新增 25 tick 弩装填状态 `PillagerCharge`，装填完成后发射并进入
+  40 tick 装填间隔；冷却期间贴脸目标后退拉开距离。
+- 劫掠兽：目标 4–16 格、视线畅通且冷却结束时进入 20 tick 冲撞（速度
+  ×1.8），冲撞中命中使用普通近战冷却，结束设置 80 tick 冷却。
+- 三维地面寻路：`FindPath3DCheckerWithCostsInto` 接入 `mobPathCheck`，
+  附加地形 malus 与门/栅栏门开门代价；新增门/栅栏门 3D 代价测试。
+- `ai_trace.golden` 已用仓库命令重新生成，仅 `pillager_fight` 与
+  `ravager_fight` 变化，其余场景保持基线。
+
 ## 2026-12-24 三维寻路代价模型
 
 - 新增 `Path3DCost`（`Terrain`、`Openable`、`OpenableCost`）与

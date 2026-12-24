@@ -259,6 +259,7 @@ func TestP1ExplosionSpecialDropsPickupDelay(t *testing.T) {
 		{"minecraft:chiseled_bookshelf", [3]int{bx + 1, by, bz}, book},
 		{"minecraft:crafter", [3]int{bx, by, bz + 1}, bread},
 		{"minecraft:campfire", [3]int{bx, by - 1, bz}, bread},
+		{"minecraft:oak_shelf", [3]int{bx - 1, by, bz - 1}, bread},
 	}
 	for _, tc := range cases {
 		state, ok := registry.BlockStateIDs[tc.block]

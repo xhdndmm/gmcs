@@ -19,6 +19,7 @@
 
 | 编号 | 主题 | 日期 |
 | --- | --- | --- |
+| [1.85](#185-p5-实体数据补全p3-弩手劫掠兽冲撞与-3d-寻路代价接入2026-12-24) | P5 实体数据补全、P3 弩手/劫掠兽冲撞与 3D 寻路代价接入（2026-12-24） | 2026-12-24 |
 | [1.84](#184-世界生成高度查询提速2026-12-24) | 世界生成高度查询提速（2026-12-24） | 2026-12-24 |
 | [1.83](#183-实体流体盒查询性能优化2026-12-24) | 实体流体盒查询性能优化（2026-12-24） | 2026-12-24 |
 | [1.82](#182-命令树地图nbt组件校验三维寻路代价与钓鱼幸运2026-12-24) | 命令树/地图 NBT/组件校验/三维寻路代价与钓鱼幸运（2026-12-24） | 2026-12-24 |
@@ -108,6 +109,51 @@
 
 > 编号 1.47 在历史批次中从未使用（空缺）；为不破坏历史引用，其余编号
 > 保持原样，未重新编号。
+
+## 1.85 P5 实体数据补全、P3 弩手/劫掠兽冲撞与 3D 寻路代价接入（2026-12-24）
+
+- **P5 /summon 剩余非生物实体**：新增 `painting`（Variant 校验、Facing
+  2–5/水平朝向校验、墙面支撑与空气占位校验）、`firework_rocket`（Life/
+  LifeTime 与 Fireworks 物品组件解析）、`fishing_bobber` 与
+  `area_effect_cloud`（Radius/Duration/WaitTime/ReapplicationDelay/
+  RadiusPerTick，独立实体表、跟踪/过期与无害云标记）。
+- **展示框完整物品组件**：`frameEntity` 新增完整 `item.Stack`，协议物品元数据、
+  放置/取出/旋转/破坏掉落、`/data get` Item 与 `/data modify` Item、
+  `entities.json` 持久化均保留数据组件；保留 ItemID 兼容字段并同步。
+- **P5 告示牌与蜂箱 `/data`**：告示牌 `front_text/back_text` 支持
+  `messages/color/has_glowing_text/glowing` 顶层与嵌套 get/modify/remove，
+  并与运行时样式表同步下发 Block Entity Data；蜂箱 `bees` 支持列表
+  set/append/prepend/merge/insert、按项 modify/remove 与字段读写，并接入
+  `block_entity_data` 合并。
+- **P5 边界测试**：补充 block_entity_data 类型不匹配/Items/Book/
+  RecordItem/pot_decorations/front_text/bees 合并边界；地图可选字段缺失
+  默认值；原版 playerdata 缺失字段与未知字段兼容测试；爆炸特殊方块实体
+  掉落新增书架覆盖。
+- **P3 弩手装填/后退**：掠夺者新增 25 tick 弩装填状态（`PillagerCharge`），
+  装填完成才发射，发射后进入 40 tick 装填间隔，冷却期间贴脸目标后退。
+- **P3 劫掠兽冲撞**：目标 4–16 格、视线通畅且冷却结束时进入 20 tick
+  冲撞（速度 ×1.8），冲撞中近战冷却命中并设置 80 tick 冷却，结束后回到
+  普通近战/咆哮状态机。
+- **P3 三维寻路代价接入**：`FindPath3DCheckerWithCostsInto` 接入
+  `mobPathCheck` 三维地面寻路，追加地形 malus（水/岩浆/火焰等 +8、灵魂沙/
+  岩浆块 +0.5）与门/栅栏门开门代价；新增 3D 地形/门/栅栏门代价测试。
+- **P2 补充测试**：钓鱼等待阶段雨天/遮挡天空扣减测试；多个烟花爆炸伤害
+  叠加与单爆炸比例测试。
+- **AI golden 更新**：使用
+  `UPDATE_AI_TRACE=1 go test ./internal/server -run '^TestMobAITrace$' -count=1`
+  重新生成；仅 `pillager_fight` 与 `ravager_fight` 两个场景哈希变化，其余
+  场景保持基线。原始哈希变化：`pillager_fight 71764dd64cc97399 →
+  9372ded54d836ed9`，`ravager_fight 827421e890fe139d →
+  c6d4ff4b50de251b`。
+- **验证**：gofmt、`go vet ./...`、`go test ./internal/server` 定向回归、
+  `go test ./internal/world ./internal/item ./internal/protocol -count=1`、
+  `go test ./... -run '^$'`、`scripts/test-groups.py --verify`（misc=0）。
+- **未验证**：完整 `go test ./internal/server -count=1`、Linux/CGO `-race`、
+  官方客户端 oracle 新增包/实体对拍、真实客户端视觉与逐帧 AI 对拍。
+- **已知限制**：AEC 未写入 entities.json（运行时不持久化）、未支持药水效果
+  与玻璃瓶采集；告示牌 color/glowing/waxed 仍主要保存在运行时表（未进入
+  区块存档格式）；painting 未加入命令实体选择器；展示框修改不支持旧式
+  `tag` 全量组件映射的未列组件。
 
 ## 1.84 世界生成高度查询提速（2026-12-24）
 

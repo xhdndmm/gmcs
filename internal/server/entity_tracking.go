@@ -559,6 +559,11 @@ func (s *Server) tickEntityTracking(players []*session) {
 			}
 		}
 	}
+	for _, cloud := range s.areaEffectClouds {
+		if cloud.ID != 0 {
+			alive.set(cloud.dim, cloud.ID, cloud.x, cloud.z)
+		}
+	}
 	for _, crystal := range s.dragonCrystals {
 		if crystal.Dead {
 			continue
@@ -716,8 +721,8 @@ func (s *Server) tickEntityTracking(players []*session) {
 	}
 	// 龙息云：Add Entity + radius/particle 元数据。云 ID 为 0（手工构造/旧
 	// 测试云）或注册表缺少 area_effect_cloud 时跳过客户端下发。
-	if s.dragon != nil && !s.dragon.Dead {
-		for _, cloud := range s.dragon.BreathClouds {
+	addClouds := func(clouds []*dragonBreathCloud) {
+		for _, cloud := range clouds {
 			var packets [][]byte
 			built := false
 			for i := range tracked {
@@ -746,6 +751,10 @@ func (s *Server) tickEntityTracking(players []*session) {
 			}
 		}
 	}
+	if s.dragon != nil && !s.dragon.Dead {
+		addClouds(s.dragon.BreathClouds)
+	}
+	addClouds(s.areaEffectClouds)
 	for _, crystal := range crystals {
 		var p1 []byte
 		built := false

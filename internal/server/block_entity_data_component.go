@@ -325,6 +325,34 @@ func applyBlockEntityNBTFields(entity *world.BlockEntity, root mcnbt.Compound) {
 			}
 		}
 	}
+	if raw, ok := root["bees"]; ok {
+		if list, ok := nbtListValue(raw); ok {
+			bees := make([]world.BeeEntry, 0, min(len(list), 64))
+			for _, element := range list {
+				if len(bees) >= 64 {
+					break
+				}
+				compound, ok := nbtCompoundValue(element)
+				if !ok {
+					continue
+				}
+				var entry world.BeeEntry
+				if value, ok := nbtIntValue(compound["ticks_in_hive"]); ok && value >= 0 {
+					entry.TicksInHive = value
+				}
+				if value, ok := nbtIntValue(compound["min_ticks_in_hive"]); ok && value >= 0 {
+					entry.MinTicksInHive = value
+				}
+				if entityData, ok := nbtCompoundValue(compound["entity_data"]); ok {
+					if id, ok := nbtStringValue(entityData["id"]); ok && id != "" && id != "minecraft:bee" {
+						continue
+					}
+				}
+				bees = append(bees, entry)
+			}
+			entity.Bees = bees
+		}
+	}
 	if raw, ok := root["pot_decorations"]; ok {
 		if list, ok := nbtListValue(raw); ok {
 			var target [4]int32

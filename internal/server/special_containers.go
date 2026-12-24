@@ -1495,6 +1495,24 @@ func signColorName(color uint8) string {
 	return strings.TrimSuffix(name, "_dye")
 }
 
+// signColorIndex 解析 /data 中告示牌文本颜色：接受 DyeColor 字符串（带或不带
+// minecraft: 前缀、带或不带 _dye 后缀）与 0–15 数值。
+func signColorIndex(raw string) (uint8, bool) {
+	trimmed := strings.ToLower(strings.Trim(strings.TrimSpace(raw), `"'`))
+	trimmed = strings.TrimPrefix(trimmed, "minecraft:")
+	trimmed = strings.TrimSuffix(trimmed, "_dye")
+	for i, name := range dyeColorNames {
+		short := strings.TrimSuffix(strings.TrimPrefix(name, "minecraft:"), "_dye")
+		if trimmed == short {
+			return uint8(i), true
+		}
+	}
+	if parsed, err := strconv.Atoi(trimmed); err == nil && parsed >= 0 && parsed <= 15 {
+		return uint8(parsed), true
+	}
+	return 0, false
+}
+
 // appendSignTextNBT 追加一侧的 front_text/back_text 复合体：
 //
 //	{ messages: [4×String], color: String, has_glowing_text: Byte }

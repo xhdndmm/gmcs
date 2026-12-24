@@ -335,6 +335,8 @@ type Server struct {
 	arrows map[int32]*arrowEntity
 	// potionClouds 是滞留药水形成的地面效果云（受 entityMu 保护）。
 	potionClouds []*potionCloud
+	// areaEffectClouds 是 /summon 生成的独立区域云（受 entityMu 保护）。
+	areaEffectClouds []*dragonBreathCloud
 
 	// TNT 实体（发射器/打火石点燃；注册表缺少时禁用）。
 	tntTypeID     int32

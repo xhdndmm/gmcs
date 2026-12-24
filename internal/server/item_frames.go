@@ -78,11 +78,11 @@ func (s *Server) tryUseItemFrame(player *session, targetID int32, hand int32) bo
 		frame.Rotation = (frame.Rotation + 1) & 7
 		packets = append(packets, protocol.EncodeEntityMetadataVarInt(frame.ID,
 			protocol.EntityMetadataItemFrameRotationIndex, int32(frame.Rotation)))
-	} else if frame.ItemID == 0 {
-		frame.ItemID = held.ItemID
+	} else if frameItemStack(frame).IsEmpty() {
+		setFrameItem(frame, held)
 		frame.Rotation = 0
 		packets = append(packets,
-			protocol.EncodeEntityMetadataItemAt(frame.ID, protocol.EntityMetadataItemFrameItemIndex, held.AppendSlot(nil)),
+			protocol.EncodeEntityMetadataItemAt(frame.ID, protocol.EntityMetadataItemFrameItemIndex, frameItemStack(frame).AppendSlot(nil)),
 			protocol.EncodeEntityMetadataVarInt(frame.ID, protocol.EntityMetadataItemFrameRotationIndex, 0))
 		consume = true
 	}
@@ -112,12 +112,13 @@ func (s *Server) tryAttackItemFrame(player *session, targetID int32) bool {
 		return false
 	}
 	delete(s.frames, targetID)
-	dim, x, y, z, itemID := frame.Dim, frame.X, frame.Y, frame.Z, frame.ItemID
+	dim, x, y, z := frame.Dim, frame.X, frame.Y, frame.Z
+	content := frameItemStack(frame)
 	s.entityMu.Unlock()
 	s.broadcastToNearby(dim, protocol.EncodeEntityDestroy([]int32{targetID}), x, z, s.playerSnapshot())
 	if s.rules.doEntityDrops.Load() {
-		if itemID != 0 {
-			s.spawnItem(dim, item.Stack{ItemID: itemID, Count: 1}, x, y, z, 0, 0.1, 0, itemPickupDelayPlayer)
+		if !content.IsEmpty() {
+			s.spawnItem(dim, content, x, y, z, 0, 0.1, 0, itemPickupDelayPlayer)
 		}
 		dropName := "minecraft:item_frame"
 		if frame.Glow {
@@ -183,17 +184,14 @@ func (s *Server) refreshFramesAt(dim world.Dimension, x, y, z int) {
 
 // finishFrameRemoval 广播删除并掉落展示框与其内容物（不依赖攻击者）。
 func (s *Server) finishFrameRemoval(frame *frameEntity) {
-	dim, x, y, z, itemID := frame.Dim, frame.X, frame.Y, frame.Z, frame.ItemID
+	dim, x, y, z := frame.Dim, frame.X, frame.Y, frame.Z
+	content := frameItemStack(frame)
 	s.broadcastToNearby(dim, protocol.EncodeEntityDestroy([]int32{frame.ID}), x, z, s.playerSnapshot())
 	if !s.rules.doEntityDrops.Load() {
 		return
 	}
-	if itemID != 0 {
-		if name, ok := registry.ItemName(itemID); ok {
-			if stack, err := item.FromName(name, 1); err == nil {
-				s.spawnItem(dim, stack, x, y, z, 0, 0.1, 0, itemPickupDelayPlayer)
-			}
-		}
+	if !content.IsEmpty() {
+		s.spawnItem(dim, content, x, y, z, 0, 0.1, 0, itemPickupDelayPlayer)
 	}
 	dropName := "minecraft:item_frame"
 	if frame.Glow {

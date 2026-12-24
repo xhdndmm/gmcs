@@ -37,34 +37,57 @@ func init() {
 	})
 }
 
+const (
+	// pillagerCrossbowChargeTicks 对应原版 CrossbowItem 装填时长 25 tick。
+	pillagerCrossbowChargeTicks = 25
+	// pillagerCrossbowReloadTicks 是发射后的装填间隔近似值。
+	pillagerCrossbowReloadTicks = skeletonShootCooldown
+)
+
 func pillagerFightTick(ctx *aiContext) {
 	m := ctx.m
 	nearest := ctx.senses.nearest
 	if nearest == nil {
+		m.PillagerCharge = 0
 		finishBrainAction(ctx, false, false)
 		return
 	}
 	px, py, pz, _, _ := nearest.playerPosition()
 	clear := attackPathClear(ctx.w, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
 	attempted, moved := false, false
+	inRange := clear && ctx.senses.nearestDistance >= skeletonMinRange && ctx.senses.nearestDistance <= skeletonMaxRange
+	if m.ShootCooldown > 0 {
+		m.ShootCooldown--
+	}
 	switch {
-	case clear && ctx.senses.nearestDistance >= skeletonMinRange && ctx.senses.nearestDistance <= skeletonMaxRange:
+	case inRange:
 		m.Yaw = float32(math.Atan2(-(px-m.X), pz-m.Z) * 180 / math.Pi)
-		if m.ShootCooldown > 0 {
-			m.ShootCooldown--
-		}
 		if m.ShootCooldown <= 0 {
-			m.ShootCooldown = skeletonShootCooldown
-			ctx.q.arrows = append(ctx.q.arrows, pendingArrow{
-				mobID: m.ID, dim: m.Dim, player: nearest,
-				x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
-				targetX: px, targetY: py + 1.0, targetZ: pz, damage: ctx.stats.damage,
-			})
+			if m.PillagerCharge <= 0 {
+				m.PillagerCharge = pillagerCrossbowChargeTicks
+			}
+			m.PillagerCharge--
+			if m.PillagerCharge <= 0 {
+				m.PillagerCharge = 0
+				m.ShootCooldown = pillagerCrossbowReloadTicks
+				ctx.q.arrows = append(ctx.q.arrows, pendingArrow{
+					mobID: m.ID, dim: m.Dim, player: nearest,
+					x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
+					targetX: px, targetY: py + 1.0, targetZ: pz, damage: ctx.stats.damage,
+				})
+			}
+		}
+		if m.ShootCooldown > 0 && ctx.senses.nearestDistance < skeletonMinRange+2 {
+			// 装填/冷却期间贴脸时后退，拉开弩的射击距离。
+			attempted = true
+			moved = ctx.s.moveMobAway(ctx.w, m, px, pz, ctx.stats.walkSpeed)
 		}
 	case clear && ctx.senses.nearestDistance < skeletonMinRange:
+		m.PillagerCharge = 0
 		attempted = true
 		moved = ctx.s.moveMobAway(ctx.w, m, px, pz, ctx.stats.walkSpeed)
 	default:
+		m.PillagerCharge = 0
 		attempted = true
 		moved = ctx.s.navigateMob(ctx.w, m, px, py, pz, ctx.stats.walkSpeed)
 	}

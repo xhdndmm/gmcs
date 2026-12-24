@@ -80,10 +80,59 @@ func (s *Server) mobPathTerrainCost(w *world.World) world.PathCostFunc {
 	}
 }
 
+// mobPathTerrainCost3D 返回三维地面寻路节点 (x,y,z) 的额外地形代价，
+// 与地表 mobPathTerrainCost 保持同一组原版 malus。
+func (s *Server) mobPathTerrainCost3D(w *world.World) func(x, y, z int) float64 {
+	if w == nil {
+		return nil
+	}
+	return func(x, y, z int) float64 {
+		state := w.BlockAtNoLoad(x, y, z)
+		if registry.IsWaterState(state) || registry.IsLavaState(state) {
+			return 8
+		}
+		name, ok := registry.BlockNameByState(state)
+		if !ok {
+			return 0
+		}
+		switch name {
+		case "minecraft:fire", "minecraft:soul_fire", "minecraft:sweet_berry_bush",
+			"minecraft:powder_snow", "minecraft:cobweb":
+			return 8
+		case "minecraft:soul_sand", "minecraft:soul_soil", "minecraft:magma_block":
+			return 0.5
+		}
+		return 0
+	}
+}
+
+// mobPathOpenable3D 返回三维地面寻路节点 (x,y,z) 是否需要开门。
+func (s *Server) mobPathOpenable3D(w *world.World, m *mob) func(x, y, z int) bool {
+	if w == nil || m == nil || !mobOpensDoors(m.Kind) {
+		return nil
+	}
+	return func(x, y, z int) bool {
+		fy := float64(y)
+		if _, state, name, ok := s.mobDoorAt(w, x, z, fy); ok {
+			return !isIronDoorName(name) && !doorIsOpenState(name, state)
+		}
+		if _, state, name, ok := s.mobFenceGateAt(w, x, z, fy); ok {
+			return !fenceGateIsOpenState(name, state)
+		}
+		return false
+	}
+}
+
 // planMobPath3D 以 m.PathBuf 作为目标切片复用容量执行三维 A*；找到路径时
 // 写入 m.Path 并清空 PathBuf 所有权。调用方必须持有 entityMu。
 func (s *Server) planMobPath3D(m *mob, checker world.Path3DChecker, from, goal world.PathNode, limits world.Path3DLimits) []world.PathNode {
-	path := world.FindPath3DCheckerInto(checker, from, goal, limits, m.PathBuf)
+	return s.planMobPath3DWithCosts(m, checker, nil, from, goal, limits)
+}
+
+// planMobPath3DWithCosts 是带可选地形/开门代价的三维寻路入口。
+func (s *Server) planMobPath3DWithCosts(m *mob, checker world.Path3DChecker, cost *world.Path3DCost,
+	from, goal world.PathNode, limits world.Path3DLimits) []world.PathNode {
+	path := world.FindPath3DCheckerWithCostsInto(checker, cost, from, goal, limits, m.PathBuf)
 	if len(path) > 0 {
 		m.Path = path
 		m.PathBuf = nil

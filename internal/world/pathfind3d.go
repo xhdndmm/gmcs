@@ -166,6 +166,12 @@ func FindPath3DWithCostsInto(grid Path3DGrid, cost *Path3DCost, from, goal PathN
 	return findPath3DInto(path3DCheckerFunc(grid), from, goal, limits, dst, cost)
 }
 
+// FindPath3DCheckerWithCostsInto 使用 Path3DChecker 接口执行带代价三维 A*，
+// 不产生网格闭包分配。
+func FindPath3DCheckerWithCostsInto(grid Path3DChecker, cost *Path3DCost, from, goal PathNode, limits Path3DLimits, dst []PathNode) []PathNode {
+	return findPath3DInto(grid, from, goal, limits, dst, cost)
+}
+
 func findPath3DInto(grid interface{ Passable(x, y, z int) bool }, from, goal PathNode, limits Path3DLimits, dst []PathNode, cost *Path3DCost) []PathNode {
 	if limits.MaxNodes <= 0 {
 		limits.MaxNodes = 768

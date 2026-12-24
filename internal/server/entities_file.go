@@ -107,14 +107,22 @@ type paintingRecord struct {
 // frameRecord 是一条持久化的物品展示框。Item 为空表示空展示框；
 // Glow 区分普通/发光展示框；Rotation 为 0–7。
 type frameRecord struct {
-	UUID      string  `json:"uuid"`
-	X         float64 `json:"x"`
-	Y         float64 `json:"y"`
-	Z         float64 `json:"z"`
-	Direction int     `json:"direction"`
-	Rotation  int     `json:"rotation,omitempty"`
-	Glow      bool    `json:"glow,omitempty"`
-	Item      string  `json:"item,omitempty"`
+	UUID         string              `json:"uuid"`
+	X            float64             `json:"x"`
+	Y            float64             `json:"y"`
+	Z            float64             `json:"z"`
+	Direction    int                 `json:"direction"`
+	Rotation     int                 `json:"rotation,omitempty"`
+	Glow         bool                `json:"glow,omitempty"`
+	Item         string              `json:"item,omitempty"`
+	Potion       int32               `json:"potion,omitempty"`
+	Damage       int32               `json:"damage,omitempty"`
+	RepairCost   int32               `json:"repair_cost,omitempty"`
+	CustomName   string              `json:"custom_name,omitempty"`
+	Enchantments []storedEnchantment `json:"enchantments,omitempty"`
+	TrimPattern  string              `json:"trim_pattern,omitempty"`
+	TrimMaterial string              `json:"trim_material,omitempty"`
+	Components   []storedComponent   `json:"components,omitempty"`
 }
 
 // displayRecord 保留 1.21.11 Display 家族的变换、插值和具体内容。
@@ -1116,20 +1124,27 @@ func (s *Server) saveEntities() error {
 		if f == nil {
 			continue
 		}
-		itemName := ""
-		if f.ItemID != 0 {
-			name, ok := registry.ItemName(f.ItemID)
+		record := frameRecord{
+			UUID: hex.EncodeToString(f.UUID[:]), X: f.X, Y: f.Y, Z: f.Z,
+			Direction: int(f.Direction), Rotation: f.Rotation & 7, Glow: f.Glow,
+		}
+		if content := frameItemStack(f); !content.IsEmpty() {
+			name, ok := registry.ItemName(content.ItemID)
 			if !ok {
 				continue
 			}
-			itemName = name
+			record.Item = name
+			record.Potion = content.PotionID
+			record.Damage = content.Damage
+			record.RepairCost = content.RepairCost
+			record.CustomName = content.CustomName
+			record.Enchantments = storedEnchantments(content.Enchantments)
+			record.TrimPattern = content.TrimPattern
+			record.TrimMaterial = content.TrimMaterial
+			record.Components = storedComponents(content.Components)
 		}
 		file := get(f.Dim)
-		file.frames = append(file.frames, frameRecord{
-			UUID: hex.EncodeToString(f.UUID[:]), X: f.X, Y: f.Y, Z: f.Z,
-			Direction: int(f.Direction), Rotation: f.Rotation & 7,
-			Glow: f.Glow, Item: itemName,
-		})
+		file.frames = append(file.frames, record)
 	}
 	for _, d := range s.displays {
 		if d == nil {
@@ -1804,13 +1819,19 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 			record.Direction < 0 || record.Direction > 5 || record.Rotation < 0 || record.Rotation > 7 {
 			continue
 		}
-		var itemID int32
+		var content item.Stack
 		if record.Item != "" {
-			id, err := registry.ItemID(record.Item)
-			if err != nil {
+			loaded := loadStackSlots([]playerItem{{
+				Item: record.Item, Count: 1, Potion: record.Potion,
+				Damage: record.Damage, RepairCost: record.RepairCost,
+				CustomName: record.CustomName, Enchantments: record.Enchantments,
+				TrimPattern: record.TrimPattern, TrimMaterial: record.TrimMaterial,
+				Components: record.Components,
+			}}, 1)
+			content = loaded[0]
+			if content.IsEmpty() {
 				continue
 			}
-			itemID = id
 		}
 		uuid, uuidErr := parseMobUUID(record.UUID)
 		if uuidErr != nil {
@@ -1818,10 +1839,11 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		}
 		f := &frameEntity{
 			ID: s.entityIDs.Add(1), UUID: uuid, Dim: dim,
-			X: record.X, Y: record.Y, Z: record.Z, ItemID: itemID,
+			X: record.X, Y: record.Y, Z: record.Z,
 			Direction: byte(record.Direction), Glow: record.Glow,
 			Rotation: record.Rotation,
 		}
+		setFrameItem(f, content)
 		if s.frames == nil {
 			s.frames = make(map[int32]*frameEntity)
 		}
