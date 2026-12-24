@@ -4184,6 +4184,19 @@ RST，导致客户端读到 `wsarecv: An existing connection was forcibly closed
   - 死亡重生（vd6，先传送到 +128/+128 再致死重生）：chunksSent = 383，
     holesMax = 49，queueMax = 169；重生后队列排空。
 
+### 三维寻路代价模型基准（2026-12-24）
+
+本机 Windows amd64 / i5-10210U / Go 1.27.5，
+`go test ./internal/world -run '^$' -bench 'BenchmarkFindPath3DFlat' -benchmem -count=1`：
+
+| 基准 | ns/op | B/op | allocs/op |
+| --- | ---: | ---: | ---: |
+| `BenchmarkFindPath3DFlat`（无代价） | 14,604 | 751 | 5 |
+| `BenchmarkFindPath3DFlatWithCosts`（Terrain+Openable） | 34,604 | 744 | 5 |
+
+说明：这是带可选回调的寻路接口对比，并非优化前后对照；带代价路径因每节点
+调用 Terrain/Openable 回调约慢 2.37×，尚未做回调内联或缓存优化。
+
 ### 阶段 A5：短时 soak 与 100 次重连（2026-12-22，部分覆盖）
 
 1. 30 秒短时 soak（非 2 小时长期结论）：

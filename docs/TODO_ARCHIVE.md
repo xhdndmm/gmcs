@@ -19,6 +19,7 @@
 
 | 编号 | 主题 | 日期 |
 | --- | --- | --- |
+| [1.82](#182-命令树地图nbt组件校验三维寻路代价与钓鱼幸运2026-12-24) | 命令树/地图 NBT/组件校验/三维寻路代价与钓鱼幸运（2026-12-24） | 2026-12-24 |
 | [1.81](#181-p1p2p3p5-剩余边界2026-12-24) | P1/P2/P3/P5 剩余边界（2026-12-24） | 2026-12-24 |
 | [1.80](#180-协议头颅光照末影龙与-ai-残余2026-12-24) | 协议头颅/光照/末影龙与 AI 残余（2026-12-24） | 2026-12-24 |
 | [1.79](#179-功能工程残余2026-12-19) | 功能/工程残余（2026-12-19） | 2026-12-19 |
@@ -105,6 +106,45 @@
 
 > 编号 1.47 在历史批次中从未使用（空缺）；为不破坏历史引用，其余编号
 > 保持原样，未重新编号。
+
+## 1.82 命令树/地图 NBT/组件校验/三维寻路代价与钓鱼幸运（2026-12-24）
+
+- **P5 命令树与补全**：`commandArguments` 补齐 `say`/`teammsg`/`me`/
+  `msg`/`tell`/`w`/`tellraw`/`spawnpoint`/`setworldspawn`/`difficulty`/
+  `loot`/`function`/`advancement`/`recipe` 的结构化参数树，并扩展 `execute`
+  的 `align`/`anchored`/`facing`/`in`/`if`/`unless`/`store` 分支；修复
+  `commandSuggestions` 对末尾空格重复追加空参数导致 `/<cmd> <word> `
+  的 current 下标偏移一位、补全候选全部错过的 bug；新增 loot/advancement/
+  recipe/summon 候选测试（`commands_hints_test.go`）。
+- **P5 `/summon` 非生物实体**：新增 `item_frame`/`glow_item_frame`（Facing/
+  Rotation/Item 解析、朝向映射与追踪广播）与 `end_crystal`（末地水晶表、
+  末地龙战重置）生成；新增回归测试。
+- **P5 组件校验与访问器**：新增 `pot_decorations` 完整负载校验（数量、
+  物品 ID、尾部字节）、`instrument` Holder 校验与 `InstrumentID`/
+  `InstrumentName` 访问器、`lodestone_tracker` 尾部校验，并接入
+  `WithRawComponents` 的 `rawComponentSafe`；新增组件往返/拒绝测试。
+- **P5 地图 NBT 扩展**：`mapState`/`maps.json`/`data/map_<id>.dat` 新增
+  `trackingPosition`、`unlimitedTracking`、`banners`（pos/Color/Name）与
+  `frames`（Pos/Rotation/EntityId）双向读写；新增往返测试。
+- **P5 方块实体容器边界**：`minecraft:shelf` 物品槽位上限补为 3；
+  `block_entity_data` 合并补上 `pot_decorations` 列表；新增回归测试。
+- **P2/P5 钓鱼幸运**：新增 `generic.luck` 属性（`luck`，协议属性 ID 17）
+  接入 `/attribute`、更新属性包与 players.json 持久化；钓鱼幸运改为浮点
+  `generic.luck + 幸运/霉运效果`，权重按原版 `floor(weight + quality*luck)`
+  计算；新增属性命令与浮点权重测试。
+- **P3 三维寻路代价模型**：新增 `Path3DCost`（Terrain/Openable/OpenableCost）
+  与 `FindPath3DWithCosts`/`FindPath3DWithCostsInto`，保持 nil 代价与原
+  `FindPath3D` 等价；新增地形绕行、开门代价绕行/唯一通路与 nil 等价测试。
+  本机 Windows amd64 / i5-10210U 基准：
+  `BenchmarkFindPath3DFlat` 14,604 ns/op（751 B/op，5 allocs/op），
+  `BenchmarkFindPath3DFlatWithCosts` 34,604 ns/op（744 B/op，5 allocs/op）；
+  带代价查询约慢 2.37×，为可选路径的额外回调成本，未做进一步优化。
+- **验证**：`gofmt`、定向 `go test ./internal/server`、`go test ./internal/item`、
+  `go test ./internal/world` 与相关基准；Windows 本地 `go test -race` 因
+  `CGO_ENABLED=0` 未运行，race 需在 Linux/CGO CI 验证。
+- **已知限制**：`item_frame` 生成仍不保存完整物品组件（只保留 ItemID），
+  未实现 painting/area_effect_cloud/firework_rocket/fishing_bobber 的
+  `/summon`；三维寻路的调用方尚未全部接入代价模型；未与原版逐帧对拍。
 
 ## 1.81 P1/P2/P3/P5 剩余边界（2026-12-24）
 

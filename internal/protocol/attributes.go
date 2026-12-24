@@ -47,11 +47,12 @@ package protocol
 //	32 water_movement_efficiency         33 waypoint_transmit_range
 //	34 waypoint_receive_range
 //
-// 这里只暴露 gmcs 属性系统用到的五项；其余 ID 未使用，避免无依据的常量。
+// 这里只暴露 gmcs 属性系统用到的条目；其余 ID 未使用，避免无依据的常量。
 const (
 	AttributeRegistryArmor          int32 = 0
 	AttributeRegistryArmorToughness int32 = 1
 	AttributeRegistryAttackDamage   int32 = 2
+	AttributeRegistryLuck           int32 = 17
 	AttributeRegistryMaxHealth      int32 = 19
 	AttributeRegistryMovementSpeed  int32 = 22
 )

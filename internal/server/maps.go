@@ -43,6 +43,20 @@ const (
 	mapUpdateInterval = 100
 )
 
+// mapBanner 对应原版 MapItemSavedData 的 banners 条目（MapBanner）。
+type mapBanner struct {
+	Pos   [3]int32 `json:"pos"`
+	Color int32    `json:"color"`
+	Name  string   `json:"name,omitempty"`
+}
+
+// mapFrame 对应原版 MapItemSavedData 的 frames 条目（MapFrame）。
+type mapFrame struct {
+	Pos      [3]int32 `json:"pos"`
+	Rotation int32    `json:"rotation"`
+	EntityID int32    `json:"entity_id"`
+}
+
 type mapState struct {
 	ID        int32 `json:"id"`
 	Scale     int32 `json:"scale"`
@@ -52,6 +66,12 @@ type mapState struct {
 	CenterZ   int32 `json:"center_z"`
 	// Colors 是 128×128 的当前缩放级别像素（长度固定）。
 	Colors []byte `json:"colors"`
+	// 以下字段对应原版 MapItemSavedData 的同类字段，随 maps.json 与
+	// data/map_<id>.dat 往返；当前 gmcs 只持久化，不在服务端逻辑中消费。
+	TrackingPosition  bool        `json:"tracking_position,omitempty"`
+	UnlimitedTracking bool        `json:"unlimited_tracking,omitempty"`
+	Banners           []mapBanner `json:"banners,omitempty"`
+	Frames            []mapFrame  `json:"frames,omitempty"`
 }
 
 type mapFile struct {
@@ -271,6 +291,125 @@ func mapDimensionFromNBT(value any) (int, bool) {
 	return 0, false
 }
 
+// mapNBTInt 从 NBT 数值标签读取 int32（兼容 byte/short/int）。
+func mapNBTInt(value any) (int32, bool) {
+	switch v := value.(type) {
+	case int8:
+		return int32(v), true
+	case int16:
+		return int32(v), true
+	case int32:
+		return v, true
+	case int64:
+		return int32(v), true
+	}
+	return 0, false
+}
+
+// mapNBTBool 从原版常用的 byte/bool 标志读取布尔值。
+func mapNBTBool(value any) bool {
+	switch v := value.(type) {
+	case int8:
+		return v != 0
+	case bool:
+		return v
+	}
+	return false
+}
+
+// mapNBTPos 解析原版 BlockPos 的 int 数组（也兼容 int 列表）。
+func mapNBTPos(value any) ([3]int32, bool) {
+	var out [3]int32
+	switch v := value.(type) {
+	case []int32:
+		if len(v) != 3 {
+			return out, false
+		}
+		out = [3]int32{v[0], v[1], v[2]}
+		return out, true
+	case []any:
+		if len(v) != 3 {
+			return out, false
+		}
+		for i := range v {
+			n, ok := mapNBTInt(v[i])
+			if !ok {
+				return out, false
+			}
+			out[i] = n
+		}
+		return out, true
+	}
+	return out, false
+}
+
+// parseVanillaMapBanners 解析原版 banners 列表；字段名大小写均兼容。
+func parseVanillaMapBanners(value any) []mapBanner {
+	entries, ok := value.([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]mapBanner, 0, len(entries))
+	for _, raw := range entries {
+		entry, ok := raw.(mcnbt.Compound)
+		if !ok {
+			continue
+		}
+		pos, ok := mapNBTPos(entry["Pos"])
+		if !ok {
+			pos, ok = mapNBTPos(entry["pos"])
+		}
+		if !ok {
+			continue
+		}
+		color, _ := mapNBTInt(entry["Color"])
+		name, _ := entry["Name"].(string)
+		if name == "" {
+			name, _ = entry["name"].(string)
+		}
+		out = append(out, mapBanner{Pos: pos, Color: color, Name: name})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// parseVanillaMapFrames 解析原版 frames 列表。
+func parseVanillaMapFrames(value any) []mapFrame {
+	entries, ok := value.([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]mapFrame, 0, len(entries))
+	for _, raw := range entries {
+		entry, ok := raw.(mcnbt.Compound)
+		if !ok {
+			continue
+		}
+		pos, ok := mapNBTPos(entry["Pos"])
+		if !ok {
+			pos, ok = mapNBTPos(entry["pos"])
+		}
+		if !ok {
+			continue
+		}
+		rotation, _ := mapNBTInt(entry["Rotation"])
+		if rotation == 0 {
+			rotation, _ = mapNBTInt(entry["rotation"])
+		}
+		entityID, _ := mapNBTInt(entry["EntityId"])
+		if entityID == 0 {
+			entityID, _ = mapNBTInt(entry["EntityId"])
+		}
+		out = append(out, mapFrame{Pos: pos, Rotation: rotation, EntityID: entityID})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 func writeVanillaMapDat(worldDir string, state *mapState) error {
 	if worldDir == "" || state == nil || state.ID < 0 {
 		return nil
@@ -278,15 +417,48 @@ func writeVanillaMapDat(worldDir string, state *mapState) error {
 	colors := make([]byte, mapFilePixels*mapFilePixels)
 	copy(colors, state.Colors)
 	data := mcnbt.Compound{
-		"scale":     int8(clampMapScale(state.Scale)),
-		"dimension": mapDimensionName(state.Dimension),
-		"locked":    int8(0),
-		"xCenter":   state.CenterX,
-		"zCenter":   state.CenterZ,
-		"colors":    colors,
+		"scale":             int8(clampMapScale(state.Scale)),
+		"dimension":         mapDimensionName(state.Dimension),
+		"locked":            int8(0),
+		"trackingPosition":  int8(0),
+		"unlimitedTracking": int8(0),
+		"xCenter":           state.CenterX,
+		"zCenter":           state.CenterZ,
+		"colors":            colors,
 	}
 	if state.Locked {
 		data["locked"] = int8(1)
+	}
+	if state.TrackingPosition {
+		data["trackingPosition"] = int8(1)
+	}
+	if state.UnlimitedTracking {
+		data["unlimitedTracking"] = int8(1)
+	}
+	if len(state.Banners) > 0 {
+		list := make([]mcnbt.Compound, 0, len(state.Banners))
+		for _, banner := range state.Banners {
+			entry := mcnbt.Compound{
+				"pos":   []int32{banner.Pos[0], banner.Pos[1], banner.Pos[2]},
+				"Color": banner.Color,
+			}
+			if banner.Name != "" {
+				entry["Name"] = banner.Name
+			}
+			list = append(list, entry)
+		}
+		data["banners"] = list
+	}
+	if len(state.Frames) > 0 {
+		list := make([]mcnbt.Compound, 0, len(state.Frames))
+		for _, frame := range state.Frames {
+			list = append(list, mcnbt.Compound{
+				"Pos":      []int32{frame.Pos[0], frame.Pos[1], frame.Pos[2]},
+				"Rotation": frame.Rotation,
+				"EntityId": frame.EntityID,
+			})
+		}
+		data["frames"] = list
 	}
 	raw, err := mcnbt.Encode(mcnbt.Compound{"DataVersion": vanillaDataVersion, "data": data})
 	if err != nil {
@@ -380,6 +552,20 @@ func (s *Server) loadMapsFromVanillaData() error {
 		}
 		if colors, ok := data["colors"].([]byte); ok {
 			copy(state.Colors, colors)
+		}
+		state.TrackingPosition = mapNBTBool(data["trackingPosition"])
+		if !state.TrackingPosition {
+			state.TrackingPosition = mapNBTBool(data["TrackingPosition"])
+		}
+		state.UnlimitedTracking = mapNBTBool(data["unlimitedTracking"])
+		if !state.UnlimitedTracking {
+			state.UnlimitedTracking = mapNBTBool(data["UnlimitedTracking"])
+		}
+		if banners, ok := data["banners"]; ok {
+			state.Banners = parseVanillaMapBanners(banners)
+		}
+		if frames, ok := data["frames"]; ok {
+			state.Frames = parseVanillaMapFrames(frames)
 		}
 		s.maps[state.ID] = state
 		loaded++

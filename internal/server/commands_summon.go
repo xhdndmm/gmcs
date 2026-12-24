@@ -175,7 +175,9 @@ func (s *Server) summonSimpleEntity(player *session, dim world.Dimension, wanted
 	projectileType, isProjectile := summonProjectileType(wanted)
 	if wanted != "minecraft:tnt" && wanted != "minecraft:item" &&
 		wanted != "minecraft:experience_orb" && wanted != "minecraft:falling_block" &&
-		wanted != "minecraft:lightning_bolt" && !isVehicle && !isProjectile {
+		wanted != "minecraft:lightning_bolt" && wanted != "minecraft:item_frame" &&
+		wanted != "minecraft:glow_item_frame" && wanted != "minecraft:end_crystal" &&
+		!isVehicle && !isProjectile {
 		return false, false
 	}
 	if _, inRange := world.SectionIndex(int(y)); !inRange {
@@ -192,6 +194,102 @@ func (s *Server) summonSimpleEntity(player *session, dim world.Dimension, wanted
 		values = parsed
 	}
 	switch wanted {
+	case "minecraft:item_frame", "minecraft:glow_item_frame":
+		rotation := 0
+		if raw, exists := snbtField(values, "Rotation"); exists {
+			parsed, err := strconv.Atoi(strings.TrimRight(strings.TrimSpace(raw), "bBsSlL"))
+			if err != nil || parsed < 0 || parsed > 7 {
+				player.tryWrite(protocol.EncodeSystemChat("Rotation 无效（有效范围 0–7）。"))
+				return false, true
+			}
+			rotation = parsed
+		}
+		facing := "south"
+		if raw, exists := snbtField(values, "Facing"); exists {
+			trimmed := strings.Trim(strings.TrimSpace(raw), "\"'")
+			if parsed, err := strconv.Atoi(strings.TrimRight(trimmed, "bBsSlL")); err == nil {
+				switch parsed {
+				case 0:
+					facing = "down"
+				case 1:
+					facing = "up"
+				case 2:
+					facing = "north"
+				case 3:
+					facing = "south"
+				case 4:
+					facing = "west"
+				case 5:
+					facing = "east"
+				default:
+					player.tryWrite(protocol.EncodeSystemChat("Facing 无效（有效范围 0–5）。"))
+					return false, true
+				}
+			} else {
+				switch strings.ToLower(trimmed) {
+				case "down", "up", "north", "south", "west", "east":
+					facing = strings.ToLower(trimmed)
+				default:
+					player.tryWrite(protocol.EncodeSystemChat("Facing 无效：" + trimmed))
+					return false, true
+				}
+			}
+		}
+		var itemID int32
+		if raw, exists := snbtField(values, "Item"); exists {
+			stack, err := parseMobEquipmentStack(raw)
+			if err != nil {
+				player.tryWrite(protocol.EncodeSystemChat("Item NBT 解析失败：" + err.Error()))
+				return false, true
+			}
+			if !stack.IsEmpty() {
+				itemID = stack.ItemID
+			}
+		}
+		frame := &frameEntity{
+			ID: s.entityIDs.Add(1), UUID: newEntityUUID(), Dim: dim,
+			X: x, Y: y, Z: z, ItemID: itemID, Facing: facing,
+			Direction: frameDirectionByte(facing), Rotation: rotation,
+			Glow: wanted == "minecraft:glow_item_frame",
+		}
+		packets := s.framePackets(frame)
+		if len(packets) == 0 {
+			player.tryWrite(protocol.EncodeSystemChat("物品展示框实体类型不可用。"))
+			return false, true
+		}
+		s.entityMu.Lock()
+		if s.frames == nil {
+			s.frames = make(map[int32]*frameEntity)
+		}
+		s.frames[frame.ID] = frame
+		targets := s.markTrackedNearbyLocked(dim, frame.X, frame.Z, nil, frame.ID)
+		s.entityMu.Unlock()
+		for _, packet := range packets {
+			for _, target := range targets {
+				target.tryWrite(packet)
+			}
+		}
+		player.tryWrite(protocol.EncodeSystemChat("已生成 " + wanted))
+		return true, true
+	case "minecraft:end_crystal":
+		if s.endCrystalTypeID == 0 {
+			player.tryWrite(protocol.EncodeSystemChat("实体类型不可用：minecraft:end_crystal"))
+			return false, true
+		}
+		crystal := &endCrystal{
+			ID: s.entityIDs.Add(1), UUID: newEntityUUID(), Dim: dim, X: x, Y: y, Z: z,
+		}
+		packet := protocol.EncodeAddEntity(crystal.ID, crystal.UUID, s.endCrystalTypeID, x, y, z, 0, 0, 0, 0, 0)
+		s.entityMu.Lock()
+		s.dragonCrystals = append(s.dragonCrystals, crystal)
+		resetDragon := dim == world.DimensionEnd && s.shouldRespawnDragonFightLocked()
+		s.entityMu.Unlock()
+		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+		if resetDragon {
+			s.resetDragonFight()
+		}
+		player.tryWrite(protocol.EncodeSystemChat("已生成 minecraft:end_crystal"))
+		return true, true
 	case "minecraft:tnt":
 		fuse := tntFuseTicks
 		if raw, exists := values["Fuse"]; exists {

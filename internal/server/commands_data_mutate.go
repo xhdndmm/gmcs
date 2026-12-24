@@ -675,6 +675,8 @@ func containerSlotsForBlockEntityType(typeID int32) int {
 		return 9
 	case "minecraft:chiseled_bookshelf":
 		return 6
+	case "minecraft:shelf":
+		return 3
 	}
 	return 0
 }

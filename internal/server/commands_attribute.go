@@ -32,8 +32,8 @@ const attributeCommandUsage = "用法：/attribute <目标> <属性> get | base 
 // attributeCommandNames 返回 /attribute 支持的属性名（不带命名空间）。
 // 属性 ID 在 attributes.go 中连续编号，补全候选按 ID 顺序给出。
 func attributeCommandNames() []string {
-	names := make([]string, 0, 5)
-	for id := attrMaxHealth; id <= attrArmorToughness; id++ {
+	names := make([]string, 0, 6)
+	for id := attrMaxHealth; id <= attrLuck; id++ {
 		names = append(names, attributeName(id))
 	}
 	return names
@@ -55,7 +55,7 @@ func (s *Server) handleAttributeCommand(player *session, source commandSource, a
 	id, ok := parseAttributeCommandName(fields[1])
 	if !ok {
 		player.tryWrite(protocol.EncodeSystemChat("未知属性：" + fields[1] +
-			"（可用 max_health、movement_speed、attack_damage、armor、armor_toughness）"))
+			"（可用 max_health、movement_speed、attack_damage、armor、armor_toughness、luck）"))
 		return
 	}
 	switch strings.ToLower(fields[2]) {

@@ -325,6 +325,24 @@ func applyBlockEntityNBTFields(entity *world.BlockEntity, root mcnbt.Compound) {
 			}
 		}
 	}
+	if raw, ok := root["pot_decorations"]; ok {
+		if list, ok := nbtListValue(raw); ok {
+			var target [4]int32
+			for i := 0; i < len(list) && i < len(target); i++ {
+				name, ok := nbtStringValue(list[i])
+				if !ok {
+					continue
+				}
+				if name == "" || name == "minecraft:air" {
+					continue
+				}
+				if id, err := registry.ItemID(name); err == nil {
+					target[i] = id
+				}
+			}
+			entity.PotDecorations = target
+		}
+	}
 	for key, target := range map[string]*[4]string{"front_text": &entity.FrontText, "back_text": &entity.BackText} {
 		raw, ok := root[key]
 		if !ok {

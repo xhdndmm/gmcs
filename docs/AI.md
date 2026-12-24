@@ -197,6 +197,19 @@
   氧气、水面换气与耗尽溺水；Vindicator 支持 Johnny 命名攻击非灾厄生物。
 - f79/f80 测试通过；仍保留海豚引路、幻术师法术与 4.1/4.3 收尾残余。
 
+## 2026-12-24 三维寻路代价模型
+
+- 新增 `Path3DCost`（`Terrain`、`Openable`、`OpenableCost`）与
+  `FindPath3DWithCosts` / `FindPath3DWithCostsInto`；`cost == nil` 与既有
+  `FindPath3D` 路径一致。代价只影响路线选择，不改变可通行性，与地表
+  `PathCostFunc` / `OpenableCost` 语义一致。
+- 当前已有水生/飞行/地面 AI 调用方尚未全部切换到带代价入口；新增测试
+  `TestFindPath3DTerrainCostDetour`、`TestFindPath3DOpenableCostDetourAndCorridor`、
+  `TestFindPath3DCostNilEquivalent` 与两个 benchmark（见
+  `TODO_ARCHIVE.md §1.82`）。
+- 本节记录的是服务端寻路代价接口扩展，不代表 Warden/Breeze/猪灵家族等
+  AI 残余已全部与原版逐帧对齐。
+
 ## 2026-12-17 Phase 4.1 接口收尾
 
 - 新增 `aiBrainSensors` 结构化环境/状态快照与 `doActivity` 执行入口；
