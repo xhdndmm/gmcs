@@ -1256,10 +1256,12 @@ type signTextMeta struct {
 
 // signState 是一块告示牌的运行时状态：当前编辑者（零 UUID 表示无）与两侧样式。
 type signState struct {
-	editor [16]byte
-	front  signTextMeta
-	back   signTextMeta
-	waxed  bool
+	editor        [16]byte
+	front         signTextMeta
+	back          signTextMeta
+	frontFiltered [4]string
+	backFiltered  [4]string
+	waxed         bool
 }
 
 // signEditKey 标识一个维度内的告示牌位置。
@@ -1329,6 +1331,8 @@ func signStateFromBlockEntity(entity world.BlockEntity) signState {
 		state.back = signTextMeta{color: entity.SignBackColor, glowing: entity.SignBackGlowing}
 		state.waxed = entity.SignWaxed
 	}
+	state.frontFiltered = entity.SignFrontFiltered
+	state.backFiltered = entity.SignBackFiltered
 	return state
 }
 
@@ -1343,6 +1347,8 @@ func applySignStateToBlockEntity(entity *world.BlockEntity, state signState) {
 	entity.SignBackColor = state.back.color
 	entity.SignBackGlowing = state.back.glowing
 	entity.SignWaxed = state.waxed
+	entity.SignFrontFiltered = state.frontFiltered
+	entity.SignBackFiltered = state.backFiltered
 }
 
 // seedSignState 在运行时表尚无该项时从方块实体样式表初始化，保证重启/卸载
@@ -1354,13 +1360,18 @@ func (s *Server) seedSignState(w *world.World, dim world.Dimension, pos [3]int) 
 		return
 	}
 	entity, err := w.BlockEntityAt(pos[0], pos[1], pos[2])
-	if err != nil || !entity.HasSignStyle {
+	if err != nil {
+		return
+	}
+	if !entity.HasSignStyle && entity.SignFrontFiltered == ([4]string{}) && entity.SignBackFiltered == ([4]string{}) {
 		return
 	}
 	state := signStateFromBlockEntity(entity)
 	table.mutate(key, func(stored *signState) {
 		stored.front = state.front
 		stored.back = state.back
+		stored.frontFiltered = state.frontFiltered
+		stored.backFiltered = state.backFiltered
 		stored.waxed = state.waxed
 	})
 }
@@ -1571,15 +1582,21 @@ func signColorIndex(raw string) (uint8, bool) {
 //
 // 1.21.11 的 ComponentSerialization.CODEC 把纯文本编码为 NBT String 本体
 // （不是 JSON 字符串）；这里直接写行文本。
-func appendSignTextNBT(dst []byte, name string, lines [4]string, meta signTextMeta) []byte {
+func appendSignTextNBT(dst []byte, name string, lines, filtered [4]string, meta signTextMeta) []byte {
 	dst = append(dst, nbtTagCompound)
 	dst = appendNBTName(dst, name)
-	dst = append(dst, nbtTagList)
-	dst = appendNBTName(dst, "messages")
-	dst = append(dst, nbtTagString)
-	dst = appendInt32(dst, 4)
-	for _, line := range lines {
-		dst = appendNBTStringPayload(dst, line)
+	appendLines := func(field string, values [4]string) {
+		dst = append(dst, nbtTagList)
+		dst = appendNBTName(dst, field)
+		dst = append(dst, nbtTagString)
+		dst = appendInt32(dst, 4)
+		for _, line := range values {
+			dst = appendNBTStringPayload(dst, line)
+		}
+	}
+	appendLines("messages", lines)
+	if filtered != ([4]string{}) {
+		appendLines("filtered_messages", filtered)
 	}
 	dst = appendNBTFieldString(dst, "color", signColorName(meta.color))
 	dst = appendNBTFieldByte(dst, "has_glowing_text", byte(boolByte(meta.glowing)))
@@ -1593,15 +1610,15 @@ func appendSignTextNBT(dst []byte, name string, lines [4]string, meta signTextMe
 //
 // NBT 字段对照 SignBlockEntity.saveAdditional/getUpdateTag：
 // id、x、y、z、front_text、back_text、is_waxed。
-func encodeSignBlockEntityData(typeID int32, pos [3]int, front, back [4]string, state signState) []byte {
+func encodeSignBlockEntityData(typeID int32, pos [3]int, front, back, frontFiltered, backFiltered [4]string, state signState) []byte {
 	nbt := []byte{nbtTagCompound}
 	typeName, _ := registry.StaticEntryName("minecraft:block_entity_type", typeID)
 	nbt = appendNBTFieldString(nbt, "id", typeName)
 	nbt = appendNBTFieldInt(nbt, "x", int32(pos[0]))
 	nbt = appendNBTFieldInt(nbt, "y", int32(pos[1]))
 	nbt = appendNBTFieldInt(nbt, "z", int32(pos[2]))
-	nbt = appendSignTextNBT(nbt, "front_text", front, state.front)
-	nbt = appendSignTextNBT(nbt, "back_text", back, state.back)
+	nbt = appendSignTextNBT(nbt, "front_text", front, frontFiltered, state.front)
+	nbt = appendSignTextNBT(nbt, "back_text", back, backFiltered, state.back)
 	nbt = appendNBTFieldByte(nbt, "is_waxed", byte(boolByte(state.waxed)))
 	nbt = append(nbt, nbtTagEnd)
 
@@ -1618,7 +1635,8 @@ func (s *Server) syncSignBlockEntity(dim world.Dimension, pos [3]int, blockName 
 	if !ok {
 		return
 	}
-	packet := encodeSignBlockEntityData(typeID, pos, entity.FrontText, entity.BackText, state)
+	packet := encodeSignBlockEntityData(typeID, pos, entity.FrontText, entity.BackText,
+		entity.SignFrontFiltered, entity.SignBackFiltered, state)
 	s.writeToNearbyPlayers(packet, dim, float64(pos[0])+0.5, float64(pos[2])+0.5, nil)
 }
 
@@ -1873,10 +1891,19 @@ func (s *Server) handleSignUpdate(player *session, update protocol.SignUpdate) {
 	}
 	if update.Front {
 		entity.FrontText = lines
+		state.frontFiltered = [4]string{}
 	} else {
 		entity.BackText = lines
+		state.backFiltered = [4]string{}
 	}
-	applySignStateToBlockEntity(&entity, table.get(key))
+	table.mutate(key, func(stored *signState) {
+		if update.Front {
+			stored.frontFiltered = [4]string{}
+		} else {
+			stored.backFiltered = [4]string{}
+		}
+	})
+	applySignStateToBlockEntity(&entity, state)
 	if err := w.SetBlockEntity(pos[0], pos[1], pos[2], entity); err != nil {
 		return
 	}

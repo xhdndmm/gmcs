@@ -479,6 +479,19 @@ func decodeBlockEntities(payload []byte, offset int, chunk *Chunk, version uint1
 			entity.SignFrontColor = uint8(frontColor)
 			entity.SignBackColor = uint8(backColor)
 		}
+		if version >= 25 {
+			var err error
+			for index := range entity.SignFrontFiltered {
+				if entity.SignFrontFiltered[index], offset, err = readStoredName(payload, offset, "告示牌正面过滤文本"); err != nil {
+					return 0, err
+				}
+			}
+			for index := range entity.SignBackFiltered {
+				if entity.SignBackFiltered[index], offset, err = readStoredName(payload, offset, "告示牌背面过滤文本"); err != nil {
+					return 0, err
+				}
+			}
+		}
 		if chunk.blockEntities == nil {
 			chunk.blockEntities = make(map[int]BlockEntity)
 		}

@@ -49,60 +49,64 @@ func (s *Server) withPathCheck(w *world.World, kind mobKind, mode mobPathMode) w
 	return &s.pathCheck
 }
 
+// mobPathStateMalus 返回单个方块状态对应的 PathType malus：
+// 水/岩浆/火焰/甜浆果丛/细雪/蜘蛛网 +8，灵魂沙/灵魂土/岩浆块 +0.5。
+func mobPathStateMalus(state uint16) float64 {
+	if registry.IsWaterState(state) || registry.IsLavaState(state) {
+		return 8
+	}
+	name, ok := registry.BlockNameByState(state)
+	if !ok {
+		return 0
+	}
+	switch name {
+	case "minecraft:fire", "minecraft:soul_fire", "minecraft:sweet_berry_bush",
+		"minecraft:powder_snow", "minecraft:cobweb":
+		return 8
+	case "minecraft:soul_sand", "minecraft:soul_soil", "minecraft:magma_block":
+		return 0.5
+	}
+	return 0
+}
+
 // mobPathTerrainCost 返回进入 (x,z) 列的额外地形代价，对应原版
-// WalkNodeEvaluator / PathType malus：水/岩浆/火焰/甜浆果丛/细雪/蜘蛛网 +8，
-// 灵魂沙/灵魂土 +0.5，岩浆块 +0.5。
+// WalkNodeEvaluator / PathType malus。同时检查脚部格（甜浆果丛/火/细雪等）
+// 与支撑方块（灵魂沙/灵魂土/岩浆块），避免列顶装饰方块遮住支撑方块代价。
 func (s *Server) mobPathTerrainCost(w *world.World) world.PathCostFunc {
 	if w == nil {
 		return nil
 	}
+	base := world.SurfacePathGrid(w)
 	return func(x, z int) float64 {
-		column, ok := w.ColumnAt(x, z)
+		feet, ok := base(x, z)
 		if !ok {
-			return 0
+			column, columnOK := w.ColumnAt(x, z)
+			if !columnOK {
+				return 0
+			}
+			return mobPathStateMalus(column.TopState)
 		}
-		state := column.TopState
-		if registry.IsWaterState(state) || registry.IsLavaState(state) {
-			return 8
+		malus := mobPathStateMalus(w.BlockAtNoLoad(x, feet, z))
+		if support := mobPathStateMalus(w.BlockAtNoLoad(x, feet-1, z)); support > malus {
+			malus = support
 		}
-		name, ok := registry.BlockNameByState(state)
-		if !ok {
-			return 0
-		}
-		switch name {
-		case "minecraft:fire", "minecraft:soul_fire", "minecraft:sweet_berry_bush",
-			"minecraft:powder_snow", "minecraft:cobweb":
-			return 8
-		case "minecraft:soul_sand", "minecraft:soul_soil", "minecraft:magma_block":
-			return 0.5
-		}
-		return 0
+		return malus
 	}
 }
 
 // mobPathTerrainCost3D 返回三维地面寻路节点 (x,y,z) 的额外地形代价，
-// 与地表 mobPathTerrainCost 保持同一组原版 malus。
+// 与地表 mobPathTerrainCost 保持同一组原版 malus：节点格处理水/火/甜浆果丛等，
+// 支撑格 (y-1) 处理灵魂沙/灵魂土/岩浆块。
 func (s *Server) mobPathTerrainCost3D(w *world.World) func(x, y, z int) float64 {
 	if w == nil {
 		return nil
 	}
 	return func(x, y, z int) float64 {
-		state := w.BlockAtNoLoad(x, y, z)
-		if registry.IsWaterState(state) || registry.IsLavaState(state) {
-			return 8
+		malus := mobPathStateMalus(w.BlockAtNoLoad(x, y, z))
+		if support := mobPathStateMalus(w.BlockAtNoLoad(x, y-1, z)); support > malus {
+			malus = support
 		}
-		name, ok := registry.BlockNameByState(state)
-		if !ok {
-			return 0
-		}
-		switch name {
-		case "minecraft:fire", "minecraft:soul_fire", "minecraft:sweet_berry_bush",
-			"minecraft:powder_snow", "minecraft:cobweb":
-			return 8
-		case "minecraft:soul_sand", "minecraft:soul_soil", "minecraft:magma_block":
-			return 0.5
-		}
-		return 0
+		return malus
 	}
 }
 

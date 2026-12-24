@@ -43,19 +43,61 @@ type PathOpenable func(x, z int) bool
 // 例如水/岩浆 8、火焰 8、灵魂沙 0.5、甜浆果丛 8）。
 type PathCostFunc func(x, z int) float64
 
+// pathSupportingState 报告方块碰撞形状是否存在顶面占满整格（16×16）的盒，
+// 与 WalkNodeEvaluator 判断可站立支撑的语义一致；草/花/栅栏/墙/火把等
+// 顶面不足一格或无碰撞的方块不能作为支撑，会继续向下寻找地面。
+func pathSupportingState(state uint16) bool {
+	if state == AirBlock || registry.IsWaterState(state) || registry.IsLavaState(state) {
+		return false
+	}
+	for _, box := range registry.BlockStateShape(state) {
+		if box.X1 == 0 && box.Z1 == 0 && box.X2 == 16 && box.Z2 == 16 {
+			return true
+		}
+	}
+	return false
+}
+
+// surfacePathFeet 从列顶向下寻找最近的真实支撑方块，并确认脚部格没有
+// 碰撞阻挡（高草、花、火把、铁轨等空碰撞装置可以穿过）。
+func surfacePathFeet(w *World, x, z int, waterAllowed bool) (int, bool) {
+	column, ok := w.ColumnAt(x, z)
+	if !ok || !column.HasTop || !column.HasSolid {
+		return 0, false
+	}
+	if registry.IsLavaState(column.TopState) {
+		return 0, false
+	}
+	if registry.IsWaterState(column.TopState) {
+		if !waterAllowed {
+			return 0, false
+		}
+		return column.TopY + 1, true
+	}
+	for y := column.TopY; y >= WorldMinY; y-- {
+		state := w.BlockAtNoLoad(x, y, z)
+		if registry.IsWaterState(state) || registry.IsLavaState(state) {
+			return 0, false
+		}
+		if !pathSupportingState(state) {
+			continue
+		}
+		feet := y + 1
+		feetState := w.BlockAtNoLoad(x, feet, z)
+		if feetState != AirBlock && len(registry.BlockStateShape(feetState)) != 0 {
+			return 0, false
+		}
+		return feet, true
+	}
+	return 0, false
+}
+
 // SurfacePathGrid 返回基于世界高度列缓存的行走网格：
-// 列顶为固体（非空气、非水）且不是水/岩浆时可行走，脚部 = 顶部固体 + 1。
+// 从列顶向下找到可站立支撑方块后，脚部 = 支撑方块 + 1；脚部格必须有空碰撞
+// 形状，水/岩浆列不可行走。
 func SurfacePathGrid(w *World) PathGrid {
 	return func(x, z int) (int, bool) {
-		column, ok := w.ColumnAt(x, z)
-		if !ok || !column.HasTop || !column.HasSolid {
-			return 0, false
-		}
-		switch column.TopState {
-		case WaterBlock, LavaBlock:
-			return 0, false
-		}
-		return column.SolidY + 1, true
+		return surfacePathFeet(w, x, z, false)
 	}
 }
 
@@ -69,17 +111,7 @@ func SurfacePathGrid(w *World) PathGrid {
 // 湖底落差困住。
 func SurfaceSwimPathGrid(w *World) PathGrid {
 	return func(x, z int) (int, bool) {
-		column, ok := w.ColumnAt(x, z)
-		if !ok || !column.HasTop || !column.HasSolid {
-			return 0, false
-		}
-		if registry.IsLavaState(column.TopState) {
-			return 0, false
-		}
-		if registry.IsWaterState(column.TopState) {
-			return column.TopY + 1, true
-		}
-		return column.SolidY + 1, true
+		return surfacePathFeet(w, x, z, true)
 	}
 }
 

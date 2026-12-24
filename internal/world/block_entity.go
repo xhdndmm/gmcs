@@ -105,6 +105,9 @@ type BlockEntity struct {
 	// 告示牌四行文本（front/back），由结构模板 NBT 转换。
 	FrontText [4]string
 	BackText  [4]string
+	// 告示牌过滤后文本（front_text/back_text 的 filtered_messages）。
+	SignFrontFiltered [4]string
+	SignBackFiltered  [4]string
 	// 告示牌文本样式（原版 SignText.color / hasGlowingText 与 is_waxed）。
 	// HasSignStyle=false 时颜色按默认黑色(15)、不发光、未蜡封处理。
 	HasSignStyle     bool
@@ -171,7 +174,7 @@ func (b BlockEntity) Empty() bool {
 	if b.TypeID != 0 && b.TypeID == commandBlockEntityTypeID() {
 		return false
 	}
-	if b.ProfileName != "" || b.ProfileUUID != ([16]byte{}) || len(b.ProfileProperties) > 0 || b.LootTable != "" || b.GatewayExact || b.GatewayExit != [3]int{} || b.SpawnerEntity != "" || b.SpawnerDelay > 0 || b.SpawnerMinDelay > 0 || b.SpawnerMaxDelay > 0 || b.FrontText != [4]string{} || b.BackText != [4]string{} || b.HasSignStyle || b.SignWaxed || b.SignFrontGlowing || b.SignBackGlowing || b.BurnRemaining > 0 || b.CookProgress > 0 || b.BrewTime > 0 || b.BrewFuel > 0 || b.TransferCooldown > 0 || b.LecternPage > 0 || len(b.Bees) > 0 || b.PotDecorations != [4]int32{} || b.CampfireCookProgress != [4]int32{} || b.CampfireCookTotal != [4]int32{} || b.ChiseledBookshelfLastSlot > 0 || b.TrialSpawnerStarting || b.TrialSpawnerActive || b.TrialSpawnerOminous || b.TrialSpawnerOminousReward || b.TrialSpawnerCooldown > 0 || b.TrialSpawnerRewardTicks > 0 || b.TrialSpawnerEjectTicks > 0 || len(b.TrialSpawnerMobIDs) > 0 || b.VaultOminous || b.VaultUnlockTicks > 0 || b.VaultPlayerUUID != [16]byte{} || len(b.VaultRewarded) > 0 || b.Command != "" || b.SuccessCount > 0 || b.TrackOutput || b.CommandBlockPowered || b.CommandBlockAuto {
+	if b.ProfileName != "" || b.ProfileUUID != ([16]byte{}) || len(b.ProfileProperties) > 0 || b.LootTable != "" || b.GatewayExact || b.GatewayExit != [3]int{} || b.SpawnerEntity != "" || b.SpawnerDelay > 0 || b.SpawnerMinDelay > 0 || b.SpawnerMaxDelay > 0 || b.FrontText != [4]string{} || b.BackText != [4]string{} || b.SignFrontFiltered != [4]string{} || b.SignBackFiltered != [4]string{} || b.HasSignStyle || b.SignWaxed || b.SignFrontGlowing || b.SignBackGlowing || b.BurnRemaining > 0 || b.CookProgress > 0 || b.BrewTime > 0 || b.BrewFuel > 0 || b.TransferCooldown > 0 || b.LecternPage > 0 || len(b.Bees) > 0 || b.PotDecorations != [4]int32{} || b.CampfireCookProgress != [4]int32{} || b.CampfireCookTotal != [4]int32{} || b.ChiseledBookshelfLastSlot > 0 || b.TrialSpawnerStarting || b.TrialSpawnerActive || b.TrialSpawnerOminous || b.TrialSpawnerOminousReward || b.TrialSpawnerCooldown > 0 || b.TrialSpawnerRewardTicks > 0 || b.TrialSpawnerEjectTicks > 0 || len(b.TrialSpawnerMobIDs) > 0 || b.VaultOminous || b.VaultUnlockTicks > 0 || b.VaultPlayerUUID != [16]byte{} || len(b.VaultRewarded) > 0 || b.Command != "" || b.SuccessCount > 0 || b.TrackOutput || b.CommandBlockPowered || b.CommandBlockAuto {
 		return false
 	}
 	for _, slot := range b.Items {
@@ -334,7 +337,8 @@ func sortInts(values []int) {
 // appendBlockEntityNBT 把客户端需要的初始方块实体 NBT 追加到 dst。
 // 普通容器仍发送空 compound；刷怪笼/告示牌/蜂箱发送原版字段名。
 func appendBlockEntityNBT(dst []byte, entity BlockEntity) []byte {
-	hasSign := entity.FrontText != [4]string{} || entity.BackText != [4]string{}
+	hasSign := entity.FrontText != [4]string{} || entity.BackText != [4]string{} ||
+		entity.SignFrontFiltered != [4]string{} || entity.SignBackFiltered != [4]string{}
 	hasProfile := entity.ProfileName != "" || entity.ProfileUUID != ([16]byte{}) || len(entity.ProfileProperties) > 0
 	if entity.SpawnerEntity == "" && !hasSign && len(entity.Bees) == 0 && !hasProfile {
 		// 1.20.2+ 网络 NBT 的根 TAG_Compound 没有名字：类型字节后直接是
@@ -363,8 +367,8 @@ func appendBlockEntityNBT(dst []byte, entity BlockEntity) []byte {
 		if !entity.HasSignStyle {
 			frontColor, backColor = 15, 15
 		}
-		dst = appendSignText(dst, "front_text", entity.FrontText, frontColor, entity.SignFrontGlowing)
-		dst = appendSignText(dst, "back_text", entity.BackText, backColor, entity.SignBackGlowing)
+		dst = appendSignText(dst, "front_text", entity.FrontText, entity.SignFrontFiltered, frontColor, entity.SignFrontGlowing)
+		dst = appendSignText(dst, "back_text", entity.BackText, entity.SignBackFiltered, backColor, entity.SignBackGlowing)
 	}
 	if len(entity.Bees) > 0 {
 		dst = appendBeeList(dst, entity.Bees)
@@ -441,18 +445,24 @@ var signColorNames = [16]string{
 	"light_gray", "cyan", "purple", "blue", "brown", "green", "red", "black",
 }
 
-func appendSignText(dst []byte, name string, lines [4]string, color uint8, glowing bool) []byte {
+func appendSignText(dst []byte, name string, lines, filtered [4]string, color uint8, glowing bool) []byte {
 	dst = append(dst, 0x0A)
 	dst = appendNBTName(dst, name)
-	dst = append(dst, 0x09) // TAG_List
-	dst = appendNBTName(dst, "messages")
-	dst = append(dst, 0x08) // TAG_String element
-	dst = binary.BigEndian.AppendUint32(dst, 4)
-	for _, line := range lines {
-		component, _ := json.Marshal(struct {
-			Text string `json:"text"`
-		}{Text: line})
-		dst = appendNBTStringPayload(dst, string(component))
+	appendLines := func(field string, values [4]string) {
+		dst = append(dst, 0x09) // TAG_List
+		dst = appendNBTName(dst, field)
+		dst = append(dst, 0x08) // TAG_String element
+		dst = binary.BigEndian.AppendUint32(dst, 4)
+		for _, line := range values {
+			component, _ := json.Marshal(struct {
+				Text string `json:"text"`
+			}{Text: line})
+			dst = appendNBTStringPayload(dst, string(component))
+		}
+	}
+	appendLines("messages", lines)
+	if filtered != ([4]string{}) {
+		appendLines("filtered_messages", filtered)
 	}
 	colorName := "black"
 	if int(color) < len(signColorNames) {

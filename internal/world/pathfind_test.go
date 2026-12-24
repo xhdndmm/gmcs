@@ -4,7 +4,11 @@
 
 package world
 
-import "testing"
+import (
+	"testing"
+
+	"gmcs/internal/registry"
+)
 
 // testPathGrid 从 (x,z) → 脚部 Y 的高度表构造行走网格；缺失的列不可行走。
 type testPathGrid map[[2]int]int
@@ -210,6 +214,38 @@ func TestSurfacePathGrid(t *testing.T) {
 	}
 	if _, ok := grid(4, 4); ok {
 		t.Fatal("水面列不应可行走")
+	}
+}
+
+// TestSurfacePathGridIgnoresEmptyCollisionPlants 验证列顶的高草/花等空碰撞方块
+// 不抬高脚部位置，也不阻止寻路；栅栏等占据脚部且顶面不是满格的方块不可作为
+// 支撑或通行列。
+func TestSurfacePathGridIgnoresEmptyCollisionPlants(t *testing.T) {
+	w := newTestWorld(t)
+	grid := SurfacePathGrid(w)
+	baseFeet, ok := grid(0, 0)
+	if !ok {
+		t.Fatal("平地列应可行走")
+	}
+	grass, ok := registry.BlockStateIDs["minecraft:short_grass"]
+	if !ok {
+		t.Fatal("short_grass state missing")
+	}
+	if !w.SetBlock(2, baseFeet, 0, grass) {
+		t.Fatal("放置高草失败")
+	}
+	if feet, ok := grid(2, 0); !ok || feet != baseFeet {
+		t.Fatalf("高草列脚部 = (%d, %v), want (%d, true)", feet, ok, baseFeet)
+	}
+	fence, ok := registry.BlockStateIDs["minecraft:oak_fence"]
+	if !ok {
+		t.Fatal("oak_fence state missing")
+	}
+	if !w.SetBlock(3, baseFeet, 0, fence) {
+		t.Fatal("放置栅栏失败")
+	}
+	if feet, ok := grid(3, 0); ok {
+		t.Fatalf("栅栏列不应可行走，feet = %d", feet)
 	}
 }
 

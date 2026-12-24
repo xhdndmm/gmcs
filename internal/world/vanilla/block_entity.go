@@ -37,6 +37,9 @@ type GeneratedBlockEntity struct {
 	// 告示牌文本（front_text/back_text 的 messages，已去掉 JSON 引号）。
 	FrontText [4]string
 	BackText  [4]string
+	// 告示牌过滤后文本（front_text/back_text 的 filtered_messages；缺失时为零值）。
+	SignFrontFiltered [4]string
+	SignBackFiltered  [4]string
 	// 告示牌样式：颜色 0–15（white…black）、荧光文本与蜡封。
 	// HasSignStyle 表示模板 NBT 显式提供了 color/has_glowing_text/is_waxed。
 	HasSignStyle     bool
@@ -127,6 +130,8 @@ func generatedBlockEntityFromNBT(name string, data nbtCompound) (GeneratedBlockE
 		name == "minecraft:sign" || name == "minecraft:hanging_sign" {
 		entity.FrontText = signMessages(data, "front_text")
 		entity.BackText = signMessages(data, "back_text")
+		entity.SignFrontFiltered = signMessagesField(data, "front_text", "filtered_messages")
+		entity.SignBackFiltered = signMessagesField(data, "back_text", "filtered_messages")
 		frontColor, frontGlowing, frontHasColor, frontHasGlow := signTextStyle(data, "front_text")
 		backColor, backGlowing, backHasColor, backHasGlow := signTextStyle(data, "back_text")
 		waxed, hasWaxed := nbtByteBool(data["is_waxed"])
@@ -187,12 +192,17 @@ func signTextStyle(data nbtCompound, side string) (color uint8, glowing, hasColo
 // signMessages 读取告示牌一侧的 4 行文本。模板 NBT 里的 messages 是文本组件：
 // 1.21 模板写 NBT compound（{text:...}），早期数据写 JSON 字符串，两种都解析。
 func signMessages(data nbtCompound, side string) [4]string {
+	return signMessagesField(data, side, "messages")
+}
+
+// signMessagesField 读取一侧文本 compound 中指定列表字段的 4 行展示文本。
+func signMessagesField(data nbtCompound, side, field string) [4]string {
 	var result [4]string
 	text, ok := nbtCompoundValue(data[side])
 	if !ok {
 		return result
 	}
-	messages, ok := text["messages"].([]any)
+	messages, ok := text[field].([]any)
 	if !ok {
 		return result
 	}

@@ -114,6 +114,7 @@ func TestPlaceTemplateSignStyleMerge(t *testing.T) {
 			Type: "minecraft:oak_sign", HasSignStyle: true,
 			SignFrontColor: 14, SignFrontGlowing: true, SignBackColor: 11,
 			SignBackGlowing: true, SignWaxed: true,
+			SignFrontFiltered: [4]string{"safe", "", "", ""},
 		},
 	}})
 	if err != nil || changed != 1 {
@@ -125,7 +126,8 @@ func TestPlaceTemplateSignStyleMerge(t *testing.T) {
 	}
 	if !got.HasSignStyle || got.SignFrontColor != 14 || !got.SignFrontGlowing ||
 		got.SignBackColor != 11 || !got.SignBackGlowing || !got.SignWaxed ||
-		got.FrontText != ([4]string{"old", "", "", ""}) {
+		got.FrontText != ([4]string{"old", "", "", ""}) ||
+		got.SignFrontFiltered != ([4]string{"safe", "", "", ""}) {
 		t.Fatalf("合并告示牌样式 = %+v", got)
 	}
 }

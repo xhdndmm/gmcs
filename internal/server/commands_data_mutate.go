@@ -329,17 +329,17 @@ func applyCommandSignFieldPath(s *Server, table *signEditTable, key signEditKey,
 }
 
 // applyCommandSignField 应用告示牌一侧文本/样式字段：
-// front_text|back_text、.messages、.color、.glowing/has_glowing_text。
+// front_text|back_text、.messages、.filtered_messages、.color、.glowing/has_glowing_text。
 func applyCommandSignField(state *signState, entity *world.BlockEntity, path, value, action string, insertIndex int) (bool, error) {
 	lower := strings.ToLower(strings.TrimSpace(path))
 	parts := strings.SplitN(lower, ".", 2)
-	var lines *[4]string
+	var lines, filtered *[4]string
 	var meta *signTextMeta
 	switch parts[0] {
 	case "front_text":
-		lines, meta = &entity.FrontText, &state.front
+		lines, filtered, meta = &entity.FrontText, &state.frontFiltered, &state.front
 	case "back_text":
-		lines, meta = &entity.BackText, &state.back
+		lines, filtered, meta = &entity.BackText, &state.backFiltered, &state.back
 	default:
 		return false, nil
 	}
@@ -351,6 +351,7 @@ func applyCommandSignField(state *signState, entity *world.BlockEntity, path, va
 	case "":
 		if action == "remove" {
 			*lines = [4]string{}
+			*filtered = [4]string{}
 			*meta = signTextMeta{color: signDefaultColor}
 			return true, nil
 		}
@@ -369,6 +370,15 @@ func applyCommandSignField(state *signState, entity *world.BlockEntity, path, va
 			*lines = parsed
 		} else if action == "set" {
 			*lines = [4]string{}
+		}
+		if raw, ok := snbtField(fields, "filtered_messages"); ok {
+			parsed, err := parseCommandSignText("{messages:" + raw + "}")
+			if err != nil {
+				return true, err
+			}
+			*filtered = parsed
+		} else if action == "set" {
+			*filtered = [4]string{}
 		}
 		if raw, ok := snbtField(fields, "color"); ok {
 			color, ok := signColorIndex(raw)
@@ -400,6 +410,20 @@ func applyCommandSignField(state *signState, entity *world.BlockEntity, path, va
 			return true, err
 		}
 		*lines = parsed
+		return true, nil
+	case "filtered_messages":
+		if action == "remove" {
+			*filtered = [4]string{}
+			return true, nil
+		}
+		if action != "set" && action != "merge" {
+			return true, fmt.Errorf("%s.filtered_messages 只支持 set/merge/remove 操作", parts[0])
+		}
+		parsed, err := parseCommandSignText("{messages:" + value + "}")
+		if err != nil {
+			return true, err
+		}
+		*filtered = parsed
 		return true, nil
 	case "color":
 		if action == "remove" {

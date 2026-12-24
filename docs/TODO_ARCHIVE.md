@@ -19,6 +19,8 @@
 
 | 编号 | 主题 | 日期 |
 | --- | --- | --- |
+| [1.89](#189-区域效果云等待元数据与寻路支撑净空地形成本修正2026-12-24) | 区域效果云等待元数据与寻路支撑/净空/地形代价修正（2026-12-24） | 2026-12-24 |
+| [1.88](#188-末地水晶持久化告示牌-filtered_messages-全链路保留2026-12-24) | 末地水晶持久化、告示牌 filtered_messages 全链路保留（2026-12-24） | 2026-12-24 |
 | [1.87](#187-区域云采集非生物乘客持久化模板告示牌与分模式寻路代价2026-12-24) | 区域云采集、非生物乘客持久化、模板告示牌与分模式寻路代价（2026-12-24） | 2026-12-24 |
 | [1.86](#186-aec-持久化药水效果告示牌样式存档与剩余残差对拍2026-12-24) | AEC 持久化/药水效果、告示牌样式存档与剩余残差对拍（2026-12-24） | 2026-12-24 |
 | [1.85](#185-p5-实体数据补全p3-弩手劫掠兽冲撞与-3d-寻路代价接入2026-12-24) | P5 实体数据补全、P3 弩手/劫掠兽冲撞与 3D 寻路代价接入（2026-12-24） | 2026-12-24 |
@@ -111,6 +113,54 @@
 
 > 编号 1.47 在历史批次中从未使用（空缺）；为不破坏历史引用，其余编号
 > 保持原样，未重新编号。
+
+## 1.89 区域效果云等待元数据与寻路支撑/净空/地形代价修正（2026-12-24）
+
+- **P5 区域效果云网络元数据**：`area_effect_cloud` 元数据补齐索引 9
+  `DATA_WAITING`（Boolean），Add Entity 批次按 Add Entity、半径、waiting、粒子
+  顺序下发；初始 waiting 为 `age < waitTime`，等待结束 tick 向附近玩家补发
+  false（独立云与龙息云共享推进逻辑）；持久化重载后按 age/waitTicks 恢复。
+- **P3 寻路真实支撑与空碰撞净空**：`SurfacePathGrid`/`SurfaceSwimPathGrid`
+  从列顶向下寻找碰撞形状顶面满格的支撑方块，高草/花/火把等空碰撞植物不再
+  抬高脚部；栅栏/墙等占用脚部的列不可站立。`mobPathGrid` 对基础列按
+  `mobBodyHeight` 检查身体格，`mobGround3DPassable` 允许所有空碰撞方块
+  通过（不再仅限空气/打开的门），仍拒绝水/岩浆与实体碰撞。
+- **P3 地形代价**：地表代价检查脚部格与支撑格；三维地面代价同时检查节点格
+  与支撑格 `(x,y-1,z)`，修正灵魂沙/灵魂土/岩浆块位于 y-1 时漏算 +0.5，
+  甜浆果丛/火/细雪/蜘蛛网等脚部方块仍为 +8。
+- **验证**：新增 `TestDragonBreathCloudWaitingMetadataTransition`、扩展
+  `TestDragonBreathCloudMetadataLayout`、`TestSurfacePathGridIgnoresEmptyCollisionPlants`、
+  `TestFPathEmptyCollisionPlantsHeadroomAndTerrainMalus`；
+  `go test ./internal/world`、server 寻路/龙息定向测试通过。未与真实客户端
+  对测。
+- **已知限制**：区域云粒子选项仍固定为 `minecraft:dragon_breath`，未支持
+  任意自定义粒子选项；寻路仍未实现完整原版 WalkNodeEvaluator 节点规则与
+  失败回退细节。
+
+## 1.88 末地水晶持久化、告示牌 filtered_messages 全链路保留（2026-12-24）
+
+- **P5 末地水晶持久化**：`entityFile` 新增 `end_crystals`（`crystalRecord`：
+  UUID/X/Y/Z/Passengers），`saveEntities` 跳过 `Dead` 水晶，重载后恢复
+  `dragonCrystals` 与 `entityPassengers` 子生物关系；`tickDragon` 仅在末地
+  没有存活水晶时生成默认 10 颗，避免覆盖从磁盘恢复的水晶。`resetDragonFight`
+  与 `spawnDragonCrystalsLocked` 只替换末地维度水晶、保留其它维度放置的水晶，
+  销毁与重生时调用 `detachAttachedPassengersLocked` 清理乘客。
+- **P5 告示牌 filtered_messages**：`generatedBlockEntityFromNBT` 解析
+  `front_text/back_text.filtered_messages` 并写入 `GeneratedBlockEntity`；
+  `BlockEntityFromVanilla`/`MergePlacedBlockEntity` 传递到
+  `world.BlockEntity`；区块存储升级到 v25（v24 及更早版本仍可读）保存前后各
+  4 行；客户端 Block Entity Data NBT 在存在过滤文本时写入 `filtered_messages`；
+  `/data get/modify/remove` 支持 `front_text.filtered_messages` 与
+  `back_text.filtered_messages`。玩家通过 Sign Update 重新编辑一侧时清除该侧
+  旧过滤文本，避免客户端继续显示过期内容。
+- **验证**：新增 `TestP5EndCrystalPersistenceAndPassengers`、
+  `TestP5SignFilteredMessagesPersistence` 与模板告示牌 filtered 对拍；
+  定向 server 测试（Dragon/Crystal/Sign/Data/Template）、
+  `internal/world` 存储与区块测试、`internal/world/vanilla` 结构与告示牌测试
+  通过；`gofmt`/`go vet` 结果见本次提交。未与真实正版客户端在线对测。
+- **已知限制**：末地水晶自身仍只有位置/UUID/Passengers 持久化（无 ShowBottom
+  等其它字段）；`filtered_messages` 只保存展示文本而非完整文本组件样式；
+  `ServerboundChatCommandSigned` 参数签名、剩余遗留项见 TODO.md。
 
 ## 1.87 区域云采集、非生物乘客持久化、模板告示牌与分模式寻路代价（2026-12-24）
 

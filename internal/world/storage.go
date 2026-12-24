@@ -184,7 +184,8 @@ func ReleaseRegionHandlesUnder(dir string) {
 // version 18 起方块实体追加装饰罐四个图案物品 ID；
 // version 19 起方块实体追加营火 4 个食物槽的烹饪进度与总时长（各 4 × uvarint）；
 // version 20 起追加雕纹书架的最后交互槽位（uvarint，0 表示从未交互）；
-// version 21 起方块实体追加试炼刷怪笼/宝库运行时状态：
+// version 21 起方块实体追加试炼刷怪笼/宝库运行时状态，v22 追加命令方块，
+// v23 追加玩家头 profile，v24 追加告示牌样式，v25 追加 filtered_messages：
 //
 //	试炼刷怪笼：flags uvarint（bit0 Starting / bit1 Active / bit2 Ominous /
 //	  bit3 OminousReward）| cooldown | rewardTicks | ejectTicks（各 uvarint）|
@@ -211,9 +212,9 @@ const (
 	// v10 追加末地折跃门目标，v14 追加以 nibble 数组保存的天空光/方块光，
 	// v15 追加槽位原始数据组件，v16 追加讲台页码，v17 追加蜂箱蜜蜂，v18 追加装饰罐图案，
 	// v19 追加营火 4 槽烹饪进度/总时长，v20 追加雕纹书架最后交互槽位，
-	// v21 追加试炼刷怪笼/宝库运行时状态，v23 追加玩家头 profile，
-	// v24 追加告示牌颜色/发光/蜡封样式。
-	chunkVersion = 24
+	// v21 追加试炼刷怪笼/宝库运行时状态，v22 追加命令方块，v23 追加玩家头 profile，
+	// v24 追加告示牌颜色/发光/蜡封样式，v25 追加告示牌 filtered_messages。
+	chunkVersion = 25
 	// maxChunkPayload 是解压后区块负载的大小上限（防压缩炸弹）。
 	maxChunkPayload = 1 << 20
 	// maxStoredNameLength 是容器槽位自定义名称的存储长度上限（协议字符串上限）。
@@ -625,6 +626,12 @@ func encodeChunkPayload(chunk *Chunk) []byte {
 		for _, line := range entity.BackText {
 			size += len(line) + 2
 		}
+		for _, line := range entity.SignFrontFiltered {
+			size += len(line) + 2
+		}
+		for _, line := range entity.SignBackFiltered {
+			size += len(line) + 2
+		}
 		for _, slot := range entity.Items {
 			size += len(slot.CustomName) + 2
 			size += 2 + len(slot.Enchantments)*8
@@ -859,6 +866,15 @@ func writeBlockEntities(dst []byte, offset int, chunk *Chunk) int {
 			offset += binary.PutUvarint(dst[offset:], flags)
 			offset += binary.PutUvarint(dst[offset:], uint64(entity.SignFrontColor))
 			offset += binary.PutUvarint(dst[offset:], uint64(entity.SignBackColor))
+		}
+		// 告示牌 filtered_messages（v25）：前后各 4 行。
+		if chunkVersion >= 25 {
+			for _, lines := range [][4]string{entity.SignFrontFiltered, entity.SignBackFiltered} {
+				for _, line := range lines {
+					offset += binary.PutUvarint(dst[offset:], uint64(len(line)))
+					offset += copy(dst[offset:], line)
+				}
+			}
 		}
 	}
 	return offset

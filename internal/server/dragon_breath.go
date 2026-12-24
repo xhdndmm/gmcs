@@ -117,6 +117,7 @@ type dragonFireballTrack struct {
 // 粒子值使用 minecraft:particle_type 注册表中的 dragon_breath（静态 ID 8）。
 const (
 	dragonBreathCloudRadiusMetadataIndex   = 8
+	dragonBreathCloudWaitingMetadataIndex  = 9
 	dragonBreathCloudParticleMetadataIndex = 10
 	dragonBreathCloudParticleMetadataType  = 16
 	// dragonBreathCloudParticlePower 是 ParticleOptions 的 power 参数值：
@@ -136,6 +137,17 @@ func dragonBreathCloudRadiusPacket(cloud *dragonBreathCloud) []byte {
 		radius = 0
 	}
 	return protocol.EncodeEntityMetadataFloat(cloud.ID, dragonBreathCloudRadiusMetadataIndex, radius)
+}
+
+// dragonBreathCloudWaitingPacket 编码 DATA_WAITING 元数据（索引 9，Boolean）。
+// 原版 AreaEffectCloud.isWaiting() 在 age < waitTime 时为 true；客户端据此
+// 显示等待阶段的粒子行为。这里由服务端在初始加入以及等待结束时同步。
+func dragonBreathCloudWaitingPacket(cloud *dragonBreathCloud) []byte {
+	if cloud == nil || cloud.ID == 0 {
+		return nil
+	}
+	return protocol.EncodeEntityMetadataBool(cloud.ID, dragonBreathCloudWaitingMetadataIndex,
+		cloud.age < cloud.waitValue())
 }
 
 // dragonBreathCloudParticlePacket 编码 DRAGON_BREATH 粒子元数据。
@@ -177,6 +189,9 @@ func dragonBreathCloudAddPackets(cloud *dragonBreathCloud) [][]byte {
 	if packet := dragonBreathCloudRadiusPacket(cloud); packet != nil {
 		packets = append(packets, packet)
 	}
+	if packet := dragonBreathCloudWaitingPacket(cloud); packet != nil {
+		packets = append(packets, packet)
+	}
 	if packet := dragonBreathCloudParticlePacket(cloud); packet != nil {
 		packets = append(packets, packet)
 	}
@@ -190,6 +205,7 @@ func (s *Server) tickDragonBreath(players []*session) {
 	s.entityMu.Lock()
 	dragon := s.dragon
 	steps := make([]dragonBreathCloud, 0, len(s.areaEffectClouds))
+	waitEnds := make([]dragonBreathCloud, 0, 4)
 	advanceClouds := func(clouds []*dragonBreathCloud) []*dragonBreathCloud {
 		active := clouds[:0]
 		for _, cloud := range clouds {
@@ -200,6 +216,9 @@ func (s *Server) tickDragonBreath(players []*session) {
 			}
 			active = append(active, cloud)
 			wait := cloud.waitValue()
+			if cloud.age == wait && wait > 0 {
+				waitEnds = append(waitEnds, *cloud)
+			}
 			if cloud.age < wait {
 				continue
 			}
@@ -216,11 +235,19 @@ func (s *Server) tickDragonBreath(players []*session) {
 		}
 		return active
 	}
+	broadcastWaitEnds := func() {
+		for _, cloud := range waitEnds {
+			if packet := dragonBreathCloudWaitingPacket(&cloud); packet != nil {
+				s.broadcastToNearby(cloud.dim, packet, cloud.x, cloud.z, players)
+			}
+		}
+	}
 	if len(s.areaEffectClouds) > 0 {
 		s.areaEffectClouds = advanceClouds(s.areaEffectClouds)
 	}
 	if dragon == nil {
 		s.entityMu.Unlock()
+		broadcastWaitEnds()
 		for _, cloud := range steps {
 			s.applyDragonBreathCloud(cloud, players)
 			if packet := dragonBreathCloudRadiusPacket(&cloud); packet != nil {
@@ -236,6 +263,7 @@ func (s *Server) tickDragonBreath(players []*session) {
 		dragon.Fireballs = nil
 		dragon.BreathClouds = nil
 		s.entityMu.Unlock()
+		broadcastWaitEnds()
 		for _, cloud := range steps {
 			s.applyDragonBreathCloud(cloud, players)
 			if packet := dragonBreathCloudRadiusPacket(&cloud); packet != nil {
@@ -289,6 +317,7 @@ func (s *Server) tickDragonBreath(players []*session) {
 	dragon.Fireballs = activeFireballs
 	dragon.BreathClouds = append(dragon.BreathClouds, newClouds...)
 	s.entityMu.Unlock()
+	broadcastWaitEnds()
 	for _, cloud := range steps {
 		s.applyDragonBreathCloud(cloud, players)
 		// 半径每 20 tick 同步一次，客户端 AreaEffectCloud 的粒子范围随

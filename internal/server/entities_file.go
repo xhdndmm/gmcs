@@ -54,6 +54,7 @@ type entityFile struct {
 	Vehicles  []vehicleRecord         `json:"vehicles,omitempty"`
 	Falling   []fallingBlockRecord    `json:"falling_blocks,omitempty"`
 	Paintings []paintingRecord        `json:"paintings,omitempty"`
+	Crystals  []crystalRecord         `json:"end_crystals,omitempty"`
 	Frames    []frameRecord           `json:"item_frames,omitempty"`
 	Displays  []displayRecord         `json:"displays,omitempty"`
 	AEClouds  []areaEffectCloudRecord `json:"area_effect_clouds,omitempty"`
@@ -114,6 +115,16 @@ type areaEffectCloudRecord struct {
 	SpawnParticle string         `json:"spawn_particle,omitempty"`
 	Harmless      bool           `json:"harmless,omitempty"`
 	Effects       []effectRecord `json:"effects,omitempty"`
+}
+
+// crystalRecord 是一条持久化的末地水晶。X/Y/Z 为实体坐标；Passengers 是
+// 通过 `/data modify entity ... Passengers set` 挂接的非玩家乘客。
+type crystalRecord struct {
+	UUID       string               `json:"uuid"`
+	X          float64              `json:"x"`
+	Y          float64              `json:"y"`
+	Z          float64              `json:"z"`
+	Passengers []mobPassengerRecord `json:"passengers,omitempty"`
 }
 
 // paintingRecord 是一条持久化的画实体。X/Y/Z 是锚点方块中心，
@@ -957,6 +968,7 @@ func (s *Server) saveEntities() error {
 		vehicles  []vehicleRecord
 		falling   []fallingBlockRecord
 		paintings []paintingRecord
+		crystals  []crystalRecord
 		frames    []frameRecord
 		displays  []displayRecord
 		aeClouds  []areaEffectCloudRecord
@@ -1283,6 +1295,16 @@ func (s *Server) saveEntities() error {
 		file := get(cloud.dim)
 		file.aeClouds = append(file.aeClouds, record)
 	}
+	for _, crystal := range s.dragonCrystals {
+		if crystal == nil || crystal.Dead {
+			continue
+		}
+		file := get(crystal.Dim)
+		file.crystals = append(file.crystals, crystalRecord{
+			UUID: hex.EncodeToString(crystal.UUID[:]), X: crystal.X, Y: crystal.Y, Z: crystal.Z,
+			Passengers: storedMobPassengers(s.entityPassengers[crystal.ID]),
+		})
+	}
 	for _, p := range s.paintings {
 		if p == nil {
 			continue
@@ -1303,7 +1325,7 @@ func (s *Server) saveEntities() error {
 
 	var firstErr error
 	for _, file := range files {
-		content, err := json.MarshalIndent(entityFile{Mobs: file.mobs, Items: file.items, Arrows: file.arrows, XPOrbs: file.xpOrbs, Vehicles: file.vehicles, Falling: file.falling, Paintings: file.paintings, Frames: file.frames, Displays: file.displays, AEClouds: file.aeClouds}, "", "  ")
+		content, err := json.MarshalIndent(entityFile{Mobs: file.mobs, Items: file.items, Arrows: file.arrows, XPOrbs: file.xpOrbs, Vehicles: file.vehicles, Falling: file.falling, Paintings: file.paintings, Crystals: file.crystals, Frames: file.frames, Displays: file.displays, AEClouds: file.aeClouds}, "", "  ")
 		if err != nil {
 			if firstErr == nil {
 				firstErr = err
@@ -1348,6 +1370,7 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 	restoredVehicles := 0
 	restoredFalling := 0
 	restoredPaintings := 0
+	restoredCrystals := 0
 	restoredFrames := 0
 	restoredDisplays := 0
 	restoredAEClouds := 0
@@ -1917,6 +1940,22 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		s.areaEffectClouds = append(s.areaEffectClouds, cloud)
 		restoredAEClouds++
 	}
+	for _, record := range file.Crystals {
+		if s.endCrystalTypeID == 0 || !validStoredPosition(record.X, record.Y, record.Z) {
+			continue
+		}
+		uuid, uuidErr := parseMobUUID(record.UUID)
+		if uuidErr != nil {
+			uuid = newEntityUUID()
+		}
+		crystal := &endCrystal{
+			ID: s.entityIDs.Add(1), UUID: uuid, Dim: dim,
+			X: record.X, Y: record.Y, Z: record.Z,
+		}
+		s.dragonCrystals = append(s.dragonCrystals, crystal)
+		s.restoreAttachedPassengersLocked(record.Passengers, dim, crystal.ID, kindByName)
+		restoredCrystals++
+	}
 	for _, record := range file.Paintings {
 		if s.paintingTypeID == 0 || !validStoredPosition(record.X, record.Y, record.Z) {
 			continue
@@ -2196,6 +2235,9 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 	}
 	if restoredPaintings > 0 {
 		slog.Info("restored paintings from disk", "dimension", dim, "count", restoredPaintings)
+	}
+	if restoredCrystals > 0 {
+		slog.Info("restored end crystals from disk", "dimension", dim, "count", restoredCrystals)
 	}
 	if restoredAEClouds > 0 {
 		slog.Info("restored area effect clouds from disk", "dimension", dim, "count", restoredAEClouds)

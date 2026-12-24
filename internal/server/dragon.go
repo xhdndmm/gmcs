@@ -201,7 +201,9 @@ func (s *Server) tickDragon(players []*session) {
 			Brain:  dragonBrainState{Activity: dragonActivityOrbit, Clockwise: true},
 		}
 		s.dragon = dragon
-		s.spawnDragonCrystalsLocked()
+		if !s.hasAliveEndCrystalLocked() {
+			s.spawnDragonCrystalsLocked()
+		}
 		s.entityMu.Unlock()
 		return
 	}
@@ -347,14 +349,23 @@ func (s *Server) resetDragonFight() {
 		return
 	}
 	old := append([]*endCrystal(nil), s.dragonCrystals...)
+	removed := make([]*endCrystal, 0, len(old))
+	kept := make([]*endCrystal, 0, len(old))
 	for _, crystal := range old {
-		if crystal != nil {
-			crystal.Dead = true
+		if crystal == nil {
+			continue
 		}
+		if crystal.Dim != world.DimensionEnd {
+			kept = append(kept, crystal)
+			continue
+		}
+		crystal.Dead = true
+		s.detachAttachedPassengersLocked(crystal.ID)
+		removed = append(removed, crystal)
 	}
-	s.dragonCrystals = nil
+	s.dragonCrystals = kept
 	s.dragonPortalStage = 0
-	clearTargets := dragonCrystalBeamTargets(old)
+	clearTargets := dragonCrystalBeamTargets(removed)
 	s.dragon = &dragonEntity{
 		ID: s.entityIDs.Add(1), UUID: newEntityUUID(), Dim: world.DimensionEnd,
 		X: 0, Y: dragonOrbitBaseY, Z: 0, Health: dragonMaxHealth,
@@ -368,11 +379,9 @@ func (s *Server) resetDragonFight() {
 	x, y, z, id := dragon.X, dragon.Y, dragon.Z, dragon.ID
 	s.entityMu.Unlock()
 	players := s.playerSnapshot()
-	ids := make([]int32, 0, len(old))
-	for _, crystal := range old {
-		if crystal != nil {
-			ids = append(ids, crystal.ID)
-		}
+	ids := make([]int32, 0, len(removed))
+	for _, crystal := range removed {
+		ids = append(ids, crystal.ID)
 	}
 	if len(ids) > 0 {
 		s.broadcastToNearby(world.DimensionEnd, protocol.EncodeEntityDestroy(ids), x, z, players)
@@ -383,7 +392,7 @@ func (s *Server) resetDragonFight() {
 	s.broadcastToNearby(world.DimensionEnd, protocol.EncodeAddEntity(id, dragon.UUID, s.dragonTypeID, x, y, z, 0, 0, 0, dragon.Yaw, 0), x, z, players)
 	s.broadcastToNearby(world.DimensionEnd, protocol.EncodeEntityMetadataVarInt(id, protocol.EntityMetadataDragonPhaseIndex, int32(dragonPhaseHoldingPattern)), x, z, players)
 	for _, crystal := range s.dragonCrystals {
-		if crystal == nil || s.endCrystalTypeID == 0 {
+		if crystal == nil || crystal.Dim != world.DimensionEnd || s.endCrystalTypeID == 0 {
 			continue
 		}
 		s.broadcastToNearby(world.DimensionEnd, protocol.EncodeAddEntity(crystal.ID, crystal.UUID, s.endCrystalTypeID,
@@ -443,12 +452,30 @@ func (s *Server) tickDragonHealLocked(dragon *dragonEntity) {
 	}
 }
 
+// hasAliveEndCrystalLocked 报告当前是否已有存活的末地维度水晶（例如从
+// entities.json 恢复的自定义水晶）。调用方必须持有 entityMu。
+func (s *Server) hasAliveEndCrystalLocked() bool {
+	for _, crystal := range s.dragonCrystals {
+		if crystal != nil && !crystal.Dead && crystal.Dim == world.DimensionEnd {
+			return true
+		}
+	}
+	return false
+}
+
 // spawnDragonCrystalsLocked 生成 10 颗末地水晶；调用方必须持有 entityMu。
 func (s *Server) spawnDragonCrystalsLocked() []*endCrystal {
 	if s.endCrystalTypeID == 0 {
 		return nil
 	}
-	clear(s.dragonCrystals)
+	// 只替换末地维度水晶，保留玩家在其它维度放置的水晶。
+	kept := s.dragonCrystals[:0]
+	for _, crystal := range s.dragonCrystals {
+		if crystal != nil && !crystal.Dead && crystal.Dim != world.DimensionEnd {
+			kept = append(kept, crystal)
+		}
+	}
+	s.dragonCrystals = kept
 	for i := 0; i < dragonCrystalCount; i++ {
 		angle := 2 * math.Pi * float64(i) / dragonCrystalCount
 		x := math.Cos(angle) * dragonCrystalRadius
@@ -636,6 +663,7 @@ func (s *Server) destroyDragonCrystal(crystal *endCrystal) {
 		s.entityMu.Unlock()
 		return
 	}
+	s.detachAttachedPassengersLocked(crystal.ID)
 	x, y, z, id := crystal.X, crystal.Y, crystal.Z, crystal.ID
 	s.entityMu.Unlock()
 

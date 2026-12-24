@@ -784,18 +784,25 @@ func signCommandData(entity world.BlockEntity, blockName string, state signState
 			typeName = name
 		}
 	}
-	formatSide := func(lines [4]string, meta signTextMeta) string {
+	formatLines := func(lines [4]string) string {
 		parts := make([]string, 0, 4)
 		for _, line := range lines {
 			parts = append(parts, strconv.Quote(line))
 		}
-		return fmt.Sprintf("{messages:[%s],color:%s,has_glowing_text:%db}",
-			strings.Join(parts, ","), strconv.Quote(signColorName(meta.color)), boolByte(meta.glowing))
+		return "[" + strings.Join(parts, ",") + "]"
+	}
+	formatSide := func(lines, filtered [4]string, meta signTextMeta) string {
+		filteredField := ""
+		if filtered != ([4]string{}) {
+			filteredField = ",filtered_messages:" + formatLines(filtered)
+		}
+		return fmt.Sprintf("{messages:%s%s,color:%s,has_glowing_text:%db}",
+			formatLines(lines), filteredField, strconv.Quote(signColorName(meta.color)), boolByte(meta.glowing))
 	}
 	return commandData{fields: []commandDataField{
 		{"id", strconv.Quote(typeName)},
-		{"front_text", formatSide(entity.FrontText, state.front)},
-		{"back_text", formatSide(entity.BackText, state.back)},
+		{"front_text", formatSide(entity.FrontText, entity.SignFrontFiltered, state.front)},
+		{"back_text", formatSide(entity.BackText, entity.SignBackFiltered, state.back)},
 		{"is_waxed", fmt.Sprintf("%db", boolByte(state.waxed))},
 	}}
 }

@@ -348,7 +348,11 @@ func (s *Server) mobPathGrid(w *world.World, m *mob) world.PathGrid {
 			}
 			return 0, false
 		}
-		return base(x, z)
+		feet, walkable := base(x, z)
+		if !walkable || !s.mobPathBodyClear(w, x, feet, z, m.Kind, mobAmphibious(m.Kind)) {
+			return 0, false
+		}
+		return feet, true
 	}
 }
 
@@ -396,31 +400,51 @@ func (s *Server) mobGround3DGrid(w *world.World, kind mobKind) world.Path3DGrid 
 	}
 }
 
+// mobPathBodyPassable 报告寻路身体格中的方块是否可穿过：空气、空碰撞形状
+// 方块（高草/花/火把/铁轨/红石等）、已打开的门/栅栏门，以及两栖模式下的水。
+func (s *Server) mobPathBodyPassable(state uint16, allowWater bool) bool {
+	if s.isAirState(state) {
+		return true
+	}
+	if isWaterState(state) {
+		return allowWater
+	}
+	if isLavaState(state) {
+		return false
+	}
+	if name, ok := s.blockNameOf(state); ok && s.mobOpenablePassable(name, state) {
+		return true
+	}
+	return len(registry.BlockStateShape(state)) == 0
+}
+
+// mobPathBodyClear 检查生物从脚部格开始、按 mobBodyHeight 逐格的身体净空。
+func (s *Server) mobPathBodyClear(w *world.World, x, feet, z int, kind mobKind, allowWater bool) bool {
+	if w == nil {
+		return false
+	}
+	height := mobBodyHeight(kind)
+	for bodyY := feet; bodyY < feet+height; bodyY++ {
+		if !s.mobPathBodyPassable(w.BlockAtNoLoad(x, bodyY, z), allowWater) {
+			return false
+		}
+	}
+	return true
+}
+
 // mobGround3DPassable 是 mobGround3DGrid 节点的无闭包实现，供复用的
 // mobPathCheck 调用。
 func (s *Server) mobGround3DPassable(w *world.World, kind mobKind, x, y, z int) bool {
 	if w == nil {
 		return false
 	}
-	height := mobBodyHeight(kind)
 	if y <= world.WorldMinY || y >= world.WorldMinY+world.WorldHeight-1 {
 		return false
 	}
 	if !mobSupportingState(w.BlockAtNoLoad(x, y-1, z)) {
 		return false
 	}
-	for bodyY := y; bodyY < y+height; bodyY++ {
-		state := w.BlockAtNoLoad(x, bodyY, z)
-		if s.isAirState(state) {
-			continue
-		}
-		// 原版碰撞形状为空的可开合方块同样可以穿过。
-		if name, ok := s.blockNameOf(state); ok && s.mobOpenablePassable(name, state) {
-			continue
-		}
-		return false
-	}
-	return true
+	return s.mobPathBodyClear(w, x, y, z, kind, mobAmphibious(kind))
 }
 
 // navigateMob 让生物朝目标位置移动一步：开阔地形直接直线移动（与旧行为

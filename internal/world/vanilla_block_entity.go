@@ -19,21 +19,23 @@ func BlockEntityFromVanilla(entity vanilla.GeneratedBlockEntity) (BlockEntity, b
 		return BlockEntity{}, false
 	}
 	blockEntity := BlockEntity{
-		TypeID:           typeID,
-		LootTable:        entity.LootTable,
-		SpawnerEntity:    entity.SpawnerEntity,
-		SpawnerDelay:     int32(entity.SpawnerDelay),
-		SpawnerMinDelay:  int32(entity.SpawnerMinDelay),
-		SpawnerMaxDelay:  int32(entity.SpawnerMaxDelay),
-		FrontText:        entity.FrontText,
-		BackText:         entity.BackText,
-		HasSignStyle:     entity.HasSignStyle,
-		SignFrontColor:   entity.SignFrontColor,
-		SignFrontGlowing: entity.SignFrontGlowing,
-		SignBackColor:    entity.SignBackColor,
-		SignBackGlowing:  entity.SignBackGlowing,
-		SignWaxed:        entity.SignWaxed,
-		Command:          entity.Command,
+		TypeID:            typeID,
+		LootTable:         entity.LootTable,
+		SpawnerEntity:     entity.SpawnerEntity,
+		SpawnerDelay:      int32(entity.SpawnerDelay),
+		SpawnerMinDelay:   int32(entity.SpawnerMinDelay),
+		SpawnerMaxDelay:   int32(entity.SpawnerMaxDelay),
+		FrontText:         entity.FrontText,
+		BackText:          entity.BackText,
+		SignFrontFiltered: entity.SignFrontFiltered,
+		SignBackFiltered:  entity.SignBackFiltered,
+		HasSignStyle:      entity.HasSignStyle,
+		SignFrontColor:    entity.SignFrontColor,
+		SignFrontGlowing:  entity.SignFrontGlowing,
+		SignBackColor:     entity.SignBackColor,
+		SignBackGlowing:   entity.SignBackGlowing,
+		SignWaxed:         entity.SignWaxed,
+		Command:           entity.Command,
 	}
 	if entity.Type == "minecraft:end_gateway" {
 		if exact, ok := entity.Data["exact"].(bool); ok {
@@ -97,6 +99,12 @@ func MergePlacedBlockEntity(existing, incoming BlockEntity) BlockEntity {
 	}
 	if incoming.BackText != ([4]string{}) {
 		merged.BackText = incoming.BackText
+	}
+	if incoming.SignFrontFiltered != ([4]string{}) {
+		merged.SignFrontFiltered = incoming.SignFrontFiltered
+	}
+	if incoming.SignBackFiltered != ([4]string{}) {
+		merged.SignBackFiltered = incoming.SignBackFiltered
 	}
 	if incoming.HasSignStyle {
 		merged.HasSignStyle = true
