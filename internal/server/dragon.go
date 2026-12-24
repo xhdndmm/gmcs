@@ -730,6 +730,8 @@ func (s *Server) damageDragon(player *session, dragon *dragonEntity, damage floa
 	s.broadcastToNearby(world.DimensionEnd, protocol.EncodeHurtAnimation(id, 0), x, z, s.playerSnapshot())
 	s.broadcastToNearby(world.DimensionEnd, protocol.EncodeDamageEvent(id, s.playerAttackDamageTypeID, player.entityID, player.entityID, &position), x, z, s.playerSnapshot())
 	if died {
+		// 玩家击杀末影龙掉落龙头（原版 EnderDragon 战利品表）。
+		s.spawnMobLootItem(world.DimensionEnd, x, y, z, "minecraft:dragon_head", 1)
 		// 原版 Player.awardKillScore 同样按受害者实体类型记录龙击杀。
 		s.awardPlayerStat(player, scoreboardStatKilled, "minecraft:ender_dragon", 1)
 		// 立即清除水晶治疗光束；实体死亡事件、WIN_GAME、出口传送门与经验球

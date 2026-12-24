@@ -1311,13 +1311,13 @@ seed 4321）。174 个片段布局已与官方 NBT 全量一致。复现命令�
 | 文件 | 标记行 | 当前判断 |
 | --- | ---: | --- |
 | `internal/server/commands_data_mutate.go` | 12 | 实体 Tags 与 Inventory/Items 已支持 `prepend/insert/from` 且列表语义按原版 loadAllItems；通用嵌套路径已支持；任意未识别 NBT 字段、部分方块实体/物品/Mannequin/ArmorStand 字段仍明确拒绝 |
-| `internal/server/entity.go` | 4 | GameEvent.EAT 等振动未接入、部分动画/客户端行为为近似；可能混有过期注释 |
+| `internal/server/entity.go` | 4 | GameEvent.EAT 已接入（玩家进食/饮用与熊猫吃竹子）；部分动画/客户端行为仍为近似 |
 | `internal/server/containers_part2.go` | 3 | `slotPicker/slotPlacer/slotLimiter` 的 nil 回退说明，属接口注释，不是独立功能缺口 |
 | `internal/world/vanilla/density.go` | 3 | 未实现密度节点会 panic；属真实缺口，错误路径保守 |
 | `internal/protocol/serverbound_f39c2s.go` | 2 | NBT Query Response 未实现，查询包解析后忽略 |
 | `internal/server/commands_entities.go` | 2 | 非玩家实体跨维度传送与 `/execute as` 非玩家 actor（`@s` 与 `@s[...]` 选项解析）已支持；其余复杂 NBT 路径仍按明确拒绝项处理 |
 | `internal/server/loot.go` | 2 | 未知战利品条件/函数保守跳过，避免伪造成功 |
-| `internal/server/mining.go` | 2 | 导管之力等挖掘加成未实现 |
+| `internal/server/mining.go` | 2 | 潮涌能量通过潮涌能量/水下呼吸/夜视/急迫效果与挖掘速度已实测（`TestF21ConduitPowerGameplayEffects`）；剩余标记为注释偏差 |
 | `internal/server/sculk.go` | 2 | 部分 sculk 振动/扩散仍为近似 |
 | `internal/server/session_part3.go` | 2 | 聊天命令参数签名未校验；铁砧/工作台专用窗口槽位布局不支持 |
 | `internal/server/tellraw.go` | 2 | 深层文本组件字段与部分 hover action 不支持 |
@@ -2055,6 +2055,8 @@ seed 4321）。174 个片段布局已与官方 NBT 全量一致。复现命令�
   仍为近似/未完成：
   （1）原版 light block 的异步/限流调度、区块重发策略尚未完整复刻（当前方块
   修改同步更新光照，超大范围红石/爆炸仍可能在单 tick 内产生较多 BFS）；
+  2026-12-24 修复 `/setblock light[level=N]` 属性解析与 7 级方块光发射
+  （`TestLightBlockLevelEmitsLightAndUpdate`）；
   （2）真实客户端视觉验证、超大规模红石/爆炸光照更新压测仍待做。
 
 - [ ] 真实网络环境的负载与长时间稳定性测试（工具与单机 loopback 基线已有，
@@ -2118,12 +2120,13 @@ seed 4321）。174 个片段布局已与官方 NBT 全量一致。复现命令�
   更换 MC 版本必须重新生成，不能只改协议号。
 - 非同步世界生成注册表（worldgen/structure 等）的标签不下发，依赖客户端
   本地数据包。
-- 区块负载为 gmcs 自定义 v21（v1–v20 可读）：区域文件框架与原版一致，
+- 区块负载为 gmcs 自定义 v22（v1–v21 可读）：区域文件框架与原版一致，
   负载不是原版 NBT，不能与原版服务器直接互读；`tools/mapconvert` 可转换。
-- 聊天只校验消息签名/确认窗口，不校验会话公钥的 Mojang 签名；
-  `ServerboundChatCommandSigned` 的命令参数签名未校验；尚未与真实正版客户端在线对测。
-- 玩家数据为自定义 players.json，强杀最坏丢失一个保存周期；部分属性修饰符
-  尚未保存。末影珍珠物品冷却按原版 `ItemCooldowns` 语义不持久化（重连清空）。
+- 聊天校验消息签名/确认窗口与 Mojang 会话公钥 KeySignature；
+  `ServerboundChatCommandSigned` 的命令参数签名仍未校验；尚未与真实正版客户端在线对测。
+- 玩家数据为自定义 players.json，强杀最坏丢失一个保存周期；
+  `playerdata/<uuid>.dat` 镜像已保存属性基础值/修饰符与吸收生命值；
+  末影珍珠物品冷却按原版 `ItemCooldowns` 语义不持久化（重连清空）。
 - 区块发送已按客户端 Chunk Batch Received 回报速率限制流 worker 每 50 ms
   窗口的区块数（`desiredChunksPerTick`）；区块卸载仍是 5 秒周期扫描而非
   即时；空闲释放依赖阶段定时器。
@@ -2167,9 +2170,9 @@ seed 4321）。174 个片段布局已与官方 NBT 全量一致。复现命令�
 
 ### 3.4 C3：方块、物品、容器与红石
 
-- 生物头颅已覆盖凋灵骷髅常规头与充能苦力怕炸死的僵尸/骷髅/苦力怕/
-  凋灵骷髅/猪灵；骷髅射死苦力怕的唱片也已覆盖。末影龙/玩家头等非普通
-  战利品仍未覆盖；爆炸掉落/方块实体内容物只实现常见路径。
+- 生物头颅已覆盖凋灵骷髅常规头、玩家击杀末影龙的 dragon_head 与充能苦力怕
+  炸死的僵尸/骷髅/苦力怕/凋灵骷髅/猪灵/玩家；骷髅射死苦力怕的唱片也已覆盖。
+  玩家头当前不带完整 profile 组件；爆炸掉落/方块实体内容物仍只实现常见路径。
 - 命令：`/locate structure` 搜索半径由 12 区块扩为 64 区块（1024 格），
   避免村庄等结构稍远即报未找到；`/effect give|clear` 已支持玩家与 `@e` 生物目标；
   `/execute positioned over <world_surface|ocean_floor|motion_blocking|motion_blocking_no_leaves>` 已支持；
@@ -2248,18 +2251,19 @@ seed 4321）。174 个片段布局已与官方 NBT 全量一致。复现命令�
   玩家的挂载火箭实体；末影龙水晶治疗改为原版“每 10 tick 有至少一颗
   32 格内水晶合计恢复 1 点”而非按水晶数量叠加；仍为近似：末影龙盘旋路径、
   水晶光束目标（已限制仅 32 格内治疗范围水晶绘制光束）、羊驼/雪傀儡 3D
-  射程已对齐（导航代价与完整路径层仍近似）；生物效果中的跳跃提升/水下呼吸对 AI 的影响
-  仍不完整。真实客户端视觉/音效未验证。
+  射程已对齐（导航代价与完整路径层仍近似）；生物效果中的跳跃提升/水下呼吸
+  已参与 AI（`mob_effects.go`）；真实客户端视觉/音效未验证。
 - 生物专用装备槽（马铠/狼铠/挽具）已接入；玩家实体同步范围 64/80 格的
   完整动态元数据仍待逐项验证。
-  主手、吸收生命/分数的基础元数据已在加入时发送，吸收值变化的完整动态
-  同步仍不完整。
+  主手、吸收生命/分数的基础元数据已在加入时发送；吸收值变化（获得/移除
+  效果、受伤消耗、图腾/死亡重置、到期）现在会向自身与附近观察者同步
+  `EntityMetadataPlayerAbsorptionIndex`（`TestPlayerAbsorptionMetadataSync`）。
 - 摔落/速度校验已加入小幅连续加速累计与无支撑悬停检测（鞘翅/漂浮/水/蛛网/细雪/缓降/骑乘豁免）。鞘翅已接入
   原版速度迭代轨迹、烟花推进、撞墙伤害、摔落免疫与玩家堆叠落地；活跃客户端
   仍以客户端物理为准，撞地保留保守 kinetic 近似；滑翔烟花已生成跟随玩家的
   挂载火箭实体（2026-12-22，`FireworkAttachedPlayerID`）。
 - 三叉戟忠诚/引雷/穿刺/激流已实现，含 throw/return/hit/hit_ground/riptide
-  音效与 channeled_lightning 进度；钓鱼基础已接入，钩生物/雨量修正等仍待；
+  音效与 channeled_lightning 进度；钓鱼基础与钩生物/雨中等待/粒子均已接入，真实客户端逐帧轨迹仍未对拍；
   横扫之刃已实现；弓/弩/三叉戟/进食/格挡/望远镜等使用物品状态已按 20% 移动速度倍率校验；盾牌格挡按原版
   水平 yaw 视线点积（俯仰不参与，正上/正下与背后不可格挡）。
 - 下界/末地传送门：2026-12-22 已实现玩家下界传送门 80 tick 进入计时

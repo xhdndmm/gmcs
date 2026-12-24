@@ -1780,6 +1780,9 @@ func (s *Server) explode(dim world.Dimension, x, y, z float64, radius float32, p
 		if !s.damagePlayer(player, damage, sourceName, 0, s.explosionDamageTypeID, &position) {
 			continue
 		}
+		if chargedCreeper && sourceName == "Creeper" && player.isDead() {
+			s.spawnMobLootItem(dim, px, py, pz, "minecraft:player_head", 1)
+		}
 		knockX, knockZ := px-x, pz-z
 		norm := math.Hypot(knockX, knockZ)
 		if norm < 1e-3 {

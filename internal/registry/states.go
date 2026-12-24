@@ -175,7 +175,30 @@ func WaterloggedState(id uint16, value bool) (uint16, bool) {
 	return next, true
 }
 
-// StateProps 返回属性状态的方块名与属性（非属性方块状态返回 false）。// StateProps 返回属性状态的方块名与属性（非属性方块状态返回 false）。
+// LightBlockState 返回 minecraft:light 指定 level(0..15) 与 waterlogged
+// 的状态 ID。LightBlock 不在通用 BlockPropertyStates 表中，但状态在注册表里
+// 按 level 外层、waterlogged=true/false 排列（12333..12364），不能丢弃
+// /setblock light[level=N] 的 level 属性。
+func LightBlockState(level int, waterlogged bool) (uint16, bool) {
+	if level < 0 || level > 15 {
+		return 0, false
+	}
+	state := uint16(12333) + uint16(level)*2
+	if !waterlogged {
+		state++
+	}
+	return state, true
+}
+
+// LightBlockLevel 解析 minecraft:light 状态 ID 的 level 属性。
+func LightBlockLevel(id uint16) (int, bool) {
+	if id < 12333 || id > 12364 {
+		return 0, false
+	}
+	return int((id - 12333) / 2), true
+}
+
+// StateProps 返回属性状态的方块名与属性（非属性方块状态返回 false）。
 func StateProps(id uint16) (string, map[string]string, bool) {
 	ref, ok := statePropertyIndex()[id]
 	if !ok {

@@ -143,6 +143,7 @@ SUITES: dict[str, dict[str, object]] = {
                     "issues_",
                     "creative_components",
                     "client_visible",
+                    "content_boundary",
                 ),
             ),
             (

@@ -187,6 +187,10 @@ const (
 	vibrationItemInteractFinish vibrationKind = "item_interact_finish"
 	// vibrationShriek 是传感器响应振动后发出的尖啸事件（原版 GameEvent.SHRIEK）。
 	vibrationShriek vibrationKind = "shriek"
+	// vibrationEat / vibrationDrink 是玩家完成进食/饮用时的振动
+	// （原版 GameEvent.EAT / DRINK，共用频率 8）。
+	vibrationEat   vibrationKind = "eat"
+	vibrationDrink vibrationKind = "drink"
 )
 
 // sculkBlockKind 是本文件需要按状态区间识别的方块类别。
@@ -607,7 +611,8 @@ const (
 func wardenVibrationAnger(kind vibrationKind) int {
 	switch kind {
 	case vibrationStep, vibrationSwim, vibrationSplash,
-		vibrationBlockPlace, vibrationBlockDestroy, vibrationItemInteractFinish:
+		vibrationBlockPlace, vibrationBlockDestroy, vibrationItemInteractFinish,
+		vibrationEat, vibrationDrink:
 		return wardenVibrationAngerFromPlayer
 	case vibrationProjectileLand, vibrationEntityInteract:
 		return wardenVibrationAngerFromEntity

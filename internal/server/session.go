@@ -94,6 +94,9 @@ type session struct {
 	elytraGliding atomic.Bool
 	// poseState 是当前已广播姿态 +1（0 表示尚未设置），用于去重。
 	poseState atomic.Uint32
+	// absorptionSent 记录上次广播的玩家吸收生命值（Float32bits），
+	// 初始 0 与进入世界时下发的默认 0 一致；变化时同步 Metadata。
+	absorptionSent atomic.Uint32
 	// lastMoveYaw / lastMoveYawSet 记录上一次广播的偏航角（Float32bits），
 	// 用于跳过未变化的 Entity Head Rotation 包；广播可能来自读循环和
 	// 物理路径，使用原子值避免竞争。
@@ -1795,6 +1798,7 @@ func (s *session) applyDamage(server *Server, amount float32, damageTypeID int32
 	}
 	// 吸收效果先于生命值承受伤害（原版 LivingEntity.getAbsorptionAmount）。
 	// 吸收值耗尽后剩余伤害才扣生命；吸收伤害不改变生命值。
+	absorptionBefore := s.absorption
 	if s.absorption > 0 && final > 0 {
 		absorbed := min(s.absorption, final)
 		s.absorption -= absorbed
@@ -1819,7 +1823,11 @@ func (s *session) applyDamage(server *Server, amount float32, damageTypeID int32
 		s.dead.Store(true)
 	}
 	health, food, saturation = s.health, s.food, s.saturation
+	absorptionChanged := s.absorption != absorptionBefore
 	s.stateMu.Unlock()
+	if absorptionChanged {
+		server.syncPlayerAbsorption(s)
+	}
 	// 清空效果后补发 Remove Mob Effect，避免客户端继续显示已被图腾清除的效果。
 	for _, id := range removedEffects {
 		s.tryWrite(protocol.EncodeRemoveMobEffect(s.entityID, id))

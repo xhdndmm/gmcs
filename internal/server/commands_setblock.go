@@ -251,6 +251,34 @@ func parseBlockStateSpec(spec string) (uint16, error) {
 			return state, nil
 		}
 	}
+	if name == "minecraft:light" {
+		for key := range props {
+			if key != "level" && key != "waterlogged" {
+				return 0, fmt.Errorf("方块 %s 不支持属性 %s", name, formatBlockProps(props))
+			}
+		}
+		level := 15
+		if raw, ok := props["level"]; ok {
+			parsed, err := strconv.Atoi(raw)
+			if err != nil {
+				return 0, fmt.Errorf("方块 %s 的 level 不是整数: %s", name, raw)
+			}
+			level = parsed
+		}
+		waterlogged := false
+		if raw, ok := props["waterlogged"]; ok {
+			parsed, err := strconv.ParseBool(raw)
+			if err != nil {
+				return 0, fmt.Errorf("方块 %s 的 waterlogged 不是布尔值: %s", name, raw)
+			}
+			waterlogged = parsed
+		}
+		state, ok := registry.LightBlockState(level, waterlogged)
+		if !ok {
+			return 0, fmt.Errorf("方块 %s 的 level 超出范围 0..15: %d", name, level)
+		}
+		return state, nil
+	}
 	merged := make(map[string]string, len(props))
 	if _, defaults, ok := registry.StateProps(defaultID); ok {
 		for key, value := range defaults {

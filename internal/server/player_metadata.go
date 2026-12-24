@@ -5,6 +5,7 @@
 package server
 
 import (
+	"math"
 	"sync"
 
 	"gmcs/internal/config"
@@ -44,11 +45,33 @@ func (s *session) mainHandArm() int32 {
 // playerBaseMetadataPackets 编码玩家进入世界时下发给自身的基础元数据：
 // 主手 HumanoidArm（索引 15、类型 38）、吸收生命值与分数。
 func (s *session) playerBaseMetadataPackets() [][]byte {
+	absorption := s.absorptionStatus()
+	s.absorptionSent.Store(math.Float32bits(absorption))
 	return [][]byte{
 		protocol.EncodeEntityMetadataHumanoidArm(s.entityID, protocol.EntityMetadataPlayerMainHandIndex, s.mainHandArm()),
-		protocol.EncodeEntityMetadataFloat(s.entityID, protocol.EntityMetadataPlayerAbsorptionIndex, s.absorptionStatus()),
+		protocol.EncodeEntityMetadataFloat(s.entityID, protocol.EntityMetadataPlayerAbsorptionIndex, absorption),
 		protocol.EncodeEntityMetadataVarInt(s.entityID, protocol.EntityMetadataPlayerScoreIndex, 0),
 	}
+}
+
+// syncPlayerAbsorption 在吸收生命值变化时同步玩家自身与同维度附近观察者
+// 的 Metadata（索引 9、Float）。原版 LivingEntity.setAbsorptionAmount 会
+// 立即触发 SynchedEntityData 同步；只在登录初始包下发会让吸收护盾在受到
+// 伤害/获得吸收效果/效果到期后客户端显示错误。
+func (s *Server) syncPlayerAbsorption(player *session) {
+	if s == nil || player == nil || !player.isJoined() {
+		return
+	}
+	value := player.absorptionStatus()
+	bits := math.Float32bits(value)
+	if player.absorptionSent.Swap(bits) == bits {
+		return
+	}
+	packet := protocol.EncodeEntityMetadataFloat(
+		player.entityID, protocol.EntityMetadataPlayerAbsorptionIndex, value)
+	player.tryWrite(packet)
+	x, _, z, _, _ := player.playerPosition()
+	s.writeToNearbyPlayers(packet, player.dimensionID(), x, z, player)
 }
 
 // broadcastMainHand 把玩家主手元数据广播给同维度附近玩家。与皮肤层广播

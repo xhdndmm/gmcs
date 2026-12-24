@@ -2847,7 +2847,7 @@ func mobSlotEquipmentPacket(m *mob, slot int) pendingPacket {
 // 物品属于 panda_eats_from_ground 标签，则整叠物品被吃掉并站起。进食期间
 // 每 5 tick 播放一次进食音效（原版同时生成物品粒子，gmcs 的粒子编码不支持
 // 物品数据，故未实现）。
-func (s *Server) tickPandaEating(m *mob, packets *[]pendingPacket) {
+func (s *Server) tickPandaEating(m *mob, packets *[]pendingPacket) bool {
 	sitting := m.PandaFlags&pandaFlagSitting != 0
 	held := m.Equipment[protocol.EquipmentMainHand]
 	scared := pandaVariant(m) == pandaGeneWorried && s.weather.thundering
@@ -2863,7 +2863,7 @@ func (s *Server) tickPandaEating(m *mob, packets *[]pendingPacket) {
 		}
 	}
 	if m.PandaEatTicks == 0 {
-		return
+		return false
 	}
 	if m.PandaEatTicks%pandaEatSoundPeriod == 0 {
 		if soundID, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.panda.eat"); ok {
@@ -2875,22 +2875,24 @@ func (s *Server) tickPandaEating(m *mob, packets *[]pendingPacket) {
 			})
 		}
 	}
+	consumed := false
 	if m.PandaEatTicks > pandaEatStopTicks && s.nextRandom()%pandaEatStopChance == 0 {
 		if m.PandaEatTicks > pandaEatConsumeTicks &&
 			registry.ItemInTag(pandaEatsFromGroundTag, held.ItemID) {
-			// 原版同时触发 GameEvent.EAT（潜影/监守者振动），gmcs 未实现
-			// GameEvent 广播，因此只保留清空主手与站起。
+			// 原版同时触发 GameEvent.EAT（幽匿/监守者振动），锁外统一发出。
 			m.Equipment[protocol.EquipmentMainHand] = item.Empty()
 			*packets = append(*packets, mobSlotEquipmentPacket(m, protocol.EquipmentMainHand))
 			m.PandaFlags &^= pandaFlagSitting
 			*packets = append(*packets, pandaFlagsUpdate(m))
+			consumed = true
 		}
 		m.PandaEatTicks = 0
 		*packets = append(*packets, pandaEatCounterUpdate(m))
-		return
+		return consumed
 	}
 	m.PandaEatTicks++
 	*packets = append(*packets, pandaEatCounterUpdate(m))
+	return false
 }
 
 // pandaSneezeDropsSlime 对应 gameplay/panda_sneeze 礼物表：1/700 掉落
@@ -3114,6 +3116,7 @@ func (s *Server) tickMobs(players []*session) {
 	// 要等解锁后调用 spawnItem。事件稀少，无事件帧不分配切片。
 	var pandaBirths []pendingPandaBirth
 	var pandaDrops []pendingPandaDrop
+	var mobVibrations []vibrationEvent
 	var pufferPoisonTargets []*session
 	// 海豚给附近水中玩家施加的“海豚的恩惠”同样在锁外施加（applyEffect/
 	// tryWrite 会取玩家 stateMu）；无受益玩家的帧不分配切片。
@@ -3999,7 +4002,11 @@ func (s *Server) tickMobs(players []*session) {
 				ageUps = append(ageUps, pandaFlagsUpdate(m))
 			}
 			// 进食状态机见 tickPandaEating（原版 Panda.aiStep → handleEating）。
-			s.tickPandaEating(m, &ageUps)
+			if s.tickPandaEating(m, &ageUps) {
+				mobVibrations = append(mobVibrations, vibrationEvent{
+					dim: m.Dim, x: m.X, y: m.Y, z: m.Z, kind: vibrationEat,
+				})
+			}
 		}
 		mobWorld := s.worldFor(m.Dim)
 		if m.Kind == mobCopperGolem && s.tickCopperGolemWeathering(
@@ -4767,6 +4774,9 @@ func (s *Server) tickMobs(players []*session) {
 		if env.drop {
 			s.dropMobLoot(env.kind, env.dim, env.lootX, env.lootY, env.lootZ, 0, env.baby, false)
 		}
+	}
+	for _, vibration := range mobVibrations {
+		s.emitVibration(vibration.dim, vibration.x, vibration.y, vibration.z, vibration.kind)
 	}
 }
 
