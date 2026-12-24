@@ -91,6 +91,7 @@ SUITES: dict[str, dict[str, object]] = {
                     "f24_",
                     "f25_",
                     "allay_f25",
+                    "feature_gap",
                 ),
             ),
             (
@@ -166,6 +167,7 @@ SUITES: dict[str, dict[str, object]] = {
                     "fluid",
                     "furnace",
                     "grindstone",
+                    "head_block",
                     "honey",
                     "magma",
                     "noteblock",
