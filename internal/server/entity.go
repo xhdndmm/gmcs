@@ -1147,6 +1147,9 @@ type mob struct {
 	// AllayDancing 是最近一次同步给客户端的 Allay 跳舞元数据状态（原版
 	// DATA_DANCING，索引 16）。只在状态变化时广播，不持久化。
 	AllayDancing bool
+	// AllayCanDuplicate 是最近一次同步给客户端的 Allay DATA_CAN_DUPLICATE
+	// 元数据状态（索引 17，由 DuplicationCooldown 推导）。
+	AllayCanDuplicate bool
 	// AllayHeld/AllayHeldTicks 是 Allay 携带的物品与投递倒计时（拾取或
 	// 玩家给予时设置，见 allay_delivery.go）。两者随 entities.json 持久化，
 	// 避免重启时携带中的物品被静默丢弃（原版 Allay 的 Inventory NBT）。
@@ -3818,6 +3821,11 @@ func (s *Server) tickMobs(players []*session) {
 			s.tickAllayDelivery(m, targets, &allayGives, &allayEquipmentPackets)
 			s.tickAllayTarget(m)
 			if packet := s.allayDancingUpdate(m); packet != nil {
+				dancePackets = append(dancePackets, pendingPacket{
+					dim: m.Dim, packet: packet, x: m.X, z: m.Z,
+				})
+			}
+			if packet := s.allayCanDuplicateUpdate(m); packet != nil {
 				dancePackets = append(dancePackets, pendingPacket{
 					dim: m.Dim, packet: packet, x: m.X, z: m.Z,
 				})

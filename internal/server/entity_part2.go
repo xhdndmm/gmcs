@@ -2380,8 +2380,13 @@ func mobMetadataPackets(m *mob) [][]byte {
 	if m.Kind == mobCreeper && m.Charged {
 		packets = append(packets, protocol.EncodeEntityMetadataBool(m.ID, protocol.EntityMetadataCreeperPoweredIndex, true))
 	}
-	if m.Kind == mobAllay && m.AllayDancing {
-		packets = append(packets, allayDancingMetadata(m.ID, true))
+	if m.Kind == mobAllay {
+		if m.AllayDancing {
+			packets = append(packets, allayDancingMetadata(m.ID, true))
+		}
+		// 迟到跟踪的玩家需要当前 DATA_CAN_DUPLICATE（索引 17）。
+		packets = append(packets, protocol.EncodeEntityMetadataBool(
+			m.ID, protocol.EntityMetadataAllayCanDuplicateIndex, m.DuplicationCooldown <= 0))
 	}
 	if m.Kind == mobIllusioner && m.IllusionerSpellID != 0 {
 		// SpellcasterIllager.DATA_SPELL_CASTING_ID（索引 17，Byte）：迟到跟踪
@@ -2887,6 +2892,7 @@ func (s *Server) addMobSpawnWithPandaGenes(dim world.Dimension, kind mobKind, x,
 	if kind == mobAllay {
 		// 生成元数据直接带上当前跳舞状态；之后由 tickMobs 在状态变化时同步。
 		m.AllayDancing = s.allayDancing(m)
+		m.AllayCanDuplicate = m.DuplicationCooldown <= 0
 	}
 	if kind == mobWarden {
 		// 声波在射程内需要先蓄力 34 tick（原版 SonicBoom 的

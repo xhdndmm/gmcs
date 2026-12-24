@@ -27,7 +27,7 @@ import (
 //     不建模歌曲播放结束与音符盒音乐；DATA_DANCING 元数据在状态变化时同步
 //     （allayDancingUpdate）；
 //   - 复制冷却与爱心数量按反编译常量 6000/3；DATA_CAN_DUPLICATE（索引 17）
-//     尚未同步（客户端暂按服务端默认允许复制渲染）；
+//     随冷却进入/结束及生成/迟到跟踪同步；
 //   - 复制时只广播爱心粒子，不发送专属音效（注册表没有 allay 复制音效条目）；
 //   - 取物/投递见 allay_delivery.go：空手时选择附近最近的掉落物作为目标，
 //     逐 tick 沿三维空气路径飞过去，进入 1.25 格后才拾取；携带物品时只把
@@ -101,6 +101,25 @@ func allayDancingMetadata(id int32, dancing bool) []byte {
 	return protocol.EncodeEntityMetadataBool(id, protocol.EntityMetadataAllayDancingIndex, dancing)
 }
 
+// allayCanDuplicateMetadata 返回 Allay DATA_CAN_DUPLICATE 的 Set Entity Data 包。
+func allayCanDuplicateMetadata(id int32, canDuplicate bool) []byte {
+	return protocol.EncodeEntityMetadataBool(id, protocol.EntityMetadataAllayCanDuplicateIndex, canDuplicate)
+}
+
+// allayCanDuplicateUpdate 在复制冷却状态变化时返回 DATA_CAN_DUPLICATE 包。
+// 调用方必须持有 entityMu。
+func (s *Server) allayCanDuplicateUpdate(m *mob) []byte {
+	if m == nil || m.Kind != mobAllay {
+		return nil
+	}
+	canDuplicate := m.DuplicationCooldown <= 0
+	if m.AllayCanDuplicate == canDuplicate {
+		return nil
+	}
+	m.AllayCanDuplicate = canDuplicate
+	return allayCanDuplicateMetadata(m.ID, canDuplicate)
+}
+
 // allayDancingUpdate 比较 Allay 当前跳舞状态与最近一次同步给客户端的状态；
 // 变化时更新 m.AllayDancing 并返回待广播的元数据包，否则返回 nil。
 // 调用方必须持有 entityMu。
@@ -132,7 +151,18 @@ func (s *Server) duplicateAllay(source *mob) *mob {
 	s.entityMu.Lock()
 	source.DuplicationCooldown = allayDuplicationCooldownTicks
 	duplicate.DuplicationCooldown = allayDuplicationCooldownTicks
+	var canDuplicatePackets []pendingPacket
+	for _, target := range []*mob{source, duplicate} {
+		if packet := s.allayCanDuplicateUpdate(target); packet != nil {
+			canDuplicatePackets = append(canDuplicatePackets, pendingPacket{
+				dim: dim, x: target.X, z: target.Z, packet: packet,
+			})
+		}
+	}
 	s.entityMu.Unlock()
+	for _, pending := range canDuplicatePackets {
+		s.broadcastToNearby(pending.dim, pending.packet, pending.x, pending.z, s.playerSnapshot())
+	}
 	if particleID, ok := registry.StaticEntryID("minecraft:particle_type", "minecraft:heart"); ok {
 		s.broadcastToNearby(dim,
 			protocol.EncodeLevelParticles(x, y+1, z, 0.5, 0.5, 0.5, 0,
