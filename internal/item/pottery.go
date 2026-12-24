@@ -21,21 +21,11 @@ func (s Stack) PotDecorations() [4]int32 {
 		if component.ID != potDecorationsComponentID {
 			continue
 		}
-		offset := 0
-		count, size, err := protocol.DecodeVarInt(component.Data[offset:])
-		if err != nil || size <= 0 || count < 0 || count > potDecorationsLimit {
+		parsed, ok := parsePotDecorationsPayload(component.Data)
+		if !ok {
 			return result
 		}
-		offset += size
-		for i := int32(0); i < count; i++ {
-			value, n, err := protocol.DecodeVarInt(component.Data[offset:])
-			if err != nil || n <= 0 || value < 0 {
-				return result
-			}
-			offset += n
-			result[i] = value
-		}
-		return result
+		return parsed
 	}
 	return result
 }

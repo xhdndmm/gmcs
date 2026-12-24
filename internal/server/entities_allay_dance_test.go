@@ -128,6 +128,71 @@ func TestAllayDancingMetadataTransitions(t *testing.T) {
 	}
 }
 
+// TestAllayCanDuplicateMetadataTransitions 验证 DATA_CAN_DUPLICATE（索引 17）
+// 随复制冷却进入/结束切换，并同步给附近玩家且不重复发包。
+func TestAllayCanDuplicateMetadataTransitions(t *testing.T) {
+	if protocol.EntityMetadataAllayCanDuplicateIndex != 17 {
+		t.Fatalf("Allay DATA_CAN_DUPLICATE 索引 = %d, want 17",
+			protocol.EntityMetadataAllayCanDuplicateIndex)
+	}
+	instance := newHopperTestServer(t)
+	groundY := hopperTestPad(t, instance, 8, 8, 6)
+	allay := instance.addMob(world.DimensionOverworld, mobAllay, 8.5, float64(groundY+1), 8.5)
+	if allay == nil {
+		t.Fatal("生成 Allay 失败")
+	}
+	instance.entityMu.Lock()
+	allay.NoAI = true
+	instance.entityMu.Unlock()
+	player := trialChamberTestPlayer(t, instance, 9.5, float64(groundY+1), 8.5)
+	buffer, ok := player.writer.(*bytes.Buffer)
+	if !ok {
+		t.Fatalf("测试会话写缓冲类型 = %T, want *bytes.Buffer", player.writer)
+	}
+	canDuplicatePacket := func(value bool) []byte {
+		return protocol.EncodeEntityMetadataBool(allay.ID, protocol.EntityMetadataAllayCanDuplicateIndex, value)
+	}
+	count := func(value bool) int {
+		return bytes.Count(buffer.Bytes(), canDuplicatePacket(value))
+	}
+
+	// 初始可复制，生成/跟踪元数据必须带 true。
+	found := false
+	for _, packet := range mobMetadataPackets(allay) {
+		if bytes.Equal(packet, canDuplicatePacket(true)) {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("生成/跟踪元数据缺少 DATA_CAN_DUPLICATE=true")
+	}
+	// 进入复制冷却：下一帧广播一次 false。
+	instance.entityMu.Lock()
+	allay.DuplicationCooldown = 3
+	instance.entityMu.Unlock()
+	buffer.Reset()
+	instance.tickMobs([]*session{player})
+	if got := count(false); got != 1 {
+		t.Fatalf("进入冷却 false 元数据包数 = %d, want 1", got)
+	}
+	buffer.Reset()
+	instance.tickMobs([]*session{player})
+	if got := count(false); got != 0 {
+		t.Fatalf("冷却状态未变时重复发送 false %d 次", got)
+	}
+	// 冷却归零：广播一次 true。
+	instance.entityMu.Lock()
+	allay.DuplicationCooldown = 1
+	instance.entityMu.Unlock()
+	buffer.Reset()
+	instance.tickMobs([]*session{player}) // 本帧末尾冷却归零，下一帧同步 true
+	instance.tickMobs([]*session{player})
+	if got := count(true); got != 1 {
+		t.Fatalf("冷却结束 true 元数据包数 = %d, want 1", got)
+	}
+}
+
 // TestAllayDancingMetadataSpawnAndTracking 验证新生成/新跟踪的 Allay 在生成与
 // 跟踪元数据中直接带上当前 DATA_DANCING，而不必等待后续状态变化。
 func TestAllayDancingMetadataSpawnAndTracking(t *testing.T) {

@@ -152,6 +152,21 @@ func (s *Server) spawnItem(dim world.Dimension, stack item.Stack, x, y, z, vx, v
 	return e
 }
 
+// spawnContainerDrop 按原版 Containers.dropItemStack 生成方块实体内容掉落物：
+// 位置在方块中心 ±0.25 随机偏移，速度水平 ±0.05、竖直 0.2，默认拾取延迟 10 tick。
+func (s *Server) spawnContainerDrop(dim world.Dimension, stack item.Stack, x, y, z int) {
+	if stack.IsEmpty() {
+		return
+	}
+	dx := (randUnit(s) - 0.5) * 0.5
+	dy := (randUnit(s) - 0.5) * 0.5
+	dz := (randUnit(s) - 0.5) * 0.5
+	vx := (randUnit(s) - 0.5) * 0.1
+	vz := (randUnit(s) - 0.5) * 0.1
+	s.spawnItem(dim, stack, float64(x)+0.5+dx, float64(y)+0.5+dy, float64(z)+0.5+dz,
+		vx, 0.2, vz, itemPickupDelayMining)
+}
+
 // dropItemFromPlayer 处理 Q 键丢弃：dropStack 为 true 时丢出整组（Ctrl+Q），
 // 否则只丢 1 个；掉落实体沿视线方向抛出。
 func (s *Server) dropItemFromPlayer(player *session, dropStack bool) {

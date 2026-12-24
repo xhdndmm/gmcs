@@ -361,14 +361,91 @@ func commandArguments(name string) []protocol.CommandArg {
 			lit("jigsaw", false, str("start_pool", false, str("target_pool", true, arg("pos", protocol.BlockPosParser, true)))),
 			lit("template", false, str("template", true)),
 		}
+	case "say", "teammsg", "tm", "me":
+		return []protocol.CommandArg{greedy("message")}
+	case "msg", "tell", "w":
+		return []protocol.CommandArg{entity(false, false, greedy("message"))}
+	case "tellraw":
+		return []protocol.CommandArg{entity(false, false, greedy("message"))}
+	case "spawnpoint":
+		return []protocol.CommandArg{entity(false, true, arg("pos", protocol.Vec3Parser, true))}
+	case "setworldspawn":
+		return []protocol.CommandArg{arg("pos", protocol.Vec3Parser, true)}
+	case "difficulty":
+		return []protocol.CommandArg{str("difficulty", true)}
+	case "loot":
+		return []protocol.CommandArg{
+			lit("give", false, entity(false, false, lit("loot", false, str("source", true)))),
+			lit("spawn", false, arg("targetPos", protocol.Vec3Parser, false, lit("loot", false, str("source", true)))),
+			lit("insert", false, arg("targetPos", protocol.BlockPosParser, false, lit("loot", false, str("source", true)))),
+			lit("replace", false, lit("block", false,
+				arg("targetPos", protocol.BlockPosParser, false, str("slot", false,
+					lit("loot", false, str("source", true))))),
+				lit("entity", false, entity(false, false, str("slot", false,
+					lit("loot", false, str("source", true)))))),
+		}
+	case "function":
+		return []protocol.CommandArg{str("name", true, greedy("arguments"))}
+	case "advancement":
+		return []protocol.CommandArg{
+			lit("grant", false, entity(false, false, str("advancement", false,
+				lit("only", false, str("criterion", true)),
+				lit("until", false, str("criterion", true))))),
+			lit("revoke", false, entity(false, false, str("advancement", false,
+				lit("only", false, str("criterion", true)),
+				lit("until", false, str("criterion", true))))),
+		}
+	case "recipe":
+		return []protocol.CommandArg{
+			lit("give", false, entity(false, false, str("recipe", true))),
+			lit("take", false, entity(false, false, str("recipe", true))),
+		}
 	case "execute":
 		run := lit("run", false, greedy("command"))
+		condition := []protocol.CommandArg{
+			lit("block", false, arg("pos", protocol.BlockPosParser, false, arg("block", protocol.BlockStateParser, false, run))),
+			lit("blocks", false, arg("start", protocol.BlockPosParser, false, arg("end", protocol.BlockPosParser, false, arg("destination", protocol.BlockPosParser, false,
+				lit("all", false, run), lit("masked", false, run))))),
+			lit("entity", false, entityAny(false, false, run)),
+			lit("score", false, entity(false, false, str("objective", false, str("operation", false, str("source", false, str("sourceObjective", true)))))),
+			lit("data", false, lit("entity", false, entityAny(false, false, str("path", false, run)))),
+		}
+		conditionData := []protocol.CommandArg{lit("block", false, arg("pos", protocol.BlockPosParser, false, str("path", false, run)))}
+		condition = append(condition, conditionData...)
+		ifClause := lit("if", false, condition...)
+		unlessClause := lit("unless", false, condition...)
+		ifClause.Executable = false
+		unlessClause.Executable = false
+		store := lit("store", false,
+			lit("result", false, lit("score", false, entity(false, false, str("objective", true, run)))),
+			lit("success", false, lit("score", false, entity(false, false, str("objective", true, run)))),
+			lit("result", false, lit("bossbar", false, str("id", false, lit("value", false, run)))),
+			lit("success", false, lit("bossbar", false, str("id", false, lit("value", false, run)))),
+			lit("result", false, lit("storage", false, str("target", false, str("path", false, str("type", false, str("scale", true)))))),
+			lit("success", false, lit("storage", false, str("target", false, str("path", false, str("type", false, str("scale", true)))))),
+			lit("result", false, lit("entity", false, entity(false, false, str("path", false, str("type", false, str("scale", true)))))),
+			lit("success", false, lit("entity", false, entity(false, false, str("path", false, str("type", false, str("scale", true)))))),
+			lit("result", false, lit("block", false, arg("pos", protocol.BlockPosParser, false, str("path", false, str("type", false, str("scale", true)))))),
+			lit("success", false, lit("block", false, arg("pos", protocol.BlockPosParser, false, str("path", false, str("type", false, str("scale", true)))))),
+		)
 		return []protocol.CommandArg{
 			lit("run", false, greedy("command")),
 			lit("as", false, entity(false, false, run)),
 			lit("at", false, entityAny(false, false, run)),
-			lit("positioned", false, str("x", false, str("y", false, str("z", false, run)))),
-			lit("rotated", false, str("yaw", false, str("pitch", false, run))),
+			lit("positioned", false,
+				arg("pos", protocol.Vec3Parser, false, run),
+				lit("as", false, entity(false, false, run)),
+				lit("over", false, arg("heightmap", protocol.BlockPosParser, false, run))),
+			lit("rotated", false,
+				arg("rot", protocol.RotationParser, false, run),
+				lit("as", false, entity(false, false, run))),
+			lit("align", false, str("axes", false, run)),
+			lit("anchored", false, lit("eyes", false, run), lit("feet", false, run)),
+			lit("facing", false,
+				arg("pos", protocol.Vec3Parser, false, run),
+				lit("entity", false, entity(false, false, lit("eyes", false, run), lit("feet", false, run)))),
+			lit("in", false, arg("dimension", protocol.DimensionParser, false, run)),
+			ifClause, unlessClause, store,
 		}
 	}
 	return nil

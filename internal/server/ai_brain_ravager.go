@@ -139,6 +139,9 @@ func ravagerFightTick(ctx *aiContext) {
 	if ravagerStateTick(ctx) {
 		return
 	}
+	if ravagerChargeTick(ctx) {
+		return
+	}
 	brainMeleeFightTick(ctx)
 }
 
@@ -147,6 +150,65 @@ func ravagerIdleTick(ctx *aiContext) {
 		return
 	}
 	brainWanderTick(ctx)
+}
+
+const (
+	ravagerChargeTicks    = 20
+	ravagerChargeCooldown = 80
+	ravagerChargeMinRange = 4.0
+	ravagerChargeMaxRange = 16.0
+	ravagerChargeSpeed    = 1.8
+)
+
+// ravagerChargeTick 处理劫掠兽冲撞：目标处于 4–16 格、直线视线通畅且
+// 冷却结束时沿目标方向短时加速；冲撞期间靠近目标仍按普通近战冷却结算
+// 伤害。返回 true 表示本 tick 已接管移动/攻击。
+func ravagerChargeTick(ctx *aiContext) bool {
+	m := ctx.m
+	if m.RavagerChargeCooldown > 0 {
+		m.RavagerChargeCooldown--
+	}
+	nearest := ctx.senses.nearest
+	if nearest == nil {
+		m.RavagerChargeTicks = 0
+		return false
+	}
+	px, py, pz, _, _ := nearest.playerPosition()
+	if m.RavagerChargeTicks > 0 {
+		m.RavagerChargeTicks--
+		if m.RavagerChargeTicks == 0 {
+			m.RavagerChargeCooldown = ravagerChargeCooldown
+		}
+		distance := ctx.senses.nearestDistance
+		if distance <= mobAttackRange && math.Abs(py-m.Y) < mobAttackVerticalRange && m.AttackCooldown <= 0 {
+			m.AttackCooldown = mobAttackCooldown
+			ctx.attackPlayer(nearest, ctx.stats.damage)
+			finishBrainAction(ctx, true, false)
+			return true
+		}
+		tx, tz := px-m.X, pz-m.Z
+		stepLen := math.Hypot(tx, tz)
+		if stepLen > 1e-3 && ctx.w != nil {
+			speed := ctx.stats.walkSpeed * ravagerChargeSpeed
+			step := math.Min(speed, stepLen)
+			if ctx.s.tryMoveMob(ctx.w, m, m.X+tx/stepLen*step, m.Z+tz/stepLen*step) {
+				m.Yaw = float32(math.Atan2(-tx, tz) * 180 / math.Pi)
+			}
+		}
+		finishBrainAction(ctx, true, true)
+		return true
+	}
+	if m.RavagerChargeCooldown <= 0 && m.AttackCooldown <= 0 &&
+		ctx.senses.nearestDistance > ravagerChargeMinRange &&
+		ctx.senses.nearestDistance <= ravagerChargeMaxRange &&
+		attackPathClear(ctx.w, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz) {
+		m.RavagerChargeTicks = ravagerChargeTicks
+		m.RavagerChargeDirX = px - m.X
+		m.RavagerChargeDirZ = pz - m.Z
+		finishBrainAction(ctx, false, false)
+		return true
+	}
+	return false
 }
 
 // ravagerBlockedByItem 结算原版 Ravager.blockedByItem：护盾格挡成功时

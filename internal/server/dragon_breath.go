@@ -61,6 +61,11 @@ type dragonBreathCloud struct {
 	damage        float64
 	potionScale   float64
 	spawnParticle string
+	// harmless 用于 /summon 生成的无龙息伤害区域云：只跳过龙息固定伤害，
+	// 仍可携带自定义药水效果 effects。
+	harmless bool
+	// effects 是 /summon 区域云携带的药水效果（每 reapplyTicks 重应用）。
+	effects []registry.PotionEffect
 }
 
 func (c *dragonBreathCloud) waitValue() int {
@@ -112,6 +117,7 @@ type dragonFireballTrack struct {
 // 粒子值使用 minecraft:particle_type 注册表中的 dragon_breath（静态 ID 8）。
 const (
 	dragonBreathCloudRadiusMetadataIndex   = 8
+	dragonBreathCloudWaitingMetadataIndex  = 9
 	dragonBreathCloudParticleMetadataIndex = 10
 	dragonBreathCloudParticleMetadataType  = 16
 	// dragonBreathCloudParticlePower 是 ParticleOptions 的 power 参数值：
@@ -131,6 +137,17 @@ func dragonBreathCloudRadiusPacket(cloud *dragonBreathCloud) []byte {
 		radius = 0
 	}
 	return protocol.EncodeEntityMetadataFloat(cloud.ID, dragonBreathCloudRadiusMetadataIndex, radius)
+}
+
+// dragonBreathCloudWaitingPacket 编码 DATA_WAITING 元数据（索引 9，Boolean）。
+// 原版 AreaEffectCloud.isWaiting() 在 age < waitTime 时为 true；客户端据此
+// 显示等待阶段的粒子行为。这里由服务端在初始加入以及等待结束时同步。
+func dragonBreathCloudWaitingPacket(cloud *dragonBreathCloud) []byte {
+	if cloud == nil || cloud.ID == 0 {
+		return nil
+	}
+	return protocol.EncodeEntityMetadataBool(cloud.ID, dragonBreathCloudWaitingMetadataIndex,
+		cloud.age < cloud.waitValue())
 }
 
 // dragonBreathCloudParticlePacket 编码 DRAGON_BREATH 粒子元数据。
@@ -172,6 +189,9 @@ func dragonBreathCloudAddPackets(cloud *dragonBreathCloud) [][]byte {
 	if packet := dragonBreathCloudRadiusPacket(cloud); packet != nil {
 		packets = append(packets, packet)
 	}
+	if packet := dragonBreathCloudWaitingPacket(cloud); packet != nil {
+		packets = append(packets, packet)
+	}
 	if packet := dragonBreathCloudParticlePacket(cloud); packet != nil {
 		packets = append(packets, packet)
 	}
@@ -184,50 +204,84 @@ func dragonBreathCloudAddPackets(cloud *dragonBreathCloud) [][]byte {
 func (s *Server) tickDragonBreath(players []*session) {
 	s.entityMu.Lock()
 	dragon := s.dragon
+	steps := make([]dragonBreathCloud, 0, len(s.areaEffectClouds))
+	waitEnds := make([]dragonBreathCloud, 0, 4)
+	advanceClouds := func(clouds []*dragonBreathCloud) []*dragonBreathCloud {
+		active := clouds[:0]
+		for _, cloud := range clouds {
+			cloud.age++
+			cloud.remaining--
+			if cloud.remaining <= 0 {
+				continue
+			}
+			active = append(active, cloud)
+			wait := cloud.waitValue()
+			if cloud.age == wait && wait > 0 {
+				waitEnds = append(waitEnds, *cloud)
+			}
+			if cloud.age < wait {
+				continue
+			}
+			cloud.radius += cloud.radiusPerTickValue()
+			if maxRadius := cloud.maxRadiusValue(); maxRadius > 0 && cloud.radius > maxRadius {
+				cloud.radius = maxRadius
+			}
+			if cloud.radius < 0 {
+				cloud.radius = 0
+			}
+			if (cloud.age-wait)%cloud.reapplyValue() == 0 {
+				steps = append(steps, *cloud)
+			}
+		}
+		return active
+	}
+	broadcastWaitEnds := func() {
+		for _, cloud := range waitEnds {
+			if packet := dragonBreathCloudWaitingPacket(&cloud); packet != nil {
+				s.broadcastToNearby(cloud.dim, packet, cloud.x, cloud.z, players)
+			}
+		}
+	}
+	if len(s.areaEffectClouds) > 0 {
+		s.areaEffectClouds = advanceClouds(s.areaEffectClouds)
+	}
 	if dragon == nil {
 		s.entityMu.Unlock()
+		broadcastWaitEnds()
+		for _, cloud := range steps {
+			s.applyDragonBreathCloud(cloud, players)
+			if packet := dragonBreathCloudRadiusPacket(&cloud); packet != nil {
+				s.broadcastToNearby(cloud.dim, packet, cloud.x, cloud.z, players)
+			}
+		}
 		return
 	}
 	if dragon.Dead {
-		// 龙死亡后不再推进云，也不应继续保留客户端 AreaEffectCloud；清空
-		// 后由 tickEntityTracking 给观察者补发 Remove Entities。
+		// 龙死亡后不再推进龙息云，也不应继续保留客户端 AreaEffectCloud；清空
+		// 后由 tickEntityTracking 给观察者补发 Remove Entities。独立 /summon
+		// 区域云仍在 steps/advanceClouds 中按自身寿命推进。
 		dragon.Fireballs = nil
 		dragon.BreathClouds = nil
 		s.entityMu.Unlock()
+		broadcastWaitEnds()
+		for _, cloud := range steps {
+			s.applyDragonBreathCloud(cloud, players)
+			if packet := dragonBreathCloudRadiusPacket(&cloud); packet != nil {
+				s.broadcastToNearby(cloud.dim, packet, cloud.x, cloud.z, players)
+			}
+		}
 		return
 	}
-	if len(dragon.Fireballs) == 0 && len(dragon.BreathClouds) == 0 {
+	if len(dragon.Fireballs) == 0 && len(dragon.BreathClouds) == 0 && len(steps) == 0 {
 		s.entityMu.Unlock()
 		return
 	}
-	// 1. 推进已有云：waitTime 内只等待；之后半径按原版 (7-3)/600 扩张，
+	// 1. 推进已有龙息云：waitTime 内只等待；之后半径按原版 (7-3)/600 扩张，
 	// 从 age=20 起每 reapplyDelay=20 tick 结算一次伤害。本 tick 新建的云
 	// 从下一 tick 开始计时，避免刚命中就掉血。
-	activeClouds := dragon.BreathClouds[:0]
-	steps := make([]dragonBreathCloud, 0, len(dragon.BreathClouds))
-	for _, cloud := range dragon.BreathClouds {
-		cloud.age++
-		cloud.remaining--
-		if cloud.remaining <= 0 {
-			continue
-		}
-		activeClouds = append(activeClouds, cloud)
-		wait := cloud.waitValue()
-		if cloud.age < wait {
-			continue
-		}
-		cloud.radius += cloud.radiusPerTickValue()
-		if maxRadius := cloud.maxRadiusValue(); maxRadius > 0 && cloud.radius > maxRadius {
-			cloud.radius = maxRadius
-		}
-		if cloud.radius < 0 {
-			cloud.radius = 0
-		}
-		if (cloud.age-wait)%cloud.reapplyValue() == 0 {
-			steps = append(steps, *cloud)
-		}
+	if len(dragon.BreathClouds) > 0 {
+		dragon.BreathClouds = advanceClouds(dragon.BreathClouds)
 	}
-	dragon.BreathClouds = activeClouds
 
 	// 2. 结算龙火球：箭矢已从投射物表移除、上一 tick 仍在飞、且未达寿命上限
 	// 才视为命中；寿命到期中途消散与投射物表被清空都不生成云。
@@ -263,6 +317,7 @@ func (s *Server) tickDragonBreath(players []*session) {
 	dragon.Fireballs = activeFireballs
 	dragon.BreathClouds = append(dragon.BreathClouds, newClouds...)
 	s.entityMu.Unlock()
+	broadcastWaitEnds()
 	for _, cloud := range steps {
 		s.applyDragonBreathCloud(cloud, players)
 		// 半径每 20 tick 同步一次，客户端 AreaEffectCloud 的粒子范围随
@@ -279,46 +334,64 @@ func (s *Server) applyDragonBreathCloud(cloud dragonBreathCloud, players []*sess
 	if cloud.radius <= 0 {
 		return
 	}
-	for _, player := range players {
-		if !player.isJoined() || player.dimensionID() != cloud.dim || player.isDead() {
-			continue
+	if !cloud.harmless {
+		for _, player := range players {
+			if !player.isJoined() || player.dimensionID() != cloud.dim || player.isDead() {
+				continue
+			}
+			px, py, pz, _, _ := player.playerPosition()
+			dx, dy, dz := px-cloud.x, py-cloud.y, pz-cloud.z
+			if math.Sqrt(dx*dx+dy*dy+dz*dz) > cloud.radius {
+				continue
+			}
+			position := [3]float64{cloud.x, cloud.y, cloud.z}
+			s.damagePlayer(player, float32(cloud.damageValue()), "dragon breath", cloud.ownerID, s.magicDamageTypeID, &position)
 		}
-		px, py, pz, _, _ := player.playerPosition()
-		dx, dy, dz := px-cloud.x, py-cloud.y, pz-cloud.z
-		if math.Sqrt(dx*dx+dy*dy+dz*dz) > cloud.radius {
-			continue
+		// AreaEffectCloud 的 HARMING 药水内容同样作用于非玩家实体：每 20 tick
+		// 对云内 LivingEntity 施加 Instant Damage（6 点；亡灵按原版反转规则治疗）。
+		var envs []mobEnvironment
+		s.entityMu.Lock()
+		for _, m := range s.mobs {
+			if m == nil || m.Dead || m.Dim != cloud.dim {
+				continue
+			}
+			dx, dy, dz := m.X-cloud.x, m.Y+mobEyeHeight/2-cloud.y, m.Z-cloud.z
+			if math.Sqrt(dx*dx+dy*dy+dz*dz) > cloud.radius {
+				continue
+			}
+			env := mobEnvironment{dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z}
+			s.applyPotionEffectsToMobLocked(m, []registry.PotionEffect{{
+				ID: registry.MobEffectInstantDamage, Duration: 1, Amplifier: 0,
+			}}, &env)
+			if len(env.packets) > 0 || env.drop {
+				envs = append(envs, env)
+			}
 		}
-		position := [3]float64{cloud.x, cloud.y, cloud.z}
-		s.damagePlayer(player, float32(cloud.damageValue()), "dragon breath", cloud.ownerID, s.magicDamageTypeID, &position)
+		s.entityMu.Unlock()
+		for _, env := range envs {
+			for _, packet := range env.packets {
+				s.broadcastToNearby(env.dim, packet, env.x, env.z, players)
+			}
+			if env.drop {
+				s.dropMobLoot(env.kind, env.dim, env.lootX, env.lootY, env.lootZ, 0, env.baby, false)
+			}
+		}
 	}
-	// AreaEffectCloud 的 HARMING 药水内容同样作用于非玩家实体：每 20 tick
-	// 对云内 LivingEntity 施加 Instant Damage（6 点；亡灵按原版反转规则治疗）。
-	var envs []mobEnvironment
-	s.entityMu.Lock()
-	for _, m := range s.mobs {
-		if m == nil || m.Dead || m.Dim != cloud.dim {
-			continue
+	if len(cloud.effects) > 0 {
+		for _, player := range players {
+			if !player.isJoined() || player.dimensionID() != cloud.dim || player.isDead() {
+				continue
+			}
+			px, py, pz, _, _ := player.playerPosition()
+			dx, dy, dz := px-cloud.x, py-cloud.y, pz-cloud.z
+			if math.Sqrt(dx*dx+dy*dy+dz*dz) > cloud.radius {
+				continue
+			}
+			for _, packet := range s.applyPotionEffects(player, cloud.effects) {
+				player.tryWrite(packet)
+			}
 		}
-		dx, dy, dz := m.X-cloud.x, m.Y+mobEyeHeight/2-cloud.y, m.Z-cloud.z
-		if math.Sqrt(dx*dx+dy*dy+dz*dz) > cloud.radius {
-			continue
-		}
-		env := mobEnvironment{dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z}
-		s.applyPotionEffectsToMobLocked(m, []registry.PotionEffect{{
-			ID: registry.MobEffectInstantDamage, Duration: 1, Amplifier: 0,
-		}}, &env)
-		if len(env.packets) > 0 || env.drop {
-			envs = append(envs, env)
-		}
-	}
-	s.entityMu.Unlock()
-	for _, env := range envs {
-		for _, packet := range env.packets {
-			s.broadcastToNearby(env.dim, packet, env.x, env.z, players)
-		}
-		if env.drop {
-			s.dropMobLoot(env.kind, env.dim, env.lootX, env.lootY, env.lootZ, 0, env.baby, false)
-		}
+		s.applyPotionMobAoeWithScale(cloud.dim, cloud.x, cloud.y, cloud.z, cloud.radius, cloud.effects, players, false)
 	}
 }
 
@@ -326,9 +399,10 @@ func (s *Server) applyDragonBreathCloud(cloud dragonBreathCloud, players []*sess
 // 原版 AreaEffectCloud 被玻璃瓶采集时半径减 1；半径降到 0 以下时移除。
 const dragonBreathBottleShrink = 1.0
 
-// collectDragonBreath 尝试用玻璃瓶收集玩家所在位置的龙息云，返回是否成功。
-// 成功时调用方负责把玻璃瓶替换为龙之吐息。云半径每次减少 1，缩到 <= 0 时
-// 从世界的云列表移除（原版 AreaEffectCloud 的玻璃瓶采集行为）。
+// collectDragonBreath 尝试用玻璃瓶收集玩家所在位置的区域云（龙息云或
+// /summon 生成的独立 area_effect_cloud），返回是否成功。成功时调用方负责把
+// 玻璃瓶替换为龙之吐息。云半径每次减少 1，缩到 <= 0 时从世界的云列表移除
+// （原版 AreaEffectCloud 的玻璃瓶采集行为；任意存活区域云都可采集）。
 func (s *Server) collectDragonBreath(player *session) bool {
 	if player == nil {
 		return false
@@ -336,32 +410,53 @@ func (s *Server) collectDragonBreath(player *session) bool {
 	x, y, z, _, _ := player.playerPosition()
 	dim := player.dimensionID()
 	s.entityMu.Lock()
-	dragon := s.dragon
-	if dragon == nil || dragon.Dead {
-		s.entityMu.Unlock()
-		return false
-	}
 	collected := false
-	active := dragon.BreathClouds[:0]
 	var updates []dragonBreathCloud
-	for _, cloud := range dragon.BreathClouds {
-		if collected || cloud.dim != dim {
-			active = append(active, cloud)
-			continue
+	if dragon := s.dragon; dragon != nil && !dragon.Dead {
+		active := dragon.BreathClouds[:0]
+		for _, cloud := range dragon.BreathClouds {
+			if collected || cloud.dim != dim {
+				active = append(active, cloud)
+				continue
+			}
+			dx, dy, dz := x-cloud.x, y-cloud.y, z-cloud.z
+			if math.Sqrt(dx*dx+dy*dy+dz*dz) > cloud.radius {
+				active = append(active, cloud)
+				continue
+			}
+			collected = true
+			cloud.radius -= dragonBreathBottleShrink
+			if cloud.radius > 0 {
+				active = append(active, cloud)
+				updates = append(updates, *cloud)
+			}
 		}
-		dx, dy, dz := x-cloud.x, y-cloud.y, z-cloud.z
-		if math.Sqrt(dx*dx+dy*dy+dz*dz) > cloud.radius {
-			active = append(active, cloud)
-			continue
-		}
-		collected = true
-		cloud.radius -= dragonBreathBottleShrink
-		if cloud.radius > 0 {
-			active = append(active, cloud)
-			updates = append(updates, *cloud)
-		}
+		dragon.BreathClouds = active
 	}
-	dragon.BreathClouds = active
+	if !collected && len(s.areaEffectClouds) > 0 {
+		active := s.areaEffectClouds[:0]
+		for _, cloud := range s.areaEffectClouds {
+			if cloud == nil {
+				continue
+			}
+			if collected || cloud.dim != dim {
+				active = append(active, cloud)
+				continue
+			}
+			dx, dy, dz := x-cloud.x, y-cloud.y, z-cloud.z
+			if math.Sqrt(dx*dx+dy*dy+dz*dz) > cloud.radius {
+				active = append(active, cloud)
+				continue
+			}
+			collected = true
+			cloud.radius -= dragonBreathBottleShrink
+			if cloud.radius > 0 {
+				active = append(active, cloud)
+				updates = append(updates, *cloud)
+			}
+		}
+		s.areaEffectClouds = active
+	}
 	s.entityMu.Unlock()
 	for _, cloud := range updates {
 		if packet := dragonBreathCloudRadiusPacket(&cloud); packet != nil {

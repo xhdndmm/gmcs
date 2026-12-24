@@ -1,0 +1,210 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package server
+
+import (
+	"math"
+
+	"gmcs/internal/item"
+	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
+	"gmcs/internal/world"
+)
+
+// playerHeadBlockNames 返回玩家头方块名（地面/墙面）。
+func isPlayerHeadBlockName(name string) bool {
+	return name == "minecraft:player_head" || name == "minecraft:player_wall_head"
+}
+
+// headStandingToWall 是全部 1.21.11 头颅物品/立式方块到墙式方块的映射。
+var headStandingToWall = map[string]string{
+	"minecraft:skeleton_skull":        "minecraft:skeleton_wall_skull",
+	"minecraft:wither_skeleton_skull": "minecraft:wither_skeleton_wall_skull",
+	"minecraft:zombie_head":           "minecraft:zombie_wall_head",
+	"minecraft:player_head":           "minecraft:player_wall_head",
+	"minecraft:creeper_head":          "minecraft:creeper_wall_head",
+	"minecraft:dragon_head":           "minecraft:dragon_wall_head",
+	"minecraft:piglin_head":           "minecraft:piglin_wall_head",
+}
+
+var headWallToStanding = func() map[string]string {
+	out := make(map[string]string, len(headStandingToWall))
+	for standing, wall := range headStandingToWall {
+		out[wall] = standing
+	}
+	return out
+}()
+
+// isHeadBlockName 报告是否为地面或墙面头颅方块。
+func isHeadBlockName(name string) bool {
+	if _, ok := headStandingToWall[name]; ok {
+		return true
+	}
+	_, ok := headWallToStanding[name]
+	return ok
+}
+
+// headBlockState 按原版 1.21.11 状态表构造头颅状态。
+//
+// 状态区间（32 个立式 / 8 个墙式）由 rotation/facing 与 powered 两个属性
+// 组成；BooleanProperty 的取值顺序为 true,false，default 状态均为 powered=false。
+// 立式：offset = rotation + (powered?0:16)；墙式：offset = facing*2 + (powered?0:1)。
+func headBlockState(name string, rotation int, facing string, powered bool) (uint16, bool) {
+	defaultState, ok := registry.BlockStateIDs[name]
+	if !ok {
+		return 0, false
+	}
+	r, ok := registry.BlockStateRangeOf(defaultState)
+	if !ok {
+		return 0, false
+	}
+	if _, wall := headWallToStanding[name]; wall {
+		if r.End-r.Start != 7 {
+			return 0, false
+		}
+		facingIndex, ok := horizontalFacingOrdinal(facing)
+		if !ok {
+			return 0, false
+		}
+		offset := uint16(facingIndex * 2)
+		if !powered {
+			offset++
+		}
+		return r.Start + offset, true
+	}
+	if r.End-r.Start != 31 || rotation < 0 || rotation > 15 {
+		return 0, false
+	}
+	offset := uint16(rotation)
+	if !powered {
+		offset += 16
+	}
+	return r.Start + offset, true
+}
+
+// headPlacementState 对应 SkullBlock/WallSkullBlock.getStateForPlacement：
+// 点击水平面时改用墙式变体（facing=点击面），否则使用立式变体
+// （rotation=floor((180+yaw)*16/360+0.5)&15）。
+func headPlacementState(name string, yaw float32, use protocol.UseItemOn) (uint16, string, bool) {
+	if wallName, ok := headWallToStanding[name]; ok {
+		name = wallName
+	}
+	standing, ok := headStandingToWall[name]
+	if !ok {
+		return 0, "", false
+	}
+	if use.Direction >= 2 {
+		facing := faceNames[use.Direction]
+		state, ok := headBlockState(standing, 0, facing, false)
+		if !ok {
+			return 0, "", false
+		}
+		return state, standing, true
+	}
+	rotation := int(math.Floor(float64((180.0+yaw)*16.0/360.0+0.5))) & 15
+	state, ok := headBlockState(name, rotation, "north", false)
+	if !ok {
+		return 0, "", false
+	}
+	return state, name, true
+}
+
+// headStatePowered 返回只切换 powered 属性的头颅状态。
+func headStatePowered(state uint16) (uint16, bool) {
+	name, ok := registry.BlockNameByState(state)
+	if !ok {
+		return 0, false
+	}
+	defaultState, ok := registry.BlockStateIDs[name]
+	if !ok {
+		return 0, false
+	}
+	r, ok := registry.BlockStateRangeOf(defaultState)
+	if !ok {
+		return 0, false
+	}
+	if _, wall := headWallToStanding[name]; wall {
+		if state < r.Start || state > r.End || r.End-r.Start != 7 {
+			return 0, false
+		}
+		offset := state - r.Start
+		return r.Start + (offset &^ 1), true
+	}
+	if state < r.Start || state > r.End || r.End-r.Start != 31 {
+		return 0, false
+	}
+	offset := state - r.Start
+	return r.Start + (offset & 15), true
+}
+
+// wallHeadFacingOf 返回墙式头颅状态的 facing。
+func wallHeadFacingOf(state uint16) (string, bool) {
+	name, ok := registry.BlockNameByState(state)
+	if !ok {
+		return "", false
+	}
+	if _, wall := headWallToStanding[name]; !wall {
+		return "", false
+	}
+	defaultState, ok := registry.BlockStateIDs[name]
+	if !ok {
+		return "", false
+	}
+	r, ok := registry.BlockStateRangeOf(defaultState)
+	if !ok || state < r.Start || state > r.End || r.End-r.Start != 7 {
+		return "", false
+	}
+	index := int((state - r.Start) / 2)
+	if index < 0 || index >= len(horizontalFacings) {
+		return "", false
+	}
+	return horizontalFacings[index], true
+}
+
+// worldProfileFromStack 把物品 minecraft:profile 组件转换为方块实体资料。
+func worldProfileFromStack(stack item.Stack) (name string, uuid [16]byte, properties []world.BlockEntityProfileProperty, ok bool) {
+	profile, present, valid := stack.PlayerProfile()
+	if !present || !valid || (profile.Name == "" && profile.UUID == ([16]byte{}) && len(profile.Properties) == 0) {
+		return "", uuid, nil, false
+	}
+	properties = make([]world.BlockEntityProfileProperty, 0, len(profile.Properties))
+	for _, property := range profile.Properties {
+		properties = append(properties, world.BlockEntityProfileProperty{
+			Name: property.Name, Value: property.Value, Signature: property.Signature,
+		})
+	}
+	return profile.Name, profile.UUID, properties, true
+}
+
+// attachBlockEntityPlayerProfile 给玩家头掉落物附加方块实体保存的 profile。
+func attachBlockEntityPlayerProfile(stack item.Stack, entity world.BlockEntity) item.Stack {
+	if entity.ProfileName == "" && entity.ProfileUUID == ([16]byte{}) && len(entity.ProfileProperties) == 0 {
+		return stack
+	}
+	properties := make([]item.ProfileProperty, 0, len(entity.ProfileProperties))
+	for _, property := range entity.ProfileProperties {
+		properties = append(properties, item.ProfileProperty{
+			Name: property.Name, Value: property.Value, Signature: property.Signature,
+		})
+	}
+	return stack.WithPlayerProfile(item.PlayerProfile{
+		Name: entity.ProfileName, UUID: entity.ProfileUUID, Properties: properties,
+	})
+}
+
+// placePlayerHeadBlockEntity 在玩家头方块放置后写入 profile 方块实体。
+func (s *Server) placePlayerHeadBlockEntity(w *world.World, x, y, z int, stack item.Stack) {
+	name, uuid, properties, ok := worldProfileFromStack(stack)
+	if !ok {
+		return
+	}
+	typeID, ok := registry.StaticEntryID("minecraft:block_entity_type", "minecraft:skull")
+	if !ok {
+		return
+	}
+	_ = w.SetBlockEntity(x, y, z, world.BlockEntity{
+		TypeID: typeID, ProfileName: name, ProfileUUID: uuid, ProfileProperties: properties,
+	})
+}

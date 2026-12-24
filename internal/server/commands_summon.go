@@ -6,6 +6,7 @@ package server
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -121,7 +122,8 @@ func summonProjectileType(wanted string) (string, bool) {
 		"minecraft:splash_potion", "minecraft:lingering_potion",
 		"minecraft:experience_bottle", "minecraft:eye_of_ender",
 		"minecraft:fireball", "minecraft:dragon_fireball", "minecraft:wither_skull",
-		"minecraft:wind_charge", "minecraft:breeze_wind_charge":
+		"minecraft:wind_charge", "minecraft:breeze_wind_charge",
+		"minecraft:fishing_bobber":
 		return wanted, true
 	default:
 		return "", false
@@ -159,6 +161,166 @@ func summonProjectileItem(wanted string) string {
 	}
 }
 
+// summonAreaEffectCloud 处理 /summon minecraft:area_effect_cloud：解析
+// Radius/Duration/WaitTime/ReapplicationDelay/RadiusPerTick 并创建无药水
+// 效果的通用区域云（harmless=true，只推进寿命/半径与客户端跟踪）。
+func (s *Server) summonAreaEffectCloud(player *session, dim world.Dimension,
+	x, y, z float64, values map[string]string) (bool, bool) {
+	if _, ok := registry.StaticEntryID("minecraft:entity_type", "minecraft:area_effect_cloud"); !ok {
+		player.tryWrite(protocol.EncodeSystemChat("实体类型不可用：minecraft:area_effect_cloud"))
+		return false, true
+	}
+	parseFloat := func(key string, fallback float64) (float64, bool) {
+		raw, exists := snbtField(values, key)
+		if !exists {
+			return fallback, true
+		}
+		parsed, err := strconv.ParseFloat(strings.TrimRight(strings.TrimSpace(raw), "fFdD"), 64)
+		if err != nil || math.IsNaN(parsed) || math.IsInf(parsed, 0) {
+			return 0, false
+		}
+		return parsed, true
+	}
+	parseInt := func(key string, fallback int, minValue, maxValue int) (int, bool) {
+		raw, exists := snbtField(values, key)
+		if !exists {
+			return fallback, true
+		}
+		parsed, err := parseCommandInt32(raw)
+		if err != nil || int(parsed) < minValue || int(parsed) > maxValue {
+			return 0, false
+		}
+		return int(parsed), true
+	}
+	radius, ok := parseFloat("Radius", 3.0)
+	if !ok || radius < 0 {
+		player.tryWrite(protocol.EncodeSystemChat("Radius 无效。"))
+		return false, true
+	}
+	duration, ok := parseInt("Duration", 600, 0, 1200000)
+	if !ok {
+		player.tryWrite(protocol.EncodeSystemChat("Duration 无效。"))
+		return false, true
+	}
+	waitTicks, ok := parseInt("WaitTime", 20, 0, 1200000)
+	if !ok {
+		player.tryWrite(protocol.EncodeSystemChat("WaitTime 无效。"))
+		return false, true
+	}
+	reapply, ok := parseInt("ReapplicationDelay", 20, 1, 1200000)
+	if !ok {
+		player.tryWrite(protocol.EncodeSystemChat("ReapplicationDelay 无效。"))
+		return false, true
+	}
+	radiusPerTick, ok := parseFloat("RadiusPerTick", -0.005)
+	if !ok {
+		player.tryWrite(protocol.EncodeSystemChat("RadiusPerTick 无效。"))
+		return false, true
+	}
+	effects, err := parseSummonAreaEffectCloudEffects(values, duration)
+	if err != nil {
+		player.tryWrite(protocol.EncodeSystemChat(err.Error()))
+		return false, true
+	}
+	cloud := &dragonBreathCloud{
+		ID: s.entityIDs.Add(1), UUID: newEntityUUID(), dim: dim, x: x, y: y, z: z,
+		radius: radius, remaining: duration + waitTicks, configured: true,
+		maxRadius: 0, radiusPerTick: radiusPerTick, waitTicks: waitTicks,
+		reapplyTicks: reapply, spawnParticle: "minecraft:dragon_breath", harmless: true,
+		effects: effects,
+	}
+	packets := dragonBreathCloudAddPackets(cloud)
+	if len(packets) == 0 {
+		player.tryWrite(protocol.EncodeSystemChat("区域云实体类型不可用。"))
+		return false, true
+	}
+	s.entityMu.Lock()
+	s.areaEffectClouds = append(s.areaEffectClouds, cloud)
+	targets := s.markTrackedNearbyLocked(dim, x, z, nil, cloud.ID)
+	s.entityMu.Unlock()
+	for _, packet := range packets {
+		for _, target := range targets {
+			target.tryWrite(packet)
+		}
+	}
+	player.tryWrite(protocol.EncodeSystemChat("已生成 minecraft:area_effect_cloud"))
+	return true, true
+}
+
+// parseSummonAreaEffectCloudEffects 解析区域云的 Potion 与 effects 列表。
+// effects 每项为 {id:"minecraft:speed",amplifier:0,duration:600}；缺省 duration 使用云
+// Duration，amplifier 缺省 0；未知 ID 或越界值返回明确错误。
+func parseSummonAreaEffectCloudEffects(values map[string]string, defaultDuration int) ([]registry.PotionEffect, error) {
+	var effects []registry.PotionEffect
+	if raw, ok := snbtField(values, "Potion"); ok {
+		name := strings.Trim(strings.TrimSpace(raw), `"'`)
+		if name != "" {
+			potionID, ok := registry.PotionIDByName(name)
+			if !ok {
+				return nil, fmt.Errorf("Potion 无效：%s", name)
+			}
+			effects = append(effects, registry.PotionEffectList(potionID)...)
+		}
+	}
+	rawEffects, ok := snbtField(values, "effects")
+	if !ok {
+		rawEffects, ok = snbtField(values, "Effects")
+	}
+	if !ok {
+		return effects, nil
+	}
+	rawEffects = strings.TrimSpace(rawEffects)
+	if len(rawEffects) < 2 || rawEffects[0] != '[' || rawEffects[len(rawEffects)-1] != ']' {
+		return nil, fmt.Errorf("effects 必须是列表")
+	}
+	body := strings.TrimSpace(rawEffects[1 : len(rawEffects)-1])
+	if body == "" {
+		return effects, nil
+	}
+	if len(splitTopLevel(body, ',')) > 64 {
+		return nil, fmt.Errorf("effects 最多 64 项")
+	}
+	for _, part := range splitTopLevel(body, ',') {
+		fields, err := parseSimpleSNBT(strings.TrimSpace(part))
+		if err != nil {
+			return nil, fmt.Errorf("effects 条目无效：%w", err)
+		}
+		idRaw := strings.Trim(strings.TrimSpace(snbtFieldValue(fields, "id")), `"'`)
+		if idRaw == "" {
+			return nil, fmt.Errorf("effects 条目缺少 id")
+		}
+		idName := qualifyEntityName(idRaw)
+		id, ok := registry.StaticEntryID("minecraft:mob_effect", idName)
+		if !ok {
+			return nil, fmt.Errorf("effects 未知效果：%s", idRaw)
+		}
+		duration := defaultDuration
+		if raw, ok := snbtField(fields, "duration"); ok {
+			parsed, err := parseCommandInt32(raw)
+			if err != nil || parsed <= 0 || parsed > 1200000 {
+				return nil, fmt.Errorf("effects duration 无效：%s", raw)
+			}
+			duration = int(parsed)
+		}
+		amplifier := int32(0)
+		if raw, ok := snbtField(fields, "amplifier"); ok {
+			parsed, err := parseCommandInt32(raw)
+			if err != nil || parsed < 0 || parsed > 255 {
+				return nil, fmt.Errorf("effects amplifier 无效：%s", raw)
+			}
+			amplifier = parsed
+		}
+		effects = append(effects, registry.PotionEffect{ID: id, Duration: int32(duration), Amplifier: amplifier})
+	}
+	return effects, nil
+}
+
+// snbtFieldExists 按大小写不敏感判断 NBT 复合值中是否存在字段（不关心值）。
+func snbtFieldExists(fields map[string]string, key string) bool {
+	_, ok := snbtField(fields, key)
+	return ok
+}
+
 func parseSummonVector3(raw string) ([3]float64, error) {
 	values, err := parseCommandFloatList(raw, 3)
 	if err != nil {
@@ -176,7 +338,11 @@ func (s *Server) summonSimpleEntity(player *session, dim world.Dimension, wanted
 	projectileType, isProjectile := summonProjectileType(wanted)
 	if wanted != "minecraft:tnt" && wanted != "minecraft:item" &&
 		wanted != "minecraft:experience_orb" && wanted != "minecraft:falling_block" &&
-		wanted != "minecraft:lightning_bolt" && !isVehicle && !isProjectile {
+		wanted != "minecraft:lightning_bolt" && wanted != "minecraft:item_frame" &&
+		wanted != "minecraft:glow_item_frame" && wanted != "minecraft:end_crystal" &&
+		wanted != "minecraft:painting" && wanted != "minecraft:firework_rocket" &&
+		wanted != "minecraft:fishing_bobber" && wanted != "minecraft:area_effect_cloud" &&
+		!isVehicle && !isProjectile {
 		return false, false
 	}
 	if _, inRange := world.SectionIndex(int(y)); !inRange {
@@ -193,6 +359,290 @@ func (s *Server) summonSimpleEntity(player *session, dim world.Dimension, wanted
 		values = parsed
 	}
 	switch wanted {
+	case "minecraft:item_frame", "minecraft:glow_item_frame":
+		rotation := 0
+		if raw, exists := snbtField(values, "Rotation"); exists {
+			parsed, err := strconv.Atoi(strings.TrimRight(strings.TrimSpace(raw), "bBsSlL"))
+			if err != nil || parsed < 0 || parsed > 7 {
+				player.tryWrite(protocol.EncodeSystemChat("Rotation 无效（有效范围 0–7）。"))
+				return false, true
+			}
+			rotation = parsed
+		}
+		facing := "south"
+		if raw, exists := snbtField(values, "Facing"); exists {
+			trimmed := strings.Trim(strings.TrimSpace(raw), "\"'")
+			if parsed, err := strconv.Atoi(strings.TrimRight(trimmed, "bBsSlL")); err == nil {
+				switch parsed {
+				case 0:
+					facing = "down"
+				case 1:
+					facing = "up"
+				case 2:
+					facing = "north"
+				case 3:
+					facing = "south"
+				case 4:
+					facing = "west"
+				case 5:
+					facing = "east"
+				default:
+					player.tryWrite(protocol.EncodeSystemChat("Facing 无效（有效范围 0–5）。"))
+					return false, true
+				}
+			} else {
+				switch strings.ToLower(trimmed) {
+				case "down", "up", "north", "south", "west", "east":
+					facing = strings.ToLower(trimmed)
+				default:
+					player.tryWrite(protocol.EncodeSystemChat("Facing 无效：" + trimmed))
+					return false, true
+				}
+			}
+		}
+		var content item.Stack
+		if raw, exists := snbtField(values, "Item"); exists {
+			stack, err := parseMobEquipmentStack(raw)
+			if err != nil {
+				player.tryWrite(protocol.EncodeSystemChat("Item NBT 解析失败：" + err.Error()))
+				return false, true
+			}
+			content = stack
+		}
+		frame := &frameEntity{
+			ID: s.entityIDs.Add(1), UUID: newEntityUUID(), Dim: dim,
+			X: x, Y: y, Z: z, Facing: facing,
+			Direction: frameDirectionByte(facing), Rotation: rotation,
+			Glow: wanted == "minecraft:glow_item_frame",
+		}
+		setFrameItem(frame, content)
+		packets := s.framePackets(frame)
+		if len(packets) == 0 {
+			player.tryWrite(protocol.EncodeSystemChat("物品展示框实体类型不可用。"))
+			return false, true
+		}
+		s.entityMu.Lock()
+		if s.frames == nil {
+			s.frames = make(map[int32]*frameEntity)
+		}
+		s.frames[frame.ID] = frame
+		targets := s.markTrackedNearbyLocked(dim, frame.X, frame.Z, nil, frame.ID)
+		s.entityMu.Unlock()
+		for _, packet := range packets {
+			for _, target := range targets {
+				target.tryWrite(packet)
+			}
+		}
+		player.tryWrite(protocol.EncodeSystemChat("已生成 " + wanted))
+		return true, true
+	case "minecraft:end_crystal":
+		if s.endCrystalTypeID == 0 {
+			player.tryWrite(protocol.EncodeSystemChat("实体类型不可用：minecraft:end_crystal"))
+			return false, true
+		}
+		crystal := &endCrystal{
+			ID: s.entityIDs.Add(1), UUID: newEntityUUID(), Dim: dim, X: x, Y: y, Z: z,
+		}
+		packet := protocol.EncodeAddEntity(crystal.ID, crystal.UUID, s.endCrystalTypeID, x, y, z, 0, 0, 0, 0, 0)
+		s.entityMu.Lock()
+		s.dragonCrystals = append(s.dragonCrystals, crystal)
+		resetDragon := dim == world.DimensionEnd && s.shouldRespawnDragonFightLocked()
+		s.entityMu.Unlock()
+		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+		if resetDragon {
+			s.resetDragonFight()
+		}
+		player.tryWrite(protocol.EncodeSystemChat("已生成 minecraft:end_crystal"))
+		return true, true
+	case "minecraft:painting":
+		if s.paintingTypeID == 0 {
+			player.tryWrite(protocol.EncodeSystemChat("实体类型不可用：minecraft:painting"))
+			return false, true
+		}
+		w := s.worldFor(dim)
+		if w == nil {
+			player.tryWrite(protocol.EncodeSystemChat("世界不可用：" + wanted))
+			return false, true
+		}
+		variantRaw, exists := snbtField(values, "Variant")
+		variantRaw = strings.Trim(strings.TrimSpace(variantRaw), "\"'")
+		if !exists || variantRaw == "" {
+			player.tryWrite(protocol.EncodeSystemChat("painting 需要 Variant 字段。"))
+			return false, true
+		}
+		variantName := qualifyEntityName(variantRaw)
+		variant, ok := registry.SyncEntryID("minecraft:painting_variant", variantName)
+		if !ok {
+			player.tryWrite(protocol.EncodeSystemChat("Variant 无效：" + variantName))
+			return false, true
+		}
+		if _, _, ok := paintingVariantDimensions(variant); !ok {
+			player.tryWrite(protocol.EncodeSystemChat("Variant 尺寸不可用：" + variantName))
+			return false, true
+		}
+		facing := "south"
+		if raw, exists := snbtField(values, "Facing"); exists {
+			trimmed := strings.Trim(strings.TrimSpace(raw), "\"'")
+			if parsed, err := strconv.Atoi(strings.TrimRight(trimmed, "bBsSlL")); err == nil {
+				switch parsed {
+				case 2:
+					facing = "north"
+				case 3:
+					facing = "south"
+				case 4:
+					facing = "west"
+				case 5:
+					facing = "east"
+				default:
+					player.tryWrite(protocol.EncodeSystemChat("Facing 无效（painting 仅支持 2–5 或 north/south/west/east）。"))
+					return false, true
+				}
+			} else {
+				switch strings.ToLower(trimmed) {
+				case "north", "south", "west", "east":
+					facing = strings.ToLower(trimmed)
+				default:
+					player.tryWrite(protocol.EncodeSystemChat("Facing 无效：" + trimmed))
+					return false, true
+				}
+			}
+		}
+		direction := frameDirectionByte(facing)
+		p := &paintingEntity{
+			ID: s.entityIDs.Add(1), UUID: newEntityUUID(), Dim: dim,
+			X:         float64(int(math.Floor(x))) + 0.5,
+			Y:         float64(int(math.Floor(y))) + 0.5,
+			Z:         float64(int(math.Floor(z))) + 0.5,
+			Direction: direction, Variant: variant,
+		}
+		if !paintingSpaceValid(w, p, true) {
+			player.tryWrite(protocol.EncodeSystemChat("该位置没有足够空间或墙面支撑。"))
+			return false, true
+		}
+		packets := s.paintingPackets(p)
+		s.entityMu.Lock()
+		if s.paintings == nil {
+			s.paintings = make(map[int32]*paintingEntity)
+		}
+		s.paintings[p.ID] = p
+		cx, _, cz := paintingCenter(p)
+		targets := s.markTrackedNearbyLocked(dim, cx, cz, nil, p.ID)
+		s.entityMu.Unlock()
+		for _, packet := range packets {
+			for _, target := range targets {
+				target.tryWrite(packet)
+			}
+		}
+		player.tryWrite(protocol.EncodeSystemChat("已生成 " + wanted))
+		return true, true
+	case "minecraft:firework_rocket":
+		life := 20
+		if raw, exists := snbtField(values, "LifeTime"); exists {
+			parsed, err := parseCommandInt32(raw)
+			if err != nil || parsed <= 0 {
+				player.tryWrite(protocol.EncodeSystemChat("LifeTime 无效。"))
+				return false, true
+			}
+			life = int(parsed)
+		} else if raw, exists := snbtField(values, "Life"); exists {
+			parsed, err := parseCommandInt32(raw)
+			if err != nil || parsed <= 0 {
+				player.tryWrite(protocol.EncodeSystemChat("Life 无效。"))
+				return false, true
+			}
+			life = int(parsed)
+		}
+		stack, err := item.FromName("minecraft:firework_rocket", 1)
+		if err != nil {
+			player.tryWrite(protocol.EncodeSystemChat("烟花火箭物品不可用。"))
+			return false, true
+		}
+		if raw, exists := snbtField(values, "Item"); exists {
+			parsed, parseErr := parseMobEquipmentStack(raw)
+			if parseErr != nil {
+				player.tryWrite(protocol.EncodeSystemChat("Item NBT 解析失败：" + parseErr.Error()))
+				return false, true
+			}
+			if parsed.IsEmpty() || parsed.ItemID != stack.ItemID {
+				player.tryWrite(protocol.EncodeSystemChat("Item 必须是 minecraft:firework_rocket。"))
+				return false, true
+			}
+			stack = parsed
+		}
+		if raw, exists := snbtField(values, "Fireworks"); exists {
+			applySNBTItemComponents(&stack, `{"minecraft:fireworks":`+raw+"}")
+		}
+		rocket, hasFireworks := stack.Fireworks()
+		if !hasFireworks && !snbtFieldExists(values, "LifeTime") && !snbtFieldExists(values, "Life") {
+			life = 20
+		} else if hasFireworks && !snbtFieldExists(values, "LifeTime") && !snbtFieldExists(values, "Life") {
+			life = 10 * (int(rocket.Flight) + 1)
+		}
+		vx, vy, vz := 0.0, 0.0, 0.0
+		if raw, exists := snbtField(values, "Motion"); exists {
+			parsed, parseErr := parseSummonVector3(raw)
+			if parseErr != nil {
+				player.tryWrite(protocol.EncodeSystemChat("Motion 无效：" + parseErr.Error()))
+				return false, true
+			}
+			vx, vy, vz = parsed[0], parsed[1], parsed[2]
+		}
+		projectile := s.spawnFireworkProjectile(dim, x, y, z, vx, vy, vz, 0, stack, life, rocket.Explosions)
+		if projectile == nil {
+			player.tryWrite(protocol.EncodeSystemChat("生成烟花火箭失败。"))
+			return false, true
+		}
+		if err := s.applySummonSimpleFields(commandEntity{
+			kind: commandEntityArrow, id: projectile.ID, uuid: projectile.UUID, dim: projectile.Dim,
+			x: projectile.X, y: projectile.Y, z: projectile.Z, arrow: projectile,
+			name: wanted, typeName: wanted,
+		}, values, "Pos", "Rotation", "Age"); err != nil {
+			player.tryWrite(protocol.EncodeSystemChat("NBT 应用失败：" + err.Error()))
+			return false, true
+		}
+		player.tryWrite(protocol.EncodeSystemChat("已生成 " + wanted))
+		return true, true
+	case "minecraft:fishing_bobber":
+		typeID, okType := registry.StaticEntryID("minecraft:entity_type", "minecraft:fishing_bobber")
+		if !okType {
+			player.tryWrite(protocol.EncodeSystemChat("实体类型不可用：minecraft:fishing_bobber"))
+			return false, true
+		}
+		vx, vy, vz := 0.0, 0.0, 0.0
+		if raw, exists := snbtField(values, "Motion"); exists {
+			parsed, parseErr := parseSummonVector3(raw)
+			if parseErr != nil {
+				player.tryWrite(protocol.EncodeSystemChat("Motion 无效：" + parseErr.Error()))
+				return false, true
+			}
+			vx, vy, vz = parsed[0], parsed[1], parsed[2]
+		}
+		ownerID := int32(0)
+		if player != nil {
+			ownerID = player.entityID
+		}
+		bobber := s.spawnProjectile(dim, x, y, z, vx, vy, vz, 0, 0, 0, false, 0, typeID, 0, "")
+		if bobber == nil {
+			player.tryWrite(protocol.EncodeSystemChat("生成钓鱼浮标失败。"))
+			return false, true
+		}
+		s.entityMu.Lock()
+		bobber.Fishing = true
+		bobber.NoDrop = true
+		bobber.OwnerID = ownerID
+		s.entityMu.Unlock()
+		if err := s.applySummonSimpleFields(commandEntity{
+			kind: commandEntityArrow, id: bobber.ID, uuid: bobber.UUID, dim: bobber.Dim,
+			x: bobber.X, y: bobber.Y, z: bobber.Z, arrow: bobber,
+			name: wanted, typeName: wanted,
+		}, values, "Pos", "Rotation", "Age"); err != nil {
+			player.tryWrite(protocol.EncodeSystemChat("NBT 应用失败：" + err.Error()))
+			return false, true
+		}
+		player.tryWrite(protocol.EncodeSystemChat("已生成 " + wanted))
+		return true, true
+	case "minecraft:area_effect_cloud":
+		return s.summonAreaEffectCloud(player, dim, x, y, z, values)
 	case "minecraft:tnt":
 		fuse := tntFuseTicks
 		if raw, exists := values["Fuse"]; exists {
@@ -206,8 +656,16 @@ func (s *Server) summonSimpleEntity(player *session, dim world.Dimension, wanted
 		if fuse <= 0 {
 			fuse = tntFuseTicks
 		}
-		if s.spawnPrimedTntWithFuse(dim, x, y, z, false, fuse) == nil {
+		tnt := s.spawnPrimedTntWithFuse(dim, x, y, z, false, fuse)
+		if tnt == nil {
 			player.tryWrite(protocol.EncodeSystemChat("生成实体失败。"))
+			return false, true
+		}
+		if err := s.applySummonSimpleFields(commandEntity{
+			kind: commandEntityTNT, id: tnt.ID, uuid: tnt.UUID, dim: tnt.Dim,
+			x: tnt.X, y: tnt.Y, z: tnt.Z, tnt: tnt, name: wanted, typeName: wanted,
+		}, values, "Pos", "Rotation", "Motion"); err != nil {
+			player.tryWrite(protocol.EncodeSystemChat("NBT 应用失败：" + err.Error()))
 			return false, true
 		}
 		player.tryWrite(protocol.EncodeSystemChat("已生成 minecraft:tnt"))
@@ -218,41 +676,25 @@ func (s *Server) summonSimpleEntity(player *session, dim world.Dimension, wanted
 			player.tryWrite(protocol.EncodeSystemChat("minecraft:item 需要 Item:{id:...,count:...} NBT。"))
 			return false, true
 		}
-		itemFields, err := parseSimpleSNBT(itemRaw)
-		if err != nil {
-			player.tryWrite(protocol.EncodeSystemChat("Item NBT 解析失败：" + err.Error()))
-			return false, true
-		}
-		id := strings.Trim(itemFields["id"], `"'`)
-		if id == "" {
-			player.tryWrite(protocol.EncodeSystemChat("Item.id 缺失。"))
-			return false, true
-		}
-		count := int32(1)
-		if raw, exists := itemFields["count"]; exists {
-			parsed, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 32)
-			if err != nil || parsed <= 0 {
-				player.tryWrite(protocol.EncodeSystemChat("Item.count 无效。"))
-				return false, true
+		stack, err := parseMobEquipmentStack(itemRaw)
+		if err != nil || stack.IsEmpty() {
+			if err != nil {
+				player.tryWrite(protocol.EncodeSystemChat("Item NBT 解析失败：" + err.Error()))
+			} else {
+				player.tryWrite(protocol.EncodeSystemChat("Item 不能为空。"))
 			}
-			count = int32(parsed)
-		}
-		stack, err := item.FromName(id, count)
-		if err != nil {
-			player.tryWrite(protocol.EncodeSystemChat("未知物品：" + id))
 			return false, true
 		}
-		pickupDelay := 0
-		if raw, exists := values["PickupDelay"]; exists {
-			parsed, err := strconv.Atoi(strings.TrimSpace(raw))
-			if err != nil || parsed < 0 {
-				player.tryWrite(protocol.EncodeSystemChat("PickupDelay 无效。"))
-				return false, true
-			}
-			pickupDelay = parsed
-		}
-		if s.spawnItem(dim, stack, x, y, z, 0, 0, 0, pickupDelay) == nil {
+		e := s.spawnItem(dim, stack, x, y, z, 0, 0, 0, 0)
+		if e == nil {
 			player.tryWrite(protocol.EncodeSystemChat("生成实体失败。"))
+			return false, true
+		}
+		if err := s.applySummonSimpleFields(commandEntity{
+			kind: commandEntityItem, id: e.ID, uuid: e.UUID, dim: e.Dim,
+			x: e.X, y: e.Y, z: e.Z, item: e, name: wanted, typeName: wanted,
+		}, values, "Pos", "Rotation", "Motion", "Age", "PickupDelay"); err != nil {
+			player.tryWrite(protocol.EncodeSystemChat("NBT 应用失败：" + err.Error()))
 			return false, true
 		}
 		player.tryWrite(protocol.EncodeSystemChat("已生成 minecraft:item"))
@@ -267,8 +709,16 @@ func (s *Server) summonSimpleEntity(player *session, dim world.Dimension, wanted
 			}
 			value = int32(parsed)
 		}
-		if s.spawnXPOrb(dim, x, y, z, value) == nil {
+		orb := s.spawnXPOrb(dim, x, y, z, value)
+		if orb == nil {
 			player.tryWrite(protocol.EncodeSystemChat("生成实体失败。"))
+			return false, true
+		}
+		if err := s.applySummonSimpleFields(commandEntity{
+			kind: commandEntityXPOrb, id: orb.ID, uuid: orb.UUID, dim: orb.Dim,
+			x: orb.X, y: orb.Y, z: orb.Z, xpOrb: orb, name: wanted, typeName: wanted,
+		}, values, "Pos", "Rotation", "Motion", "Age"); err != nil {
+			player.tryWrite(protocol.EncodeSystemChat("NBT 应用失败：" + err.Error()))
 			return false, true
 		}
 		player.tryWrite(protocol.EncodeSystemChat("已生成 minecraft:experience_orb"))
@@ -343,6 +793,13 @@ func (s *Server) summonSimpleEntity(player *session, dim world.Dimension, wanted
 			player.tryWrite(protocol.EncodeSystemChat("生成投射物失败。"))
 			return false, true
 		}
+		if err := s.applySummonSimpleFields(commandEntity{
+			kind: commandEntityArrow, id: proj.ID, uuid: proj.UUID, dim: proj.Dim,
+			x: proj.X, y: proj.Y, z: proj.Z, arrow: proj, name: wanted, typeName: wanted,
+		}, values, "Pos", "Rotation", "Age"); err != nil {
+			player.tryWrite(protocol.EncodeSystemChat("NBT 应用失败：" + err.Error()))
+			return false, true
+		}
 		s.entityMu.Lock()
 		switch wanted {
 		case "minecraft:spectral_arrow":
@@ -374,8 +831,16 @@ func (s *Server) summonSimpleEntity(player *session, dim world.Dimension, wanted
 		return true, true
 	}
 	if isVehicle {
-		if s.spawnVehicleEntity(dim, wanted, vehicleKind, x, y, z, 0, nil) == nil {
+		v := s.spawnVehicleEntity(dim, wanted, vehicleKind, x, y, z, 0, nil)
+		if v == nil {
 			player.tryWrite(protocol.EncodeSystemChat("生成载具失败（实体类型不可用或该位置已有载具）。"))
+			return false, true
+		}
+		if err := s.applySummonSimpleFields(commandEntity{
+			kind: commandEntityVehicle, id: v.ID, uuid: v.UUID, dim: v.Dim,
+			x: v.X, y: v.Y, z: v.Z, vehicle: v, name: wanted, typeName: wanted,
+		}, values, "Pos", "Rotation", "Motion"); err != nil {
+			player.tryWrite(protocol.EncodeSystemChat("NBT 应用失败：" + err.Error()))
 			return false, true
 		}
 		player.tryWrite(protocol.EncodeSystemChat("已生成 " + wanted))
@@ -383,6 +848,20 @@ func (s *Server) summonSimpleEntity(player *session, dim world.Dimension, wanted
 	}
 	player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("不支持的实体：%s", wanted)))
 	return false, true
+}
+
+// applySummonSimpleFields 按大小写不敏感顺序应用简单实体支持的 NBT 字段。
+func (s *Server) applySummonSimpleFields(entity commandEntity, values map[string]string, keys ...string) error {
+	for _, key := range keys {
+		raw, ok := snbtField(values, key)
+		if !ok {
+			continue
+		}
+		if err := s.setCommandEntityField(entity, key, raw, "set"); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Server) applySummonNBT(entity commandEntity, raw string) error {

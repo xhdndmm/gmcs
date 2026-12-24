@@ -348,7 +348,11 @@ func (s *Server) mobPathGrid(w *world.World, m *mob) world.PathGrid {
 			}
 			return 0, false
 		}
-		return base(x, z)
+		feet, walkable := base(x, z)
+		if !walkable || !s.mobPathBodyClear(w, x, feet, z, m.Kind, mobAmphibious(m.Kind)) {
+			return 0, false
+		}
+		return feet, true
 	}
 }
 
@@ -396,31 +400,51 @@ func (s *Server) mobGround3DGrid(w *world.World, kind mobKind) world.Path3DGrid 
 	}
 }
 
+// mobPathBodyPassable 报告寻路身体格中的方块是否可穿过：空气、空碰撞形状
+// 方块（高草/花/火把/铁轨/红石等）、已打开的门/栅栏门，以及两栖模式下的水。
+func (s *Server) mobPathBodyPassable(state uint16, allowWater bool) bool {
+	if s.isAirState(state) {
+		return true
+	}
+	if isWaterState(state) {
+		return allowWater
+	}
+	if isLavaState(state) {
+		return false
+	}
+	if name, ok := s.blockNameOf(state); ok && s.mobOpenablePassable(name, state) {
+		return true
+	}
+	return len(registry.BlockStateShape(state)) == 0
+}
+
+// mobPathBodyClear 检查生物从脚部格开始、按 mobBodyHeight 逐格的身体净空。
+func (s *Server) mobPathBodyClear(w *world.World, x, feet, z int, kind mobKind, allowWater bool) bool {
+	if w == nil {
+		return false
+	}
+	height := mobBodyHeight(kind)
+	for bodyY := feet; bodyY < feet+height; bodyY++ {
+		if !s.mobPathBodyPassable(w.BlockAtNoLoad(x, bodyY, z), allowWater) {
+			return false
+		}
+	}
+	return true
+}
+
 // mobGround3DPassable 是 mobGround3DGrid 节点的无闭包实现，供复用的
 // mobPathCheck 调用。
 func (s *Server) mobGround3DPassable(w *world.World, kind mobKind, x, y, z int) bool {
 	if w == nil {
 		return false
 	}
-	height := mobBodyHeight(kind)
 	if y <= world.WorldMinY || y >= world.WorldMinY+world.WorldHeight-1 {
 		return false
 	}
 	if !mobSupportingState(w.BlockAtNoLoad(x, y-1, z)) {
 		return false
 	}
-	for bodyY := y; bodyY < y+height; bodyY++ {
-		state := w.BlockAtNoLoad(x, bodyY, z)
-		if s.isAirState(state) {
-			continue
-		}
-		// 原版碰撞形状为空的可开合方块同样可以穿过。
-		if name, ok := s.blockNameOf(state); ok && s.mobOpenablePassable(name, state) {
-			continue
-		}
-		return false
-	}
-	return true
+	return s.mobPathBodyClear(w, x, y, z, kind, mobAmphibious(kind))
 }
 
 // navigateMob 让生物朝目标位置移动一步：开阔地形直接直线移动（与旧行为
@@ -468,7 +492,8 @@ func (s *Server) navigateMob(w *world.World, m *mob, targetX, targetY, targetZ, 
 	limits := world.DefaultPathLimits()
 	limits.MaxStepUp += mobJumpBoostLevel(m)
 	m.Path3D = false
-	m.Path = world.FindPathWithOpenables(s.mobPathGrid(w, m), s.mobPathOpenableGrid(w, m), from, goal, limits)
+	m.Path = world.FindPathWithCosts(s.mobPathGrid(w, m), s.mobPathOpenableGrid(w, m),
+		s.mobPathTerrainCost(w), from, goal, limits)
 	m.PathStep = 0
 	if len(m.Path) == 0 && math.Abs(targetY-m.Y) > 1.5 {
 		// 地表路径失败且目标有明显高度差：尝试洞穴/多层地面 3D 路径。
@@ -477,7 +502,8 @@ func (s *Server) navigateMob(w *world.World, m *mob, targetX, targetY, targetZ, 
 		limits3D.MaxRange = 32
 		limits3D.MaxStepUp = 1
 		limits3D.MaxFall = 3
-		m.Path = s.planMobPath3D(m, s.withPathCheck(w, m.Kind, mobPathModeGround3D), from, goal, limits3D)
+		cost3D := s.mobPath3DCostForMode(w, m, mobPathModeGround3D)
+		m.Path = s.planMobPath3DWithCosts(m, s.withPathCheck(w, m.Kind, mobPathModeGround3D), cost3D, from, goal, limits3D)
 		m.PathStep = 0
 		m.Path3D = len(m.Path) > 0
 	}
@@ -787,7 +813,7 @@ func (s *Server) swimMob(w *world.World, m *mob, speed float64) bool {
 			limits := world.DefaultPath3DLimits()
 			limits.MaxNodes = 256
 			limits.MaxRange = 16
-			if path := s.planMobPath3D(m, grid, from, goal, limits); len(path) > 0 {
+			if path := s.planMobPath3DWithCosts(m, grid, s.mobPath3DCostForMode(w, m, mobPathModeWater), from, goal, limits); len(path) > 0 {
 				m.Path = path
 				m.PathStep = 0
 				m.Path3D = true
@@ -2278,6 +2304,14 @@ func mobMetadataPackets(m *mob) [][]byte {
 				m.ID, protocol.EntityMetadataPoseIndex, frogTonguePoseUsing))
 		}
 	}
+	if m.Kind == mobBreeze && m.BreezePose != 0 {
+		packets = append(packets, protocol.EncodeEntityMetadataPose(
+			m.ID, protocol.EntityMetadataPoseIndex, m.BreezePose))
+	}
+	if m.Kind == mobWarden && m.WardenPose != 0 {
+		packets = append(packets, protocol.EncodeEntityMetadataPose(
+			m.ID, protocol.EntityMetadataPoseIndex, m.WardenPose))
+	}
 	if m.Kind == mobAxolotl {
 		// Axolotl.DATA_VARIANT_ID（索引 17，VarInt 枚举序号 0–4）。
 		packets = append(packets, protocol.EncodeEntityMetadataVarInt(
@@ -2380,8 +2414,13 @@ func mobMetadataPackets(m *mob) [][]byte {
 	if m.Kind == mobCreeper && m.Charged {
 		packets = append(packets, protocol.EncodeEntityMetadataBool(m.ID, protocol.EntityMetadataCreeperPoweredIndex, true))
 	}
-	if m.Kind == mobAllay && m.AllayDancing {
-		packets = append(packets, allayDancingMetadata(m.ID, true))
+	if m.Kind == mobAllay {
+		if m.AllayDancing {
+			packets = append(packets, allayDancingMetadata(m.ID, true))
+		}
+		// 迟到跟踪的玩家需要当前 DATA_CAN_DUPLICATE（索引 17）。
+		packets = append(packets, protocol.EncodeEntityMetadataBool(
+			m.ID, protocol.EntityMetadataAllayCanDuplicateIndex, m.DuplicationCooldown <= 0))
 	}
 	if m.Kind == mobIllusioner && m.IllusionerSpellID != 0 {
 		// SpellcasterIllager.DATA_SPELL_CASTING_ID（索引 17，Byte）：迟到跟踪
@@ -2887,11 +2926,20 @@ func (s *Server) addMobSpawnWithPandaGenes(dim world.Dimension, kind mobKind, x,
 	if kind == mobAllay {
 		// 生成元数据直接带上当前跳舞状态；之后由 tickMobs 在状态变化时同步。
 		m.AllayDancing = s.allayDancing(m)
+		m.AllayCanDuplicate = m.DuplicationCooldown <= 0
 	}
 	if kind == mobWarden {
 		// 声波在射程内需要先蓄力 34 tick（原版 SonicBoom 的
 		// TICKS_BEFORE_PLAYING_SOUND），因此生成后首枚声波同样从蓄力开始。
 		m.ShootCooldown = wardenSonicBoomChargeTicks
+		// WardenAi.EMERGE_DURATION = ceil(133.6) = 134 tick。
+		m.WardenEmergeTicks = 134
+		m.WardenSniffCooldown = 120
+	}
+	if kind == mobPiglin {
+		// 幼年猪灵骑乘幼年疣猪兽的首次尝试延迟（原版 RIDE_START_INTERVAL
+		// UniformInt(10s,40s) = 200..800 tick）。狩猎冷却在首次狩猎后写入。
+		m.PiglinRideCooldown = 200 + int(s.nextInt(601))
 	}
 	m.AirTicks = 300 // 原版 Mob 默认 300 tick 氧气
 	if kind == mobDolphin {
@@ -3614,6 +3662,27 @@ func (s *Server) lootingExtra(level int32) int32 {
 		return 0
 	}
 	return int32(s.nextRandom() % uint64(level+1))
+}
+
+// spawnPlayerHead 在充能苦力怕炸死玩家时生成带 minecraft:profile 组件的
+// 玩家头颅：包含名称、UUID 与完整皮肤属性列表（原版 ResolvableProfile）。
+func (s *Server) spawnPlayerHead(dim world.Dimension, x, y, z float64, player *session) {
+	stack, err := item.FromName("minecraft:player_head", 1)
+	if err != nil {
+		return
+	}
+	if player != nil {
+		properties := make([]item.ProfileProperty, 0, len(player.profileProperties))
+		for _, property := range player.profileProperties {
+			properties = append(properties, item.ProfileProperty{
+				Name: property.Name, Value: property.Value, Signature: property.Signature,
+			})
+		}
+		stack = stack.WithPlayerProfile(item.PlayerProfile{
+			Name: player.name, UUID: player.uuid, Properties: properties,
+		})
+	}
+	s.spawnMobLootStack(dim, stack, x, y, z)
 }
 
 // spawnMobLootItem 在生物死亡位置生成一件掉落物（带随机水平速度）。

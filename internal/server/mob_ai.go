@@ -1701,13 +1701,14 @@ func (s *Server) tickRabbitHop(m *mob, moving bool) bool {
 	return s.tickMobHop(m)
 }
 
-// 猪灵丢弃物交易（原版 PiglinAi.pickUpItem + barter 的近似）：成年猪灵
-// 拾取地上 1 个金锭后立即按 piglin_bartering 表掷出结果。原版有约 120 tick
-// 的“欣赏金锭”延迟并在延迟后抛出战利品；gmcs 为可测试性简化为同一 tick
-// 完成拾取与掉落，拾取延迟（ItemEntity.PickupDelayTicks）不阻止猪灵。
+// 猪灵丢弃物交易（原版 PiglinAi.pickUpItem + AdmireItemTime）：成年猪灵
+// 拾取地上 1 个金锭后进入 120 tick 欣赏阶段，倒计时结束后再按
+// piglin_bartering 表抛出结果。拾取延迟（ItemEntity.PickupDelayTicks）不
+// 阻止猪灵。
 const (
 	piglinBarterPickupRange         = 4.0
 	piglinBarterPickupVerticalRange = 2.0
+	piglinBarterAdmireTicks         = 120
 )
 
 // pendingPiglinBarter 是一次猪灵丢弃物交易的结果：packet 同步被消耗/减
@@ -1726,7 +1727,19 @@ type pendingPiglinBarter struct {
 // 幼年猪灵不拾取。调用方必须持有 entityMu；返回 true 时已修改 s.items，
 // packet/stack 需由调用方在解锁后广播/生成。
 func (s *Server) tickPiglinBarterPickupLocked(m *mob) (pendingPiglinBarter, bool) {
-	if m == nil || m.Kind != mobPiglin || m.Baby || m.Dead || !s.itemsEnabled || len(s.items) == 0 {
+	if m == nil || m.Kind != mobPiglin || m.Baby || m.Dead {
+		return pendingPiglinBarter{}, false
+	}
+	if m.PiglinBarterTicks > 0 {
+		m.PiglinBarterTicks--
+		if m.PiglinBarterTicks > 0 {
+			return pendingPiglinBarter{}, false
+		}
+		stack := m.PiglinBarterResult
+		m.PiglinBarterResult = item.Empty()
+		return pendingPiglinBarter{dim: m.Dim, x: m.X, y: m.Y, z: m.Z, stack: stack}, !stack.IsEmpty()
+	}
+	if !s.itemsEnabled || len(s.items) == 0 {
 		return pendingPiglinBarter{}, false
 	}
 	goldIngot, err := registry.ItemID("minecraft:gold_ingot")
@@ -1755,9 +1768,11 @@ func (s *Server) tickPiglinBarterPickupLocked(m *mob) (pendingPiglinBarter, bool
 			delete(s.items, id)
 			packet = protocol.EncodeEntityDestroy([]int32{id})
 		}
+		m.PiglinBarterTicks = piglinBarterAdmireTicks
+		m.PiglinBarterResult = stack
 		return pendingPiglinBarter{
 			packet: pendingPacket{dim: m.Dim, packet: packet, x: e.X, z: e.Z},
-			dim:    m.Dim, x: m.X, y: m.Y, z: m.Z, stack: stack,
+			dim:    m.Dim, x: m.X, y: m.Y, z: m.Z,
 		}, true
 	}
 	return pendingPiglinBarter{}, false

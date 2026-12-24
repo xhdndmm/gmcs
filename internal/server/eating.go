@@ -92,6 +92,7 @@ func (s *session) completeEating() {
 			s.tryWrite(packet)
 		}
 		s.replaceConsumedWith(slot, "minecraft:bucket")
+		s.emitConsumeVibration(name)
 		// 原版 CriteriaTriggers.CONSUME_ITEM 在 finishUsingItem 消耗前触发。
 		advancementTriggerConsumeItem(s.server, s, stack)
 		health, food, saturation := s.healthStatus()
@@ -103,6 +104,7 @@ func (s *session) completeEating() {
 		}
 		s.eatFoodAllowFull(stack.ItemID, true)
 		s.replaceConsumedWith(slot, "minecraft:glass_bottle")
+		s.emitConsumeVibration(name)
 		advancementTriggerConsumeItem(s.server, s, stack)
 		return
 	case "minecraft:chorus_fruit":
@@ -140,6 +142,7 @@ func (s *session) completeEating() {
 			s.tryWrite(packet)
 		}
 		s.replaceConsumedWith(slot, "minecraft:glass_bottle")
+		s.emitConsumeVibration(name)
 		advancementTriggerConsumeItem(s.server, s, stack)
 		return
 	default:
@@ -189,10 +192,26 @@ func (s *session) completeEating() {
 	}
 	health, food, saturation := s.healthStatus()
 	s.tryWrite(protocol.EncodeUpdateHealth(health, food, saturation))
+	s.emitConsumeVibration(name)
 	advancementTriggerConsumeItem(s.server, s, consumed)
 	if name != "" {
 		slog.Debug("player consumed item", "name", s.name, "item", name)
 	}
+}
+
+// emitConsumeVibration 在玩家完成进食/饮用时发出原版 GameEvent.EAT/DRINK
+// 振动，供幽匿传感器/尖啸者/监守者接收。
+func (s *session) emitConsumeVibration(itemName string) {
+	if s == nil || s.server == nil {
+		return
+	}
+	kind := vibrationEat
+	switch itemName {
+	case "minecraft:potion", "minecraft:milk_bucket", "minecraft:honey_bottle", "minecraft:ominous_bottle":
+		kind = vibrationDrink
+	}
+	x, y, z, _, _ := s.playerPosition()
+	s.server.emitVibration(s.dimensionID(), x, y, z, kind)
 }
 
 // cancelEating 取消进行中的进食（释放动作/切换物品/死亡等）。

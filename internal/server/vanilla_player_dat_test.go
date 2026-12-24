@@ -13,6 +13,40 @@ import (
 	"gmcs/internal/mcnbt"
 )
 
+// TestVanillaPlayerDatMissingFieldsDefaults 验证原版 playerdata 缺失可选字段时
+// 使用默认值，未知字段不会导致解析失败。
+func TestVanillaPlayerDatMissingFieldsDefaults(t *testing.T) {
+	dir := t.TempDir()
+	uuid := [16]byte{0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10}
+	path := vanillaPlayerDatPath(dir, uuid)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	root := mcnbt.Compound{
+		"DataVersion":  vanillaDataVersion,
+		"UUID":         []int32{int32(0x01020304), int32(0x05060708), int32(0x090a0b0c), int32(0x0d0e0f10)},
+		"Pos":          []any{1.5, 64.0, -2.5},
+		"UnknownField": mcnbt.Compound{"x": int32(1)},
+	}
+	raw, err := mcnbt.Encode(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	record, err := readVanillaPlayerDat(dir, uuid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record.X != 1.5 || record.Y != 64 || record.Z != -2.5 {
+		t.Fatalf("Pos = (%v,%v,%v)", record.X, record.Y, record.Z)
+	}
+	if record.Dimension != "overworld" || record.Food != 20 || record.Saturation != 5 || record.Health != 20 {
+		t.Fatalf("defaults = dim:%q food:%v sat:%v health:%v", record.Dimension, record.Food, record.Saturation, record.Health)
+	}
+}
+
 func TestVanillaPlayerDataDatRoundTripAndFallback(t *testing.T) {
 	dir := t.TempDir()
 	uuid := [16]byte{0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf0,

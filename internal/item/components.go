@@ -51,6 +51,12 @@ const (
 	// ComponentOminousBottleAmplifier 是不祥之瓶饮用后不祥之兆的等级
 	// （minecraft:ominous_bottle_amplifier，VarInt 0–4）。
 	ComponentOminousBottleAmplifier = 61
+	// ComponentInstrument 是山羊角的乐器组件（Holder<Instrument>）。
+	ComponentInstrument = 59
+	// ComponentPotDecorations 是装饰罐四个面的图案物品列表。
+	ComponentPotDecorations = 72
+	// ComponentCustomModelData 是自定义模型数据（四组列表）。
+	ComponentCustomModelData = 17
 )
 
 // BannerLayer 是一层旗帜图案（图案注册名 + 染料颜色 ID 0–15）。
@@ -909,6 +915,21 @@ func rawComponentSafe(entry RawComponent) bool {
 	case ComponentBaseColor:
 		value, offset, err := readVarInt(entry.Data, 0)
 		return err == nil && offset == len(entry.Data) && value >= 0 && value <= bannerLayerColorMax
+	case ComponentProfile:
+		_, ok := ParseProfilePayload(entry.Data)
+		return ok
+	case ComponentBlockState:
+		_, ok := parseBlockStatePropertiesPayload(entry.Data)
+		return ok
+	case ComponentPotDecorations:
+		_, ok := parsePotDecorationsPayload(entry.Data)
+		return ok
+	case ComponentInstrument:
+		_, ok := parseInstrumentPayload(entry.Data)
+		return ok
+	case ComponentLodestoneTracker:
+		_, ok := parseLodestoneTrackerPayload(entry.Data)
+		return ok
 	}
 	return true
 }
@@ -988,6 +1009,105 @@ func (s Stack) withTypedComponent(id int32, payload []byte) (Stack, bool) {
 		return s, true
 	}
 	return s, false
+}
+
+// parsePotDecorationsPayload 校验 pot_decorations 负载：VarInt 数量（0..4）
+// 后跟数量 × 物品注册表 ID（0 表示空槽，非 0 必须是已注册物品），且不能有
+// 尾部多余字节。
+func parsePotDecorationsPayload(payload []byte) ([4]int32, bool) {
+	var result [4]int32
+	count, offset, err := readVarInt(payload, 0)
+	if err != nil || count < 0 || count > potDecorationsLimit {
+		return result, false
+	}
+	for i := int32(0); i < count; i++ {
+		id, next, err := readVarInt(payload, offset)
+		if err != nil || id < 0 {
+			return result, false
+		}
+		if id != 0 {
+			if _, ok := registry.ItemName(id); !ok {
+				return result, false
+			}
+		}
+		result[i] = id
+		offset = next
+	}
+	if offset != len(payload) {
+		return result, false
+	}
+	return result, true
+}
+
+// parseInstrumentPayload 解析 Holder<Instrument>：当前只接受同步注册表引用
+// （kind=1，后跟 id+1）；内联 holder（kind=0）与越界 ID 均视为非法。
+func parseInstrumentPayload(payload []byte) (int32, bool) {
+	kind, offset, err := readVarInt(payload, 0)
+	if err != nil || kind != 1 {
+		return 0, false
+	}
+	raw, offset, err := readVarInt(payload, offset)
+	if err != nil || raw < 1 || offset != len(payload) {
+		return 0, false
+	}
+	id := raw - 1
+	names := registry.SyncEntryNames("minecraft:instrument")
+	if int(id) >= len(names) {
+		return 0, false
+	}
+	return id, true
+}
+
+// InstrumentID 返回 mcfunction 可选的山羊角乐器注册表 ID；组件缺失时
+// present=false、ok=true；损坏时 ok=false。
+func (s Stack) InstrumentID() (id int32, present, ok bool) {
+	payload, exists := s.Component(ComponentInstrument)
+	if !exists {
+		return 0, false, true
+	}
+	id, ok = parseInstrumentPayload(payload)
+	return id, true, ok
+}
+
+// InstrumentName 返回山羊角乐器注册名；组件缺失或损坏时 ok=false。
+func (s Stack) InstrumentName() (string, bool) {
+	id, present, ok := s.InstrumentID()
+	if !present || !ok {
+		return "", false
+	}
+	names := registry.SyncEntryNames("minecraft:instrument")
+	if int(id) < 0 || int(id) >= len(names) {
+		return "", false
+	}
+	return names[id], true
+}
+
+// parseLodestoneTrackerPayload 校验 LodestoneTracker 负载：optional GlobalPos
+// （true 时为维度字符串 + 8 字节打包 BlockPos）加 1 字节 tracked 布尔。
+func parseLodestoneTrackerPayload(payload []byte) (LodestoneTracker, bool) {
+	var tracker LodestoneTracker
+	if len(payload) < 2 || payload[0] > 1 {
+		return tracker, false
+	}
+	offset := 1
+	if payload[0] == 1 {
+		dimension, next, err := readString(payload, offset)
+		if err != nil || dimension == "" {
+			return tracker, false
+		}
+		x, y, z, next, ok := readPackedBlockPos(payload, next)
+		if !ok {
+			return tracker, false
+		}
+		tracker.Target = LodestoneTarget{Dimension: dimension, X: x, Y: y, Z: z}
+		tracker.HasTarget = true
+		offset = next
+	}
+	if offset >= len(payload) || payload[offset] > 1 || offset+1 != len(payload) {
+		return tracker, false
+	}
+	tracker.Tracked = payload[offset] == 1
+	return tracker, true
 }
 
 // readNonNegativeVarInt 读取一个非负 VarInt（占满整个负载）。

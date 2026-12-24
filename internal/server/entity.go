@@ -1147,6 +1147,9 @@ type mob struct {
 	// AllayDancing 是最近一次同步给客户端的 Allay 跳舞元数据状态（原版
 	// DATA_DANCING，索引 16）。只在状态变化时广播，不持久化。
 	AllayDancing bool
+	// AllayCanDuplicate 是最近一次同步给客户端的 Allay DATA_CAN_DUPLICATE
+	// 元数据状态（索引 17，由 DuplicationCooldown 推导）。
+	AllayCanDuplicate bool
 	// AllayHeld/AllayHeldTicks 是 Allay 携带的物品与投递倒计时（拾取或
 	// 玩家给予时设置，见 allay_delivery.go）。两者随 entities.json 持久化，
 	// 避免重启时携带中的物品被静默丢弃（原版 Allay 的 Inventory NBT）。
@@ -1313,6 +1316,13 @@ type mob struct {
 	// 召唤恼鬼的独立冷却，避免每 tick 重复召唤。
 	ShootCooldown  int
 	SummonCooldown int
+	// PillagerCharge 是掠夺者弩箭装填剩余 tick（原版弩装填 25 tick）；
+	// RavagerChargeTicks/Cooldown 与方向用于劫掠兽冲撞状态。
+	PillagerCharge        int
+	RavagerChargeTicks    int
+	RavagerChargeCooldown int
+	RavagerChargeDirX     float64
+	RavagerChargeDirZ     float64
 	// ShulkerTeleportCooldown 是潜影贝距离下一次可尝试传送的剩余 tick
 	// （受击传送与失支撑传送共用，见 shulker.go）。
 	ShulkerTeleportCooldown int
@@ -1387,8 +1397,35 @@ type mob struct {
 	// bit5（0x20）：handleStartJump 后保持 20 tick，用于客户端跳跃抬身动画。
 	HorseStanding      bool
 	HorseStandingTicks int
-	// LeapCooldown 是旋风人跳跃规避的剩余冷却。
-	LeapCooldown int
+	// LeapCooldown 是旋风人长跳冷却；BreezeJumpCharge 是起跳前 10 tick
+	// 吸气蓄力（原版 LongJump 的 INHALING_DURATION_TICKS），BreezeJumpTicks
+	// 是滞空剩余 tick。
+	LeapCooldown     int
+	BreezeJumpCharge int
+	BreezeJumpTicks  int
+	// BreezePose/WardenPose 是实体 Pose 元数据缓存（0=STANDING）。
+	BreezePose int32
+	WardenPose int32
+	// WardenEmergeTicks 是监守者出土动画剩余 tick（原版 EMERGE_DURATION
+	// ceil(133.6)=134）；期间不索敌/不移动。WardenSniffTicks/Cooldown 对应
+	// Sniffing(ceil(83.2)=84) 与 TryToSniff 冷却；Disturbance 是振动调查点。
+	WardenEmergeTicks      int
+	WardenSniffTicks       int
+	WardenSniffCooldown    int
+	WardenDisturbanceTicks int
+	WardenDisturbanceX     float64
+	WardenDisturbanceY     float64
+	WardenDisturbanceZ     float64
+	// PiglinHuntCooldown 对应原版 HUNTED_RECENTLY 记忆（30–120 秒）。
+	// PiglinRideHoglinID/RideTicks 是幼年猪灵骑乘幼年疣猪兽的近似状态。
+	PiglinHuntCooldown int
+	PiglinHuntTargetID int32
+	PiglinRideHoglinID int32
+	PiglinRideTicks    int
+	PiglinRideCooldown int
+	// PiglinBarterTicks/Result 是猪灵拾取或接收金锭后的 120 tick 欣赏延迟。
+	PiglinBarterTicks  int
+	PiglinBarterResult item.Stack
 	// WitherBreakTicks 是凋灵下一次破坏周围方块的倒计时。
 	WitherBreakTicks int
 	// AirTicks/DrownCooldown 是生物水下氧气与溺水伤害间隔。
@@ -1932,6 +1969,7 @@ type pendingArrow struct {
 	typeID      int32
 	itemID      int32
 	speed       float64
+	spread      float64
 	name        string
 	flame       bool
 	noDrop      bool
@@ -2181,6 +2219,9 @@ func (s *Server) tickFrame(players []*session, simulateEntities bool) {
 	// 兼容路径：旧的心脏生命实现可能登记待移除方块；1.21.11 的鸣骇者受击
 	// 只刷新裂纹计时，不会自动破坏心脏（见 creaking_heart.go）。
 	s.drainCreakingHeartBreaks()
+	// 延迟光照队列：按每帧 BFS 预算推进爆炸/批量修改的光照传播，并向
+	// 附近玩家补发 dirty chunk 的 Light Update（见 light_schedule.go）。
+	s.tickDeferredLight(players)
 	// 把本帧全部广播写入会话写缓冲的数据刷出：动画/伤害/移动等广播
 	// （tryWrite）聚合成更少的系统调用；没有写入的会话无锁直接跳过。
 	s.drainPlayerWrites()
@@ -2847,7 +2888,7 @@ func mobSlotEquipmentPacket(m *mob, slot int) pendingPacket {
 // 物品属于 panda_eats_from_ground 标签，则整叠物品被吃掉并站起。进食期间
 // 每 5 tick 播放一次进食音效（原版同时生成物品粒子，gmcs 的粒子编码不支持
 // 物品数据，故未实现）。
-func (s *Server) tickPandaEating(m *mob, packets *[]pendingPacket) {
+func (s *Server) tickPandaEating(m *mob, packets *[]pendingPacket) bool {
 	sitting := m.PandaFlags&pandaFlagSitting != 0
 	held := m.Equipment[protocol.EquipmentMainHand]
 	scared := pandaVariant(m) == pandaGeneWorried && s.weather.thundering
@@ -2863,7 +2904,7 @@ func (s *Server) tickPandaEating(m *mob, packets *[]pendingPacket) {
 		}
 	}
 	if m.PandaEatTicks == 0 {
-		return
+		return false
 	}
 	if m.PandaEatTicks%pandaEatSoundPeriod == 0 {
 		if soundID, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.panda.eat"); ok {
@@ -2875,22 +2916,24 @@ func (s *Server) tickPandaEating(m *mob, packets *[]pendingPacket) {
 			})
 		}
 	}
+	consumed := false
 	if m.PandaEatTicks > pandaEatStopTicks && s.nextRandom()%pandaEatStopChance == 0 {
 		if m.PandaEatTicks > pandaEatConsumeTicks &&
 			registry.ItemInTag(pandaEatsFromGroundTag, held.ItemID) {
-			// 原版同时触发 GameEvent.EAT（潜影/监守者振动），gmcs 未实现
-			// GameEvent 广播，因此只保留清空主手与站起。
+			// 原版同时触发 GameEvent.EAT（幽匿/监守者振动），锁外统一发出。
 			m.Equipment[protocol.EquipmentMainHand] = item.Empty()
 			*packets = append(*packets, mobSlotEquipmentPacket(m, protocol.EquipmentMainHand))
 			m.PandaFlags &^= pandaFlagSitting
 			*packets = append(*packets, pandaFlagsUpdate(m))
+			consumed = true
 		}
 		m.PandaEatTicks = 0
 		*packets = append(*packets, pandaEatCounterUpdate(m))
-		return
+		return consumed
 	}
 	m.PandaEatTicks++
 	*packets = append(*packets, pandaEatCounterUpdate(m))
+	return false
 }
 
 // pandaSneezeDropsSlime 对应 gameplay/panda_sneeze 礼物表：1/700 掉落
@@ -3114,6 +3157,7 @@ func (s *Server) tickMobs(players []*session) {
 	// 要等解锁后调用 spawnItem。事件稀少，无事件帧不分配切片。
 	var pandaBirths []pendingPandaBirth
 	var pandaDrops []pendingPandaDrop
+	var mobVibrations []vibrationEvent
 	var pufferPoisonTargets []*session
 	// 海豚给附近水中玩家施加的“海豚的恩惠”同样在锁外施加（applyEffect/
 	// tryWrite 会取玩家 stateMu）；无受益玩家的帧不分配切片。
@@ -3819,6 +3863,11 @@ func (s *Server) tickMobs(players []*session) {
 					dim: m.Dim, packet: packet, x: m.X, z: m.Z,
 				})
 			}
+			if packet := s.allayCanDuplicateUpdate(m); packet != nil {
+				dancePackets = append(dancePackets, pendingPacket{
+					dim: m.Dim, packet: packet, x: m.X, z: m.Z,
+				})
+			}
 		}
 		if m.Kind == mobArmadillo {
 			ageUps = append(ageUps, s.tickArmadillo(m, targets)...)
@@ -3999,7 +4048,11 @@ func (s *Server) tickMobs(players []*session) {
 				ageUps = append(ageUps, pandaFlagsUpdate(m))
 			}
 			// 进食状态机见 tickPandaEating（原版 Panda.aiStep → handleEating）。
-			s.tickPandaEating(m, &ageUps)
+			if s.tickPandaEating(m, &ageUps) {
+				mobVibrations = append(mobVibrations, vibrationEvent{
+					dim: m.Dim, x: m.X, y: m.Y, z: m.Z, kind: vibrationEat,
+				})
+			}
 		}
 		mobWorld := s.worldFor(m.Dim)
 		if m.Kind == mobCopperGolem && s.tickCopperGolemWeathering(
@@ -4347,6 +4400,23 @@ func (s *Server) tickMobs(players []*session) {
 			continue
 		}
 	}
+	// 非生物父实体（展示框/画/末地水晶/显示实体）的 Passengers 子生物每 tick
+	// 跟随父实体位置，保证 Set Passengers 的乘坐关系在服务端可见。
+	for parentID, children := range s.entityPassengers {
+		dim, x, y, z, ok := s.attachedParentPositionLocked(parentID)
+		if !ok {
+			continue
+		}
+		parentWorld := s.worldFor(dim)
+		for _, child := range children {
+			if child == nil || child.Dead {
+				continue
+			}
+			child.Dim = dim
+			child.X, child.Y, child.Z = x, y+0.5, z
+			appendMobMove(child, parentWorld, &moves, &insides, &heads)
+		}
+	}
 	s.entityMu.Unlock()
 
 	// 传送门：锁外解析目标维度（可能建门/广播方块更新）并移动实体；
@@ -4395,8 +4465,12 @@ func (s *Server) tickMobs(players []*session) {
 	// 猪灵以物易物：先同步被消耗的金锭实体（整堆消失用 Destroy，剩余堆叠用
 	// 元数据），再生成战利品掉落物。
 	for _, barter := range piglinBarters {
-		s.broadcastToNearby(barter.packet.dim, barter.packet.packet, barter.packet.x, barter.packet.z, players)
-		s.spawnItem(barter.dim, barter.stack, barter.x, barter.y+0.5, barter.z, 0, 0.1, 0, itemPickupDelayPlayer)
+		if len(barter.packet.packet) > 0 {
+			s.broadcastToNearby(barter.packet.dim, barter.packet.packet, barter.packet.x, barter.packet.z, players)
+		}
+		if !barter.stack.IsEmpty() {
+			s.spawnItem(barter.dim, barter.stack, barter.x, barter.y+0.5, barter.z, 0, 0.1, 0, itemPickupDelayPlayer)
+		}
 	}
 	for _, scute := range turtleScutes {
 		if stack, err := item.FromName("minecraft:turtle_scute", 1); err == nil {
@@ -4767,6 +4841,9 @@ func (s *Server) tickMobs(players []*session) {
 		if env.drop {
 			s.dropMobLoot(env.kind, env.dim, env.lootX, env.lootY, env.lootZ, 0, env.baby, false)
 		}
+	}
+	for _, vibration := range mobVibrations {
+		s.emitVibration(vibration.dim, vibration.x, vibration.y, vibration.z, vibration.kind)
 	}
 }
 

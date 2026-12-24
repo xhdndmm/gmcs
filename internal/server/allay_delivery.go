@@ -531,7 +531,7 @@ func (s *Server) moveAllayFlightToward(w *world.World, m *mob, x, y, z, speed fl
 		limits := world.DefaultPath3DLimits()
 		limits.MaxNodes = allayPathMaxNodes
 		limits.MaxRange = allayPathMaxRange
-		path := s.planMobPath3D(m, grid, from, goal, limits)
+		path := s.planMobPath3DWithCosts(m, grid, s.mobPath3DCostForMode(w, m, mobPathModeAllay), from, goal, limits)
 		if len(path) > 0 {
 			m.Path = path
 			m.PathStep = 0

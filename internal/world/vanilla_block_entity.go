@@ -5,6 +5,8 @@
 package world
 
 import (
+	"strings"
+
 	"gmcs/internal/registry"
 	"gmcs/internal/world/vanilla"
 )
@@ -12,20 +14,28 @@ import (
 // BlockEntityFromVanilla 把原版生成/模板结果中的方块实体转换为服务器
 // 世界存储格式。未知方块实体类型返回 false，由调用方决定忽略还是报错。
 func BlockEntityFromVanilla(entity vanilla.GeneratedBlockEntity) (BlockEntity, bool) {
-	typeID, ok := registry.StaticEntryID("minecraft:block_entity_type", entity.Type)
+	typeID, ok := registry.StaticEntryID("minecraft:block_entity_type", canonicalBlockEntityType(entity.Type))
 	if !ok {
 		return BlockEntity{}, false
 	}
 	blockEntity := BlockEntity{
-		TypeID:          typeID,
-		LootTable:       entity.LootTable,
-		SpawnerEntity:   entity.SpawnerEntity,
-		SpawnerDelay:    int32(entity.SpawnerDelay),
-		SpawnerMinDelay: int32(entity.SpawnerMinDelay),
-		SpawnerMaxDelay: int32(entity.SpawnerMaxDelay),
-		FrontText:       entity.FrontText,
-		BackText:        entity.BackText,
-		Command:         entity.Command,
+		TypeID:            typeID,
+		LootTable:         entity.LootTable,
+		SpawnerEntity:     entity.SpawnerEntity,
+		SpawnerDelay:      int32(entity.SpawnerDelay),
+		SpawnerMinDelay:   int32(entity.SpawnerMinDelay),
+		SpawnerMaxDelay:   int32(entity.SpawnerMaxDelay),
+		FrontText:         entity.FrontText,
+		BackText:          entity.BackText,
+		SignFrontFiltered: entity.SignFrontFiltered,
+		SignBackFiltered:  entity.SignBackFiltered,
+		HasSignStyle:      entity.HasSignStyle,
+		SignFrontColor:    entity.SignFrontColor,
+		SignFrontGlowing:  entity.SignFrontGlowing,
+		SignBackColor:     entity.SignBackColor,
+		SignBackGlowing:   entity.SignBackGlowing,
+		SignWaxed:         entity.SignWaxed,
+		Command:           entity.Command,
 	}
 	if entity.Type == "minecraft:end_gateway" {
 		if exact, ok := entity.Data["exact"].(bool); ok {
@@ -49,6 +59,19 @@ func BlockEntityFromVanilla(entity vanilla.GeneratedBlockEntity) (BlockEntity, b
 		blockEntity.Items = append(blockEntity.Items, ContainerItem{ItemID: itemID, Count: int32(generatedItem.Count)})
 	}
 	return blockEntity, true
+}
+
+// canonicalBlockEntityType 把模板里的具体方块名（如 oak_sign、spruce_wall_sign、
+// oak_wall_hanging_sign）归一化为注册的方块实体类型 ID。
+func canonicalBlockEntityType(name string) string {
+	switch {
+	case name == "minecraft:hanging_sign" || strings.HasSuffix(name, "_hanging_sign"):
+		return "minecraft:hanging_sign"
+	case name == "minecraft:sign" || strings.HasSuffix(name, "_sign"):
+		return "minecraft:sign"
+	default:
+		return name
+	}
 }
 
 // MergePlacedBlockEntity 把模板放置得到的方块实体合并到世界已有方块实体：
@@ -76,6 +99,20 @@ func MergePlacedBlockEntity(existing, incoming BlockEntity) BlockEntity {
 	}
 	if incoming.BackText != ([4]string{}) {
 		merged.BackText = incoming.BackText
+	}
+	if incoming.SignFrontFiltered != ([4]string{}) {
+		merged.SignFrontFiltered = incoming.SignFrontFiltered
+	}
+	if incoming.SignBackFiltered != ([4]string{}) {
+		merged.SignBackFiltered = incoming.SignBackFiltered
+	}
+	if incoming.HasSignStyle {
+		merged.HasSignStyle = true
+		merged.SignFrontColor = incoming.SignFrontColor
+		merged.SignFrontGlowing = incoming.SignFrontGlowing
+		merged.SignBackColor = incoming.SignBackColor
+		merged.SignBackGlowing = incoming.SignBackGlowing
+		merged.SignWaxed = incoming.SignWaxed
 	}
 	if len(incoming.Bees) > 0 {
 		merged.Bees = append([]BeeEntry(nil), incoming.Bees...)

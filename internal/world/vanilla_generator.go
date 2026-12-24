@@ -56,6 +56,17 @@ func NewVanillaDimensionGenerator(dimension Dimension, settingName string, seed 
 	return generator, nil
 }
 
+// StructureIntersectsChunk 实现 World 的区块级结构包围盒查询：使用池化
+// Router 会话，避免与区块生成 session 共享可变缓存。
+func (g *VanillaGenerator) StructureIntersectsChunk(structureName string, chunkX, chunkZ int) bool {
+	if g == nil || g.base == nil {
+		return false
+	}
+	session := g.pool.Get().(*vanilla.Router)
+	defer g.pool.Put(session)
+	return session.StructureIntersectsChunk(structureName, chunkX, chunkZ)
+}
+
 // StructureContainsAt 实现 world.StructureQuerier：使用池化 Router 会话查询
 // 指定结构的片段包围盒，避免与区块生成 session 共享可变缓存。
 func (g *VanillaGenerator) StructureContainsAt(structureName string, x, z int) bool {

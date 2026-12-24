@@ -335,6 +335,11 @@ type Server struct {
 	arrows map[int32]*arrowEntity
 	// potionClouds 是滞留药水形成的地面效果云（受 entityMu 保护）。
 	potionClouds []*potionCloud
+	// areaEffectClouds 是 /summon 生成的独立区域云（受 entityMu 保护）。
+	areaEffectClouds []*dragonBreathCloud
+	// entityPassengers 是非生物父实体（展示框/画/末地水晶/显示实体）的
+	// 递归 Passengers 子生物列表；受 entityMu 保护，仅运行时保存。
+	entityPassengers map[int32][]*mob
 
 	// TNT 实体（发射器/打火石点燃；注册表缺少时禁用）。
 	tntTypeID     int32
@@ -433,6 +438,7 @@ type Server struct {
 	soundLightningThunder int32
 	soundLightningImpact  int32
 	lightningDamageTypeID int32
+	fireworkDamageTypeID  int32
 	lightningEnabled      bool
 	lightningBolts        map[int32]*lightningBolt
 	// lightningRods 是已加载区块中的避雷针位置索引（受 lightningMu 保护），

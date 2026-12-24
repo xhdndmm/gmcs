@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
 )
 
 // TestBannerLayersComponentRoundTrip 验证旗帜图案组件的编码/解析与 Slot 写出。
@@ -162,6 +163,51 @@ func containsVarInt(data []byte, value int32) bool {
 		}
 	}
 	return false
+}
+
+// TestInstrumentPotDecorationsAndLodestoneValidation 验证 instrument、
+// pot_decorations 与 lodestone_tracker 组件的负载校验和往返。
+func TestInstrumentPotDecorationsAndLodestoneValidation(t *testing.T) {
+	stack := Empty()
+	names := registry.SyncEntryNames("minecraft:instrument")
+	if len(names) == 0 {
+		t.Fatal("instrument 同步注册表为空")
+	}
+	instrumentPayload := protocol.AppendVarInt(nil, 1)
+	instrumentPayload = protocol.AppendVarInt(instrumentPayload, 1)
+	stack = stack.WithComponent(ComponentInstrument, instrumentPayload)
+	if name, ok := stack.InstrumentName(); !ok || name != names[0] {
+		t.Fatalf("instrument name = %q ok=%v, want %q", name, ok, names[0])
+	}
+	badInstrument := stack.WithComponent(ComponentInstrument, []byte{0, 0})
+	if _, _, ok := badInstrument.InstrumentID(); ok {
+		t.Fatal("inline instrument holder 应被拒绝")
+	}
+	if _, present := Empty().WithRawComponents([]RawComponent{{ID: ComponentInstrument, Data: []byte{0}}}).Component(ComponentInstrument); present {
+		t.Fatal("非法 instrument 组件应被 WithRawComponents 丢弃")
+	}
+
+	pot := Empty()
+	pot.SetPotDecorations([]int32{0, 1, 0, 1})
+	if got := pot.PotDecorations(); got[1] != 1 || got[3] != 1 {
+		t.Fatalf("pot decorations = %v", got)
+	}
+	badPot := pot.WithComponent(ComponentPotDecorations, []byte{1, 1, 9})
+	if got := badPot.PotDecorations(); got != ([4]int32{}) {
+		t.Fatalf("非法 pot decorations 应返回空值，得到 %v", got)
+	}
+	if _, present := Empty().WithRawComponents([]RawComponent{{ID: ComponentPotDecorations, Data: []byte{1, 1, 9}}}).Component(ComponentPotDecorations); present {
+		t.Fatal("非法 pot_decorations 组件应被 WithRawComponents 丢弃")
+	}
+
+	tracker := LodestoneTracker{Tracked: true}
+	stack = stack.WithLodestoneTracker(tracker)
+	if got, ok := stack.LodestoneTracker(); !ok || got != tracker {
+		t.Fatalf("lodestone tracker = %+v ok=%v", got, ok)
+	}
+	if _, present := Empty().WithRawComponents([]RawComponent{{ID: ComponentLodestoneTracker, Data: []byte{0, 1, 0}}}).Component(ComponentLodestoneTracker); present {
+		t.Fatal("尾部多余的 lodestone_tracker 负载应被拒绝")
+	}
 }
 
 func TestSuspiciousStewEffectsComponent(t *testing.T) {

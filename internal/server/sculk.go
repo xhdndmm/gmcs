@@ -187,6 +187,10 @@ const (
 	vibrationItemInteractFinish vibrationKind = "item_interact_finish"
 	// vibrationShriek 是传感器响应振动后发出的尖啸事件（原版 GameEvent.SHRIEK）。
 	vibrationShriek vibrationKind = "shriek"
+	// vibrationEat / vibrationDrink 是玩家完成进食/饮用时的振动
+	// （原版 GameEvent.EAT / DRINK，共用频率 8）。
+	vibrationEat   vibrationKind = "eat"
+	vibrationDrink vibrationKind = "drink"
 )
 
 // sculkBlockKind 是本文件需要按状态区间识别的方块类别。
@@ -607,7 +611,8 @@ const (
 func wardenVibrationAnger(kind vibrationKind) int {
 	switch kind {
 	case vibrationStep, vibrationSwim, vibrationSplash,
-		vibrationBlockPlace, vibrationBlockDestroy, vibrationItemInteractFinish:
+		vibrationBlockPlace, vibrationBlockDestroy, vibrationItemInteractFinish,
+		vibrationEat, vibrationDrink:
 		return wardenVibrationAngerFromPlayer
 	case vibrationProjectileLand, vibrationEntityInteract:
 		return wardenVibrationAngerFromEntity
@@ -638,6 +643,13 @@ func (s *Server) deliverWardenVibrations(dim world.Dimension, x, y, z float64, k
 		// 原版 increaseAngerAt 会把同一来源的愤怒累加并封顶；gmcs 不区分
 		// 来源实体，只保留累积值与上限。
 		m.WardenAnger = min(wardenMaxAnger, m.WardenAnger+anger)
+		// 尚未进入 ANGRY 时，振动同时写入 DISTURBANCE_LOCATION（100 tick）
+		// 并刷新 SNIFF_COOLDOWN（原版 WardenAi.setDisturbanceLocation）。
+		if wardenAngerLevelFor(m.WardenAnger) != wardenAngerAngry && m.WardenEmergeTicks <= 0 {
+			m.WardenDisturbanceX, m.WardenDisturbanceY, m.WardenDisturbanceZ = x, y, z
+			m.WardenDisturbanceTicks = 100
+			m.WardenSniffCooldown = 100
+		}
 	}
 }
 

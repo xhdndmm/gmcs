@@ -789,6 +789,11 @@ const EntityMetadataShulkerPeekIndex = 17
 // Mob 15 之后为 16）。
 const EntityMetadataAllayDancingIndex = 16
 
+// EntityMetadataAllayCanDuplicateIndex 是 Allay DATA_CAN_DUPLICATE 布尔字段
+// 的元数据索引（1.21.11 Allay.cC，BOOLEAN serializer 类型 8）：未在复制
+// 冷却中时为 true，客户端据此渲染可复制状态。
+const EntityMetadataAllayCanDuplicateIndex = 17
+
 // EntityMetadataAxolotlVariantIndex 是 1.21.11 Axolotl.DATA_VARIANT_ID：
 // 索引 17，VarInt 枚举序号（0 lucy、1 wild、2 gold、3 cyan、4 blue）。
 const EntityMetadataAxolotlVariantIndex = 17

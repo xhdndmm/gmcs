@@ -1334,4 +1334,10 @@ func TestRouterStructureContainsAt(t *testing.T) {
 	if router.StructureContainsAt("minecraft:woodland_mansion", centerX, centerZ) {
 		t.Fatalf("swamp_hut position reported as woodland_mansion")
 	}
+	if !router.StructureIntersectsChunk("minecraft:swamp_hut", originX, originZ) {
+		t.Fatalf("swamp_hut origin chunk (%d,%d) not reported as intersecting", originX, originZ)
+	}
+	if router.StructureIntersectsChunk("minecraft:swamp_hut", originX+64, originZ+64) {
+		t.Fatalf("far chunk unexpectedly reported as intersecting swamp_hut")
+	}
 }

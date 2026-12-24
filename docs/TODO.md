@@ -2,9 +2,26 @@
 
 > 当前适配版本：1.21.11（协议 774）
 >
-> 最后整理：2026-12-21（协议覆盖 146/64 行、oracle 实际运行通过全部 146 个
-> 编码函数与服务端完整命令树、结构参考矩阵补充官方参考与 list_pool_element
-> 展开修复；2026-12-20 文档核对与全量测试记录保留在正文，
+> 最后整理：2026-12-24（归档 §1.89：区域效果云 DATA_WAITING 元数据同步与
+> 独立云等待结束更新；地表/三维寻路支持真实支撑方块、空碰撞植物净空与
+> 支撑格地形代价；§1.88：末地水晶/Passengers 持久化、告示牌
+> filtered_messages 模板→方块实体→区块 v25 全链路保留与 /data 读写；
+> §1.87：区域云玻璃瓶采集与持久化边界、非生物
+> Passengers 写入 entities.json、模板告示牌样式归一化、水生/飞行/Allay 专属
+> 三维代价模型与基准、破坏链附魔组合与钓鱼/烟花网络边界测试；
+> §1.86：AEC 持久化/药水效果、告示牌样式写入区块 v24、painting 命令选择器
+> 与非生物 Passengers、飞行/水生/Allay 三维寻路代价接入与 P1/P2 边界测试；
+> §1.85：P5 `/summon` 剩余实体与展示框完整组件、
+> 告示牌样式/蜂箱 bees `/data`、P3 掠夺者弩装填/劫掠兽冲撞/三维寻路代价
+> 接入与 AI golden 更新；§1.84：世界生成高度查询复用高度图；
+> §1.83：实体流体盒查询批量读取；§1.82：P5 命令树/补全与 `/summon` 展示框/末地
+> 水晶、组件与地图 NBT 扩展、shelf/pot_decorations 容器边界；P2/P5
+> `generic.luck` 属性与浮点钓鱼幸运；P3 三维寻路地形/开门代价模型与基准；
+> 上一条 §1.81 保留 P1 方块实体/容器掉落与 `/data`、P2 浮标/船水流漂移与
+> 烟花伤害/载具爆炸、P3 监守者/旋风人 Pose 与猪灵交易延迟、P5 `/summon`
+> 复杂 NBT/block_state 组件/地图原版 NBT；
+> §1.80 保留玩家头颅 profile、延迟光照调度、末影龙、AI 与烟花伤害；
+> 2026-12-21 协议覆盖 146/64 行与 oracle 记录保留在正文，
 > 下一阶段详细路线图仍见
 > [NEXT_TODO.md](NEXT_TODO.md)，已完成批次移入 [TODO_ARCHIVE.md](TODO_ARCHIVE.md)）
 >
@@ -111,6 +128,45 @@
 - **历史测试记录**：2026-12-07 Windows 全量 `go test ./... -count=1` 通过；
   2026-12-05 `030efee` 与后续批次全量 `go test -race ./...` 各通过一次
   （0 data race）；连续两次同提交 race 门禁仍待。
+- **2026-12-24 功能批次 §1.89 补充**：`minecraft:area_effect_cloud` 元数据
+  补齐索引 9 `DATA_WAITING`（初始值按 `age < waitTime`，等待结束向附近
+  玩家补发 false）；地表寻路改为从列顶向下找真实满顶面支撑方块，高草/花等
+  空碰撞方块不抬高脚部、栅栏/墙等占据脚部的方块不可站立，生物身体按
+  `mobBodyHeight` 检查空碰撞净空；三维地面代价同时检查脚部格与支撑格，
+  修正灵魂沙/灵魂土/岩浆块在 y-1 时漏算 +0.5。
+- **2026-12-24 功能批次 §1.88 补充**：末地水晶坐标/UUID/Passengers 写入
+  `entities.json`（`end_crystals`）并在重载时恢复，末地开战仅在没有已恢复
+  末地水晶时生成默认 10 颗，销毁/重生时解除乘客关系并保留其它维度水晶；
+  结构模板告示牌 `filtered_messages` 进入 `GeneratedBlockEntity`、
+  `world.BlockEntity`、方块实体合并、区块存储 v25、客户端 Block Entity
+  Data 与 `/data` 读写，玩家重新编辑告示牌时清除该侧旧过滤文本。
+- **2026-12-24 功能批次 §1.87 补充**：区域云玻璃瓶采集支持龙息云与独立
+  区域云且持久化边界值 clamp；展示框/画/Display 的 Passengers 写入
+  entities.json 并重载恢复；告示牌样式接入结构模板 NBT 合并，具体告示牌
+  名称归一化为 sign/hanging_sign（`filtered_messages` 仍缺）；水生/飞行/
+  Allay 使用专属三维代价模型并补充 benchmark；新增破坏链附魔组合、钓鱼
+  入水网络包顺序与烟花 Explode 包边界测试。`ai_trace.golden` 与
+  `ai_passive_trace.golden` 均无变化；末地水晶乘客仍未持久化。
+- **2026-12-24 功能批次 §1.86 补充**：区域云支持药水效果与 `entities.json`
+  持久化；告示牌颜色/发光/蜡封写入区块存储 v24 并可重载恢复；painting
+  加入命令选择器与 `/data` Variant/Facing；展示框/画/水晶/Display 支持运行时
+  Passengers 子生物跟随；飞行/水生/Allay 三维寻路接入地形代价回调。
+- **2026-12-24 功能批次 §1.85 补充**：P5 新增 painting/firework_rocket/
+  fishing_bobber/area_effect_cloud `/summon`、展示框完整物品组件与持久化、
+  告示牌 front/back 颜色发光嵌套 `/data`、蜂箱 bees `/data`；P3 新增掠夺者
+  25 tick 弩装填/装填冷却后退、劫掠兽 20 tick 冲撞与三维地面寻路地形/门
+  代价接入；`ai_trace.golden` 仅 `pillager_fight` 与 `ravager_fight` 变化。
+  完整 server/race/oracle 与真实客户端验证仍未完成。
+- **2026-12-24 性能批次 §1.83/§1.84 补充**：实体流体盒多格查询改为按列
+  批量读取（`LoadedColumn`）；世界生成 `chunkHeightmap` 复用 `GeneratedChunk`
+  维护的 `WORLD_SURFACE_WG` 高度。基准与验证记录见
+  `TODO_ARCHIVE.md §1.83/§1.84` 与 `PERFORMANCE.md §3.84/§3.85`；
+  Linux/CGO race、真实服务器负载收益与官方逐帧/逐方块对拍仍未验证。
+- **2026-12-24 批次 §1.82 补充**：命令树/补全、`/summon` 展示框与末地
+  水晶、组件校验、地图 banners/frames 等 NBT 往返、shelf/
+  `pot_decorations` 容器边界、`generic.luck` 属性与浮点钓鱼幸运、三维寻路
+  地形/开门代价模型与基准已实现并有定向测试；以下路线图条目仍保持未完成/
+  未验证标记，不因本批测试通过而视为与原版完全一致。
 - **明确阻塞**：不允许启动游戏 UI 客户端，因此真实客户端渲染、操作手感与
   长时在线只能通过协议级/服务器级准备和外部人工验证推进。
 - **性能基线**：2026-12-15 世界生成器深度优化后（i7-13700HX，Go 1.27.1，
@@ -614,11 +670,12 @@ seed 4321）。174 个片段布局已与官方 NBT 全量一致。复现命令�
 - [~] 生成循环对齐：区块选点、群系/光照/高度已有基础；主世界地表/洞穴
       敌对池与被动池已拆分；官方 `MobCategory`、和平难度清理、距离/随机
       despawn 已接入。per-chunk 密度、类别独立计时与结构专属刷怪已有
-      `TestF46Spawn*` 验证（结构专属刷怪仍为区块特征方块近似）。
+      `TestF46Spawn*` 验证；2026-12-24 结构专属刷怪改为按区块级片段包围盒
+      （`StructureIntersectsChunk`）判定，测试平坦生成器保留回退采样。
 - [~] 敌对/被动/水生/下界/末地生成配额与结构生成：主世界主要群系与五个
       下界群系的基础池已拆分；类别映射与模拟距离已接入，per-chunk 密度、
-      per-category 计时与结构专属刷怪已由 `TestF46Spawn*` 验证（结构识别
-      仍为区块特征方块近似）。
+      per-category 计时与结构专属刷怪已由 `TestF46Spawn*` 验证；
+      结构识别优先使用区块级片段包围盒，旧生成器回退特征方块扫描。
 - [x] 官方 `MobCategory` 与反弃用规则：`vanillaMobCategories`、
       命名/驯服/牵引/载客持久化、128/64 格距离、32 格 no-despawn 区和
       1/800 随机消失；测试 `TestVanillaMobCategoriesMatch12111`、
@@ -1215,8 +1272,9 @@ seed 4321）。174 个片段布局已与官方 NBT 全量一致。复现命令�
       （`TestF45FxFishingSplashParticles` 与靠近阶段粒子路径）、宝藏随机附魔
       （`TestFishingTreasureEnchanted`、`TestF36FoodFishingBookEnchantLevels`）
       与收杆耐久分档（`TestFishingJunkDamage`/`TestFishingRodBreaksAfterReel`）
-      均已接入；真实客户端逐帧粒子轨迹仍待。烟花火箭实体已接入（`fireworks.go`，含飞行寿命与
-      爆炸粒子），鞘翅推进/爆炸细节仍待。
+      均已接入；浮标漂浮阶段已补水流漂移/气泡柱，船水面已接水流推动，
+      爆炸会摧毁船/矿车并 Set Passengers 清空，烟花按 hasEffects 组件过滤伤害并
+      携带完整组件与随机寿命（2026-12-24）；真实客户端逐帧粒子轨迹仍待。
 - [~] 尖牙实体 `evoker_fangs` 已接入（5 颗等距尖牙、20 tick 预警、
       6 点伤害、玩家/生物与召唤者跳过、测试 `TestEvokerFangs`/
       `TestEvokerFangsDamageMobs`）；不祥物品生成器
@@ -1242,8 +1300,11 @@ seed 4321）。174 个片段布局已与官方 NBT 全量一致。复现命令�
       攻击动作按非 LivingEntity 处理，不进入生命/掉落路径；profile 皮肤
       name/UUID/properties 列表或 map、`/data` 和 entities.json 持久化已接入
       （属性最多 16 项并按官方字符串长度上限校验），真实客户端视觉仍待验证。
-- [~] 区域效果云仍不是独立网络实体（服务端效果云）；船/矿车攻击移除已接入
-      （`tryAttackVehicle` 会卸下乘客、掉落载具与库存）；完整载具物理仍待。
+- [~] 区域效果云已以独立 `minecraft:area_effect_cloud` 下发 Add Entity、
+      半径/等待/粒子元数据，支持等待结束同步、持久化与玻璃瓶采集；粒子选项
+      目前仍固定为 dragon_breath，完整自定义粒子选项与真实客户端视觉仍待。
+      船/矿车攻击移除已接入（`tryAttackVehicle` 会卸下乘客、掉落载具与库存）；
+      完整载具物理仍待。
 
 #### 2.2.5 协议、命令、网络与代码标记
 
@@ -1311,13 +1372,13 @@ seed 4321）。174 个片段布局已与官方 NBT 全量一致。复现命令�
 | 文件 | 标记行 | 当前判断 |
 | --- | ---: | --- |
 | `internal/server/commands_data_mutate.go` | 12 | 实体 Tags 与 Inventory/Items 已支持 `prepend/insert/from` 且列表语义按原版 loadAllItems；通用嵌套路径已支持；任意未识别 NBT 字段、部分方块实体/物品/Mannequin/ArmorStand 字段仍明确拒绝 |
-| `internal/server/entity.go` | 4 | GameEvent.EAT 等振动未接入、部分动画/客户端行为为近似；可能混有过期注释 |
+| `internal/server/entity.go` | 4 | GameEvent.EAT 已接入（玩家进食/饮用与熊猫吃竹子）；部分动画/客户端行为仍为近似 |
 | `internal/server/containers_part2.go` | 3 | `slotPicker/slotPlacer/slotLimiter` 的 nil 回退说明，属接口注释，不是独立功能缺口 |
 | `internal/world/vanilla/density.go` | 3 | 未实现密度节点会 panic；属真实缺口，错误路径保守 |
 | `internal/protocol/serverbound_f39c2s.go` | 2 | NBT Query Response 未实现，查询包解析后忽略 |
 | `internal/server/commands_entities.go` | 2 | 非玩家实体跨维度传送与 `/execute as` 非玩家 actor（`@s` 与 `@s[...]` 选项解析）已支持；其余复杂 NBT 路径仍按明确拒绝项处理 |
 | `internal/server/loot.go` | 2 | 未知战利品条件/函数保守跳过，避免伪造成功 |
-| `internal/server/mining.go` | 2 | 导管之力等挖掘加成未实现 |
+| `internal/server/mining.go` | 2 | 潮涌能量通过潮涌能量/水下呼吸/夜视/急迫效果与挖掘速度已实测（`TestF21ConduitPowerGameplayEffects`）；剩余标记为注释偏差 |
 | `internal/server/sculk.go` | 2 | 部分 sculk 振动/扩散仍为近似 |
 | `internal/server/session_part3.go` | 2 | 聊天命令参数签名未校验；铁砧/工作台专用窗口槽位布局不支持 |
 | `internal/server/tellraw.go` | 2 | 深层文本组件字段与部分 hover action 不支持 |
@@ -2055,6 +2116,8 @@ seed 4321）。174 个片段布局已与官方 NBT 全量一致。复现命令�
   仍为近似/未完成：
   （1）原版 light block 的异步/限流调度、区块重发策略尚未完整复刻（当前方块
   修改同步更新光照，超大范围红石/爆炸仍可能在单 tick 内产生较多 BFS）；
+  2026-12-24 修复 `/setblock light[level=N]` 属性解析与 7 级方块光发射
+  （`TestLightBlockLevelEmitsLightAndUpdate`）；
   （2）真实客户端视觉验证、超大规模红石/爆炸光照更新压测仍待做。
 
 - [ ] 真实网络环境的负载与长时间稳定性测试（工具与单机 loopback 基线已有，
@@ -2118,12 +2181,13 @@ seed 4321）。174 个片段布局已与官方 NBT 全量一致。复现命令�
   更换 MC 版本必须重新生成，不能只改协议号。
 - 非同步世界生成注册表（worldgen/structure 等）的标签不下发，依赖客户端
   本地数据包。
-- 区块负载为 gmcs 自定义 v21（v1–v20 可读）：区域文件框架与原版一致，
+- 区块负载为 gmcs 自定义 v25（v1–v24 可读）：区域文件框架与原版一致，
   负载不是原版 NBT，不能与原版服务器直接互读；`tools/mapconvert` 可转换。
-- 聊天只校验消息签名/确认窗口，不校验会话公钥的 Mojang 签名；
-  `ServerboundChatCommandSigned` 的命令参数签名未校验；尚未与真实正版客户端在线对测。
-- 玩家数据为自定义 players.json，强杀最坏丢失一个保存周期；部分属性修饰符
-  尚未保存。末影珍珠物品冷却按原版 `ItemCooldowns` 语义不持久化（重连清空）。
+- 聊天校验消息签名/确认窗口与 Mojang 会话公钥 KeySignature；
+  `ServerboundChatCommandSigned` 的命令参数签名仍未校验；尚未与真实正版客户端在线对测。
+- 玩家数据为自定义 players.json，强杀最坏丢失一个保存周期；
+  `playerdata/<uuid>.dat` 镜像已保存属性基础值/修饰符与吸收生命值；
+  末影珍珠物品冷却按原版 `ItemCooldowns` 语义不持久化（重连清空）。
 - 区块发送已按客户端 Chunk Batch Received 回报速率限制流 worker 每 50 ms
   窗口的区块数（`desiredChunksPerTick`）；区块卸载仍是 5 秒周期扫描而非
   即时；空闲释放依赖阶段定时器。
@@ -2167,9 +2231,14 @@ seed 4321）。174 个片段布局已与官方 NBT 全量一致。复现命令�
 
 ### 3.4 C3：方块、物品、容器与红石
 
-- 生物头颅已覆盖凋灵骷髅常规头与充能苦力怕炸死的僵尸/骷髅/苦力怕/
-  凋灵骷髅/猪灵；骷髅射死苦力怕的唱片也已覆盖。末影龙/玩家头等非普通
-  战利品仍未覆盖；爆炸掉落/方块实体内容物只实现常见路径。
+- 生物头颅已覆盖凋灵骷髅常规头、玩家击杀末影龙的 dragon_head 与充能苦力怕
+  炸死的僵尸/骷髅/苦力怕/凋灵骷髅/猪灵/玩家；骷髅射死苦力怕的唱片也已覆盖。
+  玩家头现携带完整 `minecraft:profile`（名称、UUID、皮肤属性），放置后的
+  方块实体 profile 随区块 v23 持久化并在破坏/爆炸掉落还原；头颅立式/墙面
+  朝向与支撑移除掉落、`/data` 嵌套 profile 与方块实体字段、容器掉落统一
+  拾取延迟已接入；装饰罐图案、营火与合成器爆炸内容物已接入专属掉落路径。
+  仍待：非玩家头颅方块实体
+  细粒度状态与全部特殊容器爆炸对拍。
 - 命令：`/locate structure` 搜索半径由 12 区块扩为 64 区块（1024 格），
   避免村庄等结构稍远即报未找到；`/effect give|clear` 已支持玩家与 `@e` 生物目标；
   `/execute positioned over <world_surface|ocean_floor|motion_blocking|motion_blocking_no_leaves>` 已支持；
@@ -2178,15 +2247,16 @@ seed 4321）。174 个片段布局已与官方 NBT 全量一致。复现命令�
   `/execute if|unless block` 支持方块状态属性子集匹配（如
   `minecraft:lever[facing=east]`）；目标选择器已补
   `gamemode`/`level`（含取反与范围）；`/summon` 已支持 `tnt`/`item`/
-  `experience_orb`/`falling_block`/船与矿车/`lightning_bolt`/常见投射物（箭、三叉戟、雪球、蛋、末影珍珠、药水、烟花相关火箭之外的 fireball/wither_skull/wind_charge 等）及基础 NBT（2026-12-22）；
+  `experience_orb`/`falling_block`/船与矿车/`lightning_bolt`/常见投射物（箭、三叉戟、雪球、蛋、末影珍珠、药水、fireball/wither_skull/wind_charge 等），
+  并支持 item 完整组件与简单实体的 Pos/Rotation/Motion/Age/PickupDelay/Value NBT（2026-12-24）；
   非玩家实体跨维度传送与 `/execute as` 非玩家 actor（`@s` 与 `@s[...]` 选项
-  实体命令）已接入。仍待：其余非生物实体与复杂 NBT、完整命令树参数候选。
+  实体命令）已接入。仍待：完整命令树参数候选与真实客户端逐参数对测。
 - 出生点保护已接入；冒险模式 `mayBuild` 已实现 `can_place_on` / `can_break`
   的方块集合、标签与状态属性（精确/区间）谓词匹配，以及放置时
   `minecraft:block_state` 组件覆盖方块属性（2026-12-22，见
   `internal/item/adventure.go`、`TestAdventureModePlaceBreakComponents`）；
-  NBT/嵌套组件谓词负载保守拒绝，`block_entity_data` 与完整槽位组件同步
-  仍未实现。
+  NBT/嵌套组件谓词负载保守拒绝；`block_entity_data` 放置合并、容器槽位
+  组件输出/回写与 `block_state` 组件校验已接入（2026-12-24），仍待完整谓词负载。
 - 含水方块状态已支持环境判定、桶取放、waterlogged 状态切换与流体联动
   （作为水源参与水位重算/流向/推动）；流体顶面/水位与流动衰减有回归测试，
   真实客户端水面视觉仍待验证。
@@ -2225,10 +2295,11 @@ seed 4321）。174 个片段布局已与官方 NBT 全量一致。复现命令�
 
 ### 3.5 C4：实体、战斗与生物
 
-- 生物寻路已有地表 A*（4 邻接，含门/栅栏门/活板门/青蛙涉水）、3D 洞穴网格、
-  水生/飞行 3D A*；仍为近似：地表节点不处理对角移动与完整头顶净空，
-  失败时回退直线/随机侧移，未逐项对拍原版 WalkNodeEvaluator/FlyNodeEvaluator
-  全部代价与特殊方块规则。
+- 生物寻路已有地表/对角 A*（含门/栅栏门/活板门/青蛙涉水）、3D 洞穴网格、
+  水生/飞行 3D A*；2026-12-24 补齐地表真实支撑方块扫描（忽略高草/花等空碰撞
+  植物、拒绝栅栏/墙/火把脚部）、空碰撞身体净空与支撑格地形代价（灵魂沙/
+  灵魂土/岩浆块）。仍为近似：未逐项对拍原版 WalkNodeEvaluator/FlyNodeEvaluator
+  全部代价与特殊方块规则，失败回退仍为直线/随机侧移。
 - 生成循环不是完整原版：已加入 per-chunk 密度、类别计时、原版 mobcap 近似、
   模拟距离过滤与下界要塞/海底神殿结构刷怪，但密度/结构包围盒仍为近似，
   结构 `spawn_overrides` 已按官方 jar 数据接入要塞/海底神殿/沼泽小屋/
@@ -2240,7 +2311,9 @@ seed 4321）。174 个片段布局已与官方 NBT 全量一致。复现命令�
   烈焰人/岩浆怪/猪灵/疣猪兽/僵尸疣猪兽/猪灵蛮兵/凋灵骷髅与炽足兽；
   下界要塞新增程序化主桥/房间/刷怪笼/下界疣/战利品箱生成器，下界化石使用
   官方模板；堡垒遗迹依赖通用 jigsaw，尚未逐结构验证。
-- 特殊 AI 已完成 D4 服务端逐行为对拍（见 docs/AI.md 矩阵）。2026-12-22
+- 特殊 AI 已完成 D4 服务端逐行为对拍（见 docs/AI.md 矩阵）；2026-12-24 补监守者
+  EMERGING/SNIFFING/ROARING 与旋风人 INHALING/LONG_JUMPING/SHOOTING Pose、
+  风弹散布、猪灵 120 tick 欣赏延迟、幼年避战与蛮兵狩猎。2026-12-22
   已按 1.21.11 反编译对齐末影龙火球（命中不爆炸/不破坏方块，只生成龙息
   云）与龙息云（waitTime 20、半径 3→7、寿命 620 tick、每次 6 点伤害）、
   唤魔者尖牙生命周期（warmup/实体事件 4/`warmupDelay == -8` 伤害/
@@ -2248,18 +2321,19 @@ seed 4321）。174 个片段布局已与官方 NBT 全量一致。复现命令�
   玩家的挂载火箭实体；末影龙水晶治疗改为原版“每 10 tick 有至少一颗
   32 格内水晶合计恢复 1 点”而非按水晶数量叠加；仍为近似：末影龙盘旋路径、
   水晶光束目标（已限制仅 32 格内治疗范围水晶绘制光束）、羊驼/雪傀儡 3D
-  射程已对齐（导航代价与完整路径层仍近似）；生物效果中的跳跃提升/水下呼吸对 AI 的影响
-  仍不完整。真实客户端视觉/音效未验证。
+  射程已对齐（导航代价与完整路径层仍近似）；生物效果中的跳跃提升/水下呼吸
+  已参与 AI（`mob_effects.go`）；真实客户端视觉/音效未验证。
 - 生物专用装备槽（马铠/狼铠/挽具）已接入；玩家实体同步范围 64/80 格的
   完整动态元数据仍待逐项验证。
-  主手、吸收生命/分数的基础元数据已在加入时发送，吸收值变化的完整动态
-  同步仍不完整。
+  主手、吸收生命/分数的基础元数据已在加入时发送；吸收值变化（获得/移除
+  效果、受伤消耗、图腾/死亡重置、到期）现在会向自身与附近观察者同步
+  `EntityMetadataPlayerAbsorptionIndex`（`TestPlayerAbsorptionMetadataSync`）。
 - 摔落/速度校验已加入小幅连续加速累计与无支撑悬停检测（鞘翅/漂浮/水/蛛网/细雪/缓降/骑乘豁免）。鞘翅已接入
   原版速度迭代轨迹、烟花推进、撞墙伤害、摔落免疫与玩家堆叠落地；活跃客户端
   仍以客户端物理为准，撞地保留保守 kinetic 近似；滑翔烟花已生成跟随玩家的
   挂载火箭实体（2026-12-22，`FireworkAttachedPlayerID`）。
 - 三叉戟忠诚/引雷/穿刺/激流已实现，含 throw/return/hit/hit_ground/riptide
-  音效与 channeled_lightning 进度；钓鱼基础已接入，钩生物/雨量修正等仍待；
+  音效与 channeled_lightning 进度；钓鱼基础与钩生物/雨中等待/粒子均已接入，真实客户端逐帧轨迹仍未对拍；
   横扫之刃已实现；弓/弩/三叉戟/进食/格挡/望远镜等使用物品状态已按 20% 移动速度倍率校验；盾牌格挡按原版
   水平 yaw 视线点积（俯仰不参与，正上/正下与背后不可格挡）。
 - 下界/末地传送门：2026-12-22 已实现玩家下界传送门 80 tick 进入计时
@@ -2301,6 +2375,16 @@ seed 4321）。174 个片段布局已与官方 NBT 全量一致。复现命令�
 
 | 编号 | 主题 | 日期 |
 | --- | --- | --- |
+| 1.89 | 区域效果云等待元数据与寻路支撑/净空/地形代价修正 | 2026-12-24 |
+| 1.88 | 末地水晶持久化、告示牌 filtered_messages 全链路保留 | 2026-12-24 |
+| 1.87 | 区域云采集、非生物乘客持久化、模板告示牌与分模式寻路代价 | 2026-12-24 |
+| 1.86 | AEC 持久化/药水效果、告示牌样式存档与剩余残差对拍 | 2026-12-24 |
+| 1.85 | P5 实体数据补全/P3 弩手劫掠兽与 3D 寻路代价接入 | 2026-12-24 |
+| 1.84 | 世界生成高度查询复用高度图 | 2026-12-24 |
+| 1.83 | 实体流体盒查询批量读取 | 2026-12-24 |
+| 1.82 | 命令树/地图 NBT/组件校验/三维寻路代价/钓鱼幸运 | 2026-12-24 |
+| 1.81 | P1/P2/P3/P5 剩余边界 | 2026-12-24 |
+| 1.80 | 协议头颅/光照/末影龙/AI 残余/特殊爆炸与网络回归 | 2026-12-24 |
 | 1.79 | 功能/工程残余：/data prepend/insert、繁殖变体、E1/E2 缓冲与注释清理 | 2026-12-19 |
 | 1.78 | 要塞末地传送门框架修正 | 2026-12-13 |
 | 1.77 | P2 AI/战斗四项 | 2026-12-13 |

@@ -47,6 +47,15 @@ type World struct {
 	dirty  map[ChunkPos]struct{}
 	closed bool
 
+	// 延迟光照队列：SetBlockDeferred 只入队方块光照变化，由服务器每 tick
+	// 以固定预算调用 ProcessLightUpdates 分帧完成 BFS，避免爆炸/填充等
+	// 大范围方块修改在单 tick 内同步完成整片光照传播。
+	lightQueueMu    sync.Mutex
+	lightQueue      []queuedLightUpdate
+	lightQueueHead  int
+	activeLight     *lightUpdater
+	dirtyLightChunk map[ChunkPos]struct{}
+
 	// 异步预生成：pending 记录进行中的区块请求（去重）；genQueue 是待生成
 	// 队列；quit 在 Close 时关闭以停止 worker。
 	pending  map[ChunkPos]*chunkFuture
@@ -724,6 +733,53 @@ func (w *World) setBlockInChunk(chunk *Chunk, x, y, z int, state uint16) {
 	w.MarkDirty(chunk)
 }
 
+// SetBlockDeferred 与 SetBlock 相同，但光照变化只入队，由 ProcessLightUpdates
+// 按 tick 预算推进。适用于爆炸、/fill、/clone 等可能一次改动大量方块、
+// 单次同步 BFS 会阻塞 Tick 的路径。
+func (w *World) SetBlockDeferred(x, y, z int, state uint16) bool {
+	if _, ok := SectionIndex(y); !ok {
+		return false
+	}
+	chunk, err := w.Chunk(floorDiv(x, SectionSize), floorDiv(z, SectionSize))
+	if err != nil {
+		return false
+	}
+	w.setBlockInChunkDeferred(chunk, x, y, z, state)
+	return true
+}
+
+// SetBlockLoadedDeferred 是 SetBlockDeferred 的不加载区块版本。
+func (w *World) SetBlockLoadedDeferred(x, y, z int, state uint16) bool {
+	if _, ok := SectionIndex(y); !ok {
+		return false
+	}
+	w.mu.RLock()
+	chunk := w.chunks[ChunkPos{X: floorDiv(x, SectionSize), Z: floorDiv(z, SectionSize)}]
+	w.mu.RUnlock()
+	if chunk == nil {
+		return false
+	}
+	w.setBlockInChunkDeferred(chunk, x, y, z, state)
+	return true
+}
+
+func (w *World) setBlockInChunkDeferred(chunk *Chunk, x, y, z int, state uint16) {
+	localX, localZ := floorMod(x, SectionSize), floorMod(z, SectionSize)
+	oldState := chunk.GetBlockState(localX, y, localZ)
+	if oldState == state {
+		return
+	}
+	chunk.SetBlockState(localX, y, localZ, state)
+	oldProps := lightPropertyOf(oldState)
+	newProps := lightPropertyOf(state)
+	if oldProps.opacity != newProps.opacity || oldProps.emission != newProps.emission {
+		w.lightQueueMu.Lock()
+		w.lightQueue = append(w.lightQueue, queuedLightUpdate{x: x, y: y, z: z, oldState: oldState, newState: state})
+		w.lightQueueMu.Unlock()
+	}
+	w.MarkDirty(chunk)
+}
+
 // BlockEntityAt 返回世界坐标处的方块实体数据；不存在时返回空数据。
 func (w *World) BlockEntityAt(x, y, z int) (BlockEntity, error) {
 	if _, ok := SectionIndex(y); !ok {
@@ -1113,6 +1169,31 @@ func (w *World) SetBiome(x, z int, biome uint16) bool {
 // 目前由 VanillaGenerator 实现；其他生成器（平坦测试世界）返回 false。
 type StructureQuerier interface {
 	StructureContainsAt(structureName string, x, z int) bool
+}
+
+// StructureChunkQuerier 是可选生成器能力：报告区块是否与指定结构片段
+// 包围盒相交。
+type StructureChunkQuerier interface {
+	StructureIntersectsChunk(structureName string, chunkX, chunkZ int) bool
+}
+
+// StructureIntersectsChunk 报告区块 (chunkX,chunkZ) 是否与指定结构的
+// 任一已展开片段包围盒相交；不支持精确查询的生成器回退到区块内采样。
+func (w *World) StructureIntersectsChunk(structureName string, chunkX, chunkZ int) bool {
+	if w == nil {
+		return false
+	}
+	if querier, ok := w.generator.(StructureChunkQuerier); ok {
+		return querier.StructureIntersectsChunk(structureName, chunkX, chunkZ)
+	}
+	for dx := 2; dx <= 14; dx += 4 {
+		for dz := 2; dz <= 14; dz += 4 {
+			if w.StructureContainsAt(structureName, chunkX<<4+dx, chunkZ<<4+dz) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // StructureContainsAt 报告世界坐标 (x,z) 是否属于指定结构片段；

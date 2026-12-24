@@ -10,6 +10,7 @@ import (
 
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
+	"gmcs/internal/world"
 )
 
 // setCommandExtraEntityField 处理 /data merge|modify|remove entity 中
@@ -216,7 +217,13 @@ func (s *Server) setCommandExtraEntityField(entity commandEntity, key, value, ac
 		if action != "set" {
 			return true, fmt.Errorf("Passengers 只支持 set 操作")
 		}
-		if entity.kind != commandEntityMob || entity.mob == nil {
+		switch entity.kind {
+		case commandEntityMob:
+			if entity.mob == nil {
+				return true, fmt.Errorf("该实体没有 Passengers 字段")
+			}
+		case commandEntityFrame, commandEntityPainting, commandEntityCrystal, commandEntityDisplay:
+		default:
 			return true, fmt.Errorf("该实体没有 Passengers 字段")
 		}
 		if entity.nbtDepth >= 8 {
@@ -269,20 +276,77 @@ func (s *Server) setCommandExtraEntityField(entity commandEntity, key, value, ac
 			spawned = append(spawned, child)
 		}
 		s.entityMu.Lock()
-		parent := s.mobs[entity.id]
-		if parent == nil || parent != entity.mob {
-			s.entityMu.Unlock()
-			return true, fmt.Errorf("实体已不存在")
+		var parentID int32
+		var dim world.Dimension
+		var px, pz float64
+		ids := make([]int32, 0, len(spawned))
+		switch entity.kind {
+		case commandEntityMob:
+			parent := s.mobs[entity.id]
+			if parent == nil || parent != entity.mob {
+				s.entityMu.Unlock()
+				return true, fmt.Errorf("实体已不存在")
+			}
+			for _, child := range spawned {
+				child.PassengerParentID = parent.ID
+			}
+			parent.MobPassengers = append(parent.MobPassengers, spawned...)
+			ids = append(ids, mobPassengerIDs(parent)...)
+			parentID, dim, px, pz = parent.ID, parent.Dim, parent.X, parent.Z
+		case commandEntityFrame:
+			f := s.frames[entity.id]
+			if f == nil || f != entity.frame {
+				s.entityMu.Unlock()
+				return true, fmt.Errorf("实体已不存在")
+			}
+			parentID, dim, px, pz = f.ID, f.Dim, f.X, f.Z
+		case commandEntityPainting:
+			p := s.paintings[entity.id]
+			if p == nil || p != entity.painting {
+				s.entityMu.Unlock()
+				return true, fmt.Errorf("实体已不存在")
+			}
+			px, _, pz = paintingCenter(p)
+			parentID, dim = p.ID, p.Dim
+		case commandEntityCrystal:
+			found := false
+			for _, crystal := range s.dragonCrystals {
+				if crystal != nil && crystal.ID == entity.id && crystal == entity.crystal {
+					parentID, dim, px, pz = crystal.ID, crystal.Dim, crystal.X, crystal.Z
+					found = true
+					break
+				}
+			}
+			if !found {
+				s.entityMu.Unlock()
+				return true, fmt.Errorf("实体已不存在")
+			}
+		case commandEntityDisplay:
+			d := s.displays[entity.id]
+			if d == nil || d != entity.display {
+				s.entityMu.Unlock()
+				return true, fmt.Errorf("实体已不存在")
+			}
+			parentID, dim, px, pz = d.ID, d.Dim, d.X, d.Z
+		}
+		if s.entityPassengers == nil {
+			s.entityPassengers = make(map[int32][]*mob)
 		}
 		for _, child := range spawned {
-			child.PassengerParentID = parent.ID
+			child.PassengerParentID = parentID
 		}
-		parent.MobPassengers = append(parent.MobPassengers, spawned...)
-		ids := mobPassengerIDs(parent)
-		packet := protocol.EncodeSetPassengers(parent.ID, ids)
-		dim, x, z := parent.Dim, parent.X, parent.Z
+		if entity.kind != commandEntityMob {
+			s.entityPassengers[parentID] = append(s.entityPassengers[parentID], spawned...)
+			ids = ids[:0]
+			for _, child := range s.entityPassengers[parentID] {
+				if child != nil {
+					ids = append(ids, child.ID)
+				}
+			}
+		}
+		packet := protocol.EncodeSetPassengers(parentID, ids)
 		s.entityMu.Unlock()
-		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+		s.broadcastToNearby(dim, packet, px, pz, s.playerSnapshot())
 		return true, nil
 	case "armoritems", "handitems":
 		if action != "set" && action != "merge" {
@@ -379,6 +443,26 @@ func (s *Server) setCommandExtraEntityField(entity commandEntity, key, value, ac
 		}
 		s.entityMu.Unlock()
 		return true, nil
+	case "value":
+		if entity.kind != commandEntityXPOrb || entity.xpOrb == nil {
+			return true, fmt.Errorf("该实体没有 Value 字段")
+		}
+		if action != "set" {
+			return true, fmt.Errorf("Value 只支持 set 操作")
+		}
+		parsed, err := parseCommandInt32(value)
+		if err != nil || parsed <= 0 {
+			return true, fmt.Errorf("Value 无效：%s", value)
+		}
+		s.entityMu.Lock()
+		orb := s.xpOrbs[entity.id]
+		if orb == nil || orb != entity.xpOrb {
+			s.entityMu.Unlock()
+			return true, fmt.Errorf("实体已不存在")
+		}
+		orb.Value = parsed
+		s.entityMu.Unlock()
+		return true, nil
 	case "pickupdelay":
 		if entity.kind != commandEntityItem || entity.item == nil {
 			return true, fmt.Errorf("该实体没有 PickupDelay 字段")
@@ -452,6 +536,27 @@ func (s *Server) setCommandExtraEntityField(entity commandEntity, key, value, ac
 	return false, nil
 }
 
+// attachedParentPositionLocked 返回非生物父实体当前中心位置；调用方必须
+// 持有 entityMu。
+func (s *Server) attachedParentPositionLocked(parentID int32) (world.Dimension, float64, float64, float64, bool) {
+	if f := s.frames[parentID]; f != nil {
+		return f.Dim, f.X, f.Y, f.Z, true
+	}
+	if p := s.paintings[parentID]; p != nil {
+		x, y, z := paintingCenter(p)
+		return p.Dim, x, y, z, true
+	}
+	for _, crystal := range s.dragonCrystals {
+		if crystal != nil && crystal.ID == parentID {
+			return crystal.Dim, crystal.X, crystal.Y, crystal.Z, true
+		}
+	}
+	if d := s.displays[parentID]; d != nil {
+		return d.Dim, d.X, d.Y, d.Z, true
+	}
+	return 0, 0, 0, 0, false
+}
+
 // setCommandExtraEntityItem 处理物品实体与物品展示框的 Item 字段。
 func (s *Server) setCommandExtraEntityItem(entity commandEntity, value, action string) (bool, error) {
 	if action != "set" {
@@ -489,17 +594,9 @@ func (s *Server) setCommandExtraEntityItem(entity commandEntity, value, action s
 			s.entityMu.Unlock()
 			return true, fmt.Errorf("实体已不存在")
 		}
-		if stack.IsEmpty() {
-			frame.ItemID = 0
-		} else {
-			frame.ItemID = stack.ItemID
-		}
-		itemStack := item.Stack{ItemID: frame.ItemID, Count: 1}
-		if frame.ItemID == 0 {
-			itemStack = item.Empty()
-		}
+		setFrameItem(frame, stack)
 		packet := protocol.EncodeEntityMetadataItemAt(frame.ID,
-			protocol.EntityMetadataItemFrameItemIndex, itemStack.AppendSlot(nil))
+			protocol.EntityMetadataItemFrameItemIndex, frameItemStack(frame).AppendSlot(nil))
 		dim, x, z := frame.Dim, frame.X, frame.Z
 		s.entityMu.Unlock()
 		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())

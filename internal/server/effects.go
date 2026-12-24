@@ -124,6 +124,9 @@ func (s *session) applyEffectWithVisibility(id, duration, amplifier int32, ambie
 		s.applyAbsorptionLocked(id, amplifier)
 		packet := effectPacket(s.entityID, id, *effect)
 		s.stateMu.Unlock()
+		if id == registry.MobEffectAbsorption && s.server != nil {
+			s.server.syncPlayerAbsorption(s)
+		}
 		return packet
 	}
 	*effect = mobEffectInstance{active: true, duration: duration, amplifier: amplifier, ambient: ambient, visible: visible, showIcon: true}
@@ -138,6 +141,9 @@ func (s *session) applyEffectWithVisibility(id, duration, amplifier int32, ambie
 	}
 	packet := effectPacket(s.entityID, id, *effect)
 	s.stateMu.Unlock()
+	if id == registry.MobEffectAbsorption && s.server != nil {
+		s.server.syncPlayerAbsorption(s)
+	}
 	return packet
 }
 
@@ -234,6 +240,9 @@ func (s *session) removeEffect(id int32) []byte {
 		s.clampHealthLocked()
 	}
 	s.stateMu.Unlock()
+	if id == registry.MobEffectAbsorption && s.server != nil {
+		s.server.syncPlayerAbsorption(s)
+	}
 	return protocol.EncodeRemoveMobEffect(s.entityID, id)
 }
 
@@ -251,6 +260,9 @@ func (s *session) clearEffects() [][]byte {
 	s.absorption = 0
 	s.clampHealthLocked()
 	s.stateMu.Unlock()
+	if s.server != nil {
+		s.server.syncPlayerAbsorption(s)
+	}
 	return packets
 }
 
@@ -319,11 +331,12 @@ func (s *session) addSaturation(level float32) {
 // effectTickResult 是 tickEffects 的结果；伤害在锁外通过 server.damagePlayer
 // 结算，避免与 applyDamage 的 stateMu 锁互相递归。
 type effectTickResult struct {
-	packets      [][]byte
-	health       float32
-	changed      bool
-	damage       float32
-	damageEffect int32
+	packets           [][]byte
+	health            float32
+	changed           bool
+	absorptionChanged bool
+	damage            float32
+	damageEffect      int32
 }
 
 // tickEffects 推进一个玩家的效果：递减持续时间、结算周期效果并移除到期效果。
@@ -343,6 +356,7 @@ func (s *session) tickEffects() effectTickResult {
 			effect.active = false
 			if int32(id) == registry.MobEffectAbsorption {
 				s.absorption = 0
+				result.absorptionChanged = true
 			}
 			if int32(id) == registry.MobEffectHealthBoost && s.clampHealthLocked() {
 				result.changed = true
@@ -399,6 +413,9 @@ func (s *Server) tickPlayerEffects(players []*session) {
 		result := player.tickEffects()
 		for _, packet := range result.packets {
 			player.tryWrite(packet)
+		}
+		if result.absorptionChanged {
+			s.syncPlayerAbsorption(player)
 		}
 		if result.damage > 0 {
 			// 毒/凋零在原版属于魔法/凋零伤害；这里使用对应伤害类型，

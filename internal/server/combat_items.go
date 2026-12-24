@@ -454,26 +454,19 @@ func (s *Server) firePlayerCrossbow(player *session, slot int) {
 
 	if projectileName == "minecraft:firework_rocket" {
 		rocket, _ := projectile.Fireworks()
-		life := 10 * (int(rocket.Flight) + 1)
+		life := 10*(int(rocket.Flight)+1) + s.nextInt(6) + s.nextInt(7)
 		x, y, z, _, _ := player.playerPosition()
 		yaw, pitch := player.useDirection()
 		yawRad := float64(yaw) * math.Pi / 180
 		pitchRad := float64(pitch) * math.Pi / 180
-		spawned := s.spawnProjectile(player.dimensionID(), x, y+player.eyeHeight()-0.1, z,
+		spawned := s.spawnFireworkProjectile(player.dimensionID(), x, y+player.eyeHeight()-0.1, z,
 			-math.Cos(pitchRad)*math.Sin(yawRad)*crossbowArrowSpeed,
 			-math.Sin(pitchRad)*crossbowArrowSpeed,
 			math.Cos(pitchRad)*math.Cos(yawRad)*crossbowArrowSpeed,
-			0, player.entityID, 0, false, 0,
-			s.fireworkRocketTypeID, s.fireworkRocketItemID, "a firework rocket")
+			player.entityID, projectile, life, rocket.Explosions)
 		if spawned == nil {
 			return
 		}
-		s.entityMu.Lock()
-		spawned.Firework = true
-		spawned.FireworkLife = life
-		spawned.FireworkExplosions = rocket.Explosions
-		spawned.NoDrop = true
-		s.entityMu.Unlock()
 		s.completeCrossbowShot(player, slot, crossbow, shotCrossbow, x, y, z, creative)
 		return
 	}

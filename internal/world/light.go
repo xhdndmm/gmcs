@@ -310,6 +310,13 @@ func (c *Chunk) setLight(sky bool, x, y, z int, value uint8) bool {
 	return true
 }
 
+// HasPendingLight 报告区块是否仍有尚未编码发送的光照 section。
+func (c *Chunk) HasPendingLight() bool {
+	c.lightMu.RLock()
+	defer c.lightMu.RUnlock()
+	return c.light != nil && (len(c.light.dirtySky) > 0 || len(c.light.dirtyBlock) > 0)
+}
+
 // takeLightDirty 取出待发送的光照 section 集合并清空。返回按 section 排序。
 func (c *Chunk) takeLightDirty() (sky, block []int) {
 	c.lightMu.Lock()
@@ -459,8 +466,12 @@ type lightUpdater struct {
 	w       *World
 	current ChunkPos
 	chunk   *Chunk
-	queue   []lightCellWorld
-	touched map[*Chunk]struct{}
+	// removeStack 是待清除的旧光照单元（LIFO）；queue 是待传播的
+	// 新光照单元（FIFO，queueHead 为下一个未处理位置）。
+	removeStack []lightCellWorld
+	queue       []lightCellWorld
+	queueHead   int
+	touched     map[*Chunk]struct{}
 }
 
 type lightCellWorld struct {
@@ -469,16 +480,24 @@ type lightCellWorld struct {
 	sky     bool
 }
 
-func (w *World) updateLight(x, y, z int, oldState, newState uint16) {
+// queuedLightUpdate 是一次待结算的方块光照属性变化（延迟模式）。
+type queuedLightUpdate struct {
+	x, y, z            int
+	oldState, newState uint16
+}
+
+// prepareLightUpdate 为一次方块变化构造增量 updater；没有光照影响或所在
+// 区块未加载时返回 nil。updater 尚未执行任何 BFS，由 step 按预算推进。
+func (w *World) prepareLightUpdate(x, y, z int, oldState, newState uint16) *lightUpdater {
 	if oldState == newState {
-		return
+		return nil
 	}
 	oldProps := lightPropertyOf(oldState)
 	newProps := lightPropertyOf(newState)
 	if oldProps.opacity == newProps.opacity && oldProps.emission == newProps.emission {
 		// 红石/门/活板门等状态变化通常不改变遮光与发光属性；没有
 		// 光照影响时不能进入 BFS（否则高频红石更新会产生大量无谓工作）。
-		return
+		return nil
 	}
 	opacityChanged := oldProps.opacity != newProps.opacity
 	emissionChanged := oldProps.emission != newProps.emission
@@ -487,7 +506,7 @@ func (w *World) updateLight(x, y, z int, oldState, newState uint16) {
 	chunk := w.chunks[pos]
 	w.mu.RUnlock()
 	if chunk == nil {
-		return
+		return nil
 	}
 	chunk.EnsureLight()
 
@@ -506,27 +525,126 @@ func (w *World) updateLight(x, y, z int, oldState, newState uint16) {
 		}
 		oldLevel := chunk.lightAt(sky, floorMod(x, SectionSize), y, floorMod(z, SectionSize))
 		if oldLevel > 0 {
-			updater.remove(x, y, z, oldLevel, sky)
+			// 移除 BFS 延后到 step 中执行，避免单次方块变化在 Tick 内
+			// 同步扫完整片受影响的区域。
+			updater.removeStack = append(updater.removeStack,
+				lightCellWorld{x: x, y: y, z: z, level: oldLevel, sky: sky})
 		}
 		if !sky {
 			if emission := newProps.emission; emission > 0 {
 				updater.seed(x, y, z, emission, false)
 			}
 		}
-		// 移除 BFS 已经把边界重新入队；这里再播种六个邻居，覆盖“方块
-		// 变得更透明后邻居光进入本格”的情况。
-		for _, direction := range lightDirections {
-			nx, ny, nz := x+direction[0], y+direction[1], z+direction[2]
-			if level := updater.lightAt(nx, ny, nz, sky); level > 0 {
-				updater.seed(nx, ny, nz, level, sky)
+		if oldLevel == 0 {
+			// 没有移除 BFS 时直接播种六个邻居，覆盖方块变得更透明后
+			// 邻居光进入本格的情况。有移除时边界会在 removeCell 中播种。
+			for _, direction := range lightDirections {
+				nx, ny, nz := x+direction[0], y+direction[1], z+direction[2]
+				if level := updater.lightAt(nx, ny, nz, sky); level > 0 {
+					updater.seed(nx, ny, nz, level, sky)
+				}
 			}
 		}
 	}
-	updater.flush()
+	return updater
+}
+
+func (w *World) finalizeLightUpdate(updater *lightUpdater) {
 	for touched := range updater.touched {
 		touched.touchLightRevision()
 		touched.markLightSettled()
 	}
+}
+
+func (w *World) updateLight(x, y, z int, oldState, newState uint16) {
+	updater := w.prepareLightUpdate(x, y, z, oldState, newState)
+	if updater == nil {
+		return
+	}
+	for !updater.step(1 << 30) {
+	}
+	w.finalizeLightUpdate(updater)
+}
+
+// ProcessLightUpdates 按预算推进延迟光照队列，返回本批完成光照变更的区块。
+// 每次最多处理约 budget 个 BFS 单元格（方块更新与传播格均计数）；剩余工作
+// 保留到下一次调用，避免爆炸/填充等大范围修改在单 tick 内阻塞。
+func (w *World) ProcessLightUpdates(budget int) []ChunkPos {
+	if budget <= 0 {
+		return nil
+	}
+	var finished []ChunkPos
+	for budget > 0 {
+		w.lightQueueMu.Lock()
+		if w.activeLight == nil {
+			if w.lightQueueHead >= len(w.lightQueue) {
+				w.lightQueue = w.lightQueue[:0]
+				w.lightQueueHead = 0
+				w.lightQueueMu.Unlock()
+				break
+			}
+			event := w.lightQueue[w.lightQueueHead]
+			w.lightQueueHead++
+			if w.lightQueueHead >= 64 && w.lightQueueHead*2 >= len(w.lightQueue) {
+				w.lightQueue = append(w.lightQueue[:0], w.lightQueue[w.lightQueueHead:]...)
+				w.lightQueueHead = 0
+			}
+			updater := w.prepareLightUpdate(event.x, event.y, event.z, event.oldState, event.newState)
+			if updater == nil {
+				w.lightQueueMu.Unlock()
+				continue
+			}
+			w.activeLight = updater
+		}
+		updater := w.activeLight
+		w.lightQueueMu.Unlock()
+
+		used := updater.stepBudget(budget)
+		budget -= used
+		if used == 0 {
+			// 未消耗预算却未完成只可能是空队列（不应发生），防御性退出。
+			w.lightQueueMu.Lock()
+			w.activeLight = nil
+			w.lightQueueMu.Unlock()
+			continue
+		}
+		w.lightQueueMu.Lock()
+		if updater.done() {
+			w.activeLight = nil
+			if w.dirtyLightChunk == nil {
+				w.dirtyLightChunk = make(map[ChunkPos]struct{})
+			}
+			for touched := range updater.touched {
+				pos := ChunkPos{X: touched.X, Z: touched.Z}
+				w.dirtyLightChunk[pos] = struct{}{}
+			}
+			w.lightQueueMu.Unlock()
+			w.finalizeLightUpdate(updater)
+			continue
+		}
+		w.lightQueueMu.Unlock()
+	}
+	w.lightQueueMu.Lock()
+	for pos := range w.dirtyLightChunk {
+		finished = append(finished, pos)
+		delete(w.dirtyLightChunk, pos)
+	}
+	w.lightQueueMu.Unlock()
+	return finished
+}
+
+// PendingLightUpdates 返回延迟光照队列中尚未完成的方块变化数（诊断/测试）。
+func (w *World) PendingLightUpdates() int {
+	w.lightQueueMu.Lock()
+	defer w.lightQueueMu.Unlock()
+	pending := len(w.lightQueue) - w.lightQueueHead
+	if w.activeLight != nil && !w.activeLight.done() {
+		pending++
+	}
+	if pending < 0 {
+		pending = 0
+	}
+	return pending
 }
 
 func (u *lightUpdater) chunkAt(x, z int) *Chunk {
@@ -583,61 +701,109 @@ func (u *lightUpdater) seed(x, y, z int, level uint8, sky bool) {
 	u.queue = append(u.queue, lightCellWorld{x: x, y: y, z: z, level: level, sky: sky})
 }
 
-func (u *lightUpdater) remove(x, y, z int, level uint8, sky bool) {
-	stack := []lightCellWorld{{x: x, y: y, z: z, level: level, sky: sky}}
-	for len(stack) > 0 {
-		cell := stack[len(stack)-1]
-		stack = stack[:len(stack)-1]
-		if u.lightAt(cell.x, cell.y, cell.z, sky) == 0 {
+// removeCell 处理一个待清除的旧光照单元，并把相邻的移除/边界重播种
+// 单元压入对应队列。每个调用消耗 1 个预算单位。
+func (u *lightUpdater) removeCell(cell lightCellWorld) {
+	sky := cell.sky
+	if u.lightAt(cell.x, cell.y, cell.z, sky) == 0 {
+		return
+	}
+	u.setLight(cell.x, cell.y, cell.z, 0, sky)
+	for _, direction := range lightDirections {
+		nx, ny, nz := cell.x+direction[0], cell.y+direction[1], cell.z+direction[2]
+		if ny < WorldMinY || ny >= WorldMinY+WorldHeight {
 			continue
 		}
-		u.setLight(cell.x, cell.y, cell.z, 0, sky)
-		for _, direction := range lightDirections {
-			nx, ny, nz := cell.x+direction[0], cell.y+direction[1], cell.z+direction[2]
-			if ny < WorldMinY || ny >= WorldMinY+WorldHeight {
-				continue
-			}
-			neighbor := u.lightAt(nx, ny, nz, sky)
-			if neighbor == 0 {
-				continue
-			}
-			opacity := lightPropertyOf(u.blockAt(nx, ny, nz)).opacity
-			remove := neighbor < cell.level
-			if sky && direction[1] < 0 && opacity == 0 && neighbor == cell.level {
-				// 天空光向下穿过透明方块时不衰减，移除时必须继续清空
-				// 下方同值的光，否则放置屋顶后地下仍保持全亮。
-				remove = true
-			}
-			if remove {
-				stack = append(stack, lightCellWorld{x: nx, y: ny, z: nz, level: neighbor, sky: sky})
-			} else {
-				u.seed(nx, ny, nz, neighbor, sky)
-			}
+		neighbor := u.lightAt(nx, ny, nz, sky)
+		if neighbor == 0 {
+			continue
+		}
+		opacity := lightPropertyOf(u.blockAt(nx, ny, nz)).opacity
+		remove := neighbor < cell.level
+		if sky && direction[1] < 0 && opacity == 0 && neighbor == cell.level {
+			// 天空光向下穿过透明方块时不衰减，移除时必须继续清空
+			// 下方同值的光，否则放置屋顶后地下仍保持全亮。
+			remove = true
+		}
+		if remove {
+			u.removeStack = append(u.removeStack, lightCellWorld{x: nx, y: ny, z: nz, level: neighbor, sky: sky})
+		} else {
+			u.seed(nx, ny, nz, neighbor, sky)
 		}
 	}
 }
 
-func (u *lightUpdater) flush() {
-	for head := 0; head < len(u.queue); head++ {
-		cell := u.queue[head]
-		for _, direction := range lightDirections {
-			nx, ny, nz := cell.x+direction[0], cell.y+direction[1], cell.z+direction[2]
-			if ny < WorldMinY || ny >= WorldMinY+WorldHeight {
-				continue
-			}
-			opacity := lightPropertyOf(u.blockAt(nx, ny, nz)).opacity
-			cost := lightCost(cell.sky, direction[1], opacity)
-			if cell.level <= cost {
-				continue
-			}
-			next := cell.level - cost
-			if next <= u.lightAt(nx, ny, nz, cell.sky) {
-				continue
-			}
-			if !u.setLight(nx, ny, nz, next, cell.sky) {
-				continue
-			}
-			u.queue = append(u.queue, lightCellWorld{x: nx, y: ny, z: nz, level: next, sky: cell.sky})
+// propagateCell 处理一个待传播的新光照单元。
+func (u *lightUpdater) propagateCell(cell lightCellWorld) {
+	for _, direction := range lightDirections {
+		nx, ny, nz := cell.x+direction[0], cell.y+direction[1], cell.z+direction[2]
+		if ny < WorldMinY || ny >= WorldMinY+WorldHeight {
+			continue
+		}
+		opacity := lightPropertyOf(u.blockAt(nx, ny, nz)).opacity
+		cost := lightCost(cell.sky, direction[1], opacity)
+		if cell.level <= cost {
+			continue
+		}
+		next := cell.level - cost
+		if next <= u.lightAt(nx, ny, nz, cell.sky) {
+			continue
+		}
+		if !u.setLight(nx, ny, nz, next, cell.sky) {
+			continue
+		}
+		u.queue = append(u.queue, lightCellWorld{x: nx, y: ny, z: nz, level: next, sky: cell.sky})
+	}
+}
+
+// done 报告移除栈与传播队列是否都已清空。
+func (u *lightUpdater) done() bool {
+	return len(u.removeStack) == 0 && u.queueHead >= len(u.queue)
+}
+
+// stepBudget 在预算内推进 BFS，最多处理 budget 个单元，返回实际消耗量。
+// 完成后同时回收切片引用，避免长生命周期 updater 持有大量单元。
+func (u *lightUpdater) stepBudget(budget int) int {
+	used := 0
+	for used < budget {
+		if len(u.removeStack) > 0 {
+			last := len(u.removeStack) - 1
+			cell := u.removeStack[last]
+			u.removeStack = u.removeStack[:last]
+			u.removeCell(cell)
+			used++
+			continue
+		}
+		if u.queueHead >= len(u.queue) {
+			u.queue = u.queue[:0]
+			u.queueHead = 0
+			break
+		}
+		cell := u.queue[u.queueHead]
+		u.queueHead++
+		if u.queueHead >= 64 && u.queueHead*2 >= len(u.queue) {
+			u.queue = append(u.queue[:0], u.queue[u.queueHead:]...)
+			u.queueHead = 0
+		}
+		u.propagateCell(cell)
+		used++
+	}
+	if u.done() {
+		u.removeStack = nil
+		u.queue = nil
+		u.queueHead = 0
+	}
+	return used
+}
+
+// step 以给定预算推进并在完成时返回 true（保留旧同步调用语义）。
+func (u *lightUpdater) step(budget int) bool {
+	for {
+		if u.stepBudget(budget) == 0 {
+			return u.done()
+		}
+		if u.done() {
+			return true
 		}
 	}
 }
@@ -807,7 +973,8 @@ func (w *World) seedChunkBoundaryLight(chunk *Chunk) {
 			}
 		}
 	}
-	updater.flush()
+	for !updater.step(1 << 30) {
+	}
 	for touched := range updater.touched {
 		touched.touchLightRevision()
 		touched.markLightSettled()

@@ -56,6 +56,40 @@ func TestCommandSuggestionsMultiArgument(t *testing.T) {
 	}
 }
 
+// TestCommandSuggestionsExtended 验证 loot/advancement/recipe/summon 的新候选。
+func TestCommandSuggestionsExtended(t *testing.T) {
+	instance, op := newHintTestServer(t)
+	op.server = instance
+	cases := []struct {
+		text string
+		want string
+	}{
+		{"/loot ", "insert"},
+		{"/loot ", "replace"},
+		{"/loot replace ", "entity"},
+		{"/advancement ", "grant"},
+		{"/advancement grant ", "Alice"},
+		{"/recipe ", "take"},
+		{"/summon ", "item_frame"},
+		{"/summon ", "end_crystal"},
+		{"/summon ", "tnt"},
+		{"/summon ", "oak_boat"},
+	}
+	for _, c := range cases {
+		matches, _, _ := instance.commandSuggestions(op, c.text)
+		found := false
+		for _, match := range matches {
+			if match == c.want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("%q suggestions = %v, want contains %q", c.text, matches, c.want)
+		}
+	}
+}
+
 // TestHelpCommandHint 验证 /help <command> 返回用法，未知命令给出近似提示。
 func TestHelpCommandHint(t *testing.T) {
 	instance, op := newHintTestServer(t)
@@ -89,6 +123,63 @@ func TestServerCommandTree(t *testing.T) {
 	}
 	if packet := protocol.EncodeDeclareCommands(defs); len(packet) < 16 {
 		t.Fatalf("Declare Commands 包长度 = %d", len(packet))
+	}
+}
+
+// TestServerCommandTreeExtended 验证新增子命令树与多层参数覆盖。
+func TestServerCommandTreeExtended(t *testing.T) {
+	instance, op := newHintTestServer(t)
+	defs := instance.serverCommands(op)
+	byName := make(map[string]*protocol.CommandDef, len(defs))
+	for i := range defs {
+		byName[defs[i].Name] = &defs[i]
+	}
+	hasChild := func(arg protocol.CommandArg, name string) bool {
+		for _, child := range arg.Children {
+			if child.Name == name {
+				return true
+			}
+		}
+		return false
+	}
+	for _, name := range []string{"loot", "function", "advancement", "recipe", "spawnpoint", "setworldspawn", "difficulty", "tellraw", "say"} {
+		def := byName[name]
+		if def == nil || len(def.Args) == 0 {
+			t.Fatalf("command %q missing structured args: %+v", name, def)
+		}
+	}
+	loot := byName["loot"]
+	for _, sub := range []string{"give", "spawn", "insert", "replace"} {
+		found := false
+		for _, arg := range loot.Args {
+			if arg.Name == sub {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("loot tree missing %q: %+v", sub, loot.Args)
+		}
+	}
+	execute := byName["execute"]
+	for _, sub := range []string{"as", "at", "positioned", "rotated", "align", "anchored", "facing", "in", "if", "unless", "store", "run"} {
+		found := false
+		for _, arg := range execute.Args {
+			if arg.Name == sub {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("execute tree missing %q", sub)
+		}
+	}
+	var store protocol.CommandArg
+	for _, arg := range execute.Args {
+		if arg.Name == "store" {
+			store = arg
+		}
+	}
+	if !hasChild(store, "result") || !hasChild(store, "success") {
+		t.Fatalf("execute store tree = %+v", store)
 	}
 }
 

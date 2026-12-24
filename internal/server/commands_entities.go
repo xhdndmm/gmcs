@@ -30,6 +30,7 @@ const (
 	commandEntityVehicle
 	commandEntityTNT
 	commandEntityFrame
+	commandEntityPainting
 	commandEntityDragon
 	commandEntityCrystal
 	commandEntityDisplay
@@ -59,17 +60,18 @@ type commandEntity struct {
 	displayKind      displayKind
 	displayKindKnown bool
 
-	player  *session
-	mob     *mob
-	item    *itemEntity
-	arrow   *arrowEntity
-	xpOrb   *xpOrb
-	vehicle *vehicle
-	tnt     *primedTnt
-	frame   *frameEntity
-	dragon  *dragonEntity
-	crystal *endCrystal
-	display *displayEntity
+	player   *session
+	mob      *mob
+	item     *itemEntity
+	arrow    *arrowEntity
+	xpOrb    *xpOrb
+	vehicle  *vehicle
+	tnt      *primedTnt
+	frame    *frameEntity
+	painting *paintingEntity
+	dragon   *dragonEntity
+	crystal  *endCrystal
+	display  *displayEntity
 	// nbtDepth 限制 Passengers 递归深度。
 	nbtDepth int
 }
@@ -721,6 +723,17 @@ func (s *Server) snapshotCommandEntities() []commandEntity {
 		}
 		out = append(out, snapshotCommandEntity(s, entity))
 	}
+	for _, painting := range s.paintings {
+		if painting == nil {
+			continue
+		}
+		entity := commandEntity{
+			kind: commandEntityPainting, id: painting.ID, uuid: painting.UUID,
+			name: "minecraft:painting", typeName: "minecraft:painting",
+			dim: painting.Dim, x: painting.X, y: painting.Y, z: painting.Z, painting: painting,
+		}
+		out = append(out, snapshotCommandEntity(s, entity))
+	}
 	if s.dragon != nil && !s.dragon.Dead {
 		d := s.dragon
 		entity := commandEntity{
@@ -903,6 +916,7 @@ func (s *Server) killCommandEntity(entity commandEntity) bool {
 		}
 		itemID, dim, x, y, z := f.ItemID, f.Dim, f.X, f.Y, f.Z
 		delete(s.frames, entity.id)
+		s.detachAttachedPassengersLocked(entity.id)
 		s.entityMu.Unlock()
 		s.broadcastToNearby(dim, protocol.EncodeRemoveEntities([]int32{entity.id}), x, z, s.playerSnapshot())
 		if itemID != 0 {
@@ -912,6 +926,18 @@ func (s *Server) killCommandEntity(entity commandEntity) bool {
 				}
 			}
 		}
+		return true
+	case commandEntityPainting:
+		s.entityMu.Lock()
+		p := s.paintings[entity.id]
+		if p == nil || p != entity.painting {
+			s.entityMu.Unlock()
+			return false
+		}
+		delete(s.paintings, entity.id)
+		s.detachAttachedPassengersLocked(entity.id)
+		s.entityMu.Unlock()
+		s.finishPaintingRemoval(p, nil)
 		return true
 	case commandEntityDragon:
 		s.entityMu.Lock()
@@ -951,6 +977,7 @@ func (s *Server) killCommandEntity(entity commandEntity) bool {
 			return false
 		}
 		delete(s.displays, entity.id)
+		s.detachAttachedPassengersLocked(entity.id)
 		dim, x, z := display.Dim, display.X, display.Z
 		s.entityMu.Unlock()
 		s.broadcastToNearby(dim, protocol.EncodeRemoveEntities([]int32{entity.id}),
@@ -1091,6 +1118,17 @@ func (s *Server) teleportCommandEntity(entity commandEntity, dim world.Dimension
 		}
 		f.Dim = dim
 		f.X, f.Y, f.Z = x, y, z
+		s.entityMu.Unlock()
+		return finish(protocol.EncodeEntityPositionSync(entity.id, x, y, z, 0, 0, 0, 0, 0, true))
+	case commandEntityPainting:
+		s.entityMu.Lock()
+		p := s.paintings[entity.id]
+		if p == nil || p != entity.painting {
+			s.entityMu.Unlock()
+			return fmt.Errorf("实体已不存在")
+		}
+		p.Dim = dim
+		p.X, p.Y, p.Z = x, y, z
 		s.entityMu.Unlock()
 		return finish(protocol.EncodeEntityPositionSync(entity.id, x, y, z, 0, 0, 0, 0, 0, true))
 	case commandEntityDisplay:

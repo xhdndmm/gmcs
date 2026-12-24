@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"gmcs/internal/config"
+	"gmcs/internal/registry"
 )
 
 // newAttributeCommandTestServer 构造轻量离线服务器：管理员在线且已完成
@@ -71,6 +72,28 @@ func TestAttributeCommandGet(t *testing.T) {
 	}
 	if output := runAttributeCommand(t, instance, admin, buffer, "/attribute @s movement_speed bogus"); !strings.Contains(output, "用法") {
 		t.Fatalf("未知动作输出 = %q", output)
+	}
+}
+
+// TestAttributeCommandLuckGenericAttribute 验证 generic.luck 属性可通过
+// /attribute 设置/查询，映射到协议注册表 ID 17，并参与钓鱼幸运计算。
+func TestAttributeCommandLuckGenericAttribute(t *testing.T) {
+	instance, admin, buffer := newAttributeCommandTestServer(t)
+	if id, ok := attributeProtocolID(attrLuck); !ok || id != 17 {
+		t.Fatalf("luck protocol id = %d ok=%v, want 17", id, ok)
+	}
+	if output := runAttributeCommand(t, instance, admin, buffer, "/attribute Admin luck base set 0.5"); !strings.Contains(output, "0.5") {
+		t.Fatalf("luck base set output = %q", output)
+	}
+	if output := runAttributeCommand(t, instance, admin, buffer, "/attribute Admin minecraft:luck get"); !strings.Contains(output, "0.5") {
+		t.Fatalf("luck get output = %q", output)
+	}
+	if got := admin.fishingLuckBonus(); got != 0.5 {
+		t.Fatalf("fishingLuckBonus = %v, want 0.5", got)
+	}
+	admin.applyEffect(registry.MobEffectLuck, 200, 0, false)
+	if got := admin.fishingLuckBonus(); math.Abs(got-1.5) > 1e-9 {
+		t.Fatalf("fishingLuckBonus with Luck I = %v, want 1.5", got)
 	}
 }
 

@@ -37,6 +37,17 @@ type GeneratedBlockEntity struct {
 	// 告示牌文本（front_text/back_text 的 messages，已去掉 JSON 引号）。
 	FrontText [4]string
 	BackText  [4]string
+	// 告示牌过滤后文本（front_text/back_text 的 filtered_messages；缺失时为零值）。
+	SignFrontFiltered [4]string
+	SignBackFiltered  [4]string
+	// 告示牌样式：颜色 0–15（white…black）、荧光文本与蜡封。
+	// HasSignStyle 表示模板 NBT 显式提供了 color/has_glowing_text/is_waxed。
+	HasSignStyle     bool
+	SignFrontColor   uint8
+	SignFrontGlowing bool
+	SignBackColor    uint8
+	SignBackGlowing  bool
+	SignWaxed        bool
 	// 命令方块模板携带的命令（Command 字段）。
 	Command string
 	// Bees 是蜂箱/蜂巢内的蜜蜂（BeehiveDecorator 生成）。
@@ -119,20 +130,79 @@ func generatedBlockEntityFromNBT(name string, data nbtCompound) (GeneratedBlockE
 		name == "minecraft:sign" || name == "minecraft:hanging_sign" {
 		entity.FrontText = signMessages(data, "front_text")
 		entity.BackText = signMessages(data, "back_text")
+		entity.SignFrontFiltered = signMessagesField(data, "front_text", "filtered_messages")
+		entity.SignBackFiltered = signMessagesField(data, "back_text", "filtered_messages")
+		frontColor, frontGlowing, frontHasColor, frontHasGlow := signTextStyle(data, "front_text")
+		backColor, backGlowing, backHasColor, backHasGlow := signTextStyle(data, "back_text")
+		waxed, hasWaxed := nbtByteBool(data["is_waxed"])
+		entity.HasSignStyle = frontHasColor || frontHasGlow || backHasColor || backHasGlow || hasWaxed
+		entity.SignFrontColor = frontColor
+		entity.SignFrontGlowing = frontGlowing
+		entity.SignBackColor = backColor
+		entity.SignBackGlowing = backGlowing
+		entity.SignWaxed = waxed
 	}
 	entity.Data = data
 	return entity, true
 }
 
+var signColorNames = [16]string{
+	"white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray",
+	"light_gray", "cyan", "purple", "blue", "brown", "green", "red", "black",
+}
+
+func nbtByteBool(value any) (bool, bool) {
+	switch v := value.(type) {
+	case int8:
+		return v != 0, true
+	case uint8:
+		return v != 0, true
+	case bool:
+		return v, true
+	default:
+		return false, false
+	}
+}
+
+// signTextStyle 读取告示牌一侧的 color 与 has_glowing_text。缺省颜色为黑色
+// （原版 SignText.DEFAULT_COLOR / DyeColor.BLACK，ID 15）。
+func signTextStyle(data nbtCompound, side string) (color uint8, glowing, hasColor, hasGlow bool) {
+	color = 15
+	text, ok := nbtCompoundValue(data[side])
+	if !ok {
+		return color, false, false, false
+	}
+	if raw, ok := nbtStringValue(text["color"]); ok {
+		hasColor = true
+		name := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(raw)), "minecraft:")
+		for id, candidate := range signColorNames {
+			if name == candidate {
+				color = uint8(id)
+				break
+			}
+		}
+	}
+	if value, ok := nbtByteBool(text["has_glowing_text"]); ok {
+		hasGlow = true
+		glowing = value
+	}
+	return color, glowing, hasColor, hasGlow
+}
+
 // signMessages 读取告示牌一侧的 4 行文本。模板 NBT 里的 messages 是文本组件：
 // 1.21 模板写 NBT compound（{text:...}），早期数据写 JSON 字符串，两种都解析。
 func signMessages(data nbtCompound, side string) [4]string {
+	return signMessagesField(data, side, "messages")
+}
+
+// signMessagesField 读取一侧文本 compound 中指定列表字段的 4 行展示文本。
+func signMessagesField(data nbtCompound, side, field string) [4]string {
 	var result [4]string
 	text, ok := nbtCompoundValue(data[side])
 	if !ok {
 		return result
 	}
-	messages, ok := text["messages"].([]any)
+	messages, ok := text[field].([]any)
 	if !ok {
 		return result
 	}

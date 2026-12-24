@@ -18,11 +18,14 @@ import (
 // frameEntity 是生成阶段产生的物品展示框。展示框是固定装饰实体，
 // 不参与生物 AI/寻路；位置、内容物、旋转与发光标记随 entities.json 持久化。
 type frameEntity struct {
-	ID        int32
-	UUID      [16]byte
-	Dim       world.Dimension
-	X, Y, Z   float64
+	ID      int32
+	UUID    [16]byte
+	Dim     world.Dimension
+	X, Y, Z float64
+	// ItemID 保留为兼容字段，始终与 Item.ItemID 同步；Item 保存完整物品
+	// 堆栈（含数量归一为 1 与数据组件），供协议元数据、/data 与持久化使用。
 	ItemID    int32
+	Item      item.Stack
 	Facing    string
 	Direction byte
 	// Glow 表示发光物品展示框；实体类型与掉落物都不同于普通展示框。
@@ -51,6 +54,40 @@ func frameDirectionByte(facing string) byte {
 	}
 }
 
+// frameItemStack 返回展示框内物品的完整堆栈；兼容只设置了 ItemID 的旧
+// 构造路径与测试，新路径优先使用 frame.Item 里的组件数据。
+func frameItemStack(frame *frameEntity) item.Stack {
+	if frame == nil {
+		return item.Empty()
+	}
+	if !frame.Item.IsEmpty() {
+		stack := frame.Item
+		if stack.Count <= 0 {
+			stack.Count = 1
+		}
+		return stack
+	}
+	if frame.ItemID != 0 {
+		return item.Stack{ItemID: frame.ItemID, Count: 1}
+	}
+	return item.Empty()
+}
+
+// setFrameItem 把物品堆栈写入展示框并同步 ItemID；展示框内容数量固定为 1。
+func setFrameItem(frame *frameEntity, stack item.Stack) {
+	if frame == nil {
+		return
+	}
+	if stack.IsEmpty() {
+		frame.Item = item.Empty()
+		frame.ItemID = 0
+		return
+	}
+	stack.Count = 1
+	frame.Item = stack
+	frame.ItemID = stack.ItemID
+}
+
 // framePackets 构造物品展示框 AddEntity、朝向、物品和旋转元数据。
 // 包序即下发序，索引分别是 8（HangingEntity 朝向）、9（ItemFrame 物品）、
 // 10（ItemFrame 旋转），与 1.21.11 的继承层次一致。
@@ -62,10 +99,7 @@ func (s *Server) framePackets(frame *frameEntity) [][]byte {
 	if frame.Glow && s.glowItemFrameTypeID != 0 {
 		entityType = s.glowItemFrameTypeID
 	}
-	itemData := item.Empty().AppendSlot(nil)
-	if frame.ItemID != 0 {
-		itemData = item.Stack{ItemID: frame.ItemID, Count: 1}.AppendSlot(nil)
-	}
+	itemData := frameItemStack(frame).AppendSlot(nil)
 	return [][]byte{
 		protocol.EncodeAddEntity(frame.ID, frame.UUID, entityType,
 			frame.X, frame.Y, frame.Z, 0, 0, 0, 0, 0),
@@ -205,12 +239,12 @@ func (s *Server) spawnGeneratedFrame(entity world.PendingEntity) {
 		X:         entity.X,
 		Y:         entity.Y,
 		Z:         entity.Z,
-		ItemID:    itemID,
 		Facing:    facing,
 		Direction: frameDirectionByte(facing),
 		Rotation:  rotation,
 		Glow:      glow,
 	}
+	setFrameItem(frame, item.Stack{ItemID: itemID, Count: 1})
 	packets := s.framePackets(frame)
 	s.entityMu.Lock()
 	if s.frames == nil {

@@ -430,6 +430,9 @@ func (s *Server) finishPaintingRemoval(p *paintingEntity, player *session) {
 	if p == nil {
 		return
 	}
+	s.entityMu.Lock()
+	s.detachAttachedPassengersLocked(p.ID)
+	s.entityMu.Unlock()
 	x, y, z := paintingCenter(p)
 	dim := p.Dim
 	s.broadcastToNearby(dim, protocol.EncodeEntityDestroy([]int32{p.ID}), x, z, s.playerSnapshot())

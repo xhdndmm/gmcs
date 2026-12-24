@@ -177,6 +177,33 @@ func (s *Server) tickFishingBobberLocked(a *arrowEntity, players []*session,
 			a.FishingBite = 0
 		} else {
 			a.FishingOnGround = false
+			// 漂浮阶段仍受水流与气泡柱推动：原版钓鱼浮标不是静止锚点。
+			w := s.worldFor(a.Dim)
+			oldX, oldY, oldZ := a.X, a.Y, a.Z
+			if w != nil {
+				if inBubble, upward := bubbleColumnAt(w, a.X, a.Y-0.1, a.Z); inBubble {
+					a.VelX, a.VelY, a.VelZ = 0, 0, 0
+					step := 0.1
+					if !upward {
+						step = -0.1
+					}
+					box := world.Box{MinX: a.X - 0.15, MinY: a.Y - 0.15, MinZ: a.Z - 0.15,
+						MaxX: a.X + 0.15, MaxY: a.Y + 0.15, MaxZ: a.Z + 0.15}
+					a.Y += w.ClipMove(box, 1, step)
+				} else {
+					box := world.Box{MinX: a.X - 0.15, MinY: a.Y - 0.15, MinZ: a.Z - 0.15,
+						MaxX: a.X + 0.15, MaxY: a.Y + 0.15, MaxZ: a.Z + 0.15}
+					fx, _, fz := s.itemWaterFlowPush(w, box, a.VelX, a.VelZ)
+					a.VelX = (a.VelX + fx) * 0.98
+					a.VelZ = (a.VelZ + fz) * 0.98
+					dx := w.ClipMove(box, 0, a.VelX)
+					a.X += dx
+					box = world.Box{MinX: a.X - 0.15, MinY: a.Y - 0.15, MinZ: a.Z - 0.15,
+						MaxX: a.X + 0.15, MaxY: a.Y + 0.15, MaxZ: a.Z + 0.15}
+					dz := w.ClipMove(box, 2, a.VelZ)
+					a.Z += dz
+				}
+			}
 			if a.FishingBite > 0 {
 				a.FishingBite--
 				if a.FishingBite == 0 {
@@ -221,6 +248,14 @@ func (s *Server) tickFishingBobberLocked(a *arrowEntity, players []*session,
 				if a.FishingWait <= 0 {
 					a.FishingApproach = fishingApproachMin + s.nextInt(fishingApproachRange)
 				}
+			}
+			if a.X != oldX || a.Y != oldY || a.Z != oldZ {
+				*moves = append(*moves, arrowMove{
+					dim: a.Dim,
+					packet: protocol.EncodeEntityPositionSync(a.ID, a.X, a.Y, a.Z,
+						a.VelX, a.VelY, a.VelZ, a.Yaw, a.Pitch, true),
+					x: a.X, z: a.Z,
+				})
 			}
 			return
 		}
@@ -273,6 +308,7 @@ func (s *Server) tickFishingBobberLocked(a *arrowEntity, players []*session,
 		a.FishingOnGround = false
 		a.VelX, a.VelY, a.VelZ = 0, 0, 0
 		a.Y = math.Floor(a.Y) + 0.8
+		// 入水后取消飞行阶段残留下落速度，后续由漂浮分支处理水流/气泡。
 		a.FishingWait = s.fishingWaitTicks(a.FishingLure)
 		if sound, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.fishing_bobber.splash"); ok {
 			*sounds = append(*sounds, fishingSound{dim: a.Dim, x: a.X, y: a.Y, z: a.Z, id: sound, volume: 1, pitch: 1})
@@ -462,8 +498,8 @@ func (s *Server) castFishingBobber(player *session, slot int, stack item.Stack) 
 	lure := enchantLevel(stack, ids.lure)
 	// 原版 FishingHook 构造时保存 lureSpeed/luck（仅海之眷顾），之后收杆
 	// 使用捕获值；玩家中途换鱼竿不会改变已抛出浮标的鱼饵/海之眷顾等级。
-	// 原版收杆时还会叠加玩家当前的 generic.luck 属性（幸运/霉运效果每级
-	// ±1），见 fishingEffectLuck。
+	// 原版收杆时还会叠加玩家当前的 generic.luck 属性与幸运/霉运效果
+	// （效果每级 ±1，属性含基础值与全部修饰符），见 fishingLuckBonus。
 	luck := enchantLevel(stack, ids.luckOfTheSea)
 	s.entityMu.Lock()
 	bobber.Fishing = true
@@ -496,7 +532,7 @@ func (s *Server) retrieveFishingBobber(player *session, id int32, slot int, stac
 	// 原版 FishingHook.retrieve 用「抛竿捕获的海之眷顾 + player.getLuck()」
 	// 构造钓鱼战利品上下文；幸运/霉运在收杆时读取，抛竿后获得的效果同样
 	// 影响本次战利品。
-	luck := bobber.FishingLuck + player.fishingEffectLuck()
+	luck := float64(bobber.FishingLuck) + player.fishingLuckBonus()
 	dim, x, y, z := bobber.Dim, bobber.X, bobber.Y, bobber.Z
 	// 钩住实体时收杆施加一次朝向玩家的拉力（原版 FishingHook.pullEntity）。
 	px, py, pz, _, _ := player.playerPosition()
@@ -541,7 +577,7 @@ func (s *Server) retrieveFishingBobber(player *session, id int32, slot int, stac
 			x, z, players)
 	}
 	if caught {
-		loot := s.rollFishingLoot(luck, fishingOpenWater(s.worldFor(dim), x, y, z))
+		loot := s.rollFishingLootLuck(luck, fishingOpenWater(s.worldFor(dim), x, y, z))
 		if !loot.IsEmpty() {
 			ox, _, oz, _, _ := player.playerPosition()
 			dx, dz := ox-x, oz-z
@@ -682,28 +718,43 @@ var fishingTreasureLoot = []fishingLootEntry{
 // LootPoolSingletonContainer.getWeight 的 max(floor(weight+quality*luck), 0)）。
 // openWater=false 时 treasure 权重为 0（原版 in_open_water 条件）。
 func fishingCategoryWeights(luck int32, openWater bool) (fish, junk, treasure int) {
-	level := int(luck)
-	fish = max(0, 85-level)
-	junk = max(0, 10-2*level)
+	return fishingCategoryWeightsFloat(float64(luck), openWater)
+}
+
+// fishingCategoryWeightsFloat 按原版 LootPoolSingletonContainer.getWeight 的
+// floor(weight + quality*luck) 计算三类权重（每项下限 0），支持非整数 luck。
+func fishingCategoryWeightsFloat(luck float64, openWater bool) (fish, junk, treasure int) {
+	fish = max(0, int(math.Floor(85-luck)))
+	junk = max(0, int(math.Floor(10-2*luck)))
 	if openWater {
-		treasure = max(0, 5+2*level)
+		treasure = max(0, int(math.Floor(5+2*luck)))
 	}
 	return fish, junk, treasure
 }
 
 // fishingEffectLuck 返回幸运/霉运效果提供的钓鱼幸运加成：幸运每级 +1，
-// 霉运每级 -1。原版 FishingHook.retrieve 读取 player.getLuck()（即
-// generic.luck 属性），gmcs 未建模该属性，直接用效果等级求和（近似：忽略
-// 命令设置的属性基础值/其他修饰符）。
+// 霉运每级 -1。与 generic.luck 属性的叠加见 fishingLuckBonus。
 func (s *session) fishingEffectLuck() int32 {
 	return s.effectLevel(registry.MobEffectLuck) - s.effectLevel(registry.MobEffectUnluck)
 }
 
-// rollFishingLoot 按总幸运值（海之眷顾 + 幸运/霉运效果）抽取钓鱼战利品。
+// fishingLuckBonus 对应原版 player.getLuck() 与幸运/霉运效果的合并：
+// generic.luck 属性的最终值（含基础值与全部修饰符）加上效果等级差。
+func (s *session) fishingLuckBonus() float64 {
+	return s.attributeValue(attrLuck) + float64(s.fishingEffectLuck())
+}
+
+// rollFishingLoot 按总幸运值（海之眷顾 + 幸运/霉运效果）抽取钓鱼战利品（整数版本，
+// 保留给既有调用方；支持浮点 generic.luck 的入口是 rollFishingLootLuck）。
 // 使用原版根表的 quality 权重；junk 皮革靴/鱼竿模拟 set_damage，
 // 宝藏弓/鱼竿/附魔书调用 enchantFishingTreasure 生成随机附魔。
 func (s *Server) rollFishingLoot(luck int32, openWater bool) item.Stack {
-	fishWeight, junkWeight, treasureWeight := fishingCategoryWeights(luck, openWater)
+	return s.rollFishingLootLuck(float64(luck), openWater)
+}
+
+// rollFishingLootLuck 使用浮点幸运值抽取钓鱼战利品（见 fishingCategoryWeightsFloat）。
+func (s *Server) rollFishingLootLuck(luck float64, openWater bool) item.Stack {
+	fishWeight, junkWeight, treasureWeight := fishingCategoryWeightsFloat(luck, openWater)
 	if fishWeight+junkWeight+treasureWeight <= 0 {
 		return item.Empty()
 	}

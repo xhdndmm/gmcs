@@ -108,6 +108,8 @@ func TestVibrationEmittingKindsUseVerifiedFrequencies(t *testing.T) {
 		{vibrationProjectileLand, vibrationFrequencyProjectile},
 		{vibrationEntityInteract, vibrationFrequencyEntityInteract},
 		{vibrationItemInteractFinish, vibrationFrequencyItemInteract},
+		{vibrationEat, vibrationFrequencyDrink},
+		{vibrationDrink, vibrationFrequencyDrink},
 	}
 	for _, tc := range cases {
 		if got := vibrationFrequency(tc.kind); got != tc.want {

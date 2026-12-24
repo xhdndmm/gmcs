@@ -163,10 +163,10 @@ const (
 	dragonCrystalHealRange = 32.0
 	dragonFireballInterval = 100
 	dragonFireballSpeed    = 0.6
-	// dragonEyeHeight 是末影龙眼睛相对实体位置（脚底）的近似高度，仅用于
-	// 客户端水晶光束目标。原版末影龙碰撞箱高 8 格，眼睛位于躯干上部；这里
-	// 取 6 格作为近似，未逐行比对 jar。
-	dragonEyeHeight = 6.0
+	// dragonEyeHeight 是末影龙眼睛相对实体位置（脚底）的高度。原版碰撞箱
+	// 高 8 格，Entity.getEyeHeight 默认取 0.85×高度，即 6.8 格；BlockPos
+	// 目标按 floor(y + eyeHeight) 定位，用于客户端水晶治疗光束。
+	dragonEyeHeight = 6.8
 	// dragonPerchHoverAboveExitPortal 是栖息时龙相对出口传送门平台的高度。
 	// 旧实现固定 y=70，默认中心岛传送门平台 y=64，因此偏移 6；地形变化时
 	// 保持同一悬停高度。
@@ -201,7 +201,9 @@ func (s *Server) tickDragon(players []*session) {
 			Brain:  dragonBrainState{Activity: dragonActivityOrbit, Clockwise: true},
 		}
 		s.dragon = dragon
-		s.spawnDragonCrystalsLocked()
+		if !s.hasAliveEndCrystalLocked() {
+			s.spawnDragonCrystalsLocked()
+		}
 		s.entityMu.Unlock()
 		return
 	}
@@ -347,14 +349,23 @@ func (s *Server) resetDragonFight() {
 		return
 	}
 	old := append([]*endCrystal(nil), s.dragonCrystals...)
+	removed := make([]*endCrystal, 0, len(old))
+	kept := make([]*endCrystal, 0, len(old))
 	for _, crystal := range old {
-		if crystal != nil {
-			crystal.Dead = true
+		if crystal == nil {
+			continue
 		}
+		if crystal.Dim != world.DimensionEnd {
+			kept = append(kept, crystal)
+			continue
+		}
+		crystal.Dead = true
+		s.detachAttachedPassengersLocked(crystal.ID)
+		removed = append(removed, crystal)
 	}
-	s.dragonCrystals = nil
+	s.dragonCrystals = kept
 	s.dragonPortalStage = 0
-	clearTargets := dragonCrystalBeamTargets(old)
+	clearTargets := dragonCrystalBeamTargets(removed)
 	s.dragon = &dragonEntity{
 		ID: s.entityIDs.Add(1), UUID: newEntityUUID(), Dim: world.DimensionEnd,
 		X: 0, Y: dragonOrbitBaseY, Z: 0, Health: dragonMaxHealth,
@@ -368,11 +379,9 @@ func (s *Server) resetDragonFight() {
 	x, y, z, id := dragon.X, dragon.Y, dragon.Z, dragon.ID
 	s.entityMu.Unlock()
 	players := s.playerSnapshot()
-	ids := make([]int32, 0, len(old))
-	for _, crystal := range old {
-		if crystal != nil {
-			ids = append(ids, crystal.ID)
-		}
+	ids := make([]int32, 0, len(removed))
+	for _, crystal := range removed {
+		ids = append(ids, crystal.ID)
 	}
 	if len(ids) > 0 {
 		s.broadcastToNearby(world.DimensionEnd, protocol.EncodeEntityDestroy(ids), x, z, players)
@@ -383,7 +392,7 @@ func (s *Server) resetDragonFight() {
 	s.broadcastToNearby(world.DimensionEnd, protocol.EncodeAddEntity(id, dragon.UUID, s.dragonTypeID, x, y, z, 0, 0, 0, dragon.Yaw, 0), x, z, players)
 	s.broadcastToNearby(world.DimensionEnd, protocol.EncodeEntityMetadataVarInt(id, protocol.EntityMetadataDragonPhaseIndex, int32(dragonPhaseHoldingPattern)), x, z, players)
 	for _, crystal := range s.dragonCrystals {
-		if crystal == nil || s.endCrystalTypeID == 0 {
+		if crystal == nil || crystal.Dim != world.DimensionEnd || s.endCrystalTypeID == 0 {
 			continue
 		}
 		s.broadcastToNearby(world.DimensionEnd, protocol.EncodeAddEntity(crystal.ID, crystal.UUID, s.endCrystalTypeID,
@@ -443,12 +452,30 @@ func (s *Server) tickDragonHealLocked(dragon *dragonEntity) {
 	}
 }
 
+// hasAliveEndCrystalLocked 报告当前是否已有存活的末地维度水晶（例如从
+// entities.json 恢复的自定义水晶）。调用方必须持有 entityMu。
+func (s *Server) hasAliveEndCrystalLocked() bool {
+	for _, crystal := range s.dragonCrystals {
+		if crystal != nil && !crystal.Dead && crystal.Dim == world.DimensionEnd {
+			return true
+		}
+	}
+	return false
+}
+
 // spawnDragonCrystalsLocked 生成 10 颗末地水晶；调用方必须持有 entityMu。
 func (s *Server) spawnDragonCrystalsLocked() []*endCrystal {
 	if s.endCrystalTypeID == 0 {
 		return nil
 	}
-	clear(s.dragonCrystals)
+	// 只替换末地维度水晶，保留玩家在其它维度放置的水晶。
+	kept := s.dragonCrystals[:0]
+	for _, crystal := range s.dragonCrystals {
+		if crystal != nil && !crystal.Dead && crystal.Dim != world.DimensionEnd {
+			kept = append(kept, crystal)
+		}
+	}
+	s.dragonCrystals = kept
 	for i := 0; i < dragonCrystalCount; i++ {
 		angle := 2 * math.Pi * float64(i) / dragonCrystalCount
 		x := math.Cos(angle) * dragonCrystalRadius
@@ -529,9 +556,12 @@ func dragonPerchAltitude(dragon *dragonEntity) float64 {
 // 方块；原版客户端从水晶向 BeamTarget 方块中心绘制光束。眼睛高度是近似值，
 // 只影响客户端渲染，不参与任何伤害判定。
 func dragonBeamTarget(x, y, z float64) [3]int {
+	// 原版 BlockPos.containing(dragon.getX(), dragon.getEyeY(), dragon.getZ())，
+	// 其中 getEyeY = getY() + getEyeHeight()。
+	eyeY := float64(float32(y) + float32(dragonEyeHeight))
 	return [3]int{
 		int(math.Floor(x)),
-		int(math.Floor(y + dragonEyeHeight)),
+		int(math.Floor(eyeY)),
 		int(math.Floor(z)),
 	}
 }
@@ -633,6 +663,7 @@ func (s *Server) destroyDragonCrystal(crystal *endCrystal) {
 		s.entityMu.Unlock()
 		return
 	}
+	s.detachAttachedPassengersLocked(crystal.ID)
 	x, y, z, id := crystal.X, crystal.Y, crystal.Z, crystal.ID
 	s.entityMu.Unlock()
 
@@ -730,6 +761,8 @@ func (s *Server) damageDragon(player *session, dragon *dragonEntity, damage floa
 	s.broadcastToNearby(world.DimensionEnd, protocol.EncodeHurtAnimation(id, 0), x, z, s.playerSnapshot())
 	s.broadcastToNearby(world.DimensionEnd, protocol.EncodeDamageEvent(id, s.playerAttackDamageTypeID, player.entityID, player.entityID, &position), x, z, s.playerSnapshot())
 	if died {
+		// 玩家击杀末影龙掉落龙头（原版 EnderDragon 战利品表）。
+		s.spawnMobLootItem(world.DimensionEnd, x, y, z, "minecraft:dragon_head", 1)
 		// 原版 Player.awardKillScore 同样按受害者实体类型记录龙击杀。
 		s.awardPlayerStat(player, scoreboardStatKilled, "minecraft:ender_dragon", 1)
 		// 立即清除水晶治疗光束；实体死亡事件、WIN_GAME、出口传送门与经验球

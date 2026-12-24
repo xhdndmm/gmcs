@@ -40,6 +40,17 @@ type Path3DLimits struct {
 	MaxFall   int
 }
 
+// Path3DCost 是可选的三维寻路代价模型。Terrain 返回进入节点的额外代价
+// （如水体/岩浆/伤害方块；<=0 表示无额外代价），Openable 报告节点是否需要
+// 先打开门/活板门/栅栏门，OpenableCost > 0 时进入该节点增加对应代价。
+// 代价只影响路线选择，不改变可通行性；与地表 PathCostFunc / OpenableCost
+// 语义保持一致。
+type Path3DCost struct {
+	Terrain      func(x, y, z int) float64
+	Openable     func(x, y, z int) bool
+	OpenableCost float64
+}
+
 // DefaultPath3DLimits 返回常用限制（768 节点、48 格、允许垂直移动）。
 func DefaultPath3DLimits() Path3DLimits {
 	return Path3DLimits{MaxNodes: 768, MaxRange: 48, AllowVertical: true, MaxStepUp: 1, MaxFall: 3}
@@ -135,16 +146,33 @@ func FindPath3D(grid Path3DGrid, from, goal PathNode, limits Path3DLimits) []Pat
 // 的复用容量中，并把 A* 的开放表/堆放入进程级 sync.Pool 复用，用于 AI
 // 每 tick 寻路热路径（避免每次寻路分配 map/堆/路径切片）。
 func FindPath3DInto(grid Path3DGrid, from, goal PathNode, limits Path3DLimits, dst []PathNode) []PathNode {
-	return findPath3DInto(path3DCheckerFunc(grid), from, goal, limits, dst)
+	return findPath3DInto(path3DCheckerFunc(grid), from, goal, limits, dst, nil)
 }
 
 // FindPath3DCheckerInto 使用 Path3DChecker 接口执行三维 A*，行为与
 // FindPath3DInto 相同但不产生闭包分配。
 func FindPath3DCheckerInto(grid Path3DChecker, from, goal PathNode, limits Path3DLimits, dst []PathNode) []PathNode {
-	return findPath3DInto(grid, from, goal, limits, dst)
+	return findPath3DInto(grid, from, goal, limits, dst, nil)
 }
 
-func findPath3DInto(grid interface{ Passable(x, y, z int) bool }, from, goal PathNode, limits Path3DLimits, dst []PathNode) []PathNode {
+// FindPath3DWithCosts 在三维网格上执行带地形/开门代价的 A*。cost 为 nil
+// 时与 FindPath3D 完全等价。
+func FindPath3DWithCosts(grid Path3DGrid, cost *Path3DCost, from, goal PathNode, limits Path3DLimits) []PathNode {
+	return FindPath3DWithCostsInto(grid, cost, from, goal, limits, nil)
+}
+
+// FindPath3DWithCostsInto 与 FindPath3DWithCosts 相同，但复用 dst 容量。
+func FindPath3DWithCostsInto(grid Path3DGrid, cost *Path3DCost, from, goal PathNode, limits Path3DLimits, dst []PathNode) []PathNode {
+	return findPath3DInto(path3DCheckerFunc(grid), from, goal, limits, dst, cost)
+}
+
+// FindPath3DCheckerWithCostsInto 使用 Path3DChecker 接口执行带代价三维 A*，
+// 不产生网格闭包分配。
+func FindPath3DCheckerWithCostsInto(grid Path3DChecker, cost *Path3DCost, from, goal PathNode, limits Path3DLimits, dst []PathNode) []PathNode {
+	return findPath3DInto(grid, from, goal, limits, dst, cost)
+}
+
+func findPath3DInto(grid interface{ Passable(x, y, z int) bool }, from, goal PathNode, limits Path3DLimits, dst []PathNode, cost *Path3DCost) []PathNode {
 	if limits.MaxNodes <= 0 {
 		limits.MaxNodes = 768
 	}
@@ -229,6 +257,16 @@ search:
 						continue
 					}
 					step := math.Sqrt(float64(dx*dx + dy*dy + dz*dz))
+					if cost != nil {
+						if cost.Terrain != nil {
+							if extra := cost.Terrain(next.X, next.Y, next.Z); extra > 0 {
+								step += extra
+							}
+						}
+						if cost.Openable != nil && cost.OpenableCost > 0 && cost.Openable(next.X, next.Y, next.Z) {
+							step += cost.OpenableCost
+						}
+					}
 					g := info.g + step
 					if existing, seen := infos[next]; seen && existing.g <= g {
 						continue

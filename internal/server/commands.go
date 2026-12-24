@@ -145,7 +145,12 @@ func (s *Server) serverCommands(player *session) []protocol.CommandDef {
 		}
 		args := commandArguments(command.Name)
 		if len(args) > 0 {
-			defs = append(defs, protocol.CommandDef{Name: command.Name, Args: args, Executable: command.Executable})
+			// 保留 commandSpec 的 ArgName/ArgParser 作为描述性元数据（编码时
+			// Args 优先），供帮助/诊断与旧测试读取。
+			defs = append(defs, protocol.CommandDef{
+				Name: command.Name, ArgName: command.ArgName, ArgParser: command.ArgParser,
+				Args: args, Executable: command.Executable,
+			})
 			continue
 		}
 		defs = append(defs, protocol.CommandDef{
@@ -1631,9 +1636,9 @@ func (s *Server) commandSuggestions(player *session, text string) (matches []str
 	}
 	argText := body[space+1:]
 	args := strings.Split(argText, " ")
-	if strings.HasSuffix(argText, " ") {
-		args = append(args, "")
-	}
+	// strings.Split 对末尾空格已保留一个空元素，不能再追加一次；否则
+	// "<cmd> <word> " 的 current 会多进一位，所有按参数下标区分的补全
+	// 分支（如 /loot replace <TAB>、/execute ...）都会错过候选。
 	current := len(args) - 1
 	prefix := strings.ToLower(args[current])
 	candidates := s.argumentSuggestions(player, commandName, args, current)
@@ -1901,7 +1906,7 @@ func (s *Server) argumentSuggestions(player *session, command string, args []str
 		}
 	case "loot":
 		if current == 0 {
-			return word("give", "spawn")
+			return word("give", "spawn", "insert", "replace")
 		}
 		switch strings.ToLower(args[0]) {
 		case "give":
@@ -1915,10 +1920,45 @@ func (s *Server) argumentSuggestions(player *session, command string, args []str
 			if current == 4 {
 				return word("loot")
 			}
+		case "insert":
+			if current == 4 {
+				return word("loot")
+			}
+		case "replace":
+			if current == 1 {
+				return word("block", "entity")
+			}
+			if current == 2 && strings.EqualFold(args[1], "entity") {
+				return targetNames()
+			}
+			if current == 6 && strings.EqualFold(args[1], "block") {
+				return word("loot")
+			}
+			if current == 5 && strings.EqualFold(args[1], "entity") {
+				return word("loot")
+			}
+		}
+	case "advancement":
+		if current == 0 {
+			return word("grant", "revoke")
+		}
+		if (current == 1 || current == 2) && len(args) > 0 &&
+			(strings.EqualFold(args[0], "grant") || strings.EqualFold(args[0], "revoke")) {
+			if current == 1 {
+				return targetNames()
+			}
+			return nil
+		}
+	case "recipe":
+		if current == 0 {
+			return word("give", "take")
+		}
+		if current == 1 {
+			return targetNames()
 		}
 	case "summon":
 		if current == 0 {
-			names := make([]string, 0, mobKindCount+5)
+			names := make([]string, 0, mobKindCount+24)
 			for i := mobKind(0); i < mobKindCount; i++ {
 				names = append(names, strings.TrimPrefix(mobKinds[i].name, "minecraft:"))
 			}
@@ -1937,6 +1977,15 @@ func (s *Server) argumentSuggestions(player *session, command string, args []str
 			if s.interactionTypeID != 0 {
 				names = append(names, "interaction")
 			}
+			names = append(names,
+				"tnt", "item", "experience_orb", "falling_block", "lightning_bolt",
+				"item_frame", "glow_item_frame", "end_crystal",
+				"arrow", "spectral_arrow", "trident", "snowball", "egg",
+				"ender_pearl", "splash_potion", "lingering_potion",
+				"experience_bottle", "eye_of_ender", "fireball",
+				"dragon_fireball", "wither_skull", "wind_charge", "breeze_wind_charge",
+				"minecart", "chest_minecart", "hopper_minecart", "furnace_minecart", "tnt_minecart",
+				"oak_boat", "oak_chest_boat")
 			return names
 		}
 	case "setblock":

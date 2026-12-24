@@ -364,6 +364,38 @@ func writeVanillaPlayerDat(worldDir string, record playerRecord) error {
 	} else {
 		delete(data, "ActiveEffects")
 	}
+	data["Absorption"] = float32(0)
+	if record.Absorption != nil {
+		data["Absorption"] = *record.Absorption
+	}
+	if len(record.Attributes) > 0 {
+		attributes := make([]any, 0, len(record.Attributes))
+		for _, attribute := range record.Attributes {
+			modifiers := make([]any, 0, len(attribute.Modifiers))
+			for _, modifier := range attribute.Modifiers {
+				operation := modifier.Operation
+				switch operation {
+				case "add":
+					operation = "add_value"
+				case "multiply_base":
+					operation = "add_multiplied_base"
+				case "multiply_total":
+					operation = "add_multiplied_total"
+				}
+				modifiers = append(modifiers, mcnbt.Compound{
+					"id":        modifier.ID,
+					"amount":    modifier.Amount,
+					"operation": operation,
+				})
+			}
+			attributes = append(attributes, mcnbt.Compound{
+				"Name":      qualifyEntityName("minecraft:" + attribute.ID),
+				"Base":      attribute.Base,
+				"Modifiers": modifiers,
+			})
+		}
+		data["Attributes"] = attributes
+	}
 	if record.Spawn != nil {
 		data["SpawnX"] = int32(record.Spawn.X)
 		data["SpawnY"] = int32(record.Spawn.Y)
@@ -461,6 +493,71 @@ func readVanillaPlayerDat(worldDir string, uuid [16]byte) (playerRecord, error) 
 	if mode, ok := nbtInt32Value(data["playerGameType"]); ok {
 		if name, ok := config.GameModeName(config.GameMode(uint8(mode))); ok {
 			record.GameMode = name
+		}
+	}
+	if absorption, ok := nbtFloat32(data["Absorption"]); ok {
+		value := absorption
+		record.Absorption = &value
+	}
+	if rawAttributes, ok := data["Attributes"].([]any); ok {
+		for _, entry := range rawAttributes {
+			attrCompound, ok := nbtCompound(entry)
+			if !ok {
+				continue
+			}
+			name, _ := nbtString(attrCompound["Name"])
+			name = strings.TrimPrefix(qualifyEntityName(name), "minecraft:")
+			base, baseOK := nbtFloat64(attrCompound["Base"])
+			if name == "" || !baseOK {
+				continue
+			}
+			attribute := storedAttribute{ID: name, Base: base}
+			if rawModifiers, ok := attrCompound["Modifiers"].([]any); ok {
+				for _, rawModifier := range rawModifiers {
+					modCompound, ok := nbtCompound(rawModifier)
+					if !ok {
+						continue
+					}
+					id, _ := nbtString(modCompound["id"])
+					if id == "" {
+						id, _ = nbtString(modCompound["ID"])
+					}
+					amount, ok := nbtFloat64(modCompound["amount"])
+					if !ok {
+						amount, _ = nbtFloat64(modCompound["Amount"])
+					}
+					operation := ""
+					if rawOp, ok := modCompound["operation"]; ok {
+						if opName, ok := nbtString(rawOp); ok {
+							operation = opName
+						} else if opInt, ok := nbtInt32Value(rawOp); ok {
+							switch opInt {
+							case 0:
+								operation = "add"
+							case 1:
+								operation = "multiply_base"
+							case 2:
+								operation = "multiply_total"
+							}
+						}
+					}
+					if id == "" || operation == "" {
+						continue
+					}
+					switch operation {
+					case "add_value":
+						operation = "add"
+					case "add_multiplied_base":
+						operation = "multiply_base"
+					case "add_multiplied_total":
+						operation = "multiply_total"
+					}
+					attribute.Modifiers = append(attribute.Modifiers, storedAttributeModifier{
+						ID: id, Amount: amount, Operation: operation,
+					})
+				}
+			}
+			record.Attributes = append(record.Attributes, attribute)
 		}
 	}
 	if air, ok := nbtInt32Value(data["Air"]); ok {

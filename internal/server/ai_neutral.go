@@ -46,6 +46,9 @@ func resolveNeutralTargets(ctx *aiContext) (*session, float64) {
 		return nil, 0
 	}
 	m, stats := ctx.m, ctx.stats
+	if m.Baby && mobBabyAvoidsCombat(m.Kind) {
+		return nil, 0
+	}
 	neutral := mobNeutralUntilProvoked(m.Kind) && !m.Angry
 	if m.Kind == mobPanda && pandaVariant(m) == pandaGeneAggressive {
 		neutral = false

@@ -19,6 +19,16 @@
 
 | 编号 | 主题 | 日期 |
 | --- | --- | --- |
+| [1.89](#189-区域效果云等待元数据与寻路支撑净空地形成本修正2026-12-24) | 区域效果云等待元数据与寻路支撑/净空/地形代价修正（2026-12-24） | 2026-12-24 |
+| [1.88](#188-末地水晶持久化告示牌-filtered_messages-全链路保留2026-12-24) | 末地水晶持久化、告示牌 filtered_messages 全链路保留（2026-12-24） | 2026-12-24 |
+| [1.87](#187-区域云采集非生物乘客持久化模板告示牌与分模式寻路代价2026-12-24) | 区域云采集、非生物乘客持久化、模板告示牌与分模式寻路代价（2026-12-24） | 2026-12-24 |
+| [1.86](#186-aec-持久化药水效果告示牌样式存档与剩余残差对拍2026-12-24) | AEC 持久化/药水效果、告示牌样式存档与剩余残差对拍（2026-12-24） | 2026-12-24 |
+| [1.85](#185-p5-实体数据补全p3-弩手劫掠兽冲撞与-3d-寻路代价接入2026-12-24) | P5 实体数据补全、P3 弩手/劫掠兽冲撞与 3D 寻路代价接入（2026-12-24） | 2026-12-24 |
+| [1.84](#184-世界生成高度查询提速2026-12-24) | 世界生成高度查询提速（2026-12-24） | 2026-12-24 |
+| [1.83](#183-实体流体盒查询性能优化2026-12-24) | 实体流体盒查询性能优化（2026-12-24） | 2026-12-24 |
+| [1.82](#182-命令树地图nbt组件校验三维寻路代价与钓鱼幸运2026-12-24) | 命令树/地图 NBT/组件校验/三维寻路代价与钓鱼幸运（2026-12-24） | 2026-12-24 |
+| [1.81](#181-p1p2p3p5-剩余边界2026-12-24) | P1/P2/P3/P5 剩余边界（2026-12-24） | 2026-12-24 |
+| [1.80](#180-协议头颅光照末影龙与-ai-残余2026-12-24) | 协议头颅/光照/末影龙与 AI 残余（2026-12-24） | 2026-12-24 |
 | [1.79](#179-功能工程残余2026-12-19) | 功能/工程残余（2026-12-19） | 2026-12-19 |
 | [1.78](#178-要塞末地传送门框架修正2026-12-13) | 要塞末地传送门框架修正（2026-12-13） | 2026-12-13 |
 | [1.77](#177-p2-ai战斗四项2026-12-13) | P2 AI/战斗四项（2026-12-13） | 2026-12-13 |
@@ -103,6 +113,296 @@
 
 > 编号 1.47 在历史批次中从未使用（空缺）；为不破坏历史引用，其余编号
 > 保持原样，未重新编号。
+
+## 1.89 区域效果云等待元数据与寻路支撑/净空/地形代价修正（2026-12-24）
+
+- **P5 区域效果云网络元数据**：`area_effect_cloud` 元数据补齐索引 9
+  `DATA_WAITING`（Boolean），Add Entity 批次按 Add Entity、半径、waiting、粒子
+  顺序下发；初始 waiting 为 `age < waitTime`，等待结束 tick 向附近玩家补发
+  false（独立云与龙息云共享推进逻辑）；持久化重载后按 age/waitTicks 恢复。
+- **P3 寻路真实支撑与空碰撞净空**：`SurfacePathGrid`/`SurfaceSwimPathGrid`
+  从列顶向下寻找碰撞形状顶面满格的支撑方块，高草/花/火把等空碰撞植物不再
+  抬高脚部；栅栏/墙等占用脚部的列不可站立。`mobPathGrid` 对基础列按
+  `mobBodyHeight` 检查身体格，`mobGround3DPassable` 允许所有空碰撞方块
+  通过（不再仅限空气/打开的门），仍拒绝水/岩浆与实体碰撞。
+- **P3 地形代价**：地表代价检查脚部格与支撑格；三维地面代价同时检查节点格
+  与支撑格 `(x,y-1,z)`，修正灵魂沙/灵魂土/岩浆块位于 y-1 时漏算 +0.5，
+  甜浆果丛/火/细雪/蜘蛛网等脚部方块仍为 +8。
+- **验证**：新增 `TestDragonBreathCloudWaitingMetadataTransition`、扩展
+  `TestDragonBreathCloudMetadataLayout`、`TestSurfacePathGridIgnoresEmptyCollisionPlants`、
+  `TestFPathEmptyCollisionPlantsHeadroomAndTerrainMalus`；
+  `go test ./internal/world`、server 寻路/龙息定向测试通过。未与真实客户端
+  对测。
+- **已知限制**：区域云粒子选项仍固定为 `minecraft:dragon_breath`，未支持
+  任意自定义粒子选项；寻路仍未实现完整原版 WalkNodeEvaluator 节点规则与
+  失败回退细节。
+
+## 1.88 末地水晶持久化、告示牌 filtered_messages 全链路保留（2026-12-24）
+
+- **P5 末地水晶持久化**：`entityFile` 新增 `end_crystals`（`crystalRecord`：
+  UUID/X/Y/Z/Passengers），`saveEntities` 跳过 `Dead` 水晶，重载后恢复
+  `dragonCrystals` 与 `entityPassengers` 子生物关系；`tickDragon` 仅在末地
+  没有存活水晶时生成默认 10 颗，避免覆盖从磁盘恢复的水晶。`resetDragonFight`
+  与 `spawnDragonCrystalsLocked` 只替换末地维度水晶、保留其它维度放置的水晶，
+  销毁与重生时调用 `detachAttachedPassengersLocked` 清理乘客。
+- **P5 告示牌 filtered_messages**：`generatedBlockEntityFromNBT` 解析
+  `front_text/back_text.filtered_messages` 并写入 `GeneratedBlockEntity`；
+  `BlockEntityFromVanilla`/`MergePlacedBlockEntity` 传递到
+  `world.BlockEntity`；区块存储升级到 v25（v24 及更早版本仍可读）保存前后各
+  4 行；客户端 Block Entity Data NBT 在存在过滤文本时写入 `filtered_messages`；
+  `/data get/modify/remove` 支持 `front_text.filtered_messages` 与
+  `back_text.filtered_messages`。玩家通过 Sign Update 重新编辑一侧时清除该侧
+  旧过滤文本，避免客户端继续显示过期内容。
+- **验证**：新增 `TestP5EndCrystalPersistenceAndPassengers`、
+  `TestP5SignFilteredMessagesPersistence` 与模板告示牌 filtered 对拍；
+  定向 server 测试（Dragon/Crystal/Sign/Data/Template）、
+  `internal/world` 存储与区块测试、`internal/world/vanilla` 结构与告示牌测试
+  通过；`gofmt`/`go vet` 结果见本次提交。未与真实正版客户端在线对测。
+- **已知限制**：末地水晶自身仍只有位置/UUID/Passengers 持久化（无 ShowBottom
+  等其它字段）；`filtered_messages` 只保存展示文本而非完整文本组件样式；
+  `ServerboundChatCommandSigned` 参数签名、剩余遗留项见 TODO.md。
+
+## 1.87 区域云采集、非生物乘客持久化、模板告示牌与分模式寻路代价（2026-12-24）
+
+- **P5 区域云玻璃瓶与边界**：`collectDragonBreath` 统一处理龙息云与独立
+  `areaEffectClouds`（龙息优先、每次只采集一个），命中后半径减少 1/4 并在
+  仍 >0 时广播半径包，否则移除。`entities.json` 加载对独立区域云增加上限与
+  有限性校验：`remaining` 1..2,400,000、`waitTicks` 0..2,400,000、
+  `reapplyTicks` 1..2,400,000、效果 `duration` 1..1,200,000、`amplifier`
+  0..255，并跳过非有限/负的半径、伤害与 `potionScale`。
+- **P5 非生物 Passengers 持久化**：`paintingRecord`、`frameRecord`、
+  `displayRecord` 写入 `passengers`，重载通过 `restoreAttachedPassengersLocked`
+  重建运行时乘客表；保存时跳过已随父实体写入的 mob；移除父实体时调用
+  `detachAttachedPassengersLocked` 清理关系。末地水晶仍无 Passengers 持久化。
+- **P5 告示牌样式与结构模板互操作**：`GeneratedBlockEntity` 与
+  `BlockEntityFromVanilla`/`MergePlacedBlockEntity` 传递颜色、发光与蜡封；
+  模板具体告示牌名（`oak_sign`、`*_wall_sign`、`*_hanging_sign`）归一化为
+  `minecraft:sign`/`minecraft:hanging_sign`；`filtered_messages` 仍不保留。
+- **P3 分模式三维寻路代价**：水生模式使用 `mobPathWaterCost3D`（水体节点
+  malus 8、不套用地形 malus）；飞行与 Allay 使用 `mobPathFlightCost3D`
+  （OPEN 0、水体 8）；地面模式保持地形 malus、甜甜浆果/灵魂沙等代价与
+  门/栅栏门可开代价。AI 矩阵复核确认女巫迅捷自饮与箭矢命中僵尸增援已有
+  定向测试；`ai_trace.golden` 与 `ai_passive_trace.golden` 均无变化。
+- **P1/P2 破坏链/网络边界测试**：新增实际 `destroyBlockByPlayer` 的精准采集+
+  时运+效率+不灭组合与纯时运对比测试；钓鱼入水 tick 的
+  Entity Position Sync → 音效 → 粒子网络顺序测试；烟花到期 Explode 包
+  （半径/破坏方块数 0、ParticleExplosion、无方块碎片）与实体移除顺序测试。
+- **Benchmark**：新增 `BenchmarkMobPath3DModes`（Windows i5-10210U，
+  `-benchtime=100ms`）：Water 588,571 ns/op、Flying 733,046 ns/op、
+  Allay 108,816 ns/op，三者均为 0 allocs/op（路径规模 16 格对角）。
+- **验证**：新增定向测试通过；`internal/world/vanilla`、`internal/world`、
+  `internal/item`、`internal/protocol` 全包测试通过；`TestMobAITrace` 与
+  `TestPassiveMobAITrace` 通过且 golden 未变化；gofmt、`go vet ./...`、
+  `go test ./... -run '^$'`、`scripts/test-groups.py --verify`（misc=0）与
+  `scripts/check_docs_links.py` 在提交前执行。
+- **未验证/已知限制**：本机未运行 Linux/CGO race（交由 CI）；完整
+  `go test ./internal/server` 全量仍受既有 `TestPlaceStructureCommand` 影响；
+  末地水晶乘客未持久化；告示牌 `filtered_messages` 未进入模板模型；
+  飞行/Allay 代价模型当前对可通行空气节点均为 0，仅保留水体/未来模式扩展点。
+
+## 1.86 AEC 持久化/药水效果、告示牌样式存档与剩余残差对拍（2026-12-24）
+
+- **P5 区域云**：`/summon area_effect_cloud` 支持 `Potion` 与 `effects` 列表
+  （id/amplifier/duration），每 `ReapplicationDelay` 对半径内玩家/生物重新施用；
+  独立云写入 `entities.json`（半径/寿命/等待/重复间隔/效果等）并重载恢复。
+  无龙息伤害（harmless），仍保留原龙息云的 HARMING 伤害路径。
+- **P5 告示牌样式持久化**：`world.BlockEntity` 新增 `HasSignStyle`、前后颜色、
+  发光与蜡封字段；区块存储版本 v24 追加样式字段；`appendSignText` 网络 NBT
+  携带 `color`/`has_glowing_text`；染料/发光墨囊/蜡封、编辑提交与 `/data`
+  修改同步写入方块实体，运行时表缺失时从方块实体样式恢复。
+- **P5 画命令选择器**：新增 `commandEntityPainting` 快照，支持
+  `/data get entity @e[type=painting]` 的 `Variant/Facing`、`/data modify`
+  `Variant/Facing`（含尺寸/占用支撑校验）、`/tp` 与 `/kill`。
+- **P5 更多实体 Passengers**：展示框/画/末地水晶/显示实体支持 `/data modify
+  entity ... Passengers set [...]`，生成子生物并广播 Set Passengers；子生物
+  每 tick 跟随父实体位置（运行时表保存，本轮未写入 entities.json）。
+- **P3 三维寻路代价接入**：水生/飞行/Allay 路径改走带
+  `mobPath3DCostForMode` 的 `planMobPath3DWithCosts`，地面模式保留地形+门
+  代价，其余模式接入地形代价回调；新增模式代价测试。
+- **AI 矩阵核对**：核对 `docs/AI.md` 矩阵，更新女巫迅捷自饮/劫掠兽冲撞/
+  掠夺者弩装填条目；`ai_trace.golden` 无变化。
+- **P1/P2 对拍测试**：补充爆炸 `power=0/1` 掉落概率边界、掉落速度与拾取延迟；
+  烟花有效爆炸计数、5 格半径边缘与 0 爆炸伤害边界；钓鱼雨天/天空遮挡等待
+  扣减测试已在上一批基础上保留。方块破坏链附魔组合与弩/发射器现有测试保留。
+- **验证**：gofmt、`go vet ./...`、item/protocol/world 全包测试、server 定向
+  回归（含 `TestMobAITrace`，golden 无变化）、`go test ./... -run '^$'`、
+  `scripts/test-groups.py --verify`（misc=0）。
+- **未验证/已知限制**：完整 server 全量与 Linux/CGO race 未运行；官方客户端
+  新字段/效果逐包 oracle 与真实客户端验证未做；展示框等非生物 Passengers
+  子生物尚未持久化；告示牌样式仅存入 gmcs 区块 v24（不写入结构模板 NBT）；
+  烟花伤害/爆炸击退仍为既有近似。
+
+## 1.85 P5 实体数据补全、P3 弩手/劫掠兽冲撞与 3D 寻路代价接入（2026-12-24）
+
+- **P5 /summon 剩余非生物实体**：新增 `painting`（Variant 校验、Facing
+  2–5/水平朝向校验、墙面支撑与空气占位校验）、`firework_rocket`（Life/
+  LifeTime 与 Fireworks 物品组件解析）、`fishing_bobber` 与
+  `area_effect_cloud`（Radius/Duration/WaitTime/ReapplicationDelay/
+  RadiusPerTick，独立实体表、跟踪/过期与无害云标记）。
+- **展示框完整物品组件**：`frameEntity` 新增完整 `item.Stack`，协议物品元数据、
+  放置/取出/旋转/破坏掉落、`/data get` Item 与 `/data modify` Item、
+  `entities.json` 持久化均保留数据组件；保留 ItemID 兼容字段并同步。
+- **P5 告示牌与蜂箱 `/data`**：告示牌 `front_text/back_text` 支持
+  `messages/color/has_glowing_text/glowing` 顶层与嵌套 get/modify/remove，
+  并与运行时样式表同步下发 Block Entity Data；蜂箱 `bees` 支持列表
+  set/append/prepend/merge/insert、按项 modify/remove 与字段读写，并接入
+  `block_entity_data` 合并。
+- **P5 边界测试**：补充 block_entity_data 类型不匹配/Items/Book/
+  RecordItem/pot_decorations/front_text/bees 合并边界；地图可选字段缺失
+  默认值；原版 playerdata 缺失字段与未知字段兼容测试；爆炸特殊方块实体
+  掉落新增书架覆盖。
+- **P3 弩手装填/后退**：掠夺者新增 25 tick 弩装填状态（`PillagerCharge`），
+  装填完成才发射，发射后进入 40 tick 装填间隔，冷却期间贴脸目标后退。
+- **P3 劫掠兽冲撞**：目标 4–16 格、视线通畅且冷却结束时进入 20 tick
+  冲撞（速度 ×1.8），冲撞中近战冷却命中并设置 80 tick 冷却，结束后回到
+  普通近战/咆哮状态机。
+- **P3 三维寻路代价接入**：`FindPath3DCheckerWithCostsInto` 接入
+  `mobPathCheck` 三维地面寻路，追加地形 malus（水/岩浆/火焰等 +8、灵魂沙/
+  岩浆块 +0.5）与门/栅栏门开门代价；新增 3D 地形/门/栅栏门代价测试。
+- **P2 补充测试**：钓鱼等待阶段雨天/遮挡天空扣减测试；多个烟花爆炸伤害
+  叠加与单爆炸比例测试。
+- **AI golden 更新**：使用
+  `UPDATE_AI_TRACE=1 go test ./internal/server -run '^TestMobAITrace$' -count=1`
+  重新生成；仅 `pillager_fight` 与 `ravager_fight` 两个场景哈希变化，其余
+  场景保持基线。原始哈希变化：`pillager_fight 71764dd64cc97399 →
+  9372ded54d836ed9`，`ravager_fight 827421e890fe139d →
+  c6d4ff4b50de251b`。
+- **验证**：gofmt、`go vet ./...`、`go test ./internal/server` 定向回归、
+  `go test ./internal/world ./internal/item ./internal/protocol -count=1`、
+  `go test ./... -run '^$'`、`scripts/test-groups.py --verify`（misc=0）。
+- **未验证**：完整 `go test ./internal/server -count=1`、Linux/CGO `-race`、
+  官方客户端 oracle 新增包/实体对拍、真实客户端视觉与逐帧 AI 对拍。
+- **已知限制**：AEC 未写入 entities.json（运行时不持久化）、未支持药水效果
+  与玻璃瓶采集；告示牌 color/glowing/waxed 仍主要保存在运行时表（未进入
+  区块存档格式）；painting 未加入命令实体选择器；展示框修改不支持旧式
+  `tag` 全量组件映射的未列组件。
+
+## 1.84 世界生成高度查询提速（2026-12-24）
+
+- CPU profile 定位到地物高度查询反复扫描顶部空气层。`chunkHeightmap`
+  复用已有 WORLD_SURFACE_WG 高度图，地表查询直接返回，其他谓词从最高
+  非空气格开始扫描。
+- 新增 `TestChunkHeightmapMatchesFullScan`，与原完整扫描逐列比较，覆盖
+  高度图类型、方块更新、空气/流体/树叶/雪、世界边界与三维度完整区块。
+  新基准 `BenchmarkChunkHeightmap` 与原文件一起归入 vanilla/terrain。
+- 同机独立进程前后各 6 组交替测试，8 核连续生成由 95.55 → 89.34 ms/区块，
+  2 核由 127.70 → 118.63 ms/区块。8 核峰值工作集中位数为
+  165.885 → 162.174 MiB，峰值私有提交为 197.100 → 193.418 MiB。
+  详细分配、波动范围与复现命令见
+  [PERFORMANCE.md §3.85](PERFORMANCE.md#385-世界生成高度查询复用现有高度图2026-12-24)。
+- [x] `gofmt`、`go vet ./...`、vanilla 与 world 全包测试、全仓测试编译。
+- [x] 测试分组校验 misc 均为 0，文档链接检查通过。
+- [ ] 本批 Linux/CGO race。
+- [ ] 真实跑图负载、Linux 运存及长期水位。
+
+## 1.83 实体流体盒查询性能优化（2026-12-24）
+
+- AI 家族与 Tick 的 CPU profile 定位到 `fluidHeightForBox` 逐格读取成本。
+  多格实体盒改用栈上缓冲按列批量读取至多 8 层及其上方一格，并复用已读取
+  状态计算流体顶面。单格盒复用原逐格查询函数。
+- 新增等价性回归，将运行时实现与原逐格算法比较，覆盖水、岩浆、含水方块、
+  流体等级、跨区块、世界高度边界、未加载区块与高盒体。
+- Windows amd64 / i5-10210U / Go 1.27.5 同机前后各 6 次测量，专项查询全部
+  为 0 B/op、0 allocs/op。完整数据、profile 与复现命令见
+  [PERFORMANCE.md §3.84](PERFORMANCE.md#384-实体流体盒查询批量读取2026-12-24)。
+- [x] `scripts/test-groups.py --verify`，server、world、vanilla misc 均为 0。
+- [x] `gofmt`、`go vet ./...`、item/protocol/world 全包测试、全仓测试编译与文档链接检查。
+- [x] `go test ./internal/server -run '(Fluid|Water|Environment|MobAITrace|NeutralMobAITrace|BrainFamilyTraceCoverage)' -count=1`。
+- [ ] 本批 Linux/CGO race、官方实体物理逐帧对拍与真实服务器负载收益。
+
+## 1.82 命令树/地图 NBT/组件校验/三维寻路代价与钓鱼幸运（2026-12-24）
+
+- **P5 命令树与补全**：`commandArguments` 补齐 `say`/`teammsg`/`me`/
+  `msg`/`tell`/`w`/`tellraw`/`spawnpoint`/`setworldspawn`/`difficulty`/
+  `loot`/`function`/`advancement`/`recipe` 的结构化参数树，并扩展 `execute`
+  的 `align`/`anchored`/`facing`/`in`/`if`/`unless`/`store` 分支；修复
+  `commandSuggestions` 对末尾空格重复追加空参数导致 `/<cmd> <word> `
+  的 current 下标偏移一位、补全候选全部错过的 bug；新增 loot/advancement/
+  recipe/summon 候选测试（`commands_hints_test.go`）。
+- **P5 `/summon` 非生物实体**：新增 `item_frame`/`glow_item_frame`（Facing/
+  Rotation/Item 解析、朝向映射与追踪广播）与 `end_crystal`（末地水晶表、
+  末地龙战重置）生成；新增回归测试。
+- **P5 组件校验与访问器**：新增 `pot_decorations` 完整负载校验（数量、
+  物品 ID、尾部字节）、`instrument` Holder 校验与 `InstrumentID`/
+  `InstrumentName` 访问器、`lodestone_tracker` 尾部校验，并接入
+  `WithRawComponents` 的 `rawComponentSafe`；新增组件往返/拒绝测试。
+- **P5 地图 NBT 扩展**：`mapState`/`maps.json`/`data/map_<id>.dat` 新增
+  `trackingPosition`、`unlimitedTracking`、`banners`（pos/Color/Name）与
+  `frames`（Pos/Rotation/EntityId）双向读写；新增往返测试。
+- **P5 方块实体容器边界**：`minecraft:shelf` 物品槽位上限补为 3；
+  `block_entity_data` 合并补上 `pot_decorations` 列表；新增回归测试。
+- **P2/P5 钓鱼幸运**：新增 `generic.luck` 属性（`luck`，协议属性 ID 17）
+  接入 `/attribute`、更新属性包与 players.json 持久化；钓鱼幸运改为浮点
+  `generic.luck + 幸运/霉运效果`，权重按原版 `floor(weight + quality*luck)`
+  计算；新增属性命令与浮点权重测试。
+- **P3 三维寻路代价模型**：新增 `Path3DCost`（Terrain/Openable/OpenableCost）
+  与 `FindPath3DWithCosts`/`FindPath3DWithCostsInto`，保持 nil 代价与原
+  `FindPath3D` 等价；新增地形绕行、开门代价绕行/唯一通路与 nil 等价测试。
+  本机 Windows amd64 / i5-10210U 基准：
+  `BenchmarkFindPath3DFlat` 14,604 ns/op（751 B/op，5 allocs/op），
+  `BenchmarkFindPath3DFlatWithCosts` 34,604 ns/op（744 B/op，5 allocs/op）；
+  带代价查询约慢 2.37×，为可选路径的额外回调成本，未做进一步优化。
+- **验证**：`gofmt`、定向 `go test ./internal/server`、`go test ./internal/item`、
+  `go test ./internal/world` 与相关基准；Windows 本地 `go test -race` 因
+  `CGO_ENABLED=0` 未运行，race 需在 Linux/CGO CI 验证。
+- **已知限制**：`item_frame` 生成仍不保存完整物品组件（只保留 ItemID），
+  未实现 painting/area_effect_cloud/firework_rocket/fishing_bobber 的
+  `/summon`；三维寻路的调用方尚未全部接入代价模型；未与原版逐帧对拍。
+
+## 1.81 P1/P2/P3/P5 剩余边界（2026-12-24）
+
+- **P1 方块/方块实体/命令数据**：玩家/生物头颅支持立式与墙面状态、朝向、
+  支撑移除掉落和方块实体清理；容器槽位掉落统一为 `spawnContainerDrop`
+  （中心抖动、随机水平速度、拾取延迟）；爆炸销毁特殊方块实体关闭观察
+  窗口并保留内容物；`/data get|modify|remove block` 支持嵌套 profile、
+  容器物品组件与讲台/营火/书架/合成器/唱片机等方块实体字段；新增
+  `minecraft:block_entity_data` 组件在放置时合并 NBT；新增
+  `internal/server/p1_residual_test.go`。
+- **P2 钓鱼/载具/烟花**：浮标漂浮阶段接入水流漂移与气泡柱升降并同步位置；
+  船在水面接入流体推动；爆炸按距离衰减伤害载具并下船清空 Set Passengers；
+  烟花按 `hasEffects()` 过滤伤害爆炸组件、保留完整组件并携带随机寿命，
+  修正贴边伤害小于 1 被跳过的问题；新增 `internal/server/p2_residual_test.go`。
+- **P3 AI/寻路**：监守者新增 EMERGING/SNIFFING/ROARING Pose 元数据，旋风人
+  新增 INHALING/LONG_JUMPING/SHOOTING Pose、长跳速度常量与风弹散布；猪灵
+  以物易物改为 120 tick 欣赏延迟并同步状态，幼年猪灵/疣猪兽不主动参战，
+  猪灵蛮兵参与疣猪兽狩猎；新增 `internal/server/p3_residual_test.go` 并更新
+  既有交易测试 tick 数（`ai_trace.golden` 保持基线不变）。
+- **P5 命令/组件/地图互操作**：`/summon` 的 `item` 解析完整物品组件，
+  `tnt`/`item`/`experience_orb`/`vehicle`/投射物支持 Pos/Rotation/Motion/
+  Age/PickupDelay/Value 等 NBT；协议 `minecraft:block_state` 组件校验解码；
+  地图数据写出原版 `data/map_<id>.dat` 并在 `maps.json` 缺失时导入原版 NBT；
+  新增 `internal/server/p5_residual_test.go`。
+- **验证**：定向 server 测试、`internal/item`、`internal/protocol`、
+  `internal/world` 及 `scripts/test-groups.py --verify`；未与真实客户端逐帧对拍。
+
+## 1.80 协议头颅光照末影龙与 AI 残余（2026-12-24）
+
+- **玩家头颅 profile**：新增 `minecraft:profile` 组件编解码（组件 ID 68）与
+  皮肤属性序列化，充能苦力怕击杀玩家掉落的玩家头携带名称/UUID/属性；
+  新增 `internal/item/profile_test.go` 与 `feature_gap_test.go`。
+- **延迟光照调度**：`World.SetBlockDeferred` / `ProcessLightUpdates` 按 BFS
+  预算分帧处理延迟方块光照变化；爆炸改用延迟路径，服务端每 tick 按预算
+  广播 dirty chunk Light Update 并执行完整区块重发兜底；新增
+  `internal/world/light_queue_test.go`。
+- **末影龙细节**：水晶光束目标改用原版 `getEyeY = y + 8×0.85`；无存活水晶
+  时盘旋目标切换到中圈节点 12..19。
+- **验证补充**：`internal/server` 新增 fishing/firework 网络同步测试与
+  explosion special drops 测试。
+- **AI 细节**：监守者加入出土/嗅探/振动调查；旋风人射击高度、长跳吸气/
+  滞空与净空检查；猪灵狩猎冷却与 8 格群体共享目标、幼年骑乘幼年疣猪兽；
+  地表寻路接入水/岩浆/火焰/甜浆果丛/细雪/蜘蛛网/灵魂沙/岩浆块地形代价。
+- **烟花伤害**：寿命结束按爆炸组件结算 5 格内衰减伤害。
+- **玩家头方块链路**：玩家头放置为方块后把 `minecraft:profile` 写入方块
+  实体，区块存储版本 v23 持久化，网络方块实体 NBT / `/data get block`
+  暴露 profile，破坏与爆炸掉落还原物品组件；新增方块实体/放置/掉落测试。
+- **爆炸特殊方块实体**：爆炸破坏装饰罐保留 `pot_decorations`，营火与合成器
+  调用专属内容物掉落，避免运行时状态丢失；新增特殊方块实体爆炸回归测试。
+- **网络级回归**：钓鱼浮标逐 tick Entity Position Sync 与入水音效、烟花
+  爆炸伤害测试已新增；载具既有 Move Vehicle/船冰面网络测试保留。
+
+验证：`go test ./internal/item ./internal/protocol ./internal/world -count=1`
+通过；server 定向测试通过；完整 server 套件在 90s 超时于既有
+`TestFetchMojangPlayerCertificateKeys` RSA 生成，未作为本轮失败。
 
 ## 1.79 功能/工程残余（2026-12-19）
 

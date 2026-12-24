@@ -197,6 +197,51 @@
   氧气、水面换气与耗尽溺水；Vindicator 支持 Johnny 命名攻击非灾厄生物。
 - f79/f80 测试通过；仍保留海豚引路、幻术师法术与 4.1/4.3 收尾残余。
 
+## 2026-12-24 分模式三维寻路代价与 AI 矩阵复核（残差批次）
+
+- 水生三维寻路使用专属 `mobPathWaterCost3D`：水体节点按原版
+  `PathType.WATER` 加 8，不叠加地面甜浆果/灵魂沙 malus；飞行与 Allay
+  使用 `mobPathFlightCost3D`：开放空气 0、水体 8，同样不叠加地面 malus；
+  三者均不带开门代价。
+- AI 矩阵复核确认：女巫目标 `distanceToSqr > 121` 自饮迅捷分支、箭矢命中
+  僵尸在困难难度触发增援队列均已有实现与定向回归测试；未新增 AI 行为变化。
+- 新增 `BenchmarkMobPath3DModes` 与 `TestP3MobPath3DCostModesIntegrated`；
+  `ai_trace.golden` 与 `ai_passive_trace.golden` 均无变化。
+
+## 2026-12-24 AI 矩阵核对与三维寻路代价全模式接入
+
+- 核对特殊 AI 矩阵：女巫迅捷自饮在 `mob_ai.go` 已实现（矩阵旧文案已更新）；
+  掠夺者与劫掠兽新增弩装填/冲撞条目；监守者/旋风人/唤魔者/凋灵/末影龙
+  等条目与现有定向测试一致。
+- 水生、飞行、Allay 三维寻路改走 `planMobPath3DWithCosts` +
+  `mobPath3DCostForMode`，地面模式带地形+门代价，其余模式接入地形代价
+  回调；新增 `TestP3MobPath3DCostModesIntegrated`。
+- `ai_trace.golden` 保持上一批基线（未变化）。
+
+## 2026-12-24 弩手/劫掠兽与 3D 寻路代价接入
+
+- 掠夺者：新增 25 tick 弩装填状态 `PillagerCharge`，装填完成后发射并进入
+  40 tick 装填间隔；冷却期间贴脸目标后退拉开距离。
+- 劫掠兽：目标 4–16 格、视线畅通且冷却结束时进入 20 tick 冲撞（速度
+  ×1.8），冲撞中命中使用普通近战冷却，结束设置 80 tick 冷却。
+- 三维地面寻路：`FindPath3DCheckerWithCostsInto` 接入 `mobPathCheck`，
+  附加地形 malus 与门/栅栏门开门代价；新增门/栅栏门 3D 代价测试。
+- `ai_trace.golden` 已用仓库命令重新生成，仅 `pillager_fight` 与
+  `ravager_fight` 变化，其余场景保持基线。
+
+## 2026-12-24 三维寻路代价模型
+
+- 新增 `Path3DCost`（`Terrain`、`Openable`、`OpenableCost`）与
+  `FindPath3DWithCosts` / `FindPath3DWithCostsInto`；`cost == nil` 与既有
+  `FindPath3D` 路径一致。代价只影响路线选择，不改变可通行性，与地表
+  `PathCostFunc` / `OpenableCost` 语义一致。
+- 当前已有水生/飞行/地面 AI 调用方尚未全部切换到带代价入口；新增测试
+  `TestFindPath3DTerrainCostDetour`、`TestFindPath3DOpenableCostDetourAndCorridor`、
+  `TestFindPath3DCostNilEquivalent` 与两个 benchmark（见
+  `TODO_ARCHIVE.md §1.82`）。
+- 本节记录的是服务端寻路代价接口扩展，不代表 Warden/Breeze/猪灵家族等
+  AI 残余已全部与原版逐帧对齐。
+
 ## 2026-12-17 Phase 4.1 接口收尾
 
 - 新增 `aiBrainSensors` 结构化环境/状态快照与 `doActivity` 执行入口；
@@ -304,11 +349,14 @@
   对应 `allay_delivery.go`、`TestAiAllay*`。
 - **女巫远程药水**：按 1.21.11 `Witch.performRangedAttack` 反编译分支选择
   缓慢/中毒/虚弱/伤害药水，饮用自饮药水期间不投掷；目标距离 >11 喝迅捷的
-  分支仍未实现。对应 `mob_ai.go`、`TestAIWitch*`。
+  分支已实现并由 `TestF21AIWitchDrinksSwiftnessAtDistantTarget` 覆盖。
+  对应 `mob_ai.go`、`TestAIWitch*`。
 - **僵尸增援/破门**：困难难度下按 `spawn_reinforcements` 属性概率（生成时
   0–0.1，呼叫后 -0.05）尝试 50 次 7–40 格落点生成增援；普通/和平不生成。
   困难+`mobGriefing` 下累计 240 tick 破坏关闭木门，每 20 tick 敲门事件、
-  进度变化发 Block Destruction，铁门不破。箭矢命中暂未接入增援队列。
+  进度变化发 Block Destruction，铁门不破。箭矢命中僵尸复用同一增援队列
+  （锁内排队、解锁后生成），由 `TestF21AIArrowTriggersZombieReinforcementOnHard`
+  覆盖普通/困难难度边界。
 - **苦力怕**：1.21.11 `Creeper.java` 未发现其它未实现的随机概率行为；
   已实现闪电充能、猫/豹猫躲避与爆炸。
 
@@ -354,17 +402,21 @@ attacker > retained > nearest，zombie/skeleton/spider/creeper/neutral 等统一
 
 仍缺：完整门/活板门交互（村民木门之外）、部分直线飞行生物（如恼鬼按
 原版穿墙、其它小型飞行生物）的完整碰撞盒、路径优先级与真实客户端验证。
+三维地面寻路已接入地形 malus/门代价；水生使用专属水体 8 malus 模型，
+飞行/Allay 使用专属空气 0/水体 8 模型（不叠加地面地形 malus），三者均
+不带开门代价。对应 `mobPath3DCostForMode` 与 `BenchmarkMobPath3DModes`。
 
 ## 特殊 AI 矩阵
 
 | 生物 | 当前实现 | 测试 |
 | --- | --- | --- |
 | 苦力怕 | 6 格内躲猫/豹猫，已点燃时不取消引信 | `TestAICreeperFleesNearbyFelineInsteadOfChasingPlayer`、`TestAICreeperKeepsFuseWithNearbyFeline` |
-| 女巫 | 自饮药水 + 远程缓慢/中毒/虚弱/伤害药水；迅捷自饮缺 | `TestWitchThrowsSplashPotion`、`TestAIWitchAttackPotion*`、`TestWitchWaterBreathingDrink` |
+| 女巫 | 自饮水肺/抗火/治疗/迅捷 + 远程缓慢/中毒/虚弱/伤害药水 | `TestWitchThrowsSplashPotion`、`TestAIWitchAttackPotion*`、`TestWitchWaterBreathingDrink` |
+| 掠夺者 | 25 tick 弩装填、40 tick 装填冷却与贴脸后退 | `TestP3PillagerCrossbowChargeAndRetreat` |
 | 监守者 | 声波/近战、愤怒累积、黑暗脉冲 | `TestWardenSonicBoom`、`TestWardenDarknessPulse` |
 | 旋风人 | 风弹、贴脸跳跃后撤 | `TestBreezeFiresWindCharge`、`TestBreezeLeapsAwayWhenClose` |
 | 唤魔者/恼鬼 | 尖牙 1.21.11 生命周期（warmup/事件4/第 -8 tick 伤害/22 tick 存活）、召唤冷却、恼鬼寿命 | `TestEvokerFangsExactLifecycle`、`TestEvokerFangsHitBox`、`TestEvokerFangs`、`TestEvokerSummonCooldown`、`TestVexLifetime` |
-| 劫掠兽 | 近战击退、近距离咆哮 | `TestRavagerType`、`TestRavagerRoar` |
+| 劫掠兽 | 近战击退、盾牌眩晕/咆哮、20 tick 冲撞 | `TestRavagerType`、`TestRavagerRoar`、`TestP3RavagerChargeStartsAndMoves` |
 | 猪灵/疣猪兽 | 金甲中立、群体仇恨、幼年避战 | `TestPiglinGroupAnger`、`TestHoglinType` |
 | 凋灵 | 阶段减伤、凋灵头颅、半血召唤、破坏方块 | `TestWitherSkull`、`TestWitherSummonsSkeletonsAtHalfHealth`、`TestWitherBreaksNearbyBlocks` |
 | 末影龙 | 环绕/俯冲/栖息、龙息、水晶治疗与光束 | `TestDragonPerchAndBreath`、`TestDragonCrystalsSpawnAndHeal` |

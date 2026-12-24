@@ -332,7 +332,7 @@ var templateBlockEntityCoverage = map[string]blockEntityCoverage{
 	"minecraft:lectern":       {parsed: true, gap: "模板 NBT 只有 id（无书页数据）"},
 	"minecraft:decorated_pot": {parsed: true, gap: "sherds 未保留，只用 LootTable"},
 	"minecraft:mob_spawner":   {parsed: true, gap: "SpawnPotentials/SpawnCount/SpawnRange/MaxNearbyEntities/RequiredPlayerRange 未保留"},
-	"minecraft:sign":          {parsed: true, gap: "color/has_glowing_text/filtered_messages 未保留"},
+	"minecraft:sign":          {parsed: true},
 	// 以下类型的模板 NBT 只有 id 或只有生成阶段用不到的字段。
 	"minecraft:bed":             {parsed: false, gap: "床的颜色在方块状态里，NBT 只有 id，无信息损失"},
 	"minecraft:bell":            {parsed: false, gap: "NBT 只有 id，无信息损失"},
@@ -578,6 +578,12 @@ func checkGeneratedBlockEntityFields(t *testing.T, observation blockEntityObserv
 		if !hasSignText(observation.data) && (entity.FrontText != [4]string{} || entity.BackText != [4]string{}) {
 			t.Fatalf("%s：NBT 没有文本却解析出 %v/%v", where, entity.FrontText, entity.BackText)
 		}
+		if got := signMessagesField(observation.data, "front_text", "filtered_messages"); got != entity.SignFrontFiltered {
+			t.Fatalf("%s：front_text.filtered_messages = %v，期望 %v", where, entity.SignFrontFiltered, got)
+		}
+		if got := signMessagesField(observation.data, "back_text", "filtered_messages"); got != entity.SignBackFiltered {
+			t.Fatalf("%s：back_text.filtered_messages = %v，期望 %v", where, entity.SignBackFiltered, got)
+		}
 	}
 }
 
@@ -694,18 +700,31 @@ func TestStructureContentCoverageSpawnerRoundTrip(t *testing.T) {
 func TestStructureContentCoverageSignRoundTrip(t *testing.T) {
 	input := nbtCompound{
 		"id": "minecraft:sign",
-		"front_text": nbtCompound{"messages": []any{
-			nbtCompound{"text": "line1"},
-			nbtCompound{"text": "line2", "extra": []any{nbtCompound{"text": "!"}}},
-			`{"text":"json line"}`,
-			"",
-		}},
-		"back_text": nbtCompound{"messages": []any{
-			nbtCompound{"text": "back"},
-			nbtCompound{"text": ""},
-			nbtCompound{"text": ""},
-			nbtCompound{"text": ""},
-		}},
+		"front_text": nbtCompound{
+			"messages": []any{
+				nbtCompound{"text": "line1"},
+				nbtCompound{"text": "line2", "extra": []any{nbtCompound{"text": "!"}}},
+				`{"text":"json line"}`,
+				"",
+			},
+			"filtered_messages": []any{
+				nbtCompound{"text": "safe1"},
+				"",
+				"",
+				"",
+			},
+			"color": "red", "has_glowing_text": int8(1),
+		},
+		"back_text": nbtCompound{
+			"messages": []any{
+				nbtCompound{"text": "back"},
+				nbtCompound{"text": ""},
+				nbtCompound{"text": ""},
+				nbtCompound{"text": ""},
+			},
+			"color": "blue",
+		},
+		"is_waxed": int8(1),
 	}
 	entity, ok := generatedBlockEntityFromNBT("minecraft:spruce_wall_sign", input)
 	if !ok {
@@ -717,6 +736,13 @@ func TestStructureContentCoverageSignRoundTrip(t *testing.T) {
 	}
 	if entity.BackText != [4]string{"back", "", "", ""} {
 		t.Fatalf("back_text = %v", entity.BackText)
+	}
+	if entity.SignFrontFiltered != ([4]string{"safe1", "", "", ""}) {
+		t.Fatalf("front_text.filtered_messages = %v", entity.SignFrontFiltered)
+	}
+	if !entity.HasSignStyle || entity.SignFrontColor != 14 || !entity.SignFrontGlowing ||
+		entity.SignBackColor != 11 || entity.SignBackGlowing || !entity.SignWaxed {
+		t.Fatalf("告示牌样式解析错误: %+v", entity)
 	}
 
 	// 真实模板：雪屋地下入口的告示牌（1.21.11 数据里 messages 是 NBT 组件）。
@@ -751,17 +777,23 @@ func TestStructureContentCoverageSignRoundTrip(t *testing.T) {
 	if real.FrontText != want {
 		t.Fatalf("igloo 告示牌 front_text = %v，期望 %v（1.21 模板 messages 是 NBT 文本组件）", real.FrontText, want)
 	}
-	// 缺口清单必须与数据一致：这些字段存在于模板但没有进入 GeneratedBlockEntity。
+	// 模板字段必须进入模型：样式与 filtered_messages 均保留。
 	frontText, ok := nbtCompoundValue(signNBT["front_text"])
 	if !ok {
 		t.Fatal("告示牌缺少 front_text")
 	}
 	for _, field := range []string{"color", "has_glowing_text", "filtered_messages"} {
 		if _, ok := frontText[field]; !ok {
-			t.Fatalf("告示牌 front_text 缺少 %q，缺口清单需要更新", field)
+			t.Fatalf("告示牌 front_text 缺少 %q", field)
 		}
 	}
-	t.Logf("告示牌缺口：color/has_glowing_text/filtered_messages 未进入 GeneratedBlockEntity")
+	if real.HasSignStyle && (real.SignFrontColor > 15 || real.SignBackColor > 15) {
+		t.Fatalf("igloo 告示牌颜色越界: %+v", real)
+	}
+	showFront := signMessagesField(signNBT, "front_text", "filtered_messages")
+	if real.SignFrontFiltered != showFront {
+		t.Fatalf("igloo 告示牌 filtered_messages = %v，期望 %v", real.SignFrontFiltered, showFront)
+	}
 }
 
 // lootSupport 记录战利品表要素的实现状态。

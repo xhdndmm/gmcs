@@ -281,6 +281,12 @@ func wallVariantItem(name string) string {
 	case name == "minecraft:redstone_wall_torch":
 		return "minecraft:redstone_torch"
 	}
+	if strings.HasSuffix(name, "_wall_head") {
+		return strings.TrimSuffix(name, "_wall_head") + "_head"
+	}
+	if strings.HasSuffix(name, "_wall_skull") {
+		return strings.TrimSuffix(name, "_wall_skull") + "_skull"
+	}
 	return ""
 }
 
@@ -695,6 +701,13 @@ func (s *Server) dropBlockItem(dim world.Dimension, state uint16, x, y, z int, h
 		}
 		if shulkerBox {
 			stack = stack.WithContainerContents(contents)
+		}
+		if name, ok := s.blockNameOf(state); ok && isPlayerHeadBlockName(name) {
+			if w := s.worldFor(dim); w != nil {
+				if entity, err := w.BlockEntityAt(x, y, z); err == nil {
+					stack = attachBlockEntityPlayerProfile(stack, entity)
+				}
+			}
 		}
 		vx := (float64(s.nextRandom()%1000)/1000 - 0.5) * 0.2
 		vz := (float64(s.nextRandom()%1000)/1000 - 0.5) * 0.2

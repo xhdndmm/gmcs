@@ -155,6 +155,16 @@ func TestF27EffectLuckUnluckFishing(t *testing.T) {
 	if fish, junk, treasure = fishingCategoryWeights(-10, true); fish != 95 || junk != 30 || treasure != 0 {
 		t.Fatalf("总幸运 -10 的权重 = %d/%d/%d, want 95/30/0", fish, junk, treasure)
 	}
+	// 浮点 generic.luck（+0.5）：每项权重按原版 floor(weight+quality*luck) 计算。
+	if fish, junk, treasure = fishingCategoryWeightsFloat(0.5, true); fish != 84 || junk != 9 || treasure != 6 {
+		t.Fatalf("总幸运 0.5 的权重 = %d/%d/%d, want 84/9/6", fish, junk, treasure)
+	}
+	lucky := newTestSession([16]byte{0xF7, 0x09}, false)
+	lucky.setAttributeBase(attrLuck, 0.5)
+	lucky.applyEffect(registry.MobEffectUnluck, 200, 1, false) // 霉运 II
+	if got := lucky.fishingLuckBonus(); got != -1.5 {
+		t.Fatalf("luck 0.5 + 霉运 II = %v, want -1.5", got)
+	}
 }
 
 // TestF27EffectSaturationRestoresFoodAndSaturation 验证饱和效果按原版

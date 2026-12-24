@@ -137,3 +137,73 @@ func BenchmarkBrainMobAITick(b *testing.B) {
 		b.Fatalf("剩余生物 %d，期望 128", remaining)
 	}
 }
+
+// BenchmarkMobPath3DModes 测量水生/飞行/Allay 三维 A* 与各自专属代价模型
+// 的规划开销（复用 Path3DChecker 与 dst 切片）。
+func BenchmarkMobPath3DModes(b *testing.B) {
+	cfg := config.Default()
+	cfg.WorldDir = b.TempDir()
+	cfg.SpawnMonsters = false
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer instance.worldFor(world.DimensionOverworld).Close()
+	w := instance.worldFor(world.DimensionOverworld)
+	spawnX, _, spawnZ := instance.spawnPositionFor(world.DimensionOverworld)
+	baseX, baseZ := int(math.Floor(spawnX)), int(math.Floor(spawnZ))
+	groundY, ok := w.GroundY(baseX, baseZ)
+	if !ok {
+		b.Fatal("no ground at spawn area")
+	}
+	airY := int(groundY) + 8
+	for x := 0; x <= 32; x++ {
+		for z := 0; z <= 32; z++ {
+			if !w.SetBlock(baseX+x, int(groundY), baseZ+z, world.WaterBlock) {
+				b.Fatal("set water")
+			}
+			for dy := 0; dy <= 4; dy++ {
+				if !w.SetBlock(baseX+x, airY+dy, baseZ+z, world.AirBlock) {
+					b.Fatal("set air")
+				}
+			}
+		}
+	}
+	limits := world.DefaultPath3DLimits()
+	limits.MaxNodes = 4096
+	limits.MaxRange = 64
+	cases := []struct {
+		name string
+		kind mobKind
+		mode mobPathMode
+		from world.PathNode
+		goal world.PathNode
+	}{
+		{"Water", mobCod, mobPathModeWater,
+			world.PathNode{X: baseX, Y: int(groundY), Z: baseZ},
+			world.PathNode{X: baseX + 16, Y: int(groundY), Z: baseZ + 16}},
+		{"Flying", mobGhast, mobPathModeFlying,
+			world.PathNode{X: baseX, Y: airY, Z: baseZ},
+			world.PathNode{X: baseX + 16, Y: airY, Z: baseZ + 16}},
+		{"Allay", mobAllay, mobPathModeAllay,
+			world.PathNode{X: baseX, Y: airY, Z: baseZ},
+			world.PathNode{X: baseX + 16, Y: airY, Z: baseZ + 16}},
+	}
+	for _, tc := range cases {
+		b.Run(tc.name, func(b *testing.B) {
+			checker := instance.withPathCheck(w, tc.kind, tc.mode)
+			m := &mob{Kind: tc.kind}
+			cost := instance.mobPath3DCostForMode(w, m, tc.mode)
+			dst := make([]world.PathNode, 0, 64)
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				path := world.FindPath3DCheckerWithCostsInto(checker, cost, tc.from, tc.goal, limits, dst[:0])
+				if len(path) == 0 {
+					b.Fatal("no path")
+				}
+				dst = path
+			}
+		})
+	}
+}

@@ -155,7 +155,9 @@ func TestF22AIPiglinBartersDroppedGoldIngot(t *testing.T) {
 	if entity == nil {
 		t.Fatal("生成金锭掉落物失败")
 	}
-	instance.tickMobs(nil)
+	for i := 0; i < piglinBarterAdmireTicks+1; i++ {
+		instance.tickMobs(nil)
+	}
 	total, goldCount := f22AIPiglinBarterItemCount(instance, gold.ItemID)
 	if total != 1 || goldCount != 0 {
 		instance.entityMu.Lock()

@@ -22,6 +22,7 @@ const (
 	attrAttackDamage
 	attrArmor
 	attrArmorToughness
+	attrLuck
 )
 
 // attributeOperation 是原版 AttributeModifier.Operation 的三种修饰方式。
@@ -151,6 +152,8 @@ func attributeName(id attributeID) string {
 		return "armor"
 	case attrArmorToughness:
 		return "armor_toughness"
+	case attrLuck:
+		return "luck"
 	default:
 		return ""
 	}
@@ -169,6 +172,8 @@ func attributeIDFromName(name string) (attributeID, bool) {
 		return attrArmor, true
 	case "armor_toughness":
 		return attrArmorToughness, true
+	case "luck":
+		return attrLuck, true
 	default:
 		return 0, false
 	}
@@ -455,6 +460,8 @@ func attributeProtocolID(id attributeID) (int32, bool) {
 		return protocol.AttributeRegistryArmor, true
 	case attrArmorToughness:
 		return protocol.AttributeRegistryArmorToughness, true
+	case attrLuck:
+		return protocol.AttributeRegistryLuck, true
 	default:
 		return 0, false
 	}

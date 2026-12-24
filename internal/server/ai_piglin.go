@@ -26,17 +26,45 @@ import (
 // 行为；不实现猪灵群体围猎、猪灵幼崽骑乘疣猪兽与疣猪兽反击。以物易物仍由
 // 原有 tickPiglinBarterPickupLocked 处理，与本文件互不影响。
 
-// piglinHunts 报告该生物是否参与狩猎。只覆盖普通猪灵；幼年个体由调用方
-// 检查 Baby。
+// piglinHunts 报告该生物是否参与狩猎：普通猪灵与猪灵蛮兵都会攻击疣猪兽；
+// 幼年个体由调用方检查 Baby。
 func piglinHunts(kind mobKind) bool {
-	return kind == mobPiglin
+	return kind == mobPiglin || kind == mobPiglinBrute
 }
 
-// nearestPiglinHuntPreyLocked 返回猪灵 followRange 内最近的疣猪兽。
+// nearestPiglinHuntPreyLocked 返回猪灵当前狩猎目标或 followRange 内最近的
+// 疣猪兽。原版 StartHuntingHoglin：成年、未发怒、HUNTED_RECENTLY 缺失且
+// 附近没有刚狩猎过的成年猪灵时才开始新狩猎；已锁定目标的猪灵继续追击。
+// 开始狩猎时向 8 格内成年猪灵广播同一目标并写入狩猎冷却。
 // 调用方必须持有 entityMu。
 func (s *Server) nearestPiglinHuntPreyLocked(source *mob) *mob {
-	if source == nil || source.Dead || source.Baby || !piglinHunts(source.Kind) {
+	if source == nil || source.Dead || source.Baby || !piglinHunts(source.Kind) || source.Angry {
 		return nil
+	}
+	if source.PiglinHuntTargetID != 0 {
+		if target := s.mobs[source.PiglinHuntTargetID]; target != nil && !target.Dead &&
+			target.Kind == mobHoglin && target.Dim == source.Dim &&
+			s.mobQueryStillPresentLocked(target) {
+			dx, dz := target.X-source.X, target.Z-source.Z
+			follow := sourceFollowRange(source)
+			if dx*dx+dz*dz <= follow*follow {
+				return target
+			}
+		}
+		source.PiglinHuntTargetID = 0
+	}
+	if source.PiglinHuntCooldown > 0 {
+		return nil
+	}
+	// 附近成年猪灵仍处于 HUNTED_RECENTLY 时不同时开始新狩猎。
+	for _, other := range s.mobs {
+		if other == nil || other == source || other.Dead || other.Kind != mobPiglin ||
+			other.Baby || other.Dim != source.Dim {
+			continue
+		}
+		if math.Hypot(other.X-source.X, other.Z-source.Z) <= 10 && other.PiglinHuntCooldown > 0 {
+			return nil
+		}
 	}
 	idx := s.ensureMobQueryIndexLocked()
 	var candidates []*mob
@@ -63,13 +91,102 @@ func (s *Server) nearestPiglinHuntPreyLocked(source *mob) *mob {
 			best, bestDistanceSq = candidate, distanceSq
 		}
 	}
+	if best != nil {
+		source.PiglinHuntTargetID = best.ID
+		cooldown := 600 + int(s.nextInt(1801))
+		source.PiglinHuntCooldown = cooldown
+		// broadcastAngerTarget：8 格内成年猪灵共享目标与狩猎冷却。
+		for _, other := range s.mobs {
+			if other == nil || other == source || other.Dead || other.Kind != mobPiglin ||
+				other.Baby || other.Dim != source.Dim {
+				continue
+			}
+			if math.Hypot(other.X-source.X, other.Z-source.Z) <= 8 {
+				other.PiglinHuntTargetID = best.ID
+				other.PiglinHuntCooldown = 600 + int(s.nextInt(1801))
+			}
+		}
+	}
 	return best
+}
+
+// tickPiglinBabyRide 处理幼年猪灵骑乘幼年疣猪兽：原版 PiglinAi
+// babySometimesRideBabyHoglin 以 10–40 秒间隔选中 NEAREST_VISIBLE_BABY_HOGLIN
+// 并保持 10–30 秒 RIDE_TARGET。这里用追随/贴附近似座位；骑乘中位置随
+// 疣猪兽移动，返回 handled=true 表示本 tick 不再执行普通游荡。
+func (s *Server) tickPiglinBabyRide(w *world.World, m *mob) (handled, moved bool) {
+	if m == nil || m.Kind != mobPiglin || !m.Baby || m.Dead {
+		return false, false
+	}
+	if m.PiglinRideCooldown > 0 {
+		m.PiglinRideCooldown--
+	}
+	if m.PiglinRideTicks > 0 {
+		hoglin := s.mobs[m.PiglinRideHoglinID]
+		if hoglin == nil || hoglin.Dead || hoglin.Kind != mobHoglin || hoglin.Dim != m.Dim {
+			m.PiglinRideTicks = 0
+			m.PiglinRideHoglinID = 0
+			return false, false
+		}
+		m.PiglinRideTicks--
+		nx, ny, nz := hoglin.X, hoglin.Y+1.2, hoglin.Z
+		changed := math.Abs(m.X-nx) > 1e-4 || math.Abs(m.Y-ny) > 1e-4 || math.Abs(m.Z-nz) > 1e-4
+		if changed {
+			m.X, m.Y, m.Z = nx, ny, nz
+			m.Yaw = hoglin.Yaw
+		}
+		if m.PiglinRideTicks == 0 {
+			m.PiglinRideHoglinID = 0
+			m.PiglinRideCooldown = 400 + int(s.nextInt(1201))
+		}
+		return true, changed
+	}
+	if m.PiglinRideCooldown > 0 || w == nil {
+		return false, false
+	}
+	idx := s.ensureMobQueryIndexLocked()
+	var candidates []*mob
+	if idx != nil && int(mobHoglin) < len(idx.kindBuckets) {
+		candidates = idx.kindBuckets[mobHoglin]
+	} else {
+		for _, candidate := range s.mobs {
+			if candidate != nil && candidate.Kind == mobHoglin {
+				candidates = append(candidates, candidate)
+			}
+		}
+	}
+	var target *mob
+	bestSq := 8.0 * 8.0
+	for _, candidate := range candidates {
+		if candidate == nil || candidate.Dead || !candidate.Baby || candidate.Dim != m.Dim ||
+			!s.mobQueryStillPresentLocked(candidate) {
+			continue
+		}
+		dx, dz := candidate.X-m.X, candidate.Z-m.Z
+		if d := dx*dx + dz*dz; d < bestSq {
+			bestSq, target = d, candidate
+		}
+	}
+	if target == nil {
+		m.PiglinRideCooldown = 200
+		return false, false
+	}
+	if math.Hypot(target.X-m.X, target.Z-m.Z) <= 1.5 {
+		m.PiglinRideHoglinID = target.ID
+		m.PiglinRideTicks = 200 + int(s.nextInt(401))
+		m.X, m.Y, m.Z = target.X, target.Y+1.2, target.Z
+		return true, true
+	}
+	return true, s.navigateMob(w, m, target.X, target.Y, target.Z, 0.055*1.1)
 }
 
 // tickPiglinHunt 结算猪灵对疣猪兽的一次追击或近战。handled=true 表示本 tick
 // 已消费该生物；moved 表示产生了位移。调用方必须持有 entityMu。
 func (s *Server) tickPiglinHunt(w *world.World, m *mob, stats mobStats,
 	targets []mobTargetPlayer, envs *[]mobEnvironment) (handled, moved bool) {
+	if m != nil && m.Kind == mobPiglin && m.PiglinHuntCooldown > 0 {
+		m.PiglinHuntCooldown--
+	}
 	if w == nil || m == nil || m.Dead || m.Baby || !piglinHunts(m.Kind) {
 		return false, false
 	}

@@ -710,7 +710,15 @@ func chunkHeightmap(chunk *GeneratedChunk, x, z int, kind string) int {
 	if x < chunk.MinX || x >= chunk.MinX+16 || z < chunk.MinZ || z >= chunk.MinZ+16 {
 		return chunk.MinY - 1
 	}
-	for y := chunk.MinY + chunk.Height - 1; y >= chunk.MinY; y-- {
+	// SetBlock 持续维护 WORLD_SURFACE_WG，所有高度谓词都可以从该列
+	// 最高非空气方块开始扫描。地物会反复查询同一列，跳过上方空气层。
+	top := chunk.heights[(z-chunk.MinZ)*16+x-chunk.MinX]
+	switch kind {
+	case "OCEAN_FLOOR", "OCEAN_FLOOR_WG", "MOTION_BLOCKING", "MOTION_BLOCKING_NO_LEAVES":
+	default:
+		return top
+	}
+	for y := top; y >= chunk.MinY; y-- {
 		block := chunk.BlockAt(x, y, z)
 		// 原版 Heightmap.Types 的谓词（1.21.11 官方 jar，euq$a）：
 		// - WORLD_SURFACE：任何非空气方块（水/岩浆也算）；

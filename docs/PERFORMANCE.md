@@ -898,6 +898,8 @@ go test ./internal/world/vanilla -run '^$' \
 | [3.81](#381-广播写聚合与秒级写截止时间2026-12-12) | 广播写聚合与秒级写截止时间（2026-12-12） |
 | [3.82](#382-巡逻生成遵守-max_mobs02026-12-12) | 巡逻生成遵守 max_mobs=0（2026-12-12） |
 | [3.83](#383-世界生成器深度优化2026-12-15) | 世界生成器深度优化（2026-12-15） |
+| [3.84](#384-实体流体盒查询批量读取2026-12-24) | 实体流体盒查询批量读取（2026-12-24） |
+| [3.85](#385-世界生成高度查询复用现有高度图2026-12-24) | 世界生成高度查询复用现有高度图（2026-12-24） |
 
 ### 3.1 区块编码重构（c58bd09，当时实测）
 
@@ -3775,6 +3777,165 @@ writer 自己的 scratch 缓冲。
 
 前后实测数据与官方 1.21.11 对照见 [§2.13](#213-世界生成器深度优化与官方-12111-区块生成对照2026-12-15最新)。
 
+### 3.84 实体流体盒查询批量读取（2026-12-24）
+
+#### Profile 基线
+
+Windows amd64 / Intel i5-10210U / Go 1.27.5，在 `0de4fe67` 上补充专项基准
+后采集基线，再修改运行时函数。混合 profile 用以下命令复现。
+
+```powershell
+go test ./internal/server -run '^$' -bench '^(BenchmarkServerTick|BenchmarkServerTickManyPlayers|BenchmarkBrainFamilyMatrix)$' -benchmem -benchtime=300ms -count=1 '-cpuprofile=logs/perf-scout.cpu' '-o=logs/perf-server.test.exe'
+go run cmd/pprof -top -nodecount=28 logs/perf-scout.cpu
+```
+
+在 AI 家族与 Tick 混合采样中，`fluidHeightForBox` 累计 CPU 样本占 14.17%。
+其 `BlockAtNoLoad` 调用累计占总样本 10.11%，读取上方流体累计占 2.44%。
+`BenchmarkFluidHeightForBox` 固定干燥/水/含水生物盒及高盒体作为专项基线。
+
+#### 改动与结果
+
+多格实体盒扫描改成 `LoadedColumn` 按列批量读取，使用栈上 9 状态缓冲区，
+每批扫描 8 格并读取额外一格来判断连续流体顶面。单格盒复用原逐格查询函数。
+返回高度、闭区间边界、未加载区块与高度范围语义由
+`TestFluidHeightForBoxMatchesReference` 对原逐格参考算法验证。
+
+专项基准前后使用以下相同命令，每项报告 6 次中位数。
+
+```powershell
+go test ./internal/server -run '^$' -bench '^BenchmarkFluidHeightForBox$' -benchmem -benchtime=500ms -count=6
+```
+
+| `BenchmarkFluidHeightForBox` 场景 | 前 ns/op | 后 ns/op | 前 B/op | 后 B/op | 前 allocs/op | 后 allocs/op |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `dry_item` | 60.14 | 57.22 | 0 | 0 | 0 | 0 |
+| `dry_mob` | 576.25 | 302.00 | 0 | 0 | 0 | 0 |
+| `water_mob` | 1,280.50 | 467.95 | 0 | 0 | 0 | 0 |
+| `waterlogged_mob` | 1,246.00 | 404.10 | 0 | 0 | 0 | 0 |
+| `tall` | 8,315.50 | 2,209.50 | 0 | 0 | 0 | 0 |
+
+现有 AI 家族基准固定 3000 次迭代，报告前后各 6 次中位数。
+
+```powershell
+go test ./internal/server -run '^$' -bench '^BenchmarkBrainFamilyMatrix/(aquatic_squid|allay|axolotl|frog)$' -benchmem -benchtime=3000x -count=6
+```
+
+| `BenchmarkBrainFamilyMatrix` | 前 ns/op | 后 ns/op | 前 B/op | 后 B/op | allocs/op |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `allay` | 215,607 | 201,662.5 | 0 | 0 | 0 |
+| `axolotl` | 276,550 | 188,252.5 | 57 | 57 | 0 |
+| `aquatic_squid` | 183,517 | 149,798 | 57 | 49 | 0 |
+| `frog` | 98,581 | 86,957.5 | 3 | 76.5 | 0 |
+
+该混合基准含世界/后台采样噪声，分配数字波动，不作为专项流体查询分配结论。
+重新采集混合 CPU profile 时，`fluidHeightForBox` 累计样本约占 11.01%，
+`BlockAtLoaded` 累计样本约占 25.64%。不同短 profile 的比例仅用于复核热点方向。
+已知限制包括 Windows 短测的频率与后台采样波动，特别是 tall 基线样本为
+7,497–9,406 ns/op。真实服务器负载收益与官方实体逐帧对拍仍待验证。
+
+#### 验证记录
+
+- [x] `gofmt`、`go vet ./...`。
+- [x] `go test ./internal/item ./internal/protocol ./internal/world -count=1`。
+- [x] `go test ./internal/server -run '(Fluid|Water|Environment|MobAITrace|NeutralMobAITrace|BrainFamilyTraceCoverage)' -count=1`。
+- [x] `go test ./... -run '^$'`，全仓测试编译通过。
+- [x] `scripts/test-groups.py --verify`，三个 suite 的 misc 均为 0。
+- [x] `scripts/check_docs_links.py`。
+- [ ] 本批完整 `go test ./... -count=1` 与 Linux/CGO race。
+- [ ] 官方服务端实体物理逐帧对拍与真实服务器负载收益。
+
+### 3.85 世界生成高度查询复用现有高度图（2026-12-24）
+
+#### 依据与实现
+
+Windows amd64 / i5-10210U / Go 1.27.5，`a016f303` 的
+`BenchmarkGenerateChunkSequential` CPU profile 中，`chunkHeightmap` 累计占
+3.72%。重复采样中占 4.65%。原实现每次从区块最高建造高度向下逐格扫描，
+地物高度修饰器会重复扫描地表上方约 250 层空气。
+
+`GeneratedChunk` 已经逐次维护 `heights`（WORLD_SURFACE_WG）。现在地表
+高度查询直接读取该数组，OCEAN_FLOOR/MOTION_BLOCKING 查询从最高非空气格
+开始，继续应用原有谓词。运行时只增加局部标量，复用既有数组。
+本批资源配置、结构体与缓冲容量均沿用原值。
+
+#### 完整区块吞吐与运存
+
+前后二进制使用相同测试源码，分别运行独立进程。每组连续生成相同的 60 个
+相邻区块，前后各 6 组，交替执行 A/B、B/A。各指标取六组中位数。
+
+```powershell
+go test ./internal/world/vanilla -c -o logs/worldgen-heightmap-after.test.exe
+./logs/worldgen-heightmap-after.test.exe -test.run='^$' -test.bench='^BenchmarkGenerateChunkSequential$' -test.benchmem -test.benchtime=60x -test.count=1 -test.cpu=8
+```
+
+| GOMAXPROCS | 前 ns/op | 后 ns/op | 时间变化 | 前 B/op | 后 B/op | 前 allocs/op | 后 allocs/op |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 | 95,548,955.5 | 89,342,541 | −6.50% | 24,946,349 | 24,906,882.5 | 16,860.5 | 16,863 |
+| 2 | 127,702,431.5 | 118,631,576 | −7.10% | 23,561,881 | 23,425,238 | 16,687 | 16,510 |
+
+使用 Windows `GetProcessMemoryInfo` 每 25ms 读取进程累计
+`PeakWorkingSetSize` 与 `PeakPagefileUsage`。峰值工作集表示物理驻留，
+峰值私有提交包括可能换出的私有页。以下为同一批进程的六组中位数，单位 MiB。
+
+| GOMAXPROCS | 前峰值工作集 | 后峰值工作集 | 前峰值私有提交 | 后峰值私有提交 |
+| --- | ---: | ---: | ---: | ---: |
+| 8 | 165.885 | 162.174 | 197.100 | 193.418 |
+| 2 | 177.568 | 173.787 | 204.461 | 204.029 |
+
+六组中的最大峰值工作集，8 核为 169.254 → 167.945 MiB，2 核为
+211.641 → 211.480 MiB。8 核最大私有提交为 200.395 → 200.410 MiB，
+差约 16 KiB，2 核为 210.891 → 209.562 MiB。Go 并发生成、池与 GC 时序
+使 B/op、allocs/op 和进程水位略有波动。
+
+#### 专项查询
+
+`BenchmarkChunkHeightmap` 每 op 查询同一地形的全部 256 列，前后各
+`-test.benchtime=500ms -test.count=6 -test.cpu=8`，报告中位数。
+
+| 查询 | 前 ns/op | 后 ns/op | 前/后 B/op | 前/后 allocs/op |
+| --- | ---: | ---: | ---: | ---: |
+| WORLD_SURFACE_WG | 326,907 | 954.4 | 0 / 0 | 0 / 0 |
+| OCEAN_FLOOR_WG | 512,512.5 | 8,682 | 0 / 0 | 0 / 0 |
+| MOTION_BLOCKING_NO_LEAVES | 613,999 | 3,863.5 | 0 / 0 | 0 / 0 |
+
+`TestChunkHeightmapMatchesFullScan` 对原来的完整扫描做逐列比较，覆盖所有
+高度图类型、空列、流体、树叶、花草、雪、空气变体、顶底边界、负坐标、越界
+坐标，以及主世界/下界/末地完整生成区块。
+
+本机笔记本短测存在 CPU 频率波动，2 核各组生成耗时为优化前 94.54–166.69 ms、
+优化后 86.81–135.35 ms。真实跑图负载、Linux 运存与长期稳定水位仍待验证。
+
+优化后 60 区块 CPU profile 中，`chunkHeightmap` 累计样本为 0.06%。
+采样命令在上述二进制参数后追加 `-test.cpuprofile=logs/worldgen-heightmap-after.cpu`，
+通过 `go run cmd/pprof -list=chunkHeightmap logs/worldgen-heightmap-after.cpu` 查看。
+该短 profile 用于确认顶部空气扫描热点已消除。
+
+#### 验证记录
+
+- [x] `gofmt`、`go vet ./...`。
+- [x] `go test ./internal/world/vanilla -count=1 -timeout=20m`，80.494s，通过全部地形、地物与结构测试。
+- [x] `go test ./internal/world -count=1`。
+- [x] `go test ./... -run '^$'`。
+- [x] `scripts/test-groups.py --verify`，三个 suite 的 misc 均为 0。
+- [x] `scripts/check_docs_links.py`。
+- [ ] 本批 Linux/CGO race、真实跑图负载与长期运存水位。
+
+### 3.86 分模式三维寻路代价基准（2026-12-24）
+
+Windows amd64 / Intel i5-10210U / Go 1.27.5，
+`go test ./internal/server -run '^$' -bench '^BenchmarkMobPath3DModes$' -benchtime=100ms -benchmem`：
+
+| 基准 | ns/op | B/op | allocs/op |
+| --- | ---: | ---: | ---: |
+| `BenchmarkMobPath3DModes/Water` | 588,571 | 2,968 | 0 |
+| `BenchmarkMobPath3DModes/Flying` | 733,046 | 3,728 | 0 |
+| `BenchmarkMobPath3DModes/Allay` | 108,816 | 553 | 0 |
+
+场景为 16 格对角路径、复用的 `Path3DChecker` 与 `dst` 切片；水域为 33×33
+水层，飞行场景使用 3×3 幽灵碰撞盒。水生/飞行因每节点回调与水体 malus /
+大碰撞盒导致搜索节点显著多于 Allay，本表用于后续分模式优化基线，
+不代表真实服务器负载或与原版逐帧对齐。
+
 ## 4. 尚未覆盖与已知限制
 
 - **真实客户端**：所有端到端数据均来自 `cmd/gmcsload` loopback，没有真实
@@ -4183,6 +4344,19 @@ RST，导致客户端读到 `wsarecv: An existing connection was forcibly closed
     holesMax = 25，queueMax = 0；下界使用真实生成器故耗时约 3.7s。
   - 死亡重生（vd6，先传送到 +128/+128 再致死重生）：chunksSent = 383，
     holesMax = 49，queueMax = 169；重生后队列排空。
+
+### 三维寻路代价模型基准（2026-12-24）
+
+本机 Windows amd64 / i5-10210U / Go 1.27.5，
+`go test ./internal/world -run '^$' -bench 'BenchmarkFindPath3DFlat' -benchmem -count=1`：
+
+| 基准 | ns/op | B/op | allocs/op |
+| --- | ---: | ---: | ---: |
+| `BenchmarkFindPath3DFlat`（无代价） | 14,604 | 751 | 5 |
+| `BenchmarkFindPath3DFlatWithCosts`（Terrain+Openable） | 34,604 | 744 | 5 |
+
+说明：这是带可选回调的寻路接口对比，并非优化前后对照；带代价路径因每节点
+调用 Terrain/Openable 回调约慢 2.37×，尚未做回调内联或缓存优化。
 
 ### 阶段 A5：短时 soak 与 100 次重连（2026-12-22，部分覆盖）
 

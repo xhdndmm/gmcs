@@ -402,6 +402,16 @@ func (s *Server) destroyBlockByPlayer(player *session, held item.Stack, dim worl
 			potStack, potDrop = decoratedPotDropStack(w, x, y, z)
 		}
 	}
+	// 玩家头方块实体在破坏时会随方块移除；提前保留 profile 以写回掉落物。
+	var headProfile *world.BlockEntity
+	if name, ok := s.blockNameOf(state); ok && isPlayerHeadBlockName(name) {
+		if w := s.worldFor(dim); w != nil {
+			if entity, err := w.BlockEntityAt(x, y, z); err == nil &&
+				(entity.ProfileName != "" || entity.ProfileUUID != ([16]byte{}) || len(entity.ProfileProperties) > 0) {
+				headProfile = &entity
+			}
+		}
+	}
 	removed, correction := s.finishBreakBlock(player, held, dim, x, y, z, state)
 	if correction {
 		player.sendBlockCorrection(x, y, z)
@@ -422,7 +432,10 @@ func (s *Server) destroyBlockByPlayer(player *session, held item.Stack, dim worl
 		s.releaseBeehiveBees(dim, x, y, z, player, hasSilkTouch(held) > 0)
 	}
 	if player.gameModeID() == uint8(config.GameModeCreative) {
-		// 原版：创造模式破坏不产生掉落也不损耗耐久。
+		// 原版：创造模式破坏不产生掉落也不损耗耐久，但方块实体仍随方块移除。
+		if w := s.worldFor(dim); w != nil {
+			_ = w.RemoveBlockEntity(x, y, z)
+		}
 		return
 	}
 	// 门的上半格不掉落（原版战利品表带 half=lower 条件）；耐久损耗照常。
@@ -435,12 +448,26 @@ func (s *Server) destroyBlockByPlayer(player *session, held item.Stack, dim worl
 	if dropAllowed && miningHasCorrectToolForDrops(state, held) && s.rules.doTileDrops.Load() {
 		if potDrop {
 			s.spawnItem(dim, potStack, float64(x)+0.5, float64(y)+0.5, float64(z)+0.5, 0, 0.2, 0, itemPickupDelayMining)
+		} else if headProfile != nil {
+			for _, stack := range s.blockLootStacks(state, held) {
+				if stack.IsEmpty() {
+					continue
+				}
+				stack = attachBlockEntityPlayerProfile(stack, *headProfile)
+				vx := (float64(s.nextRandom()%1000)/1000 - 0.5) * 0.2
+				vz := (float64(s.nextRandom()%1000)/1000 - 0.5) * 0.2
+				s.spawnItem(dim, stack, float64(x)+0.5, float64(y)+0.5, float64(z)+0.5, vx, 0.2, vz, itemPickupDelayMining)
+			}
 		} else {
 			s.dropBlockItem(dim, state, x, y, z, held)
 		}
 	}
 	if damage := miningToolDamage(held, state); damage > 0 {
 		player.applyToolDamage(damage)
+	}
+	// 玩家破坏后清理可能未被专用钩子移除的方块实体（如玩家头、讲台等）。
+	if w := s.worldFor(dim); w != nil {
+		_ = w.RemoveBlockEntity(x, y, z)
 	}
 }
 

@@ -89,3 +89,45 @@ func TestPlaceTemplateBlockEntitiesMergeClearExisting(t *testing.T) {
 		t.Fatalf("未知方块实体 changed=%d err=%v, want 0/nil", changed, err)
 	}
 }
+
+// TestPlaceTemplateSignStyleMerge 验证结构模板告示牌样式经
+// BlockEntityFromVanilla/MergePlacedBlockEntity 写入世界方块实体，并保留
+// 已有文本槽位当 incoming 只提供样式时。
+func TestPlaceTemplateSignStyleMerge(t *testing.T) {
+	instance := newHopperTestServer(t)
+	w := instance.testWorld()
+	ground := hopperTestPad(t, instance, 2, 2, 4)
+	x, y, z := 2, ground+1, 2
+	placeBlockAt(t, instance, x, y, z, "minecraft:oak_sign")
+	signType, ok := registry.StaticEntryID("minecraft:block_entity_type", "minecraft:sign")
+	if !ok {
+		t.Fatal("缺少告示牌方块实体类型")
+	}
+	if err := w.SetBlockEntity(x, y, z, world.BlockEntity{
+		TypeID: signType, FrontText: [4]string{"old", "", "", ""},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	changed, err := instance.applyPlacementBlockEntities(world.DimensionOverworld, w, []vanilla.TemplateBlockEntityChange{{
+		X: x, Y: y, Z: z,
+		Entity: vanilla.GeneratedBlockEntity{
+			Type: "minecraft:oak_sign", HasSignStyle: true,
+			SignFrontColor: 14, SignFrontGlowing: true, SignBackColor: 11,
+			SignBackGlowing: true, SignWaxed: true,
+			SignFrontFiltered: [4]string{"safe", "", "", ""},
+		},
+	}})
+	if err != nil || changed != 1 {
+		t.Fatalf("告示牌样式放置 changed=%d err=%v", changed, err)
+	}
+	got, err := w.BlockEntityAt(x, y, z)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.HasSignStyle || got.SignFrontColor != 14 || !got.SignFrontGlowing ||
+		got.SignBackColor != 11 || !got.SignBackGlowing || !got.SignWaxed ||
+		got.FrontText != ([4]string{"old", "", "", ""}) ||
+		got.SignFrontFiltered != ([4]string{"safe", "", "", ""}) {
+		t.Fatalf("合并告示牌样式 = %+v", got)
+	}
+}

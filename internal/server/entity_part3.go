@@ -334,6 +334,9 @@ func (s *Server) resolveMobRegistryIDs() {
 	}
 	if id, ok := staticLookup("minecraft:entity_type", "minecraft:breeze_wind_charge"); ok {
 		s.breezeWindChargeTypeID = id
+	}
+	if id, ok := registry.SyncEntryID("minecraft:damage_type", "minecraft:fireworks"); ok {
+		s.fireworkDamageTypeID = id
 	} else {
 		slog.Warn("缺少风弹实体类型，旋风人将只进行近战")
 	}
@@ -576,7 +579,7 @@ func (s *Server) moveFlyingMobTowardWorld(w *world.World, m *mob, x, y, z, speed
 		limits := world.DefaultPath3DLimits()
 		limits.MaxNodes = 256
 		limits.MaxRange = 20
-		if path := s.planMobPath3D(m, grid, from, goal, limits); len(path) > 0 {
+		if path := s.planMobPath3DWithCosts(m, grid, s.mobPath3DCostForMode(w, m, mobPathModeFlying), from, goal, limits); len(path) > 0 {
 			m.Path = path
 			m.PathStep = 0
 			m.Path3D = true

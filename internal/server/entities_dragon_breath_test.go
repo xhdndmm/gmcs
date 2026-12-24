@@ -203,6 +203,38 @@ func TestDragonBreathCloudExpandsAndExpires(t *testing.T) {
 	}
 }
 
+// TestDragonBreathCloudWaitingMetadataTransition 验证独立区域云在等待阶段
+// 结束时向附近玩家补发 DATA_WAITING=false，避免客户端停留在 waiting=true。
+func TestDragonBreathCloudWaitingMetadataTransition(t *testing.T) {
+	instance := &Server{}
+	cloud := &dragonBreathCloud{
+		ID: 88, UUID: [16]byte{88}, dim: world.DimensionEnd,
+		x: 0, y: 70, z: 0, radius: 3, remaining: 30,
+		configured: true, waitTicks: 3, reapplyTicks: 3,
+		radiusPerTick: 0.01, spawnParticle: "minecraft:dragon_breath",
+	}
+	instance.areaEffectClouds = []*dragonBreathCloud{cloud}
+	buffer := &bytes.Buffer{}
+	player := &session{writer: buffer, server: instance, health: maxPlayerHealth, food: maxPlayerFood}
+	player.joined.Store(true)
+	player.pose.Store(&playerPose{dim: world.DimensionEnd, x: 0, y: 70, z: 0})
+	players := []*session{player}
+	for i := 0; i < 2; i++ {
+		instance.tickDragonBreath(players)
+	}
+	buffer.Reset()
+	instance.tickDragonBreath(players) // age == waitTicks：等待结束
+	if cloud.age != 3 {
+		t.Fatalf("cloud age = %d, want 3", cloud.age)
+	}
+	if !bytes.Contains(buffer.Bytes(), dragonBreathCloudWaitingPacket(cloud)) {
+		t.Fatalf("等待结束时未广播 DATA_WAITING=false（缓冲 %d 字节）", buffer.Len())
+	}
+	if packet := dragonBreathCloudWaitingPacket(cloud); len(packet) == 0 || packet[len(packet)-2] != 0 {
+		t.Fatalf("等待结束后 waiting 元数据值不是 false：%x", packet)
+	}
+}
+
 // TestNonDragonFireballDoesNotCreateBreathCloud 是对照用例：同样命中并爆炸
 // 的恶魂大火球不会生成龙息云（只有登记过的末影龙火球会）。
 func TestNonDragonFireballDoesNotCreateBreathCloud(t *testing.T) {
@@ -258,6 +290,7 @@ func TestNonDragonFireballDoesNotCreateBreathCloud(t *testing.T) {
 // TestDragonBreathCloudMetadataLayout 校验下发给客户端的 area_effect_cloud
 // 元数据布局（Set Entity Data）：
 //   - 半径是索引 8、EntityDataSerializers.FLOAT（3）；
+//   - waiting 是索引 9、Boolean（8）；
 //   - DRAGON_BREATH 粒子是索引 10（1.21.11 的 AreaEffectCloud 在 Entity 基类
 //     0–7 之后只有 8=半径、9=waiting、10=粒子，索引 11 越界会让客户端断线）、
 //     serializer PARTICLE（16），负载为 minecraft:particle_type 注册表 ID 加
@@ -272,12 +305,13 @@ func TestDragonBreathCloudMetadataLayout(t *testing.T) {
 	}
 	cloud := &dragonBreathCloud{ID: 77, radius: 2.5}
 	packets := dragonBreathCloudAddPackets(cloud)
-	if len(packets) != 3 {
-		t.Fatalf("Add Entity 批次 = %d 个包, want 3（Add Entity + 半径 + 粒子）", len(packets))
+	if len(packets) != 4 {
+		t.Fatalf("Add Entity 批次 = %d 个包, want 4（Add Entity + 半径 + waiting + 粒子）", len(packets))
 	}
 	if !bytes.Equal(packets[1], dragonBreathCloudRadiusPacket(cloud)) ||
-		!bytes.Equal(packets[2], dragonBreathCloudParticlePacket(cloud)) {
-		t.Fatal("Add Entity 批次的顺序不是 Add Entity、半径元数据、粒子元数据")
+		!bytes.Equal(packets[2], dragonBreathCloudWaitingPacket(cloud)) ||
+		!bytes.Equal(packets[3], dragonBreathCloudParticlePacket(cloud)) {
+		t.Fatal("Add Entity 批次的顺序不是 Add Entity、半径、waiting、粒子元数据")
 	}
 
 	// varIntReader 返回从 packet 解码下一个 VarInt 并推进 offset 的闭包。
@@ -326,8 +360,40 @@ func TestDragonBreathCloudMetadataLayout(t *testing.T) {
 		t.Fatalf("半径元数据包尾多出 %d 字节", len(radius)-offset)
 	}
 
+	// waiting 元数据：包 ID + 实体 ID + 索引 9 + BOOLEAN(8) + 1 字节 + 结束符。
+	waiting := packets[2]
+	offset = 0
+	nextWaitingField := varIntReader(waiting, &offset)
+	if got := nextWaitingField("waiting 包 ID"); got != protocol.PlayPacketIDEntityMetadata {
+		t.Fatalf("waiting 元数据包 ID = %#x, want %#x", got, protocol.PlayPacketIDEntityMetadata)
+	}
+	if got := nextWaitingField("waiting 实体 ID"); got != cloud.ID {
+		t.Fatalf("waiting 元数据实体 ID = %d, want %d", got, cloud.ID)
+	}
+	if got := waiting[offset]; got != 9 {
+		t.Fatalf("waiting 元数据索引 = %d, want 9", got)
+	}
+	if got := dragonBreathCloudWaitingMetadataIndex; got != 9 {
+		t.Fatalf("dragonBreathCloudWaitingMetadataIndex = %d, want 9", got)
+	}
+	offset++
+	if got := nextWaitingField("waiting 元数据类型"); got != 8 {
+		t.Fatalf("waiting 元数据类型 = %d, want 8（BOOLEAN）", got)
+	}
+	if waiting[offset] != 1 {
+		t.Fatalf("初始 waiting 值 = %d, want 1", waiting[offset])
+	}
+	offset++
+	if got := waiting[offset]; got != 0xFF {
+		t.Fatalf("waiting 元数据结束符 = %#x, want 0xFF", got)
+	}
+	offset++
+	if offset != len(waiting) {
+		t.Fatalf("waiting 元数据包尾多出 %d 字节", len(waiting)-offset)
+	}
+
 	// 粒子元数据：包 ID + 实体 ID + 索引 10 + PARTICLE(16) + 粒子 ID + power + 结束符。
-	particle := packets[2]
+	particle := packets[3]
 	offset = 0
 	nextParticleField := varIntReader(particle, &offset)
 	if got := nextParticleField("粒子包 ID"); got != protocol.PlayPacketIDEntityMetadata {
