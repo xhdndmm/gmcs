@@ -1835,6 +1835,80 @@ func (r *Router) StructureContainsAt(structureName string, x, z int) bool {
 	return false
 }
 
+// StructureIntersectsChunk 报告指定结构的任一已展开片段（含子元素）是否
+// 与区块 (chunkX, chunkZ) 的 16×16 柱相交。用于原版结构刷怪的区块级
+// 包围盒判定，代替区块内 4×4 采样点近似。
+func (r *Router) StructureIntersectsChunk(structureName string, chunkX, chunkZ int) bool {
+	if r == nil || !r.structuresEnabled || structureName == "" {
+		return false
+	}
+	runtime, err := loadStructureRuntime()
+	if err != nil {
+		return false
+	}
+	biomes, err := r.Biomes()
+	if err != nil {
+		return false
+	}
+	target := qualify(structureName)
+	const radiusChunks = 16
+	minX, maxX := chunkX<<4, chunkX<<4+15
+	minZ, maxZ := chunkZ<<4, chunkZ<<4+15
+	pieceIntersects := func(piece structurePiece) bool {
+		px, pz := piece.origin[0], piece.origin[2]
+		sx, sz := piece.size[0], piece.size[2]
+		if sx <= 0 || sz <= 0 {
+			return false
+		}
+		return px <= maxX && px+sx-1 >= minX && pz <= maxZ && pz+sz-1 >= minZ
+	}
+	for setIndex, set := range runtime.sets {
+		if set.PlacementType == "minecraft:concentric_rings" || set.Spacing <= 0 {
+			continue
+		}
+		hasTarget := false
+		for _, structure := range set.Structures {
+			if structure.Name == target {
+				hasTarget = true
+				break
+			}
+		}
+		if !hasTarget {
+			continue
+		}
+		startCellX := floorDiv(chunkX-radiusChunks, set.Spacing)
+		endCellX := floorDiv(chunkX+radiusChunks, set.Spacing)
+		startCellZ := floorDiv(chunkZ-radiusChunks, set.Spacing)
+		endCellZ := floorDiv(chunkZ+radiusChunks, set.Spacing)
+		for cellX := startCellX; cellX <= endCellX; cellX++ {
+			for cellZ := startCellZ; cellZ <= endCellZ; cellZ++ {
+				originX, originZ := randomSpreadOrigin(r.seed, set, cellX, cellZ)
+				if absInt(originX-chunkX) > radiusChunks || absInt(originZ-chunkZ) > radiusChunks {
+					continue
+				}
+				if !structureFrequencyAllows(r.seed, set, originX, originZ) {
+					continue
+				}
+				start := runtime.cachedStart(r.seed, setIndex, originX, originZ, biomes, r)
+				if start == nil || !structureStartMatchesTarget(start, target) {
+					continue
+				}
+				for _, piece := range start.pieces {
+					if pieceIntersects(piece) {
+						return true
+					}
+					for _, child := range piece.children {
+						if pieceIntersects(child) {
+							return true
+						}
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
 func structureStartMatchesTarget(start *structureStart, target string) bool {
 	if start == nil {
 		return false

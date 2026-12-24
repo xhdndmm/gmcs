@@ -614,11 +614,12 @@ seed 4321）。174 个片段布局已与官方 NBT 全量一致。复现命令�
 - [~] 生成循环对齐：区块选点、群系/光照/高度已有基础；主世界地表/洞穴
       敌对池与被动池已拆分；官方 `MobCategory`、和平难度清理、距离/随机
       despawn 已接入。per-chunk 密度、类别独立计时与结构专属刷怪已有
-      `TestF46Spawn*` 验证（结构专属刷怪仍为区块特征方块近似）。
+      `TestF46Spawn*` 验证；2026-12-24 结构专属刷怪改为按区块级片段包围盒
+      （`StructureIntersectsChunk`）判定，测试平坦生成器保留回退采样。
 - [~] 敌对/被动/水生/下界/末地生成配额与结构生成：主世界主要群系与五个
       下界群系的基础池已拆分；类别映射与模拟距离已接入，per-chunk 密度、
-      per-category 计时与结构专属刷怪已由 `TestF46Spawn*` 验证（结构识别
-      仍为区块特征方块近似）。
+      per-category 计时与结构专属刷怪已由 `TestF46Spawn*` 验证；
+      结构识别优先使用区块级片段包围盒，旧生成器回退特征方块扫描。
 - [x] 官方 `MobCategory` 与反弃用规则：`vanillaMobCategories`、
       命名/驯服/牵引/载客持久化、128/64 格距离、32 格 no-despawn 区和
       1/800 随机消失；测试 `TestVanillaMobCategoriesMatch12111`、

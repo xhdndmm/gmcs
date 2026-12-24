@@ -1115,6 +1115,31 @@ type StructureQuerier interface {
 	StructureContainsAt(structureName string, x, z int) bool
 }
 
+// StructureChunkQuerier 是可选生成器能力：报告区块是否与指定结构片段
+// 包围盒相交。
+type StructureChunkQuerier interface {
+	StructureIntersectsChunk(structureName string, chunkX, chunkZ int) bool
+}
+
+// StructureIntersectsChunk 报告区块 (chunkX,chunkZ) 是否与指定结构的
+// 任一已展开片段包围盒相交；不支持精确查询的生成器回退到区块内采样。
+func (w *World) StructureIntersectsChunk(structureName string, chunkX, chunkZ int) bool {
+	if w == nil {
+		return false
+	}
+	if querier, ok := w.generator.(StructureChunkQuerier); ok {
+		return querier.StructureIntersectsChunk(structureName, chunkX, chunkZ)
+	}
+	for dx := 2; dx <= 14; dx += 4 {
+		for dz := 2; dz <= 14; dz += 4 {
+			if w.StructureContainsAt(structureName, chunkX<<4+dx, chunkZ<<4+dz) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // StructureContainsAt 报告世界坐标 (x,z) 是否属于指定结构片段；
 // 生成器不支持结构查询时返回 false。
 func (w *World) StructureContainsAt(structureName string, x, z int) bool {

@@ -150,7 +150,7 @@ func structureSpawnSiteInChunkFallback(w *world.World, dim world.Dimension, chun
 	return structureSpawnSite{}, false
 }
 
-// structureSpawnSiteInChunkExact 查询区块内 4×4 采样点命中的官方结构。
+// structureSpawnSiteInChunkExact 按区块级结构片段包围盒查询官方结构。
 func structureSpawnSiteInChunkExact(w *world.World, dim world.Dimension, chunkX, chunkZ int) (structureSpawnSite, bool) {
 	type query struct {
 		name string
@@ -173,12 +173,8 @@ func structureSpawnSiteInChunkExact(w *world.World, dim world.Dimension, chunkX,
 		return structureSpawnSite{}, false
 	}
 	for _, q := range queries {
-		for dx := 2; dx <= 14; dx += 4 {
-			for dz := 2; dz <= 14; dz += 4 {
-				if w.StructureContainsAt(q.name, chunkX<<4+dx, chunkZ<<4+dz) {
-					return q.site, true
-				}
-			}
+		if w.StructureIntersectsChunk(q.name, chunkX, chunkZ) {
+			return q.site, true
 		}
 	}
 	return structureSpawnSite{}, false
