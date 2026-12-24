@@ -402,6 +402,16 @@ func (s *Server) destroyBlockByPlayer(player *session, held item.Stack, dim worl
 			potStack, potDrop = decoratedPotDropStack(w, x, y, z)
 		}
 	}
+	// 玩家头方块实体在破坏时会随方块移除；提前保留 profile 以写回掉落物。
+	var headProfile *world.BlockEntity
+	if name, ok := s.blockNameOf(state); ok && isPlayerHeadBlockName(name) {
+		if w := s.worldFor(dim); w != nil {
+			if entity, err := w.BlockEntityAt(x, y, z); err == nil &&
+				(entity.ProfileName != "" || entity.ProfileUUID != ([16]byte{}) || len(entity.ProfileProperties) > 0) {
+				headProfile = &entity
+			}
+		}
+	}
 	removed, correction := s.finishBreakBlock(player, held, dim, x, y, z, state)
 	if correction {
 		player.sendBlockCorrection(x, y, z)
@@ -435,6 +445,16 @@ func (s *Server) destroyBlockByPlayer(player *session, held item.Stack, dim worl
 	if dropAllowed && miningHasCorrectToolForDrops(state, held) && s.rules.doTileDrops.Load() {
 		if potDrop {
 			s.spawnItem(dim, potStack, float64(x)+0.5, float64(y)+0.5, float64(z)+0.5, 0, 0.2, 0, itemPickupDelayMining)
+		} else if headProfile != nil {
+			for _, stack := range s.blockLootStacks(state, held) {
+				if stack.IsEmpty() {
+					continue
+				}
+				stack = attachBlockEntityPlayerProfile(stack, *headProfile)
+				vx := (float64(s.nextRandom()%1000)/1000 - 0.5) * 0.2
+				vz := (float64(s.nextRandom()%1000)/1000 - 0.5) * 0.2
+				s.spawnItem(dim, stack, float64(x)+0.5, float64(y)+0.5, float64(z)+0.5, vx, 0.2, vz, itemPickupDelayMining)
+			}
 		} else {
 			s.dropBlockItem(dim, state, x, y, z, held)
 		}

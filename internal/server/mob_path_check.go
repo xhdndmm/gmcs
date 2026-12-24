@@ -4,7 +4,10 @@
 
 package server
 
-import "gmcs/internal/world"
+import (
+	"gmcs/internal/registry"
+	"gmcs/internal/world"
+)
 
 // mobPathMode 选择三维寻路节点判定种类（地面洞穴/水体/飞行/Allay 空气）。
 type mobPathMode uint8
@@ -44,6 +47,37 @@ func (c *mobPathCheck) Passable(x, y, z int) bool {
 func (s *Server) withPathCheck(w *world.World, kind mobKind, mode mobPathMode) world.Path3DChecker {
 	s.pathCheck = mobPathCheck{s: s, w: w, kind: kind, mode: mode}
 	return &s.pathCheck
+}
+
+// mobPathTerrainCost 返回进入 (x,z) 列的额外地形代价，对应原版
+// WalkNodeEvaluator / PathType malus：水/岩浆/火焰/甜浆果丛/细雪/蜘蛛网 +8，
+// 灵魂沙/灵魂土 +0.5，岩浆块 +0.5。
+func (s *Server) mobPathTerrainCost(w *world.World) world.PathCostFunc {
+	if w == nil {
+		return nil
+	}
+	return func(x, z int) float64 {
+		column, ok := w.ColumnAt(x, z)
+		if !ok {
+			return 0
+		}
+		state := column.TopState
+		if registry.IsWaterState(state) || registry.IsLavaState(state) {
+			return 8
+		}
+		name, ok := registry.BlockNameByState(state)
+		if !ok {
+			return 0
+		}
+		switch name {
+		case "minecraft:fire", "minecraft:soul_fire", "minecraft:sweet_berry_bush",
+			"minecraft:powder_snow", "minecraft:cobweb":
+			return 8
+		case "minecraft:soul_sand", "minecraft:soul_soil", "minecraft:magma_block":
+			return 0.5
+		}
+		return 0
+	}
 }
 
 // planMobPath3D 以 m.PathBuf 作为目标切片复用容量执行三维 A*；找到路径时

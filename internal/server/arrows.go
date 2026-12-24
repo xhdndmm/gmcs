@@ -601,6 +601,76 @@ type arrowMove struct {
 	x, z   float64
 }
 
+// fireworkBurst 是烟花火箭寿命结束时的爆炸伤害结算参数。
+// 原版 FireworkRocketEntity：每个 FireworkExplosion 对中心 5 格内实体造成
+// 带距离衰减的爆炸伤害（最多 5 点/爆炸），伤害类型为 fireworks，不破坏方块。
+// gmcs 用 damage = 5 * (1 - distance/5) 近似，保留逐爆炸叠加。
+type fireworkBurst struct {
+	dim        world.Dimension
+	x, y, z    float64
+	ownerID    int32
+	explosions int
+}
+
+func (s *Server) damageFireworkBurst(burst fireworkBurst, players []*session) {
+	const radius = 5.0
+	damageType := s.fireworkDamageTypeID
+	if damageType == 0 {
+		damageType = s.magicDamageTypeID
+	}
+	// 生物：锁内扣血并收集死亡结果（与爆炸伤害路径一致）。
+	s.entityMu.Lock()
+	type killed struct {
+		dim    world.Dimension
+		kind   mobKind
+		baby   bool
+		x, y, z float64
+	}
+	var kills []killed
+	for _, m := range s.mobs {
+		if m == nil || m.Dead || m.Dim != burst.dim {
+			continue
+		}
+		distance := math.Hypot(math.Hypot(m.X-burst.x, m.Y-burst.y), m.Z-burst.z)
+		if distance >= radius {
+			continue
+		}
+		damage := float32(burst.explosions) * 5 * float32(1-distance/radius)
+		if damage < 1 {
+			continue
+		}
+		m.Health -= damage
+		if m.Health <= 0 {
+			m.Health = 0
+			m.Dead = true
+			kills = append(kills, killed{dim: m.Dim, kind: m.Kind, baby: m.Baby, x: m.X, y: m.Y, z: m.Z})
+		}
+	}
+	s.entityMu.Unlock()
+	for _, kill := range kills {
+		if s.rules.doMobLoot.Load() {
+			s.dropMobLoot(kill.kind, kill.dim, kill.x, kill.y, kill.z, 0, kill.baby, false)
+		}
+	}
+	for _, player := range players {
+		if player == nil || !player.isJoined() || player.dimensionID() != burst.dim ||
+			player.entityID == burst.ownerID || !player.canBeAttacked() {
+			continue
+		}
+		px, py, pz, _, _ := player.playerPosition()
+		distance := math.Hypot(math.Hypot(px-burst.x, py+1-burst.y), pz-burst.z)
+		if distance >= radius {
+			continue
+		}
+		damage := float32(burst.explosions) * 5 * float32(1-distance/radius)
+		if damage < 1 {
+			continue
+		}
+		position := [3]float64{burst.x, burst.y, burst.z}
+		s.damagePlayer(player, damage, "fireworks", 0, damageType, &position)
+	}
+}
+
 // playWindChargeBurstEffects 广播风弹爆炸的原版音效与 gust 粒子（仅表现，
 // 不参与伤害/击退结算）。
 func (s *Server) playWindChargeBurstEffects(dim world.Dimension, x, y, z float64, players []*session) {
@@ -644,6 +714,7 @@ func (s *Server) tickArrows(players []*session) {
 		vibrations             []vibrationEvent
 		windBursts             []windChargeBurst
 		windPlayerKicks        []windPlayerKick
+		fireworkBursts         []fireworkBurst
 		// zombieReinforcements 是箭矢命中僵尸家族时排队的增援请求；
 		// entityMu 解锁后由 spawnZombieReinforcements 生成（与近战路径同机制）。
 		zombieReinforcements []zombieReinforcement
@@ -681,6 +752,12 @@ func (s *Server) tickArrows(players []*session) {
 				removals = append(removals, arrowRemoval{id: id, dim: a.Dim, x: a.X, y: a.Y, z: a.Z, trident: a.TypeID == s.tridentTypeID})
 				packet := protocol.EncodeExplosion(a.X, a.Y, a.Z, 0, 0, protocol.ParticleExplosion)
 				s.broadcastToNearby(a.Dim, packet, a.X, a.Z, players)
+				if len(a.FireworkExplosions) > 0 {
+					fireworkBursts = append(fireworkBursts, fireworkBurst{
+						dim: a.Dim, x: a.X, y: a.Y, z: a.Z,
+						ownerID: a.OwnerID, explosions: len(a.FireworkExplosions),
+					})
+				}
 				continue
 			}
 			if a.FireworkAttachedPlayerID == 0 {
@@ -1354,6 +1431,9 @@ func (s *Server) tickArrows(players []*session) {
 	for _, explosion := range explosions {
 		s.explode(explosion.dim, explosion.x, explosion.y, explosion.z, 2, 1, "Ghast", false)
 	}
+	for _, burst := range fireworkBursts {
+		s.damageFireworkBurst(burst, players)
+	}
 	for _, ret := range returns {
 		owner := s.playerByEntityID(ret.ownerID)
 		stack := ret.stack
@@ -1706,7 +1786,7 @@ func (s *Server) explode(dim world.Dimension, x, y, z float64, radius float32, p
 					}
 					continue
 				}
-				if !w.SetBlock(bx, by, bz, world.AirBlock) {
+				if !w.SetBlockDeferred(bx, by, bz, world.AirBlock) {
 					continue
 				}
 				s.spawnSilverfishFromInfested(dim, state, bx, by, bz)
@@ -1715,7 +1795,17 @@ func (s *Server) explode(dim world.Dimension, x, y, z float64, radius float32, p
 				// 的概率掉落自身战利品；容器内容物仍由 destroyBlockByExplosion
 				// 额外掉落。
 				if power > 0 && float64(s.nextRandom()%1_000_000)/1_000_000 < 1/float64(power) {
-					s.dropBlockItem(dim, state, bx, by, bz, item.Empty())
+					if hasName && name == decoratedPotName {
+						if potStack, ok := decoratedPotDropStack(w, bx, by, bz); ok {
+							vx := (float64(s.nextRandom()%1000)/1000 - 0.5) * 0.2
+							vz := (float64(s.nextRandom()%1000)/1000 - 0.5) * 0.2
+							s.spawnItem(dim, potStack, float64(bx)+0.5, float64(by)+0.5, float64(bz)+0.5, vx, 0.2, vz, itemPickupDelayPlayer)
+						} else {
+							s.dropBlockItem(dim, state, bx, by, bz, item.Empty())
+						}
+					} else {
+						s.dropBlockItem(dim, state, bx, by, bz, item.Empty())
+					}
 				}
 				destroyedCells = append(destroyedCells, [3]int{bx, by, bz})
 				destroyedStates = append(destroyedStates, state)
@@ -1781,7 +1871,7 @@ func (s *Server) explode(dim world.Dimension, x, y, z float64, radius float32, p
 			continue
 		}
 		if chargedCreeper && sourceName == "Creeper" && player.isDead() {
-			s.spawnMobLootItem(dim, px, py, pz, "minecraft:player_head", 1)
+			s.spawnPlayerHead(dim, px, py, pz, player)
 		}
 		knockX, knockZ := px-x, pz-z
 		norm := math.Hypot(knockX, knockZ)
@@ -1806,6 +1896,16 @@ func (s *Server) explode(dim world.Dimension, x, y, z float64, radius float32, p
 func (s *Server) destroyBlockByExplosion(dim world.Dimension, w *world.World, x, y, z int, state uint16) {
 	name, hasName := s.blockNameOf(state)
 	if !hasName {
+		return
+	}
+	// 营火/合成器的内容物由运行时状态或专属掉落函数管理，必须在通用
+	// 方块实体移除前结算，否则 Items 会被丢弃。
+	if isCampfireBlockName(name) {
+		s.destroyCampfire(dim, x, y, z)
+		return
+	}
+	if name == crafterBlockName {
+		s.dropCrafterContents(dim, x, y, z)
 		return
 	}
 	def, isContainer := s.containerDefs[name]

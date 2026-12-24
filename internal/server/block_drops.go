@@ -696,6 +696,13 @@ func (s *Server) dropBlockItem(dim world.Dimension, state uint16, x, y, z int, h
 		if shulkerBox {
 			stack = stack.WithContainerContents(contents)
 		}
+		if name, ok := s.blockNameOf(state); ok && isPlayerHeadBlockName(name) {
+			if w := s.worldFor(dim); w != nil {
+				if entity, err := w.BlockEntityAt(x, y, z); err == nil {
+					stack = attachBlockEntityPlayerProfile(stack, entity)
+				}
+			}
+		}
 		vx := (float64(s.nextRandom()%1000)/1000 - 0.5) * 0.2
 		vz := (float64(s.nextRandom()%1000)/1000 - 0.5) * 0.2
 		s.spawnItem(dim, stack, float64(x)+0.5, float64(y)+0.5, float64(z)+0.5, vx, 0.2, vz, itemPickupDelayMining)

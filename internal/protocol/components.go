@@ -23,6 +23,7 @@ const (
 	componentWrittenBookContent   = 53
 	componentFireworkExplosion    = 66
 	componentFireworks            = 67
+	componentProfile              = 68
 	componentPotDecorations       = 72
 	componentBannerPatterns       = 70
 	componentBaseColor            = 71
@@ -225,6 +226,8 @@ func decodeComponentPayload(packet []byte, offset int, id int32) (int, error) {
 		}
 		_, next, err := decodeVarIntAt(packet, offset)
 		return next, err
+	case componentProfile:
+		return decodeResolvableProfile(packet, offset)
 	case componentLodestoneTracker:
 		// LodestoneTracker.STREAM_CODEC：optional(GlobalPos) + bool tracked；
 		// GlobalPos 为维度标识字符串 + 打包方块坐标 long。
@@ -251,6 +254,105 @@ func decodeComponentPayload(packet []byte, offset int, id int32) (int, error) {
 		return offset + 1, nil
 	}
 	return offset, errUnsupportedComponents
+}
+
+// decodeResolvableProfile 解析 ResolvableProfile.STREAM_CODEC：
+// either(GAME_PROFILE, Partial) 后跟 PlayerSkin.Patch。只做边界校验与跳过，
+// 语义校验由 item.ParseProfilePayload 在保存组件时执行。
+func decodeResolvableProfile(packet []byte, offset int) (int, error) {
+	readBool := func() (bool, error) {
+		if offset >= len(packet) || packet[offset] > 1 {
+			return false, fmt.Errorf("invalid profile boolean")
+		}
+		value := packet[offset] == 1
+		offset++
+		return value, nil
+	}
+	readString := func() error {
+		_, next, err := readStringAt(packet, offset)
+		if err != nil {
+			return err
+		}
+		offset = next
+		return nil
+	}
+	readProperties := func() error {
+		count, next, err := decodeVarIntAt(packet, offset)
+		if err != nil {
+			return err
+		}
+		if count < 0 || count > 16 {
+			return fmt.Errorf("invalid profile property count %d", count)
+		}
+		offset = next
+		for i := int32(0); i < count; i++ {
+			if err := readString(); err != nil {
+				return err
+			}
+			if err := readString(); err != nil {
+				return err
+			}
+			signed, err := readBool()
+			if err != nil {
+				return err
+			}
+			if signed {
+				if err := readString(); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	full, err := readBool()
+	if err != nil {
+		return offset, err
+	}
+	if full {
+		if offset+16 > len(packet) {
+			return offset, fmt.Errorf("truncated profile uuid")
+		}
+		offset += 16
+		if err := readString(); err != nil {
+			return offset, err
+		}
+	} else {
+		hasName, err := readBool()
+		if err != nil {
+			return offset, err
+		}
+		if hasName {
+			if err := readString(); err != nil {
+				return offset, err
+			}
+		}
+		hasUUID, err := readBool()
+		if err != nil {
+			return offset, err
+		}
+		if hasUUID {
+			if offset+16 > len(packet) {
+				return offset, fmt.Errorf("truncated partial profile uuid")
+			}
+			offset += 16
+		}
+	}
+	if err := readProperties(); err != nil {
+		return offset, err
+	}
+	// PlayerSkin.Patch：body/cape/elytra/model 四个 optional<ResourceLocation>。
+	for i := 0; i < 4; i++ {
+		present, err := readBool()
+		if err != nil {
+			return offset, err
+		}
+		if present {
+			if err := readString(); err != nil {
+				return offset, err
+			}
+		}
+	}
+	return offset, nil
 }
 
 // decodeCustomModelData 跳过 CustomModelData.STREAM_CODEC 负载：

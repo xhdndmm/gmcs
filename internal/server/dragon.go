@@ -163,10 +163,10 @@ const (
 	dragonCrystalHealRange = 32.0
 	dragonFireballInterval = 100
 	dragonFireballSpeed    = 0.6
-	// dragonEyeHeight 是末影龙眼睛相对实体位置（脚底）的近似高度，仅用于
-	// 客户端水晶光束目标。原版末影龙碰撞箱高 8 格，眼睛位于躯干上部；这里
-	// 取 6 格作为近似，未逐行比对 jar。
-	dragonEyeHeight = 6.0
+	// dragonEyeHeight 是末影龙眼睛相对实体位置（脚底）的高度。原版碰撞箱
+	// 高 8 格，Entity.getEyeHeight 默认取 0.85×高度，即 6.8 格；BlockPos
+	// 目标按 floor(y + eyeHeight) 定位，用于客户端水晶治疗光束。
+	dragonEyeHeight = 6.8
 	// dragonPerchHoverAboveExitPortal 是栖息时龙相对出口传送门平台的高度。
 	// 旧实现固定 y=70，默认中心岛传送门平台 y=64，因此偏移 6；地形变化时
 	// 保持同一悬停高度。
@@ -529,9 +529,12 @@ func dragonPerchAltitude(dragon *dragonEntity) float64 {
 // 方块；原版客户端从水晶向 BeamTarget 方块中心绘制光束。眼睛高度是近似值，
 // 只影响客户端渲染，不参与任何伤害判定。
 func dragonBeamTarget(x, y, z float64) [3]int {
+	// 原版 BlockPos.containing(dragon.getX(), dragon.getEyeY(), dragon.getZ())，
+	// 其中 getEyeY = getY() + getEyeHeight()。
+	eyeY := float64(float32(y) + float32(dragonEyeHeight))
 	return [3]int{
 		int(math.Floor(x)),
-		int(math.Floor(y + dragonEyeHeight)),
+		int(math.Floor(eyeY)),
 		int(math.Floor(z)),
 	}
 }

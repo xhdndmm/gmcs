@@ -708,6 +708,27 @@ func blockEntityData(entity world.BlockEntity) commandData {
 		}
 		fields = append(fields, commandDataField{"Items", "[" + strings.Join(items, ",") + "]"})
 	}
+	if entity.ProfileName != "" || entity.ProfileUUID != ([16]byte{}) || len(entity.ProfileProperties) > 0 {
+		parts := make([]string, 0, 3)
+		if entity.ProfileName != "" {
+			parts = append(parts, "name:"+strconv.Quote(entity.ProfileName))
+		}
+		if entity.ProfileUUID != ([16]byte{}) {
+			parts = append(parts, "id:"+uuidSNBT(entity.ProfileUUID))
+		}
+		if len(entity.ProfileProperties) > 0 {
+			props := make([]string, 0, len(entity.ProfileProperties))
+			for _, property := range entity.ProfileProperties {
+				entry := "name:" + strconv.Quote(property.Name) + ",value:" + strconv.Quote(property.Value)
+				if property.Signature != "" {
+					entry += ",signature:" + strconv.Quote(property.Signature)
+				}
+				props = append(props, "{"+entry+"}")
+			}
+			parts = append(parts, "properties:["+strings.Join(props, ",")+"]")
+		}
+		fields = append(fields, commandDataField{"profile", "{" + strings.Join(parts, ",") + "}"})
+	}
 	if entity.LootTable != "" {
 		fields = append(fields, commandDataField{"LootTable", strconv.Quote(entity.LootTable)})
 	}

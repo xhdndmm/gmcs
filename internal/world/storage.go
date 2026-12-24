@@ -211,8 +211,8 @@ const (
 	// v10 追加末地折跃门目标，v14 追加以 nibble 数组保存的天空光/方块光，
 	// v15 追加槽位原始数据组件，v16 追加讲台页码，v17 追加蜂箱蜜蜂，v18 追加装饰罐图案，
 	// v19 追加营火 4 槽烹饪进度/总时长，v20 追加雕纹书架最后交互槽位，
-	// v21 追加试炼刷怪笼/宝库运行时状态。
-	chunkVersion = 22
+	// v21 追加试炼刷怪笼/宝库运行时状态，v23 追加玩家头 profile。
+	chunkVersion = 23
 	// maxChunkPayload 是解压后区块负载的大小上限（防压缩炸弹）。
 	maxChunkPayload = 1 << 20
 	// maxStoredNameLength 是容器槽位自定义名称的存储长度上限（协议字符串上限）。
@@ -825,6 +825,19 @@ func writeBlockEntities(dst []byte, offset int, chunk *Chunk) int {
 			commandFlags |= 4
 		}
 		offset += binary.PutUvarint(dst[offset:], commandFlags)
+		// 玩家头 profile（v23）。
+		if chunkVersion >= 23 {
+			offset += binary.PutUvarint(dst[offset:], uint64(len(entity.ProfileName)))
+			offset += copy(dst[offset:], entity.ProfileName)
+			offset += copy(dst[offset:], entity.ProfileUUID[:])
+			offset += binary.PutUvarint(dst[offset:], uint64(len(entity.ProfileProperties)))
+			for _, property := range entity.ProfileProperties {
+				for _, text := range []string{property.Name, property.Value, property.Signature} {
+					offset += binary.PutUvarint(dst[offset:], uint64(len(text)))
+					offset += copy(dst[offset:], text)
+				}
+			}
+		}
 	}
 	return offset
 }

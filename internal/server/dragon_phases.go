@@ -576,8 +576,9 @@ func (s *Server) dragonHoldingPatternTargetLocked(d *dragonEntity, players []*se
 			return
 		}
 	}
-	// 原版外层/内层选择：有战斗对象（dragonCrystals 非 nil）时始终允许外圈。
-	outer := s != nil && s.dragonCrystals != nil && s.dragonAliveCrystalCountLocked() >= 0
+	// 原版 DragonHoldingPatternPhase.findNewTarget：dragonFight 存在且仍有
+	// 存活水晶时外圈（0..11）盘旋，水晶全部死亡后改走中圈（12..19）。
+	outer := s != nil && s.dragonCrystals != nil && s.dragonAliveCrystalCountLocked() > 0
 	s.dragonCircleOnLocked(d, outer, dragonPhaseHoldingPattern)
 }
 

@@ -30,7 +30,7 @@ func init() {
 				priority:    1,
 				canUse:      alwaysTrueBrain,
 				canContinue: alwaysTrueBrain,
-				tick:        brainWanderTick,
+				tick:        wardenIdleTick,
 			},
 		},
 	})
@@ -57,8 +57,53 @@ func wardenFightCanUse(ctx *aiContext) bool {
 	return target != nil
 }
 
+// wardenIdleTick 处理出土（134 tick）、嗅探（84 tick）、振动调查与
+// 普通游荡。出土/嗅探/调查期间停止移动，对应原版 EMERGE/SNIFF/INVESTIGATE。
+func wardenIdleTick(ctx *aiContext) {
+	m := ctx.m
+	if m.WardenEmergeTicks > 0 {
+		m.WardenEmergeTicks--
+		finishBrainAction(ctx, false, false)
+		return
+	}
+	if m.WardenSniffTicks > 0 {
+		m.WardenSniffTicks--
+		finishBrainAction(ctx, false, false)
+		return
+	}
+	if m.WardenDisturbanceTicks > 0 {
+		m.WardenDisturbanceTicks--
+		dx, dz := m.WardenDisturbanceX-m.X, m.WardenDisturbanceZ-m.Z
+		if dx*dx+dz*dz <= 4 {
+			m.WardenDisturbanceTicks = 0
+			finishBrainAction(ctx, false, false)
+			return
+		}
+		attempted := true
+		moved := ctx.s.navigateMob(ctx.w, m, m.WardenDisturbanceX, m.WardenDisturbanceY, m.WardenDisturbanceZ, ctx.stats.walkSpeed*0.7)
+		finishBrainAction(ctx, attempted, moved)
+		return
+	}
+	if m.WardenSniffCooldown > 0 {
+		m.WardenSniffCooldown--
+	}
+	if m.WardenSniffCooldown <= 0 {
+		m.WardenSniffTicks = 84 // ceil(83.2)
+		m.WardenSniffCooldown = 120
+		finishBrainAction(ctx, false, false)
+		return
+	}
+	if m.WardenAnger > 0 && ctx.s.worldAge.Load()%wardenAngerDecayInterval == 0 {
+		m.WardenAnger = wardenDecayAnger(m.WardenAnger)
+	}
+	brainWanderTick(ctx)
+}
+
 func wardenFightTick(ctx *aiContext) {
 	m := ctx.m
+	if m.WardenEmergeTicks > 0 {
+		m.WardenEmergeTicks--
+	}
 	nearest, nearestDistance := wardenBrainTarget(ctx)
 	if nearest == nil {
 		finishBrainAction(ctx, false, false)

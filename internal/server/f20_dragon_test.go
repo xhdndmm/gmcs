@@ -151,7 +151,7 @@ func TestF20DragonEndPortalAndEggFollowTerrain(t *testing.T) {
 // 高度而不是脚底方块；这样客户端从水晶绘制的光束指向龙身而不是地下。
 func TestF20DragonCrystalBeamTargetUsesEyeHeight(t *testing.T) {
 	target := dragonBeamTarget(12.9, 70.2, -3.2)
-	want := [3]int{12, 76, -4}
+	want := [3]int{12, 77, -4}
 	if target != want {
 		t.Fatalf("光束目标 = %v, want %v（眼睛高度 %v）", target, want, dragonEyeHeight)
 	}

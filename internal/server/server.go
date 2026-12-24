@@ -433,6 +433,7 @@ type Server struct {
 	soundLightningThunder int32
 	soundLightningImpact  int32
 	lightningDamageTypeID int32
+	fireworkDamageTypeID  int32
 	lightningEnabled      bool
 	lightningBolts        map[int32]*lightningBolt
 	// lightningRods 是已加载区块中的避雷针位置索引（受 lightningMu 保护），

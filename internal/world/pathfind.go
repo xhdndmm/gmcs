@@ -39,6 +39,10 @@ type PathGrid func(x, z int) (feetY int, ok bool)
 // nil 表示所有列都无需开门。
 type PathOpenable func(x, z int) bool
 
+// PathCostFunc 返回进入列 (x, z) 的额外地形代价（原版 PathType malus，
+// 例如水/岩浆 8、火焰 8、灵魂沙 0.5、甜浆果丛 8）。
+type PathCostFunc func(x, z int) float64
+
 // SurfacePathGrid 返回基于世界高度列缓存的行走网格：
 // 列顶为固体（非空气、非水）且不是水/岩浆时可行走，脚部 = 顶部固体 + 1。
 func SurfacePathGrid(w *World) PathGrid {
@@ -352,6 +356,13 @@ func FindPath(grid PathGrid, from, goal PathNode, limits PathLimits) []PathNode 
 // 追加代价只抬高实际 g 值、不改变启发式，因此启发式仍然可采纳，搜索仍
 // 返回该代价模型下的最短路。
 func FindPathWithOpenables(grid PathGrid, openable PathOpenable, from, goal PathNode, limits PathLimits) []PathNode {
+	return FindPathWithCosts(grid, openable, nil, from, goal, limits)
+}
+
+// FindPathWithCosts 在 FindPathWithOpenables 基础上追加目标列的 PathCostFunc
+// 地形代价（原版 WalkNodeEvaluator 的 PathType malus）。额外代价只抬高 g，
+// 不影响可采纳启发式。
+func FindPathWithCosts(grid PathGrid, openable PathOpenable, terrainCost PathCostFunc, from, goal PathNode, limits PathLimits) []PathNode {
 	if limits.MaxNodes <= 0 {
 		limits.MaxNodes = 512
 	}
@@ -437,6 +448,11 @@ func FindPathWithOpenables(grid PathGrid, openable PathOpenable, from, goal Path
 				continue
 			}
 			cost := pathStepCost(dy, diagonal)
+			if terrainCost != nil {
+				if extra := terrainCost(nx, nz); extra > 0 {
+					cost += extra
+				}
+			}
 			if openable != nil && limits.OpenableCost > 0 && openable(nx, nz) {
 				cost += limits.OpenableCost
 			}

@@ -468,7 +468,8 @@ func (s *Server) navigateMob(w *world.World, m *mob, targetX, targetY, targetZ, 
 	limits := world.DefaultPathLimits()
 	limits.MaxStepUp += mobJumpBoostLevel(m)
 	m.Path3D = false
-	m.Path = world.FindPathWithOpenables(s.mobPathGrid(w, m), s.mobPathOpenableGrid(w, m), from, goal, limits)
+	m.Path = world.FindPathWithCosts(s.mobPathGrid(w, m), s.mobPathOpenableGrid(w, m),
+		s.mobPathTerrainCost(w), from, goal, limits)
 	m.PathStep = 0
 	if len(m.Path) == 0 && math.Abs(targetY-m.Y) > 1.5 {
 		// 地表路径失败且目标有明显高度差：尝试洞穴/多层地面 3D 路径。
@@ -2898,6 +2899,14 @@ func (s *Server) addMobSpawnWithPandaGenes(dim world.Dimension, kind mobKind, x,
 		// 声波在射程内需要先蓄力 34 tick（原版 SonicBoom 的
 		// TICKS_BEFORE_PLAYING_SOUND），因此生成后首枚声波同样从蓄力开始。
 		m.ShootCooldown = wardenSonicBoomChargeTicks
+		// WardenAi.EMERGE_DURATION = ceil(133.6) = 134 tick。
+		m.WardenEmergeTicks = 134
+		m.WardenSniffCooldown = 120
+	}
+	if kind == mobPiglin {
+		// 幼年猪灵骑乘幼年疣猪兽的首次尝试延迟（原版 RIDE_START_INTERVAL
+		// UniformInt(10s,40s) = 200..800 tick）。狩猎冷却在首次狩猎后写入。
+		m.PiglinRideCooldown = 200 + int(s.nextInt(601))
 	}
 	m.AirTicks = 300 // 原版 Mob 默认 300 tick 氧气
 	if kind == mobDolphin {
@@ -3620,6 +3629,27 @@ func (s *Server) lootingExtra(level int32) int32 {
 		return 0
 	}
 	return int32(s.nextRandom() % uint64(level+1))
+}
+
+// spawnPlayerHead 在充能苦力怕炸死玩家时生成带 minecraft:profile 组件的
+// 玩家头颅：包含名称、UUID 与完整皮肤属性列表（原版 ResolvableProfile）。
+func (s *Server) spawnPlayerHead(dim world.Dimension, x, y, z float64, player *session) {
+	stack, err := item.FromName("minecraft:player_head", 1)
+	if err != nil {
+		return
+	}
+	if player != nil {
+		properties := make([]item.ProfileProperty, 0, len(player.profileProperties))
+		for _, property := range player.profileProperties {
+			properties = append(properties, item.ProfileProperty{
+				Name: property.Name, Value: property.Value, Signature: property.Signature,
+			})
+		}
+		stack = stack.WithPlayerProfile(item.PlayerProfile{
+			Name: player.name, UUID: player.uuid, Properties: properties,
+		})
+	}
+	s.spawnMobLootStack(dim, stack, x, y, z)
 }
 
 // spawnMobLootItem 在生物死亡位置生成一件掉落物（带随机水平速度）。

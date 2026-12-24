@@ -35,6 +35,18 @@ func (g *goalPiglinCore) step(ctx *aiContext) {
 	ensureNeutralTargets(ctx)
 	neutralSetTargetName(ctx)
 	m := ctx.m
+	if m.Kind == mobPiglin && m.Baby {
+		if handled, moved := ctx.s.tickPiglinBabyRide(ctx.w, m); handled {
+			if moved {
+				ctx.moved = true
+				ctx.queueMove()
+			}
+			if m.HurtCooldown > 0 {
+				m.HurtCooldown--
+			}
+			return
+		}
+	}
 	if handled, moved := ctx.s.tickPiglinHunt(ctx.w, m, ctx.stats, ctx.targets, &ctx.q.envs); handled {
 		if moved {
 			ctx.moved = true

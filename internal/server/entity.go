@@ -1390,8 +1390,29 @@ type mob struct {
 	// bit5（0x20）：handleStartJump 后保持 20 tick，用于客户端跳跃抬身动画。
 	HorseStanding      bool
 	HorseStandingTicks int
-	// LeapCooldown 是旋风人跳跃规避的剩余冷却。
-	LeapCooldown int
+	// LeapCooldown 是旋风人长跳冷却；BreezeJumpCharge 是起跳前 10 tick
+	// 吸气蓄力（原版 LongJump 的 INHALING_DURATION_TICKS），BreezeJumpTicks
+	// 是滞空剩余 tick。
+	LeapCooldown     int
+	BreezeJumpCharge int
+	BreezeJumpTicks  int
+	// WardenEmergeTicks 是监守者出土动画剩余 tick（原版 EMERGE_DURATION
+	// ceil(133.6)=134）；期间不索敌/不移动。WardenSniffTicks/Cooldown 对应
+	// Sniffing(ceil(83.2)=84) 与 TryToSniff 冷却；Disturbance 是振动调查点。
+	WardenEmergeTicks      int
+	WardenSniffTicks       int
+	WardenSniffCooldown    int
+	WardenDisturbanceTicks int
+	WardenDisturbanceX     float64
+	WardenDisturbanceY     float64
+	WardenDisturbanceZ     float64
+	// PiglinHuntCooldown 对应原版 HUNTED_RECENTLY 记忆（30–120 秒）。
+	// PiglinRideHoglinID/RideTicks 是幼年猪灵骑乘幼年疣猪兽的近似状态。
+	PiglinHuntCooldown int
+	PiglinHuntTargetID int32
+	PiglinRideHoglinID int32
+	PiglinRideTicks    int
+	PiglinRideCooldown int
 	// WitherBreakTicks 是凋灵下一次破坏周围方块的倒计时。
 	WitherBreakTicks int
 	// AirTicks/DrownCooldown 是生物水下氧气与溺水伤害间隔。
@@ -2184,6 +2205,9 @@ func (s *Server) tickFrame(players []*session, simulateEntities bool) {
 	// 兼容路径：旧的心脏生命实现可能登记待移除方块；1.21.11 的鸣骇者受击
 	// 只刷新裂纹计时，不会自动破坏心脏（见 creaking_heart.go）。
 	s.drainCreakingHeartBreaks()
+	// 延迟光照队列：按每帧 BFS 预算推进爆炸/批量修改的光照传播，并向
+	// 附近玩家补发 dirty chunk 的 Light Update（见 light_schedule.go）。
+	s.tickDeferredLight(players)
 	// 把本帧全部广播写入会话写缓冲的数据刷出：动画/伤害/移动等广播
 	// （tryWrite）聚合成更少的系统调用；没有写入的会话无锁直接跳过。
 	s.drainPlayerWrites()

@@ -995,6 +995,9 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 			_ = w.SetBlockEntity(placeX, placeY, placeZ, world.BlockEntity{TypeID: typeID})
 		}
 	}
+	if isPlayerHeadBlockName(name) {
+		s.placePlayerHeadBlockEntity(w, placeX, placeY, placeZ, stack)
+	}
 	// F45：方块放置音效只新增广播，不改变放置流程或优先级。
 	s.playBlockPlaceSoundF45(dim, placeX, placeY, placeZ, state)
 	if isOxidizableCopperState(state) {

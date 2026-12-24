@@ -909,6 +909,9 @@ func rawComponentSafe(entry RawComponent) bool {
 	case ComponentBaseColor:
 		value, offset, err := readVarInt(entry.Data, 0)
 		return err == nil && offset == len(entry.Data) && value >= 0 && value <= bannerLayerColorMax
+	case ComponentProfile:
+		_, ok := ParseProfilePayload(entry.Data)
+		return ok
 	}
 	return true
 }

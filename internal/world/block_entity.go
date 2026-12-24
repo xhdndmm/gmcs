@@ -65,6 +65,13 @@ func (c ContainerItem) IsEmpty() bool {
 	return c.Count <= 0 || c.ItemID <= 0
 }
 
+// BlockEntityProfileProperty 是玩家头方块实体 profile 的一个皮肤属性。
+type BlockEntityProfileProperty struct {
+	Name      string
+	Value     string
+	Signature string
+}
+
 // BlockEntity 是一个方块实体的数据。
 type BlockEntity struct {
 	// TypeID 是方块实体类型 ID（静态注册表 minecraft:block_entity_type）。
@@ -132,6 +139,10 @@ type BlockEntity struct {
 	VaultUnlockTicks int32
 	VaultPlayerUUID  [16]byte
 	VaultRewarded    [][16]byte
+	// 玩家头方块实体的 ResolvableProfile（player_head/player_wall_head）。
+	ProfileName       string
+	ProfileUUID       [16]byte
+	ProfileProperties []BlockEntityProfileProperty
 	// 命令方块数据（command_block / repeating_command_block / chain_command_block）。
 	Command             string
 	SuccessCount        int32
@@ -152,7 +163,7 @@ func (b BlockEntity) Empty() bool {
 	if b.TypeID != 0 && b.TypeID == commandBlockEntityTypeID() {
 		return false
 	}
-	if b.LootTable != "" || b.GatewayExact || b.GatewayExit != [3]int{} || b.SpawnerEntity != "" || b.SpawnerDelay > 0 || b.SpawnerMinDelay > 0 || b.SpawnerMaxDelay > 0 || b.FrontText != [4]string{} || b.BackText != [4]string{} || b.BurnRemaining > 0 || b.CookProgress > 0 || b.BrewTime > 0 || b.BrewFuel > 0 || b.TransferCooldown > 0 || b.LecternPage > 0 || len(b.Bees) > 0 || b.PotDecorations != [4]int32{} || b.CampfireCookProgress != [4]int32{} || b.CampfireCookTotal != [4]int32{} || b.ChiseledBookshelfLastSlot > 0 || b.TrialSpawnerStarting || b.TrialSpawnerActive || b.TrialSpawnerOminous || b.TrialSpawnerOminousReward || b.TrialSpawnerCooldown > 0 || b.TrialSpawnerRewardTicks > 0 || b.TrialSpawnerEjectTicks > 0 || len(b.TrialSpawnerMobIDs) > 0 || b.VaultOminous || b.VaultUnlockTicks > 0 || b.VaultPlayerUUID != [16]byte{} || len(b.VaultRewarded) > 0 || b.Command != "" || b.SuccessCount > 0 || b.TrackOutput || b.CommandBlockPowered || b.CommandBlockAuto {
+	if b.ProfileName != "" || b.ProfileUUID != ([16]byte{}) || len(b.ProfileProperties) > 0 || b.LootTable != "" || b.GatewayExact || b.GatewayExit != [3]int{} || b.SpawnerEntity != "" || b.SpawnerDelay > 0 || b.SpawnerMinDelay > 0 || b.SpawnerMaxDelay > 0 || b.FrontText != [4]string{} || b.BackText != [4]string{} || b.BurnRemaining > 0 || b.CookProgress > 0 || b.BrewTime > 0 || b.BrewFuel > 0 || b.TransferCooldown > 0 || b.LecternPage > 0 || len(b.Bees) > 0 || b.PotDecorations != [4]int32{} || b.CampfireCookProgress != [4]int32{} || b.CampfireCookTotal != [4]int32{} || b.ChiseledBookshelfLastSlot > 0 || b.TrialSpawnerStarting || b.TrialSpawnerActive || b.TrialSpawnerOminous || b.TrialSpawnerOminousReward || b.TrialSpawnerCooldown > 0 || b.TrialSpawnerRewardTicks > 0 || b.TrialSpawnerEjectTicks > 0 || len(b.TrialSpawnerMobIDs) > 0 || b.VaultOminous || b.VaultUnlockTicks > 0 || b.VaultPlayerUUID != [16]byte{} || len(b.VaultRewarded) > 0 || b.Command != "" || b.SuccessCount > 0 || b.TrackOutput || b.CommandBlockPowered || b.CommandBlockAuto {
 		return false
 	}
 	for _, slot := range b.Items {
@@ -316,7 +327,8 @@ func sortInts(values []int) {
 // 普通容器仍发送空 compound；刷怪笼/告示牌/蜂箱发送原版字段名。
 func appendBlockEntityNBT(dst []byte, entity BlockEntity) []byte {
 	hasSign := entity.FrontText != [4]string{} || entity.BackText != [4]string{}
-	if entity.SpawnerEntity == "" && !hasSign && len(entity.Bees) == 0 {
+	hasProfile := entity.ProfileName != "" || entity.ProfileUUID != ([16]byte{}) || len(entity.ProfileProperties) > 0
+	if entity.SpawnerEntity == "" && !hasSign && len(entity.Bees) == 0 && !hasProfile {
 		// 1.20.2+ 网络 NBT 的根 TAG_Compound 没有名字：类型字节后直接是
 		// 子标签；空复合体因此是 0x0A 0x00（不是含空名的 0x0A 0x00 0x00）。
 		return append(dst, 0x0A, 0x00)
@@ -345,6 +357,9 @@ func appendBlockEntityNBT(dst []byte, entity BlockEntity) []byte {
 	if len(entity.Bees) > 0 {
 		dst = appendBeeList(dst, entity.Bees)
 	}
+	if hasProfile {
+		dst = appendProfileNBT(dst, entity)
+	}
 	dst = append(dst, 0x00) // root end
 	return dst
 }
@@ -370,6 +385,43 @@ func appendBeeList(dst []byte, bees []BeeEntry) []byte {
 		dst = append(dst, 0x00) // 蜜蜂条目结束
 	}
 	return dst
+}
+
+// appendProfileNBT 写入玩家头方块实体的 profile compound
+// （name / id int array / properties list）。
+func appendProfileNBT(dst []byte, entity BlockEntity) []byte {
+	dst = append(dst, 0x0A)
+	dst = appendNBTName(dst, "profile")
+	if entity.ProfileName != "" {
+		dst = appendNBTString(dst, "name", entity.ProfileName)
+	}
+	if entity.ProfileUUID != ([16]byte{}) {
+		dst = append(dst, 0x0B)
+		dst = appendNBTName(dst, "id")
+		dst = binary.BigEndian.AppendUint32(dst, 4)
+		for i := 0; i < 4; i++ {
+			var value int32
+			for j := 0; j < 4; j++ {
+				value = value<<8 | int32(entity.ProfileUUID[i*4+j])
+			}
+			dst = binary.BigEndian.AppendUint32(dst, uint32(value))
+		}
+	}
+	if len(entity.ProfileProperties) > 0 {
+		dst = append(dst, 0x09)
+		dst = appendNBTName(dst, "properties")
+		dst = append(dst, 0x0A)
+		dst = binary.BigEndian.AppendUint32(dst, uint32(len(entity.ProfileProperties)))
+		for _, property := range entity.ProfileProperties {
+			dst = appendNBTString(dst, "name", property.Name)
+			dst = appendNBTString(dst, "value", property.Value)
+			if property.Signature != "" {
+				dst = appendNBTString(dst, "signature", property.Signature)
+			}
+			dst = append(dst, 0x00)
+		}
+	}
+	return append(dst, 0x00)
 }
 
 func appendSignText(dst []byte, name string, lines [4]string) []byte {

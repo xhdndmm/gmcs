@@ -334,6 +334,9 @@ func (s *Server) resolveMobRegistryIDs() {
 	}
 	if id, ok := staticLookup("minecraft:entity_type", "minecraft:breeze_wind_charge"); ok {
 		s.breezeWindChargeTypeID = id
+	}
+	if id, ok := registry.SyncEntryID("minecraft:damage_type", "minecraft:fireworks"); ok {
+		s.fireworkDamageTypeID = id
 	} else {
 		slog.Warn("缺少风弹实体类型，旋风人将只进行近战")
 	}

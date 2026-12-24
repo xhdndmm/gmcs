@@ -421,6 +421,41 @@ func decodeBlockEntities(payload []byte, offset int, chunk *Chunk, version uint1
 			entity.CommandBlockPowered = flags&2 != 0
 			entity.CommandBlockAuto = flags&4 != 0
 		}
+		if version >= 23 {
+			nameLength, size := binary.Uvarint(payload[offset:])
+			if size <= 0 || nameLength > uint64(maxStoredNameLength) || offset+size+int(nameLength) > len(payload) {
+				return 0, fmt.Errorf("玩家头 profile 名称字段无效")
+			}
+			offset += size
+			entity.ProfileName = string(payload[offset : offset+int(nameLength)])
+			offset += int(nameLength)
+			if offset+16 > len(payload) {
+				return 0, fmt.Errorf("玩家头 profile UUID 越界")
+			}
+			copy(entity.ProfileUUID[:], payload[offset:offset+16])
+			offset += 16
+			propertyCount, size := binary.Uvarint(payload[offset:])
+			if size <= 0 || propertyCount > 16 {
+				return 0, fmt.Errorf("玩家头 profile 属性数量无效")
+			}
+			offset += size
+			if propertyCount > 0 {
+				entity.ProfileProperties = make([]BlockEntityProfileProperty, propertyCount)
+			}
+			for index := range entity.ProfileProperties {
+				var texts [3]string
+				for field := range texts {
+					length, size := binary.Uvarint(payload[offset:])
+					if size <= 0 || length > uint64(maxStoredNameLength) || offset+size+int(length) > len(payload) {
+						return 0, fmt.Errorf("玩家头 profile 属性字段无效")
+					}
+					offset += size
+					texts[field] = string(payload[offset : offset+int(length)])
+					offset += int(length)
+				}
+				entity.ProfileProperties[index] = BlockEntityProfileProperty{Name: texts[0], Value: texts[1], Signature: texts[2]}
+			}
+		}
 		if chunk.blockEntities == nil {
 			chunk.blockEntities = make(map[int]BlockEntity)
 		}
