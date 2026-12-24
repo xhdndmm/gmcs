@@ -224,15 +224,44 @@ func TestP3MobPath3DCostModesIntegrated(t *testing.T) {
 	instance := newHopperTestServer(t)
 	w := instance.testWorld()
 	villager := &mob{Kind: mobVillager, Dim: world.DimensionOverworld}
+	const x, y, z = 4, 64, 4
+	if !w.SetBlock(x, y, z, world.WaterBlock) {
+		t.Fatal("set water")
+	}
+	soulSand := registry.BlockStateIDs["minecraft:soul_sand"]
+	if !w.SetBlock(x+1, y, z, soulSand) {
+		t.Fatal("set soul sand")
+	}
 	for _, mode := range []mobPathMode{mobPathModeWater, mobPathModeFlying, mobPathModeAllay} {
 		cost := instance.mobPath3DCostForMode(w, villager, mode)
 		if cost == nil || cost.Terrain == nil || cost.Openable != nil {
 			t.Fatalf("mode %d cost = %+v, want terrain only", mode, cost)
 		}
+		// 水生/飞行/Allay 共享原版 PathType.WATER=8，且都不套用地面灵魂沙 malus。
+		if got := cost.Terrain(x, y, z); got != 8 {
+			t.Fatalf("mode %d water cost = %v, want 8", mode, got)
+		}
+		if got := cost.Terrain(x+1, y, z); got != 0 {
+			t.Fatalf("mode %d soul sand cost = %v, want 0", mode, got)
+		}
+		if got := cost.Terrain(x, y+4, z); got != 0 {
+			t.Fatalf("mode %d air cost = %v, want 0", mode, got)
+		}
 	}
 	ground := instance.mobPath3DCostForMode(w, villager, mobPathModeGround3D)
 	if ground == nil || ground.Terrain == nil || ground.Openable == nil || ground.OpenableCost <= 0 {
 		t.Fatalf("ground 3D cost = %+v, want terrain+openable", ground)
+	}
+	if ground.Terrain(x+1, y, z) != 0.5 {
+		t.Fatalf("ground soul sand cost = %v, want 0.5", ground.Terrain(x+1, y, z))
+	}
+	if water := instance.mobPathWaterCost3D(w); water == nil {
+		t.Fatal("water cost function is nil")
+	} else if water(x, y, z) != 8 {
+		t.Fatalf("water cost = %v, want 8", water(x, y, z))
+	}
+	if flight := instance.mobPathFlightCost3D(w); flight == nil || flight(x, y, z) != 8 || flight(x, y+4, z) != 0 {
+		t.Fatalf("flight cost function mismatch")
 	}
 }
 

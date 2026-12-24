@@ -3920,6 +3920,22 @@ go test ./internal/world/vanilla -c -o logs/worldgen-heightmap-after.test.exe
 - [x] `scripts/check_docs_links.py`。
 - [ ] 本批 Linux/CGO race、真实跑图负载与长期运存水位。
 
+### 3.86 分模式三维寻路代价基准（2026-12-24）
+
+Windows amd64 / Intel i5-10210U / Go 1.27.5，
+`go test ./internal/server -run '^$' -bench '^BenchmarkMobPath3DModes$' -benchtime=100ms -benchmem`：
+
+| 基准 | ns/op | B/op | allocs/op |
+| --- | ---: | ---: | ---: |
+| `BenchmarkMobPath3DModes/Water` | 588,571 | 2,968 | 0 |
+| `BenchmarkMobPath3DModes/Flying` | 733,046 | 3,728 | 0 |
+| `BenchmarkMobPath3DModes/Allay` | 108,816 | 553 | 0 |
+
+场景为 16 格对角路径、复用的 `Path3DChecker` 与 `dst` 切片；水域为 33×33
+水层，飞行场景使用 3×3 幽灵碰撞盒。水生/飞行因每节点回调与水体 malus /
+大碰撞盒导致搜索节点显著多于 Allay，本表用于后续分模式优化基线，
+不代表真实服务器负载或与原版逐帧对齐。
+
 ## 4. 尚未覆盖与已知限制
 
 - **真实客户端**：所有端到端数据均来自 `cmd/gmcsload` loopback，没有真实

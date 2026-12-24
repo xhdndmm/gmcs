@@ -370,9 +370,10 @@ func (s *Server) applyDragonBreathCloud(cloud dragonBreathCloud, players []*sess
 // 原版 AreaEffectCloud 被玻璃瓶采集时半径减 1；半径降到 0 以下时移除。
 const dragonBreathBottleShrink = 1.0
 
-// collectDragonBreath 尝试用玻璃瓶收集玩家所在位置的龙息云，返回是否成功。
-// 成功时调用方负责把玻璃瓶替换为龙之吐息。云半径每次减少 1，缩到 <= 0 时
-// 从世界的云列表移除（原版 AreaEffectCloud 的玻璃瓶采集行为）。
+// collectDragonBreath 尝试用玻璃瓶收集玩家所在位置的区域云（龙息云或
+// /summon 生成的独立 area_effect_cloud），返回是否成功。成功时调用方负责把
+// 玻璃瓶替换为龙之吐息。云半径每次减少 1，缩到 <= 0 时从世界的云列表移除
+// （原版 AreaEffectCloud 的玻璃瓶采集行为；任意存活区域云都可采集）。
 func (s *Server) collectDragonBreath(player *session) bool {
 	if player == nil {
 		return false
@@ -380,32 +381,53 @@ func (s *Server) collectDragonBreath(player *session) bool {
 	x, y, z, _, _ := player.playerPosition()
 	dim := player.dimensionID()
 	s.entityMu.Lock()
-	dragon := s.dragon
-	if dragon == nil || dragon.Dead {
-		s.entityMu.Unlock()
-		return false
-	}
 	collected := false
-	active := dragon.BreathClouds[:0]
 	var updates []dragonBreathCloud
-	for _, cloud := range dragon.BreathClouds {
-		if collected || cloud.dim != dim {
-			active = append(active, cloud)
-			continue
+	if dragon := s.dragon; dragon != nil && !dragon.Dead {
+		active := dragon.BreathClouds[:0]
+		for _, cloud := range dragon.BreathClouds {
+			if collected || cloud.dim != dim {
+				active = append(active, cloud)
+				continue
+			}
+			dx, dy, dz := x-cloud.x, y-cloud.y, z-cloud.z
+			if math.Sqrt(dx*dx+dy*dy+dz*dz) > cloud.radius {
+				active = append(active, cloud)
+				continue
+			}
+			collected = true
+			cloud.radius -= dragonBreathBottleShrink
+			if cloud.radius > 0 {
+				active = append(active, cloud)
+				updates = append(updates, *cloud)
+			}
 		}
-		dx, dy, dz := x-cloud.x, y-cloud.y, z-cloud.z
-		if math.Sqrt(dx*dx+dy*dy+dz*dz) > cloud.radius {
-			active = append(active, cloud)
-			continue
-		}
-		collected = true
-		cloud.radius -= dragonBreathBottleShrink
-		if cloud.radius > 0 {
-			active = append(active, cloud)
-			updates = append(updates, *cloud)
-		}
+		dragon.BreathClouds = active
 	}
-	dragon.BreathClouds = active
+	if !collected && len(s.areaEffectClouds) > 0 {
+		active := s.areaEffectClouds[:0]
+		for _, cloud := range s.areaEffectClouds {
+			if cloud == nil {
+				continue
+			}
+			if collected || cloud.dim != dim {
+				active = append(active, cloud)
+				continue
+			}
+			dx, dy, dz := x-cloud.x, y-cloud.y, z-cloud.z
+			if math.Sqrt(dx*dx+dy*dy+dz*dz) > cloud.radius {
+				active = append(active, cloud)
+				continue
+			}
+			collected = true
+			cloud.radius -= dragonBreathBottleShrink
+			if cloud.radius > 0 {
+				active = append(active, cloud)
+				updates = append(updates, *cloud)
+			}
+		}
+		s.areaEffectClouds = active
+	}
 	s.entityMu.Unlock()
 	for _, cloud := range updates {
 		if packet := dragonBreathCloudRadiusPacket(&cloud); packet != nil {

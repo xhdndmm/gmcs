@@ -332,7 +332,7 @@ var templateBlockEntityCoverage = map[string]blockEntityCoverage{
 	"minecraft:lectern":       {parsed: true, gap: "模板 NBT 只有 id（无书页数据）"},
 	"minecraft:decorated_pot": {parsed: true, gap: "sherds 未保留，只用 LootTable"},
 	"minecraft:mob_spawner":   {parsed: true, gap: "SpawnPotentials/SpawnCount/SpawnRange/MaxNearbyEntities/RequiredPlayerRange 未保留"},
-	"minecraft:sign":          {parsed: true, gap: "color/has_glowing_text/filtered_messages 未保留"},
+	"minecraft:sign":          {parsed: true, gap: "filtered_messages 未保留"},
 	// 以下类型的模板 NBT 只有 id 或只有生成阶段用不到的字段。
 	"minecraft:bed":             {parsed: false, gap: "床的颜色在方块状态里，NBT 只有 id，无信息损失"},
 	"minecraft:bell":            {parsed: false, gap: "NBT 只有 id，无信息损失"},
@@ -694,18 +694,25 @@ func TestStructureContentCoverageSpawnerRoundTrip(t *testing.T) {
 func TestStructureContentCoverageSignRoundTrip(t *testing.T) {
 	input := nbtCompound{
 		"id": "minecraft:sign",
-		"front_text": nbtCompound{"messages": []any{
-			nbtCompound{"text": "line1"},
-			nbtCompound{"text": "line2", "extra": []any{nbtCompound{"text": "!"}}},
-			`{"text":"json line"}`,
-			"",
-		}},
-		"back_text": nbtCompound{"messages": []any{
-			nbtCompound{"text": "back"},
-			nbtCompound{"text": ""},
-			nbtCompound{"text": ""},
-			nbtCompound{"text": ""},
-		}},
+		"front_text": nbtCompound{
+			"messages": []any{
+				nbtCompound{"text": "line1"},
+				nbtCompound{"text": "line2", "extra": []any{nbtCompound{"text": "!"}}},
+				`{"text":"json line"}`,
+				"",
+			},
+			"color": "red", "has_glowing_text": int8(1),
+		},
+		"back_text": nbtCompound{
+			"messages": []any{
+				nbtCompound{"text": "back"},
+				nbtCompound{"text": ""},
+				nbtCompound{"text": ""},
+				nbtCompound{"text": ""},
+			},
+			"color": "blue",
+		},
+		"is_waxed": int8(1),
 	}
 	entity, ok := generatedBlockEntityFromNBT("minecraft:spruce_wall_sign", input)
 	if !ok {
@@ -717,6 +724,10 @@ func TestStructureContentCoverageSignRoundTrip(t *testing.T) {
 	}
 	if entity.BackText != [4]string{"back", "", "", ""} {
 		t.Fatalf("back_text = %v", entity.BackText)
+	}
+	if !entity.HasSignStyle || entity.SignFrontColor != 14 || !entity.SignFrontGlowing ||
+		entity.SignBackColor != 11 || entity.SignBackGlowing || !entity.SignWaxed {
+		t.Fatalf("告示牌样式解析错误: %+v", entity)
 	}
 
 	// 真实模板：雪屋地下入口的告示牌（1.21.11 数据里 messages 是 NBT 组件）。
@@ -761,7 +772,10 @@ func TestStructureContentCoverageSignRoundTrip(t *testing.T) {
 			t.Fatalf("告示牌 front_text 缺少 %q，缺口清单需要更新", field)
 		}
 	}
-	t.Logf("告示牌缺口：color/has_glowing_text/filtered_messages 未进入 GeneratedBlockEntity")
+	if real.HasSignStyle && (real.SignFrontColor > 15 || real.SignBackColor > 15) {
+		t.Fatalf("igloo 告示牌颜色越界: %+v", real)
+	}
+	t.Logf("告示牌缺口：filtered_messages 未进入 GeneratedBlockEntity")
 }
 
 // lootSupport 记录战利品表要素的实现状态。

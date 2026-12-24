@@ -209,6 +209,85 @@ func containsAll(value string, parts ...string) bool {
 
 // TestP1ExplosionDropProbabilityAndVelocityBoundary 验证 power=0 不产生方块
 // 掉落、power=1 必掉且掉落物速度/拾取延迟在既有范围内。
+// TestP1BlockBreakChainEnchantmentCombinations 覆盖一次完整生存破坏链里
+// 多附魔的组合：精准采集优先于时运并掉落方块本身，效率不改变掉落，
+// 不灭按逐点概率决定是否免除耐久损耗；道具耐久与右键/破坏后的槽位同步
+// 均走 destroyBlockByPlayer 的真实路径。
+func TestP1BlockBreakChainEnchantmentCombinations(t *testing.T) {
+	instance, player := joinP1Server(t, "P1BreakEnch")
+	w := instance.testWorld()
+	oreState, err := registry.BlockStateID("minecraft:diamond_ore")
+	if err != nil {
+		t.Fatalf("缺少钻石矿方块：%v", err)
+	}
+	if !instance.itemsEnabled || !instance.rules.doTileDrops.Load() {
+		t.Skip("当前测试服务器未启用掉落物或方块掉落规则")
+	}
+	silk := mustEnchantmentID(t, "minecraft:silk_touch")
+	fortune := mustEnchantmentID(t, "minecraft:fortune")
+	efficiency := mustEnchantmentID(t, "minecraft:efficiency")
+	unbreaking := mustEnchantmentID(t, "minecraft:unbreaking")
+	pick := testStack(t, "minecraft:diamond_pickaxe", 1).
+		WithEnchantment(silk, 1).
+		WithEnchantment(fortune, 3).
+		WithEnchantment(efficiency, 5).
+		WithEnchantment(unbreaking, 1)
+	slot := player.selectedHotbarSlot()
+	player.inventory.Set(slot, pick)
+	player.setPlayerPosition(8.5, 64, 8.5, 0, 0)
+	dropCount := func(want string) int {
+		instance.entityMu.Lock()
+		defer instance.entityMu.Unlock()
+		count := 0
+		for _, entity := range instance.items {
+			if entity == nil || entity.Dim != world.DimensionOverworld {
+				continue
+			}
+			if name, ok := registry.ItemName(entity.Stack.ItemID); ok && name == want {
+				count++
+			}
+		}
+		return count
+	}
+	// 连续破坏 3 个钻石矿；每轮把随机状态固定到「生成掉落速度的两次抽样」
+	// 之后不灭 I 抽样为 5679（>=5000，不免除耐久），三次都应掉钻石矿。
+	for i := 0; i < 3; i++ {
+		x, y, z := 8+i, 64, 8
+		w.SetBlock(x, y, z, oreState)
+		before := dropCount("minecraft:diamond_ore")
+		instance.randState.Store(0)
+		instance.destroyBlockByPlayer(player, player.inventory.Get(slot), world.DimensionOverworld, x, y, z, oreState)
+		if got := w.BlockAtNoLoad(x, y, z); got != world.AirBlock {
+			t.Fatalf("第 %d 个钻石矿未被移除，状态=%d", i, got)
+		}
+		if got := dropCount("minecraft:diamond_ore"); got != before+1 {
+			t.Fatalf("第 %d 个钻石矿掉落数量 = %d, want %d", i, got, before+1)
+		}
+		if got := dropCount("minecraft:diamond"); got != 0 {
+			t.Fatalf("精准采集+时运额外掉了 %d 个钻石", got)
+		}
+		held := player.inventory.Get(slot)
+		if held.Damage != int32(i+1) {
+			t.Fatalf("第 %d 次破坏后工具耐久 = %d, want %d（不灭 I 按固定种子未免除）", i, held.Damage, i+1)
+		}
+	}
+	// 去掉精准采集，只留时运 III+效率 V：矿石应掉落钻石而不是钻石矿。
+	player.inventory.Set(slot, testStack(t, "minecraft:diamond_pickaxe", 1).
+		WithEnchantment(fortune, 3).
+		WithEnchantment(efficiency, 5))
+	w.SetBlock(12, 64, 8, oreState)
+	beforeDiamond := dropCount("minecraft:diamond")
+	beforeOre := dropCount("minecraft:diamond_ore")
+	instance.randState.Store(0)
+	instance.destroyBlockByPlayer(player, player.inventory.Get(slot), world.DimensionOverworld, 12, 64, 8, oreState)
+	if got := dropCount("minecraft:diamond"); got != beforeDiamond+1 {
+		t.Fatalf("时运 III 钻石掉落 = %d, want %d", got, beforeDiamond+1)
+	}
+	if got := dropCount("minecraft:diamond_ore"); got != beforeOre {
+		t.Fatalf("时运 III 不应掉落钻石矿：%d -> %d", beforeOre, got)
+	}
+}
+
 func TestP1ExplosionDropProbabilityAndVelocityBoundary(t *testing.T) {
 	instance := newP1TestServer(t)
 	w := instance.testWorld()

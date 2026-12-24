@@ -119,33 +119,35 @@ type areaEffectCloudRecord struct {
 // paintingRecord 是一条持久化的画实体。X/Y/Z 是锚点方块中心，
 // 原版对应的 block_pos；多格画的实体碰撞盒中心可由方向与变体还原。
 type paintingRecord struct {
-	UUID      string  `json:"uuid"`
-	X         float64 `json:"x"`
-	Y         float64 `json:"y"`
-	Z         float64 `json:"z"`
-	Direction int     `json:"direction"`
-	Variant   string  `json:"variant"`
+	UUID       string               `json:"uuid"`
+	X          float64              `json:"x"`
+	Y          float64              `json:"y"`
+	Z          float64              `json:"z"`
+	Direction  int                  `json:"direction"`
+	Variant    string               `json:"variant"`
+	Passengers []mobPassengerRecord `json:"passengers,omitempty"`
 }
 
 // frameRecord 是一条持久化的物品展示框。Item 为空表示空展示框；
 // Glow 区分普通/发光展示框；Rotation 为 0–7。
 type frameRecord struct {
-	UUID         string              `json:"uuid"`
-	X            float64             `json:"x"`
-	Y            float64             `json:"y"`
-	Z            float64             `json:"z"`
-	Direction    int                 `json:"direction"`
-	Rotation     int                 `json:"rotation,omitempty"`
-	Glow         bool                `json:"glow,omitempty"`
-	Item         string              `json:"item,omitempty"`
-	Potion       int32               `json:"potion,omitempty"`
-	Damage       int32               `json:"damage,omitempty"`
-	RepairCost   int32               `json:"repair_cost,omitempty"`
-	CustomName   string              `json:"custom_name,omitempty"`
-	Enchantments []storedEnchantment `json:"enchantments,omitempty"`
-	TrimPattern  string              `json:"trim_pattern,omitempty"`
-	TrimMaterial string              `json:"trim_material,omitempty"`
-	Components   []storedComponent   `json:"components,omitempty"`
+	UUID         string               `json:"uuid"`
+	X            float64              `json:"x"`
+	Y            float64              `json:"y"`
+	Z            float64              `json:"z"`
+	Direction    int                  `json:"direction"`
+	Rotation     int                  `json:"rotation,omitempty"`
+	Glow         bool                 `json:"glow,omitempty"`
+	Item         string               `json:"item,omitempty"`
+	Potion       int32                `json:"potion,omitempty"`
+	Damage       int32                `json:"damage,omitempty"`
+	RepairCost   int32                `json:"repair_cost,omitempty"`
+	CustomName   string               `json:"custom_name,omitempty"`
+	Enchantments []storedEnchantment  `json:"enchantments,omitempty"`
+	TrimPattern  string               `json:"trim_pattern,omitempty"`
+	TrimMaterial string               `json:"trim_material,omitempty"`
+	Components   []storedComponent    `json:"components,omitempty"`
+	Passengers   []mobPassengerRecord `json:"passengers,omitempty"`
 }
 
 // displayRecord 保留 1.21.11 Display 家族的变换、插值和具体内容。
@@ -178,6 +180,7 @@ type displayRecord struct {
 	TextSeeThrough        byte                     `json:"see_through"`
 	Item                  *playerItem              `json:"item,omitempty"`
 	ItemDisplay           byte                     `json:"item_display"`
+	Passengers            []mobPassengerRecord     `json:"passengers,omitempty"`
 	BlockStateID          uint16                   `json:"block_state_id"`
 	BlockState            string                   `json:"block_state"`
 	BlockProperties       map[string]string        `json:"block_state_properties,omitempty"`
@@ -741,6 +744,32 @@ func loadMobPassengerEquipment(entries []playerItem) [protocol.EquipmentSlotCoun
 	return equipment
 }
 
+func (s *Server) restoreAttachedPassengersLocked(records []mobPassengerRecord, dim world.Dimension, parentID int32, kindByName map[string]mobKind) {
+	if len(records) == 0 {
+		return
+	}
+	if s.entityPassengers == nil {
+		s.entityPassengers = make(map[int32][]*mob)
+	}
+	for i := range records {
+		child := s.restoreMobPassengerLocked(&records[i], dim, kindByName)
+		if child == nil {
+			continue
+		}
+		child.PassengerParentID = parentID
+		s.entityPassengers[parentID] = append(s.entityPassengers[parentID], child)
+	}
+}
+
+func (s *Server) detachAttachedPassengersLocked(parentID int32) {
+	for _, child := range s.entityPassengers[parentID] {
+		if child != nil {
+			child.PassengerParentID = 0
+		}
+	}
+	delete(s.entityPassengers, parentID)
+}
+
 func (s *Server) restoreMobPassengerLocked(record *mobPassengerRecord, dim world.Dimension, kindByName map[string]mobKind) *mob {
 	if record == nil {
 		return nil
@@ -951,6 +980,11 @@ func (s *Server) saveEntities() error {
 			if parent := s.mobs[m.PassengerParentID]; parent != nil && !parent.Dead {
 				continue // 已递归保存到父实体 Passengers 字段
 			}
+			if _, tracked := s.entityPassengers[m.PassengerParentID]; tracked {
+				if _, _, _, _, exists := s.attachedParentPositionLocked(m.PassengerParentID); exists {
+					continue // 已保存到非生物父实体 Passengers 字段
+				}
+			}
 		}
 		if m.Dead {
 			continue
@@ -1151,6 +1185,7 @@ func (s *Server) saveEntities() error {
 		record := frameRecord{
 			UUID: hex.EncodeToString(f.UUID[:]), X: f.X, Y: f.Y, Z: f.Z,
 			Direction: int(f.Direction), Rotation: f.Rotation & 7, Glow: f.Glow,
+			Passengers: storedMobPassengers(s.entityPassengers[f.ID]),
 		}
 		if content := frameItemStack(f); !content.IsEmpty() {
 			name, ok := registry.ItemName(content.ItemID)
@@ -1177,6 +1212,7 @@ func (s *Server) saveEntities() error {
 		record := displayRecord{
 			Type: displayTypeName(d.Kind), UUID: hex.EncodeToString(d.UUID[:]),
 			DisplayConfigured: true,
+			Passengers:        storedMobPassengers(s.entityPassengers[d.ID]),
 			X:                 d.X, Y: d.Y, Z: d.Z,
 			TeleportDuration: d.TeleportDuration, InterpolationDuration: d.InterpolationDuration,
 			StartInterpolation: d.StartInterpolation,
@@ -1260,6 +1296,7 @@ func (s *Server) saveEntities() error {
 		file.paintings = append(file.paintings, paintingRecord{
 			UUID: hex.EncodeToString(p.UUID[:]), X: p.X, Y: p.Y, Z: p.Z,
 			Direction: int(p.Direction), Variant: variant,
+			Passengers: storedMobPassengers(s.entityPassengers[p.ID]),
 		})
 	}
 	s.entityMu.Unlock()
@@ -1838,16 +1875,23 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 	}
 	for _, record := range file.AEClouds {
 		if !validStoredPosition(record.X, record.Y, record.Z) || record.Radius < 0 ||
-			!finiteFloat(record.Radius) || !finiteFloat(record.RadiusPerTick) {
+			!finiteFloat(record.Radius) || !finiteFloat(record.RadiusPerTick) ||
+			!finiteFloat(record.MaxRadius) || record.MaxRadius < 0 ||
+			!finiteFloat(record.Damage) || record.Damage < 0 ||
+			!finiteFloat(record.PotionScale) || record.PotionScale < 0 ||
+			record.Remaining < 1 {
 			continue
 		}
+		const maxAECloudRemaining = 2_400_000
 		cloud := &dragonBreathCloud{
 			UUID: newEntityUUID(), dim: dim, x: record.X, y: record.Y, z: record.Z,
-			radius: record.Radius, age: max(record.Age, 0), remaining: max(record.Remaining, 1),
-			ownerID: record.OwnerID, configured: record.Configured,
+			radius: record.Radius, age: max(record.Age, 0),
+			remaining: clampStoredInt(int(record.Remaining), 1, maxAECloudRemaining),
+			ownerID:   record.OwnerID, configured: record.Configured,
 			maxRadius: record.MaxRadius, radiusPerTick: record.RadiusPerTick,
-			waitTicks: max(record.WaitTicks, 0), reapplyTicks: max(record.ReapplyTicks, 1),
-			damage: record.Damage, potionScale: record.PotionScale,
+			waitTicks:    clampStoredInt(int(record.WaitTicks), 0, maxAECloudRemaining),
+			reapplyTicks: clampStoredInt(int(record.ReapplyTicks), 1, maxAECloudRemaining),
+			damage:       record.Damage, potionScale: record.PotionScale,
 			spawnParticle: record.SpawnParticle, harmless: record.Harmless,
 		}
 		if cloud.spawnParticle == "" {
@@ -1861,7 +1905,9 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 				continue
 			}
 			cloud.effects = append(cloud.effects, registry.PotionEffect{
-				ID: effect.ID, Duration: effect.Duration, Amplifier: effect.Amplifier,
+				ID:        effect.ID,
+				Duration:  int32(clampStoredInt(int(effect.Duration), 1, 1_200_000)),
+				Amplifier: int32(clampStoredInt(int(effect.Amplifier), 0, 255)),
 			})
 		}
 		cloud.ID = s.entityIDs.Add(1)
@@ -1892,6 +1938,7 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 			s.paintings = make(map[int32]*paintingEntity)
 		}
 		s.paintings[p.ID] = p
+		s.restoreAttachedPassengersLocked(record.Passengers, dim, p.ID, kindByName)
 		restoredPaintings++
 	}
 	for _, record := range file.Frames {
@@ -1928,6 +1975,7 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 			s.frames = make(map[int32]*frameEntity)
 		}
 		s.frames[f.ID] = f
+		s.restoreAttachedPassengersLocked(record.Passengers, dim, f.ID, kindByName)
 		restoredFrames++
 	}
 	for _, record := range file.Displays {
@@ -2062,6 +2110,7 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 			s.displays = make(map[int32]*displayEntity)
 		}
 		s.displays[d.ID] = d
+		s.restoreAttachedPassengersLocked(record.Passengers, dim, d.ID, kindByName)
 		restoredDisplays++
 	}
 	for _, record := range file.Falling {

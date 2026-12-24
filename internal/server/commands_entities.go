@@ -916,6 +916,7 @@ func (s *Server) killCommandEntity(entity commandEntity) bool {
 		}
 		itemID, dim, x, y, z := f.ItemID, f.Dim, f.X, f.Y, f.Z
 		delete(s.frames, entity.id)
+		s.detachAttachedPassengersLocked(entity.id)
 		s.entityMu.Unlock()
 		s.broadcastToNearby(dim, protocol.EncodeRemoveEntities([]int32{entity.id}), x, z, s.playerSnapshot())
 		if itemID != 0 {
@@ -934,6 +935,7 @@ func (s *Server) killCommandEntity(entity commandEntity) bool {
 			return false
 		}
 		delete(s.paintings, entity.id)
+		s.detachAttachedPassengersLocked(entity.id)
 		s.entityMu.Unlock()
 		s.finishPaintingRemoval(p, nil)
 		return true
@@ -975,6 +977,7 @@ func (s *Server) killCommandEntity(entity commandEntity) bool {
 			return false
 		}
 		delete(s.displays, entity.id)
+		s.detachAttachedPassengersLocked(entity.id)
 		dim, x, z := display.Dim, display.X, display.Z
 		s.entityMu.Unlock()
 		s.broadcastToNearby(dim, protocol.EncodeRemoveEntities([]int32{entity.id}),

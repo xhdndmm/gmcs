@@ -197,6 +197,17 @@
   氧气、水面换气与耗尽溺水；Vindicator 支持 Johnny 命名攻击非灾厄生物。
 - f79/f80 测试通过；仍保留海豚引路、幻术师法术与 4.1/4.3 收尾残余。
 
+## 2026-12-24 分模式三维寻路代价与 AI 矩阵复核（残差批次）
+
+- 水生三维寻路使用专属 `mobPathWaterCost3D`：水体节点按原版
+  `PathType.WATER` 加 8，不叠加地面甜浆果/灵魂沙 malus；飞行与 Allay
+  使用 `mobPathFlightCost3D`：开放空气 0、水体 8，同样不叠加地面 malus；
+  三者均不带开门代价。
+- AI 矩阵复核确认：女巫目标 `distanceToSqr > 121` 自饮迅捷分支、箭矢命中
+  僵尸在困难难度触发增援队列均已有实现与定向回归测试；未新增 AI 行为变化。
+- 新增 `BenchmarkMobPath3DModes` 与 `TestP3MobPath3DCostModesIntegrated`；
+  `ai_trace.golden` 与 `ai_passive_trace.golden` 均无变化。
+
 ## 2026-12-24 AI 矩阵核对与三维寻路代价全模式接入
 
 - 核对特殊 AI 矩阵：女巫迅捷自饮在 `mob_ai.go` 已实现（矩阵旧文案已更新）；
@@ -338,11 +349,14 @@
   对应 `allay_delivery.go`、`TestAiAllay*`。
 - **女巫远程药水**：按 1.21.11 `Witch.performRangedAttack` 反编译分支选择
   缓慢/中毒/虚弱/伤害药水，饮用自饮药水期间不投掷；目标距离 >11 喝迅捷的
-  分支仍未实现。对应 `mob_ai.go`、`TestAIWitch*`。
+  分支已实现并由 `TestF21AIWitchDrinksSwiftnessAtDistantTarget` 覆盖。
+  对应 `mob_ai.go`、`TestAIWitch*`。
 - **僵尸增援/破门**：困难难度下按 `spawn_reinforcements` 属性概率（生成时
   0–0.1，呼叫后 -0.05）尝试 50 次 7–40 格落点生成增援；普通/和平不生成。
   困难+`mobGriefing` 下累计 240 tick 破坏关闭木门，每 20 tick 敲门事件、
-  进度变化发 Block Destruction，铁门不破。箭矢命中暂未接入增援队列。
+  进度变化发 Block Destruction，铁门不破。箭矢命中僵尸复用同一增援队列
+  （锁内排队、解锁后生成），由 `TestF21AIArrowTriggersZombieReinforcementOnHard`
+  覆盖普通/困难难度边界。
 - **苦力怕**：1.21.11 `Creeper.java` 未发现其它未实现的随机概率行为；
   已实现闪电充能、猫/豹猫躲避与爆炸。
 
@@ -388,8 +402,9 @@ attacker > retained > nearest，zombie/skeleton/spider/creeper/neutral 等统一
 
 仍缺：完整门/活板门交互（村民木门之外）、部分直线飞行生物（如恼鬼按
 原版穿墙、其它小型飞行生物）的完整碰撞盒、路径优先级与真实客户端验证。
-三维地面寻路已接入地形 malus/门代价；水生/飞行/Allay 路径已接入同接口
-地形回调（当前可通行节点通常为 0），尚无各自专属代价模型。
+三维地面寻路已接入地形 malus/门代价；水生使用专属水体 8 malus 模型，
+飞行/Allay 使用专属空气 0/水体 8 模型（不叠加地面地形 malus），三者均
+不带开门代价。对应 `mobPath3DCostForMode` 与 `BenchmarkMobPath3DModes`。
 
 ## 特殊 AI 矩阵
 

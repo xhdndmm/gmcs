@@ -6,6 +6,7 @@ package server
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -587,6 +588,218 @@ func TestP5AreaEffectCloudEffectsAndPersistence(t *testing.T) {
 	}
 	_ = first.closeWorlds()
 	_ = second.closeWorlds()
+}
+
+func TestP5AreaEffectCloudGlassBottleCollection(t *testing.T) {
+	instance, player, _ := newExecuteTestServer(t)
+	player.setPlayerPosition(4, 70, 4, 0, 0)
+	setGlassBottle := func() {
+		player.inventory.Set(player.selectedHotbarSlot(), item.Stack{ItemID: mustItemID(t, "minecraft:glass_bottle"), Count: 1})
+	}
+	cloud := &dragonBreathCloud{
+		ID: 31, UUID: newEntityUUID(), dim: world.DimensionOverworld,
+		x: 4.5, y: 70, z: 4.5, radius: 2, remaining: 100, configured: true, harmless: true,
+	}
+	instance.entityMu.Lock()
+	instance.areaEffectClouds = []*dragonBreathCloud{cloud}
+	instance.entityMu.Unlock()
+	setGlassBottle()
+	instance.handleUseItem(player, 0)
+	if got := player.inventory.Get(player.selectedHotbarSlot()); got.Count != 1 {
+		t.Fatalf("玻璃瓶采集后槽位 = %+v", got)
+	} else if name, _ := registry.ItemName(got.ItemID); name != "minecraft:dragon_breath" {
+		t.Fatalf("玻璃瓶采集产物 = %s, want minecraft:dragon_breath", name)
+	}
+	instance.entityMu.Lock()
+	if len(instance.areaEffectClouds) != 1 || instance.areaEffectClouds[0].radius != 1 {
+		instance.entityMu.Unlock()
+		t.Fatalf("采集一次后云半径 = %+v", instance.areaEffectClouds)
+	}
+	instance.entityMu.Unlock()
+	setGlassBottle()
+	instance.handleUseItem(player, 0)
+	instance.entityMu.Lock()
+	remaining := len(instance.areaEffectClouds)
+	instance.entityMu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("采集最后一层后云数量 = %d, want 0", remaining)
+	}
+	// 不同维度或半径外不消耗玻璃瓶。
+	cloud2 := &dragonBreathCloud{
+		ID: 32, UUID: newEntityUUID(), dim: world.DimensionNether,
+		x: 4.5, y: 70, z: 4.5, radius: 2, remaining: 100, configured: true,
+	}
+	instance.entityMu.Lock()
+	instance.areaEffectClouds = []*dragonBreathCloud{cloud2}
+	instance.entityMu.Unlock()
+	setGlassBottle()
+	instance.handleUseItem(player, 0)
+	if name, _ := registry.ItemName(player.inventory.Get(player.selectedHotbarSlot()).ItemID); name != "minecraft:glass_bottle" {
+		t.Fatalf("不同维度采集不应成功，物品 = %s", name)
+	}
+	instance.entityMu.Lock()
+	defer instance.entityMu.Unlock()
+	if len(instance.areaEffectClouds) != 1 || instance.areaEffectClouds[0].radius != 2 {
+		t.Fatalf("不同维度云被修改：%+v", instance.areaEffectClouds)
+	}
+}
+
+func TestP5AreaEffectCloudPersistenceBoundaries(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer instance.closeWorlds()
+	file := entityFile{AEClouds: []areaEffectCloudRecord{
+		{
+			UUID: "bad-uuid", X: 4, Y: 70, Z: 4, Radius: 3, Age: -5, Remaining: 9_999_999,
+			WaitTicks: -3, ReapplyTicks: 0, MaxRadius: 0, RadiusPerTick: -0.005,
+			Damage: 0, PotionScale: 0, SpawnParticle: "", Harmless: true,
+			Effects: []effectRecord{
+				{ID: -1, Duration: 100, Amplifier: 0},
+				{ID: 999, Duration: 100, Amplifier: 0},
+				{ID: registry.MobEffectSpeed, Duration: -10, Amplifier: 500},
+				{ID: registry.MobEffectSlowness, Duration: 2_000_000, Amplifier: -3},
+			},
+		},
+		{UUID: "bad", X: 1, Y: 70, Z: 1, Radius: -1, Remaining: 100},
+		{UUID: "bad", X: 2, Y: 70, Z: 2, Radius: 2, Remaining: 0},
+		{UUID: "bad", X: 3, Y: 70, Z: 3, Radius: 2, Remaining: 100, MaxRadius: -1},
+	}}
+	raw, err := json.Marshal(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(instance.entityFilePath(world.DimensionOverworld), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := instance.loadEntitiesFor(world.DimensionOverworld); err != nil {
+		t.Fatal(err)
+	}
+	instance.entityMu.Lock()
+	defer instance.entityMu.Unlock()
+	if len(instance.areaEffectClouds) != 1 {
+		t.Fatalf("恢复云数量 = %d, want 1", len(instance.areaEffectClouds))
+	}
+	cloud := instance.areaEffectClouds[0]
+	if cloud.age != 0 || cloud.remaining != 2_400_000 || cloud.waitTicks != 0 || cloud.reapplyTicks != 1 ||
+		cloud.spawnParticle != "minecraft:dragon_breath" {
+		t.Fatalf("恢复云边界字段 = %+v", cloud)
+	}
+	if len(cloud.effects) != 2 || cloud.effects[0].ID != registry.MobEffectSpeed ||
+		cloud.effects[0].Duration != 1 || cloud.effects[0].Amplifier != 255 ||
+		cloud.effects[1].ID != registry.MobEffectSlowness || cloud.effects[1].Duration != 1_200_000 || cloud.effects[1].Amplifier != 0 {
+		t.Fatalf("恢复云效果 = %+v", cloud.effects)
+	}
+	if cloud.UUID == ([16]byte{}) {
+		t.Fatal("无效 UUID 未重新生成")
+	}
+}
+
+func TestP5NonMobPassengersPersistence(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer instance.closeWorlds()
+	variantID, ok := registry.SyncEntryID("minecraft:painting_variant", "minecraft:kebab")
+	if !ok {
+		t.Fatal("painting variant kebab missing")
+	}
+	frame := &frameEntity{ID: 101, UUID: [16]byte{1}, Dim: world.DimensionOverworld, X: 4, Y: 64, Z: 4, Direction: 2}
+	painting := &paintingEntity{ID: 102, UUID: [16]byte{2}, Dim: world.DimensionOverworld, X: 8, Y: 64, Z: 8, Direction: 2, Variant: variantID}
+	display := newDisplayEntity(103, [16]byte{3}, world.DimensionOverworld, displayItem, 12, 64, 12)
+	instance.entityMu.Lock()
+	if instance.paintings == nil {
+		instance.paintings = make(map[int32]*paintingEntity)
+	}
+	instance.frames[frame.ID] = frame
+	instance.paintings[painting.ID] = painting
+	instance.displays[display.ID] = display
+	instance.entityMu.Unlock()
+
+	parents := []int32{frame.ID, painting.ID, display.ID}
+	for i, parentID := range parents {
+		px, py, pz := 0.0, 0.0, 0.0
+		switch parentID {
+		case frame.ID:
+			px, py, pz = frame.X, frame.Y, frame.Z
+		case painting.ID:
+			px, py, pz = paintingCenter(painting)
+		case display.ID:
+			px, py, pz = display.X, display.Y, display.Z
+		}
+		child := instance.addMob(world.DimensionOverworld, mobZombie, px, py+0.5, pz)
+		if child == nil {
+			t.Fatalf("parent %d 添加乘客失败", parentID)
+		}
+		instance.entityMu.Lock()
+		child.PassengerParentID = parentID
+		child.CustomName = fmt.Sprintf("Passenger%d", i)
+		if instance.entityPassengers == nil {
+			instance.entityPassengers = make(map[int32][]*mob)
+		}
+		instance.entityPassengers[parentID] = []*mob{child}
+		instance.entityMu.Unlock()
+	}
+	if err := instance.saveEntities(); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(instance.entityFilePath(world.DimensionOverworld))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file entityFile
+	if err := json.Unmarshal(raw, &file); err != nil {
+		t.Fatal(err)
+	}
+	if len(file.Mobs) != 0 {
+		t.Fatalf("非生物乘客不应作为顶层 mob 保存: %d", len(file.Mobs))
+	}
+	if len(file.Frames) != 1 || len(file.Frames[0].Passengers) != 1 ||
+		len(file.Paintings) != 1 || len(file.Paintings[0].Passengers) != 1 ||
+		len(file.Displays) != 1 || len(file.Displays[0].Passengers) != 1 {
+		t.Fatalf("父实体 Passengers 保存不完整: frames=%+v paintings=%+v displays=%+v", file.Frames, file.Paintings, file.Displays)
+	}
+	if err := instance.closeWorlds(); err != nil {
+		t.Fatal(err)
+	}
+
+	second, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.closeWorlds()
+	second.entityMu.Lock()
+	loadedAtStartup := len(second.mobs)
+	second.entityMu.Unlock()
+	if loadedAtStartup == 0 {
+		if err := second.loadEntitiesFor(world.DimensionOverworld); err != nil {
+			t.Fatal(err)
+		}
+	}
+	second.entityMu.Lock()
+	defer second.entityMu.Unlock()
+	if len(second.mobs) != 3 {
+		t.Fatalf("重载后 mob 数量 = %d, want 3", len(second.mobs))
+	}
+	if len(second.entityPassengers) != 3 || len(second.frames) != 1 || len(second.paintings) != 1 || len(second.displays) != 1 {
+		t.Fatalf("重载后乘客表 = %d frames=%d paintings=%d displays=%d", len(second.entityPassengers), len(second.frames), len(second.paintings), len(second.displays))
+	}
+	for parentID, children := range second.entityPassengers {
+		if _, _, _, _, exists := second.attachedParentPositionLocked(parentID); !exists {
+			t.Fatalf("重载后乘客父实体 %d 不存在", parentID)
+		}
+		if len(children) != 1 || children[0] == nil || children[0].PassengerParentID != parentID {
+			t.Fatalf("重载后乘客挂接错误 parent=%d children=%+v", parentID, children)
+		}
+	}
 }
 
 func TestP5SignStylePersistsToBlockEntityAndChunk(t *testing.T) {

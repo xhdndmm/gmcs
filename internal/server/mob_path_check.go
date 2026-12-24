@@ -123,19 +123,57 @@ func (s *Server) mobPathOpenable3D(w *world.World, m *mob) func(x, y, z int) boo
 	}
 }
 
-// mobPath3DCostForMode 为各三维寻路模式返回可选代价模型：地面模式带地形
-// malus 与门/栅栏门开门代价；水生/飞行/Allay 模式接入地形代价接口（对当前
-// 可通行节点通常为 0，未来新增危险方块可以直接复用）。
+// mobPathWaterCost3D 是水生三维寻路的节点代价：原版 PathType.WATER 的
+// malus 为 8，因此每个水体节点增加 8；不套用地面行走的甜浆果/灵魂沙等
+// 地形 malus（水生节点只接受水体）。
+func (s *Server) mobPathWaterCost3D(w *world.World) func(x, y, z int) float64 {
+	if w == nil {
+		return nil
+	}
+	return func(x, y, z int) float64 {
+		if registry.IsWaterState(w.BlockAtNoLoad(x, y, z)) {
+			return 8
+		}
+		return 0
+	}
+}
+
+// mobPathFlightCost3D 是飞行与 Allay 共用的三维空气寻路代价：原版
+// FlyNodeEvaluator 的开放空气节点为 PathType.OPEN（malus 0），水体节点按
+// PathType.WATER 加 8；不套用地面行走的甜浆果/灵魂沙/magma 等地形 malus。
+func (s *Server) mobPathFlightCost3D(w *world.World) func(x, y, z int) float64 {
+	if w == nil {
+		return nil
+	}
+	return func(x, y, z int) float64 {
+		if registry.IsWaterState(w.BlockAtNoLoad(x, y, z)) {
+			return 8
+		}
+		return 0
+	}
+}
+
+// mobPath3DCostForMode 为各三维寻路模式返回专属代价模型：地面模式带地形
+// malus 与门/栅栏门开门代价；水生使用 WATER malus；飞行/Allay 使用 OPEN
+// 空气节点模型（水体仍按 WATER malus），三者都不带开门代价。
 func (s *Server) mobPath3DCostForMode(w *world.World, m *mob, mode mobPathMode) *world.Path3DCost {
 	if w == nil {
 		return nil
 	}
-	cost := &world.Path3DCost{Terrain: s.mobPathTerrainCost3D(w)}
-	if mode == mobPathModeGround3D {
+	var cost world.Path3DCost
+	switch mode {
+	case mobPathModeGround3D:
+		cost.Terrain = s.mobPathTerrainCost3D(w)
 		cost.Openable = s.mobPathOpenable3D(w, m)
 		cost.OpenableCost = world.DefaultPathLimits().OpenableCost
+	case mobPathModeWater:
+		cost.Terrain = s.mobPathWaterCost3D(w)
+	case mobPathModeFlying, mobPathModeAllay:
+		cost.Terrain = s.mobPathFlightCost3D(w)
+	default:
+		cost.Terrain = s.mobPathTerrainCost3D(w)
 	}
-	return cost
+	return &cost
 }
 
 // planMobPath3D 以 m.PathBuf 作为目标切片复用容量执行三维 A*；找到路径时

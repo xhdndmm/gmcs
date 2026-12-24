@@ -19,6 +19,7 @@
 
 | 编号 | 主题 | 日期 |
 | --- | --- | --- |
+| [1.87](#187-区域云采集非生物乘客持久化模板告示牌与分模式寻路代价2026-12-24) | 区域云采集、非生物乘客持久化、模板告示牌与分模式寻路代价（2026-12-24） | 2026-12-24 |
 | [1.86](#186-aec-持久化药水效果告示牌样式存档与剩余残差对拍2026-12-24) | AEC 持久化/药水效果、告示牌样式存档与剩余残差对拍（2026-12-24） | 2026-12-24 |
 | [1.85](#185-p5-实体数据补全p3-弩手劫掠兽冲撞与-3d-寻路代价接入2026-12-24) | P5 实体数据补全、P3 弩手/劫掠兽冲撞与 3D 寻路代价接入（2026-12-24） | 2026-12-24 |
 | [1.84](#184-世界生成高度查询提速2026-12-24) | 世界生成高度查询提速（2026-12-24） | 2026-12-24 |
@@ -110,6 +111,44 @@
 
 > 编号 1.47 在历史批次中从未使用（空缺）；为不破坏历史引用，其余编号
 > 保持原样，未重新编号。
+
+## 1.87 区域云采集、非生物乘客持久化、模板告示牌与分模式寻路代价（2026-12-24）
+
+- **P5 区域云玻璃瓶与边界**：`collectDragonBreath` 统一处理龙息云与独立
+  `areaEffectClouds`（龙息优先、每次只采集一个），命中后半径减少 1/4 并在
+  仍 >0 时广播半径包，否则移除。`entities.json` 加载对独立区域云增加上限与
+  有限性校验：`remaining` 1..2,400,000、`waitTicks` 0..2,400,000、
+  `reapplyTicks` 1..2,400,000、效果 `duration` 1..1,200,000、`amplifier`
+  0..255，并跳过非有限/负的半径、伤害与 `potionScale`。
+- **P5 非生物 Passengers 持久化**：`paintingRecord`、`frameRecord`、
+  `displayRecord` 写入 `passengers`，重载通过 `restoreAttachedPassengersLocked`
+  重建运行时乘客表；保存时跳过已随父实体写入的 mob；移除父实体时调用
+  `detachAttachedPassengersLocked` 清理关系。末地水晶仍无 Passengers 持久化。
+- **P5 告示牌样式与结构模板互操作**：`GeneratedBlockEntity` 与
+  `BlockEntityFromVanilla`/`MergePlacedBlockEntity` 传递颜色、发光与蜡封；
+  模板具体告示牌名（`oak_sign`、`*_wall_sign`、`*_hanging_sign`）归一化为
+  `minecraft:sign`/`minecraft:hanging_sign`；`filtered_messages` 仍不保留。
+- **P3 分模式三维寻路代价**：水生模式使用 `mobPathWaterCost3D`（水体节点
+  malus 8、不套用地形 malus）；飞行与 Allay 使用 `mobPathFlightCost3D`
+  （OPEN 0、水体 8）；地面模式保持地形 malus、甜甜浆果/灵魂沙等代价与
+  门/栅栏门可开代价。AI 矩阵复核确认女巫迅捷自饮与箭矢命中僵尸增援已有
+  定向测试；`ai_trace.golden` 与 `ai_passive_trace.golden` 均无变化。
+- **P1/P2 破坏链/网络边界测试**：新增实际 `destroyBlockByPlayer` 的精准采集+
+  时运+效率+不灭组合与纯时运对比测试；钓鱼入水 tick 的
+  Entity Position Sync → 音效 → 粒子网络顺序测试；烟花到期 Explode 包
+  （半径/破坏方块数 0、ParticleExplosion、无方块碎片）与实体移除顺序测试。
+- **Benchmark**：新增 `BenchmarkMobPath3DModes`（Windows i5-10210U，
+  `-benchtime=100ms`）：Water 588,571 ns/op、Flying 733,046 ns/op、
+  Allay 108,816 ns/op，三者均为 0 allocs/op（路径规模 16 格对角）。
+- **验证**：新增定向测试通过；`internal/world/vanilla`、`internal/world`、
+  `internal/item`、`internal/protocol` 全包测试通过；`TestMobAITrace` 与
+  `TestPassiveMobAITrace` 通过且 golden 未变化；gofmt、`go vet ./...`、
+  `go test ./... -run '^$'`、`scripts/test-groups.py --verify`（misc=0）与
+  `scripts/check_docs_links.py` 在提交前执行。
+- **未验证/已知限制**：本机未运行 Linux/CGO race（交由 CI）；完整
+  `go test ./internal/server` 全量仍受既有 `TestPlaceStructureCommand` 影响；
+  末地水晶乘客未持久化；告示牌 `filtered_messages` 未进入模板模型；
+  飞行/Allay 代价模型当前对可通行空气节点均为 0，仅保留水体/未来模式扩展点。
 
 ## 1.86 AEC 持久化/药水效果、告示牌样式存档与剩余残差对拍（2026-12-24）
 
