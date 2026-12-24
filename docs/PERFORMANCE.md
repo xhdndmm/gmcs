@@ -898,6 +898,7 @@ go test ./internal/world/vanilla -run '^$' \
 | [3.81](#381-广播写聚合与秒级写截止时间2026-12-12) | 广播写聚合与秒级写截止时间（2026-12-12） |
 | [3.82](#382-巡逻生成遵守-max_mobs02026-12-12) | 巡逻生成遵守 max_mobs=0（2026-12-12） |
 | [3.83](#383-世界生成器深度优化2026-12-15) | 世界生成器深度优化（2026-12-15） |
+| [3.84](#384-实体流体盒查询批量读取2026-12-24) | 实体流体盒查询批量读取（2026-12-24） |
 
 ### 3.1 区块编码重构（c58bd09，当时实测）
 
@@ -3774,6 +3775,73 @@ writer 自己的 scratch 缓冲。
    （`internal/world/prefetch_bench_test.go`）。
 
 前后实测数据与官方 1.21.11 对照见 [§2.13](#213-世界生成器深度优化与官方-12111-区块生成对照2026-12-15最新)。
+
+### 3.84 实体流体盒查询批量读取（2026-12-24）
+
+#### Profile 基线
+
+Windows amd64 / Intel i5-10210U / Go 1.27.5，在 `0de4fe67` 上补充专项基准
+后采集基线，再修改运行时函数。混合 profile 用以下命令复现。
+
+```powershell
+go test ./internal/server -run '^$' -bench '^(BenchmarkServerTick|BenchmarkServerTickManyPlayers|BenchmarkBrainFamilyMatrix)$' -benchmem -benchtime=300ms -count=1 '-cpuprofile=logs/perf-scout.cpu' '-o=logs/perf-server.test.exe'
+go run cmd/pprof -top -nodecount=28 logs/perf-scout.cpu
+```
+
+在 AI 家族与 Tick 混合采样中，`fluidHeightForBox` 累计 CPU 样本占 14.17%。
+其 `BlockAtNoLoad` 调用累计占总样本 10.11%，读取上方流体累计占 2.44%。
+`BenchmarkFluidHeightForBox` 固定干燥/水/含水生物盒及高盒体作为专项基线。
+
+#### 改动与结果
+
+多格实体盒扫描改成 `LoadedColumn` 按列批量读取，使用栈上 9 状态缓冲区，
+每批扫描 8 格并读取额外一格来判断连续流体顶面。单格盒复用原逐格查询函数。
+返回高度、闭区间边界、未加载区块与高度范围语义由
+`TestFluidHeightForBoxMatchesReference` 对原逐格参考算法验证。
+
+专项基准前后使用以下相同命令，每项报告 6 次中位数。
+
+```powershell
+go test ./internal/server -run '^$' -bench '^BenchmarkFluidHeightForBox$' -benchmem -benchtime=500ms -count=6
+```
+
+| `BenchmarkFluidHeightForBox` 场景 | 前 ns/op | 后 ns/op | 前 B/op | 后 B/op | 前 allocs/op | 后 allocs/op |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `dry_item` | 60.14 | 57.22 | 0 | 0 | 0 | 0 |
+| `dry_mob` | 576.25 | 302.00 | 0 | 0 | 0 | 0 |
+| `water_mob` | 1,280.50 | 467.95 | 0 | 0 | 0 | 0 |
+| `waterlogged_mob` | 1,246.00 | 404.10 | 0 | 0 | 0 | 0 |
+| `tall` | 8,315.50 | 2,209.50 | 0 | 0 | 0 | 0 |
+
+现有 AI 家族基准固定 3000 次迭代，报告前后各 6 次中位数。
+
+```powershell
+go test ./internal/server -run '^$' -bench '^BenchmarkBrainFamilyMatrix/(aquatic_squid|allay|axolotl|frog)$' -benchmem -benchtime=3000x -count=6
+```
+
+| `BenchmarkBrainFamilyMatrix` | 前 ns/op | 后 ns/op | 前 B/op | 后 B/op | allocs/op |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `allay` | 215,607 | 201,662.5 | 0 | 0 | 0 |
+| `axolotl` | 276,550 | 188,252.5 | 57 | 57 | 0 |
+| `aquatic_squid` | 183,517 | 149,798 | 57 | 49 | 0 |
+| `frog` | 98,581 | 86,957.5 | 3 | 76.5 | 0 |
+
+该混合基准含世界/后台采样噪声，分配数字波动，不作为专项流体查询分配结论。
+重新采集混合 CPU profile 时，`fluidHeightForBox` 累计样本约占 11.01%，
+`BlockAtLoaded` 累计样本约占 25.64%。不同短 profile 的比例仅用于复核热点方向。
+已知限制包括 Windows 短测的频率与后台采样波动，特别是 tall 基线样本为
+7,497–9,406 ns/op。真实服务器负载收益与官方实体逐帧对拍仍待验证。
+
+#### 验证记录
+
+- [x] `gofmt`、`go vet ./...`。
+- [x] `go test ./internal/item ./internal/protocol ./internal/world -count=1`。
+- [x] `go test ./internal/server -run '(Fluid|Water|Environment|MobAITrace|NeutralMobAITrace|BrainFamilyTraceCoverage)' -count=1`。
+- [x] `go test ./... -run '^$'`，全仓测试编译通过。
+- [x] `scripts/test-groups.py --verify`，三个 suite 的 misc 均为 0。
+- [x] `scripts/check_docs_links.py`。
+- [ ] 本批完整 `go test ./... -count=1` 与 Linux/CGO race。
+- [ ] 官方服务端实体物理逐帧对拍与真实服务器负载收益。
 
 ## 4. 尚未覆盖与已知限制
 

@@ -188,3 +188,123 @@ func TestItemInsideSourceWaterKeepsBuoyancy(t *testing.T) {
 		t.Fatalf("水源中的掉落物 vx = %v, want %v（水中衰减）", floating.VelX, want)
 	}
 }
+
+// 逐格查询作为批量读取的参考，保持原来的闭区间扫描与流体顶面计算。
+func fluidHeightForBoxReference(w *world.World, box world.Box, name string) float64 {
+	var height float64
+	for y := int(math.Floor(box.MinY)); y <= int(math.Floor(box.MaxY)); y++ {
+		if _, ok := world.SectionIndex(y); !ok {
+			continue
+		}
+		for x := int(math.Floor(box.MinX)); x <= int(math.Floor(box.MaxX)); x++ {
+			for z := int(math.Floor(box.MinZ)); z <= int(math.Floor(box.MaxZ)); z++ {
+				if h, ok := fluidTopAboveBox(w, x, y, z, box.MinY, name); ok && h > height {
+					height = h
+				}
+			}
+		}
+	}
+	return height
+}
+
+func TestFluidHeightForBoxMatchesReference(t *testing.T) {
+	w, err := world.Open(t.TempDir(), testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := w.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	wet, ok := registry.BlockStateWithProps("minecraft:oak_slab", map[string]string{"type": "bottom", "waterlogged": "true"})
+	if !ok {
+		t.Fatal("missing waterlogged slab")
+	}
+	states := []uint16{world.AirBlock, world.WaterBlock, world.LavaBlock, wet}
+	for amount := 1; amount <= 7; amount++ {
+		state, ok := fluidFlowingState(waterBlockName, amount)
+		if !ok {
+			t.Fatalf("missing flowing water amount %d", amount)
+		}
+		states = append(states, state)
+	}
+	for _, x := range []int{-1, 0, 15, 16} {
+		for _, z := range []int{0, 15} {
+			for y := world.WorldMinY; y < world.WorldMinY+world.WorldHeight; y++ {
+				if !w.SetBlock(x, y, z, states[(y-world.WorldMinY+x+len(states))%len(states)]) {
+					t.Fatalf("set block (%d,%d,%d)", x, y, z)
+				}
+			}
+		}
+	}
+	for _, x := range []float64{-1.2, -0.2, 0.2, 15.2, 16.2, 10000} {
+		for _, z := range []float64{0.2, 15.2, 10000} {
+			for _, y := range []float64{-70, -64, -63.9, 64, 64.05, 64.95, 71, 318.2, 319, 320} {
+				for _, height := range []float64{0.25, 1.8, 8, 17} {
+					for _, width := range []float64{0.25, 1} {
+						box := world.Box{MinX: x, MinY: y, MinZ: z, MaxX: x + width, MaxY: y + height, MaxZ: z + width}
+						for _, name := range []string{waterBlockName, lavaBlockName, "minecraft:air"} {
+							got := fluidHeightForBox(w, box, name)
+							if want := fluidHeightForBoxReference(w, box, name); got != want {
+								t.Fatalf("box=%+v fluid=%s height=%v, want %v", box, name, got, want)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	if _, loaded := w.ChunkAt(world.ChunkPos{X: 625, Z: 625}); loaded {
+		t.Fatal("fluid query loaded a missing chunk")
+	}
+}
+
+func BenchmarkFluidHeightForBox(b *testing.B) {
+	wet, ok := registry.BlockStateWithProps("minecraft:oak_slab", map[string]string{"type": "bottom", "waterlogged": "true"})
+	if !ok {
+		b.Fatal("missing waterlogged slab")
+	}
+	for _, scene := range []struct {
+		name   string
+		state  uint16
+		width  float64
+		height float64
+	}{
+		{"dry_item", world.AirBlock, 0.25, 0.25},
+		{"dry_mob", world.AirBlock, 1.6, 1.8},
+		{"water_mob", world.WaterBlock, 1.6, 1.8},
+		{"waterlogged_mob", wet, 1.6, 1.8},
+		{"tall", world.WaterBlock, 1.6, 17},
+	} {
+		b.Run(scene.name, func(b *testing.B) {
+			w, err := world.Open(b.TempDir(), testGenerator{})
+			if err != nil {
+				b.Fatal(err)
+			}
+			b.Cleanup(func() {
+				if err := w.Close(); err != nil {
+					b.Error(err)
+				}
+			})
+			for x := 0; x < 2; x++ {
+				for z := 0; z < 2; z++ {
+					for y := 64; y < 83; y++ {
+						if !w.SetBlock(x, y, z, scene.state) {
+							b.Fatal("set block")
+						}
+					}
+				}
+			}
+			box := world.Box{MinX: 0.2, MinY: 64.2, MinZ: 0.2, MaxX: 0.2 + scene.width, MaxY: 64.2 + scene.height, MaxZ: 0.2 + scene.width}
+			want := fluidHeightForBoxReference(w, box, waterBlockName)
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				if got := fluidHeightForBox(w, box, waterBlockName); got != want {
+					b.Fatalf("height=%v, want %v", got, want)
+				}
+			}
+		})
+	}
+}
