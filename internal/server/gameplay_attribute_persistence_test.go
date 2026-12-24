@@ -115,7 +115,7 @@ func TestPlayerAttributePersistenceOldRecordWithoutField(t *testing.T) {
 func TestPlayerAttributePersistenceIgnoresUnknownNames(t *testing.T) {
 	record := playerRecord{Attributes: []storedAttribute{
 		{ID: "max_health", Base: 24},
-		{ID: "luck", Base: 5},
+		{ID: "bogus_attribute", Base: 5},
 	}}
 	var player session
 	player.applyPlayerRecord(record)
