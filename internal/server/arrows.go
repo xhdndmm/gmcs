@@ -621,9 +621,9 @@ func (s *Server) damageFireworkBurst(burst fireworkBurst, players []*session) {
 	// 生物：锁内扣血并收集死亡结果（与爆炸伤害路径一致）。
 	s.entityMu.Lock()
 	type killed struct {
-		dim    world.Dimension
-		kind   mobKind
-		baby   bool
+		dim     world.Dimension
+		kind    mobKind
+		baby    bool
 		x, y, z float64
 	}
 	var kills []killed

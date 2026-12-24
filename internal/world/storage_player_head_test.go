@@ -11,7 +11,7 @@ func TestBlockEntityPlayerProfileRoundTrip(t *testing.T) {
 	var uuid [16]byte
 	uuid[0], uuid[7] = 0xAA, 0xBB
 	entity := BlockEntity{
-		TypeID: 16, // minecraft:skull
+		TypeID:      16, // minecraft:skull
 		ProfileName: "HeadOwner", ProfileUUID: uuid,
 		ProfileProperties: []BlockEntityProfileProperty{
 			{Name: "textures", Value: "skin-value", Signature: "sig"},

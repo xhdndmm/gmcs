@@ -61,7 +61,7 @@ func TestExplosionDropsSpecialBlockEntityContents(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := w.SetBlockEntity(bx, by, bz, world.BlockEntity{
-		TypeID: 16, // 类型仅用于保留记录；装饰罐读取 PotDecorations
+		TypeID:         16, // 类型仅用于保留记录；装饰罐读取 PotDecorations
 		PotDecorations: [4]int32{bread.ItemID, bread.ItemID, bread.ItemID, bread.ItemID},
 	}); err != nil {
 		t.Fatal(err)

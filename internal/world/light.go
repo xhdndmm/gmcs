@@ -482,7 +482,7 @@ type lightCellWorld struct {
 
 // queuedLightUpdate 是一次待结算的方块光照属性变化（延迟模式）。
 type queuedLightUpdate struct {
-	x, y, z          int
+	x, y, z            int
 	oldState, newState uint16
 }
 
