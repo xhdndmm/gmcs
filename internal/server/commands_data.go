@@ -687,8 +687,67 @@ func formatDataStringMap(values map[string]string) string {
 	return "{" + strings.Join(parts, ",") + "}"
 }
 
+func formatCommandContainerItem(slot int, itemStack world.ContainerItem) string {
+	stack := stackFromContainer(itemStack)
+	name, _ := registry.ItemName(stack.ItemID)
+	parts := []string{
+		"Slot:" + strconv.Itoa(slot) + "b",
+		"id:" + strconv.Quote(name),
+		"count:" + strconv.Itoa(int(stack.Count)),
+	}
+	components := make([]string, 0, 7)
+	if stack.Damage > 0 {
+		components = append(components, "minecraft:damage:"+strconv.Itoa(int(stack.Damage)))
+	}
+	if stack.RepairCost > 0 {
+		components = append(components, "minecraft:repair_cost:"+strconv.Itoa(int(stack.RepairCost)))
+	}
+	if stack.CustomName != "" {
+		components = append(components, "minecraft:custom_name:{text:"+strconv.Quote(stack.CustomName)+"}")
+	}
+	if len(stack.Enchantments) > 0 {
+		componentName := "minecraft:enchantments"
+		if registry.HasStoredEnchantments(stack.ItemID) {
+			componentName = "minecraft:stored_enchantments"
+		}
+		levels := make([]string, 0, len(stack.Enchantments))
+		for _, ench := range stack.Enchantments {
+			name, ok := registry.EnchantmentName(ench.ID)
+			if !ok {
+				continue
+			}
+			levels = append(levels, strconv.Quote(name)+":"+strconv.Itoa(int(ench.Level)))
+		}
+		if len(levels) > 0 {
+			components = append(components, componentName+":{levels:{"+strings.Join(levels, ",")+"}}")
+		}
+	}
+	if stack.TrimPattern != "" && stack.TrimMaterial != "" {
+		components = append(components, "minecraft:trim:{pattern:"+strconv.Quote(stack.TrimPattern)+",material:"+strconv.Quote(stack.TrimMaterial)+"}")
+	}
+	if stack.PotionID > 0 {
+		potionNames := registry.SyncEntryNames("minecraft:potion")
+		potionIndex := int(stack.PotionID - 1)
+		if potionIndex >= 0 && potionIndex < len(potionNames) {
+			components = append(components, "minecraft:potion_contents:{potion:"+strconv.Quote(potionNames[potionIndex])+"}")
+		}
+	}
+	if len(components) > 0 {
+		parts = append(parts, "components:{"+strings.Join(components, ",")+"}")
+	}
+	return "{" + strings.Join(parts, ",") + "}"
+}
+
+func formatDataIntArray(values []int32) string {
+	parts := make([]string, len(values))
+	for i, value := range values {
+		parts[i] = strconv.Itoa(int(value))
+	}
+	return "[I;" + strings.Join(parts, ",") + "]"
+}
+
 func blockEntityData(entity world.BlockEntity) commandData {
-	fields := make([]commandDataField, 0, 6)
+	fields := make([]commandDataField, 0, 20)
 	if entity.Empty() {
 		return commandData{}
 	}
@@ -697,16 +756,73 @@ func blockEntityData(entity world.BlockEntity) commandData {
 		typeName = name
 	}
 	fields = append(fields, commandDataField{"id", strconv.Quote(typeName)})
+	if entity.BurnRemaining != 0 || entity.BurnTotal != 0 || entity.CookProgress != 0 || entity.CookTotal != 0 {
+		fields = append(fields,
+			commandDataField{"BurnTime", strconv.Itoa(int(entity.BurnRemaining))},
+			commandDataField{"CookTime", strconv.Itoa(int(entity.CookProgress))},
+			commandDataField{"CookTimeTotal", strconv.Itoa(int(entity.CookTotal))},
+		)
+	}
+	if entity.BrewTime != 0 || entity.BrewFuel != 0 {
+		fields = append(fields,
+			commandDataField{"BrewTime", strconv.Itoa(int(entity.BrewTime))},
+			commandDataField{"Fuel", strconv.Itoa(int(entity.BrewFuel))},
+		)
+	}
+	if entity.TransferCooldown != 0 {
+		fields = append(fields, commandDataField{"TransferCooldown", strconv.Itoa(int(entity.TransferCooldown))})
+	}
+	if entity.LecternPage != 0 || typeName == "minecraft:lectern" {
+		fields = append(fields, commandDataField{"Page", strconv.Itoa(int(entity.LecternPage))})
+	}
+	if entity.CampfireCookProgress != [4]int32{} || entity.CampfireCookTotal != [4]int32{} || typeName == "minecraft:campfire" || typeName == "minecraft:soul_campfire" {
+		fields = append(fields,
+			commandDataField{"CookingTimes", formatDataIntArray(entity.CampfireCookProgress[:])},
+			commandDataField{"CookingTotalTimes", formatDataIntArray(entity.CampfireCookTotal[:])},
+		)
+	}
+	if entity.ChiseledBookshelfLastSlot != 0 || typeName == "minecraft:chiseled_bookshelf" {
+		fields = append(fields, commandDataField{"last_interacted_slot", strconv.Itoa(int(entity.ChiseledBookshelfLastSlot))})
+	}
+	if entity.PotDecorations != [4]int32{} {
+		parts := make([]string, 0, 4)
+		for _, id := range entity.PotDecorations {
+			name, _ := registry.ItemName(id)
+			parts = append(parts, strconv.Quote(name))
+		}
+		fields = append(fields, commandDataField{"pot_decorations", "[" + strings.Join(parts, ",") + "]"})
+	}
+	if entity.FrontText != [4]string{} {
+		lines := make([]string, 0, 4)
+		for _, line := range entity.FrontText {
+			lines = append(lines, strconv.Quote(line))
+		}
+		fields = append(fields, commandDataField{"front_text", "{messages:[" + strings.Join(lines, ",") + "]}"})
+	}
+	if entity.BackText != [4]string{} {
+		lines := make([]string, 0, 4)
+		for _, line := range entity.BackText {
+			lines = append(lines, strconv.Quote(line))
+		}
+		fields = append(fields, commandDataField{"back_text", "{messages:[" + strings.Join(lines, ",") + "]}"})
+	}
 	if len(entity.Items) > 0 {
 		items := make([]string, 0, len(entity.Items))
 		for slot, stack := range entity.Items {
 			if stack.IsEmpty() {
 				continue
 			}
-			name, _ := registry.ItemName(stack.ItemID)
-			items = append(items, fmt.Sprintf("{Slot:%db,id:%s,count:%d}", slot, strconv.Quote(name), stack.Count))
+			items = append(items, formatCommandContainerItem(slot, stack))
 		}
-		fields = append(fields, commandDataField{"Items", "[" + strings.Join(items, ",") + "]"})
+		if len(items) > 0 {
+			fields = append(fields, commandDataField{"Items", "[" + strings.Join(items, ",") + "]"})
+		}
+		if typeName == "minecraft:lectern" && len(entity.Items) > 0 && !entity.Items[0].IsEmpty() {
+			fields = append(fields, commandDataField{"Book", formatCommandContainerItem(0, entity.Items[0])})
+		}
+		if typeName == "minecraft:jukebox" && len(entity.Items) > 0 && !entity.Items[0].IsEmpty() {
+			fields = append(fields, commandDataField{"RecordItem", formatCommandContainerItem(0, entity.Items[0])})
+		}
 	}
 	if entity.ProfileName != "" || entity.ProfileUUID != ([16]byte{}) || len(entity.ProfileProperties) > 0 {
 		parts := make([]string, 0, 3)

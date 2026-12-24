@@ -5,6 +5,7 @@
 package item
 
 import (
+	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"strconv"
 	"strings"
@@ -307,6 +308,25 @@ func comparePropertyValue(a, b string) int {
 	return strings.Compare(a, b)
 }
 
+// BlockEntityData 返回 minecraft:block_entity_data 组件的方块实体类型 ID
+// 与网络 NBT 负载（以匿名根 TAG_Compound 的 0x0A 开头）。组件缺失时
+// present=false；负载损坏时 ok=false。
+func (s Stack) BlockEntityData() (typeID int32, nbtPayload []byte, present, ok bool) {
+	payload, present := s.Component(ComponentBlockEntityData)
+	if !present {
+		return 0, nil, false, true
+	}
+	value, offset, err := readVarInt(payload, 0)
+	if err != nil || value < 0 || offset >= len(payload) {
+		return 0, nil, true, false
+	}
+	end, err := protocol.SkipNBT(payload, offset)
+	if err != nil || end != len(payload) {
+		return 0, nil, true, false
+	}
+	return value, payload[offset:], true, true
+}
+
 // BlockStateProperties 解析 minecraft:block_state 组件（属性名→字符串值）；
 // 组件缺失时返回空 map 与 ok=true，损坏时 ok=false。
 func (s Stack) BlockStateProperties() (map[string]string, bool) {
@@ -314,6 +334,10 @@ func (s Stack) BlockStateProperties() (map[string]string, bool) {
 	if !present {
 		return nil, true
 	}
+	return parseBlockStatePropertiesPayload(payload)
+}
+
+func parseBlockStatePropertiesPayload(payload []byte) (map[string]string, bool) {
 	count, off, err := readVarInt(payload, 0)
 	if err != nil || count < 0 || count > 128 {
 		return nil, false
@@ -321,7 +345,7 @@ func (s Stack) BlockStateProperties() (map[string]string, bool) {
 	props := make(map[string]string, count)
 	for i := int32(0); i < count; i++ {
 		key, next, err := readString(payload, off)
-		if err != nil {
+		if err != nil || key == "" {
 			return nil, false
 		}
 		value, next2, err := readString(payload, next)

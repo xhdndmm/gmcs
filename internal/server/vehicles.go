@@ -810,6 +810,80 @@ func (s *Server) dismountVehicle(player *session) {
 	s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
 }
 
+// damageVehiclesInExplosion 结算爆炸对船/矿车的伤害：按距离衰减累加
+// VehicleEntity.DATA_ID_DAMAGE，超过 40 点时摧毁并下船、广播 Set Passengers
+// 清空与 Remove Entities，最后按战利品规则掉落载具与库存。
+func (s *Server) damageVehiclesInExplosion(dim world.Dimension, x, y, z float64, radius, power float32) {
+	type destroyedVehicle struct {
+		id        int32
+		x, y, z   float64
+		itemName  string
+		storage   []item.Stack
+		passenger [2]*session
+	}
+	var destroyed []destroyedVehicle
+	damageRadius := float64(radius)
+	if damageRadius <= 0 || power <= 0 {
+		return
+	}
+	s.entityMu.Lock()
+	for id, v := range s.vehicles {
+		if v == nil || v.Dim != dim {
+			continue
+		}
+		distance := math.Hypot(math.Hypot(v.X-x, v.Y+0.5-y), v.Z-z)
+		if distance >= damageRadius {
+			continue
+		}
+		v.Damage += float32(1-distance/damageRadius) * power * f26VehicleDestroyDamage
+		if v.Damage < f26VehicleDestroyDamage {
+			continue
+		}
+		passengers := f26VehiclePassengers(v)
+		for _, passenger := range passengers {
+			if passenger != nil {
+				passenger.mountedVehicle.Store(0)
+				passenger.vehicleInput.Store(0)
+			}
+		}
+		v.Passenger, v.Passenger2 = nil, nil
+		destroyed = append(destroyed, destroyedVehicle{
+			id: id, x: v.X, y: v.Y, z: v.Z, itemName: v.ItemName,
+			storage: append([]item.Stack(nil), v.Storage...), passenger: passengers,
+		})
+		delete(s.vehicles, id)
+	}
+	s.entityMu.Unlock()
+	for _, gone := range destroyed {
+		s.closeEntityContainer(dim, gone.id)
+		hadPassenger := false
+		for _, passenger := range gone.passenger {
+			if passenger == nil {
+				continue
+			}
+			hadPassenger = true
+			passenger.setPlayerPosition(gone.x, gone.y+0.7, gone.z, passenger.pitchOrZero(), 0)
+			passenger.resetMovementState()
+			passenger.resyncPosition()
+		}
+		if hadPassenger {
+			s.broadcastToNearby(dim, protocol.EncodeSetPassengers(gone.id, nil), gone.x, gone.z, s.playerSnapshot())
+		}
+		s.broadcastToNearby(dim, protocol.EncodeRemoveEntities([]int32{gone.id}), gone.x, gone.z, s.playerSnapshot())
+		if s.rules.doEntityDrops.Load() {
+			if base, err := item.FromName(gone.itemName, 1); err == nil {
+				s.spawnItem(dim, base, gone.x, gone.y+0.5, gone.z, 0, 0.1, 0, itemPickupDelayPlayer)
+			}
+			for _, stack := range gone.storage {
+				if stack.IsEmpty() {
+					continue
+				}
+				s.spawnItem(dim, stack, gone.x, gone.y+0.5, gone.z, 0, 0.1, 0, itemPickupDelayPlayer)
+			}
+		}
+	}
+}
+
 // tryAttackVehicle 处理攻击载具：按原版 VehicleEntity.hurtServer 累加
 // 伤害（每次攻击 ×10，超过 40 点摧毁）；创造模式攻击直接移除且不掉落。
 // 返回 true 表示目标确实是载具（后续不再按生物/玩家处理）。
@@ -2148,6 +2222,12 @@ func (s *Server) tickVehicles(players []*session) {
 				} else {
 					v.VelY = math.Max(-boatBubbleCap, v.VelY-boatBubbleAccel)
 				}
+			}
+			// 水流推动（原版 updateInWaterStateAndDoFluidPushing）：即使无玩家
+			// 划桨，船也会随流动水漂移。
+			if fx, _, fz := s.itemWaterFlowPush(w, vehicleBox(v), v.VelX, v.VelZ); fx != 0 || fz != 0 {
+				v.VelX += fx
+				v.VelZ += fz
 			}
 			// Player Input：bit0 前进、bit1 后退；划桨方向同时用于转向。
 			forward := boatForwardInput(v)

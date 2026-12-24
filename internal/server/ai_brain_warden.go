@@ -4,7 +4,29 @@
 
 package server
 
-import "gmcs/internal/registry"
+import (
+	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
+)
+
+const (
+	wardenPoseStanding = 0
+	wardenPoseRoaring  = 11
+	wardenPoseSniffing = 12
+	wardenPoseEmerging = 13
+)
+
+func (s *Server) setWardenPose(ctx *aiContext, pose int32) {
+	m := ctx.m
+	if m == nil || m.WardenPose == pose {
+		return
+	}
+	m.WardenPose = pose
+	ctx.queueEnv(mobEnvironment{
+		dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z,
+		packets: [][]byte{protocol.EncodeEntityMetadataPose(m.ID, protocol.EntityMetadataPoseIndex, pose)},
+	})
+}
 
 // Phase 4.2.1：Warden Brain/Activity 迁移。
 //
@@ -63,15 +85,18 @@ func wardenIdleTick(ctx *aiContext) {
 	m := ctx.m
 	if m.WardenEmergeTicks > 0 {
 		m.WardenEmergeTicks--
+		ctx.s.setWardenPose(ctx, wardenPoseEmerging)
 		finishBrainAction(ctx, false, false)
 		return
 	}
 	if m.WardenSniffTicks > 0 {
 		m.WardenSniffTicks--
+		ctx.s.setWardenPose(ctx, wardenPoseSniffing)
 		finishBrainAction(ctx, false, false)
 		return
 	}
 	if m.WardenDisturbanceTicks > 0 {
+		ctx.s.setWardenPose(ctx, wardenPoseStanding)
 		m.WardenDisturbanceTicks--
 		dx, dz := m.WardenDisturbanceX-m.X, m.WardenDisturbanceZ-m.Z
 		if dx*dx+dz*dz <= 4 {
@@ -90,9 +115,11 @@ func wardenIdleTick(ctx *aiContext) {
 	if m.WardenSniffCooldown <= 0 {
 		m.WardenSniffTicks = 84 // ceil(83.2)
 		m.WardenSniffCooldown = 120
+		ctx.s.setWardenPose(ctx, wardenPoseSniffing)
 		finishBrainAction(ctx, false, false)
 		return
 	}
+	ctx.s.setWardenPose(ctx, wardenPoseStanding)
 	if m.WardenAnger > 0 && ctx.s.worldAge.Load()%wardenAngerDecayInterval == 0 {
 		m.WardenAnger = wardenDecayAnger(m.WardenAnger)
 	}
@@ -103,6 +130,7 @@ func wardenFightTick(ctx *aiContext) {
 	m := ctx.m
 	if m.WardenEmergeTicks > 0 {
 		m.WardenEmergeTicks--
+		ctx.s.setWardenPose(ctx, wardenPoseEmerging)
 	}
 	nearest, nearestDistance := wardenBrainTarget(ctx)
 	if nearest == nil {
@@ -126,6 +154,13 @@ func wardenFightTick(ctx *aiContext) {
 		m.WardenAnger = wardenDecayAnger(m.WardenAnger)
 	}
 	if wardenSonicBoomInRange(nearestDistance, py-m.Y) {
+		if m.WardenEmergeTicks == 0 {
+			if m.ShootCooldown > 0 && m.ShootCooldown <= wardenSonicBoomChargeTicks {
+				ctx.s.setWardenPose(ctx, wardenPoseRoaring)
+			} else {
+				ctx.s.setWardenPose(ctx, wardenPoseStanding)
+			}
+		}
 		if m.ShootCooldown > 0 {
 			m.ShootCooldown--
 		}
@@ -142,6 +177,9 @@ func wardenFightTick(ctx *aiContext) {
 		}
 		finishBrainAction(ctx, false, false)
 		return
+	}
+	if m.WardenEmergeTicks == 0 {
+		ctx.s.setWardenPose(ctx, wardenPoseStanding)
 	}
 	brainMeleeFightTick(ctx)
 }

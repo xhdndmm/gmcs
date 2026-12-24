@@ -379,6 +379,26 @@ func (s *Server) setCommandExtraEntityField(entity commandEntity, key, value, ac
 		}
 		s.entityMu.Unlock()
 		return true, nil
+	case "value":
+		if entity.kind != commandEntityXPOrb || entity.xpOrb == nil {
+			return true, fmt.Errorf("该实体没有 Value 字段")
+		}
+		if action != "set" {
+			return true, fmt.Errorf("Value 只支持 set 操作")
+		}
+		parsed, err := parseCommandInt32(value)
+		if err != nil || parsed <= 0 {
+			return true, fmt.Errorf("Value 无效：%s", value)
+		}
+		s.entityMu.Lock()
+		orb := s.xpOrbs[entity.id]
+		if orb == nil || orb != entity.xpOrb {
+			s.entityMu.Unlock()
+			return true, fmt.Errorf("实体已不存在")
+		}
+		orb.Value = parsed
+		s.entityMu.Unlock()
+		return true, nil
 	case "pickupdelay":
 		if entity.kind != commandEntityItem || entity.item == nil {
 			return true, fmt.Errorf("该实体没有 PickupDelay 字段")

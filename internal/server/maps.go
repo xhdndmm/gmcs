@@ -12,11 +12,13 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"gmcs/internal/item"
+	"gmcs/internal/mcnbt"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
@@ -159,7 +161,7 @@ func (s *Server) loadMaps() error {
 	content, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil
+			return s.loadMapsFromVanillaData()
 		}
 		return fmt.Errorf("读取 %s：%w", path, err)
 	}
@@ -227,6 +229,169 @@ func (s *Server) saveMaps() error {
 	if err := os.Rename(temp, path); err != nil {
 		_ = os.Remove(temp)
 		return fmt.Errorf("重命名 %s：%w", path, err)
+	}
+	// 同时写出原版 data/map_<id>.dat，便于与正版服务端/编辑器互操作。
+	for _, state := range file.Maps {
+		if err := writeVanillaMapDat(s.config.WorldDir, state); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func mapDimensionName(dim int) string {
+	switch world.Dimension(dim) {
+	case world.DimensionNether:
+		return "minecraft:the_nether"
+	case world.DimensionEnd:
+		return "minecraft:the_end"
+	default:
+		return "minecraft:overworld"
+	}
+}
+
+func mapDimensionFromNBT(value any) (int, bool) {
+	switch v := value.(type) {
+	case string:
+		switch strings.TrimPrefix(v, "minecraft:") {
+		case "the_nether", "nether":
+			return int(world.DimensionNether), true
+		case "the_end", "end":
+			return int(world.DimensionEnd), true
+		default:
+			return int(world.DimensionOverworld), true
+		}
+	case int8:
+		return int(v) & 0xff, true
+	case int16:
+		return int(v) & 0xff, true
+	case int32:
+		return int(v) & 0xff, true
+	}
+	return 0, false
+}
+
+func writeVanillaMapDat(worldDir string, state *mapState) error {
+	if worldDir == "" || state == nil || state.ID < 0 {
+		return nil
+	}
+	colors := make([]byte, mapFilePixels*mapFilePixels)
+	copy(colors, state.Colors)
+	data := mcnbt.Compound{
+		"scale":     int8(clampMapScale(state.Scale)),
+		"dimension": mapDimensionName(state.Dimension),
+		"locked":    int8(0),
+		"xCenter":   state.CenterX,
+		"zCenter":   state.CenterZ,
+		"colors":    colors,
+	}
+	if state.Locked {
+		data["locked"] = int8(1)
+	}
+	raw, err := mcnbt.Encode(mcnbt.Compound{"DataVersion": vanillaDataVersion, "data": data})
+	if err != nil {
+		return err
+	}
+	dir := filepath.Join(worldDir, "data")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("创建地图数据目录：%w", err)
+	}
+	path := filepath.Join(dir, fmt.Sprintf("map_%d.dat", state.ID))
+	temp := path + ".tmp"
+	if err := os.WriteFile(temp, raw, 0o644); err != nil {
+		return fmt.Errorf("写入 %s：%w", temp, err)
+	}
+	if err := os.Rename(temp, path); err != nil {
+		_ = os.Remove(temp)
+		return fmt.Errorf("重命名 %s：%w", path, err)
+	}
+	return nil
+}
+
+// loadMapsFromVanillaData 在 maps.json 缺失时扫描 data/map_*.dat，把原版
+// MapItemSavedData NBT 导入内存地图表。
+func (s *Server) loadMapsFromVanillaData() error {
+	if s.config.WorldDir == "" {
+		return nil
+	}
+	dir := filepath.Join(s.config.WorldDir, "data")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	loaded := 0
+	var nextID int32
+	s.mapMu.Lock()
+	defer s.mapMu.Unlock()
+	if s.maps == nil {
+		s.maps = make(map[int32]*mapState)
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasPrefix(name, "map_") || !strings.HasSuffix(name, ".dat") {
+			continue
+		}
+		idText := strings.TrimSuffix(strings.TrimPrefix(name, "map_"), ".dat")
+		parsed, parseErr := strconv.ParseInt(idText, 10, 32)
+		if parseErr != nil || parsed < 0 {
+			continue
+		}
+		raw, readErr := os.ReadFile(filepath.Join(dir, name))
+		if readErr != nil {
+			continue
+		}
+		root, decodeErr := mcnbt.Decode(raw)
+		if decodeErr != nil {
+			continue
+		}
+		data, ok := root["data"].(mcnbt.Compound)
+		if !ok {
+			data, ok = root["Data"].(mcnbt.Compound)
+		}
+		if !ok {
+			continue
+		}
+		state := &mapState{ID: int32(parsed), Colors: make([]byte, mapFilePixels*mapFilePixels)}
+		if v, ok := data["scale"].(int8); ok {
+			state.Scale = clampMapScale(int32(v))
+		} else if v, ok := data["scale"].(int32); ok {
+			state.Scale = clampMapScale(v)
+		}
+		if v, ok := data["locked"].(int8); ok {
+			state.Locked = v != 0
+		} else if v, ok := data["locked"].(int32); ok {
+			state.Locked = v != 0
+		}
+		if dim, ok := mapDimensionFromNBT(data["dimension"]); ok {
+			state.Dimension = dim
+		}
+		if v, ok := data["xCenter"].(int32); ok {
+			state.CenterX = v
+		} else if v, ok := data["xCenter"].(int16); ok {
+			state.CenterX = int32(v)
+		}
+		if v, ok := data["zCenter"].(int32); ok {
+			state.CenterZ = v
+		} else if v, ok := data["zCenter"].(int16); ok {
+			state.CenterZ = int32(v)
+		}
+		if colors, ok := data["colors"].([]byte); ok {
+			copy(state.Colors, colors)
+		}
+		s.maps[state.ID] = state
+		loaded++
+		if state.ID >= nextID {
+			nextID = state.ID + 1
+		}
+	}
+	if nextID > s.nextMapID {
+		s.nextMapID = nextID
+	}
+	if loaded > 0 {
+		slog.Info("loaded vanilla map data", "maps", loaded, "nextId", s.nextMapID)
 	}
 	return nil
 }

@@ -10,6 +10,7 @@ import (
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
+	"gmcs/internal/world"
 )
 
 // useFireworkRocket 生成烟花火箭实体并消耗物品。飞行时长按原版
@@ -22,7 +23,7 @@ func (s *Server) useFireworkRocket(player *session, slot int, stack item.Stack) 
 	rocket, ok := stack.Fireworks()
 	life := 20
 	if ok {
-		life = 10 * (int(rocket.Flight) + 1)
+		life = 10*(int(rocket.Flight)+1) + s.nextInt(6) + s.nextInt(7)
 	}
 	px, py, pz, yaw, pitch := player.playerPosition()
 	// 滑翔中使用烟花：原版 FireworkRocketEntity 挂到滑翔实体上，并在火箭
@@ -31,14 +32,10 @@ func (s *Server) useFireworkRocket(player *session, slot int, stack item.Stack) 
 	// 看到滑翔加速特效）并把加速记到会话，由 tickElytraGlide 逐 tick 施加。
 	// 实体本身不重复施加物理加速，避免双倍推进。
 	if player.elytraGliding.Load() {
-		projectile := s.spawnProjectile(player.dimensionID(), px, py+0.5, pz,
-			0, 0, 0, 0, player.entityID, 0, false, 0,
-			s.fireworkRocketTypeID, s.fireworkRocketItemID, "")
+		projectile := s.spawnFireworkProjectile(player.dimensionID(), px, py+0.5, pz,
+			0, 0, 0, player.entityID, stack, life, rocket.Explosions)
 		if projectile != nil {
 			s.entityMu.Lock()
-			projectile.Firework = true
-			projectile.FireworkLife = life
-			projectile.FireworkExplosions = rocket.Explosions
 			projectile.FireworkAttachedPlayerID = player.entityID
 			s.entityMu.Unlock()
 		}
@@ -66,18 +63,56 @@ func (s *Server) useFireworkRocket(player *session, slot int, stack item.Stack) 
 	dirZ := math.Cos(float64(yaw) * math.Pi / 180)
 	dirY := -math.Sin(float64(pitch) * math.Pi / 180)
 	vx, vy, vz := dirX*0.35, dirY*0.35+0.25, dirZ*0.35
-	projectile := s.spawnProjectile(player.dimensionID(), px, py+1.6, pz,
-		vx, vy, vz, 0, player.entityID, 0, false, 0,
-		s.fireworkRocketTypeID, s.fireworkRocketItemID, "")
+	projectile := s.spawnFireworkProjectile(player.dimensionID(), px, py+1.6, pz,
+		vx, vy, vz, player.entityID, stack, life, rocket.Explosions)
 	if projectile == nil {
 		return
 	}
-	s.entityMu.Lock()
-	projectile.Firework = true
-	projectile.FireworkLife = life
-	projectile.FireworkExplosions = rocket.Explosions
-	s.entityMu.Unlock()
 	s.consumeItemAt(player, slot)
+}
+
+// spawnFireworkProjectile 生成携带完整 fireworks 组件的烟花火箭实体，并在
+// 首个 Add Entity 后立即同步 item_stack 元数据（客户端据此渲染颜色/形状）。
+func (s *Server) spawnFireworkProjectile(dim world.Dimension, x, y, z, vx, vy, vz float64,
+	ownerID int32, stack item.Stack, life int, explosions []item.FireworkExplosion) *arrowEntity {
+	if !s.arrowsEnabled || s.fireworkRocketTypeID == 0 || s.fireworkRocketItemID == 0 {
+		return nil
+	}
+	shown := stack
+	shown.Count = 1
+	yaw, pitch := projectileRotFromVelocity(vx, vy, vz)
+	projectile := &arrowEntity{
+		ID:                 s.entityIDs.Add(1),
+		UUID:               newEntityUUID(),
+		Dim:                dim,
+		X:                  x,
+		Y:                  y,
+		Z:                  z,
+		VelX:               vx,
+		VelY:               vy,
+		VelZ:               vz,
+		OwnerID:            ownerID,
+		Yaw:                yaw,
+		Pitch:              pitch,
+		TypeID:             s.fireworkRocketTypeID,
+		ItemID:             s.fireworkRocketItemID,
+		ItemStack:          shown,
+		NoDrop:             true,
+		Firework:           true,
+		FireworkLife:       life,
+		FireworkExplosions: append([]item.FireworkExplosion(nil), explosions...),
+	}
+	s.entityMu.Lock()
+	s.arrows[projectile.ID] = projectile
+	targets := s.markTrackedNearbyLocked(dim, x, z, nil, projectile.ID)
+	add := s.arrowAddEntityPacket(projectile)
+	metadata := protocol.EncodeEntityMetadataItem(projectile.ID, shown.AppendSlot(nil))
+	s.entityMu.Unlock()
+	for _, player := range targets {
+		player.tryWrite(add)
+		player.tryWrite(metadata)
+	}
+	return projectile
 }
 
 func (s *Server) resolveFireworkIDs() {

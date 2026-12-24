@@ -5,7 +5,10 @@
 package server
 
 import (
+	"math"
+
 	"gmcs/internal/item"
+	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
@@ -13,6 +16,151 @@ import (
 // playerHeadBlockNames 返回玩家头方块名（地面/墙面）。
 func isPlayerHeadBlockName(name string) bool {
 	return name == "minecraft:player_head" || name == "minecraft:player_wall_head"
+}
+
+// headStandingToWall 是全部 1.21.11 头颅物品/立式方块到墙式方块的映射。
+var headStandingToWall = map[string]string{
+	"minecraft:skeleton_skull":        "minecraft:skeleton_wall_skull",
+	"minecraft:wither_skeleton_skull": "minecraft:wither_skeleton_wall_skull",
+	"minecraft:zombie_head":           "minecraft:zombie_wall_head",
+	"minecraft:player_head":           "minecraft:player_wall_head",
+	"minecraft:creeper_head":          "minecraft:creeper_wall_head",
+	"minecraft:dragon_head":           "minecraft:dragon_wall_head",
+	"minecraft:piglin_head":           "minecraft:piglin_wall_head",
+}
+
+var headWallToStanding = func() map[string]string {
+	out := make(map[string]string, len(headStandingToWall))
+	for standing, wall := range headStandingToWall {
+		out[wall] = standing
+	}
+	return out
+}()
+
+// isHeadBlockName 报告是否为地面或墙面头颅方块。
+func isHeadBlockName(name string) bool {
+	if _, ok := headStandingToWall[name]; ok {
+		return true
+	}
+	_, ok := headWallToStanding[name]
+	return ok
+}
+
+// headBlockState 按原版 1.21.11 状态表构造头颅状态。
+//
+// 状态区间（32 个立式 / 8 个墙式）由 rotation/facing 与 powered 两个属性
+// 组成；BooleanProperty 的取值顺序为 true,false，default 状态均为 powered=false。
+// 立式：offset = rotation + (powered?0:16)；墙式：offset = facing*2 + (powered?0:1)。
+func headBlockState(name string, rotation int, facing string, powered bool) (uint16, bool) {
+	defaultState, ok := registry.BlockStateIDs[name]
+	if !ok {
+		return 0, false
+	}
+	r, ok := registry.BlockStateRangeOf(defaultState)
+	if !ok {
+		return 0, false
+	}
+	if _, wall := headWallToStanding[name]; wall {
+		if r.End-r.Start != 7 {
+			return 0, false
+		}
+		facingIndex, ok := horizontalFacingOrdinal(facing)
+		if !ok {
+			return 0, false
+		}
+		offset := uint16(facingIndex * 2)
+		if !powered {
+			offset++
+		}
+		return r.Start + offset, true
+	}
+	if r.End-r.Start != 31 || rotation < 0 || rotation > 15 {
+		return 0, false
+	}
+	offset := uint16(rotation)
+	if !powered {
+		offset += 16
+	}
+	return r.Start + offset, true
+}
+
+// headPlacementState 对应 SkullBlock/WallSkullBlock.getStateForPlacement：
+// 点击水平面时改用墙式变体（facing=点击面），否则使用立式变体
+// （rotation=floor((180+yaw)*16/360+0.5)&15）。
+func headPlacementState(name string, yaw float32, use protocol.UseItemOn) (uint16, string, bool) {
+	if wallName, ok := headWallToStanding[name]; ok {
+		name = wallName
+	}
+	standing, ok := headStandingToWall[name]
+	if !ok {
+		return 0, "", false
+	}
+	if use.Direction >= 2 {
+		facing := faceNames[use.Direction]
+		state, ok := headBlockState(standing, 0, facing, false)
+		if !ok {
+			return 0, "", false
+		}
+		return state, standing, true
+	}
+	rotation := int(math.Floor(float64((180.0+yaw)*16.0/360.0+0.5))) & 15
+	state, ok := headBlockState(name, rotation, "north", false)
+	if !ok {
+		return 0, "", false
+	}
+	return state, name, true
+}
+
+// headStatePowered 返回只切换 powered 属性的头颅状态。
+func headStatePowered(state uint16) (uint16, bool) {
+	name, ok := registry.BlockNameByState(state)
+	if !ok {
+		return 0, false
+	}
+	defaultState, ok := registry.BlockStateIDs[name]
+	if !ok {
+		return 0, false
+	}
+	r, ok := registry.BlockStateRangeOf(defaultState)
+	if !ok {
+		return 0, false
+	}
+	if _, wall := headWallToStanding[name]; wall {
+		if state < r.Start || state > r.End || r.End-r.Start != 7 {
+			return 0, false
+		}
+		offset := state - r.Start
+		return r.Start + (offset &^ 1), true
+	}
+	if state < r.Start || state > r.End || r.End-r.Start != 31 {
+		return 0, false
+	}
+	offset := state - r.Start
+	return r.Start + (offset & 15), true
+}
+
+// wallHeadFacingOf 返回墙式头颅状态的 facing。
+func wallHeadFacingOf(state uint16) (string, bool) {
+	name, ok := registry.BlockNameByState(state)
+	if !ok {
+		return "", false
+	}
+	if _, wall := headWallToStanding[name]; !wall {
+		return "", false
+	}
+	defaultState, ok := registry.BlockStateIDs[name]
+	if !ok {
+		return "", false
+	}
+	r, ok := registry.BlockStateRangeOf(defaultState)
+	if !ok || state < r.Start || state > r.End || r.End-r.Start != 7 {
+		return "", false
+	}
+	index := int((state - r.Start) / 2)
+	if index < 0 || index >= len(horizontalFacings) {
+		return "", false
+	}
+	return horizontalFacings[index], true
 }
 
 // worldProfileFromStack 把物品 minecraft:profile 组件转换为方块实体资料。

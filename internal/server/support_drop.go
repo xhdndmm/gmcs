@@ -118,6 +118,7 @@ func (s *Server) dropUnsupportedAttachedBlocks(dim world.Dimension, x, y, z int)
 			continue
 		}
 		s.dropBlockItem(dim, state, pos[0], pos[1], pos[2], item.Empty())
+		_ = w.RemoveBlockEntity(pos[0], pos[1], pos[2])
 		s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))
 	}
 }
@@ -167,7 +168,8 @@ func attachedSupportOffset(state uint16, name string) (int, int, int, bool) {
 	if strings.HasSuffix(name, "_pressure_plate") {
 		return 0, -1, 0, true
 	}
-	if strings.HasSuffix(name, "_wall_sign") || strings.HasSuffix(name, "_wall_hanging_sign") {
+	if strings.HasSuffix(name, "_wall_sign") || strings.HasSuffix(name, "_wall_hanging_sign") ||
+		strings.HasSuffix(name, "_wall_head") || strings.HasSuffix(name, "_wall_skull") {
 		facing, ok := facingOfAttachedState(state, name)
 		if !ok {
 			return 0, 0, 0, false
@@ -200,6 +202,9 @@ func facingOfAttachedState(state uint16, name string) (string, bool) {
 	if table, ok := registry.PlacementWallSigns[name]; ok {
 		// 墙式告示牌每个 facing 有 waterlogged=false/true 两个状态。
 		return facingFromTable(state, table, 1)
+	}
+	if strings.HasSuffix(name, "_wall_head") || strings.HasSuffix(name, "_wall_skull") {
+		return wallHeadFacingOf(state)
 	}
 	return "", false
 }

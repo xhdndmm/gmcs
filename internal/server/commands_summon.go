@@ -9,7 +9,6 @@ import (
 	"strconv"
 	"strings"
 
-	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
@@ -206,8 +205,16 @@ func (s *Server) summonSimpleEntity(player *session, dim world.Dimension, wanted
 		if fuse <= 0 {
 			fuse = tntFuseTicks
 		}
-		if s.spawnPrimedTntWithFuse(dim, x, y, z, false, fuse) == nil {
+		tnt := s.spawnPrimedTntWithFuse(dim, x, y, z, false, fuse)
+		if tnt == nil {
 			player.tryWrite(protocol.EncodeSystemChat("生成实体失败。"))
+			return false, true
+		}
+		if err := s.applySummonSimpleFields(commandEntity{
+			kind: commandEntityTNT, id: tnt.ID, uuid: tnt.UUID, dim: tnt.Dim,
+			x: tnt.X, y: tnt.Y, z: tnt.Z, tnt: tnt, name: wanted, typeName: wanted,
+		}, values, "Pos", "Rotation", "Motion"); err != nil {
+			player.tryWrite(protocol.EncodeSystemChat("NBT 应用失败：" + err.Error()))
 			return false, true
 		}
 		player.tryWrite(protocol.EncodeSystemChat("已生成 minecraft:tnt"))
@@ -218,41 +225,25 @@ func (s *Server) summonSimpleEntity(player *session, dim world.Dimension, wanted
 			player.tryWrite(protocol.EncodeSystemChat("minecraft:item 需要 Item:{id:...,count:...} NBT。"))
 			return false, true
 		}
-		itemFields, err := parseSimpleSNBT(itemRaw)
-		if err != nil {
-			player.tryWrite(protocol.EncodeSystemChat("Item NBT 解析失败：" + err.Error()))
-			return false, true
-		}
-		id := strings.Trim(itemFields["id"], `"'`)
-		if id == "" {
-			player.tryWrite(protocol.EncodeSystemChat("Item.id 缺失。"))
-			return false, true
-		}
-		count := int32(1)
-		if raw, exists := itemFields["count"]; exists {
-			parsed, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 32)
-			if err != nil || parsed <= 0 {
-				player.tryWrite(protocol.EncodeSystemChat("Item.count 无效。"))
-				return false, true
+		stack, err := parseMobEquipmentStack(itemRaw)
+		if err != nil || stack.IsEmpty() {
+			if err != nil {
+				player.tryWrite(protocol.EncodeSystemChat("Item NBT 解析失败：" + err.Error()))
+			} else {
+				player.tryWrite(protocol.EncodeSystemChat("Item 不能为空。"))
 			}
-			count = int32(parsed)
-		}
-		stack, err := item.FromName(id, count)
-		if err != nil {
-			player.tryWrite(protocol.EncodeSystemChat("未知物品：" + id))
 			return false, true
 		}
-		pickupDelay := 0
-		if raw, exists := values["PickupDelay"]; exists {
-			parsed, err := strconv.Atoi(strings.TrimSpace(raw))
-			if err != nil || parsed < 0 {
-				player.tryWrite(protocol.EncodeSystemChat("PickupDelay 无效。"))
-				return false, true
-			}
-			pickupDelay = parsed
-		}
-		if s.spawnItem(dim, stack, x, y, z, 0, 0, 0, pickupDelay) == nil {
+		e := s.spawnItem(dim, stack, x, y, z, 0, 0, 0, 0)
+		if e == nil {
 			player.tryWrite(protocol.EncodeSystemChat("生成实体失败。"))
+			return false, true
+		}
+		if err := s.applySummonSimpleFields(commandEntity{
+			kind: commandEntityItem, id: e.ID, uuid: e.UUID, dim: e.Dim,
+			x: e.X, y: e.Y, z: e.Z, item: e, name: wanted, typeName: wanted,
+		}, values, "Pos", "Rotation", "Motion", "Age", "PickupDelay"); err != nil {
+			player.tryWrite(protocol.EncodeSystemChat("NBT 应用失败：" + err.Error()))
 			return false, true
 		}
 		player.tryWrite(protocol.EncodeSystemChat("已生成 minecraft:item"))
@@ -267,8 +258,16 @@ func (s *Server) summonSimpleEntity(player *session, dim world.Dimension, wanted
 			}
 			value = int32(parsed)
 		}
-		if s.spawnXPOrb(dim, x, y, z, value) == nil {
+		orb := s.spawnXPOrb(dim, x, y, z, value)
+		if orb == nil {
 			player.tryWrite(protocol.EncodeSystemChat("生成实体失败。"))
+			return false, true
+		}
+		if err := s.applySummonSimpleFields(commandEntity{
+			kind: commandEntityXPOrb, id: orb.ID, uuid: orb.UUID, dim: orb.Dim,
+			x: orb.X, y: orb.Y, z: orb.Z, xpOrb: orb, name: wanted, typeName: wanted,
+		}, values, "Pos", "Rotation", "Motion", "Age"); err != nil {
+			player.tryWrite(protocol.EncodeSystemChat("NBT 应用失败：" + err.Error()))
 			return false, true
 		}
 		player.tryWrite(protocol.EncodeSystemChat("已生成 minecraft:experience_orb"))
@@ -343,6 +342,13 @@ func (s *Server) summonSimpleEntity(player *session, dim world.Dimension, wanted
 			player.tryWrite(protocol.EncodeSystemChat("生成投射物失败。"))
 			return false, true
 		}
+		if err := s.applySummonSimpleFields(commandEntity{
+			kind: commandEntityArrow, id: proj.ID, uuid: proj.UUID, dim: proj.Dim,
+			x: proj.X, y: proj.Y, z: proj.Z, arrow: proj, name: wanted, typeName: wanted,
+		}, values, "Pos", "Rotation", "Age"); err != nil {
+			player.tryWrite(protocol.EncodeSystemChat("NBT 应用失败：" + err.Error()))
+			return false, true
+		}
 		s.entityMu.Lock()
 		switch wanted {
 		case "minecraft:spectral_arrow":
@@ -374,8 +380,16 @@ func (s *Server) summonSimpleEntity(player *session, dim world.Dimension, wanted
 		return true, true
 	}
 	if isVehicle {
-		if s.spawnVehicleEntity(dim, wanted, vehicleKind, x, y, z, 0, nil) == nil {
+		v := s.spawnVehicleEntity(dim, wanted, vehicleKind, x, y, z, 0, nil)
+		if v == nil {
 			player.tryWrite(protocol.EncodeSystemChat("生成载具失败（实体类型不可用或该位置已有载具）。"))
+			return false, true
+		}
+		if err := s.applySummonSimpleFields(commandEntity{
+			kind: commandEntityVehicle, id: v.ID, uuid: v.UUID, dim: v.Dim,
+			x: v.X, y: v.Y, z: v.Z, vehicle: v, name: wanted, typeName: wanted,
+		}, values, "Pos", "Rotation", "Motion"); err != nil {
+			player.tryWrite(protocol.EncodeSystemChat("NBT 应用失败：" + err.Error()))
 			return false, true
 		}
 		player.tryWrite(protocol.EncodeSystemChat("已生成 " + wanted))
@@ -383,6 +397,20 @@ func (s *Server) summonSimpleEntity(player *session, dim world.Dimension, wanted
 	}
 	player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("不支持的实体：%s", wanted)))
 	return false, true
+}
+
+// applySummonSimpleFields 按大小写不敏感顺序应用简单实体支持的 NBT 字段。
+func (s *Server) applySummonSimpleFields(entity commandEntity, values map[string]string, keys ...string) error {
+	for _, key := range keys {
+		raw, ok := snbtField(values, key)
+		if !ok {
+			continue
+		}
+		if err := s.setCommandEntityField(entity, key, raw, "set"); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Server) applySummonNBT(entity commandEntity, raw string) error {

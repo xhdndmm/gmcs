@@ -432,7 +432,10 @@ func (s *Server) destroyBlockByPlayer(player *session, held item.Stack, dim worl
 		s.releaseBeehiveBees(dim, x, y, z, player, hasSilkTouch(held) > 0)
 	}
 	if player.gameModeID() == uint8(config.GameModeCreative) {
-		// 原版：创造模式破坏不产生掉落也不损耗耐久。
+		// 原版：创造模式破坏不产生掉落也不损耗耐久，但方块实体仍随方块移除。
+		if w := s.worldFor(dim); w != nil {
+			_ = w.RemoveBlockEntity(x, y, z)
+		}
 		return
 	}
 	// 门的上半格不掉落（原版战利品表带 half=lower 条件）；耐久损耗照常。
@@ -461,6 +464,10 @@ func (s *Server) destroyBlockByPlayer(player *session, held item.Stack, dim worl
 	}
 	if damage := miningToolDamage(held, state); damage > 0 {
 		player.applyToolDamage(damage)
+	}
+	// 玩家破坏后清理可能未被专用钩子移除的方块实体（如玩家头、讲台等）。
+	if w := s.worldFor(dim); w != nil {
+		_ = w.RemoveBlockEntity(x, y, z)
 	}
 }
 

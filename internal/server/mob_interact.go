@@ -328,7 +328,6 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	// #minecraft:nautilus_bucket_food 的处理：消耗鱼桶后把空桶放回原槽。
 	bucketRemainder := false
 	allayDuplicate := false
-	var barter *item.Stack
 	woolDrop := int32(0)
 	woolColor := uint8(0)
 	sheared := false
@@ -537,9 +536,11 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 			}
 		}
 	} else if m.Kind == mobPiglin && !m.Baby && isItem(held, "minecraft:gold_ingot") {
-		// 猪灵以物易物：消耗 1 个金锭，按 piglin_bartering 表生成掉落物。
+		// 猪灵以物易物：消耗 1 个金锭并进入 120 tick 欣赏阶段，由 tickMobs
+		// 的 tickPiglinBarterPickupLocked 在倒计时后抛出战利品。
 		if stack, ok := s.rollPiglinBarter(); ok {
-			barter = &stack
+			m.PiglinBarterTicks = piglinBarterAdmireTicks
+			m.PiglinBarterResult = stack
 			consumed = true
 		}
 	} else if m.Kind == mobCamelHusk && !m.Baby && m.Health < stats.health &&
@@ -631,9 +632,6 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	}
 	if shearDamaged && player.gameModeID() != uint8(config.GameModeCreative) {
 		player.damageInventoryItem(handSlot, 1)
-	}
-	if barter != nil {
-		s.spawnItem(dim, *barter, x, y+0.5, z, 0, 0.1, 0, itemPickupDelayPlayer)
 	}
 	if allayDuplicate && s.duplicateAllay(m) != nil &&
 		player.gameModeID() != uint8(config.GameModeCreative) {

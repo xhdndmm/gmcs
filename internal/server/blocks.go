@@ -975,6 +975,20 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 			state = next
 		}
 	}
+	// 头颅 powered 属性取放置位置的红石信号：1.21.11 的头颅状态包含
+	// powered=true/false（true 在状态区间前半）。
+	if headState, headName, ok := func() (uint16, string, bool) {
+		name, ok := s.blockNameOf(state)
+		if !ok || !isHeadBlockName(name) {
+			return 0, "", false
+		}
+		return state, name, true
+	}(); ok && s.bestNeighborSignal(w, [3]int{placeX, placeY, placeZ}) > 0 {
+		if powered, ok := headStatePowered(headState); ok {
+			state = powered
+		}
+		_ = headName
+	}
 	// 在水中放置台阶/半砖时保留水源（原版 SimpleWaterloggedBlock 的
 	// getStateForPlacement：fluidState == WATER → waterlogged=true）。
 	if isWaterState(existing) {
@@ -995,9 +1009,10 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 			_ = w.SetBlockEntity(placeX, placeY, placeZ, world.BlockEntity{TypeID: typeID})
 		}
 	}
-	if isPlayerHeadBlockName(name) {
+	if placedName, ok := s.blockNameOf(state); ok && isPlayerHeadBlockName(placedName) {
 		s.placePlayerHeadBlockEntity(w, placeX, placeY, placeZ, stack)
 	}
+	s.applyPlacedBlockEntityData(w, dim, [3]int{placeX, placeY, placeZ}, stack)
 	// F45：方块放置音效只新增广播，不改变放置流程或优先级。
 	s.playBlockPlaceSoundF45(dim, placeX, placeY, placeZ, state)
 	if isOxidizableCopperState(state) {

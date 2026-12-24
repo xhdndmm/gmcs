@@ -1,0 +1,349 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package server
+
+import (
+	"math"
+
+	"gmcs/internal/item"
+	"gmcs/internal/mcnbt"
+	"gmcs/internal/registry"
+	"gmcs/internal/world"
+)
+
+// applyPlacedBlockEntityData 在方块放置后合并物品的 minecraft:block_entity_data
+// 组件（原版 BlockItem.updateBlockEntityTag）：仅当组件类型与放置出的方块实体
+// 类型一致（或该方块尚未建立方块实体记录）时应用，字段按 NBT 原样覆盖已有值。
+func (s *Server) applyPlacedBlockEntityData(w *world.World, dim world.Dimension, pos [3]int, stack item.Stack) {
+	typeID, nbtPayload, present, ok := stack.BlockEntityData()
+	if !present || !ok || len(nbtPayload) == 0 {
+		return
+	}
+	entity, err := w.BlockEntityAt(pos[0], pos[1], pos[2])
+	if err != nil {
+		entity = world.BlockEntity{}
+	}
+	if entity.TypeID != 0 && entity.TypeID != typeID {
+		return
+	}
+	// 网络 NBT 根是匿名 TAG_Compound；mcnbt.Decode 需要带空名的标准根。
+	if nbtPayload[0] != mcnbt.TagCompound {
+		return
+	}
+	named := make([]byte, 0, len(nbtPayload)+2)
+	named = append(named, nbtPayload[0], 0, 0)
+	named = append(named, nbtPayload[1:]...)
+	root, err := mcnbt.Decode(named)
+	if err != nil {
+		return
+	}
+	entity.TypeID = typeID
+	applyBlockEntityNBTFields(&entity, root)
+	if !entity.Empty() {
+		_ = w.SetBlockEntity(pos[0], pos[1], pos[2], entity)
+	}
+	// 营火/讲台等运行时缓存需要从新的方块实体重新载入。
+	if isCampfireBlockName(mustBlockNameAt(w, pos)) {
+		s.invalidateCampfireRuntime(dim, pos)
+	}
+}
+
+func mustBlockNameAt(w *world.World, pos [3]int) string {
+	if w == nil {
+		return ""
+	}
+	name, _ := registry.BlockNameByState(w.BlockAtNoLoad(pos[0], pos[1], pos[2]))
+	return name
+}
+
+func (s *Server) invalidateCampfireRuntime(dim world.Dimension, pos [3]int) {
+	key := containerKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]}
+	s.campfireMu.Lock()
+	delete(s.campfires, key)
+	s.campfireMu.Unlock()
+}
+
+func nbtIntValue(value any) (int32, bool) {
+	switch v := value.(type) {
+	case int8:
+		return int32(v), true
+	case int16:
+		return int32(v), true
+	case int32:
+		return v, true
+	case int64:
+		if v < math.MinInt32 || v > math.MaxInt32 {
+			return 0, false
+		}
+		return int32(v), true
+	case byte:
+		return int32(v), true
+	default:
+		return 0, false
+	}
+}
+
+func nbtBoolValue(value any) (bool, bool) {
+	switch v := value.(type) {
+	case int8:
+		return v != 0, true
+	case byte:
+		return v != 0, true
+	default:
+		parsed, ok := nbtIntValue(value)
+		return parsed != 0, ok
+	}
+}
+
+func nbtStringValue(value any) (string, bool) {
+	v, ok := value.(string)
+	return v, ok
+}
+
+func nbtListValue(value any) ([]any, bool) {
+	v, ok := value.([]any)
+	return v, ok
+}
+
+func nbtIntListValue(value any) ([]int32, bool) {
+	if values, ok := value.([]int32); ok {
+		return values, true
+	}
+	list, ok := value.([]any)
+	if !ok {
+		return nil, false
+	}
+	out := make([]int32, 0, len(list))
+	for _, element := range list {
+		parsed, ok := nbtIntValue(element)
+		if !ok {
+			return nil, false
+		}
+		out = append(out, parsed)
+	}
+	return out, true
+}
+
+func nbtCompoundValue(value any) (mcnbt.Compound, bool) {
+	v, ok := value.(mcnbt.Compound)
+	return v, ok
+}
+
+func nbtContainerItem(value any) (world.ContainerItem, int, bool) {
+	compound, ok := nbtCompoundValue(value)
+	if !ok {
+		return world.ContainerItem{}, -1, false
+	}
+	slot := -1
+	if raw, ok := compound["Slot"]; ok {
+		if parsed, ok := nbtIntValue(raw); ok {
+			slot = int(parsed)
+		}
+	}
+	id, _ := nbtStringValue(compound["id"])
+	if id == "" {
+		return world.ContainerItem{}, slot, false
+	}
+	count := int32(1)
+	if raw, ok := compound["count"]; ok {
+		if parsed, ok := nbtIntValue(raw); ok {
+			count = parsed
+		}
+	}
+	if count <= 0 {
+		return world.ContainerItem{}, slot, false
+	}
+	stack, err := item.FromName(id, count)
+	if err != nil {
+		return world.ContainerItem{}, slot, false
+	}
+	return containerItemFromStack(stack), slot, true
+}
+
+func applyBlockEntityNBTFields(entity *world.BlockEntity, root mcnbt.Compound) {
+	if raw, ok := root["Items"]; ok {
+		if list, ok := nbtListValue(raw); ok {
+			items := make([]world.ContainerItem, 0, len(list))
+			for i, element := range list {
+				slotItem, slot, ok := nbtContainerItem(element)
+				if !ok {
+					continue
+				}
+				if slot < 0 {
+					slot = i
+				}
+				if slot < 0 || slot > 255 {
+					continue
+				}
+				for len(items) <= slot {
+					items = append(items, world.ContainerItem{})
+				}
+				items[slot] = slotItem
+			}
+			entity.Items = items
+		}
+	}
+	if raw, ok := root["Book"]; ok {
+		if stack, _, ok := nbtContainerItem(raw); ok {
+			if len(entity.Items) == 0 {
+				entity.Items = make([]world.ContainerItem, 1)
+			}
+			entity.Items[0] = stack
+		}
+	}
+	if raw, ok := root["RecordItem"]; ok {
+		if stack, _, ok := nbtContainerItem(raw); ok {
+			if len(entity.Items) == 0 {
+				entity.Items = make([]world.ContainerItem, 1)
+			}
+			entity.Items[0] = stack
+		}
+	}
+	if raw, ok := root["LootTable"]; ok {
+		if value, ok := nbtStringValue(raw); ok {
+			entity.LootTable = value
+		}
+	}
+	if raw, ok := root["Command"]; ok {
+		if value, ok := nbtStringValue(raw); ok {
+			entity.Command = value
+		}
+	}
+	if raw, ok := root["SuccessCount"]; ok {
+		if value, ok := nbtIntValue(raw); ok {
+			entity.SuccessCount = value
+		}
+	}
+	if raw, ok := root["TrackOutput"]; ok {
+		if value, ok := nbtBoolValue(raw); ok {
+			entity.TrackOutput = value
+		}
+	}
+	if raw, ok := root["powered"]; ok {
+		if value, ok := nbtBoolValue(raw); ok {
+			entity.CommandBlockPowered = value
+		}
+	}
+	if raw, ok := root["auto"]; ok {
+		if value, ok := nbtBoolValue(raw); ok {
+			entity.CommandBlockAuto = value
+		}
+	}
+	if raw, ok := root["Page"]; ok {
+		if value, ok := nbtIntValue(raw); ok && value >= 0 {
+			entity.LecternPage = value
+		}
+	}
+	if raw, ok := root["BurnTime"]; ok {
+		if value, ok := nbtIntValue(raw); ok && value >= 0 {
+			entity.BurnRemaining = value
+		}
+	}
+	if raw, ok := root["CookTime"]; ok {
+		if value, ok := nbtIntValue(raw); ok && value >= 0 {
+			entity.CookProgress = value
+		}
+	}
+	if raw, ok := root["CookTimeTotal"]; ok {
+		if value, ok := nbtIntValue(raw); ok && value >= 0 {
+			entity.CookTotal = value
+		}
+	}
+	if raw, ok := root["BrewTime"]; ok {
+		if value, ok := nbtIntValue(raw); ok && value >= 0 {
+			entity.BrewTime = value
+		}
+	}
+	if raw, ok := root["Fuel"]; ok {
+		if value, ok := nbtIntValue(raw); ok && value >= 0 {
+			entity.BrewFuel = value
+		}
+	}
+	if raw, ok := root["TransferCooldown"]; ok {
+		if value, ok := nbtIntValue(raw); ok && value >= 0 {
+			entity.TransferCooldown = value
+		}
+	}
+	if raw, ok := root["CookingTimes"]; ok {
+		if values, ok := nbtIntListValue(raw); ok {
+			var target [4]int32
+			copy(target[:], values)
+			entity.CampfireCookProgress = target
+		}
+	}
+	if raw, ok := root["CookingTotalTimes"]; ok {
+		if values, ok := nbtIntListValue(raw); ok {
+			var target [4]int32
+			copy(target[:], values)
+			entity.CampfireCookTotal = target
+		}
+	}
+	if raw, ok := root["last_interacted_slot"]; ok {
+		if value, ok := nbtIntValue(raw); ok && value >= 0 && value <= 6 {
+			entity.ChiseledBookshelfLastSlot = value
+		}
+	}
+	if raw, ok := root["profile"]; ok {
+		if compound, ok := nbtCompoundValue(raw); ok {
+			entity.ProfileName = ""
+			entity.ProfileUUID = [16]byte{}
+			entity.ProfileProperties = nil
+			if name, ok := nbtStringValue(compound["name"]); ok {
+				entity.ProfileName = name
+			}
+			if uuidArray, ok := compound["id"].([]int32); ok && len(uuidArray) == 4 {
+				for i := 0; i < 4; i++ {
+					value := uint32(uuidArray[i])
+					entity.ProfileUUID[i*4] = byte(value >> 24)
+					entity.ProfileUUID[i*4+1] = byte(value >> 16)
+					entity.ProfileUUID[i*4+2] = byte(value >> 8)
+					entity.ProfileUUID[i*4+3] = byte(value)
+				}
+			}
+			if properties, ok := nbtListValue(compound["properties"]); ok {
+				for _, rawProperty := range properties {
+					propCompound, ok := nbtCompoundValue(rawProperty)
+					if !ok {
+						continue
+					}
+					prop := world.BlockEntityProfileProperty{}
+					if value, ok := nbtStringValue(propCompound["name"]); ok {
+						prop.Name = value
+					}
+					if value, ok := nbtStringValue(propCompound["value"]); ok {
+						prop.Value = value
+					}
+					if value, ok := nbtStringValue(propCompound["signature"]); ok {
+						prop.Signature = value
+					}
+					if prop.Name != "" && prop.Value != "" {
+						entity.ProfileProperties = append(entity.ProfileProperties, prop)
+					}
+				}
+			}
+		}
+	}
+	for key, target := range map[string]*[4]string{"front_text": &entity.FrontText, "back_text": &entity.BackText} {
+		raw, ok := root[key]
+		if !ok {
+			continue
+		}
+		compound, ok := nbtCompoundValue(raw)
+		if !ok {
+			continue
+		}
+		messages, ok := nbtListValue(compound["messages"])
+		if !ok {
+			continue
+		}
+		var lines [4]string
+		for i := 0; i < len(messages) && i < len(lines); i++ {
+			if line, ok := nbtStringValue(messages[i]); ok {
+				lines[i] = parseSNBTItemText(line)
+			}
+		}
+		*target = lines
+	}
+}

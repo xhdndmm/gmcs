@@ -320,6 +320,10 @@ func (s *Server) arrowMetadataPackets(a *arrowEntity) [][]byte {
 	}
 	if a.ItemID != 0 && s.throwableItemStackTypeID(a.TypeID) {
 		stack := item.Stack{ItemID: a.ItemID, Count: 1, PotionID: a.PotionID}
+		if a.Firework && !a.ItemStack.IsEmpty() {
+			stack = a.ItemStack
+			stack.Count = 1
+		}
 		packets = append(packets, protocol.EncodeEntityMetadataItem(a.ID, stack.AppendSlot(nil)))
 	}
 	return packets
@@ -335,6 +339,15 @@ func (s *Server) fireArrow(p pendingArrow) {
 	speed := skeletonArrowSpeed
 	if p.speed > 0 {
 		speed = p.speed
+	}
+	if p.spread > 0 {
+		dx += float64(s.nextInt(2001)-1000) / 1000 * p.spread
+		dy += float64(s.nextInt(2001)-1000) / 1000 * p.spread
+		dz += float64(s.nextInt(2001)-1000) / 1000 * p.spread
+		distance = math.Sqrt(dx*dx + dy*dy + dz*dz)
+		if distance < 1e-3 {
+			distance = 1e-3
+		}
 	}
 	arrow := s.spawnProjectile(p.dim, p.x, p.y, p.z,
 		dx/distance*speed, dy/distance*speed+0.08, dz/distance*speed,
@@ -612,6 +625,18 @@ type fireworkBurst struct {
 	explosions int
 }
 
+// fireworkEffectExplosionCount 返回会实际造成伤害/效果的爆炸组件数量：
+// 原版 FireworkExplosion.hasEffects 要求颜色、淡出颜色、尾迹或闪烁至少一项。
+func fireworkEffectExplosionCount(explosions []item.FireworkExplosion) int {
+	count := 0
+	for _, explosion := range explosions {
+		if len(explosion.Colors) > 0 || len(explosion.FadeColors) > 0 || explosion.Trail || explosion.Twinkle {
+			count++
+		}
+	}
+	return count
+}
+
 func (s *Server) damageFireworkBurst(burst fireworkBurst, players []*session) {
 	const radius = 5.0
 	damageType := s.fireworkDamageTypeID
@@ -636,7 +661,7 @@ func (s *Server) damageFireworkBurst(burst fireworkBurst, players []*session) {
 			continue
 		}
 		damage := float32(burst.explosions) * 5 * float32(1-distance/radius)
-		if damage < 1 {
+		if damage <= 0 {
 			continue
 		}
 		m.Health -= damage
@@ -663,7 +688,7 @@ func (s *Server) damageFireworkBurst(burst fireworkBurst, players []*session) {
 			continue
 		}
 		damage := float32(burst.explosions) * 5 * float32(1-distance/radius)
-		if damage < 1 {
+		if damage <= 0 {
 			continue
 		}
 		position := [3]float64{burst.x, burst.y, burst.z}
@@ -752,10 +777,10 @@ func (s *Server) tickArrows(players []*session) {
 				removals = append(removals, arrowRemoval{id: id, dim: a.Dim, x: a.X, y: a.Y, z: a.Z, trident: a.TypeID == s.tridentTypeID})
 				packet := protocol.EncodeExplosion(a.X, a.Y, a.Z, 0, 0, protocol.ParticleExplosion)
 				s.broadcastToNearby(a.Dim, packet, a.X, a.Z, players)
-				if len(a.FireworkExplosions) > 0 {
+				if effects := fireworkEffectExplosionCount(a.FireworkExplosions); effects > 0 {
 					fireworkBursts = append(fireworkBursts, fireworkBurst{
 						dim: a.Dim, x: a.X, y: a.Y, z: a.Z,
-						ownerID: a.OwnerID, explosions: len(a.FireworkExplosions),
+						ownerID: a.OwnerID, explosions: effects,
 					})
 				}
 				continue
@@ -1887,6 +1912,7 @@ func (s *Server) explode(dim world.Dimension, x, y, z float64, radius float32, p
 	}
 	// 范围内的生物同样受到爆炸伤害；掉落物被炸飞（不销毁）。
 	s.damageMobsInExplosion(dim, x, y, z, float32(damageRadius), power, chargedCreeper)
+	s.damageVehiclesInExplosion(dim, x, y, z, float32(damageRadius), power)
 	s.knockbackItemsInExplosion(dim, x, y, z, float32(damageRadius))
 }
 
@@ -1898,6 +1924,7 @@ func (s *Server) destroyBlockByExplosion(dim world.Dimension, w *world.World, x,
 	if !hasName {
 		return
 	}
+	s.closeExplosionBlockWindows(dim, x, y, z)
 	// 营火/合成器的内容物由运行时状态或专属掉落函数管理，必须在通用
 	// 方块实体移除前结算，否则 Items 会被丢弃。
 	if isCampfireBlockName(name) {
@@ -2002,9 +2029,66 @@ func (s *Server) destroyBlockByExplosion(dim world.Dimension, w *world.World, x,
 		if stack.IsEmpty() {
 			continue
 		}
-		vx := (float64(s.nextRandom()%1000)/1000 - 0.5) * 0.2
-		vz := (float64(s.nextRandom()%1000)/1000 - 0.5) * 0.2
-		s.spawnItem(dim, stack, float64(x)+0.5, float64(y)+0.5, float64(z)+0.5, vx, 0.2, vz, itemPickupDelayPlayer)
+		s.spawnContainerDrop(dim, stack, x, y, z)
+	}
+}
+
+// closeExplosionBlockWindows 在爆炸摧毁带交互窗口的方块时关闭所有玩家
+// 正在查看该坐标的窗口，并把可返还物写回/通知客户端。容器窗口由
+// destroyBlockByExplosion 的容器分支单独处理。
+func (s *Server) closeExplosionBlockWindows(dim world.Dimension, x, y, z int) {
+	for _, player := range s.playerSnapshot() {
+		if player == nil || player.dimensionID() != dim {
+			continue
+		}
+		if state := player.getAnvil(); state != nil {
+			state.mu.Lock()
+			d, pos := state.dim, state.pos
+			state.mu.Unlock()
+			if d == dim && pos == [3]int{x, y, z} {
+				s.closeAnvil(player, true)
+			}
+		}
+		if state := player.getGrindstone(); state != nil {
+			state.mu.Lock()
+			d, pos := state.dim, state.pos
+			state.mu.Unlock()
+			if d == dim && pos == [3]int{x, y, z} {
+				s.closeGrindstone(player, true)
+			}
+		}
+		if state := player.getEnchanting(); state != nil {
+			state.mu.Lock()
+			d, pos := state.dim, state.pos
+			state.mu.Unlock()
+			if d == dim && pos == [3]int{x, y, z} {
+				s.closeEnchanting(player, true)
+			}
+		}
+		if state := player.getLoom(); state != nil {
+			state.mu.Lock()
+			d, pos := state.dim, state.pos
+			state.mu.Unlock()
+			if d == dim && pos == [3]int{x, y, z} {
+				s.closeLoom(player, true)
+			}
+		}
+		if state := player.getCartography(); state != nil {
+			state.mu.Lock()
+			d, pos := state.dim, state.pos
+			state.mu.Unlock()
+			if d == dim && pos == [3]int{x, y, z} {
+				s.closeCartography(player, true)
+			}
+		}
+		if state := player.getLectern(); state != nil {
+			state.mu.Lock()
+			d, pos := state.dim, state.pos
+			state.mu.Unlock()
+			if d == dim && pos == [3]int{x, y, z} {
+				s.closeLectern(player, true)
+			}
+		}
 	}
 }
 

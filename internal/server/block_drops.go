@@ -281,6 +281,12 @@ func wallVariantItem(name string) string {
 	case name == "minecraft:redstone_wall_torch":
 		return "minecraft:redstone_torch"
 	}
+	if strings.HasSuffix(name, "_wall_head") {
+		return strings.TrimSuffix(name, "_wall_head") + "_head"
+	}
+	if strings.HasSuffix(name, "_wall_skull") {
+		return strings.TrimSuffix(name, "_wall_skull") + "_skull"
+	}
 	return ""
 }
 

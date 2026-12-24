@@ -2279,6 +2279,14 @@ func mobMetadataPackets(m *mob) [][]byte {
 				m.ID, protocol.EntityMetadataPoseIndex, frogTonguePoseUsing))
 		}
 	}
+	if m.Kind == mobBreeze && m.BreezePose != 0 {
+		packets = append(packets, protocol.EncodeEntityMetadataPose(
+			m.ID, protocol.EntityMetadataPoseIndex, m.BreezePose))
+	}
+	if m.Kind == mobWarden && m.WardenPose != 0 {
+		packets = append(packets, protocol.EncodeEntityMetadataPose(
+			m.ID, protocol.EntityMetadataPoseIndex, m.WardenPose))
+	}
 	if m.Kind == mobAxolotl {
 		// Axolotl.DATA_VARIANT_ID（索引 17，VarInt 枚举序号 0–4）。
 		packets = append(packets, protocol.EncodeEntityMetadataVarInt(

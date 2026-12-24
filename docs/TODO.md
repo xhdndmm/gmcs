@@ -2,8 +2,10 @@
 
 > 当前适配版本：1.21.11（协议 774）
 >
-> 最后整理：2026-12-24（归档 §1.80：玩家头颅 profile、延迟光照调度、
-> 末影龙光束/盘旋、监守者/旋风人/猪灵 AI 细节、寻路地形代价与烟花伤害；
+> 最后整理：2026-12-24（归档 §1.81：P1 方块实体/容器掉落与 `/data`、
+> P2 浮标/船水流漂移与烟花伤害/载具爆炸、P3 监守者/旋风人 Pose 与猪灵
+> 交易延迟、P5 `/summon` 复杂 NBT/block_state 组件/地图原版 NBT；
+> 上一条 §1.80 保留玩家头颅 profile、延迟光照调度、末影龙、AI 与烟花伤害；
 > 2026-12-21 协议覆盖 146/64 行与 oracle 记录保留在正文，
 > 下一阶段详细路线图仍见
 > [NEXT_TODO.md](NEXT_TODO.md)，已完成批次移入 [TODO_ARCHIVE.md](TODO_ARCHIVE.md)）
@@ -1216,8 +1218,9 @@ seed 4321）。174 个片段布局已与官方 NBT 全量一致。复现命令�
       （`TestF45FxFishingSplashParticles` 与靠近阶段粒子路径）、宝藏随机附魔
       （`TestFishingTreasureEnchanted`、`TestF36FoodFishingBookEnchantLevels`）
       与收杆耐久分档（`TestFishingJunkDamage`/`TestFishingRodBreaksAfterReel`）
-      均已接入；真实客户端逐帧粒子轨迹仍待。烟花火箭实体已接入（`fireworks.go`，含飞行寿命与
-      爆炸粒子），鞘翅推进/爆炸细节仍待。
+      均已接入；浮标漂浮阶段已补水流漂移/气泡柱，船水面已接水流推动，
+      爆炸会摧毁船/矿车并 Set Passengers 清空，烟花按 hasEffects 组件过滤伤害并
+      携带完整组件与随机寿命（2026-12-24）；真实客户端逐帧粒子轨迹仍待。
 - [~] 尖牙实体 `evoker_fangs` 已接入（5 颗等距尖牙、20 tick 预警、
       6 点伤害、玩家/生物与召唤者跳过、测试 `TestEvokerFangs`/
       `TestEvokerFangsDamageMobs`）；不祥物品生成器
@@ -2174,8 +2177,10 @@ seed 4321）。174 个片段布局已与官方 NBT 全量一致。复现命令�
 - 生物头颅已覆盖凋灵骷髅常规头、玩家击杀末影龙的 dragon_head 与充能苦力怕
   炸死的僵尸/骷髅/苦力怕/凋灵骷髅/猪灵/玩家；骷髅射死苦力怕的唱片也已覆盖。
   玩家头现携带完整 `minecraft:profile`（名称、UUID、皮肤属性），放置后的
-  方块实体 profile 随区块 v23 持久化并在破坏/爆炸掉落还原；装饰罐图案、
-  营火与合成器爆炸内容物已接入专属掉落路径。仍待：非玩家头颅方块实体
+  方块实体 profile 随区块 v23 持久化并在破坏/爆炸掉落还原；头颅立式/墙面
+  朝向与支撑移除掉落、`/data` 嵌套 profile 与方块实体字段、容器掉落统一
+  拾取延迟已接入；装饰罐图案、营火与合成器爆炸内容物已接入专属掉落路径。
+  仍待：非玩家头颅方块实体
   细粒度状态与全部特殊容器爆炸对拍。
 - 命令：`/locate structure` 搜索半径由 12 区块扩为 64 区块（1024 格），
   避免村庄等结构稍远即报未找到；`/effect give|clear` 已支持玩家与 `@e` 生物目标；
@@ -2185,15 +2190,16 @@ seed 4321）。174 个片段布局已与官方 NBT 全量一致。复现命令�
   `/execute if|unless block` 支持方块状态属性子集匹配（如
   `minecraft:lever[facing=east]`）；目标选择器已补
   `gamemode`/`level`（含取反与范围）；`/summon` 已支持 `tnt`/`item`/
-  `experience_orb`/`falling_block`/船与矿车/`lightning_bolt`/常见投射物（箭、三叉戟、雪球、蛋、末影珍珠、药水、烟花相关火箭之外的 fireball/wither_skull/wind_charge 等）及基础 NBT（2026-12-22）；
+  `experience_orb`/`falling_block`/船与矿车/`lightning_bolt`/常见投射物（箭、三叉戟、雪球、蛋、末影珍珠、药水、fireball/wither_skull/wind_charge 等），
+  并支持 item 完整组件与简单实体的 Pos/Rotation/Motion/Age/PickupDelay/Value NBT（2026-12-24）；
   非玩家实体跨维度传送与 `/execute as` 非玩家 actor（`@s` 与 `@s[...]` 选项
-  实体命令）已接入。仍待：其余非生物实体与复杂 NBT、完整命令树参数候选。
+  实体命令）已接入。仍待：完整命令树参数候选与真实客户端逐参数对测。
 - 出生点保护已接入；冒险模式 `mayBuild` 已实现 `can_place_on` / `can_break`
   的方块集合、标签与状态属性（精确/区间）谓词匹配，以及放置时
   `minecraft:block_state` 组件覆盖方块属性（2026-12-22，见
   `internal/item/adventure.go`、`TestAdventureModePlaceBreakComponents`）；
-  NBT/嵌套组件谓词负载保守拒绝，`block_entity_data` 与完整槽位组件同步
-  仍未实现。
+  NBT/嵌套组件谓词负载保守拒绝；`block_entity_data` 放置合并、容器槽位
+  组件输出/回写与 `block_state` 组件校验已接入（2026-12-24），仍待完整谓词负载。
 - 含水方块状态已支持环境判定、桶取放、waterlogged 状态切换与流体联动
   （作为水源参与水位重算/流向/推动）；流体顶面/水位与流动衰减有回归测试，
   真实客户端水面视觉仍待验证。
@@ -2247,7 +2253,9 @@ seed 4321）。174 个片段布局已与官方 NBT 全量一致。复现命令�
   烈焰人/岩浆怪/猪灵/疣猪兽/僵尸疣猪兽/猪灵蛮兵/凋灵骷髅与炽足兽；
   下界要塞新增程序化主桥/房间/刷怪笼/下界疣/战利品箱生成器，下界化石使用
   官方模板；堡垒遗迹依赖通用 jigsaw，尚未逐结构验证。
-- 特殊 AI 已完成 D4 服务端逐行为对拍（见 docs/AI.md 矩阵）。2026-12-22
+- 特殊 AI 已完成 D4 服务端逐行为对拍（见 docs/AI.md 矩阵）；2026-12-24 补监守者
+  EMERGING/SNIFFING/ROARING 与旋风人 INHALING/LONG_JUMPING/SHOOTING Pose、
+  风弹散布、猪灵 120 tick 欣赏延迟、幼年避战与蛮兵狩猎。2026-12-22
   已按 1.21.11 反编译对齐末影龙火球（命中不爆炸/不破坏方块，只生成龙息
   云）与龙息云（waitTime 20、半径 3→7、寿命 620 tick、每次 6 点伤害）、
   唤魔者尖牙生命周期（warmup/实体事件 4/`warmupDelay == -8` 伤害/

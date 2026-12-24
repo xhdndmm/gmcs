@@ -72,8 +72,17 @@ func TestPiglinBarterInteraction(t *testing.T) {
 	instance.entityMu.Lock()
 	count := len(instance.items)
 	instance.entityMu.Unlock()
+	if count != 0 {
+		t.Fatalf("barter drops before admire delay = %d, want 0", count)
+	}
+	for i := 0; i < piglinBarterAdmireTicks; i++ {
+		instance.tickMobs(nil)
+	}
+	instance.entityMu.Lock()
+	count = len(instance.items)
+	instance.entityMu.Unlock()
 	if count != 1 {
-		t.Fatalf("barter drops = %d, want 1", count)
+		t.Fatalf("barter drops after admire delay = %d, want 1", count)
 	}
 }
 

@@ -19,6 +19,7 @@
 
 | 编号 | 主题 | 日期 |
 | --- | --- | --- |
+| [1.81](#181-p1p2p3p5-剩余边界2026-12-24) | P1/P2/P3/P5 剩余边界（2026-12-24） | 2026-12-24 |
 | [1.80](#180-协议头颅光照末影龙与-ai-残余2026-12-24) | 协议头颅/光照/末影龙与 AI 残余（2026-12-24） | 2026-12-24 |
 | [1.79](#179-功能工程残余2026-12-19) | 功能/工程残余（2026-12-19） | 2026-12-19 |
 | [1.78](#178-要塞末地传送门框架修正2026-12-13) | 要塞末地传送门框架修正（2026-12-13） | 2026-12-13 |
@@ -104,6 +105,32 @@
 
 > 编号 1.47 在历史批次中从未使用（空缺）；为不破坏历史引用，其余编号
 > 保持原样，未重新编号。
+
+## 1.81 P1/P2/P3/P5 剩余边界（2026-12-24）
+
+- **P1 方块/方块实体/命令数据**：玩家/生物头颅支持立式与墙面状态、朝向、
+  支撑移除掉落和方块实体清理；容器槽位掉落统一为 `spawnContainerDrop`
+  （中心抖动、随机水平速度、拾取延迟）；爆炸销毁特殊方块实体关闭观察
+  窗口并保留内容物；`/data get|modify|remove block` 支持嵌套 profile、
+  容器物品组件与讲台/营火/书架/合成器/唱片机等方块实体字段；新增
+  `minecraft:block_entity_data` 组件在放置时合并 NBT；新增
+  `internal/server/p1_residual_test.go`。
+- **P2 钓鱼/载具/烟花**：浮标漂浮阶段接入水流漂移与气泡柱升降并同步位置；
+  船在水面接入流体推动；爆炸按距离衰减伤害载具并下船清空 Set Passengers；
+  烟花按 `hasEffects()` 过滤伤害爆炸组件、保留完整组件并携带随机寿命，
+  修正贴边伤害小于 1 被跳过的问题；新增 `internal/server/p2_residual_test.go`。
+- **P3 AI/寻路**：监守者新增 EMERGING/SNIFFING/ROARING Pose 元数据，旋风人
+  新增 INHALING/LONG_JUMPING/SHOOTING Pose、长跳速度常量与风弹散布；猪灵
+  以物易物改为 120 tick 欣赏延迟并同步状态，幼年猪灵/疣猪兽不主动参战，
+  猪灵蛮兵参与疣猪兽狩猎；新增 `internal/server/p3_residual_test.go` 并更新
+  既有交易测试 tick 数（`ai_trace.golden` 保持基线不变）。
+- **P5 命令/组件/地图互操作**：`/summon` 的 `item` 解析完整物品组件，
+  `tnt`/`item`/`experience_orb`/`vehicle`/投射物支持 Pos/Rotation/Motion/
+  Age/PickupDelay/Value 等 NBT；协议 `minecraft:block_state` 组件校验解码；
+  地图数据写出原版 `data/map_<id>.dat` 并在 `maps.json` 缺失时导入原版 NBT；
+  新增 `internal/server/p5_residual_test.go`。
+- **验证**：定向 server 测试、`internal/item`、`internal/protocol`、
+  `internal/world` 及 `scripts/test-groups.py --verify`；未与真实客户端逐帧对拍。
 
 ## 1.80 协议头颅光照末影龙与 AI 残余（2026-12-24）
 

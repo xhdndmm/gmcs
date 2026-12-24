@@ -126,6 +126,10 @@ func nearestLookingDirection(yaw, pitch float32) string {
 // orientPlacement 按原版放置规则返回放置状态与放置出的方块名。
 // ok=false 表示该点击方式下不能放置（原版 getStateForPlacement 返回 null）。
 func orientPlacement(name string, state uint16, yaw, pitch float32, use protocol.UseItemOn) (uint16, string, bool) {
+	// 头颅：贴墙时切换墙式变体并按点击面设置 facing，否则按玩家 yaw 设置 rotation。
+	if isHeadBlockName(name) {
+		return headPlacementState(name, yaw, use)
+	}
 	// 火把：按点击面选择地面/墙式变体。
 	if wallName, ok := torchWallVariants[name]; ok {
 		switch {

@@ -877,10 +877,7 @@ func (s *Server) dropCrafterContents(dim world.Dimension, x, y, z int) {
 		if slot.IsEmpty() {
 			continue
 		}
-		stack := stackFromContainer(slot)
-		vx := (float64(s.nextRandom()%1000)/1000 - 0.5) * 0.2
-		vz := (float64(s.nextRandom()%1000)/1000 - 0.5) * 0.2
-		s.spawnItem(dim, stack, float64(x)+0.5, float64(y)+0.5, float64(z)+0.5, vx, 0.2, vz, itemPickupDelayPlayer)
+		s.spawnContainerDrop(dim, stackFromContainer(slot), x, y, z)
 	}
 	if err := w.RemoveBlockEntity(x, y, z); err != nil {
 		slog.Error("清除合成器方块实体失败", "x", x, "y", y, "z", z, "error", err)

@@ -26,10 +26,10 @@ import (
 // 行为；不实现猪灵群体围猎、猪灵幼崽骑乘疣猪兽与疣猪兽反击。以物易物仍由
 // 原有 tickPiglinBarterPickupLocked 处理，与本文件互不影响。
 
-// piglinHunts 报告该生物是否参与狩猎。只覆盖普通猪灵；幼年个体由调用方
-// 检查 Baby。
+// piglinHunts 报告该生物是否参与狩猎：普通猪灵与猪灵蛮兵都会攻击疣猪兽；
+// 幼年个体由调用方检查 Baby。
 func piglinHunts(kind mobKind) bool {
-	return kind == mobPiglin
+	return kind == mobPiglin || kind == mobPiglinBrute
 }
 
 // nearestPiglinHuntPreyLocked 返回猪灵当前狩猎目标或 followRange 内最近的

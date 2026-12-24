@@ -1396,6 +1396,9 @@ type mob struct {
 	LeapCooldown     int
 	BreezeJumpCharge int
 	BreezeJumpTicks  int
+	// BreezePose/WardenPose 是实体 Pose 元数据缓存（0=STANDING）。
+	BreezePose int32
+	WardenPose int32
 	// WardenEmergeTicks 是监守者出土动画剩余 tick（原版 EMERGE_DURATION
 	// ceil(133.6)=134）；期间不索敌/不移动。WardenSniffTicks/Cooldown 对应
 	// Sniffing(ceil(83.2)=84) 与 TryToSniff 冷却；Disturbance 是振动调查点。
@@ -1413,6 +1416,9 @@ type mob struct {
 	PiglinRideHoglinID int32
 	PiglinRideTicks    int
 	PiglinRideCooldown int
+	// PiglinBarterTicks/Result 是猪灵拾取或接收金锭后的 120 tick 欣赏延迟。
+	PiglinBarterTicks  int
+	PiglinBarterResult item.Stack
 	// WitherBreakTicks 是凋灵下一次破坏周围方块的倒计时。
 	WitherBreakTicks int
 	// AirTicks/DrownCooldown 是生物水下氧气与溺水伤害间隔。
@@ -1956,6 +1962,7 @@ type pendingArrow struct {
 	typeID      int32
 	itemID      int32
 	speed       float64
+	spread      float64
 	name        string
 	flame       bool
 	noDrop      bool
@@ -4434,8 +4441,12 @@ func (s *Server) tickMobs(players []*session) {
 	// 猪灵以物易物：先同步被消耗的金锭实体（整堆消失用 Destroy，剩余堆叠用
 	// 元数据），再生成战利品掉落物。
 	for _, barter := range piglinBarters {
-		s.broadcastToNearby(barter.packet.dim, barter.packet.packet, barter.packet.x, barter.packet.z, players)
-		s.spawnItem(barter.dim, barter.stack, barter.x, barter.y+0.5, barter.z, 0, 0.1, 0, itemPickupDelayPlayer)
+		if len(barter.packet.packet) > 0 {
+			s.broadcastToNearby(barter.packet.dim, barter.packet.packet, barter.packet.x, barter.packet.z, players)
+		}
+		if !barter.stack.IsEmpty() {
+			s.spawnItem(barter.dim, barter.stack, barter.x, barter.y+0.5, barter.z, 0, 0.1, 0, itemPickupDelayPlayer)
+		}
 	}
 	for _, scute := range turtleScutes {
 		if stack, err := item.FromName("minecraft:turtle_scute", 1); err == nil {

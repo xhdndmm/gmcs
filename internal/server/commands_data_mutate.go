@@ -264,6 +264,9 @@ func (s *Server) handleDataBlockMutation(player *session, source commandSource, 
 	if err := w.SetBlockEntity(x, y, z, entity); err != nil {
 		player.tryWrite(protocol.EncodeSystemChat("写入方块实体失败：" + err.Error()))
 	}
+	if name, ok := registry.BlockNameByState(w.BlockAtNoLoad(x, y, z)); ok && isCampfireBlockName(name) {
+		s.invalidateCampfireRuntime(source.dim, [3]int{x, y, z})
+	}
 	return true
 }
 
@@ -413,10 +416,233 @@ func applyBlockEntityFieldAt(entity *world.BlockEntity, path, value, action stri
 		case "auto":
 			entity.CommandBlockAuto = parsed
 		}
+	case "profile":
+		if action != "set" && action != "merge" {
+			return fmt.Errorf("profile 不支持 %s 操作", action)
+		}
+		if index >= 0 || rest != "" {
+			data := blockEntityData(*entity)
+			current, ok := lookupCommandDataField(data, "profile")
+			if !ok {
+				current = commandDataField{key: "profile", value: "{}"}
+			}
+			updated, err := mutateSNBTValue(current.value, index, rest, value, action, insertIndex)
+			if err != nil {
+				return err
+			}
+			value = updated
+		}
+		name, uuid, properties, err := parseMannequinProfileWithProperties(value)
+		if err != nil {
+			return err
+		}
+		entity.ProfileName = name
+		entity.ProfileUUID = uuid
+		entity.ProfileProperties = make([]world.BlockEntityProfileProperty, 0, len(properties))
+		for _, property := range properties {
+			entity.ProfileProperties = append(entity.ProfileProperties, world.BlockEntityProfileProperty{
+				Name: property.Name, Value: property.Value, Signature: property.Signature,
+			})
+		}
+	case "page":
+		if index >= 0 || rest != "" || action != "set" {
+			return fmt.Errorf("Page 只支持 set 操作")
+		}
+		parsed, err := parseCommandInt32(value)
+		if err != nil || parsed < 0 {
+			return fmt.Errorf("Page 无效：%s", value)
+		}
+		entity.LecternPage = parsed
+	case "book", "recorditem":
+		if action != "set" {
+			return fmt.Errorf("%s 只支持 set 操作", key)
+		}
+		if rest != "" {
+			return fmt.Errorf("%s 不支持嵌套路径：%s", key, path)
+		}
+		if strings.TrimSpace(value) == "{}" || strings.TrimSpace(value) == "" {
+			if len(entity.Items) > 0 {
+				entity.Items[0] = world.ContainerItem{}
+			}
+			return nil
+		}
+		entries, err := parseCommandContainerItems(value)
+		if err != nil || len(entries) != 1 {
+			return fmt.Errorf("%s 必须是单个物品复合值", key)
+		}
+		if len(entity.Items) == 0 {
+			entity.Items = make([]world.ContainerItem, 1)
+		}
+		entity.Items[0] = entries[0].Item
+	case "cookingtimes", "cookingtotaltimes":
+		if index >= 0 || rest != "" || action != "set" {
+			return fmt.Errorf("%s 只支持 set 操作", key)
+		}
+		values, err := parseCommandIntArray(value)
+		if err != nil {
+			return err
+		}
+		if len(values) > 4 {
+			return fmt.Errorf("%s 最多 4 项", key)
+		}
+		var target [4]int32
+		copy(target[:], values)
+		if strings.EqualFold(key, "cookingtimes") {
+			entity.CampfireCookProgress = target
+		} else {
+			entity.CampfireCookTotal = target
+		}
+	case "last_interacted_slot":
+		if index >= 0 || rest != "" || action != "set" {
+			return fmt.Errorf("last_interacted_slot 只支持 set 操作")
+		}
+		parsed, err := parseCommandInt32(value)
+		if err != nil || parsed < 0 || parsed > 6 {
+			return fmt.Errorf("last_interacted_slot 无效：%s", value)
+		}
+		entity.ChiseledBookshelfLastSlot = parsed
+	case "pot_decorations":
+		if index >= 0 || rest != "" || action != "set" {
+			return fmt.Errorf("pot_decorations 只支持 set 操作")
+		}
+		decorations, err := parseCommandItemList(value, 4)
+		if err != nil {
+			return err
+		}
+		var target [4]int32
+		copy(target[:], decorations)
+		entity.PotDecorations = target
+	case "front_text", "back_text":
+		if action != "set" {
+			return fmt.Errorf("%s 只支持 set 操作", key)
+		}
+		lines, err := parseCommandSignText(value)
+		if err != nil {
+			return err
+		}
+		if strings.EqualFold(key, "front_text") {
+			entity.FrontText = lines
+		} else {
+			entity.BackText = lines
+		}
+	case "burntime":
+		parsed, err := parseCommandInt32(value)
+		if err != nil || parsed < 0 {
+			return fmt.Errorf("BurnTime 无效：%s", value)
+		}
+		entity.BurnRemaining = parsed
+	case "cooktime":
+		parsed, err := parseCommandInt32(value)
+		if err != nil || parsed < 0 {
+			return fmt.Errorf("CookTime 无效：%s", value)
+		}
+		entity.CookProgress = parsed
+	case "cooktimetotal":
+		parsed, err := parseCommandInt32(value)
+		if err != nil || parsed < 0 {
+			return fmt.Errorf("CookTimeTotal 无效：%s", value)
+		}
+		entity.CookTotal = parsed
+	case "brewtime":
+		parsed, err := parseCommandInt32(value)
+		if err != nil || parsed < 0 {
+			return fmt.Errorf("BrewTime 无效：%s", value)
+		}
+		entity.BrewTime = parsed
+	case "fuel":
+		parsed, err := parseCommandInt32(value)
+		if err != nil || parsed < 0 {
+			return fmt.Errorf("Fuel 无效：%s", value)
+		}
+		entity.BrewFuel = parsed
+	case "transfercooldown":
+		parsed, err := parseCommandInt32(value)
+		if err != nil || parsed < 0 {
+			return fmt.Errorf("TransferCooldown 无效：%s", value)
+		}
+		entity.TransferCooldown = parsed
 	default:
 		return fmt.Errorf("暂不支持的方块实体数据路径：%s", key)
 	}
 	return nil
+}
+
+func parseCommandIntArray(value string) ([]int32, error) {
+	value = strings.TrimSpace(value)
+	if strings.HasPrefix(value, "[I;") {
+		value = "[" + value[3:]
+	}
+	if len(value) < 2 || value[0] != '[' || value[len(value)-1] != ']' {
+		return nil, fmt.Errorf("数值列表无效：%s", value)
+	}
+	body := strings.TrimSpace(value[1 : len(value)-1])
+	if body == "" {
+		return nil, nil
+	}
+	parts := splitTopLevel(body, ',')
+	out := make([]int32, 0, len(parts))
+	for _, part := range parts {
+		parsed, err := parseCommandInt32(strings.TrimSpace(part))
+		if err != nil {
+			return nil, fmt.Errorf("数值列表元素无效：%s", part)
+		}
+		out = append(out, parsed)
+	}
+	return out, nil
+}
+
+func parseCommandItemList(value string, limit int) ([]int32, error) {
+	value = strings.TrimSpace(value)
+	if len(value) < 2 || value[0] != '[' || value[len(value)-1] != ']' {
+		return nil, fmt.Errorf("物品列表无效：%s", value)
+	}
+	body := strings.TrimSpace(value[1 : len(value)-1])
+	if body == "" {
+		return nil, nil
+	}
+	parts := splitTopLevel(body, ',')
+	if limit > 0 && len(parts) > limit {
+		return nil, fmt.Errorf("列表最多 %d 项", limit)
+	}
+	out := make([]int32, 0, len(parts))
+	for _, part := range parts {
+		name := strings.Trim(strings.TrimSpace(part), `"'`)
+		if name == "" || name == "minecraft:air" {
+			out = append(out, 0)
+			continue
+		}
+		id, err := registry.ItemID(name)
+		if err != nil {
+			return nil, fmt.Errorf("物品无效：%s", name)
+		}
+		out = append(out, id)
+	}
+	return out, nil
+}
+
+func parseCommandSignText(value string) ([4]string, error) {
+	var lines [4]string
+	fields, err := parseSimpleSNBT(strings.TrimSpace(value))
+	if err != nil {
+		return lines, fmt.Errorf("告示牌文本无效：%w", err)
+	}
+	rawMessages, ok := snbtField(fields, "messages")
+	if !ok {
+		return lines, nil
+	}
+	rawMessages = strings.TrimSpace(rawMessages)
+	if len(rawMessages) < 2 || rawMessages[0] != '[' || rawMessages[len(rawMessages)-1] != ']' {
+		return lines, fmt.Errorf("messages 必须是列表")
+	}
+	body := strings.TrimSpace(rawMessages[1 : len(rawMessages)-1])
+	if body == "" {
+		return lines, nil
+	}
+	parts := splitTopLevel(body, ',')
+	for i := 0; i < len(parts) && i < len(lines); i++ {
+		lines[i] = parseSNBTItemText(parts[i])
+	}
+	return lines, nil
 }
 
 // blockEntityItemCapacity 返回方块实体容器的槽位上限；未知类型返回 0
@@ -624,6 +850,28 @@ func setBlockEntityItemField(entity *world.BlockEntity, index int, field, value,
 			return fmt.Errorf("items 自定义名称过长")
 		}
 		entity.Items[index].CustomName = text
+	case "components":
+		stack := stackFromContainer(entity.Items[index])
+		applySNBTItemComponents(&stack, value)
+		entity.Items[index] = containerItemFromStack(stack)
+	case "enchantments", "stored_enchantments":
+		stack := stackFromContainer(entity.Items[index])
+		applySNBTItemEnchantments(&stack, value)
+		entity.Items[index] = containerItemFromStack(stack)
+	case "repair_cost":
+		parsed, err := parseCommandInt32(value)
+		if err != nil || parsed < 0 {
+			return fmt.Errorf("items 修复惩罚无效：%s", value)
+		}
+		entity.Items[index].RepairCost = parsed
+	case "trim":
+		stack := stackFromContainer(entity.Items[index])
+		applySNBTItemTrim(&stack, value)
+		entity.Items[index] = containerItemFromStack(stack)
+	case "potion_contents":
+		stack := stackFromContainer(entity.Items[index])
+		applySNBTItemComponents(&stack, "{minecraft:potion_contents:"+strings.TrimSpace(value)+"}")
+		entity.Items[index] = containerItemFromStack(stack)
 	case "slot":
 		parsed, err := parseCommandInt32(value)
 		if err != nil || parsed < 0 || parsed > 255 {
@@ -668,7 +916,20 @@ func removeBlockEntityField(entity *world.BlockEntity, path string) error {
 				entity.Items[index].Count = 0
 			case "damage":
 				entity.Items[index].Damage = 0
+			case "repair_cost":
+				entity.Items[index].RepairCost = 0
 			case "custom_name", "customname":
+				entity.Items[index].CustomName = ""
+			case "enchantments", "stored_enchantments":
+				entity.Items[index].Enchantments = nil
+			case "trim":
+				entity.Items[index].TrimPattern, entity.Items[index].TrimMaterial = "", ""
+			case "components":
+				entity.Items[index].Enchantments = nil
+				entity.Items[index].TrimPattern, entity.Items[index].TrimMaterial = "", ""
+				entity.Items[index].Components = nil
+				entity.Items[index].Damage, entity.Items[index].RepairCost = 0, 0
+				entity.Items[index].PotionID = 0
 				entity.Items[index].CustomName = ""
 			default:
 				return fmt.Errorf("不能移除物品字段：%s", path)
@@ -693,6 +954,89 @@ func removeBlockEntityField(entity *world.BlockEntity, path string) error {
 	case "command":
 		entity.Command = ""
 		entity.SuccessCount = 0
+		return nil
+	case "profile":
+		if index >= 0 || rest != "" {
+			data := blockEntityData(*entity)
+			current, ok := lookupCommandDataField(data, "profile")
+			if !ok {
+				return fmt.Errorf("路径不存在：%s", path)
+			}
+			updated, _, err := removeSNBTValue(current.value, index, rest)
+			if err != nil {
+				return err
+			}
+			name, uuid, properties, err := parseMannequinProfileWithProperties(updated)
+			if err != nil {
+				return err
+			}
+			entity.ProfileName = name
+			entity.ProfileUUID = uuid
+			entity.ProfileProperties = make([]world.BlockEntityProfileProperty, 0, len(properties))
+			for _, property := range properties {
+				entity.ProfileProperties = append(entity.ProfileProperties, world.BlockEntityProfileProperty{
+					Name: property.Name, Value: property.Value, Signature: property.Signature,
+				})
+			}
+			return nil
+		}
+		entity.ProfileName = ""
+		entity.ProfileUUID = [16]byte{}
+		entity.ProfileProperties = nil
+		return nil
+	case "page":
+		entity.LecternPage = 0
+		return nil
+	case "book", "recorditem":
+		if len(entity.Items) > 0 {
+			entity.Items[0] = world.ContainerItem{}
+		}
+		return nil
+	case "cookingtimes":
+		entity.CampfireCookProgress = [4]int32{}
+		return nil
+	case "cookingtotaltimes":
+		entity.CampfireCookTotal = [4]int32{}
+		return nil
+	case "last_interacted_slot":
+		entity.ChiseledBookshelfLastSlot = 0
+		return nil
+	case "pot_decorations":
+		entity.PotDecorations = [4]int32{}
+		return nil
+	case "front_text":
+		entity.FrontText = [4]string{}
+		return nil
+	case "back_text":
+		entity.BackText = [4]string{}
+		return nil
+	case "burntime":
+		entity.BurnRemaining = 0
+		return nil
+	case "cooktime":
+		entity.CookProgress = 0
+		return nil
+	case "cooktimetotal":
+		entity.CookTotal = 0
+		return nil
+	case "brewtime":
+		entity.BrewTime = 0
+		return nil
+	case "fuel":
+		entity.BrewFuel = 0
+		return nil
+	case "transfercooldown":
+		entity.TransferCooldown = 0
+		return nil
+	case "trackoutput", "powered", "auto":
+		switch strings.ToLower(key) {
+		case "trackoutput":
+			entity.TrackOutput = false
+		case "powered":
+			entity.CommandBlockPowered = false
+		case "auto":
+			entity.CommandBlockAuto = false
+		}
 		return nil
 	default:
 		return fmt.Errorf("暂不支持的方块实体数据路径：%s", key)
@@ -733,8 +1077,7 @@ func parseCommandContainerItems(value string) ([]commandContainerItem, error) {
 			slot = number
 		}
 		idText := strings.Trim(strings.TrimSpace(snbtFieldValue(fields, "id")), `"'`)
-		itemID, err := registry.ItemID(idText)
-		if err != nil {
+		if _, err := registry.ItemID(idText); err != nil {
 			return nil, fmt.Errorf("items 物品无效：%s", idText)
 		}
 		count := int32(1)
@@ -745,9 +1088,24 @@ func parseCommandContainerItems(value string) ([]commandContainerItem, error) {
 			}
 			count = parsed
 		}
+		stack, err := item.FromName(idText, count)
+		if err != nil {
+			return nil, fmt.Errorf("items 物品无效：%s", idText)
+		}
+		if rawComponents, ok := snbtField(fields, "components"); ok {
+			applySNBTItemComponents(&stack, rawComponents)
+		}
+		if rawTag, ok := snbtField(fields, "tag"); ok {
+			applySNBTItemLegacyTag(&stack, rawTag)
+		}
+		if rawDamage, ok := snbtField(fields, "damage"); ok {
+			if parsed, parseErr := parseCommandInt32(rawDamage); parseErr == nil && parsed >= 0 {
+				stack.Damage = parsed
+			}
+		}
 		items = append(items, commandContainerItem{
 			Slot: slot,
-			Item: world.ContainerItem{ItemID: itemID, Count: count},
+			Item: containerItemFromStack(stack),
 		})
 	}
 	return items, nil

@@ -7,6 +7,7 @@ package server
 import (
 	"math"
 
+	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
@@ -48,12 +49,34 @@ const (
 	// breezeLongJumpInhaleTicks 对应 LongJump.INHALING_DURATION_TICKS = 10。
 	breezeLongJumpInhaleTicks = 10
 	breezeLongJumpTicks       = 16
+	breezeLongJumpSpeed       = 0.8
+	breezeWindChargeSpread    = 0.05
 )
+
+const (
+	breezePoseStanding    = 0
+	breezePoseLongJumping = 6
+	breezePoseShooting    = 16
+	breezePoseInhaling    = 17
+)
+
+func (s *Server) setBreezePose(ctx *aiContext, pose int32) {
+	m := ctx.m
+	if m == nil || m.BreezePose == pose {
+		return
+	}
+	m.BreezePose = pose
+	ctx.queueEnv(mobEnvironment{
+		dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z,
+		packets: [][]byte{protocol.EncodeEntityMetadataPose(m.ID, protocol.EntityMetadataPoseIndex, pose)},
+	})
+}
 
 func breezeFightTick(ctx *aiContext) {
 	m := ctx.m
 	nearest := ctx.senses.nearest
 	if nearest == nil {
+		ctx.s.setBreezePose(ctx, breezePoseStanding)
 		finishBrainAction(ctx, false, false)
 		return
 	}
@@ -71,7 +94,7 @@ func breezeFightTick(ctx *aiContext) {
 		distance := math.Hypot(dx, dz)
 		moved := false
 		if distance > 1e-3 && ctx.w != nil {
-			step := math.Min(0.8, distance)
+			step := math.Min(breezeLongJumpSpeed, distance)
 			nx, nz := m.X+dx/distance*step, m.Z+dz/distance*step
 			if ctx.s.insideBorder(nx, nz) && ctx.s.tryMoveMob(ctx.w, m, nx, nz) {
 				moved = true
@@ -81,6 +104,7 @@ func breezeFightTick(ctx *aiContext) {
 		m.Yaw = float32(math.Atan2(-dx, dz) * 180 / math.Pi)
 		if m.BreezeJumpTicks == 0 {
 			m.LeapCooldown = 10
+			ctx.s.setBreezePose(ctx, breezePoseStanding)
 		}
 		finishBrainAction(ctx, true, moved)
 		return
@@ -92,6 +116,7 @@ func breezeFightTick(ctx *aiContext) {
 			m.PandaHopGroundY = m.Y
 			m.PandaHopVelocity = mobJumpVelocity
 			m.BreezeJumpTicks = breezeLongJumpTicks
+			ctx.s.setBreezePose(ctx, breezePoseLongJumping)
 		}
 		finishBrainAction(ctx, false, false)
 		return
@@ -120,13 +145,16 @@ func breezeFightTick(ctx *aiContext) {
 		m.Yaw = float32(math.Atan2(-(px-m.X), pz-m.Z) * 180 / math.Pi)
 		if m.ShootCooldown <= 0 {
 			m.ShootCooldown = breezeShootCooldown
+			ctx.s.setBreezePose(ctx, breezePoseShooting)
 			ctx.q.arrows = append(ctx.q.arrows, pendingArrow{
 				mobID: m.ID, dim: m.Dim, player: nearest,
 				x: m.X, y: m.Y + breezeFiringHeight, z: m.Z,
 				targetX: px, targetY: py + 1.0, targetZ: pz, damage: ctx.stats.damage,
-				typeID: ctx.s.breezeWindChargeTypeID, speed: breezeWindChargeSpeed,
+				typeID: ctx.s.breezeWindChargeTypeID, speed: breezeWindChargeSpeed, spread: breezeWindChargeSpread,
 				name: "a wind charge", noDrop: true, windCharge: true,
 			})
+		} else if m.BreezePose == breezePoseShooting {
+			ctx.s.setBreezePose(ctx, breezePoseStanding)
 		}
 		finishBrainAction(ctx, false, false)
 		return
@@ -147,10 +175,14 @@ func breezeFightTick(ctx *aiContext) {
 		if ctx.s.insideBorder(tx, tz) && !ctx.w.Collides(mobBox(tx, m.Y, tz)) {
 			m.WanderX, m.WanderZ = tx, tz
 			m.BreezeJumpCharge = breezeLongJumpInhaleTicks
+			ctx.s.setBreezePose(ctx, breezePoseInhaling)
 			m.Yaw = float32(math.Atan2(-(tx-m.X), tz-m.Z) * 180 / math.Pi)
 			finishBrainAction(ctx, false, false)
 			return
 		}
+	}
+	if m.BreezePose != breezePoseStanding {
+		ctx.s.setBreezePose(ctx, breezePoseStanding)
 	}
 	attempted, moved := false, false
 	if ctx.senses.nearestDistance < 4 {

@@ -195,6 +195,23 @@ func decodeComponentPayload(packet []byte, offset int, id int32) (int, error) {
 			}
 		}
 		return offset, nil
+	case 74: // block_state：map<String, String>
+		count, offset, err := decodeVarIntAt(packet, offset)
+		if err != nil {
+			return offset, err
+		}
+		if count < 0 || count > 128 {
+			return offset, fmt.Errorf("invalid block state property count %d", count)
+		}
+		for i := int32(0); i < count; i++ {
+			if _, offset, err = readStringAt(packet, offset); err != nil {
+				return offset, err
+			}
+			if _, offset, err = readStringAt(packet, offset); err != nil {
+				return offset, err
+			}
+		}
+		return offset, nil
 	case componentBundleContents:
 		// 收纳袋内容（BundleContents 的 list codec）：VarInt 条目数 + 该数量个
 		// 嵌套 ItemStack，与 container 组件的嵌套结构相同。条目上限 64 来自原版
@@ -228,6 +245,12 @@ func decodeComponentPayload(packet []byte, offset int, id int32) (int, error) {
 		return next, err
 	case componentProfile:
 		return decodeResolvableProfile(packet, offset)
+	case 58: // block_entity_data：block_entity_type registry id + 网络 NBT compound
+		_, next, err := decodeVarIntAt(packet, offset)
+		if err != nil {
+			return offset, err
+		}
+		return SkipNBT(packet, next)
 	case componentLodestoneTracker:
 		// LodestoneTracker.STREAM_CODEC：optional(GlobalPos) + bool tracked；
 		// GlobalPos 为维度标识字符串 + 打包方块坐标 long。

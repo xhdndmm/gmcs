@@ -912,6 +912,9 @@ func rawComponentSafe(entry RawComponent) bool {
 	case ComponentProfile:
 		_, ok := ParseProfilePayload(entry.Data)
 		return ok
+	case ComponentBlockState:
+		_, ok := parseBlockStatePropertiesPayload(entry.Data)
+		return ok
 	}
 	return true
 }
