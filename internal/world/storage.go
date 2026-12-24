@@ -211,8 +211,9 @@ const (
 	// v10 追加末地折跃门目标，v14 追加以 nibble 数组保存的天空光/方块光，
 	// v15 追加槽位原始数据组件，v16 追加讲台页码，v17 追加蜂箱蜜蜂，v18 追加装饰罐图案，
 	// v19 追加营火 4 槽烹饪进度/总时长，v20 追加雕纹书架最后交互槽位，
-	// v21 追加试炼刷怪笼/宝库运行时状态，v23 追加玩家头 profile。
-	chunkVersion = 23
+	// v21 追加试炼刷怪笼/宝库运行时状态，v23 追加玩家头 profile，
+	// v24 追加告示牌颜色/发光/蜡封样式。
+	chunkVersion = 24
 	// maxChunkPayload 是解压后区块负载的大小上限（防压缩炸弹）。
 	maxChunkPayload = 1 << 20
 	// maxStoredNameLength 是容器槽位自定义名称的存储长度上限（协议字符串上限）。
@@ -617,6 +618,7 @@ func encodeChunkPayload(chunk *Chunk) []byte {
 		size += 21 + len(entity.TrialSpawnerMobIDs)*5 // 试炼刷怪笼运行时状态（v21）
 		size += 27 + len(entity.VaultRewarded)*16     // 宝库运行时状态（v21）
 		size += len(entity.Command) + 12              // 命令方块字段（v22）
+		size += 12                                    // 告示牌样式（v24）
 		for _, line := range entity.FrontText {
 			size += len(line) + 2
 		}
@@ -837,6 +839,26 @@ func writeBlockEntities(dst []byte, offset int, chunk *Chunk) int {
 					offset += copy(dst[offset:], text)
 				}
 			}
+		}
+		// 告示牌样式（v24）：flags(bit0 hasStyle/bit1 frontGlow/bit2 backGlow/bit3 waxed)
+		// + frontColor + backColor。
+		if chunkVersion >= 24 {
+			flags := uint64(0)
+			if entity.HasSignStyle {
+				flags |= 1
+			}
+			if entity.SignFrontGlowing {
+				flags |= 2
+			}
+			if entity.SignBackGlowing {
+				flags |= 4
+			}
+			if entity.SignWaxed {
+				flags |= 8
+			}
+			offset += binary.PutUvarint(dst[offset:], flags)
+			offset += binary.PutUvarint(dst[offset:], uint64(entity.SignFrontColor))
+			offset += binary.PutUvarint(dst[offset:], uint64(entity.SignBackColor))
 		}
 	}
 	return offset

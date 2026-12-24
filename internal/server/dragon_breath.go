@@ -61,9 +61,11 @@ type dragonBreathCloud struct {
 	damage        float64
 	potionScale   float64
 	spawnParticle string
-	// harmless 用于 /summon 生成的无药水效果区域云：只推进半径/寿命，
-	// 不施加龙息伤害。
+	// harmless 用于 /summon 生成的无龙息伤害区域云：只跳过龙息固定伤害，
+	// 仍可携带自定义药水效果 effects。
 	harmless bool
+	// effects 是 /summon 区域云携带的药水效果（每 reapplyTicks 重应用）。
+	effects []registry.PotionEffect
 }
 
 func (c *dragonBreathCloud) waitValue() int {
@@ -300,49 +302,67 @@ func (s *Server) tickDragonBreath(players []*session) {
 // applyDragonBreathCloud 对云内玩家结算一次龙息伤害。范围取“以云心为球心、
 // 当前半径为半径”的球体（原版用方形碰撞盒，属近似），并随半径扩张而增大。
 func (s *Server) applyDragonBreathCloud(cloud dragonBreathCloud, players []*session) {
-	if cloud.harmless || cloud.radius <= 0 {
+	if cloud.radius <= 0 {
 		return
 	}
-	for _, player := range players {
-		if !player.isJoined() || player.dimensionID() != cloud.dim || player.isDead() {
-			continue
+	if !cloud.harmless {
+		for _, player := range players {
+			if !player.isJoined() || player.dimensionID() != cloud.dim || player.isDead() {
+				continue
+			}
+			px, py, pz, _, _ := player.playerPosition()
+			dx, dy, dz := px-cloud.x, py-cloud.y, pz-cloud.z
+			if math.Sqrt(dx*dx+dy*dy+dz*dz) > cloud.radius {
+				continue
+			}
+			position := [3]float64{cloud.x, cloud.y, cloud.z}
+			s.damagePlayer(player, float32(cloud.damageValue()), "dragon breath", cloud.ownerID, s.magicDamageTypeID, &position)
 		}
-		px, py, pz, _, _ := player.playerPosition()
-		dx, dy, dz := px-cloud.x, py-cloud.y, pz-cloud.z
-		if math.Sqrt(dx*dx+dy*dy+dz*dz) > cloud.radius {
-			continue
+		// AreaEffectCloud 的 HARMING 药水内容同样作用于非玩家实体：每 20 tick
+		// 对云内 LivingEntity 施加 Instant Damage（6 点；亡灵按原版反转规则治疗）。
+		var envs []mobEnvironment
+		s.entityMu.Lock()
+		for _, m := range s.mobs {
+			if m == nil || m.Dead || m.Dim != cloud.dim {
+				continue
+			}
+			dx, dy, dz := m.X-cloud.x, m.Y+mobEyeHeight/2-cloud.y, m.Z-cloud.z
+			if math.Sqrt(dx*dx+dy*dy+dz*dz) > cloud.radius {
+				continue
+			}
+			env := mobEnvironment{dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z}
+			s.applyPotionEffectsToMobLocked(m, []registry.PotionEffect{{
+				ID: registry.MobEffectInstantDamage, Duration: 1, Amplifier: 0,
+			}}, &env)
+			if len(env.packets) > 0 || env.drop {
+				envs = append(envs, env)
+			}
 		}
-		position := [3]float64{cloud.x, cloud.y, cloud.z}
-		s.damagePlayer(player, float32(cloud.damageValue()), "dragon breath", cloud.ownerID, s.magicDamageTypeID, &position)
+		s.entityMu.Unlock()
+		for _, env := range envs {
+			for _, packet := range env.packets {
+				s.broadcastToNearby(env.dim, packet, env.x, env.z, players)
+			}
+			if env.drop {
+				s.dropMobLoot(env.kind, env.dim, env.lootX, env.lootY, env.lootZ, 0, env.baby, false)
+			}
+		}
 	}
-	// AreaEffectCloud 的 HARMING 药水内容同样作用于非玩家实体：每 20 tick
-	// 对云内 LivingEntity 施加 Instant Damage（6 点；亡灵按原版反转规则治疗）。
-	var envs []mobEnvironment
-	s.entityMu.Lock()
-	for _, m := range s.mobs {
-		if m == nil || m.Dead || m.Dim != cloud.dim {
-			continue
+	if len(cloud.effects) > 0 {
+		for _, player := range players {
+			if !player.isJoined() || player.dimensionID() != cloud.dim || player.isDead() {
+				continue
+			}
+			px, py, pz, _, _ := player.playerPosition()
+			dx, dy, dz := px-cloud.x, py-cloud.y, pz-cloud.z
+			if math.Sqrt(dx*dx+dy*dy+dz*dz) > cloud.radius {
+				continue
+			}
+			for _, packet := range s.applyPotionEffects(player, cloud.effects) {
+				player.tryWrite(packet)
+			}
 		}
-		dx, dy, dz := m.X-cloud.x, m.Y+mobEyeHeight/2-cloud.y, m.Z-cloud.z
-		if math.Sqrt(dx*dx+dy*dy+dz*dz) > cloud.radius {
-			continue
-		}
-		env := mobEnvironment{dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z}
-		s.applyPotionEffectsToMobLocked(m, []registry.PotionEffect{{
-			ID: registry.MobEffectInstantDamage, Duration: 1, Amplifier: 0,
-		}}, &env)
-		if len(env.packets) > 0 || env.drop {
-			envs = append(envs, env)
-		}
-	}
-	s.entityMu.Unlock()
-	for _, env := range envs {
-		for _, packet := range env.packets {
-			s.broadcastToNearby(env.dim, packet, env.x, env.z, players)
-		}
-		if env.drop {
-			s.dropMobLoot(env.kind, env.dim, env.lootX, env.lootY, env.lootZ, 0, env.baby, false)
-		}
+		s.applyPotionMobAoeWithScale(cloud.dim, cloud.x, cloud.y, cloud.z, cloud.radius, cloud.effects, players, false)
 	}
 }
 

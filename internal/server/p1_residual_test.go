@@ -5,6 +5,7 @@
 package server
 
 import (
+	"math"
 	"testing"
 
 	"gmcs/internal/config"
@@ -204,6 +205,37 @@ func containsAll(value string, parts ...string) bool {
 		}
 	}
 	return true
+}
+
+// TestP1ExplosionDropProbabilityAndVelocityBoundary 验证 power=0 不产生方块
+// 掉落、power=1 必掉且掉落物速度/拾取延迟在既有范围内。
+func TestP1ExplosionDropProbabilityAndVelocityBoundary(t *testing.T) {
+	instance := newP1TestServer(t)
+	w := instance.testWorld()
+	const bx, by, bz = 8, 30, 8
+	w.SetBlock(bx, by, bz, world.StoneBlock)
+	instance.explode(world.DimensionOverworld, float64(bx)+0.5, float64(by)+0.5, float64(bz)+0.5, 1, 0, "TNT", false)
+	instance.entityMu.Lock()
+	if len(instance.items) != 0 {
+		instance.entityMu.Unlock()
+		t.Fatalf("power=0 dropped %d items, want 0", len(instance.items))
+	}
+	instance.entityMu.Unlock()
+	w.SetBlock(bx, by, bz, world.StoneBlock)
+	instance.explode(world.DimensionOverworld, float64(bx)+0.5, float64(by)+0.5, float64(bz)+0.5, 1, 1, "TNT", false)
+	instance.entityMu.Lock()
+	defer instance.entityMu.Unlock()
+	if len(instance.items) == 0 {
+		t.Fatal("power=1 dropped no block item")
+	}
+	for _, drop := range instance.items {
+		if drop.PickupDelayTicks != itemPickupDelayMining {
+			t.Fatalf("explosion drop pickup delay = %d, want %d", drop.PickupDelayTicks, itemPickupDelayMining)
+		}
+		if drop.VelY != 0.2 || math.Abs(drop.VelX) > 0.1000001 || math.Abs(drop.VelZ) > 0.1000001 {
+			t.Fatalf("explosion drop velocity = (%v,%v,%v)", drop.VelX, drop.VelY, drop.VelZ)
+		}
+	}
 }
 
 func TestP1BlockEntityDataComponentAppliedOnPlacement(t *testing.T) {

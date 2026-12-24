@@ -456,6 +456,29 @@ func decodeBlockEntities(payload []byte, offset int, chunk *Chunk, version uint1
 				entity.ProfileProperties[index] = BlockEntityProfileProperty{Name: texts[0], Value: texts[1], Signature: texts[2]}
 			}
 		}
+		if version >= 24 {
+			flags, size := binary.Uvarint(payload[offset:])
+			if size <= 0 {
+				return 0, fmt.Errorf("告示牌样式标志无效")
+			}
+			offset += size
+			frontColor, size := binary.Uvarint(payload[offset:])
+			if size <= 0 || frontColor > 15 {
+				return 0, fmt.Errorf("告示牌正面颜色无效")
+			}
+			offset += size
+			backColor, size := binary.Uvarint(payload[offset:])
+			if size <= 0 || backColor > 15 {
+				return 0, fmt.Errorf("告示牌背面颜色无效")
+			}
+			offset += size
+			entity.HasSignStyle = flags&1 != 0
+			entity.SignFrontGlowing = flags&2 != 0
+			entity.SignBackGlowing = flags&4 != 0
+			entity.SignWaxed = flags&8 != 0
+			entity.SignFrontColor = uint8(frontColor)
+			entity.SignBackColor = uint8(backColor)
+		}
 		if chunk.blockEntities == nil {
 			chunk.blockEntities = make(map[int]BlockEntity)
 		}

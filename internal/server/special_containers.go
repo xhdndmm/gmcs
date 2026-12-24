@@ -1305,12 +1305,64 @@ func newSignState() *signState {
 }
 
 func (t *signEditTable) get(key signEditKey) signState {
+	if state, ok := t.getExisting(key); ok {
+		return state
+	}
+	return *newSignState()
+}
+
+// getExisting 返回表中已有的告示牌状态；不存在时 ok=false，不创建零项。
+func (t *signEditTable) getExisting(key signEditKey) (signState, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if state := t.signs[key]; state != nil {
-		return *state
+		return *state, true
 	}
-	return *newSignState()
+	return signState{}, false
+}
+
+// signStateFromBlockEntity 从持久化方块实体恢复告示牌样式；未保存样式时用默认值。
+func signStateFromBlockEntity(entity world.BlockEntity) signState {
+	state := *newSignState()
+	if entity.HasSignStyle {
+		state.front = signTextMeta{color: entity.SignFrontColor, glowing: entity.SignFrontGlowing}
+		state.back = signTextMeta{color: entity.SignBackColor, glowing: entity.SignBackGlowing}
+		state.waxed = entity.SignWaxed
+	}
+	return state
+}
+
+// applySignStateToBlockEntity 把运行时样式写回方块实体字段，供区块存档/联合包。
+func applySignStateToBlockEntity(entity *world.BlockEntity, state signState) {
+	if entity == nil {
+		return
+	}
+	entity.HasSignStyle = true
+	entity.SignFrontColor = state.front.color
+	entity.SignFrontGlowing = state.front.glowing
+	entity.SignBackColor = state.back.color
+	entity.SignBackGlowing = state.back.glowing
+	entity.SignWaxed = state.waxed
+}
+
+// seedSignState 在运行时表尚无该项时从方块实体样式表初始化，保证重启/卸载
+// 区块后的染料、发光墨囊、蜡封与 /data 查询仍保持原样式。
+func (s *Server) seedSignState(w *world.World, dim world.Dimension, pos [3]int) {
+	table := signEditTableFor(s)
+	key := signEditKey{dim: dim, pos: pos}
+	if _, ok := table.getExisting(key); ok {
+		return
+	}
+	entity, err := w.BlockEntityAt(pos[0], pos[1], pos[2])
+	if err != nil || !entity.HasSignStyle {
+		return
+	}
+	state := signStateFromBlockEntity(entity)
+	table.mutate(key, func(stored *signState) {
+		stored.front = state.front
+		stored.back = state.back
+		stored.waxed = state.waxed
+	})
 }
 
 func (t *signEditTable) mutate(key signEditKey, fn func(*signState)) {
@@ -1615,6 +1667,7 @@ func (s *Server) tryUseSign(player *session, w *world.World, dim world.Dimension
 	if player.sneaking && !held.IsEmpty() {
 		return false
 	}
+	s.seedSignState(w, dim, pos)
 	table := signEditTableFor(s)
 	key := signEditKey{dim: dim, pos: pos}
 	state := table.get(key)
@@ -1653,6 +1706,7 @@ func (s *Server) tryUseSign(player *session, w *world.World, dim world.Dimension
 // 返回 false 表示这次点击没有产生样式变化（调用方继续打开编辑器）。
 func (s *Server) applySignApplicator(player *session, w *world.World, dim world.Dimension, pos [3]int,
 	blockName string, blockState uint16, kind string, color uint8) bool {
+	s.seedSignState(w, dim, pos)
 	table := signEditTableFor(s)
 	key := signEditKey{dim: dim, pos: pos}
 	state := table.get(key)
@@ -1675,6 +1729,8 @@ func (s *Server) applySignApplicator(player *session, w *world.World, dim world.
 		}
 		state.waxed = true
 		table.mutate(key, func(stored *signState) { stored.waxed = true })
+		applySignStateToBlockEntity(&entity, state)
+		_ = w.SetBlockEntity(pos[0], pos[1], pos[2], entity)
 		// 原版 HoneycombItem.tryApplyToSign：setWaxed(true) + LevelEvent 3003。
 		s.markSignUpdated(dim, pos, blockState, blockName, entity, state)
 		s.broadcastWorldEvent(dim, pos, 3003, 0)
@@ -1696,6 +1752,8 @@ func (s *Server) applySignApplicator(player *session, w *world.World, dim world.
 				stored.back.color = color
 			}
 		})
+		applySignStateToBlockEntity(&entity, state)
+		_ = w.SetBlockEntity(pos[0], pos[1], pos[2], entity)
 		s.markSignUpdated(dim, pos, blockState, blockName, entity, state)
 		s.playSignSound(dim, pos, "minecraft:item.dye.use")
 		s.consumeHeldItem(player)
@@ -1716,6 +1774,8 @@ func (s *Server) applySignApplicator(player *session, w *world.World, dim world.
 				stored.back.glowing = true
 			}
 		})
+		applySignStateToBlockEntity(&entity, state)
+		_ = w.SetBlockEntity(pos[0], pos[1], pos[2], entity)
 		s.markSignUpdated(dim, pos, blockState, blockName, entity, state)
 		s.playSignSound(dim, pos, "minecraft:item.glow_ink_sac.use")
 		s.consumeHeldItem(player)
@@ -1778,6 +1838,7 @@ func (s *Server) handleSignUpdate(player *session, update protocol.SignUpdate) {
 	if !ok || !registry.IsSignName(blockName) {
 		return
 	}
+	s.seedSignState(w, dim, pos)
 	table := signEditTableFor(s)
 	key := signEditKey{dim: dim, pos: pos}
 	state := table.get(key)
@@ -1815,6 +1876,7 @@ func (s *Server) handleSignUpdate(player *session, update protocol.SignUpdate) {
 	} else {
 		entity.BackText = lines
 	}
+	applySignStateToBlockEntity(&entity, table.get(key))
 	if err := w.SetBlockEntity(pos[0], pos[1], pos[2], entity); err != nil {
 		return
 	}

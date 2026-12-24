@@ -47,15 +47,16 @@ func (s *Server) entityFilePath(dim world.Dimension) string {
 }
 
 type entityFile struct {
-	Mobs      []mobRecord          `json:"mobs"`
-	Items     []itemRecord         `json:"items,omitempty"`
-	Arrows    []arrowRecord        `json:"arrows,omitempty"`
-	XPOrbs    []xpOrbRecord        `json:"xp_orbs,omitempty"`
-	Vehicles  []vehicleRecord      `json:"vehicles,omitempty"`
-	Falling   []fallingBlockRecord `json:"falling_blocks,omitempty"`
-	Paintings []paintingRecord     `json:"paintings,omitempty"`
-	Frames    []frameRecord        `json:"item_frames,omitempty"`
-	Displays  []displayRecord      `json:"displays,omitempty"`
+	Mobs      []mobRecord             `json:"mobs"`
+	Items     []itemRecord            `json:"items,omitempty"`
+	Arrows    []arrowRecord           `json:"arrows,omitempty"`
+	XPOrbs    []xpOrbRecord           `json:"xp_orbs,omitempty"`
+	Vehicles  []vehicleRecord         `json:"vehicles,omitempty"`
+	Falling   []fallingBlockRecord    `json:"falling_blocks,omitempty"`
+	Paintings []paintingRecord        `json:"paintings,omitempty"`
+	Frames    []frameRecord           `json:"item_frames,omitempty"`
+	Displays  []displayRecord         `json:"displays,omitempty"`
+	AEClouds  []areaEffectCloudRecord `json:"area_effect_clouds,omitempty"`
 }
 
 // fallingBlockRecord 是一条持久化的下落实体。
@@ -91,6 +92,28 @@ type vehicleRecord struct {
 	PushX    float64      `json:"push_x,omitempty"`
 	PushZ    float64      `json:"push_z,omitempty"`
 	Storage  []playerItem `json:"storage,omitempty"`
+}
+
+// areaEffectCloudRecord 是一条持久化的独立区域云（/summon area_effect_cloud）。
+type areaEffectCloudRecord struct {
+	UUID          string         `json:"uuid"`
+	X             float64        `json:"x"`
+	Y             float64        `json:"y"`
+	Z             float64        `json:"z"`
+	Radius        float64        `json:"radius"`
+	Age           int            `json:"age,omitempty"`
+	Remaining     int            `json:"remaining"`
+	OwnerID       int32          `json:"owner_id,omitempty"`
+	Configured    bool           `json:"configured,omitempty"`
+	MaxRadius     float64        `json:"max_radius,omitempty"`
+	RadiusPerTick float64        `json:"radius_per_tick,omitempty"`
+	WaitTicks     int            `json:"wait_ticks,omitempty"`
+	ReapplyTicks  int            `json:"reapply_ticks,omitempty"`
+	Damage        float64        `json:"damage,omitempty"`
+	PotionScale   float64        `json:"potion_scale,omitempty"`
+	SpawnParticle string         `json:"spawn_particle,omitempty"`
+	Harmless      bool           `json:"harmless,omitempty"`
+	Effects       []effectRecord `json:"effects,omitempty"`
 }
 
 // paintingRecord 是一条持久化的画实体。X/Y/Z 是锚点方块中心，
@@ -907,6 +930,7 @@ func (s *Server) saveEntities() error {
 		paintings []paintingRecord
 		frames    []frameRecord
 		displays  []displayRecord
+		aeClouds  []areaEffectCloudRecord
 	}
 	files := make(map[world.Dimension]*dimFile, 3)
 	get := func(dim world.Dimension) *dimFile {
@@ -1203,6 +1227,26 @@ func (s *Server) saveEntities() error {
 		file := get(d.Dim)
 		file.displays = append(file.displays, record)
 	}
+	for _, cloud := range s.areaEffectClouds {
+		if cloud == nil {
+			continue
+		}
+		record := areaEffectCloudRecord{
+			UUID: hex.EncodeToString(cloud.UUID[:]), X: cloud.x, Y: cloud.y, Z: cloud.z,
+			Radius: cloud.radius, Age: cloud.age, Remaining: cloud.remaining,
+			OwnerID: cloud.ownerID, Configured: cloud.configured, MaxRadius: cloud.maxRadius,
+			RadiusPerTick: cloud.radiusPerTick, WaitTicks: cloud.waitTicks,
+			ReapplyTicks: cloud.reapplyTicks, Damage: cloud.damage, PotionScale: cloud.potionScale,
+			SpawnParticle: cloud.spawnParticle, Harmless: cloud.harmless,
+		}
+		for _, effect := range cloud.effects {
+			record.Effects = append(record.Effects, effectRecord{
+				ID: effect.ID, Duration: effect.Duration, Amplifier: effect.Amplifier,
+			})
+		}
+		file := get(cloud.dim)
+		file.aeClouds = append(file.aeClouds, record)
+	}
 	for _, p := range s.paintings {
 		if p == nil {
 			continue
@@ -1222,7 +1266,7 @@ func (s *Server) saveEntities() error {
 
 	var firstErr error
 	for _, file := range files {
-		content, err := json.MarshalIndent(entityFile{Mobs: file.mobs, Items: file.items, Arrows: file.arrows, XPOrbs: file.xpOrbs, Vehicles: file.vehicles, Falling: file.falling, Paintings: file.paintings, Frames: file.frames, Displays: file.displays}, "", "  ")
+		content, err := json.MarshalIndent(entityFile{Mobs: file.mobs, Items: file.items, Arrows: file.arrows, XPOrbs: file.xpOrbs, Vehicles: file.vehicles, Falling: file.falling, Paintings: file.paintings, Frames: file.frames, Displays: file.displays, AEClouds: file.aeClouds}, "", "  ")
 		if err != nil {
 			if firstErr == nil {
 				firstErr = err
@@ -1269,6 +1313,7 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 	restoredPaintings := 0
 	restoredFrames := 0
 	restoredDisplays := 0
+	restoredAEClouds := 0
 	s.entityMu.Lock()
 	for _, record := range file.Mobs {
 		kind, ok := kindByName[record.Type]
@@ -1791,6 +1836,41 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		s.vehicles[v.ID] = v
 		restoredVehicles++
 	}
+	for _, record := range file.AEClouds {
+		if !validStoredPosition(record.X, record.Y, record.Z) || record.Radius < 0 ||
+			!finiteFloat(record.Radius) || !finiteFloat(record.RadiusPerTick) {
+			continue
+		}
+		cloud := &dragonBreathCloud{
+			UUID: newEntityUUID(), dim: dim, x: record.X, y: record.Y, z: record.Z,
+			radius: record.Radius, age: max(record.Age, 0), remaining: max(record.Remaining, 1),
+			ownerID: record.OwnerID, configured: record.Configured,
+			maxRadius: record.MaxRadius, radiusPerTick: record.RadiusPerTick,
+			waitTicks: max(record.WaitTicks, 0), reapplyTicks: max(record.ReapplyTicks, 1),
+			damage: record.Damage, potionScale: record.PotionScale,
+			spawnParticle: record.SpawnParticle, harmless: record.Harmless,
+		}
+		if cloud.spawnParticle == "" {
+			cloud.spawnParticle = "minecraft:dragon_breath"
+		}
+		if uuid, uuidErr := parseMobUUID(record.UUID); uuidErr == nil {
+			cloud.UUID = uuid
+		}
+		for _, effect := range record.Effects {
+			if effect.ID < 0 || effect.ID >= mobEffectCount {
+				continue
+			}
+			cloud.effects = append(cloud.effects, registry.PotionEffect{
+				ID: effect.ID, Duration: effect.Duration, Amplifier: effect.Amplifier,
+			})
+		}
+		cloud.ID = s.entityIDs.Add(1)
+		if s.areaEffectClouds == nil {
+			s.areaEffectClouds = make([]*dragonBreathCloud, 0, 4)
+		}
+		s.areaEffectClouds = append(s.areaEffectClouds, cloud)
+		restoredAEClouds++
+	}
 	for _, record := range file.Paintings {
 		if s.paintingTypeID == 0 || !validStoredPosition(record.X, record.Y, record.Z) {
 			continue
@@ -2067,6 +2147,9 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 	}
 	if restoredPaintings > 0 {
 		slog.Info("restored paintings from disk", "dimension", dim, "count", restoredPaintings)
+	}
+	if restoredAEClouds > 0 {
+		slog.Info("restored area effect clouds from disk", "dimension", dim, "count", restoredAEClouds)
 	}
 	if restoredFrames > 0 {
 		slog.Info("restored item frames from disk", "dimension", dim, "count", restoredFrames)

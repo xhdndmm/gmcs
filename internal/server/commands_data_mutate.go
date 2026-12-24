@@ -193,6 +193,9 @@ func (s *Server) handleDataBlockMutation(player *session, source commandSource, 
 	isSign := registry.IsSignName(blockName)
 	signKey := signEditKey{dim: source.dim, pos: [3]int{x, y, z}}
 	table := signEditTableFor(s)
+	if isSign {
+		s.seedSignState(w, source.dim, signKey.pos)
+	}
 
 	switch action {
 	case "merge":
@@ -294,6 +297,9 @@ func (s *Server) handleDataBlockMutation(player *session, source commandSource, 
 		player.tryWrite(protocol.EncodeSystemChat("已修改方块实体数据。"))
 	}
 applied:
+	if isSign {
+		applySignStateToBlockEntity(&entity, table.get(signKey))
+	}
 	if err := w.SetBlockEntity(x, y, z, entity); err != nil {
 		player.tryWrite(protocol.EncodeSystemChat("写入方块实体失败：" + err.Error()))
 	}
@@ -2014,6 +2020,9 @@ func (s *Server) setCommandEntityFieldAt(entity commandEntity, key, value, actio
 			}
 		}
 	}
+	if entity.kind == commandEntityPainting && (normalizedKey == "variant" || normalizedKey == "facing") {
+		return s.setPaintingCommandField(entity, normalizedKey, value, action)
+	}
 	if entity.kind == commandEntityDisplay {
 		switch normalizedKey {
 		case "teleport_duration", "interpolation_duration", "start_interpolation",
@@ -2178,6 +2187,76 @@ func (s *Server) setCommandEntityFieldAt(entity commandEntity, key, value, actio
 	}
 	// 未知顶层字段按原版自定义实体 NBT 处理。
 	return s.setCommandEntityNestedPathCustom(entity, key, value, action, insertIndex)
+}
+
+// setPaintingCommandField 处理 /data modify entity painting Variant/Facing。
+func (s *Server) setPaintingCommandField(entity commandEntity, key, value, action string) error {
+	if action != "set" {
+		return fmt.Errorf("painting %s 只支持 set 操作", key)
+	}
+	s.entityMu.Lock()
+	p := s.paintings[entity.id]
+	if p == nil || p != entity.painting {
+		s.entityMu.Unlock()
+		return fmt.Errorf("实体已不存在")
+	}
+	switch key {
+	case "variant":
+		name := qualifyEntityName(strings.Trim(strings.TrimSpace(value), `"'`))
+		variant, ok := registry.SyncEntryID("minecraft:painting_variant", name)
+		if !ok {
+			s.entityMu.Unlock()
+			return fmt.Errorf("Variant 无效：%s", name)
+		}
+		if _, _, ok := paintingVariantDimensions(variant); !ok {
+			s.entityMu.Unlock()
+			return fmt.Errorf("Variant 尺寸不可用：%s", name)
+		}
+		if w := s.worldFor(p.Dim); w != nil {
+			probe := *p
+			probe.Variant = variant
+			if !paintingSpaceValid(w, &probe, true) {
+				s.entityMu.Unlock()
+				return fmt.Errorf("该位置没有足够空间或墙面支撑")
+			}
+		}
+		p.Variant = variant
+	case "facing":
+		direction := p.Direction
+		raw := strings.Trim(strings.TrimSpace(value), `"'`)
+		if parsed, err := strconv.Atoi(strings.TrimRight(raw, "bBsSlL")); err == nil {
+			if parsed < 2 || parsed > 5 {
+				s.entityMu.Unlock()
+				return fmt.Errorf("Facing 无效（painting 仅支持 2–5）")
+			}
+			direction = byte(parsed)
+		} else {
+			switch strings.ToLower(raw) {
+			case "north":
+				direction = 2
+			case "south":
+				direction = 3
+			case "west":
+				direction = 4
+			case "east":
+				direction = 5
+			default:
+				s.entityMu.Unlock()
+				return fmt.Errorf("Facing 无效：%s", raw)
+			}
+		}
+		if w := s.worldFor(p.Dim); w != nil {
+			probe := *p
+			probe.Direction = direction
+			if !paintingSpaceValid(w, &probe, true) {
+				s.entityMu.Unlock()
+				return fmt.Errorf("该位置没有足够空间或墙面支撑")
+			}
+		}
+		p.Direction = direction
+	}
+	s.entityMu.Unlock()
+	return nil
 }
 
 func (s *Server) setMannequinCommandField(entity commandEntity, key, value, action string) error {

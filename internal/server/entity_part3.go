@@ -579,7 +579,7 @@ func (s *Server) moveFlyingMobTowardWorld(w *world.World, m *mob, x, y, z, speed
 		limits := world.DefaultPath3DLimits()
 		limits.MaxNodes = 256
 		limits.MaxRange = 20
-		if path := s.planMobPath3D(m, grid, from, goal, limits); len(path) > 0 {
+		if path := s.planMobPath3DWithCosts(m, grid, s.mobPath3DCostForMode(w, m, mobPathModeFlying), from, goal, limits); len(path) > 0 {
 			m.Path = path
 			m.PathStep = 0
 			m.Path3D = true

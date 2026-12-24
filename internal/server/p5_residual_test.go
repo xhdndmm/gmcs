@@ -6,6 +6,7 @@ package server
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -518,6 +519,172 @@ func TestP5SummonItemFrameAndEndCrystalNBT(t *testing.T) {
 	instance.entityMu.Unlock()
 	if crystals != 1 {
 		t.Fatalf("summon end_crystal count = %d output=%q", crystals, sessionOutputText(t, buffer.Bytes()))
+	}
+}
+
+func TestP5AreaEffectCloudEffectsAndPersistence(t *testing.T) {
+	instance, player, buffer := newExecuteTestServer(t)
+	player.uuid = [16]byte{0xAE, 0xC1}
+	player.setPlayerPosition(4, 70, 4, 0, 0)
+	player.markJoined()
+	instance.players[player.uuid] = player
+	px, py, pz, _, _ := player.playerPosition()
+	instance.handleCommand(player, fmt.Sprintf(`/summon minecraft:area_effect_cloud %.1f %.1f %.1f {Radius:4,Duration:200,WaitTime:0,ReapplicationDelay:5,effects:[{id:"minecraft:speed",amplifier:1,duration:100}]}`, px, py, pz))
+	instance.entityMu.Lock()
+	if len(instance.areaEffectClouds) != 1 {
+		instance.entityMu.Unlock()
+		t.Fatalf("area effect cloud not spawned output=%q", sessionOutputText(t, buffer.Bytes()))
+	}
+	cloud := instance.areaEffectClouds[0]
+	instance.entityMu.Unlock()
+	if len(cloud.effects) != 1 || cloud.effects[0].ID != registry.MobEffectSpeed || cloud.effects[0].Amplifier != 1 {
+		t.Fatalf("cloud effects = %+v", cloud.effects)
+	}
+	healthBefore, _, _ := player.healthStatus()
+	for i := 0; i < 5; i++ {
+		instance.tickDragonBreath([]*session{player})
+	}
+	if got := player.effectLevel(registry.MobEffectSpeed); got != 2 {
+		t.Fatalf("cloud speed level = %d, want 2 (amplifier 1)", got)
+	}
+	if health, _, _ := player.healthStatus(); health != healthBefore {
+		t.Fatalf("summoned AEC should not deal dragon breath damage: %v -> %v", healthBefore, health)
+	}
+
+	dir := t.TempDir()
+	cfg := config.Default()
+	cfg.WorldDir = dir
+	cfg.SpawnMonsters = false
+	first, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cloudCopy := *cloud
+	cloudCopy.UUID = newEntityUUID()
+	cloudCopy.ID = 50
+	cloudCopy.dim = world.DimensionOverworld
+	first.entityMu.Lock()
+	first.areaEffectClouds = []*dragonBreathCloud{&cloudCopy}
+	first.entityMu.Unlock()
+	if err := first.saveEntities(); err != nil {
+		t.Fatal(err)
+	}
+	secondCfg := cfg
+	secondCfg.WorldDir = dir
+	second, err := newServer(secondCfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second.entityMu.Lock()
+	var restored *dragonBreathCloud
+	if len(second.areaEffectClouds) == 1 {
+		restored = second.areaEffectClouds[0]
+	}
+	second.entityMu.Unlock()
+	if restored == nil || restored.radius != cloudCopy.radius || restored.remaining != cloudCopy.remaining ||
+		len(restored.effects) != 1 || restored.effects[0].ID != registry.MobEffectSpeed || restored.effects[0].Amplifier != 1 {
+		t.Fatalf("restored area effect cloud = %+v", restored)
+	}
+	_ = first.closeWorlds()
+	_ = second.closeWorlds()
+}
+
+func TestP5SignStylePersistsToBlockEntityAndChunk(t *testing.T) {
+	instance, player, buffer := newExecuteTestServer(t)
+	w := instance.testWorld()
+	const bx, by, bz = 8, 64, 8
+	signTypeID, ok := registry.StaticEntryID("minecraft:block_entity_type", "minecraft:sign")
+	if !ok {
+		t.Fatal("sign type missing")
+	}
+	w.SetBlock(bx, by, bz, registry.BlockStateIDs["minecraft:oak_sign"])
+	if err := w.SetBlockEntity(bx, by, bz, world.BlockEntity{TypeID: signTypeID, FrontText: [4]string{"hi", "", "", ""}}); err != nil {
+		t.Fatal(err)
+	}
+	instance.handleCommand(player, `/data modify block 8 64 8 front_text.color set red`)
+	instance.handleCommand(player, `/data modify block 8 64 8 front_text.glowing set 1b`)
+	instance.handleCommand(player, `/data modify block 8 64 8 back_text set {messages:["back"],color:"blue",has_glowing_text:1b}`)
+	entity, err := w.BlockEntityAt(bx, by, bz)
+	if err != nil || !entity.HasSignStyle || entity.SignFrontColor != 14 || !entity.SignFrontGlowing || entity.SignBackColor != 11 || !entity.SignBackGlowing {
+		t.Fatalf("sign style block entity = %+v err=%v output=%q", entity, err, sessionOutputText(t, buffer.Bytes()))
+	}
+	// 模拟重启：清除运行时表，/data get 应从方块实体样式恢复。
+	dropSignEditTable(instance)
+	buffer.Reset()
+	instance.handleCommand(player, `/data get block 8 64 8 front_text.color`)
+	if out := sessionOutputText(t, buffer.Bytes()); !strings.Contains(out, "red") {
+		t.Fatalf("sign color after table reset = %q", out)
+	}
+	// 区块存储往返保留样式字段。
+	dir := t.TempDir()
+	gameWorld, err := world.Open(dir, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !gameWorld.SetBlock(bx, by, bz, registry.BlockStateIDs["minecraft:oak_sign"]) {
+		t.Fatal("set sign block")
+	}
+	if err := gameWorld.SetBlockEntity(bx, by, bz, entity); err != nil {
+		t.Fatal(err)
+	}
+	if err := gameWorld.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gameWorld.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := world.Open(dir, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	restored, err := reopened.BlockEntityAt(bx, by, bz)
+	if err != nil || !restored.HasSignStyle || restored.SignFrontColor != 14 || !restored.SignFrontGlowing || restored.SignBackColor != 11 || !restored.SignBackGlowing {
+		t.Fatalf("restored sign block entity = %+v err=%v", restored, err)
+	}
+}
+
+func TestP5PaintingCommandSelectorAndPassengers(t *testing.T) {
+	instance, player, buffer := newExecuteTestServer(t)
+	w := instance.testWorld()
+	w.SetBlock(7, 64, 8, world.StoneBlock)
+	w.SetBlock(8, 64, 8, world.AirBlock)
+	instance.handleCommand(player, `/summon minecraft:painting 8 64 8 {Variant:"minecraft:kebab",Facing:5b}`)
+	buffer.Reset()
+	instance.handleCommand(player, `/data get entity @e[type=painting,limit=1] Variant`)
+	if out := sessionOutputText(t, buffer.Bytes()); !strings.Contains(out, "kebab") {
+		t.Fatalf("painting variant data = %q", out)
+	}
+	instance.handleCommand(player, `/data modify entity @e[type=painting,limit=1] Passengers set [{id:"minecraft:zombie"}]`)
+	instance.entityMu.Lock()
+	var painting *paintingEntity
+	for _, p := range instance.paintings {
+		painting = p
+	}
+	attached := 0
+	if painting != nil {
+		attached = len(instance.entityPassengers[painting.ID])
+	}
+	instance.entityMu.Unlock()
+	if painting == nil || attached != 1 {
+		t.Fatalf("painting passengers = %d painting=%+v output=%q", attached, painting, sessionOutputText(t, buffer.Bytes()))
+	}
+	// 子生物位置随父画 tick 同步。
+	instance.tickMobs(nil)
+	instance.entityMu.Lock()
+	child := instance.entityPassengers[painting.ID][0]
+	cx, _, cz := paintingCenter(painting)
+	childX, childZ := child.X, child.Z
+	instance.entityMu.Unlock()
+	if childX != cx || childZ != cz {
+		t.Fatalf("passenger pos = (%v,%v), painting center = (%v,%v)", childX, childZ, cx, cz)
+	}
+	instance.handleCommand(player, `/kill @e[type=painting]`)
+	instance.entityMu.Lock()
+	remaining := len(instance.paintings)
+	instance.entityMu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("painting kill remaining = %d", remaining)
 	}
 }
 

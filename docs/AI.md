@@ -197,6 +197,16 @@
   氧气、水面换气与耗尽溺水；Vindicator 支持 Johnny 命名攻击非灾厄生物。
 - f79/f80 测试通过；仍保留海豚引路、幻术师法术与 4.1/4.3 收尾残余。
 
+## 2026-12-24 AI 矩阵核对与三维寻路代价全模式接入
+
+- 核对特殊 AI 矩阵：女巫迅捷自饮在 `mob_ai.go` 已实现（矩阵旧文案已更新）；
+  掠夺者与劫掠兽新增弩装填/冲撞条目；监守者/旋风人/唤魔者/凋灵/末影龙
+  等条目与现有定向测试一致。
+- 水生、飞行、Allay 三维寻路改走 `planMobPath3DWithCosts` +
+  `mobPath3DCostForMode`，地面模式带地形+门代价，其余模式接入地形代价
+  回调；新增 `TestP3MobPath3DCostModesIntegrated`。
+- `ai_trace.golden` 保持上一批基线（未变化）。
+
 ## 2026-12-24 弩手/劫掠兽与 3D 寻路代价接入
 
 - 掠夺者：新增 25 tick 弩装填状态 `PillagerCharge`，装填完成后发射并进入
@@ -378,17 +388,20 @@ attacker > retained > nearest，zombie/skeleton/spider/creeper/neutral 等统一
 
 仍缺：完整门/活板门交互（村民木门之外）、部分直线飞行生物（如恼鬼按
 原版穿墙、其它小型飞行生物）的完整碰撞盒、路径优先级与真实客户端验证。
+三维地面寻路已接入地形 malus/门代价；水生/飞行/Allay 路径已接入同接口
+地形回调（当前可通行节点通常为 0），尚无各自专属代价模型。
 
 ## 特殊 AI 矩阵
 
 | 生物 | 当前实现 | 测试 |
 | --- | --- | --- |
 | 苦力怕 | 6 格内躲猫/豹猫，已点燃时不取消引信 | `TestAICreeperFleesNearbyFelineInsteadOfChasingPlayer`、`TestAICreeperKeepsFuseWithNearbyFeline` |
-| 女巫 | 自饮药水 + 远程缓慢/中毒/虚弱/伤害药水；迅捷自饮缺 | `TestWitchThrowsSplashPotion`、`TestAIWitchAttackPotion*`、`TestWitchWaterBreathingDrink` |
+| 女巫 | 自饮水肺/抗火/治疗/迅捷 + 远程缓慢/中毒/虚弱/伤害药水 | `TestWitchThrowsSplashPotion`、`TestAIWitchAttackPotion*`、`TestWitchWaterBreathingDrink` |
+| 掠夺者 | 25 tick 弩装填、40 tick 装填冷却与贴脸后退 | `TestP3PillagerCrossbowChargeAndRetreat` |
 | 监守者 | 声波/近战、愤怒累积、黑暗脉冲 | `TestWardenSonicBoom`、`TestWardenDarknessPulse` |
 | 旋风人 | 风弹、贴脸跳跃后撤 | `TestBreezeFiresWindCharge`、`TestBreezeLeapsAwayWhenClose` |
 | 唤魔者/恼鬼 | 尖牙 1.21.11 生命周期（warmup/事件4/第 -8 tick 伤害/22 tick 存活）、召唤冷却、恼鬼寿命 | `TestEvokerFangsExactLifecycle`、`TestEvokerFangsHitBox`、`TestEvokerFangs`、`TestEvokerSummonCooldown`、`TestVexLifetime` |
-| 劫掠兽 | 近战击退、近距离咆哮 | `TestRavagerType`、`TestRavagerRoar` |
+| 劫掠兽 | 近战击退、盾牌眩晕/咆哮、20 tick 冲撞 | `TestRavagerType`、`TestRavagerRoar`、`TestP3RavagerChargeStartsAndMoves` |
 | 猪灵/疣猪兽 | 金甲中立、群体仇恨、幼年避战 | `TestPiglinGroupAnger`、`TestHoglinType` |
 | 凋灵 | 阶段减伤、凋灵头颅、半血召唤、破坏方块 | `TestWitherSkull`、`TestWitherSummonsSkeletonsAtHalfHealth`、`TestWitherBreaksNearbyBlocks` |
 | 末影龙 | 环绕/俯冲/栖息、龙息、水晶治疗与光束 | `TestDragonPerchAndBreath`、`TestDragonCrystalsSpawnAndHeal` |

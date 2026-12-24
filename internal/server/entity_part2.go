@@ -478,10 +478,7 @@ func (s *Server) navigateMob(w *world.World, m *mob, targetX, targetY, targetZ, 
 		limits3D.MaxRange = 32
 		limits3D.MaxStepUp = 1
 		limits3D.MaxFall = 3
-		cost3D := &world.Path3DCost{
-			Terrain: s.mobPathTerrainCost3D(w), Openable: s.mobPathOpenable3D(w, m),
-			OpenableCost: world.DefaultPathLimits().OpenableCost,
-		}
+		cost3D := s.mobPath3DCostForMode(w, m, mobPathModeGround3D)
 		m.Path = s.planMobPath3DWithCosts(m, s.withPathCheck(w, m.Kind, mobPathModeGround3D), cost3D, from, goal, limits3D)
 		m.PathStep = 0
 		m.Path3D = len(m.Path) > 0
@@ -792,7 +789,7 @@ func (s *Server) swimMob(w *world.World, m *mob, speed float64) bool {
 			limits := world.DefaultPath3DLimits()
 			limits.MaxNodes = 256
 			limits.MaxRange = 16
-			if path := s.planMobPath3D(m, grid, from, goal, limits); len(path) > 0 {
+			if path := s.planMobPath3DWithCosts(m, grid, s.mobPath3DCostForMode(w, m, mobPathModeWater), from, goal, limits); len(path) > 0 {
 				m.Path = path
 				m.PathStep = 0
 				m.Path3D = true

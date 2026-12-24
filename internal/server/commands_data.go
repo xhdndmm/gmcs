@@ -85,6 +85,7 @@ func (s *Server) handleDataCommand(player *session, source commandSource, argume
 		}
 		data := blockEntityData(entity)
 		if blockName, ok := s.blockNameOf(w.BlockAtNoLoad(x, y, z)); ok && registry.IsSignName(blockName) {
+			s.seedSignState(w, source.dim, [3]int{x, y, z})
 			state := signEditTableFor(s).get(signEditKey{dim: source.dim, pos: [3]int{x, y, z}})
 			data = signCommandData(entity, blockName, state)
 		}
@@ -474,6 +475,18 @@ func commandEntityDataBase(entity commandEntity) commandData {
 			fields = append(fields,
 				commandDataField{"Item", formatCommandItemStack(frameItemStack(entity.frame))},
 				commandDataField{"Rotation", fmt.Sprintf("%db", entity.frame.Rotation)},
+			)
+		}
+	case commandEntityPainting:
+		if entity.painting != nil {
+			variantName := ""
+			variantNames := registry.SyncEntryNames("minecraft:painting_variant")
+			if entity.painting.Variant >= 0 && int(entity.painting.Variant) < len(variantNames) {
+				variantName = variantNames[entity.painting.Variant]
+			}
+			fields = append(fields,
+				commandDataField{"Variant", strconv.Quote(variantName)},
+				commandDataField{"Facing", fmt.Sprintf("%db", entity.painting.Direction)},
 			)
 		}
 	case commandEntityDragon:

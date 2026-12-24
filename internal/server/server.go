@@ -337,6 +337,9 @@ type Server struct {
 	potionClouds []*potionCloud
 	// areaEffectClouds 是 /summon 生成的独立区域云（受 entityMu 保护）。
 	areaEffectClouds []*dragonBreathCloud
+	// entityPassengers 是非生物父实体（展示框/画/末地水晶/显示实体）的
+	// 递归 Passengers 子生物列表；受 entityMu 保护，仅运行时保存。
+	entityPassengers map[int32][]*mob
 
 	// TNT 实体（发射器/打火石点燃；注册表缺少时禁用）。
 	tntTypeID     int32

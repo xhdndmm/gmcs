@@ -171,6 +171,43 @@ func TestP2FireworkExplosionEffectsAndDamage(t *testing.T) {
 	}
 }
 
+// TestP2FireworkParametersAndRadiusBoundary 验证颜色/淡出/尾迹/闪烁都计入
+// 有效爆炸、半径边缘 5 格不造成伤害、0 个有效爆炸不造成伤害。
+func TestP2FireworkParametersAndRadiusBoundary(t *testing.T) {
+	effects := []item.FireworkExplosion{
+		{Colors: []int32{1}}, {FadeColors: []int32{2}}, {Trail: true}, {Twinkle: true}, {},
+	}
+	if got := fireworkEffectExplosionCount(effects); got != 4 {
+		t.Fatalf("effect explosion count = %d, want 4", got)
+	}
+	instance := newP1TestServer(t)
+	zombie := instance.addMob(world.DimensionOverworld, mobZombie, 13.5, 65, 8.5)
+	if zombie == nil {
+		t.Fatal("failed to spawn zombie")
+	}
+	instance.entityMu.Lock()
+	zombie.Health = 20
+	instance.entityMu.Unlock()
+	instance.damageFireworkBurst(fireworkBurst{
+		dim: world.DimensionOverworld, x: 8.5, y: 65, z: 8.5, explosions: 1,
+	}, nil)
+	instance.entityMu.Lock()
+	if zombie.Health != 20 {
+		instance.entityMu.Unlock()
+		t.Fatalf("firework at radius edge damaged zombie: health=%v", zombie.Health)
+	}
+	zombie.Health = 20
+	instance.entityMu.Unlock()
+	instance.damageFireworkBurst(fireworkBurst{
+		dim: world.DimensionOverworld, x: 8.5, y: 65, z: 8.5, explosions: 0,
+	}, nil)
+	instance.entityMu.Lock()
+	defer instance.entityMu.Unlock()
+	if zombie.Health != 20 {
+		t.Fatalf("zero firework explosions damaged zombie: health=%v", zombie.Health)
+	}
+}
+
 func TestP2FireworkProjectileCarriesFullComponentAndJitteredLife(t *testing.T) {
 	instance, player := joinP1Server(t, "P2FireworkItem")
 	stack, _ := item.FromName("minecraft:firework_rocket", 1)

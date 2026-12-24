@@ -220,6 +220,22 @@ func TestP3MobPath3DCostsAndOpenables(t *testing.T) {
 	}
 }
 
+func TestP3MobPath3DCostModesIntegrated(t *testing.T) {
+	instance := newHopperTestServer(t)
+	w := instance.testWorld()
+	villager := &mob{Kind: mobVillager, Dim: world.DimensionOverworld}
+	for _, mode := range []mobPathMode{mobPathModeWater, mobPathModeFlying, mobPathModeAllay} {
+		cost := instance.mobPath3DCostForMode(w, villager, mode)
+		if cost == nil || cost.Terrain == nil || cost.Openable != nil {
+			t.Fatalf("mode %d cost = %+v, want terrain only", mode, cost)
+		}
+	}
+	ground := instance.mobPath3DCostForMode(w, villager, mobPathModeGround3D)
+	if ground == nil || ground.Terrain == nil || ground.Openable == nil || ground.OpenableCost <= 0 {
+		t.Fatalf("ground 3D cost = %+v, want terrain+openable", ground)
+	}
+}
+
 func TestP3WardenPoseTransitions(t *testing.T) {
 	instance, _ := joinP1Server(t, "P3Warden")
 	w := instance.testWorld()

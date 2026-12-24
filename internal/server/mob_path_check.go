@@ -123,6 +123,21 @@ func (s *Server) mobPathOpenable3D(w *world.World, m *mob) func(x, y, z int) boo
 	}
 }
 
+// mobPath3DCostForMode 为各三维寻路模式返回可选代价模型：地面模式带地形
+// malus 与门/栅栏门开门代价；水生/飞行/Allay 模式接入地形代价接口（对当前
+// 可通行节点通常为 0，未来新增危险方块可以直接复用）。
+func (s *Server) mobPath3DCostForMode(w *world.World, m *mob, mode mobPathMode) *world.Path3DCost {
+	if w == nil {
+		return nil
+	}
+	cost := &world.Path3DCost{Terrain: s.mobPathTerrainCost3D(w)}
+	if mode == mobPathModeGround3D {
+		cost.Openable = s.mobPathOpenable3D(w, m)
+		cost.OpenableCost = world.DefaultPathLimits().OpenableCost
+	}
+	return cost
+}
+
 // planMobPath3D 以 m.PathBuf 作为目标切片复用容量执行三维 A*；找到路径时
 // 写入 m.Path 并清空 PathBuf 所有权。调用方必须持有 entityMu。
 func (s *Server) planMobPath3D(m *mob, checker world.Path3DChecker, from, goal world.PathNode, limits world.Path3DLimits) []world.PathNode {

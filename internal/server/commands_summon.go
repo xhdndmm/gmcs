@@ -217,11 +217,17 @@ func (s *Server) summonAreaEffectCloud(player *session, dim world.Dimension,
 		player.tryWrite(protocol.EncodeSystemChat("RadiusPerTick 无效。"))
 		return false, true
 	}
+	effects, err := parseSummonAreaEffectCloudEffects(values, duration)
+	if err != nil {
+		player.tryWrite(protocol.EncodeSystemChat(err.Error()))
+		return false, true
+	}
 	cloud := &dragonBreathCloud{
 		ID: s.entityIDs.Add(1), UUID: newEntityUUID(), dim: dim, x: x, y: y, z: z,
 		radius: radius, remaining: duration + waitTicks, configured: true,
 		maxRadius: 0, radiusPerTick: radiusPerTick, waitTicks: waitTicks,
 		reapplyTicks: reapply, spawnParticle: "minecraft:dragon_breath", harmless: true,
+		effects: effects,
 	}
 	packets := dragonBreathCloudAddPackets(cloud)
 	if len(packets) == 0 {
@@ -239,6 +245,74 @@ func (s *Server) summonAreaEffectCloud(player *session, dim world.Dimension,
 	}
 	player.tryWrite(protocol.EncodeSystemChat("已生成 minecraft:area_effect_cloud"))
 	return true, true
+}
+
+// parseSummonAreaEffectCloudEffects 解析区域云的 Potion 与 effects 列表。
+// effects 每项为 {id:"minecraft:speed",amplifier:0,duration:600}；缺省 duration 使用云
+// Duration，amplifier 缺省 0；未知 ID 或越界值返回明确错误。
+func parseSummonAreaEffectCloudEffects(values map[string]string, defaultDuration int) ([]registry.PotionEffect, error) {
+	var effects []registry.PotionEffect
+	if raw, ok := snbtField(values, "Potion"); ok {
+		name := strings.Trim(strings.TrimSpace(raw), `"'`)
+		if name != "" {
+			potionID, ok := registry.PotionIDByName(name)
+			if !ok {
+				return nil, fmt.Errorf("Potion 无效：%s", name)
+			}
+			effects = append(effects, registry.PotionEffectList(potionID)...)
+		}
+	}
+	rawEffects, ok := snbtField(values, "effects")
+	if !ok {
+		rawEffects, ok = snbtField(values, "Effects")
+	}
+	if !ok {
+		return effects, nil
+	}
+	rawEffects = strings.TrimSpace(rawEffects)
+	if len(rawEffects) < 2 || rawEffects[0] != '[' || rawEffects[len(rawEffects)-1] != ']' {
+		return nil, fmt.Errorf("effects 必须是列表")
+	}
+	body := strings.TrimSpace(rawEffects[1 : len(rawEffects)-1])
+	if body == "" {
+		return effects, nil
+	}
+	if len(splitTopLevel(body, ',')) > 64 {
+		return nil, fmt.Errorf("effects 最多 64 项")
+	}
+	for _, part := range splitTopLevel(body, ',') {
+		fields, err := parseSimpleSNBT(strings.TrimSpace(part))
+		if err != nil {
+			return nil, fmt.Errorf("effects 条目无效：%w", err)
+		}
+		idRaw := strings.Trim(strings.TrimSpace(snbtFieldValue(fields, "id")), `"'`)
+		if idRaw == "" {
+			return nil, fmt.Errorf("effects 条目缺少 id")
+		}
+		idName := qualifyEntityName(idRaw)
+		id, ok := registry.StaticEntryID("minecraft:mob_effect", idName)
+		if !ok {
+			return nil, fmt.Errorf("effects 未知效果：%s", idRaw)
+		}
+		duration := defaultDuration
+		if raw, ok := snbtField(fields, "duration"); ok {
+			parsed, err := parseCommandInt32(raw)
+			if err != nil || parsed <= 0 || parsed > 1200000 {
+				return nil, fmt.Errorf("effects duration 无效：%s", raw)
+			}
+			duration = int(parsed)
+		}
+		amplifier := int32(0)
+		if raw, ok := snbtField(fields, "amplifier"); ok {
+			parsed, err := parseCommandInt32(raw)
+			if err != nil || parsed < 0 || parsed > 255 {
+				return nil, fmt.Errorf("effects amplifier 无效：%s", raw)
+			}
+			amplifier = parsed
+		}
+		effects = append(effects, registry.PotionEffect{ID: id, Duration: int32(duration), Amplifier: amplifier})
+	}
+	return effects, nil
 }
 
 // snbtFieldExists 按大小写不敏感判断 NBT 复合值中是否存在字段（不关心值）。

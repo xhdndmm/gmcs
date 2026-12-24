@@ -105,6 +105,14 @@ type BlockEntity struct {
 	// 告示牌四行文本（front/back），由结构模板 NBT 转换。
 	FrontText [4]string
 	BackText  [4]string
+	// 告示牌文本样式（原版 SignText.color / hasGlowingText 与 is_waxed）。
+	// HasSignStyle=false 时颜色按默认黑色(15)、不发光、未蜡封处理。
+	HasSignStyle     bool
+	SignFrontColor   uint8
+	SignFrontGlowing bool
+	SignBackColor    uint8
+	SignBackGlowing  bool
+	SignWaxed        bool
 	// LecternPage 是讲台当前页码（0 起；无书时为 0）。
 	LecternPage int32
 	// Bees 是蜂箱/蜂巢中的蜜蜂（BeehiveBlockEntity 的 bees 列表）。
@@ -163,7 +171,7 @@ func (b BlockEntity) Empty() bool {
 	if b.TypeID != 0 && b.TypeID == commandBlockEntityTypeID() {
 		return false
 	}
-	if b.ProfileName != "" || b.ProfileUUID != ([16]byte{}) || len(b.ProfileProperties) > 0 || b.LootTable != "" || b.GatewayExact || b.GatewayExit != [3]int{} || b.SpawnerEntity != "" || b.SpawnerDelay > 0 || b.SpawnerMinDelay > 0 || b.SpawnerMaxDelay > 0 || b.FrontText != [4]string{} || b.BackText != [4]string{} || b.BurnRemaining > 0 || b.CookProgress > 0 || b.BrewTime > 0 || b.BrewFuel > 0 || b.TransferCooldown > 0 || b.LecternPage > 0 || len(b.Bees) > 0 || b.PotDecorations != [4]int32{} || b.CampfireCookProgress != [4]int32{} || b.CampfireCookTotal != [4]int32{} || b.ChiseledBookshelfLastSlot > 0 || b.TrialSpawnerStarting || b.TrialSpawnerActive || b.TrialSpawnerOminous || b.TrialSpawnerOminousReward || b.TrialSpawnerCooldown > 0 || b.TrialSpawnerRewardTicks > 0 || b.TrialSpawnerEjectTicks > 0 || len(b.TrialSpawnerMobIDs) > 0 || b.VaultOminous || b.VaultUnlockTicks > 0 || b.VaultPlayerUUID != [16]byte{} || len(b.VaultRewarded) > 0 || b.Command != "" || b.SuccessCount > 0 || b.TrackOutput || b.CommandBlockPowered || b.CommandBlockAuto {
+	if b.ProfileName != "" || b.ProfileUUID != ([16]byte{}) || len(b.ProfileProperties) > 0 || b.LootTable != "" || b.GatewayExact || b.GatewayExit != [3]int{} || b.SpawnerEntity != "" || b.SpawnerDelay > 0 || b.SpawnerMinDelay > 0 || b.SpawnerMaxDelay > 0 || b.FrontText != [4]string{} || b.BackText != [4]string{} || b.HasSignStyle || b.SignWaxed || b.SignFrontGlowing || b.SignBackGlowing || b.BurnRemaining > 0 || b.CookProgress > 0 || b.BrewTime > 0 || b.BrewFuel > 0 || b.TransferCooldown > 0 || b.LecternPage > 0 || len(b.Bees) > 0 || b.PotDecorations != [4]int32{} || b.CampfireCookProgress != [4]int32{} || b.CampfireCookTotal != [4]int32{} || b.ChiseledBookshelfLastSlot > 0 || b.TrialSpawnerStarting || b.TrialSpawnerActive || b.TrialSpawnerOminous || b.TrialSpawnerOminousReward || b.TrialSpawnerCooldown > 0 || b.TrialSpawnerRewardTicks > 0 || b.TrialSpawnerEjectTicks > 0 || len(b.TrialSpawnerMobIDs) > 0 || b.VaultOminous || b.VaultUnlockTicks > 0 || b.VaultPlayerUUID != [16]byte{} || len(b.VaultRewarded) > 0 || b.Command != "" || b.SuccessCount > 0 || b.TrackOutput || b.CommandBlockPowered || b.CommandBlockAuto {
 		return false
 	}
 	for _, slot := range b.Items {
@@ -351,8 +359,12 @@ func appendBlockEntityNBT(dst []byte, entity BlockEntity) []byte {
 		dst = appendNBTInt(dst, "MaxSpawnDelay", entity.SpawnerMaxDelay)
 	}
 	if hasSign {
-		dst = appendSignText(dst, "front_text", entity.FrontText)
-		dst = appendSignText(dst, "back_text", entity.BackText)
+		frontColor, backColor := entity.SignFrontColor, entity.SignBackColor
+		if !entity.HasSignStyle {
+			frontColor, backColor = 15, 15
+		}
+		dst = appendSignText(dst, "front_text", entity.FrontText, frontColor, entity.SignFrontGlowing)
+		dst = appendSignText(dst, "back_text", entity.BackText, backColor, entity.SignBackGlowing)
 	}
 	if len(entity.Bees) > 0 {
 		dst = appendBeeList(dst, entity.Bees)
@@ -424,7 +436,12 @@ func appendProfileNBT(dst []byte, entity BlockEntity) []byte {
 	return append(dst, 0x00)
 }
 
-func appendSignText(dst []byte, name string, lines [4]string) []byte {
+var signColorNames = [16]string{
+	"white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray",
+	"light_gray", "cyan", "purple", "blue", "brown", "green", "red", "black",
+}
+
+func appendSignText(dst []byte, name string, lines [4]string, color uint8, glowing bool) []byte {
 	dst = append(dst, 0x0A)
 	dst = appendNBTName(dst, name)
 	dst = append(dst, 0x09) // TAG_List
@@ -436,6 +453,20 @@ func appendSignText(dst []byte, name string, lines [4]string) []byte {
 			Text string `json:"text"`
 		}{Text: line})
 		dst = appendNBTStringPayload(dst, string(component))
+	}
+	colorName := "black"
+	if int(color) < len(signColorNames) {
+		colorName = signColorNames[color]
+	}
+	dst = append(dst, 0x08)
+	dst = appendNBTName(dst, "color")
+	dst = appendNBTStringPayload(dst, colorName)
+	dst = append(dst, 0x01)
+	dst = appendNBTName(dst, "has_glowing_text")
+	if glowing {
+		dst = append(dst, 1)
+	} else {
+		dst = append(dst, 0)
 	}
 	dst = append(dst, 0x00) // front/back_text end
 	return dst

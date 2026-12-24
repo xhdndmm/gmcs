@@ -4400,6 +4400,23 @@ func (s *Server) tickMobs(players []*session) {
 			continue
 		}
 	}
+	// 非生物父实体（展示框/画/末地水晶/显示实体）的 Passengers 子生物每 tick
+	// 跟随父实体位置，保证 Set Passengers 的乘坐关系在服务端可见。
+	for parentID, children := range s.entityPassengers {
+		dim, x, y, z, ok := s.attachedParentPositionLocked(parentID)
+		if !ok {
+			continue
+		}
+		parentWorld := s.worldFor(dim)
+		for _, child := range children {
+			if child == nil || child.Dead {
+				continue
+			}
+			child.Dim = dim
+			child.X, child.Y, child.Z = x, y+0.5, z
+			appendMobMove(child, parentWorld, &moves, &insides, &heads)
+		}
+	}
 	s.entityMu.Unlock()
 
 	// 传送门：锁外解析目标维度（可能建门/广播方块更新）并移动实体；
