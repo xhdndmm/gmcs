@@ -195,3 +195,102 @@ func TestBlockInternerConcurrentRoundTrip(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// 保留优化前从区块顶部逐格扫描的算法，校验缓存高度的读取边界。
+func chunkHeightmapReference(chunk *GeneratedChunk, x, z int, kind string) int {
+	if x < chunk.MinX || x >= chunk.MinX+16 || z < chunk.MinZ || z >= chunk.MinZ+16 {
+		return chunk.MinY - 1
+	}
+	for y := chunk.MinY + chunk.Height - 1; y >= chunk.MinY; y-- {
+		block := chunk.BlockAt(x, y, z)
+		switch kind {
+		case "OCEAN_FLOOR", "OCEAN_FLOOR_WG":
+			if heightmapOceanFloorSolid(block) {
+				return y
+			}
+		case "MOTION_BLOCKING":
+			if heightmapOceanFloorSolid(block) || block.HasFluid() {
+				return y
+			}
+		case "MOTION_BLOCKING_NO_LEAVES":
+			if (heightmapOceanFloorSolid(block) || block.HasFluid()) && !isLeafBlock(block.Name) {
+				return y
+			}
+		default:
+			if !block.IsAir() {
+				return y
+			}
+		}
+	}
+	return chunk.MinY - 1
+}
+
+func TestChunkHeightmapMatchesFullScan(t *testing.T) {
+	check := func(chunk *GeneratedChunk) {
+		t.Helper()
+		for x := chunk.MinX - 1; x <= chunk.MinX+16; x++ {
+			for z := chunk.MinZ - 1; z <= chunk.MinZ+16; z++ {
+				for _, kind := range []string{"WORLD_SURFACE", "WORLD_SURFACE_WG", "OCEAN_FLOOR", "OCEAN_FLOOR_WG", "MOTION_BLOCKING", "MOTION_BLOCKING_NO_LEAVES", ""} {
+					got := chunkHeightmap(chunk, x, z, kind)
+					if want := chunkHeightmapReference(chunk, x, z, kind); got != want {
+						t.Fatalf("(%d,%d) %s height=%d, want %d", x, z, kind, got, want)
+					}
+				}
+			}
+		}
+	}
+	chunk := NewGeneratedChunk(-2, 3, -64, 384)
+	defer chunk.Release()
+	check(chunk)
+	for _, name := range []string{"minecraft:stone", "minecraft:water", "minecraft:lava", "minecraft:oak_leaves", "minecraft:short_grass", "minecraft:snow", "minecraft:cave_air", "minecraft:void_air"} {
+		for x := chunk.MinX; x < chunk.MinX+16; x++ {
+			for z := chunk.MinZ; z < chunk.MinZ+16; z++ {
+				for _, y := range []int{-64, 63, 319} {
+					chunk.SetBlock(x, y, z, SurfaceBlock{Name: name})
+				}
+			}
+		}
+		check(chunk)
+	}
+	data, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dimension := range []string{"minecraft:overworld", "minecraft:nether", "minecraft:end"} {
+		router, err := NewRouter(data, dimension, 4321)
+		if err != nil {
+			t.Fatal(err)
+		}
+		generated, err := router.GenerateChunk(-2, 3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check(generated)
+		generated.Release()
+	}
+}
+
+func BenchmarkChunkHeightmap(b *testing.B) {
+	chunk := NewGeneratedChunk(0, 0, -64, 384)
+	defer chunk.Release()
+	for x := 0; x < 16; x++ {
+		for z := 0; z < 16; z++ {
+			chunk.SetBlock(x, 63, z, SurfaceBlock{Name: "minecraft:stone"})
+			chunk.SetBlock(x, 64, z, SurfaceBlock{Name: "minecraft:water"})
+		}
+	}
+	for _, kind := range []string{"WORLD_SURFACE_WG", "OCEAN_FLOOR_WG", "MOTION_BLOCKING_NO_LEAVES"} {
+		b.Run(kind, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				for x := 0; x < 16; x++ {
+					for z := 0; z < 16; z++ {
+						if got := chunkHeightmap(chunk, x, z, kind); got < 63 || got > 64 {
+							b.Fatal(got)
+						}
+					}
+				}
+			}
+		})
+	}
+}
