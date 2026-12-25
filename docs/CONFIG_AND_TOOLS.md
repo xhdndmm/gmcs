@@ -466,8 +466,8 @@ gmcs 存档与原版 Anvil 地图的双向转换工具，子命令 `gmcs2vanilla
 | `-override-count` | `-1` | 诊断：把 `-override-feature` 的第一个 count modifier 改为该值 |
 | `-override-configured` | 空 | 诊断：用该 JSON 文件覆盖 `-override-feature` 的 configured_feature |
 
-参考世界与固定参数脚本见
-[worldgen-features-notes.md](worldgen-features-notes.md) 与 §5。
+参考世界与固定参数脚本见 [TODO.md](TODO.md) §2.0 与本文 §5
+（原 `worldgen-features-notes.md` 已删除）。
 
 ### 4.7 `tools/vandump`
 

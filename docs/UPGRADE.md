@@ -42,8 +42,8 @@ java -DbundlerMainClass=net.minecraft.data.Main -jar server.jar --reports
 
 ## 4. 世界生成与存档
 
-- [ ] 用官方服务端生成参考世界，按 [VANILLA_DIFF.md](VANILLA_DIFF.md)
-      与 [worldgen-features-notes.md](worldgen-features-notes.md) 的方法复跑
+- [ ] 用官方服务端生成参考世界，按 [TODO.md](TODO.md) §2.0 与 §2.4 记录的
+      参考世界与对拍方法复跑
       纯地形、cave、地物、结构；记录残差与命令。
 - [ ] 检查区块负载版本（`internal/world/storage.go` 的 `chunkVersion`，当前 v21）是否能读取旧档；
       需要时增加迁移版本并更新 `tools/mapconvert`。
