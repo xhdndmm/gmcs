@@ -646,12 +646,12 @@ func (s *Server) summonSimpleEntity(player *session, dim world.Dimension, wanted
 	case "minecraft:tnt":
 		fuse := tntFuseTicks
 		if raw, exists := values["Fuse"]; exists {
-			parsed, err := strconv.Atoi(strings.TrimSpace(raw))
+			parsed, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 32)
 			if err != nil || parsed < 0 {
 				player.tryWrite(protocol.EncodeSystemChat("Fuse 无效。"))
 				return false, true
 			}
-			fuse = parsed
+			fuse = int(parsed)
 		}
 		if fuse <= 0 {
 			fuse = tntFuseTicks
