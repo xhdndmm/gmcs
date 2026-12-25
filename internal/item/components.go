@@ -620,7 +620,12 @@ func appendFireworkExplosion(dst []byte, explosion FireworkExplosion) []byte {
 	for _, colors := range [][]int32{explosion.Colors, explosion.FadeColors} {
 		dst = protocol.AppendVarInt(dst, int32(len(colors)))
 		for _, color := range colors {
-			dst = append(dst, byte(uint32(color)>>24), byte(uint32(color)>>16), byte(uint32(color)>>8), byte(uint32(color)))
+			encodedColor := int32(0)
+			if color >= 0 && color <= 0xFFFFFF {
+				encodedColor = color
+			}
+			u := uint32(encodedColor)
+			dst = append(dst, byte(u>>24), byte(u>>16), byte(u>>8), byte(u))
 		}
 	}
 	if explosion.Trail {
