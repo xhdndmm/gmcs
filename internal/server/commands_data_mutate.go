@@ -2619,7 +2619,7 @@ func parseSNBTInt32List(raw string) []int32 {
 	var out []int32
 	for _, part := range splitTopLevel(body, ',') {
 		parsed, err := parseCommandInt32(strings.TrimSpace(part))
-		if err != nil || parsed < 0 {
+		if err != nil || parsed < 0 || parsed > 0xFFFFFF {
 			continue
 		}
 		out = append(out, parsed)
