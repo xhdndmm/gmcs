@@ -1445,7 +1445,11 @@ func parseCommandContainerItems(value string) ([]commandContainerItem, error) {
 func parseCommandInt(value string) (int, error) {
 	value = strings.TrimSpace(value)
 	value = strings.TrimSuffix(strings.TrimSuffix(value, "b"), "s")
-	return strconv.Atoi(value)
+	parsed, err := strconv.ParseInt(value, 10, 32)
+	if err != nil {
+		return 0, err
+	}
+	return int(parsed), nil
 }
 
 func findFreeContainerSlot(items []world.ContainerItem) int {
