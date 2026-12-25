@@ -817,13 +817,13 @@ docs                文档（索引、贡献指南、迁移指南、TODO、性�
 | --- | --- |
 | 部署与运行服务器 | 上方[快速开始](#快速开始)、[CONFIG_AND_TOOLS.md](CONFIG_AND_TOOLS.md) |
 | 确认某个功能到底实现了多少 | 上方[功能概览](#功能概览)、[TODO.md](TODO.md) 的「已知限制」 |
-| 查看下一阶段详细开发路线图 | [NEXT_TODO.md](NEXT_TODO.md) |
+| 查看下一阶段详细开发路线图 | [TODO.md](TODO.md) §2.5 |
 | 看性能数据和复现方法 | [PERFORMANCE.md](PERFORMANCE.md) |
 | 从原版服务器迁移地图 | [MIGRATION.md](MIGRATION.md)、[MAP_CONVERT.md](MAP_CONVERT.md) |
 | 参与开发、提交 PR | [CONTRIBUTING.md](CONTRIBUTING.md)、[DOCS_CHECKLIST.md](DOCS_CHECKLIST.md) |
 | 核对协议覆盖 | [PACKET_ORACLE.md](PACKET_ORACLE.md)、[SERVERBOUND_COVERAGE.md](SERVERBOUND_COVERAGE.md) |
 | 核对世界生成差异 | [VANILLA_DIFF.md](VANILLA_DIFF.md)、[VANILLA_DIFF_128.md](VANILLA_DIFF_128.md)、[worldgen-features-notes.md](worldgen-features-notes.md) |
-| 了解生物 AI 架构与现状 | [AI_ARCH.md](AI_ARCH.md)、[AI.md](AI.md)、[todo-ai.md](todo-ai.md) |
+| 了解生物 AI 架构与现状 | [AI_ARCH.md](AI_ARCH.md)、[AI.md](AI.md)、[TODO_ARCHIVE.md](TODO_ARCHIVE.md) §1.90 |
 | 查询历史批次做过什么 | [TODO_ARCHIVE.md](TODO_ARCHIVE.md) |
 | 了解安全边界 | [SECURITY.md](SECURITY.md) |
 

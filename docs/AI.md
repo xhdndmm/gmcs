@@ -56,7 +56,7 @@
   Salmon 生成权重 30/50/15 并同步 `DATA_TYPE`（索引 17，VarInt）；测试
   `TestD4FishSchoolingLeaderAndRange`、`TestD4SalmonVariantMetadata`。
 - Piglin 家族、Raider 家族、Wither/EnderDragon 由既有定向测试与 D3 trace
-  覆盖，索引见 `docs/NEXT_TODO.md` D4。
+  覆盖，索引见 `docs/TODO.md` §2.5 D4（已完成说明见 `docs/TODO_ARCHIVE.md` §1.91）。
 
 ## 2026-12-18 Phase 3 清理与 Phase 4.1 trace memory
 

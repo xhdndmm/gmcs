@@ -516,7 +516,7 @@ legacy 行为，也不迁移其他家族（骷髅/苦力怕/蜘蛛及 2.3 扩展
   裂纹/无敌计时、注视冻结/激活、近战（冷却 40 tick）与游荡；NoAI 保留兼容
   pre-AI 结算；f67 与既有 Creaking 测试通过。
 - [x] `mobArmorStand` 无 AI 分支回归测试（`TestPhase6ArmorStandNoAIBranch`）。
-- [x] Phase 6.6 完成标准全部勾选；桌面与仓库 `docs/todo-ai.md` 同步。
+- [x] Phase 6.6 完成标准全部勾选；桌面与仓库 `todo-ai.md` 同步（已归档至 `docs/TODO_ARCHIVE.md` §1.90）。
 
 ## Phase 5：1.21.11 新生物与专用 Goal（2026-12-17）
 
@@ -622,4 +622,4 @@ legacy 行为，也不迁移其他家族（骷髅/苦力怕/蜘蛛及 2.3 扩展
   `docs/PERFORMANCE.md`。
 - [x] D4：Warden 穿墙声波、Breeze 贴脸跳跃、鱼群 `FollowFlockLeaderGoal`
   聚合与 Salmon `DATA_TYPE` 变体/权重；Piglin/Raider/Wither/Dragon 既有
-  定向测试与 D3 trace 索引见 `docs/NEXT_TODO.md`。
+  定向测试与 D3 trace 索引见 `docs/TODO_ARCHIVE.md` §1.91（未完成项见 `docs/TODO.md` §2.5）。

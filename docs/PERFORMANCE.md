@@ -4396,4 +4396,4 @@ RST，导致客户端读到 `wsarecv: An existing connection was forcibly closed
    停止后最后一次修改经异步队列落盘，重开世界读取一致。
 5. 尚未完成（不作为已验证结论）：2 小时以上 soak 与 RSS 单调性、
    2m/5m/15m 真实空闲阶段、强杀/磁盘故障恢复（已有故障注入单测但未做
-   真实进程强杀）；因此 `docs/NEXT_TODO.md` A5 仍保留未勾选的长期项。
+   真实进程强杀）；因此 `docs/TODO.md` §2.5 A5 仍保留未勾选的长期项。
