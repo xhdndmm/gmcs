@@ -9,12 +9,12 @@
 | --- | --- |
 | 想先跑起来 | [README.md](README.md) 快速开始 → [CONFIG_AND_TOOLS.md](CONFIG_AND_TOOLS.md) §1 配置 → [README.md](README.md) 功能概览 |
 | 运维 / 部署 | [CONFIG_AND_TOOLS.md](CONFIG_AND_TOOLS.md)（配置、日志、指标）→ [SECURITY.md](SECURITY.md) → [MIGRATION.md](MIGRATION.md)（带图迁移） |
-| 想核对“到底实现了多少” | [README.md](README.md) 功能概览 → [TODO.md](TODO.md) §3 已知限制 → [VANILLA_DIFF.md](VANILLA_DIFF.md)（世界生成差异） |
+| 想核对“到底实现了多少” | [README.md](README.md) 功能概览 → [TODO.md](TODO.md) §3 已知限制 → [TODO.md](TODO.md) §2.0 当前快照 |
 | 想参与开发 | [CONTRIBUTING.md](CONTRIBUTING.md) → [TODO.md](TODO.md) §2 待完成（§2.5 为阶段 A–E 路线图未完成项） → [DOCS_CHECKLIST.md](DOCS_CHECKLIST.md)（提交前自查） |
 | 做协议 / 客户端兼容 | [PACKET_ORACLE.md](PACKET_ORACLE.md)（Clientbound）→ [SERVERBOUND_COVERAGE.md](SERVERBOUND_COVERAGE.md)（Serverbound）→ [UPGRADE.md](UPGRADE.md)（换版本） |
-| 做世界生成对齐 | [VANILLA_DIFF.md](VANILLA_DIFF.md) → [worldgen-features-notes.md](worldgen-features-notes.md) → [VANILLA_DIFF_128.md](VANILLA_DIFF_128.md) → [STRUCTURE_MATRIX.md](STRUCTURE_MATRIX.md) |
+| 做世界生成对齐 | [TODO.md](TODO.md) §2.4 世界生成历史技术记录 → [STRUCTURE_MATRIX.md](STRUCTURE_MATRIX.md) |
 | 关注性能 | [PERFORMANCE.md](PERFORMANCE.md) §2 当前快照 → 同名文档 §3 历史记录 → [TODO.md](TODO.md) §2.1 P0/P3 |
-| 追溯历史批次 | [TODO_ARCHIVE.md](TODO_ARCHIVE.md)（编号 1.1–1.79，按时间倒序） |
+| 追溯历史批次 | [TODO_ARCHIVE.md](TODO_ARCHIVE.md)（编号 1.1–1.92，按时间倒序） |
 | 让 AI Agent 改代码 | 仓库根目录 [AGENTS.md](../AGENTS.md) → 本索引 → 对应专题文档 |
 
 ## 2. 文档清单
@@ -43,13 +43,9 @@
 | --- | --- | --- |
 | [PACKET_ORACLE.md](PACKET_ORACLE.md) | Clientbound 包清单、验证级别定义、逐项测试与 oracle 运行方式 | 下行包覆盖与验证级别 |
 | [SERVERBOUND_COVERAGE.md](SERVERBOUND_COVERAGE.md) | Serverbound 包解析覆盖、明确忽略项与 partial 缺口 | 上行包覆盖与已知缺口 |
-| [VANILLA_DIFF.md](VANILLA_DIFF.md) | 与原版 1.21.11 的协议 / 世界生成差异复核、已修正项与未收敛主因 | 当前世界生成残差的主要叙述 |
-| [VANILLA_DIFF_128.md](VANILLA_DIFF_128.md) | 128×128 区块参考对比的完整结果与差异分类 | 大范围参考基线 |
-| [worldgen-features-notes.md](worldgen-features-notes.md) | 地物逐方块对拍的阶段记录、复跑命令与修复来源 | 地物级对拍历史与回归测试索引 |
 | [STRUCTURE_MATRIX.md](STRUCTURE_MATRIX.md) | 各类官方结构的参考世界、残差与 blocked 项 | 结构覆盖与验证状态 |
-| [AI.md](AI.md) | 生物 AI 的目标选择、寻路、特殊 AI 矩阵与验证边界 | 生物 AI 现状与残差 |
 | [AI_ARCH.md](AI_ARCH.md) | Goal/Selector 与 Brain/Activity 架构、迁移清单与文件地图 | AI 架构与迁移状态 |
-| [TODO_ARCHIVE.md](TODO_ARCHIVE.md) §1.90 | 原 todo-ai.md：Phase 2–6 迁移执行清单与历史过程记录 | AI 迁移历史过程；当前残余以 TODO/AI.md 为准 |
+| [TODO_ARCHIVE.md](TODO_ARCHIVE.md) §1.90 | 原 todo-ai.md：Phase 2–6 迁移执行清单与历史过程记录 | AI 迁移历史过程；当前残余以 TODO.md / AI_ARCH.md 为准 |
 
 ### 2.4 状态与计划
 
@@ -57,7 +53,7 @@
 | --- | --- | --- |
 | [TODO.md](TODO.md) | 状态快照与验收入口、优先级路线图（P0–P3）、审计补充待办、已知限制 | **当前待办与限制的唯一来源** |
 | [TODO.md](TODO.md) §2.5 | 原 NEXT_TODO.md：阶段 A–E 未完成项、验收标准与开工顺序 | 阶段性可执行路线图；已完成内容见归档 §1.91 |
-| [TODO_ARCHIVE.md](TODO_ARCHIVE.md) | 已完成批次 1.1–1.79 与早期功能明细（按时间倒序） | 历史记录，只增不改；数字反映当时版本 |
+| [TODO_ARCHIVE.md](TODO_ARCHIVE.md) | 已完成批次 1.1–1.92 与早期功能明细（按时间倒序） | 历史记录，只增不改；数字反映当时版本 |
 
 ### 2.5 安全
 
@@ -78,7 +74,7 @@
 | 待完成项与已知限制 | TODO.md（阶段执行细化见 §2.5） |
 | 已完成批次与历史结论 | TODO_ARCHIVE.md |
 | 协议包覆盖 | PACKET_ORACLE.md / SERVERBOUND_COVERAGE.md |
-| 世界生成残差 | VANILLA_DIFF.md（汇总）+ 对拍记录文档（明细） |
+| 世界生成残差与历史记录 | TODO.md §2.0（当前基线）/ §2.4（历史技术记录） |
 
 ## 4. 状态标记与引用约定
 
@@ -93,8 +89,8 @@
 
 ## 5. 命名与归档约定
 
-- 文件名：专题文档用大写 snake case（`VANILLA_DIFF.md`）；历史遗留的
-  `worldgen-features-notes.md` 因被大量引用而保留原名。
+- 文件名：专题文档用大写 snake case（如 `STRUCTURE_MATRIX.md`）；历史文档
+  删除后，只在归档中保留名称与说明，不留下指向不存在文件的链接。
 - 大文件拆分：`TODO.md` 只放当前工作，已完成批次进 `TODO_ARCHIVE.md`；
   `PERFORMANCE.md` 用“第 2 节当前 / 第 3 节历史 / 附录补充”分段，
   不再继续在文件末尾追加新章节而不编号。

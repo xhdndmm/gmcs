@@ -66,7 +66,7 @@
 
 阶段 B 主世界 2048×2048 在 `543be63d` 的复跑结果为有结构 **0.5082%**、无结构
 **0.2804%**，各 16,384 区块、缺失 0。4096×4096 主世界及下界仍待复跑。
-参见 [阶段 B 复跑](VANILLA_DIFF.md#阶段-b-复跑)。
+阶段 B 复跑记录见 `TODO_ARCHIVE.md` §1.91 与原 `VANILLA_DIFF.md`（已删除）。
 
 ## 待完成
 
@@ -86,7 +86,7 @@
   - cave-only、cave+extra、三种雕刻器组合均为 **0 / 6,291,456**，修复前分别为 16、20、20
   - 远区内部区块基础地形：**0**；forceload 边界 2026-12-19 新生成 4×4 窄窗口与
     12×12 扩圈参考在 `-halo 0/1/3` 下均为 **0 / 1,572,864**；历史快照
-    **1,239 / 1,572,864** 未在新参考复现（见 VANILLA_DIFF.md）
+    **1,239 / 1,572,864** 未在新参考复现（见 TODO.md §2.0）
   - 主世界密度探针 8×8：**0 / 6,291,456**；下界基础地形 8×8：
     **0 / 2,097,152**；末地基础地形 8×8：**0 / 2,097,152**
   - 末地完整地物+结构 8×8：**0 / 2,097,152**；下界完整 8×8：
@@ -94,13 +94,13 @@
     （2026-12-07 记录；2026-12-08 语义修正后未复跑）
   - 无结构森林 4×4 全部方块名 **13,782 / 1,572,864**，本轮修复前 14,293。
     橡木/白桦原木和树叶 **6,179**，全树种原木和树叶 **9,765**。
-    参考与命令见 [森林选择器内的倒木](VANILLA_DIFF.md#森林选择器内的倒木)。
+    参考与命令记录见原 `VANILLA_DIFF.md`“森林选择器内的倒木”（文档已删除）。
   - 村庄结构 16 区块：隔离参考 **2 / 1,572,864**（2026-12-21；174 片段布局
     已与官方 NBT 逐项一致）；默认含地物参考的历史 1,735 不能与隔离值混用
   - 试炼密室 jigsaw/内容已接入；旧文档“gmcs 未实现 trial_chambers”已过期
   - 主世界“基础地形 5,195”是含 `-ore-veins=true` 的旧记录，差异来自矿脉
     而非含水层；按 `-ore-veins=false` 复跑为 **0**（见 `WORLDGEN_AUDIT` 10，
-    该文件已删除，复跑方法见 VANILLA_DIFF.md）。
+    该文件已删除，复跑方法见 TODO.md §2.0）。
 - **移动物理**：船/矿车/猪/马/骆驼等骑乘、箱子船与箱子坐骑 GUI、船桨动画、
   矿车弯轨圆弧与坡道、鞘翅完整滑翔与烟花推进、传送确认跟踪、铁轨自动连接、
   装饰方块精确碰撞形状已接入；真实客户端手感仍待外部验证。
@@ -177,10 +177,9 @@
 > **审计文件状态**：下表 10 个 `*_AUDIT.md`、`WORLDGEN_AUDIT.md` 与
 > `REVIEW_2026-12-07.md` 已在 `030efee` 删除；表内结论只保留为历史基线，
 > 不再作为当前证据。下文出现的 `WORLDGEN_AUDIT 10.x` 是当时的章节号，
-> 只作背景。当前可复跑的依据是 [VANILLA_DIFF.md](VANILLA_DIFF.md)、
-> [VANILLA_DIFF_128.md](VANILLA_DIFF_128.md)、
-> [worldgen-features-notes.md](worldgen-features-notes.md)、
-> [STRUCTURE_MATRIX.md](STRUCTURE_MATRIX.md) 与本文 §2.4；生物/方块结论以
+> 只作背景。原 `VANILLA_DIFF.md`、`VANILLA_DIFF_128.md`、
+> `worldgen-features-notes.md` 已删除；当前可复跑的依据是
+> [STRUCTURE_MATRIX.md](STRUCTURE_MATRIX.md) 与本文 §2.0/§2.4；生物/方块结论以
 > §2.2.2/2.2.3 与对应测试为准。
 
 | 审计 | 基线 | 覆盖范围 | 关键结论 |
@@ -856,10 +855,9 @@ seed 4321）。174 个片段布局已与官方 NBT 全量一致。复现命令�
 ### 2.4 世界生成与历史待办技术记录
 
 > 本节保留逐方块残差的技术细节与实验结论。下文出现的 `WORLDGEN_AUDIT`
-> 章节号来自已删除的审计文件，只作背景；当前参考复跑与残差基线以
-> [VANILLA_DIFF.md](VANILLA_DIFF.md)、[VANILLA_DIFF_128.md](VANILLA_DIFF_128.md)、
-> [worldgen-features-notes.md](worldgen-features-notes.md) 与
-> [STRUCTURE_MATRIX.md](STRUCTURE_MATRIX.md) 为准。
+> 章节号来自已删除的审计文件，只作背景；原 `VANILLA_DIFF.md`、
+> `VANILLA_DIFF_128.md`、`worldgen-features-notes.md` 也已删除，当前参考基线
+> 与残差记录见本文 §2.0/§2.4 与 [STRUCTURE_MATRIX.md](STRUCTURE_MATRIX.md)。
 
 - [ ] **原版区块生成器移植（分阶段，进行中）**：目标是把 `internal/world` 的
   自研生成器换成按原版算法（Noise Router + 密度函数 + 含水层 + 表面规则 +

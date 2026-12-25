@@ -22,7 +22,7 @@
 </div>
 
 > **状态与验证边界**：目标是在协议、世界生成和游戏行为上尽量兼容原版；
-> 世界生成仍有已知差异（见 [VANILLA_DIFF.md](VANILLA_DIFF.md)），
+> 世界生成仍有已知差异（见 [TODO.md](TODO.md) §2.0 当前快照与 §2.4 历史记录），
 > 不声称逐方块/逐实体完全一致。本文性能数据来自 loopback 压测，不是
 > 真实客户端渲染或长时间公网 soak；正式部署前请用你的客户端、插件和
 > 世界规模复测。
@@ -123,7 +123,7 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
   布局已与官方 NBT 逐项一致，隔离参考残差 13 / 1,572,864。现代树干/树冠
   放置器已按原版移植，树木/geode/dripstone 等仍有已记录的逐方块残差；
   矿洞/要塞已有专用运行时但尚未逐方块验证；旧版 gmcs 自研生成器已移除，
-  旧存档不会自动转换。详见 [VANILLA_DIFF.md](VANILLA_DIFF.md)。
+  旧存档不会自动转换。详见 [TODO.md](TODO.md) §2.0/§2.4。
   2026-12-10 修复：`structuresEnabled` 此前默认关闭，生产服务器实际不放置
   结构；现默认开启（新生成区块会放置村庄等结构与 Beardifier），已有区块
   不会回溯生成。结构展开有额外生成开销（单次观测约 +40%，非 benchmark，
@@ -822,8 +822,8 @@ docs                文档（索引、贡献指南、迁移指南、TODO、性�
 | 从原版服务器迁移地图 | [MIGRATION.md](MIGRATION.md)、[MAP_CONVERT.md](MAP_CONVERT.md) |
 | 参与开发、提交 PR | [CONTRIBUTING.md](CONTRIBUTING.md)、[DOCS_CHECKLIST.md](DOCS_CHECKLIST.md) |
 | 核对协议覆盖 | [PACKET_ORACLE.md](PACKET_ORACLE.md)、[SERVERBOUND_COVERAGE.md](SERVERBOUND_COVERAGE.md) |
-| 核对世界生成差异 | [VANILLA_DIFF.md](VANILLA_DIFF.md)、[VANILLA_DIFF_128.md](VANILLA_DIFF_128.md)、[worldgen-features-notes.md](worldgen-features-notes.md) |
-| 了解生物 AI 架构与现状 | [AI_ARCH.md](AI_ARCH.md)、[AI.md](AI.md)、[TODO_ARCHIVE.md](TODO_ARCHIVE.md) §1.90 |
+| 核对世界生成差异 | [TODO.md](TODO.md) §2.0 基线、§2.4 历史记录、[STRUCTURE_MATRIX.md](STRUCTURE_MATRIX.md) |
+| 了解生物 AI 架构与现状 | [AI_ARCH.md](AI_ARCH.md)、[TODO_ARCHIVE.md](TODO_ARCHIVE.md) §1.90 |
 | 查询历史批次做过什么 | [TODO_ARCHIVE.md](TODO_ARCHIVE.md) |
 | 了解安全边界 | [SECURITY.md](SECURITY.md) |
 
