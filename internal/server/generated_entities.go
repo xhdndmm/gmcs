@@ -197,8 +197,8 @@ func (s *Server) spawnGeneratedFrame(entity world.PendingEntity) {
 				}
 			}
 			if raw, ok := values["Rotation"]; ok {
-				if parsed, err := strconv.Atoi(strings.TrimRight(strings.TrimSpace(raw), "bBsSlL")); err == nil {
-					rotation = parsed
+				if parsed, err := strconv.ParseInt(strings.TrimRight(strings.TrimSpace(raw), "bBsSlL"), 10, 32); err == nil {
+					rotation = int(parsed)
 				}
 			}
 			if facing == "" {
