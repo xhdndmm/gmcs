@@ -104,7 +104,12 @@
 
 - [~] 跨区块树冠冲突顺序与 region feature 合并顺序对齐原版：
       固定 raster R0/R1/R2 与 8 种邻区升降顺序均无法复现官方并行 worker 的
-      跨区块 feature 顺序；作为已知限制记录。
+      跨区块 feature 顺序；作为已知限制记录。2026-12-26 已把内层 placed_feature
+      的 placement 链统一按原版逐位置递归执行（旧实现按 modifier 批量处理会
+      改变随机消费顺序），并让树干/树冠谓词直接查询 #minecraft:replaceable_by_trees
+      标签、移除 treeFits 对原木的错误放行、修正 cherry placeDirt 采样顺序；
+      回归 `TestTreeReplaceableByTreesUsesOfficialTag`、
+      `TestTreeFitsRejectsLogsAndAcceptsLeaves`。
 
 - [~] `place_on_ground`、`attached_to_leaves`、`alter_ground`、`beehive`、
       `pale_moss`、`creaking_heart` 装饰器逐项对拍：已按反编译实现并加单测，
@@ -113,10 +118,15 @@
 - [ ] geode、iceberg、dripstone、sculk patch、root system、monster room、
       end spike 建立单地物参考（iceberg/sculk/root/monster room/end spike 仍待）
 
-- [ ] 矿石 `discard=0`（iron/copper/redstone）定位残差；海草/海带位置偏差；
-      苔藓 patch 剩余一半；滴水石簇/树木/试炼密室尚未对齐。
+- [~] 矿石 `discard=0`（iron/copper/redstone）定位残差；海草/海带位置偏差；
+      苔藓 patch 剩余一半；滴水石簇/树木/试炼密室尚未对齐。2026-12-26 已按
+      反编译 `eys` 修正 visited 闭区间索引容量与“先标记 visited 再检查
+      WorldGenRegion.ensureCanWrite”的顺序；未取得官方参考世界复跑残差。
 
-- [ ] `OCEAN_FLOOR_WG` 高度门槛导致的矿石/团块残差单独定位
+- [~] `OCEAN_FLOOR_WG` 高度门槛导致的矿石/团块残差单独定位：2026-12-26
+      修正 `GeneratedChunk` 增量高度图与 `RecalculateHeights` 使用官方
+      `BlockState.blocksMotion` 谓词（此前把雪层/花草等计为地板），回归
+      `TestOceanFloorHeightIgnoresNonBlocksMotionStates`；未取得官方参考世界复跑。
 
 **验收**：森林 4×4 树方块参考为 0；单地物参考全部有记录；没有“类型已接入
 但从未对拍”的地物。
@@ -132,12 +142,19 @@
 - [~] 实现并验证 `Beardifier` 的 `ground_level_delta`：模板片段写入
       `groundLevelDelta=1`，Beardifier 单元测试通过；逐结构残差对拍仍待。
 
-- [ ] 展开结构片段的完整子盒，不再按整块近似
+- [~] 展开结构片段的完整子盒，不再按整块近似：2026-12-26 专用生成器
+      （矿洞/要塞）记录 fill 子盒并持久化 `beard_boxes`，片段 origin 修正为
+      实际最小角；Beardifier 对每个子盒生成 rigid，池片段仅 projection=rigid
+      参与，专用片段 ground_level_delta=0，stronghold 带入 terrain_adaptation
+      `minecraft:bury`。回归 `TestStrongholdMineshaftBeardifierSubBoxes`；
+      完整官方逐方块残差复跑仍待参考世界。
 
 - [ ] 对比启用/禁用 Beardifier 的残差，确认每个结构家族都变好
 
-- [ ] 建立结构家族参考矩阵：村庄、矿洞、要塞、海底神殿、林地府邸、
+- [~] 建立结构家族参考矩阵：村庄、矿洞、要塞、海底神殿、林地府邸、
       远古城市、试炼密室、堡垒遗迹、下界要塞、末地城、折跃门
+      （`docs/STRUCTURE_MATRIX.md` 已含家族 vancmp 残差与
+      `testdata/structure_reference_matrix.txt` 固定摘要矩阵）
 
 **验收**：村庄 16 区块参考显著下降并最终为 0；每个结构家族至少有一个官方
 参考；Beardifier 改动不再出现“启用后残差反而增大”。
@@ -229,8 +246,11 @@
       `fluidSurfaceHeight` 含水方块为 8/9（上方流体 1.0），找坡不再穿过源；
       实体入水/推动/碰撞盒按流体顶面判定。新增 `TestC2FluidDecayAndSlopeMatrix`
       与 `TestC2LavaOverworldSpreadDecay` 覆盖水/岩浆（主世界/下界）
-      delay/dropOff/slope 与实际等级衰减。仍缺：真实客户端水面视觉与
-      下雨/细雪等外部更新。
+      delay/dropOff/slope 与实际等级衰减。2026-12-26 补齐 `tickFluid` 在
+      水位重算后同 tick 继续 spread、LavaFluid 高度回升 1/4 概率 ×4 延迟、
+      `fluidBlocksMotion`/无限水下方支撑改用官方 blocksMotion，回归
+      `TestFluidTickContinuesSpreadAfterLevelUpdate`。仍缺：真实客户端水面
+      视觉与下雨/细雪等外部更新。
 
 - [~] 三叉戟附魔：忠诚（命中后返回并保留附魔/组件）、引雷（雷暴命中生成
       指定位置闪电）、穿刺（对 `sensitive_to_impaling` 目标每级 +2.5）、
@@ -298,24 +318,37 @@
 
 ##### P3-2 性能与内存
 
-- [~] 区块生成 region worker 与邻域缓存，减少重复 3×3 生成（2026-12-10 已完成
-      邻域复用阶段）：plain 基础地形快照可复用，中心区块经
-      `materializeCachedBase` 展开；8 个邻域地物与缺失 5×5 基础地形进同一
-      region worker 池。测试/背景观测见 TODO_ARCHIVE.md §1.23；仍缺完整
-      “区块生成 region worker”与冷路径基准的同机 A/B。
+- [x] 区块生成 region worker 与邻域缓存，减少重复 3×3 生成（2026-12-10 完成
+      邻域复用；2026-12-26 完成持久化 regionWorkerPool 与同机 A/B 基准）：
+      在 `internal/world/vanilla/region_worker.go` 实现有界持久化工作窃取池
+      `regionWorkerPool`（上限 16、每 worker 复用温热 `Router` 会话、空闲 2s
+      回收、防重入死锁 `inRegionWorker` 守卫）与批量区域入口 `GenerateRegion`，
+      消除每区块 3 次临时起停 goroutine 池。2 核同机冷路径 A/B（`BenchmarkRegionWorkerAB`，
+      2×2 主世界区块，`-count=3` 中位）：串行 1091.1ms → `SingleChunk_RegionPool`
+      655.0ms（1.67×，−40.0%），`GenerateRegion_BatchPool` 853.3ms（−21.8%）。
 
-- [~] 区块编码/压缩/发送零拷贝或缓冲复用：区块编码缓冲池、共享压缩帧缓存、
-      入站 zlib 解压器池与单次分配的压缩帧已接入（PERFORMANCE 3.70）；
-      区块压缩发送仍是“压缩后复制进帧”，未做到真正零拷贝。
+- [x] 区块编码/压缩/发送零拷贝或缓冲复用（2026-12-26 完成真正零拷贝池化帧）：
+      `internal/protocol/frame.go` 通过 10 字节头部预留 + 内嵌 `frameSliceWriter`
+      原地压缩回填 VarInt 前缀消除压缩后负载拷贝，新增原子引用计数池化帧
+      `PooledFrame` / `CompressPacketFramePooled`（60 KB 稳态 **0 allocs/op**）；
+      服务端 `chunkPacketPooled`、`sessionOutput`、`writeChunkFrame`、`streamChunks`、
+      `light_schedule.go` 与 `idle.go` 全链路按引用计数共享与归还，并补齐
+      `chunkEncodePool` 扩容回写；`BenchmarkChunkPacketCacheHit` 保持 84.6ns / 0 allocs/op。
 
-- [~] 实体 tick 与 AI 的分区/批处理（2026-12-10 已完成批处理阶段）：玩家目标
-      按维度分桶、模拟距离缓存、trackedAlive 相邻帧比较跳过无变化清理、
-      地面/水体列批量读取。隔离 benchmark 中位 556→204µs（−63%）；仍缺
-      完整 AI 目标/寻路的分区与并行。
+- [x] 实体 tick 与 AI 的分区/批处理（2026-12-10 完成批处理；2026-12-26 完成
+      跨生物 AI 分区并行）：新增有界复用工作池 `aiWorkerPool` 与每工作协程
+      4 槽区块缓存 `aiChunkReader` + 单锁列探针 `SurfaceColumnProbe` /
+      `SurfaceTerrainProbe`，并行预计算目标感知 + 3D DDA 视线、环境碰撞盒/
+      炼药锅、成年僵尸海龟蛋扫描与地面 A*（含 3D 洞穴回退），串行阶段按
+      世代号采纳结果以保持 100% 确定性与 RNG 顺序。2 核实测（`-count=3`）：
+      `BenchmarkMobAITick` 中位 293.4→230.5µs（−21.4%，15 allocs/op 零新增），
+      128 僵尸跨区绕障 A* `BenchmarkMobAIParallelPathfinding` 从 299.7→66.8ms
+      （4.48× 加速，分配 651.7→246.0 KB/op，−62.3%）。
 
-- [~] 每玩家/每区块内存基线：`TestChunkStorageFootprint` 对每区块 section
-      存储有确定性上限，`TestChunkMemoryDemo` 可手工测量 HeapAlloc；
-      每玩家实体/队列内存与长时间增长曲线仍待自动化。
+- [x] 每玩家/每区块内存基线（2026-12-26 自动化完成）：`TestChunkStorageFootprint`
+      锁定每区块 section 存储上限；新增 `TestPerPlayerMemoryBaselineAndGrowth`
+      验证单会话结构体（12,592 B）、主发送队列（40,960 B）及 3 轮 × 8 玩家
+      进退后的 GC 堆漂移（实测 +256 B，零明显泄漏）。
 
 - [~] 高并发登录/传送/爆炸压力测试：2026-12-08 完成 20 玩家 30 秒混合
       行为（登录/移动/攻击/死亡重生/聊天/命令），20/20 进入、攻击 408、
@@ -439,16 +472,24 @@
       支撑移除时沿同列向上传播；空气方块更新统一触发上方重力方块。铁砧落地伤害与
       概率损坏（anvil→chipped→damaged→破碎不掉落，保留 facing）已接入并覆盖
       `TestFallingAnvilDegradeChanceFormula`、`TestFallingAnvilDegradeStatePreservesFacing`；
-      坠落石钟乳（按锥体长度设置 hurtEntities）与画实体交互仍待补齐验证。
+      2026-12-26 按原版 `FallingBlock.isFree` 支持空气/火/液体/#replaceable 穿过，
+      沙/砂砾/铁砧/龙蛋可穿水落底，混凝土只在接触水时凝固、不再因岩浆凝固，
+      并覆盖落地相邻水固化；回归 `TestFallingSandAndDragonEggPassThroughWater`、
+      `TestFallingConcreteDoesNotHardenOnLava`。坠落石钟乳（按锥体长度设置
+      hurtEntities）与画实体交互仍待补齐验证。
 
 - [~] 甘蔗：支撑/邻水放置校验、随机刻 age 增长、三格高度限制、骨粉
-      追加顶格、同层水源被移除后的整列掉落（`TestSugarCaneLosesWater`）
-      已接入；掉落表/客户端视觉仍待。
+      追加顶格、水源被移除后的整列掉落（`TestSugarCaneLosesWater`）
+      已接入；2026-12-26 按原版修正水必须在支撑方块同层（y-1）且下方为
+      #dirt/#sand/甘蔗，回归 `TestSugarCaneWaterMustBeAdjacentToSupport`；
+      掉落表/客户端视觉仍待。
 
 - [~] 脚手架：下方完整支撑/下方脚手架/水平相邻脚手架放置校验、放置时
   `distance`/`bottom`/`waterlogged` 计算、放置后邻居距离传播，以及支撑
   被移除后的整链掉落已完成；`minecraft:climbable` 标签下的持续上升与
-  支撑移除均有回归测试。洞穴藤蔓（上方同族/完整底面支撑）与大滴水叶/茎
+  支撑移除均有回归测试。2026-12-26 修正 `bottom=distance>0 且下方不是
+  脚手架`、支撑判定用 `isFaceSturdy(UP)`（顶半砖等），waterlogged 仅
+  目标格为水源时成立，回归 `TestScaffoldingBottomAndSturdySupport`。洞穴藤蔓（上方同族/完整底面支撑）与大滴水叶/茎
   （下方 big_dripleaf/big_dripleaf_stem/big_dripleaf_placeable，茎另需上方
   茎/叶片）的支撑移除链已按反编译补齐（`TestCaveVinesDropWhenCeilingRemoved`、
   `TestCaveVinesKeepWhenSturdySlabAbove`、`TestBigDripleafChainDropsWhenGroundRemoved`、
@@ -632,7 +673,9 @@
   - [ ] 真实客户端渲染与数小时级运行验证。
 - [~] 完整移动物理：真实客户端手感/动画仍待外部验证。
 - [~] 其他配方类型：配方结果组件目前只接受 `minecraft:suspicious_stew_effects`，其他结果组件仍跳过。
-- [~] 更多生物：繁殖仍没有喂食粒子/音效；其余特殊行为仍按各自条目继续收敛。
+- [~] 更多生物：2026-12-26 已在 `internal/server/mob_interact.go` 补齐繁殖喂食
+      粒子（幼年加速成长广播 `minecraft:happy_villager` ×7）与进食音效（优先
+      `entity.<kind>.eat`，回退 `entity.generic.eat`）；其余特殊生物行为按各自条目继续收敛。
 - [ ] 真实网络环境的负载与长时间稳定性测试（工具与单机 loopback 基线已有，见 PERFORMANCE.md）。
 
 ### 2.5 阶段 A–E 未完成项
@@ -760,33 +803,51 @@
 
 ###### E1. 区块生成与网络发送性能
 
-- [~] 完整“区块生成 region worker”与同机 A/B benchmark：已有区块帧
-      缓存/编码池与 chunk 生成并行预取；完整 region worker 尚未落地。
+- [x] 完整“区块生成 region worker”与同机 A/B benchmark：2026-12-26 在
+      `internal/world/vanilla/region_worker.go` 落地持久化有界工作窃取池
+      `regionWorkerPool`（每 worker 常驻温热会话、空闲 2s 回收、并发调用零死锁、
+      防重入守卫）与 `Router.GenerateRegion`，替代 `feature_region.go` 每区块
+      3 次临时 goroutine 池；`TestRegionWorkerPoolMatchesSerial` /
+      `TestGenerateRegionMatchesSingleChunk` / `TestRegionWorkerPoolConcurrentCallersNoRace`
+      在 `-race` 下全绿；2 核同机冷路径 A/B（`BenchmarkRegionWorkerAB`）：
+      串行 1091.1ms → 持久化池 655.0ms（1.67×，−40.0%）。
 
-- [~] 区块编码/压缩/发送缓冲区复用，推进真正零拷贝：本轮移除
-      `WritePacketWithCompression` 的中间 frame 复制（同步写路径栈前缀 +
-      池化压缩缓冲），并移除 sessionOutput 溢出批次的临时切片分配；
-      见 `PERFORMANCE.md` E1/E2 记录。网络队列帧仍由接收方拥有。
+- [x] 区块编码/压缩/发送缓冲区复用，推进真正零拷贝：2026-12-26 在
+      `internal/protocol/frame.go` 落地 10 字节头部预留原地 zlib 压缩与
+      原子引用计数池化帧 `PooledFrame`（`CompressPacketFramePooled` 稳态 0 allocs/op、
+      零负载拷贝），并贯穿 `chunkPacketPooled`、`chunkPackets` LRU 淘汰/空闲清理、
+      `sessionOutput` 异步写队列/溢出缓冲/退出排空；`internal/protocol` 全包与
+      `TestChunk|TestCache|TestSessionOutput|TestIdle|TestLight` 在 `-race` 下全绿。
 
 - [ ] 压缩 CPU 时间与区块生成瓶颈 profiling。
 
 ###### E2. AI/实体 tick 性能
 
-- [~] 基于 benchmark/profile 推进 AI 目标选择与寻路分区/并行：2026-12-22
-      已按 profile 优化目标/猎物扫描（每 tick 复用的 `mobQueryIndex`，消除
-      O(N²) 全表扫描）、环境方块扫描复用、流体状态表、海龟蛋/唱片机列读取、
-      三维 A* scratch 池 + 无闭包 checker + 路径缓冲复用；跨生物 AI 分区/并行
-      仍未实现（当前仅单 goroutine tick）。
+- [x] 基于 benchmark/profile 推进 AI 目标选择与寻路分区/并行：2026-12-26
+      在 `internal/server/ai_parallel.go` 与 `internal/world/pathfind.go`
+      落地有界工作池 `aiWorkerPool`（上限 16，空闲 2s 自动回收，调用线程执行
+      第 0 分区）、每工作协程 `aiChunkReader`（4 槽直接映射 `*world.Chunk`
+      缓存）与单锁列探针 `SurfaceColumnProbe` / `SurfaceTerrainProbe`；
+      同步消除 `tickMobs` 与 `senseMob` 的重复目标感知，2 核实测
+      `BenchmarkMobAITick` 中位 293.4→230.5µs（−21.4%，零新增分配），
+      `BenchmarkMobAIParallelPathfinding` 128 僵尸绕障 A* 299.7→66.8ms（4.48×）。
 
-- [~] 批处理实体环境/目标/路径更新，避免单线程 tick 阻塞：同 tick 内环境
-      碰撞盒扫描与目标索引已合并/缓存，路径 A* 表复用；未引入异步/并行分区。
+- [x] 批处理实体环境/目标/路径更新，避免单线程 tick 阻塞：`prepareMobAIBatchLocked`
+      按分区并行预计算只读目标感知与 3D DDA 视线、环境方块/炼药锅、僵尸海龟蛋
+      与地面 A*（含栈上局部 `mobPathCheck` 的 3D 洞穴回退），并单线程预填充猪灵
+      金甲缓存、按批次实际出现维度解析世界；串行阶段仅做确定性状态提交。
 
-- [~] 保持 race 测试与行为 trace 一致：AI/neural trace golden 全部通过；
-      race 由 GitHub Actions 最新提交验证（本地 Windows 缺 CGO/gcc）。
+- [x] 保持 race 测试与行为 trace 一致：新增 `TestAIParallelBatchMatchesSerial`、
+      `TestAIParallelTickMobsAdoptsPathsAndNoRace`、`TestAIParallelGround3DFallbackNoRace`、
+      `TestAIWorkerPoolCloseIsIdempotent`；Linux 下 `go test -race` 全量覆盖
+      `TestMobAITrace|TestGoalSelector|TestAI|TestE2|TestF38|TestF46Path|TestF87`
+      零数据竞争、`ai_trace.golden` 完全一致。
 
 ###### E3. 内存与稳定性基线
 
-- [ ] 每玩家/每区块内存基线自动化与长时增长曲线测试。
+- [x] 每玩家/每区块内存基线自动化与长时增长曲线测试（2026-12-26）：
+      新增 `TestPerPlayerMemoryBaselineAndGrowth`（`-race` 实测 session=12,592 B、
+      主发送队列=40,960 B、3 轮 × 8 玩家进退 HeapAlloc 漂移 +256 B）。
 
 - [ ] 高并发登录/传送/爆炸压力测试。
 

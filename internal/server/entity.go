@@ -1243,6 +1243,9 @@ type mob struct {
 	// PersistenceRequired 对应原版 PersistenceRequired；显式标记后不按距离
 	// despawn（命令/NBT 生成常用于固定刷怪点）。
 	PersistenceRequired bool
+	// aiBatchIdx/aiBatchGen 记录本帧并行 AI 预计算批次中的槽位与世代号（瞬时态，不持久化）。
+	aiBatchIdx int32
+	aiBatchGen uint32
 	// NoAI 对应原版 NoAI；停止寻路、游荡和主动攻击，但基础环境/生命
 	// 结算仍会继续。
 	NoAI bool
@@ -3271,7 +3274,16 @@ func (s *Server) tickMobs(players []*session) {
 		})
 	}
 	simulationDistance := s.mobSimulationDistance()
+	aiBatchGen := s.prepareMobAIBatchLocked(targetsByDim, simulationDistance)
+	defer func() {
+		scratch.activePre = nil
+	}()
 	for id, m := range s.mobs {
+		var pre *aiPrecomputed
+		if aiBatchGen != 0 && m.aiBatchGen == aiBatchGen {
+			pre = &scratch.aiResults[m.aiBatchIdx]
+		}
+		scratch.activePre = pre
 		// 索引在遍历过程中按需构建；若已有缓存且本帧首次查询，确保能看到
 		// 当前已处理的删除状态（查询处会用 mobQueryStillPresentLocked 检查）。
 		var targets []mobTargetPlayer
@@ -3626,79 +3638,23 @@ func (s *Server) tickMobs(players []*session) {
 		// 只有同维度的玩家可见/可攻击该生物。Goal 迁移生物的挂接点放在公共
 		// 前置逻辑（反弃用、模拟距离、环境/流体、NoAI）之后，保证迁移不会
 		// 绕过这些所有生物共享的结算。
-		var (
-			nearest                 *session
-			nearestDistance         = math.MaxFloat64
-			nearestDistanceSq       = math.MaxFloat64
-			nearestPlayer           *session
-			nearestPlayerDistanceSq = math.MaxFloat64
-			ownerPlayer             *session
-			attackerPlayer          *session
-			attackerDistance        = math.MaxFloat64
-			attackerDistanceSq      = math.MaxFloat64
-			retained                *session
-			retainedDistance        = math.MaxFloat64
-			retainedDistanceSq      = math.MaxFloat64
-			playerDistance          = math.MaxFloat64
-			playerDistanceSq        = math.MaxFloat64
-		)
-		for i := range targets {
-			target := &targets[i]
-			dx := target.x - m.X
-			dy := target.y - m.Y
-			dz := target.z - m.Z
-			horizontalDistanceSq := dx*dx + dz*dz
-			distanceSq := horizontalDistanceSq + dy*dy
-			if horizontalDistanceSq < playerDistanceSq {
-				playerDistanceSq = horizontalDistanceSq
-				nearestPlayer = target.player
-			}
-			if distanceSq < nearestPlayerDistanceSq {
-				nearestPlayerDistanceSq = distanceSq
-			}
-			if m.Tamed && m.Owner != "" && target.player.name == m.Owner {
-				ownerPlayer = target.player
-			}
-			if m.HurtByName != "" && target.player.name == m.HurtByName && target.attackable &&
-				!(horizontalDistanceSq > 4 && target.invisible) {
-				attackerPlayer = target.player
-				attackerDistanceSq = horizontalDistanceSq
-			}
-			if m.TargetName != "" && target.player.name == m.TargetName && target.attackable &&
-				!(horizontalDistanceSq > 4 && target.invisible) {
-				retained = target.player
-				retainedDistanceSq = horizontalDistanceSq
-			}
-			// 距离先判：大多数玩家都比当前最近目标远，能跳过效果/装备查询。
-			if horizontalDistanceSq < nearestDistanceSq && target.attackable &&
-				!(m.Kind == mobPiglin && !m.Angry && target.wearsGoldArmor()) &&
-				!(horizontalDistanceSq > 4 && target.invisible) {
-				// 普通索敌要求视线（近似原版 NearestAttackableTargetGoal 的
-				// mustSee）：被墙挡住的玩家不算“最近的可见玩家”。挡墙时继续
-				// 扫描更远但可见的玩家；只在候选优于当前最近目标、且已在
-				// followRange 内时判定，避免逐生物对所有玩家做视线检查。
-				// 攻击者（HurtByName）、保留目标（TargetName）与主人保护目标
-				// 不走这里，由下面的覆盖顺序设置，仍可穿墙保持。
-				if horizontalDistanceSq <= stats.followRange*stats.followRange &&
-					!s.aiTargetSightClear(m, target.x, target.y, target.z) {
-					continue
-				}
-				nearestDistanceSq = horizontalDistanceSq
-				nearest = target.player
-			}
+		var senses aiSenses
+		if pre != nil && pre.sensesReady && m.X == pre.x && m.Y == pre.y && m.Z == pre.z && m.HurtByName == pre.hurtByName {
+			senses = pre.senses
+		} else {
+			senses = computeMobSenses(s, s.worldFor(m.Dim), m, stats, targets)
 		}
-		if nearest != nil {
-			nearestDistance = math.Sqrt(nearestDistanceSq)
-		}
-		if attackerPlayer != nil {
-			attackerDistance = math.Sqrt(attackerDistanceSq)
-		}
-		if retained != nil {
-			retainedDistance = math.Sqrt(retainedDistanceSq)
-		}
-		if nearestPlayer != nil {
-			playerDistance = math.Sqrt(playerDistanceSq)
-		}
+		sensesX, sensesY, sensesZ := m.X, m.Y, m.Z
+		nearest := senses.nearest
+		nearestDistance := senses.nearestDistance
+		nearestPlayer := senses.nearestPlayer
+		nearestPlayerDistanceSq := senses.nearestPlayerDistanceSq
+		ownerPlayer := senses.ownerPlayer
+		attackerPlayer := senses.attackerPlayer
+		attackerDistance := senses.attackerDistance
+		retained := senses.retained
+		retainedDistance := senses.retainedDistance
+		playerDistance := senses.playerDistance
 		// 反弃用（despawn）：严格区分 Mob.removeWhenFarAway、MobCategory
 		// 距离与 noActionTime；没有玩家、命名/驯服/牵引/载客生物不会被清空。
 		if nearestPlayer != nil {
@@ -4117,8 +4073,19 @@ func (s *Server) tickMobs(players []*session) {
 		// 生物每 tick 重复读取同一批方块。
 		mobEnvX, mobEnvY, mobEnvZ := m.X, m.Y, m.Z
 		mobEnvBox := mobBox(mobEnvX, mobEnvY, mobEnvZ)
-		mobEnvBlocks := environmentInBox(mobWorld, mobEnvBox)
-		mobEnvLavaCauldron, mobEnvWaterCauldron := standingCauldrons(mobWorld, mobEnvX, mobEnvY, mobEnvZ)
+		var (
+			mobEnvBlocks        environmentBlocks
+			mobEnvLavaCauldron  bool
+			mobEnvWaterCauldron bool
+		)
+		if pre != nil && pre.envReady && mobEnvX == pre.x && mobEnvY == pre.y && mobEnvZ == pre.z {
+			mobEnvBlocks = pre.envBlocks
+			mobEnvLavaCauldron = pre.envLavaCauldron
+			mobEnvWaterCauldron = pre.envWaterCauldron
+		} else {
+			mobEnvBlocks = environmentInBox(mobWorld, mobEnvBox)
+			mobEnvLavaCauldron, mobEnvWaterCauldron = standingCauldrons(mobWorld, mobEnvX, mobEnvY, mobEnvZ)
+		}
 		// 环境燃烧：接触火/岩浆的点燃、着火伤害与入水熄灭（原版 Entity.baseTick
 		// 与 BaseFireBlock 的方块内效果）。
 		if env, ok := s.tickMobEnvironmentWithBlocks(mobWorld, m, mobEnvBox, mobEnvBlocks,
@@ -4355,6 +4322,19 @@ func (s *Server) tickMobs(players []*session) {
 			ctx := s.resetAIContext(m, mobWorld, targets, stats)
 			ctx.players = players
 			ctx.fluidMoved = fluidMoved
+			if m.X == sensesX && m.Y == sensesY && m.Z == sensesZ {
+				ctx.senses = senses
+				ctx.sensesReady = true
+				ctx.sensesX, ctx.sensesY, ctx.sensesZ = sensesX, sensesY, sensesZ
+				ctx.sensesTargetFingerprint = mobTargetsFingerprint(targets)
+			}
+			if pre != nil && pre.eggReady {
+				ctx.eggReady = true
+				ctx.eggX, ctx.eggY, ctx.eggZ = pre.x, pre.y, pre.z
+				ctx.eggPos = pre.eggPos
+				ctx.eggState = pre.eggState
+				ctx.eggFound = pre.eggFound
+			}
 			ctx.q = aiQueues{
 				attacks: attacks, arrows: arrows, potions: potions,
 				summons: summons, fangs: fangs, priming: priming,

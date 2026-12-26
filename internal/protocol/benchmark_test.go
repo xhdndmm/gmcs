@@ -94,3 +94,45 @@ func BenchmarkReadPacketWithCompressionUncompressed(b *testing.B) {
 		}
 	}
 }
+
+// BenchmarkCompressPacketFrame 衡量区块级大包（约 60 KB）构造完整压缩帧的耗时与分配。
+func BenchmarkCompressPacketFrame(b *testing.B) {
+	packet := make([]byte, 60000)
+	for i := range packet {
+		packet[i] = byte((i * 31) ^ (i >> 3))
+	}
+	b.SetBytes(int64(len(packet)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		frame, err := CompressPacketFrame(packet, 256)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if len(frame) == 0 {
+			b.Fatal("empty frame")
+		}
+	}
+}
+
+// BenchmarkCompressPacketFramePooled 衡量池化零拷贝压缩帧（CompressPacketFramePooled）
+// 在稳态复用下的吞吐与分配（预期 0 allocs/op）。
+func BenchmarkCompressPacketFramePooled(b *testing.B) {
+	packet := make([]byte, 60000)
+	for i := range packet {
+		packet[i] = byte((i * 31) ^ (i >> 3))
+	}
+	b.SetBytes(int64(len(packet)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		pf, err := CompressPacketFramePooled(packet, 256)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if len(pf.Bytes()) == 0 {
+			b.Fatal("empty frame")
+		}
+		pf.Release()
+	}
+}

@@ -206,6 +206,22 @@ func fluidTickDelay(name string, dim world.Dimension) int {
 	return 30
 }
 
+// fluidSpreadDelay 对应 FlowingFluid.getSpreadDelay：默认等于 tick delay；
+// LavaFluid 在非源/非下落且新高度更高时以 1/4 概率把延迟乘 4。
+func fluidSpreadDelay(s *Server, dim world.Dimension, oldInfo, newInfo fluidInfo) int {
+	delay := fluidTickDelay(newInfo.name, dim)
+	if newInfo.name == waterBlockName {
+		return delay
+	}
+	if oldInfo.source || newInfo.source || oldInfo.falling || newInfo.falling {
+		return delay
+	}
+	if newInfo.amount > oldInfo.amount && s.nextInt(4) == 0 {
+		delay *= 4
+	}
+	return delay
+}
+
 // fluidDropOff 返回每格流体的等级衰减（水 1；岩浆 2/1）。
 func fluidDropOff(name string, dim world.Dimension) int {
 	if name == waterBlockName {
@@ -573,13 +589,14 @@ func (s *Server) tickFluid(w *world.World, dim world.Dimension, pos [3]int, stat
 			}
 			s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(newState))
 			s.updateFluidsAround(dim, pos[0], pos[1], pos[2])
+			oldInfo := info
 			state = newState
 			if updated, ok := fluidInfoOf(state); ok {
 				info = updated
 			}
-			// 原版 setBlock 的 onPlace 会重新调度自身（继续扩散/收敛）。
-			s.scheduleFluidTick(dim, pos, fluidTickDelay(info.name, dim))
-			return
+			// 原版 b(axf,pos,state,fluidState) 在更新状态后仍会继续 spread；
+			// 岩浆还会用 getSpreadDelay 计算重调度延迟（高度回升时 1/4 概率 ×4）。
+			s.scheduleFluidTick(dim, pos, fluidSpreadDelay(s, dim, oldInfo, info))
 		}
 	}
 	s.fluidSpread(w, dim, pos, state, info)
@@ -618,7 +635,7 @@ func (s *Server) fluidNewLiquid(w *world.World, dim world.Dimension, pos [3]int,
 		if _, ok := world.SectionIndex(below[1]); ok {
 			belowState := w.BlockAtNoLoad(below[0], below[1], below[2])
 			belowInfo, belowIsFluid := fluidInfoForFlow(belowState)
-			if fullCubeState(belowState) || (belowIsFluid && belowInfo.name == name && belowInfo.source) {
+			if registry.BlockStateBlocksMotion(belowState) || (belowIsFluid && belowInfo.name == name && belowInfo.source) {
 				if source, ok := fluidSourceState(name); ok {
 					return source, true
 				}

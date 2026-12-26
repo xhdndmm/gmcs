@@ -272,6 +272,9 @@ type structurePiece struct {
 	// 专用生成器（矿洞/要塞/下界要塞）直接提供绝对坐标方块或专用 postProcess。
 	size   [3]int
 	blocks []structureBlockPlacement
+	// beardBoxes 是专用生成器展开的完整子盒（原版每个 StructurePiece 各有
+	// 独立包围盒）；为空时 Beardifier 回退为 piece 的整块包围盒。
+	beardBoxes []beardBox
 	// children 是 list_pool_element 展开后的子元素（按官方顺序逐个放置）。
 	// 它们与父片段共享 position/rotation，但每个子模板有独立的包围盒原点、
 	// processor 结果与 projection/placeAir 语义。

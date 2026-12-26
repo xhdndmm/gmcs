@@ -222,7 +222,9 @@ func (r *Router) placeDarkOakTree(chunk *GeneratedChunk, world *featureWorld, ra
 
 // treeIsFree 对应 TrunkPlacer.isFree：空气/#replaceable_by_trees/#logs 均可穿越。
 func treeIsFree(block SurfaceBlock) bool {
-	return treeReplaceableByTrees(block) || registry.BlockNameInTag("minecraft:logs", block.Name)
+	// 原版 TreeFeature.isFree / TrunkPlacer.canPlace（ezj.d）只接受空气或
+	// BlockTags.REPLACEABLE_BY_TREES；原木不在此标签内，不能穿过已有原木。
+	return treeReplaceableByTrees(block)
 }
 
 // treeFits 对应 TreeFeature.getFreeHeight + min_clipped_height 检查。
@@ -282,30 +284,12 @@ func treeLeafCanReplace(block SurfaceBlock) bool {
 }
 
 // treeReplaceableByTrees 对应原版 BlockTags.REPLACEABLE_BY_TREES；
-// 这是树干/树冠放置与 PlaceOnGround target 使用的精确集合。
+// 直接查询官方导出的方块标签，避免手工列表遗漏/多出条目。
 func treeReplaceableByTrees(block SurfaceBlock) bool {
-	if block.IsAir() || isLeafBlock(block.Name) {
+	if block.IsAir() || block.Name == "" {
 		return true
 	}
-	switch block.Name {
-	case "minecraft:pale_moss_carpet", "minecraft:short_grass", "minecraft:fern",
-		"minecraft:dead_bush", "minecraft:vine", "minecraft:glow_lichen",
-		"minecraft:sunflower", "minecraft:lilac", "minecraft:rose_bush",
-		"minecraft:peony", "minecraft:tall_grass", "minecraft:large_fern",
-		"minecraft:hanging_roots", "minecraft:pitcher_plant", "minecraft:water",
-		"minecraft:seagrass", "minecraft:tall_seagrass", "minecraft:bush",
-		"minecraft:firefly_bush", "minecraft:warped_roots", "minecraft:nether_sprouts",
-		"minecraft:crimson_roots", "minecraft:leaf_litter", "minecraft:short_dry_grass",
-		"minecraft:tall_dry_grass",
-		"minecraft:dandelion", "minecraft:open_eyeblossom", "minecraft:closed_eyeblossom",
-		"minecraft:poppy", "minecraft:blue_orchid",
-		"minecraft:allium", "minecraft:azure_bluet", "minecraft:red_tulip",
-		"minecraft:orange_tulip", "minecraft:white_tulip", "minecraft:pink_tulip",
-		"minecraft:oxeye_daisy", "minecraft:cornflower", "minecraft:lily_of_the_valley",
-		"minecraft:wither_rose", "minecraft:torchflower":
-		return true
-	}
-	return false
+	return registry.BlockNameInTag("minecraft:replaceable_by_trees", block.Name)
 }
 
 func treeCanReplace(block SurfaceBlock) bool {
@@ -727,6 +711,8 @@ func (r *Router) placeCherryTree(chunk *GeneratedChunk, world *featureWorld, ran
 		return
 	}
 	height = freeHeight
+	// CherryTrunkPlacer.placeTrunk：placeDirt 先于分支起点/数量采样。
+	r.setTreeDirt(chunk, world, configuration, random, x, y-1, z)
 	firstStart := maxInt(0, height-1+configuration.branchStartProvider.sample(random))
 	secondStart := maxInt(0, height-1+configuration.branchSecondStartProvider.sample(random))
 	if secondStart >= firstStart {
@@ -741,7 +727,6 @@ func (r *Router) placeCherryTree(chunk *GeneratedChunk, world *featureWorld, ran
 	} else if two {
 		mainHeight = maxInt(firstStart, secondStart) + 1
 	}
-	r.setTreeDirt(chunk, world, configuration, random, x, y-1, z)
 	for step := 0; step < mainHeight; step++ {
 		r.placeTreeLog(chunk, world, configuration, random, x, y+step, z)
 	}

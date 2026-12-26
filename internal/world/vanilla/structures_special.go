@@ -448,6 +448,7 @@ type specialBlockBuilder struct {
 	blocks map[[3]int]structureBlockPlacement
 	min    [3]int
 	max    [3]int
+	boxes  []beardBox
 }
 
 func newSpecialBlockBuilder() *specialBlockBuilder {
@@ -492,6 +493,7 @@ func (b *specialBlockBuilder) fill(x0, y0, z0, x1, y1, z1 int, state SurfaceBloc
 	if z0 > z1 {
 		z0, z1 = z1, z0
 	}
+	b.boxes = append(b.boxes, beardBox{MinX: x0, MinY: y0, MinZ: z0, MaxX: x1, MaxY: y1, MaxZ: z1})
 	for y := y0; y <= y1; y++ {
 		for z := z0; z <= z1; z++ {
 			for x := x0; x <= x1; x++ {
@@ -501,7 +503,7 @@ func (b *specialBlockBuilder) fill(x0, y0, z0, x1, y1, z1 int, state SurfaceBloc
 	}
 }
 
-func (b *specialBlockBuilder) piece(name string, origin [3]int) structurePiece {
+func (b *specialBlockBuilder) piece(name string, _ [3]int) structurePiece {
 	blocks := make([]structureBlockPlacement, 0, len(b.blocks))
 	keys := make([][3]int, 0, len(b.blocks))
 	for pos := range b.blocks {
@@ -522,7 +524,8 @@ func (b *specialBlockBuilder) piece(name string, origin [3]int) structurePiece {
 	for axis := 0; axis < 3; axis++ {
 		size[axis] = b.max[axis] - b.min[axis] + 1
 	}
-	return structurePiece{name: name, origin: origin, size: size, blocks: blocks}
+	boxes := append([]beardBox(nil), b.boxes...)
+	return structurePiece{name: name, origin: b.min, size: size, blocks: blocks, beardBoxes: boxes}
 }
 
 var airState = SurfaceBlock{Name: "minecraft:air"}
@@ -740,6 +743,10 @@ func (r *structureRuntime) buildStronghold(seed int64, originX, originZ int, rou
 	root.setEntity(px, startY+1, pz+4, SurfaceBlock{Name: "minecraft:spawner"},
 		GeneratedBlockEntity{Type: "minecraft:spawner", SpawnerEntity: "minecraft:silverfish", SpawnerDelay: 20, SpawnerMinDelay: 200, SpawnerMaxDelay: 800, Data: nbtCompound{"id": "minecraft:spawner"}})
 	start := &structureStart{}
-	start.pieces = append(start.pieces, root.piece("minecraft:stronghold", [3]int{startX, startY, startZ}))
+	strongholdPiece := root.piece("minecraft:stronghold", [3]int{startX, startY, startZ})
+	// Stronghold 的 structure JSON 使用 terrain_adaptation=minecraft:bury，
+	// 专用生成器必须把该值带入片段，Beardifier 才会纳入要塞。
+	strongholdPiece.terrainAdaptation = "minecraft:bury"
+	start.pieces = append(start.pieces, strongholdPiece)
 	return start
 }

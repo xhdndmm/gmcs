@@ -140,7 +140,9 @@ func (g *goalZombieCore) step(ctx *aiContext) {
 	// 海龟蛋破坏（Phase 2.3 遗留 helper）：靠近蛋块时推进 240 tick 破坏进度；
 	// 进度期间原地作业，不执行普通目标行为。
 	if zombieFamily(m.Kind) && !m.Baby {
-		packets, broken := ctx.s.zombieTurtleEggBreakStepLocked(ctx.w, m, &m.ZombieEggBreak)
+		preEgg := ctx.eggReady && m.X == ctx.eggX && m.Y == ctx.eggY && m.Z == ctx.eggZ
+		packets, broken := ctx.s.zombieTurtleEggBreakStepWithPrecomputed(ctx.w, m, &m.ZombieEggBreak,
+			preEgg, ctx.eggPos, ctx.eggState, ctx.eggFound)
 		if len(packets) > 0 {
 			ctx.q.ageUps = append(ctx.q.ageUps, packets...)
 		}

@@ -90,6 +90,11 @@ type Router struct {
 
 	// biomeCacheLimit 是每个群系源会话的采样缓存上限（来自性能档位）。
 	biomeCacheLimit int
+	// regionPool 是跨区块复用的有界持久化 region worker 池（所有会话共享）。
+	regionPool *regionWorkerPool
+	// inRegionWorker 标记当前会话正由 regionWorkerPool 内部工作协程持有，
+	// 防止嵌套 runBatch 向同一工作池重入投递引发线程池死锁。
+	inRegionWorker bool
 }
 
 // dimensionTypeForSetting 把 noise_settings 注册名映射到 dimension_type。
@@ -249,6 +254,7 @@ func NewRouterWithPerformance(data *Data, settingName string, seed int64, profil
 		router.biomes = source
 		features.buildFeatureOrderFor(source.possibleBiomes())
 	}
+	router.regionPool = newRegionWorkerPool(router)
 	return router, nil
 }
 
@@ -386,6 +392,7 @@ func (r *Router) resetForReuse() {
 	r.ClearTransientCaches()
 	r.treeLogs = r.treeLogs[:0]
 	r.treeRoots = r.treeRoots[:0]
+	r.inRegionWorker = false
 }
 
 func (r *Router) newSession() *Router {
@@ -431,6 +438,7 @@ func (r *Router) newSession() *Router {
 		veinGapNode:              r.veinGapNode,
 		aquiferNodes:             r.aquiferNodes,
 		fastDensity:              r.fastDensity,
+		regionPool:               r.regionPool,
 	}
 	if r.biomes != nil {
 		session.biomes = r.biomes.cloneFor(session)

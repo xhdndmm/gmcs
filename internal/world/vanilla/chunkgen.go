@@ -242,8 +242,8 @@ func (c *GeneratedChunk) setBlockIDInRange(x, y, z int, id uint16) {
 		}
 		c.heights[slot] = top
 	}
-	// OCEAN_FLOOR_WG：非空气且非流体。
-	if !entry.isAir && !entry.hasFluid {
+	// OCEAN_FLOOR_WG：blocksMotion 谓词（官方 Heightmap.Types.OCEAN_FLOOR_WG）。
+	if entry.oceanFloor {
 		if y > c.oceanHeights[slot] {
 			c.oceanHeights[slot] = y
 		}
@@ -254,7 +254,7 @@ func (c *GeneratedChunk) setBlockIDInRange(x, y, z int, id uint16) {
 		pos := idx - step
 		for candidate := y - 1; candidate >= c.MinY; candidate-- {
 			upper := snap.entries[c.blocks[pos]]
-			if !upper.isAir && !upper.hasFluid {
+			if upper.oceanFloor {
 				top = candidate
 				break
 			}
@@ -377,7 +377,7 @@ func (c *GeneratedChunk) RecalculateHeights() {
 					if top < c.MinY {
 						top = y
 					}
-					if !entry.hasFluid {
+					if entry.oceanFloor {
 						oceanTop = y
 						break
 					}

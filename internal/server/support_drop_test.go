@@ -166,12 +166,12 @@ func TestSugarCaneLosesWater(t *testing.T) {
 	sand := registry.BlockStateIDs["minecraft:sand"]
 	cane := registry.BlockStateIDs["minecraft:sugar_cane"]
 	water := registry.BlockStateIDs["minecraft:water"]
-	if !w.SetBlock(x, y, z, sand) || !w.SetBlock(x+1, y+1, z, water) ||
+	if !w.SetBlock(x, y, z, sand) || !w.SetBlock(x+1, y, z, water) ||
 		!w.SetBlock(x, y+1, z, cane) || !w.SetBlock(x, y+2, z, cane) {
 		t.Fatal("无法放置甘蔗测试方块")
 	}
-	w.SetBlock(x+1, y+1, z, world.AirBlock)
-	instance.broadcastBlockUpdate(world.DimensionOverworld, x+1, y+1, z, int32(world.AirBlock))
+	w.SetBlock(x+1, y, z, world.AirBlock)
+	instance.broadcastBlockUpdate(world.DimensionOverworld, x+1, y, z, int32(world.AirBlock))
 	if got := w.BlockAt(x, y+1, z); got != world.AirBlock {
 		t.Fatalf("甘蔗下半未掉落: %d", got)
 	}
@@ -195,10 +195,10 @@ func TestSugarCaneKeepsOtherWater(t *testing.T) {
 	stone := registry.BlockStateIDs["minecraft:stone"]
 	w.SetBlock(x, y, z, sand)
 	w.SetBlock(x, y+1, z, cane)
-	w.SetBlock(x+1, y+1, z, water)
-	w.SetBlock(x-1, y+1, z, stone)
-	w.SetBlock(x-1, y+1, z, world.AirBlock)
-	instance.broadcastBlockUpdate(world.DimensionOverworld, x-1, y+1, z, int32(world.AirBlock))
+	w.SetBlock(x+1, y, z, water)
+	w.SetBlock(x-1, y, z, stone)
+	w.SetBlock(x-1, y, z, world.AirBlock)
+	instance.broadcastBlockUpdate(world.DimensionOverworld, x-1, y, z, int32(world.AirBlock))
 	if got := w.BlockAt(x, y+1, z); got != cane {
 		t.Fatalf("仍有东侧水源时误删甘蔗: %d", got)
 	}

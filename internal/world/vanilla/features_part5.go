@@ -876,7 +876,9 @@ func (r *Router) placeOre(world *featureWorld, random *legacyRandom, configurati
 			}
 		}
 	}
-	visited := make([]bool, sizeX*sizeY*sizeX)
+	// 原版使用 BitSet，索引按 stride sizeX/sizeY 计算；x/z 闭区间端点
+	// (min+sizeX) 的最大索引超出 sizeX*sizeY*sizeX，必须按完整跨度分配。
+	visited := make([]bool, sizeX+sizeY*sizeX+sizeX*sizeX*sizeY+1)
 	for i := 0; i < targetCount; i++ {
 		ellipsoidRadius := centers[i*4+3]
 		if ellipsoidRadius < 0 {
@@ -904,7 +906,9 @@ func (r *Router) placeOre(world *featureWorld, random *legacyRandom, configurati
 					if nx*nx+ny*ny+nz*nz >= 1 {
 						continue
 					}
-					if !world.InRange(x, y, z) {
+					// 原版顺序：先检查建造高度，再标记 visited，最后才检查
+					// WorldGenRegion.ensureCanWrite 与读取方块状态。
+					if y < world.source.MinY || y >= world.source.MinY+world.source.Height {
 						continue
 					}
 					index := x - minX + (y-minY)*sizeX + (z-minZ)*sizeX*sizeY
@@ -912,6 +916,9 @@ func (r *Router) placeOre(world *featureWorld, random *legacyRandom, configurati
 						continue
 					}
 					visited[index] = true
+					if !world.coversChunk(x, z) {
+						continue
+					}
 					current := world.BlockAt(x, y, z)
 					for _, target := range configuration.targets {
 						if !r.oreTargetMatches(target, current) {

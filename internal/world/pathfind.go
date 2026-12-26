@@ -499,3 +499,108 @@ func FindPathWithCosts(grid PathGrid, openable PathOpenable, terrainCost PathCos
 	}
 	return nil
 }
+
+// surfacePathFeetLocked 在调用方已持有 c.mu.RLock() 且已拿到 col 的前提下，
+// 计算 (lx, lz) 列的可行走脚部高度，供并行寻路按单次读锁批量探测复用。
+func (c *Chunk) surfacePathFeetLocked(lx, lz int, col Column, waterAllowed bool) (int, bool) {
+	if !col.HasTop || !col.HasSolid || registry.IsLavaState(col.TopState) {
+		return 0, false
+	}
+	if registry.IsWaterState(col.TopState) {
+		if !waterAllowed {
+			return 0, false
+		}
+		return col.TopY + 1, true
+	}
+	for y := col.TopY; y >= WorldMinY; y-- {
+		state := c.getBlockStateLocked(lx, y, lz)
+		if registry.IsWaterState(state) || registry.IsLavaState(state) {
+			return 0, false
+		}
+		if !pathSupportingState(state) {
+			continue
+		}
+		feet := y + 1
+		feetState := c.getBlockStateLocked(lx, feet, lz)
+		if feetState != AirBlock && len(registry.BlockStateShape(feetState)) != 0 {
+			return 0, false
+		}
+		return feet, true
+	}
+	return 0, false
+}
+
+// SurfaceColumnProbe 在单次区块读锁内同时完成列顶查询、地表可行走脚部计算以及
+// [rangeY0, rangeY0+len(rangeOut)) 与 [feet, feet+bodyHeight) 方块状态读取，
+// 供并行 AI 寻路按区块缓存复用，消除重复的 World/Chunk 锁竞争。
+func (c *Chunk) SurfaceColumnProbe(lx, lz int, waterAllowed bool, rangeY0 int, rangeOut []uint16,
+	bodyHeight int, bodyOut []uint16) (col Column, feet int, walkable bool) {
+	if c == nil || lx < 0 || lx >= SectionSize || lz < 0 || lz >= SectionSize {
+		return Column{}, 0, false
+	}
+	index := (lz << 4) | lx
+	c.mu.RLock()
+	hasCol := false
+	if c.heights != nil {
+		topValue := c.heights.top[index]
+		solidValue := c.heights.solid[index]
+		if topValue != 0 && solidValue != 0 {
+			col = c.columnFromValuesLocked(lx, lz, topValue, solidValue)
+			hasCol = true
+		}
+	}
+	if !hasCol {
+		c.mu.RUnlock()
+		col = c.Column(lx, lz)
+		c.mu.RLock()
+	}
+	for i := range rangeOut {
+		rangeOut[i] = c.getBlockStateLocked(lx, rangeY0+i, lz)
+	}
+	feet, walkable = c.surfacePathFeetLocked(lx, lz, col, waterAllowed)
+	if walkable && bodyHeight > 0 {
+		n := bodyHeight
+		if n > len(bodyOut) {
+			n = len(bodyOut)
+		}
+		for i := 0; i < n; i++ {
+			bodyOut[i] = c.getBlockStateLocked(lx, feet+i, lz)
+		}
+	}
+	c.mu.RUnlock()
+	return col, feet, walkable
+}
+
+// SurfaceTerrainProbe 在单次区块读锁内返回列顶状态及地表可行走时的脚部/支撑方块状态，
+// 供并行 AI 寻路地形代价计算复用，避免多次加锁与世界哈希表查表。
+func (c *Chunk) SurfaceTerrainProbe(lx, lz int) (topState, feetState, supportState uint16, walkable bool) {
+	if c == nil || lx < 0 || lx >= SectionSize || lz < 0 || lz >= SectionSize {
+		return AirBlock, AirBlock, AirBlock, false
+	}
+	index := (lz << 4) | lx
+	c.mu.RLock()
+	var col Column
+	hasCol := false
+	if c.heights != nil {
+		topValue := c.heights.top[index]
+		solidValue := c.heights.solid[index]
+		if topValue != 0 && solidValue != 0 {
+			col = c.columnFromValuesLocked(lx, lz, topValue, solidValue)
+			hasCol = true
+		}
+	}
+	if !hasCol {
+		c.mu.RUnlock()
+		col = c.Column(lx, lz)
+		c.mu.RLock()
+	}
+	topState = col.TopState
+	feet, ok := c.surfacePathFeetLocked(lx, lz, col, false)
+	if ok {
+		feetState = c.getBlockStateLocked(lx, feet, lz)
+		supportState = c.getBlockStateLocked(lx, feet-1, lz)
+		walkable = true
+	}
+	c.mu.RUnlock()
+	return topState, feetState, supportState, walkable
+}

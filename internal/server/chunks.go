@@ -298,12 +298,13 @@ func (s *session) queueBlockUpdateFrame(pos world.ChunkPos, frame []byte) {
 // 编码期间被修改，重新取帧，避免旧 ChunkData 覆盖 Block Update。
 func (s *session) writeChunkFrame(dim world.Dimension, pos world.ChunkPos, chunk *world.Chunk) error {
 	rev := chunk.Revision()
-	frame := s.server.chunkPacket(dim, pos, chunk)
+	pf := s.server.chunkPacketPooled(dim, pos, chunk)
 	s.server.chunkSendMu.Lock()
 	if chunk.Revision() != rev {
-		frame = s.server.chunkPacket(dim, pos, chunk)
+		pf.Release()
+		pf = s.server.chunkPacketPooled(dim, pos, chunk)
 	}
-	err := s.writeFrame(frame)
+	err := s.writePooledFrame(pf)
 	s.server.chunkSendMu.Unlock()
 	if err == nil {
 		s.server.metrics.chunksSent.Add(1)
@@ -380,10 +381,11 @@ func (s *session) streamChunks(gen uint64, dim world.Dimension) {
 		// 编码在 chunkMu 之外完成；chunkSendMu 内的 revision 复核是既有行为
 		// （保证迟到的旧帧不会覆盖已入队的方块更新）。
 		rev := chunk.Revision()
-		frame := s.server.chunkPacket(dim, pos, chunk)
+		pf := s.server.chunkPacketPooled(dim, pos, chunk)
 		s.server.chunkSendMu.Lock()
 		if chunk.Revision() != rev {
-			frame = s.server.chunkPacket(dim, pos, chunk)
+			pf.Release()
+			pf = s.server.chunkPacketPooled(dim, pos, chunk)
 		}
 		// generation 校验与帧入队必须在同一把 chunkMu 内完成：否则旧维度/
 		// 旧中心的区块帧可能排到 Respawn 或新中心控制包之后，客户端会把
@@ -392,13 +394,16 @@ func (s *session) streamChunks(gen uint64, dim world.Dimension) {
 		// broadcastBlockUpdate -> queueBlockUpdate 的既有加锁顺序一致。
 		s.chunkMu.Lock()
 		if gen != s.chunkStreamGen {
+			pf.Release()
 			s.chunkMu.Unlock()
 			s.server.chunkSendMu.Unlock()
 			return
 		}
 		sendErr := s.writeFrame(batchStartFrame)
 		if sendErr == nil {
-			sendErr = s.writeFrame(frame)
+			sendErr = s.writePooledFrame(pf)
+		} else {
+			pf.Release()
 		}
 		if sendErr == nil {
 			sendErr = s.writeFrame(batchFinishedFrame)
@@ -621,7 +626,9 @@ type chunkPacketEntry struct {
 	key   chunkPacketKey
 	chunk *world.Chunk
 	rev   uint64
-	// frame 是压缩后的完整帧（只读共享，跨连接直接写出）。
+	// pooled 是零拷贝池化压缩帧；缓存持有一份引用，淘汰/失效时 Release。
+	pooled *protocol.PooledFrame
+	// frame 是 pooled.Bytes() 的只读切片视图。
 	frame []byte
 }
 
@@ -648,11 +655,27 @@ func chunkPacketCacheLimit() int {
 // chunkPacket 返回区块数据包：命中缓存时复用同一份只读字节，
 // 否则编码一次并缓存。同一区块的并发未命中经 singleflight 合并：
 // 等待者不重复编码，领取同一份共享帧。
+// chunkPacket 返回区块数据包只读切片视图（供不参与引用计数的旧调用方与测试使用）。
 func (s *Server) chunkPacket(dim world.Dimension, pos world.ChunkPos, chunk *world.Chunk) []byte {
+	pf := s.chunkPacketPooled(dim, pos, chunk)
+	if pf == nil {
+		return nil
+	}
+	pf.Pin()
+	frame := pf.Bytes()
+	pf.Release()
+	return frame
+}
+
+// chunkPacketPooled 返回带引用计数的零拷贝区块压缩帧（调用方拥有 1 次引用，
+// 写出或丢弃后必须调用 Release）。命中缓存时零分配共享同一帧，未命中时
+// 直接在池化缓冲中原地编码与压缩，并经 singleflight 合并并发编码。
+func (s *Server) chunkPacketPooled(dim world.Dimension, pos world.ChunkPos, chunk *world.Chunk) *protocol.PooledFrame {
 	key := chunkPacketKey{dim: dim, pos: pos}
 	cacheGeneration := s.chunkCacheGeneration.Load()
 	for {
 		rev := chunk.Revision()
+		var stale *protocol.PooledFrame
 		s.chunkPackets.mu.Lock()
 		if s.chunkPackets.order == nil {
 			s.chunkPackets.entries = make(map[chunkPacketKey]*list.Element)
@@ -662,16 +685,19 @@ func (s *Server) chunkPacket(dim world.Dimension, pos world.ChunkPos, chunk *wor
 			entry := elem.Value.(*chunkPacketEntry)
 			if entry.chunk == chunk && entry.rev == rev {
 				s.chunkPackets.order.MoveToFront(elem)
+				pf := entry.pooled.Retain()
 				s.chunkPackets.mu.Unlock()
 				s.chunkPackets.hits.Add(1)
-				return entry.frame
+				return pf
 			}
 			s.chunkPackets.order.Remove(elem)
 			delete(s.chunkPackets.entries, key)
+			stale = entry.pooled
 		}
 		// 同一区块的编码正在进行：等待结果后重查缓存。
 		if wait, inflight := s.chunkPackets.inflight[key]; inflight {
 			s.chunkPackets.mu.Unlock()
+			stale.Release()
 			<-wait
 			continue
 		}
@@ -686,55 +712,66 @@ func (s *Server) chunkPacket(dim world.Dimension, pos world.ChunkPos, chunk *wor
 		buffer := chunkEncodePool.Get().(*[]byte)
 		packet := world.AppendChunkDataPacket((*buffer)[:0], chunk)
 		compressStart := time.Now()
-		frame, err := protocol.CompressPacketFrame(packet, compressionThreshold)
+		pf, err := protocol.CompressPacketFramePooled(packet, compressionThreshold)
+		frameLen := 0
+		if pf != nil {
+			frameLen = len(pf.Bytes())
+		}
 		s.metrics.observeCompression(time.Since(compressStart).Nanoseconds(),
-			int64(len(packet)), int64(len(frame)))
+			int64(len(packet)), int64(frameLen))
+		if cap(packet) <= 512*1024 {
+			*buffer = packet[:0]
+		}
 		chunkEncodePool.Put(buffer)
+		// 在新帧已分配/压缩完成后再释放旧缓存项，避免旧引用未释前被同一帧复用。
+		stale.Release()
 
+		var evicted *protocol.PooledFrame
 		s.chunkPackets.mu.Lock()
 		if err != nil {
 			delete(s.chunkPackets.inflight, key)
 			close(done)
 			s.chunkPackets.mu.Unlock()
-			// 构造失败只影响该次发送（帧长度受限，实际不可能发生）；
-			// 等待者会被唤醒并重试。
 			slog.Error("构造区块帧失败", "error", err)
 			return nil
 		}
-		// 空闲释放阶段可能在本编码进行期间清空缓存；重新初始化，
-		// 避免向 nil map/order 写入。
 		if s.chunkPackets.order == nil {
 			s.chunkPackets.entries = make(map[chunkPacketKey]*list.Element)
 			s.chunkPackets.order = list.New()
 		}
-		// 编码期间发生空闲全量卸载：不要把这个迟到帧写回缓存，否则
-		// 空闲测试/退出后帧缓存会重新出现少量条目。
 		if cacheGeneration != s.chunkCacheGeneration.Load() || s.chunkCacheIdle.Load() {
 			delete(s.chunkPackets.inflight, key)
 			close(done)
 			s.chunkPackets.mu.Unlock()
-			return frame
+			return pf
 		}
-		// 编码期间方块可能已被修改（例如点燃 TNT 后立即广播 Air）。
-		// 不能把旧 revision 的帧当作本次发送结果，否则迟到的区块包会覆盖
-		// 已发送的 Block Update，客户端会继续显示旧方块，直到下一次更新。
 		if chunk.Revision() != rev {
 			delete(s.chunkPackets.inflight, key)
 			close(done)
 			s.chunkPackets.mu.Unlock()
+			pf.Release()
 			continue
 		}
-		entry := &chunkPacketEntry{key: key, chunk: chunk, rev: rev, frame: frame}
+		entry := &chunkPacketEntry{
+			key:    key,
+			chunk:  chunk,
+			rev:    rev,
+			pooled: pf.Retain(),
+			frame:  pf.Bytes(),
+		}
 		s.chunkPackets.entries[key] = s.chunkPackets.order.PushFront(entry)
 		if s.chunkPackets.order.Len() > chunkPacketCacheLimit() {
 			oldest := s.chunkPackets.order.Back()
 			s.chunkPackets.order.Remove(oldest)
-			delete(s.chunkPackets.entries, oldest.Value.(*chunkPacketEntry).key)
+			oldEntry := oldest.Value.(*chunkPacketEntry)
+			delete(s.chunkPackets.entries, oldEntry.key)
+			evicted = oldEntry.pooled
 		}
 		delete(s.chunkPackets.inflight, key)
 		close(done)
 		s.chunkPackets.mu.Unlock()
-		return frame
+		evicted.Release()
+		return pf
 	}
 }
 
@@ -1071,12 +1108,15 @@ func (s *Server) releaseIdleDimensions(active map[world.Dimension][]world.ChunkP
 // evictChunkPacket 从区块帧缓存移除指定位置（区块卸载时调用）。
 func (s *Server) evictChunkPacket(dim world.Dimension, pos world.ChunkPos) {
 	key := chunkPacketKey{dim: dim, pos: pos}
+	var evicted *protocol.PooledFrame
 	s.chunkPackets.mu.Lock()
 	if elem, ok := s.chunkPackets.entries[key]; ok {
 		s.chunkPackets.order.Remove(elem)
+		evicted = elem.Value.(*chunkPacketEntry).pooled
 		delete(s.chunkPackets.entries, key)
 	}
 	s.chunkPackets.mu.Unlock()
+	evicted.Release()
 }
 
 // unloadAllChunks 卸载所有已打开维度的全部区块并驱逐区块帧缓存；
@@ -1150,9 +1190,13 @@ func (s *Server) unloadAllChunks() error {
 		// 删除：等待者仍需要完成信号，编码结束后的 generation/idle 检查会阻止
 		// 迟到帧重新入缓存。期间有新玩家加入时保留缓存，避免误清活跃数据。
 		s.chunkPackets.mu.Lock()
+		oldEntries := s.chunkPackets.entries
 		s.chunkPackets.entries = nil
 		s.chunkPackets.order = nil
 		s.chunkPackets.mu.Unlock()
+		for _, elem := range oldEntries {
+			elem.Value.(*chunkPacketEntry).pooled.Release()
+		}
 	}
 	// 空闲服务器不再持有区域文件句柄（fd 交给 GC 回收）。
 	world.ReleaseRegionHandles()

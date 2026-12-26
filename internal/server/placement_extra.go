@@ -373,15 +373,15 @@ func supportedBelow(w *world.World, x, y, z int) bool {
 // distance；水平邻居脚手架取 distance+1 的最小值。
 func scaffoldingDistance(w *world.World, x, y, z int) int {
 	distance := 7
-	if fullBlockSupportAt(w, x, y-1, z) {
-		return 0
-	}
-	if below := w.BlockAtNoLoad(x, y-1, z); blockNameOfState(below) == "minecraft:scaffolding" {
+	below := w.BlockAtNoLoad(x, y-1, z)
+	if blockNameOfState(below) == "minecraft:scaffolding" {
 		if _, props, ok := registry.StateProps(below); ok {
 			if d, err := strconv.Atoi(props["distance"]); err == nil && d >= 0 && d <= 7 {
 				distance = d
 			}
 		}
+	} else if sturdyTopFace(below) {
+		return 0
 	}
 	for _, d := range [4][2]int{{1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
 		if neighbor := w.BlockAtNoLoad(x+d[0], y, z+d[1]); blockNameOfState(neighbor) == "minecraft:scaffolding" {
@@ -403,11 +403,14 @@ func scaffoldingCanSurvive(w *world.World, x, y, z int) bool {
 
 // scaffoldingPlacementState 计算脚手架放置后的 distance/bottom/waterlogged。
 // 对应 ScaffoldingBlock.getStateForPlacement：distance 由 getDistance 得到；
-// 下方为水时 bottom=true；目标格本身是水时 waterlogged=true。
+// bottom = distance>0 且下方不是脚手架；目标格本身是水源时 waterlogged=true。
 func scaffoldingPlacementState(w *world.World, x, y, z int) (uint16, bool) {
 	distance := scaffoldingDistance(w, x, y, z)
-	bottom := isWaterState(w.BlockAtNoLoad(x, y-1, z))
-	waterlogged := isWaterState(w.BlockAtNoLoad(x, y, z))
+	below := w.BlockAtNoLoad(x, y-1, z)
+	bottom := distance > 0 && blockNameOfState(below) != "minecraft:scaffolding"
+	targetState := w.BlockAtNoLoad(x, y, z)
+	targetInfo, targetFluid := fluidInfoOf(targetState)
+	waterlogged := targetFluid && targetInfo.name == waterBlockName && targetInfo.source
 	// 传播时目标位置已经是脚手架：保留其 waterlogged，不能被“当前方块
 	// 不是水”误清掉；放置时目标格为水才设置 waterlogged=true。
 	if current := w.BlockAtNoLoad(x, y, z); blockNameOfState(current) == "minecraft:scaffolding" {

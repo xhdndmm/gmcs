@@ -17,15 +17,18 @@ func sugarCaneCanSurvive(w *world.World, x, y, z int) bool {
 	if !ok {
 		return false
 	}
-	switch belowName {
-	case "minecraft:grass_block", "minecraft:dirt", "minecraft:coarse_dirt",
-		"minecraft:podzol", "minecraft:sand", "minecraft:red_sand", "minecraft:mud",
-		"minecraft:moss_block", "minecraft:sugar_cane":
-	default:
+	if belowName == sugarCaneBlockName {
+		return true
+	}
+	// 原版 SugarCaneBlock.canSurvive：下方必须是 #minecraft:dirt 或
+	// #minecraft:sand，且水平四邻在**支撑方块同一层**（y-1）存在水或
+	// waterlogged 方块；不是甘蔗自身同层。
+	if !registry.BlockNameInTag("minecraft:dirt", belowName) &&
+		!registry.BlockNameInTag("minecraft:sand", belowName) {
 		return false
 	}
 	for _, dir := range [][2]int{{0, -1}, {0, 1}, {-1, 0}, {1, 0}} {
-		neighbor := w.BlockAtNoLoad(x+dir[0], y, z+dir[1])
+		neighbor := w.BlockAtNoLoad(x+dir[0], y-1, z+dir[1])
 		if isWaterState(neighbor) || registry.IsWaterloggedState(neighbor) {
 			return true
 		}

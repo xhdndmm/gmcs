@@ -489,23 +489,31 @@ func (s *Server) navigateMob(w *world.World, m *mob, targetX, targetY, targetZ, 
 	m.PathCooldown = mobPathRefreshTicks
 	from := world.PathNode{X: int(math.Floor(m.X)), Y: int(math.Floor(m.Y + 0.5)), Z: int(math.Floor(m.Z))}
 	goal := world.PathNode{X: int(math.Floor(targetX)), Y: int(math.Floor(targetY + 0.5)), Z: int(math.Floor(targetZ))}
-	limits := world.DefaultPathLimits()
-	limits.MaxStepUp += mobJumpBoostLevel(m)
-	m.Path3D = false
-	m.Path = world.FindPathWithCosts(s.mobPathGrid(w, m), s.mobPathOpenableGrid(w, m),
-		s.mobPathTerrainCost(w), from, goal, limits)
-	m.PathStep = 0
-	if len(m.Path) == 0 && math.Abs(targetY-m.Y) > 1.5 {
-		// 地表路径失败且目标有明显高度差：尝试洞穴/多层地面 3D 路径。
-		limits3D := world.DefaultPath3DLimits()
-		limits3D.MaxNodes = 256
-		limits3D.MaxRange = 32
-		limits3D.MaxStepUp = 1
-		limits3D.MaxFall = 3
-		cost3D := s.mobPath3DCostForMode(w, m, mobPathModeGround3D)
-		m.Path = s.planMobPath3DWithCosts(m, s.withPathCheck(w, m.Kind, mobPathModeGround3D), cost3D, from, goal, limits3D)
+	if pre := s.tickScratch.activePre; pre != nil && pre.pathComputed && pre.pathFrom == from && pre.pathGoal == goal {
+		m.Path = pre.path
+		m.Path3D = pre.path3D
 		m.PathStep = 0
-		m.Path3D = len(m.Path) > 0
+		pre.path = nil
+		pre.pathComputed = false
+	} else {
+		limits := world.DefaultPathLimits()
+		limits.MaxStepUp += mobJumpBoostLevel(m)
+		m.Path3D = false
+		m.Path = world.FindPathWithCosts(s.mobPathGrid(w, m), s.mobPathOpenableGrid(w, m),
+			s.mobPathTerrainCost(w), from, goal, limits)
+		m.PathStep = 0
+		if len(m.Path) == 0 && math.Abs(targetY-m.Y) > 1.5 {
+			// 地表路径失败且目标有明显高度差：尝试洞穴/多层地面 3D 路径。
+			limits3D := world.DefaultPath3DLimits()
+			limits3D.MaxNodes = 256
+			limits3D.MaxRange = 32
+			limits3D.MaxStepUp = 1
+			limits3D.MaxFall = 3
+			cost3D := s.mobPath3DCostForMode(w, m, mobPathModeGround3D)
+			m.Path = s.planMobPath3DWithCosts(m, s.withPathCheck(w, m.Kind, mobPathModeGround3D), cost3D, from, goal, limits3D)
+			m.PathStep = 0
+			m.Path3D = len(m.Path) > 0
+		}
 	}
 	if len(m.Path) == 0 {
 		m.clearPath()

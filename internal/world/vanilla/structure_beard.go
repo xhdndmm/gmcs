@@ -41,27 +41,39 @@ func (r *Router) BeardifierForChunk(chunk *GeneratedChunk, biomes *BiomeSource) 
 				pieces = append(pieces, junction.point)
 			}
 		}
+		// 原版 eud.a 以 structure 的 terrain_adaptation 作为该 start 所有
+		// rigid 的调整类型；jigsaw 池片段仅在 projection=rigid 时加入，
+		// 专用生成器片段（无 pool element）ground_level_delta 固定为 0。
+		startAdaptation := start.pieces[0].terrainAdaptation
+		if !beardTerrainAdaptation(startAdaptation) {
+			return
+		}
 		for _, piece := range start.pieces {
-			box, ok := beardBoxForPiece(piece)
-			if !ok {
-				continue
+			poolPiece := piece.element.Type != "" || len(piece.children) > 0
+			groundLevelDelta := 0
+			if poolPiece {
+				if piece.projection != "rigid" {
+					continue
+				}
+				groundLevelDelta = piece.groundLevelDelta
 			}
-			if box.MaxX < minChunkX || box.MinX > maxChunkX ||
-				box.MaxZ < minChunkZ || box.MinZ > maxChunkZ {
-				continue
+			boxes := piece.beardBoxes
+			if len(boxes) == 0 {
+				if box, ok := beardBoxForPiece(piece); ok {
+					boxes = []beardBox{box}
+				}
 			}
-			// 原版把全部片段子盒传给 Beardifier；非地形调整片段也参与
-			// bury 的 *0.4 项，而不是只参与 rigid 偏移。
-			rigidPiece := piece.projection == "rigid" ||
-				(piece.template == nil && piece.templateName == "")
-			if !rigidPiece || !beardTerrainAdaptation(piece.terrainAdaptation) {
-				continue
+			for _, box := range boxes {
+				if box.MaxX < minChunkX || box.MinX > maxChunkX ||
+					box.MaxZ < minChunkZ || box.MinZ > maxChunkZ {
+					continue
+				}
+				rigids = append(rigids, beardRigid{
+					box:               box,
+					terrainAdjustment: startAdaptation,
+					groundLevelDelta:  groundLevelDelta,
+				})
 			}
-			rigids = append(rigids, beardRigid{
-				box:               box,
-				terrainAdjustment: piece.terrainAdaptation,
-				groundLevelDelta:  piece.groundLevelDelta,
-			})
 		}
 	}
 

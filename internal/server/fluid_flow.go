@@ -120,7 +120,7 @@ func (s *Server) fluidFlowVector(w *world.World, pos [3]int) (float64, float64, 
 // fluidBlocksMotion 报告方块是否阻挡流体横向流动（原版 BlockState.blocksMotion：
 // 碰撞形状为空时不阻挡；这里用生成的全部方块碰撞形状近似）。
 func fluidBlocksMotion(state uint16) bool {
-	return len(registry.BlockStateShape(state)) > 0
+	return registry.BlockStateBlocksMotion(state)
 }
 
 // fluidSolidFace 报告 (x, y, z) 方块在 dir 方向的表面是否完整（原版

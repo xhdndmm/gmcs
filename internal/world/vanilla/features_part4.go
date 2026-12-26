@@ -6,7 +6,6 @@ package vanilla
 
 import (
 	"encoding/json"
-	"math"
 	"strings"
 
 	"gmcs/internal/registry"
@@ -624,194 +623,15 @@ func (r *Router) applyFeatureRef(chunk *GeneratedChunk, world *featureWorld, ran
 		}
 	}
 
-	if len(ref.placements) == 0 {
-		switch {
-		case placed.ore != nil:
-			r.placeOre(world, random, *placed.ore, x, y, z)
-		case placed.tree != nil:
-			r.placeTree(chunk, world, random, *placed.tree, x, y, z)
-		case placed.selector != nil:
-			r.placeSelector(chunk, world, random, *placed.selector, x, y, z)
-		case placed.patch != nil:
-			r.placePatch(chunk, world, random, *placed.patch, x, y, z)
-		case placed.simple != nil:
-			r.placeSimpleAt(chunk, world, random, *placed.simple, x, y, z)
-		case placed.spring != nil:
-			r.placeSpringInWorld(chunk, world, *placed.spring, x, y, z)
-		case placed.seagrass != nil:
-			r.placeSeagrass(chunk, world, random, *placed.seagrass, x, y, z)
-		case placed.lake != nil:
-			r.placeLakeInWorld(chunk, world, random, *placed.lake, x, y, z)
-		case placed.vegetation != nil:
-			r.placeVegetationPatch(chunk, world, random, *placed.vegetation, x, y, z)
-		case placed.pile != nil:
-			r.placeBlockPile(chunk, world, random, *placed.pile, x, y, z)
-		case placed.disk != nil:
-			r.placeDiskInWorld(chunk, world, random, *placed.disk, x, y, z)
-		case placed.bamboo != nil:
-			r.placeBamboo(chunk, random, *placed.bamboo, x, y, z)
-		case placed.kelp != nil:
-			r.placeKelpInWorld(chunk, world, random, x, y, z)
-		case placed.multiface != nil:
-			r.placeMultifaceInWorld(chunk, world, random, *placed.multiface, x, y, z)
-		case placed.fossil != nil:
-			r.placeFossil(chunk, random, *placed.fossil, x, y, z)
-		case placed.fallenTree != nil:
-			r.placeFallenTreeInWorld(chunk, world, random, *placed.fallenTree, x, y, z)
-		case placed.geode != nil:
-			r.placeGeodeExact(chunk, random, *placed.geode, x, y, z)
-		case placed.extra != nil:
-			r.placeExtra(chunk, world, random, *placed.extra, x, y, z)
-		}
+	// 内层 placed feature 的 placement 链必须按原版 Stream.flatMap 的逐位置
+	// 递归语义执行；旧实现按 modifier 逐个批量处理，会在 count/height_range/
+	// in_square 交错时改变随机数消费顺序。这里统一复用 applyPlacedFeatureFrom。
+	if len(ref.placements) > 0 {
+		placed.placements = ref.placements
+		r.applyPlacedFeatureFrom(chunk, world, random, placed, nil, featurePosition{x: x, y: y, z: z})
 		return
 	}
-	// 内层 placed feature 通常只有 block predicate；从头应用 placement 会把
-	// 随机原点再次当作区块原点，因此这里只应用确定性的 predicate/heightmap。
-	positions := []featurePosition{{x: x, y: y, z: z}}
-	for _, modifier := range ref.placements {
-		if !modifier.supported {
-			return
-		}
-		switch modifier.kind {
-		case "minecraft:environment_scan":
-			next := make([]featurePosition, 0, len(positions))
-			for _, position := range positions {
-				if modifier.allowed != nil && !r.blockPredicateMatchesAt(chunk, world, modifier.allowed, position.x, position.y, position.z) {
-					continue
-				}
-				dx, dy, dz := directionDelta(modifier.direction)
-				found := false
-				for step := 0; step < modifier.maxSteps; step++ {
-					position.x += dx
-					position.y += dy
-					position.z += dz
-					if !chunk.InRange(position.x, position.y, position.z) {
-						break
-					}
-					if modifier.predicate == nil || r.blockPredicateMatchesAt(chunk, world, modifier.predicate, position.x, position.y, position.z) {
-						found = true
-						break
-					}
-				}
-				if found {
-					next = append(next, position)
-				}
-			}
-			positions = next
-		case "minecraft:surface_relative_threshold_filter":
-			filtered := positions[:0]
-			for _, position := range positions {
-				height := chunkHeightmap(chunk, position.x, position.z, modifier.heightmap)
-				value := position.y - height
-				if modifier.thresholdMin != nil && value < *modifier.thresholdMin {
-					continue
-				}
-				if modifier.thresholdMax != nil && value > *modifier.thresholdMax {
-					continue
-				}
-				filtered = append(filtered, position)
-			}
-			positions = filtered
-		case "minecraft:count_on_every_layer":
-			next := make([]featurePosition, 0, len(positions))
-			for _, position := range positions {
-				layer := 0
-				for {
-					found := false
-					count := modifier.count.sample(random)
-					for n := 0; n < count; n++ {
-						px := position.x + random.nextIntBounded(16)
-						pz := position.z + random.nextIntBounded(16)
-						py := countOnEveryLayerY(chunk, px, pz, layer)
-						if py != math.MinInt {
-							next = append(next, featurePosition{x: px, y: py, z: pz})
-							found = true
-						}
-					}
-					if !found {
-						break
-					}
-					layer++
-				}
-			}
-			positions = next
-		case "minecraft:fixed_placement":
-			next := positions[:0]
-			for range positions {
-				for _, fixed := range modifier.positions {
-					if fixed[0] >= chunk.MinX && fixed[0] < chunk.MinX+16 && fixed[2] >= chunk.MinZ && fixed[2] < chunk.MinZ+16 {
-						next = append(next, featurePosition{x: fixed[0], y: fixed[1], z: fixed[2]})
-					}
-				}
-			}
-			positions = next
-		case "minecraft:random_offset":
-			for i := range positions {
-				xOffset := modifier.xzSpread.sample(random)
-				zOffset := modifier.xzSpread.sample(random)
-				positions[i].x += xOffset
-				positions[i].z += zOffset
-				positions[i].y += modifier.ySpread.sample(random)
-			}
-		case "minecraft:block_predicate_filter":
-			filtered := positions[:0]
-			for _, position := range positions {
-				if r.blockPredicateMatchesAt(chunk, world, modifier.predicate, position.x, position.y, position.z) {
-					filtered = append(filtered, position)
-				}
-			}
-			positions = filtered
-		case "minecraft:heightmap":
-			for i := range positions {
-				positions[i].y = chunkHeightmap(chunk, positions[i].x, positions[i].z, modifier.heightmap) + 1
-			}
-		case "minecraft:surface_water_depth_filter":
-			// 在内层 rare 情况下直接保留。
-		case "minecraft:biome":
-		default:
-			return
-		}
-	}
-	for _, position := range positions {
-		switch {
-		case placed.ore != nil:
-			r.placeOre(world, random, *placed.ore, position.x, position.y, position.z)
-		case placed.tree != nil:
-			r.placeTree(chunk, world, random, *placed.tree, position.x, position.y, position.z)
-		case placed.selector != nil:
-			r.placeSelector(chunk, world, random, *placed.selector, position.x, position.y, position.z)
-		case placed.patch != nil:
-			r.placePatch(chunk, world, random, *placed.patch, position.x, position.y, position.z)
-		case placed.simple != nil:
-			r.placeSimpleAt(chunk, world, random, *placed.simple, position.x, position.y, position.z)
-		case placed.spring != nil:
-			r.placeSpringInWorld(chunk, world, *placed.spring, position.x, position.y, position.z)
-		case placed.seagrass != nil:
-			r.placeSeagrass(chunk, world, random, *placed.seagrass, position.x, position.y, position.z)
-		case placed.lake != nil:
-			r.placeLakeInWorld(chunk, world, random, *placed.lake, position.x, position.y, position.z)
-		case placed.vegetation != nil:
-			r.placeVegetationPatch(chunk, world, random, *placed.vegetation, position.x, position.y, position.z)
-		case placed.pile != nil:
-			r.placeBlockPile(chunk, world, random, *placed.pile, position.x, position.y, position.z)
-		case placed.disk != nil:
-			r.placeDiskInWorld(chunk, world, random, *placed.disk, position.x, position.y, position.z)
-		case placed.bamboo != nil:
-			r.placeBamboo(chunk, random, *placed.bamboo, position.x, position.y, position.z)
-		case placed.kelp != nil:
-			r.placeKelpInWorld(chunk, world, random, position.x, position.y, position.z)
-		case placed.multiface != nil:
-			r.placeMultifaceInWorld(chunk, world, random, *placed.multiface, position.x, position.y, position.z)
-		case placed.fossil != nil:
-			r.placeFossil(chunk, random, *placed.fossil, position.x, position.y, position.z)
-		case placed.fallenTree != nil:
-			r.placeFallenTreeInWorld(chunk, world, random, *placed.fallenTree, position.x, position.y, position.z)
-		case placed.geode != nil:
-			r.placeGeodeExact(chunk, random, *placed.geode, position.x, position.y, position.z)
-		case placed.extra != nil:
-			r.placeExtra(chunk, world, random, *placed.extra, position.x, position.y, position.z)
-		}
-	}
+	r.placePlacedFeatureAt(chunk, world, random, placed, featurePosition{x: x, y: y, z: z})
 }
 
 func treeMinimumWidth(configuration treeConfiguration, treeHeight, layer int) int {
@@ -917,31 +737,8 @@ func (r *Router) placeTree(chunk *GeneratedChunk, world *featureWorld, random *l
 		configuration.trunkType == "minecraft:fancy_trunk_placer" {
 		r.placeTreeBranches(chunk, world, random, configuration, x, y, z, height)
 	}
-	// 深色橡木/巨型树在主干顶部向外分叉；简单增加两层树干。
-	if width == 2 && configuration.trunkType != "minecraft:mega_jungle_trunk_placer" {
-		for offset := height - 2; offset < height; offset++ {
-			placeBranch := func(bx, by, bz int, place bool) {
-				if !place {
-					return
-				}
-				setTreeBlock(chunk, world, bx, by, bz, configuration.trunk)
-				if chunk.InRange(bx, by, bz) {
-					r.treeLogs = append(r.treeLogs, featurePosition{x: bx, y: by, z: bz})
-				}
-			}
-			placeBranch(x-1, y+offset, z+random.nextIntBounded(2), random.nextBoolean())
-			placeBranch(x+width, y+offset, z+random.nextIntBounded(2), random.nextBoolean())
-			placeBranch(x+random.nextIntBounded(2), y+offset, z-1, random.nextBoolean())
-			placeBranch(x+random.nextIntBounded(2), y+offset, z+width, random.nextBoolean())
-		}
-	}
 	leaves := make([]featurePosition, 0, 64)
 	leafX, leafZ := x, z
-	if width == 2 {
-		leafX, leafZ = x, z
-		// 巨型树树冠覆盖 2×2 主干上方；blob 半径加一以接近原版体积。
-		configuration.foliageRadius = intProvider{kind: "minecraft:constant", constant: configuration.foliageRadius.sample(random) + 1}
-	}
 	switch configuration.foliageType {
 	case "minecraft:spruce_foliage_placer":
 		r.placeSpruceFoliage(chunk, world, random, configuration, leafX, y, leafZ, height, foliageHeight, foliageRadius, &leaves)

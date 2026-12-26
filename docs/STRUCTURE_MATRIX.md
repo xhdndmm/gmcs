@@ -31,6 +31,21 @@ vancmp 参数基准：
 | 末地城 end_city | `gmcs-b4-official/world/DIM1/region/r.1.1.mca`、`r.2.1.mca`，起点 (992,672) | (57..67, 37..47) | 0 / 7,929,856（筛选集合） | 官方 41 片段布局逐项一致 |
 | 折跃门 end_gateway | 官方服务端 `/place feature`，末地 (1007,150,687) | (62..63, 42..43)，只比较 3×5×3 放置范围 | 0 / 45（完整方块名及状态） | NBT 出口 (100,50,0)、精确传送标记已核对；自然生成的位置待验证 |
 
+
+## 结构片段子盒与 ground_level_delta（2026-12-26）
+
+- Beardifier 构造按原版 `eud.a`：以 structure 的 `terrain_adaptation` 作为
+  整个 start 的 rigid 调整类型；jigsaw 池片段仅在 `projection=rigid` 时
+  进入 rigid，专用生成器片段 `ground_level_delta=0`。
+- 矿洞/要塞等专用生成器现在暴露完整 fill 子盒（`structurePiece.beardBoxes`，
+  结构缓存持久化为 `beard_boxes`），片段 `origin` 改为实际最小角；stronghold
+  带入 `terrain_adaptation=minecraft:bury`。回归
+  `TestStrongholdMineshaftBeardifierSubBoxes`。
+- 固定种子/原点的 34 个结构家族摘要矩阵由
+  `internal/world/vanilla/testdata/structure_reference_matrix.txt` 锁定；
+  mineshaft/stronghold origin 修正后摘要已同步更新。官方逐方块残差矩阵仍
+  以本文件上表及以下复现命令为准（本次未重新生成官方参考世界）。
+
 ## Beardifier 对比
 
 村庄 2026-12-06 历史对比（随后模板空气修复后的旧记录为 1,735）：

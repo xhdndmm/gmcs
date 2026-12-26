@@ -628,6 +628,15 @@ func (w *World) ColumnAt(x, z int) (Column, bool) {
 	return chunk.Column(floorMod(x, SectionSize), floorMod(z, SectionSize)), true
 }
 
+// LoadedChunk 返回已在内存中的区块指针，未加载时返回 nil；不触发磁盘加载或地形生成。
+// 供并行 AI 感知/寻路工作协程做短周期区块句柄缓存，避免每格重复获取 w.mu.RLock。
+func (w *World) LoadedChunk(cx, cz int) *Chunk {
+	w.mu.RLock()
+	chunk := w.chunks[ChunkPos{X: cx, Z: cz}]
+	w.mu.RUnlock()
+	return chunk
+}
+
 // BlockAtLoaded 读取已加载区块上的方块状态，区块不在内存时返回 ok=false。
 // 与 BlockAt 不同，它绝不触发磁盘加载或地形生成，适合随机刻/天气抽样等
 // “只处理已加载区块”的路径（原版随机刻只发生在 ticking chunk 中）。

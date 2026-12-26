@@ -126,13 +126,28 @@ func (s *Server) zombieTurtleEggToBreakLocked(w *world.World, m *mob) ([3]int, u
 // 调用方必须持有 entityMu。
 func (s *Server) zombieTurtleEggBreakStepLocked(w *world.World, m *mob,
 	state *zombieTurtleEggBreakState) ([]pendingPacket, *pendingZombieTurtleEggBreak) {
+	return s.zombieTurtleEggBreakStepWithPrecomputed(w, m, state, false, [3]int{}, 0, false)
+}
+
+func (s *Server) zombieTurtleEggBreakStepWithPrecomputed(w *world.World, m *mob,
+	state *zombieTurtleEggBreakState, preReady bool, prePos [3]int, preState uint16,
+	preFound bool) ([]pendingPacket, *pendingZombieTurtleEggBreak) {
 	if state == nil {
 		return nil, nil
 	}
 	if m == nil || w == nil || m.Dead || !zombieFamily(m.Kind) || !s.rules.mobGriefing.Load() {
 		return s.resetZombieTurtleEggBreakLocked(m, state), nil
 	}
-	pos, blockState, ok := s.zombieTurtleEggToBreakLocked(w, m)
+	var (
+		pos        [3]int
+		blockState uint16
+		ok         bool
+	)
+	if preReady {
+		pos, blockState, ok = prePos, preState, preFound
+	} else {
+		pos, blockState, ok = s.zombieTurtleEggToBreakLocked(w, m)
+	}
 	if !ok {
 		return s.resetZombieTurtleEggBreakLocked(m, state), nil
 	}

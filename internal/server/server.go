@@ -504,6 +504,8 @@ type Server struct {
 	// tickScratch 是 tick 热路径复用的临时切片（由单线程 tick 驱动填充，
 	// 见 tickScratch 的说明）。
 	tickScratch tickScratch
+	// aiPool 是有界可复用的跨生物 AI 并行预计算工作池（见 ai_parallel.go）。
+	aiPool aiWorkerPool
 
 	// 门/活板门/栅栏门开合音效（按 BlockSetType 分组；缺失时为 0，静默）。
 	soundDoorOpen       [openableSoundGroups]int32
@@ -1189,6 +1191,7 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 	<-shutdownDone
 	s.wg.Wait()
 	loops.Wait()
+	s.aiPool.close()
 	// 全部会话结束、后台循环停止：保存全部已加载维度世界。
 	if err := s.closeWorlds(); err != nil {
 		slog.Error("failed to save the world", "error", err)

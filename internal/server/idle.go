@@ -164,9 +164,13 @@ func (s *Server) releaseIdleRuntimeCaches() {
 	// 区块帧缓存持有 *world.Chunk；空闲时清空 entries/order 让 GC 回收。
 	// inflight 可能仍有一个正在编码的调用，保留其完成信号并由原调用清理。
 	s.chunkPackets.mu.Lock()
+	oldEntries := s.chunkPackets.entries
 	s.chunkPackets.order = nil
 	s.chunkPackets.entries = nil
 	s.chunkPackets.mu.Unlock()
+	for _, elem := range oldEntries {
+		elem.Value.(*chunkPacketEntry).pooled.Release()
+	}
 }
 
 // releaseIdleEntities 先保存可持久化实体，再清空内存实体表。保存失败时

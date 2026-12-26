@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"sync"
+	"sync/atomic"
 )
 
 const MaxPacketSize = 2 << 20
@@ -228,52 +229,180 @@ func WritePacketWithCompression(writer io.Writer, packet []byte, threshold int32
 	return err
 }
 
-// CompressPacketFrame 构造 WritePacketWithCompression 将写出的完整帧字节
-// （帧长度 varint + 数据长度 varint + 包数据/压缩数据）。内容与玩家无关的
-// 广播包（区块数据、注册表）可构造一次、跨连接共享，免去重复压缩与拷贝；
-// 返回的切片只读共享，并发写出安全。
-func CompressPacketFrame(packet []byte, threshold int32) ([]byte, error) {
+const (
+	// maxCompressedHeaderLen 是压缩帧前缀的最大字节数：
+	// 帧长度 VarInt（最多 5 字节）+ 数据长度 VarInt（最多 5 字节）。
+	maxCompressedHeaderLen = 10
+	// maxPooledFrameCap 限制归还到 pooledFramePool 的单帧缓冲容量，
+	// 避免偶发超大帧长期占住对象池内存。
+	maxPooledFrameCap = 128 * 1024
+)
+
+// frameSliceWriter 将 zlib 压缩输出直接追加到预留前缀空位后的目标切片中，
+// 消除中间 bytes.Buffer 与压缩后的整帧二次拷贝。
+type frameSliceWriter struct {
+	buf []byte
+}
+
+func (w *frameSliceWriter) Write(p []byte) (int, error) {
+	w.buf = append(w.buf, p...)
+	return len(p), nil
+}
+
+// estimateCompressedCap 为零拷贝压缩帧估算合理的初始容量，减少大包扩容。
+func estimateCompressedCap(rawLen int) int {
+	est := rawLen/3 + 64
+	if est < 512 {
+		est = 512
+	}
+	if est > rawLen+64 {
+		est = rawLen + 64
+	}
+	return est
+}
+
+// compressPacketIntoWriter 直接将完整帧（帧长度 VarInt + 数据长度 VarInt + 负载）
+// 原地写入 w.buf（复用其容量或按需分配），在偏移 maxCompressedHeaderLen 处直接输出
+// zlib 字节流再回填前缀，全程零负载拷贝且不产生额外 io.Writer 堆逃逸。
+func compressPacketIntoWriter(w *frameSliceWriter, packet []byte, threshold int32) (start int, err error) {
 	if threshold < 0 {
-		return nil, fmt.Errorf("compression threshold must not be negative")
+		return 0, fmt.Errorf("compression threshold must not be negative")
 	}
 	if len(packet) > MaxPacketSize {
-		return nil, fmt.Errorf("packet length %d exceeds the maximum %d", len(packet), MaxPacketSize)
+		return 0, fmt.Errorf("packet length %d exceeds the maximum %d", len(packet), MaxPacketSize)
 	}
 	if int64(len(packet)) < int64(threshold) {
-		// 帧 = varint(0) + 包数据；帧长度前缀 = varint(5+len(packet))。
-		// 一次精确分配写完整个帧，避免中间 payload 切片。
-		payloadLength := 1 + len(packet) // dataLength=0 的 varint 占 1 字节
-		frame := make([]byte, 0, varIntLen(int32(payloadLength))+payloadLength)
-		frame = AppendVarInt(frame, int32(payloadLength))
-		frame = AppendVarInt(frame, 0)
-		return append(frame, packet...), nil
+		payloadLength := 1 + len(packet)
+		total := varIntLen(int32(payloadLength)) + payloadLength
+		if cap(w.buf) < total {
+			w.buf = make([]byte, 0, total)
+		} else {
+			w.buf = w.buf[:0]
+		}
+		w.buf = AppendVarInt(w.buf, int32(payloadLength))
+		w.buf = AppendVarInt(w.buf, 0)
+		w.buf = append(w.buf, packet...)
+		return 0, nil
 	}
 
-	buffer := compressBufferPool.Get().(*bytes.Buffer)
-	buffer.Reset()
+	wantCap := maxCompressedHeaderLen + estimateCompressedCap(len(packet))
+	if cap(w.buf) < wantCap {
+		w.buf = make([]byte, maxCompressedHeaderLen, wantCap)
+	} else {
+		w.buf = w.buf[:maxCompressedHeaderLen]
+	}
+
 	compressor := compressWriterPool.Get().(*zlib.Writer)
-	compressor.Reset(buffer)
-	_, err := compressor.Write(packet)
+	compressor.Reset(w)
+	_, err = compressor.Write(packet)
 	if err == nil {
 		err = compressor.Close()
 	}
 	compressWriterPool.Put(compressor)
 	if err != nil {
-		compressBufferPool.Put(buffer)
-		return nil, fmt.Errorf("compress packet: %w", err)
+		return 0, fmt.Errorf("compress packet: %w", err)
 	}
 
-	// 帧格式：帧长度 varint | 数据长度 varint | 压缩数据。
-	// compressed 仍指向池化 buffer 的底层数组；必须先把数据复制到返回帧，
-	// 之后才能归还 buffer，否则其他 goroutine 会复用并覆盖该内存。
-	compressed := buffer.Bytes()
-	payloadLength := varIntLen(int32(len(packet))) + len(compressed)
-	frame := make([]byte, 0, varIntLen(int32(payloadLength))+payloadLength)
-	frame = AppendVarInt(frame, int32(payloadLength))
-	frame = AppendVarInt(frame, int32(len(packet)))
-	frame = append(frame, compressed...)
-	compressBufferPool.Put(buffer)
-	return frame, nil
+	compressedLen := len(w.buf) - maxCompressedHeaderLen
+	dataLenSize := varIntLen(int32(len(packet)))
+	payloadLength := dataLenSize + compressedLen
+	headerLen := varIntLen(int32(payloadLength)) + dataLenSize
+	start = maxCompressedHeaderLen - headerLen
+	hdr := AppendVarInt(w.buf[start:start], int32(payloadLength))
+	_ = AppendVarInt(hdr, int32(len(packet)))
+	return start, nil
+}
+
+// PooledFrame 是带原子引用计数的零拷贝共享压缩帧。
+// 多个网络连接与区块帧缓存可并发读取 Bytes()；所有持有者 Release() 后，
+// 底层切片自动归还到 pooledFramePool，实现热路径零拷贝且零帧分配。
+type PooledFrame struct {
+	writer frameSliceWriter
+	start  int
+	refs   atomic.Int32
+	pinned atomic.Bool
+}
+
+var pooledFramePool = sync.Pool{
+	New: func() any { return new(PooledFrame) },
+}
+
+// Bytes 返回只读的完整网络帧切片；调用方必须仍持有有效引用。
+func (f *PooledFrame) Bytes() []byte {
+	if f == nil {
+		return nil
+	}
+	return f.writer.buf[f.start:]
+}
+
+// Retain 增加一次引用并返回自身，供扇出到多个会话发送队列时使用。
+func (f *PooledFrame) Retain() *PooledFrame {
+	if f == nil {
+		return nil
+	}
+	f.refs.Add(1)
+	return f
+}
+
+// Pin 标记该帧已暴露给不参与引用计数的外部 []byte 持有者；
+// 引用归零后不会将底层切片放回对象池，避免悬空复用。
+func (f *PooledFrame) Pin() {
+	if f != nil {
+		f.pinned.Store(true)
+	}
+}
+
+// Release 减少一次引用；当引用归零且未被 Pin 时，将底层缓冲归还对象池。
+func (f *PooledFrame) Release() {
+	if f == nil {
+		return
+	}
+	if f.refs.Add(-1) != 0 {
+		return
+	}
+	if f.pinned.Load() {
+		return
+	}
+	if cap(f.writer.buf) > maxPooledFrameCap {
+		f.writer.buf = nil
+	} else {
+		f.writer.buf = f.writer.buf[:0]
+	}
+	f.start = 0
+	pooledFramePool.Put(f)
+}
+
+// CompressPacketFramePooled 直接在池化缓冲中零拷贝构造完整压缩帧，返回引用计数为 1
+// 的 *PooledFrame；调用方（及其扇出目标）用完后必须配对调用 Release。
+func CompressPacketFramePooled(packet []byte, threshold int32) (*PooledFrame, error) {
+	pf := pooledFramePool.Get().(*PooledFrame)
+	pf.pinned.Store(false)
+	start, err := compressPacketIntoWriter(&pf.writer, packet, threshold)
+	if err != nil {
+		if cap(pf.writer.buf) > maxPooledFrameCap {
+			pf.writer.buf = nil
+		} else {
+			pf.writer.buf = pf.writer.buf[:0]
+		}
+		pf.start = 0
+		pooledFramePool.Put(pf)
+		return nil, err
+	}
+	pf.start = start
+	pf.refs.Store(1)
+	return pf, nil
+}
+
+// CompressPacketFrame 构造 WritePacketWithCompression 将写出的完整帧字节
+// （帧长度 varint + 数据长度 varint + 包数据/压缩数据）。直接在预留 10 字节
+// 头部空位的目标切片中压缩并回填 VarInt 前缀，零负载拷贝；返回切片只读共享。
+func CompressPacketFrame(packet []byte, threshold int32) ([]byte, error) {
+	var w frameSliceWriter
+	start, err := compressPacketIntoWriter(&w, packet, threshold)
+	if err != nil {
+		return nil, err
+	}
+	return w.buf[start:], nil
 }
 
 // varIntLen 返回非负 int32 的 VarInt 编码字节数。

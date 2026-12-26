@@ -194,7 +194,7 @@ func (s *Server) tryStartFallingAt(w *world.World, dim world.Dimension, x, y, z 
 	if !ok || !fallingBlockNames[name] {
 		return false
 	}
-	if y <= world.WorldMinY || !s.isAirState(w.BlockAtNoLoad(x, y-1, z)) {
+	if y <= world.WorldMinY || !fallingStateIsFree(w.BlockAtNoLoad(x, y-1, z)) {
 		return false
 	}
 	if s.fallingTypeID == 0 {
@@ -217,6 +217,22 @@ func (s *Server) tryStartFallingAt(w *world.World, dim world.Dimension, x, y, z 
 	s.entityMu.Unlock()
 	s.broadcastFallingAdd(snapshot)
 	return true
+}
+
+// fallingStateIsFree 对应原版 FallingBlock.isFree：
+// 空气、火、液体与 #minecraft:replaceable 方块可以穿过下落。
+func fallingStateIsFree(state uint16) bool {
+	if state == world.AirBlock || registry.IsFireState(state) ||
+		registry.IsWaterState(state) || registry.IsLavaState(state) {
+		return true
+	}
+	if name, ok := registry.BlockNameByState(state); ok {
+		switch name {
+		case "minecraft:air", "minecraft:cave_air", "minecraft:void_air":
+			return true
+		}
+	}
+	return registry.BlockTagContains("minecraft:replaceable", state)
 }
 
 // fallingBlockAddPackets 返回落方块的 Add Entity 包。原版 FallingBlockEntity
@@ -308,46 +324,55 @@ func (s *Server) tickFallingBlocks() {
 		bx, bz := int(math.Floor(f.X)), int(math.Floor(f.Z))
 		by := int(math.Floor(newY))
 		below := w.BlockAtNoLoad(bx, by-1, bz)
-		if by-1 >= world.WorldMinY && !s.isAirState(below) {
-			// 落点被占用：优先落地为方块；水/岩浆等流体中通常掉落物品，
-			// 但混凝土粉末会凝固成混凝土方块（原版 ConcretePowderBlock）。
-			if isWaterState(below) || isLavaState(below) {
-				concrete, concreteOK := concreteStateForPowderState(f.State)
-				if concreteOK && w.SetBlock(bx, by, bz, concrete) {
-					updates = append(updates, fallingBlockUpdate{
-						dim: f.Dim, x: bx, y: by, z: bz, state: concrete,
-					})
-				} else {
-					drops = append(drops, fallingDrop{
-						dim: f.Dim, state: f.State, x: f.X, y: f.Y, z: f.Z,
-					})
-				}
+		concrete, concreteOK := concreteStateForPowderState(f.State)
+		waterBelow := isWaterState(below) || registry.IsWaterloggedState(below)
+		landBlocked := by-1 >= world.WorldMinY && !fallingStateIsFree(below)
+		if by-1 >= world.WorldMinY && concreteOK && waterBelow {
+			// 混凝土粉末接触水立即凝固（原版 ConcretePowderBlock）；不像沙/
+			// 砂砾/铁砧/龙蛋那样穿水，而是在水面落点固化。
+			if w.SetBlock(bx, by, bz, concrete) {
+				updates = append(updates, fallingBlockUpdate{
+					dim: f.Dim, x: bx, y: by, z: bz, state: concrete,
+				})
 			} else {
-				shatter := false
-				if newState, broke, triggered := s.maybeDegradeFallingAnvil(f); triggered {
-					if broke {
-						shatter = true
-					} else {
-						f.State = newState
-					}
+				drops = append(drops, fallingDrop{
+					dim: f.Dim, state: f.State, x: f.X, y: f.Y, z: f.Z,
+				})
+			}
+			delete(s.fallingBlocks, id)
+			removes = append(removes, fallingRemoval{dim: f.Dim, id: id, x: f.X, z: f.Z})
+			continue
+		}
+		if landBlocked {
+			landState := f.State
+			if concreteOK && concreteAdjacentWater(w, bx, by, bz) {
+				landState = concrete
+			}
+			shatter := false
+			if newState, broke, triggered := s.maybeDegradeFallingAnvil(f); triggered {
+				if broke {
+					shatter = true
+				} else {
+					f.State = newState
+					landState = newState
 				}
-				canPlace := !shatter
-				if canPlace {
-					if _, isDripstone := pointedDripstonePropertiesOf(f.State); isDripstone {
-						canPlace = pointedDripstoneCanSurvive(w, bx, by, bz, f.State)
-					}
+			}
+			canPlace := !shatter
+			if canPlace {
+				if _, isDripstone := pointedDripstonePropertiesOf(landState); isDripstone {
+					canPlace = pointedDripstoneCanSurvive(w, bx, by, bz, landState)
 				}
-				if canPlace && w.SetBlock(bx, by, bz, f.State) {
-					updates = append(updates, fallingBlockUpdate{
-						dim: f.Dim, x: bx, y: by, z: bz, state: f.State,
-					})
-				} else if !canPlace && !shatter {
-					// 原版 FallingBlockEntity 落地时 canSurvive 失败：不放置方块，
-					// 走 onBrokenAfterFall 并掉落物品。
-					drops = append(drops, fallingDrop{
-						dim: f.Dim, state: f.State, x: f.X, y: f.Y, z: f.Z,
-					})
-				}
+			}
+			if canPlace && w.SetBlock(bx, by, bz, landState) {
+				updates = append(updates, fallingBlockUpdate{
+					dim: f.Dim, x: bx, y: by, z: bz, state: landState,
+				})
+			} else if !canPlace && !shatter {
+				// 原版 FallingBlockEntity 落地时 canSurvive 失败：不放置方块，
+				// 走 onBrokenAfterFall 并掉落物品。
+				drops = append(drops, fallingDrop{
+					dim: f.Dim, state: f.State, x: f.X, y: f.Y, z: f.Z,
+				})
 			}
 			if damage := s.fallingBlockImpactDamageFor(f); damage > 0 {
 				impact := fallingAnvilImpact{

@@ -878,7 +878,7 @@ func TestSugarCaneCanSurviveAndGrow(t *testing.T) {
 	w := instance.testWorld()
 	x, y, z := 10, 90, 10
 	w.SetBlock(x, y-1, z, world.GrassBlock)
-	w.SetBlock(x+1, y, z, world.WaterBlock)
+	w.SetBlock(x+1, y-1, z, world.WaterBlock)
 	state := registry.BlockStateIDs[sugarCaneBlockName]
 	if !sugarCaneCanSurvive(w, x, y, z) {
 		t.Fatal("sugar cane should survive next to water")
@@ -907,7 +907,7 @@ func TestSugarCaneBoneMealGrowsTop(t *testing.T) {
 	w := instance.testWorld()
 	x, y, z := 11, 90, 11
 	w.SetBlock(x, y-1, z, world.GrassBlock)
-	w.SetBlock(x+1, y, z, world.WaterBlock)
+	w.SetBlock(x+1, y-1, z, world.WaterBlock)
 	state := registry.BlockStateIDs[sugarCaneBlockName]
 	w.SetBlock(x, y, z, state)
 	if !instance.applyBoneMeal(w, world.DimensionOverworld, [3]int{x, y, z}, state) {

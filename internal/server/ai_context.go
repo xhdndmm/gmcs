@@ -61,15 +61,29 @@ type aiQueues struct {
 // aiContext 是一次 mob tick 的 AI 上下文；实例复用 tickScratch.ai，每只生物
 // 重置，避免每 tick 分配。goal 不得把该指针保存到 tick 之后。
 type aiContext struct {
-	s       *Server
-	m       *mob
-	w       *world.World
-	stats   mobStats
-	targets []mobTargetPlayer
-	players []*session
-	senses  aiSenses
-	sensors aiBrainSensors
-	q       aiQueues
+	s           *Server
+	m           *mob
+	w           *world.World
+	stats       mobStats
+	targets     []mobTargetPlayer
+	players     []*session
+	senses      aiSenses
+	sensesReady bool
+	sensesX     float64
+	sensesY     float64
+	sensesZ     float64
+	// sensesTargetFingerprint 捕获 ctx.targets 内容变化；同一 tick 内目标快照
+	// 被替换/清空时不能复用旧感知缓存。
+	sensesTargetFingerprint uint64
+	eggReady                bool
+	eggX                    float64
+	eggY                    float64
+	eggZ                    float64
+	eggPos                  [3]int
+	eggState                uint16
+	eggFound                bool
+	sensors                 aiBrainSensors
+	q                       aiQueues
 
 	// attemptedMove/moved 与 legacy 分支保持相同的语义，供迁移期对照。
 	attemptedMove bool

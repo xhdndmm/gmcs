@@ -49,6 +49,7 @@ var errSessionOutputClosed = errors.New("session output closed")
 
 type outboundMessage struct {
 	frame      []byte
+	pooled     *protocol.PooledFrame
 	closeAfter bool
 	// coalesce 表示该帧来自实体/玩家位置广播，可以等待一个很短的聚合
 	// 窗口后再刷出；聊天、容器、区块等交互帧保持立即写，不引入额外延迟。
@@ -105,10 +106,45 @@ func (s *session) startOutput() bool {
 	return true
 }
 
+func releaseOutboundBatch(batch []outboundMessage) {
+	for i := range batch {
+		if batch[i].pooled != nil {
+			batch[i].pooled.Release()
+			batch[i].pooled = nil
+		}
+		batch[i].frame = nil
+	}
+}
+
+func (o *sessionOutput) drainAndReleaseRemaining() {
+	for {
+		select {
+		case msg := <-o.messages:
+			if msg.pooled != nil {
+				msg.pooled.Release()
+			}
+		default:
+			o.spillMu.Lock()
+			for i := range o.spill {
+				if o.spill[i].pooled != nil {
+					o.spill[i].pooled.Release()
+					o.spill[i].pooled = nil
+				}
+			}
+			o.spill = o.spill[:0]
+			o.spillMu.Unlock()
+			return
+		}
+	}
+}
+
 func (o *sessionOutput) loop() {
-	defer close(o.done)
+	defer func() {
+		o.drainAndReleaseRemaining()
+		close(o.done)
+	}()
 	// 复用批次切片，避免每个网络批次分配一次；batch 只在本次循环写入完成
-	// 前持有帧引用，Flush 后即可安全覆盖。
+	// 前持有帧引用，Flush 后立即释放池化帧引用。
 	batch := make([]outboundMessage, 0, sessionOutputBatch)
 	for {
 		// 溢出缓冲优先：它在主队列满期间累积，必须先于之后入队的帧写出，
@@ -153,6 +189,7 @@ func (o *sessionOutput) loop() {
 				time.Sleep(sessionOutputLinger)
 				select {
 				case <-o.stop:
+					releaseOutboundBatch(batch)
 					return
 				default:
 				}
@@ -181,6 +218,7 @@ func (o *sessionOutput) loop() {
 				}
 			}
 			if err := o.refreshWriteDeadline(); err != nil {
+				releaseOutboundBatch(batch)
 				_ = o.session.conn.Close()
 				return
 			}
@@ -205,6 +243,7 @@ func (o *sessionOutput) loop() {
 				writeErr = o.session.buffered.Flush()
 			}
 			o.session.writeMu.Unlock()
+			releaseOutboundBatch(batch)
 			if writeErr != nil {
 				_ = o.session.conn.Close()
 				return
@@ -244,6 +283,14 @@ func (o *sessionOutput) enqueue(frame []byte) error {
 	return o.enqueueMessage(outboundMessage{frame: frame})
 }
 
+// enqueuePooled 入队零拷贝池化帧；接管调用方传入的 1 次引用，入队失败时立即释放。
+func (o *sessionOutput) enqueuePooled(pf *protocol.PooledFrame) error {
+	if pf == nil {
+		return nil
+	}
+	return o.enqueueMessage(outboundMessage{frame: pf.Bytes(), pooled: pf})
+}
+
 // enqueueCoalesced 入队一个可聚合的广播帧（实体位置等）。写循环会在
 // 1 ms 窗口内收集同批帧，减少高频广播的系统调用；非广播帧仍由 enqueue
 // 立即刷出。
@@ -255,6 +302,9 @@ func (o *sessionOutput) enqueueCoalesced(frame []byte) error {
 // 溢出缓冲（保持 FIFO），溢出缓冲也满才是真正的慢客户端。
 func (o *sessionOutput) enqueueMessage(message outboundMessage) error {
 	if o == nil || o.closed.Load() {
+		if message.pooled != nil {
+			message.pooled.Release()
+		}
 		return errSessionOutputClosed
 	}
 	// 溢出缓冲非空时，新消息必须排在它后面（否则后发帧会先被写出）。
@@ -262,6 +312,9 @@ func (o *sessionOutput) enqueueMessage(message outboundMessage) error {
 	if len(o.spill) > 0 {
 		if len(o.spill) >= sessionOutputOverflowLimit {
 			o.spillMu.Unlock()
+			if message.pooled != nil {
+				message.pooled.Release()
+			}
 			o.fail("溢出缓冲已满（客户端长期不读取数据）")
 			return errSessionOutputClosed
 		}
@@ -278,6 +331,9 @@ func (o *sessionOutput) enqueueMessage(message outboundMessage) error {
 	o.spillMu.Lock()
 	if len(o.spill) >= sessionOutputOverflowLimit {
 		o.spillMu.Unlock()
+		if message.pooled != nil {
+			message.pooled.Release()
+		}
 		o.fail("发送队列与溢出缓冲均已满（客户端长期不读取数据）")
 		return errSessionOutputClosed
 	}

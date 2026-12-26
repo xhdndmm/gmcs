@@ -559,15 +559,33 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 		if m.Kind == mobNautilus {
 			accepted = nautilusAcceptsFood(m, held)
 		}
+		fedForGrowth := false
 		if m.Baby && accepted {
 			m.AgeTicks -= max(1, m.AgeTicks/10)
 			consumed = true
+			fedForGrowth = true
 		} else if !m.Baby && m.Kind != mobHappyGhast && m.LoveTicks == 0 && m.BreedCooldown == 0 && accepted {
 			// 成年：进入求偶；原版只在成功 setInLove 时消耗一个食物。
 			// HappyGhast.canFallInLove 恒为 false，成年个体吃雪球不会繁殖。
 			m.LoveTicks = mobLoveTicks
 			packets = append(packets, protocol.EncodeEntityEvent(m.ID, protocol.EntityEventLove))
 			consumed = true
+		}
+		if fedForGrowth {
+			if particleID, ok := registry.StaticEntryID("minecraft:particle_type", "minecraft:happy_villager"); ok {
+				packets = append(packets, protocol.EncodeLevelParticles(
+					m.X, m.Y+float64(mobBodyHeight(m.Kind))*0.5, m.Z, 0.3, 0.3, 0.3, 0, 7, particleID, false))
+			}
+		}
+		if consumed {
+			eatSound, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity."+stats.name+".eat")
+			if !ok {
+				eatSound, ok = registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.generic.eat")
+			}
+			if ok {
+				packets = append(packets, protocol.EncodeEntitySoundEffect(
+					eatSound, protocol.SoundCategoryNeutral, m.ID, 1, 1, 0))
+			}
 		}
 		if consumed && m.Kind == mobNautilus &&
 			registry.ItemInTag("minecraft:nautilus_bucket_food", held.ItemID) {

@@ -90,10 +90,12 @@ func (s *Server) resendLightDirtyChunk(players []*session, dim world.Dimension, 
 	if !chunk.HasPendingLight() {
 		return
 	}
-	frame := s.chunkPacket(dim, pos, chunk)
-	if len(frame) == 0 {
+	pf := s.chunkPacketPooled(dim, pos, chunk)
+	if pf == nil || len(pf.Bytes()) == 0 {
+		pf.Release()
 		return
 	}
+	defer pf.Release()
 	centerX := float64(pos.X<<4) + 8
 	centerZ := float64(pos.Z<<4) + 8
 	for _, player := range players {
@@ -107,6 +109,6 @@ func (s *Server) resendLightDirtyChunk(players []*session, dim world.Dimension, 
 		if !player.chunkSent(pos) {
 			continue
 		}
-		player.tryWriteShared(frame)
+		player.tryWritePooled(pf.Retain())
 	}
 }

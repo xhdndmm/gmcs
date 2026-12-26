@@ -157,6 +157,10 @@ func tickBrainMob(ctx *aiContext) {
 	}
 	ctx.s.senseBrainSensors(ctx)
 	if spec.sensors != nil {
+		// 自定义传感器自行定义感知集合；清除 tickMobs 预填的通用感知，
+		// 避免潜影贝/河豚等复用过期的 nearest/nearestPlayer。
+		ctx.senses = aiSenses{}
+		ctx.sensesReady = false
 		spec.sensors(ctx)
 	} else {
 		ctx.s.senseMob(ctx)

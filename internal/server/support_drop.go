@@ -259,34 +259,46 @@ func faceAttachedSupportOffset(state uint16, name string) (int, int, int, bool) 
 	return 0, 0, 0, false
 }
 
-// dropUnsupportedSugarCane 在方块更新后检查四周同层甘蔗：原版甘蔗要求
-// 下方为沙/泥土/甘蔗，且同一格水平四邻至少有一格水（含 waterlogged）。
-// 水被移除后失去最后水源的甘蔗会立即掉落。
+// dropUnsupportedSugarCane 在方块更新后检查受影响的甘蔗：原版甘蔗要求
+// 下方为 #dirt/#sand（或甘蔗），且支撑方块同层的水平四邻至少有一格水
+// （含 waterlogged）。更新位置可能正是支撑方块，或其水平邻格水源，
+// 对应甘蔗位于更新位置的上一格。
 func (s *Server) dropUnsupportedSugarCane(dim world.Dimension, x, y, z int) {
 	w := s.worldFor(dim)
 	if w == nil {
 		return
 	}
+	candidates := [][3]int{{x, y + 1, z}}
 	for _, off := range [][2]int{{1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
-		cx, cz := x+off[0], z+off[1]
-		if blockNameOfState(w.BlockAtNoLoad(cx, y, cz)) != "minecraft:sugar_cane" {
+		candidates = append(candidates, [3]int{x + off[0], y + 1, z + off[1]})
+	}
+	// 同一位置本身也可能是甘蔗（更新发生在甘蔗格同层邻格）。
+	candidates = append(candidates, [3]int{x, y, z})
+	seen := make(map[[3]int]bool, len(candidates))
+	for _, pos := range candidates {
+		cx, cy, cz := pos[0], pos[1], pos[2]
+		if seen[pos] {
 			continue
 		}
-		if sugarCaneHasWater(w, cx, y, cz) {
+		seen[pos] = true
+		if blockNameOfState(w.BlockAtNoLoad(cx, cy, cz)) != "minecraft:sugar_cane" {
 			continue
 		}
-		state := w.BlockAtNoLoad(cx, y, cz)
-		if w.SetBlockLoaded(cx, y, cz, world.AirBlock) {
-			s.dropBlockItem(dim, state, cx, y, cz, item.Empty())
-			s.broadcastBlockUpdate(dim, cx, y, cz, int32(world.AirBlock))
+		if sugarCaneCanSurvive(w, cx, cy, cz) {
+			continue
+		}
+		state := w.BlockAtNoLoad(cx, cy, cz)
+		if w.SetBlockLoaded(cx, cy, cz, world.AirBlock) {
+			s.dropBlockItem(dim, state, cx, cy, cz, item.Empty())
+			s.broadcastBlockUpdate(dim, cx, cy, cz, int32(world.AirBlock))
 		}
 	}
 }
 
-// sugarCaneHasWater 报告甘蔗同层四邻是否有水（源/流动/waterlogged）。
+// sugarCaneHasWater 报告甘蔗支撑方块同层四邻是否有水（源/流动/waterlogged）。
 func sugarCaneHasWater(w *world.World, x, y, z int) bool {
 	for _, off := range [][2]int{{1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
-		state := w.BlockAtNoLoad(x+off[0], y, z+off[1])
+		state := w.BlockAtNoLoad(x+off[0], y-1, z+off[1])
 		if registry.IsWaterState(state) || registry.IsWaterloggedState(state) {
 			return true
 		}

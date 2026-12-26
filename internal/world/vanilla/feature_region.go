@@ -533,39 +533,16 @@ func (r *Router) prefetchBaseNeighborhoodAt(chunkX, chunkZ int) {
 	if len(keys) == 0 {
 		return
 	}
-	jobs := make(chan chunkCoord, len(keys))
-	for _, key := range keys {
-		jobs <- key
-	}
-	close(jobs)
-	// 复用固定数量的求值会话；5×5 预取如果每块新建 Router，会重复分配
-	// 求值器/密度网格，反而增加 GC 峰值。
-	workers := min(r.basePrefetchWorkers, runtime.GOMAXPROCS(0))
-	if workers > len(keys) {
-		workers = len(keys)
-	}
-	if workers < 1 {
-		workers = 1
-	}
-	var wg sync.WaitGroup
-	for i := 0; i < workers; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			session := r.NewSession()
-			defer r.ReleaseSession(session)
-			for key := range jobs {
-				session.baseChunkCache.getOrGenerateCompact(key, func() *GeneratedChunk {
-					generated, _, err := session.generateBaseChunk(key.x, key.z)
-					if err != nil {
-						return nil
-					}
-					return generated
-				})
+	r.regionPool.runBatch(r, len(keys), func(session *Router, idx int) {
+		key := keys[idx]
+		session.baseChunkCache.getOrGenerateCompact(key, func() *GeneratedChunk {
+			generated, _, err := session.generateBaseChunk(key.x, key.z)
+			if err != nil {
+				return nil
 			}
-		}()
-	}
-	wg.Wait()
+			return generated
+		})
+	})
 }
 
 func (r *Router) applyRegionFeaturesOrdered(chunk *GeneratedChunk, biomes *BiomeSource) {
@@ -581,61 +558,34 @@ func (r *Router) applyRegionFeaturesOrdered(chunk *GeneratedChunk, biomes *Biome
 	items := make([]item, 0, 9)
 	center := r.ensureFeatureResult(chunk.ChunkX, chunk.ChunkZ, chunk, biomes)
 	items = append(items, item{result: center})
-	var neighborhood *regionNeighborhood
-	if _, err := r.Biomes(); err == nil {
-		neighborhood = r.startRegionNeighborhood(chunk)
+	var neighborOffsets [8][2]int
+	nIdx := 0
+	for dz := -1; dz <= 1; dz++ {
+		for dx := -1; dx <= 1; dx++ {
+			if dx == 0 && dz == 0 {
+				continue
+			}
+			neighborOffsets[nIdx] = [2]int{dx, dz}
+			nIdx++
+		}
 	}
-	if neighborhood == nil {
-		for dz := -1; dz <= 1; dz++ {
-			for dx := -1; dx <= 1; dx++ {
-				if dx == 0 && dz == 0 {
-					continue
-				}
-				items = append(items, item{dx: dx, dz: dz, result: r.ensureFeatureResult(chunk.ChunkX+dx, chunk.ChunkZ+dz, nil, biomes)})
-			}
-		}
-	} else {
-		ordered := neighborhood.wait()
-		for dz := -1; dz <= 1; dz++ {
-			for dx := -1; dx <= 1; dx++ {
-				if dx == 0 && dz == 0 {
-					continue
-				}
-				items = append(items, item{dx: dx, dz: dz, result: ordered[dx+1][dz+1]})
-			}
-		}
+	var neighborResults [8]*featureResult
+	r.regionPool.runBatch(r, len(neighborOffsets), func(session *Router, idx int) {
+		dx, dz := neighborOffsets[idx][0], neighborOffsets[idx][1]
+		neighborResults[idx] = session.ensureFeatureResult(chunk.ChunkX+dx, chunk.ChunkZ+dz, nil, nil)
+	})
+	for idx, off := range neighborOffsets {
+		items = append(items, item{dx: off[0], dz: off[1], result: neighborResults[idx]})
 	}
 	// 用顺序语义下（能看到更早邻区写入）的 refined 结果替换 9 个来源的
 	// 独立结果；中心区块先恢复为基础地形，再统一按来源区块顺序重放所有
 	// 写入，避免 prepared/R0 中心区块残留已被 refined 覆盖掉的写入。
 	refinedResults := make([]*featureResult, len(items))
-	workers := r.featureRegionWorkers
-	if workers < 1 {
-		workers = 1
-	}
-	if workers > len(items) {
-		workers = len(items)
-	}
-	jobs := make(chan int, len(items))
-	for i := range items {
-		jobs <- i
-	}
-	close(jobs)
-	var refineWG sync.WaitGroup
-	refineWG.Add(workers)
-	for w := 0; w < workers; w++ {
-		go func() {
-			defer refineWG.Done()
-			session := r.NewSession()
-			defer r.ReleaseSession(session)
-			for i := range jobs {
-				x := chunk.ChunkX + items[i].dx
-				z := chunk.ChunkZ + items[i].dz
-				refinedResults[i] = session.ensureRefined2FeatureResult(x, z, nil)
-			}
-		}()
-	}
-	refineWG.Wait()
+	r.regionPool.runBatch(r, len(items), func(session *Router, idx int) {
+		x := chunk.ChunkX + items[idx].dx
+		z := chunk.ChunkZ + items[idx].dz
+		refinedResults[idx] = session.ensureRefined2FeatureResult(x, z, nil)
+	})
 	refinedUsed := false
 	for i := range items {
 		if refinedResults[i] != nil {

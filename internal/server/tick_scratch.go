@@ -68,6 +68,12 @@ type tickScratch struct {
 	// 目标/猎物扫描退化为每 tick 每只生物的 O(N²) 全表遍历。
 	mobQuery mobQueryIndex
 
+	// 跨生物并行 AI 预计算批次缓冲（每帧复用底层数组，零分配）。
+	aiBatch    []*mob
+	aiResults  []aiPrecomputed
+	aiBatchGen uint32
+	activePre  *aiPrecomputed
+
 	// 实体跟踪 Tick（entity_tracking.go）。
 	trackAdds      []trackAddOp
 	trackRemoves   []trackRemoveOp

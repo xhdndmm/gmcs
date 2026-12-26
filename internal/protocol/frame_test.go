@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"compress/zlib"
 	"errors"
+	"sync"
 	"testing"
 )
 
@@ -267,5 +268,48 @@ func TestCompressPacketFrameRejectsOversizedPacket(t *testing.T) {
 	packet := make([]byte, MaxPacketSize+1)
 	if _, err := CompressPacketFrame(packet, 1); err == nil {
 		t.Fatal("超过 MaxPacketSize 的包应被拒绝")
+	}
+}
+
+// TestCompressPacketFramePooledRoundtripAndConcurrentReuse 验证零拷贝池化帧与
+// WritePacketWithCompression 逐字节一致，且并发 Retain/Release 无数据竞争。
+func TestCompressPacketFramePooledRoundtripAndConcurrentReuse(t *testing.T) {
+	for _, size := range []int{0, 16, 255, 256, 4096, 65536} {
+		packet := make([]byte, size)
+		for i := range packet {
+			packet[i] = byte((i * 29) ^ (i >> 2))
+		}
+		var want bytes.Buffer
+		if err := WritePacketWithCompression(&want, packet, 256); err != nil {
+			t.Fatalf("size=%d WritePacketWithCompression: %v", size, err)
+		}
+		pf, err := CompressPacketFramePooled(packet, 256)
+		if err != nil {
+			t.Fatalf("size=%d CompressPacketFramePooled: %v", size, err)
+		}
+		if !bytes.Equal(pf.Bytes(), want.Bytes()) {
+			pf.Release()
+			t.Fatalf("size=%d pooled frame bytes mismatch (got %d, want %d)", size, len(pf.Bytes()), want.Len())
+		}
+		// 并发扇出到 8 个消费者读取并释放。
+		var wg sync.WaitGroup
+		for i := 0; i < 8; i++ {
+			held := pf.Retain()
+			wg.Add(1)
+			go func(f *PooledFrame) {
+				defer wg.Done()
+				defer f.Release()
+				got, err := ReadPacketWithCompression(bytes.NewReader(f.Bytes()), 256)
+				if err != nil {
+					t.Errorf("size=%d ReadPacketWithCompression: %v", size, err)
+					return
+				}
+				if !bytes.Equal(got, packet) {
+					t.Errorf("size=%d roundtrip payload mismatch", size)
+				}
+			}(held)
+		}
+		pf.Release()
+		wg.Wait()
 	}
 }

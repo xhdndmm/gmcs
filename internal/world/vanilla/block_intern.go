@@ -7,6 +7,8 @@ package vanilla
 import (
 	"sync"
 	"sync/atomic"
+
+	"gmcs/internal/registry"
 )
 
 // 常用无属性方块的固定 ID（与 globalBlockTable 初始表严格对应）。
@@ -30,11 +32,12 @@ const (
 )
 
 type internedBlock struct {
-	block    SurfaceBlock
-	isAir    bool
-	isWater  bool
-	isLava   bool
-	hasFluid bool
+	block      SurfaceBlock
+	isAir      bool
+	isWater    bool
+	isLava     bool
+	hasFluid   bool
+	oceanFloor bool
 }
 
 type blockInternSnapshot struct {
@@ -98,12 +101,23 @@ func makeInternedBlock(b SurfaceBlock) internedBlock {
 	cloned := SurfaceBlock{Name: b.Name, Properties: props}
 	isWater := cloned.Name == "minecraft:water"
 	isLava := cloned.Name == "minecraft:lava"
+	// OCEAN_FLOOR_WG 使用官方 BlockStateBase::blocksMotion 谓词（不是简单
+	// 的“非空气非流体”）；在方块 intern 时缓存，供 SetBlock/高度图更新复用。
+	oceanFloor := false
+	if !cloned.IsAir() && !isWater && !isLava {
+		if state, ok := blockStateIDForPredicate(cloned); ok {
+			oceanFloor = registry.BlockStateBlocksMotion(state)
+		} else {
+			oceanFloor = true
+		}
+	}
 	return internedBlock{
-		block:    cloned,
-		isAir:    cloned.IsAir(),
-		isWater:  isWater,
-		isLava:   isLava,
-		hasFluid: isWater || isLava,
+		block:      cloned,
+		isAir:      cloned.IsAir(),
+		isWater:    isWater,
+		isLava:     isLava,
+		hasFluid:   isWater || isLava,
+		oceanFloor: oceanFloor,
 	}
 }
 

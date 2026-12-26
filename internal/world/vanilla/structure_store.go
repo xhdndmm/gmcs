@@ -53,6 +53,7 @@ type diskStructurePiece struct {
 	GenerationDepth   int32                `json:"generation_depth,omitempty"`
 	Monument          *diskMonument        `json:"monument,omitempty"`
 	Size              [3]int               `json:"size,omitempty"`
+	BeardBoxes        [][6]int             `json:"beard_boxes,omitempty"`
 	Blocks            []diskStructureBlock `json:"blocks,omitempty"`
 	RuinedPortal      *diskRuinedPortal    `json:"ruined_portal,omitempty"`
 	Fortress          *diskFortressPiece   `json:"fortress,omitempty"`
@@ -153,6 +154,12 @@ func (s *structureStartStore) load(key structureStartKey, runtime *structureRunt
 			generationDepth:   item.GenerationDepth,
 			materialized:      item.Materialized,
 			size:              item.Size,
+		}
+		if len(item.BeardBoxes) > 0 {
+			piece.beardBoxes = make([]beardBox, 0, len(item.BeardBoxes))
+			for _, b := range item.BeardBoxes {
+				piece.beardBoxes = append(piece.beardBoxes, beardBox{MinX: b[0], MinY: b[1], MinZ: b[2], MaxX: b[3], MaxY: b[4], MaxZ: b[5]})
+			}
 		}
 		if item.TemplatePosition != nil {
 			piece.position = *item.TemplatePosition
@@ -267,6 +274,12 @@ func (s *structureStartStore) save(key structureStartKey, start *structureStart)
 		if isMansionPiece(piece) || isEndCityPiece(piece) {
 			item.TemplatePosition = &piece.position
 			item.MansionMirrorZ = piece.mansionMirrorZ
+		}
+		if len(piece.beardBoxes) > 0 {
+			item.BeardBoxes = make([][6]int, 0, len(piece.beardBoxes))
+			for _, b := range piece.beardBoxes {
+				item.BeardBoxes = append(item.BeardBoxes, [6]int{b.MinX, b.MinY, b.MinZ, b.MaxX, b.MaxY, b.MaxZ})
+			}
 		}
 		if piece.monument != nil {
 			item.Monument = snapshotMonument(piece.monument)
