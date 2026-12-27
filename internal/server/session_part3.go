@@ -551,6 +551,11 @@ func (s *session) playReadLoop() {
 				continue
 			}
 			if !s.actionBudget.allow(time.Now(), actionRate, actionBurst) {
+				// 限流丢弃破坏包时仍须确认预测序号（O(1) 合并到下一 tick 单个回执），
+				// 否则客户端 BlockStatePredictionHandler 不会回滚本地预测，留下幽灵方块。
+				if action.Status == statusStartDestroy || action.Status == statusAbortDestroy || action.Status == statusStopDestroy {
+					s.markBlockChangedAck(action.Sequence)
+				}
 				continue // 交互洪泛（挖掘/丢弃）
 			}
 			s.server.handlePlayerAction(s, action)
@@ -560,6 +565,9 @@ func (s *session) playReadLoop() {
 				continue
 			}
 			if !s.actionBudget.allow(time.Now(), actionRate, actionBurst) {
+				// 限流丢弃放置/使用包时仍须确认预测序号，让客户端回滚本地预测，
+				// 避免滚轮连点/高频交互产生大量幽灵方块。
+				s.markBlockChangedAck(use.Sequence)
 				continue // 交互洪泛（放置/使用）
 			}
 			s.server.handleUseItemOn(s, use)
@@ -746,8 +754,8 @@ func (s *session) playReadLoop() {
 			if err != nil {
 				continue
 			}
-			s.markBlockChangedAck(use.Sequence)
 			s.server.handleUseItemRotation(s, use.Hand, use.Yaw, use.Pitch)
+			s.markBlockChangedAck(use.Sequence)
 		case playServerboundPacketIDEditBook:
 			// 书与笔编辑/签名（原版书页编辑界面在客户端，服务端只接收结果）。
 			if !s.actionBudget.allow(time.Now(), actionRate, actionBurst) {

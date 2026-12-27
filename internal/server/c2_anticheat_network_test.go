@@ -301,3 +301,61 @@ func TestVehicleMultiPassengerAndRemoteControl(t *testing.T) {
 		t.Fatalf("第二乘客前移后位置 = (%.3f,%.3f,%.3f), want (%.3f,%.3f,%.3f)", seatX, seatY, seatZ, wantX, wantY, wantZ)
 	}
 }
+
+// TestActionBudgetDropStillAcksBlockChanged 验证交互限流丢弃 UseItemOn 与
+// PlayerAction（破坏）时仍会记录 BlockChangedAck 序号，确保客户端回滚本地预测、
+// 不在高频点击/滚轮交互下留下大量幽灵方块，同时方块本体确实未被限流包修改。
+func TestActionBudgetDropStillAcksBlockChanged(t *testing.T) {
+	instance, conn, player, bx, by, bz := combatMatrixFixture(t, "GhostBlockAck")
+	defer conn.Close()
+	player.setGameMode(uint8(config.GameModeCreative))
+	stoneID, err := registry.ItemID("minecraft:stone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	player.inventory.Set(player.selectedHotbarSlot(), item.Stack{ItemID: stoneID, Count: 64})
+	w := instance.worldFor(player.dimensionID())
+	w.SetBlock(bx, by-1, bz, world.StoneBlock)
+	w.SetBlock(bx, by, bz, world.AirBlock)
+
+	// 耗尽 actionBudget，模拟滚轮连点/高频交互触发限流。
+	player.actionBudget = packetBudget{tokens: 0, last: time.Now()}
+	_ = player.takeBlockChangedAck()
+
+	// 发送被限流的 UseItemOn（sequence=41）与 PlayerAction START_DESTROY（sequence=42）。
+	usePkt := protocol.AppendVarInt(nil, protocol.PlayServerboundPacketIDUseItemOn)
+	usePkt = protocol.AppendVarInt(usePkt, 0) // hand
+	usePkt = protocol.AppendInt64(usePkt, protocol.PackPosition(bx, by-1, bz))
+	usePkt = protocol.AppendVarInt(usePkt, 1) // top face
+	usePkt = protocol.AppendFloat32(usePkt, 0.5)
+	usePkt = protocol.AppendFloat32(usePkt, 1.0)
+	usePkt = protocol.AppendFloat32(usePkt, 0.5)
+	usePkt = protocol.AppendBool(usePkt, false)
+	usePkt = protocol.AppendBool(usePkt, false)
+	usePkt = protocol.AppendVarInt(usePkt, 41)
+	if err := protocol.WritePacketWithCompression(conn, usePkt, compressionThreshold); err != nil {
+		t.Fatal(err)
+	}
+
+	breakPkt := protocol.AppendVarInt(nil, protocol.PlayServerboundPacketIDPlayerAction)
+	breakPkt = protocol.AppendVarInt(breakPkt, statusStartDestroy)
+	breakPkt = protocol.AppendInt64(breakPkt, protocol.PackPosition(bx, by-1, bz))
+	breakPkt = append(breakPkt, 1) // face
+	breakPkt = protocol.AppendVarInt(breakPkt, 42)
+	if err := protocol.WritePacketWithCompression(conn, breakPkt, compressionThreshold); err != nil {
+		t.Fatal(err)
+	}
+
+	if !combatSyncNoResync(t, conn) {
+		t.Fatal("限流交互后连接同步异常")
+	}
+	if got := w.BlockAtNoLoad(bx, by, bz); got != world.AirBlock {
+		t.Fatalf("被限流的 UseItemOn 不应放置方块：got %d", got)
+	}
+	if got := w.BlockAtNoLoad(bx, by-1, bz); got != world.StoneBlock {
+		t.Fatalf("被限流的 PlayerAction 不应破坏方块：got %d", got)
+	}
+	if ack := player.takeBlockChangedAck(); ack != 42 {
+		t.Fatalf("限流丢弃交互包后 BlockChangedAck 序号 = %d，want 42", ack)
+	}
+}

@@ -66,8 +66,9 @@ func (s *Server) handlePlayerAction(player *session, action protocol.PlayerActio
 	)
 	switch action.Status {
 	case statusStartDestroy, statusAbortDestroy, statusStopDestroy:
-		// 原版对三个破坏动作统一记录 ack（下一个服务器 Tick 发送）。
-		player.markBlockChangedAck(action.Sequence)
+		// 在破坏处理与 BlockUpdate/纠正包入队之后再记录 ack，避免 Tick 线程
+		// 抢在方块更新前先发 BlockChangedAck 引发客户端预测回滚竞态。
+		defer player.markBlockChangedAck(action.Sequence)
 		if player.isDead() {
 			return
 		}
@@ -467,10 +468,10 @@ func (s *Server) jukeboxAnalogSignal(w *world.World, pos [3]int) int {
 
 // handleUseItemOn 处理 Use Item On（block_place）包：打开容器或放置方块。
 func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
-	// 原版在 Use Item On 后确认方块预测序号；不确认会让客户端一直保留
-	// 本地预测的方块（例如放置 TNT 后服务端已将其变为空气，客户端仍显示
-	// TNT，直到后续破坏动作确认了更大的序号）。
-	player.markBlockChangedAck(use.Sequence)
+	// 原版在 Use Item On 处理完方块更新后再确认方块预测序号；使用 defer
+	// 确保所有 broadcastBlockUpdate/sendBlockCorrection 先于 BlockChangedAck 入队，
+	// 避免 Tick 线程提前发 ack 导致客户端预测与真实状态竞态错位。
+	defer player.markBlockChangedAck(use.Sequence)
 	// 冒险模式仍允许方块交互（门/容器/按钮/拉杆等）；具体放置/破坏限制
 	// 在对应路径按原版 mayBuild（can_place_on / can_break）检查。旁观者与
 	// 死亡玩家不处理方块交互。
@@ -966,6 +967,7 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 		}
 	}
 	if s.spawnProtected(player, placeX, placeZ) {
+		player.sendBlockCorrection(placeX, placeY, placeZ)
 		return
 	}
 	// minecraft:block_state 组件：按组件覆盖放置后的方块属性（原版
