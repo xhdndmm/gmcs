@@ -127,7 +127,16 @@
       将岩浆误判为水源（回归 `TestMonsterRoomUnsupportedBoundaryClearsToCaveAirAndOrientsChest`、
       `TestGeodeWaterSourceRejectsLava`）；本地冻结参考 `r.0.0.mca`（seed 4321，
       `0..7 × 0..7` 64 区块）残差从 `577` 降至 `572 / 6,291,456`（`chunk (7,1)`
-      从 `6 → 1`），剩余以跨区块海带/海草/矿石/圆盘合并顺序为主。
+      从 `6 → 1`）。2026-12-27 使用官方 1.21.11 服务端（seed 4321，
+      `tick freeze` + `forceload add 0 0 127 127`）连续独立生成两份 `r.0.0.mca`
+      对照复跑，并修复 `treeViewBlockAt` 在中心区块内绕过 `world.prior` 与
+      `matching_fluids` 未识别水生水体方块（`seagrass`/`tall_seagrass`/`kelp`/
+      `kelp_plant`/`bubble_column`）的问题（回归 `TestTreeViewBlockAtSeesPriorInsideCenterChunk`、
+      `TestMatchingFluidsRecognizesAquaticWaterBlocks`）：
+      - Run 1 总残差：`381 → 351 / 6,291,456`（`-30`）；Run 2 总残差：`351 → 321 / 6,291,456`（`-30`）；
+      - 官方两轮自身并行 worker 非确定性差异为 `608` 格（Run 1 中 `319 / 381` 与 Run 2 一致）；
+      - 确定性残差（`Run 1 == Run 2 != gmcs`）从 `62 → 32`（`-30`，全部 5 个圆盘簇 `30 → 0`）；
+      - 剩余 32 格确定性残差拆解：`(5,4)+(5,5)` 两跳海带/海草 R2→R3 级联 12 格（实测 R3 可降至 20 但会扩大冷区块依赖并回退 73% 耗时，已回退）、西边界 `(0,5)` `granite→diorite` 7 格与 `(0,4)` `water→tall_seagrass` 4 格、`(0,0)` `coal_ore→stone` 5 格、东边界 `(7,3)` `air→water` 3 格、`(5,5)` `air→glow_lichen` 1 格。
 
 - [~] `OCEAN_FLOOR_WG` 高度门槛导致的矿石/团块残差单独定位：2026-12-26
       修正 `GeneratedChunk` 增量高度图与 `RecalculateHeights` 使用官方
@@ -155,7 +164,14 @@
       `minecraft:bury`。回归 `TestStrongholdMineshaftBeardifierSubBoxes`；
       完整官方逐方块残差复跑仍待参考世界。
 
-- [ ] 对比启用/禁用 Beardifier 的残差，确认每个结构家族都变好
+- [~] 对比启用/禁用 Beardifier 的残差，确认每个结构家族都变好：2026-12-27 修复
+      `generateBaseChunk` 与 `baseChunkCache` 邻域快照缺少 `Beardifier` 导致邻区
+      矿石/凝灰岩/砂砾写入远古城市 `beard_box` 洞腔形成大量浮空裸露矿的问题
+      （同时保持 `STRUCTURE_STARTS` 高度探测无 Beardifier 避免递归；回归
+      `TestAncientCityNoFloatingBeardOres`）。官方 1.21.11 古城 9 区块
+      （`r.3.2.mca`，`106..108 × 85..87`，seed 4321）总残差 `12,452 → 11,042 → 9,315`
+      （含 `treeViewBlockAt` 联带下降 `-1,727`），`beard_box` 内浮空 `air → ore/tuff/gravel`
+      由 `1,507 → 0`。
 
 - [~] 建立结构家族参考矩阵：村庄、矿洞、要塞、海底神殿、林地府邸、
       远古城市、试炼密室、堡垒遗迹、下界要塞、末地城、折跃门
