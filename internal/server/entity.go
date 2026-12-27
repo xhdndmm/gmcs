@@ -4834,7 +4834,12 @@ func (s *Server) tickMobs(players []*session) {
 // 无目标时不产生任何压缩与分配（无玩家场景的 tick 常见路径）。
 func (s *Server) broadcastToNearby(dim world.Dimension, packet []byte, x, z float64, players []*session) {
 	const limitSquared = mobMoveBroadcastRange * mobMoveBroadcastRange
-	var frame []byte
+	var pf *protocol.PooledFrame
+	defer func() {
+		if pf != nil {
+			pf.Release()
+		}
+	}()
 	for _, player := range players {
 		if player.dimensionID() != dim {
 			continue
@@ -4844,15 +4849,15 @@ func (s *Server) broadcastToNearby(dim world.Dimension, packet []byte, x, z floa
 		if dx*dx+dz*dz > limitSquared {
 			continue
 		}
-		if frame == nil {
+		if pf == nil {
 			var err error
-			frame, err = protocol.CompressPacketFrame(packet, compressionThreshold)
+			pf, err = protocol.CompressPacketFramePooled(packet, compressionThreshold)
 			if err != nil {
 				slog.Error("构造广播帧失败", "error", err)
 				return
 			}
 		}
-		if err := player.writeFrameCoalesced(frame); err != nil {
+		if err := player.writePooledFrameCoalesced(pf.Retain()); err != nil {
 			_ = player.conn.Close()
 		}
 	}

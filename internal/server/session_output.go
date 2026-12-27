@@ -298,6 +298,14 @@ func (o *sessionOutput) enqueueCoalesced(frame []byte) error {
 	return o.enqueueMessage(outboundMessage{frame: frame, coalesce: true})
 }
 
+// enqueuePooledCoalesced 入队一个可聚合的零拷贝池化广播帧；接管调用方传入的 1 次引用。
+func (o *sessionOutput) enqueuePooledCoalesced(pf *protocol.PooledFrame) error {
+	if pf == nil {
+		return nil
+	}
+	return o.enqueueMessage(outboundMessage{frame: pf.Bytes(), pooled: pf, coalesce: true})
+}
+
 // enqueueMessage 非阻塞入队。正常路径只写入无锁 channel；队列满时转入
 // 溢出缓冲（保持 FIFO），溢出缓冲也满才是真正的慢客户端。
 func (o *sessionOutput) enqueueMessage(message outboundMessage) error {

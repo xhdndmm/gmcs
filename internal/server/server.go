@@ -467,6 +467,7 @@ type Server struct {
 	// containerTransferMu 串行化“从方块实体载入容器内容”与漏斗搬运事务。
 	hopperMu            sync.Mutex
 	hoppers             map[containerKey]*hopperState
+	hopperTickBuf       []*hopperState
 	hopperTypeID        int32
 	hoppersEnabled      bool
 	hopperScanCounter   int

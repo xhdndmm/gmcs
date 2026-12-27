@@ -120,24 +120,26 @@ func (s *Server) broadcastPacket(packet []byte) {
 // 压缩帧只构造一次（内容与接收者无关），多玩家共享同一份只读字节：
 // 广播规模（玩家数）不再重复压缩与分配；无接收者时不构造。
 func (s *Server) broadcastPacketExcluding(packet []byte, except *session) {
-	s.mu.Lock()
-	targets := make([]*session, 0, len(s.players))
-	for _, player := range s.players {
-		if player != except {
-			targets = append(targets, player)
+	players := s.playerSnapshot()
+	var pf *protocol.PooledFrame
+	defer func() {
+		if pf != nil {
+			pf.Release()
 		}
-	}
-	s.mu.Unlock()
-	if len(targets) == 0 {
-		return
-	}
-	frame, err := protocol.CompressPacketFrame(packet, compressionThreshold)
-	if err != nil {
-		slog.Error("构造广播帧失败", "error", err)
-		return
-	}
-	for _, player := range targets {
-		if err := player.writeFrame(frame); err != nil {
+	}()
+	for _, player := range players {
+		if player == except {
+			continue
+		}
+		if pf == nil {
+			var err error
+			pf, err = protocol.CompressPacketFramePooled(packet, compressionThreshold)
+			if err != nil {
+				slog.Error("构造广播帧失败", "error", err)
+				return
+			}
+		}
+		if err := player.writePooledFrame(pf.Retain()); err != nil {
 			_ = player.conn.Close()
 		}
 	}

@@ -52,23 +52,30 @@ func (s *Server) playerSkinPacket(player *session) []byte {
 // playerMoveBroadcastRange）且已完成进入世界的玩家。
 // 压缩帧惰性构造：附近有多名玩家时才编码一次并共享同一份只读字节。
 func (s *Server) writeToNearbyPlayers(packet []byte, dim world.Dimension, x, z float64, except *session) {
-	var frame []byte
+	const limitSquared = playerMoveBroadcastRange * playerMoveBroadcastRange
+	var pf *protocol.PooledFrame
+	defer func() {
+		if pf != nil {
+			pf.Release()
+		}
+	}()
 	for _, player := range s.playerSnapshot() {
 		if player == except || !player.isJoined() || player.dimensionID() != dim {
 			continue
 		}
 		px, _, pz, _, _ := player.playerPosition()
-		if math.Hypot(px-x, pz-z) > playerMoveBroadcastRange {
+		dx, dz := px-x, pz-z
+		if dx*dx+dz*dz > limitSquared {
 			continue
 		}
-		if frame == nil {
+		if pf == nil {
 			var err error
-			frame, err = protocol.CompressPacketFrame(packet, compressionThreshold)
+			pf, err = protocol.CompressPacketFramePooled(packet, compressionThreshold)
 			if err != nil {
 				return
 			}
 		}
-		if err := player.writeFrameCoalesced(frame); err != nil {
+		if err := player.writePooledFrameCoalesced(pf.Retain()); err != nil {
 			_ = player.conn.Close()
 		}
 	}

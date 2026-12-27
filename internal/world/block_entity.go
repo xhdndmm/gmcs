@@ -190,7 +190,8 @@ func blockEntityIndex(x, y, z int) int {
 	return ((y - WorldMinY) << 8) | (z << 4) | x
 }
 
-// BlockEntityAt 返回区块内坐标 (x, y, z) 处的方块实体数据。
+// BlockEntityAt 返回区块内坐标 (x, y, z) 处的方块实体数据（槽位切片独立拷贝，
+// 避免与 SetBlockEntityItems 的就地更新并发竞态）。
 func (c *Chunk) BlockEntityAt(x, y, z int) (BlockEntity, bool) {
 	if x < 0 || x >= SectionSize || z < 0 || z >= SectionSize {
 		return BlockEntity{}, false
@@ -201,7 +202,29 @@ func (c *Chunk) BlockEntityAt(x, y, z int) (BlockEntity, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	entity, ok := c.blockEntities[blockEntityIndex(x, y, z)]
+	if ok && len(entity.Items) > 0 {
+		entity.Items = append([]ContainerItem(nil), entity.Items...)
+	}
 	return entity, ok
+}
+
+// ReadBlockEntityItems 在持有区块读锁时把方块实体槽位拷贝到调用方提供的 dst
+// 切片中（零分配、无并发竞态）。返回实际拷贝的槽位数与方块实体是否存在。
+func (c *Chunk) ReadBlockEntityItems(x, y, z int, dst []ContainerItem) (int, bool) {
+	if x < 0 || x >= SectionSize || z < 0 || z >= SectionSize {
+		return 0, false
+	}
+	if _, ok := SectionIndex(y); !ok {
+		return 0, false
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	entity, ok := c.blockEntities[blockEntityIndex(x, y, z)]
+	if !ok {
+		return 0, false
+	}
+	n := copy(dst, entity.Items)
+	return n, true
 }
 
 // SetBlockEntity 设置区块内坐标 (x, y, z) 处的方块实体数据。
@@ -215,6 +238,61 @@ func (c *Chunk) SetBlockEntity(x, y, z int, entity BlockEntity) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	index := blockEntityIndex(x, y, z)
+	if entity.Empty() {
+		delete(c.blockEntities, index)
+		if len(c.blockEntities) == 0 {
+			c.blockEntities = nil
+		}
+		return
+	}
+	if c.blockEntities == nil {
+		c.blockEntities = make(map[int]BlockEntity)
+	}
+	c.blockEntities[index] = entity
+}
+
+// SetBlockEntityItems 就地更新区块内坐标处方块实体的槽位（以及可选的传送冷却），
+// 复用已有 Items 切片底层数组，消除漏斗搬运热路径上的切片分配。
+func (c *Chunk) SetBlockEntityItems(x, y, z int, typeID int32, src []ContainerItem, cooldown int32, updateCooldown bool) {
+	if x < 0 || x >= SectionSize || z < 0 || z >= SectionSize {
+		return
+	}
+	if _, ok := SectionIndex(y); !ok {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	index := blockEntityIndex(x, y, z)
+	entity, ok := c.blockEntities[index]
+	if !ok {
+		hasItem := false
+		for i := range src {
+			if !src[i].IsEmpty() {
+				hasItem = true
+				break
+			}
+		}
+		if !hasItem && (!updateCooldown || cooldown <= 0) && (typeID == 0 || typeID != commandBlockEntityTypeID()) {
+			return
+		}
+		entity.TypeID = typeID
+	} else if entity.TypeID == 0 {
+		entity.TypeID = typeID
+	}
+	if cap(entity.Items) >= len(src) {
+		prevLen := len(entity.Items)
+		entity.Items = entity.Items[:len(src)]
+		copy(entity.Items, src)
+		if prevLen > len(src) {
+			clear(entity.Items[len(src):prevLen])
+		}
+	} else {
+		entity.Items = make([]ContainerItem, len(src))
+		copy(entity.Items, src)
+	}
+	if updateCooldown {
+		entity.TransferCooldown = cooldown
+	}
 	if entity.Empty() {
 		delete(c.blockEntities, index)
 		if len(c.blockEntities) == 0 {
@@ -259,7 +337,7 @@ func (c *Chunk) SetTransferCooldown(x, y, z int, cooldown int32) bool {
 		return false
 	}
 	entity.TransferCooldown = cooldown
-	if entity.Empty() {
+	if cooldown <= 0 && entity.Empty() {
 		delete(c.blockEntities, index)
 		if len(c.blockEntities) == 0 {
 			c.blockEntities = nil
