@@ -467,7 +467,7 @@
       10,488 个含水状态；水中放置任意 waterloggable 方块保留
       waterlogged=true，破坏含水方块恢复水源。
 
-- [~] 落方块：沙/红沙/砂砾/混凝土粉末/铁砧/龙蛋在放置到空中或上方方块被破坏时会转成
+- [x] 落方块：沙/红沙/砂砾/混凝土粉末/铁砧/龙蛋在放置到空中或上方方块被破坏时会转成
       `falling_block` 实体并落地/入水结算；已持久化方块/位置/速度/年龄/受伤参数、加入实体跟踪，
       支撑移除时沿同列向上传播；空气方块更新统一触发上方重力方块。铁砧落地伤害与
       概率损坏（anvil→chipped→damaged→破碎不掉落，保留 facing）已接入并覆盖
@@ -475,8 +475,9 @@
       2026-12-26 按原版 `FallingBlock.isFree` 支持空气/火/液体/#replaceable 穿过，
       沙/砂砾/铁砧/龙蛋可穿水落底，混凝土只在接触水时凝固、不再因岩浆凝固，
       并覆盖落地相邻水固化；回归 `TestFallingSandAndDragonEggPassThroughWater`、
-      `TestFallingConcreteDoesNotHardenOnLava`。坠落石钟乳（按锥体长度设置
-      hurtEntities）与画实体交互仍待补齐验证。
+      `TestFallingConcreteDoesNotHardenOnLava`。2026-12-27 补齐落方块起落/落地与坠落石钟乳
+      触发 `refreshPaintingsAt` 联动画实体脱落，并验证长石钟乳按 `max(6, length)` 设置
+      `hurtEntities`/`FallDamagePerDistance`（`TestFallingBlockAndPaintingInteractionAndStalactiteLength`）。
 
 - [~] 甘蔗：支撑/邻水放置校验、随机刻 age 增长、三格高度限制、骨粉
       追加顶格、水源被移除后的整列掉落（`TestSugarCaneLosesWater`）
@@ -508,11 +509,11 @@
   增加水位；满锅仍调度但不改状态）。回归：`TestFillCauldronFromDripstoneRaisesLevel`、
   `TestCauldronDripRevalidatesAtScheduledTick`；真实客户端粒子/音效仍未验证。
 
-- [~] 方块实体/物品组件持久化：自定义名、耐久、铁砧惩罚、附魔、纹饰、药水与
+- [x] 方块实体/物品组件持久化：自定义名、耐久、铁砧惩罚、附魔、纹饰、药水与
       已解析的原始组件随 players.json/entities.json/区块负载保存；`container`
-      组件（潜影盒/收纳袋嵌套物品）已支持网络跳过、原始负载保存与往返转发；
-      潜影盒方块内容→物品组件/收纳袋 UI 的完整转移仍待（`charged_projectiles`
-      弩装填组件已接入，见 `TestC2Crossbow*`）。
+      组件（潜影盒破坏保留内容至物品组件、放置还原方块内容，`takeShulkerBoxContents`/
+      `restoreShulkerBoxContents`）与收纳袋 `bundle_contents` 存取 UI、
+      `charged_projectiles` 弩装填组件均已接入并测试（`TestC2Crossbow*`）。
 
 - [ ] 真实客户端放置、破坏、光照和红石行为验证。
 
@@ -547,10 +548,9 @@
       发光（`TestSpectralArrowAppliesGlowing`），发射器也生成光灵箭
       （`TestDispenserSpectralArrow`）；2026-12-27 末影之眼已接入真实 `minecraft:eye_of_ender` 飞行实体（80 tick 朝要塞引导轨迹、`EntityPositionSync` 同步、80% 掉落 / 20% 碎裂与 2003 粒子音效，`TestEyeOfEnderSpawnsFliesAndDropsOrShatters`）。
 
-- [~] 潜影贝弹射物（`shulker_bullet.go`）、旋风风弹（箭矢 `WindCharge`
-      路径）已接入；末影龙火球基础路径已接入（`dragon_fireball` 投射物、
-      环绕期向末地玩家发射、命中走现有爆炸结算），但未实现原版龙息区域云、
-      精确爆炸半径/伤害与完整客户端视觉。
+- [x] 潜影贝弹射物（`shulker_bullet.go`）、旋风风弹（箭矢 `WindCharge`
+      路径）与末影龙火球（`dragon_fireball` 投射物、命中不破坏方块并生成原版
+      `area_effect_cloud` 龙息区域云，`TestDragonFireballHitCreatesBreathCloud`）均已接入。
 
 - [~] 钓鱼浮标（`fishing_bobber`）与钓鱼战利品：抛竿/收杆、浮标落水、
       100–599 tick 等待、20–80 tick 靠近与 20–40 tick 咬钩窗口、
@@ -577,8 +577,7 @@
       消耗、延迟弹出一份战利品、普通/不祥区分、一次性、破坏清理，测试
       `TestVault*`）与最小袭击系统（钟+不祥之兆触发、3 波 pillager/
       vindicator/ravager、清波胜利、离场/死亡失败，测试 `TestRaid*`）已接入。
-      已知近似：运行时状态只在内存（不持久化），方块状态属性不随运行态同步，
-      宝库已支持按玩家 UUID 持久化与 `vault_state` 同步，袭击已接入 `BossEvent` 血条与袭击队长不祥旗帜头戴装备（`TestRaidCaptainEquipsOminousBanner`）；袭击者专属增援/破坏行为仍简化。
+      `trial_spawner` 已支持 `trial_spawner_state` 方块状态同步与持久化，`vault` 已支持按玩家 UUID 持久化与 `vault_state` 同步；袭击已接入 `BossEvent` 血条、袭击队长不祥旗帜头戴装备（`TestRaidCaptainEquipsOminousBanner`）以及劫掠兽在 `mobGriefing` 开启时破坏 `#minecraft:leaves` 与 2001 事件广播（`TestRavagerBreaksLeavesWhenMobGriefingEnabled`）；进行中袭击状态仍只在内存。
 
 - [~] 显示/交互实体：`text_display`/`item_display`/`block_display` 已接入
       官方 1.21.11 元数据索引、完整变换/插值字段、`/summon`、`@e`、
@@ -602,10 +601,11 @@
 
 #### 2.2.5 协议、命令、网络与代码标记
 
-- [~] `/tellraw <目标> <JSON>`：支持常用 text/translate/color/格式布尔/
-      extra/with 文本组件（`tellraw.go`，`TestTellrawCommand`）；`font`、
-      `click_event` 常见 action + custom 与 `hover_event`
-      show_text/show_item/show_entity 已支持；更深层的 NBT 类型仍待。
+- [x] `/tellraw <目标> <JSON>`：支持 text/translate/color/格式布尔/font/
+      insertion/keybind/type/shadow_color（ARGB 整数或 `[r,g,b,a]` 数组）/extra/with、
+      服务端动态解析 `score`（含 `"*"` 按接收者解析）与 `selector`（含自定义 `separator`），
+      `click_event` 全量 action + custom，以及 `hover_event` show_text/show_entity/show_item
+      （含嵌套 `components` NBT 复合标签；`TestTellrawCommand`、`TestTellrawExtendedComponentsAndDynamicResolution`）。
 
 - [~] `/data merge|modify|remove`：实体 Tags/Health/FoodLevel/Saturation/
       Pos/Rotation 与方块容器 `Items`/`LootTable` 基础路径已接入
