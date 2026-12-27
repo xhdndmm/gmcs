@@ -87,7 +87,28 @@ func (r *Router) applyFeaturesWithPrior(chunk *GeneratedChunk, biomes *BiomeSour
 	decorationSeed := random.setDecorationSeed(r.seed, chunk.MinX, chunk.MinZ)
 	world := r.newFeatureWorld(chunk)
 	world.prior = prior
+	var structsByStep map[int][]chunkStructureEntry
+	var structureRandoms map[string]*legacyRandom
+	if r.structuresEnabled {
+		structsByStep = r.collectChunkStructuresByStep(chunk, biomes)
+		if len(structsByStep) > 0 {
+			structureRandoms = make(map[string]*legacyRandom)
+		}
+	}
 	for step, order := range r.features.featureSteps {
+		if step == 4 {
+			if entries := structsByStep[step]; len(entries) > 0 {
+				inlineEntries := make([]chunkStructureEntry, 0, len(entries))
+				for _, entry := range entries {
+					if isInlineSurfaceStructure(entry) {
+						inlineEntries = append(inlineEntries, entry)
+					}
+				}
+				if len(inlineEntries) > 0 {
+					world = r.placeChunkStructuresForStep(chunk, biomes, inlineEntries, decorationSeed, structureRandoms, world, r.beardEnabled)
+				}
+			}
+		}
 		indices := make([]int, 0, len(order.names))
 		for biome := range present {
 			steps := r.features.biomeFeatures[biome]
@@ -542,16 +563,16 @@ func (r *Router) applyPlacedFeatureFrom(chunk *GeneratedChunk, world *featureWor
 			apply(index+1, position)
 		case "minecraft:count_on_every_layer":
 			// CountOnEveryLayerPlacement 在返回 Stream 前已经把所有层的随机数
-			// 消耗完，因此先完整生成输出，再逐个交给下游。
+			// 消耗完，因此先完整生成输出，再逐个交给下游；注意原版 fej.java 的
+			// for (int i = 0; i < this.count.sample(random); i++) 每次迭代都采样 count。
 			next := make([]featurePosition, 0)
 			layer := 0
 			for {
 				found := false
-				count := modifier.count.sample(random)
-				for n := 0; n < count; n++ {
+				for n := 0; n < modifier.count.sample(random); n++ {
 					px := position.x + random.nextIntBounded(16)
 					pz := position.z + random.nextIntBounded(16)
-					py := countOnEveryLayerY(chunk, px, pz, layer)
+					py := countOnEveryLayerY(chunk, world, px, pz, layer)
 					if py != math.MinInt {
 						next = append(next, featurePosition{x: px, y: py, z: pz})
 						found = true
@@ -639,19 +660,19 @@ func randomIntInclusive(random *legacyRandom, minimum, maximum int) int {
 	return minimum + random.nextIntBounded(maximum-minimum+1)
 }
 
-func countOnEveryLayerY(chunk *GeneratedChunk, x, z, layer int) int {
+func countOnEveryLayerY(chunk *GeneratedChunk, world *featureWorld, x, z, layer int) int {
 	if x < chunk.MinX || x >= chunk.MinX+16 || z < chunk.MinZ || z >= chunk.MinZ+16 {
 		return math.MinInt
 	}
 	// 对应 CountOnEveryLayerPlacement.findOnGroundYPosition：
 	// 从 MOTION_BLOCKING 高度图 firstAvailable 处向下扫描，把空气/水/岩浆
 	// 之上的非基岩边界计为一层（岩浆块不算空层），返回该层上方一格的 y。
-	top := chunkHeightmap(chunk, x, z, "MOTION_BLOCKING")
+	top := treeViewHeightmap(chunk, world, x, z, "MOTION_BLOCKING")
 	topY := top + 1
-	previous := chunk.BlockAt(x, topY, z)
+	previous := nfBlockAt(chunk, world, x, topY, z)
 	seen := 0
 	for y := topY; y >= chunk.MinY+1; y-- {
-		current := chunk.BlockAt(x, y-1, z)
+		current := nfBlockAt(chunk, world, x, y-1, z)
 		empty := func(block SurfaceBlock) bool {
 			return block.IsAir() || block.Name == "minecraft:water" || block.Name == "minecraft:lava"
 		}
@@ -1315,7 +1336,7 @@ func (r *Router) placeKelpInWorld(chunk *GeneratedChunk, world *featureWorld, ra
 	if world == nil {
 		world = r.newFeatureWorld(chunk)
 	}
-	posY := world.OceanFloorHeight(x, z) + 1
+	posY := treeViewHeightmap(chunk, world, x, z, "OCEAN_FLOOR") + 1
 	if world.BlockAt(x, posY, z).Name != "minecraft:water" {
 		return
 	}

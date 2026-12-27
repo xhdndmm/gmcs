@@ -565,11 +565,15 @@ func (r *Router) generateChunkInternal(chunkX, chunkZ int, withStructures bool) 
 		}
 	}
 	if r.biomeFeaturesEnabled && r.features != nil {
-		// 5×5 基础地形预取与 3×3 邻域地物由同一个 region worker 池执行：
-		// 邻域地物读取的正是这 25 块基础地形，串行预取会让两者各自等侯。
+		// 5×5 基础地形预取与 3×3 邻域地物由同一个 region worker 池执行；
+		// surface_structures (step 4) 在 applyFeaturesWithPrior 内交错放置，
+		// 使 step 9 树木与 step 10 顶层积雪感知地表结构；地下结构 (step 3/5)
+		// 在邻域地物合并后放置，避免邻区 step 6 矿石覆盖要塞/矿井方块。
 		r.applyRegionFeatures(chunk, biomes, prepared)
-	}
-	if withStructures {
+		if withStructures {
+			r.applyStructuresExceptInlineSurface(chunk, biomes, beardApplied)
+		}
+	} else if withStructures {
 		r.applyStructures(chunk, biomes, beardApplied)
 	}
 	r.postProcessTerrainFluids(chunk)

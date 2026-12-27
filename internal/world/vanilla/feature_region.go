@@ -45,6 +45,10 @@ type featureResultEntry struct {
 	refined     *featureResult
 	refine2Once sync.Once
 	refined2    *featureResult
+	refine3Once sync.Once
+	refined3    *featureResult
+	refine4Once sync.Once
+	refined4    *featureResult
 }
 
 type featureResultCache struct {
@@ -580,10 +584,20 @@ func (r *Router) applyRegionFeaturesOrdered(chunk *GeneratedChunk, biomes *Biome
 	// 用顺序语义下（能看到更早邻区写入）的 refined 结果替换 9 个来源的
 	// 独立结果；中心区块先恢复为基础地形，再统一按来源区块顺序重放所有
 	// 写入，避免 prepared/R0 中心区块残留已被 refined 覆盖掉的写入。
+	// 若中心区块经过 Beardifier（如要塞、村庄等），不能用无 beard 的 baseSnap
+	// 重跑中心地物，否则矿石/装饰会错失 beard 填充后的石头/深板岩。
 	refinedResults := make([]*featureResult, len(items))
 	r.regionPool.runBatch(r, len(items), func(session *Router, idx int) {
 		x := chunk.ChunkX + items[idx].dx
 		z := chunk.ChunkZ + items[idx].dz
+		if beardedBase != nil && items[idx].dx == 0 && items[idx].dz == 0 {
+			refinedResults[idx] = session.computeRefined2OnChunk(beardedBase.cloneTerrain(), biomes)
+			return
+		}
+		if session.setting.Name == "minecraft:nether" {
+			refinedResults[idx] = session.ensureRefined4FeatureResult(x, z, nil)
+			return
+		}
 		refinedResults[idx] = session.ensureRefined2FeatureResult(x, z, nil)
 	})
 	refinedUsed := false
@@ -636,4 +650,189 @@ func (r *Router) applyRegionFeaturesOrdered(chunk *GeneratedChunk, biomes *Biome
 		}
 	}
 	chunk.featuresApplied = true
+}
+
+// computeRefined2OnChunk 在给定的基础区块（例如已应用 Beardifier 的中心区块）上
+// 使用更早 4 个邻区的 R1 结果作为 prior 重跑地物，不污染无 beard 的 featureCache。
+func (r *Router) ensureRefined3FeatureResult(chunkX, chunkZ int, biomes *BiomeSource) *featureResult {
+	if r.featureCache == nil {
+		return nil
+	}
+	key := chunkCoord{x: chunkX, z: chunkZ}
+	entry := r.featureCache.get(key)
+	if r.ensureRefined2FeatureResult(chunkX, chunkZ, biomes) == nil {
+		return nil
+	}
+	entry.refine3Once.Do(func() {
+		if biomes == nil {
+			biomes, _ = r.Biomes()
+		}
+		if biomes == nil || r.features == nil || !r.biomeFeaturesEnabled {
+			return
+		}
+		earlier := [4][2]int{{-1, -1}, {-1, 0}, {-1, 1}, {0, -1}}
+		var prior map[biomeKey]uint16
+		for _, d := range earlier {
+			res := r.ensureRefined2FeatureResult(chunkX+d[0], chunkZ+d[1], biomes)
+			if res == nil || len(res.writes) == 0 {
+				continue
+			}
+			for _, write := range res.writes {
+				wx, wy, wz := int(write.x), int(write.y), int(write.z)
+				dx := (wx >> 4) - chunkX
+				dz := (wz >> 4) - chunkZ
+				if dx < -1 || dx > 1 || dz < -1 || dz > 1 {
+					continue
+				}
+				if wy < r.setting.MinY || wy >= r.setting.MinY+r.setting.Height {
+					continue
+				}
+				if prior == nil {
+					prior = make(map[biomeKey]uint16, 1024)
+				}
+				prior[makeBiomeKey(wx, wy, wz)] = write.blockID
+			}
+		}
+		baseSnap := r.baseChunkCache.getOrGenerateCompact(key, func() *GeneratedChunk {
+			generated, _, err := r.generateBaseChunk(chunkX, chunkZ)
+			if err != nil {
+				return nil
+			}
+			return generated
+		})
+		if baseSnap == nil {
+			return
+		}
+		refinedChunk := baseSnap.materialize()
+		refined := &featureResult{
+			writes:   make([]compactFeatureWrite, 0, 2048),
+			entities: make(map[[3]int]GeneratedBlockEntity),
+		}
+		refinedChunk.captureCompact = &refined.writes
+		refinedChunk.captureEntities = refined.entities
+		refinedChunk.captureOutside = false
+		r.applyFeaturesWithPrior(refinedChunk, biomes, prior)
+		refinedChunk.captureCompact = nil
+		refinedChunk.captureEntities = nil
+		releaseGeneratedBlocks(refinedChunk.blocks, refinedChunk.Height*16*16)
+		refinedChunk.blocks = nil
+		entry.refined3 = refined
+	})
+	return entry.refined3
+}
+
+func (r *Router) ensureRefined4FeatureResult(chunkX, chunkZ int, biomes *BiomeSource) *featureResult {
+	if r.featureCache == nil {
+		return nil
+	}
+	key := chunkCoord{x: chunkX, z: chunkZ}
+	entry := r.featureCache.get(key)
+	if r.ensureRefined3FeatureResult(chunkX, chunkZ, biomes) == nil {
+		return nil
+	}
+	entry.refine4Once.Do(func() {
+		if biomes == nil {
+			biomes, _ = r.Biomes()
+		}
+		if biomes == nil || r.features == nil || !r.biomeFeaturesEnabled {
+			return
+		}
+		earlier := [4][2]int{{-1, -1}, {-1, 0}, {-1, 1}, {0, -1}}
+		var prior map[biomeKey]uint16
+		for _, d := range earlier {
+			res := r.ensureRefined3FeatureResult(chunkX+d[0], chunkZ+d[1], biomes)
+			if res == nil || len(res.writes) == 0 {
+				continue
+			}
+			for _, write := range res.writes {
+				wx, wy, wz := int(write.x), int(write.y), int(write.z)
+				dx := (wx >> 4) - chunkX
+				dz := (wz >> 4) - chunkZ
+				if dx < -1 || dx > 1 || dz < -1 || dz > 1 {
+					continue
+				}
+				if wy < r.setting.MinY || wy >= r.setting.MinY+r.setting.Height {
+					continue
+				}
+				if prior == nil {
+					prior = make(map[biomeKey]uint16, 1024)
+				}
+				prior[makeBiomeKey(wx, wy, wz)] = write.blockID
+			}
+		}
+		baseSnap := r.baseChunkCache.getOrGenerateCompact(key, func() *GeneratedChunk {
+			generated, _, err := r.generateBaseChunk(chunkX, chunkZ)
+			if err != nil {
+				return nil
+			}
+			return generated
+		})
+		if baseSnap == nil {
+			return
+		}
+		refinedChunk := baseSnap.materialize()
+		refined := &featureResult{
+			writes:   make([]compactFeatureWrite, 0, 2048),
+			entities: make(map[[3]int]GeneratedBlockEntity),
+		}
+		refinedChunk.captureCompact = &refined.writes
+		refinedChunk.captureEntities = refined.entities
+		refinedChunk.captureOutside = false
+		r.applyFeaturesWithPrior(refinedChunk, biomes, prior)
+		refinedChunk.captureCompact = nil
+		refinedChunk.captureEntities = nil
+		releaseGeneratedBlocks(refinedChunk.blocks, refinedChunk.Height*16*16)
+		refinedChunk.blocks = nil
+		entry.refined4 = refined
+	})
+	return entry.refined4
+}
+
+func (r *Router) computeRefined2OnChunk(baseChunk *GeneratedChunk, biomes *BiomeSource) *featureResult {
+	if baseChunk == nil {
+		return nil
+	}
+	if biomes == nil {
+		biomes, _ = r.Biomes()
+	}
+	if biomes == nil || r.features == nil || !r.biomeFeaturesEnabled {
+		return nil
+	}
+	chunkX, chunkZ := baseChunk.ChunkX, baseChunk.ChunkZ
+	earlier := [4][2]int{{-1, -1}, {-1, 0}, {-1, 1}, {0, -1}}
+	var prior map[biomeKey]uint16
+	for _, d := range earlier {
+		res := r.ensureRefinedFeatureResult(chunkX+d[0], chunkZ+d[1], biomes)
+		if res == nil || len(res.writes) == 0 {
+			continue
+		}
+		for _, write := range res.writes {
+			wx, wy, wz := int(write.x), int(write.y), int(write.z)
+			dx := (wx >> 4) - chunkX
+			dz := (wz >> 4) - chunkZ
+			if dx < -1 || dx > 1 || dz < -1 || dz > 1 {
+				continue
+			}
+			if wy < r.setting.MinY || wy >= r.setting.MinY+r.setting.Height {
+				continue
+			}
+			if prior == nil {
+				prior = make(map[biomeKey]uint16, 1024)
+			}
+			prior[makeBiomeKey(wx, wy, wz)] = write.blockID
+		}
+	}
+	refined := &featureResult{
+		writes:   make([]compactFeatureWrite, 0, 2048),
+		entities: make(map[[3]int]GeneratedBlockEntity),
+	}
+	baseChunk.captureCompact = &refined.writes
+	baseChunk.captureEntities = refined.entities
+	baseChunk.captureOutside = false
+	r.applyFeaturesWithPrior(baseChunk, biomes, prior)
+	baseChunk.captureCompact = nil
+	baseChunk.captureEntities = nil
+	releaseGeneratedBlocks(baseChunk.blocks, baseChunk.Height*16*16)
+	baseChunk.blocks = nil
+	return refined
 }

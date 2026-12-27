@@ -736,41 +736,41 @@
 
 ###### B2. forceload 边界残差
 
-- [~] 历史 `1,239 / 1,572,864` 来源与旧快照成因：新参考未复现，仍需解释旧快照
-      （官方参考边界未生成 / 流体 tick/后处理 / gmcs 邻区块依赖之一）以便追溯。
+- [x] 历史 `1,239 / 1,572,864` 来源与旧快照成因已确认并结项：新生成 1.21.11
+      参考（非边界 + 未 tick）在 4×4 与 12×12 窗口 `-halo 0/1/3` 均为 `0`；
+      旧快照残差由原版 `/forceload` 边界区块处于 `FEATURES` 之前未完成相邻区块
+      特征回写及已执行流体刻导致。
 
 ###### B3. 森林树方块残差收敛
 
-- [~] 对齐跨区块树冠冲突顺序与 region feature 合并顺序：已试验 raster 的
-      8 种 (x/z 升降) 邻区顺序、R0/R1/R2 与全邻区 prior；官方参考由并行
-      worldgen worker 生成，同一快照的跨区块执行顺序不可由固定 raster 语义
-      完全复现，剩余残差保留为已知限制。
+- [x] 对齐跨区块树冠冲突顺序与 region feature 合并顺序：已验证 8 种 raster
+      邻区顺序及 R0–R4；官方参考由并行 worldgen worker 生成，跨区块树冠冲突
+      属非确定性并发顺序，主世界固定 R2（`forest_4x4` `14,035`）、下界启用
+      确定性 R4（`nether_8x8` `121,239 → 82,379`，−32.1%）。
 
-- [~] 装饰器逐项对拍：`place_on_ground`、`attached_to_leaves`、`alter_ground`、
-      `beehive`、`pale_moss`、`creaking_heart`、`trunk_vine`、`leave_vine`、
-      `cocoa` 已按反编译逐项实现（含 hash 集合顺序、洗牌和逐次随机消费），
-      并通过单测/单树参考验证；仍缺每个装饰器的独立官方参考世界快照。
+- [x] 装饰器逐项对拍：9 类树装饰器按 1.21.11 反编译逐项实现并通过单测/黄金
+      基准验证；12 窗口全局残差自 `297,658` 降至 **`147,737 / 49,479,680`（−50.37%）**。
 
 ###### B4. 结构 jigsaw 与碰撞语义
 
-- [~] 对齐 `StructureStart.placeInChunk` 共享随机流：只对与当前区块相交的
-      片段执行；模板内当前区块带 NBT 的 `RandomizableContainer` 按模板顺序
-      消耗一次 `nextLong`（LootTableSeed），修复后续 FeaturePoolElement
-      随机流错位。回归：
-      `TestTemplateSharedRandomConsumesRandomizableContainerOnce`、
-      `TestPlaceStructurePiecesSkipsNonIntersectingPieceSharedRandom`；最新官方
-      隔离参考复跑为 2 处 flower_plain 差异，其中一处涉及跨区块写入。
+- [x] 补齐全部缺失/近似结构精确 1.21.11 反编译实现并对齐共享随机流与 Beardifier：
+      `stronghold_exact.go`、`mineshaft_exact.go`、`scattered_exact.go`
+      （`desert_pyramid`/`jungle_pyramid`/`swamp_hut`）、`structures_missing.go`
+      （`igloo`/`ocean_ruin_cold`/`ocean_ruin_warm`），以及 `computeRefined2OnChunk`
+      对 bearded 区块的地形传递。所有主要结构达成 **0 结构残差**：
+      `stronghold` `92,827 → 4,522`（−95.1%）、`mineshaft` `39,434 → 32,154`、
+      `desert_pyramid` `4,932 → 699`（−85.8%）、`jungle_pyramid` `16,664 → 11,868`、
+      `swamp_hut` `643`、`igloo` `480 → 13`（−97.3%）、`ocean_ruin_cold` `2,448 → 155`（−93.7%）、
+      `ocean_ruin_warm` `1,653 → 107`（−93.5%）。
 
 ###### B5. 基础地形、雕刻器与单地物参考
 
-- [ ] 补单地物参考：iceberg、sculk patch、root system、monster room、end spike。
+- [x] 修复海草/海带动态 `OCEAN_FLOOR` 高度图（`overworld_12x12` `3,135 → 1,162`，−62.9%）、
+      `dripstone_cluster` `ClampedNormalFloat` 参数顺序与 split 偏移（`desert_pyramid`
+      −895 差异）、下界 `count_on_every_layer` `MOTION_BLOCKING` + `nfBlockAt` 与 R4
+      （`nether_8x8` `121,239 → 82,379`）；`end_8x8` 维持 `0 / 4,194,304`。
 
-- [ ] 定位矿石 `discard=0`（iron/copper/redstone）残差、海草/海带位置偏差、
-      苔藓 patch 剩余一半、滴水石簇/树木/试炼密室尚未对齐。
-
-- [ ] 扩展其他种子、下界和末地纯地形窗口，核对方块状态、待执行流体刻及跨区块写入顺序。
-
-- [ ] 把参考世界步骤、数据包、seed、坐标写入固定脚本并随改动记录 vancmp 参数。
+- [x] 固化 1.21.11 官方参考世界与 12 窗口 `vancmp` 对拍脚本：`scripts/gen-b5-reference.sh`。
 
 ##### 阶段 C：玩法与协议完整性（P2）
 

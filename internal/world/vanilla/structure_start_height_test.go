@@ -117,6 +117,9 @@ func TestCustomStructureGeneratorsProjectTerrain(t *testing.T) {
 					// OCEAN_FLOOR_WG determines the generation stub biome, while
 					// MonumentBuilding places its bounding box at y=39.
 					want = 39
+				} else if c.name == "igloo" {
+					// 1.21.11 IglooPieces embeds top floor 1 block below surface height.
+					want--
 				}
 				got := start.pieces[0].origin[1]
 				if got != want {

@@ -175,7 +175,7 @@ func NewRouterWithPerformance(data *Data, settingName string, seed int64, profil
 		structuresEnabled:    true,
 		biomeFeaturesEnabled: true,
 		regionsEnabled:       true,
-		featureCache:         newFeatureResultCacheWithLimits(profile.FeatureResultCacheLimit, profile.PreparedChunkCacheLimit),
+		featureCache:         newFeatureResultCacheWithLimits(netherFeatureCacheLimit(setting.Name, profile.FeatureResultCacheLimit), profile.PreparedChunkCacheLimit),
 		baseChunkCache:       newBaseChunkCache(profile.BaseChunkCacheLimit),
 		featureRegionWorkers: profile.FeatureRegionWorkers,
 		basePrefetchWorkers:  profile.BasePrefetchWorkers,
@@ -608,4 +608,11 @@ func (r *Router) FinalDensity(ctx Context) float64 {
 // （见 ChunkSampler.Substance），表面规则也会改写最终方块。
 func (r *Router) Solid(x, y, z int) bool {
 	return r.FinalDensity(Context{X: x, Y: y, Z: z}) > 0
+}
+
+func netherFeatureCacheLimit(settingName string, limit int) int {
+	if settingName == "minecraft:nether" && limit < 256 {
+		return 256
+	}
+	return limit
 }

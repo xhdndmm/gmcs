@@ -137,23 +137,12 @@ func TestStrongholdMineshaftBeardifierSubBoxes(t *testing.T) {
 		t.Fatal("mineshaft start missing")
 	}
 	mp := mineshaft.pieces[0]
-	if len(mp.blocks) == 0 {
-		t.Fatal("mineshaft has no blocks")
+	if mp.mineshaft == nil {
+		t.Fatal("mineshaft has no exact piece")
 	}
-	minX, minY, minZ := mp.blocks[0].pos[0], mp.blocks[0].pos[1], mp.blocks[0].pos[2]
-	for _, b := range mp.blocks[1:] {
-		if b.pos[0] < minX {
-			minX = b.pos[0]
-		}
-		if b.pos[1] < minY {
-			minY = b.pos[1]
-		}
-		if b.pos[2] < minZ {
-			minZ = b.pos[2]
-		}
-	}
-	if mp.origin != [3]int{minX, minY, minZ} {
-		t.Fatalf("mineshaft origin = %v, want min block corner %v", mp.origin, [3]int{minX, minY, minZ})
+	wantOrigin := [3]int{mp.mineshaft.box.minX, mp.mineshaft.box.minY, mp.mineshaft.box.minZ}
+	if mp.origin != wantOrigin {
+		t.Fatalf("mineshaft origin = %v, want piece box min corner %v", mp.origin, wantOrigin)
 	}
 }
 

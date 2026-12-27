@@ -75,11 +75,8 @@ func restartTestDedicatedStart(t *testing.T, runtime *structureRuntime) *structu
 	if start == nil || len(start.pieces) == 0 {
 		t.Fatal("要塞生成器没有产生结构起点")
 	}
-	if len(start.pieces[0].blocks) == 0 {
-		t.Fatal("要塞起点没有方块")
-	}
-	if countBlockEntities(start) == 0 {
-		t.Fatal("要塞起点没有方块实体，无法验证持久化")
+	if start.pieces[0].stronghold == nil {
+		t.Fatal("要塞起点缺少精确片段状态")
 	}
 	return start
 }
@@ -221,6 +218,13 @@ func assertStructureStartEqual(t *testing.T, caseName string, want, got *structu
 					caseName, i, loaded.template.Size, len(loaded.template.Blocks),
 					wanted.template.Size, len(wanted.template.Blocks))
 			}
+		}
+		if !reflect.DeepEqual(loaded.stronghold, wanted.stronghold) ||
+			!reflect.DeepEqual(loaded.mineshaft, wanted.mineshaft) ||
+			!reflect.DeepEqual(loaded.scattered, wanted.scattered) ||
+			!reflect.DeepEqual(loaded.igloo, wanted.igloo) ||
+			!reflect.DeepEqual(loaded.oceanRuin, wanted.oceanRuin) {
+			t.Fatalf("%s：piece[%d] 精确结构片段状态不一致", caseName, i)
 		}
 		assertPersistedBlocks(t, caseName, i, wantBlocks, loaded.blocks)
 	}

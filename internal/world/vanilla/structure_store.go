@@ -57,6 +57,89 @@ type diskStructurePiece struct {
 	Blocks            []diskStructureBlock `json:"blocks,omitempty"`
 	RuinedPortal      *diskRuinedPortal    `json:"ruined_portal,omitempty"`
 	Fortress          *diskFortressPiece   `json:"fortress,omitempty"`
+	Stronghold        *diskStrongholdPiece `json:"stronghold,omitempty"`
+	Mineshaft         *diskMineshaftPiece  `json:"mineshaft,omitempty"`
+	Scattered         *diskScatteredPiece  `json:"scattered,omitempty"`
+	Igloo             *diskIglooPiece      `json:"igloo,omitempty"`
+	OceanRuin         *diskOceanRuinPiece  `json:"ocean_ruin,omitempty"`
+}
+
+type diskStrongholdPiece struct {
+	Kind      uint8 `json:"kind"`
+	Dir       uint8 `json:"dir"`
+	MinX      int   `json:"min_x"`
+	MinY      int   `json:"min_y"`
+	MinZ      int   `json:"min_z"`
+	MaxX      int   `json:"max_x"`
+	MaxY      int   `json:"max_y"`
+	MaxZ      int   `json:"max_z"`
+	GenDepth  int   `json:"gen_depth,omitempty"`
+	EntryDoor uint8 `json:"entry_door,omitempty"`
+	LeftExit  bool  `json:"left_exit,omitempty"`
+	RightExit bool  `json:"right_exit,omitempty"`
+	LeftHigh  bool  `json:"left_high,omitempty"`
+	RightHigh bool  `json:"right_high,omitempty"`
+	RoomType  int   `json:"room_type,omitempty"`
+	IsSource  bool  `json:"is_source,omitempty"`
+	IsTall    bool  `json:"is_tall,omitempty"`
+	Steps     int   `json:"steps,omitempty"`
+}
+
+type diskMineshaftPiece struct {
+	Kind         uint8    `json:"kind"`
+	Mesa         bool     `json:"mesa,omitempty"`
+	HasDir       bool     `json:"has_dir,omitempty"`
+	Dir          uint8    `json:"dir,omitempty"`
+	MinX         int      `json:"min_x"`
+	MinY         int      `json:"min_y"`
+	MinZ         int      `json:"min_z"`
+	MaxX         int      `json:"max_x"`
+	MaxY         int      `json:"max_y"`
+	MaxZ         int      `json:"max_z"`
+	GenDepth     int      `json:"gen_depth,omitempty"`
+	CrossDir     uint8    `json:"cross_dir,omitempty"`
+	IsTwoFloored bool     `json:"is_two_floored,omitempty"`
+	HasRails     bool     `json:"has_rails,omitempty"`
+	HasSpiders   bool     `json:"has_spiders,omitempty"`
+	NumSections  int      `json:"num_sections,omitempty"`
+	Entrances    [][6]int `json:"entrances,omitempty"`
+}
+
+type diskScatteredPiece struct {
+	Kind    uint8 `json:"kind"`
+	Dir     uint8 `json:"dir"`
+	MinX    int   `json:"min_x"`
+	MinY    int   `json:"min_y"`
+	MinZ    int   `json:"min_z"`
+	MaxX    int   `json:"max_x"`
+	MaxY    int   `json:"max_y"`
+	MaxZ    int   `json:"max_z"`
+	Width   int   `json:"width"`
+	Height  int   `json:"height"`
+	Depth   int   `json:"depth"`
+	HPos    int   `json:"h_pos"`
+	Seed    int64 `json:"seed"`
+	OriginX int   `json:"origin_x"`
+	OriginZ int   `json:"origin_z"`
+}
+
+type diskIglooPiece struct {
+	TemplateName string `json:"template_name"`
+	Pos          [3]int `json:"pos"`
+	Rotation     int    `json:"rotation"`
+	Pivot        [3]int `json:"pivot"`
+	Offset       [3]int `json:"offset"`
+	PlacedY      int    `json:"placed_y"`
+}
+
+type diskOceanRuinPiece struct {
+	TemplateName string  `json:"template_name"`
+	Pos          [3]int  `json:"pos"`
+	Rotation     int     `json:"rotation"`
+	Integrity    float32 `json:"integrity"`
+	IsWarm       bool    `json:"is_warm,omitempty"`
+	IsLarge      bool    `json:"is_large,omitempty"`
+	Seed         int64   `json:"seed"`
 }
 
 type diskFortressPiece struct {
@@ -199,6 +282,52 @@ func (s *structureStartStore) load(key structureStartKey, runtime *structureRunt
 				hasChest: item.Fortress.HasChest,
 			}
 		}
+		if item.Stronghold != nil {
+			sh := item.Stronghold
+			piece.stronghold = &strongholdPieceData{
+				kind: shPieceKind(sh.Kind), dir: fortDir(sh.Dir),
+				box: fortBox{minX: sh.MinX, minY: sh.MinY, minZ: sh.MinZ, maxX: sh.MaxX, maxY: sh.MaxY, maxZ: sh.MaxZ},
+				genDepth: sh.GenDepth, entryDoor: shDoorType(sh.EntryDoor),
+				leftExit: sh.LeftExit, rightExit: sh.RightExit, leftHigh: sh.LeftHigh, rightHigh: sh.RightHigh,
+				roomType: sh.RoomType, isSource: sh.IsSource, isTall: sh.IsTall, steps: sh.Steps,
+			}
+		}
+		if item.Mineshaft != nil {
+			ms := item.Mineshaft
+			var entrances []fortBox
+			for _, e := range ms.Entrances {
+				entrances = append(entrances, fortBox{minX: e[0], minY: e[1], minZ: e[2], maxX: e[3], maxY: e[4], maxZ: e[5]})
+			}
+			piece.mineshaft = &mineshaftPieceData{
+				kind: msPieceKind(ms.Kind), mesa: ms.Mesa, hasDir: ms.HasDir, dir: fortDir(ms.Dir),
+				box: fortBox{minX: ms.MinX, minY: ms.MinY, minZ: ms.MinZ, maxX: ms.MaxX, maxY: ms.MaxY, maxZ: ms.MaxZ},
+				genDepth: ms.GenDepth, crossDir: fortDir(ms.CrossDir), isTwoFloored: ms.IsTwoFloored,
+				hasRails: ms.HasRails, hasSpiders: ms.HasSpiders, numSections: ms.NumSections, entrances: entrances,
+			}
+		}
+		if item.Scattered != nil {
+			sc := item.Scattered
+			piece.scattered = &scatteredPieceData{
+				kind: scatteredPieceKind(sc.Kind), dir: fortDir(sc.Dir),
+				box: fortBox{minX: sc.MinX, minY: sc.MinY, minZ: sc.MinZ, maxX: sc.MaxX, maxY: sc.MaxY, maxZ: sc.MaxZ},
+				width: sc.Width, height: sc.Height, depth: sc.Depth, hPos: sc.HPos,
+				seed: sc.Seed, originX: sc.OriginX, originZ: sc.OriginZ,
+			}
+		}
+		if item.Igloo != nil {
+			ig := item.Igloo
+			piece.igloo = &iglooPieceData{
+				templateName: ig.TemplateName, pos: ig.Pos, rotation: templateRotation(ig.Rotation),
+				pivot: ig.Pivot, offset: ig.Offset, placedY: ig.PlacedY,
+			}
+		}
+		if item.OceanRuin != nil {
+			orp := item.OceanRuin
+			piece.oceanRuin = &oceanRuinPieceData{
+				templateName: orp.TemplateName, pos: orp.Pos, rotation: templateRotation(orp.Rotation),
+				integrity: orp.Integrity, isWarm: orp.IsWarm, isLarge: orp.IsLarge, seed: orp.Seed,
+			}
+		}
 		if item.Monument != nil {
 			var ok bool
 			piece.monument, ok = restoreMonument(*item.Monument)
@@ -283,6 +412,55 @@ func (s *structureStartStore) save(key structureStartKey, start *structureStart)
 		}
 		if piece.monument != nil {
 			item.Monument = snapshotMonument(piece.monument)
+		}
+		if piece.stronghold != nil {
+			sh := piece.stronghold
+			item.Stronghold = &diskStrongholdPiece{
+				Kind: uint8(sh.kind), Dir: uint8(sh.dir),
+				MinX: sh.box.minX, MinY: sh.box.minY, MinZ: sh.box.minZ,
+				MaxX: sh.box.maxX, MaxY: sh.box.maxY, MaxZ: sh.box.maxZ,
+				GenDepth: sh.genDepth, EntryDoor: uint8(sh.entryDoor),
+				LeftExit: sh.leftExit, RightExit: sh.rightExit, LeftHigh: sh.leftHigh, RightHigh: sh.rightHigh,
+				RoomType: sh.roomType, IsSource: sh.isSource, IsTall: sh.isTall, Steps: sh.steps,
+			}
+		}
+		if piece.mineshaft != nil {
+			ms := piece.mineshaft
+			var entrances [][6]int
+			for _, e := range ms.entrances {
+				entrances = append(entrances, [6]int{e.minX, e.minY, e.minZ, e.maxX, e.maxY, e.maxZ})
+			}
+			item.Mineshaft = &diskMineshaftPiece{
+				Kind: uint8(ms.kind), Mesa: ms.mesa, HasDir: ms.hasDir, Dir: uint8(ms.dir),
+				MinX: ms.box.minX, MinY: ms.box.minY, MinZ: ms.box.minZ,
+				MaxX: ms.box.maxX, MaxY: ms.box.maxY, MaxZ: ms.box.maxZ,
+				GenDepth: ms.genDepth, CrossDir: uint8(ms.crossDir), IsTwoFloored: ms.isTwoFloored,
+				HasRails: ms.hasRails, HasSpiders: ms.hasSpiders, NumSections: ms.numSections, Entrances: entrances,
+			}
+		}
+		if piece.scattered != nil {
+			sc := piece.scattered
+			item.Scattered = &diskScatteredPiece{
+				Kind: uint8(sc.kind), Dir: uint8(sc.dir),
+				MinX: sc.box.minX, MinY: sc.box.minY, MinZ: sc.box.minZ,
+				MaxX: sc.box.maxX, MaxY: sc.box.maxY, MaxZ: sc.box.maxZ,
+				Width: sc.width, Height: sc.height, Depth: sc.depth, HPos: sc.hPos,
+				Seed: sc.seed, OriginX: sc.originX, OriginZ: sc.originZ,
+			}
+		}
+		if piece.igloo != nil {
+			ig := piece.igloo
+			item.Igloo = &diskIglooPiece{
+				TemplateName: ig.templateName, Pos: ig.pos, Rotation: int(ig.rotation),
+				Pivot: ig.pivot, Offset: ig.offset, PlacedY: ig.placedY,
+			}
+		}
+		if piece.oceanRuin != nil {
+			orp := piece.oceanRuin
+			item.OceanRuin = &diskOceanRuinPiece{
+				TemplateName: orp.templateName, Pos: orp.pos, Rotation: int(orp.rotation),
+				Integrity: orp.integrity, IsWarm: orp.isWarm, IsLarge: orp.isLarge, Seed: orp.seed,
+			}
 		}
 		if piece.fortress != nil {
 			f := piece.fortress

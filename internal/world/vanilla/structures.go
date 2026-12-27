@@ -144,17 +144,25 @@ var structureRegistryOrder = []string{
 	"minecraft:village_taiga",
 }
 var generationStepOrdinals = map[string]int{
-	"minecraft:raw_generation":         0,
-	"minecraft:lakes":                  1,
-	"minecraft:local_modifications":    2,
-	"minecraft:underground_structures": 3,
-	"minecraft:surface_structures":     4,
-	"minecraft:strongholds":            5,
-	"minecraft:underground_ores":       6,
-	"minecraft:underground_decoration": 7,
-	"minecraft:fluid_springs":          8,
-	"minecraft:vegetal_decoration":     9,
-	"minecraft:top_layer_modification": 10,
+	"raw_generation":         0,
+	"lakes":                  1,
+	"local_modifications":    2,
+	"underground_structures": 3,
+	"surface_structures":     4,
+	"strongholds":            5,
+	"underground_ores":       6,
+	"underground_decoration": 7,
+	"fluid_springs":          8,
+	"vegetal_decoration":     9,
+	"top_layer_modification": 10,
+}
+
+func normalizeGenerationStep(step string) string {
+	step = strings.TrimPrefix(step, "minecraft:")
+	if step == "" {
+		return "surface_structures"
+	}
+	return step
 }
 
 func buildStructureStepIndexes(defs map[string]structureDefinition) map[string]int {
@@ -165,10 +173,7 @@ func buildStructureStepIndexes(defs map[string]structureDefinition) map[string]i
 		if !ok {
 			continue
 		}
-		step := def.Step
-		if step == "" {
-			step = "minecraft:surface_structures"
-		}
+		step := normalizeGenerationStep(def.Step)
 		indexes[name] = counts[step]
 		counts[step]++
 	}
@@ -176,10 +181,10 @@ func buildStructureStepIndexes(defs map[string]structureDefinition) map[string]i
 }
 
 func structureGenerationStep(step string) int {
-	if ordinal, ok := generationStepOrdinals[step]; ok {
+	if ordinal, ok := generationStepOrdinals[normalizeGenerationStep(step)]; ok {
 		return ordinal
 	}
-	return generationStepOrdinals["minecraft:surface_structures"]
+	return generationStepOrdinals["surface_structures"]
 }
 
 type structureRuntime struct {
@@ -281,8 +286,13 @@ type structurePiece struct {
 	children []structurePiece
 	// fortress 非 nil 时表示原版 NetherFortressPieces 专用片段；区块放置阶段
 	// 按当前区块裁剪执行 postProcess，而不是写入预先展开的 blocks。
-	fortress *fortressPieceData
-	monument *monumentLayout
+	fortress   *fortressPieceData
+	stronghold *strongholdPieceData
+	mineshaft  *mineshaftPieceData
+	scattered  *scatteredPieceData
+	igloo      *iglooPieceData
+	oceanRuin  *oceanRuinPieceData
+	monument   *monumentLayout
 }
 
 type structureBlockPlacement struct {
@@ -449,6 +459,159 @@ func loadStructureRuntime() (*structureRuntime, error) {
 	return structureRuntimeAll, structureRuntimeErr
 }
 
+type chunkStructureEntry struct {
+	name       string
+	step       int
+	stepIndex  int
+	start      *structureStart
+	definition structureDefinition
+}
+
+// collectChunkStructuresByStep 收集与当前区块可能相交的全部结构起点，按官方
+// GenerationStep.Decoration (0..10) 分组，并在同一 step 内按官方 STRUCTURE
+// 注册表顺序排列，供 applyFeaturesWithPrior 精确交错执行。
+func (r *Router) collectChunkStructuresByStep(chunk *GeneratedChunk, biomes *BiomeSource) map[int][]chunkStructureEntry {
+	if !r.structuresEnabled {
+		return nil
+	}
+	runtime, err := loadStructureRuntime()
+	if err != nil {
+		return nil
+	}
+	if r.structureCacheDir != "" {
+		runtime.SetStructureCacheDir(r.structureCacheDir)
+	}
+	var byStep map[int][]chunkStructureEntry
+	addEntry := func(structureName string, def structureDefinition, start *structureStart) {
+		if start == nil || len(start.pieces) == 0 {
+			return
+		}
+		step := structureGenerationStep(def.Step)
+		if byStep == nil {
+			byStep = make(map[int][]chunkStructureEntry)
+		}
+		byStep[step] = append(byStep[step], chunkStructureEntry{
+			name:       structureName,
+			step:       step,
+			stepIndex:  runtime.stepIndexes[structureName],
+			start:      start,
+			definition: def,
+		})
+	}
+	for setIndex, set := range runtime.sets {
+		if len(set.Structures) == 0 {
+			continue
+		}
+		if set.PlacementType == "minecraft:concentric_rings" {
+			const radius = 24
+			for _, origin := range runtime.ringOriginsNear(r.seed, setIndex, set, biomes, chunk.ChunkX, chunk.ChunkZ, radius) {
+				start := runtime.cachedStart(r.seed, setIndex, origin[0], origin[1], biomes, r)
+				if start == nil {
+					continue
+				}
+				structureName, definition, ok := runtime.selectStartStructure(r.seed, setIndex, origin[0], origin[1], biomes, r)
+				if !ok {
+					continue
+				}
+				addEntry(structureName, definition, start)
+			}
+			continue
+		}
+		if set.Spacing <= 0 {
+			continue
+		}
+		radius := 8
+		startCellX := floorDiv(chunk.ChunkX-radius, set.Spacing)
+		endCellX := floorDiv(chunk.ChunkX+radius, set.Spacing)
+		startCellZ := floorDiv(chunk.ChunkZ-radius, set.Spacing)
+		endCellZ := floorDiv(chunk.ChunkZ+radius, set.Spacing)
+		for cellX := startCellX; cellX <= endCellX; cellX++ {
+			for cellZ := startCellZ; cellZ <= endCellZ; cellZ++ {
+				originX, originZ := randomSpreadOrigin(r.seed, set, cellX, cellZ)
+				if !structureFrequencyAllows(r.seed, set, originX, originZ) {
+					continue
+				}
+				if originX < chunk.ChunkX-radius || originX > chunk.ChunkX+radius ||
+					originZ < chunk.ChunkZ-radius || originZ > chunk.ChunkZ+radius {
+					continue
+				}
+				start := runtime.cachedStart(r.seed, setIndex, originX, originZ, biomes, r)
+				if start == nil {
+					continue
+				}
+				structureName, definition, ok := runtime.selectStartStructure(r.seed, setIndex, originX, originZ, biomes, r)
+				if !ok {
+					continue
+				}
+				addEntry(structureName, definition, start)
+			}
+		}
+	}
+	for step := range byStep {
+		entries := byStep[step]
+		if len(entries) > 1 {
+			sort.SliceStable(entries, func(i, j int) bool {
+				return entries[i].stepIndex < entries[j].stepIndex
+			})
+		}
+	}
+	return byStep
+}
+
+func (r *Router) placeChunkStructuresForStep(chunk *GeneratedChunk, biomes *BiomeSource, entries []chunkStructureEntry,
+	decorationSeed int64, structureRandoms map[string]*legacyRandom, world *featureWorld, skipTerrainAdaptation bool) *featureWorld {
+	for _, entry := range entries {
+		structureRandom := structureRandoms[entry.name]
+		if structureRandom == nil {
+			structureRandom = newFeatureRandom(0)
+			structureRandom.setSeed(decorationSeed + int64(entry.stepIndex) + int64(10000*entry.step))
+			structureRandoms[entry.name] = structureRandom
+		}
+		world = r.placeStructurePieces(chunk, entry.start.pieces, biomes, structureRandom, world, skipTerrainAdaptation)
+	}
+	return world
+}
+
+func isInlineSurfaceStructure(entry chunkStructureEntry) bool {
+	if entry.step != 4 {
+		return false
+	}
+	adapt := strings.TrimPrefix(entry.definition.TerrainAdaptation, "minecraft:")
+	return adapt == "" || adapt == "none"
+}
+
+func (r *Router) applyStructuresExceptInlineSurface(chunk *GeneratedChunk, biomes *BiomeSource, skipTerrainAdaptation bool) {
+	if !r.structuresEnabled {
+		return
+	}
+	byStep := r.collectChunkStructuresByStep(chunk, biomes)
+	if len(byStep) == 0 {
+		return
+	}
+	decorationRandom := newFeatureWorldgenRandom()
+	decorationSeed := decorationRandom.setDecorationSeed(r.seed, chunk.MinX, chunk.MinZ)
+	structureRandoms := make(map[string]*legacyRandom)
+	var world *featureWorld
+	for step := 0; step <= 10; step++ {
+		entries := byStep[step]
+		if len(entries) == 0 {
+			continue
+		}
+		if step == 4 {
+			filtered := make([]chunkStructureEntry, 0, len(entries))
+			for _, entry := range entries {
+				if !isInlineSurfaceStructure(entry) {
+					filtered = append(filtered, entry)
+				}
+			}
+			entries = filtered
+		}
+		if len(entries) > 0 {
+			world = r.placeChunkStructuresForStep(chunk, biomes, entries, decorationSeed, structureRandoms, world, skipTerrainAdaptation)
+		}
+	}
+}
+
 // applyStructures 在区块生成末尾放置结构。jigsaw 结构与要塞/矿洞/末地城
 // 等专用生成器都通过 buildStructure 进入统一的放置路径。
 func (r *Router) applyStructures(chunk *GeneratedChunk, biomes *BiomeSource, skipTerrainAdaptation bool) {
@@ -471,7 +634,7 @@ func (r *Router) applyStructures(chunk *GeneratedChunk, biomes *BiomeSource, ski
 			continue
 		}
 		if set.PlacementType == "minecraft:concentric_rings" {
-			r.applyConcentricStructures(chunk, setIndex, set, biomes)
+			featureWorld = r.applyConcentricStructures(chunk, setIndex, set, biomes, decorationSeed, structureRandoms, featureWorld, skipTerrainAdaptation)
 			continue
 		}
 		if set.Spacing <= 0 {
@@ -554,6 +717,26 @@ func (r *Router) placeStructurePieces(chunk *GeneratedChunk, pieces []structureP
 		}
 		if piece.fortress != nil {
 			placeFortressPiece(chunk, piece)
+			continue
+		}
+		if piece.stronghold != nil {
+			placeStrongholdPiece(chunk, piece, structureRandom)
+			continue
+		}
+		if piece.mineshaft != nil {
+			placeMineshaftPiece(chunk, piece, biomes, structureRandom)
+			continue
+		}
+		if piece.scattered != nil {
+			placeScatteredPiece(chunk, piece, structureRandom)
+			continue
+		}
+		if piece.igloo != nil {
+			placeIglooPiece(chunk, piece, structureRandom)
+			continue
+		}
+		if piece.oceanRuin != nil {
+			placeOceanRuinPiece(chunk, piece, structureRandom, r.setting.SeaLevel)
 			continue
 		}
 		if piece.monument != nil {

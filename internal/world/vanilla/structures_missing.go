@@ -4,16 +4,19 @@
 
 package vanilla
 
-// 1.21.11 中剩余的自定义结构生成器。它们不依赖模板池：沙漠神殿、丛林神庙、
-// 海底废墟和沼泽小屋在原版中也有专用生成逻辑；这里提供可探索的
-// 结构骨架，保证结构集不再返回 nil。具体房间/机关布局仍是近似实现。
+import (
+	"maps"
+	"strings"
+)
+
+// 1.21.11 IglooPieces (fhn.java) 与 OceanRuinPieces (fia.java) 的精确实现。
+// DesertPyramid / JungleTemple / SwampHut 已迁至 scattered_exact.go。
 
 func (r *structureRuntime) procPiece(name string, x, y, z int, size [3]int, blocks []structureBlockPlacement) *structureStart {
 	return &structureStart{pieces: []structurePiece{{name: name, origin: [3]int{x, y, z}, size: size, blocks: blocks}}}
 }
 
 // structureTemplateBlockPosition 返回模板中第一个指定方块名的局部坐标。
-// igloo/top 的 oak_trapdoor 与 igloo/middle、igloo/bottom 的 ladder 用它对齐。
 func structureTemplateBlockPosition(template *structureTemplate, name string) ([3]int, bool) {
 	if template == nil {
 		return [3]int{}, false
@@ -29,103 +32,216 @@ func structureTemplateBlockPosition(template *structureTemplate, name string) ([
 	return [3]int{}, false
 }
 
-func (r *structureRuntime) buildIgloo(seed int64, originX, originZ int, router *Router) *structureStart {
-	random := newLegacyRandom(seed + int64(originX)*17 + int64(originZ)*31)
-	name := "minecraft:igloo/top"
-	template, err := r.data.ParsedTemplate(name)
-	if err != nil || template == nil {
-		return nil
+// transformPosWithPivot 对应 StructureTemplate.transform(pos, NONE, rot, pivot)。
+func transformPosWithPivot(pos [3]int, rot templateRotation, pivot [3]int) [3]int {
+	x, y, z := pos[0], pos[1], pos[2]
+	dx, dz := x-pivot[0], z-pivot[2]
+	switch rot {
+	case rotateClockwise90:
+		return [3]int{pivot[0] - dz, y, pivot[2] + dx}
+	case rotate180:
+		return [3]int{pivot[0] - dx, y, pivot[2] - dz}
+	case rotateCounterClockwise90:
+		return [3]int{pivot[0] + dz, y, pivot[2] - dx}
+	default:
+		return [3]int{x, y, z}
 	}
-	x, z := originX*16+8, originZ*16+8
-	// 原版 IglooStructure 投影到 WORLD_SURFACE_WG（StructurePiece 放在地表）。
-	y := r.projectStartHeight(router, "WORLD_SURFACE_WG", x, z)
+}
+
+// templateRotatedBoundsWithPivot 计算模板绕 pivot 旋转后相对 templatePos 的包围盒。
+func templateRotatedBoundsWithPivot(size [3]int, rot templateRotation, pivot [3]int) (minP, maxP [3]int) {
+	c0 := transformPosWithPivot([3]int{0, 0, 0}, rot, pivot)
+	c1 := transformPosWithPivot([3]int{size[0] - 1, size[1] - 1, size[2] - 1}, rot, pivot)
+	return [3]int{min(c0[0], c1[0]), min(c0[1], c1[1]), min(c0[2], c1[2])},
+		[3]int{max(c0[0], c1[0]), max(c0[1], c1[1]), max(c0[2], c1[2])}
+}
+
+// ---------- Igloo (fhn.java / fho.java) ----------
+
+type iglooPieceData struct {
+	templateName string
+	pos          [3]int // 原始 templatePosition（y=90 + offsetY - depth）
+	rotation     templateRotation
+	pivot        [3]int
+	offset       [3]int
+	placedY      int // 预计算的实际放置 Y（surfaceY - 90 - 1 + pos[1]）
+}
+
+var (
+	iglooPivots = map[string][3]int{
+		"minecraft:igloo/top":    {3, 5, 5},
+		"minecraft:igloo/middle": {1, 3, 1},
+		"minecraft:igloo/bottom": {3, 6, 7},
+	}
+	iglooOffsets = map[string][3]int{
+		"minecraft:igloo/top":    {0, 0, 0},
+		"minecraft:igloo/middle": {2, -3, 4},
+		"minecraft:igloo/bottom": {0, -3, -2},
+	}
+)
+
+func (r *structureRuntime) buildIgloo(seed int64, originX, originZ int, router *Router) *structureStart {
+	random := newLegacyRandom(0)
+	random.setLargeFeatureSeed(seed, originX, originZ)
 	rotation := templateRotation(random.nextIntBounded(4))
-	mirror := random.nextBoolean()
-	piece := makePiece(r, name, template, x, y, z, rotation, mirror, "", random)
-	start := &structureStart{pieces: []structurePiece{piece}}
-	// 原版 IglooPieces 用 igloo/middle（3×3×3 竖井）与 igloo/bottom
-	// （7×6×9 地下室）在部分雪屋下生成密室。这里按 nextDouble() < 0.5
-	// 近似“部分雪屋有地下室”，并让 middle/bottom 的 ladder 与顶部
-	// oak_trapdoor 同列：middle 在 -3、bottom 在 -9，楼梯连续。
+	basePos := [3]int{originX * 16, 90, originZ * 16}
+
+	addPiece := func(name string, depth int) (structurePiece, bool) {
+		tmpl, err := r.data.ParsedTemplate(name)
+		if err != nil || tmpl == nil {
+			return structurePiece{}, false
+		}
+		pivot := iglooPivots[name]
+		off := iglooOffsets[name]
+		pos := [3]int{basePos[0] + off[0], basePos[1] + off[1] - depth, basePos[2] + off[2]}
+		// 计算高度图采样点：pos + transform((3 - off.x, 0, -off.z), rot, pivot)
+		relSample := transformPosWithPivot([3]int{3 - off[0], 0, -off[2]}, rotation, pivot)
+		sampleX, sampleZ := pos[0]+relSample[0], pos[2]+relSample[2]
+		surfaceY := 90
+		if router != nil {
+			surfaceY = r.projectStartHeight(router, "WORLD_SURFACE_WG", sampleX, sampleZ)
+		}
+		placedY := pos[1] + surfaceY - 90 - 1
+		minP, maxP := templateRotatedBoundsWithPivot(tmpl.Size, rotation, pivot)
+		// 放置包围盒覆盖实际 placedY（x/z 不随 y 变化）
+		origin := [3]int{pos[0] + minP[0], placedY + minP[1], pos[2] + minP[2]}
+		size := [3]int{maxP[0] - minP[0] + 1, maxP[1] - minP[1] + 1, maxP[2] - minP[2] + 1}
+		return structurePiece{
+			name:         name,
+			template:     tmpl,
+			templateName: name,
+			origin:       origin,
+			position:     pos,
+			size:         size,
+			rotation:     rotation,
+			placeAir:     true,
+			igloo: &iglooPieceData{
+				templateName: name,
+				pos:          pos,
+				rotation:     rotation,
+				pivot:        pivot,
+				offset:       off,
+				placedY:      placedY,
+			},
+		}, true
+	}
+
+	start := &structureStart{}
 	if random.nextDouble() < 0.5 {
-		middleTemplate, middleErr := r.data.ParsedTemplate("minecraft:igloo/middle")
-		bottomTemplate, bottomErr := r.data.ParsedTemplate("minecraft:igloo/bottom")
-		if middleErr == nil && bottomErr == nil && middleTemplate != nil && bottomTemplate != nil {
-			if trapdoor, ok := structureTemplateBlockPosition(template, "minecraft:oak_trapdoor"); ok {
-				trapPos := transformTemplatePos(trapdoor, template.Size, rotation, mirror)
-				trapX, trapZ := x+trapPos[0], z+trapPos[2]
-				middle := makePiece(r, "minecraft:igloo/middle", middleTemplate, trapX-1, y-3, trapZ-1, rotateNone, false, "", random)
-				bottom := makePiece(r, "minecraft:igloo/bottom", bottomTemplate, trapX-3, y-9, trapZ-7, rotateNone, false, "", random)
-				start.pieces = append(start.pieces, middle, bottom)
+		steps := random.nextIntBounded(8) + 4
+		if p, ok := addPiece("minecraft:igloo/bottom", steps*3); ok {
+			start.pieces = append(start.pieces, p)
+		}
+		for i := 0; i < steps-1; i++ {
+			if p, ok := addPiece("minecraft:igloo/middle", i*3); ok {
+				start.pieces = append(start.pieces, p)
 			}
 		}
+	}
+	if p, ok := addPiece("minecraft:igloo/top", 0); ok {
+		start.pieces = append(start.pieces, p)
+	}
+	if len(start.pieces) == 0 {
+		return nil
 	}
 	return start
 }
 
-func (r *structureRuntime) buildDesertPyramid(seed int64, originX, originZ int, router *Router) *structureStart {
-	random := newLegacyRandom(seed + int64(originX)*17 + int64(originZ)*31)
-	x, z := originX*16+8, originZ*16+8
-	// 原版 DesertPyramidStructure 投影到 WORLD_SURFACE_WG。
-	y := r.projectStartHeight(router, "WORLD_SURFACE_WG", x, z)
-	const half = 10
-	var blocks []structureBlockPlacement
-	add := func(px, py, pz int, name string) {
-		blocks = append(blocks, structureBlockPlacement{pos: [3]int{px, py, pz}, state: SurfaceBlock{Name: name}})
+func placeIglooPiece(chunk *GeneratedChunk, piece structurePiece, random *legacyRandom) {
+	data := piece.igloo
+	if data == nil || piece.template == nil {
+		return
 	}
-	for layer := 0; layer <= 5; layer++ {
-		r := half - layer*2
-		for dx := -r; dx <= r; dx++ {
-			for dz := -r; dz <= r; dz++ {
-				add(x+dx, y+layer, z+dz, "minecraft:sandstone")
+	placedPos := [3]int{data.pos[0], data.placedY, data.pos[2]}
+	var dataMarkers []struct {
+		pos  [3]int
+		meta string
+	}
+	for _, blk := range piece.template.Blocks {
+		if blk.State < 0 || blk.State >= len(piece.template.Palette) {
+			continue
+		}
+		state := piece.template.Palette[blk.State]
+		if state.Name == "minecraft:structure_block" {
+			// 收集 DATA 标记以执行 handleDataMarker（如 "chest"）
+			if blk.NBT != nil {
+				if mode, _ := blk.NBT["mode"].(string); mode == "DATA" {
+					if meta, _ := blk.NBT["metadata"].(string); meta != "" {
+						rel := transformPosWithPivot(blk.Pos, data.rotation, data.pivot)
+						wp := [3]int{placedPos[0] + rel[0], placedPos[1] + rel[1], placedPos[2] + rel[2]}
+						if chunk.InRange(wp[0], wp[1], wp[2]) {
+							dataMarkers = append(dataMarkers, struct {
+								pos  [3]int
+								meta string
+							}{pos: wp, meta: meta})
+						}
+					}
+				}
+			}
+			continue
+		}
+		rel := transformPosWithPivot(blk.Pos, data.rotation, data.pivot)
+		wx, wy, wz := placedPos[0]+rel[0], placedPos[1]+rel[1], placedPos[2]+rel[2]
+		if !chunk.InRange(wx, wy, wz) {
+			continue
+		}
+		transformed := rotateMansionBlock(state, data.rotation, false, false)
+		// LiquidSettings.APPLY_WATERLOGGING：如果原方块是水且目标方块带 waterlogged 属性，保持水淹
+		if chunk.BlockAt(wx, wy, wz).Name == "minecraft:water" {
+			if _, hasWL := transformed.Properties["waterlogged"]; hasWL {
+				props := maps.Clone(transformed.Properties)
+				props["waterlogged"] = "true"
+				transformed.Properties = props
+			}
+		}
+		chunk.SetBlock(wx, wy, wz, transformed)
+		if blk.NBT != nil {
+			if id, _ := blk.NBT["id"].(string); id != "" {
+				nbtCopy := maps.Clone(blk.NBT)
+				chunk.SetBlockEntity(wx, wy, wz, GeneratedBlockEntity{
+					Type: id, Data: nbtCopy,
+				})
 			}
 		}
 	}
-	for dy := 1; dy <= 3; dy++ {
-		for dx := -2; dx <= 2; dx++ {
-			for dz := -2; dz <= 2; dz++ {
-				add(x+dx, y+dy, z+dz, "minecraft:air")
+	for _, m := range dataMarkers {
+		if m.meta == "chest" {
+			chunk.SetBlock(m.pos[0], m.pos[1], m.pos[2], airState)
+			belowY := m.pos[1] - 1
+			if chunk.InRange(m.pos[0], belowY, m.pos[2]) {
+				chunk.SetBlockEntity(m.pos[0], belowY, m.pos[2], GeneratedBlockEntity{
+					Type:      "minecraft:chest",
+					LootTable: "minecraft:chests/igloo_chest",
+					Data:      nbtCompound{"id": "minecraft:chest", "LootTable": "minecraft:chests/igloo_chest", "LootTableSeed": random.nextLong()},
+				})
 			}
 		}
 	}
-	entity := GeneratedBlockEntity{Type: "minecraft:chest", LootTable: "minecraft:chests/desert_pyramid", Data: nbtCompound{"id": "minecraft:chest"}}
-	blocks = append(blocks, structureBlockPlacement{pos: [3]int{x, y + 1, z}, state: SurfaceBlock{Name: "minecraft:chest"}, entity: &entity})
-	_ = random
-	return r.procPiece("minecraft:desert_pyramid", x-half, y, z-half, [3]int{2*half + 1, 8, 2*half + 1}, blocks)
+	// igloo/top 后处理：若 (3,0,5) 下方既不是空气也不是梯子，把 (3,0,5) 改为 snow_block
+	if data.templateName == "minecraft:igloo/top" {
+		rel := transformPosWithPivot([3]int{3, 0, 5}, data.rotation, data.pivot)
+		wx, wy, wz := placedPos[0]+rel[0], placedPos[1]+rel[1], placedPos[2]+rel[2]
+		if chunk.InRange(wx, wy, wz) && chunk.InRange(wx, wy-1, wz) {
+			below := chunk.BlockAt(wx, wy-1, wz)
+			if !below.IsAir() && below.Name != "minecraft:ladder" {
+				chunk.SetBlock(wx, wy, wz, SurfaceBlock{Name: "minecraft:snow_block"})
+			}
+		}
+	}
 }
 
-func (r *structureRuntime) buildJungleTemple(seed int64, originX, originZ int, router *Router) *structureStart {
-	x, z := originX*16+8, originZ*16+8
-	// 原版 JungleTempleStructure 投影到 WORLD_SURFACE_WG。
-	y := r.projectStartHeight(router, "WORLD_SURFACE_WG", x, z)
-	const half = 7
-	var blocks []structureBlockPlacement
-	add := func(px, py, pz int, name string) {
-		blocks = append(blocks, structureBlockPlacement{pos: [3]int{px, py, pz}, state: SurfaceBlock{Name: name}})
-	}
-	for layer := 0; layer <= 4; layer++ {
-		r := half - layer
-		for dx := -r; dx <= r; dx++ {
-			for dz := -r; dz <= r; dz++ {
-				add(x+dx, y+layer, z+dz, "minecraft:mossy_cobblestone")
-			}
-		}
-	}
-	for dy := 1; dy <= 3; dy++ {
-		for dx := -2; dx <= 2; dx++ {
-			for dz := -2; dz <= 2; dz++ {
-				add(x+dx, y+dy, z+dz, "minecraft:air")
-			}
-		}
-	}
-	entity := GeneratedBlockEntity{Type: "minecraft:chest", LootTable: "minecraft:chests/jungle_temple", Data: nbtCompound{"id": "minecraft:chest"}}
-	blocks = append(blocks, structureBlockPlacement{pos: [3]int{x, y + 1, z}, state: SurfaceBlock{Name: "minecraft:chest"}, entity: &entity})
-	return r.procPiece("minecraft:jungle_temple", x-half, y, z-half, [3]int{2*half + 1, 6, 2*half + 1}, blocks)
+// ---------- OceanRuin (fia.java / fib.java) ----------
+
+type oceanRuinPieceData struct {
+	templateName string
+	pos          [3]int // templatePosition（含最终放置 Y）
+	rotation     templateRotation
+	integrity    float32
+	isWarm       bool
+	isLarge      bool
+	seed         int64
 }
 
-// 1.21.11 反编译 fia 的模板数组。warm 群系只有 warm_*/big_warm_*；
-// cold 群系把同一下标的 brick/cracked/mossy 三层叠在同一位置，
-// 分别带 integrity 0.9/0.8（large）或 0.8（small）、0.7、0.5。
 var oceanRuinWarmTemplates = []string{
 	"minecraft:underwater_ruin/warm_1",
 	"minecraft:underwater_ruin/warm_2",
@@ -198,8 +314,7 @@ var oceanRuinColdLargeTemplates = [3][]string{
 	},
 }
 
-// oceanRuinColdIntegrity 对应 1.21.11 fia 的 RotProcessor 参数：cold 废墟
-// 的 brick/cracked/mossy 三层分别用 0.9(large)/0.8(small)、0.7、0.5。
+// oceanRuinColdIntegrity 对应 1.21.11 fia 的 RotProcessor 参数。
 func oceanRuinColdIntegrity(large bool, layer int) float32 {
 	switch layer {
 	case 0:
@@ -214,10 +329,7 @@ func oceanRuinColdIntegrity(large bool, layer int) float32 {
 	}
 }
 
-// applyOceanRuinIntegrity 把 RotProcessor 的 integrity 烘焙进模板副本。
-// 原版 RotProcessor.processBlock 用 StructurePlaceSettings.getRandom(pos)，
-// 即 RandomSource.create(Mth.getSeed(pos))；这里对每个模板方块的旋转后世界
-// 坐标使用同一个随机种子，和废弃传送门 BlockAge 的逐位置随机流一致。
+// applyOceanRuinIntegrity 保留供单元测试引用。
 func applyOceanRuinIntegrity(template *structureTemplate, integrity float32,
 	origin [3]int, rotation templateRotation, mirror bool) *structureTemplate {
 	if template == nil || integrity >= 1 {
@@ -241,85 +353,319 @@ func applyOceanRuinIntegrity(template *structureTemplate, integrity float32,
 	return clone
 }
 
+// oceanRuinNextIntBetween 对应 Mth.nextInt(random, min, max)。
+func oceanRuinNextIntBetween(random *legacyRandom, lo, hi int) int {
+	if lo >= hi {
+		return lo
+	}
+	return random.nextIntBounded(hi-lo+1) + lo
+}
+
 // buildOceanRuin 保留旧入口，默认按 warm 群系生成。
 func (r *structureRuntime) buildOceanRuin(seed int64, originX, originZ int, router *Router) *structureStart {
 	return r.buildOceanRuinWithDefinition(structureDefinition{BiomeTemp: "warm"}, seed, originX, originZ, router)
 }
 
-// buildOceanRuinWithDefinition 复刻 OceanRuinStructure 的模板选择主流程：
-//   - 起始 y 用 OCEAN_FLOOR_WG 投影（原版先生成 y=90，再由片段后处理
-//     下移到海床；gmcs 在起点直接用海床高度）；
-//   - large_probability 决定 big_* 模板；
-//   - biome_temp=warm 放单个 warm 模板；cold 放同下标的
-//     brick/cracked/mossy 三个模板片段。
-//
-// cold 片段的 0.9/0.8、0.7、0.5 integrity 已按 RotProcessor 的逐位置随机流
-// 烘焙进模板（见 applyOceanRuinIntegrity）。已知未实现：cluster_probability
-// 仍只解析用于数据审计，尚未在同一结构起点周围生成附加废墟。
+func (r *structureRuntime) oceanRuinPieceHeight(router *Router, pos [3]int, size [3]int, rot templateRotation) int {
+	if router == nil {
+		return 60
+	}
+	startY := r.projectStartHeight(router, "OCEAN_FLOOR_WG", pos[0], pos[2])
+	c2Rel := transformPosWithPivot([3]int{size[0] - 1, 0, size[2] - 1}, rot, [3]int{})
+	c2X, c2Z := pos[0]+c2Rel[0], pos[2]+c2Rel[2]
+	minX, maxX := min(pos[0], c2X), max(pos[0], c2X)
+	minZ, maxZ := min(pos[2], c2Z), max(pos[2], c2Z)
+
+	y := startY
+	minColY := 512
+	base := y - 1
+	dropped := 0
+	for z := minZ; z <= maxZ; z++ {
+		for x := minX; x <= maxX; x++ {
+			// OCEAN_FLOOR_WG 返回海床上方第一格（即水底之上 1 格），海床实心顶面为 floorY - 1
+			floorTop := r.projectStartHeight(router, "OCEAN_FLOOR_WG", x, z) - 1
+			colY := base
+			if floorTop < colY {
+				colY = floorTop
+			}
+			if colY < router.setting.MinY+1 {
+				colY = router.setting.MinY + 1
+			}
+			if colY < minColY {
+				minColY = colY
+			}
+			if colY < base-2 {
+				dropped++
+			}
+		}
+	}
+	dx := pos[0] - c2X
+	if dx < 0 {
+		dx = -dx
+	}
+	if base-minColY > 2 && dropped > dx-2 {
+		y = minColY + 1
+	}
+	return y
+}
+
+// buildOceanRuinWithDefinition 精确复刻 1.21.11 OceanRuinStructure + OceanRuinPieces (fia.java)。
 func (r *structureRuntime) buildOceanRuinWithDefinition(def structureDefinition, seed int64, originX, originZ int, router *Router) *structureStart {
-	random := newLegacyRandom(seed + int64(originX)*17 + int64(originZ)*31)
+	random := newLegacyRandom(0)
+	random.setLargeFeatureSeed(seed, originX, originZ)
 	rotation := templateRotation(random.nextIntBounded(4))
-	large := random.nextFloat() <= def.LargeProbability
-	x, z := originX*16+8, originZ*16+8
-	y := r.projectStartHeight(router, "OCEAN_FLOOR_WG", x, z)
-	if def.BiomeTemp == "warm" {
-		templates := oceanRuinWarmTemplates
+	isWarm := def.BiomeTemp != "cold"
+	isLarge := random.nextFloat() <= def.LargeProbability
+	integrity := float32(0.8)
+	if isLarge {
+		integrity = 0.9
+	}
+	basePos := [3]int{originX * 16, 90, originZ * 16}
+	start := &structureStart{}
+
+	addTemplatePiece := func(name string, pos [3]int, rot templateRotation, integ float32, large bool) {
+		tmpl, err := r.data.ParsedTemplate(name)
+		if err != nil || tmpl == nil {
+			return
+		}
+		placedY := r.oceanRuinPieceHeight(router, pos, tmpl.Size, rot)
+		placedPos := [3]int{pos[0], placedY, pos[2]}
+		minP, maxP := templateRotatedBoundsWithPivot(tmpl.Size, rot, [3]int{})
+		origin := [3]int{placedPos[0] + minP[0], placedPos[1] + minP[1], placedPos[2] + minP[2]}
+		size := [3]int{maxP[0] - minP[0] + 1, maxP[1] - minP[1] + 1, maxP[2] - minP[2] + 1}
+		start.pieces = append(start.pieces, structurePiece{
+			name:         name,
+			template:     tmpl,
+			templateName: name,
+			origin:       origin,
+			position:     placedPos,
+			size:         size,
+			rotation:     rot,
+			placeAir:     false,
+			oceanRuin: &oceanRuinPieceData{
+				templateName: name,
+				pos:          placedPos,
+				rotation:     rot,
+				integrity:    integ,
+				isWarm:       isWarm,
+				isLarge:      large,
+				seed:         seed,
+			},
+		})
+	}
+
+	addRuin := func(pos [3]int, rot templateRotation, large bool, integ float32) {
+		if isWarm {
+			templates := oceanRuinWarmTemplates
+			if large {
+				templates = oceanRuinWarmLargeTemplates
+			}
+			name := templates[random.nextIntBounded(len(templates))]
+			addTemplatePiece(name, pos, rot, integ, large)
+			return
+		}
+		templates := oceanRuinColdTemplates
 		if large {
-			templates = oceanRuinWarmLargeTemplates
+			templates = oceanRuinColdLargeTemplates
 		}
-		name := templates[random.nextIntBounded(len(templates))]
-		template, err := r.data.ParsedTemplate(name)
-		if err != nil || template == nil {
-			return nil
-		}
-		piece := makePiece(r, name, template, x, y, z, rotation, false, "", random)
-		return &structureStart{pieces: []structurePiece{piece}}
+		idx := random.nextIntBounded(len(templates[0]))
+		addTemplatePiece(templates[0][idx], pos, rot, integ, large)
+		addTemplatePiece(templates[1][idx], pos, rot, 0.7, large)
+		addTemplatePiece(templates[2][idx], pos, rot, 0.5, large)
 	}
-	templates := oceanRuinColdTemplates
-	if large {
-		templates = oceanRuinColdLargeTemplates
-	}
-	index := random.nextIntBounded(len(templates[0]))
-	names := [3]string{templates[0][index], templates[1][index], templates[2][index]}
-	start := &structureStart{pieces: make([]structurePiece, 0, len(names))}
-	for layer, name := range names {
-		template, err := r.data.ParsedTemplate(name)
-		if err != nil || template == nil {
-			return nil
+
+	addRuin(basePos, rotation, isLarge, integrity)
+
+	// addClusterRuins (fia.java)
+	if isLarge && random.nextFloat() <= def.ClusterProbability {
+		c7Rel := transformPosWithPivot([3]int{15, 0, 15}, rotation, [3]int{})
+		c7 := [3]int{basePos[0] + c7Rel[0], 90, basePos[2] + c7Rel[2]}
+		mainBox := fortBox{
+			minX: min(basePos[0], c7[0]), minY: 90, minZ: min(basePos[2], c7[2]),
+			maxX: max(basePos[0], c7[0]), maxY: 90, maxZ: max(basePos[2], c7[2]),
 		}
-		template = applyOceanRuinIntegrity(template, oceanRuinColdIntegrity(large, layer), [3]int{x, y, z}, rotation, false)
-		piece := makePiece(r, name, template, x, y, z, rotation, false, "", random)
-		// integrity 依赖逐位置随机流；重启后不能从模板名重建，必须物化方块。
-		piece.materialized = true
-		start.pieces = append(start.pieces, piece)
+		corner := [3]int{mainBox.minX, 90, mainBox.minZ}
+		slots := [][3]int{
+			{corner[0] - 16 + oceanRuinNextIntBetween(random, 1, 8), 90, corner[2] + 16 + oceanRuinNextIntBetween(random, 1, 7)},
+			{corner[0] - 16 + oceanRuinNextIntBetween(random, 1, 8), 90, corner[2] + oceanRuinNextIntBetween(random, 1, 7)},
+			{corner[0] - 16 + oceanRuinNextIntBetween(random, 1, 8), 90, corner[2] - 16 + oceanRuinNextIntBetween(random, 4, 8)},
+			{corner[0] + oceanRuinNextIntBetween(random, 1, 7), 90, corner[2] + 16 + oceanRuinNextIntBetween(random, 1, 7)},
+			{corner[0] + oceanRuinNextIntBetween(random, 1, 7), 90, corner[2] - 16 + oceanRuinNextIntBetween(random, 4, 6)},
+			{corner[0] + 16 + oceanRuinNextIntBetween(random, 1, 7), 90, corner[2] + 16 + oceanRuinNextIntBetween(random, 3, 8)},
+			{corner[0] + 16 + oceanRuinNextIntBetween(random, 1, 7), 90, corner[2] + oceanRuinNextIntBetween(random, 1, 7)},
+			{corner[0] + 16 + oceanRuinNextIntBetween(random, 1, 7), 90, corner[2] - 16 + oceanRuinNextIntBetween(random, 4, 8)},
+		}
+		count := oceanRuinNextIntBetween(random, 4, 8)
+		for i := 0; i < count && len(slots) > 0; i++ {
+			pick := random.nextIntBounded(len(slots))
+			slotPos := slots[pick]
+			slots = append(slots[:pick], slots[pick+1:]...)
+			rot2 := templateRotation(random.nextIntBounded(4))
+			eRel := transformPosWithPivot([3]int{5, 0, 6}, rot2, [3]int{})
+			ePos := [3]int{slotPos[0] + eRel[0], 90, slotPos[2] + eRel[2]}
+			subBox := fortBox{
+				minX: min(slotPos[0], ePos[0]), minY: 90, minZ: min(slotPos[2], ePos[2]),
+				maxX: max(slotPos[0], ePos[0]), maxY: 90, maxZ: max(slotPos[2], ePos[2]),
+			}
+			if subBox.intersects(mainBox) {
+				continue
+			}
+			addRuin(slotPos, rot2, false, 0.8)
+		}
+	}
+
+	if len(start.pieces) == 0 {
+		return nil
 	}
 	return start
 }
 
-func (r *structureRuntime) buildSwampHut(seed int64, originX, originZ int, router *Router) *structureStart {
-	x, z := originX*16+8, originZ*16+8
-	// 原版 SwampHutStructure 投影到 WORLD_SURFACE_WG。
-	y := r.projectStartHeight(router, "WORLD_SURFACE_WG", x, z)
-	var blocks []structureBlockPlacement
-	add := func(px, py, pz int, name string) {
-		blocks = append(blocks, structureBlockPlacement{pos: [3]int{px, py, pz}, state: SurfaceBlock{Name: name}})
+func placeOceanRuinPiece(chunk *GeneratedChunk, piece structurePiece, random *legacyRandom, seaLevel int) {
+	data := piece.oceanRuin
+	if data == nil || piece.template == nil {
+		return
 	}
-	for dx := -4; dx <= 4; dx++ {
-		for dz := -4; dz <= 4; dz++ {
-			add(x+dx, y, z+dz, "minecraft:spruce_planks")
-			if absInt(dx) == 4 || absInt(dz) == 4 {
-				for dy := 1; dy <= 3; dy++ {
-					add(x+dx, y+dy, z+dz, "minecraft:spruce_planks")
+	type pendingBlock struct {
+		wx, wy, wz int
+		state      SurfaceBlock
+		nbt        nbtCompound
+	}
+	var processed []pendingBlock
+	var dataMarkers []struct {
+		wx, wy, wz int
+		meta       string
+	}
+	for _, blk := range piece.template.Blocks {
+		if blk.State < 0 || blk.State >= len(piece.template.Palette) {
+			continue
+		}
+		state := piece.template.Palette[blk.State]
+		rel := transformPosWithPivot(blk.Pos, data.rotation, [3]int{})
+		wx, wy, wz := data.pos[0]+rel[0], data.pos[1]+rel[1], data.pos[2]+rel[2]
+		// DATA marker 由 TemplateStructurePiece.postProcess -> filterBlocks(STRUCTURE_BLOCK)
+		// 独立处理，不受 BlockRotProcessor 丢弃，但仅在当前区块内执行。
+		if state.Name == "minecraft:structure_block" {
+			if chunk.InRange(wx, wy, wz) && blk.NBT != nil {
+				if mode, _ := blk.NBT["mode"].(string); mode == "DATA" {
+					if meta, _ := blk.NBT["metadata"].(string); meta != "" {
+						dataMarkers = append(dataMarkers, struct {
+							wx, wy, wz int
+							meta       string
+						}{wx, wy, wz, meta})
+					}
 				}
+			}
+			continue
+		}
+		if state.IsAir() {
+			continue
+		}
+		// BlockRotProcessor(integrity): 使用 Mth.getSeed(worldPos)，在全模板上运行，
+		// 保证后续 CappedProcessor(5) 的 processed 列表与官方完全一致。
+		if data.integrity < 1 {
+			rotRand := newLegacyRandom(mthGetSeed(wx, wy, wz))
+			if rotRand.nextFloat() > data.integrity {
+				continue
+			}
+		}
+		transformed := rotateMansionBlock(state, data.rotation, false, false)
+		processed = append(processed, pendingBlock{wx: wx, wy: wy, wz: wz, state: transformed, nbt: blk.NBT})
+	}
+
+	// CappedProcessor(5) (fiv.java): 把最多 5 个 sand->suspicious_sand (warm) 或 gravel->suspicious_gravel (cold)
+	if len(processed) > 0 {
+		capRand := newLegacyRandom(data.seed).ForkPositional().At(data.pos[0], data.pos[1], data.pos[2])
+		limit := min(5, len(processed))
+		indices := make([]int, len(processed))
+		for i := range indices {
+			indices[i] = i
+		}
+		for i := len(indices); i > 1; i-- {
+			j := capRand.nextIntBounded(i)
+			indices[i-1], indices[j] = indices[j], indices[i-1]
+		}
+		targetSrc := "minecraft:gravel"
+		targetDst := SurfaceBlock{Name: "minecraft:suspicious_gravel", Properties: map[string]string{"dusted": "0"}}
+		archLoot := "minecraft:archaeology/ocean_ruin_cold"
+		if data.isWarm {
+			targetSrc = "minecraft:sand"
+			targetDst = SurfaceBlock{Name: "minecraft:suspicious_sand", Properties: map[string]string{"dusted": "0"}}
+			archLoot = "minecraft:archaeology/ocean_ruin_warm"
+		}
+		replaced := 0
+		for _, idx := range indices {
+			if replaced >= limit {
+				break
+			}
+			if processed[idx].state.Name != targetSrc {
+				continue
+			}
+			pb := &processed[idx]
+			pb.state = targetDst
+			pb.nbt = nbtCompound{
+				"id":            "minecraft:brushable_block",
+				"LootTable":     archLoot,
+				"LootTableSeed": blockPosAsLong(pb.wx, pb.wy, pb.wz),
+			}
+			replaced++
+		}
+	}
+
+	// 写入方块（含 APPLY_WATERLOGGING，此处再按当前区块裁剪）
+	for _, pb := range processed {
+		if !chunk.InRange(pb.wx, pb.wy, pb.wz) {
+			continue
+		}
+		state := pb.state
+		if chunk.BlockAt(pb.wx, pb.wy, pb.wz).Name == "minecraft:water" {
+			if _, hasWL := state.Properties["waterlogged"]; hasWL {
+				props := maps.Clone(state.Properties)
+				props["waterlogged"] = "true"
+				state.Properties = props
+			}
+		}
+		chunk.SetBlock(pb.wx, pb.wy, pb.wz, state)
+		if pb.nbt != nil {
+			if id, _ := pb.nbt["id"].(string); id != "" {
+				nbtCopy := maps.Clone(pb.nbt)
+				loot, _ := pb.nbt["LootTable"].(string)
+				chunk.SetBlockEntity(pb.wx, pb.wy, pb.wz, GeneratedBlockEntity{
+					Type: id, LootTable: loot, Data: nbtCopy,
+				})
 			}
 		}
 	}
-	for dx := -4; dx <= 4; dx++ {
-		for dz := -4; dz <= 4; dz++ {
-			add(x+dx, y+4, z+dz, "minecraft:spruce_planks")
+
+	// handleDataMarker (fia.java)
+	for _, m := range dataMarkers {
+		switch m.meta {
+		case "chest":
+			wl := "false"
+			if chunk.BlockAt(m.wx, m.wy, m.wz).Name == "minecraft:water" {
+				wl = "true"
+			}
+			chunk.SetBlock(m.wx, m.wy, m.wz, SurfaceBlock{
+				Name: "minecraft:chest",
+				Properties: map[string]string{
+					"facing": "north", "type": "single", "waterlogged": wl,
+				},
+			})
+			loot := "minecraft:chests/underwater_ruin_small"
+			if data.isLarge {
+				loot = "minecraft:chests/underwater_ruin_big"
+			}
+			chunk.SetBlockEntity(m.wx, m.wy, m.wz, GeneratedBlockEntity{
+				Type:      "minecraft:chest",
+				LootTable: loot,
+				Data:      nbtCompound{"id": "minecraft:chest", "LootTable": loot, "LootTableSeed": random.nextLong()},
+			})
+		case "drowned":
+			if m.wy > seaLevel {
+				chunk.SetBlock(m.wx, m.wy, m.wz, airState)
+			} else {
+				chunk.SetBlock(m.wx, m.wy, m.wz, SurfaceBlock{Name: "minecraft:water", Properties: map[string]string{"level": "0"}})
+			}
 		}
 	}
-	entity := GeneratedBlockEntity{Type: "minecraft:chest", LootTable: "minecraft:chests/abandoned_mineshaft", Data: nbtCompound{"id": "minecraft:chest"}}
-	blocks = append(blocks, structureBlockPlacement{pos: [3]int{x, y + 1, z}, state: SurfaceBlock{Name: "minecraft:chest"}, entity: &entity})
-	return r.procPiece("minecraft:swamp_hut", x-4, y, z-4, [3]int{9, 6, 9}, blocks)
+	_ = strings.HasPrefix
 }

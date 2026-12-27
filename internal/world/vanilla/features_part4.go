@@ -168,7 +168,7 @@ func (r *Router) placeSeagrass(chunk *GeneratedChunk, world *featureWorld, rando
 	if !world.InRange(px, chunk.MinY, pz) {
 		return
 	}
-	py := world.OceanFloorHeight(px, pz) + 1
+	py := treeViewHeightmap(chunk, world, px, pz, "OCEAN_FLOOR") + 1
 	// 原版 SeagrassFeature 检查 getBlockState(pos).is(Blocks.WATER)：
 	// 气泡柱/含水方块不算（is(WATER) 看方块类型，不是流体标签）。
 	if world.BlockAt(px, py, pz).Name != "minecraft:water" {

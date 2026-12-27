@@ -21,17 +21,29 @@ func structureFrequencyAllows(seed int64, set structureSetDefinition, chunkX, ch
 	if set.Frequency >= 1 {
 		return true
 	}
+	freq := float32(set.Frequency)
 	switch set.FrequencyMethod {
+	case "legacy_type_1":
+		rx := chunkX >> 4
+		rz := chunkZ >> 4
+		random := newLegacyRandom(int64(rx^(rz<<4)) ^ seed)
+		random.nextInt()
+		bound := int(1.0 / freq)
+		if bound <= 0 {
+			return false
+		}
+		return random.nextIntBounded(bound) == 0
+	case "legacy_type_2":
+		random := newLegacyRandom(int64(chunkX)*341873128712 + int64(chunkZ)*132897987541 + seed + 10387320)
+		return random.nextFloat() < freq
 	case "legacy_type_3":
 		random := newLegacyRandom(0)
-		random.nextLong()
-		random.nextLong()
-		mixed := int64(chunkX)*random.nextLong() ^ int64(chunkZ)*random.nextLong() ^ seed
-		random.setSeed(mixed)
-		return random.nextDouble() < set.Frequency
+		random.setLargeFeatureSeed(seed, chunkX, chunkZ)
+		return random.nextDouble() < float64(freq)
 	default:
-		random := newLegacyRandom(seed + int64(set.Salt) + int64(chunkX)*341873128712 + int64(chunkZ)*132897987541)
-		return random.nextDouble() < set.Frequency
+		// StructurePlacement.probabilityReducer: setLargeFeatureWithSalt(seed, salt, chunkX, chunkZ)
+		random := newLegacyRandom(int64(set.Salt)*341873128712 + int64(chunkX)*132897987541 + seed + int64(chunkZ))
+		return random.nextFloat() < freq
 	}
 }
 
@@ -421,10 +433,11 @@ func (r *structureRuntime) preferredBiomeMatchesName(name string, entries []stri
 	return false
 }
 
-func (r *Router) applyConcentricStructures(chunk *GeneratedChunk, setIndex int, set structureSetDefinition, biomes *BiomeSource) {
+func (r *Router) applyConcentricStructures(chunk *GeneratedChunk, setIndex int, set structureSetDefinition, biomes *BiomeSource,
+	decorationSeed int64, structureRandoms map[string]*legacyRandom, featureWorld *featureWorld, skipTerrainAdaptation bool) *featureWorld {
 	runtime, err := loadStructureRuntime()
 	if err != nil {
-		return
+		return featureWorld
 	}
 	// 要塞 pieces 可能跨越 origin 周围数个区块；使用 24 区块半径覆盖。
 	const radius = 24
@@ -433,15 +446,21 @@ func (r *Router) applyConcentricStructures(chunk *GeneratedChunk, setIndex int, 
 		if start == nil {
 			continue
 		}
-		for _, piece := range start.pieces {
-			if piece.template == nil {
-				placeStructureBlocks(chunk, piece)
-				continue
-			}
-			random := newLegacyRandom(r.seed + int64(piece.origin[0])*31 + int64(piece.origin[1])*17 + int64(piece.origin[2])*13)
-			placeTemplate(chunk, piece.template, piece.origin[0], piece.origin[1], piece.origin[2], piece.rotation, piece.mirror, random)
+		structureName, definition, ok := runtime.selectStartStructure(r.seed, setIndex, origin[0], origin[1], biomes, r)
+		if !ok {
+			continue
 		}
+		structureRandom := structureRandoms[structureName]
+		if structureRandom == nil {
+			structureRandom = newFeatureRandom(0)
+			featureIndex := runtime.stepIndexes[structureName]
+			step := structureGenerationStep(definition.Step)
+			structureRandom.setSeed(decorationSeed + int64(featureIndex) + int64(10000*step))
+			structureRandoms[structureName] = structureRandom
+		}
+		featureWorld = r.placeStructurePieces(chunk, start.pieces, biomes, structureRandom, featureWorld, skipTerrainAdaptation)
 	}
+	return featureWorld
 }
 
 type specialBlockBuilder struct {
@@ -534,219 +553,3 @@ var caveAirState = SurfaceBlock{Name: "minecraft:cave_air"}
 func planksState() SurfaceBlock { return SurfaceBlock{Name: "minecraft:oak_planks"} }
 func fenceState() SurfaceBlock  { return SurfaceBlock{Name: "minecraft:oak_fence"} }
 func railState() SurfaceBlock   { return SurfaceBlock{Name: "minecraft:rail"} }
-
-// buildMineshaft 实现矿洞的主通道/分支/房间/楼梯骨架。它沿用原版
-// MineshaftPieces 的尺寸和方块语义，但不依赖模板；这是专用生成器路径。
-func (r *structureRuntime) buildMineshaft(seed int64, originX, originZ int, def structureDefinition, router *Router) *structureStart {
-	random := newLegacyRandom(seed + int64(originX)*17 + int64(originZ)*31)
-	startX, startZ := originX*16+8, originZ*16+8
-	startY := 50
-	mesa := def.MineshaftType == "mesa"
-	planks := SurfaceBlock{Name: "minecraft:oak_planks"}
-	if mesa {
-		planks = SurfaceBlock{Name: "minecraft:dark_oak_planks"}
-	}
-	_ = router
-	start := &structureStart{}
-	builder := newSpecialBlockBuilder()
-	// 官方 MineshaftPieces 的起始房间（d）是 7–13 格见方的房间，
-	// 四个方向随机开口；这里先铺出中心大厅，再接入走廊队列。
-	roomX, roomZ := 7+random.nextIntBounded(6), 7+random.nextIntBounded(6)
-	builder.fill(startX-roomX/2, startY-1, startZ-roomZ/2, startX+roomX/2, startY-1, startZ+roomZ/2, planks)
-	builder.fill(startX-roomX/2, startY, startZ-roomZ/2, startX+roomX/2, startY+2, startZ+roomZ/2, airState)
-	for x := startX - roomX/2; x <= startX+roomX/2; x++ {
-		builder.set(x, startY+3, startZ-roomZ/2, planks)
-		builder.set(x, startY+3, startZ+roomZ/2, planks)
-	}
-	for z := startZ - roomZ/2; z <= startZ+roomZ/2; z++ {
-		builder.set(startX-roomX/2, startY+3, z, planks)
-		builder.set(startX+roomX/2, startY+3, z, planks)
-	}
-	type segment struct {
-		x, y, z int
-		dir     int
-		length  int
-	}
-	directions := [4][2]int{{1, 0}, {0, 1}, {-1, 0}, {0, -1}}
-	visited := make(map[[3]int]bool)
-	queue := []segment{{x: startX, y: startY, z: startZ, dir: random.nextIntBounded(4), length: 10 + random.nextIntBounded(8)}}
-	segments := 0
-	for len(queue) > 0 && segments < 80 {
-		current := queue[0]
-		queue = queue[1:]
-		segments++
-		dx, dz := directions[current.dir][0], directions[current.dir][1]
-		x, y, z := current.x, current.y, current.z
-		for step := 0; step < current.length; step++ {
-			for side := -1; side <= 1; side++ {
-				bx, bz := x+dz*side, z-dx*side
-				for by := y; by < y+3; by++ {
-					builder.set(bx, by, bz, airState)
-				}
-				builder.set(bx, y-1, bz, planks)
-			}
-			builder.set(x, y, z, railState())
-			if step%5 == 0 {
-				for side := -1; side <= 1; side++ {
-					bx, bz := x+dz*side, z-dx*side
-					builder.set(bx, y+3, bz, planks)
-					if side != 0 {
-						builder.set(bx, y, bz, fenceState())
-						builder.set(bx, y+1, bz, fenceState())
-					}
-				}
-			}
-			key := [3]int{x, y, z}
-			if visited[key] {
-				break
-			}
-			visited[key] = true
-			x += dx
-			z += dz
-			if random.nextIntBounded(12) == 0 {
-				queue = append(queue, segment{x: x, y: y, z: z, dir: (current.dir + 1 + random.nextIntBounded(2)) % 4, length: 5 + random.nextIntBounded(8)})
-			}
-			if random.nextIntBounded(18) == 0 {
-				queue = append(queue, segment{x: x, y: y - 4, z: z, dir: current.dir, length: 5 + random.nextIntBounded(6)})
-			}
-			if step == 3 && random.nextIntBounded(4) == 0 {
-				builder.setEntity(x+dz, y, z-dx, SurfaceBlock{Name: "minecraft:chest", Properties: map[string]string{"facing": "north", "waterlogged": "false"}},
-					GeneratedBlockEntity{Type: "minecraft:chest", LootTable: "minecraft:chests/abandoned_mineshaft", Data: nbtCompound{"id": "minecraft:chest"}})
-			}
-			if step == 6 && random.nextIntBounded(10) == 0 {
-				builder.setEntity(x, y, z, SurfaceBlock{Name: "minecraft:spawner"},
-					GeneratedBlockEntity{Type: "minecraft:spawner", SpawnerEntity: "minecraft:cave_spider", SpawnerDelay: 20, SpawnerMinDelay: 200, SpawnerMaxDelay: 800, Data: nbtCompound{"id": "minecraft:spawner"}})
-			}
-		}
-		// 末端房间；原版在部分交叉点生成 7×7 房间。
-		if random.nextIntBounded(3) == 0 {
-			for ry := -1; ry <= 3; ry++ {
-				for rz := -3; rz <= 3; rz++ {
-					for rx := -3; rx <= 3; rx++ {
-						state := airState
-						if ry == -1 || ry == 3 {
-							state = planks
-						}
-						builder.set(x+rx, y+ry, z+rz, state)
-					}
-				}
-			}
-		}
-		if len(queue) < 5 && random.nextBoolean() {
-			queue = append(queue, segment{x: x, y: y, z: z, dir: random.nextIntBounded(4), length: 5 + random.nextIntBounded(10)})
-		}
-	}
-	start.pieces = append(start.pieces, builder.piece("minecraft:mineshaft", [3]int{startX, startY, startZ}))
-	return start
-}
-
-// buildStronghold 生成要塞的走廊/房间/传送门房间骨架。原版 StrongholdPieces
-// 的房间模板是一个独立的生成器；这里使用同一套方块语义和尺寸构造专用路径。
-func (r *structureRuntime) buildStronghold(seed int64, originX, originZ int, router *Router) *structureStart {
-	random := newLegacyRandom(seed + int64(originX)*17 + int64(originZ)*31)
-	startX, startZ := originX*16+8, originZ*16+8
-	// StrongholdPieces 的起始 y 是 64（不是地表高度）；保留该固定层，
-	// 与官方 fig.m 起始房间一致。
-	startY := 64
-	_ = router
-	stone := SurfaceBlock{Name: "minecraft:stone_bricks"}
-	mossy := SurfaceBlock{Name: "minecraft:mossy_stone_bricks"}
-	cracked := SurfaceBlock{Name: "minecraft:cracked_stone_bricks"}
-	root := newSpecialBlockBuilder()
-	// 中央大厅。
-	root.fill(startX-6, startY-1, startZ-6, startX+6, startY+6, startZ+6, stone)
-	root.fill(startX-5, startY, startZ-5, startX+5, startY+5, startZ+5, airState)
-	root.fill(startX-5, startY-1, startZ-5, startX+5, startY-1, startZ+5, stone)
-	// 中央大厅两侧箱子（StrongholdPieces 的 ChestCorridor/图书馆战利品）。
-	root.setEntity(startX-5, startY, startZ-1, SurfaceBlock{Name: "minecraft:chest", Properties: map[string]string{"facing": "east", "waterlogged": "false"}},
-		GeneratedBlockEntity{Type: "minecraft:chest", LootTable: "minecraft:chests/stronghold_corridor", Data: nbtCompound{"id": "minecraft:chest"}})
-	root.setEntity(startX+5, startY, startZ+1, SurfaceBlock{Name: "minecraft:chest", Properties: map[string]string{"facing": "west", "waterlogged": "false"}},
-		GeneratedBlockEntity{Type: "minecraft:chest", LootTable: "minecraft:chests/stronghold_crossing", Data: nbtCompound{"id": "minecraft:chest"}})
-	for i := 0; i < 4; i++ {
-		dir := [2]int{0, 1}
-		switch i {
-		case 1:
-			dir = [2]int{1, 0}
-		case 2:
-			dir = [2]int{0, -1}
-		case 3:
-			dir = [2]int{-1, 0}
-		}
-		x, z := startX+dir[0]*7, startZ+dir[1]*7
-		length := 8 + random.nextIntBounded(8)
-		for step := 0; step < length; step++ {
-			for side := -1; side <= 1; side++ {
-				bx, bz := x+dir[1]*side, z+dir[0]*side
-				root.fill(bx, startY-1, bz, bx, startY+3, bz, stone)
-				root.fill(bx, startY, bz, bx, startY+2, bz, airState)
-			}
-			if step%4 == 0 {
-				root.set(x, startY+3, z, mossy)
-			}
-			x += dir[0]
-			z += dir[1]
-		}
-		// 支路房间：分别近似图书馆、监狱与普通房间。
-		switch i {
-		case 0: // 图书馆
-			root.fill(x-4, startY-1, z-4, x+4, startY+5, z+4, stone)
-			root.fill(x-3, startY, z-3, x+3, startY+4, z+3, airState)
-			for bx := x - 3; bx <= x+3; bx++ {
-				root.set(bx, startY, z-3, SurfaceBlock{Name: "minecraft:bookshelf"})
-				root.set(bx, startY+1, z-3, SurfaceBlock{Name: "minecraft:bookshelf"})
-			}
-			root.setEntity(x+3, startY, z+2, SurfaceBlock{Name: "minecraft:chest", Properties: map[string]string{"facing": "west", "waterlogged": "false"}},
-				GeneratedBlockEntity{Type: "minecraft:chest", LootTable: "minecraft:chests/stronghold_library", Data: nbtCompound{"id": "minecraft:chest"}})
-		case 1: // 监狱
-			root.fill(x-4, startY-1, z-4, x+4, startY+5, z+4, stone)
-			root.fill(x-3, startY, z-3, x+3, startY+4, z+3, airState)
-			for cell := -3; cell <= 3; cell += 2 {
-				root.fill(x+cell, startY, z-3, x+cell, startY+3, z-3, SurfaceBlock{Name: "minecraft:iron_bars"})
-			}
-			root.set(x, startY+1, z, cracked)
-		default:
-			root.fill(x-3, startY-1, z-3, x+3, startY+4, z+3, stone)
-			root.fill(x-2, startY, z-2, x+2, startY+3, z+2, airState)
-			root.set(x, startY+1, z, cracked)
-		}
-	}
-	// 传送门房间：中央 3×3 岩浆池和末地传送门框架。
-	// 原版 StrongholdPieces.PortalRoom 只放 12 个框架，5×5 外圈的四角为空；
-	// 框架朝向环内。旧实现把四角也放了框架，生成出 16 个框架的错误布局。
-	px, pz := startX, startZ
-	root.fill(px-4, startY-1, pz-4, px+4, startY+4, pz+4, stone)
-	root.fill(px-3, startY, pz-3, px+3, startY+3, pz+3, airState)
-	for z := -2; z <= 2; z++ {
-		for x := -2; x <= 2; x++ {
-			if x != -2 && x != 2 && z != -2 && z != 2 {
-				continue
-			}
-			if x == -2 && z == -2 || x == -2 && z == 2 || x == 2 && z == -2 || x == 2 && z == 2 {
-				continue
-			}
-			facing := "north"
-			switch {
-			case z == -2:
-				facing = "south"
-			case z == 2:
-				facing = "north"
-			case x == -2:
-				facing = "east"
-			case x == 2:
-				facing = "west"
-			}
-			root.set(px+x, startY, pz+z, SurfaceBlock{Name: "minecraft:end_portal_frame", Properties: map[string]string{"facing": facing, "eye": "false"}})
-		}
-	}
-	root.fill(px-1, startY-1, pz-1, px+1, startY-1, pz+1, SurfaceBlock{Name: "minecraft:lava"})
-	// 传送门房间后方的银鱼刷怪笼（原版 stronghold 的 portal room spawner）。
-	root.setEntity(px, startY+1, pz+4, SurfaceBlock{Name: "minecraft:spawner"},
-		GeneratedBlockEntity{Type: "minecraft:spawner", SpawnerEntity: "minecraft:silverfish", SpawnerDelay: 20, SpawnerMinDelay: 200, SpawnerMaxDelay: 800, Data: nbtCompound{"id": "minecraft:spawner"}})
-	start := &structureStart{}
-	strongholdPiece := root.piece("minecraft:stronghold", [3]int{startX, startY, startZ})
-	// Stronghold 的 structure JSON 使用 terrain_adaptation=minecraft:bury，
-	// 专用生成器必须把该值带入片段，Beardifier 才会纳入要塞。
-	strongholdPiece.terrainAdaptation = "minecraft:bury"
-	start.pieces = append(start.pieces, strongholdPiece)
-	return start
-}
