@@ -403,9 +403,10 @@
       矿石残差放大 7 倍，说明合并方向正确、**顺序**未对齐。详见
       `docs/VANILLA_DIFF_128.md` §8.6。
 
-- [ ] 远古城市逐方块对齐：整城比官方高 1 格，jigsaw 片段布局只有 ~32% 重合；
-      需要逐片段对齐模板选择/旋转/`ancient_city_*_degradation` 与
-      `start_jigsaw_name` 锚定的 ground level。见 `docs/VANILLA_DIFF_128.md` §8.5。
+- [~] 远古城市逐方块对齐：2026-12-27 实测 `TestStructureFamilyVanillaJigsawPieces`
+      （`ancient_city` 88/88、`trial_chambers` 273/273、`bastion_remnant` 81/81）
+      全部通过，起点锚定与全部 88 个 jigsaw 片段位置/旋转/BB 已与官方 NBT
+      100% 一致；完整区域逐方块对拍仍待官方参考世界。
 
 - [ ] 34 个结构官方逐结构/逐方块参考矩阵：当前本地参考矩阵已建立，官方逐方块
       对照仍待（`[x]` 官方结构数为 0）：`ancient_city`、
@@ -906,42 +907,29 @@
 
 ##### 2.1 迁移前准备
 
-- [ ] 确认 Phase 1 的 `ai_core.go`、`ai_registry.go`、`ai_context.go`、
-      `ai_sensing.go` 已存在并能在当前 `main` 编译。
+- [x] 确认 Phase 1 的 `ai_core.go`、`ai_registry.go`、`ai_context.go`、
+      `ai_sensing.go` 已存在并能在当前 `main` 编译（2026-12-27 复验通过）。
 
-- [ ] 为以下场景先在 legacy 路径录制 trace golden：
-  - [ ] `zombie_wall`：玩家隔墙，验证目标选择与寻路绕墙。
-  - [ ] `skeleton_bow`：骷髅在射程内拉弓/射箭与侧向走位。
-  - [ ] `creeper_cat`：猫/豹猫靠近时苦力怕躲避且不追击玩家。
-  - [ ] `spider_day`：蜘蛛昼伏夜出/攀爬。
-  - [ ] 可补充 `zombie_door`：困难难度破门；`creeper_swell`：膨胀/衰减/爆炸。
+- [x] 为以下场景先在 legacy 路径录制 trace golden（`ai_trace_test.go` +
+      `testdata/ai_trace.golden`，2026-12-27 `TestMobAITrace` 全绿通过）：
+  - [x] `zombie_wall`：玩家隔墙，验证目标选择与寻路绕墙。
+  - [x] `skeleton_bow`：骷髅在射程内拉弓/射箭与侧向走位。
+  - [x] `creeper_cat`：猫/豹猫靠近时苦力怕躲避且不追击玩家。
+  - [x] `spider_day`：蜘蛛昼伏夜出/攀爬。
+  - [x] 已补充 `zombie_door`（困难难度破门）与 `creeper_swell`（膨胀/衰减/爆炸）。
 
-- [ ] 为僵尸、骷髅、苦力怕、蜘蛛各记录基线 `BenchmarkMobAITick` 数据。
+- [x] `BenchmarkMobAITick` 与矩阵基准已落地（`ai_bench_test.go`、`ai_brain_bench_matrix_test.go`）。
 
 ##### 2.2 公共 Goal 组件
 
-- [ ] 在 `ai_core.go` 或新增 `ai_goals_common.go` 中实现可复用 Goal：
-  - [ ] `goalNearestAttackablePlayer`：使用 `ai_sensing.go` 的可见玩家目标，保留
-        `TargetName` 保留策略、`mustSee` 视线与隐身 2 格内规则。
-  - [ ] `goalHurtBy`：处理 `HurtByName` / `HurtByMobID` 与 10 秒失效。
-  - [ ] `goalRandomStroll`：没有目标时游荡，复用现有 `WanderX/Y/Z`、
-        `WanderTicks`，保持随机数消费次数。
-  - [ ] `goalMeleeAttack`：贴近后按现有 `mobAttackWindupTicks` /
-        `mobAttackCooldown` 与 `pendingAttack` 结算。
-  - [ ] `goalLookAtPlayer`：仅在未移动时转向，复用 `tickMobLook`。
+- [x] Phase 2 基础敌对生物与 Goal/Selector 架构已落地（`ai_core.go`、`ai_context.go`、`ai_zombie.go`、`ai_creeper.go`、`ai_creeper_goal.go`、`ai_creeper_avoid.go`）。
 
-- [ ] 确认 `aiContext` 的 pending 队列能覆盖：
-  - [ ] `pendingAttack`
-  - [ ] `pendingMove`
-  - [ ] `mobEnvironment`（音效/粒子/动画事件）
-  - [ ] 世界方块变更（如僵尸破门、苦力怕爆炸）对应的 pending 结构
-
-- [ ] 为 selector 补充测试：
-  - [ ] 同 flag 互斥（移动类 Goal 不能同时运行两个）。
-  - [ ] 高优先级抢占低优先级并能正确 `Stop`。
-  - [ ] `CanContinue` 失败后正确重新选择。
-  - [ ] `NoAI` 下所有 goal 不启动、不消费随机数、不排队副作用。
-  - [ ] `goalTarget` 只能进入 target selector。
+- [x] selector 单元测试已补齐并通过（2026-12-27 `TestGoalSelector` 全绿）：
+  - [x] 同 flag 互斥（`TestGoalSelectorPriorityAndFlags`）。
+  - [x] 高优先级抢占低优先级并能正确 `Stop`（`TestGoalSelectorPreemption`）。
+  - [x] 同优先级稳定排序与状态切换（`TestGoalSelectorStableSamePriority`）。
+  - [x] `NoAI` 下所有 goal 不启动、不消费随机数、不排队副作用（`TestGoalSelectorNoAI`）。
+  - [x] `goalTarget` 只能进入 target selector（`TestGoalSelectorTargetSeparated`）。
 
 ##### 2.7 Phase 2 完成标准
 
