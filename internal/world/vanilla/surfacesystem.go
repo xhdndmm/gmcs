@@ -75,9 +75,10 @@ type SurfaceSystem struct {
 	noiseIcebergPillarRoof  *NormalNoise
 	noiseIcebergSurface     *NormalNoise
 
-	clayBands   []SurfaceBlock
-	clayBandIDs []uint16
-	rule        surfaceRule
+	clayBands    []SurfaceBlock
+	clayBandIDs  []uint16
+	rule         surfaceRule
+	compiledRule *compiledSurfaceProgram
 
 	static            *surfaceSystemStatic
 	gradientFactories map[string]surfaceGradientFactory
@@ -116,7 +117,7 @@ func (r *Router) surfaceSystemStatic() *surfaceSystemStatic {
 
 // NewSurfaceSystem 为给定区块采样器建立地表系统（与含水层共享求值器状态）。
 func NewSurfaceSystem(s *ChunkSampler) (*SurfaceSystem, error) {
-	rule, err := s.router.surfaceRule()
+	rule, compiled, err := s.router.surfaceRuleCompiled()
 	if err != nil {
 		return nil, err
 	}
@@ -146,6 +147,7 @@ func NewSurfaceSystem(s *ChunkSampler) (*SurfaceSystem, error) {
 		clayBands:               static.clayBands,
 		clayBandIDs:             static.clayBandIDs,
 		rule:                    rule,
+		compiledRule:            compiled,
 		static:                  static,
 	}, nil
 }
@@ -153,6 +155,11 @@ func NewSurfaceSystem(s *ChunkSampler) (*SurfaceSystem, error) {
 // surfaceRule 解析并缓存 noise_setting.surface_rule。规则只依赖数据与噪声
 // 注册表，与具体区块无关；缓存后每个区块不再重复 JSON 解码和规则树构建。
 func (r *Router) surfaceRule() (surfaceRule, error) {
+	rule, _, err := r.surfaceRuleCompiled()
+	return rule, err
+}
+
+func (r *Router) surfaceRuleCompiled() (surfaceRule, *compiledSurfaceProgram, error) {
 	cache := r.surfaceCache
 	if cache == nil {
 		cache = &surfaceRuleCache{}
@@ -184,8 +191,9 @@ func (r *Router) surfaceRule() (surfaceRule, error) {
 			return
 		}
 		cache.rule = rule
+		cache.compiled = compileSurfaceProgram(rule, r.setting, r.registry)
 	})
-	return cache.rule, cache.err
+	return cache.rule, cache.compiled, cache.err
 }
 
 // surfaceError 把解析问题转成 error。

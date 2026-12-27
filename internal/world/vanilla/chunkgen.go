@@ -583,9 +583,9 @@ func (r *Router) generateChunkInternal(chunkX, chunkZ int, withStructures bool) 
 // oreVeinAt 复刻 1.21.11 OreVeinifier。
 // 铜脉 y∈[0,50]、铁脉 y∈[-60,-8]；toggle>0 选铜，否则选铁。
 func (r *Router) oreVeinAt(sampler *ChunkSampler, x, y, z int) (SurfaceBlock, bool) {
-	// 铜脉 [0,50]、铁脉 [-60,-8]；高度落在这两个区间外时不可能产生矿脉，
-	// 提前返回避免对全部高海拔与底部石头求值 vein_toggle 密度函数。
-	if y < -60 || y > 50 {
+	// 铜脉 [0,50]、铁脉 [-60,-8]；高度落在这两个区间外（含 [-7,-1] 间隙）时不可能产生矿脉，
+	// 提前返回避免白算 vein_toggle 密度函数。
+	if y < -60 || y > 50 || (y > -8 && y < 0) {
 		return SurfaceBlock{}, false
 	}
 	var toggle float64
@@ -612,15 +612,17 @@ func (r *Router) oreVeinAt(sampler *ChunkSampler, x, y, z int) (SurfaceBlock, bo
 	if veininess+edgeFactor < 0.4 {
 		return SurfaceBlock{}, false
 	}
-	var nextFloat func() float32
+	var legacyRng *legacyRandom
+	var xoroRng *Xoroshiro
+	var r1 float32
 	if r.registry.legacy {
-		positional := r.legacyOreFactory.At(x, y, z)
-		nextFloat = positional.nextFloat
+		legacyRng = r.legacyOreFactory.At(x, y, z)
+		r1 = legacyRng.nextFloat()
 	} else {
-		positional := r.oreFactory.At(x, y, z)
-		nextFloat = positional.NextFloat
+		xoroRng = r.oreFactory.At(x, y, z)
+		r1 = xoroRng.NextFloat()
 	}
-	if nextFloat() > 0.7 {
+	if r1 > 0.7 {
 		return SurfaceBlock{}, false
 	}
 	var ridged float64
@@ -633,7 +635,13 @@ func (r *Router) oreVeinAt(sampler *ChunkSampler, x, y, z int) (SurfaceBlock, bo
 		return SurfaceBlock{}, false
 	}
 	threshold := clampedMap(veininess, 0.4, 0.6, 0.1, 0.3)
-	if float64(nextFloat()) < threshold {
+	var r2 float32
+	if legacyRng != nil {
+		r2 = legacyRng.nextFloat()
+	} else {
+		r2 = xoroRng.NextFloat()
+	}
+	if float64(r2) < threshold {
 		var gap float64
 		if r.veinGapNode != nil {
 			gap = sampler.evaluator.Evaluate(r.veinGapNode, Context{X: x, Y: y, Z: z})
@@ -641,7 +649,13 @@ func (r *Router) oreVeinAt(sampler *ChunkSampler, x, y, z int) (SurfaceBlock, bo
 			gap = sampler.Field("vein_gap", x, y, z)
 		}
 		if gap > -0.3 {
-			if nextFloat() < 0.02 {
+			var r3 float32
+			if legacyRng != nil {
+				r3 = legacyRng.nextFloat()
+			} else {
+				r3 = xoroRng.NextFloat()
+			}
+			if r3 < 0.02 {
 				return SurfaceBlock{Name: raw}, true
 			}
 			return SurfaceBlock{Name: ore}, true
@@ -843,6 +857,15 @@ func (r *Router) fillBaseChunkCells(chunk *GeneratedChunk, sampler *ChunkSampler
 	deltaX := mainGrid.deltaX
 	deltaY := mainGrid.deltaY
 	oreVeins := setting.OreVeinsEnabled
+	var veinToggleGrid *denseGrid
+	if oreVeins && r.veinToggleNode != nil && (r.veinToggleNode.Kind == nodeInterpolated || r.veinToggleNode.Type == "interpolated") {
+		if slot := int(r.veinToggleNode.GridSlot); slot > 0 && slot <= len(slots) {
+			g := slots[slot-1]
+			if g != nil && g.cellWidth == cw && g.cellHeight == ch && g.originX == minX && g.originZ == minZ && g.originY == minY {
+				veinToggleGrid = g
+			}
+		}
+	}
 	aqDisabled := aquifer.disabled
 	aqMaxY := aquifer.maxGridY
 	picker := aquifer.picker
@@ -896,11 +919,36 @@ func (r *Router) fillBaseChunkCells(chunk *GeneratedChunk, sampler *ChunkSampler
 					}
 				}
 
+				// 按单元格 8 个 vein_toggle 角点的凸包上下界提前剔除不可能产生矿脉的单元格。
+				// 三线性插值必落在 8 角点闭区间内，且 edgeFactor<=0，因此 |toggle|<0.399 时必然无矿脉。
+				cellCheckOre := inOreRangeY
+				if cellCheckOre && veinToggleGrid != nil {
+					v000, v100, v010, v110, v001, v101, v011, v111 := veinToggleGrid.cellCorners(cx, cy, cz)
+					if cellY0 >= 0 {
+						// 纯铜脉区间 [0,50]，仅 toggle >= 0.4 可能触发
+						if v000 < 0.399 && v100 < 0.399 && v010 < 0.399 && v110 < 0.399 &&
+							v001 < 0.399 && v101 < 0.399 && v011 < 0.399 && v111 < 0.399 {
+							cellCheckOre = false
+						}
+					} else if cellYMax <= -1 {
+						// 铁脉区间 [-60,-8]（[-7,-1] 间隙无矿脉），仅 toggle <= -0.4 可能触发
+						if v000 > -0.399 && v100 > -0.399 && v010 > -0.399 && v110 > -0.399 &&
+							v001 > -0.399 && v101 > -0.399 && v011 > -0.399 && v111 > -0.399 {
+							cellCheckOre = false
+						}
+					} else if v000 > -0.399 && v000 < 0.399 && v100 > -0.399 && v100 < 0.399 &&
+						v010 > -0.399 && v010 < 0.399 && v110 > -0.399 && v110 < 0.399 &&
+						v001 > -0.399 && v001 < 0.399 && v101 > -0.399 && v101 < 0.399 &&
+						v011 > -0.399 && v011 < 0.399 && v111 > -0.399 && v111 < 0.399 {
+						cellCheckOre = false
+					}
+				}
+
 				// 快速路径 2：全实心单元格（无面条洞穴、无 Beardifier），跳过插值与含水层。
 				if beard == nil && !noodleActive &&
 					m000 > 0 && m100 > 0 && m010 > 0 && m110 > 0 &&
 					m001 > 0 && m101 > 0 && m011 > 0 && m111 > 0 {
-					if !inOreRangeY {
+					if !cellCheckOre {
 						for ly := 0; ly < ch; ly++ {
 							y := cellY0 + ly
 							yBase := (y - minY) * 256
@@ -978,7 +1026,7 @@ func (r *Router) fillBaseChunkCells(chunk *GeneratedChunk, sampler *ChunkSampler
 					}
 
 					yBase := (y - minY) * 256
-					checkOre := oreVeins && y >= -60 && y <= 50
+					checkOre := cellCheckOre && y >= -60 && y <= 50 && (y <= -8 || y >= 0)
 					simpleAquiferY := aqDisabled || y > aqMaxY
 
 					for lz := 0; lz < cw; lz++ {

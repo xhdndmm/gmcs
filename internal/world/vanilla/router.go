@@ -114,6 +114,7 @@ func dimensionTypeForSetting(settingName string) (string, bool) {
 type surfaceRuleCache struct {
 	once      sync.Once
 	rule      surfaceRule
+	compiled  *compiledSurfaceProgram
 	err       error
 	noiseOnce sync.Once
 	static    *surfaceSystemStatic
