@@ -121,11 +121,11 @@ func (r *Router) applyFeaturesWithPrior(chunk *GeneratedChunk, biomes *BiomeSour
 		}
 	}
 	for step, order := range r.features.featureSteps {
-		if step == 4 {
+		if step == 4 || step == 7 {
 			if entries := structsByStep[step]; len(entries) > 0 {
 				inlineEntries := make([]chunkStructureEntry, 0, len(entries))
 				for _, entry := range entries {
-					if isInlineSurfaceStructure(entry) {
+					if isInlineStepStructure(entry) {
 						inlineEntries = append(inlineEntries, entry)
 					}
 				}

@@ -572,8 +572,8 @@ func (r *Router) placeChunkStructuresForStep(chunk *GeneratedChunk, biomes *Biom
 	return world
 }
 
-func isInlineSurfaceStructure(entry chunkStructureEntry) bool {
-	if entry.step != 4 {
+func isInlineStepStructure(entry chunkStructureEntry) bool {
+	if entry.step != 4 && entry.step != 7 {
 		return false
 	}
 	adapt := strings.TrimPrefix(entry.definition.TerrainAdaptation, "minecraft:")
@@ -597,10 +597,10 @@ func (r *Router) applyStructuresExceptInlineSurface(chunk *GeneratedChunk, biome
 		if len(entries) == 0 {
 			continue
 		}
-		if step == 4 {
+		if step == 4 || step == 7 {
 			filtered := make([]chunkStructureEntry, 0, len(entries))
 			for _, entry := range entries {
-				if !isInlineSurfaceStructure(entry) {
+				if !isInlineStepStructure(entry) {
 					filtered = append(filtered, entry)
 				}
 			}
@@ -716,7 +716,7 @@ func (r *Router) placeStructurePieces(chunk *GeneratedChunk, pieces []structureP
 			continue
 		}
 		if piece.fortress != nil {
-			placeFortressPiece(chunk, piece)
+			placeFortressPiece(chunk, featureWorld, piece)
 			continue
 		}
 		if piece.stronghold != nil {

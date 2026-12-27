@@ -10,6 +10,7 @@ package vanilla
 
 type fortressEmitter struct {
 	chunk *GeneratedChunk
+	world *featureWorld
 	data  *fortressPieceData
 }
 
@@ -34,7 +35,7 @@ func (e *fortressEmitter) setLocal(lx, ly, lz int, state SurfaceBlock) {
 	if !e.chunk.InRange(wx, wy, wz) {
 		return
 	}
-	e.chunk.SetBlock(wx, wy, wz, state)
+	nfSetBlock(e.chunk, e.world, wx, wy, wz, state)
 }
 
 func (e *fortressEmitter) fillBox(x1, y1, z1, x2, y2, z2 int, boundary, inside SurfaceBlock) {
@@ -77,19 +78,19 @@ func (e *fortressEmitter) down(lx, ly, lz int, state SurfaceBlock) {
 	if !e.chunk.InRange(wx, wy, wz) {
 		return
 	}
-	for wy > e.chunk.MinY+1 && fortReplaceableForFoundation(e.chunk.BlockAt(wx, wy, wz)) {
-		e.chunk.SetBlock(wx, wy, wz, state)
+	for wy > e.chunk.MinY+1 && fortReplaceableForFoundation(nfBlockAt(e.chunk, e.world, wx, wy, wz)) {
+		nfSetBlock(e.chunk, e.world, wx, wy, wz, state)
 		wy--
 	}
 }
 
 func (e *fortressEmitter) chest(lx, ly, lz int) {
 	wx, wy, wz := e.worldPos(lx, ly, lz)
-	if !e.chunk.InRange(wx, wy, wz) || e.chunk.BlockAt(wx, wy, wz).Name == "minecraft:chest" {
+	if !e.chunk.InRange(wx, wy, wz) || nfBlockAt(e.chunk, e.world, wx, wy, wz).Name == "minecraft:chest" {
 		return
 	}
-	state := fortChestState(e.chunk, wx, wy, wz)
-	e.chunk.SetBlock(wx, wy, wz, state)
+	state := fortChestStateInWorld(e.chunk, e.world, wx, wy, wz)
+	nfSetBlock(e.chunk, e.world, wx, wy, wz, state)
 	e.chunk.SetBlockEntity(wx, wy, wz, GeneratedBlockEntity{
 		Type: "minecraft:chest", LootTable: "minecraft:chests/nether_bridge",
 		Data: nbtCompound{"id": "minecraft:chest"},
@@ -101,7 +102,7 @@ func (e *fortressEmitter) spawner(lx, ly, lz int) {
 	if !e.chunk.InRange(wx, wy, wz) {
 		return
 	}
-	e.chunk.SetBlock(wx, wy, wz, SurfaceBlock{Name: "minecraft:spawner"})
+	nfSetBlock(e.chunk, e.world, wx, wy, wz, SurfaceBlock{Name: "minecraft:spawner"})
 	e.chunk.SetBlockEntity(wx, wy, wz, GeneratedBlockEntity{
 		Type: "minecraft:spawner", SpawnerEntity: "minecraft:blaze",
 		SpawnerDelay: 20, SpawnerMinDelay: 200, SpawnerMaxDelay: 800,
@@ -161,6 +162,10 @@ func fortSolidRender(state SurfaceBlock) bool {
 }
 
 func fortChestState(chunk *GeneratedChunk, x, y, z int) SurfaceBlock {
+	return fortChestStateInWorld(chunk, nil, x, y, z)
+}
+
+func fortChestStateInWorld(chunk *GeneratedChunk, world *featureWorld, x, y, z int) SurfaceBlock {
 	state := SurfaceBlock{
 		Name: "minecraft:chest",
 		Properties: map[string]string{
@@ -173,7 +178,7 @@ func fortChestState(chunk *GeneratedChunk, x, y, z int) SurfaceBlock {
 	step := [4][3]int{{0, 0, -1}, {1, 0, 0}, {0, 0, 1}, {-1, 0, 0}}
 	var solidDir = -1
 	for i, d := range dirs {
-		s := chunk.BlockAt(x+step[i][0], y, z+step[i][2])
+		s := nfBlockAt(chunk, world, x+step[i][0], y, z+step[i][2])
 		if s.Name == "minecraft:chest" {
 			return state
 		}
@@ -195,7 +200,7 @@ func fortChestState(chunk *GeneratedChunk, x, y, z int) SurfaceBlock {
 	px, pz := x, z
 	check := func(f fortDir) bool {
 		idx := int(f) // order north,east,south,west matches step
-		return fortSolidRender(chunk.BlockAt(px+step[idx][0], y, pz+step[idx][2]))
+		return fortSolidRender(nfBlockAt(chunk, world, px+step[idx][0], y, pz+step[idx][2]))
 	}
 	if check(facing) {
 		facing = facing.opposite()
@@ -224,12 +229,12 @@ func fortBoolString(b bool) string {
 }
 
 // placeFortressPiece 在一个区块上执行指定要塞片段的 postProcess。
-func placeFortressPiece(chunk *GeneratedChunk, piece structurePiece) {
+func placeFortressPiece(chunk *GeneratedChunk, world *featureWorld, piece structurePiece) {
 	if piece.fortress == nil {
 		return
 	}
 	data := *piece.fortress
-	e := &fortressEmitter{chunk: chunk, data: &data}
+	e := &fortressEmitter{chunk: chunk, world: world, data: &data}
 	bricks := fortBricksState()
 	air := fortAirState
 	switch data.kind {
