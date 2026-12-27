@@ -286,7 +286,7 @@ func (s *structureStartStore) load(key structureStartKey, runtime *structureRunt
 			sh := item.Stronghold
 			piece.stronghold = &strongholdPieceData{
 				kind: shPieceKind(sh.Kind), dir: fortDir(sh.Dir),
-				box: fortBox{minX: sh.MinX, minY: sh.MinY, minZ: sh.MinZ, maxX: sh.MaxX, maxY: sh.MaxY, maxZ: sh.MaxZ},
+				box:      fortBox{minX: sh.MinX, minY: sh.MinY, minZ: sh.MinZ, maxX: sh.MaxX, maxY: sh.MaxY, maxZ: sh.MaxZ},
 				genDepth: sh.GenDepth, entryDoor: shDoorType(sh.EntryDoor),
 				leftExit: sh.LeftExit, rightExit: sh.RightExit, leftHigh: sh.LeftHigh, rightHigh: sh.RightHigh,
 				roomType: sh.RoomType, isSource: sh.IsSource, isTall: sh.IsTall, steps: sh.Steps,
@@ -300,7 +300,7 @@ func (s *structureStartStore) load(key structureStartKey, runtime *structureRunt
 			}
 			piece.mineshaft = &mineshaftPieceData{
 				kind: msPieceKind(ms.Kind), mesa: ms.Mesa, hasDir: ms.HasDir, dir: fortDir(ms.Dir),
-				box: fortBox{minX: ms.MinX, minY: ms.MinY, minZ: ms.MinZ, maxX: ms.MaxX, maxY: ms.MaxY, maxZ: ms.MaxZ},
+				box:      fortBox{minX: ms.MinX, minY: ms.MinY, minZ: ms.MinZ, maxX: ms.MaxX, maxY: ms.MaxY, maxZ: ms.MaxZ},
 				genDepth: ms.GenDepth, crossDir: fortDir(ms.CrossDir), isTwoFloored: ms.IsTwoFloored,
 				hasRails: ms.HasRails, hasSpiders: ms.HasSpiders, numSections: ms.NumSections, entrances: entrances,
 			}
@@ -309,7 +309,7 @@ func (s *structureStartStore) load(key structureStartKey, runtime *structureRunt
 			sc := item.Scattered
 			piece.scattered = &scatteredPieceData{
 				kind: scatteredPieceKind(sc.Kind), dir: fortDir(sc.Dir),
-				box: fortBox{minX: sc.MinX, minY: sc.MinY, minZ: sc.MinZ, maxX: sc.MaxX, maxY: sc.MaxY, maxZ: sc.MaxZ},
+				box:   fortBox{minX: sc.MinX, minY: sc.MinY, minZ: sc.MinZ, maxX: sc.MaxX, maxY: sc.MaxY, maxZ: sc.MaxZ},
 				width: sc.Width, height: sc.Height, depth: sc.Depth, hPos: sc.HPos,
 				seed: sc.Seed, originX: sc.OriginX, originZ: sc.OriginZ,
 			}
