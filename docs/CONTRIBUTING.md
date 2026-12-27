@@ -15,7 +15,7 @@
 2. [README](README.md)：功能与使用方式；配置字段与工具参数见
    [CONFIG_AND_TOOLS](CONFIG_AND_TOOLS.md)；
 3. [TODO](TODO.md)：已完成内容、待办与已知限制；
-4. [PERFORMANCE](PERFORMANCE.md)：关键路径基准与复现方式。
+4. [PERFORMANCE](PERFORMANCE.md)：环境与复现、最新性能数据与算法说明；历史优化记录见 [PERFORMANCE_HISTORY.md](PERFORMANCE_HISTORY.md)。
 
 几条最常用的底线（摘自 AGENTS.md）：
 
@@ -139,7 +139,7 @@ PERFORMANCE.md）。默认每个模拟玩家从不同方向随机漫游（`-move
    - README：适配版本、协议号、命令/配置变化
    - TODO 头部：当前适配版本与已知限制
    - 本指南：版本差异与数据生成步骤
-   - [PERFORMANCE.md](PERFORMANCE.md)：环境说明与必要的新基准
+   - [PERFORMANCE.md](PERFORMANCE.md)：更新环境/最新数据/算法说明；优化过程与历史前后数据追加到 [PERFORMANCE_HISTORY.md](PERFORMANCE_HISTORY.md)
 
 ## 4. 项目结构
 
@@ -184,7 +184,7 @@ PERFORMANCE.md）。默认每个模拟玩家从不同方向随机漫游（`-move
 - 不以"感觉更快"作为论据；用 `go test -bench` 或 profile 验证
 - 关键路径（区块生成/编码、实体包、Tick）避免无谓分配；缓冲能复用就复用
   （参考 `EncodeChunkDataPacket` 的缓冲预分配）
-- 性能改动应给出优化前后数据（记录到 [PERFORMANCE.md](PERFORMANCE.md)），
+- 性能改动应给出优化前后数据（当前最新数据更新到 [PERFORMANCE.md](PERFORMANCE.md)，历史优化过程记录到 [PERFORMANCE_HISTORY.md](PERFORMANCE_HISTORY.md)），
   并证明协议输出不变（可用对照测试，如 `TestPackBitsRoundTrip`）
 
 ### 5.5 协议与版本
@@ -244,7 +244,7 @@ PERFORMANCE.md）。默认每个模拟玩家从不同方向随机漫游（`-move
 | 新增/修改配置字段 | CONFIG_AND_TOOLS.md（字段表） |
 | 新增/修改命令 | CONFIG_AND_TOOLS.md（§6 命令表） |
 | 可观察行为变化、限制解除或新增 | README 对应章节；TODO 已知限制 |
-| 性能优化/新增 benchmark | PERFORMANCE.md（当前值进第 2 节，历史过程进第 3 节） |
+| 性能优化/新增 benchmark | PERFORMANCE.md（最新值与算法说明）；优化过程追加到 PERFORMANCE_HISTORY.md §3 |
 | 协议号、适配版本变化 | README、TODO 头部、本指南第 3 节 |
 | 新增/修改命令行参数、脚本选项 | CONFIG_AND_TOOLS.md；工具 `-h` 输出 |
 | 新增文件格式或存储变化 | 相关存储文档；玩家地图互迁见 MIGRATION.md |

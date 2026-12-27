@@ -207,7 +207,7 @@
 - **生产结构放置（2026-12-10 修复）**：`structuresEnabled` 此前默认 false，
   服务器从未放置结构、`<WorldDir>/structure_starts` 从未创建；现默认 true，
   新生区块会放置结构与 Beardifier，已有区块不会回溯。单次观测区块 (0,0)
-  种子 4321 生成 1.78s → 2.51s（非 benchmark，见 PERFORMANCE §3.76）。
+  种子 4321 生成 1.78s → 2.51s（非 benchmark，见 PERFORMANCE_HISTORY §3.76）。
 - **世界生成基线**（官方 1.21.11 无界面服务端，种子 4321；以下除注明外
   均为历史记录，最新复跑与证据见 TODO_ARCHIVE.md §1.18 和 §2.2.1）：
   - 2026-12-22 官方隔离对拍，纯地形 64 区块 **0 / 6,291,456**，修复前 16
@@ -277,7 +277,7 @@
 - **2026-12-24 性能批次 §1.83/§1.84 补充**：实体流体盒多格查询改为按列
   批量读取（`LoadedColumn`）；世界生成 `chunkHeightmap` 复用 `GeneratedChunk`
   维护的 `WORLD_SURFACE_WG` 高度。基准与验证记录见
-  `TODO_ARCHIVE.md §1.83/§1.84` 与 `PERFORMANCE.md §3.84/§3.85`；
+  `TODO_ARCHIVE.md §1.83/§1.84` 与 `PERFORMANCE_HISTORY.md §3.84/§3.85`；
   Linux/CGO race、真实服务器负载收益与官方逐帧/逐方块对拍仍未验证。
 - **2026-12-24 批次 §1.82 补充**：命令树/补全、`/summon` 展示框与末地
   水晶、组件校验、地图 banners/frames 等 NBT 往返、shelf/
@@ -289,13 +289,13 @@
 - **性能基线**：2026-12-15 世界生成器深度优化后（i7-13700HX，Go 1.27.1，
   开启结构），顺序主世界区块生成中位数 **18.76 ms/块**（基础地形 **6.27 ms/块**），
   16×16（256 块含落盘）预取 Low 档 **89.8 chunks/s** / High 档 **213.7 chunks/s**
-  （同机官方 1.21.11 热 JIT 为 34.9 chunks/s），详见 [PERFORMANCE.md §2.13](PERFORMANCE.md#213-世界生成器深度优化与官方-12111-区块生成对照2026-12-15最新)
-  与 [§3.83](PERFORMANCE.md#383-世界生成器深度优化2026-12-15)；多人实体跟踪与
+  （同机官方 1.21.11 热 JIT 为 34.9 chunks/s），详见 [PERFORMANCE.md §2.4](PERFORMANCE.md#24-世界生成器与官方-12111-区块生成对照2026-12-15-旧数据未复跑)
+  与 [§3.83](PERFORMANCE_HISTORY.md#383-世界生成器深度优化2026-12-15)；多人实体跟踪与
   100/300 人 loopback 压测见 [PERFORMANCE.md §2.1–2.2](PERFORMANCE.md#2-当前基准快照实测)。
   真实客户端流送与长时资源回归仍未验证。
 - **当前代码单次基线（2026-12-20）**：`bash scripts/bench-baseline.sh 1` 与
   世界生成专项 `-benchtime=20x -count=1` 单次观测记录在
-  [PERFORMANCE.md §2.14](PERFORMANCE.md#214-当前代码固定入口基线2026-12-20单次复测)：
+  [PERFORMANCE_HISTORY.md 附录 A](PERFORMANCE_HISTORY.md#附录-a-早期当前快照归档历史)：
   `BenchmarkGenerateChunkSequential` 41.9 ms / 29.4 MB / 21,736 allocs，
   `BenchmarkGenerateBaseChunk` 5.07 ms / 365 KB / 620 allocs；与 2026-12-15
   中位数差异未归因，不作为性能回退或改进结论。
@@ -672,7 +672,7 @@ seed 4321）。174 个片段布局已与官方 NBT 全量一致。复现命令�
       region worker 池。测试/背景观测见 TODO_ARCHIVE.md §1.23；仍缺完整
       “区块生成 region worker”与冷路径基准的同机 A/B。
 - [~] 区块编码/压缩/发送零拷贝或缓冲复用：区块编码缓冲池、共享压缩帧缓存、
-      入站 zlib 解压器池与单次分配的压缩帧已接入（PERFORMANCE 3.70）；
+      入站 zlib 解压器池与单次分配的压缩帧已接入（PERFORMANCE_HISTORY 3.70）；
       区块压缩发送仍是“压缩后复制进帧”，未做到真正零拷贝。
 - [~] 实体 tick 与 AI 的分区/批处理（2026-12-10 已完成批处理阶段）：玩家目标
       按维度分桶、模拟距离缓存、trackedAlive 相邻帧比较跳过无变化清理、
@@ -2081,14 +2081,14 @@ seed 4321）。174 个片段布局已与官方 NBT 全量一致。复现命令�
   不再反复重新加载已卸载区块；最后一名玩家退出后仍可能有 ≤1 个在途预取
   在 1 秒卸载重试窗口外完成，由下一次空闲扫描回收。代价是无玩家窗口内
   熔炉/酿造台/红石/流体暂停推进（区块已卸载，重新加载后恢复）；与原版
-  spawn chunk ticking 的差异已记录（PERFORMANCE 3.70b）。
+  spawn chunk ticking 的差异已记录（PERFORMANCE_HISTORY 3.70b）。
 - 完整区块生成器没有 region worker 与保存 IO 合并：并发上限是
   `internal/world/perf.go` 的 `tuningForLevel` → `GenerationConcurrency`
   （按档位 `min(CPU/2, 3/4/8)`，见 CONFIG_AND_TOOLS.md §1.1.1），不是完整
   region 池；单区块内邻域/基础地形预取并行度随档位与核数伸缩（历史记录
   “最多各 2 worker、3×3 邻域并行 3.64”是当时数值）。i5-10210U 历史约
   394 ms/区块；i7-12700F 实测连续相邻区块
-  96–97 ms/区块（见 PERFORMANCE 3.67）。真实客户端流送、2 小时以上 soak、
+  96–97 ms/区块（见 PERFORMANCE_HISTORY 3.67）。真实客户端流送、2 小时以上 soak、
   内存/句柄回落仍待验证。
 
 ### 已完成批次（归档）
@@ -2180,7 +2180,7 @@ seed 4321）。174 个片段布局已与官方 NBT 全量一致。复现命令�
       `MetricsSnapshot` 新增 `ChunkFill*`、`ChunkStreamHoles*`、
       `ChunkStreamCatchUp*`、`ChunkStreamQueue*`，`/debug/metrics` 输出；
       测试 `TestChunkStreamWindow*`、`TestChunkStreamMetricsEndToEnd`；
-      说明见 `docs/PERFORMANCE.md` §3.75。仍是服务端发送侧代理指标，
+      说明见 `docs/PERFORMANCE_HISTORY.md` §3.75。仍是服务端发送侧代理指标，
       不代表客户端渲染/可交互时间。
 
 ###### P0-3 长时稳定性与故障恢复
@@ -2913,7 +2913,7 @@ seed 4321）。174 个片段布局已与官方 NBT 全量一致。复现命令�
 
 - [x] 实际测试中的悬空 sculk/滴水石/草花已修复：sculk 增加 `canSpreadFrom`
   与支撑检查、滴水石增加洞穴支撑搜索、`simple_block` 增加地表支撑检查、
-  `SetBlock` 清空顶部方块时同步降低高度图；具体见 `docs/PERFORMANCE.md` §3.50。
+  `SetBlock` 清空顶部方块时同步降低高度图；具体见 `docs/PERFORMANCE_HISTORY.md` §3.50。
   树叶 `distance` 已按原版 BFS 更新，并已用官方完整地物参考对拍；树木仍有
   跨区块顺序、fancy oak 树冠和少量成功位置残差。
 
@@ -4747,7 +4747,7 @@ seed 4321）。174 个片段布局已与官方 NBT 全量一致。复现命令�
   2 核由 127.70 → 118.63 ms/区块。8 核峰值工作集中位数为
   165.885 → 162.174 MiB，峰值私有提交为 197.100 → 193.418 MiB。
   详细分配、波动范围与复现命令见
-  [PERFORMANCE.md §3.85](PERFORMANCE.md#385-世界生成高度查询复用现有高度图2026-12-24)。
+  [PERFORMANCE_HISTORY.md §3.85](PERFORMANCE_HISTORY.md#385-世界生成高度查询复用现有高度图2026-12-24)。
 - [x] `gofmt`、`go vet ./...`、vanilla 与 world 全包测试、全仓测试编译。
 - [x] 测试分组校验 misc 均为 0，文档链接检查通过。
 - [ ] 本批 Linux/CGO race。
@@ -4762,7 +4762,7 @@ seed 4321）。174 个片段布局已与官方 NBT 全量一致。复现命令�
   流体等级、跨区块、世界高度边界、未加载区块与高盒体。
 - Windows amd64 / i5-10210U / Go 1.27.5 同机前后各 6 次测量，专项查询全部
   为 0 B/op、0 allocs/op。完整数据、profile 与复现命令见
-  [PERFORMANCE.md §3.84](PERFORMANCE.md#384-实体流体盒查询批量读取2026-12-24)。
+  [PERFORMANCE_HISTORY.md §3.84](PERFORMANCE_HISTORY.md#384-实体流体盒查询批量读取2026-12-24)。
 - [x] `scripts/test-groups.py --verify`，server、world、vanilla misc 均为 0。
 - [x] `gofmt`、`go vet ./...`、item/protocol/world 全包测试、全仓测试编译与文档链接检查。
 - [x] `go test ./internal/server -run '(Fluid|Water|Environment|MobAITrace|NeutralMobAITrace|BrainFamilyTraceCoverage)' -count=1`。
@@ -6396,7 +6396,7 @@ commands 127 全部通过，`scripts/test-groups.py --verify` 退出 0。`-race`
   `/debug/metrics` 直接输出。埋点只在中心变化与每区块首次标记发送时做
   O(1) 计数（无新锁、无每区块分配）。测试
   `TestChunkStreamWindowHoles/FillSample/StaleGeneration/SessionsIndependent`
-  与 `TestChunkStreamMetricsEndToEnd`；口径见 PERFORMANCE §3.75。
+  与 `TestChunkStreamMetricsEndToEnd`；口径见 PERFORMANCE_HISTORY §3.75。
 - 验证：`go build ./...`、`go vet ./...`、`internal/protocol` 整包、上述
   定向测试、`test-groups.py --verify`、文档链接与 gofmt 检查均通过。
   按要求未运行全量测试；真实客户端视觉与 `-race` 仍由 CI/外部验证。
@@ -6468,7 +6468,7 @@ commands 127 全部通过，`scripts/test-groups.py --verify` 退出 0。`-race`
   `TestEncodeEntityMetadataDirectionAndPaintingVariant`。
 - Windows i5-10210U、Go 1.27.4、同一 workload、`-benchtime=3s -count=3`
   中位数约 **493 → 310 µs/op（−37%）**，分配约 12 → 10 allocs/op；
-  低 ID 索引首次启用增加约 1.5 MiB 常驻内存。详见 PERFORMANCE 3.73。
+  低 ID 索引首次启用增加约 1.5 MiB 常驻内存。详见 PERFORMANCE_HISTORY 3.73。
 - 验证：`go build ./...`、`go vet ./...`、本轮文件 gofmt、文档链接检查、
   生物/生成/维度/实体跟踪定向测试、协议 20s fuzz 均通过。按要求未运行全量
   测试；真实客户端与 `-race` 仍由 CI/外部验证。
@@ -6519,11 +6519,11 @@ commands 127 全部通过，`scripts/test-groups.py --verify` 退出 0。`-race`
   feature 合并顺序。
 - 性能：实体跟踪 `trackedIDSet` 对 ID < 65536 使用精确位图、高 ID 回退 map；
   `BenchmarkServerTickManyPlayers` 3 次中位数约 693 → 511 µs/op（−26%），
-  约 +8 KiB/玩家；范围判定改为预计算平方（见 PERFORMANCE 3.72）。
+  约 +8 KiB/玩家；范围判定改为预计算平方（见 PERFORMANCE_HISTORY 3.72）。
 - 性能（2026-12-09）：实体存活索引同样改为低 ID 直接索引、高 ID map 回退，
   多人基准改用静止盔甲架稳定口径；同 workload 中位数约 493 → 310 µs/op
   （−37%），按需扩容复测约 461 → 292 µs/op，分配约 12 → 10；
-  位置槽常用约 24 KiB、最大约 1.5 MiB（见 PERFORMANCE 3.73）。
+  位置槽常用约 24 KiB、最大约 1.5 MiB（见 PERFORMANCE_HISTORY 3.73）。
 - 性能（Windows 同机 `BenchmarkGenerateChunkSequential`，
   `-benchtime=5x -count=3` 中位数）：修复前 `HEAD^` 387.7 ms/op、
   60.1 MB/op、219,465 allocs/op；修复后 385.7 ms/op、60.1 MB/op、
@@ -6767,7 +6767,7 @@ commands 127 全部通过，`scripts/test-groups.py --verify` 退出 0。`-race`
   同机同时刻 A/B：`BenchmarkServerTickManyPlayers` 约 −31%、
   `BenchmarkEntityTracking` 约 −17%、`BenchmarkServerTick`（无玩家）约
   −5%、`BenchmarkGenerateChunkWarm` 约 −2%；分配不增加
-  （见 PERFORMANCE 3.67）。
+  （见 PERFORMANCE_HISTORY 3.67）。
 - 安全：网络 NBT 嵌套限制 512 层，修复深层 Compound/List 的栈溢出 DoS
   （见 SECURITY 7）。
 - 可靠性：日志轮转失败后重新打开原文件，不再把日志永久写向已关闭句柄

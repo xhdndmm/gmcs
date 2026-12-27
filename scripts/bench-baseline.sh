@@ -19,4 +19,4 @@ echo "== server tick =="
 go test ./internal/server -run '^$' -bench 'BenchmarkServerTick$|BenchmarkServerTickManyPlayers$|BenchmarkEntityTracking$' -benchmem -count="$count"
 
 echo "== historical baselines =="
-echo "See docs/PERFORMANCE.md sections 3.x; record the machine, Go version and date with every run."
+echo "See docs/PERFORMANCE_HISTORY.md sections 3.x; current data lives in docs/PERFORMANCE.md."

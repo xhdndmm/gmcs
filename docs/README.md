@@ -127,7 +127,7 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
   2026-12-10 修复：`structuresEnabled` 此前默认关闭，生产服务器实际不放置
   结构；现默认开启（新生成区块会放置村庄等结构与 Beardifier），已有区块
   不会回溯生成。结构展开有额外生成开销（单次观测约 +40%，非 benchmark，
-  见 PERFORMANCE §3.76）。
+  见 [PERFORMANCE_HISTORY.md §3.76](PERFORMANCE_HISTORY.md#376-结构默认开启的生成代价2026-12-10单次观测)）。
 - **出生点与恢复**：出生点在世界边界内搜索陆地（候选列要求玩家碰撞盒
   不与任何碰撞形状相交且脚下确有支撑面，栅栏/墙/箱子顶面之类的列会被跳过；
   恢复存档时若位置被方块占据，会先向上推、再就近寻找可站立空位）。
@@ -167,7 +167,7 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
   后台预取、释放全部区块、区块帧缓存与区域文件句柄（未保存先落盘），并暂停
   实体与方块实体模拟。这是空闲卸载策略的取舍：原版在 spawn chunk 仍加载时
   会继续 ticking，gmcs 选择在最后一名玩家退出后暂停（取舍细节见
-  [TODO.md](TODO.md) §3 的 C5 与 [PERFORMANCE.md](PERFORMANCE.md) §3.70b）。之后服务器按
+  [TODO.md](TODO.md) §3 的 C5 与 [PERFORMANCE_HISTORY.md §3.70b](PERFORMANCE_HISTORY.md#370b-空闲服务器停止实体方块实体抖动2026-12-07)）。之后服务器按
   空闲时长逐级释放运行时缓存（30 秒）、持久化并清空实体表（2 分钟）、关闭
   非主世界维度（5 分钟），最终关闭包括主世界在内的全部维度（15 分钟，玩家再次
   加入时按需重建）；跑图与长时间空置都不会让内存持续增长。区块突发以
@@ -695,7 +695,7 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
   中心变化窗口空洞、`ChunkStreamCatchUp*` 补满耗时、`ChunkStreamQueue*`
   待发送队列）；供测试、压测与诊断工具读取，启用 `pprof_address` 时由
   `/debug/metrics` 输出（只绑回环）。这些是服务端发送侧代理值，不是
-  客户端渲染/可交互时间；口径见 [PERFORMANCE.md](PERFORMANCE.md) §3.75。
+  客户端渲染/可交互时间；口径见 [PERFORMANCE_HISTORY.md §3.75](PERFORMANCE_HISTORY.md#375-区块流送服务端指标p0-22026-12-09)。
 - `cmd/gmcsload`：离线模式负载压测客户端（登录 → 配置 → 进入世界 → 持续移动、
   随机漫游与可选游玩行为），输出进入世界耗时、收包量、流量、包类型分布与
   模拟行为统计；参数与输出字段见
@@ -733,20 +733,24 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 
 ## 性能对比（实测）
 
-完整测试条件、原始指标与历史记录只维护在 [PERFORMANCE.md](PERFORMANCE.md)；
-这里只给结论摘要（数据采集于 2026-12-12 / 2026-12-15，均为服务端 loopback
-压测，不是真实客户端渲染、公网或长时间 soak 验收）：
+完整测试条件、原始指标与算法说明维护在 [PERFORMANCE.md](PERFORMANCE.md)，
+历史优化记录见 [PERFORMANCE_HISTORY.md](PERFORMANCE_HISTORY.md)；这里只给
+结论摘要（2026-12-27 最新全量基准与 27 场景矩阵，均为服务端 loopback /
+进程内低配模拟，不是真实客户端渲染、公网或长时间 soak 验收）：
 
-- **多人 loopback（100/300 人同屏压力）**：gmcs 的 Tick 延迟分布、客户端加入
-  世界耗时与峰值 RSS 明显低于官方 1.21.11；300 人时两侧平均 CPU 接近而
-  gmcs 峰值更低。gmcs 的移动同步流量高于官方（目前使用完整 Entity Position
-  Sync），不能解读为网络效率更高。完整对照表与口径见 PERF §2.2。
-- **世界生成吞吐**：2026-12-15 同机、同种子、开启结构下，gmcs Low/High 档的
-  16×16 预取与 7×7 冷生成吞吐均高于官方 1.21.11（High 档约 6 倍），且生成
-  内存占用更低；复现条件与微基准见 PERF §2.13/§3.83。2026-12-20 当前代码
-  固定入口单次复测见 PERF §2.14（未重新做官方同机对照，样本为单次观测）。
-- **三档内存模式**：low/mid/high 模式在 500/100/20/5 人场景下的 tick 分位数与
-  RSS 见 PERF §2.1；部署前请按你的硬件、客户端与视距复测。
+- **全量基准**：2026-12-27 采集 84 个顶层 benchmark（125 条结果）全部通过；
+  `BenchmarkServerTick` 约 51.5 µs/op，`BenchmarkServerTickManyPlayers`
+  约 206 µs/op，`BenchmarkGenerateChunkWarm` 约 11.0 ms/op，
+  `BenchmarkGenerateChunkSequential` 约 35.4 ms/op（`-count=1` 单次观测，
+  不能直接当作稳定基线）。完整表见 PERF §2.1。
+- **三档内存 × 环境 × 玩家矩阵**：低/中/高三档在模拟 1c1g/4c4g/full 下
+  分别测试 10/50/500 名随机移动客户端，记录进入世界、Tick 分位数/最大帧/
+  超时、RSS 与 CPU；结果表与限制见 PERF §2.2（1c1g/4c4g 是
+  `GOMAXPROCS` + Go 软上限模拟，不是真实 1 GiB/4 GiB 虚拟机）。
+- **官方 1.21.11 对照（旧数据）**：2026-12-12 100/300 人同屏压测中 gmcs 的
+  Tick 延迟、加入耗时与峰值 RSS 明显更低；2026-12-15 同机、同种子、开启
+  结构下 gmcs Low/High 档区块生成吞吐高于官方。官方数据本轮未复跑，完整
+  口径与原始指标见 PERF §2.3/§2.4。
 
 ## 测试
 
@@ -766,12 +770,12 @@ go run ./cmd/gmcsload -addr 127.0.0.1:25565 -players 50 -duration 20s  # 负载�
 
 **最近验证（2026-12-20，Linux amd64 / i7-12700F / Go 1.27.5）**：
 仓库共 18 个包、1,305 个 Go 文件（798 个测试文件）、3,740 个顶层
-Test/Example、69 个 benchmark；`scripts/test.sh --no-race` 与
+Test/Example、84 个 benchmark；`scripts/test.sh --no-race` 与
 `go test -race -count=1 -timeout=20m ./...` 均通过（0 data race；server
 race 993.7s / vanilla 311.2s）。详细环境、耗时与未验证项见
 [TODO.md](TODO.md) §2.0。
 
-关键路径的 benchmark 方法与实测数据见 [PERFORMANCE.md](PERFORMANCE.md)。
+关键路径的 benchmark 方法、最新实测数据与算法说明见 [PERFORMANCE.md](PERFORMANCE.md)，历史优化记录见 [PERFORMANCE_HISTORY.md](PERFORMANCE_HISTORY.md)。
 `-race` 需要 CGO 与受支持的平台（Windows 需安装 gcc）；Windows 上区域文件
 句柄会按目录缓存，测试/工具使用临时世界目录后应调用
 `world.ReleaseRegionHandlesUnder(dir)`，`internal/server` 的 `joinServer` 与
@@ -818,7 +822,8 @@ docs                文档（索引、贡献指南、迁移指南、TODO、性�
 | 部署与运行服务器 | 上方[快速开始](#快速开始)、[CONFIG_AND_TOOLS.md](CONFIG_AND_TOOLS.md) |
 | 确认某个功能到底实现了多少 | 上方[功能概览](#功能概览)、[TODO.md](TODO.md) 的「已知限制」 |
 | 查看下一阶段详细开发路线图 | [TODO.md](TODO.md) §2.5 |
-| 看性能数据和复现方法 | [PERFORMANCE.md](PERFORMANCE.md) |
+| 看性能数据、复现方法和算法说明 | [PERFORMANCE.md](PERFORMANCE.md) |
+| 追溯历史优化记录 | [PERFORMANCE_HISTORY.md](PERFORMANCE_HISTORY.md) |
 | 从原版服务器迁移地图 | [MIGRATION.md](MIGRATION.md)、[MAP_CONVERT.md](MAP_CONVERT.md) |
 | 参与开发、提交 PR | [CONTRIBUTING.md](CONTRIBUTING.md)、[DOCS_CHECKLIST.md](DOCS_CHECKLIST.md) |
 | 核对协议覆盖 | [PACKET_ORACLE.md](PACKET_ORACLE.md)、[SERVERBOUND_COVERAGE.md](SERVERBOUND_COVERAGE.md) |
