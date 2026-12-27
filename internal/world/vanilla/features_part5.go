@@ -149,7 +149,7 @@ func javaBlockPosHashSetOrder(positions []featurePosition) []featurePosition {
 // 邻域（原版 WorldGenRegion），没有 world 的单元测试回退到中心区块。
 // 中心区块内的写入直接落在 chunk 上，装饰器通过 featureWorld 读取越界位置。
 func treeViewBlockAt(chunk *GeneratedChunk, world *featureWorld, x, y, z int) SurfaceBlock {
-	if world != nil && !chunk.InRange(x, y, z) {
+	if world != nil {
 		return world.BlockAt(x, y, z)
 	}
 	return chunk.BlockAt(x, y, z)

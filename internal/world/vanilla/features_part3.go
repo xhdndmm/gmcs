@@ -891,6 +891,17 @@ func (r *Router) blockPredicateMatches(chunk *GeneratedChunk, predicate *blockPr
 // blockPredicateMatchesAt 是 blockPredicateMatches 的 WorldGenRegion 版本。
 // patch 在区块边缘扩散时，谓词必须读取 3×3 邻域；只读中心区块会把邻域的
 // 地面当成空气，即使 placeSimpleAt 已经支持跨区块写入也仍会提前拒绝。
+func blockHasWaterFluid(block SurfaceBlock) bool {
+	if block.IsWater() || block.Properties["waterlogged"] == "true" {
+		return true
+	}
+	switch block.Name {
+	case "minecraft:seagrass", "minecraft:tall_seagrass", "minecraft:kelp", "minecraft:kelp_plant", "minecraft:bubble_column":
+		return true
+	}
+	return false
+}
+
 func (r *Router) blockPredicateMatchesAt(chunk *GeneratedChunk, world *featureWorld,
 	predicate *blockPredicate, x, y, z int) bool {
 	if predicate == nil {
@@ -994,11 +1005,11 @@ func (r *Router) blockPredicateMatchesAt(chunk *GeneratedChunk, world *featureWo
 		for _, fluid := range predicate.fluids {
 			switch qualify(fluid) {
 			case "minecraft:empty":
-				if !block.HasFluid() && block.Properties["waterlogged"] != "true" {
+				if !blockHasWaterFluid(block) && !block.IsLava() {
 					return true
 				}
 			case "minecraft:water", "minecraft:flowing_water":
-				if block.IsWater() || block.Properties["waterlogged"] == "true" {
+				if blockHasWaterFluid(block) {
 					return true
 				}
 			case "minecraft:lava", "minecraft:flowing_lava":
