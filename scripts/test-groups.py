@@ -150,6 +150,7 @@ SUITES: dict[str, dict[str, object]] = {
                     "creative_components",
                     "client_visible",
                     "content_boundary",
+                    "todo_partial",
                 ),
             ),
             (
