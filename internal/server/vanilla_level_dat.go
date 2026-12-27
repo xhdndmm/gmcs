@@ -117,6 +117,28 @@ func nbtList(value any) ([]any, bool) {
 	return list, ok
 }
 
+// nbtIntSlice 兼容解析原版 1.20+ 的 TagIntArray（[]int32）与旧版 TagList（[]any）。
+func nbtIntSlice(value any) ([]int, bool) {
+	switch v := value.(type) {
+	case []int32:
+		out := make([]int, 0, len(v))
+		for _, item := range v {
+			out = append(out, int(item))
+		}
+		return out, true
+	case []any:
+		out := make([]int, 0, len(v))
+		for _, raw := range v {
+			if item, ok := nbtInt32Value(raw); ok {
+				out = append(out, int(item))
+			}
+		}
+		return out, true
+	default:
+		return nil, false
+	}
+}
+
 // vanillaLevelDatData 读取世界目录的 level.dat 并返回 Data 复合标签。
 // 文件不存在返回 (nil, os.ErrNotExist)。
 func readVanillaLevelDat(worldDir string) (mcnbt.Compound, error) {
@@ -319,6 +341,20 @@ func (s *Server) mirrorVanillaLevelDat(state levelState) error {
 		"SizeLerpTime":   int64(borderTicksLeft),
 	}
 	data["WorldBorder"] = border
+	if state.DragonFight != nil {
+		dragonFight, ok := nbtCompound(data["DragonFight"])
+		if !ok {
+			dragonFight = mcnbt.Compound{}
+		}
+		dragonFight["DragonKilled"] = int8(boolToNBTByte(state.DragonFight.DragonKilled))
+		dragonFight["PreviouslyKilled"] = int8(boolToNBTByte(state.DragonFight.PreviouslyKilled))
+		gateways := make([]int32, len(state.DragonFight.Gateways))
+		for i, gw := range state.DragonFight.Gateways {
+			gateways[i] = int32(gw)
+		}
+		dragonFight["Gateways"] = gateways
+		data["DragonFight"] = dragonFight
+	}
 	for _, spawn := range state.Spawns {
 		if spawn.Dimension == world.DimensionOverworld.Name() && finiteFloat(spawn.X) && finiteFloat(spawn.Y) && finiteFloat(spawn.Z) {
 			data["SpawnX"] = int32(spawn.X)

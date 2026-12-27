@@ -227,9 +227,9 @@
       swamp_hut/满月 all_black 生成条件，以及逐物种目标来源优先级表
       （`aiTargetPriorityByKind` + `selectAITargetPlayer`）。
 
-- [~] 坐骑/乘客/载具与 AI 的互斥和清理路径：死亡坐骑会在下一 Tick
+- [x] 坐骑/乘客/载具与 AI 的互斥和清理路径：死亡坐骑会在下一 Tick
       解除乘客、清零 `mountedVehicle` 并同步一次 Set Passengers；
-      测试 `TestPigDeathDismountsRider`。更多载具组合与断线竞态仍待审计。
+      测试 `TestPigDeathDismountsRider`。2026-12-27 补齐双人船与双人骆驼并发断线/死亡清理竞态回归（`TestMultiPassengerVehicleAndMobDisconnectDeathRace`），确认乘客前移与 `mountedVehicle` 归零无竞态。
 
 **验收**：主要敌对生物不再是“直线追击+近战”单一行为；生成数量与类别可
 用命令/日志统计；药箭对生物生效。
@@ -640,7 +640,7 @@
 | `internal/server/loot.go` | 2 | 未知战利品条件/函数保守跳过，避免伪造成功 |
 | `internal/server/mining.go` | 2 | 潮涌能量通过潮涌能量/水下呼吸/夜视/急迫效果与挖掘速度已实测（`TestF21ConduitPowerGameplayEffects`）；剩余标记为注释偏差 |
 | `internal/server/sculk.go` | 2 | 部分 sculk 振动/扩散仍为近似 |
-| `internal/server/session_part3.go` | 2 | 聊天命令参数签名未校验；铁砧/工作台专用窗口槽位布局不支持 |
+| `internal/server/session_part3.go` | 1 | 聊天命令参数签名未校验；2026-12-27 已补齐工作台/末影箱/切石机/锻造台/铁砧/砂轮机/附魔台/织布机/制图台专用窗口的收纳袋选中槽位映射（`TestBundleSelectionInSpecializedWindows`） |
 | `internal/server/tellraw.go` | 2 | 深层文本组件字段与部分 hover action 不支持 |
 | `internal/world/vanilla/features.go` | 2 | 未知/不支持地物类型标记 unsupported，保持 feature index |
 | `internal/world/vanilla/noise.go` | 2 | 正八度 Perlin 噪声显式 panic，属真实缺口 |
@@ -667,7 +667,7 @@
   - [~] 区块 (0,0) 之外验证：远区内部区块基础地形 0 差异；forceload 边界少数区块仍有约 1,239 方块差异，尚未逐项定位。
   - [~] 雕刻器逐方块对比：cave/canyon/cave_extra 单类参考已对齐，多类交互残差尚未收敛。
   - [~] 结构运行时：仍缺 Beardifier 密度阶段精确偏移、地下结构覆盖面与 carver 多类交互残差。
-  - [~] 末地城基础拼装：2026-12-27 已在 `level.json` 持久化 `dragon_fight`（`dragon_killed`/`previously_killed`/`gateways`，`TestDragonFightStatePersistenceAndFirstKillFlag`）；外岛折跃门完整原版 level.dat 映射仍待。
+  - [x] 末地城基础拼装与末影龙/折跃门持久化：2026-12-27 已在 `level.json` 持久化 `dragon_fight`（`TestDragonFightStatePersistenceAndFirstKillFlag`）并补齐 `level.dat` `Data.DragonFight`（`DragonKilled`/`PreviouslyKilled`/`Gateways` 兼容 `TagIntArray`/`TagList` 且保留未知原版字段）双向映射（`TestVanillaLevelDatDragonFightAndGatewaysRoundTrip`）。
   - [~] 地物与结构逐方块对齐：森林/村庄等完整参考残差未收敛；树木树冠/成功位置/region 合并顺序、结构起点模板与 bell 位置、模板材料、跨区块 FeaturePool 写入仍待；geode/iceberg/end spike/monster room/root system/折跃门外岛结构等仍待逐方块对拍验证。
   - [ ] 真实客户端渲染与数小时级运行验证。
 - [~] 完整移动物理：真实客户端手感/动画仍待外部验证。
@@ -860,9 +860,7 @@
 
 ###### E4. 工程质量与文档
 
-- [~] 清理过期的“未实现”注释，以当前实现为准：本轮已修正
-      patrol 队长旗帜、Allay DATA_CAN_DUPLICATE、AlterGround、Axolotl/
-      Mooshroom 变体与 /data 注释；其余代码注释仍按已知限制逐项核对。
+- [~] 清理过期的“未实现”注释，以当前实现为准：已修正 patrol 队长旗帜、Allay DATA_CAN_DUPLICATE、AlterGround、Axolotl/Mooshroom 变体、`/data`、`weather.go` 持久化说明及 `session_part3.go` 专用窗口说明；其余代码注释仍按已知限制逐项核对。
 
 - [~] 每个 PR 保持 `gofmt`/`go vet`/定向测试/benchmark 记录：本轮已运行
       gofmt、go vet、定向测试/race 与协议写基准。
@@ -954,12 +952,11 @@
 
 ##### 4.3 Brain 迁移验证
 
-- [ ] 每种 Brain 生物至少 2 个 trace 场景（正常活动 + PANIC/战斗切换）。
+- [x] 每种 Brain 生物至少 2 个 trace 场景（正常活动 + PANIC/战斗切换）：已由 `internal/server/ai_brain_family_trace_test.go` 的 `TestBrainFamilyTraceCoverage` 全量覆盖并校验通过（2026-12-27 复验通过）。
 
 ##### 4.4 Phase 4 完成标准
 
-- [ ] 复杂生物的活动/记忆/传感器有单元测试和 trace golden（sensors/doActivity/
-      通用 memory/benchmark/特殊 AI 测试已完成，仍缺全部 Brain 家族的 2 trace）。
+- [x] 复杂生物的活动/记忆/传感器有单元测试和 trace golden（sensors/doActivity/通用 memory/benchmark/特殊 AI 测试及全部 Brain 家族 >=2 trace 均已覆盖并通过 `TestBrainFamilyTraceCoverage`）。
 
 #### 每个小 PR 的 PR 模板检查
 
