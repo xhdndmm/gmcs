@@ -883,10 +883,23 @@ func (r *Router) blockPredicateMatchesAt(chunk *GeneratedChunk, world *featureWo
 	case "minecraft:inside_world_bounds":
 		return y >= chunk.MinY && y < chunk.MinY+chunk.Height && x >= chunk.MinX-15 && x < chunk.MinX+31 && z >= chunk.MinZ-15 && z < chunk.MinZ+31
 	case "minecraft:would_survive":
+		below := treeViewBlockAt(chunk, world, x, y-1, z)
+		if predicate.state == "minecraft:mangrove_propagule" {
+			// 1.21.11 MangrovePropaguleBlock.canSurvive (hanging=false)：
+			// 允许水下原点（block 可为水），仅要求下方为 #dirt、耕地或黏土；
+			// 旧逻辑既拒绝水下红树，又把非 *_sapling 回退到“任意非空非流体”，
+			// 导致红树在树叶/原木/石头上层层叠生。
+			if below.Name == "minecraft:farmland" || below.Name == "minecraft:clay" {
+				return true
+			}
+			if state, err := registry.BlockStateID(below.Name); err == nil {
+				return registry.BlockTagContains("minecraft:dirt", state)
+			}
+			return false
+		}
 		if !block.IsAir() {
 			return false
 		}
-		below := treeViewBlockAt(chunk, world, x, y-1, z)
 		switch predicate.state {
 		case "minecraft:cactus":
 			// CactusBlock.canSurvive：下方必须是沙/红沙，且四个水平邻格

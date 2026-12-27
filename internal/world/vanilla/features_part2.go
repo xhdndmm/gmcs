@@ -802,7 +802,9 @@ func parseTreeConfiguration(raw json.RawMessage) (*treeConfiguration, error) {
 			BranchEndTop       json.RawMessage `json:"branch_end_offset_from_top"`
 			MinHeightForLeaves int             `json:"min_height_for_leaves"`
 			BendLength         json.RawMessage `json:"bend_length"`
+			CanGrowThrough     json.RawMessage `json:"can_grow_through"`
 		} `json:"trunk_placer"`
+		RootPlacer  json.RawMessage `json:"root_placer"`
 		MinimumSize struct {
 			Type             string `json:"type"`
 			Limit            int    `json:"limit"`
@@ -822,6 +824,7 @@ func parseTreeConfiguration(raw json.RawMessage) (*treeConfiguration, error) {
 			LeavesProbability   float32         `json:"leaves_probability"`
 			TrunkProbability    float32         `json:"trunk_probability"`
 			BlockStateProvider  json.RawMessage `json:"block_state_provider"`
+			BlockProvider       json.RawMessage `json:"block_provider"`
 			Provider            json.RawMessage `json:"provider"`
 			Directions          []string        `json:"directions"`
 			ExclusionRadiusXZ   int             `json:"exclusion_radius_xz"`
@@ -932,6 +935,9 @@ func parseTreeConfiguration(raw json.RawMessage) (*treeConfiguration, error) {
 		}
 		providerRaw := rawDecorator.BlockStateProvider
 		if len(providerRaw) == 0 {
+			providerRaw = rawDecorator.BlockProvider
+		}
+		if len(providerRaw) == 0 {
 			providerRaw = rawDecorator.Provider
 		}
 		if len(providerRaw) != 0 {
@@ -941,6 +947,8 @@ func parseTreeConfiguration(raw json.RawMessage) (*treeConfiguration, error) {
 		}
 		decorators = append(decorators, decorator)
 	}
+	trunkGrowTag, trunkGrowList := parseBlockHolderSet(encoded.TrunkPlacer.CanGrowThrough)
+	rootPlacer := parseMangroveRootPlacer(encoded.RootPlacer)
 	return &treeConfiguration{
 		trunk:                     trunk,
 		leaves:                    leaves,
@@ -993,8 +1001,97 @@ func parseTreeConfiguration(raw json.RawMessage) (*treeConfiguration, error) {
 		cherryCorner:              encoded.FoliagePlacer.CornerHole,
 		cherryHanging:             encoded.FoliagePlacer.HangingLeaves,
 		cherryHangingExt:          encoded.FoliagePlacer.HangingLeavesExtension,
+		trunkCanGrowThroughTag:    trunkGrowTag,
+		trunkCanGrowThroughList:   trunkGrowList,
+		rootPlacer:                rootPlacer,
 		decorators:                decorators,
 	}, nil
+}
+
+func parseBlockHolderSet(raw json.RawMessage) (tag string, list []string) {
+	if len(raw) == 0 {
+		return "", nil
+	}
+	var single string
+	if err := json.Unmarshal(raw, &single); err == nil {
+		if strings.HasPrefix(single, "#") {
+			return qualify(strings.TrimPrefix(single, "#")), nil
+		}
+		if single != "" {
+			return "", []string{qualify(single)}
+		}
+		return "", nil
+	}
+	var items []string
+	if err := json.Unmarshal(raw, &items); err == nil {
+		list = make([]string, 0, len(items))
+		for _, item := range items {
+			if item != "" {
+				list = append(list, qualify(item))
+			}
+		}
+	}
+	return "", list
+}
+
+func parseMangroveRootPlacer(raw json.RawMessage) *mangroveRootConfiguration {
+	if len(raw) == 0 {
+		return nil
+	}
+	var encoded struct {
+		Type               string          `json:"type"`
+		TrunkOffsetY       json.RawMessage `json:"trunk_offset_y"`
+		RootProvider       json.RawMessage `json:"root_provider"`
+		AboveRootPlacement *struct {
+			Chance   float32         `json:"above_root_placement_chance"`
+			Provider json.RawMessage `json:"above_root_provider"`
+		} `json:"above_root_placement"`
+		MangroveRootPlacement struct {
+			CanGrowThrough     json.RawMessage `json:"can_grow_through"`
+			MaxRootLength      int             `json:"max_root_length"`
+			MaxRootWidth       int             `json:"max_root_width"`
+			MuddyRootsIn       json.RawMessage `json:"muddy_roots_in"`
+			MuddyRootsProvider json.RawMessage `json:"muddy_roots_provider"`
+			RandomSkewChance   float32         `json:"random_skew_chance"`
+		} `json:"mangrove_root_placement"`
+	}
+	if err := json.Unmarshal(raw, &encoded); err != nil {
+		return nil
+	}
+	if qualify(encoded.Type) != "minecraft:mangrove_root_placer" {
+		return nil
+	}
+	trunkOffset, err := parseOptionalIntProvider(encoded.TrunkOffsetY, 0)
+	if err != nil {
+		return nil
+	}
+	rootProv, err := parseStateProvider(encoded.RootProvider)
+	if err != nil {
+		return nil
+	}
+	muddyProv, _ := parseStateProvider(encoded.MangroveRootPlacement.MuddyRootsProvider)
+	growTag, growList := parseBlockHolderSet(encoded.MangroveRootPlacement.CanGrowThrough)
+	muddyTag, muddyList := parseBlockHolderSet(encoded.MangroveRootPlacement.MuddyRootsIn)
+	cfg := &mangroveRootConfiguration{
+		trunkOffsetY:       trunkOffset,
+		rootProvider:       rootProv,
+		canGrowThroughTag:  growTag,
+		canGrowThroughList: growList,
+		maxRootLength:      encoded.MangroveRootPlacement.MaxRootLength,
+		maxRootWidth:       encoded.MangroveRootPlacement.MaxRootWidth,
+		muddyRootsInTag:    muddyTag,
+		muddyRootsInList:   muddyList,
+		muddyRootsProvider: muddyProv,
+		randomSkewChance:   encoded.MangroveRootPlacement.RandomSkewChance,
+	}
+	if encoded.AboveRootPlacement != nil {
+		if aboveProv, aboveErr := parseStateProvider(encoded.AboveRootPlacement.Provider); aboveErr == nil {
+			cfg.hasAboveRoot = true
+			cfg.aboveRootChance = encoded.AboveRootPlacement.Chance
+			cfg.aboveRootProvider = aboveProv
+		}
+	}
+	return cfg
 }
 
 func parseOptionalIntProviderOrZero(raw json.RawMessage) intProvider {

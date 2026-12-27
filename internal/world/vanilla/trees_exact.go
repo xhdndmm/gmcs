@@ -238,7 +238,7 @@ func (r *Router) treeFits(chunk *GeneratedChunk, world *featureWorld, configurat
 		for dx := -radius; dx <= radius; dx++ {
 			for dz := -radius; dz <= radius; dz++ {
 				block := treeViewBlockAt(chunk, world, x+dx, y+checkY, z+dz)
-				if treeIsFree(block) && (configuration.ignoreVines || block.Name != "minecraft:vine") {
+				if treeTrunkIsFree(configuration, block) && (configuration.ignoreVines || block.Name != "minecraft:vine") {
 					continue
 				}
 				freeHeight := checkY - 2
@@ -608,20 +608,184 @@ func (r *Router) placeMegaJungleTree(chunk *GeneratedChunk, world *featureWorld,
 	r.applyTreeDecorators(chunk, world, random, configuration, x, y, z, height, leaves)
 }
 
+func blockMatchesTagOrList(block SurfaceBlock, tag string, list []string) bool {
+	if tag != "" && registry.BlockNameInTag(tag, block.Name) {
+		return true
+	}
+	for _, name := range list {
+		if block.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+func treeTrunkIsFree(configuration treeConfiguration, block SurfaceBlock) bool {
+	if treeIsFree(block) {
+		return true
+	}
+	return blockMatchesTagOrList(block, configuration.trunkCanGrowThroughTag, configuration.trunkCanGrowThroughList)
+}
+
+func (r *Router) placeUpwardsTreeLog(chunk *GeneratedChunk, world *featureWorld, configuration treeConfiguration, random *legacyRandom, x, y, z int) bool {
+	current := treeViewBlockAt(chunk, world, x, y, z)
+	if !treeTrunkIsFree(configuration, current) {
+		return false
+	}
+	trunk := configuration.trunk
+	if configuration.hasTrunkProvider {
+		trunk = configuration.trunkProvider.sampleAt(random, x, y, z)
+	}
+	setTreeBlock(chunk, world, x, y, z, trunk)
+	r.treeLogs = append(r.treeLogs, featurePosition{x: x, y: y, z: z})
+	return true
+}
+
+func withWaterloggedIfWater(existing, state SurfaceBlock) SurfaceBlock {
+	if _, hasProp := state.Properties["waterlogged"]; !hasProp {
+		return state
+	}
+	waterlogged := "false"
+	if existing.IsWater() || existing.Properties["waterlogged"] == "true" {
+		waterlogged = "true"
+	}
+	if state.Properties["waterlogged"] == waterlogged {
+		return state
+	}
+	props := make(map[string]string, len(state.Properties))
+	for k, v := range state.Properties {
+		props[k] = v
+	}
+	props["waterlogged"] = waterlogged
+	state.Properties = props
+	return state
+}
+
+// placeMangroveRoots 按原版 1.21.11 MangroveRootPlacer.placeRoots 逐行实现：
+//   - 检查 origin..trunkOrigin-1 竖柱均可放置树根；
+//   - 按 Direction.Plane.HORIZONTAL 顺序 (NORTH, EAST, SOUTH, WEST) 递归模拟树根；
+//   - 任一方向超过 maxRootLength 时中止整棵红树生成；
+//   - 写入 muddy_mangrove_roots / mangrove_roots（含 waterlogged）与顶部 moss_carpet。
+func (r *Router) placeMangroveRoots(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, cfg *mangroveRootConfiguration, originX, originY, originZ, trunkY int) bool {
+	canPlaceRoot := func(px, py, pz int) bool {
+		b := treeViewBlockAt(chunk, world, px, py, pz)
+		return treeReplaceableByTrees(b) || blockMatchesTagOrList(b, cfg.canGrowThroughTag, cfg.canGrowThroughList)
+	}
+	for cy := originY; cy < trunkY; cy++ {
+		if !canPlaceRoot(originX, cy, originZ) {
+			return false
+		}
+	}
+	rootPositions := make([][3]int, 0, 32)
+	rootPositions = append(rootPositions, [3]int{originX, trunkY - 1, originZ})
+
+	potentialRootPositions := func(px, py, pz, dx, dz int) [][3]int {
+		below := [3]int{px, py - 1, pz}
+		nextTo := [3]int{px + dx, py, pz + dz}
+		width := absInt(px-originX) + absInt(py-trunkY) + absInt(pz-originZ)
+		if width > cfg.maxRootWidth-3 && width <= cfg.maxRootWidth {
+			if random.nextFloat() < cfg.randomSkewChance {
+				return [][3]int{below, {nextTo[0], nextTo[1] - 1, nextTo[2]}}
+			}
+			return [][3]int{below}
+		}
+		if width > cfg.maxRootWidth {
+			return [][3]int{below}
+		}
+		if random.nextFloat() < cfg.randomSkewChance {
+			return [][3]int{below}
+		}
+		if random.nextBoolean() {
+			return [][3]int{nextTo}
+		}
+		return [][3]int{below}
+	}
+
+	var simulateRoots func(px, py, pz, dx, dz int, out *[][3]int, layer int) bool
+	simulateRoots = func(px, py, pz, dx, dz int, out *[][3]int, layer int) bool {
+		if layer == cfg.maxRootLength || len(*out) > cfg.maxRootLength {
+			return false
+		}
+		for _, pos := range potentialRootPositions(px, py, pz, dx, dz) {
+			if canPlaceRoot(pos[0], pos[1], pos[2]) {
+				*out = append(*out, pos)
+				if !simulateRoots(pos[0], pos[1], pos[2], dx, dz, out, layer+1) {
+					return false
+				}
+			}
+		}
+		return true
+	}
+
+	// Direction.Plane.HORIZONTAL 顺序：NORTH, EAST, SOUTH, WEST。
+	horizontalDirs := [4][2]int{{0, -1}, {1, 0}, {0, 1}, {-1, 0}}
+	for _, dir := range horizontalDirs {
+		startPos := [3]int{originX + dir[0], trunkY, originZ + dir[1]}
+		dirPositions := make([][3]int, 0, 16)
+		if !simulateRoots(startPos[0], startPos[1], startPos[2], dir[0], dir[1], &dirPositions, 0) {
+			return false
+		}
+		rootPositions = append(rootPositions, dirPositions...)
+		rootPositions = append(rootPositions, startPos)
+	}
+
+	for _, rp := range rootPositions {
+		rx, ry, rz := rp[0], rp[1], rp[2]
+		cur := treeViewBlockAt(chunk, world, rx, ry, rz)
+		if blockMatchesTagOrList(cur, cfg.muddyRootsInTag, cfg.muddyRootsInList) {
+			muddy := cfg.muddyRootsProvider.sampleAt(random, rx, ry, rz)
+			muddy = withWaterloggedIfWater(cur, muddy)
+			setTreeBlock(chunk, world, rx, ry, rz, muddy)
+			r.treeRoots = append(r.treeRoots, featurePosition{x: rx, y: ry, z: rz})
+			continue
+		}
+		if !canPlaceRoot(rx, ry, rz) {
+			continue
+		}
+		rootState := cfg.rootProvider.sampleAt(random, rx, ry, rz)
+		rootState = withWaterloggedIfWater(cur, rootState)
+		setTreeBlock(chunk, world, rx, ry, rz, rootState)
+		r.treeRoots = append(r.treeRoots, featurePosition{x: rx, y: ry, z: rz})
+		if cfg.hasAboveRoot {
+			above := treeViewBlockAt(chunk, world, rx, ry+1, rz)
+			if random.nextFloat() < cfg.aboveRootChance && above.IsAir() {
+				aboveState := cfg.aboveRootProvider.sampleAt(random, rx, ry+1, rz)
+				aboveState = withWaterloggedIfWater(above, aboveState)
+				setTreeBlock(chunk, world, rx, ry+1, rz, aboveState)
+				r.treeRoots = append(r.treeRoots, featurePosition{x: rx, y: ry + 1, z: rz})
+			}
+		}
+	}
+	return true
+}
+
 func (r *Router) placeUpwardsTree(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, configuration treeConfiguration, x, y, z int) {
 	height := configuration.baseHeight + random.nextIntBounded(configuration.heightRandA+1) + random.nextIntBounded(configuration.heightRandB+1)
 	foliageHeight := r.sampleTreeFoliageHeight(random, configuration, height)
 	radius := r.sampleTreeFoliageRadius(random, configuration, height-foliageHeight)
-	freeHeight, ok := r.treeFits(chunk, world, configuration, x, y, z, height)
+	trunkY := y
+	if configuration.rootPlacer != nil {
+		trunkY = y + configuration.rootPlacer.trunkOffsetY.sample(random)
+	}
+	minY := minInt(y, trunkY)
+	maxY := maxInt(y, trunkY) + height + 1
+	if minY < chunk.MinY+1 || maxY > chunk.MinY+chunk.Height {
+		return
+	}
+	freeHeight, ok := r.treeFits(chunk, world, configuration, x, trunkY, z, height)
 	if !ok {
 		return
 	}
 	height = freeHeight
-	r.setTreeDirt(chunk, world, configuration, random, x, y-1, z)
+	if configuration.rootPlacer != nil {
+		if !r.placeMangroveRoots(chunk, world, random, configuration.rootPlacer, x, y, z, trunkY) {
+			return
+		}
+	}
 	attachments := make([]treeAttachment, 0, 8)
 	for step := 0; step < height; step++ {
-		by := y + step
-		placed := r.placeTreeLog(chunk, world, configuration, random, x, by, z)
+		by := trunkY + step
+		placed := r.placeUpwardsTreeLog(chunk, world, configuration, random, x, by, z)
 		if placed && step < height-1 && random.nextFloat() < configuration.branchProbability {
 			direction := randomHorizontalDirection(random)
 			length := configuration.extraBranchLength.sample(random)
@@ -637,7 +801,7 @@ func (r *Router) placeUpwardsTree(chunk *GeneratedChunk, world *featureWorld, ra
 				endY = targetY
 				branchX += direction[0]
 				branchZ += direction[1]
-				if r.placeTreeLog(chunk, world, configuration, random, branchX, targetY, branchZ) {
+				if r.placeUpwardsTreeLog(chunk, world, configuration, random, branchX, targetY, branchZ) {
 					endY = targetY + 1
 				}
 				attachments = append(attachments, treeAttachment{x: branchX, y: targetY, z: branchZ})
@@ -656,7 +820,7 @@ func (r *Router) placeUpwardsTree(chunk *GeneratedChunk, world *featureWorld, ra
 	for _, attachment := range attachments {
 		r.placeRandomSpreadFoliage(chunk, world, random, configuration, attachment, foliageHeight, radius, &leaves)
 	}
-	r.applyTreeDecorators(chunk, world, random, configuration, x, y, z, height, leaves)
+	r.applyTreeDecorators(chunk, world, random, configuration, x, trunkY, z, height, leaves)
 }
 
 func (r *Router) placeBendingTree(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, configuration treeConfiguration, x, y, z int) {

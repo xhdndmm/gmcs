@@ -5,6 +5,7 @@
 package vanilla
 
 import (
+	"encoding/json"
 	"testing"
 
 	"gmcs/internal/registry"
@@ -187,5 +188,71 @@ func TestOreDiscardZeroPlacementOnSolidTerrain(t *testing.T) {
 	}
 	if registry.BlockStateIDs["minecraft:iron_ore"] == 0 {
 		t.Fatal("iron_ore state missing")
+	}
+}
+
+func TestMangrovePropaguleWouldSurvive(t *testing.T) {
+	router := mustRouter(t, 4321)
+	pred := &blockPredicate{kind: "minecraft:would_survive", state: "minecraft:mangrove_propagule"}
+	cases := []struct {
+		name   string
+		at     string
+		below  string
+		expect bool
+	}{
+		{"air_on_mud", "minecraft:air", "minecraft:mud", true},
+		{"water_on_mud", "minecraft:water", "minecraft:mud", true},
+		{"water_on_clay", "minecraft:water", "minecraft:clay", true},
+		{"air_on_muddy_roots", "minecraft:air", "minecraft:muddy_mangrove_roots", true},
+		{"air_on_mangrove_leaves", "minecraft:air", "minecraft:mangrove_leaves", false},
+		{"air_on_mangrove_log", "minecraft:air", "minecraft:mangrove_log", false},
+		{"air_on_stone", "minecraft:air", "minecraft:stone", false},
+	}
+	for _, tc := range cases {
+		chunk := NewGeneratedChunk(0, 0, router.setting.MinY, router.setting.Height)
+		chunk.SetBlock(8, 63, 8, SurfaceBlock{Name: tc.below})
+		chunk.SetBlock(8, 64, 8, SurfaceBlock{Name: tc.at})
+		got := router.blockPredicateMatchesAt(chunk, nil, pred, 8, 64, 8)
+		if got != tc.expect {
+			t.Errorf("%s: would_survive(mangrove_propagule)=%v, want %v", tc.name, got, tc.expect)
+		}
+	}
+}
+
+func TestMangroveRootPlacerAndDecoratorParsed(t *testing.T) {
+	router := mustRouter(t, 4321)
+	for _, name := range []string{"minecraft:mangrove", "minecraft:tall_mangrove"} {
+		raw, ok := router.features.configured[name]
+		if !ok {
+			t.Fatalf("missing configured feature %s", name)
+		}
+		var cfg struct {
+			Config json.RawMessage `json:"config"`
+		}
+		if err := json.Unmarshal(raw, &cfg); err != nil {
+			t.Fatal(err)
+		}
+		tree, err := parseTreeConfiguration(cfg.Config)
+		if err != nil || tree == nil {
+			t.Fatalf("%s did not parse as tree: %v", name, err)
+		}
+		if tree.rootPlacer == nil {
+			t.Fatalf("%s missing rootPlacer", name)
+		}
+		if tree.rootPlacer.maxRootLength != 15 || tree.rootPlacer.maxRootWidth != 8 {
+			t.Fatalf("%s rootPlacer limits=(%d,%d), want (15,8)", name, tree.rootPlacer.maxRootLength, tree.rootPlacer.maxRootWidth)
+		}
+		if tree.trunkCanGrowThroughTag != "minecraft:mangrove_logs_can_grow_through" {
+			t.Fatalf("%s trunkCanGrowThroughTag=%q", name, tree.trunkCanGrowThroughTag)
+		}
+		foundAttached := false
+		for _, dec := range tree.decorators {
+			if dec.kind == "minecraft:attached_to_leaves" && dec.provider != nil {
+				foundAttached = true
+			}
+		}
+		if !foundAttached {
+			t.Fatalf("%s attached_to_leaves decorator missing block_provider", name)
+		}
 	}
 }

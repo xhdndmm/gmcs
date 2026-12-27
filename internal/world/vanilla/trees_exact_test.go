@@ -95,8 +95,13 @@ func TestComplexTreePlacersProduceCanopy(t *testing.T) {
 		for _, pos := range router.treeRoots {
 			got := chunk.BlockAt(pos.x, pos.y, pos.z).Name
 			// alter_ground 等装饰器可在 placeDirt 之后把泥土改成 podzol 等
-			// #dirt 变体；这里只要求 roots 不是原木且仍属于 #dirt。
-			if got == tree.trunk.Name || !registry.BlockNameInTag("minecraft:dirt", got) {
+			// #dirt 变体；带 mangrove_root_placer 的红树则记录树根/泥根/苔藓地毯。
+			validRoot := registry.BlockNameInTag("minecraft:dirt", got)
+			if tree.rootPlacer != nil {
+				validRoot = validRoot || got == "minecraft:mangrove_roots" ||
+					got == "minecraft:muddy_mangrove_roots" || got == "minecraft:moss_carpet"
+			}
+			if got == tree.trunk.Name || !validRoot {
 				t.Fatalf("%s treeRoots 含非法方块 %s @ (%d,%d,%d)", name, got, pos.x, pos.y, pos.z)
 			}
 		}

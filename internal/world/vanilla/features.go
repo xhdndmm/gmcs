@@ -373,7 +373,26 @@ type treeConfiguration struct {
 	branchEndProvider         intProvider
 	minHeightForLeaves        int
 	bendLength                intProvider
+	trunkCanGrowThroughTag    string
+	trunkCanGrowThroughList   []string
+	rootPlacer                *mangroveRootConfiguration
 	decorators                []treeDecorator
+}
+
+type mangroveRootConfiguration struct {
+	trunkOffsetY       intProvider
+	rootProvider       stateProvider
+	hasAboveRoot       bool
+	aboveRootChance    float32
+	aboveRootProvider  stateProvider
+	canGrowThroughTag  string
+	canGrowThroughList []string
+	maxRootLength      int
+	maxRootWidth       int
+	muddyRootsInTag    string
+	muddyRootsInList   []string
+	muddyRootsProvider stateProvider
+	randomSkewChance   float32
 }
 
 type treeDecorator struct {
