@@ -121,7 +121,13 @@
 - [~] 矿石 `discard=0`（iron/copper/redstone）定位残差；海草/海带位置偏差；
       苔藓 patch 剩余一半；滴水石簇/树木/试炼密室尚未对齐。2026-12-26 已按
       反编译 `eys` 修正 visited 闭区间索引容量与“先标记 visited 再检查
-      WorldGenRegion.ensureCanWrite”的顺序；未取得官方参考世界复跑残差。
+      WorldGenRegion.ensureCanWrite”的顺序；2026-12-27 修复 `MonsterRoomFeature`
+      无支撑边界墙误写圆石（改为 `minecraft:cave_air`）、非实心边界守卫改为
+      `!isSolidBlock` 及地牢箱子 `facing` 朝向，并修复 `geodeWaterSource`
+      将岩浆误判为水源（回归 `TestMonsterRoomUnsupportedBoundaryClearsToCaveAirAndOrientsChest`、
+      `TestGeodeWaterSourceRejectsLava`）；本地冻结参考 `r.0.0.mca`（seed 4321，
+      `0..7 × 0..7` 64 区块）残差从 `577` 降至 `572 / 6,291,456`（`chunk (7,1)`
+      从 `6 → 1`），剩余以跨区块海带/海草/矿石/圆盘合并顺序为主。
 
 - [~] `OCEAN_FLOOR_WG` 高度门槛导致的矿石/团块残差单独定位：2026-12-26
       修正 `GeneratedChunk` 增量高度图与 `RecalculateHeights` 使用官方

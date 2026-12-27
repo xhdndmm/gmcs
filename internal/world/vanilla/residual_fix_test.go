@@ -366,3 +366,104 @@ func TestSculkPatchCrossChunkSpread(t *testing.T) {
 		t.Fatalf("expected sculk_patch near x=15 to spread across chunk boundary into x>=16, got 0 blocks")
 	}
 }
+
+func TestMonsterRoomUnsupportedBoundaryClearsToCaveAirAndOrientsChest(t *testing.T) {
+	router := mustRouter(t, 4321)
+	chunk := NewGeneratedChunk(0, 0, router.setting.MinY, router.setting.Height)
+	// Fill a solid stone volume around (8, 20, 8) covering the maximum 9×7×9 dungeon box.
+	for x := 2; x <= 14; x++ {
+		for z := 2; z <= 14; z++ {
+			for y := 17; y <= 26; y++ {
+				chunk.SetBlock(x, y, z, SurfaceBlock{Name: "minecraft:stone"})
+			}
+		}
+	}
+	// Open a single doorway on the north/west side at y=20..21 so openings is in [1, 5],
+	// and carve air underneath (8, 21, z) across candidate boundary walls so an unsupported
+	// boundary wall block exists at py=21 while leaving the floor mostly intact.
+	// Using legacyRandom(1): check which widthX/widthZ it picks deterministically.
+	probe := newLegacyRandom(1)
+	widthX := probe.nextIntBounded(2) + 2
+	widthZ := probe.nextIntBounded(2) + 2
+	minX, maxX := -widthX-1, widthX+1
+	minZ, maxZ := -widthZ-1, widthZ+1
+	// Create 1 valid opening on the minX wall at (8+minX, 20, 8) and (8+minX, 21, 8).
+	chunk.SetBlock(8+minX, 20, 8, SurfaceBlock{Name: "minecraft:air"})
+	chunk.SetBlock(8+minX, 21, 8, SurfaceBlock{Name: "minecraft:air"})
+	// Create an unsupported boundary wall position on the maxX wall:
+	// stone at (8+maxX, 22, 8) with air below at (8+maxX, 21, 8).
+	chunk.SetBlock(8+maxX, 21, 8, SurfaceBlock{Name: "minecraft:air"})
+	chunk.SetBlock(8+maxX, 22, 8, SurfaceBlock{Name: "minecraft:stone"})
+	// Place a non-solid water block on the maxZ wall with solid stone beneath it;
+	// vanilla state.isSolid() skips non-solid boundary blocks instead of turning them into cobblestone.
+	chunk.SetBlock(8, 22, 8+maxZ, SurfaceBlock{Name: "minecraft:water"})
+
+	world := router.newFeatureWorld(chunk)
+	router.placeMonsterRoomInWorld(chunk, world, newLegacyRandom(1), 8, 20, 8)
+
+	if got := chunk.BlockAt(8+maxX, 22, 8).Name; got != "minecraft:cave_air" {
+		t.Fatalf("expected unsupported boundary wall block to become minecraft:cave_air, got %q", got)
+	}
+	if got := chunk.BlockAt(8, 22, 8+maxZ).Name; got != "minecraft:water" {
+		t.Fatalf("expected non-solid boundary block to remain minecraft:water, got %q", got)
+	}
+
+	// Verify every generated dungeon chest faces away from its single adjacent solid wall.
+	chests := 0
+	for x := 8 + minX; x <= 8+maxX; x++ {
+		for z := 8 + minZ; z <= 8+maxZ; z++ {
+			blk := chunk.BlockAt(x, 20, z)
+			if blk.Name != "minecraft:chest" {
+				continue
+			}
+			chests++
+			facing := blk.Properties["facing"]
+			if facing == "" {
+				t.Fatalf("chest at (%d,20,%d) missing facing property", x, z)
+			}
+			expected := ""
+			solidCount := 0
+			for _, d := range [][4]any{
+				{1, 0, 0, "west"},
+				{-1, 0, 0, "east"},
+				{0, 0, 1, "north"},
+				{0, 0, -1, "south"},
+			} {
+				if isSolidBlock(chunk.BlockAt(x+d[0].(int), 20+d[1].(int), z+d[2].(int))) {
+					solidCount++
+					expected = d[3].(string)
+				}
+			}
+			if solidCount == 1 && facing != expected {
+				t.Fatalf("chest at (%d,20,%d) facing=%q, want %q", x, z, facing, expected)
+			}
+		}
+	}
+	if chests == 0 {
+		t.Fatalf("expected at least one dungeon chest to be placed")
+	}
+}
+
+func TestGeodeWaterSourceRejectsLava(t *testing.T) {
+	if !geodeWaterSource(SurfaceBlock{Name: "minecraft:water"}) {
+		t.Fatalf("default minecraft:water should be treated as water source")
+	}
+	if !geodeWaterSource(SurfaceBlock{Name: "minecraft:water", Properties: map[string]string{"level": "0"}}) {
+		t.Fatalf("level=0 minecraft:water should be treated as water source")
+	}
+	if geodeWaterSource(SurfaceBlock{Name: "minecraft:water", Properties: map[string]string{"level": "1"}}) {
+		t.Fatalf("flowing water (level=1) should not be treated as water source")
+	}
+	if geodeWaterSource(SurfaceBlock{Name: "minecraft:lava"}) {
+		t.Fatalf("minecraft:lava should not be treated as water source")
+	}
+	if geodeWaterSource(SurfaceBlock{Name: "minecraft:lava", Properties: map[string]string{"level": "0"}}) {
+		t.Fatalf("level=0 minecraft:lava should not be treated as water source")
+	}
+	if geodeCanClusterGrow(SurfaceBlock{Name: "minecraft:lava"}) {
+		t.Fatalf("amethyst clusters must not grow into lava")
+	}
+	if !geodeCanClusterGrow(SurfaceBlock{Name: "minecraft:air"}) || !geodeCanClusterGrow(SurfaceBlock{Name: "minecraft:water"}) {
+		t.Fatalf("amethyst clusters should grow into air and source water")
+	}
+}

@@ -39,8 +39,8 @@ import (
 //     输入非 0 时只接收频率等于输入的振动，输入为 0 时接收全部频率；
 //   - 传感器给比较器的频率只保留到它回到 inactive 为止（此时运行时表项被丢弃，
 //     比较器读回 0）；原版把频率存在方块实体里是否长期保留未对拍；
-//   - 传感器/尖啸者的方块状态（sculk_sensor_phase、shrieking）不写回世界，
-//     相位与尖啸计时保存在服务器运行时表中，客户端看不到相位动画；
+//   - 传感器/尖啸者的方块状态（sculk_sensor_phase、shrieking）已通过
+//     setSculkSensorPhase / setSculkShriekerShrieking 写回世界并广播方块更新；
 //   - 遮挡判定沿振动路径按固定步长采样 #occludes_vibration_signals 方块，
 //     没有按原版 VibrationSystem 的精确射线规则；
 //   - 尖啸警告等级按服务器单份计数（原版按玩家/警告管理器分别计数）；
