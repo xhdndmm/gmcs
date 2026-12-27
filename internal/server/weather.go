@@ -36,9 +36,9 @@ import (
 //  4. raining 发生翻转时广播 2（停止）或 1（开始），并补发一次 7、8。
 //
 // 已知差异（无客户端对测，记录于 docs/TODO.md）：
-//   - 天气状态只在内存中，重载服务器后从“晴朗”重新开始（原版写入 level.dat）；
-//   - 群系降水类型（雪/无降水）与温度未建模：主世界所有群系按降雨处理；
-//   - 闪电已接入，炼药锅积水和雪层堆积仍未完整。
+//   - 天气状态已持久化到 level.json 并镜像到原版 level.dat；
+//   - 群系降水类型（雪/无降水）与温度按群系基温建模，极端边界仍待与原版客户端视觉对拍；
+//   - 闪电、雨水/雪水/粉雪炼药锅与积雪覆盖/融化已接入，客户端视觉效果仍待实机验证。
 const (
 	// gameEventStartRaining/gameEventStopRaining 对应 ClientboundGameEventPacket.Type 1/2。
 	gameEventStartRaining = 1

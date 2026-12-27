@@ -198,6 +198,9 @@ type Server struct {
 
 	// tickInterval 是实体 Tick 间隔；<= 0 时禁用后台 Tick（测试手动驱动）。
 	tickInterval time.Duration
+	// playTimeout 是 Play 阶段单次读超时；生产默认 30 秒，测试可放宽以覆盖
+	// race 模式下耗时较长的维度首次区块生成。
+	playTimeout time.Duration
 	// /tick 运行时控制：冻结、待执行步数、覆盖的 tick 间隔（纳秒）。
 	tickFrozen    atomic.Bool
 	tickSteps     atomic.Int32
@@ -929,6 +932,7 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 		entityTrack:            make(map[*session]*sessionTracker),
 		hoppers:                make(map[containerKey]*hopperState),
 		tickInterval:           defaultTickInterval,
+		playTimeout:            playTimeout,
 		chunkUnloadInterval:    defaultChunkUnloadInterval,
 		chunkUnloadGrace:       defaultChunkUnloadGrace,
 		dimensionIdleGrace:     defaultDimensionIdleGrace,

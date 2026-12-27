@@ -331,7 +331,11 @@ func (s *session) playReadLoop() {
 	for {
 		// 应用 Tick 线程排队的挖掘副作用（延迟破坏补发、耐久损耗）。
 		s.applyDeferredMiningEffects()
-		packet, err := s.readPacket(playTimeout)
+		timeout := s.server.playTimeout
+		if timeout <= 0 {
+			timeout = playTimeout
+		}
+		packet, err := s.readPacket(timeout)
 		if err != nil {
 			return
 		}
@@ -1411,27 +1415,55 @@ func (s *session) handleSelectBundleItemPacket(windowSlot, index int32) {
 //   - 无容器窗口（窗口 0）：按原版 InventoryMenu 布局映射；
 //   - 普通容器窗口：容器自身槽位没有物品栏槽位，返回 false；
 //     玩家背包/快捷栏槽位按 containerPlayerInvSlot 映射；
-//   - 铁砧/工作台等专用窗口：暂不支持（返回 false），不猜测布局。
+//   - 铁砧/工作台/末影箱/锻造台/切石机/砂轮机/附魔台/织布机/制图台等专用窗口：
+//     按各自菜单的玩家背包起始偏移映射到物品栏槽位（讲台无玩家背包槽，返回 false）。
 func (s *session) bundleSelectionInventorySlot(windowSlot int32) (int, bool) {
 	if windowSlot < 0 {
 		return 0, false
 	}
+	slot := int(windowSlot)
 	if container := s.connContainer(); container != nil {
-		offset := int(windowSlot) - len(container.slots)
+		offset := slot - len(container.slots)
 		if offset < 0 || offset >= 36 {
 			return 0, false
 		}
 		return containerPlayerInvSlot(offset), true
 	}
 	// windowID 在关闭窗口后不会归零（只在新开窗口时递增），因此不能用
-	// windowID 判断“当前是否窗口 0”；改为检查所有专用窗口状态。
-	if s.getOpenCraft() != nil || s.getStonecutter() != nil || s.getSmithing() != nil ||
-		s.getAnvil() != nil || s.getGrindstone() != nil || s.getEnchanting() != nil ||
-		s.getLoom() != nil || s.getCartography() != nil || s.getLectern() != nil ||
-		s.getOpenEnder() {
+	// windowID 判断“当前是否窗口 0”；改为按打开的专用窗口类型映射。
+	switch {
+	case s.getOpenCraft() != nil:
+		return craftSlotBacking{player: s, state: s.getOpenCraft()}.invSlot(slot)
+	case s.getOpenEnder():
+		return enderSlotBacking{player: s}.invSlot(slot)
+	case s.getStonecutter() != nil:
+		return specializedMenuPlayerInvSlot(slot, 2)
+	case s.getSmithing() != nil:
+		return specializedMenuPlayerInvSlot(slot, 4)
+	case s.getAnvil() != nil:
+		return specializedMenuPlayerInvSlot(slot, 3)
+	case s.getGrindstone() != nil:
+		return specializedMenuPlayerInvSlot(slot, 3)
+	case s.getEnchanting() != nil:
+		return specializedMenuPlayerInvSlot(slot, 2)
+	case s.getLoom() != nil:
+		return specializedMenuPlayerInvSlot(slot, loomResultSlot+1)
+	case s.getCartography() != nil:
+		return specializedMenuPlayerInvSlot(slot, cartographyResultSlot+1)
+	case s.getLectern() != nil:
+		// 讲台菜单只有 1 个书槽，不含玩家物品栏。
 		return 0, false
 	}
-	return playerInvForMenuSlot(int(windowSlot))
+	return playerInvForMenuSlot(slot)
+}
+
+// specializedMenuPlayerInvSlot 把带 36 格玩家物品栏的专用菜单槽位映射到玩家槽位。
+func specializedMenuPlayerInvSlot(windowSlot, playerStart int) (int, bool) {
+	offset := windowSlot - playerStart
+	if offset < 0 || offset >= 36 {
+		return 0, false
+	}
+	return containerPlayerInvSlot(offset), true
 }
 
 // skinParts 返回客户端上报的皮肤层显示掩码（线程安全）。

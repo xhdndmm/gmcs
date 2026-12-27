@@ -222,6 +222,19 @@ func (s *Server) applyVanillaLevelDat(data mcnbt.Compound) error {
 		}
 		s.borderMu.Unlock()
 	}
+	if dragonFight, ok := nbtCompound(data["DragonFight"]); ok {
+		s.dragonFightMu.Lock()
+		if killed, ok := nbtBool(dragonFight["DragonKilled"]); ok {
+			s.dragonKilled = killed
+		}
+		if prevKilled, ok := nbtBool(dragonFight["PreviouslyKilled"]); ok {
+			s.dragonPreviouslyKilled = prevKilled
+		}
+		if gateways, ok := nbtIntSlice(dragonFight["Gateways"]); ok {
+			s.dragonGateways = gateways
+		}
+		s.dragonFightMu.Unlock()
+	}
 	return nil
 }
 
