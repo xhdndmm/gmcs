@@ -311,8 +311,6 @@ func TestIdleDimensionReleasedAfterGrace(t *testing.T) {
 	cfg.WorldDir = t.TempDir()
 	cfg.SpawnMonsters = false
 	instance, _ := joinServer(t, cfg, "DimensionHopper")
-	// 宽限设为 0：单次扫描即视为“空闲超时”，行为等价且测试无需等待。
-	instance.dimensionIdleGrace = 0
 
 	nether := instance.worldFor(world.DimensionNether)
 	if nether == nil {
@@ -326,6 +324,9 @@ func TestIdleDimensionReleasedAfterGrace(t *testing.T) {
 	if got := nether.ChunkCount(); got != 3 {
 		t.Fatalf("下界 ChunkCount() = %d, want 3", got)
 	}
+	// 三个区块都加载完成后再把宽限设为 0，避免服务器 tick 线程在 race
+	// 慢速生成期间抢先执行空闲释放，干扰 ChunkCount 断言。
+	instance.dimensionIdleGrace = 0
 	overworldCount := instance.testWorld().ChunkCount()
 	if overworldCount == 0 {
 		t.Fatal("主世界应已加载玩家附近区块")
