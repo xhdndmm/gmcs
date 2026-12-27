@@ -395,6 +395,15 @@ func (r *Router) GenerateChunk(chunkX, chunkZ int) (*GeneratedChunk, error) {
 }
 
 func (r *Router) generateBaseChunk(chunkX, chunkZ int) (*GeneratedChunk, *BiomeSource, error) {
+	if r.structuresEnabled && r.beardEnabled {
+		biomes, err := r.Biomes()
+		if err != nil {
+			return nil, nil, err
+		}
+		if beard := r.beardifierForCoords(chunkX, chunkZ, biomes); beard != nil {
+			return r.generateBaseChunkWithBeard(chunkX, chunkZ, beard)
+		}
+	}
 	return r.generateBaseChunkWithBeard(chunkX, chunkZ, nil)
 }
 
@@ -543,8 +552,8 @@ func (r *Router) generateChunkInternal(chunkX, chunkZ int, withStructures bool) 
 			}
 		}
 	}
-	beardApplied := false
-	if withStructures && r.beardEnabled {
+	beardApplied := chunk.bearded
+	if withStructures && r.beardEnabled && !beardApplied {
 		if beard := r.BeardifierForChunk(chunk, biomes); beard != nil {
 			if prepared {
 				// 邻域地物缓存复用会使区块跳过 Beardifier；结构对密度阶段

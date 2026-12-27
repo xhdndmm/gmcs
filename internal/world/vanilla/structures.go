@@ -1573,7 +1573,7 @@ func (r *structureRuntime) startHeight(router *Router, def structureDefinition, 
 			// 只缓存 16×16 的高度图，而不是整块 GeneratedChunk。
 			// 一个完整区块约 3 MB（字符串方块状态），16 块就是 ~48 MB/会话；
 			// 高度图每块只有 2 KB，能避免结构生成把常驻内存推高。
-			chunk, _, err := router.generateBaseChunk(key.x, key.z)
+			chunk, _, err := router.generateBaseChunkWithBeard(key.x, key.z, nil)
 			if err != nil {
 				return 64
 			}
@@ -1594,7 +1594,7 @@ func (r *structureRuntime) startHeight(router *Router, def structureDefinition, 
 			chunk := generatedChunk
 			if chunk == nil {
 				var err error
-				chunk, _, err = router.generateBaseChunk(key.x, key.z)
+				chunk, _, err = router.generateBaseChunkWithBeard(key.x, key.z, nil)
 				if err != nil {
 					return 64
 				}

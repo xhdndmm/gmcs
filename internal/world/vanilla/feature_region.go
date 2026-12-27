@@ -614,7 +614,7 @@ func (r *Router) applyRegionFeaturesOrdered(chunk *GeneratedChunk, biomes *Biome
 		result *featureResult
 	}
 	var beardedBase *GeneratedChunk
-	if chunk.bearded {
+	if chunk.bearded && !chunk.featuresApplied {
 		beardedBase = chunk.cloneTerrain()
 	}
 	r.prefetchBaseNeighborhood(chunk)
@@ -677,7 +677,7 @@ func (r *Router) applyRegionFeaturesOrdered(chunk *GeneratedChunk, biomes *Biome
 			chunk.entities = nil
 			chunk.featuresApplied = false
 			chunk.bearded = true
-		} else if baseSnap := r.baseChunkCache.getPlainCompact(chunkCoord{x: chunk.ChunkX, z: chunk.ChunkZ}); baseSnap != nil {
+		} else if baseSnap := r.baseChunkCache.getCompact(chunkCoord{x: chunk.ChunkX, z: chunk.ChunkZ}); baseSnap != nil {
 			baseSnap.restoreBaseInto(chunk)
 		}
 	}

@@ -8,7 +8,14 @@ package vanilla
 // Beardifier。它只展开 structure start（带缓存），不放置任何方块；
 // 调用方随后可用 generateBaseChunkWithBeard 重新生成基础地形。
 func (r *Router) BeardifierForChunk(chunk *GeneratedChunk, biomes *BiomeSource) *Beardifier {
-	if !r.structuresEnabled || chunk == nil {
+	if chunk == nil {
+		return nil
+	}
+	return r.beardifierForCoords(chunk.ChunkX, chunk.ChunkZ, biomes)
+}
+
+func (r *Router) beardifierForCoords(chunkX, chunkZ int, biomes *BiomeSource) *Beardifier {
+	if !r.structuresEnabled {
 		return nil
 	}
 	runtime, err := loadStructureRuntime()
@@ -25,10 +32,10 @@ func (r *Router) BeardifierForChunk(chunk *GeneratedChunk, biomes *BiomeSource) 
 			!beardTerrainAdaptation(start.pieces[0].terrainAdaptation) {
 			return
 		}
-		minChunkX := chunk.ChunkX*16 - beardKernelRadius
-		maxChunkX := chunk.ChunkX*16 + 15 + beardKernelRadius
-		minChunkZ := chunk.ChunkZ*16 - beardKernelRadius
-		maxChunkZ := chunk.ChunkZ*16 + 15 + beardKernelRadius
+		minChunkX := chunkX*16 - beardKernelRadius
+		maxChunkX := chunkX*16 + 15 + beardKernelRadius
+		minChunkZ := chunkZ*16 - beardKernelRadius
+		maxChunkZ := chunkZ*16 + 15 + beardKernelRadius
 		for _, junction := range start.junctions {
 			if junction.owner.MaxX < minChunkX || junction.owner.MinX > maxChunkX ||
 				junction.owner.MaxZ < minChunkZ || junction.owner.MinZ > maxChunkZ {
@@ -83,7 +90,7 @@ func (r *Router) BeardifierForChunk(chunk *GeneratedChunk, biomes *BiomeSource) 
 		}
 		if set.PlacementType == "minecraft:concentric_rings" {
 			const radius = 24
-			for _, origin := range runtime.ringOriginsNear(r.seed, setIndex, set, biomes, chunk.ChunkX, chunk.ChunkZ, radius) {
+			for _, origin := range runtime.ringOriginsNear(r.seed, setIndex, set, biomes, chunkX, chunkZ, radius) {
 				addStart(runtime.cachedStart(r.seed, setIndex, origin[0], origin[1], biomes, r))
 			}
 			continue
@@ -92,18 +99,18 @@ func (r *Router) BeardifierForChunk(chunk *GeneratedChunk, biomes *BiomeSource) 
 			continue
 		}
 		const radius = 8
-		startCellX := floorDiv(chunk.ChunkX-radius, set.Spacing)
-		endCellX := floorDiv(chunk.ChunkX+radius, set.Spacing)
-		startCellZ := floorDiv(chunk.ChunkZ-radius, set.Spacing)
-		endCellZ := floorDiv(chunk.ChunkZ+radius, set.Spacing)
+		startCellX := floorDiv(chunkX-radius, set.Spacing)
+		endCellX := floorDiv(chunkX+radius, set.Spacing)
+		startCellZ := floorDiv(chunkZ-radius, set.Spacing)
+		endCellZ := floorDiv(chunkZ+radius, set.Spacing)
 		for cellX := startCellX; cellX <= endCellX; cellX++ {
 			for cellZ := startCellZ; cellZ <= endCellZ; cellZ++ {
 				originX, originZ := randomSpreadOrigin(r.seed, set, cellX, cellZ)
 				if !structureFrequencyAllows(r.seed, set, originX, originZ) {
 					continue
 				}
-				if originX < chunk.ChunkX-radius || originX > chunk.ChunkX+radius ||
-					originZ < chunk.ChunkZ-radius || originZ > chunk.ChunkZ+radius {
+				if originX < chunkX-radius || originX > chunkX+radius ||
+					originZ < chunkZ-radius || originZ > chunkZ+radius {
 					continue
 				}
 				addStart(runtime.cachedStart(r.seed, setIndex, originX, originZ, biomes, r))
