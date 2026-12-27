@@ -1291,6 +1291,13 @@ var clientboundPackets = []clientboundPacketAudit{
 		verifiedBy: []string{"TestEncodeWorldEvent"},
 		oracle:     true,
 	},
+	{
+		name: "minecraft:tag_query", id: 0x79, stage: packetStagePlay, encode: "EncodeTagQueryResponse",
+		sample: func() []byte {
+			return EncodeTagQueryResponse(1, []byte{0x00})
+		},
+		verifiedBy: []string{"TestEncodeAndParseTagQueryResponse"},
+	},
 }
 
 // protocolFiles 只返回包内非测试的 .go 文件内容（测试运行目录即包目录）。

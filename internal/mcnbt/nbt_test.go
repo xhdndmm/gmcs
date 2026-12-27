@@ -95,3 +95,45 @@ func TestNBTDecodeRejectsMalformed(t *testing.T) {
 		t.Fatal("期望 gzip 炸弹被拒绝")
 	}
 }
+
+func TestNBTNetworkRoundTripAndNull(t *testing.T) {
+	// nil 编码为单个 TagEnd（0x00），解码回 nil。
+	nullBytes, err := EncodeNetwork(nil)
+	if err != nil {
+		t.Fatalf("EncodeNetwork(nil): %v", err)
+	}
+	if len(nullBytes) != 1 || nullBytes[0] != TagEnd {
+		t.Fatalf("nil 网络 NBT 期望 [0x00]，得到 %x", nullBytes)
+	}
+	decodedNull, err := DecodeNetwork(nullBytes)
+	if err != nil || decodedNull != nil {
+		t.Fatalf("DecodeNetwork(null) = (%v, %v)，期望 (nil, nil)", decodedNull, err)
+	}
+
+	root := Compound{
+		"id":     "minecraft:chest",
+		"x":      int32(10),
+		"y":      int32(64),
+		"z":      int32(-5),
+		"Health": float32(20.0),
+		"Tags":   []any{"alpha", "beta"},
+		"nested": Compound{"flag": int8(1)},
+	}
+	raw, err := EncodeNetwork(root)
+	if err != nil {
+		t.Fatalf("EncodeNetwork: %v", err)
+	}
+	if len(raw) < 2 || raw[0] != TagCompound {
+		t.Fatalf("网络 NBT 根标签错误：%x", raw)
+	}
+	got, err := DecodeNetwork(raw)
+	if err != nil {
+		t.Fatalf("DecodeNetwork: %v", err)
+	}
+	if got["id"] != "minecraft:chest" || got["x"] != int32(10) || got["Health"] != float32(20.0) {
+		t.Fatalf("网络 NBT 往返不匹配：%v", got)
+	}
+	if _, err := DecodeNetwork(append(raw, 0x00)); err == nil {
+		t.Fatal("带尾部字节的网络 NBT 应当被拒绝")
+	}
+}

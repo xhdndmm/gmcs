@@ -553,9 +553,11 @@ type lightUpdater struct {
 	w       *World
 	current ChunkPos
 	chunk   *Chunk
-	// removeStack 是待清除的旧光照单元（LIFO）；queue 是待传播的
-	// 新光照单元（FIFO，queueHead 为下一个未处理位置）。
-	removeStack []lightCellWorld
+	// removeQueue 是待清除的旧光照单元（FIFO，保证按 BFS 层级由高到低清空，
+	// 避免 LIFO 先弹出低亮度单元误把同层未清空的高亮度邻居当边界重播种）；
+	// queue 是待传播的新光照单元（FIFO，queueHead 为下一个未处理位置）。
+	removeQueue []lightCellWorld
+	removeHead  int
 	queue       []lightCellWorld
 	queueHead   int
 	touched     map[*Chunk]struct{}
@@ -614,7 +616,7 @@ func (w *World) prepareLightUpdate(x, y, z int, oldState, newState uint16) *ligh
 		if oldLevel > 0 {
 			// 移除 BFS 延后到 step 中执行，避免单次方块变化在 Tick 内
 			// 同步扫完整片受影响的区域。
-			updater.removeStack = append(updater.removeStack,
+			updater.removeQueue = append(updater.removeQueue,
 				lightCellWorld{x: x, y: y, z: z, level: oldLevel, sky: sky})
 		}
 		if !sky {
@@ -813,7 +815,7 @@ func (u *lightUpdater) removeCell(cell lightCellWorld) {
 			remove = true
 		}
 		if remove {
-			u.removeStack = append(u.removeStack, lightCellWorld{x: nx, y: ny, z: nz, level: neighbor, sky: sky})
+			u.removeQueue = append(u.removeQueue, lightCellWorld{x: nx, y: ny, z: nz, level: neighbor, sky: sky})
 		} else {
 			u.seed(nx, ny, nz, neighbor, sky)
 		}
@@ -843,9 +845,9 @@ func (u *lightUpdater) propagateCell(cell lightCellWorld) {
 	}
 }
 
-// done 报告移除栈与传播队列是否都已清空。
+// done 报告移除队列与传播队列是否都已清空。
 func (u *lightUpdater) done() bool {
-	return len(u.removeStack) == 0 && u.queueHead >= len(u.queue)
+	return u.removeHead >= len(u.removeQueue) && u.queueHead >= len(u.queue)
 }
 
 // stepBudget 在预算内推进 BFS，最多处理 budget 个单元，返回实际消耗量。
@@ -853,13 +855,20 @@ func (u *lightUpdater) done() bool {
 func (u *lightUpdater) stepBudget(budget int) int {
 	used := 0
 	for used < budget {
-		if len(u.removeStack) > 0 {
-			last := len(u.removeStack) - 1
-			cell := u.removeStack[last]
-			u.removeStack = u.removeStack[:last]
+		if u.removeHead < len(u.removeQueue) {
+			cell := u.removeQueue[u.removeHead]
+			u.removeHead++
+			if u.removeHead >= 64 && u.removeHead*2 >= len(u.removeQueue) {
+				u.removeQueue = append(u.removeQueue[:0], u.removeQueue[u.removeHead:]...)
+				u.removeHead = 0
+			}
 			u.removeCell(cell)
 			used++
 			continue
+		}
+		if len(u.removeQueue) > 0 {
+			u.removeQueue = u.removeQueue[:0]
+			u.removeHead = 0
 		}
 		if u.queueHead >= len(u.queue) {
 			u.queue = u.queue[:0]
@@ -876,7 +885,8 @@ func (u *lightUpdater) stepBudget(budget int) int {
 		used++
 	}
 	if u.done() {
-		u.removeStack = nil
+		u.removeQueue = nil
+		u.removeHead = 0
 		u.queue = nil
 		u.queueHead = 0
 	}

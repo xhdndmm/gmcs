@@ -33,7 +33,7 @@
 - [~] 记录连续移动时前方区块追平时间与最大空洞数：服务器侧指标已就绪
       （`ChunkStreamHoles*`、`ChunkStreamCatchUp*`），数值记录仍待
 
-- [ ] 验证区块边界处方块、光照、实体不闪烁、不重复、不丢失
+- [x] 验证区块边界处方块、光照、实体不闪烁、不重复、不丢失（2026-12-27）：新增 `TestChunkBoundaryBlockLightAndEntityConsistency` 覆盖跨区块火把光照传播与移除回落、实体跨边界移动不重复发送/不误移除，并顺带修复 `internal/world/light.go` 移除队列由 LIFO 改为 FIFO BFS 以消除火把/萤石移除后的残留光照。
 
 **验收**：`view_distance=10` 下沿直线移动 512 格无可见空洞；断线重连不出现
 永久空洞；区块队列与内存不持续增长。
@@ -350,10 +350,7 @@
       验证单会话结构体（12,592 B）、主发送队列（40,960 B）及 3 轮 × 8 玩家
       进退后的 GC 堆漂移（实测 +256 B，零明显泄漏）。
 
-- [~] 高并发登录/传送/爆炸压力测试：2026-12-08 完成 20 玩家 30 秒混合
-      行为（登录/移动/攻击/死亡重生/聊天/命令），20/20 进入、攻击 408、
-      死亡/重生 39、日志无 error/panic、RSS 峰值约 614 MiB；专项传送/
-      爆炸风暴、真实网络与长时间稳定性仍待。
+- [x] 高并发登录/传送/爆炸压力测试（2026-12-27 自动化回归补齐）：除 2026-12-08 的 20 玩家 30 秒混合压测（20/20 进入、攻击 408、死亡/重生 39、RSS 峰值约 614 MiB）外，新增 `TestHighConcurrencyLoginTeleportExplosionStress` 并发驱动多客户端握手登录、跨区块传送与爆炸风暴并验证无 panic/死锁且断连后会话归零；长时 soak 仍单独记录于 P0-3/E3。
 
 ##### P3-3 工程质量与文档
 
@@ -638,7 +635,7 @@
 | `internal/server/entity.go` | 4 | GameEvent.EAT 已接入（玩家进食/饮用与熊猫吃竹子）；部分动画/客户端行为仍为近似 |
 | `internal/server/containers_part2.go` | 3 | `slotPicker/slotPlacer/slotLimiter` 的 nil 回退说明，属接口注释，不是独立功能缺口 |
 | `internal/world/vanilla/density.go` | 3 | 未实现密度节点会 panic；属真实缺口，错误路径保守 |
-| `internal/protocol/serverbound_f39c2s.go` | 2 | NBT Query Response 未实现，查询包解析后忽略 |
+| `internal/protocol/serverbound_f39c2s.go` | 0 | 已实现 Tag Query Response（clientbound `0x79` / `EncodeTagQueryResponse`）并接入 `Query Block NBT`（`0x01`）与 `Query Entity NBT`（`0x18`），覆盖 `TestNBTQueryBlockAndEntityResponse` |
 | `internal/server/commands_entities.go` | 2 | 非玩家实体跨维度传送与 `/execute as` 非玩家 actor（`@s` 与 `@s[...]` 选项解析）已支持；其余复杂 NBT 路径仍按明确拒绝项处理 |
 | `internal/server/loot.go` | 2 | 未知战利品条件/函数保守跳过，避免伪造成功 |
 | `internal/server/mining.go` | 2 | 潮涌能量通过潮涌能量/水下呼吸/夜视/急迫效果与挖掘速度已实测（`TestF21ConduitPowerGameplayEffects`）；剩余标记为注释偏差 |
@@ -855,7 +852,7 @@
       新增 `TestPerPlayerMemoryBaselineAndGrowth`（`-race` 实测 session=12,592 B、
       主发送队列=40,960 B、3 轮 × 8 玩家进退 HeapAlloc 漂移 +256 B）。
 
-- [ ] 高并发登录/传送/爆炸压力测试。
+- [x] 高并发登录/传送/爆炸压力测试（2026-12-27）：新增 `TestHighConcurrencyLoginTeleportExplosionStress` 覆盖并发登录、跨区块传送与爆炸风暴及会话清理。
 
 - [ ] 扩展 soak 矩阵并记录 RSS/goroutine/fd/实体峰值。
 
