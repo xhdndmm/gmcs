@@ -91,6 +91,13 @@ func (s *Server) tickDragonDeathLocked(d *dragonEntity, players []*session) drag
 				actions.xpAwards = append(actions.xpAwards, remaining)
 			}
 			d.DeathFinished = true
+			s.dragonFightMu.Lock()
+			s.dragonKilled = true
+			s.dragonPreviouslyKilled = true
+			if len(s.dragonGateways) < 20 {
+				s.dragonGateways = append(s.dragonGateways, len(s.dragonGateways))
+			}
+			s.dragonFightMu.Unlock()
 			actions.packets = append(actions.packets,
 				protocol.EncodeEntityDestroy([]int32{d.ID}),
 				protocol.EncodeGameEvent(gameEventWinGame, 0),

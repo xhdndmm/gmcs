@@ -6,6 +6,7 @@ package server
 
 import (
 	"log/slog"
+	"sync"
 
 	"gmcs/internal/item"
 	"gmcs/internal/registry"
@@ -177,16 +178,55 @@ func (s *Server) acquireChestTarget(dim world.Dimension, pos [3]int, def *contai
 			primary, secondary = pos, [3]int{}
 		}
 	}
+	totalSlots := def.Slots
+	if hasPartner {
+		totalSlots = def.Slots * 2
+	}
+	if totalSlots <= len(pooledChestTarget{}.slots) {
+		pooled := chestTargetPool.Get().(*pooledChestTarget)
+		n, _, err := w.ReadBlockEntityItems(primary[0], primary[1], primary[2], pooled.rawItems[:def.Slots])
+		if err != nil {
+			clear(pooled.rawItems[:def.Slots])
+			chestTargetPool.Put(pooled)
+			if !locked {
+				s.containerTransferMu.Unlock()
+			}
+			return nil
+		}
+		slots := pooled.slots[:totalSlots]
+		clear(slots)
+		for i := 0; i < n; i++ {
+			if !pooled.rawItems[i].IsEmpty() {
+				slots[i] = stackFromContainer(pooled.rawItems[i])
+			}
+		}
+		if hasPartner {
+			if n2, _, err := w.ReadBlockEntityItems(secondary[0], secondary[1], secondary[2], pooled.rawItems[def.Slots:totalSlots]); err == nil {
+				for i := 0; i < n2; i++ {
+					if !pooled.rawItems[def.Slots+i].IsEmpty() {
+						slots[def.Slots+i] = stackFromContainer(pooled.rawItems[def.Slots+i])
+					}
+				}
+			}
+		}
+		pooled.commit = chestEntityTransferCommit{
+			server: s, dim: dim, pos: primary, pos2: secondary, doubleChest: hasPartner, def: def, locked: locked, pooled: pooled,
+		}
+		pooled.target = transferTarget{
+			kind:         transferChest,
+			items:        slots,
+			isShulkerBox: def.IsShulkerBox,
+			inner:        &pooled.commit,
+		}
+		return &pooled.target
+	}
 	if _, err := w.BlockEntityAt(primary[0], primary[1], primary[2]); err != nil {
 		if !locked {
 			s.containerTransferMu.Unlock()
 		}
 		return nil
 	}
-	slots := make([]item.Stack, def.Slots)
-	if hasPartner {
-		slots = make([]item.Stack, def.Slots*2)
-	}
+	slots := make([]item.Stack, totalSlots)
 	s.f33ContLoadContainerItems(w, primary, slots[:def.Slots])
 	if hasPartner {
 		s.f33ContLoadContainerItems(w, secondary, slots[def.Slots:])
@@ -413,6 +453,17 @@ func (c *chestTransferCommit) close() {
 }
 
 // chestEntityTransferCommit 提交对“未打开”的箱子类容器事务（读写方块实体）。
+type pooledChestTarget struct {
+	target   transferTarget
+	commit   chestEntityTransferCommit
+	slots    [54]item.Stack
+	rawItems [54]world.ContainerItem
+}
+
+var chestTargetPool = sync.Pool{
+	New: func() any { return new(pooledChestTarget) },
+}
+
 type chestEntityTransferCommit struct {
 	server *Server
 	dim    world.Dimension
@@ -423,6 +474,7 @@ type chestEntityTransferCommit struct {
 	def         *containerDef
 	// locked 为 true 时 containerTransferMu 由外层持有，close 不解锁。
 	locked bool
+	pooled *pooledChestTarget
 }
 
 func (c *chestEntityTransferCommit) apply(target *transferTarget) {
@@ -430,31 +482,40 @@ func (c *chestEntityTransferCommit) apply(target *transferTarget) {
 	if w == nil {
 		return
 	}
+	var rawBuf []world.ContainerItem
+	if c.pooled != nil {
+		rawBuf = c.pooled.rawItems[:]
+	}
 	if c.doubleChest {
 		half := c.def.Slots
 		for part, at := range [2][3]int{c.pos, c.pos2} {
-			entity := world.BlockEntity{
-				TypeID: c.def.BlockEntityTypeID,
-				Items:  make([]world.ContainerItem, half),
+			var items []world.ContainerItem
+			if half <= len(rawBuf) {
+				items = rawBuf[:half]
+				clear(items)
+			} else {
+				items = make([]world.ContainerItem, half)
 			}
 			start := part * half
 			for i := 0; i < half && start+i < len(target.items); i++ {
-				entity.Items[i] = containerItemFromStack(target.items[start+i])
+				items[i] = containerItemFromStack(target.items[start+i])
 			}
-			if err := w.SetBlockEntity(at[0], at[1], at[2], entity); err != nil {
+			if err := w.SetBlockEntityItems(at[0], at[1], at[2], c.def.BlockEntityTypeID, items, 0, false); err != nil {
 				slog.Error("写回双箱内容失败", "x", at[0], "y", at[1], "z", at[2], "error", err)
 			}
 		}
 		return
 	}
-	entity := world.BlockEntity{
-		TypeID: c.def.BlockEntityTypeID,
-		Items:  make([]world.ContainerItem, len(target.items)),
+	var items []world.ContainerItem
+	if len(target.items) <= len(rawBuf) {
+		items = rawBuf[:len(target.items)]
+	} else {
+		items = make([]world.ContainerItem, len(target.items))
 	}
 	for i, stack := range target.items {
-		entity.Items[i] = containerItemFromStack(stack)
+		items[i] = containerItemFromStack(stack)
 	}
-	if err := w.SetBlockEntity(c.pos[0], c.pos[1], c.pos[2], entity); err != nil {
+	if err := w.SetBlockEntityItems(c.pos[0], c.pos[1], c.pos[2], c.def.BlockEntityTypeID, items, 0, false); err != nil {
 		slog.Error("写回容器内容失败", "x", c.pos[0], "y", c.pos[1], "z", c.pos[2], "error", err)
 	}
 }
@@ -464,6 +525,13 @@ func (c *chestEntityTransferCommit) setHopperCooldown(int64) {}
 func (c *chestEntityTransferCommit) close() {
 	if !c.locked {
 		c.server.containerTransferMu.Unlock()
+	}
+	if p := c.pooled; p != nil {
+		clear(p.target.items)
+		clear(p.rawItems[:len(p.target.items)])
+		p.target = transferTarget{}
+		p.commit = chestEntityTransferCommit{}
+		chestTargetPool.Put(p)
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
+	"gmcs/internal/world"
 )
 
 // Phase 4.2.1 / D4 原版对拍：Ravager Brain/Activity。
@@ -139,6 +140,7 @@ func ravagerFightTick(ctx *aiContext) {
 	if ravagerStateTick(ctx) {
 		return
 	}
+	ravagerBreakLeaves(ctx)
 	if ravagerChargeTick(ctx) {
 		return
 	}
@@ -149,7 +151,48 @@ func ravagerIdleTick(ctx *aiContext) {
 	if ravagerStateTick(ctx) {
 		return
 	}
+	ravagerBreakLeaves(ctx)
 	brainWanderTick(ctx)
+}
+
+// ravagerBreakLeaves 对应原版 Ravager.aiStep：mobGriefing 开启时，破坏
+// 劫掠兽碰撞盒水平外扩 0.2 格范围内的 #minecraft:leaves 方块并广播破坏事件。
+func ravagerBreakLeaves(ctx *aiContext) {
+	if ctx == nil || ctx.w == nil || ctx.m == nil || ctx.m.Dead || !ctx.s.rules.mobGriefing.Load() {
+		return
+	}
+	m := ctx.m
+	// 原版 Ravager 碰撞盒 1.95×2.2，水平 inflate(0.2) 后半宽 1.175。
+	minX := int(math.Floor(m.X - 1.175))
+	maxX := int(math.Floor(m.X + 1.175))
+	minY := int(math.Floor(m.Y))
+	maxY := int(math.Floor(m.Y + 2.2))
+	minZ := int(math.Floor(m.Z - 1.175))
+	maxZ := int(math.Floor(m.Z + 1.175))
+	var packets [][]byte
+	for x := minX; x <= maxX; x++ {
+		for y := minY; y <= maxY; y++ {
+			if y < world.WorldMinY || y >= world.WorldMinY+world.WorldHeight {
+				continue
+			}
+			for z := minZ; z <= maxZ; z++ {
+				state := ctx.w.BlockAtNoLoad(x, y, z)
+				if state == world.AirBlock || !registry.BlockTagContains("minecraft:leaves", state) {
+					continue
+				}
+				ctx.q.witherBreaks = append(ctx.q.witherBreaks, pendingWitherBreak{
+					dim: m.Dim, x: x, y: y, z: z,
+				})
+				packets = append(packets, protocol.EncodeWorldEvent(2001, x, y, z, int32(state), false))
+			}
+		}
+	}
+	if len(packets) > 0 {
+		ctx.q.envs = append(ctx.q.envs, mobEnvironment{
+			dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z,
+			packets: packets,
+		})
+	}
 }
 
 const (

@@ -32,7 +32,7 @@ func (r *structureRuntime) buildNetherFossil(seed int64, originX, originZ int,
 	if y < minY+1 {
 		y = minY + 1
 	}
-	chunk, _, err := router.generateBaseChunk(x>>4, z>>4)
+	chunk, _, err := router.generateBaseChunkWithBeard(x>>4, z>>4, nil)
 	if err != nil || chunk == nil {
 		return nil
 	}

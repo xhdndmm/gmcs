@@ -204,6 +204,7 @@ func (s *Server) tryStartFallingAt(w *world.World, dim world.Dimension, x, y, z 
 		return false
 	}
 	s.broadcastBlockUpdate(dim, x, y, z, int32(world.AirBlock))
+	s.refreshPaintingsAt(dim, x, y, z)
 	f := &fallingBlock{
 		ID: s.entityIDs.Add(1), UUID: newEntityUUID(), Dim: dim,
 		X: float64(x) + 0.5, Y: float64(y), Z: float64(z) + 0.5, State: state,
@@ -426,6 +427,7 @@ func (s *Server) tickFallingBlocks() {
 
 	for _, update := range updates {
 		s.broadcastBlockUpdate(update.dim, update.x, update.y, update.z, int32(update.state))
+		s.refreshPaintingsAt(update.dim, update.x, update.y, update.z)
 	}
 	for _, hit := range mobHits {
 		for _, packet := range hit.packets {

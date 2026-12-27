@@ -87,7 +87,7 @@ func TestStructureReferenceMatrix(t *testing.T) {
 				templateBlocks = len(piece.template.Blocks)
 				templateSize = piece.template.Size
 			}
-			if templateBlocks == 0 && piece.feature == "" && piece.fortress == nil && piece.monument == nil && len(piece.children) == 0 {
+			if templateBlocks == 0 && piece.feature == "" && piece.fortress == nil && piece.monument == nil && piece.stronghold == nil && piece.mineshaft == nil && piece.scattered == nil && piece.igloo == nil && piece.oceanRuin == nil && len(piece.children) == 0 {
 				t.Fatalf("结构 %s 片段 %d (%s) 既没有模板方块也没有专用生成器/地物", name, index, piece.templateName)
 			}
 			blocks += templateBlocks

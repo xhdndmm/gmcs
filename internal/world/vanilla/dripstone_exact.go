@@ -610,13 +610,14 @@ func dripstoneClusterHeight(random *legacyRandom, dx, dz int, densityValue float
 	if cfg.maxDistanceFromCenter != 0 {
 		bias = clampedMapFloat(float32(dist), 0, float32(cfg.maxDistanceFromCenter), float32(maxHeight)/2, 0)
 	}
+	// 原版 ClampedNormalFloat.sample(random, mean=bias, deviation=heightDeviation, min=0, max=maxHeight)
 	value := random.nextGaussian()
-	normal := float32(0) + float32(value)*float32(maxHeight)
-	if normal < bias {
-		normal = bias
+	normal := bias + float32(value)*float32(cfg.heightDeviation)
+	if normal < 0 {
+		normal = 0
 	}
-	if normal > float32(cfg.heightDeviation) {
-		normal = float32(cfg.heightDeviation)
+	if normal > float32(maxHeight) {
+		normal = float32(maxHeight)
 	}
 	return int(normal)
 }
@@ -697,7 +698,7 @@ func (r *Router) placeDripstoneClusterColumn(view dripstoneBlockAccess, random *
 		if top-1 < high {
 			high = top - 1
 		}
-		split := low + random.nextIntBounded(high+1-low+1+1)
+		split := low + random.nextIntBounded(high-low+2)
 		// 原版 bgj.b(random, low, high+1) = nextInt(high+1-low+1)+low
 		// 上面按同样公式消费；split 的范围与 Java 一致。
 		upper := split - 1

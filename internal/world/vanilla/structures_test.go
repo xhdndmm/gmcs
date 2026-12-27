@@ -267,8 +267,8 @@ func TestMineshaftAndStrongholdBuilders(t *testing.T) {
 		t.Fatal("缺少矿洞结构定义")
 	}
 	start := runtime.buildMineshaft(4321, 0, 0, mineshaft, nil)
-	if start == nil || len(start.pieces) == 0 || len(start.pieces[0].blocks) == 0 {
-		t.Fatal("矿洞生成器没有产生方块")
+	if start == nil || len(start.pieces) == 0 || start.pieces[0].mineshaft == nil {
+		t.Fatal("矿洞生成器没有产生精确片段")
 	}
 	if _, ok := runtime.defs["minecraft:stronghold"]; !ok {
 		t.Fatal("缺少要塞结构定义")
@@ -282,32 +282,48 @@ func TestMineshaftAndStrongholdBuilders(t *testing.T) {
 		t.Fatal(err)
 	}
 	start = runtime.buildStronghold(4321, 0, 0, router)
-	if start == nil || len(start.pieces) == 0 || len(start.pieces[0].blocks) == 0 {
-		t.Fatal("要塞生成器没有产生方块")
+	if start == nil || len(start.pieces) == 0 || start.pieces[0].stronghold == nil {
+		t.Fatal("要塞生成器没有产生精确片段")
 	}
-	var frames []structureBlockPlacement
-	for _, block := range start.pieces[0].blocks {
-		if block.state.Name == "minecraft:end_portal_frame" {
-			frames = append(frames, block)
+	var portalPiece *structurePiece
+	for i := range start.pieces {
+		if start.pieces[i].stronghold != nil && start.pieces[i].stronghold.kind == shPortalRoom {
+			portalPiece = &start.pieces[i]
+			break
 		}
 	}
-	if len(frames) == 0 {
-		t.Fatal("要塞没有末地传送门框架")
+	if portalPiece == nil {
+		t.Fatal("要塞没有传送门房片段")
 	}
-	// 原版传送门房是 12 个框架，5×5 外圈四角为空；16 个会把四角也填上。
+	portal := portalPiece.stronghold
+	var frames [][3]int
+	minCX, maxCX := floorDiv(portal.box.minX, 16), floorDiv(portal.box.maxX, 16)
+	minCZ, maxCZ := floorDiv(portal.box.minZ, 16), floorDiv(portal.box.maxZ, 16)
+	for cx := minCX; cx <= maxCX; cx++ {
+		for cz := minCZ; cz <= maxCZ; cz++ {
+			chunk := NewGeneratedChunk(cx, cz, router.setting.MinY, router.setting.Height)
+			placeStrongholdPiece(chunk, *portalPiece, newLegacyRandom(4321))
+			chunk.ForEachBlock(func(lx, y, lz int, b SurfaceBlock) {
+				if b.Name == "minecraft:end_portal_frame" {
+					frames = append(frames, [3]int{cx*16 + lx, y, cz*16 + lz})
+				}
+			})
+			chunk.Release()
+		}
+	}
 	if len(frames) != 12 {
 		t.Fatalf("末地传送门框架 = %d, want 12", len(frames))
 	}
-	minX, maxX, minZ, maxZ := frames[0].pos[0], frames[0].pos[0], frames[0].pos[2], frames[0].pos[2]
+	minX, maxX, minZ, maxZ := frames[0][0], frames[0][0], frames[0][2], frames[0][2]
 	for _, frame := range frames {
-		minX = min(minX, frame.pos[0])
-		maxX = max(maxX, frame.pos[0])
-		minZ = min(minZ, frame.pos[2])
-		maxZ = max(maxZ, frame.pos[2])
+		minX = min(minX, frame[0])
+		maxX = max(maxX, frame[0])
+		minZ = min(minZ, frame[2])
+		maxZ = max(maxZ, frame[2])
 	}
-	cx, cz := (minX+maxX)/2, (minZ+maxZ)/2
+	midX, midZ := (minX+maxX)/2, (minZ+maxZ)/2
 	for _, frame := range frames {
-		dx, dz := frame.pos[0]-cx, frame.pos[2]-cz
+		dx, dz := frame[0]-midX, frame[2]-midZ
 		if dx < 0 {
 			dx = -dx
 		}
@@ -315,7 +331,7 @@ func TestMineshaftAndStrongholdBuilders(t *testing.T) {
 			dz = -dz
 		}
 		if dx == 2 && dz == 2 {
-			t.Fatalf("末地传送门四角不应有框架：%v", frame.pos)
+			t.Fatalf("末地传送门四角不应有框架：%v", frame)
 		}
 	}
 }
@@ -1328,7 +1344,7 @@ func TestRouterStructureContainsAt(t *testing.T) {
 	if !ok {
 		t.Skip("seed 4321 附近没有 swamp_hut")
 	}
-	centerX, centerZ := originX*16+8, originZ*16+8
+	centerX, centerZ := originX*16+3, originZ*16+3
 	if !router.StructureContainsAt("minecraft:swamp_hut", centerX, centerZ) {
 		t.Fatalf("swamp_hut center (%d,%d) not inside structure", centerX, centerZ)
 	}

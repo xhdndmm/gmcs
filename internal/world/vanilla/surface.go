@@ -180,10 +180,26 @@ func (abovePreliminarySurfaceCondition) test(c *surfaceContext) bool {
 }
 
 // biomeCondition 等价 evh$c：当前方块所在群系属于给定集合。
-type biomeCondition struct{ names map[string]struct{} }
+type biomeCondition struct {
+	single string
+	list   []string
+	names  map[string]struct{}
+}
 
 func (cond biomeCondition) test(c *surfaceContext) bool {
-	_, ok := cond.names[c.biome()]
+	b := c.biome()
+	if cond.single != "" {
+		return b == cond.single
+	}
+	if cond.list != nil {
+		for _, name := range cond.list {
+			if b == name {
+				return true
+			}
+		}
+		return false
+	}
+	_, ok := cond.names[b]
 	return ok
 }
 
@@ -480,6 +496,18 @@ func parseSurfaceCondition(noises *NoiseRegistry, biomes map[string]struct{}, wh
 				}
 			}
 			set[qualified] = struct{}{}
+		}
+		if len(set) == 1 {
+			for k := range set {
+				return biomeCondition{single: k}, nil
+			}
+		}
+		if len(set) <= 4 {
+			list := make([]string, 0, len(set))
+			for k := range set {
+				list = append(list, k)
+			}
+			return biomeCondition{list: list}, nil
 		}
 		return biomeCondition{names: set}, nil
 	case "hole":

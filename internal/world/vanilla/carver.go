@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"sync"
 
 	"gmcs/internal/registry"
 )
@@ -298,15 +299,34 @@ type carvingContext struct {
 	water   SurfaceBlock
 }
 
+var carveMaskPool = sync.Pool{
+	New: func() any {
+		m := make([]bool, 0, 16*16*384)
+		return &m
+	},
+}
+
 func (r *Router) carveChunk(chunk *GeneratedChunk, sampler *ChunkSampler, biomes *BiomeSource) error {
 	if len(r.biomeCarvers) == 0 {
 		return nil
 	}
+	maskPtr := carveMaskPool.Get().(*[]bool)
+	mask := *maskPtr
+	if cap(mask) < len(chunk.blocks) {
+		mask = make([]bool, len(chunk.blocks))
+	} else {
+		mask = mask[:len(chunk.blocks)]
+		clear(mask)
+	}
+	defer func() {
+		*maskPtr = mask
+		carveMaskPool.Put(maskPtr)
+	}()
 	context := &carvingContext{
 		router:  r,
 		chunk:   chunk,
 		aquifer: sampler.Aquifer(),
-		mask:    make([]bool, len(chunk.blocks)),
+		mask:    mask,
 		water:   SurfaceBlock{Name: "minecraft:water", Properties: map[string]string{"level": "0"}},
 	}
 	random := newWorldgenRandom()

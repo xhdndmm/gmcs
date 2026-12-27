@@ -49,6 +49,7 @@ const (
 	BlockPosParser         = 8
 	Vec3Parser             = 10
 	BlockStateParser       = 12
+	BlockPredicateParser   = 13
 	ItemStackParser        = 14
 	RotationParser         = 29
 	DimensionParser        = 41

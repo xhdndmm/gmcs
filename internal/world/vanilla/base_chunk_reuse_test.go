@@ -118,3 +118,38 @@ func TestGenerateChunkWithWarmBaseMatchesCold(t *testing.T) {
 		assertSameBaseBlocks(t, want, got)
 	}
 }
+
+// TestAncientCityNoFloatingBeardOres 校验古城 beard_box 镂空洞腔内不会因邻域
+// 缓存缺少 Beardifier 而被邻区地物写入浮空矿石、凝灰岩或砂砾。
+func TestAncientCityNoFloatingBeardOres(t *testing.T) {
+	router := mustRouter(t, 4321)
+	chunk, err := router.GenerateChunk(107, 86)
+	if err != nil {
+		t.Fatalf("生成古城区块 (107,86) 失败：%v", err)
+	}
+	base, _, err := router.generateBaseChunk(107, 86)
+	if err != nil {
+		t.Fatalf("生成古城基础地形 (107,86) 失败：%v", err)
+	}
+	if !base.bearded {
+		t.Fatal("古城基础地形 (107,86) 未应用 Beardifier")
+	}
+	for y := -55; y <= -20; y++ {
+		for z := chunk.MinZ; z < chunk.MinZ+16; z++ {
+			for x := chunk.MinX; x < chunk.MinX+16; x++ {
+				if base.BlockAt(x, y, z).Name != "minecraft:air" {
+					continue
+				}
+				got := chunk.BlockAt(x, y, z).Name
+				switch got {
+				case "minecraft:tuff", "minecraft:gravel",
+					"minecraft:deepslate_diamond_ore", "minecraft:deepslate_redstone_ore",
+					"minecraft:deepslate_lapis_ore", "minecraft:deepslate_gold_ore",
+					"minecraft:deepslate_iron_ore", "minecraft:deepslate_copper_ore",
+					"minecraft:deepslate_coal_ore", "minecraft:deepslate_emerald_ore":
+					t.Fatalf("古城 beard_box 空气 (%d,%d,%d) 出现浮空矿物/凝灰岩：%s", x, y, z, got)
+				}
+			}
+		}
+	}
+}

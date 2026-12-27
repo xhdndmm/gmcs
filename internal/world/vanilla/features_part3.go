@@ -10,6 +10,7 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"sync"
 
 	"gmcs/internal/registry"
 )
@@ -68,6 +69,24 @@ func (r *Router) applyFeatures(chunk *GeneratedChunk, biomes *BiomeSource) {
 	r.applyFeaturesWithPrior(chunk, biomes, nil)
 }
 
+var overlayMapPool = sync.Pool{
+	New: func() any {
+		return make(map[biomeKey]uint16, 256)
+	},
+}
+
+func acquireOverlayMap() map[biomeKey]uint16 {
+	return overlayMapPool.Get().(map[biomeKey]uint16)
+}
+
+func releaseOverlayMap(m map[biomeKey]uint16) {
+	if m == nil || len(m) > 16384 {
+		return
+	}
+	clear(m)
+	overlayMapPool.Put(m)
+}
+
 func (r *Router) applyFeaturesWithPrior(chunk *GeneratedChunk, biomes *BiomeSource, prior map[biomeKey]uint16) {
 	if !r.biomeFeaturesEnabled || r.features == nil {
 		return
@@ -86,8 +105,35 @@ func (r *Router) applyFeaturesWithPrior(chunk *GeneratedChunk, biomes *BiomeSour
 	random := newFeatureWorldgenRandom()
 	decorationSeed := random.setDecorationSeed(r.seed, chunk.MinX, chunk.MinZ)
 	world := r.newFeatureWorld(chunk)
-	world.prior = prior
+	world.setPrior(prior)
+	defer func() {
+		if world != nil {
+			releaseOverlayMap(world.overlay)
+			world.overlay = nil
+		}
+	}()
+	var structsByStep map[int][]chunkStructureEntry
+	var structureRandoms map[string]*legacyRandom
+	if r.structuresEnabled {
+		structsByStep = r.collectChunkStructuresByStep(chunk, biomes)
+		if len(structsByStep) > 0 {
+			structureRandoms = make(map[string]*legacyRandom)
+		}
+	}
 	for step, order := range r.features.featureSteps {
+		if step == 4 {
+			if entries := structsByStep[step]; len(entries) > 0 {
+				inlineEntries := make([]chunkStructureEntry, 0, len(entries))
+				for _, entry := range entries {
+					if isInlineSurfaceStructure(entry) {
+						inlineEntries = append(inlineEntries, entry)
+					}
+				}
+				if len(inlineEntries) > 0 {
+					world = r.placeChunkStructuresForStep(chunk, biomes, inlineEntries, decorationSeed, structureRandoms, world, r.beardEnabled)
+				}
+			}
+		}
 		indices := make([]int, 0, len(order.names))
 		for biome := range present {
 			steps := r.features.biomeFeatures[biome]
@@ -226,6 +272,10 @@ type featureWorld struct {
 	// prior 是中心区块地物执行前，按顺序生成的更早邻区地物写入覆盖层；
 	// 只参与读取，中心区块自己的写入通过 overlay 覆盖它。
 	prior map[biomeKey]uint16
+	// overlayMask / priorMask 按 3×3 区块 × Y-section（每 bit 对应 16 格高）
+	// 标记存在写入的段，避免 BlockAt 在无覆盖段上做无谓的 map 查找。
+	overlayMask [3][3]uint32
+	priorMask   [3][3]uint32
 	// chunks 是中心区块 3×3 邻域的固定槽位（dx/dz 各 -1..1）。
 	// 地物高度/海洋底面查询非常频繁，用数组避免每次 hash map 查找。
 	// 邻域快照使用紧凑 baseChunk；中心区块仍使用可修改的 GeneratedChunk。
@@ -238,7 +288,7 @@ type featureWorld struct {
 }
 
 func (r *Router) newFeatureWorld(source *GeneratedChunk) *featureWorld {
-	world := &featureWorld{router: r, source: source, overlay: make(map[biomeKey]uint16, 128)}
+	world := &featureWorld{router: r, source: source, overlay: acquireOverlayMap()}
 	world.chunks[1][1] = source
 	// 高度图在整个地物阶段保持地物前快照；海草/海带写入不能反过来
 	// 抬高 OCEAN_FLOOR，否则 count 会在同一列叠出多层植物。
@@ -293,54 +343,84 @@ func (w *featureWorld) InRange(x, y, z int) bool {
 	return w.coversChunk(x, z)
 }
 
+func (w *featureWorld) setPrior(prior map[biomeKey]uint16) {
+	w.prior = prior
+	w.priorMask = [3][3]uint32{}
+	if len(prior) == 0 {
+		return
+	}
+	minY := w.source.MinY
+	maxY := minY + w.source.Height
+	for key := range prior {
+		x, y, z := unpackBiomeKey(key)
+		if y < minY || y >= maxY {
+			continue
+		}
+		if sx, sz, ok := w.chunkSlot(x, z); ok {
+			w.priorMask[sx][sz] |= uint32(1) << uint((y-minY)>>4)
+		}
+	}
+}
+
 func (w *featureWorld) BlockAt(x, y, z int) SurfaceBlock {
-	if !w.InRange(x, y, z) {
+	minY := w.source.MinY
+	if y < minY || y >= minY+w.source.Height {
 		return SurfaceBlock{Name: "minecraft:air"}
 	}
-	key := makeBiomeKey(x, y, z)
-	if w.source.InRange(x, y, z) {
-		// 源区块内的地物写入直接落到 source；若该格被 prior（更早邻区）
-		// 覆盖，则用 overlay 阴影表示当前地物后来的写入。
-		if w.prior != nil {
+	sx, sz, ok := w.chunkSlot(x, z)
+	if !ok {
+		return SurfaceBlock{Name: "minecraft:air"}
+	}
+	yBit := uint32(1) << uint((y-minY)>>4)
+	oMask := w.overlayMask[sx][sz] & yBit
+	pMask := w.priorMask[sx][sz] & yBit
+	if (oMask | pMask) != 0 {
+		key := makeBiomeKey(x, y, z)
+		if oMask != 0 {
 			if id, ok := w.overlay[key]; ok {
 				return SurfaceBlockByID(id)
 			}
+		}
+		if pMask != 0 {
 			if id, ok := w.prior[key]; ok {
 				return SurfaceBlockByID(id)
 			}
 		}
+	}
+	if sx == 1 && sz == 1 {
 		return w.source.BlockAt(x, y, z)
 	}
-	if len(w.overlay) > 0 {
-		if id, ok := w.overlay[key]; ok {
-			return SurfaceBlockByID(id)
-		}
-	}
-	if w.prior != nil {
-		if id, ok := w.prior[key]; ok {
-			return SurfaceBlockByID(id)
-		}
-	}
-	chunk := w.chunkAt(x, z)
+	chunk := w.chunks[sx][sz]
 	if chunk == nil {
-		return SurfaceBlock{Name: "minecraft:air"}
+		chunk = w.chunkAt(x, z)
+		if chunk == nil {
+			return SurfaceBlock{Name: "minecraft:air"}
+		}
 	}
 	return chunk.BlockAt(x, y, z)
 }
 
 func (w *featureWorld) SetBlock(x, y, z int, block SurfaceBlock) {
-	if !w.InRange(x, y, z) {
+	minY := w.source.MinY
+	if y < minY || y >= minY+w.source.Height {
 		return
 	}
-	key := makeBiomeKey(x, y, z)
+	sx, sz, ok := w.chunkSlot(x, z)
+	if !ok {
+		return
+	}
+	yBit := uint32(1) << uint((y-minY)>>4)
 	// 越界位置由 source.SetBlock 写入 capture，不修改邻区块基础地形；
 	// overlay 让同一地物后续读取看到刚才的写入。中心区块内若 prior 有
 	// 更早邻区的覆盖，也要写入 overlay 才能遮住 prior。
-	if !w.source.InRange(x, y, z) {
-		w.overlay[key] = internBlock(block)
-	} else if w.prior != nil {
+	if sx != 1 || sz != 1 {
+		w.overlay[makeBiomeKey(x, y, z)] = internBlock(block)
+		w.overlayMask[sx][sz] |= yBit
+	} else if (w.priorMask[1][1] & yBit) != 0 {
+		key := makeBiomeKey(x, y, z)
 		if _, ok := w.prior[key]; ok {
 			w.overlay[key] = internBlock(block)
+			w.overlayMask[1][1] |= yBit
 		}
 	}
 	w.source.SetBlock(x, y, z, block)
@@ -542,16 +622,16 @@ func (r *Router) applyPlacedFeatureFrom(chunk *GeneratedChunk, world *featureWor
 			apply(index+1, position)
 		case "minecraft:count_on_every_layer":
 			// CountOnEveryLayerPlacement 在返回 Stream 前已经把所有层的随机数
-			// 消耗完，因此先完整生成输出，再逐个交给下游。
+			// 消耗完，因此先完整生成输出，再逐个交给下游；注意原版 fej.java 的
+			// for (int i = 0; i < this.count.sample(random); i++) 每次迭代都采样 count。
 			next := make([]featurePosition, 0)
 			layer := 0
 			for {
 				found := false
-				count := modifier.count.sample(random)
-				for n := 0; n < count; n++ {
+				for n := 0; n < modifier.count.sample(random); n++ {
 					px := position.x + random.nextIntBounded(16)
 					pz := position.z + random.nextIntBounded(16)
-					py := countOnEveryLayerY(chunk, px, pz, layer)
+					py := countOnEveryLayerY(chunk, world, px, pz, layer)
 					if py != math.MinInt {
 						next = append(next, featurePosition{x: px, y: py, z: pz})
 						found = true
@@ -623,7 +703,7 @@ func (r *Router) placePlacedFeatureAt(chunk *GeneratedChunk, world *featureWorld
 	case placed.multiface != nil:
 		r.placeMultifaceInWorld(chunk, world, random, *placed.multiface, position.x, position.y, position.z)
 	case placed.fossil != nil:
-		r.placeFossil(chunk, random, *placed.fossil, position.x, position.y, position.z)
+		r.placeFossilInWorld(chunk, world, random, *placed.fossil, position.x, position.y, position.z)
 	case placed.fallenTree != nil:
 		r.placeFallenTreeInWorld(chunk, world, random, *placed.fallenTree, position.x, position.y, position.z)
 	case placed.geode != nil:
@@ -639,19 +719,19 @@ func randomIntInclusive(random *legacyRandom, minimum, maximum int) int {
 	return minimum + random.nextIntBounded(maximum-minimum+1)
 }
 
-func countOnEveryLayerY(chunk *GeneratedChunk, x, z, layer int) int {
+func countOnEveryLayerY(chunk *GeneratedChunk, world *featureWorld, x, z, layer int) int {
 	if x < chunk.MinX || x >= chunk.MinX+16 || z < chunk.MinZ || z >= chunk.MinZ+16 {
 		return math.MinInt
 	}
 	// 对应 CountOnEveryLayerPlacement.findOnGroundYPosition：
 	// 从 MOTION_BLOCKING 高度图 firstAvailable 处向下扫描，把空气/水/岩浆
 	// 之上的非基岩边界计为一层（岩浆块不算空层），返回该层上方一格的 y。
-	top := chunkHeightmap(chunk, x, z, "MOTION_BLOCKING")
+	top := treeViewHeightmap(chunk, world, x, z, "MOTION_BLOCKING")
 	topY := top + 1
-	previous := chunk.BlockAt(x, topY, z)
+	previous := nfBlockAt(chunk, world, x, topY, z)
 	seen := 0
 	for y := topY; y >= chunk.MinY+1; y-- {
-		current := chunk.BlockAt(x, y-1, z)
+		current := nfBlockAt(chunk, world, x, y-1, z)
 		empty := func(block SurfaceBlock) bool {
 			return block.IsAir() || block.Name == "minecraft:water" || block.Name == "minecraft:lava"
 		}
@@ -811,6 +891,17 @@ func (r *Router) blockPredicateMatches(chunk *GeneratedChunk, predicate *blockPr
 // blockPredicateMatchesAt 是 blockPredicateMatches 的 WorldGenRegion 版本。
 // patch 在区块边缘扩散时，谓词必须读取 3×3 邻域；只读中心区块会把邻域的
 // 地面当成空气，即使 placeSimpleAt 已经支持跨区块写入也仍会提前拒绝。
+func blockHasWaterFluid(block SurfaceBlock) bool {
+	if block.IsWater() || block.Properties["waterlogged"] == "true" {
+		return true
+	}
+	switch block.Name {
+	case "minecraft:seagrass", "minecraft:tall_seagrass", "minecraft:kelp", "minecraft:kelp_plant", "minecraft:bubble_column":
+		return true
+	}
+	return false
+}
+
 func (r *Router) blockPredicateMatchesAt(chunk *GeneratedChunk, world *featureWorld,
 	predicate *blockPredicate, x, y, z int) bool {
 	if predicate == nil {
@@ -837,10 +928,23 @@ func (r *Router) blockPredicateMatchesAt(chunk *GeneratedChunk, world *featureWo
 	case "minecraft:inside_world_bounds":
 		return y >= chunk.MinY && y < chunk.MinY+chunk.Height && x >= chunk.MinX-15 && x < chunk.MinX+31 && z >= chunk.MinZ-15 && z < chunk.MinZ+31
 	case "minecraft:would_survive":
+		below := treeViewBlockAt(chunk, world, x, y-1, z)
+		if predicate.state == "minecraft:mangrove_propagule" {
+			// 1.21.11 MangrovePropaguleBlock.canSurvive (hanging=false)：
+			// 允许水下原点（block 可为水），仅要求下方为 #dirt、耕地或黏土；
+			// 旧逻辑既拒绝水下红树，又把非 *_sapling 回退到“任意非空非流体”，
+			// 导致红树在树叶/原木/石头上层层叠生。
+			if below.Name == "minecraft:farmland" || below.Name == "minecraft:clay" {
+				return true
+			}
+			if state, err := registry.BlockStateID(below.Name); err == nil {
+				return registry.BlockTagContains("minecraft:dirt", state)
+			}
+			return false
+		}
 		if !block.IsAir() {
 			return false
 		}
-		below := treeViewBlockAt(chunk, world, x, y-1, z)
 		switch predicate.state {
 		case "minecraft:cactus":
 			// CactusBlock.canSurvive：下方必须是沙/红沙，且四个水平邻格
@@ -901,11 +1005,11 @@ func (r *Router) blockPredicateMatchesAt(chunk *GeneratedChunk, world *featureWo
 		for _, fluid := range predicate.fluids {
 			switch qualify(fluid) {
 			case "minecraft:empty":
-				if !block.HasFluid() && block.Properties["waterlogged"] != "true" {
+				if !blockHasWaterFluid(block) && !block.IsLava() {
 					return true
 				}
 			case "minecraft:water", "minecraft:flowing_water":
-				if block.IsWater() || block.Properties["waterlogged"] == "true" {
+				if blockHasWaterFluid(block) {
 					return true
 				}
 			case "minecraft:lava", "minecraft:flowing_lava":
@@ -1086,30 +1190,117 @@ func (r *Router) applyFallenTreeDecorators(chunk *GeneratedChunk, world *feature
 }
 
 func (r *Router) placeFossil(chunk *GeneratedChunk, random *legacyRandom, configuration fossilConfiguration, x, y, z int) {
+	r.placeFossilInWorld(chunk, r.newFeatureWorld(chunk), random, configuration, x, y, z)
+}
+
+// placeFossilInWorld 按 1.21.11 反编译 FossilFeature（eyb.class）逐行实现：
+//   - 先随机 rotation (nextInt(4))，再随机 index (nextInt(len))；
+//   - 按旋转后尺寸居中偏移 (-sizeX/2, 0, -sizeZ/2)，扫描覆盖范围 OCEAN_FLOOR_WG 最小值 minY；
+//   - placeY = max(minY - 15 - nextInt(10), chunk.MinY + 10)；
+//   - 在 3×3 WorldGenRegion 上统计 8 个角的空/水/岩浆数，超过 maxEmptyCorners 则中止；
+//   - 依次应用 fossil_processors (block_rot 0.9 + protected) 与 overlay_processors (block_rot 0.1 + rule + protected)。
+func (r *Router) placeFossilInWorld(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, configuration fossilConfiguration, x, y, z int) {
+	if world == nil {
+		world = r.newFeatureWorld(chunk)
+	}
 	data, err := LoadStructureData()
 	if err != nil {
 		return
 	}
+	rotation := templateRotation(random.nextIntBounded(4))
 	index := random.nextIntBounded(len(configuration.fossilStructures))
-	name := configuration.fossilStructures[index]
-	template, err := data.ParsedTemplate(name)
+	template, err := data.ParsedTemplate(configuration.fossilStructures[index])
 	if err != nil || template == nil {
 		return
 	}
-	rotation := templateRotation(random.nextIntBounded(4))
-	if empty := templateCornerAirCount(chunk, template, x, y, z, rotation, false); empty > configuration.maxEmptyCorners {
+	var overlay *structureTemplate
+	if len(configuration.overlayStructures) > 0 {
+		overlay, _ = data.ParsedTemplate(configuration.overlayStructures[index%len(configuration.overlayStructures)])
+	}
+	size := transformedSize(template.Size, rotation)
+	baseX := x - size[0]/2
+	baseZ := z - size[2]/2
+	minY := y
+	for dx := 0; dx < size[0]; dx++ {
+		for dz := 0; dz < size[2]; dz++ {
+			h := treeViewHeightmap(chunk, world, baseX+dx, baseZ+dz, "OCEAN_FLOOR_WG") + 1
+			if h < minY {
+				minY = h
+			}
+		}
+	}
+	placeY := minY - 15 - random.nextIntBounded(10)
+	if floorY := chunk.MinY + 10; placeY < floorY {
+		placeY = floorY
+	}
+	// 统计 8 个顶点中空气/水/岩浆的数量（FossilFeature.countEmptyCorners）。
+	originChunkX := floorDiv(x, 16) * 16
+	originChunkZ := floorDiv(z, 16) * 16
+	bboxMinX, bboxMaxX := originChunkX-16, originChunkX+31
+	bboxMinZ, bboxMaxZ := originChunkZ-16, originChunkZ+31
+	corners := [8][3]int{
+		{baseX, placeY, baseZ},
+		{baseX + size[0] - 1, placeY, baseZ},
+		{baseX, placeY, baseZ + size[2] - 1},
+		{baseX + size[0] - 1, placeY, baseZ + size[2] - 1},
+		{baseX, placeY + size[1] - 1, baseZ},
+		{baseX + size[0] - 1, placeY + size[1] - 1, baseZ},
+		{baseX, placeY + size[1] - 1, baseZ + size[2] - 1},
+		{baseX + size[0] - 1, placeY + size[1] - 1, baseZ + size[2] - 1},
+	}
+	empty := 0
+	for _, c := range corners {
+		b := world.BlockAt(c[0], c[1], c[2])
+		if b.IsAir() || b.Name == "minecraft:water" || b.Name == "minecraft:lava" {
+			empty++
+		}
+	}
+	if empty > configuration.maxEmptyCorners {
 		return
 	}
-	placeTemplate(chunk, template, x, y, z, rotation, false, random)
-	if len(configuration.overlayStructures) == 0 {
-		return
+	placeLayer := func(tmpl *structureTemplate, integrity float32, coalToDiamond bool) {
+		if tmpl == nil {
+			return
+		}
+		for _, block := range tmpl.Blocks {
+			if block.State < 0 || block.State >= len(tmpl.Palette) {
+				continue
+			}
+			pos := transformTemplatePos(block.Pos, tmpl.Size, rotation, false)
+			wx, wy, wz := baseX+pos[0], placeY+pos[1], baseZ+pos[2]
+			if wx < bboxMinX || wx > bboxMaxX || wz < bboxMinZ || wz > bboxMaxZ || wy < chunk.MinY || wy >= chunk.MinY+chunk.Height {
+				continue
+			}
+			if integrity < 1.0 && random.nextFloat() > integrity {
+				continue
+			}
+			state := tmpl.Palette[block.State]
+			if coalToDiamond && state.Name == "minecraft:coal_ore" {
+				state = SurfaceBlock{Name: "minecraft:deepslate_diamond_ore"}
+			}
+			if existing := world.BlockAt(wx, wy, wz); lakeBlockInTag(existing, "minecraft:features_cannot_replace") {
+				continue
+			}
+			world.SetBlock(wx, wy, wz, rotateSurfaceBlock(state, rotation, false))
+		}
 	}
-	overlayName := configuration.overlayStructures[index%len(configuration.overlayStructures)]
-	overlay, err := data.ParsedTemplate(overlayName)
-	if err != nil || overlay == nil {
-		return
+	fossilIntegrity := float32(1.0)
+	if configuration.fossilProcessors == "minecraft:fossil_rot" {
+		fossilIntegrity = 0.9
 	}
-	placeTemplate(chunk, overlay, x, y, z, rotation, false, random)
+	placeLayer(template, fossilIntegrity, false)
+	if overlay != nil {
+		overlayIntegrity := float32(1.0)
+		coalToDiamond := false
+		switch configuration.overlayProcessors {
+		case "minecraft:fossil_coal":
+			overlayIntegrity = 0.1
+		case "minecraft:fossil_diamonds":
+			overlayIntegrity = 0.1
+			coalToDiamond = true
+		}
+		placeLayer(overlay, overlayIntegrity, coalToDiamond)
+	}
 }
 
 // multifaceDirection 对应原版 Direction 枚举与 MultifaceGrowthFeature 的
@@ -1315,7 +1506,7 @@ func (r *Router) placeKelpInWorld(chunk *GeneratedChunk, world *featureWorld, ra
 	if world == nil {
 		world = r.newFeatureWorld(chunk)
 	}
-	posY := world.OceanFloorHeight(x, z) + 1
+	posY := treeViewHeightmap(chunk, world, x, z, "OCEAN_FLOOR") + 1
 	if world.BlockAt(x, posY, z).Name != "minecraft:water" {
 		return
 	}
@@ -1479,7 +1670,8 @@ func (r *Router) placeVegetationPatch(chunk *GeneratedChunk, world *featureWorld
 	if configuration.surface == "ceiling" {
 		direction = 1
 	}
-	columns := make([]featurePosition, 0)
+	surfaceList := make([]featurePosition, 0, (2*radiusX+1)*(2*radiusZ+1))
+	surfaceSet := make(map[[3]int]struct{}, (2*radiusX+1)*(2*radiusZ+1))
 	for dx := -radiusX; dx <= radiusX; dx++ {
 		edgeX := dx == -radiusX || dx == radiusX
 		for dz := -radiusZ; dz <= radiusZ; dz++ {
@@ -1487,9 +1679,6 @@ func (r *Router) placeVegetationPatch(chunk *GeneratedChunk, world *featureWorld
 			// 原版 VegetationPatchFeature.placeGroundPatch：
 			//	if (isCorner || (isEdge && !isCorner && extraEdgeColumnChance != 0 &&
 			//	                random.nextFloat() > extraEdgeColumnChance)) continue;
-			// 四角不消耗随机数；边但不是角时，只有 extra_edge_column_chance
-			// 非 0 才消耗 nextFloat。此前无条件消耗，chance=0 的配置会让
-			// 后续所有列的随机流错位。
 			if edgeX && edgeZ {
 				continue
 			}
@@ -1498,8 +1687,6 @@ func (r *Router) placeVegetationPatch(chunk *GeneratedChunk, world *featureWorld
 				continue
 			}
 			cursor := featurePosition{x: x + dx, y: y, z: z + dz}
-			// 沿 direction 穿过空气，再沿反方向退回第一个非空气方块之后；
-			// surface = cursor + direction（与 VegetationPatchFeature 一致）。
 			for steps := 0; steps < configuration.verticalRange && world.BlockAt(cursor.x, cursor.y, cursor.z).IsAir(); steps++ {
 				cursor.y += direction
 			}
@@ -1507,8 +1694,6 @@ func (r *Router) placeVegetationPatch(chunk *GeneratedChunk, world *featureWorld
 				cursor.y -= direction
 			}
 			below := featurePosition{x: cursor.x, y: cursor.y + direction, z: cursor.z}
-			// 原版先查 isEmptyBlock(cursor) 与 isFaceSturdy(below)，再做深度采样；
-			// replaceable 判定在 placeGround 内部，每个深度层单独做。
 			if !world.BlockAt(cursor.x, cursor.y, cursor.z).IsAir() {
 				continue
 			}
@@ -1522,13 +1707,50 @@ func (r *Router) placeVegetationPatch(chunk *GeneratedChunk, world *featureWorld
 			if !r.placeVegetationGround(world, configuration, random, below, depth, direction) {
 				continue
 			}
-			if configuration.vegetationChance > 0 && random.nextFloat() < configuration.vegetationChance {
-				columns = append(columns, featurePosition{x: cursor.x, y: cursor.y, z: cursor.z})
+			key := [3]int{below.x, below.y, below.z}
+			if _, exists := surfaceSet[key]; !exists {
+				surfaceSet[key] = struct{}{}
+				surfaceList = append(surfaceList, below)
 			}
 		}
 	}
-	for _, column := range columns {
-		r.applyFeatureRef(chunk, world, random, configuration.vegetation, column.x, column.y, column.z)
+	// WaterloggedVegetationPatchFeature.placeGroundPatch：对未暴露在边缘/悬空的
+	// 内部地表格替换为水源，并仅在水池格上分发水生植被（如大型/小型垂滴叶）。
+	orderedSurface := javaBlockPosHashSetOrder(surfaceList)
+	if configuration.waterlogged {
+		poolList := make([]featurePosition, 0, len(orderedSurface))
+		isExposed := func(pos featurePosition) bool {
+			for _, d := range [5][3]int{{0, 0, -1}, {1, 0, 0}, {0, 0, 1}, {-1, 0, 0}, {0, -1, 0}} {
+				nx, ny, nz := pos.x+d[0], pos.y+d[1], pos.z+d[2]
+				if !solidRenderBlock(world.BlockAt(nx, ny, nz)) {
+					return true
+				}
+			}
+			return false
+		}
+		for _, pos := range orderedSurface {
+			if !isExposed(pos) {
+				poolList = append(poolList, pos)
+			}
+		}
+		water := SurfaceBlock{Name: "minecraft:water", Properties: map[string]string{"level": "0"}}
+		for _, pos := range poolList {
+			world.SetBlock(pos.x, pos.y, pos.z, water)
+		}
+		orderedSurface = javaBlockPosHashSetOrder(poolList)
+	}
+	// 原版 distributeVegetation 在 placeGroundPatch 全部结束后才按 HashSet
+	// 顺序判定 vegetationChance，不能与地面列循环交错消耗随机数。
+	for _, surfacePos := range orderedSurface {
+		if configuration.vegetationChance > 0 && random.nextFloat() < configuration.vegetationChance {
+			vegY := surfacePos.y - direction
+			if configuration.waterlogged {
+				// WaterloggedVegetationPatchFeature.placeVegetation 在 pos.below()
+				// 上再取反方向，即直接位于刚写入水的 surfacePos。
+				vegY = surfacePos.y
+			}
+			r.applyFeatureRef(chunk, world, random, configuration.vegetation, surfacePos.x, vegY, surfacePos.z)
+		}
 	}
 }
 
@@ -1537,20 +1759,17 @@ func (r *Router) placeVegetationPatch(chunk *GeneratedChunk, world *featureWorld
 //	for (i = 0; i < depth; i++) {
 //	   ground = groundState.sample(random);       // 先抽样，再判定
 //	   existing = getBlockState(cursor);
-//	   if (ground.is(existing.getBlock())) { cursor.move(dir); continue; }
-//	   if (!replaceable.test(existing)) return i != 0;
-//	   setBlock(cursor, ground); cursor.move(dir);
+//	   if (!ground.is(existing.getBlock())) {
+//	      if (!replaceable.test(existing)) return i != 0;
+//	      setBlock(cursor, ground); cursor.move(dir);
+//	   }
 //	}
 //	return true;
-//
-// 返回值语义：第一层就不可替换时返回 false（整列不算已叠放，不生植被）；
-// 后续层失败仍返回 true。抽样顺序必须与官方一致，否则整片苔藓/植被错位。
 func (r *Router) placeVegetationGround(world *featureWorld, configuration vegetationPatchConfiguration, random *legacyRandom, cursor featurePosition, depth, direction int) bool {
 	for i := 0; i < depth; i++ {
 		ground := configuration.ground.sample(random)
 		existing := world.BlockAt(cursor.x, cursor.y, cursor.z)
 		if ground.Name == existing.Name {
-			cursor.y += direction
 			continue
 		}
 		if !r.vegetationReplaceable(configuration.replaceable, existing) {

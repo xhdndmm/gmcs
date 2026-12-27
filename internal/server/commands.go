@@ -399,7 +399,7 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 	case "setblock":
 		s.handleSetBlockCommand(player, source, argument)
 	case "fill":
-		s.handleFillCommand(player, source, argument)
+		s.handleFillCommand(player, source, rawCommandArgument(commandLine))
 	case "clone":
 		s.handleCloneCommand(player, source, rawCommandArgument(commandLine))
 	case "summon":
@@ -1511,7 +1511,7 @@ var commandDescriptions = map[string]string{
 	"title":         "/title <目标> title|subtitle|actionbar <JSON> | times <淡入> <停留> <淡出> | clear|reset",
 	"gamemode":      "/gamemode <模式> [玩家] — 切换游戏模式（survival/creative/adventure/spectator）",
 	"setblock":      "/setblock <x> <y> <z> <方块状态> [replace|keep|destroy] — 设置单个方块（支持 ~/^）",
-	"fill":          "/fill <x1> <y1> <z1> <x2> <y2> <z2> <方块状态> [keep|replace [过滤方块]|destroy|hollow|outline] — 填充区域（支持 ~/^）",
+	"fill":          "/fill <x1> <y1> <z1> <x2> <y2> <z2> <方块状态> [keep|replace [过滤方块]|destroy|hollow|outline] [strict] — 填充区域（支持 ~/^）",
 	"clone":         "/clone <x1> <y1> <z1> <x2> <y2> <z2> <destX> <destY> <destZ> [replace|masked|filtered <方块>] — 复制区域（支持 ~/^）",
 	"summon":        "/summon <实体> [x y z] [NBT] — 生成生物或显示实体（坐标支持 ~/^）",
 	"effect":        "/effect give|clear <目标> <效果> [秒] [等级] — 状态效果（目标支持选择器）",
@@ -1993,8 +1993,24 @@ func (s *Server) argumentSuggestions(player *session, command string, args []str
 			return blockNames()
 		}
 	case "fill":
-		if current == 6 {
+		switch current {
+		case 6:
 			return blockNames()
+		case 7:
+			return word("replace", "keep", "destroy", "hollow", "outline", "strict")
+		case 8:
+			if len(args) > 7 {
+				switch strings.ToLower(args[7]) {
+				case "replace":
+					return append(blockNames(), "strict")
+				case "keep", "destroy", "hollow", "outline":
+					return word("strict")
+				}
+			}
+		case 9:
+			if len(args) > 7 && strings.ToLower(args[7]) == "replace" {
+				return word("strict")
+			}
 		}
 	case "enchant":
 		if current == 0 {

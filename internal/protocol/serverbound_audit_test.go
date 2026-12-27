@@ -121,10 +121,10 @@ var serverboundPackets = []serverboundPacket{
 	},
 	{
 		constName: "PlayServerboundPacketIDQueryBlockNBT", id: 0x01, stage: "play",
-		parse: "ParseQueryBlockNBT", completeness: "ignored",
-		note: "1.21.11 的 Query Block NBT（F3+I 调试查询）：transaction id + BlockPos。" +
-			"gmcs 没有该包的分发分支，default 丢弃（不 panic、不断线）；只影响调试查询的响应，不改变世界或玩家状态。",
-		verifiedBy: []string{"TestF39C2SParseQueryBlockNBT"},
+		parse: "ParseQueryBlockNBT", handler: "session.handleQueryBlockNBT", completeness: "full",
+		note: "1.21.11 的 Query Block NBT（F3+I 调试查询）：2 级及以上管理员查询已加载区块方块实体 NBT，" +
+			"以 Tag Query Response（clientbound 0x79）回送；不存在或未加载返回 TAG_End，非管理员静默忽略。",
+		verifiedBy: []string{"TestF39C2SParseQueryBlockNBT", "TestNBTQueryBlockAndEntityResponse"},
 	},
 	{
 		constName: "PlayServerboundPacketIDBundleItemSelected", id: 0x02, stage: "play",
@@ -260,10 +260,10 @@ var serverboundPackets = []serverboundPacket{
 	},
 	{
 		constName: "PlayServerboundPacketIDQueryEntityNBT", id: 0x18, stage: "play",
-		parse: "ParseQueryEntityNBT", completeness: "ignored",
-		note: "1.21.11 的 Query Entity NBT（F3+I 调试查询）：transaction id + entity id。" +
-			"gmcs 没有该查询的回包路径，default 丢弃只让调试查询无响应，不改变实体或玩家状态。",
-		verifiedBy: []string{"TestF39C2SParseQueryEntityNBT"},
+		parse: "ParseQueryEntityNBT", handler: "session.handleQueryEntityNBT", completeness: "full",
+		note: "1.21.11 的 Query Entity NBT（F3+I 调试查询）：2 级及以上管理员查询同维度实体 NBT，" +
+			"以 Tag Query Response（clientbound 0x79）回送；不存在返回 TAG_End，非管理员静默忽略。",
+		verifiedBy: []string{"TestF39C2SParseQueryEntityNBT", "TestNBTQueryBlockAndEntityResponse"},
 	},
 	{
 		constName: "PlayServerboundPacketIDInteract", id: 0x19, stage: "play",

@@ -6,10 +6,60 @@ package vanilla
 
 import (
 	"maps"
-	"sort"
-	"strconv"
+	"slices"
+	"sync"
 
 	"gmcs/internal/registry"
+)
+
+type treeVineFace struct {
+	pos featurePosition
+	dir multifaceDirection
+}
+
+type treePlacementScratch struct {
+	occupied map[featurePosition]bool
+	pending  [7][]featurePosition
+	faces    []treeVineFace
+}
+
+var treePlacementPool = sync.Pool{
+	New: func() any {
+		return &treePlacementScratch{
+			occupied: make(map[featurePosition]bool, 128),
+		}
+	},
+}
+
+func acquireTreePlacementScratch() *treePlacementScratch {
+	return treePlacementPool.Get().(*treePlacementScratch)
+}
+
+func releaseTreePlacementScratch(s *treePlacementScratch) {
+	if len(s.occupied) <= 4096 {
+		clear(s.occupied)
+	} else {
+		s.occupied = make(map[featurePosition]bool, 128)
+	}
+	for i := range s.pending {
+		if cap(s.pending[i]) <= 2048 {
+			s.pending[i] = s.pending[i][:0]
+		} else {
+			s.pending[i] = nil
+		}
+	}
+	if cap(s.faces) <= 2048 {
+		s.faces = s.faces[:0]
+	} else {
+		s.faces = nil
+	}
+	treePlacementPool.Put(s)
+}
+
+var (
+	leafDistanceStrings = [8]string{"0", "1", "2", "3", "4", "5", "6", "7"}
+	leafDistanceMu      sync.RWMutex
+	leafDistanceCache   = make(map[uint32]SurfaceBlock, 128)
 )
 
 // finishTreePlacement 对应 TreeFeature.updateLeaves 和后续边缘更新。传播限于本次放置的
@@ -25,18 +75,22 @@ func finishTreePlacement(chunk *GeneratedChunk, world *featureWorld, logs, leave
 		first = leaves[0]
 	}
 	lo, hi := first, first
-	for _, positions := range [][]featurePosition{logs, leaves, decorations} {
+	groups := [3][]featurePosition{logs, leaves, decorations}
+	for _, positions := range groups {
 		for _, pos := range positions {
 			lo = featurePosition{minInt(lo.x, pos.x), minInt(lo.y, pos.y), minInt(lo.z, pos.z)}
 			hi = featurePosition{maxInt(hi.x, pos.x), maxInt(hi.y, pos.y), maxInt(hi.z, pos.z)}
 		}
 	}
+	scratch := acquireTreePlacementScratch()
+	defer releaseTreePlacementScratch(scratch)
+
 	// 原版 voxel shape 包含原木、装饰器和传播触达的方块。
-	occupied := make(map[featurePosition]bool, len(logs)+len(leaves)+len(decorations))
+	occupied := scratch.occupied
 	for _, pos := range decorations {
 		occupied[pos] = true
 	}
-	var pending [7][]featurePosition
+	pending := &scratch.pending
 	pending[0] = append(pending[0], logs...)
 	for distance := 0; distance < len(pending); {
 		if len(pending[distance]) == 0 {
@@ -72,17 +126,25 @@ func finishTreePlacement(chunk *GeneratedChunk, world *featureWorld, logs, leave
 		}
 		distance = nextDistance
 	}
-	updateTreeVineEdges(chunk, world, occupied)
+	updateTreeVineEdges(chunk, world, occupied, &scratch.faces)
+}
+
+func treeVineFaceOrder(f treeVineFace) [4]int {
+	x, y, z := f.pos.x, f.pos.y, f.pos.z
+	switch f.dir.axis {
+	case 2:
+		return [4]int{0, x, y, z + maxInt(0, f.dir.dz)}
+	case 0:
+		return [4]int{2, y, z, x + maxInt(0, f.dir.dx)}
+	default:
+		return [4]int{1, z, x, y + maxInt(0, f.dir.dy)}
+	}
 }
 
 // TreeFeature 最后对 voxel shape 的边缘调用 StructureTemplate.updateShapeAtEdge。
 // VineBlock 在非下方的邻居更新中重新校验连接，包括从上面的藤蔓继承侧面。
-func updateTreeVineEdges(chunk *GeneratedChunk, world *featureWorld, occupied map[featurePosition]bool) {
-	type face struct {
-		pos featurePosition
-		dir multifaceDirection
-	}
-	var faces []face
+func updateTreeVineEdges(chunk *GeneratedChunk, world *featureWorld, occupied map[featurePosition]bool, facesBuf *[]treeVineFace) {
+	faces := (*facesBuf)[:0]
 	for pos := range occupied {
 		insideVine := treeViewBlockAt(chunk, world, pos.x, pos.y, pos.z).Name == "minecraft:vine"
 		for _, dir := range multifaceDirections {
@@ -91,31 +153,27 @@ func updateTreeVineEdges(chunk *GeneratedChunk, world *featureWorld, occupied ma
 				continue
 			}
 			if insideVine || treeViewBlockAt(chunk, world, near.x, near.y, near.z).Name == "minecraft:vine" {
-				faces = append(faces, face{pos, dir})
+				faces = append(faces, treeVineFace{pos, dir})
 			}
 		}
+	}
+	*facesBuf = faces
+	if len(faces) == 0 {
+		return
 	}
 	// DiscreteVoxelShape.forAllFaces 遍历 Z、Y、X 三组切面。相邻藤蔓
 	// 可依赖上一格的状态，因此保留原版面遍历顺序。
-	faceOrder := func(f face) [4]int {
-		x, y, z := f.pos.x, f.pos.y, f.pos.z
-		switch f.dir.axis {
-		case 2:
-			return [4]int{0, x, y, z + maxInt(0, f.dir.dz)}
-		case 0:
-			return [4]int{2, y, z, x + maxInt(0, f.dir.dx)}
-		default:
-			return [4]int{1, z, x, y + maxInt(0, f.dir.dy)}
-		}
-	}
-	sort.Slice(faces, func(i, j int) bool {
-		a, b := faceOrder(faces[i]), faceOrder(faces[j])
+	slices.SortFunc(faces, func(fi, fj treeVineFace) int {
+		a, b := treeVineFaceOrder(fi), treeVineFaceOrder(fj)
 		for k := range a {
-			if a[k] != b[k] {
-				return a[k] < b[k]
+			if a[k] < b[k] {
+				return -1
+			}
+			if a[k] > b[k] {
+				return 1
 			}
 		}
-		return false
+		return 0
 	})
 	for _, f := range faces {
 		x, y, z := f.pos.x, f.pos.y, f.pos.z
@@ -167,15 +225,15 @@ func leafBlockDistance(block SurfaceBlock) int {
 		return 0
 	}
 	if raw, ok := block.Properties["distance"]; ok {
-		if distance, err := strconv.Atoi(raw); err == nil && distance >= 1 && distance <= 7 {
-			return distance
+		if len(raw) == 1 && raw[0] >= '1' && raw[0] <= '7' {
+			return int(raw[0] - '0')
 		}
 	}
 	return 7
 }
 
-// setLeafDistance 写入树叶的 minecraft:distance 属性；属性表按方块复制，
-// 避免多个树叶共享 configuration.leaves 的 map。
+// setLeafDistance 写入树叶的 minecraft:distance 属性；缓存 (origBlockID, distance) → 不可变
+// SurfaceBlock，消除逐叶复制 map[string]string 的堆分配。
 func setLeafDistance(chunk *GeneratedChunk, world *featureWorld, pos featurePosition, distance int) {
 	if distance < 1 || distance > 7 {
 		return
@@ -184,15 +242,26 @@ func setLeafDistance(chunk *GeneratedChunk, world *featureWorld, pos featurePosi
 	if !isLeafBlock(block.Name) {
 		return
 	}
-	raw := strconv.Itoa(distance)
+	raw := leafDistanceStrings[distance]
 	if existing, ok := block.Properties["distance"]; ok && existing == raw {
 		return
 	}
-	properties := make(map[string]string, len(block.Properties)+1)
-	for key, value := range block.Properties {
-		properties[key] = value
+	origID := internBlock(block)
+	key := (uint32(origID) << 3) | uint32(distance)
+	leafDistanceMu.RLock()
+	cached, ok := leafDistanceCache[key]
+	leafDistanceMu.RUnlock()
+	if !ok {
+		properties := make(map[string]string, len(block.Properties)+1)
+		for k, v := range block.Properties {
+			properties[k] = v
+		}
+		properties["distance"] = raw
+		cached = block
+		cached.Properties = properties
+		leafDistanceMu.Lock()
+		leafDistanceCache[key] = cached
+		leafDistanceMu.Unlock()
 	}
-	properties["distance"] = raw
-	block.Properties = properties
-	setTreeBlock(chunk, world, pos.x, pos.y, pos.z, block)
+	setTreeBlock(chunk, world, pos.x, pos.y, pos.z, cached)
 }

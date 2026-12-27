@@ -70,6 +70,8 @@ func (s *Server) executeCommandWithResult(executor, player *session, source comm
 		return s.executeSeedCommandResult(player, fields)
 	case "data":
 		return s.executeDataCommandResult(player, source, rawCommandArgument(commandLine))
+	case "fill":
+		return s.handleFillCommand(player, source, rawCommandArgument(commandLine))
 	case "clear":
 		return s.handleClearCommand(player, source, strings.Join(fields[1:], " "))
 	case "function":

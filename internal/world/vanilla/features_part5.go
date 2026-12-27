@@ -9,6 +9,7 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"sync"
 
 	"gmcs/internal/registry"
 )
@@ -19,46 +20,69 @@ func sortFeaturePositionsByY(positions []featurePosition) {
 	})
 }
 
+type javaHashNode struct {
+	pos  featurePosition
+	hash uint32
+	next int32
+}
+
+type javaHashScratch struct {
+	head    []int32
+	tail    []int32
+	altHead []int32
+	altTail []int32
+	nodes   []javaHashNode
+}
+
+var javaHashPool = sync.Pool{
+	New: func() any {
+		return &javaHashScratch{
+			head:    make([]int32, 0, 128),
+			tail:    make([]int32, 0, 128),
+			altHead: make([]int32, 0, 128),
+			altTail: make([]int32, 0, 128),
+			nodes:   make([]javaHashNode, 0, 128),
+		}
+	},
+}
+
+func resetInt32Slice(dst []int32, n int) []int32 {
+	if cap(dst) < n {
+		dst = make([]int32, n)
+	} else {
+		dst = dst[:n]
+	}
+	for i := range dst {
+		dst[i] = -1
+	}
+	return dst
+}
+
 // javaBlockPosHashSetOrder 模拟原版 TreeFeature 中 HashSet<BlockPos> 的
 // 迭代顺序：BlockPos.hashCode = ((y + z*31)*31 + x)，HashMap 初始容量 16、
 // 负载因子 0.75，满阈值后翻倍并按低位链表顺序重排。TreeDecorator.Context
 // 会先复制该迭代顺序再按 y 稳定排序；同层坐标顺序直接决定装饰器随机流。
 func javaBlockPosHashSetOrder(positions []featurePosition) []featurePosition {
-	type entry struct {
-		pos  featurePosition
-		hash uint32
+	if len(positions) == 0 {
+		return []featurePosition{}
 	}
-	capacity := 0
-	threshold := 0
-	var buckets [][]entry
+	s := javaHashPool.Get().(*javaHashScratch)
+	capacity := 16
+	threshold := 12
+	head := resetInt32Slice(s.head, capacity)
+	tail := resetInt32Slice(s.tail, capacity)
+	altHead := s.altHead
+	altTail := s.altTail
+	nodes := s.nodes[:0]
 	count := 0
-	hashOf := func(p featurePosition) uint32 {
-		h := int32((p.y+p.z*31)*31 + p.x)
-		return uint32(h) ^ (uint32(h) >> 16)
-	}
-	resize := func(newCapacity int) {
-		newBuckets := make([][]entry, newCapacity)
-		for _, bucket := range buckets {
-			for _, e := range bucket {
-				idx := int(e.hash & uint32(newCapacity-1))
-				newBuckets[idx] = append(newBuckets[idx], e)
-			}
-		}
-		capacity = newCapacity
-		threshold = capacity * 3 / 4
-		buckets = newBuckets
-	}
+
 	for _, p := range positions {
-		if capacity == 0 {
-			capacity = 16
-			threshold = 12
-			buckets = make([][]entry, capacity)
-		}
-		h := hashOf(p)
+		h32 := int32((p.y+p.z*31)*31 + p.x)
+		h := uint32(h32) ^ (uint32(h32) >> 16)
 		idx := int(h & uint32(capacity-1))
 		exists := false
-		for _, e := range buckets[idx] {
-			if e.pos == p {
+		for cur := head[idx]; cur != -1; cur = nodes[cur].next {
+			if nodes[cur].pos == p {
 				exists = true
 				break
 			}
@@ -66,17 +90,57 @@ func javaBlockPosHashSetOrder(positions []featurePosition) []featurePosition {
 		if exists {
 			continue
 		}
-		buckets[idx] = append(buckets[idx], entry{pos: p, hash: h})
+		ni := int32(len(nodes))
+		nodes = append(nodes, javaHashNode{pos: p, hash: h, next: -1})
+		if head[idx] == -1 {
+			head[idx] = ni
+			tail[idx] = ni
+		} else {
+			nodes[tail[idx]].next = ni
+			tail[idx] = ni
+		}
 		count++
 		if count > threshold {
-			resize(capacity * 2)
+			newCapacity := capacity * 2
+			altHead = resetInt32Slice(altHead, newCapacity)
+			altTail = resetInt32Slice(altTail, newCapacity)
+			mask := uint32(newCapacity - 1)
+			for b := 0; b < capacity; b++ {
+				for cur := head[b]; cur != -1; {
+					next := nodes[cur].next
+					nodes[cur].next = -1
+					nidx := int(nodes[cur].hash & mask)
+					if altHead[nidx] == -1 {
+						altHead[nidx] = cur
+						altTail[nidx] = cur
+					} else {
+						nodes[altTail[nidx]].next = cur
+						altTail[nidx] = cur
+					}
+					cur = next
+				}
+			}
+			head, altHead = altHead, head
+			tail, altTail = altTail, tail
+			capacity = newCapacity
+			threshold = capacity * 3 / 4
 		}
 	}
+
 	out := make([]featurePosition, 0, count)
-	for _, bucket := range buckets {
-		for _, e := range bucket {
-			out = append(out, e.pos)
+	for b := 0; b < capacity; b++ {
+		for cur := head[b]; cur != -1; cur = nodes[cur].next {
+			out = append(out, nodes[cur].pos)
 		}
+	}
+
+	if cap(nodes) <= 8192 && cap(head) <= 4096 && cap(altHead) <= 4096 {
+		s.head = head[:0]
+		s.tail = tail[:0]
+		s.altHead = altHead[:0]
+		s.altTail = altTail[:0]
+		s.nodes = nodes[:0]
+		javaHashPool.Put(s)
 	}
 	return out
 }
@@ -85,7 +149,7 @@ func javaBlockPosHashSetOrder(positions []featurePosition) []featurePosition {
 // 邻域（原版 WorldGenRegion），没有 world 的单元测试回退到中心区块。
 // 中心区块内的写入直接落在 chunk 上，装饰器通过 featureWorld 读取越界位置。
 func treeViewBlockAt(chunk *GeneratedChunk, world *featureWorld, x, y, z int) SurfaceBlock {
-	if world != nil && !chunk.InRange(x, y, z) {
+	if world != nil {
 		return world.BlockAt(x, y, z)
 	}
 	return chunk.BlockAt(x, y, z)
@@ -799,6 +863,13 @@ func (r *Router) placeFoliageLayer(chunk *GeneratedChunk, world *featureWorld, r
 }
 
 // placeOre 复刻 1.21.11 OreFeature.place / placeOre（见 CFR 反编译 eys）。
+var oreVisitedPool = sync.Pool{
+	New: func() any {
+		b := make([]uint64, 0, 256)
+		return &b
+	},
+}
+
 func (r *Router) placeOre(world *featureWorld, random *legacyRandom, configuration oreConfiguration, originX, originY, originZ int) {
 	if configuration.scattered {
 		r.placeScatteredOre(world, random, configuration, originX, originY, originZ)
@@ -836,7 +907,13 @@ func (r *Router) placeOre(world *featureWorld, random *legacyRandom, configurati
 		return
 	}
 	targetCount := configuration.size
-	centers := make([]float64, targetCount*4)
+	var centerBuf [256]float64
+	var centers []float64
+	if targetCount*4 <= len(centerBuf) {
+		centers = centerBuf[:targetCount*4]
+	} else {
+		centers = make([]float64, targetCount*4)
+	}
 	for i := 0; i < targetCount; i++ {
 		t := float32(i) / float32(targetCount)
 		centerX := lerp(float64(t), x1, x2)
@@ -878,7 +955,22 @@ func (r *Router) placeOre(world *featureWorld, random *legacyRandom, configurati
 	}
 	// 原版使用 BitSet，索引按 stride sizeX/sizeY 计算；x/z 闭区间端点
 	// (min+sizeX) 的最大索引超出 sizeX*sizeY*sizeX，必须按完整跨度分配。
-	visited := make([]bool, sizeX+sizeY*sizeX+sizeX*sizeX*sizeY+1)
+	visitedBits := sizeX + sizeY*sizeX + sizeX*sizeX*sizeY + 1
+	wordCount := (visitedBits + 63) >> 6
+	visPtr := oreVisitedPool.Get().(*[]uint64)
+	visited := *visPtr
+	if cap(visited) < wordCount {
+		visited = make([]uint64, wordCount)
+	} else {
+		visited = visited[:wordCount]
+		clear(visited)
+	}
+	defer func() {
+		if cap(visited) <= 4096 {
+			*visPtr = visited
+			oreVisitedPool.Put(visPtr)
+		}
+	}()
 	for i := 0; i < targetCount; i++ {
 		ellipsoidRadius := centers[i*4+3]
 		if ellipsoidRadius < 0 {
@@ -912,10 +1004,15 @@ func (r *Router) placeOre(world *featureWorld, random *legacyRandom, configurati
 						continue
 					}
 					index := x - minX + (y-minY)*sizeX + (z-minZ)*sizeX*sizeY
-					if index < 0 || index >= len(visited) || visited[index] {
+					if index < 0 || index >= visitedBits {
 						continue
 					}
-					visited[index] = true
+					wordIdx := index >> 6
+					bitMask := uint64(1) << uint(index&63)
+					if visited[wordIdx]&bitMask != 0 {
+						continue
+					}
+					visited[wordIdx] |= bitMask
 					if !world.coversChunk(x, z) {
 						continue
 					}

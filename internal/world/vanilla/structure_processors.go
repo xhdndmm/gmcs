@@ -609,7 +609,9 @@ func applyTemplateRulesWithNBTAtStatus(template *structureTemplate, state Surfac
 	if template == nil || len(template.rules) == 0 {
 		return state, nbt, false
 	}
-	random := newLegacyRandom(mthGetSeed(x, y, z))
+	var rng legacyRandom
+	rng.setSeed(mthGetSeed(x, y, z))
+	random := &rng
 	for index, rule := range template.rules {
 		if rule.Output == nil {
 			continue

@@ -114,6 +114,7 @@ func dimensionTypeForSetting(settingName string) (string, bool) {
 type surfaceRuleCache struct {
 	once      sync.Once
 	rule      surfaceRule
+	compiled  *compiledSurfaceProgram
 	err       error
 	noiseOnce sync.Once
 	static    *surfaceSystemStatic
@@ -175,7 +176,7 @@ func NewRouterWithPerformance(data *Data, settingName string, seed int64, profil
 		structuresEnabled:    true,
 		biomeFeaturesEnabled: true,
 		regionsEnabled:       true,
-		featureCache:         newFeatureResultCacheWithLimits(profile.FeatureResultCacheLimit, profile.PreparedChunkCacheLimit),
+		featureCache:         newFeatureResultCacheWithLimits(netherFeatureCacheLimit(setting.Name, profile.FeatureResultCacheLimit), profile.PreparedChunkCacheLimit),
 		baseChunkCache:       newBaseChunkCache(profile.BaseChunkCacheLimit),
 		featureRegionWorkers: profile.FeatureRegionWorkers,
 		basePrefetchWorkers:  profile.BasePrefetchWorkers,
@@ -483,12 +484,30 @@ func (r *Router) ClearCaches() {
 
 // SetBeardifierEnabled 控制结构是否在密度阶段应用 Beardifier（对拍用）。
 func (r *Router) SetBeardifierEnabled(enabled bool) {
+	if r.beardEnabled == enabled {
+		return
+	}
 	r.beardEnabled = enabled
+	if r.baseChunkCache != nil {
+		r.baseChunkCache.clear()
+	}
+	if r.featureCache != nil {
+		r.featureCache.clear()
+	}
 }
 
 // SetStructuresEnabled 控制是否在区块生成末尾放置结构（诊断/对拍用）。
 func (r *Router) SetStructuresEnabled(enabled bool) {
+	if r.structuresEnabled == enabled {
+		return
+	}
 	r.structuresEnabled = enabled
+	if r.baseChunkCache != nil {
+		r.baseChunkCache.clear()
+	}
+	if r.featureCache != nil {
+		r.featureCache.clear()
+	}
 }
 
 // SetStructureCacheDir 配置结构 start 的磁盘缓存目录（空字符串关闭）。
@@ -608,4 +627,11 @@ func (r *Router) FinalDensity(ctx Context) float64 {
 // （见 ChunkSampler.Substance），表面规则也会改写最终方块。
 func (r *Router) Solid(x, y, z int) bool {
 	return r.FinalDensity(Context{X: x, Y: y, Z: z}) > 0
+}
+
+func netherFeatureCacheLimit(settingName string, limit int) int {
+	if settingName == "minecraft:nether" && limit < 256 {
+		return 256
+	}
+	return limit
 }

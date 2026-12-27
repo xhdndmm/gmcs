@@ -331,7 +331,7 @@ func (r *Router) geodeSetBlock(view geodeBlockAccess, cfg geodeConfiguration, x,
 // geodeWaterSource 近似原版 FluidState.isSource()：含水层/地形里的水源方块
 // 用 level=0（或未写 level）表示。
 func geodeWaterSource(block SurfaceBlock) bool {
-	if block.Name != "minecraft:water" && block.Name != "minecraft:lava" {
+	if block.Name != "minecraft:water" {
 		return false
 	}
 	level, ok := block.Properties["level"]

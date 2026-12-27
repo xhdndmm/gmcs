@@ -384,3 +384,32 @@ func TestF43FeatFreezeTopLayerSnowHasLayers(t *testing.T) {
 		t.Fatal("积雪没有写出 layers=1 的雪层状态")
 	}
 }
+
+func TestTreeViewBlockAtSeesPriorInsideCenterChunk(t *testing.T) {
+	router := mustRouter(t, 4321)
+	chunk := NewGeneratedChunk(0, 0, router.setting.MinY, router.setting.Height)
+	chunk.SetBlock(4, 53, 4, SurfaceBlock{Name: "minecraft:dirt"})
+	world := router.newFeatureWorld(chunk)
+	world.setPrior(map[biomeKey]uint16{
+		makeBiomeKey(4, 53, 4): internBlock(SurfaceBlock{Name: "minecraft:gravel"}),
+	})
+	if got := treeViewBlockAt(chunk, world, 4, 53, 4).Name; got != "minecraft:gravel" {
+		t.Fatalf("treeViewBlockAt 未读取中心区块内的 prior 覆盖：got %s, want minecraft:gravel", got)
+	}
+}
+
+func TestMatchingFluidsRecognizesAquaticWaterBlocks(t *testing.T) {
+	router := mustRouter(t, 4321)
+	waterPred := &blockPredicate{kind: "minecraft:matching_fluids", fluids: []string{"minecraft:water"}}
+	emptyPred := &blockPredicate{kind: "minecraft:matching_fluids", fluids: []string{"minecraft:empty"}}
+	chunk := NewGeneratedChunk(0, 0, router.setting.MinY, router.setting.Height)
+	for _, name := range []string{"minecraft:seagrass", "minecraft:tall_seagrass", "minecraft:kelp", "minecraft:kelp_plant", "minecraft:bubble_column"} {
+		chunk.SetBlock(4, 54, 4, SurfaceBlock{Name: name})
+		if !router.blockPredicateMatches(chunk, waterPred, 4, 54, 4) {
+			t.Fatalf("%s 应匹配 matching_fluids: water", name)
+		}
+		if router.blockPredicateMatches(chunk, emptyPred, 4, 54, 4) {
+			t.Fatalf("%s 不应匹配 matching_fluids: empty", name)
+		}
+	}
+}

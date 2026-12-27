@@ -802,6 +802,19 @@ func (w *World) BlockEntityAt(x, y, z int) (BlockEntity, error) {
 	return entity, nil
 }
 
+// ReadBlockEntityItems 将世界坐标处方块实体的槽位零分配拷贝到 dst。
+func (w *World) ReadBlockEntityItems(x, y, z int, dst []ContainerItem) (int, bool, error) {
+	if _, ok := SectionIndex(y); !ok {
+		return 0, false, nil
+	}
+	chunk, err := w.Chunk(floorDiv(x, SectionSize), floorDiv(z, SectionSize))
+	if err != nil {
+		return 0, false, err
+	}
+	n, ok := chunk.ReadBlockEntityItems(floorMod(x, SectionSize), y, floorMod(z, SectionSize), dst)
+	return n, ok, nil
+}
+
 // SetBlockEntity 设置世界坐标处的方块实体数据并标记区块待保存。
 func (w *World) SetBlockEntity(x, y, z int, entity BlockEntity) error {
 	if _, ok := SectionIndex(y); !ok {
@@ -812,6 +825,21 @@ func (w *World) SetBlockEntity(x, y, z int, entity BlockEntity) error {
 		return err
 	}
 	chunk.SetBlockEntity(floorMod(x, SectionSize), y, floorMod(z, SectionSize), entity)
+	w.MarkDirty(chunk)
+	return nil
+}
+
+// SetBlockEntityItems 就地更新世界坐标处方块实体的槽位（及可选的传送冷却）
+// 并标记区块待保存，复用底层切片以消除高频容器搬运的分配开销。
+func (w *World) SetBlockEntityItems(x, y, z int, typeID int32, src []ContainerItem, cooldown int32, updateCooldown bool) error {
+	if _, ok := SectionIndex(y); !ok {
+		return nil
+	}
+	chunk, err := w.Chunk(floorDiv(x, SectionSize), floorDiv(z, SectionSize))
+	if err != nil {
+		return err
+	}
+	chunk.SetBlockEntityItems(floorMod(x, SectionSize), y, floorMod(z, SectionSize), typeID, src, cooldown, updateCooldown)
 	w.MarkDirty(chunk)
 	return nil
 }

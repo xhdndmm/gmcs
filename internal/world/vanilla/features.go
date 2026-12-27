@@ -31,11 +31,13 @@ type featureRegistry struct {
 
 	// 运行时 JSON 缓存：simple_random_selector / random_boolean_selector
 	// 的内嵌 feature 以及内嵌 configured_feature 在每次放置时都会重复解析。
-	// 这些定义在数据加载后不再变化，按原始 JSON 字节缓存解析结果。
-	refCache             sync.Map // string -> *featureRef
-	inlineConfigured     sync.Map // string -> placedFeature
-	simpleSelectorCache  sync.Map // string -> []*featureRef
-	booleanSelectorCache sync.Map // string -> [2]*featureRef
+	// 使用 RWMutex + map[string] 使 Go 编译器对 m[string(raw)] 启用零分配查表，
+	// 消除原先 sync.Map 每次 Load(string(raw)) 复制整段 JSON 字节的开销。
+	jsonCacheMu          sync.RWMutex
+	refCache             map[string]*featureRef
+	inlineConfigured     map[string]placedFeature
+	simpleSelectorCache  map[string][]*featureRef
+	booleanSelectorCache map[string][2]*featureRef
 
 	// biomeSetCache 跨 Router 会话共享“区块内全部 section 的群系集合”。
 	// 每个新区块第一次作为邻域时需要采样约 1500 个 quart 点；多个预生成
@@ -125,6 +127,8 @@ type fallenTreeConfiguration struct {
 type fossilConfiguration struct {
 	fossilStructures  []string
 	overlayStructures []string
+	fossilProcessors  string
+	overlayProcessors string
 	maxEmptyCorners   int
 }
 
@@ -175,6 +179,7 @@ type vegetationPatchConfiguration struct {
 	vegetationChance  float32
 	radius            intProvider
 	extraEdgeChance   float32
+	waterlogged       bool
 }
 
 type lakeConfiguration struct {
@@ -371,7 +376,26 @@ type treeConfiguration struct {
 	branchEndProvider         intProvider
 	minHeightForLeaves        int
 	bendLength                intProvider
+	trunkCanGrowThroughTag    string
+	trunkCanGrowThroughList   []string
+	rootPlacer                *mangroveRootConfiguration
 	decorators                []treeDecorator
+}
+
+type mangroveRootConfiguration struct {
+	trunkOffsetY       intProvider
+	rootProvider       stateProvider
+	hasAboveRoot       bool
+	aboveRootChance    float32
+	aboveRootProvider  stateProvider
+	canGrowThroughTag  string
+	canGrowThroughList []string
+	maxRootLength      int
+	maxRootWidth       int
+	muddyRootsInTag    string
+	muddyRootsInList   []string
+	muddyRootsProvider stateProvider
+	randomSkewChance   float32
 }
 
 type treeDecorator struct {
@@ -642,6 +666,7 @@ func parseFeatureRegistry(data *Data) (*featureRegistry, error) {
 			if err != nil {
 				return nil, fmt.Errorf("解析 %s 的植被 patch 配置失败：%w", placed.feature, err)
 			}
+			vegetation.waterlogged = placed.kind == "minecraft:waterlogged_vegetation_patch"
 			placed.vegetation = vegetation
 		case "minecraft:block_pile":
 			pile, err := parsePileConfiguration(configured.Config)

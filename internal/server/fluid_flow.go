@@ -199,46 +199,53 @@ func fluidTopAboveBox(w *world.World, bx, by, bz int, minY float64, name string)
 // 这是与“盒所在的方块是流体”单点近似的关键差别：后者会让悬在浅水面上方的
 // 实体保持浮力，也会把 level 1–7 的流动水当成整格顶面。
 func fluidHeightForBox(w *world.World, box world.Box, name string) float64 {
-	maxHeight := 0.0
 	x0 := int(math.Floor(box.MinX))
 	x1 := int(math.Floor(box.MaxX))
 	y0 := int(math.Floor(box.MinY))
 	y1 := int(math.Floor(box.MaxY))
 	z0 := int(math.Floor(box.MinZ))
 	z1 := int(math.Floor(box.MaxZ))
-	if x0 == x1 && y0 == y1 && z0 == z1 {
-		height, _ := fluidTopAboveBox(w, x0, y0, z0, box.MinY, name)
-		return height
+	var wantMask registry.StateKind
+	switch name {
+	case waterBlockName:
+		wantMask = registry.StateKindWater | registry.StateKindWaterlogged
+	case lavaBlockName:
+		wantMask = registry.StateKindLava
+	default:
+		wantMask = registry.StateKindWater | registry.StateKindLava | registry.StateKindWaterlogged
 	}
-	y0 = max(y0, world.WorldMinY)
-	y1 = min(y1, world.WorldMinY+world.WorldHeight-1)
-	// 每批扫描 8 层，额外读取顶上一格以判断完整流体高度。只复用本次
-	// 查询的列数据，避免逐格解析区块/加锁以及再次读取上方方块。
-	var column [9]uint16
-	for bx := x0; bx <= x1; bx++ {
-		for bz := z0; bz <= z1; bz++ {
-			for by := y0; by <= y1; by += len(column) - 1 {
-				to := min(by+len(column)-2, y1)
-				n := w.LoadedColumn(bx, by, to+1, bz, column[:to-by+2])
-				for i := 0; i+1 < n; i++ {
-					kind := registry.StateKindOf(column[i])
-					if kind&(registry.StateKindWater|registry.StateKindLava|registry.StateKindWaterlogged) == 0 {
-						continue
-					}
-					info, ok := fluidInfoForFlowWithKind(column[i], kind)
-					if !ok || info.name != name {
-						continue
-					}
-					surface := float64(info.amount) / 9.0
-					if above, ok := fluidInfoForFlow(column[i+1]); ok && above.name == info.name {
-						surface = 1.0
-					}
-					height := float64(by+i) + surface - box.MinY
-					if height > maxHeight {
-						maxHeight = height
-					}
-				}
-			}
+	var stackBuf [32]world.FluidSample
+	n, extra := w.CollectLoadedFluids(x0, y0, z0, x1, y1, z1, wantMask, stackBuf[:])
+	if n == 0 {
+		return 0
+	}
+	maxHeight := 0.0
+	for i := 0; i < n; i++ {
+		sample := stackBuf[i]
+		info, ok := fluidInfoForFlowWithKind(sample.State, sample.Kind)
+		if !ok || info.name != name {
+			continue
+		}
+		surface := float64(info.amount) / 9.0
+		if above, ok := fluidInfoForFlow(sample.Above); ok && above.name == info.name {
+			surface = 1.0
+		}
+		if height := float64(sample.By) + surface - box.MinY; height > maxHeight {
+			maxHeight = height
+		}
+	}
+	for i := range extra {
+		sample := extra[i]
+		info, ok := fluidInfoForFlowWithKind(sample.State, sample.Kind)
+		if !ok || info.name != name {
+			continue
+		}
+		surface := float64(info.amount) / 9.0
+		if above, ok := fluidInfoForFlow(sample.Above); ok && above.name == info.name {
+			surface = 1.0
+		}
+		if height := float64(sample.By) + surface - box.MinY; height > maxHeight {
+			maxHeight = height
 		}
 	}
 	return maxHeight

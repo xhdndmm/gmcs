@@ -28,12 +28,10 @@ import (
 //   - 每波的第一名劫掠者是袭击队长（mob.RaidCaptain）；队长死亡时给击杀
 //     玩家施加不祥之兆 I（120000 tick），非队长/非玩家击杀不结算；
 //   - 进行中的袭击有 Boss 血条（event.minecraft.raid），进度按当前波次存活
-//     袭击者数量/该波总数近似；不统计队长数量与逐只生命值，袭击队长也没有
-//     旗帜元数据（客户端不会显示队长旗帜）。波次/胜利/失败同时发送标题与
-//     系统消息，文本为固定英文、未接入语言文件。
+//     袭击者数量/该波总数近似；袭击队长头戴不祥旗帜（CustomName="Ominous Banner"），
+//     劫掠兽在 mobGriefing 开启时破坏碰撞盒附近的 #minecraft:leaves。
 //
-// 袭击状态只存在于内存：服务器重启后进行中的袭击消失，未结算的袭击者按
-// 普通生物持久化（entities.json），不重新绑定到袭击。
+// 进行中的袭击随 raids.json 持久化，重启后按生物 UUID 重新绑定存活袭击者。
 const (
 	// raidSpawnRadius 是袭击者相对钟的水平生成半径（格）。
 	raidSpawnRadius = 12.0
@@ -181,7 +179,7 @@ func (s *Server) spawnRaidWave(raid *raidState, wave int) {
 		if i == captainIndex {
 			configure = func(m *mob) {
 				m.RaidCaptain = true
-				if banner, err := item.FromName("minecraft:ominous_banner", 1); err == nil {
+				if banner, ok := ominousBannerStack(); ok {
 					m.Equipment[protocol.EquipmentHead] = banner
 				}
 			}
@@ -411,4 +409,15 @@ func (s *Server) raidBossBarViews() []bossBarView {
 	s.entityMu.Unlock()
 	s.raidMu.Unlock()
 	return bars
+}
+
+// ominousBannerStack 构造袭击队长头部佩戴的不祥旗帜（1.21.11 物品注册表中
+// 没有独立 minecraft:ominous_banner 物品，由 white_banner + Ominous Banner 名称表示）。
+func ominousBannerStack() (item.Stack, bool) {
+	banner, err := item.FromName("minecraft:white_banner", 1)
+	if err != nil {
+		return item.Stack{}, false
+	}
+	banner.CustomName = "Ominous Banner"
+	return banner, true
 }

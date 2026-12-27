@@ -195,6 +195,7 @@ func (s *Server) spawnFallingStalactite(w *world.World, dim world.Dimension, x, 
 	}
 	for _, pos := range updates {
 		s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(world.AirBlock))
+		s.refreshPaintingsAt(dim, pos[0], pos[1], pos[2])
 	}
 	for _, f := range spawned {
 		s.broadcastFallingAdd(f)

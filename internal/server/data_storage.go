@@ -1,0 +1,813 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package server
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+
+	"gmcs/internal/protocol"
+)
+
+const dataStorageFileName = "data_storage.json"
+
+// normalizeDataStorageID 把 /data storage 的命名空间 ID 归一化（无冒号时补 minecraft:）。
+func normalizeDataStorageID(raw string) string {
+	id := strings.ToLower(strings.TrimSpace(raw))
+	if id == "" {
+		return ""
+	}
+	if !strings.Contains(id, ":") {
+		return "minecraft:" + id
+	}
+	return id
+}
+
+// loadDataStorage 从世界目录加载 data_storage.json；文件不存在时跳过。
+func (s *Server) loadDataStorage() error {
+	if s.config.WorldDir == "" {
+		return nil
+	}
+	path := filepath.Join(s.config.WorldDir, dataStorageFileName)
+	content, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("读取 %s：%w", path, err)
+	}
+	var loaded map[string]map[string]any
+	if err := json.Unmarshal(content, &loaded); err != nil {
+		return fmt.Errorf("解析 %s：%w", path, err)
+	}
+	s.dataStorageMu.Lock()
+	s.dataStorage = make(map[string]map[string]any, len(loaded))
+	for id, comp := range loaded {
+		if comp == nil {
+			comp = make(map[string]any)
+		}
+		s.dataStorage[normalizeDataStorageID(id)] = comp
+	}
+	s.dataStorageMu.Unlock()
+	return nil
+}
+
+// saveDataStorage 原子保存所有 /data storage 命名空间数据到 data_storage.json。
+func (s *Server) saveDataStorage() error {
+	if s.config.WorldDir == "" {
+		return nil
+	}
+	s.dataStorageMu.Lock()
+	if len(s.dataStorage) == 0 {
+		s.dataStorageMu.Unlock()
+		path := filepath.Join(s.config.WorldDir, dataStorageFileName)
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	snapshot := make(map[string]map[string]any, len(s.dataStorage))
+	for k, v := range s.dataStorage {
+		snapshot[k] = v
+	}
+	s.dataStorageMu.Unlock()
+
+	content, err := json.MarshalIndent(snapshot, "", "  ")
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(s.config.WorldDir, dataStorageFileName)
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, content, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// handleDataGetStorage 实现 /data get storage <id> [<path>] [<scale>]。
+func (s *Server) handleDataGetStorage(player *session, fields []string) {
+	if len(fields) < 3 || len(fields) > 5 {
+		player.tryWrite(protocol.EncodeSystemChat("用法：/data get storage <id> [路径] [缩放]"))
+		return
+	}
+	id := normalizeDataStorageID(fields[2])
+	path := ""
+	if len(fields) >= 4 {
+		path = fields[3]
+	}
+	hasScale := len(fields) == 5
+	var scale float64 = 1
+	if hasScale {
+		parsedScale, err := strconv.ParseFloat(fields[4], 64)
+		if err != nil || math.IsNaN(parsedScale) || math.IsInf(parsedScale, 0) {
+			player.tryWrite(protocol.EncodeSystemChat("缩放系数无效：" + fields[4]))
+			return
+		}
+		scale = parsedScale
+	}
+	s.dataStorageMu.Lock()
+	root := s.dataStorage[id]
+	var val any
+	var exists bool
+	var err error
+	if path == "" {
+		if root == nil {
+			val = map[string]any{}
+		} else {
+			val = cloneStorageValue(root)
+		}
+		exists = true
+	} else if root != nil {
+		val, exists, err = storageGetPath(root, path)
+		if exists && err == nil {
+			val = cloneStorageValue(val)
+		}
+	}
+	s.dataStorageMu.Unlock()
+
+	if err != nil {
+		player.tryWrite(protocol.EncodeSystemChat(err.Error()))
+		return
+	}
+	if !exists {
+		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("Storage %s 中未找到路径 %s。", id, path)))
+		return
+	}
+	if hasScale {
+		num, ok := storageAsFloat64(val)
+		if !ok {
+			player.tryWrite(protocol.EncodeSystemChat("指定路径的值不是数值，无法按缩放系数读取。"))
+			return
+		}
+		scaled := int64(math.Floor(num * scale))
+		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("Storage %s has the following contents after scale factor of %v: %d", id, scale, scaled)))
+		return
+	}
+	player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("Storage %s has the following contents: %s", id, formatStorageSNBT(val))))
+}
+
+// handleDataStorageMutation 实现 /data merge|modify|remove storage <id> ...。
+func (s *Server) handleDataStorageMutation(player *session, source commandSource, action string, fields []string) bool {
+	if len(fields) < 4 {
+		player.tryWrite(protocol.EncodeSystemChat("用法：/data " + action + " storage <id> ..."))
+		return true
+	}
+	id := normalizeDataStorageID(fields[2])
+	switch action {
+	case "merge":
+		if len(fields) != 4 {
+			player.tryWrite(protocol.EncodeSystemChat("用法：/data merge storage <id> <NBT>"))
+			return true
+		}
+		val, err := parseStorageSNBTValue(fields[3])
+		if err != nil {
+			player.tryWrite(protocol.EncodeSystemChat("NBT 语法错误：" + err.Error()))
+			return true
+		}
+		comp, ok := val.(map[string]any)
+		if !ok {
+			player.tryWrite(protocol.EncodeSystemChat("/data merge storage 需要 Compound NBT（{...}）。"))
+			return true
+		}
+		s.dataStorageMu.Lock()
+		if s.dataStorage == nil {
+			s.dataStorage = make(map[string]map[string]any)
+		}
+		root := s.dataStorage[id]
+		if root == nil {
+			root = make(map[string]any)
+			s.dataStorage[id] = root
+		}
+		mergeStorageCompound(root, comp)
+		s.dataStorageMu.Unlock()
+		_ = s.saveDataStorage()
+		player.tryWrite(protocol.EncodeSystemChat("Modified storage " + id))
+		return true
+
+	case "remove":
+		if len(fields) != 4 {
+			player.tryWrite(protocol.EncodeSystemChat("用法：/data remove storage <id> <路径>"))
+			return true
+		}
+		s.dataStorageMu.Lock()
+		root := s.dataStorage[id]
+		var removed bool
+		var err error
+		if root != nil {
+			removed, err = storageRemovePath(root, fields[3])
+		}
+		s.dataStorageMu.Unlock()
+		if err != nil {
+			player.tryWrite(protocol.EncodeSystemChat(err.Error()))
+			return true
+		}
+		if !removed {
+			player.tryWrite(protocol.EncodeSystemChat("未找到可移除的路径：" + fields[3]))
+			return true
+		}
+		_ = s.saveDataStorage()
+		player.tryWrite(protocol.EncodeSystemChat("Modified storage " + id))
+		return true
+
+	case "modify":
+		if len(fields) < 6 {
+			player.tryWrite(protocol.EncodeSystemChat("用法：/data modify storage <id> <路径> set|merge|append|prepend|insert <下标> value <NBT>|from ..."))
+			return true
+		}
+		targetPath := fields[3]
+		op := strings.ToLower(fields[4])
+		idx := 5
+		insertIdx := 0
+		if op == "insert" {
+			if len(fields) < 7 {
+				player.tryWrite(protocol.EncodeSystemChat("用法：/data modify storage <id> <路径> insert <下标> value <NBT>|from ..."))
+				return true
+			}
+			parsedIdx, err := strconv.Atoi(fields[5])
+			if err != nil {
+				player.tryWrite(protocol.EncodeSystemChat("insert 下标无效：" + fields[5]))
+				return true
+			}
+			insertIdx = parsedIdx
+			idx = 6
+		}
+		switch op {
+		case "set", "merge", "append", "prepend", "insert":
+		default:
+			player.tryWrite(protocol.EncodeSystemChat("不支持的 modify 操作：" + fields[4]))
+			return true
+		}
+		if idx >= len(fields) {
+			player.tryWrite(protocol.EncodeSystemChat("缺少 value 或 from 来源。"))
+			return true
+		}
+		var newVal any
+		var err error
+		if strings.EqualFold(fields[idx], "value") {
+			if idx+1 >= len(fields) {
+				player.tryWrite(protocol.EncodeSystemChat("value 缺少 NBT 参数。"))
+				return true
+			}
+			raw := strings.Join(fields[idx+1:], " ")
+			newVal, err = parseStorageSNBTValue(raw)
+			if err != nil {
+				player.tryWrite(protocol.EncodeSystemChat("NBT 语法错误：" + err.Error()))
+				return true
+			}
+		} else if strings.EqualFold(fields[idx], "from") {
+			raw, srcErr := s.commandDataModifySource(player, source, fields[idx:])
+			if srcErr != nil {
+				player.tryWrite(protocol.EncodeSystemChat(srcErr.Error()))
+				return true
+			}
+			newVal, err = parseStorageSNBTValue(raw)
+			if err != nil {
+				newVal = raw
+			}
+		} else {
+			player.tryWrite(protocol.EncodeSystemChat("期望 value 或 from，收到：" + fields[idx]))
+			return true
+		}
+
+		s.dataStorageMu.Lock()
+		if s.dataStorage == nil {
+			s.dataStorage = make(map[string]map[string]any)
+		}
+		root := s.dataStorage[id]
+		if root == nil {
+			root = make(map[string]any)
+			s.dataStorage[id] = root
+		}
+		err = storageModifyPath(root, targetPath, op, insertIdx, newVal)
+		s.dataStorageMu.Unlock()
+		if err != nil {
+			player.tryWrite(protocol.EncodeSystemChat(err.Error()))
+			return true
+		}
+		_ = s.saveDataStorage()
+		player.tryWrite(protocol.EncodeSystemChat("Modified storage " + id))
+		return true
+	}
+	return false
+}
+
+// storageValueSNBTForModify 供 /data modify ... from storage <id> [<path>] 读取 SNBT 值。
+func (s *Server) storageValueSNBTForModify(rawID, path string) (string, error) {
+	id := normalizeDataStorageID(rawID)
+	s.dataStorageMu.Lock()
+	defer s.dataStorageMu.Unlock()
+	root := s.dataStorage[id]
+	if path == "" {
+		if root == nil {
+			return "{}", nil
+		}
+		return formatStorageSNBT(root), nil
+	}
+	if root == nil {
+		return "", fmt.Errorf("storage %s 不存在路径 %s", id, path)
+	}
+	val, ok, err := storageGetPath(root, path)
+	if err != nil {
+		return "", err
+	}
+	if !ok {
+		return "", fmt.Errorf("storage %s 不存在路径 %s", id, path)
+	}
+	return formatStorageSNBT(val), nil
+}
+
+type storagePathSeg struct {
+	key      string
+	hasIndex bool
+	index    int
+}
+
+func parseStoragePath(path string) ([]storagePathSeg, error) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return nil, errors.New("路径不能为空")
+	}
+	var segs []storagePathSeg
+	parts := strings.Split(path, ".")
+	for _, part := range parts {
+		if part == "" {
+			return nil, fmt.Errorf("无效路径：%s", path)
+		}
+		rem := part
+		for rem != "" {
+			lb := strings.IndexByte(rem, '[')
+			if lb < 0 {
+				segs = append(segs, storagePathSeg{key: rem})
+				break
+			}
+			if lb > 0 {
+				segs = append(segs, storagePathSeg{key: rem[:lb]})
+			}
+			rb := strings.IndexByte(rem[lb:], ']')
+			if rb < 0 {
+				return nil, fmt.Errorf("路径括号未闭合：%s", path)
+			}
+			idxStr := strings.TrimSpace(rem[lb+1 : lb+rb])
+			idx, err := strconv.Atoi(idxStr)
+			if err != nil {
+				return nil, fmt.Errorf("无效列表下标 %q", idxStr)
+			}
+			segs = append(segs, storagePathSeg{hasIndex: true, index: idx})
+			rem = rem[lb+rb+1:]
+		}
+	}
+	return segs, nil
+}
+
+func resolveSliceIndex(n, idx int) (int, bool) {
+	if idx < 0 {
+		idx = n + idx
+	}
+	if idx < 0 || idx >= n {
+		return 0, false
+	}
+	return idx, true
+}
+
+func storageGetPath(root map[string]any, path string) (any, bool, error) {
+	segs, err := parseStoragePath(path)
+	if err != nil {
+		return nil, false, err
+	}
+	var cur any = root
+	for _, seg := range segs {
+		if seg.hasIndex {
+			list, ok := cur.([]any)
+			if !ok {
+				return nil, false, nil
+			}
+			i, ok := resolveSliceIndex(len(list), seg.index)
+			if !ok {
+				return nil, false, nil
+			}
+			cur = list[i]
+		} else {
+			m, ok := cur.(map[string]any)
+			if !ok {
+				return nil, false, nil
+			}
+			next, exists := m[seg.key]
+			if !exists {
+				return nil, false, nil
+			}
+			cur = next
+		}
+	}
+	return cur, true, nil
+}
+
+func storageModifyPath(root map[string]any, path, op string, insertIdx int, val any) error {
+	segs, err := parseStoragePath(path)
+	if err != nil {
+		return err
+	}
+	var cur any = root
+	for i := 0; i < len(segs)-1; i++ {
+		seg := segs[i]
+		if seg.hasIndex {
+			list, ok := cur.([]any)
+			if !ok {
+				return fmt.Errorf("路径 %s 中间节点不是列表", path)
+			}
+			idx, ok := resolveSliceIndex(len(list), seg.index)
+			if !ok {
+				return fmt.Errorf("列表下标越界：%d", seg.index)
+			}
+			cur = list[idx]
+		} else {
+			m, ok := cur.(map[string]any)
+			if !ok {
+				return fmt.Errorf("路径 %s 中间节点不是 Compound", path)
+			}
+			next, exists := m[seg.key]
+			if !exists {
+				nextMap := make(map[string]any)
+				m[seg.key] = nextMap
+				next = nextMap
+			}
+			cur = next
+		}
+	}
+	last := segs[len(segs)-1]
+	applyOp := func(existing any, hasExisting bool) (any, error) {
+		switch op {
+		case "set":
+			return cloneStorageValue(val), nil
+		case "merge":
+			srcComp, ok := val.(map[string]any)
+			if !ok {
+				return nil, errors.New("merge 操作需要 Compound 值")
+			}
+			if !hasExisting {
+				return cloneStorageValue(srcComp), nil
+			}
+			dstComp, ok := existing.(map[string]any)
+			if !ok {
+				return nil, errors.New("目标路径不是 Compound，无法 merge")
+			}
+			mergeStorageCompound(dstComp, srcComp)
+			return dstComp, nil
+		case "append", "prepend", "insert":
+			var list []any
+			if hasExisting {
+				var ok bool
+				list, ok = existing.([]any)
+				if !ok {
+					return nil, fmt.Errorf("目标路径不是列表，无法执行 %s", op)
+				}
+			}
+			item := cloneStorageValue(val)
+			switch op {
+			case "append":
+				return append(list, item), nil
+			case "prepend":
+				return append([]any{item}, list...), nil
+			case "insert":
+				pos := insertIdx
+				if pos < 0 {
+					pos = len(list) + pos
+				}
+				if pos < 0 || pos > len(list) {
+					return nil, fmt.Errorf("insert 下标越界：%d", insertIdx)
+				}
+				out := make([]any, 0, len(list)+1)
+				out = append(out, list[:pos]...)
+				out = append(out, item)
+				out = append(out, list[pos:]...)
+				return out, nil
+			}
+		}
+		return nil, fmt.Errorf("不支持的操作：%s", op)
+	}
+
+	if last.hasIndex {
+		list, ok := cur.([]any)
+		if !ok {
+			return fmt.Errorf("路径 %s 目标父节点不是列表", path)
+		}
+		idx, ok := resolveSliceIndex(len(list), last.index)
+		if !ok {
+			return fmt.Errorf("列表下标越界：%d", last.index)
+		}
+		updated, err := applyOp(list[idx], true)
+		if err != nil {
+			return err
+		}
+		list[idx] = updated
+		return nil
+	}
+	m, ok := cur.(map[string]any)
+	if !ok {
+		return fmt.Errorf("路径 %s 目标父节点不是 Compound", path)
+	}
+	existing, exists := m[last.key]
+	updated, err := applyOp(existing, exists)
+	if err != nil {
+		return err
+	}
+	m[last.key] = updated
+	return nil
+}
+
+func storageRemovePath(root map[string]any, path string) (bool, error) {
+	segs, err := parseStoragePath(path)
+	if err != nil {
+		return false, err
+	}
+	var parent any = root
+	var parentMap map[string]any
+	var parentKey string
+	for i := 0; i < len(segs)-1; i++ {
+		seg := segs[i]
+		if seg.hasIndex {
+			list, ok := parent.([]any)
+			if !ok {
+				return false, nil
+			}
+			idx, ok := resolveSliceIndex(len(list), seg.index)
+			if !ok {
+				return false, nil
+			}
+			parentMap = nil
+			parent = list[idx]
+		} else {
+			m, ok := parent.(map[string]any)
+			if !ok {
+				return false, nil
+			}
+			next, exists := m[seg.key]
+			if !exists {
+				return false, nil
+			}
+			parentMap = m
+			parentKey = seg.key
+			parent = next
+		}
+	}
+	last := segs[len(segs)-1]
+	if last.hasIndex {
+		list, ok := parent.([]any)
+		if !ok {
+			return false, nil
+		}
+		idx, ok := resolveSliceIndex(len(list), last.index)
+		if !ok {
+			return false, nil
+		}
+		if parentMap == nil {
+			return false, errors.New("暂不支持移除嵌套多维列表的直接元素")
+		}
+		parentMap[parentKey] = append(list[:idx], list[idx+1:]...)
+		return true, nil
+	}
+	m, ok := parent.(map[string]any)
+	if !ok {
+		return false, nil
+	}
+	if _, exists := m[last.key]; !exists {
+		return false, nil
+	}
+	delete(m, last.key)
+	return true, nil
+}
+
+func mergeStorageCompound(dst, src map[string]any) {
+	for k, v := range src {
+		if srcSub, ok := v.(map[string]any); ok {
+			if dstSub, exists := dst[k].(map[string]any); exists {
+				mergeStorageCompound(dstSub, srcSub)
+				continue
+			}
+		}
+		dst[k] = cloneStorageValue(v)
+	}
+}
+
+func cloneStorageValue(v any) any {
+	switch typed := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(typed))
+		for k, val := range typed {
+			out[k] = cloneStorageValue(val)
+		}
+		return out
+	case []any:
+		out := make([]any, len(typed))
+		for i, val := range typed {
+			out[i] = cloneStorageValue(val)
+		}
+		return out
+	default:
+		return typed
+	}
+}
+
+func storageAsFloat64(v any) (float64, bool) {
+	switch typed := v.(type) {
+	case float64:
+		return typed, true
+	case int:
+		return float64(typed), true
+	case int64:
+		return float64(typed), true
+	case int32:
+		return float64(typed), true
+	default:
+		return 0, false
+	}
+}
+
+// parseStorageSNBTValue 解析简化的 SNBT 值（Compound、List、引号字符串、布尔与数值）。
+func parseStorageSNBTValue(raw string) (any, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, errors.New("空 SNBT 值")
+	}
+	switch raw[0] {
+	case '{':
+		if raw[len(raw)-1] != '}' {
+			return nil, errors.New("Compound 缺少右括号 }")
+		}
+		body := strings.TrimSpace(raw[1 : len(raw)-1])
+		out := make(map[string]any)
+		if body == "" {
+			return out, nil
+		}
+		for _, entry := range splitTopLevel(body, ',') {
+			entry = strings.TrimSpace(entry)
+			if entry == "" {
+				continue
+			}
+			colon := indexTopLevelColon(entry)
+			if colon < 0 {
+				return nil, fmt.Errorf("无效 Compound 字段：%s", entry)
+			}
+			key := unquoteSNBTKey(strings.TrimSpace(entry[:colon]))
+			val, err := parseStorageSNBTValue(entry[colon+1:])
+			if err != nil {
+				return nil, err
+			}
+			out[key] = val
+		}
+		return out, nil
+	case '[':
+		if raw[len(raw)-1] != ']' {
+			return nil, errors.New("List 缺少右括号 ]")
+		}
+		body := strings.TrimSpace(raw[1 : len(raw)-1])
+		out := make([]any, 0)
+		if body == "" {
+			return out, nil
+		}
+		for _, elem := range splitTopLevel(body, ',') {
+			elem = strings.TrimSpace(elem)
+			if elem == "" {
+				continue
+			}
+			val, err := parseStorageSNBTValue(elem)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, val)
+		}
+		return out, nil
+	case '"', '\'':
+		quote := raw[0]
+		if len(raw) < 2 || raw[len(raw)-1] != quote {
+			return nil, errors.New("字符串引号未闭合")
+		}
+		var b strings.Builder
+		escaped := false
+		for i := 1; i < len(raw)-1; i++ {
+			ch := raw[i]
+			if escaped {
+				b.WriteByte(ch)
+				escaped = false
+				continue
+			}
+			if ch == '\\' {
+				escaped = true
+				continue
+			}
+			b.WriteByte(ch)
+		}
+		return b.String(), nil
+	default:
+		if raw == "true" {
+			return true, nil
+		}
+		if raw == "false" {
+			return false, nil
+		}
+		// 去掉常见 SNBT 数值后缀（b/s/l/f/d）
+		numStr := raw
+		if last := numStr[len(numStr)-1]; strings.ContainsRune("bBsSlLfFdD", rune(last)) && len(numStr) > 1 {
+			numStr = numStr[:len(numStr)-1]
+		}
+		if f, err := strconv.ParseFloat(numStr, 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
+			return f, nil
+		}
+		return raw, nil
+	}
+}
+
+func indexTopLevelColon(s string) int {
+	depth := 0
+	var quote byte
+	escaped := false
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if quote != 0 {
+			if escaped {
+				escaped = false
+			} else if ch == '\\' {
+				escaped = true
+			} else if ch == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch ch {
+		case '"', '\'':
+			quote = ch
+		case '{', '[':
+			depth++
+		case '}', ']':
+			depth--
+		case ':':
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+func unquoteSNBTKey(key string) string {
+	if len(key) >= 2 && (key[0] == '"' || key[0] == '\'') && key[len(key)-1] == key[0] {
+		return key[1 : len(key)-1]
+	}
+	return key
+}
+
+func formatStorageSNBT(v any) string {
+	switch typed := v.(type) {
+	case map[string]any:
+		if len(typed) == 0 {
+			return "{}"
+		}
+		keys := make([]string, 0, len(typed))
+		for k := range typed {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		parts := make([]string, 0, len(keys))
+		for _, k := range keys {
+			parts = append(parts, k+": "+formatStorageSNBT(typed[k]))
+		}
+		return "{" + strings.Join(parts, ", ") + "}"
+	case []any:
+		if len(typed) == 0 {
+			return "[]"
+		}
+		parts := make([]string, len(typed))
+		for i, elem := range typed {
+			parts[i] = formatStorageSNBT(elem)
+		}
+		return "[" + strings.Join(parts, ", ") + "]"
+	case string:
+		return strconv.Quote(typed)
+	case bool:
+		if typed {
+			return "1b"
+		}
+		return "0b"
+	case float64:
+		if typed == math.Trunc(typed) && typed >= math.MinInt64 && typed <= math.MaxInt64 {
+			return strconv.FormatInt(int64(typed), 10)
+		}
+		return strconv.FormatFloat(typed, 'g', -1, 64) + "d"
+	case int:
+		return strconv.Itoa(typed)
+	case int64:
+		return strconv.FormatInt(typed, 10)
+	case int32:
+		return strconv.FormatInt(int64(typed), 10)
+	default:
+		return fmt.Sprint(typed)
+	}
+}

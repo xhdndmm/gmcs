@@ -61,6 +61,12 @@ type dragonBreathCloud struct {
 	damage        float64
 	potionScale   float64
 	spawnParticle string
+	// particleColor/particlePower/particleScale 是自定义 ParticleOptions 的附加负载：
+	// entity_effect/tinted_leaves 使用 ARGB particleColor，dust 使用 RGB+scale，
+	// dragon_breath/spell/instant_effect 使用 float32 power。
+	particleColor int32
+	particlePower float32
+	particleScale float32
 	// harmless 用于 /summon 生成的无龙息伤害区域云：只跳过龙息固定伤害，
 	// 仍可携带自定义药水效果 effects。
 	harmless bool
@@ -159,16 +165,48 @@ func dragonBreathCloudParticlePacket(cloud *dragonBreathCloud) []byte {
 	if cloud == nil || cloud.ID == 0 {
 		return nil
 	}
-	particleID, ok := registry.StaticEntryID("minecraft:particle_type", "minecraft:dragon_breath")
+	name := cloud.spawnParticle
+	if name == "" {
+		name = "minecraft:dragon_breath"
+	}
+	particleID, ok := registry.StaticEntryID("minecraft:particle_type", name)
 	if !ok {
-		return nil
+		name = "minecraft:dragon_breath"
+		particleID, ok = registry.StaticEntryID("minecraft:particle_type", name)
+		if !ok {
+			return nil
+		}
 	}
 	packet := protocol.AppendVarInt(nil, int32(protocol.PlayPacketIDEntityMetadata))
 	packet = protocol.AppendVarInt(packet, cloud.ID)
 	packet = append(packet, dragonBreathCloudParticleMetadataIndex)
 	packet = protocol.AppendVarInt(packet, dragonBreathCloudParticleMetadataType)
 	packet = protocol.AppendVarInt(packet, particleID)
-	packet = protocol.AppendFloat32(packet, dragonBreathCloudParticlePower)
+	switch name {
+	case "minecraft:dragon_breath", "minecraft:spell", "minecraft:instant_effect":
+		power := cloud.particlePower
+		if power <= 0 {
+			power = dragonBreathCloudParticlePower
+		}
+		packet = protocol.AppendFloat32(packet, power)
+	case "minecraft:entity_effect", "minecraft:tinted_leaves":
+		color := cloud.particleColor
+		if color == 0 {
+			color = -1 // 0xFFFFFFFF
+		}
+		packet = protocol.AppendInt32(packet, color)
+	case "minecraft:dust":
+		color := cloud.particleColor
+		if color == 0 {
+			color = 0xFF0000
+		}
+		scale := cloud.particleScale
+		if scale <= 0 {
+			scale = 1.0
+		}
+		packet = protocol.AppendInt32(packet, color&0xFFFFFF)
+		packet = protocol.AppendFloat32(packet, scale)
+	}
 	return append(packet, 0xFF)
 }
 

@@ -37,15 +37,15 @@ func TestCountOnEveryLayerTreatsLavaAsEmpty(t *testing.T) {
 	chunk.SetBlock(8, 5, 8, SurfaceBlock{Name: "minecraft:netherrack"})
 	chunk.SetBlock(8, 6, 8, SurfaceBlock{Name: "minecraft:lava"})
 	chunk.SetBlock(8, 7, 8, SurfaceBlock{Name: "minecraft:netherrack"})
-	if got := countOnEveryLayerY(chunk, 8, 8, 0); got != 8 {
+	if got := countOnEveryLayerY(chunk, nil, 8, 8, 0); got != 8 {
 		t.Fatalf("第 0 层 y = %d, want 8（最上方可站立地面）", got)
 	}
-	if got := countOnEveryLayerY(chunk, 8, 8, 1); got != 6 {
+	if got := countOnEveryLayerY(chunk, nil, 8, 8, 1); got != 6 {
 		t.Fatalf("第 1 层 y = %d, want 6（岩浆视为空层）", got)
 	}
 	// 岩浆块在官方 CountOnEveryLayerPlacement 中不是空层，不能把它当成层间空隙。
 	chunk.SetBlock(8, 6, 8, SurfaceBlock{Name: "minecraft:magma_block"})
-	if got := countOnEveryLayerY(chunk, 8, 8, 1); got != math.MinInt {
+	if got := countOnEveryLayerY(chunk, nil, 8, 8, 1); got != math.MinInt {
 		t.Fatalf("第 1 层 y = %d, want 无此层（岩浆块不视为空层）", got)
 	}
 }

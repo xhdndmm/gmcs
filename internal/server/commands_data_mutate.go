@@ -37,8 +37,11 @@ func (s *Server) handleDataMutation(player *session, source commandSource, field
 	if strings.EqualFold(fields[1], "block") {
 		return s.handleDataBlockMutation(player, source, action, fields)
 	}
+	if strings.EqualFold(fields[1], "storage") {
+		return s.handleDataStorageMutation(player, source, action, fields)
+	}
 	if !strings.EqualFold(fields[1], "entity") {
-		player.tryWrite(protocol.EncodeSystemChat("用法：/data " + action + " entity|block ..."))
+		player.tryWrite(protocol.EncodeSystemChat("用法：/data " + action + " entity|block|storage ..."))
 		return true
 	}
 	entities, err := s.resolveCommandEntitiesFrom(player, source, fields[2])
@@ -462,10 +465,19 @@ func applyCommandSignField(state *signState, entity *world.BlockEntity, path, va
 // 保持一致（set/append/prepend/merge/insert）；目前 insert/prepend 仅对
 // 实体 Tags 列表提供完整顺序语义，其余路径明确报错。
 func (s *Server) commandDataModifySource(player *session, source commandSource, fields []string) (string, error) {
-	if len(fields) < 4 || !strings.EqualFold(fields[0], "from") {
-		return "", fmt.Errorf("用法：from entity <来源> <路径> | from block <x> <y> <z> <路径>")
+	if len(fields) < 3 || !strings.EqualFold(fields[0], "from") {
+		return "", fmt.Errorf("用法：from entity <来源> <路径> | from block <x> <y> <z> <路径> | from storage <id> [路径]")
 	}
 	switch strings.ToLower(fields[1]) {
+	case "storage":
+		if len(fields) < 3 || len(fields) > 4 {
+			return "", fmt.Errorf("用法：from storage <id> [路径]")
+		}
+		path := ""
+		if len(fields) == 4 {
+			path = fields[3]
+		}
+		return s.storageValueSNBTForModify(fields[2], path)
 	case "entity":
 		if len(fields) != 4 || strings.TrimSpace(fields[3]) == "" {
 			return "", fmt.Errorf("用法：from entity <来源> <路径>")
@@ -806,10 +818,150 @@ func applyBlockEntityFieldAt(entity *world.BlockEntity, path, value, action stri
 			return fmt.Errorf("TransferCooldown 无效：%s", value)
 		}
 		entity.TransferCooldown = parsed
+	case "delay":
+		parsed, err := parseCommandInt32(value)
+		if err != nil || parsed < 0 {
+			return fmt.Errorf("Delay 无效：%s", value)
+		}
+		entity.SpawnerDelay = parsed
+	case "minspawndelay":
+		parsed, err := parseCommandInt32(value)
+		if err != nil || parsed < 0 {
+			return fmt.Errorf("MinSpawnDelay 无效：%s", value)
+		}
+		entity.SpawnerMinDelay = parsed
+	case "maxspawndelay":
+		parsed, err := parseCommandInt32(value)
+		if err != nil || parsed < 0 {
+			return fmt.Errorf("MaxSpawnDelay 无效：%s", value)
+		}
+		entity.SpawnerMaxDelay = parsed
+	case "spawndata":
+		if index >= 0 {
+			return fmt.Errorf("SpawnData 不支持列表下标：%s", path)
+		}
+		switch strings.ToLower(strings.TrimSpace(rest)) {
+		case "":
+			fields, err := parseSimpleSNBT(value)
+			if err != nil {
+				return fmt.Errorf("SpawnData 无效：%w", err)
+			}
+			entityRaw, ok := lookupSNBTFieldFold(fields, "entity")
+			if !ok {
+				return fmt.Errorf("SpawnData 缺少 entity 字段")
+			}
+			entityFields, err := parseSimpleSNBT(entityRaw)
+			if err != nil {
+				return fmt.Errorf("SpawnData.entity 无效：%w", err)
+			}
+			idRaw, ok := lookupSNBTFieldFold(entityFields, "id")
+			if !ok {
+				return fmt.Errorf("SpawnData.entity 缺少 id 字段")
+			}
+			id := strings.Trim(strings.TrimSpace(idRaw), `"'`)
+			if id == "" {
+				return fmt.Errorf("SpawnData.entity.id 不能为空")
+			}
+			if !strings.Contains(id, ":") {
+				id = "minecraft:" + id
+			}
+			entity.SpawnerEntity = id
+		case "entity":
+			entityFields, err := parseSimpleSNBT(value)
+			if err != nil {
+				return fmt.Errorf("SpawnData.entity 无效：%w", err)
+			}
+			idRaw, ok := lookupSNBTFieldFold(entityFields, "id")
+			if !ok {
+				return fmt.Errorf("SpawnData.entity 缺少 id 字段")
+			}
+			id := strings.Trim(strings.TrimSpace(idRaw), `"'`)
+			if id == "" {
+				return fmt.Errorf("SpawnData.entity.id 不能为空")
+			}
+			if !strings.Contains(id, ":") {
+				id = "minecraft:" + id
+			}
+			entity.SpawnerEntity = id
+		case "entity.id":
+			id := strings.Trim(strings.TrimSpace(value), `"'`)
+			if id == "" {
+				return fmt.Errorf("SpawnData.entity.id 不能为空")
+			}
+			if !strings.Contains(id, ":") {
+				id = "minecraft:" + id
+			}
+			entity.SpawnerEntity = id
+		default:
+			return fmt.Errorf("暂不支持的 SpawnData 路径：%s", path)
+		}
+	case "exactteleport":
+		parsed, err := parseSNBTBool(value)
+		if err != nil {
+			return fmt.Errorf("ExactTeleport 无效：%s", value)
+		}
+		entity.GatewayExact = parsed
+	case "exit_portal":
+		pos, err := parseCommandBlockPos(value)
+		if err != nil {
+			return fmt.Errorf("exit_portal 无效：%w", err)
+		}
+		entity.GatewayExit = pos
 	default:
 		return fmt.Errorf("暂不支持的方块实体数据路径：%s", key)
 	}
 	return nil
+}
+
+func lookupSNBTFieldFold(fields map[string]string, name string) (string, bool) {
+	if v, ok := fields[name]; ok {
+		return v, true
+	}
+	for k, v := range fields {
+		if strings.EqualFold(k, name) {
+			return v, true
+		}
+	}
+	return "", false
+}
+
+func parseCommandBlockPos(value string) ([3]int, error) {
+	trimmed := strings.TrimSpace(value)
+	if strings.HasPrefix(trimmed, "[") {
+		nums, err := parseCommandIntArray(trimmed)
+		if err != nil || len(nums) != 3 {
+			return [3]int{}, fmt.Errorf("需要 3 个整数坐标：%s", value)
+		}
+		return [3]int{int(nums[0]), int(nums[1]), int(nums[2])}, nil
+	}
+	fields, err := parseSimpleSNBT(trimmed)
+	if err != nil {
+		return [3]int{}, err
+	}
+	parseAxis := func(axis string) (int, error) {
+		raw, ok := lookupSNBTFieldFold(fields, axis)
+		if !ok {
+			return 0, fmt.Errorf("缺少 %s 坐标", axis)
+		}
+		n, err := parseCommandInt32(raw)
+		if err != nil {
+			return 0, fmt.Errorf("%s 坐标无效：%s", axis, raw)
+		}
+		return int(n), nil
+	}
+	x, err := parseAxis("X")
+	if err != nil {
+		return [3]int{}, err
+	}
+	y, err := parseAxis("Y")
+	if err != nil {
+		return [3]int{}, err
+	}
+	z, err := parseAxis("Z")
+	if err != nil {
+		return [3]int{}, err
+	}
+	return [3]int{x, y, z}, nil
 }
 
 func parseCommandIntArray(value string) ([]int32, error) {
@@ -1358,6 +1510,24 @@ func removeBlockEntityField(entity *world.BlockEntity, path string) error {
 		return nil
 	case "transfercooldown":
 		entity.TransferCooldown = 0
+		return nil
+	case "delay":
+		entity.SpawnerDelay = 0
+		return nil
+	case "minspawndelay":
+		entity.SpawnerMinDelay = 0
+		return nil
+	case "maxspawndelay":
+		entity.SpawnerMaxDelay = 0
+		return nil
+	case "spawndata", "spawndata.entity.id":
+		entity.SpawnerEntity = ""
+		return nil
+	case "exactteleport":
+		entity.GatewayExact = false
+		return nil
+	case "exit_portal":
+		entity.GatewayExit = [3]int{}
 		return nil
 	case "trackoutput", "powered", "auto":
 		switch strings.ToLower(key) {

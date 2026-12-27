@@ -44,6 +44,7 @@ func joinServerObserved(t *testing.T, cfg config.Config, name string, observers 
 		t.Fatal(err)
 	}
 	instance.keepAliveInterval = time.Hour // 测试期间不需要 Keep Alive
+	instance.playTimeout = time.Hour       // race 下真实维度生成可能超过 30s
 	instance.tickInterval = 0              // 手动驱动 Tick
 	// 后台区块卸载由测试显式调用 unloadFarChunks 驱动：避免周期卸载在
 	// “加载区块 → 断言数量”之间存在竞态（-race 或慢机器下必现）。
@@ -100,7 +101,9 @@ func joinAt(t *testing.T, cfg config.Config, addr, name string, observers ...fun
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	if err := conn.SetDeadline(time.Now().Add(30 * time.Second)); err != nil {
+	// 与 playPacketTimeout 一致：race 模式下真实下界首次生成可能超过
+	// 60 秒，旧的 30 秒连接 deadline 会先于 expectPlayPacket 触发超时。
+	if err := conn.SetDeadline(time.Now().Add(playPacketTimeout)); err != nil {
 		t.Fatal(err)
 	}
 

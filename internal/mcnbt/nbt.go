@@ -133,6 +133,47 @@ func EncodeRaw(root Compound) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
+// EncodeNetwork 编码 1.20.2+ 网络格式 NBT 根复合标签（匿名 TAG_Compound，
+// 省略 2 字节根名称长度）。当 root 为 nil 时输出单个 TagEnd（0x00），
+// 对应原版 ByteBuf.writeNbt(null)（如 Tag Query 查无结果）。
+func EncodeNetwork(root Compound) ([]byte, error) {
+	if root == nil {
+		return []byte{TagEnd}, nil
+	}
+	var out bytes.Buffer
+	out.WriteByte(TagCompound)
+	if err := encodeCompound(&out, root, 0); err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
+}
+
+// DecodeNetwork 解码 1.20.2+ 网络格式 NBT（匿名 TAG_Compound 或单个 TagEnd）。
+// 当负载为单个 TagEnd（0x00）时返回 (nil, nil)。
+func DecodeNetwork(raw []byte) (Compound, error) {
+	if len(raw) == 0 {
+		return nil, errors.New("网络 NBT 为空")
+	}
+	if raw[0] == TagEnd {
+		if len(raw) != 1 {
+			return nil, fmt.Errorf("空网络 NBT 后存在 %d 字节尾部数据", len(raw)-1)
+		}
+		return nil, nil
+	}
+	if raw[0] != TagCompound {
+		return nil, fmt.Errorf("网络 NBT 根标签类型 %d，期望 compound", raw[0])
+	}
+	dec := &decoder{data: raw, offset: 1}
+	root, err := dec.compound(0)
+	if err != nil {
+		return nil, err
+	}
+	if dec.remaining() != 0 {
+		return nil, fmt.Errorf("网络 NBT 后存在 %d 字节尾部数据", dec.remaining())
+	}
+	return root, nil
+}
+
 type decoder struct {
 	data   []byte
 	offset int

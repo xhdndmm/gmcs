@@ -348,13 +348,34 @@ func sortedLightSections(set map[int]struct{}) []int {
 // Empty Block Mask、天空光数组、方块光数组。边界 section（维度最低-1 与
 // 最高）由本函数合成：下方全 0，上方天空光全 15。
 func (c *Chunk) appendLightData(dst []byte) []byte {
+	c.lightMu.RLock()
+	defer c.lightMu.RUnlock()
 	low, high := c.dim.SectionRange()
-	slots := make([]int, 0, high-low+2)
+	var skyBuf [SectionCount + 2][]byte
+	var blockBuf [SectionCount + 2][]byte
+	skyArrays := skyBuf[:0]
+	blockArrays := blockBuf[:0]
+	var skyMask, emptySky, blockMask, emptyBlock uint64
 	for slot := low - 1; slot <= high; slot++ {
-		slots = append(slots, slot)
+		bit := slot - low + 1
+		if bit < 0 || bit >= 64 {
+			continue
+		}
+		skyData := c.lightSectionViewLocked(true, slot, low, high)
+		if allZeroLight(skyData) {
+			emptySky |= uint64(1) << uint(bit)
+		} else {
+			skyMask |= uint64(1) << uint(bit)
+			skyArrays = append(skyArrays, skyData)
+		}
+		blockData := c.lightSectionViewLocked(false, slot, low, high)
+		if allZeroLight(blockData) {
+			emptyBlock |= uint64(1) << uint(bit)
+		} else {
+			blockMask |= uint64(1) << uint(bit)
+			blockArrays = append(blockArrays, blockData)
+		}
 	}
-	skyMask, emptySky, skyArrays := c.collectLight(true, slots)
-	blockMask, emptyBlock, blockArrays := c.collectLight(false, slots)
 	return appendLightFields(dst, skyMask, blockMask, emptySky, emptyBlock, skyArrays, blockArrays)
 }
 
@@ -365,12 +386,72 @@ func (c *Chunk) appendLightUpdatePacket(dst []byte) []byte {
 	if len(skySections) == 0 && len(blockSections) == 0 {
 		return nil
 	}
-	skyMask, emptySky, skyArrays := c.collectLight(true, skySections)
-	blockMask, emptyBlock, blockArrays := c.collectLight(false, blockSections)
+	c.lightMu.RLock()
+	defer c.lightMu.RUnlock()
+	low, high := c.dim.SectionRange()
+	var skyBuf [SectionCount + 2][]byte
+	var blockBuf [SectionCount + 2][]byte
+	skyArrays := skyBuf[:0]
+	blockArrays := blockBuf[:0]
+	var skyMask, emptySky, blockMask, emptyBlock uint64
+	for _, slot := range skySections {
+		bit := slot - low + 1
+		if bit < 0 || bit >= 64 {
+			continue
+		}
+		data := c.lightSectionViewLocked(true, slot, low, high)
+		if allZeroLight(data) {
+			emptySky |= uint64(1) << uint(bit)
+		} else {
+			skyMask |= uint64(1) << uint(bit)
+			skyArrays = append(skyArrays, data)
+		}
+	}
+	for _, slot := range blockSections {
+		bit := slot - low + 1
+		if bit < 0 || bit >= 64 {
+			continue
+		}
+		data := c.lightSectionViewLocked(false, slot, low, high)
+		if allZeroLight(data) {
+			emptyBlock |= uint64(1) << uint(bit)
+		} else {
+			blockMask |= uint64(1) << uint(bit)
+			blockArrays = append(blockArrays, data)
+		}
+	}
 	dst = protocol.AppendVarInt(dst, protocol.PlayPacketIDLightUpdate)
 	dst = protocol.AppendVarInt(dst, int32(c.X))
 	dst = protocol.AppendVarInt(dst, int32(c.Z))
 	return appendLightFields(dst, skyMask, blockMask, emptySky, emptyBlock, skyArrays, blockArrays)
+}
+
+// lightSectionViewLocked 返回只读视图（零拷贝），调用方必须在消费完切片前保持持有 lightMu.RLock。
+func (c *Chunk) lightSectionViewLocked(sky bool, slot, low, high int) []byte {
+	if slot < low {
+		return zeroLightSection
+	}
+	if slot >= high {
+		if sky && c.dim.HasSkyLight() {
+			return fullBrightSkyLight
+		}
+		return zeroLightSection
+	}
+	if c.light == nil || !c.light.ready {
+		if sky && c.dim.HasSkyLight() {
+			return fullBrightSkyLight
+		}
+		return zeroLightSection
+	}
+	source := c.light.block
+	if sky {
+		source = c.light.sky
+	}
+	start := slot * lightSectionValues
+	if source == nil || start < 0 || start+lightSectionValues > len(source) {
+		return zeroLightSection
+	}
+	return source[start : start+lightSectionValues]
 }
 
 // collectLight 收集指定 section 的掩码和数组。slots 是绝对 section 下标
@@ -429,8 +510,14 @@ func (c *Chunk) lightSectionLocked(sky bool, slot, low, high int) []byte {
 var zeroLightSection = make([]byte, lightSectionValues)
 
 func allZeroLight(data []byte) bool {
-	for _, value := range data {
-		if value != 0 {
+	i := 0
+	for ; i+8 <= len(data); i += 8 {
+		if binary.LittleEndian.Uint64(data[i:]) != 0 {
+			return false
+		}
+	}
+	for ; i < len(data); i++ {
+		if data[i] != 0 {
 			return false
 		}
 	}
@@ -466,9 +553,11 @@ type lightUpdater struct {
 	w       *World
 	current ChunkPos
 	chunk   *Chunk
-	// removeStack 是待清除的旧光照单元（LIFO）；queue 是待传播的
-	// 新光照单元（FIFO，queueHead 为下一个未处理位置）。
-	removeStack []lightCellWorld
+	// removeQueue 是待清除的旧光照单元（FIFO，保证按 BFS 层级由高到低清空，
+	// 避免 LIFO 先弹出低亮度单元误把同层未清空的高亮度邻居当边界重播种）；
+	// queue 是待传播的新光照单元（FIFO，queueHead 为下一个未处理位置）。
+	removeQueue []lightCellWorld
+	removeHead  int
 	queue       []lightCellWorld
 	queueHead   int
 	touched     map[*Chunk]struct{}
@@ -527,7 +616,7 @@ func (w *World) prepareLightUpdate(x, y, z int, oldState, newState uint16) *ligh
 		if oldLevel > 0 {
 			// 移除 BFS 延后到 step 中执行，避免单次方块变化在 Tick 内
 			// 同步扫完整片受影响的区域。
-			updater.removeStack = append(updater.removeStack,
+			updater.removeQueue = append(updater.removeQueue,
 				lightCellWorld{x: x, y: y, z: z, level: oldLevel, sky: sky})
 		}
 		if !sky {
@@ -726,7 +815,7 @@ func (u *lightUpdater) removeCell(cell lightCellWorld) {
 			remove = true
 		}
 		if remove {
-			u.removeStack = append(u.removeStack, lightCellWorld{x: nx, y: ny, z: nz, level: neighbor, sky: sky})
+			u.removeQueue = append(u.removeQueue, lightCellWorld{x: nx, y: ny, z: nz, level: neighbor, sky: sky})
 		} else {
 			u.seed(nx, ny, nz, neighbor, sky)
 		}
@@ -756,9 +845,9 @@ func (u *lightUpdater) propagateCell(cell lightCellWorld) {
 	}
 }
 
-// done 报告移除栈与传播队列是否都已清空。
+// done 报告移除队列与传播队列是否都已清空。
 func (u *lightUpdater) done() bool {
-	return len(u.removeStack) == 0 && u.queueHead >= len(u.queue)
+	return u.removeHead >= len(u.removeQueue) && u.queueHead >= len(u.queue)
 }
 
 // stepBudget 在预算内推进 BFS，最多处理 budget 个单元，返回实际消耗量。
@@ -766,13 +855,20 @@ func (u *lightUpdater) done() bool {
 func (u *lightUpdater) stepBudget(budget int) int {
 	used := 0
 	for used < budget {
-		if len(u.removeStack) > 0 {
-			last := len(u.removeStack) - 1
-			cell := u.removeStack[last]
-			u.removeStack = u.removeStack[:last]
+		if u.removeHead < len(u.removeQueue) {
+			cell := u.removeQueue[u.removeHead]
+			u.removeHead++
+			if u.removeHead >= 64 && u.removeHead*2 >= len(u.removeQueue) {
+				u.removeQueue = append(u.removeQueue[:0], u.removeQueue[u.removeHead:]...)
+				u.removeHead = 0
+			}
 			u.removeCell(cell)
 			used++
 			continue
+		}
+		if len(u.removeQueue) > 0 {
+			u.removeQueue = u.removeQueue[:0]
+			u.removeHead = 0
 		}
 		if u.queueHead >= len(u.queue) {
 			u.queue = u.queue[:0]
@@ -789,7 +885,8 @@ func (u *lightUpdater) stepBudget(budget int) int {
 		used++
 	}
 	if u.done() {
-		u.removeStack = nil
+		u.removeQueue = nil
+		u.removeHead = 0
 		u.queue = nil
 		u.queueHead = 0
 	}

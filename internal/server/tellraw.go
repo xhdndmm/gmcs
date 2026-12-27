@@ -12,16 +12,19 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strconv"
 	"strings"
 
 	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
 )
 
-// /tellraw 的文本组件编码。支持常用 text/translate/color/格式布尔/font/
-// extra/with；click_event 覆盖 open_url/open_file/run_command/suggest_command/
-// change_page/copy_to_clipboard/show_dialog/custom，hover_event 覆盖 show_text/
-// show_item/show_entity。show_entity 使用官方 1.21.11 EntityTooltipInfo 字段：
-// id(实体类型字符串)、uuid(UUID 字符串→int array)、可选 name。
+// /tellraw 的文本组件编码与服务端展开。支持 text/translate/keybind/score/
+// selector/nbt（storage/entity/block，含 interpret/separator/source）/color/
+// 格式布尔/font/shadow_color/extra/with；click_event 覆盖 open_url/open_file/
+// run_command/suggest_command/change_page/copy_to_clipboard/show_dialog/custom，
+// hover_event 覆盖 show_text/show_item/show_entity。show_entity 使用官方 1.21.11
+// EntityTooltipInfo 字段：id(实体类型字符串)、uuid(UUID 字符串→int array)、可选 name。
 
 const (
 	nbtTagByte     = 0x01
@@ -74,14 +77,23 @@ func (s *Server) executeTellRawCommand(player *session, source commandSource, ar
 		player.tryWrite(protocol.EncodeSystemChat("目标无效：" + err.Error()))
 		return
 	}
-	component, err := encodeTellrawComponent(jsonText)
-	if err != nil {
+	var parsed any
+	if err := json.Unmarshal([]byte(jsonText), &parsed); err != nil {
 		player.tryWrite(protocol.EncodeSystemChat("JSON 组件无效：" + err.Error()))
 		return
 	}
-	packet := protocol.EncodeSystemChatComponent(component, false)
 	for _, target := range targets {
-		target.tryWrite(packet)
+		resolved, err := s.resolveTellrawValue(parsed, player, source, target)
+		if err != nil {
+			player.tryWrite(protocol.EncodeSystemChat("JSON 组件无效：" + err.Error()))
+			return
+		}
+		component, err := appendTellrawValue(nil, resolved, true)
+		if err != nil {
+			player.tryWrite(protocol.EncodeSystemChat("JSON 组件无效：" + err.Error()))
+			return
+		}
+		target.tryWrite(protocol.EncodeSystemChatComponent(component, false))
 	}
 }
 
@@ -91,6 +103,319 @@ func encodeTellrawComponent(text string) ([]byte, error) {
 		return nil, err
 	}
 	return appendTellrawValue(nil, value, true)
+}
+
+func (s *Server) scoreboardScoreExists(target, objective string) (int32, bool) {
+	s.scoreboardMu.Lock()
+	defer s.scoreboardMu.Unlock()
+	if scores := s.scores[objective]; scores != nil {
+		v, ok := scores[target]
+		return v, ok
+	}
+	return 0, false
+}
+
+// resolveTellrawValue 递归解析服务端动态文本组件（score、selector、nbt），
+// 返回可直接交给 appendTellrawValue 编码的文本组件树，不修改原输入。
+func (s *Server) resolveTellrawValue(value any, sender *session, source commandSource, recipient *session) (any, error) {
+	switch typed := value.(type) {
+	case string:
+		return typed, nil
+	case []any:
+		out := make([]any, len(typed))
+		for i, elem := range typed {
+			resolved, err := s.resolveTellrawValue(elem, sender, source, recipient)
+			if err != nil {
+				return nil, err
+			}
+			out[i] = resolved
+		}
+		return out, nil
+	case map[string]any:
+		copyMap := make(map[string]any, len(typed))
+		for k, v := range typed {
+			copyMap[k] = v
+		}
+		if rawExtra, ok := copyMap["extra"].([]any); ok {
+			resolvedExtra, err := s.resolveTellrawValue(rawExtra, sender, source, recipient)
+			if err != nil {
+				return nil, err
+			}
+			copyMap["extra"] = resolvedExtra
+		}
+		if rawWith, ok := copyMap["with"].([]any); ok {
+			resolvedWith, err := s.resolveTellrawValue(rawWith, sender, source, recipient)
+			if err != nil {
+				return nil, err
+			}
+			copyMap["with"] = resolvedWith
+		}
+		if rawScore, hasScore := copyMap["score"]; hasScore {
+			scoreObj, ok := rawScore.(map[string]any)
+			if !ok {
+				return nil, errors.New("score 必须是对象")
+			}
+			name, ok := scoreObj["name"].(string)
+			if !ok || name == "" {
+				return nil, errors.New("score 缺少 name")
+			}
+			objective, ok := scoreObj["objective"].(string)
+			if !ok || objective == "" {
+				return nil, errors.New("score 缺少 objective")
+			}
+			holder := name
+			if holder == "*" && recipient != nil {
+				holder = recipient.name
+			} else if strings.HasPrefix(holder, "@") {
+				if matched, err := s.resolveCommandTargetsFrom(sender, source, holder); err == nil && len(matched) > 0 {
+					holder = matched[0].name
+				} else {
+					holder = ""
+				}
+			}
+			text := ""
+			if holder != "" {
+				if val, exists := s.scoreboardScoreExists(holder, objective); exists {
+					text = strconv.Itoa(int(val))
+				}
+			}
+			delete(copyMap, "score")
+			if copyMap["type"] == "score" {
+				delete(copyMap, "type")
+			}
+			copyMap["text"] = text
+			return copyMap, nil
+		}
+		if rawSel, hasSel := copyMap["selector"]; hasSel {
+			selStr, ok := rawSel.(string)
+			if !ok || selStr == "" {
+				return nil, errors.New("selector 必须是非空字符串")
+			}
+			var sep any = map[string]any{"text": ", ", "color": "gray"}
+			if rawSep, hasSep := copyMap["separator"]; hasSep {
+				resolvedSep, err := s.resolveTellrawValue(rawSep, sender, source, recipient)
+				if err != nil {
+					return nil, err
+				}
+				sep = resolvedSep
+			}
+			delete(copyMap, "selector")
+			delete(copyMap, "separator")
+			if copyMap["type"] == "selector" {
+				delete(copyMap, "type")
+			}
+			matched, err := s.resolveCommandTargetsFrom(sender, source, selStr)
+			if err != nil || len(matched) == 0 {
+				copyMap["text"] = ""
+				return copyMap, nil
+			}
+			var parts []any
+			for i, m := range matched {
+				if i > 0 {
+					parts = append(parts, sep)
+				}
+				parts = append(parts, map[string]any{"text": m.name})
+			}
+			if existingExtra, ok := copyMap["extra"].([]any); ok && len(existingExtra) > 0 {
+				parts = append(parts, existingExtra...)
+			}
+			copyMap["text"] = ""
+			copyMap["extra"] = parts
+			return copyMap, nil
+		}
+		if rawNBT, hasNBT := copyMap["nbt"]; hasNBT {
+			return s.resolveTellrawNBTComponent(copyMap, rawNBT, sender, source, recipient)
+		}
+		return copyMap, nil
+	default:
+		return value, nil
+	}
+}
+
+// resolveTellrawNBTComponent 解析 1.21.11 NbtContents 文本组件
+// （storage / entity / block + interpret + separator + source）。
+func (s *Server) resolveTellrawNBTComponent(copyMap map[string]any, rawNBT any, sender *session, source commandSource, recipient *session) (any, error) {
+	nbtPath, ok := rawNBT.(string)
+	if !ok || strings.TrimSpace(nbtPath) == "" {
+		return nil, errors.New("nbt 必须是非空字符串")
+	}
+	interpret := false
+	if rawInterpret, exists := copyMap["interpret"]; exists {
+		b, ok := rawInterpret.(bool)
+		if !ok {
+			return nil, errors.New("interpret 必须是布尔值")
+		}
+		interpret = b
+	}
+	sourceKind := ""
+	if rawSource, exists := copyMap["source"]; exists {
+		srcStr, ok := rawSource.(string)
+		if !ok || (srcStr != "block" && srcStr != "entity" && srcStr != "storage") {
+			return nil, fmt.Errorf("nbt source 无效：%v", rawSource)
+		}
+		sourceKind = srcStr
+	}
+	var sep any = map[string]any{"text": ", "}
+	if rawSep, hasSep := copyMap["separator"]; hasSep {
+		resolvedSep, err := s.resolveTellrawValue(rawSep, sender, source, recipient)
+		if err != nil {
+			return nil, err
+		}
+		sep = resolvedSep
+	}
+	values, err := s.readTellrawNBTValues(copyMap, nbtPath, sourceKind, sender, source)
+	if err != nil {
+		return nil, err
+	}
+	delete(copyMap, "nbt")
+	delete(copyMap, "interpret")
+	delete(copyMap, "block")
+	delete(copyMap, "entity")
+	delete(copyMap, "storage")
+	delete(copyMap, "source")
+	delete(copyMap, "separator")
+	if copyMap["type"] == "nbt" {
+		delete(copyMap, "type")
+	}
+	var parts []any
+	for _, rawVal := range values {
+		if interpret {
+			var parsed any
+			if err := json.Unmarshal([]byte(rawVal), &parsed); err != nil {
+				continue
+			}
+			resolved, err := s.resolveTellrawValue(parsed, sender, source, recipient)
+			if err != nil {
+				continue
+			}
+			if len(parts) > 0 {
+				parts = append(parts, sep)
+			}
+			parts = append(parts, resolved)
+			continue
+		}
+		if len(parts) > 0 {
+			parts = append(parts, sep)
+		}
+		parts = append(parts, map[string]any{"text": rawVal})
+	}
+	if existingExtra, ok := copyMap["extra"].([]any); ok && len(existingExtra) > 0 {
+		parts = append(parts, existingExtra...)
+	}
+	copyMap["text"] = ""
+	if len(parts) > 0 {
+		copyMap["extra"] = parts
+	} else {
+		delete(copyMap, "extra")
+	}
+	return copyMap, nil
+}
+
+func (s *Server) readTellrawNBTValues(fields map[string]any, nbtPath, sourceKind string, sender *session, source commandSource) ([]string, error) {
+	storageRaw, hasStorage := fields["storage"]
+	entityRaw, hasEntity := fields["entity"]
+	blockRaw, hasBlock := fields["block"]
+	if sourceKind == "" {
+		switch {
+		case hasStorage:
+			sourceKind = "storage"
+		case hasEntity:
+			sourceKind = "entity"
+		case hasBlock:
+			sourceKind = "block"
+		default:
+			return nil, errors.New("nbt 组件缺少 storage/entity/block 来源")
+		}
+	}
+	switch sourceKind {
+	case "storage":
+		idRaw, ok := storageRaw.(string)
+		if !ok || strings.TrimSpace(idRaw) == "" {
+			return nil, errors.New("nbt.storage 必须是非空字符串")
+		}
+		id := normalizeDataStorageID(idRaw)
+		s.dataStorageMu.Lock()
+		root := s.dataStorage[id]
+		var val any
+		var exists bool
+		var err error
+		if root != nil {
+			val, exists, err = storageGetPath(root, nbtPath)
+			if exists && err == nil {
+				val = cloneStorageValue(val)
+			}
+		}
+		s.dataStorageMu.Unlock()
+		if err != nil || !exists {
+			return nil, nil
+		}
+		if str, ok := val.(string); ok {
+			return []string{str}, nil
+		}
+		return []string{formatStorageSNBT(val)}, nil
+	case "entity":
+		selRaw, ok := entityRaw.(string)
+		if !ok || strings.TrimSpace(selRaw) == "" {
+			return nil, errors.New("nbt.entity 必须是非空字符串")
+		}
+		entities, err := s.resolveCommandEntitiesFrom(sender, source, selRaw)
+		if err != nil || len(entities) == 0 {
+			return nil, nil
+		}
+		var out []string
+		for _, ent := range entities {
+			val, _, err := selectCommandData(commandEntityData(ent), nbtPath)
+			if err != nil {
+				continue
+			}
+			out = append(out, unquoteTellrawSNBTString(val))
+		}
+		return out, nil
+	case "block":
+		coordRaw, ok := blockRaw.(string)
+		if !ok || strings.TrimSpace(coordRaw) == "" {
+			return nil, errors.New("nbt.block 必须是非空字符串")
+		}
+		parts := strings.Fields(coordRaw)
+		if len(parts) != 3 {
+			return nil, fmt.Errorf("nbt.block 坐标无效：%s", coordRaw)
+		}
+		x, y, z, err := commandBlockPositionFrom(source, parts[0], parts[1], parts[2])
+		if err != nil {
+			return nil, nil
+		}
+		w := s.worldFor(source.dim)
+		if w == nil {
+			return nil, nil
+		}
+		entity, err := w.BlockEntityAt(x, y, z)
+		if err != nil {
+			return nil, nil
+		}
+		data := blockEntityData(entity)
+		if blockName, ok := s.blockNameOf(w.BlockAtNoLoad(x, y, z)); ok && registry.IsSignName(blockName) {
+			s.seedSignState(w, source.dim, [3]int{x, y, z})
+			state := signEditTableFor(s).get(signEditKey{dim: source.dim, pos: [3]int{x, y, z}})
+			data = signCommandData(entity, blockName, state)
+		}
+		val, _, err := selectCommandData(data, nbtPath)
+		if err != nil {
+			return nil, nil
+		}
+		return []string{unquoteTellrawSNBTString(val)}, nil
+	default:
+		return nil, fmt.Errorf("nbt source 无效：%s", sourceKind)
+	}
+}
+
+func unquoteTellrawSNBTString(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) >= 2 && trimmed[0] == '"' && trimmed[len(trimmed)-1] == '"' {
+		if unquoted, err := strconv.Unquote(trimmed); err == nil {
+			return unquoted
+		}
+	}
+	return trimmed
 }
 
 // appendTellrawValue 把 JSON 文本组件编码为网络 NBT。
@@ -117,13 +442,57 @@ func appendTellrawCompound(dst []byte, fields map[string]any) ([]byte, error) {
 	dst = append(dst, nbtTagCompound)
 	for key, value := range fields {
 		switch key {
-		case "text", "translate", "color", "fallback", "font":
+		case "text", "translate", "color", "fallback", "font", "insertion", "keybind", "selector", "nbt", "block", "entity", "storage":
 			text, ok := value.(string)
 			if !ok {
 				return nil, fmt.Errorf("%s 必须是字符串", key)
 			}
 			dst = appendNBTFieldString(dst, key, text)
-		case "bold", "italic", "underlined", "strikethrough", "obfuscated":
+		case "source":
+			srcName, ok := value.(string)
+			if !ok {
+				return nil, errors.New("source 必须是字符串")
+			}
+			switch srcName {
+			case "block", "entity", "storage":
+				dst = appendNBTFieldString(dst, "source", srcName)
+			default:
+				return nil, fmt.Errorf("未知文本组件 source %s", srcName)
+			}
+		case "type":
+			typeName, ok := value.(string)
+			if !ok {
+				return nil, errors.New("type 必须是字符串")
+			}
+			switch typeName {
+			case "text", "translatable", "keybind", "score", "selector", "nbt":
+				dst = appendNBTFieldString(dst, "type", typeName)
+			default:
+				return nil, fmt.Errorf("未知文本组件 type %s", typeName)
+			}
+		case "shadow_color":
+			argb, err := parseShadowColorARGB(value)
+			if err != nil {
+				return nil, err
+			}
+			dst = appendNBTFieldInt(dst, "shadow_color", argb)
+		case "score":
+			encoded, err := appendScoreComponent(value)
+			if err != nil {
+				return nil, err
+			}
+			if dst, err = appendNBTFieldRaw(dst, "score", encoded); err != nil {
+				return nil, err
+			}
+		case "separator":
+			encoded, err := appendTellrawValue(nil, value, true)
+			if err != nil {
+				return nil, err
+			}
+			if dst, err = appendNBTFieldRaw(dst, "separator", encoded); err != nil {
+				return nil, err
+			}
+		case "bold", "italic", "underlined", "strikethrough", "obfuscated", "interpret":
 			flag, ok := value.(bool)
 			if !ok {
 				return nil, fmt.Errorf("%s 必须是布尔值", key)
@@ -209,6 +578,57 @@ func appendNBTFieldInt(dst []byte, name string, value int32) []byte {
 	dst = append(dst, nbtTagInt)
 	dst = appendNBTName(dst, name)
 	return appendInt32(dst, value)
+}
+
+// parseShadowColorARGB 解析 1.21.4+ 的 shadow_color：支持 ARGB 整数或
+// [r, g, b, a] 0..1 浮点数组。
+func parseShadowColorARGB(value any) (int32, error) {
+	switch typed := value.(type) {
+	case float64:
+		if typed != math.Trunc(typed) || typed < math.MinInt32 || typed > math.MaxUint32 {
+			return 0, errors.New("shadow_color 整数超出范围")
+		}
+		return int32(int64(typed)), nil
+	case []any:
+		if len(typed) != 4 {
+			return 0, errors.New("shadow_color 数组必须包含 4 个 [r,g,b,a] 分量")
+		}
+		var rgba [4]uint32
+		for i, elem := range typed {
+			f, ok := elem.(float64)
+			if !ok || f < 0 || f > 1 {
+				return 0, errors.New("shadow_color 数组分量必须是 0..1 浮点数")
+			}
+			rgba[i] = uint32(math.Round(f * 255))
+		}
+		return int32((rgba[3] << 24) | (rgba[0] << 16) | (rgba[1] << 8) | rgba[2]), nil
+	default:
+		return 0, errors.New("shadow_color 必须是整数或 4 元浮点数组")
+	}
+}
+
+func appendScoreComponent(value any) ([]byte, error) {
+	fields, ok := value.(map[string]any)
+	if !ok {
+		return nil, errors.New("score 必须是对象")
+	}
+	name, ok := fields["name"].(string)
+	if !ok || name == "" {
+		return nil, errors.New("score 缺少 name")
+	}
+	objective, ok := fields["objective"].(string)
+	if !ok || objective == "" {
+		return nil, errors.New("score 缺少 objective")
+	}
+	encoded := []byte{nbtTagCompound}
+	encoded = appendNBTFieldString(encoded, "name", name)
+	encoded = appendNBTFieldString(encoded, "objective", objective)
+	for key := range fields {
+		if key != "name" && key != "objective" {
+			return nil, fmt.Errorf("score 不支持字段 %s", key)
+		}
+	}
+	return append(encoded, 0), nil
 }
 
 // appendClickEvent 编码 1.21.11 Style.Serializer 的 click_event 子结构。
@@ -358,8 +778,21 @@ func appendHoverEvent(value any) ([]byte, error) {
 			}
 			encoded = appendNBTFieldInt(encoded, "count", int32(count))
 		}
+		if rawComp, exists := fields["components"]; exists {
+			compMap, ok := rawComp.(map[string]any)
+			if !ok {
+				return nil, errors.New("hover_event.show_item.components 必须是对象")
+			}
+			compNBT, err := appendJSONNBT(nil, compMap)
+			if err != nil {
+				return nil, fmt.Errorf("hover_event.show_item.components：%w", err)
+			}
+			if encoded, err = appendNBTFieldRaw(encoded, "components", compNBT); err != nil {
+				return nil, err
+			}
+		}
 		for key := range fields {
-			if key != "action" && key != "id" && key != "count" {
+			if key != "action" && key != "id" && key != "count" && key != "components" {
 				return nil, fmt.Errorf("hover_event.show_item 不支持字段 %s", key)
 			}
 		}

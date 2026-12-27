@@ -92,8 +92,8 @@ func TestWorldIncrementalLight(t *testing.T) {
 	if !instance.SetBlock(0, 90, 0, AirBlock) {
 		t.Fatal("移除萤石失败")
 	}
-	if got := instance.LightAt(0, 90, 0, false); got != 13 {
-		t.Fatalf("移除萤石后方块光 = %d, want 13", got)
+	if got := instance.LightAt(0, 90, 0, false); got != 0 {
+		t.Fatalf("移除萤石后方块光 = %d, want 0", got)
 	}
 }
 

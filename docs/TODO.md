@@ -6,6 +6,8 @@
 > `[x]` 已实现且有可复现测试或官方参考验证；`[!]` 被外部条件阻塞。
 >
 > 已完成批次、历史记录与本次移出的说明见 [TODO_ARCHIVE.md](TODO_ARCHIVE.md)。
+>
+> 2026-12-27 整理：已将 `[x]` 已完成条目移出并归档至 [TODO_ARCHIVE.md](TODO_ARCHIVE.md) §1.94。
 
 ## 待完成
 
@@ -32,8 +34,6 @@
 
 - [~] 记录连续移动时前方区块追平时间与最大空洞数：服务器侧指标已就绪
       （`ChunkStreamHoles*`、`ChunkStreamCatchUp*`），数值记录仍待
-
-- [ ] 验证区块边界处方块、光照、实体不闪烁、不重复、不丢失
 
 **验收**：`view_distance=10` 下沿直线移动 512 格无可见空洞；断线重连不出现
 永久空洞；区块队列与内存不持续增长。
@@ -121,7 +121,22 @@
 - [~] 矿石 `discard=0`（iron/copper/redstone）定位残差；海草/海带位置偏差；
       苔藓 patch 剩余一半；滴水石簇/树木/试炼密室尚未对齐。2026-12-26 已按
       反编译 `eys` 修正 visited 闭区间索引容量与“先标记 visited 再检查
-      WorldGenRegion.ensureCanWrite”的顺序；未取得官方参考世界复跑残差。
+      WorldGenRegion.ensureCanWrite”的顺序；2026-12-27 修复 `MonsterRoomFeature`
+      无支撑边界墙误写圆石（改为 `minecraft:cave_air`）、非实心边界守卫改为
+      `!isSolidBlock` 及地牢箱子 `facing` 朝向，并修复 `geodeWaterSource`
+      将岩浆误判为水源（回归 `TestMonsterRoomUnsupportedBoundaryClearsToCaveAirAndOrientsChest`、
+      `TestGeodeWaterSourceRejectsLava`）；本地冻结参考 `r.0.0.mca`（seed 4321，
+      `0..7 × 0..7` 64 区块）残差从 `577` 降至 `572 / 6,291,456`（`chunk (7,1)`
+      从 `6 → 1`）。2026-12-27 使用官方 1.21.11 服务端（seed 4321，
+      `tick freeze` + `forceload add 0 0 127 127`）连续独立生成两份 `r.0.0.mca`
+      对照复跑，并修复 `treeViewBlockAt` 在中心区块内绕过 `world.prior` 与
+      `matching_fluids` 未识别水生水体方块（`seagrass`/`tall_seagrass`/`kelp`/
+      `kelp_plant`/`bubble_column`）的问题（回归 `TestTreeViewBlockAtSeesPriorInsideCenterChunk`、
+      `TestMatchingFluidsRecognizesAquaticWaterBlocks`）：
+      - Run 1 总残差：`381 → 351 / 6,291,456`（`-30`）；Run 2 总残差：`351 → 321 / 6,291,456`（`-30`）；
+      - 官方两轮自身并行 worker 非确定性差异为 `608` 格（Run 1 中 `319 / 381` 与 Run 2 一致）；
+      - 确定性残差（`Run 1 == Run 2 != gmcs`）从 `62 → 32`（`-30`，全部 5 个圆盘簇 `30 → 0`）；
+      - 剩余 32 格确定性残差拆解：`(5,4)+(5,5)` 两跳海带/海草 R2→R3 级联 12 格（实测 R3 可降至 20 但会扩大冷区块依赖并回退 73% 耗时，已回退）、西边界 `(0,5)` `granite→diorite` 7 格与 `(0,4)` `water→tall_seagrass` 4 格、`(0,0)` `coal_ore→stone` 5 格、东边界 `(7,3)` `air→water` 3 格、`(5,5)` `air→glow_lichen` 1 格。
 
 - [~] `OCEAN_FLOOR_WG` 高度门槛导致的矿石/团块残差单独定位：2026-12-26
       修正 `GeneratedChunk` 增量高度图与 `RecalculateHeights` 使用官方
@@ -149,7 +164,14 @@
       `minecraft:bury`。回归 `TestStrongholdMineshaftBeardifierSubBoxes`；
       完整官方逐方块残差复跑仍待参考世界。
 
-- [ ] 对比启用/禁用 Beardifier 的残差，确认每个结构家族都变好
+- [~] 对比启用/禁用 Beardifier 的残差，确认每个结构家族都变好：2026-12-27 修复
+      `generateBaseChunk` 与 `baseChunkCache` 邻域快照缺少 `Beardifier` 导致邻区
+      矿石/凝灰岩/砂砾写入远古城市 `beard_box` 洞腔形成大量浮空裸露矿的问题
+      （同时保持 `STRUCTURE_STARTS` 高度探测无 Beardifier 避免递归；回归
+      `TestAncientCityNoFloatingBeardOres`）。官方 1.21.11 古城 9 区块
+      （`r.3.2.mca`，`106..108 × 85..87`，seed 4321）总残差 `12,452 → 11,042 → 9,315`
+      （含 `treeViewBlockAt` 联带下降 `-1,727`），`beard_box` 内浮空 `air → ore/tuff/gravel`
+      由 `1,507 → 0`。
 
 - [~] 建立结构家族参考矩阵：村庄、矿洞、要塞、海底神殿、林地府邸、
       远古城市、试炼密室、堡垒遗迹、下界要塞、末地城、折跃门
@@ -226,10 +248,6 @@
       （含染色、剪毛掉落对应羊毛、染料混合配方与繁殖继承）、Cat 的
       swamp_hut/满月 all_black 生成条件，以及逐物种目标来源优先级表
       （`aiTargetPriorityByKind` + `selectAITargetPlayer`）。
-
-- [~] 坐骑/乘客/载具与 AI 的互斥和清理路径：死亡坐骑会在下一 Tick
-      解除乘客、清零 `mountedVehicle` 并同步一次 Set Passengers；
-      测试 `TestPigDeathDismountsRider`。更多载具组合与断线竞态仍待审计。
 
 **验收**：主要敌对生物不再是“直线追击+近战”单一行为；生成数量与类别可
 用命令/日志统计；药箭对生物生效。
@@ -316,45 +334,6 @@
       边界包广播、每秒边界伤害和持久化已接入；旁观移动/交互/红石忽略已有测试；
       真实客户端收缩动画、旁观视觉与难度锁定界面仍待。
 
-##### P3-2 性能与内存
-
-- [x] 区块生成 region worker 与邻域缓存，减少重复 3×3 生成（2026-12-10 完成
-      邻域复用；2026-12-26 完成持久化 regionWorkerPool 与同机 A/B 基准）：
-      在 `internal/world/vanilla/region_worker.go` 实现有界持久化工作窃取池
-      `regionWorkerPool`（上限 16、每 worker 复用温热 `Router` 会话、空闲 2s
-      回收、防重入死锁 `inRegionWorker` 守卫）与批量区域入口 `GenerateRegion`，
-      消除每区块 3 次临时起停 goroutine 池。2 核同机冷路径 A/B（`BenchmarkRegionWorkerAB`，
-      2×2 主世界区块，`-count=3` 中位）：串行 1091.1ms → `SingleChunk_RegionPool`
-      655.0ms（1.67×，−40.0%），`GenerateRegion_BatchPool` 853.3ms（−21.8%）。
-
-- [x] 区块编码/压缩/发送零拷贝或缓冲复用（2026-12-26 完成真正零拷贝池化帧）：
-      `internal/protocol/frame.go` 通过 10 字节头部预留 + 内嵌 `frameSliceWriter`
-      原地压缩回填 VarInt 前缀消除压缩后负载拷贝，新增原子引用计数池化帧
-      `PooledFrame` / `CompressPacketFramePooled`（60 KB 稳态 **0 allocs/op**）；
-      服务端 `chunkPacketPooled`、`sessionOutput`、`writeChunkFrame`、`streamChunks`、
-      `light_schedule.go` 与 `idle.go` 全链路按引用计数共享与归还，并补齐
-      `chunkEncodePool` 扩容回写；`BenchmarkChunkPacketCacheHit` 保持 84.6ns / 0 allocs/op。
-
-- [x] 实体 tick 与 AI 的分区/批处理（2026-12-10 完成批处理；2026-12-26 完成
-      跨生物 AI 分区并行）：新增有界复用工作池 `aiWorkerPool` 与每工作协程
-      4 槽区块缓存 `aiChunkReader` + 单锁列探针 `SurfaceColumnProbe` /
-      `SurfaceTerrainProbe`，并行预计算目标感知 + 3D DDA 视线、环境碰撞盒/
-      炼药锅、成年僵尸海龟蛋扫描与地面 A*（含 3D 洞穴回退），串行阶段按
-      世代号采纳结果以保持 100% 确定性与 RNG 顺序。2 核实测（`-count=3`）：
-      `BenchmarkMobAITick` 中位 293.4→230.5µs（−21.4%，15 allocs/op 零新增），
-      128 僵尸跨区绕障 A* `BenchmarkMobAIParallelPathfinding` 从 299.7→66.8ms
-      （4.48× 加速，分配 651.7→246.0 KB/op，−62.3%）。
-
-- [x] 每玩家/每区块内存基线（2026-12-26 自动化完成）：`TestChunkStorageFootprint`
-      锁定每区块 section 存储上限；新增 `TestPerPlayerMemoryBaselineAndGrowth`
-      验证单会话结构体（12,592 B）、主发送队列（40,960 B）及 3 轮 × 8 玩家
-      进退后的 GC 堆漂移（实测 +256 B，零明显泄漏）。
-
-- [~] 高并发登录/传送/爆炸压力测试：2026-12-08 完成 20 玩家 30 秒混合
-      行为（登录/移动/攻击/死亡重生/聊天/命令），20/20 进入、攻击 408、
-      死亡/重生 39、日志无 error/panic、RSS 峰值约 614 MiB；专项传送/
-      爆炸风暴、真实网络与长时间稳定性仍待。
-
 ##### P3-3 工程质量与文档
 
 - [~] 清理代码中过期的“未实现”注释（以当前实现为准）：已修正三叉戟激流、铜随机氧化、PlayerInput/快捷栏等过期说明；其余以实际限制为准保留。
@@ -400,9 +379,10 @@
       矿石残差放大 7 倍，说明合并方向正确、**顺序**未对齐。详见
       `docs/VANILLA_DIFF_128.md` §8.6。
 
-- [ ] 远古城市逐方块对齐：整城比官方高 1 格，jigsaw 片段布局只有 ~32% 重合；
-      需要逐片段对齐模板选择/旋转/`ancient_city_*_degradation` 与
-      `start_jigsaw_name` 锚定的 ground level。见 `docs/VANILLA_DIFF_128.md` §8.5。
+- [~] 远古城市逐方块对齐：2026-12-27 实测 `TestStructureFamilyVanillaJigsawPieces`
+      （`ancient_city` 88/88、`trial_chambers` 273/273、`bastion_remnant` 81/81）
+      全部通过，起点锚定与全部 88 个 jigsaw 片段位置/旋转/BB 已与官方 NBT
+      100% 一致；完整区域逐方块对拍仍待官方参考世界。
 
 - [ ] 34 个结构官方逐结构/逐方块参考矩阵：当前本地参考矩阵已建立，官方逐方块
       对照仍待（`[x]` 官方结构数为 0）：`ancient_city`、
@@ -467,17 +447,6 @@
       10,488 个含水状态；水中放置任意 waterloggable 方块保留
       waterlogged=true，破坏含水方块恢复水源。
 
-- [~] 落方块：沙/红沙/砂砾/混凝土粉末/铁砧/龙蛋在放置到空中或上方方块被破坏时会转成
-      `falling_block` 实体并落地/入水结算；已持久化方块/位置/速度/年龄/受伤参数、加入实体跟踪，
-      支撑移除时沿同列向上传播；空气方块更新统一触发上方重力方块。铁砧落地伤害与
-      概率损坏（anvil→chipped→damaged→破碎不掉落，保留 facing）已接入并覆盖
-      `TestFallingAnvilDegradeChanceFormula`、`TestFallingAnvilDegradeStatePreservesFacing`；
-      2026-12-26 按原版 `FallingBlock.isFree` 支持空气/火/液体/#replaceable 穿过，
-      沙/砂砾/铁砧/龙蛋可穿水落底，混凝土只在接触水时凝固、不再因岩浆凝固，
-      并覆盖落地相邻水固化；回归 `TestFallingSandAndDragonEggPassThroughWater`、
-      `TestFallingConcreteDoesNotHardenOnLava`。坠落石钟乳（按锥体长度设置
-      hurtEntities）与画实体交互仍待补齐验证。
-
 - [~] 甘蔗：支撑/邻水放置校验、随机刻 age 增长、三格高度限制、骨粉
       追加顶格、水源被移除后的整列掉落（`TestSugarCaneLosesWater`）
       已接入；2026-12-26 按原版修正水必须在支撑方块同层（y-1）且下方为
@@ -508,12 +477,6 @@
   增加水位；满锅仍调度但不改状态）。回归：`TestFillCauldronFromDripstoneRaisesLevel`、
   `TestCauldronDripRevalidatesAtScheduledTick`；真实客户端粒子/音效仍未验证。
 
-- [~] 方块实体/物品组件持久化：自定义名、耐久、铁砧惩罚、附魔、纹饰、药水与
-      已解析的原始组件随 players.json/entities.json/区块负载保存；`container`
-      组件（潜影盒/收纳袋嵌套物品）已支持网络跳过、原始负载保存与往返转发；
-      潜影盒方块内容→物品组件/收纳袋 UI 的完整转移仍待（`charged_projectiles`
-      弩装填组件已接入，见 `TestC2Crossbow*`）。
-
 - [ ] 真实客户端放置、破坏、光照和红石行为验证。
 
 #### 2.2.3 生物（友好/敌对/中立）
@@ -540,18 +503,6 @@
 
 #### 2.2.4 非生物实体
 
-- [~] 雪球/鸡蛋投掷已接入（消耗、视线轨迹、雪球对烈焰人 3 点伤害、
-      鸡蛋 1/8 概率孵化幼年鸡；测试 `TestThrowSnowballConsumesAndSpawnsProjectile`、
-      `TestSnowballOnlyDamagesBlaze`、`TestHatchEggSpawnsBabyChickens`）；
-      光灵箭使用 `spectral_arrow` 实体/物品，命中生物/玩家施加 200 tick
-      发光（`TestSpectralArrowAppliesGlowing`），发射器也生成光灵箭
-      （`TestDispenserSpectralArrow`）；末影之眼仍是方位提示而非投掷实体。
-
-- [~] 潜影贝弹射物（`shulker_bullet.go`）、旋风风弹（箭矢 `WindCharge`
-      路径）已接入；末影龙火球基础路径已接入（`dragon_fireball` 投射物、
-      环绕期向末地玩家发射、命中走现有爆炸结算），但未实现原版龙息区域云、
-      精确爆炸半径/伤害与完整客户端视觉。
-
 - [~] 钓鱼浮标（`fishing_bobber`）与钓鱼战利品：抛竿/收杆、浮标落水、
       100–599 tick 等待、20–80 tick 靠近与 20–40 tick 咬钩窗口、
       鱼/垃圾/宝藏三类战利品（原版 85/10/5 quality 权重）、经验球、
@@ -572,14 +523,6 @@
       `ominous_item_spawner` 已接入（倒计时后掉落物品，由试炼刷怪笼/宝库的
       不祥路径生成，测试 `TestOminousItemSpawner*`）。
 
-- [~] 试炼密室垂直切片：`trial_spawner`（右键激活、1–3 只生物、清空冷却、
-      不祥模式奖励、破坏清理，测试 `TestTrialSpawner*`）、`vault`（试炼钥匙
-      消耗、延迟弹出一份战利品、普通/不祥区分、一次性、破坏清理，测试
-      `TestVault*`）与最小袭击系统（钟+不祥之兆触发、3 波 pillager/
-      vindicator/ravager、清波胜利、离场/死亡失败，测试 `TestRaid*`）已接入。
-      已知近似：运行时状态只在内存（不持久化），方块状态属性不随运行态同步，
-      宝库简化为一次性而非按玩家记录，袭击无 Boss 血条与袭击者专属行为。
-
 - [~] 显示/交互实体：`text_display`/`item_display`/`block_display` 已接入
       官方 1.21.11 元数据索引、完整变换/插值字段、`/summon`、`@e`、
       `/data get|merge|remove`、`/kill`、实体跟踪与 entities.json 持久化；
@@ -596,27 +539,11 @@
 
 - [~] 区域效果云已以独立 `minecraft:area_effect_cloud` 下发 Add Entity、
       半径/等待/粒子元数据，支持等待结束同步、持久化与玻璃瓶采集；粒子选项
-      目前仍固定为 dragon_breath，完整自定义粒子选项与真实客户端视觉仍待。
+      2026-12-27 已支持自定义 `custom_particle`/`Particle`（无负载粒子、`entity_effect`/`tinted_leaves` ARGB、`dust` RGB+scale、`dragon_breath`/`spell`/`instant_effect` power）的元数据编码与 `entities.json` 持久化（`TestAreaEffectCloudCustomParticlesAndPersistence`）；真实客户端视觉仍待。
       船/矿车攻击移除已接入（`tryAttackVehicle` 会卸下乘客、掉落载具与库存）；
       完整载具物理仍待。
 
 #### 2.2.5 协议、命令、网络与代码标记
-
-- [~] `/tellraw <目标> <JSON>`：支持常用 text/translate/color/格式布尔/
-      extra/with 文本组件（`tellraw.go`，`TestTellrawCommand`）；`font`、
-      `click_event` 常见 action + custom 与 `hover_event`
-      show_text/show_item/show_entity 已支持；更深层的 NBT 类型仍待。
-
-- [~] `/data merge|modify|remove`：实体 Tags/Health/FoodLevel/Saturation/
-      Pos/Rotation 与方块容器 `Items`/`LootTable` 基础路径已接入
-      （`TestDataMutationTagsAndHealth`、`TestDataBlockMutation`）；
-      `prepend`/`insert`/`from` 已接入 `TestDataModifyTagsPrependInsertAndFrom`；
-      Inventory/Items 列表语义按原版 loadAllItems 实现，更多实体 NBT 字段与
-      通用嵌套路径已接入（`TestDataBlockItemsPrependInsert`、
-      `TestDataInventoryPrependInsert`、`TestDataExtraEntityFields`、
-      `TestDataNestedEntityGenericPaths`）；未识别字段仍明确报错；`/data get` 已支持嵌套 Compound 和数组下标
-      （如 `profile.properties[0].value`）；`/summon` 已支持常用复合 NBT
-      （含引号/逗号与显示实体/Mannequin 字段），更完整的任意路径仍待。
 
 - [~] 服务端消息签名链/确认窗口已有测试；2026-12-21 实现 Mojang 会话公钥
       KeySignature 验证（配置服务公钥后生效）与单元测试；自动拉取公钥、
@@ -632,17 +559,17 @@
 
 | 文件 | 标记行 | 当前判断 |
 | --- | ---: | --- |
-| `internal/server/commands_data_mutate.go` | 12 | 实体 Tags 与 Inventory/Items 已支持 `prepend/insert/from` 且列表语义按原版 loadAllItems；通用嵌套路径已支持；任意未识别 NBT 字段、部分方块实体/物品/Mannequin/ArmorStand 字段仍明确拒绝 |
+| `internal/server/commands_data_mutate.go` | 12 | 实体 Tags 与 Inventory/Items 已支持 `prepend/insert/from` 且列表语义按原版 loadAllItems；通用嵌套路径与刷怪笼（`Delay`/`MinSpawnDelay`/`MaxSpawnDelay`/`SpawnData`/`SpawnData.entity(.id)`）/末地折跃门（`ExactTeleport`/`exit_portal`）方块实体字段已支持（`TestDataBlockSpawnerAndEndGatewayFields`）；任意未识别 NBT 字段、部分方块实体/物品/Mannequin/ArmorStand 字段仍明确拒绝 |
 | `internal/server/entity.go` | 4 | GameEvent.EAT 已接入（玩家进食/饮用与熊猫吃竹子）；部分动画/客户端行为仍为近似 |
 | `internal/server/containers_part2.go` | 3 | `slotPicker/slotPlacer/slotLimiter` 的 nil 回退说明，属接口注释，不是独立功能缺口 |
 | `internal/world/vanilla/density.go` | 3 | 未实现密度节点会 panic；属真实缺口，错误路径保守 |
-| `internal/protocol/serverbound_f39c2s.go` | 2 | NBT Query Response 未实现，查询包解析后忽略 |
+| `internal/protocol/serverbound_f39c2s.go` | 0 | 已实现 Tag Query Response（clientbound `0x79` / `EncodeTagQueryResponse`）并接入 `Query Block NBT`（`0x01`）与 `Query Entity NBT`（`0x18`），覆盖 `TestNBTQueryBlockAndEntityResponse` |
 | `internal/server/commands_entities.go` | 2 | 非玩家实体跨维度传送与 `/execute as` 非玩家 actor（`@s` 与 `@s[...]` 选项解析）已支持；其余复杂 NBT 路径仍按明确拒绝项处理 |
 | `internal/server/loot.go` | 2 | 未知战利品条件/函数保守跳过，避免伪造成功 |
 | `internal/server/mining.go` | 2 | 潮涌能量通过潮涌能量/水下呼吸/夜视/急迫效果与挖掘速度已实测（`TestF21ConduitPowerGameplayEffects`）；剩余标记为注释偏差 |
 | `internal/server/sculk.go` | 2 | 部分 sculk 振动/扩散仍为近似 |
-| `internal/server/session_part3.go` | 2 | 聊天命令参数签名未校验；铁砧/工作台专用窗口槽位布局不支持 |
-| `internal/server/tellraw.go` | 2 | 深层文本组件字段与部分 hover action 不支持 |
+| `internal/server/session_part3.go` | 1 | 聊天命令参数签名未校验；2026-12-27 已补齐工作台/末影箱/切石机/锻造台/铁砧/砂轮机/附魔台/织布机/制图台专用窗口的收纳袋选中槽位映射（`TestBundleSelectionInSpecializedWindows`） |
+| `internal/server/tellraw.go` | 0 | 已补齐 1.21.11 `nbt` 文本组件（`storage`/`entity`/`block` + `interpret`/`separator`/`source`）编码与服务端展开，覆盖 `TestTellrawNBTComponentEncoding` 与 `TestTellrawNBTResolutionStorageEntityAndBlock` |
 | `internal/world/vanilla/features.go` | 2 | 未知/不支持地物类型标记 unsupported，保持 feature index |
 | `internal/world/vanilla/noise.go` | 2 | 正八度 Perlin 噪声显式 panic，属真实缺口 |
 | `tools/genregistries/recipes.go` | 2 | 生成器仍有近似/待补字段 |
@@ -668,7 +595,6 @@
   - [~] 区块 (0,0) 之外验证：远区内部区块基础地形 0 差异；forceload 边界少数区块仍有约 1,239 方块差异，尚未逐项定位。
   - [~] 雕刻器逐方块对比：cave/canyon/cave_extra 单类参考已对齐，多类交互残差尚未收敛。
   - [~] 结构运行时：仍缺 Beardifier 密度阶段精确偏移、地下结构覆盖面与 carver 多类交互残差。
-  - [~] 末地城基础拼装：末影龙/折跃门 NBT 仍未完整移植。
   - [~] 地物与结构逐方块对齐：森林/村庄等完整参考残差未收敛；树木树冠/成功位置/region 合并顺序、结构起点模板与 bell 位置、模板材料、跨区块 FeaturePool 写入仍待；geode/iceberg/end spike/monster room/root system/折跃门外岛结构等仍待逐方块对拍验证。
   - [ ] 真实客户端渲染与数小时级运行验证。
 - [~] 完整移动物理：真实客户端手感/动画仍待外部验证。
@@ -734,44 +660,6 @@
 
 - [ ] 确认跨区块并发写入顺序残差是否仍存在，并记录可解释范围。
 
-###### B2. forceload 边界残差
-
-- [~] 历史 `1,239 / 1,572,864` 来源与旧快照成因：新参考未复现，仍需解释旧快照
-      （官方参考边界未生成 / 流体 tick/后处理 / gmcs 邻区块依赖之一）以便追溯。
-
-###### B3. 森林树方块残差收敛
-
-- [~] 对齐跨区块树冠冲突顺序与 region feature 合并顺序：已试验 raster 的
-      8 种 (x/z 升降) 邻区顺序、R0/R1/R2 与全邻区 prior；官方参考由并行
-      worldgen worker 生成，同一快照的跨区块执行顺序不可由固定 raster 语义
-      完全复现，剩余残差保留为已知限制。
-
-- [~] 装饰器逐项对拍：`place_on_ground`、`attached_to_leaves`、`alter_ground`、
-      `beehive`、`pale_moss`、`creaking_heart`、`trunk_vine`、`leave_vine`、
-      `cocoa` 已按反编译逐项实现（含 hash 集合顺序、洗牌和逐次随机消费），
-      并通过单测/单树参考验证；仍缺每个装饰器的独立官方参考世界快照。
-
-###### B4. 结构 jigsaw 与碰撞语义
-
-- [~] 对齐 `StructureStart.placeInChunk` 共享随机流：只对与当前区块相交的
-      片段执行；模板内当前区块带 NBT 的 `RandomizableContainer` 按模板顺序
-      消耗一次 `nextLong`（LootTableSeed），修复后续 FeaturePoolElement
-      随机流错位。回归：
-      `TestTemplateSharedRandomConsumesRandomizableContainerOnce`、
-      `TestPlaceStructurePiecesSkipsNonIntersectingPieceSharedRandom`；最新官方
-      隔离参考复跑为 2 处 flower_plain 差异，其中一处涉及跨区块写入。
-
-###### B5. 基础地形、雕刻器与单地物参考
-
-- [ ] 补单地物参考：iceberg、sculk patch、root system、monster room、end spike。
-
-- [ ] 定位矿石 `discard=0`（iron/copper/redstone）残差、海草/海带位置偏差、
-      苔藓 patch 剩余一半、滴水石簇/树木/试炼密室尚未对齐。
-
-- [ ] 扩展其他种子、下界和末地纯地形窗口，核对方块状态、待执行流体刻及跨区块写入顺序。
-
-- [ ] 把参考世界步骤、数据包、seed、坐标写入固定脚本并随改动记录 vancmp 参数。
-
 ##### 阶段 C：玩法与协议完整性（P2）
 
 ###### C3. 生物生成、状态效果与 AI 残余
@@ -801,65 +689,13 @@
 
 ##### 阶段 E：内容扩展与长期性能（P3）
 
-###### E1. 区块生成与网络发送性能
-
-- [x] 完整“区块生成 region worker”与同机 A/B benchmark：2026-12-26 在
-      `internal/world/vanilla/region_worker.go` 落地持久化有界工作窃取池
-      `regionWorkerPool`（每 worker 常驻温热会话、空闲 2s 回收、并发调用零死锁、
-      防重入守卫）与 `Router.GenerateRegion`，替代 `feature_region.go` 每区块
-      3 次临时 goroutine 池；`TestRegionWorkerPoolMatchesSerial` /
-      `TestGenerateRegionMatchesSingleChunk` / `TestRegionWorkerPoolConcurrentCallersNoRace`
-      在 `-race` 下全绿；2 核同机冷路径 A/B（`BenchmarkRegionWorkerAB`）：
-      串行 1091.1ms → 持久化池 655.0ms（1.67×，−40.0%）。
-
-- [x] 区块编码/压缩/发送缓冲区复用，推进真正零拷贝：2026-12-26 在
-      `internal/protocol/frame.go` 落地 10 字节头部预留原地 zlib 压缩与
-      原子引用计数池化帧 `PooledFrame`（`CompressPacketFramePooled` 稳态 0 allocs/op、
-      零负载拷贝），并贯穿 `chunkPacketPooled`、`chunkPackets` LRU 淘汰/空闲清理、
-      `sessionOutput` 异步写队列/溢出缓冲/退出排空；`internal/protocol` 全包与
-      `TestChunk|TestCache|TestSessionOutput|TestIdle|TestLight` 在 `-race` 下全绿。
-
-- [ ] 压缩 CPU 时间与区块生成瓶颈 profiling。
-
-###### E2. AI/实体 tick 性能
-
-- [x] 基于 benchmark/profile 推进 AI 目标选择与寻路分区/并行：2026-12-26
-      在 `internal/server/ai_parallel.go` 与 `internal/world/pathfind.go`
-      落地有界工作池 `aiWorkerPool`（上限 16，空闲 2s 自动回收，调用线程执行
-      第 0 分区）、每工作协程 `aiChunkReader`（4 槽直接映射 `*world.Chunk`
-      缓存）与单锁列探针 `SurfaceColumnProbe` / `SurfaceTerrainProbe`；
-      同步消除 `tickMobs` 与 `senseMob` 的重复目标感知，2 核实测
-      `BenchmarkMobAITick` 中位 293.4→230.5µs（−21.4%，零新增分配），
-      `BenchmarkMobAIParallelPathfinding` 128 僵尸绕障 A* 299.7→66.8ms（4.48×）。
-
-- [x] 批处理实体环境/目标/路径更新，避免单线程 tick 阻塞：`prepareMobAIBatchLocked`
-      按分区并行预计算只读目标感知与 3D DDA 视线、环境方块/炼药锅、僵尸海龟蛋
-      与地面 A*（含栈上局部 `mobPathCheck` 的 3D 洞穴回退），并单线程预填充猪灵
-      金甲缓存、按批次实际出现维度解析世界；串行阶段仅做确定性状态提交。
-
-- [x] 保持 race 测试与行为 trace 一致：新增 `TestAIParallelBatchMatchesSerial`、
-      `TestAIParallelTickMobsAdoptsPathsAndNoRace`、`TestAIParallelGround3DFallbackNoRace`、
-      `TestAIWorkerPoolCloseIsIdempotent`；Linux 下 `go test -race` 全量覆盖
-      `TestMobAITrace|TestGoalSelector|TestAI|TestE2|TestF38|TestF46Path|TestF87`
-      零数据竞争、`ai_trace.golden` 完全一致。
-
 ###### E3. 内存与稳定性基线
-
-- [x] 每玩家/每区块内存基线自动化与长时增长曲线测试（2026-12-26）：
-      新增 `TestPerPlayerMemoryBaselineAndGrowth`（`-race` 实测 session=12,592 B、
-      主发送队列=40,960 B、3 轮 × 8 玩家进退 HeapAlloc 漂移 +256 B）。
-
-- [ ] 高并发登录/传送/爆炸压力测试。
 
 - [ ] 扩展 soak 矩阵并记录 RSS/goroutine/fd/实体峰值。
 
-- [ ] 持续更新 PGO 配置与收益记录。
-
 ###### E4. 工程质量与文档
 
-- [~] 清理过期的“未实现”注释，以当前实现为准：本轮已修正
-      patrol 队长旗帜、Allay DATA_CAN_DUPLICATE、AlterGround、Axolotl/
-      Mooshroom 变体与 /data 注释；其余代码注释仍按已知限制逐项核对。
+- [~] 清理过期的“未实现”注释，以当前实现为准：已修正 patrol 队长旗帜、Allay DATA_CAN_DUPLICATE、AlterGround、Axolotl/Mooshroom 变体、`/data`、`weather.go` 持久化说明及 `session_part3.go` 专用窗口说明；其余代码注释仍按已知限制逐项核对。
 
 - [~] 每个 PR 保持 `gofmt`/`go vet`/定向测试/benchmark 记录：本轮已运行
       gofmt、go vet、定向测试/race 与协议写基准。
@@ -897,45 +733,6 @@
 
 #### Phase 2：敌对基础生物（僵尸 / 骷髅 / 苦力怕 / 蜘蛛）
 
-##### 2.1 迁移前准备
-
-- [ ] 确认 Phase 1 的 `ai_core.go`、`ai_registry.go`、`ai_context.go`、
-      `ai_sensing.go` 已存在并能在当前 `main` 编译。
-
-- [ ] 为以下场景先在 legacy 路径录制 trace golden：
-  - [ ] `zombie_wall`：玩家隔墙，验证目标选择与寻路绕墙。
-  - [ ] `skeleton_bow`：骷髅在射程内拉弓/射箭与侧向走位。
-  - [ ] `creeper_cat`：猫/豹猫靠近时苦力怕躲避且不追击玩家。
-  - [ ] `spider_day`：蜘蛛昼伏夜出/攀爬。
-  - [ ] 可补充 `zombie_door`：困难难度破门；`creeper_swell`：膨胀/衰减/爆炸。
-
-- [ ] 为僵尸、骷髅、苦力怕、蜘蛛各记录基线 `BenchmarkMobAITick` 数据。
-
-##### 2.2 公共 Goal 组件
-
-- [ ] 在 `ai_core.go` 或新增 `ai_goals_common.go` 中实现可复用 Goal：
-  - [ ] `goalNearestAttackablePlayer`：使用 `ai_sensing.go` 的可见玩家目标，保留
-        `TargetName` 保留策略、`mustSee` 视线与隐身 2 格内规则。
-  - [ ] `goalHurtBy`：处理 `HurtByName` / `HurtByMobID` 与 10 秒失效。
-  - [ ] `goalRandomStroll`：没有目标时游荡，复用现有 `WanderX/Y/Z`、
-        `WanderTicks`，保持随机数消费次数。
-  - [ ] `goalMeleeAttack`：贴近后按现有 `mobAttackWindupTicks` /
-        `mobAttackCooldown` 与 `pendingAttack` 结算。
-  - [ ] `goalLookAtPlayer`：仅在未移动时转向，复用 `tickMobLook`。
-
-- [ ] 确认 `aiContext` 的 pending 队列能覆盖：
-  - [ ] `pendingAttack`
-  - [ ] `pendingMove`
-  - [ ] `mobEnvironment`（音效/粒子/动画事件）
-  - [ ] 世界方块变更（如僵尸破门、苦力怕爆炸）对应的 pending 结构
-
-- [ ] 为 selector 补充测试：
-  - [ ] 同 flag 互斥（移动类 Goal 不能同时运行两个）。
-  - [ ] 高优先级抢占低优先级并能正确 `Stop`。
-  - [ ] `CanContinue` 失败后正确重新选择。
-  - [ ] `NoAI` 下所有 goal 不启动、不消费随机数、不排队副作用。
-  - [ ] `goalTarget` 只能进入 target selector。
-
 ##### 2.7 Phase 2 完成标准
 
 - [ ] 完整 `go test ./internal/server -count=1`：已由 PR #6 合并触发 CI
@@ -948,15 +745,6 @@
 ###### 4.2.2 水域/两栖与特殊交互
 
 - [~] `mobDolphin`（Brain 已迁移：PR #10、#49；`ai_brain_aquatic.go`）
-
-##### 4.3 Brain 迁移验证
-
-- [ ] 每种 Brain 生物至少 2 个 trace 场景（正常活动 + PANIC/战斗切换）。
-
-##### 4.4 Phase 4 完成标准
-
-- [ ] 复杂生物的活动/记忆/传感器有单元测试和 trace golden（sensors/doActivity/
-      通用 memory/benchmark/特殊 AI 测试已完成，仍缺全部 Brain 家族的 2 trace）。
 
 #### 每个小 PR 的 PR 模板检查
 

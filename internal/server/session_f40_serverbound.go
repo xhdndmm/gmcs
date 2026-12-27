@@ -6,6 +6,7 @@ package server
 
 import (
 	"gmcs/internal/config"
+	"gmcs/internal/mcnbt"
 	"gmcs/internal/protocol"
 )
 
@@ -26,14 +27,23 @@ import (
 // 锁定语义落地，并广播 Change Difficulty。
 
 // handleQueryBlockNBT 处理 Query Block NBT（0x01）。
-// 原版 handleBlockEntityTagQuery 只允许 2 级权限，随后把方块实体 NBT（缺失
-// 时为 null）放进 NBT Query Response（clientbound 0x79）。gmcs 没有该回包
-// 编码器，也没有方块实体的网络 NBT 序列化，因此合法查询只做字段校验后
-// 丢弃；F3+I 调试界面不会收到响应，世界状态不变。
+// 原版 handleBlockEntityTagQuery 只允许 2 级及以上权限，随后把方块实体 NBT
+// （区块未加载或不存在方块实体时为 null / TAG_End）放进 Tag Query Response
+// （clientbound 0x79）回送给查询玩家。
 func (s *session) handleQueryBlockNBT(packet []byte) {
-	if _, _, _, _, err := protocol.ParseQueryBlockNBT(packet); err != nil {
+	txID, x, y, z, err := protocol.ParseQueryBlockNBT(packet)
+	if err != nil {
 		return
 	}
+	if s.server.opLevel(s.name) < 2 {
+		return
+	}
+	compound := s.server.queryBlockNBTAt(s.dimensionID(), x, y, z)
+	nbtBytes, err := mcnbt.EncodeNetwork(compound)
+	if err != nil {
+		return
+	}
+	s.tryWrite(protocol.EncodeTagQueryResponse(txID, nbtBytes))
 }
 
 // handleSetDifficulty 处理 Set Difficulty（0x03）。
@@ -78,13 +88,23 @@ func (s *session) handleSetSlotState(slotID, windowID int32, active bool) {
 }
 
 // handleQueryEntityNBT 处理 Query Entity NBT（0x18）。
-// 原版 handleEntityTagQuery 只允许 2 级权限，并把实体 NBT 放进 NBT Query
-// Response（clientbound 0x79）。gmcs 没有该回包编码器，因此合法查询只做
-// 字段校验后丢弃；实体与玩家状态不变。
+// 原版 handleEntityTagQuery 只允许 2 级及以上权限，并把同维度实体的 NBT
+// （不存在时为 null / TAG_End）放进 Tag Query Response（clientbound 0x79）
+// 回送给查询玩家。
 func (s *session) handleQueryEntityNBT(packet []byte) {
-	if _, _, err := protocol.ParseQueryEntityNBT(packet); err != nil {
+	txID, entityID, err := protocol.ParseQueryEntityNBT(packet)
+	if err != nil {
 		return
 	}
+	if s.server.opLevel(s.name) < 2 {
+		return
+	}
+	compound := s.server.queryEntityNBTByID(s.dimensionID(), entityID)
+	nbtBytes, err := mcnbt.EncodeNetwork(compound)
+	if err != nil {
+		return
+	}
+	s.tryWrite(protocol.EncodeTagQueryResponse(txID, nbtBytes))
 }
 
 // handleLockDifficulty 处理 Lock Difficulty（0x1C）。

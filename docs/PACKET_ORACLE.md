@@ -213,7 +213,7 @@ registry-holder serializer 30（线上索引为 registry index + 1）；
 | 118 | `minecraft:store_cookie` | — |
 | 119 | `minecraft:system_chat` | `EncodeSystemChat` / `EncodeSystemChatComponent` |
 | 120 | `minecraft:tab_list` | — |
-| 121 | `minecraft:tag_query` | — |
+| 121 | `minecraft:tag_query` | `EncodeTagQueryResponse` |
 | 122 | `minecraft:take_item_entity` | `EncodeCollect` |
 | 123 | `minecraft:teleport_entity` | — |
 | 124 | `minecraft:test_instance_block_status` | — |

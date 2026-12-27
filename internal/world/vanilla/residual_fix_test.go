@@ -5,6 +5,7 @@
 package vanilla
 
 import (
+	"encoding/json"
 	"testing"
 
 	"gmcs/internal/registry"
@@ -141,23 +142,12 @@ func TestStrongholdMineshaftBeardifierSubBoxes(t *testing.T) {
 		t.Fatal("mineshaft start missing")
 	}
 	mp := mineshaft.pieces[0]
-	if len(mp.blocks) == 0 {
-		t.Fatal("mineshaft has no blocks")
+	if mp.mineshaft == nil {
+		t.Fatal("mineshaft has no exact piece")
 	}
-	minX, minY, minZ := mp.blocks[0].pos[0], mp.blocks[0].pos[1], mp.blocks[0].pos[2]
-	for _, b := range mp.blocks[1:] {
-		if b.pos[0] < minX {
-			minX = b.pos[0]
-		}
-		if b.pos[1] < minY {
-			minY = b.pos[1]
-		}
-		if b.pos[2] < minZ {
-			minZ = b.pos[2]
-		}
-	}
-	if mp.origin != [3]int{minX, minY, minZ} {
-		t.Fatalf("mineshaft origin = %v, want min block corner %v", mp.origin, [3]int{minX, minY, minZ})
+	wantOrigin := [3]int{mp.mineshaft.box.minX, mp.mineshaft.box.minY, mp.mineshaft.box.minZ}
+	if mp.origin != wantOrigin {
+		t.Fatalf("mineshaft origin = %v, want piece box min corner %v", mp.origin, wantOrigin)
 	}
 }
 
@@ -198,5 +188,282 @@ func TestOreDiscardZeroPlacementOnSolidTerrain(t *testing.T) {
 	}
 	if registry.BlockStateIDs["minecraft:iron_ore"] == 0 {
 		t.Fatal("iron_ore state missing")
+	}
+}
+
+func TestMangrovePropaguleWouldSurvive(t *testing.T) {
+	router := mustRouter(t, 4321)
+	pred := &blockPredicate{kind: "minecraft:would_survive", state: "minecraft:mangrove_propagule"}
+	cases := []struct {
+		name   string
+		at     string
+		below  string
+		expect bool
+	}{
+		{"air_on_mud", "minecraft:air", "minecraft:mud", true},
+		{"water_on_mud", "minecraft:water", "minecraft:mud", true},
+		{"water_on_clay", "minecraft:water", "minecraft:clay", true},
+		{"air_on_muddy_roots", "minecraft:air", "minecraft:muddy_mangrove_roots", true},
+		{"air_on_mangrove_leaves", "minecraft:air", "minecraft:mangrove_leaves", false},
+		{"air_on_mangrove_log", "minecraft:air", "minecraft:mangrove_log", false},
+		{"air_on_stone", "minecraft:air", "minecraft:stone", false},
+	}
+	for _, tc := range cases {
+		chunk := NewGeneratedChunk(0, 0, router.setting.MinY, router.setting.Height)
+		chunk.SetBlock(8, 63, 8, SurfaceBlock{Name: tc.below})
+		chunk.SetBlock(8, 64, 8, SurfaceBlock{Name: tc.at})
+		got := router.blockPredicateMatchesAt(chunk, nil, pred, 8, 64, 8)
+		if got != tc.expect {
+			t.Errorf("%s: would_survive(mangrove_propagule)=%v, want %v", tc.name, got, tc.expect)
+		}
+	}
+}
+
+func TestMangroveRootPlacerAndDecoratorParsed(t *testing.T) {
+	router := mustRouter(t, 4321)
+	for _, name := range []string{"minecraft:mangrove", "minecraft:tall_mangrove"} {
+		raw, ok := router.features.configured[name]
+		if !ok {
+			t.Fatalf("missing configured feature %s", name)
+		}
+		var cfg struct {
+			Config json.RawMessage `json:"config"`
+		}
+		if err := json.Unmarshal(raw, &cfg); err != nil {
+			t.Fatal(err)
+		}
+		tree, err := parseTreeConfiguration(cfg.Config)
+		if err != nil || tree == nil {
+			t.Fatalf("%s did not parse as tree: %v", name, err)
+		}
+		if tree.rootPlacer == nil {
+			t.Fatalf("%s missing rootPlacer", name)
+		}
+		if tree.rootPlacer.maxRootLength != 15 || tree.rootPlacer.maxRootWidth != 8 {
+			t.Fatalf("%s rootPlacer limits=(%d,%d), want (15,8)", name, tree.rootPlacer.maxRootLength, tree.rootPlacer.maxRootWidth)
+		}
+		if tree.trunkCanGrowThroughTag != "minecraft:mangrove_logs_can_grow_through" {
+			t.Fatalf("%s trunkCanGrowThroughTag=%q", name, tree.trunkCanGrowThroughTag)
+		}
+		foundAttached := false
+		for _, dec := range tree.decorators {
+			if dec.kind == "minecraft:attached_to_leaves" && dec.provider != nil {
+				foundAttached = true
+			}
+		}
+		if !foundAttached {
+			t.Fatalf("%s attached_to_leaves decorator missing block_provider", name)
+		}
+	}
+}
+
+func TestWaterloggedVegetationPatchPlacesPool(t *testing.T) {
+	router := mustRouter(t, 4321)
+	chunk := NewGeneratedChunk(0, 0, router.setting.MinY, router.setting.Height)
+	for x := 0; x < 16; x++ {
+		for z := 0; z < 16; z++ {
+			for y := 20; y <= 30; y++ {
+				chunk.SetBlock(x, y, z, SurfaceBlock{Name: "minecraft:deepslate"})
+			}
+			for y := 31; y <= 36; y++ {
+				chunk.SetBlock(x, y, z, SurfaceBlock{Name: "minecraft:air"})
+			}
+		}
+	}
+	world := router.newFeatureWorld(chunk)
+	cfg, err := parseVegetationPatchConfiguration(json.RawMessage(`{
+		"replaceable": "#minecraft:lush_ground_replaceable",
+		"ground_state": {"type": "minecraft:simple_state_provider", "state": {"Name": "minecraft:clay"}},
+		"vegetation_feature": {"feature": "minecraft:dripleaf", "placement": []},
+		"surface": "floor",
+		"depth": 2,
+		"extra_bottom_block_chance": 0.0,
+		"vertical_range": 5,
+		"vegetation_chance": 0.0,
+		"xz_radius": 2,
+		"extra_edge_column_chance": 0.0
+	}`))
+	if err != nil {
+		t.Fatalf("parseVegetationPatchConfiguration: %v", err)
+	}
+	cfg.waterlogged = true
+	router.placeVegetationPatch(chunk, world, newLegacyRandom(42), *cfg, 8, 31, 8)
+	// Center cell (8,30,8) is enclosed by solid neighbors and must become water.
+	if got := world.BlockAt(8, 30, 8).Name; got != "minecraft:water" {
+		t.Fatalf("center pool cell (8,30,8)=%q, want minecraft:water", got)
+	}
+	// Beneath the water cell, depth=2 placed clay at (8,29,8).
+	if got := world.BlockAt(8, 29, 8).Name; got != "minecraft:clay" {
+		t.Fatalf("sub-pool clay cell (8,29,8)=%q, want minecraft:clay", got)
+	}
+}
+
+func TestBlockColumnPrioritizeTipAndCrossChunk(t *testing.T) {
+	router := mustRouter(t, 4321)
+	chunk := NewGeneratedChunk(0, 0, router.setting.MinY, router.setting.Height)
+	world := router.newFeatureWorld(chunk)
+	// Place ceiling at y=40, 2 air blocks at y=39,38, and stone floor at y=37 at x=16 (neighbor chunk).
+	world.SetBlock(16, 40, 8, SurfaceBlock{Name: "minecraft:stone"})
+	world.SetBlock(16, 39, 8, SurfaceBlock{Name: "minecraft:air"})
+	world.SetBlock(16, 38, 8, SurfaceBlock{Name: "minecraft:air"})
+	world.SetBlock(16, 37, 8, SurfaceBlock{Name: "minecraft:stone"})
+
+	raw := json.RawMessage(`{
+		"allowed_placement": {"type": "minecraft:matching_blocks", "blocks": "minecraft:air"},
+		"direction": "down",
+		"prioritize_tip": true,
+		"layers": [
+			{"height": 3, "provider": {"type": "minecraft:simple_state_provider", "state": {"Name": "minecraft:cave_vines_plant"}}},
+			{"height": 1, "provider": {"type": "minecraft:simple_state_provider", "state": {"Name": "minecraft:cave_vines"}}}
+		]
+	}`)
+	router.placeBlockColumnInWorld(chunk, world, newLegacyRandom(7), raw, 16, 39, 8)
+	if got := world.BlockAt(16, 39, 8).Name; got != "minecraft:cave_vines_plant" {
+		t.Fatalf("top block at (16,39,8)=%q, want minecraft:cave_vines_plant", got)
+	}
+	if got := world.BlockAt(16, 38, 8).Name; got != "minecraft:cave_vines" {
+		t.Fatalf("tip block at (16,38,8)=%q, want minecraft:cave_vines (prioritize_tip)", got)
+	}
+}
+
+func TestSculkPatchCrossChunkSpread(t *testing.T) {
+	router := mustRouter(t, 4321)
+	chunk := NewGeneratedChunk(0, 0, router.setting.MinY, router.setting.Height)
+	world := router.newFeatureWorld(chunk)
+	for x := 10; x <= 21; x++ {
+		for z := 3; z <= 13; z++ {
+			for y := 10; y <= 14; y++ {
+				world.SetBlock(x, y, z, SurfaceBlock{Name: "minecraft:deepslate"})
+			}
+			for y := 15; y <= 18; y++ {
+				world.SetBlock(x, y, z, SurfaceBlock{Name: "minecraft:air"})
+			}
+		}
+	}
+	raw := json.RawMessage(`{
+		"can_place_sculk_catalyst": false,
+		"charge_count": 10,
+		"amount_per_charge": 32,
+		"spread_attempts": 64,
+		"growth_rounds": 1,
+		"spread_rounds": 1,
+		"extra_rare_growths": 0,
+		"catalyst_chance": 0
+	}`)
+	router.placeSculkPatchInWorld(chunk, world, newLegacyRandom(99), raw, 15, 15, 8)
+	neighborSculk := 0
+	for x := 16; x <= 21; x++ {
+		for z := 3; z <= 13; z++ {
+			for y := 10; y <= 16; y++ {
+				name := world.BlockAt(x, y, z).Name
+				if name == "minecraft:sculk" || name == "minecraft:sculk_vein" {
+					neighborSculk++
+				}
+			}
+		}
+	}
+	if neighborSculk == 0 {
+		t.Fatalf("expected sculk_patch near x=15 to spread across chunk boundary into x>=16, got 0 blocks")
+	}
+}
+
+func TestMonsterRoomUnsupportedBoundaryClearsToCaveAirAndOrientsChest(t *testing.T) {
+	router := mustRouter(t, 4321)
+	chunk := NewGeneratedChunk(0, 0, router.setting.MinY, router.setting.Height)
+	// Fill a solid stone volume around (8, 20, 8) covering the maximum 9×7×9 dungeon box.
+	for x := 2; x <= 14; x++ {
+		for z := 2; z <= 14; z++ {
+			for y := 17; y <= 26; y++ {
+				chunk.SetBlock(x, y, z, SurfaceBlock{Name: "minecraft:stone"})
+			}
+		}
+	}
+	// Open a single doorway on the north/west side at y=20..21 so openings is in [1, 5],
+	// and carve air underneath (8, 21, z) across candidate boundary walls so an unsupported
+	// boundary wall block exists at py=21 while leaving the floor mostly intact.
+	// Using legacyRandom(1): check which widthX/widthZ it picks deterministically.
+	probe := newLegacyRandom(1)
+	widthX := probe.nextIntBounded(2) + 2
+	widthZ := probe.nextIntBounded(2) + 2
+	minX, maxX := -widthX-1, widthX+1
+	minZ, maxZ := -widthZ-1, widthZ+1
+	// Create 1 valid opening on the minX wall at (8+minX, 20, 8) and (8+minX, 21, 8).
+	chunk.SetBlock(8+minX, 20, 8, SurfaceBlock{Name: "minecraft:air"})
+	chunk.SetBlock(8+minX, 21, 8, SurfaceBlock{Name: "minecraft:air"})
+	// Create an unsupported boundary wall position on the maxX wall:
+	// stone at (8+maxX, 22, 8) with air below at (8+maxX, 21, 8).
+	chunk.SetBlock(8+maxX, 21, 8, SurfaceBlock{Name: "minecraft:air"})
+	chunk.SetBlock(8+maxX, 22, 8, SurfaceBlock{Name: "minecraft:stone"})
+	// Place a non-solid water block on the maxZ wall with solid stone beneath it;
+	// vanilla state.isSolid() skips non-solid boundary blocks instead of turning them into cobblestone.
+	chunk.SetBlock(8, 22, 8+maxZ, SurfaceBlock{Name: "minecraft:water"})
+
+	world := router.newFeatureWorld(chunk)
+	router.placeMonsterRoomInWorld(chunk, world, newLegacyRandom(1), 8, 20, 8)
+
+	if got := chunk.BlockAt(8+maxX, 22, 8).Name; got != "minecraft:cave_air" {
+		t.Fatalf("expected unsupported boundary wall block to become minecraft:cave_air, got %q", got)
+	}
+	if got := chunk.BlockAt(8, 22, 8+maxZ).Name; got != "minecraft:water" {
+		t.Fatalf("expected non-solid boundary block to remain minecraft:water, got %q", got)
+	}
+
+	// Verify every generated dungeon chest faces away from its single adjacent solid wall.
+	chests := 0
+	for x := 8 + minX; x <= 8+maxX; x++ {
+		for z := 8 + minZ; z <= 8+maxZ; z++ {
+			blk := chunk.BlockAt(x, 20, z)
+			if blk.Name != "minecraft:chest" {
+				continue
+			}
+			chests++
+			facing := blk.Properties["facing"]
+			if facing == "" {
+				t.Fatalf("chest at (%d,20,%d) missing facing property", x, z)
+			}
+			expected := ""
+			solidCount := 0
+			for _, d := range [][4]any{
+				{1, 0, 0, "west"},
+				{-1, 0, 0, "east"},
+				{0, 0, 1, "north"},
+				{0, 0, -1, "south"},
+			} {
+				if isSolidBlock(chunk.BlockAt(x+d[0].(int), 20+d[1].(int), z+d[2].(int))) {
+					solidCount++
+					expected = d[3].(string)
+				}
+			}
+			if solidCount == 1 && facing != expected {
+				t.Fatalf("chest at (%d,20,%d) facing=%q, want %q", x, z, facing, expected)
+			}
+		}
+	}
+	if chests == 0 {
+		t.Fatalf("expected at least one dungeon chest to be placed")
+	}
+}
+
+func TestGeodeWaterSourceRejectsLava(t *testing.T) {
+	if !geodeWaterSource(SurfaceBlock{Name: "minecraft:water"}) {
+		t.Fatalf("default minecraft:water should be treated as water source")
+	}
+	if !geodeWaterSource(SurfaceBlock{Name: "minecraft:water", Properties: map[string]string{"level": "0"}}) {
+		t.Fatalf("level=0 minecraft:water should be treated as water source")
+	}
+	if geodeWaterSource(SurfaceBlock{Name: "minecraft:water", Properties: map[string]string{"level": "1"}}) {
+		t.Fatalf("flowing water (level=1) should not be treated as water source")
+	}
+	if geodeWaterSource(SurfaceBlock{Name: "minecraft:lava"}) {
+		t.Fatalf("minecraft:lava should not be treated as water source")
+	}
+	if geodeWaterSource(SurfaceBlock{Name: "minecraft:lava", Properties: map[string]string{"level": "0"}}) {
+		t.Fatalf("level=0 minecraft:lava should not be treated as water source")
+	}
+	if geodeCanClusterGrow(SurfaceBlock{Name: "minecraft:lava"}) {
+		t.Fatalf("amethyst clusters must not grow into lava")
+	}
+	if !geodeCanClusterGrow(SurfaceBlock{Name: "minecraft:air"}) || !geodeCanClusterGrow(SurfaceBlock{Name: "minecraft:water"}) {
+		t.Fatalf("amethyst clusters should grow into air and source water")
 	}
 }

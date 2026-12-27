@@ -333,10 +333,22 @@ func (s *session) writeFrame(frame []byte) error {
 // writePooledFrame 写出零拷贝池化帧；始终消费调用方传入的 1 次引用
 // （异步队列模式下由 writer goroutine Flush 后释放，同步模式下写出后立即释放）。
 func (s *session) writePooledFrame(pf *protocol.PooledFrame) error {
+	return s.writePooledFrameMode(pf, false)
+}
+
+// writePooledFrameCoalesced 与 writePooledFrame 相同，但标记为可聚合广播帧。
+func (s *session) writePooledFrameCoalesced(pf *protocol.PooledFrame) error {
+	return s.writePooledFrameMode(pf, true)
+}
+
+func (s *session) writePooledFrameMode(pf *protocol.PooledFrame, coalesce bool) error {
 	if pf == nil {
 		return nil
 	}
 	if s.output != nil {
+		if coalesce {
+			return s.output.enqueuePooledCoalesced(pf)
+		}
 		return s.output.enqueuePooled(pf)
 	}
 	defer pf.Release()

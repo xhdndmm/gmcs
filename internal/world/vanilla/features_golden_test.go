@@ -297,6 +297,12 @@ func prepareFeatureFamilyChunk(t *testing.T, r *Router, family string) (*Generat
 			}
 		}
 		origin.y = 65
+	case family == "minecraft:random_patch":
+		for x := chunk.MinX; x < chunk.MinX+16; x++ {
+			for z := chunk.MinZ; z < chunk.MinZ+16; z++ {
+				chunk.SetBlock(x, 76, z, stone)
+			}
+		}
 	case family == "minecraft:freeze_top_layer":
 		origin.y = 65
 	case family == "minecraft:lake":

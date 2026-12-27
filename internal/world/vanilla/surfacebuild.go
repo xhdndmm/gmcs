@@ -93,7 +93,14 @@ func (s *SurfaceSystem) BuildSurface(chunk *GeneratedChunk, biomes *BiomeSource)
 				if id != defaultBlockID {
 					continue
 				}
-				if newID, ok := s.rule.applyID(ctx, x, y, z); ok && newID != id {
+				var newID uint16
+				var ok bool
+				if s.compiledRule != nil {
+					newID, ok = s.compiledRule.applyID(ctx, x, y, z)
+				} else {
+					newID, ok = s.rule.applyID(ctx, x, y, z)
+				}
+				if ok && newID != id {
 					chunk.setBlockIDInRange(x, y, z, newID)
 					if int(newID) >= len(snap.entries) {
 						snap = blockInternSnap.Load()

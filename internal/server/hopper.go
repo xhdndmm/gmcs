@@ -131,14 +131,19 @@ func (s *Server) registerHopper(dim world.Dimension, x, y, z int) *hopperState {
 	return state
 }
 
-// flushHopper 把漏斗槽位与传送冷却写回方块实体。
+// flushHopper 把漏斗槽位与传送冷却就地写回方块实体（零分配栈缓冲）。
 func (s *Server) flushHopper(state *hopperState) {
+	var items [hopperSlots]world.ContainerItem
 	state.mu.Lock()
-	entity := s.hopperBlockEntityLocked(state)
+	for i, stack := range state.slots {
+		items[i] = containerItemFromStack(stack)
+	}
+	typeID := state.typeID
+	cooldown := int32(state.cooldown)
 	dim, pos := state.dim, state.pos
 	state.mu.Unlock()
 
-	if err := s.worldFor(dim).SetBlockEntity(pos[0], pos[1], pos[2], entity); err != nil {
+	if err := s.worldFor(dim).SetBlockEntityItems(pos[0], pos[1], pos[2], typeID, items[:], cooldown, true); err != nil {
 		slog.Error("写回漏斗内容失败", "x", pos[0], "y", pos[1], "z", pos[2], "error", err)
 	}
 }
@@ -207,10 +212,14 @@ func (s *Server) tickHoppers() {
 		s.scanHoppers()
 	}
 	s.hopperMu.Lock()
-	states := make([]*hopperState, 0, len(s.hoppers))
+	states := s.hopperTickBuf[:0]
+	if cap(states) < len(s.hoppers) {
+		states = make([]*hopperState, 0, len(s.hoppers))
+	}
 	for _, state := range s.hoppers {
 		states = append(states, state)
 	}
+	s.hopperTickBuf = states
 	s.hopperMu.Unlock()
 	// map 迭代顺序随机：按位置排序保证推进顺序确定（原版按区块/位置顺序推进）。
 	if len(states) > 1 {
@@ -224,6 +233,7 @@ func (s *Server) tickHoppers() {
 			s.syncHopperCooldown(state)
 		}
 	}
+	clear(states)
 }
 
 // hopperTickResult 描述一次漏斗 Tick 造成的状态变更。

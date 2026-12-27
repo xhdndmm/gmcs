@@ -346,10 +346,10 @@ func (r *Router) placeMonsterRoomInWorld(chunk *GeneratedChunk, world *featureWo
 				boundary := dx == minX || dy == -1 || dz == minZ || dx == maxX || dy == 4 || dz == maxZ
 				if boundary {
 					if py >= chunk.MinY && !isSolidBlock(world.BlockAt(px, py-1, pz)) {
-						world.SetBlock(px, py, pz, SurfaceBlock{Name: "minecraft:cobblestone"})
+						world.SetBlock(px, py, pz, SurfaceBlock{Name: "minecraft:cave_air"})
 						continue
 					}
-					if current.IsAir() || current.Name == "minecraft:chest" {
+					if !isSolidBlock(current) || current.Name == "minecraft:chest" {
 						continue
 					}
 					if dy == -1 && random.nextIntBounded(4) != 0 {
@@ -375,13 +375,23 @@ func (r *Router) placeMonsterRoomInWorld(chunk *GeneratedChunk, world *featureWo
 				continue
 			}
 			solid := 0
-			for _, d := range [][3]int{{1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1}} {
-				if isSolidBlock(world.BlockAt(px+d[0], py+d[1], pz+d[2])) {
+			facing := "north"
+			for _, d := range [][4]any{
+				{1, 0, 0, "west"},
+				{-1, 0, 0, "east"},
+				{0, 0, 1, "north"},
+				{0, 0, -1, "south"},
+			} {
+				if isSolidBlock(world.BlockAt(px+d[0].(int), py+d[1].(int), pz+d[2].(int))) {
 					solid++
+					facing = d[3].(string)
 				}
 			}
 			if solid == 1 {
-				world.SetBlock(px, py, pz, SurfaceBlock{Name: "minecraft:chest"})
+				world.SetBlock(px, py, pz, SurfaceBlock{
+					Name:       "minecraft:chest",
+					Properties: map[string]string{"facing": facing},
+				})
 				// 原版 MonsterRoomFeature 在成功放置箱子后调用 RandomizableContainer.setBlockEntityLootTable，
 				// 以 random.nextLong() 生成 LootTableSeed。这个 nextLong 会推进后续 attempt 的随机流；
 				// 外层 attempt 仍继续，每个房间最多放置 2 个箱子（每次 attempt 一个）。

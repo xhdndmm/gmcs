@@ -6,30 +6,217 @@ package server
 
 import (
 	"fmt"
+	"log/slog"
 	"math"
+	"math/rand"
 
 	"gmcs/internal/config"
+	"gmcs/internal/item"
 	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
 	"gmcs/internal/world"
 	"gmcs/internal/world/vanilla"
 )
 
-// useEnderEye 提供生存模式寻找要塞的简化路径：原版末影之眼会飞向要塞，
-// 这里直接计算最近要塞并给出方向/距离提示，同时消耗一个末影之眼。
-// 这是引导信息，不是真实的 EyeOfEnder 实体飞行。
+const (
+	eyeOfEnderTypeName = "minecraft:eye_of_ender"
+	eyeOfEnderLifeMax  = 80
+	// worldEventEyeOfEnderShatter 对应原版 LevelEvent.PARTICLES_EYE_OF_ENDER_DEATH (2003)。
+	worldEventEyeOfEnderShatter = 2003
+)
+
+// eyeOfEnderEntity 是原版 EyeOfEnder（minecraft:eye_of_ender）飞行实体。
+// 投掷后朝目标要塞水平飞行并缓慢抬升，80 tick 后按 80% 概率掉落末影之眼或
+// 20% 概率碎裂并广播 2003 粒子与碎裂音效；字段由 Server.entityMu 保护。
+type eyeOfEnderEntity struct {
+	ID                int32
+	UUID              [16]byte
+	Dim               world.Dimension
+	X, Y, Z           float64
+	VX, VY, VZ        float64
+	TargetX           float64
+	TargetY           float64
+	TargetZ           float64
+	Life              int
+	SurviveAfterDeath bool
+}
+
+type eyeOfEnderFinish struct {
+	id      int32
+	dim     world.Dimension
+	x, y, z float64
+	survive bool
+}
+
+func (s *Server) resolveEyeOfEnderID() {
+	typeID, ok := registry.StaticEntryID("minecraft:entity_type", eyeOfEnderTypeName)
+	if !ok {
+		slog.Warn("缺少末影之眼实体类型，末影之眼将回退到文本提示")
+		return
+	}
+	s.eyeOfEnderTypeID = typeID
+}
+
+// spawnEyeOfEnder 创建并广播一颗飞向 (targetX, targetY, targetZ) 的末影之眼实体。
+func (s *Server) spawnEyeOfEnder(dim world.Dimension, x, y, z, targetX, targetY, targetZ float64, survive bool) *eyeOfEnderEntity {
+	if s.eyeOfEnderTypeID == 0 {
+		return nil
+	}
+	eye := &eyeOfEnderEntity{
+		ID:                s.entityIDs.Add(1),
+		UUID:              newEntityUUID(),
+		Dim:               dim,
+		X:                 x,
+		Y:                 y,
+		Z:                 z,
+		TargetX:           targetX,
+		TargetY:           targetY,
+		TargetZ:           targetZ,
+		SurviveAfterDeath: survive,
+	}
+	// 按原版 EyeOfEnder.signalTo：距离超过 12 格时沿水平方向取 12 格引导点。
+	dx, dz := targetX-x, targetZ-z
+	dist := math.Hypot(dx, dz)
+	if dist > 12 {
+		eye.TargetX = x + dx/dist*12
+		eye.TargetZ = z + dz/dist*12
+		eye.TargetY = y + 8
+	}
+	s.entityMu.Lock()
+	if s.eyeOfEnders == nil {
+		s.eyeOfEnders = make(map[int32]*eyeOfEnderEntity)
+	}
+	s.eyeOfEnders[eye.ID] = eye
+	s.entityMu.Unlock()
+
+	addPkt := protocol.EncodeAddEntity(eye.ID, eye.UUID, s.eyeOfEnderTypeID, x, y, z, 0, 0, 0, 0, 0)
+	s.writeToNearbyPlayers(addPkt, dim, x, z, nil)
+	if soundID, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.ender_eye.launch"); ok {
+		s.playSoundAt(dim, x, y, z, soundID)
+	}
+	return eye
+}
+
+// tickEyeOfEnders 推进所有飞行中的末影之眼实体（每 tick 调用）。
+func (s *Server) tickEyeOfEnders(players []*session) {
+	s.entityMu.Lock()
+	if len(s.eyeOfEnders) == 0 {
+		s.entityMu.Unlock()
+		return
+	}
+	type moveBroadcast struct {
+		dim    world.Dimension
+		x, z   float64
+		packet []byte
+	}
+	var moves []moveBroadcast
+	var finished []eyeOfEnderFinish
+	for id, eye := range s.eyeOfEnders {
+		dx := eye.TargetX - eye.X
+		dy := eye.TargetY - eye.Y
+		dz := eye.TargetZ - eye.Z
+		dist := math.Hypot(dx, dz)
+		speed := math.Hypot(eye.VX, eye.VZ)
+		targetSpeed := speed + (0.0025-speed)*0.025
+		if dist < 1.0 {
+			targetSpeed *= 0.8
+			eye.VY *= 0.8
+		}
+		if dist > 1e-6 {
+			angle := math.Atan2(dz, dx)
+			if speed < 0.25 && dist >= 1.0 {
+				targetSpeed = math.Min(0.35, speed+0.03)
+			}
+			eye.VX = math.Cos(angle) * targetSpeed
+			eye.VZ = math.Sin(angle) * targetSpeed
+		}
+		if eye.Y < eye.TargetY {
+			eye.VY += (1.0 - eye.VY) * 0.014999999664723873
+		} else {
+			eye.VY += (-1.0 - eye.VY) * 0.014999999664723873
+		}
+		// 限制垂直速度避免过冲。
+		if eye.VY > 0.2 {
+			eye.VY = 0.2
+		} else if eye.VY < -0.2 {
+			eye.VY = -0.2
+		}
+		_ = dy
+		eye.X += eye.VX
+		eye.Y += eye.VY
+		eye.Z += eye.VZ
+		eye.Life++
+		if eye.Life > eyeOfEnderLifeMax {
+			delete(s.eyeOfEnders, id)
+			finished = append(finished, eyeOfEnderFinish{
+				id: id, dim: eye.Dim, x: eye.X, y: eye.Y, z: eye.Z, survive: eye.SurviveAfterDeath,
+			})
+			continue
+		}
+		pkt := protocol.EncodeEntityPositionSync(
+			eye.ID, eye.X, eye.Y, eye.Z, eye.VX, eye.VY, eye.VZ, 0, 0, false,
+		)
+		moves = append(moves, moveBroadcast{dim: eye.Dim, x: eye.X, z: eye.Z, packet: pkt})
+	}
+	s.entityMu.Unlock()
+
+	for _, mv := range moves {
+		for _, p := range players {
+			if p.dimensionID() != mv.dim {
+				continue
+			}
+			px, _, pz, _, _ := p.playerPosition()
+			if math.Hypot(px-mv.x, pz-mv.z) <= 64 {
+				p.tryWrite(mv.packet)
+			}
+		}
+	}
+	for _, fin := range finished {
+		rmPkt := protocol.EncodeRemoveEntities([]int32{fin.id})
+		for _, p := range players {
+			if p.dimensionID() == fin.dim {
+				p.tryWrite(rmPkt)
+			}
+		}
+		if fin.survive {
+			if stack, err := item.FromName("minecraft:ender_eye", 1); err == nil {
+				s.spawnItem(fin.dim, stack, fin.x, fin.y, fin.z, 0, 0.05, 0, 10)
+			}
+		} else {
+			if soundID, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.ender_eye.death"); ok {
+				s.playSoundAt(fin.dim, fin.x, fin.y, fin.z, soundID)
+			}
+			evPkt := protocol.EncodeWorldEvent(worldEventEyeOfEnderShatter,
+				int(math.Floor(fin.x)), int(math.Floor(fin.y)), int(math.Floor(fin.z)), 0, false)
+			for _, p := range players {
+				if p.dimensionID() != fin.dim {
+					continue
+				}
+				px, _, pz, _, _ := p.playerPosition()
+				if math.Hypot(px-fin.x, pz-fin.z) <= 64 {
+					p.tryWrite(evPkt)
+				}
+			}
+		}
+	}
+}
+
+// useEnderEye 在主世界定位最近要塞并投掷真实 minecraft:eye_of_ender 飞行实体，
+// 同时向玩家反馈方向提示并按原版规则消耗一个末影之眼。
 func (s *Server) useEnderEye(player *session) {
 	if player.dimensionID() != world.DimensionOverworld {
 		player.tryWrite(protocol.EncodeSystemChat("末影之眼只在主世界指向要塞。"))
 		return
 	}
-	px, _, pz, _, _ := player.playerPosition()
+	px, py, pz, _, _ := player.playerPosition()
 	cx, cz := int(math.Floor(px))>>4, int(math.Floor(pz))>>4
 	x, z, ok := vanilla.LocateStructure(s.config.WorldSeed, "minecraft:overworld", "minecraft:stronghold", cx, cz, 12)
 	if !ok {
 		player.tryWrite(protocol.EncodeSystemChat("没有找到要塞。"))
 		return
 	}
-	dx, dz := float64(x*16+8)-px, float64(z*16+8)-pz
+	targetX, targetZ := float64(x*16+8), float64(z*16+8)
+	dx, dz := targetX-px, targetZ-pz
 	distance := math.Hypot(dx, dz)
 	direction := "东"
 	switch {
@@ -40,6 +227,8 @@ func (s *Server) useEnderEye(player *session) {
 	case dx < 0:
 		direction = "西"
 	}
+	survive := rand.Intn(5) > 0
+	s.spawnEyeOfEnder(player.dimensionID(), px, py+1.62, pz, targetX, py, targetZ, survive)
 	player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
 		"末影之眼指向%s，最近要塞约 %.0f 格。", direction, distance)))
 	if player.gameModeID() != uint8(config.GameModeCreative) {

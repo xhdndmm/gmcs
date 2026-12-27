@@ -58,8 +58,7 @@ const (
 
 // ParseQueryBlockNBT 解析 Query Block NBT（0x01）。
 // 布局：VarInt transaction id + Position（打包 int64）。原版服务端把方块
-// 实体 NBT 写进 NBT Query Response（clientbound 0x79）回包；gmcs 尚未实现
-// 该调试查询的回包，因此解析结果只用于审计和布局测试。
+// 实体 NBT 写进 NBT Query Response（clientbound 0x79）回包。
 func ParseQueryBlockNBT(packet []byte) (transactionID int32, x, y, z int, err error) {
 	packetID, offset, err := DecodeVarInt(packet)
 	if err != nil || packetID != PlayServerboundPacketIDQueryBlockNBT {
@@ -138,7 +137,7 @@ func ParseSetSlotState(packet []byte) (slotID, windowID int32, state bool, err e
 
 // ParseQueryEntityNBT 解析 Query Entity NBT（0x18）：transaction id 与
 // entity id 两个 VarInt。原版服务端用 NBT Query Response（clientbound 0x79）
-// 回送实体 NBT；gmcs 尚未实现该调试查询。
+// 回送实体 NBT。
 func ParseQueryEntityNBT(packet []byte) (transactionID, entityID int32, err error) {
 	packetID, offset, err := DecodeVarInt(packet)
 	if err != nil || packetID != PlayServerboundPacketIDQueryEntityNBT {

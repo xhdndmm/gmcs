@@ -7,7 +7,6 @@ package server
 import (
 	"math"
 
-	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
@@ -125,7 +124,7 @@ func (s *Server) tickPatrols(players []*session) {
 		if i == 0 {
 			configure = func(m *mob) {
 				m.RaidCaptain = true
-				if banner, err := item.FromName("minecraft:ominous_banner", 1); err == nil {
+				if banner, ok := ominousBannerStack(); ok {
 					m.Equipment[protocol.EquipmentHead] = banner
 				}
 			}

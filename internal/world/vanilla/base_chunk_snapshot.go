@@ -86,6 +86,7 @@ func (b *baseChunk) materialize() *GeneratedChunk {
 		heights: b.heights, baseHeights: b.baseHeights, oceanHeights: b.ocean,
 		blocks:        blocks,
 		terrainFluids: b.terrainFluids,
+		bearded:       !b.plain,
 	}
 }
 

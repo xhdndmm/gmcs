@@ -198,6 +198,9 @@ type Server struct {
 
 	// tickInterval 是实体 Tick 间隔；<= 0 时禁用后台 Tick（测试手动驱动）。
 	tickInterval time.Duration
+	// playTimeout 是 Play 阶段单次读超时；生产默认 30 秒，测试可放宽以覆盖
+	// race 模式下耗时较长的维度首次区块生成。
+	playTimeout time.Duration
 	// /tick 运行时控制：冻结、待执行步数、覆盖的 tick 间隔（纳秒）。
 	tickFrozen    atomic.Bool
 	tickSteps     atomic.Int32
@@ -381,6 +384,8 @@ type Server struct {
 	// 保护，不持久化）。
 	ominousItemSpawners      map[int32]*ominousItemSpawner
 	ominousItemSpawnerTypeID int32
+	eyeOfEnders              map[int32]*eyeOfEnderEntity
+	eyeOfEnderTypeID         int32
 	// 试炼密室运行时状态（试炼刷怪笼/宝库）：运行时表在内存中，状态快照
 	// 写入区块方块实体并随区块保存（见 trial_spawner.go / vault.go）。
 	trialMu       sync.Mutex
@@ -390,10 +395,18 @@ type Server struct {
 	// trialChamberScanCounter 是扫描已加载区块恢复试炼密室状态的计数
 	// （每 trialChamberScanInterval tick 一次）。
 	trialChamberScanCounter int
-	// raids 是进行中的袭击（受 raidMu 保护；内存态，不持久化）。
+	// raids 是进行中的袭击（受 raidMu 保护，持久化到 raids.json）。
 	raidMu  sync.Mutex
 	raids   map[int32]*raidState
 	raidSeq int32
+	// dataStorage 保存 /data storage 命名空间数据（持久化到 data_storage.json）。
+	dataStorageMu sync.Mutex
+	dataStorage   map[string]map[string]any
+	// dragonFight 状态持久化（level.json 的 dragon_fight 字段）。
+	dragonFightMu          sync.Mutex
+	dragonKilled           bool
+	dragonPreviouslyKilled bool
+	dragonGateways         []int
 	// patrols 是活动巡逻队与巡逻生成冷却（受 patrolMu 保护；内存态，
 	// 不持久化，见 patrol.go）。
 	patrolMu       sync.Mutex
@@ -454,6 +467,7 @@ type Server struct {
 	// containerTransferMu 串行化“从方块实体载入容器内容”与漏斗搬运事务。
 	hopperMu            sync.Mutex
 	hoppers             map[containerKey]*hopperState
+	hopperTickBuf       []*hopperState
 	hopperTypeID        int32
 	hoppersEnabled      bool
 	hopperScanCounter   int
@@ -919,6 +933,7 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 		entityTrack:            make(map[*session]*sessionTracker),
 		hoppers:                make(map[containerKey]*hopperState),
 		tickInterval:           defaultTickInterval,
+		playTimeout:            playTimeout,
 		chunkUnloadInterval:    defaultChunkUnloadInterval,
 		chunkUnloadGrace:       defaultChunkUnloadGrace,
 		dimensionIdleGrace:     defaultDimensionIdleGrace,
@@ -962,6 +977,7 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 	server.resolveFireworkIDs()
 	server.resolveShulkerBulletID()
 	server.resolveOminousItemSpawnerID()
+	server.resolveEyeOfEnderID()
 	server.resolveLightningIDs()
 	server.resolvePlateSounds()
 	server.resolveOpenableSounds()
@@ -1002,6 +1018,14 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 	// 恢复 /tag 与 /scoreboard 状态（command_state.json）。
 	if err := server.loadCommandState(); err != nil {
 		slog.Error("加载命令状态失败", "error", err)
+	}
+	// 恢复 /data storage 命名空间数据（data_storage.json）。
+	if err := server.loadDataStorage(); err != nil {
+		slog.Error("加载 data storage 失败", "error", err)
+	}
+	// 恢复进行中的袭击（raids.json）。
+	if err := server.loadRaids(); err != nil {
+		slog.Error("加载袭击状态失败", "error", err)
 	}
 	// 管理名单损坏时必须 fail-fast，不能静默当成“空名单/白名单关闭”启动。
 	if err := server.loadWhitelist(); err != nil {
