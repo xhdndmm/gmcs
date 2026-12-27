@@ -34,7 +34,7 @@ func (s *Server) handleDataCommand(player *session, source commandSource, argume
 		return
 	}
 	if len(fields) < 2 || !strings.EqualFold(fields[0], "get") {
-		player.tryWrite(protocol.EncodeSystemChat("用法：/data get|merge|modify|remove entity|block ..."))
+		player.tryWrite(protocol.EncodeSystemChat("用法：/data get|merge|modify|remove entity|block|storage ..."))
 		return
 	}
 	switch strings.ToLower(fields[1]) {
@@ -99,8 +99,10 @@ func (s *Server) handleDataCommand(player *session, source commandSource, argume
 			return
 		}
 		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("Block at (%d, %d, %d) has the following block data: %s", x, y, z, formatDataResult(label, value))))
+	case "storage":
+		s.handleDataGetStorage(player, fields)
 	default:
-		player.tryWrite(protocol.EncodeSystemChat("用法：/data get|merge|modify|remove entity|block ..."))
+		player.tryWrite(protocol.EncodeSystemChat("用法：/data get|merge|modify|remove entity|block|storage ..."))
 	}
 }
 

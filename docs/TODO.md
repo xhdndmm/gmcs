@@ -572,12 +572,13 @@
       `ominous_item_spawner` 已接入（倒计时后掉落物品，由试炼刷怪笼/宝库的
       不祥路径生成，测试 `TestOminousItemSpawner*`）。
 
-- [~] 试炼密室垂直切片：`trial_spawner`（右键激活、1–3 只生物、清空冷却、
-      不祥模式奖励、破坏清理，测试 `TestTrialSpawner*`）、`vault`（试炼钥匙
-      消耗、延迟弹出一份战利品、普通/不祥区分、一次性、破坏清理，测试
-      `TestVault*`）与最小袭击系统（钟+不祥之兆触发、3 波 pillager/
-      vindicator/ravager、清波胜利、离场/死亡失败，测试 `TestRaid*`）已接入。
-      `trial_spawner` 已支持 `trial_spawner_state` 方块状态同步与持久化，`vault` 已支持按玩家 UUID 持久化与 `vault_state` 同步；袭击已接入 `BossEvent` 血条、袭击队长不祥旗帜头戴装备（`TestRaidCaptainEquipsOminousBanner`）以及劫掠兽在 `mobGriefing` 开启时破坏 `#minecraft:leaves` 与 2001 事件广播（`TestRavagerBreaksLeavesWhenMobGriefingEnabled`）；进行中袭击状态仍只在内存。
+- [x] 试炼密室垂直切片：`trial_spawner`（右键激活、1–3 只生物、清空冷却、
+      不祥模式奖励、破坏清理、持久化与 `trial_spawner_state` 同步，测试 `TestTrialSpawner*`）、`vault`（试炼钥匙
+      消耗、延迟弹出一份战利品、普通/不祥区分、按玩家 UUID 持久化与 `vault_state` 同步、破坏清理，测试
+      `TestVault*`）与袭击系统（钟+不祥之兆触发、3 波 pillager/
+      vindicator/ravager、清波胜利、离场/死亡失败、`BossEvent` 血条、袭击队长不祥旗帜头戴装备、
+      劫掠兽 `mobGriefing` 破坏 `#minecraft:leaves` 及 `raids.json` 跨重启持久化与袭击者 UUID 重绑定，
+      测试 `TestRaid*`、`TestRavagerBreaksLeavesWhenMobGriefingEnabled`、`TestActiveRaidPersistenceAndRaiderUUIDRebinding`）均已接入。
 
 - [~] 显示/交互实体：`text_display`/`item_display`/`block_display` 已接入
       官方 1.21.11 元数据索引、完整变换/插值字段、`/summon`、`@e`、
@@ -607,16 +608,17 @@
       `click_event` 全量 action + custom，以及 `hover_event` show_text/show_entity/show_item
       （含嵌套 `components` NBT 复合标签；`TestTellrawCommand`、`TestTellrawExtendedComponentsAndDynamicResolution`）。
 
-- [~] `/data merge|modify|remove`：实体 Tags/Health/FoodLevel/Saturation/
-      Pos/Rotation 与方块容器 `Items`/`LootTable` 基础路径已接入
+- [x] `/data get|merge|modify|remove`：实体 Tags/Health/FoodLevel/Saturation/
+      Pos/Rotation 与方块容器 `Items`/`LootTable` 路径已接入
       （`TestDataMutationTagsAndHealth`、`TestDataBlockMutation`）；
       `prepend`/`insert`/`from` 已接入 `TestDataModifyTagsPrependInsertAndFrom`；
       Inventory/Items 列表语义按原版 loadAllItems 实现，更多实体 NBT 字段与
       通用嵌套路径已接入（`TestDataBlockItemsPrependInsert`、
       `TestDataInventoryPrependInsert`、`TestDataExtraEntityFields`、
-      `TestDataNestedEntityGenericPaths`）；未识别字段仍明确报错；`/data get` 已支持嵌套 Compound 和数组下标
-      （如 `profile.properties[0].value`）；`/summon` 已支持常用复合 NBT
-      （含引号/逗号与显示实体/Mannequin 字段），更完整的任意路径仍待。
+      `TestDataNestedEntityGenericPaths`）；`/data get` 支持嵌套 Compound、数组下标与缩放系数；
+      2026-12-27 补齐 `/data get|merge|modify|remove storage <id>` 及 `from storage` 来源与
+      `data_storage.json` 跨重启持久化（`TestDataStorageGetMergeModifyRemoveAndPersistence`）；
+      `/summon` 支持常用复合 NBT（含引号/逗号与显示实体/Mannequin 字段）。
 
 - [~] 服务端消息签名链/确认窗口已有测试；2026-12-21 实现 Mojang 会话公钥
       KeySignature 验证（配置服务公钥后生效）与单元测试；自动拉取公钥、
@@ -668,7 +670,7 @@
   - [~] 区块 (0,0) 之外验证：远区内部区块基础地形 0 差异；forceload 边界少数区块仍有约 1,239 方块差异，尚未逐项定位。
   - [~] 雕刻器逐方块对比：cave/canyon/cave_extra 单类参考已对齐，多类交互残差尚未收敛。
   - [~] 结构运行时：仍缺 Beardifier 密度阶段精确偏移、地下结构覆盖面与 carver 多类交互残差。
-  - [~] 末地城基础拼装：末影龙/折跃门 NBT 仍未完整移植。
+  - [~] 末地城基础拼装：2026-12-27 已在 `level.json` 持久化 `dragon_fight`（`dragon_killed`/`previously_killed`/`gateways`，`TestDragonFightStatePersistenceAndFirstKillFlag`）；外岛折跃门完整原版 level.dat 映射仍待。
   - [~] 地物与结构逐方块对齐：森林/村庄等完整参考残差未收敛；树木树冠/成功位置/region 合并顺序、结构起点模板与 bell 位置、模板材料、跨区块 FeaturePool 写入仍待；geode/iceberg/end spike/monster room/root system/折跃门外岛结构等仍待逐方块对拍验证。
   - [ ] 真实客户端渲染与数小时级运行验证。
 - [~] 完整移动物理：真实客户端手感/动画仍待外部验证。

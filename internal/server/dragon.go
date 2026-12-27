@@ -343,6 +343,9 @@ func (s *Server) shouldRespawnDragonFightLocked() bool {
 // resetDragonFight 执行原版 EndDragonFight 重生流程：移除用于复活的 4 颗
 // 末地水晶，重新生成 10 根黑曜石柱顶端水晶并生成满血 HOLDING_PATTERN 龙。
 func (s *Server) resetDragonFight() {
+	s.dragonFightMu.Lock()
+	s.dragonKilled = false
+	s.dragonFightMu.Unlock()
 	s.entityMu.Lock()
 	if !s.shouldRespawnDragonFightLocked() {
 		s.entityMu.Unlock()
@@ -734,7 +737,10 @@ func (s *Server) damageDragon(player *session, dragon *dragonEntity, damage floa
 		dragon.Dead = true
 		// 原版 EnderDragon.tickDeath：死亡动画 200 tick，首次击杀掉 12000 经验、
 		// 后续击杀 500；死亡动画结束后才发送 WIN_GAME 并逐阶段开启出口传送门。
-		dragon.DeathFirstKill = !s.endExitPortalPresent()
+		s.dragonFightMu.Lock()
+		prevKilled := s.dragonPreviouslyKilled
+		s.dragonFightMu.Unlock()
+		dragon.DeathFirstKill = !prevKilled && !s.endExitPortalPresent()
 		if dragon.DeathFirstKill {
 			dragon.DeathXP = 12000
 		} else {

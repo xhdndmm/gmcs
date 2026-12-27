@@ -37,8 +37,11 @@ func (s *Server) handleDataMutation(player *session, source commandSource, field
 	if strings.EqualFold(fields[1], "block") {
 		return s.handleDataBlockMutation(player, source, action, fields)
 	}
+	if strings.EqualFold(fields[1], "storage") {
+		return s.handleDataStorageMutation(player, source, action, fields)
+	}
 	if !strings.EqualFold(fields[1], "entity") {
-		player.tryWrite(protocol.EncodeSystemChat("用法：/data " + action + " entity|block ..."))
+		player.tryWrite(protocol.EncodeSystemChat("用法：/data " + action + " entity|block|storage ..."))
 		return true
 	}
 	entities, err := s.resolveCommandEntitiesFrom(player, source, fields[2])
@@ -462,10 +465,19 @@ func applyCommandSignField(state *signState, entity *world.BlockEntity, path, va
 // 保持一致（set/append/prepend/merge/insert）；目前 insert/prepend 仅对
 // 实体 Tags 列表提供完整顺序语义，其余路径明确报错。
 func (s *Server) commandDataModifySource(player *session, source commandSource, fields []string) (string, error) {
-	if len(fields) < 4 || !strings.EqualFold(fields[0], "from") {
-		return "", fmt.Errorf("用法：from entity <来源> <路径> | from block <x> <y> <z> <路径>")
+	if len(fields) < 3 || !strings.EqualFold(fields[0], "from") {
+		return "", fmt.Errorf("用法：from entity <来源> <路径> | from block <x> <y> <z> <路径> | from storage <id> [路径]")
 	}
 	switch strings.ToLower(fields[1]) {
+	case "storage":
+		if len(fields) < 3 || len(fields) > 4 {
+			return "", fmt.Errorf("用法：from storage <id> [路径]")
+		}
+		path := ""
+		if len(fields) == 4 {
+			path = fields[3]
+		}
+		return s.storageValueSNBTForModify(fields[2], path)
 	case "entity":
 		if len(fields) != 4 || strings.TrimSpace(fields[3]) == "" {
 			return "", fmt.Errorf("用法：from entity <来源> <路径>")

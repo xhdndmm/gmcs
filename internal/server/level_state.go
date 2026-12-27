@@ -54,6 +54,15 @@ type levelState struct {
 	BorderWarnTime     *int32   `json:"border_warning_time,omitempty"`
 	// Spawns 是 /setworldspawn 设置的各维度出生点（缺省时按地形搜索）。
 	Spawns []levelSpawn `json:"spawns,omitempty"`
+	// DragonFight 是末影龙战斗与折跃门持久化状态。
+	DragonFight *dragonFightState `json:"dragon_fight,omitempty"`
+}
+
+// dragonFightState 对应原版 EndDragonFight.Data 的核心持久化字段。
+type dragonFightState struct {
+	DragonKilled     bool  `json:"dragon_killed,omitempty"`
+	PreviouslyKilled bool  `json:"previously_killed,omitempty"`
+	Gateways         []int `json:"gateways,omitempty"`
 }
 
 // levelSpawn 是一个维度的持久化出生点。
@@ -197,6 +206,15 @@ func (s *Server) loadLevelState() error {
 		s.borderWarningTime = *state.BorderWarnTime
 		s.borderMu.Unlock()
 	}
+	if state.DragonFight != nil {
+		s.dragonFightMu.Lock()
+		s.dragonKilled = state.DragonFight.DragonKilled
+		s.dragonPreviouslyKilled = state.DragonFight.PreviouslyKilled
+		if len(state.DragonFight.Gateways) > 0 {
+			s.dragonGateways = append([]int(nil), state.DragonFight.Gateways...)
+		}
+		s.dragonFightMu.Unlock()
+	}
 	for _, stored := range state.Spawns {
 		dim, ok := world.ParseDimension(stored.Dimension)
 		if !ok || !finiteFloat(stored.X) || !finiteFloat(stored.Y) || !finiteFloat(stored.Z) {
@@ -258,6 +276,17 @@ func (s *Server) saveLevelState() error {
 	state.RainTicks = s.weather.rainTicks
 	state.ThunderTicks = s.weather.thunderTicks
 	s.weatherMu.Unlock()
+	s.dragonFightMu.Lock()
+	if s.dragonKilled || s.dragonPreviouslyKilled || len(s.dragonGateways) > 0 {
+		state.DragonFight = &dragonFightState{
+			DragonKilled:     s.dragonKilled,
+			PreviouslyKilled: s.dragonPreviouslyKilled,
+			Gateways:         append([]int(nil), s.dragonGateways...),
+		}
+	}
+	s.dragonFightMu.Unlock()
+	_ = s.saveDataStorage()
+	_ = s.saveRaids()
 
 	content, err := json.MarshalIndent(state, "", "  ")
 	if err != nil {
