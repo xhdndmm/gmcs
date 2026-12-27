@@ -540,12 +540,12 @@
 
 #### 2.2.4 非生物实体
 
-- [~] 雪球/鸡蛋投掷已接入（消耗、视线轨迹、雪球对烈焰人 3 点伤害、
+- [x] 雪球/鸡蛋/光灵箭/末影之眼投掷已接入（消耗、视线轨迹、雪球对烈焰人 3 点伤害、
       鸡蛋 1/8 概率孵化幼年鸡；测试 `TestThrowSnowballConsumesAndSpawnsProjectile`、
       `TestSnowballOnlyDamagesBlaze`、`TestHatchEggSpawnsBabyChickens`）；
       光灵箭使用 `spectral_arrow` 实体/物品，命中生物/玩家施加 200 tick
       发光（`TestSpectralArrowAppliesGlowing`），发射器也生成光灵箭
-      （`TestDispenserSpectralArrow`）；末影之眼仍是方位提示而非投掷实体。
+      （`TestDispenserSpectralArrow`）；2026-12-27 末影之眼已接入真实 `minecraft:eye_of_ender` 飞行实体（80 tick 朝要塞引导轨迹、`EntityPositionSync` 同步、80% 掉落 / 20% 碎裂与 2003 粒子音效，`TestEyeOfEnderSpawnsFliesAndDropsOrShatters`）。
 
 - [~] 潜影贝弹射物（`shulker_bullet.go`）、旋风风弹（箭矢 `WindCharge`
       路径）已接入；末影龙火球基础路径已接入（`dragon_fireball` 投射物、
@@ -578,7 +578,7 @@
       `TestVault*`）与最小袭击系统（钟+不祥之兆触发、3 波 pillager/
       vindicator/ravager、清波胜利、离场/死亡失败，测试 `TestRaid*`）已接入。
       已知近似：运行时状态只在内存（不持久化），方块状态属性不随运行态同步，
-      宝库简化为一次性而非按玩家记录，袭击无 Boss 血条与袭击者专属行为。
+      宝库已支持按玩家 UUID 持久化与 `vault_state` 同步，袭击已接入 `BossEvent` 血条与袭击队长不祥旗帜头戴装备（`TestRaidCaptainEquipsOminousBanner`）；袭击者专属增援/破坏行为仍简化。
 
 - [~] 显示/交互实体：`text_display`/`item_display`/`block_display` 已接入
       官方 1.21.11 元数据索引、完整变换/插值字段、`/summon`、`@e`、
@@ -596,7 +596,7 @@
 
 - [~] 区域效果云已以独立 `minecraft:area_effect_cloud` 下发 Add Entity、
       半径/等待/粒子元数据，支持等待结束同步、持久化与玻璃瓶采集；粒子选项
-      目前仍固定为 dragon_breath，完整自定义粒子选项与真实客户端视觉仍待。
+      2026-12-27 已支持自定义 `custom_particle`/`Particle`（无负载粒子、`entity_effect`/`tinted_leaves` ARGB、`dust` RGB+scale、`dragon_breath`/`spell`/`instant_effect` power）的元数据编码与 `entities.json` 持久化（`TestAreaEffectCloudCustomParticlesAndPersistence`）；真实客户端视觉仍待。
       船/矿车攻击移除已接入（`tryAttackVehicle` 会卸下乘客、掉落载具与库存）；
       完整载具物理仍待。
 

@@ -181,7 +181,7 @@ func (s *Server) spawnRaidWave(raid *raidState, wave int) {
 		if i == captainIndex {
 			configure = func(m *mob) {
 				m.RaidCaptain = true
-				if banner, err := item.FromName("minecraft:ominous_banner", 1); err == nil {
+				if banner, ok := ominousBannerStack(); ok {
 					m.Equipment[protocol.EquipmentHead] = banner
 				}
 			}
@@ -411,4 +411,15 @@ func (s *Server) raidBossBarViews() []bossBarView {
 	s.entityMu.Unlock()
 	s.raidMu.Unlock()
 	return bars
+}
+
+// ominousBannerStack 构造袭击队长头部佩戴的不祥旗帜（1.21.11 物品注册表中
+// 没有独立 minecraft:ominous_banner 物品，由 white_banner + Ominous Banner 名称表示）。
+func ominousBannerStack() (item.Stack, bool) {
+	banner, err := item.FromName("minecraft:white_banner", 1)
+	if err != nil {
+		return item.Stack{}, false
+	}
+	banner.CustomName = "Ominous Banner"
+	return banner, true
 }

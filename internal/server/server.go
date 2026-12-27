@@ -381,6 +381,8 @@ type Server struct {
 	// 保护，不持久化）。
 	ominousItemSpawners      map[int32]*ominousItemSpawner
 	ominousItemSpawnerTypeID int32
+	eyeOfEnders              map[int32]*eyeOfEnderEntity
+	eyeOfEnderTypeID         int32
 	// 试炼密室运行时状态（试炼刷怪笼/宝库）：运行时表在内存中，状态快照
 	// 写入区块方块实体并随区块保存（见 trial_spawner.go / vault.go）。
 	trialMu       sync.Mutex
@@ -962,6 +964,7 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 	server.resolveFireworkIDs()
 	server.resolveShulkerBulletID()
 	server.resolveOminousItemSpawnerID()
+	server.resolveEyeOfEnderID()
 	server.resolveLightningIDs()
 	server.resolvePlateSounds()
 	server.resolveOpenableSounds()

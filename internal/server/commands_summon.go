@@ -222,12 +222,18 @@ func (s *Server) summonAreaEffectCloud(player *session, dim world.Dimension,
 		player.tryWrite(protocol.EncodeSystemChat(err.Error()))
 		return false, true
 	}
+	particleName, particleColor, particlePower, particleScale, err := parseSummonAreaEffectCloudParticle(values)
+	if err != nil {
+		player.tryWrite(protocol.EncodeSystemChat(err.Error()))
+		return false, true
+	}
 	cloud := &dragonBreathCloud{
 		ID: s.entityIDs.Add(1), UUID: newEntityUUID(), dim: dim, x: x, y: y, z: z,
 		radius: radius, remaining: duration + waitTicks, configured: true,
 		maxRadius: 0, radiusPerTick: radiusPerTick, waitTicks: waitTicks,
-		reapplyTicks: reapply, spawnParticle: "minecraft:dragon_breath", harmless: true,
-		effects: effects,
+		reapplyTicks: reapply, spawnParticle: particleName,
+		particleColor: particleColor, particlePower: particlePower, particleScale: particleScale,
+		harmless: true, effects: effects,
 	}
 	packets := dragonBreathCloudAddPackets(cloud)
 	if len(packets) == 0 {
@@ -245,6 +251,55 @@ func (s *Server) summonAreaEffectCloud(player *session, dim world.Dimension,
 	}
 	player.tryWrite(protocol.EncodeSystemChat("已生成 minecraft:area_effect_cloud"))
 	return true, true
+}
+
+// parseSummonAreaEffectCloudParticle 解析区域云的 custom_particle / Particle 选项。
+// 支持纯粒子名（如 "minecraft:flame"）以及复合参数（如 {type:"minecraft:dust",color:16711680,scale:1.5}）。
+func parseSummonAreaEffectCloudParticle(values map[string]string) (string, int32, float32, float32, error) {
+	raw, ok := snbtField(values, "custom_particle")
+	if !ok {
+		raw, ok = snbtField(values, "Particle")
+	}
+	if !ok || strings.TrimSpace(raw) == "" {
+		return "minecraft:dragon_breath", 0, 1.0, 1.0, nil
+	}
+	trimmed := strings.TrimSpace(raw)
+	var name string
+	var color int32
+	power := float32(1.0)
+	scale := float32(1.0)
+	if strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}") {
+		sub, err := parseSimpleSNBT(trimmed)
+		if err != nil {
+			return "", 0, 0, 0, fmt.Errorf("custom_particle SNBT 无效。")
+		}
+		typeRaw, exists := snbtField(sub, "type")
+		if !exists {
+			return "", 0, 0, 0, fmt.Errorf("custom_particle 缺少 type 字段。")
+		}
+		name = qualifyEntityName(strings.Trim(strings.TrimSpace(typeRaw), `"'`))
+		if cRaw, has := snbtField(sub, "color"); has {
+			if cVal, cErr := parseCommandInt32(cRaw); cErr == nil {
+				color = cVal
+			}
+		}
+		if pRaw, has := snbtField(sub, "power"); has {
+			if pVal, pErr := strconv.ParseFloat(strings.TrimRight(strings.TrimSpace(pRaw), "fFdD"), 32); pErr == nil && pVal > 0 {
+				power = float32(pVal)
+			}
+		}
+		if sRaw, has := snbtField(sub, "scale"); has {
+			if sVal, sErr := strconv.ParseFloat(strings.TrimRight(strings.TrimSpace(sRaw), "fFdD"), 32); sErr == nil && sVal > 0 {
+				scale = float32(sVal)
+			}
+		}
+	} else {
+		name = qualifyEntityName(strings.Trim(trimmed, `"'`))
+	}
+	if _, exists := registry.StaticEntryID("minecraft:particle_type", name); !exists {
+		return "", 0, 0, 0, fmt.Errorf("未知粒子类型：%s", name)
+	}
+	return name, color, power, scale, nil
 }
 
 // parseSummonAreaEffectCloudEffects 解析区域云的 Potion 与 effects 列表。

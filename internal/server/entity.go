@@ -2161,6 +2161,7 @@ func (s *Server) tickFrame(players []*session, simulateEntities bool) {
 		s.tickTrialSpawners()
 		s.tickVaults()
 		s.tickOminousItemSpawners(players)
+		s.tickEyeOfEnders(players)
 		// 最小袭击系统：波次切换、离场失败与清空胜利判定。
 		s.tickRaids(players)
 		s.tickVehicles(players)

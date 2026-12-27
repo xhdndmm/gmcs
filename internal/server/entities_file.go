@@ -113,6 +113,9 @@ type areaEffectCloudRecord struct {
 	Damage        float64        `json:"damage,omitempty"`
 	PotionScale   float64        `json:"potion_scale,omitempty"`
 	SpawnParticle string         `json:"spawn_particle,omitempty"`
+	ParticleColor int32          `json:"particle_color,omitempty"`
+	ParticlePower float32        `json:"particle_power,omitempty"`
+	ParticleScale float32        `json:"particle_scale,omitempty"`
 	Harmless      bool           `json:"harmless,omitempty"`
 	Effects       []effectRecord `json:"effects,omitempty"`
 }
@@ -1285,7 +1288,7 @@ func (s *Server) saveEntities() error {
 			OwnerID: cloud.ownerID, Configured: cloud.configured, MaxRadius: cloud.maxRadius,
 			RadiusPerTick: cloud.radiusPerTick, WaitTicks: cloud.waitTicks,
 			ReapplyTicks: cloud.reapplyTicks, Damage: cloud.damage, PotionScale: cloud.potionScale,
-			SpawnParticle: cloud.spawnParticle, Harmless: cloud.harmless,
+			SpawnParticle: cloud.spawnParticle, ParticleColor: cloud.particleColor, ParticlePower: cloud.particlePower, ParticleScale: cloud.particleScale, Harmless: cloud.harmless,
 		}
 		for _, effect := range cloud.effects {
 			record.Effects = append(record.Effects, effectRecord{
@@ -1915,7 +1918,7 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 			waitTicks:    clampStoredInt(int(record.WaitTicks), 0, maxAECloudRemaining),
 			reapplyTicks: clampStoredInt(int(record.ReapplyTicks), 1, maxAECloudRemaining),
 			damage:       record.Damage, potionScale: record.PotionScale,
-			spawnParticle: record.SpawnParticle, harmless: record.Harmless,
+			spawnParticle: record.SpawnParticle, particleColor: record.ParticleColor, particlePower: record.ParticlePower, particleScale: record.ParticleScale, harmless: record.Harmless,
 		}
 		if cloud.spawnParticle == "" {
 			cloud.spawnParticle = "minecraft:dragon_breath"
