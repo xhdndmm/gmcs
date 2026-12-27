@@ -20,46 +20,69 @@ func sortFeaturePositionsByY(positions []featurePosition) {
 	})
 }
 
+type javaHashNode struct {
+	pos  featurePosition
+	hash uint32
+	next int32
+}
+
+type javaHashScratch struct {
+	head    []int32
+	tail    []int32
+	altHead []int32
+	altTail []int32
+	nodes   []javaHashNode
+}
+
+var javaHashPool = sync.Pool{
+	New: func() any {
+		return &javaHashScratch{
+			head:    make([]int32, 0, 128),
+			tail:    make([]int32, 0, 128),
+			altHead: make([]int32, 0, 128),
+			altTail: make([]int32, 0, 128),
+			nodes:   make([]javaHashNode, 0, 128),
+		}
+	},
+}
+
+func resetInt32Slice(dst []int32, n int) []int32 {
+	if cap(dst) < n {
+		dst = make([]int32, n)
+	} else {
+		dst = dst[:n]
+	}
+	for i := range dst {
+		dst[i] = -1
+	}
+	return dst
+}
+
 // javaBlockPosHashSetOrder 模拟原版 TreeFeature 中 HashSet<BlockPos> 的
 // 迭代顺序：BlockPos.hashCode = ((y + z*31)*31 + x)，HashMap 初始容量 16、
 // 负载因子 0.75，满阈值后翻倍并按低位链表顺序重排。TreeDecorator.Context
 // 会先复制该迭代顺序再按 y 稳定排序；同层坐标顺序直接决定装饰器随机流。
 func javaBlockPosHashSetOrder(positions []featurePosition) []featurePosition {
-	type entry struct {
-		pos  featurePosition
-		hash uint32
+	if len(positions) == 0 {
+		return []featurePosition{}
 	}
-	capacity := 0
-	threshold := 0
-	var buckets [][]entry
+	s := javaHashPool.Get().(*javaHashScratch)
+	capacity := 16
+	threshold := 12
+	head := resetInt32Slice(s.head, capacity)
+	tail := resetInt32Slice(s.tail, capacity)
+	altHead := s.altHead
+	altTail := s.altTail
+	nodes := s.nodes[:0]
 	count := 0
-	hashOf := func(p featurePosition) uint32 {
-		h := int32((p.y+p.z*31)*31 + p.x)
-		return uint32(h) ^ (uint32(h) >> 16)
-	}
-	resize := func(newCapacity int) {
-		newBuckets := make([][]entry, newCapacity)
-		for _, bucket := range buckets {
-			for _, e := range bucket {
-				idx := int(e.hash & uint32(newCapacity-1))
-				newBuckets[idx] = append(newBuckets[idx], e)
-			}
-		}
-		capacity = newCapacity
-		threshold = capacity * 3 / 4
-		buckets = newBuckets
-	}
+
 	for _, p := range positions {
-		if capacity == 0 {
-			capacity = 16
-			threshold = 12
-			buckets = make([][]entry, capacity)
-		}
-		h := hashOf(p)
+		h32 := int32((p.y+p.z*31)*31 + p.x)
+		h := uint32(h32) ^ (uint32(h32) >> 16)
 		idx := int(h & uint32(capacity-1))
 		exists := false
-		for _, e := range buckets[idx] {
-			if e.pos == p {
+		for cur := head[idx]; cur != -1; cur = nodes[cur].next {
+			if nodes[cur].pos == p {
 				exists = true
 				break
 			}
@@ -67,17 +90,57 @@ func javaBlockPosHashSetOrder(positions []featurePosition) []featurePosition {
 		if exists {
 			continue
 		}
-		buckets[idx] = append(buckets[idx], entry{pos: p, hash: h})
+		ni := int32(len(nodes))
+		nodes = append(nodes, javaHashNode{pos: p, hash: h, next: -1})
+		if head[idx] == -1 {
+			head[idx] = ni
+			tail[idx] = ni
+		} else {
+			nodes[tail[idx]].next = ni
+			tail[idx] = ni
+		}
 		count++
 		if count > threshold {
-			resize(capacity * 2)
+			newCapacity := capacity * 2
+			altHead = resetInt32Slice(altHead, newCapacity)
+			altTail = resetInt32Slice(altTail, newCapacity)
+			mask := uint32(newCapacity - 1)
+			for b := 0; b < capacity; b++ {
+				for cur := head[b]; cur != -1; {
+					next := nodes[cur].next
+					nodes[cur].next = -1
+					nidx := int(nodes[cur].hash & mask)
+					if altHead[nidx] == -1 {
+						altHead[nidx] = cur
+						altTail[nidx] = cur
+					} else {
+						nodes[altTail[nidx]].next = cur
+						altTail[nidx] = cur
+					}
+					cur = next
+				}
+			}
+			head, altHead = altHead, head
+			tail, altTail = altTail, tail
+			capacity = newCapacity
+			threshold = capacity * 3 / 4
 		}
 	}
+
 	out := make([]featurePosition, 0, count)
-	for _, bucket := range buckets {
-		for _, e := range bucket {
-			out = append(out, e.pos)
+	for b := 0; b < capacity; b++ {
+		for cur := head[b]; cur != -1; cur = nodes[cur].next {
+			out = append(out, nodes[cur].pos)
 		}
+	}
+
+	if cap(nodes) <= 8192 && cap(head) <= 4096 && cap(altHead) <= 4096 {
+		s.head = head[:0]
+		s.tail = tail[:0]
+		s.altHead = altHead[:0]
+		s.altTail = altTail[:0]
+		s.nodes = nodes[:0]
+		javaHashPool.Put(s)
 	}
 	return out
 }

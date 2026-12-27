@@ -217,18 +217,19 @@ func (r *Router) ensureFeatureResult(chunkX, chunkZ int, base *GeneratedChunk, b
 			r.baseChunkCache.put(key, chunk)
 		}
 		result := &featureResult{
-			writes:   make([]compactFeatureWrite, 0, 2048),
 			entities: make(map[[3]int]GeneratedBlockEntity),
 		}
+		writeBuf := acquireCompactWriteBuf()
 		// 记录完整结果（包括当前区块内的写入），这样该区块以后作为
 		// 中心区块生成时可以直接重放结果，而不必再次执行全部地物。
 		// 邻域合并时仍只取落在中心区块内的坐标。
-		chunk.captureCompact = &result.writes
+		chunk.captureCompact = writeBuf
 		chunk.captureEntities = result.entities
 		chunk.captureOutside = false
 		r.applyFeatures(chunk, biomes)
 		chunk.captureCompact = nil
 		chunk.captureEntities = nil
+		result.writes = finishCompactWriteBuf(writeBuf)
 		r.featureCache.setResult(entry, result)
 		// 只有邻域探测生成的独立 base chunk 才能交给 prepared 缓存。
 		// 中心生成路径传入的 base 就是当前返回值，后续结构/调用方还会
@@ -243,6 +244,33 @@ func (r *Router) ensureFeatureResult(chunkX, chunkZ int, base *GeneratedChunk, b
 // ensureRefinedFeatureResult 计算区块在顺序生成语义下（能看到 chunkX 外层、
 // chunkZ 内层更早的 4 个相邻区块地物写入）的地物结果。它只依赖更早邻区的
 // 独立结果 result，因此与调用顺序和并发调度无关，可安全并发/缓存。
+
+var compactWriteBufPool = sync.Pool{
+	New: func() any {
+		buf := make([]compactFeatureWrite, 0, 8192)
+		return &buf
+	},
+}
+
+func acquireCompactWriteBuf() *[]compactFeatureWrite {
+	buf := compactWriteBufPool.Get().(*[]compactFeatureWrite)
+	*buf = (*buf)[:0]
+	return buf
+}
+
+func finishCompactWriteBuf(buf *[]compactFeatureWrite) []compactFeatureWrite {
+	src := *buf
+	var out []compactFeatureWrite
+	if len(src) > 0 {
+		out = make([]compactFeatureWrite, len(src))
+		copy(out, src)
+	}
+	if cap(src) <= 65536 {
+		*buf = src[:0]
+		compactWriteBufPool.Put(buf)
+	}
+	return out
+}
 
 var priorMapPool = sync.Pool{
 	New: func() any {
@@ -322,15 +350,16 @@ func (r *Router) ensureRefinedFeatureResult(chunkX, chunkZ int, biomes *BiomeSou
 		}
 		refinedChunk := baseSnap.materialize()
 		refined := &featureResult{
-			writes:   make([]compactFeatureWrite, 0, 2048),
 			entities: make(map[[3]int]GeneratedBlockEntity),
 		}
-		refinedChunk.captureCompact = &refined.writes
+		writeBuf := acquireCompactWriteBuf()
+		refinedChunk.captureCompact = writeBuf
 		refinedChunk.captureEntities = refined.entities
 		refinedChunk.captureOutside = false
 		r.applyFeaturesWithPrior(refinedChunk, biomes, prior)
 		refinedChunk.captureCompact = nil
 		refinedChunk.captureEntities = nil
+		refined.writes = finishCompactWriteBuf(writeBuf)
 		releaseGeneratedBlocks(refinedChunk.blocks, refinedChunk.Height*16*16)
 		refinedChunk.blocks = nil
 		entry.refined = refined
@@ -390,15 +419,16 @@ func (r *Router) ensureRefined2FeatureResult(chunkX, chunkZ int, biomes *BiomeSo
 		}
 		refinedChunk := baseSnap.materialize()
 		refined := &featureResult{
-			writes:   make([]compactFeatureWrite, 0, 2048),
 			entities: make(map[[3]int]GeneratedBlockEntity),
 		}
-		refinedChunk.captureCompact = &refined.writes
+		writeBuf := acquireCompactWriteBuf()
+		refinedChunk.captureCompact = writeBuf
 		refinedChunk.captureEntities = refined.entities
 		refinedChunk.captureOutside = false
 		r.applyFeaturesWithPrior(refinedChunk, biomes, prior)
 		refinedChunk.captureCompact = nil
 		refinedChunk.captureEntities = nil
+		refined.writes = finishCompactWriteBuf(writeBuf)
 		releaseGeneratedBlocks(refinedChunk.blocks, refinedChunk.Height*16*16)
 		refinedChunk.blocks = nil
 		entry.refined2 = refined
@@ -735,15 +765,16 @@ func (r *Router) ensureRefined3FeatureResult(chunkX, chunkZ int, biomes *BiomeSo
 		}
 		refinedChunk := baseSnap.materialize()
 		refined := &featureResult{
-			writes:   make([]compactFeatureWrite, 0, 2048),
 			entities: make(map[[3]int]GeneratedBlockEntity),
 		}
-		refinedChunk.captureCompact = &refined.writes
+		writeBuf := acquireCompactWriteBuf()
+		refinedChunk.captureCompact = writeBuf
 		refinedChunk.captureEntities = refined.entities
 		refinedChunk.captureOutside = false
 		r.applyFeaturesWithPrior(refinedChunk, biomes, prior)
 		refinedChunk.captureCompact = nil
 		refinedChunk.captureEntities = nil
+		refined.writes = finishCompactWriteBuf(writeBuf)
 		releaseGeneratedBlocks(refinedChunk.blocks, refinedChunk.Height*16*16)
 		refinedChunk.blocks = nil
 		entry.refined3 = refined
@@ -803,15 +834,16 @@ func (r *Router) ensureRefined4FeatureResult(chunkX, chunkZ int, biomes *BiomeSo
 		}
 		refinedChunk := baseSnap.materialize()
 		refined := &featureResult{
-			writes:   make([]compactFeatureWrite, 0, 2048),
 			entities: make(map[[3]int]GeneratedBlockEntity),
 		}
-		refinedChunk.captureCompact = &refined.writes
+		writeBuf := acquireCompactWriteBuf()
+		refinedChunk.captureCompact = writeBuf
 		refinedChunk.captureEntities = refined.entities
 		refinedChunk.captureOutside = false
 		r.applyFeaturesWithPrior(refinedChunk, biomes, prior)
 		refinedChunk.captureCompact = nil
 		refinedChunk.captureEntities = nil
+		refined.writes = finishCompactWriteBuf(writeBuf)
 		releaseGeneratedBlocks(refinedChunk.blocks, refinedChunk.Height*16*16)
 		refinedChunk.blocks = nil
 		entry.refined4 = refined
@@ -855,15 +887,16 @@ func (r *Router) computeRefined2OnChunk(baseChunk *GeneratedChunk, biomes *Biome
 		}
 	}
 	refined := &featureResult{
-		writes:   make([]compactFeatureWrite, 0, 2048),
 		entities: make(map[[3]int]GeneratedBlockEntity),
 	}
-	baseChunk.captureCompact = &refined.writes
+	writeBuf := acquireCompactWriteBuf()
+	baseChunk.captureCompact = writeBuf
 	baseChunk.captureEntities = refined.entities
 	baseChunk.captureOutside = false
 	r.applyFeaturesWithPrior(baseChunk, biomes, prior)
 	baseChunk.captureCompact = nil
 	baseChunk.captureEntities = nil
+	refined.writes = finishCompactWriteBuf(writeBuf)
 	releaseGeneratedBlocks(baseChunk.blocks, baseChunk.Height*16*16)
 	baseChunk.blocks = nil
 	return refined
