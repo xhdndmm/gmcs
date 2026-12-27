@@ -71,6 +71,10 @@ func senseShulker(ctx *aiContext) {
 		ctx.senses.nearest = target
 		ctx.senses.nearestDistance = math.Sqrt(best)
 		ctx.senses.nearestDistanceSq = best
+	} else {
+		ctx.senses.nearest = nil
+		ctx.senses.nearestDistance = math.MaxFloat64
+		ctx.senses.nearestDistanceSq = math.MaxFloat64
 	}
 }
 

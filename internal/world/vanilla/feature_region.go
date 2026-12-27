@@ -243,6 +243,25 @@ func (r *Router) ensureFeatureResult(chunkX, chunkZ int, base *GeneratedChunk, b
 // ensureRefinedFeatureResult 计算区块在顺序生成语义下（能看到 chunkX 外层、
 // chunkZ 内层更早的 4 个相邻区块地物写入）的地物结果。它只依赖更早邻区的
 // 独立结果 result，因此与调用顺序和并发调度无关，可安全并发/缓存。
+
+var priorMapPool = sync.Pool{
+	New: func() any {
+		return make(map[biomeKey]uint16, 8192)
+	},
+}
+
+func acquirePriorMap() map[biomeKey]uint16 {
+	return priorMapPool.Get().(map[biomeKey]uint16)
+}
+
+func releasePriorMap(m map[biomeKey]uint16) {
+	if m == nil || len(m) > 65536 {
+		return
+	}
+	clear(m)
+	priorMapPool.Put(m)
+}
+
 func (r *Router) ensureRefinedFeatureResult(chunkX, chunkZ int, biomes *BiomeSource) *featureResult {
 	if r.featureCache == nil {
 		return nil
@@ -271,7 +290,8 @@ func (r *Router) ensureRefinedFeatureResult(chunkX, chunkZ int, biomes *BiomeSou
 		}
 		var prior map[biomeKey]uint16
 		if totalWrites > 0 {
-			prior = make(map[biomeKey]uint16, totalWrites)
+			prior = acquirePriorMap()
+			defer releasePriorMap(prior)
 			for _, res := range results {
 				if res == nil || len(res.writes) == 0 {
 					continue
@@ -352,7 +372,8 @@ func (r *Router) ensureRefined2FeatureResult(chunkX, chunkZ int, biomes *BiomeSo
 					continue
 				}
 				if prior == nil {
-					prior = make(map[biomeKey]uint16, 8192)
+					prior = acquirePriorMap()
+					defer releasePriorMap(prior)
 				}
 				prior[makeBiomeKey(wx, wy, wz)] = write.blockID
 			}
@@ -696,7 +717,8 @@ func (r *Router) ensureRefined3FeatureResult(chunkX, chunkZ int, biomes *BiomeSo
 					continue
 				}
 				if prior == nil {
-					prior = make(map[biomeKey]uint16, 8192)
+					prior = acquirePriorMap()
+					defer releasePriorMap(prior)
 				}
 				prior[makeBiomeKey(wx, wy, wz)] = write.blockID
 			}
@@ -763,7 +785,8 @@ func (r *Router) ensureRefined4FeatureResult(chunkX, chunkZ int, biomes *BiomeSo
 					continue
 				}
 				if prior == nil {
-					prior = make(map[biomeKey]uint16, 8192)
+					prior = acquirePriorMap()
+					defer releasePriorMap(prior)
 				}
 				prior[makeBiomeKey(wx, wy, wz)] = write.blockID
 			}
@@ -825,7 +848,8 @@ func (r *Router) computeRefined2OnChunk(baseChunk *GeneratedChunk, biomes *Biome
 				continue
 			}
 			if prior == nil {
-				prior = make(map[biomeKey]uint16, 8192)
+				prior = acquirePriorMap()
+				defer releasePriorMap(prior)
 			}
 			prior[makeBiomeKey(wx, wy, wz)] = write.blockID
 		}

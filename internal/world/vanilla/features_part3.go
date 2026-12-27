@@ -10,6 +10,7 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"sync"
 
 	"gmcs/internal/registry"
 )
@@ -68,6 +69,24 @@ func (r *Router) applyFeatures(chunk *GeneratedChunk, biomes *BiomeSource) {
 	r.applyFeaturesWithPrior(chunk, biomes, nil)
 }
 
+var overlayMapPool = sync.Pool{
+	New: func() any {
+		return make(map[biomeKey]uint16, 256)
+	},
+}
+
+func acquireOverlayMap() map[biomeKey]uint16 {
+	return overlayMapPool.Get().(map[biomeKey]uint16)
+}
+
+func releaseOverlayMap(m map[biomeKey]uint16) {
+	if m == nil || len(m) > 16384 {
+		return
+	}
+	clear(m)
+	overlayMapPool.Put(m)
+}
+
 func (r *Router) applyFeaturesWithPrior(chunk *GeneratedChunk, biomes *BiomeSource, prior map[biomeKey]uint16) {
 	if !r.biomeFeaturesEnabled || r.features == nil {
 		return
@@ -87,6 +106,12 @@ func (r *Router) applyFeaturesWithPrior(chunk *GeneratedChunk, biomes *BiomeSour
 	decorationSeed := random.setDecorationSeed(r.seed, chunk.MinX, chunk.MinZ)
 	world := r.newFeatureWorld(chunk)
 	world.prior = prior
+	defer func() {
+		if world != nil {
+			releaseOverlayMap(world.overlay)
+			world.overlay = nil
+		}
+	}()
 	var structsByStep map[int][]chunkStructureEntry
 	var structureRandoms map[string]*legacyRandom
 	if r.structuresEnabled {
@@ -259,7 +284,7 @@ type featureWorld struct {
 }
 
 func (r *Router) newFeatureWorld(source *GeneratedChunk) *featureWorld {
-	world := &featureWorld{router: r, source: source, overlay: make(map[biomeKey]uint16, 128)}
+	world := &featureWorld{router: r, source: source, overlay: acquireOverlayMap()}
 	world.chunks[1][1] = source
 	// 高度图在整个地物阶段保持地物前快照；海草/海带写入不能反过来
 	// 抬高 OCEAN_FLOOR，否则 count 会在同一列叠出多层植物。
