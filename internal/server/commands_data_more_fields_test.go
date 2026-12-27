@@ -110,3 +110,72 @@ func TestDataMoreEntityFieldsAndNestedLists(t *testing.T) {
 		t.Fatalf("custom entity data not persisted: %q ok=%v", custom, ok)
 	}
 }
+
+func TestDataBlockSpawnerAndEndGatewayFields(t *testing.T) {
+	instance, player, buffer := f41CmdJoinedServer(t)
+	w := instance.testWorld()
+	if err := w.SetBlockEntity(0, 100, 0, world.BlockEntity{
+		TypeID:          1,
+		SpawnerEntity:   "minecraft:zombie",
+		SpawnerDelay:    20,
+		SpawnerMinDelay: 200,
+		SpawnerMaxDelay: 800,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	instance.handleCommand(player, `/data merge block 0 100 0 {Delay:45,MinSpawnDelay:100,MaxSpawnDelay:400,SpawnData:{entity:{id:"skeleton"}}}`)
+	ent, err := w.BlockEntityAt(0, 100, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ent.SpawnerDelay != 45 || ent.SpawnerMinDelay != 100 || ent.SpawnerMaxDelay != 400 || ent.SpawnerEntity != "minecraft:skeleton" {
+		t.Fatalf("spawner after merge = %+v", ent)
+	}
+	buffer.Reset()
+	instance.handleCommand(player, `/data get block 0 100 0 SpawnData.entity.id`)
+	if out := sessionOutputText(t, buffer.Bytes()); !strings.Contains(out, "minecraft:skeleton") {
+		t.Fatalf("spawner get SpawnData.entity.id = %q", out)
+	}
+	instance.handleCommand(player, `/data modify block 0 100 0 SpawnData.entity.id set "minecraft:spider"`)
+	ent, _ = w.BlockEntityAt(0, 100, 0)
+	if ent.SpawnerEntity != "minecraft:spider" {
+		t.Fatalf("spawner entity after modify = %q", ent.SpawnerEntity)
+	}
+	instance.handleCommand(player, `/data remove block 0 100 0 Delay`)
+	ent, _ = w.BlockEntityAt(0, 100, 0)
+	if ent.SpawnerDelay != 0 {
+		t.Fatalf("spawner delay after remove = %d", ent.SpawnerDelay)
+	}
+
+	// EndGateway: ExactTeleport & exit_portal ([I;x,y,z] + legacy {X,Y,Z}).
+	if err := w.SetBlockEntity(1, 100, 0, world.BlockEntity{
+		TypeID:       1,
+		GatewayExact: false,
+		GatewayExit:  [3]int{10, 64, -20},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	instance.handleCommand(player, `/data merge block 1 100 0 {ExactTeleport:1b,exit_portal:[I;100,75,-200]}`)
+	gw, err := w.BlockEntityAt(1, 100, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !gw.GatewayExact || gw.GatewayExit != ([3]int{100, 75, -200}) {
+		t.Fatalf("gateway after merge = %+v", gw)
+	}
+	buffer.Reset()
+	instance.handleCommand(player, `/data get block 1 100 0 exit_portal`)
+	if out := sessionOutputText(t, buffer.Bytes()); !strings.Contains(out, "[I;100,75,-200]") {
+		t.Fatalf("gateway get exit_portal = %q", out)
+	}
+	instance.handleCommand(player, `/data modify block 1 100 0 exit_portal set {X:5,Y:80,Z:9}`)
+	gw, _ = w.BlockEntityAt(1, 100, 0)
+	if gw.GatewayExit != ([3]int{5, 80, 9}) {
+		t.Fatalf("gateway exit after legacy compound modify = %v", gw.GatewayExit)
+	}
+	instance.handleCommand(player, `/data remove block 1 100 0 ExactTeleport`)
+	gw, _ = w.BlockEntityAt(1, 100, 0)
+	if gw.GatewayExact {
+		t.Fatalf("gateway ExactTeleport should be false after remove")
+	}
+}

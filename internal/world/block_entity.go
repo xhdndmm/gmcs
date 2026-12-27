@@ -97,7 +97,7 @@ type BlockEntity struct {
 	// GatewayExit / GatewayExact 是末地折跃门的 ExitPortal 目标与 exact 标记。
 	GatewayExit  [3]int
 	GatewayExact bool
-	// 刷怪笼数据（结构模板生成）；服务器 tick 尚未使用这些字段。
+	// 刷怪笼数据（结构模板生成与 /data 读写，由 tickSpawners 驱动刷怪）。
 	SpawnerEntity   string
 	SpawnerDelay    int32
 	SpawnerMinDelay int32

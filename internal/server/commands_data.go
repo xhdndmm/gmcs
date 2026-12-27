@@ -916,6 +916,26 @@ func blockEntityData(entity world.BlockEntity) commandData {
 		}
 		fields = append(fields, commandDataField{"profile", "{" + strings.Join(parts, ",") + "}"})
 	}
+	if entity.SpawnerEntity != "" || entity.SpawnerDelay != 0 || entity.SpawnerMinDelay != 0 || entity.SpawnerMaxDelay != 0 || typeName == "minecraft:mob_spawner" {
+		fields = append(fields,
+			commandDataField{"Delay", strconv.Itoa(int(entity.SpawnerDelay))},
+			commandDataField{"MinSpawnDelay", strconv.Itoa(int(entity.SpawnerMinDelay))},
+			commandDataField{"MaxSpawnDelay", strconv.Itoa(int(entity.SpawnerMaxDelay))},
+		)
+		if entity.SpawnerEntity != "" {
+			fields = append(fields, commandDataField{"SpawnData", "{entity:{id:" + strconv.Quote(entity.SpawnerEntity) + "}}"})
+		}
+	}
+	if entity.GatewayExit != ([3]int{}) || entity.GatewayExact || typeName == "minecraft:end_gateway" {
+		exact := "0b"
+		if entity.GatewayExact {
+			exact = "1b"
+		}
+		fields = append(fields,
+			commandDataField{"ExactTeleport", exact},
+			commandDataField{"exit_portal", fmt.Sprintf("[I;%d,%d,%d]", entity.GatewayExit[0], entity.GatewayExit[1], entity.GatewayExit[2])},
+		)
+	}
 	if entity.LootTable != "" {
 		fields = append(fields, commandDataField{"LootTable", strconv.Quote(entity.LootTable)})
 	}
