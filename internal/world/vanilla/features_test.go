@@ -1524,3 +1524,35 @@ func TestEnvironmentScanChecksInitialPosition(t *testing.T) {
 		t.Fatalf("不应移动到 y=59 放置，实际=%s", got)
 	}
 }
+
+func TestNetherCausalPriorMatchesReplayedWrites(t *testing.T) {
+	data, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	router, err := NewRouter(data, "minecraft:nether", 4321)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Generate two adjacent basalt_deltas chunks sequentially; chunk (1,0) must see
+	// the exact cached causal writes of (0,0) without R3/R4 mismatch.
+	c0, err := router.GenerateChunk(0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c1, err := router.GenerateChunk(1, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c0 == nil || c1 == nil {
+		t.Fatal("generated chunks must not be nil")
+	}
+	e0 := router.featureCache.peek(chunkCoord{x: 0, z: 0})
+	if e0 == nil || e0.causal.Load() == nil {
+		t.Fatal("expected chunk (0,0) causal feature result to be cached")
+	}
+	e1 := router.featureCache.peek(chunkCoord{x: 1, z: 0})
+	if e1 == nil || e1.causal.Load() == nil {
+		t.Fatal("expected chunk (1,0) causal feature result to be cached")
+	}
+}

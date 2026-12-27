@@ -303,10 +303,16 @@ func (r *Router) GenerateRegion(minChunkX, minChunkZ, width, height int, withStr
 				featKeys = append(featKeys, chunkCoord{x: x, z: z})
 			}
 		}
-		r.regionPool.runBatch(r, len(featKeys), func(session *Router, idx int) {
-			key := featKeys[idx]
-			_ = session.ensureFeatureResult(key.x, key.z, nil, nil)
-		})
+		if r.setting.Name == "minecraft:nether" {
+			for _, key := range featKeys {
+				_ = r.ensureCausalNetherFeatureResult(key.x, key.z, nil)
+			}
+		} else {
+			r.regionPool.runBatch(r, len(featKeys), func(session *Router, idx int) {
+				key := featKeys[idx]
+				_ = session.ensureFeatureResult(key.x, key.z, nil, nil)
+			})
+		}
 	}
 
 	// 阶段 4：并行组装所有目标区块（命中缓存 + 结构 + 流体后处理）。
