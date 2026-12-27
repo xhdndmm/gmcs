@@ -9,6 +9,7 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"sync"
 
 	"gmcs/internal/registry"
 )
@@ -799,6 +800,13 @@ func (r *Router) placeFoliageLayer(chunk *GeneratedChunk, world *featureWorld, r
 }
 
 // placeOre 复刻 1.21.11 OreFeature.place / placeOre（见 CFR 反编译 eys）。
+var oreVisitedPool = sync.Pool{
+	New: func() any {
+		b := make([]uint64, 0, 256)
+		return &b
+	},
+}
+
 func (r *Router) placeOre(world *featureWorld, random *legacyRandom, configuration oreConfiguration, originX, originY, originZ int) {
 	if configuration.scattered {
 		r.placeScatteredOre(world, random, configuration, originX, originY, originZ)
@@ -836,7 +844,13 @@ func (r *Router) placeOre(world *featureWorld, random *legacyRandom, configurati
 		return
 	}
 	targetCount := configuration.size
-	centers := make([]float64, targetCount*4)
+	var centerBuf [256]float64
+	var centers []float64
+	if targetCount*4 <= len(centerBuf) {
+		centers = centerBuf[:targetCount*4]
+	} else {
+		centers = make([]float64, targetCount*4)
+	}
 	for i := 0; i < targetCount; i++ {
 		t := float32(i) / float32(targetCount)
 		centerX := lerp(float64(t), x1, x2)
@@ -878,7 +892,22 @@ func (r *Router) placeOre(world *featureWorld, random *legacyRandom, configurati
 	}
 	// 原版使用 BitSet，索引按 stride sizeX/sizeY 计算；x/z 闭区间端点
 	// (min+sizeX) 的最大索引超出 sizeX*sizeY*sizeX，必须按完整跨度分配。
-	visited := make([]bool, sizeX+sizeY*sizeX+sizeX*sizeX*sizeY+1)
+	visitedBits := sizeX + sizeY*sizeX + sizeX*sizeX*sizeY + 1
+	wordCount := (visitedBits + 63) >> 6
+	visPtr := oreVisitedPool.Get().(*[]uint64)
+	visited := *visPtr
+	if cap(visited) < wordCount {
+		visited = make([]uint64, wordCount)
+	} else {
+		visited = visited[:wordCount]
+		clear(visited)
+	}
+	defer func() {
+		if cap(visited) <= 4096 {
+			*visPtr = visited
+			oreVisitedPool.Put(visPtr)
+		}
+	}()
 	for i := 0; i < targetCount; i++ {
 		ellipsoidRadius := centers[i*4+3]
 		if ellipsoidRadius < 0 {
@@ -912,10 +941,15 @@ func (r *Router) placeOre(world *featureWorld, random *legacyRandom, configurati
 						continue
 					}
 					index := x - minX + (y-minY)*sizeX + (z-minZ)*sizeX*sizeY
-					if index < 0 || index >= len(visited) || visited[index] {
+					if index < 0 || index >= visitedBits {
 						continue
 					}
-					visited[index] = true
+					wordIdx := index >> 6
+					bitMask := uint64(1) << uint(index&63)
+					if visited[wordIdx]&bitMask != 0 {
+						continue
+					}
+					visited[wordIdx] |= bitMask
 					if !world.coversChunk(x, z) {
 						continue
 					}

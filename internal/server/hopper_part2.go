@@ -6,6 +6,7 @@ package server
 
 import (
 	"log/slog"
+	"sync"
 
 	"gmcs/internal/item"
 	"gmcs/internal/registry"
@@ -183,10 +184,30 @@ func (s *Server) acquireChestTarget(dim world.Dimension, pos [3]int, def *contai
 		}
 		return nil
 	}
-	slots := make([]item.Stack, def.Slots)
+	totalSlots := def.Slots
 	if hasPartner {
-		slots = make([]item.Stack, def.Slots*2)
+		totalSlots = def.Slots * 2
 	}
+	if totalSlots <= len(pooledChestTarget{}.slots) {
+		pooled := chestTargetPool.Get().(*pooledChestTarget)
+		slots := pooled.slots[:totalSlots]
+		clear(slots)
+		s.f33ContLoadContainerItems(w, primary, slots[:def.Slots])
+		if hasPartner {
+			s.f33ContLoadContainerItems(w, secondary, slots[def.Slots:])
+		}
+		pooled.commit = chestEntityTransferCommit{
+			server: s, dim: dim, pos: primary, pos2: secondary, doubleChest: hasPartner, def: def, locked: locked, pooled: pooled,
+		}
+		pooled.target = transferTarget{
+			kind:         transferChest,
+			items:        slots,
+			isShulkerBox: def.IsShulkerBox,
+			inner:        &pooled.commit,
+		}
+		return &pooled.target
+	}
+	slots := make([]item.Stack, totalSlots)
 	s.f33ContLoadContainerItems(w, primary, slots[:def.Slots])
 	if hasPartner {
 		s.f33ContLoadContainerItems(w, secondary, slots[def.Slots:])
@@ -413,6 +434,16 @@ func (c *chestTransferCommit) close() {
 }
 
 // chestEntityTransferCommit 提交对“未打开”的箱子类容器事务（读写方块实体）。
+type pooledChestTarget struct {
+	target transferTarget
+	commit chestEntityTransferCommit
+	slots  [54]item.Stack
+}
+
+var chestTargetPool = sync.Pool{
+	New: func() any { return new(pooledChestTarget) },
+}
+
 type chestEntityTransferCommit struct {
 	server *Server
 	dim    world.Dimension
@@ -423,6 +454,7 @@ type chestEntityTransferCommit struct {
 	def         *containerDef
 	// locked 为 true 时 containerTransferMu 由外层持有，close 不解锁。
 	locked bool
+	pooled *pooledChestTarget
 }
 
 func (c *chestEntityTransferCommit) apply(target *transferTarget) {
@@ -464,6 +496,12 @@ func (c *chestEntityTransferCommit) setHopperCooldown(int64) {}
 func (c *chestEntityTransferCommit) close() {
 	if !c.locked {
 		c.server.containerTransferMu.Unlock()
+	}
+	if p := c.pooled; p != nil {
+		clear(p.target.items)
+		p.target = transferTarget{}
+		p.commit = chestEntityTransferCommit{}
+		chestTargetPool.Put(p)
 	}
 }
 

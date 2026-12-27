@@ -76,27 +76,81 @@ func (w *World) collisionColumn(buf []uint16, x, y1, y2, z int) ([]uint16, bool)
 // Collides 报告碰撞盒是否与世界中任意碰撞形状相交（相触不算）。
 func (w *World) Collides(b Box) bool {
 	x1, y1, z1, x2, y2, z2 := b.cellRange()
-	var stackBuf [collisionColumnMaxSpan]uint16
-	for bx := x1; bx <= x2; bx++ {
-		for bz := z1; bz <= z2; bz++ {
-			column, ok := w.collisionColumn(stackBuf[:], bx, y1, y2, bz)
-			if !ok {
-				for by := y1; by <= y2; by++ {
-					for _, s := range registry.BlockStateShape(w.BlockAtNoLoad(bx, by, bz)) {
-						if b.shapeOverlaps(bx, by, bz, s) {
-							return true
+	if y2 < WorldMinY || y1 >= WorldMinY+WorldHeight {
+		return false
+	}
+	if y1 < WorldMinY {
+		y1 = WorldMinY
+	}
+	if y2 >= WorldMinY+WorldHeight {
+		y2 = WorldMinY + WorldHeight - 1
+	}
+	cx1, cx2 := floorDiv(x1, SectionSize), floorDiv(x2, SectionSize)
+	cz1, cz2 := floorDiv(z1, SectionSize), floorDiv(z2, SectionSize)
+	s1, s2 := (y1-WorldMinY)>>4, (y2-WorldMinY)>>4
+	for cx := cx1; cx <= cx2; cx++ {
+		baseX := cx * SectionSize
+		localX1 := x1 - baseX
+		if localX1 < 0 {
+			localX1 = 0
+		}
+		localX2 := x2 - baseX
+		if localX2 >= SectionSize {
+			localX2 = SectionSize - 1
+		}
+		for cz := cz1; cz <= cz2; cz++ {
+			w.mu.RLock()
+			chunk := w.chunks[ChunkPos{X: cx, Z: cz}]
+			w.mu.RUnlock()
+			if chunk == nil {
+				continue
+			}
+			baseZ := cz * SectionSize
+			localZ1 := z1 - baseZ
+			if localZ1 < 0 {
+				localZ1 = 0
+			}
+			localZ2 := z2 - baseZ
+			if localZ2 >= SectionSize {
+				localZ2 = SectionSize - 1
+			}
+			chunk.mu.RLock()
+			for si := s1; si <= s2; si++ {
+				sec := chunk.sections[si]
+				if sec == nil || sec.storage.allAir() {
+					continue
+				}
+				secBaseY := WorldMinY + si*SectionSize
+				ly1 := y1 - secBaseY
+				if ly1 < 0 {
+					ly1 = 0
+				}
+				ly2 := y2 - secBaseY
+				if ly2 >= SectionSize {
+					ly2 = SectionSize - 1
+				}
+				for ly := ly1; ly <= ly2; ly++ {
+					by := secBaseY + ly
+					yOff := ly << 8
+					for lz := localZ1; lz <= localZ2; lz++ {
+						bz := baseZ + lz
+						yzOff := yOff | (lz << 4)
+						for lx := localX1; lx <= localX2; lx++ {
+							state := sec.blockState(yzOff | lx)
+							if state == AirBlock {
+								continue
+							}
+							for _, sh := range registry.BlockStateShape(state) {
+								if b.shapeOverlaps(baseX+lx, by, bz, sh) {
+									chunk.mu.RUnlock()
+									return true
+								}
+							}
 						}
 					}
 				}
-				continue
 			}
-			for i := 0; i < len(column); i++ {
-				for _, s := range registry.BlockStateShape(column[i]) {
-					if b.shapeOverlaps(bx, y1+i, bz, s) {
-						return true
-					}
-				}
-			}
+			chunk.mu.RUnlock()
 		}
 	}
 	return false
@@ -131,23 +185,78 @@ func (w *World) ClipMove(b Box, axis int, delta float64) float64 {
 		}
 	}
 	x1, y1, z1, x2, y2, z2 := swept.cellRange()
-	var stackBuf [collisionColumnMaxSpan]uint16
-	for bx := x1; bx <= x2; bx++ {
-		for bz := z1; bz <= z2; bz++ {
-			column, ok := w.collisionColumn(stackBuf[:], bx, y1, y2, bz)
-			if !ok {
-				for by := y1; by <= y2; by++ {
-					for _, s := range registry.BlockStateShape(w.BlockAtNoLoad(bx, by, bz)) {
-						delta = clipAgainst(b, axis, delta, bx, by, bz, s)
-					}
-				}
+	if y2 < WorldMinY || y1 >= WorldMinY+WorldHeight {
+		return delta
+	}
+	if y1 < WorldMinY {
+		y1 = WorldMinY
+	}
+	if y2 >= WorldMinY+WorldHeight {
+		y2 = WorldMinY + WorldHeight - 1
+	}
+	cx1, cx2 := floorDiv(x1, SectionSize), floorDiv(x2, SectionSize)
+	cz1, cz2 := floorDiv(z1, SectionSize), floorDiv(z2, SectionSize)
+	s1, s2 := (y1-WorldMinY)>>4, (y2-WorldMinY)>>4
+	for cx := cx1; cx <= cx2; cx++ {
+		baseX := cx * SectionSize
+		localX1 := x1 - baseX
+		if localX1 < 0 {
+			localX1 = 0
+		}
+		localX2 := x2 - baseX
+		if localX2 >= SectionSize {
+			localX2 = SectionSize - 1
+		}
+		for cz := cz1; cz <= cz2; cz++ {
+			w.mu.RLock()
+			chunk := w.chunks[ChunkPos{X: cx, Z: cz}]
+			w.mu.RUnlock()
+			if chunk == nil {
 				continue
 			}
-			for i := 0; i < len(column); i++ {
-				for _, s := range registry.BlockStateShape(column[i]) {
-					delta = clipAgainst(b, axis, delta, bx, y1+i, bz, s)
+			baseZ := cz * SectionSize
+			localZ1 := z1 - baseZ
+			if localZ1 < 0 {
+				localZ1 = 0
+			}
+			localZ2 := z2 - baseZ
+			if localZ2 >= SectionSize {
+				localZ2 = SectionSize - 1
+			}
+			chunk.mu.RLock()
+			for si := s1; si <= s2; si++ {
+				sec := chunk.sections[si]
+				if sec == nil || sec.storage.allAir() {
+					continue
+				}
+				secBaseY := WorldMinY + si*SectionSize
+				ly1 := y1 - secBaseY
+				if ly1 < 0 {
+					ly1 = 0
+				}
+				ly2 := y2 - secBaseY
+				if ly2 >= SectionSize {
+					ly2 = SectionSize - 1
+				}
+				for ly := ly1; ly <= ly2; ly++ {
+					by := secBaseY + ly
+					yOff := ly << 8
+					for lz := localZ1; lz <= localZ2; lz++ {
+						bz := baseZ + lz
+						yzOff := yOff | (lz << 4)
+						for lx := localX1; lx <= localX2; lx++ {
+							state := sec.blockState(yzOff | lx)
+							if state == AirBlock {
+								continue
+							}
+							for _, sh := range registry.BlockStateShape(state) {
+								delta = clipAgainst(b, axis, delta, baseX+lx, by, bz, sh)
+							}
+						}
+					}
 				}
 			}
+			chunk.mu.RUnlock()
 		}
 	}
 	return delta

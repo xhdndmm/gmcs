@@ -819,7 +819,11 @@
       `sessionOutput` 异步写队列/溢出缓冲/退出排空；`internal/protocol` 全包与
       `TestChunk|TestCache|TestSessionOutput|TestIdle|TestLight` 在 `-race` 下全绿。
 
-- [ ] 压缩 CPU 时间与区块生成瓶颈 profiling。
+- [x] 压缩 CPU 时间与区块生成瓶颈 profiling（2026-12-27）：
+      - 协议层（`internal/protocol/frame.go`）：压缩池切换 `zlib.BestSpeed` 并池化解压 `bytes.Reader` 与读帧缓冲，`BenchmarkWritePacketWithCompression` `108.7 → 34.4 µs`（3.16×，1746 MB/s），`BenchmarkCompressPacketFramePooled` `138.2 → 57.8 µs`（2.39×，0 allocs/op），`BenchmarkReadPacketWithCompression` `5 → 2 allocs/op`。
+      - 世界层（`internal/world/light.go`、`collision.go`）：`appendLightData`/`appendLightUpdatePacket` 持读锁零拷贝编码 + 8 字节 `uint64` `allZeroLight`，`BenchmarkAppendChunkDataPacketReuse` `60.7 → 30.0 µs`（2.02×，51 KB/31 allocs → 3 B/0 allocs）；`Collides`/`ClipMove` 按区块批量加锁扫描，`BenchmarkCollides` `104.4 → 34.9 ns`（2.99×），`BenchmarkClipMove` `255.5 → 40.0 ns`（6.38×）。
+      - 服务端层（`internal/server/rare_scan.go`、`farming.go`、`hopper_part2.go`）：`scanRareChunkOnce` 指针缓存合并锁与哈希查表，`selectFarmTicks` 局部 SplitMix64 消除每作物原子争用，`acquireChestTarget` 池化 `transferTarget`/`slots`，`BenchmarkCropTick256` `9.04 → 5.93 µs`（−34.4%），`BenchmarkHopperTick` `72.1 → 62.9 µs`（62.6 → 33.6 KB，−46.3%），`BenchmarkServerTickManyPlayers` `333.4 → 287.6 µs`（−13.7%）。
+      - 世界生成层（`internal/world/vanilla/features_part5.go`、`carver.go`、`feature_region.go`）：`placeOre` 栈上 `centers` + 池化 `uint64` 位图、`carveChunk` 掩码池化、`ensureRefined*` `prior` 哈希表预分配，`BenchmarkGenerateBaseChunk` `331 → 227 KB/op`（−31.4%），`BenchmarkGenerateChunkSequential` `26.56 → 19.06 MB/op`（−28.2%，20,482 → 17,022 allocs/op）。
 
 ###### E2. AI/实体 tick 性能
 
@@ -853,7 +857,7 @@
 
 - [ ] 扩展 soak 矩阵并记录 RSS/goroutine/fd/实体峰值。
 
-- [ ] 持续更新 PGO 配置与收益记录。
+- [x] 持续更新 PGO 配置与收益记录（2026-12-27）：已基于优化后的 `world`/`protocol`/`server`/`world/vanilla` 热点重新生成 `cmd/gmcs/default.pgo`（54 KiB）并验证 PGO 构建通过。
 
 ###### E4. 工程质量与文档
 

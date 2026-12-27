@@ -580,8 +580,18 @@ func grassInSimulation(players []*session, key containerKey, limitSq float64) bo
 // 重新分配）。调用方需持有 farmMu 读锁。
 func (s *Server) selectFarmTicks(dst *[]containerKey, source map[containerKey]struct{}) []containerKey {
 	out := (*dst)[:0]
+	if len(source) == 0 {
+		*dst = out
+		return out
+	}
+	state := s.nextRandom()
 	for key := range source {
-		if s.nextRandom()%cropRandomTickDenominator < cropRandomTickNumerator {
+		state += 0x9e3779b97f4a7c15
+		z := state
+		z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9
+		z = (z ^ (z >> 27)) * 0x94d049bb133111eb
+		z ^= z >> 31
+		if z%cropRandomTickDenominator < cropRandomTickNumerator {
 			out = append(out, key)
 		}
 	}

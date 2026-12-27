@@ -260,26 +260,34 @@ func (r *Router) ensureRefinedFeatureResult(chunkX, chunkZ int, biomes *BiomeSou
 			return
 		}
 		earlier := [4][2]int{{-1, -1}, {-1, 0}, {-1, 1}, {0, -1}}
-		var prior map[biomeKey]uint16
-		for _, d := range earlier {
+		var results [4]*featureResult
+		totalWrites := 0
+		for i, d := range earlier {
 			res := r.ensureFeatureResult(chunkX+d[0], chunkZ+d[1], nil, biomes)
-			if res == nil || len(res.writes) == 0 {
-				continue
+			results[i] = res
+			if res != nil {
+				totalWrites += len(res.writes)
 			}
-			for _, write := range res.writes {
-				wx, wy, wz := int(write.x), int(write.y), int(write.z)
-				dx := (wx >> 4) - chunkX
-				dz := (wz >> 4) - chunkZ
-				if dx < -1 || dx > 1 || dz < -1 || dz > 1 {
+		}
+		var prior map[biomeKey]uint16
+		if totalWrites > 0 {
+			prior = make(map[biomeKey]uint16, totalWrites)
+			for _, res := range results {
+				if res == nil || len(res.writes) == 0 {
 					continue
 				}
-				if wy < r.setting.MinY || wy >= r.setting.MinY+r.setting.Height {
-					continue
+				for _, write := range res.writes {
+					wx, wy, wz := int(write.x), int(write.y), int(write.z)
+					dx := (wx >> 4) - chunkX
+					dz := (wz >> 4) - chunkZ
+					if dx < -1 || dx > 1 || dz < -1 || dz > 1 {
+						continue
+					}
+					if wy < r.setting.MinY || wy >= r.setting.MinY+r.setting.Height {
+						continue
+					}
+					prior[makeBiomeKey(wx, wy, wz)] = write.blockID
 				}
-				if prior == nil {
-					prior = make(map[biomeKey]uint16, 1024)
-				}
-				prior[makeBiomeKey(wx, wy, wz)] = write.blockID
 			}
 		}
 		baseSnap := r.baseChunkCache.getOrGenerateCompact(key, func() *GeneratedChunk {
@@ -344,7 +352,7 @@ func (r *Router) ensureRefined2FeatureResult(chunkX, chunkZ int, biomes *BiomeSo
 					continue
 				}
 				if prior == nil {
-					prior = make(map[biomeKey]uint16, 1024)
+					prior = make(map[biomeKey]uint16, 8192)
 				}
 				prior[makeBiomeKey(wx, wy, wz)] = write.blockID
 			}
@@ -688,7 +696,7 @@ func (r *Router) ensureRefined3FeatureResult(chunkX, chunkZ int, biomes *BiomeSo
 					continue
 				}
 				if prior == nil {
-					prior = make(map[biomeKey]uint16, 1024)
+					prior = make(map[biomeKey]uint16, 8192)
 				}
 				prior[makeBiomeKey(wx, wy, wz)] = write.blockID
 			}
@@ -755,7 +763,7 @@ func (r *Router) ensureRefined4FeatureResult(chunkX, chunkZ int, biomes *BiomeSo
 					continue
 				}
 				if prior == nil {
-					prior = make(map[biomeKey]uint16, 1024)
+					prior = make(map[biomeKey]uint16, 8192)
 				}
 				prior[makeBiomeKey(wx, wy, wz)] = write.blockID
 			}
@@ -817,7 +825,7 @@ func (r *Router) computeRefined2OnChunk(baseChunk *GeneratedChunk, biomes *Biome
 				continue
 			}
 			if prior == nil {
-				prior = make(map[biomeKey]uint16, 1024)
+				prior = make(map[biomeKey]uint16, 8192)
 			}
 			prior[makeBiomeKey(wx, wy, wz)] = write.blockID
 		}

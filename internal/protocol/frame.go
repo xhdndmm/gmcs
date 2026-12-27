@@ -72,42 +72,97 @@ func ReadPacket(reader io.Reader) ([]byte, error) {
 	return readFrame(reader)
 }
 
+type pooledDecompressor struct {
+	br     bytes.Reader
+	reader io.ReadCloser
+	extra  [1]byte
+}
+
+const maxPooledReadFrame = 64 * 1024
+
+var readFrameScratchPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 0, 4096)
+		return &b
+	},
+}
+
 func ReadPacketWithCompression(reader io.Reader, threshold int32) ([]byte, error) {
 	if threshold < 0 {
 		return nil, fmt.Errorf("compression threshold must not be negative")
 	}
-	frame, err := readFrame(reader)
+	buffered, ok := reader.(io.ByteReader)
+	if !ok {
+		buffered = newByteReader(reader)
+	}
+	length, err := ReadVarInt(buffered)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read packet length: %w", err)
+	}
+	if length < 0 || length > MaxPacketSize {
+		return nil, fmt.Errorf("packet length %d is outside the allowed range", length)
+	}
+	var (
+		frame   []byte
+		scratch *[]byte
+	)
+	if length <= maxPooledReadFrame {
+		scratch = readFrameScratchPool.Get().(*[]byte)
+		if cap(*scratch) < int(length) {
+			*scratch = make([]byte, int(length))
+		} else {
+			*scratch = (*scratch)[:int(length)]
+		}
+		frame = *scratch
+	} else {
+		frame = make([]byte, int(length))
+	}
+	returnScratch := func() {
+		if scratch != nil {
+			readFrameScratchPool.Put(scratch)
+			scratch = nil
+		}
+	}
+	if _, err := io.ReadFull(reader, frame); err != nil {
+		returnScratch()
+		return nil, fmt.Errorf("read packet body: %w", err)
 	}
 	dataLength, offset, err := DecodeVarInt(frame)
 	if err != nil {
+		returnScratch()
 		return nil, fmt.Errorf("read uncompressed packet length: %w", err)
 	}
 	if dataLength == 0 {
-		packet := frame[offset:]
-		if int64(len(packet)) >= int64(threshold) {
-			return nil, fmt.Errorf("uncompressed packet length %d meets compression threshold %d", len(packet), threshold)
+		body := frame[offset:]
+		if int64(len(body)) >= int64(threshold) {
+			returnScratch()
+			return nil, fmt.Errorf("uncompressed packet length %d meets compression threshold %d", len(body), threshold)
 		}
-		return packet, nil
+		if scratch != nil {
+			// 拷贝出独立切片后归还读帧缓冲区，避免调用方持有池内内存。
+			packet := make([]byte, len(body))
+			copy(packet, body)
+			returnScratch()
+			return packet, nil
+		}
+		return body, nil
 	}
 	if dataLength < 0 || dataLength > MaxPacketSize || dataLength < threshold {
+		returnScratch()
 		return nil, fmt.Errorf("invalid uncompressed packet length %d for threshold %d", dataLength, threshold)
 	}
-	// 解压长度已在包头声明：按声明长度精确分配并读取，避免 io.ReadAll
-	// 的扩容复制；解压器本身从池中复用（flate 状态约 40 KiB/次，
-	// 高频移动包下每包新建会制造大量 GC 压力）。
-	decompressor, err := acquirePacketDecompressor(bytes.NewReader(frame[offset:]))
+	// 解压长度已在包头声明：按声明长度精确分配并读取，复用解压器与 bytes.Reader。
+	pd, err := acquirePacketDecompressor(frame[offset:])
 	if err != nil {
+		returnScratch()
 		return nil, fmt.Errorf("create packet decompressor: %w", err)
 	}
 	packet := make([]byte, int(dataLength))
-	_, readErr := io.ReadFull(decompressor, packet)
+	_, readErr := io.ReadFull(pd.reader, packet)
 	if readErr == nil {
 		// 声明长度之后不允许还有解压数据；多读一个字节探测 EOF。
-		var extra [1]byte
 		for probe := 0; probe < 4; probe++ {
-			n, probeErr := decompressor.Read(extra[:])
+			n, probeErr := pd.reader.Read(pd.extra[:])
 			if n > 0 {
 				readErr = fmt.Errorf("decompressed packet is longer than declared length %d", dataLength)
 				break
@@ -121,8 +176,10 @@ func ReadPacketWithCompression(reader io.Reader, threshold int32) ([]byte, error
 			}
 		}
 	}
-	closeErr := decompressor.Close()
-	packetDecompressPool.Put(decompressor)
+	closeErr := pd.reader.Close()
+	pd.br.Reset(nil)
+	packetDecompressPool.Put(pd)
+	returnScratch()
 	if readErr != nil {
 		return nil, fmt.Errorf("decompress packet: %w", readErr)
 	}
@@ -132,22 +189,31 @@ func ReadPacketWithCompression(reader io.Reader, threshold int32) ([]byte, error
 	return packet, nil
 }
 
-// packetDecompressPool 复用 zlib 解压器。未预先构造：zlib.NewReader 在
-// 创建时需要读取合法头部，空 reader 无法作为池的初始值；首次使用后回池。
+// packetDecompressPool 复用 zlib 解压器与 bytes.Reader。
 var packetDecompressPool sync.Pool
 
-// acquirePacketDecompressor 从池中取得解压器并重置到给定 reader。
-func acquirePacketDecompressor(reader io.Reader) (io.ReadCloser, error) {
+// acquirePacketDecompressor 从池中取得解压器并重置到给定压缩切片。
+func acquirePacketDecompressor(data []byte) (*pooledDecompressor, error) {
 	if pooled := packetDecompressPool.Get(); pooled != nil {
-		decompressor := pooled.(io.ReadCloser)
-		if resetter, ok := decompressor.(zlib.Resetter); ok {
-			if err := resetter.Reset(reader, nil); err != nil {
+		pd := pooled.(*pooledDecompressor)
+		pd.br.Reset(data)
+		if resetter, ok := pd.reader.(zlib.Resetter); ok {
+			if err := resetter.Reset(&pd.br, nil); err != nil {
+				pd.br.Reset(nil)
+				packetDecompressPool.Put(pd)
 				return nil, err
 			}
-			return decompressor, nil
+			return pd, nil
 		}
 	}
-	return zlib.NewReader(reader)
+	pd := &pooledDecompressor{}
+	pd.br.Reset(data)
+	r, err := zlib.NewReader(&pd.br)
+	if err != nil {
+		return nil, err
+	}
+	pd.reader = r
+	return pd, nil
 }
 
 func readFrame(reader io.Reader) ([]byte, error) {
@@ -181,7 +247,10 @@ func WritePacket(writer io.Writer, packet []byte) error {
 // 这类大包复用两者可以显著降低分配与 GC 压力。
 var (
 	compressBufferPool = sync.Pool{New: func() any { return new(bytes.Buffer) }}
-	compressWriterPool = sync.Pool{New: func() any { return zlib.NewWriter(io.Discard) }}
+	compressWriterPool = sync.Pool{New: func() any {
+		w, _ := zlib.NewWriterLevel(io.Discard, zlib.BestSpeed)
+		return w
+	}}
 )
 
 func WritePacketWithCompression(writer io.Writer, packet []byte, threshold int32) error {

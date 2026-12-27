@@ -54,7 +54,7 @@ const rareScanCacheLimit = 16384
 // 改变，因此扫描结果在 revision 不变时可以安全复用。
 type rareScanCache struct {
 	mu      sync.Mutex
-	entries map[rareScanKey]rareScanEntry
+	entries map[rareScanKey]*rareScanEntry
 }
 
 // scan 返回 (dim, pos) 区块中匹配 match 的方块坐标；同一区块 revision
@@ -75,9 +75,6 @@ func (s *Server) scanRareChunk(kind rareScanKind, dim world.Dimension, pos world
 
 	cache := &s.rareScans
 	cache.mu.Lock()
-	if cache.entries == nil {
-		cache.entries = make(map[rareScanKey]rareScanEntry)
-	}
 	if entry, ok := cache.entries[key]; ok && entry.chunk == chunk && entry.rev == revision {
 		matches := entry.matches
 		cache.mu.Unlock()
@@ -88,37 +85,59 @@ func (s *Server) scanRareChunk(kind rareScanKind, dim world.Dimension, pos world
 	matches := w.ChunkBlockStatePositions(pos.X, pos.Z, match)
 
 	cache.mu.Lock()
-	if len(cache.entries) >= rareScanCacheLimit {
-		// 整体清空：缓存只是加速手段，重建不会改变行为。
-		cache.entries = make(map[rareScanKey]rareScanEntry)
+	if cache.entries == nil || len(cache.entries) >= rareScanCacheLimit {
+		cache.entries = make(map[rareScanKey]*rareScanEntry)
 	}
-	cache.entries[key] = rareScanEntry{chunk: chunk, rev: revision, matches: matches}
+	cache.entries[key] = &rareScanEntry{chunk: chunk, rev: revision, matches: matches}
 	cache.mu.Unlock()
 	return matches
 }
 
 // scanRareChunkOnce 与 scanRareChunk 相同，但同一 tick 内对同一
 // (kind, dim, pos) 只返回一次结果：已经被本 tick 处理过的区块返回 nil。
-//
-// 用于铁傀儡搭建扫描：相邻玩家的 3×3 区块范围高度重叠，旧实现每 tick 都
-// 重建一张 map 去重（300 人时约 2700 次 mapassign），现在去重信息直接存在
-// 缓存条目里，不再分配。
 func (s *Server) scanRareChunkOnce(kind rareScanKind, dim world.Dimension, pos world.ChunkPos, match func(uint16) bool) [][3]int {
 	tick := s.gameTicks.Load()
 	key := rareScanKey{kind: kind, dim: dim, pos: pos}
 	cache := &s.rareScans
 	cache.mu.Lock()
-	if entry, ok := cache.entries[key]; ok && entry.visitTick == tick {
+	entry := cache.entries[key]
+	if entry != nil && entry.visitTick == tick {
 		cache.mu.Unlock()
 		return nil
 	}
 	cache.mu.Unlock()
-	matches := s.scanRareChunk(kind, dim, pos, match)
-	cache.mu.Lock()
-	if entry, ok := cache.entries[key]; ok {
-		entry.visitTick = tick
-		cache.entries[key] = entry
+
+	w := s.worldFor(dim)
+	if w == nil {
+		return nil
 	}
+	chunk, loaded := w.ChunkAt(pos)
+	if !loaded {
+		return nil
+	}
+	revision := chunk.Revision()
+
+	cache.mu.Lock()
+	entry = cache.entries[key]
+	if entry != nil && entry.chunk == chunk && entry.rev == revision {
+		if entry.visitTick == tick {
+			cache.mu.Unlock()
+			return nil
+		}
+		entry.visitTick = tick
+		matches := entry.matches
+		cache.mu.Unlock()
+		return matches
+	}
+	cache.mu.Unlock()
+
+	matches := w.ChunkBlockStatePositions(pos.X, pos.Z, match)
+
+	cache.mu.Lock()
+	if cache.entries == nil || len(cache.entries) >= rareScanCacheLimit {
+		cache.entries = make(map[rareScanKey]*rareScanEntry)
+	}
+	cache.entries[key] = &rareScanEntry{chunk: chunk, rev: revision, matches: matches, visitTick: tick}
 	cache.mu.Unlock()
 	return matches
 }
