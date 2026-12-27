@@ -1,3 +1,7 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
 // Code generated from Minecraft 1.21.11 block instrument data; DO NOT EDIT.
 
 package server

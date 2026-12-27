@@ -1,5 +1,9 @@
 //go:build race
 
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
 package server
 
 // raceInstrumentation 为 true 时测试应放宽纯耗时断言：-race 会显著放慢
