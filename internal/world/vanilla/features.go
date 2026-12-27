@@ -31,11 +31,13 @@ type featureRegistry struct {
 
 	// 运行时 JSON 缓存：simple_random_selector / random_boolean_selector
 	// 的内嵌 feature 以及内嵌 configured_feature 在每次放置时都会重复解析。
-	// 这些定义在数据加载后不再变化，按原始 JSON 字节缓存解析结果。
-	refCache             sync.Map // string -> *featureRef
-	inlineConfigured     sync.Map // string -> placedFeature
-	simpleSelectorCache  sync.Map // string -> []*featureRef
-	booleanSelectorCache sync.Map // string -> [2]*featureRef
+	// 使用 RWMutex + map[string] 使 Go 编译器对 m[string(raw)] 启用零分配查表，
+	// 消除原先 sync.Map 每次 Load(string(raw)) 复制整段 JSON 字节的开销。
+	jsonCacheMu          sync.RWMutex
+	refCache             map[string]*featureRef
+	inlineConfigured     map[string]placedFeature
+	simpleSelectorCache  map[string][]*featureRef
+	booleanSelectorCache map[string][2]*featureRef
 
 	// biomeSetCache 跨 Router 会话共享“区块内全部 section 的群系集合”。
 	// 每个新区块第一次作为邻域时需要采样约 1500 个 quart 点；多个预生成

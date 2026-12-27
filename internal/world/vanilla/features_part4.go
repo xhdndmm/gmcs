@@ -578,15 +578,22 @@ func (r *Router) parseConfiguredFeature(placed placedFeature, config json.RawMes
 
 // cachedFeatureRef 解析并缓存内嵌 feature 引用。
 func (r *Router) cachedFeatureRef(raw json.RawMessage) (*featureRef, error) {
-	key := string(raw)
-	if cached, ok := r.features.refCache.Load(key); ok {
-		return cached.(*featureRef), nil
+	r.features.jsonCacheMu.RLock()
+	cached, ok := r.features.refCache[string(raw)]
+	r.features.jsonCacheMu.RUnlock()
+	if ok {
+		return cached, nil
 	}
 	ref, err := parseFeatureRef(raw)
 	if err != nil {
 		return nil, err
 	}
-	r.features.refCache.Store(key, ref)
+	r.features.jsonCacheMu.Lock()
+	if r.features.refCache == nil {
+		r.features.refCache = make(map[string]*featureRef)
+	}
+	r.features.refCache[string(raw)] = ref
+	r.features.jsonCacheMu.Unlock()
 	return ref, nil
 }
 
@@ -621,9 +628,11 @@ func (r *Router) applyFeatureRef(chunk *GeneratedChunk, world *featureWorld, ran
 		}
 	}
 	if len(raw) != 0 {
-		key := string(raw)
-		if cached, ok := r.features.inlineConfigured.Load(key); ok {
-			placed = cached.(placedFeature)
+		r.features.jsonCacheMu.RLock()
+		cached, ok := r.features.inlineConfigured[string(raw)]
+		r.features.jsonCacheMu.RUnlock()
+		if ok {
+			placed = cached
 			placed.placements = ref.placements
 		} else {
 			var configured struct {
@@ -641,7 +650,12 @@ func (r *Router) applyFeatureRef(chunk *GeneratedChunk, world *featureWorld, ran
 			placed = parsed
 			cached := placed
 			cached.placements = nil
-			r.features.inlineConfigured.Store(key, cached)
+			r.features.jsonCacheMu.Lock()
+			if r.features.inlineConfigured == nil {
+				r.features.inlineConfigured = make(map[string]placedFeature)
+			}
+			r.features.inlineConfigured[string(raw)] = cached
+			r.features.jsonCacheMu.Unlock()
 		}
 	}
 

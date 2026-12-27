@@ -170,7 +170,7 @@ func TestTreeWritesVisibleWithinFeatureWorld(t *testing.T) {
 	oak := SurfaceBlock{Name: "minecraft:oak_leaves", Properties: map[string]string{"persistent": "false"}}
 	birch := SurfaceBlock{Name: "minecraft:birch_leaves", Properties: map[string]string{"persistent": "false"}}
 	log := SurfaceBlock{Name: "minecraft:oak_log"}
-	world.prior = map[biomeKey]uint16{makeBiomeKey(15, 64, 8): internBlock(oak)}
+	world.setPrior(map[biomeKey]uint16{makeBiomeKey(15, 64, 8): internBlock(oak)})
 	var writes []compactFeatureWrite
 	source.captureCompact = &writes
 

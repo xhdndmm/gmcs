@@ -185,6 +185,14 @@ func makeBiomeKey(x, y, z int) biomeKey {
 		uint64(uint32(y)&0xFFF))
 }
 
+func unpackBiomeKey(k biomeKey) (x, y, z int) {
+	u := uint64(k)
+	x = int(int64(u) >> 38)
+	z = int(int64(u<<26) >> 38)
+	y = int(int64(u<<52) >> 52)
+	return x, y, z
+}
+
 // BiomeSource 是 overworld 的多噪声群系源（原版 MultiNoiseBiomeSource）。
 //
 // 采样语义按 1.21.11 字节码：六个气候密度函数**直接在 quart 坐标上求值**，

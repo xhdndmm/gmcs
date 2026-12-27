@@ -105,7 +105,7 @@ func (r *Router) applyFeaturesWithPrior(chunk *GeneratedChunk, biomes *BiomeSour
 	random := newFeatureWorldgenRandom()
 	decorationSeed := random.setDecorationSeed(r.seed, chunk.MinX, chunk.MinZ)
 	world := r.newFeatureWorld(chunk)
-	world.prior = prior
+	world.setPrior(prior)
 	defer func() {
 		if world != nil {
 			releaseOverlayMap(world.overlay)
@@ -272,6 +272,10 @@ type featureWorld struct {
 	// prior 是中心区块地物执行前，按顺序生成的更早邻区地物写入覆盖层；
 	// 只参与读取，中心区块自己的写入通过 overlay 覆盖它。
 	prior map[biomeKey]uint16
+	// overlayMask / priorMask 按 3×3 区块 × Y-section（每 bit 对应 16 格高）
+	// 标记存在写入的段，避免 BlockAt 在无覆盖段上做无谓的 map 查找。
+	overlayMask [3][3]uint32
+	priorMask   [3][3]uint32
 	// chunks 是中心区块 3×3 邻域的固定槽位（dx/dz 各 -1..1）。
 	// 地物高度/海洋底面查询非常频繁，用数组避免每次 hash map 查找。
 	// 邻域快照使用紧凑 baseChunk；中心区块仍使用可修改的 GeneratedChunk。
@@ -339,54 +343,84 @@ func (w *featureWorld) InRange(x, y, z int) bool {
 	return w.coversChunk(x, z)
 }
 
+func (w *featureWorld) setPrior(prior map[biomeKey]uint16) {
+	w.prior = prior
+	w.priorMask = [3][3]uint32{}
+	if len(prior) == 0 {
+		return
+	}
+	minY := w.source.MinY
+	maxY := minY + w.source.Height
+	for key := range prior {
+		x, y, z := unpackBiomeKey(key)
+		if y < minY || y >= maxY {
+			continue
+		}
+		if sx, sz, ok := w.chunkSlot(x, z); ok {
+			w.priorMask[sx][sz] |= uint32(1) << uint((y-minY)>>4)
+		}
+	}
+}
+
 func (w *featureWorld) BlockAt(x, y, z int) SurfaceBlock {
-	if !w.InRange(x, y, z) {
+	minY := w.source.MinY
+	if y < minY || y >= minY+w.source.Height {
 		return SurfaceBlock{Name: "minecraft:air"}
 	}
-	key := makeBiomeKey(x, y, z)
-	if w.source.InRange(x, y, z) {
-		// 源区块内的地物写入直接落到 source；若该格被 prior（更早邻区）
-		// 覆盖，则用 overlay 阴影表示当前地物后来的写入。
-		if w.prior != nil {
+	sx, sz, ok := w.chunkSlot(x, z)
+	if !ok {
+		return SurfaceBlock{Name: "minecraft:air"}
+	}
+	yBit := uint32(1) << uint((y-minY)>>4)
+	oMask := w.overlayMask[sx][sz] & yBit
+	pMask := w.priorMask[sx][sz] & yBit
+	if (oMask | pMask) != 0 {
+		key := makeBiomeKey(x, y, z)
+		if oMask != 0 {
 			if id, ok := w.overlay[key]; ok {
 				return SurfaceBlockByID(id)
 			}
+		}
+		if pMask != 0 {
 			if id, ok := w.prior[key]; ok {
 				return SurfaceBlockByID(id)
 			}
 		}
+	}
+	if sx == 1 && sz == 1 {
 		return w.source.BlockAt(x, y, z)
 	}
-	if len(w.overlay) > 0 {
-		if id, ok := w.overlay[key]; ok {
-			return SurfaceBlockByID(id)
-		}
-	}
-	if w.prior != nil {
-		if id, ok := w.prior[key]; ok {
-			return SurfaceBlockByID(id)
-		}
-	}
-	chunk := w.chunkAt(x, z)
+	chunk := w.chunks[sx][sz]
 	if chunk == nil {
-		return SurfaceBlock{Name: "minecraft:air"}
+		chunk = w.chunkAt(x, z)
+		if chunk == nil {
+			return SurfaceBlock{Name: "minecraft:air"}
+		}
 	}
 	return chunk.BlockAt(x, y, z)
 }
 
 func (w *featureWorld) SetBlock(x, y, z int, block SurfaceBlock) {
-	if !w.InRange(x, y, z) {
+	minY := w.source.MinY
+	if y < minY || y >= minY+w.source.Height {
 		return
 	}
-	key := makeBiomeKey(x, y, z)
+	sx, sz, ok := w.chunkSlot(x, z)
+	if !ok {
+		return
+	}
+	yBit := uint32(1) << uint((y-minY)>>4)
 	// 越界位置由 source.SetBlock 写入 capture，不修改邻区块基础地形；
 	// overlay 让同一地物后续读取看到刚才的写入。中心区块内若 prior 有
 	// 更早邻区的覆盖，也要写入 overlay 才能遮住 prior。
-	if !w.source.InRange(x, y, z) {
-		w.overlay[key] = internBlock(block)
-	} else if w.prior != nil {
+	if sx != 1 || sz != 1 {
+		w.overlay[makeBiomeKey(x, y, z)] = internBlock(block)
+		w.overlayMask[sx][sz] |= yBit
+	} else if (w.priorMask[1][1] & yBit) != 0 {
+		key := makeBiomeKey(x, y, z)
 		if _, ok := w.prior[key]; ok {
 			w.overlay[key] = internBlock(block)
+			w.overlayMask[1][1] |= yBit
 		}
 	}
 	w.source.SetBlock(x, y, z, block)

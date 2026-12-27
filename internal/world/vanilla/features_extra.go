@@ -154,8 +154,9 @@ func featureReplaceable(block SurfaceBlock) bool {
 }
 
 func (r *Router) placeSimpleRandomSelector(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, raw json.RawMessage, x, y, z int) {
-	key := string(raw)
-	refs, ok := r.features.simpleSelectorCache.Load(key)
+	r.features.jsonCacheMu.RLock()
+	choices, ok := r.features.simpleSelectorCache[string(raw)]
+	r.features.jsonCacheMu.RUnlock()
 	if !ok {
 		var encoded struct {
 			Features []json.RawMessage `json:"features"`
@@ -171,10 +172,14 @@ func (r *Router) placeSimpleRandomSelector(chunk *GeneratedChunk, world *feature
 			}
 			parsed = append(parsed, ref)
 		}
-		r.features.simpleSelectorCache.Store(key, parsed)
-		refs = parsed
+		r.features.jsonCacheMu.Lock()
+		if r.features.simpleSelectorCache == nil {
+			r.features.simpleSelectorCache = make(map[string][]*featureRef)
+		}
+		r.features.simpleSelectorCache[string(raw)] = parsed
+		r.features.jsonCacheMu.Unlock()
+		choices = parsed
 	}
-	choices := refs.([]*featureRef)
 	if len(choices) == 0 {
 		return
 	}
@@ -183,8 +188,9 @@ func (r *Router) placeSimpleRandomSelector(chunk *GeneratedChunk, world *feature
 }
 
 func (r *Router) placeRandomBooleanSelector(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, raw json.RawMessage, x, y, z int) {
-	key := string(raw)
-	refs, ok := r.features.booleanSelectorCache.Load(key)
+	r.features.jsonCacheMu.RLock()
+	pair, ok := r.features.booleanSelectorCache[string(raw)]
+	r.features.jsonCacheMu.RUnlock()
 	if !ok {
 		var encoded struct {
 			True  json.RawMessage `json:"feature_true"`
@@ -201,11 +207,14 @@ func (r *Router) placeRandomBooleanSelector(chunk *GeneratedChunk, world *featur
 		if err != nil {
 			return
 		}
-		pair := [2]*featureRef{falseRef, trueRef}
-		r.features.booleanSelectorCache.Store(key, pair)
-		refs = pair
+		pair = [2]*featureRef{falseRef, trueRef}
+		r.features.jsonCacheMu.Lock()
+		if r.features.booleanSelectorCache == nil {
+			r.features.booleanSelectorCache = make(map[string][2]*featureRef)
+		}
+		r.features.booleanSelectorCache[string(raw)] = pair
+		r.features.jsonCacheMu.Unlock()
 	}
-	pair := refs.([2]*featureRef)
 	ref := pair[0]
 	if random.nextIntBounded(2) == 0 {
 		ref = pair[1]
