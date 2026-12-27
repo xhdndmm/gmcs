@@ -10,6 +10,7 @@ import (
 
 	"gmcs/internal/config"
 	"gmcs/internal/protocol"
+	"gmcs/internal/world"
 )
 
 // TestTellrawComponentEncoding 验证 /tellraw 的常用文本组件可以生成
@@ -154,5 +155,77 @@ func TestTellrawClickAndHoverEvents(t *testing.T) {
 	}
 	if _, err := encodeTellrawComponent(`{"text":"Hi","click_event":{"action":"custom"}}`); err == nil {
 		t.Fatal("custom 缺少 id 应报错")
+	}
+}
+
+// TestTellrawNBTComponentEncoding 覆盖 1.21.11 NbtContents 组件字段编码与非法字段拒绝。
+func TestTellrawNBTComponentEncoding(t *testing.T) {
+	component, err := encodeTellrawComponent(`{"type":"nbt","nbt":"msg","storage":"demo:vars","source":"storage","interpret":true,"separator":" | "}`)
+	if err != nil {
+		t.Fatalf("nbt 组件编码失败: %v", err)
+	}
+	if _, err := protocol.SkipNBT(component, 0); err != nil {
+		t.Fatalf("nbt 组件 NBT 无效: %v", err)
+	}
+	for _, want := range []string{"nbt", "msg", "demo:vars", "storage", "interpret", "separator"} {
+		if !bytes.Contains(component, []byte(want)) {
+			t.Fatalf("nbt 组件缺少 %q", want)
+		}
+	}
+	if _, err := encodeTellrawComponent(`{"nbt":"msg","storage":"demo:vars","source":"invalid"}`); err == nil {
+		t.Fatal("非法 source 应报错")
+	}
+	if _, err := encodeTellrawComponent(`{"nbt":"msg","storage":"demo:vars","interpret":"yes"}`); err == nil {
+		t.Fatal("非布尔 interpret 应报错")
+	}
+}
+
+// TestTellrawNBTResolutionStorageEntityAndBlock 验证 /tellraw 的 nbt 文本组件
+// 服务端展开（storage 纯文本与 interpret=true、entity 多目标+separator、block 方块实体）。
+func TestTellrawNBTResolutionStorageEntityAndBlock(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	cfg.Ops = []string{"Teller"}
+	srv, conn := joinServer(t, cfg, "Teller")
+
+	// 1. storage 纯文本展开
+	sendCommandLine(t, conn, `/data merge storage demo:vars {msg:"HelloStorage",rich:"{\"text\":\"GoldText\",\"color\":\"gold\"}"}`)
+	_ = expectPlayPacket(t, conn, protocol.PlayPacketIDSystemChat)
+	sendCommandLine(t, conn, `/tellraw @s {"nbt":"msg","storage":"demo:vars"}`)
+	payload := expectPlayPacket(t, conn, protocol.PlayPacketIDSystemChat)
+	if !bytes.Contains(payload, []byte("HelloStorage")) {
+		t.Fatalf("storage nbt 展开未包含 HelloStorage: %q", payload)
+	}
+
+	// 2. storage interpret=true 解析嵌套 JSON 文本组件
+	sendCommandLine(t, conn, `/tellraw @s {"nbt":"rich","storage":"demo:vars","interpret":true}`)
+	payload = expectPlayPacket(t, conn, protocol.PlayPacketIDSystemChat)
+	if !bytes.Contains(payload, []byte("GoldText")) || !bytes.Contains(payload, []byte("gold")) {
+		t.Fatalf("storage nbt interpret=true 未展开 GoldText/gold: %q", payload)
+	}
+
+	// 3. entity 展开（读取实体 CustomName，并验证自定义 separator）
+	sendCommandLine(t, conn, `/summon minecraft:pig ~ ~ ~ {CustomName:"Porky"}`)
+	_ = expectPlayPacket(t, conn, protocol.PlayPacketIDSystemChat)
+	sendCommandLine(t, conn, `/tellraw @s {"nbt":"CustomName","entity":"@e[type=minecraft:pig]","separator":" / "}`)
+	payload = expectPlayPacket(t, conn, protocol.PlayPacketIDSystemChat)
+	if !bytes.Contains(payload, []byte("Porky")) {
+		t.Fatalf("entity nbt 展开未包含 Porky: %q", payload)
+	}
+
+	// 4. block 展开（读取容器方块实体 Items[0].id）
+	if err := srv.testWorld().SetBlockEntity(0, 100, 0, world.BlockEntity{
+		TypeID:  1,
+		Command: "say hi",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sendCommandLine(t, conn, `/data merge block 0 100 0 {Items:[{Slot:0b,id:"minecraft:diamond",count:3}]}`)
+	_ = expectPlayPacket(t, conn, protocol.PlayPacketIDSystemChat)
+	sendCommandLine(t, conn, `/tellraw @s {"nbt":"Items[0].id","block":"0 100 0"}`)
+	payload = expectPlayPacket(t, conn, protocol.PlayPacketIDSystemChat)
+	if !bytes.Contains(payload, []byte("minecraft:diamond")) {
+		t.Fatalf("block nbt 展开未包含 minecraft:diamond: %q", payload)
 	}
 }

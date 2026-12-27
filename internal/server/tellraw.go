@@ -16,13 +16,15 @@ import (
 	"strings"
 
 	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
 )
 
-// /tellraw 的文本组件编码。支持常用 text/translate/color/格式布尔/font/
-// extra/with；click_event 覆盖 open_url/open_file/run_command/suggest_command/
-// change_page/copy_to_clipboard/show_dialog/custom，hover_event 覆盖 show_text/
-// show_item/show_entity。show_entity 使用官方 1.21.11 EntityTooltipInfo 字段：
-// id(实体类型字符串)、uuid(UUID 字符串→int array)、可选 name。
+// /tellraw 的文本组件编码与服务端展开。支持 text/translate/keybind/score/
+// selector/nbt（storage/entity/block，含 interpret/separator/source）/color/
+// 格式布尔/font/shadow_color/extra/with；click_event 覆盖 open_url/open_file/
+// run_command/suggest_command/change_page/copy_to_clipboard/show_dialog/custom，
+// hover_event 覆盖 show_text/show_item/show_entity。show_entity 使用官方 1.21.11
+// EntityTooltipInfo 字段：id(实体类型字符串)、uuid(UUID 字符串→int array)、可选 name。
 
 const (
 	nbtTagByte     = 0x01
@@ -113,7 +115,7 @@ func (s *Server) scoreboardScoreExists(target, objective string) (int32, bool) {
 	return 0, false
 }
 
-// resolveTellrawValue 递归解析服务端动态文本组件（score、selector），
+// resolveTellrawValue 递归解析服务端动态文本组件（score、selector、nbt），
 // 返回可直接交给 appendTellrawValue 编码的文本组件树，不修改原输入。
 func (s *Server) resolveTellrawValue(value any, sender *session, source commandSource, recipient *session) (any, error) {
 	switch typed := value.(type) {
@@ -221,10 +223,199 @@ func (s *Server) resolveTellrawValue(value any, sender *session, source commandS
 			copyMap["extra"] = parts
 			return copyMap, nil
 		}
+		if rawNBT, hasNBT := copyMap["nbt"]; hasNBT {
+			return s.resolveTellrawNBTComponent(copyMap, rawNBT, sender, source, recipient)
+		}
 		return copyMap, nil
 	default:
 		return value, nil
 	}
+}
+
+// resolveTellrawNBTComponent 解析 1.21.11 NbtContents 文本组件
+// （storage / entity / block + interpret + separator + source）。
+func (s *Server) resolveTellrawNBTComponent(copyMap map[string]any, rawNBT any, sender *session, source commandSource, recipient *session) (any, error) {
+	nbtPath, ok := rawNBT.(string)
+	if !ok || strings.TrimSpace(nbtPath) == "" {
+		return nil, errors.New("nbt 必须是非空字符串")
+	}
+	interpret := false
+	if rawInterpret, exists := copyMap["interpret"]; exists {
+		b, ok := rawInterpret.(bool)
+		if !ok {
+			return nil, errors.New("interpret 必须是布尔值")
+		}
+		interpret = b
+	}
+	sourceKind := ""
+	if rawSource, exists := copyMap["source"]; exists {
+		srcStr, ok := rawSource.(string)
+		if !ok || (srcStr != "block" && srcStr != "entity" && srcStr != "storage") {
+			return nil, fmt.Errorf("nbt source 无效：%v", rawSource)
+		}
+		sourceKind = srcStr
+	}
+	var sep any = map[string]any{"text": ", "}
+	if rawSep, hasSep := copyMap["separator"]; hasSep {
+		resolvedSep, err := s.resolveTellrawValue(rawSep, sender, source, recipient)
+		if err != nil {
+			return nil, err
+		}
+		sep = resolvedSep
+	}
+	values, err := s.readTellrawNBTValues(copyMap, nbtPath, sourceKind, sender, source)
+	if err != nil {
+		return nil, err
+	}
+	delete(copyMap, "nbt")
+	delete(copyMap, "interpret")
+	delete(copyMap, "block")
+	delete(copyMap, "entity")
+	delete(copyMap, "storage")
+	delete(copyMap, "source")
+	delete(copyMap, "separator")
+	if copyMap["type"] == "nbt" {
+		delete(copyMap, "type")
+	}
+	var parts []any
+	for _, rawVal := range values {
+		if interpret {
+			var parsed any
+			if err := json.Unmarshal([]byte(rawVal), &parsed); err != nil {
+				continue
+			}
+			resolved, err := s.resolveTellrawValue(parsed, sender, source, recipient)
+			if err != nil {
+				continue
+			}
+			if len(parts) > 0 {
+				parts = append(parts, sep)
+			}
+			parts = append(parts, resolved)
+			continue
+		}
+		if len(parts) > 0 {
+			parts = append(parts, sep)
+		}
+		parts = append(parts, map[string]any{"text": rawVal})
+	}
+	if existingExtra, ok := copyMap["extra"].([]any); ok && len(existingExtra) > 0 {
+		parts = append(parts, existingExtra...)
+	}
+	copyMap["text"] = ""
+	if len(parts) > 0 {
+		copyMap["extra"] = parts
+	} else {
+		delete(copyMap, "extra")
+	}
+	return copyMap, nil
+}
+
+func (s *Server) readTellrawNBTValues(fields map[string]any, nbtPath, sourceKind string, sender *session, source commandSource) ([]string, error) {
+	storageRaw, hasStorage := fields["storage"]
+	entityRaw, hasEntity := fields["entity"]
+	blockRaw, hasBlock := fields["block"]
+	if sourceKind == "" {
+		switch {
+		case hasStorage:
+			sourceKind = "storage"
+		case hasEntity:
+			sourceKind = "entity"
+		case hasBlock:
+			sourceKind = "block"
+		default:
+			return nil, errors.New("nbt 组件缺少 storage/entity/block 来源")
+		}
+	}
+	switch sourceKind {
+	case "storage":
+		idRaw, ok := storageRaw.(string)
+		if !ok || strings.TrimSpace(idRaw) == "" {
+			return nil, errors.New("nbt.storage 必须是非空字符串")
+		}
+		id := normalizeDataStorageID(idRaw)
+		s.dataStorageMu.Lock()
+		root := s.dataStorage[id]
+		var val any
+		var exists bool
+		var err error
+		if root != nil {
+			val, exists, err = storageGetPath(root, nbtPath)
+			if exists && err == nil {
+				val = cloneStorageValue(val)
+			}
+		}
+		s.dataStorageMu.Unlock()
+		if err != nil || !exists {
+			return nil, nil
+		}
+		if str, ok := val.(string); ok {
+			return []string{str}, nil
+		}
+		return []string{formatStorageSNBT(val)}, nil
+	case "entity":
+		selRaw, ok := entityRaw.(string)
+		if !ok || strings.TrimSpace(selRaw) == "" {
+			return nil, errors.New("nbt.entity 必须是非空字符串")
+		}
+		entities, err := s.resolveCommandEntitiesFrom(sender, source, selRaw)
+		if err != nil || len(entities) == 0 {
+			return nil, nil
+		}
+		var out []string
+		for _, ent := range entities {
+			val, _, err := selectCommandData(commandEntityData(ent), nbtPath)
+			if err != nil {
+				continue
+			}
+			out = append(out, unquoteTellrawSNBTString(val))
+		}
+		return out, nil
+	case "block":
+		coordRaw, ok := blockRaw.(string)
+		if !ok || strings.TrimSpace(coordRaw) == "" {
+			return nil, errors.New("nbt.block 必须是非空字符串")
+		}
+		parts := strings.Fields(coordRaw)
+		if len(parts) != 3 {
+			return nil, fmt.Errorf("nbt.block 坐标无效：%s", coordRaw)
+		}
+		x, y, z, err := commandBlockPositionFrom(source, parts[0], parts[1], parts[2])
+		if err != nil {
+			return nil, nil
+		}
+		w := s.worldFor(source.dim)
+		if w == nil {
+			return nil, nil
+		}
+		entity, err := w.BlockEntityAt(x, y, z)
+		if err != nil {
+			return nil, nil
+		}
+		data := blockEntityData(entity)
+		if blockName, ok := s.blockNameOf(w.BlockAtNoLoad(x, y, z)); ok && registry.IsSignName(blockName) {
+			s.seedSignState(w, source.dim, [3]int{x, y, z})
+			state := signEditTableFor(s).get(signEditKey{dim: source.dim, pos: [3]int{x, y, z}})
+			data = signCommandData(entity, blockName, state)
+		}
+		val, _, err := selectCommandData(data, nbtPath)
+		if err != nil {
+			return nil, nil
+		}
+		return []string{unquoteTellrawSNBTString(val)}, nil
+	default:
+		return nil, fmt.Errorf("nbt source 无效：%s", sourceKind)
+	}
+}
+
+func unquoteTellrawSNBTString(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) >= 2 && trimmed[0] == '"' && trimmed[len(trimmed)-1] == '"' {
+		if unquoted, err := strconv.Unquote(trimmed); err == nil {
+			return unquoted
+		}
+	}
+	return trimmed
 }
 
 // appendTellrawValue 把 JSON 文本组件编码为网络 NBT。
@@ -251,12 +442,23 @@ func appendTellrawCompound(dst []byte, fields map[string]any) ([]byte, error) {
 	dst = append(dst, nbtTagCompound)
 	for key, value := range fields {
 		switch key {
-		case "text", "translate", "color", "fallback", "font", "insertion", "keybind", "selector":
+		case "text", "translate", "color", "fallback", "font", "insertion", "keybind", "selector", "nbt", "block", "entity", "storage":
 			text, ok := value.(string)
 			if !ok {
 				return nil, fmt.Errorf("%s 必须是字符串", key)
 			}
 			dst = appendNBTFieldString(dst, key, text)
+		case "source":
+			srcName, ok := value.(string)
+			if !ok {
+				return nil, errors.New("source 必须是字符串")
+			}
+			switch srcName {
+			case "block", "entity", "storage":
+				dst = appendNBTFieldString(dst, "source", srcName)
+			default:
+				return nil, fmt.Errorf("未知文本组件 source %s", srcName)
+			}
 		case "type":
 			typeName, ok := value.(string)
 			if !ok {
@@ -290,7 +492,7 @@ func appendTellrawCompound(dst []byte, fields map[string]any) ([]byte, error) {
 			if dst, err = appendNBTFieldRaw(dst, "separator", encoded); err != nil {
 				return nil, err
 			}
-		case "bold", "italic", "underlined", "strikethrough", "obfuscated":
+		case "bold", "italic", "underlined", "strikethrough", "obfuscated", "interpret":
 			flag, ok := value.(bool)
 			if !ok {
 				return nil, fmt.Errorf("%s 必须是布尔值", key)

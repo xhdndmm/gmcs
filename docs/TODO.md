@@ -648,7 +648,7 @@
 | `internal/server/mining.go` | 2 | 潮涌能量通过潮涌能量/水下呼吸/夜视/急迫效果与挖掘速度已实测（`TestF21ConduitPowerGameplayEffects`）；剩余标记为注释偏差 |
 | `internal/server/sculk.go` | 2 | 部分 sculk 振动/扩散仍为近似 |
 | `internal/server/session_part3.go` | 1 | 聊天命令参数签名未校验；2026-12-27 已补齐工作台/末影箱/切石机/锻造台/铁砧/砂轮机/附魔台/织布机/制图台专用窗口的收纳袋选中槽位映射（`TestBundleSelectionInSpecializedWindows`） |
-| `internal/server/tellraw.go` | 2 | 深层文本组件字段与部分 hover action 不支持 |
+| `internal/server/tellraw.go` | 0 | 已补齐 1.21.11 `nbt` 文本组件（`storage`/`entity`/`block` + `interpret`/`separator`/`source`）编码与服务端展开，覆盖 `TestTellrawNBTComponentEncoding` 与 `TestTellrawNBTResolutionStorageEntityAndBlock` |
 | `internal/world/vanilla/features.go` | 2 | 未知/不支持地物类型标记 unsupported，保持 feature index |
 | `internal/world/vanilla/noise.go` | 2 | 正八度 Perlin 噪声显式 panic，属真实缺口 |
 | `tools/genregistries/recipes.go` | 2 | 生成器仍有近似/待补字段 |
