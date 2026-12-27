@@ -105,6 +105,15 @@ func preparePlacedMatrixChunk(t *testing.T, r *Router, name, family string, plac
 		}
 	}
 	switch {
+	case name == "minecraft:patch_waterlily":
+		fillBase(chunk.MinY, 64, water)
+		fillBase(65, 75, air)
+		position.y = 65
+	case strings.Contains(name, "mushroom"):
+		fillBase(chunk.MinY, 64, SurfaceBlock{Name: "minecraft:grass_block"})
+		fillBase(65, 75, air)
+		fillBase(76, 76, stone)
+		position.y = 65
 	case strings.HasPrefix(name, "minecraft:patch_cactus"):
 		fillBase(chunk.MinY, 64, sand)
 		fillBase(65, 75, air)

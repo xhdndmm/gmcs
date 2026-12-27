@@ -24,21 +24,21 @@ run_win() {
   fi
   echo "=== $name ($dim cx=$cx0..$cx1 cz=$cz0..$cz1) ==="
   "$VANCMP_BIN" \
-    -dim="$dim" -seed="$SEED" -mca="$mca" \
-    -cx0="$cx0" -cx1="$cx1" -cz0="$cz0" -cz1="$cz1" \
+    -dimension="$dim" -seed="$SEED" -mca="$mca" \
+    -cx-min="$cx0" -cx-max="$cx1" -cz-min="$cz0" -cz-max="$cz1" -limit=500 \
     -structures=true -features=true -carvers=true -ore-veins=true
 }
 
 # 12 baseline verification windows (seed 4321, official 1.21.11 server.jar)
-run_win "overworld_12x12"  "minecraft:overworld" "$REF_BASE/region/r.0.0.mca"        0   11    0   11
-run_win "forest_4x4"       "minecraft:overworld" "$REF_FULL/region/r.0.1.mca"        7   10   36   39
-run_win "stronghold"       "minecraft:overworld" "$REF_FULL/region/r.-3.1.mca"     -94  -82   32   43
-run_win "mineshaft"        "minecraft:overworld" "$REF_FULL/region/r.0.1.mca"        6   14   32   37
-run_win "desert_pyramid"   "minecraft:overworld" "$REF_BASE/region/r.-1.3.mca"     -10   -8  112  114
-run_win "jungle_pyramid"   "minecraft:overworld" "$REF_BASE/region/r.-2.2.mca"     -51  -49   76   78
-run_win "swamp_hut"        "minecraft:overworld" "$REF_BASE/region/r.-4.14.mca"    -97  -97  466  468
-run_win "igloo"            "minecraft:overworld" "$REF_BASE/region/r.-6.2.mca"    -181 -179   76   78
-run_win "ocean_ruin_cold"  "minecraft:overworld" "$REF_BASE/region/r.-1.-2.mca"    -21  -19  -40  -38
-run_win "ocean_ruin_warm"  "minecraft:overworld" "$REF_BASE/region/r.-1.0.mca"     -16  -14    7    9
-run_win "nether_8x8"       "minecraft:nether"    "$REF_FULL/DIM-1/region/r.0.0.mca"  0    7    0    7
-run_win "end_8x8"          "minecraft:end"       "$REF_FULL/DIM1/region/r.0.0.mca"   0    7    0    7
+run_win "overworld_12x12"  "overworld" "$REF_BASE/region/r.0.0.mca"        0   11    0   11
+run_win "forest_4x4"       "overworld" "$REF_FULL/region/r.0.1.mca"        7   10   36   39
+run_win "stronghold"       "overworld" "$REF_FULL/region/r.-3.1.mca"     -94  -82   32   43
+run_win "mineshaft"        "overworld" "$REF_FULL/region/r.0.1.mca"        6   14   32   37
+run_win "desert_pyramid"   "overworld" "$REF_BASE/region/r.-1.3.mca"     -10   -8  112  114
+run_win "jungle_pyramid"   "overworld" "$REF_BASE/region/r.-2.2.mca"     -51  -49   76   78
+run_win "swamp_hut"        "overworld" "$REF_BASE/region/r.-4.14.mca"    -97  -97  466  468
+run_win "igloo"            "overworld" "$REF_BASE/region/r.-6.2.mca"    -181 -179   76   78
+run_win "ocean_ruin_cold"  "overworld" "$REF_BASE/region/r.-1.-2.mca"    -21  -19  -40  -38
+run_win "ocean_ruin_warm"  "overworld" "$REF_BASE/region/r.-1.0.mca"     -16  -14    7    9
+run_win "nether_8x8"       "nether"    "$REF_FULL/DIM-1/region/r.0.0.mca"  0    7    0    7
+run_win "end_8x8"          "end"       "$REF_FULL/DIM1/region/r.0.0.mca"   0    7    0    7

@@ -175,25 +175,20 @@ func (r *Router) placeSeagrass(chunk *GeneratedChunk, world *featureWorld, rando
 		return
 	}
 	tall := random.nextDouble() < float64(configuration.probability)
+	// SeagrassBlock 与 TallSeagrassBlock 的 canSurvive 均要求下方为完整坚固面且不是岩浆块；
+	// 只有高海草（tall=true）额外要求上方 py+1 也是 water 方块（浅水 1 格深可生短海草）。
+	below := world.BlockAt(px, py-1, pz)
+	if below.IsAir() || below.HasFluid() || below.Name == "minecraft:magma_block" ||
+		!solidRenderBlock(below) {
+		return
+	}
 	if tall {
-		// TallSeagrassBlock.canSurvive(lower) = VegetationBlock.canSurvive
-		// （mayPlaceOn：下方完整坚固面且不是岩浆块）且当前位置为满水。
-		below := world.BlockAt(px, py-1, pz)
-		if below.IsAir() || below.HasFluid() || below.Name == "minecraft:magma_block" ||
-			!solidRenderBlock(below) {
-			return
-		}
-		// 特征随后额外检查上方是水方块，才同时写 lower/upper。
 		above := world.BlockAt(px, py+1, pz)
 		if above.Name != "minecraft:water" {
 			return
 		}
 		world.SetBlock(px, py, pz, SurfaceBlock{Name: "minecraft:tall_seagrass", Properties: map[string]string{"half": "lower"}})
 		world.SetBlock(px, py+1, pz, SurfaceBlock{Name: "minecraft:tall_seagrass", Properties: map[string]string{"half": "upper"}})
-		return
-	}
-	// SeagrassBlock.canSurvive 只要求上方是水方块，不检查下方支撑。
-	if world.BlockAt(px, py+1, pz).Name != "minecraft:water" {
 		return
 	}
 	world.SetBlock(px, py, pz, SurfaceBlock{Name: "minecraft:seagrass"})
@@ -333,7 +328,7 @@ func simpleBlockCanSurvive(chunk *GeneratedChunk, state SurfaceBlock, x, y, z in
 
 func simpleBlockCanSurviveAt(chunk *GeneratedChunk, world *featureWorld, state SurfaceBlock, x, y, z int) bool {
 	switch state.Name {
-	case "minecraft:short_grass", "minecraft:fern", "minecraft:bush",
+	case "minecraft:short_grass", "minecraft:fern", "minecraft:bush", "minecraft:firefly_bush",
 		"minecraft:dandelion", "minecraft:poppy", "minecraft:blue_orchid",
 		"minecraft:allium", "minecraft:azure_bluet", "minecraft:red_tulip",
 		"minecraft:orange_tulip", "minecraft:white_tulip", "minecraft:pink_tulip",
@@ -367,6 +362,20 @@ func simpleBlockCanSurviveAt(chunk *GeneratedChunk, world *featureWorld, state S
 			"minecraft:podzol", "minecraft:moss_block", "minecraft:rooted_dirt",
 			"minecraft:mud", "minecraft:muddy_mangrove_roots", "minecraft:farmland",
 			"minecraft:mycelium":
+			// 主世界露天位置天光 15 >= 13，非 mushroom_grow_block（菌丝/灰化土/菌岩）
+			// 上方必须有遮光方块才能存活。
+			if chunk != nil && chunk.MinY < 0 {
+				if !solidRenderBlock(below) {
+					return false
+				}
+				for sy := y + 1; sy < chunk.MinY+chunk.Height; sy++ {
+					above := treeViewBlockAt(chunk, world, x, sy, z)
+					if !above.IsAir() && (solidRenderBlock(above) || isLeafBlock(above.Name)) {
+						return true
+					}
+				}
+				return false
+			}
 			return true
 		case "minecraft:netherrack", "minecraft:soul_sand", "minecraft:soul_soil",
 			"minecraft:basalt", "minecraft:smooth_basalt", "minecraft:polished_basalt",
@@ -380,6 +389,18 @@ func simpleBlockCanSurviveAt(chunk *GeneratedChunk, world *featureWorld, state S
 		default:
 			return false
 		}
+	case "minecraft:short_dry_grass", "minecraft:tall_dry_grass":
+		// 1.21.11 DryVegetationBlock.mayPlaceOn：#minecraft:dry_vegetation_may_place_on。
+		below := treeViewBlockAt(chunk, world, x, y-1, z)
+		return lakeBlockInTag(below, "minecraft:dry_vegetation_may_place_on")
+	case "minecraft:lily_pad":
+		// 1.21.11 WaterlilyBlock.mayPlaceOn：下方为水（源/流动水）或冰，且当前位置无流体。
+		cur := treeViewBlockAt(chunk, world, x, y, z)
+		if cur.HasFluid() {
+			return false
+		}
+		below := treeViewBlockAt(chunk, world, x, y-1, z)
+		return below.Name == "minecraft:water" || below.Name == "minecraft:ice" || below.Name == "minecraft:frosted_ice"
 	case "minecraft:dead_bush":
 		below := treeViewBlockAt(chunk, world, x, y-1, z)
 		switch below.Name {

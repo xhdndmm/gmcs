@@ -669,7 +669,7 @@ func (r *Router) placePlacedFeatureAt(chunk *GeneratedChunk, world *featureWorld
 	case placed.multiface != nil:
 		r.placeMultifaceInWorld(chunk, world, random, *placed.multiface, position.x, position.y, position.z)
 	case placed.fossil != nil:
-		r.placeFossil(chunk, random, *placed.fossil, position.x, position.y, position.z)
+		r.placeFossilInWorld(chunk, world, random, *placed.fossil, position.x, position.y, position.z)
 	case placed.fallenTree != nil:
 		r.placeFallenTreeInWorld(chunk, world, random, *placed.fallenTree, position.x, position.y, position.z)
 	case placed.geode != nil:
@@ -1132,30 +1132,117 @@ func (r *Router) applyFallenTreeDecorators(chunk *GeneratedChunk, world *feature
 }
 
 func (r *Router) placeFossil(chunk *GeneratedChunk, random *legacyRandom, configuration fossilConfiguration, x, y, z int) {
+	r.placeFossilInWorld(chunk, r.newFeatureWorld(chunk), random, configuration, x, y, z)
+}
+
+// placeFossilInWorld 按 1.21.11 反编译 FossilFeature（eyb.class）逐行实现：
+//   - 先随机 rotation (nextInt(4))，再随机 index (nextInt(len))；
+//   - 按旋转后尺寸居中偏移 (-sizeX/2, 0, -sizeZ/2)，扫描覆盖范围 OCEAN_FLOOR_WG 最小值 minY；
+//   - placeY = max(minY - 15 - nextInt(10), chunk.MinY + 10)；
+//   - 在 3×3 WorldGenRegion 上统计 8 个角的空/水/岩浆数，超过 maxEmptyCorners 则中止；
+//   - 依次应用 fossil_processors (block_rot 0.9 + protected) 与 overlay_processors (block_rot 0.1 + rule + protected)。
+func (r *Router) placeFossilInWorld(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, configuration fossilConfiguration, x, y, z int) {
+	if world == nil {
+		world = r.newFeatureWorld(chunk)
+	}
 	data, err := LoadStructureData()
 	if err != nil {
 		return
 	}
+	rotation := templateRotation(random.nextIntBounded(4))
 	index := random.nextIntBounded(len(configuration.fossilStructures))
-	name := configuration.fossilStructures[index]
-	template, err := data.ParsedTemplate(name)
+	template, err := data.ParsedTemplate(configuration.fossilStructures[index])
 	if err != nil || template == nil {
 		return
 	}
-	rotation := templateRotation(random.nextIntBounded(4))
-	if empty := templateCornerAirCount(chunk, template, x, y, z, rotation, false); empty > configuration.maxEmptyCorners {
+	var overlay *structureTemplate
+	if len(configuration.overlayStructures) > 0 {
+		overlay, _ = data.ParsedTemplate(configuration.overlayStructures[index%len(configuration.overlayStructures)])
+	}
+	size := transformedSize(template.Size, rotation)
+	baseX := x - size[0]/2
+	baseZ := z - size[2]/2
+	minY := y
+	for dx := 0; dx < size[0]; dx++ {
+		for dz := 0; dz < size[2]; dz++ {
+			h := treeViewHeightmap(chunk, world, baseX+dx, baseZ+dz, "OCEAN_FLOOR_WG") + 1
+			if h < minY {
+				minY = h
+			}
+		}
+	}
+	placeY := minY - 15 - random.nextIntBounded(10)
+	if floorY := chunk.MinY + 10; placeY < floorY {
+		placeY = floorY
+	}
+	// 统计 8 个顶点中空气/水/岩浆的数量（FossilFeature.countEmptyCorners）。
+	originChunkX := floorDiv(x, 16) * 16
+	originChunkZ := floorDiv(z, 16) * 16
+	bboxMinX, bboxMaxX := originChunkX-16, originChunkX+31
+	bboxMinZ, bboxMaxZ := originChunkZ-16, originChunkZ+31
+	corners := [8][3]int{
+		{baseX, placeY, baseZ},
+		{baseX + size[0] - 1, placeY, baseZ},
+		{baseX, placeY, baseZ + size[2] - 1},
+		{baseX + size[0] - 1, placeY, baseZ + size[2] - 1},
+		{baseX, placeY + size[1] - 1, baseZ},
+		{baseX + size[0] - 1, placeY + size[1] - 1, baseZ},
+		{baseX, placeY + size[1] - 1, baseZ + size[2] - 1},
+		{baseX + size[0] - 1, placeY + size[1] - 1, baseZ + size[2] - 1},
+	}
+	empty := 0
+	for _, c := range corners {
+		b := world.BlockAt(c[0], c[1], c[2])
+		if b.IsAir() || b.Name == "minecraft:water" || b.Name == "minecraft:lava" {
+			empty++
+		}
+	}
+	if empty > configuration.maxEmptyCorners {
 		return
 	}
-	placeTemplate(chunk, template, x, y, z, rotation, false, random)
-	if len(configuration.overlayStructures) == 0 {
-		return
+	placeLayer := func(tmpl *structureTemplate, integrity float32, coalToDiamond bool) {
+		if tmpl == nil {
+			return
+		}
+		for _, block := range tmpl.Blocks {
+			if block.State < 0 || block.State >= len(tmpl.Palette) {
+				continue
+			}
+			pos := transformTemplatePos(block.Pos, tmpl.Size, rotation, false)
+			wx, wy, wz := baseX+pos[0], placeY+pos[1], baseZ+pos[2]
+			if wx < bboxMinX || wx > bboxMaxX || wz < bboxMinZ || wz > bboxMaxZ || wy < chunk.MinY || wy >= chunk.MinY+chunk.Height {
+				continue
+			}
+			if integrity < 1.0 && random.nextFloat() > integrity {
+				continue
+			}
+			state := tmpl.Palette[block.State]
+			if coalToDiamond && state.Name == "minecraft:coal_ore" {
+				state = SurfaceBlock{Name: "minecraft:deepslate_diamond_ore"}
+			}
+			if existing := world.BlockAt(wx, wy, wz); lakeBlockInTag(existing, "minecraft:features_cannot_replace") {
+				continue
+			}
+			world.SetBlock(wx, wy, wz, rotateSurfaceBlock(state, rotation, false))
+		}
 	}
-	overlayName := configuration.overlayStructures[index%len(configuration.overlayStructures)]
-	overlay, err := data.ParsedTemplate(overlayName)
-	if err != nil || overlay == nil {
-		return
+	fossilIntegrity := float32(1.0)
+	if configuration.fossilProcessors == "minecraft:fossil_rot" {
+		fossilIntegrity = 0.9
 	}
-	placeTemplate(chunk, overlay, x, y, z, rotation, false, random)
+	placeLayer(template, fossilIntegrity, false)
+	if overlay != nil {
+		overlayIntegrity := float32(1.0)
+		coalToDiamond := false
+		switch configuration.overlayProcessors {
+		case "minecraft:fossil_coal":
+			overlayIntegrity = 0.1
+		case "minecraft:fossil_diamonds":
+			overlayIntegrity = 0.1
+			coalToDiamond = true
+		}
+		placeLayer(overlay, overlayIntegrity, coalToDiamond)
+	}
 }
 
 // multifaceDirection 对应原版 Direction 枚举与 MultifaceGrowthFeature 的

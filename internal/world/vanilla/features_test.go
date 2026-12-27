@@ -365,7 +365,7 @@ func TestFossilTemplatePlacement(t *testing.T) {
 	chunk := NewGeneratedChunk(0, 0, router.setting.MinY, router.setting.Height)
 	for x := 0; x < 16; x++ {
 		for z := 0; z < 16; z++ {
-			for y := 20; y < 50; y++ {
+			for y := router.setting.MinY; y < 50; y++ {
 				chunk.SetBlock(x, y, z, SurfaceBlock{Name: "minecraft:stone"})
 			}
 		}

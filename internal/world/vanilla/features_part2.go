@@ -541,6 +541,8 @@ func parseFossilConfiguration(raw json.RawMessage) (*fossilConfiguration, error)
 	var encoded struct {
 		FossilStructures  []string `json:"fossil_structures"`
 		OverlayStructures []string `json:"overlay_structures"`
+		FossilProcessors  string   `json:"fossil_processors"`
+		OverlayProcessors string   `json:"overlay_processors"`
 		MaxEmptyCorners   int      `json:"max_empty_corners_allowed"`
 	}
 	if err := json.Unmarshal(raw, &encoded); err != nil {
@@ -552,6 +554,8 @@ func parseFossilConfiguration(raw json.RawMessage) (*fossilConfiguration, error)
 	return &fossilConfiguration{
 		fossilStructures:  encoded.FossilStructures,
 		overlayStructures: encoded.OverlayStructures,
+		fossilProcessors:  qualify(encoded.FossilProcessors),
+		overlayProcessors: qualify(encoded.OverlayProcessors),
 		maxEmptyCorners:   encoded.MaxEmptyCorners,
 	}, nil
 }

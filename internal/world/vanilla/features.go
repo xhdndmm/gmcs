@@ -125,6 +125,8 @@ type fallenTreeConfiguration struct {
 type fossilConfiguration struct {
 	fossilStructures  []string
 	overlayStructures []string
+	fossilProcessors  string
+	overlayProcessors string
 	maxEmptyCorners   int
 }
 
