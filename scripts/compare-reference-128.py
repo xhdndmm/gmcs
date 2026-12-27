@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+#[https://github.com/xhdndmm/gmcs]
+#MIT License
+#Copyright (c) 2026 喜欢电脑的猫咪
 """对官方 1.21.11 参考世界做 128×128 区块逐方块比较。
 
 参考世界必须由 scripts/gen-reference-world.sh 的扩展/forceload 网格流程生成，

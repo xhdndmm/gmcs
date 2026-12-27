@@ -1,3 +1,7 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
 package vanilla
 
 // WoodlandMansionPieces.MansionGrid uses an 11x11 plan. Values 1..4 are

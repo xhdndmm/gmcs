@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"net"
 	"testing"
+	"time"
 
 	"gmcs/internal/config"
 	"gmcs/internal/protocol"
@@ -51,13 +52,35 @@ func TestChatSessionUpdateBroadcast(t *testing.T) {
 	sendChatSessionUpdate(t, firstConn, session)
 
 	// Second 收到 Initialize Chat 动作的数据包。
-	payload := expectPlayPacket(t, secondConn, protocol.PlayPacketIDPlayerInfoUpdate)
+	// 加入流程是异步的：First 的 Player Info Add Player 广播可能与会话广播
+	// 交错到达，因此跳过其它包，直到收到包含 initialize_chat 的 Player Info。
+	var payload []byte
+	deadline := time.Now().Add(playPacketTimeout)
+	for {
+		if time.Now().After(deadline) {
+			t.Fatal("did not receive Player Info initialize_chat")
+		}
+		id, packet := readCompressedPacket(t, secondConn)
+		if id == 0x2B {
+			replyKeepAlive(t, secondConn, packet)
+			continue
+		}
+		if id != protocol.PlayPacketIDPlayerInfoUpdate {
+			continue
+		}
+		_, offset, err := protocol.DecodeVarInt(packet)
+		if err != nil || offset >= len(packet) || packet[offset]&0x02 == 0 {
+			continue
+		}
+		payload = packet
+		break
+	}
 	_, offset, err := protocol.DecodeVarInt(payload) // 跳过包 ID
 	if err != nil {
 		t.Fatal(err)
 	}
-	if payload[offset] != 0x02 {
-		t.Fatalf("action bits = %#x, want 0x02 (initialize_chat)", payload[offset])
+	if payload[offset]&0x02 == 0 {
+		t.Fatalf("action bits = %#x, want initialize_chat bit 0x02", payload[offset])
 	}
 	offset++
 	_, size, err := protocol.DecodeVarInt(payload[offset:])
@@ -113,7 +136,7 @@ func TestChatSessionUpdateBroadcast(t *testing.T) {
 			return
 		}
 		_, offset, err := protocol.DecodeVarInt(payload)
-		if err != nil || payload[offset] != 0x02 {
+		if err != nil || offset >= len(payload) || payload[offset]&0x02 == 0 {
 			return
 		}
 		sessions = append(sessions, append([]byte(nil), payload...))

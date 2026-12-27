@@ -508,6 +508,7 @@ gmcs 存档与原版 Anvil 地图的双向转换工具，子命令 `gmcs2vanilla
 | `scripts/vancmp-reference.sh` | 固定参数跑 4 个区域文件的 vancmp 对拍 | `<reference-world-dir> <output-dir> [seed]`（seed 默认 4321） |
 | `scripts/compare-reference-128.py` | 128×128 区块窗口化对比并生成热力图 | `--ref`、`--out`、`--vancmp`、`--seed`、`--start`、`--end`、`--window`、`--jobs`、`--structures`、`--features`、`--carvers`、`--ore-veins` |
 | `scripts/oracle-check.sh` | 无参数：oracle fixture + 协议/服务器相关测试冒烟 | 无 |
+| `scripts/perf-matrix.sh` | 低/中/高三档内存 × 1c1g/4c4g/full 环境 × 10/50/500 玩家 loopback 矩阵采样 | `--out`、`--envs`、`--modes`、`--players`、`--duration`、`--duration-500`、`--addr`、`--pprof`、`--server-bin`、`--load-bin` |
 | `scripts/observe.sh` | 启动 gmcsload 并采样服务器 RSS | `<server-pid> [address] [duration]`；环境变量 `GMCSLOAD`、`PLAYERS`、`INTERVAL` |
 | `scripts/soak.sh` | 长时稳定性采样（tick/RSS/goroutine/fd/区块队列） | `--pid` 或 `--launch-config`、`--duration`、`--interval`、`--pprof`、`--addr`、`--players`、`--load-args`、`--load-bin`、`--out`、`--max-rss-growth-mib`、`--min-tps` |
 | `scripts/reconnect-stress.sh` | 重复登录/断开的资源回收压测 | `--pid` 或 `--launch-config`、`--connections`、`--players`、`--round-duration`、`--round-sleep`、`--settle`、`--max-goroutine-delta`、`--max-fd-delta`、`--out` |

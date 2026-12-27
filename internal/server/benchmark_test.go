@@ -124,7 +124,7 @@ func BenchmarkServerTickManyPlayers(b *testing.B) {
 // BenchmarkPlayerEquipmentSnapshot 衡量装备快照刷新的成本（会话读循环每收到
 // 一个数据包刷新一次，用于 Set Equipment 变更检测）。
 func BenchmarkPlayerEquipmentSnapshot(b *testing.B) {
-	sess := &session{}
+	sess := &session{writer: io.Discard}
 	sess.inventory.Set(item.SlotHotbarStart, item.Stack{ItemID: 936, Count: 1})
 	sess.inventory.Set(item.SlotHead, item.Stack{ItemID: 970, Count: 1})
 	b.ReportAllocs()

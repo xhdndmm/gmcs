@@ -13,7 +13,7 @@
 | 想参与开发 | [CONTRIBUTING.md](CONTRIBUTING.md) → [TODO.md](TODO.md) §2 待完成（§2.5 为阶段 A–E 路线图未完成项） → [DOCS_CHECKLIST.md](DOCS_CHECKLIST.md)（提交前自查） |
 | 做协议 / 客户端兼容 | [PACKET_ORACLE.md](PACKET_ORACLE.md)（Clientbound）→ [SERVERBOUND_COVERAGE.md](SERVERBOUND_COVERAGE.md)（Serverbound）→ [UPGRADE.md](UPGRADE.md)（换版本） |
 | 做世界生成对齐 | [TODO.md](TODO.md) §2.4 世界生成历史技术记录 → [STRUCTURE_MATRIX.md](STRUCTURE_MATRIX.md) |
-| 关注性能 | [PERFORMANCE.md](PERFORMANCE.md) §2 当前快照 → 同名文档 §3 历史记录 → [TODO.md](TODO.md) §2.1 P0/P3 |
+| 关注性能 | [PERFORMANCE.md](PERFORMANCE.md)（环境/最新数据/算法）→ [PERFORMANCE_HISTORY.md](PERFORMANCE_HISTORY.md)（历史优化记录）→ [TODO.md](TODO.md) §2.1 P0/P3 |
 | 追溯历史批次 | [TODO_ARCHIVE.md](TODO_ARCHIVE.md)（编号 1.1–1.92，按时间倒序） |
 | 让 AI Agent 改代码 | 仓库根目录 [AGENTS.md](../AGENTS.md) → 本索引 → 对应专题文档 |
 
@@ -35,7 +35,8 @@
 | [CONTRIBUTING.md](CONTRIBUTING.md) | 开发环境、测试要求、修改约定、文档分工、提交与 PR 流程 | 贡献流程与代码约定 |
 | [DOCS_CHECKLIST.md](DOCS_CHECKLIST.md) | 发布 / PR 前的文档一致性自查（自动检查 + 手工检查） | 文档质量门禁 |
 | [UPGRADE.md](UPGRADE.md) | 升级 Minecraft 版本时的协议常量、数据生成、存档与测试清单 | 版本升级步骤 |
-| [PERFORMANCE.md](PERFORMANCE.md) | benchmark 方法与当前快照、历史优化记录、未覆盖范围 | **唯一性能数字来源**；README 只放摘要 |
+| [PERFORMANCE.md](PERFORMANCE.md) | 运行环境与复现条件、最新 benchmark/端到端矩阵、算法说明、未覆盖范围 | **最新性能数字的唯一来源**；README 只放摘要 |
+| [PERFORMANCE_HISTORY.md](PERFORMANCE_HISTORY.md) | 历次优化记录（§3.1–§3.86）、早期快照与补充验收观测 | 历史性能数字与优化过程；只增不改，数字反映当时版本 |
 
 ### 2.3 兼容性与验证
 
@@ -70,7 +71,8 @@
 | 配置字段、默认值、校验规则 | CONFIG_AND_TOOLS.md §1 |
 | 游戏内命令、控制台命令 | CONFIG_AND_TOOLS.md §6 / README 控制台小节 |
 | 工具与脚本参数 | CONFIG_AND_TOOLS.md §3–§5 |
-| 性能数字 | PERFORMANCE.md（README 只保留结论摘要） |
+| 最新性能数字与算法说明 | PERFORMANCE.md（README 只保留结论摘要） |
+| 历史性能数字与优化记录 | PERFORMANCE_HISTORY.md |
 | 待完成项与已知限制 | TODO.md（阶段执行细化见 §2.5） |
 | 已完成批次与历史结论 | TODO_ARCHIVE.md |
 | 协议包覆盖 | PACKET_ORACLE.md / SERVERBOUND_COVERAGE.md |
@@ -81,7 +83,7 @@
 - `[ ]` 未开始或未验证；`[~]` 有实现但有已知差异；`[x]` 有可复现测试或官方
   参考验证；`[!]` 被外部条件阻塞。
 - 引用待办写 `TODO.md §2.2.5`，引用归档写 `TODO_ARCHIVE.md §1.51`，
-  引用性能记录写 `PERFORMANCE §3.75`。章节编号一经发布不再变更。
+  引用性能记录写 `PERFORMANCE_HISTORY §3.75`。章节编号一经发布不再变更。
 - “当前值”与“历史记录”必须区分：性能数据、世界生成残差都标注日期与基线；
   单次观测明确写“单次观测”，缺失数据写“未取得”，不能当作 0。
 - 删除审计/计划类文档时，在被引用处保留“已删除”说明并指向替代文档，
@@ -92,7 +94,7 @@
 - 文件名：专题文档用大写 snake case（如 `STRUCTURE_MATRIX.md`）；历史文档
   删除后，只在归档中保留名称与说明，不留下指向不存在文件的链接。
 - 大文件拆分：`TODO.md` 只放当前工作，已完成批次进 `TODO_ARCHIVE.md`；
-  `PERFORMANCE.md` 用“第 2 节当前 / 第 3 节历史 / 附录补充”分段，
-  不再继续在文件末尾追加新章节而不编号。
+  `PERFORMANCE.md` 只放环境与复现、最新性能数据、算法说明与限制；新的优化
+  记录按 `PERFORMANCE_HISTORY.md` §3 递增编号追加，不把历史记录混入当前页。
 - 新增文档时同步更新：本索引、[README.md](README.md) 的文档导航、
   [CONTRIBUTING.md](CONTRIBUTING.md) §7 的文档分工表。

@@ -619,7 +619,7 @@ legacy 行为，也不迁移其他家族（骷髅/苦力怕/蜘蛛及 2.3 扩展
   `illusioner_mirror` trace。
 - [x] D3：`TestBrainFamilyTraceCoverage` + 新增 41 个 `TestMobAITrace` 场景，
   28 个 Brain 家族各 >=2；`BenchmarkBrainFamilyMatrix` 28 家族基线见
-  `docs/PERFORMANCE.md`。
+  `docs/PERFORMANCE_HISTORY.md`。
 - [x] D4：Warden 穿墙声波、Breeze 贴脸跳跃、鱼群 `FollowFlockLeaderGoal`
   聚合与 Salmon `DATA_TYPE` 变体/权重；Piglin/Raider/Wither/Dragon 既有
   定向测试与 D3 trace 索引见 `docs/TODO_ARCHIVE.md` §1.91（未完成项见 `docs/TODO.md` §2.5）。

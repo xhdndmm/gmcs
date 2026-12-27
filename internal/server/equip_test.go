@@ -1,3 +1,7 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
 // 玩家装备槽（盔甲与副手）行为测试。
 //
 // 对照对象是 Minecraft 1.21.11 的 InventoryMenu / ArmorSlot / LivingEntity
