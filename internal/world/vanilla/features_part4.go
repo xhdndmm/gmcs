@@ -535,6 +535,7 @@ func (r *Router) parseConfiguredFeature(placed placedFeature, config json.RawMes
 			placed.supported = false
 			return placed
 		}
+		vegetation.waterlogged = placed.kind == "minecraft:waterlogged_vegetation_patch"
 		placed.vegetation = vegetation
 	case "minecraft:block_pile":
 		pile, err := parsePileConfiguration(config)

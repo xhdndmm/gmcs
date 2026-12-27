@@ -256,3 +256,113 @@ func TestMangroveRootPlacerAndDecoratorParsed(t *testing.T) {
 		}
 	}
 }
+
+func TestWaterloggedVegetationPatchPlacesPool(t *testing.T) {
+	router := mustRouter(t, 4321)
+	chunk := NewGeneratedChunk(0, 0, router.setting.MinY, router.setting.Height)
+	for x := 0; x < 16; x++ {
+		for z := 0; z < 16; z++ {
+			for y := 20; y <= 30; y++ {
+				chunk.SetBlock(x, y, z, SurfaceBlock{Name: "minecraft:deepslate"})
+			}
+			for y := 31; y <= 36; y++ {
+				chunk.SetBlock(x, y, z, SurfaceBlock{Name: "minecraft:air"})
+			}
+		}
+	}
+	world := router.newFeatureWorld(chunk)
+	cfg, err := parseVegetationPatchConfiguration(json.RawMessage(`{
+		"replaceable": "#minecraft:lush_ground_replaceable",
+		"ground_state": {"type": "minecraft:simple_state_provider", "state": {"Name": "minecraft:clay"}},
+		"vegetation_feature": {"feature": "minecraft:dripleaf", "placement": []},
+		"surface": "floor",
+		"depth": 2,
+		"extra_bottom_block_chance": 0.0,
+		"vertical_range": 5,
+		"vegetation_chance": 0.0,
+		"xz_radius": 2,
+		"extra_edge_column_chance": 0.0
+	}`))
+	if err != nil {
+		t.Fatalf("parseVegetationPatchConfiguration: %v", err)
+	}
+	cfg.waterlogged = true
+	router.placeVegetationPatch(chunk, world, newLegacyRandom(42), *cfg, 8, 31, 8)
+	// Center cell (8,30,8) is enclosed by solid neighbors and must become water.
+	if got := world.BlockAt(8, 30, 8).Name; got != "minecraft:water" {
+		t.Fatalf("center pool cell (8,30,8)=%q, want minecraft:water", got)
+	}
+	// Beneath the water cell, depth=2 placed clay at (8,29,8).
+	if got := world.BlockAt(8, 29, 8).Name; got != "minecraft:clay" {
+		t.Fatalf("sub-pool clay cell (8,29,8)=%q, want minecraft:clay", got)
+	}
+}
+
+func TestBlockColumnPrioritizeTipAndCrossChunk(t *testing.T) {
+	router := mustRouter(t, 4321)
+	chunk := NewGeneratedChunk(0, 0, router.setting.MinY, router.setting.Height)
+	world := router.newFeatureWorld(chunk)
+	// Place ceiling at y=40, 2 air blocks at y=39,38, and stone floor at y=37 at x=16 (neighbor chunk).
+	world.SetBlock(16, 40, 8, SurfaceBlock{Name: "minecraft:stone"})
+	world.SetBlock(16, 39, 8, SurfaceBlock{Name: "minecraft:air"})
+	world.SetBlock(16, 38, 8, SurfaceBlock{Name: "minecraft:air"})
+	world.SetBlock(16, 37, 8, SurfaceBlock{Name: "minecraft:stone"})
+
+	raw := json.RawMessage(`{
+		"allowed_placement": {"type": "minecraft:matching_blocks", "blocks": "minecraft:air"},
+		"direction": "down",
+		"prioritize_tip": true,
+		"layers": [
+			{"height": 3, "provider": {"type": "minecraft:simple_state_provider", "state": {"Name": "minecraft:cave_vines_plant"}}},
+			{"height": 1, "provider": {"type": "minecraft:simple_state_provider", "state": {"Name": "minecraft:cave_vines"}}}
+		]
+	}`)
+	router.placeBlockColumnInWorld(chunk, world, newLegacyRandom(7), raw, 16, 39, 8)
+	if got := world.BlockAt(16, 39, 8).Name; got != "minecraft:cave_vines_plant" {
+		t.Fatalf("top block at (16,39,8)=%q, want minecraft:cave_vines_plant", got)
+	}
+	if got := world.BlockAt(16, 38, 8).Name; got != "minecraft:cave_vines" {
+		t.Fatalf("tip block at (16,38,8)=%q, want minecraft:cave_vines (prioritize_tip)", got)
+	}
+}
+
+func TestSculkPatchCrossChunkSpread(t *testing.T) {
+	router := mustRouter(t, 4321)
+	chunk := NewGeneratedChunk(0, 0, router.setting.MinY, router.setting.Height)
+	world := router.newFeatureWorld(chunk)
+	for x := 10; x <= 21; x++ {
+		for z := 3; z <= 13; z++ {
+			for y := 10; y <= 14; y++ {
+				world.SetBlock(x, y, z, SurfaceBlock{Name: "minecraft:deepslate"})
+			}
+			for y := 15; y <= 18; y++ {
+				world.SetBlock(x, y, z, SurfaceBlock{Name: "minecraft:air"})
+			}
+		}
+	}
+	raw := json.RawMessage(`{
+		"can_place_sculk_catalyst": false,
+		"charge_count": 10,
+		"amount_per_charge": 32,
+		"spread_attempts": 64,
+		"growth_rounds": 1,
+		"spread_rounds": 1,
+		"extra_rare_growths": 0,
+		"catalyst_chance": 0
+	}`)
+	router.placeSculkPatchInWorld(chunk, world, newLegacyRandom(99), raw, 15, 15, 8)
+	neighborSculk := 0
+	for x := 16; x <= 21; x++ {
+		for z := 3; z <= 13; z++ {
+			for y := 10; y <= 16; y++ {
+				name := world.BlockAt(x, y, z).Name
+				if name == "minecraft:sculk" || name == "minecraft:sculk_vein" {
+					neighborSculk++
+				}
+			}
+		}
+	}
+	if neighborSculk == 0 {
+		t.Fatalf("expected sculk_patch near x=15 to spread across chunk boundary into x>=16, got 0 blocks")
+	}
+}

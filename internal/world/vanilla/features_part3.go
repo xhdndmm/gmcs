@@ -1625,7 +1625,8 @@ func (r *Router) placeVegetationPatch(chunk *GeneratedChunk, world *featureWorld
 	if configuration.surface == "ceiling" {
 		direction = 1
 	}
-	columns := make([]featurePosition, 0)
+	surfaceList := make([]featurePosition, 0, (2*radiusX+1)*(2*radiusZ+1))
+	surfaceSet := make(map[[3]int]struct{}, (2*radiusX+1)*(2*radiusZ+1))
 	for dx := -radiusX; dx <= radiusX; dx++ {
 		edgeX := dx == -radiusX || dx == radiusX
 		for dz := -radiusZ; dz <= radiusZ; dz++ {
@@ -1633,9 +1634,6 @@ func (r *Router) placeVegetationPatch(chunk *GeneratedChunk, world *featureWorld
 			// 原版 VegetationPatchFeature.placeGroundPatch：
 			//	if (isCorner || (isEdge && !isCorner && extraEdgeColumnChance != 0 &&
 			//	                random.nextFloat() > extraEdgeColumnChance)) continue;
-			// 四角不消耗随机数；边但不是角时，只有 extra_edge_column_chance
-			// 非 0 才消耗 nextFloat。此前无条件消耗，chance=0 的配置会让
-			// 后续所有列的随机流错位。
 			if edgeX && edgeZ {
 				continue
 			}
@@ -1644,8 +1642,6 @@ func (r *Router) placeVegetationPatch(chunk *GeneratedChunk, world *featureWorld
 				continue
 			}
 			cursor := featurePosition{x: x + dx, y: y, z: z + dz}
-			// 沿 direction 穿过空气，再沿反方向退回第一个非空气方块之后；
-			// surface = cursor + direction（与 VegetationPatchFeature 一致）。
 			for steps := 0; steps < configuration.verticalRange && world.BlockAt(cursor.x, cursor.y, cursor.z).IsAir(); steps++ {
 				cursor.y += direction
 			}
@@ -1653,8 +1649,6 @@ func (r *Router) placeVegetationPatch(chunk *GeneratedChunk, world *featureWorld
 				cursor.y -= direction
 			}
 			below := featurePosition{x: cursor.x, y: cursor.y + direction, z: cursor.z}
-			// 原版先查 isEmptyBlock(cursor) 与 isFaceSturdy(below)，再做深度采样；
-			// replaceable 判定在 placeGround 内部，每个深度层单独做。
 			if !world.BlockAt(cursor.x, cursor.y, cursor.z).IsAir() {
 				continue
 			}
@@ -1668,13 +1662,50 @@ func (r *Router) placeVegetationPatch(chunk *GeneratedChunk, world *featureWorld
 			if !r.placeVegetationGround(world, configuration, random, below, depth, direction) {
 				continue
 			}
-			if configuration.vegetationChance > 0 && random.nextFloat() < configuration.vegetationChance {
-				columns = append(columns, featurePosition{x: cursor.x, y: cursor.y, z: cursor.z})
+			key := [3]int{below.x, below.y, below.z}
+			if _, exists := surfaceSet[key]; !exists {
+				surfaceSet[key] = struct{}{}
+				surfaceList = append(surfaceList, below)
 			}
 		}
 	}
-	for _, column := range columns {
-		r.applyFeatureRef(chunk, world, random, configuration.vegetation, column.x, column.y, column.z)
+	// WaterloggedVegetationPatchFeature.placeGroundPatch：对未暴露在边缘/悬空的
+	// 内部地表格替换为水源，并仅在水池格上分发水生植被（如大型/小型垂滴叶）。
+	orderedSurface := javaBlockPosHashSetOrder(surfaceList)
+	if configuration.waterlogged {
+		poolList := make([]featurePosition, 0, len(orderedSurface))
+		isExposed := func(pos featurePosition) bool {
+			for _, d := range [5][3]int{{0, 0, -1}, {1, 0, 0}, {0, 0, 1}, {-1, 0, 0}, {0, -1, 0}} {
+				nx, ny, nz := pos.x+d[0], pos.y+d[1], pos.z+d[2]
+				if !solidRenderBlock(world.BlockAt(nx, ny, nz)) {
+					return true
+				}
+			}
+			return false
+		}
+		for _, pos := range orderedSurface {
+			if !isExposed(pos) {
+				poolList = append(poolList, pos)
+			}
+		}
+		water := SurfaceBlock{Name: "minecraft:water", Properties: map[string]string{"level": "0"}}
+		for _, pos := range poolList {
+			world.SetBlock(pos.x, pos.y, pos.z, water)
+		}
+		orderedSurface = javaBlockPosHashSetOrder(poolList)
+	}
+	// 原版 distributeVegetation 在 placeGroundPatch 全部结束后才按 HashSet
+	// 顺序判定 vegetationChance，不能与地面列循环交错消耗随机数。
+	for _, surfacePos := range orderedSurface {
+		if configuration.vegetationChance > 0 && random.nextFloat() < configuration.vegetationChance {
+			vegY := surfacePos.y - direction
+			if configuration.waterlogged {
+				// WaterloggedVegetationPatchFeature.placeVegetation 在 pos.below()
+				// 上再取反方向，即直接位于刚写入水的 surfacePos。
+				vegY = surfacePos.y
+			}
+			r.applyFeatureRef(chunk, world, random, configuration.vegetation, surfacePos.x, vegY, surfacePos.z)
+		}
 	}
 }
 
@@ -1683,20 +1714,17 @@ func (r *Router) placeVegetationPatch(chunk *GeneratedChunk, world *featureWorld
 //	for (i = 0; i < depth; i++) {
 //	   ground = groundState.sample(random);       // 先抽样，再判定
 //	   existing = getBlockState(cursor);
-//	   if (ground.is(existing.getBlock())) { cursor.move(dir); continue; }
-//	   if (!replaceable.test(existing)) return i != 0;
-//	   setBlock(cursor, ground); cursor.move(dir);
+//	   if (!ground.is(existing.getBlock())) {
+//	      if (!replaceable.test(existing)) return i != 0;
+//	      setBlock(cursor, ground); cursor.move(dir);
+//	   }
 //	}
 //	return true;
-//
-// 返回值语义：第一层就不可替换时返回 false（整列不算已叠放，不生植被）；
-// 后续层失败仍返回 true。抽样顺序必须与官方一致，否则整片苔藓/植被错位。
 func (r *Router) placeVegetationGround(world *featureWorld, configuration vegetationPatchConfiguration, random *legacyRandom, cursor featurePosition, depth, direction int) bool {
 	for i := 0; i < depth; i++ {
 		ground := configuration.ground.sample(random)
 		existing := world.BlockAt(cursor.x, cursor.y, cursor.z)
 		if ground.Name == existing.Name {
-			cursor.y += direction
 			continue
 		}
 		if !r.vegetationReplaceable(configuration.replaceable, existing) {

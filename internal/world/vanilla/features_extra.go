@@ -83,7 +83,7 @@ func (r *Router) placeExtra(chunk *GeneratedChunk, world *featureWorld, random *
 	case "minecraft:basalt_pillar":
 		r.placeBasaltPillarInWorld(chunk, world, random, x, y, z)
 	case "minecraft:block_column":
-		r.placeBlockColumn(chunk, random, feature.config, x, y, z)
+		r.placeBlockColumnInWorld(chunk, world, random, feature.config, x, y, z)
 	case "minecraft:huge_fungus":
 		r.placeHugeFungusInWorld(chunk, world, random, feature.config, x, y, z)
 	case "minecraft:nether_forest_vegetation":
@@ -129,7 +129,7 @@ func (r *Router) placeExtra(chunk *GeneratedChunk, world *featureWorld, random *
 	case "minecraft:pointed_dripstone":
 		r.placePointedDripstoneInWorld(world, chunk, random, feature.config, x, y, z)
 	case "minecraft:sculk_patch":
-		r.placeSculkPatch(chunk, random, feature.config, x, y, z)
+		r.placeSculkPatchInWorld(chunk, world, random, feature.config, x, y, z)
 	case "minecraft:root_system":
 		r.placeRootSystem(chunk, random, feature.config, x, y, z)
 	case "minecraft:huge_brown_mushroom", "minecraft:huge_red_mushroom":
@@ -287,10 +287,35 @@ func (r *Router) placeBasaltPillar(chunk *GeneratedChunk, random *legacyRandom, 
 }
 
 func (r *Router) placeBlockColumn(chunk *GeneratedChunk, random *legacyRandom, raw json.RawMessage, x, y, z int) {
+	r.placeBlockColumnInWorld(chunk, nil, random, raw, x, y, z)
+}
+
+func truncateBlockColumnHeights(heights []int, total, allowed int, prioritizeTip bool) {
+	remove := total - allowed
+	if remove <= 0 {
+		return
+	}
+	if prioritizeTip {
+		for i := 0; i < len(heights) && remove > 0; i++ {
+			drop := minInt(heights[i], remove)
+			heights[i] -= drop
+			remove -= drop
+		}
+		return
+	}
+	for i := len(heights) - 1; i >= 0 && remove > 0; i-- {
+		drop := minInt(heights[i], remove)
+		heights[i] -= drop
+		remove -= drop
+	}
+}
+
+func (r *Router) placeBlockColumnInWorld(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, raw json.RawMessage, x, y, z int) {
 	var encoded struct {
-		Allowed   json.RawMessage `json:"allowed_placement"`
-		Direction string          `json:"direction"`
-		Layers    []struct {
+		Allowed       json.RawMessage `json:"allowed_placement"`
+		Direction     string          `json:"direction"`
+		PrioritizeTip bool            `json:"prioritize_tip"`
+		Layers        []struct {
 			Height   json.RawMessage `json:"height"`
 			Provider json.RawMessage `json:"provider"`
 		} `json:"layers"`
@@ -322,37 +347,43 @@ func (r *Router) placeBlockColumn(chunk *GeneratedChunk, random *legacyRandom, r
 		}
 		states[i] = provider
 	}
-	if total <= 0 || !chunk.InRange(x, y, z) {
+	if total <= 0 || !treeViewInRange(chunk, world, x, y, z) {
 		return
 	}
-	cursor := featurePosition{x: x, y: y, z: z}
-	limit := total
+	// 原版 BlockColumnFeature.place 从 origin 沿 direction 逐格检查 allowed_placement，
+	// 空间不足时按 prioritize_tip 从头或尾截断（cave_vines 为 true，保留末端藤尖）。
+	checkX, checkY, checkZ := x, y, z
+	allowedHeight := total
 	for step := 0; step < total; step++ {
-		next := featurePosition{x: cursor.x + direction[0], y: cursor.y + direction[1], z: cursor.z + direction[2]}
-		if !chunk.InRange(next.x, next.y, next.z) || !r.blockPredicateMatches(chunk, allowed, next.x, next.y, next.z) {
-			limit = step
+		if !treeViewInRange(chunk, world, checkX, checkY, checkZ) || !r.blockPredicateMatchesAt(chunk, world, allowed, checkX, checkY, checkZ) {
+			allowedHeight = step
 			break
 		}
-		cursor = next
+		checkX += direction[0]
+		checkY += direction[1]
+		checkZ += direction[2]
+	}
+	if allowedHeight <= 0 {
+		return
+	}
+	if allowedHeight < total {
+		truncateBlockColumnHeights(heights, total, allowedHeight, encoded.PrioritizeTip)
 	}
 	placeX, placeY, placeZ := x, y, z
 	for i, count := range heights {
-		remaining := count
-		if limit < remaining {
-			remaining = limit
-		}
-		for j := 0; j < remaining; j++ {
-			if !chunk.InRange(placeX, placeY, placeZ) {
+		for j := 0; j < count; j++ {
+			if !treeViewInRange(chunk, world, placeX, placeY, placeZ) {
 				return
 			}
-			chunk.SetBlock(placeX, placeY, placeZ, states[i].sample(random))
+			state := states[i].sampleAt(random, placeX, placeY, placeZ)
+			if world != nil {
+				world.SetBlock(placeX, placeY, placeZ, state)
+			} else {
+				chunk.SetBlock(placeX, placeY, placeZ, state)
+			}
 			placeX += direction[0]
 			placeY += direction[1]
 			placeZ += direction[2]
-		}
-		limit -= remaining
-		if limit <= 0 {
-			break
 		}
 	}
 }

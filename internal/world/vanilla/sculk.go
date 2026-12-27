@@ -108,11 +108,11 @@ func surfaceBlockFluidSource(block SurfaceBlock) bool {
 // SculkBehaviour 方块（sculk 系列，含 calibrated_sculk_sensor），或者空气/水源
 // 且周围存在碰撞形状完整的方块。否则这个随机高度点只是地表上方的空气，
 // 不能凭空生成 sculk。
-func (r *Router) sculkCanSpreadFrom(chunk *GeneratedChunk, x, y, z int) bool {
-	if !chunk.InRange(x, y, z) {
+func (r *Router) sculkCanSpreadFromAt(chunk *GeneratedChunk, world *featureWorld, x, y, z int) bool {
+	if !treeViewInRange(chunk, world, x, y, z) {
 		return false
 	}
-	block := chunk.BlockAt(x, y, z)
+	block := treeViewBlockAt(chunk, world, x, y, z)
 	switch block.Name {
 	case "minecraft:sculk", "minecraft:sculk_vein", "minecraft:sculk_catalyst",
 		"minecraft:sculk_sensor", "minecraft:calibrated_sculk_sensor", "minecraft:sculk_shrieker":
@@ -123,28 +123,43 @@ func (r *Router) sculkCanSpreadFrom(chunk *GeneratedChunk, x, y, z int) bool {
 		return false
 	}
 	for _, direction := range [][3]int{{0, 0, -1}, {0, 0, 1}, {-1, 0, 0}, {1, 0, 0}, {0, -1, 0}, {0, 1, 0}} {
-		if surfaceBlockFullCollision(chunk.BlockAt(x+direction[0], y+direction[1], z+direction[2])) {
+		if surfaceBlockFullCollision(treeViewBlockAt(chunk, world, x+direction[0], y+direction[1], z+direction[2])) {
 			return true
 		}
 	}
 	return false
 }
 
+func (r *Router) sculkCanSpreadFrom(chunk *GeneratedChunk, x, y, z int) bool {
+	return r.sculkCanSpreadFromAt(chunk, nil, x, y, z)
+}
+
 func (r *Router) placeSculkPatch(chunk *GeneratedChunk, random *legacyRandom, raw json.RawMessage, x, y, z int) {
+	r.placeSculkPatchInWorld(chunk, nil, random, raw, x, y, z)
+}
+
+func (r *Router) placeSculkPatchInWorld(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, raw json.RawMessage, x, y, z int) {
 	config, err := parseSculkPatchConfiguration(raw)
 	if err != nil {
 		return
 	}
-	if !r.sculkCanSpreadFrom(chunk, x, y, z) {
+	if !r.sculkCanSpreadFromAt(chunk, world, x, y, z) {
 		return
+	}
+	setBlock := func(px, py, pz int, state SurfaceBlock) {
+		if world != nil {
+			world.SetBlock(px, py, pz, state)
+		} else {
+			chunk.SetBlock(px, py, pz, state)
+		}
 	}
 	type sculkCursor struct{ x, y, z int }
 	cursors := make([]sculkCursor, 0, config.chargeCount)
 	for charge := 0; charge < config.chargeCount; charge++ {
 		cursor := sculkCursor{x: x, y: y, z: z}
 		for step := 0; step < config.amountPerCharge; step++ {
-			if chunk.InRange(cursor.x, cursor.y, cursor.z) && sculkReplaceable(chunk.BlockAt(cursor.x, cursor.y, cursor.z)) {
-				chunk.SetBlock(cursor.x, cursor.y, cursor.z, SurfaceBlock{Name: "minecraft:sculk"})
+			if treeViewInRange(chunk, world, cursor.x, cursor.y, cursor.z) && sculkReplaceable(treeViewBlockAt(chunk, world, cursor.x, cursor.y, cursor.z)) {
+				setBlock(cursor.x, cursor.y, cursor.z, SurfaceBlock{Name: "minecraft:sculk"})
 			}
 			switch random.nextIntBounded(6) {
 			case 0:
@@ -169,33 +184,26 @@ func (r *Router) placeSculkPatch(chunk *GeneratedChunk, random *legacyRandom, ra
 			px := base.x + random.nextIntBounded(9) - 4
 			py := base.y + random.nextIntBounded(9) - 4
 			pz := base.z + random.nextIntBounded(9) - 4
-			if chunk.InRange(px, py, pz) && sculkReplaceable(chunk.BlockAt(px, py, pz)) {
-				chunk.SetBlock(px, py, pz, SurfaceBlock{Name: "minecraft:sculk"})
+			if treeViewInRange(chunk, world, px, py, pz) && sculkReplaceable(treeViewBlockAt(chunk, world, px, py, pz)) {
+				setBlock(px, py, pz, SurfaceBlock{Name: "minecraft:sculk"})
 			}
 		}
 	}
-	// 原版 catalyst 判定是 origin.above() 的上表面支撑（isFaceSturdy），且随机数用
-	// nextFloat()（1 次 next）与 <= chance 比较；此处用整块碰撞形状近似支撑面。
-	// 此前写成 below 实心 + nextDouble()，既把催化剂放到悬空位置，也错位了后续
-	// rare growth 随机流。
 	if random.nextFloat() <= float32(config.catalystChance) &&
-		surfaceBlockFullCollision(chunk.BlockAt(x, y+1, z)) {
-		chunk.SetBlock(x, y, z, SurfaceBlock{Name: "minecraft:sculk_catalyst"})
+		surfaceBlockFullCollision(treeViewBlockAt(chunk, world, x, y+1, z)) {
+		setBlock(x, y, z, SurfaceBlock{Name: "minecraft:sculk_catalyst"})
 	}
 	extraRareGrowths := config.extraRareGrowths.sample(random)
 	for growth := 0; growth < extraRareGrowths; growth++ {
 		px := x + random.nextIntBounded(5) - 2
 		pz := z + random.nextIntBounded(5) - 2
-		if !chunk.InRange(px, y, pz) {
+		if !treeViewInRange(chunk, world, px, y, pz) {
 			continue
 		}
-		// 原版要求目标格是空气且下方方块的上表面可支撑
-		// （BlockState.isFaceSturdy(level, below, UP)）；这里用整块碰撞形状
-		// 近似，避免把半砖/台阶等非完整上表面当成合法鸣骇者落点。
-		if !chunk.BlockAt(px, y, pz).IsAir() || !surfaceBlockFullCollision(chunk.BlockAt(px, y-1, pz)) {
+		if !treeViewBlockAt(chunk, world, px, y, pz).IsAir() || !surfaceBlockFullCollision(treeViewBlockAt(chunk, world, px, y-1, pz)) {
 			continue
 		}
-		chunk.SetBlock(px, y, pz, SurfaceBlock{Name: "minecraft:sculk_shrieker",
+		setBlock(px, y, pz, SurfaceBlock{Name: "minecraft:sculk_shrieker",
 			Properties: map[string]string{"can_summon": "true", "waterlogged": "false"}})
 	}
 }

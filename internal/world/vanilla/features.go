@@ -177,6 +177,7 @@ type vegetationPatchConfiguration struct {
 	vegetationChance  float32
 	radius            intProvider
 	extraEdgeChance   float32
+	waterlogged       bool
 }
 
 type lakeConfiguration struct {
@@ -663,6 +664,7 @@ func parseFeatureRegistry(data *Data) (*featureRegistry, error) {
 			if err != nil {
 				return nil, fmt.Errorf("解析 %s 的植被 patch 配置失败：%w", placed.feature, err)
 			}
+			vegetation.waterlogged = placed.kind == "minecraft:waterlogged_vegetation_patch"
 			placed.vegetation = vegetation
 		case "minecraft:block_pile":
 			pile, err := parsePileConfiguration(configured.Config)
