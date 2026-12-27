@@ -164,37 +164,142 @@ func commandBlockPositionFrom(source commandSource, xText, yText, zText string) 
 	return int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z)), nil
 }
 
-// commandBlockFilter 是 /fill replace 与 /clone filtered 的方块谓词：
-// 既接受单个方块状态，也接受 #命名空间:标签 形式的方块标签。
+// commandBlockFilter 是 /fill replace 与 /clone filtered 的方块谓词（对齐原版
+// BlockPredicateArgument）：
+//   - minecraft:oak_log：匹配该方块的全部状态（不限于默认状态）；
+//   - minecraft:oak_log[axis=x]：匹配该方块且满足给定属性子集的状态；
+//   - #minecraft:logs / #minecraft:logs[axis=y]：匹配标签内方块（及可选属性子集）。
 type commandBlockFilter struct {
-	state uint16
-	tag   string
-	byTag bool
+	blockName  string
+	exactState uint16
+	tag        string
+	props      map[string]string
+	byTag      bool
 }
 
-// parseCommandBlockFilter 解析方块状态或方块标签谓词。
+// parseCommandBlockFilter 解析方块谓词（方块名/带属性子集/方块标签）。
 func parseCommandBlockFilter(spec string) (commandBlockFilter, error) {
-	trimmed := strings.TrimSpace(spec)
+	trimmed := strings.ToLower(strings.TrimSpace(spec))
+	if trimmed == "" {
+		return commandBlockFilter{}, fmt.Errorf("方块状态为空")
+	}
 	if strings.HasPrefix(trimmed, "#") {
-		tag := qualifyBlockName(strings.TrimPrefix(trimmed, "#"))
+		rest := strings.TrimPrefix(trimmed, "#")
+		tagPart := rest
+		var props map[string]string
+		if open := strings.IndexByte(rest, '['); open >= 0 {
+			if !strings.HasSuffix(rest, "]") {
+				return commandBlockFilter{}, fmt.Errorf("属性列表缺少 ]")
+			}
+			tagPart = strings.TrimSpace(rest[:open])
+			parsed, err := parseBlockStateProps(rest[open+1 : len(rest)-1])
+			if err != nil {
+				return commandBlockFilter{}, err
+			}
+			props = parsed
+		}
+		tag := qualifyBlockName(tagPart)
 		if tag == "" {
 			return commandBlockFilter{}, fmt.Errorf("方块标签为空")
 		}
-		return commandBlockFilter{tag: tag, byTag: true}, nil
+		return commandBlockFilter{tag: tag, props: props, byTag: true}, nil
 	}
-	state, err := parseBlockStateSpec(trimmed)
-	if err != nil {
+	if open := strings.IndexByte(trimmed, '['); open >= 0 {
+		state, err := parseBlockStateSpec(trimmed)
+		if err != nil {
+			return commandBlockFilter{}, err
+		}
+		props, err := parseBlockStateProps(trimmed[open+1 : len(trimmed)-1])
+		if err != nil {
+			return commandBlockFilter{}, err
+		}
+		name := qualifyBlockName(strings.TrimSpace(trimmed[:open]))
+		return commandBlockFilter{blockName: name, exactState: state, props: props}, nil
+	}
+	if strings.ContainsAny(trimmed, "]=") {
+		return commandBlockFilter{}, fmt.Errorf("属性列表缺少 [")
+	}
+	name := qualifyBlockName(trimmed)
+	if name == "" {
+		return commandBlockFilter{}, fmt.Errorf("方块名为空")
+	}
+	if _, err := registry.BlockStateID(name); err != nil {
 		return commandBlockFilter{}, err
 	}
-	return commandBlockFilter{state: state}, nil
+	return commandBlockFilter{blockName: name}, nil
 }
 
 // matches 报告方块状态是否满足该谓词。
 func (f commandBlockFilter) matches(state uint16) bool {
 	if f.byTag {
-		return registry.BlockTagContains(f.tag, state)
+		if !registry.BlockTagContains(f.tag, state) {
+			return false
+		}
+		if len(f.props) == 0 {
+			return true
+		}
+		return blockStateMatchesProps(state, f.props)
 	}
-	return state == f.state
+	name, ok := registry.BlockNameByState(state)
+	if !ok || name != f.blockName {
+		return false
+	}
+	if len(f.props) == 0 {
+		return true
+	}
+	if _, actual, ok := registry.StateProps(state); ok {
+		for key, want := range f.props {
+			if actual[key] != want {
+				return false
+			}
+		}
+		return true
+	}
+	// PlacementAxis 类方块（原木/菌柄/玄武岩等）只有一个 axis 属性，直接按轴状态匹配。
+	if len(f.props) == 1 {
+		if axis, ok := f.props["axis"]; ok {
+			if states, ok := registry.PlacementAxis[name]; ok {
+				switch axis {
+				case "x":
+					return state == states[0]
+				case "y":
+					return state == states[1]
+				case "z":
+					return state == states[2]
+				}
+			}
+		}
+	}
+	return state == f.exactState
+}
+
+func blockStateMatchesProps(state uint16, want map[string]string) bool {
+	_, actual, ok := registry.StateProps(state)
+	if !ok {
+		if len(want) == 1 {
+			if axis, ok := want["axis"]; ok {
+				if name, ok := registry.BlockNameByState(state); ok {
+					if states, ok := registry.PlacementAxis[name]; ok {
+						switch axis {
+						case "x":
+							return state == states[0]
+						case "y":
+							return state == states[1]
+						case "z":
+							return state == states[2]
+						}
+					}
+				}
+			}
+		}
+		return false
+	}
+	for key, val := range want {
+		if actual[key] != val {
+			return false
+		}
+	}
+	return true
 }
 
 // parseBlockStateSpec 解析命令中的方块状态文本，返回注册表状态 ID。

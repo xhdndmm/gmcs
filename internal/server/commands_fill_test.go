@@ -248,3 +248,160 @@ func TestFillReplaceFilter(t *testing.T) {
 		t.Fatalf("replace 过滤未替换 dirt: %d", got)
 	}
 }
+
+// TestFillReplaceMatchesAllStatesAndPropertySubset 验证 replace 谓词对齐原版：
+// 无属性方块名匹配该方块的全部状态，带属性匹配指定属性子集，#tag 匹配标签集合。
+func TestFillReplaceMatchesAllStatesAndPropertySubset(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	cfg.Ops = []string{"Builder"}
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer instance.testWorld().Close()
+	var buffer bytes.Buffer
+	player := &session{server: instance, writer: &buffer, name: "Builder"}
+	w := instance.testWorld()
+
+	logStates := registry.PlacementAxis["minecraft:oak_log"]
+	logX, logY, logZ := logStates[0], logStates[1], logStates[2]
+	stone := registry.BlockStateIDs["minecraft:stone"]
+	dirt := registry.BlockStateIDs["minecraft:dirt"]
+
+	w.SetBlock(0, 100, 0, logX)
+	w.SetBlock(1, 100, 0, logY)
+	w.SetBlock(2, 100, 0, logZ)
+	w.SetBlock(3, 100, 0, stone)
+
+	// 仅替换 axis=x 的原木。
+	instance.handleCommand(player, "/fill 0 100 0 3 100 0 minecraft:dirt replace minecraft:oak_log[axis=x]")
+	if got := w.BlockAt(0, 100, 0); got != dirt {
+		t.Fatalf("axis=x 原木未被替换: got %d, want dirt", got)
+	}
+	if got := w.BlockAt(1, 100, 0); got != logY {
+		t.Fatalf("axis=y 原木被误替换: got %d, want logY", got)
+	}
+	if got := w.BlockAt(2, 100, 0); got != logZ {
+		t.Fatalf("axis=z 原木被误替换: got %d, want logZ", got)
+	}
+
+	// 不带属性的 minecraft:oak_log 应匹配剩余所有朝向（y 和 z）。
+	instance.handleCommand(player, "/fill 0 100 0 3 100 0 minecraft:cobblestone replace minecraft:oak_log")
+	cobble := registry.BlockStateIDs["minecraft:cobblestone"]
+	if got := w.BlockAt(1, 100, 0); got != cobble || w.BlockAt(2, 100, 0) != cobble {
+		t.Fatalf("无属性 replace 未匹配全部原木状态: (1)=%d (2)=%d", w.BlockAt(1, 100, 0), w.BlockAt(2, 100, 0))
+	}
+	if got := w.BlockAt(3, 100, 0); got != stone {
+		t.Fatalf("非目标 stone 被误替换: got %d", got)
+	}
+}
+
+// TestFillKeepReplacesCaveAirAndVoidAir 验证 keep 模式按原版 isAir() 语义
+// 填充 cave_air 与 void_air，同时保留非空气方块。
+func TestFillKeepReplacesCaveAirAndVoidAir(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	cfg.Ops = []string{"Builder"}
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer instance.testWorld().Close()
+	var buffer bytes.Buffer
+	player := &session{server: instance, writer: &buffer, name: "Builder"}
+	w := instance.testWorld()
+
+	stone := registry.BlockStateIDs["minecraft:stone"]
+	dirt := registry.BlockStateIDs["minecraft:dirt"]
+	caveAir := registry.BlockStateIDs["minecraft:cave_air"]
+	voidAir := registry.BlockStateIDs["minecraft:void_air"]
+
+	w.SetBlock(0, 100, 0, caveAir)
+	w.SetBlock(1, 100, 0, voidAir)
+	w.SetBlock(2, 100, 0, dirt)
+
+	instance.handleCommand(player, "/fill 0 100 0 2 100 0 minecraft:stone keep")
+	if w.BlockAt(0, 100, 0) != stone || w.BlockAt(1, 100, 0) != stone {
+		t.Fatalf("keep 未填充 cave_air/void_air: (0)=%d (1)=%d", w.BlockAt(0, 100, 0), w.BlockAt(1, 100, 0))
+	}
+	if w.BlockAt(2, 100, 0) != dirt {
+		t.Fatalf("keep 误覆盖了 dirt: got %d", w.BlockAt(2, 100, 0))
+	}
+}
+
+// TestFillStrictSkipsNeighborUpdates 验证 1.21.11 strict 修饰符跳过红石/邻域更新。
+func TestFillStrictSkipsNeighborUpdates(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	cfg.Ops = []string{"Builder"}
+	instance, _ := joinServer(t, cfg, "Builder")
+	player := findSession(t, instance, "Builder")
+	baseX, baseY, baseZ := redstoneBase(instance)
+	y := baseY + 1
+	instance.testWorld().SetBlock(baseX, y, baseZ, world.AirBlock)
+	instance.testWorld().SetBlock(baseX+1, y, baseZ, world.AirBlock)
+	placeState(t, instance, baseX+1, y, baseZ, lampName, map[string]string{"lit": "false"})
+
+	instance.handleCommand(player, fmt.Sprintf("/fill %d %d %d %d %d %d minecraft:redstone_block strict",
+		baseX, y, baseZ, baseX, y, baseZ))
+	if _, props := blockProps(t, instance, baseX+1, y, baseZ); props["lit"] != "false" {
+		t.Fatal("strict 模式不应触发相邻红石灯点亮")
+	}
+}
+
+// TestFillResultZeroFailureDestroySameBlockAndRuleLimit 验证命令返回值、
+// 零填充报错、destroy 同方块破坏掉落、commandModificationBlockLimit 与 nil 玩家安全。
+func TestFillResultZeroFailureDestroySameBlockAndRuleLimit(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	cfg.Ops = []string{"Builder"}
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer instance.testWorld().Close()
+	var buffer bytes.Buffer
+	player := &session{server: instance, writer: &buffer, name: "Builder"}
+	w := instance.testWorld()
+	stone := registry.BlockStateIDs["minecraft:stone"]
+
+	// 首次填充 4 格应返回 success=true, result=4。
+	res := instance.executeCommandWithResult(player, player, commandSourceForSession(player), "/fill 0 100 0 1 100 1 minecraft:stone")
+	if !res.success || res.result != 4 {
+		t.Fatalf("首次填充结果 = %+v, want success=true result=4", res)
+	}
+	// 再次填充相同方块应返回 failure（0 变更）。
+	buffer.Reset()
+	res = instance.executeCommandWithResult(player, player, commandSourceForSession(player), "/fill 0 100 0 1 100 1 minecraft:stone")
+	if res.success || res.result != 0 {
+		t.Fatalf("零变更填充结果 = %+v, want failure", res)
+	}
+	if text := sessionOutputText(t, buffer.Bytes()); !strings.Contains(text, "没有填充任何方块") {
+		t.Fatalf("零变更提示 = %q", text)
+	}
+
+	// destroy 模式下同方块也会破坏并产生掉落（且 nil 玩家不崩溃）。
+	w.SetBlock(5, 100, 5, stone)
+	res = instance.handleFillCommand(nil, commandSource{dim: world.DimensionOverworld}, "5 100 5 5 100 5 minecraft:stone destroy")
+	if !res.success || res.result != 1 {
+		t.Fatalf("destroy 同方块结果 = %+v, want success=true result=1", res)
+	}
+
+	// commandModificationBlockLimit 限制生效。
+	if err := instance.rules.set("commandModificationBlockLimit", "4"); err != nil {
+		t.Fatal(err)
+	}
+	buffer.Reset()
+	res = instance.executeCommandWithResult(player, player, commandSourceForSession(player), "/fill 10 100 10 11 101 11 minecraft:dirt")
+	if res.success {
+		t.Fatalf("超出 commandModificationBlockLimit=4 时应拒绝，got %+v", res)
+	}
+	if text := sessionOutputText(t, buffer.Bytes()); !strings.Contains(text, "超出上限 4") {
+		t.Fatalf("超限提示 = %q", text)
+	}
+}

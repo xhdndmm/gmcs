@@ -38,6 +38,9 @@ type gameRuleSpec struct {
 // defaultMaxCommandChainLength 是 maxCommandChainLength 的默认值（原版 65536）。
 const defaultMaxCommandChainLength = 65536
 
+// defaultCommandModificationBlockLimit 是 commandModificationBlockLimit 的默认值（原版 32768）。
+const defaultCommandModificationBlockLimit = 32768
+
 var gameRuleSpecs = []gameRuleSpec{
 	{name: "doWeatherCycle", kind: gameRuleBool, defaultBool: true},
 	{name: "doDaylightCycle", kind: gameRuleBool, defaultBool: true},
@@ -52,6 +55,7 @@ var gameRuleSpecs = []gameRuleSpec{
 	{name: "doInsomnia", kind: gameRuleBool, defaultBool: true},
 	{name: "doEntityDrops", kind: gameRuleBool, defaultBool: true},
 	{name: "maxCommandChainLength", kind: gameRuleInt, defaultInt: defaultMaxCommandChainLength, minInt: 1, maxInt: 1<<31 - 1},
+	{name: "commandModificationBlockLimit", kind: gameRuleInt, defaultInt: defaultCommandModificationBlockLimit, minInt: 1, maxInt: 1<<31 - 1},
 }
 
 func gameRuleSpecByName(name string) (gameRuleSpec, bool) {
@@ -64,19 +68,20 @@ func gameRuleSpecByName(name string) (gameRuleSpec, bool) {
 }
 
 type gameRuleState struct {
-	doWeatherCycle               atomic.Bool
-	doDaylightCycle              atomic.Bool
-	keepInventory                atomic.Bool
-	mobGriefing                  atomic.Bool
-	naturalRegeneration          atomic.Bool
-	doMobSpawning                atomic.Bool
-	showDeathMessages            atomic.Bool
-	doTileDrops                  atomic.Bool
-	doMobLoot                    atomic.Bool
-	doInsomnia                   atomic.Bool
-	doEntityDrops                atomic.Bool
-	fireSpreadRadiusAroundPlayer atomic.Int32
-	maxCommandChainLength        atomic.Int32
+	doWeatherCycle                atomic.Bool
+	doDaylightCycle               atomic.Bool
+	keepInventory                 atomic.Bool
+	mobGriefing                   atomic.Bool
+	naturalRegeneration           atomic.Bool
+	doMobSpawning                 atomic.Bool
+	showDeathMessages             atomic.Bool
+	doTileDrops                   atomic.Bool
+	doMobLoot                     atomic.Bool
+	doInsomnia                    atomic.Bool
+	doEntityDrops                 atomic.Bool
+	fireSpreadRadiusAroundPlayer  atomic.Int32
+	maxCommandChainLength         atomic.Int32
+	commandModificationBlockLimit atomic.Int32
 }
 
 func (r *gameRuleState) reset() {
@@ -93,6 +98,7 @@ func (r *gameRuleState) reset() {
 	r.doEntityDrops.Store(true)
 	r.fireSpreadRadiusAroundPlayer.Store(128)
 	r.maxCommandChainLength.Store(defaultMaxCommandChainLength)
+	r.commandModificationBlockLimit.Store(defaultCommandModificationBlockLimit)
 }
 
 // get 返回规则的字符串值。
@@ -132,6 +138,12 @@ func (r *gameRuleState) get(name string) (string, bool) {
 			// 零值 gameRuleState（测试中直接构造的 Server）按默认值持久化，
 			// 避免把 0 写进 level.json 后被 load 的最小值校验拒绝。
 			value = defaultMaxCommandChainLength
+		}
+		return strconv.FormatInt(int64(value), 10), true
+	case "commandModificationBlockLimit":
+		value := r.commandModificationBlockLimit.Load()
+		if value == 0 {
+			value = defaultCommandModificationBlockLimit
 		}
 		return strconv.FormatInt(int64(value), 10), true
 	default:
@@ -188,6 +200,8 @@ func (r *gameRuleState) set(name, value string) error {
 		r.fireSpreadRadiusAroundPlayer.Store(int32(parsed))
 	case "maxCommandChainLength":
 		r.maxCommandChainLength.Store(int32(parsed))
+	case "commandModificationBlockLimit":
+		r.commandModificationBlockLimit.Store(int32(parsed))
 	default:
 		return fmt.Errorf("规则 %s 不是整数规则", name)
 	}
@@ -201,6 +215,14 @@ func (r *gameRuleState) maxCommandChainLengthLimit() int {
 		return int(limit)
 	}
 	return defaultMaxCommandChainLength
+}
+
+// commandModificationBlockLimitValue 返回 /fill、/clone 等批量方块修改命令的上限。
+func (r *gameRuleState) commandModificationBlockLimitValue() int64 {
+	if limit := r.commandModificationBlockLimit.Load(); limit > 0 {
+		return int64(limit)
+	}
+	return defaultCommandModificationBlockLimit
 }
 
 // raw 返回用于 level.json 的规则值。

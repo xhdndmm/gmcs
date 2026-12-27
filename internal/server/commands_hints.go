@@ -131,12 +131,14 @@ func commandArguments(name string) []protocol.CommandArg {
 							lit("force", true, entity(false, true)),
 							lit("normal", true, entity(false, true)))))))}
 	case "fill":
+		strict := lit("strict", true)
 		return []protocol.CommandArg{arg("from", protocol.BlockPosParser, false,
 			arg("to", protocol.BlockPosParser, false,
 				arg("block", protocol.BlockStateParser, true,
-					lit("replace", true, arg("filter", protocol.BlockStateParser, true)),
-					lit("keep", true), lit("destroy", true),
-					lit("hollow", true), lit("outline", true))))}
+					strict,
+					lit("replace", true, strict, arg("filter", protocol.BlockPredicateParser, true, strict)),
+					lit("keep", true, strict), lit("destroy", true, strict),
+					lit("hollow", true, strict), lit("outline", true, strict))))}
 	case "clone":
 		return []protocol.CommandArg{arg("from", protocol.BlockPosParser, false,
 			arg("to", protocol.BlockPosParser, false,
