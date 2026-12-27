@@ -100,7 +100,9 @@ func joinAt(t *testing.T, cfg config.Config, addr, name string, observers ...fun
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	if err := conn.SetDeadline(time.Now().Add(30 * time.Second)); err != nil {
+	// 与 playPacketTimeout 一致：race 模式下真实下界首次生成可能超过
+	// 60 秒，旧的 30 秒连接 deadline 会先于 expectPlayPacket 触发超时。
+	if err := conn.SetDeadline(time.Now().Add(playPacketTimeout)); err != nil {
 		t.Fatal(err)
 	}
 
