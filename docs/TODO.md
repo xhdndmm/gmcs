@@ -7,7 +7,7 @@
 >
 > 已完成批次、历史记录与本次移出的说明见 [TODO_ARCHIVE.md](TODO_ARCHIVE.md)。
 >
-> 2026-12-28 整理：已完成条目归档至 [TODO_ARCHIVE.md](TODO_ARCHIVE.md) §1.95–§1.96；纯外部客户端视觉/手感、人工对测与长时 soak 验证类条目已删除。
+> 2026-12-28 整理：已完成条目归档至 [TODO_ARCHIVE.md](TODO_ARCHIVE.md) §1.95–§1.96；纯外部客户端视觉/手感、人工对测与长时 soak 验证类条目已删除。已合并外部 1.21.11 审计清单并去重分类至 §2.7。
 
 ## 待完成
 
@@ -222,11 +222,11 @@
 
 #### 2.2.5 协议、命令、网络与代码标记
 
-- [~] 代码标记审计（2026-12-28，HEAD `72807161`）：`git grep -l -E 'TODO|未实现|暂不支持' HEAD -- '*.go'` 命中 **71/1459** 个 Go 文件（非测试 56、测试 15）。真实缺口/保守分支主要在 `density.go`/`noise.go` 未支持节点 panic、`sculk.go` 近似、`commands_data_mutate.go` 未识别 NBT 路径明确拒绝、`features.go` 未知地物标记 unsupported、`tools/genregistries` 生成近似；其余多为接口注释或保守错误返回。旧 2026-12-13 文件级表见 [TODO_ARCHIVE.md](TODO_ARCHIVE.md) §1.95。
+- [~] 代码标记审计（2026-12-28，HEAD `72807161`）：`git grep -l -E 'TODO|未实现|暂不支持' HEAD -- '*.go'` 命中 **71/1459** 个 Go 文件（非测试 56、测试 15）；旧 2026-12-13 文件级表见 [TODO_ARCHIVE.md](TODO_ARCHIVE.md) §1.95。逐项复核含标记的非测试 Go 文件并登记结论，已明确的缺口任务分类到 §2.7。
 
 #### 2.2.7 工程质量与文档
 
-- [~] 清理代码中过期的“未实现”注释：已修正活塞动画、漏斗矿车、载具攻击、随机刻、投掷物等；代码标记审计中的剩余条目多为真实限制，仍需逐项甄别。
+- [~] 清理代码中过期的“未实现”注释：已修正活塞动画、漏斗矿车、载具攻击、随机刻、投掷物等；继续复核 `entity.go`、`mining.go`、`session_part3.go` 等文件的真实限制与过期说明。
 
 ### 2.4 世界生成待办
 
@@ -234,10 +234,12 @@
   - [~] 雕刻器逐方块对比：cave/canyon/cave_extra 单类参考已对齐，多类交互残差尚未收敛。
   - [~] 结构运行时：地下结构覆盖面、Beardifier 逐结构残差与 carver 多类交互残差仍待。
   - [~] 地物与结构逐方块对齐：森林/村庄等完整参考残差未收敛；树木树冠/成功位置/region 合并顺序、结构起点模板与 bell 位置、模板材料、跨区块 FeaturePool 写入仍待；geode/iceberg/end spike/monster room/root system/折跃门外岛结构等仍待逐方块对拍验证。
-- [~] 其他配方类型：配方结果组件目前只接受 `minecraft:suspicious_stew_effects`，其他结果组件仍跳过。
+- [~] 其他配方类型：配方结果组件目前只接受 `minecraft:suspicious_stew_effects`，其他结果组件仍跳过；同时补全 `tools/genregistries/recipes.go` 跳过的生成字段（`result.components` 等）。
 - [~] 更多生物：2026-12-26 已在 `internal/server/mob_interact.go` 补齐繁殖喂食
       粒子（幼年加速成长广播 `minecraft:happy_villager` ×7）与进食音效（优先
       `entity.<kind>.eat`，回退 `entity.generic.eat`）；其余特殊生物行为按各自条目继续收敛。
+
+- [ ] 更换 `world_seed` 后重建已有区块的语义与新旧地形接缝处理。
 
 ### 2.5 原版世界生成全局残差复跑
 
@@ -258,3 +260,188 @@
 - Goal 内只使用 `ctx.random()` / `ctx.nextInt(n)`，保持与 legacy 相同的 `s.nextRandom()` 调用次数和顺序。
 - Goal 不直接产生副作用；只能使用 `aiContext` 的 pending helper。
 - 通过 `go test ./internal/server -run 'TestMobAITrace|TestGoalSelector|TestAI' -count=1`、对应生物测试与 `go vet ./internal/server`，并同步 `docs/AI_ARCH.md`。
+
+### 2.7 外部审计清单整合（1.21.11 协议 / 玩法 / 内容 / 技术债）
+
+> 来源：外部 `todo-checklist.md` 与现有 TODO/TODO_ARCHIVE 去重分类。已剔除重复的世界生成残差项、真实客户端人工验证与长时 soak 类条目。
+
+#### P0 协议兼容与崩溃防线
+
+##### 游戏规则（1.21.11 注册表化）
+
+- [ ] 将 `/gamerule` 迁移至 `minecraft:` 命名空间 + `snake_case` 名称。
+- [ ] 兼容旧 camelCase 名称（按原版规则决定是否保留别名/报错语义）。
+- [ ] 实现 3 条语义反转规则：`raids`、`elytra_movement_check`、`player_movement_check`。
+- [ ] `max_command_sequence_length` 下限由 1 修正为 0。
+- [ ] `spawn_mobs=false` 同时阻断区块生成刷怪。
+- [ ] `fire_spread_radius_around_player` 补齐 0 禁用边界测试。
+- [ ] 补齐缺失规则：`players_sleeping_percentage`、`random_tick_speed`、`max_snow_accumulation_height`、`respawn_radius`、`immediate_respawn`、`limited_crafting`、`max_entity_cramming`、`max_block_modifications`、`max_command_forks`、`players_nether_portal_creative_delay`、`players_nether_portal_default_delay`、`command_blocks_work`、`show_advancement_messages`、`spawn_patrols`、`spawn_wandering_traders`、`spawn_wardens`、`spawner_blocks_work`、`spread_vines`、`locator_bar`。
+- [ ] 补齐规则：`fall_damage`、`drowning_damage`、`fire_damage`、`freeze_damage`、`pvp`、`tnt_explodes`、`ender_pearls_vanish_on_death`、`allow_entering_nether_using_portals`、`command_block_output`、`spawn_monsters`、`global_sound_events`、`reduced_debug_info`、实验性 `max_minecart_speed`。
+- [ ] 随机刻绑定可调 `random_tick_speed`（不再硬编码 3/4096）。
+- [ ] 以官方 1.21.11 jar 数据核对 `show_death_messages` 注册表名。
+- [ ] 统一数值规则的上下限校验。
+
+##### 命令与世界生成崩溃防线
+
+- [ ] `/worldborder` 时间单位改为默认 tick，支持 `s`/`d` 后缀。
+- [ ] 消除 `internal/world/vanilla/density.go` 3 处显式 `panic`。
+- [ ] 消除 `internal/world/vanilla/noise.go` 2 处正八度 Perlin 显式 `panic`。
+- [ ] 处理 `features.go` 未知地物类型的 `unsupported` 路径。
+
+##### serverbound 包补齐
+
+- [ ] `set_slot_state`（合成器 Crafter 槽位禁用/启用同步）。
+- [ ] `pick_item_from_block`。
+- [ ] `pick_item_from_entity`。
+- [ ] `advancement_tab`。
+- [ ] `configuration_acknowledged`。
+- [ ] `pong`。
+- [ ] 复核 serverbound 审计表其余未完整处理项。
+
+##### 协议与数据审计
+
+- [ ] 逐项复核含 TODO/未实现/暂不支持标记的非测试 Go 文件并登记结论。
+- [ ] 核对 clientbound 包数 146 vs `PACKET_ORACLE.md` 159 的 13 个差额。
+- [ ] 复核 1.21.6–1.21.11 新增数据包逐 ID。
+- [ ] 下发非同步世界生成注册表标签（如 `worldgen/structure`）。
+
+#### P1 1.21.11 核心玩法闭环
+
+##### 长矛与武器数据组件
+
+- [ ] `minecraft:attack_range`（`min_range`/`max_range`/`hitbox_margin`/`mob_factor`）。
+- [ ] `minecraft:kinetic_weapon`。
+- [ ] `minecraft:piercing_weapon`。
+- [ ] `minecraft:damage_type`。
+- [ ] `minecraft:minimum_attack_charge`。
+- [ ] `minecraft:swing_animation`。
+- [ ] `minecraft:use_effects`。
+- [ ] Lunge 附魔 1–3 级（水平推进、饥饿消耗、耐久损耗、动画）。
+- [ ] 长矛客户端前冲位移同步。
+- [ ] 冲锋攻击（Charge）：基于相对速度的持续多段伤害与击落骑手。
+- [ ] 刺击（Jab）：按材料分档冷却与多目标命中。
+- [ ] 七种材料长矛配方完整性。
+- [ ] 金长矛吸引猪灵（Oh Shiny）。
+- [ ] 骷髅变种与溺尸不再拾取长矛。
+- [ ] 猪灵/僵尸猪灵持矛冲锋 AI。
+- [ ] 验证长矛不触发幽匿振动。
+- [ ] 验证刺穿箭漏击同格生物修复。
+- [ ] 验证多射弩次要弹射物提示行修复。
+- [ ] 下界合金马铠（锻造台：钻石马铠 + 模板 + 下界合金锭；19 护甲/3 韧性/免疫火焰岩浆）。
+- [ ] 更新 `tools/genregistries` 的 `smithing_transform` 条目。
+
+##### 新生物与马匹重做
+
+- [ ] 僵尸马自然生成（黑暗处，平原/热带草原）并携带僵尸骑手，计入敌对刷怪上限，阳光下燃烧（穿马铠免晒）。
+- [ ] 僵尸马红蘑菇治疗与引诱、击杀掉 2–3 腐肉、骑手概率掉红蘑菇；玩家互动后转持久化；移除骑手后可拴绳。
+- [ ] 僵尸马 25 生命值与随机速度/跳跃力。
+- [ ] 暖水海洋珊瑚变种僵尸鹦鹉螺；溺尸骑乘僵尸鹦鹉螺自然生成；鹦鹉螺吸引溺尸与幼年生成。
+- [ ] 鹦鹉螺上鞍后 16 格游荡限制与剪刀取鞍；`#nautilus_bucket_food` 标签。
+- [ ] 鹦鹉螺铠 5 种材质与埋藏宝藏战利品来源；僵尸鹦鹉螺陆地阳光燃烧及亡灵伤害反转/免疫。
+- [ ] 持矛尸壳 + 干尸双骑骆驼尸壳自然生成；击杀骑手后驯服骆驼尸壳；`#camel_husk_food` 标签。
+- [ ] 干尸仅地表 0 光照生成（不进洞穴）且免疫阳光燃烧；亡灵伤害反转/激怒犰狳规则补全。
+- [ ] 马/驴/骡/骆驼/僵尸马/骆驼尸壳被玩家骑乘时水中不下沉（骷髅马仍下沉）；被生物控制时不恐慌；驯服马避开仙人掌与甜浆果丛。
+- [ ] 鹦鹉模仿僵尸鹦鹉螺/僵尸马/骆驼尸壳/干尸音效；蝙蝠 10/20–11/03 高刷期移除。
+- [ ] 潜行右键生物转移拴绳、防秒断重拴与 `leash_knot` 掉落返还；被生物骑乘时禁止拴绳（MC-304212）。
+
+##### 进度体系
+
+- [ ] 新增 Mob Kabob（单次长矛冲锋命中 5 只生物）。
+- [ ] 更新 How Did We Get Here?、Best Friends Forever、The Parrots and the Bats、Two by Two、Monster Hunter、A Throwaway Joke、Take Aim、It Spreads、Oh Shiny。
+- [ ] 补触发器：`fall_from_height`、`ride_entity_in_lava`、`allay_drop_item_on_block`、`avoid_vibration`、`kill_mob_near_sculk_catalyst`、`thrown_item_picked_up_by_player`。
+
+#### P2 技术栈与生态互通
+
+##### 1.21.11 数据/资源包
+
+- [ ] 对齐 Data Pack `94.0` / Resource Pack `75.0`，并核实参考世界脚本的 `pack_format`（81 vs 94.0）。
+- [ ] Timelines（`data/<ns>/timeline/<id>.json`）。
+- [ ] Environment Attributes 迁移：维度 `ultrawarm`/`bed_works`/`respawn_anchor_works`/`cloud_height`/`piglin_safe`/`has_raids`/`natural`/`effects`→`skybox`/`cardinal_light`/`fixed_time`→`has_fixed_time`，群系 `minecraft:gameplay/*`、`visual/*`、`audio/*`。
+- [ ] 新增 `#can_glide_through` 方块标签（鞘翅穿藤蔓）。
+- [ ] 支持 `.zip` 数据包（进度/函数/战利品扫描）。
+- [ ] 云层运动全服同步；资源包 `75.0` 协商。
+
+##### 1.21.6 内容
+
+- [ ] `/stopwatch`（`create`/`query`/`restart`/`remove`）与 `execute if/unless stopwatch` 浮点范围比较。
+- [ ] `/waypoint list` / `modify <目标> color|style`。
+- [ ] `waypoint_transmit_range` 属性与 Waypoint 网络包（定位条）。
+- [ ] Dialogs 对话框系统（注册表定义、表单控件、内置对话框、暂停菜单快捷操作）。
+- [ ] `/datapack create`。
+- [ ] `/place template`。
+- [ ] 喷溅药水统一范围效果强度（移除距离缩放）。
+- [ ] 严格 JSON 解析全面启用。
+
+##### 1.21.9 与运维协议
+
+- [ ] MSMP（Minecraft Server Management Protocol）。
+- [ ] Code of Conduct（`codeofconduct` 目录）。
+- [ ] RCON。
+- [ ] GameSpy4 UDP Query。
+
+##### 其余命令与工程评估
+
+- [ ] `/execute store bossbar|block|entity`。
+- [ ] `/execute store score` holder 支持字面名以外目标、按原版计分。
+- [ ] `/random` 命名随机序列。
+- [ ] `/loot` 修复空上下文导致实体条件永不命中。
+- [ ] `/loot` 溢出掉落位置（固定方块中心 → 原版行为）。
+- [ ] `/spreadplayers` 支持非玩家实体并跑完整 `spawn_safety`。
+- [ ] `/playsound` `min_volume` 生效或核实 1.21.11 包字段。
+- [ ] 评估 JFR 等价物（或记录以 pprof/metrics 替代的决策）。
+
+#### P3 长期功能收口
+
+##### 持久化与运行调度
+
+- [ ] 持久化 `/schedule` 计划函数队列。
+- [ ] 持久化流浪商人刷怪冷却与寿命；持久化蝌蚪成长计时；持久化豹猫信任；持久化蝙蝠倒挂状态；持久化鹦鹉肩乘状态。
+- [ ] 持久化 Sculk Catalyst cursor；持久化珊瑚死亡计划刻；持久化冰霜行者霜冰老化。
+- [ ] 末地水晶持久化补 `ShowBottom` 等字段；告示牌 `filtered_messages` 存完整组件样式。
+- [ ] `players.json` 强杀丢失窗口（改 JSON 原子写或并入 level.dat）。
+- [ ] 自定义 bossbar 存入 `level.dat`；`whitelist.json` 存 UUID。
+- [ ] 区块卸载 5 秒周期扫描改即时卸载。
+- [ ] 超大范围红石/爆炸延迟光照更新与重发策略复刻。
+- [ ] 无玩家时出生点区块 ticking 行为对齐（spawn chunk ticking）。
+- [ ] 评估原版 Anvil 互通（v25 自定义格式或工具链）。
+
+##### 方块/物品/容器/红石/配方
+
+- [ ] 1,166 注册方块逐方块验收。
+- [ ] `tools/genregistries/shapes.go` 少数装饰方块碰撞盒精确化。
+- [ ] `commands_data_mutate.go` 12 处、`commands_entities.go` 2 处未识别 NBT 字段支持。
+- [ ] 冒险模式 `can_place_on`/`can_break` NBT/嵌套组件谓词。
+- [ ] 物品自定义名/耐久/铁砧惩罚等未列组件随槽位完整同步；展示框旧式 `tag` 全量组件映射。
+- [ ] `sculk.go` 覆盖全部 40 种 GameEvent、精确遮挡判定、事件玩家级警告。
+- [ ] Sculk Catalyst 异步/无界模拟（覆盖玩家/盔甲架死亡、箭矢/爆炸经验抑制、bloom 动画、灵魂粒子、进度）。
+- [ ] 漏斗与矿车/箱子船传输改非快照事务。
+- [ ] 活塞逐方块形状、楼梯转角、门铰链侧、特殊容器爆炸、非玩家头颅细粒度状态。
+- [ ] 蜂箱 `fillBeeHive` 释放 `entityMu` 后触发邻居更新修复比较器延迟；蛋糕蜡烛单独熄灭。
+- [ ] 发光地衣骨粉合并单面；海带检查水面高度；死珊瑚保留 `waterlogged`；讲台区分原版命令方块权限。
+- [ ] 铜傀儡 3 秒检查/开箱动画；发射器剪刀无目标保留槽位；树苗骨粉约 45% 生长概率。
+- [ ] 天气降雪/结冰抽样率与温度随高度修正、`MOTION_BLOCKING` 天空暴露。
+- [ ] `loot.go` 未知条件/函数、复杂 block tag/NBT 谓词、数据包自定义标签、`enchant_randomly` 数据包标签选项。
+- [ ] `mob_drops=false` 覆盖 XP 与装备掉落。
+
+##### 生物 AI/战斗/传送门
+
+- [ ] `WalkNodeEvaluator`/`FlyNodeEvaluator` 全部代价与特殊方块规则逐项对拍；寻路失败回退对齐（去直线/随机侧移）；飞行与 Allay 三维空气节点代价建模。
+- [ ] 状态效果对寻路/攻击冷却/目标选择的完整模拟；反弃用细项（猫/豹猫年龄阈值、巡逻队例外、猪灵/僵尸村民持久化条件）。
+- [ ] 海豚/守卫者/村民生成权重与结构来源。
+- [ ] 山羊完整 `RamAttackGoal` 状态机动画与音效；鹦鹉 `LandOnOwnersShoulderGoal` 自然落肩 + 20/100 tick 冷却 + 肩部环境音；熊猫单亲繁殖路径。
+- [ ] 村民完整 POI 重寻与职业方块变更动画；流浪商人与巡逻队村庄规避；狼湿身含雨水。
+- [ ] 鸣骇者 `HeartHealth=20`、受击无敌帧、近战转嫁伤害。
+- [ ] 反作弊各状态阈值逐项对拍；深海探索者服务端权威游泳；荆棘生物护甲耐久。
+- [ ] 烟花伤害/爆炸击退精确化；床躺姿/朝向服务端建模；骑乘挽具与玩家 64/80 格动态元数据同步验证。
+- [ ] 下界传送门框架搜索顺序、出口相对位点/安全落点；末地出口平台逐项布局。
+
+##### 归档矛盾清理
+
+- [ ] 配方书解锁与持久化（核实是否按已解锁集合过滤）。
+- [ ] 生物踩踏耕地（区分下落/行走）。
+- [ ] `doMobLoot`/`mob_drops` 现状核实。
+- [ ] 统一结构验收口径（结构本身 0 差 vs 整窗口 0 差）。
+
+##### 文档与仓库卫生
+
+- [ ] 更新 README / 架构 / 协议 / 兼容性文档。
