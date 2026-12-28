@@ -120,6 +120,14 @@ func (b *baseChunk) BlockAt(x, y, z int) SurfaceBlock {
 	return SurfaceBlockByID(b.blocks[index])
 }
 
+func (b *baseChunk) BlockIDAt(x, y, z int) uint16 {
+	if !b.InRange(x, y, z) {
+		return blockIDAir
+	}
+	index := ((y-b.minY)*16+(z-b.minZ))*16 + (x - b.minX)
+	return b.blocks[index]
+}
+
 func (b *baseChunk) OceanFloorHeights() *[256]int {
 	if b == nil {
 		return nil

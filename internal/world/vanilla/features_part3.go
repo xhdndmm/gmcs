@@ -257,6 +257,7 @@ type featurePosition struct {
 // 的矿脉可以延伸到相邻区块；只在中心区块内裁切会丢失这些方块。
 type featureChunkView interface {
 	BlockAt(x, y, z int) SurfaceBlock
+	BlockIDAt(x, y, z int) uint16
 	OceanFloorHeight(x, z int) int
 	OceanFloorHeights() *[256]int
 	SurfaceHeights() *[256]int
@@ -400,6 +401,67 @@ func (w *featureWorld) BlockAt(x, y, z int) SurfaceBlock {
 	return chunk.BlockAt(x, y, z)
 }
 
+func (w *featureWorld) BlockIDAt(x, y, z int) uint16 {
+	minY := w.source.MinY
+	if y < minY || y >= minY+w.source.Height {
+		return blockIDAir
+	}
+	sx, sz, ok := w.chunkSlot(x, z)
+	if !ok {
+		return blockIDAir
+	}
+	yBit := uint32(1) << uint((y-minY)>>4)
+	oMask := w.overlayMask[sx][sz] & yBit
+	pMask := w.priorMask[sx][sz] & yBit
+	if (oMask | pMask) != 0 {
+		key := makeBiomeKey(x, y, z)
+		if oMask != 0 {
+			if id, ok := w.overlay[key]; ok {
+				return id
+			}
+		}
+		if pMask != 0 {
+			if id, ok := w.prior[key]; ok {
+				return id
+			}
+		}
+	}
+	if sx == 1 && sz == 1 {
+		return w.source.BlockIDAt(x, y, z)
+	}
+	chunk := w.chunks[sx][sz]
+	if chunk == nil {
+		chunk = w.chunkAt(x, z)
+		if chunk == nil {
+			return blockIDAir
+		}
+	}
+	return chunk.BlockIDAt(x, y, z)
+}
+
+func (w *featureWorld) SetBlockID(x, y, z int, id uint16) {
+	minY := w.source.MinY
+	if y < minY || y >= minY+w.source.Height {
+		return
+	}
+	sx, sz, ok := w.chunkSlot(x, z)
+	if !ok {
+		return
+	}
+	yBit := uint32(1) << uint((y-minY)>>4)
+	if sx != 1 || sz != 1 {
+		w.overlay[makeBiomeKey(x, y, z)] = id
+		w.overlayMask[sx][sz] |= yBit
+	} else if (w.priorMask[1][1] & yBit) != 0 {
+		key := makeBiomeKey(x, y, z)
+		if _, ok := w.prior[key]; ok {
+			w.overlay[key] = id
+			w.overlayMask[1][1] |= yBit
+		}
+	}
+	w.source.SetBlockID(x, y, z, id)
+}
+
 func (w *featureWorld) SetBlock(x, y, z int, block SurfaceBlock) {
 	minY := w.source.MinY
 	if y < minY || y >= minY+w.source.Height {
@@ -428,7 +490,8 @@ func (w *featureWorld) SetBlock(x, y, z int, block SurfaceBlock) {
 
 // AnyOceanFloorAtLeast 在矩形范围内查找是否存在高度 >= threshold 的列。
 // 矿石放置的 validColumn 只需要这个布尔判断；按区块批量读取高度数组，
-// 避免对矩形内每一列都走一次 chunkAt/接口调用。
+// 先扫已物化槽位（尤其是中心区块），命中即返回，避免为必然通过的地下
+// 矿石提前物化未访问的邻区基础地形。
 func (w *featureWorld) AnyOceanFloorAtLeast(x1, z1, x2, z2, threshold int) bool {
 	if x1 > x2 {
 		x1, x2 = x2, x1
@@ -438,6 +501,7 @@ func (w *featureWorld) AnyOceanFloorAtLeast(x1, z1, x2, z2, threshold int) bool 
 	}
 	chunkX1, chunkX2 := x1>>4, x2>>4
 	chunkZ1, chunkZ2 := z1>>4, z2>>4
+	hasUnloaded := false
 	for cz := chunkZ1; cz <= chunkZ2; cz++ {
 		for cx := chunkX1; cx <= chunkX2; cx++ {
 			sx, sz, ok := w.chunkSlot(cx<<4, cz<<4)
@@ -446,13 +510,36 @@ func (w *featureWorld) AnyOceanFloorAtLeast(x1, z1, x2, z2, threshold int) bool 
 			}
 			heights := w.oceans[sx][sz]
 			if heights == nil {
-				if w.chunkAt(cx<<4, cz<<4) == nil {
-					continue
+				hasUnloaded = true
+				continue
+			}
+			startX, endX := maxInt(x1, cx<<4), minInt(x2, (cx<<4)+15)
+			startZ, endZ := maxInt(z1, cz<<4), minInt(z2, (cz<<4)+15)
+			for z := startZ; z <= endZ; z++ {
+				row := (z & 15) * 16
+				for x := startX; x <= endX; x++ {
+					if heights[row+(x&15)] >= threshold {
+						return true
+					}
 				}
-				heights = w.oceans[sx][sz]
-				if heights == nil {
-					continue
-				}
+			}
+		}
+	}
+	if !hasUnloaded {
+		return false
+	}
+	for cz := chunkZ1; cz <= chunkZ2; cz++ {
+		for cx := chunkX1; cx <= chunkX2; cx++ {
+			sx, sz, ok := w.chunkSlot(cx<<4, cz<<4)
+			if !ok || w.oceans[sx][sz] != nil {
+				continue
+			}
+			if w.chunkAt(cx<<4, cz<<4) == nil {
+				continue
+			}
+			heights := w.oceans[sx][sz]
+			if heights == nil {
+				continue
 			}
 			startX, endX := maxInt(x1, cx<<4), minInt(x2, (cx<<4)+15)
 			startZ, endZ := maxInt(z1, cz<<4), minInt(z2, (cz<<4)+15)
