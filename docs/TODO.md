@@ -7,7 +7,7 @@
 >
 > 已完成批次、历史记录与本次移出的说明见 [TODO_ARCHIVE.md](TODO_ARCHIVE.md)。
 >
-> 2026-12-28 整理：已完成条目归档至 [TODO_ARCHIVE.md](TODO_ARCHIVE.md) §1.95；纯外部客户端视觉/手感、人工对测与长时 soak 验证类条目已删除。
+> 2026-12-28 整理：已完成条目归档至 [TODO_ARCHIVE.md](TODO_ARCHIVE.md) §1.95–§1.96；纯外部客户端视觉/手感、人工对测与长时 soak 验证类条目已删除。
 
 ## 待完成
 
@@ -212,15 +212,6 @@
 
 #### 2.2.3 生物（友好/敌对/中立）
 
-- [x] 敌对：攻击者记忆/仇恨优先级、僵尸攻击村民与傀儡、唤魔者召唤冷却、
-      凋灵半血召唤凋灵骷髅、劫掠兽咆哮伤害/击退、凋灵破坏方块
-      （`TestWitherBreaksNearbyBlocks`）、潜影贝可见弹射物与漂浮
-      （`TestShulkerBulletLevitation`）已接入；监守者（出土/嗅探增怒定位/振动调查/
-      声波蓄力击退/60s 空闲钻地消失）、旋风人（弹射物反弹/射程侧移 Slide/长跳/风弹）、
-      猪灵（灵魂火系排斥回避/金锭端详暂停/持弩远程射击与近身撤退/狩猎与幼崽骑乘）
-      及末影龙 24 节点 11 阶段状态机与水晶摧毁受创/转扫射已补齐并接入回归测试
-      （`mob_ai_behaviors_test.go`、`ai_trace_test.go`、`dragon_phase_trace_test.go`）。
-
 - [~] 中立/敌对仇恨：近战与玩家弓箭命中会记录攻击者并优先追击，
       僵尸家族 16 格内会同步仇恨；僵尸主动攻击村民/傀儡；傀儡/狼
       记录生物攻击者并优先反击；概率增援与增援上限已接入
@@ -229,19 +220,9 @@
 - [~] 跳跃提升已放宽寻路台阶与 tryMoveMob 上跳高度；力量/虚弱已参与
       生物近战伤害；水下呼吸（生物无氧气模型）与状态效果粒子逐项验证仍待。
 
-- [x] 自然生成：per-chunk 单区块密度（含各原版 MobCategory 独立上限）、类别独立刷怪配额与计时、模拟距离过滤、持久化生物豁免自然 mobcap、和平难度跨模拟距离即时清理及结构专属刷怪已补齐并接入回归测试（`spawn_quota_f46_test.go`、`spawn_quota_density_test.go`）。
-
-- [x] 寻路：八邻接对角移动、切角阻挡、三维水体/飞行 A* 防对角切角避障、地面 3D 洞穴 `GroundMode`（完整 `MaxStepUp`/`MaxFall`、跳跃/下跳代价、顶棚覆盖自动回退与室内门前路径覆盖）均已补齐并接入回归测试与基准校验（`pathfind3d_cave_test.go`、`pathfind_3d_cave_test.go`）。
-
-#### 2.2.4 非生物实体
-
-- [x] 载具完整物理：矿车坡道重力/自然阻力/容器满度阻力/动力铁轨加速与靠墙起步及断电制动/平轨碰撞停靠/载具间动量碰撞/命令方块矿车冷却/无人载具同步，以及船浮力与波浪/水下下沉与 60 tick 弹出/划桨角速度转向与衰减/陆地与冰面摩擦已补齐并接入回归测试（`vehicle_physics_test.go`）；船/矿车攻击移除与持久化兼容保持不回归。
-
 #### 2.2.5 协议、命令、网络与代码标记
 
 - [~] 代码标记审计（2026-12-28，HEAD `72807161`）：`git grep -l -E 'TODO|未实现|暂不支持' HEAD -- '*.go'` 命中 **71/1459** 个 Go 文件（非测试 56、测试 15）。真实缺口/保守分支主要在 `density.go`/`noise.go` 未支持节点 panic、`sculk.go` 近似、`commands_data_mutate.go` 未识别 NBT 路径明确拒绝、`features.go` 未知地物标记 unsupported、`tools/genregistries` 生成近似；其余多为接口注释或保守错误返回。旧 2026-12-13 文件级表见 [TODO_ARCHIVE.md](TODO_ARCHIVE.md) §1.95。
-
-- [x] 服务端消息签名链/确认窗口、Mojang 会话公钥 KeySignature 验证与后台拉取公钥、以及带签名命令（0x07）参数签名校验均已实现并补齐协议与会话测试（`TestMojangPlayerKeySignatureVerification`、`TestServerVerifyChatKeySignature`、`TestFetchMojangPlayerCertificateKeys`、`TestMarshalSignedChatCommandRoundTrip`、`TestSignedCommandArgumentSignatureVerification`、`TestSignedCommandDefaultMojangKeyAutoFetchPath`）。
 
 #### 2.2.7 工程质量与文档
 

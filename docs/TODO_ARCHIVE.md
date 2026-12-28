@@ -1,7 +1,7 @@
 
 # TODO 归档：已完成批次
 
-> 本文件是 [TODO.md](TODO.md) 的已完成工作归档，保存编号 `1.1`–`1.95` 的
+> 本文件是 [TODO.md](TODO.md) 的已完成工作归档，保存编号 `1.1`–`1.96` 的
 > 批次记录与早期功能明细。**当前可执行工作不在这里**：路线图与待完成项见
 > [TODO.md](TODO.md)；整理前快照与已知限制见本文 §1.93。
 >
@@ -21,6 +21,7 @@
 
 | 编号 | 主题 | 日期 |
 | --- | --- | --- |
+| [1.96](#196-p2-功能补齐已完成条目2026-12-28-归档) | P2 功能补齐已完成条目（从待办中移出） | 2026-12-28 |
 | [1.95](#195-todomd-已完成与过期条目清理2026-12-28-归档) | TODO.md 已完成与过期条目清理（从待办中移出） | 2026-12-28 |
 | [1.94](#194-todomd-已完成条目2026-12-27-归档) | TODO.md 已完成条目（从待办中移出） | 2026-12-27 |
 | [1.93](#193-整理前-todomd-全文快照2026-12-25) | 整理前 TODO.md 全文快照（状态说明、历史记录、已知限制） | 2026-12-25 |
@@ -121,6 +122,27 @@
 
 > 编号 1.47 在历史批次中从未使用（空缺）；为不破坏历史引用，其余编号
 > 保持原样，未重新编号。
+
+## 1.96 P2 功能补齐已完成条目（2026-12-28 归档）
+
+> 本批从 `TODO.md` 移出 `bc1e5938` P2 功能补丁已完成的条目：载具完整物理、自然生成配额与密度、3D 洞穴/飞行寻路、敌对 AI（监守者/旋风人/猪灵/末影龙）、服务端消息与命令参数签名链。
+
+- [x] 敌对：攻击者记忆/仇恨优先级、僵尸攻击村民与傀儡、唤魔者召唤冷却、
+      凋灵半血召唤凋灵骷髅、劫掠兽咆哮伤害/击退、凋灵破坏方块
+      （`TestWitherBreaksNearbyBlocks`）、潜影贝可见弹射物与漂浮
+      （`TestShulkerBulletLevitation`）已接入；监守者（出土/嗅探增怒定位/振动调查/
+      声波蓄力击退/60s 空闲钻地消失）、旋风人（弹射物反弹/射程侧移 Slide/长跳/风弹）、
+      猪灵（灵魂火系排斥回避/金锭端详暂停/持弩远程射击与近身撤退/狩猎与幼崽骑乘）
+      及末影龙 24 节点 11 阶段状态机与水晶摧毁受创/转扫射已补齐并接入回归测试
+      （`mob_ai_behaviors_test.go`、`ai_trace_test.go`、`dragon_phase_trace_test.go`）。
+
+- [x] 自然生成：per-chunk 单区块密度（含各原版 MobCategory 独立上限）、类别独立刷怪配额与计时、模拟距离过滤、持久化生物豁免自然 mobcap、和平难度跨模拟距离即时清理及结构专属刷怪已补齐并接入回归测试（`spawn_quota_f46_test.go`、`spawn_quota_density_test.go`）。
+
+- [x] 寻路：八邻接对角移动、切角阻挡、三维水体/飞行 A* 防对角切角避障、地面 3D 洞穴 `GroundMode`（完整 `MaxStepUp`/`MaxFall`、跳跃/下跳代价、顶棚覆盖自动回退与室内门前路径覆盖）均已补齐并接入回归测试与基准校验（`pathfind3d_cave_test.go`、`pathfind_3d_cave_test.go`）。
+
+- [x] 载具完整物理：矿车坡道重力/自然阻力/容器满度阻力/动力铁轨加速与靠墙起步及断电制动/平轨碰撞停靠/载具间动量碰撞/命令方块矿车冷却/无人载具同步，以及船浮力与波浪/水下下沉与 60 tick 弹出/划桨角速度转向与衰减/陆地与冰面摩擦已补齐并接入回归测试（`vehicle_physics_test.go`）；船/矿车攻击移除与持久化兼容保持不回归。
+
+- [x] 服务端消息签名链/确认窗口、Mojang 会话公钥 KeySignature 验证与后台拉取公钥、以及带签名命令（0x07）参数签名校验均已实现并补齐协议与会话测试（`TestMojangPlayerKeySignatureVerification`、`TestServerVerifyChatKeySignature`、`TestFetchMojangPlayerCertificateKeys`、`TestMarshalSignedChatCommandRoundTrip`、`TestSignedCommandArgumentSignatureVerification`、`TestSignedCommandDefaultMojangKeyAutoFetchPath`）。
 
 ## 1.95 TODO.md 已完成与过期条目清理（2026-12-28 归档）
 
