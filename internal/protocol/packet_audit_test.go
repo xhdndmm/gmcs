@@ -23,8 +23,10 @@ import (
 	"go/parser"
 	"go/token"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -1524,4 +1526,94 @@ func auditPlayerPublicKeyDER() []byte {
 		panic(err)
 	}
 	return key
+}
+
+// TestClientboundAuditCountAnd1216To12111PacketIDs 核对 clientbound 审计表与
+// docs/PACKET_ORACLE.md 的包数口径（159 官方 Config+Play ID vs 导出编码函数数），
+// 并逐 ID 校验 1.21.6–1.21.11 新增数据包的协议映射。
+func TestClientboundAuditCountAnd1216To12111PacketIDs(t *testing.T) {
+	uniqueByStage := map[string]map[int32]bool{
+		packetStageLogin:         {},
+		packetStageConfiguration: {},
+		packetStagePlay:          {},
+	}
+	for _, row := range clientboundPackets {
+		uniqueByStage[row.stage][row.id] = true
+	}
+	if got := len(clientboundPackets); got < 149 {
+		t.Fatalf("clientboundPackets 条目数 = %d, want >= 149", got)
+	}
+	if got := len(uniqueByStage[packetStageConfiguration]); got < 8 {
+		t.Fatalf("configuration 唯一包 ID 数 = %d, want >= 8", got)
+	}
+	if got := len(uniqueByStage[packetStagePlay]); got < 100 {
+		t.Fatalf("play 唯一包 ID 数 = %d, want >= 100", got)
+	}
+
+	// 核对 docs/PACKET_ORACLE.md 中的官方 1.21.11 包表（20 Config + 139 Play = 159）
+	// 及 1.21.6–1.21.11 新增包 ID。
+	data, err := os.ReadFile(filepath.Join("..", "..", "docs", "PACKET_ORACLE.md"))
+	if err != nil {
+		t.Fatalf("read docs/PACKET_ORACLE.md: %v", err)
+	}
+	content := string(data)
+	parts := strings.Split(content, "## Play（139 个）")
+	if len(parts) < 2 {
+		t.Fatal("docs/PACKET_ORACLE.md 缺少 Play（139 个）段落")
+	}
+	rowRe := regexp.MustCompile(`(?m)^\| (\d+) \| \x60(minecraft:[^\x60]+)\x60 \| ([^|]+) \|$`)
+	cfgMatches := rowRe.FindAllStringSubmatch(parts[0], -1)
+	playSection := strings.Split(parts[1], "\n## ")[0]
+	playMatches := rowRe.FindAllStringSubmatch(playSection, -1)
+
+	if len(cfgMatches) != 20 || len(playMatches) != 139 {
+		t.Fatalf("PACKET_ORACLE.md 包数 = Config %d + Play %d, want 20 + 139 (159)", len(cfgMatches), len(playMatches))
+	}
+
+	cfgByName := make(map[string]int, len(cfgMatches))
+	for _, m := range cfgMatches {
+		id, _ := strconv.Atoi(m[1])
+		cfgByName[m[2]] = id
+	}
+	playByName := make(map[string]int, len(playMatches))
+	for _, m := range playMatches {
+		id, _ := strconv.Atoi(m[1])
+		playByName[m[2]] = id
+	}
+
+	// 1.21.6–1.21.11 Configuration 新增包 ID 核对。
+	wantCfg := map[string]int{
+		"minecraft:clear_dialog":    17,
+		"minecraft:show_dialog":     18,
+		"minecraft:code_of_conduct": 19,
+	}
+	for name, wantID := range wantCfg {
+		if gotID, ok := cfgByName[name]; !ok || gotID != wantID {
+			t.Errorf("config %s id = %d (ok=%v), want %d", name, gotID, ok, wantID)
+		}
+	}
+
+	// 1.21.6–1.21.11 Play clientbound 关键包 ID 核对。
+	wantPlay := map[string]int{
+		"minecraft:game_test_highlight_pos":    39,
+		"minecraft:select_advancements_tab":    83,
+		"minecraft:start_configuration":        116,
+		"minecraft:test_instance_block_status": 124,
+		"minecraft:waypoint":                   136,
+		"minecraft:clear_dialog":               137,
+		"minecraft:show_dialog":                138,
+	}
+	for name, wantID := range wantPlay {
+		if gotID, ok := playByName[name]; !ok || gotID != wantID {
+			t.Errorf("play %s id = %d (ok=%v), want %d", name, gotID, ok, wantID)
+		}
+	}
+
+	// 校验已实现常量与 1.21.11 协议 774 ID 一致。
+	if PlayPacketIDSelectAdvancementsTab != 0x53 || PlayPacketIDStartConfiguration != 0x74 {
+		t.Fatalf("SelectAdvancementsTab=%#x StartConfiguration=%#x, want 0x53 / 0x74", PlayPacketIDSelectAdvancementsTab, PlayPacketIDStartConfiguration)
+	}
+	if PlayServerboundPacketIDChangeGameMode != 0x04 || PlayServerboundPacketIDPickItemFromBlock != 0x23 || PlayServerboundPacketIDPickItemFromEntity != 0x24 || PlayServerboundPacketIDPlayerLoaded != 0x2B {
+		t.Fatalf("1.21.4-1.21.11 serverbound IDs mismatch")
+	}
 }

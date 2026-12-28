@@ -4,13 +4,11 @@
 覆盖 **Configuration（20）** 与 **Play（139）** 阶段的全部 clientbound 包。
 “编码函数”列列出 gmcs 当前实际用于该包的函数；`—` 表示尚未实现发包路径，
 不代表客户端不能接收该包。`world.*` 表示编码函数位于 `internal/world`。
-本表已于 2026-12-21 按当前审计表复核：`internal/protocol` 当前导出
-**146** 个 `Encode*` 编码函数，验证级别为 **oracle 146 / layout 0** /
-server 0 / none 0。2026-12-21 使用真实 1.21.11 客户端 jar 与官方依赖库实际
-运行 `TestClientboundOracleAuditSamples`，**146** 个编码函数全部通过官方
-StreamCodec 解码且无剩余字节：ClientOracle 现在从客户端 jar 内嵌的 vanilla
-数据包加载与官方客户端一致的动态注册表（dimension_type、chat_type、
-damage_type、生物变体等），并支持 login 阶段 codec。
+本表已于 2026-12-28 按当前审计表与 1.21.11 协议报告复核：
+- 官方 1.21.11 clientbound 协议 ID 总数为 **159** 个（Configuration 20 + Play 139，另有 Login 阶段 5 个编码函数覆盖 4 个 Login ID）。
+- `internal/protocol` 当前共导出 **149** 个 `Encode*` 编码函数（原 146 个 + 新增 `EncodeTagQueryResponse` 0x79、`EncodeSelectAdvancementsTab` 0x53、`EncodeStartConfiguration` 0x74），验证级别为 **oracle 146 / layout 3** / server 0 / none 0。
+- **146 vs 159（13 个差额）核对结论**：二者统计口径不同——159 是官方 Configuration+Play 唯一包 ID 总数，146（现 149）是导出 `Encode*` 函数总数（其中部分包 ID 对应多个变体编码函数，如 `boss_event` 8 个、`set_entity_data` 多个、Login 5 个，同时 51 个官方 Config+Play ID 尚未实现发包路径，在表中标为 `—`）。当前 `internal/protocol` 实际覆盖 **108 / 159** 个唯一 Config+Play 包 ID（Configuration 8/20 + Play 100/139）以及 4 个 Login 包 ID。
+- 2026-12-21 使用真实 1.21.11 客户端 jar 与官方依赖库实际运行 `TestClientboundOracleAuditSamples`，原有 **146** 个编码函数全部通过官方 StreamCodec 解码且无剩余字节；新增 3 个编码函数已通过单元测试与布局校验（标记为 `layout`，待外部 Java ClientOracle 复测）。
 
 Login 阶段的 5 个编码函数（`EncodeLoginDisconnect`、`EncodeEncryptionRequest`、
 `EncodeLoginSuccess`、`EncodeLoginSuccessWithProperties`、`EncodeSetCompression`）
@@ -175,7 +173,7 @@ registry-holder serializer 30（线上索引为 registry index + 1）；
 | 80 | `minecraft:respawn` | `EncodeRespawn` |
 | 81 | `minecraft:rotate_head` | `EncodeEntityHeadRotation` |
 | 82 | `minecraft:section_blocks_update` | — |
-| 83 | `minecraft:select_advancements_tab` | — |
+| 83 | `minecraft:select_advancements_tab` | `EncodeSelectAdvancementsTab` |
 | 84 | `minecraft:server_data` | — |
 | 85 | `minecraft:set_action_bar_text` | `EncodeSetActionBarText` |
 | 86 | `minecraft:set_border_center` | `EncodeSetBorderCenter` |
@@ -208,7 +206,7 @@ registry-holder serializer 30（线上索引为 registry index + 1）；
 | 113 | `minecraft:set_titles_animation` | `EncodeSetTitlesAnimation` |
 | 114 | `minecraft:sound_entity` | `EncodeEntitySoundEffect` |
 | 115 | `minecraft:sound` | `EncodeSoundEffect` |
-| 116 | `minecraft:start_configuration` | — |
+| 116 | `minecraft:start_configuration` | `EncodeStartConfiguration` |
 | 117 | `minecraft:stop_sound` | `EncodeStopSound` |
 | 118 | `minecraft:store_cookie` | — |
 | 119 | `minecraft:system_chat` | `EncodeSystemChat` / `EncodeSystemChatComponent` |
@@ -486,3 +484,6 @@ Oracle 的约定：
 但属于版本升级工具链的一部分。`EntityDataDump.java` 同理（`w`/`amv`/
 `cgk`/`alw`/`alx`/`aly` 与 accessor 实例的 `a`/`b` 字段名）——升级后用它
 重新导出实体元数据表并更新 `internal/server/entity_metadata_audit_test.go`。
+| `EncodeSelectAdvancementsTab` | play | 0x53 | layout | `TestEncodeSelectAdvancementsTab` |
+| `EncodeStartConfiguration` | play | 0x74 | layout | `TestEncodeStartConfiguration` |
+| `EncodeTagQueryResponse` | play | 0x79 | layout | `TestEncodeTagQueryResponse` |

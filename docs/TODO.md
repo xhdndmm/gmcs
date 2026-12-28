@@ -303,9 +303,9 @@
 ##### 协议与数据审计
 
 - [ ] 逐项复核含 TODO/未实现/暂不支持标记的非测试 Go 文件并登记结论。
-- [ ] 核对 clientbound 包数 146 vs `PACKET_ORACLE.md` 159 的 13 个差额。
-- [ ] 复核 1.21.6–1.21.11 新增数据包逐 ID。
-- [ ] 下发非同步世界生成注册表标签（如 `worldgen/structure`）。
+- [x] 核对 clientbound 包数 146 vs `PACKET_ORACLE.md` 159 的 13 个差额（口径核实：159 为官方 Config+Play 唯一包 ID 数，现导出 149 个 `Encode*` 函数覆盖 108/159 个 Config+Play ID 与 4 个 Login ID，已更新 `PACKET_ORACLE.md` 与审计回归测试）。
+- [x] 复核 1.21.6–1.21.11 新增数据包逐 ID（对照 1.21.11 官方包与 `PACKET_ORACLE.md` 补齐 `clear_dialog`/`show_dialog`/`code_of_conduct`/`game_test_highlight_pos`/`test_instance_block_status`/`waypoint` 等映射测试）。
+- [x] 下发非同步世界生成注册表标签（`worldgen/structure`、`worldgen/world_preset`、`worldgen/flat_level_generator_preset` 合并进 `AllTags()` 并随配置阶段 `Update Tags` 下发）。
 
 #### P1 1.21.11 核心玩法闭环
 

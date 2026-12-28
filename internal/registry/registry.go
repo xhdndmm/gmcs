@@ -213,15 +213,24 @@ func HasStoredEnchantments(itemID int32) bool {
 }
 
 var cachedTags = sync.OnceValue(func() []RegistryTags {
-	names := make([]string, 0, len(allTags))
-	for name := range allTags {
+	merged := make(map[string][]tagData, len(allTags)+len(nonSyncedWorldgenTags))
+	for name, tags := range allTags {
+		merged[name] = tags
+	}
+	for name, tags := range nonSyncedWorldgenTags {
+		if _, exists := merged[name]; !exists {
+			merged[name] = tags
+		}
+	}
+	names := make([]string, 0, len(merged))
+	for name := range merged {
 		names = append(names, name)
 	}
 	sort.Strings(names)
 	result := make([]RegistryTags, 0, len(names))
 	for _, name := range names {
-		items := make([]Tag, 0, len(allTags[name]))
-		for _, tag := range allTags[name] {
+		items := make([]Tag, 0, len(merged[name]))
+		for _, tag := range merged[name] {
 			items = append(items, Tag{Name: tag.name, Entries: tag.entries})
 		}
 		result = append(result, RegistryTags{Name: name, Tags: items})

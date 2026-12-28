@@ -549,3 +549,43 @@ func TestServerboundPlayPongUpdatesLatency(t *testing.T) {
 		t.Fatalf("收到匹配 Pong 后 pendingPing = %d, want 0", remaining)
 	}
 }
+
+// TestConfigurationSendsNonSyncedWorldgenTags 验证配置阶段构建的 Update Tags
+// 包包含非同步世界生成注册表标签（worldgen/structure、worldgen/world_preset、
+// worldgen/flat_level_generator_preset），确保登录/配置阶段客户端收到正确数据。
+func TestConfigurationSendsNonSyncedWorldgenTags(t *testing.T) {
+	tags := registryTags()
+	byRegistry := make(map[string]map[string][]int32, len(tags))
+	for _, reg := range tags {
+		m := make(map[string][]int32, len(reg.Tags))
+		for _, tag := range reg.Tags {
+			m[tag.Name] = tag.Entries
+		}
+		byRegistry[reg.Registry] = m
+	}
+
+	structTags, ok := byRegistry["minecraft:worldgen/structure"]
+	if !ok {
+		t.Fatal("Update Tags 缺少 minecraft:worldgen/structure")
+	}
+	if len(structTags) != 20 {
+		t.Fatalf("minecraft:worldgen/structure 标签数 = %d, want 20", len(structTags))
+	}
+	for _, req := range []string{"minecraft:village", "minecraft:eye_of_ender_located", "minecraft:dolphin_located", "minecraft:on_trial_chambers_maps"} {
+		if len(structTags[req]) == 0 {
+			t.Errorf("minecraft:worldgen/structure 缺少非空标签 %s", req)
+		}
+	}
+
+	if len(byRegistry["minecraft:worldgen/world_preset"]) != 2 {
+		t.Fatalf("minecraft:worldgen/world_preset 标签数 = %d, want 2", len(byRegistry["minecraft:worldgen/world_preset"]))
+	}
+	if len(byRegistry["minecraft:worldgen/flat_level_generator_preset"]) != 1 {
+		t.Fatalf("minecraft:worldgen/flat_level_generator_preset 标签数 = %d, want 1", len(byRegistry["minecraft:worldgen/flat_level_generator_preset"]))
+	}
+
+	// 验证 buildRegistryPackets 能成功预编码压缩帧。
+	if _, tagsFrame, err := buildRegistryPackets(); err != nil || len(tagsFrame) == 0 {
+		t.Fatalf("buildRegistryPackets tagsFrame err=%v len=%d", err, len(tagsFrame))
+	}
+}
