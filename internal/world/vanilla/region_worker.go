@@ -303,14 +303,29 @@ func (r *Router) GenerateRegion(minChunkX, minChunkZ, width, height int, withStr
 				featKeys = append(featKeys, chunkCoord{x: x, z: z})
 			}
 		}
-		if r.setting.Name == "minecraft:nether" {
+		// 按 3*x+z 波前并行计算单遍因果地物：同一波前内任意两块互不依赖
+		// （collectCausalNetherPrior 仅读取 dx∈[-2,0], dz∈[-2,2] 且更早的块，
+		// 其 3*dx+dz <= -1），与逐块 (x,z) 递增顺序逐方块完全一致。
+		minWave := 3*(minChunkX-1) + (minChunkZ - 1)
+		maxWave := 3*(minChunkX+width) + (minChunkZ + height)
+		var waveKeys []chunkCoord
+		for wave := minWave; wave <= maxWave; wave++ {
+			waveKeys = waveKeys[:0]
 			for _, key := range featKeys {
-				_ = r.ensureCausalNetherFeatureResult(key.x, key.z, nil)
+				if 3*key.x+key.z == wave {
+					waveKeys = append(waveKeys, key)
+				}
 			}
-		} else {
-			r.regionPool.runBatch(r, len(featKeys), func(session *Router, idx int) {
-				key := featKeys[idx]
-				_ = session.ensureFeatureResult(key.x, key.z, nil, nil)
+			if len(waveKeys) == 0 {
+				continue
+			}
+			if len(waveKeys) == 1 {
+				_ = r.ensureCausalNetherFeatureResult(waveKeys[0].x, waveKeys[0].z, nil)
+				continue
+			}
+			r.regionPool.runBatch(r, len(waveKeys), func(session *Router, idx int) {
+				key := waveKeys[idx]
+				_ = session.ensureCausalNetherFeatureResult(key.x, key.z, nil)
 			})
 		}
 	}
