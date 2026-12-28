@@ -739,7 +739,7 @@ func TestNetherFortressBuildsBridgeSpawnerAndWart(t *testing.T) {
 			if b.maxX < cx*16 || b.minX >= cx*16+16 || b.maxZ < cz*16 || b.minZ >= cz*16+16 {
 				continue
 			}
-			placeFortressPiece(chunk, q)
+			placeFortressPiece(chunk, nil, q)
 		}
 		return chunk, wx, wy, wz
 	}
@@ -1359,5 +1359,70 @@ func TestRouterStructureContainsAt(t *testing.T) {
 	}
 	if router.StructureIntersectsChunk("minecraft:swamp_hut", originX+64, originZ+64) {
 		t.Fatalf("far chunk unexpectedly reported as intersecting swamp_hut")
+	}
+}
+
+func TestFortressInlineStep7Visibility(t *testing.T) {
+	if !isInlineStepStructure(chunkStructureEntry{step: 7, definition: structureDefinition{TerrainAdaptation: "none"}}) {
+		t.Fatal("step 7 structure with adapt=none (fortress) should be inlined")
+	}
+	if !isInlineStepStructure(chunkStructureEntry{step: 7, definition: structureDefinition{}}) {
+		t.Fatal("step 7 structure with empty adapt should be inlined")
+	}
+	if isInlineStepStructure(chunkStructureEntry{step: 7, definition: structureDefinition{TerrainAdaptation: "beard_box"}}) {
+		t.Fatal("step 7 structure with beard_box (ancient_city) must not be inlined")
+	}
+	if isInlineStepStructure(chunkStructureEntry{step: 7, definition: structureDefinition{TerrainAdaptation: "beard_thin"}}) {
+		t.Fatal("step 7 structure with beard_thin (nether_fossil) must not be inlined")
+	}
+
+	data, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	router, err := NewRouter(data, "minecraft:nether", 4321)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chunk := NewGeneratedChunk(0, 0, router.setting.MinY, router.setting.Height)
+	// Base terrain: solid netherrack at y=40, air above.
+	for x := 0; x < 16; x++ {
+		for z := 0; z < 16; z++ {
+			chunk.SetBlock(x, 40, z, SurfaceBlock{Name: "minecraft:netherrack"})
+		}
+	}
+	world := router.newFeatureWorld(chunk)
+	// Prior neighbor wrote basalt at (2, 46, 2) where fortress bridge places nether_bricks,
+	// and basalt at (2, 43, 2) which should stop fortress down() pillar if visible via world.
+	prior := map[biomeKey]uint16{
+		makeBiomeKey(2, 46, 2): internBlock(SurfaceBlock{Name: "minecraft:basalt"}),
+		makeBiomeKey(2, 43, 2): internBlock(SurfaceBlock{Name: "minecraft:basalt"}),
+	}
+	world.setPrior(prior)
+
+	piece := structurePiece{
+		fortress: &fortressPieceData{
+			kind: fortBridgeStraight,
+			dir:  fortSouth,
+			box:  fortBox{minX: 0, minY: 45, minZ: 0, maxX: 4, maxY: 54, maxZ: 18},
+		},
+	}
+	placeFortressPiece(chunk, world, piece)
+
+	// Fortress bricks at (2, 48, 2) must be visible through world.BlockAt for subsequent step 7 features.
+	if got := world.BlockAt(2, 48, 2).Name; got != "minecraft:nether_bricks" {
+		t.Fatalf("world.BlockAt(2,48,2) = %q, want minecraft:nether_bricks", got)
+	}
+	// Fortress bricks at (2, 46, 2) must shadow prior basalt in world.BlockAt.
+	if got := world.BlockAt(2, 46, 2).Name; got != "minecraft:nether_bricks" {
+		t.Fatalf("world.BlockAt(2,46,2) = %q, want minecraft:nether_bricks shadowing prior", got)
+	}
+	// down() starts at y=44 (ly=-1): (2,44,2) is air -> filled with nether_bricks,
+	// (2,43,2) is basalt in prior -> pillar stops above it, leaving (2,42,2) air.
+	if got := world.BlockAt(2, 44, 2).Name; got != "minecraft:nether_bricks" {
+		t.Fatalf("world.BlockAt(2,44,2) = %q, want minecraft:nether_bricks", got)
+	}
+	if got := world.BlockAt(2, 42, 2).Name; got != "minecraft:air" {
+		t.Fatalf("world.BlockAt(2,42,2) = %q, want minecraft:air (pillar stopped by prior basalt at y=43)", got)
 	}
 }

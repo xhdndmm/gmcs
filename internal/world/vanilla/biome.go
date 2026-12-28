@@ -219,8 +219,9 @@ type BiomeSource struct {
 	// climate2DCache 是按 (quartX, quartZ) 索引的定长直接映射缓存（1024 项，
 	// 覆盖 32×32 quart = 8×8 区块），避免同一列 96 个 quartY 重复求值 2D 气候噪声。
 	climate2DCache []climate2DEntry
-	// l1Cache 是定长无指针直接映射群系 L1 缓存（避免热路径 Go map 哈希）。
-	l1Cache []biomeL1Entry
+	// l1Cache 是定长无指针 2-way 组相联群系缓存（16384 组 × 2 路 = 32768 条，
+	// 约 384 KiB，完全替代热路径 Go map，消除 80+ MB 哈希桶分配与 matchH2 开销）。
+	l1Cache []biomeL1Set
 	// lastLeaf 记录上次 R-树命中的参数点下标，利用空间局部性为下次查询提供
 	// 初始上界（多数相邻 quart 落在同一参数点，距离为 0，直接剪枝整棵树）。
 	lastLeaf int
@@ -228,9 +229,11 @@ type BiomeSource struct {
 	// BuildSurface 逐列沿 Y 向下扫描时，连续 4 个 Y 共享同一 (qx, qy, qz)，
 	// 跳过 75% 的 LCG 哈希计算。
 	fuzzyCellValid bool
+	fuzzyUniform   bool
 	fuzzyQX        int
 	fuzzyQY        int
 	fuzzyQZ        int
+	fuzzyBiomes    [8]string
 	fuzzyJitter    [8][3]float64
 	// fuzzySeed 是原版 BiomeManager 的模糊群系偏移（SHA-256(level seed)）。
 	fuzzySeed int64
@@ -241,7 +244,7 @@ const (
 	climate2DCacheSize = 1 << climate2DCacheBits
 	climate2DCacheMask = climate2DCacheSize - 1
 
-	biomeL1Bits = 14 // 16384 entries (~192 KiB, zero GC pointers)
+	biomeL1Bits = 14 // 16384 sets × 2 ways = 32768 entries (~384 KiB, zero GC pointers)
 	biomeL1Size = 1 << biomeL1Bits
 	biomeL1Mask = biomeL1Size - 1
 )
@@ -253,10 +256,10 @@ type climate2DEntry struct {
 	depthOffset float64
 }
 
-type biomeL1Entry struct {
-	key   biomeKey
-	index uint16
-	valid bool
+type biomeL1Set struct {
+	key0, key1 biomeKey
+	idx0, idx1 uint16
+	flags      uint8 // bit 0: way0 valid, bit 1: way1 valid, bit 2: next evict (0->way0, 1->way1)
 }
 
 const rTreeBranch = 6
@@ -315,18 +318,21 @@ func NewBiomeSource(router *Router) (*BiomeSource, error) {
 	if err := validateBiomeParameterClimates(fileName, points, climates); err != nil {
 		return nil, err
 	}
+	isEnd := router.setting.Name == "minecraft:end"
 	source := &BiomeSource{
-		router:         router,
-		points:         points,
-		climates:       climates,
-		cache:          make(map[biomeKey]uint16),
-		endCache:       make(map[biomeKey]string),
-		end:            router.setting.Name == "minecraft:end",
-		cacheLimit:     router.biomeCacheLimit,
-		climate2DCache: make([]climate2DEntry, climate2DCacheSize),
-		l1Cache:        make([]biomeL1Entry, biomeL1Size),
-		lastLeaf:       -1,
-		fuzzySeed:      fuzzyBiomeSeed(router.seed),
+		router:     router,
+		points:     points,
+		climates:   climates,
+		end:        isEnd,
+		cacheLimit: router.biomeCacheLimit,
+		lastLeaf:   -1,
+		fuzzySeed:  fuzzyBiomeSeed(router.seed),
+	}
+	if isEnd {
+		source.endCache = make(map[biomeKey]string)
+	} else {
+		source.climate2DCache = make([]climate2DEntry, climate2DCacheSize)
+		source.l1Cache = make([]biomeL1Set, biomeL1Size)
 	}
 	// RandomState$NoiseWiringHelper：legacy_random_source=true 时，
 	// temperature / vegetation 分别使用 new LegacyRandomSource(世界种子 + 0/1)
@@ -430,20 +436,23 @@ func (b *BiomeSource) possibleBiomes() []string {
 // cloneFor 为并行会话复制群系源：参数点/R-树/气候表只读共享，
 // cache 与其中的 router/evaluator 指向新会话，避免并发写同一张缓存。
 func (b *BiomeSource) cloneFor(router *Router) *BiomeSource {
-	return &BiomeSource{
-		router:         router,
-		points:         b.points,
-		climates:       b.climates,
-		cache:          make(map[biomeKey]uint16),
-		endCache:       make(map[biomeKey]string),
-		end:            b.end,
-		tree:           b.tree,
-		cacheLimit:     b.cacheLimit,
-		climate2DCache: make([]climate2DEntry, climate2DCacheSize),
-		l1Cache:        make([]biomeL1Entry, biomeL1Size),
-		lastLeaf:       -1,
-		fuzzySeed:      b.fuzzySeed,
+	cloned := &BiomeSource{
+		router:     router,
+		points:     b.points,
+		climates:   b.climates,
+		end:        b.end,
+		tree:       b.tree,
+		cacheLimit: b.cacheLimit,
+		lastLeaf:   -1,
+		fuzzySeed:  b.fuzzySeed,
 	}
+	if b.end {
+		cloned.endCache = make(map[biomeKey]string)
+	} else {
+		cloned.climate2DCache = make([]climate2DEntry, climate2DCacheSize)
+		cloned.l1Cache = make([]biomeL1Set, biomeL1Size)
+	}
+	return cloned
 }
 
 // biomeCacheLimit 是单个会话群系采样缓存的条目上限。群系结果只取决于
@@ -455,20 +464,16 @@ const biomeCacheLimit = 200000
 // ResetCache 在缓存过大时清空群系采样缓存。不同区块并行生成时为每个
 // 会话调用；已缓存的值本身是确定性的，清空不影响结果。
 func (b *BiomeSource) ResetCache() {
-	if b.cache == nil {
-		b.cache = make(map[biomeKey]uint16)
-		b.endCache = make(map[biomeKey]string)
-		return
-	}
 	limit := b.cacheLimit
 	if limit <= 0 {
 		limit = biomeCacheLimit
 	}
-	if len(b.cache) < limit && len(b.endCache) < limit {
-		return
+	if len(b.cache) >= limit {
+		clear(b.cache)
 	}
-	clear(b.cache)
-	clear(b.endCache)
+	if len(b.endCache) >= limit {
+		clear(b.endCache)
+	}
 }
 
 // Climate 返回指定群系的气候数据。未登记的群系返回零值（温度 0、无降水）。
@@ -648,32 +653,48 @@ func biomeL1Slot(key biomeKey) uint64 {
 func (b *BiomeSource) BiomeAt(quartX, quartY, quartZ int) string {
 	key := makeBiomeKey(quartX, quartY, quartZ)
 	if !b.end && len(b.l1Cache) == biomeL1Size {
-		slot := biomeL1Slot(key)
-		if entry := &b.l1Cache[slot]; entry.valid && entry.key == key {
-			return b.points[entry.index].biome
+		set := &b.l1Cache[biomeL1Slot(key)]
+		f := set.flags
+		if f&1 != 0 && set.key0 == key {
+			set.flags = f | 4
+			return b.points[set.idx0].biome
 		}
-		if index, ok := b.cache[key]; ok {
-			b.l1Cache[slot] = biomeL1Entry{key: key, index: index, valid: true}
-			return b.points[index].biome
+		if f&2 != 0 && set.key1 == key {
+			set.flags = f &^ 4
+			return b.points[set.idx1].biome
 		}
 		nodes := b.climateNodes()
 		target := b.sample(nodes, quartX, quartY, quartZ)
 		best := b.queryTree(&target)
 		b.lastLeaf = best
-		b.l1Cache[slot] = biomeL1Entry{key: key, index: uint16(best), valid: true}
-		b.cache[key] = uint16(best)
+		if f&1 == 0 || (f&2 != 0 && f&4 == 0) {
+			set.key0 = key
+			set.idx0 = uint16(best)
+			set.flags = f | 1 | 4
+		} else {
+			set.key1 = key
+			set.idx1 = uint16(best)
+			set.flags = (f | 2) &^ 4
+		}
 		return b.points[best].biome
 	}
-	if index, ok := b.cache[key]; ok {
-		return b.points[index].biome
-	}
 	if b.end {
+		if b.endCache == nil {
+			b.endCache = make(map[biomeKey]string)
+		}
 		if name, ok := b.endCache[key]; ok {
 			return name
 		}
 		name := endBiomeAt(b.router.seed, quartX, quartZ)
 		b.endCache[key] = name
 		return name
+	}
+	if b.cache != nil {
+		if index, ok := b.cache[key]; ok {
+			return b.points[index].biome
+		}
+	} else {
+		b.cache = make(map[biomeKey]uint16)
 	}
 	nodes := b.climateNodes()
 	target := b.sample(nodes, quartX, quartY, quartZ)
@@ -1121,31 +1142,50 @@ func fuzzyBiomeSeed(seed int64) int64 {
 func (b *BiomeSource) FuzzyBiomeAt(x, y, z int) string {
 	x0, y0, z0 := x-2, y-2, z-2
 	qx, qy, qz := x0>>2, y0>>2, z0>>2
-	dx := float64(x0&3) * 0.25
-	dy := float64(y0&3) * 0.25
-	dz := float64(z0&3) * 0.25
 	if !b.fuzzyCellValid || b.fuzzyQX != qx || b.fuzzyQY != qy || b.fuzzyQZ != qz {
-		seed := b.fuzzySeed
-		for i := 0; i < 8; i++ {
+		first := b.BiomeAt(qx, qy, qz)
+		b.fuzzyBiomes[0] = first
+		uniform := true
+		for i := 1; i < 8; i++ {
 			cx := qx + ((i >> 2) & 1)
 			cy := qy + ((i >> 1) & 1)
 			cz := qz + (i & 1)
-			value := seed
-			value = lcgNext(value, int64(cx))
-			value = lcgNext(value, int64(cy))
-			value = lcgNext(value, int64(cz))
-			value = lcgNext(value, int64(cx))
-			value = lcgNext(value, int64(cy))
-			value = lcgNext(value, int64(cz))
-			b.fuzzyJitter[i][0] = fuzzyJitter(value)
-			value = lcgNext(value, seed)
-			b.fuzzyJitter[i][1] = fuzzyJitter(value)
-			value = lcgNext(value, seed)
-			b.fuzzyJitter[i][2] = fuzzyJitter(value)
+			biome := b.BiomeAt(cx, cy, cz)
+			b.fuzzyBiomes[i] = biome
+			if biome != first {
+				uniform = false
+			}
 		}
 		b.fuzzyQX, b.fuzzyQY, b.fuzzyQZ = qx, qy, qz
+		b.fuzzyUniform = uniform
 		b.fuzzyCellValid = true
+		if !uniform {
+			seed := b.fuzzySeed
+			for i := 0; i < 8; i++ {
+				cx := qx + ((i >> 2) & 1)
+				cy := qy + ((i >> 1) & 1)
+				cz := qz + (i & 1)
+				value := seed
+				value = lcgNext(value, int64(cx))
+				value = lcgNext(value, int64(cy))
+				value = lcgNext(value, int64(cz))
+				value = lcgNext(value, int64(cx))
+				value = lcgNext(value, int64(cy))
+				value = lcgNext(value, int64(cz))
+				b.fuzzyJitter[i][0] = fuzzyJitter(value)
+				value = lcgNext(value, seed)
+				b.fuzzyJitter[i][1] = fuzzyJitter(value)
+				value = lcgNext(value, seed)
+				b.fuzzyJitter[i][2] = fuzzyJitter(value)
+			}
+		}
 	}
+	if b.fuzzyUniform {
+		return b.fuzzyBiomes[0]
+	}
+	dx := float64(x0&3) * 0.25
+	dy := float64(y0&3) * 0.25
+	dz := float64(z0&3) * 0.25
 	best := 0
 	bestDistance := math.Inf(1)
 	for i := 0; i < 8; i++ {
@@ -1168,10 +1208,7 @@ func (b *BiomeSource) FuzzyBiomeAt(x, y, z int) string {
 			bestDistance = distance
 		}
 	}
-	bx := qx + ((best >> 2) & 1)
-	by := qy + ((best >> 1) & 1)
-	bz := qz + (best & 1)
-	return b.BiomeAt(bx, by, bz)
+	return b.fuzzyBiomes[best]
 }
 
 // fuzzyBiomeDistance 等价 BiomeManager.getFiddledDistance：

@@ -288,7 +288,86 @@ func (s *Server) knownWorlds() []loadedWorld {
 // 继续（注册是幂等的，稍晚几 tick 不影响漏斗/作物语义）。
 const chunkRegistrationBatch = 16
 
+const (
+	chunkRegFlagHopper uint16 = 1 << iota
+	chunkRegFlagLightningRod
+	chunkRegFlagComposterReady
+	chunkRegFlagGrassSection
+	chunkRegFlagSampledCropSection
+	chunkRegFlagExactCrop
+	chunkRegFlagFarmland
+	chunkRegFlagCopper
+	chunkRegFlagDriedGhast
+	chunkRegFlagLava
+
+	chunkRegSectionMask = chunkRegFlagGrassSection | chunkRegFlagSampledCropSection
+	chunkRegCoordMask   = chunkRegFlagHopper | chunkRegFlagLightningRod | chunkRegFlagComposterReady |
+		chunkRegFlagExactCrop | chunkRegFlagFarmland | chunkRegFlagCopper |
+		chunkRegFlagDriedGhast | chunkRegFlagLava
+)
+
+// chunkRegistrationFlags 预计算全部方块状态 ID 对应的区块加载登记掩码，
+// 让 registerLoadedChunkBlocks 用单遍调色板过滤扫描替代 8 遍全区块扫描。
+var chunkRegistrationFlags = sync.OnceValue(func() []uint16 {
+	maxState := 0
+	for _, id := range registry.BlockStateIDs {
+		if r, ok := registry.BlockStateRangeOf(id); ok && int(r.End) > maxState {
+			maxState = int(r.End)
+		} else if int(id) > maxState {
+			maxState = int(id)
+		}
+	}
+	if int(world.LavaBlock) > maxState {
+		maxState = int(world.LavaBlock)
+	}
+	flags := make([]uint16, maxState+1)
+	for s := 0; s <= maxState; s++ {
+		st := uint16(s)
+		var f uint16
+		if isHopperState(st) {
+			f |= chunkRegFlagHopper
+		}
+		if isLightningRodState(st) {
+			f |= chunkRegFlagLightningRod
+		}
+		if isComposterState(st) && composterLevelOf(st) == 7 {
+			f |= chunkRegFlagComposterReady
+		}
+		if isGrowableCropState(st) {
+			name, nameOK := registry.BlockNameByState(st)
+			if nameOK && name == grassBlockName {
+				f |= chunkRegFlagGrassSection
+			} else if nameOK && isSectionSampledRandomTick(name) {
+				f |= chunkRegFlagSampledCropSection
+			} else {
+				f |= chunkRegFlagExactCrop
+			}
+		}
+		if isFarmlandState(st) {
+			f |= chunkRegFlagFarmland
+		}
+		if isOxidizableCopperState(st) {
+			f |= chunkRegFlagCopper
+		}
+		if isDriedGhastState(st) {
+			f |= chunkRegFlagDriedGhast
+		}
+		if st == world.LavaBlock {
+			f |= chunkRegFlagLava
+		}
+		flags[s] = f
+	}
+	return flags
+})
+
 func (s *Server) registerLoadedChunkBlocks() {
+	flags := chunkRegistrationFlags()
+	coordMask := chunkRegCoordMask
+	if !s.hoppersEnabled {
+		coordMask &^= chunkRegFlagHopper
+	}
+	var sectionsBuf [][2]int
+	var blocksBuf []world.FlaggedBlock
 	for _, loaded := range s.knownWorlds() {
 		pending := loaded.world.TakeLoadedChunks()
 		if len(pending) > chunkRegistrationBatch {
@@ -296,53 +375,65 @@ func (s *Server) registerLoadedChunkBlocks() {
 			pending = pending[:chunkRegistrationBatch]
 		}
 		for _, pos := range pending {
-			chunk, _ := loaded.world.ChunkAt(pos)
-			if s.hoppersEnabled {
-				for _, block := range loaded.world.ChunkBlockStatePositions(pos.X, pos.Z, isHopperState) {
-					s.registerHopper(loaded.dim, block[0], block[1], block[2])
+			chunk, ok := loaded.world.ChunkAt(pos)
+			if !ok || chunk == nil {
+				continue
+			}
+			sectionsBuf, blocksBuf = chunk.ScanFlaggedBlocks(
+				pos, flags, chunkRegSectionMask, coordMask, chunkRegFlagLava,
+				sectionsBuf[:0], blocksBuf[:0],
+			)
+			for _, sec := range sectionsBuf {
+				secY := world.WorldMinY + sec[0]*world.SectionSize
+				mask := uint16(sec[1])
+				if (mask & chunkRegFlagGrassSection) != 0 {
+					s.registerGrassAt(loaded.dim, chunk, pos.X*world.SectionSize, secY, pos.Z*world.SectionSize)
+				} else if (mask & chunkRegFlagSampledCropSection) != 0 {
+					s.registerRandomTickSection(loaded.dim, chunk, pos.X*world.SectionSize, secY, pos.Z*world.SectionSize)
 				}
 			}
-			for _, block := range loaded.world.ChunkBlockStatePositions(pos.X, pos.Z, isLightningRodState) {
-				s.trackLightningRod(loaded.dim, block[0], block[1], block[2], loaded.world.BlockAt(block[0], block[1], block[2]))
-			}
-			for _, block := range loaded.world.ChunkBlockStatePositions(pos.X, pos.Z, isComposterState) {
-				if composterLevelOf(loaded.world.BlockAt(block[0], block[1], block[2])) == 7 {
-					s.scheduleComposterReady(loaded.dim, block[0], block[1], block[2])
+			for _, b := range blocksBuf {
+				if (b.Flags & chunkRegFlagHopper) != 0 {
+					s.registerHopper(loaded.dim, b.X, b.Y, b.Z)
+				}
+				if (b.Flags & chunkRegFlagLightningRod) != 0 {
+					s.trackLightningRod(loaded.dim, b.X, b.Y, b.Z, b.State)
+				}
+				if (b.Flags & chunkRegFlagComposterReady) != 0 {
+					s.scheduleComposterReady(loaded.dim, b.X, b.Y, b.Z)
+				}
+				if (b.Flags & chunkRegFlagExactCrop) != 0 {
+					s.registerCrop(loaded.dim, b.X, b.Y, b.Z)
+				}
+				if (b.Flags & chunkRegFlagFarmland) != 0 {
+					s.registerFarmland(loaded.dim, b.X, b.Y, b.Z)
+				}
+				if (b.Flags & chunkRegFlagCopper) != 0 {
+					s.registerCopperAt(loaded.dim, b.X, b.Y, b.Z)
+				}
+				if (b.Flags & chunkRegFlagDriedGhast) != 0 {
+					s.registerDriedGhast(loaded.dim, [3]int{b.X, b.Y, b.Z})
+				}
+				if (b.Flags & chunkRegFlagLava) != 0 {
+					exposed := b.ExposedFluid
+					if !exposed && b.OnBorder {
+						for _, dir := range [4][2]int{{1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
+							nx, nz := b.X+dir[0], b.Z+dir[1]
+							if (nx>>4) == pos.X && (nz>>4) == pos.Z {
+								continue
+							}
+							next := loaded.world.BlockAtNoLoad(nx, b.Y, nz)
+							if next == world.AirBlock || next == world.WaterBlock {
+								exposed = true
+								break
+							}
+						}
+					}
+					if exposed {
+						s.scheduleFluidTick(loaded.dim, [3]int{b.X, b.Y, b.Z}, 0)
+					}
 				}
 			}
-			// 农业：登记新加载区块中的作物与耕地，使其立即参与随机刻。
-			// 草方块数量随地表面积线性增长，只登记 section，由
-			// tickGrassSections 每 tick 抽 3 个位置（原版 section 随机刻）。
-			for _, block := range loaded.world.ChunkBlockStatePositions(pos.X, pos.Z, isGrowableCropState) {
-				state := loaded.world.BlockAtNoLoad(block[0], block[1], block[2])
-				name, nameOK := registry.BlockNameByState(state)
-				if nameOK && name == grassBlockName {
-					s.registerGrassAt(loaded.dim, chunk, block[0], block[1], block[2])
-					continue
-				}
-				// 世界生成中密集出现的方块（藤蔓/洞穴藤蔓/甘蔗/菌岩等）按
-				// section 抽样，避免随机刻注册表随地表面积线性膨胀。
-				if nameOK && isSectionSampledRandomTick(name) {
-					s.registerRandomTickSection(loaded.dim, chunk, block[0], block[1], block[2])
-					continue
-				}
-				s.registerCrop(loaded.dim, block[0], block[1], block[2])
-			}
-			for _, block := range loaded.world.ChunkBlockStatePositions(pos.X, pos.Z, isFarmlandState) {
-				s.registerFarmland(loaded.dim, block[0], block[1], block[2])
-			}
-			for _, block := range loaded.world.ChunkBlockStatePositions(pos.X, pos.Z, isOxidizableCopperState) {
-				s.registerCopperAt(loaded.dim, block[0], block[1], block[2])
-			}
-			// 干燥恶魂：重新登记区块加载时的水合计时（计时不持久化，
-			// 重新加载后从当前 hydration 阶段的 0 tick 开始）。
-			for _, block := range loaded.world.ChunkBlockStatePositions(pos.X, pos.Z, isDriedGhastState) {
-				s.registerDriedGhast(loaded.dim, [3]int{block[0], block[1], block[2]})
-			}
-			// 世界生成的岩浆泉/岩浆湖边缘是 source + 空气，不会经过
-			// SetBlock 运行时路径；区块加载时补一次流体计划刻，避免岩浆源
-			// 永远静止不流动。
-			s.scheduleWorldgenLavaTicks(loaded.world, loaded.dim, pos)
 		}
 	}
 }

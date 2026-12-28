@@ -1033,6 +1033,9 @@ func (s *Server) dropBlockTicksInChunks(dim world.Dimension, unloaded []world.Ch
 			delete(s.fluidOrder, key)
 		}
 	}
+	if len(s.fluidTicks) == 0 {
+		clear(s.fluidBuckets)
+	}
 	s.fluidMu.Unlock()
 }
 

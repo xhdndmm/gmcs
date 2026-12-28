@@ -154,7 +154,7 @@ def main() -> int:
                 continue
             print(f"\n失败输出 {short_package(package)}：")
             for test in sorted(tests):
-                lines = list(test_output.get((package, test), []))[-12:]
+                lines = list(test_output.get((package, test), []))[-120:]
                 for line in lines:
                     print("  " + line.rstrip())
         for package in sorted(failed_packages):

@@ -971,6 +971,9 @@ func (r *Router) placeOre(world *featureWorld, random *legacyRandom, configurati
 			oreVisitedPool.Put(visPtr)
 		}
 	}()
+	worldMinY := world.source.MinY
+	worldMaxY := worldMinY + world.source.Height - 1
+	strideZ := sizeX * sizeY
 	for i := 0; i < targetCount; i++ {
 		ellipsoidRadius := centers[i*4+3]
 		if ellipsoidRadius < 0 {
@@ -983,27 +986,35 @@ func (r *Router) placeOre(world *featureWorld, random *legacyRandom, configurati
 		endX := maxInt(int(math.Floor(centerX+ellipsoidRadius)), startX)
 		endY := maxInt(int(math.Floor(centerY+ellipsoidRadius)), startY)
 		endZ := maxInt(int(math.Floor(centerZ+ellipsoidRadius)), startZ)
+		if startY < worldMinY {
+			startY = worldMinY
+		}
+		if endY > worldMaxY {
+			endY = worldMaxY
+		}
+		if startY > endY {
+			continue
+		}
 		for x := startX; x <= endX; x++ {
 			nx := (float64(x) + 0.5 - centerX) / ellipsoidRadius
-			if nx*nx >= 1 {
+			nx2 := nx * nx
+			if nx2 >= 1 {
 				continue
 			}
+			dxBase := x - minX
 			for y := startY; y <= endY; y++ {
 				ny := (float64(y) + 0.5 - centerY) / ellipsoidRadius
-				if nx*nx+ny*ny >= 1 {
+				nx2ny2 := nx2 + ny*ny
+				if nx2ny2 >= 1 {
 					continue
 				}
+				xyBase := dxBase + (y-minY)*sizeX
 				for z := startZ; z <= endZ; z++ {
 					nz := (float64(z) + 0.5 - centerZ) / ellipsoidRadius
-					if nx*nx+ny*ny+nz*nz >= 1 {
+					if nx2ny2+nz*nz >= 1 {
 						continue
 					}
-					// 原版顺序：先检查建造高度，再标记 visited，最后才检查
-					// WorldGenRegion.ensureCanWrite 与读取方块状态。
-					if y < world.source.MinY || y >= world.source.MinY+world.source.Height {
-						continue
-					}
-					index := x - minX + (y-minY)*sizeX + (z-minZ)*sizeX*sizeY
+					index := xyBase + (z-minZ)*strideZ
 					if index < 0 || index >= visitedBits {
 						continue
 					}
@@ -1016,21 +1027,129 @@ func (r *Router) placeOre(world *featureWorld, random *legacyRandom, configurati
 					if !world.coversChunk(x, z) {
 						continue
 					}
-					current := world.BlockAt(x, y, z)
-					for _, target := range configuration.targets {
-						if !r.oreTargetMatches(target, current) {
+					currentID := world.BlockIDAt(x, y, z)
+					for ti := range configuration.targets {
+						target := &configuration.targets[ti]
+						if !oreTargetMatchesID(target, currentID) {
 							continue
 						}
 						if !oreTargetPlaceAllowed(random, configuration.discard, world, x, y, z) {
 							continue
 						}
-						world.SetBlock(x, y, z, target.state)
+						if target.stateID != 0 || target.state.Name == "minecraft:air" {
+							world.SetBlockID(x, y, z, target.stateID)
+						} else {
+							world.SetBlock(x, y, z, target.state)
+						}
 						break
 					}
 				}
 			}
 		}
 	}
+}
+
+func trimTagPrefix(tag string) string {
+	return strings.TrimPrefix(tag, "#")
+}
+
+// oreFastCommonBlocks 是矿石椭球内占比 >99% 的无属性常见方块。
+var oreFastCommonBlocks = [...]string{
+	"minecraft:air",
+	"minecraft:cave_air",
+	"minecraft:water",
+	"minecraft:lava",
+	"minecraft:stone",
+	"minecraft:granite",
+	"minecraft:diorite",
+	"minecraft:andesite",
+	"minecraft:deepslate",
+	"minecraft:tuff",
+	"minecraft:netherrack",
+	"minecraft:basalt",
+	"minecraft:blackstone",
+	"minecraft:soul_sand",
+	"minecraft:soul_soil",
+	"minecraft:magma_block",
+	"minecraft:glowstone",
+	"minecraft:end_stone",
+	"minecraft:dirt",
+	"minecraft:grass_block",
+	"minecraft:gravel",
+	"minecraft:sand",
+	"minecraft:sandstone",
+	"minecraft:clay",
+	"minecraft:calcite",
+	"minecraft:obsidian",
+	"minecraft:bedrock",
+	"minecraft:coal_ore",
+	"minecraft:iron_ore",
+	"minecraft:copper_ore",
+	"minecraft:gold_ore",
+	"minecraft:redstone_ore",
+	"minecraft:lapis_ore",
+	"minecraft:diamond_ore",
+	"minecraft:emerald_ore",
+	"minecraft:deepslate_coal_ore",
+	"minecraft:deepslate_iron_ore",
+	"minecraft:deepslate_copper_ore",
+	"minecraft:deepslate_gold_ore",
+	"minecraft:deepslate_redstone_ore",
+	"minecraft:deepslate_lapis_ore",
+	"minecraft:deepslate_diamond_ore",
+	"minecraft:deepslate_emerald_ore",
+	"minecraft:nether_quartz_ore",
+	"minecraft:nether_gold_ore",
+}
+
+var (
+	oreFastCommonOnce sync.Once
+	oreFastCommonIDs  [len(oreFastCommonBlocks)]uint16
+)
+
+func initOreFastCommonIDs() {
+	oreFastCommonOnce.Do(func() {
+		for i, name := range oreFastCommonBlocks {
+			oreFastCommonIDs[i] = internBlock(SurfaceBlock{Name: name})
+		}
+	})
+}
+
+func computeOreFastTagMask(tag string) (matchMask, knownMask [2]uint64) {
+	initOreFastCommonIDs()
+	for i, name := range oreFastCommonBlocks {
+		id := oreFastCommonIDs[i]
+		if id >= 128 {
+			continue
+		}
+		word := id >> 6
+		bit := uint64(1) << (id & 63)
+		knownMask[word] |= bit
+		if registry.BlockNameInTag(tag, name) {
+			matchMask[word] |= bit
+		}
+	}
+	return matchMask, knownMask
+}
+
+func oreTargetMatchesID(target *oreTarget, id uint16) bool {
+	if target.tag != "" {
+		if id < 128 {
+			word := id >> 6
+			bit := uint64(1) << (id & 63)
+			if (target.fastKnownMask[word] & bit) != 0 {
+				return (target.fastTagMask[word] & bit) != 0
+			}
+		}
+		return registry.BlockNameInTag(strings.TrimPrefix(target.tag, "#"), SurfaceBlockByID(id).Name)
+	}
+	if target.block == "" {
+		return true
+	}
+	if target.blockID != 0 && id == target.blockID {
+		return true
+	}
+	return target.block == SurfaceBlockByID(id).Name
 }
 
 // oreTargetMatches 判断 OreConfiguration.TargetBlockState.target 的
@@ -1071,7 +1190,8 @@ func (w *featureWorld) HasAirExposure(x, y, z int) bool {
 		if !w.InRange(neighbor[0], neighbor[1], neighbor[2]) {
 			continue
 		}
-		if w.BlockAt(neighbor[0], neighbor[1], neighbor[2]).IsAir() {
+		id := w.BlockIDAt(neighbor[0], neighbor[1], neighbor[2])
+		if id == blockIDAir || id == blockIDCaveAir || id == blockIDVoidAir {
 			return true
 		}
 	}

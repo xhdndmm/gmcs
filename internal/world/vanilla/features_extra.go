@@ -109,9 +109,9 @@ func (r *Router) placeExtra(chunk *GeneratedChunk, world *featureWorld, random *
 	case "minecraft:weeping_vines":
 		r.placeWeepingVinesInWorld(chunk, world, random, x, y, z)
 	case "minecraft:chorus_plant":
-		r.placeChorusPlant(chunk, random, x, y, z)
+		r.placeChorusPlantInWorld(chunk, world, random, x, y, z)
 	case "minecraft:end_island":
-		r.placeEndIsland(chunk, random, x, y, z)
+		r.placeEndIslandInWorld(chunk, world, random, x, y, z)
 	case "minecraft:end_platform":
 		r.placeEndPlatform(chunk, x, y, z)
 	case "minecraft:end_spike":

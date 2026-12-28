@@ -117,3 +117,46 @@ func TestSimpleNetherPlantsNeedSupport(t *testing.T) {
 		t.Fatal("crimson_roots 应可长在灵魂土上")
 	}
 }
+
+// TestNetherMushroomSurvivalOnBedrockAndLight 回归 1.21.11 MushroomBlock.canSurvive：
+//  1. 下界顶层基岩（y=127 -> y=128）满足 isSolidRender，应允许红/棕蘑菇存活；
+//  2. 曼哈顿 1 跳发光 >= 14 或经由透光方块 2 跳发光 >= 15（如熔岩/火，光照 >= 13）
+//     时，非 #mushroom_grow_block 上的蘑菇不能存活；
+//  3. 3 跳外（光照 <= 12）或下方为 #mushroom_grow_block（菌岩）时仍应存活。
+func TestNetherMushroomSurvivalOnBedrockAndLight(t *testing.T) {
+	chunk := NewGeneratedChunk(0, 0, 0, 256)
+	chunk.SetBlock(8, 127, 8, SurfaceBlock{Name: "minecraft:bedrock"})
+	chunk.SetBlock(8, 128, 8, SurfaceBlock{Name: "minecraft:air"})
+	if !simpleBlockCanSurviveAt(chunk, nil, SurfaceBlock{Name: "minecraft:red_mushroom"}, 8, 128, 8) {
+		t.Fatal("下界基岩顶层 y=128 应允许 red_mushroom 存活")
+	}
+
+	// 1 跳相邻火（发光 15 -> 目标格光照 14 >= 13）：不应存活。
+	chunk.SetBlock(8, 66, 8, SurfaceBlock{Name: "minecraft:netherrack"})
+	chunk.SetBlock(8, 67, 8, SurfaceBlock{Name: "minecraft:air"})
+	chunk.SetBlock(8, 67, 7, SurfaceBlock{Name: "minecraft:fire"})
+	if simpleBlockCanSurviveAt(chunk, nil, SurfaceBlock{Name: "minecraft:brown_mushroom"}, 8, 67, 8) {
+		t.Fatal("相邻 fire（光照 14 >= 13）位置不应允许 brown_mushroom 存活")
+	}
+
+	// 2 跳对角下方熔岩（经由空气 (7,67,8)，发光 15 -> 目标格光照 13 >= 13）：不应存活。
+	chunk.SetBlock(8, 67, 7, SurfaceBlock{Name: "minecraft:air"})
+	chunk.SetBlock(7, 67, 8, SurfaceBlock{Name: "minecraft:air"})
+	chunk.SetBlock(7, 66, 8, SurfaceBlock{Name: "minecraft:lava"})
+	if simpleBlockCanSurviveAt(chunk, nil, SurfaceBlock{Name: "minecraft:red_mushroom"}, 8, 67, 8) {
+		t.Fatal("2 跳熔岩（光照 13 >= 13）位置不应允许 red_mushroom 存活")
+	}
+
+	// 遮挡 2 跳路径后（(7,67,8) 变为不透光下界岩）：应恢复存活。
+	chunk.SetBlock(7, 67, 8, SurfaceBlock{Name: "minecraft:netherrack"})
+	if !simpleBlockCanSurviveAt(chunk, nil, SurfaceBlock{Name: "minecraft:red_mushroom"}, 8, 67, 8) {
+		t.Fatal("2 跳熔岩被不透光方块遮挡后应允许 red_mushroom 存活")
+	}
+
+	// #minecraft:mushroom_grow_block（菌岩）无视亮度限制。
+	chunk.SetBlock(7, 67, 8, SurfaceBlock{Name: "minecraft:air"})
+	chunk.SetBlock(8, 66, 8, SurfaceBlock{Name: "minecraft:crimson_nylium"})
+	if !simpleBlockCanSurviveAt(chunk, nil, SurfaceBlock{Name: "minecraft:red_mushroom"}, 8, 67, 8) {
+		t.Fatal("crimson_nylium 属于 #mushroom_grow_block，应无视光照允许存活")
+	}
+}

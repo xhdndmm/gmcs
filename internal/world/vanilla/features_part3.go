@@ -87,6 +87,33 @@ func releaseOverlayMap(m map[biomeKey]uint16) {
 	overlayMapPool.Put(m)
 }
 
+var colMaskPool = sync.Pool{
+	New: func() any {
+		return new([3][3][256]uint32)
+	},
+}
+
+func acquireColMask() *[3][3][256]uint32 {
+	return colMaskPool.Get().(*[3][3][256]uint32)
+}
+
+func releaseColMask(m *[3][3][256]uint32) {
+	if m == nil {
+		return
+	}
+	*m = [3][3][256]uint32{}
+	colMaskPool.Put(m)
+}
+
+func (w *featureWorld) release() {
+	releaseOverlayMap(w.overlay)
+	w.overlay = nil
+	releaseColMask(w.overlayColMask)
+	w.overlayColMask = nil
+	releaseColMask(w.priorColMask)
+	w.priorColMask = nil
+}
+
 func (r *Router) applyFeaturesWithPrior(chunk *GeneratedChunk, biomes *BiomeSource, prior map[biomeKey]uint16) {
 	if !r.biomeFeaturesEnabled || r.features == nil {
 		return
@@ -108,8 +135,7 @@ func (r *Router) applyFeaturesWithPrior(chunk *GeneratedChunk, biomes *BiomeSour
 	world.setPrior(prior)
 	defer func() {
 		if world != nil {
-			releaseOverlayMap(world.overlay)
-			world.overlay = nil
+			world.release()
 		}
 	}()
 	var structsByStep map[int][]chunkStructureEntry
@@ -121,11 +147,11 @@ func (r *Router) applyFeaturesWithPrior(chunk *GeneratedChunk, biomes *BiomeSour
 		}
 	}
 	for step, order := range r.features.featureSteps {
-		if step == 4 {
+		if step == 4 || step == 7 {
 			if entries := structsByStep[step]; len(entries) > 0 {
 				inlineEntries := make([]chunkStructureEntry, 0, len(entries))
 				for _, entry := range entries {
-					if isInlineSurfaceStructure(entry) {
+					if isInlineStepStructure(entry) {
 						inlineEntries = append(inlineEntries, entry)
 					}
 				}
@@ -257,6 +283,7 @@ type featurePosition struct {
 // 的矿脉可以延伸到相邻区块；只在中心区块内裁切会丢失这些方块。
 type featureChunkView interface {
 	BlockAt(x, y, z int) SurfaceBlock
+	BlockIDAt(x, y, z int) uint16
 	OceanFloorHeight(x, z int) int
 	OceanFloorHeights() *[256]int
 	SurfaceHeights() *[256]int
@@ -272,10 +299,11 @@ type featureWorld struct {
 	// prior 是中心区块地物执行前，按顺序生成的更早邻区地物写入覆盖层；
 	// 只参与读取，中心区块自己的写入通过 overlay 覆盖它。
 	prior map[biomeKey]uint16
-	// overlayMask / priorMask 按 3×3 区块 × Y-section（每 bit 对应 16 格高）
-	// 标记存在写入的段，避免 BlockAt 在无覆盖段上做无谓的 map 查找。
-	overlayMask [3][3]uint32
-	priorMask   [3][3]uint32
+	// overlayColMask / priorColMask 按 3×3 区块 × 256 列 × Y-section（每 bit 对应
+	// 1×16×1 列段）标记存在写入的坐标，比按 16×16×16 段粒度精确 256 倍，
+	// 让 99%+ 的 BlockAt/BlockIDAt 在命中矿石/植被热路径时直接跳过 map 查找。
+	overlayColMask *[3][3][256]uint32
+	priorColMask   *[3][3][256]uint32
 	// chunks 是中心区块 3×3 邻域的固定槽位（dx/dz 各 -1..1）。
 	// 地物高度/海洋底面查询非常频繁，用数组避免每次 hash map 查找。
 	// 邻域快照使用紧凑 baseChunk；中心区块仍使用可修改的 GeneratedChunk。
@@ -345,10 +373,15 @@ func (w *featureWorld) InRange(x, y, z int) bool {
 
 func (w *featureWorld) setPrior(prior map[biomeKey]uint16) {
 	w.prior = prior
-	w.priorMask = [3][3]uint32{}
+	if w.priorColMask != nil {
+		releaseColMask(w.priorColMask)
+		w.priorColMask = nil
+	}
 	if len(prior) == 0 {
 		return
 	}
+	mask := acquireColMask()
+	w.priorColMask = mask
 	minY := w.source.MinY
 	maxY := minY + w.source.Height
 	for key := range prior {
@@ -357,9 +390,18 @@ func (w *featureWorld) setPrior(prior map[biomeKey]uint16) {
 			continue
 		}
 		if sx, sz, ok := w.chunkSlot(x, z); ok {
-			w.priorMask[sx][sz] |= uint32(1) << uint((y-minY)>>4)
+			col := ((z & 15) << 4) | (x & 15)
+			mask[sx][sz][col] |= uint32(1) << uint((y-minY)>>4)
 		}
 	}
+}
+
+func (w *featureWorld) markOverlay(sx, sz, x, y, z int, minY int) {
+	if w.overlayColMask == nil {
+		w.overlayColMask = acquireColMask()
+	}
+	col := ((z & 15) << 4) | (x & 15)
+	w.overlayColMask[sx][sz][col] |= uint32(1) << uint((y-minY)>>4)
 }
 
 func (w *featureWorld) BlockAt(x, y, z int) SurfaceBlock {
@@ -372,8 +414,14 @@ func (w *featureWorld) BlockAt(x, y, z int) SurfaceBlock {
 		return SurfaceBlock{Name: "minecraft:air"}
 	}
 	yBit := uint32(1) << uint((y-minY)>>4)
-	oMask := w.overlayMask[sx][sz] & yBit
-	pMask := w.priorMask[sx][sz] & yBit
+	col := ((z & 15) << 4) | (x & 15)
+	var oMask, pMask uint32
+	if w.overlayColMask != nil {
+		oMask = w.overlayColMask[sx][sz][col] & yBit
+	}
+	if w.priorColMask != nil {
+		pMask = w.priorColMask[sx][sz][col] & yBit
+	}
 	if (oMask | pMask) != 0 {
 		key := makeBiomeKey(x, y, z)
 		if oMask != 0 {
@@ -400,6 +448,76 @@ func (w *featureWorld) BlockAt(x, y, z int) SurfaceBlock {
 	return chunk.BlockAt(x, y, z)
 }
 
+func (w *featureWorld) BlockIDAt(x, y, z int) uint16 {
+	minY := w.source.MinY
+	if y < minY || y >= minY+w.source.Height {
+		return blockIDAir
+	}
+	sx, sz, ok := w.chunkSlot(x, z)
+	if !ok {
+		return blockIDAir
+	}
+	yBit := uint32(1) << uint((y-minY)>>4)
+	col := ((z & 15) << 4) | (x & 15)
+	var oMask, pMask uint32
+	if w.overlayColMask != nil {
+		oMask = w.overlayColMask[sx][sz][col] & yBit
+	}
+	if w.priorColMask != nil {
+		pMask = w.priorColMask[sx][sz][col] & yBit
+	}
+	if (oMask | pMask) != 0 {
+		key := makeBiomeKey(x, y, z)
+		if oMask != 0 {
+			if id, ok := w.overlay[key]; ok {
+				return id
+			}
+		}
+		if pMask != 0 {
+			if id, ok := w.prior[key]; ok {
+				return id
+			}
+		}
+	}
+	if sx == 1 && sz == 1 {
+		return w.source.BlockIDAt(x, y, z)
+	}
+	chunk := w.chunks[sx][sz]
+	if chunk == nil {
+		chunk = w.chunkAt(x, z)
+		if chunk == nil {
+			return blockIDAir
+		}
+	}
+	return chunk.BlockIDAt(x, y, z)
+}
+
+func (w *featureWorld) SetBlockID(x, y, z int, id uint16) {
+	minY := w.source.MinY
+	if y < minY || y >= minY+w.source.Height {
+		return
+	}
+	sx, sz, ok := w.chunkSlot(x, z)
+	if !ok {
+		return
+	}
+	if sx != 1 || sz != 1 {
+		w.overlay[makeBiomeKey(x, y, z)] = id
+		w.markOverlay(sx, sz, x, y, z, minY)
+	} else if w.priorColMask != nil {
+		yBit := uint32(1) << uint((y-minY)>>4)
+		col := ((z & 15) << 4) | (x & 15)
+		if (w.priorColMask[1][1][col] & yBit) != 0 {
+			key := makeBiomeKey(x, y, z)
+			if _, ok := w.prior[key]; ok {
+				w.overlay[key] = id
+				w.markOverlay(1, 1, x, y, z, minY)
+			}
+		}
+	}
+	w.source.SetBlockID(x, y, z, id)
+}
+
 func (w *featureWorld) SetBlock(x, y, z int, block SurfaceBlock) {
 	minY := w.source.MinY
 	if y < minY || y >= minY+w.source.Height {
@@ -409,18 +527,21 @@ func (w *featureWorld) SetBlock(x, y, z int, block SurfaceBlock) {
 	if !ok {
 		return
 	}
-	yBit := uint32(1) << uint((y-minY)>>4)
 	// 越界位置由 source.SetBlock 写入 capture，不修改邻区块基础地形；
 	// overlay 让同一地物后续读取看到刚才的写入。中心区块内若 prior 有
 	// 更早邻区的覆盖，也要写入 overlay 才能遮住 prior。
 	if sx != 1 || sz != 1 {
 		w.overlay[makeBiomeKey(x, y, z)] = internBlock(block)
-		w.overlayMask[sx][sz] |= yBit
-	} else if (w.priorMask[1][1] & yBit) != 0 {
-		key := makeBiomeKey(x, y, z)
-		if _, ok := w.prior[key]; ok {
-			w.overlay[key] = internBlock(block)
-			w.overlayMask[1][1] |= yBit
+		w.markOverlay(sx, sz, x, y, z, minY)
+	} else if w.priorColMask != nil {
+		yBit := uint32(1) << uint((y-minY)>>4)
+		col := ((z & 15) << 4) | (x & 15)
+		if (w.priorColMask[1][1][col] & yBit) != 0 {
+			key := makeBiomeKey(x, y, z)
+			if _, ok := w.prior[key]; ok {
+				w.overlay[key] = internBlock(block)
+				w.markOverlay(1, 1, x, y, z, minY)
+			}
 		}
 	}
 	w.source.SetBlock(x, y, z, block)
@@ -428,7 +549,8 @@ func (w *featureWorld) SetBlock(x, y, z int, block SurfaceBlock) {
 
 // AnyOceanFloorAtLeast 在矩形范围内查找是否存在高度 >= threshold 的列。
 // 矿石放置的 validColumn 只需要这个布尔判断；按区块批量读取高度数组，
-// 避免对矩形内每一列都走一次 chunkAt/接口调用。
+// 先扫已物化槽位（尤其是中心区块），命中即返回，避免为必然通过的地下
+// 矿石提前物化未访问的邻区基础地形。
 func (w *featureWorld) AnyOceanFloorAtLeast(x1, z1, x2, z2, threshold int) bool {
 	if x1 > x2 {
 		x1, x2 = x2, x1
@@ -438,6 +560,7 @@ func (w *featureWorld) AnyOceanFloorAtLeast(x1, z1, x2, z2, threshold int) bool 
 	}
 	chunkX1, chunkX2 := x1>>4, x2>>4
 	chunkZ1, chunkZ2 := z1>>4, z2>>4
+	hasUnloaded := false
 	for cz := chunkZ1; cz <= chunkZ2; cz++ {
 		for cx := chunkX1; cx <= chunkX2; cx++ {
 			sx, sz, ok := w.chunkSlot(cx<<4, cz<<4)
@@ -446,13 +569,36 @@ func (w *featureWorld) AnyOceanFloorAtLeast(x1, z1, x2, z2, threshold int) bool 
 			}
 			heights := w.oceans[sx][sz]
 			if heights == nil {
-				if w.chunkAt(cx<<4, cz<<4) == nil {
-					continue
+				hasUnloaded = true
+				continue
+			}
+			startX, endX := maxInt(x1, cx<<4), minInt(x2, (cx<<4)+15)
+			startZ, endZ := maxInt(z1, cz<<4), minInt(z2, (cz<<4)+15)
+			for z := startZ; z <= endZ; z++ {
+				row := (z & 15) * 16
+				for x := startX; x <= endX; x++ {
+					if heights[row+(x&15)] >= threshold {
+						return true
+					}
 				}
-				heights = w.oceans[sx][sz]
-				if heights == nil {
-					continue
-				}
+			}
+		}
+	}
+	if !hasUnloaded {
+		return false
+	}
+	for cz := chunkZ1; cz <= chunkZ2; cz++ {
+		for cx := chunkX1; cx <= chunkX2; cx++ {
+			sx, sz, ok := w.chunkSlot(cx<<4, cz<<4)
+			if !ok || w.oceans[sx][sz] != nil {
+				continue
+			}
+			if w.chunkAt(cx<<4, cz<<4) == nil {
+				continue
+			}
+			heights := w.oceans[sx][sz]
+			if heights == nil {
+				continue
 			}
 			startX, endX := maxInt(x1, cx<<4), minInt(x2, (cx<<4)+15)
 			startZ, endZ := maxInt(z1, cz<<4), minInt(z2, (cz<<4)+15)

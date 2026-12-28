@@ -149,7 +149,9 @@ func (s *Server) releaseIdleRuntimeCaches() {
 
 	s.fluidMu.Lock()
 	clear(s.fluidTicks)
+	clear(s.fluidBuckets)
 	clear(s.fluidOrder)
+	s.fluidTickNow = 0
 	s.fluidSeq = 0
 	s.fluidMu.Unlock()
 

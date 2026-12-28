@@ -7,6 +7,7 @@ package world
 import (
 	"encoding/binary"
 	"fmt"
+	"sync"
 
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
@@ -103,6 +104,45 @@ func (c *Chunk) EnsureLight() {
 	})
 }
 
+var fullSkyLightSection = func() [lightSectionValues]byte {
+	var b [lightSectionValues]byte
+	for i := range b {
+		b[i] = 0xFF
+	}
+	return b
+}()
+
+var localLightQueuePool = sync.Pool{
+	New: func() any {
+		q := make([]lightCell, 0, 1024)
+		return &q
+	},
+}
+
+func sectionHasOpaque(s *section) bool {
+	if s == nil {
+		return false
+	}
+	for _, state := range s.storage.palette {
+		if lightPropertyOf(state).opacity > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func sectionHasEmission(s *section) bool {
+	if s == nil {
+		return false
+	}
+	for _, state := range s.storage.palette {
+		if lightPropertyOf(state).emission > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // computeLocalLight 只使用当前区块的方块计算天空光/方块光。跨区块边界
 // 的光照会在 World 的运行时更新路径中传播；新区块加载时先保证本地
 // 光照正确，避免客户端收到全黑/全亮区块。
@@ -117,56 +157,95 @@ func (c *Chunk) computeLocalLight() {
 		dirtyBlock: make(map[int]struct{}),
 	}
 
-	// 天空光按列向下计算。透明方块不衰减；不透明方块以下为 0。
-	// 下界/末地没有天空光，数组保持全 0。
+	// 天空光按列向下计算。顶部全透明段直接按整段填充 0xFF，避免对
+	// 高空空气段逐格调用 getBlockStateLocked/setLightArray。
 	skyNeedsSpread := false
+	maxOpaqueY := WorldMinY - 1
 	if c.dim.HasSkyLight() {
-		for x := 0; x < SectionSize; x++ {
-			for z := 0; z < SectionSize; z++ {
-				level := uint8(lightMaxLevel)
-				for y := WorldMinY + WorldHeight - 1; y >= WorldMinY; y-- {
-					state := c.getBlockStateLocked(x, y, z)
-					opacity := lightPropertyOf(state).opacity
-					if opacity >= lightMaxLevel {
-						level = 0
-					} else if level <= opacity {
-						level = 0
-					} else {
-						level -= opacity
-					}
-					setLightArray(light.sky, x, y, z, level)
-					if opacity == 0 && level != lightMaxLevel {
-						skyNeedsSpread = true
-					}
-				}
+		topOpaqueSec := -1
+		for secIdx := SectionCount - 1; secIdx >= 0; secIdx-- {
+			if sectionHasOpaque(c.sections[secIdx]) {
+				topOpaqueSec = secIdx
+				break
 			}
+			base := secIdx * lightSectionValues
+			copy(light.sky[base:base+lightSectionValues], fullSkyLightSection[:])
 		}
-	}
-
-	// 方块光源种子。
-	queue := make([]lightCell, 0, 256)
-	for y := WorldMinY; y < WorldMinY+WorldHeight; y++ {
-		for z := 0; z < SectionSize; z++ {
+		if topOpaqueSec >= 0 {
+			startY := WorldMinY + (topOpaqueSec+1)*SectionSize - 1
 			for x := 0; x < SectionSize; x++ {
-				emission := lightPropertyOf(c.getBlockStateLocked(x, y, z)).emission
-				if emission == 0 {
-					continue
+				for z := 0; z < SectionSize; z++ {
+					level := uint8(lightMaxLevel)
+					for y := startY; y >= WorldMinY; y-- {
+						state := c.getBlockStateLocked(x, y, z)
+						opacity := lightPropertyOf(state).opacity
+						if opacity > 0 && y > maxOpaqueY {
+							maxOpaqueY = y
+						}
+						if opacity >= lightMaxLevel {
+							level = 0
+						} else if level <= opacity {
+							level = 0
+						} else {
+							level -= opacity
+						}
+						if level != 0 {
+							setLightArray(light.sky, x, y, z, level)
+						}
+						if opacity == 0 && level != lightMaxLevel {
+							skyNeedsSpread = true
+						}
+					}
 				}
-				if light.block == nil {
-					light.block = make([]byte, lightSectionsStored*lightSectionValues)
-				}
-				setLightArray(light.block, x, y, z, emission)
-				queue = append(queue, lightCell{x: x, y: y, z: z, level: emission, sky: false})
 			}
 		}
 	}
-	localLightBFS(light.block, queue, c.getBlockStateLocked)
 
-	// 天空光水平传播。平坦/全开阔区块的透明格全部为 15，不需要任何
-	// 水平传播；直接跳过可避免每个区块 58 万次邻域检查。
-	if skyNeedsSpread {
+	// 方块光源种子：先按段调色板预筛，无发光方块的段 O(1) 跳过全部 4096 格。
+	qPtr := localLightQueuePool.Get().(*[]lightCell)
+	queue := (*qPtr)[:0]
+	defer func() {
+		if cap(queue) <= 32768 {
+			*qPtr = queue[:0]
+			localLightQueuePool.Put(qPtr)
+		}
+	}()
+	for secIdx := 0; secIdx < SectionCount; secIdx++ {
+		sec := c.sections[secIdx]
+		if !sectionHasEmission(sec) {
+			continue
+		}
+		baseY := WorldMinY + secIdx*SectionSize
+		for ly := 0; ly < SectionSize; ly++ {
+			y := baseY + ly
+			for z := 0; z < SectionSize; z++ {
+				for x := 0; x < SectionSize; x++ {
+					emission := lightPropertyOf(sec.blockState(blockIndex(x, ly, z))).emission
+					if emission == 0 {
+						continue
+					}
+					if light.block == nil {
+						light.block = make([]byte, lightSectionsStored*lightSectionValues)
+					}
+					setLightArray(light.block, x, y, z, emission)
+					queue = append(queue, lightCell{x: x, y: y, z: z, level: emission, sky: false})
+				}
+			}
+		}
+	}
+	if len(queue) > 0 {
+		localLightBFS(light.block, queue, c.getBlockStateLocked)
+	}
+
+	// 天空光水平传播：高于 maxOpaqueY+1 的所有格天空光均为 15 且透明，
+	// 不可能提高任何邻居，直接截断扫描上界。
+	if skyNeedsSpread && maxOpaqueY >= WorldMinY {
 		queue = queue[:0]
-		for y := WorldMinY; y < WorldMinY+WorldHeight; y++ {
+		scanMaxY := maxOpaqueY + 1
+		if scanMaxY >= WorldMinY+WorldHeight {
+			scanMaxY = WorldMinY + WorldHeight - 1
+		}
+		for y := WorldMinY; y <= scanMaxY; y++ {
 			for z := 0; z < SectionSize; z++ {
 				for x := 0; x < SectionSize; x++ {
 					level := lightAtArray(light.sky, x, y, z, 0)
@@ -179,7 +258,9 @@ func (c *Chunk) computeLocalLight() {
 				}
 			}
 		}
-		localLightBFS(light.sky, queue, c.getBlockStateLocked)
+		if len(queue) > 0 {
+			localLightBFS(light.sky, queue, c.getBlockStateLocked)
+		}
 	}
 
 	light.settledRevision = c.revision

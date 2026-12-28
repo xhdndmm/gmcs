@@ -576,9 +576,13 @@ type oreConfiguration struct {
 }
 
 type oreTarget struct {
-	state SurfaceBlock
-	tag   string
-	block string
+	state         SurfaceBlock
+	stateID       uint16
+	tag           string
+	block         string
+	blockID       uint16
+	fastTagMask   [2]uint64 // 位集：id < 128 时直接按位判定是否命中该 tag
+	fastKnownMask [2]uint64 // 位集：id < 128 时表示该 id 是否已预计算在 fastTagMask 中
 }
 
 // parseFeatureRegistry 解析地物定义。未知/暂不支持的类型不会报错，
@@ -917,18 +921,23 @@ func parseOreConfiguration(raw json.RawMessage) (*oreConfiguration, error) {
 		if err != nil {
 			return nil, err
 		}
-		entry := oreTarget{state: state}
+		entry := oreTarget{
+			state:   state,
+			stateID: internBlock(state),
+		}
 		switch target.Target.PredicateType {
 		case "minecraft:tag_match":
 			if target.Target.Tag == "" {
 				return nil, fmt.Errorf("ore target tag_match 缺少 tag")
 			}
-			entry.tag = target.Target.Tag
+			entry.tag = trimTagPrefix(target.Target.Tag)
+			entry.fastTagMask, entry.fastKnownMask = computeOreFastTagMask(entry.tag)
 		case "minecraft:block_match":
 			if target.Target.Block == "" {
 				return nil, fmt.Errorf("ore target block_match 缺少 block")
 			}
-			entry.block = target.Target.Block
+			entry.block = qualify(target.Target.Block)
+			entry.blockID = internBlock(SurfaceBlock{Name: entry.block})
 		default:
 			return nil, fmt.Errorf("不支持的 ore target 谓词 %q", target.Target.PredicateType)
 		}

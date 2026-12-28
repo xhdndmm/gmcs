@@ -197,6 +197,34 @@ func (c *GeneratedChunk) BlockAt(x, y, z int) SurfaceBlock {
 	return SurfaceBlockByID(c.blocks[c.index(x, y, z)])
 }
 
+// BlockIDAt 返回驻留方块 ID；越界返回 blockIDAir。
+func (c *GeneratedChunk) BlockIDAt(x, y, z int) uint16 {
+	if !c.InRange(x, y, z) {
+		return blockIDAir
+	}
+	return c.blocks[c.index(x, y, z)]
+}
+
+// SetBlockID 以驻留方块 ID 写入方块，跳过热路径上的 internBlock 查找。
+func (c *GeneratedChunk) SetBlockID(x, y, z int, id uint16) {
+	inRange := c.InRange(x, y, z)
+	if c.capture != nil && (!c.captureOutside || !inRange) {
+		*c.capture = append(*c.capture, featureWrite{x: x, y: y, z: z, block: SurfaceBlockByID(id)})
+	}
+	if !inRange && c.captureCompact == nil {
+		return
+	}
+	if c.captureCompact != nil && (!c.captureOutside || !inRange) {
+		*c.captureCompact = append(*c.captureCompact, compactFeatureWrite{
+			x: int32(x), y: int32(y), z: int32(z), blockID: id,
+		})
+	}
+	if !inRange {
+		return
+	}
+	c.setBlockIDInRange(x, y, z, id)
+}
+
 // SetBlock 写入方块并同步高度图（WORLD_SURFACE_WG：最高非空气方块）。
 func (c *GeneratedChunk) SetBlock(x, y, z int, block SurfaceBlock) {
 	inRange := c.InRange(x, y, z)

@@ -62,12 +62,15 @@ func PerformanceProfileForLevel(level int, procs int) PerformanceProfile {
 	var profile PerformanceProfile
 	switch level {
 	case 2:
+		// 高性能档的外层 PrefetchWorkers 已高达 min(procs/2, 8)，
+		// 内层并行度保持 2 避免 8×4=32 协程超订阅抢占主 Tick、GC 与登录网络协程；
+		// 跨区块并行比单区块内扇出具有更好的局部性与更低同步开销。
 		profile = PerformanceProfile{
 			BaseChunkCacheLimit:     640,
 			FeatureResultCacheLimit: 96,
 			PreparedChunkCacheLimit: 40,
-			FeatureRegionWorkers:    4,
-			BasePrefetchWorkers:     4,
+			FeatureRegionWorkers:    2,
+			BasePrefetchWorkers:     2,
 			BiomeCacheLimit:         400000,
 		}
 	case 1:
@@ -75,27 +78,26 @@ func PerformanceProfileForLevel(level int, procs int) PerformanceProfile {
 			BaseChunkCacheLimit:     320,
 			FeatureResultCacheLimit: 48,
 			PreparedChunkCacheLimit: 24,
-			FeatureRegionWorkers:    3,
-			BasePrefetchWorkers:     3,
+			FeatureRegionWorkers:    2,
+			BasePrefetchWorkers:     2,
 			BiomeCacheLimit:         200000,
 		}
 	default:
-		// 低内存档（含 1c/0.5 GiB 极端环境）：缓存按最小可用量裁剪，
-		// 生成吞吐让位于可玩性。
+		// 低内存档（含 1c/0.5 GiB 极端环境）：FeatureResultCacheLimit 至少需容纳
+		// 单区块 R0->R1->R2 的 5×5=25 邻域，设为 32 避免每块抖动重算（额外内存 <4 MiB）。
 		profile = PerformanceProfile{
-			BaseChunkCacheLimit:     96,
-			FeatureResultCacheLimit: 16,
+			BaseChunkCacheLimit:     128,
+			FeatureResultCacheLimit: 32,
 			PreparedChunkCacheLimit: 8,
-			FeatureRegionWorkers:    DefaultPerformanceProfile().FeatureRegionWorkers,
-			BasePrefetchWorkers:     DefaultPerformanceProfile().BasePrefetchWorkers,
+			FeatureRegionWorkers:    2,
+			BasePrefetchWorkers:     2,
 			BiomeCacheLimit:         32768,
 		}
 	}
-	// 高核数机器上允许把区块内部并行度提到 4（3×3 邻域 8 个角 + 中心），
-	// 但不超过 CPU/4，避免与预生成 worker、Tick、GC 抢核。
-	if level >= 1 && procs >= 12 {
-		profile.FeatureRegionWorkers = 4
-		profile.BasePrefetchWorkers = 4
+	// 低核数（4 核及以下）时外层已有 1-2 个预生成 worker，内层降为 1 留出核心给 Tick/GC/网络。
+	if procs <= 4 && level >= 1 {
+		profile.FeatureRegionWorkers = 1
+		profile.BasePrefetchWorkers = 1
 	}
 	return profile.ScaleForCPU(procs)
 }

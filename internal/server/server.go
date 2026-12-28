@@ -562,8 +562,12 @@ type Server struct {
 	pendingCreakingHeartBreaks []containerKey
 
 	// 流体（水/岩浆）计划刻表（受 fluidMu 保护，见 fluids.go）。
-	fluidMu    sync.Mutex
-	fluidTicks map[scheduledTickKey]int
+	// fluidTicks 记录每个 key 的到期刻（相对于 fluidTickNow），
+	// fluidBuckets 按到期刻分桶，使 tickFluids 仅处理本 tick 到期条目（O(due)）。
+	fluidMu      sync.Mutex
+	fluidTickNow int
+	fluidTicks   map[scheduledTickKey]int
+	fluidBuckets map[int][]scheduledTickKey
 	// fluidOrder/fluidSeq 记录调度顺序，保证同一 tick 到期的流体计划刻
 	// 不依赖 map 遍历顺序（对应 LevelTicks 的 subTickOrder）。
 	fluidOrder map[scheduledTickKey]int64
