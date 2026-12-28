@@ -266,6 +266,9 @@ func craftingResultOfGrid(grid []item.Stack, width int) item.Stack {
 		}
 		stack = stack.WithSuspiciousStewEffects(effects)
 	}
+	if result.Components != nil {
+		stack = applyRecipeResultComponents(stack, result.Components)
+	}
 	return stack
 }
 
@@ -894,4 +897,45 @@ func (s *Server) clearCrafterRuntimeState(dim world.Dimension, pos [3]int) {
 		delete(s.containers, key)
 	}
 	s.containerMu.Unlock()
+}
+
+// applyRecipeResultComponents 把配方结果组件合并/应用到产物物品堆栈上。
+// 保留目标堆栈已有但未在 comp 中覆盖的组件（兼容 crafting_transmute 继承场景）。
+func applyRecipeResultComponents(stack item.Stack, comp *registry.ResultComponents) item.Stack {
+	if comp == nil {
+		return stack
+	}
+	if len(comp.StewEffects) > 0 {
+		effects := make([]item.StewEffect, 0, len(comp.StewEffects))
+		for _, effect := range comp.StewEffects {
+			effects = append(effects, item.StewEffect{Effect: effect.Effect, Duration: effect.Duration})
+		}
+		stack = stack.WithSuspiciousStewEffects(effects)
+	}
+	if comp.CustomName != "" {
+		stack.CustomName = comp.CustomName
+	}
+	if comp.HasDamage {
+		stack.Damage = comp.Damage
+	}
+	if comp.HasRepairCost {
+		stack.RepairCost = comp.RepairCost
+	}
+	if comp.PotionID > 0 {
+		stack.PotionID = comp.PotionID
+	}
+	if comp.HasDyedColor {
+		stack = stack.WithDyedColor(comp.DyedColor)
+	}
+	if comp.HasOminousBottleAmplifier {
+		stack = stack.WithOminousBottleAmplifier(comp.OminousBottleAmplifier)
+	}
+	if comp.TrimMaterial != "" && comp.TrimPattern != "" {
+		stack.TrimMaterial = comp.TrimMaterial
+		stack.TrimPattern = comp.TrimPattern
+	}
+	for _, ench := range comp.Enchantments {
+		stack = stack.WithEnchantment(ench.ID, ench.Level)
+	}
+	return stack
 }

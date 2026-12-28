@@ -234,7 +234,7 @@
   - [~] 雕刻器逐方块对比：cave/canyon/cave_extra 单类参考已对齐，多类交互残差尚未收敛。
   - [~] 结构运行时：地下结构覆盖面、Beardifier 逐结构残差与 carver 多类交互残差仍待。
   - [~] 地物与结构逐方块对齐：森林/村庄等完整参考残差未收敛；树木树冠/成功位置/region 合并顺序、结构起点模板与 bell 位置、模板材料、跨区块 FeaturePool 写入仍待；geode/iceberg/end spike/monster room/root system/折跃门外岛结构等仍待逐方块对拍验证。
-- [~] 其他配方类型：配方结果组件目前只接受 `minecraft:suspicious_stew_effects`，其他结果组件仍跳过；同时补全 `tools/genregistries/recipes.go` 跳过的生成字段（`result.components` 等）。
+- [x] 其他配方结果组件：已补齐原版 1.21.11 常见结果组件（`suspicious_stew_effects`/`custom_name`/`damage`/`repair_cost`/`potion_contents`/`dyed_color`/`ominous_bottle_amplifier`/`trim`/`enchantments`）的解析、合并应用与槽位/存档序列化验证（`TestParseRecipeResultComponents*`、`TestRecipeResultComponentsApplyAndRoundTrip`）；未支持的组件键明确拒绝（官方 1.21.11 内置 1470 条配方中目前实际仅 `suspicious_stew_effects` 出现于 result.components）；`tools/genregistries/recipes.go` 跳过的生成字段继续按需补全。
 - [~] 更多生物：2026-12-26 已在 `internal/server/mob_interact.go` 补齐繁殖喂食
       粒子（幼年加速成长广播 `minecraft:happy_villager` ×7）与进食音效（优先
       `entity.<kind>.eat`，回退 `entity.generic.eat`）；其余特殊生物行为按各自条目继续收敛。

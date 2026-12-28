@@ -1602,6 +1602,14 @@ func (s Stack) BundleTake() (bundle, taken Stack, ok bool) {
 // OminousBottleAmplifier 返回不祥之瓶的不祥之兆等级。组件缺失时按 0 处理
 // （对应不祥之兆 I）；组件负载损坏时返回 ok=false，调用方应回退到 0，而不是
 // 把任意字节当成有效等级。
+// WithOminousBottleAmplifier 设置不祥之瓶的等级（0..4）；越界时移除组件。
+func (s Stack) WithOminousBottleAmplifier(amplifier int32) Stack {
+	if amplifier < 0 || amplifier > 4 {
+		return s.WithoutComponent(ComponentOminousBottleAmplifier)
+	}
+	return s.WithComponent(ComponentOminousBottleAmplifier, protocol.AppendVarInt(nil, amplifier))
+}
+
 func (s Stack) OminousBottleAmplifier() (int32, bool) {
 	payload, present := s.Component(ComponentOminousBottleAmplifier)
 	if !present {
