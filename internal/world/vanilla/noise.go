@@ -125,14 +125,15 @@ func (n *ImprovedNoise) sampleXYZ(i, j, k int, d, e, f, fx, fy, fz float64) floa
 	p1 := int(n.p[b]) + k0
 	q1 := int(n.p[b+1]) + k0
 
+	d1, e1, f1 := d-1, e-1, f-1
 	c000 := gradDot(int(n.p[p0]), d, e, f)
-	c100 := gradDot(int(n.p[p1]), d-1, e, f)
-	c010 := gradDot(int(n.p[q0]), d, e-1, f)
-	c110 := gradDot(int(n.p[q1]), d-1, e-1, f)
-	c001 := gradDot(int(n.p[p0+1]), d, e, f-1)
-	c101 := gradDot(int(n.p[p1+1]), d-1, e, f-1)
-	c011 := gradDot(int(n.p[q0+1]), d, e-1, f-1)
-	c111 := gradDot(int(n.p[q1+1]), d-1, e-1, f-1)
+	c100 := gradDot(int(n.p[p1]), d1, e, f)
+	c010 := gradDot(int(n.p[q0]), d, e1, f)
+	c110 := gradDot(int(n.p[q1]), d1, e1, f)
+	c001 := gradDot(int(n.p[p0+1]), d, e, f1)
+	c101 := gradDot(int(n.p[p1+1]), d1, e, f1)
+	c011 := gradDot(int(n.p[q0+1]), d, e1, f1)
+	c111 := gradDot(int(n.p[q1+1]), d1, e1, f1)
 
 	x00 := c000 + fx*(c100-c000)
 	x10 := c010 + fx*(c110-c010)
@@ -246,17 +247,18 @@ func lerp(delta, first, second float64) float64 {
 // gradDot 计算第 index & 15 个梯度与 (x, y, z) 的点积（原版 SimplexNoise.dot，无归一化）。
 // 使用无分支查表避免随机置换引起的分支预测失败。
 func gradDot(index int, x, y, z float64) float64 {
-	gradient := perlinGradients[index&15]
-	return gradient[0]*x + gradient[1]*y + gradient[2]*z
+	g := &perlinGradients[index&15]
+	return g[0]*x + g[1]*y + g[2]*z
 }
 
 // perlinGradients 是原版 SimplexNoise.GRADIENT 的 16 项表
 // （末 4 项非前 4 项的顺序重复，按 1.21.11 静态初始化读出）。
-var perlinGradients = [16][3]float64{
-	{1, 1, 0}, {-1, 1, 0}, {1, -1, 0}, {-1, -1, 0},
-	{1, 0, 1}, {-1, 0, 1}, {1, 0, -1}, {-1, 0, -1},
-	{0, 1, 1}, {0, -1, 1}, {0, 1, -1}, {0, -1, -1},
-	{1, 1, 0}, {0, -1, 1}, {-1, 1, 0}, {0, -1, -1},
+// 填充第 4 维为 0 以 32 字节（2 的幂）对齐，避免 24 字节步长乘法并防止跨缓存行。
+var perlinGradients = [16][4]float64{
+	{1, 1, 0, 0}, {-1, 1, 0, 0}, {1, -1, 0, 0}, {-1, -1, 0, 0},
+	{1, 0, 1, 0}, {-1, 0, 1, 0}, {1, 0, -1, 0}, {-1, 0, -1, 0},
+	{0, 1, 1, 0}, {0, -1, 1, 0}, {0, 1, -1, 0}, {0, -1, -1, 0},
+	{1, 1, 0, 0}, {0, -1, 1, 0}, {-1, 1, 0, 0}, {0, -1, -1, 0},
 }
 
 // noiseOctaveDraws 是构造一个 ImprovedNoise 在随机源上的推进量：
