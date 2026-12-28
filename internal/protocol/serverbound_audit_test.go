@@ -160,11 +160,10 @@ var serverboundPackets = []serverboundPacket{
 	},
 	{
 		constName: "PlayServerboundPacketIDChatCommandSigned", id: 0x07, stage: "play",
-		parse: "ParseSignedChatCommand", handler: "session.applySignedChatCommandLastSeen + server.handleCommand", completeness: "partial",
+		parse: "ParseSignedChatCommand", handler: "session.applySignedChatCommandLastSeenEntries + session.verifySignedChatCommand + server.handleCommand", completeness: "full",
 		note: "命令文本、时间戳、盐、参数签名与 LastSeenMessages.Update（偏移/确认位图/校验和）全部解析，" +
-			"确认窗口在命令执行前落地（失败按原版 chat_validation_failed 断开）；命令参数签名仍未校验" +
-			"（docs/TODO.md §2.2.5 记录的已知限制）。",
-		verifiedBy: []string{"TestF35ProtoParseSignedChatCommand", "TestF35ProtoSignedChatCommandSeenMessages"},
+			"确认窗口落地后按会话消息签名链逐项校验命令参数签名，非法签名拒绝并断开。",
+		verifiedBy: []string{"TestF35ProtoParseSignedChatCommand", "TestMarshalSignedChatCommandRoundTrip", "TestF35ProtoSignedChatCommandSeenMessages", "TestSignedCommandArgumentSignatureVerification"},
 	},
 	{
 		constName: "PlayServerboundPacketIDChatMessage", id: 0x08, stage: "play",

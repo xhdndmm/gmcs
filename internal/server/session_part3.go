@@ -429,10 +429,16 @@ func (s *session) playReadLoop() {
 				continue
 			}
 			// 原版 handleChatCommand：先应用 LastSeenMessages.Update，失败按
-			// chat_validation_failed 断开；命令参数签名仍未校验（已知限制）。
-			if err := s.applySignedChatCommandLastSeen(command); err != nil {
+			// chat_validation_failed 断开；随后按会话消息链校验命令参数签名。
+			lastSeen, err := s.applySignedChatCommandLastSeenEntries(command)
+			if err != nil {
 				slog.Info("signed command chat validation failed", "name", s.name, "error", err)
 				s.kickWithComponent("multiplayer.disconnect.chat_validation_failed")
+				return
+			}
+			if reason := s.verifySignedChatCommand(command, lastSeen); reason != "" {
+				slog.Info("signed command argument signature rejected", "name", s.name, "reason", reason)
+				s.kickWithComponent(reason)
 				return
 			}
 			s.server.handleCommand(s, command.Command)
@@ -1256,13 +1262,17 @@ func (s *session) applyChatAckOffset(offset int32) error {
 // 校验失败即断开（chat_validation_failed），成功后才执行命令。gmcs 复用聊天
 // 消息的确认窗口校验器；命令参数签名仍未校验（docs/TODO.md §2.2.5 的已知限制）。
 func (s *session) applySignedChatCommandLastSeen(command protocol.SignedChatCommand) error {
+	_, err := s.applySignedChatCommandLastSeenEntries(command)
+	return err
+}
+
+func (s *session) applySignedChatCommandLastSeenEntries(command protocol.SignedChatCommand) ([][]byte, error) {
 	update := protocol.SignedChatMessage{
 		Offset:       command.LastSeenOffset,
 		Acknowledged: command.LastSeenAcknowledged,
 		Checksum:     command.LastSeenChecksum,
 	}
-	_, err := s.applyChatLastSeenUpdate(update)
-	return err
+	return s.applyChatLastSeenUpdate(update)
 }
 
 // spectateTarget 是 Spectate 解析出的目标实体位置与实体 ID。

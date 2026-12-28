@@ -38,6 +38,9 @@ type Path3DLimits struct {
 	// MaxStepUp/MaxFall 限制相邻节点的垂直落差（地面行走用）。
 	MaxStepUp int
 	MaxFall   int
+	// GroundMode 启用地面洞穴 3D 行走模式：允许按 [-MaxFall, MaxStepUp] 跨越台阶/落差，
+	// 禁止原地垂直爬升（dx==0 && dz==0），并应用下跳/跳跃代价。
+	GroundMode bool
 }
 
 // Path3DCost 是可选的三维寻路代价模型。Terrain 返回进入节点的额外代价
@@ -49,6 +52,8 @@ type Path3DCost struct {
 	Terrain      func(x, y, z int) float64
 	Openable     func(x, y, z int) bool
 	OpenableCost float64
+	// JumpCost 是 GroundMode 或向上攀爬（dy > 0）时的额外起跳代价（与 2D pathJumpCost 一致）。
+	JumpCost float64
 }
 
 // DefaultPath3DLimits 返回常用限制（768 节点、48 格、允许垂直移动）。
@@ -325,7 +330,18 @@ search:
 		if closedCount > limits.MaxNodes {
 			break search
 		}
-		for dy := -1; dy <= 1; dy++ {
+		// 缓存当前高度 cy 的四正交邻格通行性，避免在 dy<=0 的多个对角分支中重复调用 grid.Passable。
+		var cardX, cardZ [3]bool
+		cardX[0] = grid.Passable(cx-1, cy, cz)
+		cardX[2] = grid.Passable(cx+1, cy, cz)
+		cardZ[0] = grid.Passable(cx, cy, cz-1)
+		cardZ[2] = grid.Passable(cx, cy, cz+1)
+		minDY, maxDY := -1, 1
+		if limits.GroundMode {
+			minDY = -limits.MaxFall
+			maxDY = limits.MaxStepUp
+		}
+		for dy := minDY; dy <= maxDY; dy++ {
 			if dy != 0 && !limits.AllowVertical {
 				continue
 			}
@@ -341,12 +357,44 @@ search:
 					if dx == 0 && dy == 0 && dz == 0 {
 						continue
 					}
-					nz := cz + dz
-					if !grid.Passable(nx, ny, nz) {
+					if limits.GroundMode && dx == 0 && dz == 0 {
 						continue
 					}
-					step := path3DStepDist[dxy2+dz*dz]
+					// 防对角切角：水平对角移动时两侧正交邻格必须可通行（防止飞行/地面生物穿墙角）。
+					if dx != 0 && dz != 0 {
+						if dy <= 0 {
+							if !cardX[dx+1] || !cardZ[dz+1] {
+								continue
+							}
+						} else if !grid.Passable(nx, ny, cz) || !grid.Passable(cx, ny, cz+dz) {
+							continue
+						}
+					}
+					nz := cz + dz
+					if dy == 0 && dx != 0 && dz == 0 {
+						if !cardX[dx+1] {
+							continue
+						}
+					} else if dy == 0 && dx == 0 && dz != 0 {
+						if !cardZ[dz+1] {
+							continue
+						}
+					} else if !grid.Passable(nx, ny, nz) {
+						continue
+					}
+					var step float64
+					if distSq := dxy2 + dz*dz; distSq < len(path3DStepDist) {
+						step = path3DStepDist[distSq]
+					} else {
+						step = math.Sqrt(float64(distSq))
+					}
+					if limits.GroundMode && dy < 0 {
+						step += 0.2 * float64(-dy)
+					}
 					if cost != nil {
+						if dy > 0 && cost.JumpCost > 0 {
+							step += cost.JumpCost + 0.4*float64(dy)
+						}
 						if cost.Terrain != nil {
 							if extra := cost.Terrain(nx, ny, nz); extra > 0 {
 								step += extra

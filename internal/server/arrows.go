@@ -1025,6 +1025,16 @@ func (s *Server) tickArrows(players []*session) {
 				hitMob = true
 				break
 			}
+			if m.Kind == mobBreeze {
+				// 原版 Breeze.deflection：反弹所有弹射物，反转速度并将归属改为旋风人自身，不受伤害。
+				a.VelX, a.VelY, a.VelZ = -a.VelX, -a.VelY, -a.VelZ
+				a.X, a.Y, a.Z = startX, startY, startZ
+				a.ShooterMobID = m.ID
+				a.OwnerID = 0
+				a.OwnerName = ""
+				a.NoDrop = true
+				break
+			}
 			a.DealtDamage = true
 			damage := a.Damage
 			if a.Snowball {

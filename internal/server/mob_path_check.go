@@ -170,6 +170,7 @@ func (s *Server) mobPath3DCostForMode(w *world.World, m *mob, mode mobPathMode) 
 		cost.Terrain = s.mobPathTerrainCost3D(w)
 		cost.Openable = s.mobPathOpenable3D(w, m)
 		cost.OpenableCost = world.DefaultPathLimits().OpenableCost
+		cost.JumpCost = 1.0
 	case mobPathModeWater:
 		cost.Terrain = s.mobPathWaterCost3D(w)
 	case mobPathModeFlying, mobPathModeAllay:
@@ -197,4 +198,17 @@ func (s *Server) planMobPath3DWithCosts(m *mob, checker world.Path3DChecker, cos
 		m.PathBuf = path[:0]
 	}
 	return path
+}
+
+// mobInCaveOrCovered 报告脚部节点 (x, y, z) 是否位于地表下方（洞穴、室内或屋檐下）。
+// 当地表 2D 寻路失败且起点或终点位于有顶棚覆盖的空间时，应回退到地面 3D 洞穴寻路。
+func (s *Server) mobInCaveOrCovered(w *world.World, x, y, z int) bool {
+	if w == nil {
+		return false
+	}
+	col, ok := w.ColumnAtLoaded(x, z)
+	if !ok || !col.HasSolid {
+		return false
+	}
+	return col.SolidY >= y+2
 }

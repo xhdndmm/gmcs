@@ -129,6 +129,8 @@ func TestPoweredRailAcceleratesAndUnpoweredRailBrakes(t *testing.T) {
 	x, y, z := 10, 64, 10
 	stone := registry.BlockStateIDs["minecraft:stone"]
 	w.SetBlock(x, y-1, z, stone)
+	w.SetBlock(x+1, y, z, 0)
+	w.SetBlock(x+2, y, z, 0)
 	if !w.SetBlock(x, y, z, railPackState(t, "minecraft:powered_rail", "east_west", true)) {
 		t.Fatal("设置动力铁轨失败")
 	}

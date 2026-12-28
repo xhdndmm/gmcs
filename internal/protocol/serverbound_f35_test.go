@@ -162,3 +162,50 @@ func TestF35ProtoParseSignedChatCommand(t *testing.T) {
 		t.Fatal("错误的包 ID 应报错")
 	}
 }
+
+// TestMarshalSignedChatCommandRoundTrip 验证带签名命令（0x07）的编码与解码往返，
+// 以及非法命令长度、参数签名数量、签名长度的拒绝逻辑。
+func TestMarshalSignedChatCommandRoundTrip(t *testing.T) {
+	sig := bytes.Repeat([]byte{0xAB}, MaxChatSignatureLength)
+	want := SignedChatCommand{
+		Command:   "say hello world",
+		Timestamp: 1700000123456,
+		Salt:      987654321,
+		ArgumentSignatures: []SignedChatCommandArgument{
+			{Name: "message", Signature: sig},
+		},
+		LastSeenOffset:       2,
+		LastSeenAcknowledged: [3]byte{0x05, 0x00, 0x00},
+		LastSeenChecksum:     0x42,
+	}
+	packet, err := MarshalSignedChatCommand(want)
+	if err != nil {
+		t.Fatalf("MarshalSignedChatCommand: %v", err)
+	}
+	got, err := ParseSignedChatCommand(packet)
+	if err != nil {
+		t.Fatalf("ParseSignedChatCommand: %v", err)
+	}
+	if got.Command != want.Command || got.Timestamp != want.Timestamp || got.Salt != want.Salt ||
+		got.LastSeenOffset != want.LastSeenOffset || got.LastSeenAcknowledged != want.LastSeenAcknowledged ||
+		got.LastSeenChecksum != want.LastSeenChecksum || len(got.ArgumentSignatures) != 1 ||
+		got.ArgumentSignatures[0].Name != "message" || !bytes.Equal(got.ArgumentSignatures[0].Signature, sig) {
+		t.Fatalf("round-trip mismatch: got %+v, want %+v", got, want)
+	}
+	if _, err := MarshalSignedChatCommand(SignedChatCommand{Command: ""}); err == nil {
+		t.Fatal("空命令应被 MarshalSignedChatCommand 拒绝")
+	}
+	if _, err := MarshalSignedChatCommand(SignedChatCommand{
+		Command:            "say hi",
+		ArgumentSignatures: []SignedChatCommandArgument{{Name: "message", Signature: []byte{1, 2, 3}}},
+	}); err == nil {
+		t.Fatal("非 256 字节参数签名应被拒绝")
+	}
+	tooMany := make([]SignedChatCommandArgument, MaxSignedChatCommandArgumentSignatures+1)
+	for i := range tooMany {
+		tooMany[i] = SignedChatCommandArgument{Name: "m", Signature: sig}
+	}
+	if _, err := MarshalSignedChatCommand(SignedChatCommand{Command: "say hi", ArgumentSignatures: tooMany}); err == nil {
+		t.Fatal("超限参数签名数量应被拒绝")
+	}
+}

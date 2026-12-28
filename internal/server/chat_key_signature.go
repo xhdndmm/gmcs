@@ -125,7 +125,14 @@ func fetchMojangPlayerCertificateKeys(client *http.Client, url string) ([]*rsa.P
 // refreshChatServicesKeys 在在线模式启动时后台拉取 Mojang 玩家证书公钥；
 // 失败只记录日志，不阻止服务器启动（下一次启动重试）。
 func (s *Server) refreshChatServicesKeys() {
-	keys, err := fetchMojangPlayerCertificateKeys(nil, defaultMojangPublicKeysURL)
+	s.chatServicesKeyMu.RLock()
+	client := s.chatPublicKeysClient
+	url := s.chatPublicKeysURL
+	s.chatServicesKeyMu.RUnlock()
+	if url == "" {
+		url = defaultMojangPublicKeysURL
+	}
+	keys, err := fetchMojangPlayerCertificateKeys(client, url)
 	if err != nil {
 		slog.Warn("拉取 Mojang 玩家证书公钥失败，会话公钥 KeySignature 暂不校验", "error", err)
 		return

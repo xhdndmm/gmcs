@@ -16,10 +16,9 @@ package server
 //   - ServerGamePacketListenerImpl.applyLastSeenMessages / handleChat 的踢出原因
 //
 // 与原版的差异（记录在 docs/TODO.md）：
-//   * 会话公钥的 Mojang KeySignature 只有在 Server.chatServicesKeys 配置了
-//     服务公钥时才验证（验证算法见 chat_key_signature.go）；gmcs 尚未在启动
-//     时自动拉取/轮换 api.minecraftservices.com/publickeys，未配置时保持旧行为。
-//   * ServerboundChatCommandSigned 的命令参数签名未校验。
+//   * 会话公钥的 Mojang KeySignature 在线模式下会自动从
+//     api.minecraftservices.com/publickeys 拉取并验证；离线/未配置时保持兼容。
+//   * ServerboundChatCommandSigned 的命令参数签名复用同一消息签名链逐项校验。
 //   * 公钥过期只按客户端的过期时间戳判断（原版还会重新拉取档案密钥）。
 
 import (
@@ -28,6 +27,7 @@ import (
 	"crypto/x509"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"gmcs/internal/protocol"
@@ -373,4 +373,160 @@ func (s *session) kickWithComponent(key string) {
 	}
 	_ = s.writePacket(packet)
 	_ = s.conn.Close()
+}
+
+// signedCommandArgSpec 描述命令中一个可签名的消息参数及其允许的参数名。
+type signedCommandArgSpec struct {
+	names []string
+	value string
+}
+
+// extractSignedCommandArguments 从命令文本中提取需要签名的消息参数。
+// 对照原版 minecraft:message 参数（say、me、msg/tell/w、teammsg/tm）。
+func extractSignedCommandArguments(rawCommand string) []signedCommandArgSpec {
+	trimmed := strings.TrimSpace(strings.TrimPrefix(rawCommand, "/"))
+	if trimmed == "" {
+		return nil
+	}
+	verbEnd := strings.IndexAny(trimmed, " 	")
+	if verbEnd < 0 {
+		return nil
+	}
+	verb := strings.ToLower(trimmed[:verbEnd])
+	rest := strings.TrimLeft(trimmed[verbEnd+1:], " 	")
+	if rest == "" {
+		return nil
+	}
+	switch verb {
+	case "say", "teammsg", "tm":
+		return []signedCommandArgSpec{{names: []string{"message"}, value: rest}}
+	case "me":
+		// 原版 me 命令参数名为 "action"，gmcs 命令树对外声明为 "message"，两者均接受。
+		return []signedCommandArgSpec{{names: []string{"action", "message"}, value: rest}}
+	case "msg", "tell", "w":
+		targetEnd := strings.IndexAny(rest, " 	")
+		if targetEnd < 0 {
+			return nil
+		}
+		msg := strings.TrimLeft(rest[targetEnd+1:], " 	")
+		if msg == "" {
+			return nil
+		}
+		return []signedCommandArgSpec{{names: []string{"message"}, value: msg}}
+	default:
+		return nil
+	}
+}
+
+func (spec signedCommandArgSpec) matchesName(name string) bool {
+	for _, candidate := range spec.names {
+		if candidate == name {
+			return true
+		}
+	}
+	return false
+}
+
+// verifySignedChatCommand 校验带签名命令（0x07）的参数签名链。
+// 返回空字符串表示通过；非空字符串为原版断开连接翻译键。
+//
+// 策略：
+//   - 未建立聊天会话（离线/无签名模式）：若服务器开启 enforce-secure-profile 且
+//     命令包含可签名参数或携带参数签名，按 chat.disabled.missingProfileKey 拒绝；
+//     否则保持离线/无签名兼容，直接放行。
+//   - 已建立聊天会话：逐项校验参数签名（使用与聊天消息相同的 SignedMessageChain），
+//     未知参数名、重复参数名、缺失必填参数签名、签名长度/密码学校验失败、时间戳倒退、
+//     公钥过期或消息链已损坏一律明确拒绝并断开，不伪造成功。
+func (s *session) verifySignedChatCommand(command protocol.SignedChatCommand, lastSeen [][]byte) string {
+	signableArgs := extractSignedCommandArguments(command.Command)
+
+	s.chatMu.Lock()
+	chain := s.chatChain
+	s.chatMu.Unlock()
+
+	if chain == nil {
+		if s.server != nil && s.server.secureProfileEnforced() &&
+			(len(signableArgs) > 0 || len(command.ArgumentSignatures) > 0) {
+			return "chat.disabled.missingProfileKey"
+		}
+		return ""
+	}
+
+	if len(command.ArgumentSignatures) == 0 {
+		if len(signableArgs) == 0 {
+			return ""
+		}
+		return "chat.disabled.missingProfileKey"
+	}
+
+	s.chatMu.Lock()
+	if chain.expireMillis > 0 && time.Now().UnixMilli() > chain.expireMillis {
+		s.chatMu.Unlock()
+		return "chat.disabled.expiredProfileKey"
+	}
+	if chain.broken || chain.publicKey == nil {
+		s.chatMu.Unlock()
+		return "chat.disabled.chain_broken"
+	}
+	if command.Timestamp < chain.lastMillis {
+		chain.broken = true
+		s.chatMu.Unlock()
+		slog.Info("chat message chain broken", "name", s.name)
+		return "chat.disabled.out_of_order_chat"
+	}
+	publicKey := chain.publicKey
+	sessionUUID := chain.sessionUUID
+	curIndex := chain.nextIndex
+	s.chatMu.Unlock()
+
+	matched := make([]bool, len(signableArgs))
+	for _, argSig := range command.ArgumentSignatures {
+		if len(argSig.Signature) != protocol.MaxChatSignatureLength {
+			s.breakChatChain(chain)
+			return "chat.disabled.invalid_signature"
+		}
+		specIdx := -1
+		for i, spec := range signableArgs {
+			if spec.matchesName(argSig.Name) {
+				specIdx = i
+				break
+			}
+		}
+		if specIdx < 0 || matched[specIdx] {
+			s.breakChatChain(chain)
+			return "chat.disabled.invalid_signature"
+		}
+		payload := protocol.ChatSignaturePayload(
+			s.uuid,
+			sessionUUID,
+			curIndex,
+			command.Salt,
+			command.Timestamp,
+			signableArgs[specIdx].value,
+			lastSeen,
+		)
+		if !protocol.VerifyChatSignature(publicKey, payload, argSig.Signature) {
+			s.breakChatChain(chain)
+			return "chat.disabled.invalid_signature"
+		}
+		matched[specIdx] = true
+		curIndex++
+	}
+
+	for _, ok := range matched {
+		if !ok {
+			return "chat.disabled.missingProfileKey"
+		}
+	}
+
+	if sentAt := time.UnixMilli(command.Timestamp); time.Since(sentAt) > chatMessageExpiry {
+		slog.Warn("received expired signed command, is the client/server system time unsynchronized?",
+			"name", s.name, "timestamp", sentAt)
+	}
+
+	s.chatMu.Lock()
+	chain.lastMillis = command.Timestamp
+	chain.nextIndex = curIndex
+	s.chatMu.Unlock()
+	return ""
 }

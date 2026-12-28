@@ -1419,6 +1419,9 @@ type mob struct {
 	WardenDisturbanceX     float64
 	WardenDisturbanceY     float64
 	WardenDisturbanceZ     float64
+	WardenIdleTicks        int
+	WardenDigTicks         int
+	BreezeSlideDir         int8
 	// PiglinHuntCooldown 对应原版 HUNTED_RECENTLY 记忆（30–120 秒）。
 	// PiglinRideHoglinID/RideTicks 是幼年猪灵骑乘幼年疣猪兽的近似状态。
 	PiglinHuntCooldown int
@@ -3700,6 +3703,12 @@ func (s *Server) tickMobs(players []*session) {
 		if m.Kind == mobSilverfish {
 			s.tickSilverfishWake(s.worldFor(m.Dim), m, &silverfishWakes)
 		}
+		// 和平难度：在模拟距离早退之前立即清除官方 Monster 类别（中立/友好生物保留）。
+		if s.peaceful() && mobVanillaCategoryOf(m.Kind) == vanillaMobMonster {
+			delete(s.mobs, id)
+			removals = append(removals, id)
+			continue
+		}
 		// 超出模拟距离的生物不推进 AI/移动（原版未加载区块中的生物不 tick）；
 		// 仍保留效果/燃烧等前面的基础结算，并由玩家靠近后恢复。
 		if nearestPlayer != nil && playerDistance > simulationDistance {
@@ -3778,12 +3787,6 @@ func (s *Server) tickMobs(players []*session) {
 				})
 				continue
 			}
-		}
-		// 和平难度：只清除官方 Monster 类别，中立生物与生物盟友保留。
-		if s.peaceful() && mobVanillaCategoryOf(m.Kind) == vanillaMobMonster {
-			delete(s.mobs, id)
-			removals = append(removals, id)
-			continue
 		}
 		if m.Kind == mobHoglin {
 			// 疣猪兽在主世界停留 15 秒后转化为僵尸疣猪兽（原版 Hoglin
