@@ -27,11 +27,13 @@ func TestA4ChunkStreamViewDistanceMatrix(t *testing.T) {
 	for _, vd := range []int{2, 6, 10, 16} {
 		vd := vd
 		t.Run("vd"+strconv.Itoa(vd), func(t *testing.T) {
+			name := "A4vd" + strconv.Itoa(vd)
 			cfg := config.Default()
 			cfg.WorldDir = t.TempDir()
 			cfg.SpawnMonsters = false
-			instance, conn := joinServerWithViewDistance(t, cfg, "A4vd"+strconv.Itoa(vd), vd)
-			player := findSession(t, instance, "A4vd"+strconv.Itoa(vd))
+			cfg.Ops = []string{name}
+			instance, conn := joinServerWithViewDistance(t, cfg, name, vd)
+			player := findSession(t, instance, name)
 			grid := (2*vd + 1) * (2*vd + 1)
 			arrivals := newPlayArrivals()
 			readerDone := make(chan struct{})
@@ -61,12 +63,16 @@ func TestA4ChunkStreamViewDistanceMatrix(t *testing.T) {
 				t.Fatalf("vd=%d 初始流送队列峰值 = %d, want 视距网格 %d", vd, fill.ChunkStreamQueueMax, grid)
 			}
 
-			// 连续跨区块移动：中心窗口半径为 min(3, vd)，视距较大时需移动
-			// vd-2 个区块后新 7×7 窗口才会超出已发送的旧视距网格，产生补发
-			// 空洞与 catch-up 样本。
+			// 跨中心：中心窗口半径为 min(3, vd)，视距较大时需移动 vd-2
+			// 个区块后新 7×7 窗口才会超出已发送的旧视距网格，产生补发空洞
+			// 与 catch-up 样本。这里用 /tp 直接切换中心，避免逐步行走途中
+			// 后台流 worker 提前把新窗口要用的远景列发完，导致窗口无空洞
+			// 而依赖调度时序（服务器只是跑得快时本就不需要追平）。
 			chunksToMove := max(1, vd-2)
 			startX, _, startZ, _, _ := player.playerPosition()
-			walkTo(t, conn, instance, startX+float64(chunksToMove*16), startZ)
+			targetX := startX + float64(chunksToMove*16)
+			floorY := instance.testWorld().SurfaceY(int(math.Floor(targetX)), int(math.Floor(startZ))) + 1
+			sendChatCommand(t, conn, fmt.Sprintf("/tp %.2f %d %.2f", targetX, floorY, startZ))
 			catch := waitForMetrics(t, instance, 60*time.Second, "vd 跨区块追平", func(s MetricsSnapshot) bool {
 				return s.ChunkStreamCatchUpSamples >= 1
 			})
