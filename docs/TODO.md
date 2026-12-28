@@ -101,7 +101,7 @@
       delay/dropOff/slope 与实际等级衰减。2026-12-26 补齐 `tickFluid` 在
       水位重算后同 tick 继续 spread、LavaFluid 高度回升 1/4 概率 ×4 延迟、
       `fluidBlocksMotion`/无限水下方支撑改用官方 blocksMotion，回归
-      `TestFluidTickContinuesSpreadAfterLevelUpdate`。仍缺：下雨/细雪等外部更新。
+      `TestFluidTickContinuesSpreadAfterLevelUpdate`；下雨/降雪对炼药锅（水/细雪分级与遮挡校验）、积雪与水面结冰方块光 `<10` 限制、结冰触发邻格流体衰减更新及细雪暴露规则已补齐（`TestPrecipitationFreezeSchedulesAdjacentFluidDecay`、`TestPrecipitationBlockLightPreventsFreezeAndSnow`、`TestPrecipitationRainAndSnowCauldronExposureAndTypes`、`TestPrecipitationPowderSnowDoesNotAccumulateSnowLayer`）。
 
 **验收**：已知限制中每条“未实现”都有对应任务或明确非目标；方块交互碰撞形状与服务端一致。
 
