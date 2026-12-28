@@ -139,6 +139,9 @@ func (s *Server) placeVine(w *world.World, dim world.Dimension, x, y, z int, mas
 //     目标格是空气则尝试把新藤蔓贴在目标格的侧墙、拐角或 5% 概率的顶面；
 //   - UP：5% 概率在正上方空气格长出一格有支撑的藤蔓。
 func (s *Server) tickVineAt(w *world.World, key containerKey, state uint16) {
+	if !s.rules.spreadVinesEnabled() {
+		return
+	}
 	mask, ok := vineStateMask(state)
 	if !ok || s.nextInt(4) != 0 {
 		return

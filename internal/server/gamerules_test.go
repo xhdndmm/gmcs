@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
+	"gmcs/internal/world"
 )
 
 func TestGameRuleCommandAndPersistence(t *testing.T) {
@@ -26,7 +28,7 @@ func TestGameRuleCommandAndPersistence(t *testing.T) {
 	instance, conn := joinServer(t, cfg, "Op")
 	defer conn.Close()
 	player := findSession(t, instance, "Op")
-	instance.handleCommand(player, "/gamerule doDaylightCycle false")
+	instance.handleCommand(player, "/gamerule minecraft:advance_time false")
 	if instance.rules.doDaylightCycle.Load() {
 		t.Fatal("doDaylightCycle was not disabled")
 	}
@@ -129,8 +131,8 @@ func TestGameRuleCompletion(t *testing.T) {
 	cfg.Ops = []string{"Op"}
 	instance := &Server{config: cfg, permissionIndex: buildPermissionIndex(cfg)}
 	op := &session{name: "Op"}
-	matches, start, length := instance.commandSuggestions(op, "/gamerule doWeatherCycle t")
-	if len(matches) != 1 || matches[0] != "true" || start != len("/gamerule doWeatherCycle ") || length != 1 {
+	matches, start, length := instance.commandSuggestions(op, "/gamerule minecraft:advance_weather t")
+	if len(matches) != 1 || matches[0] != "true" || start != len("/gamerule minecraft:advance_weather ") || length != 1 {
 		t.Fatalf("gamerule completion = %v [%d,%d)", matches, start, length)
 	}
 }
@@ -309,5 +311,295 @@ func TestDoEntityDropsSuppressesItemFrameDrops(t *testing.T) {
 	}
 	if after := countItems(); after != before+2 {
 		t.Fatalf("doEntityDrops=true spawned %d drops, want 2", after-before)
+	}
+}
+
+func TestGameRule12111RegistryNamesAndLegacySemantics(t *testing.T) {
+	var state gameRuleState
+	state.reset()
+
+	for _, tc := range []struct {
+		query string
+		want  string
+	}{
+		{"minecraft:show_death_messages", "true"},
+		{"show_death_messages", "true"},
+		{"minecraft:raids", "true"},
+		{"minecraft:elytra_movement_check", "true"},
+		{"minecraft:player_movement_check", "true"},
+		{"minecraft:max_command_sequence_length", "65536"},
+		{"minecraft:random_tick_speed", "3"},
+		{"minecraft:players_sleeping_percentage", "100"},
+		{"minecraft:max_snow_accumulation_height", "1"},
+		{"minecraft:respawn_radius", "10"},
+		{"minecraft:immediate_respawn", "false"},
+		{"minecraft:limited_crafting", "false"},
+		{"minecraft:max_entity_cramming", "24"},
+		{"minecraft:max_block_modifications", "32768"},
+		{"minecraft:max_command_forks", "65536"},
+		{"minecraft:players_nether_portal_creative_delay", "0"},
+		{"minecraft:players_nether_portal_default_delay", "80"},
+		{"minecraft:command_blocks_work", "true"},
+		{"minecraft:show_advancement_messages", "true"},
+		{"minecraft:spawn_patrols", "true"},
+		{"minecraft:spawn_wandering_traders", "true"},
+		{"minecraft:spawn_wardens", "true"},
+		{"minecraft:spawner_blocks_work", "true"},
+		{"minecraft:spread_vines", "true"},
+		{"minecraft:locator_bar", "true"},
+		{"minecraft:fall_damage", "true"},
+		{"minecraft:drowning_damage", "true"},
+		{"minecraft:fire_damage", "true"},
+		{"minecraft:freeze_damage", "true"},
+		{"minecraft:pvp", "true"},
+		{"minecraft:tnt_explodes", "true"},
+		{"minecraft:ender_pearls_vanish_on_death", "true"},
+		{"minecraft:allow_entering_nether_using_portals", "true"},
+		{"minecraft:command_block_output", "true"},
+		{"minecraft:spawn_monsters", "true"},
+		{"minecraft:global_sound_events", "true"},
+		{"minecraft:reduced_debug_info", "false"},
+		{"minecraft:max_minecart_speed", "8"},
+	} {
+		got, ok := state.get(tc.query)
+		if !ok || got != tc.want {
+			t.Fatalf("get(%q) = (%q, %v), want (%q, true)", tc.query, got, ok, tc.want)
+		}
+	}
+
+	for _, legacy := range []string{"doDaylightCycle", "disableRaids", "maxCommandChainLength", "showDeathMessages"} {
+		if _, ok := state.get(legacy); ok {
+			t.Fatalf("legacy camelCase rule %q unexpectedly accepted by get()", legacy)
+		}
+		err := state.set(legacy, "false")
+		if err == nil || !strings.Contains(err.Error(), "minecraft:") {
+			t.Fatalf("set(%q) err = %v, want migration rejection error", legacy, err)
+		}
+	}
+
+	legacySaved := map[string]json.RawMessage{
+		"doDaylightCycle":            json.RawMessage("false"),
+		"disableRaids":               json.RawMessage("true"),
+		"disableElytraMovementCheck": json.RawMessage("true"),
+		"disablePlayerMovementCheck": json.RawMessage("true"),
+		"maxCommandChainLength":      json.RawMessage("0"),
+		"randomTickSpeed":            json.RawMessage("12"),
+		"snowAccumulationHeight":     json.RawMessage("4"),
+		"minecartMaxSpeed":           json.RawMessage("20"),
+	}
+	if err := state.load(legacySaved); err != nil {
+		t.Fatalf("load legacy gamerules: %v", err)
+	}
+	if state.doDaylightCycle.Load() {
+		t.Fatal("doDaylightCycle=false did not migrate to minecraft:advance_time=false")
+	}
+	if state.raidsEnabled() {
+		t.Fatal("disableRaids=true did not invert to minecraft:raids=false")
+	}
+	if state.elytraMovementCheckEnabled() {
+		t.Fatal("disableElytraMovementCheck=true did not invert to minecraft:elytra_movement_check=false")
+	}
+	if state.playerMovementCheckEnabled() {
+		t.Fatal("disablePlayerMovementCheck=true did not invert to minecraft:player_movement_check=false")
+	}
+	if got := state.maxCommandChainLengthLimit(); got != 0 {
+		t.Fatalf("max_command_sequence_length = %d, want 0", got)
+	}
+	if got := state.randomTickSpeedValue(); got != 12 {
+		t.Fatalf("random_tick_speed = %d, want 12", got)
+	}
+	if got := state.maxSnowAccumulationHeightValue(); got != 4 {
+		t.Fatalf("max_snow_accumulation_height = %d, want 4", got)
+	}
+	if got := state.maxMinecartSpeedValue(); got != 20 {
+		t.Fatalf("max_minecart_speed = %d, want 20", got)
+	}
+	raw := state.raw()
+	if _, ok := raw["minecraft:raids"]; !ok {
+		t.Fatal("raw() missing canonical minecraft:raids key")
+	}
+	if _, ok := raw["disableRaids"]; ok {
+		t.Fatal("raw() should not emit legacy disableRaids key")
+	}
+}
+
+func TestGameRuleNumericBoundsValidation(t *testing.T) {
+	var state gameRuleState
+	state.reset()
+
+	cases := []struct {
+		rule    string
+		valid   []string
+		invalid []string
+	}{
+		{"minecraft:max_command_sequence_length", []string{"0", "1", "65536"}, []string{"-1", "abc"}},
+		{"minecraft:max_block_modifications", []string{"1", "32768"}, []string{"0", "-5"}},
+		{"minecraft:fire_spread_radius_around_player", []string{"-1", "0", "128"}, []string{"-2"}},
+		{"minecraft:random_tick_speed", []string{"0", "3", "4096"}, []string{"-1"}},
+		{"minecraft:max_snow_accumulation_height", []string{"0", "1", "8"}, []string{"-1", "9"}},
+		{"minecraft:max_minecart_speed", []string{"1", "8", "1000"}, []string{"0", "1001"}},
+		{"minecraft:players_sleeping_percentage", []string{"0", "100", "200"}, []string{"-1"}},
+		{"minecraft:respawn_radius", []string{"0", "10"}, []string{"-1"}},
+		{"minecraft:max_entity_cramming", []string{"0", "24"}, []string{"-1"}},
+		{"minecraft:max_command_forks", []string{"0", "65536"}, []string{"-1"}},
+		{"minecraft:players_nether_portal_creative_delay", []string{"0", "10"}, []string{"-1"}},
+		{"minecraft:players_nether_portal_default_delay", []string{"0", "80"}, []string{"-1"}},
+	}
+	for _, tc := range cases {
+		for _, v := range tc.valid {
+			if err := state.set(tc.rule, v); err != nil {
+				t.Fatalf("set(%q, %q) failed: %v", tc.rule, v, err)
+			}
+		}
+		for _, v := range tc.invalid {
+			if err := state.set(tc.rule, v); err == nil {
+				t.Fatalf("set(%q, %q) unexpectedly succeeded", tc.rule, v)
+			}
+		}
+	}
+}
+
+func TestGameRuleFireSpreadRadiusZeroDisablesSpread(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, conn := joinServer(t, cfg, "FireZero")
+	defer conn.Close()
+	player := findSession(t, instance, "FireZero")
+	x, y, z, _, _ := player.playerPosition()
+	pos := [3]int{int(x), int(y), int(z)}
+
+	if err := instance.rules.set("minecraft:fire_spread_radius_around_player", "0"); err != nil {
+		t.Fatal(err)
+	}
+	if instance.fireSpreadAllowed(player.dimensionID(), pos) {
+		t.Fatal("fire_spread_radius_around_player=0 should disable fire spread even at player position")
+	}
+
+	if err := instance.rules.set("minecraft:fire_spread_radius_around_player", "-1"); err != nil {
+		t.Fatal(err)
+	}
+	if !instance.fireSpreadAllowed(player.dimensionID(), [3]int{pos[0] + 10000, pos[1], pos[2] + 10000}) {
+		t.Fatal("fire_spread_radius_around_player=-1 should allow fire spread at any distance")
+	}
+}
+
+func TestGameRuleRandomTickSpeedControlsSelection(t *testing.T) {
+	instance := &Server{}
+	instance.rules.reset()
+	source := map[containerKey]struct{}{
+		{dim: world.DimensionOverworld, x: 1, y: 64, z: 1}: {},
+		{dim: world.DimensionOverworld, x: 2, y: 64, z: 1}: {},
+		{dim: world.DimensionOverworld, x: 3, y: 64, z: 1}: {},
+	}
+	var scratch []containerKey
+	if err := instance.rules.set("minecraft:random_tick_speed", "0"); err != nil {
+		t.Fatal(err)
+	}
+	if got := instance.selectFarmTicks(&scratch, source); len(got) != 0 {
+		t.Fatalf("random_tick_speed=0 selected %d blocks, want 0", len(got))
+	}
+	if err := instance.rules.set("minecraft:random_tick_speed", "4096"); err != nil {
+		t.Fatal(err)
+	}
+	if got := instance.selectFarmTicks(&scratch, source); len(got) != len(source) {
+		t.Fatalf("random_tick_speed=4096 selected %d blocks, want %d", len(got), len(source))
+	}
+}
+
+func TestGameRuleSpawnMobsBlocksGeneratedEntities(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, conn := joinServer(t, cfg, "SpawnGen")
+	defer conn.Close()
+
+	if err := instance.rules.set("minecraft:spawn_mobs", "false"); err != nil {
+		t.Fatal(err)
+	}
+	instance.entityMu.Lock()
+	before := len(instance.mobs)
+	instance.entityMu.Unlock()
+	instance.processGeneratedEntity(world.PendingEntity{
+		Dim:  world.DimensionOverworld,
+		Type: "minecraft:elder_guardian",
+		X:    10.5, Y: 70, Z: 10.5,
+	})
+	instance.entityMu.Lock()
+	after := len(instance.mobs)
+	instance.entityMu.Unlock()
+	if after != before {
+		t.Fatalf("spawn_mobs=false spawned %d chunk-generated mobs, want 0", after-before)
+	}
+	if err := instance.rules.set("minecraft:spawn_mobs", "true"); err != nil {
+		t.Fatal(err)
+	}
+	instance.processGeneratedEntity(world.PendingEntity{
+		Dim:  world.DimensionOverworld,
+		Type: "minecraft:elder_guardian",
+		X:    10.5, Y: 70, Z: 10.5,
+	})
+	instance.entityMu.Lock()
+	afterEnabled := len(instance.mobs)
+	instance.entityMu.Unlock()
+	if afterEnabled != before+1 {
+		t.Fatalf("spawn_mobs=true spawned %d chunk-generated mobs, want 1", afterEnabled-before)
+	}
+}
+
+func TestGameRuleInvertedMovementAndDamageGates(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, conn := joinServer(t, cfg, "GateCheck")
+	defer conn.Close()
+	player := findSession(t, instance, "GateCheck")
+	px, py, pz, _, _ := player.playerPosition()
+
+	if player.acceptMove(px+50, py, pz, time.Now()) {
+		t.Fatal("player_movement_check=true should reject 50-block single-tick move")
+	}
+	if err := instance.rules.set("minecraft:player_movement_check", "false"); err != nil {
+		t.Fatal(err)
+	}
+	if !player.acceptMove(px+50, py, pz, time.Now()) {
+		t.Fatal("player_movement_check=false should allow move without speed check")
+	}
+	if err := instance.rules.set("minecraft:player_movement_check", "true"); err != nil {
+		t.Fatal(err)
+	}
+
+	player.elytraGliding.Store(true)
+	if err := instance.rules.set("minecraft:elytra_movement_check", "false"); err != nil {
+		t.Fatal(err)
+	}
+	if !player.acceptMove(px+50, py, pz, time.Now()) {
+		t.Fatal("elytra_movement_check=false should allow gliding move")
+	}
+	player.elytraGliding.Store(false)
+
+	if err := instance.rules.set("minecraft:fall_damage", "false"); err != nil {
+		t.Fatal(err)
+	}
+	if instance.damagePlayer(player, 4, "fall", 0, instance.fallDamageTypeID, nil) {
+		t.Fatal("fall_damage=false should block fall damage")
+	}
+	if err := instance.rules.set("minecraft:drowning_damage", "false"); err != nil {
+		t.Fatal(err)
+	}
+	if instance.damagePlayer(player, 2, "drown", 0, instance.drownDamageTypeID, nil) {
+		t.Fatal("drowning_damage=false should block drowning damage")
+	}
+	if err := instance.rules.set("minecraft:fire_damage", "false"); err != nil {
+		t.Fatal(err)
+	}
+	if instance.damagePlayer(player, 2, "fire", 0, instance.fireDamageTypeID, nil) {
+		t.Fatal("fire_damage=false should block fire damage")
+	}
+	if err := instance.rules.set("minecraft:freeze_damage", "false"); err != nil {
+		t.Fatal(err)
+	}
+	if instance.damagePlayer(player, 2, "freeze", 0, freezeDamageType(), nil) {
+		t.Fatal("freeze_damage=false should block freeze damage")
 	}
 }

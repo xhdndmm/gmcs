@@ -2496,10 +2496,12 @@ func (s *Server) tickVehicles(players []*session) {
 						v.VelX *= scale
 						v.VelZ *= scale
 					}
-				} else if speed := math.Hypot(v.VelX, v.VelZ); speed > minecartMaxSpeed {
-					scale := minecartMaxSpeed / speed
-					v.VelX *= scale
-					v.VelZ *= scale
+				} else if maxSpeed := float64(s.rules.maxMinecartSpeedValue()) / 10.0; maxSpeed > 0 {
+					if speed := math.Hypot(v.VelX, v.VelZ); speed > maxSpeed {
+						scale := maxSpeed / speed
+						v.VelX *= scale
+						v.VelZ *= scale
+					}
 				}
 				_, _, curve := railCurveAxes(rail.shape)
 				applyRailVelocity(v, rail)

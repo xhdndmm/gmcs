@@ -1008,6 +1008,9 @@ func (s *Server) applySculkShriekerDarkness(dim world.Dimension, pos [3]int) {
 // summonWarden 在尖啸者方块上方生成监守者（原版由尖啸者召唤）。位置被占用时
 // 仍按原版“站上方块顶面”的近似处理，不做安全落点搜索。
 func (s *Server) summonWarden(dim world.Dimension, pos [3]int) {
+	if !s.rules.spawnWardensEnabled() {
+		return
+	}
 	x, y, z := float64(pos[0])+0.5, float64(pos[1])+1, float64(pos[2])+0.5
 	if s.addMob(dim, mobWarden, x, y, z) == nil {
 		return

@@ -567,13 +567,18 @@ func (s *Server) handleGameRuleCommand(player *session, argument string) {
 		return
 	}
 	name := fields[0]
+	canonical, known := normalizeGameRuleName(name)
 	if len(fields) == 1 {
-		value, ok := s.rules.get(name)
-		if !ok {
+		if !known {
+			if mig, legacy := legacyGameRuleMigrations[name]; legacy {
+				player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("未知游戏规则：%s（1.21.11 已迁移为 %s）", name, mig.canonical)))
+				return
+			}
 			player.tryWrite(protocol.EncodeSystemChat("未知游戏规则：" + name))
 			return
 		}
-		player.tryWrite(protocol.EncodeSystemChat(name + " = " + value))
+		value, _ := s.rules.get(canonical)
+		player.tryWrite(protocol.EncodeSystemChat(canonical + " = " + value))
 		return
 	}
 	if err := s.rules.set(name, fields[1]); err != nil {
@@ -584,9 +589,9 @@ func (s *Server) handleGameRuleCommand(player *session, argument string) {
 		player.tryWrite(protocol.EncodeSystemChat("规则已应用，但保存失败：" + err.Error()))
 		return
 	}
-	value, _ := s.rules.get(name)
-	player.tryWrite(protocol.EncodeSystemChat("已将 " + name + " 设为 " + value))
-	slog.Info("gamerule changed", "name", player.name, "rule", name, "value", value)
+	value, _ := s.rules.get(canonical)
+	player.tryWrite(protocol.EncodeSystemChat("已将 " + canonical + " 设为 " + value))
+	slog.Info("gamerule changed", "name", player.name, "rule", canonical, "value", value)
 }
 
 // handleTeleportCommand 实现原版 /tp 的主要语法：

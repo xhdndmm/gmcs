@@ -991,7 +991,7 @@ func (s *Server) trySpawnMobCategory(players []*session, category mobCategoryCla
 	if !s.mobsEnabled || !s.config.SpawnMonsters || !s.rules.doMobSpawning.Load() || s.config.MaxMobs <= 0 || len(players) == 0 {
 		return
 	}
-	if s.peaceful() && category == mobCategoryMonster {
+	if (s.peaceful() || !s.rules.spawnMonstersEnabled()) && category == mobCategoryMonster {
 		return
 	}
 	player := players[s.nextRandom()%uint64(len(players))]
@@ -4046,12 +4046,36 @@ func (s *Server) damagePlayer(player *session, amount float32, sourceName string
 // 默认死亡消息（“<玩家> was slain by <来源>”）。deathTemplate 使用 fmt 的
 // 单个 %s 占位玩家名，如 "%s tried to swim in lava"。
 func (s *Server) damagePlayerWithMessage(player *session, amount float32, sourceName string, sourceMobID, damageTypeID int32, sourcePosition *[3]float64, deathTemplate string) bool {
-	// 队伍友伤：原版 Team.isAllowFriendlyFire=false 时同队玩家造成的伤害被取消。
-	// sourceMobID 对玩家近战/箭矢是攻击者实体 ID；生物与环境伤害不受影响。
-	if sourceMobID != 0 && sourceMobID != player.entityID && s.hasTeams() {
-		if attacker := s.playerByEntityID(sourceMobID); attacker != nil &&
-			!s.friendlyFireAllowed(attacker, player) {
-			return false
+	if damageTypeID != 0 {
+		switch damageTypeID {
+		case s.fallDamageTypeID:
+			if !s.rules.fallDamageEnabled() {
+				return false
+			}
+		case s.drownDamageTypeID:
+			if !s.rules.drowningDamageEnabled() {
+				return false
+			}
+		case s.fireDamageTypeID, s.lavaDamageTypeID, s.campfireDamageTypeID, s.hotFloorDamageTypeID:
+			if !s.rules.fireDamageEnabled() {
+				return false
+			}
+		default:
+			if damageTypeID == freezeDamageType() && !s.rules.freezeDamageEnabled() {
+				return false
+			}
+		}
+	}
+	// PvP 与队伍友伤：minecraft:pvp=false 禁止玩家间伤害；
+	// Team.isAllowFriendlyFire=false 时同队玩家造成的伤害被取消。
+	if sourceMobID != 0 && sourceMobID != player.entityID {
+		if attacker := s.playerByEntityID(sourceMobID); attacker != nil {
+			if !s.rules.pvpEnabled() {
+				return false
+			}
+			if s.hasTeams() && !s.friendlyFireAllowed(attacker, player) {
+				return false
+			}
 		}
 	}
 	// 盾牌格挡：正面且不穿透盾牌的伤害完全由盾牌承受（不受护甲减伤影响）。

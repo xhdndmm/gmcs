@@ -20,7 +20,7 @@ func TestFunctionDefaultCommandChainLengthAllowsSmallFunction(t *testing.T) {
 	writeFunctionFiles(t, instance.config.WorldDir, map[string]string{
 		"pack/data/test/function/three.mcfunction": "say one\nsay two\nsay three\n",
 	})
-	if value, ok := instance.rules.get("maxCommandChainLength"); !ok || value != "65536" {
+	if value, ok := instance.rules.get("minecraft:max_command_sequence_length"); !ok || value != "65536" {
 		t.Fatalf("default maxCommandChainLength = %q ok=%v, want 65536", value, ok)
 	}
 	buffer.Reset()
@@ -44,7 +44,7 @@ func TestFunctionMaxCommandChainLengthStopsAfterLimit(t *testing.T) {
 	writeFunctionFiles(t, instance.config.WorldDir, map[string]string{
 		"pack/data/test/function/limited.mcfunction": "say one\nsay two\nsay three\n",
 	})
-	instance.handleCommand(player, "/gamerule maxCommandChainLength 1")
+	instance.handleCommand(player, "/gamerule minecraft:max_command_sequence_length 1")
 	if got := instance.rules.maxCommandChainLength.Load(); got != 1 {
 		t.Fatalf("maxCommandChainLength = %d, want 1", got)
 	}
@@ -73,7 +73,7 @@ func TestFunctionMaxCommandChainLengthSharedByNestedCalls(t *testing.T) {
 		"pack/data/test/function/outer.mcfunction": "function test:inner\nsay outer-after\n",
 		"pack/data/test/function/inner.mcfunction": "say inner-one\nsay inner-two\n",
 	})
-	instance.handleCommand(player, "/gamerule maxCommandChainLength 3")
+	instance.handleCommand(player, "/gamerule minecraft:max_command_sequence_length 3")
 	buffer.Reset()
 	instance.handleCommand(player, "/function test:outer")
 	output := sessionOutputText(t, buffer.Bytes())
@@ -95,10 +95,10 @@ func TestFunctionMaxCommandChainLengthSharedByNestedCalls(t *testing.T) {
 func TestGameRuleMaxCommandChainLengthPersistence(t *testing.T) {
 	instance, player, buffer := newFunctionCommandTest(t)
 	instance.rules.reset()
-	instance.handleCommand(player, "/gamerule maxCommandChainLength 7")
+	instance.handleCommand(player, "/gamerule minecraft:max_command_sequence_length 7")
 	buffer.Reset()
-	instance.handleCommand(player, "/gamerule maxCommandChainLength")
-	if output := sessionOutputText(t, buffer.Bytes()); !strings.Contains(output, "maxCommandChainLength = 7") {
+	instance.handleCommand(player, "/gamerule minecraft:max_command_sequence_length")
+	if output := sessionOutputText(t, buffer.Bytes()); !strings.Contains(output, "minecraft:max_command_sequence_length = 7") {
 		t.Fatalf("query output unexpected: %q", output)
 	}
 	content, err := os.ReadFile(filepath.Join(instance.config.WorldDir, levelFileName))

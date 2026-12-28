@@ -55,7 +55,7 @@ func TestVanillaLevelDatRoundTrip(t *testing.T) {
 	saved.borderDamageAmount, saved.borderDamageBuffer = 0.2, 5
 	saved.borderWarningBlocks, saved.borderWarningTime = 299, 15
 	saved.borderMu.Unlock()
-	if err := saved.rules.set("doDaylightCycle", "false"); err != nil {
+	if err := saved.rules.set("minecraft:advance_time", "false"); err != nil {
 		t.Fatal(err)
 	}
 	if err := saved.saveLevelState(); err != nil {
@@ -75,7 +75,7 @@ func TestVanillaLevelDatRoundTrip(t *testing.T) {
 		t.Fatalf("level.dat 字段 = Time %v Difficulty %v Locked %v", data["Time"], data["Difficulty"], data["DifficultyLocked"])
 	}
 	rules, ok := data["GameRules"].(mcnbt.Compound)
-	if !ok || rules["doDaylightCycle"] != "false" {
+	if !ok || rules["minecraft:advance_time"] != "false" {
 		t.Fatalf("GameRules = %v", data["GameRules"])
 	}
 	border, ok := data["WorldBorder"].(mcnbt.Compound)
@@ -102,7 +102,7 @@ func TestVanillaLevelDatRoundTrip(t *testing.T) {
 	if loaded.difficultyID() != uint8(config.DifficultyHard) || !loaded.difficultyLocked() {
 		t.Fatalf("恢复难度/锁定 = %d/%v", loaded.difficultyID(), loaded.difficultyLocked())
 	}
-	if value, _ := loaded.rules.get("doDaylightCycle"); value != "false" {
+	if value, _ := loaded.rules.get("minecraft:advance_time"); value != "false" {
 		t.Fatalf("恢复 gamerule doDaylightCycle = %q", value)
 	}
 	cx, cz, half := loaded.worldBorderSnapshot()

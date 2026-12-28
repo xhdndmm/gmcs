@@ -57,7 +57,7 @@ func (s *Server) wanderingTraderCooldown() int64 {
 // tickWanderingTrader 推进流浪商人的生成与消失。没有活跃商人时只检查
 // 冷却与生成门槛；有活跃商人时检查寿命与离玩家距离。
 func (s *Server) tickWanderingTrader(players []*session) {
-	if !s.mobsEnabled {
+	if !s.mobsEnabled || !s.rules.spawnWanderingTradersEnabled() {
 		return
 	}
 	now := s.worldAge.Load()

@@ -231,9 +231,12 @@ func fireInfiniburnTag(dim world.Dimension) string {
 // 默认 128 格；ChunkMap.anyPlayerCloseEnoughTo 用玩家实体位置与方块角点的三维
 // 欧氏距离与半径比较，旁观者不计入）。gmcs 无游戏规则，按默认值处理。
 func (s *Server) fireSpreadAllowed(dim world.Dimension, pos [3]int) bool {
-	radius := float64(s.rules.fireSpreadRadiusAroundPlayer.Load())
+	radius := float64(s.rules.fireSpreadRadiusValue())
 	if radius < 0 {
 		return true
+	}
+	if radius == 0 {
+		return false
 	}
 	radiusSquared := radius * radius
 	for _, player := range s.playerSnapshot() {

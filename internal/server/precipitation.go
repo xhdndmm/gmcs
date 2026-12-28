@@ -342,9 +342,16 @@ func (s *Server) tryPrecipitation(w *world.World, x, z int) bool {
 		s.updateFluidsAround(world.DimensionOverworld, x, column.TopY, z)
 		return true
 	}
+	maxSnowLayers := int(s.rules.maxSnowAccumulationHeightValue())
+	if maxSnowLayers <= 0 {
+		return false
+	}
+	if maxSnowLayers > snowMaxLayers {
+		maxSnowLayers = snowMaxLayers
+	}
 	// 已有雪层：加厚一层（原版积雪堆积，需方块光 < 10）。
 	if layers, isSnow := snowLayerCount(column.TopState); isSnow {
-		if layers >= snowMaxLayers || w.LightAt(x, column.TopY, z, false) >= precipitationBlockLightLimit {
+		if layers >= maxSnowLayers || w.LightAt(x, column.TopY, z, false) >= precipitationBlockLightLimit {
 			return false
 		}
 		next, ok := snowLayerState(layers + 1)

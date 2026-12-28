@@ -393,7 +393,7 @@ func TestFillResultZeroFailureDestroySameBlockAndRuleLimit(t *testing.T) {
 	}
 
 	// commandModificationBlockLimit 限制生效。
-	if err := instance.rules.set("commandModificationBlockLimit", "4"); err != nil {
+	if err := instance.rules.set("minecraft:max_block_modifications", "4"); err != nil {
 		t.Fatal(err)
 	}
 	buffer.Reset()

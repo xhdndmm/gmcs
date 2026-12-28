@@ -1124,6 +1124,14 @@ func sneakClamp(w *world.World, prevX, prevZ, x, y, z float64) (float64, float64
 
 // acceptMove 报告目标位置是否在允许的位移与速度范围内。
 func (s *session) acceptMove(x, y, z float64, now time.Time) bool {
+	if s.server != nil {
+		if !s.server.rules.playerMovementCheckEnabled() {
+			return true
+		}
+		if s.elytraGliding.Load() && !s.server.rules.elytraMovementCheckEnabled() {
+			return true
+		}
+	}
 	px, py, pz, _, _ := s.playerPosition()
 	dx, dy, dz := x-px, y-py, z-pz
 	distanceSq := dx*dx + dy*dy + dz*dz

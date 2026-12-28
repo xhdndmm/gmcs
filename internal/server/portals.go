@@ -419,11 +419,15 @@ func (s *Server) tickPlayerPortal(player *session) {
 		player.portalTicks.Store(0)
 	}
 	if kind == portalKindNether {
+		if dim == world.DimensionOverworld && !s.rules.allowEnteringNetherPortals() {
+			player.portalTicks.Store(0)
+			return
+		}
 		// F45：进入下界传送门时按节拍广播环境音（不改变传送判定）。
 		s.playPortalAmbientSoundF45(dim, x, y, z)
-		delay := int32(netherPortalWaitTicks)
+		delay := s.rules.playersNetherPortalDefaultDelayValue()
 		if player.gameModeID() == uint8(config.GameModeCreative) {
-			delay = netherPortalCreativeWaitTicks
+			delay = s.rules.playersNetherPortalCreativeDelayValue()
 		}
 		ticks := player.portalTicks.Add(1)
 		if ticks <= delay {

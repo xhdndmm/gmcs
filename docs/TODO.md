@@ -271,17 +271,17 @@
 
 ##### 游戏规则（1.21.11 注册表化）
 
-- [ ] 将 `/gamerule` 迁移至 `minecraft:` 命名空间 + `snake_case` 名称。
-- [ ] 兼容旧 camelCase 名称（按原版规则决定是否保留别名/报错语义）。
-- [ ] 实现 3 条语义反转规则：`raids`、`elytra_movement_check`、`player_movement_check`。
-- [ ] `max_command_sequence_length` 下限由 1 修正为 0。
-- [ ] `spawn_mobs=false` 同时阻断区块生成刷怪。
-- [ ] `fire_spread_radius_around_player` 补齐 0 禁用边界测试。
-- [ ] 补齐缺失规则：`players_sleeping_percentage`、`random_tick_speed`、`max_snow_accumulation_height`、`respawn_radius`、`immediate_respawn`、`limited_crafting`、`max_entity_cramming`、`max_block_modifications`、`max_command_forks`、`players_nether_portal_creative_delay`、`players_nether_portal_default_delay`、`command_blocks_work`、`show_advancement_messages`、`spawn_patrols`、`spawn_wandering_traders`、`spawn_wardens`、`spawner_blocks_work`、`spread_vines`、`locator_bar`。
-- [ ] 补齐规则：`fall_damage`、`drowning_damage`、`fire_damage`、`freeze_damage`、`pvp`、`tnt_explodes`、`ender_pearls_vanish_on_death`、`allow_entering_nether_using_portals`、`command_block_output`、`spawn_monsters`、`global_sound_events`、`reduced_debug_info`、实验性 `max_minecart_speed`。
-- [ ] 随机刻绑定可调 `random_tick_speed`（不再硬编码 3/4096）。
-- [ ] 以官方 1.21.11 jar 数据核对 `show_death_messages` 注册表名。
-- [ ] 统一数值规则的上下限校验。
+- [x] 将 `/gamerule` 迁移至 `minecraft:` 命名空间 + `snake_case` 名称。
+- [x] 兼容旧 camelCase 名称（`/gamerule` 按原版 1.21.11 拒绝并提示迁移名；`level.json`/`level.dat` 持久化加载按 `GameRuleRegistryFix` 迁移）。
+- [x] 实现 3 条语义反转规则：`raids`、`elytra_movement_check`、`player_movement_check`。
+- [x] `max_command_sequence_length` 下限由 1 修正为 0。
+- [x] `spawn_mobs=false` 同时阻断区块生成刷怪。
+- [x] `fire_spread_radius_around_player` 补齐 0 禁用边界测试。
+- [x] 补齐缺失规则：`players_sleeping_percentage`、`random_tick_speed`、`max_snow_accumulation_height`、`respawn_radius`、`immediate_respawn`、`limited_crafting`、`max_entity_cramming`、`max_block_modifications`、`max_command_forks`、`players_nether_portal_creative_delay`、`players_nether_portal_default_delay`、`command_blocks_work`、`show_advancement_messages`、`spawn_patrols`、`spawn_wandering_traders`、`spawn_wardens`、`spawner_blocks_work`、`spread_vines`、`locator_bar`。
+- [x] 补齐规则：`fall_damage`、`drowning_damage`、`fire_damage`、`freeze_damage`、`pvp`、`tnt_explodes`、`ender_pearls_vanish_on_death`、`allow_entering_nether_using_portals`、`command_block_output`、`spawn_monsters`、`global_sound_events`、`reduced_debug_info`、实验性 `max_minecart_speed`。
+- [x] 随机刻绑定可调 `random_tick_speed`（不再硬编码 3/4096）。
+- [x] 以官方 1.21.11 jar 数据核对 `show_death_messages` 注册表名（确认为 `minecraft:show_death_messages`）。
+- [x] 统一数值规则的上下限校验。
 
 ##### 命令与世界生成崩溃防线
 

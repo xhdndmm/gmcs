@@ -67,7 +67,7 @@ func (s *Server) tickPatrols(players []*session) {
 	// max_mobs=0 明确表示“不生成生物”；巡逻队也属于自然生成，不能绕过
 	// 该上限。否则空配置的测试/低配服务器仍会在登录后按 24–48 格生成
 	// 掠夺者，并同步加载/生成目标区块，造成 tick 尖峰。
-	if s.config.MaxMobs <= 0 || !s.mobsEnabled || !s.config.SpawnMonsters || s.peaceful() || !s.rules.doMobSpawning.Load() {
+	if s.config.MaxMobs <= 0 || !s.mobsEnabled || !s.config.SpawnMonsters || s.peaceful() || !s.rules.doMobSpawning.Load() || !s.rules.spawnPatrolsEnabled() {
 		return
 	}
 	s.patrolMu.Lock()

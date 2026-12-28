@@ -497,6 +497,10 @@ func randomTickSampleKind(state uint16) uint8 {
 // 不再每 tick 通过世界缓存查区块。section 卸载时由 dropFarmBlocksInChunks
 // 清理注册（连同区块指针）。
 func (s *Server) tickSampledSections(players []*session) {
+	speed := int(s.rules.randomTickSpeedValue())
+	if speed <= 0 {
+		return
+	}
 	s.farmMu.RLock()
 	entries := s.randomSectionScratch[:0]
 	for section, chunk := range s.randomTickSections {
@@ -523,35 +527,42 @@ func (s *Server) tickSampledSections(players []*session) {
 		if chunk == nil {
 			continue
 		}
-		var coords [3][3]int
-		for i := 0; i < 3; i++ {
-			coords[i][0] = s.nextInt(16)
-			coords[i][1] = s.nextInt(16)
-			coords[i][2] = s.nextInt(16)
-		}
-		states := chunk.SampleSectionStates(int(section.y), &coords)
 		baseX := int(section.x) << 4
 		baseZ := int(section.z) << 4
 		baseY := world.WorldMinY + int(section.y)*world.SectionSize
-		for i := 0; i < 3; i++ {
-			state := states[i]
-			if int(state) >= len(table) {
-				continue
+		for remaining := speed; remaining > 0; {
+			batch := 3
+			if remaining < batch {
+				batch = remaining
 			}
-			kind := table[state]
-			if kind == 0 {
-				continue
+			remaining -= batch
+			var coords [3][3]int
+			for i := 0; i < batch; i++ {
+				coords[i][0] = s.nextInt(16)
+				coords[i][1] = s.nextInt(16)
+				coords[i][2] = s.nextInt(16)
 			}
-			key := containerKey{dim: section.dim, x: baseX + coords[i][0], y: baseY + coords[i][1], z: baseZ + coords[i][2]}
-			if kind == 1 {
-				// 草方块保留精确的抽样点距离判定（与原行为一致）。
-				if !grassInSimulation(players, key, limitSq) {
+			states := chunk.SampleSectionStates(int(section.y), &coords)
+			for i := 0; i < batch; i++ {
+				state := states[i]
+				if int(state) >= len(table) {
 					continue
 				}
-				s.tickCropAt(key)
-				continue
+				kind := table[state]
+				if kind == 0 {
+					continue
+				}
+				key := containerKey{dim: section.dim, x: baseX + coords[i][0], y: baseY + coords[i][1], z: baseZ + coords[i][2]}
+				if kind == 1 {
+					// 草方块保留精确的抽样点距离判定（与原行为一致）。
+					if !grassInSimulation(players, key, limitSq) {
+						continue
+					}
+					s.tickCropAt(key)
+					continue
+				}
+				s.tickSampledFarmBlockAt(key)
 			}
-			s.tickSampledFarmBlockAt(key)
 		}
 	}
 }
@@ -580,10 +591,12 @@ func grassInSimulation(players []*session, key containerKey, limitSq float64) bo
 // 重新分配）。调用方需持有 farmMu 读锁。
 func (s *Server) selectFarmTicks(dst *[]containerKey, source map[containerKey]struct{}) []containerKey {
 	out := (*dst)[:0]
-	if len(source) == 0 {
+	speed := s.rules.randomTickSpeedValue()
+	if len(source) == 0 || speed <= 0 {
 		*dst = out
 		return out
 	}
+	threshold := uint64(speed)
 	state := s.nextRandom()
 	for key := range source {
 		state += 0x9e3779b97f4a7c15
@@ -591,7 +604,7 @@ func (s *Server) selectFarmTicks(dst *[]containerKey, source map[containerKey]st
 		z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9
 		z = (z ^ (z >> 27)) * 0x94d049bb133111eb
 		z ^= z >> 31
-		if z%cropRandomTickDenominator < cropRandomTickNumerator {
+		if threshold >= cropRandomTickDenominator || z%cropRandomTickDenominator < threshold {
 			out = append(out, key)
 		}
 	}
