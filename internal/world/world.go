@@ -1167,6 +1167,134 @@ func (w *World) ChunkAt(pos ChunkPos) (*Chunk, bool) {
 	return chunk, ok
 }
 
+// FlaggedBlock 是 ScanFlaggedBlocks 返回的命中方块坐标与状态。
+type FlaggedBlock struct {
+	X, Y, Z int
+	State   uint16
+	Flags   uint16
+	// ExposedFluid 仅在 lavaFlag 命中时有意义：true 表示同区块内已有空气/水邻格；
+	// false 且 OnBorder 为 true 时需由调用方跨区块检查边界邻格。
+	ExposedFluid bool
+	OnBorder     bool
+}
+
+// ScanFlaggedBlocks 单遍扫描区块的全部非空 section：
+//   - 先对每个 section 调色板求 flags 按位或掩码，掩码为 0 的 section 直接跳过；
+//   - 若掩码命中 sectionMask，记录 (sectionIndex, mask) 而不逐格展开；
+//   - 仅当掩码命中 coordMask 时才逐格扫描，并在持有 chunk.mu 读锁期间完成
+//     lavaFlag 的同区块 5 邻域暴露预判，大幅减少跨锁 BlockAtNoLoad 调用。
+func (c *Chunk) ScanFlaggedBlocks(
+	pos ChunkPos,
+	flags []uint16,
+	sectionMask, coordMask, lavaFlag uint16,
+	sectionsOut [][2]int,
+	blocksOut []FlaggedBlock,
+) ([][2]int, []FlaggedBlock) {
+	if c == nil {
+		return sectionsOut, blocksOut
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	baseX := pos.X * SectionSize
+	baseZ := pos.Z * SectionSize
+	blockAtLocal := func(lx, y, lz int) uint16 {
+		si, ok := SectionIndex(y)
+		if !ok {
+			return AirBlock
+		}
+		sec := c.sections[si]
+		if sec == nil {
+			return AirBlock
+		}
+		return sec.storage.at(((y & 15) << 8) | (lz << 4) | lx)
+	}
+	for sectionIndex, section := range c.sections {
+		if section == nil || section.storage.allAir() {
+			continue
+		}
+		secMask := section.storage.paletteFlags(flags)
+		if secMask == 0 {
+			continue
+		}
+		if (secMask & sectionMask) != 0 {
+			sectionsOut = append(sectionsOut, [2]int{sectionIndex, int(secMask & sectionMask)})
+		}
+		if (secMask & coordMask) == 0 {
+			continue
+		}
+		baseY := WorldMinY + sectionIndex*SectionSize
+		// 调色板直连模式 (0xFFFF) 下仍逐格判断，确保 sectionMask 也不漏记。
+		checkSectionInLoop := secMask == 0xFFFF && sectionMask != 0
+		var foundSecMask uint16
+		for index := 0; index < SectionVolume; index++ {
+			state := section.storage.at(index)
+			if int(state) >= len(flags) {
+				continue
+			}
+			f := flags[state]
+			if checkSectionInLoop {
+				foundSecMask |= f & sectionMask
+			}
+			cf := f & coordMask
+			if cf == 0 {
+				continue
+			}
+			lx := index & 0xF
+			lz := (index >> 4) & 0xF
+			ly := index >> 8
+			y := ly + baseY
+			if cf == lavaFlag {
+				exposed := false
+				onBorder := lx == 0 || lx == 15 || lz == 0 || lz == 15
+				if y > WorldMinY {
+					below := blockAtLocal(lx, y-1, lz)
+					if below == AirBlock || below == WaterBlock {
+						exposed = true
+					}
+				}
+				if !exposed && lx+1 < 16 {
+					if n := section.storage.at(index + 1); n == AirBlock || n == WaterBlock {
+						exposed = true
+					}
+				}
+				if !exposed && lx > 0 {
+					if n := section.storage.at(index - 1); n == AirBlock || n == WaterBlock {
+						exposed = true
+					}
+				}
+				if !exposed && lz+1 < 16 {
+					if n := section.storage.at(index + 16); n == AirBlock || n == WaterBlock {
+						exposed = true
+					}
+				}
+				if !exposed && lz > 0 {
+					if n := section.storage.at(index - 16); n == AirBlock || n == WaterBlock {
+						exposed = true
+					}
+				}
+				if !exposed && !onBorder {
+					continue
+				}
+				blocksOut = append(blocksOut, FlaggedBlock{
+					X: baseX + lx, Y: y, Z: baseZ + lz,
+					State: state, Flags: cf,
+					ExposedFluid: exposed, OnBorder: onBorder,
+				})
+				continue
+			}
+			blocksOut = append(blocksOut, FlaggedBlock{
+				X: baseX + lx, Y: y, Z: baseZ + lz,
+				State: state, Flags: cf,
+			})
+		}
+		if checkSectionInLoop && foundSecMask != 0 {
+			// 修正直连模式占位掩码。
+			sectionsOut[len(sectionsOut)-1][1] = int(foundSecMask)
+		}
+	}
+	return sectionsOut, blocksOut
+}
+
 // ChunkLoaded 报告方块坐标 (x, z) 所在区块当前是否在内存缓存中
 // （不触发加载或生成）。注意入参是方块坐标而非区块坐标。
 func (w *World) ChunkLoaded(x, z int) bool {

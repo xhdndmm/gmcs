@@ -89,6 +89,28 @@ func (st *sectionStorage) mayContainState(match func(uint16) bool) bool {
 	}
 }
 
+// paletteFlags 返回存储调色板中所有方块状态在 flags 表中的按位或掩码。
+// 调色板模式下为 O(len(palette))；16 位直连模式返回 0xFFFF（需逐格检查）。
+func (st *sectionStorage) paletteFlags(flags []uint16) uint16 {
+	switch {
+	case st.bits == 0:
+		if int(st.uniform) < len(flags) {
+			return flags[st.uniform]
+		}
+		return 0
+	case st.palette != nil:
+		var mask uint16
+		for _, state := range st.palette {
+			if int(state) < len(flags) {
+				mask |= flags[state]
+			}
+		}
+		return mask
+	default:
+		return 0xFFFF
+	}
+}
+
 // at 返回第 i 个方块状态。
 func (st *sectionStorage) at(i int) uint16 {
 	switch st.bits {
