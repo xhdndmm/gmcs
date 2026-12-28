@@ -1071,6 +1071,20 @@ var clientboundPackets = []clientboundPacketAudit{
 		oracle:     true,
 	},
 	{
+		name: "minecraft:select_advancements_tab", id: 0x53, stage: packetStagePlay, encode: "EncodeSelectAdvancementsTab",
+		sample: func() []byte {
+			return EncodeSelectAdvancementsTab("minecraft:story/root")
+		},
+		verifiedBy: []string{"TestEncodeSelectAdvancementsTab"},
+	},
+	{
+		name: "minecraft:start_configuration", id: 0x74, stage: packetStagePlay, encode: "EncodeStartConfiguration",
+		sample: func() []byte {
+			return EncodeStartConfiguration()
+		},
+		verifiedBy: []string{"TestEncodeStartConfiguration"},
+	},
+	{
 		name: "minecraft:set_held_slot", id: 0x67, stage: packetStagePlay, encode: "EncodeSetHeldSlot",
 		sample: func() []byte {
 			return EncodeSetHeldSlot(7)

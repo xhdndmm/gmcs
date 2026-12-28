@@ -893,10 +893,184 @@ func (s *Server) dropCrafterContents(dim world.Dimension, x, y, z int) {
 func (s *Server) clearCrafterRuntimeState(dim world.Dimension, pos [3]int) {
 	key := containerKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]}
 	s.containerMu.Lock()
+	var viewers []*session
 	if container := s.containers[key]; container != nil && container.crafter != nil {
 		delete(s.containers, key)
+		container.mu.Lock()
+		container.closed = true
+		for viewer := range container.viewers {
+			viewers = append(viewers, viewer)
+		}
+		container.mu.Unlock()
 	}
 	s.containerMu.Unlock()
+	for _, viewer := range viewers {
+		viewer.tryWrite(protocol.EncodeContainerClose(viewer.windowID))
+	}
+}
+
+// crafterMenuTypeID 返回合成器窗口菜单类型 ID（minecraft:crafter_3x3）。
+var crafterMenuTypeID = sync.OnceValue(func() int32 {
+	id, _ := registry.StaticEntryID("minecraft:menu", "minecraft:crafter_3x3")
+	return id
+})
+
+// openCrafter 打开坐标 (x, y, z) 处的合成器窗口，同步 9 个输入槽与禁用槽位属性。
+func (s *Server) openCrafter(player *session, x, y, z int) {
+	menuType := crafterMenuTypeID()
+	if menuType == 0 {
+		return
+	}
+	if player.connContainer() != nil {
+		s.closeContainer(player, false)
+	}
+	if player.getOpenCraft() != nil {
+		s.closeCrafting(player, false)
+	}
+	dim := player.dimensionID()
+	pos := [3]int{x, y, z}
+	w := s.worldFor(dim)
+	if w == nil {
+		return
+	}
+	def := &containerDef{
+		BlockEntityTypeID: crafterBlockEntityTypeID(),
+		MenuType:          menuType,
+		Slots:             crafterInputSlots,
+		Title:             "Crafter",
+	}
+	key := containerKey{dim: dim, x: x, y: y, z: z}
+	s.containerMu.Lock()
+	container := s.containers[key]
+	if container == nil || container.crafter == nil {
+		container = &containerState{
+			dim:     dim,
+			pos:     pos,
+			def:     def,
+			crafter: &crafterState{},
+			viewers: make(map[*session]struct{}),
+		}
+		s.containers[key] = container
+	}
+	s.containerMu.Unlock()
+
+	container.mu.Lock()
+	container.def = def
+	container.closed = false
+	if len(container.slots) != crafterInputSlots {
+		items := make([]item.Stack, crafterInputSlots)
+		s.f33ContLoadContainerItems(w, pos, items)
+		container.slots = items
+	}
+	container.viewers[player] = struct{}{}
+	container.mu.Unlock()
+
+	player.setConnContainer(container)
+	player.windowID = player.nextWindowID()
+	player.windowState = 0
+	if err := player.writePacket(protocol.EncodeOpenScreen(player.windowID, menuType, def.Title)); err != nil {
+		return
+	}
+	s.sendContainerContent(player, container)
+	s.sendCrafterProperties(player, container)
+}
+
+// sendCrafterProperties 向合成器观察者下发 9 个输入槽的禁用状态（0=启用，1=禁用）
+// 与触发属性（索引 9）。
+func (s *Server) sendCrafterProperties(player *session, container *containerState) {
+	if container == nil || container.crafter == nil {
+		return
+	}
+	container.crafter.mu.Lock()
+	disabled := container.crafter.disabled
+	powered := container.crafter.powered
+	container.crafter.mu.Unlock()
+	for slot := 0; slot < crafterInputSlots; slot++ {
+		var val int16
+		if disabled&(uint16(1)<<uint(slot)) != 0 {
+			val = 1
+		}
+		player.tryWrite(protocol.EncodeSetContainerProperty(player.windowID, int16(slot), val))
+	}
+	var trig int16
+	if powered {
+		trig = 1
+	}
+	player.tryWrite(protocol.EncodeSetContainerProperty(player.windowID, crafterOutputSlot, trig))
+}
+
+// flushCrafter 把合成器窗口的 9 个输入槽写回方块实体，同时保留输出槽（槽位 9）。
+func (s *Server) flushCrafter(container *containerState) {
+	if container == nil || container.crafter == nil {
+		return
+	}
+	w := s.worldFor(container.dim)
+	if w == nil {
+		return
+	}
+	container.mu.Lock()
+	inputs := append([]item.Stack(nil), container.slots...)
+	pos := container.pos
+	container.mu.Unlock()
+	if len(inputs) == 0 {
+		return
+	}
+	entity, err := w.BlockEntityAt(pos[0], pos[1], pos[2])
+	if err != nil {
+		return
+	}
+	items := make([]world.ContainerItem, crafterSlots)
+	for i := 0; i < crafterInputSlots && i < len(inputs); i++ {
+		items[i] = containerItemFromStack(inputs[i])
+	}
+	if len(entity.Items) > crafterOutputSlot {
+		items[crafterOutputSlot] = entity.Items[crafterOutputSlot]
+	}
+	if entity.TypeID == 0 {
+		entity.TypeID = crafterBlockEntityTypeID()
+	}
+	entity.Items = items
+	_ = w.SetBlockEntity(pos[0], pos[1], pos[2], entity)
+}
+
+// setCrafterSlotStateFromWindow 处理客户端发来的 Set Slot State（0x13）：
+// 校验当前打开的合成器窗口与槽位范围，禁用槽位时按原版规则要求槽位为空，
+// 更新 crafterState.disabled 位掩码并向所有观察者广播 Container Set Data。
+func (s *Server) setCrafterSlotStateFromWindow(player *session, slotID, windowID int32, active bool) {
+	if slotID < 0 || slotID >= crafterInputSlots {
+		return
+	}
+	container := player.connContainer()
+	if container == nil || container.crafter == nil {
+		return
+	}
+	container.mu.Lock()
+	if container.closed {
+		container.mu.Unlock()
+		return
+	}
+	// 原版 CrafterBlockEntity.setSlotState：非空槽位不能设为禁用。
+	if !active && int(slotID) < len(container.slots) && !container.slots[slotID].IsEmpty() {
+		container.mu.Unlock()
+		return
+	}
+	dim, pos := container.dim, container.pos
+	viewers := make([]*session, 0, len(container.viewers))
+	for viewer := range container.viewers {
+		viewers = append(viewers, viewer)
+	}
+	container.mu.Unlock()
+
+	if !s.setCrafterSlotDisabled(dim, pos, int(slotID), !active) {
+		return
+	}
+	var propVal int16
+	if !active {
+		propVal = 1
+	}
+	for _, viewer := range viewers {
+		viewer.tryWrite(protocol.EncodeSetContainerProperty(viewer.windowID, int16(slotID), propVal))
+	}
 }
 
 // applyRecipeResultComponents 把配方结果组件合并/应用到产物物品堆栈上。

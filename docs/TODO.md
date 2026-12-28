@@ -292,13 +292,13 @@
 
 ##### serverbound 包补齐
 
-- [ ] `set_slot_state`（合成器 Crafter 槽位禁用/启用同步）。
-- [ ] `pick_item_from_block`。
-- [ ] `pick_item_from_entity`。
-- [ ] `advancement_tab`。
-- [ ] `configuration_acknowledged`。
-- [ ] `pong`。
-- [ ] 复核 serverbound 审计表其余未完整处理项。
+- [x] `set_slot_state`（合成器 Crafter 槽位禁用/启用同步）。
+- [x] `pick_item_from_block`（交互距离与区块校验、方块→物品映射与快捷栏/创造模式写入；`includeData` 方块实体组件复制暂未实现）。
+- [x] `pick_item_from_entity`（同维度实体交互距离校验、刷怪蛋/载具/展示框/画作选取；`includeData` 实体 NBT 复制暂未实现）。
+- [x] `advancement_tab`（根进度页签校验、状态记录与 `Select Advancements Tab` 0x53 回包）。
+- [x] `configuration_acknowledged`（接入 `Start Configuration` 0x74 发起的运行时重配置确认）。
+- [x] `pong`（已接入 `handlePingResponse` 并补齐网络往返回归测试与审计表登记）。
+- [x] 复核 serverbound 审计表其余未完整处理项（补齐 `SetDifficulty`/`LockDifficulty` 与上述 6 个包的审计状态、布尔/长度恶意输入校验）。
 
 ##### 协议与数据审计
 

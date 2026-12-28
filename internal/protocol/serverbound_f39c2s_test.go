@@ -293,3 +293,84 @@ func TestF39C2SParsePlayPong(t *testing.T) {
 		t.Fatal("错误的包 ID 应报错")
 	}
 }
+
+func TestEncodeSelectAdvancementsTab(t *testing.T) {
+	withTab := EncodeSelectAdvancementsTab("minecraft:story/root")
+	id, off, err := DecodeVarInt(withTab)
+	if err != nil || id != PlayPacketIDSelectAdvancementsTab {
+		t.Fatalf("packet id = %#x (err=%v), want %#x", id, err, PlayPacketIDSelectAdvancementsTab)
+	}
+	hasTab, off, err := DecodeBool(withTab, off)
+	if err != nil || !hasTab {
+		t.Fatalf("hasTab = %v (err=%v), want true", hasTab, err)
+	}
+	tab, off, err := readStringAt(withTab, off)
+	if err != nil || tab != "minecraft:story/root" || off != len(withTab) {
+		t.Fatalf("tab = %q off=%d/%d err=%v", tab, off, len(withTab), err)
+	}
+
+	cleared := EncodeSelectAdvancementsTab("")
+	id, off, err = DecodeVarInt(cleared)
+	if err != nil || id != PlayPacketIDSelectAdvancementsTab {
+		t.Fatalf("cleared packet id = %#x (err=%v), want %#x", id, err, PlayPacketIDSelectAdvancementsTab)
+	}
+	hasTab, off, err = DecodeBool(cleared, off)
+	if err != nil || hasTab || off != len(cleared) {
+		t.Fatalf("cleared hasTab=%v off=%d/%d err=%v", hasTab, off, len(cleared), err)
+	}
+}
+
+func TestEncodeStartConfiguration(t *testing.T) {
+	packet := EncodeStartConfiguration()
+	id, off, err := DecodeVarInt(packet)
+	if err != nil || id != PlayPacketIDStartConfiguration || off != len(packet) {
+		t.Fatalf("start configuration id=%#x off=%d/%d err=%v", id, off, len(packet), err)
+	}
+}
+
+func TestF39C2SMaliciousInputGuards(t *testing.T) {
+	// AdvancementTab: 超长 Identifier（超过 MaxIdentifierLength）必须拒绝。
+	oversized := make([]byte, MaxIdentifierLength+16)
+	for i := range oversized {
+		oversized[i] = 'a'
+	}
+	pkt := AppendVarInt(nil, PlayServerboundPacketIDAdvancementTab)
+	pkt = AppendVarInt(pkt, 0)
+	pkt = AppendString(pkt, "minecraft:"+string(oversized))
+	if _, _, err := ParseAdvancementTab(pkt); err == nil {
+		t.Fatal("超长 advancement tab id 应被拒绝")
+	}
+
+	// AdvancementTab: 声称极大字符串长度但实际负载为空（防 OOM 分配）。
+	fakeLen := AppendVarInt(nil, PlayServerboundPacketIDAdvancementTab)
+	fakeLen = AppendVarInt(fakeLen, 0)
+	fakeLen = AppendVarInt(fakeLen, 1<<28)
+	if _, _, err := ParseAdvancementTab(fakeLen); err == nil {
+		t.Fatal("伪造超长字符串声明应被拒绝")
+	}
+
+	// SetSlotState: 非法布尔字节（非 0/1）必须拒绝。
+	badBool := AppendVarInt(nil, PlayServerboundPacketIDSetSlotState)
+	badBool = AppendVarInt(badBool, 0)
+	badBool = AppendVarInt(badBool, 1)
+	badBool = append(badBool, 0x02)
+	if _, _, _, err := ParseSetSlotState(badBool); err == nil {
+		t.Fatal("非法布尔字节应被拒绝")
+	}
+
+	// PickItemFromBlock: 非法布尔字节必须拒绝。
+	badPickBlock := AppendVarInt(nil, PlayServerboundPacketIDPickItemFromBlock)
+	badPickBlock = AppendInt64(badPickBlock, PackPosition(1, 64, 2))
+	badPickBlock = append(badPickBlock, 0x05)
+	if _, _, _, _, err := ParsePickItemFromBlock(badPickBlock); err == nil {
+		t.Fatal("PickItemFromBlock 非法布尔字节应被拒绝")
+	}
+
+	// PickItemFromEntity: 非法布尔字节必须拒绝。
+	badPickEntity := AppendVarInt(nil, PlayServerboundPacketIDPickItemFromEntity)
+	badPickEntity = AppendVarInt(badPickEntity, 42)
+	badPickEntity = append(badPickEntity, 0xFF)
+	if _, _, err := ParsePickItemFromEntity(badPickEntity); err == nil {
+		t.Fatal("PickItemFromEntity 非法布尔字节应被拒绝")
+	}
+}

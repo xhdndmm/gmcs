@@ -2080,3 +2080,17 @@ func advancementItemCountMatches(raw json.RawMessage, count int32) bool {
 	}
 	return true
 }
+
+// hasAdvancementTab 报告 tabID 是否是已加载进度表中的有效进度页签（根进度）。
+func (s *Server) hasAdvancementTab(tabID string) bool {
+	if tabID == "" {
+		return false
+	}
+	if err := s.ensureAdvancementsLoaded(); err != nil {
+		return false
+	}
+	s.advancements.mu.Lock()
+	adv := s.advancements.entries[tabID]
+	s.advancements.mu.Unlock()
+	return adv != nil && adv.Parent == "" && adv.Display != nil
+}

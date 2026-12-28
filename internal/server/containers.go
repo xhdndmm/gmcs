@@ -764,26 +764,36 @@ func (s *Server) closeContainer(player *session, sendClose bool) {
 			s.flushBrewing(container.brewing)
 		case container.merchant != nil:
 			s.closeMerchant(player, container)
+		case container.crafter != nil:
+			s.flushCrafter(container)
 		default:
 			s.flushContainer(container)
 		}
 	}
 	if empty {
-		key := containerMapKey(container)
-		s.containerMu.Lock()
-		// 仅当映射仍指向同一状态时删除（避免与重新打开竞态）。
-		if s.containers[key] == container {
-			delete(s.containers, key)
-		}
-		// 双箱的两半坐标都映射到同一状态，必须一并删除；否则再次打开时会
-		// 复用已关闭的 54 格副本（幽灵窗口）。
-		if container.doubleChest {
-			partnerKey := containerKey{dim: container.dim, x: container.pos2[0], y: container.pos2[1], z: container.pos2[2]}
-			if s.containers[partnerKey] == container {
-				delete(s.containers, partnerKey)
+		if !closed && container.crafter != nil {
+			// 合成器保留运行时状态（禁用槽位掩码与红石上电沿锁存），仅清空窗口槽位副本。
+			container.mu.Lock()
+			container.slots = nil
+			container.def = nil
+			container.mu.Unlock()
+		} else {
+			key := containerMapKey(container)
+			s.containerMu.Lock()
+			// 仅当映射仍指向同一状态时删除（避免与重新打开竞态）。
+			if s.containers[key] == container {
+				delete(s.containers, key)
 			}
+			// 双箱的两半坐标都映射到同一状态，必须一并删除；否则再次打开时会
+			// 复用已关闭的 54 格副本（幽灵窗口）。
+			if container.doubleChest {
+				partnerKey := containerKey{dim: container.dim, x: container.pos2[0], y: container.pos2[1], z: container.pos2[2]}
+				if s.containers[partnerKey] == container {
+					delete(s.containers, partnerKey)
+				}
+			}
+			s.containerMu.Unlock()
 		}
-		s.containerMu.Unlock()
 	}
 	if sendClose {
 		player.tryWrite(protocol.EncodeContainerClose(windowID))

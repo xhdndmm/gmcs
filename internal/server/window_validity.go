@@ -37,6 +37,9 @@ func (s *Server) containerStillValid(player *session, container *containerState)
 		return false
 	}
 	ok := s.blockStillIs(dim, pos, func(state uint16) bool {
+		if container.crafter != nil {
+			return isCrafterState(state)
+		}
 		gotDef, _, found := s.containerForState(state)
 		return found && gotDef == def
 	})
