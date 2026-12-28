@@ -1141,7 +1141,7 @@ func oreTargetMatchesID(target *oreTarget, id uint16) bool {
 				return (target.fastTagMask[word] & bit) != 0
 			}
 		}
-		return registry.BlockNameInTag(target.tag, SurfaceBlockByID(id).Name)
+		return registry.BlockNameInTag(strings.TrimPrefix(target.tag, "#"), SurfaceBlockByID(id).Name)
 	}
 	if target.block == "" {
 		return true
