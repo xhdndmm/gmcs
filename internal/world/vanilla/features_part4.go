@@ -348,47 +348,30 @@ func simpleBlockCanSurviveAt(chunk *GeneratedChunk, world *featureWorld, state S
 			return false
 		}
 	case "minecraft:brown_mushroom", "minecraft:red_mushroom":
-		// MushroomBlock.canSurvive：下方属于 #minecraft:mushroom_grow_block，
-		// 或环境亮度 < 13 且下方 isSolidRender。下界无天光（亮度 0），因此
-		// 下界各种实心表层方块（菌岩、下界岩、灵魂土/沙、黑石等）都能支撑；
-		// 旧实现只列主世界泥土类，导致下界蘑菇几乎全部缺失。
+		// 1.21.11 MushroomBlock.canSurvive：下方属于 #minecraft:mushroom_grow_block
+		// 时无视光照；否则要求下方 isSolidRender 且 rawBrightness < 13（含方块光照与主世界天光）。
 		below := treeViewBlockAt(chunk, world, x, y-1, z)
-		if state, err := registry.BlockStateID(below.Name); err == nil &&
+		if state, ok := blockStateIDForPredicate(below); ok &&
 			registry.BlockTagContains("minecraft:mushroom_grow_block", state) {
 			return true
 		}
-		switch below.Name {
-		case "minecraft:grass_block", "minecraft:dirt", "minecraft:coarse_dirt",
-			"minecraft:podzol", "minecraft:moss_block", "minecraft:rooted_dirt",
-			"minecraft:mud", "minecraft:muddy_mangrove_roots", "minecraft:farmland",
-			"minecraft:mycelium":
-			// 主世界露天位置天光 15 >= 13，非 mushroom_grow_block（菌丝/灰化土/菌岩）
-			// 上方必须有遮光方块才能存活。
-			if chunk != nil && chunk.MinY < 0 {
-				if !solidRenderBlock(below) {
-					return false
-				}
-				for sy := y + 1; sy < chunk.MinY+chunk.Height; sy++ {
-					above := treeViewBlockAt(chunk, world, x, sy, z)
-					if !above.IsAir() && (solidRenderBlock(above) || isLeafBlock(above.Name)) {
-						return true
-					}
-				}
-				return false
-			}
-			return true
-		case "minecraft:netherrack", "minecraft:soul_sand", "minecraft:soul_soil",
-			"minecraft:basalt", "minecraft:smooth_basalt", "minecraft:polished_basalt",
-			"minecraft:blackstone", "minecraft:gilded_blackstone",
-			"minecraft:polished_blackstone", "minecraft:chiseled_polished_blackstone",
-			"minecraft:polished_blackstone_bricks", "minecraft:cracked_polished_blackstone_bricks",
-			"minecraft:nether_bricks", "minecraft:magma_block",
-			"minecraft:nether_wart_block", "minecraft:warped_wart_block",
-			"minecraft:shroomlight", "minecraft:glowstone":
-			return solidRenderBlock(below)
-		default:
+		if !solidRenderBlock(below) {
 			return false
 		}
+		if mushroomHasBrightBlockLight(chunk, world, x, y, z) {
+			return false
+		}
+		// 主世界（has_skylight=true）露天位置天光 15 >= 13，上方必须有遮光方块才能存活。
+		if chunk != nil && chunk.MinY < 0 {
+			for sy := y + 1; sy < chunk.MinY+chunk.Height; sy++ {
+				above := treeViewBlockAt(chunk, world, x, sy, z)
+				if !above.IsAir() && (solidRenderBlock(above) || isLeafBlock(above.Name)) {
+					return true
+				}
+			}
+			return false
+		}
+		return true
 	case "minecraft:short_dry_grass", "minecraft:tall_dry_grass":
 		// 1.21.11 DryVegetationBlock.mayPlaceOn：#minecraft:dry_vegetation_may_place_on。
 		below := treeViewBlockAt(chunk, world, x, y-1, z)
@@ -825,4 +808,43 @@ func (r *Router) placeTreeBranches(chunk *GeneratedChunk, world *featureWorld, r
 			r.placeFoliageLayer(chunk, world, random, configuration, bx, by+1, bz, 1, &[]featurePosition{})
 		}
 	}
+}
+
+// mushroomHasBrightBlockLight 检查 (x, y, z) 处的方块光照是否 >= 13。
+// 原版最大方块发光为 15（熔岩/火/萤石/菌光体等），每次传播至少衰减 max(1, lightBlock)，
+// 因此距离 >= 3 的光源最多贡献 15 - 3 = 12 < 13；只需精确检查 1 跳（发光 >= 14）与
+// 经由 lightBlock <= 1 透光邻居的 2 跳（发光 >= 15）即可与 BlockLightEngine 完全等价。
+func mushroomHasBrightBlockLight(chunk *GeneratedChunk, world *featureWorld, x, y, z int) bool {
+	dirs := [6][3]int{{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}}
+	blockLightAttrs := func(bx, by, bz int) (emission, lightBlock uint8) {
+		b := treeViewBlockAt(chunk, world, bx, by, bz)
+		if b.IsAir() {
+			return 0, 0
+		}
+		state, ok := blockStateIDForPredicate(b)
+		if !ok {
+			return 0, 0
+		}
+		return registry.BlockLightAttributes(state)
+	}
+	for _, d1 := range dirs {
+		n1x, n1y, n1z := x+d1[0], y+d1[1], z+d1[2]
+		em1, lb1 := blockLightAttrs(n1x, n1y, n1z)
+		if em1 >= 14 {
+			return true
+		}
+		if lb1 > 1 {
+			continue
+		}
+		for _, d2 := range dirs {
+			if d2[0] == -d1[0] && d2[1] == -d1[1] && d2[2] == -d1[2] {
+				continue
+			}
+			em2, _ := blockLightAttrs(n1x+d2[0], n1y+d2[1], n1z+d2[2])
+			if em2 >= 15 {
+				return true
+			}
+		}
+	}
+	return false
 }
