@@ -1027,8 +1027,7 @@ func (s *session) applyPlayerRecord(record playerRecord) {
 
 	// 氧气上限受头部呼吸附魔影响；原版读取存档时经 setAirSupply 把值
 	// clamp 到当前上限（没有呼吸附魔时 300）。
-	respiration := enchantLevel(s.inventory.Get(item.SlotHead), enchants().respiration)
-	maxAir := int32(maxPlayerAir + int(respiration)*20)
+	maxAir := int32(airCapacityForHelmet(s.inventory.Get(item.SlotHead)))
 	if air := s.air.Load(); air > maxAir {
 		s.air.Store(maxAir)
 	}

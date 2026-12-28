@@ -2981,11 +2981,12 @@ func (s *Server) addMobSpawnWithPandaGenes(dim world.Dimension, kind mobKind, x,
 		// UniformInt(10s,40s) = 200..800 tick）。狩猎冷却在首次狩猎后写入。
 		m.PiglinRideCooldown = 200 + int(s.nextInt(601))
 	}
-	m.AirTicks = 300 // 原版 Mob 默认 300 tick 氧气
+	m.AirTicks = maxPlayerAir // 原版 Mob 默认 300 tick 氧气
 	if kind == mobDolphin {
 		// 海豚在水下停留较久后需要上浮换气（原版水生哺乳动物 4800 tick 近似）。
 		m.AirTicks = 4800
 	}
+	m.AirSynced = int32(m.AirTicks)
 	if kind == mobChicken || kind == mobTurtle {
 		// 鸡与海龟共用 EggTicks（原版两者都是 6000–12000 tick 的下蛋
 		// 倒计时）；两者由 Kind 分流，互不影响。

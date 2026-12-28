@@ -218,7 +218,9 @@
       （`TestZombieReinforcement*`）；仍需所有生物间目标选择器的逐项对拍。
 
 - [~] 跳跃提升已放宽寻路台阶与 tryMoveMob 上跳高度；力量/虚弱已参与
-      生物近战伤害；水下呼吸（生物无氧气模型）与状态效果粒子逐项验证仍待。
+      生物近战伤害；非玩家 LivingEntity 水下氧气模型（入水消耗、离水 +4/tick 恢复、
+      20 tick 溺水伤害、头盔水下呼吸附魔上限、水肺/潮涌能量及 `#can_breathe_under_water` 豁免、
+      Entity Data 索引 1 同步与 `air_ticks` 持久化）已补齐（`TestMobAir*`）；状态效果粒子逐项验证仍待。
 
 #### 2.2.5 协议、命令、网络与代码标记
 

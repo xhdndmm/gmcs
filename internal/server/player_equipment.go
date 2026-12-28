@@ -143,11 +143,7 @@ func (s *session) refreshEquipmentSnapshot() {
 		}
 	}
 	// 呼吸附魔影响氧气上限：与装备快照一起更新（Tick 线程只读）。
-	if level := enchantLevel(current[protocol.EquipmentHead], enchants().respiration); level > 0 {
-		s.airCapacity.Store(int32(maxPlayerAir + int(level)*20))
-	} else {
-		s.airCapacity.Store(maxPlayerAir)
-	}
+	s.airCapacity.Store(int32(airCapacityForHelmet(current[protocol.EquipmentHead])))
 	s.stateMu.Unlock()
 	for _, packet := range attributePackets {
 		s.tryWrite(packet)

@@ -1434,9 +1434,10 @@ type mob struct {
 	PiglinBarterResult item.Stack
 	// WitherBreakTicks 是凋灵下一次破坏周围方块的倒计时。
 	WitherBreakTicks int
-	// AirTicks/DrownCooldown 是生物水下氧气与溺水伤害间隔。
+	// AirTicks/DrownCooldown/AirSynced 是生物水下氧气、溺水伤害间隔与已同步值。
 	AirTicks      int
 	DrownCooldown int
+	AirSynced     int32
 	// BubbleColumnVelY 是气泡柱对生物的每 tick 垂直速度（方块/tick）。
 	// 灵魂沙柱持续向上加速、岩浆柱向下加速，离开柱体后按阻力衰减到 0
 	// （见 mobBubbleColumnStep）。瞬时状态，不写入 entities.json。

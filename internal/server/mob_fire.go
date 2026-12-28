@@ -359,24 +359,102 @@ func (s *Server) damageMobFrom(source, m *mob, damage float32, damageTypeID int3
 	return true
 }
 
-// tickMobAir 推进生物氧气。水生生物与水下呼吸效果不消耗氧气；其他生物
-// 头部浸水时 300 tick 后开始每 20 tick 受 2 点溺水伤害，离开水后恢复。
-func (s *Server) tickMobAir(w *world.World, m *mob, env *mobEnvironment) {
-	if m == nil || m.Dead || mobKinds[m.Kind].aquatic {
+const (
+	// mobAirMetadataIndex 是 Entity Data 中 DATA_AIR_SUPPLY_ID 的索引（与玩家一致，索引 1）。
+	mobAirMetadataIndex uint8 = 1
+	// mobAirRecoverPerTick 是离水后每 tick 恢复的氧气（原版 LivingEntity.increaseAirSupply = +4）。
+	mobAirRecoverPerTick = 4
+)
+
+// mobCanBreatheUnderwater 报告生物是否天生可在水下呼吸（水生生物或
+// #minecraft:can_breathe_under_water 标签，如骷髅、溺尸、铁傀儡、青蛙、海龟等）。
+func mobCanBreatheUnderwater(m *mob) bool {
+	if m == nil {
+		return true
+	}
+	if mobKinds[m.Kind].aquatic {
+		return true
+	}
+	return m.TypeID > 0 && registry.EntityTypeInTag("minecraft:can_breathe_under_water", m.TypeID)
+}
+
+// mobMaxAirSupply 返回生物的氧气上限（复用玩家头盔水下呼吸附魔公式：300 + level*20）。
+func mobMaxAirSupply(m *mob) int {
+	if m == nil {
+		return maxPlayerAir
+	}
+	return airCapacityForHelmet(m.Equipment[protocol.EquipmentHead])
+}
+
+// mobHeadInWater 按生物实际眼高判定头部是否浸水（幼年生物高度减半）。
+func mobHeadInWater(w *world.World, m *mob) bool {
+	if w == nil || m == nil {
+		return false
+	}
+	h := float64(mobBodyHeight(m.Kind))
+	if h <= 0 {
+		h = 1.0
+	}
+	if m.Baby {
+		h *= 0.5
+	}
+	eyeY := m.Y + h*0.65
+	return isWaterState(w.BlockAtNoLoad(int(math.Floor(m.X)), int(math.Floor(eyeY)), int(math.Floor(m.Z))))
+}
+
+// syncMobAirMetadata 按与玩家一致的节奏同步生物氧气元数据（满值、耗尽或 20 tick 边界）。
+func syncMobAirMetadata(m *mob, maxAir int, env *mobEnvironment) {
+	if env == nil || m == nil {
 		return
 	}
-	waterBreathing := m.Effects[registry.MobEffectWaterBreathing].active
-	inWater := w != nil && isWaterState(w.BlockAtNoLoad(
-		int(math.Floor(m.X)), int(math.Floor(m.Y+1.0)), int(math.Floor(m.Z))))
-	if waterBreathing || !inWater {
-		m.AirTicks = 300
-		m.DrownCooldown = 0
+	air := int32(m.AirTicks)
+	if air != m.AirSynced && (m.AirTicks == maxAir || m.AirTicks <= 0 || m.AirTicks%20 == 0) {
+		m.AirSynced = air
+		env.packets = append(env.packets, protocol.EncodeEntityMetadataVarInt(m.ID, mobAirMetadataIndex, air))
+	}
+}
+
+// tickMobAir 推进非玩家 LivingEntity 氧气模型：
+//   - 水生生物与 #minecraft:can_breathe_under_water 豁免；
+//   - 水下呼吸与潮涌能量效果豁免并维持满氧气；
+//   - 头盔水下呼吸附魔提高氧气上限（与玩家共用 300 + level*20）；
+//   - 头部浸水递减氧气，耗尽后每 20 tick 受 2 点溺水伤害；离水后每 tick 恢复 4 点至上限；
+//   - 通过 Entity Data 索引 1（DATA_AIR_SUPPLY_ID）按步长同步到附近客户端。
+func (s *Server) tickMobAir(w *world.World, m *mob, env *mobEnvironment) {
+	if m == nil || m.Dead || mobCanBreatheUnderwater(m) {
 		return
+	}
+	maxAir := mobMaxAirSupply(m)
+	waterBreathing := m.Effects[registry.MobEffectWaterBreathing].active ||
+		m.Effects[registry.MobEffectConduitPower].active
+	if waterBreathing {
+		m.AirTicks = maxAir
+		m.DrownCooldown = 0
+		syncMobAirMetadata(m, maxAir, env)
+		return
+	}
+	if !mobHeadInWater(w, m) {
+		m.DrownCooldown = 0
+		if m.AirTicks < maxAir {
+			m.AirTicks += mobAirRecoverPerTick
+			if m.AirTicks > maxAir {
+				m.AirTicks = maxAir
+			}
+		} else if m.AirTicks > maxAir {
+			m.AirTicks = maxAir
+		}
+		syncMobAirMetadata(m, maxAir, env)
+		return
+	}
+	if m.AirTicks > maxAir {
+		m.AirTicks = maxAir
 	}
 	if m.AirTicks > 0 {
 		m.AirTicks--
+		syncMobAirMetadata(m, maxAir, env)
 		return
 	}
+	syncMobAirMetadata(m, maxAir, env)
 	if m.DrownCooldown > 0 {
 		m.DrownCooldown--
 		return
