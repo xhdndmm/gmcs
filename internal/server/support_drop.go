@@ -289,6 +289,7 @@ func (s *Server) dropUnsupportedSugarCane(dim world.Dimension, x, y, z int) {
 		}
 		state := w.BlockAtNoLoad(cx, cy, cz)
 		if w.SetBlockLoaded(cx, cy, cz, world.AirBlock) {
+			s.unregisterCrop(dim, cx, cy, cz)
 			s.dropBlockItem(dim, state, cx, cy, cz, item.Empty())
 			s.broadcastBlockUpdate(dim, cx, cy, cz, int32(world.AirBlock))
 		}

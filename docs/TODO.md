@@ -204,11 +204,11 @@
 
 - [~] 1,166 个方块逐类审计：普通方块、台阶/楼梯/门、容器、红石、活塞、流体、农作物、发射器、工作台类、传送门、TNT/火焰、装饰方块已建立审计表；仍需按类别继续核对实现差异。
 
-- [~] 甘蔗：支撑/邻水放置校验、随机刻 age 增长、三格高度限制、骨粉
-      追加顶格、水源被移除后的整列掉落（`TestSugarCaneLosesWater`）
-      已接入；2026-12-26 按原版修正水必须在支撑方块同层（y-1）且下方为
-      #dirt/#sand/甘蔗，回归 `TestSugarCaneWaterMustBeAdjacentToSupport`；
-      掉落表仍待。
+- [x] 甘蔗：支撑/邻水放置校验（水必须在支撑方块同层 y-1 且下方为 #dirt/#sand/甘蔗）、
+      随机刻 age 增长、三格高度限制、骨粉追加顶格、完整 1.21.11 掉落表（固定 1 个
+      `minecraft:sugar_cane`，不受 age/工具/时运/精准采集影响）及破坏/失支撑/失水整列掉落物
+      实体生成已补齐并有回归测试（`TestSugarCaneLosesWater`、`TestSugarCaneWaterMustBeAdjacentToSupport`、
+      `TestSugarCaneLootTableToolEnchantAndAge`、`TestSugarCaneColumnDropEntitiesOnWaterAndSupportLoss`）。
 
 #### 2.2.3 生物（友好/敌对/中立）
 

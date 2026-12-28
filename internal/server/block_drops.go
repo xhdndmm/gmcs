@@ -395,6 +395,12 @@ func (s *Server) blockDrops(state uint16, held item.Stack) []blockDropSpec {
 	if blocksNeverDropping(name) {
 		return nil
 	}
+	// 原版 1.21.11 data/minecraft/loot_table/blocks/sugar_cane.json：
+	// 单池 rolls=1（survives_explosion），固定掉落 1 个 minecraft:sugar_cane，
+	// 不受 age、工具类型、时运或精准采集影响。
+	if name == sugarCaneBlockName {
+		return []blockDropSpec{{Item: sugarCaneBlockName, Count: 1}}
+	}
 	silk := hasSilkTouch(held) > 0
 	fortune := fortuneLevel(held)
 	shears := isShearsItem(held.ItemID)
