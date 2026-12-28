@@ -361,11 +361,16 @@ func (s *Server) scheduleFluidTick(dim world.Dimension, pos [3]int, ticks int) {
 	if s.fluidTicks == nil {
 		s.fluidTicks = make(map[scheduledTickKey]int)
 	}
+	if s.fluidBuckets == nil {
+		s.fluidBuckets = make(map[int][]scheduledTickKey)
+	}
 	if s.fluidOrder == nil {
 		s.fluidOrder = make(map[scheduledTickKey]int64)
 	}
-	if existing, ok := s.fluidTicks[key]; !ok || ticks < existing {
-		s.fluidTicks[key] = ticks
+	due := s.fluidTickNow + ticks
+	if existing, ok := s.fluidTicks[key]; !ok || due < existing {
+		s.fluidTicks[key] = due
+		s.fluidBuckets[due] = append(s.fluidBuckets[due], key)
 		if _, exists := s.fluidOrder[key]; !exists {
 			s.fluidSeq++
 			s.fluidOrder[key] = s.fluidSeq
@@ -381,23 +386,34 @@ func (s *Server) tickFluids() {
 		s.fluidMu.Unlock()
 		return
 	}
+	s.fluidTickNow++
+	now := s.fluidTickNow
+	bucket := s.fluidBuckets[now]
+	delete(s.fluidBuckets, now)
+	if len(bucket) == 0 {
+		s.fluidMu.Unlock()
+		return
+	}
 	type scheduledFluid struct {
 		key   scheduledTickKey
 		order int64
 	}
-	var fires []scheduledFluid
-	for key, remaining := range s.fluidTicks {
-		remaining--
-		if remaining <= 0 {
-			fires = append(fires, scheduledFluid{key: key, order: s.fluidOrder[key]})
-			delete(s.fluidTicks, key)
-			delete(s.fluidOrder, key)
+	fires := make([]scheduledFluid, 0, len(bucket))
+	for _, key := range bucket {
+		due, ok := s.fluidTicks[key]
+		if !ok || due != now {
 			continue
 		}
-		s.fluidTicks[key] = remaining
+		fires = append(fires, scheduledFluid{key: key, order: s.fluidOrder[key]})
+		delete(s.fluidTicks, key)
+		delete(s.fluidOrder, key)
 	}
-	// 原版 LevelTicks 同 tick 按 subTickOrder 结算；map 遍历顺序随机，
-	// 必须显式排序，否则相同输入可能产生不同的流体传播结果。
+	if len(fires) == 0 {
+		s.fluidMu.Unlock()
+		return
+	}
+	// 原版 LevelTicks 同 tick 按 subTickOrder 结算；必须显式排序，
+	// 否则相同输入可能产生不同的流体传播结果。
 	sort.SliceStable(fires, func(i, j int) bool {
 		if fires[i].order != fires[j].order {
 			return fires[i].order < fires[j].order
@@ -420,9 +436,11 @@ func (s *Server) tickFluids() {
 	if len(fires) > maxScheduledTicksPerTick {
 		// 与方块计划刻相同：超出单 tick 预算的到期流体刻保留到下一 tick，
 		// 保持原调度顺序。
+		nextDue := now + 1
 		for _, fire := range fires[maxScheduledTicksPerTick:] {
-			s.fluidTicks[fire.key] = 1
+			s.fluidTicks[fire.key] = nextDue
 			s.fluidOrder[fire.key] = fire.order
+			s.fluidBuckets[nextDue] = append(s.fluidBuckets[nextDue], fire.key)
 		}
 		fires = fires[:maxScheduledTicksPerTick]
 	}
