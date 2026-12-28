@@ -581,8 +581,8 @@ type oreTarget struct {
 	tag           string
 	block         string
 	blockID       uint16
-	fastTagMask   uint64 // 位集：id < 64 时直接按 (1 << id) 判定是否命中该 tag
-	fastKnownMask uint64 // 位集：id < 64 时表示该 id 是否已预计算在 fastTagMask 中
+	fastTagMask   [2]uint64 // 位集：id < 128 时直接按位判定是否命中该 tag
+	fastKnownMask [2]uint64 // 位集：id < 128 时表示该 id 是否已预计算在 fastTagMask 中
 }
 
 // parseFeatureRegistry 解析地物定义。未知/暂不支持的类型不会报错，

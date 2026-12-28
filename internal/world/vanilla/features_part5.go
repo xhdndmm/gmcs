@@ -1028,7 +1028,8 @@ func (r *Router) placeOre(world *featureWorld, random *legacyRandom, configurati
 						continue
 					}
 					currentID := world.BlockIDAt(x, y, z)
-					for _, target := range configuration.targets {
+					for ti := range configuration.targets {
+						target := &configuration.targets[ti]
 						if !oreTargetMatchesID(target, currentID) {
 							continue
 						}
@@ -1056,20 +1057,49 @@ func trimTagPrefix(tag string) string {
 var oreFastCommonBlocks = [...]string{
 	"minecraft:air",
 	"minecraft:cave_air",
-	"minecraft:void_air",
 	"minecraft:water",
 	"minecraft:lava",
 	"minecraft:stone",
-	"minecraft:deepslate",
 	"minecraft:granite",
 	"minecraft:diorite",
 	"minecraft:andesite",
+	"minecraft:deepslate",
 	"minecraft:tuff",
 	"minecraft:netherrack",
+	"minecraft:basalt",
 	"minecraft:blackstone",
+	"minecraft:soul_sand",
+	"minecraft:soul_soil",
+	"minecraft:magma_block",
+	"minecraft:glowstone",
+	"minecraft:end_stone",
 	"minecraft:dirt",
+	"minecraft:grass_block",
 	"minecraft:gravel",
+	"minecraft:sand",
+	"minecraft:sandstone",
+	"minecraft:clay",
+	"minecraft:calcite",
+	"minecraft:obsidian",
 	"minecraft:bedrock",
+	"minecraft:coal_ore",
+	"minecraft:iron_ore",
+	"minecraft:copper_ore",
+	"minecraft:gold_ore",
+	"minecraft:redstone_ore",
+	"minecraft:lapis_ore",
+	"minecraft:diamond_ore",
+	"minecraft:emerald_ore",
+	"minecraft:deepslate_coal_ore",
+	"minecraft:deepslate_iron_ore",
+	"minecraft:deepslate_copper_ore",
+	"minecraft:deepslate_gold_ore",
+	"minecraft:deepslate_redstone_ore",
+	"minecraft:deepslate_lapis_ore",
+	"minecraft:deepslate_diamond_ore",
+	"minecraft:deepslate_emerald_ore",
+	"minecraft:nether_quartz_ore",
+	"minecraft:nether_gold_ore",
 }
 
 var (
@@ -1085,28 +1115,30 @@ func initOreFastCommonIDs() {
 	})
 }
 
-func computeOreFastTagMask(tag string) (matchMask, knownMask uint64) {
+func computeOreFastTagMask(tag string) (matchMask, knownMask [2]uint64) {
 	initOreFastCommonIDs()
 	for i, name := range oreFastCommonBlocks {
 		id := oreFastCommonIDs[i]
-		if id >= 64 {
+		if id >= 128 {
 			continue
 		}
-		bit := uint64(1) << id
-		knownMask |= bit
+		word := id >> 6
+		bit := uint64(1) << (id & 63)
+		knownMask[word] |= bit
 		if registry.BlockNameInTag(tag, name) {
-			matchMask |= bit
+			matchMask[word] |= bit
 		}
 	}
 	return matchMask, knownMask
 }
 
-func oreTargetMatchesID(target oreTarget, id uint16) bool {
+func oreTargetMatchesID(target *oreTarget, id uint16) bool {
 	if target.tag != "" {
-		if id < 64 {
-			bit := uint64(1) << id
-			if (target.fastKnownMask & bit) != 0 {
-				return (target.fastTagMask & bit) != 0
+		if id < 128 {
+			word := id >> 6
+			bit := uint64(1) << (id & 63)
+			if (target.fastKnownMask[word] & bit) != 0 {
+				return (target.fastTagMask[word] & bit) != 0
 			}
 		}
 		return registry.BlockNameInTag(target.tag, SurfaceBlockByID(id).Name)
