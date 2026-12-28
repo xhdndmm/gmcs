@@ -618,9 +618,9 @@ func (r *Router) applyRegionFeaturesOrdered(chunk *GeneratedChunk, biomes *Biome
 	}
 	r.prefetchBaseNeighborhood(chunk)
 	if r.featureCache != nil {
-		// 下界使用单遍因果区域地物：按 (x,z) 递增顺序依次计算 3×3 邻域的
-		// causal 结果，使每个区块读取到的 prior 与最终重放的写入完全一致，
-		// 既消除 R3/R4 错配与 4 跳截断，又避免 5 遍重复计算。
+		// 单遍因果区域地物：按 (x,z) 递增顺序依次计算 3×3 邻域的 causal
+		// 结果。causal 的 prior 来自与调用顺序无关的独立地物结果，因此
+		// 同一区块无论冷生成还是先由邻域预热，结果都保持一致。
 		items := make([]item, 0, 9)
 		for dx := -1; dx <= 1; dx++ {
 			for dz := -1; dz <= 1; dz++ {
@@ -765,18 +765,17 @@ func (r *Router) collectCausalNetherPrior(chunkX, chunkZ int) map[biomeKey]uint1
 		return nil
 	}
 	var prior map[biomeKey]uint16
-	// 按 (x,z) 递增顺序叠加所有已完成的更早邻区写入（覆盖 2 跳范围内落入
-	// 当前区块 3×3 读取窗口的写入），保持与顺序生成完全一致的覆盖语义。
+	// 按 (x,z) 递增顺序叠加更早邻区的独立地物写入（覆盖 2 跳范围内落入
+	// 当前区块 3×3 读取窗口的写入），保持覆盖语义且不依赖缓存时序。
 	for dx := -2; dx <= 0; dx++ {
 		for dz := -2; dz <= 2; dz++ {
 			if dx == 0 && dz >= 0 {
 				continue
 			}
-			prev := r.featureCache.peek(chunkCoord{x: chunkX + dx, z: chunkZ + dz})
-			if prev == nil {
-				continue
-			}
-			res := prev.causal.Load()
+			// 使用与调用顺序无关的独立地物结果作为 prior 来源：causal 结果
+			// 可能是在邻域生成时按不同的左侧边界缓存的，直接读取会让结果
+			// 依赖先前的 GenerateChunk 调用顺序。
+			res := r.ensureFeatureResult(chunkX+dx, chunkZ+dz, nil, nil)
 			if res == nil || len(res.writes) == 0 {
 				continue
 			}
