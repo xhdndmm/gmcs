@@ -7,7 +7,6 @@ package vanilla
 import (
 	"encoding/json"
 	"math"
-	"strings"
 )
 
 func (r *Router) placeTwistingVines(chunk *GeneratedChunk, random *legacyRandom, raw json.RawMessage, x, y, z int) {
@@ -33,46 +32,131 @@ func (r *Router) placeVineColumn(chunk *GeneratedChunk, random *legacyRandom, x,
 }
 
 func (r *Router) placeChorusPlant(chunk *GeneratedChunk, random *legacyRandom, x, y, z int) {
-	if !strings.HasPrefix(chunk.BlockAt(x, y-1, z).Name, "minecraft:") {
-		return
-	}
-	height := random.nextIntBounded(8) + 1
-	for h := 0; h < height; h++ {
-		if !chunk.InRange(x, y+h, z) {
-			break
+	r.placeChorusPlantInWorld(chunk, nil, random, x, y, z)
+}
+
+var chorusHorizontalDirs = [4][2]int{
+	{0, -1}, // north
+	{1, 0},  // east
+	{0, 1},  // south
+	{-1, 0}, // west
+}
+
+func chorusConnects(name string, isDown bool) bool {
+	return name == "minecraft:chorus_plant" || name == "minecraft:chorus_flower" || (isDown && name == "minecraft:end_stone")
+}
+
+func chorusStateWithConnections(world *featureWorld, x, y, z int) SurfaceBlock {
+	boolStr := func(v bool) string {
+		if v {
+			return "true"
 		}
-		chunk.SetBlock(x, y+h, z, SurfaceBlock{Name: "minecraft:chorus_plant"})
+		return "false"
 	}
-	top := y + height
-	radius := random.nextIntBounded(3)
-	for dx := -radius; dx <= radius; dx++ {
-		for dz := -radius; dz <= radius; dz++ {
-			if dx*dx+dz*dz > radius*radius {
-				continue
-			}
-			if chunk.InRange(x+dx, top, z+dz) && chunk.BlockAt(x+dx, top, z+dz).IsAir() {
-				chunk.SetBlock(x+dx, top, z+dz, SurfaceBlock{Name: "minecraft:chorus_plant"})
-			}
-		}
-	}
-	if chunk.InRange(x, top+1, z) && chunk.BlockAt(x, top+1, z).IsAir() {
-		chunk.SetBlock(x, top+1, z, SurfaceBlock{Name: "minecraft:chorus_flower"})
+	return SurfaceBlock{
+		Name: "minecraft:chorus_plant",
+		Properties: map[string]string{
+			"down":  boolStr(chorusConnects(world.BlockAt(x, y-1, z).Name, true)),
+			"up":    boolStr(chorusConnects(world.BlockAt(x, y+1, z).Name, false)),
+			"north": boolStr(chorusConnects(world.BlockAt(x, y, z-1).Name, false)),
+			"east":  boolStr(chorusConnects(world.BlockAt(x+1, y, z).Name, false)),
+			"south": boolStr(chorusConnects(world.BlockAt(x, y, z+1).Name, false)),
+			"west":  boolStr(chorusConnects(world.BlockAt(x-1, y, z).Name, false)),
+		},
 	}
 }
 
-func (r *Router) placeEndIsland(chunk *GeneratedChunk, random *legacyRandom, x, y, z int) {
-	if y < 1 {
-		return
+func chorusAllNeighborsEmpty(world *featureWorld, x, y, z int, excludeDir int) bool {
+	for i, d := range chorusHorizontalDirs {
+		if i == excludeDir {
+			continue
+		}
+		if !world.BlockAt(x+d[0], y, z+d[1]).IsAir() {
+			return false
+		}
 	}
-	for dx := -2; dx <= 2; dx++ {
-		for dz := -2; dz <= 2; dz++ {
-			if dx*dx+dz*dz > 4 {
-				continue
-			}
-			if chunk.InRange(x+dx, y, z+dz) {
-				chunk.SetBlock(x+dx, y, z+dz, SurfaceBlock{Name: "minecraft:end_stone"})
+	return true
+}
+
+func growChorusTreeRecursive(world *featureWorld, bx, by, bz int, random *legacyRandom, ox, oz int, maxHorizDist int, iterations int) {
+	height := random.nextIntBounded(4) + 1
+	if iterations == 0 {
+		height++
+	}
+	for j := 0; j < height; j++ {
+		py := by + j + 1
+		if !chorusAllNeighborsEmpty(world, bx, py, bz, -1) {
+			return
+		}
+		world.SetBlock(bx, py, bz, chorusStateWithConnections(world, bx, py, bz))
+		world.SetBlock(bx, py-1, bz, chorusStateWithConnections(world, bx, py-1, bz))
+	}
+	branched := false
+	if iterations < 4 {
+		branchCount := random.nextIntBounded(4)
+		if iterations == 0 {
+			branchCount++
+		}
+		for k := 0; k < branchCount; k++ {
+			dirIdx := random.nextIntBounded(4)
+			d := chorusHorizontalDirs[dirIdx]
+			oppIdx := (dirIdx + 2) & 3
+			nx, ny, nz := bx+d[0], by+height, bz+d[1]
+			if absInt(nx-ox) < maxHorizDist && absInt(nz-oz) < maxHorizDist &&
+				world.BlockAt(nx, ny, nz).IsAir() &&
+				world.BlockAt(nx, ny-1, nz).IsAir() &&
+				chorusAllNeighborsEmpty(world, nx, ny, nz, oppIdx) {
+				branched = true
+				world.SetBlock(nx, ny, nz, chorusStateWithConnections(world, nx, ny, nz))
+				world.SetBlock(bx, ny, bz, chorusStateWithConnections(world, bx, ny, bz))
+				growChorusTreeRecursive(world, nx, ny, nz, random, ox, oz, maxHorizDist, iterations+1)
 			}
 		}
+	}
+	if !branched {
+		world.SetBlock(bx, by+height, bz, SurfaceBlock{
+			Name:       "minecraft:chorus_flower",
+			Properties: map[string]string{"age": "5"},
+		})
+	}
+}
+
+// placeChorusPlantInWorld 复刻原版 ChorusPlantFeature + ChorusFlowerBlock.generatePlant。
+func (r *Router) placeChorusPlantInWorld(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, x, y, z int) {
+	if world == nil {
+		world = r.newFeatureWorld(chunk)
+	}
+	if !world.BlockAt(x, y, z).IsAir() || world.BlockAt(x, y-1, z).Name != "minecraft:end_stone" {
+		return
+	}
+	world.SetBlock(x, y, z, chorusStateWithConnections(world, x, y, z))
+	growChorusTreeRecursive(world, x, y, z, random, x, z, 8, 0)
+}
+
+func (r *Router) placeEndIsland(chunk *GeneratedChunk, random *legacyRandom, x, y, z int) {
+	r.placeEndIslandInWorld(chunk, nil, random, x, y, z)
+}
+
+// placeEndIslandInWorld 复刻原版 EndIslandFeature.place：
+// 从半径 f = nextInt(3) + 4.0f 开始逐层向下收缩（每层 f -= nextInt(2) + 0.5f），
+// 直到 f <= 0.5f，在 (dx^2 + dz^2 <= (f+1)^2) 范围内放置末地石。
+func (r *Router) placeEndIslandInWorld(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, x, y, z int) {
+	if world == nil {
+		world = r.newFeatureWorld(chunk)
+	}
+	f := float32(random.nextIntBounded(3)) + 4.0
+	for dy := 0; f > 0.5; dy-- {
+		minOff := int(math.Floor(float64(-f)))
+		maxOff := int(math.Ceil(float64(f)))
+		lim := (f + 1.0) * (f + 1.0)
+		for dx := minOff; dx <= maxOff; dx++ {
+			for dz := minOff; dz <= maxOff; dz++ {
+				if float32(dx*dx+dz*dz) <= lim {
+					world.SetBlock(x+dx, y+dy, z+dz, SurfaceBlock{Name: "minecraft:end_stone"})
+				}
+			}
+		}
+		f -= float32(random.nextIntBounded(2)) + 0.5
 	}
 }
 
