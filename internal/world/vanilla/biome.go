@@ -228,9 +228,11 @@ type BiomeSource struct {
 	// BuildSurface 逐列沿 Y 向下扫描时，连续 4 个 Y 共享同一 (qx, qy, qz)，
 	// 跳过 75% 的 LCG 哈希计算。
 	fuzzyCellValid bool
+	fuzzyUniform   bool
 	fuzzyQX        int
 	fuzzyQY        int
 	fuzzyQZ        int
+	fuzzyBiomes    [8]string
 	fuzzyJitter    [8][3]float64
 	// fuzzySeed 是原版 BiomeManager 的模糊群系偏移（SHA-256(level seed)）。
 	fuzzySeed int64
@@ -1121,31 +1123,50 @@ func fuzzyBiomeSeed(seed int64) int64 {
 func (b *BiomeSource) FuzzyBiomeAt(x, y, z int) string {
 	x0, y0, z0 := x-2, y-2, z-2
 	qx, qy, qz := x0>>2, y0>>2, z0>>2
-	dx := float64(x0&3) * 0.25
-	dy := float64(y0&3) * 0.25
-	dz := float64(z0&3) * 0.25
 	if !b.fuzzyCellValid || b.fuzzyQX != qx || b.fuzzyQY != qy || b.fuzzyQZ != qz {
-		seed := b.fuzzySeed
-		for i := 0; i < 8; i++ {
+		first := b.BiomeAt(qx, qy, qz)
+		b.fuzzyBiomes[0] = first
+		uniform := true
+		for i := 1; i < 8; i++ {
 			cx := qx + ((i >> 2) & 1)
 			cy := qy + ((i >> 1) & 1)
 			cz := qz + (i & 1)
-			value := seed
-			value = lcgNext(value, int64(cx))
-			value = lcgNext(value, int64(cy))
-			value = lcgNext(value, int64(cz))
-			value = lcgNext(value, int64(cx))
-			value = lcgNext(value, int64(cy))
-			value = lcgNext(value, int64(cz))
-			b.fuzzyJitter[i][0] = fuzzyJitter(value)
-			value = lcgNext(value, seed)
-			b.fuzzyJitter[i][1] = fuzzyJitter(value)
-			value = lcgNext(value, seed)
-			b.fuzzyJitter[i][2] = fuzzyJitter(value)
+			biome := b.BiomeAt(cx, cy, cz)
+			b.fuzzyBiomes[i] = biome
+			if biome != first {
+				uniform = false
+			}
 		}
 		b.fuzzyQX, b.fuzzyQY, b.fuzzyQZ = qx, qy, qz
+		b.fuzzyUniform = uniform
 		b.fuzzyCellValid = true
+		if !uniform {
+			seed := b.fuzzySeed
+			for i := 0; i < 8; i++ {
+				cx := qx + ((i >> 2) & 1)
+				cy := qy + ((i >> 1) & 1)
+				cz := qz + (i & 1)
+				value := seed
+				value = lcgNext(value, int64(cx))
+				value = lcgNext(value, int64(cy))
+				value = lcgNext(value, int64(cz))
+				value = lcgNext(value, int64(cx))
+				value = lcgNext(value, int64(cy))
+				value = lcgNext(value, int64(cz))
+				b.fuzzyJitter[i][0] = fuzzyJitter(value)
+				value = lcgNext(value, seed)
+				b.fuzzyJitter[i][1] = fuzzyJitter(value)
+				value = lcgNext(value, seed)
+				b.fuzzyJitter[i][2] = fuzzyJitter(value)
+			}
+		}
 	}
+	if b.fuzzyUniform {
+		return b.fuzzyBiomes[0]
+	}
+	dx := float64(x0&3) * 0.25
+	dy := float64(y0&3) * 0.25
+	dz := float64(z0&3) * 0.25
 	best := 0
 	bestDistance := math.Inf(1)
 	for i := 0; i < 8; i++ {
@@ -1168,10 +1189,7 @@ func (b *BiomeSource) FuzzyBiomeAt(x, y, z int) string {
 			bestDistance = distance
 		}
 	}
-	bx := qx + ((best >> 2) & 1)
-	by := qy + ((best >> 1) & 1)
-	bz := qz + (best & 1)
-	return b.BiomeAt(bx, by, bz)
+	return b.fuzzyBiomes[best]
 }
 
 // fuzzyBiomeDistance 等价 BiomeManager.getFiddledDistance：
