@@ -701,7 +701,9 @@ func (r *Router) applyRegionFeaturesOrdered(chunk *GeneratedChunk, biomes *Biome
 		x := chunk.ChunkX + items[idx].dx
 		z := chunk.ChunkZ + items[idx].dz
 		if beardedBase != nil && items[idx].dx == 0 && items[idx].dz == 0 {
-			refinedResults[idx] = session.computeRefined2OnChunk(beardedBase.cloneTerrain(), biomes)
+			// biomes 属于调用方 Router；worker 必须使用自己的 clone，避免并发
+			// 写同一 BiomeSource 的 FuzzyBiomeAt 缓存。
+			refinedResults[idx] = session.computeRefined2OnChunk(beardedBase.cloneTerrain(), nil)
 			return
 		}
 		refinedResults[idx] = session.ensureRefined2FeatureResult(x, z, nil)
