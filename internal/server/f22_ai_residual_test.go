@@ -249,28 +249,29 @@ func TestF22AIWitherImmuneToDrowning(t *testing.T) {
 			witherHealth, mobKinds[mobWither].health)
 	}
 
-	// 对照：同水域的僵尸在氧气归零后仍受到 2 点溺水伤害。
-	zombie := instance.addMob(world.DimensionOverworld, mobZombie, 10.5, float64(groundY+1), 8.5)
-	if zombie == nil {
-		t.Fatal("生成僵尸失败")
+	// 对照：同水域的非亡灵普通生物（苦力怕，不在 #minecraft:can_breathe_under_water 中）
+	// 在氧气归零后仍受到 2 点溺水伤害（原版 1.21.11 僵尸属亡灵，天生水下呼吸）。
+	creeper := instance.addMob(world.DimensionOverworld, mobCreeper, 10.5, float64(groundY+1), 8.5)
+	if creeper == nil {
+		t.Fatal("生成苦力怕失败")
 	}
 	gameWorld = instance.testWorld()
 	if !gameWorld.SetBlock(10, groundY+1, 8, world.WaterBlock) ||
 		!gameWorld.SetBlock(10, groundY+2, 8, world.WaterBlock) {
-		t.Fatal("放置僵尸溺水测试用水失败")
+		t.Fatal("放置苦力怕溺水测试用水失败")
 	}
 	instance.entityMu.Lock()
-	zombie.NoAI = true
-	zombie.AirTicks = 0
-	zombie.DrownCooldown = 0
-	zombieHealth := zombie.Health
+	creeper.NoAI = true
+	creeper.AirTicks = 0
+	creeper.DrownCooldown = 0
+	creeperHealth := creeper.Health
 	instance.entityMu.Unlock()
 	instance.tickMobs(nil)
 	instance.entityMu.Lock()
-	after := zombie.Health
+	after := creeper.Health
 	instance.entityMu.Unlock()
-	if after >= zombieHealth {
-		t.Fatalf("对照僵尸水中生命 = %v -> %v，溺水伤害未生效", zombieHealth, after)
+	if after >= creeperHealth {
+		t.Fatalf("对照苦力怕水中生命 = %v -> %v，溺水伤害未生效", creeperHealth, after)
 	}
 }
 

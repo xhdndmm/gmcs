@@ -27,7 +27,7 @@ import (
 //     旧区块通过 Forget Level Chunk 卸载；不得重复发送客户端已有的 ChunkData。
 //   - 重生 / 跨维度：Respawn 会让原版客户端丢弃整个客户端世界（见
 //     docs/README.md“维度切换与死亡重生后（客户端清空世界）”与
-//     entity_part3.go/session_part2.go 的注释），服务端清空已发送集合并重发
+//     entity_tick_loop.go/session_lifecycle.go 的注释），服务端清空已发送集合并重发
 //     新中心窗口；此时不需要、也不会发送 Forget Level Chunk——Respawn 本身
 //     就是客户端的卸载信号，与原版一致。
 //   - 旧 generation 的后台流 worker：中心/维度变化后不得再把旧窗口区块帧

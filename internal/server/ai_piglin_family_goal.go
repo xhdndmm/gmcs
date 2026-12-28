@@ -4,6 +4,20 @@
 
 package server
 
+import (
+	"math"
+
+	"gmcs/internal/protocol"
+)
+
+const (
+	piglinCrossbowRange    = 8.0
+	piglinCrossbowRetreat  = 4.0
+	piglinCrossbowCooldown = 40
+	piglinCrossbowSpeed    = 1.6
+	piglinCrossbowDamage   = 4.0
+)
+
 // Phase 4.2.1：Piglin 家族 Goal/Selector 迁移。
 //
 //   - Piglin / PiglinBrute / Hoglin / Zoglin / ZombifiedPiglin 注册
@@ -35,6 +49,21 @@ func (g *goalPiglinCore) step(ctx *aiContext) {
 	ensureNeutralTargets(ctx)
 	neutralSetTargetName(ctx)
 	m := ctx.m
+	// 1. 端详金锭期间（未发怒）暂停追击与游荡，专注以物易物。
+	if m.Kind == mobPiglin && !m.Baby && m.PiglinBarterTicks > 0 && !m.Angry {
+		passiveResetDoor(ctx)
+		passiveTail(ctx, false, false)
+		return
+	}
+	// 2. 原版 AVOID：未发怒时避开 8 格内的灵魂火/灵魂火把/灵魂灯笼/灵魂营火。
+	if m.Kind == mobPiglin && !m.Angry {
+		if rx, rz, ok := ctx.s.nearestPiglinRepellent(ctx.w, m); ok {
+			passiveResetDoor(ctx)
+			moved := ctx.s.moveMobAway(ctx.w, m, rx, rz, ctx.stats.walkSpeed)
+			passiveTail(ctx, true, moved)
+			return
+		}
+	}
 	if m.Kind == mobPiglin && m.Baby {
 		if handled, moved := ctx.s.tickPiglinBabyRide(ctx.w, m); handled {
 			if moved {
@@ -60,7 +89,32 @@ func (g *goalPiglinCore) step(ctx *aiContext) {
 	attemptedMove, moved := false, false
 	if ctx.playerTarget != nil && ctx.playerTargetDistance <= ctx.stats.followRange {
 		px, py, pz, _, _ := ctx.playerTarget.playerPosition()
-		attemptedMove, moved = neutralMeleeStep(ctx, px, py, pz, ctx.playerTargetDistance, attemptedMove, moved, false)
+		// 3. 持弩猪灵远程射击与近身撤退（不退化为纯近战）。
+		if m.Kind == mobPiglin && !m.Baby && isItem(m.Equipment[protocol.EquipmentMainHand], "minecraft:crossbow") &&
+			ctx.playerTargetDistance <= piglinCrossbowRange &&
+			attackPathClear(ctx.w, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz) {
+			m.Yaw = float32(math.Atan2(-(px-m.X), pz-m.Z) * 180 / math.Pi)
+			if m.ShootCooldown > 0 {
+				m.ShootCooldown--
+			}
+			if m.ShootCooldown <= 0 {
+				m.ShootCooldown = piglinCrossbowCooldown
+				ctx.q.arrows = append(ctx.q.arrows, pendingArrow{
+					mobID: m.ID, dim: m.Dim, player: ctx.playerTarget,
+					x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
+					targetX: px, targetY: py + 1.0, targetZ: pz,
+					damage: piglinCrossbowDamage,
+					typeID: ctx.s.arrowTypeID, speed: piglinCrossbowSpeed, spread: 0.05,
+					name: "Piglin", noDrop: true,
+				})
+			}
+			if ctx.playerTargetDistance < piglinCrossbowRetreat {
+				attemptedMove = true
+				moved = ctx.s.moveMobAway(ctx.w, m, px, pz, ctx.stats.walkSpeed)
+			}
+		} else {
+			attemptedMove, moved = neutralMeleeStep(ctx, px, py, pz, ctx.playerTargetDistance, attemptedMove, moved, false)
+		}
 	} else {
 		passiveResetDoor(ctx)
 		attemptedMove, moved = passiveDefaultStep(ctx)

@@ -77,7 +77,7 @@ func TestSculkShriekerDarknessOnThirdWarning(t *testing.T) {
 // 玩家不会被第 3 级警告施加 Darkness。
 func TestSculkShriekerDarknessSkipsUnaffectedPlayers(t *testing.T) {
 	// 子测试名同时用作玩家名，必须遵守原版 16 字符用户名上限（见
-	// session_part3.go 的登录名校验）。
+	// session_play.go 的登录名校验）。
 	cases := []struct {
 		name string
 		mode config.GameMode

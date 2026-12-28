@@ -429,6 +429,8 @@ type mobRecord struct {
 	// TicksFrozen 是累计细雪冻结 tick（原版实体存档的 TicksFrozen 字段，
 	// 范围 0–mobFreezeTicksRequired；0 时省略字段，旧存档不含该字段时按 0 恢复）。
 	TicksFrozen int `json:"ticks_frozen,omitempty"`
+	// AirTicks 是生物剩余水下氧气（原版实体存档 Air 字段）；nil 表示旧存档未记录（按默认满值恢复）。
+	AirTicks *int `json:"air_ticks,omitempty"`
 	// Charged 是闪电充能苦力怕标记（只对 creeper 生效）。
 	Charged bool `json:"charged,omitempty"`
 	// Baby/AgeTicks 是幼年标记与剩余成长 tick（原版 AgeableMob 的 Age 字段
@@ -1016,6 +1018,7 @@ func (s *Server) saveEntities() error {
 			Health:                     m.Health,
 			FireTicks:                  m.FireTicks,
 			TicksFrozen:                m.TicksFrozen,
+			AirTicks:                   savedMobAirTicks(m),
 			Charged:                    m.Charged,
 			Baby:                       m.Baby,
 			AgeTicks:                   m.AgeTicks,
@@ -1487,6 +1490,10 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		// 冻结 tick 限幅到原版 getTicksRequiredToFreeze（0–140），越界存档
 		// 不会让生物一载入就处于“完全冻结”的伤害结算状态。
 		m.TicksFrozen = clampStoredInt(record.TicksFrozen, 0, mobFreezeTicksRequired)
+		if record.AirTicks != nil {
+			m.AirTicks = clampStoredInt(*record.AirTicks, -20, 4800)
+			m.AirSynced = int32(m.AirTicks)
+		}
 		if kind == mobCreeper {
 			m.Charged = record.Charged
 		}
@@ -2300,4 +2307,19 @@ func (s *Server) entityAutosaveLoop(ctx context.Context) {
 			}
 		}
 	}
+}
+
+func savedMobAirTicks(m *mob) *int {
+	if m == nil {
+		return nil
+	}
+	defaultAir := maxPlayerAir
+	if m.Kind == mobDolphin {
+		defaultAir = 4800
+	}
+	if m.AirTicks == defaultAir {
+		return nil
+	}
+	v := m.AirTicks
+	return &v
 }

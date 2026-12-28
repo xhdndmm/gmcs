@@ -228,7 +228,7 @@ func TestF40C2SParseOnlyPacketsStayAlive(t *testing.T) {
 	}
 }
 
-// TestF40C2SSessionDispatchCases 静态检查 session_part3.go 的 switch 中
+// TestF40C2SSessionDispatchCases 静态检查 session_play.go 的 switch 中
 // 确实登记了这 10 个包 ID，避免“解析器存在但会话分发退回 default”。
 func TestF40C2SSessionDispatchCases(t *testing.T) {
 	want := map[string]bool{
@@ -243,9 +243,9 @@ func TestF40C2SSessionDispatchCases(t *testing.T) {
 		"PlayServerboundPacketIDPong":                      true,
 		"PlayServerboundPacketIDAdvancementTab":            true,
 	}
-	file, err := parser.ParseFile(token.NewFileSet(), "session_part3.go", nil, 0)
+	file, err := parser.ParseFile(token.NewFileSet(), "session_play.go", nil, 0)
 	if err != nil {
-		t.Fatalf("parse session_part3.go: %v", err)
+		t.Fatalf("parse session_play.go: %v", err)
 	}
 	ast.Inspect(file, func(node ast.Node) bool {
 		clause, ok := node.(*ast.CaseClause)
@@ -268,6 +268,6 @@ func TestF40C2SSessionDispatchCases(t *testing.T) {
 		return true
 	})
 	for name := range want {
-		t.Errorf("session_part3.go 的 switch 缺少 case protocol.%s", name)
+		t.Errorf("session_play.go 的 switch 缺少 case protocol.%s", name)
 	}
 }

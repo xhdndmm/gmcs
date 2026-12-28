@@ -291,9 +291,22 @@ type Aquifer struct {
 
 	shouldScheduleFluidUpdate bool
 
+	// 缓存最近一次 (gridX, gridY, gridZ) 对应的 12 个解包后的 Voronoi 格点，
+	// 同一 16×12×16 含水层格内连续上千次 ComputeSubstance 直接命中寄存器循环。
+	lastGridValid bool
+	lastGridX     int
+	lastGridY     int
+	lastGridZ     int
+	cachedCells   [12]aquiferCachedCell
+
 	// disabled 对应原版 Aquifer.createDisabled()：aquifers_enabled=false 时
 	// 不做含水层插值，密度为正放默认方块，否则直接用全局流体选择器。
 	disabled bool
+}
+
+type aquiferCachedCell struct {
+	px, py, pz int32
+	index      int32
 }
 
 type preliminaryCacheEntry struct {
@@ -350,6 +363,7 @@ func newAquifer(s *ChunkSampler) *Aquifer {
 	}
 	aquifer.grid = grid
 	aquifer.shouldScheduleFluidUpdate = false
+	aquifer.lastGridValid = false
 	aquifer.prelimGen++
 	if aquifer.prelimGen == 0 {
 		aquifer.prelimGen = 1
@@ -589,51 +603,68 @@ func (a *Aquifer) ComputeSubstance(x, y, z int, density float64) (kind fluidKind
 	gridY := blockToAquiferGridY(y + 1)
 	gridZ := blockToAquiferGridXZ(z - 5)
 
-	var bestDist [4]int
-	var bestIndex [4]int
-	for i := range bestDist {
-		bestDist[i] = math.MaxInt32
-	}
-	for offsetX := 0; offsetX <= 1; offsetX++ {
-		for offsetY := -1; offsetY <= 1; offsetY++ {
-			for offsetZ := 0; offsetZ <= 1; offsetZ++ {
-				cellX := gridX + offsetX
+	if !a.lastGridValid || a.lastGridX != gridX || a.lastGridY != gridY || a.lastGridZ != gridZ {
+		k := 0
+		for offsetX := 0; offsetX <= 1; offsetX++ {
+			cellX := gridX + offsetX
+			for offsetY := -1; offsetY <= 1; offsetY++ {
 				cellY := gridY + offsetY
-				cellZ := gridZ + offsetZ
-				index := a.grid.index(cellX, cellY, cellZ)
-				loc := a.locations[index]
-				if loc == math.MaxInt64 {
-					rng := a.random.At(cellX, cellY, cellZ)
-					loc = aquiferBlockPosKey(
-						aquiferGridToBlockXZ(cellX, rng.NextInt(10)),
-						aquiferGridToBlockY(cellY, rng.NextInt(9)),
-						aquiferGridToBlockXZ(cellZ, rng.NextInt(10)),
-					)
-					a.locations[index] = loc
-				}
-				dx := aquiferBlockPosX(loc) - x
-				dy := aquiferBlockPosY(loc) - y
-				dz := aquiferBlockPosZ(loc) - z
-				dist := dx*dx + dy*dy + dz*dz
-				switch {
-				case bestDist[0] >= dist:
-					bestIndex[3], bestIndex[2], bestIndex[1] = bestIndex[2], bestIndex[1], bestIndex[0]
-					bestDist[3], bestDist[2], bestDist[1] = bestDist[2], bestDist[1], bestDist[0]
-					bestIndex[0], bestDist[0] = index, dist
-				case bestDist[1] >= dist:
-					bestIndex[3], bestIndex[2] = bestIndex[2], bestIndex[1]
-					bestDist[3], bestDist[2] = bestDist[2], bestDist[1]
-					bestIndex[1], bestDist[1] = index, dist
-				case bestDist[2] >= dist:
-					bestIndex[3] = bestIndex[2]
-					bestDist[3] = bestDist[2]
-					bestIndex[2], bestDist[2] = index, dist
-				case bestDist[3] >= dist:
-					bestIndex[3], bestDist[3] = index, dist
+				for offsetZ := 0; offsetZ <= 1; offsetZ++ {
+					cellZ := gridZ + offsetZ
+					index := a.grid.index(cellX, cellY, cellZ)
+					loc := a.locations[index]
+					if loc == math.MaxInt64 {
+						rng := a.random.At(cellX, cellY, cellZ)
+						loc = aquiferBlockPosKey(
+							aquiferGridToBlockXZ(cellX, rng.NextInt(10)),
+							aquiferGridToBlockY(cellY, rng.NextInt(9)),
+							aquiferGridToBlockXZ(cellZ, rng.NextInt(10)),
+						)
+						a.locations[index] = loc
+					}
+					a.cachedCells[k] = aquiferCachedCell{
+						px:    int32(aquiferBlockPosX(loc)),
+						py:    int32(aquiferBlockPosY(loc)),
+						pz:    int32(aquiferBlockPosZ(loc)),
+						index: int32(index),
+					}
+					k++
 				}
 			}
 		}
+		a.lastGridX = gridX
+		a.lastGridY = gridY
+		a.lastGridZ = gridZ
+		a.lastGridValid = true
 	}
+
+	d0, d1, d2, d3 := math.MaxInt32, math.MaxInt32, math.MaxInt32, math.MaxInt32
+	var i0, i1, i2, i3 int
+	for k := 0; k < 12; k++ {
+		c := a.cachedCells[k]
+		dx := int(c.px) - x
+		dy := int(c.py) - y
+		dz := int(c.pz) - z
+		dist := dx*dx + dy*dy + dz*dz
+		if dist > d3 {
+			continue
+		}
+		idx := int(c.index)
+		if dist <= d0 {
+			i3, i2, i1, i0 = i2, i1, i0, idx
+			d3, d2, d1, d0 = d2, d1, d0, dist
+		} else if dist <= d1 {
+			i3, i2, i1 = i2, i1, idx
+			d3, d2, d1 = d2, d1, dist
+		} else if dist <= d2 {
+			i3, i2 = i2, idx
+			d3, d2 = d2, dist
+		} else {
+			i3, d3 = idx, dist
+		}
+	}
+	bestDist := [4]int{d0, d1, d2, d3}
+	bestIndex := [4]int{i0, i1, i2, i3}
 
 	status1 := a.statusAt(bestIndex[0])
 	pressure12 := aquiferPressure(bestDist[0], bestDist[1])

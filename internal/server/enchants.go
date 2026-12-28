@@ -533,6 +533,16 @@ func (s *session) swiftSneakLevel() int32 {
 	return best
 }
 
+// airCapacityForHelmet 按原版 LivingEntity.getMaxAirSupply 计算头盔水下呼吸附魔
+// 提供的氧气上限（300 + respiration * 20），供玩家与非玩家 LivingEntity 共用。
+func airCapacityForHelmet(helmet item.Stack) int {
+	level := enchantLevel(helmet, enchants().respiration)
+	if level <= 0 {
+		return maxPlayerAir
+	}
+	return maxPlayerAir + int(level)*20
+}
+
 // airCapacityValue 返回缓存的氧气上限（原版
 // LivingEntity.getMaxAirSupply = 300 + oxygen_bonus×20）。
 // 上限由 read loop 的 refreshEquipmentSnapshot 更新；未初始化的轻量

@@ -444,7 +444,33 @@ func (s *Server) mobGround3DPassable(w *world.World, kind mobKind, x, y, z int) 
 	if !mobSupportingState(w.BlockAtNoLoad(x, y-1, z)) {
 		return false
 	}
-	return s.mobPathBodyClear(w, x, y, z, kind, mobAmphibious(kind))
+	fy := float64(y)
+	allowWater := mobAmphibious(kind)
+	openDoors := mobOpensDoors(kind)
+	height := mobBodyHeight(kind)
+	if pos, state, name, ok := s.mobDoorAt(w, x, z, fy); ok && pos[1] == y {
+		if !doorIsOpenState(name, state) && (!openDoors || isIronDoorName(name)) {
+			return false
+		}
+		for bodyY := y + 2; bodyY < y+height; bodyY++ {
+			if !s.mobPathBodyPassable(w.BlockAtNoLoad(x, bodyY, z), allowWater) {
+				return false
+			}
+		}
+		return true
+	}
+	if pos, state, name, ok := s.mobFenceGateAt(w, x, z, fy); ok && pos[1] == y {
+		if !fenceGateIsOpenState(name, state) && !openDoors {
+			return false
+		}
+		for bodyY := y + 1; bodyY < y+height; bodyY++ {
+			if !s.mobPathBodyPassable(w.BlockAtNoLoad(x, bodyY, z), allowWater) {
+				return false
+			}
+		}
+		return true
+	}
+	return s.mobPathBodyClear(w, x, y, z, kind, allowWater)
 }
 
 // navigateMob 让生物朝目标位置移动一步：开阔地形直接直线移动（与旧行为
@@ -502,13 +528,16 @@ func (s *Server) navigateMob(w *world.World, m *mob, targetX, targetY, targetZ, 
 		m.Path = world.FindPathWithCosts(s.mobPathGrid(w, m), s.mobPathOpenableGrid(w, m),
 			s.mobPathTerrainCost(w), from, goal, limits)
 		m.PathStep = 0
-		if len(m.Path) == 0 && math.Abs(targetY-m.Y) > 1.5 {
-			// 地表路径失败且目标有明显高度差：尝试洞穴/多层地面 3D 路径。
+		if len(m.Path) == 0 && (math.Abs(targetY-m.Y) > 1.5 ||
+			s.mobInCaveOrCovered(w, from.X, from.Y, from.Z) ||
+			s.mobInCaveOrCovered(w, goal.X, goal.Y, goal.Z)) {
+			// 地表路径失败且目标有高度差或处于洞穴/室内顶棚下：尝试地面 3D 路径。
 			limits3D := world.DefaultPath3DLimits()
 			limits3D.MaxNodes = 256
 			limits3D.MaxRange = 32
-			limits3D.MaxStepUp = 1
+			limits3D.MaxStepUp = 1 + mobJumpBoostLevel(m)
 			limits3D.MaxFall = 3
+			limits3D.GroundMode = true
 			cost3D := s.mobPath3DCostForMode(w, m, mobPathModeGround3D)
 			m.Path = s.planMobPath3DWithCosts(m, s.withPathCheck(w, m.Kind, mobPathModeGround3D), cost3D, from, goal, limits3D)
 			m.PathStep = 0
@@ -962,6 +991,9 @@ func (s *Server) trySpawnMobCategory(players []*session, category mobCategoryCla
 	if !s.mobsEnabled || !s.config.SpawnMonsters || !s.rules.doMobSpawning.Load() || s.config.MaxMobs <= 0 || len(players) == 0 {
 		return
 	}
+	if s.peaceful() && category == mobCategoryMonster {
+		return
+	}
 	player := players[s.nextRandom()%uint64(len(players))]
 	if player == nil {
 		return
@@ -1077,7 +1109,7 @@ func (s *Server) trySpawnMobCategory(players []*session, category mobCategoryCla
 			kind, ok = mobEnderman, true
 		}
 	} else {
-		hostile := !s.peaceful() && (s.isNight() || dim == world.DimensionNether)
+		hostile := !s.peaceful() && (dim == world.DimensionNether || (category != mobCategoryCreature && s.isNight()))
 		if hostile && dim == world.DimensionNether {
 			if biomeID, biomeOK := w.BiomeAt(blockX, blockZ); biomeOK {
 				if biome, nameOK := registry.StaticEntryName("minecraft:worldgen/biome", int32(biomeID)); nameOK {
@@ -2949,11 +2981,12 @@ func (s *Server) addMobSpawnWithPandaGenes(dim world.Dimension, kind mobKind, x,
 		// UniformInt(10s,40s) = 200..800 tick）。狩猎冷却在首次狩猎后写入。
 		m.PiglinRideCooldown = 200 + int(s.nextInt(601))
 	}
-	m.AirTicks = 300 // 原版 Mob 默认 300 tick 氧气
+	m.AirTicks = maxPlayerAir // 原版 Mob 默认 300 tick 氧气
 	if kind == mobDolphin {
 		// 海豚在水下停留较久后需要上浮换气（原版水生哺乳动物 4800 tick 近似）。
 		m.AirTicks = 4800
 	}
+	m.AirSynced = int32(m.AirTicks)
 	if kind == mobChicken || kind == mobTurtle {
 		// 鸡与海龟共用 EggTicks（原版两者都是 6000–12000 tick 的下蛋
 		// 倒计时）；两者由 Kind 分流，互不影响。

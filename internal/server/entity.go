@@ -941,7 +941,7 @@ var mobKinds = [mobKindCount]mobStats{
 // 村民职业的固定编号；0 = 无业。编号只用于服务端交易表选择与
 // entities.json 持久化，不要求与原版 villager_profession 注册表 ID 对齐；
 // 同步 DATA_VILLAGER_DATA 时由 villagerProfessionRegistryID 映射为原版
-// 注册表 ID（见 entity_part2.go）。
+// 注册表 ID（见 entity_mobs.go）。
 const (
 	villagerProfessionUnemployed uint8 = iota
 	villagerProfessionFarmer
@@ -1419,6 +1419,9 @@ type mob struct {
 	WardenDisturbanceX     float64
 	WardenDisturbanceY     float64
 	WardenDisturbanceZ     float64
+	WardenIdleTicks        int
+	WardenDigTicks         int
+	BreezeSlideDir         int8
 	// PiglinHuntCooldown 对应原版 HUNTED_RECENTLY 记忆（30–120 秒）。
 	// PiglinRideHoglinID/RideTicks 是幼年猪灵骑乘幼年疣猪兽的近似状态。
 	PiglinHuntCooldown int
@@ -1431,9 +1434,10 @@ type mob struct {
 	PiglinBarterResult item.Stack
 	// WitherBreakTicks 是凋灵下一次破坏周围方块的倒计时。
 	WitherBreakTicks int
-	// AirTicks/DrownCooldown 是生物水下氧气与溺水伤害间隔。
+	// AirTicks/DrownCooldown/AirSynced 是生物水下氧气、溺水伤害间隔与已同步值。
 	AirTicks      int
 	DrownCooldown int
+	AirSynced     int32
 	// BubbleColumnVelY 是气泡柱对生物的每 tick 垂直速度（方块/tick）。
 	// 灵魂沙柱持续向上加速、岩浆柱向下加速，离开柱体后按阻力衰减到 0
 	// （见 mobBubbleColumnStep）。瞬时状态，不写入 entities.json。
@@ -1573,7 +1577,7 @@ type mob struct {
 	// RaidCaptain 标记该生物是袭击波次/巡逻队生成的袭击队长（原版
 	// Raider 的 isCaptain）：每个波次只标记一只劫掠者，死亡时给击杀玩家
 	// 施加不祥之兆。该标记通过 Raider.DATA_IS_CAPTAIN 元数据同步给客户端
-	// （见 entity_part2.go 的 mobMetadataPackets）。
+	// （见 entity_mobs.go 的 mobMetadataPackets）。
 	RaidCaptain bool
 	// FireTicks 是剩余着火 tick（原版 Entity.remainingFireTicks）：> 0 时每秒
 	// 受 1 点火焰伤害、入水清零，并通过实体共享标志 bit0 同步给客户端。
@@ -3700,6 +3704,12 @@ func (s *Server) tickMobs(players []*session) {
 		if m.Kind == mobSilverfish {
 			s.tickSilverfishWake(s.worldFor(m.Dim), m, &silverfishWakes)
 		}
+		// 和平难度：在模拟距离早退之前立即清除官方 Monster 类别（中立/友好生物保留）。
+		if s.peaceful() && mobVanillaCategoryOf(m.Kind) == vanillaMobMonster {
+			delete(s.mobs, id)
+			removals = append(removals, id)
+			continue
+		}
 		// 超出模拟距离的生物不推进 AI/移动（原版未加载区块中的生物不 tick）；
 		// 仍保留效果/燃烧等前面的基础结算，并由玩家靠近后恢复。
 		if nearestPlayer != nil && playerDistance > simulationDistance {
@@ -3778,12 +3788,6 @@ func (s *Server) tickMobs(players []*session) {
 				})
 				continue
 			}
-		}
-		// 和平难度：只清除官方 Monster 类别，中立生物与生物盟友保留。
-		if s.peaceful() && mobVanillaCategoryOf(m.Kind) == vanillaMobMonster {
-			delete(s.mobs, id)
-			removals = append(removals, id)
-			continue
 		}
 		if m.Kind == mobHoglin {
 			// 疣猪兽在主世界停留 15 秒后转化为僵尸疣猪兽（原版 Hoglin

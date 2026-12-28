@@ -1122,34 +1122,153 @@ func (w *World) seedChunkBoundaryLight(chunk *Chunk) {
 			continue
 		}
 		neighbor.EnsureLight()
-		for y := WorldMinY; y < WorldMinY+WorldHeight; y++ {
-			for along := 0; along < SectionSize; along++ {
-				var ownX, ownZ, neighborX, neighborZ int
-				switch index {
-				case 0: // west
-					ownX, ownZ, neighborX, neighborZ = 0, along, SectionSize-1, along
-				case 1: // east
-					ownX, ownZ, neighborX, neighborZ = SectionSize-1, along, 0, along
-				case 2: // north
-					ownX, ownZ, neighborX, neighborZ = along, 0, along, SectionSize-1
-				default: // south
-					ownX, ownZ, neighborX, neighborZ = along, SectionSize-1, along, 0
-				}
-				ownWorldX, ownWorldZ := chunk.X*SectionSize+ownX, chunk.Z*SectionSize+ownZ
-				neighborWorldX := neighbor.X*SectionSize + neighborX
-				neighborWorldZ := neighbor.Z*SectionSize + neighborZ
-				for _, sky := range []bool{true, false} {
-					ownLevel := chunk.lightAt(sky, ownX, y, ownZ)
-					neighborLevel := neighbor.lightAt(sky, neighborX, y, neighborZ)
-					switch {
-					case ownLevel > neighborLevel:
-						updater.seed(ownWorldX, y, ownWorldZ, ownLevel, sky)
-					case neighborLevel > ownLevel:
-						updater.seed(neighborWorldX, y, neighborWorldZ, neighborLevel, sky)
+		// 按确定性区块坐标序加读锁，避免与并发邻域边界播种死锁，同时把每邻域
+		// 24,576 次 RLock/RUnlock 合并为 1 次。
+		if chunk.X < neighbor.X || (chunk.X == neighbor.X && chunk.Z < neighbor.Z) {
+			chunk.lightMu.RLock()
+			neighbor.lightMu.RLock()
+		} else {
+			neighbor.lightMu.RLock()
+			chunk.lightMu.RLock()
+		}
+		ownLight := chunk.light
+		nbLight := neighbor.light
+		var ownSky, nbSky, ownBlk, nbBlk []byte
+		if ownLight != nil && ownLight.ready {
+			ownSky = ownLight.sky
+			ownBlk = ownLight.block
+		}
+		if nbLight != nil && nbLight.ready {
+			nbSky = nbLight.sky
+			nbBlk = nbLight.block
+		}
+		hasSky := len(ownSky) > 0 || len(nbSky) > 0
+		hasBlk := len(ownBlk) > 0 || len(nbBlk) > 0
+		if !hasSky && !hasBlk {
+			chunk.lightMu.RUnlock()
+			neighbor.lightMu.RUnlock()
+			continue
+		}
+		ownBaseX, ownBaseZ := chunk.X*SectionSize, chunk.Z*SectionSize
+		nbBaseX, nbBaseZ := neighbor.X*SectionSize, neighbor.Z*SectionSize
+		for secIdx := 0; secIdx < SectionCount; secIdx++ {
+			secOff := secIdx * lightSectionValues
+			baseY := WorldMinY + secIdx*SectionSize
+			for ly := 0; ly < SectionSize; ly++ {
+				y := baseY + ly
+				rowOff := secOff + (ly << 7) // ly*256 / 2
+				if index >= 2 {
+					// north (index=2): ownZ=0, nbZ=15; south (index=3): ownZ=15, nbZ=0
+					ownZ, nbZ := 0, SectionSize-1
+					if index == 3 {
+						ownZ, nbZ = SectionSize-1, 0
+					}
+					ownRowOff := rowOff + (ownZ << 3)
+					nbRowOff := rowOff + (nbZ << 3)
+					if hasSky {
+						var ownWord, nbWord uint64
+						if len(ownSky) > 0 {
+							ownWord = binary.LittleEndian.Uint64(ownSky[ownRowOff:])
+						}
+						if len(nbSky) > 0 {
+							nbWord = binary.LittleEndian.Uint64(nbSky[nbRowOff:])
+						}
+						if ownWord != nbWord {
+							for along := 0; along < SectionSize; along++ {
+								shift := uint(along) << 2
+								ownLevel := uint8((ownWord >> shift) & 0x0F)
+								nbLevel := uint8((nbWord >> shift) & 0x0F)
+								if ownLevel > nbLevel {
+									updater.queue = append(updater.queue, lightCellWorld{x: ownBaseX + along, y: y, z: ownBaseZ + ownZ, level: ownLevel, sky: true})
+								} else if nbLevel > ownLevel {
+									updater.queue = append(updater.queue, lightCellWorld{x: nbBaseX + along, y: y, z: nbBaseZ + nbZ, level: nbLevel, sky: true})
+								}
+							}
+						}
+					}
+					if hasBlk {
+						var ownWord, nbWord uint64
+						if len(ownBlk) > 0 {
+							ownWord = binary.LittleEndian.Uint64(ownBlk[ownRowOff:])
+						}
+						if len(nbBlk) > 0 {
+							nbWord = binary.LittleEndian.Uint64(nbBlk[nbRowOff:])
+						}
+						if ownWord != nbWord {
+							for along := 0; along < SectionSize; along++ {
+								shift := uint(along) << 2
+								ownLevel := uint8((ownWord >> shift) & 0x0F)
+								nbLevel := uint8((nbWord >> shift) & 0x0F)
+								if ownLevel > nbLevel {
+									updater.queue = append(updater.queue, lightCellWorld{x: ownBaseX + along, y: y, z: ownBaseZ + ownZ, level: ownLevel, sky: false})
+								} else if nbLevel > ownLevel {
+									updater.queue = append(updater.queue, lightCellWorld{x: nbBaseX + along, y: y, z: nbBaseZ + nbZ, level: nbLevel, sky: false})
+								}
+							}
+						}
+					}
+				} else {
+					// west (index=0): ownX=0 (low nibble of byte 0), nbX=15 (high nibble of byte 7)
+					// east (index=1): ownX=15 (high nibble of byte 7), nbX=0 (low nibble of byte 0)
+					ownX, nbX := 0, SectionSize-1
+					ownByteOff, nbByteOff := 0, 7
+					if index == 1 {
+						ownX, nbX = SectionSize-1, 0
+						ownByteOff, nbByteOff = 7, 0
+					}
+					ownWorldX, nbWorldX := ownBaseX+ownX, nbBaseX+nbX
+					for along := 0; along < SectionSize; along++ {
+						zOff := rowOff + (along << 3)
+						if hasSky {
+							var ownLevel, nbLevel uint8
+							if len(ownSky) > 0 {
+								if ownByteOff == 0 {
+									ownLevel = ownSky[zOff] & 0x0F
+								} else {
+									ownLevel = ownSky[zOff+7] >> 4
+								}
+							}
+							if len(nbSky) > 0 {
+								if nbByteOff == 0 {
+									nbLevel = nbSky[zOff] & 0x0F
+								} else {
+									nbLevel = nbSky[zOff+7] >> 4
+								}
+							}
+							if ownLevel > nbLevel {
+								updater.queue = append(updater.queue, lightCellWorld{x: ownWorldX, y: y, z: ownBaseZ + along, level: ownLevel, sky: true})
+							} else if nbLevel > ownLevel {
+								updater.queue = append(updater.queue, lightCellWorld{x: nbWorldX, y: y, z: nbBaseZ + along, level: nbLevel, sky: true})
+							}
+						}
+						if hasBlk {
+							var ownLevel, nbLevel uint8
+							if len(ownBlk) > 0 {
+								if ownByteOff == 0 {
+									ownLevel = ownBlk[zOff] & 0x0F
+								} else {
+									ownLevel = ownBlk[zOff+7] >> 4
+								}
+							}
+							if len(nbBlk) > 0 {
+								if nbByteOff == 0 {
+									nbLevel = nbBlk[zOff] & 0x0F
+								} else {
+									nbLevel = nbBlk[zOff+7] >> 4
+								}
+							}
+							if ownLevel > nbLevel {
+								updater.queue = append(updater.queue, lightCellWorld{x: ownWorldX, y: y, z: ownBaseZ + along, level: ownLevel, sky: false})
+							} else if nbLevel > ownLevel {
+								updater.queue = append(updater.queue, lightCellWorld{x: nbWorldX, y: y, z: nbBaseZ + along, level: nbLevel, sky: false})
+							}
+						}
 					}
 				}
 			}
 		}
+		chunk.lightMu.RUnlock()
+		neighbor.lightMu.RUnlock()
 	}
 	for !updater.step(1 << 30) {
 	}

@@ -229,7 +229,7 @@ func TestF21AICatHissesAtPhantomAndFlees(t *testing.T) {
 
 // TestF21AIArrowAngersWarden 验证监守者被玩家投掷物命中时愤怒值升到 150
 // （原版 Warden.hurtServer 对玩家伤害源调用 increaseAngerAt(player, 150)；
-// 近战路径已在 entity_part2.go 实现，本用例覆盖缺失的投射物路径）。
+// 近战路径已在 entity_mobs.go 实现，本用例覆盖缺失的投射物路径）。
 func TestF21AIArrowAngersWarden(t *testing.T) {
 	instance, player, px, py, pz := f21AITestServer(t, "F21AIWardenAnger", false, 6)
 	warden := instance.addMob(world.DimensionOverworld, mobWarden, px, py, pz+2)

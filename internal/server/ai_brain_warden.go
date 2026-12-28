@@ -5,6 +5,8 @@
 package server
 
 import (
+	"math"
+
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 )
@@ -14,6 +16,13 @@ const (
 	wardenPoseRoaring  = 11
 	wardenPoseSniffing = 12
 	wardenPoseEmerging = 13
+	wardenPoseDigging  = 14
+
+	wardenDigCooldownTicks = 1200 // 60s 无目标且无扰动后钻回地下
+	wardenDigDurationTicks = 100  // 5s 钻地动画后移除
+	wardenSniffAngerGain   = 35   // 原版 Sniffing 嗅探命中目标增加 35 愤怒
+	wardenSniffRangeXZ     = 6.0
+	wardenSniffRangeY      = 20.0
 )
 
 func (s *Server) setWardenPose(ctx *aiContext, pose int32) {
@@ -83,7 +92,17 @@ func wardenFightCanUse(ctx *aiContext) bool {
 // 普通游荡。出土/嗅探/调查期间停止移动，对应原版 EMERGE/SNIFF/INVESTIGATE。
 func wardenIdleTick(ctx *aiContext) {
 	m := ctx.m
+	if m.WardenDigTicks > 0 {
+		m.WardenDigTicks--
+		ctx.s.setWardenPose(ctx, wardenPoseDigging)
+		if m.WardenDigTicks == 0 {
+			m.Dead = true
+		}
+		finishBrainAction(ctx, false, false)
+		return
+	}
 	if m.WardenEmergeTicks > 0 {
+		m.WardenIdleTicks = 0
 		m.WardenEmergeTicks--
 		ctx.s.setWardenPose(ctx, wardenPoseEmerging)
 		finishBrainAction(ctx, false, false)
@@ -92,10 +111,36 @@ func wardenIdleTick(ctx *aiContext) {
 	if m.WardenSniffTicks > 0 {
 		m.WardenSniffTicks--
 		ctx.s.setWardenPose(ctx, wardenPoseSniffing)
+		if m.WardenSniffTicks == 0 {
+			// 原版 Sniffing 结束时检测 6x20x6 范围内最近的可攻击目标：增加 35 愤怒并记录扰动点。
+			var best *mobTargetPlayer
+			bestDistSq := wardenSniffRangeXZ * wardenSniffRangeXZ
+			for i := range ctx.targets {
+				t := &ctx.targets[i]
+				if !t.attackable || t.dim != m.Dim || t.player == nil {
+					continue
+				}
+				if math.Abs(t.y-m.Y) > wardenSniffRangeY {
+					continue
+				}
+				dx, dz := t.x-m.X, t.z-m.Z
+				if dSq := dx*dx + dz*dz; dSq <= bestDistSq {
+					bestDistSq = dSq
+					best = t
+				}
+			}
+			if best != nil {
+				m.WardenAnger = wardenSetAnger(m.WardenAnger + wardenSniffAngerGain)
+				m.WardenDisturbanceX, m.WardenDisturbanceY, m.WardenDisturbanceZ = best.x, best.y, best.z
+				m.WardenDisturbanceTicks = 100
+				m.WardenIdleTicks = 0
+			}
+		}
 		finishBrainAction(ctx, false, false)
 		return
 	}
 	if m.WardenDisturbanceTicks > 0 {
+		m.WardenIdleTicks = 0
 		ctx.s.setWardenPose(ctx, wardenPoseStanding)
 		m.WardenDisturbanceTicks--
 		dx, dz := m.WardenDisturbanceX-m.X, m.WardenDisturbanceZ-m.Z
@@ -108,6 +153,17 @@ func wardenIdleTick(ctx *aiContext) {
 		moved := ctx.s.navigateMob(ctx.w, m, m.WardenDisturbanceX, m.WardenDisturbanceY, m.WardenDisturbanceZ, ctx.stats.walkSpeed*0.7)
 		finishBrainAction(ctx, attempted, moved)
 		return
+	}
+	if !m.PersistenceRequired && m.CustomName == "" {
+		m.WardenIdleTicks++
+		if m.WardenIdleTicks >= wardenDigCooldownTicks {
+			m.WardenDigTicks = wardenDigDurationTicks
+			ctx.s.setWardenPose(ctx, wardenPoseDigging)
+			finishBrainAction(ctx, false, false)
+			return
+		}
+	} else {
+		m.WardenIdleTicks = 0
 	}
 	if m.WardenSniffCooldown > 0 {
 		m.WardenSniffCooldown--
@@ -128,6 +184,8 @@ func wardenIdleTick(ctx *aiContext) {
 
 func wardenFightTick(ctx *aiContext) {
 	m := ctx.m
+	m.WardenIdleTicks = 0
+	m.WardenDigTicks = 0
 	if m.WardenEmergeTicks > 0 {
 		m.WardenEmergeTicks--
 		ctx.s.setWardenPose(ctx, wardenPoseEmerging)

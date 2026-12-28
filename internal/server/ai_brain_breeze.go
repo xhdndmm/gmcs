@@ -153,8 +153,36 @@ func breezeFightTick(ctx *aiContext) {
 				typeID: ctx.s.breezeWindChargeTypeID, speed: breezeWindChargeSpeed, spread: breezeWindChargeSpread,
 				name: "a wind charge", noDrop: true, windCharge: true,
 			})
-		} else if m.BreezePose == breezePoseShooting {
-			ctx.s.setBreezePose(ctx, breezePoseStanding)
+		} else {
+			if m.BreezePose == breezePoseShooting {
+				ctx.s.setBreezePose(ctx, breezePoseStanding)
+			}
+			// 原版 Slide 行为：在射程内且处于射击冷却期时沿目标切线方向侧移，遇阻反向。
+			if ctx.senses.nearestDistance >= 4 && ctx.w != nil {
+				if m.BreezeSlideDir == 0 {
+					m.BreezeSlideDir = 1
+				}
+				dx, dz := px-m.X, pz-m.Z
+				if dist := math.Hypot(dx, dz); dist > 1e-3 {
+					dir := float64(m.BreezeSlideDir)
+					sx := m.X + (-dz/dist)*dir*ctx.stats.walkSpeed
+					sz := m.Z + (dx/dist)*dir*ctx.stats.walkSpeed
+					moved := false
+					if ctx.s.insideBorder(sx, sz) && ctx.s.tryMoveMob(ctx.w, m, sx, sz) {
+						moved = true
+					} else {
+						m.BreezeSlideDir = -m.BreezeSlideDir
+						dir = float64(m.BreezeSlideDir)
+						sx = m.X + (-dz/dist)*dir*ctx.stats.walkSpeed
+						sz = m.Z + (dx/dist)*dir*ctx.stats.walkSpeed
+						if ctx.s.insideBorder(sx, sz) && ctx.s.tryMoveMob(ctx.w, m, sx, sz) {
+							moved = true
+						}
+					}
+					finishBrainAction(ctx, true, moved)
+					return
+				}
+			}
 		}
 		finishBrainAction(ctx, false, false)
 		return

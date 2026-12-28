@@ -28,6 +28,9 @@ const (
 	precipitationRadiusChunks = 8
 	// snowMaxLayers 是雪层的最大层数（原版 SnowLayerBlock.MAX_LAYERS）。
 	snowMaxLayers = 8
+	// precipitationBlockLightLimit 是原版 Biome.shouldFreeze / Biome.shouldSnow 的
+	// 方块光上限（LightLayer.BLOCK < 10 才允许结冰或降雪堆积）。
+	precipitationBlockLightLimit = 10
 	// snowMeltSampleBudget 是每 tick 检查融化的方块位置数上限（与降雪同一抽样
 	// 方案，但抽样单位是单个方块位置而不是方块列；雪层融化与冰融化共用这份预算）。
 	snowMeltSampleBudget = 64
@@ -324,6 +327,9 @@ func (s *Server) tryPrecipitation(w *world.World, x, z int) bool {
 	// 都保持原状，岩浆同样不参与结冰。
 	if info, isFluid := fluidInfoOf(column.TopState); isFluid &&
 		info.name == waterBlockName && info.source {
+		if w.LightAt(x, column.TopY, z, false) >= precipitationBlockLightLimit {
+			return false
+		}
 		ice, ok := registry.BlockStateIDs["minecraft:ice"]
 		if !ok {
 			return false
@@ -332,11 +338,13 @@ func (s *Server) tryPrecipitation(w *world.World, x, z int) bool {
 			return false
 		}
 		s.broadcastBlockUpdate(world.DimensionOverworld, x, column.TopY, z, int32(ice))
+		// 结冰移除水源后通知周围流体重新计算等级并调度衰减刻。
+		s.updateFluidsAround(world.DimensionOverworld, x, column.TopY, z)
 		return true
 	}
-	// 已有雪层：加厚一层（原版积雪堆积）。
+	// 已有雪层：加厚一层（原版积雪堆积，需方块光 < 10）。
 	if layers, isSnow := snowLayerCount(column.TopState); isSnow {
-		if layers >= snowMaxLayers {
+		if layers >= snowMaxLayers || w.LightAt(x, column.TopY, z, false) >= precipitationBlockLightLimit {
 			return false
 		}
 		next, ok := snowLayerState(layers + 1)
@@ -346,7 +354,7 @@ func (s *Server) tryPrecipitation(w *world.World, x, z int) bool {
 		s.broadcastBlockUpdate(world.DimensionOverworld, x, column.TopY, z, int32(next))
 		return true
 	}
-	// 新落雪：最高方块必须允许雪层存活且上方是空气。
+	// 新落雪：最高方块必须允许雪层存活、上方是空气且方块光 < 10。
 	// 原版 SnowLayerBlock.canSurvive：snow_layer_cannot_survive_on（冰/浮冰/屏障）
 	// 直接拒绝；snow_layer_can_survive_on（灵魂沙/蜂蜜块/泥）直接允许；其余要求
 	// 顶面有碰撞形状。
@@ -355,6 +363,9 @@ func (s *Server) tryPrecipitation(w *world.World, x, z int) bool {
 	}
 	above := w.BlockAtNoLoad(x, column.TopY+1, z)
 	if above != world.AirBlock {
+		return false
+	}
+	if w.LightAt(x, column.TopY+1, z, false) >= precipitationBlockLightLimit {
 		return false
 	}
 	if registry.BlockTagContains("minecraft:snow_layer_cannot_survive_on", column.TopState) {
@@ -391,6 +402,9 @@ func (s *Server) fillSnowCauldron(w *world.World, x, z int, column world.Column)
 			return false, true
 		}
 		level = int(column.TopState-r.Start) + 1
+	case "minecraft:water_cauldron", "minecraft:lava_cauldron":
+		// 已有水或岩浆的炼药锅不会被降雪改写，也不应在上方堆雪层。
+		return false, true
 	default:
 		return false, false
 	}

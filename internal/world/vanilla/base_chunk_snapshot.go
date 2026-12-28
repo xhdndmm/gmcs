@@ -29,12 +29,28 @@ type baseChunk struct {
 	plain bool
 }
 
+// trimmedBlockLen 返回去除顶部连续空气层后的有效方块长度（按 256 格一层对齐）。
+// 主世界通常高于 Y≈120 均为空气（占 384 高度的 55%–65%），末地空区块可裁剪至 0。
+func trimmedBlockLen(blocks []uint16) int {
+	last := len(blocks) - 1
+	for last >= 0 && blocks[last] == blockIDAir {
+		last--
+	}
+	if last < 0 {
+		return 0
+	}
+	return ((last >> 8) + 1) << 8
+}
+
 func newBaseChunk(c *GeneratedChunk) *baseChunk {
 	if c == nil {
 		return nil
 	}
-	blocks := make([]uint16, len(c.blocks))
-	copy(blocks, c.blocks)
+	var blocks []uint16
+	if n := trimmedBlockLen(c.blocks); n > 0 {
+		blocks = make([]uint16, n)
+		copy(blocks, c.blocks[:n])
+	}
 	return &baseChunk{
 		chunkX: c.ChunkX, chunkZ: c.ChunkZ,
 		minX: c.MinX, minZ: c.MinZ, minY: c.MinY, height: c.Height,
@@ -78,8 +94,16 @@ func (b *baseChunk) materialize() *GeneratedChunk {
 	if b == nil {
 		return nil
 	}
-	blocks := acquireGeneratedBlocksRaw(len(b.blocks))
-	copy(blocks, b.blocks)
+	total := b.height * 16 * 16
+	blocks := acquireGeneratedBlocksRaw(total)
+	n := len(b.blocks)
+	if n > total {
+		n = total
+	}
+	copy(blocks[:n], b.blocks[:n])
+	if n < total {
+		clear(blocks[n:total])
+	}
 	return &GeneratedChunk{
 		ChunkX: b.chunkX, ChunkZ: b.chunkZ,
 		MinX: b.minX, MinZ: b.minZ, MinY: b.minY, Height: b.height,
@@ -93,10 +117,14 @@ func (b *baseChunk) materialize() *GeneratedChunk {
 // restoreBaseInto 把快照内容写回已有 GeneratedChunk，用于区域地物在重放
 // 写入前清除 ensureFeatureResult 应用在中心区块上的地物结果。
 func (b *baseChunk) restoreBaseInto(c *GeneratedChunk) {
-	if b == nil || c == nil || len(b.blocks) != len(c.blocks) {
+	if b == nil || c == nil || b.height != c.Height || len(c.blocks) != b.height*16*16 {
 		return
 	}
-	copy(c.blocks, b.blocks)
+	n := len(b.blocks)
+	copy(c.blocks[:n], b.blocks)
+	if n < len(c.blocks) {
+		clear(c.blocks[n:])
+	}
 	c.heights = b.heights
 	c.baseHeights = b.baseHeights
 	c.oceanHeights = b.ocean
@@ -117,6 +145,9 @@ func (b *baseChunk) BlockAt(x, y, z int) SurfaceBlock {
 		return SurfaceBlock{Name: "minecraft:air"}
 	}
 	index := ((y-b.minY)*16+(z-b.minZ))*16 + (x - b.minX)
+	if index >= len(b.blocks) {
+		return SurfaceBlock{Name: "minecraft:air"}
+	}
 	return SurfaceBlockByID(b.blocks[index])
 }
 
@@ -125,6 +156,9 @@ func (b *baseChunk) BlockIDAt(x, y, z int) uint16 {
 		return blockIDAir
 	}
 	index := ((y-b.minY)*16+(z-b.minZ))*16 + (x - b.minX)
+	if index >= len(b.blocks) {
+		return blockIDAir
+	}
 	return b.blocks[index]
 }
 

@@ -30,6 +30,10 @@ type CraftedResult struct {
 	ItemID      int32
 	Count       int32
 	StewEffects []StewEffect
+	// Components 是配方产物附带的通用数据组件（如 custom_name、damage、
+	// repair_cost、potion_contents、dyed_color、ominous_bottle_amplifier、
+	// trim、enchantments、suspicious_stew_effects）。
+	Components *ResultComponents
 	// TransmuteInput 是 crafting_transmute 匹配到的可染色原料物品 ID
 	// （非 transmute 配方为 0）。原版 TransmuteRecipe.assemble 把输入物品的
 	// 数据组件复制到结果（潜影盒内容、bundle 内容、自定义名等），调用方

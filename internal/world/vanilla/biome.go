@@ -250,10 +250,11 @@ const (
 )
 
 type climate2DEntry struct {
-	qx, qz      int32
-	valid       bool
-	values      [6]int64
-	depthOffset float64
+	qx, qz       int32
+	valid        bool
+	zeroDepthIdx int32 // -1: 未计算, -2: 不可短路, >=0: depth<=0 时的精确最优群系下标
+	values       [6]int64
+	depthOffset  float64
 }
 
 type biomeL1Set struct {
@@ -611,6 +612,7 @@ func (b *BiomeSource) sample(nodes *[6]*Node, quartX, quartY, quartZ int) climat
 			}
 			entry.qx = int32(quartX)
 			entry.qz = int32(quartZ)
+			entry.zeroDepthIdx = -1
 			entry.valid = true
 		}
 		var target climateTarget
@@ -665,7 +667,30 @@ func (b *BiomeSource) BiomeAt(quartX, quartY, quartZ int) string {
 		}
 		nodes := b.climateNodes()
 		target := b.sample(nodes, quartX, quartY, quartZ)
-		best := b.queryTree(&target)
+		best := -1
+		if b.climate2DMask == 0x2F && b.depthLinear && target.values[4] <= 0 &&
+			b.tree != nil && b.tree.minDim[4] >= 0 && len(b.climate2DCache) == climate2DCacheSize {
+			cSlot := ((quartX & 31) << 5) | (quartZ & 31)
+			entry := &b.climate2DCache[cSlot]
+			if entry.valid && int(entry.qx) == quartX && int(entry.qz) == quartZ {
+				if entry.zeroDepthIdx >= 0 {
+					best = int(entry.zeroDepthIdx)
+				} else if entry.zeroDepthIdx == -1 {
+					zeroTarget := target
+					zeroTarget.values[4] = 0
+					zBest := b.queryTree(&zeroTarget)
+					if b.points[zBest].spans[4].min == 0 {
+						entry.zeroDepthIdx = int32(zBest)
+						best = zBest
+					} else {
+						entry.zeroDepthIdx = -2
+					}
+				}
+			}
+		}
+		if best < 0 {
+			best = b.queryTree(&target)
+		}
 		b.lastLeaf = best
 		if f&1 == 0 || (f&2 != 0 && f&4 == 0) {
 			set.key0 = key

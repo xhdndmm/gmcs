@@ -68,6 +68,12 @@ type vehicle struct {
 	Storage []item.Stack
 	// TransferCooldown 是漏斗矿车的剩余传送冷却（原版 MOVE_ITEM_SPEED = 8 tick）。
 	TransferCooldown int
+	// DeltaRotation 是船转向角速度（每 tick 衰减 0.9，原版 AbstractBoat.deltaRotation）。
+	DeltaRotation float32
+	// OutOfControlTicks 记录船完全浸没水下的连续 tick，满 60 tick 弹出乘客。
+	OutOfControlTicks int
+	// CommandCooldown 是命令方块矿车在通电激活铁轨上的触发冷却（原版 4 tick）。
+	CommandCooldown int
 }
 
 // vehicleHasStorage 判断载具是否带 27 格容器。
@@ -1145,13 +1151,27 @@ const (
 // 陆地按原版默认方块摩擦 0.6；冰面按原版方块 slipperiness
 // （冰/浮冰 0.98、蓝冰 0.989），冰面上的划桨速度上限也更高。
 const (
-	boatPaddleAcceleration = 0.04
-	boatWaterFriction      = 0.9
-	boatLandFriction       = 0.6
-	boatIceFriction        = 0.98
-	boatBlueIceFriction    = 0.989
-	maxBoatIceSpeed        = 0.6
-	maxBoatBlueIceSpeed    = 0.8
+	minecartSlopeAccel      = 0.0078125 // 1/128，原版 AbstractMinecart 坡道重力加速度
+	minecartPoweredBoost    = 0.06      // 通电动力铁轨速度增量
+	minecartPoweredLaunch   = 0.02      // 通电动力铁轨靠墙静止起步速度
+	minecartUnpoweredBrake  = 0.5       // 未通电动力铁轨制动倍率
+	minecartUnpoweredStop   = 0.03      // 未通电动力铁轨直接刹停阈值
+	minecartRailDragEmpty   = 0.96      // 空矿车铁轨阻力
+	minecartRailDragRidden  = 0.997     // 载人矿车铁轨阻力
+	minecartStopThreshold   = 1e-4      // 静止归零阈值
+	minecartCommandCooldown = 4         // 命令方块矿车激活冷却 tick
+
+	boatPaddleAcceleration   = 0.04
+	boatWaterFriction        = 0.9
+	boatLandFriction         = 0.6
+	boatIceFriction          = 0.98
+	boatBlueIceFriction      = 0.989
+	maxBoatIceSpeed          = 0.6
+	maxBoatBlueIceSpeed      = 0.8
+	boatUnderwaterSink       = 0.007
+	boatUnderwaterEjectTicks = 60
+	boatDeltaRotationAccel   = 1.0
+	boatDeltaRotationDecay   = 0.9
 	// 船在气泡柱内逐 tick 加速并限制垂直速度（与实体气泡柱常量一致），
 	// 实际位移经过逐轴 ClipMove，撞到方块/船底时清零速度。
 	boatBubbleAccel = 0.05
@@ -2004,11 +2024,15 @@ func railCurveAxes(shape string) (zSign, xSign float64, ok bool) {
 func applyRailVelocity(v *vehicle, rail railInfo) {
 	v.Y = float64(rail.baseY) + minecartRailHeight
 	speed := math.Hypot(v.VelX, v.VelZ)
-	if speed < minecartMinRollSpeed {
-		speed = minecartMinRollSpeed
-	}
 	if zSign, xSign, ok := railCurveAxes(rail.shape); ok {
+		if speed < minecartStopThreshold {
+			v.VelX, v.VelZ = 0, 0
+			v.Pitch = 0
+			return
+		}
 		if moveMinecartAlongCurve(v, rail, speed) {
+			v.Yaw = float32(math.Atan2(-v.VelX, v.VelZ) * 180 / math.Pi)
+			v.Pitch = 0
 			return
 		}
 		// 不在圆弧上的异常进入（例如测试/编辑位置后直接落在弯轨内部）：
@@ -2024,11 +2048,9 @@ func applyRailVelocity(v *vehicle, rail railInfo) {
 			v.VelZ = 0
 			v.X += v.VelX
 		}
+		v.Yaw = float32(math.Atan2(-v.VelX, v.VelZ) * 180 / math.Pi)
+		v.Pitch = 0
 		return
-	}
-	speed = math.Hypot(v.VelX, v.VelZ)
-	if speed < minecartMinRollSpeed {
-		speed = minecartMinRollSpeed
 	}
 	axis, dir, ascending, ok := railShapeAxes(rail.shape)
 	if !ok {
@@ -2036,37 +2058,127 @@ func applyRailVelocity(v *vehicle, rail railInfo) {
 	}
 	if axis == railAxisX {
 		v.Z = math.Floor(v.Z) + 0.5
-		if math.Abs(v.VelX) < minecartMinRollSpeed {
-			v.VelX = minecartMinRollSpeed
-			if dir < 0 {
-				v.VelX = -v.VelX
-			}
-		}
 		v.VelZ = 0
+		if math.Abs(v.VelX) < minecartStopThreshold {
+			v.VelX = 0
+		}
 		if ascending {
 			fraction := v.X - math.Floor(v.X)
 			if dir < 0 {
 				fraction = 1 - fraction
 			}
 			v.Y = float64(rail.baseY) + minecartRailHeight + fraction
+			if v.VelX*dir > 0 {
+				v.Pitch = -45
+			} else if v.VelX*dir < 0 {
+				v.Pitch = 45
+			} else {
+				v.Pitch = 0
+			}
+		} else {
+			v.Pitch = 0
+		}
+		if v.VelX != 0 {
+			v.Yaw = float32(math.Atan2(-v.VelX, v.VelZ) * 180 / math.Pi)
 		}
 	} else {
 		v.X = math.Floor(v.X) + 0.5
-		if math.Abs(v.VelZ) < minecartMinRollSpeed {
-			v.VelZ = minecartMinRollSpeed
-			if dir < 0 {
-				v.VelZ = -v.VelZ
-			}
-		}
 		v.VelX = 0
+		if math.Abs(v.VelZ) < minecartStopThreshold {
+			v.VelZ = 0
+		}
 		if ascending {
 			fraction := v.Z - math.Floor(v.Z)
 			if dir < 0 {
 				fraction = 1 - fraction
 			}
 			v.Y = float64(rail.baseY) + minecartRailHeight + fraction
+			if v.VelZ*dir > 0 {
+				v.Pitch = -45
+			} else if v.VelZ*dir < 0 {
+				v.Pitch = 45
+			} else {
+				v.Pitch = 0
+			}
+		} else {
+			v.Pitch = 0
+		}
+		if v.VelZ != 0 {
+			v.Yaw = float32(math.Atan2(-v.VelX, v.VelZ) * 180 / math.Pi)
 		}
 	}
+}
+
+// minecartContainerDrag 返回容器矿车的满载阻力系数（原版 AbstractMinecartContainer.applyNaturalSlowdown）：
+// 满度越高（红石比较器信号 0..15），阻力越低（0.98 - (15-signal)*0.001，范围 0.965..0.98）。
+func minecartContainerDrag(v *vehicle) float64 {
+	if len(v.Storage) == 0 {
+		return minecartRailDragEmpty
+	}
+	filled := 0.0
+	for _, stack := range v.Storage {
+		if stack.IsEmpty() {
+			continue
+		}
+		maxCount := stack.MaxStack()
+		if maxCount <= 0 {
+			maxCount = 64
+		}
+		filled += float64(stack.Count) / float64(maxCount)
+	}
+	prop := filled / float64(len(v.Storage))
+	signal := int(math.Floor(prop * 14))
+	if filled > 0 {
+		signal++
+	}
+	if signal > 15 {
+		signal = 15
+	}
+	return 0.98 - float64(15-signal)*0.001
+}
+
+// minecartRailSolidAt 判断铁轨同层坐标是否为可阻挡/推离矿车的实心方块。
+func minecartRailSolidAt(w *world.World, x, y, z int) bool {
+	state := w.BlockAtNoLoad(x, y, z)
+	if state == 0 || isRailState(state) {
+		return false
+	}
+	return registry.BlockStateBlocksMotion(state)
+}
+
+// boatTurnInput 返回船的转向输入（-1 左转，+1 右转，0 不转）：综合 PaddleLeft/Right 与按键位。
+func boatTurnInput(v *vehicle) float32 {
+	turn := float32(0)
+	if v.PaddleLeft {
+		turn -= 1
+	}
+	if v.PaddleRight {
+		turn += 1
+	}
+	if turn == 0 && v.Passenger != nil {
+		input := v.Passenger.vehicleInput.Load()
+		if input&4 != 0 {
+			turn -= 1
+		}
+		if input&8 != 0 {
+			turn += 1
+		}
+	}
+	return turn
+}
+
+// boatWaterSurfaceOffset 返回船浮在水面时的相对 Y 目标偏移。
+func boatWaterSurfaceOffset(waterState uint16) float64 {
+	_, props, ok := registry.StateProps(waterState)
+	if !ok {
+		return 0.78
+	}
+	level := 0
+	if raw, exists := props["level"]; exists && len(raw) == 1 && raw[0] >= '0' && raw[0] <= '7' {
+		level = int(raw[0] - '0')
+	}
+	// 水源 level=0 高度约 8/9，船底略微吃水 0.1 格。
+	return float64(8-level)/9.0 - 0.1
 }
 
 // moveMinecartAlongCurve 沿弯轨四分之一圆弧推进矿车 speed 格，并写入
@@ -2190,16 +2302,22 @@ func (s *Server) tickVehicles(players []*session) {
 	var detectorRails []detectorRailPress
 	var mobPushes []pendingPacket
 	var playerPushes []pushedPlayer
+	var unmannedSyncs []pendingPacket
+	gameTick := s.gameTicks.Load()
 	defer func() { s.tickScratch.vehicleUpdates = updates }()
 	for _, v := range s.vehicles {
 		w := s.worldFor(v.Dim)
 		if w == nil {
 			continue
 		}
-		waterState := w.BlockAtNoLoad(int(math.Floor(v.X)), int(math.Floor(v.Y)), int(math.Floor(v.Z)))
+		prevX, prevY, prevZ := v.X, v.Y, v.Z
+		prevYaw, prevPitch := v.Yaw, v.Pitch
+		bx, by, bz := int(math.Floor(v.X)), int(math.Floor(v.Y)), int(math.Floor(v.Z))
+		waterState := w.BlockAtNoLoad(bx, by, bz)
 		inWater := isWaterState(waterState)
+		waterAbove := isWaterState(w.BlockAtNoLoad(bx, int(math.Floor(v.Y+0.6)), bz))
 		belowName := ""
-		if belowState := w.BlockAtNoLoad(int(math.Floor(v.X)), int(math.Floor(v.Y))-1, int(math.Floor(v.Z))); true {
+		if belowState := w.BlockAtNoLoad(bx, by-1, bz); true {
 			belowName, _ = registry.BlockNameByState(belowState)
 		}
 		inBubble, bubbleUp := bubbleColumnAt(w, v.X, v.Y, v.Z)
@@ -2212,16 +2330,51 @@ func (s *Server) tickVehicles(players []*session) {
 					boatFriction, boatSpeedCap = boatBlueIceFriction, maxBoatBlueIceSpeed
 				}
 			}
-			if !inBubble {
-				v.VelY = 0
+			if turn := boatTurnInput(v); turn != 0 {
+				v.DeltaRotation += turn * boatDeltaRotationAccel
+			}
+			if v.DeltaRotation != 0 {
+				v.Yaw += v.DeltaRotation
+				v.DeltaRotation *= boatDeltaRotationDecay
+				if math.Abs(float64(v.DeltaRotation)) < 1e-3 {
+					v.DeltaRotation = 0
+				}
 			}
 			if inBubble {
+				v.OutOfControlTicks = 0
 				// 气泡柱：灵魂沙向上、岩浆块向下；垂直位移逐轴裁剪并保持有界。
 				if bubbleUp {
 					v.VelY = math.Min(boatBubbleCap, v.VelY+boatBubbleAccel)
 				} else {
 					v.VelY = math.Max(-boatBubbleCap, v.VelY-boatBubbleAccel)
 				}
+			} else if waterAbove {
+				// 完全浸没水下：下沉并累计失控计时，满 60 tick 弹出乘客。
+				v.VelY = math.Max(-boatBubbleCap, v.VelY-boatUnderwaterSink)
+				v.OutOfControlTicks++
+				if v.OutOfControlTicks >= boatUnderwaterEjectTicks {
+					for _, passenger := range f26VehiclePassengers(v) {
+						if passenger != nil {
+							activatorEjects = append(activatorEjects, passenger)
+						}
+					}
+				}
+			} else if inWater {
+				v.OutOfControlTicks = 0
+				// 浮力 + 轻微水面波浪：拉向当前水体表面高度并逐轴裁剪。
+				surfaceY := float64(by) + boatWaterSurfaceOffset(waterState)
+				wave := math.Sin(float64(gameTick)*0.1+v.X*0.5+v.Z*0.5) * 0.003
+				targetY := surfaceY + wave
+				deltaY := (targetY - v.Y) * 0.25
+				if deltaY > 0.12 {
+					deltaY = 0.12
+				} else if deltaY < -0.1 {
+					deltaY = -0.1
+				}
+				v.VelY = deltaY
+			} else {
+				v.OutOfControlTicks = 0
+				v.VelY = 0
 			}
 			// 水流推动（原版 updateInWaterStateAndDoFluidPushing）：即使无玩家
 			// 划桨，船也会随流动水漂移。
@@ -2234,7 +2387,7 @@ func (s *Server) tickVehicles(players []*session) {
 			angle := float64(v.Yaw) * math.Pi / 180
 			v.VelX += math.Sin(angle) * forward * boatPaddleAcceleration
 			v.VelZ += math.Cos(angle) * forward * boatPaddleAcceleration
-			if v.VelX == 0 && v.VelZ == 0 {
+			if v.VelX == 0 && v.VelZ == 0 && v.Passenger != nil {
 				v.VelX = (float64(s.nextRandom()%3) - 1) * 0.001
 			}
 			if speed := math.Hypot(v.VelX, v.VelZ); speed > boatSpeedCap {
@@ -2242,7 +2395,7 @@ func (s *Server) tickVehicles(players []*session) {
 				v.VelX *= scale
 				v.VelZ *= scale
 			}
-			if inBubble && v.VelY != 0 {
+			if v.VelY != 0 {
 				dy := w.ClipMove(vehicleBox(v), 1, v.VelY)
 				v.Y += dy
 				if dy != v.VelY {
@@ -2262,7 +2415,7 @@ func (s *Server) tickVehicles(players []*session) {
 			}
 			v.VelX *= boatFriction
 			v.VelZ *= boatFriction
-			v.OnGround = true
+			v.OnGround = !inWater || onIce
 		} else if v.Kind == vehicleMinecart {
 			if v.Fuel > 0 {
 				v.Fuel--
@@ -2282,13 +2435,60 @@ func (s *Server) tickVehicles(players []*session) {
 				v.Y = float64(rail.baseY) + minecartRailHeight
 				v.VelY = 0
 				v.OnGround = true
-				if rail.name == "minecraft:powered_rail" && rail.powered {
-					// 只有通电的动力铁轨加速；探测/激活铁轨不参与牵引。
-					v.VelX *= 1.04
-					v.VelZ *= 1.04
+				axis, dir, ascending, hasAxis := railShapeAxes(rail.shape)
+				// 坡道重力（1/128 格/tick²）：上坡减速、下坡加速。
+				if hasAxis && ascending {
+					if axis == railAxisX {
+						v.VelX -= dir * minecartSlopeAccel
+					} else {
+						v.VelZ -= dir * minecartSlopeAccel
+					}
+				}
+				if rail.name == "minecraft:powered_rail" {
+					speed := math.Hypot(v.VelX, v.VelZ)
+					if rail.powered {
+						if speed > 0.01 {
+							v.VelX += (v.VelX / speed) * minecartPoweredBoost
+							v.VelZ += (v.VelZ / speed) * minecartPoweredBoost
+						} else if hasAxis {
+							// 静止在通电动力铁轨上且一端紧贴实心方块时，向反方向起步。
+							rbx, rbz := int(math.Floor(v.X)), int(math.Floor(v.Z))
+							if axis == railAxisX {
+								neg := minecartRailSolidAt(w, rbx-1, rail.baseY, rbz)
+								pos := minecartRailSolidAt(w, rbx+1, rail.baseY, rbz)
+								if neg && !pos {
+									v.VelX = minecartPoweredLaunch
+								} else if pos && !neg {
+									v.VelX = -minecartPoweredLaunch
+								}
+							} else {
+								neg := minecartRailSolidAt(w, rbx, rail.baseY, rbz-1)
+								pos := minecartRailSolidAt(w, rbx, rail.baseY, rbz+1)
+								if neg && !pos {
+									v.VelZ = minecartPoweredLaunch
+								} else if pos && !neg {
+									v.VelZ = -minecartPoweredLaunch
+								}
+							}
+						}
+					} else {
+						// 未通电动力铁轨：原版制动（<0.03 直接刹停，否则速度减半）。
+						if speed < minecartUnpoweredStop {
+							v.VelX, v.VelZ = 0, 0
+						} else {
+							v.VelX *= minecartUnpoweredBrake
+							v.VelZ *= minecartUnpoweredBrake
+						}
+					}
 				} else {
-					v.VelX *= vehicleDrag
-					v.VelZ *= vehicleDrag
+					drag := minecartRailDragEmpty
+					if v.Passenger != nil {
+						drag = minecartRailDragRidden
+					} else if len(v.Storage) > 0 {
+						drag = minecartContainerDrag(v)
+					}
+					v.VelX *= drag
+					v.VelZ *= drag
 				}
 				if v.Passenger != nil {
 					if speed := math.Hypot(v.VelX, v.VelZ); speed > minecartMaxRiderSpeed {
@@ -2326,6 +2526,14 @@ func (s *Server) tickVehicles(players []*session) {
 					delete(s.vehicles, v.ID)
 					continue
 				}
+				if v.ItemName == "minecraft:command_block_minecart" {
+					if v.CommandCooldown > 0 {
+						v.CommandCooldown--
+					}
+					if rail.name == "minecraft:activator_rail" && rail.powered && v.CommandCooldown == 0 {
+						v.CommandCooldown = minecartCommandCooldown
+					}
+				}
 				// 漏斗矿车在铁轨上按 8 tick 冷却搬运：向下方容器推出，再从上方
 				// 容器/掉落物吸入。通电激活铁轨按原版禁用漏斗矿车（与 TNT
 				// 矿车在通电激活铁轨上点燃的条件相反）。
@@ -2341,7 +2549,7 @@ func (s *Server) tickVehicles(players []*session) {
 								id:       v.ID,
 								dim:      v.Dim,
 								pos:      [3]int{int(math.Floor(v.X)), rail.baseY, int(math.Floor(v.Z))},
-								gameTick: s.gameTicks.Load(),
+								gameTick: gameTick,
 							}
 							copy(cart.slots[:], v.Storage)
 							hopperCarts = append(hopperCarts, cart)
@@ -2349,12 +2557,30 @@ func (s *Server) tickVehicles(players []*session) {
 					}
 				}
 				if !curve {
-					v.X += v.VelX
-					v.Z += v.VelZ
+					if ascending {
+						v.X += v.VelX
+						v.Z += v.VelZ
+					} else {
+						if v.VelX != 0 {
+							dx := w.ClipMove(vehicleBox(v), 0, v.VelX)
+							v.X += dx
+							if math.Abs(dx-v.VelX) > 1e-6 {
+								v.VelX = 0
+							}
+						}
+						if v.VelZ != 0 {
+							dz := w.ClipMove(vehicleBox(v), 2, v.VelZ)
+							v.Z += dz
+							if math.Abs(dz-v.VelZ) > 1e-6 {
+								v.VelZ = 0
+							}
+						}
+					}
 				}
 			} else {
 				// 脱轨后按实体重力落地；水平方向同样必须逐轴裁剪，
 				// 否则脱轨矿车会直接穿过墙体。
+				v.Pitch = 0
 				v.VelY -= vehicleGravity
 				dx := w.ClipMove(vehicleBox(v), 0, v.VelX)
 				v.X += dx
@@ -2366,21 +2592,40 @@ func (s *Server) tickVehicles(players []*session) {
 				if dz != v.VelZ {
 					v.VelZ = 0
 				}
-				v.Y += w.ClipMove(vehicleBox(v), 1, v.VelY)
+				dy := w.ClipMove(vehicleBox(v), 1, v.VelY)
+				v.Y += dy
+				if dy != v.VelY {
+					v.VelY = 0
+					v.OnGround = true
+				} else {
+					v.OnGround = false
+				}
 				v.VelX *= vehicleDrag
 				v.VelZ *= vehicleDrag
-				v.OnGround = v.VelY == 0
 			}
 		} else {
 			// 陆地船：船底方块摩擦远高于水面（原版默认 0.6），乘客划桨
 			// 仍可推动船，但推进与滑行都明显更慢；腾空时保留原有空气阻尼。
+			v.OutOfControlTicks = 0
 			friction := vehicleDrag
-			if v.Kind == vehicleBoat && v.OnGround {
-				friction = boatLandFriction
-				forward := boatForwardInput(v)
-				angle := float64(v.Yaw) * math.Pi / 180
-				v.VelX += math.Sin(angle) * forward * boatPaddleAcceleration
-				v.VelZ += math.Cos(angle) * forward * boatPaddleAcceleration
+			if v.Kind == vehicleBoat {
+				if turn := boatTurnInput(v); turn != 0 {
+					v.DeltaRotation += turn * boatDeltaRotationAccel
+				}
+				if v.DeltaRotation != 0 {
+					v.Yaw += v.DeltaRotation
+					v.DeltaRotation *= boatDeltaRotationDecay
+					if math.Abs(float64(v.DeltaRotation)) < 1e-3 {
+						v.DeltaRotation = 0
+					}
+				}
+				if v.OnGround {
+					friction = boatLandFriction
+					forward := boatForwardInput(v)
+					angle := float64(v.Yaw) * math.Pi / 180
+					v.VelX += math.Sin(angle) * forward * boatPaddleAcceleration
+					v.VelZ += math.Cos(angle) * forward * boatPaddleAcceleration
+				}
 			}
 			v.VelY -= vehicleGravity
 			v.VelX *= friction
@@ -2452,9 +2697,41 @@ func (s *Server) tickVehicles(players []*session) {
 				activatorEjects = append(activatorEjects, v.Passenger)
 			}
 		}
+		// 载具间碰撞与动量传递（按 ID 顺序每对只结算一次，保证确定性）。
+		box := vehicleBox(v)
+		for _, other := range s.vehicles {
+			if other == nil || other.ID <= v.ID || other.Dim != v.Dim {
+				continue
+			}
+			if !f26VehicleBoxesOverlap(box, vehicleBox(other)) {
+				continue
+			}
+			dx, dz := f26VehiclePushOffset(v.X, v.Z, other.X, other.Z)
+			if dx == 0 && dz == 0 {
+				continue
+			}
+			v.VelX -= dx
+			v.VelZ -= dz
+			other.VelX += dx
+			other.VelZ += dz
+		}
+		hasPassenger := false
 		for seat, passenger := range f26VehiclePassengers(v) {
 			if passenger != nil {
+				hasPassenger = true
 				updates = append(updates, vehicleUpdate{v: v, player: passenger, seat: seat})
+			}
+		}
+		if !hasPassenger {
+			moved := math.Abs(v.X-prevX) > 1e-6 || math.Abs(v.Y-prevY) > 1e-6 || math.Abs(v.Z-prevZ) > 1e-6 ||
+				math.Abs(float64(v.Yaw-prevYaw)) > 1e-3 || math.Abs(float64(v.Pitch-prevPitch)) > 1e-3
+			if moved {
+				unmannedSyncs = append(unmannedSyncs, pendingPacket{
+					dim:    v.Dim,
+					packet: protocol.EncodeEntityPositionSync(v.ID, v.X, v.Y, v.Z, v.VelX, v.VelY, v.VelZ, v.Yaw, v.Pitch, v.OnGround),
+					x:      v.X,
+					z:      v.Z,
+				})
 			}
 		}
 	}
@@ -2496,5 +2773,8 @@ func (s *Server) tickVehicles(players []*session) {
 		x, y, z := f26VehicleSeatPosition(u.v, u.seat)
 		u.player.setPlayerPosition(x, y, z, u.v.Yaw, u.v.Pitch)
 		s.broadcastToNearby(u.v.Dim, protocol.EncodeEntityPositionSync(u.v.ID, u.v.X, u.v.Y, u.v.Z, u.v.VelX, u.v.VelY, u.v.VelZ, u.v.Yaw, u.v.Pitch, u.v.OnGround), u.v.X, u.v.Z, players)
+	}
+	for _, syncPkt := range unmannedSyncs {
+		s.broadcastToNearby(syncPkt.dim, syncPkt.packet, syncPkt.x, syncPkt.z, players)
 	}
 }

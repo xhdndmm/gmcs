@@ -679,12 +679,15 @@ func aiPrecomputeGroundPath(s *Server, w *world.World, m *mob, stats mobStats,
 	path := world.FindPathWithCosts(s.aiPathGrid(&pathReader, m), s.aiPathOpenableGrid(&pathReader, m),
 		s.aiPathTerrainCost(&pathReader), from, goal, limits)
 	path3D := false
-	if len(path) == 0 && math.Abs(targetY-m.Y) > 1.5 {
+	if len(path) == 0 && (math.Abs(targetY-m.Y) > 1.5 ||
+		s.mobInCaveOrCovered(w, from.X, from.Y, from.Z) ||
+		s.mobInCaveOrCovered(w, goal.X, goal.Y, goal.Z)) {
 		limits3D := world.DefaultPath3DLimits()
 		limits3D.MaxNodes = 256
 		limits3D.MaxRange = 32
-		limits3D.MaxStepUp = 1
+		limits3D.MaxStepUp = 1 + mobJumpBoostLevel(m)
 		limits3D.MaxFall = 3
+		limits3D.GroundMode = true
 		cost3D := s.mobPath3DCostForMode(w, m, mobPathModeGround3D)
 		checker := mobPathCheck{s: s, w: w, kind: m.Kind, mode: mobPathModeGround3D}
 		path = world.FindPath3DCheckerWithCostsInto(&checker, cost3D, from, goal, limits3D, nil)

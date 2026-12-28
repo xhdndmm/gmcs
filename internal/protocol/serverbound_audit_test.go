@@ -20,7 +20,7 @@ import (
 //     分发处理点、解析完整性与依据测试（对应 docs/SERVERBOUND_COVERAGE.md）；
 //  2. 用 go/ast 扫描 internal/protocol 非测试文件，断言每个名字含 "Serverbound"
 //     的包 ID 常量都在表里（不遗漏、不凭空编造）；
-//  3. 用 go/ast 扫描 internal/server/session_part2.go 与 session_part3.go 的
+//  3. 用 go/ast 扫描 internal/server/session_lifecycle.go 与 session_play.go 的
 //     switch case 标签，断言未标记 ignored 的行确实有分发处理，且解析函数
 //     确实被 internal/server 的非测试代码调用；
 //  4. 断言 ignored 行没有处理函数，并给出“为何可安全忽略”的说明；
@@ -160,11 +160,10 @@ var serverboundPackets = []serverboundPacket{
 	},
 	{
 		constName: "PlayServerboundPacketIDChatCommandSigned", id: 0x07, stage: "play",
-		parse: "ParseSignedChatCommand", handler: "session.applySignedChatCommandLastSeen + server.handleCommand", completeness: "partial",
+		parse: "ParseSignedChatCommand", handler: "session.applySignedChatCommandLastSeenEntries + session.verifySignedChatCommand + server.handleCommand", completeness: "full",
 		note: "命令文本、时间戳、盐、参数签名与 LastSeenMessages.Update（偏移/确认位图/校验和）全部解析，" +
-			"确认窗口在命令执行前落地（失败按原版 chat_validation_failed 断开）；命令参数签名仍未校验" +
-			"（docs/TODO.md §2.2.5 记录的已知限制）。",
-		verifiedBy: []string{"TestF35ProtoParseSignedChatCommand", "TestF35ProtoSignedChatCommandSeenMessages"},
+			"确认窗口落地后按会话消息签名链逐项校验命令参数签名，非法签名拒绝并断开。",
+		verifiedBy: []string{"TestF35ProtoParseSignedChatCommand", "TestMarshalSignedChatCommandRoundTrip", "TestF35ProtoSignedChatCommandSeenMessages", "TestSignedCommandArgumentSignatureVerification"},
 	},
 	{
 		constName: "PlayServerboundPacketIDChatMessage", id: 0x08, stage: "play",
@@ -591,10 +590,10 @@ func TestServerboundAuditTableMatchesConstants(t *testing.T) {
 
 // TestServerboundAuditDispatchCoverage 断言未标记 ignored 的行确实有分发处理点：
 // 解析函数被 internal/server 的非测试代码调用；play 阶段的包出现在
-// session_part3.go 的 switch case 中，config 阶段出现在 session_part2.go 中。
+// session_play.go 的 switch case 中，config 阶段出现在 session_lifecycle.go 中。
 func TestServerboundAuditDispatchCoverage(t *testing.T) {
-	playCases := switchCaseConstants(t, filepath.Join("..", "server", "session_part3.go"))
-	configCases := switchCaseConstants(t, filepath.Join("..", "server", "session_part2.go"))
+	playCases := switchCaseConstants(t, filepath.Join("..", "server", "session_play.go"))
+	configCases := switchCaseConstants(t, filepath.Join("..", "server", "session_lifecycle.go"))
 	parsed := calledProtocolFunctions(t, filepath.Join("..", "server"))
 
 	for _, row := range serverboundPackets {
@@ -616,11 +615,11 @@ func TestServerboundAuditDispatchCoverage(t *testing.T) {
 		switch row.stage {
 		case "play":
 			if !playCases[row.constName] {
-				t.Fatalf("%s 是 play 阶段包，但 session_part3.go 的 switch 没有该 case", row.constName)
+				t.Fatalf("%s 是 play 阶段包，但 session_play.go 的 switch 没有该 case", row.constName)
 			}
 		case "config":
 			if !configCases[row.constName] {
-				t.Fatalf("%s 是 config 阶段包，但 session_part2.go 的 switch 没有该 case", row.constName)
+				t.Fatalf("%s 是 config 阶段包，但 session_lifecycle.go 的 switch 没有该 case", row.constName)
 			}
 		}
 	}

@@ -80,8 +80,10 @@ type Server struct {
 	// 公钥列表（来自 api.minecraftservices.com/publickeys 的
 	// playerCertificateKeys）。为空时跳过 KeySignature 验证（保持旧行为）；
 	// chatServicesKeyMu 保护启动时后台拉取与登录并发读取。
-	chatServicesKeyMu sync.RWMutex
-	chatServicesKeys  []*rsa.PublicKey
+	chatServicesKeyMu    sync.RWMutex
+	chatServicesKeys     []*rsa.PublicKey
+	chatPublicKeysURL    string
+	chatPublicKeysClient *http.Client
 	// resourcePack 是配置阶段推送的资源包（SetResourcePack 预编码）；
 	// nil 表示不推送。会话在 Known Packs 协商完成后读取一次。
 	resourcePack atomic.Pointer[resourcePackPush]
@@ -191,7 +193,9 @@ type Server struct {
 	items    map[int32]*itemEntity
 	// mobSpawnTicks 是各类别独立的刷怪计时器（见 spawn_quota.go）。
 	mobSpawnTicks [mobCategoryCount]int
-	randState     atomic.Uint64
+	// mobVanillaSpawnTicks 是各原版 MobCategory 独立的刷怪计时器（见 spawn_quota.go）。
+	mobVanillaSpawnTicks [vanillaMobCategoryTotal]int
+	randState            atomic.Uint64
 	// entityTrack 是各玩家已下发的实体集合（为靠近的玩家补发实体、
 	// 为离开范围的实体补发移除；见 entity_tracking.go），受 entityMu 保护。
 	entityTrack map[*session]*sessionTracker

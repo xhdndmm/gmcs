@@ -224,3 +224,49 @@ func (s *Server) tickPiglinHunt(w *world.World, m *mob, stats mobStats,
 	}
 	return true, s.navigateMob(w, m, tx, ty, tz, stats.walkSpeed)
 }
+
+// piglinRepellentBlock 报告方块是否为猪灵排斥源（灵魂火/灵魂火把/灵魂灯笼/灵魂营火）。
+func piglinRepellentBlock(name string) bool {
+	switch name {
+	case "minecraft:soul_fire", "minecraft:soul_torch", "minecraft:soul_wall_torch",
+		"minecraft:soul_lantern", "minecraft:soul_campfire":
+		return true
+	}
+	return false
+}
+
+// nearestPiglinRepellent 扫描猪灵周围 8×4×8 格内最近的灵魂火系排斥方块。
+func (s *Server) nearestPiglinRepellent(w *world.World, m *mob) (float64, float64, bool) {
+	if w == nil || m == nil {
+		return 0, 0, false
+	}
+	cx, cy, cz := int(math.Floor(m.X)), int(math.Floor(m.Y)), int(math.Floor(m.Z))
+	bestSq := 8.0*8.0 + 1
+	bestX, bestZ := 0.0, 0.0
+	found := false
+	for dx := -8; dx <= 8; dx++ {
+		for dz := -8; dz <= 8; dz++ {
+			if dx*dx+dz*dz > 64 {
+				continue
+			}
+			for dy := -2; dy <= 2; dy++ {
+				state := w.BlockAtNoLoad(cx+dx, cy+dy, cz+dz)
+				if state == world.AirBlock {
+					continue
+				}
+				name, ok := s.blockNameOf(state)
+				if !ok || !piglinRepellentBlock(name) {
+					continue
+				}
+				dSq := float64(dx*dx + dz*dz)
+				if dSq < bestSq {
+					bestSq = dSq
+					bestX = float64(cx+dx) + 0.5
+					bestZ = float64(cz+dz) + 0.5
+					found = true
+				}
+			}
+		}
+	}
+	return bestX, bestZ, found
+}

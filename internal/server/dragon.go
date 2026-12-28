@@ -649,6 +649,12 @@ func (s *Server) dragonBreath(id int32, x, y, z float64, players []*session) {
 
 // destroyDragonCrystal 销毁一颗水晶并结算无方块破坏的爆炸伤害。
 func (s *Server) destroyDragonCrystal(crystal *endCrystal) {
+	s.destroyDragonCrystalBy(crystal, nil)
+}
+
+// destroyDragonCrystalBy 销毁一颗末地水晶，并按原版 EnderDragon.onCrystalDestroyed
+// 触发正在受该水晶治疗的末影龙 10 点伤害及 HOLDING_PATTERN -> STRAFE_PLAYER 切换。
+func (s *Server) destroyDragonCrystalBy(crystal *endCrystal, attacker *session) {
 	if crystal == nil {
 		return
 	}
@@ -668,7 +674,24 @@ func (s *Server) destroyDragonCrystal(crystal *endCrystal) {
 	}
 	s.detachAttachedPassengersLocked(crystal.ID)
 	x, y, z, id := crystal.X, crystal.Y, crystal.Z, crystal.ID
+	var hurtDragon *dragonEntity
+	if attacker != nil && s.dragon != nil && !s.dragon.Dead && s.dragon.Dim == world.DimensionEnd {
+		dx, dy, dz := s.dragon.X-x, s.dragon.Y-y, s.dragon.Z-z
+		if dx*dx+dy*dy+dz*dz <= dragonCrystalHealRange*dragonCrystalHealRange {
+			hurtDragon = s.dragon
+		}
+		if s.dragon.Phase == dragonPhaseHoldingPattern && attacker != nil &&
+			attacker.isJoined() && !attacker.isDead() && attacker.canBeAttacked() &&
+			attacker.dimensionID() == world.DimensionEnd {
+			s.dragon.TargetPlayer = attacker
+			s.setDragonPhaseLocked(s.dragon, dragonPhaseStrafePlayer)
+			s.dragonStrafeAtLocked(s.dragon, attacker)
+		}
+	}
 	s.entityMu.Unlock()
+	if hurtDragon != nil {
+		s.damageDragon(attacker, hurtDragon, 10)
+	}
 
 	players := s.playerSnapshot()
 	s.broadcastToNearby(world.DimensionEnd, protocol.EncodeEntityDestroy([]int32{id}), x, z, players)
@@ -712,7 +735,7 @@ func (s *Server) tryAttackDragonCrystal(player *session, targetID int32) bool {
 		return true
 	}
 	s.entityMu.Unlock()
-	s.destroyDragonCrystal(crystal)
+	s.destroyDragonCrystalBy(crystal, player)
 	return true
 }
 
@@ -765,12 +788,18 @@ func (s *Server) damageDragon(player *session, dragon *dragonEntity, damage floa
 	s.entityMu.Unlock()
 	position := [3]float64{x, y, z}
 	s.broadcastToNearby(world.DimensionEnd, protocol.EncodeHurtAnimation(id, 0), x, z, s.playerSnapshot())
-	s.broadcastToNearby(world.DimensionEnd, protocol.EncodeDamageEvent(id, s.playerAttackDamageTypeID, player.entityID, player.entityID, &position), x, z, s.playerSnapshot())
+	sourceID := int32(0)
+	if player != nil {
+		sourceID = player.entityID
+	}
+	s.broadcastToNearby(world.DimensionEnd, protocol.EncodeDamageEvent(id, s.playerAttackDamageTypeID, sourceID, sourceID, &position), x, z, s.playerSnapshot())
 	if died {
 		// 玩家击杀末影龙掉落龙头（原版 EnderDragon 战利品表）。
 		s.spawnMobLootItem(world.DimensionEnd, x, y, z, "minecraft:dragon_head", 1)
 		// 原版 Player.awardKillScore 同样按受害者实体类型记录龙击杀。
-		s.awardPlayerStat(player, scoreboardStatKilled, "minecraft:ender_dragon", 1)
+		if player != nil {
+			s.awardPlayerStat(player, scoreboardStatKilled, "minecraft:ender_dragon", 1)
+		}
 		// 立即清除水晶治疗光束；实体死亡事件、WIN_GAME、出口传送门与经验球
 		// 由 tickDragonDeathLocked 在 200 tick 死亡动画期间/结束时处理。
 		clearBeams := dragonCrystalBeamBroadcasts(clearTargets, nil)

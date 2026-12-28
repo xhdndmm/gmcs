@@ -267,8 +267,8 @@ type SignedChatCommand struct {
 
 // ParseSignedChatCommand 解析带签名的 Chat Command（0x07）。
 //
-// 命令参数签名仍不参与校验（gmcs 已知限制，见 docs/TODO.md §2.2.5）；
-// 这里完整读出参数签名与消息确认窗口，供上层落地 LastSeenMessages 状态。
+// 完整读出命令文本、时间戳、盐、参数签名列表与 LastSeenMessages.Update，
+// 供上层落地确认窗口并逐项校验命令参数签名。
 // 命令文本上限与无签名变体一致（maxChatCommandLength）。
 func ParseSignedChatCommand(packet []byte) (SignedChatCommand, error) {
 	var command SignedChatCommand
@@ -325,4 +325,33 @@ func ParseSignedChatCommand(packet []byte) (SignedChatCommand, error) {
 		return command, fmt.Errorf("signed chat command has %d trailing bytes", len(packet)-offset)
 	}
 	return command, nil
+}
+
+// MarshalSignedChatCommand 编码带签名的 Chat Command（0x07）包。
+func MarshalSignedChatCommand(command SignedChatCommand) ([]byte, error) {
+	if len(command.Command) == 0 || len(command.Command) > maxChatCommandLength {
+		return nil, fmt.Errorf("signed chat command length %d out of range", len(command.Command))
+	}
+	if len(command.ArgumentSignatures) > MaxSignedChatCommandArgumentSignatures {
+		return nil, fmt.Errorf("signed chat command has %d argument signatures", len(command.ArgumentSignatures))
+	}
+	packet := AppendVarInt(nil, PlayServerboundPacketIDChatCommandSigned)
+	packet = AppendString(packet, command.Command)
+	packet = AppendInt64(packet, command.Timestamp)
+	packet = AppendInt64(packet, command.Salt)
+	packet = AppendVarInt(packet, int32(len(command.ArgumentSignatures)))
+	for i, arg := range command.ArgumentSignatures {
+		if len(arg.Name) > signedChatCommandArgumentNameBytes {
+			return nil, fmt.Errorf("signed chat command argument %d name too long", i)
+		}
+		if len(arg.Signature) != MaxChatSignatureLength {
+			return nil, fmt.Errorf("signed chat command argument %d signature length %d", i, len(arg.Signature))
+		}
+		packet = AppendString(packet, arg.Name)
+		packet = append(packet, arg.Signature...)
+	}
+	packet = AppendVarInt(packet, command.LastSeenOffset)
+	packet = append(packet, command.LastSeenAcknowledged[:]...)
+	packet = append(packet, command.LastSeenChecksum)
+	return packet, nil
 }
