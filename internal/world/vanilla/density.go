@@ -63,6 +63,9 @@ type Evaluator struct {
 	cellWidth     int
 	cellHeight    int
 	allCellVolume int
+	// err 记录求值或构造过程中遇到的首个错误（未知/非法节点不再 panic，
+	// 同时返回 NaN 避免静默伪造 0 地形值）。
+	err error
 }
 
 const (
@@ -134,14 +137,29 @@ func NewEvaluator(noises *NoiseRegistry) *Evaluator {
 
 // NewEvaluatorWithCells 指定 interpolated 的单元格尺寸
 // （原版 NoiseChunk：4*size_horizontal 与 4*size_vertical）。
-func NewEvaluatorWithCells(noises *NoiseRegistry, cellWidth, cellHeight int) *Evaluator {
+// NewEvaluatorWithCellsChecked 与 NewEvaluatorWithCells 相同，但对非法单元格尺寸返回错误。
+func NewEvaluatorWithCellsChecked(noises *NoiseRegistry, cellWidth, cellHeight int) (*Evaluator, error) {
 	if cellWidth <= 0 || cellHeight <= 0 {
-		panic("vanilla: 内插值单元格尺寸必须为正")
+		return nil, fmt.Errorf("vanilla: 内插值单元格尺寸必须为正: width=%d height=%d", cellWidth, cellHeight)
 	}
 	volume, ok := cellVolume(cellWidth, cellHeight)
 	if !ok {
-		panic("vanilla: 内插值单元格尺寸过大，体积溢出 int")
+		return nil, fmt.Errorf("vanilla: 内插值单元格尺寸过大，体积溢出 int: width=%d height=%d", cellWidth, cellHeight)
 	}
+	return newEvaluatorWithValidCells(noises, cellWidth, cellHeight, volume), nil
+}
+
+func NewEvaluatorWithCells(noises *NoiseRegistry, cellWidth, cellHeight int) *Evaluator {
+	e, err := NewEvaluatorWithCellsChecked(noises, cellWidth, cellHeight)
+	if err != nil {
+		fallback := newEvaluatorWithValidCells(noises, 4, 8, 4*4*8)
+		fallback.err = err
+		return fallback
+	}
+	return e
+}
+
+func newEvaluatorWithValidCells(noises *NoiseRegistry, cellWidth, cellHeight, volume int) *Evaluator {
 	return &Evaluator{
 		noises:        noises,
 		noiseCache:    make(map[string]*NormalNoise),
@@ -250,11 +268,48 @@ func (e *Evaluator) noise(name string) *NormalNoise {
 	return noise
 }
 
-// Evaluate 求值一个密度函数节点。遇到未实现的节点类型会 panic：
-// 静默返回 0 会产出错误地形，宁可尽早暴露。
+// Err 返回求值或构造过程中记录的首个错误。
+func (e *Evaluator) Err() error {
+	if e == nil {
+		return nil
+	}
+	return e.err
+}
+
+// ResetErr 清除已记录的求值错误。
+func (e *Evaluator) ResetErr() {
+	if e != nil {
+		e.err = nil
+	}
+}
+
+func (e *Evaluator) recordError(err error) float64 {
+	if e != nil && e.err == nil {
+		e.err = err
+	}
+	return math.NaN()
+}
+
+// EvaluateChecked 求值一个密度函数节点并显式返回错误。
+func (e *Evaluator) EvaluateChecked(node *Node, ctx Context) (float64, error) {
+	if e == nil {
+		return math.NaN(), fmt.Errorf("vanilla: 对 nil Evaluator 求值")
+	}
+	if e.err != nil {
+		return math.NaN(), e.err
+	}
+	v := e.Evaluate(node, ctx)
+	if e.err != nil {
+		return math.NaN(), e.err
+	}
+	return v, nil
+}
+
+// Evaluate 求值一个密度函数节点。遇到未实现/非法节点不再 panic，
+// 而是记录错误并返回 NaN（避免静默返回 0 伪造地形）。
 func (e *Evaluator) Evaluate(node *Node, ctx Context) float64 {
 	if node == nil {
-		panic("vanilla: 对 nil 密度函数节点求值")
+		return e.recordError(fmt.Errorf("vanilla: 对 nil 密度函数节点求值"))
 	}
 	kind := node.Kind
 	if kind == nodeUnknown {
@@ -272,7 +327,7 @@ func (e *Evaluator) Evaluate(node *Node, ctx Context) float64 {
 		case "minecraft:z":
 			return float64(ctx.Z)
 		}
-		panic("vanilla: 未知的内置坐标密度函数 " + node.RefName)
+		return e.recordError(fmt.Errorf("vanilla: 未知的内置坐标密度函数 %q", node.RefName))
 	case nodeAdd:
 		return e.Evaluate(node.Children[0], ctx) + e.Evaluate(node.Children[1], ctx)
 	case nodeMul:
@@ -286,7 +341,11 @@ func (e *Evaluator) Evaluate(node *Node, ctx Context) float64 {
 	case nodeMax:
 		return math.Max(e.Evaluate(node.Children[0], ctx), e.Evaluate(node.Children[1], ctx))
 	case nodeAbs, nodeSquare, nodeCube, nodeHalfNegative, nodeQuarterNegative, nodeInvert, nodeSqueeze:
-		return mappedValue(kind, e.Evaluate(node.Children[0], ctx))
+		v, err := mappedValue(kind, e.child(node, 0, ctx))
+		if err != nil {
+			return e.recordError(err)
+		}
+		return v
 	case nodeClamp:
 		return clampValue(e.Evaluate(node.Children[0], ctx), node.Min, node.Max)
 	case nodeYClampedGradient:
@@ -312,8 +371,11 @@ func (e *Evaluator) Evaluate(node *Node, ctx Context) float64 {
 		}
 		return noise.Value(x*0.25, y*0.25, z*0.25) * 4
 	case nodeWeirdScaledSampler:
-		input := e.Evaluate(node.Children[0], ctx)
-		scale := rarityScale(node.RarityMapper, input)
+		input := e.child(node, 0, ctx)
+		scale, err := rarityScale(node.RarityMapper, input)
+		if err != nil {
+			return e.recordError(err)
+		}
 		noise := e.noiseNode(node)
 		return scale * math.Abs(noise.Value(
 			float64(ctx.X)/scale,
@@ -351,7 +413,7 @@ func (e *Evaluator) Evaluate(node *Node, ctx Context) float64 {
 		return e.allInCellValue(node, ctx)
 	case nodeSpline:
 		if node.Spline == nil {
-			panic("vanilla: spline 节点缺少控制点表")
+			return e.recordError(fmt.Errorf("vanilla: spline 节点缺少控制点表"))
 		}
 		// 原版 Spline.compute 先把坐标密度函数求值成 double、再窄化成 float 参与
 		// CubicSpline 求值，最后 f2d 转回 double。
@@ -366,7 +428,7 @@ func (e *Evaluator) Evaluate(node *Node, ctx Context) float64 {
 	case nodeFindTopSurface:
 		return e.evaluateFindTopSurface(node, ctx)
 	}
-	panic(fmt.Sprintf("vanilla: 密度函数节点类型 %q 尚未实现求值", node.Type))
+	return e.recordError(fmt.Errorf("vanilla: 密度函数节点类型 %q 尚未实现求值", node.Type))
 }
 
 // evaluateSpline 求值原版 CubicSpline.Multipoint（float 精度）。
@@ -382,7 +444,8 @@ func (e *Evaluator) Evaluate(node *Node, ctx Context) float64 {
 func (e *Evaluator) evaluateSpline(spline *Spline, ctx Context) float32 {
 	points := spline.Points
 	if len(points) == 0 {
-		panic("vanilla: spline 没有控制点")
+		e.recordError(fmt.Errorf("vanilla: spline 没有控制点"))
+		return float32(math.NaN())
 	}
 	coordinate := float32(e.Evaluate(spline.Coordinate, ctx))
 	last := len(points) - 1
@@ -615,7 +678,7 @@ func (e *Evaluator) cornerValue(node *Node, x, y, z int) float64 {
 func (e *Evaluator) evaluateFindTopSurface(node *Node, ctx Context) float64 {
 	cellHeight := node.CellHeight
 	if cellHeight <= 0 {
-		panic("vanilla: find_top_surface 的 cell_height 必须为正")
+		return e.recordError(fmt.Errorf("vanilla: find_top_surface 的 cell_height 必须为正: %d", cellHeight))
 	}
 	upper := e.child(node, 1, ctx)
 	top := int(math.Floor(upper/float64(cellHeight))) * cellHeight
@@ -652,71 +715,71 @@ func (e *Evaluator) blendedNoise(node *Node) *BlendedNoise {
 
 // child 返回第 index 个子节点并求值。
 func (e *Evaluator) child(node *Node, index int, ctx Context) float64 {
-	if index >= len(node.Children) {
-		panic(fmt.Sprintf("vanilla: 节点 %q 缺少第 %d 个子节点", node.Type, index))
+	if index < 0 || index >= len(node.Children) {
+		return e.recordError(fmt.Errorf("vanilla: 节点 %q 缺少第 %d 个子节点", node.Type, index))
 	}
 	return e.Evaluate(node.Children[index], ctx)
 }
 
 // mappedValue 实现原版 DensityFunctions.Mapped（Mapped.Type 的 ordinal 顺序为
 // ABS/SQUARE/CUBE/HALF_NEGATIVE/QUARTER_NEGATIVE/INVERT/SQUEEZE）。
-func mappedValue(kind nodeKind, value float64) float64 {
+func mappedValue(kind nodeKind, value float64) (float64, error) {
 	switch kind {
 	case nodeAbs:
-		return math.Abs(value)
+		return math.Abs(value), nil
 	case nodeSquare:
-		return value * value
+		return value * value, nil
 	case nodeCube:
-		return value * value * value
+		return value * value * value, nil
 	case nodeHalfNegative:
 		if value > 0 {
-			return value
+			return value, nil
 		}
-		return value * 0.5
+		return value * 0.5, nil
 	case nodeQuarterNegative:
 		if value > 0 {
-			return value
+			return value, nil
 		}
-		return value * 0.25
+		return value * 0.25, nil
 	case nodeInvert:
-		return 1 / value
+		return 1 / value, nil
 	case nodeSqueeze:
 		clamped := clampValue(value, -1, 1)
-		return clamped/2 - clamped*clamped*clamped/24
+		return clamped/2 - clamped*clamped*clamped/24, nil
 	}
-	panic(fmt.Sprintf("vanilla: 未知的 Mapped 类型 %d", kind))
+	return math.NaN(), fmt.Errorf("vanilla: 未知的 Mapped 类型 %d", kind)
 }
 
 // rarityScale 实现原版 WeirdScaledSampler.RarityValueMapper 的缩放函数
 // （按 eux$a 的 a/b 两个静态方法字节码复刻）。
-func rarityScale(mapper string, value float64) float64 {
+func rarityScale(mapper string, value float64) (float64, error) {
 	switch mapper {
 	case "type_1":
 		switch {
 		case value < -0.5:
-			return 0.75
+			return 0.75, nil
 		case value < 0:
-			return 1
+			return 1, nil
 		case value < 0.5:
-			return 1.5
+			return 1.5, nil
 		default:
-			return 2
+			return 2, nil
 		}
 	case "type_2":
 		switch {
 		case value < -0.75:
-			return 0.5
+			return 0.5, nil
 		case value < -0.5:
-			return 0.75
+			return 0.75, nil
 		case value < 0.5:
-			return 1
+			return 1, nil
 		case value < 0.75:
-			return 2
+			return 2, nil
 		default:
-			return 3
+			return 3, nil
 		}
 	}
-	panic("vanilla: 未知的 rarity_value_mapper " + mapper)
+	return math.NaN(), fmt.Errorf("vanilla: 未知的 rarity_value_mapper %q", mapper)
 }
 
 // clampValue 是 Mth.clamp。

@@ -235,21 +235,47 @@ func TestRangeChoiceUpperBoundExclusive(t *testing.T) {
 	}
 }
 
-// TestUnsupportedNodePanics 校验未实现节点显式 panic（不静默返回 0）。
+// TestUnsupportedNodePanics 校验未实现/非法节点不再 panic，而是返回 NaN 并记录明确错误（不静默伪造 0）。
 func TestUnsupportedNodePanics(t *testing.T) {
-	evaluator := mustEvaluator(t)
-	data, err := Load()
-	if err != nil {
-		t.Fatalf("加载数据失败：%v", err)
+	cases := []struct {
+		name string
+		node *Node
+	}{
+		{"unsupported_type", &Node{Type: "not_implemented"}},
+		{"nil_node", nil},
+		{"unknown_coord", &Node{Kind: nodeCoordinate, Type: "coordinate", RefName: "minecraft:w"}},
+		{"missing_spline", &Node{Kind: nodeSpline, Type: "minecraft:spline"}},
+		{"empty_spline", &Node{Kind: nodeSpline, Type: "minecraft:spline", Spline: &Spline{}}},
+		{"bad_find_top_surface", &Node{Kind: nodeFindTopSurface, Type: "minecraft:find_top_surface", CellHeight: 0}},
+		{"missing_child", &Node{Kind: nodeAbs, Type: "minecraft:abs"}},
+		{"bad_rarity_mapper", &Node{Kind: nodeWeirdScaledSampler, Type: "minecraft:weird_scaled_sampler", RarityMapper: "type_999", Children: []*Node{{Kind: nodeConstant, Value: 1}}}},
 	}
-	_ = data
-	node := &Node{Type: "not_implemented"}
-	defer func() {
-		if recover() == nil {
-			t.Fatal("未实现的节点类型应当 panic")
-		}
-	}()
-	evaluator.Evaluate(node, Context{})
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			evaluator := mustEvaluator(t)
+			v, err := evaluator.EvaluateChecked(tc.node, Context{})
+			if err == nil {
+				t.Fatalf("%s: expected error, got nil (val=%v)", tc.name, v)
+			}
+			if !math.IsNaN(v) {
+				t.Fatalf("%s: expected NaN on error, got %v", tc.name, v)
+			}
+			if evaluator.Err() == nil {
+				t.Fatalf("%s: evaluator.Err() should record error", tc.name)
+			}
+		})
+	}
+
+	if _, err := NewEvaluatorWithCellsChecked(nil, 0, 8); err == nil {
+		t.Fatal("NewEvaluatorWithCellsChecked(0, 8) should return error")
+	}
+	if _, err := NewEvaluatorWithCellsChecked(nil, 1<<30, 1<<30); err == nil {
+		t.Fatal("NewEvaluatorWithCellsChecked overflow should return error")
+	}
+	badEval := NewEvaluatorWithCells(nil, -1, 8)
+	if badEval.Err() == nil {
+		t.Fatal("NewEvaluatorWithCells(-1, 8) should record error instead of panicking")
+	}
 }
 
 // TestSplineSinglePoint 校验单点样条：导数与 0 时处处取该点值，

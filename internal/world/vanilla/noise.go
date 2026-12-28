@@ -326,7 +326,7 @@ type PerlinNoise struct {
 func NewPerlinNoise(random *Xoroshiro, firstOctave int, amplitudes []float64) *PerlinNoise {
 	size := len(amplitudes)
 	if size == 0 {
-		panic("vanilla: PerlinNoise 至少需要一个八度振幅")
+		return &PerlinNoise{}
 	}
 	perlin := &PerlinNoise{
 		amplitudes: append([]float64(nil), amplitudes...),
@@ -344,22 +344,16 @@ func NewPerlinNoise(random *Xoroshiro, firstOctave int, amplitudes []float64) *P
 		}
 		skipRandomDraws(random, noiseOctaveDraws)
 	}
-	created, nonZero := 0, 0
-	for _, level := range perlin.levels {
-		if level != nil {
-			created++
+	posStart := minOctave + 1
+	if posStart < 0 {
+		posStart = 0
+	}
+	for i := posStart; i < size; i++ {
+		if perlin.amplitudes[i] != 0 {
+			perlin.levels[i] = NewImprovedNoise(random)
+			continue
 		}
-	}
-	for _, amplitude := range perlin.amplitudes {
-		if amplitude != 0 {
-			nonZero++
-		}
-	}
-	if created != nonZero {
-		panic("vanilla: PerlinNoise 的八度层数与非零振幅个数不一致")
-	}
-	if minOctave < size-1 {
-		panic("vanilla: PerlinNoise 暂不支持正八度")
+		skipRandomDraws(random, noiseOctaveDraws)
 	}
 	perlin.initFactors(firstOctave)
 	return perlin
@@ -370,7 +364,7 @@ func NewPerlinNoise(random *Xoroshiro, firstOctave int, amplitudes []float64) *P
 func NewPerlinNoiseLegacySource(random *legacyRandom, firstOctave int, amplitudes []float64) *PerlinNoise {
 	size := len(amplitudes)
 	if size == 0 {
-		panic("vanilla: PerlinNoise 至少需要一个八度振幅")
+		return &PerlinNoise{}
 	}
 	positional := random.ForkPositional()
 	perlin := &PerlinNoise{
@@ -406,7 +400,7 @@ func NewNormalNoiseLegacyNether(random *legacyRandom, firstOctave int, amplitude
 func newPerlinNoiseLegacySequential(random *legacyRandom, firstOctave int, amplitudes []float64) *PerlinNoise {
 	size := len(amplitudes)
 	if size == 0 {
-		panic("vanilla: PerlinNoise 至少需要一个八度振幅")
+		return &PerlinNoise{}
 	}
 	perlin := &PerlinNoise{
 		amplitudes: append([]float64(nil), amplitudes...),
@@ -424,8 +418,16 @@ func newPerlinNoiseLegacySequential(random *legacyRandom, firstOctave int, ampli
 		}
 		random.consumeCount(262)
 	}
-	if minOctave < size-1 {
-		panic("vanilla: PerlinNoise 暂不支持正八度")
+	posStart := minOctave + 1
+	if posStart < 0 {
+		posStart = 0
+	}
+	for i := posStart; i < size; i++ {
+		if amplitudes[i] != 0 {
+			perlin.levels[i] = NewImprovedNoiseLegacy(random)
+			continue
+		}
+		random.consumeCount(262)
 	}
 	perlin.initFactors(firstOctave)
 	return perlin
@@ -438,7 +440,7 @@ func newPerlinNoiseLegacySequential(random *legacyRandom, firstOctave int, ampli
 func NewPerlinNoiseLegacy(random *Xoroshiro, firstOctave int, amplitudes []float64) *PerlinNoise {
 	size := len(amplitudes)
 	if size == 0 {
-		panic("vanilla: PerlinNoise 至少需要一个八度振幅")
+		return &PerlinNoise{}
 	}
 	perlin := &PerlinNoise{
 		amplitudes: append([]float64(nil), amplitudes...),

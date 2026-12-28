@@ -1556,3 +1556,36 @@ func TestNetherCausalPriorMatchesReplayedWrites(t *testing.T) {
 		t.Fatal("expected chunk (1,0) causal feature result to be cached")
 	}
 }
+
+func TestUnknownFeatureTypePreservesFeatureIndexAndRecordsReason(t *testing.T) {
+	data := &Data{
+		PlacedFeatures: map[string]json.RawMessage{
+			"minecraft:test_unknown_placed": json.RawMessage(`{"feature":"minecraft:test_unknown_cfg","placement":[]}`),
+		},
+		ConfiguredFeatures: map[string]json.RawMessage{
+			"minecraft:test_unknown_cfg": json.RawMessage(`{"type":"minecraft:nonexistent_feature_type","config":{}}`),
+		},
+		BiomeFeatures: map[string]json.RawMessage{
+			"minecraft:plains": json.RawMessage(`[["minecraft:test_unknown_placed"]]`),
+		},
+	}
+	reg, err := parseFeatureRegistry(data)
+	if err != nil {
+		t.Fatalf("parseFeatureRegistry unexpected error: %v", err)
+	}
+	pl, ok := reg.placed["minecraft:test_unknown_placed"]
+	if !ok {
+		t.Fatal("unknown feature should still be retained in placed registry to preserve feature index")
+	}
+	if pl.supported {
+		t.Fatal("unknown feature type should be marked supported=false")
+	}
+	unsupported := reg.UnsupportedFeatures()
+	reason, exists := unsupported["minecraft:test_unknown_placed"]
+	if !exists || reason == "" {
+		t.Fatalf("UnsupportedFeatures missing diagnostic reason: %+v", unsupported)
+	}
+	if len(reg.featureSteps) == 0 || len(reg.featureSteps[0].names) != 1 || reg.featureSteps[0].names[0] != "minecraft:test_unknown_placed" {
+		t.Fatalf("featureSteps did not preserve unknown feature index: %+v", reg.featureSteps)
+	}
+}
