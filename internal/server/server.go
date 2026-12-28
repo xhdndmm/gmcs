@@ -195,7 +195,7 @@ type Server struct {
 	mobSpawnTicks [mobCategoryCount]int
 	// mobVanillaSpawnTicks 是各原版 MobCategory 独立的刷怪计时器（见 spawn_quota.go）。
 	mobVanillaSpawnTicks [vanillaMobCategoryTotal]int
-	randState     atomic.Uint64
+	randState            atomic.Uint64
 	// entityTrack 是各玩家已下发的实体集合（为靠近的玩家补发实体、
 	// 为离开范围的实体补发移除；见 entity_tracking.go），受 entityMu 保护。
 	entityTrack map[*session]*sessionTracker

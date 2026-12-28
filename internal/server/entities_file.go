@@ -428,7 +428,7 @@ type mobRecord struct {
 	FireTicks int `json:"fire_ticks,omitempty"`
 	// TicksFrozen 是累计细雪冻结 tick（原版实体存档的 TicksFrozen 字段，
 	// 范围 0–mobFreezeTicksRequired；0 时省略字段，旧存档不含该字段时按 0 恢复）。
-	TicksFrozen int  `json:"ticks_frozen,omitempty"`
+	TicksFrozen int `json:"ticks_frozen,omitempty"`
 	// AirTicks 是生物剩余水下氧气（原版实体存档 Air 字段）；nil 表示旧存档未记录（按默认满值恢复）。
 	AirTicks *int `json:"air_ticks,omitempty"`
 	// Charged 是闪电充能苦力怕标记（只对 creeper 生效）。

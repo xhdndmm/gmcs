@@ -215,10 +215,10 @@ func TestMobAIDragonCrystalDestroyedHurtsAndTriggersStrafe(t *testing.T) {
 
 	instance.entityMu.Lock()
 	dragon := &dragonEntity{
-		ID:     instance.entityIDs.Add(1),
-		UUID:   newEntityUUID(),
-		Dim:    world.DimensionEnd,
-		X:      12, Y: 74, Z: 0,
+		ID:   instance.entityIDs.Add(1),
+		UUID: newEntityUUID(),
+		Dim:  world.DimensionEnd,
+		X:    12, Y: 74, Z: 0,
 		Health: dragonMaxHealth,
 		Phase:  dragonPhaseHoldingPattern,
 	}
