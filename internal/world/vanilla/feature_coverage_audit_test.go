@@ -536,11 +536,11 @@ func auditPackageFunctionNames(t *testing.T, sources map[string]string) map[stri
 // 可能过期的映射。
 func auditPlacedFeatureFieldDispatch(t *testing.T, sources map[string]string) map[string]string {
 	t.Helper()
-	src, ok := sources["features_part3.go"]
+	src, ok := sources["features_dispatch.go"]
 	if !ok {
-		t.Fatalf("缺少 features_part3.go，无法解析 placePlacedFeatureAt")
+		t.Fatalf("缺少 features_dispatch.go，无法解析 placePlacedFeatureAt")
 	}
-	body := auditFindFunctionBody(t, "features_part3.go", src, "placePlacedFeatureAt")
+	body := auditFindFunctionBody(t, "features_dispatch.go", src, "placePlacedFeatureAt")
 	switchStmt := auditSingleSwitch(t, "placePlacedFeatureAt", body)
 	result := make(map[string]string)
 	for _, stmt := range switchStmt.Body.List {

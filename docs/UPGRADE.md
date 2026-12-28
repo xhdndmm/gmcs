@@ -7,7 +7,7 @@ Java Edition 版本时按以下顺序执行；任何一步失败都应停止，�
 
 - [ ] 更新 `internal/protocol` 的协议版本常量与 `README`/`TODO` 顶部版本。
 - [ ] 检查 Login/Configuration/Play 的 packet ID 表（`internal/protocol/*.go`、
-      `internal/server/session_part3.go` 的分派）。
+      `internal/server/session_play.go` 的分派）。
 - [ ] 跑 `scripts/oracle-check.sh`，用新版官方服务端重新生成/对比包布局。
 - [ ] 更新 `docs/PACKET_ORACLE.md` 的覆盖清单与版本说明。
 

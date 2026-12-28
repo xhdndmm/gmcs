@@ -42,7 +42,7 @@ import (
 //
 // 已知限制（见 docs/TODO.md）：
 //   - 传送冷却随方块实体持久化（原版 TransferCooldown）；
-//   - 实体容器已覆盖漏斗矿车/箱子矿车/箱子船（见 hopper_part2.go 的
+//   - 实体容器已覆盖漏斗矿车/箱子矿车/箱子船（见 hopper_targets.go 的
 //     acquireVehicleTransfer）；特殊/处理型容器覆盖熔炉/酿造台/堆肥桶/
 //     雕纹书架/唱片机/讲台/合成器（合成器只允许插入 9 个输入槽，且禁用
 //     槽位不接受插入）；信标按原版不是 Container，不参与漏斗搬运；

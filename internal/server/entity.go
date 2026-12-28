@@ -941,7 +941,7 @@ var mobKinds = [mobKindCount]mobStats{
 // 村民职业的固定编号；0 = 无业。编号只用于服务端交易表选择与
 // entities.json 持久化，不要求与原版 villager_profession 注册表 ID 对齐；
 // 同步 DATA_VILLAGER_DATA 时由 villagerProfessionRegistryID 映射为原版
-// 注册表 ID（见 entity_part2.go）。
+// 注册表 ID（见 entity_mobs.go）。
 const (
 	villagerProfessionUnemployed uint8 = iota
 	villagerProfessionFarmer
@@ -1576,7 +1576,7 @@ type mob struct {
 	// RaidCaptain 标记该生物是袭击波次/巡逻队生成的袭击队长（原版
 	// Raider 的 isCaptain）：每个波次只标记一只劫掠者，死亡时给击杀玩家
 	// 施加不祥之兆。该标记通过 Raider.DATA_IS_CAPTAIN 元数据同步给客户端
-	// （见 entity_part2.go 的 mobMetadataPackets）。
+	// （见 entity_mobs.go 的 mobMetadataPackets）。
 	RaidCaptain bool
 	// FireTicks 是剩余着火 tick（原版 Entity.remainingFireTicks）：> 0 时每秒
 	// 受 1 点火焰伤害、入水清零，并通过实体共享标志 bit0 同步给客户端。

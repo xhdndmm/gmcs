@@ -41,7 +41,7 @@
 | 测试 | 断言 |
 | --- | --- |
 | `TestServerboundAuditTableMatchesConstants` | 扫描 `internal/protocol` 非测试文件中名字含 `Serverbound` 的常量，每个都必须在表里；表里每一行都通过 `serverboundConstantIDs` 引用真实常量，`id` 与常量值一致。 |
-| `TestServerboundAuditDispatchCoverage` | 扫描 `internal/server/session_part3.go`（Play）与 `session_part2.go`（配置）的 `switch case` 标签：未标记 `ignored` 的行必须出现在对应 switch 中；其解析函数必须是 `internal/server` 非测试代码真实调用过的（`protocol.ParseXxx(...)`）。 |
+| `TestServerboundAuditDispatchCoverage` | 扫描 `internal/server/session_play.go`（Play）与 `session_lifecycle.go`（配置）的 `switch case` 标签：未标记 `ignored` 的行必须出现在对应 switch 中；其解析函数必须是 `internal/server` 非测试代码真实调用过的（`protocol.ParseXxx(...)`）。 |
 | `TestServerboundAuditIgnoredRowsDocumented` | `ignored` 行不得声明处理函数，且必须写明为何可安全忽略。 |
 | `TestServerboundAuditPartialRowsExplained` | `partial` 行必须写明缺失/未使用的字段与原因。 |
 | `TestServerboundAuditVerifiedByTestsExist` | 每个 `verifiedBy` 里的测试函数都真实存在于 `internal/protocol` 或 `internal/server` 的 `*_test.go`。 |
