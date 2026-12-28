@@ -572,8 +572,10 @@ func (r *Router) neighborhoodBaseKeys(chunkX, chunkZ int) []chunkCoord {
 	// 顺序精炼会为 3×3 内每个区块计算 refined 结果，其依赖的更早邻区
 	// 独立结果最多落在中心 7×7 邻域；一起预取可避免地物执行期间按需
 	// 串行生成基础地形。
-	// 所有维度统一采用单遍因果区域地物，仅需 5×5（radius=2）基础地形邻域。
 	radius := 2
+	if r.featureCache != nil && r.regionsEnabled && r.setting.Name != "minecraft:nether" {
+		radius = 3
+	}
 	keys := make([]chunkCoord, 0, (2*radius+1)*(2*radius+1)-1)
 	for dz := -radius; dz <= radius; dz++ {
 		for dx := -radius; dx <= radius; dx++ {
@@ -617,7 +619,7 @@ func (r *Router) applyRegionFeaturesOrdered(chunk *GeneratedChunk, biomes *Biome
 		beardedBase = chunk.cloneTerrain()
 	}
 	r.prefetchBaseNeighborhood(chunk)
-	if r.featureCache != nil {
+	if r.setting.Name == "minecraft:nether" && r.featureCache != nil {
 		// 下界使用单遍因果区域地物：按 (x,z) 递增顺序依次计算 3×3 邻域的
 		// causal 结果，使每个区块读取到的 prior 与最终重放的写入完全一致，
 		// 既消除 R3/R4 错配与 4 跳截断，又避免 5 遍重复计算。
