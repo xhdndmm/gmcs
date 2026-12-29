@@ -348,7 +348,7 @@
 
 ##### 进度体系
 
-- [ ] 新增 Mob Kabob（单次长矛冲锋命中 5 只生物）。
+- [x] 新增 Mob Kabob（单次长矛冲锋命中 5 只生物）。
 - [ ] 更新 How Did We Get Here?、Best Friends Forever、The Parrots and the Bats、Two by Two、Monster Hunter、A Throwaway Joke、Take Aim、It Spreads、Oh Shiny。
 - [ ] 补触发器：`fall_from_height`、`ride_entity_in_lava`、`allay_drop_item_on_block`、`avoid_vibration`、`kill_mob_near_sculk_catalyst`、`thrown_item_picked_up_by_player`。
 

@@ -182,6 +182,7 @@ type advancementDisplayJSON struct {
 
 type advancementIconJSON struct {
 	Item  string `json:"item"`
+	ID    string `json:"id"`
 	Count int32  `json:"count"`
 }
 
@@ -263,7 +264,14 @@ func parseAdvancement(id string, data []byte) (*advancement, error) {
 // parseAdvancementDisplay 解析展示信息并应用原版默认值：frame 缺省为
 // task，show_toast/announce_to_chat 缺省为 true，icon.count 缺省为 1。
 func parseAdvancementDisplay(wire *advancementDisplayJSON) (*advancementDisplay, error) {
-	if wire.Icon == nil || strings.TrimSpace(wire.Icon.Item) == "" {
+	iconItem := ""
+	if wire.Icon != nil {
+		iconItem = strings.TrimSpace(wire.Icon.Item)
+		if iconItem == "" {
+			iconItem = strings.TrimSpace(wire.Icon.ID)
+		}
+	}
+	if iconItem == "" {
 		return nil, fmt.Errorf("display.icon.item 不能为空")
 	}
 	if !advancementTextPresent(wire.Title) {
@@ -288,7 +296,7 @@ func parseAdvancementDisplay(wire *advancementDisplayJSON) (*advancementDisplay,
 	display := &advancementDisplay{
 		Title:          wire.Title,
 		Description:    wire.Description,
-		Icon:           advancementIcon{Item: strings.TrimSpace(wire.Icon.Item), Count: count},
+		Icon:           advancementIcon{Item: iconItem, Count: count},
 		Frame:          frame,
 		Background:     strings.TrimSpace(wire.Background),
 		ShowToast:      true,
@@ -2093,4 +2101,79 @@ func (s *Server) hasAdvancementTab(tabID string) bool {
 	adv := s.advancements.entries[tabID]
 	s.advancements.mu.Unlock()
 	return adv != nil && adv.Parent == "" && adv.Display != nil
+}
+
+// builtinAdvancementMobKabobJSON 对齐 1.21.11 原版 adventure/spear_many_mobs.json（Mob Kabob）。
+const builtinAdvancementMobKabobJSON = `{
+  "parent": "minecraft:adventure/kill_a_mob",
+  "criteria": {
+    "spear_many_mobs": {
+      "conditions": {
+        "count": 5
+      },
+      "trigger": "minecraft:spear_mobs"
+    }
+  },
+  "display": {
+    "description": {"translate": "advancements.adventure.spear_many_mobs.description"},
+    "frame": "goal",
+    "icon": {"count": 1, "id": "minecraft:iron_spear"},
+    "title": {"translate": "advancements.adventure.spear_many_mobs.title"}
+  },
+  "requirements": [["spear_many_mobs"]],
+  "sends_telemetry_event": true
+}`
+
+// registerAdvancementJSON 解析并向当前服务器注册表写入单个进度定义（用于内置进度与测试）。
+func (s *Server) registerAdvancementJSON(id string, data []byte) error {
+	normalized := normalizeAdvancementID(id)
+	adv, err := parseAdvancement(normalized, data)
+	if err != nil {
+		return err
+	}
+	reg := &s.advancements
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+	if reg.entries == nil {
+		reg.entries = make(map[string]*advancement)
+	}
+	reg.entries[normalized] = adv
+	reg.byTrigger = indexAdvancementCriteria(reg.entries)
+	reg.loaded = true
+	return nil
+}
+
+// advancementTriggerSpearMobs 在长矛单次冲锋命中生物后触发 minecraft:spear_mobs。
+// count 为本次冲锋累计命中的去重生物数（Mob Kabob 要求 count >= 5）。
+func advancementTriggerSpearMobs(server *Server, player *session, count int32) {
+	if count <= 0 {
+		return
+	}
+	advancementGrantTriggerMatches(server, player, "minecraft:spear_mobs", func(criterion advancementCriterion) bool {
+		return advancementSpearMobsConditionsMatch(criterion.Conditions, count)
+	})
+}
+
+func advancementSpearMobsConditionsMatch(raw json.RawMessage, count int32) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("{}")) {
+		return true
+	}
+	var cond map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &cond); err != nil {
+		return false
+	}
+	rawCount, ok := cond["count"]
+	if !ok {
+		return true
+	}
+	rc := bytes.TrimSpace(rawCount)
+	if len(rc) > 0 && rc[0] == '{' {
+		return advancementIntBoundsMatch(rc, count)
+	}
+	var minCount int32
+	if err := json.Unmarshal(rc, &minCount); err != nil {
+		return false
+	}
+	return count >= minCount
 }

@@ -617,9 +617,11 @@ func (s *Server) tickPlayerSpearCharge(player *session, vx, vy, vz float64) int 
 			allPackets = append(allPackets, env.packets...)
 		}
 	}
+	uniqueHits := int32(len(player.spearChargeHitTicks))
 	s.entityMu.Unlock()
 
 	if hitCount > 0 {
+		advancementTriggerSpearMobs(s, player, uniqueHits)
 		player.lastAttackEntityID.Store(lastHitID)
 		player.lastAttackAt.Store(nowTick)
 		if kw.HitSound != "" {
