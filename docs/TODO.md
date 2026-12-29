@@ -302,7 +302,7 @@
 
 ##### 协议与数据审计
 
-- [ ] 逐项复核含 TODO/未实现/暂不支持标记的非测试 Go 文件并登记结论。
+- [x] 逐项复核含 TODO/未实现/暂不支持标记的非测试 Go 文件并登记结论（2026-12-29 全仓扫描 `internal/`、`cmd/` 非测试 Go 文件共 73 处匹配，0 处遗留 `// TODO`：① 19 处为明确报错拒绝非法/不支持字段的 fail-closed 防护（选择器、NBT 路径、文本组件、容器组件、密度/样条校验）；② 7 处为可选接口/保守回退（战利品表未知条件/函数、树苗、容器槽位接口、未知地物保留 feature index）；③ 45 处为已登记的已知近似/后续 P1/P2 功能说明；④ 修正 2 处过时注释：`internal/world/vanilla/density.go` 已消除 panic、`internal/server/session_play.go` 已接入命令参数签名校验）。
 - [x] 核对 clientbound 包数 146 vs `PACKET_ORACLE.md` 159 的 13 个差额（口径核实：159 为官方 Config+Play 唯一包 ID 数，现导出 149 个 `Encode*` 函数覆盖 108/159 个 Config+Play ID 与 4 个 Login ID，已更新 `PACKET_ORACLE.md` 与审计回归测试）。
 - [x] 复核 1.21.6–1.21.11 新增数据包逐 ID（对照 1.21.11 官方包与 `PACKET_ORACLE.md` 补齐 `clear_dialog`/`show_dialog`/`code_of_conduct`/`game_test_highlight_pos`/`test_instance_block_status`/`waypoint` 等映射测试）。
 - [x] 下发非同步世界生成注册表标签（`worldgen/structure`、`worldgen/world_preset`、`worldgen/flat_level_generator_preset` 合并进 `AllTags()` 并随配置阶段 `Update Tags` 下发）。

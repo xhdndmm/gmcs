@@ -33,7 +33,7 @@ type Context struct {
 //
 // spline（CubicSpline，单精度）、interpolated（区块级 lattice 三线性插值）、
 // find_top_surface、old_blended_noise（BlendedNoise）均已实现；
-// 未实现的节点类型会 panic 而不是静默返回 0。
+// 未实现的节点类型记录 Evaluator 错误并返回 NaN，不再 panic 或静默返回 0。
 type Evaluator struct {
 	noises *NoiseRegistry
 	// noiseCache 是当前会话的本地噪声指针缓存。NoiseRegistry 是跨 worker
