@@ -65,6 +65,11 @@
 | `log_level` | string | `"info"` | 日志级别：`debug`/`info`/`warn`/`error` |
 | `log_max_size_mb` | int | `16` | 单个日志文件上限（MiB）；超过后当前文件重命名为 `<文件>.1` |
 | `audit_log_file` | string | `"logs/audit.jsonl"` | 审计日志（JSONL）；空值禁用 |
+| `rcon_enabled` | bool | `false` | 启用 Source RCON TCP 远程控制台协议（启用时 `rcon_address` 与 `rcon_password` 必须非空） |
+| `rcon_address` | string | `"127.0.0.1:25575"` | Source RCON TCP 监听地址 |
+| `rcon_password` | string | `""` | Source RCON 认证密码（常量时间校验，空密码禁止启用） |
+| `query_enabled` | bool | `false` | 启用 GameSpy4 UDP Query 服务器状态查询协议 |
+| `query_address` | string | `":25565"` | GameSpy4 UDP Query 监听地址（启用时必须非空） |
 
 `StringList` 类型字段（`starting_items`、`ops` 及 `permissions` 的值）支持
 两种写法：JSON 数组，或单个字符串（`"ops": "Alice"` 等价 `"ops": ["Alice"]`）。

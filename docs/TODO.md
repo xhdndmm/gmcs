@@ -170,4 +170,4 @@
 
 ##### 文档与仓库卫生
 
-- [ ] 更新 README / 架构 / 协议 / 兼容性文档。
+- [x] 更新 README / 架构 / 协议 / 兼容性文档（已同步更新 `docs/README.md`、`docs/CONFIG_AND_TOOLS.md` 与 `docs/MAP_CONVERT.md`）。
