@@ -83,8 +83,8 @@ func TestLootInsertIntoContainer(t *testing.T) {
 	}
 }
 
-// TestLootInsertOverflowDropsAtContainer 验证容器已满时溢出的掉落物在方块
-// 位置生成。
+// TestLootInsertOverflowDropsAtContainer 验证容器已满时对照原版 LootCommand.dropBlock：
+// 溢出物品不会在固定方块中心生成掉落物，容器保持原样并报告未插入数量。
 func TestLootInsertOverflowDropsAtContainer(t *testing.T) {
 	instance, admin, buffer := newLootCommandTestServer(t)
 	loadLootCommandTable(t, instance, "test:loot_insert_five_stone", lootCommandFiveStoneTableJSON)
@@ -118,24 +118,16 @@ func TestLootInsertOverflowDropsAtContainer(t *testing.T) {
 	}
 	instance.entityMu.Lock()
 	dropped := int64(0)
-	positionOK := true
 	for _, entity := range instance.items {
-		if entity.Stack.ItemID != stone {
-			continue
-		}
-		dropped += int64(entity.Stack.Count)
-		if entity.X != 0.5 || entity.Y != 100.5 || entity.Z != 0.5 {
-			positionOK = false
+		if entity.Stack.ItemID == stone {
+			dropped += int64(entity.Stack.Count)
 		}
 	}
 	instance.entityMu.Unlock()
-	if dropped != 5 {
-		t.Fatalf("溢出掉落石头数量 = %d, want 5", dropped)
+	if dropped != 0 {
+		t.Fatalf("原版 /loot insert 溢出不应在世界生成掉落物：dropped = %d, want 0", dropped)
 	}
-	if !positionOK {
-		t.Fatal("溢出掉落物应在方块中心 (0.5,100.5,0.5)")
-	}
-	if output := sessionOutputText(t, buffer.Bytes()); !strings.Contains(output, "5 个物品掉落在容器位置") {
+	if output := sessionOutputText(t, buffer.Bytes()); !strings.Contains(output, "已向容器 minecraft:chest 插入 0 个物品") || !strings.Contains(output, "5 个物品因容器已满未插入") {
 		t.Fatalf("overflow 输出 = %q", output)
 	}
 }

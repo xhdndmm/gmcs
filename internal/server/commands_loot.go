@@ -158,7 +158,7 @@ func (s *Server) executeLootSpawn(player *session, dim world.Dimension, x, y, z 
 }
 
 // executeLootInsert 在指定方块位置抽取一次战利品表，把掉落尽量插入该位置
-// 的容器；容器放不下的部分掉落在方块中心。
+// 的容器；对照原版 LootCommand.dropBlock，容器放不下的溢出物品不生成地面掉落物。
 func (s *Server) executeLootInsert(player *session, dim world.Dimension, x, y, z int, tableID string) {
 	table, err := s.lootCommandTable(tableID)
 	if err != nil {
@@ -174,24 +174,18 @@ func (s *Server) executeLootInsert(player *session, dim world.Dimension, x, y, z
 
 	inserted := int64(0)
 	overflow := int64(0)
-	var leftovers []item.Stack
 	ctx := lootRollContextForCommand(player)
 	for _, stack := range rollLootTable(s, table, ctx) {
 		remaining := target.insert(stack, "")
 		inserted += int64(stack.Count - remaining.Count)
 		if !remaining.IsEmpty() {
 			overflow += int64(remaining.Count)
-			leftovers = append(leftovers, remaining)
 		}
 	}
 	target.commit()
-	for _, stack := range leftovers {
-		s.spawnItem(dim, stack, float64(x)+0.5, float64(y)+0.5, float64(z)+0.5,
-			0, 0.2, 0, itemPickupDelayPlayer)
-	}
 	message := fmt.Sprintf("已向容器 %s 插入 %d 个物品", blockName, inserted)
 	if overflow > 0 {
-		message += fmt.Sprintf("，%d 个物品掉落在容器位置", overflow)
+		message += fmt.Sprintf("（%d 个物品因容器已满未插入）", overflow)
 	}
 	player.tryWrite(protocol.EncodeSystemChat(message))
 }
