@@ -7,7 +7,7 @@
 >
 > 已完成批次、历史记录与本次移出的说明见 [TODO_ARCHIVE.md](TODO_ARCHIVE.md)。
 >
-> 2026-12-29 整理：已完成条目归档至 [TODO_ARCHIVE.md](TODO_ARCHIVE.md) §1.95–§1.100；纯外部客户端视觉/手感、人工对测与长时 soak 验证类条目已删除。世界生成逐方块残差/官方参考对拍类条目已归档并不再作为目标（不追求 0 残差）；外部 1.21.11 审计清单已去重分类至 §2.7。
+> 2026-12-29 整理：已完成条目归档至 [TODO_ARCHIVE.md](TODO_ARCHIVE.md) §1.95–§1.101；纯外部客户端视觉/手感、人工对测与长时 soak 验证类条目已删除。世界生成逐方块残差/官方参考对拍类条目已归档并不再作为目标（不追求 0 残差）；外部 1.21.11 审计清单已去重分类至 §2.7。
 
 ## 待完成
 
@@ -85,10 +85,6 @@
 
 - [~] 代码标记审计（2026-12-28，HEAD `72807161`）：`git grep -l -E 'TODO|未实现|暂不支持' HEAD -- '*.go'` 命中 **71/1459** 个 Go 文件（非测试 56、测试 15）；旧 2026-12-13 文件级表见 [TODO_ARCHIVE.md](TODO_ARCHIVE.md) §1.95。逐项复核含标记的非测试 Go 文件并登记结论，已明确的缺口任务分类到 §2.7。
 
-#### 2.2.7 工程质量与文档
-
-- [x] 清理代码中过期的“未实现”注释：已复核并修正 `entity.go`、`mining.go`、`copper_golem.go` 中与已落地能力矛盾的过期说明（`session_part3.go` 已拆分移除）。
-
 ### 2.4 世界生成待办
 
 - [~] 更多生物：2026-12-26 已在 `internal/server/mob_interact.go` 补齐繁殖喂食
@@ -140,10 +136,8 @@
 
 - [ ] 1,166 注册方块逐方块验收。
 - [ ] `tools/genregistries/shapes.go` 少数装饰方块碰撞盒精确化。
-- [x] 物品自定义名/耐久/铁砧惩罚等未列组件随槽位完整同步；展示框旧式 `tag` 全量组件映射（`spawnGeneratedFrame` 完整解析 `Item` 组件/旧式 `tag`，`applySNBTItemLegacyTag` 补齐 `StoredEnchantments`/`Potion`/`Trim`/`Fireworks` 及 `minecraft:custom_data` 映射）。
 - [ ] `sculk.go` 覆盖全部 40 种 GameEvent、精确遮挡判定、事件玩家级警告。
 - [ ] Sculk Catalyst 异步/无界模拟（覆盖玩家/盔甲架死亡、箭矢/爆炸经验抑制、bloom 动画、灵魂粒子、进度）。
-- [x] 漏斗与矿车/箱子船传输改非快照事务（`acquireVehicleTransfer` 持锁原地读写 `container.slots`/`v.Storage`，消除快照覆盖窗口）。
 - [ ] 活塞逐方块形状、楼梯转角、门铰链侧、特殊容器爆炸、非玩家头颅细粒度状态。
 - [ ] `loot.go` 未知条件/函数、复杂 block tag/NBT 谓词、数据包自定义标签、`enchant_randomly` 数据包标签选项。
 
@@ -152,11 +146,5 @@
 - [ ] `WalkNodeEvaluator`/`FlyNodeEvaluator` 全部代价与特殊方块规则逐项对拍；寻路失败回退对齐（去直线/随机侧移）；飞行与 Allay 三维空气节点代价建模。
 - [ ] 状态效果对寻路/攻击冷却/目标选择的完整模拟；反弃用细项（猫/豹猫年龄阈值、巡逻队例外、猪灵/僵尸村民持久化条件）。
 - [ ] 海豚/守卫者/村民生成权重与结构来源。
-- [x] 山羊完整 `RamAttackGoal` 状态机动画与音效；鹦鹉 `LandOnOwnersShoulderGoal` 自然落肩 + 20/100 tick 冷却 + 肩部环境音；熊猫单亲繁殖路径（补齐尖叫山羊冲撞音效/100–300 冷却/超时中止、`goalParrotCore` 自然落肩 + 20/100 tick 冷却 + 80 tick 肩部环境音，及 `pandaOffspringGenes(mother, nil)` 与刷怪蛋单亲繁殖）。
-- [x] 村民完整 POI 重寻与职业方块变更动画；流浪商人与巡逻队村庄规避；狼湿身含雨水（已补齐 `reacquireVillagerJobSite` 与 Entity Event 14 广播、`isNearVillagePOI` 32 格规避及 `tickWolfShakeLocked` 雨水湿身判定）。
-- [x] 鸣骇者 `HeartHealth=20`、受击无敌帧、近战转嫁伤害（按 1.21.11 原版语义：心脏无独立血量，受击经 8 tick 无敌帧 + 100 tick 裂纹转嫁并广播 Entity Event 66 sway 动画）。
-- [x] 反作弊各状态阈值逐项对拍；深海探索者服务端权威游泳；荆棘生物护甲耐久（已补齐 `mobThornsReflectWithPackets` 2 点耐久损耗、碎裂清空与 `SetEquipment` 广播，并验证深海探索者与反作弊测试）。
-- [x] 烟花伤害/爆炸击退精确化；床躺姿/朝向服务端建模；骑乘挽具与玩家 64/80 格动态元数据同步验证（`damageFireworkBurst` 对齐原版 `5+2*stars` 衰减公式、视线遮挡与爆炸击退；`startSleeping`/`setSleeping` 建模床头躺姿坐标/朝向及 `DATA_SLEEPING_POS_ID` 索引 14；`mobMetadataPackets` 补齐坐骑鞍具与 `SetPassengers` 并验证 64/80 格追踪同步）。
-- [x] 下界传送门框架搜索顺序、出口相对位点/安全落点；末地出口平台逐项布局（`findExistingNetherPortal` 按整数距离平方 + 最低 Y 排序，`netherPortalExitPosition` 优先头脚 2 格畅通且有实体支撑侧，`ensureEndPlatform` 每次进入均补齐 5×5 黑曜石并清空上方 3 格）。
 
 ##### 文档与仓库卫生

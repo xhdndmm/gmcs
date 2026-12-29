@@ -1,7 +1,7 @@
 
 # TODO 归档：已完成批次
 
-> 本文件是 [TODO.md](TODO.md) 的已完成工作归档，保存编号 `1.1`–`1.100` 的
+> 本文件是 [TODO.md](TODO.md) 的已完成工作归档，保存编号 `1.1`–`1.101` 的
 > 批次记录与早期功能明细。**当前可执行工作不在这里**：路线图与待完成项见
 > [TODO.md](TODO.md)；整理前快照与已知限制见本文 §1.93。
 >
@@ -21,6 +21,7 @@
 
 | 编号 | 主题 | 日期 |
 | --- | --- | --- |
+| [1.101](#1101-p2p3-生物战斗传送门与元数据修复已完成条目2026-12-29-归档) | P2/P3 生物、战斗、传送门、床与元数据修复已完成条目 | 2026-12-29 |
 | [1.100](#1100-p2p3-持久化运维与命令补齐已完成条目2026-12-29-归档) | P2/P3 持久化、区块卸载、spawn chunk、RCON/Query、/place template 与文档补齐已完成条目 | 2026-12-29 |
 | [1.99](#199-世界生成逐方块残差与官方参考对拍条目2026-12-29-归档) | 世界生成逐方块残差与官方参考对拍条目（不再追求 0 残差） | 2026-12-29 |
 | [1.98](#198-p2p3-命令持久化与方块修复已完成条目2026-12-29-归档) | P2/P3 命令、持久化、天气、配方书与方块修复已完成条目（从待办中移出） | 2026-12-29 |
@@ -126,6 +127,28 @@
 
 > 编号 1.47 在历史批次中从未使用（空缺）；为不破坏历史引用，其余编号
 > 保持原样，未重新编号。
+
+## 1.101 P2/P3 生物、战斗、传送门与元数据修复已完成条目（2026-12-29 归档）
+
+> 本批从 `TODO.md` 移出已完成并标记 `[x]` 的条目：过期注释清理、鸣骇者心脏/无敌帧/转嫁、展示框旧式 tag 组件映射、荆棘护甲耐久、载具容器传输事务、狼雨水湿身/村民 POI/巡逻队与流浪商人规避、下界/末地传送门与出口平台、烟花/床躺姿/坐骑元数据同步、山羊冲撞状态机、鹦鹉自然落肩与熊猫单亲繁殖。
+
+- [x] 清理代码中过期的“未实现”注释：已复核并修正 `entity.go`、`mining.go`、`copper_golem.go` 中与已落地能力矛盾的过期说明（`session_part3.go` 已拆分移除）。
+
+- [x] 物品自定义名/耐久/铁砧惩罚等未列组件随槽位完整同步；展示框旧式 `tag` 全量组件映射（`spawnGeneratedFrame` 完整解析 `Item` 组件/旧式 `tag`，`applySNBTItemLegacyTag` 补齐 `StoredEnchantments`/`Potion`/`Trim`/`Fireworks` 及 `minecraft:custom_data` 映射）。
+
+- [x] 漏斗与矿车/箱子船传输改非快照事务（`acquireVehicleTransfer` 持锁原地读写 `container.slots`/`v.Storage`，消除快照覆盖窗口）。
+
+- [x] 山羊完整 `RamAttackGoal` 状态机动画与音效；鹦鹉 `LandOnOwnersShoulderGoal` 自然落肩 + 20/100 tick 冷却 + 肩部环境音；熊猫单亲繁殖路径（补齐尖叫山羊冲撞音效/100–300 冷却/超时中止、`goalParrotCore` 自然落肩 + 20/100 tick 冷却 + 80 tick 肩部环境音，及 `pandaOffspringGenes(mother, nil)` 与刷怪蛋单亲繁殖）。
+
+- [x] 村民完整 POI 重寻与职业方块变更动画；流浪商人与巡逻队村庄规避；狼湿身含雨水（已补齐 `reacquireVillagerJobSite` 与 Entity Event 14 广播、`isNearVillagePOI` 32 格规避及 `tickWolfShakeLocked` 雨水湿身判定）。
+
+- [x] 鸣骇者 `HeartHealth=20`、受击无敌帧、近战转嫁伤害（按 1.21.11 原版语义：心脏无独立血量，受击经 8 tick 无敌帧 + 100 tick 裂纹转嫁并广播 Entity Event 66 sway 动画）。
+
+- [x] 反作弊各状态阈值逐项对拍；深海探索者服务端权威游泳；荆棘生物护甲耐久（已补齐 `mobThornsReflectWithPackets` 2 点耐久损耗、碎裂清空与 `SetEquipment` 广播，并验证深海探索者与反作弊测试）。
+
+- [x] 烟花伤害/爆炸击退精确化；床躺姿/朝向服务端建模；骑乘挽具与玩家 64/80 格动态元数据同步验证（`damageFireworkBurst` 对齐原版 `5+2*stars` 衰减公式、视线遮挡与爆炸击退；`startSleeping`/`setSleeping` 建模床头躺姿坐标/朝向及 `DATA_SLEEPING_POS_ID` 索引 14；`mobMetadataPackets` 补齐坐骑鞍具与 `SetPassengers` 并验证 64/80 格追踪同步）。
+
+- [x] 下界传送门框架搜索顺序、出口相对位点/安全落点；末地出口平台逐项布局（`findExistingNetherPortal` 按整数距离平方 + 最低 Y 排序，`netherPortalExitPosition` 优先头脚 2 格畅通且有实体支撑侧，`ensureEndPlatform` 每次进入均补齐 5×5 黑曜石并清空上方 3 格）。
 
 ## 1.100 P2/P3 持久化、运维与命令补齐已完成条目（2026-12-29 归档）
 
