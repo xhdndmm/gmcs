@@ -346,9 +346,13 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 			m.LeashHolder = [16]byte{}
 			m.LeashHolderID = 0
 			packets = append(packets, protocol.EncodeSetEntityLink(m.ID, 0))
-		} else {
+		} else if len(m.MobPassengers) == 0 {
+			// 1.21.11 MC-304212：被其他生物骑乘时禁止拴绳；移除骑手后可正常拴绳。
 			m.LeashHolder = player.uuid
 			m.LeashHolderID = player.entityID
+			if m.Kind == mobZombieHorse {
+				m.PersistenceRequired = true
+			}
 			packets = append(packets, protocol.EncodeSetEntityLink(m.ID, player.entityID))
 			consumed = true
 		}
@@ -523,6 +527,9 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 		equipped := held
 		equipped.Count = 1
 		m.Equipment[protocol.EquipmentBody] = equipped
+		if m.Kind == mobZombieHorse {
+			m.PersistenceRequired = true
+		}
 		packets = append(packets, mobEquipmentPacket(m))
 		consumed = true
 	} else if (m.Kind == mobCow || m.Kind == mobMooshroom) && !m.Baby && isItem(held, "minecraft:bucket") {
@@ -541,6 +548,15 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 		if stack, ok := s.rollPiglinBarter(); ok {
 			m.PiglinBarterTicks = piglinBarterAdmireTicks
 			m.PiglinBarterResult = stack
+			consumed = true
+		}
+	} else if m.Kind == mobZombieHorse && !m.Baby && isItem(held, "minecraft:red_mushroom") {
+		// 1.21.11 僵尸马：红蘑菇治疗（+3 HP）并将僵尸马转为持久化。
+		m.PersistenceRequired = true
+		if m.Health < stats.health {
+			m.Health = min(stats.health, m.Health+3)
+			packets = append(packets, protocol.EncodeEntityMetadataFloat(
+				m.ID, protocol.EntityMetadataLivingHealthIndex, m.Health))
 			consumed = true
 		}
 	} else if m.Kind == mobCamelHusk && !m.Baby && m.Health < stats.health &&
@@ -768,6 +784,9 @@ func armorStandSwapItem(player *session, m *mob, slot int, held item.Stack, hand
 
 // mobAcceptsFood 报告物品是否属于该生物的食用标签。
 func mobAcceptsFood(kind mobKind, stack item.Stack) bool {
+	if kind == mobZombieHorse {
+		return isItem(stack, "minecraft:red_mushroom")
+	}
 	tag := mobFoodTag(kind)
 	return tag != "" && registry.ItemInTag(tag, stack.ItemID)
 }

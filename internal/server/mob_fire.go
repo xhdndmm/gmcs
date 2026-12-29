@@ -54,7 +54,8 @@ type mobEnvironment struct {
 // 实体标签：僵尸/骷髅/尸壳/溺尸等亡灵；苦力怕/蜘蛛/末影人不会）。
 func burnsInDaylight(kind mobKind) bool {
 	return kind == mobZombie || kind == mobSkeleton || kind == mobStray ||
-		kind == mobDrowned || kind == mobPhantom
+		kind == mobDrowned || kind == mobPhantom ||
+		kind == mobZombieHorse || kind == mobZombieNautilus
 }
 
 // mobSensitiveToWater 报告该生物是否水敏感（原版 Entity.isSensitiveToWater：
@@ -186,9 +187,12 @@ func (s *Server) tickMobEnvironmentWithBlocks(w *world.World, m *mob, box world.
 	if !m.Dead && burnsInDaylight(m.Kind) && m.Dim == world.DimensionOverworld &&
 		!inWater && !s.isNight() && !inRain &&
 		canSeeSky(w, int(math.Floor(m.X)), int(math.Floor(m.Y)), int(math.Floor(m.Z))) {
+		// 穿戴马铠的僵尸马或穿戴鹦鹉螺铠的僵尸鹦鹉螺免于阳光燃烧。
+		protectedByBodyArmor := (m.Kind == mobZombieHorse || m.Kind == mobZombieNautilus) &&
+			!m.Equipment[protocol.EquipmentBody].IsEmpty()
 		// 原版头盔会挡住阳光点燃，并改为消耗头部装备耐久（下一次 RNG 由
 		// 耐久损耗分支消费），因此有头盔时不设置 FireTicks。
-		if !s.damageMobHeadEquipmentLocked(m, &env) && m.FireTicks < mobFireBlockTicks {
+		if !protectedByBodyArmor && !s.damageMobHeadEquipmentLocked(m, &env) && m.FireTicks < mobFireBlockTicks {
 			m.FireTicks = mobFireBlockTicks
 		}
 	}

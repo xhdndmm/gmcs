@@ -1391,11 +1391,11 @@ var biomeHostileMobs = map[string][]mobKind{
 	"minecraft:forest":                   {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch},
 	"minecraft:birch_forest":             {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch},
 	"minecraft:dark_forest":              {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch},
-	"minecraft:plains":                   {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch},
-	"minecraft:sunflower_plains":         {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch},
+	"minecraft:plains":                   {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch, mobZombieHorse},
+	"minecraft:sunflower_plains":         {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch, mobZombieHorse},
 	"minecraft:taiga":                    {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch},
-	"minecraft:savanna":                  {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch},
-	"minecraft:savanna_plateau":          {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch},
+	"minecraft:savanna":                  {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch, mobZombieHorse},
+	"minecraft:savanna_plateau":          {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch, mobZombieHorse},
 	"minecraft:badlands":                 {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch},
 	"minecraft:eroded_badlands":          {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch},
 	"minecraft:wooded_badlands":          {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch},
@@ -1406,7 +1406,7 @@ var biomeHostileMobs = map[string][]mobKind{
 	"minecraft:windswept_hills":          {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
 	"minecraft:windswept_forest":         {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
 	"minecraft:windswept_gravelly_hills": {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
-	"minecraft:windswept_savanna":        {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
+	"minecraft:windswept_savanna":        {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobZombieHorse},
 	"minecraft:stony_shore":              {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
 	"minecraft:beach":                    {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
 	"minecraft:snowy_beach":              {mobStray, mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
@@ -2859,6 +2859,10 @@ func (s *Server) addMobSpawnWithPandaGenes(dim world.Dimension, kind mobKind, x,
 		CreakingSpawnChecked: kind == mobCreaking,
 	}
 	m.HorseJumpStrength = s.rollHorseJumpStrength(kind)
+	if kind == mobZombieHorse {
+		// 1.21.11 僵尸马随机速度区间 [0.175, 0.25]，由同一次随机属性派生以保持 RNG 序列稳定。
+		m.HorseSpeed = 0.175 + (m.HorseJumpStrength-0.5)*0.375
+	}
 	if zombieFamily(kind) {
 		// Zombie.randomizeReinforcementsChance：生成时把
 		// spawn_reinforcements 属性随机为 0–0.1。
@@ -3809,6 +3813,9 @@ func (s *Server) dropMobLoot(kind mobKind, dim world.Dimension, x, y, z float64,
 		}
 	case mobHusk:
 		spawn("minecraft:rotten_flesh", int32(s.nextRandom()%3)+s.lootingExtra(looting))
+	case mobZombieHorse:
+		// 1.21.11 僵尸马击杀掉落 2–3 腐肉（含抢夺加成）。
+		spawn("minecraft:rotten_flesh", 2+int32(s.nextRandom()%2)+s.lootingExtra(looting))
 	case mobCamelHusk:
 		spawn("minecraft:rotten_flesh", int32(s.nextRandom()%3)+s.lootingExtra(looting))
 	case mobCreaking:
@@ -4181,4 +4188,37 @@ func (s *Server) damagePlayerWithMessage(player *session, amount float32, source
 		s.applyThornsReflect(player, sourceMobID, reflect)
 	}
 	return true
+}
+
+// spawnZombieHorseWithRider 按 1.21.11 规则在黑暗平原/热带草原自然生成
+// 僵尸马并附带手持长矛的僵尸骑手（计入敌对刷怪上限，骑手死亡有概率掉红蘑菇）。
+func (s *Server) spawnZombieHorseWithRider(dim world.Dimension, x, y, z float64) (*mob, *mob) {
+	horse := s.addMob(dim, mobZombieHorse, x, y, z)
+	if horse == nil {
+		return nil, nil
+	}
+	rider := s.addMob(dim, mobZombie, x, y+1.1, z)
+	if rider == nil {
+		return horse, nil
+	}
+	s.entityMu.Lock()
+	if spearID, err := registry.ItemID("minecraft:iron_spear"); err == nil {
+		rider.Equipment[protocol.EquipmentMainHand] = item.Stack{ItemID: spearID, Count: 1}
+	}
+	horse.MobPassengers = []*mob{rider}
+	rider.PassengerParentID = horse.ID
+	s.entityMu.Unlock()
+	return horse, rider
+}
+
+// dropZombieHorseRiderRedMushroom 结算僵尸马骑手死亡时概率掉落红蘑菇（50%）。
+func (s *Server) dropZombieHorseRiderRedMushroom(dim world.Dimension, x, y, z float64) bool {
+	if s.nextRandom()%2 != 0 {
+		return false
+	}
+	if id, err := registry.ItemID("minecraft:red_mushroom"); err == nil {
+		s.spawnMobLootStack(dim, item.Stack{ItemID: id, Count: 1}, x, y, z)
+		return true
+	}
+	return false
 }

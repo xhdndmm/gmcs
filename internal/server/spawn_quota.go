@@ -252,6 +252,10 @@ func (s *Server) spawnNaturalMob(dim world.Dimension, kind mobKind, x, y, z floa
 	if s.vanillaMobChunkDensityExceeded(dim, bx, bz, mobVanillaCategoryOf(kind)) {
 		return nil
 	}
+	if kind == mobZombieHorse {
+		horse, _ := s.spawnZombieHorseWithRider(dim, x, y, z)
+		return horse
+	}
 	return s.addMob(dim, kind, x, y, z)
 }
 

@@ -786,7 +786,7 @@ var mobKinds = [mobKindCount]mobStats{
 		spawnWeight: 1, passive: true,
 	},
 	mobZombieHorse: {
-		name: "minecraft:zombie_horse", health: 15, walkSpeed: 0.08, followRange: 0, damage: 0,
+		name: "minecraft:zombie_horse", health: 25, walkSpeed: 0.08, followRange: 0, damage: 0,
 		experience: 1, hurtSound: "minecraft:entity.zombie_horse.hurt", deathSound: "minecraft:entity.zombie_horse.death",
 		spawnWeight: 1, passive: true,
 	},
@@ -1394,6 +1394,7 @@ type mob struct {
 	// 属性，读档后由 horseJumpStrength 回退到基础值。HorseJumping/HorseJumpVelY
 	// 是服务端推进的跳跃竖直速度（水平移动仍以客户端 Move Vehicle 为准）。
 	HorseJumpStrength float64
+	HorseSpeed        float64
 	HorseJumping      bool
 	HorseJumpVelY     float64
 	// HorseStanding/HorseStandingTicks 对应 AbstractHorse.DATA_ID_FLAGS
