@@ -5,8 +5,10 @@
 package server
 
 import (
+	"bytes"
 	"testing"
 
+	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
@@ -174,5 +176,42 @@ func TestCreakingHeartAbsorbsEnvironmentDamage(t *testing.T) {
 	}
 	if state := w.BlockAt(8, groundY+1, 8); state == world.AirBlock {
 		t.Fatal("心脏方块不应因一次伤害被移除")
+	}
+}
+
+func TestCreakingMeleeHeartTransferInvulnAndSwayEvent(t *testing.T) {
+	instance, _, m, _, groundY, _ := creakingHeartArena(t)
+
+	var buf bytes.Buffer
+	watcher := &session{server: instance, writer: &buf, name: "Watcher"}
+	watcher.joined.Store(true)
+	watcher.setPlayerPosition(9.5, float64(groundY+1), 9.5, 0, 0)
+	instance.mu.Lock()
+	instance.players[[16]byte{7}] = watcher
+	instance.mu.Unlock()
+
+	// 首次受击：进入 8 tick 无敌帧与 100 tick 裂纹，并广播 Entity Event 66（sway）。
+	if !instance.damageCreakingViaHeart(m.ID, 6) {
+		t.Fatal("first melee hit should be absorbed by creaking heart")
+	}
+	if m.CreakingHurtTicks != creakingHeartHurtTicks || m.CreakingHeartCrackTicks != creakingHeartCrackTicks {
+		t.Fatalf("hurt=%d crack=%d, want %d/%d", m.CreakingHurtTicks, m.CreakingHeartCrackTicks, creakingHeartHurtTicks, creakingHeartCrackTicks)
+	}
+	wantPkt := protocol.EncodeEntityEvent(m.ID, protocol.EntityEventCreakingSway)
+	if !bytes.Contains(buf.Bytes(), wantPkt) {
+		t.Fatalf("expected EntityEventCreakingSway (%d) broadcast on first hit", protocol.EntityEventCreakingSway)
+	}
+
+	// 无敌帧内重复受击：仍被吸收但不重复广播 sway，且不刷新无敌帧。
+	buf.Reset()
+	m.CreakingHurtTicks = 5
+	if !instance.damageCreakingViaHeart(m.ID, 6) {
+		t.Fatal("hit during invuln window should still be absorbed")
+	}
+	if m.CreakingHurtTicks != 5 {
+		t.Fatalf("invuln hit should not reset CreakingHurtTicks: got %d, want 5", m.CreakingHurtTicks)
+	}
+	if bytes.Contains(buf.Bytes(), wantPkt) {
+		t.Fatal("invuln hit should not broadcast duplicate EntityEventCreakingSway")
 	}
 }

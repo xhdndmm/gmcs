@@ -63,6 +63,8 @@ const (
 	// EntityEventArmadilloPeek 是犰狳在 scared 状态下的窥视动画事件
 	// （1.21.11 Armadillo.handleEntityEvent 的 byte 64）。
 	EntityEventArmadilloPeek = 64
+	// EntityEventCreakingSway 是绑定心脏的鸣骇者受击摇晃动画事件（1.21.11 Creaking.handleEntityEvent 的 byte 66）。
+	EntityEventCreakingSway = 66
 )
 
 // Interact 动作（Interact 包的第二个 varint）。
