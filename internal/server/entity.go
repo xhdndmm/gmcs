@@ -3038,8 +3038,8 @@ func (s *Server) pandaSneezeLocked(m *mob, w *world.World, ageUps *[]pendingPack
 //   - registerGoals 还添加了 AvoidEntityGoal：僵尸 8 格、唤魔者 12 格、
 //     卫道士 8 格、恼鬼 8 格、掠夺者 15 格、幻术师 12 格、僵尸猪灵 10 格。
 //
-// gmcs 没有 UseItemGoal/Goal 系统，用每个 tick 的状态机近似；饮用音效与
-// 20 tick 使用动画未实现。
+// 流浪商人饮用隐身药水/牛奶以每 tick 状态机驱动（已接入 Goal/Selector 调度）；
+// 饮用音效与 20 tick 使用动画仍为简化实现。
 const (
 	wanderingTraderPotionDurationTicks = int32(3600)
 	// wanderingTraderInvisibleFlag 是 Entity 共享 flags 的 bit 5

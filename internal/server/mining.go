@@ -38,7 +38,7 @@ import (
 // 已知限制（见 docs/TODO.md）：
 //   - 急迫/挖掘疲劳已接入；潮涌核心通过 applyConduitPower 下发潮涌能量与
 //     急迫等子效果（见 effects.go）间接覆盖导管之力挖掘加速；
-//   - 出生点保护已接入；冒险模式 mayBuild 的完整物品组件语义仍待补；
+//   - 出生点保护与冒险模式 can_place_on/can_break（含 NBT 与嵌套 DataComponentMatcher 谓词）已接入；
 //   - 延迟破坏的耐久损耗由读循环在下一个数据包处补发（Tick 线程不访问物品栏）。
 
 const (
