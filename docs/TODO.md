@@ -125,7 +125,7 @@
 
 - [ ] `waypoint_transmit_range` 属性与 Waypoint 网络包（定位条）。
 - [ ] Dialogs 对话框系统（注册表定义、表单控件、内置对话框、暂停菜单快捷操作）。
-- [ ] `/place template`。
+- [x] `/place template`（支持 `pos`/`rotation`/`mirror`/`integrity`/`seed`/`strict` 与模板实体/方块实体/处理器列表）。
 
 ##### 1.21.9 与运维协议
 

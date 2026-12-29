@@ -226,3 +226,115 @@ func TestPlaceTemplateSpawnsEntityWithComplexNBT(t *testing.T) {
 		t.Fatalf("复杂 NBT 实体出现重复生成: count=%d", countAfter)
 	}
 }
+
+func TestPlaceTemplateIntegritySeedAndStrict(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	cfg.Ops = []string{"Builder"}
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := instance.testWorld()
+	defer w.Close()
+	var buffer bytes.Buffer
+	player := &session{server: instance, writer: &buffer, name: "Builder"}
+	if _, err := w.Chunk(0, 0); err != nil {
+		t.Fatal(err)
+	}
+	clearArea := func() {
+		for x := -16; x <= 32; x++ {
+			for z := -16; z <= 32; z++ {
+				for y := 60; y <= 90; y++ {
+					w.SetBlock(x, y, z, world.AirBlock)
+				}
+			}
+		}
+	}
+	countBlocks := func() int {
+		count := 0
+		for x := -16; x <= 32; x++ {
+			for z := -16; z <= 32; z++ {
+				for y := 60; y <= 90; y++ {
+					if w.BlockAt(x, y, z) != world.AirBlock {
+						count++
+					}
+				}
+			}
+		}
+		return count
+	}
+
+	tmpl := "minecraft:village/plains/houses/plains_small_house_1"
+	clearArea()
+	instance.handleCommand(player, "/place template "+tmpl+" 0 64 0 none none 1.0 42 strict blocks")
+	fullCount := countBlocks()
+	if fullCount == 0 {
+		t.Fatal("full integrity placed 0 blocks")
+	}
+
+	// integrity=0.5 + 固定 seed 应确定性减少放置方块数量。
+	clearArea()
+	buffer.Reset()
+	instance.handleCommand(player, "/place template "+tmpl+" 0 64 0 none none 0.5 12345 strict blocks")
+	halfCount1 := countBlocks()
+	if halfCount1 <= 0 || halfCount1 >= fullCount {
+		t.Fatalf("integrity 0.5 count = %d, want (0, %d)", halfCount1, fullCount)
+	}
+	clearArea()
+	instance.handleCommand(player, "/place template "+tmpl+" 0 64 0 none none 0.5 12345 strict blocks")
+	halfCount2 := countBlocks()
+	if halfCount1 != halfCount2 {
+		t.Fatalf("same seed produced different counts: %d vs %d", halfCount1, halfCount2)
+	}
+
+	// integrity=0.0 不放置任何方块。
+	clearArea()
+	buffer.Reset()
+	instance.handleCommand(player, "/place template "+tmpl+" 0 64 0 none none 0.0 12345 blocks")
+	if got := countBlocks(); got != 0 {
+		t.Fatalf("integrity 0.0 placed %d blocks, want 0", got)
+	}
+
+	// 非法 integrity 报错。
+	buffer.Reset()
+	instance.handleCommand(player, "/place template "+tmpl+" 0 64 0 none none 1.5")
+	if out := sessionOutputText(t, buffer.Bytes()); !strings.Contains(out, "0.0") {
+		t.Fatalf("invalid integrity output = %q", out)
+	}
+
+	// strict vs non-strict 邻域红石更新差异验证。
+	redstoneSurface := vanilla.SurfaceBlock{Name: "minecraft:redstone_block"}
+	redstoneBlock, ok := world.SurfaceBlockState(redstoneSurface)
+	if !ok {
+		t.Fatal("missing minecraft:redstone_block state")
+	}
+	lampOff, ok := world.SurfaceBlockState(vanilla.SurfaceBlock{Name: "minecraft:redstone_lamp", Properties: map[string]string{"lit": "false"}})
+	if !ok {
+		t.Fatal("missing minecraft:redstone_lamp[lit=false] state")
+	}
+	lampLit, ok := world.SurfaceBlockState(vanilla.SurfaceBlock{Name: "minecraft:redstone_lamp", Properties: map[string]string{"lit": "true"}})
+	if !ok {
+		t.Fatal("missing minecraft:redstone_lamp[lit=true] state")
+	}
+	w.SetBlock(5, 70, 5, lampOff)
+	w.SetBlock(6, 70, 5, world.AirBlock)
+	if _, err := instance.applyPlacementChangesWithMode(world.DimensionOverworld, w, []vanilla.BlockChange{
+		{X: 6, Y: 70, Z: 5, Block: redstoneSurface},
+	}, true); err != nil {
+		t.Fatal(err)
+	}
+	if w.BlockAt(6, 70, 5) != redstoneBlock || w.BlockAt(5, 70, 5) != lampOff {
+		t.Fatalf("strict mode should not trigger neighbor redstone lamp update: lamp=%d", w.BlockAt(5, 70, 5))
+	}
+	w.SetBlock(6, 70, 5, world.AirBlock)
+	if _, err := instance.applyPlacementChangesWithMode(world.DimensionOverworld, w, []vanilla.BlockChange{
+		{X: 6, Y: 70, Z: 5, Block: redstoneSurface},
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+	if w.BlockAt(5, 70, 5) != lampLit {
+		t.Fatalf("non-strict mode should trigger neighbor redstone lamp update: got=%d want=%d", w.BlockAt(5, 70, 5), lampLit)
+	}
+}

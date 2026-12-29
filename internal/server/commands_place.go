@@ -8,10 +8,12 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/rand"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"gmcs/internal/protocol"
 	"gmcs/internal/world"
@@ -181,6 +183,10 @@ func commandPlacementFor(dim world.Dimension, seed int64) (*vanilla.Placement, e
 // applyPlacementChanges 把生成结果按最终状态去重后写入世界并广播方块/光照
 // 更新。重复坐标只保留最后一次写入，避免中间状态触发无意义的包。
 func (s *Server) applyPlacementChanges(dim world.Dimension, w *world.World, changes []vanilla.BlockChange) (int, error) {
+	return s.applyPlacementChangesWithMode(dim, w, changes, true)
+}
+
+func (s *Server) applyPlacementChangesWithMode(dim world.Dimension, w *world.World, changes []vanilla.BlockChange, strict bool) (int, error) {
 	if len(changes) == 0 {
 		return 0, nil
 	}
@@ -238,6 +244,10 @@ func (s *Server) applyPlacementChanges(dim world.Dimension, w *world.World, chan
 		s.broadcastBlockUpdateNoLightTo(players, dim, pos[0], pos[1], pos[2], int32(state))
 		lightChunks[chunkPos] = struct{}{}
 		changed++
+		if !strict {
+			s.updateRedstoneAround(dim, pos[0], pos[1], pos[2])
+			s.updateFluidsAround(dim, pos[0], pos[1], pos[2])
+		}
 	}
 	for chunk := range lightChunks {
 		s.broadcastLightUpdatesAroundTo(players, dim, chunk[0]<<4, chunk[1]<<4)
@@ -289,10 +299,11 @@ func (s *Server) applyPlacementBlockEntities(dim world.Dimension, w *world.World
 	return changed, nil
 }
 
-// handlePlaceTemplateCommand 实现 /place template <模板> [x y z] [rotation]
-// [mirror] [blocks|entities]。默认同时放置方块与模板实体；flags 可只选其一。
+// handlePlaceTemplateCommand 实现原版 1.21.6+ /place template <模板> [x y z]
+// [rotation] [mirror] [integrity] [seed] [strict] [blocks|entities] [processors <name>]。
+// 默认同时放置方块与模板实体；integrity∈[0,1] 按 seed 决定放置概率，strict 跳过邻域更新。
 func (s *Server) handlePlaceTemplateCommand(player *session, source commandSource, fields []string) (out commandResult) {
-	const usage = "用法：/place template <模板> [x y z] [rotation] [mirror] [blocks|entities]"
+	const usage = "用法：/place template <模板> [x y z] [rotation] [mirror] [integrity] [seed] [strict] [blocks|entities]"
 	if len(fields) < 2 {
 		player.tryWrite(protocol.EncodeSystemChat(usage))
 		return
@@ -308,6 +319,11 @@ func (s *Server) handlePlaceTemplateCommand(player *session, source commandSourc
 	rotation := "none"
 	mirror := "none"
 	processorName := ""
+	integrity := 1.0
+	integritySpecified := false
+	seed := int64(0)
+	seedSpecified := false
+	strict := false
 	blocks, entities := true, true
 	flagsSpecified := false
 	index := 2
@@ -339,8 +355,28 @@ func (s *Server) handlePlaceTemplateCommand(player *session, source commandSourc
 		mirror = strings.ToLower(fields[index])
 		index++
 	}
+	if index < len(fields) {
+		if val, err := strconv.ParseFloat(fields[index], 64); err == nil {
+			if math.IsNaN(val) || val < 0 || val > 1 {
+				player.tryWrite(protocol.EncodeSystemChat("完整度 integrity 必须在 0.0 到 1.0 之间。"))
+				return
+			}
+			integrity = val
+			integritySpecified = true
+			index++
+		}
+	}
+	if integritySpecified && index < len(fields) {
+		if val, err := strconv.ParseInt(fields[index], 10, 64); err == nil {
+			seed = val
+			seedSpecified = true
+			index++
+		}
+	}
 	for ; index < len(fields); index++ {
 		switch strings.ToLower(fields[index]) {
+		case "strict":
+			strict = true
 		case "blocks":
 			if !flagsSpecified {
 				blocks, entities = false, false
@@ -399,12 +435,44 @@ func (s *Server) handlePlaceTemplateCommand(player *session, source commandSourc
 	changed := 0
 	blockEntitiesChanged := 0
 	if blocks {
-		changed, err = s.applyPlacementChanges(source.dim, w, result.Changes)
+		blockChanges := result.Changes
+		blockEntityChanges := result.BlockEntities
+		if integrity < 1.0 {
+			if integrity <= 0.0 {
+				blockChanges = nil
+				blockEntityChanges = nil
+			} else {
+				useSeed := seed
+				if !seedSpecified {
+					useSeed = time.Now().UnixNano()
+				}
+				rng := rand.New(rand.NewSource(useSeed))
+				filtered := make([]vanilla.BlockChange, 0, len(blockChanges))
+				keptPos := make(map[[3]int]struct{}, len(blockChanges))
+				for _, ch := range blockChanges {
+					if rng.Float64() < integrity {
+						filtered = append(filtered, ch)
+						keptPos[[3]int{ch.X, ch.Y, ch.Z}] = struct{}{}
+					}
+				}
+				blockChanges = filtered
+				if len(blockEntityChanges) > 0 {
+					filteredBE := make([]vanilla.TemplateBlockEntityChange, 0, len(blockEntityChanges))
+					for _, be := range blockEntityChanges {
+						if _, ok := keptPos[[3]int{be.X, be.Y, be.Z}]; ok {
+							filteredBE = append(filteredBE, be)
+						}
+					}
+					blockEntityChanges = filteredBE
+				}
+			}
+		}
+		changed, err = s.applyPlacementChangesWithMode(source.dim, w, blockChanges, strict)
 		if err != nil {
 			player.tryWrite(protocol.EncodeSystemChat(err.Error()))
 			return
 		}
-		blockEntitiesChanged, err = s.applyPlacementBlockEntities(source.dim, w, result.BlockEntities)
+		blockEntitiesChanged, err = s.applyPlacementBlockEntities(source.dim, w, blockEntityChanges)
 		if err != nil {
 			player.tryWrite(protocol.EncodeSystemChat(err.Error()))
 			return
