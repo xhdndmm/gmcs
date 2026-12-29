@@ -134,6 +134,11 @@ type Server struct {
 	lootMu       sync.Mutex
 	lootTables   map[string]lootTable
 	datapackTags map[string]map[string][]string
+
+	// 1.21.11 Timelines（data/<ns>/timeline/<id>.json）。
+	timelinesMu     sync.RWMutex
+	timelines       map[string]timelineDefinition
+	timelinesLoaded bool
 	// customBossMu 保护 /bossbar 创建的自定义 Boss 条；自定义条使用负数
 	// 协议 id，避免与实体（Wither/末影龙）的正数 id 冲突。
 	customBossMu   sync.Mutex

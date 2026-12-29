@@ -113,7 +113,7 @@
 
 ##### 1.21.11 数据/资源包
 
-- [ ] Timelines（`data/<ns>/timeline/<id>.json`）。
+- [x] Timelines（`data/<ns>/timeline/<id>.json`）。
 - [ ] Environment Attributes 迁移：维度 `ultrawarm`/`bed_works`/`respawn_anchor_works`/`cloud_height`/`piglin_safe`/`has_raids`/`natural`/`effects`→`skybox`/`cardinal_light`/`fixed_time`→`has_fixed_time`，群系 `minecraft:gameplay/*`、`visual/*`、`audio/*`。
 
 ##### 1.21.6 内容
