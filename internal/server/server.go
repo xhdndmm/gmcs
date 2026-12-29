@@ -175,6 +175,9 @@ type Server struct {
 	stopwatchMu  sync.Mutex
 	stopwatches  map[string]time.Time
 	stopwatchNow func() time.Time
+	// waypointMu 保护 /waypoint 实体路径点图标配置（见 commands_waypoint.go）。
+	waypointMu    sync.Mutex
+	waypointIcons map[[16]byte]waypointIconConfig
 	// playersSnap 是在线玩家列表的无锁快照（每次进出时重建）：
 	// 写缓冲 drain 在读循环每个包后遍历它（零分配零锁）。
 	playersSnap atomic.Pointer[[]*session]

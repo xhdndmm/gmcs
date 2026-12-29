@@ -124,6 +124,7 @@ var commands = []commandSpec{
 	{Name: "place", ArgName: "feature|structure|jigsaw|template", Level: 2, Node: "gmcs.command.place"},
 	{Name: "transfer", ArgName: "host [port]", Level: 3, Node: "gmcs.command.transfer"},
 	{Name: "stopwatch", ArgName: "create|query|restart|remove", Level: 2, Node: "gmcs.command.stopwatch"},
+	{Name: "waypoint", ArgName: "list|modify", Level: 2, Node: "gmcs.command.waypoint"},
 }
 
 // commandByName 按名查找命令。
@@ -466,6 +467,8 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 		s.handleScheduleCommand(player, argument)
 	case "stopwatch":
 		s.handleStopwatchCommand(player, argument)
+	case "waypoint":
+		s.handleWaypointCommand(player, source, argument)
 	case "data":
 		s.handleDataCommand(player, source, rawCommandArgument(commandLine))
 	case "advancement":

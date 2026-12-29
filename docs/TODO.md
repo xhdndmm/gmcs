@@ -366,7 +366,7 @@
 ##### 1.21.6 内容
 
 - [x] `/stopwatch`（`create`/`query`/`restart`/`remove`）与 `execute if/unless stopwatch` 浮点范围比较。
-- [ ] `/waypoint list` / `modify <目标> color|style`。
+- [x] `/waypoint list` / `modify <目标> color|style`。
 - [ ] `waypoint_transmit_range` 属性与 Waypoint 网络包（定位条）。
 - [ ] Dialogs 对话框系统（注册表定义、表单控件、内置对话框、暂停菜单快捷操作）。
 - [ ] `/datapack create`。
