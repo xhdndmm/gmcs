@@ -311,13 +311,13 @@
 
 ##### 长矛与武器数据组件
 
-- [ ] `minecraft:attack_range`（`min_range`/`max_range`/`hitbox_margin`/`mob_factor`）。
-- [ ] `minecraft:kinetic_weapon`。
-- [ ] `minecraft:piercing_weapon`。
-- [ ] `minecraft:damage_type`。
-- [ ] `minecraft:minimum_attack_charge`。
-- [ ] `minecraft:swing_animation`。
-- [ ] `minecraft:use_effects`。
+- [x] `minecraft:attack_range`（`min_range`/`max_range`/`hitbox_margin`/`mob_factor`）。
+- [x] `minecraft:kinetic_weapon`。
+- [x] `minecraft:piercing_weapon`。
+- [x] `minecraft:damage_type`。
+- [x] `minecraft:minimum_attack_charge`。
+- [x] `minecraft:swing_animation`。
+- [x] `minecraft:use_effects`。
 - [ ] Lunge 附魔 1–3 级（水平推进、饥饿消耗、耐久损耗、动画）。
 - [ ] 长矛客户端前冲位移同步。
 - [ ] 冲锋攻击（Charge）：基于相对速度的持续多段伤害与击落骑手。

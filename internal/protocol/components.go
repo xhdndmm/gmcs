@@ -14,6 +14,14 @@ import "fmt"
 
 // data component ID（reports/registries.json 的 minecraft:data_component_type）。
 const (
+	// 1.21.11 武器与使用行为数据组件 ID（minecraft:data_component_type）。
+	componentUseEffects          = 5
+	componentMinimumAttackCharge = 7
+	componentDamageType          = 8
+	componentAttackRange         = 30
+	componentPiercingWeapon      = 38
+	componentKineticWeapon       = 39
+	componentSwingAnimation      = 40
 	// componentCustomModelData 是 minecraft:custom_model_data（四个列表）。
 	componentCustomModelData      = 17
 	componentDyedColor            = 42
@@ -275,8 +283,137 @@ func decodeComponentPayload(packet []byte, offset int, id int32) (int, error) {
 			return offset, fmt.Errorf("invalid lodestone tracker tracked flag")
 		}
 		return offset + 1, nil
+	case componentUseEffects:
+		// UseEffects.STREAM_CODEC: bool can_sprint + bool interact_vibrations + float32 speed_multiplier
+		if offset+6 > len(packet) || packet[offset] > 1 || packet[offset+1] > 1 {
+			return offset, fmt.Errorf("invalid use_effects payload")
+		}
+		return offset + 6, nil
+	case componentMinimumAttackCharge:
+		if offset+4 > len(packet) {
+			return offset, fmt.Errorf("truncated minimum_attack_charge")
+		}
+		return offset + 4, nil
+	case componentDamageType:
+		// EitherHolder<DamageType>: bool(true=Holder VarInt, false=ResourceKey string)
+		if offset >= len(packet) || packet[offset] > 1 {
+			return offset, fmt.Errorf("invalid damage_type holder flag")
+		}
+		isHolder := packet[offset] == 1
+		offset++
+		if isHolder {
+			_, next, err := decodeVarIntAt(packet, offset)
+			return next, err
+		}
+		_, next, err := readStringAt(packet, offset)
+		return next, err
+	case componentAttackRange:
+		// AttackRange.STREAM_CODEC: 6 * float32 (24 bytes)
+		if offset+24 > len(packet) {
+			return offset, fmt.Errorf("truncated attack_range")
+		}
+		return offset + 24, nil
+	case componentPiercingWeapon:
+		return decodePiercingWeapon(packet, offset)
+	case componentKineticWeapon:
+		return decodeKineticWeapon(packet, offset)
+	case componentSwingAnimation:
+		// SwingAnimation.STREAM_CODEC: VarInt type + VarInt duration
+		_, next, err := decodeVarIntAt(packet, offset)
+		if err != nil {
+			return offset, err
+		}
+		_, end, err := decodeVarIntAt(packet, next)
+		return end, err
 	}
 	return offset, errUnsupportedComponents
+}
+
+func decodeOptionalSoundEvent(packet []byte, offset int) (int, error) {
+	if offset >= len(packet) || packet[offset] > 1 {
+		return offset, fmt.Errorf("invalid optional sound_event flag")
+	}
+	present := packet[offset] == 1
+	offset++
+	if !present {
+		return offset, nil
+	}
+	holder, next, err := decodeVarIntAt(packet, offset)
+	if err != nil {
+		return offset, err
+	}
+	offset = next
+	if holder == 0 {
+		if _, offset, err = readStringAt(packet, offset); err != nil {
+			return offset, err
+		}
+		if offset >= len(packet) || packet[offset] > 1 {
+			return offset, fmt.Errorf("invalid inline sound_event range flag")
+		}
+		hasRange := packet[offset] == 1
+		offset++
+		if hasRange {
+			if offset+4 > len(packet) {
+				return offset, fmt.Errorf("truncated inline sound_event range")
+			}
+			offset += 4
+		}
+	}
+	return offset, nil
+}
+
+func decodePiercingWeapon(packet []byte, offset int) (int, error) {
+	if offset+2 > len(packet) || packet[offset] > 1 || packet[offset+1] > 1 {
+		return offset, fmt.Errorf("invalid piercing_weapon flags")
+	}
+	offset += 2
+	var err error
+	if offset, err = decodeOptionalSoundEvent(packet, offset); err != nil {
+		return offset, err
+	}
+	return decodeOptionalSoundEvent(packet, offset)
+}
+
+func decodeOptionalKineticCondition(packet []byte, offset int) (int, error) {
+	if offset >= len(packet) || packet[offset] > 1 {
+		return offset, fmt.Errorf("invalid kinetic condition flag")
+	}
+	present := packet[offset] == 1
+	offset++
+	if !present {
+		return offset, nil
+	}
+	var err error
+	if _, offset, err = decodeVarIntAt(packet, offset); err != nil {
+		return offset, err
+	}
+	if offset+8 > len(packet) {
+		return offset, fmt.Errorf("truncated kinetic condition speeds")
+	}
+	return offset + 8, nil
+}
+
+func decodeKineticWeapon(packet []byte, offset int) (int, error) {
+	var err error
+	if _, offset, err = decodeVarIntAt(packet, offset); err != nil {
+		return offset, err
+	}
+	if _, offset, err = decodeVarIntAt(packet, offset); err != nil {
+		return offset, err
+	}
+	for i := 0; i < 3; i++ {
+		if offset, err = decodeOptionalKineticCondition(packet, offset); err != nil {
+			return offset, err
+		}
+	}
+	if offset+8 > len(packet) {
+		return offset, fmt.Errorf("truncated kinetic_weapon floats")
+	}
+	offset += 8
+	if offset, err = decodeOptionalSoundEvent(packet, offset); err != nil {
+		return offset, err
+	}
+	return decodeOptionalSoundEvent(packet, offset)
 }
 
 // decodeResolvableProfile 解析 ResolvableProfile.STREAM_CODEC：
