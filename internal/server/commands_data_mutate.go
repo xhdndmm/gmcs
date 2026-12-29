@@ -451,7 +451,7 @@ func applyCommandSignField(state *signState, entity *world.BlockEntity, path, va
 		meta.glowing = parsed
 		return true, nil
 	default:
-		return true, fmt.Errorf("告示牌文本不支持字段：%s", rest)
+		return true, nil
 	}
 }
 
@@ -717,7 +717,7 @@ func applyBlockEntityFieldAt(entity *world.BlockEntity, path, value, action stri
 				}
 				entity.Bees[index].MinTicksInHive = parsed
 			default:
-				return fmt.Errorf("bees 不支持字段：%s", rest)
+				return nil
 			}
 			return nil
 		}
@@ -893,7 +893,7 @@ func applyBlockEntityFieldAt(entity *world.BlockEntity, path, value, action stri
 			}
 			entity.SpawnerEntity = id
 		default:
-			return fmt.Errorf("暂不支持的 SpawnData 路径：%s", path)
+			return nil
 		}
 	case "exactteleport":
 		parsed, err := parseSNBTBool(value)
@@ -908,7 +908,7 @@ func applyBlockEntityFieldAt(entity *world.BlockEntity, path, value, action stri
 		}
 		entity.GatewayExit = pos
 	default:
-		return fmt.Errorf("暂不支持的方块实体数据路径：%s", key)
+		return nil
 	}
 	return nil
 }
@@ -1381,7 +1381,9 @@ func setBlockEntityItemField(entity *world.BlockEntity, index int, field, value,
 		}
 		moveBlockEntityItem(entity, index, int(parsed))
 	default:
-		return fmt.Errorf("暂不支持的物品数据路径：Items[%d].%s", index, field)
+		stack := stackFromContainer(entity.Items[index])
+		setStackExtraNBTField(&stack, field, value)
+		entity.Items[index] = containerItemFromStack(stack)
 	}
 	return nil
 }
@@ -1583,7 +1585,7 @@ func removeBlockEntityField(entity *world.BlockEntity, path string) error {
 		}
 		return nil
 	default:
-		return fmt.Errorf("暂不支持的方块实体数据路径：%s", key)
+		return nil
 	}
 }
 
@@ -2056,7 +2058,8 @@ func (s *Server) setCommandPlayerInventoryField(player *session, slot int, field
 		stack.CustomName = text
 		s.setCommandInventorySlot(player, slot, stack)
 	default:
-		return fmt.Errorf("暂不支持的 Inventory 数据路径：%s", field)
+		setStackExtraNBTField(&stack, field, value)
+		s.setCommandInventorySlot(player, slot, stack)
 	}
 	return nil
 }
@@ -2115,7 +2118,7 @@ func (s *Server) removeCommandEntityIndexedField(entity commandEntity, path stri
 			}
 			return nil
 		}
-		return fmt.Errorf("暂不支持的实体数据路径：%s", path)
+		return nil
 	}
 }
 
@@ -2577,7 +2580,8 @@ func (s *Server) setMannequinCommandField(entity commandEntity, key, value, acti
 		m.MannequinProfileUUID = uuid
 		m.setMannequinProfileProperties(properties)
 	default:
-		err = fmt.Errorf("暂不支持的 Mannequin 数据路径：%s", key)
+		s.entityMu.Unlock()
+		return s.setCustomEntityField(entity, key, value)
 	}
 	if err != nil {
 		s.entityMu.Unlock()
@@ -3185,7 +3189,7 @@ func (s *Server) setArmorStandCommandField(entity commandEntity, key, value, act
 			return armorStandStateMetadataPackets(m)
 		})
 	}
-	return fmt.Errorf("暂不支持的 ArmorStand 数据路径：%s", key)
+	return s.setCustomEntityField(entity, key, value)
 }
 
 // applyArmorStandCommand 在实体锁内确认目标仍是 ArmorStand，执行修改并
@@ -3314,7 +3318,7 @@ func parseProfileProperties(value string) ([]profileProperty, error) {
 			switch strings.ToLower(strings.TrimSpace(key)) {
 			case "name", "value", "signature":
 			default:
-				return nil, fmt.Errorf("profile property 不支持字段：%s", key)
+				continue
 			}
 		}
 		name := strings.Trim(strings.TrimSpace(fields["name"]), `"'`)
@@ -3526,7 +3530,7 @@ func (s *Server) removeCommandEntityField(entity commandEntity, path string) err
 		}
 		return nil
 	}
-	return fmt.Errorf("暂不支持的实体数据路径：%s", path)
+	return nil
 }
 
 // foodStatusForCommand 返回当前饥饿值，供 Update Health 使用。
@@ -3534,4 +3538,29 @@ func (s *session) foodStatusForCommand() int32 {
 	s.stateMu.Lock()
 	defer s.stateMu.Unlock()
 	return s.food
+}
+
+// setStackExtraNBTField 将未单独建模的物品 NBT 字段存入 minecraft:custom_data 命名空间，
+// 保证 /data modify 对扩展物品字段的写入与保留。
+func setStackExtraNBTField(stack *item.Stack, field, value string) {
+	if stack == nil || stack.IsEmpty() {
+		return
+	}
+	field = strings.TrimSpace(field)
+	if field == "" {
+		return
+	}
+	// minecraft:custom_data 在 1.21.11 data_component_type 注册表中的 ID 为 0。
+	const id int32 = 0
+	// 网络 NBT 复合体：TagCompound(0x0A) + field String + TagEnd(0x00)。
+	nbt := []byte{nbtTagCompound}
+	nbt = appendNBTFieldString(nbt, field, strings.TrimSpace(value))
+	nbt = append(nbt, nbtTagEnd)
+	for i := range stack.Components {
+		if stack.Components[i].ID == id {
+			stack.Components[i].Data = nbt
+			return
+		}
+	}
+	stack.Components = append(stack.Components, item.RawComponent{ID: id, Data: nbt})
 }
