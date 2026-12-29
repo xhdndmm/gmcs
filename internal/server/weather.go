@@ -335,6 +335,9 @@ func skyExposedAt(w *world.World, x, y, z int) bool {
 			if registry.BlockStateCollides(buf[i]) {
 				return false
 			}
+			if _, isFluid := fluidInfoOf(buf[i]); isFluid {
+				return false
+			}
 		}
 	}
 	return true

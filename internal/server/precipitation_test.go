@@ -339,3 +339,70 @@ func TestSnowCauldronFillsFromSnowfall(t *testing.T) {
 		t.Fatal("满细雪锅不应继续变化")
 	}
 }
+
+// TestPrecipitationHeightAdjustedTemperatureAndRate 验证高海拔降温转降雪、
+// 按视距折算的抽样率以及 MOTION_BLOCKING 天空暴露（非阻挡方块不遮挡降雪/结冰/降雨）。
+func TestPrecipitationHeightAdjustedTemperatureAndRate(t *testing.T) {
+	// 针叶林基础温度 0.25：Y=64 降雨，Y=200 时 0.25 - (200-80)*0.00125 = 0.10 < 0.15 转降雪。
+	if got := world.PrecipitationAtY(world.BiomeTaiga, 64); got != world.PrecipitationRain {
+		t.Fatalf("Taiga Y=64 precipitation = %v, want Rain", got)
+	}
+	if got := world.PrecipitationAtY(world.BiomeTaiga, 200); got != world.PrecipitationSnow {
+		t.Fatalf("Taiga Y=200 precipitation = %v, want Snow", got)
+	}
+	// 沙漠无降水，任何高度均不降雪。
+	if got := world.PrecipitationAtY(world.BiomeDesert, 256); got != world.PrecipitationNone {
+		t.Fatalf("Desert Y=256 precipitation = %v, want None", got)
+	}
+	// 抽样率应随玩家数与视距缩放。
+	r1 := precipitationSamplesForTick(1, 8)
+	r2 := precipitationSamplesForTick(4, 10)
+	if r1 < precipitationMinSampleBudget || r2 <= r1 || r2 > precipitationMaxSampleBudget {
+		t.Fatalf("unexpected sample rates: r1=%d r2=%d", r1, r2)
+	}
+
+	// MOTION_BLOCKING：水面/炼药锅上方悬空非阻挡方块（火把）不应遮挡结冰，
+	// 而在高海拔针叶林（Y=200）应直接触发水面结冰。
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer instance.testWorld().Close()
+	w := instance.testWorld()
+	x, z := 8, 8
+	chunk, err := w.Chunk(x>>4, z>>4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var grid [16]uint16
+	for i := range grid {
+		grid[i] = world.BiomeTaiga
+	}
+	chunk.SetBiomeGrid(grid)
+
+	water := registry.BlockStateIDs["minecraft:water"]
+	torch := registry.BlockStateIDs["minecraft:torch"]
+	ice := registry.BlockStateIDs["minecraft:ice"]
+	if !w.SetBlock(x, 200, z, water) || !w.SetBlock(x, 205, z, torch) {
+		t.Fatal("放置测试方块失败")
+	}
+	if !skyExposedAt(w, x, 201, z) {
+		t.Fatal("火把不应阻挡 MOTION_BLOCKING 天空暴露")
+	}
+	if !instance.tryPrecipitation(w, x, z) {
+		t.Fatal("高海拔针叶林水面在非阻挡方块下方应结冰")
+	}
+	if got := w.BlockAt(x, 200, z); got != ice {
+		t.Fatalf("期望结冰 (%d)，实际 %d", ice, got)
+	}
+	// 上方为流体（水）时，下方位置不应视为 MOTION_BLOCKING 天空暴露。
+	if !w.SetBlock(x, 210, z, water) {
+		t.Fatal("放置悬空水失败")
+	}
+	if skyExposedAt(w, x, 206, z) {
+		t.Fatal("悬空流体应阻挡 MOTION_BLOCKING 天空暴露")
+	}
+}
