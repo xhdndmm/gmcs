@@ -116,6 +116,7 @@ type Server struct {
 	whitelistCommandMu sync.Mutex
 	whitelistEnabled   bool
 	whitelistPlayers   map[string]struct{}
+	whitelistUUIDs     map[[16]byte]string
 	// banMu 保护 banned-players.json 的内存名单。
 	banMu           sync.Mutex
 	banSaveMu       sync.Mutex

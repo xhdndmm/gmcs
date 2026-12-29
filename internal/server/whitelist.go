@@ -5,6 +5,7 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -18,7 +19,8 @@ import (
 
 // whitelist.json 是 gmcs 的白名单状态（原版把白名单放在服务器根目录的
 // whitelist.json；gmcs 放在世界目录，避免多世界共用同一配置）。
-// 在线模式仍按玩家名匹配；UUID 与正版档案的额外校验尚未实现。
+// 写入时以 entries 保存 {uuid, name}（与原版 UUID 语义对齐），同时兼容读取
+// 旧版纯名称数组 players 与原版顶层 JSON 数组 [{"uuid":...,"name":...}]。
 const whitelistFileName = "whitelist.json"
 
 // whitelistSaveMu 串行化 whitelist.json 的临时文件/重命名。
@@ -27,8 +29,15 @@ var (
 	whitelistCommandMu sync.Mutex
 )
 
+type diskWhitelistEntry struct {
+	UUID string `json:"uuid,omitempty"`
+	Name string `json:"name"`
+}
+
 type diskWhitelist struct {
-	Enabled bool     `json:"enabled"`
+	Enabled bool                 `json:"enabled"`
+	Entries []diskWhitelistEntry `json:"entries,omitempty"`
+	// Players 仅用于兼容读取旧版 gmcs 的纯名称列表。
 	Players []string `json:"players,omitempty"`
 }
 
@@ -44,16 +53,63 @@ func (s *Server) loadWhitelist() error {
 			s.whitelistMu.Lock()
 			s.whitelistEnabled = false
 			s.whitelistPlayers = nil
+			s.whitelistUUIDs = nil
 			s.whitelistMu.Unlock()
 			return nil
 		}
 		return err
 	}
+	trimmed := bytes.TrimSpace(raw)
+	players := make(map[string]struct{})
+	uuids := make(map[[16]byte]string)
+
+	// 兼容原版顶层数组格式：[{"uuid":"...","name":"..."}]
+	if len(trimmed) > 0 && trimmed[0] == '[' {
+		var entries []diskWhitelistEntry
+		if err := json.Unmarshal(trimmed, &entries); err != nil {
+			return fmt.Errorf("解析 %s：%w", whitelistFileName, err)
+		}
+		for _, entry := range entries {
+			name := strings.TrimSpace(entry.Name)
+			lower := strings.ToLower(name)
+			if lower != "" {
+				players[lower] = struct{}{}
+			}
+			if entry.UUID != "" {
+				if parsed, err := parseVanillaPlayerDatUUID(entry.UUID); err == nil {
+					if name == "" {
+						name = vanillaPlayerDatUUIDString(parsed)
+					}
+					uuids[parsed] = name
+				}
+			}
+		}
+		s.whitelistMu.Lock()
+		s.whitelistPlayers = players
+		s.whitelistUUIDs = uuids
+		s.whitelistMu.Unlock()
+		return nil
+	}
+
 	var disk diskWhitelist
-	if err := json.Unmarshal(raw, &disk); err != nil {
+	if err := json.Unmarshal(trimmed, &disk); err != nil {
 		return fmt.Errorf("解析 %s：%w", whitelistFileName, err)
 	}
-	players := make(map[string]struct{}, len(disk.Players))
+	for _, entry := range disk.Entries {
+		name := strings.TrimSpace(entry.Name)
+		lower := strings.ToLower(name)
+		if lower != "" {
+			players[lower] = struct{}{}
+		}
+		if entry.UUID != "" {
+			if parsed, err := parseVanillaPlayerDatUUID(entry.UUID); err == nil {
+				if name == "" {
+					name = vanillaPlayerDatUUIDString(parsed)
+				}
+				uuids[parsed] = name
+			}
+		}
+	}
 	for _, name := range disk.Players {
 		name = strings.ToLower(strings.TrimSpace(name))
 		if name != "" {
@@ -63,24 +119,54 @@ func (s *Server) loadWhitelist() error {
 	s.whitelistMu.Lock()
 	s.whitelistEnabled = disk.Enabled
 	s.whitelistPlayers = players
+	s.whitelistUUIDs = uuids
 	s.whitelistMu.Unlock()
 	return nil
 }
 
-// saveWhitelist 原子写入白名单；空且关闭时删除旧文件。
+// saveWhitelist 原子写入白名单（含 UUID 与玩家名）；空且关闭时删除旧文件。
 func (s *Server) saveWhitelist() error {
 	s.whitelistSaveMu.Lock()
 	defer s.whitelistSaveMu.Unlock()
 	s.whitelistMu.Lock()
 	enabled := s.whitelistEnabled
-	players := make([]string, 0, len(s.whitelistPlayers))
+	entries := make([]diskWhitelistEntry, 0, len(s.whitelistUUIDs)+len(s.whitelistPlayers))
+	seenLower := make(map[string]struct{}, len(s.whitelistUUIDs))
+	for uuid, name := range s.whitelistUUIDs {
+		display := strings.TrimSpace(name)
+		if display == "" {
+			display = vanillaPlayerDatUUIDString(uuid)
+		}
+		entries = append(entries, diskWhitelistEntry{
+			UUID: vanillaPlayerDatUUIDString(uuid),
+			Name: display,
+		})
+		seenLower[strings.ToLower(display)] = struct{}{}
+	}
 	for name := range s.whitelistPlayers {
-		players = append(players, name)
+		lower := strings.ToLower(strings.TrimSpace(name))
+		if lower == "" {
+			continue
+		}
+		if _, exists := seenLower[lower]; exists {
+			continue
+		}
+		entries = append(entries, diskWhitelistEntry{
+			UUID: vanillaPlayerDatUUIDString(protocol.OfflineUUID(lower)),
+			Name: lower,
+		})
+		seenLower[lower] = struct{}{}
 	}
 	s.whitelistMu.Unlock()
-	sort.Strings(players)
-	disk := diskWhitelist{Enabled: enabled, Players: players}
-	if !enabled && len(players) == 0 {
+	sort.Slice(entries, func(i, j int) bool {
+		li, lj := strings.ToLower(entries[i].Name), strings.ToLower(entries[j].Name)
+		if li != lj {
+			return li < lj
+		}
+		return entries[i].UUID < entries[j].UUID
+	})
+	disk := diskWhitelist{Enabled: enabled, Entries: entries}
+	if !enabled && len(entries) == 0 {
 		if err := os.Remove(s.whitelistPath()); err != nil && !os.IsNotExist(err) {
 			return err
 		}
@@ -95,10 +181,21 @@ func (s *Server) saveWhitelist() error {
 }
 
 func (s *Server) isWhitelisted(name string) bool {
+	return s.isWhitelistedPlayer([16]byte{}, name)
+}
+
+// isWhitelistedPlayer 按 UUID 优先、名称回退判断玩家是否在白名单中。
+func (s *Server) isWhitelistedPlayer(uuid [16]byte, name string) bool {
 	s.whitelistMu.Lock()
 	defer s.whitelistMu.Unlock()
 	if !s.whitelistEnabled {
 		return true
+	}
+	var zero [16]byte
+	if uuid != zero {
+		if _, ok := s.whitelistUUIDs[uuid]; ok {
+			return true
+		}
 	}
 	_, ok := s.whitelistPlayers[strings.ToLower(strings.TrimSpace(name))]
 	return ok
@@ -106,13 +203,50 @@ func (s *Server) isWhitelisted(name string) bool {
 
 func (s *Server) whitelistNames() []string {
 	s.whitelistMu.Lock()
-	names := make([]string, 0, len(s.whitelistPlayers))
+	seen := make(map[string]struct{}, len(s.whitelistUUIDs)+len(s.whitelistPlayers))
+	for uuid, name := range s.whitelistUUIDs {
+		lower := strings.ToLower(strings.TrimSpace(name))
+		if lower == "" {
+			lower = vanillaPlayerDatUUIDString(uuid)
+		}
+		seen[lower] = struct{}{}
+	}
 	for name := range s.whitelistPlayers {
-		names = append(names, name)
+		lower := strings.ToLower(strings.TrimSpace(name))
+		if lower != "" {
+			seen[lower] = struct{}{}
+		}
 	}
 	s.whitelistMu.Unlock()
+	names := make([]string, 0, len(seen))
+	for name := range seen {
+		names = append(names, name)
+	}
 	sort.Strings(names)
 	return names
+}
+
+// resolveWhitelistTarget 解析目标玩家的 UUID 与显示名：优先匹配在线玩家，
+// 其次匹配已持久化玩家记录，再次识别直接传入的 UUID，最后回退离线 UUID。
+func (s *Server) resolveWhitelistTarget(raw string) ([16]byte, string) {
+	trimmed := strings.TrimSpace(raw)
+	for _, online := range s.playerSnapshot() {
+		if strings.EqualFold(online.name, trimmed) {
+			return online.uuid, online.name
+		}
+	}
+	s.playerDataMu.Lock()
+	for uuid, rec := range s.playerData {
+		if strings.EqualFold(rec.Name, trimmed) {
+			s.playerDataMu.Unlock()
+			return uuid, rec.Name
+		}
+	}
+	s.playerDataMu.Unlock()
+	if parsed, err := parseVanillaPlayerDatUUID(trimmed); err == nil {
+		return parsed, vanillaPlayerDatUUIDString(parsed)
+	}
+	return protocol.OfflineUUID(trimmed), trimmed
 }
 
 // handleWhitelistCommand 实现 /whitelist on|off|add|remove|list|reload。
@@ -140,26 +274,41 @@ func (s *Server) handleWhitelistCommand(player *session, argument string) {
 			player.tryWrite(protocol.EncodeSystemChat("用法：/whitelist " + action + " <玩家>"))
 			return
 		}
-		name := strings.ToLower(strings.TrimSpace(fields[1]))
-		if name == "" {
+		rawTarget := strings.TrimSpace(fields[1])
+		lower := strings.ToLower(rawTarget)
+		if lower == "" {
 			player.tryWrite(protocol.EncodeSystemChat("玩家名不能为空"))
 			return
 		}
-		s.whitelistMu.Lock()
-		if s.whitelistPlayers == nil {
-			s.whitelistPlayers = make(map[string]struct{})
-		}
 		if action == "add" {
-			s.whitelistPlayers[name] = struct{}{}
+			uuid, display := s.resolveWhitelistTarget(rawTarget)
+			s.whitelistMu.Lock()
+			if s.whitelistPlayers == nil {
+				s.whitelistPlayers = make(map[string]struct{})
+			}
+			if s.whitelistUUIDs == nil {
+				s.whitelistUUIDs = make(map[[16]byte]string)
+			}
+			s.whitelistPlayers[strings.ToLower(display)] = struct{}{}
+			s.whitelistUUIDs[uuid] = display
+			s.whitelistMu.Unlock()
 		} else {
-			delete(s.whitelistPlayers, name)
+			parsedUUID, isUUID := parseVanillaPlayerDatUUID(rawTarget)
+			s.whitelistMu.Lock()
+			delete(s.whitelistPlayers, lower)
+			for u, storedName := range s.whitelistUUIDs {
+				if strings.EqualFold(storedName, rawTarget) || (isUUID == nil && u == parsedUUID) {
+					delete(s.whitelistUUIDs, u)
+					delete(s.whitelistPlayers, strings.ToLower(storedName))
+				}
+			}
+			s.whitelistMu.Unlock()
 		}
-		s.whitelistMu.Unlock()
 		if err := s.saveWhitelist(); err != nil {
 			player.tryWrite(protocol.EncodeSystemChat("白名单已修改，但保存失败：" + err.Error()))
 			return
 		}
-		player.tryWrite(protocol.EncodeSystemChat("白名单已" + map[bool]string{true: "添加", false: "移除"}[action == "add"] + " " + name))
+		player.tryWrite(protocol.EncodeSystemChat("白名单已" + map[bool]string{true: "添加", false: "移除"}[action == "add"] + " " + lower))
 	case "list":
 		names := s.whitelistNames()
 		if len(names) == 0 {

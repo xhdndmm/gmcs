@@ -211,3 +211,105 @@ func TestVanillaScoreboardDatRoundTrip(t *testing.T) {
 	// 确保 level.dat 测试用到的 world 常量仍有效（避免 import 被误删）。
 	_ = world.DimensionOverworld
 }
+
+// TestVanillaLevelDatCustomBossEventsRoundTrip 验证自定义 Boss 条写入 level.dat
+// 的 Data.CustomBossEvents 复合标签，并在 command_state.json 与 level.json 缺失时
+// 从 level.dat 完整恢复，以及删除后清除旧条目。
+func TestVanillaLevelDatCustomBossEventsRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Default()
+	cfg.WorldDir = dir
+	saved := &Server{config: cfg}
+	saved.rules.reset()
+	titleNBT, err := encodeBossBarTitle(`{"text":"Dragon Siege","color":"gold"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	playerUUID := protocol.OfflineUUID("Hero")
+	saved.customBossBars = map[string]*customBossBar{
+		"custom:siege": {
+			id:       "custom:siege",
+			protoID:  saved.customBossSeq.Add(-1),
+			uuid:     newBossBarUUID(),
+			titleNBT: titleNBT,
+			title:    string(titleNBT),
+			value:    42,
+			max:      120,
+			color:    protocol.BossBarColorRed,
+			overlay:  protocol.BossBarOverlayNotched10,
+			visible:  false,
+			players:  map[[16]byte]string{playerUUID: "Hero"},
+		},
+	}
+	if err := saved.saveLevelState(); err != nil {
+		t.Fatalf("saveLevelState: %v", err)
+	}
+	data, err := readVanillaLevelDat(dir)
+	if err != nil {
+		t.Fatalf("readVanillaLevelDat: %v", err)
+	}
+	events, ok := nbtCompound(data["CustomBossEvents"])
+	if !ok {
+		t.Fatalf("level.dat 缺少 CustomBossEvents：%v", data["CustomBossEvents"])
+	}
+	entry, ok := nbtCompound(events["custom:siege"])
+	if !ok {
+		t.Fatalf("CustomBossEvents 缺少 custom:siege：%v", events)
+	}
+	if entry["Value"] != int32(42) || entry["Max"] != int32(120) ||
+		entry["Color"] != "red" || entry["Overlay"] != "notched_10" ||
+		entry["Visible"] != int8(0) {
+		t.Fatalf("CustomBossEvents 字段不符：%v", entry)
+	}
+	rawPlayers, ok := nbtList(entry["Players"])
+	if !ok || len(rawPlayers) != 1 {
+		t.Fatalf("CustomBossEvents.Players = %v", entry["Players"])
+	}
+	if arr, ok := rawPlayers[0].([]int32); !ok || len(arr) != 4 {
+		t.Fatalf("CustomBossEvents.Players[0] = %T %v, want []int32(len=4)", rawPlayers[0], rawPlayers[0])
+	}
+
+	// 场景 1：仅删 command_state.json（保留 level.json），loadCommandState 仍能从 level.dat 补载。
+	loadedCmd := &Server{config: cfg}
+	loadedCmd.rules.reset()
+	if err := loadedCmd.loadCommandState(); err != nil {
+		t.Fatalf("loadCommandState(level.dat fallback): %v", err)
+	}
+	bar := loadedCmd.customBossBars["custom:siege"]
+	if bar == nil {
+		t.Fatal("command_state.json 缺失时未从 level.dat 恢复 custom:siege")
+	}
+	if bar.value != 42 || bar.max != 120 || bar.color != protocol.BossBarColorRed ||
+		bar.overlay != protocol.BossBarOverlayNotched10 || bar.visible {
+		t.Fatalf("恢复 Boss 条属性不符：%+v", bar)
+	}
+	if _, ok := bar.players[playerUUID]; !ok {
+		t.Fatalf("恢复 Boss 条丢失玩家 UUID：%v", bar.players)
+	}
+
+	// 场景 2：删除 level.json，直接通过 loadLevelState 从 level.dat 恢复。
+	if err := os.Remove(filepath.Join(dir, levelFileName)); err != nil {
+		t.Fatal(err)
+	}
+	loadedLevel := &Server{config: cfg}
+	loadedLevel.rules.reset()
+	if err := loadedLevel.loadLevelState(); err != nil {
+		t.Fatalf("loadLevelState(level.dat): %v", err)
+	}
+	if loadedLevel.customBossBars["custom:siege"] == nil {
+		t.Fatal("level.json 缺失时未从 level.dat 恢复 custom:siege")
+	}
+
+	// 删除全部自定义 Boss 条并保存，验证 CustomBossEvents 从 level.dat 清除。
+	saved.customBossBars = nil
+	if err := saved.saveLevelState(); err != nil {
+		t.Fatalf("saveLevelState(empty bossbars): %v", err)
+	}
+	data, err = readVanillaLevelDat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := data["CustomBossEvents"]; exists {
+		t.Fatalf("清空后 level.dat 仍残留 CustomBossEvents：%v", data["CustomBossEvents"])
+	}
+}

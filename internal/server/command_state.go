@@ -212,9 +212,12 @@ func (s *Server) loadCommandState() error {
 	raw, err := os.ReadFile(s.commandStatePath())
 	if err != nil {
 		if os.IsNotExist(err) {
-			// 兼容原版存档：没有 command_state.json 时读取 scoreboard.dat。
+			// 兼容原版存档：没有 command_state.json 时读取 scoreboard.dat 与 level.dat 的 CustomBossEvents。
 			if datErr := s.loadVanillaScoreboardDat(); datErr != nil && !os.IsNotExist(datErr) {
 				return datErr
+			}
+			if bossErr := s.loadVanillaCustomBossEventsFromLevelDat(); bossErr != nil {
+				return bossErr
 			}
 			return nil
 		}
