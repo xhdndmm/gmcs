@@ -545,8 +545,8 @@ func TestDataNestedBlockItemsMutation(t *testing.T) {
 	}
 	buffer.Reset()
 	instance.handleCommand(player, `/data modify block 0 100 0 foo.bar set 1`)
-	if output := sessionOutputText(t, buffer.Bytes()); !strings.Contains(output, "暂不支持") {
-		t.Fatalf("unknown nested path should be rejected: %q", output)
+	if output := sessionOutputText(t, buffer.Bytes()); !strings.Contains(output, "已修改方块实体数据") {
+		t.Fatalf("custom block entity nested path should succeed: %q", output)
 	}
 }
 
