@@ -238,7 +238,11 @@ func (s *Server) handleUseItemRotation(player *session, hand int32, yaw, pitch f
 		player.spearItemID = stack.ItemID
 		player.spearStart = time.Now()
 		s.syncLivingFlags(player)
-		s.notePlayerItemUseWithScoreboard(player, stack.ItemID)
+		if spearTriggersSculkVibration(stack) {
+			s.notePlayerItemUseWithScoreboard(player, stack.ItemID)
+		} else if itemName, ok := registry.ItemName(stack.ItemID); ok {
+			s.awardPlayerStat(player, scoreboardStatUsed, itemName, 1)
+		}
 		return
 	}
 

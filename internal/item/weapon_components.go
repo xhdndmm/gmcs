@@ -25,6 +25,8 @@ const (
 	ComponentKineticWeapon = 39
 	// ComponentSwingAnimation 是 minecraft:swing_animation（挥动动画类型与时长）。
 	ComponentSwingAnimation = 40
+	// ComponentIntangibleProjectile 是 minecraft:intangible_projectile（空 Unit 负载）。
+	ComponentIntangibleProjectile = 22
 )
 
 // AttackRange 对应 1.21.11 的 minecraft:attack_range 组件。
@@ -532,4 +534,18 @@ func (s Stack) WithUseEffects(ue UseEffects) Stack {
 	}
 	buf = appendFloat32BE(buf, ue.SpeedMultiplier)
 	return s.WithComponent(ComponentUseEffects, buf)
+}
+
+// IntangibleProjectile 报告物品是否携带 minecraft:intangible_projectile 标记。
+func (s Stack) IntangibleProjectile() bool {
+	_, present := s.Component(ComponentIntangibleProjectile)
+	return present
+}
+
+// WithIntangibleProjectile 设置或移除 minecraft:intangible_projectile 标记。
+func (s Stack) WithIntangibleProjectile(intangible bool) Stack {
+	if !intangible {
+		return s.WithoutComponent(ComponentIntangibleProjectile)
+	}
+	return s.WithComponent(ComponentIntangibleProjectile, []byte{})
 }

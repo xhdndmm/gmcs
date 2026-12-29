@@ -661,8 +661,11 @@ func spearGoalCanUse(ctx *aiContext) bool {
 }
 
 func spearGoalTick(ctx *aiContext) {
+	spearGoalTickForTarget(ctx, ctx.senses.nearest)
+}
+
+func spearGoalTickForTarget(ctx *aiContext, nearest *session) {
 	m := ctx.m
-	nearest := ctx.senses.nearest
 	if nearest == nil {
 		finishBrainAction(ctx, false, false)
 		return

@@ -414,7 +414,12 @@ func (s *Server) loadPlayerCrossbow(player *session) {
 	if !creative && consumeSlot >= 0 {
 		consumeArrow(player, consumeSlot)
 	}
-	loaded := crossbow.WithChargedProjectiles([]item.Stack{projectile})
+	charged := []item.Stack{projectile}
+	if enchantLevel(crossbow, enchants().multishot) > 0 {
+		secondary := projectile.WithIntangibleProjectile(true)
+		charged = []item.Stack{projectile, secondary, secondary}
+	}
+	loaded := crossbow.WithChargedProjectiles(charged)
 	player.inventory.Set(slot, loaded)
 	player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), loaded.AppendSlot(nil)))
 	s.playCrossbowLoadingSoundF45(player, fxCrossbowLoadingEndF45)
@@ -507,6 +512,9 @@ func (s *Server) firePlayerCrossbow(player *session, slot int) {
 		spawnedAny = true
 		s.entityMu.Lock()
 		arrow.OwnerName = player.name
+		if count == 3 && i != 1 {
+			arrow.NoDrop = true
+		}
 		if piercing := enchantLevel(crossbow, enchants().piercing); piercing > 0 {
 			arrow.Piercing = piercing + 1
 		}

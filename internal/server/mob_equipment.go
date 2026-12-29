@@ -236,3 +236,18 @@ func tridentItemID() int32 {
 	id, _ := registry.ItemID("minecraft:trident")
 	return id
 }
+
+// mobCanPickUpItem 报告生物是否允许拾取该物品作为装备：
+// 1.21.11 规则下，骷髅变种（骷髅/流浪者/沼骸/凋灵骷髅/干尸）与溺尸不再拾取任何长矛。
+func mobCanPickUpItem(kind mobKind, stack item.Stack) bool {
+	if stack.IsEmpty() {
+		return false
+	}
+	if isSpearStack(stack) {
+		switch kind {
+		case mobSkeleton, mobStray, mobBogged, mobWitherSkeleton, mobParched, mobDrowned:
+			return false
+		}
+	}
+	return true
+}

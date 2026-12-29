@@ -15,13 +15,14 @@ import "fmt"
 // data component ID（reports/registries.json 的 minecraft:data_component_type）。
 const (
 	// 1.21.11 武器与使用行为数据组件 ID（minecraft:data_component_type）。
-	componentUseEffects          = 5
-	componentMinimumAttackCharge = 7
-	componentDamageType          = 8
-	componentAttackRange         = 30
-	componentPiercingWeapon      = 38
-	componentKineticWeapon       = 39
-	componentSwingAnimation      = 40
+	componentUseEffects           = 5
+	componentMinimumAttackCharge  = 7
+	componentDamageType           = 8
+	componentAttackRange          = 30
+	componentPiercingWeapon       = 38
+	componentKineticWeapon        = 39
+	componentSwingAnimation       = 40
+	componentIntangibleProjectile = 22
 	// componentCustomModelData 是 minecraft:custom_model_data（四个列表）。
 	componentCustomModelData      = 17
 	componentDyedColor            = 42
@@ -289,6 +290,9 @@ func decodeComponentPayload(packet []byte, offset int, id int32) (int, error) {
 			return offset, fmt.Errorf("invalid use_effects payload")
 		}
 		return offset + 6, nil
+	case componentIntangibleProjectile:
+		// Unit.STREAM_CODEC：空负载（0 字节），标记多射弩次要弹射物不可拾取且不重复提示行。
+		return offset, nil
 	case componentMinimumAttackCharge:
 		if offset+4 > len(packet) {
 			return offset, fmt.Errorf("truncated minimum_attack_charge")
