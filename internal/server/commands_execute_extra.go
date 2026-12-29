@@ -222,6 +222,9 @@ type executeStoreTarget struct {
 	holder    string
 	objective string
 
+	// block
+	blockPos [3]string
+
 	// entity
 	entitySelector string
 	path           string
@@ -280,6 +283,49 @@ func (s *Server) applyExecuteStore(executor *session, ctx executeContext, store 
 		}
 		s.customBossMu.Unlock()
 		s.syncCustomBossBars()
+	case "block":
+		actor := ctx.actor
+		if actor == nil {
+			actor = executor
+		}
+		x, y, z, err := commandBlockPositionFrom(ctx.source, store.blockPos[0], store.blockPos[1], store.blockPos[2])
+		if err != nil {
+			if actor != nil {
+				actor.tryWrite(protocol.EncodeSystemChat("坐标无效：" + err.Error()))
+			}
+			return
+		}
+		w := s.worldFor(ctx.source.dim)
+		if w == nil {
+			return
+		}
+		entity, err := w.BlockEntityAt(x, y, z)
+		if err != nil || entity.TypeID == 0 {
+			if actor != nil {
+				actor.tryWrite(protocol.EncodeSystemChat("该方块没有可修改的方块实体数据。"))
+			}
+			return
+		}
+		value := float64(result)
+		if store.mode == "result" {
+			value *= store.scale
+		}
+		nbtValue, err := parseExecuteStoreDataValue(value, store.dataType)
+		if err != nil {
+			if actor != nil {
+				actor.tryWrite(protocol.EncodeSystemChat(err.Error()))
+			}
+			return
+		}
+		if err := applyBlockEntityField(&entity, store.path, nbtValue, "set"); err != nil {
+			if actor != nil {
+				actor.tryWrite(protocol.EncodeSystemChat(err.Error()))
+			}
+			return
+		}
+		if err := w.SetBlockEntity(x, y, z, entity); err != nil && actor != nil {
+			actor.tryWrite(protocol.EncodeSystemChat("写入方块实体失败：" + err.Error()))
+		}
 	case "entity":
 		actor := ctx.actor
 		if actor == nil {

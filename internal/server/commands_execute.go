@@ -157,7 +157,7 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 				return
 			}
 			if i+2 >= len(tokens) {
-				actor.tryWrite(protocol.EncodeSystemChat("用法：/execute store <result|success> <score|entity|bossbar> ..."))
+				actor.tryWrite(protocol.EncodeSystemChat("用法：/execute store <result|success> <score|block|entity|bossbar> ..."))
 				return
 			}
 			mode := strings.ToLower(tokens[i+1])
@@ -209,6 +209,36 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 					path: path, dataType: dataType, scale: scale,
 				}
 				i += 7
+			case "block":
+				if i+8 >= len(tokens) {
+					actor.tryWrite(protocol.EncodeSystemChat("用法：/execute store <result|success> block <x> <y> <z> <路径> <byte|short|int|long|float|double> <缩放> ..."))
+					return
+				}
+				path, dataType := tokens[i+6], strings.ToLower(tokens[i+7])
+				switch dataType {
+				case "byte", "short", "int", "long", "float", "double":
+				default:
+					actor.tryWrite(protocol.EncodeSystemChat("未知 execute store 数据类型：" + tokens[i+7]))
+					return
+				}
+				scale, err := strconv.ParseFloat(tokens[i+8], 64)
+				if err != nil || math.IsNaN(scale) || math.IsInf(scale, 0) {
+					actor.tryWrite(protocol.EncodeSystemChat("execute store 缩放必须是有限数：" + tokens[i+8]))
+					return
+				}
+				if path == "" {
+					actor.tryWrite(protocol.EncodeSystemChat("execute store block 路径不能为空"))
+					return
+				}
+				store = &executeStoreTarget{
+					mode:     mode,
+					kind:     "block",
+					blockPos: [3]string{tokens[i+3], tokens[i+4], tokens[i+5]},
+					path:     path,
+					dataType: dataType,
+					scale:    scale,
+				}
+				i += 9
 			case "bossbar":
 				if i+4 >= len(tokens) {
 					actor.tryWrite(protocol.EncodeSystemChat("用法：/execute store <result|success> bossbar <id> <value|max> ..."))
@@ -232,7 +262,7 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 				}
 				i += 5
 			default:
-				actor.tryWrite(protocol.EncodeSystemChat("execute store 暂只支持 score、entity 或 bossbar 目标：" + tokens[i+2]))
+				actor.tryWrite(protocol.EncodeSystemChat("execute store 暂只支持 score、block、entity 或 bossbar 目标：" + tokens[i+2]))
 				return
 			}
 		case "as":

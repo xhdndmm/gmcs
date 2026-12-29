@@ -143,3 +143,39 @@ func TestExecuteIfFunctionAndPredicate(t *testing.T) {
 		t.Fatalf("missing predicate feedback = %q", out)
 	}
 }
+
+func TestExecuteStoreResultBlock(t *testing.T) {
+	instance, player, _ := newExecuteTestServer(t)
+	instance.config.WorldSeed = 7
+	if !instance.testWorld().SetBlock(10, 100, 10, registry.BlockStateIDs["minecraft:spawner"]) {
+		t.Fatal("放置刷怪笼失败")
+	}
+	spawnerTypeID, ok := registry.StaticEntryID("minecraft:block_entity_type", "minecraft:mob_spawner")
+	if !ok {
+		t.Fatal("缺少 mob_spawner 方块实体类型")
+	}
+	if err := instance.testWorld().SetBlockEntity(10, 100, 10, world.BlockEntity{
+		TypeID:       spawnerTypeID,
+		SpawnerDelay: 20,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	instance.handleCommand(player, "/execute store result block 10 100 10 Delay short 5 run seed")
+	be, err := instance.testWorld().BlockEntityAt(10, 100, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if be.SpawnerDelay != 35 {
+		t.Fatalf("execute store result block Delay = %d, want 35", be.SpawnerDelay)
+	}
+
+	instance.handleCommand(player, "/execute store success block 10 100 10 Delay short 5 run seed")
+	be, err = instance.testWorld().BlockEntityAt(10, 100, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if be.SpawnerDelay != 1 {
+		t.Fatalf("execute store success block Delay = %d, want 1", be.SpawnerDelay)
+	}
+}
