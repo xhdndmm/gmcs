@@ -123,6 +123,7 @@ var commands = []commandSpec{
 	{Name: "fillbiome", ArgName: "from to biome", Level: 2, Node: "gmcs.command.fillbiome"},
 	{Name: "place", ArgName: "feature|structure|jigsaw|template", Level: 2, Node: "gmcs.command.place"},
 	{Name: "transfer", ArgName: "host [port]", Level: 3, Node: "gmcs.command.transfer"},
+	{Name: "stopwatch", ArgName: "create|query|restart|remove", Level: 2, Node: "gmcs.command.stopwatch"},
 }
 
 // commandByName 按名查找命令。
@@ -463,6 +464,8 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 		s.handleFunctionCommand(executor, player, source, rawCommandArgument(commandLine), 0)
 	case "schedule":
 		s.handleScheduleCommand(player, argument)
+	case "stopwatch":
+		s.handleStopwatchCommand(player, argument)
 	case "data":
 		s.handleDataCommand(player, source, rawCommandArgument(commandLine))
 	case "advancement":

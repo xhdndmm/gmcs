@@ -171,6 +171,10 @@ type Server struct {
 	// scheduledMu 保护 /schedule 注册的计划函数（见 functions.go）。
 	scheduledMu        sync.Mutex
 	scheduledFunctions []scheduledFunction
+	// stopwatchMu 保护 /stopwatch 秒表状态（见 commands_stopwatch.go）。
+	stopwatchMu  sync.Mutex
+	stopwatches  map[string]time.Time
+	stopwatchNow func() time.Time
 	// playersSnap 是在线玩家列表的无锁快照（每次进出时重建）：
 	// 写缓冲 drain 在读循环每个包后遍历它（零分配零锁）。
 	playersSnap atomic.Pointer[[]*session]
