@@ -96,6 +96,21 @@ func (s *Server) handleLootCommand(player *session, source commandSource, argume
 	}
 }
 
+// lootRollContextForCommand 根据命令执行者/目标玩家构造战利品表抽取上下文，
+// 避免空上下文导致 minecraft:entity_properties、minecraft:killed_by_player 与幸运加成永不命中。
+func lootRollContextForCommand(actor *session) lootRollContext {
+	if actor == nil {
+		return lootRollContext{}
+	}
+	luck := int32(actor.effectLevel(registry.MobEffectLuck) - actor.effectLevel(registry.MobEffectUnluck))
+	return lootRollContext{
+		KilledByPlayer: true,
+		Luck:           luck,
+		OnFire:         actor.fireTicks.Load() > 0,
+		EntityType:     "minecraft:player",
+	}
+}
+
 // executeLootGive 为每个目标独立抽取一次战利品表，把掉落实体堆栈放入其
 // 物品栏（放不下的部分掉落在目标脚下），并报告总物品数。
 func (s *Server) executeLootGive(executor *session, source commandSource, targetText, tableID string) {
@@ -111,7 +126,8 @@ func (s *Server) executeLootGive(executor *session, source commandSource, target
 	}
 	total := int64(0)
 	for _, target := range targets {
-		for _, stack := range rollLootTable(s, table, lootRollContext{}) {
+		ctx := lootRollContextForCommand(target)
+		for _, stack := range rollLootTable(s, table, ctx) {
 			total += int64(stack.Count)
 			s.givePlayerItem(target, stack)
 		}
@@ -133,7 +149,8 @@ func (s *Server) executeLootSpawn(player *session, dim world.Dimension, x, y, z 
 		return
 	}
 	total := int64(0)
-	for _, stack := range rollLootTable(s, table, lootRollContext{}) {
+	ctx := lootRollContextForCommand(player)
+	for _, stack := range rollLootTable(s, table, ctx) {
 		total += int64(stack.Count)
 		s.spawnItem(dim, stack, x, y, z, 0, 0.1, 0, itemPickupDelayPlayer)
 	}
@@ -158,7 +175,8 @@ func (s *Server) executeLootInsert(player *session, dim world.Dimension, x, y, z
 	inserted := int64(0)
 	overflow := int64(0)
 	var leftovers []item.Stack
-	for _, stack := range rollLootTable(s, table, lootRollContext{}) {
+	ctx := lootRollContextForCommand(player)
+	for _, stack := range rollLootTable(s, table, ctx) {
 		remaining := target.insert(stack, "")
 		inserted += int64(stack.Count - remaining.Count)
 		if !remaining.IsEmpty() {
@@ -198,7 +216,7 @@ func (s *Server) executeLootReplaceBlock(player *session, dim world.Dimension, x
 		return
 	}
 	var replaced item.Stack
-	if stacks := rollLootTable(s, table, lootRollContext{}); len(stacks) > 0 {
+	if stacks := rollLootTable(s, table, lootRollContextForCommand(player)); len(stacks) > 0 {
 		replaced = stacks[0]
 	}
 	target.items[slot] = replaced
