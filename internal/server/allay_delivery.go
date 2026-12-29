@@ -552,8 +552,12 @@ func (s *Server) moveAllayFlightToward(w *world.World, m *mob, x, y, z, speed fl
 			m.PathCooldown = allayPathFailCooldownTicks
 		}
 	}
-	// 3) 没有可用路径：仅当下一步落点碰撞盒净空时直线靠近；否则原地
-	// 等待（不走 moveFlyingMobTowardWorld 的“直线穿墙”回退）。
+	// 3) 原版 FlyingPathNavigation 对齐：寻路失败时不盲目直线趋近远处不可达目标；
+	// 仅当距离 <= 1.5 格（末段微调）且落点净空时直线靠近。
+	dx, dy, dz := x-m.X, y-m.Y, z-m.Z
+	if dx*dx+dy*dy+dz*dz > 1.5*1.5 {
+		return false
+	}
 	return s.moveAllayFlightStep(w, m, x, y, z, speed)
 }
 
