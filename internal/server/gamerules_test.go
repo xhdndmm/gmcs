@@ -676,3 +676,24 @@ func TestMobDropsFalseSuppressesXPAndEquipment(t *testing.T) {
 		t.Fatalf("mob_drops=true 近战击杀未生成经验球: %d -> %d", xpBefore, after)
 	}
 }
+
+// TestDoMobLootCanonicalAndLegacyPersistence 核实 doMobLoot/minecraft:mob_drops
+// 的规范名、旧存档别名迁移与默认值语义。
+func TestDoMobLootCanonicalAndLegacyPersistence(t *testing.T) {
+	var r gameRuleState
+	r.reset()
+	if val, ok := r.get("minecraft:mob_drops"); !ok || val != "true" {
+		t.Fatalf("default minecraft:mob_drops = (%q, %v), want (true, true)", val, ok)
+	}
+	// 旧版存档键 doMobLoot 加载后应正确迁移到 minecraft:mob_drops。
+	if err := r.load(map[string]json.RawMessage{"doMobLoot": json.RawMessage("false")}); err != nil {
+		t.Fatalf("load legacy doMobLoot: %v", err)
+	}
+	if r.doMobLoot.Load() {
+		t.Fatal("legacy doMobLoot=false did not disable doMobLoot")
+	}
+	snap := r.raw()
+	if string(snap["minecraft:mob_drops"]) != "false" {
+		t.Fatalf("snapshot[minecraft:mob_drops] = %s, want false", snap["minecraft:mob_drops"])
+	}
+}
