@@ -1,7 +1,7 @@
 
 # TODO 归档：已完成批次
 
-> 本文件是 [TODO.md](TODO.md) 的已完成工作归档，保存编号 `1.1`–`1.102` 的
+> 本文件是 [TODO.md](TODO.md) 的已完成工作归档，保存编号 `1.1`–`1.103` 的
 > 批次记录与早期功能明细。**当前可执行工作不在这里**：路线图与待完成项见
 > [TODO.md](TODO.md)；整理前快照与已知限制见本文 §1.93。
 >
@@ -21,6 +21,7 @@
 
 | 编号 | 主题 | 日期 |
 | --- | --- | --- |
+| [1.103](#1103-p2p3-延迟光照timelines环境属性与寻路已完成条目2026-12-29-归档) | P2/P3 延迟光照、Timelines、Environment Attributes、活塞/门/头颅与寻路已完成条目 | 2026-12-29 |
 | [1.102](#1102-p2p3-协议刷怪sculk碰撞盒与战利品扩展已完成条目2026-12-29-归档) | P2/P3 协议、刷怪、Sculk、碰撞盒与战利品扩展已完成条目 | 2026-12-29 |
 | [1.101](#1101-p2p3-生物战斗传送门与元数据修复已完成条目2026-12-29-归档) | P2/P3 生物、战斗、传送门、床与元数据修复已完成条目 | 2026-12-29 |
 | [1.100](#1100-p2p3-持久化运维与命令补齐已完成条目2026-12-29-归档) | P2/P3 持久化、区块卸载、spawn chunk、RCON/Query、/place template 与文档补齐已完成条目 | 2026-12-29 |
@@ -128,6 +129,20 @@
 
 > 编号 1.47 在历史批次中从未使用（空缺）；为不破坏历史引用，其余编号
 > 保持原样，未重新编号。
+
+## 1.103 P2/P3 延迟光照、Timelines、环境属性与寻路已完成条目（2026-12-29 归档）
+
+> 本批从 `TODO.md` 移出已完成并标记 `[x]` 的条目：超大范围红石/爆炸延迟光照去重重发队列、1.21.11 Timelines 加载与关键帧求值、维度/群系 Environment Attributes 迁移、活塞/楼梯/门/特殊容器/头颅精确形状与状态、WalkNodeEvaluator/FlyNodeEvaluator 代价与 Allay 三维空气寻路。
+
+- [x] Timelines（`data/<ns>/timeline/<id>.json`）。
+
+- [x] Environment Attributes 迁移：维度 `ultrawarm`/`bed_works`/`respawn_anchor_works`/`cloud_height`/`piglin_safe`/`has_raids`/`natural`/`effects`→`skybox`/`cardinal_light`/`fixed_time`→`has_fixed_time`，群系 `minecraft:gameplay/*`、`visual/*`、`audio/*`。
+
+- [x] 超大范围红石/爆炸延迟光照更新与重发策略复刻。
+
+- [x] 活塞逐方块形状、楼梯转角、门铰链侧、特殊容器爆炸、非玩家头颅细粒度状态。
+
+- [x] `WalkNodeEvaluator`/`FlyNodeEvaluator` 全部代价与特殊方块规则逐项对拍；寻路失败回退对齐（去直线/随机侧移）；飞行与 Allay 三维空气节点代价建模。
 
 ## 1.102 P2/P3 协议、刷怪、Sculk、碰撞盒与战利品扩展已完成条目（2026-12-29 归档）
 

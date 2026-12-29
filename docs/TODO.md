@@ -7,7 +7,7 @@
 >
 > 已完成批次、历史记录与本次移出的说明见 [TODO_ARCHIVE.md](TODO_ARCHIVE.md)。
 >
-> 2026-12-29 整理：已完成条目归档至 [TODO_ARCHIVE.md](TODO_ARCHIVE.md) §1.95–§1.102；纯外部客户端视觉/手感、人工对测与长时 soak 验证类条目已删除。世界生成逐方块残差/官方参考对拍类条目已归档并不再作为目标（不追求 0 残差）；外部 1.21.11 审计清单已去重分类至 §2.7。
+> 2026-12-29 整理：已完成条目归档至 [TODO_ARCHIVE.md](TODO_ARCHIVE.md) §1.95–§1.103；纯外部客户端视觉/手感、人工对测与长时 soak 验证类条目已删除。世界生成逐方块残差/官方参考对拍类条目已归档并不再作为目标（不追求 0 残差）；外部 1.21.11 审计清单已去重分类至 §2.7。
 
 ## 待完成
 
@@ -111,11 +111,6 @@
 
 #### P2 技术栈与生态互通
 
-##### 1.21.11 数据/资源包
-
-- [x] Timelines（`data/<ns>/timeline/<id>.json`）。
-- [x] Environment Attributes 迁移：维度 `ultrawarm`/`bed_works`/`respawn_anchor_works`/`cloud_height`/`piglin_safe`/`has_raids`/`natural`/`effects`→`skybox`/`cardinal_light`/`fixed_time`→`has_fixed_time`，群系 `minecraft:gameplay/*`、`visual/*`、`audio/*`。
-
 ##### 1.21.6 内容
 
 - [ ] Dialogs 对话框系统（注册表定义、表单控件、内置对话框、暂停菜单快捷操作）。
@@ -126,17 +121,8 @@
 
 #### P3 长期功能收口
 
-##### 持久化与运行调度
-
-- [x] 超大范围红石/爆炸延迟光照更新与重发策略复刻。
-
 ##### 方块/物品/容器/红石/配方
 
 - [ ] 1,166 注册方块逐方块验收。
-- [x] 活塞逐方块形状、楼梯转角、门铰链侧、特殊容器爆炸、非玩家头颅细粒度状态。
-
-##### 生物 AI/战斗/传送门
-
-- [x] `WalkNodeEvaluator`/`FlyNodeEvaluator` 全部代价与特殊方块规则逐项对拍；寻路失败回退对齐（去直线/随机侧移）；飞行与 Allay 三维空气节点代价建模。
 
 ##### 文档与仓库卫生
