@@ -3255,7 +3255,15 @@ func (s *Server) tickMobs(players []*session) {
 	// （未刷怪/生物已清空）不应为每名玩家加锁构建索敌快照；Boss 血条
 	// 仍需同步（清掉可能残留的旧血条）。
 	if len(s.mobs) == 0 && s.dragon == nil {
+		var beeHiveUpdates []containerKey
+		if len(s.pendingBeeHiveUpdates) > 0 {
+			beeHiveUpdates = append(beeHiveUpdates, s.pendingBeeHiveUpdates...)
+			s.pendingBeeHiveUpdates = s.pendingBeeHiveUpdates[:0]
+		}
 		s.entityMu.Unlock()
+		for _, hive := range beeHiveUpdates {
+			s.updateRedstoneAround(hive.dim, hive.x, hive.y, hive.z)
+		}
 		s.syncBossBars(players)
 		return
 	}
@@ -4409,7 +4417,15 @@ func (s *Server) tickMobs(players []*session) {
 			appendMobMove(child, parentWorld, &moves, &insides, &heads)
 		}
 	}
+	var beeHiveUpdates []containerKey
+	if len(s.pendingBeeHiveUpdates) > 0 {
+		beeHiveUpdates = append(beeHiveUpdates, s.pendingBeeHiveUpdates...)
+		s.pendingBeeHiveUpdates = s.pendingBeeHiveUpdates[:0]
+	}
 	s.entityMu.Unlock()
+	for _, hive := range beeHiveUpdates {
+		s.updateRedstoneAround(hive.dim, hive.x, hive.y, hive.z)
+	}
 
 	// 传送门：锁外解析目标维度（可能建门/广播方块更新）并移动实体；
 	// 旧维度观察者的跟踪记录与实体一并清理。

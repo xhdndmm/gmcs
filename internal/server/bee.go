@@ -292,6 +292,7 @@ func (s *Server) fillBeeHive(w *world.World, dim world.Dimension, x, y, z float6
 	}
 	if w.SetBlock(bx, by, bz, next) {
 		s.broadcastBlockUpdate(dim, bx, by, bz, int32(next))
+		s.pendingBeeHiveUpdates = append(s.pendingBeeHiveUpdates, containerKey{dim: dim, x: bx, y: by, z: bz})
 	}
 }
 

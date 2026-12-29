@@ -138,6 +138,9 @@ type Server struct {
 	customBossMu   sync.Mutex
 	customBossBars map[string]*customBossBar
 	customBossSeq  atomic.Int32
+	// pendingBeeHiveUpdates 记录 tickMobs 持有 entityMu 期间被填满的蜂箱，
+	// 释放 entityMu 后统一触发红石邻居更新（修复比较器延迟）。
+	pendingBeeHiveUpdates []containerKey
 	// bossSyncMu 线性化 tick 与 /bossbar 命令的 Boss 条快照/发送。
 	bossSyncMu sync.Mutex
 	// 命令标签（/tag）、记分板与队伍按实体 UUID / 名称保存，并随 command_state.json 持久化。

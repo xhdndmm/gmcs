@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"gmcs/internal/config"
+	"gmcs/internal/item"
+	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
@@ -383,5 +385,85 @@ func TestRabbitHopsWhileMovingInTickLoop(t *testing.T) {
 	}
 	if !hopped {
 		t.Fatal("移动中的兔子 400 tick 内没有跳跃")
+	}
+}
+
+// TestFillBeeHiveTriggersRedstoneAfterEntityUnlock 验证蜜蜂填满蜂箱后，
+// tickMobs 释放 entityMu 时立刻触发邻居更新，不再拖延比较器信号。
+func TestFillBeeHiveTriggersRedstoneAfterEntityUnlock(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = instance.closeWorlds() })
+	w := instance.worldFor(world.DimensionOverworld)
+	hive, ok := registry.BlockStateWithProps("minecraft:beehive", map[string]string{
+		"facing":      "north",
+		"honey_level": "0",
+	})
+	if !ok {
+		t.Fatal("missing beehive state")
+	}
+	w.SetBlock(12, 65, 12, hive)
+	instance.entityMu.Lock()
+	instance.fillBeeHive(w, world.DimensionOverworld, 12.5, 65.5, 12.5)
+	pending := len(instance.pendingBeeHiveUpdates)
+	instance.entityMu.Unlock()
+	if pending != 1 {
+		t.Fatalf("pendingBeeHiveUpdates = %d, want 1", pending)
+	}
+	instance.tickMobs(nil)
+	instance.entityMu.Lock()
+	after := len(instance.pendingBeeHiveUpdates)
+	instance.entityMu.Unlock()
+	if after != 0 {
+		t.Fatalf("tickMobs 后 pendingBeeHiveUpdates = %d, want 0", after)
+	}
+}
+
+// TestCandleCakeExtinguishSeparatelyFromEating 验证点燃的蜡烛蛋糕点击上半区
+// (CursorY > 0.5) 仅熄灭蜡烛，不吃蛋糕；点击下半区则吃一片并掉蜡烛。
+func TestCandleCakeExtinguishSeparatelyFromEating(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, conn := joinServer(t, cfg, "Baker")
+	defer conn.Close()
+	player := findSession(t, instance, "Baker")
+	player.stateMu.Lock()
+	player.food = 10
+	player.stateMu.Unlock()
+	w := instance.worldFor(world.DimensionOverworld)
+	litState, ok := candleCakeStateWithLit("minecraft:red_candle_cake", true)
+	if !ok {
+		t.Fatal("missing lit red_candle_cake")
+	}
+	unlitState, ok := candleCakeStateWithLit("minecraft:red_candle_cake", false)
+	if !ok {
+		t.Fatal("missing unlit red_candle_cake")
+	}
+	w.SetBlock(5, 65, 5, litState)
+	player.inventory.Set(player.selectedHotbarSlot(), item.Stack{})
+
+	// 点击上半区：熄灭蜡烛，饥饿值不变。
+	if !instance.tryUseCandleCake(player, w, protocol.UseItemOn{X: 5, Y: 65, Z: 5, CursorY: 0.75}, litState) {
+		t.Fatal("tryUseCandleCake(extinguish) returned false")
+	}
+	if got := w.BlockAtNoLoad(5, 65, 5); got != unlitState {
+		t.Fatalf("熄灭后方块 = %d, want unlit %d", got, unlitState)
+	}
+	if _, food, _ := player.healthStatus(); food != 10 {
+		t.Fatalf("熄灭蜡烛不应增加饥饿值，got=%d", food)
+	}
+
+	// 再次点击下半区：吃一片，饥饿值增加。
+	if !instance.tryUseCandleCake(player, w, protocol.UseItemOn{X: 5, Y: 65, Z: 5, CursorY: 0.25}, unlitState) {
+		t.Fatal("tryUseCandleCake(eat) returned false")
+	}
+	if _, food, _ := player.healthStatus(); food <= 10 {
+		t.Fatalf("吃蛋糕后饥饿值应增加，got=%d", food)
 	}
 }
