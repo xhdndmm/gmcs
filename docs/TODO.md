@@ -143,7 +143,7 @@
 - [x] 物品自定义名/耐久/铁砧惩罚等未列组件随槽位完整同步；展示框旧式 `tag` 全量组件映射（`spawnGeneratedFrame` 完整解析 `Item` 组件/旧式 `tag`，`applySNBTItemLegacyTag` 补齐 `StoredEnchantments`/`Potion`/`Trim`/`Fireworks` 及 `minecraft:custom_data` 映射）。
 - [ ] `sculk.go` 覆盖全部 40 种 GameEvent、精确遮挡判定、事件玩家级警告。
 - [ ] Sculk Catalyst 异步/无界模拟（覆盖玩家/盔甲架死亡、箭矢/爆炸经验抑制、bloom 动画、灵魂粒子、进度）。
-- [ ] 漏斗与矿车/箱子船传输改非快照事务。
+- [x] 漏斗与矿车/箱子船传输改非快照事务（`acquireVehicleTransfer` 持锁原地读写 `container.slots`/`v.Storage`，消除快照覆盖窗口）。
 - [ ] 活塞逐方块形状、楼梯转角、门铰链侧、特殊容器爆炸、非玩家头颅细粒度状态。
 - [ ] `loot.go` 未知条件/函数、复杂 block tag/NBT 谓词、数据包自定义标签、`enchant_randomly` 数据包标签选项。
 

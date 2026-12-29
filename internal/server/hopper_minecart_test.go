@@ -5,6 +5,7 @@
 package server
 
 import (
+	"bytes"
 	"testing"
 
 	"gmcs/internal/item"
@@ -71,5 +72,77 @@ func TestHopperMinecartTransfer(t *testing.T) {
 	}
 	if stack := hopperSlotAt(suctionHopper, 0); stack.ItemID != stone.ItemID || stack.Count != 2 {
 		t.Fatalf("hopper suction = %+v, want 2 stone", stack)
+	}
+}
+
+func TestHopperVehicleNonSnapshotTransaction(t *testing.T) {
+	instance := newHopperTestServer(t)
+	defer instance.closeWorlds()
+
+	stone, err := item.FromName("minecraft:stone", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cart := &vehicle{
+		ID:       901,
+		Dim:      world.DimensionOverworld,
+		ItemName: "minecraft:chest_minecart",
+		X:        4.5,
+		Y:        64.0,
+		Z:        4.5,
+		Storage:  make([]item.Stack, 27),
+	}
+	cart.Storage[0] = stone
+	instance.entityMu.Lock()
+	if instance.vehicles == nil {
+		instance.vehicles = make(map[int32]*vehicle)
+	}
+	instance.vehicles[cart.ID] = cart
+	instance.entityMu.Unlock()
+
+	// 未打开窗口时：acquireVehicleTransfer 直接返回 cart.Storage 底层切片并持锁，
+	// 原地修改立即可见，无快照副本覆盖风险。
+	target := instance.acquireVehicleTransfer(world.DimensionOverworld, [3]int{4, 64, 4})
+	if target == nil {
+		t.Fatal("expected non-nil vehicle transfer target")
+	}
+	if &target.items[0] != &cart.Storage[0] {
+		target.close()
+		t.Fatal("expected non-snapshot backing slice sharing cart.Storage")
+	}
+	target.removeOne(0)
+	target.commit()
+	target.close()
+	if cart.Storage[0].Count != 9 {
+		t.Fatalf("cart.Storage[0].Count = %d, want 9", cart.Storage[0].Count)
+	}
+
+	// 打开载具窗口时：acquireVehicleTransfer 直接持有 container.mu 并共享 container.slots。
+	container := &containerState{
+		vehicle: cart,
+		slots:   append([]item.Stack(nil), cart.Storage...),
+		viewers: map[*session]struct{}{{server: instance, writer: &bytes.Buffer{}, name: "Viewer"}: {}},
+	}
+	key := entityContainerKey(world.DimensionOverworld, cart.ID)
+	instance.containerMu.Lock()
+	if instance.containers == nil {
+		instance.containers = make(map[containerKey]*containerState)
+	}
+	instance.containers[key] = container
+	instance.containerMu.Unlock()
+
+	target = instance.acquireVehicleTransfer(world.DimensionOverworld, [3]int{4, 64, 4})
+	if target == nil {
+		t.Fatal("expected non-nil open container vehicle transfer target")
+	}
+	if &target.items[0] != &container.slots[0] {
+		target.close()
+		t.Fatal("expected non-snapshot backing slice sharing container.slots")
+	}
+	target.removeOne(0)
+	target.commit()
+	target.close()
+	if container.slots[0].Count != 8 {
+		t.Fatalf("container.slots[0].Count = %d, want 8", container.slots[0].Count)
 	}
 }

@@ -790,15 +790,16 @@ func (c *lecternTransferCommit) close() {
 	}
 }
 
-// acquireVehicleTransfer 以快照事务方式获取矿车库存。箱子矿车 27 格、
-// 漏斗矿车 5 格；普通载具不参与漏斗搬运。
+// acquireVehicleTransfer 以非快照持锁事务方式获取矿车/箱子船库存。
+// 箱子矿车/箱子船 27 格、漏斗矿车 5 格；普通载具不参与漏斗搬运。
 //
-// 箱子矿车/箱子船被玩家打开时，槽位由 containerState 权威持有；此时必须
-// 读写窗口状态，否则玩家关闭窗口会用窗口里的旧副本覆盖漏斗刚搬入的物品。
+// 窗口打开时直接持有 container.mu 并原地读写 container.slots；未打开时
+// 直接持有 entityMu 并原地读写 v.Storage，消除快照复制与并发覆盖窗口。
 func (s *Server) acquireVehicleTransfer(dim world.Dimension, pos [3]int) *transferTarget {
 	var (
 		cart  *vehicle
 		slots int
+		id    int32
 	)
 	s.entityMu.Lock()
 	for _, v := range s.vehicles {
@@ -815,19 +816,16 @@ func (s *Server) acquireVehicleTransfer(dim world.Dimension, pos [3]int) *transf
 			v.Storage = storage
 		}
 		cart = v
+		id = v.ID
 		break
 	}
 	if cart == nil {
 		s.entityMu.Unlock()
 		return nil
 	}
-	items := make([]item.Stack, slots)
-	copy(items, cart.Storage)
-	id := cart.ID
 	s.entityMu.Unlock()
 
-	// 窗口打开时以 containerState 为权威：与箱子类容器的处理一致，
-	// 读取同一份槽位并在提交时广播给观察者。
+	// 窗口打开时以 containerState 为权威：持有 container.mu 原地操作 container.slots。
 	s.containerMu.Lock()
 	container := s.containers[entityContainerKey(dim, id)]
 	s.containerMu.Unlock()
@@ -835,94 +833,100 @@ func (s *Server) acquireVehicleTransfer(dim world.Dimension, pos [3]int) *transf
 		container.mu.Lock()
 		valid := !container.closed && container.vehicle == cart && len(container.viewers) > 0 && len(container.slots) == slots
 		if valid {
-			items = append([]item.Stack(nil), container.slots...)
-		}
-		container.mu.Unlock()
-		if valid {
 			return &transferTarget{
 				kind:  transferChest,
-				items: items,
+				items: container.slots,
 				inner: &vehicleContainerTransferCommit{server: s, container: container},
 			}
 		}
+		container.mu.Unlock()
 	}
-	return &transferTarget{
-		kind:  transferChest,
-		items: items,
-		inner: &vehicleTransferCommit{server: s, id: id, dim: dim, pos: pos},
-	}
-}
 
-// vehicleContainerTransferCommit 把漏斗事务写回打开中的载具窗口状态，
-// 与玩家点击共享同一份 container.slots，并在提交后广播改动槽位。
-type vehicleContainerTransferCommit struct {
-	server    *Server
-	container *containerState
-}
-
-func (c *vehicleContainerTransferCommit) apply(target *transferTarget) {
-	c.container.mu.Lock()
-	if c.container.closed {
-		c.container.mu.Unlock()
-		return
+	// 未打开窗口时重新持有 entityMu 并原地操作 v.Storage，避免快照拷贝与竞态覆盖。
+	s.entityMu.Lock()
+	v := s.vehicles[id]
+	if v == nil || v.Dim != dim {
+		s.entityMu.Unlock()
+		return nil
 	}
-	for _, index := range target.touched {
-		if index >= 0 && index < len(c.container.slots) {
-			c.container.slots[index] = target.items[index]
-		}
-	}
-	c.container.mu.Unlock()
-	c.server.flushContainer(c.container)
-	for _, index := range target.touched {
-		c.container.mu.Lock()
-		stack := item.Empty()
-		if index >= 0 && index < len(c.container.slots) {
-			stack = c.container.slots[index]
-		}
-		c.container.mu.Unlock()
-		c.server.broadcastContainerSlot(c.container, index, stack, nil)
-	}
-}
-
-func (c *vehicleContainerTransferCommit) setHopperCooldown(int64) {}
-func (c *vehicleContainerTransferCommit) close()                  {}
-
-// vehicleTransferCommit 把漏斗事务写回矿车库存。载具可能已被移动/移除，
-// 提交时按 ID 重新查找并校验位置。
-type vehicleTransferCommit struct {
-	server *Server
-	id     int32
-	dim    world.Dimension
-	pos    [3]int
-}
-
-func (c *vehicleTransferCommit) apply(target *transferTarget) {
-	c.server.entityMu.Lock()
-	v := c.server.vehicles[c.id]
-	if v == nil || v.Dim != c.dim {
-		c.server.entityMu.Unlock()
-		return
-	}
-	slots := vehicleTransferSlots(v.ItemName)
+	slots = vehicleTransferSlots(v.ItemName)
 	if slots == 0 {
-		c.server.entityMu.Unlock()
-		return
+		s.entityMu.Unlock()
+		return nil
 	}
 	if len(v.Storage) != slots {
 		storage := make([]item.Stack, slots)
 		copy(storage, v.Storage)
 		v.Storage = storage
 	}
-	for _, index := range target.touched {
-		if index >= 0 && index < len(v.Storage) {
-			v.Storage[index] = target.items[index]
-		}
+	return &transferTarget{
+		kind:  transferChest,
+		items: v.Storage,
+		inner: &vehicleTransferCommit{server: s},
 	}
-	c.server.entityMu.Unlock()
 }
 
+// vehicleContainerTransferCommit 在持有 container.mu 原地修改 container.slots 后，
+// 解锁并持久化与广播改动槽位（非快照事务）。
+type vehicleContainerTransferCommit struct {
+	server    *Server
+	container *containerState
+	unlocked  bool
+}
+
+func (c *vehicleContainerTransferCommit) apply(target *transferTarget) {
+	if c.unlocked {
+		return
+	}
+	type slotUpdate struct {
+		index int
+		stack item.Stack
+	}
+	var updates []slotUpdate
+	if !c.container.closed {
+		updates = make([]slotUpdate, 0, len(target.touched))
+		for _, index := range target.touched {
+			if index >= 0 && index < len(c.container.slots) {
+				updates = append(updates, slotUpdate{index: index, stack: c.container.slots[index]})
+			}
+		}
+	}
+	c.unlocked = true
+	c.container.mu.Unlock()
+	if len(updates) == 0 {
+		return
+	}
+	c.server.flushContainer(c.container)
+	for _, u := range updates {
+		c.server.broadcastContainerSlot(c.container, u.index, u.stack, nil)
+	}
+}
+
+func (c *vehicleContainerTransferCommit) setHopperCooldown(int64) {}
+
+func (c *vehicleContainerTransferCommit) close() {
+	if !c.unlocked {
+		c.unlocked = true
+		c.container.mu.Unlock()
+	}
+}
+
+// vehicleTransferCommit 持有 entityMu 原地修改 v.Storage，close 时统一释放锁。
+type vehicleTransferCommit struct {
+	server   *Server
+	unlocked bool
+}
+
+func (c *vehicleTransferCommit) apply(*transferTarget) {}
+
 func (c *vehicleTransferCommit) setHopperCooldown(int64) {}
-func (c *vehicleTransferCommit) close()                  {}
+
+func (c *vehicleTransferCommit) close() {
+	if !c.unlocked {
+		c.unlocked = true
+		c.server.entityMu.Unlock()
+	}
+}
 
 // hopperMinecartTransfer 是一只漏斗矿车在某一 tick 的搬运快照。
 // 载具库存由 entityMu 保护，而搬运目标解析可能再次获取 entityMu，
@@ -975,7 +979,7 @@ func (s *Server) tickHopperMinecartTransfers(carts []hopperMinecartTransfer) {
 				v.Storage = storage
 			}
 			for i := range state.slots {
-				if state.slots[i].ItemID != cart.slots[i].ItemID || state.slots[i].Count != cart.slots[i].Count {
+				if !state.slots[i].Equal(cart.slots[i]) && v.Storage[i].Equal(cart.slots[i]) {
 					v.Storage[i] = state.slots[i]
 				}
 			}
