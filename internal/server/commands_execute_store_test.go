@@ -112,7 +112,6 @@ func TestExecuteStoreInvalidTargets(t *testing.T) {
 		{"/execute store result score Builder missing run say hi", "未知记分项"},
 		{"/execute store result bossbar gmcs:test value run say hi", "Boss 条不存在"},
 		{"/execute store result storage gmcs:test k int 1 run say hi", "只支持 score、block、entity 或 bossbar"},
-		{"/execute store success score @a execstore run say hi", "字面量"},
 		{"/execute store value score Builder execstore run say hi", "result 或 success"},
 		{"/execute store result score Builder execstore", "用法"},
 		{"/execute store result score Builder execstore store success score Builder execstore run say hi", "只能指定一个目标"},

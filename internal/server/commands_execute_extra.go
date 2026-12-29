@@ -266,7 +266,9 @@ func (s *Server) applyExecuteStore(executor *session, ctx executeContext, store 
 	result := executeStoreValue(commandResult, store.mode)
 	switch store.kind {
 	case "score":
-		s.setExecuteStoreScore(store.holder, store.objective, result)
+		for _, holder := range s.resolveExecuteStoreScoreHolders(executor, ctx, store.holder, store.objective) {
+			s.setExecuteStoreScore(holder, store.objective, result)
+		}
 	case "bossbar":
 		s.customBossMu.Lock()
 		bar := s.customBossBars[store.bossbarID]
@@ -372,4 +374,58 @@ func (s *Server) applyExecuteStore(executor *session, ctx executeContext, store 
 			}
 		}
 	}
+}
+
+// formatScoreboardEntityUUID 返回原版 Entity.getScoreboardName() 使用的连字符 UUID 字符串。
+func formatScoreboardEntityUUID(u [16]byte) string {
+	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", u[0:4], u[4:6], u[6:8], u[8:10], u[10:16])
+}
+
+// resolveExecuteStoreScoreHolders 解析 /execute store score 的持有者：
+// 支持字面名、通配符 *（当前记分项所有已追踪持有者）与实体选择器（@s/@a/@p/@e 等；
+// 玩家使用玩家名，非玩家实体使用规范 UUID 字符串）。
+func (s *Server) resolveExecuteStoreScoreHolders(executor *session, ctx executeContext, holderExpr, objective string) []string {
+	expr := strings.TrimSpace(holderExpr)
+	if expr == "" {
+		return nil
+	}
+	if expr == "*" {
+		s.scoreboardMu.Lock()
+		entries := s.scores[objective]
+		holders := make([]string, 0, len(entries))
+		for name := range entries {
+			holders = append(holders, name)
+		}
+		s.scoreboardMu.Unlock()
+		return holders
+	}
+	if !strings.HasPrefix(expr, "@") {
+		return []string{expr}
+	}
+	actor := ctx.actor
+	if actor == nil {
+		actor = executor
+	}
+	var entities []commandEntity
+	if expr == "@s" {
+		if entity, ok := s.executeCurrentEntity(ctx, executor); ok {
+			entities = []commandEntity{entity}
+		}
+	} else {
+		resolved, err := s.resolveCommandEntitiesFrom(actor, ctx.source, expr)
+		if err == nil {
+			entities = resolved
+		}
+	}
+	holders := make([]string, 0, len(entities))
+	for _, entity := range entities {
+		if entity.kind == commandEntityPlayer {
+			if entity.name != "" {
+				holders = append(holders, entity.name)
+			}
+		} else {
+			holders = append(holders, formatScoreboardEntityUUID(entity.uuid))
+		}
+	}
+	return holders
 }

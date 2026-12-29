@@ -173,8 +173,8 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 					return
 				}
 				holder, objective := tokens[i+3], tokens[i+4]
-				if holder == "" || strings.HasPrefix(holder, "@") {
-					actor.tryWrite(protocol.EncodeSystemChat("execute store score 目标目前只支持字面量记分持有者"))
+				if holder == "" {
+					actor.tryWrite(protocol.EncodeSystemChat("execute store score 持有者不能为空"))
 					return
 				}
 				if err := s.validateExecuteStoreScore(objective); err != nil {

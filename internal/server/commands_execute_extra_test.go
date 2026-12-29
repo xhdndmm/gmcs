@@ -179,3 +179,33 @@ func TestExecuteStoreResultBlock(t *testing.T) {
 		t.Fatalf("execute store success block Delay = %d, want 1", be.SpawnerDelay)
 	}
 }
+
+func TestExecuteStoreScoreSelectorsAndWildcard(t *testing.T) {
+	instance, player, _ := newExecuteTestServer(t)
+	instance.config.WorldSeed = 42
+	addExecuteStoreObjective(t, instance, player, "selscore")
+
+	// 1. @s 解析到当前玩家名。
+	instance.handleCommand(player, "/execute store result score @s selscore run seed")
+	if got := instance.scoreboardScore("Builder", "selscore"); got != 42 {
+		t.Fatalf("@s score = %d, want 42", got)
+	}
+
+	// 2. execute as 非玩家实体时，@s 写入实体 UUID 字符串。
+	zombie := instance.addMob(world.DimensionOverworld, mobZombie, 2, 100, 2)
+	zombieHolder := formatScoreboardEntityUUID(zombie.UUID)
+	instance.handleCommand(player, "/execute as @e[type=minecraft:zombie,limit=1] store result score @s selscore run seed")
+	if got := instance.scoreboardScore(zombieHolder, "selscore"); got != 42 {
+		t.Fatalf("zombie @s UUID score = %d, want 42", got)
+	}
+
+	// 3. * 批量更新该记分项下全部已追踪持有者（Builder 与 zombie UUID）。
+	instance.config.WorldSeed = 99
+	instance.handleCommand(player, "/execute store result score * selscore run seed")
+	if got := instance.scoreboardScore("Builder", "selscore"); got != 99 {
+		t.Fatalf("* score Builder = %d, want 99", got)
+	}
+	if got := instance.scoreboardScore(zombieHolder, "selscore"); got != 99 {
+		t.Fatalf("* score zombie = %d, want 99", got)
+	}
+}
