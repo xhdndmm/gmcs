@@ -1013,6 +1013,33 @@ func (s *Server) tryTrampleFarmland(dim world.Dimension, w *world.World, surface
 	s.unregisterFarm(dim, bx, by, bz)
 }
 
+// mobCanTrampleFarmland 近似原版 FarmBlock.fallOn 的实体体积门槛
+// (bbWidth * bbWidth * bbHeight > 0.512)：小型生物与幼体不会踩坏耕地。
+func mobCanTrampleFarmland(m *mob) bool {
+	if m == nil || m.Baby {
+		return false
+	}
+	switch m.Kind {
+	case mobChicken, mobRabbit, mobCat, mobOcelot, mobSilverfish, mobEndermite,
+		mobBat, mobParrot, mobBee, mobFrog, mobTadpole, mobVex, mobAllay,
+		mobFox, mobAxolotl, mobCod, mobSalmon, mobPufferfish, mobTropicalFish,
+		mobArmorStand:
+		return false
+	case mobSlime, mobMagmaCube:
+		return m.Size > 1
+	default:
+		return true
+	}
+}
+
+// tryTrampleFarmlandForMob 供生物着地路径调用：须开启 mob_griefing 且体积达标。
+func (s *Server) tryTrampleFarmlandForMob(m *mob, w *world.World, surface uint16, topY, x, z, fall float64) {
+	if !s.rules.mobGriefing.Load() || !mobCanTrampleFarmland(m) {
+		return
+	}
+	s.tryTrampleFarmland(m.Dim, w, surface, topY, x, z, fall)
+}
+
 // tryPlantCrop 处理种子/作物种植（原版 BlockItem.place + CropBlock.canSurvive）。
 func (s *Server) tryPlantCrop(player *session, w *world.World, use protocol.UseItemOn, blockName string) bool {
 	offset := blockFaceOffsets[use.Direction]

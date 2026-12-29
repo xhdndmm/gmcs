@@ -692,7 +692,9 @@ func (s *Server) tryMoveMob(w *world.World, m *mob, newX, newZ float64) bool {
 		return false
 	}
 	if delta < -0.5 {
-		supportY := int(math.Floor(groundY)) - 1
+		// 耕地高度为 15/16，groundY=fy+0.9375 时脚下方块坐标就是 fy，
+		// 满方块 groundY=fy+1.0 时 floor(groundY-1e-6) 同样精确落回 fy。
+		supportY := int(math.Floor(groundY - 1e-6))
 		surface := w.BlockAtNoLoad(blockX, supportY, blockZ)
 		surfaceTop := float64(supportY)
 		for _, box := range registry.BlockStateShape(surface) {
@@ -700,7 +702,7 @@ func (s *Server) tryMoveMob(w *world.World, m *mob, newX, newZ float64) bool {
 				surfaceTop = top
 			}
 		}
-		s.tryTrampleFarmland(m.Dim, w, surface, surfaceTop, newX, newZ, m.Y-surfaceTop)
+		s.tryTrampleFarmlandForMob(m, w, surface, surfaceTop, newX, newZ, m.Y-surfaceTop)
 	}
 	m.X, m.Y, m.Z = newX, groundY, newZ
 	return true
