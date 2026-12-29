@@ -296,7 +296,7 @@
 - [ ] 持久化流浪商人刷怪冷却与寿命；持久化蝌蚪成长计时；持久化豹猫信任；持久化蝙蝠倒挂状态；持久化鹦鹉肩乘状态。
 - [ ] 持久化 Sculk Catalyst cursor；持久化珊瑚死亡计划刻；持久化冰霜行者霜冰老化。
 - [ ] 末地水晶持久化补 `ShowBottom` 等字段；告示牌 `filtered_messages` 存完整组件样式。
-- [ ] `players.json` 强杀丢失窗口（改 JSON 原子写或并入 level.dat）。
+- [x] `players.json` 强杀丢失窗口（改 JSON 原子写或并入 level.dat；已验证 `writeAtomicFileWithBackup` 临时文件+fsync+rename+目录fsync 与 `.bak` 自动回退恢复）。
 - [ ] 自定义 bossbar 存入 `level.dat`；`whitelist.json` 存 UUID。
 - [ ] 区块卸载 5 秒周期扫描改即时卸载。
 - [ ] 超大范围红石/爆炸延迟光照更新与重发策略复刻。
