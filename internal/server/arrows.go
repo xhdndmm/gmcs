@@ -705,8 +705,11 @@ func (s *Server) damageFireworkBurst(burst fireworkBurst, players []*session) {
 		s.broadcastToNearby(burst.dim, knock.packet, knock.x, knock.z, players)
 	}
 	for _, kill := range kills {
-		if s.rules.doMobLoot.Load() {
-			s.dropMobLoot(kill.kind, kill.dim, kill.x, kill.y, kill.z, 0, kill.baby, false)
+		sculkConsumed := s.dropMobLoot(kill.kind, kill.dim, kill.x, kill.y, kill.z, 0, kill.baby, burst.ownerID != 0)
+		if sculkConsumed {
+			if owner := s.playerByEntityID(burst.ownerID); owner != nil {
+				advancementTriggerKillMobNearSculkCatalyst(s, owner, mobKinds[kill.kind].name)
+			}
 		}
 	}
 	for _, player := range players {
@@ -1692,18 +1695,21 @@ func (s *Server) tickArrows(players []*session) {
 			s.broadcastToNearby(hit.env.dim, packet, hit.env.x, hit.env.z, players)
 		}
 		if hit.env.drop {
-			if s.rules.doMobLoot.Load() {
-				s.dropMobLoot(hit.env.kind, hit.env.dim, hit.env.lootX, hit.env.lootY, hit.env.lootZ, 0, hit.env.baby, hit.ownerPlayer)
-				if hit.musicDisc {
-					s.spawnCreeperMusicDisc(hit.env.dim, hit.env.lootX, hit.env.lootY, hit.env.lootZ)
-				}
+			sculkConsumed := s.dropMobLoot(hit.env.kind, hit.env.dim, hit.env.lootX, hit.env.lootY, hit.env.lootZ, 0, hit.env.baby, hit.ownerPlayer)
+			if hit.musicDisc && s.rules.doMobLoot.Load() {
+				s.spawnCreeperMusicDisc(hit.env.dim, hit.env.lootX, hit.env.lootY, hit.env.lootZ)
 			}
 			if hit.ownerPlayer {
-				if s.rules.doMobLoot.Load() {
+				owner := s.playerByEntityID(hit.ownerID)
+				if sculkConsumed {
+					if owner != nil {
+						advancementTriggerKillMobNearSculkCatalyst(s, owner, mobKinds[hit.env.kind].name)
+					}
+				} else if s.rules.doMobLoot.Load() {
 					s.spawnXPOrbs(hit.env.dim, hit.env.lootX, hit.env.lootY+0.5, hit.env.lootZ,
 						mobKinds[hit.env.kind].experience)
 				}
-				if owner := s.playerByEntityID(hit.ownerID); owner != nil {
+				if owner != nil {
 					s.incrementScoreboardCriteria(owner.name, "totalKillCount", 1)
 					// 原版 Player.awardKillScore 按受害者实体类型累加 killed 统计。
 					s.awardPlayerStat(owner, scoreboardStatKilled, mobKinds[hit.env.kind].name, 1)
@@ -2213,9 +2219,9 @@ func (s *Server) damageMobsInExplosion(dim world.Dimension, x, y, z float64, dam
 		for _, packet := range entry.packets {
 			s.broadcastToNearby(entry.dim, packet, x, z, s.playerSnapshot())
 		}
-		if entry.drop && s.rules.doMobLoot.Load() {
+		if entry.drop {
 			s.dropMobLoot(entry.kind, entry.dim, entry.lootX, entry.lootY, entry.lootZ, 0, entry.baby, false)
-			if entry.head != "" {
+			if entry.head != "" && s.rules.doMobLoot.Load() {
 				s.spawnMobLootItem(entry.dim, entry.lootX, entry.lootY, entry.lootZ, entry.head, 1)
 			}
 		}

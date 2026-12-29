@@ -137,7 +137,9 @@ func (s *Server) applyRiptideCollision(player *session, level int32, dirX, dirY,
 			s.broadcastToNearby(dim, packet, env.x, env.z, players)
 		}
 		if env.drop {
-			s.dropMobLoot(env.kind, dim, env.lootX, env.lootY, env.lootZ, 0, env.baby, true)
+			if s.dropMobLoot(env.kind, dim, env.lootX, env.lootY, env.lootZ, 0, env.baby, true) {
+				advancementTriggerKillMobNearSculkCatalyst(s, player, mobKinds[env.kind].name)
+			}
 			s.incrementScoreboardCriteria(player.name, "totalKillCount", 1)
 			// 原版 Player.awardKillScore 按受害者实体类型累加 killed 统计。
 			s.awardPlayerStat(player, scoreboardStatKilled, mobKinds[env.kind].name, 1)

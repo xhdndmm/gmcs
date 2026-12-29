@@ -3265,6 +3265,7 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 		player.lastAttackEntityID.Store(m.ID)
 		player.lastAttackAt.Store(s.worldAge.Load())
 		var packets [][]byte
+		destroyed := false
 		creative := player.gameModeID() == uint8(config.GameModeCreative)
 		if !m.ArmorStandInvisible && m.ArmorStandFlags&armorStandFlagMarker == 0 {
 			now := s.worldAge.Load()
@@ -3273,12 +3274,16 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 			} else {
 				packets = s.breakArmorStandLocked(m, !creative, !creative)
 				m.ArmorStandLastHit = now
+				destroyed = true
 			}
 		}
-		x, z, dim := m.X, m.Z, m.Dim
+		x, y, z, dim := m.X, m.Y, m.Z, m.Dim
 		s.entityMu.Unlock()
 		for _, packet := range packets {
 			s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+		}
+		if destroyed {
+			s.bloomSculkCatalyst(dim, x, y, z, 0)
 		}
 		return
 	}
@@ -3620,7 +3625,9 @@ func (s *Server) applySweepAttack(player *session, held item.Stack, dim world.Di
 			s.broadcastToNearby(dim, packet, targetX, targetZ, s.playerSnapshot())
 		}
 		if entry.drop {
-			s.dropMobLoot(entry.kind, dim, targetX, targetY, targetZ, 0, entry.baby, true)
+			if s.dropMobLoot(entry.kind, dim, targetX, targetY, targetZ, 0, entry.baby, true) {
+				advancementTriggerKillMobNearSculkCatalyst(s, player, mobKinds[entry.kind].name)
+			}
 			s.incrementScoreboardCriteria(player.name, "totalKillCount", 1)
 			// 原版 Player.awardKillScore 按受害者实体类型累加 killed 统计。
 			s.awardPlayerStat(player, scoreboardStatKilled, mobKinds[entry.kind].name, 1)
@@ -4217,11 +4224,18 @@ func (s *Server) damagePlayerWithMessage(player *session, amount float32, source
 		if !s.rules.keepInventory.Load() {
 			s.dropPlayerInventory(player)
 		}
+		var dropped int32
 		if _, level, _ := player.experienceStatus(); level > 0 && !s.rules.keepInventory.Load() {
-			dropped := level * 7
+			dropped = level * 7
 			if dropped > 100 {
 				dropped = 100
 			}
+		}
+		if s.bloomSculkCatalyst(player.dimensionID(), px, py, pz, int(dropped)) {
+			if killer := s.playerByEntityID(sourceMobID); killer != nil && killer != player {
+				advancementTriggerKillMobNearSculkCatalyst(s, killer, "minecraft:player")
+			}
+		} else if dropped > 0 {
 			s.spawnXPOrbs(player.dimensionID(), px, py+0.5, pz, dropped)
 		}
 	}

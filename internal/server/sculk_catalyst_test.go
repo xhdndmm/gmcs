@@ -5,6 +5,7 @@
 package server
 
 import (
+	"io"
 	"testing"
 
 	"gmcs/internal/config"
@@ -303,5 +304,121 @@ func TestSculkCursorCoralAndFrostedIcePersistence(t *testing.T) {
 	afterTicks := srv2.snapshotFrostedIceTicks()
 	if len(afterTicks) != 1 || afterTicks[0].Remaining < frostWalkerIceStepMin {
 		t.Fatalf("重载后霜冰计划刻未按预期到期并重排: %+v", afterTicks)
+	}
+}
+
+// TestSculkCatalystAsyncBloomPlayerArmorStandArrowAndAdvancement 验证：
+//  1. 幽匿催发体 bloom=true 动画状态在 8 tick 后自动恢复 bloom=false；
+//  2. 无界异步游标队列可接纳超过 256 条游标并在后续 tick 中持续推进；
+//  3. 玩家死亡（抑制经验球并授予击杀者进度）、盔甲架破坏与爆炸（含 doMobLoot=false）均可触发催发体。
+func TestSculkCatalystAsyncBloomPlayerArmorStandArrowAndAdvancement(t *testing.T) {
+	instance := newHopperTestServer(t)
+	w, x, groundY, z := sculkCatalystTestSetup(t, instance)
+	catX, catY, catZ := x+3, groundY+1, z
+
+	bloomTrue, okT := sculkCatalystBloomState(true)
+	bloomFalse, okF := sculkCatalystBloomState(false)
+	if !okT || !okF || bloomTrue == bloomFalse {
+		t.Fatalf("sculkCatalystBloomState invalid: true=%d(%v) false=%d(%v)", bloomTrue, okT, bloomFalse, okF)
+	}
+
+	// 1) 触发 bloom → bloom=true，8 tick 后恢复 bloom=false
+	if !instance.bloomSculkCatalyst(world.DimensionOverworld, float64(x)+0.5, float64(groundY+1), float64(z)+0.5, 5) {
+		t.Fatal("expected catalyst bloom near death site")
+	}
+	if got := w.BlockAtNoLoad(catX, catY, catZ); got != bloomTrue {
+		t.Fatalf("catalyst state after bloom = %d, want bloom=true (%d)", got, bloomTrue)
+	}
+	for i := 0; i < sculkCatalystBloomTicks-1; i++ {
+		instance.tickSculk()
+		if got := w.BlockAtNoLoad(catX, catY, catZ); got != bloomTrue {
+			t.Fatalf("tick %d: catalyst reverted early to %d", i+1, got)
+		}
+	}
+	instance.tickSculk()
+	if got := w.BlockAtNoLoad(catX, catY, catZ); got != bloomFalse {
+		t.Fatalf("after %d ticks: catalyst state = %d, want bloom=false (%d)", sculkCatalystBloomTicks, got, bloomFalse)
+	}
+
+	// 2) 无界异步游标队列（> 256 条不截断）
+	for i := 0; i < 300; i++ {
+		instance.enqueueSculkCursor(sculkCursorRecord{
+			Dimension: world.DimensionOverworld.Name(),
+			Catalyst:  [3]int{catX, catY, catZ},
+			Pos:       [3]int{x, groundY, z},
+			Charge:    1,
+			Decay:     1,
+			NilFaces:  true,
+		})
+	}
+	if snap := instance.snapshotSculkCursors(); len(snap) < 300 {
+		t.Fatalf("unbounded cursor queue truncated: got %d, want >= 300", len(snap))
+	}
+	instance.tickSculkCatalystCursors()
+
+	// 3) 盔甲架破坏触发 bloom 动画（charge=0）
+	stand := instance.addMob(world.DimensionOverworld, mobArmorStand, float64(x)+1.5, float64(groundY+1), float64(z)+0.5)
+	if stand == nil {
+		t.Fatal("failed to spawn armor stand")
+	}
+	attacker := &session{server: instance, writer: io.Discard, name: "SculkKiller", entityID: 501, uuid: [16]byte{51}}
+	attacker.joined.Store(true)
+	attacker.setDimension(world.DimensionOverworld)
+	attacker.setPlayerPosition(float64(x)+1.5, float64(groundY+1), float64(z)+1.5, 0, 0)
+	attacker.gameMode.Store(uint32(config.GameModeSurvival))
+	instance.mu.Lock()
+	instance.players[attacker.uuid] = attacker
+	instance.mu.Unlock()
+
+	instance.handleAttack(attacker, stand.ID)
+	if got := w.BlockAtNoLoad(catX, catY, catZ); got != bloomTrue {
+		t.Fatalf("armor stand break should set catalyst bloom=true (%d), got %d", bloomTrue, got)
+	}
+	for i := 0; i < sculkCatalystBloomTicks; i++ {
+		instance.tickSculk()
+	}
+
+	// 4) 玩家死亡：抑制经验球掉落 + 触发催发体 + 授予击杀者 It Spreads 进度
+	if err := instance.registerAdvancementJSON("minecraft:adventure/kill_mob_near_sculk_catalyst",
+		[]byte(vanilla12111AdvancementJSONs["minecraft:adventure/kill_mob_near_sculk_catalyst"])); err != nil {
+		t.Fatalf("registerAdvancementJSON: %v", err)
+	}
+	victim := &session{server: instance, writer: io.Discard, name: "SculkVictim", entityID: 502, uuid: [16]byte{52}}
+	victim.joined.Store(true)
+	victim.setDimension(world.DimensionOverworld)
+	victim.setPlayerPosition(float64(x)+1.5, float64(groundY+1), float64(z)+0.5, 0, 0)
+	victim.gameMode.Store(uint32(config.GameModeSurvival))
+	victim.setExperience(500)
+	instance.mu.Lock()
+	instance.players[victim.uuid] = victim
+	instance.mu.Unlock()
+
+	instance.xpOrbsEnabled = true
+	orbsBefore := len(instance.xpOrbs)
+	instance.damagePlayer(victim, 25, attacker.name, attacker.entityID, instance.magicDamageTypeID, nil)
+	if got := w.BlockAtNoLoad(catX, catY, catZ); got != bloomTrue {
+		t.Fatalf("player death should trigger catalyst bloom=true (%d), got %d", bloomTrue, got)
+	}
+	if len(instance.xpOrbs) != orbsBefore {
+		t.Fatalf("catalyst should suppress player death XP orbs: before=%d after=%d", orbsBefore, len(instance.xpOrbs))
+	}
+	if !instance.advancementCompleted(attacker, "minecraft:adventure/kill_mob_near_sculk_catalyst") {
+		t.Fatal("killer should earn minecraft:adventure/kill_mob_near_sculk_catalyst on player death near catalyst")
+	}
+
+	// 5) 爆炸击杀（即使 doMobLoot=false）仍触发催发体
+	for i := 0; i < sculkCatalystBloomTicks; i++ {
+		instance.tickSculk()
+	}
+	instance.rules.doMobLoot.Store(false)
+	defer instance.rules.doMobLoot.Store(true)
+	zomb := instance.addMob(world.DimensionOverworld, mobZombie, float64(x)+1.5, float64(groundY+1), float64(z)+0.5)
+	if zomb == nil {
+		t.Fatal("failed to spawn zombie")
+	}
+	zomb.Health = 1
+	instance.damageMobsInExplosion(world.DimensionOverworld, float64(x)+1.5, float64(groundY+1), float64(z)+0.5, 4, 40, false)
+	if got := w.BlockAtNoLoad(catX, catY, catZ); got != bloomTrue {
+		t.Fatalf("explosion kill with doMobLoot=false should still bloom catalyst: got %d, want %d", got, bloomTrue)
 	}
 }

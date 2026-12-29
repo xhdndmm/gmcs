@@ -137,7 +137,7 @@
 - [ ] 1,166 注册方块逐方块验收。
 - [ ] `tools/genregistries/shapes.go` 少数装饰方块碰撞盒精确化。
 - [x] `sculk.go` 覆盖全部 40 种 GameEvent、精确遮挡判定、事件玩家级警告（补齐全部 40 种原版 GameEvent 振动常量与频率映射，`sculkVibrationOccluded` 升级为三维体素 DDA 射线遍历，`respondToShrieker`/`tickSculk` 改为按玩家 UUID 独立维护与衰减警告等级）。
-- [ ] Sculk Catalyst 异步/无界模拟（覆盖玩家/盔甲架死亡、箭矢/爆炸经验抑制、bloom 动画、灵魂粒子、进度）。
+- [x] Sculk Catalyst 异步/无界模拟（覆盖玩家/盔甲架死亡、箭矢/爆炸经验抑制、bloom 动画、灵魂粒子、进度）。
 - [ ] 活塞逐方块形状、楼梯转角、门铰链侧、特殊容器爆炸、非玩家头颅细粒度状态。
 - [ ] `loot.go` 未知条件/函数、复杂 block tag/NBT 谓词、数据包自定义标签、`enchant_randomly` 数据包标签选项。
 

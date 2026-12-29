@@ -76,6 +76,8 @@ const (
 	// 在 tick 内做无界工作（本源不把 cursor 持久化到方块实体）。
 	sculkBloomMaxSteps  = 512
 	sculkBloomMaxWrites = 512
+	// sculkCatalystBloomTicks 对应原版 SculkCatalystBlockEntity.PULSE_TICKS = 8。
+	sculkCatalystBloomTicks = 8
 
 	// 监听半径（原版：sculk_sensor 8 格、calibrated_sculk_sensor 16 格、
 	// sculk_shrieker 8 格）。
@@ -1183,6 +1185,7 @@ func (s *Server) playSculkSound(dim world.Dimension, x, y, z float64, sound, cat
 // 红石网络，使相邻用电器跟随传感器输出变化。
 func (s *Server) tickSculk() {
 	s.tickSculkCatalystCursors()
+	s.tickSculkCatalystBloomTimers()
 	var redstoneUpdates []containerKey
 	s.sculkMu.Lock()
 	for key, state := range s.sculkSensors {
@@ -1452,11 +1455,77 @@ func (s *Server) nearestSculkCatalyst(dim world.Dimension, x, y, z float64) ([3]
 // bloomSculkCatalyst 把一次死亡的经验转换成最近催化剂的 sculk charge，并在
 // 当前 tick 内同步推进有界数量的 cursor 步。返回 true 表示 8 格内存在催化剂
 // （原版此时会调用 skipDropExperience，调用方不应再生成经验球）。
+// sculkCatalystBloomState 返回 minecraft:sculk_catalyst 的 bloom=true/false 状态 ID。
+func sculkCatalystBloomState(bloom bool) (uint16, bool) {
+	base, ok := registry.BlockStateIDs[sculkCatalystBlockName]
+	if !ok {
+		return 0, false
+	}
+	if bloom {
+		// 1.21.11 注册表中 bloom=true 在 bloom=false（默认态）之前紧邻 1 个状态 ID。
+		if base > 0 {
+			if name, ok := registry.BlockNameByState(base - 1); ok && name == sculkCatalystBlockName {
+				return base - 1, true
+			}
+		}
+	}
+	return base, true
+}
+
+// tickSculkCatalystBloomTimers 递减幽匿催发体的 bloom 动画计时，到期恢复 bloom=false。
+func (s *Server) tickSculkCatalystBloomTimers() {
+	var expired []containerKey
+	s.sculkMu.Lock()
+	for key, ticks := range s.sculkBloomTimers {
+		if ticks <= 1 {
+			delete(s.sculkBloomTimers, key)
+			expired = append(expired, key)
+		} else {
+			s.sculkBloomTimers[key] = ticks - 1
+		}
+	}
+	s.sculkMu.Unlock()
+	if len(expired) == 0 {
+		return
+	}
+	bloomFalse, okFalse := sculkCatalystBloomState(false)
+	bloomTrue, okTrue := sculkCatalystBloomState(true)
+	if !okFalse || !okTrue {
+		return
+	}
+	for _, key := range expired {
+		w := s.worldFor(key.dim)
+		if w == nil || !w.ChunkLoaded(key.x, key.z) {
+			continue
+		}
+		if w.BlockAtNoLoad(key.x, key.y, key.z) == bloomTrue {
+			if w.SetBlock(key.x, key.y, key.z, bloomFalse) {
+				s.broadcastBlockUpdate(key.dim, key.x, key.y, key.z, int32(bloomFalse))
+			}
+		}
+	}
+}
+
 func (s *Server) bloomSculkCatalyst(dim world.Dimension, x, y, z float64, charge int) bool {
 	catalyst, ok := s.nearestSculkCatalyst(dim, x, y, z)
 	if !ok {
 		return false
 	}
+	if w := s.worldFor(dim); w != nil && w.ChunkLoaded(catalyst[0], catalyst[2]) {
+		if bloomTrue, ok := sculkCatalystBloomState(true); ok {
+			if w.SetBlock(catalyst[0], catalyst[1], catalyst[2], bloomTrue) {
+				s.broadcastBlockUpdate(dim, catalyst[0], catalyst[1], catalyst[2], int32(bloomTrue))
+			}
+			s.sculkMu.Lock()
+			if s.sculkBloomTimers == nil {
+				s.sculkBloomTimers = make(map[containerKey]int)
+			}
+			s.sculkBloomTimers[containerKey{dim: dim, x: catalyst[0], y: catalyst[1], z: catalyst[2]}] = sculkCatalystBloomTicks
+			s.sculkMu.Unlock()
+		}
+	}
+	s.broadcastParticleF45(dim, float64(catalyst[0])+0.5, float64(catalyst[1])+1.15, float64(catalyst[2])+0.5,
+		0.0, 0.0, 0.0, 0.0, 1, "minecraft:sculk_soul")
 	if sound, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:block.sculk_catalyst.bloom"); ok {
 		pitch := 0.6 + float64(s.nextRandom()%1000)/1000*0.4
 		packet := protocol.EncodeSoundEffect(sound, protocol.SoundCategoryBlock,
@@ -2023,9 +2092,7 @@ func (s *Server) enqueueSculkCursor(rec sculkCursorRecord) {
 		return
 	}
 	s.sculkCursorsMu.Lock()
-	if len(s.sculkCursors) < 256 {
-		s.sculkCursors = append(s.sculkCursors, rec)
-	}
+	s.sculkCursors = append(s.sculkCursors, rec)
 	s.sculkCursorsMu.Unlock()
 }
 

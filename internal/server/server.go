@@ -587,6 +587,7 @@ type Server struct {
 	sculkWarning        int
 	sculkWarningIdle    int
 	sculkPlayerWarnings map[[16]byte]*sculkPlayerWarningState
+	sculkBloomTimers    map[containerKey]int
 	// creakingHearts 是鸣骇者心脏方块 → 绑定的鸣骇者实体 ID（受 entityMu
 	// 保护，见 creaking_heart.go）。
 	creakingHearts map[containerKey]int32
