@@ -348,6 +348,7 @@ func (s *Server) damageMobFrom(source, m *mob, damage float32, damageTypeID int3
 		m.Health = 0
 		m.Dead = true
 		m.DeadTicks = 0
+		s.detachDeadMobPassengerLocked(m)
 		env.packets = append(env.packets,
 			protocol.EncodeEntityEvent(m.ID, protocol.EntityEventDeath),
 			protocol.EncodeEntitySoundEffect(s.mobDeathSound(m.Kind), protocol.SoundCategoryHostile, m.ID, 1, 1, 0),

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -1090,6 +1091,7 @@ func (s *Server) trySpawnMobCategory(players []*session, category mobCategoryCla
 	if dim == world.DimensionOverworld && !s.peaceful() && !hostileBlockedByBiome &&
 		(category == mobCategoryCount || category == mobCategoryMonster) && s.nextRandom()%2 == 0 {
 		if caveKind, caveKindOK := s.pickCaveHostileKind(); caveKindOK &&
+			caveKind != mobParched &&
 			s.naturalSpawnAllowed(dim, caveKind, counts, players) {
 			if caveY, caveOK := s.caveSpawnFloor(w, blockX, blockZ); caveOK &&
 				s.spawnLightAllowed(w, dim, blockX, caveY, blockZ, false) {
@@ -1172,6 +1174,9 @@ func (s *Server) trySpawnMobCategory(players []*session, category mobCategoryCla
 	}
 	if !s.spawnLightAllowed(w, dim, blockX, spawnY, blockZ,
 		mobVanillaCategoryOf(kind) != vanillaMobMonster) {
+		return
+	}
+	if kind == mobParched && !s.parchedCanSpawnAt(w, blockX, spawnY, blockZ) {
 		return
 	}
 	// 最后再过一层 per-chunk 密度上限（spawnNaturalMob 内，见 spawn_quota.go）。
@@ -3424,6 +3429,7 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 		m.Health = 0
 		m.Dead = true
 		m.DeadTicks = 0
+		s.detachDeadMobPassengerLocked(m)
 		packets = append(packets,
 			protocol.EncodeEntityEvent(m.ID, protocol.EntityEventDeath),
 			protocol.EncodeEntitySoundEffect(s.mobDeathSound(kind), protocol.SoundCategoryHostile, m.ID, 1, 1, 0),
@@ -4270,4 +4276,67 @@ func nautilusAttractsDrowned(drowned, nautilus *mob) bool {
 		return false
 	}
 	return math.Hypot(drowned.X-nautilus.X, drowned.Z-nautilus.Z) <= 16 && math.Abs(drowned.Y-nautilus.Y) <= 8
+}
+
+// spawnCamelHuskWithRiders 按 1.21.11 规则自然生成骆驼尸壳，
+// 并同时附带前座持矛尸壳 + 后座持弓干尸双骑手。
+func (s *Server) spawnCamelHuskWithRiders(dim world.Dimension, x, y, z float64) (*mob, *mob, *mob) {
+	camel := s.addMob(dim, mobCamelHusk, x, y, z)
+	if camel == nil {
+		return nil, nil, nil
+	}
+	husk := s.addMob(dim, mobHusk, x, y+1.5, z)
+	parched := s.addMob(dim, mobParched, x, y+1.5, z)
+	s.entityMu.Lock()
+	var passengers []*mob
+	if husk != nil {
+		if spearID, err := registry.ItemID("minecraft:iron_spear"); err == nil {
+			husk.Equipment[protocol.EquipmentMainHand] = item.Stack{ItemID: spearID, Count: 1}
+		}
+		husk.PassengerParentID = camel.ID
+		passengers = append(passengers, husk)
+	}
+	if parched != nil {
+		if bowID, err := registry.ItemID("minecraft:bow"); err == nil {
+			parched.Equipment[protocol.EquipmentMainHand] = item.Stack{ItemID: bowID, Count: 1}
+		}
+		parched.PassengerParentID = camel.ID
+		passengers = append(passengers, parched)
+	}
+	camel.MobPassengers = passengers
+	s.entityMu.Unlock()
+	return camel, husk, parched
+}
+
+// detachDeadMobPassengerLocked 在死亡生物作为其他生物乘客时将其从坐骑解绑；
+// 若坐骑为骆驼尸壳且全部骑手均已死亡，则按 1.21.11 规则将骆驼尸壳转为已驯服并持久化。
+// 调用方必须持有 entityMu。
+func (s *Server) detachDeadMobPassengerLocked(m *mob) {
+	if m == nil || m.PassengerParentID == 0 {
+		return
+	}
+	parent := s.mobs[m.PassengerParentID]
+	m.PassengerParentID = 0
+	if parent == nil {
+		return
+	}
+	parent.MobPassengers = slices.DeleteFunc(parent.MobPassengers, func(p *mob) bool {
+		return p == nil || p.ID == m.ID || p.Dead
+	})
+	if parent.Kind == mobCamelHusk && len(parent.MobPassengers) == 0 {
+		parent.Tamed = true
+		parent.PersistenceRequired = true
+	}
+}
+
+// parchedCanSpawnAt 校验干尸 1.21.11 生成条件：仅限地表露天（不进洞穴）且方块光照为 0。
+func (s *Server) parchedCanSpawnAt(w *world.World, x, y, z int) bool {
+	if w == nil {
+		return false
+	}
+	col, ok := w.ColumnAtLoaded(x, z)
+	if !ok || !col.HasSolid || y < col.SolidY+1 {
+		return false
+	}
+	return w.LightAt(x, y, z, false) == 0
 }

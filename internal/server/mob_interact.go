@@ -138,6 +138,10 @@ func (s *Server) tryPigInteraction(player *session, targetID int32) bool {
 	// 骑乘交互入口对应这个右键动作，因此任何有效交互都应清除自然反弃用。
 	if m.Kind == mobCamelHusk {
 		m.PersistenceRequired = true
+		if len(m.MobPassengers) > 0 {
+			s.entityMu.Unlock()
+			return false
+		}
 	}
 	// 食物优先于骑乘（原版 Animal/AbstractHorse.mobInteract 先处理喂食）；
 	// 返回 false 交给 handleInteract 的食物/繁殖分支。

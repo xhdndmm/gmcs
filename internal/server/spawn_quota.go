@@ -270,6 +270,10 @@ func (s *Server) spawnNaturalMob(dim world.Dimension, kind mobKind, x, y, z floa
 	if kind == mobNautilus {
 		return s.spawnNaturalNautilus(dim, x, y, z)
 	}
+	if kind == mobCamelHusk {
+		camel, _, _ := s.spawnCamelHuskWithRiders(dim, x, y, z)
+		return camel
+	}
 	return s.addMob(dim, kind, x, y, z)
 }
 
