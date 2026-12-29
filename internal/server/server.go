@@ -178,6 +178,13 @@ type Server struct {
 	// waypointMu 保护 /waypoint 实体路径点图标配置（见 commands_waypoint.go）。
 	waypointMu    sync.Mutex
 	waypointIcons map[[16]byte]waypointIconConfig
+	// randomSeqMu 保护 /random 命名随机序列状态（见 commands_random.go）。
+	randomSeqMu               sync.Mutex
+	randomSeqs                map[string]*randomSequenceState
+	randomSeqSalt             int64
+	randomSeqIncludeWorldSeed bool
+	randomSeqIncludeSeqID     bool
+	randomSeqCustomDefaults   bool
 	// playersSnap 是在线玩家列表的无锁快照（每次进出时重建）：
 	// 写缓冲 drain 在读循环每个包后遍历它（零分配零锁）。
 	playersSnap atomic.Pointer[[]*session]

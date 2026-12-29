@@ -284,7 +284,7 @@
 
 - [x] `/execute store bossbar|block|entity`。
 - [x] `/execute store score` holder 支持字面名以外目标、按原版计分。
-- [ ] `/random` 命名随机序列。
+- [x] `/random` 命名随机序列。
 - [ ] `/spreadplayers` 支持非玩家实体并跑完整 `spawn_safety`。
 - [ ] 评估 JFR 等价物（或记录以 pprof/metrics 替代的决策）。
 
