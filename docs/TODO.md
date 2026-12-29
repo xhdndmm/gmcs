@@ -389,7 +389,7 @@
 - [x] `/loot` 修复空上下文导致实体条件永不命中。
 - [x] `/loot` 溢出掉落位置（固定方块中心 → 原版行为）。
 - [ ] `/spreadplayers` 支持非玩家实体并跑完整 `spawn_safety`。
-- [ ] `/playsound` `min_volume` 生效或核实 1.21.11 包字段。
+- [x] `/playsound` `min_volume` 生效或核实 1.21.11 包字段（协议包无该字段；服务端按原版听觉半径 `max(1,volume)*16` 判定，超距时以 `min_volume` 在朝向声源 2 格处回退播放）。
 - [ ] 评估 JFR 等价物（或记录以 pprof/metrics 替代的决策）。
 
 #### P3 长期功能收口

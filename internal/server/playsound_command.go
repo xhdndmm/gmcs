@@ -6,6 +6,7 @@ package server
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -19,8 +20,10 @@ import (
 //
 // 兼容旧版 gmcs 的 /playsound <sound> [targets] [volume] [pitch]：省略
 // targets 时以执行者为目标。source 使用 SoundSource 名称（master/music/...），
-// 坐标支持 ~/^。min_volume 会被解析和校验，但 1.21.11 的 Sound Effect 包
-// 没有该字段，因此不会改变线上数据；这是有意记录的限制，不声称完全对齐。
+// 坐标支持 ~/^。1.21.11 的 Sound Effect 协议包本身不含 min_volume 字段，
+// 原版 PlaySoundCommand 在服务端按听觉半径 max(1, volume)*16 判定：
+// 超出半径且 min_volume <= 0 时跳过；min_volume > 0 时在玩家朝向声源 2 格处
+// 以 min_volume 音量播放。
 func (s *Server) handlePlaySoundCommand(executor *session, source commandSource, argument string) {
 	fields := strings.Fields(argument)
 	if len(fields) == 0 {
@@ -77,21 +80,22 @@ func (s *Server) handlePlaySoundCommand(executor *session, source commandSource,
 		executor.tryWrite(protocol.EncodeSystemChat(err.Error()))
 		return
 	}
-	_ = minVolume // Sound Effect 包没有 minVolume 字段。
-
 	packets := 0
 	for _, target := range targets {
 		if target == nil || !target.isJoined() {
 			continue
 		}
-		x, y, z := source.x, source.y, source.z
+		px, py, pz, _, _ := target.playerPosition()
+		sx, sy, sz := px, py, pz
 		if position != nil {
-			x, y, z = position[0], position[1], position[2]
-		} else {
-			x, y, z, _, _ = target.playerPosition()
+			sx, sy, sz = position[0], position[1], position[2]
+		}
+		playX, playY, playZ, playVolume, ok := resolvePlaySoundForTarget(px, py, pz, sx, sy, sz, volume, minVolume)
+		if !ok {
+			continue
 		}
 		seed := int64(s.nextRandom())
-		target.tryWrite(protocol.EncodeSoundEffect(soundID, category, x, y, z, volume, pitch, seed))
+		target.tryWrite(protocol.EncodeSoundEffect(soundID, category, playX, playY, playZ, playVolume, pitch, seed))
 		packets++
 	}
 	if packets == 0 {
@@ -127,4 +131,25 @@ func parsePlaySoundLevels(fields []string) (float32, float32, float32, error) {
 		return 0, 0, 0, fmt.Errorf("音高必须大于 0")
 	}
 	return values[0], values[1], values[2], nil
+}
+
+// resolvePlaySoundForTarget 对照原版 1.21.11 PlaySoundCommand.playSound：
+// 听觉半径为 max(1, volume) * 16。目标在听觉半径内时以原始坐标和 volume 播放；
+// 超出听觉半径且 minVolume <= 0 时不播放；minVolume > 0 时将声源重定位至玩家朝向
+// 原声源方向 2 格处，并以 minVolume 播放。
+func resolvePlaySoundForTarget(px, py, pz, sx, sy, sz float64, volume, minVolume float32) (x, y, z float64, outVolume float32, ok bool) {
+	maxRange := 16.0
+	if volume > 1 {
+		maxRange = 16.0 * float64(volume)
+	}
+	dx, dy, dz := sx-px, sy-py, sz-pz
+	distSq := dx*dx + dy*dy + dz*dz
+	if distSq > maxRange*maxRange {
+		if minVolume <= 0 {
+			return 0, 0, 0, 0, false
+		}
+		dist := math.Sqrt(distSq)
+		return px + (dx/dist)*2, py + (dy/dist)*2, pz + (dz/dist)*2, minVolume, true
+	}
+	return sx, sy, sz, volume, true
 }
