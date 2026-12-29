@@ -577,11 +577,26 @@ func netherPortalExitPosition(w *world.World, x, y, z float64) (float64, float64
 	if props["axis"] == "x" {
 		dx, dz = 0.0, 1.0
 	}
+	// 优先选择头脚 2 格无碰撞且脚下有安全支撑方块的一侧，避免落地窒息或踏空掉入岩浆/虚空。
+	var airFallbackX, airFallbackZ float64
+	hasAirFallback := false
 	for _, dir := range []float64{1, -1} {
 		ox, oz := x+dx*dir, z+dz*dir
-		if w.BlockAtNoLoad(int(math.Floor(ox)), int(math.Floor(y)), int(math.Floor(oz))) == world.AirBlock {
+		obx, oby, obz := int(math.Floor(ox)), int(math.Floor(y)), int(math.Floor(oz))
+		feetClear := !registry.BlockStateCollides(w.BlockAtNoLoad(obx, oby, obz))
+		headClear := !registry.BlockStateCollides(w.BlockAtNoLoad(obx, oby+1, obz))
+		if !feetClear || !headClear {
+			continue
+		}
+		if registry.BlockStateCollides(w.BlockAtNoLoad(obx, oby-1, obz)) {
 			return ox, y, oz
 		}
+		if !hasAirFallback {
+			airFallbackX, airFallbackZ, hasAirFallback = ox, oz, true
+		}
+	}
+	if hasAirFallback {
+		return airFallbackX, y, airFallbackZ
 	}
 	return x + dx*0.5, y, z + dz*0.5
 }
@@ -708,22 +723,24 @@ func (s *Server) travelThroughEndPortal(player *session, x, y, z float64, yaw, p
 	s.playPortalSound(player, destX, destY, destZ)
 }
 
-// ensureEndPlatform 构建末地到达平台（5×5 黑曜石，上方 3 格空气），
-// 平台已存在时不做任何事。
+// ensureEndPlatform 按原版 EndPlatformFeature 逐项恢复末地到达平台：
+// 每次进入均补齐 5×5 黑曜石底面（endPlatformY-1）并清空上方 3 格空气（endPlatformY..+2），
+// 避免玩家在已有平台被放置方块时窒息或从残缺平台坠入虚空；仅对变化方块广播更新。
 func (s *Server) ensureEndPlatform(w *world.World, centerX, centerZ int) {
-	if w.BlockAtNoLoad(centerX, endPlatformY-1, centerZ) == world.ObsidianBlock {
-		return
-	}
 	dim := world.DimensionEnd
 	for dx := -2; dx <= 2; dx++ {
 		for dz := -2; dz <= 2; dz++ {
 			x, z := centerX+dx, centerZ+dz
-			if w.SetBlock(x, endPlatformY-1, z, world.ObsidianBlock) {
-				s.broadcastBlockUpdate(dim, x, endPlatformY-1, z, int32(world.ObsidianBlock))
+			if w.BlockAtNoLoad(x, endPlatformY-1, z) != world.ObsidianBlock {
+				if w.SetBlock(x, endPlatformY-1, z, world.ObsidianBlock) {
+					s.broadcastBlockUpdate(dim, x, endPlatformY-1, z, int32(world.ObsidianBlock))
+				}
 			}
 			for dy := 0; dy <= 2; dy++ {
-				if w.SetBlock(x, endPlatformY+dy, z, world.AirBlock) {
-					s.broadcastBlockUpdate(dim, x, endPlatformY+dy, z, int32(world.AirBlock))
+				if w.BlockAtNoLoad(x, endPlatformY+dy, z) != world.AirBlock {
+					if w.SetBlock(x, endPlatformY+dy, z, world.AirBlock) {
+						s.broadcastBlockUpdate(dim, x, endPlatformY+dy, z, int32(world.AirBlock))
+					}
 				}
 			}
 		}
@@ -763,23 +780,29 @@ func (s *Server) findExistingNetherPortal(w *world.World, x, y, z int) (float64,
 		positions = w.BlockStatePositionsInRadius(x, z, searchRadius, isNetherPortalState)
 	}
 	bestX, bestY, bestZ := 0, 0, 0
-	bestDistance := math.MaxFloat64
+	bestDistSq := int64(math.MaxInt64)
+	found := false
 	for _, pos := range positions {
 		// 只统计“底层”门方块（原版 isActivePortal：下方相同位置的方块
 		// 不是同一方块类型时该门方块才是候选）。
 		if isNetherPortalState(w.BlockAtNoLoad(pos[0], pos[1]-1, pos[2])) {
 			continue
 		}
-		dx := float64(pos[0] - x)
-		dy := float64(pos[1] - y)
-		dz := float64(pos[2] - z)
-		distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
-		if distance < bestDistance {
-			bestDistance = distance
+		dx := int64(pos[0] - x)
+		dy := int64(pos[1] - y)
+		dz := int64(pos[2] - z)
+		distSq := dx*dx + dy*dy + dz*dz
+		// 原版 PortalForcer.findClosestPortalPosition：距离平方优先，等距时最低 Y 优先。
+		better := !found || distSq < bestDistSq ||
+			(distSq == bestDistSq && (pos[1] < bestY ||
+				(pos[1] == bestY && (pos[0] < bestX || (pos[0] == bestX && pos[2] < bestZ)))))
+		if better {
+			bestDistSq = distSq
 			bestX, bestY, bestZ = pos[0], pos[1], pos[2]
+			found = true
 		}
 	}
-	if bestDistance == math.MaxFloat64 {
+	if !found {
 		return 0, 0, 0, false
 	}
 	// 沿该列向下找到传送门底部（玩家站在最底一格的高度）。
