@@ -516,3 +516,81 @@ func TestShapeAllStatesEndRodDripstoneBigDripleaf(t *testing.T) {
 		}
 	}
 }
+
+// TestShapeExactRemainingDecorativeBlocks 验证灯笼、锁链、重核心、潮涌核心、
+// 嗅探兽蛋、重生锚、末地传送门框架（含 eye=true）、避雷针、钟、紫水晶簇与灵魂沙的精确碰撞盒。
+func TestShapeExactRemainingDecorativeBlocks(t *testing.T) {
+	// 1) 重核心 / 潮涌核心 / 嗅探兽蛋 / 重生锚 / 灵魂沙
+	singleCases := []struct {
+		name string
+		want ShapeBox
+	}{
+		{"minecraft:heavy_core", ShapeBox{4, 0, 4, 12, 8, 12}},
+		{"minecraft:conduit", ShapeBox{5, 5, 5, 11, 11, 11}},
+		{"minecraft:sniffer_egg", ShapeBox{1, 0, 2, 15, 16, 14}},
+		{"minecraft:respawn_anchor", ShapeBox{0, 0, 0, 16, 16, 16}},
+		{"minecraft:soul_sand", ShapeBox{0, 0, 0, 16, 14, 16}},
+	}
+	for _, tc := range singleCases {
+		id, ok := BlockStateIDs[tc.name]
+		if !ok {
+			t.Fatalf("missing %s", tc.name)
+		}
+		boxes := BlockStateShape(id)
+		if len(boxes) != 1 || boxes[0] != tc.want {
+			t.Fatalf("%s shape = %v, want [%v]", tc.name, boxes, tc.want)
+		}
+	}
+
+	// 2) 末地传送门框架 eye=true 增加 8×3×8 顶块
+	frameEye, ok := BlockStateWithProps("minecraft:end_portal_frame", map[string]string{"facing": "north", "eye": "true"})
+	if !ok {
+		t.Fatal("missing end_portal_frame eye=true")
+	}
+	if boxes := BlockStateShape(frameEye); len(boxes) != 2 || !shapeHasBox(boxes, ShapeBox{4, 13, 4, 12, 16, 12}) {
+		t.Fatalf("end_portal_frame eye=true shape = %v", boxes)
+	}
+
+	// 3) 悬挂灯笼（hanging=true）位于 y=1..8 / 8..10
+	lanternDef := BlockStateIDs["minecraft:lantern"]
+	lanternRange, _ := BlockStateRangeOf(lanternDef)
+	hangingBoxes := BlockStateShape(lanternRange.Start) // hanging=true, waterlogged=true
+	if !shapeHasBox(hangingBoxes, ShapeBox{5, 1, 5, 11, 8, 11}) || !shapeHasBox(hangingBoxes, ShapeBox{6, 8, 6, 10, 10, 10}) {
+		t.Fatalf("hanging lantern shape = %v", hangingBoxes)
+	}
+
+	// 4) 锁链三轴方向
+	chainRange, _ := BlockStateRangeOf(BlockStateIDs["minecraft:iron_chain"])
+	if got := BlockStateShape(chainRange.Start); len(got) != 1 || got[0] != (ShapeBox{0, 6, 6, 16, 10, 10}) {
+		t.Fatalf("iron_chain axis=x shape = %v", got)
+	}
+	if got := BlockStateShape(chainRange.Start + 4); len(got) != 1 || got[0] != (ShapeBox{6, 6, 0, 10, 10, 16}) {
+		t.Fatalf("iron_chain axis=z shape = %v", got)
+	}
+
+	// 5) 避雷针非空且按 facing 区分轴向
+	rodRange, _ := BlockStateRangeOf(BlockStateIDs["minecraft:lightning_rod"])
+	if got := BlockStateShape(rodRange.Start); len(got) != 1 || got[0] != (ShapeBox{6, 6, 0, 10, 10, 16}) {
+		t.Fatalf("lightning_rod north shape = %v", got)
+	}
+	if got := BlockStateShape(BlockStateIDs["minecraft:lightning_rod"]); len(got) != 1 || got[0] != (ShapeBox{6, 0, 6, 10, 16, 10}) {
+		t.Fatalf("lightning_rod up shape = %v", got)
+	}
+
+	// 6) 紫水晶簇与小紫水晶芽按 facing 非空
+	if got := BlockStateShape(BlockStateIDs["minecraft:amethyst_cluster"]); len(got) != 1 || got[0] != (ShapeBox{3, 0, 3, 13, 7, 13}) {
+		t.Fatalf("amethyst_cluster up shape = %v", got)
+	}
+	if got := BlockStateShape(BlockStateIDs["minecraft:small_amethyst_bud"]); len(got) != 1 || got[0] != (ShapeBox{4, 0, 4, 12, 3, 12}) {
+		t.Fatalf("small_amethyst_bud up shape = %v", got)
+	}
+
+	// 7) 钟按 attachment 区分 floor/ceiling/single_wall/double_wall
+	bellRange, _ := BlockStateRangeOf(BlockStateIDs["minecraft:bell"])
+	if got := BlockStateShape(bellRange.Start); len(got) != 1 || got[0] != (ShapeBox{0, 0, 4, 16, 16, 12}) {
+		t.Fatalf("bell floor/north shape = %v", got)
+	}
+	if got := BlockStateShape(bellRange.Start + 8); len(got) != 3 || !shapeHasBox(got, ShapeBox{7, 13, 7, 9, 16, 9}) {
+		t.Fatalf("bell ceiling shape = %v", got)
+	}
+}

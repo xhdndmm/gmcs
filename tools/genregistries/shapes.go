@@ -26,8 +26,8 @@ import (
 //   - 栅栏/墙“碰撞 1.5 格高、轮廓 1 格高”与 wiki 行为一致。
 //
 // 装饰性方块（花盆、蜡烛、漏斗、堆肥桶、铁砧、砂轮、海龟蛋、滴水石锥、
-// 末地烛等）已按 1.21.4/1.21.11 反编译常量精确化；仍有极少数未逐一核对的
-// 近似盒在 switch 中以“近似”注释标出。
+// 末地烛、灯笼、锁链、钟、重核心、重生锚、末地传送门框架、潮涌核心、
+// 嗅探兽蛋、避雷针、紫水晶簇、灵魂沙等）均已按 1.21.11 原版常量精确化。
 //
 // 盒子单位为 1/16 格（坐标 0–16，栅栏/墙的 y 可达 24）。
 
@@ -137,9 +137,8 @@ var (
 		"minecraft:web": true, "minecraft:powder_snow": true,
 		"minecraft:scaffolding": true, "minecraft:ladder": true,
 		"minecraft:moving_piston": true, "minecraft:piston_head": true,
-		"minecraft:amethyst_cluster": true,
-		"minecraft:sea_pickle":       true,
-		"minecraft:sniffer_egg":      true, "minecraft:frogspawn": true,
+		"minecraft:sea_pickle":        true,
+		"minecraft:frogspawn":         true,
 		"minecraft:dried_ghast":       true,
 		"minecraft:big_dripleaf_stem": true,
 		"minecraft:small_dripleaf":    true, "minecraft:chorus_plant": true,
@@ -150,10 +149,8 @@ var (
 		"minecraft:waterlogged_transparent":        true,
 		"minecraft:sculk_sensor":                   true, "minecraft:sculk_shrieker": true,
 		"minecraft:sculk_catalyst": true, "minecraft:calibrated_sculk_sensor": true,
-		"minecraft:wither_rose": true,
-		"minecraft:conduit":     true, "minecraft:lightning_rod": true,
-		"minecraft:weathering_lightning_rod": true,
-		"minecraft:base_coral_fan":           true, "minecraft:base_coral_plant": true,
+		"minecraft:wither_rose":    true,
+		"minecraft:base_coral_fan": true, "minecraft:base_coral_plant": true,
 		"minecraft:base_coral_wall_fan": true, "minecraft:coral_fan": true,
 		"minecraft:coral_plant": true, "minecraft:coral_wall_fan": true,
 	}
@@ -256,11 +253,11 @@ func stateShape(defType, name string, props map[string]string) ([]shapeBox, erro
 		return []shapeBox{{0, 0, 0, 16, 2, 16}, {4, 2, 4, 12, 14, 12}}, nil
 	case "minecraft:lantern", "minecraft:weathering_lantern":
 		if props["hanging"] == "true" {
-			return []shapeBox{{5, 9, 5, 11, 16, 11}, {6, 7, 6, 10, 9, 10}}, nil
+			return []shapeBox{{5, 1, 5, 11, 8, 11}, {6, 8, 6, 10, 10, 10}}, nil
 		}
 		return []shapeBox{{5, 0, 5, 11, 7, 11}, {6, 7, 6, 10, 9, 10}}, nil
 	case "minecraft:bell":
-		return []shapeBox{{4, 4, 4, 12, 6, 12}, {5, 6, 5, 11, 13, 11}}, nil
+		return bellBoxes(props), nil
 	case "minecraft:cauldron", "minecraft:lava_cauldron", "minecraft:layered_cauldron":
 		// 原版 AbstractCauldronBlock/BaseCauldronBlock 的碰撞外框：底 4 + 四壁 2 厚。
 		return []shapeBox{
@@ -284,22 +281,31 @@ func stateShape(defType, name string, props map[string]string) ([]shapeBox, erro
 		return grindstoneBoxes(props), nil
 	case "minecraft:daylight_detector":
 		return []shapeBox{{0, 0, 0, 16, 6, 16}}, nil
-	case "minecraft:soul_sand", "minecraft:honey", "minecraft:mangrove_roots":
+	case "minecraft:soul_sand":
+		return []shapeBox{{0, 0, 0, 16, 14, 16}}, nil
+	case "minecraft:honey", "minecraft:mangrove_roots":
 		return []shapeBox{{0, 0, 0, 16, 15, 16}}, nil
 	case "minecraft:chain", "minecraft:weathering_copper_chain":
-		return []shapeBox{{7, 0, 7, 9, 16, 9}}, nil
+		return chainBoxes(props), nil
 	case "minecraft:decorated_pot":
 		return []shapeBox{{1, 0, 1, 15, 16, 15}}, nil
 	case "minecraft:heavy_core":
-		return []shapeBox{{0, 0, 0, 16, 9, 16}}, nil
+		return []shapeBox{{4, 0, 4, 12, 8, 12}}, nil
+	case "minecraft:conduit":
+		return []shapeBox{{5, 5, 5, 11, 11, 11}}, nil
+	case "minecraft:sniffer_egg":
+		return []shapeBox{{1, 0, 2, 15, 16, 14}}, nil
 	case "minecraft:dragon_egg":
 		return []shapeBox{{1, 0, 1, 15, 16, 15}}, nil
 	case "minecraft:respawn_anchor":
-		return []shapeBox{{0, 0, 0, 16, 12, 16}}, nil
+		return []shapeBox{{0, 0, 0, 16, 16, 16}}, nil
 	case "minecraft:end_portal_frame":
-		// EndPortalFrameBlock：底座 13/16；eye=true 只抬高中央装饰，碰撞
-		// 底座仍为 13/16（原版 getShape 合并 d + 小顶块，gmcs 取底座）。
+		if props["eye"] == "true" {
+			return []shapeBox{{0, 0, 0, 16, 13, 16}, {4, 13, 4, 12, 16, 12}}, nil
+		}
 		return []shapeBox{{0, 0, 0, 16, 13, 16}}, nil
+	case "minecraft:amethyst_cluster":
+		return amethystClusterBoxes(name, props), nil
 	case "minecraft:candle":
 		return candleBoxes(atoi(props["candles"])), nil
 	case "minecraft:anvil":
@@ -326,7 +332,7 @@ func stateShape(defType, name string, props map[string]string) ([]shapeBox, erro
 		default:
 			return []shapeBox{{0, 11, 0, 16, 15, 16}}, nil
 		}
-	case "minecraft:end_rod":
+	case "minecraft:end_rod", "minecraft:lightning_rod", "minecraft:weathering_lightning_rod":
 		// 原版 RodBlock：竖直 4×16×4，水平截面对应轴 16×4×4。
 		switch props["facing"] {
 		case "north", "south":
@@ -817,4 +823,78 @@ func shapeKey(shape []shapeBox) string {
 		fmt.Fprintf(&b, "%d,%d,%d,%d,%d,%d;", box.x1, box.y1, box.z1, box.x2, box.y2, box.z2)
 	}
 	return b.String()
+}
+
+// chainBoxes 计算锁链三轴碰撞盒（原版 ChainBlock 按 axis 取 3×16×3，1/16 整数网格取 6..10）。
+func chainBoxes(props map[string]string) []shapeBox {
+	switch props["axis"] {
+	case "x":
+		return []shapeBox{{0, 6, 6, 16, 10, 10}}
+	case "z":
+		return []shapeBox{{6, 6, 0, 10, 10, 16}}
+	default:
+		return []shapeBox{{6, 0, 6, 10, 16, 10}}
+	}
+}
+
+// bellBoxes 计算钟按 attachment × facing 的碰撞盒（原版 BellBlock）。
+func bellBoxes(props map[string]string) []shapeBox {
+	facing := props["facing"]
+	switch props["attachment"] {
+	case "floor":
+		if facing == "north" || facing == "south" {
+			return []shapeBox{{0, 0, 4, 16, 16, 12}}
+		}
+		return []shapeBox{{4, 0, 0, 12, 16, 16}}
+	case "ceiling":
+		return []shapeBox{{4, 4, 4, 12, 6, 12}, {5, 6, 5, 11, 13, 11}, {7, 13, 7, 9, 16, 9}}
+	case "single_wall":
+		body := []shapeBox{{4, 4, 4, 12, 6, 12}, {5, 6, 5, 11, 13, 11}}
+		switch facing {
+		case "north":
+			return append(body, shapeBox{7, 13, 0, 9, 15, 13})
+		case "south":
+			return append(body, shapeBox{7, 13, 3, 9, 15, 16})
+		case "east":
+			return append(body, shapeBox{3, 13, 7, 16, 15, 9})
+		default: // west
+			return append(body, shapeBox{0, 13, 7, 13, 15, 9})
+		}
+	case "double_wall":
+		body := []shapeBox{{4, 4, 4, 12, 6, 12}, {5, 6, 5, 11, 13, 11}}
+		if facing == "north" || facing == "south" {
+			return append(body, shapeBox{7, 13, 0, 9, 15, 16})
+		}
+		return append(body, shapeBox{0, 13, 7, 16, 15, 9})
+	default:
+		return []shapeBox{{4, 4, 4, 12, 6, 12}, {5, 6, 5, 11, 13, 11}}
+	}
+}
+
+// amethystClusterBoxes 计算紫水晶簇与三档芽按 facing 的碰撞盒（原版 AmethystClusterBlock）。
+func amethystClusterBoxes(name string, props map[string]string) []shapeBox {
+	var h, off uint8 = 7, 3
+	switch name {
+	case "minecraft:large_amethyst_bud":
+		h, off = 5, 3
+	case "minecraft:medium_amethyst_bud":
+		h, off = 4, 3
+	case "minecraft:small_amethyst_bud":
+		h, off = 3, 4
+	}
+	hi := 16 - off
+	switch props["facing"] {
+	case "down":
+		return []shapeBox{{off, 16 - h, off, hi, 16, hi}}
+	case "north":
+		return []shapeBox{{off, off, 16 - h, hi, hi, 16}}
+	case "south":
+		return []shapeBox{{off, off, 0, hi, hi, h}}
+	case "east":
+		return []shapeBox{{0, off, off, h, hi, hi}}
+	case "west":
+		return []shapeBox{{16 - h, off, off, 16, hi, hi}}
+	default: // up
+		return []shapeBox{{off, 0, off, hi, h, hi}}
+	}
 }
