@@ -396,8 +396,9 @@ func (s *Server) dispenserBehavior(w *world.World, dim world.Dimension, pos [3]i
 			s.broadcastWorldEvent(dim, pos, 2000, dispenserFacingOrdinal(facing))
 			return s.damageDispenserItem(stack), item.Empty()
 		}
-		// 原版 ShearsDispenseItemBehavior 失败时把剪刀留在槽位；本实现按
-		// 任务约定回退到默认弹出行为。
+		// 原版 ShearsDispenseItemBehavior：无目标时播放失败音效 1001 并保留剪刀在槽位。
+		s.broadcastWorldEvent(dim, pos, 1001, 0)
+		return stack, item.Empty()
 	case "minecraft:firework_rocket":
 		if s.dispenserLaunchFirework(dim, pos, facing, stack) {
 			// 原版 ProjectileDispenseBehavior 的烟花发射音效是 1004。

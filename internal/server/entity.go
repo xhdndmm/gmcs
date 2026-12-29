@@ -1182,6 +1182,10 @@ type mob struct {
 	CopperTargetID        int32
 	CopperTargetTicks     int
 	CopperPickupCooldown  int
+	CopperInspectTicks    int
+	CopperInspectPos      [3]int
+	CopperInspectBlockID  int32
+	CopperInspectActive   bool
 	CopperContainer       [3]int
 	HasCopperContainer    bool
 	CopperSearchCooldown  int

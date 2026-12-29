@@ -178,8 +178,11 @@ func TestSaplingBonemealGrowsImmediately(t *testing.T) {
 	instance, w, x, y, z := saplingArena(t, "SaplingBonemeal", "minecraft:dirt", saplingBirchBlockName)
 	saplingState := treeState(t, saplingBirchBlockName)
 	logState := treeState(t, "minecraft:birch_log")
-	if !instance.applyBoneMeal(w, world.DimensionOverworld, [3]int{x, y, z}, saplingState) {
-		t.Fatal("骨粉未让树苗生长")
+	// 原版树苗骨粉每次约 45% 成功率，多次施用后应稳定长成树。
+	for attempt := 0; attempt < 32 && w.BlockAt(x, y, z) == saplingState; attempt++ {
+		if !instance.applyBoneMeal(w, world.DimensionOverworld, [3]int{x, y, z}, saplingState) {
+			t.Fatal("骨粉未生效")
+		}
 	}
 	if got := w.BlockAt(x, y, z); got != logState {
 		t.Fatalf("骨粉后树苗位置 = %d, want 树干 %d", got, logState)

@@ -7,6 +7,8 @@ package server
 import (
 	"testing"
 
+	"gmcs/internal/config"
+	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
 
@@ -197,4 +199,80 @@ func TestCopperGolemKeepsItemWhenChestFullOrMissing(t *testing.T) {
 			t.Fatalf("无容器时携带 = %+v, want %+v", heldAfter, held)
 		}
 	})
+}
+
+// TestCopperGolemThreeSecondInspectChestAnimation 验证铜傀儡交互箱子后启动
+// 60 tick（3 秒）检查状态，倒计时结束后发出关箱 BlockAction 包。
+func TestCopperGolemThreeSecondInspectChestAnimation(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = instance.closeWorlds() })
+	w := instance.worldFor(world.DimensionOverworld)
+	golem := instance.addMob(world.DimensionOverworld, mobCopperGolem, 10.5, 65, 10.5)
+	pos := [3]int{11, 65, 10}
+	instance.startCopperGolemChestInspect(golem.ID, world.DimensionOverworld, pos, "minecraft:chest")
+	instance.entityMu.Lock()
+	if !golem.CopperInspectActive || golem.CopperInspectTicks != copperGolemInspectTicks {
+		instance.entityMu.Unlock()
+		t.Fatalf("inspect state = (%v, %d), want (true, %d)", golem.CopperInspectActive, golem.CopperInspectTicks, copperGolemInspectTicks)
+	}
+	var envs []mobEnvironment
+	var pickups []pendingCopperPickup
+	var sources []pendingCopperSource
+	var deliveries []pendingCopperDelivery
+	for i := 0; i < copperGolemInspectTicks; i++ {
+		instance.tickCopperGolem(w, golem, &pickups, &sources, &deliveries, &envs)
+	}
+	activeAfter := golem.CopperInspectActive
+	instance.entityMu.Unlock()
+	if activeAfter {
+		t.Fatal("60 tick 后铜傀儡检查状态应结束")
+	}
+	if len(envs) == 0 || len(envs[0].packets) == 0 {
+		t.Fatal("检查结束时未生成关箱 BlockAction 数据包")
+	}
+}
+
+// TestSaplingBoneMealFortyFivePercentChance 验证树苗骨粉遵循约 45% 生长概率，
+// 而非每次必长树。
+func TestSaplingBoneMealFortyFivePercentChance(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = instance.closeWorlds() })
+	w := instance.worldFor(world.DimensionOverworld)
+	sapling := registry.BlockStateIDs[saplingOakBlockName]
+	dirt := registry.BlockStateIDs["minecraft:dirt"]
+	grown := 0
+	const trials = 100
+	for i := 0; i < trials; i++ {
+		x, y, z := 10, 80, 10
+		for dx := -3; dx <= 3; dx++ {
+			for dz := -3; dz <= 3; dz++ {
+				for dy := 0; dy <= 8; dy++ {
+					w.SetBlock(x+dx, y+dy, z+dz, world.AirBlock)
+				}
+			}
+		}
+		w.SetBlock(x, y-1, z, dirt)
+		w.SetBlock(x, y, z, sapling)
+		if !instance.applySaplingBoneMeal(w, world.DimensionOverworld, [3]int{x, y, z}, saplingOakBlockName) {
+			t.Fatal("applySaplingBoneMeal returned false")
+		}
+		if w.BlockAtNoLoad(x, y, z) != sapling {
+			grown++
+		}
+	}
+	if grown < 20 || grown > 75 {
+		t.Fatalf("100 次树苗骨粉成功长树 %d 次，偏离约 45%% 期望区间", grown)
+	}
 }

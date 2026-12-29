@@ -54,6 +54,8 @@ const (
 	// copperGolemSourceTakeLimit 对应原版 TransportItemsBetweenContainers
 	// 从源容器取出时对单堆数量的上限（16）。
 	copperGolemSourceTakeLimit = 16
+	// copperGolemInspectTicks 对应原版 1.21.11 铜傀儡 3 秒（60 tick）检查/开箱动画时长。
+	copperGolemInspectTicks = 60
 )
 
 // pendingCopperSource 是一次铜箱子取物。锁内只记录目标坐标；实际读取容器、
@@ -139,6 +141,24 @@ func (s *Server) tickCopperGolem(w *world.World, m *mob, pickups *[]pendingCoppe
 	}
 	if m.CopperSearchCooldown > 0 {
 		m.CopperSearchCooldown--
+	}
+	if m.CopperInspectActive {
+		if m.CopperInspectTicks > 0 {
+			m.CopperInspectTicks--
+		}
+		if m.CopperInspectTicks <= 0 {
+			m.CopperInspectActive = false
+			if envs != nil && m.CopperInspectBlockID > 0 {
+				closePkt := protocol.EncodeBlockAction(
+					m.CopperInspectPos[0], m.CopperInspectPos[1], m.CopperInspectPos[2],
+					1, 0, m.CopperInspectBlockID,
+				)
+				*envs = append(*envs, mobEnvironment{
+					dim: m.Dim, x: float64(m.CopperInspectPos[0]) + 0.5, z: float64(m.CopperInspectPos[2]) + 0.5,
+					packets: [][]byte{closePkt},
+				})
+			}
+		}
 	}
 	if !m.CopperHeld.IsEmpty() {
 		return s.tickCopperGolemDelivery(w, m, deliveries)
@@ -422,6 +442,7 @@ func (s *Server) deliverCopperHeld(d pendingCopperDelivery) {
 		target.commit()
 	}
 	target.close()
+	s.startCopperGolemChestInspect(d.mobID, d.dim, d.pos, name)
 	s.finishCopperDelivery(d, remaining)
 }
 
@@ -491,10 +512,12 @@ func (s *Server) takeCopperFromChest(d pendingCopperSource) {
 		target.markTouched(i)
 		target.commit()
 		target.close()
+		s.startCopperGolemChestInspect(d.mobID, d.dim, d.pos, name)
 		s.finishCopperGolemSource(d, taken)
 		return
 	}
 	target.close()
+	s.startCopperGolemChestInspect(d.mobID, d.dim, d.pos, name)
 	s.finishCopperGolemSource(d, item.Empty())
 }
 
@@ -890,4 +913,23 @@ func (s *Server) tryCopperGolemInteraction(player *session, details protocol.Int
 		}
 	}
 	return true
+}
+
+// startCopperGolemChestInspect 广播箱子打开动画（Block Action paramA=1, paramB=1）
+// 并为铜傀儡启动 3 秒（60 tick）检查计时，倒计时结束时自动关闭箱盖。
+func (s *Server) startCopperGolemChestInspect(mobID int32, dim world.Dimension, pos [3]int, blockName string) {
+	blockID, ok := registry.StaticEntryID("minecraft:block", blockName)
+	if !ok {
+		return
+	}
+	s.entityMu.Lock()
+	if m := s.mobs[mobID]; m != nil && !m.Dead && m.Kind == mobCopperGolem {
+		m.CopperInspectActive = true
+		m.CopperInspectTicks = copperGolemInspectTicks
+		m.CopperInspectPos = pos
+		m.CopperInspectBlockID = blockID
+	}
+	s.entityMu.Unlock()
+	openPkt := protocol.EncodeBlockAction(pos[0], pos[1], pos[2], 1, 1, blockID)
+	s.writeToNearbyPlayers(openPkt, dim, float64(pos[0])+0.5, float64(pos[2])+0.5, nil)
 }
