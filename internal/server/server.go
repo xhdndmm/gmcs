@@ -1213,6 +1213,9 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 	// 避免长时间跑图导致内存占用持续增长。
 	startLoop(s.chunkUnloadLoop)
 	startLoop(s.forceloadLoop)
+	if s.config.RCONEnabled {
+		startLoop(s.rconLoop)
+	}
 
 	var serveErr error
 	for {

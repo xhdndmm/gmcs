@@ -169,6 +169,12 @@ type Config struct {
 	// AuditLogFile 是审计日志路径（聊天/命令/玩家进出，JSONL 格式）；
 	// 空表示禁用审计日志。
 	AuditLogFile string `json:"audit_log_file"`
+	// RCONEnabled 控制是否启用 Source RCON 远程控制台协议（默认关闭）。
+	RCONEnabled bool `json:"rcon_enabled"`
+	// RCONAddress 是 Source RCON TCP 监听地址（默认 127.0.0.1:25575）。
+	RCONAddress string `json:"rcon_address"`
+	// RCONPassword 是 Source RCON 认证密码（启用 RCON 时必须非空）。
+	RCONPassword string `json:"rcon_password"`
 }
 
 // Default 返回默认配置。
@@ -196,6 +202,7 @@ func Default() Config {
 		SessionServerURL:     "https://sessionserver.mojang.com", StartingItems: StringList{"minecraft:stone"},
 		LogFile: "logs/gmcs.log", LogLevel: "info", LogMaxSizeMB: 16,
 		AuditLogFile: "logs/audit.jsonl",
+		RCONEnabled:  false, RCONAddress: "127.0.0.1:25575", RCONPassword: "",
 	}
 }
 
@@ -316,6 +323,14 @@ func (c Config) Validate() error {
 	}
 	if c.LogMaxSizeMB < 0 {
 		return fmt.Errorf("log max size must not be negative")
+	}
+	if c.RCONEnabled {
+		if c.RCONAddress == "" {
+			return fmt.Errorf("rcon address must not be empty when rcon is enabled")
+		}
+		if c.RCONPassword == "" {
+			return fmt.Errorf("rcon password must not be empty when rcon is enabled")
+		}
 	}
 	return nil
 }

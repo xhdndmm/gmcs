@@ -130,7 +130,7 @@
 ##### 1.21.9 与运维协议
 
 - [ ] MSMP（Minecraft Server Management Protocol）。
-- [ ] RCON。
+- [x] RCON（Source RCON TCP 协议：`rcon_enabled`/`rcon_address`/`rcon_password`，支持认证、控制台命令分发、4096 字节分片与优雅停服）。
 - [ ] GameSpy4 UDP Query。
 
 #### P3 长期功能收口
