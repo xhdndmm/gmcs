@@ -5,6 +5,8 @@
 package item
 
 import (
+	"bytes"
+	"encoding/binary"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"strconv"
@@ -27,11 +29,31 @@ type propertyMatcher struct {
 	hasRange bool
 }
 
+// AdventureBlockContext 提供冒险模式谓词校验所需的目标方块实体 NBT 与数据组件快照。
+type AdventureBlockContext struct {
+	NBT        map[string]string
+	Components map[int32][]byte
+}
+
+type adventureExactComponent struct {
+	id      int32
+	payload []byte
+}
+
+type adventurePartialPredicate struct {
+	typeID int32
+	nbt    map[string]string
+}
+
 type adventurePredicate struct {
-	blocks     map[string]bool
-	blockTags  map[string]bool
-	wildBlocks bool
-	props      map[string]propertyMatcher
+	blocks            map[string]bool
+	blockTags         map[string]bool
+	wildBlocks        bool
+	props             map[string]propertyMatcher
+	nbt               map[string]string
+	hasNBT            bool
+	exactComponents   []adventureExactComponent
+	partialPredicates []adventurePartialPredicate
 }
 
 // parseHolderSet 解析原版 HolderSet<Block>：VarInt(size+1)，0 表示标签名
@@ -158,16 +180,21 @@ func parseAdventurePredicates(payload []byte) ([]adventurePredicate, bool) {
 		if off >= len(payload) {
 			return nil, false
 		}
-		if payload[off] == 0 {
-			return nil, false
+		var pred adventurePredicate
+		if payload[off] != 0 {
+			off++
+			blocks, tags, wild, next, ok := parseHolderSet(payload, off)
+			if !ok {
+				return nil, false
+			}
+			off = next
+			pred.blocks = blocks
+			pred.blockTags = tags
+			pred.wildBlocks = wild
+		} else {
+			off++
+			pred.wildBlocks = true
 		}
-		off++
-		blocks, tags, wild, next, ok := parseHolderSet(payload, off)
-		if !ok {
-			return nil, false
-		}
-		off = next
-		pred := adventurePredicate{blocks: blocks, blockTags: tags, wildBlocks: wild}
 		if off >= len(payload) {
 			return nil, false
 		}
@@ -187,20 +214,67 @@ func parseAdventurePredicates(payload []byte) ([]adventurePredicate, bool) {
 		hasNBT := payload[off] != 0
 		off++
 		if hasNBT {
-			return nil, false
+			end, err := protocol.SkipNBT(payload, off)
+			if err != nil {
+				return nil, false
+			}
+			pred.hasNBT = true
+			pred.nbt = parseNetworkNBTFlat(payload[off:end])
+			off = end
 		}
-		// DataComponentMatcher: exact list + partial predicate map，均以
-		// VarInt 数量开头；非空时拒绝（不支持的负载保守不放行）。
+		// DataComponentMatcher: exact list (componentID + payload) + partial predicate map (predicateID + NBT)。
 		exactCount, next, err := readVarInt(payload, off)
-		if err != nil || exactCount != 0 {
+		if err != nil || exactCount < 0 || exactCount > 64 {
 			return nil, false
 		}
 		off = next
+		for j := int32(0); j < exactCount; j++ {
+			compID, nextOff, err := readVarInt(payload, off)
+			if err != nil || compID < 0 {
+				return nil, false
+			}
+			off = nextOff
+			compEnd, err := protocol.SkipNBT(payload, off)
+			if err != nil {
+				// 非 NBT 编码的精确组件按长度前缀字节回退读取；失败则拒绝。
+				byteLen, lenOff, lenErr := readVarInt(payload, off)
+				if lenErr != nil || byteLen < 0 || lenOff+int(byteLen) > len(payload) {
+					return nil, false
+				}
+				pred.exactComponents = append(pred.exactComponents, adventureExactComponent{
+					id:      compID,
+					payload: append([]byte(nil), payload[lenOff:lenOff+int(byteLen)]...),
+				})
+				off = lenOff + int(byteLen)
+				continue
+			}
+			pred.exactComponents = append(pred.exactComponents, adventureExactComponent{
+				id:      compID,
+				payload: append([]byte(nil), payload[off:compEnd]...),
+			})
+			off = compEnd
+		}
 		partialCount, next, err := readVarInt(payload, off)
-		if err != nil || partialCount != 0 {
+		if err != nil || partialCount < 0 || partialCount > 64 {
 			return nil, false
 		}
 		off = next
+		for j := int32(0); j < partialCount; j++ {
+			predTypeID, nextOff, err := readVarInt(payload, off)
+			if err != nil || predTypeID < 0 {
+				return nil, false
+			}
+			off = nextOff
+			nbtEnd, err := protocol.SkipNBT(payload, off)
+			if err != nil {
+				return nil, false
+			}
+			pred.partialPredicates = append(pred.partialPredicates, adventurePartialPredicate{
+				typeID: predTypeID,
+				nbt:    parseNetworkNBTFlat(payload[off:nbtEnd]),
+			})
+			off = nbtEnd
+		}
 		preds = append(preds, pred)
 	}
 	if off != len(payload) {
@@ -209,7 +283,7 @@ func parseAdventurePredicates(payload []byte) ([]adventurePredicate, bool) {
 	return preds, true
 }
 
-func (p adventurePredicate) matches(state uint16) bool {
+func (p adventurePredicate) matches(state uint16, ctx *AdventureBlockContext) bool {
 	name, ok := registry.BlockNameByState(state)
 	if !ok {
 		return false
@@ -228,26 +302,44 @@ func (p adventurePredicate) matches(state uint16) bool {
 			return false
 		}
 	}
-	if len(p.props) == 0 {
-		return true
-	}
-	_, props, ok := registry.StateProps(state)
-	if !ok {
-		return false
-	}
-	for key, matcher := range p.props {
-		value, exists := props[key]
-		if !exists {
+	if len(p.props) > 0 {
+		_, props, ok := registry.StateProps(state)
+		if !ok {
 			return false
 		}
-		if matcher.hasRange {
-			if matcher.min != "" && comparePropertyValue(value, matcher.min) < 0 {
+		for key, matcher := range p.props {
+			value, exists := props[key]
+			if !exists {
 				return false
 			}
-			if matcher.max != "" && comparePropertyValue(value, matcher.max) > 0 {
+			if matcher.hasRange {
+				if matcher.min != "" && comparePropertyValue(value, matcher.min) < 0 {
+					return false
+				}
+				if matcher.max != "" && comparePropertyValue(value, matcher.max) > 0 {
+					return false
+				}
+			} else if value != matcher.exact {
 				return false
 			}
-		} else if value != matcher.exact {
+		}
+	}
+	if p.hasNBT {
+		if ctx == nil || !matchFlatNBTSubset(p.nbt, ctx.NBT) {
+			return false
+		}
+	}
+	for _, exact := range p.exactComponents {
+		if ctx == nil {
+			return false
+		}
+		got, ok := ctx.Components[exact.id]
+		if !ok || !bytes.Equal(got, exact.payload) {
+			return false
+		}
+	}
+	for _, partial := range p.partialPredicates {
+		if ctx == nil || !matchFlatNBTSubset(partial.nbt, ctx.NBT) {
 			return false
 		}
 	}
@@ -257,6 +349,11 @@ func (p adventurePredicate) matches(state uint16) bool {
 // AdventureCanPlaceOn 报告冒险模式下手持物品能否放置在点击方块 state 上。
 // 原版语义：没有 can_place_on 组件时冒险模式不能放置方块。
 func (s Stack) AdventureCanPlaceOn(state uint16) bool {
+	return s.AdventureCanPlaceOnWithContext(state, nil)
+}
+
+// AdventureCanPlaceOnWithContext 支持校验目标方块实体 NBT 与嵌套组件谓词的 can_place_on。
+func (s Stack) AdventureCanPlaceOnWithContext(state uint16, ctx *AdventureBlockContext) bool {
 	payload, present := s.Component(ComponentCanPlaceOn)
 	if !present {
 		return false
@@ -266,7 +363,7 @@ func (s Stack) AdventureCanPlaceOn(state uint16) bool {
 		return false
 	}
 	for _, p := range preds {
-		if p.matches(state) {
+		if p.matches(state, ctx) {
 			return true
 		}
 	}
@@ -276,6 +373,11 @@ func (s Stack) AdventureCanPlaceOn(state uint16) bool {
 // AdventureCanBreak 报告冒险模式下手持物品能否破坏方块 state。
 // 原版语义：没有 can_break 组件时冒险模式不能破坏方块。
 func (s Stack) AdventureCanBreak(state uint16) bool {
+	return s.AdventureCanBreakWithContext(state, nil)
+}
+
+// AdventureCanBreakWithContext 支持校验目标方块实体 NBT 与嵌套组件谓词的 can_break。
+func (s Stack) AdventureCanBreakWithContext(state uint16, ctx *AdventureBlockContext) bool {
 	payload, present := s.Component(ComponentCanBreak)
 	if !present {
 		return false
@@ -285,11 +387,99 @@ func (s Stack) AdventureCanBreak(state uint16) bool {
 		return false
 	}
 	for _, p := range preds {
-		if p.matches(state) {
+		if p.matches(state, ctx) {
 			return true
 		}
 	}
 	return false
+}
+
+// matchFlatNBTSubset 按原版 NbtUtils.compareNbt 子集语义比较扁平化 NBT 键值。
+func matchFlatNBTSubset(want, actual map[string]string) bool {
+	for k, v := range want {
+		got, ok := actual[k]
+		if !ok || got != v {
+			return false
+		}
+	}
+	return true
+}
+
+// parseNetworkNBTFlat 解析网络 NBT 复合体（以 0x0A 开头）的顶层及嵌套标量键值为点分隔映射。
+func parseNetworkNBTFlat(raw []byte) map[string]string {
+	out := make(map[string]string)
+	if len(raw) < 2 || raw[0] != 0x0A {
+		return out
+	}
+	parseNBTCompoundBody(raw, 1, "", out)
+	return out
+}
+
+func parseNBTCompoundBody(raw []byte, off int, prefix string, out map[string]string) int {
+	for off < len(raw) {
+		tag := raw[off]
+		off++
+		if tag == 0x00 {
+			return off
+		}
+		if off+2 > len(raw) {
+			return len(raw)
+		}
+		nameLen := int(binary.BigEndian.Uint16(raw[off : off+2]))
+		off += 2
+		if off+nameLen > len(raw) {
+			return len(raw)
+		}
+		name := string(raw[off : off+nameLen])
+		off += nameLen
+		fullKey := name
+		if prefix != "" {
+			fullKey = prefix + "." + name
+		}
+		switch tag {
+		case 1: // Byte
+			if off+1 > len(raw) {
+				return len(raw)
+			}
+			out[fullKey] = strconv.Itoa(int(int8(raw[off])))
+			off++
+		case 2: // Short
+			if off+2 > len(raw) {
+				return len(raw)
+			}
+			out[fullKey] = strconv.Itoa(int(int16(binary.BigEndian.Uint16(raw[off : off+2]))))
+			off += 2
+		case 3: // Int
+			if off+4 > len(raw) {
+				return len(raw)
+			}
+			out[fullKey] = strconv.Itoa(int(int32(binary.BigEndian.Uint32(raw[off : off+4]))))
+			off += 4
+		case 4: // Long
+			if off+8 > len(raw) {
+				return len(raw)
+			}
+			out[fullKey] = strconv.FormatInt(int64(binary.BigEndian.Uint64(raw[off:off+8])), 10)
+			off += 8
+		case 8: // String
+			if off+2 > len(raw) {
+				return len(raw)
+			}
+			sLen := int(binary.BigEndian.Uint16(raw[off : off+2]))
+			off += 2
+			if off+sLen > len(raw) {
+				return len(raw)
+			}
+			out[fullKey] = string(raw[off : off+sLen])
+			off += sLen
+		case 10: // Nested Compound
+			off = parseNBTCompoundBody(raw, off, fullKey, out)
+		default:
+			// 其他标签安全跳过
+			return len(raw)
+		}
+	}
+	return off
 }
 
 func comparePropertyValue(a, b string) int {

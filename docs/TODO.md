@@ -148,7 +148,7 @@
 - [ ] 1,166 注册方块逐方块验收。
 - [ ] `tools/genregistries/shapes.go` 少数装饰方块碰撞盒精确化。
 - [x] `commands_data_mutate.go` 12 处、`commands_entities.go` 2 处未识别 NBT 字段支持。
-- [ ] 冒险模式 `can_place_on`/`can_break` NBT/嵌套组件谓词。
+- [x] 冒险模式 `can_place_on`/`can_break` NBT/嵌套组件谓词。
 - [ ] 物品自定义名/耐久/铁砧惩罚等未列组件随槽位完整同步；展示框旧式 `tag` 全量组件映射。
 - [ ] `sculk.go` 覆盖全部 40 种 GameEvent、精确遮挡判定、事件玩家级警告。
 - [ ] Sculk Catalyst 异步/无界模拟（覆盖玩家/盔甲架死亡、箭矢/爆炸经验抑制、bloom 动画、灵魂粒子、进度）。
