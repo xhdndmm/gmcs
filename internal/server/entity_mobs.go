@@ -1378,14 +1378,14 @@ var biomeHostileMobs = map[string][]mobKind{
 	"minecraft:jungle":                   {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch},
 	"minecraft:bamboo_jungle":            {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch},
 	"minecraft:sparse_jungle":            {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch},
-	"minecraft:ocean":                    {mobDrowned},
-	"minecraft:deep_ocean":               {mobDrowned},
-	"minecraft:warm_ocean":               {mobDrowned},
-	"minecraft:lukewarm_ocean":           {mobDrowned},
-	"minecraft:cold_ocean":               {mobDrowned},
-	"minecraft:deep_cold_ocean":          {mobDrowned},
-	"minecraft:frozen_ocean":             {mobDrowned},
-	"minecraft:deep_frozen_ocean":        {mobDrowned},
+	"minecraft:ocean":                    {mobDrowned, mobZombieNautilus},
+	"minecraft:deep_ocean":               {mobDrowned, mobZombieNautilus},
+	"minecraft:warm_ocean":               {mobDrowned, mobZombieNautilus},
+	"minecraft:lukewarm_ocean":           {mobDrowned, mobZombieNautilus},
+	"minecraft:cold_ocean":               {mobDrowned, mobZombieNautilus},
+	"minecraft:deep_cold_ocean":          {mobDrowned, mobZombieNautilus},
+	"minecraft:frozen_ocean":             {mobDrowned, mobZombieNautilus},
+	"minecraft:deep_frozen_ocean":        {mobDrowned, mobZombieNautilus},
 	"minecraft:river":                    {mobDrowned, mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
 	"minecraft:frozen_river":             {mobDrowned, mobStray, mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
 	"minecraft:forest":                   {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch},
@@ -4221,4 +4221,53 @@ func (s *Server) dropZombieHorseRiderRedMushroom(dim world.Dimension, x, y, z fl
 		return true
 	}
 	return false
+}
+
+// zombieNautilusVariantForBiome 按 1.21.11 变种生成条件返回僵尸鹦鹉螺变种 ID：
+// minecraft:warm_ocean（#spawns_coral_variant_zombie_nautilus）返回 1（warm/coral），其余返回 0（temperate）。
+func zombieNautilusVariantForBiome(biome string) int32 {
+	if biome == "minecraft:warm_ocean" {
+		return 1
+	}
+	return 0
+}
+
+// spawnZombieNautilusWithDrownedRider 按 1.21.11 规则自然生成僵尸鹦鹉螺
+// （暖水海洋为珊瑚变种）并附带手持三叉戟的溺尸骑手。
+func (s *Server) spawnZombieNautilusWithDrownedRider(dim world.Dimension, x, y, z float64, biome string) (*mob, *mob) {
+	zn := s.addMob(dim, mobZombieNautilus, x, y, z)
+	if zn == nil {
+		return nil, nil
+	}
+	rider := s.addMob(dim, mobDrowned, x, y+0.6, z)
+	s.entityMu.Lock()
+	zn.ZombieNautilusVariant = zombieNautilusVariantForBiome(biome)
+	if rider != nil {
+		if tridentID, err := registry.ItemID("minecraft:trident"); err == nil {
+			rider.Equipment[protocol.EquipmentMainHand] = item.Stack{ItemID: tridentID, Count: 1}
+		}
+		zn.MobPassengers = []*mob{rider}
+		rider.PassengerParentID = zn.ID
+	}
+	s.entityMu.Unlock()
+	return zn, rider
+}
+
+// spawnNaturalNautilus 按 1.21.11 规则自然生成鹦鹉螺（5% 概率为幼年）。
+func (s *Server) spawnNaturalNautilus(dim world.Dimension, x, y, z float64) *mob {
+	if s.nextRandom()%20 == 0 {
+		return s.addBabyMob(dim, mobNautilus, x, y, z)
+	}
+	return s.addMob(dim, mobNautilus, x, y, z)
+}
+
+// nautilusAttractsDrowned 报告溺尸是否被附近 16 格内的鹦鹉螺吸引。
+func nautilusAttractsDrowned(drowned, nautilus *mob) bool {
+	if drowned == nil || nautilus == nil || drowned.Dead || nautilus.Dead {
+		return false
+	}
+	if drowned.Kind != mobDrowned || nautilus.Kind != mobNautilus || drowned.Dim != nautilus.Dim {
+		return false
+	}
+	return math.Hypot(drowned.X-nautilus.X, drowned.Z-nautilus.Z) <= 16 && math.Abs(drowned.Y-nautilus.Y) <= 8
 }

@@ -7,6 +7,7 @@ package server
 import (
 	"math"
 
+	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
 
@@ -255,6 +256,19 @@ func (s *Server) spawnNaturalMob(dim world.Dimension, kind mobKind, x, y, z floa
 	if kind == mobZombieHorse {
 		horse, _ := s.spawnZombieHorseWithRider(dim, x, y, z)
 		return horse
+	}
+	if kind == mobZombieNautilus {
+		biome := ""
+		if w := s.worldFor(dim); w != nil {
+			if biomeID, ok := w.BiomeAt(bx, bz); ok {
+				biome, _ = registry.StaticEntryName("minecraft:worldgen/biome", int32(biomeID))
+			}
+		}
+		zn, _ := s.spawnZombieNautilusWithDrownedRider(dim, x, y, z, biome)
+		return zn
+	}
+	if kind == mobNautilus {
+		return s.spawnNaturalNautilus(dim, x, y, z)
 	}
 	return s.addMob(dim, kind, x, y, z)
 }

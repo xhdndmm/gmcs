@@ -1393,10 +1393,15 @@ type mob struct {
 	// ZombieHorse 为 0.5–0.7），由 addMob 写入；entities.json 未持久化该
 	// 属性，读档后由 horseJumpStrength 回退到基础值。HorseJumping/HorseJumpVelY
 	// 是服务端推进的跳跃竖直速度（水平移动仍以客户端 Move Vehicle 为准）。
-	HorseJumpStrength float64
-	HorseSpeed        float64
-	HorseJumping      bool
-	HorseJumpVelY     float64
+	HorseJumpStrength     float64
+	HorseSpeed            float64
+	ZombieNautilusVariant int32 // 0=temperate, 1=warm(coral)
+	SaddleHomeSet         bool  // 上鞍后记录游荡中心（鹦鹉螺 16 格限制）
+	SaddleHomeX           float64
+	SaddleHomeY           float64
+	SaddleHomeZ           float64
+	HorseJumping          bool
+	HorseJumpVelY         float64
 	// HorseStanding/HorseStandingTicks 对应 AbstractHorse.DATA_ID_FLAGS
 	// bit5（0x20）：handleStartJump 后保持 20 tick，用于客户端跳跃抬身动画。
 	HorseStanding      bool
