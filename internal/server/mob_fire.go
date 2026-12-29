@@ -274,6 +274,8 @@ func (s *Server) damageMobFrom(source, m *mob, damage float32, damageTypeID int3
 	armorAbsorbed := s.absorbWolfArmorDamage(m, damage, damageTypeID, &env.packets)
 	if armorAbsorbed {
 		damage = 0
+	} else {
+		damage = applyMobBodyArmorReduction(m, damage, damageTypeID)
 	}
 	damage *= mobDamageMultiplier(m)
 	m.Health -= damage

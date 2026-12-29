@@ -3307,6 +3307,8 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	armorAbsorbed := s.absorbWolfArmorDamage(m, damage, s.playerAttackDamageTypeID, &packets)
 	if armorAbsorbed {
 		damage = 0
+	} else {
+		damage = applyMobBodyArmorReduction(m, damage, s.playerAttackDamageTypeID)
 	}
 	// Wither 半血后的护甲阶段按倍率减伤。
 	damage *= mobDamageMultiplier(m)

@@ -255,6 +255,39 @@ func itemBlockFriction(s *Server, w *world.World, e *itemEntity) float64 {
 	}
 }
 
+// itemFireResistant 报告物品是否具备火焰/岩浆免疫（1.21.11 minecraft:damage_resistant
+// 指向 #minecraft:is_fire：全部下界合金装备、工具、长矛、马铠、鹦鹉螺铠与下界合金材料）。
+// 注意：仙人掌伤害不在 #minecraft:is_fire 内，仍会销毁这些物品。
+func itemFireResistant(stack item.Stack) bool {
+	if stack.IsEmpty() {
+		return false
+	}
+	name, ok := registry.ItemName(stack.ItemID)
+	if !ok {
+		return false
+	}
+	switch name {
+	case "minecraft:ancient_debris",
+		"minecraft:netherite_scrap",
+		"minecraft:netherite_ingot",
+		"minecraft:netherite_block",
+		"minecraft:netherite_sword",
+		"minecraft:netherite_shovel",
+		"minecraft:netherite_pickaxe",
+		"minecraft:netherite_axe",
+		"minecraft:netherite_hoe",
+		"minecraft:netherite_spear",
+		"minecraft:netherite_helmet",
+		"minecraft:netherite_chestplate",
+		"minecraft:netherite_leggings",
+		"minecraft:netherite_boots",
+		"minecraft:netherite_horse_armor",
+		"minecraft:netherite_nautilus_armor":
+		return true
+	}
+	return false
+}
+
 // itemHazardState 报告掉落物所在位置的方块状态是否为破坏性方块
 // （岩浆/火/灵魂火/仙人掌）。与是否在水中的判断共用同一次方块读取。
 func (s *Server) itemHazardState(state uint16) bool {
@@ -265,6 +298,22 @@ func (s *Server) itemHazardState(state uint16) bool {
 	switch name {
 	case "minecraft:lava", "minecraft:fire", "minecraft:soul_fire", "minecraft:cactus":
 		return true
+	}
+	return false
+}
+
+// itemDestroyedByHazard 报告掉落物在当前方块状态中是否会被销毁：
+// 防火物品免疫岩浆/火/灵魂火，但仍会被仙人掌销毁。
+func (s *Server) itemDestroyedByHazard(state uint16, stack item.Stack) bool {
+	name, ok := s.blockNameOf(state)
+	if !ok {
+		return false
+	}
+	switch name {
+	case "minecraft:cactus":
+		return true
+	case "minecraft:lava", "minecraft:fire", "minecraft:soul_fire":
+		return !itemFireResistant(stack)
 	}
 	return false
 }
@@ -432,7 +481,7 @@ func (s *Server) tickItems(players []*session) {
 		} else {
 			e.PortalTicks = 0
 		}
-		if s.itemHazardState(state) {
+		if s.itemDestroyedByHazard(state, e.Stack) {
 			delete(s.items, id)
 			removals = append(removals, id)
 			continue
