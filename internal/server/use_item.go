@@ -508,6 +508,7 @@ func (s *session) cancelUseItem() {
 	s.crossbowCharging = false
 	s.tridentCharging = false
 	s.spearCharging = false
+	clear(s.spearChargeHitTicks)
 	if s.server != nil {
 		s.server.cancelBrushing(s)
 		s.server.stopSpyglass(s)

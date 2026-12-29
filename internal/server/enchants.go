@@ -88,6 +88,7 @@ type enchantIDs struct {
 	channeling           int32
 	impaling             int32
 	riptide              int32
+	lunge                int32
 	luckOfTheSea         int32
 	lure                 int32
 	soulSpeed            int32
@@ -140,6 +141,7 @@ var enchants = sync.OnceValue(func() enchantIDs {
 		channeling:           lookup("minecraft:channeling"),
 		impaling:             lookup("minecraft:impaling"),
 		riptide:              lookup("minecraft:riptide"),
+		lunge:                lookup("minecraft:lunge"),
 		luckOfTheSea:         lookup("minecraft:luck_of_the_sea"),
 		lure:                 lookup("minecraft:lure"),
 		soulSpeed:            lookup("minecraft:soul_speed"),
