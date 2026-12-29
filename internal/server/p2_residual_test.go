@@ -168,8 +168,10 @@ func TestP2FireworkExplosionEffectsAndDamage(t *testing.T) {
 	instance.entityMu.Lock()
 	health := zombie.Health
 	instance.entityMu.Unlock()
-	if math.Abs(float64(health)-19.5) > 1e-4 {
-		t.Fatalf("near-edge firework damage health=%v, want 19.5", health)
+	wantDamage := float32(7) * float32(1-math.Hypot(4.5, float64(mobBodyHeight(mobZombie))*0.5)/5.0)
+	wantHealth := float32(20) - wantDamage
+	if math.Abs(float64(health-wantHealth)) > 1e-4 {
+		t.Fatalf("near-edge firework damage health=%v, want %v", health, wantHealth)
 	}
 }
 
