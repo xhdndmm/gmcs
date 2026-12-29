@@ -103,8 +103,7 @@ func TestStructureReferenceMatrix(t *testing.T) {
 			}
 		}
 		digest := hex.EncodeToString(hash.Sum(nil))
-		line := fmt.Sprintf("%s|%s|%d|%d|%s", name, def.Type, len(start.pieces), blocks, digest)
-		out.WriteString(line + "\n")
+		fmt.Fprintf(&out, "%s|%s|%d|%d|%s\n", name, def.Type, len(start.pieces), blocks, digest)
 		if !update {
 			expected, ok := golden[name]
 			if !ok {

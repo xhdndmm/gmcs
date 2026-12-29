@@ -19,10 +19,8 @@ import (
 // server-1.21.11.jar 的 dcx.cC、父类访问器计数（Entity 0–7、LivingEntity
 // 8–14、Mob 15、AgeableMob 16、AbstractVillager 17）与 aly.<clinit>
 // 的注册顺序核对。
-const (
-	wantVillagerMetadataIndex uint8 = 18
-	wantVillagerMetadataType        = 18
-)
+const wantVillagerMetadataIndex uint8 = 18
+const wantVillagerMetadataType = 18
 
 // TestVillagerMetadataOnSpawnAndJoin 验证生成广播与新玩家加入
 // （sendExistingEntities 跟踪补发）都会带上 DATA_VILLAGER_DATA。

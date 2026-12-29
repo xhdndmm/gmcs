@@ -680,7 +680,7 @@ func (s *Server) destroyDragonCrystalBy(crystal *endCrystal, attacker *session) 
 		if dx*dx+dy*dy+dz*dz <= dragonCrystalHealRange*dragonCrystalHealRange {
 			hurtDragon = s.dragon
 		}
-		if s.dragon.Phase == dragonPhaseHoldingPattern && attacker != nil &&
+		if s.dragon.Phase == dragonPhaseHoldingPattern &&
 			attacker.isJoined() && !attacker.isDead() && attacker.canBeAttacked() &&
 			attacker.dimensionID() == world.DimensionEnd {
 			s.dragon.TargetPlayer = attacker

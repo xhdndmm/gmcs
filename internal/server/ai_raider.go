@@ -41,11 +41,12 @@ import (
 // 因此咆哮对除灾厄村民（含女巫与劫掠兽自身）以外的所有活体造成 6 点伤害
 // 并沿远离方向击退。gmcs 沿用既有的 2.2–8 格环形近似触发半径（2.2 是近战
 // 距离，8 格略大于原版 4 格包围盒）与 200 tick 冷却。
+const ravagerRoarDamage float32 = 6
+
 const (
-	ravagerRoarDamage        float32 = 6
-	ravagerRoarRange                 = 4.0
-	ravagerRoarKnockback             = 4.0
-	ravagerRoarKnockbackRise         = 0.2
+	ravagerRoarRange         = 4.0
+	ravagerRoarKnockback     = 4.0
+	ravagerRoarKnockbackRise = 0.2
 )
 
 // ravagerRoarAffectsMob 报告生物是否会受到劫掠兽咆哮的伤害：原版谓词是

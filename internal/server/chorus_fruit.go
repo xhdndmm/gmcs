@@ -38,10 +38,15 @@ func (s *Server) teleportChorusFruit(player *session) bool {
 	}
 	dim := player.dimensionID()
 	x, y, z, yaw, pitch := player.playerPosition()
+	nextDelta := func() int {
+		a := int(s.nextInt(chorusFruitTeleportRange))
+		b := int(s.nextInt(chorusFruitTeleportRange))
+		return a - b
+	}
 	for attempt := 0; attempt < chorusFruitTeleportAttempts; attempt++ {
-		dx := int(s.nextInt(chorusFruitTeleportRange)) - int(s.nextInt(chorusFruitTeleportRange))
-		dy := int(s.nextInt(chorusFruitTeleportRange)) - int(s.nextInt(chorusFruitTeleportRange))
-		dz := int(s.nextInt(chorusFruitTeleportRange)) - int(s.nextInt(chorusFruitTeleportRange))
+		dx := nextDelta()
+		dy := nextDelta()
+		dz := nextDelta()
 		tx, ty, tz := x+float64(dx), y+float64(dy), z+float64(dz)
 		if !s.insideBorder(tx, tz) {
 			continue

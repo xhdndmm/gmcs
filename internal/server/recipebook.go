@@ -403,9 +403,7 @@ func (s *Server) handlePlaceRecipe(player *session, windowID, displayID int32, u
 		if len(special) > gridCount {
 			return
 		}
-		for i, ingredient := range special {
-			targets[i] = ingredient
-		}
+		copy(targets, special)
 	default:
 		return // 烹饪/锻造配方不参与放置
 	}

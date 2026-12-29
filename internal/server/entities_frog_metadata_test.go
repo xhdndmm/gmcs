@@ -19,10 +19,8 @@ import (
 // EntityDataSerializers.FROG_VARIANT 的序列化器 ID。数值由官方
 // server-1.21.11.jar 的 Frog.defineSynchedData、父类访问器计数与
 // EntityDataSerializers.<clinit> 的注册顺序核对。
-const (
-	wantFrogVariantMetadataIndex uint8 = 17
-	wantFrogVariantMetadataType        = 25
-)
+const wantFrogVariantMetadataIndex uint8 = 17
+const wantFrogVariantMetadataType = 25
 
 // TestFrogVariantMetadataOnSpawnAndJoin 验证三种青蛙变体在生成广播与
 // 新玩家加入（sendExistingEntities 跟踪补发）两条路径都会收到

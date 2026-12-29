@@ -93,7 +93,7 @@ type brainSpec struct {
 // registerBrainMob 把 kind 注册为 Brain/Activity 驱动生物；同一 kind 只能
 // 注册一次，legacy 路径不再进入。
 func registerBrainMob(kind mobKind, spec *brainSpec) {
-	if kind < 0 || int(kind) >= len(mobAISpecs) {
+	if int(kind) >= len(mobAISpecs) {
 		panic(fmt.Sprintf("brain: mobKind %d out of range", kind))
 	}
 	if mobAISpecs[kind].tick != nil {

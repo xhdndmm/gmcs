@@ -34,7 +34,7 @@ var mobAISpecs [mobKindCount]mobAISpec
 // registerGoalMob 把 kind 注册为 Goal/Selector 驱动的生物。同一 kind 只能
 // 注册一次；goals/targetGoals 会按 priority 稳定排序。
 func registerGoalMob(kind mobKind, goals, targetGoals []aiGoal) {
-	if kind < 0 || int(kind) >= len(mobAISpecs) {
+	if int(kind) >= len(mobAISpecs) {
 		panic(fmt.Sprintf("ai: mobKind %d out of range", kind))
 	}
 	if mobAISpecs[kind].tick != nil {

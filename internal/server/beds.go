@@ -223,9 +223,6 @@ func (s *Server) validBedSpawn(point bedSpawnPoint) bool {
 	if point.Dim != world.DimensionOverworld {
 		return false
 	}
-	if w == nil {
-		return false
-	}
 	x, z := int(math.Floor(point.X)), int(math.Floor(point.Z))
 	y := int(math.Floor(point.Y)) - 1
 	state := w.BlockAtNoLoad(x, y, z)
