@@ -940,7 +940,8 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 	if !ok {
 		return nil, fmt.Errorf("未知游戏模式 %q", cfg.GameMode)
 	}
-	if err := checkWorldSeed(cfg.WorldDir, cfg.WorldSeed); err != nil {
+	seedChanged, err := handleWorldSeedChange(cfg.WorldDir, cfg.WorldSeed, cfg.WorldSeedChangePolicy)
+	if err != nil {
 		return nil, err
 	}
 	generator := overworldGenerator
@@ -959,6 +960,9 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 	}
 	// 区块加载跟踪：新加载的区块里可能有漏斗，需要在加载后立即注册。
 	gameWorld.EnableChunkLoadTracking()
+	if seedChanged && strings.EqualFold(strings.TrimSpace(cfg.WorldSeedChangePolicy), config.WorldSeedPolicyBlend) {
+		gameWorld.SetSeamBlending(true)
+	}
 	// 在线模式：为加密握手生成服务器密钥对（1024 位，与客户端兼容）。
 	var rsaKey *rsa.PrivateKey
 	if cfg.OnlineMode {

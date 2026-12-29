@@ -91,7 +91,7 @@
       粒子（幼年加速成长广播 `minecraft:happy_villager` ×7）与进食音效（优先
       `entity.<kind>.eat`，回退 `entity.generic.eat`）；其余特殊生物行为按各自条目继续收敛。
 
-- [ ] 更换 `world_seed` 后重建已有区块的语义与新旧地形接缝处理。
+- [x] 更换 `world_seed` 后重建已有区块的语义与新旧地形接缝处理。
 
 ### 2.6 生物 AI Phase 2–6 未完成项
 

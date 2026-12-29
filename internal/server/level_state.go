@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"gmcs/internal/config"
@@ -95,32 +96,110 @@ var levelSaveMu sync.Mutex
 // checkWorldSeed 在打开世界前检查 level.json 的种子。世界已经用另一个
 // 种子生成时拒绝启动，避免把新地形写入旧区块、产生不可逆的交界接缝。
 func checkWorldSeed(worldDir string, seed int64) error {
+	_, err := handleWorldSeedChange(worldDir, seed, config.WorldSeedPolicyReject)
+	return err
+}
+
+// handleWorldSeedChange 处理已有世界更换 world_seed 时的三种语义：
+//   - "reject"（默认）：拒绝启动并返回冲突错误；
+//   - "rebuild"：删除各维度已有 region/structure_starts 区块文件并更新持久化种子，保留玩家与规则状态；
+//   - "blend"：保留已有区块、更新持久化种子，并由调用方开启新旧地形接缝平滑混合。
+func handleWorldSeedChange(worldDir string, seed int64, policy string) (bool, error) {
+	if worldDir == "" {
+		return false, nil
+	}
+	normPolicy := strings.ToLower(strings.TrimSpace(policy))
+	if normPolicy == "" {
+		normPolicy = config.WorldSeedPolicyReject
+	}
 	path := filepath.Join(worldDir, levelFileName)
+	var existingSeed int64
+	var hasExisting bool
+	var sourceLabel string
+	var state levelState
+
 	content, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			// 没有 level.json 时回退到原版 level.dat 的 WorldGenSettings.seed。
 			seedInDat, ok, readErr := readVanillaWorldSeed(worldDir)
 			if readErr != nil {
-				return readErr
+				return false, readErr
 			}
-			if ok && seedInDat != seed {
-				return fmt.Errorf("世界种子冲突：level.dat 使用 %d，当前配置为 %d；请更换 world_dir 或删除旧世界",
-					seedInDat, seed)
+			if ok {
+				existingSeed = seedInDat
+				hasExisting = true
+				sourceLabel = "level.dat"
 			}
-			return nil
+		} else {
+			return false, fmt.Errorf("读取 %s：%w", path, err)
 		}
-		return fmt.Errorf("读取 %s：%w", path, err)
+	} else {
+		if err := json.Unmarshal(content, &state); err != nil {
+			return false, fmt.Errorf("解析 %s：%w", path, err)
+		}
+		if state.WorldSeed != 0 {
+			existingSeed = state.WorldSeed
+			hasExisting = true
+			sourceLabel = path
+		}
 	}
-	var state levelState
-	if err := json.Unmarshal(content, &state); err != nil {
-		return fmt.Errorf("解析 %s：%w", path, err)
+
+	if !hasExisting || existingSeed == seed {
+		return false, nil
 	}
-	if state.WorldSeed != 0 && state.WorldSeed != seed {
-		return fmt.Errorf("世界种子冲突：%s 使用 %d，当前配置为 %d；请更换 world_dir 或删除旧世界",
-			path, state.WorldSeed, seed)
+
+	switch normPolicy {
+	case config.WorldSeedPolicyReject:
+		return false, fmt.Errorf("世界种子冲突：%s 使用 %d，当前配置为 %d；请更换 world_dir、删除旧世界，或设置 world_seed_change_policy 为 rebuild/blend",
+			sourceLabel, existingSeed, seed)
+	case config.WorldSeedPolicyRebuild:
+		if err := wipeWorldRegions(worldDir); err != nil {
+			return false, fmt.Errorf("重建世界区块失败：%w", err)
+		}
+		state.WorldSeed = seed
+		if err := writeLevelStateSeed(path, state); err != nil {
+			return false, err
+		}
+		slog.Warn("已按 rebuild 策略清理旧区块并切换世界种子", "old_seed", existingSeed, "new_seed", seed, "world_dir", worldDir)
+		return true, nil
+	case config.WorldSeedPolicyBlend:
+		state.WorldSeed = seed
+		if err := writeLevelStateSeed(path, state); err != nil {
+			return false, err
+		}
+		slog.Warn("已按 blend 策略保留旧区块并开启新旧地形接缝混合", "old_seed", existingSeed, "new_seed", seed, "world_dir", worldDir)
+		return true, nil
+	default:
+		return false, fmt.Errorf("未知 world_seed_change_policy %q（可选 reject/rebuild/blend）", policy)
+	}
+}
+
+func wipeWorldRegions(worldDir string) error {
+	dirs := []string{
+		filepath.Join(worldDir, "region"),
+		filepath.Join(worldDir, "structure_starts"),
+		filepath.Join(worldDir, "the_nether", "region"),
+		filepath.Join(worldDir, "the_end", "region"),
+		filepath.Join(worldDir, "DIM-1", "region"),
+		filepath.Join(worldDir, "DIM1", "region"),
+	}
+	for _, dir := range dirs {
+		if err := os.RemoveAll(dir); err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+func writeLevelStateSeed(path string, state levelState) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(state, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, 0o644)
 }
 
 // loadLevelState 读取主世界级别状态；文件不存在时保持默认值（时间从 0 开始）。

@@ -100,6 +100,10 @@ type Config struct {
 	// WorldSeed 是地形生成种子：相同种子生成相同地形。
 	// 首次运行（生成配置文件）时会写入一个随机值。
 	WorldSeed int64 `json:"world_seed"`
+	// WorldSeedChangePolicy 控制已有世界更换 world_seed 时的处理语义：
+	// "reject"（默认拒绝启动）、"rebuild"（清理已有区域文件并用新种子重建区块）、
+	// "blend"（保留已有区块并启用新旧地形交界平滑接缝混合）。
+	WorldSeedChangePolicy string `json:"world_seed_change_policy,omitempty"`
 	// WorldBorderSize 是世界边界的边长（方块，正方形，以 0,0 为中心）；
 	// 0 表示不限制。启用后客户端显示边界，且生物不会生成/移动出边界。
 	WorldBorderSize int `json:"world_border_size"`
@@ -440,3 +444,9 @@ func randomSeed() int64 {
 	}
 	return seed
 }
+
+const (
+	WorldSeedPolicyReject  = "reject"
+	WorldSeedPolicyRebuild = "rebuild"
+	WorldSeedPolicyBlend   = "blend"
+)
