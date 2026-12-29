@@ -53,7 +53,9 @@ const (
 	// EntityEventDeath 是生物死亡动画。
 	EntityEventDeath = 3
 	// EntityEventLove 是动物求偶的爱心粒子事件。
-	EntityEventLove = 18
+	// EntityEventVillagerHappy 是村民开心/职业变更的绿色粒子事件（1.21.11 Villager byte 14）。
+	EntityEventVillagerHappy = 14
+	EntityEventLove          = 18
 	// EntityEventGoatRamStart 是山羊进入低头冲撞（Ram）动画的事件：1.21.11
 	// Goat.handleEntityEvent 收到 58 后开始播放低头动画。
 	EntityEventGoatRamStart = 58

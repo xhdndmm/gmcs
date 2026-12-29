@@ -579,7 +579,7 @@ func (s *Server) tickWolfShakeLocked(w *world.World, m *mob) (mobEnvironment, bo
 		m.WolfShakeCooldown--
 		return mobEnvironment{}, false
 	}
-	if mobBoxHasWater(w, mobBox(m.X, m.Y, m.Z)) {
+	if mobBoxHasWater(w, mobBox(m.X, m.Y, m.Z)) || s.entityInRain(m.Dim, m.X, m.Y, m.Z, m.Y+0.85) {
 		m.WolfWet = true
 		return mobEnvironment{}, false
 	}

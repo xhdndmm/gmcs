@@ -819,12 +819,93 @@ func (s *Server) claimVillagerJobSite(dim world.Dimension, x, y, z int, blockNam
 			best, bestDistance = m, distance
 		}
 	}
+	var claimedID int32
+	var claimedX, claimedZ float64
 	if best != nil {
 		best.Profession = profession
 		best.JobSite = target
 		best.HasJobSite = true
+		claimedID = best.ID
+		claimedX, claimedZ = best.X, best.Z
 	}
 	s.entityMu.Unlock()
+	if claimedID != 0 {
+		s.broadcastToNearby(dim, protocol.EncodeEntityEvent(claimedID, protocol.EntityEventVillagerHappy), claimedX, claimedZ, s.playerSnapshot())
+	}
+}
+
+// reacquireVillagerJobSite 让失去工作站或无业的成年村民在周边已加载方块内重寻
+// 未被占用的工作站 POI，认领后广播职业变更开心粒子事件（Entity Event 14）。
+func (s *Server) reacquireVillagerJobSite(m *mob, w *world.World) bool {
+	if m == nil || w == nil || m.Kind != mobVillager || m.Dead || m.Baby || m.HasJobSite || m.Profession == villagerProfessionNitwit {
+		return false
+	}
+	cx, cy, cz := int(math.Floor(m.X)), int(math.Floor(m.Y)), int(math.Floor(m.Z))
+	r := int(villagerJobSiteClaimRange)
+	s.entityMu.Lock()
+	occupied := make(map[[3]int]struct{})
+	for _, other := range s.mobs {
+		if other != nil && !other.Dead && other.Kind == mobVillager && other.Dim == m.Dim && other.HasJobSite {
+			occupied[other.JobSite] = struct{}{}
+		}
+	}
+	prof := m.Profession
+	dim := m.Dim
+	s.entityMu.Unlock()
+
+	var bestPos [3]int
+	var bestProf uint8
+	bestDistSq := math.Inf(1)
+	found := false
+	for dy := -2; dy <= 2; dy++ {
+		y := cy + dy
+		if _, ok := world.SectionIndex(y); !ok {
+			continue
+		}
+		for dz := -r; dz <= r; dz++ {
+			for dx := -r; dx <= r; dx++ {
+				x, z := cx+dx, cz+dz
+				pos := [3]int{x, y, z}
+				if _, taken := occupied[pos]; taken {
+					continue
+				}
+				state := w.BlockAtNoLoad(x, y, z)
+				name, ok := s.blockNameOf(state)
+				if !ok {
+					continue
+				}
+				siteProf, ok := jobSiteProfession(name)
+				if !ok {
+					continue
+				}
+				if prof != villagerProfessionUnemployed && prof != siteProf {
+					continue
+				}
+				distSq := float64(dx*dx + dy*dy + dz*dz)
+				if distSq < bestDistSq {
+					bestDistSq = distSq
+					bestPos = pos
+					bestProf = siteProf
+					found = true
+				}
+			}
+		}
+	}
+	if !found {
+		return false
+	}
+	s.entityMu.Lock()
+	if m.Dead || m.HasJobSite {
+		s.entityMu.Unlock()
+		return false
+	}
+	m.Profession = bestProf
+	m.JobSite = bestPos
+	m.HasJobSite = true
+	id, vx, vz := m.ID, m.X, m.Z
+	s.entityMu.Unlock()
+	s.broadcastToNearby(dim, protocol.EncodeEntityEvent(id, protocol.EntityEventVillagerHappy), vx, vz, s.playerSnapshot())
+	return true
 }
 
 // releaseVillagerJobSite 清除认领该坐标的村民的工作站，保留职业（近似
