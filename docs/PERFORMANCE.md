@@ -10,7 +10,7 @@
 | 部分 | 内容 | 引用方式 |
 | --- | --- | --- |
 | [1. 环境与复现条件](#1-环境与复现条件) | 机器、Go 版本、复现命令与口径 | 复现前先读 |
-| [2. 最新性能数据](#2-最新性能数据) | 2026-12-27 全量 benchmark 与端到端矩阵，以及官方旧数据对照 | 引用当前性能数字只引这里 |
+| [2. 最新性能数据](#2-最新性能数据) | 2026-12-28 全量 benchmark 与端到端矩阵，以及官方旧数据对照 | 引用当前性能数字只引这里 |
 | [3. 算法说明](#3-算法说明) | 内存档位、Tick、世界生成、存储、网络与基准覆盖 | 理解“为什么快/边界在哪” |
 | [4. 尚未覆盖与已知限制](#4-尚未覆盖与已知限制) | 结论的边界 | 判断是否可外推 |
 
@@ -25,7 +25,7 @@
 
 ## 1. 环境与复现条件
 
-### 1.1 最新测试环境（2026-12-27）
+### 1.1 最新测试环境（2026-12-28）
 
 - Linux amd64，12th Gen Intel(R) Core(TM) i7-12700F（20 逻辑核心），31 GiB RAM，
   交换区 31 GiB；Go 1.27.5（`linux/amd64`），OpenJDK 21.0.13.1（仅作为系统信息记录，
@@ -54,9 +54,12 @@ bash scripts/bench-baseline.sh 5
 ### 1.3 三档内存 × 环境 × 玩家矩阵复现
 
 ```bash
-# 27 个场景：env={1c1g,4c4g,full} × mode={low,mid,high} × players={10,50,500}
-scripts/perf-matrix.sh --out logs/perf-matrix
+# 45 个场景（主矩阵 27 + 100/300 补充 18）：
+# env={1c1g,4c4g,full} × mode={low,mid,high} × players={10,50,100,300,500}
+scripts/perf-matrix.sh --out logs/perf-matrix --players "10 50 100 300 500"
 # 先构建 dist/gmcs 与 dist/gmcsload；脚本会为每个场景创建全新世界
+# 仅主矩阵为：scripts/perf-matrix.sh --out logs/perf-matrix
+# 仅补充 100/300 为：scripts/perf-matrix.sh --players "100 300"
 ```
 
 脚本口径（见 `scripts/perf-matrix.sh`）：
@@ -77,150 +80,154 @@ scripts/perf-matrix.sh --out logs/perf-matrix
   峰值 RSS 为 1 秒采样峰值（非 `VmHWM` 内核峰值），CPU 为 1 秒区间平均的峰值，
   平均 CPU 为负载期间 1 秒样本均值；表中 Tick P50/P95/P99 为负载期间采样到
   的滚动 1024 帧分位数峰值（保守取最大），最大 Tick 为全程最大单帧。
-- 补充采集 100 / 300 玩家时使用同一脚本的 `--players "100 300"`（结果见 §2.2 补充矩阵）。
+- 本轮 100 / 300 玩家与 10 / 50 / 500 使用同一脚本单次全量采集（`--players "10 50 100 300 500"`），结果合并列于 §2.2 三张表。
 - 配置字段语义见 [CONFIG_AND_TOOLS.md §1.1.1](CONFIG_AND_TOOLS.md#111-内存模式memory_mode--memory_limit_mib)；
   三档只影响 worker、缓存、队列与 Go 软上限，不改变方块/协议/游戏规则。
 
 ## 2. 最新性能数据
 
-### 2.1 全量 micro-benchmark（2026-12-27，`-count=1`）
+### 2.1 全量 micro-benchmark（2026-12-28，`-count=1`）
 
 命令：`go test -count=1 -run '^$' -bench=. -benchmem -timeout 30m ./...`。
-本轮修复了 `BenchmarkPlayerEquipmentSnapshot` 的基准初始化（原基准创建
-`session` 时未提供 `writer`，`refreshEquipmentSnapshot` 在属性更新时触发
-nil 写接口 panic；仅改测试初始化，不改生产路径），随后 server 包全部基准通过。
-全量共 125 条结果（84 个顶层 benchmark 函数，含子测试），**单次样本，不是
-稳定基线**：
+本轮全量运行通过，共 132 条结果（88 个顶层 benchmark 函数，含子测试），
+**单次样本，不是稳定基线**：
 
 | 包 | Benchmark | ns/op | B/op | allocs/op |
 | --- | --- | ---: | ---: | ---: |
-| `internal/protocol` | `BenchmarkEncodeEntityPositionSync` | 7.225 | 0 | 0 |
-| `internal/protocol` | `BenchmarkEncodeAddEntity` | 57.19 | 80 | 1 |
-| `internal/protocol` | `BenchmarkWritePacketWithCompression` | 70133 | 79 | 1 |
-| `internal/protocol` | `BenchmarkReadPacketWithCompression` | 955.8 | 1390 | 5 |
-| `internal/protocol` | `BenchmarkReadPacketWithCompressionUncompressed` | 33.97 | 80 | 1 |
-| `internal/protocol` | `BenchmarkStreamWriterWrite` | 18980 | 0 | 0 |
-| `internal/world` | `BenchmarkSavePayloadsCoalesced16` | 56080 | 97396 | 112 |
-| `internal/world` | `BenchmarkSavePayloadsSeparate16` | 373461 | 511824 | 720 |
-| `internal/world` | `BenchmarkAsyncFlushEnqueue` | 11.00 | 0 | 0 |
-| `internal/world` | `BenchmarkFlushDirtyChunkSync` | 45476 | 169066 | 47 |
-| `internal/world` | `BenchmarkFlatGenerateChunk` | 10229 | 2000 | 6 |
-| `internal/world` | `BenchmarkEncodeChunkDataPacket` | 53284 | 183539 | 32 |
-| `internal/world` | `BenchmarkAppendChunkDataPacketReuse` | 41500 | 51434 | 31 |
-| `internal/world` | `BenchmarkEncodeChunkPayload` | 9493 | 106496 | 1 |
-| `internal/world` | `BenchmarkEncodeCompressedChunkPayload` | 15214 | 124105 | 2 |
-| `internal/world` | `BenchmarkFindPath` | 17528 | 578 | 1 |
-| `internal/world` | `BenchmarkFindPathUnreachable` | 50484 | 6 | 0 |
-| `internal/world` | `BenchmarkSaveChunkPayload` | 23657 | 31803 | 45 |
-| `internal/world` | `BenchmarkLoadChunkPayload` | 19841 | 43623 | 17 |
-| `internal/world` | `BenchmarkCollides` | 66.40 | 0 | 0 |
-| `internal/world` | `BenchmarkClipMove` | 159.5 | 0 | 0 |
-| `internal/world` | `BenchmarkChunkEnsureLightVanilla` | 109125829 | 123824441 | 82710 |
-| `internal/world` | `BenchmarkFindPath3DFlat` | 8765 | 748 | 5 |
-| `internal/world` | `BenchmarkFindPath3DFlatWithCosts` | 19990 | 754 | 5 |
-| `internal/world` | `BenchmarkWorldPrefetch49` | 2304363190 | 6271282360 | 4347609 |
-| `internal/world` | `BenchmarkWorldPrefetch256/low` | 26494481282 | 64792471792 | 119464891 |
-| `internal/world` | `BenchmarkWorldPrefetch256/high` | 3136103907 | 9737533320 | 15014999 |
-| `internal/world` | `BenchmarkWorldPrefetchDimensions/overworld` | 2346598254 | 6231601736 | 4308556 |
-| `internal/world` | `BenchmarkWorldPrefetchDimensions/nether` | 7415851764 | 21118846120 | 50396854 |
-| `internal/world` | `BenchmarkWorldPrefetchDimensions/end` | 197184006 | 1000336194 | 269140 |
-| `internal/world` | `BenchmarkWorldPrefetchHighPerformance/overworld` | 304530694 | 507641372 | 288302 |
-| `internal/world` | `BenchmarkWorldPrefetchHighPerformance/nether` | 800818680 | 1570147892 | 4556653 |
-| `internal/world` | `BenchmarkWorldPrefetchHighPerformance/end` | 60326797 | 142996352 | 84664 |
-| `internal/world` | `BenchmarkVanillaGeneratorChunk` | 107735358 | 123681353 | 78782 |
-| `internal/world/vanilla` | `BenchmarkAquiferFillChunk` | 11016303 | 1581 | 1 |
-| `internal/world/vanilla` | `BenchmarkBiomeTreeQuery/tree` | 628.0 | 0 | 0 |
-| `internal/world/vanilla` | `BenchmarkBiomeTreeQuery/linear` | 29734 | 0 | 0 |
-| `internal/world/vanilla` | `BenchmarkBlendedNoiseValue` | 452.7 | 0 | 0 |
-| `internal/world/vanilla` | `BenchmarkChunkSamplerFillChunk` | 9199500 | 1126 | 1 |
-| `internal/world/vanilla` | `BenchmarkGenerateChunkWarm` | 11042655 | 762684 | 713 |
-| `internal/world/vanilla` | `BenchmarkGenerateChunk` | 16454213 | 4396087 | 7877 |
-| `internal/world/vanilla` | `BenchmarkNormalNoiseValue` | 285.3 | 0 | 0 |
-| `internal/world/vanilla` | `BenchmarkImprovedNoise` | 15.61 | 0 | 0 |
-| `internal/world/vanilla` | `BenchmarkNoiseRegistryLookup` | 16.51 | 0 | 0 |
-| `internal/world/vanilla` | `BenchmarkRouterFillChunk` | 17331373 | 24444 | 1 |
-| `internal/world/vanilla` | `BenchmarkRouterSolidColumn` | 437162 | 53 | 0 |
-| `internal/world/vanilla` | `BenchmarkGenerateChunkSequential` | 35872702 | 26382065 | 16372 |
-| `internal/world/vanilla` | `BenchmarkGenerateBaseChunk` | 5782078 | 328233 | 232 |
-| `internal/world/vanilla` | `BenchmarkGenerateChunkSequentialNoStructures` | 35384829 | 25864522 | 12872 |
-| `internal/world/vanilla` | `BenchmarkGenerateChunkRings` | 43156743 | 44136469 | 23508 |
-| `internal/world/vanilla` | `BenchmarkTemplateRuleProcessor` | 12322 | 23040 | 256 |
-| `internal/world/vanilla` | `BenchmarkGravityHeightmapQuery` | 1651386 | 0 | 0 |
-| `internal/world/vanilla` | `BenchmarkChunkHeightmap/WORLD_SURFACE_WG` | 569.3 | 0 | 0 |
-| `internal/world/vanilla` | `BenchmarkChunkHeightmap/OCEAN_FLOOR_WG` | 3984 | 0 | 0 |
-| `internal/world/vanilla` | `BenchmarkChunkHeightmap/MOTION_BLOCKING_NO_LEAVES` | 2059 | 0 | 0 |
-| `internal/world/vanilla` | `BenchmarkEncodeGeneratedChunkPayload` | 13588 | 139264 | 1 |
-| `internal/world/vanilla` | `BenchmarkCompressGeneratedChunkPayload` | 219707 | 8395 | 1 |
-| `internal/server` | `BenchmarkMobAITick` | 192497 | 519 | 14 |
-| `internal/server` | `BenchmarkBrainMobAITick` | 197992 | 136 | 0 |
-| `internal/server` | `BenchmarkMobPath3DModes/Water` | 375724 | 195 | 0 |
-| `internal/server` | `BenchmarkMobPath3DModes/Flying` | 436162 | 222 | 0 |
-| `internal/server` | `BenchmarkMobPath3DModes/Allay` | 68381 | 0 | 0 |
-| `internal/server` | `BenchmarkBrainFamilyMatrix/allay` | 135019 | 0 | 0 |
-| `internal/server` | `BenchmarkBrainFamilyMatrix/axolotl` | 210528 | 45 | 1 |
-| `internal/server` | `BenchmarkBrainFamilyMatrix/aquatic_squid` | 140149 | 24 | 0 |
-| `internal/server` | `BenchmarkBrainFamilyMatrix/blaze` | 51200 | 44 | 0 |
-| `internal/server` | `BenchmarkBrainFamilyMatrix/breeze` | 50172 | 50 | 0 |
-| `internal/server` | `BenchmarkBrainFamilyMatrix/creaking` | 50724 | 51 | 0 |
-| `internal/server` | `BenchmarkBrainFamilyMatrix/endermite` | 50480 | 57 | 0 |
-| `internal/server` | `BenchmarkBrainFamilyMatrix/evoker` | 49618 | 50 | 0 |
-| `internal/server` | `BenchmarkBrainFamilyMatrix/fish_cod` | 199547 | 46 | 1 |
-| `internal/server` | `BenchmarkBrainFamilyMatrix/frog` | 52325 | 52 | 0 |
-| `internal/server` | `BenchmarkBrainFamilyMatrix/ghast` | 33758 | 0 | 0 |
-| `internal/server` | `BenchmarkBrainFamilyMatrix/giant` | 48767 | 48 | 0 |
-| `internal/server` | `BenchmarkBrainFamilyMatrix/guardian` | 166079 | 31 | 0 |
-| `internal/server` | `BenchmarkBrainFamilyMatrix/illusioner` | 49423 | 41 | 0 |
-| `internal/server` | `BenchmarkBrainFamilyMatrix/nautilus` | 117707 | 27 | 0 |
-| `internal/server` | `BenchmarkBrainFamilyMatrix/parched` | 49181 | 97 | 0 |
-| `internal/server` | `BenchmarkBrainFamilyMatrix/phantom` | 73303 | 44 | 0 |
-| `internal/server` | `BenchmarkBrainFamilyMatrix/pillager` | 48044 | 49 | 0 |
-| `internal/server` | `BenchmarkBrainFamilyMatrix/pufferfish` | 157046 | 28 | 0 |
-| `internal/server` | `BenchmarkBrainFamilyMatrix/ravager` | 50043 | 43 | 0 |
-| `internal/server` | `BenchmarkBrainFamilyMatrix/shulker` | 29435 | 0 | 0 |
-| `internal/server` | `BenchmarkBrainFamilyMatrix/silverfish` | 101303 | 49 | 0 |
-| `internal/server` | `BenchmarkBrainFamilyMatrix/slime` | 31312 | 56 | 2 |
-| `internal/server` | `BenchmarkBrainFamilyMatrix/tadpole` | 177449 | 35 | 1 |
-| `internal/server` | `BenchmarkBrainFamilyMatrix/vex` | 33645 | 0 | 0 |
-| `internal/server` | `BenchmarkBrainFamilyMatrix/warden` | 41558 | 38 | 0 |
-| `internal/server` | `BenchmarkBrainFamilyMatrix/witch` | 51900 | 51 | 0 |
-| `internal/server` | `BenchmarkBrainFamilyMatrix/wither` | 49884 | 48 | 0 |
-| `internal/server` | `BenchmarkPassiveMobAITick` | 200903 | 8646 | 131 |
-| `internal/server` | `BenchmarkDragonPathfinding` | 272.8 | 448 | 8 |
-| `internal/server` | `BenchmarkDragonPartsUpdate` | 98.67 | 0 | 0 |
-| `internal/server` | `BenchmarkGossipPropagation` | 1516 | 3577 | 16 |
-| `internal/server` | `BenchmarkMovementValidation` | 13337 | 155 | 4 |
-| `internal/server` | `BenchmarkServerTick` | 51500 | 211 | 3 |
-| `internal/server` | `BenchmarkServerTickManyPlayers` | 206414 | 3458 | 26 |
-| `internal/server` | `BenchmarkPlayerEquipmentSnapshot` | 191.1 | 0 | 0 |
-| `internal/server` | `BenchmarkItemTick` | 37978 | 39 | 2 |
-| `internal/server` | `BenchmarkEntityTracking` | 1922 | 0 | 0 |
-| `internal/server` | `BenchmarkEntityInsideBlocks` | 1367 | 0 | 0 |
-| `internal/server` | `BenchmarkHopperTick` | 47620 | 62521 | 50 |
-| `internal/server` | `BenchmarkHopperScan` | 133538 | 3046 | 7 |
-| `internal/server` | `BenchmarkHopperChunkScan` | 33498 | 720 | 4 |
-| `internal/server` | `BenchmarkItemMergeScan` | 90139 | 149 | 3 |
-| `internal/server` | `BenchmarkFireTick` | 15444 | 2958 | 9 |
-| `internal/server` | `BenchmarkPlayerDamageMitigation` | 321.7 | 0 | 0 |
-| `internal/server` | `BenchmarkBlockDropsFortune` | 82.80 | 24 | 1 |
+| `internal/protocol` | `BenchmarkEncodeEntityPositionSync` | 7.258 | 0 | 0 |
+| `internal/protocol` | `BenchmarkEncodeAddEntity` | 55.93 | 80 | 1 |
+| `internal/protocol` | `BenchmarkWritePacketWithCompression` | 21139 | 30 | 1 |
+| `internal/protocol` | `BenchmarkReadPacketWithCompression` | 892.4 | 1287 | 2 |
+| `internal/protocol` | `BenchmarkReadPacketWithCompressionUncompressed` | 37.41 | 64 | 1 |
+| `internal/protocol` | `BenchmarkCompressPacketFrame` | 41700 | 21784 | 2 |
+| `internal/protocol` | `BenchmarkCompressPacketFramePooled` | 36638 | 0 | 0 |
+| `internal/protocol` | `BenchmarkStreamWriterWrite` | 19144 | 0 | 0 |
+| `internal/server` | `BenchmarkMobAITick` | 226781 | 436 | 7 |
+| `internal/server` | `BenchmarkBrainMobAITick` | 237038 | 428 | 0 |
+| `internal/server` | `BenchmarkMobPath3DModes/Water` | 331659 | 44 | 0 |
+| `internal/server` | `BenchmarkMobPath3DModes/Flying` | 413553 | 54 | 0 |
+| `internal/server` | `BenchmarkMobPath3DModes/Allay` | 47035 | 6 | 0 |
+| `internal/server` | `BenchmarkBrainFamilyMatrix/allay` | 143175 | 2 | 0 |
+| `internal/server` | `BenchmarkBrainFamilyMatrix/axolotl` | 218689 | 84 | 1 |
+| `internal/server` | `BenchmarkBrainFamilyMatrix/aquatic_squid` | 144575 | 45 | 0 |
+| `internal/server` | `BenchmarkBrainFamilyMatrix/blaze` | 58761 | 84 | 0 |
+| `internal/server` | `BenchmarkBrainFamilyMatrix/breeze` | 55308 | 113 | 0 |
+| `internal/server` | `BenchmarkBrainFamilyMatrix/creaking` | 56717 | 80 | 0 |
+| `internal/server` | `BenchmarkBrainFamilyMatrix/endermite` | 56865 | 66 | 0 |
+| `internal/server` | `BenchmarkBrainFamilyMatrix/evoker` | 59739 | 55 | 0 |
+| `internal/server` | `BenchmarkBrainFamilyMatrix/fish_cod` | 176853 | 60 | 1 |
+| `internal/server` | `BenchmarkBrainFamilyMatrix/frog` | 60898 | 77 | 0 |
+| `internal/server` | `BenchmarkBrainFamilyMatrix/ghast` | 34419 | 0 | 0 |
+| `internal/server` | `BenchmarkBrainFamilyMatrix/giant` | 55504 | 78 | 0 |
+| `internal/server` | `BenchmarkBrainFamilyMatrix/guardian` | 168676 | 71 | 0 |
+| `internal/server` | `BenchmarkBrainFamilyMatrix/illusioner` | 57512 | 87 | 0 |
+| `internal/server` | `BenchmarkBrainFamilyMatrix/nautilus` | 121607 | 45 | 0 |
+| `internal/server` | `BenchmarkBrainFamilyMatrix/parched` | 56857 | 110 | 0 |
+| `internal/server` | `BenchmarkBrainFamilyMatrix/phantom` | 73530 | 66 | 0 |
+| `internal/server` | `BenchmarkBrainFamilyMatrix/pillager` | 56095 | 100 | 0 |
+| `internal/server` | `BenchmarkBrainFamilyMatrix/pufferfish` | 160312 | 52 | 0 |
+| `internal/server` | `BenchmarkBrainFamilyMatrix/ravager` | 95370 | 106 | 0 |
+| `internal/server` | `BenchmarkBrainFamilyMatrix/shulker` | 33181 | 0 | 0 |
+| `internal/server` | `BenchmarkBrainFamilyMatrix/silverfish` | 117044 | 149 | 0 |
+| `internal/server` | `BenchmarkBrainFamilyMatrix/slime` | 36370 | 57 | 2 |
+| `internal/server` | `BenchmarkBrainFamilyMatrix/tadpole` | 182478 | 62 | 1 |
+| `internal/server` | `BenchmarkBrainFamilyMatrix/vex` | 34425 | 0 | 0 |
+| `internal/server` | `BenchmarkBrainFamilyMatrix/warden` | 47836 | 73 | 0 |
+| `internal/server` | `BenchmarkBrainFamilyMatrix/witch` | 59420 | 60 | 0 |
+| `internal/server` | `BenchmarkBrainFamilyMatrix/wither` | 53499 | 46 | 0 |
+| `internal/server` | `BenchmarkMobAIParallelPathfinding/Serial_1Worker` | 199300301 | 278756 | 448 |
+| `internal/server` | `BenchmarkMobAIParallelPathfinding/Parallel_Default` | 32778562 | 228093 | 403 |
+| `internal/server` | `BenchmarkPassiveMobAITick` | 237151 | 497 | 1 |
+| `internal/server` | `BenchmarkDragonPathfinding` | 262.9 | 448 | 8 |
+| `internal/server` | `BenchmarkDragonPartsUpdate` | 98.42 | 0 | 0 |
+| `internal/server` | `BenchmarkGossipPropagation` | 1509 | 3577 | 16 |
+| `internal/server` | `BenchmarkMovementValidation` | 13889 | 155 | 4 |
+| `internal/server` | `BenchmarkServerTick` | 61836 | 277 | 3 |
+| `internal/server` | `BenchmarkServerTickManyPlayers` | 203761 | 3433 | 26 |
+| `internal/server` | `BenchmarkPlayerEquipmentSnapshot` | 190.0 | 0 | 0 |
+| `internal/server` | `BenchmarkItemTick` | 38991 | 39 | 2 |
+| `internal/server` | `BenchmarkEntityTracking` | 1720 | 0 | 0 |
+| `internal/server` | `BenchmarkEntityInsideBlocks` | 1355 | 0 | 0 |
+| `internal/server` | `BenchmarkHopperTick` | 29724 | 618 | 9 |
+| `internal/server` | `BenchmarkHopperScan` | 135143 | 3046 | 7 |
+| `internal/server` | `BenchmarkHopperChunkScan` | 34064 | 720 | 4 |
+| `internal/server` | `BenchmarkItemMergeScan` | 83002 | 139 | 3 |
+| `internal/server` | `BenchmarkFireTick` | 15146 | 2488 | 10 |
+| `internal/server` | `BenchmarkPlayerDamageMitigation` | 322.3 | 0 | 0 |
+| `internal/server` | `BenchmarkBlockDropsFortune` | 79.68 | 24 | 1 |
 | `internal/server` | `BenchmarkItemWaterFlowPush` | 277.6 | 0 | 0 |
-| `internal/server` | `BenchmarkArrowSweepAgainstMobs` | 119.4 | 0 | 0 |
-| `internal/server` | `BenchmarkCropTick` | 87.18 | 0 | 0 |
-| `internal/server` | `BenchmarkCropTick256` | 5680 | 10 | 0 |
-| `internal/server` | `BenchmarkChunkPacketCacheHit` | 42.28 | 0 | 0 |
-| `internal/server` | `BenchmarkFluidHeightForBox/dry_item` | 36.07 | 0 | 0 |
-| `internal/server` | `BenchmarkFluidHeightForBox/dry_mob` | 169.1 | 0 | 0 |
-| `internal/server` | `BenchmarkFluidHeightForBox/water_mob` | 226.3 | 0 | 0 |
-| `internal/server` | `BenchmarkFluidHeightForBox/waterlogged_mob` | 206.0 | 0 | 0 |
-| `internal/server` | `BenchmarkFluidHeightForBox/tall` | 1237 | 0 | 0 |
-| `internal/server` | `BenchmarkLightningTickClear` | 20.58 | 0 | 0 |
-| `internal/server` | `BenchmarkLightningTickThunder` | 71.57 | 0 | 0 |
-| `internal/server` | `BenchmarkMapRender` | 302244 | 0 | 0 |
-| `internal/server` | `BenchmarkTryPrecipitationNoSnow` | 45.45 | 0 | 0 |
-| `internal/server` | `BenchmarkTickPrecipitationClear` | 0.8005 | 0 | 0 |
-| `internal/server` | `BenchmarkWeatherTick` | 15.72 | 0 | 0 |
-| `internal/server` | `BenchmarkWeatherTickTransition` | 67.69 | 32 | 4 |
+| `internal/server` | `BenchmarkArrowSweepAgainstMobs` | 121.6 | 0 | 0 |
+| `internal/server` | `BenchmarkCropTick` | 84.04 | 0 | 0 |
+| `internal/server` | `BenchmarkCropTick256` | 3872 | 10 | 0 |
+| `internal/server` | `BenchmarkChunkPacketCacheHit` | 54.97 | 0 | 0 |
+| `internal/server` | `BenchmarkFluidHeightForBox/dry_item` | 43.61 | 0 | 0 |
+| `internal/server` | `BenchmarkFluidHeightForBox/dry_mob` | 65.38 | 0 | 0 |
+| `internal/server` | `BenchmarkFluidHeightForBox/water_mob` | 94.16 | 0 | 0 |
+| `internal/server` | `BenchmarkFluidHeightForBox/waterlogged_mob` | 88.43 | 0 | 0 |
+| `internal/server` | `BenchmarkFluidHeightForBox/tall` | 94.13 | 0 | 0 |
+| `internal/server` | `BenchmarkLightningTickClear` | 20.53 | 0 | 0 |
+| `internal/server` | `BenchmarkLightningTickThunder` | 71.18 | 0 | 0 |
+| `internal/server` | `BenchmarkMapRender` | 301591 | 0 | 0 |
+| `internal/server` | `BenchmarkTryPrecipitationNoSnow` | 45.40 | 0 | 0 |
+| `internal/server` | `BenchmarkTickPrecipitationClear` | 0.8094 | 0 | 0 |
+| `internal/server` | `BenchmarkWeatherTick` | 15.07 | 0 | 0 |
+| `internal/server` | `BenchmarkWeatherTickTransition` | 65.75 | 32 | 4 |
+| `internal/world` | `BenchmarkSavePayloadsCoalesced16` | 56583 | 97395 | 112 |
+| `internal/world` | `BenchmarkSavePayloadsSeparate16` | 401092 | 511829 | 720 |
+| `internal/world` | `BenchmarkAsyncFlushEnqueue` | 10.96 | 0 | 0 |
+| `internal/world` | `BenchmarkFlushDirtyChunkSync` | 45729 | 167283 | 47 |
+| `internal/world` | `BenchmarkFlatGenerateChunk` | 10311 | 2000 | 6 |
+| `internal/world` | `BenchmarkEncodeChunkDataPacket` | 36342 | 131975 | 1 |
+| `internal/world` | `BenchmarkAppendChunkDataPacketReuse` | 21977 | 1 | 0 |
+| `internal/world` | `BenchmarkEncodeChunkPayload` | 9399 | 106496 | 1 |
+| `internal/world` | `BenchmarkEncodeCompressedChunkPayload` | 14421 | 124270 | 2 |
+| `internal/world` | `BenchmarkFindPath` | 17974 | 578 | 1 |
+| `internal/world` | `BenchmarkFindPathUnreachable` | 51639 | 6 | 0 |
+| `internal/world` | `BenchmarkSaveChunkPayload` | 25246 | 31803 | 45 |
+| `internal/world` | `BenchmarkLoadChunkPayload` | 19992 | 43620 | 17 |
+| `internal/world` | `BenchmarkCollides` | 23.13 | 0 | 0 |
+| `internal/world` | `BenchmarkClipMove` | 26.71 | 0 | 0 |
+| `internal/world` | `BenchmarkChunkEnsureLightVanilla` | 83433992 | 30612365 | 178746 |
+| `internal/world` | `BenchmarkFindPath3DFlat` | 2327 | 744 | 5 |
+| `internal/world` | `BenchmarkFindPath3DFlatWithCosts` | 7080 | 744 | 5 |
+| `internal/world` | `BenchmarkWorldPrefetch49` | 1244456976 | 207432776 | 600804 |
+| `internal/world` | `BenchmarkWorldPrefetch256/low` | 15809319605 | 1812461080 | 4829571 |
+| `internal/world` | `BenchmarkWorldPrefetch256/high` | 3254532497 | 1042478936 | 3611040 |
+| `internal/world` | `BenchmarkWorldPrefetchDimensions/overworld` | 1231951847 | 189079296 | 528625 |
+| `internal/world` | `BenchmarkWorldPrefetchDimensions/nether` | 4569517134 | 1379891344 | 11496538 |
+| `internal/world` | `BenchmarkWorldPrefetchDimensions/end` | 94443342 | 76222214 | 227510 |
+| `internal/world` | `BenchmarkWorldPrefetchHighPerformance/overworld` | 307352780 | 108055622 | 220444 |
+| `internal/world` | `BenchmarkWorldPrefetchHighPerformance/nether` | 1967369007 | 1299707088 | 11138042 |
+| `internal/world` | `BenchmarkWorldPrefetchHighPerformance/end` | 40884133 | 64202696 | 131294 |
+| `internal/world` | `BenchmarkVanillaGeneratorChunk` | 60048230 | 5671285 | 13286 |
+| `internal/world/vanilla` | `BenchmarkAquiferFillChunk` | 11185470 | 1581 | 1 |
+| `internal/world/vanilla` | `BenchmarkBiomeTreeQuery/tree` | 610.6 | 0 | 0 |
+| `internal/world/vanilla` | `BenchmarkBiomeTreeQuery/linear` | 29577 | 0 | 0 |
+| `internal/world/vanilla` | `BenchmarkBlendedNoiseValue` | 451.6 | 0 | 0 |
+| `internal/world/vanilla` | `BenchmarkChunkSamplerFillChunk` | 9225921 | 1133 | 1 |
+| `internal/world/vanilla` | `BenchmarkGenerateChunkWarm` | 157111008 | 22905899 | 114851 |
+| `internal/world/vanilla` | `BenchmarkGenerateChunk` | 259266312 | 29962494 | 122784 |
+| `internal/world/vanilla` | `BenchmarkNormalNoiseValue` | 284.4 | 0 | 0 |
+| `internal/world/vanilla` | `BenchmarkImprovedNoise` | 15.56 | 0 | 0 |
+| `internal/world/vanilla` | `BenchmarkRegionWorkerAB/SingleChunk_Serial_1Worker` | 490871462 | 116215600 | 689977 |
+| `internal/world/vanilla` | `BenchmarkRegionWorkerAB/SingleChunk_RegionPool` | 336223221 | 33453586 | 67570 |
+| `internal/world/vanilla` | `BenchmarkRegionWorkerAB/GenerateRegion_BatchPool` | 326247090 | 41463330 | 93874 |
+| `internal/world/vanilla` | `BenchmarkNoiseRegistryLookup` | 16.46 | 0 | 0 |
+| `internal/world/vanilla` | `BenchmarkRouterFillChunk` | 17359421 | 24814 | 1 |
+| `internal/world/vanilla` | `BenchmarkRouterSolidColumn` | 438515 | 53 | 0 |
+| `internal/world/vanilla` | `BenchmarkGenerateChunkSequential` | 46957773 | 5800154 | 12819 |
+| `internal/world/vanilla` | `BenchmarkGenerateBaseChunk` | 9546130 | 1844563 | 8004 |
+| `internal/world/vanilla` | `BenchmarkGenerateChunkSequentialNoStructures` | 42884412 | 4905913 | 5875 |
+| `internal/world/vanilla` | `BenchmarkGenerateChunkRings` | 73765472 | 18486536 | 54228 |
+| `internal/world/vanilla` | `BenchmarkTemplateRuleProcessor` | 11272 | 23040 | 256 |
+| `internal/world/vanilla` | `BenchmarkGravityHeightmapQuery` | 1739894 | 4 | 0 |
+| `internal/world/vanilla` | `BenchmarkChunkHeightmap/WORLD_SURFACE_WG` | 565.6 | 0 | 0 |
+| `internal/world/vanilla` | `BenchmarkChunkHeightmap/OCEAN_FLOOR_WG` | 3980 | 0 | 0 |
+| `internal/world/vanilla` | `BenchmarkChunkHeightmap/MOTION_BLOCKING_NO_LEAVES` | 2281 | 0 | 0 |
+| `internal/world/vanilla` | `BenchmarkEncodeGeneratedChunkPayload` | 13925 | 139264 | 1 |
+| `internal/world/vanilla` | `BenchmarkCompressGeneratedChunkPayload` | 207977 | 8383 | 1 |
 
-### 2.2 端到端三档内存 × 环境 × 玩家矩阵（2026-12-27）
+### 2.2 端到端三档内存 × 环境 × 玩家矩阵（2026-12-28）
 
 环境与口径见 §1.3。表中 `join` 为成功进入世界数/请求数；`join p95` 来自
 客户端记录的进入世界耗时 p95；Tick 指标为服务器 `/debug/metrics` 采样峰值；
@@ -230,118 +237,102 @@ RSS 为 1 秒采样峰值，CPU 峰值/均值为进程区间采样（100% = 1 �
 
 | 档位 | 玩家 | join | join p95 | Tick P50 | P95 | P99 | 最大帧 | >50ms | 峰值 RSS | CPU 峰/均 | 发送区块 | fill max |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| low | 10 | 10/10 | 125ms | 0.12 ms | 0.42 ms | 1.74 ms | 20.31 ms | 0 | 188 MiB | 101.0/98.8% | 990 | 13989.84 ms |
-| low | 50 | 50/50 | 144ms | 0.22 ms | 0.99 ms | 12.09 ms | 63.75 ms | 1 | 205 MiB | 101.0/96.0% | 4282 | 20588.50 ms |
-| low | 100 | 100/100 | 121ms | 0.36 ms | 12.86 ms | 26.13 ms | 56.82 ms | 1 | 216 MiB | 100.2/87.3% | 7764 | 16995.36 ms |
-| low | 300 | 300/300 | 177ms | 1.31 ms | 22.08 ms | 105.79 ms | 379.49 ms | 28 | 296 MiB | 100.7/86.1% | 17081 | 16493.05 ms |
-| low | 500 | 454/500 | 321ms | 2.82 ms | 116.35 ms | 324.25 ms | 649.40 ms | 125 | 399 MiB | 98.7/82.8% | 20585 | 11527.09 ms |
-| mid | 10 | 10/10 | 136ms | 0.24 ms | 1.13 ms | 2.35 ms | 41.45 ms | 0 | 366 MiB | 101.1/98.8% | 3035 | 5394.53 ms |
-| mid | 50 | 50/50 | 154ms | 0.32 ms | 1.96 ms | 13.27 ms | 40.07 ms | 0 | 366 MiB | 100.7/95.9% | 11217 | 6106.73 ms |
-| mid | 100 | 100/100 | 121ms | 0.47 ms | 2.54 ms | 20.31 ms | 31.82 ms | 0 | 380 MiB | 100.2/92.3% | 21442 | 6923.22 ms |
-| mid | 300 | 300/300 | 205ms | 1.40 ms | 50.29 ms | 144.79 ms | 521.97 ms | 56 | 437 MiB | 99.9/86.0% | 45640 | 10969.59 ms |
-| mid | 500 | 426/500 | 391ms | 2.89 ms | 168.46 ms | 393.01 ms | 702.14 ms | 153 | 519 MiB | 99.7/82.7% | 58915 | 13844.21 ms |
-| high | 10 | 10/10 | 177ms | 0.41 ms | 1.98 ms | 20.62 ms | 43.68 ms | 0 | 660 MiB | 101.3/98.9% | 4945 | 2212.54 ms |
-| high | 50 | 50/50 | 166ms | 0.49 ms | 2.10 ms | 22.13 ms | 44.35 ms | 0 | 599 MiB | 100.7/95.7% | 20573 | 2708.25 ms |
-| high | 100 | 100/100 | 140ms | 0.62 ms | 2.63 ms | 20.96 ms | 50.79 ms | 1 | 616 MiB | 100.1/92.1% | 39546 | 2800.38 ms |
-| high | 300 | 300/300 | 190ms | 1.52 ms | 45.18 ms | 155.83 ms | 373.82 ms | 50 | 654 MiB | 100.7/85.8% | 78224 | 2654.94 ms |
-| high | 500 | 434/500 | 373ms | 2.62 ms | 216.73 ms | 424.83 ms | 678.59 ms | 172 | 712 MiB | 99.7/82.3% | 94433 | 4413.52 ms |
+| low | 10 | 10/10 | 112ms | 0.14 ms | 0.53 ms | 1.50 ms | 11.82 ms | 0 | 242 MiB | 101.1/99.1% | 1873 | 4984.60 ms |
+| low | 50 | 50/50 | 114ms | 0.25 ms | 0.86 ms | 11.90 ms | 12.63 ms | 0 | 264 MiB | 101.0/96.0% | 8563 | 7584.49 ms |
+| low | 100 | 100/100 | 121ms | 0.39 ms | 11.56 ms | 21.84 ms | 61.01 ms | 2 | 264 MiB | 100.1/92.3% | 15718 | 11776.69 ms |
+| low | 300 | 300/300 | 214ms | 1.35 ms | 33.24 ms | 112.19 ms | 354.40 ms | 40 | 326 MiB | 99.3/85.6% | 33389 | 10984.89 ms |
+| low | 500 | 424/500 | 424ms | 2.46 ms | 124.14 ms | 279.66 ms | 1034.14 ms | 116 | 455 MiB | 99.7/82.8% | 42000 | 25546.85 ms |
+| mid | 10 | 10/10 | 106ms | 0.30 ms | 1.10 ms | 11.33 ms | 20.86 ms | 0 | 427 MiB | 101.2/98.9% | 4283 | 2698.92 ms |
+| mid | 50 | 50/50 | 121ms | 0.39 ms | 1.72 ms | 12.67 ms | 63.32 ms | 1 | 430 MiB | 101.3/95.8% | 18971 | 3398.99 ms |
+| mid | 100 | 100/100 | 120ms | 0.53 ms | 12.09 ms | 22.04 ms | 41.44 ms | 0 | 443 MiB | 100.0/92.0% | 34088 | 3644.02 ms |
+| mid | 300 | 300/300 | 193ms | 1.46 ms | 39.09 ms | 156.04 ms | 352.32 ms | 44 | 501 MiB | 99.7/85.6% | 65772 | 4185.77 ms |
+| mid | 500 | 451/500 | 312ms | 3.40 ms | 198.79 ms | 384.04 ms | 1032.94 ms | 187 | 593 MiB | 98.7/83.1% | 74286 | 12303.61 ms |
+| high | 10 | 10/10 | 122ms | 0.56 ms | 1.74 ms | 11.61 ms | 31.57 ms | 0 | 613 MiB | 100.8/55.4% | 5232 | 2285.35 ms |
+| high | 50 | 50/50 | 113ms | 0.76 ms | 1.97 ms | 13.03 ms | 23.50 ms | 0 | 661 MiB | 100.2/84.1% | 26627 | 2572.19 ms |
+| high | 100 | 100/100 | 119ms | 0.87 ms | 12.48 ms | 22.06 ms | 61.22 ms | 1 | 700 MiB | 100.3/86.5% | 52511 | 2595.67 ms |
+| high | 300 | 300/300 | 189ms | 1.53 ms | 64.40 ms | 182.55 ms | 378.36 ms | 63 | 683 MiB | 99.2/85.7% | 111853 | 2547.05 ms |
+| high | 500 | 442/500 | 391ms | 2.61 ms | 200.69 ms | 379.45 ms | 771.66 ms | 187 | 770 MiB | 99.7/82.0% | 126522 | 2500.24 ms |
 
 #### 4c4g（GOMAXPROCS=4, memory_limit_mib=4096）
 
 | 档位 | 玩家 | join | join p95 | Tick P50 | P95 | P99 | 最大帧 | >50ms | 峰值 RSS | CPU 峰/均 | 发送区块 | fill max |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| low | 10 | 10/10 | 9ms | 0.24 ms | 1.32 ms | 9.48 ms | 28.19 ms | 0 | 239 MiB | 377.0/367.7% | 2533 | 5580.10 ms |
-| low | 50 | 50/50 | 21ms | 0.37 ms | 1.75 ms | 9.98 ms | 16.15 ms | 0 | 256 MiB | 376.3/366.8% | 11384 | 6141.19 ms |
-| low | 100 | 100/100 | 26ms | 0.54 ms | 11.28 ms | 27.48 ms | 134.76 ms | 5 | 363 MiB | 389.4/374.8% | 25354 | 9663.84 ms |
-| low | 300 | 300/300 | 38ms | 1.79 ms | 23.19 ms | 65.81 ms | 134.01 ms | 17 | 432 MiB | 389.7/373.7% | 63943 | 11198.35 ms |
-| low | 500 | 500/500 | 45ms | 4.37 ms | 50.05 ms | 98.87 ms | 165.45 ms | 71 | 460 MiB | 385.6/366.5% | 111497 | 13824.42 ms |
-| mid | 10 | 10/10 | 4ms | 0.63 ms | 2.82 ms | 4.32 ms | 14.12 ms | 0 | 503 MiB | 349.0/180.0% | 5223 | 2050.90 ms |
-| mid | 50 | 50/50 | 9ms | 0.83 ms | 2.47 ms | 5.73 ms | 23.09 ms | 0 | 578 MiB | 369.2/338.5% | 25925 | 2402.29 ms |
-| mid | 100 | 100/100 | 15ms | 1.15 ms | 6.35 ms | 21.08 ms | 48.70 ms | 0 | 838 MiB | 387.6/341.3% | 52755 | 2466.98 ms |
-| mid | 300 | 300/300 | 22ms | 2.13 ms | 19.24 ms | 51.11 ms | 115.92 ms | 16 | 750 MiB | 385.3/366.6% | 149758 | 2664.53 ms |
-| mid | 500 | 500/500 | 36ms | 5.07 ms | 77.34 ms | 124.70 ms | 194.40 ms | 115 | 675 MiB | 383.4/363.5% | 223293 | 2973.33 ms |
-| high | 10 | 10/10 | 5ms | 0.70 ms | 2.55 ms | 4.38 ms | 7.72 ms | 0 | 655 MiB | 312.1/95.6% | 5259 | 1933.86 ms |
-| high | 50 | 50/50 | 8ms | 0.97 ms | 2.87 ms | 3.81 ms | 8.44 ms | 0 | 766 MiB | 327.9/130.3% | 28022 | 2378.38 ms |
-| high | 100 | 100/100 | 10ms | 1.08 ms | 3.78 ms | 6.88 ms | 14.21 ms | 0 | 898 MiB | 355.5/140.8% | 56144 | 2303.05 ms |
-| high | 300 | 300/300 | 13ms | 2.54 ms | 10.39 ms | 17.00 ms | 48.52 ms | 0 | 1052 MiB | 379.4/220.4% | 169156 | 2309.93 ms |
-| high | 500 | 500/500 | 22ms | 6.35 ms | 57.88 ms | 100.14 ms | 147.22 ms | 46 | 1017 MiB | 382.7/331.0% | 292503 | 2630.94 ms |
+| low | 10 | 10/10 | 2ms | 0.26 ms | 1.16 ms | 3.04 ms | 11.82 ms | 0 | 313 MiB | 254.4/237.0% | 3469 | 3321.29 ms |
+| low | 50 | 50/50 | 2ms | 0.39 ms | 1.44 ms | 7.16 ms | 21.83 ms | 0 | 331 MiB | 261.3/242.9% | 16521 | 3565.41 ms |
+| low | 100 | 100/100 | 2ms | 0.56 ms | 1.70 ms | 7.83 ms | 20.82 ms | 0 | 349 MiB | 262.7/248.6% | 33182 | 3866.08 ms |
+| low | 300 | 300/300 | 9ms | 1.77 ms | 4.34 ms | 16.75 ms | 42.09 ms | 0 | 436 MiB | 303.7/281.1% | 88030 | 4414.92 ms |
+| low | 500 | 500/500 | 15ms | 3.93 ms | 22.33 ms | 52.48 ms | 107.07 ms | 16 | 558 MiB | 369.2/331.1% | 174555 | 5560.01 ms |
+| mid | 10 | 10/10 | 2ms | 0.61 ms | 1.86 ms | 2.71 ms | 3.71 ms | 0 | 493 MiB | 234.9/121.7% | 5305 | 1874.20 ms |
+| mid | 50 | 50/50 | 1ms | 0.74 ms | 1.89 ms | 3.50 ms | 7.34 ms | 0 | 561 MiB | 240.3/193.4% | 26672 | 2367.05 ms |
+| mid | 100 | 100/100 | 1ms | 0.96 ms | 2.04 ms | 2.92 ms | 13.22 ms | 0 | 582 MiB | 247.3/224.5% | 53928 | 2375.13 ms |
+| mid | 300 | 300/300 | 5ms | 2.04 ms | 3.91 ms | 7.32 ms | 22.58 ms | 0 | 647 MiB | 299.9/273.9% | 154970 | 2366.41 ms |
+| mid | 500 | 500/500 | 18ms | 4.19 ms | 17.69 ms | 34.94 ms | 88.29 ms | 4 | 719 MiB | 370.6/331.2% | 259912 | 2526.65 ms |
+| high | 10 | 10/10 | 1ms | 0.63 ms | 1.99 ms | 3.01 ms | 4.78 ms | 0 | 627 MiB | 191.8/62.4% | 5517 | 2015.59 ms |
+| high | 50 | 50/50 | 2ms | 0.79 ms | 2.15 ms | 3.41 ms | 4.34 ms | 0 | 687 MiB | 224.9/89.3% | 27948 | 2368.09 ms |
+| high | 100 | 100/100 | 1ms | 1.00 ms | 2.38 ms | 3.04 ms | 4.22 ms | 0 | 721 MiB | 235.7/104.9% | 56048 | 2370.38 ms |
+| high | 300 | 300/300 | 4ms | 2.38 ms | 4.55 ms | 7.57 ms | 37.40 ms | 0 | 855 MiB | 292.2/193.6% | 170480 | 2363.26 ms |
+| high | 500 | 500/500 | 10ms | 4.64 ms | 21.44 ms | 38.28 ms | 48.10 ms | 0 | 1021 MiB | 370.6/291.9% | 303914 | 2489.81 ms |
 
 #### full（GOMAXPROCS=20, memory_limit_mib=0）
 
 | 档位 | 玩家 | join | join p95 | Tick P50 | P95 | P99 | 最大帧 | >50ms | 峰值 RSS | CPU 峰/均 | 发送区块 | fill max |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| low | 10 | 10/10 | 1ms | 0.29 ms | 1.53 ms | 2.47 ms | 3.70 ms | 0 | 267 MiB | 874.4/789.1% | 2527 | 4496.31 ms |
-| low | 50 | 50/50 | 2ms | 0.44 ms | 2.07 ms | 3.56 ms | 4.74 ms | 0 | 282 MiB | 884.6/814.3% | 11918 | 9811.15 ms |
-| low | 100 | 100/100 | 1ms | 0.81 ms | 2.36 ms | 3.32 ms | 10.98 ms | 0 | 409 MiB | 800.2/773.6% | 34735 | 8313.55 ms |
-| low | 300 | 300/300 | 4ms | 2.51 ms | 4.66 ms | 6.21 ms | 11.69 ms | 0 | 409 MiB | 895.0/850.7% | 87507 | 9226.16 ms |
-| low | 500 | 500/500 | 9ms | 5.95 ms | 11.41 ms | 16.73 ms | 21.69 ms | 0 | 411 MiB | 1061.4/956.5% | 119621 | 11159.64 ms |
-| mid | 10 | 10/10 | 2ms | 0.77 ms | 2.71 ms | 4.06 ms | 6.00 ms | 0 | 542 MiB | 763.8/190.1% | 5559 | 1762.13 ms |
-| mid | 50 | 50/50 | 2ms | 0.98 ms | 3.91 ms | 5.44 ms | 7.10 ms | 0 | 648 MiB | 1004.0/275.5% | 28091 | 2261.32 ms |
-| mid | 100 | 100/100 | 2ms | 1.32 ms | 3.91 ms | 5.22 ms | 9.01 ms | 0 | 886 MiB | 850.7/293.5% | 56414 | 2257.12 ms |
-| mid | 300 | 300/300 | 3ms | 3.14 ms | 6.87 ms | 9.29 ms | 11.98 ms | 0 | 1055 MiB | 956.3/473.0% | 170687 | 2358.61 ms |
-| mid | 500 | 500/500 | 21ms | 8.80 ms | 21.09 ms | 31.77 ms | 34.97 ms | 0 | 932 MiB | 1272.3/1122.3% | 284753 | 2358.86 ms |
-| high | 10 | 10/10 | 2ms | 0.71 ms | 2.91 ms | 4.21 ms | 7.82 ms | 0 | 749 MiB | 796.4/125.7% | 5326 | 1866.30 ms |
-| high | 50 | 50/50 | 2ms | 1.09 ms | 3.72 ms | 6.01 ms | 8.83 ms | 0 | 850 MiB | 1054.1/182.7% | 28171 | 2264.53 ms |
-| high | 100 | 100/100 | 2ms | 1.28 ms | 4.26 ms | 6.09 ms | 8.71 ms | 0 | 1097 MiB | 821.5/189.5% | 56842 | 2258.09 ms |
-| high | 300 | 300/300 | 7ms | 2.98 ms | 7.50 ms | 8.63 ms | 10.80 ms | 0 | 1156 MiB | 991.5/329.1% | 174109 | 2155.46 ms |
-| high | 500 | 500/500 | 37ms | 6.80 ms | 18.85 ms | 25.27 ms | 42.68 ms | 0 | 1201 MiB | 1124.7/448.3% | 314209 | 2354.23 ms |
-
+| low | 10 | 10/10 | 1ms | 0.32 ms | 1.32 ms | 2.09 ms | 3.06 ms | 0 | 347 MiB | 370.4/344.6% | 4133 | 3065.07 ms |
+| low | 50 | 50/50 | 1ms | 0.46 ms | 1.52 ms | 2.30 ms | 2.94 ms | 0 | 376 MiB | 389.5/360.4% | 17939 | 3482.25 ms |
+| low | 100 | 100/100 | 1ms | 0.69 ms | 1.68 ms | 2.36 ms | 2.92 ms | 0 | 394 MiB | 400.0/371.9% | 36197 | 4071.41 ms |
+| low | 300 | 300/300 | 3ms | 2.02 ms | 3.34 ms | 4.65 ms | 7.00 ms | 0 | 406 MiB | 505.8/461.0% | 95475 | 3663.77 ms |
+| low | 500 | 500/500 | 6ms | 4.55 ms | 7.60 ms | 10.45 ms | 14.65 ms | 0 | 418 MiB | 644.0/554.9% | 180711 | 4362.97 ms |
+| mid | 10 | 10/10 | 2ms | 0.63 ms | 1.85 ms | 2.39 ms | 4.65 ms | 0 | 532 MiB | 348.1/102.7% | 5262 | 1811.29 ms |
+| mid | 50 | 50/50 | 1ms | 0.82 ms | 2.42 ms | 3.15 ms | 4.39 ms | 0 | 633 MiB | 408.4/151.3% | 27933 | 2212.37 ms |
+| mid | 100 | 100/100 | 1ms | 1.04 ms | 2.43 ms | 3.37 ms | 5.68 ms | 0 | 653 MiB | 431.3/179.8% | 56590 | 2211.16 ms |
+| mid | 300 | 300/300 | 2ms | 2.54 ms | 4.22 ms | 5.21 ms | 6.40 ms | 0 | 753 MiB | 595.4/515.9% | 164926 | 2213.12 ms |
+| mid | 500 | 500/500 | 8ms | 5.35 ms | 10.04 ms | 13.54 ms | 14.70 ms | 0 | 890 MiB | 736.9/644.6% | 288866 | 2356.28 ms |
+| high | 10 | 10/10 | 1ms | 0.64 ms | 2.00 ms | 2.86 ms | 4.18 ms | 0 | 687 MiB | 351.0/66.7% | 5285 | 1815.95 ms |
+| high | 50 | 50/50 | 1ms | 0.76 ms | 2.63 ms | 3.79 ms | 4.62 ms | 0 | 775 MiB | 519.7/102.8% | 28123 | 2162.67 ms |
+| high | 100 | 100/100 | 1ms | 0.98 ms | 2.91 ms | 3.70 ms | 5.02 ms | 0 | 810 MiB | 502.6/118.2% | 57127 | 2208.82 ms |
+| high | 300 | 300/300 | 3ms | 2.44 ms | 5.40 ms | 5.89 ms | 6.38 ms | 0 | 944 MiB | 653.5/254.8% | 173481 | 2205.14 ms |
+| high | 500 | 500/500 | 14ms | 6.37 ms | 13.66 ms | 16.92 ms | 19.94 ms | 0 | 1111 MiB | 793.2/367.0% | 315255 | 2354.28 ms |
 
 #### 结果说明与限制
 
-- **1c1g（单核）**：CPU 峰值约 101%。10/50 人三档均全部进入；`low`/`mid`
-  的 P99 为 1.74–13.27 ms，`high` 因更大缓存/内存（RSS 599–660 MiB）升至
-  20.62/22.13 ms。100 人仍全部进入，但 `mid`/`high` P99 为 20.31/20.96 ms；
-  300 人三档均明显过载（P99 105.79–155.83 ms，28–56 次 >50 ms Tick，
-  最大帧 373.82–521.97 ms）。500 人无法全部进入（low/mid/high 分别
-  454/500、426/500、434/500）；其余客户端连接被重置，服务端日志无
-  ERROR/panic 行，且有 125–172 次超时、P99 324–425 ms、最大帧 649–702 ms。
-  相关峰值 RSS 为 216–712 MiB；500 人虽未超过 1 GiB 采样上限，延迟与掉线
-  已不适合作为可用容量。
-- **4c4g（4 核）**：10/50 人三档全部进入，P99 3.81–9.98 ms、无超时。100 人
-  P99 为 6.88–27.48 ms（`low` 有 5 次超时，`mid`/`high` 无超时）；300 人
-  `low`/`mid` 分别为 65.81/51.11 ms、17/16 次超时，`high` 为 17.00 ms 且无
-  超时。500 人三档均全部进入，但仍有超时：`low`/`mid`/`high` P99 分别为
-  98.87/124.70/100.14 ms，超时 71/115/46 次；峰值 RSS 363–1052 MiB。
-- **full（20 核）**：10–500 人各档均全部进入且无 >50 ms Tick。100/300 人
-  P99 分别为 3.32–6.09/6.21–9.29 ms；500 人 `low`/`mid`/`high` P99 为
-  16.73/31.77/25.27 ms。峰值 RSS 为 267–1201 MiB，CPU 峰值为
-  763.8–1272.3%（20 核的 38%–64%）。`high` 500 人平均 CPU 低于同场景
-  `mid`（448% vs 1122%），与区块帧缓存命中更高、重复编码更少的方向一致，
-  但未单独 profile 归因。与 §2.3 官方旧数据量级方向一致，但官方数据较旧且
-  采样窗口不对称，不能与本次结果做严格同口径 A/B。
+- **1c1g（单核）**：CPU 峰值约 98.7%–101.3%。10 人三档全部进入、无 >50 ms
+  Tick（P99 1.50/11.33/11.61 ms，`low`/`mid`/`high`）；50 人三档全部进入，
+  `low`/`high` P99 11.90/13.03 ms 且无超时，`mid` P99 12.67 ms、1 次 >50 ms
+  （最大 63.32 ms）。100 人三档全部进入但均出现约 22 ms 的 P99
+  （21.84/22.04/22.06 ms）与 0–2 次 >50 ms（最大 41.44–61.22 ms）。300 人
+  三档仍全部进入，但均已明显过载：P99 112.19/156.04/182.55 ms，40/44/63 次
+  >50 ms，最大帧 352.32–378.36 ms。500 人无法全部进入（`low`/`mid`/`high`
+  分别 424/500、451/500、442/500）；未能进入的客户端连接被重置，服务端日志
+  无 ERROR/panic 行，另有 116/187/187 次 >50 ms、P99 279.66–384.04 ms、
+  最大帧 771.66–1034.14 ms。峰值 RSS 242–770 MiB；500 人虽未超过 1 GiB
+  采样上限，延迟与掉线已不适合作为可用容量。
+- **4c4g（4 核）**：该环境 15 个场景均完整进入（含 500 人 500/500）。10–100 人
+  三档 P99 2.71–7.83 ms、0 次 >50 ms（最大帧 3.71–21.83 ms）。300 人三档
+  均为 0 次 >50 ms：`low` P99 16.75 ms（最大 42.09 ms），`mid` 7.32 ms
+  （最大 22.58 ms），`high` 7.57 ms（最大 37.40 ms）。500 人 `low`/`mid`/`high`
+  P99 分别为 52.48/34.94/38.28 ms，超时 16/4/0 次，最大帧 107.07/88.29/48.10 ms；
+  峰值 RSS 313–1021 MiB，CPU 峰值 191.8%–370.6%（平均 62.4%–331.2%）。
+- **full（20 核）**：全部场景完整进入且 0 次 >50 ms Tick。10–100 人 P99
+  2.09–3.79 ms，300 人 P99 `low`/`mid`/`high` 为 4.65/5.21/5.89 ms，500 人
+  P99 10.45/13.54/16.92 ms（最大帧 14.65/14.70/19.94 ms）。峰值 RSS
+  347–1111 MiB，CPU 峰值 348.1%–793.2%（20 核的 17%–40%）；`high` 500 人
+  平均 CPU 低于同场景 `mid`（367.0% vs 644.6%），与区块帧缓存命中更高、
+  重复编码更少的方向一致，但本轮未单独 profile 归因。与 §2.3 官方旧数据
+  量级方向一致，但官方数据较旧且采样窗口不对称，不能与本次结果做严格
+  同口径 A/B。
 - `1c1g` / `4c4g` 是 `GOMAXPROCS` + `memory_limit_mib` 的进程内模拟，不是
   真实虚拟机或 cgroup 内存硬限制；RSS 为 1 秒采样，可能低估瞬时峰值。所有
   场景均为全新世界、60–90 秒 loopback 短测，不代表真实客户端渲染、真实网络/
   磁盘或长时间 soak。表中 Tick P50/P95/P99 是负载期间采样的滚动 1024 帧
   分位数峰值（保守取最大），不宜与其他口径数字直接严格 A/B；原始采样见
   `logs/perf-matrix/<env>_<mode>_<players>/`。
-- 表中 Tick P50/P95/P99 是负载期间每秒采样到的滚动 1024 帧分位数的**峰值**
-  （保守取最大），因此不能与单次结束快照或历史不同口径数字直接做严格 A/B；
-  完整原始采样保存在每次运行的 `logs/perf-matrix/<env>_<mode>_<players>/`。
-  
-- **1c1g**：100/300 人均全部进入世界，但单核对 100 人已出现 20–26 ms 级
-  P99 与 0–1 次 >50 ms（`mid` P99 20.31 ms，`high` 20.96 ms）；300 人时
-  三档均出现明显过载：`low` P99 105.79 ms / 28 次超时，`mid` P99
-  144.79 ms / 56 次，`high` P99 155.83 ms / 50 次，最大帧 373.82–521.97 ms。
-  峰值 RSS 216–654 MiB。
-- **4c4g**：100 人三档 P99 6.88–27.48 ms（`low` 5 次超时，`mid`/`high` 0 次）；
-  300 人 `low` P99 65.81 ms / 17 次超时，`mid` P99 51.11 ms / 16 次，
-  `high` P99 17.00 ms / 0 次超时（最大 48.52 ms）；峰值 RSS 363–1052 MiB。
-- **full**：100/300 人三档全部进入且 0 次 >50 ms；100 人 P99 3.32–6.09 ms，
-  300 人 P99 `low` 6.21 ms / `mid` 9.29 ms / `high` 8.63 ms，峰值 RSS
-  409 / 1055 / 1156 MiB，CPU 峰值 800.2%–991.5%（20 核的 40%–50%）。
-  与 §2.3 的官方 2026-12-12 旧数据（100 人官方 P99 9.94 ms；300 人官方
-  最后可用 P99 253.2 ms 且随后查询超时）量级方向一致，但官方为旧数据、
-  采样窗口不对称，不能与本次 60 秒结果做严格同口径 A/B。
-- 与前面 10/50/500 矩阵相同：`1c1g` / `4c4g` 是进程内模拟，60 秒 loopback
-  短测；未复跑官方服务端，未做真实客户端渲染或长时 soak。
+
 
 ### 2.3 官方服务器对照（2026-12-12）
 
-> 本节保留 2026-12-12 与官方 1.21.11 服务端的同机对照数据。**2026-12-27
+> 本节保留 2026-12-12 与官方 1.21.11 服务端的同机对照数据。**2026-12-28
 > 未重新下载/启动官方服务端，以下为旧数据引用，不是本轮复测**；[README.md](README.md)
-> 只摘录结论。2026-12-27 的 gmcs 最新数据见 §2.1/§2.2。
+> 只摘录结论。2026-12-28 的 gmcs 最新数据见 §2.1/§2.2。
 
 #### 环境
 
@@ -444,8 +435,8 @@ go build -o /tmp/gmcsload ./cmd/gmcsload
 
 ### 2.4 世界生成器与官方 1.21.11 区块生成对照（2026-12-15）
 
-> 本节是 2026-12-15 在合并至 `639541f` 后的代码上的实测记录；**2026-12-27
-> 未在同一口径下重新启动官方 1.21.11 复跑，以下为旧数据引用**。2026-12-27
+> 本节是 2026-12-15 在合并至 `639541f` 后的代码上的实测记录；**2026-12-28
+> 未在同一口径下重新启动官方 1.21.11 复跑，以下为旧数据引用**。2026-12-28
 > 当前代码的全量微基准见 §2.1；优化明细见
 > [PERFORMANCE_HISTORY.md §3.83](PERFORMANCE_HISTORY.md#383-世界生成器深度优化2026-12-15)。
 
