@@ -276,7 +276,7 @@
 ##### 1.21.9 与运维协议
 
 - [ ] MSMP（Minecraft Server Management Protocol）。
-- [ ] Code of Conduct（`codeofconduct` 目录）。
+- [x] Code of Conduct（`codeofconduct` 目录）。
 - [ ] RCON。
 - [ ] GameSpy4 UDP Query。
 
