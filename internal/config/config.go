@@ -175,6 +175,10 @@ type Config struct {
 	RCONAddress string `json:"rcon_address"`
 	// RCONPassword 是 Source RCON 认证密码（启用 RCON 时必须非空）。
 	RCONPassword string `json:"rcon_password"`
+	// QueryEnabled 控制是否启用 GameSpy4 UDP Query 状态查询协议（默认关闭）。
+	QueryEnabled bool `json:"query_enabled"`
+	// QueryAddress 是 GameSpy4 UDP Query 监听地址（默认 ":25565"）。
+	QueryAddress string `json:"query_address"`
 }
 
 // Default 返回默认配置。
@@ -203,6 +207,7 @@ func Default() Config {
 		LogFile: "logs/gmcs.log", LogLevel: "info", LogMaxSizeMB: 16,
 		AuditLogFile: "logs/audit.jsonl",
 		RCONEnabled:  false, RCONAddress: "127.0.0.1:25575", RCONPassword: "",
+		QueryEnabled: false, QueryAddress: ":25565",
 	}
 }
 
@@ -331,6 +336,9 @@ func (c Config) Validate() error {
 		if c.RCONPassword == "" {
 			return fmt.Errorf("rcon password must not be empty when rcon is enabled")
 		}
+	}
+	if c.QueryEnabled && c.QueryAddress == "" {
+		return fmt.Errorf("query address must not be empty when query is enabled")
 	}
 	return nil
 }

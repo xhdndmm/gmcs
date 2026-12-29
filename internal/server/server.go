@@ -1216,6 +1216,9 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 	if s.config.RCONEnabled {
 		startLoop(s.rconLoop)
 	}
+	if s.config.QueryEnabled {
+		startLoop(s.queryLoop)
+	}
 
 	var serveErr error
 	for {

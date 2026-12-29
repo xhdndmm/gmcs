@@ -131,7 +131,7 @@
 
 - [ ] MSMP（Minecraft Server Management Protocol）。
 - [x] RCON（Source RCON TCP 协议：`rcon_enabled`/`rcon_address`/`rcon_password`，支持认证、控制台命令分发、4096 字节分片与优雅停服）。
-- [ ] GameSpy4 UDP Query。
+- [x] GameSpy4 UDP Query（`query_enabled`/`query_address`，支持 30 秒每 IP challenge 握手、Basic Stat 与 Full Stat 在线玩家列表）。
 
 #### P3 长期功能收口
 
