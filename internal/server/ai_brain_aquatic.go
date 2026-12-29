@@ -141,7 +141,7 @@ func axolotlHuntTick(ctx *aiContext) {
 			m.AttackCooldown--
 		}
 		if m.AttackCooldown <= 0 {
-			m.AttackCooldown = mobAttackCooldown
+			m.AttackCooldown = mobAttackCooldownFor(m, mobAttackCooldown)
 			m.Yaw = float32(math.Atan2(-dx, dz) * 180 / math.Pi)
 			var env mobEnvironment
 			if ctx.s.damageMobFrom(m, prey, axolotlAttackDamage, ctx.s.mobAttackDamageTypeID, &env) {

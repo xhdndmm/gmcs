@@ -214,7 +214,7 @@ func (s *Server) tickPiglinHunt(w *world.World, m *mob, stats mobStats,
 			m.AttackCooldown--
 		}
 		if m.AttackCooldown <= 0 {
-			m.AttackCooldown = mobAttackCooldown
+			m.AttackCooldown = mobAttackCooldownFor(m, mobAttackCooldown)
 			m.Yaw = float32(math.Atan2(-(tx-m.X), tz-m.Z) * 180 / math.Pi)
 			var env mobEnvironment
 			s.damageMobFrom(m, prey, stats.damage, s.mobAttackDamageTypeID, &env)

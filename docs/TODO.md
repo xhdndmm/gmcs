@@ -144,7 +144,7 @@
 ##### 生物 AI/战斗/传送门
 
 - [ ] `WalkNodeEvaluator`/`FlyNodeEvaluator` 全部代价与特殊方块规则逐项对拍；寻路失败回退对齐（去直线/随机侧移）；飞行与 Allay 三维空气节点代价建模。
-- [ ] 状态效果对寻路/攻击冷却/目标选择的完整模拟；反弃用细项（猫/豹猫年龄阈值、巡逻队例外、猪灵/僵尸村民持久化条件）。
+- [x] 状态效果对寻路/攻击冷却/目标选择的完整模拟；反弃用细项（猫/豹猫年龄阈值、巡逻队例外、猪灵/僵尸村民持久化条件）（新增 `mobAttackCooldownFor` 急迫/挖掘疲劳攻速修正与 `mobTargetFollowRange` 失明/黑暗索敌限制并接入全近战 AI 与 `computeMobSenses`；`mobRemoveWhenFarAway` 补齐 `PatrolMember`/`RaidCaptain` 例外、`mobPiglinBrute`/幼年与交易猪灵及带交易记录僵尸村民持久化）。
 - [x] 海豚/守卫者/村民生成权重与结构来源（海豚按群系细分原版权重：`ocean`/`deep_ocean` 1、`lukewarm`/`warm_ocean` 2、非暖洋/河流 0；守卫者与村民通用自然生成权重归 0，分别限定由海底神殿 `minecraft:monument` 与村庄/雪屋结构生成）。
 
 ##### 文档与仓库卫生

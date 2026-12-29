@@ -97,7 +97,7 @@ func slimeCoreTick(ctx *aiContext, hasTarget bool) {
 		}
 		m.WasInRange = clear
 		if clear && m.AttackCooldown <= 0 {
-			m.AttackCooldown = mobAttackCooldown
+			m.AttackCooldown = mobAttackCooldownFor(m, mobAttackCooldown)
 			ctx.q.attacks = append(ctx.q.attacks, pendingAttack{
 				mobID: m.ID, dim: m.Dim, player: nearest, damage: slimeAttackDamage(m),
 				name: ctx.stats.name, kind: m.Kind, x: m.X, y: m.Y, z: m.Z, source: m,

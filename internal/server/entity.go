@@ -1601,6 +1601,8 @@ type mob struct {
 	// 施加不祥之兆。该标记通过 Raider.DATA_IS_CAPTAIN 元数据同步给客户端
 	// （见 entity_mobs.go 的 mobMetadataPackets）。
 	RaidCaptain bool
+	// PatrolMember 标记活跃巡逻队成员（反弃用按原版 PatrollingMonster 例外保留）。
+	PatrolMember bool
 	// FireTicks 是剩余着火 tick（原版 Entity.remainingFireTicks）：> 0 时每秒
 	// 受 1 点火焰伤害、入水清零，并通过实体共享标志 bit0 同步给客户端。
 	FireTicks int
@@ -2677,14 +2679,21 @@ func mobRemoveWhenFarAway(m *mob) bool {
 	if m.Kind == mobAxolotl && m.Baby {
 		return false
 	}
-	// 正在治愈的僵尸村民不按距离反弃用：治愈倒计时会在远离玩家时继续走完，
-	// 不应因玩家走远而丢掉转化结果。
-	if m.Kind == mobZombieVillager && m.CureTicks > 0 {
+	// 巡逻队例外（原版 PatrollingMonster.removeWhenFarAway）：活跃巡逻成员/队长不随机反弃用。
+	if m.PatrolMember || m.RaidCaptain {
+		return false
+	}
+	// 僵尸村民持久化条件（原版 ZombieVillager.removeWhenFarAway）：正在治愈或保留交易记录时不反弃用。
+	if m.Kind == mobZombieVillager && (m.CureTicks > 0 || len(m.TradeOffers) > 0 || m.TradeXP > 0) {
+		return false
+	}
+	// 猪灵持久化条件（原版 Piglin.removeWhenFarAway）：幼年猪灵或正在欣赏金锭交易时不反弃用。
+	if m.Kind == mobPiglin && (m.Baby || m.PiglinBarterTicks > 0) {
 		return false
 	}
 	switch m.Kind {
 	case mobAllay, mobIronGolem, mobSnowGolem, mobCopperGolem,
-		mobShulker, mobVillager, mobWanderingTrader, mobWither, mobWarden, mobElderGuardian:
+		mobShulker, mobVillager, mobWanderingTrader, mobWither, mobWarden, mobElderGuardian, mobPiglinBrute:
 		return false
 	}
 	switch mobVanillaCategoryOf(m.Kind) {

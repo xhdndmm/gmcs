@@ -119,7 +119,7 @@ func vexFightTick(ctx *aiContext) {
 	m.WasInRange = inRange
 	attempted, moved := false, false
 	if inRange && m.AttackCooldown <= 0 {
-		m.AttackCooldown = mobAttackCooldown
+		m.AttackCooldown = mobAttackCooldownFor(m, mobAttackCooldown)
 		ctx.attackPlayer(nearest, ctx.stats.damage)
 	} else if !inRange {
 		attempted = true

@@ -64,7 +64,7 @@ func brainMeleeFightTick(ctx *aiContext) {
 	m.WasInRange = clear
 	attempted, moved := false, false
 	if clear && m.AttackCooldown <= 0 {
-		m.AttackCooldown = mobAttackCooldown
+		m.AttackCooldown = mobAttackCooldownFor(m, mobAttackCooldown)
 		if m.Kind == mobCreaking {
 			// CreakingAi 的 MeleeAttack 冷却为 ATTACK_INTERVAL=40。
 			m.AttackCooldown = creakingAttackIntervalTicks

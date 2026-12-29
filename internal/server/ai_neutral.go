@@ -163,7 +163,7 @@ func neutralMeleeStep(ctx *aiContext, px, py, pz, nearestDistance float64,
 	}
 	m.WasInRange = clear
 	if clear && m.AttackCooldown <= 0 {
-		m.AttackCooldown = mobAttackCooldown
+		m.AttackCooldown = mobAttackCooldownFor(m, mobAttackCooldown)
 		if ramHit {
 			m.RamCooldown = ctx.s.goatRamCooldownTicksFor(m)
 			m.Ramming = false
@@ -318,7 +318,7 @@ func (g *goalBeeCore) step(ctx *aiContext) {
 		}
 		m.WasInRange = inRange
 		if inRange && m.AttackCooldown <= 0 {
-			m.AttackCooldown = mobAttackCooldown
+			m.AttackCooldown = mobAttackCooldownFor(m, mobAttackCooldown)
 			if m.Kind == mobBee {
 				m.beeSting()
 			}
@@ -402,7 +402,7 @@ func (g *goalIronGolemCore) step(ctx *aiContext) {
 			}
 			if m.AttackCooldown <= 0 &&
 				attackPathClear(ctx.w, m.X, m.Y+mobEyeHeight, m.Z, tx, ty+mobEyeHeight, tz) {
-				m.AttackCooldown = mobAttackCooldown
+				m.AttackCooldown = mobAttackCooldownFor(m, mobAttackCooldown)
 				m.Yaw = float32(math.Atan2(-(tx-m.X), tz-m.Z) * 180 / math.Pi)
 				var env mobEnvironment
 				ctx.s.damageMobFrom(m, prey, ctx.stats.damage, ctx.s.mobAttackDamageTypeID, &env)

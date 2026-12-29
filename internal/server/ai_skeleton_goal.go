@@ -136,7 +136,7 @@ func (g *goalSkeletonCore) step(ctx *aiContext) {
 			}
 			m.WasInRange = clear
 			if clear && m.AttackCooldown <= 0 {
-				m.AttackCooldown = mobAttackCooldown
+				m.AttackCooldown = mobAttackCooldownFor(m, mobAttackCooldown)
 				ctx.attackPlayer(ctx.playerTarget, ctx.stats.damage)
 			} else if !clear {
 				attemptedMove = true
