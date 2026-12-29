@@ -552,6 +552,14 @@ var clientboundPackets = []clientboundPacketAudit{
 		oracle:     true,
 	},
 	{
+		name: "minecraft:code_of_conduct", id: 0x13, stage: packetStageConfiguration, encode: "EncodeCodeOfConduct",
+		sample: func() []byte {
+			return EncodeCodeOfConduct("Be nice.")
+		},
+		verifiedBy: []string{"TestEncodeCodeOfConduct"},
+		oracle:     false,
+	},
+	{
 		name: "minecraft:finish_configuration", id: 0x03, stage: packetStageConfiguration, encode: "EncodeFinishConfiguration",
 		sample: func() []byte {
 			return EncodeFinishConfiguration()

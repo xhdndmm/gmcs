@@ -96,6 +96,12 @@ var serverboundPackets = []serverboundPacket{
 		verifiedBy: []string{"TestF33ProtoParseCustomPayload", "TestF33ProtoBrandFromConfigPayload"},
 	},
 	{
+		constName: "ConfigServerboundPacketIDAcceptCodeOfConduct", id: 0x09, stage: "config",
+		parse: "ParseAcceptCodeOfConduct", completeness: "ignored",
+		note:       "空负载确认包；当前服务端配置流程未下发 code_of_conduct，分发器 default 分支丢弃且不 panic、不断线；解析器保留供协议测试与后续接入。",
+		verifiedBy: []string{"TestParseAcceptCodeOfConduct"},
+	},
+	{
 		constName: "LoginPacketIDStart", id: 0x00, stage: "login",
 		parse: "ParseLoginStart", handler: "session.runLogin（validUsername / OfflineUUID）", completeness: "full",
 		note:       "用户名 + 16 字节 UUID；离线模式忽略客户端 UUID，按用户名推导（与原版离线服务器一致）。",
@@ -467,6 +473,7 @@ var serverboundConstantIDs = map[string]int32{
 	"ConfigServerboundPacketIDKnownPacks":              ConfigServerboundPacketIDKnownPacks,
 	"ConfigServerboundPacketIDCookieResponse":          ConfigServerboundPacketIDCookieResponse,
 	"ConfigServerboundPacketIDPluginMessage":           ConfigServerboundPacketIDPluginMessage,
+	"ConfigServerboundPacketIDAcceptCodeOfConduct":     ConfigServerboundPacketIDAcceptCodeOfConduct,
 	"LoginPacketIDStart":                               LoginPacketIDStart,
 	"LoginServerboundPacketIDEncryptionResponse":       LoginServerboundPacketIDEncryptionResponse,
 	"LoginServerboundPacketIDAcknowledged":             LoginServerboundPacketIDAcknowledged,
