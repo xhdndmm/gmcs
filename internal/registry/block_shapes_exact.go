@@ -310,8 +310,42 @@ func init() {
 			for i := 0; i < 12; i++ {
 				setStateExactShape(r.Start+uint16(i), exactAmethystClusterBoxes(r.Name, rodFacings[i/2]))
 			}
+		case r.Name == "minecraft:moving_piston":
+			for st := r.Start; st <= r.End; st++ {
+				setStateExactShape(st, nil)
+			}
+		case r.Name == "minecraft:skeleton_skull" ||
+			r.Name == "minecraft:wither_skeleton_skull" ||
+			r.Name == "minecraft:zombie_head" ||
+			r.Name == "minecraft:player_head" ||
+			r.Name == "minecraft:creeper_head" ||
+			r.Name == "minecraft:dragon_head":
+			for st := r.Start; st <= r.End; st++ {
+				setStateExactShape(st, []ShapeBox{{4, 0, 4, 12, 8, 12}})
+			}
+		case r.Name == "minecraft:piglin_head":
+			for st := r.Start; st <= r.End; st++ {
+				setStateExactShape(st, []ShapeBox{{3, 0, 3, 13, 8, 13}})
+			}
+		case (r.Name == "minecraft:skeleton_wall_skull" ||
+			r.Name == "minecraft:wither_skeleton_wall_skull" ||
+			r.Name == "minecraft:zombie_wall_head" ||
+			r.Name == "minecraft:player_wall_head" ||
+			r.Name == "minecraft:creeper_wall_head" ||
+			r.Name == "minecraft:dragon_wall_head" ||
+			r.Name == "minecraft:piglin_wall_head") && int(r.End-r.Start)+1 == 8:
+			wallFacings := [4]string{"north", "south", "west", "east"}
+			isPiglin := r.Name == "minecraft:piglin_wall_head"
+			for i := 0; i < 8; i++ {
+				setStateExactShape(r.Start+uint16(i), exactWallSkullBoxes(wallFacings[i/2], isPiglin))
+			}
 		}
 	}
+
+	// 活塞底座与活塞头精确碰撞形状（原版 PistonBaseBlock / PistonHeadBlock）。
+	overrideProps("minecraft:piston", exactPistonBaseBoxes)
+	overrideProps("minecraft:sticky_piston", exactPistonBaseBoxes)
+	overrideProps("minecraft:piston_head", exactPistonHeadBoxes)
 }
 
 // exactPointedDripstoneBoxes 返回原版 PointedDripstoneBlock 的碰撞形状
@@ -449,5 +483,90 @@ func exactAmethystClusterBoxes(name, facing string) []ShapeBox {
 		return []ShapeBox{{16 - h, off, off, 16, hi, hi}}
 	default:
 		return []ShapeBox{{off, 0, off, hi, h, hi}}
+	}
+}
+
+func exactPistonBaseBoxes(props map[string]string) []ShapeBox {
+	if props["extended"] != "true" {
+		return []ShapeBox{{0, 0, 0, 16, 16, 16}}
+	}
+	switch props["facing"] {
+	case "down":
+		return []ShapeBox{{0, 4, 0, 16, 16, 16}}
+	case "up":
+		return []ShapeBox{{0, 0, 0, 16, 12, 16}}
+	case "north":
+		return []ShapeBox{{0, 0, 4, 16, 16, 16}}
+	case "south":
+		return []ShapeBox{{0, 0, 0, 16, 16, 12}}
+	case "west":
+		return []ShapeBox{{4, 0, 0, 16, 16, 16}}
+	case "east":
+		return []ShapeBox{{0, 0, 0, 12, 16, 16}}
+	default:
+		return []ShapeBox{{0, 0, 0, 16, 16, 16}}
+	}
+}
+
+func exactPistonHeadBoxes(props map[string]string) []ShapeBox {
+	short := props["short"] == "true"
+	switch props["facing"] {
+	case "down":
+		if short {
+			return []ShapeBox{{0, 0, 0, 16, 4, 16}, {6, 4, 6, 10, 12, 10}}
+		}
+		return []ShapeBox{{0, 0, 0, 16, 4, 16}, {6, 4, 6, 10, 16, 10}}
+	case "up":
+		if short {
+			return []ShapeBox{{0, 12, 0, 16, 16, 16}, {6, 4, 6, 10, 12, 10}}
+		}
+		return []ShapeBox{{0, 12, 0, 16, 16, 16}, {6, 0, 6, 10, 12, 10}}
+	case "north":
+		if short {
+			return []ShapeBox{{0, 0, 0, 16, 16, 4}, {6, 6, 4, 10, 10, 12}}
+		}
+		return []ShapeBox{{0, 0, 0, 16, 16, 4}, {6, 6, 4, 10, 10, 16}}
+	case "south":
+		if short {
+			return []ShapeBox{{0, 0, 12, 16, 16, 16}, {6, 6, 4, 10, 10, 12}}
+		}
+		return []ShapeBox{{0, 0, 12, 16, 16, 16}, {6, 6, 0, 10, 10, 12}}
+	case "west":
+		if short {
+			return []ShapeBox{{0, 0, 0, 4, 16, 16}, {4, 6, 6, 12, 10, 10}}
+		}
+		return []ShapeBox{{0, 0, 0, 4, 16, 16}, {4, 6, 6, 16, 10, 10}}
+	case "east":
+		if short {
+			return []ShapeBox{{12, 0, 0, 16, 16, 16}, {4, 6, 6, 12, 10, 10}}
+		}
+		return []ShapeBox{{12, 0, 0, 16, 16, 16}, {0, 6, 6, 12, 10, 10}}
+	default:
+		return []ShapeBox{{0, 0, 0, 16, 16, 4}, {6, 6, 4, 10, 10, 16}}
+	}
+}
+
+func exactWallSkullBoxes(facing string, isPiglin bool) []ShapeBox {
+	if isPiglin {
+		switch facing {
+		case "north":
+			return []ShapeBox{{3, 4, 8, 13, 12, 16}}
+		case "south":
+			return []ShapeBox{{3, 4, 0, 13, 12, 8}}
+		case "west":
+			return []ShapeBox{{8, 4, 3, 16, 12, 13}}
+		default: // east
+			return []ShapeBox{{0, 4, 3, 8, 12, 13}}
+		}
+	}
+	switch facing {
+	case "north":
+		return []ShapeBox{{4, 4, 8, 12, 12, 16}}
+	case "south":
+		return []ShapeBox{{4, 4, 0, 12, 12, 8}}
+	case "west":
+		return []ShapeBox{{8, 4, 4, 16, 12, 12}}
+	default: // east
+		return []ShapeBox{{0, 4, 4, 8, 12, 12}}
 	}
 }

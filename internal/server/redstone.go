@@ -960,6 +960,8 @@ func (s *Server) refreshRedstoneConsumers(w *world.World, dim world.Dimension, p
 			s.refreshTnt(w, dim, candidate)
 		case isCommandBlockState(state):
 			s.refreshCommandBlock(w, dim, candidate, state)
+		case isHeadBlockState(state):
+			s.refreshHeadPowered(w, dim, candidate, state)
 		}
 		if name, _, ok := registry.StateProps(state); ok && isDispenserBlockName(name) {
 			s.refreshDispenser(w, candidate, state)
@@ -1045,5 +1047,18 @@ func (s *Server) migrateScheduledBlockTick(key containerKey, oldKind, newKind st
 		s.redstoneTicks[newKey] = ticks
 		s.redstoneOrder[newKey] = order
 		s.redstonePriority[newKey] = priority
+	}
+}
+
+// refreshHeadPowered 按邻居红石供电状态刷新头颅方块的 powered 属性
+// （原版 SkullBlock.neighborChanged / 龙首张嘴与猪灵头动耳的红石状态）。
+func (s *Server) refreshHeadPowered(w *world.World, dim world.Dimension, pos [3]int, state uint16) {
+	powered := s.bestNeighborSignal(w, pos) > 0
+	next, ok := headStateWithPowered(state, powered)
+	if !ok || next == state {
+		return
+	}
+	if w.SetBlock(pos[0], pos[1], pos[2], next) {
+		s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))
 	}
 }

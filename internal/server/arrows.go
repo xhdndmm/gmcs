@@ -2008,6 +2008,22 @@ func (s *Server) destroyBlockByExplosion(dim world.Dimension, w *world.World, x,
 		s.dropCrafterContents(dim, x, y, z)
 		return
 	}
+	if name == jukeboxBlockName {
+		s.dropJukeboxRecord(dim, w, x, y, z)
+		return
+	}
+	if name == chiseledBookshelfName {
+		s.dropChiseledBookshelfContents(dim, x, y, z)
+		return
+	}
+	if isShelfBlockName(name) {
+		s.dropShelfContents(dim, x, y, z)
+		return
+	}
+	if name == "minecraft:lectern" {
+		s.dropLecternBook(dim, nil, x, y, z)
+		return
+	}
 	def, isContainer := s.containerDefs[name]
 	key := containerKey{dim: dim, x: x, y: y, z: z}
 	var dropped []item.Stack
@@ -2068,7 +2084,9 @@ func (s *Server) destroyBlockByExplosion(dim world.Dimension, w *world.World, x,
 			container.mu.Lock()
 			container.closed = true
 			if !stateHandled && container.furnace == nil && container.hopper == nil && container.brewing == nil {
-				dropped = append(dropped, container.slots...)
+				if !def.IsShulkerBox {
+					dropped = append(dropped, container.slots...)
+				}
 				for i := range container.slots {
 					container.slots[i] = item.Empty()
 				}
@@ -2085,8 +2103,8 @@ func (s *Server) destroyBlockByExplosion(dim world.Dimension, w *world.World, x,
 			s.broadcastContainerAction(container, false, nil)
 		}
 	}
-	// 未由运行时状态接管的内容：读取方块实体。
-	if !stateHandled {
+	// 未由运行时状态接管的内容：读取方块实体（潜影盒内容已随掉落物品组件保留，不散落地面）。
+	if !stateHandled && !(isContainer && def.IsShulkerBox) {
 		if entity, err := w.BlockEntityAt(x, y, z); err == nil {
 			for _, slot := range entity.Items {
 				if !slot.IsEmpty() {
