@@ -3497,7 +3497,7 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 		// 催化剂 bloom 已把经验转换成 sculk charge 时不再掉落经验球。
 		if sculkConsumed {
 			advancementTriggerKillMobNearSculkCatalyst(s, player, mobKinds[kind].name)
-		} else {
+		} else if s.rules.doMobLoot.Load() {
 			s.spawnXPOrbs(dim, x, y+0.5, z, mobKinds[kind].experience)
 		}
 	}

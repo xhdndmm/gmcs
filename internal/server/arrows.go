@@ -1653,8 +1653,10 @@ func (s *Server) tickArrows(players []*session) {
 				}
 			}
 			if hit.ownerPlayer {
-				s.spawnXPOrbs(hit.env.dim, hit.env.lootX, hit.env.lootY+0.5, hit.env.lootZ,
-					mobKinds[hit.env.kind].experience)
+				if s.rules.doMobLoot.Load() {
+					s.spawnXPOrbs(hit.env.dim, hit.env.lootX, hit.env.lootY+0.5, hit.env.lootZ,
+						mobKinds[hit.env.kind].experience)
+				}
 				if owner := s.playerByEntityID(hit.ownerID); owner != nil {
 					s.incrementScoreboardCriteria(owner.name, "totalKillCount", 1)
 					// 原版 Player.awardKillScore 按受害者实体类型累加 killed 统计。

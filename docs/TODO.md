@@ -319,7 +319,7 @@
 - [ ] 铜傀儡 3 秒检查/开箱动画；发射器剪刀无目标保留槽位；树苗骨粉约 45% 生长概率。
 - [ ] 天气降雪/结冰抽样率与温度随高度修正、`MOTION_BLOCKING` 天空暴露。
 - [ ] `loot.go` 未知条件/函数、复杂 block tag/NBT 谓词、数据包自定义标签、`enchant_randomly` 数据包标签选项。
-- [ ] `mob_drops=false` 覆盖 XP 与装备掉落。
+- [x] `mob_drops=false` 覆盖 XP 与装备掉落。
 
 ##### 生物 AI/战斗/传送门
 

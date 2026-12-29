@@ -3352,7 +3352,7 @@ func (s *Server) tickMobs(players []*session) {
 				// 8.5% 基础概率掉落；盔甲架破坏则保留全部掉落。
 				if m.Kind == mobArmorStand {
 					equipmentDrops = append(equipmentDrops, mobEquipmentDrop{dim: m.Dim, x: m.X, y: m.Y, z: m.Z, equipment: m.Equipment})
-				} else if m.HurtByName != "" {
+				} else if m.HurtByName != "" && s.rules.doMobLoot.Load() {
 					var dropped [protocol.EquipmentSlotCount]item.Stack
 					anyDropped := false
 					for slot, stack := range m.Equipment {
