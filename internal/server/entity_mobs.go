@@ -1059,7 +1059,13 @@ func (s *Server) trySpawnMobCategory(players []*session, category mobCategoryCla
 		if counts.buckets[mobCategoryWater] >= mobCategoryCap(s.config.MaxMobs, mobCategoryWater) {
 			return
 		}
-		aquatic, aquaticOK := s.pickAquaticKind()
+		aquaticBiome, aquaticBiomeKnown := "", false
+		if dim == world.DimensionOverworld {
+			if biomeID, biomeOK := w.BiomeAt(blockX, blockZ); biomeOK {
+				aquaticBiome, aquaticBiomeKnown = registry.StaticEntryName("minecraft:worldgen/biome", int32(biomeID))
+			}
+		}
+		aquatic, aquaticOK := s.pickAquaticKindForBiome(aquaticBiome, aquaticBiomeKnown)
 		if !aquaticOK || column.SolidY+2 >= column.TopY {
 			return // 水太浅，放不下一条鱼
 		}
@@ -1544,16 +1550,41 @@ func (s *Server) pickSpawnKind(dim world.Dimension, hostile bool) (mobKind, bool
 	return mobZombie, false
 }
 
-// pickAquaticKind 按权重挑选一种水生生物（鳕鱼/鲑鱼/热带鱼/鱿鱼/海豚）。
-// 无可用种类（注册表缺失）时返回 false。
+// dolphinBiomeSpawnWeight 返回原版 1.21.11 海豚在指定群系的自然生成权重：
+// ocean/deep_ocean 为 1，lukewarm_ocean/deep_lukewarm_ocean/warm_ocean 为 2，
+// 其余群系（河流、冷水/冻洋、陆地湖泊等）为 0。
+func dolphinBiomeSpawnWeight(biomeName string) int {
+	switch biomeName {
+	case "minecraft:ocean", "minecraft:deep_ocean":
+		return 1
+	case "minecraft:lukewarm_ocean", "minecraft:deep_lukewarm_ocean", "minecraft:warm_ocean":
+		return 2
+	default:
+		return 0
+	}
+}
+
+// pickAquaticKind 按默认权重挑选一种水生生物（无群系上下文时回退使用）。
 func (s *Server) pickAquaticKind() (mobKind, bool) {
+	return s.pickAquaticKindForBiome("", false)
+}
+
+// pickAquaticKindForBiome 按群系权重挑选一种水生生物（海豚按海洋群系细分权重）。
+// 无可用种类（注册表缺失）时返回 false。
+func (s *Server) pickAquaticKindForBiome(biomeName string, biomeKnown bool) (mobKind, bool) {
 	kinds := []mobKind{mobCod, mobSalmon, mobTropicalFish, mobSquid, mobDolphin, mobAxolotl, mobTadpole, mobTurtle, mobPufferfish, mobGlowSquid}
+	weightOf := func(kind mobKind) int {
+		if kind == mobDolphin && biomeKnown {
+			return dolphinBiomeSpawnWeight(biomeName)
+		}
+		return mobKinds[kind].spawnWeight
+	}
 	total := 0
 	for _, kind := range kinds {
 		if _, ok := s.mobTypeIDs[kind]; !ok {
 			continue
 		}
-		total += mobKinds[kind].spawnWeight
+		total += weightOf(kind)
 	}
 	if total <= 0 {
 		return mobCod, false
@@ -1563,7 +1594,10 @@ func (s *Server) pickAquaticKind() (mobKind, bool) {
 		if _, ok := s.mobTypeIDs[kind]; !ok {
 			continue
 		}
-		weight := mobKinds[kind].spawnWeight
+		weight := weightOf(kind)
+		if weight <= 0 {
+			continue
+		}
 		if roll < weight {
 			return kind, true
 		}

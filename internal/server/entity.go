@@ -743,7 +743,8 @@ var mobKinds = [mobKindCount]mobStats{
 	mobVillager: {
 		name: "minecraft:villager", health: 20, walkSpeed: 0.05, followRange: 0, damage: 0,
 		experience: 1, hurtSound: "minecraft:entity.villager.hurt", deathSound: "minecraft:entity.villager.death",
-		spawnWeight: 1, passive: true,
+		// 原版村民不参与野外群系自然刷怪，仅来源于村庄/雪屋结构生成、僵尸村民治愈或繁殖。
+		spawnWeight: 0, passive: true,
 	},
 	mobWanderingTrader: {
 		name: "minecraft:wandering_trader", health: 20, walkSpeed: 0.05, followRange: 0, damage: 0,
@@ -833,7 +834,8 @@ var mobKinds = [mobKindCount]mobStats{
 	mobGuardian: {
 		name: "minecraft:guardian", health: 30, walkSpeed: 0.05, followRange: 24, damage: 4,
 		experience: 10, hurtSound: "minecraft:entity.guardian.hurt", deathSound: "minecraft:entity.guardian.death",
-		spawnWeight: 1, aquatic: true,
+		// 原版守卫者不参与通用群系刷怪，仅由海底神殿结构 spawn_overrides（structure_spawns.go）生成。
+		spawnWeight: 0, aquatic: true,
 	},
 	mobSlime: {
 		name: "minecraft:slime", health: 16, walkSpeed: 0.05, followRange: 24, damage: 2,

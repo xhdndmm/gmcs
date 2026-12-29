@@ -131,3 +131,37 @@ func TestSpawnStructureOverridesExact(t *testing.T) {
 		}
 	}
 }
+
+// TestDolphinGuardianVillagerSpawnWeightsAndStructureSources 验证：
+// 1. 海豚仅在非寒冷海洋群系按原版权重（ocean/deep_ocean=1, lukewarm/warm=2, river/frozen_ocean=0）自然生成；
+// 2. 守卫者与村民通用自然生成权重为 0，分别仅来源于海底神殿结构与村庄/雪屋结构。
+func TestDolphinGuardianVillagerSpawnWeightsAndStructureSources(t *testing.T) {
+	if got := dolphinBiomeSpawnWeight("minecraft:ocean"); got != 1 {
+		t.Fatalf("ocean dolphin weight = %d, want 1", got)
+	}
+	if got := dolphinBiomeSpawnWeight("minecraft:deep_ocean"); got != 1 {
+		t.Fatalf("deep_ocean dolphin weight = %d, want 1", got)
+	}
+	if got := dolphinBiomeSpawnWeight("minecraft:warm_ocean"); got != 2 {
+		t.Fatalf("warm_ocean dolphin weight = %d, want 2", got)
+	}
+	if got := dolphinBiomeSpawnWeight("minecraft:lukewarm_ocean"); got != 2 {
+		t.Fatalf("lukewarm_ocean dolphin weight = %d, want 2", got)
+	}
+	for _, excluded := range []string{"minecraft:river", "minecraft:frozen_ocean", "minecraft:cold_ocean", "minecraft:plains"} {
+		if got := dolphinBiomeSpawnWeight(excluded); got != 0 {
+			t.Fatalf("%s dolphin weight = %d, want 0", excluded, got)
+		}
+	}
+	if mobKinds[mobGuardian].spawnWeight != 0 {
+		t.Fatalf("mobGuardian generic spawnWeight = %d, want 0 (monument structure only)", mobKinds[mobGuardian].spawnWeight)
+	}
+	if mobKinds[mobVillager].spawnWeight != 0 {
+		t.Fatalf("mobVillager generic spawnWeight = %d, want 0 (village/igloo structure only)", mobKinds[mobVillager].spawnWeight)
+	}
+	monumentEntries := oceanMonumentSpawnSite.overrides[mobCategoryMonster].entries
+	if len(monumentEntries) != 1 || monumentEntries[0].kind != mobGuardian || monumentEntries[0].weight != 1 ||
+		monumentEntries[0].minCount != 2 || monumentEntries[0].maxCount != 4 {
+		t.Fatalf("unexpected ocean monument spawn override: %+v", monumentEntries)
+	}
+}
