@@ -129,7 +129,7 @@ func readFunctionZipPack(zipPath string, functions, rawTags map[string][]string)
 				Replace bool            `json:"replace"`
 				Values  json.RawMessage `json:"values"`
 			}
-			if err := json.Unmarshal(data, &tagFile); err != nil {
+			if err := UnmarshalStrictJSON(data, &tagFile); err != nil {
 				return fmt.Errorf("%s/%s: %w", zipPath, slashPath, err)
 			}
 			var values []string

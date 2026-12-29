@@ -164,7 +164,7 @@ type lootNumberProviderJSON struct {
 // 但结构错误、未知条目/数值提供器类型与非法区间会返回错误。
 func parseLootTable(data []byte) (lootTable, error) {
 	var wire lootTableJSON
-	if err := json.Unmarshal(data, &wire); err != nil {
+	if err := UnmarshalStrictJSON(data, &wire); err != nil {
 		return lootTable{}, fmt.Errorf("解析战利品表 JSON：%w", err)
 	}
 	if len(wire.Pools) == 0 {

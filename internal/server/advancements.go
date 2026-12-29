@@ -212,7 +212,7 @@ func normalizeAdvancementID(id string) string {
 // title/description/icon.item 齐全；requirements 引用的条件必须存在。
 func parseAdvancement(id string, data []byte) (*advancement, error) {
 	var wire advancementJSON
-	if err := json.Unmarshal(data, &wire); err != nil {
+	if err := UnmarshalStrictJSON(data, &wire); err != nil {
 		return nil, err
 	}
 	if len(wire.Criteria) == 0 {
