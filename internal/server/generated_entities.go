@@ -206,13 +206,21 @@ func (s *Server) spawnGeneratedFrame(entity world.PendingEntity) {
 		return
 	}
 	itemName := entity.Item
+	var parsedItem item.Stack
 	facing := entity.Facing
 	rotation := 0
 	glow := entity.Type == "minecraft:glow_item_frame"
 	if strings.TrimSpace(entity.NBT) != "" {
 		if values, err := parseSimpleSNBT(entity.NBT); err == nil {
-			if itemName == "" {
-				if raw, ok := values["Item"]; ok {
+			if raw, ok := values["Item"]; ok {
+				if stack, err := parseMobEquipmentStack(raw); err == nil && !stack.IsEmpty() {
+					parsedItem = stack
+					if itemName == "" {
+						if name, ok := registry.ItemName(stack.ItemID); ok {
+							itemName = name
+						}
+					}
+				} else if itemName == "" {
 					if fields, err := parseSimpleSNBT(raw); err == nil {
 						itemName = strings.Trim(fields["id"], "\"'")
 					}
@@ -247,12 +255,15 @@ func (s *Server) spawnGeneratedFrame(entity world.PendingEntity) {
 			}
 		}
 	}
-	if itemName == "" {
-		return
-	}
-	itemID, err := registry.ItemID(itemName)
-	if err != nil {
-		return
+	if parsedItem.IsEmpty() {
+		if itemName == "" {
+			return
+		}
+		itemID, err := registry.ItemID(itemName)
+		if err != nil {
+			return
+		}
+		parsedItem = item.Stack{ItemID: itemID, Count: 1}
 	}
 	frame := &frameEntity{
 		ID:        s.entityIDs.Add(1),
@@ -266,7 +277,7 @@ func (s *Server) spawnGeneratedFrame(entity world.PendingEntity) {
 		Rotation:  rotation,
 		Glow:      glow,
 	}
-	setFrameItem(frame, item.Stack{ItemID: itemID, Count: 1})
+	setFrameItem(frame, parsedItem)
 	packets := s.framePackets(frame)
 	s.entityMu.Lock()
 	if s.frames == nil {

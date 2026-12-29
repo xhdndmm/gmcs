@@ -2955,33 +2955,62 @@ func applySNBTItemLegacyTag(stack *item.Stack, raw string) {
 			stack.RepairCost = parsed
 		}
 	}
-	if rawEnch, ok := snbtField(fields, "Enchantments"); ok {
+	parseLegacyEnchList := func(rawEnch string) {
 		rawEnch = strings.TrimSpace(rawEnch)
-		if len(rawEnch) >= 2 && rawEnch[0] == '[' && rawEnch[len(rawEnch)-1] == ']' {
-			for _, entry := range splitTopLevel(rawEnch[1:len(rawEnch)-1], ',') {
-				entry = strings.TrimSpace(entry)
-				if !strings.HasPrefix(entry, "{") {
-					continue
-				}
-				ef, err := parseSimpleSNBT(entry)
-				if err != nil {
-					continue
-				}
-				id, ok := registry.EnchantmentID(strings.Trim(strings.TrimSpace(snbtFieldValue(ef, "id")), `"'`))
-				if !ok {
-					continue
-				}
-				level, err := parseCommandInt32(snbtFieldValue(ef, "lvl"))
-				if err != nil || level <= 0 {
-					continue
-				}
-				stack.Enchantments = append(stack.Enchantments, item.EnchantmentEntry{ID: id, Level: level})
+		if len(rawEnch) < 2 || rawEnch[0] != '[' || rawEnch[len(rawEnch)-1] != ']' {
+			return
+		}
+		for _, entry := range splitTopLevel(rawEnch[1:len(rawEnch)-1], ',') {
+			entry = strings.TrimSpace(entry)
+			if !strings.HasPrefix(entry, "{") {
+				continue
 			}
-			if len(stack.Enchantments) > 1 {
-				slices.SortFunc(stack.Enchantments, func(a, b item.EnchantmentEntry) int {
-					return int(a.ID - b.ID)
-				})
+			ef, err := parseSimpleSNBT(entry)
+			if err != nil {
+				continue
 			}
+			id, ok := registry.EnchantmentID(strings.Trim(strings.TrimSpace(snbtFieldValue(ef, "id")), `"'`))
+			if !ok {
+				continue
+			}
+			level, err := parseCommandInt32(snbtFieldValue(ef, "lvl"))
+			if err != nil || level <= 0 {
+				continue
+			}
+			stack.Enchantments = append(stack.Enchantments, item.EnchantmentEntry{ID: id, Level: level})
+		}
+		if len(stack.Enchantments) > 1 {
+			slices.SortFunc(stack.Enchantments, func(a, b item.EnchantmentEntry) int {
+				return int(a.ID - b.ID)
+			})
+		}
+	}
+	if rawEnch, ok := snbtField(fields, "Enchantments"); ok {
+		parseLegacyEnchList(rawEnch)
+	}
+	if rawStored, ok := snbtField(fields, "StoredEnchantments"); ok {
+		parseLegacyEnchList(rawStored)
+	}
+	if rawPotion, ok := snbtField(fields, "Potion"); ok {
+		potionName := strings.Trim(strings.TrimSpace(rawPotion), `"'`)
+		if pid, ok := registry.PotionIDByName(potionName); ok {
+			stack.PotionID = pid + 1
+		}
+	}
+	if rawTrim, ok := snbtField(fields, "Trim"); ok {
+		applySNBTItemTrim(stack, rawTrim)
+	}
+	if rawFireworks, ok := snbtField(fields, "Fireworks"); ok {
+		applySNBTItemFireworks(stack, rawFireworks)
+	}
+	// 其余旧式 tag 字段（如 Unbreakable、CustomModelData 或自定义键）统一映射到 minecraft:custom_data，
+	// 保证槽位与展示框往返不丢数据。
+	for key, val := range fields {
+		switch strings.ToLower(strings.Trim(strings.TrimSpace(key), `"'`)) {
+		case "display", "damage", "repaircost", "enchantments", "storedenchantments", "potion", "trim", "fireworks":
+			continue
+		default:
+			setStackExtraNBTField(stack, key, val)
 		}
 	}
 }
@@ -3552,15 +3581,53 @@ func setStackExtraNBTField(stack *item.Stack, field, value string) {
 	}
 	// minecraft:custom_data 在 1.21.11 data_component_type 注册表中的 ID 为 0。
 	const id int32 = 0
-	// 网络 NBT 复合体：TagCompound(0x0A) + field String + TagEnd(0x00)。
-	nbt := []byte{nbtTagCompound}
-	nbt = appendNBTFieldString(nbt, field, strings.TrimSpace(value))
-	nbt = append(nbt, nbtTagEnd)
+	entries := make(map[string]string)
+	existingIdx := -1
 	for i := range stack.Components {
 		if stack.Components[i].ID == id {
-			stack.Components[i].Data = nbt
-			return
+			existingIdx = i
+			raw := stack.Components[i].Data
+			// 解析已有的简单字符串键值，避免多字段写入时互相覆盖。
+			if len(raw) >= 2 && raw[0] == nbtTagCompound {
+				off := 1
+				for off < len(raw) && raw[off] != nbtTagEnd {
+					if raw[off] != 8 || off+3 > len(raw) {
+						break
+					}
+					off++
+					kLen := int(raw[off])<<8 | int(raw[off+1])
+					off += 2
+					if off+kLen+2 > len(raw) {
+						break
+					}
+					k := string(raw[off : off+kLen])
+					off += kLen
+					vLen := int(raw[off])<<8 | int(raw[off+1])
+					off += 2
+					if off+vLen > len(raw) {
+						break
+					}
+					entries[k] = string(raw[off : off+vLen])
+					off += vLen
+				}
+			}
+			break
 		}
+	}
+	entries[field] = strings.TrimSpace(value)
+	keys := make([]string, 0, len(entries))
+	for k := range entries {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	nbt := []byte{nbtTagCompound}
+	for _, k := range keys {
+		nbt = appendNBTFieldString(nbt, k, entries[k])
+	}
+	nbt = append(nbt, nbtTagEnd)
+	if existingIdx >= 0 {
+		stack.Components[existingIdx].Data = nbt
+		return
 	}
 	stack.Components = append(stack.Components, item.RawComponent{ID: id, Data: nbt})
 }
