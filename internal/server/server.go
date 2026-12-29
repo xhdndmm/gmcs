@@ -549,6 +549,11 @@ type Server struct {
 	rainingFlag    atomic.Bool
 	fxRand         atomic.Uint64
 	weatherEnabled bool
+
+	// 延迟光照重发队列（超大范围红石/爆炸分帧重发，不丢弃超额 dirty chunk）。
+	lightResendMu    sync.Mutex
+	lightResendQueue []lightResendEntry
+	lightResendSet   map[lightResendEntry]struct{}
 	// tickScratch 是 tick 热路径复用的临时切片（由单线程 tick 驱动填充，
 	// 见 tickScratch 的说明）。
 	tickScratch tickScratch

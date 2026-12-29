@@ -1917,9 +1917,18 @@ func (s *Server) explode(dim world.Dimension, x, y, z float64, radius float32, p
 		s.refreshFramesAt(dim, cell[0], cell[1], cell[2])
 	}
 
-	// 爆炸直接批量调用 World.SetBlock，没有逐方块 broadcastBlockUpdate；
-	// 在所有 Block Update 之后统一发送受影响区块的 Light Update。
-	lightPackets := w.EncodeLightUpdatesAround(baseX, baseZ)
+	// 超大范围爆炸把受影响的全部区块交由延迟光照重发队列分帧收敛，
+	// 常规小范围爆炸仍同步下发中心 3×3 区块的 Light Update 保证即时观感。
+	var lightPackets [][]byte
+	if len(destroyedCells) >= explosionDeferredLightThreshold {
+		affected := make([]world.ChunkPos, 0, 16)
+		for _, cell := range destroyedCells {
+			affected = append(affected, world.ChunkPos{X: cell[0] >> 4, Z: cell[2] >> 4})
+		}
+		s.enqueueLightResendChunks(dim, affected)
+	} else {
+		lightPackets = w.EncodeLightUpdatesAround(baseX, baseZ)
+	}
 	explosionPacket := protocol.EncodeExplosion(x, y, z, radius, int32(destroyed), protocol.ParticleExplosionEmitter)
 	players := s.playerSnapshot()
 	for _, player := range players {

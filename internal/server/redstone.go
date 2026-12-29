@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 
+	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
@@ -671,18 +672,30 @@ func (s *Server) recomputeWireNetworks(w *world.World, dim world.Dimension, seed
 		}
 	}
 
-	// 写回变化。
+	// 写回变化：超大范围红石网络走延迟光照队列，避免逐格同步 BFS 与刷屏 Light Update。
 	var changed [][3]int
+	deferLight := len(network) >= redstoneDeferredLightThreshold
+	var deferredChunks []world.ChunkPos
 	for _, point := range network {
 		current := s.blockIfLoaded(w, point)
 		next := s.wireStateFor(w, point, power[point])
 		if next == current {
 			continue
 		}
-		if w.SetBlock(point[0], point[1], point[2], next) {
+		if deferLight {
+			if w.SetBlockDeferred(point[0], point[1], point[2], next) {
+				s.writeToNearbyPlayers(protocol.EncodeBlockUpdate(point[0], point[1], point[2], int32(next)),
+					dim, float64(point[0])+0.5, float64(point[2])+0.5, nil)
+				deferredChunks = append(deferredChunks, world.ChunkPos{X: point[0] >> 4, Z: point[2] >> 4})
+				changed = append(changed, point)
+			}
+		} else if w.SetBlock(point[0], point[1], point[2], next) {
 			s.broadcastBlockUpdate(dim, point[0], point[1], point[2], int32(next))
 			changed = append(changed, point)
 		}
+	}
+	if len(deferredChunks) > 0 {
+		s.enqueueLightResendChunks(dim, deferredChunks)
 	}
 	return changed
 }
