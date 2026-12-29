@@ -279,3 +279,49 @@ func TestF26EnchantThornsDurabilityOnlyOnEnchantedArmor(t *testing.T) {
 		}
 	}
 }
+
+func TestMobThornsArmorDurabilityAndBreak(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer instance.closeWorlds()
+
+	// 荆棘 7 级（15%*7 >= 100%）确保每次调用稳定触发，验证 2 点耐久消耗。
+	chest := f26EnchantStack(t, "minecraft:iron_chestplate", "minecraft:thorns", 7)
+	maxDmg, ok := registry.MaxDamage(chest.ItemID)
+	if !ok || maxDmg < 10 {
+		t.Fatalf("unexpected iron_chestplate max damage: %d ok=%v", maxDmg, ok)
+	}
+	m := &mob{ID: 77, Kind: mobZombie}
+	m.Equipment[protocol.EquipmentChest] = chest
+
+	reflect, pkts := instance.mobThornsReflectWithPackets(m)
+	if reflect <= 0 {
+		t.Fatal("expected thorns reflect > 0")
+	}
+	if m.Equipment[protocol.EquipmentChest].Damage != 2 {
+		t.Fatalf("mob thorns chestplate damage = %d, want 2", m.Equipment[protocol.EquipmentChest].Damage)
+	}
+	if len(pkts) != 0 {
+		t.Fatalf("non-breaking thorns damage should not emit break equipment packet, got %d", len(pkts))
+	}
+
+	// 耐久耗尽时护甲碎裂并生成 SetEquipment 广播包。
+	nearBreak := chest
+	nearBreak.Damage = maxDmg - 1
+	m.Equipment[protocol.EquipmentChest] = nearBreak
+	reflect, pkts = instance.mobThornsReflectWithPackets(m)
+	if reflect <= 0 {
+		t.Fatal("expected thorns reflect > 0 on breaking hit")
+	}
+	if !m.Equipment[protocol.EquipmentChest].IsEmpty() {
+		t.Fatalf("expected chestplate to break, still have %+v", m.Equipment[protocol.EquipmentChest])
+	}
+	if len(pkts) != 1 {
+		t.Fatalf("expected 1 SetEquipment packet on armor break, got %d", len(pkts))
+	}
+}

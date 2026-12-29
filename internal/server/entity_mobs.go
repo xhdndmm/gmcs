@@ -3337,7 +3337,8 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	}
 	// 荆棘：被近战攻击的生物按护甲上的荆棘等级概率把伤害反弹给攻击者
 	// （原版 post_attack；反弹在解锁后结算，用 minecraft:thorns 伤害类型）。
-	thornsReflect := s.mobThornsReflect(m)
+	thornsReflect, thornsPackets := s.mobThornsReflectWithPackets(m)
+	packets = append(packets, thornsPackets...)
 	// 守卫者/远古守卫者的尖刺：被近战命中时反弹 2 点伤害（既有近似）。
 	var spikeReflect float32
 	if m.Kind == mobGuardian || m.Kind == mobElderGuardian {
