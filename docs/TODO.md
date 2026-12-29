@@ -293,7 +293,7 @@
 ##### 持久化与运行调度
 
 - [x] 持久化 `/schedule` 计划函数队列。
-- [ ] 持久化流浪商人刷怪冷却与寿命；持久化蝌蚪成长计时；持久化豹猫信任；持久化蝙蝠倒挂状态；持久化鹦鹉肩乘状态。
+- [x] 持久化流浪商人刷怪冷却与寿命；持久化蝌蚪成长计时；持久化豹猫信任；持久化蝙蝠倒挂状态；持久化鹦鹉肩乘状态。
 - [ ] 持久化 Sculk Catalyst cursor；持久化珊瑚死亡计划刻；持久化冰霜行者霜冰老化。
 - [ ] 末地水晶持久化补 `ShowBottom` 等字段；告示牌 `filtered_messages` 存完整组件样式。
 - [x] `players.json` 强杀丢失窗口（改 JSON 原子写或并入 level.dat；已验证 `writeAtomicFileWithBackup` 临时文件+fsync+rename+目录fsync 与 `.bak` 自动回退恢复）。

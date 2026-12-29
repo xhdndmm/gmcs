@@ -56,6 +56,16 @@ type levelState struct {
 	Spawns []levelSpawn `json:"spawns,omitempty"`
 	// DragonFight 是末影龙战斗与折跃门持久化状态。
 	DragonFight *dragonFightState `json:"dragon_fight,omitempty"`
+	// WanderingTrader 是流浪商人生成冷却与当前活跃商人寿命状态。
+	WanderingTrader *wanderingTraderState `json:"wandering_trader,omitempty"`
+}
+
+// wanderingTraderState 持久化流浪商人生成器的冷却与活跃商人计时。
+type wanderingTraderState struct {
+	Started       bool   `json:"started,omitempty"`
+	NextSpawnTick int64  `json:"next_spawn_tick,omitempty"`
+	ActiveUUID    string `json:"active_uuid,omitempty"`
+	ActiveSince   int64  `json:"active_since,omitempty"`
 }
 
 // dragonFightState 对应原版 EndDragonFight.Data 的核心持久化字段。
@@ -215,6 +225,16 @@ func (s *Server) loadLevelState() error {
 		}
 		s.dragonFightMu.Unlock()
 	}
+	if state.WanderingTrader != nil {
+		s.wanderingTrader.started = state.WanderingTrader.Started
+		s.wanderingTrader.nextSpawnTick = state.WanderingTrader.NextSpawnTick
+		s.wanderingTrader.activeUUID = state.WanderingTrader.ActiveUUID
+		s.wanderingTrader.activeSince = state.WanderingTrader.ActiveSince
+		s.wanderingTrader.activeID = 0
+		if s.wanderingTrader.activeUUID != "" {
+			s.wanderingTrader.activeID = s.findMobIDByHexUUID(s.wanderingTrader.activeUUID, mobWanderingTrader)
+		}
+	}
 	for _, stored := range state.Spawns {
 		dim, ok := world.ParseDimension(stored.Dimension)
 		if !ok || !finiteFloat(stored.X) || !finiteFloat(stored.Y) || !finiteFloat(stored.Z) {
@@ -285,6 +305,20 @@ func (s *Server) saveLevelState() error {
 		}
 	}
 	s.dragonFightMu.Unlock()
+	if s.wanderingTrader.started || s.wanderingTrader.activeID != 0 || s.wanderingTrader.activeUUID != "" {
+		activeUUID := s.wanderingTrader.activeUUID
+		if s.wanderingTrader.activeID != 0 {
+			if resolved := s.mobHexUUID(s.wanderingTrader.activeID); resolved != "" {
+				activeUUID = resolved
+			}
+		}
+		state.WanderingTrader = &wanderingTraderState{
+			Started:       s.wanderingTrader.started,
+			NextSpawnTick: s.wanderingTrader.nextSpawnTick,
+			ActiveUUID:    activeUUID,
+			ActiveSince:   s.wanderingTrader.activeSince,
+		}
+	}
 	_ = s.saveDataStorage()
 	_ = s.saveRaids()
 

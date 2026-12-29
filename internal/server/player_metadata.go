@@ -5,6 +5,7 @@
 package server
 
 import (
+	"encoding/hex"
 	"math"
 	"sync"
 
@@ -306,4 +307,95 @@ func playerInWaterOrPowderSnow(player *session) bool {
 	x, y, z, _, _ := player.playerPosition()
 	box := playerBox(x, y, z)
 	return boxInWater(w, box) || environmentInBox(w, box).powderSnow
+}
+
+// shoulderParrotRecord 是玩家肩乘鹦鹉的持久化结构。
+type shoulderParrotRecord struct {
+	UUID              string       `json:"uuid,omitempty"`
+	Health            float32      `json:"health,omitempty"`
+	Yaw               float32      `json:"yaw,omitempty"`
+	Pitch             float32      `json:"pitch,omitempty"`
+	Sitting           bool         `json:"sitting,omitempty"`
+	CustomName        string       `json:"custom_name,omitempty"`
+	CustomNameVisible bool         `json:"custom_name_visible,omitempty"`
+	Equipment         []playerItem `json:"equipment,omitempty"`
+}
+
+func encodeShoulderParrotRecord(snap *shoulderParrotSnapshot) *shoulderParrotRecord {
+	if snap == nil {
+		return nil
+	}
+	rec := &shoulderParrotRecord{
+		UUID:              hex.EncodeToString(snap.uuid[:]),
+		Health:            snap.health,
+		Yaw:               snap.yaw,
+		Pitch:             snap.pitch,
+		Sitting:           snap.sitting,
+		CustomName:        snap.customName,
+		CustomNameVisible: snap.customNameVisible,
+	}
+	for slot, stack := range snap.equipment {
+		if stack.IsEmpty() {
+			continue
+		}
+		if encoded := storedMobHeldItem(stack); encoded != nil {
+			encoded.Slot = slot
+			rec.Equipment = append(rec.Equipment, *encoded)
+		}
+	}
+	return rec
+}
+
+func decodeShoulderParrotRecord(rec *shoulderParrotRecord) *shoulderParrotSnapshot {
+	if rec == nil {
+		return nil
+	}
+	snap := &shoulderParrotSnapshot{
+		health:            rec.Health,
+		yaw:               rec.Yaw,
+		pitch:             rec.Pitch,
+		sitting:           rec.Sitting,
+		customName:        rec.CustomName,
+		customNameVisible: rec.CustomNameVisible,
+	}
+	if raw, err := hex.DecodeString(rec.UUID); err == nil && len(raw) == 16 {
+		copy(snap.uuid[:], raw)
+	}
+	if snap.health <= 0 {
+		snap.health = 6
+	}
+	for _, entry := range rec.Equipment {
+		if entry.Slot < 0 || entry.Slot >= protocol.EquipmentSlotCount {
+			continue
+		}
+		e := entry
+		if stack := loadMobHeldItem(&e); !stack.IsEmpty() {
+			snap.equipment[entry.Slot] = stack
+		}
+	}
+	return snap
+}
+
+// snapshotShoulderParrots 导出玩家当前左右肩的持久化记录。
+func snapshotShoulderParrots(uuid [16]byte) (left, right *shoulderParrotRecord) {
+	playerShoulderParrots.Lock()
+	defer playerShoulderParrots.Unlock()
+	slots := playerShoulderParrots.players[uuid]
+	if slots == nil {
+		return nil, nil
+	}
+	return encodeShoulderParrotRecord(slots.left), encodeShoulderParrotRecord(slots.right)
+}
+
+// restoreShoulderParrots 从玩家存档恢复左右肩鹦鹉快照。
+func restoreShoulderParrots(uuid [16]byte, left, right *shoulderParrotRecord) {
+	l := decodeShoulderParrotRecord(left)
+	r := decodeShoulderParrotRecord(right)
+	playerShoulderParrots.Lock()
+	defer playerShoulderParrots.Unlock()
+	if l == nil && r == nil {
+		delete(playerShoulderParrots.players, uuid)
+		return
+	}
+	playerShoulderParrots.players[uuid] = &shoulderParrotSlots{left: l, right: r}
 }

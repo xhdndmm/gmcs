@@ -104,6 +104,9 @@ type playerRecord struct {
 	// Stats 是原版统计计数器（mined/used/custom 等）；旧记录缺省表示没有
 	// 统计。按注册名保存，见 stats.go 的 storedStat。
 	Stats []storedStat `json:"stats,omitempty"`
+	// ShoulderParrotLeft/ShoulderParrotRight 是玩家左右肩上的鹦鹉状态。
+	ShoulderParrotLeft  *shoulderParrotRecord `json:"shoulder_parrot_left,omitempty"`
+	ShoulderParrotRight *shoulderParrotRecord `json:"shoulder_parrot_right,omitempty"`
 }
 
 // recipeOverrideRecord 是一个配方的显式解锁状态。
@@ -728,36 +731,39 @@ func playerRecordFromSession(player *session) playerRecord {
 			Components: storedComponents(stack.Components),
 		})
 	}
+	shoulderLeft, shoulderRight := snapshotShoulderParrots(player.uuid)
 	return playerRecord{
-		UUID:         hex.EncodeToString(player.uuid[:]),
-		Name:         player.name,
-		Dimension:    player.dimensionID().Name(),
-		X:            x,
-		Y:            y,
-		Z:            z,
-		Yaw:          yaw,
-		Pitch:        pitch,
-		Health:       health,
-		Dead:         dead,
-		Food:         food,
-		Saturation:   saturation,
-		Absorption:   &absorption,
-		Experience:   experience,
-		GameMode:     modeName,
-		Inventory:    items,
-		EnderItems:   enderItems,
-		SelectedSlot: int32(player.selectedHotbarSlot()),
-		Air:          new(player.air.Load()),
-		FireTicks:    player.fireTicks.Load(),
-		TicksFrozen:  player.ticksFrozen.Load(),
-		Exhaustion:   exhaustion,
-		FoodTimer:    int32(foodTimer),
-		Effects:      storedEffects(player.activeEffects()),
-		Spawn:        storedBedSpawn(bedSpawn),
-		Attributes:   attributes,
-		Advancements: advancements,
-		Recipes:      recipes,
-		Stats:        storedPlayerStats(player),
+		UUID:                hex.EncodeToString(player.uuid[:]),
+		Name:                player.name,
+		Dimension:           player.dimensionID().Name(),
+		X:                   x,
+		Y:                   y,
+		Z:                   z,
+		Yaw:                 yaw,
+		Pitch:               pitch,
+		Health:              health,
+		Dead:                dead,
+		Food:                food,
+		Saturation:          saturation,
+		Absorption:          &absorption,
+		Experience:          experience,
+		GameMode:            modeName,
+		Inventory:           items,
+		EnderItems:          enderItems,
+		SelectedSlot:        int32(player.selectedHotbarSlot()),
+		Air:                 new(player.air.Load()),
+		FireTicks:           player.fireTicks.Load(),
+		TicksFrozen:         player.ticksFrozen.Load(),
+		Exhaustion:          exhaustion,
+		FoodTimer:           int32(foodTimer),
+		Effects:             storedEffects(player.activeEffects()),
+		Spawn:               storedBedSpawn(bedSpawn),
+		Attributes:          attributes,
+		Advancements:        advancements,
+		Recipes:             recipes,
+		Stats:               storedPlayerStats(player),
+		ShoulderParrotLeft:  shoulderLeft,
+		ShoulderParrotRight: shoulderRight,
 	}
 }
 
@@ -987,6 +993,9 @@ func (s *session) applyPlayerRecord(record playerRecord) {
 
 	// 原版统计计数器（旧记录缺省表示没有统计）。
 	s.restorePlayerStats(record.Stats)
+	if record.ShoulderParrotLeft != nil || record.ShoulderParrotRight != nil {
+		restoreShoulderParrots(s.uuid, record.ShoulderParrotLeft, record.ShoulderParrotRight)
+	}
 
 	for _, stored := range record.EnderItems {
 		if stored.Slot < 0 || stored.Slot >= enderChestSlots || stored.Count <= 0 {

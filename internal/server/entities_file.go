@@ -443,6 +443,12 @@ type mobRecord struct {
 	BreedCooldown int `json:"breed_cooldown,omitempty"`
 	// EggTicks 是鸡的下蛋倒计时（原版 EggLayTime）。
 	EggTicks int `json:"egg_ticks,omitempty"`
+	// TadpoleAge 是蝌蚪的成长计时（原版 Tadpole.Age）。
+	TadpoleAge int `json:"tadpole_age,omitempty"`
+	// Trusting 是豹猫的信任标记（原版 Ocelot.Trusting）。
+	Trusting bool `json:"trusting,omitempty"`
+	// BatResting 是蝙蝠倒挂休息标记（原版 Bat.BatFlags bit0）。
+	BatResting bool `json:"bat_resting,omitempty"`
 	// Size 是岩浆怪/史莱姆体型（原版 Size）。
 	Size int `json:"size,omitempty"`
 	// HorseJumpStrength 是 AbstractHorse 的 jump_strength 属性（原版
@@ -1025,6 +1031,9 @@ func (s *Server) saveEntities() error {
 			LoveTicks:                  m.LoveTicks,
 			BreedCooldown:              m.BreedCooldown,
 			EggTicks:                   m.EggTicks,
+			TadpoleAge:                 m.TadpoleAge,
+			Trusting:                   m.Trusting,
+			BatResting:                 m.BatResting,
 			Size:                       m.Size,
 			HorseJumpStrength:          m.HorseJumpStrength,
 			Saddle:                     m.Saddle,
@@ -1515,6 +1524,15 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		}
 		if kind == mobChicken {
 			m.EggTicks = clampStoredInt(record.EggTicks, 1, mobChickenEggMaxTicks)
+		}
+		if kind == mobTadpole && record.TadpoleAge > 0 {
+			m.TadpoleAge = clampStoredInt(record.TadpoleAge, 0, mobTadpoleGrowTicks)
+		}
+		if kind == mobOcelot {
+			m.Trusting = record.Trusting
+		}
+		if kind == mobBat {
+			m.BatResting = record.BatResting
 		}
 		if kind == mobPanda {
 			m.PandaVariant = min(record.PandaVariant, 6)
