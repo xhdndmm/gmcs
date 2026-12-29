@@ -2092,16 +2092,40 @@ func (s *Server) tick() {
 // 世界时间、天气与光照等世界级状态仍照常推进；方块实体与计划刻在无玩家
 // 时暂停（区块已被空闲卸载，重新加载后恢复）。
 // 测试使用 tick() 保留“无玩家也能确定性地推进实体”的旧行为。
-func (s *Server) tickBackground() {
-	players := s.playerSnapshot()
-	simulateEntities := false
-	for _, player := range players {
-		if player != nil && player.isJoined() {
-			simulateEntities = true
-			break
+// emptyWorldTickGrace 对应原版 ServerLevel.EMPTY_TIME_NO_TICK（300 tick = 15 秒）：
+// 1.21.9+ 移除常驻出生点区块后，最后一名玩家退出后在 300 tick 内或存在 /forceload
+// 强加载区块时继续模拟实体与方块计划刻，超过后进入空闲暂停。
+const emptyWorldTickGrace = 300
+
+func (s *Server) hasForceLoadedChunks() bool {
+	for _, chunks := range s.forceLoadSnapshot() {
+		if len(chunks) > 0 {
+			return true
 		}
 	}
-	s.tickFrame(players, simulateEntities)
+	return false
+}
+
+func (s *Server) shouldSimulateEntities(players []*session) bool {
+	for _, player := range players {
+		if player != nil && player.isJoined() {
+			s.hadJoinedPlayer.Store(true)
+			s.emptyWorldTicks.Store(0)
+			return true
+		}
+	}
+	if s.hasForceLoadedChunks() {
+		return true
+	}
+	if !s.hadJoinedPlayer.Load() {
+		return false
+	}
+	return s.emptyWorldTicks.Add(1) <= emptyWorldTickGrace
+}
+
+func (s *Server) tickBackground() {
+	players := s.playerSnapshot()
+	s.tickFrame(players, s.shouldSimulateEntities(players))
 }
 
 // tickFrame 推进一帧世界逻辑；simulateEntities 为 false 时跳过需要实体

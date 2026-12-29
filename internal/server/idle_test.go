@@ -160,3 +160,49 @@ func TestIdleTickDoesNotReloadChunks(t *testing.T) {
 		t.Fatal("tick() 应保留无玩家时的实体推进语义")
 	}
 }
+
+// TestSpawnChunkAndEmptyWorldTickingAlignment 验证 1.21.9+ 无常驻出生点区块语义：
+//   - 从未有玩家加入且无 /forceload 时，无玩家 tick 不推进实体模拟；
+//   - 玩家离开后在原版 300 tick（EMPTY_TIME_NO_TICK）窗口内继续模拟，第 301 tick 暂停；
+//   - 存在 /forceload 强加载区块时，即使无玩家且超过 300 tick 仍保持模拟。
+func TestSpawnChunkAndEmptyWorldTickingAlignment(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	srv, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.closeWorlds()
+
+	// 1) 从未有玩家加入：不激活出生点常驻 ticking
+	if srv.shouldSimulateEntities(nil) {
+		t.Fatal("新启动且无玩家/无 forceload 时不应推进实体模拟")
+	}
+
+	// 2) 模拟玩家加入后再离开：前 300 tick 继续模拟，第 301 tick 暂停
+	joined := &session{}
+	joined.joined.Store(true)
+	if !srv.shouldSimulateEntities([]*session{joined}) {
+		t.Fatal("有已加入玩家时应推进实体模拟")
+	}
+	for i := 1; i <= emptyWorldTickGrace; i++ {
+		if !srv.shouldSimulateEntities(nil) {
+			t.Fatalf("玩家离开后第 %d tick 应在 300 tick 宽限期内继续模拟", i)
+		}
+	}
+	if srv.shouldSimulateEntities(nil) {
+		t.Fatal("超过 300 tick 宽限期且无 forceload 时应暂停实体模拟")
+	}
+
+	// 3) 添加 /forceload 强加载区块：即使无玩家且超过 300 tick 也继续模拟
+	srv.forceLoadMu.Lock()
+	if srv.forceLoaded == nil {
+		srv.forceLoaded = make(map[world.Dimension]map[world.ChunkPos]struct{})
+	}
+	srv.forceLoaded[world.DimensionOverworld] = map[world.ChunkPos]struct{}{{X: 0, Z: 0}: {}}
+	srv.forceLoadMu.Unlock()
+	if !srv.shouldSimulateEntities(nil) {
+		t.Fatal("存在 /forceload 强加载区块时无玩家也应继续模拟")
+	}
+}

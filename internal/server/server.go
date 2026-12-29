@@ -294,6 +294,11 @@ type Server struct {
 	mobsEnabled bool
 	// wanderingTrader 是流浪商人生成/消失生命周期状态（仅 tick goroutine 读写）。
 	wanderingTrader wanderingTraderSpawner
+	// emptyWorldTicks / hadJoinedPlayer 对齐原版 1.21.9+ ServerLevel.emptyTime：
+	// 1.21.9 移除永久出生点区块后，无玩家时仅在存在 /forceload 强加载区块或
+	// 最后一名玩家离开后的 300 tick（EMPTY_TIME_NO_TICK）窗口内继续推进实体与计划刻。
+	emptyWorldTicks atomic.Int64
+	hadJoinedPlayer atomic.Bool
 	// sculkCursors 保存未耗尽的幽匿催发体传播游标，跨 tick 与存档持久化推进。
 	sculkCursorsMu sync.Mutex
 	sculkCursors   []sculkCursorRecord

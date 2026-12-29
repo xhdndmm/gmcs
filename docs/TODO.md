@@ -140,7 +140,7 @@
 - [x] 末地水晶持久化补 `ShowBottom` 等字段；告示牌 `filtered_messages` 存完整组件样式。
 - [x] 区块卸载 5 秒周期扫描改即时卸载。
 - [ ] 超大范围红石/爆炸延迟光照更新与重发策略复刻。
-- [ ] 无玩家时出生点区块 ticking 行为对齐（spawn chunk ticking）。
+- [x] 无玩家时出生点区块 ticking 行为对齐（spawn chunk ticking）。
 - [ ] 评估原版 Anvil 互通（v25 自定义格式或工具链）。
 
 ##### 方块/物品/容器/红石/配方
