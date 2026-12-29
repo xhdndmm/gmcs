@@ -126,7 +126,7 @@ func ParseSetSlotState(packet []byte) (slotID, windowID int32, state bool, err e
 	if windowID, offset, err = decodeVarIntAt(packet, offset); err != nil {
 		return 0, 0, false, fmt.Errorf("set slot state window id: %w", err)
 	}
-	if state, offset, err = DecodeBool(packet, offset); err != nil {
+	if state, offset, err = decodeStrictBoolAt(packet, offset); err != nil {
 		return 0, 0, false, fmt.Errorf("set slot state value: %w", err)
 	}
 	if offset != len(packet) {
@@ -161,7 +161,7 @@ func ParseLockDifficulty(packet []byte) (bool, error) {
 	if err != nil || packetID != PlayServerboundPacketIDLockDifficulty {
 		return false, fmt.Errorf("invalid lock difficulty packet")
 	}
-	locked, offset, err := DecodeBool(packet, offset)
+	locked, offset, err := decodeStrictBoolAt(packet, offset)
 	if err != nil {
 		return false, fmt.Errorf("lock difficulty value: %w", err)
 	}
@@ -182,7 +182,7 @@ func ParsePickItemFromBlock(packet []byte) (x, y, z int, includeData bool, err e
 	if position, offset, err = DecodeInt64(packet, offset); err != nil {
 		return 0, 0, 0, false, fmt.Errorf("pick item from block position: %w", err)
 	}
-	if includeData, offset, err = DecodeBool(packet, offset); err != nil {
+	if includeData, offset, err = decodeStrictBoolAt(packet, offset); err != nil {
 		return 0, 0, 0, false, fmt.Errorf("pick item from block include data: %w", err)
 	}
 	if offset != len(packet) {
@@ -202,7 +202,7 @@ func ParsePickItemFromEntity(packet []byte) (entityID int32, includeData bool, e
 	if entityID, offset, err = decodeVarIntAt(packet, offset); err != nil {
 		return 0, false, fmt.Errorf("pick item from entity id: %w", err)
 	}
-	if includeData, offset, err = DecodeBool(packet, offset); err != nil {
+	if includeData, offset, err = decodeStrictBoolAt(packet, offset); err != nil {
 		return 0, false, fmt.Errorf("pick item from entity include data: %w", err)
 	}
 	if offset != len(packet) {
@@ -253,4 +253,19 @@ func ParsePlayPong(packet []byte) (int32, error) {
 	}
 	value, _, err := DecodeInt32(packet, offset)
 	return value, err
+}
+
+// decodeStrictBoolAt 解码布尔字节并严格拒绝非 0/1 值（防止畸形输入混过协议校验）。
+func decodeStrictBoolAt(data []byte, offset int) (bool, int, error) {
+	if offset < 0 || offset >= len(data) {
+		return false, offset, fmt.Errorf("unexpected EOF reading bool")
+	}
+	switch data[offset] {
+	case 0:
+		return false, offset + 1, nil
+	case 1:
+		return true, offset + 1, nil
+	default:
+		return false, offset, fmt.Errorf("invalid bool byte %#x", data[offset])
+	}
 }

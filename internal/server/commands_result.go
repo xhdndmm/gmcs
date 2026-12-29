@@ -80,6 +80,12 @@ func (s *Server) executeCommandWithResult(executor, player *session, source comm
 		return s.handleExecuteCommand(executor, player, source, rawCommandArgument(commandLine))
 	case "place":
 		return s.handlePlaceCommand(player, source, strings.Join(fields[1:], " "))
+	case "stopwatch":
+		return s.handleStopwatchCommand(player, strings.Join(fields[1:], " "))
+	case "waypoint":
+		return s.handleWaypointCommand(player, source, strings.Join(fields[1:], " "))
+	case "datapack":
+		return s.handleDatapackCommand(player, rawCommandArgument(commandLine))
 	}
 	s.auditLog("command", "player", executor.name, "command", commandLine)
 	s.handleCommandWithSource(executor, player, source, commandLine)

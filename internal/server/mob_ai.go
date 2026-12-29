@@ -514,7 +514,7 @@ func (s *Server) parrotImitationSoundLocked(m *mob) (int32, bool) {
 			continue
 		}
 		stats := mobKinds[candidate.Kind]
-		if stats.passive {
+		if stats.passive && candidate.Kind != mobZombieHorse && candidate.Kind != mobCamelHusk {
 			continue
 		}
 		distance := math.Hypot(candidate.X-m.X, candidate.Z-m.Z)
@@ -1747,7 +1747,11 @@ func (s *Server) tickPiglinBarterPickupLocked(m *mob) (pendingPiglinBarter, bool
 		return pendingPiglinBarter{}, false
 	}
 	for id, e := range s.items {
-		if e == nil || e.Dim != m.Dim || e.Stack.IsEmpty() || e.Stack.ItemID != goldIngot {
+		if e == nil || e.Dim != m.Dim || e.Stack.IsEmpty() {
+			continue
+		}
+		isIngot := e.Stack.ItemID == goldIngot
+		if !isIngot && !isPiglinLovedItem(e.Stack) {
 			continue
 		}
 		if math.Abs(e.X-m.X) > piglinBarterPickupRange ||
@@ -1755,10 +1759,14 @@ func (s *Server) tickPiglinBarterPickupLocked(m *mob) (pendingPiglinBarter, bool
 			math.Abs(e.Y-m.Y) > piglinBarterPickupVerticalRange {
 			continue
 		}
-		stack, ok := s.rollPiglinBarter()
-		if !ok {
-			// 注册表缺条目时不吞掉金锭，下一 tick 再试。
-			return pendingPiglinBarter{}, false
+		var reward item.Stack
+		if isIngot {
+			rolled, ok := s.rollPiglinBarter()
+			if !ok {
+				// 注册表缺条目时不吞掉金锭，下一 tick 再试。
+				return pendingPiglinBarter{}, false
+			}
+			reward = rolled
 		}
 		var packet []byte
 		if e.Stack.Count > 1 {
@@ -1769,11 +1777,27 @@ func (s *Server) tickPiglinBarterPickupLocked(m *mob) (pendingPiglinBarter, bool
 			packet = protocol.EncodeEntityDestroy([]int32{id})
 		}
 		m.PiglinBarterTicks = piglinBarterAdmireTicks
-		m.PiglinBarterResult = stack
+		m.PiglinBarterResult = reward
 		return pendingPiglinBarter{
 			packet: pendingPacket{dim: m.Dim, packet: packet, x: e.X, z: e.Z},
 			dim:    m.Dim, x: m.X, y: m.Y, z: m.Z,
 		}, true
 	}
 	return pendingPiglinBarter{}, false
+}
+
+// isPiglinLovedItem 报告物品是否在 #minecraft:piglin_loved 标签内
+// （1.21.11 包含 minecraft:golden_spear，用于猪灵吸引 / Oh Shiny 判定）。
+func isPiglinLovedItem(stack item.Stack) bool {
+	if stack.IsEmpty() {
+		return false
+	}
+	return registry.ItemInTag("minecraft:piglin_loved", stack.ItemID)
+}
+
+// batSpawnLightThreshold 返回 1.21.11 蝙蝠自然生成的最大光照阈值。
+// 1.21.11 移除了 10/20–11/03 万圣节高刷期（旧版阈值放宽至 6），全年统一为 3。
+func batSpawnLightThreshold(month, day int) int {
+	_, _ = month, day
+	return 3
 }

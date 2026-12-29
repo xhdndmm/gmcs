@@ -33,7 +33,7 @@ func TestF40S2CWorldBorderCommandPackets(t *testing.T) {
 	players := []*session{player}
 	instance.playersSnap.Store(&players)
 
-	lerpPacket := f40S2CBorderCommandPacket(t, instance, player, &buffer, "set 100 10")
+	lerpPacket := f40S2CBorderCommandPacket(t, instance, player, &buffer, "set 100 10s")
 	if id := f40S2CPacketID(t, lerpPacket); id != protocol.PlayPacketIDSetBorderLerpSize {
 		t.Fatalf("set <尺寸> <秒> 包 ID = %#x, want %#x", id, protocol.PlayPacketIDSetBorderLerpSize)
 	}

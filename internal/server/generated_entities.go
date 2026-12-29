@@ -120,35 +120,57 @@ func (s *Server) tickGeneratedEntities() {
 	s.worldMu.Unlock()
 	for _, gameWorld := range worlds {
 		for _, entity := range gameWorld.TakeGeneratedEntities() {
-			switch entity.Type {
-			case "minecraft:item_frame", "minecraft:glow_item_frame":
-				s.spawnGeneratedFrame(entity)
-			case "minecraft:shulker":
-				if _, ok := s.mobTypeIDs[mobShulker]; ok {
-					m := s.addMob(entity.Dim, mobShulker, entity.X, entity.Y, entity.Z)
-					s.applyGeneratedEntityNBT(m, mobShulker, entity)
-				}
-			case "minecraft:elder_guardian":
-				m := s.addMob(entity.Dim, mobElderGuardian, entity.X, entity.Y, entity.Z)
-				s.applyGeneratedEntityNBT(m, mobElderGuardian, entity)
-			case "minecraft:evoker":
-				s.spawnPersistentStructureMob(entity, mobEvoker)
-			case "minecraft:vindicator":
-				s.spawnPersistentStructureMob(entity, mobVindicator)
-			case "minecraft:allay":
-				s.spawnPersistentStructureMob(entity, mobAllay)
-			default:
-				// 其余模板实体（村民/动物/盔甲架等）统一走 /summon 路径，
-				// 完整应用模板 NBT。
-				if strings.TrimSpace(entity.NBT) != "" {
-					argument := entity.Type + " " +
-						strconv.FormatFloat(entity.X, 'f', -1, 64) + " " +
-						strconv.FormatFloat(entity.Y, 'f', -1, 64) + " " +
-						strconv.FormatFloat(entity.Z, 'f', -1, 64) + " " + entity.NBT
-					silent := &session{server: s, writer: io.Discard, system: true}
-					s.handleSummonCommand(silent, commandSource{dim: entity.Dim}, argument)
-				}
-			}
+			s.processGeneratedEntity(entity)
+		}
+	}
+}
+
+func (s *Server) processGeneratedEntity(entity world.PendingEntity) {
+	switch entity.Type {
+	case "minecraft:item_frame", "minecraft:glow_item_frame":
+		s.spawnGeneratedFrame(entity)
+	case "minecraft:shulker":
+		if !s.rules.doMobSpawning.Load() {
+			return
+		}
+		if _, ok := s.mobTypeIDs[mobShulker]; ok {
+			m := s.addMob(entity.Dim, mobShulker, entity.X, entity.Y, entity.Z)
+			s.applyGeneratedEntityNBT(m, mobShulker, entity)
+		}
+	case "minecraft:elder_guardian":
+		if !s.rules.doMobSpawning.Load() {
+			return
+		}
+		m := s.addMob(entity.Dim, mobElderGuardian, entity.X, entity.Y, entity.Z)
+		s.applyGeneratedEntityNBT(m, mobElderGuardian, entity)
+	case "minecraft:evoker":
+		if !s.rules.doMobSpawning.Load() {
+			return
+		}
+		s.spawnPersistentStructureMob(entity, mobEvoker)
+	case "minecraft:vindicator":
+		if !s.rules.doMobSpawning.Load() {
+			return
+		}
+		s.spawnPersistentStructureMob(entity, mobVindicator)
+	case "minecraft:allay":
+		if !s.rules.doMobSpawning.Load() {
+			return
+		}
+		s.spawnPersistentStructureMob(entity, mobAllay)
+	default:
+		if !s.rules.doMobSpawning.Load() {
+			return
+		}
+		// 其余模板实体（村民/动物/盔甲架等）统一走 /summon 路径，
+		// 完整应用模板 NBT。
+		if strings.TrimSpace(entity.NBT) != "" {
+			argument := entity.Type + " " +
+				strconv.FormatFloat(entity.X, 'f', -1, 64) + " " +
+				strconv.FormatFloat(entity.Y, 'f', -1, 64) + " " +
+				strconv.FormatFloat(entity.Z, 'f', -1, 64) + " " + entity.NBT
+			silent := &session{server: s, writer: io.Discard, system: true}
+			s.handleSummonCommand(silent, commandSource{dim: entity.Dim}, argument)
 		}
 	}
 }

@@ -272,3 +272,31 @@ func BenchmarkImprovedNoise(b *testing.B) {
 		i++
 	}
 }
+
+func TestPerlinNoisePositiveAndNegativeOctavesNoPanic(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		firstOctave int
+		amplitudes  []float64
+	}{
+		{"positive_only", 1, []float64{1, 0.5}},
+		{"zero_crossing", -1, []float64{1, 0.5, 0.25}},
+		{"zero_amplitudes_mixed", -2, []float64{0, 1, 0, 0.5, 0.25}},
+		{"empty_amplitudes", -4, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p1 := NewPerlinNoise(NewXoroshiro(42), tc.firstOctave, tc.amplitudes)
+			if v1 := p1.Value(12.5, 64.0, -7.25); math.IsNaN(v1) || math.IsInf(v1, 0) {
+				t.Fatalf("NewPerlinNoise(%d, %v) returned %v", tc.firstOctave, tc.amplitudes, v1)
+			}
+			p2 := newPerlinNoiseLegacySequential(newLegacyRandom(42), tc.firstOctave, tc.amplitudes)
+			if v2 := p2.Value(12.5, 64.0, -7.25); math.IsNaN(v2) || math.IsInf(v2, 0) {
+				t.Fatalf("newPerlinNoiseLegacySequential(%d, %v) returned %v", tc.firstOctave, tc.amplitudes, v2)
+			}
+			p3 := NewPerlinNoiseLegacy(NewXoroshiro(42), tc.firstOctave, tc.amplitudes)
+			if v3 := p3.Value(12.5, 64.0, -7.25); math.IsNaN(v3) || math.IsInf(v3, 0) {
+				t.Fatalf("NewPerlinNoiseLegacy(%d, %v) returned %v", tc.firstOctave, tc.amplitudes, v3)
+			}
+		})
+	}
+}

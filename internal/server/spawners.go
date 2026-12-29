@@ -149,7 +149,7 @@ func (s *Server) tryBuildIronGolem(dim world.Dimension, w *world.World, x, y, z 
 // tickSpawners 每 20 tick 推进结构刷怪笼。原版刷怪笼有玩家半径、光照与
 // 生成数量限制；gmcs 先实现玩家半径与延迟，不声称完全复刻原版生成算法。
 func (s *Server) tickSpawners(players []*session) {
-	if !s.mobsEnabled {
+	if !s.mobsEnabled || !s.rules.spawnerBlocksWorkEnabled() {
 		return
 	}
 	s.worldMu.Lock()

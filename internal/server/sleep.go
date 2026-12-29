@@ -159,7 +159,9 @@ func (s *Server) tickSleep(players []*session) {
 			awake++
 		}
 	}
-	if sleeping == 0 || awake != 0 || !ready {
+	pct := int(s.rules.playersSleepingPercentageValue())
+	total := sleeping + awake
+	if sleeping == 0 || !ready || pct > 100 || (pct > 0 && sleeping*100 < total*pct) {
 		return
 	}
 	// 原版 ServerLevel 睡眠跳夜使用 dayTime + 24000 向下取整到天边界，

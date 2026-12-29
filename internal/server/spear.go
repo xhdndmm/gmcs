@@ -6,25 +6,24 @@ package server
 
 import (
 	"math"
+	"slices"
+	"sort"
 	"time"
 
+	"gmcs/internal/config"
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 )
 
-// Phase 5.3：1.21.11 长矛（minecraft:spears）使用判定与 SpearUseGoal。
-//
-// 依据 1.21.11 数据包/反编译核对：
-//   - 长矛物品带 consumable（delay_ticks 约 8–15 tick、forward_movement=0.38、
-//     damage_multiplier 随材质）、攻击属性与 #minecraft:spears 标签；
-//   - 玩家与生物共用“前方锥形 + 距离 + 视线”命中判定、攻击冷却与骑乘分支；
-//   - 材质决定基础伤害/攻速与蓄力延迟（见 spearChargeTicks）；
-//   - 副作用统一通过 pendingAttack / 现有 damage 路径结算。
-//
-// 已知近似：未实现客户端侧前冲位移与 lunge 附魔击退动画，仅保留服务端
-// 距离/蓄力/冷却/骑乘/命中判定与伤害；骑乘状态允许正常 spear 攻击（不要求
-// 下坐骑），与 1.21.11 doq 的 dismount_conditions 语义保持同向。
+// 1.21.11 长矛（minecraft:spears）核心战斗闭环：
+//   - 武器数据组件驱动（minecraft:attack_range / kinetic_weapon / piercing_weapon /
+//     damage_type / minimum_attack_charge / swing_animation / use_effects），支持单物品组件覆盖
+//     与七种材料默认配置表回退；
+//   - 刺击（Jab）：按材料分档冷却、射线/锥形多目标穿透命中，带 Lunge 1–3 级附魔时触发水平推进、
+//     饥饿消耗、耐久损耗与挥动动画/音效；
+//   - 冲锋（Charge）：蓄力达到延迟后持续按相对速度结算多段伤害、击退与击落骑手，并同步客户端前冲位移；
+//   - 生物 SpearUseGoal：持矛生物（猪灵、僵尸猪灵、尸壳等）按长矛攻击距离与冷却靠近/冲锋攻击。
 
 const (
 	spearTagName             = "minecraft:spears"
@@ -32,6 +31,8 @@ const (
 	spearCreativeAttackReach = 6.5
 	spearForwardMovement     = 0.38
 	spearMinChargeTicks      = 10
+	spearLungeMinFood        = 6
+	spearLungeBaseSpeed      = 0.458
 )
 
 func isSpearStack(stack item.Stack) bool {
@@ -69,9 +70,16 @@ func spearAttackDamage(stack item.Stack) float32 {
 	return 1 + stats.AttackDamage
 }
 
+// spearCooldownTicks 返回长矛按材料分档的刺击冷却（tick）。
 func spearCooldownTicks(stack item.Stack) int {
 	if stack.IsEmpty() {
 		return 20
+	}
+	if sa, present, ok := stack.SwingAnimation(); present && ok && sa.Duration > 0 {
+		return int(sa.Duration)
+	}
+	if profile, ok := registry.DefaultSpearWeaponProfile(stack.ItemID); ok && profile.SwingDuration > 0 {
+		return int(profile.SwingDuration)
 	}
 	name, ok := registry.ItemName(stack.ItemID)
 	if !ok {
@@ -92,29 +100,122 @@ func spearCooldownTicks(stack item.Stack) int {
 	return ticks
 }
 
-// spearChargeTicks 返回长矛使用蓄力延迟（原版 consumable delay_ticks 近似）。
+// spearChargeTicks 返回长矛冲锋蓄力延迟（优先读取 minecraft:kinetic_weapon.delay_ticks）。
 func spearChargeTicks(stack item.Stack) int {
-	name, ok := registry.ItemName(stack.ItemID)
-	if !ok {
-		return spearMinChargeTicks
+	if kw, present, ok := stack.KineticWeapon(); present && ok && kw.DelayTicks > 0 {
+		return int(kw.DelayTicks)
 	}
-	switch name {
-	case "minecraft:wooden_spear":
-		return 15
-	case "minecraft:stone_spear":
-		return 14
-	case "minecraft:copper_spear":
-		return 13
-	case "minecraft:iron_spear":
-		return 12
-	case "minecraft:golden_spear":
-		return 14
-	case "minecraft:diamond_spear":
-		return 10
-	case "minecraft:netherite_spear":
-		return 8
+	if profile, ok := registry.DefaultSpearWeaponProfile(stack.ItemID); ok && profile.ChargeDelayTicks > 0 {
+		return int(profile.ChargeDelayTicks)
 	}
 	return spearMinChargeTicks
+}
+
+func effectiveSpearAttackRange(stack item.Stack) item.AttackRange {
+	if ar, present, ok := stack.AttackRange(); present && ok {
+		return ar
+	}
+	if p, ok := registry.DefaultSpearWeaponProfile(stack.ItemID); ok {
+		return item.AttackRange{
+			MinRange:         p.MinReach,
+			MaxRange:         p.MaxReach,
+			MinCreativeRange: p.MinCreativeReach,
+			MaxCreativeRange: p.MaxCreativeReach,
+			HitboxMargin:     p.HitboxMargin,
+			MobFactor:        p.MobFactor,
+		}
+	}
+	return item.AttackRange{
+		MinRange:         0,
+		MaxRange:         spearAttackReach,
+		MinCreativeRange: 0,
+		MaxCreativeRange: spearCreativeAttackReach,
+		HitboxMargin:     0.125,
+		MobFactor:        0.5,
+	}
+}
+
+func effectiveSpearKineticWeapon(stack item.Stack) item.KineticWeapon {
+	if kw, present, ok := stack.KineticWeapon(); present && ok {
+		return kw
+	}
+	if p, ok := registry.DefaultSpearWeaponProfile(stack.ItemID); ok {
+		return item.KineticWeapon{
+			ContactCooldownTicks: p.ContactCooldownTicks,
+			DelayTicks:           p.ChargeDelayTicks,
+			DismountConditions: &item.KineticWeaponCondition{
+				MaxDurationTicks: p.DismountMaxTicks,
+				MinSpeed:         p.DismountMinSpeed,
+			},
+			KnockbackConditions: &item.KineticWeaponCondition{
+				MaxDurationTicks: p.KnockbackMaxTicks,
+				MinSpeed:         p.KnockbackMinSpeed,
+			},
+			DamageConditions: &item.KineticWeaponCondition{
+				MaxDurationTicks: p.DamageMaxTicks,
+				MinRelativeSpeed: p.DamageMinRelSpeed,
+			},
+			ForwardMovement:  p.ForwardMovement,
+			DamageMultiplier: p.DamageMultiplier,
+			Sound:            "minecraft:item.spear.use",
+			HitSound:         "minecraft:item.spear.hit",
+		}
+	}
+	return item.KineticWeapon{
+		ContactCooldownTicks: 10,
+		DelayTicks:           spearMinChargeTicks,
+		ForwardMovement:      spearForwardMovement,
+		DamageMultiplier:     1.0,
+	}
+}
+
+func effectiveSpearPiercingWeapon(stack item.Stack) item.PiercingWeapon {
+	if pw, present, ok := stack.PiercingWeapon(); present && ok {
+		return pw
+	}
+	if p, ok := registry.DefaultSpearWeaponProfile(stack.ItemID); ok {
+		return item.PiercingWeapon{
+			DealsKnockback: p.PiercingKnockback,
+			Dismounts:      p.PiercingDismounts,
+			Sound:          "minecraft:item.spear.attack",
+			HitSound:       "minecraft:item.spear.hit",
+		}
+	}
+	return item.PiercingWeapon{DealsKnockback: true}
+}
+
+func effectiveSpearUseEffects(stack item.Stack) item.UseEffects {
+	if ue, present, ok := stack.UseEffects(); present && ok {
+		return ue
+	}
+	if p, ok := registry.DefaultSpearWeaponProfile(stack.ItemID); ok {
+		return item.UseEffects{
+			CanSprint:          p.CanSprintWhileUsing,
+			InteractVibrations: p.InteractVibrations,
+			SpeedMultiplier:    p.UseSpeedMultiplier,
+		}
+	}
+	return item.UseEffects{CanSprint: false, InteractVibrations: true, SpeedMultiplier: 0.2}
+}
+
+func spearDamageTypeID(s *Server, stack item.Stack) int32 {
+	if name, present, ok := stack.DamageType(); present && ok {
+		if id, found := registry.SyncEntryID("minecraft:damage_type", name); found {
+			return id
+		}
+	}
+	if p, ok := registry.DefaultSpearWeaponProfile(stack.ItemID); ok && p.DamageType != "" {
+		if id, found := registry.SyncEntryID("minecraft:damage_type", p.DamageType); found {
+			return id
+		}
+	}
+	return s.playerAttackDamageTypeID
+}
+
+// spearTriggersSculkVibration 报告使用长矛是否应触发幽匿振动：
+// 1.21.11 长矛默认 minecraft:use_effects.interact_vibrations=false。
+func spearTriggersSculkVibration(stack item.Stack) bool {
+	return effectiveSpearUseEffects(stack).InteractVibrations
 }
 
 func spearReachForMob(*mob) float64 { return spearAttackReach }
@@ -133,6 +234,409 @@ func spearTargetInCone(srcX, srcY, srcZ, dirX, dirY, dirZ, tx, ty, tz, reach flo
 	distance := math.Sqrt(distanceSq)
 	dot := (dx*dirX + dy*dirY + dz*dirZ) / distance
 	return dot >= 0.5
+}
+
+func spearTargetInRange(srcX, srcY, srcZ, dirX, dirY, dirZ, tx, ty, tz, minReach, maxReach float64) (float64, bool) {
+	dx, dy, dz := tx-srcX, ty-srcY, tz-srcZ
+	distSq := dx*dx + dy*dy + dz*dz
+	if distSq > maxReach*maxReach {
+		return 0, false
+	}
+	if distSq < minReach*minReach {
+		return 0, false
+	}
+	if distSq < 1e-9 {
+		return 0, true
+	}
+	dist := math.Sqrt(distSq)
+	dot := (dx*dirX + dy*dirY + dz*dirZ) / dist
+	return dist, dot >= 0.5
+}
+
+func horizontalForwardVector(yaw float32) (float64, float64) {
+	yawRad := float64(yaw) * math.Pi / 180
+	return -math.Sin(yawRad), math.Cos(yawRad)
+}
+
+// syncSpearForwardMotion 向客户端同步长矛前冲水平位移（SetEntityMotion）。
+func (s *Server) syncSpearForwardMotion(player *session, forwardMovement float32) bool {
+	if player == nil || forwardMovement <= 0 {
+		return false
+	}
+	_, _, _, yaw, _ := player.playerPosition()
+	hx, hz := horizontalForwardVector(yaw)
+	player.tryWrite(protocol.EncodeEntityVelocity(
+		player.entityID,
+		hx*float64(forwardMovement),
+		0,
+		hz*float64(forwardMovement),
+	))
+	return true
+}
+
+// applySpearLunge 结算 1.21.11 Lunge 附魔（1–3 级）：
+// 仅步行/非骑乘/非滑翔/非飞行且饥饿值 >= 6（创造模式豁免）时生效；
+// 向前水平推进、消耗 level 点饥饿值、扣除 1 点耐久（受耐久附魔减免）并广播挥动与音效。
+func (s *Server) applySpearLunge(player *session, slot int, stack item.Stack) bool {
+	if player == nil || s == nil || !isSpearStack(stack) {
+		return false
+	}
+	level := enchantLevel(stack, enchants().lunge)
+	if level <= 0 {
+		return false
+	}
+	if level > 3 {
+		level = 3
+	}
+	if player.mountedVehicle.Load() != 0 || player.elytraGliding.Load() || player.flying.Load() {
+		return false
+	}
+	creative := player.gameModeID() == uint8(config.GameModeCreative)
+	var health float32
+	var food int32
+	var sat float32
+	if !creative {
+		player.stateMu.Lock()
+		if player.food < spearLungeMinFood {
+			player.stateMu.Unlock()
+			return false
+		}
+		player.food -= int32(level)
+		if player.food < 0 {
+			player.food = 0
+		}
+		health, food, sat = player.health, player.food, player.saturation
+		player.stateMu.Unlock()
+		player.tryWrite(protocol.EncodeUpdateHealth(health, food, sat))
+	}
+
+	px, py, pz, yaw, _ := player.playerPosition()
+	hx, hz := horizontalForwardVector(yaw)
+	speed := spearLungeBaseSpeed * float64(level)
+	player.tryWrite(protocol.EncodeEntityVelocity(player.entityID, hx*speed, 0, hz*speed))
+
+	// 耐久消耗（非创造模式扣除 1 点耐久，受 Unbreaking 概率免除）。
+	if !creative {
+		if maxDur, ok := registry.MaxDamage(stack.ItemID); ok && maxDur > 0 && !unbreakingSavesDurability(s, stack, false) {
+			stack.Damage++
+			if stack.Damage >= maxDur {
+				stack = item.Empty()
+			}
+			player.inventory.Set(slot, stack)
+			player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), stack.AppendSlot(nil)))
+		}
+	}
+
+	s.broadcastSwing(player, 0)
+	soundNames := []string{
+		"minecraft:item.spear.lunge_1",
+		"minecraft:item.spear.lunge_2",
+		"minecraft:item.spear.lunge_3",
+	}
+	soundName := soundNames[level-1]
+	soundID, ok := registry.StaticEntryID("minecraft:sound_event", soundName)
+	if !ok {
+		soundID, ok = registry.StaticEntryID("minecraft:sound_event", "minecraft:item.spear.attack")
+	}
+	if ok {
+		s.broadcastToNearby(player.dimensionID(),
+			protocol.EncodeSoundEffect(soundID, protocol.SoundCategoryPlayer, px, py, pz, 1, 1, 0),
+			px, pz, s.playerSnapshot())
+	}
+	return true
+}
+
+// dismountMobTargetLocked 击落目标生物的骑乘关系：
+// 若目标本身是坐骑上的乘客（如僵尸骑马、尸壳骑骆驼尸壳），解除其与坐骑的绑定；
+// 若目标背上有玩家或生物乘客，把骑手从目标背上击落并广播 SetPassengers。
+// 调用方必须持有 entityMu。
+func (s *Server) dismountMobTargetLocked(m *mob, packets *[][]byte) bool {
+	if m == nil {
+		return false
+	}
+	dismounted := false
+	if m.PassengerParentID != 0 {
+		if parent := s.mobs[m.PassengerParentID]; parent != nil {
+			parent.MobPassengers = slices.DeleteFunc(parent.MobPassengers, func(p *mob) bool {
+				return p == nil || p.ID == m.ID
+			})
+			var remaining []int32
+			for _, p := range []*session{parent.Passenger, parent.Passenger2, parent.Passenger3, parent.Passenger4} {
+				if p != nil {
+					remaining = append(remaining, p.entityID)
+				}
+			}
+			for _, mp := range parent.MobPassengers {
+				if mp != nil {
+					remaining = append(remaining, mp.ID)
+				}
+			}
+			*packets = append(*packets, protocol.EncodeSetPassengers(parent.ID, remaining))
+		}
+		m.PassengerParentID = 0
+		dismounted = true
+	}
+	if m.Passenger != nil || m.Passenger2 != nil || m.Passenger3 != nil || m.Passenger4 != nil || len(m.MobPassengers) > 0 {
+		for _, p := range []*session{m.Passenger, m.Passenger2, m.Passenger3, m.Passenger4} {
+			if p != nil {
+				p.mountedVehicle.Store(0)
+			}
+		}
+		for _, mp := range m.MobPassengers {
+			if mp != nil {
+				mp.PassengerParentID = 0
+			}
+		}
+		m.Passenger, m.Passenger2, m.Passenger3, m.Passenger4 = nil, nil, nil, nil
+		m.MobPassengers = nil
+		*packets = append(*packets, protocol.EncodeSetPassengers(m.ID, nil))
+		dismounted = true
+	}
+	return dismounted
+}
+
+type spearHitCandidate struct {
+	mob  *mob
+	dist float64
+}
+
+// performSpearJab 结算长矛刺击（Jab）：
+// 按材料分档冷却，沿攻击距离（AttackRange）与前方锥形命中多个目标，
+// 施加伤害、可选击退/击落，并按 Lunge 附魔执行前冲推进。返回命中目标数。
+func (s *Server) performSpearJab(player *session) int {
+	if player == nil || s == nil {
+		return 0
+	}
+	slot := player.selectedHotbarSlot()
+	stack := player.inventory.Get(slot)
+	if !isSpearStack(stack) {
+		return 0
+	}
+	now := time.Now()
+	if !player.spearCooldownUntil.IsZero() && now.Before(player.spearCooldownUntil) {
+		return 0
+	}
+	ar := effectiveSpearAttackRange(stack)
+	pw := effectiveSpearPiercingWeapon(stack)
+	minReach := float64(ar.MinRange)
+	maxReach := float64(ar.MaxRange + ar.HitboxMargin)
+	if player.gameModeID() == uint8(config.GameModeCreative) {
+		minReach = float64(ar.MinCreativeRange)
+		maxReach = float64(ar.MaxCreativeRange + ar.HitboxMargin)
+	}
+
+	px, py, pz, yaw, pitch := player.playerPosition()
+	dirX, dirY, dirZ := elytraLookVector(yaw, pitch)
+	w := s.worldFor(player.dimensionID())
+	eyeY := py + player.eyeHeight()
+	dmgTypeID := spearDamageTypeID(s, stack)
+	baseDamage := spearAttackDamage(stack)
+
+	var hits []spearHitCandidate
+	var allPackets [][]byte
+	var hitCount int
+	var lastHitID int32
+
+	s.entityMu.Lock()
+	for _, m := range s.mobs {
+		if m == nil || m.Dead || m.Dim != player.dimensionID() {
+			continue
+		}
+		dist, ok := spearTargetInRange(px, eyeY, pz, dirX, dirY, dirZ, m.X, m.Y+mobEyeHeight, m.Z, minReach, maxReach)
+		if !ok {
+			continue
+		}
+		if !attackPathClear(w, px, eyeY, pz, m.X, m.Y+mobEyeHeight, m.Z) {
+			continue
+		}
+		hits = append(hits, spearHitCandidate{mob: m, dist: dist})
+	}
+	sort.Slice(hits, func(i, j int) bool { return hits[i].dist < hits[j].dist })
+
+	for _, c := range hits {
+		var env mobEnvironment
+		if !s.damageMob(c.mob, baseDamage, dmgTypeID, &env) {
+			continue
+		}
+		hitCount++
+		lastHitID = c.mob.ID
+		if pw.DealsKnockback {
+			hx, hz := horizontalForwardVector(yaw)
+			c.mob.X += w.ClipMove(mobBox(c.mob.X, c.mob.Y, c.mob.Z), 0, hx*mobKnockback)
+			c.mob.Z += w.ClipMove(mobBox(c.mob.X, c.mob.Y, c.mob.Z), 2, hz*mobKnockback)
+		}
+		if pw.Dismounts {
+			s.dismountMobTargetLocked(c.mob, &env.packets)
+		}
+		allPackets = append(allPackets, env.packets...)
+	}
+	s.entityMu.Unlock()
+
+	player.spearCooldownUntil = now.Add(time.Duration(spearCooldownTicks(stack)) * 50 * time.Millisecond)
+	player.resetAttackCharge()
+	if hitCount > 0 {
+		player.lastAttackEntityID.Store(lastHitID)
+		player.lastAttackAt.Store(s.worldAge.Load())
+	}
+
+	// Lunge 附魔在刺击时触发（自带挥动广播）；无 Lunge 时广播普通刺击挥动。
+	if !s.applySpearLunge(player, slot, stack) {
+		s.broadcastSwing(player, 0)
+		if pw.Sound != "" {
+			if soundID, ok := registry.StaticEntryID("minecraft:sound_event", pw.Sound); ok {
+				s.broadcastToNearby(player.dimensionID(),
+					protocol.EncodeSoundEffect(soundID, protocol.SoundCategoryPlayer, px, py, pz, 1, 1, 0),
+					px, pz, s.playerSnapshot())
+			}
+		}
+	}
+	if hitCount > 0 && pw.HitSound != "" {
+		if soundID, ok := registry.StaticEntryID("minecraft:sound_event", pw.HitSound); ok {
+			s.broadcastToNearby(player.dimensionID(),
+				protocol.EncodeSoundEffect(soundID, protocol.SoundCategoryPlayer, px, py, pz, 1, 1, 0),
+				px, pz, s.playerSnapshot())
+		}
+	}
+	if len(allPackets) > 0 {
+		players := s.playerSnapshot()
+		for _, packet := range allPackets {
+			s.broadcastToNearby(player.dimensionID(), packet, px, pz, players)
+		}
+	}
+	return hitCount
+}
+
+// tickPlayerSpearCharge 结算长矛冲锋（Charge）单 tick 持续多段判定：
+//   - 等待经过 kinetic_weapon.delay_ticks 后激活；
+//   - 按攻击者速度（speed，格/秒）与视线方向相对速度（relSpeed，格/秒）判定伤害、击退与击落骑手；
+//   - 对每个目标按 contact_cooldown_ticks 独立冷却，支持单次冲锋连续命中多个目标并重复触发。
+//
+// vx/vy/vz 为玩家当前每 tick 位移速度（格/tick）。返回本 tick 命中目标数。
+func (s *Server) tickPlayerSpearCharge(player *session, vx, vy, vz float64) int {
+	if player == nil || s == nil || !player.spearCharging {
+		return 0
+	}
+	stack := player.inventory.Get(player.spearSlot)
+	if !isSpearStack(stack) {
+		return 0
+	}
+	kw := effectiveSpearKineticWeapon(stack)
+	elapsedTicks := int32(time.Since(player.spearStart) / (50 * time.Millisecond))
+	if elapsedTicks < kw.DelayTicks {
+		return 0
+	}
+	activeTicks := elapsedTicks - kw.DelayTicks
+
+	ar := effectiveSpearAttackRange(stack)
+	minReach := float64(ar.MinRange)
+	maxReach := float64(ar.MaxRange + ar.HitboxMargin)
+	if player.gameModeID() == uint8(config.GameModeCreative) {
+		minReach = float64(ar.MinCreativeRange)
+		maxReach = float64(ar.MaxCreativeRange + ar.HitboxMargin)
+	}
+
+	px, py, pz, yaw, pitch := player.playerPosition()
+	dirX, dirY, dirZ := elytraLookVector(yaw, pitch)
+	eyeY := py + player.eyeHeight()
+	w := s.worldFor(player.dimensionID())
+	attackerSpeed := math.Sqrt(vx*vx+vy*vy+vz*vz) * 20.0
+	nowTick := s.worldAge.Load()
+	cooldown := int64(kw.ContactCooldownTicks)
+	if cooldown <= 0 {
+		cooldown = 10
+	}
+	if player.spearChargeHitTicks == nil {
+		player.spearChargeHitTicks = make(map[int32]int64)
+	}
+	dmgTypeID := spearDamageTypeID(s, stack)
+	baseDamage := spearAttackDamage(stack)
+
+	var allPackets [][]byte
+	hitCount := 0
+	var lastHitID int32
+
+	s.entityMu.Lock()
+	for _, m := range s.mobs {
+		if m == nil || m.Dead || m.Dim != player.dimensionID() {
+			continue
+		}
+		if lastTick, seen := player.spearChargeHitTicks[m.ID]; seen && nowTick-lastTick < cooldown {
+			continue
+		}
+		if _, ok := spearTargetInRange(px, eyeY, pz, dirX, dirY, dirZ, m.X, m.Y+mobEyeHeight, m.Z, minReach, maxReach); !ok {
+			continue
+		}
+		if !attackPathClear(w, px, eyeY, pz, m.X, m.Y+mobEyeHeight, m.Z) {
+			continue
+		}
+		relSpeed := ((vx-m.CamelDashVelX-m.NautilusDashVelX)*dirX + (vy-m.CamelDashVelY-m.NautilusDashVelY)*dirY + (vz-m.CamelDashVelZ-m.NautilusDashVelZ)*dirZ) * 20.0
+		if relSpeed < 0 {
+			relSpeed = 0
+		}
+
+		canDamage := kw.DamageConditions != nil &&
+			activeTicks <= kw.DamageConditions.MaxDurationTicks &&
+			attackerSpeed >= float64(kw.DamageConditions.MinSpeed) &&
+			relSpeed >= float64(kw.DamageConditions.MinRelativeSpeed)
+		canKnockback := kw.KnockbackConditions != nil &&
+			activeTicks <= kw.KnockbackConditions.MaxDurationTicks &&
+			attackerSpeed >= float64(kw.KnockbackConditions.MinSpeed) &&
+			relSpeed >= float64(kw.KnockbackConditions.MinRelativeSpeed)
+		canDismount := kw.DismountConditions != nil &&
+			activeTicks <= kw.DismountConditions.MaxDurationTicks &&
+			attackerSpeed >= float64(kw.DismountConditions.MinSpeed) &&
+			relSpeed >= float64(kw.DismountConditions.MinRelativeSpeed)
+
+		if !canDamage && !canKnockback && !canDismount {
+			continue
+		}
+
+		var env mobEnvironment
+		acted := false
+		if canDamage {
+			dmg := baseDamage + float32(relSpeed)*kw.DamageMultiplier*0.5
+			if s.damageMob(m, dmg, dmgTypeID, &env) {
+				acted = true
+			}
+		}
+		if canKnockback {
+			hx, hz := horizontalForwardVector(yaw)
+			m.X += w.ClipMove(mobBox(m.X, m.Y, m.Z), 0, hx*0.6)
+			m.Z += w.ClipMove(mobBox(m.X, m.Y, m.Z), 2, hz*0.6)
+			acted = true
+		}
+		if canDismount {
+			if s.dismountMobTargetLocked(m, &env.packets) {
+				acted = true
+			}
+		}
+		if acted {
+			player.spearChargeHitTicks[m.ID] = nowTick
+			hitCount++
+			lastHitID = m.ID
+			allPackets = append(allPackets, env.packets...)
+		}
+	}
+	uniqueHits := int32(len(player.spearChargeHitTicks))
+	s.entityMu.Unlock()
+
+	if hitCount > 0 {
+		advancementTriggerSpearMobs(s, player, uniqueHits)
+		player.lastAttackEntityID.Store(lastHitID)
+		player.lastAttackAt.Store(nowTick)
+		if kw.HitSound != "" {
+			if soundID, ok := registry.StaticEntryID("minecraft:sound_event", kw.HitSound); ok {
+				s.broadcastToNearby(player.dimensionID(),
+					protocol.EncodeSoundEffect(soundID, protocol.SoundCategoryPlayer, px, py, pz, 1, 1, 0),
+					px, pz, s.playerSnapshot())
+			}
+		}
+		players := s.playerSnapshot()
+		for _, packet := range allPackets {
+			s.broadcastToNearby(player.dimensionID(), packet, px, pz, players)
+		}
+	}
+	return hitCount
 }
 
 // goalSpearUse 是通用的生物 SpearUseGoal：主手持长矛且 followRange 内有目标时
@@ -159,8 +663,11 @@ func spearGoalCanUse(ctx *aiContext) bool {
 }
 
 func spearGoalTick(ctx *aiContext) {
+	spearGoalTickForTarget(ctx, ctx.senses.nearest)
+}
+
+func spearGoalTickForTarget(ctx *aiContext, nearest *session) {
 	m := ctx.m
-	nearest := ctx.senses.nearest
 	if nearest == nil {
 		finishBrainAction(ctx, false, false)
 		return
@@ -193,8 +700,8 @@ func spearGoalTick(ctx *aiContext) {
 	finishBrainAction(ctx, attempted, moved)
 }
 
-// firePlayerSpear 结算玩家释放长矛：蓄力达到材料延迟后，在共享锥形/距离/
-// 视线判定中选择最近目标并造成伤害；受物品攻击速度冷却限制。支持步行与
+// firePlayerSpear 结算玩家释放长矛：蓄力达到材料延迟后，向客户端同步前冲位移，
+// 并在共享锥形/距离/视线判定中命中前方目标；受物品攻击速度冷却限制。支持步行与
 // 骑乘状态（骑乘期间不要求下坐骑）。
 func (s *Server) firePlayerSpear(player *session) {
 	if player == nil || !player.spearCharging || s == nil {
@@ -211,14 +718,19 @@ func (s *Server) firePlayerSpear(player *session) {
 	if elapsed < time.Duration(spearChargeTicks(stack))*50*time.Millisecond {
 		return
 	}
+	kw := effectiveSpearKineticWeapon(stack)
+	if kw.ForwardMovement > 0 {
+		s.syncSpearForwardMotion(player, kw.ForwardMovement)
+	}
 	px, py, pz, yaw, pitch := player.playerPosition()
 	dirX, dirY, dirZ := elytraLookVector(yaw, pitch)
 	reach := spearAttackReach
-	if player.gameModeID() == 1 { // config.GameModeCreative
+	if player.gameModeID() == uint8(config.GameModeCreative) {
 		reach = spearCreativeAttackReach
 	}
 	w := s.worldFor(player.dimensionID())
 	eyeY := py + player.eyeHeight()
+	dmgTypeID := spearDamageTypeID(s, stack)
 	var target *mob
 	best := math.MaxFloat64
 	s.entityMu.Lock()
@@ -243,7 +755,7 @@ func (s *Server) firePlayerSpear(player *session) {
 		return
 	}
 	var env mobEnvironment
-	applied := s.damageMob(target, spearAttackDamage(stack), s.playerAttackDamageTypeID, &env)
+	applied := s.damageMob(target, spearAttackDamage(stack), dmgTypeID, &env)
 	tx, tz, tid := target.X, target.Z, target.ID
 	s.entityMu.Unlock()
 	if !applied {

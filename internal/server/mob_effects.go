@@ -53,6 +53,16 @@ func (s *Server) applyPotionEffectsToMobLocked(m *mob, effects []registry.Potion
 			}
 		case registry.MobEffectSaturation:
 			// 生物没有饥饿值；饱和对生物无实际效果。
+		case registry.MobEffectPoison, registry.MobEffectRegeneration:
+			// 原版 LivingEntity.canBeAffected：#minecraft:undead 亡灵免疫中毒与生命恢复。
+			if inverted {
+				continue
+			}
+			applyMobEffectInstance(&m.Effects, effect.ID, effect.Duration, effect.Amplifier)
+			if env != nil {
+				instance := m.Effects[effect.ID]
+				env.packets = append(env.packets, mobEffectPacket(m.ID, effect.ID, instance))
+			}
 		default:
 			applyMobEffectInstance(&m.Effects, effect.ID, effect.Duration, effect.Amplifier)
 			if effect.ID == registry.MobEffectGlowing {

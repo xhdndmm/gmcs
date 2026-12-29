@@ -2496,10 +2496,12 @@ func (s *Server) tickVehicles(players []*session) {
 						v.VelX *= scale
 						v.VelZ *= scale
 					}
-				} else if speed := math.Hypot(v.VelX, v.VelZ); speed > minecartMaxSpeed {
-					scale := minecartMaxSpeed / speed
-					v.VelX *= scale
-					v.VelZ *= scale
+				} else if maxSpeed := float64(s.rules.maxMinecartSpeedValue()) / 10.0; maxSpeed > 0 {
+					if speed := math.Hypot(v.VelX, v.VelZ); speed > maxSpeed {
+						scale := maxSpeed / speed
+						v.VelX *= scale
+						v.VelZ *= scale
+					}
 				}
 				_, _, curve := railCurveAxes(rail.shape)
 				applyRailVelocity(v, rail)
@@ -2777,4 +2779,37 @@ func (s *Server) tickVehicles(players []*session) {
 	for _, syncPkt := range unmannedSyncs {
 		s.broadcastToNearby(syncPkt.dim, syncPkt.packet, syncPkt.x, syncPkt.z, players)
 	}
+}
+
+// mountedMobFloatsInWater 报告 1.21.11 被玩家骑乘时在水中是否保持浮力不下沉：
+// 马/驴/骡/骆驼/僵尸马/骆驼尸壳在水中不下沉；骷髅马仍保持水下下沉。
+func mountedMobFloatsInWater(kind mobKind) bool {
+	switch kind {
+	case mobHorse, mobDonkey, mobMule, mobCamel, mobZombieHorse, mobCamelHusk:
+		return true
+	default:
+		return false
+	}
+}
+
+// tickMountedMobWaterBuoyancy 在坐骑浸入水中时应用 1.21.11 浮力/下沉规则。
+// 调用方必须持有 entityMu。
+func tickMountedMobWaterBuoyancy(w *world.World, m *mob) bool {
+	if w == nil || m == nil || m.Passenger == nil || !mobBoxHasWater(w, mobBox(m.X, m.Y, m.Z)) {
+		return false
+	}
+	if mountedMobFloatsInWater(m.Kind) {
+		if m.HorseJumpVelY < 0 {
+			m.HorseJumpVelY = 0
+		}
+		dy := w.ClipMove(mobBox(m.X, m.Y, m.Z), 1, 0.04)
+		m.Y += dy
+		return math.Abs(dy) > 1e-9
+	}
+	if m.Kind == mobSkeletonHorse {
+		dy := w.ClipMove(mobBox(m.X, m.Y, m.Z), 1, -0.04)
+		m.Y += dy
+		return math.Abs(dy) > 1e-9
+	}
+	return false
 }

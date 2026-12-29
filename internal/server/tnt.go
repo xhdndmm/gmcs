@@ -64,7 +64,7 @@ func (s *Server) resolveTntRegistryIDs() {
 
 // primeTnt 在发射器发射位置生成一只点燃的 TNT（原版 lg$14 行为）。
 func (s *Server) primeTnt(dim world.Dimension, pos [3]int, facing string) bool {
-	if !s.tntsEnabled {
+	if !s.tntsEnabled || !s.rules.tntExplodesEnabled() {
 		return false
 	}
 	offset := dispenserFacingOffset(facing)
@@ -81,7 +81,7 @@ func (s *Server) primeTnt(dim world.Dimension, pos [3]int, facing string) bool {
 // primeTntBlock 把方块位置的 TNT 变成点燃的实体并移除方块
 // （原版 TntBlock.prime）。成功返回 true。
 func (s *Server) primeTntBlock(dim world.Dimension, w *world.World, x, y, z int) bool {
-	if !s.tntsEnabled {
+	if !s.tntsEnabled || !s.rules.tntExplodesEnabled() {
 		return false
 	}
 	if !w.SetBlock(x, y, z, world.AirBlock) {

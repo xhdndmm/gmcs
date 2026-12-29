@@ -786,7 +786,7 @@ var mobKinds = [mobKindCount]mobStats{
 		spawnWeight: 1, passive: true,
 	},
 	mobZombieHorse: {
-		name: "minecraft:zombie_horse", health: 15, walkSpeed: 0.08, followRange: 0, damage: 0,
+		name: "minecraft:zombie_horse", health: 25, walkSpeed: 0.08, followRange: 0, damage: 0,
 		experience: 1, hurtSound: "minecraft:entity.zombie_horse.hurt", deathSound: "minecraft:entity.zombie_horse.death",
 		spawnWeight: 1, passive: true,
 	},
@@ -1039,8 +1039,9 @@ type mob struct {
 	CustomNameVisible bool
 	// LeashHolder 是牵引到玩家的 UUID；LeashHolderID 是本 tick 解析出的
 	// 运行时实体 ID（0 表示未解析/无牵引）。
-	LeashHolder   [16]byte
-	LeashHolderID int32
+	LeashHolder     [16]byte
+	LeashHolderID   int32
+	LeashAttachTick int64 // 绑定/转移拴绳时的 worldAge，用于防同 tick 秒断
 	// Tamed/Sitting 是可驯服生物（猫/狼/鹦鹉/鹦鹉螺）的 TamableAnimal
 	// 状态；豹猫不可驯服，只使用 Trusting（见下）。Owner 是最近一次驯服
 	// 它的玩家名。
@@ -1393,9 +1394,15 @@ type mob struct {
 	// ZombieHorse 为 0.5–0.7），由 addMob 写入；entities.json 未持久化该
 	// 属性，读档后由 horseJumpStrength 回退到基础值。HorseJumping/HorseJumpVelY
 	// 是服务端推进的跳跃竖直速度（水平移动仍以客户端 Move Vehicle 为准）。
-	HorseJumpStrength float64
-	HorseJumping      bool
-	HorseJumpVelY     float64
+	HorseJumpStrength     float64
+	HorseSpeed            float64
+	ZombieNautilusVariant int32 // 0=temperate, 1=warm(coral)
+	SaddleHomeSet         bool  // 上鞍后记录游荡中心（鹦鹉螺 16 格限制）
+	SaddleHomeX           float64
+	SaddleHomeY           float64
+	SaddleHomeZ           float64
+	HorseJumping          bool
+	HorseJumpVelY         float64
 	// HorseStanding/HorseStandingTicks 对应 AbstractHorse.DATA_ID_FLAGS
 	// bit5（0x20）：handleStartJump 后保持 20 tick，用于客户端跳跃抬身动画。
 	HorseStanding      bool

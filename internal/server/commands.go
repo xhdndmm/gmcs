@@ -123,6 +123,9 @@ var commands = []commandSpec{
 	{Name: "fillbiome", ArgName: "from to biome", Level: 2, Node: "gmcs.command.fillbiome"},
 	{Name: "place", ArgName: "feature|structure|jigsaw|template", Level: 2, Node: "gmcs.command.place"},
 	{Name: "transfer", ArgName: "host [port]", Level: 3, Node: "gmcs.command.transfer"},
+	{Name: "stopwatch", ArgName: "create|query|restart|remove", Level: 2, Node: "gmcs.command.stopwatch"},
+	{Name: "waypoint", ArgName: "list|modify", Level: 2, Node: "gmcs.command.waypoint"},
+	{Name: "datapack", ArgName: "create|list", Level: 2, Node: "gmcs.command.datapack"},
 }
 
 // commandByName 按名查找命令。
@@ -463,6 +466,12 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 		s.handleFunctionCommand(executor, player, source, rawCommandArgument(commandLine), 0)
 	case "schedule":
 		s.handleScheduleCommand(player, argument)
+	case "stopwatch":
+		s.handleStopwatchCommand(player, argument)
+	case "waypoint":
+		s.handleWaypointCommand(player, source, argument)
+	case "datapack":
+		s.handleDatapackCommand(player, rawCommandArgument(commandLine))
 	case "data":
 		s.handleDataCommand(player, source, rawCommandArgument(commandLine))
 	case "advancement":
@@ -567,13 +576,18 @@ func (s *Server) handleGameRuleCommand(player *session, argument string) {
 		return
 	}
 	name := fields[0]
+	canonical, known := normalizeGameRuleName(name)
 	if len(fields) == 1 {
-		value, ok := s.rules.get(name)
-		if !ok {
+		if !known {
+			if mig, legacy := legacyGameRuleMigrations[name]; legacy {
+				player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("未知游戏规则：%s（1.21.11 已迁移为 %s）", name, mig.canonical)))
+				return
+			}
 			player.tryWrite(protocol.EncodeSystemChat("未知游戏规则：" + name))
 			return
 		}
-		player.tryWrite(protocol.EncodeSystemChat(name + " = " + value))
+		value, _ := s.rules.get(canonical)
+		player.tryWrite(protocol.EncodeSystemChat(canonical + " = " + value))
 		return
 	}
 	if err := s.rules.set(name, fields[1]); err != nil {
@@ -584,9 +598,9 @@ func (s *Server) handleGameRuleCommand(player *session, argument string) {
 		player.tryWrite(protocol.EncodeSystemChat("规则已应用，但保存失败：" + err.Error()))
 		return
 	}
-	value, _ := s.rules.get(name)
-	player.tryWrite(protocol.EncodeSystemChat("已将 " + name + " 设为 " + value))
-	slog.Info("gamerule changed", "name", player.name, "rule", name, "value", value)
+	value, _ := s.rules.get(canonical)
+	player.tryWrite(protocol.EncodeSystemChat("已将 " + canonical + " 设为 " + value))
+	slog.Info("gamerule changed", "name", player.name, "rule", canonical, "value", value)
 }
 
 // handleTeleportCommand 实现原版 /tp 的主要语法：

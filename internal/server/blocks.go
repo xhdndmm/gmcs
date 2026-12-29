@@ -635,6 +635,10 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 			s.openCraftingTable(player, use.X, use.Y, use.Z)
 			return
 		}
+		if hasName && name == crafterBlockName {
+			s.openCrafter(player, use.X, use.Y, use.Z)
+			return
+		}
 		// 右键切石机/锻造台：打开对应窗口。
 		if hasName && name == "minecraft:stonecutter" {
 			s.openStonecutter(player, use.X, use.Y, use.Z)

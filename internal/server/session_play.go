@@ -1260,7 +1260,7 @@ func (s *session) applyChatAckOffset(offset int32) error {
 // applySignedChatCommandLastSeen 应用带签名命令携带的 LastSeenMessages.Update。
 // 原版 ServerGamePacketListenerImpl.handleChatCommand 先调用 applyLastSeenMessages，
 // 校验失败即断开（chat_validation_failed），成功后才执行命令。gmcs 复用聊天
-// 消息的确认窗口校验器；命令参数签名仍未校验（docs/TODO.md §2.2.5 的已知限制）。
+// 消息的确认窗口校验器，随后由 verifySignedChatCommand 校验命令参数签名。
 func (s *session) applySignedChatCommandLastSeen(command protocol.SignedChatCommand) error {
 	_, err := s.applySignedChatCommandLastSeenEntries(command)
 	return err

@@ -206,7 +206,7 @@ func (s *Server) applyVanillaLevelDat(data mcnbt.Compound) error {
 			if !ok {
 				continue
 			}
-			if _, known := gameRuleSpecByName(name); !known {
+			if _, _, known := resolvePersistedGameRuleName(name); !known {
 				continue
 			}
 			if text == "true" || text == "false" {

@@ -252,11 +252,12 @@ type session struct {
 	tridentStart    time.Time
 
 	// 长矛使用/蓄力状态（Phase 5.3）。
-	spearCharging      bool
-	spearSlot          int
-	spearItemID        int32
-	spearStart         time.Time
-	spearCooldownUntil time.Time
+	spearCharging       bool
+	spearSlot           int
+	spearItemID         int32
+	spearStart          time.Time
+	spearCooldownUntil  time.Time
+	spearChargeHitTicks map[int32]int64
 
 	// 盾牌格挡状态：伤害结算在 Tick 线程读取，因此用原子字段发布。
 	blocking    atomic.Bool
@@ -351,6 +352,11 @@ type session struct {
 	// 快照由会话读循环刷新（物品栏由会话串行访问），Tick 线程只读取。
 	equipSnapshot [protocol.EquipmentSlotCount]item.Stack
 	equipPending  bool
+	// awaitingConfigAck 标记服务端已发送 Start Configuration（0x74），
+	// 正等待客户端回送 Configuration Acknowledged（0x0F）。
+	awaitingConfigAck atomic.Bool
+	// selectedAdvancementTab 记录客户端当前选中的进度页签（受 stateMu 保护）。
+	selectedAdvancementTab string
 	// openEnder 标记末影箱窗口是否打开。
 	openEnder   bool
 	windowID    int32
@@ -1124,6 +1130,14 @@ func sneakClamp(w *world.World, prevX, prevZ, x, y, z float64) (float64, float64
 
 // acceptMove 报告目标位置是否在允许的位移与速度范围内。
 func (s *session) acceptMove(x, y, z float64, now time.Time) bool {
+	if s.server != nil {
+		if !s.server.rules.playerMovementCheckEnabled() {
+			return true
+		}
+		if s.elytraGliding.Load() && !s.server.rules.elytraMovementCheckEnabled() {
+			return true
+		}
+	}
 	px, py, pz, _, _ := s.playerPosition()
 	dx, dy, dz := x-px, y-py, z-pz
 	distanceSq := dx*dx + dy*dy + dz*dz
@@ -1839,4 +1853,30 @@ func (s *session) applyDamage(server *Server, amount float32, damageTypeID int32
 		totemSlot = -1
 	}
 	return health, food, saturation, true, dead, totemSlot
+}
+
+// selectedAdvancementTabID 返回会话当前选中的进度页签 ID（未选中为空）。
+func (s *session) selectedAdvancementTabID() string {
+	s.stateMu.Lock()
+	tab := s.selectedAdvancementTab
+	s.stateMu.Unlock()
+	return tab
+}
+
+// setSelectedAdvancementTab 更新会话当前选中的进度页签 ID。
+func (s *session) setSelectedAdvancementTab(tabID string) {
+	s.stateMu.Lock()
+	s.selectedAdvancementTab = tabID
+	s.stateMu.Unlock()
+}
+
+// requestReconfiguration 发起运行时重配置：发送 Start Configuration（0x74）
+// 并置位 awaitingConfigAck，等待客户端回复 Configuration Acknowledged（0x0F）。
+func (s *session) requestReconfiguration() error {
+	s.awaitingConfigAck.Store(true)
+	if err := s.writePacket(protocol.EncodeStartConfiguration()); err != nil {
+		s.awaitingConfigAck.Store(false)
+		return err
+	}
+	return nil
 }

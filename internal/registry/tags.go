@@ -33,6 +33,11 @@ var itemTagSets = sync.OnceValue(func() map[string]map[int32]struct{} {
 	return buildTagSets("minecraft:item")
 })
 
+// blockTagSets 是“方块标签名 → 方块 ID 集合”。
+var blockTagSets = sync.OnceValue(func() map[string]map[int32]struct{} {
+	return buildTagSets("minecraft:block")
+})
+
 func buildTagSets(registryName string) map[string]map[int32]struct{} {
 	tags := allTags[registryName]
 	sets := make(map[string]map[int32]struct{}, len(tags))
@@ -69,6 +74,12 @@ func WorldgenBiomeInTag(tagName string, biomeID int32) bool {
 // ItemInTag 报告物品是否属于指定物品标签（如 minecraft:enchantable/armor）。
 func ItemInTag(tagName string, itemID int32) bool {
 	_, ok := itemTagSets()[tagName][itemID]
+	return ok
+}
+
+// BlockInTag 报告方块是否属于指定方块标签（如 minecraft:can_glide_through）。
+func BlockInTag(tagName string, blockID int32) bool {
+	_, ok := blockTagSets()[tagName][blockID]
 	return ok
 }
 

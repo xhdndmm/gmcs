@@ -317,6 +317,15 @@ func (s *Server) executeCondition(actor *session, source commandSource, tokens [
 			return false, false, err
 		}
 		return matched != negate, true, nil
+	case "stopwatch":
+		if len(tokens) < 4 {
+			return false, false, fmt.Errorf("用法：/execute if|unless stopwatch <id> <范围>")
+		}
+		matched, err := s.evaluateExecuteStopwatch(tokens[2], tokens[3])
+		if err != nil {
+			return false, false, err
+		}
+		return matched != negate, true, nil
 	case "entity":
 		if len(tokens) < 3 {
 			return false, false, fmt.Errorf("用法：/execute if|unless entity <目标>")
@@ -664,6 +673,12 @@ func (s *Server) parseExecuteCondition(actor *session, source commandSource, tok
 		}
 		matched, _, err := s.executeCondition(actor, source, tokens[:3], negate)
 		return matched, 3, err
+	case "stopwatch":
+		if len(tokens) < 4 {
+			return false, 0, fmt.Errorf("用法：/execute if|unless stopwatch <id> <范围>")
+		}
+		matched, _, err := s.executeCondition(actor, source, tokens[:4], negate)
+		return matched, 4, err
 	case "entity":
 		if len(tokens) < 3 {
 			return false, 0, fmt.Errorf("用法：/execute if|unless entity <目标>")

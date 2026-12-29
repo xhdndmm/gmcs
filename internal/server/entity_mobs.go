@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -991,7 +992,7 @@ func (s *Server) trySpawnMobCategory(players []*session, category mobCategoryCla
 	if !s.mobsEnabled || !s.config.SpawnMonsters || !s.rules.doMobSpawning.Load() || s.config.MaxMobs <= 0 || len(players) == 0 {
 		return
 	}
-	if s.peaceful() && category == mobCategoryMonster {
+	if (s.peaceful() || !s.rules.spawnMonstersEnabled()) && category == mobCategoryMonster {
 		return
 	}
 	player := players[s.nextRandom()%uint64(len(players))]
@@ -1090,6 +1091,7 @@ func (s *Server) trySpawnMobCategory(players []*session, category mobCategoryCla
 	if dim == world.DimensionOverworld && !s.peaceful() && !hostileBlockedByBiome &&
 		(category == mobCategoryCount || category == mobCategoryMonster) && s.nextRandom()%2 == 0 {
 		if caveKind, caveKindOK := s.pickCaveHostileKind(); caveKindOK &&
+			caveKind != mobParched &&
 			s.naturalSpawnAllowed(dim, caveKind, counts, players) {
 			if caveY, caveOK := s.caveSpawnFloor(w, blockX, blockZ); caveOK &&
 				s.spawnLightAllowed(w, dim, blockX, caveY, blockZ, false) {
@@ -1172,6 +1174,9 @@ func (s *Server) trySpawnMobCategory(players []*session, category mobCategoryCla
 	}
 	if !s.spawnLightAllowed(w, dim, blockX, spawnY, blockZ,
 		mobVanillaCategoryOf(kind) != vanillaMobMonster) {
+		return
+	}
+	if kind == mobParched && !s.parchedCanSpawnAt(w, blockX, spawnY, blockZ) {
 		return
 	}
 	// 最后再过一层 per-chunk 密度上限（spawnNaturalMob 内，见 spawn_quota.go）。
@@ -1378,24 +1383,24 @@ var biomeHostileMobs = map[string][]mobKind{
 	"minecraft:jungle":                   {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch},
 	"minecraft:bamboo_jungle":            {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch},
 	"minecraft:sparse_jungle":            {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch},
-	"minecraft:ocean":                    {mobDrowned},
-	"minecraft:deep_ocean":               {mobDrowned},
-	"minecraft:warm_ocean":               {mobDrowned},
-	"minecraft:lukewarm_ocean":           {mobDrowned},
-	"minecraft:cold_ocean":               {mobDrowned},
-	"minecraft:deep_cold_ocean":          {mobDrowned},
-	"minecraft:frozen_ocean":             {mobDrowned},
-	"minecraft:deep_frozen_ocean":        {mobDrowned},
+	"minecraft:ocean":                    {mobDrowned, mobZombieNautilus},
+	"minecraft:deep_ocean":               {mobDrowned, mobZombieNautilus},
+	"minecraft:warm_ocean":               {mobDrowned, mobZombieNautilus},
+	"minecraft:lukewarm_ocean":           {mobDrowned, mobZombieNautilus},
+	"minecraft:cold_ocean":               {mobDrowned, mobZombieNautilus},
+	"minecraft:deep_cold_ocean":          {mobDrowned, mobZombieNautilus},
+	"minecraft:frozen_ocean":             {mobDrowned, mobZombieNautilus},
+	"minecraft:deep_frozen_ocean":        {mobDrowned, mobZombieNautilus},
 	"minecraft:river":                    {mobDrowned, mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
 	"minecraft:frozen_river":             {mobDrowned, mobStray, mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
 	"minecraft:forest":                   {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch},
 	"minecraft:birch_forest":             {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch},
 	"minecraft:dark_forest":              {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch},
-	"minecraft:plains":                   {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch},
-	"minecraft:sunflower_plains":         {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch},
+	"minecraft:plains":                   {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch, mobZombieHorse},
+	"minecraft:sunflower_plains":         {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch, mobZombieHorse},
 	"minecraft:taiga":                    {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch},
-	"minecraft:savanna":                  {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch},
-	"minecraft:savanna_plateau":          {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch},
+	"minecraft:savanna":                  {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch, mobZombieHorse},
+	"minecraft:savanna_plateau":          {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch, mobZombieHorse},
 	"minecraft:badlands":                 {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch},
 	"minecraft:eroded_badlands":          {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch},
 	"minecraft:wooded_badlands":          {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch},
@@ -1406,7 +1411,7 @@ var biomeHostileMobs = map[string][]mobKind{
 	"minecraft:windswept_hills":          {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
 	"minecraft:windswept_forest":         {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
 	"minecraft:windswept_gravelly_hills": {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
-	"minecraft:windswept_savanna":        {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
+	"minecraft:windswept_savanna":        {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobZombieHorse},
 	"minecraft:stony_shore":              {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
 	"minecraft:beach":                    {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
 	"minecraft:snowy_beach":              {mobStray, mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
@@ -2859,6 +2864,10 @@ func (s *Server) addMobSpawnWithPandaGenes(dim world.Dimension, kind mobKind, x,
 		CreakingSpawnChecked: kind == mobCreaking,
 	}
 	m.HorseJumpStrength = s.rollHorseJumpStrength(kind)
+	if kind == mobZombieHorse {
+		// 1.21.11 僵尸马随机速度区间 [0.175, 0.25]，由同一次随机属性派生以保持 RNG 序列稳定。
+		m.HorseSpeed = 0.175 + (m.HorseJumpStrength-0.5)*0.375
+	}
 	if zombieFamily(kind) {
 		// Zombie.randomizeReinforcementsChance：生成时把
 		// spawn_reinforcements 属性随机为 0–0.1。
@@ -3307,6 +3316,8 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	armorAbsorbed := s.absorbWolfArmorDamage(m, damage, s.playerAttackDamageTypeID, &packets)
 	if armorAbsorbed {
 		damage = 0
+	} else {
+		damage = applyMobBodyArmorReduction(m, damage, s.playerAttackDamageTypeID)
 	}
 	// Wither 半血后的护甲阶段按倍率减伤。
 	damage *= mobDamageMultiplier(m)
@@ -3350,7 +3361,7 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	reinforcements := s.alertZombieGroupWithReinforcementLocked(m, player.name)
 	s.alertPolarBearParentsLocked(m, player.name)
 	// 被动生物受击后逃跑（原版 PanicGoal 由 getLastHurtByMob 触发）。
-	if mobKinds[kind].passive {
+	if mobKinds[kind].passive && len(m.MobPassengers) == 0 {
 		m.PanicTicks = mobPanicTicks
 		m.PanicX, m.PanicZ = px, pz
 	}
@@ -3418,6 +3429,7 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 		m.Health = 0
 		m.Dead = true
 		m.DeadTicks = 0
+		s.detachDeadMobPassengerLocked(m)
 		packets = append(packets,
 			protocol.EncodeEntityEvent(m.ID, protocol.EntityEventDeath),
 			protocol.EncodeEntitySoundEffect(s.mobDeathSound(kind), protocol.SoundCategoryHostile, m.ID, 1, 1, 0),
@@ -3483,7 +3495,9 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 		sculkConsumed := s.dropMobLoot(kind, dim, x, y, z, lootingLevel(held), baby, true)
 		// 与原版一致：击杀经验以经验球形式掉落（玩家靠近后拾取）。幽匿
 		// 催化剂 bloom 已把经验转换成 sculk charge 时不再掉落经验球。
-		if !sculkConsumed {
+		if sculkConsumed {
+			advancementTriggerKillMobNearSculkCatalyst(s, player, mobKinds[kind].name)
+		} else {
 			s.spawnXPOrbs(dim, x, y+0.5, z, mobKinds[kind].experience)
 		}
 	}
@@ -3807,6 +3821,9 @@ func (s *Server) dropMobLoot(kind mobKind, dim world.Dimension, x, y, z float64,
 		}
 	case mobHusk:
 		spawn("minecraft:rotten_flesh", int32(s.nextRandom()%3)+s.lootingExtra(looting))
+	case mobZombieHorse:
+		// 1.21.11 僵尸马击杀掉落 2–3 腐肉（含抢夺加成）。
+		spawn("minecraft:rotten_flesh", 2+int32(s.nextRandom()%2)+s.lootingExtra(looting))
 	case mobCamelHusk:
 		spawn("minecraft:rotten_flesh", int32(s.nextRandom()%3)+s.lootingExtra(looting))
 	case mobCreaking:
@@ -4046,12 +4063,36 @@ func (s *Server) damagePlayer(player *session, amount float32, sourceName string
 // 默认死亡消息（“<玩家> was slain by <来源>”）。deathTemplate 使用 fmt 的
 // 单个 %s 占位玩家名，如 "%s tried to swim in lava"。
 func (s *Server) damagePlayerWithMessage(player *session, amount float32, sourceName string, sourceMobID, damageTypeID int32, sourcePosition *[3]float64, deathTemplate string) bool {
-	// 队伍友伤：原版 Team.isAllowFriendlyFire=false 时同队玩家造成的伤害被取消。
-	// sourceMobID 对玩家近战/箭矢是攻击者实体 ID；生物与环境伤害不受影响。
-	if sourceMobID != 0 && sourceMobID != player.entityID && s.hasTeams() {
-		if attacker := s.playerByEntityID(sourceMobID); attacker != nil &&
-			!s.friendlyFireAllowed(attacker, player) {
-			return false
+	if damageTypeID != 0 {
+		switch damageTypeID {
+		case s.fallDamageTypeID:
+			if !s.rules.fallDamageEnabled() {
+				return false
+			}
+		case s.drownDamageTypeID:
+			if !s.rules.drowningDamageEnabled() {
+				return false
+			}
+		case s.fireDamageTypeID, s.lavaDamageTypeID, s.campfireDamageTypeID, s.hotFloorDamageTypeID:
+			if !s.rules.fireDamageEnabled() {
+				return false
+			}
+		default:
+			if damageTypeID == freezeDamageType() && !s.rules.freezeDamageEnabled() {
+				return false
+			}
+		}
+	}
+	// PvP 与队伍友伤：minecraft:pvp=false 禁止玩家间伤害；
+	// Team.isAllowFriendlyFire=false 时同队玩家造成的伤害被取消。
+	if sourceMobID != 0 && sourceMobID != player.entityID {
+		if attacker := s.playerByEntityID(sourceMobID); attacker != nil {
+			if !s.rules.pvpEnabled() {
+				return false
+			}
+			if s.hasTeams() && !s.friendlyFireAllowed(attacker, player) {
+				return false
+			}
 		}
 	}
 	// 盾牌格挡：正面且不穿透盾牌的伤害完全由盾牌承受（不受护甲减伤影响）。
@@ -4155,4 +4196,162 @@ func (s *Server) damagePlayerWithMessage(player *session, amount float32, source
 		s.applyThornsReflect(player, sourceMobID, reflect)
 	}
 	return true
+}
+
+// spawnZombieHorseWithRider 按 1.21.11 规则在黑暗平原/热带草原自然生成
+// 僵尸马并附带手持长矛的僵尸骑手（计入敌对刷怪上限，骑手死亡有概率掉红蘑菇）。
+func (s *Server) spawnZombieHorseWithRider(dim world.Dimension, x, y, z float64) (*mob, *mob) {
+	horse := s.addMob(dim, mobZombieHorse, x, y, z)
+	if horse == nil {
+		return nil, nil
+	}
+	rider := s.addMob(dim, mobZombie, x, y+1.1, z)
+	if rider == nil {
+		return horse, nil
+	}
+	s.entityMu.Lock()
+	if spearID, err := registry.ItemID("minecraft:iron_spear"); err == nil {
+		rider.Equipment[protocol.EquipmentMainHand] = item.Stack{ItemID: spearID, Count: 1}
+	}
+	horse.MobPassengers = []*mob{rider}
+	rider.PassengerParentID = horse.ID
+	s.entityMu.Unlock()
+	return horse, rider
+}
+
+// dropZombieHorseRiderRedMushroom 结算僵尸马骑手死亡时概率掉落红蘑菇（50%）。
+func (s *Server) dropZombieHorseRiderRedMushroom(dim world.Dimension, x, y, z float64) bool {
+	if s.nextRandom()%2 != 0 {
+		return false
+	}
+	if id, err := registry.ItemID("minecraft:red_mushroom"); err == nil {
+		s.spawnMobLootStack(dim, item.Stack{ItemID: id, Count: 1}, x, y, z)
+		return true
+	}
+	return false
+}
+
+// zombieNautilusVariantForBiome 按 1.21.11 变种生成条件返回僵尸鹦鹉螺变种 ID：
+// minecraft:warm_ocean（#spawns_coral_variant_zombie_nautilus）返回 1（warm/coral），其余返回 0（temperate）。
+func zombieNautilusVariantForBiome(biome string) int32 {
+	if biome == "minecraft:warm_ocean" {
+		return 1
+	}
+	return 0
+}
+
+// spawnZombieNautilusWithDrownedRider 按 1.21.11 规则自然生成僵尸鹦鹉螺
+// （暖水海洋为珊瑚变种）并附带手持三叉戟的溺尸骑手。
+func (s *Server) spawnZombieNautilusWithDrownedRider(dim world.Dimension, x, y, z float64, biome string) (*mob, *mob) {
+	zn := s.addMob(dim, mobZombieNautilus, x, y, z)
+	if zn == nil {
+		return nil, nil
+	}
+	rider := s.addMob(dim, mobDrowned, x, y+0.6, z)
+	s.entityMu.Lock()
+	zn.ZombieNautilusVariant = zombieNautilusVariantForBiome(biome)
+	if rider != nil {
+		if tridentID, err := registry.ItemID("minecraft:trident"); err == nil {
+			rider.Equipment[protocol.EquipmentMainHand] = item.Stack{ItemID: tridentID, Count: 1}
+		}
+		zn.MobPassengers = []*mob{rider}
+		rider.PassengerParentID = zn.ID
+	}
+	s.entityMu.Unlock()
+	return zn, rider
+}
+
+// spawnNaturalNautilus 按 1.21.11 规则自然生成鹦鹉螺（5% 概率为幼年）。
+func (s *Server) spawnNaturalNautilus(dim world.Dimension, x, y, z float64) *mob {
+	if s.nextRandom()%20 == 0 {
+		return s.addBabyMob(dim, mobNautilus, x, y, z)
+	}
+	return s.addMob(dim, mobNautilus, x, y, z)
+}
+
+// nautilusAttractsDrowned 报告溺尸是否被附近 16 格内的鹦鹉螺吸引。
+func nautilusAttractsDrowned(drowned, nautilus *mob) bool {
+	if drowned == nil || nautilus == nil || drowned.Dead || nautilus.Dead {
+		return false
+	}
+	if drowned.Kind != mobDrowned || nautilus.Kind != mobNautilus || drowned.Dim != nautilus.Dim {
+		return false
+	}
+	return math.Hypot(drowned.X-nautilus.X, drowned.Z-nautilus.Z) <= 16 && math.Abs(drowned.Y-nautilus.Y) <= 8
+}
+
+// spawnCamelHuskWithRiders 按 1.21.11 规则自然生成骆驼尸壳，
+// 并同时附带前座持矛尸壳 + 后座持弓干尸双骑手。
+func (s *Server) spawnCamelHuskWithRiders(dim world.Dimension, x, y, z float64) (*mob, *mob, *mob) {
+	camel := s.addMob(dim, mobCamelHusk, x, y, z)
+	if camel == nil {
+		return nil, nil, nil
+	}
+	husk := s.addMob(dim, mobHusk, x, y+1.5, z)
+	parched := s.addMob(dim, mobParched, x, y+1.5, z)
+	s.entityMu.Lock()
+	var passengers []*mob
+	if husk != nil {
+		if spearID, err := registry.ItemID("minecraft:iron_spear"); err == nil {
+			husk.Equipment[protocol.EquipmentMainHand] = item.Stack{ItemID: spearID, Count: 1}
+		}
+		husk.PassengerParentID = camel.ID
+		passengers = append(passengers, husk)
+	}
+	if parched != nil {
+		if bowID, err := registry.ItemID("minecraft:bow"); err == nil {
+			parched.Equipment[protocol.EquipmentMainHand] = item.Stack{ItemID: bowID, Count: 1}
+		}
+		parched.PassengerParentID = camel.ID
+		passengers = append(passengers, parched)
+	}
+	camel.MobPassengers = passengers
+	s.entityMu.Unlock()
+	return camel, husk, parched
+}
+
+// detachDeadMobPassengerLocked 在死亡生物作为其他生物乘客时将其从坐骑解绑；
+// 若坐骑为骆驼尸壳且全部骑手均已死亡，则按 1.21.11 规则将骆驼尸壳转为已驯服并持久化。
+// 调用方必须持有 entityMu。
+func (s *Server) detachDeadMobPassengerLocked(m *mob) {
+	if m == nil || m.PassengerParentID == 0 {
+		return
+	}
+	parent := s.mobs[m.PassengerParentID]
+	m.PassengerParentID = 0
+	if parent == nil {
+		return
+	}
+	parent.MobPassengers = slices.DeleteFunc(parent.MobPassengers, func(p *mob) bool {
+		return p == nil || p.ID == m.ID || p.Dead
+	})
+	if parent.Kind == mobCamelHusk && len(parent.MobPassengers) == 0 {
+		parent.Tamed = true
+		parent.PersistenceRequired = true
+	}
+}
+
+// parchedCanSpawnAt 校验干尸 1.21.11 生成条件：仅限地表露天（不进洞穴）且方块光照为 0。
+func (s *Server) parchedCanSpawnAt(w *world.World, x, y, z int) bool {
+	if w == nil {
+		return false
+	}
+	col, ok := w.ColumnAtLoaded(x, z)
+	if !ok || !col.HasSolid || y < col.SolidY+1 {
+		return false
+	}
+	return w.LightAt(x, y, z, false) == 0
+}
+
+// mobAvoidsHazardBlock 报告驯服马在寻路/移动时是否应避开危险方块
+// （1.21.11：驯服马避开仙人掌与甜浆果丛）。
+func (s *Server) mobAvoidsHazardBlock(m *mob, state uint16) bool {
+	if m == nil || m.Kind != mobHorse || !m.Tamed {
+		return false
+	}
+	name, ok := s.blockNameOf(state)
+	if !ok {
+		return false
+	}
+	return name == "minecraft:cactus" || name == "minecraft:sweet_berry_bush"
 }

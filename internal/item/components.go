@@ -1279,7 +1279,7 @@ func readNestedStack(payload []byte, offset, depth int) (Stack, int, error) {
 		offset = next
 		start := offset
 		end, err := protocol.DecodeComponentPayload(payload, offset, id)
-		if err != nil || end <= start || end > len(payload) {
+		if err != nil || end < start || end > len(payload) {
 			return Stack{}, offset, fmt.Errorf("invalid nested component %d", id)
 		}
 		offset = end

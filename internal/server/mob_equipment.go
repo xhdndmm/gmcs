@@ -182,9 +182,9 @@ func (s *Server) damageMobHeadEquipmentLocked(m *mob, env *mobEnvironment) bool 
 	return true
 }
 
-// mobArmorValues 汇总生物盔甲的护甲值与韧性。
+// mobArmorValues 汇总生物盔甲（含 body 槽马铠/鹦鹉螺铠）的护甲值与韧性。
 func mobArmorValues(m *mob) (armor, toughness float32) {
-	for _, slot := range []int{protocol.EquipmentHead, protocol.EquipmentChest, protocol.EquipmentLegs, protocol.EquipmentFeet} {
+	for _, slot := range []int{protocol.EquipmentHead, protocol.EquipmentChest, protocol.EquipmentLegs, protocol.EquipmentFeet, protocol.EquipmentBody} {
 		stack := m.Equipment[slot]
 		if stack.IsEmpty() {
 			continue
@@ -195,6 +195,23 @@ func mobArmorValues(m *mob) (armor, toughness float32) {
 		}
 	}
 	return armor, toughness
+}
+
+// applyMobBodyArmorReduction 按原版 CombatRules.getDamageAfterAbsorb 对穿戴
+// body 槽护甲（马铠/鹦鹉螺铠等，不含已单独走狼铠吸收的狼）的生物减免伤害。
+func applyMobBodyArmorReduction(m *mob, damage float32, damageTypeID int32) float32 {
+	if m == nil || damage <= 0 || m.Kind == mobWolf {
+		return damage
+	}
+	body := m.Equipment[protocol.EquipmentBody]
+	if body.IsEmpty() || registry.DamageTypeInTag("minecraft:bypasses_armor", damageTypeID) {
+		return damage
+	}
+	stats, ok := registry.ArmorStats(body.ItemID)
+	if !ok || stats.Armor <= 0 {
+		return damage
+	}
+	return damageAfterArmor(damage, stats.Armor, stats.Toughness)
 }
 
 // strayArrowPotion 返回怪物箭矢携带的药水内容（0 = 普通箭）。
@@ -218,4 +235,19 @@ func mobHoldsTrident(m *mob) bool {
 func tridentItemID() int32 {
 	id, _ := registry.ItemID("minecraft:trident")
 	return id
+}
+
+// mobCanPickUpItem 报告生物是否允许拾取该物品作为装备：
+// 1.21.11 规则下，骷髅变种（骷髅/流浪者/沼骸/凋灵骷髅/干尸）与溺尸不再拾取任何长矛。
+func mobCanPickUpItem(kind mobKind, stack item.Stack) bool {
+	if stack.IsEmpty() {
+		return false
+	}
+	if isSpearStack(stack) {
+		switch kind {
+		case mobSkeleton, mobStray, mobBogged, mobWitherSkeleton, mobParched, mobDrowned:
+			return false
+		}
+	}
+	return true
 }

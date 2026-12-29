@@ -154,7 +154,7 @@ func TestPatrolSpawnerGatesAndCooldown(t *testing.T) {
 		instance := newHopperTestServer(t)
 		player := newPlayer(t, instance)
 		enablePatrolSpawner(instance)
-		if err := instance.rules.set("doMobSpawning", "false"); err != nil {
+		if err := instance.rules.set("minecraft:spawn_mobs", "false"); err != nil {
 			t.Fatalf("disable doMobSpawning: %v", err)
 		}
 

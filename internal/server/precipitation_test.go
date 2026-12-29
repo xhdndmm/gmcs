@@ -114,6 +114,7 @@ func TestTryPrecipitationFreezesWater(t *testing.T) {
 // TestTryPrecipitationStacksSnowLayers 验证已有雪层时会加厚一层（原版积雪堆积）。
 func TestTryPrecipitationStacksSnowLayers(t *testing.T) {
 	instance := newHopperTestServer(t)
+	instance.rules.storeInt("minecraft:max_snow_accumulation_height", snowMaxLayers)
 	x, groundY, z := farmTestSpot(t, instance)
 	setColumnBiome(t, instance, x, z, world.BiomeSnowyPlains)
 	w := instance.testWorld()

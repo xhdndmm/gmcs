@@ -45,8 +45,12 @@ const (
 	PlayPacketIDSetCenterChunk     = 0x5C // clientbound
 	PlayPacketIDSetDefaultSpawn    = 0x5F // clientbound
 	PlayPacketIDSetPlayerInventory = 0x6A // clientbound
+	// PlayPacketIDSelectAdvancementsTab 是 Select Advancements Tab（客户端选中进度页签，1.21.11 ID=83）。
+	PlayPacketIDSelectAdvancementsTab = 0x53 // clientbound
 	// PlayPacketIDSetHeldSlot 是 Set Held Slot（切换选中的快捷栏槽位）。
 	PlayPacketIDSetHeldSlot = 0x67 // clientbound
+	// PlayPacketIDStartConfiguration 是 Start Configuration（通知客户端切回配置阶段，1.21.11 ID=116）。
+	PlayPacketIDStartConfiguration = 0x74 // clientbound
 	// PlayPacketIDUpdateTime 是 Update Time（世界时间）。
 	PlayPacketIDUpdateTime = 0x6F // clientbound
 	// PlayPacketIDUpdateAttributes 是 Update Attributes（实体属性基础值与修饰符）。
@@ -489,6 +493,23 @@ func EncodeSetPlayerInventory(slot int32, slotData []byte) []byte {
 func EncodeSetHeldSlot(slot int32) []byte {
 	packet := AppendVarInt(nil, int32(PlayPacketIDSetHeldSlot))
 	return AppendVarInt(packet, slot)
+}
+
+// EncodeSelectAdvancementsTab 编码 Select Advancements Tab（0x53）：
+// tabID 非空时写入 true + Identifier，空字符串时写入 false（清除选中页签）。
+func EncodeSelectAdvancementsTab(tabID string) []byte {
+	packet := AppendVarInt(nil, int32(PlayPacketIDSelectAdvancementsTab))
+	if tabID == "" {
+		return AppendBool(packet, false)
+	}
+	packet = AppendBool(packet, true)
+	return AppendString(packet, tabID)
+}
+
+// EncodeStartConfiguration 编码 Start Configuration（0x74）：空负载，
+// 通知客户端进入重配置流程并回送 Configuration Acknowledged（0x0F）。
+func EncodeStartConfiguration() []byte {
+	return AppendVarInt(nil, int32(PlayPacketIDStartConfiguration))
 }
 
 // UnpackPosition 解包协议的 Position 类型（与 PackPosition 互逆）。

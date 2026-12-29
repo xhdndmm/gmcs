@@ -212,7 +212,7 @@ func TestF27EffectSaturationRestoresFoodAndSaturation(t *testing.T) {
 func TestF27EffectSplashPotionAffectsMobs(t *testing.T) {
 	instance := f27EffectTestServer(t, "F27SplashMobs")
 	x, y, z := instance.spawnPositionFor(world.DimensionOverworld)
-	near := f27EffectAddMob(t, instance, mobZombie, x+1, y, z)
+	near := f27EffectAddMob(t, instance, mobCow, x+1, y, z)
 	far := f27EffectAddMob(t, instance, mobCow, x+8, y, z)
 
 	instance.applySplashPotion(world.DimensionOverworld, x, y, z, registry.PotionPoison+1, nil)
@@ -234,7 +234,7 @@ func TestF27EffectSplashPotionAffectsMobs(t *testing.T) {
 func TestF27EffectLingeringCloudAffectsMobs(t *testing.T) {
 	instance := f27EffectTestServer(t, "F27CloudMobs")
 	x, y, z := instance.spawnPositionFor(world.DimensionOverworld)
-	m := f27EffectAddMob(t, instance, mobZombie, x+1, y, z)
+	m := f27EffectAddMob(t, instance, mobCow, x+1, y, z)
 
 	instance.addPotionCloud(potionShatter{
 		dim: world.DimensionOverworld, x: x, y: y, z: z,

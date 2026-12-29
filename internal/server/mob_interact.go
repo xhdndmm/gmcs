@@ -86,7 +86,7 @@ func mobBodyEquipmentAllowed(kind mobKind, stack item.Stack) bool {
 		return strings.HasSuffix(name, "_horse_armor")
 	case mobWolf:
 		return name == wolfArmorItemName
-	case mobZombieNautilus:
+	case mobNautilus, mobZombieNautilus:
 		return strings.HasSuffix(name, "_nautilus_armor")
 	case mobLlama, mobTraderLlama:
 		return registry.ItemInTag("minecraft:wool_carpets", stack.ItemID)
@@ -104,8 +104,8 @@ func mobBodyEquipmentAllowed(kind mobKind, stack item.Stack) bool {
 // AbstractNautilus.canUseSlot 要求 body/saddle 槽的拥有者已驯服且非幼年，
 // 因此野生僵尸鹦鹉螺不会穿鹦鹉螺铠甲。
 func mobAcceptsBodyEquipment(m *mob, player *session) bool {
-	if m.Kind == mobZombieNautilus {
-		return m.Tamed
+	if m.Kind == mobNautilus || m.Kind == mobZombieNautilus {
+		return m.Tamed && !m.Baby
 	}
 	if m.Kind == mobHappyGhast {
 		// HappyGhast.canUseSlot：活着的成年个体才能使用 BODY 槽。
@@ -138,6 +138,10 @@ func (s *Server) tryPigInteraction(player *session, targetID int32) bool {
 	// 骑乘交互入口对应这个右键动作，因此任何有效交互都应清除自然反弃用。
 	if m.Kind == mobCamelHusk {
 		m.PersistenceRequired = true
+		if len(m.MobPassengers) > 0 {
+			s.entityMu.Unlock()
+			return false
+		}
 	}
 	// 食物优先于骑乘（原版 Animal/AbstractHorse.mobInteract 先处理喂食）；
 	// 返回 false 交给 handleInteract 的食物/繁殖分支。
@@ -171,6 +175,10 @@ func (s *Server) tryPigInteraction(player *session, targetID int32) bool {
 			return false
 		}
 		m.Saddle = true
+		if m.Kind == mobNautilus || m.Kind == mobZombieNautilus {
+			m.SaddleHomeSet = true
+			m.SaddleHomeX, m.SaddleHomeY, m.SaddleHomeZ = m.X, m.Y, m.Z
+		}
 		// gmcs 没有独立的马驯服小游戏；给可骑乘的 AbstractHorse 上鞍即视为
 		// 已驯服，使箱子驴/骡与羊驼的箱子交互可达（原版由驯服流程设置）。
 		switch m.Kind {
@@ -190,7 +198,7 @@ func (s *Server) tryPigInteraction(player *session, targetID int32) bool {
 		// 猪鞍与鹦鹉螺鞍都走 EquipmentSlot.SADDLE（协议槽 7）的 Set Equipment
 		// 包（1.21.11 的鞍不再是实体元数据；猪索引 17 是 DATA_BOOST_TIME）。
 		// 快乐恶魂挽具由 body 装备分支发送 Set Equipment。
-		if m.Kind == mobPig || m.Kind == mobNautilus {
+		if m.Kind == mobPig || m.Kind == mobNautilus || m.Kind == mobZombieNautilus {
 			if packet := mobSaddleEquipmentPacket(id); packet != nil {
 				s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
 			}
@@ -252,7 +260,10 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 		return
 	}
 	// 已驯服的狼：主人手持剪刀右键取下狼铠（原版 Entity.attemptToShearEquipment）。
-	if s.tryShearWolfArmor(player, details) {
+	if s.tryTransferLeashToMob(player, details) {
+		return
+	}
+	if s.tryShearWolfArmor(player, details) || s.tryShearMobSaddle(player, details) {
 		return
 	}
 	// 已驯服的鹦鹉：主人空手右键放到左/右肩。
@@ -346,9 +357,14 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 			m.LeashHolder = [16]byte{}
 			m.LeashHolderID = 0
 			packets = append(packets, protocol.EncodeSetEntityLink(m.ID, 0))
-		} else {
+		} else if len(m.MobPassengers) == 0 {
+			// 1.21.11 MC-304212：被其他生物骑乘时禁止拴绳；移除骑手后可正常拴绳。
 			m.LeashHolder = player.uuid
 			m.LeashHolderID = player.entityID
+			m.LeashAttachTick = s.worldAge.Load()
+			if m.Kind == mobZombieHorse {
+				m.PersistenceRequired = true
+			}
 			packets = append(packets, protocol.EncodeSetEntityLink(m.ID, player.entityID))
 			consumed = true
 		}
@@ -523,6 +539,9 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 		equipped := held
 		equipped.Count = 1
 		m.Equipment[protocol.EquipmentBody] = equipped
+		if m.Kind == mobZombieHorse {
+			m.PersistenceRequired = true
+		}
 		packets = append(packets, mobEquipmentPacket(m))
 		consumed = true
 	} else if (m.Kind == mobCow || m.Kind == mobMooshroom) && !m.Baby && isItem(held, "minecraft:bucket") {
@@ -541,6 +560,15 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 		if stack, ok := s.rollPiglinBarter(); ok {
 			m.PiglinBarterTicks = piglinBarterAdmireTicks
 			m.PiglinBarterResult = stack
+			consumed = true
+		}
+	} else if m.Kind == mobZombieHorse && !m.Baby && isItem(held, "minecraft:red_mushroom") {
+		// 1.21.11 僵尸马：红蘑菇治疗（+3 HP）并将僵尸马转为持久化。
+		m.PersistenceRequired = true
+		if m.Health < stats.health {
+			m.Health = min(stats.health, m.Health+3)
+			packets = append(packets, protocol.EncodeEntityMetadataFloat(
+				m.ID, protocol.EntityMetadataLivingHealthIndex, m.Health))
 			consumed = true
 		}
 	} else if m.Kind == mobCamelHusk && !m.Baby && m.Health < stats.health &&
@@ -768,6 +796,9 @@ func armorStandSwapItem(player *session, m *mob, slot int, held item.Stack, hand
 
 // mobAcceptsFood 报告物品是否属于该生物的食用标签。
 func mobAcceptsFood(kind mobKind, stack item.Stack) bool {
+	if kind == mobZombieHorse {
+		return isItem(stack, "minecraft:red_mushroom")
+	}
 	tag := mobFoodTag(kind)
 	return tag != "" && registry.ItemInTag(tag, stack.ItemID)
 }
@@ -1051,5 +1082,99 @@ func (s *Server) tryShearWolfArmor(player *session, details protocol.InteractDet
 			sound, protocol.SoundCategoryNeutral, id, 1, 1, 0), x, z, s.playerSnapshot())
 	}
 	s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+	return true
+}
+
+// tryShearMobSaddle 处理手持剪刀右键取下鹦鹉螺/僵尸鹦鹉螺的鞍
+// （1.21.11 AbstractNautilus：未潜行、无乘客且已上鞍时取下鞍并清除 16 格游荡中心）。
+func (s *Server) tryShearMobSaddle(player *session, details protocol.InteractDetails) bool {
+	if player.sneaking {
+		return false
+	}
+	handSlot := player.selectedHotbarSlot()
+	if details.Hand == 1 {
+		handSlot = item.SlotOffhand
+	}
+	if !isItem(player.inventory.Get(handSlot), "minecraft:shears") {
+		return false
+	}
+	px, py, pz, _, _ := player.playerPosition()
+	s.entityMu.Lock()
+	m := s.mobs[details.TargetID]
+	if m == nil || m.Dead || m.Dim != player.dimensionID() ||
+		(m.Kind != mobNautilus && m.Kind != mobZombieNautilus) ||
+		!m.Saddle || m.Passenger != nil || len(m.MobPassengers) > 0 ||
+		math.Hypot(px-m.X, pz-m.Z) > playerEntityInteractionRange(player) || math.Abs(py-m.Y) > 4 {
+		s.entityMu.Unlock()
+		return false
+	}
+	m.Saddle = false
+	m.SaddleHomeSet = false
+	id, dim, x, y, z := m.ID, m.Dim, m.X, m.Y, m.Z
+	packet := protocol.EncodeSetEquipment(id, []protocol.EquipmentSlotEntry{{Slot: nautilusSaddleEquipmentSlot, Data: item.Empty().AppendSlot(nil)}})
+	s.entityMu.Unlock()
+
+	creative := player.gameModeID() == uint8(config.GameModeCreative)
+	if !creative {
+		player.damageInventoryItem(handSlot, 1)
+	}
+	if saddleID, err := registry.ItemID("minecraft:saddle"); err == nil {
+		s.spawnItem(dim, item.Stack{ItemID: saddleID, Count: 1}, x, y+0.5, z, 0, 0.1, 0, itemPickupDelayPlayer)
+	}
+	if sound, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:item.shears.snip"); ok {
+		s.broadcastToNearby(dim, protocol.EncodeEntitySoundEffect(
+			sound, protocol.SoundCategoryNeutral, id, 1, 1, 0), x, z, s.playerSnapshot())
+	}
+	if packet != nil {
+		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+	}
+	return true
+}
+
+// tryTransferLeashToMob 处理 1.21.6–1.21.11 潜行右键生物转移拴绳：
+// 将玩家当前牵引且在 10 格内的所有生物转移绑定到目标生物（目标被生物骑乘时禁止）。
+func (s *Server) tryTransferLeashToMob(player *session, details protocol.InteractDetails) bool {
+	if !player.sneaking && !details.Sneaking {
+		return false
+	}
+	px, py, pz, _, _ := player.playerPosition()
+	now := s.worldAge.Load()
+	s.entityMu.Lock()
+	target := s.mobs[details.TargetID]
+	if target == nil || target.Dead || target.Dim != player.dimensionID() ||
+		len(target.MobPassengers) > 0 ||
+		math.Hypot(px-target.X, pz-target.Z) > playerEntityInteractionRange(player) || math.Abs(py-target.Y) > 4 {
+		s.entityMu.Unlock()
+		return false
+	}
+	var links []pendingPacket
+	for _, other := range s.mobs {
+		if other == nil || other == target || other.Dead || other.Dim != target.Dim {
+			continue
+		}
+		if other.LeashHolder != player.uuid {
+			continue
+		}
+		if math.Hypot(other.X-target.X, other.Z-target.Z) > 10 {
+			continue
+		}
+		other.LeashHolder = target.UUID
+		other.LeashHolderID = target.ID
+		other.LeashAttachTick = now
+		links = append(links, pendingPacket{
+			dim:    other.Dim,
+			packet: protocol.EncodeSetEntityLink(other.ID, target.ID),
+			x:      other.X,
+			z:      other.Z,
+		})
+	}
+	s.entityMu.Unlock()
+	if len(links) == 0 {
+		return false
+	}
+	snapshot := s.playerSnapshot()
+	for _, link := range links {
+		s.broadcastToNearby(link.dim, link.packet, link.x, link.z, snapshot)
+	}
 	return true
 }

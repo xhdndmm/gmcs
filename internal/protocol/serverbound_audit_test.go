@@ -135,10 +135,9 @@ var serverboundPackets = []serverboundPacket{
 	},
 	{
 		constName: "PlayServerboundPacketIDSetDifficulty", id: 0x03, stage: "play",
-		parse: "ParseSetDifficulty", completeness: "ignored",
-		note: "1.21.11 的 Set Difficulty：单个 VarInt（0–3）。gmcs 的难度由服务端配置/命令维护，" +
-			"不采纳客户端改难度请求，play switch 没有该分支，default 丢弃不会改变权威难度。",
-		verifiedBy: []string{"TestF39C2SParseSetDifficulty"},
+		parse: "ParseSetDifficulty", handler: "session.handleSetDifficulty", completeness: "full",
+		note:       "1.21.11 的 Set Difficulty：单个 VarInt（0–3）；2 级及以上管理员且难度未锁定时修改世界难度并广播 Change Difficulty。",
+		verifiedBy: []string{"TestF39C2SParseSetDifficulty", "TestF40C2SDifficultyFollowsOperatorAndLock", "TestF40C2SDifficultyRequiresOperator"},
 	},
 	{
 		constName: "PlayServerboundPacketIDChangeGameMode", id: 0x04, stage: "play",
@@ -212,10 +211,9 @@ var serverboundPackets = []serverboundPacket{
 	},
 	{
 		constName: "PlayServerboundPacketIDConfigurationAcknowledged", id: 0x0F, stage: "play",
-		parse: "ParseConfigurationAcknowledged", completeness: "ignored",
-		note: "1.21.11 的 Configuration Acknowledged：空负载，客户端确认服务端发起的重配置。" +
-			"gmcs 不发送 Start Configuration，因而不存在等待该确认的状态，default 丢弃不 panic、不断线。",
-		verifiedBy: []string{"TestF39C2SParseConfigurationAcknowledged"},
+		parse: "ParseConfigurationAcknowledged", handler: "session.handleConfigurationAcknowledged", completeness: "full",
+		note:       "1.21.11 的 Configuration Acknowledged：空负载；服务端发送 Start Configuration（0x74）后接收确认并进入 runConfiguration，未请求重配置时校验空负载后安全忽略。",
+		verifiedBy: []string{"TestF39C2SParseConfigurationAcknowledged", "TestServerboundConfigurationAcknowledgedReconfigures"},
 	},
 	{
 		constName: "PlayServerboundPacketIDContainerButtonClick", id: 0x10, stage: "play",
@@ -239,10 +237,9 @@ var serverboundPackets = []serverboundPacket{
 	},
 	{
 		constName: "PlayServerboundPacketIDSetSlotState", id: 0x13, stage: "play",
-		parse: "ParseSetSlotState", completeness: "ignored",
-		note: "1.21.11 的 Set Slot State：slot id + window id 两个 VarInt 与一个状态布尔。" +
-			"gmcs 尚未实现需要该槽位状态的 UI 逻辑，play switch 没有分支，default 丢弃不改变权威物品栏。",
-		verifiedBy: []string{"TestF39C2SParseSetSlotState"},
+		parse: "ParseSetSlotState", handler: "session.handleSetSlotState", completeness: "full",
+		note:       "1.21.11 的 Set Slot State：slot id + window id + state；校验旁观模式、窗口 ID、槽位 0–8 与空槽限制后更新合成器禁用位掩码并广播 Container Set Data。",
+		verifiedBy: []string{"TestF39C2SParseSetSlotState", "TestServerboundSetSlotStateSyncsCrafter"},
 	},
 	{
 		constName: "PlayServerboundPacketIDCookieResponse", id: 0x14, stage: "play",
@@ -278,10 +275,9 @@ var serverboundPackets = []serverboundPacket{
 	},
 	{
 		constName: "PlayServerboundPacketIDLockDifficulty", id: 0x1C, stage: "play",
-		parse: "ParseLockDifficulty", completeness: "ignored",
-		note: "1.21.11 的 Lock Difficulty：单个布尔，原版用于锁定/解锁难度。" +
-			"gmcs 未提供难度锁 UI，服务端难度保持配置值，play switch 没有分支，default 丢弃不改变已实现状态。",
-		verifiedBy: []string{"TestF39C2SParseLockDifficulty"},
+		parse: "ParseLockDifficulty", handler: "session.handleLockDifficulty", completeness: "full",
+		note:       "1.21.11 的 Lock Difficulty：单个布尔；2 级及以上管理员可切换锁定状态并广播 Change Difficulty。",
+		verifiedBy: []string{"TestF39C2SParseLockDifficulty", "TestF40C2SDifficultyFollowsOperatorAndLock", "TestF40C2SDifficultyRequiresOperator"},
 	},
 	{
 		constName: "PlayServerboundPacketIDPlayerPosition", id: 0x1D, stage: "play",
@@ -322,17 +318,15 @@ var serverboundPackets = []serverboundPacket{
 	},
 	{
 		constName: "PlayServerboundPacketIDPickItemFromBlock", id: 0x23, stage: "play",
-		parse: "ParsePickItemFromBlock", completeness: "ignored",
-		note: "1.21.11 的 Pick Item From Block：BlockPos + includeData 布尔（创造模式中键选取）。" +
-			"gmcs 未实现该快捷操作的回包，default 丢弃只影响客户端本地选取，不改变权威物品栏。",
-		verifiedBy: []string{"TestF39C2SParsePickItemFromBlock"},
+		parse: "ParsePickItemFromBlock", handler: "session.handlePickItemFromBlock", completeness: "partial",
+		note:       "1.21.11 的 Pick Item From Block：校验交互距离与已加载区块，将方块映射为物品后切换快捷栏或创造模式写入；includeData 的方块实体数据组件复制暂未实现。",
+		verifiedBy: []string{"TestF39C2SParsePickItemFromBlock", "TestServerboundPickItemFromBlock"},
 	},
 	{
 		constName: "PlayServerboundPacketIDPickItemFromEntity", id: 0x24, stage: "play",
-		parse: "ParsePickItemFromEntity", completeness: "ignored",
-		note: "1.21.11 的 Pick Item From Entity：entity id VarInt + includeData 布尔（创造模式中键选取）。" +
-			"gmcs 未实现该快捷操作的回包，default 丢弃只影响客户端本地选取，不改变权威物品栏。",
-		verifiedBy: []string{"TestF39C2SParsePickItemFromEntity"},
+		parse: "ParsePickItemFromEntity", handler: "session.handlePickItemFromEntity", completeness: "partial",
+		note:       "1.21.11 的 Pick Item From Entity：校验同维度实体与交互距离，映射生物刷怪蛋/载具/展示框/画作物品并同步快捷栏；includeData 实体 NBT 复制暂未实现。",
+		verifiedBy: []string{"TestF39C2SParsePickItemFromEntity", "TestServerboundPickItemFromEntity"},
 	},
 	{
 		constName: "PlayServerboundPacketIDPingRequest", id: 0x25, stage: "play",
@@ -373,10 +367,9 @@ var serverboundPackets = []serverboundPacket{
 	},
 	{
 		constName: "PlayServerboundPacketIDPong", id: 0x2C, stage: "play",
-		parse: "ParsePlayPong", completeness: "ignored",
-		note: "1.21.11 的 Pong（0x2C）：单个 i32，回应服务端 Play Ping（clientbound 0x3B）。" +
-			"gmcs 不在 Play 阶段发送 Ping，没有待匹配的请求，default 丢弃不 panic、不断线。",
-		verifiedBy: []string{"TestF39C2SParsePlayPong"},
+		parse: "ParsePlayPong", handler: "session.handlePingResponse", completeness: "full",
+		note:       "1.21.11 的 Pong（0x2C）：单个 i32，回应服务端 Play Ping（clientbound 0x3B）并更新会话延迟统计；不匹配的 Pong 静默忽略。",
+		verifiedBy: []string{"TestF39C2SParsePlayPong", "TestServerboundPlayPongUpdatesLatency"},
 	},
 	{
 		constName: "PlayServerboundPacketIDRecipeBookChangeSettings", id: 0x2D, stage: "play",
@@ -400,10 +393,9 @@ var serverboundPackets = []serverboundPacket{
 	},
 	{
 		constName: "PlayServerboundPacketIDAdvancementTab", id: 0x31, stage: "play",
-		parse: "ParseAdvancementTab", completeness: "ignored",
-		note: "1.21.11 的 Advancement Tab（原版 ServerboundSeenAdvancementsPacket）：action + 可选页签 Identifier。" +
-			"gmcs 不按该包维护进度界面状态，play switch 没有分支，default 丢弃不改变已保存的进度数据。",
-		verifiedBy: []string{"TestF39C2SParseAdvancementTab"},
+		parse: "ParseAdvancementTab", handler: "session.handleAdvancementTab", completeness: "full",
+		note:       "1.21.11 的 Advancement Tab（0x31）：校验 action（0/1）与 Identifier；有效根进度页签保存选中状态并回送 Select Advancements Tab（0x53），关闭或无效页签清空选中状态。",
+		verifiedBy: []string{"TestF39C2SParseAdvancementTab", "TestServerboundAdvancementTabSelectsAndClears"},
 	},
 	{
 		constName: "PlayServerboundPacketIDSelectTrade", id: 0x32, stage: "play",

@@ -31,7 +31,7 @@ func (s *Server) handleWorldBorderCommand(player *session, argument string) {
 	switch fields[0] {
 	case "set", "add":
 		if len(fields) < 2 || len(fields) > 3 {
-			player.tryWrite(protocol.EncodeSystemChat("用法：/worldborder set|add <尺寸> [秒]"))
+			player.tryWrite(protocol.EncodeSystemChat("用法：/worldborder set|add <尺寸> [时间]"))
 			return
 		}
 		value, err := strconv.ParseFloat(fields[1], 64)
@@ -51,18 +51,12 @@ func (s *Server) handleWorldBorderCommand(player *session, argument string) {
 		}
 		ticks := 0
 		if len(fields) == 3 {
-			seconds, err := strconv.ParseFloat(fields[2], 64)
-			if err != nil || seconds < 0 || math.IsNaN(seconds) || math.IsInf(seconds, 0) {
+			parsedTicks, ok := parseWorldBorderTimeTicks(fields[2])
+			if !ok {
 				player.tryWrite(protocol.EncodeSystemChat("时间无效。"))
 				return
 			}
-			// 0 秒与原版一致表示立即切换；超大时长夹到协议上限，避免
-			// float64→int 溢出成负数而误触发立即切换。
-			if ticksFloat := math.Ceil(seconds * 20); ticksFloat > float64(math.MaxInt32) {
-				ticks = math.MaxInt32
-			} else {
-				ticks = int(ticksFloat)
-			}
+			ticks = parsedTicks
 		}
 		packet := s.setWorldBorderTimedLerp(centerX, centerZ, size, ticks)
 		s.broadcastWorldBorderPacket(player, packet)
@@ -148,4 +142,39 @@ func (s *Server) broadcastWorldBorderPacket(player *session, packet []byte) {
 	if err := s.saveLevelState(); err != nil {
 		player.tryWrite(protocol.EncodeSystemChat("边界已切换，但保存失败：" + err.Error()))
 	}
+}
+
+// parseWorldBorderTimeTicks 按 1.21.11 原版 TimeArgument 语义解析 /worldborder
+// set|add 的时长参数：默认单位为 tick（可带 t 后缀），支持 s（20 tick）与
+// d（24000 tick）后缀。0 表示立即切换；负数/NaN/Inf/未知后缀拒绝；超大时长
+// 夹取到 math.MaxInt32。
+func parseWorldBorderTimeTicks(raw string) (int, bool) {
+	if raw == "" {
+		return 0, false
+	}
+	multiplier := 1.0
+	numStr := raw
+	switch raw[len(raw)-1] {
+	case 't':
+		multiplier = 1.0
+		numStr = raw[:len(raw)-1]
+	case 's':
+		multiplier = 20.0
+		numStr = raw[:len(raw)-1]
+	case 'd':
+		multiplier = 24000.0
+		numStr = raw[:len(raw)-1]
+	}
+	if numStr == "" {
+		return 0, false
+	}
+	val, err := strconv.ParseFloat(numStr, 64)
+	if err != nil || val < 0 || math.IsNaN(val) || math.IsInf(val, 0) {
+		return 0, false
+	}
+	ticksFloat := math.Round(val * multiplier)
+	if ticksFloat > float64(math.MaxInt32) {
+		return math.MaxInt32, true
+	}
+	return int(ticksFloat), true
 }

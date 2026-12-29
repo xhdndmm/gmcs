@@ -581,7 +581,7 @@ func (s *Server) tickPlayerGravity(players []*session) {
 			s.tickPlayerBubbleColumn(player, w, x, y, z, yaw, pitch, upward)
 			continue
 		}
-		if feetInWater(w, x, y, z) || feetOnClimbable(w, x, y, z) ||
+		if feetInWater(w, x, y, z) || feetOnClimbableForPhysics(w, x, y, z, gliding) ||
 			player.effectLevel(registry.MobEffectLevitation) > 0 {
 			continue
 		}
@@ -1120,4 +1120,30 @@ func (s *Server) ageFrostWalkerIce(key containerKey) int32 {
 	}
 	s.broadcastBlockUpdate(key.dim, key.x, key.y, key.z, int32(next))
 	return s.randIntBetween(frostWalkerIceStepMin, frostWalkerIceStepMax)
+}
+
+// canGlideThroughBlock 报告方块是否属于 1.21.11 #minecraft:can_glide_through 标签
+// （普通藤蔓、缠怨藤、垂泪藤、洞穴藤蔓）：鞘翅滑翔穿过这类方块时不中断滑翔。
+func canGlideThroughBlock(state uint16) bool {
+	name, ok := registry.BlockNameByState(state)
+	if !ok {
+		return false
+	}
+	blockID, ok := registry.StaticEntryID("minecraft:block", name)
+	if !ok {
+		return false
+	}
+	return registry.BlockInTag("minecraft:can_glide_through", blockID)
+}
+
+// feetOnClimbableForPhysics 在滑翔状态下放行 #minecraft:can_glide_through 方块。
+func feetOnClimbableForPhysics(w *world.World, x, y, z float64, gliding bool) bool {
+	if !feetOnClimbable(w, x, y, z) {
+		return false
+	}
+	if !gliding {
+		return true
+	}
+	state := w.BlockAtNoLoad(int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z)))
+	return !canGlideThroughBlock(state)
 }

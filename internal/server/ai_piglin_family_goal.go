@@ -89,7 +89,13 @@ func (g *goalPiglinCore) step(ctx *aiContext) {
 	attemptedMove, moved := false, false
 	if ctx.playerTarget != nil && ctx.playerTargetDistance <= ctx.stats.followRange {
 		px, py, pz, _, _ := ctx.playerTarget.playerPosition()
-		// 3. 持弩猪灵远程射击与近身撤退（不退化为纯近战）。
+		// 3. 持长矛猪灵/僵尸猪灵按长矛冲锋 AI 靠近并按长矛攻击距离与冷却攻击。
+		if (m.Kind == mobPiglin || m.Kind == mobZombifiedPiglin) && !m.Baby &&
+			isSpearStack(m.Equipment[protocol.EquipmentMainHand]) {
+			spearGoalTickForTarget(ctx, ctx.playerTarget)
+			return
+		}
+		// 4. 持弩猪灵远程射击与近身撤退（不退化为纯近战）。
 		if m.Kind == mobPiglin && !m.Baby && isItem(m.Equipment[protocol.EquipmentMainHand], "minecraft:crossbow") &&
 			ctx.playerTargetDistance <= piglinCrossbowRange &&
 			attackPathClear(ctx.w, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz) {
@@ -123,8 +129,9 @@ func (g *goalPiglinCore) step(ctx *aiContext) {
 }
 
 func init() {
-	for _, kind := range []mobKind{mobPiglinBrute, mobHoglin, mobZoglin, mobZombifiedPiglin} {
+	for _, kind := range []mobKind{mobPiglinBrute, mobHoglin, mobZoglin} {
 		registerGoalMob(kind, []aiGoal{neutralMeleeCore}, []aiGoal{neutralTargetGoal})
 	}
+	registerGoalMob(mobZombifiedPiglin, []aiGoal{piglinCoreGoal}, []aiGoal{neutralTargetGoal})
 	registerGoalMob(mobPiglin, []aiGoal{piglinCoreGoal}, []aiGoal{neutralTargetGoal})
 }

@@ -59,28 +59,48 @@ type placedFeature struct {
 	// 字段）在 112/258 个 placed 里与 placed 名不同（如 moss_patch），用它查
 	// 会查不到群系集合而被当成“无限制”，让洞穴苔藓等群系专属地物泄漏到
 	// 海洋/平原。
-	name       string
-	kind       string
-	ore        *oreConfiguration
-	tree       *treeConfiguration
-	selector   *selectorConfiguration
-	patch      *patchConfiguration
-	simple     *simpleBlockConfiguration
-	spring     *springConfiguration
-	seagrass   *seagrassConfiguration
-	lake       *lakeConfiguration
-	vegetation *vegetationPatchConfiguration
-	pile       *pileConfiguration
-	disk       *diskConfiguration
-	bamboo     *bambooConfiguration
-	kelp       *kelpConfiguration
-	multiface  *multifaceConfiguration
-	fossil     *fossilConfiguration
-	fallenTree *fallenTreeConfiguration
-	geode      *geodeConfiguration
-	extra      *extraFeature
-	placements []placementModifier
-	supported  bool
+	name              string
+	kind              string
+	ore               *oreConfiguration
+	tree              *treeConfiguration
+	selector          *selectorConfiguration
+	patch             *patchConfiguration
+	simple            *simpleBlockConfiguration
+	spring            *springConfiguration
+	seagrass          *seagrassConfiguration
+	lake              *lakeConfiguration
+	vegetation        *vegetationPatchConfiguration
+	pile              *pileConfiguration
+	disk              *diskConfiguration
+	bamboo            *bambooConfiguration
+	kelp              *kelpConfiguration
+	multiface         *multifaceConfiguration
+	fossil            *fossilConfiguration
+	fallenTree        *fallenTreeConfiguration
+	geode             *geodeConfiguration
+	extra             *extraFeature
+	placements        []placementModifier
+	supported         bool
+	unsupportedReason string
+}
+
+// UnsupportedFeatures 返回保留在注册表中（以维持 feature index 不变）
+// 但尚未接入运行时的地物名称及其原因。
+func (r *featureRegistry) UnsupportedFeatures() map[string]string {
+	if r == nil {
+		return nil
+	}
+	out := make(map[string]string)
+	for name, placed := range r.placed {
+		if !placed.supported {
+			reason := placed.unsupportedReason
+			if reason == "" {
+				reason = "unsupported feature"
+			}
+			out[name] = reason
+		}
+	}
+	return out
 }
 
 func (p placedFeature) hasRuntime() bool {
@@ -720,6 +740,7 @@ func parseFeatureRegistry(data *Data) (*featureRegistry, error) {
 			extra, ok := parseExtraFeature(placed.kind, configured.Config)
 			if !ok {
 				placed.supported = false
+				placed.unsupportedReason = fmt.Sprintf("unsupported configured_feature type %q", placed.kind)
 			} else {
 				placed.extra = extra
 			}
@@ -731,11 +752,17 @@ func parseFeatureRegistry(data *Data) (*featureRegistry, error) {
 			}
 			if !modifier.supported {
 				placed.supported = false
+				if placed.unsupportedReason == "" {
+					placed.unsupportedReason = fmt.Sprintf("unsupported placement modifier %q", modifier.kind)
+				}
 			}
 			placed.placements = append(placed.placements, modifier)
 		}
-		if placed.ore == nil && placed.tree == nil && placed.selector == nil && placed.patch == nil && placed.simple == nil && placed.spring == nil && placed.seagrass == nil && placed.lake == nil && placed.vegetation == nil && placed.pile == nil && placed.disk == nil && placed.bamboo == nil && placed.kelp == nil && placed.multiface == nil && placed.fossil == nil && placed.fallenTree == nil && placed.geode == nil && placed.extra == nil {
+		if !placed.hasRuntime() {
 			placed.supported = false
+			if placed.unsupportedReason == "" {
+				placed.unsupportedReason = fmt.Sprintf("no runtime handler for configured_feature type %q", placed.kind)
+			}
 		}
 		registry.placed[qualify(name)] = placed
 	}

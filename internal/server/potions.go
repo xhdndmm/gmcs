@@ -213,29 +213,16 @@ func potionDistanceSqToBox(x, y, z float64, box world.Box) float64 {
 	return axis(x, box.MinX, box.MaxX) + axis(y, box.MinY, box.MaxY) + axis(z, box.MinZ, box.MaxZ)
 }
 
-// potionEffectsAt 返回按到爆点距离缩放持续时间后的效果副本。对照 1.21.11
-// ThrownSplashPotion.applySplash：factor = 1 - sqrt(distanceSq)/4，
-// duration = round(factor × base × durationScale)；非瞬间效果缩放后必须
-// 大于 20 tick 才施加。gmcs 用爆点到实体碰撞盒的距离近似原版投掷物
-// AABB 到实体 AABB 的距离（投掷物半宽约 0.25 格，误差有界）。
+// potionEffectsAt 返回喷溅药水在爆点半径内的效果副本。
+// 对照 1.21.6+（含 1.21.11）语义：喷溅药水在有效半径内统一施加完整效果强度，
+// 不再按到爆点的距离衰减持续时间；超出半径则不施加任何效果。
 func potionEffectsAt(effects []registry.PotionEffect, distanceSq, radius float64) []registry.PotionEffect {
-	scaled := make([]registry.PotionEffect, 0, len(effects))
-	for _, effect := range effects {
-		if potionInstantEffect(effect.ID) || effect.Duration < 0 {
-			scaled = append(scaled, effect)
-			continue
-		}
-		factor := 1 - math.Sqrt(math.Max(distanceSq, 0))/radius
-		if factor <= 0 {
-			continue
-		}
-		duration := int32(math.Floor(float64(effect.Duration)*factor + 0.5))
-		if duration <= potionMinEffectDurationTicks {
-			continue
-		}
-		scaled = append(scaled, registry.PotionEffect{ID: effect.ID, Duration: duration, Amplifier: effect.Amplifier})
+	if radius <= 0 || distanceSq > radius*radius {
+		return nil
 	}
-	return scaled
+	uniform := make([]registry.PotionEffect, len(effects))
+	copy(uniform, effects)
+	return uniform
 }
 
 // applyPotionAoe 是 arrows.go 滞留药水碎裂路径的兼容入口。原版滞留药水

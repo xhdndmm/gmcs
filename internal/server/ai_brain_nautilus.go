@@ -4,6 +4,8 @@
 
 package server
 
+import "math"
+
 // Phase 5.2：Nautilus / ZombieNautilus Brain/Activity 迁移。
 //
 //   - Nautilus：CORE 活动复用 aquaticIdleTick 的水生游动/panic/尾部；
@@ -40,7 +42,39 @@ func init() {
 	})
 }
 
+// nautilusEnforceSaddleHome 限制上鞍后的鹦鹉螺/僵尸鹦鹉螺在 16 格半径内游荡：
+// 超出 16 格时朝上鞍点回游一步。
+func nautilusEnforceSaddleHome(ctx *aiContext) bool {
+	m := ctx.m
+	if !m.Saddle || !m.SaddleHomeSet || m.Passenger != nil {
+		return false
+	}
+	dx := m.SaddleHomeX - m.X
+	dz := m.SaddleHomeZ - m.Z
+	dist := math.Hypot(dx, dz)
+	if dist <= 16 {
+		return false
+	}
+	step := ctx.stats.walkSpeed
+	if step <= 0 {
+		step = 0.08
+	}
+	if step > dist {
+		step = dist
+	}
+	m.X += dx / dist * step
+	m.Z += dz / dist * step
+	m.Yaw = float32(math.Atan2(-dx, dz) * 180 / math.Pi)
+	ctx.attemptedMove = true
+	ctx.moved = true
+	aquaticFinishStep(ctx, true, true)
+	return true
+}
+
 func nautilusCoreTick(ctx *aiContext) {
+	if nautilusEnforceSaddleHome(ctx) {
+		return
+	}
 	aquaticIdleTick(ctx)
 }
 
@@ -49,7 +83,9 @@ func zombieNautilusCoreTick(ctx *aiContext) {
 	handled, moved := ctx.s.tickF23ZNautilusHostile(ctx.w, m, ctx.stats, ctx.targets,
 		&ctx.q.attacks, &ctx.q.envs)
 	if !handled {
-		aquaticIdleTick(ctx)
+		if !nautilusEnforceSaddleHome(ctx) {
+			aquaticIdleTick(ctx)
+		}
 		return
 	}
 	if moved {

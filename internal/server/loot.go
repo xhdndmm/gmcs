@@ -1251,6 +1251,11 @@ func (s *Server) ensureLootTablesLoaded() {
 	if s.lootTables == nil {
 		s.lootTables = make(map[string]lootTable)
 	}
+	if _, exists := s.lootTables["minecraft:chests/buried_treasure"]; !exists {
+		if bt, err := parseLootTable([]byte(defaultBuriedTreasureLootJSON)); err == nil {
+			s.lootTables["minecraft:chests/buried_treasure"] = bt
+		}
+	}
 	s.lootTables[lootDatapackLoadedMarker] = lootTable{}
 	s.lootMu.Unlock()
 }
@@ -1290,12 +1295,15 @@ func (s *Server) loadLootTableDatapack(root string) error {
 		return err
 	}
 	for _, pack := range packs {
-		// 仅支持未压缩数据包目录；.zip/.jar 形式的数据包被忽略。
-		if !pack.IsDir() {
-			continue
-		}
-		if err := s.readLootTablePack(filepath.Join(datapacksDir, pack.Name())); err != nil {
-			return err
+		packPath := filepath.Join(datapacksDir, pack.Name())
+		if pack.IsDir() {
+			if err := s.readLootTablePack(packPath); err != nil {
+				return err
+			}
+		} else if isZipDatapackFile(pack.Name()) {
+			if err := s.readLootTableZipPack(packPath); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -1352,3 +1360,19 @@ func (s *Server) readLootTableNamespace(namespaceDir, namespace string) error {
 		return nil
 	})
 }
+
+// defaultBuriedTreasureLootJSON 对齐 1.21.11 原版 chests/buried_treasure.json，
+// 包含海洋之心与 4 种箱子产出的鹦鹉螺铠（铜/铁/金/钻石；下界合金通过锻造台升级）。
+const defaultBuriedTreasureLootJSON = `{
+  "type": "minecraft:chest",
+  "pools": [
+    {"rolls": 1, "entries": [{"type": "minecraft:item", "name": "minecraft:heart_of_the_sea"}]},
+    {"rolls": 1, "entries": [
+      {"type": "minecraft:empty", "weight": 148},
+      {"type": "minecraft:item", "name": "minecraft:copper_nautilus_armor", "weight": 20},
+      {"type": "minecraft:item", "name": "minecraft:iron_nautilus_armor", "weight": 10},
+      {"type": "minecraft:item", "name": "minecraft:golden_nautilus_armor", "weight": 5},
+      {"type": "minecraft:item", "name": "minecraft:diamond_nautilus_armor", "weight": 2}
+    ]}
+  ]
+}`

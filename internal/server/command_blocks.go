@@ -130,7 +130,7 @@ func (s *Server) tickCommandBlocks() {
 }
 
 func (s *Server) executeCommandBlockChain(dim world.Dimension, pos [3]int, state uint16, entity world.BlockEntity, visited map[[3]int]struct{}, budget int) {
-	if budget <= 0 {
+	if budget <= 0 || !s.rules.commandBlocksWorkEnabled() {
 		return
 	}
 	if _, seen := visited[pos]; seen {
