@@ -89,6 +89,9 @@ func TestVehiclePhysicsMinecartPoweredLaunchBrakeAndWallStop(t *testing.T) {
 	if slowCart.VelX != 0 {
 		t.Fatalf("未通电动力铁轨低于 0.03 应直接刹停：VelX=%v", slowCart.VelX)
 	}
+	instance.entityMu.Lock()
+	delete(instance.vehicles, slowCart.ID)
+	instance.entityMu.Unlock()
 	fastCart := addRailPackMinecart(instance, "minecraft:minecart", 10.5, float64(railY), 8.5, 0.2, 0)
 	instance.tickVehicles(nil)
 	if math.Abs(fastCart.VelX-0.1) > 1e-6 {

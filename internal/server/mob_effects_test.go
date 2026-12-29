@@ -20,7 +20,7 @@ func TestPotionEffectsApplyToMob(t *testing.T) {
 	cfg.SpawnMonsters = false
 	instance, _ := joinServer(t, cfg, "MobEffect")
 	x, y, z := instance.spawnPositionFor(world.DimensionOverworld)
-	m := instance.addMob(world.DimensionOverworld, mobZombie, x+2, y, z)
+	m := instance.addMob(world.DimensionOverworld, mobCow, x+2, y, z)
 	if m == nil {
 		t.Fatal("生物生成失败")
 	}
@@ -51,7 +51,7 @@ func TestPotionEffectsSendMobEffectPackets(t *testing.T) {
 	cfg.SpawnMonsters = false
 	instance, _ := joinServer(t, cfg, "MobEffectPacket")
 	x, y, z := instance.spawnPositionFor(world.DimensionOverworld)
-	m := instance.addMob(world.DimensionOverworld, mobZombie, x+2, y, z)
+	m := instance.addMob(world.DimensionOverworld, mobCow, x+2, y, z)
 	if m == nil {
 		t.Fatal("生物生成失败")
 	}

@@ -46,6 +46,7 @@ func TestPrecipitationFreezeSchedulesAdjacentFluidDecay(t *testing.T) {
 // 移除光源后恢复正常结冰与积雪堆积。
 func TestPrecipitationBlockLightPreventsFreezeAndSnow(t *testing.T) {
 	instance := newHopperTestServer(t)
+	instance.rules.storeInt("minecraft:max_snow_accumulation_height", snowMaxLayers)
 	x, _, z := farmTestSpot(t, instance)
 	setColumnBiome(t, instance, x, z, world.BiomeSnowyPlains)
 	snowX := x + 20
