@@ -149,6 +149,10 @@ type Server struct {
 	dialogs            map[string]dialogDefinition
 	dialogQuickActions []string
 	dialogsLoaded      bool
+	// 1.21.11 MSMP（Minecraft Server Management Protocol）连接与运行时设置锁。
+	msmpMu         sync.Mutex
+	msmpClients    map[*msmpClient]struct{}
+	msmpSettingsMu sync.RWMutex
 	// customBossMu 保护 /bossbar 创建的自定义 Boss 条；自定义条使用负数
 	// 协议 id，避免与实体（Wither/末影龙）的正数 id 冲突。
 	customBossMu   sync.Mutex
@@ -1245,6 +1249,9 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 	}
 	if s.config.QueryEnabled {
 		startLoop(s.queryLoop)
+	}
+	if s.config.ManagementServerEnabled {
+		startLoop(s.msmpLoop)
 	}
 
 	var serveErr error

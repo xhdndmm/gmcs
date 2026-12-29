@@ -117,7 +117,7 @@
 
 ##### 1.21.9 与运维协议
 
-- [ ] MSMP（Minecraft Server Management Protocol）。
+- [x] MSMP（Minecraft Server Management Protocol）。
 
 #### P3 长期功能收口
 

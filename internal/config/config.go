@@ -183,6 +183,12 @@ type Config struct {
 	QueryEnabled bool `json:"query_enabled"`
 	// QueryAddress 是 GameSpy4 UDP Query 监听地址（默认 ":25565"）。
 	QueryAddress string `json:"query_address"`
+	// ManagementServerEnabled 控制是否启用 1.21.11 MSMP（Minecraft Server Management Protocol，默认关闭）。
+	ManagementServerEnabled bool `json:"management_server_enabled"`
+	// ManagementServerAddress 是 MSMP JSON-RPC over WebSocket/HTTP 监听地址（默认 127.0.0.1:25585）。
+	ManagementServerAddress string `json:"management_server_address"`
+	// ManagementServerSecret 是 MSMP Bearer 认证密钥（启用 MSMP 时必须非空）。
+	ManagementServerSecret string `json:"management_server_secret"`
 }
 
 // Default 返回默认配置。
@@ -212,6 +218,7 @@ func Default() Config {
 		AuditLogFile: "logs/audit.jsonl",
 		RCONEnabled:  false, RCONAddress: "127.0.0.1:25575", RCONPassword: "",
 		QueryEnabled: false, QueryAddress: ":25565",
+		ManagementServerEnabled: false, ManagementServerAddress: "127.0.0.1:25585", ManagementServerSecret: "",
 	}
 }
 
@@ -343,6 +350,14 @@ func (c Config) Validate() error {
 	}
 	if c.QueryEnabled && c.QueryAddress == "" {
 		return fmt.Errorf("query address must not be empty when query is enabled")
+	}
+	if c.ManagementServerEnabled {
+		if c.ManagementServerAddress == "" {
+			return fmt.Errorf("management server address must not be empty when management server is enabled")
+		}
+		if c.ManagementServerSecret == "" {
+			return fmt.Errorf("management server secret must not be empty when management server is enabled")
+		}
 	}
 	return nil
 }
