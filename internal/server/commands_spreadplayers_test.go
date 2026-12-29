@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"gmcs/internal/config"
+	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
 
@@ -114,5 +115,49 @@ func TestSpreadPlayersTargetSelector(t *testing.T) {
 	}
 	if !bytes.Contains(buf.Bytes(), []byte("已将 1 个目标分散到 1 个位置")) {
 		t.Fatalf("选择器只应匹配 1 个目标：%q", buf.Bytes())
+	}
+}
+
+func TestSpreadPlayersNonPlayerEntitiesAndSpawnSafety(t *testing.T) {
+	instance, player, _ := f41CmdJoinedServer(t)
+	w := instance.testWorld()
+	stone := registry.BlockStateIDs["minecraft:stone"]
+	lava := registry.BlockStateIDs["minecraft:lava"]
+	air := registry.BlockStateIDs["minecraft:air"]
+
+	// 构造 9x9 平台：仅 (0,64,0) 周边安全，其余外圈铺熔岩，验证 spawn_safety 不把实体放进熔岩。
+	for x := -8; x <= 8; x++ {
+		for z := -8; z <= 8; z++ {
+			for y := 60; y <= 75; y++ {
+				w.SetBlock(x, y, z, air)
+			}
+			if x >= -2 && x <= 2 && z >= -2 && z <= 2 {
+				w.SetBlock(x, 63, z, stone)
+			} else {
+				w.SetBlock(x, 63, z, lava)
+			}
+		}
+	}
+
+	z1 := instance.addMob(world.DimensionOverworld, mobZombie, 0, 64, 0)
+	z2 := instance.addMob(world.DimensionOverworld, mobZombie, 0, 64, 0)
+
+	instance.handleCommand(player, "/spreadplayers 0 0 1 6 false @e[type=minecraft:zombie]")
+
+	instance.entityMu.Lock()
+	x1, y1, zpos1 := z1.X, z1.Y, z1.Z
+	x2, y2, zpos2 := z2.X, z2.Y, z2.Z
+	instance.entityMu.Unlock()
+
+	if math.Hypot(x1-x2, zpos1-zpos2) < 1.0 {
+		t.Fatalf("两只僵尸分散后距离过近：(%.2f,%.2f) vs (%.2f,%.2f)", x1, zpos1, x2, zpos2)
+	}
+	for idx, pos := range [][3]float64{{x1, y1, zpos1}, {x2, y2, zpos2}} {
+		if !positionClear(w, pos[0], pos[1], pos[2]) {
+			t.Fatalf("僵尸 %d 落点 %v 未通过 positionClear", idx+1, pos)
+		}
+		if !instance.isSpreadSurfaceSafe(w, pos[0], pos[1], pos[2]) {
+			t.Fatalf("僵尸 %d 落点 %v 未通过安全表面校验（可能落在熔岩上）", idx+1, pos)
+		}
 	}
 }

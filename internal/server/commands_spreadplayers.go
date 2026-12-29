@@ -18,9 +18,9 @@ import (
 // 与原版 SpreadPlayersCommand 的 1000 次一致。
 const spreadplayersMaxAttempts = 1000
 
-// spreadPlayerGroup 是 /spreadplayers 共享同一落点的一组玩家。
-type spreadPlayerGroup struct {
-	players []*session
+// spreadEntityGroup 是 /spreadplayers 共享同一落点的一组实体（玩家或非玩家）。
+type spreadEntityGroup struct {
+	entities []commandEntity
 }
 
 // spreadPlayerPlacement 是一个已选定的落点。
@@ -29,8 +29,8 @@ type spreadPlayerPlacement struct {
 }
 
 // handleSpreadPlayersCommand 实现 /spreadplayers <x> <z> <spreadDistance>
-// <maxRange> <respectTeams> <targets>。目标仅支持玩家；respectTeams 为 true
-// 时同队玩家共享一个落点，未加入队伍的玩家仍各自独立。
+// <maxRange> <respectTeams> <targets>。支持玩家与非玩家实体；respectTeams 为 true
+// 时同队实体共享一个落点，未加入队伍的实体各自独立；每个落点运行完整 spawn_safety 校验。
 func (s *Server) handleSpreadPlayersCommand(player *session, source commandSource, argument string) {
 	fields := strings.Fields(argument)
 	if len(fields) != 6 {
@@ -73,16 +73,16 @@ func (s *Server) handleSpreadPlayersCommand(player *session, source commandSourc
 		player.tryWrite(protocol.EncodeSystemChat("respectTeams 必须是 true 或 false。"))
 		return
 	}
-	targets, err := s.resolveCommandTargetsFrom(player, source, fields[5])
+	targets, err := s.resolveCommandEntitiesFrom(player, source, fields[5])
 	if err != nil {
 		player.tryWrite(protocol.EncodeSystemChat(err.Error()))
 		return
 	}
 	if len(targets) == 0 {
-		player.tryWrite(protocol.EncodeSystemChat("没有匹配的玩家。"))
+		player.tryWrite(protocol.EncodeSystemChat("没有匹配的目标。"))
 		return
 	}
-	groups := s.spreadPlayersGroups(targets, respectTeams)
+	groups := s.spreadEntitiesGroups(targets, respectTeams)
 	placed := make([]spreadPlayerPlacement, 0, len(groups))
 	for range groups {
 		placement, ok := s.findSpreadPlacement(source.dim, centerX, centerZ, maxRange, spreadDistance, placed)
@@ -93,9 +93,9 @@ func (s *Server) handleSpreadPlayersCommand(player *session, source commandSourc
 		placed = append(placed, placement)
 	}
 	for i, group := range groups {
-		for _, target := range group.players {
-			if err := target.teleportTo(source.dim, placed[i].x, placed[i].y, placed[i].z, 0, 0); err != nil {
-				player.tryWrite(protocol.EncodeSystemChat("传送失败。"))
+		for _, target := range group.entities {
+			if err := s.teleportCommandEntity(target, source.dim, placed[i].x, placed[i].y, placed[i].z, target.yaw, target.pitch); err != nil {
+				player.tryWrite(protocol.EncodeSystemChat("传送失败：" + err.Error()))
 				return
 			}
 		}
@@ -132,39 +132,68 @@ func parseSpreadCoordinate(base float64, text string) (float64, error) {
 	return value, nil
 }
 
-// spreadPlayersGroups 把目标按落点分组：respectTeams 为 false 时每人独立；
-// 为 true 时同队共享一组，无队伍玩家各自独立。
-func (s *Server) spreadPlayersGroups(targets []*session, respectTeams bool) []spreadPlayerGroup {
+func spreadEntityTeamKey(entity commandEntity) string {
+	if entity.kind == commandEntityPlayer {
+		return entity.name
+	}
+	return formatScoreboardEntityUUID(entity.uuid)
+}
+
+// spreadEntitiesGroups 把目标按落点分组：respectTeams 为 false 时每个实体独立；
+// 为 true 时同队实体共享一组，无队伍实体各自独立。
+func (s *Server) spreadEntitiesGroups(targets []commandEntity, respectTeams bool) []spreadEntityGroup {
 	if !respectTeams {
-		groups := make([]spreadPlayerGroup, 0, len(targets))
+		groups := make([]spreadEntityGroup, 0, len(targets))
 		for _, target := range targets {
-			groups = append(groups, spreadPlayerGroup{players: []*session{target}})
+			groups = append(groups, spreadEntityGroup{entities: []commandEntity{target}})
 		}
 		return groups
 	}
-	groups := make([]spreadPlayerGroup, 0, len(targets))
+	groups := make([]spreadEntityGroup, 0, len(targets))
 	for _, target := range targets {
-		team := s.commandEntityTeam(target.name)
+		team := s.commandEntityTeam(spreadEntityTeamKey(target))
 		joined := false
 		if team != "" {
 			for i := range groups {
-				if s.commandEntityTeam(groups[i].players[0].name) == team {
-					groups[i].players = append(groups[i].players, target)
+				if s.commandEntityTeam(spreadEntityTeamKey(groups[i].entities[0])) == team {
+					groups[i].entities = append(groups[i].entities, target)
 					joined = true
 					break
 				}
 			}
 		}
 		if !joined {
-			groups = append(groups, spreadPlayerGroup{players: []*session{target}})
+			groups = append(groups, spreadEntityGroup{entities: []commandEntity{target}})
 		}
 	}
 	return groups
 }
 
+// isSpreadSurfaceSafe 校验落点脚下方块是否安全（原版 SpreadPlayersCommand 排除液体与火焰/危险方块）。
+func (s *Server) isSpreadSurfaceSafe(w *world.World, x, y, z float64) bool {
+	bx := int(math.Floor(x))
+	by := int(math.Floor(y)) - 1
+	bz := int(math.Floor(z))
+	belowName, _ := s.blockNameOf(w.BlockAt(bx, by, bz))
+	switch belowName {
+	case "", "minecraft:air", "minecraft:cave_air", "minecraft:void_air",
+		"minecraft:water", "minecraft:lava", "minecraft:fire", "minecraft:soul_fire",
+		"minecraft:magma_block", "minecraft:cactus", "minecraft:sweet_berry_bush",
+		"minecraft:powder_snow":
+		return false
+	}
+	feetName, _ := s.blockNameOf(w.BlockAt(bx, by+1, bz))
+	switch feetName {
+	case "minecraft:water", "minecraft:lava", "minecraft:fire", "minecraft:soul_fire",
+		"minecraft:powder_snow", "minecraft:cactus", "minecraft:sweet_berry_bush":
+		return false
+	}
+	return true
+}
+
 // findSpreadPlacement 在中心周围 [-maxRange, maxRange] 内寻找一个与已选
-// 落点水平距离均不小于 spreadDistance 的位置，并把 Y 对齐到该列可站立的
-// 地面。找不到时返回 false。
+// 落点水平距离均不小于 spreadDistance 且通过完整 spawn_safety（无卡方块、
+// 非液体/火焰地面）的落点。找不到时返回 false。
 func (s *Server) findSpreadPlacement(dim world.Dimension, centerX, centerZ, maxRange, spreadDistance float64, placed []spreadPlayerPlacement) (spreadPlayerPlacement, bool) {
 	gameWorld := s.worldFor(dim)
 	if gameWorld == nil {
@@ -183,7 +212,22 @@ func (s *Server) findSpreadPlacement(dim world.Dimension, centerX, centerZ, maxR
 		if !ok {
 			continue
 		}
-		return spreadPlayerPlacement{x: x, y: y, z: z}, true
+		nx, ny, nz, adjusted := unstickPlayerPosition(gameWorld, x, y, z)
+		if !positionClear(gameWorld, nx, ny, nz) {
+			continue
+		}
+		if !s.isSpreadSurfaceSafe(gameWorld, nx, ny, nz) {
+			continue
+		}
+		if adjusted {
+			if math.Hypot(nx-centerX, nz-centerZ) > maxRange {
+				continue
+			}
+			if !spreadPlayersFarEnough(nx, nz, placed, spreadDistance) {
+				continue
+			}
+		}
+		return spreadPlayerPlacement{x: nx, y: ny, z: nz}, true
 	}
 	return spreadPlayerPlacement{}, false
 }
