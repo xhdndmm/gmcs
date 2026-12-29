@@ -462,6 +462,12 @@ var serverboundPackets = []serverboundPacket{
 			"Block Changed Ack，yaw/pitch 解析后不参与服务端判定（没有对应校验路径）。",
 		verifiedBy: []string{"TestParseUseItem"},
 	},
+	{
+		constName: "PlayServerboundPacketIDCustomClickAction", id: 0x41, stage: "play",
+		parse: "ParseCustomClickAction", handler: "server.handleCustomClickAction", completeness: "full",
+		note:       "解析自定义点击动作 Identifier 与可选匿名 NBT 载荷，并路由至 Dialogs 处理入口。",
+		verifiedBy: []string{"TestDialogPacketsEncodeAndDecode"},
+	},
 }
 
 // serverboundConstantIDs 引用真实常量，用于断言表中 id 与常量声明一致。
@@ -531,6 +537,7 @@ var serverboundConstantIDs = map[string]int32{
 	"PlayServerboundPacketIDSpectate":                  PlayServerboundPacketIDSpectate,
 	"PlayServerboundPacketIDUseItemOn":                 PlayServerboundPacketIDUseItemOn,
 	"PlayServerboundPacketIDUseItem":                   PlayServerboundPacketIDUseItem,
+	"PlayServerboundPacketIDCustomClickAction":         PlayServerboundPacketIDCustomClickAction,
 }
 
 // TestServerboundAuditTableMatchesConstants 断言清单与常量声明一一对应：

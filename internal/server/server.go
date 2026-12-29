@@ -144,6 +144,11 @@ type Server struct {
 	envDims        map[string]dimensionTypeEnvConfig
 	envBiomes      map[string]biomeEnvConfig
 	envAttrsLoaded bool
+	// 1.21.11 Dialogs 对话框注册表与暂停菜单快捷操作列表。
+	dialogsMu          sync.RWMutex
+	dialogs            map[string]dialogDefinition
+	dialogQuickActions []string
+	dialogsLoaded      bool
 	// customBossMu 保护 /bossbar 创建的自定义 Boss 条；自定义条使用负数
 	// 协议 id，避免与实体（Wither/末影龙）的正数 id 冲突。
 	customBossMu   sync.Mutex

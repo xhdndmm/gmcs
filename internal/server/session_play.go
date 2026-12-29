@@ -766,6 +766,13 @@ func (s *session) playReadLoop() {
 			}
 			s.server.handleUseItemRotation(s, use.Hand, use.Yaw, use.Pitch)
 			s.markBlockChangedAck(use.Sequence)
+		case protocol.PlayServerboundPacketIDCustomClickAction:
+			if !s.actionBudget.allow(time.Now(), actionRate, actionBurst) {
+				continue
+			}
+			if act, err := protocol.ParseCustomClickAction(packet); err == nil {
+				s.server.handleCustomClickAction(s, act)
+			}
 		case playServerboundPacketIDEditBook:
 			// 书与笔编辑/签名（原版书页编辑界面在客户端，服务端只接收结果）。
 			if !s.actionBudget.allow(time.Now(), actionRate, actionBurst) {

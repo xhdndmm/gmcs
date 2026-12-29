@@ -1334,6 +1334,34 @@ var clientboundPackets = []clientboundPacketAudit{
 		},
 		verifiedBy: []string{"TestTrackedWaypointRoundTrip"},
 	},
+	{
+		name: "minecraft:clear_dialog", id: 0x11, stage: packetStageConfiguration, encode: "EncodeConfigClearDialog",
+		sample: func() []byte {
+			return EncodeConfigClearDialog()
+		},
+		verifiedBy: []string{"TestDialogPacketsEncodeAndDecode"},
+	},
+	{
+		name: "minecraft:show_dialog", id: 0x12, stage: packetStageConfiguration, encode: "EncodeConfigShowDialog",
+		sample: func() []byte {
+			return EncodeConfigShowDialog([]byte{0x0A, 0x00})
+		},
+		verifiedBy: []string{"TestDialogPacketsEncodeAndDecode"},
+	},
+	{
+		name: "minecraft:clear_dialog", id: 0x89, stage: packetStagePlay, encode: "EncodePlayClearDialog",
+		sample: func() []byte {
+			return EncodePlayClearDialog()
+		},
+		verifiedBy: []string{"TestDialogPacketsEncodeAndDecode"},
+	},
+	{
+		name: "minecraft:show_dialog", id: 0x8A, stage: packetStagePlay, encode: "EncodePlayShowDialog",
+		sample: func() []byte {
+			return EncodePlayShowDialog(0, []byte{0x0A, 0x00})
+		},
+		verifiedBy: []string{"TestDialogPacketsEncodeAndDecode"},
+	},
 }
 
 // protocolFiles 只返回包内非测试的 .go 文件内容（测试运行目录即包目录）。
