@@ -115,7 +115,7 @@
 
 - [ ] Timelines（`data/<ns>/timeline/<id>.json`）。
 - [ ] Environment Attributes 迁移：维度 `ultrawarm`/`bed_works`/`respawn_anchor_works`/`cloud_height`/`piglin_safe`/`has_raids`/`natural`/`effects`→`skybox`/`cardinal_light`/`fixed_time`→`has_fixed_time`，群系 `minecraft:gameplay/*`、`visual/*`、`audio/*`。
-- [ ] 云层运动全服同步；资源包 `75.0` 协商。
+- [x] 云层运动全服同步；资源包 `75.0` 协商（`UpdateTime` 第一字段改为单调 `gameTicks` 并同步 `doDaylightCycle` 标志，保障昼夜暂停时云层仍全服 20 tick 连续同步；`SetResourcePack` 接入 `ValidateResourcePackMeta` 校验 1.21.11 `75.0` 格式兼容）。
 
 ##### 1.21.6 内容
 

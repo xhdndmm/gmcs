@@ -177,7 +177,7 @@ func (s *session) runPlay() {
 	// 世界时间（下界/末地为固定时间，不发送时间更新包）与经验条。
 	if dim == world.DimensionOverworld {
 		packets = append(packets,
-			protocol.EncodeUpdateTime(s.server.worldAge.Load(), s.server.worldAge.Load()%worldDayLength, true),
+			s.server.updateTimePacket(),
 		)
 		// 当前天气（gmcs 在进入世界时主动同步，见 weatherJoinPackets）。
 		packets = append(packets, s.server.weatherJoinPackets()...)

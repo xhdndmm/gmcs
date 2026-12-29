@@ -2377,13 +2377,29 @@ func (s *Server) bindRecoveryCompass(player *session) {
 	}
 }
 
-// tickWorldTime 推进世界时间并按间隔广播（首个玩家加入时也会单独发送）。
+// updateTimePacket 构造 Update Time 包：第一字段使用单调递增的 gameTicks
+// （驱动客户端云层全服同步，不受 /time set、睡眠或昼夜暂停影响），第二字段
+// 为昼夜时刻，第三字段严格同步 doDaylightCycle 规则。
+func (s *Server) updateTimePacket() []byte {
+	age := s.gameTicks.Load()
+	if age == 0 {
+		age = s.worldAge.Load()
+	}
+	dayTime := s.worldAge.Load() % worldDayLength
+	return protocol.EncodeUpdateTime(age, dayTime, s.rules.doDaylightCycle.Load())
+}
+
+// tickWorldTime 推进世界时间与单调云层时钟并按间隔向全服在线玩家广播。
 func (s *Server) tickWorldTime(players []*session) {
 	dayTime := s.advanceWorldTime()
-	if dayTime%worldTimeBroadcastInterval != 0 {
+	age := s.gameTicks.Load()
+	if age == 0 {
+		age = dayTime
+	}
+	if age%worldTimeBroadcastInterval != 0 {
 		return
 	}
-	packet := protocol.EncodeUpdateTime(s.worldAge.Load(), dayTime, true)
+	packet := s.updateTimePacket()
 	for _, player := range players {
 		if player.isJoined() {
 			player.tryWrite(packet)

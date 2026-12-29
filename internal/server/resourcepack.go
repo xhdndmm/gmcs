@@ -41,6 +41,22 @@ type ResourcePack struct {
 	Required bool
 	// Prompt 是下载界面的提示文本；空表示不发送 prompt。
 	Prompt string
+	// PackMetaJSON 可选提供资源包的 pack.mcmeta 原文；非空时在 SetResourcePack
+	// 校验其声明的格式版本兼容 1.21.11 资源包（75.0）。
+	PackMetaJSON []byte
+}
+
+// ValidateResourcePackMeta 解析并校验 pack.mcmeta 是否兼容 1.21.11 资源包格式（75.0）。
+func ValidateResourcePackMeta(raw []byte) (PackMeta, error) {
+	meta, err := ParsePackMeta(raw)
+	if err != nil {
+		return PackMeta{}, fmt.Errorf("invalid resource pack pack.mcmeta: %w", err)
+	}
+	if !meta.IsCompatibleResourcePack() {
+		return meta, fmt.Errorf("resource pack format is incompatible with 1.21.11 (%d.%d)",
+			ResourcePackFormatMajor, ResourcePackFormatMinor)
+	}
+	return meta, nil
 }
 
 // resourcePackPush 是预编码的 Resource Pack Push 及协商所需字段。
@@ -142,6 +158,11 @@ func (s *Server) SetResourcePack(pack *ResourcePack) error {
 	}
 	if len(pack.Prompt) > resourcePackMaxPromptBytes {
 		return fmt.Errorf("resource pack prompt exceeds %d bytes", resourcePackMaxPromptBytes)
+	}
+	if len(pack.PackMetaJSON) > 0 {
+		if _, err := ValidateResourcePackMeta(pack.PackMetaJSON); err != nil {
+			return err
+		}
 	}
 	uuid := pack.UUID
 	if uuid == ([16]byte{}) {

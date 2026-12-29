@@ -938,7 +938,7 @@ func (s *session) teleportTo(dim world.Dimension, x, y, z float64, yaw, pitch fl
 	if previous != dim {
 		// 下界/末地为固定时间；进入主世界时同步时间与当前天气。
 		if dim == world.DimensionOverworld {
-			s.tryWrite(protocol.EncodeUpdateTime(s.server.worldAge.Load(), s.server.worldAge.Load()%worldDayLength, true))
+			s.tryWrite(s.server.updateTimePacket())
 			for _, packet := range s.server.weatherJoinPackets() {
 				s.tryWrite(packet)
 			}

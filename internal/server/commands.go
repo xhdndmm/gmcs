@@ -1462,7 +1462,7 @@ func (s *Server) setWorldTime(dayTime int64) {
 
 // broadcastTime 立即把世界时间同步给主世界玩家（时间命令使用）。
 func (s *Server) broadcastTime() {
-	packet := protocol.EncodeUpdateTime(s.worldAge.Load(), s.worldAge.Load()%worldDayLength, true)
+	packet := s.updateTimePacket()
 	for _, other := range s.playerSnapshot() {
 		if other.isJoined() && other.dimensionID() == world.DimensionOverworld {
 			other.tryWrite(packet)
