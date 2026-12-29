@@ -581,11 +581,12 @@ type Server struct {
 
 	// 幽匿（sculk）：传感器相位、尖啸者尖啸计时与尖啸警告等级，受
 	// sculkMu 保护（见 sculk.go）。
-	sculkMu          sync.Mutex
-	sculkSensors     map[containerKey]sculkSensorState
-	sculkShriekers   map[containerKey]int
-	sculkWarning     int
-	sculkWarningIdle int
+	sculkMu             sync.Mutex
+	sculkSensors        map[containerKey]sculkSensorState
+	sculkShriekers      map[containerKey]int
+	sculkWarning        int
+	sculkWarningIdle    int
+	sculkPlayerWarnings map[[16]byte]*sculkPlayerWarningState
 	// creakingHearts 是鸣骇者心脏方块 → 绑定的鸣骇者实体 ID（受 entityMu
 	// 保护，见 creaking_heart.go）。
 	creakingHearts map[containerKey]int32

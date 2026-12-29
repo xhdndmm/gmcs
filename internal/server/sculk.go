@@ -191,7 +191,57 @@ const (
 	// （原版 GameEvent.EAT / DRINK，共用频率 8）。
 	vibrationEat   vibrationKind = "eat"
 	vibrationDrink vibrationKind = "drink"
+	// 其余原版 1.21.11 GameEvent 振动来源常量（共 40 种常规振动事件）。
+	vibrationBlockActivate   vibrationKind = "block_activate"
+	vibrationBlockAttach     vibrationKind = "block_attach"
+	vibrationBlockChange     vibrationKind = "block_change"
+	vibrationBlockClose      vibrationKind = "block_close"
+	vibrationBlockDeactivate vibrationKind = "block_deactivate"
+	vibrationBlockDetach     vibrationKind = "block_detach"
+	vibrationBlockOpen       vibrationKind = "block_open"
+	vibrationContainerClose  vibrationKind = "container_close"
+	vibrationContainerOpen   vibrationKind = "container_open"
+	vibrationElytraGlide     vibrationKind = "elytra_glide"
+	vibrationEntityAction    vibrationKind = "entity_action"
+	vibrationEntityDamage    vibrationKind = "entity_damage"
+	vibrationEntityDie       vibrationKind = "entity_die"
+	vibrationEntityDismount  vibrationKind = "entity_dismount"
+	vibrationEntityMount     vibrationKind = "entity_mount"
+	vibrationEntityPlace     vibrationKind = "entity_place"
+	vibrationEquip           vibrationKind = "equip"
+	vibrationExplode         vibrationKind = "explode"
+	vibrationFlap            vibrationKind = "flap"
+	vibrationFluidPickup     vibrationKind = "fluid_pickup"
+	vibrationFluidPlace      vibrationKind = "fluid_place"
+	vibrationHitGround       vibrationKind = "hit_ground"
+	vibrationInstrumentPlay  vibrationKind = "instrument_play"
+	vibrationLightningStrike vibrationKind = "lightning_strike"
+	vibrationNoteBlockPlay   vibrationKind = "note_block_play"
+	vibrationPrimeFuse       vibrationKind = "prime_fuse"
+	vibrationProjectileShoot vibrationKind = "projectile_shoot"
+	vibrationShear           vibrationKind = "shear"
+	vibrationTeleport        vibrationKind = "teleport"
+	vibrationUnequip         vibrationKind = "unequip"
 )
+
+// allSculkGameEvents 列出全部 40 种原版可产生振动频率的 GameEvent（不含 resonate_1..15）。
+var allSculkGameEvents = []vibrationKind{
+	vibrationBlockActivate, vibrationBlockAttach, vibrationBlockChange, vibrationBlockClose,
+	vibrationBlockDeactivate, vibrationBlockDestroy, vibrationBlockDetach, vibrationBlockOpen,
+	vibrationBlockPlace, vibrationContainerClose, vibrationContainerOpen, vibrationDrink,
+	vibrationEat, vibrationElytraGlide, vibrationEntityAction, vibrationEntityDamage,
+	vibrationEntityDie, vibrationEntityDismount, vibrationEntityInteract, vibrationEntityMount,
+	vibrationEntityPlace, vibrationEquip, vibrationExplode, vibrationFlap,
+	vibrationFluidPickup, vibrationFluidPlace, vibrationHitGround, vibrationInstrumentPlay,
+	vibrationItemInteractFinish, vibrationLightningStrike, vibrationNoteBlockPlay, vibrationPrimeFuse,
+	vibrationProjectileLand, vibrationProjectileShoot, vibrationShear, vibrationSplash,
+	vibrationStep, vibrationSwim, vibrationTeleport, vibrationUnequip,
+}
+
+type sculkPlayerWarningState struct {
+	level     int
+	idleTicks int
+}
 
 // sculkBlockKind 是本文件需要按状态区间识别的方块类别。
 type sculkBlockKind uint8
@@ -702,29 +752,75 @@ func (s *Server) notePlayerItemUse(sess *session) {
 	s.emitVibration(sess.dimensionID(), x, y+1.0, z, vibrationItemInteractFinish)
 }
 
-// sculkVibrationOccluded 报告振动路径是否被 #occludes_vibration_signals 方块
-// 遮挡（原版 VibrationSystem 的遮挡判定；gmcs 沿直线按 sculkOcclusionSampleStep
-// 采样近似）。
+// sculkVibrationOccluded 使用精确三维体素 DDA 射线遍历（对应原版
+// VibrationSystem.Listener.isOccluded / BlockGetter.traverseBlocks）检查
+// 振动起点到监听方块之间是否穿过任意 #occludes_vibration_signals 方块。
 func (s *Server) sculkVibrationOccluded(w *world.World, fromX, fromY, fromZ, toX, toY, toZ float64) bool {
 	dx, dy, dz := toX-fromX, toY-fromY, toZ-fromZ
-	distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
-	if distance <= sculkOcclusionSampleStep {
+	if dx == 0 && dy == 0 && dz == 0 {
 		return false
 	}
-	steps := int(distance/sculkOcclusionSampleStep) + 1
-	for i := 1; i < steps; i++ {
-		t := float64(i) / float64(steps)
-		pos := [3]int{
-			int(math.Floor(fromX + dx*t)),
-			int(math.Floor(fromY + dy*t)),
-			int(math.Floor(fromZ + dz*t)),
+	// 稍微向内收缩两端避免起点/终点落在整数网格面时误判自身方块。
+	const eps = 1e-5
+	sx, sy, sz := fromX+dx*eps, fromY+dy*eps, fromZ+dz*eps
+	ex, ey, ez := toX-dx*eps, toY-dy*eps, toZ-dz*eps
+	x, y, z := int(math.Floor(sx)), int(math.Floor(sy)), int(math.Floor(sz))
+	endX, endY, endZ := int(math.Floor(ex)), int(math.Floor(ey)), int(math.Floor(ez))
+
+	stepX, stepY, stepZ := 0, 0, 0
+	tMaxX, tMaxY, tMaxZ := math.Inf(1), math.Inf(1), math.Inf(1)
+	tDeltaX, tDeltaY, tDeltaZ := math.Inf(1), math.Inf(1), math.Inf(1)
+	if dx > 0 {
+		stepX = 1
+		tDeltaX = 1 / dx
+		tMaxX = (math.Floor(sx) + 1 - sx) * tDeltaX
+	} else if dx < 0 {
+		stepX = -1
+		tDeltaX = -1 / dx
+		tMaxX = (sx - math.Floor(sx)) * tDeltaX
+	}
+	if dy > 0 {
+		stepY = 1
+		tDeltaY = 1 / dy
+		tMaxY = (math.Floor(sy) + 1 - sy) * tDeltaY
+	} else if dy < 0 {
+		stepY = -1
+		tDeltaY = -1 / dy
+		tMaxY = (sy - math.Floor(sy)) * tDeltaY
+	}
+	if dz > 0 {
+		stepZ = 1
+		tDeltaZ = 1 / dz
+		tMaxZ = (math.Floor(sz) + 1 - sz) * tDeltaZ
+	} else if dz < 0 {
+		stepZ = -1
+		tDeltaZ = -1 / dz
+		tMaxZ = (sz - math.Floor(sz)) * tDeltaZ
+	}
+
+	startPos := [3]int{x, y, z}
+	endPos := [3]int{endX, endY, endZ}
+	const maxSteps = 128
+	for step := 0; step < maxSteps; step++ {
+		pos := [3]int{x, y, z}
+		if pos != startPos && pos != endPos {
+			if state := s.blockIfLoaded(w, pos); state != world.AirBlock &&
+				registry.BlockTagContains("minecraft:occludes_vibration_signals", state) {
+				return true
+			}
 		}
-		state := s.blockIfLoaded(w, pos)
-		if state == world.AirBlock {
-			continue
+		if x == endX && y == endY && z == endZ {
+			break
 		}
-		if registry.BlockTagContains("minecraft:occludes_vibration_signals", state) {
-			return true
+		if tMaxX <= tMaxY && tMaxX <= tMaxZ {
+			x += stepX
+			tMaxX += tDeltaX
+		} else if tMaxY <= tMaxZ {
+			y += stepY
+			tMaxY += tDeltaY
+		} else {
+			z += stepZ
+			tMaxZ += tDeltaZ
 		}
 	}
 	return false
@@ -951,22 +1047,79 @@ func (s *Server) startSculkShrieker(dim world.Dimension, pos [3]int) bool {
 // respondToShrieker 结算一次尖啸：播放尖啸音效、警告等级 +1；等级达到上限且
 // 方块 can_summon=true 时把等级清零并生成监守者。警告等级升到第 3 级时
 // 对附近玩家施加 Darkness（见 applySculkShriekerDarkness）。
+// sculkNearestWarningPlayer 返回尖啸者 48 格内最近的可受警告玩家（生存/冒险）。
+func (s *Server) sculkNearestWarningPlayer(dim world.Dimension, pos [3]int) *session {
+	x, y, z := float64(pos[0])+0.5, float64(pos[1])+0.5, float64(pos[2])+0.5
+	const maxRangeSq = 48.0 * 48.0
+	var best *session
+	bestDistSq := maxRangeSq
+	for _, player := range s.playerSnapshot() {
+		if player == nil || player.dimensionID() != dim || !player.canBeAttacked() {
+			continue
+		}
+		px, py, pz, _, _ := player.playerPosition()
+		dx, dy, dz := px-x, py-y, pz-z
+		distSq := dx*dx + dy*dy + dz*dz
+		if distSq <= bestDistSq {
+			bestDistSq = distSq
+			best = player
+		}
+	}
+	return best
+}
+
+// playerSculkWarningLevel 返回指定玩家当前的尖啸警告等级（0–4）。
+func (s *Server) playerSculkWarningLevel(player *session) int {
+	if player == nil {
+		return 0
+	}
+	s.sculkMu.Lock()
+	defer s.sculkMu.Unlock()
+	if st := s.sculkPlayerWarnings[player.uuid]; st != nil {
+		return st.level
+	}
+	return 0
+}
+
 func (s *Server) respondToShrieker(dim world.Dimension, pos [3]int, state uint16) {
 	x, y, z := float64(pos[0])+0.5, float64(pos[1])+0.5, float64(pos[2])+0.5
 	if sound, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:block.sculk_shrieker.shriek"); ok {
 		s.playSculkSound(dim, x, y, z, sound, protocol.SoundCategoryBlock)
 	}
+	triggerPlayer := s.sculkNearestWarningPlayer(dim, pos)
 	s.sculkMu.Lock()
-	s.sculkWarningIdle = 0
-	if s.sculkWarning < sculkShriekerMaxWarningLevel {
-		s.sculkWarning++
+	var level int
+	if triggerPlayer != nil {
+		if s.sculkPlayerWarnings == nil {
+			s.sculkPlayerWarnings = make(map[[16]byte]*sculkPlayerWarningState)
+		}
+		st := s.sculkPlayerWarnings[triggerPlayer.uuid]
+		if st == nil {
+			st = &sculkPlayerWarningState{}
+			s.sculkPlayerWarnings[triggerPlayer.uuid] = st
+		}
+		st.idleTicks = 0
+		if st.level < sculkShriekerMaxWarningLevel {
+			st.level++
+		}
+		level = st.level
+		if level >= sculkShriekerMaxWarningLevel && sculkShriekerCanSummon(state) {
+			st.level = 0
+		}
+		s.sculkWarning = st.level
+		s.sculkWarningIdle = 0
+	} else {
+		s.sculkWarningIdle = 0
+		if s.sculkWarning < sculkShriekerMaxWarningLevel {
+			s.sculkWarning++
+		}
+		level = s.sculkWarning
+		if level >= sculkShriekerMaxWarningLevel && sculkShriekerCanSummon(state) {
+			s.sculkWarning = 0
+		}
 	}
-	darken := s.sculkWarning == sculkShriekerDarknessWarningLevel
-	summon := false
-	if s.sculkWarning >= sculkShriekerMaxWarningLevel && sculkShriekerCanSummon(state) {
-		s.sculkWarning = 0
-		summon = true
-	}
+	darken := level == sculkShriekerDarknessWarningLevel
+	summon := level >= sculkShriekerMaxWarningLevel && sculkShriekerCanSummon(state)
 	s.sculkMu.Unlock()
 	if darken {
 		s.applySculkShriekerDarkness(dim, pos)
@@ -1088,6 +1241,20 @@ func (s *Server) tickSculk() {
 		}
 	} else {
 		s.sculkWarningIdle = 0
+	}
+	for uuid, st := range s.sculkPlayerWarnings {
+		if st == nil || st.level <= 0 {
+			delete(s.sculkPlayerWarnings, uuid)
+			continue
+		}
+		st.idleTicks++
+		if st.idleTicks >= sculkWarningIdleDecayTicks {
+			st.idleTicks = 0
+			st.level--
+			if st.level <= 0 {
+				delete(s.sculkPlayerWarnings, uuid)
+			}
+		}
 	}
 	s.sculkMu.Unlock()
 	for _, key := range redstoneUpdates {
