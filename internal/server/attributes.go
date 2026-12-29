@@ -23,6 +23,8 @@ const (
 	attrArmor
 	attrArmorToughness
 	attrLuck
+	attrWaypointTransmitRange
+	attrWaypointReceiveRange
 )
 
 // attributeOperation 是原版 AttributeModifier.Operation 的三种修饰方式。
@@ -154,6 +156,10 @@ func attributeName(id attributeID) string {
 		return "armor_toughness"
 	case attrLuck:
 		return "luck"
+	case attrWaypointTransmitRange:
+		return "waypoint_transmit_range"
+	case attrWaypointReceiveRange:
+		return "waypoint_receive_range"
 	default:
 		return ""
 	}
@@ -174,6 +180,10 @@ func attributeIDFromName(name string) (attributeID, bool) {
 		return attrArmorToughness, true
 	case "luck":
 		return attrLuck, true
+	case "waypoint_transmit_range":
+		return attrWaypointTransmitRange, true
+	case "waypoint_receive_range":
+		return attrWaypointReceiveRange, true
 	default:
 		return 0, false
 	}
@@ -221,6 +231,9 @@ func attributeDefaultBase(id attributeID) float64 {
 		return movementSpeedAttributeBaseline
 	case attrAttackDamage:
 		return 1
+	case attrWaypointTransmitRange, attrWaypointReceiveRange:
+		// 原版 1.21.11 Player.createAttributes() 默认 6.0E7（0..6.0E7）。
+		return 60000000
 	default:
 		return 0
 	}
@@ -462,6 +475,10 @@ func attributeProtocolID(id attributeID) (int32, bool) {
 		return protocol.AttributeRegistryArmorToughness, true
 	case attrLuck:
 		return protocol.AttributeRegistryLuck, true
+	case attrWaypointTransmitRange:
+		return protocol.AttributeRegistryWaypointTransmitRange, true
+	case attrWaypointReceiveRange:
+		return protocol.AttributeRegistryWaypointReceiveRange, true
 	default:
 		return 0, false
 	}

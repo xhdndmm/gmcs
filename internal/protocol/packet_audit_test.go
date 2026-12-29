@@ -1322,6 +1322,18 @@ var clientboundPackets = []clientboundPacketAudit{
 		},
 		verifiedBy: []string{"TestEncodeAndParseTagQueryResponse"},
 	},
+	{
+		name: "minecraft:waypoint", id: 0x88, stage: packetStagePlay, encode: "EncodeTrackedWaypoint",
+		sample: func() []byte {
+			return EncodeTrackedWaypoint(WaypointOpTrack, TrackedWaypoint{
+				UUID: [16]byte{1, 2, 3, 4},
+				Icon: WaypointIcon{Style: "minecraft:default", HasColor: true, Color: 0x00AAFF},
+				Type: WaypointTypeVec3i,
+				X:    10, Y: 64, Z: -5,
+			})
+		},
+		verifiedBy: []string{"TestTrackedWaypointRoundTrip"},
+	},
 }
 
 // protocolFiles 只返回包内非测试的 .go 文件内容（测试运行目录即包目录）。

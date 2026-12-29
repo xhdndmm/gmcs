@@ -119,7 +119,7 @@
 
 ##### 1.21.6 内容
 
-- [ ] `waypoint_transmit_range` 属性与 Waypoint 网络包（定位条）。
+- [x] `waypoint_transmit_range` 属性与 Waypoint 网络包（定位条）。
 - [ ] Dialogs 对话框系统（注册表定义、表单控件、内置对话框、暂停菜单快捷操作）。
 
 ##### 1.21.9 与运维协议
