@@ -106,7 +106,7 @@ type raidWaveSpawn struct {
 // tryStartRaidFromBell 检查敲钟的玩家是否带不祥之兆并触发袭击，返回是否
 // 触发。调用方必须位于会话读循环（会写玩家的效果数据包）。
 func (s *Server) tryStartRaidFromBell(player *session, dim world.Dimension, x, y, z int) bool {
-	if s == nil || player == nil || !s.mobsEnabled || !s.rules.raidsEnabled() {
+	if s == nil || player == nil || !s.mobsEnabled || !s.rules.raidsEnabled() || !s.envCanStartRaid(dim) {
 		return false
 	}
 	if !player.hasEffect(registry.MobEffectBadOmen) {

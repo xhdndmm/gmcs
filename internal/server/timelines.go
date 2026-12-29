@@ -273,7 +273,7 @@ func (s *Server) timelineActiveIDsForDimension(dim world.Dimension) []string {
 	var ids []string
 	switch dim {
 	case world.DimensionOverworld:
-		ids = []string{"minecraft:day", "minecraft:early_game", "minecraft:moon", "minecraft:villager_schedule"}
+		ids = []string{"minecraft:early_game", "minecraft:day", "minecraft:moon", "minecraft:villager_schedule"}
 	default:
 		ids = []string{"minecraft:villager_schedule"}
 	}

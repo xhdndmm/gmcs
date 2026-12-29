@@ -1046,7 +1046,7 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	// GameEvent.BLOCK_PLACE）。
 	s.emitVibration(dim, float64(placeX)+0.5, float64(placeY)+0.5, float64(placeZ)+0.5, vibrationBlockPlace)
 	s.scheduleCoralDeathIfNeeded(dim, w, placeX, placeY, placeZ, state)
-	if name == "minecraft:wet_sponge" && dim == world.DimensionNether {
+	if name == "minecraft:wet_sponge" && s.envWaterEvaporates(dim) {
 		// 原版 WetSpongeBlock.onPlace：超热维度（下界）里湿海绵放下即变干，
 		// 播放熄火音效（不产生水）。
 		if dry, ok := registry.BlockStateIDs["minecraft:sponge"]; ok && w.SetBlockLoaded(placeX, placeY, placeZ, dry) {

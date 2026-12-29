@@ -3883,7 +3883,7 @@ func (s *Server) tickMobs(players []*session) {
 			// 疣猪兽在主世界停留 15 秒后转化为僵尸疣猪兽（原版 Hoglin
 			// aiStep 的 timeInOverworld 计数，回到下界时清零）。旧实体
 			// 在锁内移除，僵尸疣猪兽在锁外生成（addMob 需要 entityMu）。
-			if m.Dim == world.DimensionOverworld {
+			if s.envPiglinsZombify(m.Dim) {
 				m.HoglinOverworldTicks++
 				if m.HoglinOverworldTicks >= hoglinZoglinConversionTicks {
 					delete(s.mobs, id)

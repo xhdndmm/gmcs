@@ -92,8 +92,8 @@ func (s *Server) tryUseBed(player *session, w *world.World, dim world.Dimension,
 	if !ok {
 		return false
 	}
-	if dim != world.DimensionOverworld {
-		// 原版床在下界/末地使用会爆炸；爆炸源为床中心，power 5。
+	if s.envBedRule(dim).Explodes {
+		// 原版 1.21.11 按 minecraft:gameplay/bed_rule 决定是否爆炸；爆炸源为床中心，power 5。
 		centerX := float64(use.X) + 0.5
 		centerZ := float64(use.Z) + 0.5
 		s.explode(dim, centerX, float64(use.Y)+0.5, centerZ, 5, 5, "Bed", false)

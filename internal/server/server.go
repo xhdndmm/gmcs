@@ -139,6 +139,11 @@ type Server struct {
 	timelinesMu     sync.RWMutex
 	timelines       map[string]timelineDefinition
 	timelinesLoaded bool
+	// 1.21.11 Environment Attributes（dimension_type / worldgen/biome）。
+	envAttrsMu     sync.RWMutex
+	envDims        map[string]dimensionTypeEnvConfig
+	envBiomes      map[string]biomeEnvConfig
+	envAttrsLoaded bool
 	// customBossMu 保护 /bossbar 创建的自定义 Boss 条；自定义条使用负数
 	// 协议 id，避免与实体（Wither/末影龙）的正数 id 冲突。
 	customBossMu   sync.Mutex

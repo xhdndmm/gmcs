@@ -102,7 +102,7 @@ func (s *Server) placeFluidSource(w *world.World, dim world.Dimension, x, y, z i
 	if !s.fluidReplaceable(state) && state != world.AirBlock {
 		return false, false
 	}
-	if name == waterBlockName && ultraWarm(dim) {
+	if name == waterBlockName && s.envWaterEvaporates(dim) {
 		return false, true
 	}
 	source, ok := fluidSourceState(name)
