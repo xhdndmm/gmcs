@@ -169,12 +169,15 @@ func readFunctionDatapack(root string) (map[string][]string, map[string][]string
 		return nil, nil, err
 	}
 	for _, pack := range packs {
-		// 仅支持未压缩数据包目录；.zip/.jar 形式的数据包被忽略。
-		if !pack.IsDir() {
-			continue
-		}
-		if err := readPackData(filepath.Join(datapacksDir, pack.Name()), functions, rawTags); err != nil {
-			return nil, nil, err
+		packPath := filepath.Join(datapacksDir, pack.Name())
+		if pack.IsDir() {
+			if err := readPackData(packPath, functions, rawTags); err != nil {
+				return nil, nil, err
+			}
+		} else if isZipDatapackFile(pack.Name()) {
+			if err := readFunctionZipPack(packPath, functions, rawTags); err != nil {
+				return nil, nil, err
+			}
 		}
 	}
 	return functions, flattenFunctionTags(functions, rawTags), nil

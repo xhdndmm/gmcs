@@ -360,7 +360,7 @@
 - [ ] Timelines（`data/<ns>/timeline/<id>.json`）。
 - [ ] Environment Attributes 迁移：维度 `ultrawarm`/`bed_works`/`respawn_anchor_works`/`cloud_height`/`piglin_safe`/`has_raids`/`natural`/`effects`→`skybox`/`cardinal_light`/`fixed_time`→`has_fixed_time`，群系 `minecraft:gameplay/*`、`visual/*`、`audio/*`。
 - [x] 新增 `#can_glide_through` 方块标签（鞘翅穿藤蔓）。
-- [ ] 支持 `.zip` 数据包（进度/函数/战利品扫描）。
+- [x] 支持 `.zip` 数据包（进度/函数/战利品扫描）。
 - [ ] 云层运动全服同步；资源包 `75.0` 协商。
 
 ##### 1.21.6 内容

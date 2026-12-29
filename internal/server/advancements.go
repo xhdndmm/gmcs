@@ -428,12 +428,15 @@ func readAdvancementDatapack(root string) (map[string]*advancement, error) {
 		return nil, err
 	}
 	for _, pack := range packs {
-		// 仅支持未压缩数据包目录；.zip/.jar 形式的数据包被忽略。
-		if !pack.IsDir() {
-			continue
-		}
-		if err := readAdvancementPack(filepath.Join(datapacksDir, pack.Name()), advancements); err != nil {
-			return nil, err
+		packPath := filepath.Join(datapacksDir, pack.Name())
+		if pack.IsDir() {
+			if err := readAdvancementPack(packPath, advancements); err != nil {
+				return nil, err
+			}
+		} else if isZipDatapackFile(pack.Name()) {
+			if err := readAdvancementZipPack(packPath, advancements); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if err := validateAdvancementParents(advancements); err != nil {

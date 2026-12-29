@@ -1295,12 +1295,15 @@ func (s *Server) loadLootTableDatapack(root string) error {
 		return err
 	}
 	for _, pack := range packs {
-		// 仅支持未压缩数据包目录；.zip/.jar 形式的数据包被忽略。
-		if !pack.IsDir() {
-			continue
-		}
-		if err := s.readLootTablePack(filepath.Join(datapacksDir, pack.Name())); err != nil {
-			return err
+		packPath := filepath.Join(datapacksDir, pack.Name())
+		if pack.IsDir() {
+			if err := s.readLootTablePack(packPath); err != nil {
+				return err
+			}
+		} else if isZipDatapackFile(pack.Name()) {
+			if err := s.readLootTableZipPack(packPath); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
