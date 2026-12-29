@@ -359,7 +359,7 @@
 - [ ] 对齐 Data Pack `94.0` / Resource Pack `75.0`，并核实参考世界脚本的 `pack_format`（81 vs 94.0）。
 - [ ] Timelines（`data/<ns>/timeline/<id>.json`）。
 - [ ] Environment Attributes 迁移：维度 `ultrawarm`/`bed_works`/`respawn_anchor_works`/`cloud_height`/`piglin_safe`/`has_raids`/`natural`/`effects`→`skybox`/`cardinal_light`/`fixed_time`→`has_fixed_time`，群系 `minecraft:gameplay/*`、`visual/*`、`audio/*`。
-- [ ] 新增 `#can_glide_through` 方块标签（鞘翅穿藤蔓）。
+- [x] 新增 `#can_glide_through` 方块标签（鞘翅穿藤蔓）。
 - [ ] 支持 `.zip` 数据包（进度/函数/战利品扫描）。
 - [ ] 云层运动全服同步；资源包 `75.0` 协商。
 
