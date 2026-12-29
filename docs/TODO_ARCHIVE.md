@@ -1,7 +1,7 @@
 
 # TODO 归档：已完成批次
 
-> 本文件是 [TODO.md](TODO.md) 的已完成工作归档，保存编号 `1.1`–`1.99` 的
+> 本文件是 [TODO.md](TODO.md) 的已完成工作归档，保存编号 `1.1`–`1.100` 的
 > 批次记录与早期功能明细。**当前可执行工作不在这里**：路线图与待完成项见
 > [TODO.md](TODO.md)；整理前快照与已知限制见本文 §1.93。
 >
@@ -21,6 +21,7 @@
 
 | 编号 | 主题 | 日期 |
 | --- | --- | --- |
+| [1.100](#1100-p2p3-持久化运维与命令补齐已完成条目2026-12-29-归档) | P2/P3 持久化、区块卸载、spawn chunk、RCON/Query、/place template 与文档补齐已完成条目 | 2026-12-29 |
 | [1.99](#199-世界生成逐方块残差与官方参考对拍条目2026-12-29-归档) | 世界生成逐方块残差与官方参考对拍条目（不再追求 0 残差） | 2026-12-29 |
 | [1.98](#198-p2p3-命令持久化与方块修复已完成条目2026-12-29-归档) | P2/P3 命令、持久化、天气、配方书与方块修复已完成条目（从待办中移出） | 2026-12-29 |
 | [1.97](#197-12111-p0p1p2-功能补齐已完成条目2026-12-29-归档) | 1.21.11 P0/P1/P2 功能补齐已完成条目（从待办中移出） | 2026-12-29 |
@@ -125,6 +126,30 @@
 
 > 编号 1.47 在历史批次中从未使用（空缺）；为不破坏历史引用，其余编号
 > 保持原样，未重新编号。
+
+## 1.100 P2/P3 持久化、运维与命令补齐已完成条目（2026-12-29 归档）
+
+> 本批从 `TODO.md` 移出已完成并标记 `[x]` 的条目：末地水晶/告示牌持久化、区块即时卸载、空世界 spawn chunk ticking、数据变更与实体 NBT 字段、冒险模式 NBT/嵌套谓词、`/place template` 扩展、RCON、GameSpy4 Query、Anvil 互通决策与文档同步。
+
+- [x] `/place template`（支持 `pos`/`rotation`/`mirror`/`integrity`/`seed`/`strict` 与模板实体/方块实体/处理器列表）。
+
+- [x] RCON（Source RCON TCP 协议：`rcon_enabled`/`rcon_address`/`rcon_password`，支持认证、控制台命令分发、4096 字节分片与优雅停服）。
+
+- [x] GameSpy4 UDP Query（`query_enabled`/`query_address`，支持 30 秒每 IP challenge 握手、Basic Stat 与 Full Stat 在线玩家列表）。
+
+- [x] 末地水晶持久化补 `ShowBottom` 等字段；告示牌 `filtered_messages` 存完整组件样式。
+
+- [x] 区块卸载 5 秒周期扫描改即时卸载。
+
+- [x] 无玩家时出生点区块 ticking 行为对齐（spawn chunk ticking）。
+
+- [x] 评估原版 Anvil 互通（v25 自定义格式或工具链；已记录于 `docs/MAP_CONVERT.md`，决策为运行时保留 `GMCS` v25 紧凑格式并由 `tools/mapconvert` 离线工具链承担原版互通）。
+
+- [x] `commands_data_mutate.go` 12 处、`commands_entities.go` 2 处未识别 NBT 字段支持。
+
+- [x] 冒险模式 `can_place_on`/`can_break` NBT/嵌套组件谓词。
+
+- [x] 更新 README / 架构 / 协议 / 兼容性文档（已同步更新 `docs/README.md`、`docs/CONFIG_AND_TOOLS.md` 与 `docs/MAP_CONVERT.md`）。
 
 ## 1.99 世界生成逐方块残差与官方参考对拍条目（2026-12-29 归档）
 

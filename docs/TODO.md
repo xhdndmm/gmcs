@@ -7,7 +7,7 @@
 >
 > 已完成批次、历史记录与本次移出的说明见 [TODO_ARCHIVE.md](TODO_ARCHIVE.md)。
 >
-> 2026-12-29 整理：已完成条目归档至 [TODO_ARCHIVE.md](TODO_ARCHIVE.md) §1.95–§1.99；纯外部客户端视觉/手感、人工对测与长时 soak 验证类条目已删除。世界生成逐方块残差/官方参考对拍类条目已归档并不再作为目标（不追求 0 残差）；外部 1.21.11 审计清单已去重分类至 §2.7。
+> 2026-12-29 整理：已完成条目归档至 [TODO_ARCHIVE.md](TODO_ARCHIVE.md) §1.95–§1.100；纯外部客户端视觉/手感、人工对测与长时 soak 验证类条目已删除。世界生成逐方块残差/官方参考对拍类条目已归档并不再作为目标（不追求 0 残差）；外部 1.21.11 审计清单已去重分类至 §2.7。
 
 ## 待完成
 
@@ -125,30 +125,21 @@
 
 - [ ] `waypoint_transmit_range` 属性与 Waypoint 网络包（定位条）。
 - [ ] Dialogs 对话框系统（注册表定义、表单控件、内置对话框、暂停菜单快捷操作）。
-- [x] `/place template`（支持 `pos`/`rotation`/`mirror`/`integrity`/`seed`/`strict` 与模板实体/方块实体/处理器列表）。
 
 ##### 1.21.9 与运维协议
 
 - [ ] MSMP（Minecraft Server Management Protocol）。
-- [x] RCON（Source RCON TCP 协议：`rcon_enabled`/`rcon_address`/`rcon_password`，支持认证、控制台命令分发、4096 字节分片与优雅停服）。
-- [x] GameSpy4 UDP Query（`query_enabled`/`query_address`，支持 30 秒每 IP challenge 握手、Basic Stat 与 Full Stat 在线玩家列表）。
 
 #### P3 长期功能收口
 
 ##### 持久化与运行调度
 
-- [x] 末地水晶持久化补 `ShowBottom` 等字段；告示牌 `filtered_messages` 存完整组件样式。
-- [x] 区块卸载 5 秒周期扫描改即时卸载。
 - [ ] 超大范围红石/爆炸延迟光照更新与重发策略复刻。
-- [x] 无玩家时出生点区块 ticking 行为对齐（spawn chunk ticking）。
-- [x] 评估原版 Anvil 互通（v25 自定义格式或工具链；已记录于 `docs/MAP_CONVERT.md`，决策为运行时保留 `GMCS` v25 紧凑格式并由 `tools/mapconvert` 离线工具链承担原版互通）。
 
 ##### 方块/物品/容器/红石/配方
 
 - [ ] 1,166 注册方块逐方块验收。
 - [ ] `tools/genregistries/shapes.go` 少数装饰方块碰撞盒精确化。
-- [x] `commands_data_mutate.go` 12 处、`commands_entities.go` 2 处未识别 NBT 字段支持。
-- [x] 冒险模式 `can_place_on`/`can_break` NBT/嵌套组件谓词。
 - [ ] 物品自定义名/耐久/铁砧惩罚等未列组件随槽位完整同步；展示框旧式 `tag` 全量组件映射。
 - [ ] `sculk.go` 覆盖全部 40 种 GameEvent、精确遮挡判定、事件玩家级警告。
 - [ ] Sculk Catalyst 异步/无界模拟（覆盖玩家/盔甲架死亡、箭矢/爆炸经验抑制、bloom 动画、灵魂粒子、进度）。
@@ -169,5 +160,3 @@
 - [ ] 下界传送门框架搜索顺序、出口相对位点/安全落点；末地出口平台逐项布局。
 
 ##### 文档与仓库卫生
-
-- [x] 更新 README / 架构 / 协议 / 兼容性文档（已同步更新 `docs/README.md`、`docs/CONFIG_AND_TOOLS.md` 与 `docs/MAP_CONVERT.md`）。
