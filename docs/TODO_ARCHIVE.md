@@ -1,7 +1,7 @@
 
 # TODO 归档：已完成批次
 
-> 本文件是 [TODO.md](TODO.md) 的已完成工作归档，保存编号 `1.1`–`1.98` 的
+> 本文件是 [TODO.md](TODO.md) 的已完成工作归档，保存编号 `1.1`–`1.99` 的
 > 批次记录与早期功能明细。**当前可执行工作不在这里**：路线图与待完成项见
 > [TODO.md](TODO.md)；整理前快照与已知限制见本文 §1.93。
 >
@@ -21,6 +21,7 @@
 
 | 编号 | 主题 | 日期 |
 | --- | --- | --- |
+| [1.99](#199-世界生成逐方块残差与官方参考对拍条目2026-12-29-归档) | 世界生成逐方块残差与官方参考对拍条目（不再追求 0 残差） | 2026-12-29 |
 | [1.98](#198-p2p3-命令持久化与方块修复已完成条目2026-12-29-归档) | P2/P3 命令、持久化、天气、配方书与方块修复已完成条目（从待办中移出） | 2026-12-29 |
 | [1.97](#197-12111-p0p1p2-功能补齐已完成条目2026-12-29-归档) | 1.21.11 P0/P1/P2 功能补齐已完成条目（从待办中移出） | 2026-12-29 |
 | [1.96](#196-p2-功能补齐已完成条目2026-12-28-归档) | P2 功能补齐已完成条目（从待办中移出） | 2026-12-28 |
@@ -124,6 +125,160 @@
 
 > 编号 1.47 在历史批次中从未使用（空缺）；为不破坏历史引用，其余编号
 > 保持原样，未重新编号。
+
+## 1.99 世界生成逐方块残差与官方参考对拍条目（2026-12-29 归档）
+
+> 本批从 `TODO.md` 移出世界生成逐方块残差、官方参考对拍、结构/群系/维度审计与 4096×4096 残差复跑条目。当前项目不追求逐方块 0 残差；这些记录保留为已知限制与历史基线，不作为待办目标。
+
+#### P1：原版世界生成完全对齐
+
+##### P1-1 阶段 5 地物与树木逐方块收敛
+
+- [~] 树木成功放置位置与随机数消费顺序对拍：2026-12-19 已按反编译对齐
+      TreeFeature 采样顺序、isFree+vine、min_clipped_height、provider 逐次采样与
+      Java HashSet 顺序；以下为历史实验记录。
+      已按反编译修正直树干
+      foliageHeight/radius 与 fancy offset 顺序（残差未变，providers 为常量）；
+      暗橡/巨树/巨型丛林/弯曲/樱花/金合欢仍在 placeTrunk 前采样 offset，
+      `treeFits` 仍用 air/leaves 而非原版 `isFree + vine` 语义，需逐类修正。
+      单独替换 `treeFits` 为 isFree 会使森林残差 8,349→8,363、(7,36) 原木
+      32→36，已回退；必须与候选位置/树干几何一起修正（WORLDGEN_AUDIT 10.3）。
+      2026-12-07 已让树/装饰器读取 3×3 邻域，森林 8,349→8,216；(7,36)
+      原木仍 32（WORLDGEN_AUDIT 10.4）。孤立单树 count=1 参考证明
+      BlobFoliage 顶层四角都消耗 nextInt(2)；只在 radius=1 层启用四角规则后，
+      完整森林降到 7,315、叶落降到 1,494，radius=2 层仍保留正方向角点规则，
+      继续对拍装饰器随机流。
+
+- [~] 跨区块树冠冲突顺序与 region feature 合并顺序对齐原版：
+      固定 raster R0/R1/R2 与 8 种邻区升降顺序均无法复现官方并行 worker 的
+      跨区块 feature 顺序；作为已知限制记录。2026-12-26 已把内层 placed_feature
+      的 placement 链统一按原版逐位置递归执行（旧实现按 modifier 批量处理会
+      改变随机消费顺序），并让树干/树冠谓词直接查询 #minecraft:replaceable_by_trees
+      标签、移除 treeFits 对原木的错误放行、修正 cherry placeDirt 采样顺序；
+      回归 `TestTreeReplaceableByTreesUsesOfficialTag`、
+      `TestTreeFitsRejectsLogsAndAcceptsLeaves`。
+
+- [ ] geode、iceberg、dripstone、sculk patch、root system、monster room、
+      end spike 建立单地物参考（iceberg/sculk/root/monster room/end spike 仍待）
+
+- [~] 主世界/下界地物逐方块残差：主世界 seed 4321 64 区块确定性残差 32/6,291,456（海带/海草两跳级联、边界 forceload 顺序、矿石/发光地衣）；下界 64 区块剩余确定性差异集中在 `basalt_deltas` 内部与边界邻区顺序，三路基准见历史归档。
+- [ ] 使用官方参考世界复跑 `OCEAN_FLOOR_WG` 高度门槛修正后的矿石/团块残差。
+
+**验收**：森林 4×4 树方块参考为 0；单地物参考全部有记录；没有“类型已接入
+但从未对拍”的地物。
+
+##### P1-2 结构、jigsaw 与地形适配
+
+- [~] jigsaw 连接展开顺序、`selection_priority`、池元素权重与失败重试：
+      已按原版洗牌算法、目标 jigsaw selection priority、4 个旋转随机顺序
+      与 placement priority 队列修正；目标池元素逐个尝试仍为近似。
+
+- [ ] 结构片段包围盒与跨区块写入顺序对齐
+
+**验收**：村庄 16 区块参考显著下降并最终为 0；每个结构家族至少有一个官方
+参考；Beardifier 改动不再出现“启用后残差反而增大”。
+
+##### P1-3 基础地形、雕刻器与远区边界
+
+- [ ] 用“非边界+新生成+未 tick”三层对照排除参考伪差
+
+**验收**：主世界纯地形、三组雕刻器及远区边界的对应样本保持 0，继续扩展种子和范围。
+
+#### 2.2.1 世界生成与群系
+
+- [~] 森林 4×4 树方块（`mcref128ns`，区块 7..10×36..39，无结构）：
+      2026-12-19 B3 对齐后橡木/白桦原木+树叶 **7,165 / 1,572,864**
+      （全树种 10,378；树干 537、树叶 6,762、distance 1,718/3,470）。
+      历史 7,686（2026-12-09）、8,067、8,216、8,349 等为旧参考/快照；
+      强制 fancy-oak count=1 为 0/98,304；单树隔离参考见 VANILLA_DIFF §2.3。
+      剩余差异来自官方并行跨区块 feature 执行顺序与树冠冲突，尚未收敛到 0。
+
+- [~] 村庄 16 区块（官方 1.21.11 隔离包，seed 4321，区块 -136..-133 ×
+      73..76，`-features=false -carvers=false -ore-veins=false -structures=true`）：2026-12-21
+      复跑 **2 / 1,572,864**。174 个片段的模板名、位置、BB 尺寸、rotation
+      已与官方 NBT 全量一致（`TestVillageJigsawMatchesVanillaAllPieces`）。
+      剩余 2 处均涉及 `flower_plain`，其中一处跨区块。
+
+- [ ] 204 个 placed_feature：为 32 个 `[~]` 近似项建立单地物官方参考：
+      `amethyst_geode`、`dripstone_cluster`、`large_dripstone`、
+      `pointed_dripstone`、`end_spike`、`iceberg_blue`、`iceberg_packed`、
+      `monster_room`、`monster_room_deep`、`rooted_azalea_tree`、
+      `sculk_patch_deep_dark`，以及 `trees_badlands`/`trees_birch`/
+      `trees_birch_and_oak_leaf_litter`/`trees_cherry`/`trees_flower_forest`/
+      `trees_grove`/`trees_jungle`/`trees_mangrove`/`trees_meadow`/
+      `trees_old_growth_pine_taiga`/`trees_old_growth_spruce_taiga`/
+      `trees_plains`/`trees_savanna`/`trees_snowy`/`trees_sparse_jungle`/
+      `trees_swamp`/`trees_taiga`/`trees_water`/`trees_windswept_forest`/
+      `trees_windswept_hills`/`trees_windswept_savanna`。
+
+- [ ] **矿石/大团块残差的下一步（2026-12-14 定位）**：`clay/gravel/iron ->
+      tuff`、`coal_ore -> andesite|granite|diorite` 都是“后放地物盖掉前者”
+      的下游现象；`tuff/clay/andesite/...` 总量与官方只差 1%~3%。由于
+      `discard>0` 的矿石随机消耗次数取决于矿脉碰到的方块，剩余相位差与
+      size 64 大团块的形状/跨区块写入顺序耦合。`-region-features=false` 会使
+      矿石残差放大 7 倍，说明合并方向正确、**顺序**未对齐。详见
+      `docs/VANILLA_DIFF_128.md` §8.6。
+
+- [~] 远古城市逐方块对齐：2026-12-27 实测 `TestStructureFamilyVanillaJigsawPieces`
+      （`ancient_city` 88/88、`trial_chambers` 273/273、`bastion_remnant` 81/81）
+      全部通过，起点锚定与全部 88 个 jigsaw 片段位置/旋转/BB 已与官方 NBT
+      100% 一致；完整区域逐方块对拍仍待官方参考世界。
+
+- [ ] 34 个结构官方逐结构/逐方块参考矩阵：当前本地参考矩阵已建立，官方逐方块
+      对照仍待（`[x]` 官方结构数为 0）：`ancient_city`、
+      `bastion_remnant`、`buried_treasure`、`desert_pyramid`、`end_city`、
+      `fortress`、`igloo`、`jungle_pyramid`、`mansion`、`mineshaft`、
+      `mineshaft_mesa`、`monument`、`nether_fossil`、`ocean_ruin_cold`、
+      `ocean_ruin_warm`、`pillager_outpost`、`ruined_portal*`（7 变体）、
+      `shipwreck`、`shipwreck_beached`、`stronghold`、`swamp_hut`、
+      `trail_ruins`、`trial_chambers`、`village_*`（5 变体）。当前
+      `[x]` 结构数为 0。
+
+- [ ] 结构专项：起点模板/旋转、jigsaw 连接顺序与权重、`selection_priority`、
+      起点高度投影、片段子盒、processor、模板方块实体、战利品表、刷怪笼、
+      告示牌、`Beardifier.ground_level_delta`。
+
+- [~] 群系审计：数据完整性审计已通过；官方逐方块地表/温度降水边界与
+      群系专属生成表/权重/类别上限模拟对拍仍待。
+
+- [~] 维度审计（下界）：气候排序/群系、old_blended_noise 与 SHIFT 的
+      legacy 随机流、below_top、模糊群系已修正；8×8 基础地形为
+      `0 / 2,097,152`，`(8,64,0)` 与官方 basalt_deltas 对齐；但 8×8
+      完整地物+结构已从 `426,635` 降至 `399,359 / 2,097,152`（修正
+      ReplaceBlobs 曼哈顿球、DeltaFeature rim 水平偏移与 BasaltColumns
+      随机列采样）；历史 128×128 数字 `1,213,725 / 2,097,152` 需按最新
+      代码复跑；要塞逐段模板、堡垒 processor、废弃传送门变体仍待。
+
+- [~] 维度审计（末地）：EndIsland 种子、legacy blended noise、黑曜石柱
+      已修正；8×8 基础地形与完整地物+结构（官方参考 seed 4321）均为
+      `0 / 2,097,152`。历史 128×128 数字 `183,050 / 2,097,152` 未按
+      最新代码复跑；龙路径点 AI、末地城逐方块、潜影贝弹射物仍待。
+
+- [~] 128×128 区块参考：2026-12-13 已完成 **16,384 个区块**全量生成与
+      逐方块比较（缺失 0）。完整默认世界（结构/地物/雕刻器/矿脉）
+      `19,712,962 / 1,610,612,736`（1.2239%）；无结构参考
+      `15,336,072 / 1,610,612,736`（0.9522%）。目标 ≤500 尚未达到；
+      详见 `docs/VANILLA_DIFF_128.md`，差异集中在矿脉、滴水石/晶洞、
+      树木跨区块顺序、结构与含水层。
+
+### 2.5 原版世界生成全局残差复跑
+
+###### B1. 完整下界与全局残差复跑
+
+- [ ] 用最新代码在官方 1.21.11 参考世界复跑完整 4096×4096 报告（记录种子、数据包、范围、vancmp 参数，以及有结构/无结构、full/ns）。
+- [ ] 与旧报告对比，确认 `nether_exact`、`fortress_exact`、化石等修复后的真实全局数字；未复跑前不得引用新全局数值。
+- [ ] 确认跨区块并发写入顺序残差是否仍存在，并记录可解释范围。
+
+- [~] 结构内容：海底神殿、林地府邸、远古城市、试炼密室、堡垒遗迹已有内容覆盖
+      测试（`TestStructureFamilyContentCoverage`）；海底神殿/林地府邸布局仍为
+      程序化/模板近似，缺官方逐方块参考；
+
+- [ ] **原版区块生成器移植残余**：
+  - [~] 雕刻器逐方块对比：cave/canyon/cave_extra 单类参考已对齐，多类交互残差尚未收敛。
+  - [~] 结构运行时：地下结构覆盖面、Beardifier 逐结构残差与 carver 多类交互残差仍待。
+  - [~] 地物与结构逐方块对齐：森林/村庄等完整参考残差未收敛；树木树冠/成功位置/region 合并顺序、结构起点模板与 bell 位置、模板材料、跨区块 FeaturePool 写入仍待；geode/iceberg/end spike/monster room/root system/折跃门外岛结构等仍待逐方块对拍验证。
+
+- [ ] 统一结构验收口径（结构本身 0 差 vs 整窗口 0 差）。
 
 ## 1.98 P2/P3 命令、持久化与方块修复已完成条目（2026-12-29 归档）
 
