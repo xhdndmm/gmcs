@@ -335,7 +335,7 @@
 
 ##### 归档矛盾清理
 
-- [ ] 配方书解锁与持久化（核实是否按已解锁集合过滤）。
+- [x] 配方书解锁与持久化（已核实：登录全量下发后按 `players.json` 持久化的 `recipeOverrides` 重放 Remove/Add 过滤集合，并补充 `hasUnlockedRecipe` 校验与回归测试）。
 - [x] 生物踩踏耕地（区分下落/行走）。
 - [x] `doMobLoot`/`mob_drops` 现状核实（已核实规范名 `minecraft:mob_drops`、旧存档别名 `doMobLoot` 迁移，以及常规战利品、末影人抱块、苦力怕唱片、生物装备与击杀/末影龙经验球全路径受控）。
 - [ ] 统一结构验收口径（结构本身 0 差 vs 整窗口 0 差）。
