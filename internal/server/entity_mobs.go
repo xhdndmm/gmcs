@@ -3495,7 +3495,9 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 		sculkConsumed := s.dropMobLoot(kind, dim, x, y, z, lootingLevel(held), baby, true)
 		// 与原版一致：击杀经验以经验球形式掉落（玩家靠近后拾取）。幽匿
 		// 催化剂 bloom 已把经验转换成 sculk charge 时不再掉落经验球。
-		if !sculkConsumed {
+		if sculkConsumed {
+			advancementTriggerKillMobNearSculkCatalyst(s, player, mobKinds[kind].name)
+		} else {
 			s.spawnXPOrbs(dim, x, y+0.5, z, mobKinds[kind].experience)
 		}
 	}
