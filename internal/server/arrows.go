@@ -637,13 +637,30 @@ func fireworkEffectExplosionCount(explosions []item.FireworkExplosion) int {
 	return count
 }
 
+func fireworkBurstLineOfSight(w *world.World, bx, by, bz, tx, ty, tz, halfHeight float64) bool {
+	if w == nil {
+		return true
+	}
+	// 原版 FireworkRocketEntity.dealExplosionDamage 对目标脚底与身体中点两处做视线检测，任一畅通即命中。
+	return attackPathClear(w, bx, by, bz, tx, ty+0.05, tz) ||
+		attackPathClear(w, bx, by, bz, tx, ty+halfHeight, tz)
+}
+
 func (s *Server) damageFireworkBurst(burst fireworkBurst, players []*session) {
 	const radius = 5.0
+	if burst.explosions <= 0 {
+		return
+	}
+	// 原版 1.21.11 FireworkRocketEntity.dealExplosionDamage：
+	// baseDamage = 5.0 + 2.0 * explosions（1 颗烟花之星最高 7 点，每多 1 颗 +2 点），
+	// 按 (radius - distance) / radius 线性衰减，并附带向外爆炸击退。
+	baseDamage := float32(5 + burst.explosions*2)
 	damageType := s.fireworkDamageTypeID
 	if damageType == 0 {
 		damageType = s.magicDamageTypeID
 	}
-	// 生物：锁内扣血并收集死亡结果（与爆炸伤害路径一致）。
+	w := s.worldFor(burst.dim)
+	// 生物：锁内扣血、施加爆炸击退并收集死亡结果（与爆炸伤害路径一致）。
 	s.entityMu.Lock()
 	type killed struct {
 		dim     world.Dimension
@@ -651,16 +668,26 @@ func (s *Server) damageFireworkBurst(burst fireworkBurst, players []*session) {
 		baby    bool
 		x, y, z float64
 	}
+	type knockPacket struct {
+		x, z   float64
+		packet []byte
+	}
 	var kills []killed
+	var knocks []knockPacket
 	for _, m := range s.mobs {
 		if m == nil || m.Dead || m.Dim != burst.dim {
 			continue
 		}
-		distance := math.Hypot(math.Hypot(m.X-burst.x, m.Y-burst.y), m.Z-burst.z)
+		halfHeight := float64(mobBodyHeight(m.Kind)) * 0.5
+		distance := math.Hypot(math.Hypot(m.X-burst.x, m.Y+halfHeight-burst.y), m.Z-burst.z)
 		if distance >= radius {
 			continue
 		}
-		damage := float32(burst.explosions) * 5 * float32(1-distance/radius)
+		if !fireworkBurstLineOfSight(w, burst.x, burst.y, burst.z, m.X, m.Y, m.Z, halfHeight) {
+			continue
+		}
+		scale := float32(1 - distance/radius)
+		damage := baseDamage * scale
 		if damage <= 0 {
 			continue
 		}
@@ -669,9 +696,14 @@ func (s *Server) damageFireworkBurst(burst fireworkBurst, players []*session) {
 			m.Health = 0
 			m.Dead = true
 			kills = append(kills, killed{dim: m.Dim, kind: m.Kind, baby: m.Baby, x: m.X, y: m.Y, z: m.Z})
+		} else if packet := s.knockbackMob(m, burst.x, burst.z, 0.5*float64(scale)); packet != nil {
+			knocks = append(knocks, knockPacket{x: m.X, z: m.Z, packet: packet})
 		}
 	}
 	s.entityMu.Unlock()
+	for _, knock := range knocks {
+		s.broadcastToNearby(burst.dim, knock.packet, knock.x, knock.z, players)
+	}
 	for _, kill := range kills {
 		if s.rules.doMobLoot.Load() {
 			s.dropMobLoot(kill.kind, kill.dim, kill.x, kill.y, kill.z, 0, kill.baby, false)
@@ -683,16 +715,30 @@ func (s *Server) damageFireworkBurst(burst fireworkBurst, players []*session) {
 			continue
 		}
 		px, py, pz, _, _ := player.playerPosition()
-		distance := math.Hypot(math.Hypot(px-burst.x, py+1-burst.y), pz-burst.z)
+		distance := math.Hypot(math.Hypot(px-burst.x, py+0.9-burst.y), pz-burst.z)
 		if distance >= radius {
 			continue
 		}
-		damage := float32(burst.explosions) * 5 * float32(1-distance/radius)
+		if !fireworkBurstLineOfSight(w, burst.x, burst.y, burst.z, px, py, pz, 0.9) {
+			continue
+		}
+		scale := float32(1 - distance/radius)
+		damage := baseDamage * scale
 		if damage <= 0 {
 			continue
 		}
 		position := [3]float64{burst.x, burst.y, burst.z}
-		s.damagePlayer(player, damage, "fireworks", 0, damageType, &position)
+		if !s.damagePlayer(player, damage, "fireworks", 0, damageType, &position) {
+			continue
+		}
+		knockX, knockZ := px-burst.x, pz-burst.z
+		norm := math.Hypot(knockX, knockZ)
+		if norm < 1e-3 {
+			knockX, knockZ, norm = 0, 1, 1
+		}
+		kb := 0.5 * float64(scale)
+		player.tryWrite(protocol.EncodeEntityVelocity(player.entityID,
+			(knockX/norm)*kb, kb*0.5, (knockZ/norm)*kb))
 	}
 }
 

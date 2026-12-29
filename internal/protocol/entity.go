@@ -218,6 +218,10 @@ const EntityMetadataDragonPhaseIndex = 16
 // 元数据索引（8，Byte）：bit0 主手使用中、bit1 副手使用中。
 const EntityMetadataLivingFlagsIndex = 8
 
+// EntityMetadataSleepingPosIndex 是 LivingEntity.DATA_SLEEPING_POS_ID 的
+// 实体元数据索引（Optional<BlockPos>，类型 11）。
+const EntityMetadataSleepingPosIndex = 14
+
 // EntityMetadataItemStackIndex 是物品实体（minecraft:item）Item 字段的
 // 元数据索引（基类实体占用 0–7；见 wiki 的实体元数据表）。
 // 只适用于 minecraft:item：物品展示框的 Item 字段在 HangingEntity 的

@@ -2393,9 +2393,9 @@ func mobMetadataPackets(m *mob) [][]byte {
 	if (m.Kind == mobMagmaCube || m.Kind == mobSlime) && m.Size > 0 {
 		packets = append(packets, protocol.EncodeEntityMetadataVarInt(m.ID, protocol.EntityMetadataSlimeSizeIndex, int32(m.Size)))
 	}
-	if m.Kind == mobPig && m.Saddle {
-		// 1.21.11 猪鞍走 SADDLE 装备槽（协议槽 7），不是实体元数据；
-		// 索引 17 是 DATA_BOOST_TIME（VarInt），见 protocol 包注释。
+	if m.Saddle {
+		// 1.21.11 全部可上鞍坐骑（猪/马/驴/骡/骆驼/炽足兽/鹦鹉螺）均走 SADDLE
+		// 装备槽（协议槽 7）；mobEquipmentPacket 只覆盖 0–6，因此这里统一补发。
 		if packet := mobSaddleEquipmentPacket(m.ID); packet != nil {
 			packets = append(packets, packet)
 		}
@@ -2442,13 +2442,7 @@ func mobMetadataPackets(m *mob) [][]byte {
 		if m.NautilusDashing {
 			packets = append(packets, nautilusDashMetadata(m.ID, true))
 		}
-		if m.Saddle {
-			// EquipmentSlot.SADDLE 的协议槽位是 7；mobEquipmentPacket 只覆盖
-			// 0–6，所以鞍单独发一个 Set Equipment 包。
-			if packet := mobSaddleEquipmentPacket(m.ID); packet != nil {
-				packets = append(packets, packet)
-			}
-		}
+
 	}
 	if m.Kind == mobCat {
 		// 生成与迟到跟踪都必须带上当前项圈颜色，否则客户端会按默认红色
@@ -2528,6 +2522,10 @@ func mobMetadataPackets(m *mob) [][]byte {
 			}
 		}
 		packets = append(packets, protocol.EncodeEntityMetadataOptionalText(m.ID, 19, description))
+	}
+	if passengerIDs := mobPassengerIDs(m); len(passengerIDs) > 0 {
+		// 迟到进入 64 格追踪范围的观察者需要当前坐骑（含挽具快乐恶魂、马匹等）的乘客绑定关系。
+		packets = append(packets, protocol.EncodeSetPassengers(m.ID, passengerIDs))
 	}
 	return packets
 }

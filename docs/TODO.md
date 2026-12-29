@@ -156,7 +156,7 @@
 - [x] 村民完整 POI 重寻与职业方块变更动画；流浪商人与巡逻队村庄规避；狼湿身含雨水（已补齐 `reacquireVillagerJobSite` 与 Entity Event 14 广播、`isNearVillagePOI` 32 格规避及 `tickWolfShakeLocked` 雨水湿身判定）。
 - [x] 鸣骇者 `HeartHealth=20`、受击无敌帧、近战转嫁伤害（按 1.21.11 原版语义：心脏无独立血量，受击经 8 tick 无敌帧 + 100 tick 裂纹转嫁并广播 Entity Event 66 sway 动画）。
 - [x] 反作弊各状态阈值逐项对拍；深海探索者服务端权威游泳；荆棘生物护甲耐久（已补齐 `mobThornsReflectWithPackets` 2 点耐久损耗、碎裂清空与 `SetEquipment` 广播，并验证深海探索者与反作弊测试）。
-- [ ] 烟花伤害/爆炸击退精确化；床躺姿/朝向服务端建模；骑乘挽具与玩家 64/80 格动态元数据同步验证。
+- [x] 烟花伤害/爆炸击退精确化；床躺姿/朝向服务端建模；骑乘挽具与玩家 64/80 格动态元数据同步验证（`damageFireworkBurst` 对齐原版 `5+2*stars` 衰减公式、视线遮挡与爆炸击退；`startSleeping`/`setSleeping` 建模床头躺姿坐标/朝向及 `DATA_SLEEPING_POS_ID` 索引 14；`mobMetadataPackets` 补齐坐骑鞍具与 `SetPassengers` 并验证 64/80 格追踪同步）。
 - [x] 下界传送门框架搜索顺序、出口相对位点/安全落点；末地出口平台逐项布局（`findExistingNetherPortal` 按整数距离平方 + 最低 Y 排序，`netherPortalExitPosition` 优先头脚 2 格畅通且有实体支撑侧，`ensureEndPlatform` 每次进入均补齐 5×5 黑曜石并清空上方 3 格）。
 
 ##### 文档与仓库卫生

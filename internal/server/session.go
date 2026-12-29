@@ -435,9 +435,11 @@ type session struct {
 	bedSpawn *bedSpawnPoint
 	// sleeping/sleepTicks 是床睡觉状态（状态锁保护）；sleepBed 是当前
 	// 正在使用的床（脚格坐标），用于同步 occupied=true/false。
-	sleeping   bool
-	sleepTicks int
-	sleepBed   *bedSpawnPoint
+	sleeping       bool
+	sleepTicks     int
+	sleepBed       *bedSpawnPoint
+	sleepBedHead   *[3]int
+	sleepBedFacing int
 	// restTicks 是连续未睡觉的 tick 数（原版 Phantom 失眠）；由 stateMu 保护。
 	restTicks int
 	// advancementProgress 是玩家已完成的进度条件（advancement id ->
@@ -702,6 +704,8 @@ func (s *session) setPlayerPosition(x, y, z float64, yaw, pitch float32) {
 	if s.sleeping {
 		wakeBed = s.sleepBed
 		s.sleepBed = nil
+		s.sleepBedHead = nil
+		s.sleepBedFacing = 0
 	}
 	s.sleeping = false
 	s.sleepTicks = 0
@@ -710,6 +714,7 @@ func (s *session) setPlayerPosition(x, y, z float64, yaw, pitch float32) {
 		s.server.setBedOccupied(*wakeBed, false)
 	}
 	if wasSleeping && s.server != nil {
+		s.server.broadcastPlayerSleepingPos(s, nil)
 		s.server.broadcastPlayerPose(s, playerPoseStanding)
 	}
 	// 玩家进入方块（压力板）：与原版实体移动后调用 checkInsideBlocks 一致。
