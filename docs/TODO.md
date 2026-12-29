@@ -286,7 +286,7 @@
 - [x] `/execute store score` holder 支持字面名以外目标、按原版计分。
 - [x] `/random` 命名随机序列。
 - [x] `/spreadplayers` 支持非玩家实体并跑完整 `spawn_safety`。
-- [ ] 评估 JFR 等价物（或记录以 pprof/metrics 替代的决策）。
+- [x] 评估 JFR 等价物（或记录以 pprof/metrics 替代的决策；已记录于 `docs/PERFORMANCE.md`，采用 `pprof` + `runtime/trace` + `/debug/metrics` 替代）。
 
 #### P3 长期功能收口
 
