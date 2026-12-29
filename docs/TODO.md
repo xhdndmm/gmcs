@@ -137,7 +137,7 @@
 
 ##### 持久化与运行调度
 
-- [ ] 末地水晶持久化补 `ShowBottom` 等字段；告示牌 `filtered_messages` 存完整组件样式。
+- [x] 末地水晶持久化补 `ShowBottom` 等字段；告示牌 `filtered_messages` 存完整组件样式。
 - [ ] 区块卸载 5 秒周期扫描改即时卸载。
 - [ ] 超大范围红石/爆炸延迟光照更新与重发策略复刻。
 - [ ] 无玩家时出生点区块 ticking 行为对齐（spawn chunk ticking）。

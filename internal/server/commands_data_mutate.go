@@ -375,7 +375,7 @@ func applyCommandSignField(state *signState, entity *world.BlockEntity, path, va
 			*lines = [4]string{}
 		}
 		if raw, ok := snbtField(fields, "filtered_messages"); ok {
-			parsed, err := parseCommandSignText("{messages:" + raw + "}")
+			parsed, err := parseCommandSignComponentText("{messages:" + raw + "}")
 			if err != nil {
 				return true, err
 			}
@@ -422,7 +422,7 @@ func applyCommandSignField(state *signState, entity *world.BlockEntity, path, va
 		if action != "set" && action != "merge" {
 			return true, fmt.Errorf("%s.filtered_messages 只支持 set/merge/remove 操作", parts[0])
 		}
-		parsed, err := parseCommandSignText("{messages:" + value + "}")
+		parsed, err := parseCommandSignComponentText("{messages:" + value + "}")
 		if err != nil {
 			return true, err
 		}
@@ -1098,6 +1098,49 @@ func parseCommandSignText(value string) ([4]string, error) {
 	parts := splitTopLevel(body, ',')
 	for i := 0; i < len(parts) && i < len(lines); i++ {
 		lines[i] = parseSNBTItemText(parts[i])
+	}
+	return lines, nil
+}
+
+// parseCommandSignComponentText 解析告示牌 filtered_messages，保留完整的 JSON 组件样式
+// （例如 {"text":"safe","color":"red","bold":true}），纯文本仍按字符串解包。
+func parseCommandSignComponentText(value string) ([4]string, error) {
+	var lines [4]string
+	fields, err := parseSimpleSNBT(strings.TrimSpace(value))
+	if err != nil {
+		return lines, fmt.Errorf("告示牌文本无效：%w", err)
+	}
+	rawMessages, ok := snbtField(fields, "messages")
+	if !ok {
+		return lines, nil
+	}
+	rawMessages = strings.TrimSpace(rawMessages)
+	if len(rawMessages) < 2 || rawMessages[0] != '[' || rawMessages[len(rawMessages)-1] != ']' {
+		return lines, fmt.Errorf("messages 必须是列表")
+	}
+	body := strings.TrimSpace(rawMessages[1 : len(rawMessages)-1])
+	if body == "" {
+		return lines, nil
+	}
+	parts := splitTopLevel(body, ',')
+	for i := 0; i < len(parts) && i < len(lines); i++ {
+		item := strings.TrimSpace(parts[i])
+		if strings.HasPrefix(item, "{") && strings.HasSuffix(item, "}") {
+			lines[i] = item
+			continue
+		}
+		if unquoted, err := strconv.Unquote(item); err == nil && strings.HasPrefix(strings.TrimSpace(unquoted), "{") {
+			lines[i] = strings.TrimSpace(unquoted)
+			continue
+		}
+		if len(item) >= 2 && item[0] == '\'' && item[len(item)-1] == '\'' {
+			inner := strings.TrimSpace(item[1 : len(item)-1])
+			if strings.HasPrefix(inner, "{") && strings.HasSuffix(inner, "}") {
+				lines[i] = inner
+				continue
+			}
+		}
+		lines[i] = parseSNBTItemText(item)
 	}
 	return lines, nil
 }

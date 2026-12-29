@@ -526,6 +526,10 @@ func EncodeEntityMetadataOptionalBlockState(id int32, index uint8, state int32) 
 // （EndCrystal 基类 Entity 的 0–7 之后第一个字段，索引 8）。
 const EntityMetadataEndCrystalBeamTargetIndex = 8
 
+// EntityMetadataEndCrystalShowBottomIndex 是末地水晶 ShowBottom 字段
+// 的元数据索引（原版 EndCrystal.DATA_SHOW_BOTTOM，类型 Boolean）。
+const EntityMetadataEndCrystalShowBottomIndex = 9
+
 // EncodeEntityMetadataOptionalBlockPos 编码 Optional<BlockPos> 元数据
 // （类型 11：boolean present + optional packed BlockPos long）。
 func EncodeEntityMetadataOptionalBlockPos(id int32, index uint8, pos *[3]int) []byte {

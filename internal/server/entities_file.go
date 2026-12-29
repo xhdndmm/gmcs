@@ -127,6 +127,8 @@ type crystalRecord struct {
 	X          float64              `json:"x"`
 	Y          float64              `json:"y"`
 	Z          float64              `json:"z"`
+	ShowBottom *bool                `json:"show_bottom,omitempty"`
+	BeamTarget *[3]int              `json:"beam_target,omitempty"`
 	Passengers []mobPassengerRecord `json:"passengers,omitempty"`
 }
 
@@ -1315,8 +1317,16 @@ func (s *Server) saveEntities() error {
 			continue
 		}
 		file := get(crystal.Dim)
+		showBottom := !crystal.HideBottom
+		var beamTarget *[3]int
+		if crystal.BeamTarget != nil {
+			bt := *crystal.BeamTarget
+			beamTarget = &bt
+		}
 		file.crystals = append(file.crystals, crystalRecord{
 			UUID: hex.EncodeToString(crystal.UUID[:]), X: crystal.X, Y: crystal.Y, Z: crystal.Z,
+			ShowBottom: &showBottom,
+			BeamTarget: beamTarget,
 			Passengers: storedMobPassengers(s.entityPassengers[crystal.ID]),
 		})
 	}
@@ -1979,6 +1989,13 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		crystal := &endCrystal{
 			ID: s.entityIDs.Add(1), UUID: uuid, Dim: dim,
 			X: record.X, Y: record.Y, Z: record.Z,
+		}
+		if record.ShowBottom != nil {
+			crystal.HideBottom = !*record.ShowBottom
+		}
+		if record.BeamTarget != nil {
+			bt := *record.BeamTarget
+			crystal.BeamTarget = &bt
 		}
 		s.dragonCrystals = append(s.dragonCrystals, crystal)
 		s.restoreAttachedPassengersLocked(record.Passengers, dim, crystal.ID, kindByName)

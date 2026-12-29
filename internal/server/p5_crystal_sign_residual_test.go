@@ -181,3 +181,56 @@ func TestP5SignFilteredMessagesPersistence(t *testing.T) {
 		t.Fatalf("/data modify filtered_messages = %v output=%q", got.SignBackFiltered, sessionOutputText(t, buffer.Bytes()))
 	}
 }
+
+// TestP5EndCrystalShowBottomAndSignFilteredStyle 验证末地水晶 ShowBottom/BeamTarget
+// 持久化往返，以及告示牌 filtered_messages 完整组件样式保留。
+func TestP5EndCrystalShowBottomAndSignFilteredStyle(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	srv1, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := [3]int{0, 128, 0}
+	crystal := &endCrystal{
+		ID: srv1.entityIDs.Add(1), UUID: [16]byte{0x55, 0x66},
+		Dim: world.DimensionOverworld, X: 5.5, Y: 72, Z: 5.5,
+		HideBottom: true, BeamTarget: &target,
+	}
+	srv1.entityMu.Lock()
+	srv1.dragonCrystals = append(srv1.dragonCrystals, crystal)
+	srv1.entityMu.Unlock()
+	if err := srv1.saveEntities(); err != nil {
+		t.Fatal(err)
+	}
+	srv1.closeWorlds()
+
+	srv2, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv2.closeWorlds()
+
+	srv2.entityMu.Lock()
+	defer srv2.entityMu.Unlock()
+	if len(srv2.dragonCrystals) != 1 {
+		t.Fatalf("水晶数量 = %d, want 1", len(srv2.dragonCrystals))
+	}
+	restored := srv2.dragonCrystals[0]
+	if !restored.HideBottom || restored.BeamTarget == nil || *restored.BeamTarget != target {
+		t.Fatalf("水晶字段未恢复: HideBottom=%v BeamTarget=%v", restored.HideBottom, restored.BeamTarget)
+	}
+
+	// 验证 filtered_messages 完整组件样式解析保留
+	parsed, err := parseCommandSignComponentText(`{messages:[{"text":"safe","color":"red","bold":true},"plain","",""]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(parsed[0], `"color":"red"`) || !strings.Contains(parsed[0], `"bold":true`) {
+		t.Fatalf("filtered_messages 样式丢失: %q", parsed[0])
+	}
+	if parsed[1] != "plain" {
+		t.Fatalf("plain line = %q, want plain", parsed[1])
+	}
+}

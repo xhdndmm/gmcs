@@ -30,11 +30,13 @@ import (
 //
 // 这不是逐字节移植的 EnderDragon 路径点 AI；栖息/龙息是明确记录的近似实现。
 type endCrystal struct {
-	ID      int32
-	UUID    [16]byte
-	Dim     world.Dimension
-	X, Y, Z float64
-	Dead    bool
+	ID         int32
+	UUID       [16]byte
+	Dim        world.Dimension
+	X, Y, Z    float64
+	HideBottom bool
+	BeamTarget *[3]int
+	Dead       bool
 }
 
 type dragonEntity struct {
