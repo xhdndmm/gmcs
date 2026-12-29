@@ -116,8 +116,13 @@ const (
 	goatRamPrepareTicks = 20
 	// goatRamCooldownTicks 是冲撞后的最大冷却（原版 GoatAi 的
 	// UniformInt(600, 6000)：10 秒–5 分钟）；goatRamCooldownMinTicks 是最小值。
-	goatRamCooldownTicks    = 6000
-	goatRamCooldownMinTicks = 600
+	goatRamCooldownTicks             = 6000
+	goatRamCooldownMinTicks          = 600
+	goatScreamingRamCooldownMinTicks = 100
+	goatScreamingRamCooldownMaxTicks = 300
+	goatRamMaxChargeTicks            = 60
+	parrotShoulderDismountCooldown   = 100
+	parrotShoulderRetryCooldown      = 20
 
 	// 箭矢物理。
 	arrowGravityPerTick = 0.05
@@ -1227,6 +1232,8 @@ type mob struct {
 	// ParrotImitateCooldown 是鹦鹉模仿附近敌对生物音效的冷却 tick
 	// （原版 Parrot 的模仿行为；见 tickParrotImitationLocked）。
 	ParrotImitateCooldown int
+	// ParrotShoulderCooldown 是鹦鹉 LandOnOwnersShoulderGoal 自然落肩冷却（重试 20 tick / 下肩 100 tick）。
+	ParrotShoulderCooldown int
 	// PortalCooldown 是跨维度传送后的冷却剩余 tick；PortalTicks 是在下界
 	// 传送门方块内连续停留的 tick，达到 entityPortalDelayTicks 后传送
 	// （非玩家实体的近似实现，见 portals.go）。两者都不随存档持久化。
@@ -1359,6 +1366,8 @@ type mob struct {
 	RamCooldown    int
 	Ramming        bool
 	RamChargeTicks int
+	// GoatScreaming 标记尖叫山羊（使用 screaming 冲撞音效与 100–300 tick 冷却）。
+	GoatScreaming bool
 	// CamelDashCooldown 是骆驼冲刺剩余冷却（原版 Camel.dashCooldown，
 	// 触发后为 55 tick）；CamelDashing 对应同步字段 Camel.DASH（元数据
 	// 索引 18，驱动冲刺动画）。
@@ -2869,7 +2878,17 @@ func pandaOneOfGenes(m *mob, roll uint64) uint8 {
 // 哪个亲代提供主基因、哪个提供隐藏基因，再各自有 1/32 概率重掷为
 // Gene.getRandom 的随机基因。调用方必须持有 entityMu（s.nextRandom 可重入）。
 func (s *Server) pandaOffspringGenes(mother, father *mob) (main, hidden uint8) {
-	if s.nextRandom()&1 == 0 {
+	// 单亲繁殖路径（原版 Panda.setGenesFromParents(mother, null)，如刷怪蛋对成年熊猫生成幼崽）：
+	// 从单亲随机继承一条基因，另一条按 Gene.getRandom 随机生成。
+	if father == nil {
+		inherited := pandaOneOfGenes(mother, s.nextRandom())
+		randomGene := pandaGeneFromRoll(s.nextRandom())
+		if s.nextRandom()&1 == 0 {
+			main, hidden = inherited, randomGene
+		} else {
+			main, hidden = randomGene, inherited
+		}
+	} else if s.nextRandom()&1 == 0 {
 		main = pandaOneOfGenes(mother, s.nextRandom())
 		hidden = pandaOneOfGenes(father, s.nextRandom())
 	} else {
@@ -3175,6 +3194,7 @@ func (s *Server) tickMobs(players []*session) {
 	// 嗅探兽挖掘掉落与猫礼物都需要 spawnItem（会再次加 entityMu），因此
 	// 锁内只排队，解锁后结算；这些事件很少发生，没有事件的帧不分配切片。
 	var snifferDigs []pendingSnifferDig
+	var shoulderMounts []pendingShoulderMount
 	// 治愈到期的僵尸村民同样要在锁外生成村民（addMob 需要再次加 entityMu）；
 	// 没有到期治愈的帧不分配切片。
 	var cures []pendingZombieVillagerCure
@@ -4388,7 +4408,7 @@ func (s *Server) tickMobs(players []*session) {
 				summons: summons, fangs: fangs, priming: priming,
 				explosions: explosions, moves: moves, heads: heads,
 				insides: insides, envs: envs, removals: removals,
-				ageUps: ageUps, froglightDrops: froglightDrops, snifferDigs: snifferDigs,
+				ageUps: ageUps, froglightDrops: froglightDrops, snifferDigs: snifferDigs, shoulderMounts: shoulderMounts,
 				doorBreakPackets: doorBreakPackets, zombieDoorBreaks: zombieDoorBreaks,
 				allayPickups: allayPickups, allayEquipmentPacket: allayEquipmentPackets,
 				sonicBooms:           sonicBooms,
@@ -4411,6 +4431,7 @@ func (s *Server) tickMobs(players []*session) {
 			ageUps = ctx.q.ageUps
 			froglightDrops = ctx.q.froglightDrops
 			snifferDigs = ctx.q.snifferDigs
+			shoulderMounts = ctx.q.shoulderMounts
 			doorBreakPackets = ctx.q.doorBreakPackets
 			zombieDoorBreaks = ctx.q.zombieDoorBreaks
 			allayPickups = ctx.q.allayPickups
@@ -4616,6 +4637,9 @@ func (s *Server) tickMobs(players []*session) {
 		s.broadcastToNearby(head.dim, packet, head.x, head.z, players)
 	}
 	packetBufferPool.Put(buf)
+	for _, mount := range shoulderMounts {
+		s.mountParrotOnShoulder(mount.owner, mount.mobID)
+	}
 	for _, dig := range snifferDigs {
 		s.spawnMobLootItem(dig.dim, dig.x, dig.y, dig.z, dig.item, 1)
 	}

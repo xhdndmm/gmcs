@@ -30,6 +30,8 @@ type aiQueues struct {
 	froglightDrops []pendingFroglight
 	// Phase 3.2：嗅探兽挖掘掉落队列。
 	snifferDigs []pendingSnifferDig
+	// 鹦鹉自然落肩队列（LandOnOwnersShoulderGoal，解锁后执行肩部挂载）。
+	shoulderMounts []pendingShoulderMount
 
 	// Phase 2.3：僵尸家族破门需要 legacy 的进度包与移除队列。
 	doorBreakPackets []pendingPacket

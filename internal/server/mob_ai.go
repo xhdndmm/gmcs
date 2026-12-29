@@ -445,7 +445,8 @@ type goatRamTransition struct {
 func goatRamStep(w *world.World, m *mob, distance, targetY float64, clear bool) goatRamTransition {
 	var transition goatRamTransition
 	if m.RamCooldown > 0 || !clear || distance > goatRamMaxRange ||
-		math.Abs(targetY-m.Y) >= mobAttackVerticalRange || !mobOnStandableGround(w, m) {
+		math.Abs(targetY-m.Y) >= mobAttackVerticalRange || !mobOnStandableGround(w, m) ||
+		(m.Ramming && m.RamChargeTicks >= goatRamPrepareTicks+goatRamMaxChargeTicks) {
 		transition.stopped = m.Ramming
 		m.Ramming = false
 		m.RamChargeTicks = 0
@@ -461,6 +462,20 @@ func goatRamStep(w *world.World, m *mob, distance, targetY float64, clear bool) 
 	}
 	m.RamChargeTicks++
 	return transition
+}
+
+func goatRamPrepareSoundName(m *mob) string {
+	if m != nil && m.GoatScreaming {
+		return "minecraft:entity.goat.screaming.prepare_ram"
+	}
+	return "minecraft:entity.goat.prepare_ram"
+}
+
+func goatRamImpactSoundName(m *mob) string {
+	if m != nil && m.GoatScreaming {
+		return "minecraft:entity.goat.screaming.ram_impact"
+	}
+	return "minecraft:entity.goat.ram_impact"
 }
 
 // goatRamEvent 生成一次山羊冲撞动画的 Entity Event 包（58 开始低头 /
@@ -489,6 +504,14 @@ func goatRamSound(m *mob, name string) (pendingPacket, bool) {
 func (s *Server) goatRamCooldownTicks() int {
 	span := uint64(goatRamCooldownTicks - goatRamCooldownMinTicks + 1)
 	return goatRamCooldownMinTicks + int(s.nextRandom()%span)
+}
+
+func (s *Server) goatRamCooldownTicksFor(m *mob) int {
+	if m != nil && m.GoatScreaming {
+		span := uint64(goatScreamingRamCooldownMaxTicks - goatScreamingRamCooldownMinTicks + 1)
+		return goatScreamingRamCooldownMinTicks + int(s.nextRandom()%span)
+	}
+	return s.goatRamCooldownTicks()
 }
 
 // 鹦鹉模仿的近似参数（原版 Parrot 的模仿音效由附近敌对生物触发，并对

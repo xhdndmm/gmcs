@@ -491,11 +491,38 @@ func (g *goalParrotCore) step(ctx *aiContext) {
 	}
 	m := ctx.m
 	m.TargetName = ""
+	if m.ParrotShoulderCooldown > 0 {
+		m.ParrotShoulderCooldown--
+	}
 	attemptedMove, moved := false, false
 	if m.Tamed && !m.Sitting && ctx.senses.ownerPlayer != nil &&
 		isTamableMob(m.Kind) && m.Kind != mobZombieNautilus {
-		ox, _, oz, _, _ := ctx.senses.ownerPlayer.playerPosition()
-		if math.Hypot(ox-m.X, oz-m.Z) > 3 {
+		owner := ctx.senses.ownerPlayer
+		ox, oy, oz, _, _ := owner.playerPosition()
+		dist := math.Hypot(ox-m.X, oz-m.Z)
+		// LandOnOwnersShoulderGoal：未坐下、无乘客/拴绳且冷却归零的已驯服鹦鹉
+		// 贴近主人时自然落肩；主人暂不可承载（满肩/潜行/水中/空中）时进入 20 tick 重试冷却。
+		if m.ParrotShoulderCooldown <= 0 && m.Passenger == nil && m.LeashHolder == ([16]byte{}) &&
+			math.Abs(oy-m.Y) <= 2.5 {
+			if ownerCanAcceptShoulderParrot(owner) {
+				if dist <= 1.5 {
+					ctx.q.shoulderMounts = append(ctx.q.shoulderMounts, pendingShoulderMount{
+						mobID: m.ID, owner: owner,
+					})
+					m.ParrotShoulderCooldown = parrotShoulderRetryCooldown
+					passiveResetDoor(ctx)
+					passiveTail(ctx, attemptedMove, moved)
+					return
+				}
+				if dist <= 12 {
+					attemptedMove = true
+					moved = ctx.s.navigateMob(ctx.w, m, ox, oy+1.0, oz, ctx.stats.walkSpeed)
+				}
+			} else if dist <= 2.5 {
+				m.ParrotShoulderCooldown = parrotShoulderRetryCooldown
+			}
+		}
+		if !attemptedMove && dist > 3 {
 			attemptedMove = true
 			moved = ctx.s.navigateMob(ctx.w, m, ox, m.Y, oz, ctx.stats.walkSpeed)
 		}

@@ -152,7 +152,7 @@
 - [ ] `WalkNodeEvaluator`/`FlyNodeEvaluator` 全部代价与特殊方块规则逐项对拍；寻路失败回退对齐（去直线/随机侧移）；飞行与 Allay 三维空气节点代价建模。
 - [ ] 状态效果对寻路/攻击冷却/目标选择的完整模拟；反弃用细项（猫/豹猫年龄阈值、巡逻队例外、猪灵/僵尸村民持久化条件）。
 - [ ] 海豚/守卫者/村民生成权重与结构来源。
-- [ ] 山羊完整 `RamAttackGoal` 状态机动画与音效；鹦鹉 `LandOnOwnersShoulderGoal` 自然落肩 + 20/100 tick 冷却 + 肩部环境音；熊猫单亲繁殖路径。
+- [x] 山羊完整 `RamAttackGoal` 状态机动画与音效；鹦鹉 `LandOnOwnersShoulderGoal` 自然落肩 + 20/100 tick 冷却 + 肩部环境音；熊猫单亲繁殖路径（补齐尖叫山羊冲撞音效/100–300 冷却/超时中止、`goalParrotCore` 自然落肩 + 20/100 tick 冷却 + 80 tick 肩部环境音，及 `pandaOffspringGenes(mother, nil)` 与刷怪蛋单亲繁殖）。
 - [x] 村民完整 POI 重寻与职业方块变更动画；流浪商人与巡逻队村庄规避；狼湿身含雨水（已补齐 `reacquireVillagerJobSite` 与 Entity Event 14 广播、`isNearVillagePOI` 32 格规避及 `tickWolfShakeLocked` 雨水湿身判定）。
 - [x] 鸣骇者 `HeartHealth=20`、受击无敌帧、近战转嫁伤害（按 1.21.11 原版语义：心脏无独立血量，受击经 8 tick 无敌帧 + 100 tick 裂纹转嫁并广播 Entity Event 66 sway 动画）。
 - [x] 反作弊各状态阈值逐项对拍；深海探索者服务端权威游泳；荆棘生物护甲耐久（已补齐 `mobThornsReflectWithPackets` 2 点耐久损耗、碎裂清空与 `SetEquipment` 广播，并验证深海探索者与反作弊测试）。

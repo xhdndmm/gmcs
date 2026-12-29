@@ -334,6 +334,7 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	// tamedAnimal/tamedKind 记录本次交互是否成功驯服；原版 TAME_ANIMAL
 	// 需要实体锁外的玩家上下文，因此在释放 entityMu 后统一触发进度。
 	tamedAnimal := false
+	var singlePandaBirth *pendingPandaBirth
 	tamedKind := m.Kind
 	// bucketRemainder 对应 AbstractNautilus.usePlayerItem 对
 	// #minecraft:nautilus_bucket_food 的处理：消耗鱼桶后把空桶放回原槽。
@@ -562,6 +563,13 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 			m.PiglinBarterResult = stack
 			consumed = true
 		}
+	} else if m.Kind == mobPanda && !m.Baby && isItem(held, "minecraft:panda_spawn_egg") {
+		// 熊猫单亲繁殖路径（原版 SpawnEggItem 对成年熊猫右键调用 setGenesFromParents(mother, null)）。
+		main, hidden := s.pandaOffspringGenes(m, nil)
+		singlePandaBirth = &pendingPandaBirth{
+			dim: m.Dim, x: m.X, y: m.Y, z: m.Z, main: main, hidden: hidden,
+		}
+		consumed = true
 	} else if m.Kind == mobZombieHorse && !m.Baby && isItem(held, "minecraft:red_mushroom") {
 		// 1.21.11 僵尸马：红蘑菇治疗（+3 HP）并将僵尸马转为持久化。
 		m.PersistenceRequired = true
@@ -639,6 +647,11 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	x, y, z, dim := m.X, m.Y, m.Z, m.Dim
 	s.entityMu.Unlock()
 
+	if singlePandaBirth != nil {
+		s.addMobSpawnWithPandaGenes(singlePandaBirth.dim, mobPanda,
+			singlePandaBirth.x, singlePandaBirth.y, singlePandaBirth.z,
+			0, true, int(singlePandaBirth.main), int(singlePandaBirth.hidden), nil)
+	}
 	if tamedAnimal {
 		// 原版 CriteriaTriggers.TAME_ANIMAL 在 TamableAnimal.tame 成功时触发；
 		// 必须在释放 entityMu 后执行，奖励战利品会生成掉落物实体。
