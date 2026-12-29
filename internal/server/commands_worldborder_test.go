@@ -229,7 +229,7 @@ func TestF37BorderCommandsPreserveShrink(t *testing.T) {
 	defer conn.Close()
 	processBarrier(t, conn)
 
-	sendChatCommand(t, conn, "/worldborder set 100 10")
+	sendChatCommand(t, conn, "/worldborder set 100 10s")
 	expectSystemChat(t, conn, "世界边界尺寸已设置为 100.00")
 	instance.borderMu.RLock()
 	target, ticksLeft := instance.borderTargetHalf, instance.borderTicksLeft
@@ -359,5 +359,73 @@ func TestF37BorderBroadcastAllJoined(t *testing.T) {
 	}
 	if skipped.Len() != 0 {
 		t.Fatalf("未加入会话收到 %d 字节边界包", skipped.Len())
+	}
+}
+
+// TestWorldBorderTimeUnitsDefaultTickAndSuffixes 验证 1.21.11 /worldborder
+// set|add 的时间参数默认单位为 tick，并支持 t/s/d 后缀及非法输入拒绝。
+func TestWorldBorderTimeUnitsDefaultTickAndSuffixes(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want int
+		ok   bool
+	}{
+		{"0", 0, true},
+		{"0s", 0, true},
+		{"200", 200, true},
+		{"50t", 50, true},
+		{"10s", 200, true},
+		{"0.5s", 10, true},
+		{"1d", 24000, true},
+		{"-1", 0, false},
+		{"-5s", 0, false},
+		{"10m", 0, false},
+		{"s", 0, false},
+		{"", 0, false},
+		{"NaN", 0, false},
+	}
+	for _, tc := range cases {
+		got, ok := parseWorldBorderTimeTicks(tc.raw)
+		if ok != tc.ok || got != tc.want {
+			t.Errorf("parseWorldBorderTimeTicks(%q) = (%d, %v), want (%d, %v)", tc.raw, got, ok, tc.want, tc.ok)
+		}
+	}
+
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	cfg.Ops = []string{"BorderTickOp"}
+	instance, conn := joinServer(t, cfg, "BorderTickOp")
+	defer conn.Close()
+	processBarrier(t, conn)
+
+	// 无后缀默认 tick：set 100 200 -> 200 tick。
+	sendChatCommand(t, conn, "/worldborder set 100 200")
+	expectSystemChat(t, conn, "世界边界尺寸已设置为 100.00")
+	instance.borderMu.RLock()
+	ticksLeft := instance.borderTicksLeft
+	instance.borderMu.RUnlock()
+	if ticksLeft != 200 {
+		t.Fatalf("set 100 200 ticksLeft = %d, want 200", ticksLeft)
+	}
+
+	// d 后缀：add 20 1d -> 24000 tick。
+	sendChatCommand(t, conn, "/worldborder add 20 1d")
+	expectSystemChat(t, conn, "世界边界尺寸已设置为")
+	instance.borderMu.RLock()
+	ticksLeft = instance.borderTicksLeft
+	instance.borderMu.RUnlock()
+	if ticksLeft != 24000 {
+		t.Fatalf("add 20 1d ticksLeft = %d, want 24000", ticksLeft)
+	}
+
+	// 非法后缀拒绝且不改变进行中的时长。
+	sendChatCommand(t, conn, "/worldborder set 50 10m")
+	expectSystemChat(t, conn, "时间无效。")
+	instance.borderMu.RLock()
+	ticksLeft = instance.borderTicksLeft
+	instance.borderMu.RUnlock()
+	if ticksLeft != 24000 {
+		t.Fatalf("非法时间后缀不应改动 ticksLeft=%d", ticksLeft)
 	}
 }

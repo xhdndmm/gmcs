@@ -285,7 +285,7 @@
 
 ##### 命令与世界生成崩溃防线
 
-- [ ] `/worldborder` 时间单位改为默认 tick，支持 `s`/`d` 后缀。
+- [x] `/worldborder` 时间单位改为默认 tick，支持 `t`/`s`/`d` 后缀（补齐解析与命令回归测试）。
 - [x] 消除 `internal/world/vanilla/density.go` 显式 `panic`（改为记录错误并返回 `NaN`，新增 `EvaluateChecked`/`Err`）。
 - [x] 消除 `internal/world/vanilla/noise.go` 正八度 Perlin 显式 `panic`（补齐正八度采样与边界测试）。
 - [x] 处理 `features.go` 未知地物类型的 `unsupported` 路径（保留 `feature index` 并记录 `unsupportedReason` 与诊断接口）。
