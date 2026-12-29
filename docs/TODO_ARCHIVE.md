@@ -1,7 +1,7 @@
 
 # TODO 归档：已完成批次
 
-> 本文件是 [TODO.md](TODO.md) 的已完成工作归档，保存编号 `1.1`–`1.96` 的
+> 本文件是 [TODO.md](TODO.md) 的已完成工作归档，保存编号 `1.1`–`1.97` 的
 > 批次记录与早期功能明细。**当前可执行工作不在这里**：路线图与待完成项见
 > [TODO.md](TODO.md)；整理前快照与已知限制见本文 §1.93。
 >
@@ -21,6 +21,7 @@
 
 | 编号 | 主题 | 日期 |
 | --- | --- | --- |
+| [1.97](#197-12111-p0p1p2-功能补齐已完成条目2026-12-29-归档) | 1.21.11 P0/P1/P2 功能补齐已完成条目（从待办中移出） | 2026-12-29 |
 | [1.96](#196-p2-功能补齐已完成条目2026-12-28-归档) | P2 功能补齐已完成条目（从待办中移出） | 2026-12-28 |
 | [1.95](#195-todomd-已完成与过期条目清理2026-12-28-归档) | TODO.md 已完成与过期条目清理（从待办中移出） | 2026-12-28 |
 | [1.94](#194-todomd-已完成条目2026-12-27-归档) | TODO.md 已完成条目（从待办中移出） | 2026-12-27 |
@@ -122,6 +123,158 @@
 
 > 编号 1.47 在历史批次中从未使用（空缺）；为不破坏历史引用，其余编号
 > 保持原样，未重新编号。
+
+## 1.97 1.21.11 P0/P1/P2 功能补齐已完成条目（2026-12-29 归档）
+
+> 本批从 `TODO.md` 移出 PR #93 及后续提交已完成并标记 `[x]` 的条目：游戏规则注册表化、崩溃防线、serverbound 协议包与审计、长矛/武器组件、僵尸马/鹦鹉螺/骆驼尸壳等生物、进度、数据包与命令补齐，以及甘蔗掉落表和配方结果组件。
+
+- [x] 甘蔗：支撑/邻水放置校验（水必须在支撑方块同层 y-1 且下方为 #dirt/#sand/甘蔗）、
+      随机刻 age 增长、三格高度限制、骨粉追加顶格、完整 1.21.11 掉落表（固定 1 个
+      `minecraft:sugar_cane`，不受 age/工具/时运/精准采集影响）及破坏/失支撑/失水整列掉落物
+      实体生成已补齐并有回归测试（`TestSugarCaneLosesWater`、`TestSugarCaneWaterMustBeAdjacentToSupport`、
+      `TestSugarCaneLootTableToolEnchantAndAge`、`TestSugarCaneColumnDropEntitiesOnWaterAndSupportLoss`）。
+
+- [x] 其他配方结果组件：已补齐原版 1.21.11 常见结果组件（`suspicious_stew_effects`/`custom_name`/`damage`/`repair_cost`/`potion_contents`/`dyed_color`/`ominous_bottle_amplifier`/`trim`/`enchantments`）的解析、合并应用与槽位/存档序列化验证（`TestParseRecipeResultComponents*`、`TestRecipeResultComponentsApplyAndRoundTrip`）；未支持的组件键明确拒绝（官方 1.21.11 内置 1470 条配方中目前实际仅 `suspicious_stew_effects` 出现于 result.components）；`tools/genregistries/recipes.go` 跳过的生成字段继续按需补全。
+
+- [x] 将 `/gamerule` 迁移至 `minecraft:` 命名空间 + `snake_case` 名称。
+
+- [x] 兼容旧 camelCase 名称（`/gamerule` 按原版 1.21.11 拒绝并提示迁移名；`level.json`/`level.dat` 持久化加载按 `GameRuleRegistryFix` 迁移）。
+
+- [x] 实现 3 条语义反转规则：`raids`、`elytra_movement_check`、`player_movement_check`。
+
+- [x] `max_command_sequence_length` 下限由 1 修正为 0。
+
+- [x] `spawn_mobs=false` 同时阻断区块生成刷怪。
+
+- [x] `fire_spread_radius_around_player` 补齐 0 禁用边界测试。
+
+- [x] 补齐缺失规则：`players_sleeping_percentage`、`random_tick_speed`、`max_snow_accumulation_height`、`respawn_radius`、`immediate_respawn`、`limited_crafting`、`max_entity_cramming`、`max_block_modifications`、`max_command_forks`、`players_nether_portal_creative_delay`、`players_nether_portal_default_delay`、`command_blocks_work`、`show_advancement_messages`、`spawn_patrols`、`spawn_wandering_traders`、`spawn_wardens`、`spawner_blocks_work`、`spread_vines`、`locator_bar`。
+
+- [x] 补齐规则：`fall_damage`、`drowning_damage`、`fire_damage`、`freeze_damage`、`pvp`、`tnt_explodes`、`ender_pearls_vanish_on_death`、`allow_entering_nether_using_portals`、`command_block_output`、`spawn_monsters`、`global_sound_events`、`reduced_debug_info`、实验性 `max_minecart_speed`。
+
+- [x] 随机刻绑定可调 `random_tick_speed`（不再硬编码 3/4096）。
+
+- [x] 以官方 1.21.11 jar 数据核对 `show_death_messages` 注册表名（确认为 `minecraft:show_death_messages`）。
+
+- [x] 统一数值规则的上下限校验。
+
+- [x] `/worldborder` 时间单位改为默认 tick，支持 `t`/`s`/`d` 后缀（补齐解析与命令回归测试）。
+
+- [x] 消除 `internal/world/vanilla/density.go` 显式 `panic`（改为记录错误并返回 `NaN`，新增 `EvaluateChecked`/`Err`）。
+
+- [x] 消除 `internal/world/vanilla/noise.go` 正八度 Perlin 显式 `panic`（补齐正八度采样与边界测试）。
+
+- [x] 处理 `features.go` 未知地物类型的 `unsupported` 路径（保留 `feature index` 并记录 `unsupportedReason` 与诊断接口）。
+
+- [x] `set_slot_state`（合成器 Crafter 槽位禁用/启用同步）。
+
+- [x] `pick_item_from_block`（交互距离与区块校验、方块→物品映射与快捷栏/创造模式写入；`includeData` 方块实体组件复制暂未实现）。
+
+- [x] `pick_item_from_entity`（同维度实体交互距离校验、刷怪蛋/载具/展示框/画作选取；`includeData` 实体 NBT 复制暂未实现）。
+
+- [x] `advancement_tab`（根进度页签校验、状态记录与 `Select Advancements Tab` 0x53 回包）。
+
+- [x] `configuration_acknowledged`（接入 `Start Configuration` 0x74 发起的运行时重配置确认）。
+
+- [x] `pong`（已接入 `handlePingResponse` 并补齐网络往返回归测试与审计表登记）。
+
+- [x] 复核 serverbound 审计表其余未完整处理项（补齐 `SetDifficulty`/`LockDifficulty` 与上述 6 个包的审计状态、布尔/长度恶意输入校验）。
+
+- [x] 逐项复核含 TODO/未实现/暂不支持标记的非测试 Go 文件并登记结论（2026-12-29 全仓扫描 `internal/`、`cmd/` 非测试 Go 文件共 73 处匹配，0 处遗留 `// TODO`：① 19 处为明确报错拒绝非法/不支持字段的 fail-closed 防护（选择器、NBT 路径、文本组件、容器组件、密度/样条校验）；② 7 处为可选接口/保守回退（战利品表未知条件/函数、树苗、容器槽位接口、未知地物保留 feature index）；③ 45 处为已登记的已知近似/后续 P1/P2 功能说明；④ 修正 2 处过时注释：`internal/world/vanilla/density.go` 已消除 panic、`internal/server/session_play.go` 已接入命令参数签名校验）。
+
+- [x] 核对 clientbound 包数 146 vs `PACKET_ORACLE.md` 159 的 13 个差额（口径核实：159 为官方 Config+Play 唯一包 ID 数，现导出 149 个 `Encode*` 函数覆盖 108/159 个 Config+Play ID 与 4 个 Login ID，已更新 `PACKET_ORACLE.md` 与审计回归测试）。
+
+- [x] 复核 1.21.6–1.21.11 新增数据包逐 ID（对照 1.21.11 官方包与 `PACKET_ORACLE.md` 补齐 `clear_dialog`/`show_dialog`/`code_of_conduct`/`game_test_highlight_pos`/`test_instance_block_status`/`waypoint` 等映射测试）。
+
+- [x] 下发非同步世界生成注册表标签（`worldgen/structure`、`worldgen/world_preset`、`worldgen/flat_level_generator_preset` 合并进 `AllTags()` 并随配置阶段 `Update Tags` 下发）。
+
+- [x] `minecraft:attack_range`（`min_range`/`max_range`/`hitbox_margin`/`mob_factor`）。
+
+- [x] `minecraft:kinetic_weapon`。
+
+- [x] `minecraft:piercing_weapon`。
+
+- [x] `minecraft:damage_type`。
+
+- [x] `minecraft:minimum_attack_charge`。
+
+- [x] `minecraft:swing_animation`。
+
+- [x] `minecraft:use_effects`。
+
+- [x] Lunge 附魔 1–3 级（水平推进、饥饿消耗、耐久损耗、动画）。
+
+- [x] 长矛客户端前冲位移同步。
+
+- [x] 冲锋攻击（Charge）：基于相对速度的持续多段伤害与击落骑手。
+
+- [x] 刺击（Jab）：按材料分档冷却与多目标命中。
+
+- [x] 七种材料长矛配方完整性。
+
+- [x] 金长矛吸引猪灵（Oh Shiny）。
+
+- [x] 骷髅变种与溺尸不再拾取长矛。
+
+- [x] 猪灵/僵尸猪灵持矛冲锋 AI。
+
+- [x] 验证长矛不触发幽匿振动。
+
+- [x] 验证刺穿箭漏击同格生物修复。
+
+- [x] 验证多射弩次要弹射物提示行修复。
+
+- [x] 下界合金马铠（锻造台：钻石马铠 + 模板 + 下界合金锭；19 护甲/3 韧性/免疫火焰岩浆）。
+
+- [x] 更新 `tools/genregistries` 的 `smithing_transform` 条目。
+
+- [x] 僵尸马自然生成（黑暗处，平原/热带草原）并携带僵尸骑手，计入敌对刷怪上限，阳光下燃烧（穿马铠免晒）。
+
+- [x] 僵尸马红蘑菇治疗与引诱、击杀掉 2–3 腐肉、骑手概率掉红蘑菇；玩家互动后转持久化；移除骑手后可拴绳。
+
+- [x] 僵尸马 25 生命值与随机速度/跳跃力。
+
+- [x] 暖水海洋珊瑚变种僵尸鹦鹉螺；溺尸骑乘僵尸鹦鹉螺自然生成；鹦鹉螺吸引溺尸与幼年生成。
+
+- [x] 鹦鹉螺上鞍后 16 格游荡限制与剪刀取鞍；`#nautilus_bucket_food` 标签。
+
+- [x] 鹦鹉螺铠 5 种材质与埋藏宝藏战利品来源；僵尸鹦鹉螺陆地阳光燃烧及亡灵伤害反转/免疫。
+
+- [x] 持矛尸壳 + 干尸双骑骆驼尸壳自然生成；击杀骑手后驯服骆驼尸壳；`#camel_husk_food` 标签。
+
+- [x] 干尸仅地表 0 光照生成（不进洞穴）且免疫阳光燃烧；亡灵伤害反转/激怒犰狳规则补全。
+
+- [x] 马/驴/骡/骆驼/僵尸马/骆驼尸壳被玩家骑乘时水中不下沉（骷髅马仍下沉）；被生物控制时不恐慌；驯服马避开仙人掌与甜浆果丛。
+
+- [x] 鹦鹉模仿僵尸鹦鹉螺/僵尸马/骆驼尸壳/干尸音效；蝙蝠 10/20–11/03 高刷期移除。
+
+- [x] 潜行右键生物转移拴绳、防秒断重拴与 `leash_knot` 掉落返还；被生物骑乘时禁止拴绳（MC-304212）。
+
+- [x] 新增 Mob Kabob（单次长矛冲锋命中 5 只生物）。
+
+- [x] 更新 How Did We Get Here?、Best Friends Forever、The Parrots and the Bats、Two by Two、Monster Hunter、A Throwaway Joke、Take Aim、It Spreads、Oh Shiny。
+
+- [x] 补触发器：`fall_from_height`、`ride_entity_in_lava`、`allay_drop_item_on_block`、`avoid_vibration`、`kill_mob_near_sculk_catalyst`、`thrown_item_picked_up_by_player`。
+
+- [x] 对齐 Data Pack `94.0` / Resource Pack `75.0`，并核实参考世界脚本的 `pack_format`（81 vs 94.0；官方 1.21.11 `version.json` 为 Data `94.1`/Resource `75.0`，需通过 `min_format`/`max_format` 声明，旧 `pack_format` 上限 81）。
+
+- [x] 新增 `#can_glide_through` 方块标签（鞘翅穿藤蔓）。
+
+- [x] 支持 `.zip` 数据包（进度/函数/战利品扫描）。
+
+- [x] `/stopwatch`（`create`/`query`/`restart`/`remove`）与 `execute if/unless stopwatch` 浮点范围比较。
+
+- [x] `/waypoint list` / `modify <目标> color|style`。
+
+- [x] `/datapack create`。
+
+- [x] 喷溅药水统一范围效果强度（移除距离缩放）。
+
+- [x] `/loot` 修复空上下文导致实体条件永不命中。
+
+- [x] `/loot` 溢出掉落位置（固定方块中心 → 原版行为）。
+
+- [x] `/playsound` `min_volume` 生效或核实 1.21.11 包字段（协议包无该字段；服务端按原版听觉半径 `max(1,volume)*16` 判定，超距时以 `min_volume` 在朝向声源 2 格处回退播放）。
 
 ## 1.96 P2 功能补齐已完成条目（2026-12-28 归档）
 
