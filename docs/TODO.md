@@ -7,7 +7,7 @@
 >
 > 已完成批次、历史记录与本次移出的说明见 [TODO_ARCHIVE.md](TODO_ARCHIVE.md)。
 >
-> 2026-12-28 整理：已完成条目归档至 [TODO_ARCHIVE.md](TODO_ARCHIVE.md) §1.95–§1.97；纯外部客户端视觉/手感、人工对测与长时 soak 验证类条目已删除。已合并外部 1.21.11 审计清单并去重分类至 §2.7。
+> 2026-12-29 整理：已完成条目归档至 [TODO_ARCHIVE.md](TODO_ARCHIVE.md) §1.95–§1.98；纯外部客户端视觉/手感、人工对测与长时 soak 验证类条目已删除。已合并外部 1.21.11 审计清单并去重分类至 §2.7。
 
 ## 待完成
 
@@ -271,33 +271,18 @@
 - [ ] `waypoint_transmit_range` 属性与 Waypoint 网络包（定位条）。
 - [ ] Dialogs 对话框系统（注册表定义、表单控件、内置对话框、暂停菜单快捷操作）。
 - [ ] `/place template`。
-- [x] 严格 JSON 解析全面启用。
 
 ##### 1.21.9 与运维协议
 
 - [ ] MSMP（Minecraft Server Management Protocol）。
-- [x] Code of Conduct（`codeofconduct` 目录）。
 - [ ] RCON。
 - [ ] GameSpy4 UDP Query。
-
-##### 其余命令与工程评估
-
-- [x] `/execute store bossbar|block|entity`。
-- [x] `/execute store score` holder 支持字面名以外目标、按原版计分。
-- [x] `/random` 命名随机序列。
-- [x] `/spreadplayers` 支持非玩家实体并跑完整 `spawn_safety`。
-- [x] 评估 JFR 等价物（或记录以 pprof/metrics 替代的决策；已记录于 `docs/PERFORMANCE.md`，采用 `pprof` + `runtime/trace` + `/debug/metrics` 替代）。
 
 #### P3 长期功能收口
 
 ##### 持久化与运行调度
 
-- [x] 持久化 `/schedule` 计划函数队列。
-- [x] 持久化流浪商人刷怪冷却与寿命；持久化蝌蚪成长计时；持久化豹猫信任；持久化蝙蝠倒挂状态；持久化鹦鹉肩乘状态。
-- [x] 持久化 Sculk Catalyst cursor；持久化珊瑚死亡计划刻；持久化冰霜行者霜冰老化。
 - [ ] 末地水晶持久化补 `ShowBottom` 等字段；告示牌 `filtered_messages` 存完整组件样式。
-- [x] `players.json` 强杀丢失窗口（改 JSON 原子写或并入 level.dat；已验证 `writeAtomicFileWithBackup` 临时文件+fsync+rename+目录fsync 与 `.bak` 自动回退恢复）。
-- [x] 自定义 bossbar 存入 `level.dat`；`whitelist.json` 存 UUID。
 - [ ] 区块卸载 5 秒周期扫描改即时卸载。
 - [ ] 超大范围红石/爆炸延迟光照更新与重发策略复刻。
 - [ ] 无玩家时出生点区块 ticking 行为对齐（spawn chunk ticking）。
@@ -314,12 +299,7 @@
 - [ ] Sculk Catalyst 异步/无界模拟（覆盖玩家/盔甲架死亡、箭矢/爆炸经验抑制、bloom 动画、灵魂粒子、进度）。
 - [ ] 漏斗与矿车/箱子船传输改非快照事务。
 - [ ] 活塞逐方块形状、楼梯转角、门铰链侧、特殊容器爆炸、非玩家头颅细粒度状态。
-- [x] 蜂箱 `fillBeeHive` 释放 `entityMu` 后触发邻居更新修复比较器延迟；蛋糕蜡烛单独熄灭。
-- [x] 发光地衣骨粉合并单面；海带检查水面高度；死珊瑚保留 `waterlogged`；讲台区分原版命令方块权限。
-- [x] 铜傀儡 3 秒检查/开箱动画；发射器剪刀无目标保留槽位；树苗骨粉约 45% 生长概率。
-- [x] 天气降雪/结冰抽样率与温度随高度修正、`MOTION_BLOCKING` 天空暴露。
 - [ ] `loot.go` 未知条件/函数、复杂 block tag/NBT 谓词、数据包自定义标签、`enchant_randomly` 数据包标签选项。
-- [x] `mob_drops=false` 覆盖 XP 与装备掉落。
 
 ##### 生物 AI/战斗/传送门
 
@@ -335,9 +315,6 @@
 
 ##### 归档矛盾清理
 
-- [x] 配方书解锁与持久化（已核实：登录全量下发后按 `players.json` 持久化的 `recipeOverrides` 重放 Remove/Add 过滤集合，并补充 `hasUnlockedRecipe` 校验与回归测试）。
-- [x] 生物踩踏耕地（区分下落/行走）。
-- [x] `doMobLoot`/`mob_drops` 现状核实（已核实规范名 `minecraft:mob_drops`、旧存档别名 `doMobLoot` 迁移，以及常规战利品、末影人抱块、苦力怕唱片、生物装备与击杀/末影龙经验球全路径受控）。
 - [ ] 统一结构验收口径（结构本身 0 差 vs 整窗口 0 差）。
 
 ##### 文档与仓库卫生

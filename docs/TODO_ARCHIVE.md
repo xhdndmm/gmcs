@@ -1,7 +1,7 @@
 
 # TODO 归档：已完成批次
 
-> 本文件是 [TODO.md](TODO.md) 的已完成工作归档，保存编号 `1.1`–`1.97` 的
+> 本文件是 [TODO.md](TODO.md) 的已完成工作归档，保存编号 `1.1`–`1.98` 的
 > 批次记录与早期功能明细。**当前可执行工作不在这里**：路线图与待完成项见
 > [TODO.md](TODO.md)；整理前快照与已知限制见本文 §1.93。
 >
@@ -21,6 +21,7 @@
 
 | 编号 | 主题 | 日期 |
 | --- | --- | --- |
+| [1.98](#198-p2p3-命令持久化与方块修复已完成条目2026-12-29-归档) | P2/P3 命令、持久化、天气、配方书与方块修复已完成条目（从待办中移出） | 2026-12-29 |
 | [1.97](#197-12111-p0p1p2-功能补齐已完成条目2026-12-29-归档) | 1.21.11 P0/P1/P2 功能补齐已完成条目（从待办中移出） | 2026-12-29 |
 | [1.96](#196-p2-功能补齐已完成条目2026-12-28-归档) | P2 功能补齐已完成条目（从待办中移出） | 2026-12-28 |
 | [1.95](#195-todomd-已完成与过期条目清理2026-12-28-归档) | TODO.md 已完成与过期条目清理（从待办中移出） | 2026-12-28 |
@@ -123,6 +124,50 @@
 
 > 编号 1.47 在历史批次中从未使用（空缺）；为不破坏历史引用，其余编号
 > 保持原样，未重新编号。
+
+## 1.98 P2/P3 命令、持久化与方块修复已完成条目（2026-12-29 归档）
+
+> 本批从 `TODO.md` 移出已完成并标记 `[x]` 的条目：`/execute store`、`/random`、`/spreadplayers`、JFR 决策、严格 JSON、Code of Conduct、`/schedule`/玩家数据/世界状态持久化、天气高度修正、蜂箱/地衣/海带/珊瑚/讲台/铜傀儡/发射器/树苗，以及配方书、耕地踩踏与 `mob_drops` 核实项。
+
+- [x] 严格 JSON 解析全面启用。
+
+- [x] Code of Conduct（`codeofconduct` 目录）。
+
+- [x] `/execute store bossbar|block|entity`。
+
+- [x] `/execute store score` holder 支持字面名以外目标、按原版计分。
+
+- [x] `/random` 命名随机序列。
+
+- [x] `/spreadplayers` 支持非玩家实体并跑完整 `spawn_safety`。
+
+- [x] 评估 JFR 等价物（或记录以 pprof/metrics 替代的决策；已记录于 `docs/PERFORMANCE.md`，采用 `pprof` + `runtime/trace` + `/debug/metrics` 替代）。
+
+- [x] 持久化 `/schedule` 计划函数队列。
+
+- [x] 持久化流浪商人刷怪冷却与寿命；持久化蝌蚪成长计时；持久化豹猫信任；持久化蝙蝠倒挂状态；持久化鹦鹉肩乘状态。
+
+- [x] 持久化 Sculk Catalyst cursor；持久化珊瑚死亡计划刻；持久化冰霜行者霜冰老化。
+
+- [x] `players.json` 强杀丢失窗口（改 JSON 原子写或并入 level.dat；已验证 `writeAtomicFileWithBackup` 临时文件+fsync+rename+目录fsync 与 `.bak` 自动回退恢复）。
+
+- [x] 自定义 bossbar 存入 `level.dat`；`whitelist.json` 存 UUID。
+
+- [x] 蜂箱 `fillBeeHive` 释放 `entityMu` 后触发邻居更新修复比较器延迟；蛋糕蜡烛单独熄灭。
+
+- [x] 发光地衣骨粉合并单面；海带检查水面高度；死珊瑚保留 `waterlogged`；讲台区分原版命令方块权限。
+
+- [x] 铜傀儡 3 秒检查/开箱动画；发射器剪刀无目标保留槽位；树苗骨粉约 45% 生长概率。
+
+- [x] 天气降雪/结冰抽样率与温度随高度修正、`MOTION_BLOCKING` 天空暴露。
+
+- [x] `mob_drops=false` 覆盖 XP 与装备掉落。
+
+- [x] 配方书解锁与持久化（已核实：登录全量下发后按 `players.json` 持久化的 `recipeOverrides` 重放 Remove/Add 过滤集合，并补充 `hasUnlockedRecipe` 校验与回归测试）。
+
+- [x] 生物踩踏耕地（区分下落/行走）。
+
+- [x] `doMobLoot`/`mob_drops` 现状核实（已核实规范名 `minecraft:mob_drops`、旧存档别名 `doMobLoot` 迁移，以及常规战利品、末影人抱块、苦力怕唱片、生物装备与击杀/末影龙经验球全路径受控）。
 
 ## 1.97 1.21.11 P0/P1/P2 功能补齐已完成条目（2026-12-29 归档）
 
