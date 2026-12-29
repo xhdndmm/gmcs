@@ -1039,8 +1039,9 @@ type mob struct {
 	CustomNameVisible bool
 	// LeashHolder 是牵引到玩家的 UUID；LeashHolderID 是本 tick 解析出的
 	// 运行时实体 ID（0 表示未解析/无牵引）。
-	LeashHolder   [16]byte
-	LeashHolderID int32
+	LeashHolder     [16]byte
+	LeashHolderID   int32
+	LeashAttachTick int64 // 绑定/转移拴绳时的 worldAge，用于防同 tick 秒断
 	// Tamed/Sitting 是可驯服生物（猫/狼/鹦鹉/鹦鹉螺）的 TamableAnimal
 	// 状态；豹猫不可驯服，只使用 Trusting（见下）。Owner 是最近一次驯服
 	// 它的玩家名。

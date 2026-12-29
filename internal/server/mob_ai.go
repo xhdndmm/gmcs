@@ -514,7 +514,7 @@ func (s *Server) parrotImitationSoundLocked(m *mob) (int32, bool) {
 			continue
 		}
 		stats := mobKinds[candidate.Kind]
-		if stats.passive {
+		if stats.passive && candidate.Kind != mobZombieHorse && candidate.Kind != mobCamelHusk {
 			continue
 		}
 		distance := math.Hypot(candidate.X-m.X, candidate.Z-m.Z)
@@ -1793,4 +1793,11 @@ func isPiglinLovedItem(stack item.Stack) bool {
 		return false
 	}
 	return registry.ItemInTag("minecraft:piglin_loved", stack.ItemID)
+}
+
+// batSpawnLightThreshold 返回 1.21.11 蝙蝠自然生成的最大光照阈值。
+// 1.21.11 移除了 10/20–11/03 万圣节高刷期（旧版阈值放宽至 6），全年统一为 3。
+func batSpawnLightThreshold(month, day int) int {
+	_, _ = month, day
+	return 3
 }

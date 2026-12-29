@@ -3361,7 +3361,7 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	reinforcements := s.alertZombieGroupWithReinforcementLocked(m, player.name)
 	s.alertPolarBearParentsLocked(m, player.name)
 	// 被动生物受击后逃跑（原版 PanicGoal 由 getLastHurtByMob 触发）。
-	if mobKinds[kind].passive {
+	if mobKinds[kind].passive && len(m.MobPassengers) == 0 {
 		m.PanicTicks = mobPanicTicks
 		m.PanicX, m.PanicZ = px, pz
 	}
@@ -4339,4 +4339,17 @@ func (s *Server) parchedCanSpawnAt(w *world.World, x, y, z int) bool {
 		return false
 	}
 	return w.LightAt(x, y, z, false) == 0
+}
+
+// mobAvoidsHazardBlock 报告驯服马在寻路/移动时是否应避开危险方块
+// （1.21.11：驯服马避开仙人掌与甜浆果丛）。
+func (s *Server) mobAvoidsHazardBlock(m *mob, state uint16) bool {
+	if m == nil || m.Kind != mobHorse || !m.Tamed {
+		return false
+	}
+	name, ok := s.blockNameOf(state)
+	if !ok {
+		return false
+	}
+	return name == "minecraft:cactus" || name == "minecraft:sweet_berry_bush"
 }

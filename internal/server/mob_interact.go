@@ -260,6 +260,9 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 		return
 	}
 	// 已驯服的狼：主人手持剪刀右键取下狼铠（原版 Entity.attemptToShearEquipment）。
+	if s.tryTransferLeashToMob(player, details) {
+		return
+	}
 	if s.tryShearWolfArmor(player, details) || s.tryShearMobSaddle(player, details) {
 		return
 	}
@@ -358,6 +361,7 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 			// 1.21.11 MC-304212：被其他生物骑乘时禁止拴绳；移除骑手后可正常拴绳。
 			m.LeashHolder = player.uuid
 			m.LeashHolderID = player.entityID
+			m.LeashAttachTick = s.worldAge.Load()
 			if m.Kind == mobZombieHorse {
 				m.PersistenceRequired = true
 			}
@@ -1123,6 +1127,54 @@ func (s *Server) tryShearMobSaddle(player *session, details protocol.InteractDet
 	}
 	if packet != nil {
 		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+	}
+	return true
+}
+
+// tryTransferLeashToMob 处理 1.21.6–1.21.11 潜行右键生物转移拴绳：
+// 将玩家当前牵引且在 10 格内的所有生物转移绑定到目标生物（目标被生物骑乘时禁止）。
+func (s *Server) tryTransferLeashToMob(player *session, details protocol.InteractDetails) bool {
+	if !player.sneaking && !details.Sneaking {
+		return false
+	}
+	px, py, pz, _, _ := player.playerPosition()
+	now := s.worldAge.Load()
+	s.entityMu.Lock()
+	target := s.mobs[details.TargetID]
+	if target == nil || target.Dead || target.Dim != player.dimensionID() ||
+		len(target.MobPassengers) > 0 ||
+		math.Hypot(px-target.X, pz-target.Z) > playerEntityInteractionRange(player) || math.Abs(py-target.Y) > 4 {
+		s.entityMu.Unlock()
+		return false
+	}
+	var links []pendingPacket
+	for _, other := range s.mobs {
+		if other == nil || other == target || other.Dead || other.Dim != target.Dim {
+			continue
+		}
+		if other.LeashHolder != player.uuid {
+			continue
+		}
+		if math.Hypot(other.X-target.X, other.Z-target.Z) > 10 {
+			continue
+		}
+		other.LeashHolder = target.UUID
+		other.LeashHolderID = target.ID
+		other.LeashAttachTick = now
+		links = append(links, pendingPacket{
+			dim:    other.Dim,
+			packet: protocol.EncodeSetEntityLink(other.ID, target.ID),
+			x:      other.X,
+			z:      other.Z,
+		})
+	}
+	s.entityMu.Unlock()
+	if len(links) == 0 {
+		return false
+	}
+	snapshot := s.playerSnapshot()
+	for _, link := range links {
+		s.broadcastToNearby(link.dim, link.packet, link.x, link.z, snapshot)
 	}
 	return true
 }

@@ -237,6 +237,13 @@ func (s *Server) tickLeashes(players []*session) {
 		}
 	}
 
+	mobByUUID := make(map[[16]byte]*mob, len(s.mobs))
+	for _, candidate := range s.mobs {
+		if candidate != nil {
+			mobByUUID[candidate.UUID] = candidate
+		}
+	}
+	nowTick := s.worldAge.Load()
 	var moves []pendingMove
 	var links []pendingPacket
 	var leashDrops []leashDrop
@@ -267,6 +274,32 @@ func (s *Server) tickLeashes(players []*session) {
 			m.Y += (py + 1 - m.Y) * 0.2
 			m.Yaw = float32(math.Atan2(-dx, dz) * 180 / math.Pi)
 			moves = append(moves, pendingMove{id: m.ID, dim: m.Dim, x: m.X, y: m.Y, z: m.Z, yaw: m.Yaw, pitch: m.Pitch})
+			continue
+		}
+		if holderMob := mobByUUID[m.LeashHolder]; holderMob != nil {
+			if holderMob.Dead || holderMob.Dim != m.Dim {
+				m.LeashHolder = [16]byte{}
+				m.LeashHolderID = 0
+				links = append(links, pendingPacket{dim: m.Dim, packet: protocol.EncodeSetEntityLink(m.ID, 0), x: m.X, z: m.Z})
+				leashDrops = append(leashDrops, leashDrop{dim: m.Dim, x: m.X, y: m.Y, z: m.Z})
+				continue
+			}
+			dx, dz := holderMob.X-m.X, holderMob.Z-m.Z
+			distance := math.Hypot(dx, dz)
+			if distance > 10 && nowTick > m.LeashAttachTick {
+				m.LeashHolder = [16]byte{}
+				m.LeashHolderID = 0
+				links = append(links, pendingPacket{dim: m.Dim, packet: protocol.EncodeSetEntityLink(m.ID, 0), x: m.X, z: m.Z})
+				leashDrops = append(leashDrops, leashDrop{dim: m.Dim, x: m.X, y: m.Y, z: m.Z})
+				continue
+			}
+			if distance > 6 && distance >= 1e-6 {
+				step := math.Min(distance-6, leashKnotMoveStep)
+				m.X += dx / distance * step
+				m.Z += dz / distance * step
+				m.Yaw = float32(math.Atan2(-dx, dz) * 180 / math.Pi)
+				moves = append(moves, pendingMove{id: m.ID, dim: m.Dim, x: m.X, y: m.Y, z: m.Z, yaw: m.Yaw, pitch: m.Pitch})
+			}
 			continue
 		}
 		knot := knotByUUID[m.LeashHolder]
