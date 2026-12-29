@@ -7,7 +7,7 @@
 >
 > 已完成批次、历史记录与本次移出的说明见 [TODO_ARCHIVE.md](TODO_ARCHIVE.md)。
 >
-> 2026-12-29 整理：已完成条目归档至 [TODO_ARCHIVE.md](TODO_ARCHIVE.md) §1.95–§1.101；纯外部客户端视觉/手感、人工对测与长时 soak 验证类条目已删除。世界生成逐方块残差/官方参考对拍类条目已归档并不再作为目标（不追求 0 残差）；外部 1.21.11 审计清单已去重分类至 §2.7。
+> 2026-12-29 整理：已完成条目归档至 [TODO_ARCHIVE.md](TODO_ARCHIVE.md) §1.95–§1.102；纯外部客户端视觉/手感、人工对测与长时 soak 验证类条目已删除。世界生成逐方块残差/官方参考对拍类条目已归档并不再作为目标（不追求 0 残差）；外部 1.21.11 审计清单已去重分类至 §2.7。
 
 ## 待完成
 
@@ -115,11 +115,9 @@
 
 - [ ] Timelines（`data/<ns>/timeline/<id>.json`）。
 - [ ] Environment Attributes 迁移：维度 `ultrawarm`/`bed_works`/`respawn_anchor_works`/`cloud_height`/`piglin_safe`/`has_raids`/`natural`/`effects`→`skybox`/`cardinal_light`/`fixed_time`→`has_fixed_time`，群系 `minecraft:gameplay/*`、`visual/*`、`audio/*`。
-- [x] 云层运动全服同步；资源包 `75.0` 协商（`UpdateTime` 第一字段改为单调 `gameTicks` 并同步 `doDaylightCycle` 标志，保障昼夜暂停时云层仍全服 20 tick 连续同步；`SetResourcePack` 接入 `ValidateResourcePackMeta` 校验 1.21.11 `75.0` 格式兼容）。
 
 ##### 1.21.6 内容
 
-- [x] `waypoint_transmit_range` 属性与 Waypoint 网络包（定位条）。
 - [ ] Dialogs 对话框系统（注册表定义、表单控件、内置对话框、暂停菜单快捷操作）。
 
 ##### 1.21.9 与运维协议
@@ -135,16 +133,10 @@
 ##### 方块/物品/容器/红石/配方
 
 - [ ] 1,166 注册方块逐方块验收。
-- [x] `tools/genregistries/shapes.go` 少数装饰方块碰撞盒精确化。
-- [x] `sculk.go` 覆盖全部 40 种 GameEvent、精确遮挡判定、事件玩家级警告（补齐全部 40 种原版 GameEvent 振动常量与频率映射，`sculkVibrationOccluded` 升级为三维体素 DDA 射线遍历，`respondToShrieker`/`tickSculk` 改为按玩家 UUID 独立维护与衰减警告等级）。
-- [x] Sculk Catalyst 异步/无界模拟（覆盖玩家/盔甲架死亡、箭矢/爆炸经验抑制、bloom 动画、灵魂粒子、进度）。
 - [ ] 活塞逐方块形状、楼梯转角、门铰链侧、特殊容器爆炸、非玩家头颅细粒度状态。
-- [x] `loot.go` 未知条件/函数、复杂 block tag/NBT 谓词、数据包自定义标签、`enchant_randomly` 数据包标签选项。
 
 ##### 生物 AI/战斗/传送门
 
 - [ ] `WalkNodeEvaluator`/`FlyNodeEvaluator` 全部代价与特殊方块规则逐项对拍；寻路失败回退对齐（去直线/随机侧移）；飞行与 Allay 三维空气节点代价建模。
-- [x] 状态效果对寻路/攻击冷却/目标选择的完整模拟；反弃用细项（猫/豹猫年龄阈值、巡逻队例外、猪灵/僵尸村民持久化条件）（新增 `mobAttackCooldownFor` 急迫/挖掘疲劳攻速修正与 `mobTargetFollowRange` 失明/黑暗索敌限制并接入全近战 AI 与 `computeMobSenses`；`mobRemoveWhenFarAway` 补齐 `PatrolMember`/`RaidCaptain` 例外、`mobPiglinBrute`/幼年与交易猪灵及带交易记录僵尸村民持久化）。
-- [x] 海豚/守卫者/村民生成权重与结构来源（海豚按群系细分原版权重：`ocean`/`deep_ocean` 1、`lukewarm`/`warm_ocean` 2、非暖洋/河流 0；守卫者与村民通用自然生成权重归 0，分别限定由海底神殿 `minecraft:monument` 与村庄/雪屋结构生成）。
 
 ##### 文档与仓库卫生
