@@ -58,6 +58,12 @@ type levelState struct {
 	DragonFight *dragonFightState `json:"dragon_fight,omitempty"`
 	// WanderingTrader 是流浪商人生成冷却与当前活跃商人寿命状态。
 	WanderingTrader *wanderingTraderState `json:"wandering_trader,omitempty"`
+	// SculkCursors 是未耗尽的幽匿催发体传播游标。
+	SculkCursors []sculkCursorRecord `json:"sculk_cursors,omitempty"`
+	// CoralDeathTicks 是未到期的珊瑚脱水死亡计划刻。
+	CoralDeathTicks []coralDeathTickRecord `json:"coral_death_ticks,omitempty"`
+	// FrostedIceTicks 是未融化的冰霜行者霜冰老化计划刻。
+	FrostedIceTicks []frostedIceTickRecord `json:"frosted_ice_ticks,omitempty"`
 }
 
 // wanderingTraderState 持久化流浪商人生成器的冷却与活跃商人计时。
@@ -235,6 +241,15 @@ func (s *Server) loadLevelState() error {
 			s.wanderingTrader.activeID = s.findMobIDByHexUUID(s.wanderingTrader.activeUUID, mobWanderingTrader)
 		}
 	}
+	if len(state.SculkCursors) > 0 {
+		s.restoreSculkCursors(state.SculkCursors)
+	}
+	if len(state.CoralDeathTicks) > 0 {
+		s.restoreCoralDeathTicks(state.CoralDeathTicks)
+	}
+	if len(state.FrostedIceTicks) > 0 {
+		s.restoreFrostedIceTicks(state.FrostedIceTicks)
+	}
 	for _, stored := range state.Spawns {
 		dim, ok := world.ParseDimension(stored.Dimension)
 		if !ok || !finiteFloat(stored.X) || !finiteFloat(stored.Y) || !finiteFloat(stored.Z) {
@@ -319,6 +334,9 @@ func (s *Server) saveLevelState() error {
 			ActiveSince:   s.wanderingTrader.activeSince,
 		}
 	}
+	state.SculkCursors = s.snapshotSculkCursors()
+	state.CoralDeathTicks = s.snapshotCoralDeathTicks()
+	state.FrostedIceTicks = s.snapshotFrostedIceTicks()
 	_ = s.saveDataStorage()
 	_ = s.saveRaids()
 

@@ -117,3 +117,62 @@ func (s *Server) tickCoral(w *world.World, dim world.Dimension, x, y, z int, sta
 	}
 	s.broadcastBlockUpdate(dim, x, y, z, int32(next))
 }
+
+// coralDeathTickRecord 是持久化的珊瑚脱水死亡计划刻。
+type coralDeathTickRecord struct {
+	Dimension string `json:"dimension"`
+	X         int    `json:"x"`
+	Y         int    `json:"y"`
+	Z         int    `json:"z"`
+	Remaining int    `json:"remaining"`
+}
+
+// snapshotCoralDeathTicks 导出当前红石计划刻队列中全部未到期的活珊瑚死亡计划刻。
+func (s *Server) snapshotCoralDeathTicks() []coralDeathTickRecord {
+	s.redstoneMu.Lock()
+	type pending struct {
+		key       scheduledTickKey
+		remaining int
+	}
+	var entries []pending
+	for key, rem := range s.redstoneTicks {
+		if rem > 0 {
+			entries = append(entries, pending{key: key, remaining: rem})
+		}
+	}
+	s.redstoneMu.Unlock()
+
+	var out []coralDeathTickRecord
+	for _, entry := range entries {
+		w := s.worldFor(entry.key.dim)
+		if w == nil {
+			continue
+		}
+		state, loaded := w.BlockAtLoaded(entry.key.x, entry.key.y, entry.key.z)
+		if !loaded {
+			continue
+		}
+		if _, ok := coralNameOfState(state); !ok {
+			continue
+		}
+		out = append(out, coralDeathTickRecord{
+			Dimension: entry.key.dim.Name(),
+			X:         entry.key.x,
+			Y:         entry.key.y,
+			Z:         entry.key.z,
+			Remaining: entry.remaining,
+		})
+	}
+	return out
+}
+
+// restoreCoralDeathTicks 把存档中的珊瑚死亡计划刻重新加入红石计划刻队列。
+func (s *Server) restoreCoralDeathTicks(records []coralDeathTickRecord) {
+	for _, rec := range records {
+		dim, ok := world.ParseDimension(rec.Dimension)
+		if !ok || rec.Remaining <= 0 {
+			continue
+		}
+		s.scheduleRedstoneTick(dim, [3]int{rec.X, rec.Y, rec.Z}, rec.Remaining)
+	}
+}

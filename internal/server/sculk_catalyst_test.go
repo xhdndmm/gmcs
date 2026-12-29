@@ -7,6 +7,7 @@ package server
 import (
 	"testing"
 
+	"gmcs/internal/config"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
@@ -216,5 +217,91 @@ func TestSculkCatalystChargeForMob(t *testing.T) {
 	}
 	if got := sculkCatalystChargeForMob(mobBat, false); got != 0 {
 		t.Fatalf("经验为 0 的蝙蝠 charge = %d, want 0", got)
+	}
+}
+
+// TestSculkCursorCoralAndFrostedIcePersistence 验证幽匿催发体游标、珊瑚死亡计划刻
+// 与冰霜行者霜冰老化的持久化保存、重载恢复及继续推进。
+func TestSculkCursorCoralAndFrostedIcePersistence(t *testing.T) {
+	worldDir := t.TempDir()
+	cfg := config.Default()
+	cfg.WorldDir = worldDir
+	cfg.SpawnMonsters = false
+
+	srv1, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w1 := srv1.testWorld()
+
+	// 1) 幽匿催发体游标
+	srv1.enqueueSculkCursor(sculkCursorRecord{
+		Dimension: world.DimensionOverworld.Name(),
+		Catalyst:  [3]int{4, 64, 4},
+		Pos:       [3]int{5, 64, 4},
+		Charge:    25,
+		Decay:     1,
+		NilFaces:  true,
+	})
+	// 2) 珊瑚脱水死亡计划刻
+	liveCoral := registry.BlockStateIDs["minecraft:tube_coral_block"]
+	if !w1.SetBlock(6, 65, 6, liveCoral) {
+		t.Fatal("放置活珊瑚失败")
+	}
+	srv1.scheduleRedstoneTick(world.DimensionOverworld, [3]int{6, 65, 6}, 3)
+	// 3) 霜冰老化计划刻
+	frosted0, ok := frostedIceStateOfAge(0)
+	if !ok || !w1.SetBlock(8, 65, 8, frosted0) {
+		t.Fatal("放置霜冰失败")
+	}
+	srv1.trackServerFrostedIce(containerKey{dim: world.DimensionOverworld, x: 8, y: 65, z: 8}, 2)
+
+	if err := srv1.saveLevelState(); err != nil {
+		t.Fatalf("saveLevelState: %v", err)
+	}
+	if err := w1.Flush(); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	w1.Close()
+
+	// 重载并验证三者均被恢复且能继续到期结算
+	srv2, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv2.testWorld().Close()
+	w2 := srv2.testWorld()
+	if _, err := w2.Chunk(0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv2.loadLevelState(); err != nil {
+		t.Fatalf("loadLevelState: %v", err)
+	}
+
+	if got := len(srv2.snapshotSculkCursors()); got != 1 {
+		t.Fatalf("恢复后的幽匿游标数量 = %d, want 1", got)
+	}
+	if got := len(srv2.snapshotCoralDeathTicks()); got != 1 {
+		t.Fatalf("恢复后的珊瑚死亡计划刻数量 = %d, want 1", got)
+	}
+	if got := len(srv2.snapshotFrostedIceTicks()); got != 1 {
+		t.Fatalf("恢复后的霜冰老化计划刻数量 = %d, want 1", got)
+	}
+
+	// 推进红石刻直至珊瑚脱水死亡
+	for i := 0; i < 4; i++ {
+		srv2.tickRedstone()
+	}
+	deadCoral := registry.BlockStateIDs["minecraft:dead_tube_coral_block"]
+	if got := w2.BlockAt(6, 65, 6); got != deadCoral {
+		t.Fatalf("重载后珊瑚未按计划刻死亡: got %d, want %d", got, deadCoral)
+	}
+	// 推进霜冰老化刻：2 tick 到期后由服务端队列结算（暗处重排 20–40 tick，亮处推进老化等级）
+	for i := 0; i < 2; i++ {
+		srv2.tickFrostWalkerIce(nil)
+	}
+	afterTicks := srv2.snapshotFrostedIceTicks()
+	if len(afterTicks) != 1 || afterTicks[0].Remaining < frostWalkerIceStepMin {
+		t.Fatalf("重载后霜冰计划刻未按预期到期并重排: %+v", afterTicks)
 	}
 }

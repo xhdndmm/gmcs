@@ -1056,6 +1056,113 @@ func (s *Server) tickFrostWalkerIce(players []*session) {
 		}
 		player.advanceFrostWalkerIce(s)
 	}
+	s.advanceServerFrostedIce()
+}
+
+// frostedIceTickRecord 是持久化的冰霜行者霜冰老化计划刻。
+type frostedIceTickRecord struct {
+	Dimension string `json:"dimension"`
+	X         int    `json:"x"`
+	Y         int    `json:"y"`
+	Z         int    `json:"z"`
+	Remaining int32  `json:"remaining"`
+}
+
+func (s *Server) trackServerFrostedIce(key containerKey, delay int32) {
+	if delay <= 0 {
+		delay = 1
+	}
+	s.frostedIceMu.Lock()
+	if s.frostedIceTicks == nil {
+		s.frostedIceTicks = make(map[containerKey]int32)
+	}
+	s.frostedIceTicks[key] = delay
+	s.frostedIceMu.Unlock()
+}
+
+func (s *Server) advanceServerFrostedIce() {
+	s.frostedIceMu.Lock()
+	if len(s.frostedIceTicks) == 0 {
+		s.frostedIceMu.Unlock()
+		return
+	}
+	var due []containerKey
+	for key, remaining := range s.frostedIceTicks {
+		remaining--
+		if remaining > 0 {
+			s.frostedIceTicks[key] = remaining
+			continue
+		}
+		due = append(due, key)
+	}
+	s.frostedIceMu.Unlock()
+	for _, key := range due {
+		next := s.ageFrostWalkerIce(key)
+		s.frostedIceMu.Lock()
+		if next > 0 {
+			s.frostedIceTicks[key] = next
+		} else {
+			delete(s.frostedIceTicks, key)
+		}
+		s.frostedIceMu.Unlock()
+	}
+}
+
+// snapshotFrostedIceTicks 合并服务端与全部在线玩家登记的霜冰老化计划刻以便持久化。
+func (s *Server) snapshotFrostedIceTicks() []frostedIceTickRecord {
+	merged := make(map[containerKey]int32)
+	s.frostedIceMu.Lock()
+	for key, rem := range s.frostedIceTicks {
+		if rem > 0 {
+			merged[key] = rem
+		}
+	}
+	s.frostedIceMu.Unlock()
+	s.mu.Lock()
+	online := make([]*session, 0, len(s.players))
+	for _, player := range s.players {
+		online = append(online, player)
+	}
+	s.mu.Unlock()
+	for _, player := range online {
+		if player == nil {
+			continue
+		}
+		player.frostWalkerMu.Lock()
+		for key, rem := range player.frostWalkerIce {
+			if rem > 0 {
+				if prev, ok := merged[key]; !ok || rem < prev {
+					merged[key] = rem
+				}
+			}
+		}
+		player.frostWalkerMu.Unlock()
+	}
+	if len(merged) == 0 {
+		return nil
+	}
+	out := make([]frostedIceTickRecord, 0, len(merged))
+	for key, rem := range merged {
+		out = append(out, frostedIceTickRecord{
+			Dimension: key.dim.Name(),
+			X:         key.x,
+			Y:         key.y,
+			Z:         key.z,
+			Remaining: rem,
+		})
+	}
+	return out
+}
+
+// restoreFrostedIceTicks 从存档恢复霜冰老化计划刻至服务端队列。
+func (s *Server) restoreFrostedIceTicks(records []frostedIceTickRecord) {
+	for _, rec := range records {
+		dim, ok := world.ParseDimension(rec.Dimension)
+		if !ok || rec.Remaining <= 0 {
+			continue
+		}
+		s.trackServerFrostedIce(containerKey{dim: dim, x: rec.X, y: rec.Y, z: rec.Z}, rec.Remaining)
+	}
 }
 
 // advanceFrostWalkerIce 递减该玩家登记表里每个霜冰格的延迟，到期格逐个结算。

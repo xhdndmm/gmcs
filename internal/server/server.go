@@ -294,6 +294,12 @@ type Server struct {
 	mobsEnabled bool
 	// wanderingTrader 是流浪商人生成/消失生命周期状态（仅 tick goroutine 读写）。
 	wanderingTrader wanderingTraderSpawner
+	// sculkCursors 保存未耗尽的幽匿催发体传播游标，跨 tick 与存档持久化推进。
+	sculkCursorsMu sync.Mutex
+	sculkCursors   []sculkCursorRecord
+	// frostedIceTicks 保存服务端级（含离线/重载恢复）冰霜行者霜冰老化计划刻。
+	frostedIceMu    sync.Mutex
+	frostedIceTicks map[containerKey]int32
 	// 命令聊天使用的 chat_type 注册表 ID（emote / msg incoming/outgoing）。
 	chatTypeEmoteID       int32
 	chatTypeMsgIncomingID int32

@@ -1029,6 +1029,7 @@ func (s *Server) playSculkSound(dim world.Dimension, x, y, z float64, sound, cat
 // tickSculk 推进传感器相位、尖啸者尖啸计时与警告等级衰减。相位结束时刷新
 // 红石网络，使相邻用电器跟随传感器输出变化。
 func (s *Server) tickSculk() {
+	s.tickSculkCatalystCursors()
 	var redstoneUpdates []containerKey
 	s.sculkMu.Lock()
 	for key, state := range s.sculkSensors {
@@ -1310,6 +1311,17 @@ func (s *Server) bloomSculkCatalyst(dim world.Dimension, x, y, z float64, charge
 		pos: [3]int{int(math.Floor(x)), int(math.Floor(y + 0.5)), int(math.Floor(z))},
 	}
 	b.run()
+	if b.charge > 0 {
+		s.enqueueSculkCursor(sculkCursorRecord{
+			Dimension: dim.Name(),
+			Catalyst:  catalyst,
+			Pos:       b.pos,
+			Charge:    b.charge,
+			Update:    b.update,
+			Decay:     b.decay,
+			NilFaces:  b.nilFaces,
+		})
+	}
 	return true
 }
 
@@ -1826,4 +1838,103 @@ func sculkCatalystChargeForMob(kind mobKind, baby bool) int {
 		return sculkCatalystMaxCharge
 	}
 	return int(xp)
+}
+
+// sculkCursorRecord 是持久化的幽匿催发体传播游标状态。
+type sculkCursorRecord struct {
+	Dimension string `json:"dimension"`
+	Catalyst  [3]int `json:"catalyst"`
+	Pos       [3]int `json:"pos"`
+	Charge    int    `json:"charge"`
+	Update    int    `json:"update,omitempty"`
+	Decay     int    `json:"decay,omitempty"`
+	NilFaces  bool   `json:"nil_faces,omitempty"`
+}
+
+func (s *Server) enqueueSculkCursor(rec sculkCursorRecord) {
+	if rec.Charge <= 0 {
+		return
+	}
+	s.sculkCursorsMu.Lock()
+	if len(s.sculkCursors) < 256 {
+		s.sculkCursors = append(s.sculkCursors, rec)
+	}
+	s.sculkCursorsMu.Unlock()
+}
+
+func (s *Server) snapshotSculkCursors() []sculkCursorRecord {
+	s.sculkCursorsMu.Lock()
+	defer s.sculkCursorsMu.Unlock()
+	if len(s.sculkCursors) == 0 {
+		return nil
+	}
+	out := make([]sculkCursorRecord, len(s.sculkCursors))
+	copy(out, s.sculkCursors)
+	return out
+}
+
+func (s *Server) restoreSculkCursors(records []sculkCursorRecord) {
+	s.sculkCursorsMu.Lock()
+	s.sculkCursors = s.sculkCursors[:0]
+	for _, rec := range records {
+		if rec.Charge <= 0 {
+			continue
+		}
+		if _, ok := world.ParseDimension(rec.Dimension); !ok {
+			continue
+		}
+		if rec.Decay <= 0 {
+			rec.Decay = 1
+		}
+		s.sculkCursors = append(s.sculkCursors, rec)
+	}
+	s.sculkCursorsMu.Unlock()
+}
+
+// tickSculkCatalystCursors 推进持久化/跨 tick 遗留的幽匿催发体游标。
+func (s *Server) tickSculkCatalystCursors() {
+	s.sculkCursorsMu.Lock()
+	if len(s.sculkCursors) == 0 {
+		s.sculkCursorsMu.Unlock()
+		return
+	}
+	pending := s.sculkCursors
+	s.sculkCursors = nil
+	s.sculkCursorsMu.Unlock()
+
+	var remaining []sculkCursorRecord
+	for _, rec := range pending {
+		dim, ok := world.ParseDimension(rec.Dimension)
+		if !ok || rec.Charge <= 0 {
+			continue
+		}
+		w := s.worldFor(dim)
+		if w == nil || !w.ChunkLoaded(rec.Pos[0], rec.Pos[2]) {
+			// 区块尚未加载时保留游标，等待后续加载再推进。
+			remaining = append(remaining, rec)
+			continue
+		}
+		decay := rec.Decay
+		if decay <= 0 {
+			decay = 1
+		}
+		b := &sculkBloom{
+			s: s, dim: dim, w: w, catalyst: rec.Catalyst, pos: rec.Pos,
+			charge: rec.Charge, update: rec.Update, decay: decay, nilFaces: rec.NilFaces,
+		}
+		b.run()
+		if b.charge > 0 {
+			rec.Pos = b.pos
+			rec.Charge = b.charge
+			rec.Update = b.update
+			rec.Decay = b.decay
+			rec.NilFaces = b.nilFaces
+			remaining = append(remaining, rec)
+		}
+	}
+	if len(remaining) > 0 {
+		s.sculkCursorsMu.Lock()
+		s.sculkCursors = append(s.sculkCursors, remaining...)
+		s.sculkCursorsMu.Unlock()
+	}
 }
