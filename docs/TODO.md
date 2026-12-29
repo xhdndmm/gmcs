@@ -369,7 +369,7 @@
 - [x] `/waypoint list` / `modify <目标> color|style`。
 - [ ] `waypoint_transmit_range` 属性与 Waypoint 网络包（定位条）。
 - [ ] Dialogs 对话框系统（注册表定义、表单控件、内置对话框、暂停菜单快捷操作）。
-- [ ] `/datapack create`。
+- [x] `/datapack create`。
 - [ ] `/place template`。
 - [x] 喷溅药水统一范围效果强度（移除距离缩放）。
 - [ ] 严格 JSON 解析全面启用。

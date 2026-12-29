@@ -1,0 +1,158 @@
+package server
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"gmcs/internal/protocol"
+)
+
+const datapackUsage = "用法：/datapack create <id> <name> | /datapack list [available|enabled]"
+
+// isValidDatapackID 校验数据包目录名（防路径穿越与非法文件名）。
+func isValidDatapackID(id string) bool {
+	if id == "" || id == "." || id == ".." || len(id) > 128 {
+		return false
+	}
+	if strings.Contains(id, "..") || strings.ContainsAny(id, `/\:*?"<>|`) {
+		return false
+	}
+	for _, r := range id {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' || r == '.' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// parseDatapackCreateName 解析 /datapack create <id> <name> 的显示名（支持普通字符串、引号字符串或 JSON text 组件）。
+func parseDatapackCreateName(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if strings.HasPrefix(trimmed, "{") {
+		var comp struct {
+			Text string `json:"text"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &comp); err == nil && strings.TrimSpace(comp.Text) != "" {
+			return comp.Text
+		}
+	}
+	if len(trimmed) >= 2 && ((trimmed[0] == '"' && trimmed[len(trimmed)-1] == '"') || (trimmed[0] == '\'' && trimmed[len(trimmed)-1] == '\'')) {
+		return trimmed[1 : len(trimmed)-1]
+	}
+	return trimmed
+}
+
+// handleDatapackCommand 处理 /datapack create 与 /datapack list。
+func (s *Server) handleDatapackCommand(player *session, rawArg string) commandResult {
+	trimmed := strings.TrimSpace(rawArg)
+	if trimmed == "" {
+		player.tryWrite(protocol.EncodeSystemChat(datapackUsage))
+		return commandFailure()
+	}
+	parts := strings.SplitN(trimmed, " ", 2)
+	action := strings.ToLower(parts[0])
+	rest := ""
+	if len(parts) == 2 {
+		rest = strings.TrimSpace(parts[1])
+	}
+
+	switch action {
+	case "create":
+		return s.handleDatapackCreate(player, rest)
+	case "list":
+		return s.handleDatapackList(player, rest)
+	default:
+		player.tryWrite(protocol.EncodeSystemChat(datapackUsage))
+		return commandFailure()
+	}
+}
+
+func (s *Server) handleDatapackCreate(player *session, rest string) commandResult {
+	if rest == "" {
+		player.tryWrite(protocol.EncodeSystemChat("用法：/datapack create <id> <name>"))
+		return commandFailure()
+	}
+	// 提取 id 与剩余的 name（保留引号或 JSON 文本）。
+	sep := strings.IndexAny(rest, " \t")
+	if sep < 0 {
+		player.tryWrite(protocol.EncodeSystemChat("用法：/datapack create <id> <name>"))
+		return commandFailure()
+	}
+	id := strings.TrimSpace(rest[:sep])
+	name := parseDatapackCreateName(rest[sep+1:])
+	if !isValidDatapackID(id) {
+		player.tryWrite(protocol.EncodeSystemChat("无效的数据包 ID：" + id))
+		return commandFailure()
+	}
+	if name == "" {
+		player.tryWrite(protocol.EncodeSystemChat("数据包名称不能为空"))
+		return commandFailure()
+	}
+	if s.config.WorldDir == "" {
+		player.tryWrite(protocol.EncodeSystemChat("当前服务器未配置世界目录，无法创建数据包"))
+		return commandFailure()
+	}
+
+	datapacksDir := filepath.Join(s.config.WorldDir, "datapacks")
+	packDir := filepath.Join(datapacksDir, id)
+	if _, err := os.Stat(packDir); err == nil {
+		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("数据包 %s 已存在", id)))
+		return commandFailure()
+	}
+	if _, err := os.Stat(packDir + ".zip"); err == nil {
+		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("同名压缩数据包 %s.zip 已存在", id)))
+		return commandFailure()
+	}
+
+	dataDir := filepath.Join(packDir, "data")
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		player.tryWrite(protocol.EncodeSystemChat("创建数据包目录失败：" + err.Error()))
+		return commandFailure()
+	}
+	metaBytes, err := DefaultDataPackMetaJSON(name)
+	if err != nil {
+		player.tryWrite(protocol.EncodeSystemChat("生成 pack.mcmeta 失败：" + err.Error()))
+		return commandFailure()
+	}
+	metaPath := filepath.Join(packDir, "pack.mcmeta")
+	if err := os.WriteFile(metaPath, metaBytes, 0o644); err != nil {
+		player.tryWrite(protocol.EncodeSystemChat("写入 pack.mcmeta 失败：" + err.Error()))
+		return commandFailure()
+	}
+	player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已创建数据包 file/%s（%s）", id, name)))
+	return commandSuccess(1)
+}
+
+func (s *Server) handleDatapackList(player *session, filter string) commandResult {
+	mode := strings.ToLower(strings.TrimSpace(filter))
+	if mode != "" && mode != "available" && mode != "enabled" {
+		player.tryWrite(protocol.EncodeSystemChat("用法：/datapack list [available|enabled]"))
+		return commandFailure()
+	}
+	packs := []string{"vanilla"}
+	if s.config.WorldDir != "" {
+		entries, err := os.ReadDir(filepath.Join(s.config.WorldDir, "datapacks"))
+		if err == nil {
+			for _, e := range entries {
+				if e.IsDir() || isZipDatapackFile(e.Name()) {
+					packs = append(packs, "file/"+e.Name())
+				}
+			}
+		}
+	}
+	sort.Strings(packs)
+	if mode == "available" {
+		player.tryWrite(protocol.EncodeSystemChat("没有额外未启用的可用数据包"))
+		return commandSuccess(0)
+	}
+	player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已启用 %d 个数据包：%s", len(packs), strings.Join(packs, ", "))))
+	return commandSuccess(len(packs))
+}
