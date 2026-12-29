@@ -99,7 +99,19 @@ func (s *Server) tickCoral(w *world.World, dim world.Dimension, x, y, z int, sta
 	if !ok {
 		return
 	}
-	next, ok := registry.BlockStateIDs[dead]
+	deadBase, ok := registry.BlockStateIDs[dead]
+	if !ok {
+		return
+	}
+	next := deadBase
+	// 活珊瑚与对应 dead_ 珊瑚拥有完全一致的属性布局（waterlogged / facing），
+	// 按状态区间偏移量映射即可无损保留 waterlogged 与朝向。
+	if liveRange, okLive := registry.BlockStateRangeOf(state); okLive {
+		if deadRange, okDead := registry.BlockStateRangeOf(deadBase); okDead &&
+			liveRange.End-liveRange.Start == deadRange.End-deadRange.Start {
+			next = deadRange.Start + (state - liveRange.Start)
+		}
+	}
 	if !ok || !w.SetBlockLoaded(x, y, z, next) {
 		return
 	}

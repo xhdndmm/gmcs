@@ -85,7 +85,10 @@ func (s *Server) kelpRandomTick(w *world.World, dim world.Dimension, x, y, z int
 	if kelpColumnHeight(w, x, y, z) >= kelpMaxAge {
 		return false
 	}
-	if !isWaterState(w.BlockAtNoLoad(x, y+1, z)) {
+	// 原版 KelpBlock.canGrowInto：仅允许长入完整水源方块（level == 0），
+	// 浅层流水或非水方块阻止海带继续向上生长。
+	waterSource, hasWater := fluidSourceState(waterBlockName)
+	if !hasWater || w.BlockAtNoLoad(x, y+1, z) != waterSource {
 		return false
 	}
 	base, ok := kelpStateWithAge(0)
