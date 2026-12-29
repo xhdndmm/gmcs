@@ -30,8 +30,7 @@ java -DbundlerMainClass=net.minecraft.data.Main -jar server.jar --reports
       `solidRender`（OCEAN_FLOOR/place_on_ground），不能用碰撞形状代替。
 - [ ] 运行 `tools/vgoracle/BlockLight.java` 与 `tools/vgoracle/BlockMotion.java`
       导出新版本快照，再以 `-light`/`-motion` 传给 `tools/genregistries`。
-- [ ] 检查数据包 `pack_format`（1.21.11 当前为 **81**；写成 94 会被服务端拒绝）
-      与 `min_format/max_format`。
+- [ ] 检查数据包与资源包格式版本（1.21.11 `version.json` 为 Data Pack **94.1** / 兼容 **94.0–94.1**、Resource Pack **75.0**；自 1.21.9 起必须用 `min_format`/`max_format` 声明，仅写旧字段 `pack_format` 最高仅允许 **81**，裸写 `pack_format: 94` 会被原版拒绝）。
 
 ## 3. 协议与客户端兼容
 

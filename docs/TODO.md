@@ -356,7 +356,7 @@
 
 ##### 1.21.11 数据/资源包
 
-- [ ] 对齐 Data Pack `94.0` / Resource Pack `75.0`，并核实参考世界脚本的 `pack_format`（81 vs 94.0）。
+- [x] 对齐 Data Pack `94.0` / Resource Pack `75.0`，并核实参考世界脚本的 `pack_format`（81 vs 94.0；官方 1.21.11 `version.json` 为 Data `94.1`/Resource `75.0`，需通过 `min_format`/`max_format` 声明，旧 `pack_format` 上限 81）。
 - [ ] Timelines（`data/<ns>/timeline/<id>.json`）。
 - [ ] Environment Attributes 迁移：维度 `ultrawarm`/`bed_works`/`respawn_anchor_works`/`cloud_height`/`piglin_safe`/`has_raids`/`natural`/`effects`→`skybox`/`cardinal_light`/`fixed_time`→`has_fixed_time`，群系 `minecraft:gameplay/*`、`visual/*`、`audio/*`。
 - [x] 新增 `#can_glide_through` 方块标签（鞘翅穿藤蔓）。
