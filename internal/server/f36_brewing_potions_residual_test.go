@@ -24,36 +24,40 @@ func f36BrewTestServer(t *testing.T, name string) (*Server, *session) {
 	return instance, findSession(t, instance, name)
 }
 
-// TestF36BrewSplashDurationScaling 验证喷溅药水的距离缩放按原版
-// ThrownSplashPotion 语义：factor = 1 − sqrt(distanceSq)/4，
-// 持续时间四舍五入，非瞬间效果缩放后 <=20 tick 不施加；瞬间效果不缩放。
+// TestF36BrewSplashDurationScaling 验证喷溅药水按 1.21.6+ 语义统一范围效果强度：
+// 半径内各距离（含边缘）均获得完整持续时间与等级，超出半径则不施加。
 func TestF36BrewSplashDurationScaling(t *testing.T) {
 	effects := []registry.PotionEffect{{ID: registry.MobEffectPoison, Duration: 900, Amplifier: 1}}
 
-	center := potionEffectsAt(effects, 0, splashPotionRadius)
-	if len(center) != 1 || center[0].Duration != 900 || center[0].Amplifier != 1 {
-		t.Fatalf("中心效果 = %+v, want 中毒 900 tick、等级 1", center)
+	for _, tc := range []struct {
+		name       string
+		distanceSq float64
+	}{
+		{"center", 0},
+		{"half_radius", 4},
+		{"near_edge", 3.8 * 3.8},
+		{"edge", 3.99 * 3.99},
+	} {
+		got := potionEffectsAt(effects, tc.distanceSq, splashPotionRadius)
+		if len(got) != 1 || got[0].Duration != 900 || got[0].Amplifier != 1 {
+			t.Fatalf("%s 效果 = %+v, want 中毒 900 tick、等级 1", tc.name, got)
+		}
 	}
-	// 距离 2 格：factor = 0.5，900 × 0.5 = 450。
-	half := potionEffectsAt(effects, 4, splashPotionRadius)
-	if len(half) != 1 || half[0].Duration != 450 {
-		t.Fatalf("距离 2 格效果 = %+v, want 450 tick", half)
+	// 超出 4 格半径：不施加任何效果。
+	if outside := potionEffectsAt(effects, 4.01*4.01, splashPotionRadius); len(outside) != 0 {
+		t.Fatalf("超出半径效果 = %+v, want 不施加", outside)
 	}
-	// 距离 3.8 格：factor = 0.05，900 × 0.05 = 45 > 20，仍施加。
-	nearEdge := potionEffectsAt(effects, 3.8*3.8, splashPotionRadius)
-	if len(nearEdge) != 1 || nearEdge[0].Duration != 45 {
-		t.Fatalf("距离 3.8 格效果 = %+v, want 45 tick", nearEdge)
-	}
-	// 距离 3.99 格：factor = 0.0025，900 × 0.0025 = 2.25，缩放后 <=20 不施加。
-	if edge := potionEffectsAt(effects, 3.99*3.99, splashPotionRadius); len(edge) != 0 {
-		t.Fatalf("边缘效果 = %+v, want 不施加", edge)
-	}
-	// 瞬间治疗不缩放，即使超出最短持续时间判定也应保留。
+	// 瞬间治疗在半径内同样保持完整强度，超出半径不施加。
 	instant := potionEffectsAt([]registry.PotionEffect{{
 		ID: registry.MobEffectInstantHealth, Duration: 1, Amplifier: 1,
 	}}, 3.99*3.99, splashPotionRadius)
 	if len(instant) != 1 || instant[0].Duration != 1 || instant[0].Amplifier != 1 {
 		t.Fatalf("瞬间效果 = %+v, want 原样保留", instant)
+	}
+	if outInstant := potionEffectsAt([]registry.PotionEffect{{
+		ID: registry.MobEffectInstantHealth, Duration: 1, Amplifier: 1,
+	}}, 4.1*4.1, splashPotionRadius); len(outInstant) != 0 {
+		t.Fatalf("超出半径瞬间效果 = %+v, want 不施加", outInstant)
 	}
 }
 
