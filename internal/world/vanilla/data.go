@@ -30,6 +30,7 @@ import (
 	"io"
 	"sort"
 	"strings"
+	"sync"
 )
 
 //go:embed data/worldgen.json.gz data/biome_parameters.json.gz data/biome_parameters_nether.json.gz data/structures.tar.gz
@@ -87,28 +88,28 @@ type Problem struct {
 
 func (p Problem) String() string { return p.Where + ": " + p.Detail }
 
-// 内置的加载结果缓存（数据是只读常量，加载一次即可）。
+// 内置的加载结果缓存（数据是只读常量，加载一次即可；sync.Once 保证并发安全）。
 var (
+	loadOnce   sync.Once
 	loadedData *Data
 	loadedErr  error
 )
 
-// Load 加载并校验嵌入的原版世界生成数据（首次调用后缓存结果）。
+// Load 加载并校验嵌入的原版世界生成数据（首次调用后缓存结果，可并发调用）。
 func Load() (*Data, error) {
-	if loadedData != nil || loadedErr != nil {
-		return loadedData, loadedErr
-	}
-	data, err := loadFrom(dataFiles, DataFileName)
-	if err != nil {
-		loadedErr = err
-		return nil, err
-	}
-	if problems := data.Validate(); len(problems) > 0 {
-		loadedErr = fmt.Errorf("原版世界生成数据校验失败：%s", problems[0].String())
-		return nil, loadedErr
-	}
-	loadedData = data
-	return data, nil
+	loadOnce.Do(func() {
+		data, err := loadFrom(dataFiles, DataFileName)
+		if err != nil {
+			loadedErr = err
+			return
+		}
+		if problems := data.Validate(); len(problems) > 0 {
+			loadedErr = fmt.Errorf("原版世界生成数据校验失败：%s", problems[0].String())
+			return
+		}
+		loadedData = data
+	})
+	return loadedData, loadedErr
 }
 
 // rawBundle 是数据文件的序列化结构（字段名与 tools/genworldgen 一致）。
