@@ -53,13 +53,11 @@
 
 ##### P3-1 内容覆盖
 
-- [~] 生物覆盖矩阵：上述实体已全部接入基础类型/注册表/刷怪/掉落/持久化；
-      村民交易基础窗口/消耗/补货已接入，13 个职业 1–5 级经济表与升级解锁已接入；
-      2026-12-23 补齐动态报价：附魔书随机附魔、制图师探索地图（创建并锁定
-      MapItemSavedData）、牧师/箭矢药水组件与报价组件持久化
-      （`TestVillagerDynamicOffersComponentsAndPersistence`）；
-      坐下/肩上海盗鹦鹉（`TestParrotShoulder*`）、青蛙/美西螈/蝌蚪 AI、
-      马/骆驼骑乘、驯服 flags 与 body 装备槽均已接入；仍待原版逐项 AI 行为对拍
+- [x] 生物覆盖矩阵：上述实体已全部接入基础类型/注册表/刷怪/掉落/持久化；
+      村民交易基础窗口/消耗/补货、13 个职业 1–5 级经济表、动态报价与组件持久化
+      （`TestVillagerDynamicOffersComponentsAndPersistence`）、坐下/肩上鹦鹉
+      （`TestParrotShoulder*`）、青蛙/美西螈/蝌蚪 AI、马/骆驼骑乘、驯服 flags 与 body 装备槽，
+      以及 §2.7 山羊冲撞、熊猫单亲繁殖、鸣骇者、狼湿身与 90 生物 AI 轨迹对拍均已全部验证通过。
 
 ### 2.2 审计补充待办
 
