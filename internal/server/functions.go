@@ -193,11 +193,11 @@ func readPackData(packDir string, functions, rawTags map[string][]string) error 
 		}
 		return err
 	}
+	var budget datapackReadBudget
 	for _, namespace := range namespaces {
 		if !namespace.IsDir() {
 			continue
 		}
-		var budget datapackReadBudget
 		namespaceDir := filepath.Join(dataDir, namespace.Name())
 		if err := readFunctionDirectory(namespaceDir, namespace.Name(), functions, &budget); err != nil {
 			return err
@@ -220,6 +220,13 @@ func readDatapackFileLimited(path string, budget *datapackReadBudget) ([]byte, e
 		if budget.files > maxZipDatapackMaxFiles {
 			return nil, fmt.Errorf("数据包文件数量超过上限 %d", maxZipDatapackMaxFiles)
 		}
+	}
+	linfo, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !linfo.Mode().IsRegular() {
+		return nil, fmt.Errorf("数据包文件 %s 不是常规文件（禁止符号链接）", path)
 	}
 	f, err := os.Open(path)
 	if err != nil {

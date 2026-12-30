@@ -126,7 +126,7 @@ func (s *Server) handleDatapackCreate(player *session, rest string) commandResul
 		return commandFailure()
 	}
 	metaPath := filepath.Join(packDir, "pack.mcmeta")
-	if err := os.WriteFile(metaPath, metaBytes, 0o644); err != nil {
+	if err := writeAtomicFile(metaPath, metaBytes, 0o644); err != nil {
 		player.tryWrite(protocol.EncodeSystemChat("写入 pack.mcmeta 失败：" + err.Error()))
 		return commandFailure()
 	}

@@ -193,6 +193,9 @@ func (s *Server) serveMSMPListener(ctx context.Context, ln net.Listener) {
 	httpSrv := &http.Server{
 		Handler:           s.msmpHandler(),
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 	go func() {
 		<-ctx.Done()

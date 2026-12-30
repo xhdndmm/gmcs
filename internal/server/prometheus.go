@@ -157,6 +157,9 @@ func (s *Server) prometheusLoop(ctx context.Context) {
 	srv := &http.Server{
 		Handler:           s.prometheusHandler(),
 		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 	go func() {
 		<-ctx.Done()

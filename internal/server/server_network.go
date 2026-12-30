@@ -87,12 +87,13 @@ func (s *Server) unregisterPlayer(player *session) {
 // 同 UUID 的既有会话视为重连替换（registerPlayer 会覆盖并踢掉旧会话），
 // 不占用新名额；MaxPlayers <= 0 视为不限制。
 func (s *Server) isFullFor(player *session) bool {
-	if s.config.MaxPlayers <= 0 {
+	maxPlayers := s.serverMaxPlayers()
+	if maxPlayers <= 0 {
 		return false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.players) < s.config.MaxPlayers {
+	if len(s.players) < maxPlayers {
 		return false
 	}
 	_, replacing := s.players[player.uuid]

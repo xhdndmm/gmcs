@@ -79,7 +79,7 @@ func (s *session) runPlay() {
 	login := protocol.LoginPlayData{
 		EntityID:            s.entityID,
 		DimensionNames:      dimensionNames(),
-		MaxPlayers:          int32(s.server.config.MaxPlayers),
+		MaxPlayers:          int32(s.server.serverMaxPlayers()),
 		ViewDistance:        int32(s.server.config.ViewDistance),
 		SimulationDistance:  int32(s.server.config.ViewDistance),
 		EnableRespawnScreen: true,
@@ -854,20 +854,35 @@ func (s *session) playReadLoop() {
 		// F40：接入 F39 已解析的 10 个 Play serverbound 包。gmcs 缺少原版
 		// 依赖的包由对应 handler 显式解析后丢弃，不再落回 default。
 		case protocol.PlayServerboundPacketIDQueryBlockNBT:
+			if !s.actionBudget.allow(time.Now(), actionRate, actionBurst) {
+				continue
+			}
 			s.handleQueryBlockNBT(packet)
 		case protocol.PlayServerboundPacketIDSetDifficulty:
+			if !s.actionBudget.allow(time.Now(), actionRate, actionBurst) {
+				continue
+			}
 			if difficulty, err := protocol.ParseSetDifficulty(packet); err == nil {
 				s.handleSetDifficulty(difficulty)
 			}
 		case protocol.PlayServerboundPacketIDConfigurationAcknowledged:
 			s.handleConfigurationAcknowledged(packet)
 		case protocol.PlayServerboundPacketIDSetSlotState:
+			if !s.actionBudget.allow(time.Now(), actionRate, actionBurst) {
+				continue
+			}
 			if slotID, windowID, active, err := protocol.ParseSetSlotState(packet); err == nil {
 				s.handleSetSlotState(slotID, windowID, active)
 			}
 		case protocol.PlayServerboundPacketIDQueryEntityNBT:
+			if !s.actionBudget.allow(time.Now(), actionRate, actionBurst) {
+				continue
+			}
 			s.handleQueryEntityNBT(packet)
 		case protocol.PlayServerboundPacketIDLockDifficulty:
+			if !s.actionBudget.allow(time.Now(), actionRate, actionBurst) {
+				continue
+			}
 			if locked, err := protocol.ParseLockDifficulty(packet); err == nil {
 				s.handleLockDifficulty(locked)
 			}
@@ -882,6 +897,9 @@ func (s *session) playReadLoop() {
 			}
 			s.handlePickItemFromEntity(packet)
 		case protocol.PlayServerboundPacketIDAdvancementTab:
+			if !s.actionBudget.allow(time.Now(), actionRate, actionBurst) {
+				continue
+			}
 			s.handleAdvancementTab(packet)
 		default:
 			// 未识别的数据包忽略；输入/快捷栏切换等已在上面显式处理。

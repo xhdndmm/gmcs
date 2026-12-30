@@ -94,11 +94,7 @@ func (s *Server) saveRaids() error {
 		return err
 	}
 	path := filepath.Join(s.config.WorldDir, raidsFileName)
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, content, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return writeAtomicFile(path, content, 0o644)
 }
 
 // loadRaids 从 raids.json 恢复进行中的袭击，并按生物 UUID 重新绑定已加载的袭击者。

@@ -199,7 +199,7 @@ func writeLevelStateSeed(path string, state levelState) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0o644)
+	return writeAtomicFile(path, data, 0o644)
 }
 
 // loadLevelState 读取主世界级别状态；文件不存在时保持默认值（时间从 0 开始）。

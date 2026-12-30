@@ -220,13 +220,13 @@ func (s *Server) loadMaps() error {
 func (s *Server) saveMaps() error {
 	s.mapMu.Lock()
 	file := mapFile{NextID: s.nextMapID, Maps: make([]*mapState, 0, len(s.maps))}
-	dirtyMaps := make([]*mapState, 0, len(s.maps))
+	dirtyIDs := make(map[int32]bool, len(s.maps))
 	for _, state := range s.maps {
 		copyState := *state
 		copyState.Colors = append([]byte(nil), state.Colors...)
 		file.Maps = append(file.Maps, &copyState)
 		if state.dirty {
-			dirtyMaps = append(dirtyMaps, &copyState)
+			dirtyIDs[state.ID] = true
 			state.dirty = false
 		}
 	}
@@ -248,16 +248,17 @@ func (s *Server) saveMaps() error {
 	}
 	levelSaveMu.Lock()
 	defer levelSaveMu.Unlock()
-	temp := path + ".tmp"
-	if err := os.WriteFile(temp, content, 0o644); err != nil {
-		return fmt.Errorf("写入 %s：%w", temp, err)
+	if err := writeAtomicFile(path, content, 0o644); err != nil {
+		return fmt.Errorf("写入 %s：%w", path, err)
 	}
-	if err := os.Rename(temp, path); err != nil {
-		_ = os.Remove(temp)
-		return fmt.Errorf("重命名 %s：%w", path, err)
-	}
-	// 仅增量写出脏地图的原版 data/map_<id>.dat，避免每次保存全量重写所有地图。
-	for _, state := range dirtyMaps {
+	// 仅增量写出脏地图或尚未落盘的原版 data/map_<id>.dat，避免每次保存全量重写所有地图。
+	for _, state := range file.Maps {
+		if !dirtyIDs[state.ID] {
+			datPath := filepath.Join(s.config.WorldDir, "data", fmt.Sprintf("map_%d.dat", state.ID))
+			if _, err := os.Stat(datPath); err == nil {
+				continue
+			}
+		}
 		if err := writeVanillaMapDat(s.config.WorldDir, state); err != nil {
 			return err
 		}

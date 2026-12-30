@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"sync"
 	"time"
 
 	"gmcs/internal/protocol"
@@ -129,6 +130,17 @@ func statusPlayerID(uuid [16]byte) string {
 // data URI。文件缺失、超过大小上限、不是 PNG 或尺寸不是 64×64 时返回空
 // 字符串（状态响应省略 favicon）。状态查询频率很低，这里不做缓存，避免
 // 图标更新后必须重启服务器。
+type cachedFavicon struct {
+	modTime time.Time
+	size    int64
+	uri     string
+}
+
+var (
+	faviconCacheMu sync.Mutex
+	faviconCache   = make(map[string]cachedFavicon)
+)
+
 func loadServerFavicon(worldDir string) string {
 	if worldDir == "" {
 		return ""
@@ -136,8 +148,18 @@ func loadServerFavicon(worldDir string) string {
 	path := filepath.Join(worldDir, serverIconFileName)
 	info, err := os.Stat(path)
 	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > maxServerIconBytes {
+		faviconCacheMu.Lock()
+		delete(faviconCache, path)
+		faviconCacheMu.Unlock()
 		return ""
 	}
+	faviconCacheMu.Lock()
+	if cached, ok := faviconCache[path]; ok && cached.modTime.Equal(info.ModTime()) && cached.size == info.Size() {
+		faviconCacheMu.Unlock()
+		return cached.uri
+	}
+	faviconCacheMu.Unlock()
+
 	data, err := os.ReadFile(path)
 	if err != nil || len(data) > maxServerIconBytes {
 		return ""
@@ -151,7 +173,21 @@ func loadServerFavicon(worldDir string) string {
 	if _, err := png.Decode(bytes.NewReader(data)); err != nil {
 		return ""
 	}
-	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(data)
+	uri := "data:image/png;base64," + base64.StdEncoding.EncodeToString(data)
+	faviconCacheMu.Lock()
+	if len(faviconCache) >= 64 {
+		clear(faviconCache)
+	}
+	faviconCache[path] = cachedFavicon{modTime: info.ModTime(), size: info.Size(), uri: uri}
+	faviconCacheMu.Unlock()
+	return uri
+}
+
+func (s *Server) serverIdleHibernateSeconds() int {
+	s.msmpSettingsMu.RLock()
+	secs := s.config.IdleHibernateSeconds
+	s.msmpSettingsMu.RUnlock()
+	return secs
 }
 
 // statusJSON 把状态响应编码为 JSON。

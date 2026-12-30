@@ -289,7 +289,22 @@ func Save(path string, cfg Config) error {
 		}
 	}
 	temp := path + ".tmp"
-	if err := os.WriteFile(temp, content, 0o600); err != nil {
+	f, err := os.OpenFile(temp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(content); err != nil {
+		_ = f.Close()
+		_ = os.Remove(temp)
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(temp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(temp)
 		return err
 	}
 	if err := os.Rename(temp, path); err != nil {
