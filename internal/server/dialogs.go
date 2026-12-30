@@ -438,7 +438,14 @@ func loadDatapackDialogs(worldDir string) (map[string]dialogDefinition, []string
 func encodeDialogInlineNBT(def dialogDefinition) []byte {
 	var b []byte
 	b = append(b, 0x0a) // TAG_Compound (anonymous)
+	const maxDialogNBTStringLen = 32767
 	appendStringTag := func(name, val string) {
+		if len(name) > maxDialogNBTStringLen {
+			name = name[:maxDialogNBTStringLen]
+		}
+		if len(val) > maxDialogNBTStringLen {
+			val = val[:maxDialogNBTStringLen]
+		}
 		b = append(b, 0x08) // TAG_String
 		b = append(b, byte(len(name)>>8), byte(len(name)))
 		b = append(b, name...)

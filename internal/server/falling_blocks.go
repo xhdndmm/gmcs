@@ -200,6 +200,13 @@ func (s *Server) tryStartFallingAt(w *world.World, dim world.Dimension, x, y, z 
 	if s.fallingTypeID == 0 {
 		return false
 	}
+	const maxGlobalFallingBlocks = 512
+	s.entityMu.Lock()
+	atCap := len(s.fallingBlocks) >= maxGlobalFallingBlocks
+	s.entityMu.Unlock()
+	if atCap {
+		return false
+	}
 	if !w.SetBlock(x, y, z, world.AirBlock) {
 		return false
 	}
@@ -307,8 +314,14 @@ func (s *Server) tickFallingBlocks() {
 		mobHits []fallingMobHit
 	)
 
+	const maxFallingBlocksPerTick = 256
 	s.entityMu.Lock()
+	processed := 0
 	for id, f := range s.fallingBlocks {
+		if processed >= maxFallingBlocksPerTick {
+			break
+		}
+		processed++
 		w := s.worldFor(f.Dim)
 		if w == nil {
 			continue

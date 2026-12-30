@@ -368,6 +368,10 @@ func (s *session) tryWritePooled(pf *protocol.PooledFrame) {
 	if pf == nil {
 		return
 	}
+	if s.reconfiguring.Load() {
+		pf.Release()
+		return
+	}
 	_ = s.writePooledFrame(pf)
 }
 
@@ -472,7 +476,7 @@ func (s *session) flushWrites() {
 // tryWriteShared 入队一个已经压缩好的帧。帧内容只读，可由多个会话共享
 // （广播路径压缩一次）；调用方必须保证 output 已启动。
 func (s *session) tryWriteShared(frame []byte) {
-	if s.output == nil {
+	if s.output == nil || s.reconfiguring.Load() {
 		return
 	}
 	if err := s.output.enqueue(frame); err != nil {
@@ -482,6 +486,9 @@ func (s *session) tryWriteShared(frame []byte) {
 
 // tryWrite 尽力发送一个数据包；Play 阶段只入队，失败时关闭连接。
 func (s *session) tryWrite(packet []byte) {
+	if s.reconfiguring.Load() {
+		return
+	}
 	if s.output != nil {
 		frame, err := compressForOutput(packet)
 		if err != nil {

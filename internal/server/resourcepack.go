@@ -7,6 +7,7 @@ package server
 import (
 	"crypto/md5"
 	"fmt"
+	"net/url"
 
 	"gmcs/internal/protocol"
 )
@@ -153,8 +154,23 @@ func (s *Server) SetResourcePack(pack *ResourcePack) error {
 	if len(pack.URL) > resourcePackMaxURLBytes {
 		return fmt.Errorf("resource pack URL exceeds %d bytes", resourcePackMaxURLBytes)
 	}
+	parsedURL, err := url.Parse(pack.URL)
+	if err != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") || parsedURL.Host == "" {
+		return fmt.Errorf("resource pack URL must use http or https with a valid host")
+	}
 	if len(pack.Hash) > resourcePackMaxHashLength {
 		return fmt.Errorf("resource pack hash exceeds %d characters", resourcePackMaxHashLength)
+	}
+	if pack.Hash != "" {
+		if len(pack.Hash) != 40 {
+			return fmt.Errorf("resource pack hash must be a 40-character hex SHA-1")
+		}
+		for i := 0; i < len(pack.Hash); i++ {
+			c := pack.Hash[i]
+			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+				return fmt.Errorf("resource pack hash must be valid hex")
+			}
+		}
 	}
 	if len(pack.Prompt) > resourcePackMaxPromptBytes {
 		return fmt.Errorf("resource pack prompt exceeds %d bytes", resourcePackMaxPromptBytes)

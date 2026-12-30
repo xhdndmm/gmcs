@@ -1064,7 +1064,7 @@ func (s *Server) merchantResultClick(player *session, backing merchantSlotBackin
 	}
 	result := offer.Sell
 	if click.Mode == protocol.ClickModePickup {
-		if !cursor.IsEmpty() && (cursor.ItemID != result.ItemID || cursor.Count+result.Count > cursor.MaxStack()) {
+		if !cursor.IsEmpty() && (!cursor.SameKind(result) || cursor.Count+result.Count > cursor.MaxStack()) {
 			state.mu.Unlock()
 			return cursor
 		}

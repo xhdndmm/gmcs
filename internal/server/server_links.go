@@ -6,6 +6,7 @@ package server
 
 import (
 	"fmt"
+	"net/url"
 
 	"gmcs/internal/config"
 	"gmcs/internal/protocol"
@@ -50,6 +51,10 @@ func serverLinkEntries(links []config.ServerLink) ([]protocol.ServerLink, error)
 		}
 		if entry.URL == "" {
 			return nil, fmt.Errorf("server_links[%d]: URL is required", i)
+		}
+		parsedURL, err := url.Parse(entry.URL)
+		if err != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") || parsedURL.Host == "" {
+			return nil, fmt.Errorf("server_links[%d]: URL must use http or https with a valid host", i)
 		}
 		entries = append(entries, entry)
 	}

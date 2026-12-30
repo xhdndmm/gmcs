@@ -138,10 +138,23 @@ func (s *Server) bossBarAdd(player *session, argument string, spans []commandTok
 		player.tryWrite(protocol.EncodeSystemChat("名称组件无效：" + err.Error()))
 		return
 	}
+	const (
+		maxCustomBossBars = 256
+		maxBossBarIDLen   = 128
+	)
+	if len(id) > maxBossBarIDLen {
+		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("Boss 条 ID 长度不能超过 %d 字节", maxBossBarIDLen)))
+		return
+	}
 	s.customBossMu.Lock()
 	if _, exists := s.customBossBars[id]; exists {
 		s.customBossMu.Unlock()
 		player.tryWrite(protocol.EncodeSystemChat("Boss 条已存在：" + id))
+		return
+	}
+	if len(s.customBossBars) >= maxCustomBossBars {
+		s.customBossMu.Unlock()
+		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("自定义 Boss 条数量已达上限（%d）", maxCustomBossBars)))
 		return
 	}
 	if s.customBossBars == nil {

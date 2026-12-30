@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"gmcs/internal/protocol"
 )
@@ -104,6 +105,8 @@ func (s *Server) fetchProfileByUUID(uuid [16]byte) (string, error) {
 	return response.Name, nil
 }
 
+var defaultProfileHTTPClient = &http.Client{Timeout: 10 * time.Second}
+
 // fetchProfileLookup 执行一次档案查询并解析公共字段。
 func (s *Server) fetchProfileLookup(endpoint string) (profileLookupResponse, error) {
 	var response profileLookupResponse
@@ -113,7 +116,7 @@ func (s *Server) fetchProfileLookup(endpoint string) (profileLookupResponse, err
 	}
 	client := s.httpClient
 	if client == nil {
-		client = http.DefaultClient
+		client = defaultProfileHTTPClient
 	}
 	httpResponse, err := client.Do(request)
 	if err != nil {

@@ -367,8 +367,13 @@ func (s *Server) scheduleFluidTick(dim world.Dimension, pos [3]int, ticks int) {
 	if s.fluidOrder == nil {
 		s.fluidOrder = make(map[scheduledTickKey]int64)
 	}
+	const maxScheduledFluidTicks = 262144
 	due := s.fluidTickNow + ticks
 	if existing, ok := s.fluidTicks[key]; !ok || due < existing {
+		if !ok && len(s.fluidTicks) >= maxScheduledFluidTicks {
+			s.fluidMu.Unlock()
+			return
+		}
 		s.fluidTicks[key] = due
 		s.fluidBuckets[due] = append(s.fluidBuckets[due], key)
 		if _, exists := s.fluidOrder[key]; !exists {

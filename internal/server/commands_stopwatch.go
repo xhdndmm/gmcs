@@ -57,14 +57,28 @@ func (s *Server) handleStopwatchCommand(player *session, argument string) comman
 	}
 	switch action {
 	case "create":
+		const (
+			maxStopwatches    = 256
+			maxStopwatchIDLen = 128
+		)
 		if len(fields) != 2 {
 			s.stopwatchMu.Unlock()
 			player.tryWrite(protocol.EncodeSystemChat("用法：/stopwatch create <id>"))
 			return commandFailure()
 		}
+		if len(id) > maxStopwatchIDLen {
+			s.stopwatchMu.Unlock()
+			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("秒表 ID 长度不能超过 %d 字节", maxStopwatchIDLen)))
+			return commandFailure()
+		}
 		if _, exists := s.stopwatches[id]; exists {
 			s.stopwatchMu.Unlock()
 			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("秒表 %s 已存在", id)))
+			return commandFailure()
+		}
+		if len(s.stopwatches) >= maxStopwatches {
+			s.stopwatchMu.Unlock()
+			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("秒表数量已达上限（%d）", maxStopwatches)))
 			return commandFailure()
 		}
 		s.stopwatches[id] = now

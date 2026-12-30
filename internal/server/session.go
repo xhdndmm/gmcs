@@ -359,6 +359,9 @@ type session struct {
 	// awaitingConfigAck 标记服务端已发送 Start Configuration（0x74），
 	// 正等待客户端回送 Configuration Acknowledged（0x0F）。
 	awaitingConfigAck atomic.Bool
+	// reconfiguring 标记会话正处于运行时重配置（Configuration 阶段），
+	// 期间丢弃 Play 阶段广播包以避免协议状态错乱。
+	reconfiguring atomic.Bool
 	// selectedAdvancementTab 记录客户端当前选中的进度页签（受 stateMu 保护）。
 	selectedAdvancementTab string
 	// openEnder 标记末影箱窗口是否打开。
