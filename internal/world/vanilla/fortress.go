@@ -32,21 +32,51 @@ func (r *structureRuntime) buildNetherFossil(seed int64, originX, originZ int,
 	if y < minY+1 {
 		y = minY + 1
 	}
-	chunk, _, err := router.generateBaseChunkWithBeard(x>>4, z>>4, nil)
-	if err != nil || chunk == nil {
+	if router == nil {
 		return nil
 	}
-	for y > minY {
-		above := chunk.BlockAt(x, y, z)
-		y--
-		below := chunk.BlockAt(x, y, z)
-		if !above.IsAir() {
-			continue
+	if !router.setting.AquifersEnabled {
+		// 对齐原版 NetherFossilStructure.findGenerationPoint：下界仅按 NoiseColumn 单列采样
+		// （不含 SurfaceSystem 与 Carver），避免为每个候选结构起点生成整块基础地形。
+		sampler := router.NewChunkSampler(x>>4, z>>4)
+		aquifer := sampler.Aquifer()
+		noiseMinY := router.setting.MinY
+		noiseMaxY := noiseMinY + router.setting.Height
+		columnAir := func(py int) (isAir, isSolid bool) {
+			if py < noiseMinY || py >= noiseMaxY {
+				return true, false
+			}
+			density := sampler.Density(x, py, z)
+			kind, defaultBlock := aquifer.ComputeSubstance(x, py, z, density)
+			return !defaultBlock && kind == fluidAir, defaultBlock
 		}
-		if below.Name != "minecraft:soul_sand" && (below.IsAir() || below.HasFluid()) {
-			continue
+		aboveAir, _ := columnAir(y)
+		for y > minY {
+			y--
+			belowAir, belowSolid := columnAir(y)
+			if aboveAir && belowSolid {
+				break
+			}
+			aboveAir = belowAir
 		}
-		break
+	} else {
+		chunk, _, err := router.generateBaseChunkWithBeard(x>>4, z>>4, nil)
+		if err != nil || chunk == nil {
+			return nil
+		}
+		defer chunk.Release()
+		for y > minY {
+			above := chunk.BlockAt(x, y, z)
+			y--
+			below := chunk.BlockAt(x, y, z)
+			if !above.IsAir() {
+				continue
+			}
+			if below.Name != "minecraft:soul_sand" && (below.IsAir() || below.HasFluid()) {
+				continue
+			}
+			break
+		}
 	}
 	if y <= minY {
 		return nil
