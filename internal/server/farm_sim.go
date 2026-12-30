@@ -57,10 +57,10 @@ func (s *Server) farmSimBoxes(players []*session, limit float64) []farmSimBox {
 		})
 	}
 	boxes = mergeFarmSimBoxes(boxes)
+	// 双缓冲交换：旧 s.farmBoxes 回收为下次重建的 scratch，避免每 10 tick 重新分配底层数组。
+	prev := s.farmBoxes
 	s.farmBoxes = boxes
-	// 合并后的切片由 s.farmBoxes 持有，scratch 需要新的底层数组，
-	// 否则下次 append 会覆盖已返回的盒集。
-	s.farmBoxesScratch = make([]farmSimBox, 0, len(boxes)+8)
+	s.farmBoxesScratch = prev[:0]
 	return boxes
 }
 

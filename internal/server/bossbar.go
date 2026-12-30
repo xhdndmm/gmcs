@@ -99,7 +99,7 @@ func (s *Server) bossBarSnapshot() []bossBarView {
 		s.entityMu.Unlock()
 		return s.customBossBarSnapshot()
 	}
-	bars := make([]bossBarView, 0, 2)
+	var bars []bossBarView
 	for _, m := range s.mobs {
 		if m.Kind != mobWither || m.Dead {
 			continue

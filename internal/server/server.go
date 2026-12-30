@@ -1027,6 +1027,7 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 		spawns:                 make(map[world.Dimension]spawnPoint),
 		weatherEnabled:         true,
 	}
+	server.publishWorldsCacheLocked()
 	difficulty, _ := config.DifficultyID(cfg.Difficulty)
 	server.difficulty.Store(uint32(difficulty))
 	server.difficultyLockFlag.Store(cfg.DifficultyLocked)
