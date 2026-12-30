@@ -279,14 +279,14 @@ func truncateBlockColumnHeights(heights []int, total, allowed int, prioritizeTip
 	}
 	if prioritizeTip {
 		for i := 0; i < len(heights) && remove > 0; i++ {
-			drop := minInt(heights[i], remove)
+			drop := min(heights[i], remove)
 			heights[i] -= drop
 			remove -= drop
 		}
 		return
 	}
 	for i := len(heights) - 1; i >= 0 && remove > 0; i-- {
-		drop := minInt(heights[i], remove)
+		drop := min(heights[i], remove)
 		heights[i] -= drop
 		remove -= drop
 	}

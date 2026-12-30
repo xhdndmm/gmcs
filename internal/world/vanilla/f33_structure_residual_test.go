@@ -70,7 +70,7 @@ func TestF33StructMansionCorridorAndStairs(t *testing.T) {
 		if len(start.pieces) != len(lines) {
 			t.Errorf("mansion has %d pieces, want %d", len(start.pieces), len(lines))
 		}
-		for index, piece := range start.pieces[:minInt(len(lines), len(start.pieces))] {
+		for index, piece := range start.pieces[:min(len(lines), len(start.pieces))] {
 			mirror := "NONE"
 			if piece.mirror {
 				mirror = "FRONT_BACK"

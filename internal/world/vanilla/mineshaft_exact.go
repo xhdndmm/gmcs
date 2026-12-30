@@ -534,12 +534,12 @@ func (e *msEmitter) isInInvalidLocation() bool {
 	cMinZ, cMaxZ := e.chunk.MinZ, e.chunk.MinZ+15
 	cMinY, cMaxY := e.chunk.MinY, e.chunk.MinY+e.chunk.Height-1
 	b := e.data.box
-	minX := maxInt(b.minX-1, cMinX)
-	minY := maxInt(b.minY-1, cMinY)
-	minZ := maxInt(b.minZ-1, cMinZ)
-	maxX := minInt(b.maxX+1, cMaxX)
-	maxY := minInt(b.maxY+1, cMaxY)
-	maxZ := minInt(b.maxZ+1, cMaxZ)
+	minX := max(b.minX-1, cMinX)
+	minY := max(b.minY-1, cMinY)
+	minZ := max(b.minZ-1, cMinZ)
+	maxX := min(b.maxX+1, cMaxX)
+	maxY := min(b.maxY+1, cMaxY)
+	maxZ := min(b.maxZ+1, cMaxZ)
 	if minX > maxX || minY > maxY || minZ > maxZ {
 		return false
 	}
@@ -819,7 +819,7 @@ func placeMineshaftPiece(chunk *GeneratedChunk, piece structurePiece, biomes *Bi
 
 	switch d.kind {
 	case msRoom:
-		e.fillBox(b.minX, b.minY+1, b.minZ, b.maxX, minInt(b.minY+3, b.maxY), b.maxZ, caveAirState, caveAirState, false)
+		e.fillBox(b.minX, b.minY+1, b.minZ, b.maxX, min(b.minY+3, b.maxY), b.maxZ, caveAirState, caveAirState, false)
 		for _, ent := range d.entrances {
 			e.fillBox(ent.minX, ent.maxY-2, ent.minZ, ent.maxX, ent.maxY, ent.maxZ, caveAirState, caveAirState, false)
 		}

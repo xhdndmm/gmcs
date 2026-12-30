@@ -249,8 +249,8 @@ func (r *Router) placeIceberg(chunk *GeneratedChunk, random *legacyRandom, raw j
 			height += random.nextIntBounded(19) + 7
 		}
 	}
-	lowerHeight := minInt(height+random.nextIntBounded(11), 18)
-	shape := minInt(height+random.nextIntBounded(7)-random.nextIntBounded(5), 11)
+	lowerHeight := min(height+random.nextIntBounded(11), 18)
+	shape := min(height+random.nextIntBounded(7)-random.nextIntBounded(5), 11)
 	radius := 11
 	if big {
 		radius = radiusLimit
@@ -276,7 +276,7 @@ func (r *Router) placeIceberg(chunk *GeneratedChunk, random *legacyRandom, raw j
 			for dy := -1; dy > -lowerHeight; dy-- {
 				limit := radius
 				if big {
-					v := float64(radius) * (1 - float64(dy*dy)/float64(maxInt(lowerHeight, 1)*8))
+					v := float64(radius) * (1 - float64(dy*dy)/float64(max(lowerHeight, 1)*8))
 					limit = int(math.Floor(v))
 				}
 				layer := icebergLowerLimit(random, -dy, lowerHeight, shape)
@@ -313,13 +313,13 @@ func icebergShapeLimit(random *legacyRandom, layer, height, shape int) int {
 }
 
 func icebergBigLimit(layer, height, shape int) int {
-	value := (1 - float32(layer*layer)/float32(maxInt(height, 1))) * float32(shape)
+	value := (1 - float32(layer*layer)/float32(max(height, 1))) * float32(shape)
 	return int(math.Ceil(float64(value / 2)))
 }
 
 func icebergLowerLimit(random *legacyRandom, layer, height, shape int) int {
 	factor := float32(1) + random.nextFloat()/2
-	value := (1 - float32(layer)/(float32(maxInt(height, 1))*factor)) * float32(shape)
+	value := (1 - float32(layer)/(float32(max(height, 1))*factor)) * float32(shape)
 	return int(math.Ceil(float64(value / 2)))
 }
 
@@ -335,12 +335,12 @@ func icebergPlaceCell(chunk *GeneratedChunk, random *legacyRandom, state Surface
 		}
 		sin, cos := math.Sin(angle), math.Cos(angle)
 		fx, fz := float64(dx), float64(dz)
-		a := (fx*cos - fz*sin) / float64(maxInt(radius, 1))
+		a := (fx*cos - fz*sin) / float64(max(radius, 1))
 		b := (fx*sin + fz*cos) / float64(limit)
 		distance = a*a + b*b - 1
 	} else {
 		// IcebergFeature.a(x,z,center,radius,random)
-		density := 10 * clampFloat(float64(0.2+random.nextFloat()*0.6), 0.2, 0.8) / float64(maxInt(radius, 1))
+		density := 10 * clampFloat(float64(0.2+random.nextFloat()*0.6), 0.2, 0.8) / float64(max(radius, 1))
 		distance = density + float64(dx*dx+dz*dz) - float64(radius*radius)
 	}
 	if distance >= 0 {
@@ -491,7 +491,7 @@ func (r *Router) placeVoidStartPlatform(chunk *GeneratedChunk, x, y, z int) {
 	centerY := y + 3
 	for px := chunk.MinX; px < chunk.MinX+16; px++ {
 		for pz := chunk.MinZ; pz < chunk.MinZ+16; pz++ {
-			if maxInt(absInt(centerX-px), absInt(centerZ-pz)) > 16 {
+			if max(absInt(centerX-px), absInt(centerZ-pz)) > 16 {
 				continue
 			}
 			state := SurfaceBlock{Name: "minecraft:cobblestone"}

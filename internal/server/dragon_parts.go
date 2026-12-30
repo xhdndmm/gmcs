@@ -133,18 +133,11 @@ func dragonPartDamage(part string, amount float32) float32 {
 	if part == "head" || part == "neck" {
 		return amount
 	}
-	damage := amount/4 + min32(amount, 1)
+	damage := amount/4 + min(amount, 1)
 	if damage < 0.01 {
 		return 0
 	}
 	return damage
-}
-
-func min32(a, b float32) float32 {
-	if a < b {
-		return a
-	}
-	return b
 }
 
 // dragonWingKnockback 返回原版双翼碰撞对实体的击退速度向量：以身体中心

@@ -572,8 +572,8 @@ func (w *featureWorld) AnyOceanFloorAtLeast(x1, z1, x2, z2, threshold int) bool 
 				hasUnloaded = true
 				continue
 			}
-			startX, endX := maxInt(x1, cx<<4), minInt(x2, (cx<<4)+15)
-			startZ, endZ := maxInt(z1, cz<<4), minInt(z2, (cz<<4)+15)
+			startX, endX := max(x1, cx<<4), min(x2, (cx<<4)+15)
+			startZ, endZ := max(z1, cz<<4), min(z2, (cz<<4)+15)
 			for z := startZ; z <= endZ; z++ {
 				row := (z & 15) * 16
 				for x := startX; x <= endX; x++ {
@@ -600,8 +600,8 @@ func (w *featureWorld) AnyOceanFloorAtLeast(x1, z1, x2, z2, threshold int) bool 
 			if heights == nil {
 				continue
 			}
-			startX, endX := maxInt(x1, cx<<4), minInt(x2, (cx<<4)+15)
-			startZ, endZ := maxInt(z1, cz<<4), minInt(z2, (cz<<4)+15)
+			startX, endX := max(x1, cx<<4), min(x2, (cx<<4)+15)
+			startZ, endZ := max(z1, cz<<4), min(z2, (cz<<4)+15)
 			for z := startZ; z <= endZ; z++ {
 				row := (z & 15) * 16
 				for x := startX; x <= endX; x++ {

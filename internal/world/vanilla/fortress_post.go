@@ -524,8 +524,8 @@ func placeFortressPiece(chunk *GeneratedChunk, world *featureWorld, piece struct
 		stairs := fortStairsState(fortSouth)
 		f8 := fortFenceState(1 | 4)
 		for y := 0; y <= 9; y++ {
-			y10 := maxInt(1, 7-y)
-			y11 := minInt(maxInt(y10+5, 14-y), 13)
+			y10 := max(1, 7-y)
+			y11 := min(max(y10+5, 14-y), 13)
 			z := y
 			e.fillBox(0, 0, z, 4, y10, z, bricks, bricks)
 			e.fillBox(1, y10+1, z, 3, y11-1, z, air, air)

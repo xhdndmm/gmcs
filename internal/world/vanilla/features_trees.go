@@ -344,13 +344,13 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, world *featureWorld,
 				if log.y != lowestY {
 					continue
 				}
-				minX = minInt(minX, log.x)
-				maxX = maxInt(maxX, log.x)
-				minZ = minInt(minZ, log.z)
-				maxZ = maxInt(maxZ, log.z)
+				minX = min(minX, log.x)
+				maxX = max(maxX, log.x)
+				minZ = min(minZ, log.z)
+				maxZ = max(maxZ, log.z)
 			}
-			radius := maxInt(decorator.radius, 0)
-			vertical := maxInt(decorator.height, 0)
+			radius := max(decorator.radius, 0)
+			vertical := max(decorator.height, 0)
 			tries := decorator.tries
 			if tries <= 0 {
 				tries = 128
@@ -396,9 +396,9 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, world *featureWorld,
 			sortFeaturePositionsByY(orderedLeaves)
 			shuffleFeaturePositions(random, orderedLeaves)
 			excluded := make(map[[3]int]struct{})
-			radiusXZ := maxInt(decorator.exclusionRadiusXZ, 0)
-			radiusY := maxInt(decorator.exclusionRadiusY, 0)
-			requiredEmpty := maxInt(decorator.requiredEmptyBlocks, 0)
+			radiusXZ := max(decorator.exclusionRadiusXZ, 0)
+			radiusY := max(decorator.exclusionRadiusY, 0)
+			requiredEmpty := max(decorator.requiredEmptyBlocks, 0)
 			for _, leaf := range orderedLeaves {
 				direction := decorator.directions[random.nextIntBounded(len(decorator.directions))]
 				dx, dy, dz := 0, 0, 0
@@ -527,9 +527,9 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, world *featureWorld,
 			sortFeaturePositionsByY(leavesForHive)
 			levelY := 0
 			if len(leavesForHive) > 0 {
-				levelY = maxInt(leavesForHive[0].y-1, lowestLogY+1)
+				levelY = max(leavesForHive[0].y-1, lowestLogY+1)
 			} else {
-				levelY = minInt(lowestLogY+1+random.nextIntBounded(3), highestLogY)
+				levelY = min(lowestLogY+1+random.nextIntBounded(3), highestLogY)
 			}
 			candidates := make([]featurePosition, 0, len(logs)*3)
 			for _, log := range logs {
@@ -592,7 +592,7 @@ func (r *Router) treeLogPositions(chunk *GeneratedChunk, world *featureWorld, co
 	// 直树干只有一个 x/z；直接返回当前树干的 log，避免把邻近树的 log
 	// 误当作本树 PlaceOnGroundDecorator 的最低层包围盒。
 	if configuration.trunkType == "minecraft:straight_trunk_placer" {
-		logs := make([]featurePosition, 0, maxInt(height, 0))
+		logs := make([]featurePosition, 0, max(height, 0))
 		for offset := 0; offset < height; offset++ {
 			logs = append(logs, featurePosition{x: x, y: y + offset, z: z})
 		}
@@ -760,7 +760,7 @@ func (r *Router) sampleTreeFoliageHeight(random *legacyRandom, configuration tre
 func (r *Router) sampleTreeFoliageRadius(random *legacyRandom, configuration treeConfiguration, heightArg int) int {
 	radius := configuration.foliageRadius.sample(random)
 	if configuration.foliageType == "minecraft:pine_foliage_placer" {
-		radius += random.nextIntBounded(maxInt(heightArg+1, 1))
+		radius += random.nextIntBounded(max(heightArg+1, 1))
 	}
 	return radius
 }
@@ -822,7 +822,7 @@ func (r *Router) placeSpruceFoliage(chunk *GeneratedChunk, world *featureWorld, 
 		if current >= limit {
 			current = step
 			step = 1
-			limit = minInt(limit+1, radius+attachment.radiusOffset)
+			limit = min(limit+1, radius+attachment.radiusOffset)
 		} else {
 			current++
 		}
@@ -980,12 +980,12 @@ func (r *Router) placeOre(world *featureWorld, random *legacyRandom, configurati
 			continue
 		}
 		centerX, centerY, centerZ := centers[i*4], centers[i*4+1], centers[i*4+2]
-		startX := maxInt(int(math.Floor(centerX-ellipsoidRadius)), minX)
-		startY := maxInt(int(math.Floor(centerY-ellipsoidRadius)), minY)
-		startZ := maxInt(int(math.Floor(centerZ-ellipsoidRadius)), minZ)
-		endX := maxInt(int(math.Floor(centerX+ellipsoidRadius)), startX)
-		endY := maxInt(int(math.Floor(centerY+ellipsoidRadius)), startY)
-		endZ := maxInt(int(math.Floor(centerZ+ellipsoidRadius)), startZ)
+		startX := max(int(math.Floor(centerX-ellipsoidRadius)), minX)
+		startY := max(int(math.Floor(centerY-ellipsoidRadius)), minY)
+		startZ := max(int(math.Floor(centerZ-ellipsoidRadius)), minZ)
+		endX := max(int(math.Floor(centerX+ellipsoidRadius)), startX)
+		endY := max(int(math.Floor(centerY+ellipsoidRadius)), startY)
+		endZ := max(int(math.Floor(centerZ+ellipsoidRadius)), startZ)
 		if startY < worldMinY {
 			startY = worldMinY
 		}

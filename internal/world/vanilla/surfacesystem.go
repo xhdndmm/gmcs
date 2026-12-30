@@ -443,15 +443,15 @@ func (c *surfaceContext) biome() string {
 func (c *surfaceContext) steep() bool {
 	localX := c.blockX & 15
 	localZ := c.blockZ & 15
-	zMinus := maxInt(localZ-1, 0)
-	zPlus := minInt(localZ+1, 15)
+	zMinus := max(localZ-1, 0)
+	zPlus := min(localZ+1, 15)
 	zMinusHeight := c.chunk.HeightAt(c.chunk.MinX+localX, c.chunk.MinZ+zMinus)
 	zPlusHeight := c.chunk.HeightAt(c.chunk.MinX+localX, c.chunk.MinZ+zPlus)
 	if zPlusHeight >= zMinusHeight+4 {
 		return true
 	}
-	xMinus := maxInt(localX-1, 0)
-	xPlus := minInt(localX+1, 15)
+	xMinus := max(localX-1, 0)
+	xPlus := min(localX+1, 15)
 	xMinusHeight := c.chunk.HeightAt(c.chunk.MinX+xMinus, c.chunk.MinZ+localZ)
 	xPlusHeight := c.chunk.HeightAt(c.chunk.MinX+xPlus, c.chunk.MinZ+localZ)
 	return xMinusHeight >= xPlusHeight+4

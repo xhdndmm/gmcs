@@ -18,7 +18,7 @@ func f22PortalTemplateFromStates(states ...SurfaceBlock) *structureTemplate {
 			State: appendRuinedPortalPaletteState(template, state),
 		})
 	}
-	template.Size = [3]int{maxInt(1, len(states)), 1, 1}
+	template.Size = [3]int{max(1, len(states)), 1, 1}
 	return template
 }
 

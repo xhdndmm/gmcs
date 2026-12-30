@@ -1103,8 +1103,8 @@ func (r *structureRuntime) expandJigsawStartAt(def structureDefinition, piece st
 		// 手工构造的空 Router（测试/命令调试）没有维度高度，回退到主世界。
 		worldMinY, worldMaxY = -64, 320
 	}
-	minY := maxInt(worldMinY+def.DimensionPaddingBottom, center[1]-radius)
-	maxYExclusive := minInt(worldMaxY-def.DimensionPaddingTop, center[1]+radius+1)
+	minY := max(worldMinY+def.DimensionPaddingBottom, center[1]-radius)
+	maxYExclusive := min(worldMaxY-def.DimensionPaddingTop, center[1]+radius+1)
 	if maxYExclusive <= minY {
 		maxYExclusive = minY + 1
 	}
@@ -1236,7 +1236,7 @@ func (r *structureRuntime) expandJigsawStartAt(def structureDefinition, piece st
 							// 原版 ffg.l() - ffg.i() 是闭区间跨度（height-1），
 							// 不是 ffg.e() 的方块数量。差这一格会多展开一层，
 							// 改变碰撞，并把房屋包围盒持续放大。
-							targetBox.includeY(targetBox.minY + maxInt(requiredClearance+1, targetBox.maxY-targetBox.minY))
+							targetBox.includeY(targetBox.minY + max(requiredClearance+1, targetBox.maxY-targetBox.minY))
 						}
 						expandedBox := jigsawShapeFromRect(targetBox)
 						expandedBox.minX++

@@ -19,17 +19,3 @@ func absInt(value int) int {
 func floorDouble(value float64) int {
 	return int(math.Floor(value))
 }
-
-func maxInt(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
-}
-
-func minInt(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
-}

@@ -98,7 +98,7 @@ func (r *Router) placeNetherrackBlobsInWorld(chunk *GeneratedChunk, world *featu
 	radiusX := radiusProvider.sample(random)
 	radiusY := radiusProvider.sample(random)
 	radiusZ := radiusProvider.sample(random)
-	maxRadius := maxInt(radiusX, maxInt(radiusY, radiusZ))
+	maxRadius := max(radiusX, max(radiusY, radiusZ))
 	if maxRadius < 0 {
 		return
 	}
@@ -270,9 +270,9 @@ func (r *Router) placeBasaltColumnsInWorld(chunk *GeneratedChunk, world *feature
 	// config.a()（每根柱体周围搜索半径）返回 JSON 的 reach（0..3）。
 	heightValue := heightProvider.sample(random)
 	clustered := random.nextFloat() < 0.9
-	radius := minInt(heightValue, 8)
+	radius := min(heightValue, 8)
 	if clustered {
-		radius = minInt(heightValue, 5)
+		radius = min(heightValue, 5)
 	}
 	count := 15
 	if clustered {
@@ -407,12 +407,12 @@ func (r *Router) placeDeltaInWorld(chunk *GeneratedChunk, world *featureWorld,
 	}
 	sizeX := sizeProvider.sample(random)
 	sizeZ := sizeProvider.sample(random)
-	maxSize := maxInt(sizeX, sizeZ)
+	maxSize := max(sizeX, sizeZ)
 	if maxSize < 0 {
 		return
 	}
 	for dist := 0; dist <= maxSize; dist++ {
-		maxX := minInt(sizeX, dist)
+		maxX := min(sizeX, dist)
 		for l := -maxX; l <= maxX; l++ {
 			zoff := dist - absInt(l)
 			if zoff > sizeZ {

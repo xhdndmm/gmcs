@@ -36,9 +36,9 @@ func (r *structureRuntime) rotatedStructureHeight(originX, originZ int, rotation
 	case rotateCounterClockwise90:
 		dz = -5
 	}
-	y := minInt(
-		minInt(r.projectStartHeight(router, "WORLD_SURFACE_WG", x, z), r.projectStartHeight(router, "WORLD_SURFACE_WG", x, z+dz)),
-		minInt(r.projectStartHeight(router, "WORLD_SURFACE_WG", x+dx, z), r.projectStartHeight(router, "WORLD_SURFACE_WG", x+dx, z+dz)),
+	y := min(
+		min(r.projectStartHeight(router, "WORLD_SURFACE_WG", x, z), r.projectStartHeight(router, "WORLD_SURFACE_WG", x, z+dz)),
+		min(r.projectStartHeight(router, "WORLD_SURFACE_WG", x+dx, z), r.projectStartHeight(router, "WORLD_SURFACE_WG", x+dx, z+dz)),
 	) - 1 // ChunkGenerator.getFirstOccupiedHeight
 	return [3]int{x, y, z}
 }
@@ -92,7 +92,7 @@ func (r *structureRuntime) pivotTemplatePiece(name string, pos [3]int, rotation 
 		corner[0] = -corner[0]
 	}
 	corner = mansionRotate(corner, rotation)
-	origin := [3]int{pos[0] + minInt(0, corner[0]), pos[1], pos[2] + minInt(0, corner[2])}
+	origin := [3]int{pos[0] + min(0, corner[0]), pos[1], pos[2] + min(0, corner[2])}
 	piece := makePiece(r, name, template, origin[0], origin[1], origin[2], rotation, mirror == 2, "", nil)
 	piece.position = pos
 	piece.mansionMirrorZ = mirror == 1
@@ -110,8 +110,8 @@ func placeMansionFoundation(chunk *GeneratedChunk, pieces []structurePiece, floo
 		if floorY < box.minY || floorY > box.maxY {
 			continue
 		}
-		for z := maxInt(chunk.MinZ, box.minZ); z <= minInt(chunk.MinZ+15, box.maxZ); z++ {
-			for x := maxInt(chunk.MinX, box.minX); x <= minInt(chunk.MinX+15, box.maxX); x++ {
+		for z := max(chunk.MinZ, box.minZ); z <= min(chunk.MinZ+15, box.maxZ); z++ {
+			for x := max(chunk.MinX, box.minX); x <= min(chunk.MinX+15, box.maxX); x++ {
 				footprint[(z-chunk.MinZ)*16+x-chunk.MinX] = true
 			}
 		}

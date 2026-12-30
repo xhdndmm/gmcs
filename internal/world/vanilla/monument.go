@@ -166,7 +166,7 @@ func newMonumentLayout(seed int64, originX, originZ int) *monumentLayout {
 		a := monumentWorldPos(layout.box, dir, child.min[0], child.min[1], child.min[2])
 		b := monumentWorldPos(layout.box, dir, child.max[0], child.max[1], child.max[2])
 		layout.children = append(layout.children, monumentChild{kind: child.kind, variant: child.variant,
-			box: fortBox{minInt(a[0], b[0]), minInt(a[1], b[1]), minInt(a[2], b[2]), maxInt(a[0], b[0]), maxInt(a[1], b[1]), maxInt(a[2], b[2])}})
+			box: fortBox{min(a[0], b[0]), min(a[1], b[1]), min(a[2], b[2]), max(a[0], b[0]), max(a[1], b[1]), max(a[2], b[2])}})
 	}
 	return layout
 }
@@ -363,8 +363,8 @@ func (e *monumentEmitter) flood(x1, y1, z1, x2, y2, z2 int) {
 func (e *monumentEmitter) intersects(x1, z1, x2, z2 int) bool {
 	a := monumentWorldPos(e.box, e.dir, x1, 0, z1)
 	b := monumentWorldPos(e.box, e.dir, x2, 0, z2)
-	return maxInt(a[0], b[0]) >= e.chunk.MinX && minInt(a[0], b[0]) < e.chunk.MinX+16 &&
-		maxInt(a[2], b[2]) >= e.chunk.MinZ && minInt(a[2], b[2]) < e.chunk.MinZ+16
+	return max(a[0], b[0]) >= e.chunk.MinX && min(a[0], b[0]) < e.chunk.MinX+16 &&
+		max(a[2], b[2]) >= e.chunk.MinZ && min(a[2], b[2]) < e.chunk.MinZ+16
 }
 
 func (e *monumentEmitter) down(x, y, z int, state SurfaceBlock) {
@@ -388,7 +388,7 @@ func (e *monumentEmitter) elderGuardian(x, y, z int) {
 func placeMonumentPiece(chunk *GeneratedChunk, piece structurePiece, random *legacyRandom, seaLevel int) {
 	layout := piece.monument
 	e := monumentEmitter{chunk: chunk, box: layout.box, dir: layout.dir, random: random, seaLevel: seaLevel}
-	e.flood(0, 0, 0, 58, maxInt(seaLevel, 64)-e.box.minY, 58)
+	e.flood(0, 0, 0, 58, max(seaLevel, 64)-e.box.minY, 58)
 	e.wingShell(false, 0)
 	e.wingShell(true, 33)
 	e.entranceArches()

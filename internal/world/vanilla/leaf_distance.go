@@ -78,8 +78,8 @@ func finishTreePlacement(chunk *GeneratedChunk, world *featureWorld, logs, leave
 	groups := [3][]featurePosition{logs, leaves, decorations}
 	for _, positions := range groups {
 		for _, pos := range positions {
-			lo = featurePosition{minInt(lo.x, pos.x), minInt(lo.y, pos.y), minInt(lo.z, pos.z)}
-			hi = featurePosition{maxInt(hi.x, pos.x), maxInt(hi.y, pos.y), maxInt(hi.z, pos.z)}
+			lo = featurePosition{min(lo.x, pos.x), min(lo.y, pos.y), min(lo.z, pos.z)}
+			hi = featurePosition{max(hi.x, pos.x), max(hi.y, pos.y), max(hi.z, pos.z)}
 		}
 	}
 	scratch := acquireTreePlacementScratch()
@@ -117,12 +117,12 @@ func finishTreePlacement(chunk *GeneratedChunk, world *featureWorld, logs, leave
 			if !isLeafBlock(block.Name) && !registry.BlockNameInTag("minecraft:logs", block.Name) {
 				continue
 			}
-			d := minInt(leafBlockDistance(block), nextDistance+1)
+			d := min(leafBlockDistance(block), nextDistance+1)
 			if d >= len(pending) {
 				continue
 			}
 			pending[d] = append(pending[d], near)
-			nextDistance = minInt(nextDistance, d)
+			nextDistance = min(nextDistance, d)
 		}
 		distance = nextDistance
 	}
@@ -133,11 +133,11 @@ func treeVineFaceOrder(f treeVineFace) [4]int {
 	x, y, z := f.pos.x, f.pos.y, f.pos.z
 	switch f.dir.axis {
 	case 2:
-		return [4]int{0, x, y, z + maxInt(0, f.dir.dz)}
+		return [4]int{0, x, y, z + max(0, f.dir.dz)}
 	case 0:
-		return [4]int{2, y, z, x + maxInt(0, f.dir.dx)}
+		return [4]int{2, y, z, x + max(0, f.dir.dx)}
 	default:
-		return [4]int{1, z, x, y + maxInt(0, f.dir.dy)}
+		return [4]int{1, z, x, y + max(0, f.dir.dy)}
 	}
 }
 

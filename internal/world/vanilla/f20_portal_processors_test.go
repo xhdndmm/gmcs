@@ -25,7 +25,7 @@ func f20PortalCategoryTemplate(categories []f20PortalCategory) (*structureTempla
 		}
 		ranges = append(ranges, [2]int{start, len(template.Blocks)})
 	}
-	template.Size = [3]int{maxInt(1, len(template.Blocks)), 1, 1}
+	template.Size = [3]int{max(1, len(template.Blocks)), 1, 1}
 	return template, ranges
 }
 
