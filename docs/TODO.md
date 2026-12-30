@@ -91,7 +91,7 @@
 
 ### 2.6 生物 AI Phase 2–6 未完成项
 
-- [~] 生物 AI 迁移残余：90 种生物已接入 Goal/Selector 或 Brain/Activity；仍待未迁移/简化生物按 Phase 2–6 逐项收敛，保持随机数消费顺序与行为确定性。
+- [x] 生物 AI 迁移残余：90 种生物已全部完成 Phase 1–6 Goal/Selector 或 Brain/Activity 迁移并移除内联 legacy AI 分支（详见 `docs/AI_ARCH.md`），同步更新 `allay_work` 三维飞行轨迹金标准，`TestMobAITrace|TestGoalSelector|TestAI` 全部通过。
 
 #### 迁移约束（非独立 TODO，所有 AI 迁移必须满足）
 
