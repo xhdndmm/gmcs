@@ -882,14 +882,62 @@ func appendNBTFieldIntArray(dst []byte, name string, values [4]int32) []byte {
 	return dst
 }
 
+const (
+	maxJSONNBTDepth = 32
+	maxJSONNBTNodes = 4096
+	maxJSONNBTBytes = 256 * 1024
+)
+
+type jsonNBTBudget struct {
+	nodes int
+	bytes int
+}
+
+func (b *jsonNBTBudget) consumeNode() error {
+	b.nodes++
+	if b.nodes > maxJSONNBTNodes {
+		return fmt.Errorf("payload 节点数超过上限 %d", maxJSONNBTNodes)
+	}
+	return nil
+}
+
+func (b *jsonNBTBudget) consumeBytes(n int) error {
+	b.bytes += n
+	if b.bytes > maxJSONNBTBytes {
+		return fmt.Errorf("payload NBT 大小超过上限 %d 字节", maxJSONNBTBytes)
+	}
+	return nil
+}
+
 // appendJSONNBT 把 JSON 值转换为 NBT tag；用于 click_event.custom 的
 // payload（官方字段是 CompoundTag）。支持对象/列表/字符串/布尔/数字，
-// 对象键排序保证确定性。
+// 对象键排序保证确定性，并强制限制嵌套深度、节点总数与编码字节数。
 func appendJSONNBT(dst []byte, value any) ([]byte, error) {
+	budget := &jsonNBTBudget{}
+	return appendJSONNBTDepth(dst, value, 0, budget)
+}
+
+func appendJSONNBTDepth(dst []byte, value any, depth int, budget *jsonNBTBudget) ([]byte, error) {
+	if depth > maxJSONNBTDepth {
+		return nil, fmt.Errorf("payload 嵌套深度超过上限 %d", maxJSONNBTDepth)
+	}
+	if err := budget.consumeNode(); err != nil {
+		return nil, err
+	}
 	switch typed := value.(type) {
 	case string:
+		encodedLen := len(typed)
+		if encodedLen > 0xFFFF {
+			encodedLen = 0xFFFF
+		}
+		if err := budget.consumeBytes(1 + 2 + encodedLen); err != nil {
+			return nil, err
+		}
 		return appendNBTStringPayload(append(dst, nbtTagString), typed), nil
 	case bool:
+		if err := budget.consumeBytes(2); err != nil {
+			return nil, err
+		}
 		b := byte(0)
 		if typed {
 			b = 1
@@ -897,10 +945,22 @@ func appendJSONNBT(dst []byte, value any) ([]byte, error) {
 		return append(dst, nbtTagByte, b), nil
 	case float64:
 		if typed == math.Trunc(typed) && typed >= math.MinInt32 && typed <= math.MaxInt32 {
+			if err := budget.consumeBytes(5); err != nil {
+				return nil, err
+			}
 			return appendInt32(append(dst, nbtTagInt), int32(typed)), nil
+		}
+		if err := budget.consumeBytes(9); err != nil {
+			return nil, err
 		}
 		return protocol.AppendFloat64(append(dst, nbtTagDouble), typed), nil
 	case map[string]any:
+		if len(typed) > maxJSONNBTNodes-budget.nodes {
+			return nil, fmt.Errorf("payload 节点数超过上限 %d", maxJSONNBTNodes)
+		}
+		if err := budget.consumeBytes(2); err != nil {
+			return nil, err
+		}
 		dst = append(dst, nbtTagCompound)
 		keys := make([]string, 0, len(typed))
 		for key := range typed {
@@ -908,7 +968,14 @@ func appendJSONNBT(dst []byte, value any) ([]byte, error) {
 		}
 		sort.Strings(keys)
 		for _, key := range keys {
-			child, err := appendJSONNBT(nil, typed[key])
+			keyLen := len(key)
+			if keyLen > 0xFFFF {
+				keyLen = 0xFFFF
+			}
+			if err := budget.consumeBytes(2 + keyLen); err != nil {
+				return nil, err
+			}
+			child, err := appendJSONNBTDepth(nil, typed[key], depth+1, budget)
 			if err != nil {
 				return nil, err
 			}
@@ -918,10 +985,16 @@ func appendJSONNBT(dst []byte, value any) ([]byte, error) {
 		}
 		return append(dst, 0), nil
 	case []any:
+		if len(typed) > maxJSONNBTNodes-budget.nodes {
+			return nil, fmt.Errorf("payload 节点数超过上限 %d", maxJSONNBTNodes)
+		}
+		if err := budget.consumeBytes(6); err != nil {
+			return nil, err
+		}
 		encoded := make([][]byte, len(typed))
 		tag := byte(0)
 		for i, element := range typed {
-			child, err := appendJSONNBT(nil, element)
+			child, err := appendJSONNBTDepth(nil, element, depth+1, budget)
 			if err != nil {
 				return nil, err
 			}

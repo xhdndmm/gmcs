@@ -51,11 +51,13 @@ type World struct {
 	// 延迟光照队列：SetBlockDeferred 只入队方块光照变化，由服务器每 tick
 	// 以固定预算调用 ProcessLightUpdates 分帧完成 BFS，避免爆炸/填充等
 	// 大范围方块修改在单 tick 内同步完成整片光照传播。
-	lightQueueMu    sync.Mutex
-	lightQueue      []queuedLightUpdate
-	lightQueueHead  int
-	activeLight     *lightUpdater
-	dirtyLightChunk map[ChunkPos]struct{}
+	lightQueueMu         sync.Mutex
+	lightQueue           []queuedLightUpdate
+	lightQueueHead       int
+	lightQueueIndex      map[[3]int]int
+	activeLight          *lightUpdater
+	pendingLightUpdaters []*lightUpdater
+	dirtyLightChunk      map[ChunkPos]struct{}
 
 	// 异步预生成：pending 记录进行中的区块请求（去重）；genQueue 是待生成
 	// 队列；quit 在 Close 时关闭以停止 worker。
@@ -786,6 +788,30 @@ func (w *World) SetBlockLoadedDeferred(x, y, z int, state uint16) bool {
 	return true
 }
 
+const maxLightQueueSize = 16384
+
+func (w *World) enqueueLightUpdateLocked(event queuedLightUpdate) {
+	key := [3]int{event.x, event.y, event.z}
+	if w.lightQueueIndex != nil {
+		if idx, ok := w.lightQueueIndex[key]; ok && idx >= w.lightQueueHead && idx < len(w.lightQueue) {
+			w.lightQueue[idx].newState = event.newState
+			return
+		}
+	}
+	if len(w.lightQueue)-w.lightQueueHead >= maxLightQueueSize {
+		if w.dirtyLightChunk == nil {
+			w.dirtyLightChunk = make(map[ChunkPos]struct{})
+		}
+		w.dirtyLightChunk[ChunkPos{X: floorDiv(event.x, SectionSize), Z: floorDiv(event.z, SectionSize)}] = struct{}{}
+		return
+	}
+	if w.lightQueueIndex == nil {
+		w.lightQueueIndex = make(map[[3]int]int)
+	}
+	w.lightQueueIndex[key] = len(w.lightQueue)
+	w.lightQueue = append(w.lightQueue, event)
+}
+
 func (w *World) setBlockInChunkDeferred(chunk *Chunk, x, y, z int, state uint16) {
 	localX, localZ := floorMod(x, SectionSize), floorMod(z, SectionSize)
 	oldState := chunk.GetBlockState(localX, y, localZ)
@@ -797,7 +823,7 @@ func (w *World) setBlockInChunkDeferred(chunk *Chunk, x, y, z int, state uint16)
 	newProps := lightPropertyOf(state)
 	if oldProps.opacity != newProps.opacity || oldProps.emission != newProps.emission {
 		w.lightQueueMu.Lock()
-		w.lightQueue = append(w.lightQueue, queuedLightUpdate{x: x, y: y, z: z, oldState: oldState, newState: state})
+		w.enqueueLightUpdateLocked(queuedLightUpdate{x: x, y: y, z: z, oldState: oldState, newState: state})
 		w.lightQueueMu.Unlock()
 	}
 	w.MarkDirty(chunk)

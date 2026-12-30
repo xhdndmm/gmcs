@@ -33,6 +33,7 @@ const (
 	spearMinChargeTicks      = 10
 	spearLungeMinFood        = 6
 	spearLungeBaseSpeed      = 0.458
+	spearMaxChargeDamage     = 100.0
 )
 
 func isSpearStack(stack item.Stack) bool {
@@ -539,14 +540,19 @@ func (s *Server) tickPlayerSpearCharge(player *session, vx, vy, vz float64) int 
 	dirX, dirY, dirZ := elytraLookVector(yaw, pitch)
 	eyeY := py + player.eyeHeight()
 	w := s.worldFor(player.dimensionID())
+	if math.IsNaN(vx) || math.IsInf(vx, 0) ||
+		math.IsNaN(vy) || math.IsInf(vy, 0) ||
+		math.IsNaN(vz) || math.IsInf(vz, 0) {
+		return 0
+	}
 	attackerSpeed := math.Sqrt(vx*vx+vy*vy+vz*vz) * 20.0
+	if math.IsNaN(attackerSpeed) || math.IsInf(attackerSpeed, 0) {
+		return 0
+	}
 	nowTick := s.worldAge.Load()
 	cooldown := int64(kw.ContactCooldownTicks)
 	if cooldown <= 0 {
 		cooldown = 10
-	}
-	if player.spearChargeHitTicks == nil {
-		player.spearChargeHitTicks = make(map[int32]int64)
 	}
 	dmgTypeID := spearDamageTypeID(s, stack)
 	baseDamage := spearAttackDamage(stack)
@@ -556,6 +562,9 @@ func (s *Server) tickPlayerSpearCharge(player *session, vx, vy, vz float64) int 
 	var lastHitID int32
 
 	s.entityMu.Lock()
+	if player.spearChargeHitTicks == nil {
+		player.spearChargeHitTicks = make(map[int32]int64)
+	}
 	for _, m := range s.mobs {
 		if m == nil || m.Dead || m.Dim != player.dimensionID() {
 			continue
@@ -570,7 +579,7 @@ func (s *Server) tickPlayerSpearCharge(player *session, vx, vy, vz float64) int 
 			continue
 		}
 		relSpeed := ((vx-m.CamelDashVelX-m.NautilusDashVelX)*dirX + (vy-m.CamelDashVelY-m.NautilusDashVelY)*dirY + (vz-m.CamelDashVelZ-m.NautilusDashVelZ)*dirZ) * 20.0
-		if relSpeed < 0 {
+		if math.IsNaN(relSpeed) || math.IsInf(relSpeed, 0) || relSpeed < 0 {
 			relSpeed = 0
 		}
 
@@ -594,8 +603,13 @@ func (s *Server) tickPlayerSpearCharge(player *session, vx, vy, vz float64) int 
 		var env mobEnvironment
 		acted := false
 		if canDamage {
-			dmg := baseDamage + float32(relSpeed)*kw.DamageMultiplier*0.5
-			if s.damageMob(m, dmg, dmgTypeID, &env) {
+			dmg := float64(baseDamage) + relSpeed*float64(kw.DamageMultiplier)*0.5
+			if math.IsNaN(dmg) || math.IsInf(dmg, 0) || dmg < 0 {
+				dmg = 0
+			} else if dmg > spearMaxChargeDamage {
+				dmg = spearMaxChargeDamage
+			}
+			if dmg > 0 && s.damageMob(m, float32(dmg), dmgTypeID, &env) {
 				acted = true
 			}
 		}

@@ -74,6 +74,8 @@ const (
 	xpOrbHeight    = 0.5
 	// xpOrbMinVelocity 是水平速度归零阈值。
 	xpOrbMinVelocity = 1e-6
+	// xpOrbMaxCount 是单个经验球合并时的最大可拾取次数上限，防止 int32 溢出。
+	xpOrbMaxCount int32 = 32767
 )
 
 // xpOrb 是一个经验球。字段由 Server.entityMu 保护。
@@ -467,6 +469,11 @@ func (s *Server) mergeXPOrbs(orb *xpOrb, removals []int32) []int32 {
 				}
 				if math.Abs(other.X-orb.X) > xpOrbMergeRange || math.Abs(other.Y-orb.Y) > xpOrbMergeRange ||
 					math.Abs(other.Z-orb.Z) > xpOrbMergeRange {
+					continue
+				}
+				if orb.Count <= 0 || other.Count <= 0 ||
+					other.Count > math.MaxInt32-orb.Count ||
+					orb.Count+other.Count > xpOrbMaxCount {
 					continue
 				}
 				orb.Count += other.Count

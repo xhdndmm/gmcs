@@ -714,6 +714,9 @@ func (s *Server) collectItemEntities(state *hopperState, w *world.World) bool {
 			continue // 漏斗完全放不下：跳过并尝试下一个实体（原版行为）
 		}
 		entity.Stack = remainder
+		if remainder.IsEmpty() {
+			delete(s.items, candidate.id)
+		}
 		absorbed, entityID, leftover = true, candidate.id, remainder
 		break // 原版 tick 路径一次只吸收一个实体
 	}

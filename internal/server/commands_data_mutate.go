@@ -1200,12 +1200,17 @@ func existingContainerList(existing []world.ContainerItem) []containerListEntry 
 	return list
 }
 
+const maxCommandContainerSlots = 256
+
 // applyContainerListAction 按原版 ContainerHelper.loadAllItems 语义应用
 // /data 的 Items/Inventory 列表操作：整个列表按顺序重新加载到容器，条目
 // 写入自己的 Slot（缺失 Slot=0）；重复槽位由列表中靠后的条目覆盖；超出
 // 容器容量的 Slot 被忽略。这样 insert/prepend 只影响列表中的重复槽位
 // 优先级，不会移动其它物品的 Slot（与原版 NBT 列表语义一致）。
 func applyContainerListAction(existing []world.ContainerItem, entries []commandContainerItem, action string, insertIndex, capacity int) ([]world.ContainerItem, error) {
+	if capacity <= 0 || capacity > maxCommandContainerSlots {
+		capacity = maxCommandContainerSlots
+	}
 	current := existingContainerList(existing)
 	newEntries := make([]containerListEntry, 0, len(entries))
 	for _, entry := range entries {
@@ -1239,7 +1244,7 @@ func applyContainerListAction(existing []world.ContainerItem, entries []commandC
 	}
 	maxSlot := -1
 	for _, entry := range list {
-		if entry.slot < 0 || (capacity > 0 && entry.slot >= capacity) {
+		if entry.slot < 0 || entry.slot >= capacity {
 			continue
 		}
 		if entry.slot > maxSlot {
@@ -1247,10 +1252,10 @@ func applyContainerListAction(existing []world.ContainerItem, entries []commandC
 		}
 	}
 	size := len(existing)
-	if maxSlot+1 > size {
+	if maxSlot >= 0 && maxSlot < capacity && maxSlot+1 > size {
 		size = maxSlot + 1
 	}
-	if capacity > 0 && size > capacity {
+	if size > capacity {
 		size = capacity
 	}
 	if size < 0 {

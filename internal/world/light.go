@@ -123,24 +123,18 @@ func sectionHasOpaque(s *section) bool {
 	if s == nil {
 		return false
 	}
-	for _, state := range s.storage.palette {
-		if lightPropertyOf(state).opacity > 0 {
-			return true
-		}
-	}
-	return false
+	return s.storage.mayContainState(func(state uint16) bool {
+		return lightPropertyOf(state).opacity > 0
+	})
 }
 
 func sectionHasEmission(s *section) bool {
 	if s == nil {
 		return false
 	}
-	for _, state := range s.storage.palette {
-		if lightPropertyOf(state).emission > 0 {
-			return true
-		}
-	}
-	return false
+	return s.storage.mayContainState(func(state uint16) bool {
+		return lightPropertyOf(state).emission > 0
+	})
 }
 
 // computeLocalLight 只使用当前区块的方块计算天空光/方块光。跨区块边界
@@ -725,14 +719,43 @@ func (w *World) finalizeLightUpdate(updater *lightUpdater) {
 	}
 }
 
+const (
+	maxSyncLightStepBudget  = 16384
+	maxPendingLightUpdaters = 64
+)
+
+func (w *World) enqueuePendingLightUpdater(updater *lightUpdater) {
+	w.lightQueueMu.Lock()
+	if w.activeLight == nil {
+		w.activeLight = updater
+		w.lightQueueMu.Unlock()
+		return
+	}
+	if len(w.pendingLightUpdaters) < maxPendingLightUpdaters {
+		w.pendingLightUpdaters = append(w.pendingLightUpdaters, updater)
+		w.lightQueueMu.Unlock()
+		return
+	}
+	if w.dirtyLightChunk == nil {
+		w.dirtyLightChunk = make(map[ChunkPos]struct{})
+	}
+	for touched := range updater.touched {
+		w.dirtyLightChunk[ChunkPos{X: touched.X, Z: touched.Z}] = struct{}{}
+	}
+	w.lightQueueMu.Unlock()
+}
+
 func (w *World) updateLight(x, y, z int, oldState, newState uint16) {
 	updater := w.prepareLightUpdate(x, y, z, oldState, newState)
 	if updater == nil {
 		return
 	}
-	for !updater.step(1 << 30) {
+	updater.stepBudget(maxSyncLightStepBudget)
+	if updater.done() {
+		w.finalizeLightUpdate(updater)
+		return
 	}
-	w.finalizeLightUpdate(updater)
+	w.enqueuePendingLightUpdater(updater)
 }
 
 // ProcessLightUpdates 按预算推进延迟光照队列，返回本批完成光照变更的区块。
@@ -746,24 +769,39 @@ func (w *World) ProcessLightUpdates(budget int) []ChunkPos {
 	for budget > 0 {
 		w.lightQueueMu.Lock()
 		if w.activeLight == nil {
-			if w.lightQueueHead >= len(w.lightQueue) {
-				w.lightQueue = w.lightQueue[:0]
-				w.lightQueueHead = 0
-				w.lightQueueMu.Unlock()
-				break
+			if len(w.pendingLightUpdaters) > 0 {
+				w.activeLight = w.pendingLightUpdaters[0]
+				w.pendingLightUpdaters[0] = nil
+				w.pendingLightUpdaters = w.pendingLightUpdaters[1:]
+				if len(w.pendingLightUpdaters) == 0 {
+					w.pendingLightUpdaters = nil
+				}
+			} else {
+				if w.lightQueueHead >= len(w.lightQueue) {
+					w.lightQueue = w.lightQueue[:0]
+					w.lightQueueHead = 0
+					clear(w.lightQueueIndex)
+					w.lightQueueMu.Unlock()
+					break
+				}
+				event := w.lightQueue[w.lightQueueHead]
+				w.lightQueueHead++
+				delete(w.lightQueueIndex, [3]int{event.x, event.y, event.z})
+				if w.lightQueueHead >= 64 && w.lightQueueHead*2 >= len(w.lightQueue) {
+					w.lightQueue = append(w.lightQueue[:0], w.lightQueue[w.lightQueueHead:]...)
+					w.lightQueueHead = 0
+					clear(w.lightQueueIndex)
+					for i, item := range w.lightQueue {
+						w.lightQueueIndex[[3]int{item.x, item.y, item.z}] = i
+					}
+				}
+				updater := w.prepareLightUpdate(event.x, event.y, event.z, event.oldState, event.newState)
+				if updater == nil {
+					w.lightQueueMu.Unlock()
+					continue
+				}
+				w.activeLight = updater
 			}
-			event := w.lightQueue[w.lightQueueHead]
-			w.lightQueueHead++
-			if w.lightQueueHead >= 64 && w.lightQueueHead*2 >= len(w.lightQueue) {
-				w.lightQueue = append(w.lightQueue[:0], w.lightQueue[w.lightQueueHead:]...)
-				w.lightQueueHead = 0
-			}
-			updater := w.prepareLightUpdate(event.x, event.y, event.z, event.oldState, event.newState)
-			if updater == nil {
-				w.lightQueueMu.Unlock()
-				continue
-			}
-			w.activeLight = updater
 		}
 		updater := w.activeLight
 		w.lightQueueMu.Unlock()
@@ -806,7 +844,7 @@ func (w *World) ProcessLightUpdates(budget int) []ChunkPos {
 func (w *World) PendingLightUpdates() int {
 	w.lightQueueMu.Lock()
 	defer w.lightQueueMu.Unlock()
-	pending := len(w.lightQueue) - w.lightQueueHead
+	pending := len(w.lightQueue) - w.lightQueueHead + len(w.pendingLightUpdaters)
 	if w.activeLight != nil && !w.activeLight.done() {
 		pending++
 	}
@@ -1269,12 +1307,12 @@ func (w *World) seedChunkBoundaryLight(chunk *Chunk) {
 		chunk.lightMu.RUnlock()
 		neighbor.lightMu.RUnlock()
 	}
-	for !updater.step(1 << 30) {
+	updater.stepBudget(maxSyncLightStepBudget)
+	if updater.done() {
+		w.finalizeLightUpdate(updater)
+		return
 	}
-	for touched := range updater.touched {
-		touched.touchLightRevision()
-		touched.markLightSettled()
-	}
+	w.enqueuePendingLightUpdater(updater)
 }
 
 // EnableLightStorage / decodeChunkLight 等定义见下方。

@@ -284,12 +284,12 @@ func parseSummonAreaEffectCloudParticle(values map[string]string) (string, int32
 			}
 		}
 		if pRaw, has := snbtField(sub, "power"); has {
-			if pVal, pErr := strconv.ParseFloat(strings.TrimRight(strings.TrimSpace(pRaw), "fFdD"), 32); pErr == nil && pVal > 0 {
+			if pVal, pErr := strconv.ParseFloat(strings.TrimRight(strings.TrimSpace(pRaw), "fFdD"), 32); pErr == nil && !math.IsNaN(pVal) && !math.IsInf(pVal, 0) && pVal > 0 {
 				power = float32(pVal)
 			}
 		}
 		if sRaw, has := snbtField(sub, "scale"); has {
-			if sVal, sErr := strconv.ParseFloat(strings.TrimRight(strings.TrimSpace(sRaw), "fFdD"), 32); sErr == nil && sVal > 0 {
+			if sVal, sErr := strconv.ParseFloat(strings.TrimRight(strings.TrimSpace(sRaw), "fFdD"), 32); sErr == nil && !math.IsNaN(sVal) && !math.IsInf(sVal, 0) && sVal > 0 {
 				scale = float32(sVal)
 			}
 		}

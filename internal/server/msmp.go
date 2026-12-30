@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"sort"
@@ -36,6 +37,8 @@ const (
 	msmpMaxBatchResponseBytes = 2 << 20 // 单次 batch 序列化响应上限（2 MiB）
 	msmpNotifyQueueSize       = 64      // 单客户端异步通知队列容量
 	msmpMaxClients            = 16
+	msmpMaxPlayersLimit       = 10000
+	msmpMaxMOTDBytes          = 1024
 	msmpWriteTimeout          = 10 * time.Second
 	msmpReadIdleTimeout       = 5 * time.Minute
 	msmpJSONRPCVersion        = "2.0"
@@ -681,8 +684,8 @@ func (s *Server) executeMSMPMethod(method string, params json.RawMessage) (any, 
 		return maxP, nil
 	case "minecraft:serversettings/max_players/set":
 		val, err := parseMSMPIntParam(params, "max")
-		if err != nil || val < 1 {
-			return nil, &msmpRPCError{Code: msmpErrInvalidParams, Message: "max players must be >= 1"}
+		if err != nil || val < 1 || val > msmpMaxPlayersLimit {
+			return nil, &msmpRPCError{Code: msmpErrInvalidParams, Message: fmt.Sprintf("max players must be between 1 and %d", msmpMaxPlayersLimit)}
 		}
 		s.msmpSettingsMu.Lock()
 		s.config.MaxPlayers = val
@@ -697,6 +700,9 @@ func (s *Server) executeMSMPMethod(method string, params json.RawMessage) (any, 
 		val, err := parseMSMPStringParam(params, "message")
 		if err != nil {
 			return nil, &msmpRPCError{Code: msmpErrInvalidParams, Message: err.Error()}
+		}
+		if len(val) > msmpMaxMOTDBytes {
+			return nil, &msmpRPCError{Code: msmpErrInvalidParams, Message: fmt.Sprintf("motd exceeds maximum length (%d bytes)", msmpMaxMOTDBytes)}
 		}
 		s.msmpSettingsMu.Lock()
 		s.config.MOTD = val
@@ -1141,21 +1147,25 @@ func (s *Server) msmpSetOperators(params json.RawMessage) (any, *msmpRPCError) {
 	if err != nil {
 		return nil, &msmpRPCError{Code: msmpErrInvalidParams, Message: err.Error()}
 	}
-	s.opsMu.Lock()
 	next := make([]string, 0, len(ops))
 	for _, op := range ops {
-		if name := strings.TrimSpace(op.Player.Name); name != "" {
-			lvl := op.PermissionLevel
-			if lvl < 1 || lvl > 4 {
-				lvl = 4
-			}
-			if lvl == 4 {
-				next = append(next, name)
-			} else {
-				next = append(next, name+":"+strconv.Itoa(lvl))
-			}
+		name := strings.TrimSpace(op.Player.Name)
+		if name == "" {
+			continue
+		}
+		lvl := op.PermissionLevel
+		if lvl < 1 || lvl > 4 {
+			return nil, &msmpRPCError{Code: msmpErrInvalidParams, Message: "permissionLevel must be between 1 and 4"}
+		}
+		if lvl == 4 {
+			next = append(next, name)
+		} else {
+			next = append(next, name+":"+strconv.Itoa(lvl))
 		}
 	}
+	s.opsCommandMu.Lock()
+	defer s.opsCommandMu.Unlock()
+	s.opsMu.Lock()
 	s.config.Ops = next
 	s.opsMu.Unlock()
 	_ = s.saveOps()
@@ -1167,7 +1177,7 @@ func (s *Server) msmpAddOperators(params json.RawMessage) (any, *msmpRPCError) {
 	if err != nil {
 		return nil, &msmpRPCError{Code: msmpErrInvalidParams, Message: err.Error()}
 	}
-	added := make([]msmpOperatorDTO, 0, len(ops))
+	toAdd := make([]msmpOperatorDTO, 0, len(ops))
 	for _, op := range ops {
 		name := strings.TrimSpace(op.Player.Name)
 		if name == "" {
@@ -1175,19 +1185,30 @@ func (s *Server) msmpAddOperators(params json.RawMessage) (any, *msmpRPCError) {
 		}
 		lvl := op.PermissionLevel
 		if lvl < 1 || lvl > 4 {
-			lvl = 4
+			return nil, &msmpRPCError{Code: msmpErrInvalidParams, Message: "permissionLevel must be between 1 and 4"}
 		}
-		_ = s.setOpLevel(name, lvl)
-		added = append(added, msmpOperatorDTO{
-			Player:              msmpPlayerDTO{Name: strings.ToLower(name)},
+		toAdd = append(toAdd, msmpOperatorDTO{
+			Player:              msmpPlayerDTO{Name: name},
 			PermissionLevel:     lvl,
 			BypassesPlayerLimit: lvl >= 4,
 		})
 	}
+	s.opsCommandMu.Lock()
+	added := make([]msmpOperatorDTO, 0, len(toAdd))
+	for _, op := range toAdd {
+		_ = s.setOpLevel(op.Player.Name, op.PermissionLevel)
+		added = append(added, msmpOperatorDTO{
+			Player:              msmpPlayerDTO{Name: strings.ToLower(op.Player.Name)},
+			PermissionLevel:     op.PermissionLevel,
+			BypassesPlayerLimit: op.BypassesPlayerLimit,
+		})
+	}
+	current := s.msmpGetOperators()
+	s.opsCommandMu.Unlock()
 	for _, a := range added {
 		s.broadcastMSMPNotification("minecraft:notification/operators/added", []any{a})
 	}
-	return s.msmpGetOperators(), nil
+	return current, nil
 }
 
 func (s *Server) msmpRemoveOperators(params json.RawMessage) (any, *msmpRPCError) {
@@ -1195,16 +1216,40 @@ func (s *Server) msmpRemoveOperators(params json.RawMessage) (any, *msmpRPCError
 	if err != nil {
 		return nil, &msmpRPCError{Code: msmpErrInvalidParams, Message: err.Error()}
 	}
+	s.opsCommandMu.Lock()
+	removed := make([]string, 0, len(players))
 	for _, p := range players {
-		if name := strings.TrimSpace(p.Name); name != "" {
-			_ = s.removeOpLevel(name)
-			s.broadcastMSMPNotification("minecraft:notification/operators/removed", []any{msmpPlayerDTO{Name: strings.ToLower(name)}})
+		name := strings.TrimSpace(p.Name)
+		if name == "" {
+			continue
 		}
+		exists := false
+		s.opsMu.Lock()
+		for _, entry := range s.config.Ops {
+			entryName, _ := splitOpEntry(entry)
+			if entryName != "" && strings.EqualFold(entryName, name) {
+				exists = true
+				break
+			}
+		}
+		s.opsMu.Unlock()
+		if !exists {
+			continue
+		}
+		_ = s.removeOpLevel(name)
+		removed = append(removed, strings.ToLower(name))
 	}
-	return s.msmpGetOperators(), nil
+	current := s.msmpGetOperators()
+	s.opsCommandMu.Unlock()
+	for _, name := range removed {
+		s.broadcastMSMPNotification("minecraft:notification/operators/removed", []any{msmpPlayerDTO{Name: name}})
+	}
+	return current, nil
 }
 
 func (s *Server) msmpClearOperators() []msmpOperatorDTO {
+	s.opsCommandMu.Lock()
+	defer s.opsCommandMu.Unlock()
 	s.opsMu.Lock()
 	s.config.Ops = nil
 	s.opsMu.Unlock()
@@ -1259,7 +1304,10 @@ func (s *Server) msmpUpdateGameRule(params json.RawMessage) (any, *msmpRPCError)
 	if key == "" {
 		return nil, &msmpRPCError{Code: msmpErrInvalidParams, Message: "gamerule key is required"}
 	}
-	valStr := formatMSMPGameRuleValue(val)
+	valStr, err := formatMSMPGameRuleValue(val)
+	if err != nil {
+		return nil, &msmpRPCError{Code: msmpErrInvalidParams, Message: err.Error()}
+	}
 	if err := s.rules.set(key, valStr); err != nil {
 		return nil, &msmpRPCError{Code: msmpErrInvalidParams, Message: err.Error()}
 	}
@@ -1280,19 +1328,22 @@ func (s *Server) msmpUpdateGameRule(params json.RawMessage) (any, *msmpRPCError)
 	return dto, nil
 }
 
-func formatMSMPGameRuleValue(v any) string {
+func formatMSMPGameRuleValue(v any) (string, error) {
 	switch x := v.(type) {
 	case bool:
 		if x {
-			return "true"
+			return "true", nil
 		}
-		return "false"
+		return "false", nil
 	case float64:
-		return strconv.FormatInt(int64(x), 10)
+		if math.IsNaN(x) || math.IsInf(x, 0) || x < -0x1p63 || x >= 0x1p63 {
+			return "", fmt.Errorf("gamerule numeric value out of range")
+		}
+		return strconv.FormatInt(int64(x), 10), nil
 	case string:
-		return strings.TrimSpace(x)
+		return strings.TrimSpace(x), nil
 	default:
-		return fmt.Sprint(v)
+		return fmt.Sprint(v), nil
 	}
 }
 

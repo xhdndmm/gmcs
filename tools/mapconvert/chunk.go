@@ -6,6 +6,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 
 	"gmcs/internal/registry"
@@ -13,7 +14,11 @@ import (
 )
 
 // vanillaDataVersion 是 1.21.11（world version 4671）的 DataVersion。
-const vanillaDataVersion = 4671
+const (
+	vanillaDataVersion = 4671
+	// maxBlockEntitySlot 限制容器方块实体 NBT 的 Slot 上界，防止恶意大 Slot 触发无界分配。
+	maxBlockEntitySlot = 255
+)
 
 // convertVanillaChunk 把 Anvil chunk NBT 转为 gmcs 内存区块。
 func convertVanillaChunk(root compound, dim world.Dimension) (*world.Chunk, error) {
@@ -35,7 +40,10 @@ func convertVanillaChunk(root compound, dim world.Dimension) (*world.Chunk, erro
 		if blockStates != nil {
 			palette, _ := blockStates["palette"].([]any)
 			data, _ := blockStates["data"].([]int64)
-			states := decodeVanillaPalette(palette, data, 4096)
+			states, err := decodeVanillaPalette(palette, data, 4096)
+			if err != nil {
+				return nil, fmt.Errorf("区块 (%d,%d) 区段 %d 方块调色板解码失败: %w", x, z, sectionY, err)
+			}
 			for index, state := range states {
 				localX := index & 15
 				localZ := (index >> 4) & 15
@@ -51,7 +59,10 @@ func convertVanillaChunk(root compound, dim world.Dimension) (*world.Chunk, erro
 		if biomes != nil && sectionY == 0 {
 			palette, _ := biomes["palette"].([]any)
 			data, _ := biomes["data"].([]int64)
-			values := decodeBiomePalette(palette, data, 64)
+			values, err := decodeBiomePalette(palette, data, 64)
+			if err != nil {
+				return nil, fmt.Errorf("区块 (%d,%d) 区段 %d 生物群系调色板解码失败: %w", x, z, sectionY, err)
+			}
 			for cellZ := 0; cellZ < 4; cellZ++ {
 				for cellX := 0; cellX < 4; cellX++ {
 					index := (0*4+cellZ)*4 + cellX
@@ -86,9 +97,9 @@ func plainsBiomeID() uint16 {
 	return world.BiomePlains
 }
 
-func decodeVanillaPalette(palette []any, data []int64, count int) []uint16 {
+func decodeVanillaPalette(palette []any, data []int64, count int) ([]uint16, error) {
 	if len(palette) == 0 {
-		return make([]uint16, count)
+		return make([]uint16, count), nil
 	}
 	values := make([]uint16, count)
 	if len(palette) == 1 || len(data) == 0 {
@@ -96,21 +107,28 @@ func decodeVanillaPalette(palette []any, data []int64, count int) []uint16 {
 		for i := range values {
 			values[i] = state
 		}
-		return values
+		return values, nil
 	}
 	bits := int(math.Ceil(math.Log2(float64(len(palette)))))
 	if bits < 4 {
 		bits = 4
 	}
 	perLong := 64 / bits
+	if perLong <= 0 {
+		return nil, fmt.Errorf("无效方块调色板位宽 %d", bits)
+	}
 	mask := uint64(1<<bits) - 1
 	for i := 0; i < count; i++ {
-		value := (uint64(data[i/perLong]) >> uint((i%perLong)*bits)) & mask
+		wordIdx := i / perLong
+		if wordIdx >= len(data) {
+			return nil, fmt.Errorf("方块调色板数据长度不足: 需要索引 %d, 实际长度 %d", wordIdx, len(data))
+		}
+		value := (uint64(data[wordIdx]) >> uint((i%perLong)*bits)) & mask
 		if int(value) < len(palette) {
 			values[i] = paletteStateID(palette[value])
 		}
 	}
-	return values
+	return values, nil
 }
 
 func paletteStateID(value any) uint16 {
@@ -143,14 +161,14 @@ func paletteStateID(value any) uint16 {
 	return 0
 }
 
-func decodeBiomePalette(palette []any, data []int64, count int) []uint16 {
+func decodeBiomePalette(palette []any, data []int64, count int) ([]uint16, error) {
 	values := make([]uint16, count)
 	if len(palette) == 0 {
 		fallback := plainsBiomeID()
 		for i := range values {
 			values[i] = fallback
 		}
-		return values
+		return values, nil
 	}
 	ids := make([]uint16, len(palette))
 	for i, entry := range palette {
@@ -165,21 +183,28 @@ func decodeBiomePalette(palette []any, data []int64, count int) []uint16 {
 		for i := range values {
 			values[i] = ids[0]
 		}
-		return values
+		return values, nil
 	}
 	bits := int(math.Ceil(math.Log2(float64(len(palette)))))
 	if bits < 1 {
 		bits = 1
 	}
 	perLong := 64 / bits
+	if perLong <= 0 {
+		return nil, fmt.Errorf("无效生物群系调色板位宽 %d", bits)
+	}
 	mask := uint64(1<<bits) - 1
 	for i := 0; i < count; i++ {
-		value := (uint64(data[i/perLong]) >> uint((i%perLong)*bits)) & mask
+		wordIdx := i / perLong
+		if wordIdx >= len(data) {
+			return nil, fmt.Errorf("生物群系调色板数据长度不足: 需要索引 %d, 实际长度 %d", wordIdx, len(data))
+		}
+		value := (uint64(data[wordIdx]) >> uint((i%perLong)*bits)) & mask
 		if int(value) < len(ids) {
 			values[i] = ids[value]
 		}
 	}
-	return values
+	return values, nil
 }
 
 func biomeName(id uint16) string {
@@ -244,12 +269,15 @@ func parseVanillaBlockEntity(value compound) (world.BlockEntity, int32, int32, i
 				count, _ = number(item["Count"])
 			}
 			slot, _ := number(item["Slot"])
+			if slot < 0 || slot > maxBlockEntitySlot {
+				continue
+			}
 			if int(slot) > maxSlot {
 				maxSlot = int(slot)
 			}
 			parsed = append(parsed, parsedItem{slot: int(slot), item: world.ContainerItem{ItemID: itemID, Count: count}})
 		}
-		if maxSlot >= 0 {
+		if maxSlot >= 0 && maxSlot <= maxBlockEntitySlot {
 			entity.Items = make([]world.ContainerItem, maxSlot+1)
 			for _, entry := range parsed {
 				if entry.slot >= 0 && entry.slot < len(entity.Items) {

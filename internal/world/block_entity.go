@@ -7,7 +7,9 @@ package world
 import (
 	"encoding/binary"
 	"encoding/json"
+	"math"
 	"sync"
+	"unicode/utf8"
 
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
@@ -572,7 +574,19 @@ func appendSignText(dst []byte, name string, lines, filtered [4]string, color ui
 	return dst
 }
 
+func truncateNBTString(value string) string {
+	if len(value) <= math.MaxUint16 {
+		return value
+	}
+	end := math.MaxUint16
+	for end > 0 && !utf8.RuneStart(value[end]) {
+		end--
+	}
+	return value[:end]
+}
+
 func appendNBTName(dst []byte, name string) []byte {
+	name = truncateNBTString(name)
 	dst = binary.BigEndian.AppendUint16(dst, uint16(len(name)))
 	return append(dst, name...)
 }
@@ -584,6 +598,7 @@ func appendNBTString(dst []byte, name, value string) []byte {
 }
 
 func appendNBTStringPayload(dst []byte, value string) []byte {
+	value = truncateNBTString(value)
 	dst = binary.BigEndian.AppendUint16(dst, uint16(len(value)))
 	return append(dst, value...)
 }

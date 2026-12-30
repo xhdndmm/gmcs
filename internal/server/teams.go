@@ -129,6 +129,12 @@ func (s *Server) handleTeamCommand(player *session, source commandSource, argume
 	}
 }
 
+const (
+	maxScoreboardTeams   = 1024
+	maxTeamNameLength    = 64
+	maxTeamDisplayLength = 128
+)
+
 func (s *Server) handleTeamAdd(player *session, fields []string) {
 	if len(fields) < 1 {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/team add <队伍> [显示名]"))
@@ -139,9 +145,17 @@ func (s *Server) handleTeamAdd(player *session, fields []string) {
 		player.tryWrite(protocol.EncodeSystemChat("队伍名不能为空。"))
 		return
 	}
+	if len(name) > maxTeamNameLength {
+		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("队伍名过长（最多 %d 字节）。", maxTeamNameLength)))
+		return
+	}
 	display := name
 	if len(fields) > 1 {
 		display = strings.Trim(strings.Join(fields[1:], " "), `"'`)
+	}
+	if len(display) > maxTeamDisplayLength {
+		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("队伍显示名过长（最多 %d 字节）。", maxTeamDisplayLength)))
+		return
 	}
 	s.scoreboardMu.Lock()
 	if s.teams == nil {
@@ -150,6 +164,11 @@ func (s *Server) handleTeamAdd(player *session, fields []string) {
 	if _, exists := s.teams[name]; exists {
 		s.scoreboardMu.Unlock()
 		player.tryWrite(protocol.EncodeSystemChat("队伍已存在：" + name))
+		return
+	}
+	if len(s.teams) >= maxScoreboardTeams {
+		s.scoreboardMu.Unlock()
+		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("队伍数量已达上限（%d）。", maxScoreboardTeams)))
 		return
 	}
 	team := newScoreboardTeam(name)
