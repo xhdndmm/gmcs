@@ -588,6 +588,11 @@ func (s *Server) mobGroundY(w *world.World, m *mob, x, z int, fromY float64) (fl
 			return fromY, true
 		}
 	}
+	chunk, ok := w.ChunkAt(world.ChunkPos{X: x >> 4, Z: z >> 4})
+	if !ok || chunk == nil {
+		return 0, false
+	}
+	lx, lz := x&15, z&15
 	start := int(math.Floor(fromY)) + 1
 	if maxY := world.WorldMinY + world.WorldHeight - 2; start > maxY {
 		start = maxY
@@ -595,20 +600,43 @@ func (s *Server) mobGroundY(w *world.World, m *mob, x, z int, fromY float64) (fl
 	feetBlock := int(math.Floor(fromY))
 	aboveAir := false
 	aboveKnown := false
+	var colBuf [16]uint16
+	winLow, winHigh := start+1, start // 空窗口，首次迭代填充
+	var aboveState uint16
 	for y := start; y >= world.WorldMinY; y-- {
-		state := w.BlockAtNoLoad(x, y, z)
+		if y < winLow {
+			winHigh = y
+			// 首段取 8 格（含 start+1 供首次 above 查询），后续按 16 格批读。
+			span := 16
+			if y == start {
+				span = 8
+				if start+1 <= world.WorldMinY+world.WorldHeight-1 {
+					winHigh = start + 1
+				}
+			}
+			winLow = winHigh - span + 1
+			if winLow < world.WorldMinY {
+				winLow = world.WorldMinY
+			}
+			chunk.CopyColumn(lx, winLow, winHigh, lz, colBuf[:winHigh-winLow+1])
+			if y == start && winHigh == start+1 {
+				aboveState = colBuf[start+1-winLow]
+			}
+		}
+		state := colBuf[y-winLow]
 		water, lava := isWaterState(state), isLavaState(state)
 		if state == world.AirBlock || water || lava {
 			if m.Kind == mobStrider && lava {
 				return float64(y) + 1, true
 			}
-			if water && mobAmphibious(m.Kind) && s.isAirState(w.BlockAtNoLoad(x, y+1, z)) {
+			if water && mobAmphibious(m.Kind) && s.isAirState(aboveState) {
 				// 两栖生物贴水面移动：最上层水方块的上一格当作站立面（近似原版
 				// 贴水面游泳；gmcs 的脚部高度只有整数）。必须与
 				// world.SurfaceSwimPathGrid 的水面判定一致，否则寻路会把生物
 				// 引到深水上方、而地面判定落在湖底，使其无法再爬上岸。
 				return float64(y) + 1, true
 			}
+			aboveState = state
 			aboveAir, aboveKnown = state == world.AirBlock, true
 			continue
 		}
@@ -621,6 +649,7 @@ func (s *Server) mobGroundY(w *world.World, m *mob, x, z int, fromY float64) (fl
 					// 打开的门/栅栏门没有碰撞：按“可穿过”处理（等价于其上方为空气）。
 					// 旧实现把 aboveAir 置为 false，门正下方就是地面时整列都会
 					// 找不到可站立面，生物因此无法穿过已打开的门。
+					aboveState = state
 					aboveAir, aboveKnown = true, true
 					continue
 				}
@@ -661,11 +690,12 @@ func (s *Server) mobGroundY(w *world.World, m *mob, x, z int, fromY float64) (fl
 			}
 		}
 		if !aboveKnown {
-			aboveAir = y+1 <= world.WorldMinY+world.WorldHeight-1 && s.isAirState(w.BlockAtNoLoad(x, y+1, z))
+			aboveAir = y+1 <= world.WorldMinY+world.WorldHeight-1 && s.isAirState(aboveState)
 		}
 		if aboveAir {
 			return float64(y + 1), true
 		}
+		aboveState = state
 		aboveAir, aboveKnown = s.isAirState(state), true
 	}
 	return 0, false

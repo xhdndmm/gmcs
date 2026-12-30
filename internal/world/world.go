@@ -647,12 +647,12 @@ func (w *World) BlockAtLoaded(x, y, z int) (uint16, bool) {
 		return AirBlock, false
 	}
 	w.mu.RLock()
-	chunk, ok := w.chunks[ChunkPos{X: floorDiv(x, SectionSize), Z: floorDiv(z, SectionSize)}]
+	chunk, ok := w.chunks[ChunkPos{X: x >> 4, Z: z >> 4}]
 	w.mu.RUnlock()
 	if !ok {
 		return AirBlock, false
 	}
-	return chunk.GetBlockState(floorMod(x, SectionSize), y, floorMod(z, SectionSize)), true
+	return chunk.GetBlockState(x&15, y, z&15), true
 }
 
 // BlockAtNoLoad 与 BlockAt 相同，但区块不在内存时直接返回空气，绝不触发
@@ -661,6 +661,18 @@ func (w *World) BlockAtLoaded(x, y, z int) (uint16, bool) {
 func (w *World) BlockAtNoLoad(x, y, z int) uint16 {
 	state, _ := w.BlockAtLoaded(x, y, z)
 	return state
+}
+
+// BlockPairNoLoad 在单次世界读锁与单次区块读锁内读取同列 (x, z) 上两个高度的方块状态，
+// 区块未加载或坐标越界返回空气。
+func (w *World) BlockPairNoLoad(x, y1, y2, z int) (uint16, uint16) {
+	w.mu.RLock()
+	chunk := w.chunks[ChunkPos{X: x >> 4, Z: z >> 4}]
+	w.mu.RUnlock()
+	if chunk == nil {
+		return AirBlock, AirBlock
+	}
+	return chunk.GetBlockStatePair(x&15, y1, y2, z&15)
 }
 
 // BlockAt 返回世界坐标处方块的方块状态；超出世界高度或区块不可用时返回空气。
@@ -1165,6 +1177,327 @@ func appendSectionMatches(result [][3]int, chunk *Chunk, pos ChunkPos, match fun
 		}
 	}
 	return result
+}
+
+// MatchedBlock 是按表/谓词区域扫描命中的方块坐标与状态。
+type MatchedBlock struct {
+	X, Y, Z int
+	State   uint16
+}
+
+// mayContainTable 报告存储调色板中是否可能含有 table[state] != 0 的方块状态。
+func (st *sectionStorage) mayContainTable(table *[65536]uint8) bool {
+	switch {
+	case st.bits == 0:
+		return st.uniform != AirBlock && table[st.uniform] != 0
+	case st.palette != nil:
+		for _, state := range st.palette {
+			if state != AirBlock && table[state] != 0 {
+				return true
+			}
+		}
+		return false
+	default:
+		return true
+	}
+}
+
+// CollectLoadedByTable 扫描 [minX..maxX]×[minY..maxY]×[minZ..maxZ] 内已加载区块中
+// 满足 table[state] != 0 的方块并写入 dst（超出 dst 时追加到 extra）。每个 section
+// 先用调色板 O(len(palette)) 预筛，不含目标状态的段直接跳过；调用方传入栈数组时
+// 常见路径零分配。
+
+// BlockBoxNoLoad reads a rectangular box [minX..minX+sizeX) x [minY..minY+sizeY) x
+// [minZ..minZ+sizeZ) into dst (length >= sizeX*sizeY*sizeZ) under a single world
+// read lock. Unloaded chunks and out-of-bounds Y cells are filled with AirBlock.
+// Index layout: ((x-minX)*sizeZ + (z-minZ))*sizeY + (y-minY).
+func (w *World) BlockBoxNoLoad(minX, minY, minZ, sizeX, sizeY, sizeZ int, dst []uint16) {
+	if w == nil || sizeX <= 0 || sizeY <= 0 || sizeZ <= 0 {
+		return
+	}
+	total := sizeX * sizeY * sizeZ
+	clear(dst[:total])
+	maxX := minX + sizeX - 1
+	maxY := minY + sizeY - 1
+	maxZ := minZ + sizeZ - 1
+	validMinY := minY
+	if validMinY < WorldMinY {
+		validMinY = WorldMinY
+	}
+	validMaxY := maxY
+	if validMaxY >= WorldMinY+WorldHeight {
+		validMaxY = WorldMinY + WorldHeight - 1
+	}
+	if validMinY > validMaxY {
+		return
+	}
+	minCX, maxCX := minX>>4, maxX>>4
+	minCZ, maxCZ := minZ>>4, maxZ>>4
+	nChunks := (maxCX - minCX + 1) * (maxCZ - minCZ + 1)
+	var chunkStack [4]*Chunk
+	var chunks []*Chunk
+	if nChunks <= len(chunkStack) {
+		chunks = chunkStack[:nChunks]
+	} else {
+		chunks = make([]*Chunk, nChunks)
+	}
+	w.mu.RLock()
+	idx := 0
+	for cx := minCX; cx <= maxCX; cx++ {
+		for cz := minCZ; cz <= maxCZ; cz++ {
+			chunks[idx] = w.chunks[ChunkPos{X: cx, Z: cz}]
+			idx++
+		}
+	}
+	w.mu.RUnlock()
+
+	idx = 0
+	for cx := minCX; cx <= maxCX; cx++ {
+		x0 := cx << 4
+		if x0 < minX {
+			x0 = minX
+		}
+		x1 := (cx << 4) + 15
+		if x1 > maxX {
+			x1 = maxX
+		}
+		for cz := minCZ; cz <= maxCZ; cz++ {
+			chunk := chunks[idx]
+			idx++
+			if chunk == nil {
+				continue
+			}
+			z0 := cz << 4
+			if z0 < minZ {
+				z0 = minZ
+			}
+			z1 := (cz << 4) + 15
+			if z1 > maxZ {
+				z1 = maxZ
+			}
+			chunk.mu.RLock()
+			for y := validMinY; y <= validMaxY; y++ {
+				sIdx := (y - WorldMinY) >> 4
+				s := chunk.sections[sIdx]
+				if s == nil || s.storage.allAir() {
+					nextY := WorldMinY + (sIdx+1)*16 - 1
+					if nextY > validMaxY {
+						nextY = validMaxY
+					}
+					y = nextY
+					continue
+				}
+				lyOff := (y & 15) << 8
+				dy := y - minY
+				if s.storage.bits == 0 {
+					v := s.storage.uniform
+					for x := x0; x <= x1; x++ {
+						xOff := (x - minX) * sizeZ
+						for z := z0; z <= z1; z++ {
+							dst[(xOff+(z-minZ))*sizeY+dy] = v
+						}
+					}
+					continue
+				}
+				for x := x0; x <= x1; x++ {
+					lx := x & 15
+					xOff := (x - minX) * sizeZ
+					for z := z0; z <= z1; z++ {
+						dst[(xOff+(z-minZ))*sizeY+dy] = s.storage.at(lyOff | ((z & 15) << 4) | lx)
+					}
+				}
+			}
+			chunk.mu.RUnlock()
+		}
+	}
+}
+
+func (w *World) CollectLoadedByTable(minX, minY, minZ, maxX, maxY, maxZ int, table *[65536]uint8, dst []MatchedBlock) (n int, extra []MatchedBlock) {
+	if w == nil || table == nil || maxX < minX || maxY < minY || maxZ < minZ {
+		return 0, nil
+	}
+	if minY < WorldMinY {
+		minY = WorldMinY
+	}
+	if maxY >= WorldMinY+WorldHeight {
+		maxY = WorldMinY + WorldHeight - 1
+	}
+	if maxY < minY {
+		return 0, nil
+	}
+	minCX, maxCX := minX>>4, maxX>>4
+	minCZ, maxCZ := minZ>>4, maxZ>>4
+	s1, s2 := (minY-WorldMinY)>>4, (maxY-WorldMinY)>>4
+	for cx := minCX; cx <= maxCX; cx++ {
+		baseX := cx << 4
+		lx1 := minX - baseX
+		if lx1 < 0 {
+			lx1 = 0
+		}
+		lx2 := maxX - baseX
+		if lx2 >= SectionSize {
+			lx2 = SectionSize - 1
+		}
+		for cz := minCZ; cz <= maxCZ; cz++ {
+			w.mu.RLock()
+			chunk := w.chunks[ChunkPos{X: cx, Z: cz}]
+			w.mu.RUnlock()
+			if chunk == nil {
+				continue
+			}
+			baseZ := cz << 4
+			lz1 := minZ - baseZ
+			if lz1 < 0 {
+				lz1 = 0
+			}
+			lz2 := maxZ - baseZ
+			if lz2 >= SectionSize {
+				lz2 = SectionSize - 1
+			}
+			chunk.mu.RLock()
+			for si := s1; si <= s2; si++ {
+				sec := chunk.sections[si]
+				if sec == nil || sec.storage.allAir() || !sec.storage.mayContainTable(table) {
+					continue
+				}
+				secBaseY := WorldMinY + si*SectionSize
+				ly1 := minY - secBaseY
+				if ly1 < 0 {
+					ly1 = 0
+				}
+				ly2 := maxY - secBaseY
+				if ly2 >= SectionSize {
+					ly2 = SectionSize - 1
+				}
+				for ly := ly1; ly <= ly2; ly++ {
+					yOff := ly << 8
+					wy := secBaseY + ly
+					for lz := lz1; lz <= lz2; lz++ {
+						yzOff := yOff | (lz << 4)
+						wz := baseZ + lz
+						for lx := lx1; lx <= lx2; lx++ {
+							state := sec.storage.at(yzOff | lx)
+							if state == AirBlock || table[state] == 0 {
+								continue
+							}
+							m := MatchedBlock{X: baseX + lx, Y: wy, Z: wz, State: state}
+							if n < len(dst) {
+								dst[n] = m
+								n++
+							} else {
+								extra = append(extra, m)
+							}
+						}
+					}
+				}
+			}
+			chunk.mu.RUnlock()
+		}
+	}
+	return n, extra
+}
+
+// ScanLoadedBox 扫描 [minX..maxX]×[minY..maxY]×[minZ..maxZ] 内已加载区块中
+// 满足 match 的方块，并在释放区块读锁后逐个调用 visit。每个 section 先用调色板
+// 快速预筛，不含目标方块的 section 直接跳过，且不触发区块加载或地形生成。
+func (w *World) ScanLoadedBox(minX, minY, minZ, maxX, maxY, maxZ int, match func(uint16) bool, visit func(x, y, z int, state uint16)) {
+	if w == nil || match == nil || visit == nil || maxX < minX || maxY < minY || maxZ < minZ {
+		return
+	}
+	if minY < WorldMinY {
+		minY = WorldMinY
+	}
+	if maxY >= WorldMinY+WorldHeight {
+		maxY = WorldMinY + WorldHeight - 1
+	}
+	if maxY < minY {
+		return
+	}
+	minCX, maxCX := minX>>4, maxX>>4
+	minCZ, maxCZ := minZ>>4, maxZ>>4
+	s1, s2 := (minY-WorldMinY)>>4, (maxY-WorldMinY)>>4
+
+	type matchedBlock struct {
+		x, y, z int
+		state   uint16
+	}
+	var stackBuf [64]matchedBlock
+
+	for cx := minCX; cx <= maxCX; cx++ {
+		baseX := cx << 4
+		lx1 := minX - baseX
+		if lx1 < 0 {
+			lx1 = 0
+		}
+		lx2 := maxX - baseX
+		if lx2 >= SectionSize {
+			lx2 = SectionSize - 1
+		}
+		for cz := minCZ; cz <= maxCZ; cz++ {
+			w.mu.RLock()
+			chunk := w.chunks[ChunkPos{X: cx, Z: cz}]
+			w.mu.RUnlock()
+			if chunk == nil {
+				continue
+			}
+			baseZ := cz << 4
+			lz1 := minZ - baseZ
+			if lz1 < 0 {
+				lz1 = 0
+			}
+			lz2 := maxZ - baseZ
+			if lz2 >= SectionSize {
+				lz2 = SectionSize - 1
+			}
+			n := 0
+			var extra []matchedBlock
+			chunk.mu.RLock()
+			for si := s1; si <= s2; si++ {
+				sec := chunk.sections[si]
+				if sec == nil || sec.storage.allAir() || !sec.storage.mayContainState(match) {
+					continue
+				}
+				secBaseY := WorldMinY + si*SectionSize
+				ly1 := minY - secBaseY
+				if ly1 < 0 {
+					ly1 = 0
+				}
+				ly2 := maxY - secBaseY
+				if ly2 >= SectionSize {
+					ly2 = SectionSize - 1
+				}
+				for ly := ly1; ly <= ly2; ly++ {
+					yOff := ly << 8
+					wy := secBaseY + ly
+					for lz := lz1; lz <= lz2; lz++ {
+						yzOff := yOff | (lz << 4)
+						wz := baseZ + lz
+						for lx := lx1; lx <= lx2; lx++ {
+							state := sec.storage.at(yzOff | lx)
+							if state == AirBlock || !match(state) {
+								continue
+							}
+							m := matchedBlock{x: baseX + lx, y: wy, z: wz, state: state}
+							if n < len(stackBuf) {
+								stackBuf[n] = m
+								n++
+							} else {
+								extra = append(extra, m)
+							}
+						}
+					}
+				}
+			}
+			chunk.mu.RUnlock()
+			for i := 0; i < n; i++ {
+				m := stackBuf[i]
+				visit(m.x, m.y, m.z, m.state)
+			}
+			for _, m := range extra {
+				visit(m.x, m.y, m.z, m.state)
+			}
+		}
+	}
 }
 
 // ChunkAt 返回内存中已加载的区块；不在缓存中时返回 false，且不会触发

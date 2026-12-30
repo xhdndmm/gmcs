@@ -309,17 +309,29 @@ search:
 		}
 		cx, cy, cz := int(cur.x), int(cur.y), int(cur.z)
 		if path3DArrived(cx, cy, cz, goal) {
-			out := dst[:0]
-			for idx := item.idx; idx != startIdx; {
-				n := &scratch.nodes[idx]
-				out = append(out, PathNode{X: int(n.x), Y: int(n.y), Z: int(n.z)})
-				idx = n.parent
+			steps := 0
+			for idx := item.idx; idx != startIdx; idx = scratch.nodes[idx].parent {
+				steps++
 			}
-			for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
-				out[i], out[j] = out[j], out[i]
-			}
-			if out == nil {
-				out = []PathNode{}
+			var out []PathNode
+			if steps == 0 {
+				if dst != nil {
+					out = dst[:0]
+				} else {
+					out = []PathNode{}
+				}
+			} else {
+				if cap(dst) >= steps {
+					out = dst[:steps]
+				} else {
+					out = make([]PathNode, steps)
+				}
+				idx := item.idx
+				for i := steps - 1; i >= 0; i-- {
+					n := &scratch.nodes[idx]
+					out[i] = PathNode{X: int(n.x), Y: int(n.y), Z: int(n.z)}
+					idx = n.parent
+				}
 			}
 			result = out
 			break search

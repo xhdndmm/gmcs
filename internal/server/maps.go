@@ -640,16 +640,36 @@ func (s *Server) renderMapLocked(state *mapState) {
 	}
 	baseX := int(state.CenterX) - mapFilePixels/2*step
 	baseZ := int(state.CenterZ) - mapFilePixels/2*step
+	var rowCols [world.SectionSize]world.Column
 	for z := 0; z < mapFilePixels; z++ {
 		wz := baseZ + z*step + step/2
+		cz := wz >> 4
+		localZ := wz & 15
+		rowOffset := z * mapFilePixels
+		lastCX := 0
+		haveChunk := false
+		var lastChunk *world.Chunk
 		for x := 0; x < mapFilePixels; x++ {
 			wx := baseX + x*step + step/2
-			block, y, ok := w.TopBlockLoaded(wx, wz)
-			if !ok {
-				state.Colors[x+z*mapFilePixels] = 0
+			cx := wx >> 4
+			if !haveChunk || cx != lastCX {
+				lastCX = cx
+				haveChunk = true
+				lastChunk = w.LoadedChunk(cx, cz)
+				if lastChunk != nil {
+					lastChunk.ColumnRow(localZ, &rowCols)
+				}
+			}
+			if lastChunk == nil {
+				state.Colors[rowOffset+x] = 0
 				continue
 			}
-			state.Colors[x+z*mapFilePixels] = mapPixelColor(block, y)
+			col := rowCols[wx&15]
+			if !col.HasTop {
+				state.Colors[rowOffset+x] = 0
+				continue
+			}
+			state.Colors[rowOffset+x] = mapPixelColor(col.TopState, col.TopY)
 		}
 	}
 }

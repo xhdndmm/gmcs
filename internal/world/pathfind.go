@@ -257,26 +257,32 @@ func (ps *pathSearch) push(slot int32, f float64) {
 
 // pop 弹出并返回 f 值最小的元素；调用方必须保证堆非空。
 func (ps *pathSearch) pop() pathHeapItem {
-	top := ps.heap[0]
-	last := len(ps.heap) - 1
-	ps.heap[0] = ps.heap[last]
-	ps.heap = ps.heap[:last]
+	h := ps.heap
+	top := h[0]
+	last := len(h) - 1
+	item := h[last]
+	h = h[:last]
+	ps.heap = h
+	if last == 0 {
+		return top
+	}
 	i := 0
 	for {
 		left := 2*i + 1
-		if left >= len(ps.heap) {
+		if left >= last {
 			break
 		}
 		smallest := left
-		if right := left + 1; right < len(ps.heap) && ps.heap[right].f < ps.heap[left].f {
+		if right := left + 1; right < last && h[right].f < h[left].f {
 			smallest = right
 		}
-		if ps.heap[i].f <= ps.heap[smallest].f {
+		if item.f <= h[smallest].f {
 			break
 		}
-		ps.heap[i], ps.heap[smallest] = ps.heap[smallest], ps.heap[i]
+		h[i] = h[smallest]
 		i = smallest
 	}
+	h[i] = item
 	return top
 }
 
@@ -448,15 +454,18 @@ func FindPathWithCosts(grid PathGrid, openable PathOpenable, terrainCost PathCos
 		if visited > limits.MaxNodes {
 			return nil
 		}
+		// 缓存四正交邻格通行性，避免四个对角分支重复调用 grid。
+		var cardX, cardZ [3]bool
+		_, cardX[0] = grid(current.X-1, current.Z)
+		_, cardX[2] = grid(current.X+1, current.Z)
+		_, cardZ[0] = grid(current.X, current.Z-1)
+		_, cardZ[2] = grid(current.X, current.Z+1)
 		for _, d := range neighbors {
 			nx, nz := current.X+d[0], current.Z+d[1]
 			diagonal := d[0] != 0 && d[1] != 0
 			// 禁止从两个不可行走的方块之间斜穿（贴墙切角）。
 			if diagonal {
-				if _, ok := grid(current.X+d[0], current.Z); !ok {
-					continue
-				}
-				if _, ok := grid(current.X, current.Z+d[1]); !ok {
+				if !cardX[d[0]+1] || !cardZ[d[1]+1] {
 					continue
 				}
 			}

@@ -569,13 +569,34 @@ func (c *Chunk) lightSectionLocked(sky bool, slot, low, high int) []byte {
 var zeroLightSection = make([]byte, lightSectionValues)
 
 func allZeroLight(data []byte) bool {
+	n := len(data)
+	if n == 0 {
+		return true
+	}
+	if n == lightSectionValues {
+		if &data[0] == &zeroLightSection[0] {
+			return true
+		}
+		if &data[0] == &fullBrightSkyLight[0] {
+			return false
+		}
+	}
 	i := 0
-	for ; i+8 <= len(data); i += 8 {
+	for ; i+32 <= n; i += 32 {
+		w := binary.LittleEndian.Uint64(data[i:]) |
+			binary.LittleEndian.Uint64(data[i+8:]) |
+			binary.LittleEndian.Uint64(data[i+16:]) |
+			binary.LittleEndian.Uint64(data[i+24:])
+		if w != 0 {
+			return false
+		}
+	}
+	for ; i+8 <= n; i += 8 {
 		if binary.LittleEndian.Uint64(data[i:]) != 0 {
 			return false
 		}
 	}
-	for ; i < len(data); i++ {
+	for ; i < n; i++ {
 		if data[i] != 0 {
 			return false
 		}

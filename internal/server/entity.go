@@ -4140,13 +4140,39 @@ func (s *Server) tickMobs(players []*session) {
 				fluidMoved = s.mobFluidPush(mobWorld, m)
 			}
 		}
+		// 一次列读取覆盖气泡柱/呼吸/炼药锅/营火/岩浆块，避免同列 5 次重复加锁。
+		var colStates [4]uint16
+		colBX, colBZ := int(math.Floor(m.X)), int(math.Floor(m.Z))
+		colBaseY := int(math.Floor(m.Y - 0.1))
+		colN := 0
+		if mobWorld != nil {
+			colN = mobWorld.LoadedColumn(colBX, colBaseY, colBaseY+3, colBZ, colStates[:])
+		}
+		colAt := func(y int) uint16 {
+			if i := y - colBaseY; i >= 0 && i < colN {
+				return colStates[i]
+			}
+			if mobWorld == nil {
+				return world.AirBlock
+			}
+			return mobWorld.BlockAtNoLoad(colBX, y, colBZ)
+		}
+		feetState := colAt(int(math.Floor(m.Y + bubbleColumnFeetOffset)))
 		// 气泡柱垂直推动：灵魂沙柱把生物向上推、岩浆柱向下拽。与原版
 		// BubbleColumnBlock.entityInside 一样不区分 NoAI，因此放在上面的流体
 		// 漂流条件之外；垂直位移由本函数直接写入 m.Y，AI 的地面吸附在柱内
 		// 不再改高度（见 mobGroundY）。
-		bubbleMoved := mobBubbleColumnStep(mobWorld, m)
+		bubbleMoved := false
+		if feetState != world.AirBlock || m.BubbleColumnVelY != 0 {
+			bubbleMoved = mobBubbleColumnStep(mobWorld, m)
+		}
 		if bubbleMoved {
 			fluidMoved = true
+			colBaseY = int(math.Floor(m.Y - 0.1))
+			if mobWorld != nil {
+				colN = mobWorld.LoadedColumn(colBX, colBaseY, colBaseY+3, colBZ, colStates[:])
+			}
+			feetState = colAt(int(math.Floor(m.Y + bubbleColumnFeetOffset)))
 		}
 		var airEnv mobEnvironment
 		// 鹦鹉螺的氧气语义与普通水生生物相反：Nautilus.handleAirSupply 在水里
@@ -4156,7 +4182,15 @@ func (s *Server) tickMobs(players []*session) {
 		} else if !s.witherImmuneToDrowning(m) {
 			// 凋灵通过原版 #minecraft:wither_immune_to 标签免疫溺水；tickMobAir
 			// 只结算溺水，因此直接跳过氧气推进。其他生物仍照常溺水。
-			s.tickMobAir(mobWorld, m, &airEnv)
+			h := float64(mobBodyHeight(m.Kind))
+			if h <= 0 {
+				h = 1.0
+			}
+			if m.Baby {
+				h *= 0.5
+			}
+			eyeState := colAt(int(math.Floor(m.Y + h*0.65)))
+			s.tickMobAirWithHead(mobWorld, m, &airEnv, true, isWaterState(eyeState))
 		}
 		if len(airEnv.packets) > 0 || airEnv.drop {
 			envs = append(envs, airEnv)
@@ -4179,12 +4213,12 @@ func (s *Server) tickMobs(players []*session) {
 			mobEnvWaterCauldron = pre.envWaterCauldron
 		} else {
 			mobEnvBlocks = environmentInBox(mobWorld, mobEnvBox)
-			mobEnvLavaCauldron, mobEnvWaterCauldron = standingCauldrons(mobWorld, mobEnvX, mobEnvY, mobEnvZ)
+			mobEnvLavaCauldron, mobEnvWaterCauldron = standingCauldronsState(feetState)
 		}
 		// 环境燃烧：接触火/岩浆的点燃、着火伤害与入水熄灭（原版 Entity.baseTick
 		// 与 BaseFireBlock 的方块内效果）。
-		if env, ok := s.tickMobEnvironmentWithBlocks(mobWorld, m, mobEnvBox, mobEnvBlocks,
-			mobEnvLavaCauldron, mobEnvWaterCauldron); ok {
+		if env, ok := s.tickMobEnvironmentWithBlocksState(mobWorld, m, mobEnvBox, mobEnvBlocks,
+			mobEnvLavaCauldron, mobEnvWaterCauldron, feetState); ok {
 			envs = append(envs, env)
 			if m.Dead {
 				continue
@@ -4192,17 +4226,20 @@ func (s *Server) tickMobs(players []*session) {
 		}
 		// 水敏感末影人可能在环境结算中传送：位置变化后重新扫描碰撞盒，保持
 		// 后续冻结/甜浆果判定使用当前位置。
-		if m.X != mobEnvX || m.Y != mobEnvY || m.Z != mobEnvZ {
+		mobTeleported := m.X != mobEnvX || m.Y != mobEnvY || m.Z != mobEnvZ
+		if mobTeleported {
 			mobEnvBox = mobBox(m.X, m.Y, m.Z)
 			mobEnvBlocks = environmentInBox(mobWorld, mobEnvBox)
 			_, mobEnvWaterCauldron = standingCauldrons(mobWorld, m.X, m.Y, m.Z)
 		}
 		// 岩浆块踩踏：站在顶部时每 0.5 秒受到 1 点 hot_floor 伤害（原版
 		// MagmaBlock.stepOn；NoAI 生物同样生效）。
-		if env, ok := s.tickMobMagma(mobWorld, m); ok {
-			envs = append(envs, env)
-			if m.Dead {
-				continue
+		if mobTeleported || colAt(colBaseY) == world.MagmaBlock {
+			if env, ok := s.tickMobMagma(mobWorld, m); ok {
+				envs = append(envs, env)
+				if m.Dead {
+					continue
+				}
 			}
 		}
 		// 细雪冻结：累计冻结 tick，完全冻结后周期受到冻结伤害（原版

@@ -367,9 +367,11 @@ func (s *Server) consumeSelectedItem(player *session, itemName string) {
 
 // playerPortalKindAt 返回玩家脚部/头部的传送门类型（0 无）。
 func playerPortalKindAt(w *world.World, dim world.Dimension, x, y, z float64) int32 {
-	bx, bz := int(math.Floor(x)), int(math.Floor(z))
-	feet := w.BlockAtNoLoad(bx, int(math.Floor(y)), bz)
-	head := w.BlockAtNoLoad(bx, int(math.Floor(y+1)), bz)
+	bx, by, bz := int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))
+	feet, head := w.BlockPairNoLoad(bx, by, by+1, bz)
+	if feet == world.AirBlock && head == world.AirBlock {
+		return portalKindNone
+	}
 	if (dim == world.DimensionOverworld || dim == world.DimensionNether) &&
 		(isNetherPortalState(feet) || isNetherPortalState(head)) {
 		return portalKindNether
@@ -404,7 +406,14 @@ func (s *Server) tickPlayerPortal(player *session) {
 	w := s.worldFor(dim)
 	kind := playerPortalKindAt(w, dim, x, y, z)
 	if kind == portalKindNone {
-		ticks := player.portalTicks.Load() - portalTicksDecay
+		prev := player.portalTicks.Load()
+		if prev == 0 {
+			if player.portalKind.Load() != portalKindNone {
+				player.portalKind.Store(portalKindNone)
+			}
+			return
+		}
+		ticks := prev - portalTicksDecay
 		if ticks < 0 {
 			ticks = 0
 		}
@@ -524,8 +533,9 @@ func (s *Server) entityInNetherPortal(dim world.Dimension, x, y, z float64) bool
 	}
 	w := s.worldFor(dim)
 	bx, bz := int(math.Floor(x)), int(math.Floor(z))
-	return isNetherPortalState(w.BlockAtNoLoad(bx, int(math.Floor(y+0.1)), bz)) ||
-		isNetherPortalState(w.BlockAtNoLoad(bx, int(math.Floor(y+1)), bz))
+	feet, head := w.BlockPairNoLoad(bx, int(math.Floor(y+0.1)), int(math.Floor(y+1)), bz)
+	return (feet != world.AirBlock && isNetherPortalState(feet)) ||
+		(head != world.AirBlock && isNetherPortalState(head))
 }
 
 // netherPortalDestination 计算非玩家实体从 from 维度传送的目标坐标：

@@ -250,6 +250,16 @@ func (c *Chunk) GetBlockState(x, y, z int) uint16 {
 	return state
 }
 
+// GetBlockStatePair 在单次读锁内读取同一列 (x, z) 上两个高度的方块状态，
+// 供传送门、脚部/头部环境检测等热路径减少锁竞争与重复查表。
+func (c *Chunk) GetBlockStatePair(x, y1, y2, z int) (uint16, uint16) {
+	c.mu.RLock()
+	s1 := c.getBlockStateLocked(x, y1, z)
+	s2 := c.getBlockStateLocked(x, y2, z)
+	c.mu.RUnlock()
+	return s1, s2
+}
+
 // CopyColumn 把 (x, z) 列上 y ∈ [y1, y2] 闭区间内的方块状态按从低到高的顺序
 // 写入 dst（最多 len(dst) 个），返回写入数量。单次加锁读取；越界位置写入空气。
 func (c *Chunk) CopyColumn(x, y1, y2, z int, dst []uint16) int {
@@ -433,6 +443,39 @@ func (c *Chunk) Column(x, z int) Column {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.columnLocked(x, z)
+}
+
+// ColumnRow 在单次读锁内批量填充本区块 localZ 行的全部 16 列信息；若该行存在尚未
+// 计算的缓存项，则自动升级写锁一次性补齐，供地图渲染等按行扫描路径消除逐像素加锁。
+func (c *Chunk) ColumnRow(z int, dst *[SectionSize]Column) {
+	if z < 0 || z >= SectionSize {
+		*dst = [SectionSize]Column{}
+		return
+	}
+	rowBase := z << 4
+	c.mu.RLock()
+	if c.heights != nil {
+		allCached := true
+		for x := 0; x < SectionSize; x++ {
+			topValue := c.heights.top[rowBase|x]
+			solidValue := c.heights.solid[rowBase|x]
+			if topValue == 0 || solidValue == 0 {
+				allCached = false
+				break
+			}
+			dst[x] = c.columnFromValuesLocked(x, z, topValue, solidValue)
+		}
+		if allCached {
+			c.mu.RUnlock()
+			return
+		}
+	}
+	c.mu.RUnlock()
+	c.mu.Lock()
+	for x := 0; x < SectionSize; x++ {
+		dst[x] = c.columnLocked(x, z)
+	}
+	c.mu.Unlock()
 }
 
 // columnLocked 返回列信息，必要时计算并填充缓存。调用方必须持有写锁。
@@ -644,20 +687,23 @@ func AppendChunkDataPacket(dst []byte, chunk *Chunk) []byte {
 	// 因此共用同一份打包数据（每 long 7 个值，共 37 个 long），
 	// 直接从栈上数组打包输出，不分配中间 long 数组。
 	var heights [SectionSize * SectionSize]uint16
-	for columnZ := 0; columnZ < SectionSize; columnZ++ {
-		for columnX := 0; columnX < SectionSize; columnX++ {
-			heights[(columnZ<<4)|columnX] = chunk.topHeightLocked(columnX, columnZ, dim)
-		}
-	}
+	chunk.fillHeightmapLocked(&heights, dim)
 	dst = protocol.AppendVarInt(dst, 2)
-	dst = appendPackedHeightmap(dst, heightmapTypeWorldSurface, heights[:], heightmapBits)
-	dst = appendPackedHeightmap(dst, heightmapTypeMotionBlocking, heights[:], heightmapBits)
+	dst = protocol.AppendVarInt(dst, heightmapTypeWorldSurface)
+	hmStart := len(dst)
+	dst = appendPackedHeightmapData(dst, heights[:], heightmapBits)
+	hmEnd := len(dst)
+	dst = protocol.AppendVarInt(dst, heightmapTypeMotionBlocking)
+	dst = append(dst, dst[hmStart:hmEnd]...)
+
+	var biomeBuf [64]byte
+	encodedBiomes := appendBiomes(biomeBuf[:0], chunk.biomes)
 
 	scratch := chunkDataScratchPool.Get().(*[]byte)
 	data := (*scratch)[:0]
 	lowSection, highSection := dim.SectionRange()
 	for index := lowSection; index < highSection; index++ {
-		data = appendSection(data, chunk.sections[index], chunk.biomes)
+		data = appendSectionWithBiomes(data, chunk.sections[index], encodedBiomes)
 	}
 	dst = protocol.AppendVarInt(dst, int32(len(data)))
 	dst = append(dst, data...)
@@ -682,9 +728,13 @@ const (
 // 值按“每 long 独立”的方式打包（每 long 7 个 9 位值、高位填充、不跨 long），
 // 直接追加到 dst，不分配中间 long 数组。
 func appendPackedHeightmap(dst []byte, kind int32, values []uint16, bits int) []byte {
+	dst = protocol.AppendVarInt(dst, kind)
+	return appendPackedHeightmapData(dst, values, bits)
+}
+
+func appendPackedHeightmapData(dst []byte, values []uint16, bits int) []byte {
 	perLong := 64 / bits
 	longCount := (len(values) + perLong - 1) / perLong
-	dst = protocol.AppendVarInt(dst, kind)
 	dst = protocol.AppendVarInt(dst, int32(longCount))
 	var accumulator uint64
 	for i, value := range values {
@@ -699,6 +749,44 @@ func appendPackedHeightmap(dst []byte, kind int32, values []uint16, bits int) []
 		dst = protocol.AppendInt64(dst, int64(accumulator))
 	}
 	return dst
+}
+
+// fillHeightmapLocked 单遍自顶向下填充全部 256 列的 heightmap 值：
+// 跳过全空 section，遇到全满/单值非空 section 立即填完剩余列并提前终止。
+// 调用方必须持有 c.mu（读或写）。
+func (c *Chunk) fillHeightmapLocked(heights *[SectionSize * SectionSize]uint16, dim Dimension) {
+	low, high := dim.SectionRange()
+	base := dim.MinY() - WorldMinY
+	remaining := SectionSize * SectionSize
+	for sectionIndex := high - 1; sectionIndex >= low && remaining > 0; sectionIndex-- {
+		s := c.sections[sectionIndex]
+		if s == nil || s.nonAir == 0 {
+			continue
+		}
+		secTop := uint16(sectionIndex*SectionSize + SectionSize - base)
+		if s.nonAir == SectionVolume || (s.storage.bits == 0 && s.storage.uniform != AirBlock) {
+			for i := range heights {
+				if heights[i] == 0 {
+					heights[i] = secTop
+				}
+			}
+			return
+		}
+		secBase := sectionIndex*SectionSize + 1 - base
+		st := &s.storage
+		for xz := 0; xz < SectionSize*SectionSize; xz++ {
+			if heights[xz] != 0 {
+				continue
+			}
+			for localY := SectionSize - 1; localY >= 0; localY-- {
+				if st.at((localY<<8)|xz) != AirBlock {
+					heights[xz] = uint16(secBase + localY)
+					remaining--
+					break
+				}
+			}
+		}
+	}
 }
 
 // topHeightLocked 返回列 (x, z) 的 heightmap 编码值（相对维度最低 Y）：
@@ -727,6 +815,11 @@ func (c *Chunk) topHeightLocked(x, z int, dim Dimension) uint16 {
 // 注意：fluid count 是 26.1 才加入的字段，1.21.11 没有该字段
 // （参考 ViaVersion ChunkSectionType1_18 / ChunkSectionType26_1，并经实机验证）。
 func appendSection(dst []byte, s *section, biomes [16]uint16) []byte {
+	var biomeBuf [64]byte
+	return appendSectionWithBiomes(dst, s, appendBiomes(biomeBuf[:0], biomes))
+}
+
+func appendSectionWithBiomes(dst []byte, s *section, encodedBiomes []byte) []byte {
 	var (
 		blockCount uint16
 		storage    *sectionStorage
@@ -739,7 +832,7 @@ func appendSection(dst []byte, s *section, biomes [16]uint16) []byte {
 	dst = append(dst, byte(blockCount>>8), byte(blockCount))
 
 	dst = appendBlockStates(dst, storage)
-	return appendBiomes(dst, biomes)
+	return append(dst, encodedBiomes...)
 }
 
 // appendBiomes 追加生物群系调色板容器：4×4×4=64 项（YZX 顺序，x 最快）。

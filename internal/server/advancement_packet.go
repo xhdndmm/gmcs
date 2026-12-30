@@ -78,7 +78,7 @@ func sendAdvancementPacket(player *session, packet []byte) bool {
 // 惰性发送，避免在 Login 包之前写入 Play 包。快照只发送一次，标记保存在
 // advancementPosition.snapshotSent 中并在位置快照更新时保留。
 func (s *Server) ensureAdvancementSnapshot(player *session) bool {
-	if s == nil || player == nil || !player.isJoined() {
+	if s == nil || player == nil || !player.isJoined() || (player.writer == nil && player.output == nil) {
 		return false
 	}
 	player.stateMu.Lock()
@@ -137,6 +137,10 @@ func (s *Server) advancementSnapshotEntries() []*advancement {
 	}
 	registryState := &s.advancements
 	registryState.mu.Lock()
+	if len(registryState.entries) == 0 {
+		registryState.mu.Unlock()
+		return nil
+	}
 	entries := make([]*advancement, 0, len(registryState.entries))
 	for _, adv := range registryState.entries {
 		entries = append(entries, adv)

@@ -556,15 +556,41 @@ var chunkDecodeBufferPool = sync.Pool{
 	},
 }
 
+type pooledZlibReader struct {
+	br bytes.Reader
+	zr io.ReadCloser
+}
+
+var storageZlibReaderPool sync.Pool
+
 // zlibDecompressInto 解压数据到 dst（复用其容量）；limit 限制解压后的大小
 // （防压缩炸弹）。返回的切片可能复用 dst 的底层数组。
 func zlibDecompressInto(data []byte, dst []byte, limit int) ([]byte, error) {
-	reader, err := zlib.NewReader(bytes.NewReader(data))
-	if err != nil {
-		return nil, err
+	var pr *pooledZlibReader
+	if v := storageZlibReaderPool.Get(); v != nil {
+		pr = v.(*pooledZlibReader)
+		pr.br.Reset(data)
+		if err := pr.zr.(zlib.Resetter).Reset(&pr.br, nil); err != nil {
+			pr.br.Reset(nil)
+			storageZlibReaderPool.Put(pr)
+			return nil, err
+		}
+	} else {
+		pr = &pooledZlibReader{}
+		pr.br.Reset(data)
+		zr, err := zlib.NewReader(&pr.br)
+		if err != nil {
+			return nil, err
+		}
+		pr.zr = zr
 	}
-	// 解压读取器关闭失败不影响已读取的数据。
-	defer func() { _ = reader.Close() }()
+	reader := pr.zr
+	// 解压读取器关闭失败不影响已读取的数据；归还前清空底层切片引用避免滞留。
+	defer func() {
+		_ = pr.zr.Close()
+		pr.br.Reset(nil)
+		storageZlibReaderPool.Put(pr)
+	}()
 	for {
 		if len(dst) == cap(dst) {
 			if cap(dst) > limit {
