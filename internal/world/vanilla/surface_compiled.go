@@ -202,6 +202,10 @@ func (p *compiledSurfaceProgram) emitCond(c surfaceCondition, setting NoiseSetti
 }
 
 func (p *compiledSurfaceProgram) applyID(c *surfaceContext, _, y, _ int) (uint16, bool) {
+	if c.noiseProgram != p {
+		c.noiseProgram = p
+		c.noiseValidMask = 0
+	}
 	code := p.code
 	n := len(code)
 	for pc := 0; pc < n; {
@@ -211,7 +215,7 @@ func (p *compiledSurfaceProgram) applyID(c *surfaceContext, _, y, _ int) (uint16
 		case opBlock:
 			return ins.auxIdx, true
 		case opBandlands:
-			return c.system.bandID(c.blockX, y, c.blockZ), true
+			return c.bandIDAtY(y), true
 		case opAbovePrelim:
 			res = c.blockY >= c.preliminarySurfaceLevel
 		case opBiomeSingle:
@@ -233,9 +237,26 @@ func (p *compiledSurfaceProgram) applyID(c *surfaceContext, _, y, _ int) (uint16
 		case opTemperature:
 			res = c.coldEnoughToSnow()
 		case opNoiseThreshold:
-			nc := &p.noises[ins.auxIdx]
-			val := nc.noise.Value(float64(c.blockX), 0, float64(c.blockZ))
-			res = val >= nc.minimum && val <= nc.maximum
+			if ins.auxIdx < 64 {
+				bit := uint64(1) << ins.auxIdx
+				if c.noiseValidMask&bit != 0 {
+					res = c.noiseResultMask&bit != 0
+				} else {
+					nc := &p.noises[ins.auxIdx]
+					val := nc.noise.Value(float64(c.blockX), 0, float64(c.blockZ))
+					res = val >= nc.minimum && val <= nc.maximum
+					c.noiseValidMask |= bit
+					if res {
+						c.noiseResultMask |= bit
+					} else {
+						c.noiseResultMask &^= bit
+					}
+				}
+			} else {
+				nc := &p.noises[ins.auxIdx]
+				val := nc.noise.Value(float64(c.blockX), 0, float64(c.blockZ))
+				res = val >= nc.minimum && val <= nc.maximum
+			}
 		case opStoneDepth:
 			depth := c.stoneDepthAbove
 			if ins.flags&sfCeiling != 0 {
@@ -247,7 +268,7 @@ func (p *compiledSurfaceProgram) applyID(c *surfaceContext, _, y, _ int) (uint16
 			}
 			secondary := 0
 			if ins.arg1 != 0 {
-				secondary = int(lerpUnclamped(inverseLerp(c.system.surfaceDepth(c.blockX, c.blockZ), -1, 1),
+				secondary = int(lerpUnclamped(inverseLerp(c.secondaryDepth(), -1, 1),
 					0, float64(ins.arg1)))
 			}
 			res = depth <= 1+int(ins.arg0)+add+secondary
@@ -280,9 +301,9 @@ func (p *compiledSurfaceProgram) applyID(c *surfaceContext, _, y, _ int) (uint16
 				gc := &p.grads[ins.auxIdx]
 				var rnd float32
 				if gc.legacy {
-					rnd = gc.legacyFactory.At(c.blockX, by, c.blockZ).nextFloat()
+					rnd = gc.legacyFactory.AtFloat(c.blockX, by, c.blockZ)
 				} else {
-					rnd = gc.xoroshiro.At(c.blockX, by, c.blockZ).NextFloat()
+					rnd = gc.xoroshiro.AtFloat(c.blockX, by, c.blockZ)
 				}
 				res = float64(rnd) < chance
 			}

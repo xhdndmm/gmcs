@@ -31,11 +31,11 @@ type surfaceGradientFactory interface {
 
 type xoroshiroGradientFactory struct{ f positionalRandomFactory }
 
-func (f xoroshiroGradientFactory) at(x, y, z int) float32 { return f.f.At(x, y, z).NextFloat() }
+func (f xoroshiroGradientFactory) at(x, y, z int) float32 { return f.f.AtFloat(x, y, z) }
 
 type legacyGradientFactory struct{ f legacyPositionalRandomFactory }
 
-func (f legacyGradientFactory) at(x, y, z int) float32 { return f.f.At(x, y, z).nextFloat() }
+func (f legacyGradientFactory) at(x, y, z int) float32 { return f.f.AtFloat(x, y, z) }
 
 // surfaceSystemNoises 是原版 SurfaceSystem 构造函数里取用的噪声键。
 var surfaceSystemNoiseNames = struct {
@@ -210,9 +210,9 @@ func (e *surfaceProblemError) Error() string { return e.problem.String() }
 func (s *SurfaceSystem) getMinSurfaceLevel(x, z int) int {
 	value := s.noiseSurface.Value(float64(x), 0, float64(z))*2.75 + 3.0
 	if s.legacy {
-		value += s.legacyFactory.At(x, 0, z).nextDouble() * 0.25
+		value += s.legacyFactory.AtDouble(x, 0, z) * 0.25
 	} else {
-		value += s.positional.At(x, 0, z).NextDouble() * 0.25
+		value += s.positional.AtDouble(x, 0, z) * 0.25
 	}
 	return int(value)
 }
@@ -368,6 +368,17 @@ type surfaceContext struct {
 	lastClimateName string
 	lastClimate     biomeClimate
 	hasLastClimate  bool
+
+	// 列级（仅依赖 X/Z）条件缓存：避免同一列逐 Y 重复求值 2D 噪声与高度差。
+	noiseProgram      *compiledSurfaceProgram
+	noiseValidMask    uint64
+	noiseResultMask   uint64
+	hasSecondaryDepth bool
+	secondaryDepthVal float64
+	hasSteep          bool
+	steepVal          bool
+	hasBandOffset     bool
+	bandOffset        int
 }
 
 func (c *surfaceContext) preloadChunkPreliminary(chunkX, chunkZ int) {
@@ -387,10 +398,20 @@ func (c *surfaceContext) updateXZ(x, z int) {
 	c.minSurfaceLevel = c.system.getMinSurfaceLevel(x, z)
 	c.preliminarySurfaceLevel = c.computePreliminarySurfaceLevel()
 	c.hasBiome = false
+	c.noiseValidMask = 0
+	c.hasSecondaryDepth = false
+	c.hasSteep = false
+	c.hasBandOffset = false
 }
 
 // updateY 等价原版 Context.updateY(stoneDepthAbove, surfaceDepth, stoneDepthBelow, x, y, z)。
 func (c *surfaceContext) updateY(stoneDepthAbove, surfaceDepth, stoneDepthBelow, x, y, z int) {
+	if x != c.blockX || z != c.blockZ {
+		c.noiseValidMask = 0
+		c.hasSecondaryDepth = false
+		c.hasSteep = false
+		c.hasBandOffset = false
+	}
 	c.stoneDepthAbove = stoneDepthAbove
 	c.surfaceDepth = surfaceDepth
 	c.stoneDepthBelow = stoneDepthBelow
@@ -398,6 +419,30 @@ func (c *surfaceContext) updateY(stoneDepthAbove, surfaceDepth, stoneDepthBelow,
 	c.blockY = y
 	c.blockZ = z
 	c.hasBiome = false
+}
+
+func (c *surfaceContext) secondaryDepth() float64 {
+	if !c.hasSecondaryDepth {
+		c.secondaryDepthVal = c.system.surfaceDepth(c.blockX, c.blockZ)
+		c.hasSecondaryDepth = true
+	}
+	return c.secondaryDepthVal
+}
+
+func (c *surfaceContext) bandIDAtY(y int) uint16 {
+	n := len(c.system.clayBandIDs)
+	if n == 0 {
+		return internBlock(c.system.band(c.blockX, y, c.blockZ))
+	}
+	if !c.hasBandOffset {
+		c.bandOffset = int(math.Round(c.system.noiseClayBandsOffset.Value(float64(c.blockX), 0, float64(c.blockZ)) * 4))
+		c.hasBandOffset = true
+	}
+	index := (y + c.bandOffset + n) % n
+	if index < 0 {
+		index += n
+	}
+	return c.system.clayBandIDs[index]
 }
 
 // computePreliminarySurfaceLevel 等价原版 Context.c()：
@@ -441,6 +486,9 @@ func (c *surfaceContext) biome() string {
 
 // steep 等价原版 Context.steep：相邻列高度差达到 4 格。
 func (c *surfaceContext) steep() bool {
+	if c.hasSteep {
+		return c.steepVal
+	}
 	localX := c.blockX & 15
 	localZ := c.blockZ & 15
 	zMinus := max(localZ-1, 0)
@@ -448,13 +496,17 @@ func (c *surfaceContext) steep() bool {
 	zMinusHeight := c.chunk.HeightAt(c.chunk.MinX+localX, c.chunk.MinZ+zMinus)
 	zPlusHeight := c.chunk.HeightAt(c.chunk.MinX+localX, c.chunk.MinZ+zPlus)
 	if zPlusHeight >= zMinusHeight+4 {
+		c.steepVal = true
+		c.hasSteep = true
 		return true
 	}
 	xMinus := max(localX-1, 0)
 	xPlus := min(localX+1, 15)
 	xMinusHeight := c.chunk.HeightAt(c.chunk.MinX+xMinus, c.chunk.MinZ+localZ)
 	xPlusHeight := c.chunk.HeightAt(c.chunk.MinX+xPlus, c.chunk.MinZ+localZ)
-	return xMinusHeight >= xPlusHeight+4
+	c.steepVal = xMinusHeight >= xPlusHeight+4
+	c.hasSteep = true
+	return c.steepVal
 }
 
 // coldEnoughToSnow 等价原版 Biome.coldEnoughToSnow：温度是否低于 0.15。
