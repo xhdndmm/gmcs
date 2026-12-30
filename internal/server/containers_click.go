@@ -122,6 +122,12 @@ func (s *Server) applyContainerClick(player *session, backing slotBacking, worki
 				return cursor
 			}
 		}
+		if !working[slot].IsEmpty() {
+			hotbarLimit := slotLimitAt(backing, hotbarSlot, working[slot].MaxStack())
+			if working[slot].Count > hotbarLimit {
+				return cursor
+			}
+		}
 		working[hotbarSlot], working[slot] = working[slot], working[hotbarSlot]
 		return cursor
 	case protocol.ClickModeClone:

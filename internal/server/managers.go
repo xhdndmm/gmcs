@@ -137,6 +137,7 @@ type commandStateManager struct {
 	dataStorageMu sync.RWMutex
 	dataStorage   map[string]map[string]any
 	snapshotMu    sync.Mutex
+	lecternMu     sync.Mutex
 	// stopwatchMu 保护 /stopwatch 秒表状态（见 commands_stopwatch.go）。
 	stopwatchMu  sync.Mutex
 	stopwatches  map[string]time.Time

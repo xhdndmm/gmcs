@@ -96,28 +96,7 @@ func (b enderSlotBacking) Supported(int) bool { return true }
 // openEnderChest 打开玩家自己的末影箱窗口。
 // 由会话 goroutine 调用。
 func (s *Server) openEnderChest(player *session) {
-	// 关闭上一个窗口。
-	if player.connContainer() != nil {
-		s.closeContainer(player, false)
-	}
-	if player.getOpenCraft() != nil {
-		s.closeCrafting(player, false)
-	}
-	if player.getStonecutter() != nil {
-		s.closeStonecutter(player, false)
-	}
-	if player.getSmithing() != nil {
-		s.closeSmithing(player, false)
-	}
-	if player.getAnvil() != nil {
-		s.closeAnvil(player, false)
-	}
-	if player.getGrindstone() != nil {
-		s.closeGrindstone(player, false)
-	}
-	if player.getEnchanting() != nil {
-		s.closeEnchanting(player, false)
-	}
+	s.closeAllWindows(player)
 	menuType, ok := registry.StaticEntryID("minecraft:menu", "minecraft:generic_9x3")
 	if !ok {
 		menuType = protocol.MenuTypeGeneric9x3

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -42,11 +43,16 @@ func (s *Server) loadDataStorage() error {
 		return nil
 	}
 	path := filepath.Join(s.config.WorldDir, dataStorageFileName)
-	content, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
+		return fmt.Errorf("读取 %s：%w", path, err)
+	}
+	defer func() { _ = f.Close() }()
+	content, err := io.ReadAll(io.LimitReader(f, maxDataStorageBytes+1))
+	if err != nil {
 		return fmt.Errorf("读取 %s：%w", path, err)
 	}
 	if len(content) > maxDataStorageBytes {
@@ -654,30 +660,46 @@ func storageRemovePath(root map[string]any, path string) (bool, error) {
 	return true, nil
 }
 
+const maxDataStorageDepth = 64
+
 func mergeStorageCompound(dst, src map[string]any) {
+	mergeStorageCompoundDepth(dst, src, 0)
+}
+
+func mergeStorageCompoundDepth(dst, src map[string]any, depth int) {
+	if depth >= maxDataStorageDepth {
+		return
+	}
 	for k, v := range src {
 		if srcSub, ok := v.(map[string]any); ok {
 			if dstSub, exists := dst[k].(map[string]any); exists {
-				mergeStorageCompound(dstSub, srcSub)
+				mergeStorageCompoundDepth(dstSub, srcSub, depth+1)
 				continue
 			}
 		}
-		dst[k] = cloneStorageValue(v)
+		dst[k] = cloneStorageValueDepth(v, depth+1)
 	}
 }
 
 func cloneStorageValue(v any) any {
+	return cloneStorageValueDepth(v, 0)
+}
+
+func cloneStorageValueDepth(v any, depth int) any {
+	if depth > maxDataStorageDepth {
+		return nil
+	}
 	switch typed := v.(type) {
 	case map[string]any:
 		out := make(map[string]any, len(typed))
 		for k, val := range typed {
-			out[k] = cloneStorageValue(val)
+			out[k] = cloneStorageValueDepth(val, depth+1)
 		}
 		return out
 	case []any:
 		out := make([]any, len(typed))
 		for i, val := range typed {
-			out[i] = cloneStorageValue(val)
+			out[i] = cloneStorageValueDepth(val, depth+1)
 		}
 		return out
 	default:
@@ -702,6 +724,13 @@ func storageAsFloat64(v any) (float64, bool) {
 
 // parseStorageSNBTValue 解析简化的 SNBT 值（Compound、List、引号字符串、布尔与数值）。
 func parseStorageSNBTValue(raw string) (any, error) {
+	return parseStorageSNBTValueDepth(raw, 0)
+}
+
+func parseStorageSNBTValueDepth(raw string, depth int) (any, error) {
+	if depth > maxDataStorageDepth {
+		return nil, fmt.Errorf("SNBT 嵌套深度超过上限 %d", maxDataStorageDepth)
+	}
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return nil, errors.New("空 SNBT 值")
@@ -726,7 +755,7 @@ func parseStorageSNBTValue(raw string) (any, error) {
 				return nil, fmt.Errorf("无效 Compound 字段：%s", entry)
 			}
 			key := unquoteSNBTKey(strings.TrimSpace(entry[:colon]))
-			val, err := parseStorageSNBTValue(entry[colon+1:])
+			val, err := parseStorageSNBTValueDepth(entry[colon+1:], depth+1)
 			if err != nil {
 				return nil, err
 			}
@@ -747,7 +776,7 @@ func parseStorageSNBTValue(raw string) (any, error) {
 			if elem == "" {
 				continue
 			}
-			val, err := parseStorageSNBTValue(elem)
+			val, err := parseStorageSNBTValueDepth(elem, depth+1)
 			if err != nil {
 				return nil, err
 			}
@@ -834,6 +863,13 @@ func unquoteSNBTKey(key string) string {
 }
 
 func formatStorageSNBT(v any) string {
+	return formatStorageSNBTDepth(v, 0)
+}
+
+func formatStorageSNBTDepth(v any, depth int) string {
+	if depth > maxDataStorageDepth {
+		return "{...}"
+	}
 	switch typed := v.(type) {
 	case map[string]any:
 		if len(typed) == 0 {
@@ -846,7 +882,7 @@ func formatStorageSNBT(v any) string {
 		sort.Strings(keys)
 		parts := make([]string, 0, len(keys))
 		for _, k := range keys {
-			parts = append(parts, k+": "+formatStorageSNBT(typed[k]))
+			parts = append(parts, k+": "+formatStorageSNBTDepth(typed[k], depth+1))
 		}
 		return "{" + strings.Join(parts, ", ") + "}"
 	case []any:
@@ -855,7 +891,7 @@ func formatStorageSNBT(v any) string {
 		}
 		parts := make([]string, len(typed))
 		for i, elem := range typed {
-			parts[i] = formatStorageSNBT(elem)
+			parts[i] = formatStorageSNBTDepth(elem, depth+1)
 		}
 		return "[" + strings.Join(parts, ", ") + "]"
 	case string:

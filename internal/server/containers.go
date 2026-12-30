@@ -1521,6 +1521,10 @@ func (b containerSlotBacking) Get(index int) item.Stack {
 func (b containerSlotBacking) Set(index int, stack item.Stack) {
 	if index < len(b.container.slots) {
 		b.container.mu.Lock()
+		if b.container.closed {
+			b.container.mu.Unlock()
+			return
+		}
 		changed := !b.container.slots[index].Equal(stack)
 		b.container.slots[index] = stack
 		b.container.mu.Unlock()
@@ -1881,16 +1885,57 @@ func (s *Server) handleContainerClick(player *session, click protocol.ContainerC
 		working[merchantResultSlot] = merchant.OutputFor(working)
 	}
 
+	// 共享容器原子 CAS 提交：持锁校验容器未关闭且本次修改涉及的容器槽位未被并发
+	// 修改（防止多人/漏斗并发点击产生 TOCTOU 刷物或吞物）。冲突时放弃提交并重同步。
+	var committedSharedSlots []int
+	if simple, isShared := backing.(containerSlotBacking); isShared && simple.container != nil {
+		containerSlots := len(simple.container.slots)
+		simple.container.mu.Lock()
+		conflict := simple.container.closed
+		if !conflict {
+			for i := 0; i < containerSlots && i < len(working); i++ {
+				if !working[i].Equal(before[i]) && !simple.container.slots[i].Equal(before[i]) {
+					conflict = true
+					break
+				}
+			}
+		}
+		if conflict {
+			simple.container.mu.Unlock()
+			s.resyncWindowContents(player, windowID, backing, openContainer)
+			return
+		}
+		for i := 0; i < containerSlots && i < len(working); i++ {
+			if !working[i].Equal(before[i]) {
+				simple.container.slots[i] = working[i]
+				committedSharedSlots = append(committedSharedSlots, i)
+			}
+		}
+		simple.container.mu.Unlock()
+		if len(committedSharedSlots) > 0 {
+			s.flushContainer(simple.container)
+			for _, idx := range committedSharedSlots {
+				s.broadcastContainerSlot(simple.container, idx, working[idx], player)
+			}
+		}
+	}
+
 	// 只有真正下发槽位更新时才推进状态号：windowState 必须等于最后发给
 	// 客户端的槽位状态号，否则下一次合法点击会被误判为失步（例如空点击）。
 	stateSent := false
+	sharedCount := 0
+	if simple, isShared := backing.(containerSlotBacking); isShared && simple.container != nil {
+		sharedCount = len(simple.container.slots)
+	}
 	for i := range working {
 		if !working[i].Equal(before[i]) {
 			if !stateSent {
 				player.windowState++
 				stateSent = true
 			}
-			backing.Set(i, working[i])
+			if i >= sharedCount {
+				backing.Set(i, working[i])
+			}
 			player.tryWrite(protocol.EncodeSetContainerSlot(windowID, player.windowState, int16(i), working[i].AppendSlot(nil)))
 		}
 	}

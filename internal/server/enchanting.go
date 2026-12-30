@@ -182,28 +182,7 @@ func isEnchantingTableState(state uint16) bool {
 
 // openEnchanting 打开附魔台窗口（右键附魔台）。由会话 goroutine 调用。
 func (s *Server) openEnchanting(player *session, x, y, z int) {
-	// 关闭上一个窗口（原版同一时间只允许一个活动窗口）。
-	if player.connContainer() != nil {
-		s.closeContainer(player, false)
-	}
-	if player.getOpenCraft() != nil {
-		s.closeCrafting(player, false)
-	}
-	if player.getStonecutter() != nil {
-		s.closeStonecutter(player, false)
-	}
-	if player.getSmithing() != nil {
-		s.closeSmithing(player, false)
-	}
-	if player.getAnvil() != nil {
-		s.closeAnvil(player, false)
-	}
-	if player.getGrindstone() != nil {
-		s.closeGrindstone(player, false)
-	}
-	if player.getEnchanting() != nil {
-		s.closeEnchanting(player, false)
-	}
+	s.closeAllWindows(player)
 	menuType, ok := registry.StaticEntryID("minecraft:menu", "minecraft:enchantment")
 	if !ok {
 		return
@@ -603,6 +582,9 @@ func (s *Server) applyEnchantment(player *session, state *enchantingState, slot,
 	rng := &javaRandom{}
 	list := enchantingResults(rng, int64(seed), input, slot, cost)
 	if len(list) == 0 {
+		return
+	}
+	if input.IsEmpty() || input.Count != 1 {
 		return
 	}
 

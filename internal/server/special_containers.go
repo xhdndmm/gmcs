@@ -334,14 +334,32 @@ func (s *Server) handleLecternButton(player *session, buttonID int32) {
 		// 原版 LecternMenu.clickMenuButton(BUTTON_TAKE_BOOK) 检查 player.mayBuild()
 		// （生存/创造模式可取书，冒险/旁观模式禁止）；与命令方块所需的
 		// canUseGameMasterBlocks（创造模式且具备 OP 权限）区分开。
-		if !s.canTakeLecternBook(player) {
+		if !s.canTakeLecternBook(player) || !s.lecternStillValid(player, state) {
 			return
 		}
 		_ = pages
-		book := state.removeBook()
+		state.mu.Lock()
+		dim, pos := state.dim, state.pos
+		state.mu.Unlock()
+
+		s.lecternMu.Lock()
+		var book item.Stack
+		if w := s.worldFor(dim); w != nil {
+			if entity, err := w.BlockEntityAt(pos[0], pos[1], pos[2]); err == nil && len(entity.Items) > 0 {
+				book = stackFromContainer(entity.Items[0])
+			}
+		}
+		_ = state.removeBook()
 		if book.IsEmpty() {
+			s.lecternMu.Unlock()
+			player.tryWrite(protocol.EncodeSetContainerSlot(player.windowID, player.windowState, lecternSlotBook, item.Empty().AppendSlot(nil)))
+			s.syncLecternPage(player, state)
 			return
 		}
+		s.setLecternBookState(player, state, false)
+		s.flushLectern(state)
+		s.lecternMu.Unlock()
+
 		if remaining, changed := player.inventory.Add(book); remaining > 0 {
 			left := book
 			left.Count = remaining
@@ -351,10 +369,7 @@ func (s *Server) handleLecternButton(player *session, buttonID int32) {
 				player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), player.inventory.Get(slot).AppendSlot(nil)))
 			}
 		}
-		s.setLecternBookState(player, state, false)
-		s.flushLectern(state)
-		player.tryWrite(protocol.EncodeSetContainerSlot(player.windowID, player.windowState, lecternSlotBook, item.Empty().AppendSlot(nil)))
-		s.syncLecternPage(player, state)
+		s.syncLecternWindowBook(dim, pos, item.Empty())
 	}
 }
 
@@ -1125,6 +1140,9 @@ func (s *Server) closeAllWindows(player *session) {
 	}
 	if player.getLectern() != nil {
 		s.closeLectern(player, false)
+	}
+	if player.getOpenEnder() {
+		s.closeEnderChest(player, false)
 	}
 }
 
