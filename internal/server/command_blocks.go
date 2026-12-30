@@ -122,7 +122,7 @@ func (s *Server) executeCommandBlockChain(dim world.Dimension, pos [3]int, state
 	commandText := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(entity.Command), "/"))
 	success := int32(0)
 	if commandText != "" {
-		executor := &session{server: s, name: "CommandBlock", writer: io.Discard, system: true}
+		executor := &session{server: s, name: "CommandBlock", writer: io.Discard, system: true, systemLevel: 2}
 		source := commandSource{
 			x: float64(pos[0]) + 0.5, y: float64(pos[1]), z: float64(pos[2]) + 0.5, dim: dim,
 		}

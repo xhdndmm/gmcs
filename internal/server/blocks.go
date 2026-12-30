@@ -998,6 +998,9 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 		(isWaterState(existing) || concreteAdjacentWater(w, placeX, placeY, placeZ)) {
 		state = concrete
 	}
+	if isOperatorOnlyBlockName(name) && (player == nil || s.opLevel(player.name) < 2 || player.gameModeID() != uint8(config.GameModeCreative)) {
+		return
+	}
 	if !w.SetBlockLoaded(placeX, placeY, placeZ, state) {
 		return
 	}
@@ -1009,7 +1012,7 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	if placedName, ok := s.blockNameOf(state); ok && isPlayerHeadBlockName(placedName) {
 		s.placePlayerHeadBlockEntity(w, placeX, placeY, placeZ, stack)
 	}
-	s.applyPlacedBlockEntityData(w, dim, [3]int{placeX, placeY, placeZ}, stack)
+	s.applyPlacedBlockEntityData(player, w, dim, [3]int{placeX, placeY, placeZ}, stack)
 	// F45：方块放置音效只新增广播，不改变放置流程或优先级。
 	s.playBlockPlaceSoundF45(dim, placeX, placeY, placeZ, state)
 	if isOxidizableCopperState(state) {
@@ -1595,6 +1598,13 @@ func (s *Server) handleSetCreativeSlot(player *session, slot int, itemID int32, 
 	if !ok {
 		slog.Debug("未知的物品 ID", "name", player.name, "itemID", itemID)
 		return
+	}
+	if s.opLevel(player.name) < 2 {
+		if isOperatorOnlyItemName(name) {
+			slog.Warn("非 OP 创造模式玩家尝试获取管理员专属物品，已拒绝", "name", player.name, "item", name)
+			return
+		}
+		components = stripPrivilegedCreativeComponents(components)
 	}
 	stack, err := item.FromName(name, count)
 	if err != nil {
@@ -3081,4 +3091,48 @@ func (s *Server) clearLodestoneTrackers(dim world.Dimension, x, y, z int) {
 			player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), cleared.AppendSlot(nil)))
 		}
 	}
+}
+
+func isOperatorOnlyBlockName(name string) bool {
+	switch name {
+	case "minecraft:command_block",
+		"minecraft:repeating_command_block",
+		"minecraft:chain_command_block",
+		"minecraft:structure_block",
+		"minecraft:jigsaw":
+		return true
+	default:
+		return false
+	}
+}
+
+func isOperatorOnlyItemName(name string) bool {
+	if isOperatorOnlyBlockName(name) {
+		return true
+	}
+	switch name {
+	case "minecraft:command_block_minecart",
+		"minecraft:debug_stick":
+		return true
+	default:
+		return false
+	}
+}
+
+// stripPrivilegedCreativeComponents 为非 OP 创造模式玩家剥离可注入特权 NBT 的物品组件
+// （minecraft:entity_data=56、minecraft:bucket_entity_data=57、minecraft:block_entity_data=58）。
+func stripPrivilegedCreativeComponents(components []item.RawComponent) []item.RawComponent {
+	if len(components) == 0 {
+		return components
+	}
+	filtered := make([]item.RawComponent, 0, len(components))
+	for _, c := range components {
+		switch c.ID {
+		case 56, 57, item.ComponentBlockEntityData:
+			continue
+		default:
+			filtered = append(filtered, c)
+		}
+	}
+	return filtered
 }

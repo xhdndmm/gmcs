@@ -444,7 +444,7 @@ func TestP5BlockEntityDataMergeBoundaries(t *testing.T) {
 	payload = append(payload, anonymous...)
 	stack, _ := item.FromName("minecraft:chest", 1)
 	stack = stack.WithComponent(item.ComponentBlockEntityData, payload)
-	instance.applyPlacedBlockEntityData(w, world.DimensionOverworld, [3]int{bx, by, bz}, stack)
+	instance.applyPlacedBlockEntityData(nil, w, world.DimensionOverworld, [3]int{bx, by, bz}, stack)
 	stored, err := w.BlockEntityAt(bx, by, bz)
 	if err != nil || stored.TypeID != lecternID || stored.LecternPage != 4 {
 		t.Fatalf("mismatched block_entity_data overwrote entity: %+v err=%v", stored, err)

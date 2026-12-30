@@ -175,8 +175,39 @@ func DecodeNetwork(raw []byte) (Compound, error) {
 }
 
 type decoder struct {
-	data   []byte
-	offset int
+	data     []byte
+	offset   int
+	maxNodes int
+	nodes    int
+}
+
+func (d *decoder) countNode() error {
+	if d.maxNodes > 0 {
+		d.nodes++
+		if d.nodes > d.maxNodes {
+			return errors.New("NBT 节点数超过上限")
+		}
+	}
+	return nil
+}
+
+// DecodeLimited 在总字节数与总节点数预算内解码标准 NBT（供客户端网络数据路径使用）。
+func DecodeLimited(data []byte, maxBytes, maxNodes int) (Compound, error) {
+	if maxBytes > 0 && len(data) > maxBytes {
+		return nil, fmt.Errorf("NBT 载荷过大：%d > %d", len(data), maxBytes)
+	}
+	d := &decoder{data: data, maxNodes: maxNodes}
+	tag, err := d.byte()
+	if err != nil {
+		return nil, err
+	}
+	if tag != TagCompound {
+		return nil, fmt.Errorf("期望根复合标签，实际为 %d", tag)
+	}
+	if _, err := d.str(); err != nil {
+		return nil, err
+	}
+	return d.compound(0)
 }
 
 func (d *decoder) remaining() int { return len(d.data) - d.offset }
@@ -267,7 +298,14 @@ func (d *decoder) list(depth int) ([]any, error) {
 	if tag == TagEnd && length > 0 {
 		return nil, errors.New("NBT 空元素类型的非空列表")
 	}
-	values := make([]any, 0, length)
+	if int(length) > d.remaining() {
+		return nil, io.ErrUnexpectedEOF
+	}
+	initCap := int(length)
+	if initCap > 1024 {
+		initCap = 1024
+	}
+	values := make([]any, 0, initCap)
 	for i := int32(0); i < length; i++ {
 		value, err := d.value(tag, depth+1)
 		if err != nil {
@@ -281,6 +319,9 @@ func (d *decoder) list(depth int) ([]any, error) {
 func (d *decoder) value(tag byte, depth int) (any, error) {
 	if depth > MaxDepth {
 		return nil, errors.New("NBT 嵌套过深")
+	}
+	if err := d.countNode(); err != nil {
+		return nil, err
 	}
 	switch tag {
 	case TagByte:

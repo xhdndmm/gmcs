@@ -171,6 +171,9 @@ func (s *Server) canUseCommand(player *session, command commandSpec) bool {
 	// 服务器自身的函数执行来源（#minecraft:load / tick 与 /schedule）
 	// 与原版控制台一样不受玩家权限限制。
 	if player.system {
+		if player.systemLevel > 0 {
+			return player.systemLevel >= command.Level
+		}
 		return true
 	}
 	if s.opLevel(player.name) >= command.Level {
