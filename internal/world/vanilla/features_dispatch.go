@@ -1293,7 +1293,7 @@ func (r *Router) applyFallenTreeDecorators(chunk *GeneratedChunk, world *feature
 					}
 					px, pz := position.x+direction.dx, position.z+direction.dz
 					if treeViewInRange(chunk, world, px, position.y, pz) && treeViewBlockAt(chunk, world, px, position.y, pz).IsAir() {
-						setTreeBlock(chunk, world, px, position.y, pz, vineState(multifaceDirections[direction.opposite].name))
+						setTreeBlock(chunk, world, px, position.y, pz, vineStaticState(multifaceDirections[direction.opposite].name))
 					}
 				}
 			}

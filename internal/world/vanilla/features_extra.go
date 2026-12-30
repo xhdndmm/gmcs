@@ -73,6 +73,10 @@ func parseExtraFeature(kind string, config json.RawMessage) (*extraFeature, bool
 			ef.parsed = parseDripstoneClusterConfiguration(config)
 		case "minecraft:pointed_dripstone":
 			ef.parsed = parsePointedDripstoneConfiguration(config)
+		case "minecraft:underwater_magma":
+			if cfg, ok := parseUnderwaterMagmaConfig(config); ok {
+				ef.parsed = cfg
+			}
 		}
 		return ef, true
 	default:
@@ -105,7 +109,7 @@ func (r *Router) placeExtra(chunk *GeneratedChunk, world *featureWorld, random *
 	case "minecraft:sea_pickle":
 		r.placeSeaPickle(chunk, random, feature.config, x, y, z)
 	case "minecraft:underwater_magma":
-		r.placeUnderwaterMagmaInWorld(world, chunk, random, feature.config, x, y, z)
+		r.placeUnderwaterMagmaFeature(world, chunk, random, feature, x, y, z)
 	case "minecraft:freeze_top_layer":
 		r.placeFreezeTopLayer(chunk, random, x, y, z)
 	case "minecraft:forest_rock":
@@ -239,9 +243,35 @@ func placeVines(chunk *GeneratedChunk, world *featureWorld, x, y, z int) {
 	for _, dir := range multifaceDirections[1:] {
 		support := treeViewBlockAt(chunk, world, x+dir.dx, y+dir.dy, z+dir.dz)
 		if vineSupport(support, dir) {
-			setTreeBlock(chunk, world, x, y, z, vineState(dir.name))
+			setTreeBlock(chunk, world, x, y, z, vineStaticState(dir.name))
 			return
 		}
+	}
+}
+
+var (
+	vineNorthBlock = SurfaceBlock{Name: "minecraft:vine", Properties: map[string]string{"north": "true", "south": "false", "east": "false", "west": "false", "up": "false"}}
+	vineSouthBlock = SurfaceBlock{Name: "minecraft:vine", Properties: map[string]string{"north": "false", "south": "true", "east": "false", "west": "false", "up": "false"}}
+	vineEastBlock  = SurfaceBlock{Name: "minecraft:vine", Properties: map[string]string{"north": "false", "south": "false", "east": "true", "west": "false", "up": "false"}}
+	vineWestBlock  = SurfaceBlock{Name: "minecraft:vine", Properties: map[string]string{"north": "false", "south": "false", "east": "false", "west": "true", "up": "false"}}
+	vineUpBlock    = SurfaceBlock{Name: "minecraft:vine", Properties: map[string]string{"north": "false", "south": "false", "east": "false", "west": "false", "up": "true"}}
+)
+
+// vineStaticState 返回不可变的单面藤蔓方块状态，供只读放置路径复用以消除 map 分配。
+func vineStaticState(face string) SurfaceBlock {
+	switch face {
+	case "north":
+		return vineNorthBlock
+	case "south":
+		return vineSouthBlock
+	case "east":
+		return vineEastBlock
+	case "west":
+		return vineWestBlock
+	case "up":
+		return vineUpBlock
+	default:
+		return vineState(face)
 	}
 }
 
@@ -427,19 +457,45 @@ func (r *Router) placeUnderwaterMagmaInWorld(world *featureWorld, chunk *Generat
 	r.placeUnderwaterMagmaWithView(world, random, raw, x, y, z)
 }
 
+type underwaterMagmaConfig struct {
+	SearchRange int     `json:"floor_search_range"`
+	Probability float32 `json:"placement_probability_per_valid_position"`
+	Radius      int     `json:"placement_radius_around_floor"`
+}
+
+func parseUnderwaterMagmaConfig(raw json.RawMessage) (underwaterMagmaConfig, bool) {
+	var encoded underwaterMagmaConfig
+	if json.Unmarshal(raw, &encoded) != nil {
+		return underwaterMagmaConfig{}, false
+	}
+	return encoded, true
+}
+
+func (r *Router) placeUnderwaterMagmaFeature(world *featureWorld, chunk *GeneratedChunk, random *legacyRandom, feature extraFeature, x, y, z int) {
+	var view dripstoneBlockAccess = chunk
+	if world != nil {
+		view = world
+	}
+	if cfg, ok := feature.parsed.(underwaterMagmaConfig); ok {
+		r.placeUnderwaterMagmaWithConfig(view, random, cfg, x, y, z)
+		return
+	}
+	r.placeUnderwaterMagmaWithView(view, random, feature.config, x, y, z)
+}
+
 func (r *Router) placeUnderwaterMagmaWithView(view dripstoneBlockAccess, random *legacyRandom, raw json.RawMessage, x, y, z int) {
+	cfg, ok := parseUnderwaterMagmaConfig(raw)
+	if !ok {
+		return
+	}
+	r.placeUnderwaterMagmaWithConfig(view, random, cfg, x, y, z)
+}
+
+func (r *Router) placeUnderwaterMagmaWithConfig(view dripstoneBlockAccess, random *legacyRandom, encoded underwaterMagmaConfig, x, y, z int) {
 	// 复刻 1.21.11 UnderwaterMagmaFeature（ezl）：先按 Column.scan 沿水柱
 	// 找到水下固体地板，然后以地板为中心遍历 3D 立方体；每个位置无条件
 	// 消耗一次 nextFloat 与 placement_probability 比较，再判断是否被
 	// 上方完整面和四个水平完整面包围（非空气/水），满足则替换为岩浆块。
-	var encoded struct {
-		SearchRange int     `json:"floor_search_range"`
-		Probability float32 `json:"placement_probability_per_valid_position"`
-		Radius      int     `json:"placement_radius_around_floor"`
-	}
-	if json.Unmarshal(raw, &encoded) != nil {
-		return
-	}
 	column, ok := dripstoneColumnScan(view, x, y, z, encoded.SearchRange,
 		func(block SurfaceBlock) bool { return block.Name == "minecraft:water" },
 		func(block SurfaceBlock) bool { return block.Name != "minecraft:water" })
@@ -467,7 +523,7 @@ func (r *Router) placeUnderwaterMagmaWithView(view dripstoneBlockAccess, random 
 					continue
 				}
 				supported := true
-				for _, dir := range [][2]int{{0, -1}, {1, 0}, {0, 1}, {-1, 0}} {
+				for _, dir := range [4][2]int{{0, -1}, {1, 0}, {0, 1}, {-1, 0}} {
 					if !solidRenderBlock(view.BlockAt(px+dir[0], py, pz+dir[1])) {
 						supported = false
 						break
@@ -484,6 +540,41 @@ func (r *Router) placeUnderwaterMagmaWithView(view dripstoneBlockAccess, random 
 	_ = placed
 }
 
+var (
+	snowLayer1Block    = SurfaceBlock{Name: "minecraft:snow", Properties: map[string]string{"layers": "1"}}
+	snowyGrassBlock    = SurfaceBlock{Name: "minecraft:grass_block", Properties: map[string]string{"snowy": "true"}}
+	snowyPodzolBlock   = SurfaceBlock{Name: "minecraft:podzol", Properties: map[string]string{"snowy": "true"}}
+	snowyMyceliumBlock = SurfaceBlock{Name: "minecraft:mycelium", Properties: map[string]string{"snowy": "true"}}
+)
+
+func snowySurfaceVariant(below SurfaceBlock) (SurfaceBlock, bool) {
+	var preset SurfaceBlock
+	switch below.Name {
+	case "minecraft:grass_block":
+		preset = snowyGrassBlock
+	case "minecraft:podzol":
+		preset = snowyPodzolBlock
+	case "minecraft:mycelium":
+		preset = snowyMyceliumBlock
+	default:
+		return SurfaceBlock{}, false
+	}
+	if len(below.Properties) == 0 {
+		return preset, true
+	}
+	if len(below.Properties) == 1 {
+		if _, ok := below.Properties["snowy"]; ok {
+			return preset, true
+		}
+	}
+	properties := make(map[string]string, len(below.Properties)+1)
+	for key, value := range below.Properties {
+		properties[key] = value
+	}
+	properties["snowy"] = "true"
+	return SurfaceBlock{Name: below.Name, Properties: properties}, true
+}
+
 func (r *Router) placeFreezeTopLayer(chunk *GeneratedChunk, random *legacyRandom, x, y, z int) {
 	// 复刻 SnowAndFreezeFeature：只对 MOTION_BLOCKING 高度处的空气/水做
 	// shouldSnow/shouldFreeze 判定，不能无条件把海水冻成冰。
@@ -491,7 +582,6 @@ func (r *Router) placeFreezeTopLayer(chunk *GeneratedChunk, random *legacyRandom
 	if err != nil {
 		return
 	}
-	system := &SurfaceSystem{seaLevel: r.setting.SeaLevel}
 	for px := chunk.MinX; px < chunk.MinX+16; px++ {
 		for pz := chunk.MinZ; pz < chunk.MinZ+16; pz++ {
 			top := chunkHeightmap(chunk, px, pz, "MOTION_BLOCKING")
@@ -504,11 +594,7 @@ func (r *Router) placeFreezeTopLayer(chunk *GeneratedChunk, random *legacyRandom
 			above := chunk.BlockAt(px, top+1, pz)
 			biomeName := biomes.BiomeAtBlock(px, top, pz)
 			climate := biomes.Climate(biomeName)
-			context := &surfaceContext{
-				system: system, biomeName: biomeName, climate: climate,
-				blockX: px, blockY: top, blockZ: pz,
-			}
-			coldEnough := context.heightAdjustedTemperature() < 0.15
+			coldEnough := climate.heightAdjustedTemperature(px, top, pz) < 0.15
 			if coldEnough && freezeWaterSource(below) && above.IsAir() {
 				chunk.SetBlock(px, top, pz, SurfaceBlock{Name: "minecraft:ice"})
 			}
@@ -516,15 +602,9 @@ func (r *Router) placeFreezeTopLayer(chunk *GeneratedChunk, random *legacyRandom
 				below.Name != "minecraft:water" && isSolidBlock(below) {
 				// Blocks.SNOW.defaultBlockState() 的 layers 默认为 1；显式写出
 				// 属性，避免无属性状态在下游序列化时被当成 0 层。
-				chunk.SetBlock(px, top+1, pz, SurfaceBlock{Name: "minecraft:snow", Properties: map[string]string{"layers": "1"}})
-				if below.Name == "minecraft:grass_block" || below.Name == "minecraft:podzol" ||
-					below.Name == "minecraft:mycelium" {
-					properties := map[string]string{}
-					for key, value := range below.Properties {
-						properties[key] = value
-					}
-					properties["snowy"] = "true"
-					chunk.SetBlock(px, top, pz, SurfaceBlock{Name: below.Name, Properties: properties})
+				chunk.SetBlock(px, top+1, pz, snowLayer1Block)
+				if snowy, ok := snowySurfaceVariant(below); ok {
+					chunk.SetBlock(px, top, pz, snowy)
 				}
 			}
 		}

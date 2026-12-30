@@ -321,6 +321,12 @@ func (r *Router) placeTreeLog(chunk *GeneratedChunk, world *featureWorld, config
 	return true
 }
 
+var (
+	logAxisXProps = map[string]string{"axis": "x"}
+	logAxisYProps = map[string]string{"axis": "y"}
+	logAxisZProps = map[string]string{"axis": "z"}
+)
+
 func (r *Router) placeTreeLogAxis(chunk *GeneratedChunk, world *featureWorld, configuration treeConfiguration, random *legacyRandom, x, y, z int, axis string) bool {
 	current := treeViewBlockAt(chunk, world, x, y, z)
 	if !treeReplaceableByTrees(current) {
@@ -331,12 +337,27 @@ func (r *Router) placeTreeLogAxis(chunk *GeneratedChunk, world *featureWorld, co
 		trunk = configuration.trunkProvider.sampleAt(random, x, y, z)
 	}
 	if axis != "" && isLogSurfaceName(trunk.Name) {
-		props := make(map[string]string, len(trunk.Properties)+1)
-		for k, v := range trunk.Properties {
-			props[k] = v
+		if trunk.Properties["axis"] != axis {
+			if len(trunk.Properties) == 0 || (len(trunk.Properties) == 1 && trunk.Properties["axis"] != "") {
+				switch axis {
+				case "x":
+					trunk.Properties = logAxisXProps
+				case "y":
+					trunk.Properties = logAxisYProps
+				case "z":
+					trunk.Properties = logAxisZProps
+				default:
+					trunk.Properties = map[string]string{"axis": axis}
+				}
+			} else {
+				props := make(map[string]string, len(trunk.Properties)+1)
+				for k, v := range trunk.Properties {
+					props[k] = v
+				}
+				props["axis"] = axis
+				trunk.Properties = props
+			}
 		}
-		props["axis"] = axis
-		trunk.Properties = props
 	}
 	setTreeBlock(chunk, world, x, y, z, trunk)
 	r.treeLogs = append(r.treeLogs, featurePosition{x: x, y: y, z: z})

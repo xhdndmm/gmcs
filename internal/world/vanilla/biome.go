@@ -6,6 +6,7 @@ package vanilla
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/binary"
@@ -13,7 +14,7 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"sort"
+	"slices"
 )
 
 // BiomeParameterFileName 是 overworld 多噪声群系参数表的数据文件。
@@ -887,13 +888,13 @@ func buildRTreeItem(items []rTreeBuildItem) rTreeBuildItem {
 }
 
 func sortRTreeByDim(items []rTreeBuildItem, dim int) {
-	sort.Slice(items, func(i, j int) bool {
-		ci := items[i].min[dim] + items[i].max[dim]
-		cj := items[j].min[dim] + items[j].max[dim]
-		if ci != cj {
-			return ci < cj
+	slices.SortFunc(items, func(a, b rTreeBuildItem) int {
+		ca := a.min[dim] + a.max[dim]
+		cb := b.min[dim] + b.max[dim]
+		if ca != cb {
+			return cmp.Compare(ca, cb)
 		}
-		return items[i].minPointIdx < items[j].minPointIdx
+		return cmp.Compare(a.minPointIdx, b.minPointIdx)
 	})
 }
 

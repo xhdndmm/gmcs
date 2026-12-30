@@ -136,27 +136,69 @@ func dripstoneThicknesses(height int, tipMerge bool) []string {
 	return out
 }
 
+const (
+	dripstoneThickTip = iota
+	dripstoneThickTipMerge
+	dripstoneThickFrustum
+	dripstoneThickMiddle
+	dripstoneThickBase
+)
+
+// pointedDripstoneStates 预分配全部 2×5×2=20 种不可变 pointed_dripstone 方块状态，
+// 避免在 dripstoneGrowPointed 热路径中为每个方块分配 map[string]string。
+var pointedDripstoneStates = func() [2][5][2]SurfaceBlock {
+	dirs := [2]string{"down", "up"}
+	thicks := [5]string{"tip", "tip_merge", "frustum", "middle", "base"}
+	waters := [2]string{"false", "true"}
+	var table [2][5][2]SurfaceBlock
+	for d, dir := range dirs {
+		for t, thick := range thicks {
+			for w, water := range waters {
+				table[d][t][w] = SurfaceBlock{
+					Name: "minecraft:pointed_dripstone",
+					Properties: map[string]string{
+						"vertical_direction": dir,
+						"thickness":          thick,
+						"waterlogged":        water,
+					},
+				}
+			}
+		}
+	}
+	return table
+}()
+
 // dripstoneGrowPointed 对应 DripstoneUtils.growPointedDripstone。
 func dripstoneGrowPointed(view dripstoneBlockAccess, x, y, z, direction int, height int, tipMerge bool) {
-	if !dripstoneIsBase(view.BlockAt(x, y-direction, z)) {
+	if height <= 0 || !dripstoneIsBase(view.BlockAt(x, y-direction, z)) {
 		return
 	}
-	cx, cy, cz := x, y, z
-	for _, thickness := range dripstoneThicknesses(height, tipMerge) {
-		waterlogged := hasWaterFluid(view.BlockAt(cx, cy, cz))
-		dir := "down"
-		if direction > 0 {
-			dir = "up"
+	dirIdx := 0
+	if direction > 0 {
+		dirIdx = 1
+	}
+	cy := y
+	for step := 0; step < height; step++ {
+		var thickIdx int
+		switch {
+		case step == height-1:
+			if tipMerge {
+				thickIdx = dripstoneThickTipMerge
+			} else {
+				thickIdx = dripstoneThickTip
+			}
+		case step == height-2:
+			thickIdx = dripstoneThickFrustum
+		case step == 0:
+			thickIdx = dripstoneThickBase
+		default:
+			thickIdx = dripstoneThickMiddle
 		}
-		state := SurfaceBlock{
-			Name: "minecraft:pointed_dripstone",
-			Properties: map[string]string{
-				"vertical_direction": dir,
-				"thickness":          thickness,
-				"waterlogged":        boolString(waterlogged),
-			},
+		waterIdx := 0
+		if hasWaterFluid(view.BlockAt(x, cy, z)) {
+			waterIdx = 1
 		}
-		view.SetBlock(cx, cy, cz, state)
+		view.SetBlock(x, cy, z, pointedDripstoneStates[dirIdx][thickIdx][waterIdx])
 		cy += direction
 	}
 }

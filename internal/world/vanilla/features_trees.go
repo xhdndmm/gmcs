@@ -5,9 +5,10 @@
 package vanilla
 
 import (
+	"cmp"
 	"fmt"
 	"math"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 
@@ -15,8 +16,8 @@ import (
 )
 
 func sortFeaturePositionsByY(positions []featurePosition) {
-	sort.SliceStable(positions, func(i, j int) bool {
-		return positions[i].y < positions[j].y
+	slices.SortStableFunc(positions, func(a, b featurePosition) int {
+		return cmp.Compare(a.y, b.y)
 	})
 }
 
@@ -199,7 +200,7 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, world *featureWorld,
 					}
 					px, pz := log.x+direction.dx, log.z+direction.dz
 					if treeViewInRange(chunk, world, px, log.y, pz) && treeViewBlockAt(chunk, world, px, log.y, pz).IsAir() {
-						setDecoration(px, log.y, pz, vineState(multifaceDirections[direction.opposite].name))
+						setDecoration(px, log.y, pz, vineStaticState(multifaceDirections[direction.opposite].name))
 					}
 				}
 			}
@@ -215,7 +216,7 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, world *featureWorld,
 					if !treeViewInRange(chunk, world, px, py, pz) || !treeViewBlockAt(chunk, world, px, py, pz).IsAir() {
 						continue
 					}
-					vine := vineState(multifaceDirections[direction.opposite].name)
+					vine := vineStaticState(multifaceDirections[direction.opposite].name)
 					setDecoration(px, py, pz, vine)
 					for extension := 1; extension <= 4; extension++ {
 						if !treeViewInRange(chunk, world, px, py-extension, pz) || !treeViewBlockAt(chunk, world, px, py-extension, pz).IsAir() {
@@ -973,6 +974,10 @@ func (r *Router) placeOre(world *featureWorld, random *legacyRandom, configurati
 	}()
 	worldMinY := world.source.MinY
 	worldMaxY := worldMinY + world.source.Height - 1
+	covMinX := (world.source.ChunkX - 1) << 4
+	covMaxX := ((world.source.ChunkX + 2) << 4) - 1
+	covMinZ := (world.source.ChunkZ - 1) << 4
+	covMaxZ := ((world.source.ChunkZ + 2) << 4) - 1
 	strideZ := sizeX * sizeY
 	for i := 0; i < targetCount; i++ {
 		ellipsoidRadius := centers[i*4+3]
@@ -986,13 +991,25 @@ func (r *Router) placeOre(world *featureWorld, random *legacyRandom, configurati
 		endX := max(int(math.Floor(centerX+ellipsoidRadius)), startX)
 		endY := max(int(math.Floor(centerY+ellipsoidRadius)), startY)
 		endZ := max(int(math.Floor(centerZ+ellipsoidRadius)), startZ)
+		if startX < covMinX {
+			startX = covMinX
+		}
+		if endX > covMaxX {
+			endX = covMaxX
+		}
+		if startZ < covMinZ {
+			startZ = covMinZ
+		}
+		if endZ > covMaxZ {
+			endZ = covMaxZ
+		}
 		if startY < worldMinY {
 			startY = worldMinY
 		}
 		if endY > worldMaxY {
 			endY = worldMaxY
 		}
-		if startY > endY {
+		if startX > endX || startY > endY || startZ > endZ {
 			continue
 		}
 		for x := startX; x <= endX; x++ {
@@ -1024,9 +1041,6 @@ func (r *Router) placeOre(world *featureWorld, random *legacyRandom, configurati
 						continue
 					}
 					visited[wordIdx] |= bitMask
-					if !world.coversChunk(x, z) {
-						continue
-					}
 					currentID := world.BlockIDAt(x, y, z)
 					for ti := range configuration.targets {
 						target := &configuration.targets[ti]
