@@ -80,6 +80,10 @@ func syncDir(path string) {
 	}
 }
 
+var regionJournalWriterPool = sync.Pool{
+	New: func() any { return bufio.NewWriterSize(io.Discard, 16*1024) },
+}
+
 // writeRegionJournal 原子安装日志：先写 .journal.tmp，fsync 后 rename，
 // 再同步目录。日志包含完整新头部、最终大小和所有新扇区数据。
 func writeRegionJournal(path string, header []byte, finalSize int64, writes []regionWrite) error {
@@ -113,12 +117,15 @@ func writeRegionJournal(path string, header []byte, finalSize int64, writes []re
 		_ = os.Remove(temp)
 		return err
 	}
-	writer := bufio.NewWriterSize(file, 16*1024)
-	hash := crc32.NewIEEE()
+	writer := regionJournalWriterPool.Get().(*bufio.Writer)
+	writer.Reset(file)
+	defer func() {
+		writer.Reset(io.Discard)
+		regionJournalWriterPool.Put(writer)
+	}()
+	var crc uint32
 	write := func(data []byte) error {
-		if _, err := hash.Write(data); err != nil {
-			return err
-		}
+		crc = crc32.Update(crc, crc32.IEEETable, data)
 		_, err := writer.Write(data)
 		return err
 	}
@@ -152,7 +159,7 @@ func writeRegionJournal(path string, header []byte, finalSize int64, writes []re
 		}
 	}
 	var checksum [4]byte
-	binary.BigEndian.PutUint32(checksum[:], hash.Sum32())
+	binary.BigEndian.PutUint32(checksum[:], crc)
 	if _, err := writer.Write(checksum[:]); err != nil {
 		return fail(err)
 	}

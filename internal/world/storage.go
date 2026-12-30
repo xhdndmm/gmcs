@@ -383,6 +383,18 @@ func findFreeSectors(used []bool, count int) int {
 	return -1
 }
 
+var (
+	regionHeaderPool = sync.Pool{
+		New: func() any { return new([regionHeaderSize]byte) },
+	}
+	regionSectorBufPool = sync.Pool{
+		New: func() any {
+			b := make([]byte, 0, 16*1024)
+			return &b
+		},
+	}
+)
+
 // saveRegion 以 copy-on-write + sidecar 日志增量更新区域文件：
 // 新负载写入旧头部未引用的扇区，提交头部后旧扇区自然变成空闲区，
 // 后续保存可复用；文件末尾的空闲扇区在提交后 truncate 回收。
@@ -401,10 +413,13 @@ func saveRegion(path string, payloads map[int][]byte) error {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
+	headerPtr := regionHeaderPool.Get().(*[regionHeaderSize]byte)
+	clear(headerPtr[:])
+	defer regionHeaderPool.Put(headerPtr)
 	var (
 		oldFile  *os.File
 		fileSize int64
-		header   = make([]byte, regionHeaderSize)
+		header   = headerPtr[:]
 	)
 	if oldEntry != nil {
 		defer oldEntry.release()
@@ -439,16 +454,43 @@ func saveRegion(path string, payloads map[int][]byte) error {
 	}
 	sort.Ints(slots)
 
+	totalWriteBytes := 0
+	for _, slot := range slots {
+		stored := 5 + len(payloads[slot])
+		sectorCount := (stored + sectorSize - 1) / sectorSize
+		if sectorCount == 0 || sectorCount > 255 {
+			return fmt.Errorf("区域文件 %s 槽位 %d 的区块负载过大（压缩后 %d 字节）", path, slot, len(payloads[slot]))
+		}
+		totalWriteBytes += sectorCount * sectorSize
+	}
+	sectorBufPtr := regionSectorBufPool.Get().(*[]byte)
+	sectorBuf := *sectorBufPtr
+	if cap(sectorBuf) < totalWriteBytes {
+		sectorBuf = make([]byte, totalWriteBytes)
+	} else {
+		sectorBuf = sectorBuf[:totalWriteBytes]
+	}
+	defer func() {
+		if cap(sectorBuf) <= maxChunkPayload {
+			*sectorBufPtr = sectorBuf[:0]
+			regionSectorBufPool.Put(sectorBufPtr)
+		}
+	}()
+
 	now := uint32(time.Now().Unix())
-	writes := make([]regionWrite, 0, len(slots))
+	var writesStack [8]regionWrite
+	var writes []regionWrite
+	if len(slots) <= len(writesStack) {
+		writes = writesStack[:0]
+	} else {
+		writes = make([]regionWrite, 0, len(slots))
+	}
+	bufPos := 0
 	for _, slot := range slots {
 		payload := payloads[slot]
 		total := 1 + len(payload)
 		stored := 4 + total
 		sectorCount := (stored + sectorSize - 1) / sectorSize
-		if sectorCount == 0 || sectorCount > 255 {
-			return fmt.Errorf("区域文件 %s 槽位 %d 的区块负载过大（压缩后 %d 字节）", path, slot, len(payload))
-		}
 		start := findFreeSectors(used, sectorCount)
 		if start < 0 {
 			start = int(nextSector)
@@ -473,10 +515,13 @@ func saveRegion(path string, payloads map[int][]byte) error {
 		if end > nextSector {
 			nextSector = end
 		}
-		data := make([]byte, sectorCount*sectorSize)
+		nBytes := sectorCount * sectorSize
+		data := sectorBuf[bufPos : bufPos+nBytes]
+		bufPos += nBytes
 		binary.BigEndian.PutUint32(data[:4], uint32(total))
 		data[4] = 2 // zlib
 		copy(data[5:], payload)
+		clear(data[5+len(payload):])
 		writes = append(writes, regionWrite{offset: int64(start) * sectorSize, data: data})
 
 		binary.BigEndian.PutUint32(header[slot*4:], uint32(start)<<8|uint32(sectorCount))
@@ -1085,17 +1130,60 @@ func decodeCompactSection(payload []byte, offset int, chunk *Chunk, index int) (
 		}
 	}
 
-	s := &section{storage: st}
-	for i := 0; i < SectionVolume; i++ {
-		if bits != 0 && bits != 16 && int(st.wordAt(i)) >= len(st.palette) {
-			return 0, fmt.Errorf("section %d 的调色板索引越界", index)
+	var nonAir uint16
+	switch bits {
+	case 0:
+		if st.uniform != AirBlock {
+			nonAir = SectionVolume
 		}
-		if st.at(i) != AirBlock {
-			s.nonAir++
+	case 16:
+		for _, w := range st.data {
+			if uint16(w) != AirBlock {
+				nonAir++
+			}
+			if uint16(w>>16) != AirBlock {
+				nonAir++
+			}
+			if uint16(w>>32) != AirBlock {
+				nonAir++
+			}
+			if uint16(w>>48) != AirBlock {
+				nonAir++
+			}
+		}
+	default:
+		paletteLen := uint64(len(st.palette))
+		var nonAirLut [256]uint16
+		for i, state := range st.palette {
+			if state != AirBlock {
+				nonAirLut[i] = 1
+			}
+		}
+		perWord := 64 / int(bits)
+		mask := (uint64(1) << bits) - 1
+		checkBounds := paletteLen < (uint64(1) << bits)
+		if checkBounds {
+			for _, w := range st.data {
+				for j := 0; j < perWord; j++ {
+					idx := w & mask
+					if idx >= paletteLen {
+						return 0, fmt.Errorf("section %d 的调色板索引越界", index)
+					}
+					nonAir += nonAirLut[idx]
+					w >>= bits
+				}
+			}
+		} else {
+			for _, w := range st.data {
+				for j := 0; j < perWord; j++ {
+					nonAir += nonAirLut[w&mask]
+					w >>= bits
+				}
+			}
 		}
 	}
-	if s.nonAir > 0 {
-		chunk.sections[index] = s
+	if nonAir > 0 {
+		chunk.sections[index] = &section{storage: st, nonAir: nonAir}
 	}
 	return offset, nil
 }
