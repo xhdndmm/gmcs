@@ -87,6 +87,11 @@ func (s *Server) RenderPrometheusMetrics() string {
 		}
 	}
 
+	fmt.Fprintf(&b, "# HELP gmcs_rate_limited_connections_total Total connections rejected by staged IP rate limiting.\n")
+	fmt.Fprintf(&b, "# TYPE gmcs_rate_limited_connections_total counter\n")
+	fmt.Fprintf(&b, "gmcs_rate_limited_connections_total{stage=\"handshake\"} %d\n", snap.RateLimitedHandshakes)
+	fmt.Fprintf(&b, "gmcs_rate_limited_connections_total{stage=\"login\"} %d\n", snap.RateLimitedLogins)
+
 	writeGauge("gmcs_go_goroutines", "Current number of Go goroutines.", float64(runtime.NumGoroutine()))
 	writeGauge("gmcs_go_heap_alloc_bytes", "Bytes of allocated heap objects.", float64(mem.HeapAlloc))
 	writeGauge("gmcs_go_heap_inuse_bytes", "Bytes in in-use heap spans.", float64(mem.HeapInuse))

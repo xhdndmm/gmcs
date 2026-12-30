@@ -214,7 +214,16 @@ func (s *Server) acquirePreAuth(ip string) *preAuthLease {
 
 func (s *Server) serveClient(conn net.Conn) {
 	defer s.wg.Done()
-	lease := s.acquirePreAuth(remoteIP(conn))
+	ip := remoteIP(conn)
+	if !s.rateLimiter.AllowHandshake(ip, time.Now()) {
+		_ = conn.Close()
+		s.mu.Lock()
+		delete(s.conns, conn)
+		s.mu.Unlock()
+		<-s.clients
+		return
+	}
+	lease := s.acquirePreAuth(ip)
 	if lease == nil {
 		_ = conn.Close()
 		s.mu.Lock()
@@ -246,6 +255,9 @@ func (s *Server) serveClient(conn net.Conn) {
 	case 1:
 		s.handleStatus(conn)
 	case 2:
+		if !s.rateLimiter.AllowLogin(ip, time.Now()) {
+			return
+		}
 		if handshake.ProtocolVersion != supportedProtocolVersion {
 			s.rejectUnsupportedProtocol(conn, handshake.ProtocolVersion)
 			return

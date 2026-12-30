@@ -137,15 +137,17 @@ type MetricsSnapshot struct {
 	CompressInputBytes  int64
 	CompressOutputBytes int64
 	// Folia 动态区域调度可观测指标。
-	ActiveRegions      int
-	RegionMaxTickNanos int64
-	RegionPendingTasks int
-	RegionDroppedTasks uint64
-	RegionTasksDrained uint64
-	RegionReconciles   uint64
-	RegionSplits       uint64
-	RegionMerges       uint64
-	Regions            []RegionSnapshot
+	ActiveRegions         int
+	RegionMaxTickNanos    int64
+	RegionPendingTasks    int
+	RegionDroppedTasks    uint64
+	RegionTasksDrained    uint64
+	RegionReconciles      uint64
+	RegionSplits          uint64
+	RegionMerges          uint64
+	Regions               []RegionSnapshot
+	RateLimitedHandshakes uint64
+	RateLimitedLogins     uint64
 }
 
 // MetricsSnapshot 返回当前服务器指标（用于诊断/压测；不改变世界状态）。
@@ -228,6 +230,10 @@ func (s *Server) MetricsSnapshot() MetricsSnapshot {
 	snapshot.RegionReconciles = s.metrics.regionReconciles.Load()
 	snapshot.RegionSplits = s.metrics.regionSplits.Load()
 	snapshot.RegionMerges = s.metrics.regionMerges.Load()
+	if s.rateLimiter != nil {
+		snapshot.RateLimitedHandshakes = s.rateLimiter.rejectedHandshakes.Load()
+		snapshot.RateLimitedLogins = s.rateLimiter.rejectedLogins.Load()
+	}
 	return snapshot
 }
 

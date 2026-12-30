@@ -110,6 +110,7 @@ type Server struct {
 	players   map[[16]byte]*session
 	// regionScheduler 是 Folia 风格动态区域调度器（见 world_region_scheduler.go）。
 	regionScheduler      *RegionScheduler
+	rateLimiter          *stagedRateLimiter
 	regionReconcileTicks uint64
 
 	// 子系统 Manager（Folia 区域化 Tick 前置解耦，见 managers.go）。
@@ -765,6 +766,7 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 		config:                 cfg,
 		serverLinks:            serverLinks,
 		regionScheduler:        NewRegionScheduler(1, 0),
+		rateLimiter:            newStagedRateLimiter(),
 		clients:                make(chan struct{}, cfg.MaxConnections),
 		conns:                  make(map[net.Conn]struct{}),
 		preAuth:                make(map[string]int),
