@@ -1511,6 +1511,41 @@ func shuffleMultifaceDirectionsInto(dst *[6]multifaceDirection, list []multiface
 //
 // 旧实现只读源区块、只接受空气、不洗牌也不扩散，既漏掉水下/跨区块 glow_lichen，
 // 又让同一 feature 内后续位置的随机流整体错位。
+var multifaceSingleProps = [6][2]map[string]string{
+	{{"down": "true"}, {"down": "true", "waterlogged": "true"}},
+	{{"up": "true"}, {"up": "true", "waterlogged": "true"}},
+	{{"north": "true"}, {"north": "true", "waterlogged": "true"}},
+	{{"south": "true"}, {"south": "true", "waterlogged": "true"}},
+	{{"west": "true"}, {"west": "true", "waterlogged": "true"}},
+	{{"east": "true"}, {"east": "true", "waterlogged": "true"}},
+}
+
+func multifaceSingleFaceProps(dirName string, waterlogged bool) map[string]string {
+	w := 0
+	if waterlogged {
+		w = 1
+	}
+	switch dirName {
+	case "down":
+		return multifaceSingleProps[0][w]
+	case "up":
+		return multifaceSingleProps[1][w]
+	case "north":
+		return multifaceSingleProps[2][w]
+	case "south":
+		return multifaceSingleProps[3][w]
+	case "west":
+		return multifaceSingleProps[4][w]
+	case "east":
+		return multifaceSingleProps[5][w]
+	default:
+		if waterlogged {
+			return map[string]string{dirName: "true", "waterlogged": "true"}
+		}
+		return map[string]string{dirName: "true"}
+	}
+}
+
 func (r *Router) placeMultifaceInWorld(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom,
 	configuration multifaceConfiguration, x, y, z int) {
 	if world == nil {
@@ -1538,15 +1573,16 @@ func (r *Router) placeMultifaceInWorld(chunk *GeneratedChunk, world *featureWorl
 		if _, ok := configuration.canBePlacedOn[neighbor.Name]; !ok {
 			return false
 		}
-		properties := make(map[string]string, 7)
+		var properties map[string]string
 		if current.Name == configuration.block {
+			properties = make(map[string]string, len(current.Properties)+1)
 			for k, v := range current.Properties {
 				properties[k] = v
 			}
-		} else if current.Name == "minecraft:water" {
-			properties["waterlogged"] = "true"
+			properties[dir.name] = "true"
+		} else {
+			properties = multifaceSingleFaceProps(dir.name, current.Name == "minecraft:water")
 		}
-		properties[dir.name] = "true"
 		world.SetBlock(posX, posY, posZ, SurfaceBlock{Name: configuration.block, Properties: properties})
 		return true
 	}

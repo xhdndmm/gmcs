@@ -80,7 +80,7 @@ func newFeatureRandom(seed int64) *legacyRandom {
 
 func (r *legacyRandom) setSeed(seed int64) {
 	if r.xoroshiro != nil {
-		r.xoroshiro = NewXoroshiro(seed)
+		r.xoroshiro.lo, r.xoroshiro.hi = seed128(seed)
 	} else {
 		r.seed = (uint64(seed) ^ legacyRandomMultiplier) & legacyRandomMask
 	}

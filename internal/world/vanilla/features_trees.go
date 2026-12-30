@@ -661,7 +661,11 @@ func treeViewHeightmap(chunk *GeneratedChunk, world *featureWorld, x, z int, kin
 		}
 	}
 	for y := chunk.MinY + chunk.Height - 1; y >= chunk.MinY; y-- {
-		block := world.BlockAt(x, y, z)
+		id := world.BlockIDAt(x, y, z)
+		if id == 0 {
+			continue
+		}
+		block := SurfaceBlockByID(id)
 		switch kind {
 		case "OCEAN_FLOOR", "OCEAN_FLOOR_WG":
 			if heightmapOceanFloorSolid(block) {

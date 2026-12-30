@@ -5,9 +5,10 @@
 package vanilla
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -233,15 +234,14 @@ func (t *structureTemplate) computeJigsawBlocks() []jigsawBlock {
 		jigsaw.PlacementPriority = nbtIntValue(block.NBT["placement_priority"])
 		result = append(result, jigsaw)
 	}
-	sort.SliceStable(result, func(i, j int) bool {
-		left, right := result[i].Pos, result[j].Pos
-		if left[1] != right[1] {
-			return left[1] < right[1]
+	slices.SortStableFunc(result, func(a, b jigsawBlock) int {
+		if a.Pos[1] != b.Pos[1] {
+			return cmp.Compare(a.Pos[1], b.Pos[1])
 		}
-		if left[0] != right[0] {
-			return left[0] < right[0]
+		if a.Pos[0] != b.Pos[0] {
+			return cmp.Compare(a.Pos[0], b.Pos[0])
 		}
-		return left[2] < right[2]
+		return cmp.Compare(a.Pos[2], b.Pos[2])
 	})
 	return result
 }

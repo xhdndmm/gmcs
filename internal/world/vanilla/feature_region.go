@@ -5,7 +5,8 @@
 package vanilla
 
 import (
-	"sort"
+	"cmp"
+	"slices"
 	"sync"
 	"sync/atomic"
 )
@@ -645,13 +646,11 @@ func (r *Router) applyRegionFeaturesOrdered(chunk *GeneratedChunk, biomes *Biome
 	// 原版 /forceload add 按 chunkX 外层、chunkZ 内层递增登记；地物写入
 	// 覆盖顺序与区块生成顺序一致。9 个来源区块按 (x,z) 全局排序重放，
 	// 而不是“中心先、邻区后”，保证跨区块重叠写入与顺序生成一致。
-	sort.SliceStable(items, func(i, j int) bool {
-		xi, zi := chunk.ChunkX+items[i].dx, chunk.ChunkZ+items[i].dz
-		xj, zj := chunk.ChunkX+items[j].dx, chunk.ChunkZ+items[j].dz
-		if xi != xj {
-			return xi < xj
+	slices.SortStableFunc(items, func(a, b item) int {
+		if a.dx != b.dx {
+			return cmp.Compare(a.dx, b.dx)
 		}
-		return zi < zj
+		return cmp.Compare(a.dz, b.dz)
 	})
 	for _, it := range items {
 		if it.result == nil {

@@ -373,19 +373,27 @@ func (r *Router) placeMonsterRoomInWorld(chunk *GeneratedChunk, world *featureWo
 	widthZ := random.nextIntBounded(2) + 2
 	minX, maxX := -widthX-1, widthX+1
 	minZ, maxZ := -widthZ-1, widthZ+1
+	// 先校验地板 (dy=-1) 与天花板 (dy=4)，任意非固体立即返回；
+	// 再只扫描 dy=0 外墙统计开口数，避免对未使用的内部与 dy=1..3 格调用 BlockAt。
+	for dx := minX; dx <= maxX; dx++ {
+		px := x + dx
+		for dz := minZ; dz <= maxZ; dz++ {
+			pz := z + dz
+			if !isSolidBlock(world.BlockAt(px, y-1, pz)) || !isSolidBlock(world.BlockAt(px, y+4, pz)) {
+				return
+			}
+		}
+	}
 	openings := 0
 	for dx := minX; dx <= maxX; dx++ {
-		for dy := -1; dy <= 4; dy++ {
-			for dz := minZ; dz <= maxZ; dz++ {
-				px, py, pz := x+dx, y+dy, z+dz
-				solid := isSolidBlock(world.BlockAt(px, py, pz))
-				if (dy == -1 || dy == 4) && !solid {
-					return
-				}
-				if (dx == minX || dx == maxX || dz == minZ || dz == maxZ) && dy == 0 &&
-					world.BlockAt(px, py, pz).IsAir() && world.BlockAt(px, py+1, pz).IsAir() {
-					openings++
-				}
+		px := x + dx
+		for dz := minZ; dz <= maxZ; dz++ {
+			if dx != minX && dx != maxX && dz != minZ && dz != maxZ {
+				continue
+			}
+			pz := z + dz
+			if world.BlockAt(px, y, pz).IsAir() && world.BlockAt(px, y+1, pz).IsAir() {
+				openings++
 			}
 		}
 	}
