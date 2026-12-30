@@ -342,6 +342,30 @@ func init() {
 		}
 	}
 
+	// 1.21.9+ 展示架（*_shelf）：贴墙 5 像素深碰撞盒（原版 ShelfBlock.SHAPES）。
+	for _, r := range blockStateNameRanges {
+		if !strings.HasSuffix(r.Name, "_shelf") {
+			continue
+		}
+		for st := r.Start; st <= r.End; st++ {
+			_, props, ok := StateProps(st)
+			facing := "north"
+			if ok && props["facing"] != "" {
+				facing = props["facing"]
+			}
+			switch facing {
+			case "south":
+				setStateExactShape(st, []ShapeBox{{0, 0, 0, 16, 16, 5}})
+			case "west":
+				setStateExactShape(st, []ShapeBox{{11, 0, 0, 16, 16, 16}})
+			case "east":
+				setStateExactShape(st, []ShapeBox{{0, 0, 0, 5, 16, 16}})
+			default: // north
+				setStateExactShape(st, []ShapeBox{{0, 0, 11, 16, 16, 16}})
+			}
+		}
+	}
+
 	// 活塞底座与活塞头精确碰撞形状（原版 PistonBaseBlock / PistonHeadBlock）。
 	overrideProps("minecraft:piston", exactPistonBaseBoxes)
 	overrideProps("minecraft:sticky_piston", exactPistonBaseBoxes)
