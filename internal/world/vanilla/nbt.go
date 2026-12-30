@@ -31,8 +31,9 @@ const (
 )
 
 const (
-	nbtMaxDepth    = 512
-	nbtMaxElements = 1 << 24
+	nbtMaxDepth             = 512
+	nbtMaxElements          = 1 << 24
+	nbtMaxDecompressedBytes = 16 << 20 // 16 MiB 结构模板解压上限
 )
 
 // nbtCompound 是 NBT 复合标签的通用表示。
@@ -47,9 +48,12 @@ func decodeNBT(raw []byte) (nbtCompound, error) {
 			return nil, fmt.Errorf("解压 NBT 失败：%w", err)
 		}
 		defer reader.Close()
-		payload, err := io.ReadAll(reader)
+		payload, err := io.ReadAll(io.LimitReader(reader, nbtMaxDecompressedBytes+1))
 		if err != nil {
 			return nil, fmt.Errorf("读取 NBT 失败：%w", err)
+		}
+		if len(payload) > nbtMaxDecompressedBytes {
+			return nil, fmt.Errorf("NBT 解压后体积超过上限 %d 字节", nbtMaxDecompressedBytes)
 		}
 		raw = payload
 	}

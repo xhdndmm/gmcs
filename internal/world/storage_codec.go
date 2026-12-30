@@ -58,10 +58,18 @@ func decodeBlockEntities(payload []byte, offset int, chunk *Chunk, version uint1
 		if slotCount > SectionVolume {
 			return 0, fmt.Errorf("方块实体槽位数量 %d 越界", slotCount)
 		}
+		if slotCount > uint64((len(payload)-offset)/2) {
+			return 0, fmt.Errorf("方块实体槽位数量 %d 超过剩余字节上限", slotCount)
+		}
 		entity := BlockEntity{TypeID: int32(typeID)}
 		if slotCount > 0 {
-			entity.Items = make([]ContainerItem, slotCount)
-			for slot := range entity.Items {
+			initCap := int(slotCount)
+			if initCap > 64 {
+				initCap = 64
+			}
+			entity.Items = make([]ContainerItem, 0, initCap)
+			for slot := uint64(0); slot < slotCount; slot++ {
+				entity.Items = append(entity.Items, ContainerItem{})
 				itemID, size := binary.Uvarint(payload[offset:])
 				if size <= 0 {
 					return 0, fmt.Errorf("容器槽位物品 ID 无效")

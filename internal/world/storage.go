@@ -279,25 +279,30 @@ func loadChunkPayload(dir string, x, z int, dst []byte) ([]byte, error) {
 	if locationEntry == 0 {
 		return nil, nil
 	}
-	offset := int64(locationEntry>>8) * sectorSize
+	sectorOffset := int64(locationEntry >> 8)
 	sectors := int64(locationEntry & 0xFF)
-	if sectors == 0 {
+	if sectorOffset < headerSectors || sectors == 0 {
 		return nil, fmt.Errorf("区域文件 %s 槽位 %d 的位置表项无效", path, slot)
 	}
+	offset := sectorOffset * sectorSize
 
 	var header [5]byte
 	if _, err := file.ReadAt(header[:], offset); err != nil {
 		return nil, fmt.Errorf("区域文件 %s 槽位 %d 读取负载头失败：%w", path, slot, err)
 	}
 	length := int64(binary.BigEndian.Uint32(header[:4]))
-	if length < 2 || length > sectors*sectorSize-4 {
+	if length < 2 || length > sectors*sectorSize-4 || length-1 > maxChunkPayload {
 		return nil, fmt.Errorf("区域文件 %s 槽位 %d 的负载长度 %d 越界", path, slot, length)
 	}
 	if header[4] != 2 {
 		return nil, fmt.Errorf("区域文件 %s 槽位 %d 使用了不支持的压缩类型 %d", path, slot, header[4])
 	}
 	compressedPtr := chunkCompressedBufferPool.Get().(*[]byte)
-	compressed := (*compressedPtr)[:length-1]
+	compressedLen := int(length - 1)
+	if cap(*compressedPtr) < compressedLen {
+		*compressedPtr = make([]byte, compressedLen)
+	}
+	compressed := (*compressedPtr)[:compressedLen]
 	if _, err := file.ReadAt(compressed, offset+5); err != nil {
 		*compressedPtr = compressed[:0]
 		chunkCompressedBufferPool.Put(compressedPtr)
