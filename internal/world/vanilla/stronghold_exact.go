@@ -519,19 +519,7 @@ type shEmitter struct {
 }
 
 func (e *shEmitter) worldPos(lx, ly, lz int) (int, int, int) {
-	b := e.data.box
-	var wx, wz int
-	switch e.data.dir {
-	case fortNorth:
-		wx, wz = b.minX+lx, b.maxZ-lz
-	case fortSouth:
-		wx, wz = b.minX+lx, b.minZ+lz
-	case fortWest:
-		wx, wz = b.maxX-lz, b.minZ+lx
-	default: // fortEast
-		wx, wz = b.minX+lz, b.minZ+lx
-	}
-	return wx, b.minY + ly, wz
+	return pieceWorldPos(e.data.box, e.data.dir, lx, ly, lz)
 }
 
 func shTransformState(state SurfaceBlock, dir fortDir) SurfaceBlock {

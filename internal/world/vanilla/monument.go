@@ -300,16 +300,8 @@ type monumentEmitter struct {
 }
 
 func monumentWorldPos(box fortBox, dir fortDir, x, y, z int) [3]int {
-	switch dir {
-	case fortNorth:
-		return [3]int{box.minX + x, box.minY + y, box.maxZ - z}
-	case fortSouth:
-		return [3]int{box.minX + x, box.minY + y, box.minZ + z}
-	case fortWest:
-		return [3]int{box.maxX - z, box.minY + y, box.minZ + x}
-	default:
-		return [3]int{box.minX + z, box.minY + y, box.minZ + x}
-	}
+	wx, wy, wz := pieceWorldPos(box, dir, x, y, z)
+	return [3]int{wx, wy, wz}
 }
 
 func (e *monumentEmitter) set(x, y, z int, state SurfaceBlock) {
