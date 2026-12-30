@@ -205,19 +205,22 @@ type gossipEntry struct {
 }
 
 func (g *gossipContainer) unpack() []gossipEntry {
+	return g.unpackInto(nil)
+}
+
+func (g *gossipContainer) unpackInto(dst []gossipEntry) []gossipEntry {
 	if g == nil {
-		return nil
+		return dst
 	}
-	var result []gossipEntry
 	for target, entry := range g.entries {
 		for typ := gossipType(0); typ < gossipTypeCount; typ++ {
 			value := entry.values[typ]
 			if value >= gossipDiscardThreshold {
-				result = append(result, gossipEntry{target: target, typ: typ, value: value})
+				dst = append(dst, gossipEntry{target: target, typ: typ, value: value})
 			}
 		}
 	}
-	return result
+	return dst
 }
 
 func (e gossipEntry) weightedValue() int {
@@ -254,11 +257,19 @@ func (g *gossipContainer) transferFrom(source *gossipContainer, random func() ui
 	if g == nil || source == nil || maxCount <= 0 {
 		return 0
 	}
-	entries := source.unpack()
-	if len(entries) == 0 {
+	var entryBuf [32]gossipEntry
+	entries := source.unpackInto(entryBuf[:0])
+	n := len(entries)
+	if n == 0 {
 		return 0
 	}
-	ranges := make([]int, len(entries))
+	var rangeBuf [32]int
+	var ranges []int
+	if n <= len(rangeBuf) {
+		ranges = rangeBuf[:n]
+	} else {
+		ranges = make([]int, n)
+	}
 	total := 0
 	for i, entry := range entries {
 		weight := entry.weightedValue()
@@ -271,20 +282,42 @@ func (g *gossipContainer) transferFrom(source *gossipContainer, random func() ui
 	if total <= 0 {
 		return 0
 	}
-	selected := make(map[gossipEntry]struct{}, maxCount)
+	var mask64 uint64
+	var seenBig []bool
+	if n > 64 {
+		seenBig = make([]bool, n)
+	}
+	var pickedBuf [16]int
+	picked := pickedBuf[:0]
 	for i := 0; i < maxCount; i++ {
 		choice := int(random() % uint64(total))
-		index := 0
-		for index < len(ranges) && ranges[index] < choice {
-			index++
+		lo, hi := 0, n-1
+		for lo < hi {
+			mid := int(uint(lo+hi) >> 1)
+			if ranges[mid] < choice {
+				lo = mid + 1
+			} else {
+				hi = mid
+			}
 		}
-		if index >= len(entries) {
-			index = len(entries) - 1
+		index := lo
+		if n <= 64 {
+			bit := uint64(1) << uint(index)
+			if mask64&bit != 0 {
+				continue
+			}
+			mask64 |= bit
+		} else {
+			if seenBig[index] {
+				continue
+			}
+			seenBig[index] = true
 		}
-		selected[entries[index]] = struct{}{}
+		picked = append(picked, index)
 	}
 	count := 0
-	for entry := range selected {
+	for _, idx := range picked {
+		entry := entries[idx]
 		decayed := entry.value - gossipTypes[entry.typ].decayPerTransfer
 		if decayed < gossipDiscardThreshold {
 			continue

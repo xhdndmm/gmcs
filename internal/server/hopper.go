@@ -464,8 +464,31 @@ func (s *Server) dropHoppersInChunks(dim world.Dimension, unloaded []world.Chunk
 	s.hopperMu.Unlock()
 }
 
+var hopperStateMin, hopperStateMax, hopperStateRangeValid = func() (uint16, uint16, bool) {
+	base, ok := registry.BlockStateIDs[hopperBlockName]
+	if !ok {
+		return 0, 0, false
+	}
+	r, ok := registry.BlockStateRangeOf(base)
+	if !ok || r.End < r.Start {
+		return 0, 0, false
+	}
+	for st := r.Start; ; st++ {
+		if !registry.IsPropertyBlockState(hopperBlockName, st) {
+			return 0, 0, false
+		}
+		if st == r.End {
+			break
+		}
+	}
+	return r.Start, r.End, true
+}()
+
 // isHopperState 报告方块状态是否为漏斗。
 func isHopperState(state uint16) bool {
+	if hopperStateRangeValid {
+		return state >= hopperStateMin && state <= hopperStateMax
+	}
 	return registry.IsPropertyBlockState(hopperBlockName, state)
 }
 

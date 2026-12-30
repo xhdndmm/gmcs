@@ -361,6 +361,26 @@ func (s *Server) resolvePlateSounds() {
 // plateStateFast 数组快速过滤，绝大多数方块（空气/石头等）一次数组访问即跳过。
 //
 // 由玩家移动、生物/掉落物/经验球的位置推进路径调用。
+const (
+	entityInsideKindPlate    uint8 = 1
+	entityInsideKindTripwire uint8 = 2
+)
+
+var entityInsideBlockFast [65536]uint8
+
+func init() {
+	for i := range entityInsideBlockFast {
+		var mask uint8
+		if plateStateFast[i] != 0 {
+			mask |= entityInsideKindPlate
+		}
+		if tripwireStateFast[i] != 0 {
+			mask |= entityInsideKindTripwire
+		}
+		entityInsideBlockFast[i] = mask
+	}
+}
+
 func (s *Server) entityInsideBlocks(w *world.World, dim world.Dimension, box world.Box) {
 	if w == nil {
 		return
@@ -379,27 +399,29 @@ func (s *Server) entityInsideBlocks(w *world.World, dim world.Dimension, box wor
 	if (x2-x1+1)*(y2-y1+1)*(z2-z1+1) > 64 {
 		return
 	}
-	// 列缓冲：常见实体盒的 y 跨度不超过 4 格，超出时临时分配。
-	var stackBuf [4]uint16
-	column := stackBuf[:0]
-	if span := y2 - y1 + 1; span <= len(stackBuf) {
-		column = stackBuf[:span]
-	} else {
-		column = make([]uint16, span)
+	var stackBuf [16]world.MatchedBlock
+	n, extra := w.CollectLoadedByTable(x1, y1, z1, x2, y2, z2, &entityInsideBlockFast, stackBuf[:])
+	for i := 0; i < n; i++ {
+		m := stackBuf[i]
+		cell := [3]int{m.X, m.Y, m.Z}
+		kind := entityInsideBlockFast[m.State]
+		if kind&entityInsideKindPlate != 0 {
+			s.updatePressurePlate(w, dim, cell)
+			continue
+		}
+		if kind&entityInsideKindTripwire != 0 {
+			s.updateTripwireAt(w, dim, cell)
+		}
 	}
-	for x := x1; x <= x2; x++ {
-		for z := z1; z <= z2; z++ {
-			n := w.LoadedColumn(x, y1, y2, z, column)
-			for i := 0; i < n; i++ {
-				cell := [3]int{x, y1 + i, z}
-				if plateStateFast[column[i]] != 0 {
-					s.updatePressurePlate(w, dim, cell)
-					continue
-				}
-				if tripwireStateFast[column[i]] != 0 {
-					s.updateTripwireAt(w, dim, cell)
-				}
-			}
+	for _, m := range extra {
+		cell := [3]int{m.X, m.Y, m.Z}
+		kind := entityInsideBlockFast[m.State]
+		if kind&entityInsideKindPlate != 0 {
+			s.updatePressurePlate(w, dim, cell)
+			continue
+		}
+		if kind&entityInsideKindTripwire != 0 {
+			s.updateTripwireAt(w, dim, cell)
 		}
 	}
 }

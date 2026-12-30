@@ -1179,6 +1179,118 @@ func appendSectionMatches(result [][3]int, chunk *Chunk, pos ChunkPos, match fun
 	return result
 }
 
+// MatchedBlock 是按表/谓词区域扫描命中的方块坐标与状态。
+type MatchedBlock struct {
+	X, Y, Z int
+	State   uint16
+}
+
+// mayContainTable 报告存储调色板中是否可能含有 table[state] != 0 的方块状态。
+func (st *sectionStorage) mayContainTable(table *[65536]uint8) bool {
+	switch {
+	case st.bits == 0:
+		return st.uniform != AirBlock && table[st.uniform] != 0
+	case st.palette != nil:
+		for _, state := range st.palette {
+			if state != AirBlock && table[state] != 0 {
+				return true
+			}
+		}
+		return false
+	default:
+		return true
+	}
+}
+
+// CollectLoadedByTable 扫描 [minX..maxX]×[minY..maxY]×[minZ..maxZ] 内已加载区块中
+// 满足 table[state] != 0 的方块并写入 dst（超出 dst 时追加到 extra）。每个 section
+// 先用调色板 O(len(palette)) 预筛，不含目标状态的段直接跳过；调用方传入栈数组时
+// 常见路径零分配。
+func (w *World) CollectLoadedByTable(minX, minY, minZ, maxX, maxY, maxZ int, table *[65536]uint8, dst []MatchedBlock) (n int, extra []MatchedBlock) {
+	if w == nil || table == nil || maxX < minX || maxY < minY || maxZ < minZ {
+		return 0, nil
+	}
+	if minY < WorldMinY {
+		minY = WorldMinY
+	}
+	if maxY >= WorldMinY+WorldHeight {
+		maxY = WorldMinY + WorldHeight - 1
+	}
+	if maxY < minY {
+		return 0, nil
+	}
+	minCX, maxCX := minX>>4, maxX>>4
+	minCZ, maxCZ := minZ>>4, maxZ>>4
+	s1, s2 := (minY-WorldMinY)>>4, (maxY-WorldMinY)>>4
+	for cx := minCX; cx <= maxCX; cx++ {
+		baseX := cx << 4
+		lx1 := minX - baseX
+		if lx1 < 0 {
+			lx1 = 0
+		}
+		lx2 := maxX - baseX
+		if lx2 >= SectionSize {
+			lx2 = SectionSize - 1
+		}
+		for cz := minCZ; cz <= maxCZ; cz++ {
+			w.mu.RLock()
+			chunk := w.chunks[ChunkPos{X: cx, Z: cz}]
+			w.mu.RUnlock()
+			if chunk == nil {
+				continue
+			}
+			baseZ := cz << 4
+			lz1 := minZ - baseZ
+			if lz1 < 0 {
+				lz1 = 0
+			}
+			lz2 := maxZ - baseZ
+			if lz2 >= SectionSize {
+				lz2 = SectionSize - 1
+			}
+			chunk.mu.RLock()
+			for si := s1; si <= s2; si++ {
+				sec := chunk.sections[si]
+				if sec == nil || sec.storage.allAir() || !sec.storage.mayContainTable(table) {
+					continue
+				}
+				secBaseY := WorldMinY + si*SectionSize
+				ly1 := minY - secBaseY
+				if ly1 < 0 {
+					ly1 = 0
+				}
+				ly2 := maxY - secBaseY
+				if ly2 >= SectionSize {
+					ly2 = SectionSize - 1
+				}
+				for ly := ly1; ly <= ly2; ly++ {
+					yOff := ly << 8
+					wy := secBaseY + ly
+					for lz := lz1; lz <= lz2; lz++ {
+						yzOff := yOff | (lz << 4)
+						wz := baseZ + lz
+						for lx := lx1; lx <= lx2; lx++ {
+							state := sec.storage.at(yzOff | lx)
+							if state == AirBlock || table[state] == 0 {
+								continue
+							}
+							m := MatchedBlock{X: baseX + lx, Y: wy, Z: wz, State: state}
+							if n < len(dst) {
+								dst[n] = m
+								n++
+							} else {
+								extra = append(extra, m)
+							}
+						}
+					}
+				}
+			}
+			chunk.mu.RUnlock()
+		}
+	}
+	return n, extra
+}
+
 // ScanLoadedBox 扫描 [minX..maxX]×[minY..maxY]×[minZ..maxZ] 内已加载区块中
 // 满足 match 的方块，并在释放区块读锁后逐个调用 visit。每个 section 先用调色板
 // 快速预筛，不含目标方块的 section 直接跳过，且不触发区块加载或地形生成。
