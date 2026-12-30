@@ -187,7 +187,11 @@ type redstoneManager struct {
 	// 红石：计划刻表、火把熔断统计与 tick 计数（均受 redstoneMu 保护）。
 	redstoneMu    sync.Mutex
 	redstoneTicks map[scheduledTickKey]int
-	redstoneOrder map[scheduledTickKey]int64
+	// redstoneDue/redstoneBuckets 按目标 tick 分桶索引计划刻，避免每 tick 持锁全表遍历。
+	redstoneDue         map[scheduledTickKey]int64
+	redstoneBuckets     map[int64][]scheduledTickKey
+	redstoneChunkCounts map[redstoneChunkKey]int
+	redstoneOrder       map[scheduledTickKey]int64
 	// redstonePriority 对应原版 TickPriority（越小越先执行）。
 	redstonePriority  map[scheduledTickKey]int
 	redstoneSeq       int64

@@ -1025,9 +1025,7 @@ func (s *Server) dropBlockTicksInChunks(dim world.Dimension, unloaded []world.Ch
 	s.redstoneMu.Lock()
 	for key := range s.redstoneTicks {
 		if inChunk(key.containerKey) {
-			delete(s.redstoneTicks, key)
-			delete(s.redstoneOrder, key)
-			delete(s.redstonePriority, key)
+			s.deleteRedstoneTickLocked(key)
 		}
 	}
 	for key := range s.torchToggles {

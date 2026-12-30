@@ -136,6 +136,9 @@ func (s *Server) snapshotCoralDeathTicks() []coralDeathTickRecord {
 	}
 	var entries []pending
 	for key, rem := range s.redstoneTicks {
+		if due, ok := s.redstoneDue[key]; ok {
+			rem = int(due - s.redstoneTickCount)
+		}
 		if rem > 0 {
 			entries = append(entries, pending{key: key, remaining: rem})
 		}
