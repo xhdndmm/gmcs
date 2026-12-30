@@ -205,11 +205,11 @@ func (s *Server) encodeQueryBasicStat(sessionID []byte) []byte {
 	var out bytes.Buffer
 	out.WriteByte(queryTypeStat)
 	out.Write(sessionID)
-	writeQueryCString(&out, s.config.MOTD)
+	writeQueryCString(&out, s.serverMOTD())
 	writeQueryCString(&out, "SMP")
 	writeQueryCString(&out, s.queryWorldMapName())
 	writeQueryCString(&out, strconv.Itoa(len(players)))
-	writeQueryCString(&out, strconv.Itoa(s.config.MaxPlayers))
+	writeQueryCString(&out, strconv.Itoa(s.serverMaxPlayers()))
 	var portBuf [2]byte
 	binary.LittleEndian.PutUint16(portBuf[:], hostPort)
 	out.Write(portBuf[:])
@@ -227,14 +227,14 @@ func (s *Server) encodeQueryFullStat(sessionID []byte) []byte {
 	out.Write([]byte{'s', 'p', 'l', 'i', 't', 'n', 'u', 'm', 0x00, 0x80, 0x00})
 
 	kv := [][2]string{
-		{"hostname", s.config.MOTD},
+		{"hostname", s.serverMOTD()},
 		{"gametype", "SMP"},
 		{"game_id", "MINECRAFT"},
 		{"version", s.config.VersionName},
 		{"plugins", ""},
 		{"map", s.queryWorldMapName()},
 		{"numplayers", strconv.Itoa(len(players))},
-		{"maxplayers", strconv.Itoa(s.config.MaxPlayers)},
+		{"maxplayers", strconv.Itoa(s.serverMaxPlayers())},
 		{"hostport", strconv.Itoa(int(hostPort))},
 		{"hostip", hostIP},
 	}

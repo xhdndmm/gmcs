@@ -92,8 +92,8 @@ func (s *Server) buildStatusResponse() statusResponse {
 	sample, online := s.statusPlayerSample()
 	return statusResponse{
 		Version:            statusVersion{Name: versionName, Protocol: protocolVersion},
-		Players:            statusPlayers{Max: s.config.MaxPlayers, Online: online, Sample: sample},
-		Description:        statusDescription{Text: s.config.MOTD},
+		Players:            statusPlayers{Max: s.serverMaxPlayers(), Online: online, Sample: sample},
+		Description:        statusDescription{Text: s.serverMOTD()},
 		Favicon:            loadServerFavicon(s.config.WorldDir),
 		EnforcesSecureChat: s.secureProfileEnforced(),
 		PreviewsChat:       false,
@@ -274,4 +274,18 @@ func decodeLength(packet []byte, offset int) (int32, int, error) {
 		return 0, offset, err
 	}
 	return length, offset + size, nil
+}
+
+func (s *Server) serverMOTD() string {
+	s.mu.Lock()
+	motd := s.config.MOTD
+	s.mu.Unlock()
+	return motd
+}
+
+func (s *Server) serverMaxPlayers() int {
+	s.mu.Lock()
+	maxP := s.config.MaxPlayers
+	s.mu.Unlock()
+	return maxP
 }

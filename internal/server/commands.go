@@ -333,7 +333,7 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 	case "list":
 		names := s.onlineNames()
 		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
-			"当前有 %d/%d 名玩家在线：%s", len(names), s.config.MaxPlayers, strings.Join(names, ", "))))
+			"当前有 %d/%d 名玩家在线：%s", len(names), s.serverMaxPlayers(), strings.Join(names, ", "))))
 	case "seed":
 		// 原版 /seed 是无参数命令；多写的参数必须在解析阶段拒绝，
 		// 不能静默忽略后照常输出种子。

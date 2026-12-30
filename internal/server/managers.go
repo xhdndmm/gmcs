@@ -39,6 +39,7 @@ type accessControlManager struct {
 	banSaveMu       sync.Mutex
 	banCommandMu    sync.Mutex
 	bannedPlayers   map[string]string
+	bannedUUIDs     map[[16]byte]string
 	opsMu           sync.Mutex
 	opsSaveMu       sync.Mutex
 	opsCommandMu    sync.Mutex

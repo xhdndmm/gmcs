@@ -121,7 +121,10 @@ func (s *Server) ServeRCON(ctx context.Context, listener net.Listener) error {
 	})
 	defer stopClose()
 
+	const rconMaxConnsPerIP = 4
 	sem := make(chan struct{}, rconMaxConnections)
+	var ipMu sync.Mutex
+	ipConns := make(map[string]int)
 	var wg sync.WaitGroup
 	defer wg.Wait()
 
@@ -133,18 +136,41 @@ func (s *Server) ServeRCON(ctx context.Context, listener net.Listener) error {
 			}
 			return err
 		}
+		peerIP := remoteIP(conn)
+		ipMu.Lock()
+		if peerIP != "" && ipConns[peerIP] >= rconMaxConnsPerIP {
+			ipMu.Unlock()
+			_ = conn.Close()
+			continue
+		}
 		select {
 		case sem <- struct{}{}:
+			if peerIP != "" {
+				ipConns[peerIP]++
+			}
+			ipMu.Unlock()
 		default:
+			ipMu.Unlock()
 			_ = conn.Close()
 			continue
 		}
 		wg.Add(1)
-		go func(c net.Conn) {
+		go func(c net.Conn, ip string) {
 			defer wg.Done()
-			defer func() { <-sem }()
+			defer func() {
+				if ip != "" {
+					ipMu.Lock()
+					if ipConns[ip] <= 1 {
+						delete(ipConns, ip)
+					} else {
+						ipConns[ip]--
+					}
+					ipMu.Unlock()
+				}
+				<-sem
+			}()
 			s.handleRCONConn(ctx, c)
-		}(conn)
+		}(conn, peerIP)
 	}
 }
 

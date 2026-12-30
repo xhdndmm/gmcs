@@ -6,6 +6,7 @@ package server
 
 import (
 	"net"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -101,10 +102,26 @@ func (t *ipBucketTable) evictLocked(now time.Time) {
 	if len(t.buckets) < maxTrackedRateLimitIPs {
 		return
 	}
-	// 极端洪泛下若全部条目均未过期，淘汰一半条目保证内存严格有界。
+	// 极端洪泛下若全部条目均未过期，按最久未活跃优先淘汰健康桶（tokens >= 1），
+	// 保护已耗尽/锁定中的攻击者 IP 不被随机淘汰绕过限流。
 	target := maxTrackedRateLimitIPs / 2
-	for k := range t.buckets {
-		delete(t.buckets, k)
+	type cand struct {
+		ip       string
+		healthy  bool
+		lastTime time.Time
+	}
+	cands := make([]cand, 0, len(t.buckets))
+	for k, v := range t.buckets {
+		cands = append(cands, cand{ip: k, healthy: v.tokens >= 1.0, lastTime: v.lastTime})
+	}
+	sort.Slice(cands, func(i, j int) bool {
+		if cands[i].healthy != cands[j].healthy {
+			return cands[i].healthy
+		}
+		return cands[i].lastTime.Before(cands[j].lastTime)
+	})
+	for _, c := range cands {
+		delete(t.buckets, c.ip)
 		if len(t.buckets) <= target {
 			break
 		}
