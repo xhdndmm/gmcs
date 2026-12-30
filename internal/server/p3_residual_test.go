@@ -182,12 +182,12 @@ func TestP3MobPath3DCostsAndOpenables(t *testing.T) {
 	if !w.SetBlock(x, y, z, world.WaterBlock) {
 		t.Fatal("set water")
 	}
-	if !w.SetBlock(x+1, y, z, registry.BlockStateIDs["minecraft:soul_sand"]) {
+	if !w.SetBlock(x+2, y, z, registry.BlockStateIDs["minecraft:soul_sand"]) {
 		t.Fatal("set soul sand")
 	}
 	terrain := instance.mobPathTerrainCost3D(w)
-	if terrain == nil || terrain(x, y, z) < 7.9 || terrain(x+1, y, z) != 0.5 {
-		t.Fatalf("terrain costs = %v / %v, want 8 / 0.5", terrain(x, y, z), terrain(x+1, y, z))
+	if terrain == nil || terrain(x, y, z) < 7.9 || terrain(x+2, y, z) != 0.5 {
+		t.Fatalf("terrain costs = %v / %v, want 8 / 0.5", terrain(x, y, z), terrain(x+2, y, z))
 	}
 	doorLower := registry.PlacementDoors["minecraft:oak_door"][0][0][0]
 	doorUpper := registry.PlacementDoors["minecraft:oak_door"][1][0][0]
@@ -229,7 +229,7 @@ func TestP3MobPath3DCostModesIntegrated(t *testing.T) {
 		t.Fatal("set water")
 	}
 	soulSand := registry.BlockStateIDs["minecraft:soul_sand"]
-	if !w.SetBlock(x+1, y, z, soulSand) {
+	if !w.SetBlock(x+2, y, z, soulSand) {
 		t.Fatal("set soul sand")
 	}
 	for _, mode := range []mobPathMode{mobPathModeWater, mobPathModeFlying, mobPathModeAllay} {
@@ -241,8 +241,13 @@ func TestP3MobPath3DCostModesIntegrated(t *testing.T) {
 		if got := cost.Terrain(x, y, z); got != 8 {
 			t.Fatalf("mode %d water cost = %v, want 8", mode, got)
 		}
-		if got := cost.Terrain(x+1, y, z); got != 0 {
-			t.Fatalf("mode %d soul sand cost = %v, want 0", mode, got)
+		wantSoul := 0.0
+		if mode == mobPathModeAllay {
+			// Allay 对紧贴实心方块/地面的节点有 0.25 开阔空气偏好代价。
+			wantSoul = 0.25
+		}
+		if got := cost.Terrain(x+2, y, z); got != wantSoul {
+			t.Fatalf("mode %d soul sand cost = %v, want %v", mode, got, wantSoul)
 		}
 		if got := cost.Terrain(x, y+4, z); got != 0 {
 			t.Fatalf("mode %d air cost = %v, want 0", mode, got)
@@ -252,8 +257,8 @@ func TestP3MobPath3DCostModesIntegrated(t *testing.T) {
 	if ground == nil || ground.Terrain == nil || ground.Openable == nil || ground.OpenableCost <= 0 {
 		t.Fatalf("ground 3D cost = %+v, want terrain+openable", ground)
 	}
-	if ground.Terrain(x+1, y, z) != 0.5 {
-		t.Fatalf("ground soul sand cost = %v, want 0.5", ground.Terrain(x+1, y, z))
+	if ground.Terrain(x+2, y, z) != 0.5 {
+		t.Fatalf("ground soul sand cost = %v, want 0.5", ground.Terrain(x+2, y, z))
 	}
 	if water := instance.mobPathWaterCost3D(w); water == nil {
 		t.Fatal("water cost function is nil")

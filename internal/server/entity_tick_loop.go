@@ -592,9 +592,13 @@ func (s *Server) moveFlyingMobTowardWorld(w *world.World, m *mob, x, y, z, speed
 		}
 	}
 	// 原版 FlyingPathNavigation 对齐：寻路失败时不盲目直线冲墙，也不做随机侧移；
-	// 仅当目标就在 1.5 格近距（A* 起点与终点同格或相邻）且落点净空时做末段靠拢。
+	// 目标本身是非通行方块（如蜜蜂回巢的蜂箱）时需要贴近到交互距离，其余情况
+	// 仅当目标就在 1.5 格近距且落点净空时做末段靠拢。
 	dx, dy, dz := x-m.X, y-m.Y, z-m.Z
-	if dx*dx+dy*dy+dz*dz > 1.5*1.5 {
+	goalCell := int(math.Floor(x))
+	goalY := int(math.Floor(y))
+	goalZ := int(math.Floor(z))
+	if dx*dx+dy*dy+dz*dz > 1.5*1.5 && s.mobFlyingNodeClear(w, goalCell, goalY, goalZ, m.Kind) {
 		return false
 	}
 	fromX, fromY, fromZ := m.X, m.Y, m.Z

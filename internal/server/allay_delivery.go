@@ -553,9 +553,9 @@ func (s *Server) moveAllayFlightToward(w *world.World, m *mob, x, y, z, speed fl
 		}
 	}
 	// 3) 原版 FlyingPathNavigation 对齐：寻路失败时不盲目直线趋近远处不可达目标；
-	// 仅当距离 <= 1.5 格（末段微调）且落点净空时直线靠近。
+	// 仅当目标已在末段范围（A* 终点可能停在目标邻格，最远约 2.12 格）且落点净空时直线靠近。
 	dx, dy, dz := x-m.X, y-m.Y, z-m.Z
-	if dx*dx+dy*dy+dz*dz > 1.5*1.5 {
+	if dx*dx+dy*dy+dz*dz > 2.25*2.25 {
 		return false
 	}
 	return s.moveAllayFlightStep(w, m, x, y, z, speed)

@@ -1190,7 +1190,11 @@ func (s *Server) dropLecternBook(dim world.Dimension, breaker *session, x, y, z 
 	}
 	book := stackFromContainer(entity.Items[0])
 	if !book.IsEmpty() {
-		s.dropFromContainer(breaker, book)
+		if breaker != nil {
+			s.dropFromContainer(breaker, book)
+		} else {
+			s.spawnContainerDrop(dim, book, x, y, z)
+		}
 	}
 	_ = w.RemoveBlockEntity(x, y, z)
 }

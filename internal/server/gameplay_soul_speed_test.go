@@ -84,6 +84,7 @@ func TestSoulSpeedActivatesOnSoulBlocks(t *testing.T) {
 	w := instance.testWorld()
 	const x, groundY, z = 5, 99, 5
 	feet := float64(groundY + 1)
+	soulFeet := float64(groundY) + 0.875 // 灵魂沙/灵魂土碰撞高度 14/16
 	soulSand, ok := registry.BlockStateIDs["minecraft:soul_sand"]
 	if !ok {
 		t.Fatal("缺少灵魂沙方块状态")
@@ -108,7 +109,12 @@ func TestSoulSpeedActivatesOnSoulBlocks(t *testing.T) {
 		if !w.SetBlock(x, groundY, z, tc.state) {
 			t.Fatalf("放置%s失败", tc.name)
 		}
-		if got := player.soulSpeedMovementMultiplierAt(w, x+0.5, feet, z+0.5); math.Abs(got-1.315) > 1e-9 {
+		testFeet := feet
+		if tc.state == soulSand {
+			testFeet = soulFeet // 灵魂沙碰撞高度 14/16；灵魂土为完整方块
+		}
+		got := player.soulSpeedMovementMultiplierAt(w, x+0.5, testFeet, z+0.5)
+		if math.Abs(got-1.315) > 1e-9 {
 			t.Errorf("%s上 III 级速度乘数 = %v，want 1.315", tc.name, got)
 		}
 	}
@@ -134,7 +140,7 @@ func TestSoulSpeedActivatesOnSoulBlocks(t *testing.T) {
 		t.Fatal("放置灵魂沙失败")
 	}
 	player.inventory.Set(item.SlotFeet, item.Stack{ItemID: mustItemID(t, "minecraft:diamond_boots"), Count: 1})
-	if got := player.soulSpeedMovementMultiplierAt(w, x+0.5, feet, z+0.5); got != 1 {
+	if got := player.soulSpeedMovementMultiplierAt(w, x+0.5, soulFeet, z+0.5); got != 1 {
 		t.Errorf("未附魔靴子速度乘数 = %v，want 1", got)
 	}
 }
@@ -146,6 +152,7 @@ func TestSoulSpeedRaisesMoveAllowance(t *testing.T) {
 	w := instance.testWorld()
 	const x, groundY, z = 5, 99, 5
 	feet := float64(groundY + 1)
+	soulFeet := float64(groundY) + 0.875 // 灵魂沙/灵魂土碰撞高度 14/16
 	soulSand, ok := registry.BlockStateIDs["minecraft:soul_sand"]
 	if !ok {
 		t.Fatal("缺少灵魂沙方块状态")
@@ -169,10 +176,11 @@ func TestSoulSpeedRaisesMoveAllowance(t *testing.T) {
 	if !w.SetBlock(x, groundY, z, soulSand) {
 		t.Fatal("放置灵魂沙失败")
 	}
-	if !player.acceptMove(float64(x), feet, z+0.5, time.Now()) {
+	player.setPlayerPosition(15.5, soulFeet, z+0.5, 0, 0)
+	if !player.acceptMove(float64(x), soulFeet, z+0.5, time.Now()) {
 		t.Fatal("灵魂沙上 10.5 格/包的移动应被放行")
 	}
-	if player.acceptMove(x-3.5, feet, z+0.5, time.Now()) {
+	if player.acceptMove(x-3.5, soulFeet, z+0.5, time.Now()) {
 		t.Fatal("14 格/包的移动超出灵魂疾行上限，应被拒绝")
 	}
 }
@@ -198,6 +206,7 @@ func TestSoulSpeedWearsBoots(t *testing.T) {
 	w := instance.testWorld()
 	const x, groundY, z = 5, 99, 5
 	feet := float64(groundY + 1)
+	soulFeet := float64(groundY) + 0.875 // 灵魂沙/灵魂土碰撞高度 14/16
 	soulSand, ok := registry.BlockStateIDs["minecraft:soul_sand"]
 	if !ok {
 		t.Fatal("缺少灵魂沙方块状态")
@@ -212,14 +221,14 @@ func TestSoulSpeedWearsBoots(t *testing.T) {
 	player.inventory.Set(item.SlotFeet, soulSpeedBoots(t, 2))
 
 	// 原地不动（位移 0）不消耗耐久。
-	player.applySoulSpeedWear(w, 0, 0, x+0.5, feet, z+0.5)
+	player.applySoulSpeedWear(w, 0, 0, x+0.5, soulFeet, z+0.5)
 	if got := player.inventory.Get(item.SlotFeet).Damage; got != 0 {
 		t.Fatalf("原地不动的耐久损耗 = %d，want 0", got)
 	}
 
 	// 200 次 0.5 格移动 = 100 格 → 期望 25 点耐久（近似模型 1 点/4 格）。
 	for i := 0; i < 200; i++ {
-		player.applySoulSpeedWear(w, 0.5, 0, x+0.5, feet, z+0.5)
+		player.applySoulSpeedWear(w, 0.5, 0, x+0.5, soulFeet, z+0.5)
 	}
 	worn := player.inventory.Get(item.SlotFeet).Damage
 	if worn < 10 || worn > 45 {
@@ -243,7 +252,7 @@ func TestSoulSpeedWearsBoots(t *testing.T) {
 	}
 	player.inventory.Set(item.SlotFeet, item.Stack{ItemID: mustItemID(t, "minecraft:diamond_boots"), Count: 1})
 	for i := 0; i < 100; i++ {
-		player.applySoulSpeedWear(w, 0.5, 0, x+0.5, feet, z+0.5)
+		player.applySoulSpeedWear(w, 0.5, 0, x+0.5, soulFeet, z+0.5)
 	}
 	if got := player.inventory.Get(item.SlotFeet).Damage; got != 0 {
 		t.Fatalf("未附魔靴子耐久损耗 = %d，want 0", got)
@@ -253,7 +262,7 @@ func TestSoulSpeedWearsBoots(t *testing.T) {
 	player.inventory.Set(item.SlotFeet, soulSpeedBoots(t, 2))
 	player.setGameMode(uint8(config.GameModeCreative))
 	for i := 0; i < 100; i++ {
-		player.applySoulSpeedWear(w, 0.5, 0, x+0.5, feet, z+0.5)
+		player.applySoulSpeedWear(w, 0.5, 0, x+0.5, soulFeet, z+0.5)
 	}
 	if got := player.inventory.Get(item.SlotFeet).Damage; got != 0 {
 		t.Fatalf("创造模式耐久损耗 = %d，want 0", got)
