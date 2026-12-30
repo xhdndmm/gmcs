@@ -107,6 +107,12 @@ func BenchmarkBrainFamilyMatrix(b *testing.B) {
 					m.LifeTicks = 120000
 					instance.entityMu.Unlock()
 				}
+				if family.kind == mobWarden {
+					// 监守者空闲 1200 tick 后会钻地消失，基准需要保持 32 只以测量稳定 Tick 路径。
+					instance.entityMu.Lock()
+					m.PersistenceRequired = true
+					instance.entityMu.Unlock()
+				}
 			}
 			instance.randState.Store(aiTraceSeed)
 
