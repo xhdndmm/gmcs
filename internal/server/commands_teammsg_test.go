@@ -10,7 +10,7 @@ import (
 )
 
 func TestTeamMsgOnlyTeamMembers(t *testing.T) {
-	instance := &Server{teams: make(map[string]*scoreboardTeam), players: make(map[[16]byte]*session)}
+	instance := &Server{commandStateManager: commandStateManager{teams: make(map[string]*scoreboardTeam)}, players: make(map[[16]byte]*session)}
 	team := newScoreboardTeam("red")
 	team.display = "Red"
 	team.members["Alice"] = struct{}{}

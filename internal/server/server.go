@@ -9,7 +9,6 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -26,7 +25,6 @@ import (
 	"gmcs/internal/config"
 	"gmcs/internal/logging"
 	"gmcs/internal/protocol"
-	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
 
@@ -110,105 +108,19 @@ type Server struct {
 	preAuthMu sync.Mutex
 	preAuth   map[string]int
 	players   map[[16]byte]*session
-	// whitelistMu 保护白名单状态；文件为世界目录下的 whitelist.json。
-	whitelistMu        sync.Mutex
-	whitelistSaveMu    sync.Mutex
-	whitelistCommandMu sync.Mutex
-	whitelistEnabled   bool
-	whitelistPlayers   map[string]struct{}
-	whitelistUUIDs     map[[16]byte]string
-	// banMu 保护 banned-players.json 的内存名单。
-	banMu           sync.Mutex
-	banSaveMu       sync.Mutex
-	banCommandMu    sync.Mutex
-	bannedPlayers   map[string]string
-	opsMu           sync.Mutex
-	opsSaveMu       sync.Mutex
-	opsCommandMu    sync.Mutex
-	forceLoadMu     sync.Mutex
-	forceLoadSaveMu sync.Mutex
-	forceLoaded     map[world.Dimension]map[world.ChunkPos]struct{}
-	banIPMu         sync.Mutex
-	bannedIPs       map[string]string
-	// lootMu 保护战利品表注册表（见 loot.go）；lootTables 惰性创建，按规范化 id 索引。
-	lootMu       sync.Mutex
-	lootTables   map[string]lootTable
-	datapackTags map[string]map[string][]string
+	// 子系统 Manager（Folia 区域化 Tick 前置解耦，见 managers.go）。
+	accessControlManager
+	datapackManager
+	msmpManager
+	commandStateManager
+	worldEventManager
+	redstoneManager
+	farmingManager
+	blockTickManager
 
-	// 1.21.11 Timelines（data/<ns>/timeline/<id>.json）。
-	timelinesMu     sync.RWMutex
-	timelines       map[string]timelineDefinition
-	timelinesLoaded bool
-	// 1.21.11 Environment Attributes（dimension_type / worldgen/biome）。
-	envAttrsMu     sync.RWMutex
-	envDims        map[string]dimensionTypeEnvConfig
-	envBiomes      map[string]biomeEnvConfig
-	envAttrsLoaded bool
-	// 1.21.11 Dialogs 对话框注册表与暂停菜单快捷操作列表。
-	dialogsMu          sync.RWMutex
-	dialogs            map[string]dialogDefinition
-	dialogQuickActions []string
-	dialogsLoaded      bool
-	// 1.21.11 MSMP（Minecraft Server Management Protocol）连接与运行时设置锁。
-	msmpMu         sync.Mutex
-	msmpClients    map[*msmpClient]struct{}
-	msmpSettingsMu sync.RWMutex
-	// customBossMu 保护 /bossbar 创建的自定义 Boss 条；自定义条使用负数
-	// 协议 id，避免与实体（Wither/末影龙）的正数 id 冲突。
-	customBossMu   sync.Mutex
-	customBossBars map[string]*customBossBar
-	customBossSeq  atomic.Int32
 	// pendingBeeHiveUpdates 记录 tickMobs 持有 entityMu 期间被填满的蜂箱，
 	// 释放 entityMu 后统一触发红石邻居更新（修复比较器延迟）。
 	pendingBeeHiveUpdates []containerKey
-	// bossSyncMu 线性化 tick 与 /bossbar 命令的 Boss 条快照/发送。
-	bossSyncMu sync.Mutex
-	// 命令标签（/tag）、记分板与队伍按实体 UUID / 名称保存，并随 command_state.json 持久化。
-	tagMu      sync.Mutex
-	entityTags map[[16]byte][]string
-	// entityDataMu 保护 /data 写入的任意自定义 NBT 字段（按 UUID 与顶层键
-	// 保存简化 SNBT），随 command_state.json 持久化。
-	entityDataMu      sync.Mutex
-	entityCustomData  map[string]map[string]string
-	scoreboardMu      sync.Mutex
-	objectives        map[string]*scoreboardObjective
-	scores            map[string]map[string]int32
-	scoreboardDisplay map[string]string
-	teams             map[string]*scoreboardTeam
-	// /function 的数据包函数与函数标签，首次执行 /function 时从
-	// WorldDir/datapacks 惰性加载；受 functionMu 保护。
-	functionMu      sync.Mutex
-	functions       map[string][]string
-	functionTags    map[string][]string
-	functionsLoaded bool
-	functionLoadErr error
-	// predicates 是数据包谓词注册表（见 predicates.go），首次使用惰性加载。
-	predicateMu      sync.Mutex
-	predicates       map[string]json.RawMessage
-	predicatesLoaded bool
-	predicateLoadErr error
-	// advancements 是进度定义的惰性注册表（见 advancements.go）。
-	advancements advancementRegistry
-	// functionLoadTagDone 表示 #minecraft:load 已在本生命周期执行；
-	// 受 functionMu 保护。
-	functionLoadTagDone bool
-	// scheduledMu 保护 /schedule 注册的计划函数（见 functions.go）。
-	scheduledMu        sync.Mutex
-	scheduledFunctions []scheduledFunction
-	// stopwatchMu 保护 /stopwatch 秒表状态（见 commands_stopwatch.go）。
-	stopwatchMu  sync.Mutex
-	stopwatches  map[string]time.Time
-	stopwatchNow func() time.Time
-	// waypointMu 保护 /waypoint 实体路径点图标配置（见 commands_waypoint.go）。
-	waypointMu    sync.Mutex
-	waypointIcons map[[16]byte]waypointIconConfig
-	// randomSeqMu 保护 /random 命名随机序列状态（见 commands_random.go）。
-	randomSeqMu               sync.Mutex
-	randomSeqs                map[string]*randomSequenceState
-	randomSeqSalt             int64
-	randomSeqIncludeWorldSeed bool
-	randomSeqIncludeSeqID     bool
-	randomSeqCustomDefaults   bool
 	// playersSnap 是在线玩家列表的无锁快照（每次进出时重建）：
 	// 写缓冲 drain 在读循环每个包后遍历它（零分配零锁）。
 	playersSnap atomic.Pointer[[]*session]
@@ -319,12 +231,6 @@ type Server struct {
 	// 最后一名玩家离开后的 300 tick（EMPTY_TIME_NO_TICK）窗口内继续推进实体与计划刻。
 	emptyWorldTicks atomic.Int64
 	hadJoinedPlayer atomic.Bool
-	// sculkCursors 保存未耗尽的幽匿催发体传播游标，跨 tick 与存档持久化推进。
-	sculkCursorsMu sync.Mutex
-	sculkCursors   []sculkCursorRecord
-	// frostedIceTicks 保存服务端级（含离线/重载恢复）冰霜行者霜冰老化计划刻。
-	frostedIceMu    sync.Mutex
-	frostedIceTicks map[containerKey]int32
 	// 命令聊天使用的 chat_type 注册表 ID（emote / msg incoming/outgoing）。
 	chatTypeEmoteID       int32
 	chatTypeMsgIncomingID int32
@@ -439,38 +345,8 @@ type Server struct {
 	ominousItemSpawnerTypeID int32
 	eyeOfEnders              map[int32]*eyeOfEnderEntity
 	eyeOfEnderTypeID         int32
-	// 试炼密室运行时状态（试炼刷怪笼/宝库）：运行时表在内存中，状态快照
-	// 写入区块方块实体并随区块保存（见 trial_spawner.go / vault.go）。
-	trialMu       sync.Mutex
-	trialSpawners map[trialChamberBlockKey]*trialSpawnerRuntime
-	vaultMu       sync.Mutex
-	vaults        map[trialChamberBlockKey]*vaultRuntime
-	// trialChamberScanCounter 是扫描已加载区块恢复试炼密室状态的计数
-	// （每 trialChamberScanInterval tick 一次）。
-	trialChamberScanCounter int
-	// raids 是进行中的袭击（受 raidMu 保护，持久化到 raids.json）。
-	raidMu  sync.Mutex
-	raids   map[int32]*raidState
-	raidSeq int32
-	// dataStorage 保存 /data storage 命名空间数据（持久化到 data_storage.json）。
-	dataStorageMu sync.Mutex
-	dataStorage   map[string]map[string]any
-	// dragonFight 状态持久化（level.json 的 dragon_fight 字段）。
-	dragonFightMu          sync.Mutex
-	dragonKilled           bool
-	dragonPreviouslyKilled bool
-	dragonGateways         []int
-	// patrols 是活动巡逻队与巡逻生成冷却（受 patrolMu 保护；内存态，
-	// 不持久化，见 patrol.go）。
-	patrolMu       sync.Mutex
-	patrols        map[int32]*patrolState
-	patrolCooldown int
 	// 结构刷怪笼扫描计数（每 20 tick 一次）。
 	spawnerTicks int
-	// structureSpawnMu/structureSpawnCache 缓存结构专属刷怪的区块识别结果
-	// （见 structure_spawns.go）。
-	structureSpawnMu    sync.Mutex
-	structureSpawnCache map[structureSpawnKey]structureSpawnCacheEntry
 	// 末影龙与末地水晶（受 entityMu 保护）。
 	dragonTypeID         int32
 	dragonFireballTypeID int32
@@ -516,46 +392,8 @@ type Server struct {
 	// 见 precipitation.go）。
 	precipitationCursor int
 
-	// 漏斗传输：hoppers 是已注册的漏斗运行时状态（受 hopperMu 保护）；
-	// containerTransferMu 串行化“从方块实体载入容器内容”与漏斗搬运事务。
-	hopperMu            sync.Mutex
-	hoppers             map[containerKey]*hopperState
-	hopperTickBuf       []*hopperState
-	hopperTypeID        int32
-	hoppersEnabled      bool
-	hopperScanCounter   int
-	containerTransferMu sync.Mutex
 	// gameTicks 是单调递增的游戏刻计数（漏斗错峰规则用）。
 	gameTicks atomic.Int64
-	// 堆肥桶定时转换：composterDue 是待转换堆肥桶的到期表（受 composterMu
-	// 保护）；composterScanCounter 是 level-7 兜底扫描计数。
-	composterMu          sync.Mutex
-	composterDue         map[composterKey]int64
-	composterScanCounter int
-	// 农业：crops/farmlands 是已登记的作物与耕地位置（受 farmMu 保护）；
-	// 三个 scratch 切片是 tick 热路径复用的“本帧被随机刻选中”的键快照
-	// （仅 tick goroutine 使用）。农场表可能包含大量草方块，因此 tick 只
-	// 复制被 3/4096 选中的键，不逐帧复制全表。
-	farmMu       sync.RWMutex
-	crops        map[containerKey]struct{}
-	farmlands    map[containerKey]struct{}
-	copperBlocks map[containerKey]struct{}
-	// grassSections 是含草方块的 section 集合。草方块是最常见的随机刻
-	// 方块，逐方块登记会让 registry 随已加载地表面积线性膨胀；改为每 tick
-	// 对每个 section 抽 3 个随机位置（与原版随机刻选择方式一致），成本只
-	// 取决于 section 数而不是草方块数。
-	grassSections map[farmSection]struct{}
-	// randomTickSections 是含“section 抽样”随机刻方块（藤蔓/洞穴藤蔓/
-	// 甘蔗/菌岩等世界生成密集方块）的 section 集合，见 tickRandomTickSections。
-	randomTickSections   map[farmSection]*world.Chunk
-	farmCropScratch      []containerKey
-	farmFarmlandScratch  []containerKey
-	farmCopperScratch    []containerKey
-	randomSectionScratch []farmSectionEntry
-	// soundHoeTill/soundCropPlant/soundBoneMealUse 是农业音效（缺失时为 0，静默）。
-	soundHoeTill     int32
-	soundCropPlant   int32
-	soundBoneMealUse int32
 
 	// 天气（见 weather.go）：weather 受 weatherMu 保护（tick goroutine 写、
 	// 命令与登录路径读）；rainingFlag 是只读快照，供实体环境扫描等热路径
@@ -602,28 +440,6 @@ type Server struct {
 	plateClickOn  [plateSoundGroups]int32
 	plateClickOff [plateSoundGroups]int32
 
-	// 容器系统：containerDefs 是方块名 → 容器定义（注册表数据缺失时为空）；
-	// 红石：计划刻表、火把熔断统计与 tick 计数（均受 redstoneMu 保护）。
-	redstoneMu    sync.Mutex
-	redstoneTicks map[scheduledTickKey]int
-	redstoneOrder map[scheduledTickKey]int64
-	// redstonePriority 对应原版 TickPriority（越小越先执行）。
-	redstonePriority  map[scheduledTickKey]int
-	redstoneSeq       int64
-	torchToggles      map[containerKey][]int64
-	redstoneTickCount int64
-	// movingPistons 是进行中的活塞移动动画（目标格 → 最终方块）；受 redstoneMu 保护。
-	movingPistons map[containerKey]*movingPistonBlock
-
-	// 幽匿（sculk）：传感器相位、尖啸者尖啸计时与尖啸警告等级，受
-	// sculkMu 保护（见 sculk.go）。
-	sculkMu             sync.Mutex
-	sculkSensors        map[containerKey]sculkSensorState
-	sculkShriekers      map[containerKey]int
-	sculkWarning        int
-	sculkWarningIdle    int
-	sculkPlayerWarnings map[[16]byte]*sculkPlayerWarningState
-	sculkBloomTimers    map[containerKey]int
 	// creakingHearts 是鸣骇者心脏方块 → 绑定的鸣骇者实体 ID（受 entityMu
 	// 保护，见 creaking_heart.go）。
 	creakingHearts map[containerKey]int32
@@ -631,59 +447,6 @@ type Server struct {
 	// （受 entityMu 保护；在持有 entityMu 的伤害路径登记，tick 末尾在锁外
 	// 移除，见 creaking_heart.go）。
 	pendingCreakingHeartBreaks []containerKey
-
-	// 流体（水/岩浆）计划刻表（受 fluidMu 保护，见 fluids.go）。
-	// fluidTicks 记录每个 key 的到期刻（相对于 fluidTickNow），
-	// fluidBuckets 按到期刻分桶，使 tickFluids 仅处理本 tick 到期条目（O(due)）。
-	fluidMu      sync.Mutex
-	fluidTickNow int
-	fluidTicks   map[scheduledTickKey]int
-	fluidBuckets map[int][]scheduledTickKey
-	// fluidOrder/fluidSeq 记录调度顺序，保证同一 tick 到期的流体计划刻
-	// 不依赖 map 遍历顺序（对应 LevelTicks 的 subTickOrder）。
-	fluidOrder map[scheduledTickKey]int64
-	fluidSeq   int64
-
-	// containers 是已打开容器（按维度 + 方块坐标索引），受 containerMu 保护。
-	containerDefs map[string]*containerDef
-	containerMu   sync.Mutex
-	containers    map[containerKey]*containerState
-
-	// maps 是服务端地图数据（MapItemSavedData 的 gmcs 实现，受 mapMu 保护）。
-	mapMu     sync.Mutex
-	maps      map[int32]*mapState
-	nextMapID int32
-
-	// 熔炉系统：furnaces 是已注册的熔炉运行时状态（按维度 + 方块坐标索引），
-	// 受 furnaceMu 保护；cookKinds 是方块实体类型 → 烹饪类型映射。
-	furnaceMu          sync.Mutex
-	furnaces           map[containerKey]*furnaceState
-	cookKinds          map[int32]registry.CookingKind
-	furnaceScanCounter int
-
-	// 营火系统：campfires 是已注册的营火运行时状态（按维度 + 方块坐标索引），
-	// 受 campfireMu 保护（见 campfire.go）。
-	campfireMu          sync.Mutex
-	campfires           map[containerKey]*campfireState
-	campfireScanCounter int
-
-	// 干燥恶魂水合：driedGhasts 是已登记的水合计时（按维度 + 方块坐标索引），
-	// 受 driedGhastMu 保护（见 dried_ghast.go）。hydration 阶段本身保存在
-	// 方块状态里，这里只保存当前阶段的计时。
-	driedGhastMu sync.Mutex
-	driedGhasts  map[containerKey]*driedGhastProgress
-
-	// 信标系统：beacons 是已激活信标的位置（按维度 + 方块坐标索引）及其效果
-	// 选择，受 beaconMu 保护（见 blocks.go 的信标实现）。激活状态与选择只存
-	// 内存：重启后需要重新放入支付物品（world.BlockEntity 没有原版的效数字段）。
-	beaconMu sync.Mutex
-	beacons  map[containerKey]beaconSelection
-
-	// 酿造台系统：brewings 是已注册的酿造台运行时状态（按维度 + 方块坐标索引），
-	// 受 brewingMu 保护。
-	brewingMu          sync.Mutex
-	brewings           map[containerKey]*brewingState
-	brewingScanCounter int
 
 	// fallDamageMultipliers 是落点方块的摔落伤害倍率（New 中解析）。
 	fallDamageMultipliers map[uint16]float32
