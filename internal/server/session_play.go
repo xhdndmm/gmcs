@@ -393,6 +393,9 @@ func (s *session) playReadLoop() {
 			}
 			s.server.broadcastChatMessage(s, verified)
 		case protocol.PlayServerboundPacketIDChatSessionUpdate:
+			if !s.chatBudget.allow(time.Now(), chatRate, chatBurst) {
+				continue // 聊天会话更新洪泛：避免全服广播放大
+			}
 			session, err := protocol.ParseChatSessionUpdate(packet)
 			if err != nil {
 				slog.Debug("malformed chat session update", "name", s.name, "error", err)
@@ -638,11 +641,17 @@ func (s *session) playReadLoop() {
 			}
 			s.server.handleContainerClick(s, click)
 		case protocol.PlayServerboundPacketIDRenameItem:
+			if !s.actionBudget.allow(time.Now(), actionRate, actionBurst) {
+				continue // 铁砧重命名洪泛
+			}
 			// 铁砧重命名输入。
 			if name, err := protocol.ParseRenameItem(packet); err == nil {
 				s.server.handleRenameItem(s, name)
 			}
 		case protocol.PlayServerboundPacketIDContainerButtonClick:
+			if !s.actionBudget.allow(time.Now(), actionRate, actionBurst) {
+				continue // 容器按钮洪泛
+			}
 			// 容器按钮（切石机选择配方等）。
 			windowID, buttonID, err := protocol.ParseContainerButtonClick(packet)
 			if err != nil {
@@ -661,12 +670,18 @@ func (s *session) playReadLoop() {
 				s.server.handleLecternButton(s, buttonID)
 			}
 		case protocol.PlayServerboundPacketIDSetBeacon:
+			if !s.actionBudget.allow(time.Now(), actionRate, actionBurst) {
+				continue // 信标设置洪泛
+			}
 			primary, hasPrimary, secondary, hasSecondary, err := protocol.ParseSetBeaconEffect(packet)
 			if err != nil {
 				continue
 			}
 			s.server.handleSetBeaconEffect(s, primary, hasPrimary, secondary, hasSecondary)
 		case protocol.PlayServerboundPacketIDPlaceRecipe:
+			if !s.actionBudget.allow(time.Now(), actionRate, actionBurst) {
+				continue // 配方摆放洪泛
+			}
 			windowID, displayID, makeAll, err := protocol.ParsePlaceRecipe(packet)
 			if err != nil {
 				continue
@@ -745,14 +760,23 @@ func (s *session) playReadLoop() {
 				s.handlePlayerCommandPacket(entityID, action, data)
 			}
 		case protocol.PlayServerboundPacketIDMoveVehicle:
+			if !s.moveBudget.allow(time.Now(), moveRate, moveBurst) {
+				continue // 载具移动洪泛：与玩家移动共用限流桶
+			}
 			if move, err := protocol.ParseMoveVehicle(packet); err == nil {
 				s.server.handleMoveVehicle(s, move)
 			}
 		case protocol.PlayServerboundPacketIDPaddleBoat:
+			if !s.moveBudget.allow(time.Now(), moveRate, moveBurst) {
+				continue // 划桨包洪泛
+			}
 			if left, right, err := protocol.ParsePaddleBoat(packet); err == nil {
 				s.server.handlePaddleBoat(s, left, right)
 			}
 		case protocol.PlayServerboundPacketIDPingRequest:
+			if !s.pingBudget.allow(time.Now(), pingRate, pingBurst) {
+				continue // Ping 洪泛：独立限流桶避免影响正常交互与延迟探测
+			}
 			// 原版 ServerCommonPacketListenerImpl.handlePingRequest：
 			// 把 int64 原样放进 Pong Response 回送。
 			if value, err := protocol.ParsePingRequest(packet); err == nil {
@@ -763,6 +787,10 @@ func (s *session) playReadLoop() {
 			use, err := protocol.ParseUseItem(packet)
 			if err != nil {
 				continue
+			}
+			if !s.actionBudget.allow(time.Now(), actionRate, actionBurst) {
+				s.markBlockChangedAck(use.Sequence)
+				continue // 物品使用洪泛：确认预测序号后丢弃
 			}
 			s.server.handleUseItemRotation(s, use.Hand, use.Yaw, use.Pitch)
 			s.markBlockChangedAck(use.Sequence)
@@ -789,6 +817,9 @@ func (s *session) playReadLoop() {
 			// 对 Custom Payload 是空处理；这里解析通道并保存 brand，其余通道丢弃。
 			s.handleCustomPayload(packet)
 		case protocol.PlayServerboundPacketIDClientInformation:
+			if !s.clientInfoBudget.allow(time.Now(), clientInfoRate, clientInfoBurst) {
+				continue // 视距/客户端信息洪泛：防止反复触发区块重同步风暴
+			}
 			if info, err := protocol.ParseClientInformation(packet); err == nil {
 				oldDistance := s.viewDistance()
 				oldInfo := s.setClientInfo(info)
@@ -838,8 +869,14 @@ func (s *session) playReadLoop() {
 				s.handleLockDifficulty(locked)
 			}
 		case protocol.PlayServerboundPacketIDPickItemFromBlock:
+			if !s.actionBudget.allow(time.Now(), actionRate, actionBurst) {
+				continue // 取物包洪泛
+			}
 			s.handlePickItemFromBlock(packet)
 		case protocol.PlayServerboundPacketIDPickItemFromEntity:
+			if !s.actionBudget.allow(time.Now(), actionRate, actionBurst) {
+				continue // 取物包洪泛
+			}
 			s.handlePickItemFromEntity(packet)
 		case protocol.PlayServerboundPacketIDAdvancementTab:
 			s.handleAdvancementTab(packet)

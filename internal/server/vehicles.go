@@ -949,13 +949,75 @@ func (s *Server) tryAttackVehicle(player *session, targetID int32) bool {
 	return true
 }
 
+const maxJumpingMountRise = 5.5
+
+// rideableMobMaxRise 返回可骑乘生物允许的腾空上升上限与飞行豁免标记。
+func rideableMobMaxRise(kind mobKind) (maxRise float64, canFly bool) {
+	switch kind {
+	case mobHappyGhast:
+		return 0, true
+	case mobHorse, mobDonkey, mobMule, mobSkeletonHorse, mobZombieHorse, mobCamel:
+		return maxJumpingMountRise, false
+	default:
+		return maxJumpRise, false
+	}
+}
+
+// acceptVehicleRise 校验非飞行载具/坐骑的悬空上升与悬停，防止借载具绕过防飞行校验。
+// 仅由驾驶者会话读循环调用。
+func (s *session) acceptVehicleRise(w *world.World, prevX, prevY, x, y, z, maxRise float64, canFly bool) bool {
+	if canFly {
+		s.airRise = 0
+		s.airHoverTicks = 0
+		return true
+	}
+	switch s.gameModeID() {
+	case uint8(config.GameModeCreative), uint8(config.GameModeSpectator):
+		s.airRise = 0
+		s.airHoverTicks = 0
+		return true
+	}
+	if feetInWater(w, x, y, z) || feetInWater(w, prevX, prevY, z) || feetInBubbleColumn(w, x, y, z) {
+		s.airRise = 0
+		s.airHoverTicks = 0
+		return true
+	}
+	if supportedAt(w, x, y, z) {
+		s.airRise = 0
+		s.airHoverTicks = 0
+		return true
+	}
+	deltaY := y - prevY
+	if math.Abs(deltaY) <= hoverVerticalEpsilon {
+		s.airHoverTicks++
+		if s.airHoverTicks > hoverMaxTicks {
+			return false
+		}
+	} else if deltaY < -hoverVerticalEpsilon {
+		s.airHoverTicks = 0
+	}
+	if deltaY > 0 {
+		s.airRise += deltaY
+		if s.airRise > maxRise {
+			return false
+		}
+	}
+	return true
+}
+
 // handleMoveVehicle 处理客户端载具位置包：服务端接受座位载具的位置并由
 // 骑手同步给附近玩家；玩家实体位置跟随载具。
 func (s *Server) handleMoveVehicle(player *session, move protocol.MoveVehicle) {
 	id := player.mountedVehicle.Load()
-	if id == 0 || !finitePose(move.X, move.Y, move.Z, move.Yaw, move.Pitch) {
+	if id == 0 || !finitePose(move.X, move.Y, move.Z, move.Yaw, move.Pitch) || !validPlayerY(move.Y) {
 		return
 	}
+	if !s.insideBorder(move.X, move.Z) {
+		player.resyncPosition()
+		return
+	}
+	now := time.Now()
+	w := player.playerWorld()
 	s.entityMu.Lock()
 	v := s.vehicles[id]
 	if v == nil {
@@ -977,7 +1039,10 @@ func (s *Server) handleMoveVehicle(player *session, move protocol.MoveVehicle) {
 			s.entityMu.Unlock()
 			return
 		}
-		if !player.vehicleMoveWithinLimit(move.X, move.Y, move.Z, m.X, m.Y, m.Z) {
+		maxRise, canFly := rideableMobMaxRise(m.Kind)
+		if !player.vehicleMoveWithinLimit(move.X, move.Y, move.Z, m.X, m.Y, m.Z, now) ||
+			!positionClearHeight(w, move.X, move.Y, move.Z, 0.9) ||
+			!player.acceptVehicleRise(w, m.X, m.Y, move.X, move.Y, move.Z, maxRise, canFly) {
 			s.entityMu.Unlock()
 			player.resyncPosition()
 			return
@@ -994,6 +1059,8 @@ func (s *Server) handleMoveVehicle(player *session, move protocol.MoveVehicle) {
 			seatPos[i][0], seatPos[i][1], seatPos[i][2] = mobSeatPosition(m, i)
 		}
 		s.entityMu.Unlock()
+		// 仅更新当前驾驶者会话的 lastMoveTime，避免跨 goroutine 写入其他乘客字段造成数据竞争。
+		player.lastMoveTime = now
 		for i, rider := range riders {
 			if rider != nil {
 				rider.setPlayerPosition(seatPos[i][0], seatPos[i][1], seatPos[i][2], move.Yaw, move.Pitch)
@@ -1006,9 +1073,14 @@ func (s *Server) handleMoveVehicle(player *session, move protocol.MoveVehicle) {
 		s.entityMu.Unlock()
 		return
 	}
-	// 基本防作弊：按经过 tick 折算的逐 tick 速度上限校验（同时保留 100 格
-	// 硬上限），避免单包瞬移超过正常载具速度。
-	if !player.vehicleMoveWithinLimit(move.X, move.Y, move.Z, v.X, v.Y, v.Z) {
+	// 基本防作弊：按实际经过时间折算速度上限（不强制下限 1 tick），并校验碰撞与防飞行。
+	collisionHeight := 0.7
+	if v.Kind == vehicleBoat {
+		collisionHeight = 0.56
+	}
+	if !player.vehicleMoveWithinLimit(move.X, move.Y, move.Z, v.X, v.Y, v.Z, now) ||
+		!positionClearHeight(w, move.X, move.Y, move.Z, collisionHeight) ||
+		!player.acceptVehicleRise(w, v.X, v.Y, move.X, move.Y, move.Z, maxJumpRise, false) {
 		s.entityMu.Unlock()
 		player.resyncPosition()
 		return
@@ -1026,30 +1098,41 @@ func (s *Server) handleMoveVehicle(player *session, move protocol.MoveVehicle) {
 		seats[seat][0], seats[seat][1], seats[seat][2] = f26VehicleSeatPosition(v, seat)
 	}
 	s.entityMu.Unlock()
+	// 仅更新当前驾驶者会话的 lastMoveTime，避免跨 goroutine 写入其他乘客字段造成数据竞争。
+	player.lastMoveTime = now
 	for seat, rider := range riders {
 		if rider == nil {
 			continue
 		}
 		rider.setPlayerPosition(seats[seat][0], seats[seat][1], seats[seat][2], move.Yaw, move.Pitch)
-		rider.lastMoveTime = time.Now()
 	}
 	s.broadcastToNearby(dim, protocol.EncodeMoveVehicle(move.X, move.Y, move.Z, move.Yaw, move.Pitch), x, z, s.playerSnapshot())
 }
 
-func (s *session) vehicleMoveWithinLimit(x, y, z, prevX, prevY, prevZ float64) bool {
+func (s *session) vehicleMoveWithinLimit(x, y, z, prevX, prevY, prevZ float64, now time.Time) bool {
 	dx, dy, dz := x-prevX, y-prevY, z-prevZ
 	distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
 	if distance > maxMoveDistance {
 		return false
 	}
+	if distance <= 1e-6 {
+		return true
+	}
 	elapsedTicks := 1.0
 	if !s.lastMoveTime.IsZero() {
-		elapsedTicks = math.Max(1, time.Since(s.lastMoveTime).Seconds()*20)
-		if elapsedTicks > moveTicksReset {
+		elapsedTicks = now.Sub(s.lastMoveTime).Seconds() * 20
+		if elapsedTicks < 0 {
+			elapsedTicks = 0
+		} else if elapsedTicks > moveTicksReset {
 			elapsedTicks = 1
 		}
 	}
-	allowed := moveSpeedPerTick * math.Sqrt(elapsedTicks)
+	var allowed float64
+	if elapsedTicks < 1 {
+		allowed = moveSpeedPerTick * elapsedTicks
+	} else {
+		allowed = moveSpeedPerTick * math.Sqrt(elapsedTicks)
+	}
 	return distance <= allowed
 }
 

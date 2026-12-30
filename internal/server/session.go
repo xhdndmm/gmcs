@@ -555,11 +555,13 @@ type session struct {
 
 	// 高频包限流（令牌桶，仅读循环访问）：聊天/命令与移动都会转发给
 	// 其他玩家，防止单客户端包洪泛放大广播成本。
-	chatBudget   packetBudget
-	moveBudget   packetBudget
-	actionBudget packetBudget
-	swingBudget  packetBudget
-	tabBudget    packetBudget
+	chatBudget       packetBudget
+	moveBudget       packetBudget
+	actionBudget     packetBudget
+	swingBudget      packetBudget
+	tabBudget        packetBudget
+	clientInfoBudget packetBudget
+	pingBudget       packetBudget
 
 	// lastMoveTime 是上一个被接受的移动包时间（逐 tick 速度上限用）。
 	lastMoveTime time.Time
@@ -949,16 +951,20 @@ func (b *packetBudget) allow(now time.Time, rate, burst float64) bool {
 // 容器点击/创造柜操作与 Tab 补全同样限流：防止包洪泛放大
 // （每次点击触发槽位校验与广播，每次补全会构造命令树响应）。
 const (
-	chatRate    = 2.0
-	chatBurst   = 10.0
-	moveRate    = 60.0
-	moveBurst   = 80.0
-	actionRate  = 50.0
-	actionBurst = 100.0
-	swingRate   = 20.0
-	swingBurst  = 40.0
-	tabRate     = 20.0
-	tabBurst    = 40.0
+	chatRate        = 2.0
+	chatBurst       = 10.0
+	moveRate        = 60.0
+	moveBurst       = 80.0
+	actionRate      = 50.0
+	actionBurst     = 100.0
+	swingRate       = 20.0
+	swingBurst      = 40.0
+	tabRate         = 20.0
+	tabBurst        = 40.0
+	clientInfoRate  = 1.0
+	clientInfoBurst = 3.0
+	pingRate        = 20.0
+	pingBurst       = 40.0
 )
 
 // acceptRise 校验悬空状态下的上升（简易飞行检测）：一次腾空累计上升
