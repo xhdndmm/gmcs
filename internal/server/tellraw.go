@@ -334,7 +334,7 @@ func (s *Server) readTellrawNBTValues(fields map[string]any, nbtPath, sourceKind
 			return nil, errors.New("nbt.storage 必须是非空字符串")
 		}
 		id := normalizeDataStorageID(idRaw)
-		s.dataStorageMu.Lock()
+		s.dataStorageMu.RLock()
 		root := s.dataStorage[id]
 		var val any
 		var exists bool
@@ -345,7 +345,7 @@ func (s *Server) readTellrawNBTValues(fields map[string]any, nbtPath, sourceKind
 				val = cloneStorageValue(val)
 			}
 		}
-		s.dataStorageMu.Unlock()
+		s.dataStorageMu.RUnlock()
 		if err != nil || !exists {
 			return nil, nil
 		}

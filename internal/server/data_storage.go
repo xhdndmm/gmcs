@@ -18,7 +18,11 @@ import (
 	"gmcs/internal/protocol"
 )
 
-const dataStorageFileName = "data_storage.json"
+const (
+	dataStorageFileName = "data_storage.json"
+	// maxDataStorageBytes 限制所有 /data storage 命名空间序列化后的总大小，防止内存与磁盘耗尽。
+	maxDataStorageBytes = 4 << 20
+)
 
 // normalizeDataStorageID 把 /data storage 的命名空间 ID 归一化（无冒号时补 minecraft:）。
 func normalizeDataStorageID(raw string) string {
@@ -45,6 +49,9 @@ func (s *Server) loadDataStorage() error {
 		}
 		return fmt.Errorf("读取 %s：%w", path, err)
 	}
+	if len(content) > maxDataStorageBytes {
+		return fmt.Errorf("%s 超过最大允许大小 %d 字节", path, maxDataStorageBytes)
+	}
 	var loaded map[string]map[string]any
 	if err := json.Unmarshal(content, &loaded); err != nil {
 		return fmt.Errorf("解析 %s：%w", path, err)
@@ -66,31 +73,60 @@ func (s *Server) saveDataStorage() error {
 	if s.config.WorldDir == "" {
 		return nil
 	}
-	s.dataStorageMu.Lock()
+	s.dataStorageMu.RLock()
 	if len(s.dataStorage) == 0 {
-		s.dataStorageMu.Unlock()
+		s.dataStorageMu.RUnlock()
 		path := filepath.Join(s.config.WorldDir, dataStorageFileName)
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 		return nil
 	}
-	snapshot := make(map[string]map[string]any, len(s.dataStorage))
-	for k, v := range s.dataStorage {
-		snapshot[k] = v
-	}
-	s.dataStorageMu.Unlock()
-
-	content, err := json.MarshalIndent(snapshot, "", "  ")
+	// 在持有读锁期间完成深层遍历序列化，避免浅拷贝后并发修改内层 map 触发运行时 panic。
+	content, err := json.MarshalIndent(s.dataStorage, "", "  ")
+	s.dataStorageMu.RUnlock()
 	if err != nil {
 		return err
 	}
+	if len(content) > maxDataStorageBytes {
+		return fmt.Errorf("data storage 超过最大允许大小 %d 字节", maxDataStorageBytes)
+	}
 	path := filepath.Join(s.config.WorldDir, dataStorageFileName)
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, content, 0o644); err != nil {
+	tmpFile, err := os.CreateTemp(s.config.WorldDir, dataStorageFileName+".tmp-*")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	tmpPath := tmpFile.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmpFile.Write(content); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmpPath, 0o644); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
+
+// dataStorageExceedsLimitLocked 校验当前 dataStorage 序列化后是否超出总大小上限（调用方须持锁）。
+func (s *Server) dataStorageExceedsLimitLocked() bool {
+	encoded, err := json.Marshal(s.dataStorage)
+	if err != nil {
+		return true
+	}
+	return len(encoded) > maxDataStorageBytes
 }
 
 // handleDataGetStorage 实现 /data get storage <id> [<path>] [<scale>]。
@@ -114,7 +150,7 @@ func (s *Server) handleDataGetStorage(player *session, fields []string) {
 		}
 		scale = parsedScale
 	}
-	s.dataStorageMu.Lock()
+	s.dataStorageMu.RLock()
 	root := s.dataStorage[id]
 	var val any
 	var exists bool
@@ -132,7 +168,7 @@ func (s *Server) handleDataGetStorage(player *session, fields []string) {
 			val = cloneStorageValue(val)
 		}
 	}
-	s.dataStorageMu.Unlock()
+	s.dataStorageMu.RUnlock()
 
 	if err != nil {
 		player.tryWrite(protocol.EncodeSystemChat(err.Error()))
@@ -182,13 +218,28 @@ func (s *Server) handleDataStorageMutation(player *session, source commandSource
 		if s.dataStorage == nil {
 			s.dataStorage = make(map[string]map[string]any)
 		}
-		root := s.dataStorage[id]
-		if root == nil {
-			root = make(map[string]any)
-			s.dataStorage[id] = root
+		oldRoot, existed := s.dataStorage[id]
+		var candidate map[string]any
+		if oldRoot != nil {
+			candidate = cloneStorageValue(oldRoot).(map[string]any)
+		} else {
+			candidate = make(map[string]any)
 		}
-		mergeStorageCompound(root, comp)
+		mergeStorageCompound(candidate, comp)
+		s.dataStorage[id] = candidate
+		overLimit := s.dataStorageExceedsLimitLocked()
+		if overLimit {
+			if existed {
+				s.dataStorage[id] = oldRoot
+			} else {
+				delete(s.dataStorage, id)
+			}
+		}
 		s.dataStorageMu.Unlock()
+		if overLimit {
+			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("Storage 总大小超过上限（%d 字节），修改已拒绝。", maxDataStorageBytes)))
+			return true
+		}
 		_ = s.saveDataStorage()
 		player.tryWrite(protocol.EncodeSystemChat("Modified storage " + id))
 		return true
@@ -282,15 +333,33 @@ func (s *Server) handleDataStorageMutation(player *session, source commandSource
 		if s.dataStorage == nil {
 			s.dataStorage = make(map[string]map[string]any)
 		}
-		root := s.dataStorage[id]
-		if root == nil {
-			root = make(map[string]any)
-			s.dataStorage[id] = root
+		oldRoot, existed := s.dataStorage[id]
+		var candidate map[string]any
+		if oldRoot != nil {
+			candidate = cloneStorageValue(oldRoot).(map[string]any)
+		} else {
+			candidate = make(map[string]any)
 		}
-		err = storageModifyPath(root, targetPath, op, insertIdx, newVal)
+		err = storageModifyPath(candidate, targetPath, op, insertIdx, newVal)
+		overLimit := false
+		if err == nil {
+			s.dataStorage[id] = candidate
+			overLimit = s.dataStorageExceedsLimitLocked()
+			if overLimit {
+				if existed {
+					s.dataStorage[id] = oldRoot
+				} else {
+					delete(s.dataStorage, id)
+				}
+			}
+		}
 		s.dataStorageMu.Unlock()
 		if err != nil {
 			player.tryWrite(protocol.EncodeSystemChat(err.Error()))
+			return true
+		}
+		if overLimit {
+			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("Storage 总大小超过上限（%d 字节），修改已拒绝。", maxDataStorageBytes)))
 			return true
 		}
 		_ = s.saveDataStorage()
@@ -303,8 +372,8 @@ func (s *Server) handleDataStorageMutation(player *session, source commandSource
 // storageValueSNBTForModify 供 /data modify ... from storage <id> [<path>] 读取 SNBT 值。
 func (s *Server) storageValueSNBTForModify(rawID, path string) (string, error) {
 	id := normalizeDataStorageID(rawID)
-	s.dataStorageMu.Lock()
-	defer s.dataStorageMu.Unlock()
+	s.dataStorageMu.RLock()
+	defer s.dataStorageMu.RUnlock()
 	root := s.dataStorage[id]
 	if path == "" {
 		if root == nil {

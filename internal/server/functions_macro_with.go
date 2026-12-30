@@ -115,7 +115,7 @@ func (s *Server) resolveFunctionWithSource(player *session, source commandSource
 }
 
 func (s *Server) readStorageCompoundForMacro(id, path string) (map[string]any, error) {
-	s.dataStorageMu.Lock()
+	s.dataStorageMu.RLock()
 	root := s.dataStorage[id]
 	var val any
 	var exists bool
@@ -131,7 +131,7 @@ func (s *Server) readStorageCompoundForMacro(id, path string) (map[string]any, e
 			val = cloneStorageValue(val)
 		}
 	}
-	s.dataStorageMu.Unlock()
+	s.dataStorageMu.RUnlock()
 	if err != nil {
 		return nil, err
 	}
