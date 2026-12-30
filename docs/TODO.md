@@ -51,7 +51,7 @@
 
 - [ ] **单文件嵌入式轻量 Web 运维面板**：通过 `embed.FS` 在单二进制内打包极简 Web 管理控制台（默认关闭、独立监听与 Bearer/Session 鉴权），提供实时 TPS/MSPT/内存曲线、在线玩家与已加载区块热力图、实时日志流、网页端 `config.json` 配置编辑与白名单/封禁/OP 管理（复用既有 MSMP 能力）。
 - [x] **Prometheus 可观测性与定时增量快照**：暴露 `/metrics` Prometheus 指标端点（TPS、MSPT 分位、在线人数、已加载区块/实体数、Goroutine/Heap/GC 统计），并内置定时增量世界快照、保留策略与一键回滚能力。
-- [ ] **Scale-to-Zero（无人休眠、进服秒醒）**：支持零玩家达到可配置空闲阈值后自动全量存档、卸载全部区块与实体并释放内存进入极低功耗休眠态（保留轻量 Status/Ping 响应），新玩家连接时在 2 秒内自动唤醒世界并无缝进入 Play 阶段。
+- [x] **Scale-to-Zero（无人休眠、进服秒醒）**：支持零玩家达到可配置空闲阈值后自动全量存档、卸载全部区块与实体并释放内存进入极低功耗休眠态（保留轻量 Status/Ping 响应），新玩家连接时在 2 秒内自动唤醒世界并无缝进入 Play 阶段。
 - [x] **Velocity 现代转发（Modern Forwarding）与代理接入**：在登录阶段实现 Velocity Modern Forwarding 协议（HMAC-SHA256 校验 `forwarding_secret`、透传真实玩家 IP/UUID/皮肤属性，并与既有 RCON/Query/MSMP 协同），支持直接挂载在 Velocity 群组及 Geyser 基岩互通代理之后运行。
 
 #### 2.8.4 引擎 SDK 化（`pkg/gmcs` 公开 Go 框架）

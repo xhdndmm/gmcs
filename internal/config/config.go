@@ -205,6 +205,8 @@ type Config struct {
 	SnapshotDir string `json:"snapshot_dir"`
 	// SnapshotKeepCount 是最多保留的历史快照份数（默认 12；0 表示不自动清理）。
 	SnapshotKeepCount int `json:"snapshot_keep_count"`
+	// IdleHibernateSeconds 是零玩家空闲多少秒后自动进入休眠态（Scale-to-Zero；0 表示禁用）。
+	IdleHibernateSeconds int `json:"idle_hibernate_seconds"`
 }
 
 // Default 返回默认配置。
@@ -238,6 +240,7 @@ func Default() Config {
 		VelocityForwardingEnabled: false, VelocityForwardingSecret: "",
 		MetricsEnabled: false, MetricsAddress: "127.0.0.1:9100",
 		SnapshotEnabled: false, SnapshotIntervalSeconds: 3600, SnapshotDir: "snapshots", SnapshotKeepCount: 12,
+		IdleHibernateSeconds: 0,
 	}
 }
 
@@ -389,6 +392,9 @@ func (c Config) Validate() error {
 	}
 	if c.SnapshotKeepCount < 0 {
 		return fmt.Errorf("snapshot keep count must not be negative")
+	}
+	if c.IdleHibernateSeconds < 0 {
+		return fmt.Errorf("idle hibernate seconds must not be negative")
 	}
 	return nil
 }

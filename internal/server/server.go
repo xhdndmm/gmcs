@@ -568,6 +568,12 @@ type Server struct {
 	rainingFlag        atomic.Bool
 	fxRand             atomic.Uint64
 	deterministicOrder bool
+	hibernating        atomic.Bool
+	hibernateMu        sync.Mutex
+	hibernatedDims     []world.Dimension
+	hibernateSince     atomic.Int64
+	hibernateCount     atomic.Int64
+	wakeCount          atomic.Int64
 	weatherEnabled     bool
 
 	// 延迟光照重发队列（超大范围红石/爆炸分帧重发，不丢弃超额 dirty chunk）。
@@ -1260,6 +1266,9 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 	}
 	if s.config.SnapshotEnabled {
 		startLoop(s.snapshotLoop)
+	}
+	if s.config.IdleHibernateSeconds > 0 {
+		startLoop(s.idleHibernateLoop)
 	}
 
 	var serveErr error

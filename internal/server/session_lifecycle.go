@@ -562,6 +562,9 @@ func (s *session) runLogin() bool {
 		slog.Debug("rejecting invalid username", "remote", s.conn.RemoteAddr(), "name", loginStart.Name)
 		return false
 	}
+	if _, _, wakeErr := s.server.Wake(); wakeErr != nil {
+		slog.Error("登录唤醒休眠服务器失败", "error", wakeErr)
+	}
 	s.name = loginStart.Name
 	// 离线模式：忽略客户端上报的 UUID，按原版规则从用户名推导。
 	s.uuid = protocol.OfflineUUID(s.name)

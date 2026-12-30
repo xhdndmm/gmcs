@@ -171,6 +171,10 @@ func (s *Server) tickLoop(ctx context.Context) {
 		case <-timer.C:
 		}
 		now := time.Now()
+		if s.hibernating.Load() {
+			next = advanceTickDeadline(now, next, s.currentTickInterval(), tickLoopMaxLag)
+			continue
+		}
 		frozen := s.tickFrozen.Load()
 		if frozen && s.tickSteps.Load() > 0 {
 			s.tickSteps.Add(-1)
