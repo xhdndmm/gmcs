@@ -4787,40 +4787,7 @@ func (s *Server) tickMobs(players []*session) {
 	for _, fang := range fangs {
 		s.spawnEvokerFangPattern(fang)
 	}
-	for _, boom := range sonicBooms {
-		position := [3]float64{boom.x, boom.y + 1, boom.z}
-		if s.damagePlayer(boom.player, boom.damage, boom.name, boom.mobID, boom.damageTypeID, &position) &&
-			boom.knockback {
-			px, py, pz, _, _ := boom.player.playerPosition()
-			dx := px - boom.srcX
-			dy := py + boom.player.eyeHeight() - (boom.srcY + mobEyeHeight)
-			dz := pz - boom.srcZ
-			distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
-			if distance > 1e-6 {
-				// 玩家当前没有装备/效果击退抗性属性；按 0 结算。
-				const resistance = 0.0
-				horizontal := wardenSonicBoomKnockbackHorizontal * (1 - resistance)
-				vertical := wardenSonicBoomKnockbackVertical * (1 - resistance)
-				boom.player.tryWrite(protocol.EncodeEntityVelocity(boom.player.entityID,
-					dx/distance*horizontal, dy/distance*vertical, dz/distance*horizontal))
-			}
-		}
-		if boom.darkness {
-			if packet := boom.player.applyEffect(registry.MobEffectDarkness, 10*20, 0, false); packet != nil {
-				boom.player.tryWrite(packet)
-			}
-		}
-		if boom.miningFatigue {
-			if packet := boom.player.applyEffect(registry.MobEffectMiningFatigue, 300*20, 0, false); packet != nil {
-				boom.player.tryWrite(packet)
-			}
-		}
-		if boom.levitation {
-			if packet := boom.player.applyEffect(registry.MobEffectLevitation, 10*20, 0, false); packet != nil {
-				boom.player.tryWrite(packet)
-			}
-		}
-	}
+	s.flushMobSonicBooms(sonicBooms)
 	for _, potion := range potions {
 		s.spawnPotionProjectile(potion.dim, potion.x, potion.y, potion.z,
 			potion.vx, potion.vy, potion.vz, potion.potionID, potion.itemID, 0, false)
@@ -4829,109 +4796,8 @@ func (s *Server) tickMobs(players []*session) {
 		radius, power := creeperExplosionStats(explosion.charged)
 		s.explode(explosion.dim, explosion.x, explosion.y, explosion.z, radius, power, "Creeper", explosion.charged)
 	}
-	for _, birth := range births {
-		var configure func(*mob)
-		switch birth.kind {
-		case mobAxolotl:
-			variant := birth.axolotlVariant
-			configure = func(child *mob) { child.AxolotlVariant = variant }
-		case mobMooshroom:
-			variant := birth.mooshroomVariant
-			configure = func(child *mob) { child.MooshroomVariant = variant }
-		case mobLlama, mobTraderLlama:
-			strength := birth.llamaStrength
-			configure = func(child *mob) { child.LlamaStrength = strength }
-		case mobCow:
-			variant := birth.cowVariant
-			configure = func(child *mob) { child.CowVariant = variant }
-		case mobPig:
-			variant := birth.pigVariant
-			configure = func(child *mob) { child.PigVariant = variant }
-		case mobChicken:
-			variant := birth.chickenVariant
-			configure = func(child *mob) { child.ChickenVariant = variant }
-		case mobCat:
-			variant := birth.catVariant
-			configure = func(child *mob) { child.CatVariant = variant }
-		case mobWolf:
-			variant, sound := birth.wolfVariant, birth.wolfSoundVariant
-			configure = func(child *mob) {
-				child.WolfVariant = variant
-				child.WolfSoundVariant = sound
-			}
-		case mobRabbit:
-			variant := birth.rabbitVariant
-			configure = func(child *mob) { child.RabbitVariant = variant }
-		case mobSheep:
-			color := birth.sheepColor
-			configure = func(child *mob) { child.SheepColor = color }
-		}
-		var child *mob
-		if configure != nil {
-			child = s.addMobSpawnConfigured(birth.dim, birth.kind, birth.x, birth.y, birth.z, 0, false, configure)
-		} else {
-			child = s.addMob(birth.dim, birth.kind, birth.x, birth.y, birth.z)
-		}
-		if child == nil {
-			continue
-		}
-		// 繁殖产物必为幼年（覆盖 addMob 的 5% 随机判定）。
-		s.entityMu.Lock()
-		bornBaby := !child.Baby
-		if bornBaby {
-			child.Baby = true
-			child.AgeTicks = mobBabyGrowTicks
-		}
-		x, z, dim := child.X, child.Z, child.Dim
-		s.entityMu.Unlock()
-		if bornBaby {
-			packet := protocol.EncodeEntityMetadataBool(child.ID, mobBabyMetadataIndex(child.Kind), true)
-			s.broadcastToNearby(dim, packet, x, z, players)
-		}
-		s.spawnXPOrbs(birth.dim, birth.x, birth.y+0.5, birth.z, 1+int32(s.nextInt(7)))
-	}
-	for _, birth := range pandaBirths {
-		// addPandaOffspringMob 直接以幼年形态生成，基因在 Add Entity
-		// 元数据包发出前已确定，不会出现随机基因的中间态。
-		if child := s.addPandaOffspringMob(birth.dim, birth.x, birth.y, birth.z, birth.main, birth.hidden); child != nil {
-			s.spawnXPOrbs(birth.dim, birth.x, birth.y+0.5, birth.z, 1+int32(s.nextInt(7)))
-		}
-	}
-	for _, egg := range eggs {
-		stack, err := item.FromName("minecraft:egg", 1)
-		if err == nil {
-			s.spawnItem(egg.dim, stack, egg.x, egg.y+0.3, egg.z, 0, 0.05, 0, mobDropPickupDelay)
-		}
-	}
-	for _, packet := range ageUps {
-		s.broadcastToNearby(packet.dim, packet.packet, packet.x, packet.z, players)
-	}
-	for _, packet := range doorBreakPackets {
-		s.broadcastToNearby(packet.dim, packet.packet, packet.x, packet.z, players)
-	}
-	for _, broken := range zombieDoorBreaks {
-		s.applyZombieDoorBreak(broken)
-	}
-	for _, broken := range zombieEggBreaks {
-		s.applyZombieTurtleEggBreak(broken)
-	}
-	for _, dance := range dancePackets {
-		s.broadcastToNearby(dance.dim, dance.packet, dance.x, dance.z, players)
-	}
-	for _, equipment := range allayEquipmentPackets {
-		s.broadcastToNearby(equipment.dim, equipment.packet, equipment.x, equipment.z, players)
-	}
-	for _, env := range envs {
-		for _, packet := range env.packets {
-			s.broadcastToNearby(env.dim, packet, env.x, env.z, players)
-		}
-		if env.drop {
-			s.dropMobLoot(env.kind, env.dim, env.lootX, env.lootY, env.lootZ, 0, env.baby, false)
-		}
-	}
-	for _, vibration := range mobVibrations {
-		s.emitVibration(vibration.dim, vibration.x, vibration.y, vibration.z, vibration.kind)
-	}
+	s.flushMobBirthsAndEggs(players, births, pandaBirths, eggs)
+	s.flushMobTrailingPackets(players, ageUps, doorBreakPackets, zombieDoorBreaks, zombieEggBreaks, dancePackets, allayEquipmentPackets, envs, mobVibrations)
 }
 
 // broadcastToNearby 把数据包发送给指定维度内 (x, z) 半径
