@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"math/bits"
 	"sort"
 	"strings"
 	"sync"
@@ -110,8 +111,10 @@ func (w *featureWorld) release() {
 	w.overlay = nil
 	releaseColMask(w.overlayColMask)
 	w.overlayColMask = nil
+	w.overlaySecMask = [3][3]uint32{}
 	releaseColMask(w.priorColMask)
 	w.priorColMask = nil
+	w.priorSecMask = [3][3]uint32{}
 }
 
 func (r *Router) applyFeaturesWithPrior(chunk *GeneratedChunk, biomes *BiomeSource, prior map[biomeKey]uint16) {
@@ -302,6 +305,8 @@ type featureWorld struct {
 	// overlayColMask / priorColMask 按 3×3 区块 × 256 列 × Y-section（每 bit 对应
 	// 1×16×1 列段）标记存在写入的坐标，比按 16×16×16 段粒度精确 256 倍，
 	// 让 99%+ 的 BlockAt/BlockIDAt 在命中矿石/植被热路径时直接跳过 map 查找。
+	overlaySecMask [3][3]uint32
+	priorSecMask   [3][3]uint32
 	overlayColMask *[3][3][256]uint32
 	priorColMask   *[3][3][256]uint32
 	// chunks 是中心区块 3×3 邻域的固定槽位（dx/dz 各 -1..1）。
@@ -373,6 +378,7 @@ func (w *featureWorld) InRange(x, y, z int) bool {
 
 func (w *featureWorld) setPrior(prior map[biomeKey]uint16) {
 	w.prior = prior
+	w.priorSecMask = [3][3]uint32{}
 	if w.priorColMask != nil {
 		releaseColMask(w.priorColMask)
 		w.priorColMask = nil
@@ -391,7 +397,9 @@ func (w *featureWorld) setPrior(prior map[biomeKey]uint16) {
 		}
 		if sx, sz, ok := w.chunkSlot(x, z); ok {
 			col := ((z & 15) << 4) | (x & 15)
-			mask[sx][sz][col] |= uint32(1) << uint((y-minY)>>4)
+			bit := uint32(1) << uint((y-minY)>>4)
+			mask[sx][sz][col] |= bit
+			w.priorSecMask[sx][sz] |= bit
 		}
 	}
 }
@@ -401,7 +409,9 @@ func (w *featureWorld) markOverlay(sx, sz, x, y, z int, minY int) {
 		w.overlayColMask = acquireColMask()
 	}
 	col := ((z & 15) << 4) | (x & 15)
-	w.overlayColMask[sx][sz][col] |= uint32(1) << uint((y-minY)>>4)
+	bit := uint32(1) << uint((y-minY)>>4)
+	w.overlayColMask[sx][sz][col] |= bit
+	w.overlaySecMask[sx][sz] |= bit
 }
 
 func (w *featureWorld) BlockAt(x, y, z int) SurfaceBlock {
@@ -414,13 +424,12 @@ func (w *featureWorld) BlockAt(x, y, z int) SurfaceBlock {
 		return SurfaceBlock{Name: "minecraft:air"}
 	}
 	yBit := uint32(1) << uint((y-minY)>>4)
-	col := ((z & 15) << 4) | (x & 15)
 	var oMask, pMask uint32
-	if w.overlayColMask != nil {
-		oMask = w.overlayColMask[sx][sz][col] & yBit
+	if (w.overlaySecMask[sx][sz] & yBit) != 0 {
+		oMask = w.overlayColMask[sx][sz][((z&15)<<4)|(x&15)] & yBit
 	}
-	if w.priorColMask != nil {
-		pMask = w.priorColMask[sx][sz][col] & yBit
+	if (w.priorSecMask[sx][sz] & yBit) != 0 {
+		pMask = w.priorColMask[sx][sz][((z&15)<<4)|(x&15)] & yBit
 	}
 	if (oMask | pMask) != 0 {
 		key := makeBiomeKey(x, y, z)
@@ -458,13 +467,12 @@ func (w *featureWorld) BlockIDAt(x, y, z int) uint16 {
 		return blockIDAir
 	}
 	yBit := uint32(1) << uint((y-minY)>>4)
-	col := ((z & 15) << 4) | (x & 15)
 	var oMask, pMask uint32
-	if w.overlayColMask != nil {
-		oMask = w.overlayColMask[sx][sz][col] & yBit
+	if (w.overlaySecMask[sx][sz] & yBit) != 0 {
+		oMask = w.overlayColMask[sx][sz][((z&15)<<4)|(x&15)] & yBit
 	}
-	if w.priorColMask != nil {
-		pMask = w.priorColMask[sx][sz][col] & yBit
+	if (w.priorSecMask[sx][sz] & yBit) != 0 {
+		pMask = w.priorColMask[sx][sz][((z&15)<<4)|(x&15)] & yBit
 	}
 	if (oMask | pMask) != 0 {
 		key := makeBiomeKey(x, y, z)
@@ -504,8 +512,7 @@ func (w *featureWorld) SetBlockID(x, y, z int, id uint16) {
 	if sx != 1 || sz != 1 {
 		w.overlay[makeBiomeKey(x, y, z)] = id
 		w.markOverlay(sx, sz, x, y, z, minY)
-	} else if w.priorColMask != nil {
-		yBit := uint32(1) << uint((y-minY)>>4)
+	} else if yBit := uint32(1) << uint((y-minY)>>4); (w.priorSecMask[1][1] & yBit) != 0 {
 		col := ((z & 15) << 4) | (x & 15)
 		if (w.priorColMask[1][1][col] & yBit) != 0 {
 			key := makeBiomeKey(x, y, z)
@@ -524,6 +531,123 @@ func (w *featureWorld) SetBlock(x, y, z int, block SurfaceBlock) {
 		return
 	}
 	w.SetBlockID(x, y, z, internBlock(block))
+}
+
+// ColumnHeightmap 在 featureWorld 的 3×3 视图中按列查询动态高度图，直接从该列
+// 最高非空气方块（源区块 heights / 邻区 SurfaceHeight 与 overlay/prior 最高段之大者）
+// 向下扫描，并用 blockTreeMeta 避免逐格解码 SurfaceBlock 与重复查表。
+func (w *featureWorld) ColumnHeightmap(x, z int, kind string) int {
+	minY := w.source.MinY
+	switch kind {
+	case "OCEAN_FLOOR_WG":
+		return w.OceanFloorHeight(x, z)
+	case "WORLD_SURFACE_WG":
+		return w.SurfaceHeight(x, z)
+	}
+	sx, sz, ok := w.chunkSlot(x, z)
+	if !ok {
+		return minY - 1
+	}
+	col := ((z & 15) << 4) | (x & 15)
+	maxY := minY + w.source.Height - 1
+	var oColMask, pColMask uint32
+	if w.overlaySecMask[sx][sz] != 0 {
+		oColMask = w.overlayColMask[sx][sz][col]
+	}
+	if w.priorSecMask[sx][sz] != 0 {
+		pColMask = w.priorColMask[sx][sz][col]
+	}
+	var top int
+	var view featureChunkView
+	if sx == 1 && sz == 1 {
+		top = w.source.heights[col]
+	} else {
+		view = w.chunks[sx][sz]
+		if view == nil {
+			view = w.chunkAt(x, z)
+		}
+		if surf := w.surfaces[sx][sz]; surf != nil {
+			top = surf[col]
+		} else if view != nil {
+			if sh := view.SurfaceHeights(); sh != nil {
+				w.surfaces[sx][sz] = sh
+				top = sh[col]
+			} else {
+				top = maxY
+			}
+		} else {
+			top = minY - 1
+		}
+	}
+	if combined := oColMask | pColMask; combined != 0 {
+		if hi := minY + bits.Len32(combined)*16 - 1; hi > top {
+			top = hi
+		}
+	}
+	if top > maxY {
+		top = maxY
+	}
+	if top < minY {
+		return minY - 1
+	}
+	if sx == 1 && sz == 1 && (oColMask|pColMask) == 0 {
+		blocks := w.source.blocks
+		for y := top; y >= minY; y-- {
+			id := blocks[(y-minY)*256+col]
+			if id == blockIDAir {
+				continue
+			}
+			if heightmapMatchesID(id, kind) {
+				return y
+			}
+		}
+		return minY - 1
+	}
+	for y := top; y >= minY; y-- {
+		yBit := uint32(1) << uint((y-minY)>>4)
+		var id uint16
+		found := false
+		if (oColMask & yBit) != 0 {
+			if oid, ok := w.overlay[makeBiomeKey(x, y, z)]; ok {
+				id = oid
+				found = true
+			}
+		}
+		if !found && (pColMask&yBit) != 0 {
+			if pid, ok := w.prior[makeBiomeKey(x, y, z)]; ok {
+				id = pid
+				found = true
+			}
+		}
+		if !found {
+			if sx == 1 && sz == 1 {
+				id = w.source.blocks[(y-minY)*256+col]
+			} else if view != nil {
+				id = view.BlockIDAt(x, y, z)
+			}
+		}
+		if id == blockIDAir {
+			continue
+		}
+		if heightmapMatchesID(id, kind) {
+			return y
+		}
+	}
+	return minY - 1
+}
+
+func heightmapMatchesID(id uint16, kind string) bool {
+	meta := getBlockTreeMeta(id)
+	switch kind {
+	case "OCEAN_FLOOR", "OCEAN_FLOOR_WG":
+		return meta.isOceanFloorSolid
+	case "MOTION_BLOCKING":
+		return meta.isOceanFloorSolid || meta.hasFluid
+	case "MOTION_BLOCKING_NO_LEAVES":
+		return (meta.isOceanFloorSolid || meta.hasFluid) && !meta.isLeaf
+	default:
+		return !meta.isAir
+	}
 }
 
 // AnyOceanFloorAtLeast 在矩形范围内查找是否存在高度 >= threshold 的列。
@@ -923,31 +1047,16 @@ func chunkHeightmap(chunk *GeneratedChunk, x, z int, kind string) int {
 	default:
 		return top
 	}
-	for y := top; y >= chunk.MinY; y-- {
-		block := chunk.BlockAt(x, y, z)
-		// 原版 Heightmap.Types 的谓词（1.21.11 官方 jar，euq$a）：
-		// - WORLD_SURFACE：任何非空气方块（水/岩浆也算）；
-		// - OCEAN_FLOOR：blocksMotion（有碰撞形状；树叶算，流体不算）；
-		// - MOTION_BLOCKING：blocksMotion 或含流体；
-		// - MOTION_BLOCKING_NO_LEAVES：MOTION_BLOCKING 再排除树叶。
-		switch kind {
-		case "OCEAN_FLOOR", "OCEAN_FLOOR_WG":
-			if heightmapOceanFloorSolid(block) {
-				return y
-			}
-		case "MOTION_BLOCKING":
-			// 官方 MOTION_BLOCKING = blocksMotion || 含流体。
-			if heightmapOceanFloorSolid(block) || block.HasFluid() {
-				return y
-			}
-		case "MOTION_BLOCKING_NO_LEAVES":
-			if (heightmapOceanFloorSolid(block) || block.HasFluid()) && !isLeafBlock(block.Name) {
-				return y
-			}
-		default: // WORLD_SURFACE, WORLD_SURFACE_WG
-			if !block.IsAir() {
-				return y
-			}
+	col := (z-chunk.MinZ)*16 + x - chunk.MinX
+	minY := chunk.MinY
+	blocks := chunk.blocks
+	for y := top; y >= minY; y-- {
+		id := blocks[(y-minY)*256+col]
+		if id == blockIDAir {
+			continue
+		}
+		if heightmapMatchesID(id, kind) {
+			return y
 		}
 	}
 	return chunk.MinY - 1

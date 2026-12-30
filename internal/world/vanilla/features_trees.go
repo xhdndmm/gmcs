@@ -645,48 +645,7 @@ func treeViewHeightmap(chunk *GeneratedChunk, world *featureWorld, x, z int, kin
 	if world == nil {
 		return chunkHeightmap(chunk, x, z, kind)
 	}
-	// *_WG 高度图在官方 ChunkStatus 中只维护到 surface 阶段，carvers/features
-	// 不再更新它们；使用 featureWorld 冻结的快照，避免逐格扫描 384 层并
-	// 受当前地物/邻区写入影响。
-	switch kind {
-	case "OCEAN_FLOOR_WG":
-		return world.OceanFloorHeight(x, z)
-	case "WORLD_SURFACE_WG":
-		return world.SurfaceHeight(x, z)
-	}
-	if x < chunk.MinX || x >= chunk.MinX+16 || z < chunk.MinZ || z >= chunk.MinZ+16 {
-		// 邻区块也必须在 3×3 范围内；world.BlockAt 会处理。
-		if !world.coversChunk(x, z) {
-			return chunk.MinY - 1
-		}
-	}
-	for y := chunk.MinY + chunk.Height - 1; y >= chunk.MinY; y-- {
-		id := world.BlockIDAt(x, y, z)
-		if id == 0 {
-			continue
-		}
-		block := SurfaceBlockByID(id)
-		switch kind {
-		case "OCEAN_FLOOR", "OCEAN_FLOOR_WG":
-			if heightmapOceanFloorSolid(block) {
-				return y
-			}
-		case "MOTION_BLOCKING":
-			// 官方 MOTION_BLOCKING = blocksMotion || 含流体。
-			if heightmapOceanFloorSolid(block) || block.HasFluid() {
-				return y
-			}
-		case "MOTION_BLOCKING_NO_LEAVES":
-			if (heightmapOceanFloorSolid(block) || block.HasFluid()) && !isLeafBlock(block.Name) {
-				return y
-			}
-		default:
-			if !block.IsAir() {
-				return y
-			}
-		}
-	}
-	return chunk.MinY - 1
+	return world.ColumnHeightmap(x, z, kind)
 }
 
 // addPaleMossHanger 从指定空中位置向下挂 pale_moss_carpet；与原版
@@ -937,17 +896,20 @@ func (r *Router) placeOre(world *featureWorld, random *legacyRandom, configurati
 	}
 	// 官方先剔除被更大的椭球完全覆盖的椭球。
 	for i := 0; i < targetCount-1; i++ {
-		if centers[i*4+3] <= 0 {
+		ciR := centers[i*4+3]
+		if ciR <= 0 {
 			continue
 		}
+		ciX, ciY, ciZ := centers[i*4], centers[i*4+1], centers[i*4+2]
 		for j := i + 1; j < targetCount; j++ {
-			if centers[j*4+3] <= 0 {
+			cjR := centers[j*4+3]
+			if cjR <= 0 {
 				continue
 			}
-			dx := centers[i*4] - centers[j*4]
-			dy := centers[i*4+1] - centers[j*4+1]
-			dz := centers[i*4+2] - centers[j*4+2]
-			dr := centers[i*4+3] - centers[j*4+3]
+			dx := ciX - centers[j*4]
+			dy := ciY - centers[j*4+1]
+			dz := ciZ - centers[j*4+2]
+			dr := ciR - cjR
 			if dr*dr <= dx*dx+dy*dy+dz*dz {
 				continue
 			}
@@ -955,6 +917,7 @@ func (r *Router) placeOre(world *featureWorld, random *legacyRandom, configurati
 				centers[j*4+3] = -1
 			} else {
 				centers[i*4+3] = -1
+				break
 			}
 		}
 	}
@@ -976,12 +939,18 @@ func (r *Router) placeOre(world *featureWorld, random *legacyRandom, configurati
 			oreVisitedPool.Put(visPtr)
 		}
 	}()
-	worldMinY := world.source.MinY
-	worldMaxY := worldMinY + world.source.Height - 1
-	covMinX := (world.source.ChunkX - 1) << 4
-	covMaxX := ((world.source.ChunkX + 2) << 4) - 1
-	covMinZ := (world.source.ChunkZ - 1) << 4
-	covMaxZ := ((world.source.ChunkZ + 2) << 4) - 1
+	src := world.source
+	srcBlocks := src.blocks
+	srcMinX := src.MinX
+	srcMaxX := srcMinX + 15
+	srcMinZ := src.MinZ
+	srcMaxZ := srcMinZ + 15
+	worldMinY := src.MinY
+	worldMaxY := worldMinY + src.Height - 1
+	covMinX := (src.ChunkX - 1) << 4
+	covMaxX := ((src.ChunkX + 2) << 4) - 1
+	covMinZ := (src.ChunkZ - 1) << 4
+	covMaxZ := ((src.ChunkZ + 2) << 4) - 1
 	strideZ := sizeX * sizeY
 	for i := 0; i < targetCount; i++ {
 		ellipsoidRadius := centers[i*4+3]
@@ -1017,22 +986,39 @@ func (r *Router) placeOre(world *featureWorld, random *legacyRandom, configurati
 			continue
 		}
 		for x := startX; x <= endX; x++ {
-			nx := (float64(x) + 0.5 - centerX) / ellipsoidRadius
+			dx := float64(x) + 0.5 - centerX
+			nx := dx / ellipsoidRadius
 			nx2 := nx * nx
 			if nx2 >= 1 {
+				if dx >= 0 {
+					break
+				}
 				continue
 			}
 			dxBase := x - minX
+			inSrcX := x >= srcMinX && x <= srcMaxX
+			srcXLocal := x - srcMinX
 			for y := startY; y <= endY; y++ {
-				ny := (float64(y) + 0.5 - centerY) / ellipsoidRadius
+				dy := float64(y) + 0.5 - centerY
+				ny := dy / ellipsoidRadius
 				nx2ny2 := nx2 + ny*ny
 				if nx2ny2 >= 1 {
+					if dy >= 0 {
+						break
+					}
 					continue
 				}
 				xyBase := dxBase + (y-minY)*sizeX
+				yBit := uint32(1) << uint((y-worldMinY)>>4)
+				srcDirect := inSrcX && ((world.overlaySecMask[1][1]|world.priorSecMask[1][1])&yBit) == 0
+				srcYBase := (y-worldMinY)*256 + srcXLocal
 				for z := startZ; z <= endZ; z++ {
-					nz := (float64(z) + 0.5 - centerZ) / ellipsoidRadius
+					dz := float64(z) + 0.5 - centerZ
+					nz := dz / ellipsoidRadius
 					if nx2ny2+nz*nz >= 1 {
+						if dz >= 0 {
+							break
+						}
 						continue
 					}
 					index := xyBase + (z-minZ)*strideZ
@@ -1045,7 +1031,12 @@ func (r *Router) placeOre(world *featureWorld, random *legacyRandom, configurati
 						continue
 					}
 					visited[wordIdx] |= bitMask
-					currentID := world.BlockIDAt(x, y, z)
+					var currentID uint16
+					if srcDirect && z >= srcMinZ && z <= srcMaxZ {
+						currentID = srcBlocks[srcYBase+(z-srcMinZ)*16]
+					} else {
+						currentID = world.BlockIDAt(x, y, z)
+					}
 					for ti := range configuration.targets {
 						target := &configuration.targets[ti]
 						if !oreTargetMatchesID(target, currentID) {

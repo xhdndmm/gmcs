@@ -76,13 +76,16 @@ func releaseTreePlacementScratch(s *treePlacementScratch) {
 // blockTreeMeta 缓存每个驻留方块 ID 在树叶距离传播与藤蔓边缘更新中所需的全部属性，
 // 避免热路径上重复解码 SurfaceBlock、查 tag map 以及对同一叶状态重复调用 internBlock。
 type blockTreeMeta struct {
-	known       bool
-	isLeaf      bool
-	isLog       bool
-	isVine      bool
-	distance    uint8     // 原版 leafBlockDistance：原木=0，有效 distance 属性=1..7，其余=7
-	curDistProp uint8     // 显式存在的 distance 属性值（1..7），不存在则为 0
-	distID      [8]uint16 // 对树叶：distance=1..7 对应的预驻留方块 ID
+	known             bool
+	isLeaf            bool
+	isLog             bool
+	isVine            bool
+	isAir             bool
+	isOceanFloorSolid bool
+	hasFluid          bool
+	distance          uint8     // 原版 leafBlockDistance：原木=0，有效 distance 属性=1..7，其余=7
+	curDistProp       uint8     // 显式存在的 distance 属性值（1..7），不存在则为 0
+	distID            [8]uint16 // 对树叶：distance=1..7 对应的预驻留方块 ID
 }
 
 var (
@@ -112,11 +115,14 @@ func computeBlockTreeMeta(id uint16) blockTreeMeta {
 	}
 	block := SurfaceBlockByID(id)
 	m := blockTreeMeta{
-		known:    true,
-		isLeaf:   isLeafBlock(block.Name),
-		isLog:    registry.BlockNameInTag("minecraft:logs", block.Name),
-		isVine:   block.Name == "minecraft:vine",
-		distance: 7,
+		known:             true,
+		isLeaf:            isLeafBlock(block.Name),
+		isLog:             registry.BlockNameInTag("minecraft:logs", block.Name),
+		isVine:            block.Name == "minecraft:vine",
+		isAir:             block.IsAir(),
+		isOceanFloorSolid: heightmapOceanFloorSolid(block),
+		hasFluid:          block.HasFluid(),
+		distance:          7,
 	}
 	if m.isLog {
 		m.distance = 0
