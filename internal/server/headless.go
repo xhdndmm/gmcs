@@ -271,3 +271,8 @@ func (s *Server) RestoreSnapshot(snap *MemorySnapshot) (int, error) {
 
 	return totalRestored, nil
 }
+
+// WorldByDimension 返回指定维度的世界句柄（供 pkg/gmcs SDK 使用）。
+func (s *Server) WorldByDimension(dim world.Dimension) *world.World {
+	return s.worldFor(dim)
+}
