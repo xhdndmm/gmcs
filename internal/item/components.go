@@ -896,7 +896,7 @@ func appendNestedStack(dst []byte, s Stack) []byte {
 	dst = protocol.AppendVarInt(dst, s.Count)
 	dst = protocol.AppendVarInt(dst, s.ItemID)
 	if !s.hasAnyComponent() {
-		dst = protocol.AppendVarInt(dst, 0) // 添加的组件数
+		dst = protocol.AppendVarInt(dst, 0)  // 添加的组件数
 		return protocol.AppendVarInt(dst, 0) // 移除的组件数
 	}
 	var idsBuf [16]int32

@@ -197,8 +197,8 @@ type structureRuntime struct {
 	pools map[string]*templatePool
 	// stepIndexes 按 1.21.11 内置 structure registry 顺序，记录每种结构在
 	// 所属 generation step 内的下标。该下标参与 FeaturePoolElement 的随机种子。
-	stepIndexes map[string]int
-	poolMu      sync.RWMutex
+	stepIndexes    map[string]int
+	poolMu         sync.RWMutex
 	processorMu    sync.RWMutex
 	processorCache map[string]*parsedProcessorList
 	// cache 只缓存最近展开的 structure start。结构 start 可能包含矿洞/要塞的
