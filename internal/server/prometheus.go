@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"runtime"
+	"runtime/metrics"
 	"strings"
 	"time"
 )
@@ -22,8 +23,34 @@ const prometheusContentType = "text/plain; version=0.0.4; charset=utf-8"
 // Prometheus Text Exposition 格式（零外部依赖）。
 func (s *Server) RenderPrometheusMetrics() string {
 	snap := s.MetricsSnapshot()
-	var mem runtime.MemStats
-	runtime.ReadMemStats(&mem)
+	samples := []metrics.Sample{
+		{Name: "/memory/classes/heap/objects:bytes"},
+		{Name: "/memory/classes/heap/unused:bytes"},
+		{Name: "/gc/cycles/total:gc-cycles"},
+		{Name: "/gc/pauses:seconds"},
+	}
+	metrics.Read(samples)
+	var heapAlloc, heapInuse, numGC uint64
+	var pauseTotalSec float64
+	if samples[0].Value.Kind() == metrics.KindUint64 {
+		heapAlloc = samples[0].Value.Uint64()
+	}
+	if samples[1].Value.Kind() == metrics.KindUint64 {
+		heapInuse = heapAlloc + samples[1].Value.Uint64()
+	} else {
+		heapInuse = heapAlloc
+	}
+	if samples[2].Value.Kind() == metrics.KindUint64 {
+		numGC = samples[2].Value.Uint64()
+	}
+	if samples[3].Value.Kind() == metrics.KindFloat64Histogram {
+		h := samples[3].Value.Float64Histogram()
+		for i, c := range h.Counts {
+			if c > 0 && i < len(h.Buckets) && !math.IsInf(h.Buckets[i], 0) && !math.IsNaN(h.Buckets[i]) {
+				pauseTotalSec += float64(c) * h.Buckets[i]
+			}
+		}
+	}
 
 	tps := 20.0
 	if snap.Ticks > 0 {
@@ -93,10 +120,10 @@ func (s *Server) RenderPrometheusMetrics() string {
 	fmt.Fprintf(&b, "gmcs_rate_limited_connections_total{stage=\"login\"} %d\n", snap.RateLimitedLogins)
 
 	writeGauge("gmcs_go_goroutines", "Current number of Go goroutines.", float64(runtime.NumGoroutine()))
-	writeGauge("gmcs_go_heap_alloc_bytes", "Bytes of allocated heap objects.", float64(mem.HeapAlloc))
-	writeGauge("gmcs_go_heap_inuse_bytes", "Bytes in in-use heap spans.", float64(mem.HeapInuse))
-	writeCounter("gmcs_go_gc_cycles_total", "Total completed Go garbage collection cycles.", float64(mem.NumGC))
-	writeCounter("gmcs_go_gc_pause_seconds_total", "Cumulative Go GC stop-the-world pause duration in seconds.", float64(mem.PauseTotalNs)/1e9)
+	writeGauge("gmcs_go_heap_alloc_bytes", "Bytes of allocated heap objects.", float64(heapAlloc))
+	writeGauge("gmcs_go_heap_inuse_bytes", "Bytes in in-use heap spans.", float64(heapInuse))
+	writeCounter("gmcs_go_gc_cycles_total", "Total completed Go garbage collection cycles.", float64(numGC))
+	writeCounter("gmcs_go_gc_pause_seconds_total", "Cumulative Go GC stop-the-world pause duration in seconds.", pauseTotalSec)
 
 	return b.String()
 }

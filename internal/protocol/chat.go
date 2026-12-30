@@ -36,7 +36,7 @@ type ChatSession struct {
 }
 
 // maxChatKeySize 是聊天公钥/签名的长度上限（防超大包占用内存）。
-const maxChatKeySize = 4096
+const maxChatKeySize = 1024
 
 // ParseChatSessionUpdate 解析 Serverbound Chat Session Update 包。
 func ParseChatSessionUpdate(packet []byte) (ChatSession, error) {

@@ -58,6 +58,7 @@ type mapFrame struct {
 }
 
 type mapState struct {
+	dirty     bool  `json:"-"`
 	ID        int32 `json:"id"`
 	Scale     int32 `json:"scale"`
 	Locked    bool  `json:"locked"`
@@ -219,10 +220,15 @@ func (s *Server) loadMaps() error {
 func (s *Server) saveMaps() error {
 	s.mapMu.Lock()
 	file := mapFile{NextID: s.nextMapID, Maps: make([]*mapState, 0, len(s.maps))}
+	dirtyMaps := make([]*mapState, 0, len(s.maps))
 	for _, state := range s.maps {
 		copyState := *state
 		copyState.Colors = append([]byte(nil), state.Colors...)
 		file.Maps = append(file.Maps, &copyState)
+		if state.dirty {
+			dirtyMaps = append(dirtyMaps, &copyState)
+			state.dirty = false
+		}
 	}
 	s.mapMu.Unlock()
 
@@ -250,8 +256,8 @@ func (s *Server) saveMaps() error {
 		_ = os.Remove(temp)
 		return fmt.Errorf("重命名 %s：%w", path, err)
 	}
-	// 同时写出原版 data/map_<id>.dat，便于与正版服务端/编辑器互操作。
-	for _, state := range file.Maps {
+	// 仅增量写出脏地图的原版 data/map_<id>.dat，避免每次保存全量重写所有地图。
+	for _, state := range dirtyMaps {
 		if err := writeVanillaMapDat(s.config.WorldDir, state); err != nil {
 			return err
 		}
@@ -594,15 +600,24 @@ func clampMapScale(scale int32) int32 {
 
 // ensureMapLocked 返回地图；不存在时按给定中心创建。
 // 调用方必须持有 mapMu。
+const maxGlobalMaps = 4096
+
 func (s *Server) ensureMapLocked(id int32, dim world.Dimension, centerX, centerZ int) *mapState {
+	if id < 0 {
+		return nil
+	}
 	if state := s.maps[id]; state != nil {
 		return state
+	}
+	if len(s.maps) >= maxGlobalMaps {
+		return nil
 	}
 	if id >= s.nextMapID {
 		s.nextMapID = id + 1
 	}
 	state := &mapState{
-		ID: id, Dimension: int(dim),
+		dirty: true,
+		ID:    id, Dimension: int(dim),
 		CenterX: int32(centerX), CenterZ: int32(centerZ),
 		Colors: make([]byte, mapFilePixels*mapFilePixels),
 	}
@@ -750,14 +765,22 @@ func (s *Server) sendMapUpdate(player *session, stack item.Stack) {
 	if !ok {
 		return
 	}
-	px, _, pz, _, _ := player.playerPosition()
 	s.mapMu.Lock()
 	if s.maps == nil {
 		s.maps = make(map[int32]*mapState)
 	}
-	state := s.ensureMapLocked(id, player.dimensionID(), int(px), int(pz))
+	if id < 0 {
+		s.mapMu.Unlock()
+		return
+	}
+	state := s.maps[id]
+	if state == nil {
+		s.mapMu.Unlock()
+		return // 禁止手持未知 map_id 触发自动建表与磁盘膨胀
+	}
 	if !state.Locked {
 		s.renderMapLocked(state)
+		state.dirty = true
 	}
 	scale := clampMapScale(state.Scale)
 	locked := state.Locked
@@ -780,6 +803,9 @@ func (s *Server) useMapItem(player *session, slot int, stack item.Stack) bool {
 	case "minecraft:map":
 		px, _, pz, _, _ := player.playerPosition()
 		state := s.createMap(player.dimensionID(), int(px), int(pz))
+		if state == nil {
+			return false
+		}
 		template, err := item.FromName("minecraft:filled_map", 1)
 		if err != nil {
 			return false

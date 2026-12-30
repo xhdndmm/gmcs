@@ -122,7 +122,12 @@ func (s *Server) spawnPrimedTntWithFuse(dim world.Dimension, x, y, z float64, ra
 	add := protocol.EncodeAddEntity(t.ID, t.UUID, s.tntTypeID, x, y, z, vx, vy, vz, 0, 0)
 	metaFuse := protocol.EncodeEntityMetadataVarInt(t.ID, 8, int32(fuse))
 	metaBlock := protocol.EncodeEntityMetadataBlockState(t.ID, 9, int32(tntBlockState()))
+	const maxPrimedTnts = 512
 	s.entityMu.Lock()
+	if len(s.tnts) >= maxPrimedTnts {
+		s.entityMu.Unlock()
+		return nil
+	}
 	s.tnts[t.ID] = t
 	targets := s.markTrackedNearbyLocked(dim, x, z, nil, t.ID)
 	s.entityMu.Unlock()
@@ -165,9 +170,14 @@ func (s *Server) tickTnts(players []*session) {
 		blasts []tntBlast
 	)
 	s.entityMu.Lock()
+	const maxExplosionsPerTick = 16
 	for id, t := range s.tnts {
 		t.Fuse--
 		if t.Fuse <= 0 {
+			if len(blasts) >= maxExplosionsPerTick {
+				t.Fuse = 1
+				continue
+			}
 			delete(s.tnts, id)
 			blasts = append(blasts, tntBlast{dim: t.Dim, x: t.X, y: t.Y, z: t.Z, id: id})
 			continue

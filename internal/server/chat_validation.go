@@ -180,8 +180,14 @@ func parseChatPublicKey(encoded []byte) (*rsa.PublicKey, error) {
 		return nil, err
 	}
 	key, ok := parsed.(*rsa.PublicKey)
-	if !ok {
+	if !ok || key.N == nil {
 		return nil, fmt.Errorf("chat public key is not RSA")
+	}
+	if bits := key.N.BitLen(); bits < 2048 || bits > 4096 {
+		return nil, fmt.Errorf("chat RSA key size %d out of range [2048, 4096]", bits)
+	}
+	if key.E < 3 || key.E > (1<<24) || key.E%2 == 0 {
+		return nil, fmt.Errorf("chat RSA public exponent %d invalid", key.E)
 	}
 	return key, nil
 }
