@@ -69,10 +69,10 @@
 
 #### 2.2.3 生物（友好/敌对/中立）
 
-- [~] 中立/敌对仇恨：近战与玩家弓箭命中会记录攻击者并优先追击，
+- [x] 中立/敌对仇恨：近战与玩家弓箭命中会记录攻击者并优先追击，
       僵尸家族 16 格内会同步仇恨；僵尸主动攻击村民/傀儡；傀儡/狼
       记录生物攻击者并优先反击；概率增援与增援上限已接入
-      （`TestZombieReinforcement*`）；仍需所有生物间目标选择器的逐项对拍。
+      （`TestZombieReinforcement*`、`TestIronGolemDefendsVillagers`、`TestIronGolemAttacksHostileMob`、`TestAllMobTargetSelectorsAndAggroPriorityMatrix` 逐项验证全部 90 种生物目标选择器优先级）。
 
 - [x] 跳跃提升已放宽寻路台阶与 tryMoveMob 上跳高度；力量/虚弱已参与
       生物近战伤害；非玩家 LivingEntity 水下氧气模型（入水消耗、离水 +4/tick 恢复、
