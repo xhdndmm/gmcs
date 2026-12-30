@@ -25,11 +25,16 @@ import (
 func TestSignedCommandArgumentSignatureVerification(t *testing.T) {
 	key, chatSession := testChatSession(t)
 	otherKey, _ := testChatSession(t)
+	serviceKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
 	sender := [16]byte{0x21, 0x22, 0x23}
+	chatSession.KeySignature = signMojangPlayerKey(t, serviceKey, sender, chatSession.ExpireTime, chatSession.PublicKey)
 	now := time.Now().UnixMilli()
 
 	newSession := func(enforceSecure bool) *session {
-		srv := &Server{config: config.Default()}
+		srv := &Server{config: config.Default(), chatServicesKeys: []*rsa.PublicKey{&serviceKey.PublicKey}}
 		srv.config.OnlineMode = enforceSecure
 		srv.config.EnforceSecureProfile = enforceSecure
 		return &session{uuid: sender, name: "CmdSigner", server: srv}
@@ -195,6 +200,7 @@ func TestSignedCommandArgumentSignatureVerification(t *testing.T) {
 		sExp := newSession(true)
 		expired := chatSession
 		expired.ExpireTime = time.Now().Add(-time.Minute).UnixMilli()
+		expired.KeySignature = signMojangPlayerKey(t, serviceKey, sender, expired.ExpireTime, expired.PublicKey)
 		sExp.acceptChatSession(expired)
 		if reason := sExp.verifySignedChatCommand(protocol.SignedChatCommand{
 			Command:            "say late",

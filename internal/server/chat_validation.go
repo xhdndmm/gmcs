@@ -365,14 +365,20 @@ func (s *session) kickWithComponent(key string) {
 		// writer 写完立即关闭；队列满则直接关闭连接。
 		frame, err := compressForOutput(packet)
 		if err != nil {
-			_ = s.conn.Close()
+			if s.conn != nil {
+				_ = s.conn.Close()
+			}
 			return
 		}
 		s.kickOutput(frame)
 		return
 	}
-	_ = s.writePacket(packet)
-	_ = s.conn.Close()
+	if s.writer != nil {
+		_ = s.writePacket(packet)
+	}
+	if s.conn != nil {
+		_ = s.conn.Close()
+	}
 }
 
 // signedCommandArgSpec 描述命令中一个可签名的消息参数及其允许的参数名。
