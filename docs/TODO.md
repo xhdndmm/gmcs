@@ -34,7 +34,7 @@
 
 #### 2.8.1 无插件生态：数据包（Datapack）、公网稳定性与自动化版本跟进
 
-- [ ] **数据包 `mcfunction` 完整运行时**：补齐 `data/<ns>/function/*.mcfunction` 宏展开（`$(arg)` 与 `with storage|block|entity`）、`#minecraft:load` 与 `#minecraft:tick` 标签自动加载及每 tick 调度、`/function` 递归深度与 `maxCommandChainLength` 预算控制、`/reload` 原子热重载。
+- [x] **数据包 `mcfunction` 完整运行时**：补齐 `data/<ns>/function/*.mcfunction` 宏展开（`$(arg)` 与 `with storage|block|entity`）、`#minecraft:load` 与 `#minecraft:tick` 标签自动加载及每 tick 调度、`/function` 递归深度与 `maxCommandChainLength` 预算控制、`/reload` 原子热重载。
 - [ ] **数据包自定义内容全链路**：支持 `data/<ns>/recipe/*.json`（自定义合成/熔炼/切石/锻造配方并同步配方书）、`data/<ns>/enchantment/*.json`（数据驱动附魔与效果组件）、`data/<ns>/worldgen/*`（自定义维度/群系/噪声/放置地物/结构集覆盖），以及 `/datapack list|enable|disable` 生命周期管理。
 - [ ] **公网生产级稳定性与防崩服底座**：建立 7×24 小时自动化 Soak 压测（RSS 内存/goroutine 泄漏/GC 停顿基线）、弱网高延迟与断线重连回归、畸形/超大/高频协议包 Fuzz 与分阶段限流，以及异常退出时的区块/玩家/实体原子落盘（tmp+fsync+rename）与崩溃恢复校验。
 - [ ] **官方 Anvil 存档双向无损互迁验证**：建立与官方 Vanilla 服务端存档的双向自动化互迁测试套件（`level.dat`、MCA 区块、方块实体、实体、玩家 `.dat`、进度与统计），验证“官方建档 → gmcs 运行 → 官方读回”及反向路径无数据丢失或损坏。
