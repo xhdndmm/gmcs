@@ -563,11 +563,12 @@ type Server struct {
 	// （randState）分离的确定性随机源，天气与音高抖动共用，避免改变
 	// 既有测试依赖的 nextRandom 序列；weatherEnabled 为 false 时
 	// 完全不推进天气（测试通过 joinServer 关闭，保证既有用例的确定性）。
-	weatherMu      sync.Mutex
-	weather        weatherState
-	rainingFlag    atomic.Bool
-	fxRand         atomic.Uint64
-	weatherEnabled bool
+	weatherMu          sync.Mutex
+	weather            weatherState
+	rainingFlag        atomic.Bool
+	fxRand             atomic.Uint64
+	deterministicOrder bool
+	weatherEnabled     bool
 
 	// 延迟光照重发队列（超大范围红石/爆炸分帧重发，不丢弃超额 dirty chunk）。
 	lightResendMu    sync.Mutex

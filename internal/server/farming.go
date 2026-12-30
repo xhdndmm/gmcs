@@ -6,6 +6,7 @@ package server
 
 import (
 	"math"
+	"sort"
 	"sync"
 
 	"gmcs/internal/config"
@@ -501,6 +502,21 @@ func (s *Server) tickSampledSections(players []*session) {
 	s.randomSectionScratch = entries[:0]
 	if len(entries) == 0 {
 		return
+	}
+	if s.deterministicOrder {
+		sort.Slice(entries, func(i, j int) bool {
+			a, b := entries[i].section, entries[j].section
+			if a.dim != b.dim {
+				return a.dim < b.dim
+			}
+			if a.x != b.x {
+				return a.x < b.x
+			}
+			if a.z != b.z {
+				return a.z < b.z
+			}
+			return a.y < b.y
+		})
 	}
 	limit := s.mobSimulationDistance()
 	limitSq := limit * limit
