@@ -662,37 +662,47 @@ func encodeChunkPayloadInto(chunk *Chunk, dst []byte) []byte {
 	// （两者不能同时持有 lightMu），只预留 1 字节会导致写越界。
 	size += 1 + 10 + 2*lightSectionsStored*lightSectionValues
 	for _, entity := range chunk.blockEntities {
-		size += 31 + len(entity.Items)*10
-		size += len(entity.SpawnerEntity) + 2 + 5*5
-		size += len(entity.LootTable) + 2
-		size += 5                                     // 讲台页码（v16）
-		size += 5 + len(entity.Bees)*10               // 蜜蜂列表（v17）
-		size += 4 * 5                                 // 装饰罐图案（v18）
-		size += 8 * 5                                 // 营火烹饪进度/总时长（v19，各 4 个 varint）
-		size += 5                                     // 雕纹书架最后交互槽位（v20）
-		size += 21 + len(entity.TrialSpawnerMobIDs)*5 // 试炼刷怪笼运行时状态（v21）
-		size += 27 + len(entity.VaultRewarded)*16     // 宝库运行时状态（v21）
-		size += len(entity.Command) + 12              // 命令方块字段（v22）
-		size += 12                                    // 告示牌样式（v24）
+		size += 31 + len(entity.Items)*25
+		size += uvarintSize(uint64(len(entity.SpawnerEntity))) + len(entity.SpawnerEntity) + 5*5
+		size += uvarintSize(uint64(len(entity.LootTable))) + len(entity.LootTable)
+		size += 5                                                                                           // 讲台页码（v16）
+		size += uvarintSize(uint64(len(entity.Bees))) + len(entity.Bees)*10                                 // 蜜蜂列表（v17）
+		size += 4 * 5                                                                                       // 装饰罐图案（v18）
+		size += 8 * 5                                                                                       // 营火烹饪进度/总时长（v19，各 4 个 varint）
+		size += 5                                                                                           // 雕纹书架最后交互槽位（v20）
+		size += 21 + uvarintSize(uint64(len(entity.TrialSpawnerMobIDs))) + len(entity.TrialSpawnerMobIDs)*5 // 试炼刷怪笼运行时状态（v21）
+		size += 27 + uvarintSize(uint64(len(entity.VaultRewarded))) + len(entity.VaultRewarded)*16          // 宝库运行时状态（v21）
+		size += uvarintSize(uint64(len(entity.Command))) + len(entity.Command) + 12                         // 命令方块字段（v22）
+		// 玩家头 profile（v23）
+		size += uvarintSize(uint64(len(entity.ProfileName))) + len(entity.ProfileName)
+		size += len(entity.ProfileUUID)
+		size += uvarintSize(uint64(len(entity.ProfileProperties)))
+		for _, property := range entity.ProfileProperties {
+			size += uvarintSize(uint64(len(property.Name))) + len(property.Name)
+			size += uvarintSize(uint64(len(property.Value))) + len(property.Value)
+			size += uvarintSize(uint64(len(property.Signature))) + len(property.Signature)
+		}
+		size += 12 // 告示牌样式（v24）
 		for _, line := range entity.FrontText {
-			size += len(line) + 2
+			size += uvarintSize(uint64(len(line))) + len(line)
 		}
 		for _, line := range entity.BackText {
-			size += len(line) + 2
+			size += uvarintSize(uint64(len(line))) + len(line)
 		}
 		for _, line := range entity.SignFrontFiltered {
-			size += len(line) + 2
+			size += uvarintSize(uint64(len(line))) + len(line)
 		}
 		for _, line := range entity.SignBackFiltered {
-			size += len(line) + 2
+			size += uvarintSize(uint64(len(line))) + len(line)
 		}
 		for _, slot := range entity.Items {
-			size += len(slot.CustomName) + 2
-			size += 2 + len(slot.Enchantments)*8
-			size += len(slot.TrimPattern) + len(slot.TrimMaterial) + 4
-			size += 2
+			size += uvarintSize(uint64(len(slot.CustomName))) + len(slot.CustomName)
+			size += uvarintSize(uint64(len(slot.Enchantments))) + len(slot.Enchantments)*10
+			size += uvarintSize(uint64(len(slot.TrimPattern))) + len(slot.TrimPattern)
+			size += uvarintSize(uint64(len(slot.TrimMaterial))) + len(slot.TrimMaterial)
+			size += uvarintSize(uint64(len(slot.Components)))
 			for _, component := range slot.Components {
-				size += 10 + len(component.Data)
+				size += 5 + uvarintSize(uint64(len(component.Data))) + len(component.Data)
 			}
 		}
 	}

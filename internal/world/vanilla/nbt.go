@@ -181,7 +181,17 @@ func (d *nbtDecoder) list(depth int) ([]any, error) {
 	if length < 0 || length > nbtMaxElements {
 		return nil, fmt.Errorf("NBT 列表长度非法：%d", length)
 	}
-	values := make([]any, 0, length)
+	if tag == nbtTagEnd && length > 0 {
+		return nil, fmt.Errorf("NBT 列表包含非法 TAG_End 元素，长度 %d", length)
+	}
+	if int64(length) > int64(d.remaining()) {
+		return nil, fmt.Errorf("NBT 列表长度 %d 超过剩余字节 %d", length, d.remaining())
+	}
+	initCap := int(length)
+	if initCap > 64 {
+		initCap = 64
+	}
+	values := make([]any, 0, initCap)
 	for i := int32(0); i < length; i++ {
 		value, err := d.value(tag, depth+1)
 		if err != nil {

@@ -263,6 +263,13 @@ func (r *Router) GenerateRegion(minChunkX, minChunkZ, width, height int, withStr
 	if width <= 0 || height <= 0 {
 		return nil, nil
 	}
+	const (
+		maxGenerateRegionDim    = 256
+		maxGenerateRegionChunks = 4096
+	)
+	if width > maxGenerateRegionDim || height > maxGenerateRegionDim || int64(width)*int64(height) > maxGenerateRegionChunks {
+		return nil, fmt.Errorf("区域生成尺寸 %dx%d 超过安全上限", width, height)
+	}
 	if _, err := r.Biomes(); err != nil {
 		return nil, err
 	}
