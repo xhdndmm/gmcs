@@ -9,6 +9,7 @@ import (
 	"maps"
 	"math"
 	"strings"
+	"sync/atomic"
 )
 
 type templateWorld interface {
@@ -140,23 +141,84 @@ func templateNonMotionBlocking(name string) bool {
 	return false
 }
 
+const (
+	templateHMValidBit          uint32 = 1 << 0
+	templateHMOceanFloorBit     uint32 = 1 << 1
+	templateHMMotionBlockingBit uint32 = 1 << 2
+	templateHMMotionNoLeavesBit uint32 = 1 << 3
+)
+
+var templateHeightmapMaskCache [65536]atomic.Uint32
+
+func templateHeightmapFlagsForID(id uint16) uint32 {
+	if v := templateHeightmapMaskCache[id].Load(); v != 0 {
+		return v
+	}
+	block := SurfaceBlockByID(id)
+	flags := templateHMValidBit
+	if !block.IsAir() {
+		isLeaf := strings.HasSuffix(block.Name, "_leaves")
+		hasFluid := block.HasFluid()
+		nonBlocking := templateNonMotionBlocking(block.Name)
+		if !hasFluid && !isLeaf && !nonBlocking {
+			flags |= templateHMOceanFloorBit
+		}
+		if hasFluid || !nonBlocking {
+			flags |= templateHMMotionBlockingBit
+			if !isLeaf {
+				flags |= templateHMMotionNoLeavesBit
+			}
+		}
+	}
+	templateHeightmapMaskCache[id].Store(flags)
+	return flags
+}
+
 func (c *GeneratedChunk) HeightmapY(x, z int, heightmap string) (int, bool) {
 	if c == nil || !c.InRange(x, c.MinY, z) {
 		return 0, false
 	}
-	kind := strings.ToUpper(strings.TrimSpace(heightmap))
-	switch kind {
-	case "", "WORLD_SURFACE_WG", "WORLD_SURFACE", "OCEAN_FLOOR_WG", "OCEAN_FLOOR",
-		"MOTION_BLOCKING", "MOTION_BLOCKING_NO_LEAVES":
+	var wantBit uint32
+	switch heightmap {
+	case "", "WORLD_SURFACE_WG", "WORLD_SURFACE":
+		col := (z-c.MinZ)*16 + (x - c.MinX)
+		return c.heights[col], true
+	case "OCEAN_FLOOR_WG", "OCEAN_FLOOR":
+		wantBit = templateHMOceanFloorBit
+	case "MOTION_BLOCKING":
+		wantBit = templateHMMotionBlockingBit
+	case "MOTION_BLOCKING_NO_LEAVES":
+		wantBit = templateHMMotionNoLeavesBit
 	default:
-		return 0, false
+		kind := strings.ToUpper(strings.TrimSpace(heightmap))
+		switch kind {
+		case "", "WORLD_SURFACE_WG", "WORLD_SURFACE":
+			col := (z-c.MinZ)*16 + (x - c.MinX)
+			return c.heights[col], true
+		case "OCEAN_FLOOR_WG", "OCEAN_FLOOR":
+			wantBit = templateHMOceanFloorBit
+		case "MOTION_BLOCKING":
+			wantBit = templateHMMotionBlockingBit
+		case "MOTION_BLOCKING_NO_LEAVES":
+			wantBit = templateHMMotionNoLeavesBit
+		default:
+			return 0, false
+		}
 	}
-	for y := c.MinY + c.Height - 1; y >= c.MinY; y-- {
-		if templateHeightmapMatches(c.BlockAt(x, y, z), kind) {
+	col := (z-c.MinZ)*16 + (x - c.MinX)
+	top := c.heights[col]
+	minY := c.MinY
+	blocks := c.blocks
+	for y := top; y >= minY; y-- {
+		id := blocks[(y-minY)*256+col]
+		if id == blockIDAir {
+			continue
+		}
+		if (templateHeightmapFlagsForID(id) & wantBit) != 0 {
 			return y, true
 		}
 	}
-	return c.MinY - 1, true
+	return minY - 1, true
 }
 
 func templateGravityHeight(world templateWorld, x, z int, heightmap string) (int, bool) {

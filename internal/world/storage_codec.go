@@ -510,9 +510,23 @@ var (
 	storageWriterPool = sync.Pool{New: func() any { return zlib.NewWriter(io.Discard) }}
 )
 
+var chunkEncodeBufferPool = sync.Pool{
+	New: func() any {
+		buf := make([]byte, 0, 128<<10)
+		return &buf
+	},
+}
+
 // encodeCompressedChunkPayload 把区块编码为 zlib 压缩的存储负载。
 func encodeCompressedChunkPayload(chunk *Chunk) ([]byte, error) {
-	return zlibCompress(encodeChunkPayload(chunk))
+	bufPtr := chunkEncodeBufferPool.Get().(*[]byte)
+	payload := encodeChunkPayloadInto(chunk, (*bufPtr)[:0])
+	compressed, err := zlibCompress(payload)
+	if cap(payload) <= maxChunkPayload {
+		*bufPtr = payload[:0]
+		chunkEncodeBufferPool.Put(bufPtr)
+	}
+	return compressed, err
 }
 
 // zlibCompress 压缩数据；复用 zlib.Writer 与缓冲区，

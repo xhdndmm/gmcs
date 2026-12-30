@@ -633,6 +633,10 @@ func SavePayloads(dir string, payloads map[ChunkPos][]byte) error {
 // encodeChunkPayload 把区块编码为存储负载（未压缩）。
 // 负载大小可精确计算，先一次分配再按偏移写入，避免 append 反复增长与拷贝。
 func encodeChunkPayload(chunk *Chunk) []byte {
+	return encodeChunkPayloadInto(chunk, nil)
+}
+
+func encodeChunkPayloadInto(chunk *Chunk, dst []byte) []byte {
 	// 与运行时方块修改互斥（调用方可能持有 world.mu，但不会持有 chunk 锁）。
 	chunk.mu.RLock()
 	defer chunk.mu.RUnlock()
@@ -687,7 +691,12 @@ func encodeChunkPayload(chunk *Chunk) []byte {
 			}
 		}
 	}
-	payload := make([]byte, size)
+	var payload []byte
+	if cap(dst) >= size {
+		payload = dst[:size]
+	} else {
+		payload = make([]byte, size)
+	}
 	copy(payload, "GMCS")
 	binary.BigEndian.PutUint16(payload[4:6], chunkVersion)
 	binary.BigEndian.PutUint32(payload[6:10], uint32(int32(chunk.X)))
