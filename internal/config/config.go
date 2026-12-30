@@ -193,6 +193,18 @@ type Config struct {
 	VelocityForwardingEnabled bool `json:"velocity_forwarding_enabled"`
 	// VelocityForwardingSecret 是 Velocity 现代转发 HMAC-SHA256 共享密钥（启用时必须非空）。
 	VelocityForwardingSecret string `json:"velocity_forwarding_secret"`
+	// MetricsEnabled 控制是否启用 Prometheus /metrics HTTP 导出端点（默认关闭）。
+	MetricsEnabled bool `json:"metrics_enabled"`
+	// MetricsAddress 是 Prometheus /metrics 监听地址（默认 127.0.0.1:9100）。
+	MetricsAddress string `json:"metrics_address"`
+	// SnapshotEnabled 控制是否启用定时增量世界快照（默认关闭）。
+	SnapshotEnabled bool `json:"snapshot_enabled"`
+	// SnapshotIntervalSeconds 是定时快照间隔（秒，默认 3600）。
+	SnapshotIntervalSeconds int `json:"snapshot_interval_seconds"`
+	// SnapshotDir 是快照存放目录（相对路径基于世界目录的父目录，默认 "snapshots"）。
+	SnapshotDir string `json:"snapshot_dir"`
+	// SnapshotKeepCount 是最多保留的历史快照份数（默认 12；0 表示不自动清理）。
+	SnapshotKeepCount int `json:"snapshot_keep_count"`
 }
 
 // Default 返回默认配置。
@@ -224,6 +236,8 @@ func Default() Config {
 		QueryEnabled: false, QueryAddress: ":25565",
 		ManagementServerEnabled: false, ManagementServerAddress: "127.0.0.1:25585", ManagementServerSecret: "",
 		VelocityForwardingEnabled: false, VelocityForwardingSecret: "",
+		MetricsEnabled: false, MetricsAddress: "127.0.0.1:9100",
+		SnapshotEnabled: false, SnapshotIntervalSeconds: 3600, SnapshotDir: "snapshots", SnapshotKeepCount: 12,
 	}
 }
 
@@ -366,6 +380,15 @@ func (c Config) Validate() error {
 	}
 	if c.VelocityForwardingEnabled && c.VelocityForwardingSecret == "" {
 		return fmt.Errorf("velocity forwarding secret must not be empty when velocity forwarding is enabled")
+	}
+	if c.MetricsEnabled && c.MetricsAddress == "" {
+		return fmt.Errorf("metrics address must not be empty when metrics is enabled")
+	}
+	if c.SnapshotIntervalSeconds < 0 {
+		return fmt.Errorf("snapshot interval seconds must not be negative")
+	}
+	if c.SnapshotKeepCount < 0 {
+		return fmt.Errorf("snapshot keep count must not be negative")
 	}
 	return nil
 }

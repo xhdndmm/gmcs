@@ -1254,6 +1254,12 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 	if s.config.ManagementServerEnabled {
 		startLoop(s.msmpLoop)
 	}
+	if s.config.MetricsEnabled {
+		startLoop(s.prometheusLoop)
+	}
+	if s.config.SnapshotEnabled {
+		startLoop(s.snapshotLoop)
+	}
 
 	var serveErr error
 	for {
