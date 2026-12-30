@@ -463,3 +463,66 @@ func (s *session) effectPackets() [][]byte {
 	s.stateMu.Unlock()
 	return packets
 }
+
+// buildEffectParticleColors 按 1.21.11 原版 LivingEntity.updateInvisibilityStatus 语义
+// 汇总可见状态效果的 entity_effect ARGB 粒子颜色列表与全环境效果标志：
+//   - visible == false 的效果不产出粒子；
+//   - 普通效果 alpha=0xFF，环境效果（如信标/潮涌核心）alpha=0x26（38/255）；
+//   - 仅当存在至少 1 个可见效果且所有可见效果均为 ambient 时，allAmbient 为 true。
+func buildEffectParticleColors(effects []effectSnapshot) (colors []int32, allAmbient bool) {
+	if len(effects) == 0 {
+		return nil, false
+	}
+	allAmbient = true
+	for _, eff := range effects {
+		if !eff.Visible {
+			continue
+		}
+		rgb, ok := registry.MobEffectColors[eff.ID]
+		if !ok {
+			rgb = 0x385DC6 // 兜底水蓝色
+		}
+		alpha := uint32(0xFF)
+		if eff.Ambient {
+			alpha = 0x26
+		} else {
+			allAmbient = false
+		}
+		argb := int32((alpha << 24) | (uint32(rgb) & 0x00FFFFFF))
+		colors = append(colors, argb)
+	}
+	if len(colors) == 0 {
+		return nil, false
+	}
+	return colors, allAmbient
+}
+
+// effectParticlesMetadataPacket 编码玩家当前可见状态效果的粒子元数据同步包。
+func (s *session) effectParticlesMetadataPacket() []byte {
+	colors, ambient := buildEffectParticleColors(s.activeEffects())
+	return protocol.EncodeEntityMetadataEffectParticles(s.entityID, colors, ambient)
+}
+
+// effectParticlesMetadataPacket 编码非玩家生物当前可见状态效果的粒子元数据同步包。
+func (m *mob) effectParticlesMetadataPacket() []byte {
+	if m == nil {
+		return nil
+	}
+	var snaps []effectSnapshot
+	for id := range m.Effects {
+		eff := m.Effects[id]
+		if !eff.active {
+			continue
+		}
+		snaps = append(snaps, effectSnapshot{
+			ID:        int32(id),
+			Duration:  eff.duration,
+			Amplifier: eff.amplifier,
+			Ambient:   eff.ambient,
+			Visible:   eff.visible,
+			ShowIcon:  eff.showIcon,
+		})
+	}
+	colors, ambient := buildEffectParticleColors(snaps)
+	return protocol.EncodeEntityMetadataEffectParticles(m.ID, colors, ambient)
+}

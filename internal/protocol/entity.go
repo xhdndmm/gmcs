@@ -1019,3 +1019,36 @@ const (
 func EncodeEntityMetadataRegistryHolder(id int32, index uint8, dataType, registryID int32) []byte {
 	return encodeEntityMetadataVarIntType(id, index, dataType, registryID)
 }
+
+// 1.21.11 LivingEntity 状态效果粒子元数据索引与序列化器常量。
+const (
+	EntityMetadataLivingEffectParticlesIndex = 10 // LivingEntity.DATA_EFFECT_PARTICLES (PARTICLES)
+	EntityMetadataLivingEffectAmbienceIndex  = 11 // LivingEntity.DATA_EFFECT_AMBIENCE_ID (BOOLEAN)
+	EntityMetadataParticlesType              = 17 // EntityDataSerializers.PARTICLES
+	ParticleEntityEffect                     = 21 // minecraft:entity_effect
+)
+
+// EncodeEntityMetadataEffectParticles 编码 Set Entity Data 包，同步 LivingEntity 的
+// DATA_EFFECT_PARTICLES（索引 10，ColorParticleOption 列表）与 DATA_EFFECT_AMBIENCE_ID（索引 11）。
+// 每个 color 为 32 位 ARGB（普通效果 alpha=0xFF，环境效果 alpha=0x26）。
+func EncodeEntityMetadataEffectParticles(id int32, colors []int32, ambient bool) []byte {
+	packet := AppendVarInt(nil, int32(PlayPacketIDEntityMetadata))
+	packet = AppendVarInt(packet, id)
+	// 索引 10: PARTICLES (type=17) -> VarInt(count) + [VarInt(21) + int32(argb)]...
+	packet = append(packet, EntityMetadataLivingEffectParticlesIndex)
+	packet = AppendVarInt(packet, EntityMetadataParticlesType)
+	packet = AppendVarInt(packet, int32(len(colors)))
+	for _, argb := range colors {
+		packet = AppendVarInt(packet, ParticleEntityEffect)
+		packet = AppendInt32(packet, argb)
+	}
+	// 索引 11: BOOLEAN (type=8)
+	packet = append(packet, EntityMetadataLivingEffectAmbienceIndex)
+	packet = AppendVarInt(packet, 8)
+	if ambient {
+		packet = append(packet, 1)
+	} else {
+		packet = append(packet, 0)
+	}
+	return append(packet, 0xFF)
+}

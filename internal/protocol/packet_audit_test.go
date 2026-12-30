@@ -1362,6 +1362,13 @@ var clientboundPackets = []clientboundPacketAudit{
 		},
 		verifiedBy: []string{"TestDialogPacketsEncodeAndDecode"},
 	},
+	{
+		name: "minecraft:set_entity_data", id: 0x61, stage: packetStagePlay, encode: "EncodeEntityMetadataEffectParticles",
+		sample: func() []byte {
+			return EncodeEntityMetadataEffectParticles(1, []int32{-16711936}, false)
+		},
+		verifiedBy: []string{"TestEncodeEntityMetadataEffectParticles"},
+	},
 }
 
 // protocolFiles 只返回包内非测试的 .go 文件内容（测试运行目录即包目录）。
