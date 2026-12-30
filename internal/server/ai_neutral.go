@@ -132,13 +132,16 @@ func neutralMeleeStep(ctx *aiContext, px, py, pz, nearestDistance float64,
 		ram := goatRamStep(ctx.w, m, nearestDistance, py, ramClear)
 		if ram.started {
 			ctx.q.ageUps = append(ctx.q.ageUps, goatRamEvent(m, protocol.EntityEventGoatRamStart))
+			if packet, ok := goatRamSound(m, goatRamPrepareSoundName(m)); ok {
+				ctx.q.ageUps = append(ctx.q.ageUps, packet)
+			}
 		} else if ram.stopped {
 			ctx.q.ageUps = append(ctx.q.ageUps, goatRamEvent(m, protocol.EntityEventGoatRamEnd))
 		}
 		if m.Ramming {
 			if m.RamChargeTicks >= goatRamPrepareTicks {
 				if m.RamChargeTicks == goatRamPrepareTicks {
-					if packet, ok := goatRamSound(m, "minecraft:entity.goat.prepare_ram"); ok {
+					if packet, ok := goatRamSound(m, goatRamPrepareSoundName(m)); ok {
 						ctx.q.ageUps = append(ctx.q.ageUps, packet)
 					}
 				}
@@ -160,13 +163,13 @@ func neutralMeleeStep(ctx *aiContext, px, py, pz, nearestDistance float64,
 	}
 	m.WasInRange = clear
 	if clear && m.AttackCooldown <= 0 {
-		m.AttackCooldown = mobAttackCooldown
+		m.AttackCooldown = mobAttackCooldownFor(m, mobAttackCooldown)
 		if ramHit {
-			m.RamCooldown = ctx.s.goatRamCooldownTicks()
+			m.RamCooldown = ctx.s.goatRamCooldownTicksFor(m)
 			m.Ramming = false
 			m.RamChargeTicks = 0
 			ctx.q.ageUps = append(ctx.q.ageUps, goatRamEvent(m, protocol.EntityEventGoatRamEnd))
-			if packet, ok := goatRamSound(m, "minecraft:entity.goat.ram_impact"); ok {
+			if packet, ok := goatRamSound(m, goatRamImpactSoundName(m)); ok {
 				ctx.q.ageUps = append(ctx.q.ageUps, packet)
 			}
 		}
@@ -315,7 +318,7 @@ func (g *goalBeeCore) step(ctx *aiContext) {
 		}
 		m.WasInRange = inRange
 		if inRange && m.AttackCooldown <= 0 {
-			m.AttackCooldown = mobAttackCooldown
+			m.AttackCooldown = mobAttackCooldownFor(m, mobAttackCooldown)
 			if m.Kind == mobBee {
 				m.beeSting()
 			}
@@ -399,7 +402,7 @@ func (g *goalIronGolemCore) step(ctx *aiContext) {
 			}
 			if m.AttackCooldown <= 0 &&
 				attackPathClear(ctx.w, m.X, m.Y+mobEyeHeight, m.Z, tx, ty+mobEyeHeight, tz) {
-				m.AttackCooldown = mobAttackCooldown
+				m.AttackCooldown = mobAttackCooldownFor(m, mobAttackCooldown)
 				m.Yaw = float32(math.Atan2(-(tx-m.X), tz-m.Z) * 180 / math.Pi)
 				var env mobEnvironment
 				ctx.s.damageMobFrom(m, prey, ctx.stats.damage, ctx.s.mobAttackDamageTypeID, &env)

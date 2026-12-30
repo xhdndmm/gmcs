@@ -55,6 +55,12 @@ type diskCommandBossBar struct {
 	Players map[string]string `json:"players,omitempty"` // UUID hex -> 玩家名
 }
 
+type diskScheduledFunction struct {
+	DueTick  int64  `json:"due_tick"`
+	Target   string `json:"target"`
+	Executor string `json:"executor,omitempty"`
+}
+
 type diskCommandState struct {
 	Objectives []diskCommandObjective      `json:"objectives,omitempty"`
 	Scores     map[string]map[string]int32 `json:"scores,omitempty"`
@@ -63,7 +69,8 @@ type diskCommandState struct {
 	Teams      []diskCommandTeam           `json:"teams,omitempty"`
 	BossBars   []diskCommandBossBar        `json:"boss_bars,omitempty"`
 	// EntityData 保存 /data 写入的任意实体自定义字段（UUID hex -> 顶层键 -> SNBT）。
-	EntityData map[string]map[string]string `json:"entity_data,omitempty"`
+	EntityData         map[string]map[string]string `json:"entity_data,omitempty"`
+	ScheduledFunctions []diskScheduledFunction      `json:"scheduled_functions,omitempty"`
 }
 
 func (s *Server) commandStatePath() string {
@@ -161,8 +168,27 @@ func (s *Server) saveCommandState() error {
 	}
 	s.customBossMu.Unlock()
 	sort.Slice(disk.BossBars, func(i, j int) bool { return disk.BossBars[i].ID < disk.BossBars[j].ID })
+	s.scheduledMu.Lock()
+	for _, item := range s.scheduledFunctions {
+		if item.target == "" {
+			continue
+		}
+		disk.ScheduledFunctions = append(disk.ScheduledFunctions, diskScheduledFunction{
+			DueTick:  item.dueTick,
+			Target:   item.target,
+			Executor: item.executor,
+		})
+	}
+	s.scheduledMu.Unlock()
+	sort.Slice(disk.ScheduledFunctions, func(i, j int) bool {
+		if disk.ScheduledFunctions[i].DueTick != disk.ScheduledFunctions[j].DueTick {
+			return disk.ScheduledFunctions[i].DueTick < disk.ScheduledFunctions[j].DueTick
+		}
+		return disk.ScheduledFunctions[i].Target < disk.ScheduledFunctions[j].Target
+	})
 	empty := len(disk.Objectives) == 0 && len(disk.Scores) == 0 && len(disk.Tags) == 0 &&
-		len(disk.Teams) == 0 && len(disk.BossBars) == 0 && len(disk.EntityData) == 0
+		len(disk.Teams) == 0 && len(disk.BossBars) == 0 && len(disk.EntityData) == 0 &&
+		len(disk.ScheduledFunctions) == 0
 	if empty {
 		// 删除全部记分板/队伍后不能留下旧文件，否则重启会“复活”已删除状态。
 		if err := os.Remove(s.commandStatePath()); err != nil && !os.IsNotExist(err) {
@@ -186,9 +212,12 @@ func (s *Server) loadCommandState() error {
 	raw, err := os.ReadFile(s.commandStatePath())
 	if err != nil {
 		if os.IsNotExist(err) {
-			// 兼容原版存档：没有 command_state.json 时读取 scoreboard.dat。
+			// 兼容原版存档：没有 command_state.json 时读取 scoreboard.dat 与 level.dat 的 CustomBossEvents。
 			if datErr := s.loadVanillaScoreboardDat(); datErr != nil && !os.IsNotExist(datErr) {
 				return datErr
+			}
+			if bossErr := s.loadVanillaCustomBossEventsFromLevelDat(); bossErr != nil {
+				return bossErr
 			}
 			return nil
 		}
@@ -325,5 +354,18 @@ func (s *Server) loadCommandState() error {
 		}
 		s.customBossMu.Unlock()
 	}
+	s.scheduledMu.Lock()
+	s.scheduledFunctions = s.scheduledFunctions[:0]
+	for _, item := range disk.ScheduledFunctions {
+		if item.Target == "" {
+			continue
+		}
+		s.scheduledFunctions = append(s.scheduledFunctions, scheduledFunction{
+			dueTick:  item.DueTick,
+			target:   item.Target,
+			executor: item.Executor,
+		})
+	}
+	s.scheduledMu.Unlock()
 	return nil
 }

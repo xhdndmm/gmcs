@@ -21,9 +21,10 @@ import (
 // 网格，两者都改为“每 tick 固定预算、跨玩家轮转”的抽样：抽样总量与在线人数
 // 无关，积雪/结冰/融化因此比原版慢，但方块判定规则与原版一致。
 const (
-	// precipitationSampleBudget 是每 tick 的抽样列数上限（跨玩家轮转）。
-	// 原版视距 10 时约 441 列/tick，这里约为其 1/7。
-	precipitationSampleBudget = 64
+	// precipitationMinSampleBudget / precipitationMaxSampleBudget 控制按活跃玩家视距
+	// 折算（原版每个 ticking chunk 每 tick 1/16 概率抽样）的每 tick 列抽样预算上下限。
+	precipitationMinSampleBudget = 18
+	precipitationMaxSampleBudget = 512
 	// precipitationRadiusChunks 是抽样范围（区块半径，与原版模拟距离同量级）。
 	precipitationRadiusChunks = 8
 	// snowMaxLayers 是雪层的最大层数（原版 SnowLayerBlock.MAX_LAYERS）。
@@ -84,8 +85,10 @@ func (s *Server) tickPrecipitation(players []*session) {
 	if w == nil {
 		return
 	}
+	radius := s.precipitationRadius()
+	budget := precipitationSamplesForTick(len(players), radius)
 	s.precipitationCursor++
-	for i := 0; i < precipitationSampleBudget; i++ {
+	for i := 0; i < budget; i++ {
 		player := players[(s.precipitationCursor+i)%len(players)]
 		if !player.isJoined() || player.dimensionID() != world.DimensionOverworld {
 			continue
@@ -93,12 +96,99 @@ func (s *Server) tickPrecipitation(players []*session) {
 		px, _, pz, _, _ := player.playerPosition()
 		centerX := int(math.Floor(px)) >> 4
 		centerZ := int(math.Floor(pz)) >> 4
-		cx := centerX + s.nextInt(2*precipitationRadiusChunks+1) - precipitationRadiusChunks
-		cz := centerZ + s.nextInt(2*precipitationRadiusChunks+1) - precipitationRadiusChunks
+		cx := centerX + s.nextInt(2*radius+1) - radius
+		cz := centerZ + s.nextInt(2*radius+1) - radius
 		x := cx<<4 + s.nextInt(16)
 		z := cz<<4 + s.nextInt(16)
 		s.tryPrecipitation(w, x, z)
 	}
+}
+
+// precipitationRadius 返回当前服务器的降水抽样区块半径（对齐原版模拟距离，下限 4、上限 16）。
+func (s *Server) precipitationRadius() int {
+	r := s.config.ViewDistance
+	if r <= 0 {
+		r = precipitationRadiusChunks
+	}
+	if r < 4 {
+		r = 4
+	}
+	if r > 16 {
+		r = 16
+	}
+	return r
+}
+
+// precipitationSamplesForTick 按原版 ServerLevel.tickChunk 每区块 1/16 概率抽样折算
+// 每 tick 应抽样的列数：每玩家 ceil((2r+1)^2 / 16)，并约束在上下限内避免单人过慢或多人失控。
+func precipitationSamplesForTick(playerCount, radius int) int {
+	if playerCount <= 0 {
+		return 0
+	}
+	if radius < 1 {
+		radius = 1
+	}
+	side := 2*radius + 1
+	perPlayer := (side*side + 15) / 16
+	total := playerCount * perPlayer
+	if total < precipitationMinSampleBudget {
+		total = precipitationMinSampleBudget
+	}
+	if total > precipitationMaxSampleBudget {
+		total = precipitationMaxSampleBudget
+	}
+	return total
+}
+
+// isMotionBlockingPrecipitationBlock 等价原版 Heightmap.Types.MOTION_BLOCKING：
+// 具有碰撞体积的方块、流体（含含水方块）以及已有雪层（layers=1 无碰撞但仍承接积雪）
+// 视为降水命中表面；花草、火把、告示牌等非阻挡方块不遮挡雨雪。
+func isMotionBlockingPrecipitationBlock(state uint16) bool {
+	if state == world.AirBlock {
+		return false
+	}
+	if registry.BlockStateCollides(state) {
+		return true
+	}
+	if _, isFluid := fluidInfoOf(state); isFluid {
+		return true
+	}
+	if _, isSnow := snowLayerCount(state); isSnow {
+		return true
+	}
+	if _, props, ok := registry.StateProps(state); ok && props["waterlogged"] == "true" {
+		return true
+	}
+	return false
+}
+
+// motionBlockingColumnAt 从已加载列顶向下查找 MOTION_BLOCKING 最高表面，
+// 跳过上方的空气、花草、火把、线等非运动阻挡方块。
+func motionBlockingColumnAt(w *world.World, x, z int) (world.Column, bool) {
+	column, ok := w.ColumnAtLoaded(x, z)
+	if !ok || !column.HasTop {
+		return world.Column{}, false
+	}
+	if isMotionBlockingPrecipitationBlock(column.TopState) {
+		return column, true
+	}
+	var buf [16]uint16
+	for top := column.TopY; top >= world.WorldMinY; top -= len(buf) {
+		start := top - len(buf) + 1
+		if start < world.WorldMinY {
+			start = world.WorldMinY
+		}
+		n := w.LoadedColumn(x, start, top, z, buf[:])
+		for i := n - 1; i >= 0; i-- {
+			if isMotionBlockingPrecipitationBlock(buf[i]) {
+				column.TopY = start + i
+				column.TopState = buf[i]
+				column.HasTop = true
+				return column, true
+			}
+		}
+	}
+	return world.Column{}, false
 }
 
 // tickMeltSampling 在视距范围内抽样 3D 方块位置，对每个位置执行一次原版
@@ -243,7 +333,7 @@ func (s *Server) tryIceMeltState(w *world.World, dim world.Dimension, x, y, z in
 
 // fillCauldronFromRain 在降雨列的最高方块为炼药锅时填充一级水。
 func (s *Server) fillCauldronFromRain(w *world.World, x, z int) bool {
-	column, ok := w.ColumnAtLoaded(x, z)
+	column, ok := motionBlockingColumnAt(w, x, z)
 	if !ok || !column.HasTop {
 		return false
 	}
@@ -307,15 +397,16 @@ func (s *Server) tryPrecipitation(w *world.World, x, z int) bool {
 	if !ok {
 		return false
 	}
-	precipitation := world.PrecipitationAt(biome)
+	column, ok := motionBlockingColumnAt(w, x, z)
+	if !ok || !column.HasTop {
+		return false
+	}
+	// 原版 Biome.getPrecipitationAt(BlockPos) 按列顶上方坐标结合高度修正温度判定雨/雪。
+	precipitation := world.PrecipitationAtY(biome, column.TopY+1)
 	if precipitation == world.PrecipitationRain {
 		return s.fillCauldronFromRain(w, x, z)
 	}
 	if precipitation != world.PrecipitationSnow {
-		return false
-	}
-	column, ok := w.ColumnAtLoaded(x, z)
-	if !ok || !column.HasTop {
 		return false
 	}
 	// 降雪填充炼药锅为细雪锅。

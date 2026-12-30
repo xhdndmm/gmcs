@@ -42,10 +42,11 @@ type World struct {
 	// 网络编码按维度裁剪 section 范围）。
 	dimension Dimension
 
-	mu     sync.RWMutex
-	chunks map[ChunkPos]*Chunk
-	dirty  map[ChunkPos]struct{}
-	closed bool
+	mu        sync.RWMutex
+	chunks    map[ChunkPos]*Chunk
+	dirty     map[ChunkPos]struct{}
+	closed    bool
+	seamBlend atomic.Bool
 
 	// 延迟光照队列：SetBlockDeferred 只入队方块光照变化，由服务器每 tick
 	// 以固定预算调用 ProcessLightUpdates 分帧完成 BFS，避免爆炸/填充等
@@ -488,6 +489,7 @@ func (w *World) prefetchWorker() {
 		if err == nil && chunk == nil {
 			start = time.Now()
 			chunk = w.generator.GenerateChunk(pos.X, pos.Z)
+			w.blendGeneratedChunkSeams(chunk)
 			w.recordChunkSource(true, time.Since(start))
 			w.stats.diskMisses.Add(1)
 			generated = true
@@ -953,6 +955,7 @@ func (w *World) Chunk(x, z int) (*Chunk, error) {
 		if err == nil && chunk == nil {
 			start = time.Now()
 			chunk = w.generator.GenerateChunk(x, z)
+			w.blendGeneratedChunkSeams(chunk)
 			w.recordChunkSource(true, time.Since(start))
 			w.stats.diskMisses.Add(1)
 			generated = true
@@ -978,12 +981,18 @@ func (w *World) Chunk(x, z int) (*Chunk, error) {
 // ForEachBlockEntity 遍历当前已加载区块中的方块实体。维度与坐标由 fn 的
 // 世界坐标参数给出；不触发区块加载。
 func (w *World) ForEachBlockEntity(fn func(dim Dimension, x, y, z int, entity BlockEntity)) {
+	var stackBuf [8]*Chunk
+	chunks := stackBuf[:0]
 	w.mu.RLock()
-	chunks := make([]*Chunk, 0, len(w.chunks))
 	for _, chunk := range w.chunks {
-		chunks = append(chunks, chunk)
+		if chunk.blockEntityCount.Load() > 0 {
+			chunks = append(chunks, chunk)
+		}
 	}
 	w.mu.RUnlock()
+	if len(chunks) == 0 {
+		return
+	}
 	for _, chunk := range chunks {
 		minX, minZ := chunk.X*SectionSize, chunk.Z*SectionSize
 		chunk.ForEachBlockEntity(func(x, y, z int, entity BlockEntity) {
@@ -1843,4 +1852,16 @@ func (w *World) Close() error {
 	// 会在 release 时关闭，不影响并发读取。
 	ReleaseRegionHandlesUnder(w.dir)
 	return err
+}
+
+// SetSeamBlending 开启或关闭新旧世界种子交界处的地形接缝平滑混合。
+func (w *World) SetSeamBlending(enabled bool) {
+	if w != nil {
+		w.seamBlend.Store(enabled)
+	}
+}
+
+// SeamBlending 报告当前世界是否启用了新旧地形接缝平滑混合。
+func (w *World) SeamBlending() bool {
+	return w != nil && w.seamBlend.Load()
 }

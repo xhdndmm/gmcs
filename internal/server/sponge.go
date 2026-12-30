@@ -69,13 +69,3 @@ func (s *Server) absorbSpongeWater(dim world.Dimension, w *world.World, x, y, z 
 	}
 	return absorbed
 }
-
-// spongeIsWaterloggedAt 报告方块是否含水（水源/流动水/waterlogged）；保留为
-// 小工具以便测试和后续方块交互复用。
-func spongeIsWaterloggedAt(w *world.World, x, y, z int) bool {
-	if w == nil {
-		return false
-	}
-	state := w.BlockAtNoLoad(x, y, z)
-	return isWaterState(state) || registry.IsWaterloggedState(state)
-}

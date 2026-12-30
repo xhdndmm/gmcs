@@ -84,14 +84,6 @@ func (s *Server) tryUseCandle(player *session, w *world.World, use protocol.UseI
 	return true
 }
 
-// candleItemName 返回蜡烛方块对应的物品名（与方块同名）。
-func candleItemName(blockName string) string {
-	if _, ok := candleBlockNames[blockName]; ok {
-		return strings.TrimSpace(blockName)
-	}
-	return ""
-}
-
 // isCandleCakeBlockName 报告方块名是否为蛋糕插蜡烛（含 16 种颜色）。
 func isCandleCakeBlockName(name string) bool {
 	return name == "minecraft:candle_cake" ||
@@ -205,6 +197,22 @@ func (s *Server) tryUseCandleCake(player *session, w *world.World, use protocol.
 	}
 	if !held.IsEmpty() {
 		return false
+	}
+	// 原版 CandleCakeBlock.useWithoutItem：空手点击点燃蜡烛的上半区（CursorY > 0.5）
+	// 时只熄灭蜡烛，不吃蛋糕也不掉落蜡烛。
+	if lit && use.CursorY > 0.5 {
+		state, ok := candleCakeStateWithLit(name, false)
+		if !ok || !w.SetBlock(use.X, use.Y, use.Z, state) {
+			return false
+		}
+		dim := player.dimensionID()
+		s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(state))
+		if soundID, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:block.candle.extinguish"); ok {
+			s.writeToNearbyPlayers(protocol.EncodeSoundEffect(soundID, protocol.SoundCategoryBlock,
+				float64(use.X)+0.5, float64(use.Y)+0.5, float64(use.Z)+0.5, 1, 1, 0),
+				dim, float64(use.X)+0.5, float64(use.Z)+0.5, nil)
+		}
+		return true
 	}
 	if !player.eatCakeSlice() {
 		return true

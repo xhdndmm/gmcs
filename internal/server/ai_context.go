@@ -30,6 +30,8 @@ type aiQueues struct {
 	froglightDrops []pendingFroglight
 	// Phase 3.2：嗅探兽挖掘掉落队列。
 	snifferDigs []pendingSnifferDig
+	// 鹦鹉自然落肩队列（LandOnOwnersShoulderGoal，解锁后执行肩部挂载）。
+	shoulderMounts []pendingShoulderMount
 
 	// Phase 2.3：僵尸家族破门需要 legacy 的进度包与移除队列。
 	doorBreakPackets []pendingPacket
@@ -124,14 +126,6 @@ func (c *aiContext) navigateCore(x, y, z, speed float64) bool {
 	}
 }
 
-func (c *aiContext) navigate(x, y, z, speed float64) bool {
-	moved := c.navigateCore(x, y, z, speed)
-	if moved {
-		c.queueMove()
-	}
-	return moved
-}
-
 // moveAwayCore 让生物远离指定水平位置一步，但不自动排队移动同步；
 // 供需要自行控制同步顺序（例如卡住侧移/看向玩家尾部的）Goal 使用。
 func (c *aiContext) moveAwayCore(x, z, speed float64) bool {
@@ -139,15 +133,6 @@ func (c *aiContext) moveAwayCore(x, z, speed float64) bool {
 		return false
 	}
 	return c.s.moveMobAway(c.w, c.m, x, z, speed)
-}
-
-// moveAway 让生物远离指定水平位置一步。
-func (c *aiContext) moveAway(x, z, speed float64) bool {
-	moved := c.moveAwayCore(x, z, speed)
-	if moved {
-		c.queueMove()
-	}
-	return moved
 }
 
 // sideStepCore 执行一次 legacy 卡住侧移，不自动排队移动同步。

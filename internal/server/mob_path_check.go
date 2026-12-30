@@ -5,6 +5,8 @@
 package server
 
 import (
+	"strings"
+
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
@@ -18,6 +20,187 @@ const (
 	mobPathModeFlying
 	mobPathModeAllay
 )
+
+// pathType 对应原版 1.21.11 net.minecraft.world.level.pathfinder.PathType 枚举。
+type pathType uint8
+
+const (
+	pathTypeBlocked pathType = iota
+	pathTypeOpen
+	pathTypeWalkable
+	pathTypeWalkableDoor
+	pathTypeTrapdoor
+	pathTypePowderSnow
+	pathTypeDangerPowderSnow
+	pathTypeFence
+	pathTypeLava
+	pathTypeWater
+	pathTypeWaterBorder
+	pathTypeRail
+	pathTypeUnpassableRail
+	pathTypeDangerFire
+	pathTypeDamageFire
+	pathTypeDangerOther
+	pathTypeDamageOther
+	pathTypeDoorOpen
+	pathTypeDoorWoodClosed
+	pathTypeDoorIronClosed
+	pathTypeBreach
+	pathTypeLeaves
+	pathTypeStickyHoney
+	pathTypeCocoa
+	pathTypeDamageCautious
+	pathTypeDangerTrapdoor
+)
+
+// pathTypeDefaultMalus 返回原版 PathType.getMalus() 的默认代价值（< 0 表示不可通行）。
+func pathTypeDefaultMalus(pt pathType) float64 {
+	switch pt {
+	case pathTypeBlocked, pathTypeFence, pathTypeLava, pathTypeUnpassableRail,
+		pathTypeDoorWoodClosed, pathTypeDoorIronClosed, pathTypeLeaves,
+		pathTypePowderSnow, pathTypeDamageOther:
+		return -1
+	case pathTypeWater, pathTypeWaterBorder, pathTypeDangerFire,
+		pathTypeDangerOther, pathTypeStickyHoney:
+		return 8
+	case pathTypeDamageFire:
+		return 16
+	case pathTypeBreach:
+		return 4
+	default:
+		return 0
+	}
+}
+
+// walkPathTypeFromState 对应原版 WalkNodeEvaluator.getPathTypeFromState：
+// 将单个方块状态映射为 PathType。
+func walkPathTypeFromState(state uint16) pathType {
+	if state == world.AirBlock {
+		return pathTypeOpen
+	}
+	if registry.IsWaterState(state) {
+		return pathTypeWater
+	}
+	if registry.IsLavaState(state) {
+		return pathTypeLava
+	}
+	name, ok := registry.BlockNameByState(state)
+	if !ok {
+		return pathTypeOpen
+	}
+	switch name {
+	case "minecraft:fire", "minecraft:soul_fire", "minecraft:campfire", "minecraft:soul_campfire", "minecraft:magma_block":
+		return pathTypeDamageFire
+	case "minecraft:cactus", "minecraft:wither_rose", "minecraft:pointed_dripstone":
+		return pathTypeDamageOther
+	case "minecraft:sweet_berry_bush":
+		return pathTypeDamageOther
+	case "minecraft:powder_snow":
+		return pathTypePowderSnow
+	case "minecraft:honey_block":
+		return pathTypeStickyHoney
+	case "minecraft:cocoa":
+		return pathTypeCocoa
+	case "minecraft:cobweb":
+		return pathTypeBlocked
+	}
+	if strings.HasSuffix(name, "_leaves") {
+		return pathTypeLeaves
+	}
+	if strings.HasSuffix(name, "_rail") || name == "minecraft:rail" {
+		return pathTypeRail
+	}
+	if strings.HasSuffix(name, "_trapdoor") {
+		return pathTypeTrapdoor
+	}
+	if strings.HasSuffix(name, "_fence") || strings.HasSuffix(name, "_wall") {
+		return pathTypeFence
+	}
+	if strings.HasSuffix(name, "_fence_gate") {
+		if fenceGateIsOpenState(name, state) {
+			return pathTypeDoorOpen
+		}
+		return pathTypeFence
+	}
+	if _, isDoor := registry.PlacementDoors[name]; isDoor {
+		if doorIsOpenState(name, state) {
+			return pathTypeDoorOpen
+		}
+		if isIronDoorName(name) {
+			return pathTypeDoorIronClosed
+		}
+		return pathTypeDoorWoodClosed
+	}
+	if len(registry.BlockStateShape(state)) == 0 {
+		return pathTypeOpen
+	}
+	return pathTypeBlocked
+}
+
+// walkPathTypeIsDangerFire 判断邻居方块是否触发 DANGER_FIRE（火/灵魂火/营火/岩浆/岩浆块）。
+func walkPathTypeIsDangerFire(state uint16) bool {
+	if state == world.AirBlock {
+		return false
+	}
+	if registry.IsLavaState(state) {
+		return true
+	}
+	name, ok := registry.BlockNameByState(state)
+	if !ok {
+		return false
+	}
+	switch name {
+	case "minecraft:fire", "minecraft:soul_fire", "minecraft:campfire",
+		"minecraft:soul_campfire", "minecraft:magma_block":
+		return true
+	}
+	return false
+}
+
+// walkPathTypeIsDangerOther 判断邻居方块是否触发 DANGER_OTHER（仙人掌/甜浆果丛/凋零玫瑰/滴水石锥）。
+func walkPathTypeIsDangerOther(state uint16) bool {
+	if state == world.AirBlock {
+		return false
+	}
+	name, ok := registry.BlockNameByState(state)
+	if !ok {
+		return false
+	}
+	switch name {
+	case "minecraft:cactus", "minecraft:sweet_berry_bush",
+		"minecraft:wither_rose", "minecraft:pointed_dripstone":
+		return true
+	}
+	return false
+}
+
+// walkNeighborDangerMalus 对应原版 WalkNodeEvaluator.checkNeighbourBlocks：
+// 检查水平 8 邻域的火/岩浆（DANGER_FIRE=8）、仙人掌/浆果丛/凋零玫瑰（DANGER_OTHER=8）
+// 以及干地紧邻水体（WATER_BORDER=8）。
+func walkNeighborDangerMalus(w *world.World, x, y, z int, selfIsWater bool) float64 {
+	if w == nil {
+		return 0
+	}
+	var malus float64
+	for dz := -1; dz <= 1; dz++ {
+		for dx := -1; dx <= 1; dx++ {
+			if dx == 0 && dz == 0 {
+				continue
+			}
+			st := w.BlockAtNoLoad(x+dx, y, z+dz)
+			if st == world.AirBlock {
+				continue
+			}
+			if walkPathTypeIsDangerFire(st) || walkPathTypeIsDangerOther(st) {
+				return 8
+			}
+			if !selfIsWater && registry.IsWaterState(st) {
+				malus = 8
+			}
+		}
+	}
+	return malus
+}
 
 // mobPathCheck 实现 world.Path3DChecker；作为 Server 字段复用，避免 AI 每帧
 // 寻路为闭包产生一次堆分配。调用方必须持有 entityMu（或单线程测试独占）。
@@ -49,19 +232,30 @@ func (s *Server) withPathCheck(w *world.World, kind mobKind, mode mobPathMode) w
 	return &s.pathCheck
 }
 
-// mobPathStateMalus 返回单个方块状态对应的 PathType malus：
-// 水/岩浆/火焰/甜浆果丛/细雪/蜘蛛网 +8，灵魂沙/灵魂土/岩浆块 +0.5。
+// mobPathStateMalus 返回单个方块状态对应的 WalkNodeEvaluator PathType malus：
+//   - 火/灵魂火/营火/岩浆: DAMAGE_FIRE (+16；水/甜浆果丛/细雪/蜘蛛网/蜂蜜块 +8)
+//   - 仙人掌/凋零玫瑰/滴水石锥: DAMAGE_OTHER (+16)
+//   - 灵魂沙/灵魂土/岩浆块支撑格: +0.5（原版行走减速/伤害地形代价）
 func mobPathStateMalus(state uint16) float64 {
-	if registry.IsWaterState(state) || registry.IsLavaState(state) {
+	if state == world.AirBlock {
+		return 0
+	}
+	if registry.IsWaterState(state) {
 		return 8
+	}
+	if registry.IsLavaState(state) {
+		return 16
 	}
 	name, ok := registry.BlockNameByState(state)
 	if !ok {
 		return 0
 	}
 	switch name {
-	case "minecraft:fire", "minecraft:soul_fire", "minecraft:sweet_berry_bush",
-		"minecraft:powder_snow", "minecraft:cobweb":
+	case "minecraft:fire", "minecraft:soul_fire", "minecraft:campfire", "minecraft:soul_campfire":
+		return 16
+	case "minecraft:cactus", "minecraft:wither_rose", "minecraft:pointed_dripstone":
+		return 16
+	case "minecraft:sweet_berry_bush", "minecraft:powder_snow", "minecraft:cobweb", "minecraft:honey_block":
 		return 8
 	case "minecraft:soul_sand", "minecraft:soul_soil", "minecraft:magma_block":
 		return 0.5
@@ -70,8 +264,7 @@ func mobPathStateMalus(state uint16) float64 {
 }
 
 // mobPathTerrainCost 返回进入 (x,z) 列的额外地形代价，对应原版
-// WalkNodeEvaluator / PathType malus。同时检查脚部格（甜浆果丛/火/细雪等）
-// 与支撑方块（灵魂沙/灵魂土/岩浆块），避免列顶装饰方块遮住支撑方块代价。
+// WalkNodeEvaluator / PathType malus（含脚部格、支撑格与水平 8 邻域危险检测）。
 func (s *Server) mobPathTerrainCost(w *world.World) world.PathCostFunc {
 	if w == nil {
 		return nil
@@ -86,25 +279,32 @@ func (s *Server) mobPathTerrainCost(w *world.World) world.PathCostFunc {
 			}
 			return mobPathStateMalus(column.TopState)
 		}
-		malus := mobPathStateMalus(w.BlockAtNoLoad(x, feet, z))
+		feetState := w.BlockAtNoLoad(x, feet, z)
+		malus := mobPathStateMalus(feetState)
 		if support := mobPathStateMalus(w.BlockAtNoLoad(x, feet-1, z)); support > malus {
 			malus = support
+		}
+		if danger := walkNeighborDangerMalus(w, x, feet, z, registry.IsWaterState(feetState)); danger > malus {
+			malus = danger
 		}
 		return malus
 	}
 }
 
 // mobPathTerrainCost3D 返回三维地面寻路节点 (x,y,z) 的额外地形代价，
-// 与地表 mobPathTerrainCost 保持同一组原版 malus：节点格处理水/火/甜浆果丛等，
-// 支撑格 (y-1) 处理灵魂沙/灵魂土/岩浆块。
+// 与地表 mobPathTerrainCost 保持同一组原版 WalkNodeEvaluator malus（脚部格、支撑格与 8 邻域危险）。
 func (s *Server) mobPathTerrainCost3D(w *world.World) func(x, y, z int) float64 {
 	if w == nil {
 		return nil
 	}
 	return func(x, y, z int) float64 {
-		malus := mobPathStateMalus(w.BlockAtNoLoad(x, y, z))
+		feetState := w.BlockAtNoLoad(x, y, z)
+		malus := mobPathStateMalus(feetState)
 		if support := mobPathStateMalus(w.BlockAtNoLoad(x, y-1, z)); support > malus {
 			malus = support
+		}
+		if danger := walkNeighborDangerMalus(w, x, y, z, registry.IsWaterState(feetState)); danger > malus {
+			malus = danger
 		}
 		return malus
 	}
@@ -142,24 +342,93 @@ func (s *Server) mobPathWaterCost3D(w *world.World) func(x, y, z int) float64 {
 	}
 }
 
-// mobPathFlightCost3D 是飞行与 Allay 共用的三维空气寻路代价：原版
-// FlyNodeEvaluator 的开放空气节点为 PathType.OPEN（malus 0），水体节点按
-// PathType.WATER 加 8；不套用地面行走的甜浆果/灵魂沙/magma 等地形 malus。
+// flyPathTypeAt 对应原版 FlyNodeEvaluator.getPathType：
+// 开放空气/树叶为 OPEN；水为 WATER；火/岩浆/营火/岩浆块为 DAMAGE_FIRE；
+// 仙人掌/凋零玫瑰/甜浆果丛为 DAMAGE_OTHER；6 邻域紧贴火/岩浆/仙人掌为 DANGER_FIRE/DANGER_OTHER。
+func flyPathTypeAt(w *world.World, x, y, z int) pathType {
+	if w == nil {
+		return pathTypeOpen
+	}
+	st := w.BlockAtNoLoad(x, y, z)
+	if st != world.AirBlock {
+		pt := walkPathTypeFromState(st)
+		switch pt {
+		case pathTypeLeaves, pathTypeOpen, pathTypeRail, pathTypeCocoa:
+			return pathTypeOpen
+		case pathTypeLava, pathTypeDamageFire:
+			return pathTypeDamageFire
+		case pathTypeWater:
+			return pathTypeWater
+		case pathTypeDamageOther, pathTypePowderSnow, pathTypeStickyHoney:
+			return pt
+		}
+	}
+	for _, off := range neighborOffsets6 {
+		nst := w.BlockAtNoLoad(x+off[0], y+off[1], z+off[2])
+		if nst == world.AirBlock {
+			continue
+		}
+		if walkPathTypeIsDangerFire(nst) {
+			return pathTypeDangerFire
+		}
+		if walkPathTypeIsDangerOther(nst) {
+			return pathTypeDangerOther
+		}
+	}
+	return pathTypeOpen
+}
+
+// flyNodeMalusAt 计算飞行生物与 Allay 在三维空气节点 (x, y, z) 的 FlyNodeEvaluator 代价。
+func flyNodeMalusAt(w *world.World, x, y, z int, isAllay bool) float64 {
+	if w == nil {
+		return 0
+	}
+	var malus float64
+	switch flyPathTypeAt(w, x, y, z) {
+	case pathTypeDamageFire:
+		malus = 16
+	case pathTypeWater, pathTypeDangerFire, pathTypeDangerOther,
+		pathTypeDamageOther, pathTypePowderSnow, pathTypeStickyHoney:
+		malus = 8
+	}
+	// Allay 在开阔空气中优先远离紧贴的实心顶棚/地面（轻微偏好代价 0.25），
+	// 仅作为平手打散项，不阻断狭窄缝隙通行。
+	if isAllay && malus == 0 {
+		below := w.BlockAtNoLoad(x, y-1, z)
+		above := w.BlockAtNoLoad(x, y+1, z)
+		if (below != world.AirBlock && len(registry.BlockStateShape(below)) > 0) ||
+			(above != world.AirBlock && len(registry.BlockStateShape(above)) > 0) {
+			malus = 0.25
+		}
+	}
+	return malus
+}
+
+// mobPathFlightCost3D 是飞行生物三维空气寻路代价，按 FlyNodeEvaluator
+// 对水体/火焰/岩浆/邻域危险建代价。
 func (s *Server) mobPathFlightCost3D(w *world.World) func(x, y, z int) float64 {
 	if w == nil {
 		return nil
 	}
 	return func(x, y, z int) float64 {
-		if registry.IsWaterState(w.BlockAtNoLoad(x, y, z)) {
-			return 8
-		}
-		return 0
+		return flyNodeMalusAt(w, x, y, z, false)
+	}
+}
+
+// mobPathAllayCost3D 是 Allay 专属三维空气寻路代价，在 FlyNodeEvaluator 基础上
+// 增加开阔空气偏好（远离实心顶棚/地面）。
+func (s *Server) mobPathAllayCost3D(w *world.World) func(x, y, z int) float64 {
+	if w == nil {
+		return nil
+	}
+	return func(x, y, z int) float64 {
+		return flyNodeMalusAt(w, x, y, z, true)
 	}
 }
 
 // mobPath3DCostForMode 为各三维寻路模式返回专属代价模型：地面模式带地形
-// malus 与门/栅栏门开门代价；水生使用 WATER malus；飞行/Allay 使用 OPEN
-// 空气节点模型（水体仍按 WATER malus），三者都不带开门代价。
+// malus 与门/栅栏门开门代价；水生使用 WATER malus；飞行/Allay 使用 FlyNodeEvaluator
+// 三维空气节点模型，三者都不带开门代价。
 func (s *Server) mobPath3DCostForMode(w *world.World, m *mob, mode mobPathMode) *world.Path3DCost {
 	if w == nil {
 		return nil
@@ -173,18 +442,14 @@ func (s *Server) mobPath3DCostForMode(w *world.World, m *mob, mode mobPathMode) 
 		cost.JumpCost = 1.0
 	case mobPathModeWater:
 		cost.Terrain = s.mobPathWaterCost3D(w)
-	case mobPathModeFlying, mobPathModeAllay:
+	case mobPathModeFlying:
 		cost.Terrain = s.mobPathFlightCost3D(w)
+	case mobPathModeAllay:
+		cost.Terrain = s.mobPathAllayCost3D(w)
 	default:
 		cost.Terrain = s.mobPathTerrainCost3D(w)
 	}
 	return &cost
-}
-
-// planMobPath3D 以 m.PathBuf 作为目标切片复用容量执行三维 A*；找到路径时
-// 写入 m.Path 并清空 PathBuf 所有权。调用方必须持有 entityMu。
-func (s *Server) planMobPath3D(m *mob, checker world.Path3DChecker, from, goal world.PathNode, limits world.Path3DLimits) []world.PathNode {
-	return s.planMobPath3DWithCosts(m, checker, nil, from, goal, limits)
 }
 
 // planMobPath3DWithCosts 是带可选地形/开门代价的三维寻路入口。

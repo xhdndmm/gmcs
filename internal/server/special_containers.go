@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"gmcs/internal/config"
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
@@ -330,8 +331,10 @@ func (s *Server) handleLecternButton(player *session, buttonID int32) {
 			s.syncLecternPage(player, state)
 		}
 	case lecternButtonTakeBook:
-		// 原版只有 canUseGameMasterBlocks（创造模式且有权限）能取书。
-		if player.gameModeID() != 1 { // config.GameModeCreative
+		// 原版 LecternMenu.clickMenuButton(BUTTON_TAKE_BOOK) 检查 player.mayBuild()
+		// （生存/创造模式可取书，冒险/旁观模式禁止）；与命令方块所需的
+		// canUseGameMasterBlocks（创造模式且具备 OP 权限）区分开。
+		if !s.canTakeLecternBook(player) {
 			return
 		}
 		_ = pages
@@ -393,13 +396,6 @@ func (s *Server) setLecternBlockHasBook(dim world.Dimension, pos [3]int, hasBook
 	if w.SetBlock(pos[0], pos[1], pos[2], target) {
 		s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(target))
 	}
-}
-
-func boolProp(value bool) string {
-	if value {
-		return "true"
-	}
-	return "false"
 }
 
 // lecternAnalogSignal 实现原版 LecternBlockEntity.getRedstoneSignal：
@@ -1043,13 +1039,6 @@ func (s *Server) closeCartography(player *session, sendClose bool) {
 	}
 }
 
-// refreshCartographyResult 把结果槽内容发送给客户端。
-func (s *Server) refreshCartographyResult(player *session, state *cartographyState) {
-	player.windowState++
-	result := state.result()
-	player.tryWrite(protocol.EncodeSetContainerSlot(player.windowID, player.windowState, cartographyResultSlot, result.AppendSlot(nil)))
-}
-
 // cartographyResultClick 处理结果槽点击。
 func (s *Server) cartographyResultClick(player *session, b cartographySlotBacking, working []item.Stack, cursor item.Stack, click protocol.ContainerClick) item.Stack {
 	moveResult := func() bool {
@@ -1201,7 +1190,11 @@ func (s *Server) dropLecternBook(dim world.Dimension, breaker *session, x, y, z 
 	}
 	book := stackFromContainer(entity.Items[0])
 	if !book.IsEmpty() {
-		s.dropFromContainer(breaker, book)
+		if breaker != nil {
+			s.dropFromContainer(breaker, book)
+		} else {
+			s.spawnContainerDrop(dim, book, x, y, z)
+		}
 	}
 	_ = w.RemoveBlockEntity(x, y, z)
 }
@@ -1921,4 +1914,23 @@ func (s *Server) removeSignBlockEntity(dim world.Dimension, w *world.World, pos 
 	if table := signEditTableIfExists(s); table != nil {
 		table.delete(signEditKey{dim: dim, pos: pos})
 	}
+}
+
+// canTakeLecternBook 对应原版 Player.mayBuild()：生存与创造模式可从讲台取书，
+// 冒险与旁观模式禁止。
+func (s *Server) canTakeLecternBook(player *session) bool {
+	if player == nil {
+		return false
+	}
+	mode := player.gameModeID()
+	return mode == uint8(config.GameModeSurvival) || mode == uint8(config.GameModeCreative)
+}
+
+// canUseGameMasterBlocks 对应原版 Player.canUseGameMasterBlocks()：
+// 仅创造模式且具备管理员（OP）权限的玩家可操作命令方块/结构方块等。
+func (s *Server) canUseGameMasterBlocks(player *session) bool {
+	if player == nil {
+		return false
+	}
+	return player.gameModeID() == uint8(config.GameModeCreative) && s.opLevel(player.name) >= 2
 }

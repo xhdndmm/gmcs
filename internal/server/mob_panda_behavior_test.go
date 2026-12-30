@@ -5,6 +5,7 @@
 package server
 
 import (
+	"bytes"
 	"testing"
 
 	"gmcs/internal/config"
@@ -360,5 +361,115 @@ func TestPandaSneezeDropAndNearbyReaction(t *testing.T) {
 	instance.entityMu.Unlock()
 	if !foundSlime {
 		t.Fatal("喷嚏没有按 1/700 掉落 slime_ball")
+	}
+}
+
+// TestGoatRamStateMachineParrotNaturalShoulderAndPandaSingleParent 验证：
+// 1. 山羊完整冲撞状态机（普通/尖叫山羊音效与 100–300 冷却、超时中止）；
+// 2. 鹦鹉 LandOnOwnersShoulderGoal 自然落肩、20 tick 重试冷却、下肩 100 tick 冷却与肩部环境音；
+// 3. 熊猫单亲繁殖路径 pandaOffspringGenes(mother, nil)。
+func TestGoatRamStateMachineParrotNaturalShoulderAndPandaSingleParent(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer instance.testWorld().Close()
+	w := instance.testWorld()
+	x, groundY, z := farmTestSpot(t, instance)
+	y := float64(groundY + 1)
+
+	// 1) 山羊尖叫音效、100–300 冷却与冲撞超时中止
+	goat := instance.addMob(world.DimensionOverworld, mobGoat, float64(x), y, float64(z))
+	goat.GoatScreaming = true
+	if got := goatRamPrepareSoundName(goat); got != "minecraft:entity.goat.screaming.prepare_ram" {
+		t.Fatalf("screaming prepare sound = %q", got)
+	}
+	if got := goatRamImpactSoundName(goat); got != "minecraft:entity.goat.screaming.ram_impact" {
+		t.Fatalf("screaming impact sound = %q", got)
+	}
+	for i := 0; i < 20; i++ {
+		cd := instance.goatRamCooldownTicksFor(goat)
+		if cd < goatScreamingRamCooldownMinTicks || cd > goatScreamingRamCooldownMaxTicks {
+			t.Fatalf("screaming cooldown = %d, want [%d,%d]", cd, goatScreamingRamCooldownMinTicks, goatScreamingRamCooldownMaxTicks)
+		}
+	}
+	tr := goatRamStep(w, goat, 5.0, y, true)
+	if !tr.started || !goat.Ramming {
+		t.Fatal("goat should start ramming at 5 blocks")
+	}
+	goat.RamChargeTicks = goatRamPrepareTicks + goatRamMaxChargeTicks
+	tr = goatRamStep(w, goat, 5.0, y, true)
+	if !tr.stopped || goat.Ramming {
+		t.Fatal("goat ram should stop after exceeding max charge ticks")
+	}
+
+	// 2) 鹦鹉自然落肩 + 20/100 tick 冷却 + 肩部环境音
+	var ownerBuf bytes.Buffer
+	owner := &session{server: instance, writer: &ownerBuf, name: "ParrotOwner", entityID: 201, uuid: [16]byte{9}}
+	owner.joined.Store(true)
+	owner.setDimension(world.DimensionOverworld)
+	owner.setPlayerPosition(float64(x)+2, y, float64(z), 0, 0)
+	instance.mu.Lock()
+	instance.players[owner.uuid] = owner
+	instance.mu.Unlock()
+
+	parrot := instance.addMob(world.DimensionOverworld, mobParrot, float64(x)+2.5, y, float64(z))
+	parrot.Tamed = true
+	parrot.Owner = owner.name
+	// 主人潜行时不可落肩，进入 20 tick 重试冷却
+	owner.sneaking = true
+	instance.tickMobs(instance.playerSnapshot())
+	if parrot.ParrotShoulderCooldown != parrotShoulderRetryCooldown {
+		t.Fatalf("sneaking retry cooldown = %d, want %d", parrot.ParrotShoulderCooldown, parrotShoulderRetryCooldown)
+	}
+	// 取消潜行并清零冷却：自然落肩
+	owner.sneaking = false
+	parrot.ParrotShoulderCooldown = 0
+	instance.tickMobs(instance.playerSnapshot())
+	_, _, hasLeft, hasRight := shoulderParrotVariants(owner)
+	if !hasLeft && !hasRight {
+		t.Fatal("parrot should naturally perch on owner's shoulder")
+	}
+	// 肩部环境音触发（80 tick 周期）
+	ownerBuf.Reset()
+	instance.worldAge.Store(shoulderParrotAmbientTicks)
+	instance.tickPlayerShoulders([]*session{owner})
+	if ownerBuf.Len() == 0 {
+		t.Fatal("expected shoulder parrot ambient sound / resync packet")
+	}
+	// 下肩重生后应带 100 tick 冷却
+	if !instance.dismountShoulderParrots(owner) {
+		t.Fatal("expected dismountShoulderParrots to succeed")
+	}
+	var foundRespawned bool
+	instance.entityMu.Lock()
+	for _, m := range instance.mobs {
+		if m.Kind == mobParrot && m.Owner == owner.name {
+			foundRespawned = true
+			if m.ParrotShoulderCooldown != parrotShoulderDismountCooldown {
+				instance.entityMu.Unlock()
+				t.Fatalf("dismounted parrot cooldown = %d, want %d", m.ParrotShoulderCooldown, parrotShoulderDismountCooldown)
+			}
+		}
+	}
+	instance.entityMu.Unlock()
+	if !foundRespawned {
+		t.Fatal("expected dismounted parrot to respawn in world")
+	}
+
+	// 3) 熊猫单亲繁殖路径（mother != nil, father == nil）
+	mother := &mob{Kind: mobPanda, PandaVariant: pandaGeneBrown, PandaHiddenVariant: pandaGeneBrown}
+	var inheritedCount int
+	for i := 0; i < 64; i++ {
+		main, hidden := instance.pandaOffspringGenes(mother, nil)
+		if main == pandaGeneBrown || hidden == pandaGeneBrown {
+			inheritedCount++
+		}
+	}
+	if inheritedCount < 50 {
+		t.Fatalf("single-parent panda offspring should inherit mother's gene in most rolls, got %d/64", inheritedCount)
 	}
 }

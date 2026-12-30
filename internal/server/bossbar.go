@@ -86,16 +86,9 @@ func mobDamageMultiplier(m *mob) float32 {
 	}
 	if resistance := m.Effects[registry.MobEffectResistance]; resistance.active {
 		// 抗性每级 -20% 伤害，与原版 MobEffect 的通用减伤一致。
-		multiplier *= max32(0, 1-0.2*float32(max(resistance.amplifier, 0)+1))
+		multiplier *= max(0, 1-0.2*float32(max(resistance.amplifier, 0)+1))
 	}
 	return multiplier
-}
-
-func max32(a, b float32) float32 {
-	if a > b {
-		return a
-	}
-	return b
 }
 
 // bossBarSnapshot 返回当前所有存活 Wither/末影龙的血条快照。
@@ -106,7 +99,7 @@ func (s *Server) bossBarSnapshot() []bossBarView {
 		s.entityMu.Unlock()
 		return s.customBossBarSnapshot()
 	}
-	bars := make([]bossBarView, 0, 2)
+	var bars []bossBarView
 	for _, m := range s.mobs {
 		if m.Kind != mobWither || m.Dead {
 			continue

@@ -41,11 +41,12 @@ import (
 // 因此咆哮对除灾厄村民（含女巫与劫掠兽自身）以外的所有活体造成 6 点伤害
 // 并沿远离方向击退。gmcs 沿用既有的 2.2–8 格环形近似触发半径（2.2 是近战
 // 距离，8 格略大于原版 4 格包围盒）与 200 tick 冷却。
+const ravagerRoarDamage float32 = 6
+
 const (
-	ravagerRoarDamage        float32 = 6
-	ravagerRoarRange                 = 4.0
-	ravagerRoarKnockback             = 4.0
-	ravagerRoarKnockbackRise         = 0.2
+	ravagerRoarRange         = 4.0
+	ravagerRoarKnockback     = 4.0
+	ravagerRoarKnockbackRise = 0.2
 )
 
 // ravagerRoarAffectsMob 报告生物是否会受到劫掠兽咆哮的伤害：原版谓词是
@@ -129,7 +130,7 @@ func (s *Server) tickRaiderPrey(w *world.World, m *mob, stats mobStats,
 			m.AttackCooldown--
 		}
 		if m.AttackCooldown <= 0 {
-			m.AttackCooldown = mobAttackCooldown
+			m.AttackCooldown = mobAttackCooldownFor(m, mobAttackCooldown)
 			m.Yaw = float32(math.Atan2(-(tx-m.X), tz-m.Z) * 180 / math.Pi)
 			var env mobEnvironment
 			s.damageMobFrom(m, prey, stats.damage, s.mobAttackDamageTypeID, &env)

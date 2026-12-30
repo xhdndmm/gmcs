@@ -5,6 +5,7 @@
 package server
 
 import (
+	"bytes"
 	"os"
 	"strings"
 	"testing"
@@ -252,5 +253,86 @@ func TestFramePacketsMetadataIndices(t *testing.T) {
 				t.Fatalf("第 %d 个元数据值 = %d (err=%v)，want %d", i+1, value, err, wantEntry.value)
 			}
 		}
+	}
+}
+
+func TestItemFrameLegacyTagFullComponentMappingAndSlotSync(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer instance.closeWorlds()
+
+	instance.spawnGeneratedFrame(world.PendingEntity{
+		Dim:    world.DimensionOverworld,
+		Type:   "minecraft:item_frame",
+		X:      2.5,
+		Y:      65,
+		Z:      2.5,
+		Facing: "north",
+		NBT: `{Item:{id:"minecraft:diamond_sword",Count:1b,tag:{` +
+			`display:{Name:"Excalibur"},Damage:12,RepairCost:4,` +
+			`Enchantments:[{id:"minecraft:sharpness",lvl:5s}],` +
+			`Unbreakable:1b,CustomModelData:77}}}`,
+	})
+
+	instance.entityMu.Lock()
+	var frame *frameEntity
+	for _, f := range instance.frames {
+		frame = f
+		break
+	}
+	instance.entityMu.Unlock()
+	if frame == nil {
+		t.Fatal("expected generated item frame")
+	}
+	stack := frameItemStack(frame)
+	if stack.CustomName != "Excalibur" || stack.Damage != 12 || stack.RepairCost != 4 {
+		t.Fatalf("mapped fields = name:%q dmg:%d repair:%d", stack.CustomName, stack.Damage, stack.RepairCost)
+	}
+	sharpID, ok := registry.EnchantmentID("minecraft:sharpness")
+	if !ok || stack.EnchantmentLevel(sharpID) != 5 {
+		t.Fatalf("sharpness level = %d, want 5", stack.EnchantmentLevel(sharpID))
+	}
+	rawCustom, hasCustom := stack.Component(0)
+	if !hasCustom || !bytes.Contains(rawCustom, []byte("Unbreakable")) || !bytes.Contains(rawCustom, []byte("CustomModelData")) {
+		t.Fatalf("legacy custom_data missing: has=%v data=%q", hasCustom, string(rawCustom))
+	}
+	// 槽位同步编码应完整包含自定义名、耐久、铁砧惩罚与原始组件。
+	slotBytes := stack.AppendSlot(nil)
+	if !bytes.Contains(slotBytes, []byte("Excalibur")) {
+		t.Fatal("slot sync bytes missing CustomName")
+	}
+	packets := instance.framePackets(frame)
+	foundSlot := false
+	for _, pkt := range packets {
+		if bytes.Contains(pkt, slotBytes) {
+			foundSlot = true
+			break
+		}
+	}
+	if !foundSlot {
+		t.Fatal("framePackets did not embed full slot component payload")
+	}
+
+	// 验证旧式 Potion 与 StoredEnchantments 映射。
+	potionStack, err := parseMobEquipmentStack(`{id:"minecraft:potion",Count:1b,tag:{Potion:"minecraft:healing"}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	healID, _ := registry.PotionIDByName("minecraft:healing")
+	if potionStack.PotionID != healID+1 {
+		t.Fatalf("legacy Potion = %d, want %d", potionStack.PotionID, healID+1)
+	}
+	bookStack, err := parseMobEquipmentStack(`{id:"minecraft:enchanted_book",Count:1b,tag:{StoredEnchantments:[{id:"minecraft:mending",lvl:1s}]}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mendID, _ := registry.EnchantmentID("minecraft:mending")
+	if bookStack.EnchantmentLevel(mendID) != 1 {
+		t.Fatalf("legacy StoredEnchantments mending = %d, want 1", bookStack.EnchantmentLevel(mendID))
 	}
 }

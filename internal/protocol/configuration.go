@@ -8,16 +8,18 @@ import "fmt"
 
 // 1.21.11（协议 774）Configuration 阶段的包 ID。
 const (
-	ConfigPacketIDClientInformation     = 0x00 // serverbound
-	ConfigPacketIDPluginMessage         = 0x01 // clientbound
-	ConfigPacketIDFinishConfiguration   = 0x03
-	ConfigPacketIDKeepAlive             = 0x04
-	ConfigPacketIDPong                  = 0x05 // serverbound
-	ConfigPacketIDRegistryData          = 0x07 // clientbound
-	ConfigServerboundPacketIDKnownPacks = 0x07
-	ConfigPacketIDFeatureFlags          = 0x0C // clientbound
-	ConfigPacketIDTags                  = 0x0D // clientbound
-	ConfigPacketIDKnownPacks            = 0x0E // clientbound
+	ConfigPacketIDClientInformation              = 0x00 // serverbound
+	ConfigPacketIDPluginMessage                  = 0x01 // clientbound
+	ConfigPacketIDFinishConfiguration            = 0x03
+	ConfigPacketIDKeepAlive                      = 0x04
+	ConfigPacketIDPong                           = 0x05 // serverbound
+	ConfigPacketIDRegistryData                   = 0x07 // clientbound
+	ConfigServerboundPacketIDKnownPacks          = 0x07
+	ConfigPacketIDFeatureFlags                   = 0x0C // clientbound
+	ConfigPacketIDTags                           = 0x0D // clientbound
+	ConfigPacketIDKnownPacks                     = 0x0E // clientbound
+	ConfigPacketIDCodeOfConduct                  = 0x13 // clientbound
+	ConfigServerboundPacketIDAcceptCodeOfConduct = 0x09 // serverbound
 )
 
 // KnownPack 是 Known Packs 协商中的一个数据包条目。
@@ -238,4 +240,22 @@ func ParseConfigurationPong(packet []byte) (int32, error) {
 	}
 	value, _, err := DecodeInt32(packet, offset)
 	return value, err
+}
+
+// EncodeCodeOfConduct 编码配置阶段 clientbound minecraft:code_of_conduct (0x13)。
+func EncodeCodeOfConduct(text string) []byte {
+	packet := AppendVarInt(nil, int32(ConfigPacketIDCodeOfConduct))
+	return AppendString(packet, text)
+}
+
+// ParseAcceptCodeOfConduct 解析配置阶段 serverbound minecraft:accept_code_of_conduct (0x09)。
+func ParseAcceptCodeOfConduct(packet []byte) error {
+	packetID, n, err := DecodeVarInt(packet)
+	if err != nil || packetID != ConfigServerboundPacketIDAcceptCodeOfConduct {
+		return fmt.Errorf("unexpected accept_code_of_conduct packet id 0x%x", packetID)
+	}
+	if n != len(packet) {
+		return fmt.Errorf("unexpected trailing bytes in accept_code_of_conduct: %d", len(packet)-n)
+	}
+	return nil
 }

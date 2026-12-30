@@ -160,7 +160,7 @@ func phantomSweepTick(ctx *aiContext, nearest *session) {
 		}
 		m.WasInRange = true
 		if m.AttackCooldown <= 0 {
-			m.AttackCooldown = mobAttackCooldown
+			m.AttackCooldown = mobAttackCooldownFor(m, mobAttackCooldown)
 			ctx.attackPlayer(nearest, ctx.stats.damage)
 			m.PhantomAttackPhase = phantomAttackPhaseCircle
 			m.PhantomFlags &^= phantomFlagOrbitActive

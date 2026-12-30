@@ -5,7 +5,9 @@
 package vanilla
 
 import (
+	"cmp"
 	"encoding/json"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -205,6 +207,8 @@ type structureRuntime struct {
 	cacheMu            sync.Mutex
 	cache              map[structureStartKey]*structureStart
 	cacheOrder         []structureStartKey
+	negCache           map[structureStartKey]struct{}
+	negCacheOrder      []structureStartKey
 	ringMu             sync.Mutex
 	rings              map[ringCacheKey]*ringState
 	storeMu            sync.Mutex
@@ -327,10 +331,11 @@ func loadStructureRuntime() (*structureRuntime, error) {
 			return
 		}
 		runtime := &structureRuntime{
-			data:  data,
-			defs:  make(map[string]structureDefinition),
-			pools: make(map[string]*templatePool),
-			cache: make(map[structureStartKey]*structureStart),
+			data:     data,
+			defs:     make(map[string]structureDefinition),
+			pools:    make(map[string]*templatePool),
+			cache:    make(map[structureStartKey]*structureStart),
+			negCache: make(map[structureStartKey]struct{}),
 		}
 		for name, raw := range data.Structures {
 			var encoded struct {
@@ -467,6 +472,25 @@ type chunkStructureEntry struct {
 	definition structureDefinition
 }
 
+func appendChunkStructureEntry(byStep map[int][]chunkStructureEntry, runtime *structureRuntime,
+	structureName string, def structureDefinition, start *structureStart) map[int][]chunkStructureEntry {
+	if start == nil || len(start.pieces) == 0 {
+		return byStep
+	}
+	step := structureGenerationStep(def.Step)
+	if byStep == nil {
+		byStep = make(map[int][]chunkStructureEntry)
+	}
+	byStep[step] = append(byStep[step], chunkStructureEntry{
+		name:       structureName,
+		step:       step,
+		stepIndex:  runtime.stepIndexes[structureName],
+		start:      start,
+		definition: def,
+	})
+	return byStep
+}
+
 // collectChunkStructuresByStep 收集与当前区块可能相交的全部结构起点，按官方
 // GenerationStep.Decoration (0..10) 分组，并在同一 step 内按官方 STRUCTURE
 // 注册表顺序排列，供 applyFeaturesWithPrior 精确交错执行。
@@ -482,22 +506,6 @@ func (r *Router) collectChunkStructuresByStep(chunk *GeneratedChunk, biomes *Bio
 		runtime.SetStructureCacheDir(r.structureCacheDir)
 	}
 	var byStep map[int][]chunkStructureEntry
-	addEntry := func(structureName string, def structureDefinition, start *structureStart) {
-		if start == nil || len(start.pieces) == 0 {
-			return
-		}
-		step := structureGenerationStep(def.Step)
-		if byStep == nil {
-			byStep = make(map[int][]chunkStructureEntry)
-		}
-		byStep[step] = append(byStep[step], chunkStructureEntry{
-			name:       structureName,
-			step:       step,
-			stepIndex:  runtime.stepIndexes[structureName],
-			start:      start,
-			definition: def,
-		})
-	}
 	for setIndex, set := range runtime.sets {
 		if len(set.Structures) == 0 {
 			continue
@@ -513,7 +521,7 @@ func (r *Router) collectChunkStructuresByStep(chunk *GeneratedChunk, biomes *Bio
 				if !ok {
 					continue
 				}
-				addEntry(structureName, definition, start)
+				byStep = appendChunkStructureEntry(byStep, runtime, structureName, definition, start)
 			}
 			continue
 		}
@@ -543,15 +551,15 @@ func (r *Router) collectChunkStructuresByStep(chunk *GeneratedChunk, biomes *Bio
 				if !ok {
 					continue
 				}
-				addEntry(structureName, definition, start)
+				byStep = appendChunkStructureEntry(byStep, runtime, structureName, definition, start)
 			}
 		}
 	}
 	for step := range byStep {
 		entries := byStep[step]
 		if len(entries) > 1 {
-			sort.SliceStable(entries, func(i, j int) bool {
-				return entries[i].stepIndex < entries[j].stepIndex
+			slices.SortStableFunc(entries, func(a, b chunkStructureEntry) int {
+				return cmp.Compare(a.stepIndex, b.stepIndex)
 			})
 		}
 	}
@@ -843,18 +851,29 @@ func randomSpreadOffset(random *legacyRandom, spreadType string, bound int) int 
 	return random.nextIntBounded(bound)
 }
 
-const structureStartCacheLimit = 256
+const (
+	structureStartCacheLimit = 256
+	structureNegCacheLimit   = 2048
+)
 
 func (r *structureRuntime) cacheGet(key structureStartKey) (*structureStart, bool) {
 	r.cacheMu.Lock()
 	defer r.cacheMu.Unlock()
-	start, ok := r.cache[key]
-	return start, ok
+	if start, ok := r.cache[key]; ok {
+		return start, true
+	}
+	if _, ok := r.negCache[key]; ok {
+		return nil, true
+	}
+	return nil, false
 }
 
 func (r *structureRuntime) cachePut(key structureStartKey, start *structureStart) {
 	r.cacheMu.Lock()
 	defer r.cacheMu.Unlock()
+	if r.negCache != nil {
+		delete(r.negCache, key)
+	}
 	if _, exists := r.cache[key]; !exists {
 		r.cacheOrder = append(r.cacheOrder, key)
 	}
@@ -863,6 +882,26 @@ func (r *structureRuntime) cachePut(key structureStartKey, start *structureStart
 		oldest := r.cacheOrder[0]
 		r.cacheOrder = r.cacheOrder[1:]
 		delete(r.cache, oldest)
+	}
+}
+
+func (r *structureRuntime) cachePutNeg(key structureStartKey) {
+	r.cacheMu.Lock()
+	defer r.cacheMu.Unlock()
+	if _, exists := r.cache[key]; exists {
+		return
+	}
+	if r.negCache == nil {
+		r.negCache = make(map[structureStartKey]struct{})
+	}
+	if _, exists := r.negCache[key]; !exists {
+		r.negCacheOrder = append(r.negCacheOrder, key)
+		r.negCache[key] = struct{}{}
+	}
+	for len(r.negCacheOrder) > structureNegCacheLimit {
+		oldest := r.negCacheOrder[0]
+		r.negCacheOrder = r.negCacheOrder[1:]
+		delete(r.negCache, oldest)
 	}
 }
 
@@ -879,6 +918,7 @@ func (r *structureRuntime) cachedStart(seed int64, setIndex, originX, originZ in
 	}
 	start := r.buildStart(seed, setIndex, originX, originZ, biomes, router)
 	if start == nil {
+		r.cachePutNeg(key)
 		return nil
 	}
 	r.cachePut(key, start)
@@ -917,11 +957,18 @@ func (r *structureRuntime) selectStartStructure(seed int64, setIndex, originX, o
 	set := r.sets[setIndex]
 	// 原版 ChunkGenerator.createStructures 用当前候选区块坐标（结构起点的
 	// chunk 坐标，不是结构集网格 cell 坐标）初始化结构集选择随机流。
-	random := newLegacyRandom(0)
+	var random legacyRandom
 	random.setLargeFeatureSeed(seed, originX, originZ)
-	remaining := append([]weightedStructure(nil), set.Structures...)
+	var remBuf [8]weightedStructure
+	var remaining []weightedStructure
+	if len(set.Structures) <= len(remBuf) {
+		remaining = remBuf[:len(set.Structures)]
+		copy(remaining, set.Structures)
+	} else {
+		remaining = append([]weightedStructure(nil), set.Structures...)
+	}
 	for len(remaining) > 0 {
-		index := chooseWeightedStructureIndex(remaining, random)
+		index := chooseWeightedStructureIndex(remaining, &random)
 		choice := remaining[index].Name
 		remaining = append(remaining[:index], remaining[index+1:]...)
 		def, ok := r.defs[choice]
@@ -1103,8 +1150,8 @@ func (r *structureRuntime) expandJigsawStartAt(def structureDefinition, piece st
 		// 手工构造的空 Router（测试/命令调试）没有维度高度，回退到主世界。
 		worldMinY, worldMaxY = -64, 320
 	}
-	minY := maxInt(worldMinY+def.DimensionPaddingBottom, center[1]-radius)
-	maxYExclusive := minInt(worldMaxY-def.DimensionPaddingTop, center[1]+radius+1)
+	minY := max(worldMinY+def.DimensionPaddingBottom, center[1]-radius)
+	maxYExclusive := min(worldMaxY-def.DimensionPaddingTop, center[1]+radius+1)
 	if maxYExclusive <= minY {
 		maxYExclusive = minY + 1
 	}
@@ -1236,7 +1283,7 @@ func (r *structureRuntime) expandJigsawStartAt(def structureDefinition, piece st
 							// 原版 ffg.l() - ffg.i() 是闭区间跨度（height-1），
 							// 不是 ffg.e() 的方块数量。差这一格会多展开一层，
 							// 改变碰撞，并把房屋包围盒持续放大。
-							targetBox.includeY(targetBox.minY + maxInt(requiredClearance+1, targetBox.maxY-targetBox.minY))
+							targetBox.includeY(targetBox.minY + max(requiredClearance+1, targetBox.maxY-targetBox.minY))
 						}
 						expandedBox := jigsawShapeFromRect(targetBox)
 						expandedBox.minX++
@@ -1328,8 +1375,8 @@ func shuffleList[T any](items []T, random *legacyRandom) {
 func shuffledJigsaws(template *structureTemplate, random *legacyRandom) []jigsawBlock {
 	jigsaws := template.jigsawBlocks()
 	shuffleList(jigsaws, random)
-	sort.SliceStable(jigsaws, func(i, j int) bool {
-		return jigsaws[i].SelectionPriority > jigsaws[j].SelectionPriority
+	slices.SortStableFunc(jigsaws, func(a, b jigsawBlock) int {
+		return cmp.Compare(b.SelectionPriority, a.SelectionPriority)
 	})
 	return jigsaws
 }
@@ -1358,52 +1405,6 @@ func makePiece(runtime *structureRuntime, name string, template *structureTempla
 		})
 	}
 	return piece
-}
-
-func alignPiece(runtime *structureRuntime, source structurePiece, connector pieceConnector, target *structureTemplate, name, processors string, start *structureStart, center [3]int, def structureDefinition, random *legacyRandom) (structurePiece, bool) {
-	if len(target.jigsawBlocks()) == 0 {
-		return structurePiece{}, false
-	}
-	sourceDir := directionVector(connector.direction)
-	// 原版对每个目标池元素按随机顺序尝试全部 4 个旋转（egm.b(random)），
-	// 每个旋转内再按目标 jigsaw 的 selection_priority 顺序尝试；不是
-	// 有放回地随机抽 8 次，否则随机流和连接布局都会偏离。
-	for _, rotation := range shuffledRotations(random) {
-		mirror := false
-		type candidate struct {
-			jigsaw   jigsawBlock
-			priority int
-		}
-		candidates := make([]candidate, 0, len(target.jigsawBlocks()))
-		for _, targetJigsaw := range shuffledJigsaws(target, random) {
-			if connector.target != "" && targetJigsaw.Name != connector.target {
-				continue
-			}
-			if targetDir := rotateDirection(targetJigsaw.Direction, rotation, mirror); oppositeDirection(targetDir) != connector.direction {
-				continue
-			}
-			candidates = append(candidates, candidate{jigsaw: targetJigsaw, priority: targetJigsaw.SelectionPriority})
-		}
-		sort.SliceStable(candidates, func(i, j int) bool { return candidates[i].priority > candidates[j].priority })
-		for _, item := range candidates {
-			targetPos := transformTemplatePos(item.jigsaw.Pos, target.Size, rotation, mirror)
-			origin := [3]int{
-				connector.pos[0] + sourceDir[0] - targetPos[0],
-				connector.pos[1] + sourceDir[1] - targetPos[1],
-				connector.pos[2] + sourceDir[2] - targetPos[2],
-			}
-			piece := makePiece(runtime, name, target, origin[0], origin[1], origin[2], rotation, mirror, processors, random)
-			size := transformedSize(target.Size, rotation)
-			if !withinCenter(origin, size, center, def) {
-				continue
-			}
-			if overlapsAny(piece, start.pieces) {
-				continue
-			}
-			return piece, true
-		}
-	}
-	return structurePiece{}, false
 }
 
 func withinCenter(origin [3]int, size [3]int, center [3]int, def structureDefinition) bool {
@@ -1726,19 +1727,33 @@ func (r *structureRuntime) biomeAllowed(def structureDefinition, biomes *BiomeSo
 		return true
 	}
 	name := biomes.BiomeAtBlock(x, y, z)
-	for _, entry := range strings.Split(def.Biomes, "|") {
-		if strings.HasPrefix(entry, "#") {
-			id, ok := registry.SyncEntryID("minecraft:worldgen/biome", name)
-			if ok && registry.WorldgenBiomeInTag(strings.TrimPrefix(entry, "#"), id) {
+	var biomeID int32
+	var biomeIDChecked, biomeIDOK bool
+	rest := def.Biomes
+	for {
+		var entry string
+		if sep := strings.IndexByte(rest, '|'); sep >= 0 {
+			entry = rest[:sep]
+			rest = rest[sep+1:]
+		} else {
+			entry = rest
+			rest = ""
+		}
+		if len(entry) > 0 && entry[0] == '#' {
+			if !biomeIDChecked {
+				biomeID, biomeIDOK = registry.SyncEntryID("minecraft:worldgen/biome", name)
+				biomeIDChecked = true
+			}
+			if biomeIDOK && registry.WorldgenBiomeInTag(entry[1:], biomeID) {
 				return true
 			}
-			continue
-		}
-		if entry == name {
+		} else if entry == name {
 			return true
 		}
+		if rest == "" {
+			return false
+		}
 	}
-	return false
 }
 
 func chooseWeightedStructureIndex(entries []weightedStructure, random *legacyRandom) int {
@@ -1757,24 +1772,6 @@ func chooseWeightedStructureIndex(entries []weightedStructure, random *legacyRan
 		value -= entry.Weight
 	}
 	return len(entries) - 1
-}
-
-func chooseWeightedStructure(entries []weightedStructure, random *legacyRandom) string {
-	total := 0
-	for _, entry := range entries {
-		total += entry.Weight
-	}
-	if total <= 0 {
-		return ""
-	}
-	value := random.nextIntBounded(total)
-	for _, entry := range entries {
-		if value < entry.Weight {
-			return entry.Name
-		}
-		value -= entry.Weight
-	}
-	return ""
 }
 
 func (r *structureRuntime) choosePoolElement(name string, random *legacyRandom) (templatePoolElementDef, bool) {

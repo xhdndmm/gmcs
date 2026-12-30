@@ -247,12 +247,6 @@ var aquiferSamplingOffsets = [13][2]int{
 // Mth.square(12))，即 1 - 44/25 = -0.76。用于判断两个流体格是否"足够接近"。
 var aquiferPressureThreshold = aquiferPressure(100, 144)
 
-// preliminaryColumn 是 preliminary_surface_level 的缓存键（按 4 格对齐的 x/z）。
-type preliminaryColumn struct {
-	x int
-	z int
-}
-
 // Aquifer 是原版 NoiseBasedAquifer（euc$c）的实现：把"密度为正"以外的空间
 // 划分成空气 / 水 / 岩浆，是逐方块地形判定的最后一步。
 //
@@ -400,11 +394,6 @@ func newAquifer(s *ChunkSampler) *Aquifer {
 // 最近一次 ComputeSubstance 是否判定该方块需要重新调度流体更新。
 func (a *Aquifer) ShouldScheduleFluidUpdate() bool {
 	return a.shouldScheduleFluidUpdate
-}
-
-// quartFrom 等价原版 QuartPos.fromSection(QuartPos.toQuart(v))，即向下对齐到 4。
-func quartFrom(value int) int {
-	return (value >> 2) << 2
 }
 
 // preliminarySurfaceLevel 等价原版 NoiseChunk.preliminarySurfaceLevel(x, z)：

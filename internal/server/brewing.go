@@ -78,12 +78,16 @@ var (
 	brewingStandTypeID int32
 )
 
-// initBrewingItems 解析酿造台相关的物品与方块实体类型 ID。
+// initBrewingItems 解析酿造台相关的物品与方块实体类型 ID（并发安全、只解析一次）。
+var brewingItemsOnce sync.Once
+
 func (s *Server) initBrewingItems() {
-	blazePowderItemID, _ = registry.ItemID("minecraft:blaze_powder")
-	glassBottleItemID, _ = registry.ItemID("minecraft:glass_bottle")
-	dragonBreathItemID, _ = registry.ItemID("minecraft:dragon_breath")
-	brewingStandTypeID, _ = registry.StaticEntryID("minecraft:block_entity_type", brewingStandBlockName)
+	brewingItemsOnce.Do(func() {
+		blazePowderItemID, _ = registry.ItemID("minecraft:blaze_powder")
+		glassBottleItemID, _ = registry.ItemID("minecraft:glass_bottle")
+		dragonBreathItemID, _ = registry.ItemID("minecraft:dragon_breath")
+		brewingStandTypeID, _ = registry.StaticEntryID("minecraft:block_entity_type", brewingStandBlockName)
+	})
 }
 
 // registerBrewing 注册（或返回已有的）酿造台运行时状态。

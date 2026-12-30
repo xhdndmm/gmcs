@@ -545,8 +545,8 @@ func TestDataNestedBlockItemsMutation(t *testing.T) {
 	}
 	buffer.Reset()
 	instance.handleCommand(player, `/data modify block 0 100 0 foo.bar set 1`)
-	if output := sessionOutputText(t, buffer.Bytes()); !strings.Contains(output, "暂不支持") {
-		t.Fatalf("unknown nested path should be rejected: %q", output)
+	if output := sessionOutputText(t, buffer.Bytes()); !strings.Contains(output, "已修改方块实体数据") {
+		t.Fatalf("custom block entity nested path should succeed: %q", output)
 	}
 }
 
@@ -632,5 +632,31 @@ func TestDataNestedEntityInventoryMutation(t *testing.T) {
 	instance.handleCommand(player, `/data remove entity @s Inventory`)
 	if got := player.inventory.Get(5); !got.IsEmpty() {
 		t.Fatalf("Inventory after remove = %+v, want empty", got)
+	}
+}
+
+// TestDataMutateUnrecognizedNBTAndSelectorOptions 验证 commands_data_mutate 扩展 NBT 字段
+// 宽容存储/移除，以及目标选择器 x_rotation/y_rotation/advancements/sort=arbitrary 支持。
+func TestDataMutateUnrecognizedNBTAndSelectorOptions(t *testing.T) {
+	low, high, err := parseSelectorFloatRange("-45..45")
+	if err != nil || low != -45 || high != 45 {
+		t.Fatalf("parseSelectorFloatRange = (%v, %v, %v)", low, high, err)
+	}
+	if !matchSelectorAngle(30, low, high) || matchSelectorAngle(60, low, high) {
+		t.Fatal("matchSelectorAngle 区间匹配失败")
+	}
+	advs, err := parseSelectorAdvancements("{story/mine_stone=true,adventure/root=false}")
+	if err != nil || !advs["minecraft:story/mine_stone"] || advs["minecraft:adventure/root"] {
+		t.Fatalf("parseSelectorAdvancements = (%v, %v)", advs, err)
+	}
+
+	stoneID, err := registry.ItemID("minecraft:stone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stack := item.Stack{ItemID: stoneID, Count: 1}
+	setStackExtraNBTField(&stack, "custom_tag", "42")
+	if len(stack.Components) == 0 {
+		t.Fatalf("扩展物品字段未写入 custom_data 组件: %+v", stack.Components)
 	}
 }

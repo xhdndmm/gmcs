@@ -96,6 +96,12 @@ var serverboundPackets = []serverboundPacket{
 		verifiedBy: []string{"TestF33ProtoParseCustomPayload", "TestF33ProtoBrandFromConfigPayload"},
 	},
 	{
+		constName: "ConfigServerboundPacketIDAcceptCodeOfConduct", id: 0x09, stage: "config",
+		parse: "ParseAcceptCodeOfConduct", completeness: "ignored",
+		note:       "空负载确认包；当前服务端配置流程未下发 code_of_conduct，分发器 default 分支丢弃且不 panic、不断线；解析器保留供协议测试与后续接入。",
+		verifiedBy: []string{"TestParseAcceptCodeOfConduct"},
+	},
+	{
 		constName: "LoginPacketIDStart", id: 0x00, stage: "login",
 		parse: "ParseLoginStart", handler: "session.runLogin（validUsername / OfflineUUID）", completeness: "full",
 		note:       "用户名 + 16 字节 UUID；离线模式忽略客户端 UUID，按用户名推导（与原版离线服务器一致）。",
@@ -106,6 +112,12 @@ var serverboundPackets = []serverboundPacket{
 		parse: "ParseEncryptionResponse", handler: "session.runOnlineAuthentication（RSA PKCS#1 v1.5 解密 + 令牌比对）", completeness: "full",
 		note:       "两个长度前缀字节数组（共享密钥、验证令牌）；长度由帧大小与解密后 16 字节校验约束。",
 		verifiedBy: []string{"TestParseEncryptionResponse"},
+	},
+	{
+		constName: "LoginServerboundPacketIDCustomQueryAnswer", id: 0x02, stage: "login",
+		parse: "ParseLoginPluginResponse", handler: "session.runVelocityForwarding（Velocity 现代转发 HMAC-SHA256 校验）", completeness: "full",
+		note:       "message_id (VarInt) + successful (Bool) + 可选载荷；用于 velocity:player_info 代理透传。",
+		verifiedBy: []string{"TestLoginPluginRequestAndResponseRoundTrip", "TestVelocityPlayerInfoRoundTripAndHMACVerification"},
 	},
 	{
 		constName: "LoginServerboundPacketIDAcknowledged", id: 0x03, stage: "login",
@@ -456,6 +468,12 @@ var serverboundPackets = []serverboundPacket{
 			"Block Changed Ack，yaw/pitch 解析后不参与服务端判定（没有对应校验路径）。",
 		verifiedBy: []string{"TestParseUseItem"},
 	},
+	{
+		constName: "PlayServerboundPacketIDCustomClickAction", id: 0x41, stage: "play",
+		parse: "ParseCustomClickAction", handler: "server.handleCustomClickAction", completeness: "full",
+		note:       "解析自定义点击动作 Identifier 与可选匿名 NBT 载荷，并路由至 Dialogs 处理入口。",
+		verifiedBy: []string{"TestDialogPacketsEncodeAndDecode"},
+	},
 }
 
 // serverboundConstantIDs 引用真实常量，用于断言表中 id 与常量声明一致。
@@ -467,8 +485,10 @@ var serverboundConstantIDs = map[string]int32{
 	"ConfigServerboundPacketIDKnownPacks":              ConfigServerboundPacketIDKnownPacks,
 	"ConfigServerboundPacketIDCookieResponse":          ConfigServerboundPacketIDCookieResponse,
 	"ConfigServerboundPacketIDPluginMessage":           ConfigServerboundPacketIDPluginMessage,
+	"ConfigServerboundPacketIDAcceptCodeOfConduct":     ConfigServerboundPacketIDAcceptCodeOfConduct,
 	"LoginPacketIDStart":                               LoginPacketIDStart,
 	"LoginServerboundPacketIDEncryptionResponse":       LoginServerboundPacketIDEncryptionResponse,
+	"LoginServerboundPacketIDCustomQueryAnswer":        LoginServerboundPacketIDCustomQueryAnswer,
 	"LoginServerboundPacketIDAcknowledged":             LoginServerboundPacketIDAcknowledged,
 	"PlayServerboundPacketIDConfirmTeleportation":      PlayServerboundPacketIDConfirmTeleportation,
 	"PlayServerboundPacketIDQueryBlockNBT":             PlayServerboundPacketIDQueryBlockNBT,
@@ -524,6 +544,7 @@ var serverboundConstantIDs = map[string]int32{
 	"PlayServerboundPacketIDSpectate":                  PlayServerboundPacketIDSpectate,
 	"PlayServerboundPacketIDUseItemOn":                 PlayServerboundPacketIDUseItemOn,
 	"PlayServerboundPacketIDUseItem":                   PlayServerboundPacketIDUseItem,
+	"PlayServerboundPacketIDCustomClickAction":         PlayServerboundPacketIDCustomClickAction,
 }
 
 // TestServerboundAuditTableMatchesConstants 断言清单与常量声明一一对应：

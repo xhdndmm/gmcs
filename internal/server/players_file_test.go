@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"math"
 	"net"
 	"os"
@@ -464,5 +465,58 @@ func TestPlayerFrozenTicksSaveAndRestore(t *testing.T) {
 				t.Fatalf("restored frozen ticks = %d, want %d", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestPlayersFileAtomicWriteAndCrashRecovery(t *testing.T) {
+	worldDir := t.TempDir()
+	cfg := config.Default()
+	cfg.WorldDir = worldDir
+	s1, err := New(cfg)
+	if err != nil {
+		t.Fatalf("New s1: %v", err)
+	}
+	var uid [16]byte
+	uid[0] = 0xAB
+	s1.playerDataMu.Lock()
+	s1.playerData = map[[16]byte]playerRecord{
+		uid: {UUID: fmt.Sprintf("%x", uid), Name: "CrashSurvivor", Health: 18, X: 12, Y: 64, Z: -4},
+	}
+	if err := s1.writePlayerFileLocked(); err != nil {
+		s1.playerDataMu.Unlock()
+		t.Fatalf("writePlayerFileLocked: %v", err)
+	}
+	s1.playerDataMu.Unlock()
+
+	playerPath := filepath.Join(worldDir, playerFileName)
+	backupPath := playerPath + saveBackupSuffix
+	if _, err := os.Stat(backupPath); err != nil {
+		t.Fatalf("players.json.bak 未生成：%v", err)
+	}
+
+	// 模拟 SIGKILL：残留 .players.json.tmp-* 临时文件 + 正式 players.json 被截断损坏。
+	staleTmp := filepath.Join(worldDir, ".players.json.tmp-sigkill")
+	if err := os.WriteFile(staleTmp, []byte(`{"players":[`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(playerPath, []byte(`{"players":[corrupt`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	s2, err := New(cfg)
+	if err != nil {
+		t.Fatalf("New s2: %v", err)
+	}
+	if err := s2.loadPlayerData(); err != nil {
+		t.Fatalf("loadPlayerData 应从 .bak 自动恢复：%v", err)
+	}
+	if _, err := os.Stat(staleTmp); err != nil {
+		t.Fatalf("只读加载不应误删残留临时文件：%v", err)
+	}
+	s2.playerDataMu.Lock()
+	rec, ok := s2.playerData[uid]
+	s2.playerDataMu.Unlock()
+	if !ok || rec.Name != "CrashSurvivor" || rec.Health != 18 {
+		t.Fatalf("恢复的玩家记录 = %+v, ok=%v, want CrashSurvivor health=18", rec, ok)
 	}
 }

@@ -46,7 +46,7 @@ import (
 //     acquireVehicleTransfer）；特殊/处理型容器覆盖熔炉/酿造台/堆肥桶/
 //     雕纹书架/唱片机/讲台/合成器（合成器只允许插入 9 个输入槽，且禁用
 //     槽位不接受插入）；信标按原版不是 Container，不参与漏斗搬运；
-//   - 与漏斗矿车/箱子船的交互是快照事务：吞吐与逐 tick 原版调度仍有差异；
+//   - 与漏斗矿车/箱子船的交互已采用持锁原地非快照事务（见 hopper_targets.go）；
 //   - 漏斗被破坏时按容器处理（掉落内容），不实现“物品留在原地的特殊顺序”；
 //   - 掉落物收集顺序按实体 ID 升序（原版按区块实体列表顺序）。
 
@@ -164,19 +164,6 @@ func (s *Server) syncHopperCooldown(state *hopperState) {
 	gameWorld.SetTransferCooldown(pos[0], pos[1], pos[2], cooldown)
 }
 
-// hopperBlockEntityLocked 构造漏斗的方块实体数据；调用方持有 state.mu。
-func (s *Server) hopperBlockEntityLocked(state *hopperState) world.BlockEntity {
-	entity := world.BlockEntity{
-		TypeID:           state.typeID,
-		Items:            make([]world.ContainerItem, hopperSlots),
-		TransferCooldown: int32(state.cooldown),
-	}
-	for i, stack := range state.slots {
-		entity.Items[i] = containerItemFromStack(stack)
-	}
-	return entity
-}
-
 // destroyHopper 处理漏斗被破坏：移除运行时状态后按普通容器掉落内容。
 //
 // 这里不持有 containerTransferMu：搬运事务只会在“目标为箱子类容器”时取它，
@@ -269,14 +256,17 @@ type loadedWorld struct {
 }
 
 // knownWorlds 返回当前已打开世界的快照。
-func (s *Server) knownWorlds() []loadedWorld {
-	s.worldMu.Lock()
-	defer s.worldMu.Unlock()
-	worlds := make([]loadedWorld, 0, len(s.worlds))
+func (s *Server) appendKnownWorlds(dst []loadedWorld) []loadedWorld {
+	s.worldMu.RLock()
 	for dim, w := range s.worlds {
-		worlds = append(worlds, loadedWorld{dim: dim, world: w})
+		dst = append(dst, loadedWorld{dim: dim, world: w})
 	}
-	return worlds
+	s.worldMu.RUnlock()
+	return dst
+}
+
+func (s *Server) knownWorlds() []loadedWorld {
+	return s.appendKnownWorlds(make([]loadedWorld, 0, 4))
 }
 
 // registerLoadedChunkBlocks 只扫描自上次调用以来新加载进内存的区块：
@@ -368,7 +358,8 @@ func (s *Server) registerLoadedChunkBlocks() {
 	}
 	var sectionsBuf [][2]int
 	var blocksBuf []world.FlaggedBlock
-	for _, loaded := range s.knownWorlds() {
+	var worldBuf [4]loadedWorld
+	for _, loaded := range s.appendKnownWorlds(worldBuf[:0]) {
 		pending := loaded.world.TakeLoadedChunks()
 		if len(pending) > chunkRegistrationBatch {
 			loaded.world.ReturnLoadedChunks(pending[chunkRegistrationBatch:])
@@ -440,7 +431,8 @@ func (s *Server) registerLoadedChunkBlocks() {
 
 // scanHoppers 全量扫描已加载区块中的漏斗方块并注册（低频兜底路径）。
 func (s *Server) scanHoppers() {
-	for _, loaded := range s.knownWorlds() {
+	var worldBuf [4]loadedWorld
+	for _, loaded := range s.appendKnownWorlds(worldBuf[:0]) {
 		for _, pos := range loaded.world.BlockStatePositions(isHopperState) {
 			s.registerHopper(loaded.dim, pos[0], pos[1], pos[2])
 		}

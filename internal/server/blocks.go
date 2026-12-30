@@ -31,15 +31,6 @@ const (
 	playerEyeHeight = 1.62
 )
 
-// canInteractBlocks 报告玩家当前是否允许破坏/放置方块。
-func (s *session) canInteractBlocks() bool {
-	switch s.gameModeID() {
-	case uint8(config.GameModeCreative), uint8(config.GameModeSurvival):
-		return true
-	}
-	return false
-}
-
 // spawnProtected 报告玩家是否处于出生点保护范围。OP（等级 >= 2）不受限制；
 // 保护只作用于主世界出生点，半径由配置决定。
 func (s *Server) spawnProtected(player *session, x, z int) bool {
@@ -1046,7 +1037,7 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	// GameEvent.BLOCK_PLACE）。
 	s.emitVibration(dim, float64(placeX)+0.5, float64(placeY)+0.5, float64(placeZ)+0.5, vibrationBlockPlace)
 	s.scheduleCoralDeathIfNeeded(dim, w, placeX, placeY, placeZ, state)
-	if name == "minecraft:wet_sponge" && dim == world.DimensionNether {
+	if name == "minecraft:wet_sponge" && s.envWaterEvaporates(dim) {
 		// 原版 WetSpongeBlock.onPlace：超热维度（下界）里湿海绵放下即变干，
 		// 播放熄火音效（不产生水）。
 		if dry, ok := registry.BlockStateIDs["minecraft:sponge"]; ok && w.SetBlockLoaded(placeX, placeY, placeZ, dry) {

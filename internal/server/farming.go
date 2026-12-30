@@ -6,6 +6,7 @@ package server
 
 import (
 	"math"
+	"slices"
 	"sync"
 
 	"gmcs/internal/config"
@@ -479,15 +480,6 @@ var randomTickSampleTable = sync.OnceValue(func() []uint8 {
 	return result
 })
 
-// randomTickSampleKind 返回方块状态的 section 抽样种类（0 表示不抽样）。
-func randomTickSampleKind(state uint16) uint8 {
-	table := randomTickSampleTable()
-	if int(state) >= len(table) {
-		return 0
-	}
-	return table[state]
-}
-
 // tickSampledSections 对每个含随机刻方块的 section 抽 3 个随机位置执行随机刻。
 // 原版每 tick 每个 section 选择 3 个随机方块位置；旧实现对每个已登记草方块/
 // 藤蔓独立掷 3/4096，二者期望相同，但旧实现的每 tick 成本与方块数成正比。
@@ -510,6 +502,36 @@ func (s *Server) tickSampledSections(players []*session) {
 	s.randomSectionScratch = entries[:0]
 	if len(entries) == 0 {
 		return
+	}
+	if s.deterministicOrder {
+		slices.SortFunc(entries, func(left, right farmSectionEntry) int {
+			a, b := left.section, right.section
+			if a.dim != b.dim {
+				if a.dim < b.dim {
+					return -1
+				}
+				return 1
+			}
+			if a.x != b.x {
+				if a.x < b.x {
+					return -1
+				}
+				return 1
+			}
+			if a.z != b.z {
+				if a.z < b.z {
+					return -1
+				}
+				return 1
+			}
+			if a.y < b.y {
+				return -1
+			}
+			if a.y > b.y {
+				return 1
+			}
+			return 0
+		})
 	}
 	limit := s.mobSimulationDistance()
 	limitSq := limit * limit
@@ -1011,6 +1033,33 @@ func (s *Server) tryTrampleFarmland(dim world.Dimension, w *world.World, surface
 	}
 	s.broadcastBlockUpdate(dim, bx, by, bz, int32(dirt))
 	s.unregisterFarm(dim, bx, by, bz)
+}
+
+// mobCanTrampleFarmland 近似原版 FarmBlock.fallOn 的实体体积门槛
+// (bbWidth * bbWidth * bbHeight > 0.512)：小型生物与幼体不会踩坏耕地。
+func mobCanTrampleFarmland(m *mob) bool {
+	if m == nil || m.Baby {
+		return false
+	}
+	switch m.Kind {
+	case mobChicken, mobRabbit, mobCat, mobOcelot, mobSilverfish, mobEndermite,
+		mobBat, mobParrot, mobBee, mobFrog, mobTadpole, mobVex, mobAllay,
+		mobFox, mobAxolotl, mobCod, mobSalmon, mobPufferfish, mobTropicalFish,
+		mobArmorStand:
+		return false
+	case mobSlime, mobMagmaCube:
+		return m.Size > 1
+	default:
+		return true
+	}
+}
+
+// tryTrampleFarmlandForMob 供生物着地路径调用：须开启 mob_griefing 且体积达标。
+func (s *Server) tryTrampleFarmlandForMob(m *mob, w *world.World, surface uint16, topY, x, z, fall float64) {
+	if !s.rules.mobGriefing.Load() || !mobCanTrampleFarmland(m) {
+		return
+	}
+	s.tryTrampleFarmland(m.Dim, w, surface, topY, x, z, fall)
 }
 
 // tryPlantCrop 处理种子/作物种植（原版 BlockItem.place + CropBlock.canSurvive）。

@@ -15,19 +15,7 @@ type fortressEmitter struct {
 }
 
 func (e *fortressEmitter) worldPos(lx, ly, lz int) (int, int, int) {
-	b := e.data.box
-	var wx, wz int
-	switch e.data.dir {
-	case fortNorth:
-		wx, wz = b.minX+lx, b.maxZ-lz
-	case fortSouth:
-		wx, wz = b.minX+lx, b.minZ+lz
-	case fortWest:
-		wx, wz = b.maxX-lz, b.minZ+lx
-	default: // east
-		wx, wz = b.minX+lz, b.minZ+lx
-	}
-	return wx, b.minY + ly, wz
+	return pieceWorldPos(e.data.box, e.data.dir, lx, ly, lz)
 }
 
 func (e *fortressEmitter) setLocal(lx, ly, lz int, state SurfaceBlock) {
@@ -47,16 +35,6 @@ func (e *fortressEmitter) fillBox(x1, y1, z1, x2, y2, z2 int, boundary, inside S
 					state = boundary
 				}
 				e.setLocal(x, y, z, state)
-			}
-		}
-	}
-}
-
-func (e *fortressEmitter) fillAir(x1, y1, z1, x2, y2, z2 int) {
-	for y := y1; y <= y2; y++ {
-		for x := x1; x <= x2; x++ {
-			for z := z1; z <= z2; z++ {
-				e.setLocal(x, y, z, fortAirState)
 			}
 		}
 	}
@@ -546,8 +524,8 @@ func placeFortressPiece(chunk *GeneratedChunk, world *featureWorld, piece struct
 		stairs := fortStairsState(fortSouth)
 		f8 := fortFenceState(1 | 4)
 		for y := 0; y <= 9; y++ {
-			y10 := maxInt(1, 7-y)
-			y11 := minInt(maxInt(y10+5, 14-y), 13)
+			y10 := max(1, 7-y)
+			y11 := min(max(y10+5, 14-y), 13)
 			z := y
 			e.fillBox(0, 0, z, 4, y10, z, bricks, bricks)
 			e.fillBox(1, y10+1, z, 3, y11-1, z, air, air)

@@ -157,7 +157,8 @@ type Chunk struct {
 	// heights 是列高度缓存（惰性分配；SetBlockState 失效对应列）。
 	heights *columnHeights
 	// blockEntities 是方块实体数据（索引见 blockEntityIndex）；零值为空。
-	blockEntities map[int]BlockEntity
+	blockEntities    map[int]BlockEntity
+	blockEntityCount atomic.Int32
 	// generatedEntities 是地形/结构生成阶段产生、尚未由服务器实体系统
 	// 认领的实体（例如末地船展示框）。生成后由 World 队列交给服务器。
 	generatedEntities []PendingEntity

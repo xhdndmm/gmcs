@@ -7,7 +7,10 @@ package server
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -109,5 +112,75 @@ func TestWhitelistLoginRejected(t *testing.T) {
 	}
 	if !bytes.Contains(packet[offset:], []byte("white-listed")) {
 		t.Fatalf("disconnect reason = %x", packet[offset:])
+	}
+}
+
+// TestWhitelistUUIDPersistenceAndRenameMatch 验证 whitelist.json 持久化 UUID，
+// 重启后可按 UUID 放行改名玩家，并兼容读取旧版 players 数组与原版顶层数组格式。
+func TestWhitelistUUIDPersistenceAndRenameMatch(t *testing.T) {
+	instance, player, _ := newBossBarCommandTest(t)
+	onlineUUID := [16]byte{0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x47, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x01}
+	instance.mu.Lock()
+	if instance.players == nil {
+		instance.players = make(map[[16]byte]*session)
+	}
+	instance.players[onlineUUID] = &session{uuid: onlineUUID, name: "OriginalName"}
+	instance.mu.Unlock()
+
+	instance.handleCommand(player, "/whitelist add OriginalName")
+	instance.handleCommand(player, "/whitelist on")
+
+	raw, err := os.ReadFile(filepath.Join(instance.config.WorldDir, whitelistFileName))
+	if err != nil {
+		t.Fatalf("读取 whitelist.json: %v", err)
+	}
+	var disk diskWhitelist
+	if err := json.Unmarshal(raw, &disk); err != nil {
+		t.Fatalf("解析 whitelist.json: %v", err)
+	}
+	if !disk.Enabled || len(disk.Entries) != 1 {
+		t.Fatalf("diskWhitelist = %+v", disk)
+	}
+	wantUUID := vanillaPlayerDatUUIDString(onlineUUID)
+	if disk.Entries[0].UUID != wantUUID || disk.Entries[0].Name != "OriginalName" {
+		t.Fatalf("entry = %+v, want uuid=%s name=OriginalName", disk.Entries[0], wantUUID)
+	}
+
+	// 重启后，玩家即使改名，只要 UUID 匹配仍应通过白名单校验。
+	second, err := newServer(instance.config, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.closeWorlds()
+	if !second.isWhitelistedPlayer(onlineUUID, "RenamedPlayer") {
+		t.Fatal("按 UUID 校验改名玩家未通过白名单")
+	}
+	if second.isWhitelistedPlayer(protocol.OfflineUUID("Stranger"), "Stranger") {
+		t.Fatal("未列入白名单的陌生玩家被错误放行")
+	}
+
+	// 兼容旧版 gmcs 纯名称格式。
+	legacy := []byte(`{"enabled":true,"players":["LegacyUser"]}`)
+	if err := os.WriteFile(second.whitelistPath(), legacy, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := second.loadWhitelist(); err != nil {
+		t.Fatalf("loadWhitelist(legacy): %v", err)
+	}
+	if !second.isWhitelisted("legacyuser") || second.isWhitelisted("Other") {
+		t.Fatal("旧版 players 数组兼容加载失败")
+	}
+
+	// 兼容原版顶层数组格式。
+	vanillaUUID := [16]byte{0xaa, 0xbb, 0xcc, 0xdd, 0x11, 0x22, 0x43, 0x44, 0x85, 0x66, 0x77, 0x88, 0x99, 0x00, 0x11, 0x22}
+	vanillaRaw := []byte(`[{"uuid":"` + vanillaPlayerDatUUIDString(vanillaUUID) + `","name":"VanillaPlayer"}]`)
+	if err := os.WriteFile(second.whitelistPath(), vanillaRaw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := second.loadWhitelist(); err != nil {
+		t.Fatalf("loadWhitelist(vanilla array): %v", err)
+	}
+	if !second.isWhitelistedPlayer(vanillaUUID, "AnythingElse") {
+		t.Fatal("原版顶层数组格式按 UUID 匹配失败")
 	}
 }

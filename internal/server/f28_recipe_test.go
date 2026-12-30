@@ -337,3 +337,43 @@ func TestF28RecipeFireworkStarRejectsRepeatedMaterials(t *testing.T) {
 		}
 	}
 }
+
+// TestRecipeBookUnlockFilteringAndPersistence 核实配方书按已解锁集合过滤、
+// /recipe take * + give <单条> 语义以及经由 players.json 持久化后的恢复结果。
+func TestRecipeBookUnlockFilteringAndPersistence(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	cfg.Ops = []string{"Crafter"}
+	instance, conn := joinServer(t, cfg, "Crafter")
+	defer conn.Close()
+	player := findSession(t, instance, "Crafter")
+
+	if !player.hasUnlockedRecipe("minecraft:stick") {
+		t.Fatal("默认应解锁 minecraft:stick")
+	}
+	instance.handleCommand(player, "/recipe take Crafter *")
+	if player.hasUnlockedRecipe("minecraft:stick") || player.hasUnlockedRecipe("minecraft:torch") {
+		t.Fatal("take * 后所有配方应处于未解锁状态")
+	}
+	instance.handleCommand(player, "/recipe give Crafter minecraft:stick")
+	if !player.hasUnlockedRecipe("minecraft:stick") {
+		t.Fatal("显式 give 后 minecraft:stick 应已解锁")
+	}
+	if player.hasUnlockedRecipe("minecraft:torch") {
+		t.Fatal("未 give 的 minecraft:torch 应保持锁定")
+	}
+
+	// 持久化并恢复到新会话，验证过滤集合保持一致。
+	saved := storedRecipeOverrides(player)
+	rejoined := &session{server: instance, name: "Crafter", uuid: player.uuid}
+	instance.restoreRecipeOverrides(rejoined, saved)
+	if !rejoined.hasUnlockedRecipe("minecraft:stick") || rejoined.hasUnlockedRecipe("minecraft:torch") {
+		t.Fatalf("重连恢复后配方解锁过滤不一致: stick=%v torch=%v",
+			rejoined.hasUnlockedRecipe("minecraft:stick"), rejoined.hasUnlockedRecipe("minecraft:torch"))
+	}
+	packets := instance.playerRecipeRestorePackets(rejoined)
+	if len(packets) != 2 {
+		t.Fatalf("take * + give 单条重放包数 = %d, want 2 (Remove + Add)", len(packets))
+	}
+}

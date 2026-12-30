@@ -86,6 +86,8 @@ func (s *Server) executeCommandWithResult(executor, player *session, source comm
 		return s.handleWaypointCommand(player, source, strings.Join(fields[1:], " "))
 	case "datapack":
 		return s.handleDatapackCommand(player, rawCommandArgument(commandLine))
+	case "random":
+		return s.handleRandomCommand(player, strings.Join(fields[1:], " "))
 	}
 	s.auditLog("command", "player", executor.name, "command", commandLine)
 	s.handleCommandWithSource(executor, player, source, commandLine)

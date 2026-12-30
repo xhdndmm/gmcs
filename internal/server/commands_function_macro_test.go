@@ -7,6 +7,8 @@ package server
 import (
 	"strings"
 	"testing"
+
+	"gmcs/internal/world"
 )
 
 // TestFunctionMacroSubstitution 验证 $(name) 占位符替换、多个占位符与
@@ -148,5 +150,66 @@ func TestFunctionNestedMacroCall(t *testing.T) {
 	output := sessionOutputText(t, buffer.Bytes())
 	if !strings.Contains(output, "[Server] hi, Alex!") {
 		t.Fatalf("nested macro call output unexpected: %q", output)
+	}
+}
+
+// TestFunctionMacroWithStorageBlockEntity 验证 /function <id> with storage|block|entity 宏参数展开。
+func TestFunctionMacroWithStorageBlockEntity(t *testing.T) {
+	instance, player, buffer := newFunctionCommandTest(t)
+	w, err := world.Open(instance.config.WorldDir, world.FlatGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = w.Close() })
+	instance.worlds = map[world.Dimension]*world.World{world.DimensionOverworld: w}
+	instance.publishWorldsCacheLocked()
+	player.joined.Store(true)
+	player.health = 20
+	player.food = 20
+
+	writeFunctionFiles(t, instance.config.WorldDir, map[string]string{
+		"pack/data/test/function/say_kv.mcfunction":     "$say $(k)=$(v)\n",
+		"pack/data/test/function/say_entity.mcfunction": "$say hp=$(Health) food=$(FoodLevel)\n",
+		"pack/data/test/function/say_block.mcfunction":  "$say loot=$(LootTable)\n",
+	})
+
+	// 1. with storage (root & nested path)
+	instance.handleCommand(player, `/data merge storage test:cfg {k:"hello",v:42,sub:{k:"nested",v:true}}`)
+	buffer.Reset()
+	instance.handleCommand(player, "/function test:say_kv with storage test:cfg")
+	if out := sessionOutputText(t, buffer.Bytes()); !strings.Contains(out, "[Server] hello=42") {
+		t.Fatalf("with storage root output unexpected: %q", out)
+	}
+	buffer.Reset()
+	instance.handleCommand(player, "/function test:say_kv with storage test:cfg sub")
+	if out := sessionOutputText(t, buffer.Bytes()); !strings.Contains(out, "[Server] nested=1") {
+		t.Fatalf("with storage path output unexpected: %q", out)
+	}
+
+	// 2. with entity
+	buffer.Reset()
+	instance.handleCommand(player, "/function test:say_entity with entity @s")
+	if out := sessionOutputText(t, buffer.Bytes()); !strings.Contains(out, "hp=20") || !strings.Contains(out, "food=20") {
+		t.Fatalf("with entity output unexpected: %q", out)
+	}
+
+	// 3. with block (place a chest block entity at 0, 5, 0)
+	if err := w.SetBlockEntity(0, 5, 0, world.BlockEntity{
+		TypeID:    0,
+		LootTable: "minecraft:chests/simple_dungeon",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	buffer.Reset()
+	instance.handleCommand(player, "/function test:say_block with block 0 5 0")
+	if out := sessionOutputText(t, buffer.Bytes()); !strings.Contains(out, "loot=minecraft:chests/simple_dungeon") {
+		t.Fatalf("with block output unexpected: %q", out)
+	}
+
+	// 4. missing storage path returns clean error without executing
+	buffer.Reset()
+	instance.handleCommand(player, "/function test:say_kv with storage test:cfg missing")
+	if out := sessionOutputText(t, buffer.Bytes()); !strings.Contains(out, "未找到路径") {
+		t.Fatalf("missing storage path output unexpected: %q", out)
 	}
 }

@@ -603,3 +603,97 @@ func TestGameRuleInvertedMovementAndDamageGates(t *testing.T) {
 		t.Fatal("freeze_damage=false should block freeze damage")
 	}
 }
+
+// TestMobDropsFalseSuppressesXPAndEquipment 验证 minecraft:mob_drops=false 同时
+// 阻断生物死亡经验球与装备掉落（盔甲架仍按非生物实体掉落）。
+func TestMobDropsFalseSuppressesXPAndEquipment(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, conn := joinServer(t, cfg, "Slayer")
+	defer conn.Close()
+	player := findSession(t, instance, "Slayer")
+	px, py, pz, _, _ := player.playerPosition()
+	dim := player.dimensionID()
+
+	countXP := func() int {
+		instance.entityMu.Lock()
+		defer instance.entityMu.Unlock()
+		return len(instance.xpOrbs)
+	}
+	countItems := func() int {
+		instance.entityMu.Lock()
+		defer instance.entityMu.Unlock()
+		return len(instance.items)
+	}
+
+	// 1. 近战击杀僵尸：mob_drops=false 不生成经验球。
+	instance.rules.doMobLoot.Store(false)
+	z1 := instance.addMob(dim, mobZombie, px+1.5, py, pz)
+	if z1 == nil {
+		t.Fatal("addMob(zombie) failed")
+	}
+	instance.entityMu.Lock()
+	z1.Health = 0.5
+	instance.entityMu.Unlock()
+	xpBefore := countXP()
+	instance.handleAttack(player, z1.ID)
+	if after := countXP(); after != xpBefore {
+		t.Fatalf("mob_drops=false 近战击杀仍生成了经验球: %d -> %d", xpBefore, after)
+	}
+
+	// 2. 装备掉落：mob_drops=false 时多只带装备僵尸死亡也不掉落任何装备。
+	itemsBefore := countItems()
+	for i := 0; i < 30; i++ {
+		z := instance.addMob(dim, mobZombie, px+2.5, py, pz)
+		instance.entityMu.Lock()
+		z.Dead = true
+		z.HurtByName = "Slayer"
+		for slot := range z.Equipment {
+			z.Equipment[slot] = item.Stack{ItemID: 1, Count: 1}
+		}
+		instance.entityMu.Unlock()
+	}
+	instance.tickMobs(instance.playerSnapshot())
+	if after := countItems(); after != itemsBefore {
+		t.Fatalf("mob_drops=false 死亡仍掉落了装备: %d -> %d", itemsBefore, after)
+	}
+
+	// 3. 恢复 mob_drops=true 后近战击杀正常生成经验球。
+	instance.rules.doMobLoot.Store(true)
+	z2 := instance.addMob(dim, mobZombie, px+1.5, py, pz)
+	if z2 == nil {
+		t.Fatal("addMob(zombie2) failed")
+	}
+	instance.entityMu.Lock()
+	z2.Health = 0.1
+	instance.entityMu.Unlock()
+	xpBefore = countXP()
+	instance.worldAge.Add(20)
+	player.lastAttackAt.Store(0)
+	instance.handleAttack(player, z2.ID)
+	if after := countXP(); after <= xpBefore {
+		t.Fatalf("mob_drops=true 近战击杀未生成经验球: %d -> %d", xpBefore, after)
+	}
+}
+
+// TestDoMobLootCanonicalAndLegacyPersistence 核实 doMobLoot/minecraft:mob_drops
+// 的规范名、旧存档别名迁移与默认值语义。
+func TestDoMobLootCanonicalAndLegacyPersistence(t *testing.T) {
+	var r gameRuleState
+	r.reset()
+	if val, ok := r.get("minecraft:mob_drops"); !ok || val != "true" {
+		t.Fatalf("default minecraft:mob_drops = (%q, %v), want (true, true)", val, ok)
+	}
+	// 旧版存档键 doMobLoot 加载后应正确迁移到 minecraft:mob_drops。
+	if err := r.load(map[string]json.RawMessage{"doMobLoot": json.RawMessage("false")}); err != nil {
+		t.Fatalf("load legacy doMobLoot: %v", err)
+	}
+	if r.doMobLoot.Load() {
+		t.Fatal("legacy doMobLoot=false did not disable doMobLoot")
+	}
+	snap := r.raw()
+	if string(snap["minecraft:mob_drops"]) != "false" {
+		t.Fatalf("snapshot[minecraft:mob_drops] = %s, want false", snap["minecraft:mob_drops"])
+	}
+}

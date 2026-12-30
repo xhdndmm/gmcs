@@ -1363,3 +1363,14 @@ func TestEncodeEntityMetadataRegistryHolder(t *testing.T) {
 		t.Fatalf("metadata terminator = %v", packet[offset:])
 	}
 }
+
+func TestEncodeEntityMetadataEffectParticles(t *testing.T) {
+	pkt := EncodeEntityMetadataEffectParticles(7, []int32{int32(-16711936), int32(0x26FF0000)}, true)
+	if len(pkt) < 15 || pkt[len(pkt)-1] != 0xFF {
+		t.Fatalf("unexpected effect particles packet len=%d tail=%#x", len(pkt), pkt[len(pkt)-1])
+	}
+	emptyPkt := EncodeEntityMetadataEffectParticles(7, nil, false)
+	if len(emptyPkt) < 8 || emptyPkt[len(emptyPkt)-1] != 0xFF {
+		t.Fatalf("unexpected empty effect particles packet len=%d", len(emptyPkt))
+	}
+}

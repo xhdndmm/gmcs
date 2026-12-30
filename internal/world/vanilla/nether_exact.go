@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"math"
 	"strconv"
+	"sync"
 
 	"gmcs/internal/registry"
 )
@@ -50,29 +51,129 @@ func nfReplaceableState(block SurfaceBlock) bool {
 	return false
 }
 
-// placeNetherrackBlobsInWorld 复刻 ReplaceBlobsFeature（eyx）。
-func (r *Router) placeNetherrackBlobsInWorld(chunk *GeneratedChunk, world *featureWorld,
-	random *legacyRandom, raw json.RawMessage, x, y, z int) {
+var basaltAxisYBlock = SurfaceBlock{Name: "minecraft:basalt", Properties: map[string]string{"axis": "y"}}
+
+type parsedNetherrackBlobsCfg struct {
+	radiusProvider intProvider
+	state          SurfaceBlock
+	target         SurfaceBlock
+	ok             bool
+}
+
+type parsedBasaltColumnsCfg struct {
+	reachProvider  intProvider
+	heightProvider intProvider
+	ok             bool
+}
+
+type parsedDeltaCfg struct {
+	contents     SurfaceBlock
+	rim          SurfaceBlock
+	sizeProvider intProvider
+	rimProvider  intProvider
+	ok           bool
+}
+
+var (
+	netherrackBlobsCfgMu    sync.RWMutex
+	netherrackBlobsCfgCache = make(map[string]parsedNetherrackBlobsCfg)
+
+	basaltColumnsCfgMu    sync.RWMutex
+	basaltColumnsCfgCache = make(map[string]parsedBasaltColumnsCfg)
+
+	deltaCfgMu    sync.RWMutex
+	deltaCfgCache = make(map[string]parsedDeltaCfg)
+)
+
+func getParsedNetherrackBlobsCfg(raw json.RawMessage) parsedNetherrackBlobsCfg {
+	netherrackBlobsCfgMu.RLock()
+	cfg, ok := netherrackBlobsCfgCache[string(raw)]
+	netherrackBlobsCfgMu.RUnlock()
+	if ok {
+		return cfg
+	}
 	var encoded struct {
 		Radius json.RawMessage `json:"radius"`
 		State  json.RawMessage `json:"state"`
 		Target json.RawMessage `json:"target"`
 	}
-	if json.Unmarshal(raw, &encoded) != nil {
+	if json.Unmarshal(raw, &encoded) == nil {
+		if rp, err := parseIntProvider(encoded.Radius); err == nil {
+			if st, err := featureState(encoded.State); err == nil {
+				if tg, err := featureState(encoded.Target); err == nil {
+					cfg = parsedNetherrackBlobsCfg{radiusProvider: rp, state: st, target: tg, ok: true}
+				}
+			}
+		}
+	}
+	netherrackBlobsCfgMu.Lock()
+	netherrackBlobsCfgCache[string(raw)] = cfg
+	netherrackBlobsCfgMu.Unlock()
+	return cfg
+}
+
+func getParsedBasaltColumnsCfg(raw json.RawMessage) parsedBasaltColumnsCfg {
+	basaltColumnsCfgMu.RLock()
+	cfg, ok := basaltColumnsCfgCache[string(raw)]
+	basaltColumnsCfgMu.RUnlock()
+	if ok {
+		return cfg
+	}
+	var encoded struct {
+		Reach  json.RawMessage `json:"reach"`
+		Height json.RawMessage `json:"height"`
+	}
+	if json.Unmarshal(raw, &encoded) == nil {
+		if rp, err := parseIntProvider(encoded.Reach); err == nil {
+			if hp, err := parseIntProvider(encoded.Height); err == nil {
+				cfg = parsedBasaltColumnsCfg{reachProvider: rp, heightProvider: hp, ok: true}
+			}
+		}
+	}
+	basaltColumnsCfgMu.Lock()
+	basaltColumnsCfgCache[string(raw)] = cfg
+	basaltColumnsCfgMu.Unlock()
+	return cfg
+}
+
+func getParsedDeltaCfg(raw json.RawMessage) parsedDeltaCfg {
+	deltaCfgMu.RLock()
+	cfg, ok := deltaCfgCache[string(raw)]
+	deltaCfgMu.RUnlock()
+	if ok {
+		return cfg
+	}
+	var encoded struct {
+		Contents json.RawMessage `json:"contents"`
+		Rim      json.RawMessage `json:"rim"`
+		Size     json.RawMessage `json:"size"`
+		RimSize  json.RawMessage `json:"rim_size"`
+	}
+	if json.Unmarshal(raw, &encoded) == nil {
+		if contents, err := featureState(encoded.Contents); err == nil {
+			if rim, err := featureState(encoded.Rim); err == nil {
+				if sp, err := parseIntProvider(encoded.Size); err == nil {
+					if rp, err := parseIntProvider(encoded.RimSize); err == nil {
+						cfg = parsedDeltaCfg{contents: contents, rim: rim, sizeProvider: sp, rimProvider: rp, ok: true}
+					}
+				}
+			}
+		}
+	}
+	deltaCfgMu.Lock()
+	deltaCfgCache[string(raw)] = cfg
+	deltaCfgMu.Unlock()
+	return cfg
+}
+
+// placeNetherrackBlobsInWorld 复刻 ReplaceBlobsFeature（eyx）。
+func (r *Router) placeNetherrackBlobsInWorld(chunk *GeneratedChunk, world *featureWorld,
+	random *legacyRandom, raw json.RawMessage, x, y, z int) {
+	cfg := getParsedNetherrackBlobsCfg(raw)
+	if !cfg.ok {
 		return
 	}
-	radiusProvider, err := parseIntProvider(encoded.Radius)
-	if err != nil {
-		return
-	}
-	state, err := featureState(encoded.State)
-	if err != nil {
-		return
-	}
-	target, err := featureState(encoded.Target)
-	if err != nil {
-		return
-	}
+	radiusProvider, state, target := cfg.radiusProvider, cfg.state, cfg.target
 	minY := chunk.MinY
 	maxY := chunk.MinY + chunk.Height - 1
 	cursorY := y
@@ -98,7 +199,7 @@ func (r *Router) placeNetherrackBlobsInWorld(chunk *GeneratedChunk, world *featu
 	radiusX := radiusProvider.sample(random)
 	radiusY := radiusProvider.sample(random)
 	radiusZ := radiusProvider.sample(random)
-	maxRadius := maxInt(radiusX, maxInt(radiusY, radiusZ))
+	maxRadius := max(radiusX, max(radiusY, radiusZ))
 	if maxRadius < 0 {
 		return
 	}
@@ -223,8 +324,7 @@ func (r *Router) placeBasaltColumnInWorld(chunk *GeneratedChunk, world *featureW
 					break
 				}
 				if basaltColumnCanPlaceAt(chunk, world, seaLevel, px, cursor, pz) {
-					nfSetBlock(chunk, world, px, cursor, pz,
-						SurfaceBlock{Name: "minecraft:basalt", Properties: map[string]string{"axis": "y"}})
+					nfSetBlock(chunk, world, px, cursor, pz, basaltAxisYBlock)
 					cursor++
 					placed = true
 					continue
@@ -242,21 +342,11 @@ func (r *Router) placeBasaltColumnInWorld(chunk *GeneratedChunk, world *featureW
 // placeBasaltColumnsInWorld 复刻 BasaltColumnsFeature（exa）。
 func (r *Router) placeBasaltColumnsInWorld(chunk *GeneratedChunk, world *featureWorld,
 	random *legacyRandom, raw json.RawMessage, x, y, z int) {
-	var encoded struct {
-		Reach  json.RawMessage `json:"reach"`
-		Height json.RawMessage `json:"height"`
-	}
-	if json.Unmarshal(raw, &encoded) != nil {
+	cfg := getParsedBasaltColumnsCfg(raw)
+	if !cfg.ok {
 		return
 	}
-	reachProvider, err := parseIntProvider(encoded.Reach)
-	if err != nil {
-		return
-	}
-	heightProvider, err := parseIntProvider(encoded.Height)
-	if err != nil {
-		return
-	}
+	reachProvider, heightProvider := cfg.reachProvider, cfg.heightProvider
 	seaLevel := r.setting.SeaLevel
 	if seaLevel == 0 {
 		seaLevel = 32
@@ -270,9 +360,9 @@ func (r *Router) placeBasaltColumnsInWorld(chunk *GeneratedChunk, world *feature
 	// config.a()（每根柱体周围搜索半径）返回 JSON 的 reach（0..3）。
 	heightValue := heightProvider.sample(random)
 	clustered := random.nextFloat() < 0.9
-	radius := minInt(heightValue, 8)
+	radius := min(heightValue, 8)
 	if clustered {
-		radius = minInt(heightValue, 5)
+		radius = min(heightValue, 5)
 	}
 	count := 15
 	if clustered {
@@ -309,7 +399,7 @@ func (r *Router) placeBasaltPillarInWorld(chunk *GeneratedChunk, world *featureW
 	if nfBlockAt(chunk, world, x, y+1, z).IsAir() {
 		return
 	}
-	basalt := SurfaceBlock{Name: "minecraft:basalt", Properties: map[string]string{"axis": "y"}}
+	basalt := basaltAxisYBlock
 	cursorY := y
 	minY := chunk.MinY
 	maxY := chunk.MinY + chunk.Height - 1
@@ -373,31 +463,11 @@ func (r *Router) placeBasaltPillarInWorld(chunk *GeneratedChunk, world *featureW
 // placeDeltaInWorld 复刻 DeltaFeature（exn）。
 func (r *Router) placeDeltaInWorld(chunk *GeneratedChunk, world *featureWorld,
 	random *legacyRandom, raw json.RawMessage, x, y, z int) {
-	var encoded struct {
-		Contents json.RawMessage `json:"contents"`
-		Rim      json.RawMessage `json:"rim"`
-		Size     json.RawMessage `json:"size"`
-		RimSize  json.RawMessage `json:"rim_size"`
-	}
-	if json.Unmarshal(raw, &encoded) != nil {
+	cfg := getParsedDeltaCfg(raw)
+	if !cfg.ok {
 		return
 	}
-	contents, err := featureState(encoded.Contents)
-	if err != nil {
-		return
-	}
-	rim, err := featureState(encoded.Rim)
-	if err != nil {
-		return
-	}
-	sizeProvider, err := parseIntProvider(encoded.Size)
-	if err != nil {
-		return
-	}
-	rimProvider, err := parseIntProvider(encoded.RimSize)
-	if err != nil {
-		return
-	}
+	contents, rim, sizeProvider, rimProvider := cfg.contents, cfg.rim, cfg.sizeProvider, cfg.rimProvider
 	hasRim := random.nextDouble() < 0.9
 	rimX, rimZ := 0, 0
 	if hasRim {
@@ -407,12 +477,12 @@ func (r *Router) placeDeltaInWorld(chunk *GeneratedChunk, world *featureWorld,
 	}
 	sizeX := sizeProvider.sample(random)
 	sizeZ := sizeProvider.sample(random)
-	maxSize := maxInt(sizeX, sizeZ)
+	maxSize := max(sizeX, sizeZ)
 	if maxSize < 0 {
 		return
 	}
 	for dist := 0; dist <= maxSize; dist++ {
-		maxX := minInt(sizeX, dist)
+		maxX := min(sizeX, dist)
 		for l := -maxX; l <= maxX; l++ {
 			zoff := dist - absInt(l)
 			if zoff > sizeZ {

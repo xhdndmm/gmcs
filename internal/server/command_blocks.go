@@ -37,29 +37,6 @@ func isCommandBlockState(state uint16) bool {
 	return commandBlockKind(state) != ""
 }
 
-func commandBlockFacingOffset(state uint16) [3]int {
-	_, props, ok := registry.StateProps(state)
-	if !ok {
-		return [3]int{0, 0, 1}
-	}
-	switch strings.ToLower(props["facing"]) {
-	case "north":
-		return [3]int{0, 0, -1}
-	case "south":
-		return [3]int{0, 0, 1}
-	case "west":
-		return [3]int{-1, 0, 0}
-	case "east":
-		return [3]int{1, 0, 0}
-	case "up":
-		return [3]int{0, 1, 0}
-	case "down":
-		return [3]int{0, -1, 0}
-	default:
-		return [3]int{0, 0, 1}
-	}
-}
-
 // refreshCommandBlock 在红石邻居变化时更新 powered 标志；脉冲型在上升沿
 // 立即执行，重复型由 tickCommandBlocks 在通电/自动状态持续执行。
 func (s *Server) refreshCommandBlock(w *world.World, dim world.Dimension, pos [3]int, state uint16) {
@@ -88,19 +65,20 @@ func (s *Server) refreshCommandBlock(w *world.World, dim world.Dimension, pos [3
 
 // tickCommandBlocks 每 tick 推进重复型命令方块并保持传送门/红石兼容。
 func (s *Server) tickCommandBlocks() {
-	s.worldMu.Lock()
-	worlds := make([]*world.World, 0, len(s.worlds))
+	var worldBuf [4]*world.World
+	s.worldMu.RLock()
+	worlds := worldBuf[:0]
 	for _, gameWorld := range s.worlds {
 		worlds = append(worlds, gameWorld)
 	}
-	s.worldMu.Unlock()
+	s.worldMu.RUnlock()
 	type entry struct {
 		dim    world.Dimension
 		pos    [3]int
 		state  uint16
 		entity world.BlockEntity
 	}
-	entries := make([]entry, 0)
+	var entries []entry
 	for _, gameWorld := range worlds {
 		gameWorld.ForEachBlockEntity(func(dim world.Dimension, x, y, z int, entity world.BlockEntity) {
 			state := gameWorld.BlockAtNoLoad(x, y, z)

@@ -64,19 +64,19 @@ func TestAiAllayFlightStopsBeforeSolidWall(t *testing.T) {
 	if instance.mobNodeClear(gameWorld, 10, groundY+1, 8, mobAllay) {
 		t.Fatal("测试墙体没有出现在 x=10")
 	}
-	allay := instance.addMob(world.DimensionOverworld, mobAllay, 8.5, float64(groundY+1), 8.5)
+	allay := instance.addMob(world.DimensionOverworld, mobAllay, 9.5, float64(groundY+1), 8.5)
 	if allay == nil {
 		t.Fatal("生成 Allay 失败")
 	}
-	// 冷却保持为正以禁用 A*：本用例只测“没有路径 + 下一步不净空”的兜底，
-	// 不能靠绕路通过（墙虽然 16 格高，但这里不想让 A* 参与）。
+	// 冷却保持为正以禁用 A*：本用例只测“没有路径 + 下一步不净空”的末段兜底，
+	// 目标必须在末段范围内，否则新飞行回退策略会原地等待。
 	instance.entityMu.Lock()
 	allay.PathCooldown = 100
 	instance.entityMu.Unlock()
 	moved := false
 	for tick := 0; tick < 20; tick++ {
 		instance.entityMu.Lock()
-		if instance.moveAllayFlightToward(gameWorld, allay, 13.5, float64(groundY+1), 8.5, allayFlySpeed) {
+		if instance.moveAllayFlightToward(gameWorld, allay, 10.5, float64(groundY+1), 8.5, allayFlySpeed) {
 			moved = true
 		}
 		instance.entityMu.Unlock()

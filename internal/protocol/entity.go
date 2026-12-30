@@ -53,7 +53,9 @@ const (
 	// EntityEventDeath 是生物死亡动画。
 	EntityEventDeath = 3
 	// EntityEventLove 是动物求偶的爱心粒子事件。
-	EntityEventLove = 18
+	// EntityEventVillagerHappy 是村民开心/职业变更的绿色粒子事件（1.21.11 Villager byte 14）。
+	EntityEventVillagerHappy = 14
+	EntityEventLove          = 18
 	// EntityEventGoatRamStart 是山羊进入低头冲撞（Ram）动画的事件：1.21.11
 	// Goat.handleEntityEvent 收到 58 后开始播放低头动画。
 	EntityEventGoatRamStart = 58
@@ -63,6 +65,8 @@ const (
 	// EntityEventArmadilloPeek 是犰狳在 scared 状态下的窥视动画事件
 	// （1.21.11 Armadillo.handleEntityEvent 的 byte 64）。
 	EntityEventArmadilloPeek = 64
+	// EntityEventCreakingSway 是绑定心脏的鸣骇者受击摇晃动画事件（1.21.11 Creaking.handleEntityEvent 的 byte 66）。
+	EntityEventCreakingSway = 66
 )
 
 // Interact 动作（Interact 包的第二个 varint）。
@@ -213,6 +217,10 @@ const EntityMetadataDragonPhaseIndex = 16
 // EntityMetadataLivingFlagsIndex 是 LivingEntity.DATA_LIVING_ENTITY_FLAGS 的
 // 元数据索引（8，Byte）：bit0 主手使用中、bit1 副手使用中。
 const EntityMetadataLivingFlagsIndex = 8
+
+// EntityMetadataSleepingPosIndex 是 LivingEntity.DATA_SLEEPING_POS_ID 的
+// 实体元数据索引（Optional<BlockPos>，类型 11）。
+const EntityMetadataSleepingPosIndex = 14
 
 // EntityMetadataItemStackIndex 是物品实体（minecraft:item）Item 字段的
 // 元数据索引（基类实体占用 0–7；见 wiki 的实体元数据表）。
@@ -525,6 +533,10 @@ func EncodeEntityMetadataOptionalBlockState(id int32, index uint8, state int32) 
 // EntityMetadataEndCrystalBeamTargetIndex 是末地水晶 BeamTarget 字段
 // （EndCrystal 基类 Entity 的 0–7 之后第一个字段，索引 8）。
 const EntityMetadataEndCrystalBeamTargetIndex = 8
+
+// EntityMetadataEndCrystalShowBottomIndex 是末地水晶 ShowBottom 字段
+// 的元数据索引（原版 EndCrystal.DATA_SHOW_BOTTOM，类型 Boolean）。
+const EntityMetadataEndCrystalShowBottomIndex = 9
 
 // EncodeEntityMetadataOptionalBlockPos 编码 Optional<BlockPos> 元数据
 // （类型 11：boolean present + optional packed BlockPos long）。
@@ -1006,4 +1018,37 @@ const (
 // 线上写入 registryID 本身（无 +1）。
 func EncodeEntityMetadataRegistryHolder(id int32, index uint8, dataType, registryID int32) []byte {
 	return encodeEntityMetadataVarIntType(id, index, dataType, registryID)
+}
+
+// 1.21.11 LivingEntity 状态效果粒子元数据索引与序列化器常量。
+const (
+	EntityMetadataLivingEffectParticlesIndex = 10 // LivingEntity.DATA_EFFECT_PARTICLES (PARTICLES)
+	EntityMetadataLivingEffectAmbienceIndex  = 11 // LivingEntity.DATA_EFFECT_AMBIENCE_ID (BOOLEAN)
+	EntityMetadataParticlesType              = 17 // EntityDataSerializers.PARTICLES
+	ParticleEntityEffect                     = 21 // minecraft:entity_effect
+)
+
+// EncodeEntityMetadataEffectParticles 编码 Set Entity Data 包，同步 LivingEntity 的
+// DATA_EFFECT_PARTICLES（索引 10，ColorParticleOption 列表）与 DATA_EFFECT_AMBIENCE_ID（索引 11）。
+// 每个 color 为 32 位 ARGB（普通效果 alpha=0xFF，环境效果 alpha=0x26）。
+func EncodeEntityMetadataEffectParticles(id int32, colors []int32, ambient bool) []byte {
+	packet := AppendVarInt(nil, int32(PlayPacketIDEntityMetadata))
+	packet = AppendVarInt(packet, id)
+	// 索引 10: PARTICLES (type=17) -> VarInt(count) + [VarInt(21) + int32(argb)]...
+	packet = append(packet, EntityMetadataLivingEffectParticlesIndex)
+	packet = AppendVarInt(packet, EntityMetadataParticlesType)
+	packet = AppendVarInt(packet, int32(len(colors)))
+	for _, argb := range colors {
+		packet = AppendVarInt(packet, ParticleEntityEffect)
+		packet = AppendInt32(packet, argb)
+	}
+	// 索引 11: BOOLEAN (type=8)
+	packet = append(packet, EntityMetadataLivingEffectAmbienceIndex)
+	packet = AppendVarInt(packet, 8)
+	if ambient {
+		packet = append(packet, 1)
+	} else {
+		packet = append(packet, 0)
+	}
+	return append(packet, 0xFF)
 }

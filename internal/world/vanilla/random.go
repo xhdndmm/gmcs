@@ -80,7 +80,7 @@ func newFeatureRandom(seed int64) *legacyRandom {
 
 func (r *legacyRandom) setSeed(seed int64) {
 	if r.xoroshiro != nil {
-		r.xoroshiro = NewXoroshiro(seed)
+		r.xoroshiro.lo, r.xoroshiro.hi = seed128(seed)
 	} else {
 		r.seed = (uint64(seed) ^ legacyRandomMultiplier) & legacyRandomMask
 	}
@@ -327,6 +327,23 @@ func (f legacyPositionalRandomFactory) At(x, y, z int) *legacyRandom {
 	return newLegacyRandom(mthGetSeed(x, y, z) ^ f.seed)
 }
 
+// AtFloat 等价 f.At(x, y, z).nextFloat()，零堆分配。
+func (f legacyPositionalRandomFactory) AtFloat(x, y, z int) float32 {
+	seed := (uint64(mthGetSeed(x, y, z)^f.seed) ^ legacyRandomMultiplier) & legacyRandomMask
+	seed = (seed*legacyRandomMultiplier + legacyRandomIncrement) & legacyRandomMask
+	return float32(uint32(seed>>(48-24))) / (1 << 24)
+}
+
+// AtDouble 等价 f.At(x, y, z).nextDouble()，零堆分配。
+func (f legacyPositionalRandomFactory) AtDouble(x, y, z int) float64 {
+	seed := (uint64(mthGetSeed(x, y, z)^f.seed) ^ legacyRandomMultiplier) & legacyRandomMask
+	seed = (seed*legacyRandomMultiplier + legacyRandomIncrement) & legacyRandomMask
+	hi := uint64(uint32(seed >> (48 - 26)))
+	seed = (seed*legacyRandomMultiplier + legacyRandomIncrement) & legacyRandomMask
+	lo := uint64(uint32(seed >> (48 - 27)))
+	return float64(hi<<27|lo) / (1 << 53)
+}
+
 func (f legacyPositionalRandomFactory) FromHashOf(name string) *legacyRandom {
 	return newLegacyRandom(int64(javaStringHash(name)) ^ f.seed)
 }
@@ -357,6 +374,20 @@ func seedFromHashOf(name string) (uint64, uint64) {
 // 用 Mth.getSeed(x, y, z) 与工厂低位种子异或，高位种子保持不变。
 func (f positionalRandomFactory) At(x, y, z int) *Xoroshiro {
 	return newXoroshiroState(uint64(mthGetSeed(x, y, z))^f.lo, f.hi)
+}
+
+// AtFloat 等价 f.At(x, y, z).NextFloat()，零堆分配。
+func (f positionalRandomFactory) AtFloat(x, y, z int) float32 {
+	lo := uint64(mthGetSeed(x, y, z)) ^ f.lo
+	result := rotateLeft64(lo+f.hi, 17) + lo
+	return float32(result>>40) * (1.0 / (1 << 24))
+}
+
+// AtDouble 等价 f.At(x, y, z).NextDouble()，零堆分配。
+func (f positionalRandomFactory) AtDouble(x, y, z int) float64 {
+	lo := uint64(mthGetSeed(x, y, z)) ^ f.lo
+	result := rotateLeft64(lo+f.hi, 17) + lo
+	return float64(result>>11) * 0x1p-53
 }
 
 // mthGetSeed 等价原版 Mth.getSeed(int, int, int)：

@@ -177,7 +177,7 @@ func (s *session) runPlay() {
 	// 世界时间（下界/末地为固定时间，不发送时间更新包）与经验条。
 	if dim == world.DimensionOverworld {
 		packets = append(packets,
-			protocol.EncodeUpdateTime(s.server.worldAge.Load(), s.server.worldAge.Load()%worldDayLength, true),
+			s.server.updateTimePacket(),
 		)
 		// 当前天气（gmcs 在进入世界时主动同步，见 weatherJoinPackets）。
 		packets = append(packets, s.server.weatherJoinPackets()...)
@@ -766,6 +766,13 @@ func (s *session) playReadLoop() {
 			}
 			s.server.handleUseItemRotation(s, use.Hand, use.Yaw, use.Pitch)
 			s.markBlockChangedAck(use.Sequence)
+		case protocol.PlayServerboundPacketIDCustomClickAction:
+			if !s.actionBudget.allow(time.Now(), actionRate, actionBurst) {
+				continue
+			}
+			if act, err := protocol.ParseCustomClickAction(packet); err == nil {
+				s.server.handleCustomClickAction(s, act)
+			}
 		case playServerboundPacketIDEditBook:
 			// 书与笔编辑/签名（原版书页编辑界面在客户端，服务端只接收结果）。
 			if !s.actionBudget.allow(time.Now(), actionRate, actionBurst) {

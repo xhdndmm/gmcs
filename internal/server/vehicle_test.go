@@ -467,7 +467,10 @@ func TestPigDeathDismountsRider(t *testing.T) {
 		t.Fatal("无法生成猪")
 	}
 	player.inventory.Set(item.SlotHotbarStart, testStack(t, "minecraft:saddle", 1))
-	if !instance.tryPigInteraction(player, pig.ID) || !instance.tryPigInteraction(player, pig.ID) {
+	if !instance.tryPigInteraction(player, pig.ID) {
+		t.Fatal("给猪装鞍失败")
+	}
+	if !instance.tryPigInteraction(player, pig.ID) {
 		t.Fatal("骑乘猪失败")
 	}
 

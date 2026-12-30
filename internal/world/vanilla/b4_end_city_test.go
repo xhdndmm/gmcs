@@ -43,7 +43,7 @@ func TestEndCityVanillaPieces(t *testing.T) {
 		t.Errorf("end city has %d pieces, want %d", len(start.pieces), len(lines))
 	}
 	rotations := [...]string{"NONE", "CLOCKWISE_90", "CLOCKWISE_180", "COUNTERCLOCKWISE_90"}
-	for i, p := range start.pieces[:minInt(len(start.pieces), len(lines))] {
+	for i, p := range start.pieces[:min(len(start.pieces), len(lines))] {
 		var air int
 		if p.placeAir {
 			air = 1

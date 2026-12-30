@@ -144,8 +144,10 @@ func (s *Server) broadcastDragonDeathActions(actions dragonDeathActions, x, y, z
 	for _, update := range actions.blockUpdates {
 		s.broadcastBlockUpdate(world.DimensionEnd, update.x, update.y, update.z, int32(update.state))
 	}
-	for _, amount := range actions.xpAwards {
-		s.spawnXPOrbs(world.DimensionEnd, x, y, z, amount)
+	if s.rules.doMobLoot.Load() {
+		for _, amount := range actions.xpAwards {
+			s.spawnXPOrbs(world.DimensionEnd, x, y, z, amount)
+		}
 	}
 	_ = id
 }

@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>gmcs 运维控制台</title>
+<style>
+:root { --bg: #0f172a; --card: #1e293b; --border: #334155; --text: #e2e8f0; --muted: #94a3b8; --accent: #38bdf8; --ok: #22c55e; --warn: #f59e0b; --err: #ef4444; }
+* { box-sizing: border-box; }
+body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); }
+header { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; padding: 14px 20px; background: var(--card); border-bottom: 1px solid var(--border); }
+header h1 { margin: 0; font-size: 18px; letter-spacing: 0.3px; }
+.auth { display: flex; gap: 8px; align-items: center; }
+input, button, select { background: #0f172a; color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; font-size: 13px; }
+button { background: var(--accent); color: #0f172a; border: none; font-weight: 600; cursor: pointer; }
+button.secondary { background: #334155; color: var(--text); }
+button:hover { opacity: 0.9; }
+main { max-width: 1200px; margin: 18px auto; padding: 0 16px 32px; display: grid; gap: 16px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
+.card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px; }
+.card h2 { margin: 0 0 10px; font-size: 14px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.6px; }
+.metric { font-size: 26px; font-weight: 700; }
+.sub { font-size: 12px; color: var(--muted); margin-top: 4px; }
+.two-col { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; }
+canvas { width: 100%; height: 220px; background: #0b1220; border-radius: 8px; border: 1px solid var(--border); }
+pre { margin: 8px 0 0; padding: 10px; background: #0b1220; border-radius: 6px; font-size: 12px; max-height: 180px; overflow: auto; white-space: pre-wrap; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); }
+.row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.badge { display: inline-block; padding: 2px 8px; border-radius: 99px; font-size: 11px; font-weight: 600; background: #14532d; color: #86efac; }
+.badge.sleep { background: #78350f; color: #fde68a; }
+</style>
+</head>
+<body>
+<header>
+  <h1>gmcs 嵌入式运维控制台 <span id="stateBadge" class="badge">活跃</span></h1>
+  <div class="auth">
+    <input id="tokenInput" type="password" placeholder="Bearer 密钥 (web_admin_secret)">
+    <button onclick="saveToken()">连接</button>
+    <button class="secondary" onclick="refreshAll()">刷新</button>
+  </div>
+</header>
+<main>
+  <section class="grid">
+    <div class="card"><h2>TPS</h2><div class="metric" id="mTps">--</div><div class="sub" id="mTicks">总刻数: --</div></div>
+    <div class="card"><h2>MSPT (P50 / P95)</h2><div class="metric" id="mMspt">--</div><div class="sub" id="mMsptMax">峰值: -- ms</div></div>
+    <div class="card"><h2>在线玩家</h2><div class="metric" id="mPlayers">--</div><div class="sub" id="mEntities">实体: --</div></div>
+    <div class="card"><h2>已加载区块</h2><div class="metric" id="mChunks">--</div><div class="sub" id="mPending">待加载: --</div></div>
+    <div class="card"><h2>内存 / Goroutine</h2><div class="metric" id="mHeap">--</div><div class="sub" id="mGo">Goroutines: --</div></div>
+  </section>
+
+  <section class="two-col">
+    <div class="card">
+      <h2>已加载区块热力图</h2>
+      <canvas id="chunkCanvas" width="480" height="220"></canvas>
+      <div class="sub" id="chunkSummary">等待数据...</div>
+    </div>
+    <div class="card">
+      <h2>控制台命令 &amp; 运维操作</h2>
+      <div class="row">
+        <input id="cmdInput" style="flex:1" placeholder="输入命令，例如 list / whitelist list / save-all">
+        <button onclick="runCmd()">执行</button>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <button class="secondary" onclick="doAction('snapshot_create')">立即增量快照</button>
+        <button class="secondary" onclick="doAction('hibernate')">手动休眠</button>
+        <button class="secondary" onclick="doAction('wake')">立即唤醒</button>
+      </div>
+      <pre id="cmdOut">准备就绪。</pre>
+    </div>
+  </section>
+
+  <section class="two-col">
+    <div class="card">
+      <h2>在线玩家 &amp; 访问控制</h2>
+      <table><thead><tr><th>玩家</th><th>维度</th><th>坐标</th></tr></thead><tbody id="playerBody"></tbody></table>
+      <div class="sub" id="aclSummary" style="margin-top:8px">白名单: -- | 管理员: -- | 封禁: --</div>
+    </div>
+    <div class="card">
+      <h2>运行时配置编辑</h2>
+      <div class="row" style="margin-bottom:8px">
+        <label style="font-size:12px;color:var(--muted)">MOTD</label>
+        <input id="cfgMotd" style="flex:1">
+      </div>
+      <div class="row" style="margin-bottom:8px">
+        <label style="font-size:12px;color:var(--muted)">最大人数</label>
+        <input id="cfgMaxPlayers" type="number" style="width:90px">
+        <label style="font-size:12px;color:var(--muted)">无人休眠(秒)</label>
+        <input id="cfgHibernate" type="number" style="width:90px">
+        <button onclick="saveConfig()">保存配置</button>
+      </div>
+      <div class="sub" id="cfgStatus"></div>
+    </div>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let token = sessionStorage.getItem('gmcs_admin_token') || '';
+$('tokenInput').value = token;
+
+function saveToken() {
+  token = $('tokenInput').value.trim();
+  sessionStorage.setItem('gmcs_admin_token', token);
+  refreshAll();
+}
+
+async function api(path, opts = {}) {
+  const headers = Object.assign({ 'Authorization': 'Bearer ' + token }, opts.headers || {});
+  const res = await fetch(path, Object.assign({}, opts, { headers }));
+  if (!res.ok) throw new Error(res.status + ' ' + await res.text());
+  return res.json();
+}
+
+function drawChunks(dims) {
+  const cv = $('chunkCanvas'), ctx = cv.getContext('2d');
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  const all = [];
+  for (const [dim, list] of Object.entries(dims || {})) {
+    for (const p of (list || [])) all.push({ dim, x: p.x, z: p.z });
+  }
+  $('chunkSummary').textContent = '共 ' + all.length + ' 个已加载区块';
+  if (!all.length) return;
+  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  for (const p of all) { minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x); minZ = Math.min(minZ, p.z); maxZ = Math.max(maxZ, p.z); }
+  const spanX = Math.max(1, maxX - minX + 1), spanZ = Math.max(1, maxZ - minZ + 1);
+  const cell = Math.max(4, Math.min(18, Math.floor(Math.min((cv.width - 20) / spanX, (cv.height - 20) / spanZ))));
+  const ox = Math.floor((cv.width - spanX * cell) / 2), oz = Math.floor((cv.height - spanZ * cell) / 2);
+  const colors = { 'minecraft:overworld': '#38bdf8', 'minecraft:the_nether': '#f97316', 'minecraft:the_end': '#a855f7' };
+  for (const p of all) {
+    ctx.fillStyle = colors[p.dim] || '#22c55e';
+    ctx.fillRect(ox + (p.x - minX) * cell, oz + (p.z - minZ) * cell, cell - 1, cell - 1);
+  }
+}
+
+async function refreshAll() {
+  if (!token) return;
+  try {
+    const [st, pl, ch, cfg] = await Promise.all([
+      api('/api/status'), api('/api/players'), api('/api/chunks'), api('/api/config')
+    ]);
+    $('mTps').textContent = st.tps.toFixed(2);
+    $('mTicks').textContent = '总刻数: ' + st.ticks;
+    $('mMspt').textContent = st.mspt_p50_ms.toFixed(2) + ' / ' + st.mspt_p95_ms.toFixed(2);
+    $('mMsptMax').textContent = '峰值: ' + st.mspt_max_ms.toFixed(2) + ' ms';
+    $('mPlayers').textContent = st.players;
+    $('mEntities').textContent = '生物: ' + st.mobs + ' | 物品: ' + st.items;
+    $('mChunks').textContent = st.loaded_chunks;
+    $('mPending').textContent = '待加载: ' + st.pending_chunks;
+    $('mHeap').textContent = (st.heap_alloc_bytes / 1048576).toFixed(1) + ' MiB';
+    $('mGo').textContent = 'Goroutines: ' + st.goroutines + ' | GC: ' + st.gc_cycles;
+    const badge = $('stateBadge');
+    badge.textContent = st.hibernating ? '休眠中' : '活跃';
+    badge.className = st.hibernating ? 'badge sleep' : 'badge';
+
+    $('playerBody').innerHTML = (pl.online || []).map(p =>
+      '<tr><td>' + p.name + '</td><td>' + p.dimension + '</td><td>' + p.x.toFixed(1) + ', ' + p.y.toFixed(1) + ', ' + p.z.toFixed(1) + '</td></tr>'
+    ).join('') || '<tr><td colspan="3" style="color:var(--muted)">暂无在线玩家</td></tr>';
+    $('aclSummary').textContent = '白名单: ' + (pl.allowlist || []).length + ' | 管理员: ' + (pl.operators || []).length + ' | 封禁: ' + (pl.bans || []).length;
+    drawChunks(ch.dimensions);
+
+    $('cfgMotd').value = cfg.motd || '';
+    $('cfgMaxPlayers').value = cfg.max_players || 100;
+    $('cfgHibernate').value = cfg.idle_hibernate_seconds || 0;
+  } catch (e) {
+    $('cmdOut').textContent = '请求失败: ' + e.message;
+  }
+}
+
+async function runCmd() {
+  const line = $('cmdInput').value.trim();
+  if (!line) return;
+  try {
+    const res = await api('/api/action', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'command', command: line }) });
+    $('cmdOut').textContent = res.output || '(无输出)';
+  } catch (e) { $('cmdOut').textContent = '错误: ' + e.message; }
+}
+
+async function doAction(action) {
+  try {
+    const res = await api('/api/action', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action }) });
+    $('cmdOut').textContent = JSON.stringify(res, null, 2);
+    refreshAll();
+  } catch (e) { $('cmdOut').textContent = '错误: ' + e.message; }
+}
+
+async function saveConfig() {
+  try {
+    const body = {
+      motd: $('cfgMotd').value,
+      max_players: parseInt($('cfgMaxPlayers').value, 10),
+      idle_hibernate_seconds: parseInt($('cfgHibernate').value, 10)
+    };
+    await api('/api/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    $('cfgStatus').textContent = '配置已更新。';
+  } catch (e) { $('cfgStatus').textContent = '保存失败: ' + e.message; }
+}
+
+if (token) refreshAll();
+setInterval(refreshAll, 5000);
+</script>
+</body>
+</html>

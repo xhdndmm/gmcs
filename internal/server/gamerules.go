@@ -681,36 +681,24 @@ func (r *gameRuleState) elytraMovementCheckEnabled() bool {
 func (r *gameRuleState) playerMovementCheckEnabled() bool {
 	return !r.playerMovementCheckDisabled.Load()
 }
-func (r *gameRuleState) immediateRespawn() bool         { return r.immediateRespawnEnabled.Load() }
-func (r *gameRuleState) limitedCrafting() bool          { return r.limitedCraftingEnabled.Load() }
 func (r *gameRuleState) commandBlocksWorkEnabled() bool { return !r.commandBlocksWorkDisabled.Load() }
-func (r *gameRuleState) showAdvancementMessagesEnabled() bool {
-	return !r.showAdvancementMessagesDisabled.Load()
-}
-func (r *gameRuleState) spawnPatrolsEnabled() bool { return !r.spawnPatrolsDisabled.Load() }
+func (r *gameRuleState) spawnPatrolsEnabled() bool      { return !r.spawnPatrolsDisabled.Load() }
 func (r *gameRuleState) spawnWanderingTradersEnabled() bool {
 	return !r.spawnWanderingTradersDisabled.Load()
 }
 func (r *gameRuleState) spawnWardensEnabled() bool      { return !r.spawnWardensDisabled.Load() }
 func (r *gameRuleState) spawnerBlocksWorkEnabled() bool { return !r.spawnerBlocksWorkDisabled.Load() }
 func (r *gameRuleState) spreadVinesEnabled() bool       { return !r.spreadVinesDisabled.Load() }
-func (r *gameRuleState) locatorBarEnabled() bool        { return !r.locatorBarDisabled.Load() }
 func (r *gameRuleState) fallDamageEnabled() bool        { return !r.fallDamageDisabled.Load() }
 func (r *gameRuleState) drowningDamageEnabled() bool    { return !r.drowningDamageDisabled.Load() }
 func (r *gameRuleState) fireDamageEnabled() bool        { return !r.fireDamageDisabled.Load() }
 func (r *gameRuleState) freezeDamageEnabled() bool      { return !r.freezeDamageDisabled.Load() }
 func (r *gameRuleState) pvpEnabled() bool               { return !r.pvpDisabled.Load() }
 func (r *gameRuleState) tntExplodesEnabled() bool       { return !r.tntExplodesDisabled.Load() }
-func (r *gameRuleState) enderPearlsVanishOnDeath() bool {
-	return !r.enderPearlsVanishOnDeathDisabled.Load()
-}
 func (r *gameRuleState) allowEnteringNetherPortals() bool {
 	return !r.allowEnteringNetherPortalsDisabled.Load()
 }
-func (r *gameRuleState) commandBlockOutputEnabled() bool { return !r.commandBlockOutputDisabled.Load() }
-func (r *gameRuleState) spawnMonstersEnabled() bool      { return !r.spawnMonstersDisabled.Load() }
-func (r *gameRuleState) globalSoundEventsEnabled() bool  { return !r.globalSoundEventsDisabled.Load() }
-func (r *gameRuleState) reducedDebugInfo() bool          { return r.reducedDebugInfoEnabled.Load() }
+func (r *gameRuleState) spawnMonstersEnabled() bool { return !r.spawnMonstersDisabled.Load() }
 
 // raw 返回用于 level.json 的规范规则值（键名为 minecraft:<snake_case>）。
 func (r *gameRuleState) raw() map[string]json.RawMessage {

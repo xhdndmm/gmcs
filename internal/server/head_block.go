@@ -111,10 +111,21 @@ func headPlacementState(name string, yaw float32, use protocol.UseItemOn) (uint1
 	return state, name, true
 }
 
-// headStatePowered 返回只切换 powered 属性的头颅状态。
-func headStatePowered(state uint16) (uint16, bool) {
+// isHeadBlockState 报告方块状态是否为任意地面或墙面头颅（含玩家与非玩家头颅）。
+func isHeadBlockState(state uint16) bool {
 	name, ok := registry.BlockNameByState(state)
-	if !ok {
+	return ok && isHeadBlockName(name)
+}
+
+// headStatePowered 返回 powered=true 的头颅状态。
+func headStatePowered(state uint16) (uint16, bool) {
+	return headStateWithPowered(state, true)
+}
+
+// headStateWithPowered 返回保持 rotation/facing 不变、仅将 powered 设为指定值的头颅状态。
+func headStateWithPowered(state uint16, powered bool) (uint16, bool) {
+	name, ok := registry.BlockNameByState(state)
+	if !ok || !isHeadBlockName(name) {
 		return 0, false
 	}
 	defaultState, ok := registry.BlockStateIDs[name]
@@ -129,14 +140,40 @@ func headStatePowered(state uint16) (uint16, bool) {
 		if state < r.Start || state > r.End || r.End-r.Start != 7 {
 			return 0, false
 		}
-		offset := state - r.Start
-		return r.Start + (offset &^ 1), true
+		base := (state - r.Start) &^ 1
+		if !powered {
+			base |= 1
+		}
+		return r.Start + base, true
 	}
 	if state < r.Start || state > r.End || r.End-r.Start != 31 {
 		return 0, false
 	}
-	offset := state - r.Start
-	return r.Start + (offset & 15), true
+	rot := (state - r.Start) & 15
+	if !powered {
+		rot += 16
+	}
+	return r.Start + rot, true
+}
+
+// headStateIsPowered 返回头颅状态当前的 powered 属性值。
+func headStateIsPowered(state uint16) (bool, bool) {
+	name, ok := registry.BlockNameByState(state)
+	if !ok || !isHeadBlockName(name) {
+		return false, false
+	}
+	defaultState, ok := registry.BlockStateIDs[name]
+	if !ok {
+		return false, false
+	}
+	r, ok := registry.BlockStateRangeOf(defaultState)
+	if !ok || state < r.Start || state > r.End {
+		return false, false
+	}
+	if _, wall := headWallToStanding[name]; wall {
+		return (state-r.Start)%2 == 0, true
+	}
+	return (state - r.Start) < 16, true
 }
 
 // wallHeadFacingOf 返回墙式头颅状态的 facing。

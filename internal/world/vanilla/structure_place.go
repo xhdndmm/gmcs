@@ -434,23 +434,6 @@ func parseSimpleBlockState(value string) (SurfaceBlock, error) {
 	return SurfaceBlock{Name: qualify(value), Properties: properties}, nil
 }
 
-// templateCornerAirCount 统计模板四角在目标位置是否为空气，用于化石等结构
-// 的“空角”约束。
-func templateCornerAirCount(chunk *GeneratedChunk, template *structureTemplate, originX, originY, originZ int, rotation templateRotation, mirror bool) int {
-	size := transformedSize(template.Size, rotation)
-	corners := [8][3]int{
-		{0, 0, 0}, {size[0] - 1, 0, 0}, {0, 0, size[2] - 1}, {size[0] - 1, 0, size[2] - 1},
-		{0, size[1] - 1, 0}, {size[0] - 1, size[1] - 1, 0}, {0, size[1] - 1, size[2] - 1}, {size[0] - 1, size[1] - 1, size[2] - 1},
-	}
-	empty := 0
-	for _, corner := range corners {
-		if chunk.BlockAt(originX+corner[0], originY+corner[1], originZ+corner[2]).IsAir() {
-			empty++
-		}
-	}
-	return empty
-}
-
 // placeStructureMarker 处理末地城等模板中的结构方块标记。原版模板用
 // mode=DATA / metadata=Sentry|Chest|Elytra 表示要生成的实体或箱子。
 func placeStructureMarker(chunk *GeneratedChunk, data nbtCompound, x, y, z int, rotation templateRotation, mirror bool, random *legacyRandom) {

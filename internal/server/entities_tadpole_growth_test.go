@@ -239,3 +239,97 @@ func tadpoleTestSingleNewMob(t *testing.T, instance *Server, before map[int32]bo
 	instance.entityMu.Unlock()
 	return found
 }
+
+// TestMobAndWanderingTraderAndParrotShoulderPersistence 验证流浪商人冷却/寿命、
+// 蝌蚪成长计时、豹猫信任、蝙蝠倒挂状态及鹦鹉肩乘状态的保存与重载往返。
+func TestMobAndWanderingTraderAndParrotShoulderPersistence(t *testing.T) {
+	worldDir := t.TempDir()
+	cfg := config.Default()
+	cfg.WorldDir = worldDir
+	cfg.SpawnMonsters = false
+
+	srv1, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	trader := srv1.addMob(world.DimensionOverworld, mobWanderingTrader, 10.5, 65, 10.5)
+	srv1.worldAge.Store(12345)
+	srv1.wanderingTrader = wanderingTraderSpawner{
+		started:       true,
+		nextSpawnTick: 36000,
+		activeID:      trader.ID,
+		activeUUID:    srv1.mobHexUUID(trader.ID),
+		activeSince:   12000,
+	}
+	tadpole := srv1.addMob(world.DimensionOverworld, mobTadpole, 12.5, 65, 10.5)
+	ocelot := srv1.addMob(world.DimensionOverworld, mobOcelot, 14.5, 65, 10.5)
+	bat := srv1.addMob(world.DimensionOverworld, mobBat, 16.5, 70, 10.5)
+	srv1.entityMu.Lock()
+	tadpole.TadpoleAge = 18500
+	ocelot.Trusting = true
+	bat.BatResting = true
+	srv1.entityMu.Unlock()
+
+	var pUUID [16]byte
+	pUUID[0] = 0xAA
+	pUUID[15] = 0x01
+	restoreShoulderParrots(pUUID, &shoulderParrotRecord{
+		UUID:       "00112233445566778899aabbccddeeff",
+		Health:     5.5,
+		CustomName: "Polly",
+	}, nil)
+	leftRec, rightRec := snapshotShoulderParrots(pUUID)
+	if leftRec == nil || rightRec != nil || leftRec.CustomName != "Polly" || leftRec.Health != 5.5 {
+		t.Fatalf("肩乘快照不匹配: left=%+v right=%+v", leftRec, rightRec)
+	}
+	restoreShoulderParrots(pUUID, nil, nil)
+	restoreShoulderParrots(pUUID, leftRec, rightRec)
+	leftAfter, _ := snapshotShoulderParrots(pUUID)
+	if leftAfter == nil || leftAfter.CustomName != "Polly" || leftAfter.Health != 5.5 {
+		t.Fatalf("肩乘恢复不匹配: %+v", leftAfter)
+	}
+	restoreShoulderParrots(pUUID, nil, nil)
+
+	if err := srv1.saveLevelState(); err != nil {
+		t.Fatalf("saveLevelState: %v", err)
+	}
+	if err := srv1.saveEntities(); err != nil {
+		t.Fatalf("saveEntities: %v", err)
+	}
+	srv1.testWorld().Close()
+
+	srv2, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv2.testWorld().Close()
+	if err := srv2.loadEntitiesFor(world.DimensionOverworld); err != nil {
+		t.Fatalf("loadEntities: %v", err)
+	}
+	if err := srv2.loadLevelState(); err != nil {
+		t.Fatalf("loadLevelState: %v", err)
+	}
+
+	if !srv2.wanderingTrader.started || srv2.wanderingTrader.nextSpawnTick != 36000 ||
+		srv2.wanderingTrader.activeSince != 12000 || srv2.wanderingTrader.activeID == 0 {
+		t.Fatalf("流浪商人状态未正确恢复: %+v", srv2.wanderingTrader)
+	}
+	var gotTadpoleAge int
+	var gotTrusting, gotBatResting bool
+	srv2.entityMu.Lock()
+	for _, m := range srv2.mobs {
+		switch m.Kind {
+		case mobTadpole:
+			gotTadpoleAge = m.TadpoleAge
+		case mobOcelot:
+			gotTrusting = m.Trusting
+		case mobBat:
+			gotBatResting = m.BatResting
+		}
+	}
+	srv2.entityMu.Unlock()
+	if gotTadpoleAge != 18500 || !gotTrusting || !gotBatResting {
+		t.Fatalf("生物持久化字段恢复不匹配: tadpoleAge=%d trusting=%v batResting=%v",
+			gotTadpoleAge, gotTrusting, gotBatResting)
+	}
+}

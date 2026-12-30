@@ -81,7 +81,7 @@ func readPredicateDatapack(root string) (map[string]json.RawMessage, error) {
 				if err != nil {
 					return err
 				}
-				if !json.Valid(data) {
+				if err := ValidateStrictJSON(data); err != nil {
 					return fmt.Errorf("解析谓词 %s: JSON 无效", path)
 				}
 				rel, err := filepath.Rel(predicateDir, path)

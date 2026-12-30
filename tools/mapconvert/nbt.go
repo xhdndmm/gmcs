@@ -6,10 +6,8 @@ package main
 
 import (
 	"bytes"
-	"compress/gzip"
 	"encoding/binary"
 	"fmt"
-	"io"
 	"math"
 )
 
@@ -37,28 +35,6 @@ const (
 )
 
 type compound map[string]any
-
-func decodeGzipOrRaw(raw []byte) (compound, error) {
-	if len(raw) > maxNBTPayload {
-		return nil, fmt.Errorf("NBT 输入超过上限 %d 字节", maxNBTPayload)
-	}
-	if len(raw) >= 2 && raw[0] == 0x1f && raw[1] == 0x8b {
-		reader, err := gzip.NewReader(bytes.NewReader(raw))
-		if err != nil {
-			return nil, fmt.Errorf("解压 NBT: %w", err)
-		}
-		payload, err := io.ReadAll(io.LimitReader(reader, maxNBTPayload+1))
-		_ = reader.Close()
-		if err != nil {
-			return nil, err
-		}
-		if len(payload) > maxNBTPayload {
-			return nil, fmt.Errorf("NBT 解压后超过上限 %d 字节", maxNBTPayload)
-		}
-		raw = payload
-	}
-	return decodeNBT(raw)
-}
 
 func decodeNBT(raw []byte) (compound, error) {
 	decoder := &nbtDecoder{data: raw}

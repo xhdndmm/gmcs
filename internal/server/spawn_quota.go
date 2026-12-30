@@ -368,8 +368,22 @@ func (s *Server) vanillaMobSpawnDueCategories() []vanillaMobCategory {
 
 // tickMobSpawning 按类别独立计时推进自然刷怪：每个到期的类别各尝试一次。
 func (s *Server) tickMobSpawning(players []*session) {
-	_ = s.vanillaMobSpawnDueCategories()
-	for _, category := range s.mobSpawnDueCategories() {
+	for category := vanillaMobMonster; category < vanillaMobMisc; category++ {
+		interval := vanillaMobCategorySpawnInterval(category)
+		if interval <= 0 {
+			continue
+		}
+		s.mobVanillaSpawnTicks[category]++
+		if s.mobVanillaSpawnTicks[category] >= interval {
+			s.mobVanillaSpawnTicks[category] = 0
+		}
+	}
+	for category := mobCategoryMonster; category < mobCategoryCount; category++ {
+		s.mobSpawnTicks[category]++
+		if s.mobSpawnTicks[category] < mobCategorySpawnInterval(category) {
+			continue
+		}
+		s.mobSpawnTicks[category] = 0
 		s.trySpawnMobCategory(players, category)
 	}
 }

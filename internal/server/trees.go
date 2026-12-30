@@ -519,9 +519,16 @@ func (s *Server) growMegaSaplingTree(w *world.World, dim world.Dimension, x, y, 
 
 // applySaplingBoneMeal 对树苗使用骨粉：立即长树（原版骨粉成功率为 45%，
 // 见文件头的已知近似）；成功时广播世界事件 1505 与骨粉音效。
+// saplingBoneMealSuccessPercent 是原版 SaplingBlock.isBonemealSuccess 的
+// 45% 成功率（无论本次是否长成树，骨粉都会被消耗并播放粒子与音效）。
+const saplingBoneMealSuccessPercent = 45
+
 func (s *Server) applySaplingBoneMeal(w *world.World, dim world.Dimension, pos [3]int, name string) bool {
-	if !s.growSaplingTree(w, dim, pos[0], pos[1], pos[2], name) {
+	if _, ok := saplingTreeSpecFor(name); !ok {
 		return false
+	}
+	if s.nextInt(100) < saplingBoneMealSuccessPercent {
+		s.growSaplingTree(w, dim, pos[0], pos[1], pos[2], name)
 	}
 	s.broadcastWorldEvent(dim, pos, boneMealGrowthEvent, saplingBoneMealParticles)
 	s.playFarmSound(dim, pos[0], pos[1], pos[2], s.soundBoneMealUse, 1, 1)

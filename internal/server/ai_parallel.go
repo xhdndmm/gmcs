@@ -556,7 +556,8 @@ func computeMobSensesWithReader(s *Server, r *aiChunkReader, m *mob, stats mobSt
 	if m == nil {
 		return senses
 	}
-	followRangeSq := stats.followRange * stats.followRange
+	effectiveFollowRange := mobTargetFollowRange(m, stats.followRange)
+	followRangeSq := effectiveFollowRange * effectiveFollowRange
 	for i := range targets {
 		target := &targets[i]
 		dx := target.x - m.X
@@ -602,7 +603,8 @@ func computeMobSensesWithReader(s *Server, r *aiChunkReader, m *mob, stats mobSt
 		// 距离先判：大多数玩家都比当前最近目标远，能跳过效果/装备查询。
 		if horizontalDistanceSq < senses.nearestDistanceSq && target.attackable &&
 			!(m.Kind == mobPiglin && !m.Angry && target.wearsGoldArmor()) &&
-			!(horizontalDistanceSq > 4 && target.invisible) {
+			!(horizontalDistanceSq > 4 && target.invisible) &&
+			!(effectiveFollowRange < stats.followRange && horizontalDistanceSq > followRangeSq) {
 			if horizontalDistanceSq <= followRangeSq &&
 				!aiTargetSightSegmentClearWithReader(r, m.X, m.Y+mobEyeHeight, m.Z, target.x, target.y+mobEyeHeight, target.z) {
 				continue

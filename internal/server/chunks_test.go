@@ -5,6 +5,8 @@
 package server
 
 import (
+	"context"
+	"io"
 	"math"
 	"sync"
 	"testing"
@@ -537,4 +539,54 @@ func TestTickDropsStateForUnloadedChunks(t *testing.T) {
 	if got := gameWorld.ChunkCount(); got != 0 {
 		t.Fatalf("tick 重新加载了 %d 个区块", got)
 	}
+}
+
+// TestImmediateChunkUnloadOnPlayerMove 验证玩家移动使旧区块离开视野后，
+// 通过 unloadNow 立即触发卸载而无需等待 5 秒周期扫描。
+func TestImmediateChunkUnloadOnPlayerMove(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.ViewDistance = 2
+	cfg.SpawnMonsters = false
+	srv, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.closeWorlds()
+	srv.chunkUnloadInterval = time.Hour
+	srv.chunkUnloadGrace = 0
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go srv.chunkUnloadLoop(ctx)
+
+	w := srv.testWorld()
+	if _, err := w.Chunk(0, 0); err != nil {
+		t.Fatal(err)
+	}
+	// 构造一个已加入且持有 (0,0) 已发送记录的会话，并将其移至远方 (40,0) 区块。
+	player := &session{
+		server:     srv,
+		name:       "Mover",
+		uuid:       [16]byte{0x42},
+		sentChunks: map[world.ChunkPos]struct{}{{X: 0, Z: 0}: {}},
+		writer:     io.Discard,
+	}
+	player.joined.Store(true)
+	player.setPlayerPosition(40*16+0.5, 65, 0.5, 0, 0)
+	srv.mu.Lock()
+	srv.players[player.uuid] = player
+	srv.mu.Unlock()
+
+	if err := player.syncChunks(40, 0); err != nil {
+		t.Fatalf("syncChunks: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if !w.ChunkLoaded(0, 0) {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("远距区块 (0,0) 未在玩家移动后即时卸载")
 }

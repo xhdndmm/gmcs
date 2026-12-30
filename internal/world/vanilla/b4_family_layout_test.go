@@ -50,7 +50,7 @@ func TestStructureFamilyVanillaJigsawPieces(t *testing.T) {
 			if len(start.pieces) != sample.count {
 				t.Errorf("got %d pieces, want %d", len(start.pieces), sample.count)
 			}
-			for i, p := range start.pieces[:minInt(len(lines), len(start.pieces))] {
+			for i, p := range start.pieces[:min(len(lines), len(start.pieces))] {
 				box := jigsawPieceBox(p)
 				name := p.templateName
 				if p.feature != "" {

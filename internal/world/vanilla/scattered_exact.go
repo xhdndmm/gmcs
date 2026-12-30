@@ -210,17 +210,7 @@ type scatteredEmitter struct {
 }
 
 func (e *scatteredEmitter) worldPos(lx, ly, lz int) (int, int, int) {
-	wy := ly + e.box.minY
-	switch e.dir {
-	case fortNorth:
-		return e.box.minX + lx, wy, e.box.maxZ - lz
-	case fortSouth:
-		return e.box.minX + lx, wy, e.box.minZ + lz
-	case fortWest:
-		return e.box.maxX - lz, wy, e.box.minZ + lx
-	default: // fortEast
-		return e.box.minX + lz, wy, e.box.minZ + lx
-	}
+	return pieceWorldPos(e.box, e.dir, lx, ly, lz)
 }
 
 func (e *scatteredEmitter) getBlock(lx, ly, lz int) SurfaceBlock {
@@ -240,20 +230,7 @@ func (e *scatteredEmitter) placeBlock(lx, ly, lz int, state SurfaceBlock) {
 }
 
 func (e *scatteredEmitter) fillBox(x1, y1, z1, x2, y2, z2 int, boundary, inside SurfaceBlock, skipAir bool) {
-	for y := y1; y <= y2; y++ {
-		for x := x1; x <= x2; x++ {
-			for z := z1; z <= z2; z++ {
-				if skipAir && e.getBlock(x, y, z).IsAir() {
-					continue
-				}
-				if y == y1 || y == y2 || x == x1 || x == x2 || z == z1 || z == z2 {
-					e.placeBlock(x, y, z, boundary)
-				} else {
-					e.placeBlock(x, y, z, inside)
-				}
-			}
-		}
-	}
+	fillPieceBox(x1, y1, z1, x2, y2, z2, boundary, inside, skipAir, e.getBlock, e.placeBlock)
 }
 
 func (e *scatteredEmitter) generateAirBox(x1, y1, z1, x2, y2, z2 int) {

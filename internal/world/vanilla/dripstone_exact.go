@@ -72,10 +72,6 @@ func dripstoneIsLava(block SurfaceBlock) bool {
 	return block.Name == "minecraft:lava"
 }
 
-func dripstoneIsEmptyOrWaterAt(view dripstoneBlockAccess, x, y, z int) bool {
-	return dripstoneIsAirOrWater(view.BlockAt(x, y, z))
-}
-
 // dripstoneColumnScan 对应 Column.scan(reader, pos, range, p1, p2)。
 func dripstoneColumnScan(view dripstoneBlockAccess, x, y, z, searchRange int, pred1 func(SurfaceBlock) bool, pred2 func(SurfaceBlock) bool) (dripstoneColumn, bool) {
 	if !pred1(view.BlockAt(x, y, z)) {
@@ -140,27 +136,69 @@ func dripstoneThicknesses(height int, tipMerge bool) []string {
 	return out
 }
 
+const (
+	dripstoneThickTip = iota
+	dripstoneThickTipMerge
+	dripstoneThickFrustum
+	dripstoneThickMiddle
+	dripstoneThickBase
+)
+
+// pointedDripstoneStates 预分配全部 2×5×2=20 种不可变 pointed_dripstone 方块状态，
+// 避免在 dripstoneGrowPointed 热路径中为每个方块分配 map[string]string。
+var pointedDripstoneStates = func() [2][5][2]SurfaceBlock {
+	dirs := [2]string{"down", "up"}
+	thicks := [5]string{"tip", "tip_merge", "frustum", "middle", "base"}
+	waters := [2]string{"false", "true"}
+	var table [2][5][2]SurfaceBlock
+	for d, dir := range dirs {
+		for t, thick := range thicks {
+			for w, water := range waters {
+				table[d][t][w] = SurfaceBlock{
+					Name: "minecraft:pointed_dripstone",
+					Properties: map[string]string{
+						"vertical_direction": dir,
+						"thickness":          thick,
+						"waterlogged":        water,
+					},
+				}
+			}
+		}
+	}
+	return table
+}()
+
 // dripstoneGrowPointed 对应 DripstoneUtils.growPointedDripstone。
 func dripstoneGrowPointed(view dripstoneBlockAccess, x, y, z, direction int, height int, tipMerge bool) {
-	if !dripstoneIsBase(view.BlockAt(x, y-direction, z)) {
+	if height <= 0 || !dripstoneIsBase(view.BlockAt(x, y-direction, z)) {
 		return
 	}
-	cx, cy, cz := x, y, z
-	for _, thickness := range dripstoneThicknesses(height, tipMerge) {
-		waterlogged := hasWaterFluid(view.BlockAt(cx, cy, cz))
-		dir := "down"
-		if direction > 0 {
-			dir = "up"
+	dirIdx := 0
+	if direction > 0 {
+		dirIdx = 1
+	}
+	cy := y
+	for step := 0; step < height; step++ {
+		var thickIdx int
+		switch {
+		case step == height-1:
+			if tipMerge {
+				thickIdx = dripstoneThickTipMerge
+			} else {
+				thickIdx = dripstoneThickTip
+			}
+		case step == height-2:
+			thickIdx = dripstoneThickFrustum
+		case step == 0:
+			thickIdx = dripstoneThickBase
+		default:
+			thickIdx = dripstoneThickMiddle
 		}
-		state := SurfaceBlock{
-			Name: "minecraft:pointed_dripstone",
-			Properties: map[string]string{
-				"vertical_direction": dir,
-				"thickness":          thickness,
-				"waterlogged":        boolString(waterlogged),
-			},
+		waterIdx := 0
+		if hasWaterFluid(view.BlockAt(x, cy, z)) {
+			waterIdx = 1
 		}
-		view.SetBlock(cx, cy, cz, state)
+		view.SetBlock(x, cy, z, pointedDripstoneStates[dirIdx][thickIdx][waterIdx])
 		cy += direction
 	}
 }
@@ -341,20 +379,6 @@ func (c *largeDripstoneColumn) hasWind(cfg largeDripstoneConfiguration) bool {
 	return c.radius >= cfg.minRadiusForWind && c.bluntness >= float64(cfg.minBluntnessForWind)
 }
 
-func (c *largeDripstoneColumn) columnBaseY() int {
-	if c.isUp {
-		return c.y
-	}
-	return c.y - c.heightAt(0)
-}
-
-func (c *largeDripstoneColumn) columnTopY() int {
-	if !c.isUp {
-		return c.y
-	}
-	return c.y + c.heightAt(0)
-}
-
 func (c *largeDripstoneColumn) scanAnchor(view dripstoneBlockAccess, wind *largeDripstoneWind) bool {
 	for c.radius > 1 {
 		cx, cy, cz := c.x, c.y, c.z
@@ -429,6 +453,10 @@ columns:
 
 func (r *Router) placeLargeDripstoneWithView(view dripstoneBlockAccess, chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, raw json.RawMessage, x, y, z int) {
 	cfg := parseLargeDripstoneConfiguration(raw)
+	r.placeLargeDripstoneWithConfig(view, chunk, world, random, cfg, x, y, z)
+}
+
+func (r *Router) placeLargeDripstoneWithConfig(view dripstoneBlockAccess, chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, cfg largeDripstoneConfiguration, x, y, z int) {
 	if !dripstoneIsAirOrWater(view.BlockAt(x, y, z)) {
 		return
 	}
@@ -717,6 +745,10 @@ func (r *Router) placeDripstoneClusterColumn(view dripstoneBlockAccess, random *
 
 func (r *Router) placeDripstoneClusterWithView(view dripstoneBlockAccess, random *legacyRandom, raw json.RawMessage, x, y, z int) {
 	cfg := parseDripstoneClusterConfiguration(raw)
+	r.placeDripstoneClusterWithConfig(view, random, cfg, x, y, z)
+}
+
+func (r *Router) placeDripstoneClusterWithConfig(view dripstoneBlockAccess, random *legacyRandom, cfg dripstoneClusterConfiguration, x, y, z int) {
 	if !dripstoneIsAirOrWater(view.BlockAt(x, y, z)) {
 		return
 	}
@@ -822,6 +854,10 @@ func pointedDripstonePatch(view dripstoneBlockAccess, random *legacyRandom, cfg 
 
 func (r *Router) placePointedDripstoneWithView(view dripstoneBlockAccess, random *legacyRandom, raw json.RawMessage, x, y, z int) {
 	cfg := parsePointedDripstoneConfiguration(raw)
+	r.placePointedDripstoneWithConfig(view, random, cfg, x, y, z)
+}
+
+func (r *Router) placePointedDripstoneWithConfig(view dripstoneBlockAccess, random *legacyRandom, cfg pointedDripstoneConfiguration, x, y, z int) {
 	direction, ok := pointedDripstoneTipDirection(view, x, y, z, random)
 	if !ok {
 		return
@@ -846,15 +882,6 @@ func (r *Router) placePointedDripstoneInWorld(world *featureWorld, chunk *Genera
 		return
 	}
 	r.placePointedDripstoneWithView(world, random, raw, x, y, z)
-}
-
-// 兼容旧测试与旧 helper 调用名。
-func dripstonePatchReplace(chunk *GeneratedChunk, x, y, z int) {
-	dripstoneReplaceIfPossible(chunk, x, y, z)
-}
-
-func placePointedDripstonePatch(chunk *GeneratedChunk, random *legacyRandom, cfg pointedDripstoneConfiguration, x, y, z int) {
-	pointedDripstonePatch(chunk, random, cfg, x, y, z)
 }
 
 func buildPointedDripstoneColumn(chunk *GeneratedChunk, x, y, z, direction, height int) {

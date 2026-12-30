@@ -230,6 +230,146 @@ func init() {
 			setStateExactShape(r.Start+uint16(i), boxes)
 		}
 	}
+
+	// 末地传送门框架：eye=true 在底座 13/16 上叠加 8×3×8 末影之眼顶块。
+	overrideProps("minecraft:end_portal_frame", func(props map[string]string) []ShapeBox {
+		if props["eye"] == "true" {
+			return []ShapeBox{{0, 0, 0, 16, 13, 16}, {4, 13, 4, 12, 16, 12}}
+		}
+		return []ShapeBox{{0, 0, 0, 16, 13, 16}}
+	})
+
+	// 其余装饰方块精确碰撞盒（与 tools/genregistries/shapes.go 保持一致）：
+	// 灯笼（含铜灯笼家族）、锁链（含铜锁链家族）、重核心、潮涌核心、
+	// 嗅探兽蛋、重生锚、灵魂沙、避雷针家族、钟、紫水晶簇及三档紫水晶芽。
+	bellAttachments := [4]string{"floor", "ceiling", "single_wall", "double_wall"}
+	rodFacings := [6]string{"north", "east", "south", "west", "up", "down"}
+	for _, r := range blockStateNameRanges {
+		switch {
+		case r.Name == "minecraft:soul_sand":
+			for id := int(r.Start); id <= int(r.End); id++ {
+				setStateExactShape(uint16(id), []ShapeBox{{0, 0, 0, 16, 14, 16}})
+			}
+		case r.Name == "minecraft:heavy_core":
+			for id := int(r.Start); id <= int(r.End); id++ {
+				setStateExactShape(uint16(id), []ShapeBox{{4, 0, 4, 12, 8, 12}})
+			}
+		case r.Name == "minecraft:conduit":
+			for id := int(r.Start); id <= int(r.End); id++ {
+				setStateExactShape(uint16(id), []ShapeBox{{5, 5, 5, 11, 11, 11}})
+			}
+		case r.Name == "minecraft:sniffer_egg":
+			for id := int(r.Start); id <= int(r.End); id++ {
+				setStateExactShape(uint16(id), []ShapeBox{{1, 0, 2, 15, 16, 14}})
+			}
+		case r.Name == "minecraft:respawn_anchor":
+			for id := int(r.Start); id <= int(r.End); id++ {
+				setStateExactShape(uint16(id), []ShapeBox{{0, 0, 0, 16, 16, 16}})
+			}
+		case r.Name == "minecraft:bell" && int(r.End-r.Start)+1 == 32:
+			for i := 0; i < 32; i++ {
+				setStateExactShape(r.Start+uint16(i), exactBellBoxes(bellAttachments[i/8], facings[(i%8)/2]))
+			}
+		case strings.HasSuffix(r.Name, "_chain") && int(r.End-r.Start)+1 == 6:
+			for i := 0; i < 6; i++ {
+				switch i / 2 {
+				case 0: // x
+					setStateExactShape(r.Start+uint16(i), []ShapeBox{{0, 6, 6, 16, 10, 10}})
+				case 2: // z
+					setStateExactShape(r.Start+uint16(i), []ShapeBox{{6, 6, 0, 10, 10, 16}})
+				default: // y
+					setStateExactShape(r.Start+uint16(i), []ShapeBox{{6, 0, 6, 10, 16, 10}})
+				}
+			}
+		case (r.Name == "minecraft:lantern" || strings.HasSuffix(r.Name, "_lantern")) &&
+			r.Name != "minecraft:jack_o_lantern" && r.Name != "minecraft:sea_lantern" &&
+			int(r.End-r.Start)+1 == 4:
+			for i := 0; i < 4; i++ {
+				if i/2 == 0 { // hanging=true
+					setStateExactShape(r.Start+uint16(i), []ShapeBox{{5, 1, 5, 11, 8, 11}, {6, 8, 6, 10, 10, 10}})
+				} else { // hanging=false
+					setStateExactShape(r.Start+uint16(i), []ShapeBox{{5, 0, 5, 11, 7, 11}, {6, 7, 6, 10, 9, 10}})
+				}
+			}
+		case (r.Name == "minecraft:lightning_rod" || strings.HasSuffix(r.Name, "_lightning_rod")) &&
+			int(r.End-r.Start)+1 == 24:
+			for i := 0; i < 24; i++ {
+				switch rodFacings[i/4] {
+				case "north", "south":
+					setStateExactShape(r.Start+uint16(i), []ShapeBox{{6, 6, 0, 10, 10, 16}})
+				case "east", "west":
+					setStateExactShape(r.Start+uint16(i), []ShapeBox{{0, 6, 6, 16, 10, 10}})
+				default:
+					setStateExactShape(r.Start+uint16(i), []ShapeBox{{6, 0, 6, 10, 16, 10}})
+				}
+			}
+		case (r.Name == "minecraft:amethyst_cluster" ||
+			r.Name == "minecraft:large_amethyst_bud" ||
+			r.Name == "minecraft:medium_amethyst_bud" ||
+			r.Name == "minecraft:small_amethyst_bud") && int(r.End-r.Start)+1 == 12:
+			for i := 0; i < 12; i++ {
+				setStateExactShape(r.Start+uint16(i), exactAmethystClusterBoxes(r.Name, rodFacings[i/2]))
+			}
+		case r.Name == "minecraft:moving_piston":
+			for st := r.Start; st <= r.End; st++ {
+				setStateExactShape(st, nil)
+			}
+		case r.Name == "minecraft:skeleton_skull" ||
+			r.Name == "minecraft:wither_skeleton_skull" ||
+			r.Name == "minecraft:zombie_head" ||
+			r.Name == "minecraft:player_head" ||
+			r.Name == "minecraft:creeper_head" ||
+			r.Name == "minecraft:dragon_head":
+			for st := r.Start; st <= r.End; st++ {
+				setStateExactShape(st, []ShapeBox{{4, 0, 4, 12, 8, 12}})
+			}
+		case r.Name == "minecraft:piglin_head":
+			for st := r.Start; st <= r.End; st++ {
+				setStateExactShape(st, []ShapeBox{{3, 0, 3, 13, 8, 13}})
+			}
+		case (r.Name == "minecraft:skeleton_wall_skull" ||
+			r.Name == "minecraft:wither_skeleton_wall_skull" ||
+			r.Name == "minecraft:zombie_wall_head" ||
+			r.Name == "minecraft:player_wall_head" ||
+			r.Name == "minecraft:creeper_wall_head" ||
+			r.Name == "minecraft:dragon_wall_head" ||
+			r.Name == "minecraft:piglin_wall_head") && int(r.End-r.Start)+1 == 8:
+			wallFacings := [4]string{"north", "south", "west", "east"}
+			isPiglin := r.Name == "minecraft:piglin_wall_head"
+			for i := 0; i < 8; i++ {
+				setStateExactShape(r.Start+uint16(i), exactWallSkullBoxes(wallFacings[i/2], isPiglin))
+			}
+		}
+	}
+
+	// 1.21.9+ 展示架（*_shelf）：贴墙 5 像素深碰撞盒（原版 ShelfBlock.SHAPES）。
+	for _, r := range blockStateNameRanges {
+		if !strings.HasSuffix(r.Name, "_shelf") {
+			continue
+		}
+		for st := r.Start; st <= r.End; st++ {
+			_, props, ok := StateProps(st)
+			facing := "north"
+			if ok && props["facing"] != "" {
+				facing = props["facing"]
+			}
+			switch facing {
+			case "south":
+				setStateExactShape(st, []ShapeBox{{0, 0, 0, 16, 16, 5}})
+			case "west":
+				setStateExactShape(st, []ShapeBox{{11, 0, 0, 16, 16, 16}})
+			case "east":
+				setStateExactShape(st, []ShapeBox{{0, 0, 0, 5, 16, 16}})
+			default: // north
+				setStateExactShape(st, []ShapeBox{{0, 0, 11, 16, 16, 16}})
+			}
+		}
+	}
+
+	// 活塞底座与活塞头精确碰撞形状（原版 PistonBaseBlock / PistonHeadBlock）。
+	overrideProps("minecraft:piston", exactPistonBaseBoxes)
+	overrideProps("minecraft:sticky_piston", exactPistonBaseBoxes)
+	overrideProps("minecraft:piston_head", exactPistonHeadBoxes)
 }
 
 // exactPointedDripstoneBoxes 返回原版 PointedDripstoneBlock 的碰撞形状
@@ -308,5 +448,149 @@ func exactGrindstoneBoxes(face, facing string) []ShapeBox {
 			{7, 6, 12, 16, 10, 14}, {3, 5, 12, 9, 11, 14},
 			{0, 2, 4, 12, 14, 12},
 		}
+	}
+}
+
+func exactBellBoxes(attachment, facing string) []ShapeBox {
+	switch attachment {
+	case "floor":
+		if facing == "north" || facing == "south" {
+			return []ShapeBox{{0, 0, 4, 16, 16, 12}}
+		}
+		return []ShapeBox{{4, 0, 0, 12, 16, 16}}
+	case "ceiling":
+		return []ShapeBox{{4, 4, 4, 12, 6, 12}, {5, 6, 5, 11, 13, 11}, {7, 13, 7, 9, 16, 9}}
+	case "single_wall":
+		body := []ShapeBox{{4, 4, 4, 12, 6, 12}, {5, 6, 5, 11, 13, 11}}
+		switch facing {
+		case "north":
+			return append(body, ShapeBox{7, 13, 0, 9, 15, 13})
+		case "south":
+			return append(body, ShapeBox{7, 13, 3, 9, 15, 16})
+		case "east":
+			return append(body, ShapeBox{3, 13, 7, 16, 15, 9})
+		default:
+			return append(body, ShapeBox{0, 13, 7, 13, 15, 9})
+		}
+	case "double_wall":
+		body := []ShapeBox{{4, 4, 4, 12, 6, 12}, {5, 6, 5, 11, 13, 11}}
+		if facing == "north" || facing == "south" {
+			return append(body, ShapeBox{7, 13, 0, 9, 15, 16})
+		}
+		return append(body, ShapeBox{0, 13, 7, 16, 15, 9})
+	default:
+		return []ShapeBox{{4, 4, 4, 12, 6, 12}, {5, 6, 5, 11, 13, 11}}
+	}
+}
+
+func exactAmethystClusterBoxes(name, facing string) []ShapeBox {
+	var h, off uint8 = 7, 3
+	switch name {
+	case "minecraft:large_amethyst_bud":
+		h, off = 5, 3
+	case "minecraft:medium_amethyst_bud":
+		h, off = 4, 3
+	case "minecraft:small_amethyst_bud":
+		h, off = 3, 4
+	}
+	hi := 16 - off
+	switch facing {
+	case "down":
+		return []ShapeBox{{off, 16 - h, off, hi, 16, hi}}
+	case "north":
+		return []ShapeBox{{off, off, 16 - h, hi, hi, 16}}
+	case "south":
+		return []ShapeBox{{off, off, 0, hi, hi, h}}
+	case "east":
+		return []ShapeBox{{0, off, off, h, hi, hi}}
+	case "west":
+		return []ShapeBox{{16 - h, off, off, 16, hi, hi}}
+	default:
+		return []ShapeBox{{off, 0, off, hi, h, hi}}
+	}
+}
+
+func exactPistonBaseBoxes(props map[string]string) []ShapeBox {
+	if props["extended"] != "true" {
+		return []ShapeBox{{0, 0, 0, 16, 16, 16}}
+	}
+	switch props["facing"] {
+	case "down":
+		return []ShapeBox{{0, 4, 0, 16, 16, 16}}
+	case "up":
+		return []ShapeBox{{0, 0, 0, 16, 12, 16}}
+	case "north":
+		return []ShapeBox{{0, 0, 4, 16, 16, 16}}
+	case "south":
+		return []ShapeBox{{0, 0, 0, 16, 16, 12}}
+	case "west":
+		return []ShapeBox{{4, 0, 0, 16, 16, 16}}
+	case "east":
+		return []ShapeBox{{0, 0, 0, 12, 16, 16}}
+	default:
+		return []ShapeBox{{0, 0, 0, 16, 16, 16}}
+	}
+}
+
+func exactPistonHeadBoxes(props map[string]string) []ShapeBox {
+	short := props["short"] == "true"
+	switch props["facing"] {
+	case "down":
+		if short {
+			return []ShapeBox{{0, 0, 0, 16, 4, 16}, {6, 4, 6, 10, 12, 10}}
+		}
+		return []ShapeBox{{0, 0, 0, 16, 4, 16}, {6, 4, 6, 10, 16, 10}}
+	case "up":
+		if short {
+			return []ShapeBox{{0, 12, 0, 16, 16, 16}, {6, 4, 6, 10, 12, 10}}
+		}
+		return []ShapeBox{{0, 12, 0, 16, 16, 16}, {6, 0, 6, 10, 12, 10}}
+	case "north":
+		if short {
+			return []ShapeBox{{0, 0, 0, 16, 16, 4}, {6, 6, 4, 10, 10, 12}}
+		}
+		return []ShapeBox{{0, 0, 0, 16, 16, 4}, {6, 6, 4, 10, 10, 16}}
+	case "south":
+		if short {
+			return []ShapeBox{{0, 0, 12, 16, 16, 16}, {6, 6, 4, 10, 10, 12}}
+		}
+		return []ShapeBox{{0, 0, 12, 16, 16, 16}, {6, 6, 0, 10, 10, 12}}
+	case "west":
+		if short {
+			return []ShapeBox{{0, 0, 0, 4, 16, 16}, {4, 6, 6, 12, 10, 10}}
+		}
+		return []ShapeBox{{0, 0, 0, 4, 16, 16}, {4, 6, 6, 16, 10, 10}}
+	case "east":
+		if short {
+			return []ShapeBox{{12, 0, 0, 16, 16, 16}, {4, 6, 6, 12, 10, 10}}
+		}
+		return []ShapeBox{{12, 0, 0, 16, 16, 16}, {0, 6, 6, 12, 10, 10}}
+	default:
+		return []ShapeBox{{0, 0, 0, 16, 16, 4}, {6, 6, 4, 10, 10, 16}}
+	}
+}
+
+func exactWallSkullBoxes(facing string, isPiglin bool) []ShapeBox {
+	if isPiglin {
+		switch facing {
+		case "north":
+			return []ShapeBox{{3, 4, 8, 13, 12, 16}}
+		case "south":
+			return []ShapeBox{{3, 4, 0, 13, 12, 8}}
+		case "west":
+			return []ShapeBox{{8, 4, 3, 16, 12, 13}}
+		default: // east
+			return []ShapeBox{{0, 4, 3, 8, 12, 13}}
+		}
+	}
+	switch facing {
+	case "north":
+		return []ShapeBox{{4, 4, 8, 12, 12, 16}}
+	case "south":
+		return []ShapeBox{{4, 4, 0, 12, 12, 8}}
+	case "west":
+		return []ShapeBox{{8, 4, 4, 16, 12, 12}}
+	default: // east
+		return []ShapeBox{{0, 4, 4, 8, 12, 12}}
 	}
 }

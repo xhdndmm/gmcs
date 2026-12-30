@@ -55,7 +55,7 @@ func (g *goalVindicatorCore) step(ctx *aiContext) {
 					m.AttackCooldown--
 				}
 				if m.AttackCooldown <= 0 {
-					m.AttackCooldown = mobAttackCooldown
+					m.AttackCooldown = mobAttackCooldownFor(m, mobAttackCooldown)
 					m.Yaw = float32(math.Atan2(-(px-m.X), pz-m.Z) * 180 / math.Pi)
 					var env mobEnvironment
 					if ctx.s.damageMobFrom(m, prey, ctx.stats.damage, ctx.s.mobAttackDamageTypeID, &env) {
@@ -82,7 +82,7 @@ func (g *goalVindicatorCore) step(ctx *aiContext) {
 		}
 		m.WasInRange = clear
 		if clear && m.AttackCooldown <= 0 {
-			m.AttackCooldown = mobAttackCooldown
+			m.AttackCooldown = mobAttackCooldownFor(m, mobAttackCooldown)
 			ctx.q.attacks = append(ctx.q.attacks, pendingAttack{
 				mobID: m.ID, dim: m.Dim, player: nearest, damage: ctx.stats.damage,
 				name: ctx.stats.name, kind: m.Kind, x: m.X, y: m.Y, z: m.Z,

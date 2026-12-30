@@ -105,7 +105,7 @@ func witherFightTick(ctx *aiContext) {
 	}
 	m.WasInRange = true
 	if m.AttackCooldown <= 0 {
-		m.AttackCooldown = mobAttackCooldown
+		m.AttackCooldown = mobAttackCooldownFor(m, mobAttackCooldown)
 		ctx.attackPlayer(nearest, ctx.stats.damage)
 	}
 	witherFinishFight(ctx, false)

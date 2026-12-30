@@ -771,8 +771,18 @@ func (s *Server) absorbCreakingHeartDamageLocked(m *mob, _ float32) (absorbed, b
 func (s *Server) damageCreakingViaHeart(creakingID int32, damage float32) bool {
 	s.entityMu.Lock()
 	m := s.mobs[creakingID]
+	wasInvuln := m != nil && m.CreakingHurtTicks > 0
 	absorbed, _, _ := s.absorbCreakingHeartDamageLocked(m, damage)
+	var dim world.Dimension
+	var x, z float64
+	broadcastSway := absorbed && !wasInvuln && m != nil
+	if broadcastSway {
+		dim, x, z = m.Dim, m.X, m.Z
+	}
 	s.entityMu.Unlock()
+	if broadcastSway {
+		s.broadcastToNearby(dim, protocol.EncodeEntityEvent(creakingID, protocol.EntityEventCreakingSway), x, z, s.playerSnapshot())
+	}
 	return absorbed
 }
 

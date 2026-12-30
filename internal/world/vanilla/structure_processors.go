@@ -1276,9 +1276,9 @@ func growRuinedPortalVines(chunk *GeneratedChunk, piece structurePiece) int {
 		return 0
 	}
 	placed := 0
-	for y := maxInt(minY, chunk.MinY); y <= minInt(maxY, chunk.MinY+chunk.Height-1); y++ {
-		for z := maxInt(minZ, chunk.MinZ); z <= minInt(maxZ, chunk.MinZ+15); z++ {
-			for x := maxInt(minX, chunk.MinX); x <= minInt(maxX, chunk.MinX+15); x++ {
+	for y := max(minY, chunk.MinY); y <= min(maxY, chunk.MinY+chunk.Height-1); y++ {
+		for z := max(minZ, chunk.MinZ); z <= min(maxZ, chunk.MinZ+15); z++ {
+			for x := max(minX, chunk.MinX); x <= min(maxX, chunk.MinX+15); x++ {
 				state := chunk.BlockAt(x, y, z)
 				if state.IsAir() || state.Name == "minecraft:vine" || !ruinedPortalVineSupport(state) {
 					continue
@@ -1336,9 +1336,9 @@ func growRuinedPortalOvergrowth(chunk *GeneratedChunk, piece structurePiece) int
 		},
 	}
 	grown := 0
-	for y := maxInt(minY, chunk.MinY); y <= minInt(maxY, chunk.MinY+chunk.Height-1); y++ {
-		for z := maxInt(minZ, chunk.MinZ); z <= minInt(maxZ, chunk.MinZ+15); z++ {
-			for x := maxInt(minX, chunk.MinX); x <= minInt(maxX, chunk.MinX+15); x++ {
+	for y := max(minY, chunk.MinY); y <= min(maxY, chunk.MinY+chunk.Height-1); y++ {
+		for z := max(minZ, chunk.MinZ); z <= min(maxZ, chunk.MinZ+15); z++ {
+			for x := max(minX, chunk.MinX); x <= min(maxX, chunk.MinX+15); x++ {
 				if chunk.BlockAt(x, y, z).Name != "minecraft:netherrack" {
 					continue
 				}

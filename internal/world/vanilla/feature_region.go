@@ -5,8 +5,8 @@
 package vanilla
 
 import (
-	"runtime"
-	"sort"
+	"cmp"
+	"slices"
 	"sync"
 	"sync/atomic"
 )
@@ -449,91 +449,6 @@ type regionNeighborhood struct {
 	results chan neighborFeatureResult
 }
 
-// startRegionNeighborhood 启动一个有界 region worker 池，同时执行中心区块
-// 8 个邻域的地物，并把 5×5 邻域里还没有快照的基础地形一起生成。
-//
-// 这两类工作面向同一批区块：邻域地物执行时通过 baseChunkCache 单飞按需
-// 读取 3×3 基础地形，和预取拿到的是同一次生成。串行的“先预取 5×5，再
-// 执行邻域地物”会让预取（内存带宽受限）与地物执行（CPU 受限）互相空转
-// 核心；放进同一个池里以后，邻域地物不必等整个 5×5 预热完成，缺失的基础
-// 地形也会被正在执行的邻域会话顺手生成。
-//
-// 调度顺序不影响方块结果：基础地形与地物都由种子和坐标唯一决定，
-// baseChunkCache 的单飞保证每个区块只生成一次。地物结果只在 wait 里按
-// 固定顺序合并。
-func (r *Router) startRegionNeighborhood(chunk *GeneratedChunk) *regionNeighborhood {
-	type regionJob struct {
-		feature bool
-		dx, dz  int
-		key     chunkCoord
-	}
-	neighborhood := &regionNeighborhood{results: make(chan neighborFeatureResult, 8)}
-	jobs := make([]regionJob, 0, 8+25)
-	for dz := -1; dz <= 1; dz++ {
-		for dx := -1; dx <= 1; dx++ {
-			if dx == 0 && dz == 0 {
-				continue
-			}
-			jobs = append(jobs, regionJob{feature: true, dx: dx, dz: dz})
-		}
-	}
-	for _, key := range r.neighborhoodBaseKeys(chunk.ChunkX, chunk.ChunkZ) {
-		jobs = append(jobs, regionJob{key: key})
-	}
-	queue := make(chan regionJob, len(jobs))
-	for _, job := range jobs {
-		queue <- job
-	}
-	close(queue)
-	workers := min(r.featureRegionWorkers+r.basePrefetchWorkers, runtime.GOMAXPROCS(0))
-	if workers > len(jobs) {
-		workers = len(jobs)
-	}
-	if workers < 1 {
-		workers = 1
-	}
-	var wg sync.WaitGroup
-	wg.Add(workers)
-	for i := 0; i < workers; i++ {
-		go func() {
-			defer wg.Done()
-			session := r.NewSession()
-			defer r.ReleaseSession(session)
-			for job := range queue {
-				if job.feature {
-					neighborhood.results <- neighborFeatureResult{
-						dx:     job.dx,
-						dz:     job.dz,
-						result: session.ensureFeatureResult(chunk.ChunkX+job.dx, chunk.ChunkZ+job.dz, nil, nil),
-					}
-					continue
-				}
-				session.baseChunkCache.getOrGenerateCompact(job.key, func() *GeneratedChunk {
-					generated, _, err := session.generateBaseChunk(job.key.x, job.key.z)
-					if err != nil {
-						return nil
-					}
-					return generated
-				})
-			}
-		}()
-	}
-	go func() {
-		wg.Wait()
-		close(neighborhood.results)
-	}()
-	return neighborhood
-}
-
-// wait 等待全部邻域工作结束，并按固定 dx/dz 顺序返回地物结果。
-func (n *regionNeighborhood) wait() [3][3]*featureResult {
-	var ordered [3][3]*featureResult
-	for item := range n.results {
-		ordered[item.dx+1][item.dz+1] = item.result
-	}
-	return ordered
-}
-
 // applyRegionFeatures 执行中心区块及 3×3 邻域的地物，并把所有落在当前区块
 // 的写入合并进来。结果按 3×3 缓存，连续生成相邻区块时每个区块的地物只
 // 执行一次。
@@ -731,13 +646,11 @@ func (r *Router) applyRegionFeaturesOrdered(chunk *GeneratedChunk, biomes *Biome
 	// 原版 /forceload add 按 chunkX 外层、chunkZ 内层递增登记；地物写入
 	// 覆盖顺序与区块生成顺序一致。9 个来源区块按 (x,z) 全局排序重放，
 	// 而不是“中心先、邻区后”，保证跨区块重叠写入与顺序生成一致。
-	sort.SliceStable(items, func(i, j int) bool {
-		xi, zi := chunk.ChunkX+items[i].dx, chunk.ChunkZ+items[i].dz
-		xj, zj := chunk.ChunkX+items[j].dx, chunk.ChunkZ+items[j].dz
-		if xi != xj {
-			return xi < xj
+	slices.SortStableFunc(items, func(a, b item) int {
+		if a.dx != b.dx {
+			return cmp.Compare(a.dx, b.dx)
 		}
-		return zi < zj
+		return cmp.Compare(a.dz, b.dz)
 	})
 	for _, it := range items {
 		if it.result == nil {

@@ -36,15 +36,6 @@ type executeContext struct {
 	conditionResult commandResult
 }
 
-// executeStoreScore 是 /execute store result|success score 的写入目标。
-//
-// gmcs 的命令处理函数不返回数值结果，因此 result 与 success 目前都只能
-// 区分“命令成功派发（1）”与“命令不存在/无权限/条件不成立（0）”。
-type executeStoreScore struct {
-	holder    string
-	objective string
-}
-
 // handleExecuteCommand 实现 /execute 的核心子命令：
 //
 //	/execute as <targets> ...
@@ -157,7 +148,7 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 				return
 			}
 			if i+2 >= len(tokens) {
-				actor.tryWrite(protocol.EncodeSystemChat("用法：/execute store <result|success> <score|entity|bossbar> ..."))
+				actor.tryWrite(protocol.EncodeSystemChat("用法：/execute store <result|success> <score|block|entity|bossbar> ..."))
 				return
 			}
 			mode := strings.ToLower(tokens[i+1])
@@ -173,8 +164,8 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 					return
 				}
 				holder, objective := tokens[i+3], tokens[i+4]
-				if holder == "" || strings.HasPrefix(holder, "@") {
-					actor.tryWrite(protocol.EncodeSystemChat("execute store score 目标目前只支持字面量记分持有者"))
+				if holder == "" {
+					actor.tryWrite(protocol.EncodeSystemChat("execute store score 持有者不能为空"))
 					return
 				}
 				if err := s.validateExecuteStoreScore(objective); err != nil {
@@ -209,6 +200,36 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 					path: path, dataType: dataType, scale: scale,
 				}
 				i += 7
+			case "block":
+				if i+8 >= len(tokens) {
+					actor.tryWrite(protocol.EncodeSystemChat("用法：/execute store <result|success> block <x> <y> <z> <路径> <byte|short|int|long|float|double> <缩放> ..."))
+					return
+				}
+				path, dataType := tokens[i+6], strings.ToLower(tokens[i+7])
+				switch dataType {
+				case "byte", "short", "int", "long", "float", "double":
+				default:
+					actor.tryWrite(protocol.EncodeSystemChat("未知 execute store 数据类型：" + tokens[i+7]))
+					return
+				}
+				scale, err := strconv.ParseFloat(tokens[i+8], 64)
+				if err != nil || math.IsNaN(scale) || math.IsInf(scale, 0) {
+					actor.tryWrite(protocol.EncodeSystemChat("execute store 缩放必须是有限数：" + tokens[i+8]))
+					return
+				}
+				if path == "" {
+					actor.tryWrite(protocol.EncodeSystemChat("execute store block 路径不能为空"))
+					return
+				}
+				store = &executeStoreTarget{
+					mode:     mode,
+					kind:     "block",
+					blockPos: [3]string{tokens[i+3], tokens[i+4], tokens[i+5]},
+					path:     path,
+					dataType: dataType,
+					scale:    scale,
+				}
+				i += 9
 			case "bossbar":
 				if i+4 >= len(tokens) {
 					actor.tryWrite(protocol.EncodeSystemChat("用法：/execute store <result|success> bossbar <id> <value|max> ..."))
@@ -232,7 +253,7 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 				}
 				i += 5
 			default:
-				actor.tryWrite(protocol.EncodeSystemChat("execute store 暂只支持 score、entity 或 bossbar 目标：" + tokens[i+2]))
+				actor.tryWrite(protocol.EncodeSystemChat("execute store 暂只支持 score、block、entity 或 bossbar 目标：" + tokens[i+2]))
 				return
 			}
 		case "as":

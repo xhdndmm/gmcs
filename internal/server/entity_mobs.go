@@ -692,7 +692,9 @@ func (s *Server) tryMoveMob(w *world.World, m *mob, newX, newZ float64) bool {
 		return false
 	}
 	if delta < -0.5 {
-		supportY := int(math.Floor(groundY)) - 1
+		// 耕地高度为 15/16，groundY=fy+0.9375 时脚下方块坐标就是 fy，
+		// 满方块 groundY=fy+1.0 时 floor(groundY-1e-6) 同样精确落回 fy。
+		supportY := int(math.Floor(groundY - 1e-6))
 		surface := w.BlockAtNoLoad(blockX, supportY, blockZ)
 		surfaceTop := float64(supportY)
 		for _, box := range registry.BlockStateShape(surface) {
@@ -700,7 +702,7 @@ func (s *Server) tryMoveMob(w *world.World, m *mob, newX, newZ float64) bool {
 				surfaceTop = top
 			}
 		}
-		s.tryTrampleFarmland(m.Dim, w, surface, surfaceTop, newX, newZ, m.Y-surfaceTop)
+		s.tryTrampleFarmlandForMob(m, w, surface, surfaceTop, newX, newZ, m.Y-surfaceTop)
 	}
 	m.X, m.Y, m.Z = newX, groundY, newZ
 	return true
@@ -1057,7 +1059,13 @@ func (s *Server) trySpawnMobCategory(players []*session, category mobCategoryCla
 		if counts.buckets[mobCategoryWater] >= mobCategoryCap(s.config.MaxMobs, mobCategoryWater) {
 			return
 		}
-		aquatic, aquaticOK := s.pickAquaticKind()
+		aquaticBiome, aquaticBiomeKnown := "", false
+		if dim == world.DimensionOverworld {
+			if biomeID, biomeOK := w.BiomeAt(blockX, blockZ); biomeOK {
+				aquaticBiome, aquaticBiomeKnown = registry.StaticEntryName("minecraft:worldgen/biome", int32(biomeID))
+			}
+		}
+		aquatic, aquaticOK := s.pickAquaticKindForBiome(aquaticBiome, aquaticBiomeKnown)
 		if !aquaticOK || column.SolidY+2 >= column.TopY {
 			return // 水太浅，放不下一条鱼
 		}
@@ -1542,16 +1550,41 @@ func (s *Server) pickSpawnKind(dim world.Dimension, hostile bool) (mobKind, bool
 	return mobZombie, false
 }
 
-// pickAquaticKind 按权重挑选一种水生生物（鳕鱼/鲑鱼/热带鱼/鱿鱼/海豚）。
-// 无可用种类（注册表缺失）时返回 false。
+// dolphinBiomeSpawnWeight 返回原版 1.21.11 海豚在指定群系的自然生成权重：
+// ocean/deep_ocean 为 1，lukewarm_ocean/deep_lukewarm_ocean/warm_ocean 为 2，
+// 其余群系（河流、冷水/冻洋、陆地湖泊等）为 0。
+func dolphinBiomeSpawnWeight(biomeName string) int {
+	switch biomeName {
+	case "minecraft:ocean", "minecraft:deep_ocean":
+		return 1
+	case "minecraft:lukewarm_ocean", "minecraft:deep_lukewarm_ocean", "minecraft:warm_ocean":
+		return 2
+	default:
+		return 0
+	}
+}
+
+// pickAquaticKind 按默认权重挑选一种水生生物（无群系上下文时回退使用）。
 func (s *Server) pickAquaticKind() (mobKind, bool) {
+	return s.pickAquaticKindForBiome("", false)
+}
+
+// pickAquaticKindForBiome 按群系权重挑选一种水生生物（海豚按海洋群系细分权重）。
+// 无可用种类（注册表缺失）时返回 false。
+func (s *Server) pickAquaticKindForBiome(biomeName string, biomeKnown bool) (mobKind, bool) {
 	kinds := []mobKind{mobCod, mobSalmon, mobTropicalFish, mobSquid, mobDolphin, mobAxolotl, mobTadpole, mobTurtle, mobPufferfish, mobGlowSquid}
+	weightOf := func(kind mobKind) int {
+		if kind == mobDolphin && biomeKnown {
+			return dolphinBiomeSpawnWeight(biomeName)
+		}
+		return mobKinds[kind].spawnWeight
+	}
 	total := 0
 	for _, kind := range kinds {
 		if _, ok := s.mobTypeIDs[kind]; !ok {
 			continue
 		}
-		total += mobKinds[kind].spawnWeight
+		total += weightOf(kind)
 	}
 	if total <= 0 {
 		return mobCod, false
@@ -1561,7 +1594,10 @@ func (s *Server) pickAquaticKind() (mobKind, bool) {
 		if _, ok := s.mobTypeIDs[kind]; !ok {
 			continue
 		}
-		weight := mobKinds[kind].spawnWeight
+		weight := weightOf(kind)
+		if weight <= 0 {
+			continue
+		}
 		if roll < weight {
 			return kind, true
 		}
@@ -2391,9 +2427,9 @@ func mobMetadataPackets(m *mob) [][]byte {
 	if (m.Kind == mobMagmaCube || m.Kind == mobSlime) && m.Size > 0 {
 		packets = append(packets, protocol.EncodeEntityMetadataVarInt(m.ID, protocol.EntityMetadataSlimeSizeIndex, int32(m.Size)))
 	}
-	if m.Kind == mobPig && m.Saddle {
-		// 1.21.11 猪鞍走 SADDLE 装备槽（协议槽 7），不是实体元数据；
-		// 索引 17 是 DATA_BOOST_TIME（VarInt），见 protocol 包注释。
+	if m.Saddle {
+		// 1.21.11 全部可上鞍坐骑（猪/马/驴/骡/骆驼/炽足兽/鹦鹉螺）均走 SADDLE
+		// 装备槽（协议槽 7）；mobEquipmentPacket 只覆盖 0–6，因此这里统一补发。
 		if packet := mobSaddleEquipmentPacket(m.ID); packet != nil {
 			packets = append(packets, packet)
 		}
@@ -2440,13 +2476,7 @@ func mobMetadataPackets(m *mob) [][]byte {
 		if m.NautilusDashing {
 			packets = append(packets, nautilusDashMetadata(m.ID, true))
 		}
-		if m.Saddle {
-			// EquipmentSlot.SADDLE 的协议槽位是 7；mobEquipmentPacket 只覆盖
-			// 0–6，所以鞍单独发一个 Set Equipment 包。
-			if packet := mobSaddleEquipmentPacket(m.ID); packet != nil {
-				packets = append(packets, packet)
-			}
-		}
+
 	}
 	if m.Kind == mobCat {
 		// 生成与迟到跟踪都必须带上当前项圈颜色，否则客户端会按默认红色
@@ -2526,6 +2556,10 @@ func mobMetadataPackets(m *mob) [][]byte {
 			}
 		}
 		packets = append(packets, protocol.EncodeEntityMetadataOptionalText(m.ID, 19, description))
+	}
+	if passengerIDs := mobPassengerIDs(m); len(passengerIDs) > 0 {
+		// 迟到进入 64 格追踪范围的观察者需要当前坐骑（含挽具快乐恶魂、马匹等）的乘客绑定关系。
+		packets = append(packets, protocol.EncodeSetPassengers(m.ID, passengerIDs))
 	}
 	return packets
 }
@@ -3231,6 +3265,7 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 		player.lastAttackEntityID.Store(m.ID)
 		player.lastAttackAt.Store(s.worldAge.Load())
 		var packets [][]byte
+		destroyed := false
 		creative := player.gameModeID() == uint8(config.GameModeCreative)
 		if !m.ArmorStandInvisible && m.ArmorStandFlags&armorStandFlagMarker == 0 {
 			now := s.worldAge.Load()
@@ -3239,12 +3274,16 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 			} else {
 				packets = s.breakArmorStandLocked(m, !creative, !creative)
 				m.ArmorStandLastHit = now
+				destroyed = true
 			}
 		}
-		x, z, dim := m.X, m.Z, m.Dim
+		x, y, z, dim := m.X, m.Y, m.Z, m.Dim
 		s.entityMu.Unlock()
 		for _, packet := range packets {
 			s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+		}
+		if destroyed {
+			s.bloomSculkCatalyst(dim, x, y, z, 0)
 		}
 		return
 	}
@@ -3335,7 +3374,8 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	}
 	// 荆棘：被近战攻击的生物按护甲上的荆棘等级概率把伤害反弹给攻击者
 	// （原版 post_attack；反弹在解锁后结算，用 minecraft:thorns 伤害类型）。
-	thornsReflect := s.mobThornsReflect(m)
+	thornsReflect, thornsPackets := s.mobThornsReflectWithPackets(m)
+	packets = append(packets, thornsPackets...)
 	// 守卫者/远古守卫者的尖刺：被近战命中时反弹 2 点伤害（既有近似）。
 	var spikeReflect float32
 	if m.Kind == mobGuardian || m.Kind == mobElderGuardian {
@@ -3483,6 +3523,7 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	s.applySweepAttack(player, held, dim, m.ID, centerX, centerY, centerZ, px, pz, baseDamage, charge, crit)
 	// 攻击消耗疲劳度（与原版一致）。
 	player.addExhaustion(playerExhaustionAttack)
+	advancementTriggerPlayerHurtEntity(s, player, mobKinds[kind].name, "minecraft:player", false)
 	if died {
 		slog.Info("mob killed", "id", m.ID, "player", player.name)
 		s.incrementScoreboardCriteria(player.name, "totalKillCount", 1)
@@ -3497,7 +3538,7 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 		// 催化剂 bloom 已把经验转换成 sculk charge 时不再掉落经验球。
 		if sculkConsumed {
 			advancementTriggerKillMobNearSculkCatalyst(s, player, mobKinds[kind].name)
-		} else {
+		} else if s.rules.doMobLoot.Load() {
 			s.spawnXPOrbs(dim, x, y+0.5, z, mobKinds[kind].experience)
 		}
 	}
@@ -3585,7 +3626,9 @@ func (s *Server) applySweepAttack(player *session, held item.Stack, dim world.Di
 			s.broadcastToNearby(dim, packet, targetX, targetZ, s.playerSnapshot())
 		}
 		if entry.drop {
-			s.dropMobLoot(entry.kind, dim, targetX, targetY, targetZ, 0, entry.baby, true)
+			if s.dropMobLoot(entry.kind, dim, targetX, targetY, targetZ, 0, entry.baby, true) {
+				advancementTriggerKillMobNearSculkCatalyst(s, player, mobKinds[entry.kind].name)
+			}
 			s.incrementScoreboardCriteria(player.name, "totalKillCount", 1)
 			// 原版 Player.awardKillScore 按受害者实体类型累加 killed 统计。
 			s.awardPlayerStat(player, scoreboardStatKilled, mobKinds[entry.kind].name, 1)
@@ -4182,11 +4225,18 @@ func (s *Server) damagePlayerWithMessage(player *session, amount float32, source
 		if !s.rules.keepInventory.Load() {
 			s.dropPlayerInventory(player)
 		}
+		var dropped int32
 		if _, level, _ := player.experienceStatus(); level > 0 && !s.rules.keepInventory.Load() {
-			dropped := level * 7
+			dropped = level * 7
 			if dropped > 100 {
 				dropped = 100
 			}
+		}
+		if s.bloomSculkCatalyst(player.dimensionID(), px, py, pz, int(dropped)) {
+			if killer := s.playerByEntityID(sourceMobID); killer != nil && killer != player {
+				advancementTriggerKillMobNearSculkCatalyst(s, killer, "minecraft:player")
+			}
+		} else if dropped > 0 {
 			s.spawnXPOrbs(player.dimensionID(), px, py+0.5, pz, dropped)
 		}
 	}
@@ -4217,18 +4267,6 @@ func (s *Server) spawnZombieHorseWithRider(dim world.Dimension, x, y, z float64)
 	rider.PassengerParentID = horse.ID
 	s.entityMu.Unlock()
 	return horse, rider
-}
-
-// dropZombieHorseRiderRedMushroom 结算僵尸马骑手死亡时概率掉落红蘑菇（50%）。
-func (s *Server) dropZombieHorseRiderRedMushroom(dim world.Dimension, x, y, z float64) bool {
-	if s.nextRandom()%2 != 0 {
-		return false
-	}
-	if id, err := registry.ItemID("minecraft:red_mushroom"); err == nil {
-		s.spawnMobLootStack(dim, item.Stack{ItemID: id, Count: 1}, x, y, z)
-		return true
-	}
-	return false
 }
 
 // zombieNautilusVariantForBiome 按 1.21.11 变种生成条件返回僵尸鹦鹉螺变种 ID：

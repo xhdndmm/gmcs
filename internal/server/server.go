@@ -116,6 +116,7 @@ type Server struct {
 	whitelistCommandMu sync.Mutex
 	whitelistEnabled   bool
 	whitelistPlayers   map[string]struct{}
+	whitelistUUIDs     map[[16]byte]string
 	// banMu 保护 banned-players.json 的内存名单。
 	banMu           sync.Mutex
 	banSaveMu       sync.Mutex
@@ -130,13 +131,36 @@ type Server struct {
 	banIPMu         sync.Mutex
 	bannedIPs       map[string]string
 	// lootMu 保护战利品表注册表（见 loot.go）；lootTables 惰性创建，按规范化 id 索引。
-	lootMu     sync.Mutex
-	lootTables map[string]lootTable
+	lootMu       sync.Mutex
+	lootTables   map[string]lootTable
+	datapackTags map[string]map[string][]string
+
+	// 1.21.11 Timelines（data/<ns>/timeline/<id>.json）。
+	timelinesMu     sync.RWMutex
+	timelines       map[string]timelineDefinition
+	timelinesLoaded bool
+	// 1.21.11 Environment Attributes（dimension_type / worldgen/biome）。
+	envAttrsMu     sync.RWMutex
+	envDims        map[string]dimensionTypeEnvConfig
+	envBiomes      map[string]biomeEnvConfig
+	envAttrsLoaded bool
+	// 1.21.11 Dialogs 对话框注册表与暂停菜单快捷操作列表。
+	dialogsMu          sync.RWMutex
+	dialogs            map[string]dialogDefinition
+	dialogQuickActions []string
+	dialogsLoaded      bool
+	// 1.21.11 MSMP（Minecraft Server Management Protocol）连接与运行时设置锁。
+	msmpMu         sync.Mutex
+	msmpClients    map[*msmpClient]struct{}
+	msmpSettingsMu sync.RWMutex
 	// customBossMu 保护 /bossbar 创建的自定义 Boss 条；自定义条使用负数
 	// 协议 id，避免与实体（Wither/末影龙）的正数 id 冲突。
 	customBossMu   sync.Mutex
 	customBossBars map[string]*customBossBar
 	customBossSeq  atomic.Int32
+	// pendingBeeHiveUpdates 记录 tickMobs 持有 entityMu 期间被填满的蜂箱，
+	// 释放 entityMu 后统一触发红石邻居更新（修复比较器延迟）。
+	pendingBeeHiveUpdates []containerKey
 	// bossSyncMu 线性化 tick 与 /bossbar 命令的 Boss 条快照/发送。
 	bossSyncMu sync.Mutex
 	// 命令标签（/tag）、记分板与队伍按实体 UUID / 名称保存，并随 command_state.json 持久化。
@@ -178,6 +202,13 @@ type Server struct {
 	// waypointMu 保护 /waypoint 实体路径点图标配置（见 commands_waypoint.go）。
 	waypointMu    sync.Mutex
 	waypointIcons map[[16]byte]waypointIconConfig
+	// randomSeqMu 保护 /random 命名随机序列状态（见 commands_random.go）。
+	randomSeqMu               sync.Mutex
+	randomSeqs                map[string]*randomSequenceState
+	randomSeqSalt             int64
+	randomSeqIncludeWorldSeed bool
+	randomSeqIncludeSeqID     bool
+	randomSeqCustomDefaults   bool
 	// playersSnap 是在线玩家列表的无锁快照（每次进出时重建）：
 	// 写缓冲 drain 在读循环每个包后遍历它（零分配零锁）。
 	playersSnap atomic.Pointer[[]*session]
@@ -283,6 +314,17 @@ type Server struct {
 	mobsEnabled bool
 	// wanderingTrader 是流浪商人生成/消失生命周期状态（仅 tick goroutine 读写）。
 	wanderingTrader wanderingTraderSpawner
+	// emptyWorldTicks / hadJoinedPlayer 对齐原版 1.21.9+ ServerLevel.emptyTime：
+	// 1.21.9 移除永久出生点区块后，无玩家时仅在存在 /forceload 强加载区块或
+	// 最后一名玩家离开后的 300 tick（EMPTY_TIME_NO_TICK）窗口内继续推进实体与计划刻。
+	emptyWorldTicks atomic.Int64
+	hadJoinedPlayer atomic.Bool
+	// sculkCursors 保存未耗尽的幽匿催发体传播游标，跨 tick 与存档持久化推进。
+	sculkCursorsMu sync.Mutex
+	sculkCursors   []sculkCursorRecord
+	// frostedIceTicks 保存服务端级（含离线/重载恢复）冰霜行者霜冰老化计划刻。
+	frostedIceMu    sync.Mutex
+	frostedIceTicks map[containerKey]int32
 	// 命令聊天使用的 chat_type 注册表 ID（emote / msg incoming/outgoing）。
 	chatTypeEmoteID       int32
 	chatTypeMsgIncomingID int32
@@ -521,11 +563,27 @@ type Server struct {
 	// （randState）分离的确定性随机源，天气与音高抖动共用，避免改变
 	// 既有测试依赖的 nextRandom 序列；weatherEnabled 为 false 时
 	// 完全不推进天气（测试通过 joinServer 关闭，保证既有用例的确定性）。
-	weatherMu      sync.Mutex
-	weather        weatherState
-	rainingFlag    atomic.Bool
-	fxRand         atomic.Uint64
-	weatherEnabled bool
+	weatherMu          sync.Mutex
+	weather            weatherState
+	rainingFlag        atomic.Bool
+	fxRand             atomic.Uint64
+	deterministicOrder bool
+	hibernating        atomic.Bool
+	hibernateMu        sync.Mutex
+	hibernatedDims     []world.Dimension
+	hibernateSince     atomic.Int64
+	hibernateCount     atomic.Int64
+	wakeCount          atomic.Int64
+	agentMu            sync.RWMutex
+	agents             map[string]*VirtualAgent
+	agentSnapshots     map[string]*MemorySnapshot
+	agentSnapSeq       atomic.Int64
+	weatherEnabled     bool
+
+	// 延迟光照重发队列（超大范围红石/爆炸分帧重发，不丢弃超额 dirty chunk）。
+	lightResendMu    sync.Mutex
+	lightResendQueue []lightResendEntry
+	lightResendSet   map[lightResendEntry]struct{}
 	// tickScratch 是 tick 热路径复用的临时切片（由单线程 tick 驱动填充，
 	// 见 tickScratch 的说明）。
 	tickScratch tickScratch
@@ -559,11 +617,13 @@ type Server struct {
 
 	// 幽匿（sculk）：传感器相位、尖啸者尖啸计时与尖啸警告等级，受
 	// sculkMu 保护（见 sculk.go）。
-	sculkMu          sync.Mutex
-	sculkSensors     map[containerKey]sculkSensorState
-	sculkShriekers   map[containerKey]int
-	sculkWarning     int
-	sculkWarningIdle int
+	sculkMu             sync.Mutex
+	sculkSensors        map[containerKey]sculkSensorState
+	sculkShriekers      map[containerKey]int
+	sculkWarning        int
+	sculkWarningIdle    int
+	sculkPlayerWarnings map[[16]byte]*sculkPlayerWarningState
+	sculkBloomTimers    map[containerKey]int
 	// creakingHearts 是鸣骇者心脏方块 → 绑定的鸣骇者实体 ID（受 entityMu
 	// 保护，见 creaking_heart.go）。
 	creakingHearts map[containerKey]int32
@@ -900,7 +960,8 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 	if !ok {
 		return nil, fmt.Errorf("未知游戏模式 %q", cfg.GameMode)
 	}
-	if err := checkWorldSeed(cfg.WorldDir, cfg.WorldSeed); err != nil {
+	seedChanged, err := handleWorldSeedChange(cfg.WorldDir, cfg.WorldSeed, cfg.WorldSeedChangePolicy)
+	if err != nil {
 		return nil, err
 	}
 	generator := overworldGenerator
@@ -919,6 +980,9 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 	}
 	// 区块加载跟踪：新加载的区块里可能有漏斗，需要在加载后立即注册。
 	gameWorld.EnableChunkLoadTracking()
+	if seedChanged && strings.EqualFold(strings.TrimSpace(cfg.WorldSeedChangePolicy), config.WorldSeedPolicyBlend) {
+		gameWorld.SetSeamBlending(true)
+	}
 	// 在线模式：为加密握手生成服务器密钥对（1024 位，与客户端兼容）。
 	var rsaKey *rsa.PrivateKey
 	if cfg.OnlineMode {
@@ -974,6 +1038,7 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 		spawns:                 make(map[world.Dimension]spawnPoint),
 		weatherEnabled:         true,
 	}
+	server.publishWorldsCacheLocked()
 	difficulty, _ := config.DifficultyID(cfg.Difficulty)
 	server.difficulty.Store(uint32(difficulty))
 	server.difficultyLockFlag.Store(cfg.DifficultyLocked)
@@ -1005,7 +1070,7 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 	server.campfires = make(map[containerKey]*campfireState)
 	server.beacons = make(map[containerKey]beaconSelection)
 	server.initBrewingItems()
-	bucketItemID, bucketLavaItemID = initFurnaceItems()
+	initFurnaceItems()
 	if server.registryPackets, server.tagsPacket, err = buildRegistryPackets(); err != nil {
 		// 世界预生成 worker 已启动，构造注册表失败时同样需要释放。
 		_ = gameWorld.Close()
@@ -1191,6 +1256,27 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 	// 避免长时间跑图导致内存占用持续增长。
 	startLoop(s.chunkUnloadLoop)
 	startLoop(s.forceloadLoop)
+	if s.config.RCONEnabled {
+		startLoop(s.rconLoop)
+	}
+	if s.config.QueryEnabled {
+		startLoop(s.queryLoop)
+	}
+	if s.config.ManagementServerEnabled {
+		startLoop(s.msmpLoop)
+	}
+	if s.config.MetricsEnabled {
+		startLoop(s.prometheusLoop)
+	}
+	if s.config.SnapshotEnabled {
+		startLoop(s.snapshotLoop)
+	}
+	if s.config.IdleHibernateSeconds > 0 {
+		startLoop(s.idleHibernateLoop)
+	}
+	if s.config.WebAdminEnabled {
+		startLoop(s.webAdminLoop)
+	}
 
 	var serveErr error
 	for {

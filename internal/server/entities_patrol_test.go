@@ -5,11 +5,14 @@
 package server
 
 import (
+	"bytes"
 	"math"
 	"testing"
 
 	"gmcs/internal/config"
+	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
+	"gmcs/internal/world"
 )
 
 // 巡逻队生成测试：玩家附近的掠夺者与唯一队长、和平/doMobSpawning/冷却
@@ -266,5 +269,66 @@ func TestPatrolDisabledWhenMaxMobsZero(t *testing.T) {
 
 	if active := patrolTestActive(instance); active != 0 {
 		t.Fatalf("max_mobs=0: active patrols = %d, want 0", active)
+	}
+}
+
+func TestPatrolAvoidsVillageAndVillagerPOIReacquire(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer instance.closeWorlds()
+	w := instance.testWorld()
+	if _, err := w.Chunk(0, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 村民重寻工作站 POI 并广播 Entity Event 14（happy_villager）。
+	var buf bytes.Buffer
+	watcher := &session{server: instance, writer: &buf, name: "VillagerWatcher"}
+	watcher.joined.Store(true)
+	watcher.setPlayerPosition(4.5, 64, 4.5, 0, 0)
+	instance.mu.Lock()
+	instance.players[[16]byte{9}] = watcher
+	instance.mu.Unlock()
+
+	lectern, ok := registry.BlockStateIDs["minecraft:lectern"]
+	if !ok {
+		t.Fatal("missing lectern state")
+	}
+	w.SetBlock(6, 64, 4, lectern)
+	villager := &mob{
+		ID:         88,
+		Kind:       mobVillager,
+		Dim:        world.DimensionOverworld,
+		X:          4.5,
+		Y:          64.0,
+		Z:          4.5,
+		Profession: villagerProfessionUnemployed,
+	}
+	instance.entityMu.Lock()
+	instance.mobs[villager.ID] = villager
+	instance.entityMu.Unlock()
+
+	if !instance.reacquireVillagerJobSite(villager, w) {
+		t.Fatal("expected villager to reacquire lectern job site")
+	}
+	if !villager.HasJobSite || villager.Profession != villagerProfessionLibrarian {
+		t.Fatalf("villager after reacquire: hasJobSite=%v prof=%d", villager.HasJobSite, villager.Profession)
+	}
+	wantEvt := protocol.EncodeEntityEvent(villager.ID, protocol.EntityEventVillagerHappy)
+	if !bytes.Contains(buf.Bytes(), wantEvt) {
+		t.Fatal("expected EntityEventVillagerHappy broadcast on job site acquisition")
+	}
+
+	// 2. 巡逻队与流浪商人规避 32 格内已认领 POI 的村庄。
+	if !instance.patrolAreaBlocked(world.DimensionOverworld, 10.0, 10.0) {
+		t.Fatal("expected patrolAreaBlocked=true within 32 blocks of village POI")
+	}
+	if instance.patrolAreaBlocked(world.DimensionOverworld, 100.0, 100.0) {
+		t.Fatal("expected patrolAreaBlocked=false far from village POI")
 	}
 }

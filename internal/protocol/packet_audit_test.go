@@ -552,6 +552,14 @@ var clientboundPackets = []clientboundPacketAudit{
 		oracle:     true,
 	},
 	{
+		name: "minecraft:code_of_conduct", id: 0x13, stage: packetStageConfiguration, encode: "EncodeCodeOfConduct",
+		sample: func() []byte {
+			return EncodeCodeOfConduct("Be nice.")
+		},
+		verifiedBy: []string{"TestEncodeCodeOfConduct"},
+		oracle:     false,
+	},
+	{
 		name: "minecraft:finish_configuration", id: 0x03, stage: packetStageConfiguration, encode: "EncodeFinishConfiguration",
 		sample: func() []byte {
 			return EncodeFinishConfiguration()
@@ -998,6 +1006,13 @@ var clientboundPackets = []clientboundPacketAudit{
 		oracle:     true,
 	},
 	{
+		name: "login:custom_query", id: 0x04, stage: packetStageLogin, encode: "EncodeLoginPluginRequest",
+		sample: func() []byte {
+			return EncodeLoginPluginRequest(1, VelocityForwardingChannel, []byte{VelocityForwardingMaxVersion})
+		},
+		verifiedBy: []string{"TestLoginPluginRequestAndResponseRoundTrip"},
+	},
+	{
 		name: "minecraft:container_set_data", id: 0x13, stage: packetStagePlay, encode: "EncodeSetContainerProperty",
 		sample: func() []byte {
 			return EncodeSetContainerProperty(3, 2, 100)
@@ -1313,6 +1328,53 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeTagQueryResponse(1, []byte{0x00})
 		},
 		verifiedBy: []string{"TestEncodeAndParseTagQueryResponse"},
+	},
+	{
+		name: "minecraft:waypoint", id: 0x88, stage: packetStagePlay, encode: "EncodeTrackedWaypoint",
+		sample: func() []byte {
+			return EncodeTrackedWaypoint(WaypointOpTrack, TrackedWaypoint{
+				UUID: [16]byte{1, 2, 3, 4},
+				Icon: WaypointIcon{Style: "minecraft:default", HasColor: true, Color: 0x00AAFF},
+				Type: WaypointTypeVec3i,
+				X:    10, Y: 64, Z: -5,
+			})
+		},
+		verifiedBy: []string{"TestTrackedWaypointRoundTrip"},
+	},
+	{
+		name: "minecraft:clear_dialog", id: 0x11, stage: packetStageConfiguration, encode: "EncodeConfigClearDialog",
+		sample: func() []byte {
+			return EncodeConfigClearDialog()
+		},
+		verifiedBy: []string{"TestDialogPacketsEncodeAndDecode"},
+	},
+	{
+		name: "minecraft:show_dialog", id: 0x12, stage: packetStageConfiguration, encode: "EncodeConfigShowDialog",
+		sample: func() []byte {
+			return EncodeConfigShowDialog([]byte{0x0A, 0x00})
+		},
+		verifiedBy: []string{"TestDialogPacketsEncodeAndDecode"},
+	},
+	{
+		name: "minecraft:clear_dialog", id: 0x89, stage: packetStagePlay, encode: "EncodePlayClearDialog",
+		sample: func() []byte {
+			return EncodePlayClearDialog()
+		},
+		verifiedBy: []string{"TestDialogPacketsEncodeAndDecode"},
+	},
+	{
+		name: "minecraft:show_dialog", id: 0x8A, stage: packetStagePlay, encode: "EncodePlayShowDialog",
+		sample: func() []byte {
+			return EncodePlayShowDialog(0, []byte{0x0A, 0x00})
+		},
+		verifiedBy: []string{"TestDialogPacketsEncodeAndDecode"},
+	},
+	{
+		name: "minecraft:set_entity_data", id: 0x61, stage: packetStagePlay, encode: "EncodeEntityMetadataEffectParticles",
+		sample: func() []byte {
+			return EncodeEntityMetadataEffectParticles(1, []int32{-16711936}, false)
+		},
+		verifiedBy: []string{"TestEncodeEntityMetadataEffectParticles"},
 	},
 }
 

@@ -164,7 +164,7 @@ type lootNumberProviderJSON struct {
 // 但结构错误、未知条目/数值提供器类型与非法区间会返回错误。
 func parseLootTable(data []byte) (lootTable, error) {
 	var wire lootTableJSON
-	if err := json.Unmarshal(data, &wire); err != nil {
+	if err := UnmarshalStrictJSON(data, &wire); err != nil {
 		return lootTable{}, fmt.Errorf("解析战利品表 JSON：%w", err)
 	}
 	if len(wire.Pools) == 0 {
@@ -379,7 +379,14 @@ type lootRollContext struct {
 	KilledByPlayer  bool
 	Luck            int32
 	OnFire          bool
+	IsBaby          bool
+	IsDirectDamage  bool
 	EntityType      string
+	EntityNBT       string
+	BlockName       string
+	BlockProperties map[string]string
+	BlockNBT        string
+	Tool            item.Stack
 	ExplosionRadius float64
 }
 
@@ -412,7 +419,7 @@ func rollLootTable(server *Server, table lootTable, ctx lootRollContext) []item.
 				continue
 			}
 			for _, stack := range lootEntryStacks(server, entry, ctx) {
-				stack = applyLootFunctions(server, pool.Functions, stack)
+				stack = applyLootFunctionsCtx(server, pool.Functions, stack, ctx)
 				drops = append(drops, splitLootStack(stack)...)
 			}
 		}
@@ -583,11 +590,11 @@ func lootConditionPass(server *Server, condition lootCondition, ctx lootRollCont
 	case lootConditionKilledByPlayer:
 		return ctx.KilledByPlayer
 	case lootConditionEntityProperties:
-		return lootEntityPropertiesPass(condition.Raw, ctx)
+		return lootEntityPropertiesPass(server, condition.Raw, ctx)
 	case lootConditionSurvivesExplosion:
 		return lootSurvivesExplosion(server, ctx)
 	default:
-		return false
+		return lootConditionPassExtended(server, condition, ctx)
 	}
 }
 
@@ -614,7 +621,7 @@ func lootSurvivesExplosion(server *Server, ctx lootRollContext) bool {
 // predicate.type、predicate.flags.is_on_fire 与 predicate.type_specific.type。
 // 任一可识别字段不匹配即失败；谓词中出现未知键时同样返回 false，避免把
 // 尚未理解的约束当成满足（宁可少给，也不错误多发）。
-func lootEntityPropertiesPass(raw json.RawMessage, ctx lootRollContext) bool {
+func lootEntityPropertiesPass(server *Server, raw json.RawMessage, ctx lootRollContext) bool {
 	var wire lootEntityPropertiesJSON
 	if err := json.Unmarshal(raw, &wire); err != nil {
 		return false
@@ -625,23 +632,66 @@ func lootEntityPropertiesPass(raw json.RawMessage, ctx lootRollContext) bool {
 	}
 	for key := range predicate {
 		switch key {
-		case "type", "flags", "type_specific":
+		case "type", "flags", "type_specific", "nbt", "location":
 		default:
 			return false
 		}
 	}
 	if value, ok := predicate["type"]; ok {
-		if !lootEntityTypeMatches(value, ctx.EntityType) {
+		if !lootMatchesNamedOrTag(server, "minecraft:entity_type", value, ctx.EntityType) {
 			return false
 		}
 	}
 	if value, ok := predicate["flags"]; ok {
-		if !lootEntityFlagsMatch(value, ctx.OnFire) {
+		if !lootEntityFlagsMatchCtx(value, ctx) {
 			return false
 		}
 	}
 	if value, ok := predicate["type_specific"]; ok {
 		if !lootEntityTypeSpecificMatch(value, ctx.EntityType) {
+			return false
+		}
+	}
+	if value, ok := predicate["nbt"]; ok {
+		var wantNBT string
+		if err := json.Unmarshal(value, &wantNBT); err != nil || !lootNBTSubsetMatch(ctx.EntityNBT, wantNBT) {
+			return false
+		}
+	}
+	if value, ok := predicate["location"]; ok {
+		locPred, ok := parseLootJSONObject(value)
+		if !ok {
+			return false
+		}
+		if blockRaw, exists := locPred["block"]; exists {
+			if !lootBlockPredicateMatch(server, blockRaw, ctx) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func lootEntityFlagsMatchCtx(raw json.RawMessage, ctx lootRollContext) bool {
+	flags, ok := parseLootJSONObject(raw)
+	if !ok {
+		return false
+	}
+	for key, value := range flags {
+		var want bool
+		if err := json.Unmarshal(value, &want); err != nil {
+			return false
+		}
+		switch key {
+		case "is_on_fire":
+			if ctx.OnFire != want {
+				return false
+			}
+		case "is_baby":
+			if ctx.IsBaby != want {
+				return false
+			}
+		default:
 			return false
 		}
 	}
@@ -670,28 +720,6 @@ func lootEntityTypeMatches(raw json.RawMessage, entityType string) bool {
 		return false
 	}
 	return entityType == want
-}
-
-// lootEntityFlagsMatch 只识别 flags.is_on_fire；未知 flags 键返回 false。
-func lootEntityFlagsMatch(raw json.RawMessage, onFire bool) bool {
-	flags, ok := parseLootJSONObject(raw)
-	if !ok {
-		return false
-	}
-	for key := range flags {
-		if key != "is_on_fire" {
-			return false
-		}
-	}
-	value, ok := flags["is_on_fire"]
-	if !ok {
-		return true
-	}
-	var want bool
-	if err := json.Unmarshal(value, &want); err != nil {
-		return false
-	}
-	return onFire == want
 }
 
 // lootEntityTypeSpecificMatch 只识别 type_specific.type；其它变体字段
@@ -765,7 +793,7 @@ func lootEntryStacksAfterConditions(server *Server, entry lootEntry, ctx lootRol
 		return nil
 	}
 	for i := range stacks {
-		stacks[i] = applyLootFunctions(server, entry.Functions, stacks[i])
+		stacks[i] = applyLootFunctionsCtx(server, entry.Functions, stacks[i], ctx)
 	}
 	return stacks
 }
@@ -787,7 +815,7 @@ func normalizeLootItemTag(name string) string {
 // 标签不存在或没有任何成员时返回 false（不产出掉落）；成员 ID 不是有效
 // 物品或为 air 时同样跳过，避免生成无效堆栈。
 func randomLootTagStack(server *Server, tagName string) (item.Stack, bool) {
-	members := registry.SyncTagEntries("minecraft:item", tagName)
+	members := server.resolveDatapackItemTagIDs(tagName)
 	if len(members) == 0 {
 		return item.Stack{}, false
 	}
@@ -833,10 +861,12 @@ type lootSetNameJSON struct {
 	Target string          `json:"target"`
 }
 
-// applyLootFunctions 依次应用函数；未实现的函数保持堆栈不变。
-func applyLootFunctions(server *Server, functions []lootFunction, stack item.Stack) item.Stack {
+func applyLootFunctionsCtx(server *Server, functions []lootFunction, stack item.Stack, ctx lootRollContext) item.Stack {
 	for i := range functions {
-		stack = applyLootFunction(server, functions[i], stack)
+		if !lootFunctionConditionsPass(server, functions[i].Raw, ctx) {
+			continue
+		}
+		stack = applyLootFunctionCtx(server, functions[i], stack, ctx)
 	}
 	return stack
 }
@@ -847,7 +877,7 @@ func applyLootFunctions(server *Server, functions []lootFunction, stack item.Sta
 // minecraft:enchant_randomly（含 options 附魔标签）与 minecraft:set_name
 // （仅 custom_name 纯文本近似）；looting_enchant 等其它函数在解析时保留，
 // 抽取时忽略，即不修改堆栈。set_count 的结果数量<=0 时返回空堆栈。
-func applyLootFunction(server *Server, function lootFunction, stack item.Stack) item.Stack {
+func applyLootFunctionCtx(server *Server, function lootFunction, stack item.Stack, ctx lootRollContext) item.Stack {
 	switch function.Type {
 	case lootFunctionSetCount:
 		return applyLootSetCount(server, function.Raw, stack)
@@ -858,7 +888,7 @@ func applyLootFunction(server *Server, function lootFunction, stack item.Stack) 
 	case lootFunctionSetName:
 		return applyLootSetName(function.Raw, stack)
 	default:
-		return stack
+		return applyLootFunctionExtended(server, function, stack, ctx)
 	}
 }
 
@@ -1018,7 +1048,7 @@ func applyLootEnchantRandomly(server *Server, raw json.RawMessage, stack item.St
 	if wire.OnlyCompatible != nil {
 		onlyCompatible = *wire.OnlyCompatible
 	}
-	options, restricted := lootEnchantOptions(wire.Options)
+	options, restricted := lootEnchantOptionsForServer(server, wire.Options)
 	candidates := lootEnchantCandidates(options, restricted, stack.ItemID, onlyCompatible)
 	if len(candidates) == 0 {
 		return stack
@@ -1038,6 +1068,10 @@ func applyLootEnchantRandomly(server *Server, raw json.RawMessage, stack item.St
 // 标签；形状非法（如顶层裸附魔 ID、未建模的内联标签）返回 (nil, true)，
 // 调用方据此不发放附魔，遵循本文件「宁可少给」的策略。
 func lootEnchantOptions(raw json.RawMessage) ([]int32, bool) {
+	return lootEnchantOptionsForServer(nil, raw)
+}
+
+func lootEnchantOptionsForServer(server *Server, raw json.RawMessage) ([]int32, bool) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return nil, false
@@ -1047,7 +1081,7 @@ func lootEnchantOptions(raw json.RawMessage) ([]int32, bool) {
 		if err := json.Unmarshal(trimmed, &name); err != nil {
 			return nil, true
 		}
-		return lootEnchantTagOptions(name), true
+		return lootEnchantTagOptionsForServer(server, name), true
 	}
 	var entries []json.RawMessage
 	if err := json.Unmarshal(trimmed, &entries); err != nil {
@@ -1062,9 +1096,7 @@ func lootEnchantOptions(raw json.RawMessage) ([]int32, bool) {
 	return ids, true
 }
 
-// lootEnchantTagOptions 把 "#namespace:tag" 展开为 minecraft:enchantment
-// 标签成员；非标签字符串或空标签返回空列表（候选受限但没有可用附魔）。
-func lootEnchantTagOptions(name string) []int32 {
+func lootEnchantTagOptionsForServer(server *Server, name string) []int32 {
 	name = strings.TrimSpace(name)
 	if !strings.HasPrefix(name, "#") {
 		return nil
@@ -1075,6 +1107,9 @@ func lootEnchantTagOptions(name string) []int32 {
 	}
 	if !strings.Contains(tag, ":") {
 		tag = "minecraft:" + tag
+	}
+	if server != nil {
+		return server.resolveDatapackEnchantmentTagIDs(tag)
 	}
 	return append([]int32(nil), registry.SyncTagEntries("minecraft:enchantment", tag)...)
 }
@@ -1246,6 +1281,9 @@ func (s *Server) ensureLootTablesLoaded() {
 
 	if err := s.loadLootTableDatapack(s.config.WorldDir); err != nil {
 		slog.Warn("加载战利品表数据包失败", "dir", s.config.WorldDir, "error", err)
+	}
+	if err := s.loadDatapackTags(s.config.WorldDir); err != nil {
+		slog.Warn("加载数据包标签失败", "dir", s.config.WorldDir, "error", err)
 	}
 	s.lootMu.Lock()
 	if s.lootTables == nil {

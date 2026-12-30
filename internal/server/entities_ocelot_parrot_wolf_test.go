@@ -300,3 +300,49 @@ func TestWolfShakesWaterOnLandWithCooldown(t *testing.T) {
 		t.Fatal("冷却结束后湿狼应再次抖水")
 	}
 }
+
+func TestWolfWetInRainAndShakesDryUnderCover(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer instance.closeWorlds()
+	w := instance.testWorld()
+	if _, err := w.Chunk(0, 0); err != nil {
+		t.Fatal(err)
+	}
+	w.SetBiome(4, 4, world.BiomePlains)
+	stone, ok := registry.BlockStateIDs["minecraft:stone"]
+	if !ok {
+		t.Fatal("missing stone state")
+	}
+	w.SetBlock(4, 63, 4, stone)
+	for y := 64; y <= 90; y++ {
+		w.SetBlock(4, y, 4, world.AirBlock)
+	}
+	wolf := &mob{ID: 55, Kind: mobWolf, Dim: world.DimensionOverworld, X: 4.5, Y: 64.0, Z: 4.5}
+
+	// 下雨且露天时狼变湿且不抖水。
+	instance.weather.raining = true
+	instance.weather.rainLevel = 1.0
+	instance.rainingFlag.Store(true)
+	if _, shook := instance.tickWolfShakeLocked(w, wolf); shook {
+		t.Fatal("wolf should not shake while exposed to rain")
+	}
+	if !wolf.WolfWet {
+		t.Fatal("wolf should become wet when exposed to rain")
+	}
+
+	// 头顶加遮挡后（或停雨后）狼在陆地抖干并清除湿身。
+	w.SetBlock(4, 68, 4, stone)
+	env, shook := instance.tickWolfShakeLocked(w, wolf)
+	if !shook || len(env.packets) == 0 {
+		t.Fatal("wolf should shake dry under cover")
+	}
+	if wolf.WolfWet {
+		t.Fatal("wolf should clear WolfWet after shaking dry")
+	}
+}

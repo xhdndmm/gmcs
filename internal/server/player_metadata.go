@@ -5,12 +5,14 @@
 package server
 
 import (
+	"encoding/hex"
 	"math"
 	"sync"
 
 	"gmcs/internal/config"
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
 )
 
 // HumanoidArm 的线上枚举值（0=左、1=右）。客户端 Client Information 的
@@ -261,6 +263,8 @@ func (s *Server) respawnShoulderParrot(player *session, snapshot *shoulderParrot
 		m.CustomName = snapshot.customName
 		m.CustomNameVisible = snapshot.customNameVisible
 		m.Equipment = snapshot.equipment
+		// 原版 ShoulderRidingEntity.RIDE_COOLDOWN = 100 tick，避免刚下肩立即重新落肩。
+		m.ParrotShoulderCooldown = parrotShoulderDismountCooldown
 	})
 }
 
@@ -293,7 +297,93 @@ func (s *Server) tickPlayerShoulders(players []*session) {
 		if s.worldAge.Load()%shoulderParrotResyncTicks == 0 {
 			s.broadcastShoulderParrots(player)
 		}
+		// 肩部环境音：每 80 tick 在玩家位置广播一次鹦鹉环境音。
+		if s.worldAge.Load()%shoulderParrotAmbientTicks == 0 {
+			s.broadcastShoulderParrotAmbient(player)
+		}
 	}
+}
+
+const shoulderParrotAmbientTicks = 80
+
+type pendingShoulderMount struct {
+	mobID int32
+	owner *session
+}
+
+func hasFreeShoulderSlot(player *session) bool {
+	if player == nil {
+		return false
+	}
+	playerShoulderParrots.Lock()
+	slots := playerShoulderParrots.players[player.uuid]
+	free := slots == nil || slots.left == nil || slots.right == nil
+	playerShoulderParrots.Unlock()
+	return free
+}
+
+func ownerCanAcceptShoulderParrot(player *session) bool {
+	if player == nil || !player.isJoined() || player.isDead() ||
+		player.gameModeID() == uint8(config.GameModeSpectator) ||
+		player.sneaking || player.mountedVehicle.Load() != 0 ||
+		player.airborne.Load() || player.isSleeping() ||
+		playerInWaterOrPowderSnow(player) {
+		return false
+	}
+	return hasFreeShoulderSlot(player)
+}
+
+// mountParrotOnShoulder 由 LandOnOwnersShoulderGoal 在 entityMu 外调用，把
+// 贴近主人的已驯服鹦鹉自然落肩并同步玩家肩部元数据。
+func (s *Server) mountParrotOnShoulder(player *session, mobID int32) bool {
+	if !ownerCanAcceptShoulderParrot(player) {
+		return false
+	}
+	px, py, pz, _, _ := player.playerPosition()
+	s.entityMu.Lock()
+	m := s.mobs[mobID]
+	if m == nil || m.Dead || m.Kind != mobParrot || !m.Tamed || m.Sitting ||
+		m.Owner != player.name || m.Dim != player.dimensionID() ||
+		m.Passenger != nil || m.LeashHolder != ([16]byte{}) ||
+		math.Hypot(px-m.X, pz-m.Z) > 2.5 || math.Abs(py-m.Y) > 2.5 {
+		s.entityMu.Unlock()
+		return false
+	}
+	snapshot := shoulderParrotSnapshot{
+		uuid:              m.UUID,
+		health:            m.Health,
+		yaw:               m.Yaw,
+		pitch:             m.Pitch,
+		sitting:           false,
+		customName:        m.CustomName,
+		customNameVisible: m.CustomNameVisible,
+		equipment:         m.Equipment,
+	}
+	if !storeShoulderParrot(player, snapshot) {
+		s.entityMu.Unlock()
+		return false
+	}
+	id, dim, x, z := m.ID, m.Dim, m.X, m.Z
+	delete(s.mobs, id)
+	s.entityMu.Unlock()
+
+	s.untrackEntityEverywhere(id)
+	remove := protocol.EncodeRemoveEntities([]int32{id})
+	player.tryWrite(remove)
+	s.writeToNearbyPlayers(remove, dim, x, z, player)
+	s.broadcastShoulderParrots(player)
+	return true
+}
+
+func (s *Server) broadcastShoulderParrotAmbient(player *session) {
+	soundID, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.parrot.ambient")
+	if !ok {
+		return
+	}
+	x, y, z, _, _ := player.playerPosition()
+	packet := protocol.EncodeSoundEffect(soundID, protocol.SoundCategoryNeutral, x, y+1.6, z, 0.7, 1.0, 0)
+	player.tryWrite(packet)
+	s.writeToNearbyPlayers(packet, player.dimensionID(), x, z, player)
 }
 
 // playerInWaterOrPowderSnow 对应原版 ServerPlayer.handleShoulderEntities 的
@@ -306,4 +396,95 @@ func playerInWaterOrPowderSnow(player *session) bool {
 	x, y, z, _, _ := player.playerPosition()
 	box := playerBox(x, y, z)
 	return boxInWater(w, box) || environmentInBox(w, box).powderSnow
+}
+
+// shoulderParrotRecord 是玩家肩乘鹦鹉的持久化结构。
+type shoulderParrotRecord struct {
+	UUID              string       `json:"uuid,omitempty"`
+	Health            float32      `json:"health,omitempty"`
+	Yaw               float32      `json:"yaw,omitempty"`
+	Pitch             float32      `json:"pitch,omitempty"`
+	Sitting           bool         `json:"sitting,omitempty"`
+	CustomName        string       `json:"custom_name,omitempty"`
+	CustomNameVisible bool         `json:"custom_name_visible,omitempty"`
+	Equipment         []playerItem `json:"equipment,omitempty"`
+}
+
+func encodeShoulderParrotRecord(snap *shoulderParrotSnapshot) *shoulderParrotRecord {
+	if snap == nil {
+		return nil
+	}
+	rec := &shoulderParrotRecord{
+		UUID:              hex.EncodeToString(snap.uuid[:]),
+		Health:            snap.health,
+		Yaw:               snap.yaw,
+		Pitch:             snap.pitch,
+		Sitting:           snap.sitting,
+		CustomName:        snap.customName,
+		CustomNameVisible: snap.customNameVisible,
+	}
+	for slot, stack := range snap.equipment {
+		if stack.IsEmpty() {
+			continue
+		}
+		if encoded := storedMobHeldItem(stack); encoded != nil {
+			encoded.Slot = slot
+			rec.Equipment = append(rec.Equipment, *encoded)
+		}
+	}
+	return rec
+}
+
+func decodeShoulderParrotRecord(rec *shoulderParrotRecord) *shoulderParrotSnapshot {
+	if rec == nil {
+		return nil
+	}
+	snap := &shoulderParrotSnapshot{
+		health:            rec.Health,
+		yaw:               rec.Yaw,
+		pitch:             rec.Pitch,
+		sitting:           rec.Sitting,
+		customName:        rec.CustomName,
+		customNameVisible: rec.CustomNameVisible,
+	}
+	if raw, err := hex.DecodeString(rec.UUID); err == nil && len(raw) == 16 {
+		copy(snap.uuid[:], raw)
+	}
+	if snap.health <= 0 {
+		snap.health = 6
+	}
+	for _, entry := range rec.Equipment {
+		if entry.Slot < 0 || entry.Slot >= protocol.EquipmentSlotCount {
+			continue
+		}
+		e := entry
+		if stack := loadMobHeldItem(&e); !stack.IsEmpty() {
+			snap.equipment[entry.Slot] = stack
+		}
+	}
+	return snap
+}
+
+// snapshotShoulderParrots 导出玩家当前左右肩的持久化记录。
+func snapshotShoulderParrots(uuid [16]byte) (left, right *shoulderParrotRecord) {
+	playerShoulderParrots.Lock()
+	defer playerShoulderParrots.Unlock()
+	slots := playerShoulderParrots.players[uuid]
+	if slots == nil {
+		return nil, nil
+	}
+	return encodeShoulderParrotRecord(slots.left), encodeShoulderParrotRecord(slots.right)
+}
+
+// restoreShoulderParrots 从玩家存档恢复左右肩鹦鹉快照。
+func restoreShoulderParrots(uuid [16]byte, left, right *shoulderParrotRecord) {
+	l := decodeShoulderParrotRecord(left)
+	r := decodeShoulderParrotRecord(right)
+	playerShoulderParrots.Lock()
+	defer playerShoulderParrots.Unlock()
+	if l == nil && r == nil {
+		delete(playerShoulderParrots.players, uuid)
+		return
+	}
+	playerShoulderParrots.players[uuid] = &shoulderParrotSlots{left: l, right: r}
 }

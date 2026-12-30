@@ -2,6 +2,7 @@ package server
 
 import (
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -188,6 +189,9 @@ func (s *Server) handleWaypointModify(player *session, source commandSource, arg
 			cfg.Style = ""
 			s.saveWaypointConfigLocked(target.uuid, cfg)
 			s.waypointMu.Unlock()
+			if target.player != nil {
+				s.broadcastPlayerWaypointUpdate(target.player, protocol.WaypointOpUpdate)
+			}
 			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已重置 %s 的路径点样式", target.name)))
 			return commandSuccess(1)
 		case action == "set" && len(args) == 4:
@@ -200,6 +204,9 @@ func (s *Server) handleWaypointModify(player *session, source commandSource, arg
 			cfg.Style = styleID
 			s.saveWaypointConfigLocked(target.uuid, cfg)
 			s.waypointMu.Unlock()
+			if target.player != nil {
+				s.broadcastPlayerWaypointUpdate(target.player, protocol.WaypointOpUpdate)
+			}
 			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已将 %s 的路径点样式设为 %s", target.name, styleID)))
 			return commandSuccess(1)
 		default:
@@ -233,4 +240,75 @@ func parseWaypointHexColor(raw string) (int32, bool) {
 		return 0, false
 	}
 	return int32(v), true
+}
+
+const (
+	// waypointVec3iMaxDist 与 waypointChunkMaxDist 对应原版 ServerWaypointManager 的
+	// 距离分档（332 格内发 Vec3i，1024 格内发 Chunk，更远发 Azimuth 方位角）。
+	waypointVec3iMaxDist = 332.0
+	waypointChunkMaxDist = 1024.0
+)
+
+// waypointPacketForObserver 按目标的 waypoint_transmit_range 与观察者的
+// waypoint_receive_range 计算应发送给 observer 的 ClientboundTrackedWaypointPacket。
+// 若超出范围或任一范围 <= 0，op 为 Untrack 时返回 Untrack 包，否则返回 nil。
+func (s *Server) waypointPacketForObserver(observer, target *session, op protocol.WaypointOperation) []byte {
+	if observer == nil || target == nil || observer == target {
+		return nil
+	}
+	if !observer.isJoined() || !target.isJoined() || target.isDead() || observer.dimensionID() != target.dimensionID() {
+		return nil
+	}
+	cfg, _ := s.waypointIconFor(target.uuid)
+	icon := protocol.WaypointIcon{Style: cfg.Style, HasColor: cfg.HasColor, Color: cfg.Color}
+	if op == protocol.WaypointOpUntrack {
+		return protocol.EncodeTrackedWaypoint(protocol.WaypointOpUntrack, protocol.TrackedWaypoint{
+			UUID: target.uuid,
+			Icon: icon,
+			Type: protocol.WaypointTypeEmpty,
+		})
+	}
+	txRange := target.attributeValue(attrWaypointTransmitRange)
+	rxRange := observer.attributeValue(attrWaypointReceiveRange)
+	maxRange := txRange
+	if rxRange < maxRange {
+		maxRange = rxRange
+	}
+	ox, _, oz, _, _ := observer.playerPosition()
+	tx, ty, tz, _, _ := target.playerPosition()
+	dist := math.Hypot(tx-ox, tz-oz)
+	if maxRange <= 0 || dist > maxRange {
+		return nil
+	}
+	wp := protocol.TrackedWaypoint{
+		UUID: target.uuid,
+		Icon: icon,
+	}
+	switch {
+	case dist <= waypointVec3iMaxDist:
+		wp.Type = protocol.WaypointTypeVec3i
+		wp.X = int32(math.Floor(tx))
+		wp.Y = int32(math.Floor(ty))
+		wp.Z = int32(math.Floor(tz))
+	case dist <= waypointChunkMaxDist:
+		wp.Type = protocol.WaypointTypeChunk
+		wp.ChunkX = int32(math.Floor(tx)) >> 4
+		wp.ChunkZ = int32(math.Floor(tz)) >> 4
+	default:
+		wp.Type = protocol.WaypointTypeAzimuth
+		wp.Azimuth = float32(math.Atan2(tz-oz, tx-ox))
+	}
+	return protocol.EncodeTrackedWaypoint(op, wp)
+}
+
+// broadcastPlayerWaypointUpdate 向同维度内满足收发范围约束的其他玩家发送定位条更新包。
+func (s *Server) broadcastPlayerWaypointUpdate(target *session, op protocol.WaypointOperation) {
+	if target == nil || !target.isJoined() {
+		return
+	}
+	for _, observer := range s.playerSnapshot() {
+		if packet := s.waypointPacketForObserver(observer, target, op); packet != nil {
+			observer.tryWrite(packet)
+		}
+	}
 }

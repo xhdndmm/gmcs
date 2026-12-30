@@ -70,7 +70,7 @@ func ParsePackMeta(data []byte) (PackMeta, error) {
 			SupportedFormats json.RawMessage `json:"supported_formats"`
 		} `json:"pack"`
 	}
-	if err := json.Unmarshal(data, &root); err != nil {
+	if err := UnmarshalStrictJSON(data, &root); err != nil {
 		return PackMeta{}, fmt.Errorf("解析 pack.mcmeta 失败：%w", err)
 	}
 	if root.Pack == nil {

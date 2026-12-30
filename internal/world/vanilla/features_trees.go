@@ -5,9 +5,10 @@
 package vanilla
 
 import (
+	"cmp"
 	"fmt"
 	"math"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 
@@ -15,8 +16,8 @@ import (
 )
 
 func sortFeaturePositionsByY(positions []featurePosition) {
-	sort.SliceStable(positions, func(i, j int) bool {
-		return positions[i].y < positions[j].y
+	slices.SortStableFunc(positions, func(a, b featurePosition) int {
+		return cmp.Compare(a.y, b.y)
 	})
 }
 
@@ -199,7 +200,7 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, world *featureWorld,
 					}
 					px, pz := log.x+direction.dx, log.z+direction.dz
 					if treeViewInRange(chunk, world, px, log.y, pz) && treeViewBlockAt(chunk, world, px, log.y, pz).IsAir() {
-						setDecoration(px, log.y, pz, vineState(multifaceDirections[direction.opposite].name))
+						setDecoration(px, log.y, pz, vineStaticState(multifaceDirections[direction.opposite].name))
 					}
 				}
 			}
@@ -215,7 +216,7 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, world *featureWorld,
 					if !treeViewInRange(chunk, world, px, py, pz) || !treeViewBlockAt(chunk, world, px, py, pz).IsAir() {
 						continue
 					}
-					vine := vineState(multifaceDirections[direction.opposite].name)
+					vine := vineStaticState(multifaceDirections[direction.opposite].name)
 					setDecoration(px, py, pz, vine)
 					for extension := 1; extension <= 4; extension++ {
 						if !treeViewInRange(chunk, world, px, py-extension, pz) || !treeViewBlockAt(chunk, world, px, py-extension, pz).IsAir() {
@@ -344,13 +345,13 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, world *featureWorld,
 				if log.y != lowestY {
 					continue
 				}
-				minX = minInt(minX, log.x)
-				maxX = maxInt(maxX, log.x)
-				minZ = minInt(minZ, log.z)
-				maxZ = maxInt(maxZ, log.z)
+				minX = min(minX, log.x)
+				maxX = max(maxX, log.x)
+				minZ = min(minZ, log.z)
+				maxZ = max(maxZ, log.z)
 			}
-			radius := maxInt(decorator.radius, 0)
-			vertical := maxInt(decorator.height, 0)
+			radius := max(decorator.radius, 0)
+			vertical := max(decorator.height, 0)
 			tries := decorator.tries
 			if tries <= 0 {
 				tries = 128
@@ -396,9 +397,9 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, world *featureWorld,
 			sortFeaturePositionsByY(orderedLeaves)
 			shuffleFeaturePositions(random, orderedLeaves)
 			excluded := make(map[[3]int]struct{})
-			radiusXZ := maxInt(decorator.exclusionRadiusXZ, 0)
-			radiusY := maxInt(decorator.exclusionRadiusY, 0)
-			requiredEmpty := maxInt(decorator.requiredEmptyBlocks, 0)
+			radiusXZ := max(decorator.exclusionRadiusXZ, 0)
+			radiusY := max(decorator.exclusionRadiusY, 0)
+			requiredEmpty := max(decorator.requiredEmptyBlocks, 0)
 			for _, leaf := range orderedLeaves {
 				direction := decorator.directions[random.nextIntBounded(len(decorator.directions))]
 				dx, dy, dz := 0, 0, 0
@@ -527,9 +528,9 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, world *featureWorld,
 			sortFeaturePositionsByY(leavesForHive)
 			levelY := 0
 			if len(leavesForHive) > 0 {
-				levelY = maxInt(leavesForHive[0].y-1, lowestLogY+1)
+				levelY = max(leavesForHive[0].y-1, lowestLogY+1)
 			} else {
-				levelY = minInt(lowestLogY+1+random.nextIntBounded(3), highestLogY)
+				levelY = min(lowestLogY+1+random.nextIntBounded(3), highestLogY)
 			}
 			candidates := make([]featurePosition, 0, len(logs)*3)
 			for _, log := range logs {
@@ -592,7 +593,7 @@ func (r *Router) treeLogPositions(chunk *GeneratedChunk, world *featureWorld, co
 	// 直树干只有一个 x/z；直接返回当前树干的 log，避免把邻近树的 log
 	// 误当作本树 PlaceOnGroundDecorator 的最低层包围盒。
 	if configuration.trunkType == "minecraft:straight_trunk_placer" {
-		logs := make([]featurePosition, 0, maxInt(height, 0))
+		logs := make([]featurePosition, 0, max(height, 0))
 		for offset := 0; offset < height; offset++ {
 			logs = append(logs, featurePosition{x: x, y: y + offset, z: z})
 		}
@@ -644,44 +645,7 @@ func treeViewHeightmap(chunk *GeneratedChunk, world *featureWorld, x, z int, kin
 	if world == nil {
 		return chunkHeightmap(chunk, x, z, kind)
 	}
-	// *_WG 高度图在官方 ChunkStatus 中只维护到 surface 阶段，carvers/features
-	// 不再更新它们；使用 featureWorld 冻结的快照，避免逐格扫描 384 层并
-	// 受当前地物/邻区写入影响。
-	switch kind {
-	case "OCEAN_FLOOR_WG":
-		return world.OceanFloorHeight(x, z)
-	case "WORLD_SURFACE_WG":
-		return world.SurfaceHeight(x, z)
-	}
-	if x < chunk.MinX || x >= chunk.MinX+16 || z < chunk.MinZ || z >= chunk.MinZ+16 {
-		// 邻区块也必须在 3×3 范围内；world.BlockAt 会处理。
-		if !world.coversChunk(x, z) {
-			return chunk.MinY - 1
-		}
-	}
-	for y := chunk.MinY + chunk.Height - 1; y >= chunk.MinY; y-- {
-		block := world.BlockAt(x, y, z)
-		switch kind {
-		case "OCEAN_FLOOR", "OCEAN_FLOOR_WG":
-			if heightmapOceanFloorSolid(block) {
-				return y
-			}
-		case "MOTION_BLOCKING":
-			// 官方 MOTION_BLOCKING = blocksMotion || 含流体。
-			if heightmapOceanFloorSolid(block) || block.HasFluid() {
-				return y
-			}
-		case "MOTION_BLOCKING_NO_LEAVES":
-			if (heightmapOceanFloorSolid(block) || block.HasFluid()) && !isLeafBlock(block.Name) {
-				return y
-			}
-		default:
-			if !block.IsAir() {
-				return y
-			}
-		}
-	}
-	return chunk.MinY - 1
+	return world.ColumnHeightmap(x, z, kind)
 }
 
 // addPaleMossHanger 从指定空中位置向下挂 pale_moss_carpet；与原版
@@ -760,7 +724,7 @@ func (r *Router) sampleTreeFoliageHeight(random *legacyRandom, configuration tre
 func (r *Router) sampleTreeFoliageRadius(random *legacyRandom, configuration treeConfiguration, heightArg int) int {
 	radius := configuration.foliageRadius.sample(random)
 	if configuration.foliageType == "minecraft:pine_foliage_placer" {
-		radius += random.nextIntBounded(maxInt(heightArg+1, 1))
+		radius += random.nextIntBounded(max(heightArg+1, 1))
 	}
 	return radius
 }
@@ -822,7 +786,7 @@ func (r *Router) placeSpruceFoliage(chunk *GeneratedChunk, world *featureWorld, 
 		if current >= limit {
 			current = step
 			step = 1
-			limit = minInt(limit+1, radius+attachment.radiusOffset)
+			limit = min(limit+1, radius+attachment.radiusOffset)
 		} else {
 			current++
 		}
@@ -932,17 +896,20 @@ func (r *Router) placeOre(world *featureWorld, random *legacyRandom, configurati
 	}
 	// 官方先剔除被更大的椭球完全覆盖的椭球。
 	for i := 0; i < targetCount-1; i++ {
-		if centers[i*4+3] <= 0 {
+		ciR := centers[i*4+3]
+		if ciR <= 0 {
 			continue
 		}
+		ciX, ciY, ciZ := centers[i*4], centers[i*4+1], centers[i*4+2]
 		for j := i + 1; j < targetCount; j++ {
-			if centers[j*4+3] <= 0 {
+			cjR := centers[j*4+3]
+			if cjR <= 0 {
 				continue
 			}
-			dx := centers[i*4] - centers[j*4]
-			dy := centers[i*4+1] - centers[j*4+1]
-			dz := centers[i*4+2] - centers[j*4+2]
-			dr := centers[i*4+3] - centers[j*4+3]
+			dx := ciX - centers[j*4]
+			dy := ciY - centers[j*4+1]
+			dz := ciZ - centers[j*4+2]
+			dr := ciR - cjR
 			if dr*dr <= dx*dx+dy*dy+dz*dz {
 				continue
 			}
@@ -950,6 +917,7 @@ func (r *Router) placeOre(world *featureWorld, random *legacyRandom, configurati
 				centers[j*4+3] = -1
 			} else {
 				centers[i*4+3] = -1
+				break
 			}
 		}
 	}
@@ -971,8 +939,18 @@ func (r *Router) placeOre(world *featureWorld, random *legacyRandom, configurati
 			oreVisitedPool.Put(visPtr)
 		}
 	}()
-	worldMinY := world.source.MinY
-	worldMaxY := worldMinY + world.source.Height - 1
+	src := world.source
+	srcBlocks := src.blocks
+	srcMinX := src.MinX
+	srcMaxX := srcMinX + 15
+	srcMinZ := src.MinZ
+	srcMaxZ := srcMinZ + 15
+	worldMinY := src.MinY
+	worldMaxY := worldMinY + src.Height - 1
+	covMinX := (src.ChunkX - 1) << 4
+	covMaxX := ((src.ChunkX + 2) << 4) - 1
+	covMinZ := (src.ChunkZ - 1) << 4
+	covMaxZ := ((src.ChunkZ + 2) << 4) - 1
 	strideZ := sizeX * sizeY
 	for i := 0; i < targetCount; i++ {
 		ellipsoidRadius := centers[i*4+3]
@@ -980,38 +958,67 @@ func (r *Router) placeOre(world *featureWorld, random *legacyRandom, configurati
 			continue
 		}
 		centerX, centerY, centerZ := centers[i*4], centers[i*4+1], centers[i*4+2]
-		startX := maxInt(int(math.Floor(centerX-ellipsoidRadius)), minX)
-		startY := maxInt(int(math.Floor(centerY-ellipsoidRadius)), minY)
-		startZ := maxInt(int(math.Floor(centerZ-ellipsoidRadius)), minZ)
-		endX := maxInt(int(math.Floor(centerX+ellipsoidRadius)), startX)
-		endY := maxInt(int(math.Floor(centerY+ellipsoidRadius)), startY)
-		endZ := maxInt(int(math.Floor(centerZ+ellipsoidRadius)), startZ)
+		startX := max(int(math.Floor(centerX-ellipsoidRadius)), minX)
+		startY := max(int(math.Floor(centerY-ellipsoidRadius)), minY)
+		startZ := max(int(math.Floor(centerZ-ellipsoidRadius)), minZ)
+		endX := max(int(math.Floor(centerX+ellipsoidRadius)), startX)
+		endY := max(int(math.Floor(centerY+ellipsoidRadius)), startY)
+		endZ := max(int(math.Floor(centerZ+ellipsoidRadius)), startZ)
+		if startX < covMinX {
+			startX = covMinX
+		}
+		if endX > covMaxX {
+			endX = covMaxX
+		}
+		if startZ < covMinZ {
+			startZ = covMinZ
+		}
+		if endZ > covMaxZ {
+			endZ = covMaxZ
+		}
 		if startY < worldMinY {
 			startY = worldMinY
 		}
 		if endY > worldMaxY {
 			endY = worldMaxY
 		}
-		if startY > endY {
+		if startX > endX || startY > endY || startZ > endZ {
 			continue
 		}
 		for x := startX; x <= endX; x++ {
-			nx := (float64(x) + 0.5 - centerX) / ellipsoidRadius
+			dx := float64(x) + 0.5 - centerX
+			nx := dx / ellipsoidRadius
 			nx2 := nx * nx
 			if nx2 >= 1 {
+				if dx >= 0 {
+					break
+				}
 				continue
 			}
 			dxBase := x - minX
+			inSrcX := x >= srcMinX && x <= srcMaxX
+			srcXLocal := x - srcMinX
 			for y := startY; y <= endY; y++ {
-				ny := (float64(y) + 0.5 - centerY) / ellipsoidRadius
+				dy := float64(y) + 0.5 - centerY
+				ny := dy / ellipsoidRadius
 				nx2ny2 := nx2 + ny*ny
 				if nx2ny2 >= 1 {
+					if dy >= 0 {
+						break
+					}
 					continue
 				}
 				xyBase := dxBase + (y-minY)*sizeX
+				yBit := uint32(1) << uint((y-worldMinY)>>4)
+				srcDirect := inSrcX && ((world.overlaySecMask[1][1]|world.priorSecMask[1][1])&yBit) == 0
+				srcYBase := (y-worldMinY)*256 + srcXLocal
 				for z := startZ; z <= endZ; z++ {
-					nz := (float64(z) + 0.5 - centerZ) / ellipsoidRadius
+					dz := float64(z) + 0.5 - centerZ
+					nz := dz / ellipsoidRadius
 					if nx2ny2+nz*nz >= 1 {
+						if dz >= 0 {
+							break
+						}
 						continue
 					}
 					index := xyBase + (z-minZ)*strideZ
@@ -1024,10 +1031,12 @@ func (r *Router) placeOre(world *featureWorld, random *legacyRandom, configurati
 						continue
 					}
 					visited[wordIdx] |= bitMask
-					if !world.coversChunk(x, z) {
-						continue
+					var currentID uint16
+					if srcDirect && z >= srcMinZ && z <= srcMaxZ {
+						currentID = srcBlocks[srcYBase+(z-srcMinZ)*16]
+					} else {
+						currentID = world.BlockIDAt(x, y, z)
 					}
-					currentID := world.BlockIDAt(x, y, z)
 					for ti := range configuration.targets {
 						target := &configuration.targets[ti]
 						if !oreTargetMatchesID(target, currentID) {

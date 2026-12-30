@@ -321,6 +321,12 @@ func (r *Router) placeTreeLog(chunk *GeneratedChunk, world *featureWorld, config
 	return true
 }
 
+var (
+	logAxisXProps = map[string]string{"axis": "x"}
+	logAxisYProps = map[string]string{"axis": "y"}
+	logAxisZProps = map[string]string{"axis": "z"}
+)
+
 func (r *Router) placeTreeLogAxis(chunk *GeneratedChunk, world *featureWorld, configuration treeConfiguration, random *legacyRandom, x, y, z int, axis string) bool {
 	current := treeViewBlockAt(chunk, world, x, y, z)
 	if !treeReplaceableByTrees(current) {
@@ -331,12 +337,27 @@ func (r *Router) placeTreeLogAxis(chunk *GeneratedChunk, world *featureWorld, co
 		trunk = configuration.trunkProvider.sampleAt(random, x, y, z)
 	}
 	if axis != "" && isLogSurfaceName(trunk.Name) {
-		props := make(map[string]string, len(trunk.Properties)+1)
-		for k, v := range trunk.Properties {
-			props[k] = v
+		if trunk.Properties["axis"] != axis {
+			if len(trunk.Properties) == 0 || (len(trunk.Properties) == 1 && trunk.Properties["axis"] != "") {
+				switch axis {
+				case "x":
+					trunk.Properties = logAxisXProps
+				case "y":
+					trunk.Properties = logAxisYProps
+				case "z":
+					trunk.Properties = logAxisZProps
+				default:
+					trunk.Properties = map[string]string{"axis": axis}
+				}
+			} else {
+				props := make(map[string]string, len(trunk.Properties)+1)
+				for k, v := range trunk.Properties {
+					props[k] = v
+				}
+				props["axis"] = axis
+				trunk.Properties = props
+			}
 		}
-		props["axis"] = axis
-		trunk.Properties = props
 	}
 	setTreeBlock(chunk, world, x, y, z, trunk)
 	r.treeLogs = append(r.treeLogs, featurePosition{x: x, y: y, z: z})
@@ -374,7 +395,7 @@ func (r *Router) fancyLimb(chunk *GeneratedChunk, world *featureWorld, configura
 		return true
 	}
 	dx, dy, dz := to[0]-from[0], to[1]-from[1], to[2]-from[2]
-	steps := maxInt(absInt(dx), maxInt(absInt(dy), absInt(dz)))
+	steps := max(absInt(dx), max(absInt(dy), absInt(dz)))
 	if steps == 0 {
 		return true
 	}
@@ -474,8 +495,8 @@ func (r *Router) placeDarkOakFoliage(chunk *GeneratedChunk, world *featureWorld,
 			}
 			ax, az := dx, dz
 			if doubleTrunk {
-				ax = minInt(absInt(dx), absInt(dx-1))
-				az = minInt(absInt(dz), absInt(dz-1))
+				ax = min(absInt(dx), absInt(dx-1))
+				az = min(absInt(dz), absInt(dz-1))
 			} else {
 				ax, az = absInt(dx), absInt(dz)
 			}
@@ -516,8 +537,8 @@ func (r *Router) placeTreeLeavesRow(chunk *GeneratedChunk, world *featureWorld, 
 			// 三角全部保留，树叶形状与官方系统性不一致。
 			signedX, signedZ := absInt(dx), absInt(dz)
 			if attachment.doubleTrunk {
-				signedX = minInt(absInt(dx), absInt(dx-1))
-				signedZ = minInt(absInt(dz), absInt(dz-1))
+				signedX = min(absInt(dx), absInt(dx-1))
+				signedZ = min(absInt(dz), absInt(dz-1))
 			}
 			if skip != nil && skip(signedX, signedZ) {
 				continue
@@ -767,8 +788,8 @@ func (r *Router) placeUpwardsTree(chunk *GeneratedChunk, world *featureWorld, ra
 	if configuration.rootPlacer != nil {
 		trunkY = y + configuration.rootPlacer.trunkOffsetY.sample(random)
 	}
-	minY := minInt(y, trunkY)
-	maxY := maxInt(y, trunkY) + height + 1
+	minY := min(y, trunkY)
+	maxY := max(y, trunkY) + height + 1
 	if minY < chunk.MinY+1 || maxY > chunk.MinY+chunk.Height {
 		return
 	}
@@ -789,7 +810,7 @@ func (r *Router) placeUpwardsTree(chunk *GeneratedChunk, world *featureWorld, ra
 		if placed && step < height-1 && random.nextFloat() < configuration.branchProbability {
 			direction := randomHorizontalDirection(random)
 			length := configuration.extraBranchLength.sample(random)
-			start := maxInt(0, length-configuration.extraBranchLength.sample(random)-1)
+			start := max(0, length-configuration.extraBranchLength.sample(random)-1)
 			steps := configuration.extraBranchSteps.sample(random)
 			branchX, branchZ := x, z
 			endY := by + start
@@ -877,8 +898,8 @@ func (r *Router) placeCherryTree(chunk *GeneratedChunk, world *featureWorld, ran
 	height = freeHeight
 	// CherryTrunkPlacer.placeTrunk：placeDirt 先于分支起点/数量采样。
 	r.setTreeDirt(chunk, world, configuration, random, x, y-1, z)
-	firstStart := maxInt(0, height-1+configuration.branchStartProvider.sample(random))
-	secondStart := maxInt(0, height-1+configuration.branchSecondStartProvider.sample(random))
+	firstStart := max(0, height-1+configuration.branchStartProvider.sample(random))
+	secondStart := max(0, height-1+configuration.branchSecondStartProvider.sample(random))
 	if secondStart >= firstStart {
 		secondStart++
 	}
@@ -889,7 +910,7 @@ func (r *Router) placeCherryTree(chunk *GeneratedChunk, world *featureWorld, ran
 	if three {
 		mainHeight = height
 	} else if two {
-		mainHeight = maxInt(firstStart, secondStart) + 1
+		mainHeight = max(firstStart, secondStart) + 1
 	}
 	for step := 0; step < mainHeight; step++ {
 		r.placeTreeLog(chunk, world, configuration, random, x, y+step, z)

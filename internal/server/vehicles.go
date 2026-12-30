@@ -298,16 +298,6 @@ func (s *Server) vehicleAddPacket(v *vehicle) []byte {
 	return protocol.EncodeAddEntity(v.ID, v.UUID, v.TypeID, v.X, v.Y, v.Z, v.VelX, v.VelY, v.VelZ, v.Yaw, v.Pitch)
 }
 
-func (s *Server) broadcastVehicleAdd(v *vehicle) {
-	packet := s.vehicleAddPacket(v)
-	s.entityMu.Lock()
-	targets := s.markTrackedNearbyLocked(v.Dim, v.X, v.Z, nil, v.ID)
-	s.entityMu.Unlock()
-	for _, player := range targets {
-		player.tryWrite(packet)
-	}
-}
-
 // paddlePackets 返回船左右桨状态变化的元数据包（索引 11/12 是
 // VehicleEntity 字段之后的 AbstractBoat.DATA_ID_PADDLE_LEFT/RIGHT）。
 func paddlePackets(id int32, left, right bool) [][]byte {
@@ -1253,14 +1243,6 @@ func mobSeatScale(m *mob) float64 {
 		return 0.5
 	}
 	return 1
-}
-
-// mobSeatOffset 返回第 index 个乘客相对于生物脚底中心的本地 (dy, dz)
-// 偏移（未按朝向旋转）；需要本地 X 偏移的快乐恶魂四座位使用
-// mobSeatLocalOffset。保留该签名兼容既有测试/调用。
-func mobSeatOffset(m *mob, index int) (dy, dz float64) {
-	_, dy, dz = mobSeatLocalOffset(m, index)
-	return dy, dz
 }
 
 // mobSeatLocalOffset 返回第 index 个乘客的本地 (dx, dy, dz) 座位偏移。

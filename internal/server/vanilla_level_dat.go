@@ -5,6 +5,7 @@
 package server
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -257,6 +258,7 @@ func (s *Server) applyVanillaLevelDat(data mcnbt.Compound) error {
 		}
 		s.dragonFightMu.Unlock()
 	}
+	s.applyVanillaCustomBossEvents(data)
 	return nil
 }
 
@@ -361,6 +363,11 @@ func (s *Server) mirrorVanillaLevelDat(state levelState) error {
 			data["SpawnY"] = int32(spawn.Y)
 			data["SpawnZ"] = int32(spawn.Z)
 		}
+	}
+	if bossEvents := s.buildVanillaCustomBossEvents(); len(bossEvents) > 0 {
+		data["CustomBossEvents"] = bossEvents
+	} else {
+		delete(data, "CustomBossEvents")
 	}
 	root := mcnbt.Compound{"Data": data}
 	raw, err := mcnbt.Encode(root)
@@ -485,13 +492,6 @@ func readVanillaWorldSeed(worldDir string) (int64, bool, error) {
 
 // scoreboard.dat 兼容层 ----------------------------------------------------
 
-type vanillaScoreboardObjective struct {
-	Name         string
-	CriteriaName string
-	DisplayName  string
-	RenderType   int32
-}
-
 // scoreboardDisplayJSON 把 gmcs 的显示名转成原版组件 JSON 字符串。
 func scoreboardDisplayJSON(text string) string {
 	trimmed := strings.TrimSpace(text)
@@ -544,13 +544,6 @@ func teamCollisionName(value byte) string {
 	default:
 		return "always"
 	}
-}
-
-func teamColorName(value int32) string {
-	if value < 0 || int(value) >= len(teamColorNames) {
-		return "reset"
-	}
-	return teamColorNames[value]
 }
 
 // buildVanillaScoreboardData 从当前内存状态构造 scoreboard.dat 的 Data。
@@ -847,5 +840,238 @@ func (s *Server) loadVanillaScoreboardDat() error {
 			s.scoreboardDisplay[scoreboardDisplaySlotKey(int32(id))] = objective
 		}
 	}
+	return nil
+}
+
+// CustomBossEvents 兼容层（level.dat -> Data.CustomBossEvents）------------
+
+func bossBarColorName(color int32) string {
+	switch color {
+	case protocol.BossBarColorPink:
+		return "pink"
+	case protocol.BossBarColorBlue:
+		return "blue"
+	case protocol.BossBarColorRed:
+		return "red"
+	case protocol.BossBarColorGreen:
+		return "green"
+	case protocol.BossBarColorYellow:
+		return "yellow"
+	case protocol.BossBarColorPurple:
+		return "purple"
+	default:
+		return "white"
+	}
+}
+
+func bossBarOverlayName(overlay int32) string {
+	switch overlay {
+	case protocol.BossBarOverlayNotched6:
+		return "notched_6"
+	case protocol.BossBarOverlayNotched10:
+		return "notched_10"
+	case protocol.BossBarOverlayNotched12:
+		return "notched_12"
+	case protocol.BossBarOverlayNotched20:
+		return "notched_20"
+	default:
+		return "progress"
+	}
+}
+
+func int32ArrayToUUID(values []int32) ([16]byte, bool) {
+	if len(values) != 4 {
+		return [16]byte{}, false
+	}
+	var out [16]byte
+	binary.BigEndian.PutUint32(out[0:4], uint32(values[0]))
+	binary.BigEndian.PutUint32(out[4:8], uint32(values[1]))
+	binary.BigEndian.PutUint32(out[8:12], uint32(values[2]))
+	binary.BigEndian.PutUint32(out[12:16], uint32(values[3]))
+	return out, true
+}
+
+func bossBarTitleToNBTValue(titleNBT []byte, fallback string) any {
+	if len(titleNBT) > 0 && titleNBT[0] == mcnbt.TagCompound {
+		if comp, err := mcnbt.DecodeNetwork(titleNBT); err == nil && comp != nil {
+			return comp
+		}
+	}
+	if len(titleNBT) >= 3 && titleNBT[0] == mcnbt.TagString {
+		size := int(binary.BigEndian.Uint16(titleNBT[1:3]))
+		if 3+size == len(titleNBT) {
+			return string(titleNBT[3:])
+		}
+	}
+	return fallback
+}
+
+func bossBarTitleFromNBTValue(raw any, fallback string) ([]byte, error) {
+	if comp, ok := nbtCompound(raw); ok && len(comp) > 0 {
+		return mcnbt.EncodeNetwork(comp)
+	}
+	if text, ok := nbtString(raw); ok && strings.TrimSpace(text) != "" {
+		return encodeBossBarTitle(text)
+	}
+	return encodeBossBarTitle(fallback)
+}
+
+// buildVanillaCustomBossEvents 把当前自定义 Boss 条序列化为原版 level.dat 的
+// Data.CustomBossEvents 复合标签。
+func (s *Server) buildVanillaCustomBossEvents() mcnbt.Compound {
+	s.customBossMu.Lock()
+	defer s.customBossMu.Unlock()
+	if len(s.customBossBars) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(s.customBossBars))
+	for id := range s.customBossBars {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	events := make(mcnbt.Compound, len(ids))
+	for _, id := range ids {
+		bar := s.customBossBars[id]
+		if bar == nil {
+			continue
+		}
+		entry := mcnbt.Compound{
+			"Name":           bossBarTitleToNBTValue(bar.titleNBT, id),
+			"Value":          bar.value,
+			"Max":            bar.max,
+			"Color":          bossBarColorName(bar.color),
+			"Overlay":        bossBarOverlayName(bar.overlay),
+			"Visible":        int8(boolToNBTByte(bar.visible)),
+			"CreateWorldFog": int8(0),
+			"DarkenScreen":   int8(0),
+			"PlayBossMusic":  int8(0),
+		}
+		if len(bar.players) > 0 {
+			uuids := make([][16]byte, 0, len(bar.players))
+			for u := range bar.players {
+				uuids = append(uuids, u)
+			}
+			sort.Slice(uuids, func(i, j int) bool {
+				return vanillaPlayerDatUUIDString(uuids[i]) < vanillaPlayerDatUUIDString(uuids[j])
+			})
+			players := make([]any, 0, len(uuids))
+			for _, u := range uuids {
+				players = append(players, uuidToInt32Array(u))
+			}
+			entry["Players"] = players
+		}
+		events[id] = entry
+	}
+	return events
+}
+
+// applyVanillaCustomBossEvents 从 level.dat 的 Data.CustomBossEvents 恢复自定义 Boss 条。
+func (s *Server) applyVanillaCustomBossEvents(data mcnbt.Compound) {
+	events, ok := nbtCompound(data["CustomBossEvents"])
+	if !ok || len(events) == 0 {
+		return
+	}
+	ids := make([]string, 0, len(events))
+	for id := range events {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+
+	s.customBossMu.Lock()
+	defer s.customBossMu.Unlock()
+	if s.customBossBars == nil {
+		s.customBossBars = make(map[string]*customBossBar, len(ids))
+	}
+	for _, rawID := range ids {
+		id := normalizeBossBarID(rawID)
+		if id == "" {
+			continue
+		}
+		entry, ok := nbtCompound(events[rawID])
+		if !ok {
+			continue
+		}
+		titleNBT, err := bossBarTitleFromNBTValue(entry["Name"], id)
+		if err != nil {
+			continue
+		}
+		maxValue := int32(100)
+		if v, ok := nbtInt32Value(entry["Max"]); ok && v >= 1 {
+			maxValue = v
+		}
+		value := int32(0)
+		if v, ok := nbtInt32Value(entry["Value"]); ok && v >= 0 {
+			value = v
+		}
+		color := int32(protocol.BossBarColorWhite)
+		if colorName, ok := nbtString(entry["Color"]); ok {
+			if parsed, ok := parseBossBarColor(colorName); ok {
+				color = parsed
+			}
+		}
+		overlay := int32(protocol.BossBarOverlayProgress)
+		if overlayName, ok := nbtString(entry["Overlay"]); ok {
+			if parsed, ok := parseBossBarOverlay(overlayName); ok {
+				overlay = parsed
+			}
+		}
+		visible := true
+		if v, ok := nbtBool(entry["Visible"]); ok {
+			visible = v
+		}
+		players := make(map[[16]byte]string)
+		if rawPlayers, ok := nbtList(entry["Players"]); ok {
+			for _, item := range rawPlayers {
+				switch v := item.(type) {
+				case []int32:
+					if u, ok := int32ArrayToUUID(v); ok {
+						players[u] = vanillaPlayerDatUUIDString(u)
+					}
+				case []any:
+					if ints, ok := nbtIntSlice(v); ok && len(ints) == 4 {
+						arr := []int32{int32(ints[0]), int32(ints[1]), int32(ints[2]), int32(ints[3])}
+						if u, ok := int32ArrayToUUID(arr); ok {
+							players[u] = vanillaPlayerDatUUIDString(u)
+						}
+					}
+				}
+			}
+		}
+		s.customBossBars[id] = &customBossBar{
+			id:       id,
+			protoID:  s.customBossSeq.Add(-1),
+			uuid:     newBossBarUUID(),
+			titleNBT: titleNBT,
+			title:    string(titleNBT),
+			value:    value,
+			max:      maxValue,
+			color:    color,
+			overlay:  overlay,
+			visible:  visible,
+			players:  players,
+		}
+	}
+}
+
+// loadVanillaCustomBossEventsFromLevelDat 在 command_state.json 缺失时从 level.dat
+// 补载 CustomBossEvents（若内存中尚未加载任何自定义 Boss 条）。
+func (s *Server) loadVanillaCustomBossEventsFromLevelDat() error {
+	if s.config.WorldDir == "" {
+		return nil
+	}
+	s.customBossMu.Lock()
+	alreadyLoaded := len(s.customBossBars) > 0
+	s.customBossMu.Unlock()
+	if alreadyLoaded {
+		return nil
+	}
+	data, err := readVanillaLevelDat(s.config.WorldDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	s.applyVanillaCustomBossEvents(data)
 	return nil
 }

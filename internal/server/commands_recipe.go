@@ -216,3 +216,24 @@ func (s *Server) playerRecipeRestorePackets(player *session) [][]byte {
 	}
 	return packets
 }
+
+// hasUnlockedRecipe 按玩家的 recipeOverrides 集合判定配方是否已解锁：
+// 显式单条覆盖优先于通配符 "*"；无覆盖时默认已解锁（与登录全量 addPacket 一致）。
+func (s *session) hasUnlockedRecipe(name string) bool {
+	if s == nil {
+		return false
+	}
+	canonical := strings.ToLower(strings.TrimSpace(name))
+	if canonical != "" && canonical != "*" && !strings.Contains(canonical, ":") {
+		canonical = "minecraft:" + canonical
+	}
+	s.recipeMu.Lock()
+	defer s.recipeMu.Unlock()
+	if unlocked, ok := s.recipeOverrides[canonical]; ok {
+		return unlocked
+	}
+	if allUnlocked, ok := s.recipeOverrides["*"]; ok {
+		return allUnlocked
+	}
+	return true
+}

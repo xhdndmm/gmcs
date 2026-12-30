@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"math/bits"
 	"sort"
 	"strings"
 	"sync"
@@ -110,8 +111,10 @@ func (w *featureWorld) release() {
 	w.overlay = nil
 	releaseColMask(w.overlayColMask)
 	w.overlayColMask = nil
+	w.overlaySecMask = [3][3]uint32{}
 	releaseColMask(w.priorColMask)
 	w.priorColMask = nil
+	w.priorSecMask = [3][3]uint32{}
 }
 
 func (r *Router) applyFeaturesWithPrior(chunk *GeneratedChunk, biomes *BiomeSource, prior map[biomeKey]uint16) {
@@ -302,6 +305,8 @@ type featureWorld struct {
 	// overlayColMask / priorColMask 按 3×3 区块 × 256 列 × Y-section（每 bit 对应
 	// 1×16×1 列段）标记存在写入的坐标，比按 16×16×16 段粒度精确 256 倍，
 	// 让 99%+ 的 BlockAt/BlockIDAt 在命中矿石/植被热路径时直接跳过 map 查找。
+	overlaySecMask [3][3]uint32
+	priorSecMask   [3][3]uint32
 	overlayColMask *[3][3][256]uint32
 	priorColMask   *[3][3][256]uint32
 	// chunks 是中心区块 3×3 邻域的固定槽位（dx/dz 各 -1..1）。
@@ -373,6 +378,7 @@ func (w *featureWorld) InRange(x, y, z int) bool {
 
 func (w *featureWorld) setPrior(prior map[biomeKey]uint16) {
 	w.prior = prior
+	w.priorSecMask = [3][3]uint32{}
 	if w.priorColMask != nil {
 		releaseColMask(w.priorColMask)
 		w.priorColMask = nil
@@ -391,7 +397,9 @@ func (w *featureWorld) setPrior(prior map[biomeKey]uint16) {
 		}
 		if sx, sz, ok := w.chunkSlot(x, z); ok {
 			col := ((z & 15) << 4) | (x & 15)
-			mask[sx][sz][col] |= uint32(1) << uint((y-minY)>>4)
+			bit := uint32(1) << uint((y-minY)>>4)
+			mask[sx][sz][col] |= bit
+			w.priorSecMask[sx][sz] |= bit
 		}
 	}
 }
@@ -401,7 +409,9 @@ func (w *featureWorld) markOverlay(sx, sz, x, y, z int, minY int) {
 		w.overlayColMask = acquireColMask()
 	}
 	col := ((z & 15) << 4) | (x & 15)
-	w.overlayColMask[sx][sz][col] |= uint32(1) << uint((y-minY)>>4)
+	bit := uint32(1) << uint((y-minY)>>4)
+	w.overlayColMask[sx][sz][col] |= bit
+	w.overlaySecMask[sx][sz] |= bit
 }
 
 func (w *featureWorld) BlockAt(x, y, z int) SurfaceBlock {
@@ -414,13 +424,12 @@ func (w *featureWorld) BlockAt(x, y, z int) SurfaceBlock {
 		return SurfaceBlock{Name: "minecraft:air"}
 	}
 	yBit := uint32(1) << uint((y-minY)>>4)
-	col := ((z & 15) << 4) | (x & 15)
 	var oMask, pMask uint32
-	if w.overlayColMask != nil {
-		oMask = w.overlayColMask[sx][sz][col] & yBit
+	if (w.overlaySecMask[sx][sz] & yBit) != 0 {
+		oMask = w.overlayColMask[sx][sz][((z&15)<<4)|(x&15)] & yBit
 	}
-	if w.priorColMask != nil {
-		pMask = w.priorColMask[sx][sz][col] & yBit
+	if (w.priorSecMask[sx][sz] & yBit) != 0 {
+		pMask = w.priorColMask[sx][sz][((z&15)<<4)|(x&15)] & yBit
 	}
 	if (oMask | pMask) != 0 {
 		key := makeBiomeKey(x, y, z)
@@ -458,13 +467,12 @@ func (w *featureWorld) BlockIDAt(x, y, z int) uint16 {
 		return blockIDAir
 	}
 	yBit := uint32(1) << uint((y-minY)>>4)
-	col := ((z & 15) << 4) | (x & 15)
 	var oMask, pMask uint32
-	if w.overlayColMask != nil {
-		oMask = w.overlayColMask[sx][sz][col] & yBit
+	if (w.overlaySecMask[sx][sz] & yBit) != 0 {
+		oMask = w.overlayColMask[sx][sz][((z&15)<<4)|(x&15)] & yBit
 	}
-	if w.priorColMask != nil {
-		pMask = w.priorColMask[sx][sz][col] & yBit
+	if (w.priorSecMask[sx][sz] & yBit) != 0 {
+		pMask = w.priorColMask[sx][sz][((z&15)<<4)|(x&15)] & yBit
 	}
 	if (oMask | pMask) != 0 {
 		key := makeBiomeKey(x, y, z)
@@ -504,8 +512,7 @@ func (w *featureWorld) SetBlockID(x, y, z int, id uint16) {
 	if sx != 1 || sz != 1 {
 		w.overlay[makeBiomeKey(x, y, z)] = id
 		w.markOverlay(sx, sz, x, y, z, minY)
-	} else if w.priorColMask != nil {
-		yBit := uint32(1) << uint((y-minY)>>4)
+	} else if yBit := uint32(1) << uint((y-minY)>>4); (w.priorSecMask[1][1] & yBit) != 0 {
 		col := ((z & 15) << 4) | (x & 15)
 		if (w.priorColMask[1][1][col] & yBit) != 0 {
 			key := makeBiomeKey(x, y, z)
@@ -520,31 +527,127 @@ func (w *featureWorld) SetBlockID(x, y, z int, id uint16) {
 
 func (w *featureWorld) SetBlock(x, y, z int, block SurfaceBlock) {
 	minY := w.source.MinY
-	if y < minY || y >= minY+w.source.Height {
+	if y < minY || y >= minY+w.source.Height || !w.coversChunk(x, z) {
 		return
+	}
+	w.SetBlockID(x, y, z, internBlock(block))
+}
+
+// ColumnHeightmap 在 featureWorld 的 3×3 视图中按列查询动态高度图，直接从该列
+// 最高非空气方块（源区块 heights / 邻区 SurfaceHeight 与 overlay/prior 最高段之大者）
+// 向下扫描，并用 blockTreeMeta 避免逐格解码 SurfaceBlock 与重复查表。
+func (w *featureWorld) ColumnHeightmap(x, z int, kind string) int {
+	minY := w.source.MinY
+	switch kind {
+	case "OCEAN_FLOOR_WG":
+		return w.OceanFloorHeight(x, z)
+	case "WORLD_SURFACE_WG":
+		return w.SurfaceHeight(x, z)
 	}
 	sx, sz, ok := w.chunkSlot(x, z)
 	if !ok {
-		return
+		return minY - 1
 	}
-	// 越界位置由 source.SetBlock 写入 capture，不修改邻区块基础地形；
-	// overlay 让同一地物后续读取看到刚才的写入。中心区块内若 prior 有
-	// 更早邻区的覆盖，也要写入 overlay 才能遮住 prior。
-	if sx != 1 || sz != 1 {
-		w.overlay[makeBiomeKey(x, y, z)] = internBlock(block)
-		w.markOverlay(sx, sz, x, y, z, minY)
-	} else if w.priorColMask != nil {
-		yBit := uint32(1) << uint((y-minY)>>4)
-		col := ((z & 15) << 4) | (x & 15)
-		if (w.priorColMask[1][1][col] & yBit) != 0 {
-			key := makeBiomeKey(x, y, z)
-			if _, ok := w.prior[key]; ok {
-				w.overlay[key] = internBlock(block)
-				w.markOverlay(1, 1, x, y, z, minY)
+	col := ((z & 15) << 4) | (x & 15)
+	maxY := minY + w.source.Height - 1
+	var oColMask, pColMask uint32
+	if w.overlaySecMask[sx][sz] != 0 {
+		oColMask = w.overlayColMask[sx][sz][col]
+	}
+	if w.priorSecMask[sx][sz] != 0 {
+		pColMask = w.priorColMask[sx][sz][col]
+	}
+	var top int
+	var view featureChunkView
+	if sx == 1 && sz == 1 {
+		top = w.source.heights[col]
+	} else {
+		view = w.chunks[sx][sz]
+		if view == nil {
+			view = w.chunkAt(x, z)
+		}
+		if surf := w.surfaces[sx][sz]; surf != nil {
+			top = surf[col]
+		} else if view != nil {
+			if sh := view.SurfaceHeights(); sh != nil {
+				w.surfaces[sx][sz] = sh
+				top = sh[col]
+			} else {
+				top = maxY
 			}
+		} else {
+			top = minY - 1
 		}
 	}
-	w.source.SetBlock(x, y, z, block)
+	if combined := oColMask | pColMask; combined != 0 {
+		if hi := minY + bits.Len32(combined)*16 - 1; hi > top {
+			top = hi
+		}
+	}
+	if top > maxY {
+		top = maxY
+	}
+	if top < minY {
+		return minY - 1
+	}
+	if sx == 1 && sz == 1 && (oColMask|pColMask) == 0 {
+		blocks := w.source.blocks
+		for y := top; y >= minY; y-- {
+			id := blocks[(y-minY)*256+col]
+			if id == blockIDAir {
+				continue
+			}
+			if heightmapMatchesID(id, kind) {
+				return y
+			}
+		}
+		return minY - 1
+	}
+	for y := top; y >= minY; y-- {
+		yBit := uint32(1) << uint((y-minY)>>4)
+		var id uint16
+		found := false
+		if (oColMask & yBit) != 0 {
+			if oid, ok := w.overlay[makeBiomeKey(x, y, z)]; ok {
+				id = oid
+				found = true
+			}
+		}
+		if !found && (pColMask&yBit) != 0 {
+			if pid, ok := w.prior[makeBiomeKey(x, y, z)]; ok {
+				id = pid
+				found = true
+			}
+		}
+		if !found {
+			if sx == 1 && sz == 1 {
+				id = w.source.blocks[(y-minY)*256+col]
+			} else if view != nil {
+				id = view.BlockIDAt(x, y, z)
+			}
+		}
+		if id == blockIDAir {
+			continue
+		}
+		if heightmapMatchesID(id, kind) {
+			return y
+		}
+	}
+	return minY - 1
+}
+
+func heightmapMatchesID(id uint16, kind string) bool {
+	meta := getBlockTreeMeta(id)
+	switch kind {
+	case "OCEAN_FLOOR", "OCEAN_FLOOR_WG":
+		return meta.isOceanFloorSolid
+	case "MOTION_BLOCKING":
+		return meta.isOceanFloorSolid || meta.hasFluid
+	case "MOTION_BLOCKING_NO_LEAVES":
+		return (meta.isOceanFloorSolid || meta.hasFluid) && !meta.isLeaf
+	default:
+		return !meta.isAir
+	}
 }
 
 // AnyOceanFloorAtLeast 在矩形范围内查找是否存在高度 >= threshold 的列。
@@ -572,8 +675,8 @@ func (w *featureWorld) AnyOceanFloorAtLeast(x1, z1, x2, z2, threshold int) bool 
 				hasUnloaded = true
 				continue
 			}
-			startX, endX := maxInt(x1, cx<<4), minInt(x2, (cx<<4)+15)
-			startZ, endZ := maxInt(z1, cz<<4), minInt(z2, (cz<<4)+15)
+			startX, endX := max(x1, cx<<4), min(x2, (cx<<4)+15)
+			startZ, endZ := max(z1, cz<<4), min(z2, (cz<<4)+15)
 			for z := startZ; z <= endZ; z++ {
 				row := (z & 15) * 16
 				for x := startX; x <= endX; x++ {
@@ -600,8 +703,8 @@ func (w *featureWorld) AnyOceanFloorAtLeast(x1, z1, x2, z2, threshold int) bool 
 			if heights == nil {
 				continue
 			}
-			startX, endX := maxInt(x1, cx<<4), minInt(x2, (cx<<4)+15)
-			startZ, endZ := maxInt(z1, cz<<4), minInt(z2, (cz<<4)+15)
+			startX, endX := max(x1, cx<<4), min(x2, (cx<<4)+15)
+			startZ, endZ := max(z1, cz<<4), min(z2, (cz<<4)+15)
 			for z := startZ; z <= endZ; z++ {
 				row := (z & 15) * 16
 				for x := startX; x <= endX; x++ {
@@ -944,31 +1047,16 @@ func chunkHeightmap(chunk *GeneratedChunk, x, z int, kind string) int {
 	default:
 		return top
 	}
-	for y := top; y >= chunk.MinY; y-- {
-		block := chunk.BlockAt(x, y, z)
-		// 原版 Heightmap.Types 的谓词（1.21.11 官方 jar，euq$a）：
-		// - WORLD_SURFACE：任何非空气方块（水/岩浆也算）；
-		// - OCEAN_FLOOR：blocksMotion（有碰撞形状；树叶算，流体不算）；
-		// - MOTION_BLOCKING：blocksMotion 或含流体；
-		// - MOTION_BLOCKING_NO_LEAVES：MOTION_BLOCKING 再排除树叶。
-		switch kind {
-		case "OCEAN_FLOOR", "OCEAN_FLOOR_WG":
-			if heightmapOceanFloorSolid(block) {
-				return y
-			}
-		case "MOTION_BLOCKING":
-			// 官方 MOTION_BLOCKING = blocksMotion || 含流体。
-			if heightmapOceanFloorSolid(block) || block.HasFluid() {
-				return y
-			}
-		case "MOTION_BLOCKING_NO_LEAVES":
-			if (heightmapOceanFloorSolid(block) || block.HasFluid()) && !isLeafBlock(block.Name) {
-				return y
-			}
-		default: // WORLD_SURFACE, WORLD_SURFACE_WG
-			if !block.IsAir() {
-				return y
-			}
+	col := (z-chunk.MinZ)*16 + x - chunk.MinX
+	minY := chunk.MinY
+	blocks := chunk.blocks
+	for y := top; y >= minY; y-- {
+		id := blocks[(y-minY)*256+col]
+		if id == blockIDAir {
+			continue
+		}
+		if heightmapMatchesID(id, kind) {
+			return y
 		}
 	}
 	return chunk.MinY - 1
@@ -1293,7 +1381,7 @@ func (r *Router) applyFallenTreeDecorators(chunk *GeneratedChunk, world *feature
 					}
 					px, pz := position.x+direction.dx, position.z+direction.dz
 					if treeViewInRange(chunk, world, px, position.y, pz) && treeViewBlockAt(chunk, world, px, position.y, pz).IsAir() {
-						setTreeBlock(chunk, world, px, position.y, pz, vineState(multifaceDirections[direction.opposite].name))
+						setTreeBlock(chunk, world, px, position.y, pz, vineStaticState(multifaceDirections[direction.opposite].name))
 					}
 				}
 			}
@@ -1469,33 +1557,35 @@ var multifaceDirections = [6]multifaceDirection{
 // multifaceConfigDirections 对应 MultifaceGrowthConfiguration 构造的 i 列表：
 // 先 ceiling(up)，再 floor(down)，最后 wall 按 Plane.HORIZONTAL 顺序
 // (north, east, south, west)。
-func multifaceConfigDirections(configuration multifaceConfiguration) []multifaceDirection {
-	list := make([]multifaceDirection, 0, 6)
+func multifaceConfigDirectionsInto(dst *[6]multifaceDirection, configuration multifaceConfiguration) []multifaceDirection {
+	n := 0
 	if configuration.ceiling {
-		list = append(list, multifaceDirections[1])
+		dst[n] = multifaceDirections[1]
+		n++
 	}
 	if configuration.floor {
-		list = append(list, multifaceDirections[0])
+		dst[n] = multifaceDirections[0]
+		n++
 	}
 	if configuration.wall {
-		list = append(list, multifaceDirections[2], multifaceDirections[5], multifaceDirections[3], multifaceDirections[4])
+		dst[n] = multifaceDirections[2]
+		dst[n+1] = multifaceDirections[5]
+		dst[n+2] = multifaceDirections[3]
+		dst[n+3] = multifaceDirections[4]
+		n += 4
 	}
-	return list
+	return dst[:n]
 }
 
-// shuffleMultifaceDirections 复刻 Util.shuffledCopy（bhs.c）：
-// i 从 size 递减到 2，j = nextInt(i)，交换 i-1 与 j。
-func shuffleMultifaceDirections(list []multifaceDirection, random *legacyRandom) []multifaceDirection {
-	out := append([]multifaceDirection(nil), list...)
-	for i := len(out); i > 1; i-- {
+// shuffleMultifaceDirectionsInto 复刻 Util.shuffledCopy（bhs.c），写入调用方栈缓冲避免堆分配。
+func shuffleMultifaceDirectionsInto(dst *[6]multifaceDirection, list []multifaceDirection, random *legacyRandom) []multifaceDirection {
+	n := copy(dst[:], list)
+	out := dst[:n]
+	for i := n; i > 1; i-- {
 		j := random.nextIntBounded(i)
 		out[i-1], out[j] = out[j], out[i-1]
 	}
 	return out
-}
-
-func (r *Router) placeMultiface(chunk *GeneratedChunk, random *legacyRandom, configuration multifaceConfiguration, x, y, z int) {
-	r.placeMultifaceInWorld(chunk, r.newFeatureWorld(chunk), random, configuration, x, y, z)
 }
 
 // placeMultifaceInWorld 按反编译 MultifaceGrowthFeature（eyp）、
@@ -1509,12 +1599,48 @@ func (r *Router) placeMultiface(chunk *GeneratedChunk, random *legacyRandom, con
 //
 // 旧实现只读源区块、只接受空气、不洗牌也不扩散，既漏掉水下/跨区块 glow_lichen，
 // 又让同一 feature 内后续位置的随机流整体错位。
+var multifaceSingleProps = [6][2]map[string]string{
+	{{"down": "true"}, {"down": "true", "waterlogged": "true"}},
+	{{"up": "true"}, {"up": "true", "waterlogged": "true"}},
+	{{"north": "true"}, {"north": "true", "waterlogged": "true"}},
+	{{"south": "true"}, {"south": "true", "waterlogged": "true"}},
+	{{"west": "true"}, {"west": "true", "waterlogged": "true"}},
+	{{"east": "true"}, {"east": "true", "waterlogged": "true"}},
+}
+
+func multifaceSingleFaceProps(dirName string, waterlogged bool) map[string]string {
+	w := 0
+	if waterlogged {
+		w = 1
+	}
+	switch dirName {
+	case "down":
+		return multifaceSingleProps[0][w]
+	case "up":
+		return multifaceSingleProps[1][w]
+	case "north":
+		return multifaceSingleProps[2][w]
+	case "south":
+		return multifaceSingleProps[3][w]
+	case "west":
+		return multifaceSingleProps[4][w]
+	case "east":
+		return multifaceSingleProps[5][w]
+	default:
+		if waterlogged {
+			return map[string]string{dirName: "true", "waterlogged": "true"}
+		}
+		return map[string]string{dirName: "true"}
+	}
+}
+
 func (r *Router) placeMultifaceInWorld(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom,
 	configuration multifaceConfiguration, x, y, z int) {
 	if world == nil {
 		world = r.newFeatureWorld(chunk)
 	}
-	baseDirs := multifaceConfigDirections(configuration)
+	var baseBuf [6]multifaceDirection
+	baseDirs := multifaceConfigDirectionsInto(&baseBuf, configuration)
 	if len(baseDirs) == 0 {
 		return
 	}
@@ -1535,21 +1661,23 @@ func (r *Router) placeMultifaceInWorld(chunk *GeneratedChunk, world *featureWorl
 		if _, ok := configuration.canBePlacedOn[neighbor.Name]; !ok {
 			return false
 		}
-		properties := make(map[string]string, 7)
+		var properties map[string]string
 		if current.Name == configuration.block {
+			properties = make(map[string]string, len(current.Properties)+1)
 			for k, v := range current.Properties {
 				properties[k] = v
 			}
-		} else if current.Name == "minecraft:water" {
-			properties["waterlogged"] = "true"
+			properties[dir.name] = "true"
+		} else {
+			properties = multifaceSingleFaceProps(dir.name, current.Name == "minecraft:water")
 		}
-		properties[dir.name] = "true"
 		world.SetBlock(posX, posY, posZ, SurfaceBlock{Name: configuration.block, Properties: properties})
 		return true
 	}
 	var spread func(posX, posY, posZ int, placed SurfaceBlock, face multifaceDirection)
 	spread = func(posX, posY, posZ int, placed SurfaceBlock, face multifaceDirection) {
-		all := shuffleMultifaceDirections(multifaceDirections[:], random)
+		var allBuf [6]multifaceDirection
+		all := shuffleMultifaceDirectionsInto(&allBuf, multifaceDirections[:], random)
 		for _, other := range all {
 			if other.axis == face.axis {
 				continue
@@ -1601,7 +1729,8 @@ func (r *Router) placeMultifaceInWorld(chunk *GeneratedChunk, world *featureWorl
 	if !isPlaceableState(state, false) {
 		return
 	}
-	shuffled := shuffleMultifaceDirections(baseDirs, random)
+	var shufBuf [6]multifaceDirection
+	shuffled := shuffleMultifaceDirectionsInto(&shufBuf, baseDirs, random)
 	if placeGrowth(x, y, z, state, shuffled) {
 		return
 	}
@@ -1617,13 +1746,15 @@ func (r *Router) placeMultifaceInWorld(chunk *GeneratedChunk, world *featureWorl
 		// 失败时不修改世界也不消耗随机数，重复 20 次没有可观察差异，这里
 		// 只检查一次，避免错误地向外延伸 20 格（会多生成大量 glow_lichen）。
 		px, py, pz := x+dir.dx, y+dir.dy, z+dir.dz
-		filtered := make([]multifaceDirection, 0, len(baseDirs))
+		var filtBuf, dirsBuf [6]multifaceDirection
+		filtered := filtBuf[:0]
+		oppName := multifaceDirections[dir.opposite].name
 		for _, candidate := range baseDirs {
-			if candidate.name != multifaceDirections[dir.opposite].name {
+			if candidate.name != oppName {
 				filtered = append(filtered, candidate)
 			}
 		}
-		dirs := shuffleMultifaceDirections(filtered, random)
+		dirs := shuffleMultifaceDirectionsInto(&dirsBuf, filtered, random)
 		current := world.BlockAt(px, py, pz)
 		if !isPlaceableState(current, true) {
 			continue

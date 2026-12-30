@@ -480,19 +480,7 @@ func (e *msEmitter) worldPos(lx, ly, lz int) (int, int, int) {
 	if !e.data.hasDir {
 		return lx, ly, lz
 	}
-	b := e.data.box
-	var wx, wz int
-	switch e.data.dir {
-	case fortNorth:
-		wx, wz = b.minX+lx, b.maxZ-lz
-	case fortSouth:
-		wx, wz = b.minX+lx, b.minZ+lz
-	case fortWest:
-		wx, wz = b.maxX-lz, b.minZ+lx
-	default: // fortEast
-		wx, wz = b.minX+lz, b.minZ+lx
-	}
-	return wx, b.minY + ly, wz
+	return pieceWorldPos(e.data.box, e.data.dir, lx, ly, lz)
 }
 
 func (e *msEmitter) getBlock(lx, ly, lz int) SurfaceBlock {
@@ -546,12 +534,12 @@ func (e *msEmitter) isInInvalidLocation() bool {
 	cMinZ, cMaxZ := e.chunk.MinZ, e.chunk.MinZ+15
 	cMinY, cMaxY := e.chunk.MinY, e.chunk.MinY+e.chunk.Height-1
 	b := e.data.box
-	minX := maxInt(b.minX-1, cMinX)
-	minY := maxInt(b.minY-1, cMinY)
-	minZ := maxInt(b.minZ-1, cMinZ)
-	maxX := minInt(b.maxX+1, cMaxX)
-	maxY := minInt(b.maxY+1, cMaxY)
-	maxZ := minInt(b.maxZ+1, cMaxZ)
+	minX := max(b.minX-1, cMinX)
+	minY := max(b.minY-1, cMinY)
+	minZ := max(b.minZ-1, cMinZ)
+	maxX := min(b.maxX+1, cMaxX)
+	maxY := min(b.maxY+1, cMaxY)
+	maxZ := min(b.maxZ+1, cMaxZ)
 	if minX > maxX || minY > maxY || minZ > maxZ {
 		return false
 	}
@@ -587,20 +575,7 @@ func (e *msEmitter) isInInvalidLocation() bool {
 }
 
 func (e *msEmitter) fillBox(x1, y1, z1, x2, y2, z2 int, boundary, inside SurfaceBlock, skipAir bool) {
-	for y := y1; y <= y2; y++ {
-		for x := x1; x <= x2; x++ {
-			for z := z1; z <= z2; z++ {
-				if skipAir && e.getBlock(x, y, z).IsAir() {
-					continue
-				}
-				if y == y1 || y == y2 || x == x1 || x == x2 || z == z1 || z == z2 {
-					e.placeBlock(x, y, z, boundary)
-				} else {
-					e.placeBlock(x, y, z, inside)
-				}
-			}
-		}
-	}
+	fillPieceBox(x1, y1, z1, x2, y2, z2, boundary, inside, skipAir, e.getBlock, e.placeBlock)
 }
 
 func (e *msEmitter) maybeBox(random *legacyRandom, prob float32, x1, y1, z1, x2, y2, z2 int, boundary, inside SurfaceBlock, skipAir, onlyInterior bool) {
@@ -844,7 +819,7 @@ func placeMineshaftPiece(chunk *GeneratedChunk, piece structurePiece, biomes *Bi
 
 	switch d.kind {
 	case msRoom:
-		e.fillBox(b.minX, b.minY+1, b.minZ, b.maxX, minInt(b.minY+3, b.maxY), b.maxZ, caveAirState, caveAirState, false)
+		e.fillBox(b.minX, b.minY+1, b.minZ, b.maxX, min(b.minY+3, b.maxY), b.maxZ, caveAirState, caveAirState, false)
 		for _, ent := range d.entrances {
 			e.fillBox(ent.minX, ent.maxY-2, ent.minZ, ent.maxX, ent.maxY, ent.maxZ, caveAirState, caveAirState, false)
 		}

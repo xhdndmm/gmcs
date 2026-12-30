@@ -516,3 +516,163 @@ func TestShapeAllStatesEndRodDripstoneBigDripleaf(t *testing.T) {
 		}
 	}
 }
+
+// TestShapeExactRemainingDecorativeBlocks 验证灯笼、锁链、重核心、潮涌核心、
+// 嗅探兽蛋、重生锚、末地传送门框架（含 eye=true）、避雷针、钟、紫水晶簇与灵魂沙的精确碰撞盒。
+func TestShapeExactRemainingDecorativeBlocks(t *testing.T) {
+	// 1) 重核心 / 潮涌核心 / 嗅探兽蛋 / 重生锚 / 灵魂沙
+	singleCases := []struct {
+		name string
+		want ShapeBox
+	}{
+		{"minecraft:heavy_core", ShapeBox{4, 0, 4, 12, 8, 12}},
+		{"minecraft:conduit", ShapeBox{5, 5, 5, 11, 11, 11}},
+		{"minecraft:sniffer_egg", ShapeBox{1, 0, 2, 15, 16, 14}},
+		{"minecraft:respawn_anchor", ShapeBox{0, 0, 0, 16, 16, 16}},
+		{"minecraft:soul_sand", ShapeBox{0, 0, 0, 16, 14, 16}},
+	}
+	for _, tc := range singleCases {
+		id, ok := BlockStateIDs[tc.name]
+		if !ok {
+			t.Fatalf("missing %s", tc.name)
+		}
+		boxes := BlockStateShape(id)
+		if len(boxes) != 1 || boxes[0] != tc.want {
+			t.Fatalf("%s shape = %v, want [%v]", tc.name, boxes, tc.want)
+		}
+	}
+
+	// 2) 末地传送门框架 eye=true 增加 8×3×8 顶块
+	frameEye, ok := BlockStateWithProps("minecraft:end_portal_frame", map[string]string{"facing": "north", "eye": "true"})
+	if !ok {
+		t.Fatal("missing end_portal_frame eye=true")
+	}
+	if boxes := BlockStateShape(frameEye); len(boxes) != 2 || !shapeHasBox(boxes, ShapeBox{4, 13, 4, 12, 16, 12}) {
+		t.Fatalf("end_portal_frame eye=true shape = %v", boxes)
+	}
+
+	// 3) 悬挂灯笼（hanging=true）位于 y=1..8 / 8..10
+	lanternDef := BlockStateIDs["minecraft:lantern"]
+	lanternRange, _ := BlockStateRangeOf(lanternDef)
+	hangingBoxes := BlockStateShape(lanternRange.Start) // hanging=true, waterlogged=true
+	if !shapeHasBox(hangingBoxes, ShapeBox{5, 1, 5, 11, 8, 11}) || !shapeHasBox(hangingBoxes, ShapeBox{6, 8, 6, 10, 10, 10}) {
+		t.Fatalf("hanging lantern shape = %v", hangingBoxes)
+	}
+
+	// 4) 锁链三轴方向
+	chainRange, _ := BlockStateRangeOf(BlockStateIDs["minecraft:iron_chain"])
+	if got := BlockStateShape(chainRange.Start); len(got) != 1 || got[0] != (ShapeBox{0, 6, 6, 16, 10, 10}) {
+		t.Fatalf("iron_chain axis=x shape = %v", got)
+	}
+	if got := BlockStateShape(chainRange.Start + 4); len(got) != 1 || got[0] != (ShapeBox{6, 6, 0, 10, 10, 16}) {
+		t.Fatalf("iron_chain axis=z shape = %v", got)
+	}
+
+	// 5) 避雷针非空且按 facing 区分轴向
+	rodRange, _ := BlockStateRangeOf(BlockStateIDs["minecraft:lightning_rod"])
+	if got := BlockStateShape(rodRange.Start); len(got) != 1 || got[0] != (ShapeBox{6, 6, 0, 10, 10, 16}) {
+		t.Fatalf("lightning_rod north shape = %v", got)
+	}
+	if got := BlockStateShape(BlockStateIDs["minecraft:lightning_rod"]); len(got) != 1 || got[0] != (ShapeBox{6, 0, 6, 10, 16, 10}) {
+		t.Fatalf("lightning_rod up shape = %v", got)
+	}
+
+	// 6) 紫水晶簇与小紫水晶芽按 facing 非空
+	if got := BlockStateShape(BlockStateIDs["minecraft:amethyst_cluster"]); len(got) != 1 || got[0] != (ShapeBox{3, 0, 3, 13, 7, 13}) {
+		t.Fatalf("amethyst_cluster up shape = %v", got)
+	}
+	if got := BlockStateShape(BlockStateIDs["minecraft:small_amethyst_bud"]); len(got) != 1 || got[0] != (ShapeBox{4, 0, 4, 12, 3, 12}) {
+		t.Fatalf("small_amethyst_bud up shape = %v", got)
+	}
+
+	// 7) 钟按 attachment 区分 floor/ceiling/single_wall/double_wall
+	bellRange, _ := BlockStateRangeOf(BlockStateIDs["minecraft:bell"])
+	if got := BlockStateShape(bellRange.Start); len(got) != 1 || got[0] != (ShapeBox{0, 0, 4, 16, 16, 12}) {
+		t.Fatalf("bell floor/north shape = %v", got)
+	}
+	if got := BlockStateShape(bellRange.Start + 8); len(got) != 3 || !shapeHasBox(got, ShapeBox{7, 13, 7, 9, 16, 9}) {
+		t.Fatalf("bell ceiling shape = %v", got)
+	}
+}
+
+// TestShapePistonHeadStairCornersAndSkulls 验证活塞/活塞头/移动中活塞、
+// 四种楼梯转角（内/外×左/右×底/顶）与全部 7 种非玩家/玩家头颅（地面/墙面）的碰撞盒。
+func TestShapePistonHeadStairCornersAndSkulls(t *testing.T) {
+	// 1. 活塞底座（缩回=满格，伸出=12/16）与活塞头（头板+推杆，区分 short）
+	retracted, ok := BlockStateWithProps("minecraft:piston", map[string]string{"facing": "up", "extended": "false"})
+	if !ok {
+		t.Fatal("missing piston retracted state")
+	}
+	if boxes := BlockStateShape(retracted); len(boxes) != 1 || boxes[0] != (ShapeBox{0, 0, 0, 16, 16, 16}) {
+		t.Fatalf("retracted piston boxes = %v, want full cube", boxes)
+	}
+	extended, ok := BlockStateWithProps("minecraft:sticky_piston", map[string]string{"facing": "north", "extended": "true"})
+	if !ok {
+		t.Fatal("missing sticky_piston extended north state")
+	}
+	if boxes := BlockStateShape(extended); len(boxes) != 1 || boxes[0] != (ShapeBox{0, 0, 4, 16, 16, 16}) {
+		t.Fatalf("extended sticky_piston north boxes = %v, want {0,0,4,16,16,16}", boxes)
+	}
+	headLong, ok := BlockStateWithProps("minecraft:piston_head", map[string]string{"facing": "east", "short": "false", "type": "normal"})
+	if !ok {
+		t.Fatal("missing piston_head east long state")
+	}
+	if boxes := BlockStateShape(headLong); len(boxes) != 2 || boxes[0] != (ShapeBox{12, 0, 0, 16, 16, 16}) || boxes[1] != (ShapeBox{0, 6, 6, 12, 10, 10}) {
+		t.Fatalf("piston_head east long boxes = %v", boxes)
+	}
+	headShort, ok := BlockStateWithProps("minecraft:piston_head", map[string]string{"facing": "east", "short": "true", "type": "sticky"})
+	if !ok {
+		t.Fatal("missing piston_head east short state")
+	}
+	if boxes := BlockStateShape(headShort); len(boxes) != 2 || boxes[1] != (ShapeBox{4, 6, 6, 12, 10, 10}) {
+		t.Fatalf("piston_head east short boxes = %v", boxes)
+	}
+	if moving, ok := BlockStateIDs["minecraft:moving_piston"]; !ok || len(BlockStateShape(moving)) != 0 {
+		t.Fatalf("moving_piston should have empty collision shape")
+	}
+
+	// 2. 楼梯转角（facing=north(0), half=bottom(0)/top(1) 的四种转角：
+	// PlacementStairsShape[name][half][facing][shape], shape: 0=straight,1=inner_left,2=inner_right,3=outer_left,4=outer_right）
+	stairTable, ok := PlacementStairsShape["minecraft:oak_stairs"]
+	if !ok {
+		t.Fatal("missing PlacementStairsShape for minecraft:oak_stairs")
+	}
+	stairCases := []struct {
+		half  int
+		shape int
+		want  int
+	}{
+		{0, 3, 2}, // bottom outer_left
+		{0, 4, 2}, // bottom outer_right
+		{0, 1, 3}, // bottom inner_left
+		{0, 2, 3}, // bottom inner_right
+		{1, 3, 2}, // top outer_left
+		{1, 2, 3}, // top inner_right
+	}
+	for _, tc := range stairCases {
+		st := stairTable[tc.half][0][tc.shape]
+		if boxes := BlockStateShape(st); len(boxes) != tc.want {
+			t.Fatalf("oak_stairs %+v (state=%d) boxes len = %d, want %d (%v)", tc, st, len(boxes), tc.want, boxes)
+		}
+	}
+
+	// 3. 非玩家头颅（地面/墙面，含猪灵头加宽碰撞盒）
+	for _, standing := range []string{
+		"minecraft:skeleton_skull", "minecraft:wither_skeleton_skull",
+		"minecraft:zombie_head", "minecraft:creeper_head", "minecraft:dragon_head",
+	} {
+		st := BlockStateIDs[standing]
+		if boxes := BlockStateShape(st); len(boxes) != 1 || boxes[0] != (ShapeBox{4, 0, 4, 12, 8, 12}) {
+			t.Fatalf("%s boxes = %v, want {4,0,4,12,8,12}", standing, boxes)
+		}
+	}
+	if boxes := BlockStateShape(BlockStateIDs["minecraft:piglin_head"]); len(boxes) != 1 || boxes[0] != (ShapeBox{3, 0, 3, 13, 8, 13}) {
+		t.Fatalf("piglin_head boxes = %v, want {3,0,3,13,8,13}", boxes)
+	}
+	if boxes := BlockStateShape(BlockStateIDs["minecraft:dragon_wall_head"]); len(boxes) != 1 || boxes[0] != (ShapeBox{4, 4, 8, 12, 12, 16}) {
+		t.Fatalf("dragon_wall_head (north) boxes = %v, want {4,4,8,12,12,16}", boxes)
+	}
+	if boxes := BlockStateShape(BlockStateIDs["minecraft:piglin_wall_head"]); len(boxes) != 1 || boxes[0] != (ShapeBox{3, 4, 8, 13, 12, 16}) {
+		t.Fatalf("piglin_wall_head (north) boxes = %v, want {3,4,8,13,12,16}", boxes)
+	}
+}

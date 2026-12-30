@@ -233,3 +233,28 @@ func appendTestString(t *testing.T, dst []byte, value string) []byte {
 	dst = AppendVarInt(dst, int32(len(value)))
 	return append(dst, value...)
 }
+
+func TestEncodeCodeOfConduct(t *testing.T) {
+	packet := EncodeCodeOfConduct("Be nice.")
+	packetID, offset, err := DecodeVarInt(packet)
+	if err != nil || packetID != ConfigPacketIDCodeOfConduct {
+		t.Fatalf("expected packet ID %#x, got %#x (err=%v)", ConfigPacketIDCodeOfConduct, packetID, err)
+	}
+	text, offset, err := readStringAt(packet, offset)
+	if err != nil || text != "Be nice." || offset != len(packet) {
+		t.Fatalf("unexpected code of conduct %q (err=%v)", text, err)
+	}
+}
+
+func TestParseAcceptCodeOfConduct(t *testing.T) {
+	valid := AppendVarInt(nil, ConfigServerboundPacketIDAcceptCodeOfConduct)
+	if err := ParseAcceptCodeOfConduct(valid); err != nil {
+		t.Fatalf("valid packet rejected: %v", err)
+	}
+	if err := ParseAcceptCodeOfConduct(append(valid, 0x01)); err == nil {
+		t.Fatal("expected trailing data to be rejected")
+	}
+	if err := ParseAcceptCodeOfConduct(AppendVarInt(nil, ConfigPacketIDFinishConfiguration)); err == nil {
+		t.Fatal("expected wrong packet id to be rejected")
+	}
+}

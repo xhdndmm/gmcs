@@ -525,3 +525,69 @@ func waitForPosition(t *testing.T, player *session, x, y, z float64) {
 		time.Sleep(2 * time.Millisecond)
 	}
 }
+
+func TestPortalSearchLowestYTieBreakSafeExitAndEndPlatformRegen(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer instance.closeWorlds()
+	w := instance.testWorld()
+	if _, err := w.Chunk(0, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	portalX, ok := registry.BlockStateIDs["minecraft:nether_portal"]
+	if !ok {
+		t.Fatal("missing nether_portal state")
+	}
+	stone, ok := registry.BlockStateIDs["minecraft:stone"]
+	if !ok {
+		t.Fatal("missing stone state")
+	}
+
+	// 1. 等距下界传送门优先选最低 Y（PortalForcer thenComparingInt(getY)）。
+	for y := 60; y <= 85; y++ {
+		w.SetBlock(5, y, 5, world.AirBlock)
+	}
+	w.SetBlock(5, 65, 5, portalX) // dy = -5 -> distSq = 25
+	w.SetBlock(5, 75, 5, portalX) // dy = +5 -> distSq = 25
+	_, py, _, found := instance.findExistingNetherPortal(w, 5, 70, 5)
+	if !found || py != 65 {
+		t.Fatalf("findExistingNetherPortal tie-break y = %v (found=%v), want 65", py, found)
+	}
+
+	// 2. 出口落点优先选择头脚 2 格畅通且脚下有安全支撑方块的一侧。
+	for dz := -1; dz <= 1; dz++ {
+		for y := 64; y <= 67; y++ {
+			w.SetBlock(5, y, 5+dz, world.AirBlock)
+		}
+	}
+	w.SetBlock(5, 65, 5, portalX)
+	// +Z 侧脚下悬空，-Z 侧脚下有石头支撑 -> 应选 -Z 侧（z=4.5）。
+	w.SetBlock(5, 64, 4, stone)
+	_, _, ez := netherPortalExitPosition(w, 5.5, 65.0, 5.5)
+	if ez != 4.5 {
+		t.Fatalf("netherPortalExitPosition z = %v, want 4.5 (solid footing side)", ez)
+	}
+
+	// 3. 末地出口平台每次进入均修复残缺黑曜石并清空上方 3 格障碍方块。
+	end := instance.worldFor(world.DimensionEnd)
+	if _, err := end.Chunk(100>>4, 0); err != nil {
+		t.Fatal(err)
+	}
+	instance.ensureEndPlatform(end, 100, 0)
+	// 故意挖掉一块边缘黑曜石并在中心上方放石头。
+	end.SetBlock(102, endPlatformY-1, 2, world.AirBlock)
+	end.SetBlock(100, endPlatformY+1, 0, stone)
+	instance.ensureEndPlatform(end, 100, 0)
+	if end.BlockAtNoLoad(102, endPlatformY-1, 2) != world.ObsidianBlock {
+		t.Fatal("ensureEndPlatform did not restore missing corner obsidian")
+	}
+	if end.BlockAtNoLoad(100, endPlatformY+1, 0) != world.AirBlock {
+		t.Fatal("ensureEndPlatform did not clear obstruction above platform")
+	}
+}

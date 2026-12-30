@@ -91,25 +91,51 @@ func playerCurrentPose(player *session) byte {
 // Add Entity 之后补发：皮肤层、主手、姿态、共享 flags 与 living flags。
 // 只发 Add Entity 会让客户端按默认右手、站立、未使用物品渲染；这些字段在
 // 原版都由 SynchedEntityData 随实体跟踪一起下发。
+// playerSleepingPosPacket 在玩家处于睡眠状态且关联床头格时返回
+// DATA_SLEEPING_POS_ID（索引 14）元数据包；未睡觉时返回 nil。
+func playerSleepingPosPacket(player *session) []byte {
+	player.stateMu.Lock()
+	asleep := player.sleeping
+	var headPos *[3]int
+	if asleep && player.sleepBedHead != nil {
+		pos := *player.sleepBedHead
+		headPos = &pos
+	}
+	player.stateMu.Unlock()
+	if !asleep || headPos == nil {
+		return nil
+	}
+	return protocol.EncodeEntityMetadataOptionalBlockPos(
+		player.entityID, protocol.EntityMetadataSleepingPosIndex, headPos)
+}
+
 func (s *Server) playerEntityMetadataPackets(player *session) [][]byte {
-	return [][]byte{
+	packets := [][]byte{
 		s.playerSkinPacket(player),
 		playerMainHandPacket(player),
 		playerPoseMetadata(player.entityID, playerCurrentPose(player)),
 		playerSharedFlagsPacket(player),
 		playerLivingFlagsPacket(player),
 	}
+	if sleepPos := playerSleepingPosPacket(player); sleepPos != nil {
+		packets = append(packets, sleepPos)
+	}
+	return packets
 }
 
 // playerStateMetadataPackets 返回玩家自身进入世界时需要的基础动态元数据
 // （姿态、共享 flags、living flags）。主手与吸收生命/分数仍由
 // playerBaseMetadataPackets 负责，皮肤层由客户端本地档案提供。
 func playerStateMetadataPackets(player *session) [][]byte {
-	return [][]byte{
+	packets := [][]byte{
 		playerPoseMetadata(player.entityID, playerCurrentPose(player)),
 		playerSharedFlagsPacket(player),
 		playerLivingFlagsPacket(player),
 	}
+	if sleepPos := playerSleepingPosPacket(player); sleepPos != nil {
+		packets = append(packets, sleepPos)
+	}
+	return packets
 }
 
 // syncPlayerSharedFlags 按当前完整掩码同步玩家共享 flags：自己与同维度

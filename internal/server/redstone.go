@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 
+	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
@@ -304,13 +305,6 @@ func (s *Server) hasRedstoneTick(dim world.Dimension, pos [3]int) bool {
 	_, exists := s.redstoneTicks[key]
 	s.redstoneMu.Unlock()
 	return exists
-}
-
-// redstoneTickCountNow 返回当前红石 tick 计数（火把熔断判定用）。
-func (s *Server) redstoneTickCountNow() int64 {
-	s.redstoneMu.Lock()
-	defer s.redstoneMu.Unlock()
-	return s.redstoneTickCount
 }
 
 // tickRedstone 推进红石计划刻并立即结算活塞动画，供测试与工具路径使用。
@@ -671,18 +665,30 @@ func (s *Server) recomputeWireNetworks(w *world.World, dim world.Dimension, seed
 		}
 	}
 
-	// 写回变化。
+	// 写回变化：超大范围红石网络走延迟光照队列，避免逐格同步 BFS 与刷屏 Light Update。
 	var changed [][3]int
+	deferLight := len(network) >= redstoneDeferredLightThreshold
+	var deferredChunks []world.ChunkPos
 	for _, point := range network {
 		current := s.blockIfLoaded(w, point)
 		next := s.wireStateFor(w, point, power[point])
 		if next == current {
 			continue
 		}
-		if w.SetBlock(point[0], point[1], point[2], next) {
+		if deferLight {
+			if w.SetBlockDeferred(point[0], point[1], point[2], next) {
+				s.writeToNearbyPlayers(protocol.EncodeBlockUpdate(point[0], point[1], point[2], int32(next)),
+					dim, float64(point[0])+0.5, float64(point[2])+0.5, nil)
+				deferredChunks = append(deferredChunks, world.ChunkPos{X: point[0] >> 4, Z: point[2] >> 4})
+				changed = append(changed, point)
+			}
+		} else if w.SetBlock(point[0], point[1], point[2], next) {
 			s.broadcastBlockUpdate(dim, point[0], point[1], point[2], int32(next))
 			changed = append(changed, point)
 		}
+	}
+	if len(deferredChunks) > 0 {
+		s.enqueueLightResendChunks(dim, deferredChunks)
 	}
 	return changed
 }
@@ -947,6 +953,8 @@ func (s *Server) refreshRedstoneConsumers(w *world.World, dim world.Dimension, p
 			s.refreshTnt(w, dim, candidate)
 		case isCommandBlockState(state):
 			s.refreshCommandBlock(w, dim, candidate, state)
+		case isHeadBlockState(state):
+			s.refreshHeadPowered(w, dim, candidate, state)
 		}
 		if name, _, ok := registry.StateProps(state); ok && isDispenserBlockName(name) {
 			s.refreshDispenser(w, candidate, state)
@@ -1032,5 +1040,18 @@ func (s *Server) migrateScheduledBlockTick(key containerKey, oldKind, newKind st
 		s.redstoneTicks[newKey] = ticks
 		s.redstoneOrder[newKey] = order
 		s.redstonePriority[newKey] = priority
+	}
+}
+
+// refreshHeadPowered 按邻居红石供电状态刷新头颅方块的 powered 属性
+// （原版 SkullBlock.neighborChanged / 龙首张嘴与猪灵头动耳的红石状态）。
+func (s *Server) refreshHeadPowered(w *world.World, dim world.Dimension, pos [3]int, state uint16) {
+	powered := s.bestNeighborSignal(w, pos) > 0
+	next, ok := headStateWithPowered(state, powered)
+	if !ok || next == state {
+		return
+	}
+	if w.SetBlock(pos[0], pos[1], pos[2], next) {
+		s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))
 	}
 }

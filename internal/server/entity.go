@@ -116,8 +116,13 @@ const (
 	goatRamPrepareTicks = 20
 	// goatRamCooldownTicks 是冲撞后的最大冷却（原版 GoatAi 的
 	// UniformInt(600, 6000)：10 秒–5 分钟）；goatRamCooldownMinTicks 是最小值。
-	goatRamCooldownTicks    = 6000
-	goatRamCooldownMinTicks = 600
+	goatRamCooldownTicks             = 6000
+	goatRamCooldownMinTicks          = 600
+	goatScreamingRamCooldownMinTicks = 100
+	goatScreamingRamCooldownMaxTicks = 300
+	goatRamMaxChargeTicks            = 60
+	parrotShoulderDismountCooldown   = 100
+	parrotShoulderRetryCooldown      = 20
 
 	// 箭矢物理。
 	arrowGravityPerTick = 0.05
@@ -738,7 +743,8 @@ var mobKinds = [mobKindCount]mobStats{
 	mobVillager: {
 		name: "minecraft:villager", health: 20, walkSpeed: 0.05, followRange: 0, damage: 0,
 		experience: 1, hurtSound: "minecraft:entity.villager.hurt", deathSound: "minecraft:entity.villager.death",
-		spawnWeight: 1, passive: true,
+		// 原版村民不参与野外群系自然刷怪，仅来源于村庄/雪屋结构生成、僵尸村民治愈或繁殖。
+		spawnWeight: 0, passive: true,
 	},
 	mobWanderingTrader: {
 		name: "minecraft:wandering_trader", health: 20, walkSpeed: 0.05, followRange: 0, damage: 0,
@@ -828,7 +834,8 @@ var mobKinds = [mobKindCount]mobStats{
 	mobGuardian: {
 		name: "minecraft:guardian", health: 30, walkSpeed: 0.05, followRange: 24, damage: 4,
 		experience: 10, hurtSound: "minecraft:entity.guardian.hurt", deathSound: "minecraft:entity.guardian.death",
-		spawnWeight: 1, aquatic: true,
+		// 原版守卫者不参与通用群系刷怪，仅由海底神殿结构 spawn_overrides（structure_spawns.go）生成。
+		spawnWeight: 0, aquatic: true,
 	},
 	mobSlime: {
 		name: "minecraft:slime", health: 16, walkSpeed: 0.05, followRange: 24, damage: 2,
@@ -1182,6 +1189,10 @@ type mob struct {
 	CopperTargetID        int32
 	CopperTargetTicks     int
 	CopperPickupCooldown  int
+	CopperInspectTicks    int
+	CopperInspectPos      [3]int
+	CopperInspectBlockID  int32
+	CopperInspectActive   bool
 	CopperContainer       [3]int
 	HasCopperContainer    bool
 	CopperSearchCooldown  int
@@ -1223,6 +1234,8 @@ type mob struct {
 	// ParrotImitateCooldown 是鹦鹉模仿附近敌对生物音效的冷却 tick
 	// （原版 Parrot 的模仿行为；见 tickParrotImitationLocked）。
 	ParrotImitateCooldown int
+	// ParrotShoulderCooldown 是鹦鹉 LandOnOwnersShoulderGoal 自然落肩冷却（重试 20 tick / 下肩 100 tick）。
+	ParrotShoulderCooldown int
 	// PortalCooldown 是跨维度传送后的冷却剩余 tick；PortalTicks 是在下界
 	// 传送门方块内连续停留的 tick，达到 entityPortalDelayTicks 后传送
 	// （非玩家实体的近似实现，见 portals.go）。两者都不随存档持久化。
@@ -1355,6 +1368,8 @@ type mob struct {
 	RamCooldown    int
 	Ramming        bool
 	RamChargeTicks int
+	// GoatScreaming 标记尖叫山羊（使用 screaming 冲撞音效与 100–300 tick 冷却）。
+	GoatScreaming bool
 	// CamelDashCooldown 是骆驼冲刺剩余冷却（原版 Camel.dashCooldown，
 	// 触发后为 55 tick）；CamelDashing 对应同步字段 Camel.DASH（元数据
 	// 索引 18，驱动冲刺动画）。
@@ -1586,6 +1601,8 @@ type mob struct {
 	// 施加不祥之兆。该标记通过 Raider.DATA_IS_CAPTAIN 元数据同步给客户端
 	// （见 entity_mobs.go 的 mobMetadataPackets）。
 	RaidCaptain bool
+	// PatrolMember 标记活跃巡逻队成员（反弃用按原版 PatrollingMonster 例外保留）。
+	PatrolMember bool
 	// FireTicks 是剩余着火 tick（原版 Entity.remainingFireTicks）：> 0 时每秒
 	// 受 1 点火焰伤害、入水清零，并通过实体共享标志 bit0 同步给客户端。
 	FireTicks int
@@ -2088,16 +2105,40 @@ func (s *Server) tick() {
 // 世界时间、天气与光照等世界级状态仍照常推进；方块实体与计划刻在无玩家
 // 时暂停（区块已被空闲卸载，重新加载后恢复）。
 // 测试使用 tick() 保留“无玩家也能确定性地推进实体”的旧行为。
-func (s *Server) tickBackground() {
-	players := s.playerSnapshot()
-	simulateEntities := false
-	for _, player := range players {
-		if player != nil && player.isJoined() {
-			simulateEntities = true
-			break
+// emptyWorldTickGrace 对应原版 ServerLevel.EMPTY_TIME_NO_TICK（300 tick = 15 秒）：
+// 1.21.9+ 移除常驻出生点区块后，最后一名玩家退出后在 300 tick 内或存在 /forceload
+// 强加载区块时继续模拟实体与方块计划刻，超过后进入空闲暂停。
+const emptyWorldTickGrace = 300
+
+func (s *Server) hasForceLoadedChunks() bool {
+	for _, chunks := range s.forceLoadSnapshot() {
+		if len(chunks) > 0 {
+			return true
 		}
 	}
-	s.tickFrame(players, simulateEntities)
+	return false
+}
+
+func (s *Server) shouldSimulateEntities(players []*session) bool {
+	for _, player := range players {
+		if player != nil && player.isJoined() {
+			s.hadJoinedPlayer.Store(true)
+			s.emptyWorldTicks.Store(0)
+			return true
+		}
+	}
+	if s.hasForceLoadedChunks() {
+		return true
+	}
+	if !s.hadJoinedPlayer.Load() {
+		return false
+	}
+	return s.emptyWorldTicks.Add(1) <= emptyWorldTickGrace
+}
+
+func (s *Server) tickBackground() {
+	players := s.playerSnapshot()
+	s.tickFrame(players, s.shouldSimulateEntities(players))
 }
 
 // tickFrame 推进一帧世界逻辑；simulateEntities 为 false 时跳过需要实体
@@ -2340,13 +2381,29 @@ func (s *Server) bindRecoveryCompass(player *session) {
 	}
 }
 
-// tickWorldTime 推进世界时间并按间隔广播（首个玩家加入时也会单独发送）。
+// updateTimePacket 构造 Update Time 包：第一字段使用单调递增的 gameTicks
+// （驱动客户端云层全服同步，不受 /time set、睡眠或昼夜暂停影响），第二字段
+// 为昼夜时刻，第三字段严格同步 doDaylightCycle 规则。
+func (s *Server) updateTimePacket() []byte {
+	age := s.gameTicks.Load()
+	if age == 0 {
+		age = s.worldAge.Load()
+	}
+	dayTime := s.worldAge.Load() % worldDayLength
+	return protocol.EncodeUpdateTime(age, dayTime, s.rules.doDaylightCycle.Load())
+}
+
+// tickWorldTime 推进世界时间与单调云层时钟并按间隔向全服在线玩家广播。
 func (s *Server) tickWorldTime(players []*session) {
 	dayTime := s.advanceWorldTime()
-	if dayTime%worldTimeBroadcastInterval != 0 {
+	age := s.gameTicks.Load()
+	if age == 0 {
+		age = dayTime
+	}
+	if age%worldTimeBroadcastInterval != 0 {
 		return
 	}
-	packet := protocol.EncodeUpdateTime(s.worldAge.Load(), dayTime, true)
+	packet := s.updateTimePacket()
 	for _, player := range players {
 		if player.isJoined() {
 			player.tryWrite(packet)
@@ -2622,14 +2679,21 @@ func mobRemoveWhenFarAway(m *mob) bool {
 	if m.Kind == mobAxolotl && m.Baby {
 		return false
 	}
-	// 正在治愈的僵尸村民不按距离反弃用：治愈倒计时会在远离玩家时继续走完，
-	// 不应因玩家走远而丢掉转化结果。
-	if m.Kind == mobZombieVillager && m.CureTicks > 0 {
+	// 巡逻队例外（原版 PatrollingMonster.removeWhenFarAway）：活跃巡逻成员/队长不随机反弃用。
+	if m.PatrolMember || m.RaidCaptain {
+		return false
+	}
+	// 僵尸村民持久化条件（原版 ZombieVillager.removeWhenFarAway）：正在治愈或保留交易记录时不反弃用。
+	if m.Kind == mobZombieVillager && (m.CureTicks > 0 || len(m.TradeOffers) > 0 || m.TradeXP > 0) {
+		return false
+	}
+	// 猪灵持久化条件（原版 Piglin.removeWhenFarAway）：幼年猪灵或正在欣赏金锭交易时不反弃用。
+	if m.Kind == mobPiglin && (m.Baby || m.PiglinBarterTicks > 0) {
 		return false
 	}
 	switch m.Kind {
 	case mobAllay, mobIronGolem, mobSnowGolem, mobCopperGolem,
-		mobShulker, mobVillager, mobWanderingTrader, mobWither, mobWarden, mobElderGuardian:
+		mobShulker, mobVillager, mobWanderingTrader, mobWither, mobWarden, mobElderGuardian, mobPiglinBrute:
 		return false
 	}
 	switch mobVanillaCategoryOf(m.Kind) {
@@ -2841,7 +2905,17 @@ func pandaOneOfGenes(m *mob, roll uint64) uint8 {
 // 哪个亲代提供主基因、哪个提供隐藏基因，再各自有 1/32 概率重掷为
 // Gene.getRandom 的随机基因。调用方必须持有 entityMu（s.nextRandom 可重入）。
 func (s *Server) pandaOffspringGenes(mother, father *mob) (main, hidden uint8) {
-	if s.nextRandom()&1 == 0 {
+	// 单亲繁殖路径（原版 Panda.setGenesFromParents(mother, null)，如刷怪蛋对成年熊猫生成幼崽）：
+	// 从单亲随机继承一条基因，另一条按 Gene.getRandom 随机生成。
+	if father == nil {
+		inherited := pandaOneOfGenes(mother, s.nextRandom())
+		randomGene := pandaGeneFromRoll(s.nextRandom())
+		if s.nextRandom()&1 == 0 {
+			main, hidden = inherited, randomGene
+		} else {
+			main, hidden = randomGene, inherited
+		}
+	} else if s.nextRandom()&1 == 0 {
 		main = pandaOneOfGenes(mother, s.nextRandom())
 		hidden = pandaOneOfGenes(father, s.nextRandom())
 	} else {
@@ -3010,8 +3084,8 @@ func (s *Server) pandaSneezeLocked(m *mob, w *world.World, ageUps *[]pendingPack
 //   - registerGoals 还添加了 AvoidEntityGoal：僵尸 8 格、唤魔者 12 格、
 //     卫道士 8 格、恼鬼 8 格、掠夺者 15 格、幻术师 12 格、僵尸猪灵 10 格。
 //
-// gmcs 没有 UseItemGoal/Goal 系统，用每个 tick 的状态机近似；饮用音效与
-// 20 tick 使用动画未实现。
+// 流浪商人饮用隐身药水/牛奶以每 tick 状态机驱动（已接入 Goal/Selector 调度）；
+// 饮用音效与 20 tick 使用动画仍为简化实现。
 const (
 	wanderingTraderPotionDurationTicks = int32(3600)
 	// wanderingTraderInvisibleFlag 是 Entity 共享 flags 的 bit 5
@@ -3147,6 +3221,7 @@ func (s *Server) tickMobs(players []*session) {
 	// 嗅探兽挖掘掉落与猫礼物都需要 spawnItem（会再次加 entityMu），因此
 	// 锁内只排队，解锁后结算；这些事件很少发生，没有事件的帧不分配切片。
 	var snifferDigs []pendingSnifferDig
+	var shoulderMounts []pendingShoulderMount
 	// 治愈到期的僵尸村民同样要在锁外生成村民（addMob 需要再次加 entityMu）；
 	// 没有到期治愈的帧不分配切片。
 	var cures []pendingZombieVillagerCure
@@ -3255,7 +3330,15 @@ func (s *Server) tickMobs(players []*session) {
 	// （未刷怪/生物已清空）不应为每名玩家加锁构建索敌快照；Boss 血条
 	// 仍需同步（清掉可能残留的旧血条）。
 	if len(s.mobs) == 0 && s.dragon == nil {
+		var beeHiveUpdates []containerKey
+		if len(s.pendingBeeHiveUpdates) > 0 {
+			beeHiveUpdates = append(beeHiveUpdates, s.pendingBeeHiveUpdates...)
+			s.pendingBeeHiveUpdates = s.pendingBeeHiveUpdates[:0]
+		}
 		s.entityMu.Unlock()
+		for _, hive := range beeHiveUpdates {
+			s.updateRedstoneAround(hive.dim, hive.x, hive.y, hive.z)
+		}
 		s.syncBossBars(players)
 		return
 	}
@@ -3352,7 +3435,7 @@ func (s *Server) tickMobs(players []*session) {
 				// 8.5% 基础概率掉落；盔甲架破坏则保留全部掉落。
 				if m.Kind == mobArmorStand {
 					equipmentDrops = append(equipmentDrops, mobEquipmentDrop{dim: m.Dim, x: m.X, y: m.Y, z: m.Z, equipment: m.Equipment})
-				} else if m.HurtByName != "" {
+				} else if m.HurtByName != "" && s.rules.doMobLoot.Load() {
 					var dropped [protocol.EquipmentSlotCount]item.Stack
 					anyDropped := false
 					for slot, stack := range m.Equipment {
@@ -3800,7 +3883,7 @@ func (s *Server) tickMobs(players []*session) {
 			// 疣猪兽在主世界停留 15 秒后转化为僵尸疣猪兽（原版 Hoglin
 			// aiStep 的 timeInOverworld 计数，回到下界时清零）。旧实体
 			// 在锁内移除，僵尸疣猪兽在锁外生成（addMob 需要 entityMu）。
-			if m.Dim == world.DimensionOverworld {
+			if s.envPiglinsZombify(m.Dim) {
 				m.HoglinOverworldTicks++
 				if m.HoglinOverworldTicks >= hoglinZoglinConversionTicks {
 					delete(s.mobs, id)
@@ -4352,7 +4435,7 @@ func (s *Server) tickMobs(players []*session) {
 				summons: summons, fangs: fangs, priming: priming,
 				explosions: explosions, moves: moves, heads: heads,
 				insides: insides, envs: envs, removals: removals,
-				ageUps: ageUps, froglightDrops: froglightDrops, snifferDigs: snifferDigs,
+				ageUps: ageUps, froglightDrops: froglightDrops, snifferDigs: snifferDigs, shoulderMounts: shoulderMounts,
 				doorBreakPackets: doorBreakPackets, zombieDoorBreaks: zombieDoorBreaks,
 				allayPickups: allayPickups, allayEquipmentPacket: allayEquipmentPackets,
 				sonicBooms:           sonicBooms,
@@ -4375,6 +4458,7 @@ func (s *Server) tickMobs(players []*session) {
 			ageUps = ctx.q.ageUps
 			froglightDrops = ctx.q.froglightDrops
 			snifferDigs = ctx.q.snifferDigs
+			shoulderMounts = ctx.q.shoulderMounts
 			doorBreakPackets = ctx.q.doorBreakPackets
 			zombieDoorBreaks = ctx.q.zombieDoorBreaks
 			allayPickups = ctx.q.allayPickups
@@ -4409,7 +4493,15 @@ func (s *Server) tickMobs(players []*session) {
 			appendMobMove(child, parentWorld, &moves, &insides, &heads)
 		}
 	}
+	var beeHiveUpdates []containerKey
+	if len(s.pendingBeeHiveUpdates) > 0 {
+		beeHiveUpdates = append(beeHiveUpdates, s.pendingBeeHiveUpdates...)
+		s.pendingBeeHiveUpdates = s.pendingBeeHiveUpdates[:0]
+	}
 	s.entityMu.Unlock()
+	for _, hive := range beeHiveUpdates {
+		s.updateRedstoneAround(hive.dim, hive.x, hive.y, hive.z)
+	}
 
 	// 传送门：锁外解析目标维度（可能建门/广播方块更新）并移动实体；
 	// 旧维度观察者的跟踪记录与实体一并清理。
@@ -4572,6 +4664,9 @@ func (s *Server) tickMobs(players []*session) {
 		s.broadcastToNearby(head.dim, packet, head.x, head.z, players)
 	}
 	packetBufferPool.Put(buf)
+	for _, mount := range shoulderMounts {
+		s.mountParrotOnShoulder(mount.owner, mount.mobID)
+	}
 	for _, dig := range snifferDigs {
 		s.spawnMobLootItem(dig.dim, dig.x, dig.y, dig.z, dig.item, 1)
 	}
@@ -4692,40 +4787,7 @@ func (s *Server) tickMobs(players []*session) {
 	for _, fang := range fangs {
 		s.spawnEvokerFangPattern(fang)
 	}
-	for _, boom := range sonicBooms {
-		position := [3]float64{boom.x, boom.y + 1, boom.z}
-		if s.damagePlayer(boom.player, boom.damage, boom.name, boom.mobID, boom.damageTypeID, &position) &&
-			boom.knockback {
-			px, py, pz, _, _ := boom.player.playerPosition()
-			dx := px - boom.srcX
-			dy := py + boom.player.eyeHeight() - (boom.srcY + mobEyeHeight)
-			dz := pz - boom.srcZ
-			distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
-			if distance > 1e-6 {
-				// 玩家当前没有装备/效果击退抗性属性；按 0 结算。
-				const resistance = 0.0
-				horizontal := wardenSonicBoomKnockbackHorizontal * (1 - resistance)
-				vertical := wardenSonicBoomKnockbackVertical * (1 - resistance)
-				boom.player.tryWrite(protocol.EncodeEntityVelocity(boom.player.entityID,
-					dx/distance*horizontal, dy/distance*vertical, dz/distance*horizontal))
-			}
-		}
-		if boom.darkness {
-			if packet := boom.player.applyEffect(registry.MobEffectDarkness, 10*20, 0, false); packet != nil {
-				boom.player.tryWrite(packet)
-			}
-		}
-		if boom.miningFatigue {
-			if packet := boom.player.applyEffect(registry.MobEffectMiningFatigue, 300*20, 0, false); packet != nil {
-				boom.player.tryWrite(packet)
-			}
-		}
-		if boom.levitation {
-			if packet := boom.player.applyEffect(registry.MobEffectLevitation, 10*20, 0, false); packet != nil {
-				boom.player.tryWrite(packet)
-			}
-		}
-	}
+	s.flushMobSonicBooms(sonicBooms)
 	for _, potion := range potions {
 		s.spawnPotionProjectile(potion.dim, potion.x, potion.y, potion.z,
 			potion.vx, potion.vy, potion.vz, potion.potionID, potion.itemID, 0, false)
@@ -4734,109 +4796,8 @@ func (s *Server) tickMobs(players []*session) {
 		radius, power := creeperExplosionStats(explosion.charged)
 		s.explode(explosion.dim, explosion.x, explosion.y, explosion.z, radius, power, "Creeper", explosion.charged)
 	}
-	for _, birth := range births {
-		var configure func(*mob)
-		switch birth.kind {
-		case mobAxolotl:
-			variant := birth.axolotlVariant
-			configure = func(child *mob) { child.AxolotlVariant = variant }
-		case mobMooshroom:
-			variant := birth.mooshroomVariant
-			configure = func(child *mob) { child.MooshroomVariant = variant }
-		case mobLlama, mobTraderLlama:
-			strength := birth.llamaStrength
-			configure = func(child *mob) { child.LlamaStrength = strength }
-		case mobCow:
-			variant := birth.cowVariant
-			configure = func(child *mob) { child.CowVariant = variant }
-		case mobPig:
-			variant := birth.pigVariant
-			configure = func(child *mob) { child.PigVariant = variant }
-		case mobChicken:
-			variant := birth.chickenVariant
-			configure = func(child *mob) { child.ChickenVariant = variant }
-		case mobCat:
-			variant := birth.catVariant
-			configure = func(child *mob) { child.CatVariant = variant }
-		case mobWolf:
-			variant, sound := birth.wolfVariant, birth.wolfSoundVariant
-			configure = func(child *mob) {
-				child.WolfVariant = variant
-				child.WolfSoundVariant = sound
-			}
-		case mobRabbit:
-			variant := birth.rabbitVariant
-			configure = func(child *mob) { child.RabbitVariant = variant }
-		case mobSheep:
-			color := birth.sheepColor
-			configure = func(child *mob) { child.SheepColor = color }
-		}
-		var child *mob
-		if configure != nil {
-			child = s.addMobSpawnConfigured(birth.dim, birth.kind, birth.x, birth.y, birth.z, 0, false, configure)
-		} else {
-			child = s.addMob(birth.dim, birth.kind, birth.x, birth.y, birth.z)
-		}
-		if child == nil {
-			continue
-		}
-		// 繁殖产物必为幼年（覆盖 addMob 的 5% 随机判定）。
-		s.entityMu.Lock()
-		bornBaby := !child.Baby
-		if bornBaby {
-			child.Baby = true
-			child.AgeTicks = mobBabyGrowTicks
-		}
-		x, z, dim := child.X, child.Z, child.Dim
-		s.entityMu.Unlock()
-		if bornBaby {
-			packet := protocol.EncodeEntityMetadataBool(child.ID, mobBabyMetadataIndex(child.Kind), true)
-			s.broadcastToNearby(dim, packet, x, z, players)
-		}
-		s.spawnXPOrbs(birth.dim, birth.x, birth.y+0.5, birth.z, 1+int32(s.nextInt(7)))
-	}
-	for _, birth := range pandaBirths {
-		// addPandaOffspringMob 直接以幼年形态生成，基因在 Add Entity
-		// 元数据包发出前已确定，不会出现随机基因的中间态。
-		if child := s.addPandaOffspringMob(birth.dim, birth.x, birth.y, birth.z, birth.main, birth.hidden); child != nil {
-			s.spawnXPOrbs(birth.dim, birth.x, birth.y+0.5, birth.z, 1+int32(s.nextInt(7)))
-		}
-	}
-	for _, egg := range eggs {
-		stack, err := item.FromName("minecraft:egg", 1)
-		if err == nil {
-			s.spawnItem(egg.dim, stack, egg.x, egg.y+0.3, egg.z, 0, 0.05, 0, mobDropPickupDelay)
-		}
-	}
-	for _, packet := range ageUps {
-		s.broadcastToNearby(packet.dim, packet.packet, packet.x, packet.z, players)
-	}
-	for _, packet := range doorBreakPackets {
-		s.broadcastToNearby(packet.dim, packet.packet, packet.x, packet.z, players)
-	}
-	for _, broken := range zombieDoorBreaks {
-		s.applyZombieDoorBreak(broken)
-	}
-	for _, broken := range zombieEggBreaks {
-		s.applyZombieTurtleEggBreak(broken)
-	}
-	for _, dance := range dancePackets {
-		s.broadcastToNearby(dance.dim, dance.packet, dance.x, dance.z, players)
-	}
-	for _, equipment := range allayEquipmentPackets {
-		s.broadcastToNearby(equipment.dim, equipment.packet, equipment.x, equipment.z, players)
-	}
-	for _, env := range envs {
-		for _, packet := range env.packets {
-			s.broadcastToNearby(env.dim, packet, env.x, env.z, players)
-		}
-		if env.drop {
-			s.dropMobLoot(env.kind, env.dim, env.lootX, env.lootY, env.lootZ, 0, env.baby, false)
-		}
-	}
-	for _, vibration := range mobVibrations {
-		s.emitVibration(vibration.dim, vibration.x, vibration.y, vibration.z, vibration.kind)
-	}
+	s.flushMobBirthsAndEggs(players, births, pandaBirths, eggs)
+	s.flushMobTrailingPackets(players, ageUps, doorBreakPackets, zombieDoorBreaks, zombieEggBreaks, dancePackets, allayEquipmentPackets, envs, mobVibrations)
 }
 
 // broadcastToNearby 把数据包发送给指定维度内 (x, z) 半径

@@ -112,3 +112,42 @@ func TestCommandStateRemovesEmptyFile(t *testing.T) {
 	}
 	_ = instance.closeWorlds()
 }
+
+func TestCommandStatePersistsScheduledFunctions(t *testing.T) {
+	worldDir := t.TempDir()
+	cfg := config.Default()
+	cfg.WorldDir = worldDir
+	s1, err := New(cfg)
+	if err != nil {
+		t.Fatalf("New s1: %v", err)
+	}
+	s1.scheduledMu.Lock()
+	s1.scheduledFunctions = []scheduledFunction{
+		{dueTick: 240, target: "demo:tick_job", executor: "Admin"},
+		{dueTick: 120, target: "#demo:startup", executor: "Builder"},
+	}
+	s1.scheduledMu.Unlock()
+	if err := s1.saveCommandState(); err != nil {
+		t.Fatalf("saveCommandState: %v", err)
+	}
+
+	s2, err := New(cfg)
+	if err != nil {
+		t.Fatalf("New s2: %v", err)
+	}
+	if err := s2.loadCommandState(); err != nil {
+		t.Fatalf("loadCommandState: %v", err)
+	}
+	s2.scheduledMu.Lock()
+	got := append([]scheduledFunction(nil), s2.scheduledFunctions...)
+	s2.scheduledMu.Unlock()
+	if len(got) != 2 {
+		t.Fatalf("restored scheduledFunctions len = %d, want 2", len(got))
+	}
+	if got[0].dueTick != 120 || got[0].target != "#demo:startup" || got[0].executor != "Builder" {
+		t.Fatalf("scheduled[0] = %+v, want dueTick=120 #demo:startup Builder", got[0])
+	}
+	if got[1].dueTick != 240 || got[1].target != "demo:tick_job" || got[1].executor != "Admin" {
+		t.Fatalf("scheduled[1] = %+v, want dueTick=240 demo:tick_job Admin", got[1])
+	}
+}

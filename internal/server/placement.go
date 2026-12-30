@@ -328,7 +328,10 @@ func (s *Server) doorLowerAt(w *world.World, pos [3]int) bool {
 //  3. 顺时针侧是门的下半格且逆时针侧不是，或 i < 0 → left；
 //  4. 否则按点击位置相对门坐标的水平偏移回退（点击顶面/底面时恒为 left）。
 func (s *Server) doorHingeIndex(w *world.World, use protocol.UseItemOn, x, y, z int) int {
-	face := faceNames[use.Direction]
+	return s.doorHingeForFacing(w, use, faceNames[use.Direction], x, y, z)
+}
+
+func (s *Server) doorHingeForFacing(w *world.World, use protocol.UseItemOn, face string, x, y, z int) int {
 	ccw := counterClockwiseDir(face)
 	cw := clockwiseDir(face)
 	base := [3]int{x, y, z}
@@ -432,7 +435,11 @@ func (s *Server) placeDoor(player *session, w *world.World, dim world.Dimension,
 	_, _, _, yaw, _ := player.playerPosition()
 	facing := yawToFacing(yaw)
 	facingIndex := horizontalFacingIndex(facing)
-	hinge := s.doorHingeIndex(w, use, x, y, z)
+	hingeFace := faceNames[use.Direction]
+	if use.Direction < 2 {
+		hingeFace = facing
+	}
+	hinge := s.doorHingeForFacing(w, use, hingeFace, x, y, z)
 	lower := table[0][facingIndex][hinge]
 	upper := table[1][facingIndex][hinge]
 	// 原版 getStateForPlacement：位置本身或上方一格有邻居信号时，

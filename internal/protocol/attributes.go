@@ -49,12 +49,14 @@ package protocol
 //
 // 这里只暴露 gmcs 属性系统用到的条目；其余 ID 未使用，避免无依据的常量。
 const (
-	AttributeRegistryArmor          int32 = 0
-	AttributeRegistryArmorToughness int32 = 1
-	AttributeRegistryAttackDamage   int32 = 2
-	AttributeRegistryLuck           int32 = 17
-	AttributeRegistryMaxHealth      int32 = 19
-	AttributeRegistryMovementSpeed  int32 = 22
+	AttributeRegistryArmor                 int32 = 0
+	AttributeRegistryArmorToughness        int32 = 1
+	AttributeRegistryAttackDamage          int32 = 2
+	AttributeRegistryLuck                  int32 = 17
+	AttributeRegistryMaxHealth             int32 = 19
+	AttributeRegistryMovementSpeed         int32 = 22
+	AttributeRegistryWaypointTransmitRange int32 = 33
+	AttributeRegistryWaypointReceiveRange  int32 = 34
 )
 
 // 属性修饰符结算方式（AttributeModifier.Operation 的协议序号）。

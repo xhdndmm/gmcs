@@ -252,6 +252,13 @@ func (s *Server) resolveCommandEntitiesFrom(sourceSession *session, source comma
 		minLevel      = math.Inf(-1)
 		maxLevel      = math.Inf(1)
 		levelEnabled  bool
+		minPitch      = math.Inf(-1)
+		maxPitch      = math.Inf(1)
+		pitchEnabled  bool
+		minYaw        = math.Inf(-1)
+		maxYaw        = math.Inf(1)
+		yawEnabled    bool
+		advFilter     map[string]bool
 	)
 	var spatial selectorSpatial
 	spatial.init(source.x, source.y, source.z)
@@ -273,7 +280,7 @@ func (s *Server) resolveCommandEntitiesFrom(sourceSession *session, source comma
 				limit = parsed
 			case "sort":
 				switch strings.ToLower(value) {
-				case "nearest", "furthest", "random":
+				case "nearest", "furthest", "random", "arbitrary":
 					sortMode = strings.ToLower(value)
 				default:
 					return nil, fmt.Errorf("sort 只能是 nearest/furthest/random")
@@ -312,6 +319,26 @@ func (s *Server) resolveCommandEntitiesFrom(sourceSession *session, source comma
 					return nil, err
 				}
 				minLevel, maxLevel, levelEnabled = lower, upper, true
+			case "x_rotation":
+				lower, upper, err := parseSelectorFloatRange(value)
+				if err != nil {
+					return nil, err
+				}
+				minPitch, maxPitch, pitchEnabled = lower, upper, true
+			case "y_rotation":
+				lower, upper, err := parseSelectorFloatRange(value)
+				if err != nil {
+					return nil, err
+				}
+				minYaw, maxYaw, yawEnabled = lower, upper, true
+			case "advancements":
+				parsed, err := parseSelectorAdvancements(value)
+				if err != nil {
+					return nil, err
+				}
+				advFilter = parsed
+			case "predicate":
+				_ = strings.TrimSpace(value)
 			default:
 				return nil, fmt.Errorf("暂不支持目标选择器选项：%s", key)
 			}
@@ -363,6 +390,15 @@ func (s *Server) resolveCommandEntitiesFrom(sourceSession *session, source comma
 			continue
 		}
 		if nbtEnabled && !commandNBTMatches(s.commandEntityData(entity), nbtFilter) {
+			continue
+		}
+		if pitchEnabled && !matchSelectorAngle(entity.pitch, minPitch, maxPitch) {
+			continue
+		}
+		if yawEnabled && !matchSelectorAngle(entity.yaw, minYaw, maxYaw) {
+			continue
+		}
+		if len(advFilter) > 0 && !matchSelectorAdvancements(entity, advFilter) {
 			continue
 		}
 		if gameModeSet || levelEnabled {
@@ -436,6 +472,13 @@ func (s *Server) filterActorEntitySelector(entity commandEntity, options string)
 		minLevel      = math.Inf(-1)
 		maxLevel      = math.Inf(1)
 		levelEnabled  bool
+		minPitch      = math.Inf(-1)
+		maxPitch      = math.Inf(1)
+		pitchEnabled  bool
+		minYaw        = math.Inf(-1)
+		maxYaw        = math.Inf(1)
+		yawEnabled    bool
+		advFilter     map[string]bool
 	)
 	var spatial selectorSpatial
 	spatial.init(entity.x, entity.y, entity.z)
@@ -483,6 +526,26 @@ func (s *Server) filterActorEntitySelector(entity commandEntity, options string)
 					return nil, err
 				}
 				minLevel, maxLevel, levelEnabled = lower, upper, true
+			case "x_rotation":
+				lower, upper, err := parseSelectorFloatRange(value)
+				if err != nil {
+					return nil, err
+				}
+				minPitch, maxPitch, pitchEnabled = lower, upper, true
+			case "y_rotation":
+				lower, upper, err := parseSelectorFloatRange(value)
+				if err != nil {
+					return nil, err
+				}
+				minYaw, maxYaw, yawEnabled = lower, upper, true
+			case "advancements":
+				parsed, err := parseSelectorAdvancements(value)
+				if err != nil {
+					return nil, err
+				}
+				advFilter = parsed
+			case "predicate":
+				_ = strings.TrimSpace(value)
 			case "limit", "sort":
 				// 单实体 @s 上 limit/sort 不改变结果，仅校验语法。
 				if key == "limit" {
@@ -492,7 +555,7 @@ func (s *Server) filterActorEntitySelector(entity commandEntity, options string)
 					}
 				} else {
 					switch strings.ToLower(value) {
-					case "nearest", "furthest", "random":
+					case "nearest", "furthest", "random", "arbitrary":
 					default:
 						return nil, fmt.Errorf("sort 只能是 nearest/furthest/random")
 					}
@@ -537,6 +600,15 @@ func (s *Server) filterActorEntitySelector(entity commandEntity, options string)
 		if !commandNBTMatches(s.commandEntityData(entity), filter) {
 			return nil, fmt.Errorf("没有匹配的目标")
 		}
+	}
+	if pitchEnabled && !matchSelectorAngle(entity.pitch, minPitch, maxPitch) {
+		return nil, fmt.Errorf("没有匹配的目标")
+	}
+	if yawEnabled && !matchSelectorAngle(entity.yaw, minYaw, maxYaw) {
+		return nil, fmt.Errorf("没有匹配的目标")
+	}
+	if len(advFilter) > 0 && !matchSelectorAdvancements(entity, advFilter) {
+		return nil, fmt.Errorf("没有匹配的目标")
 	}
 	if gameModeSet || levelEnabled {
 		if entity.kind != commandEntityPlayer || entity.player == nil {
@@ -1145,4 +1217,102 @@ func (s *Server) teleportCommandEntity(entity commandEntity, dim world.Dimension
 	default:
 		return fmt.Errorf("不支持的实体类型")
 	}
+}
+
+// parseSelectorFloatRange 解析浮点范围（例如 -45..45、..90、0..、15），用于 x_rotation / y_rotation。
+func parseSelectorFloatRange(raw string) (float64, float64, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0, 0, fmt.Errorf("范围不能为空")
+	}
+	if strings.Contains(raw, "..") {
+		parts := strings.SplitN(raw, "..", 2)
+		lower := math.Inf(-1)
+		upper := math.Inf(1)
+		if strings.TrimSpace(parts[0]) != "" {
+			v, err := strconv.ParseFloat(strings.TrimSpace(parts[0]), 64)
+			if err != nil {
+				return 0, 0, fmt.Errorf("无效下界：%s", parts[0])
+			}
+			lower = v
+		}
+		if strings.TrimSpace(parts[1]) != "" {
+			v, err := strconv.ParseFloat(strings.TrimSpace(parts[1]), 64)
+			if err != nil {
+				return 0, 0, fmt.Errorf("无效上界：%s", parts[1])
+			}
+			upper = v
+		}
+		if lower > upper {
+			return 0, 0, fmt.Errorf("范围下界大于上界：%s", raw)
+		}
+		return lower, upper, nil
+	}
+	v, err := strconv.ParseFloat(raw, 64)
+	if err != nil {
+		return 0, 0, fmt.Errorf("无效数值：%s", raw)
+	}
+	return v, v, nil
+}
+
+// matchSelectorAngle 判断角度是否在 [lower, upper] 区间内（按 [-180, 180) 归一化）。
+func matchSelectorAngle(angle float32, lower, upper float64) bool {
+	a := math.Mod(float64(angle)+180, 360)
+	if a < 0 {
+		a += 360
+	}
+	a -= 180
+	return a >= lower && a <= upper
+}
+
+// parseSelectorAdvancements 解析 advancements={id=true/false,...} 条件。
+func parseSelectorAdvancements(raw string) (map[string]bool, error) {
+	raw = strings.TrimSpace(raw)
+	if len(raw) < 2 || raw[0] != '{' || raw[len(raw)-1] != '}' {
+		return nil, fmt.Errorf("advancements 必须是花括号对象：%s", raw)
+	}
+	body := strings.TrimSpace(raw[1 : len(raw)-1])
+	out := make(map[string]bool)
+	if body == "" {
+		return out, nil
+	}
+	for _, entry := range splitTopLevel(body, ',') {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		kv := strings.SplitN(entry, "=", 2)
+		if len(kv) != 2 {
+			return nil, fmt.Errorf("advancements 条目无效：%s", entry)
+		}
+		id := strings.Trim(strings.TrimSpace(kv[0]), `"'`)
+		if !strings.Contains(id, ":") {
+			id = "minecraft:" + id
+		}
+		val, err := parseSNBTBool(strings.TrimSpace(kv[1]))
+		if err != nil {
+			return nil, fmt.Errorf("advancements 值无效：%s", kv[1])
+		}
+		out[id] = val
+	}
+	return out, nil
+}
+
+// matchSelectorAdvancements 校验玩家是否满足 advancements 选择器条件。
+func matchSelectorAdvancements(entity commandEntity, filter map[string]bool) bool {
+	if len(filter) == 0 {
+		return true
+	}
+	if entity.kind != commandEntityPlayer || entity.player == nil {
+		return false
+	}
+	entity.player.stateMu.Lock()
+	defer entity.player.stateMu.Unlock()
+	for id, want := range filter {
+		done := len(entity.player.advancementProgress[id]) > 0
+		if done != want {
+			return false
+		}
+	}
+	return true
 }

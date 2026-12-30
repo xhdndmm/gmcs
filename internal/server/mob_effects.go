@@ -290,3 +290,43 @@ func mobAttackDamage(m *mob, base float32) float32 {
 	}
 	return base
 }
+
+// mobAttackCooldownFor 根据急迫/挖掘疲劳效果修正生物近战攻击冷却：
+// 急迫每级缩短 10%（最低 max(4, base/2)），挖掘疲劳每级延长 25%。
+func mobAttackCooldownFor(m *mob, base int) int {
+	if m == nil || base <= 0 {
+		return base
+	}
+	scale := 1.0
+	if effect := m.Effects[registry.MobEffectHaste]; effect.active {
+		scale -= 0.10 * float64(max(effect.amplifier, 0)+1)
+	}
+	if effect := m.Effects[registry.MobEffectMiningFatigue]; effect.active {
+		scale += 0.25 * float64(max(effect.amplifier, 0)+1)
+	}
+	if scale < 0.5 {
+		scale = 0.5
+	}
+	cooldown := int(float64(base)*scale + 0.5)
+	minCooldown := max(4, base/2)
+	if cooldown < minCooldown {
+		return minCooldown
+	}
+	return cooldown
+}
+
+// mobTargetFollowRange 根据失明/黑暗效果修正生物目标选择探测半径：
+// 失明限制索敌距离上限为 4 格，黑暗将索敌距离减半。
+func mobTargetFollowRange(m *mob, base float64) float64 {
+	if m == nil || base <= 0 {
+		return base
+	}
+	rangeLimit := base
+	if effect := m.Effects[registry.MobEffectDarkness]; effect.active {
+		rangeLimit *= 0.5
+	}
+	if effect := m.Effects[registry.MobEffectBlindness]; effect.active && rangeLimit > 4.0 {
+		rangeLimit = 4.0
+	}
+	return rangeLimit
+}

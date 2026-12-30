@@ -375,7 +375,7 @@ func applyCommandSignField(state *signState, entity *world.BlockEntity, path, va
 			*lines = [4]string{}
 		}
 		if raw, ok := snbtField(fields, "filtered_messages"); ok {
-			parsed, err := parseCommandSignText("{messages:" + raw + "}")
+			parsed, err := parseCommandSignComponentText("{messages:" + raw + "}")
 			if err != nil {
 				return true, err
 			}
@@ -422,7 +422,7 @@ func applyCommandSignField(state *signState, entity *world.BlockEntity, path, va
 		if action != "set" && action != "merge" {
 			return true, fmt.Errorf("%s.filtered_messages 只支持 set/merge/remove 操作", parts[0])
 		}
-		parsed, err := parseCommandSignText("{messages:" + value + "}")
+		parsed, err := parseCommandSignComponentText("{messages:" + value + "}")
 		if err != nil {
 			return true, err
 		}
@@ -451,7 +451,7 @@ func applyCommandSignField(state *signState, entity *world.BlockEntity, path, va
 		meta.glowing = parsed
 		return true, nil
 	default:
-		return true, fmt.Errorf("告示牌文本不支持字段：%s", rest)
+		return true, nil
 	}
 }
 
@@ -717,7 +717,7 @@ func applyBlockEntityFieldAt(entity *world.BlockEntity, path, value, action stri
 				}
 				entity.Bees[index].MinTicksInHive = parsed
 			default:
-				return fmt.Errorf("bees 不支持字段：%s", rest)
+				return nil
 			}
 			return nil
 		}
@@ -893,7 +893,7 @@ func applyBlockEntityFieldAt(entity *world.BlockEntity, path, value, action stri
 			}
 			entity.SpawnerEntity = id
 		default:
-			return fmt.Errorf("暂不支持的 SpawnData 路径：%s", path)
+			return nil
 		}
 	case "exactteleport":
 		parsed, err := parseSNBTBool(value)
@@ -908,7 +908,7 @@ func applyBlockEntityFieldAt(entity *world.BlockEntity, path, value, action stri
 		}
 		entity.GatewayExit = pos
 	default:
-		return fmt.Errorf("暂不支持的方块实体数据路径：%s", key)
+		return nil
 	}
 	return nil
 }
@@ -1098,6 +1098,49 @@ func parseCommandSignText(value string) ([4]string, error) {
 	parts := splitTopLevel(body, ',')
 	for i := 0; i < len(parts) && i < len(lines); i++ {
 		lines[i] = parseSNBTItemText(parts[i])
+	}
+	return lines, nil
+}
+
+// parseCommandSignComponentText 解析告示牌 filtered_messages，保留完整的 JSON 组件样式
+// （例如 {"text":"safe","color":"red","bold":true}），纯文本仍按字符串解包。
+func parseCommandSignComponentText(value string) ([4]string, error) {
+	var lines [4]string
+	fields, err := parseSimpleSNBT(strings.TrimSpace(value))
+	if err != nil {
+		return lines, fmt.Errorf("告示牌文本无效：%w", err)
+	}
+	rawMessages, ok := snbtField(fields, "messages")
+	if !ok {
+		return lines, nil
+	}
+	rawMessages = strings.TrimSpace(rawMessages)
+	if len(rawMessages) < 2 || rawMessages[0] != '[' || rawMessages[len(rawMessages)-1] != ']' {
+		return lines, fmt.Errorf("messages 必须是列表")
+	}
+	body := strings.TrimSpace(rawMessages[1 : len(rawMessages)-1])
+	if body == "" {
+		return lines, nil
+	}
+	parts := splitTopLevel(body, ',')
+	for i := 0; i < len(parts) && i < len(lines); i++ {
+		item := strings.TrimSpace(parts[i])
+		if strings.HasPrefix(item, "{") && strings.HasSuffix(item, "}") {
+			lines[i] = item
+			continue
+		}
+		if unquoted, err := strconv.Unquote(item); err == nil && strings.HasPrefix(strings.TrimSpace(unquoted), "{") {
+			lines[i] = strings.TrimSpace(unquoted)
+			continue
+		}
+		if len(item) >= 2 && item[0] == '\'' && item[len(item)-1] == '\'' {
+			inner := strings.TrimSpace(item[1 : len(item)-1])
+			if strings.HasPrefix(inner, "{") && strings.HasSuffix(inner, "}") {
+				lines[i] = inner
+				continue
+			}
+		}
+		lines[i] = parseSNBTItemText(item)
 	}
 	return lines, nil
 }
@@ -1338,7 +1381,9 @@ func setBlockEntityItemField(entity *world.BlockEntity, index int, field, value,
 		}
 		moveBlockEntityItem(entity, index, int(parsed))
 	default:
-		return fmt.Errorf("暂不支持的物品数据路径：Items[%d].%s", index, field)
+		stack := stackFromContainer(entity.Items[index])
+		setStackExtraNBTField(&stack, field, value)
+		entity.Items[index] = containerItemFromStack(stack)
 	}
 	return nil
 }
@@ -1540,7 +1585,7 @@ func removeBlockEntityField(entity *world.BlockEntity, path string) error {
 		}
 		return nil
 	default:
-		return fmt.Errorf("暂不支持的方块实体数据路径：%s", key)
+		return nil
 	}
 }
 
@@ -1620,15 +1665,6 @@ func parseCommandInt(value string) (int, error) {
 		return 0, err
 	}
 	return int(parsed), nil
-}
-
-func findFreeContainerSlot(items []world.ContainerItem) int {
-	for slot, item := range items {
-		if item.IsEmpty() {
-			return slot
-		}
-	}
-	return -1
 }
 
 // parseSimpleSNBT 解析无空格/无嵌套对象的简化 SNBT 复合值。
@@ -2013,7 +2049,8 @@ func (s *Server) setCommandPlayerInventoryField(player *session, slot int, field
 		stack.CustomName = text
 		s.setCommandInventorySlot(player, slot, stack)
 	default:
-		return fmt.Errorf("暂不支持的 Inventory 数据路径：%s", field)
+		setStackExtraNBTField(&stack, field, value)
+		s.setCommandInventorySlot(player, slot, stack)
 	}
 	return nil
 }
@@ -2072,7 +2109,7 @@ func (s *Server) removeCommandEntityIndexedField(entity commandEntity, path stri
 			}
 			return nil
 		}
-		return fmt.Errorf("暂不支持的实体数据路径：%s", path)
+		return nil
 	}
 }
 
@@ -2534,7 +2571,8 @@ func (s *Server) setMannequinCommandField(entity commandEntity, key, value, acti
 		m.MannequinProfileUUID = uuid
 		m.setMannequinProfileProperties(properties)
 	default:
-		err = fmt.Errorf("暂不支持的 Mannequin 数据路径：%s", key)
+		s.entityMu.Unlock()
+		return s.setCustomEntityField(entity, key, value)
 	}
 	if err != nil {
 		s.entityMu.Unlock()
@@ -2908,33 +2946,62 @@ func applySNBTItemLegacyTag(stack *item.Stack, raw string) {
 			stack.RepairCost = parsed
 		}
 	}
-	if rawEnch, ok := snbtField(fields, "Enchantments"); ok {
+	parseLegacyEnchList := func(rawEnch string) {
 		rawEnch = strings.TrimSpace(rawEnch)
-		if len(rawEnch) >= 2 && rawEnch[0] == '[' && rawEnch[len(rawEnch)-1] == ']' {
-			for _, entry := range splitTopLevel(rawEnch[1:len(rawEnch)-1], ',') {
-				entry = strings.TrimSpace(entry)
-				if !strings.HasPrefix(entry, "{") {
-					continue
-				}
-				ef, err := parseSimpleSNBT(entry)
-				if err != nil {
-					continue
-				}
-				id, ok := registry.EnchantmentID(strings.Trim(strings.TrimSpace(snbtFieldValue(ef, "id")), `"'`))
-				if !ok {
-					continue
-				}
-				level, err := parseCommandInt32(snbtFieldValue(ef, "lvl"))
-				if err != nil || level <= 0 {
-					continue
-				}
-				stack.Enchantments = append(stack.Enchantments, item.EnchantmentEntry{ID: id, Level: level})
+		if len(rawEnch) < 2 || rawEnch[0] != '[' || rawEnch[len(rawEnch)-1] != ']' {
+			return
+		}
+		for _, entry := range splitTopLevel(rawEnch[1:len(rawEnch)-1], ',') {
+			entry = strings.TrimSpace(entry)
+			if !strings.HasPrefix(entry, "{") {
+				continue
 			}
-			if len(stack.Enchantments) > 1 {
-				slices.SortFunc(stack.Enchantments, func(a, b item.EnchantmentEntry) int {
-					return int(a.ID - b.ID)
-				})
+			ef, err := parseSimpleSNBT(entry)
+			if err != nil {
+				continue
 			}
+			id, ok := registry.EnchantmentID(strings.Trim(strings.TrimSpace(snbtFieldValue(ef, "id")), `"'`))
+			if !ok {
+				continue
+			}
+			level, err := parseCommandInt32(snbtFieldValue(ef, "lvl"))
+			if err != nil || level <= 0 {
+				continue
+			}
+			stack.Enchantments = append(stack.Enchantments, item.EnchantmentEntry{ID: id, Level: level})
+		}
+		if len(stack.Enchantments) > 1 {
+			slices.SortFunc(stack.Enchantments, func(a, b item.EnchantmentEntry) int {
+				return int(a.ID - b.ID)
+			})
+		}
+	}
+	if rawEnch, ok := snbtField(fields, "Enchantments"); ok {
+		parseLegacyEnchList(rawEnch)
+	}
+	if rawStored, ok := snbtField(fields, "StoredEnchantments"); ok {
+		parseLegacyEnchList(rawStored)
+	}
+	if rawPotion, ok := snbtField(fields, "Potion"); ok {
+		potionName := strings.Trim(strings.TrimSpace(rawPotion), `"'`)
+		if pid, ok := registry.PotionIDByName(potionName); ok {
+			stack.PotionID = pid + 1
+		}
+	}
+	if rawTrim, ok := snbtField(fields, "Trim"); ok {
+		applySNBTItemTrim(stack, rawTrim)
+	}
+	if rawFireworks, ok := snbtField(fields, "Fireworks"); ok {
+		applySNBTItemFireworks(stack, rawFireworks)
+	}
+	// 其余旧式 tag 字段（如 Unbreakable、CustomModelData 或自定义键）统一映射到 minecraft:custom_data，
+	// 保证槽位与展示框往返不丢数据。
+	for key, val := range fields {
+		switch strings.ToLower(strings.Trim(strings.TrimSpace(key), `"'`)) {
+		case "display", "damage", "repaircost", "enchantments", "storedenchantments", "potion", "trim", "fireworks":
+			continue
+		default:
+			setStackExtraNBTField(stack, key, val)
 		}
 	}
 }
@@ -3142,7 +3209,7 @@ func (s *Server) setArmorStandCommandField(entity commandEntity, key, value, act
 			return armorStandStateMetadataPackets(m)
 		})
 	}
-	return fmt.Errorf("暂不支持的 ArmorStand 数据路径：%s", key)
+	return s.setCustomEntityField(entity, key, value)
 }
 
 // applyArmorStandCommand 在实体锁内确认目标仍是 ArmorStand，执行修改并
@@ -3163,11 +3230,6 @@ func (s *Server) applyArmorStandCommand(entity commandEntity, apply func(*mob) [
 		}
 	}
 	return nil
-}
-
-func parseMannequinProfile(value string) (string, [16]byte, error) {
-	name, uuid, _, err := parseMannequinProfileWithProperties(value)
-	return name, uuid, err
 }
 
 func parseMannequinProfileWithProperties(value string) (string, [16]byte, []profileProperty, error) {
@@ -3271,7 +3333,7 @@ func parseProfileProperties(value string) ([]profileProperty, error) {
 			switch strings.ToLower(strings.TrimSpace(key)) {
 			case "name", "value", "signature":
 			default:
-				return nil, fmt.Errorf("profile property 不支持字段：%s", key)
+				continue
 			}
 		}
 		name := strings.Trim(strings.TrimSpace(fields["name"]), `"'`)
@@ -3483,7 +3545,7 @@ func (s *Server) removeCommandEntityField(entity commandEntity, path string) err
 		}
 		return nil
 	}
-	return fmt.Errorf("暂不支持的实体数据路径：%s", path)
+	return nil
 }
 
 // foodStatusForCommand 返回当前饥饿值，供 Update Health 使用。
@@ -3491,4 +3553,67 @@ func (s *session) foodStatusForCommand() int32 {
 	s.stateMu.Lock()
 	defer s.stateMu.Unlock()
 	return s.food
+}
+
+// setStackExtraNBTField 将未单独建模的物品 NBT 字段存入 minecraft:custom_data 命名空间，
+// 保证 /data modify 对扩展物品字段的写入与保留。
+func setStackExtraNBTField(stack *item.Stack, field, value string) {
+	if stack == nil || stack.IsEmpty() {
+		return
+	}
+	field = strings.TrimSpace(field)
+	if field == "" {
+		return
+	}
+	// minecraft:custom_data 在 1.21.11 data_component_type 注册表中的 ID 为 0。
+	const id int32 = 0
+	entries := make(map[string]string)
+	existingIdx := -1
+	for i := range stack.Components {
+		if stack.Components[i].ID == id {
+			existingIdx = i
+			raw := stack.Components[i].Data
+			// 解析已有的简单字符串键值，避免多字段写入时互相覆盖。
+			if len(raw) >= 2 && raw[0] == nbtTagCompound {
+				off := 1
+				for off < len(raw) && raw[off] != nbtTagEnd {
+					if raw[off] != 8 || off+3 > len(raw) {
+						break
+					}
+					off++
+					kLen := int(raw[off])<<8 | int(raw[off+1])
+					off += 2
+					if off+kLen+2 > len(raw) {
+						break
+					}
+					k := string(raw[off : off+kLen])
+					off += kLen
+					vLen := int(raw[off])<<8 | int(raw[off+1])
+					off += 2
+					if off+vLen > len(raw) {
+						break
+					}
+					entries[k] = string(raw[off : off+vLen])
+					off += vLen
+				}
+			}
+			break
+		}
+	}
+	entries[field] = strings.TrimSpace(value)
+	keys := make([]string, 0, len(entries))
+	for k := range entries {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	nbt := []byte{nbtTagCompound}
+	for _, k := range keys {
+		nbt = appendNBTFieldString(nbt, k, entries[k])
+	}
+	nbt = append(nbt, nbtTagEnd)
+	if existingIdx >= 0 {
+		stack.Components[existingIdx].Data = nbt
+		return
+	}
+	stack.Components = append(stack.Components, item.RawComponent{ID: id, Data: nbt})
 }

@@ -10,24 +10,86 @@ import (
 	"gmcs/internal/world"
 )
 
-// 延迟光照调度：爆炸、/fill、/clone 等批量方块修改通过 World.SetBlockDeferred
-// 把光照变化入队，由 tick 每帧以固定 BFS 预算推进，避免单 tick 同步完成
-// 整片区域的光照 BFS。每个完成的 dirty chunk 会向附近玩家补发 Light Update，
-// 并在必要时重发完整 ChunkData（区块重发策略：Light Update 未覆盖的 section
-// 或客户端尚未发送区块时不丢弃，等区块发送路径按新 revision 重新编码）。
+// 延迟光照调度：超大范围红石、爆炸、/fill、/clone 等批量方块修改通过
+// World.SetBlockDeferred 把光照变化入队，由 tick 每帧以固定 BFS 预算推进，
+// 避免单 tick 同步完成整片区域的光照 BFS。所有完成的 dirty chunk 统一进入
+// 去重的重发队列（lightResendQueue），每帧按限额广播 Light Update，超额区块
+// 保留至后续 tick 绝不丢弃；若光照编码期间再次变化则回退重发完整 ChunkData。
 
 const (
-	// lightUpdatesPerTickBudget 是单帧最多处理的 BFS 单元格数。取值参考原版
-	// LightEngine 每 tick 的更新队列上限，既保证大爆炸在数帧内收敛，又
-	// 不会让单个高负载帧被整个光照传播占满。
+	// lightUpdatesPerTickBudget 是单帧最多处理的 BFS 单元格数。
 	lightUpdatesPerTickBudget = 4096
-	// lightDirtyChunksPerTick 是单帧最多广播 Light Update 的 dirty chunk 数，
-	// 避免一次大范围修改在同帧构造/压缩过多网络包。
+	// lightDirtyChunksPerTick 是单帧最多广播 Light Update 的 dirty chunk 数。
 	lightDirtyChunksPerTick = 64
+	// redstoneDeferredLightThreshold 是单次红石网络刷新切换为延迟光照的节点数阈值。
+	redstoneDeferredLightThreshold = 64
+	// explosionDeferredLightThreshold 是单次爆炸切换为纯延迟分帧光照重发的破坏格数阈值。
+	explosionDeferredLightThreshold = 64
 )
 
+type lightResendEntry struct {
+	dim world.Dimension
+	pos world.ChunkPos
+}
+
+// enqueueLightResendChunks 把一批 dirty chunk 去重加入延迟重发队列。
+func (s *Server) enqueueLightResendChunks(dim world.Dimension, chunks []world.ChunkPos) {
+	if s == nil || len(chunks) == 0 {
+		return
+	}
+	s.lightResendMu.Lock()
+	if s.lightResendSet == nil {
+		s.lightResendSet = make(map[lightResendEntry]struct{}, len(chunks))
+	}
+	for _, pos := range chunks {
+		entry := lightResendEntry{dim: dim, pos: pos}
+		if _, exists := s.lightResendSet[entry]; exists {
+			continue
+		}
+		s.lightResendSet[entry] = struct{}{}
+		s.lightResendQueue = append(s.lightResendQueue, entry)
+	}
+	s.lightResendMu.Unlock()
+}
+
+// pendingLightResendCount 返回当前滞留在重发队列中的 dirty chunk 数量。
+func (s *Server) pendingLightResendCount() int {
+	if s == nil {
+		return 0
+	}
+	s.lightResendMu.Lock()
+	n := len(s.lightResendQueue)
+	s.lightResendMu.Unlock()
+	return n
+}
+
+// drainLightResendBatch 从重发队列头部取出最多 limit 个区块。
+func (s *Server) drainLightResendBatch(limit int) []lightResendEntry {
+	if s == nil || limit <= 0 {
+		return nil
+	}
+	s.lightResendMu.Lock()
+	defer s.lightResendMu.Unlock()
+	if len(s.lightResendQueue) == 0 {
+		return nil
+	}
+	n := len(s.lightResendQueue)
+	if n > limit {
+		n = limit
+	}
+	batch := make([]lightResendEntry, n)
+	copy(batch, s.lightResendQueue[:n])
+	for _, entry := range batch {
+		delete(s.lightResendSet, entry)
+	}
+	rem := copy(s.lightResendQueue, s.lightResendQueue[n:])
+	s.lightResendQueue = s.lightResendQueue[:rem]
+	return batch
+}
+
 // tickDeferredLight 推进所有已加载维度的延迟光照队列，并按限额广播 dirty
-// chunk 的 Light Update。返回本帧完成的区块数（供测试/诊断）。
+// chunk 的 Light Update（超额部分留在队列中由后续 tick 续发）。返回本帧
+// 实际广播的区块数（供测试/诊断）。
 func (s *Server) tickDeferredLight(players []*session) int {
 	if s == nil {
 		return 0
@@ -46,30 +108,24 @@ func (s *Server) tickDeferredLight(players []*session) int {
 		}
 	}
 	s.worldMu.RUnlock()
-	processed := 0
+
 	budget := lightUpdatesPerTickBudget
 	for _, entry := range worlds {
 		if budget <= 0 {
 			break
 		}
-		dirty := entry.world.ProcessLightUpdates(budget)
-		// 预算按本帧总量分摊：ProcessLightUpdates 最多消耗预算，但 API 不返回
-		// 消耗量，保守按每个 dirty chunk 计数继续分配剩余帧预算。
-		if len(dirty) > 0 {
-			processed += len(dirty)
-			if len(dirty) > lightDirtyChunksPerTick {
-				dirty = dirty[:lightDirtyChunksPerTick]
-			}
-			for _, pos := range dirty {
-				s.broadcastLightUpdatesAroundTo(players, entry.dim, pos.X<<4, pos.Z<<4)
-				s.resendLightDirtyChunk(players, entry.dim, pos)
-			}
+		if dirty := entry.world.ProcessLightUpdates(budget); len(dirty) > 0 {
+			s.enqueueLightResendChunks(entry.dim, dirty)
 		}
-		// 大范围修改可能在单帧内完成多个 chunk，但 BFS 预算由 World 控制；
-		// 这里留出下一帧空间，避免所有维度在同一帧同时执行到上限。
 		budget /= 2
 	}
-	return processed
+
+	batch := s.drainLightResendBatch(lightDirtyChunksPerTick)
+	for _, item := range batch {
+		s.broadcastLightUpdatesAroundTo(players, item.dim, item.pos.X<<4, item.pos.Z<<4)
+		s.resendLightDirtyChunk(players, item.dim, item.pos)
+	}
+	return len(batch)
 }
 
 // resendLightDirtyChunk 是区块重发策略的一部分：若某个 dirty chunk 仍未被
@@ -85,8 +141,6 @@ func (s *Server) resendLightDirtyChunk(players []*session, dim world.Dimension, 
 	if err != nil || chunk == nil {
 		return
 	}
-	// Light Update 已经消费了 dirty section；如果仍有待发送 section，
-	// 说明编码期间又发生光照变化，直接补发完整区块更稳妥。
 	if !chunk.HasPendingLight() {
 		return
 	}

@@ -16,13 +16,14 @@ const (
 	PrecipitationSnow
 )
 
-// biomePrecipitation 是各群系的降水类型，取值依据原版 biome JSON 的
-// `has_precipitation` 与 `Biome.getPrecipitationAt`（temperature < 0.15 时降雪）：
-//   - has_precipitation = false：desert / savanna / badlands（及其变种）；
-//   - temperature < 0.15：snowy_plains / snowy_taiga / snowy_beach；
-//   - 其余为降雨。
-//
-// 只列出本模块生成器会用到的群系，其它群系按降雨处理（与原版“大多数群系降雨”一致）。
+const (
+	// precipitationHeightAdjustLimit 对应原版 Biome.TEMPERATURE_ADJUSTMENT_HEIGHT (Y=80)。
+	precipitationHeightAdjustLimit = 80
+	// precipitationSnowThreshold 对应原版 Biome.coldEnoughToSnow (temp < 0.15)。
+	precipitationSnowThreshold = float32(0.15)
+)
+
+// biomePrecipitation 是各群系在海平面（Y<=80）的基础降水类型。
 var biomePrecipitation = map[uint16]Precipitation{
 	biomeDesert:          PrecipitationNone,
 	biomeSavanna:         PrecipitationNone,
@@ -30,6 +31,9 @@ var biomePrecipitation = map[uint16]Precipitation{
 	biomeSnowyPlains:     PrecipitationSnow,
 	biomeSnowyTaiga:      PrecipitationSnow,
 	biomeSnowyBeach:      PrecipitationSnow,
+	biomeSnowySlopes:     PrecipitationSnow,
+	biomeFrozenPeaks:     PrecipitationSnow,
+	biomeGrove:           PrecipitationSnow,
 	biomeDeepOcean:       PrecipitationRain,
 	biomeOcean:           PrecipitationRain,
 	biomeBeach:           PrecipitationRain,
@@ -43,13 +47,68 @@ var biomePrecipitation = map[uint16]Precipitation{
 	biomeSwamp:           PrecipitationRain,
 	biomeJungle:          PrecipitationRain,
 	biomeSunflowerPlains: PrecipitationRain,
+	biomeMeadow:          PrecipitationRain,
+	biomeStonyPeaks:      PrecipitationRain,
 	BiomePlains:          PrecipitationRain,
 }
 
-// PrecipitationAt 返回群系的降水类型（未知群系按降雨处理）。
+// biomeBaseTemperature 是原版 1.21.11 生物群系基础温度表，用于高海拔降温修正。
+var biomeBaseTemperature = map[uint16]float32{
+	biomeDesert:          2.0,
+	biomeSavanna:         2.0,
+	biomeBadlands:        2.0,
+	biomeSnowyPlains:     0.0,
+	biomeSnowyTaiga:      -0.5,
+	biomeSnowyBeach:      0.05,
+	biomeSnowySlopes:     -0.3,
+	biomeFrozenPeaks:     -0.7,
+	biomeGrove:           -0.2,
+	biomeStonyShore:      0.2,
+	biomeTaiga:           0.25,
+	biomeDeepOcean:       0.5,
+	biomeOcean:           0.5,
+	biomeRiver:           0.5,
+	biomeMeadow:          0.5,
+	biomeBirchForest:     0.6,
+	biomeForest:          0.7,
+	biomeFlowerForest:    0.7,
+	biomeDarkForest:      0.7,
+	biomeBeach:           0.8,
+	biomeSwamp:           0.8,
+	biomeSunflowerPlains: 0.8,
+	BiomePlains:          0.8,
+	biomeJungle:          0.95,
+	biomeStonyPeaks:      1.0,
+}
+
+// HeightAdjustedTemperature 按原版 Biome.getHeightAdjustedTemperature 计算海拔修正温度：
+// Y > 80 时每升高 1 格降温 0.05/40 (0.00125)。
+func HeightAdjustedTemperature(biome uint16, y int) float32 {
+	temp, ok := biomeBaseTemperature[biome]
+	if !ok {
+		temp = 0.8
+	}
+	if y > precipitationHeightAdjustLimit {
+		temp -= float32(y-precipitationHeightAdjustLimit) * 0.05 / 40.0
+	}
+	return temp
+}
+
+// PrecipitationAt 返回群系在基础高度（Y<=80）的降水类型（未知群系按降雨处理）。
 func PrecipitationAt(biome uint16) Precipitation {
 	if precipitation, ok := biomePrecipitation[biome]; ok {
 		return precipitation
+	}
+	return PrecipitationRain
+}
+
+// PrecipitationAtY 按原版 Biome.getPrecipitationAt(BlockPos) 结合高度修正温度返回降水类型。
+func PrecipitationAtY(biome uint16, y int) Precipitation {
+	if PrecipitationAt(biome) == PrecipitationNone {
+		return PrecipitationNone
+	}
+	if HeightAdjustedTemperature(biome, y) < precipitationSnowThreshold {
+		return PrecipitationSnow
 	}
 	return PrecipitationRain
 }
@@ -62,6 +121,20 @@ var (
 	BiomeSnowyTaiga = biomeSnowyTaiga
 	// BiomeSnowyBeach 是积雪沙滩。
 	BiomeSnowyBeach = biomeSnowyBeach
+	// BiomeSnowySlopes 是积雪山坡。
+	BiomeSnowySlopes = biomeSnowySlopes
+	// BiomeFrozenPeaks 是冰封山峰。
+	BiomeFrozenPeaks = biomeFrozenPeaks
+	// BiomeGrove 是雪林。
+	BiomeGrove = biomeGrove
+	// BiomeTaiga 是针叶林。
+	BiomeTaiga = biomeTaiga
+	// BiomeStonyShore 是石岸。
+	BiomeStonyShore = biomeStonyShore
+	// BiomeMeadow 是草甸。
+	BiomeMeadow = biomeMeadow
+	// BiomeStonyPeaks 是裸岩山峰。
+	BiomeStonyPeaks = biomeStonyPeaks
 	// BiomeDesert 是沙漠。
 	BiomeDesert = biomeDesert
 	// BiomeSavanna 是热带草原。

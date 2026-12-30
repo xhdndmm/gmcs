@@ -5,6 +5,7 @@
 package server
 
 import (
+	"encoding/hex"
 	"math"
 
 	"gmcs/internal/protocol"
@@ -45,6 +46,7 @@ type wanderingTraderSpawner struct {
 	started       bool
 	nextSpawnTick int64
 	activeID      int32
+	activeUUID    string
 	activeSince   int64
 }
 
@@ -68,12 +70,20 @@ func (s *Server) tickWanderingTrader(players []*session) {
 		state.nextSpawnTick = now + s.wanderingTraderCooldown()
 		return
 	}
+	if state.activeID == 0 && state.activeUUID != "" {
+		state.activeID = s.findMobIDByHexUUID(state.activeUUID, mobWanderingTrader)
+		if state.activeID == 0 {
+			state.activeUUID = ""
+			state.activeSince = 0
+		}
+	}
 	if state.activeID != 0 {
 		if !s.wanderingTraderDespawnDue(state, players) {
 			return
 		}
 		s.despawnWanderingTrader(state.activeID, players)
 		state.activeID = 0
+		state.activeUUID = ""
 		state.activeSince = 0
 		state.nextSpawnTick = now + s.wanderingTraderCooldown()
 		return
@@ -88,6 +98,7 @@ func (s *Server) tickWanderingTrader(players []*session) {
 	}
 	if id := s.spawnWanderingTraderNearPlayer(players); id != 0 {
 		state.activeID = id
+		state.activeUUID = s.mobHexUUID(id)
 		state.activeSince = now
 		return
 	}
@@ -172,6 +183,9 @@ func (s *Server) spawnWanderingTraderNearPlayer(players []*session) int32 {
 		if !s.insideBorder(float64(blockX)+0.5, float64(blockZ)+0.5) {
 			continue
 		}
+		if s.patrolAreaBlocked(dim, float64(blockX)+0.5, float64(blockZ)+0.5) {
+			continue
+		}
 		column, ok := w.ColumnAtLoaded(blockX, blockZ)
 		if !ok || !column.HasSolid || isWaterState(column.TopState) ||
 			isLavaState(column.TopState) || column.TopState == world.MagmaBlock {
@@ -222,4 +236,33 @@ func (s *Server) closeWanderingTraderWindows(id int32, players []*session) {
 		}
 		s.closeContainer(player, true)
 	}
+}
+
+// mobHexUUID 返回指定生物 ID 的 32 位十六进制 UUID（不存在时返回空串）。
+func (s *Server) mobHexUUID(id int32) string {
+	s.entityMu.Lock()
+	defer s.entityMu.Unlock()
+	m := s.mobs[id]
+	if m == nil || m.Dead {
+		return ""
+	}
+	return hex.EncodeToString(m.UUID[:])
+}
+
+// findMobIDByHexUUID 按十六进制 UUID 查找已加载且未死亡的指定类型生物。
+func (s *Server) findMobIDByHexUUID(hexUUID string, kind mobKind) int32 {
+	raw, err := hex.DecodeString(hexUUID)
+	if err != nil || len(raw) != 16 {
+		return 0
+	}
+	var target [16]byte
+	copy(target[:], raw)
+	s.entityMu.Lock()
+	defer s.entityMu.Unlock()
+	for id, m := range s.mobs {
+		if m != nil && !m.Dead && m.Kind == kind && m.UUID == target {
+			return id
+		}
+	}
+	return 0
 }

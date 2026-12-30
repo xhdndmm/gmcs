@@ -527,18 +527,6 @@ func environmentInBox(w *world.World, box world.Box) environmentBlocks {
 	return blocks
 }
 
-// standingWaterCauldron 报告实体脚部所在方块是否为水炼药锅（任意水位 1–3；
-// 空锅是 minecraft:cauldron，不计入）。水炼药锅不是水方块状态，
-// environmentInBox 不会把它算进 water，因此与 standingLavaCauldron 一样按
-// 脚部方块单独判定。
-func standingWaterCauldron(w *world.World, x, y, z float64) bool {
-	if w == nil {
-		return false
-	}
-	name, ok := registry.BlockNameByState(w.BlockAtNoLoad(int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))))
-	return ok && name == "minecraft:water_cauldron"
-}
-
 // headInWater 报告玩家眼睛位置浸水（原版溺水判定按眼睛；任意等级的水）。
 func headInWater(w *world.World, x, y, z float64) bool {
 	return fluidKindAt(w, x, y+1.5, z) == waterBlockName

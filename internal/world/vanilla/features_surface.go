@@ -148,6 +148,11 @@ func lakeBlockInTag(block SurfaceBlock, tag string) bool {
 	return registry.BlockTagContains(tag, state)
 }
 
+var (
+	tallSeagrassLowerBlock = SurfaceBlock{Name: "minecraft:tall_seagrass", Properties: map[string]string{"half": "lower"}}
+	tallSeagrassUpperBlock = SurfaceBlock{Name: "minecraft:tall_seagrass", Properties: map[string]string{"half": "upper"}}
+)
+
 func (r *Router) placeSeagrass(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, configuration seagrassConfiguration, x, y, z int) {
 	// SeagrassFeature.place（1.21.11 反编译 ezd）：
 	//
@@ -187,8 +192,8 @@ func (r *Router) placeSeagrass(chunk *GeneratedChunk, world *featureWorld, rando
 		if above.Name != "minecraft:water" {
 			return
 		}
-		world.SetBlock(px, py, pz, SurfaceBlock{Name: "minecraft:tall_seagrass", Properties: map[string]string{"half": "lower"}})
-		world.SetBlock(px, py+1, pz, SurfaceBlock{Name: "minecraft:tall_seagrass", Properties: map[string]string{"half": "upper"}})
+		world.SetBlock(px, py, pz, tallSeagrassLowerBlock)
+		world.SetBlock(px, py+1, pz, tallSeagrassUpperBlock)
 		return
 	}
 	world.SetBlock(px, py, pz, SurfaceBlock{Name: "minecraft:seagrass"})

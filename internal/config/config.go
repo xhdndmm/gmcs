@@ -100,6 +100,10 @@ type Config struct {
 	// WorldSeed 是地形生成种子：相同种子生成相同地形。
 	// 首次运行（生成配置文件）时会写入一个随机值。
 	WorldSeed int64 `json:"world_seed"`
+	// WorldSeedChangePolicy 控制已有世界更换 world_seed 时的处理语义：
+	// "reject"（默认拒绝启动）、"rebuild"（清理已有区域文件并用新种子重建区块）、
+	// "blend"（保留已有区块并启用新旧地形交界平滑接缝混合）。
+	WorldSeedChangePolicy string `json:"world_seed_change_policy,omitempty"`
 	// WorldBorderSize 是世界边界的边长（方块，正方形，以 0,0 为中心）；
 	// 0 表示不限制。启用后客户端显示边界，且生物不会生成/移动出边界。
 	WorldBorderSize int `json:"world_border_size"`
@@ -169,6 +173,46 @@ type Config struct {
 	// AuditLogFile 是审计日志路径（聊天/命令/玩家进出，JSONL 格式）；
 	// 空表示禁用审计日志。
 	AuditLogFile string `json:"audit_log_file"`
+	// RCONEnabled 控制是否启用 Source RCON 远程控制台协议（默认关闭）。
+	RCONEnabled bool `json:"rcon_enabled"`
+	// RCONAddress 是 Source RCON TCP 监听地址（默认 127.0.0.1:25575）。
+	RCONAddress string `json:"rcon_address"`
+	// RCONPassword 是 Source RCON 认证密码（启用 RCON 时必须非空）。
+	RCONPassword string `json:"rcon_password"`
+	// QueryEnabled 控制是否启用 GameSpy4 UDP Query 状态查询协议（默认关闭）。
+	QueryEnabled bool `json:"query_enabled"`
+	// QueryAddress 是 GameSpy4 UDP Query 监听地址（默认 ":25565"）。
+	QueryAddress string `json:"query_address"`
+	// ManagementServerEnabled 控制是否启用 1.21.11 MSMP（Minecraft Server Management Protocol，默认关闭）。
+	ManagementServerEnabled bool `json:"management_server_enabled"`
+	// ManagementServerAddress 是 MSMP JSON-RPC over WebSocket/HTTP 监听地址（默认 127.0.0.1:25585）。
+	ManagementServerAddress string `json:"management_server_address"`
+	// ManagementServerSecret 是 MSMP Bearer 认证密钥（启用 MSMP 时必须非空）。
+	ManagementServerSecret string `json:"management_server_secret"`
+	// VelocityForwardingEnabled 控制是否启用 Velocity Modern Forwarding（默认关闭）。
+	VelocityForwardingEnabled bool `json:"velocity_forwarding_enabled"`
+	// VelocityForwardingSecret 是 Velocity 现代转发 HMAC-SHA256 共享密钥（启用时必须非空）。
+	VelocityForwardingSecret string `json:"velocity_forwarding_secret"`
+	// MetricsEnabled 控制是否启用 Prometheus /metrics HTTP 导出端点（默认关闭）。
+	MetricsEnabled bool `json:"metrics_enabled"`
+	// MetricsAddress 是 Prometheus /metrics 监听地址（默认 127.0.0.1:9100）。
+	MetricsAddress string `json:"metrics_address"`
+	// SnapshotEnabled 控制是否启用定时增量世界快照（默认关闭）。
+	SnapshotEnabled bool `json:"snapshot_enabled"`
+	// SnapshotIntervalSeconds 是定时快照间隔（秒，默认 3600）。
+	SnapshotIntervalSeconds int `json:"snapshot_interval_seconds"`
+	// SnapshotDir 是快照存放目录（相对路径基于世界目录的父目录，默认 "snapshots"）。
+	SnapshotDir string `json:"snapshot_dir"`
+	// SnapshotKeepCount 是最多保留的历史快照份数（默认 12；0 表示不自动清理）。
+	SnapshotKeepCount int `json:"snapshot_keep_count"`
+	// IdleHibernateSeconds 是零玩家空闲多少秒后自动进入休眠态（Scale-to-Zero；0 表示禁用）。
+	IdleHibernateSeconds int `json:"idle_hibernate_seconds"`
+	// WebAdminEnabled 控制是否启用单文件嵌入式轻量 Web 运维面板（默认关闭）。
+	WebAdminEnabled bool `json:"web_admin_enabled"`
+	// WebAdminAddress 是 Web 运维面板 HTTP 监听地址（默认 127.0.0.1:25586）。
+	WebAdminAddress string `json:"web_admin_address"`
+	// WebAdminSecret 是 Web 运维面板 Bearer 鉴权密钥（启用时必须非空）。
+	WebAdminSecret string `json:"web_admin_secret"`
 }
 
 // Default 返回默认配置。
@@ -196,6 +240,14 @@ func Default() Config {
 		SessionServerURL:     "https://sessionserver.mojang.com", StartingItems: StringList{"minecraft:stone"},
 		LogFile: "logs/gmcs.log", LogLevel: "info", LogMaxSizeMB: 16,
 		AuditLogFile: "logs/audit.jsonl",
+		RCONEnabled:  false, RCONAddress: "127.0.0.1:25575", RCONPassword: "",
+		QueryEnabled: false, QueryAddress: ":25565",
+		ManagementServerEnabled: false, ManagementServerAddress: "127.0.0.1:25585", ManagementServerSecret: "",
+		VelocityForwardingEnabled: false, VelocityForwardingSecret: "",
+		MetricsEnabled: false, MetricsAddress: "127.0.0.1:9100",
+		SnapshotEnabled: false, SnapshotIntervalSeconds: 3600, SnapshotDir: "snapshots", SnapshotKeepCount: 12,
+		IdleHibernateSeconds: 0,
+		WebAdminEnabled:      false, WebAdminAddress: "127.0.0.1:25586", WebAdminSecret: "",
 	}
 }
 
@@ -317,6 +369,48 @@ func (c Config) Validate() error {
 	if c.LogMaxSizeMB < 0 {
 		return fmt.Errorf("log max size must not be negative")
 	}
+	if c.RCONEnabled {
+		if c.RCONAddress == "" {
+			return fmt.Errorf("rcon address must not be empty when rcon is enabled")
+		}
+		if c.RCONPassword == "" {
+			return fmt.Errorf("rcon password must not be empty when rcon is enabled")
+		}
+	}
+	if c.QueryEnabled && c.QueryAddress == "" {
+		return fmt.Errorf("query address must not be empty when query is enabled")
+	}
+	if c.ManagementServerEnabled {
+		if c.ManagementServerAddress == "" {
+			return fmt.Errorf("management server address must not be empty when management server is enabled")
+		}
+		if c.ManagementServerSecret == "" {
+			return fmt.Errorf("management server secret must not be empty when management server is enabled")
+		}
+	}
+	if c.VelocityForwardingEnabled && c.VelocityForwardingSecret == "" {
+		return fmt.Errorf("velocity forwarding secret must not be empty when velocity forwarding is enabled")
+	}
+	if c.MetricsEnabled && c.MetricsAddress == "" {
+		return fmt.Errorf("metrics address must not be empty when metrics is enabled")
+	}
+	if c.SnapshotIntervalSeconds < 0 {
+		return fmt.Errorf("snapshot interval seconds must not be negative")
+	}
+	if c.SnapshotKeepCount < 0 {
+		return fmt.Errorf("snapshot keep count must not be negative")
+	}
+	if c.IdleHibernateSeconds < 0 {
+		return fmt.Errorf("idle hibernate seconds must not be negative")
+	}
+	if c.WebAdminEnabled {
+		if c.WebAdminAddress == "" {
+			return fmt.Errorf("web admin address must not be empty when web admin is enabled")
+		}
+		if c.WebAdminSecret == "" {
+			return fmt.Errorf("web admin secret must not be empty when web admin is enabled")
+		}
+	}
 	return nil
 }
 
@@ -417,3 +511,9 @@ func randomSeed() int64 {
 	}
 	return seed
 }
+
+const (
+	WorldSeedPolicyReject  = "reject"
+	WorldSeedPolicyRebuild = "rebuild"
+	WorldSeedPolicyBlend   = "blend"
+)

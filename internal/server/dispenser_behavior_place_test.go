@@ -136,8 +136,8 @@ func TestDispenserShearsEjectsWithoutShearableTarget(t *testing.T) {
 	setDispenserSlot(t, instance, baseX, floorY, baseZ, dispenserBlockName, 0, shears)
 	triggerDispenser(t, instance, baseX, floorY, baseZ)
 
-	if remaining := dispenserSlot(t, instance, baseX, floorY, baseZ, 0); !remaining.IsEmpty() {
-		t.Fatalf("shears slot after eject = %+v, want empty", remaining)
+	if remaining := dispenserSlot(t, instance, baseX, floorY, baseZ, 0); remaining.IsEmpty() || remaining.ItemID != shears.ItemID || remaining.Damage != 0 {
+		t.Fatalf("shears slot without target = %+v, want intact shears retained in slot", remaining)
 	}
 	instance.entityMu.Lock()
 	ejected := 0
@@ -147,8 +147,8 @@ func TestDispenserShearsEjectsWithoutShearableTarget(t *testing.T) {
 		}
 	}
 	instance.entityMu.Unlock()
-	if ejected != 1 {
-		t.Fatalf("ejected shears = %d, want 1", ejected)
+	if ejected != 0 {
+		t.Fatalf("ejected shears = %d, want 0", ejected)
 	}
 }
 

@@ -143,3 +143,69 @@ func TestExecuteIfFunctionAndPredicate(t *testing.T) {
 		t.Fatalf("missing predicate feedback = %q", out)
 	}
 }
+
+func TestExecuteStoreResultBlock(t *testing.T) {
+	instance, player, _ := newExecuteTestServer(t)
+	instance.config.WorldSeed = 7
+	if !instance.testWorld().SetBlock(10, 100, 10, registry.BlockStateIDs["minecraft:spawner"]) {
+		t.Fatal("放置刷怪笼失败")
+	}
+	spawnerTypeID, ok := registry.StaticEntryID("minecraft:block_entity_type", "minecraft:mob_spawner")
+	if !ok {
+		t.Fatal("缺少 mob_spawner 方块实体类型")
+	}
+	if err := instance.testWorld().SetBlockEntity(10, 100, 10, world.BlockEntity{
+		TypeID:       spawnerTypeID,
+		SpawnerDelay: 20,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	instance.handleCommand(player, "/execute store result block 10 100 10 Delay short 5 run seed")
+	be, err := instance.testWorld().BlockEntityAt(10, 100, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if be.SpawnerDelay != 35 {
+		t.Fatalf("execute store result block Delay = %d, want 35", be.SpawnerDelay)
+	}
+
+	instance.handleCommand(player, "/execute store success block 10 100 10 Delay short 5 run seed")
+	be, err = instance.testWorld().BlockEntityAt(10, 100, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if be.SpawnerDelay != 1 {
+		t.Fatalf("execute store success block Delay = %d, want 1", be.SpawnerDelay)
+	}
+}
+
+func TestExecuteStoreScoreSelectorsAndWildcard(t *testing.T) {
+	instance, player, _ := newExecuteTestServer(t)
+	instance.config.WorldSeed = 42
+	addExecuteStoreObjective(t, instance, player, "selscore")
+
+	// 1. @s 解析到当前玩家名。
+	instance.handleCommand(player, "/execute store result score @s selscore run seed")
+	if got := instance.scoreboardScore("Builder", "selscore"); got != 42 {
+		t.Fatalf("@s score = %d, want 42", got)
+	}
+
+	// 2. execute as 非玩家实体时，@s 写入实体 UUID 字符串。
+	zombie := instance.addMob(world.DimensionOverworld, mobZombie, 2, 100, 2)
+	zombieHolder := formatScoreboardEntityUUID(zombie.UUID)
+	instance.handleCommand(player, "/execute as @e[type=minecraft:zombie,limit=1] store result score @s selscore run seed")
+	if got := instance.scoreboardScore(zombieHolder, "selscore"); got != 42 {
+		t.Fatalf("zombie @s UUID score = %d, want 42", got)
+	}
+
+	// 3. * 批量更新该记分项下全部已追踪持有者（Builder 与 zombie UUID）。
+	instance.config.WorldSeed = 99
+	instance.handleCommand(player, "/execute store result score * selscore run seed")
+	if got := instance.scoreboardScore("Builder", "selscore"); got != 99 {
+		t.Fatalf("* score Builder = %d, want 99", got)
+	}
+	if got := instance.scoreboardScore(zombieHolder, "selscore"); got != 99 {
+		t.Fatalf("* score zombie = %d, want 99", got)
+	}
+}

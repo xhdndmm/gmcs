@@ -30,12 +30,13 @@ import (
 // 恰好等于 -8 时对受击盒（宽 0.5+0.2 膨胀、高 0.8）内活体造成 6 点伤害。
 // gmcs 的尖牙在 tickMobs 后生成，下一 tick 才首次递减，因此 delay=0 的尖牙
 // 在生成后第 8 tick 命中、第 23 tick 移除。
+const evokerFangDamage float32 = 6
+
 const (
-	evokerFangDamage       float32 = 6
-	evokerFangActiveTicks          = 22
-	evokerFangDamageWarmup         = -8
-	evokerFangHitHalfWidth         = 0.45
-	evokerFangHitHeight            = 0.8
+	evokerFangActiveTicks  = 22
+	evokerFangDamageWarmup = -8
+	evokerFangHitHalfWidth = 0.45
+	evokerFangHitHeight    = 0.8
 	// evokerFangNearRangeSq 对应原版 `distanceToSqr(target) < 9.0`。
 	evokerFangNearRangeSq      = 9.0
 	evokerFangRingCount        = 5

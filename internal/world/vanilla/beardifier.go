@@ -43,10 +43,35 @@ func (b beardBox) expand(amount int) beardBox {
 
 // beardRigid 对应原版 Beardifier.Rigid（eud$a）：
 // 一个结构片段的包围盒、地形调整类型与地面高度差。
+const (
+	beardAdjNone uint8 = iota
+	beardAdjBury
+	beardAdjBeardThin
+	beardAdjBeardBox
+	beardAdjEncapsulate
+)
+
+func parseBeardAdjustment(name string) uint8 {
+	switch name {
+	case "minecraft:bury":
+		return beardAdjBury
+	case "minecraft:beard_thin":
+		return beardAdjBeardThin
+	case "minecraft:beard_box":
+		return beardAdjBeardBox
+	case "minecraft:encapsulate":
+		return beardAdjEncapsulate
+	default:
+		return beardAdjNone
+	}
+}
+
 type beardRigid struct {
 	box               beardBox
 	terrainAdjustment string
 	groundLevelDelta  int
+	adjKind           uint8
+	groundY           int
 }
 
 // Beardifier 是原版 eud 的纯数据部分。底层结构片段（r 列表）也用
@@ -63,7 +88,8 @@ type Beardifier struct {
 // 注意不能逐个外扩后取并集：对于彼此相隔较远的片段，这样做会丢失外层
 // 公共边界，导致区块边缘的 Beardifier 偏移被提前裁剪。
 func NewBeardifier(rigids []beardRigid, pieces []beardBox) *Beardifier {
-	b := &Beardifier{rigids: rigids, pieces: pieces}
+	activeRigids := make([]beardRigid, 0, len(rigids))
+	b := &Beardifier{pieces: pieces}
 	first := true
 	for _, rigid := range rigids {
 		if rigid.box.empty() {
@@ -75,7 +101,13 @@ func NewBeardifier(rigids []beardRigid, pieces []beardBox) *Beardifier {
 		} else {
 			b.bounds = unionBeardBox(b.bounds, box)
 		}
+		if kind := parseBeardAdjustment(rigid.terrainAdjustment); kind != beardAdjNone {
+			rigid.adjKind = kind
+			rigid.groundY = rigid.box.MinY + rigid.groundLevelDelta
+			activeRigids = append(activeRigids, rigid)
+		}
 	}
+	b.rigids = activeRigids
 	for _, box := range pieces {
 		if box.empty() {
 			continue
@@ -107,40 +139,44 @@ func (b *Beardifier) Offset(x, y, z int) float64 {
 		return 0
 	}
 	result := 0.0
-	for _, rigid := range b.rigids {
-		if rigid.box.empty() {
-			continue
-		}
+	for i := range b.rigids {
+		rigid := &b.rigids[i]
 		dx := max(0, max(rigid.box.MinX-x, x-rigid.box.MaxX))
-		dz := max(0, max(rigid.box.MinZ-z, z-rigid.box.MaxZ))
-		groundY := rigid.box.MinY + rigid.groundLevelDelta
-		aboveGround := y - groundY
-		var dy int
-		switch rigid.terrainAdjustment {
-		case "", "minecraft:none":
-			continue
-		case "minecraft:bury", "minecraft:beard_thin":
-			dy = aboveGround
-		case "minecraft:beard_box":
-			dy = max(0, max(groundY-y, y-rigid.box.MaxY))
-		case "minecraft:encapsulate":
-			dy = max(0, max(rigid.box.MinY-y, y-rigid.box.MaxY))
-		default:
+		if dx >= beardKernelRadius {
 			continue
 		}
-		switch rigid.terrainAdjustment {
-		case "minecraft:bury":
-			result += beardBurialOffset(float64(dx), float64(dy)/2, float64(dz))
-		case "minecraft:beard_thin", "minecraft:beard_box":
+		dz := max(0, max(rigid.box.MinZ-z, z-rigid.box.MaxZ))
+		if dz >= beardKernelRadius {
+			continue
+		}
+		aboveGround := y - rigid.groundY
+		switch rigid.adjKind {
+		case beardAdjBury:
+			if dx >= 6 || dz >= 6 {
+				continue
+			}
+			result += beardBurialOffset(float64(dx), float64(aboveGround)/2, float64(dz))
+		case beardAdjBeardThin:
+			result += beardKernelOffset(dx, aboveGround, dz, aboveGround) * 0.8
+		case beardAdjBeardBox:
+			dy := max(0, max(rigid.groundY-y, y-rigid.box.MaxY))
 			result += beardKernelOffset(dx, dy, dz, aboveGround) * 0.8
-		case "minecraft:encapsulate":
+		case beardAdjEncapsulate:
+			dy := max(0, max(rigid.box.MinY-y, y-rigid.box.MaxY))
 			result += beardBurialOffset(float64(dx)/2, float64(dy)/2, float64(dz)/2) * 0.8
 		}
 	}
-	for _, piece := range b.pieces {
+	for i := range b.pieces {
+		piece := &b.pieces[i]
 		dx := x - piece.MinX
-		dy := y - piece.MinY
+		if dx < -beardKernelRadius || dx >= beardKernelRadius {
+			continue
+		}
 		dz := z - piece.MinZ
+		if dz < -beardKernelRadius || dz >= beardKernelRadius {
+			continue
+		}
+		dy := y - piece.MinY
 		result += beardKernelOffset(dx, dy, dz, dy) * 0.4
 	}
 	return result

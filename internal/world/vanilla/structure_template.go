@@ -5,9 +5,10 @@
 package vanilla
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -34,7 +35,9 @@ type structureTemplate struct {
 	gravityOffset    int
 	// paletteRoll 保存已预先选定多调色板时的原始调色板数量，使放置阶段仍
 	// 消费与原版相同次数/相同绑定的随机数，保持一致随机流。
-	paletteRoll int
+	paletteRoll   int
+	cachedJigsaws []jigsawBlock
+	jigsawsReady  bool
 }
 
 type templateBlock struct {
@@ -157,11 +160,31 @@ func parseStructureTemplate(raw []byte) (*structureTemplate, error) {
 	if len(template.Palette) == 0 && len(template.Blocks) > 0 {
 		return nil, fmt.Errorf("结构模板有方块但没有 palette")
 	}
+	template.cachedJigsaws = template.computeJigsawBlocks()
+	template.jigsawsReady = true
 	return template, nil
 }
 
-// jigsawBlocks 返回模板中的 jigsaw 连接块。
+// cachedJigsawBlocks 返回只读的缓存 jigsaw 连接块列表，调用方不得修改返回切片。
+func (t *structureTemplate) cachedJigsawBlocks() []jigsawBlock {
+	if t.jigsawsReady {
+		return t.cachedJigsaws
+	}
+	return t.computeJigsawBlocks()
+}
+
+// jigsawBlocks 返回模板中的 jigsaw 连接块副本（允许调用方原地洗牌）。
 func (t *structureTemplate) jigsawBlocks() []jigsawBlock {
+	src := t.cachedJigsawBlocks()
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([]jigsawBlock, len(src))
+	copy(out, src)
+	return out
+}
+
+func (t *structureTemplate) computeJigsawBlocks() []jigsawBlock {
 	result := make([]jigsawBlock, 0)
 	for _, block := range t.Blocks {
 		if block.NBT == nil {
@@ -174,10 +197,12 @@ func (t *structureTemplate) jigsawBlocks() []jigsawBlock {
 		jigsaw := jigsawBlock{Pos: block.Pos}
 		if block.State >= 0 && block.State < len(t.Palette) {
 			orientation := t.Palette[block.State].Properties["orientation"]
-			if fields := strings.Split(orientation, "_"); len(fields) > 0 {
-				jigsaw.Direction = fields[0]
-				if len(fields) > 1 {
-					jigsaw.TopDirection = fields[1]
+			if orientation != "" {
+				dir, rest, hasRest := strings.Cut(orientation, "_")
+				jigsaw.Direction = dir
+				if hasRest {
+					top, _, _ := strings.Cut(rest, "_")
+					jigsaw.TopDirection = top
 				}
 			}
 		}
@@ -209,15 +234,14 @@ func (t *structureTemplate) jigsawBlocks() []jigsawBlock {
 		jigsaw.PlacementPriority = nbtIntValue(block.NBT["placement_priority"])
 		result = append(result, jigsaw)
 	}
-	sort.SliceStable(result, func(i, j int) bool {
-		left, right := result[i].Pos, result[j].Pos
-		if left[1] != right[1] {
-			return left[1] < right[1]
+	slices.SortStableFunc(result, func(a, b jigsawBlock) int {
+		if a.Pos[1] != b.Pos[1] {
+			return cmp.Compare(a.Pos[1], b.Pos[1])
 		}
-		if left[0] != right[0] {
-			return left[0] < right[0]
+		if a.Pos[0] != b.Pos[0] {
+			return cmp.Compare(a.Pos[0], b.Pos[0])
 		}
-		return left[2] < right[2]
+		return cmp.Compare(a.Pos[2], b.Pos[2])
 	})
 	return result
 }

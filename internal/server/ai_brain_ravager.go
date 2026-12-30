@@ -224,7 +224,7 @@ func ravagerChargeTick(ctx *aiContext) bool {
 		}
 		distance := ctx.senses.nearestDistance
 		if distance <= mobAttackRange && math.Abs(py-m.Y) < mobAttackVerticalRange && m.AttackCooldown <= 0 {
-			m.AttackCooldown = mobAttackCooldown
+			m.AttackCooldown = mobAttackCooldownFor(m, mobAttackCooldown)
 			ctx.attackPlayer(nearest, ctx.stats.damage)
 			finishBrainAction(ctx, true, false)
 			return true

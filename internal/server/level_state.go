@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"gmcs/internal/config"
@@ -56,6 +57,22 @@ type levelState struct {
 	Spawns []levelSpawn `json:"spawns,omitempty"`
 	// DragonFight 是末影龙战斗与折跃门持久化状态。
 	DragonFight *dragonFightState `json:"dragon_fight,omitempty"`
+	// WanderingTrader 是流浪商人生成冷却与当前活跃商人寿命状态。
+	WanderingTrader *wanderingTraderState `json:"wandering_trader,omitempty"`
+	// SculkCursors 是未耗尽的幽匿催发体传播游标。
+	SculkCursors []sculkCursorRecord `json:"sculk_cursors,omitempty"`
+	// CoralDeathTicks 是未到期的珊瑚脱水死亡计划刻。
+	CoralDeathTicks []coralDeathTickRecord `json:"coral_death_ticks,omitempty"`
+	// FrostedIceTicks 是未融化的冰霜行者霜冰老化计划刻。
+	FrostedIceTicks []frostedIceTickRecord `json:"frosted_ice_ticks,omitempty"`
+}
+
+// wanderingTraderState 持久化流浪商人生成器的冷却与活跃商人计时。
+type wanderingTraderState struct {
+	Started       bool   `json:"started,omitempty"`
+	NextSpawnTick int64  `json:"next_spawn_tick,omitempty"`
+	ActiveUUID    string `json:"active_uuid,omitempty"`
+	ActiveSince   int64  `json:"active_since,omitempty"`
 }
 
 // dragonFightState 对应原版 EndDragonFight.Data 的核心持久化字段。
@@ -79,32 +96,110 @@ var levelSaveMu sync.Mutex
 // checkWorldSeed 在打开世界前检查 level.json 的种子。世界已经用另一个
 // 种子生成时拒绝启动，避免把新地形写入旧区块、产生不可逆的交界接缝。
 func checkWorldSeed(worldDir string, seed int64) error {
+	_, err := handleWorldSeedChange(worldDir, seed, config.WorldSeedPolicyReject)
+	return err
+}
+
+// handleWorldSeedChange 处理已有世界更换 world_seed 时的三种语义：
+//   - "reject"（默认）：拒绝启动并返回冲突错误；
+//   - "rebuild"：删除各维度已有 region/structure_starts 区块文件并更新持久化种子，保留玩家与规则状态；
+//   - "blend"：保留已有区块、更新持久化种子，并由调用方开启新旧地形接缝平滑混合。
+func handleWorldSeedChange(worldDir string, seed int64, policy string) (bool, error) {
+	if worldDir == "" {
+		return false, nil
+	}
+	normPolicy := strings.ToLower(strings.TrimSpace(policy))
+	if normPolicy == "" {
+		normPolicy = config.WorldSeedPolicyReject
+	}
 	path := filepath.Join(worldDir, levelFileName)
+	var existingSeed int64
+	var hasExisting bool
+	var sourceLabel string
+	var state levelState
+
 	content, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			// 没有 level.json 时回退到原版 level.dat 的 WorldGenSettings.seed。
 			seedInDat, ok, readErr := readVanillaWorldSeed(worldDir)
 			if readErr != nil {
-				return readErr
+				return false, readErr
 			}
-			if ok && seedInDat != seed {
-				return fmt.Errorf("世界种子冲突：level.dat 使用 %d，当前配置为 %d；请更换 world_dir 或删除旧世界",
-					seedInDat, seed)
+			if ok {
+				existingSeed = seedInDat
+				hasExisting = true
+				sourceLabel = "level.dat"
 			}
-			return nil
+		} else {
+			return false, fmt.Errorf("读取 %s：%w", path, err)
 		}
-		return fmt.Errorf("读取 %s：%w", path, err)
+	} else {
+		if err := json.Unmarshal(content, &state); err != nil {
+			return false, fmt.Errorf("解析 %s：%w", path, err)
+		}
+		if state.WorldSeed != 0 {
+			existingSeed = state.WorldSeed
+			hasExisting = true
+			sourceLabel = path
+		}
 	}
-	var state levelState
-	if err := json.Unmarshal(content, &state); err != nil {
-		return fmt.Errorf("解析 %s：%w", path, err)
+
+	if !hasExisting || existingSeed == seed {
+		return false, nil
 	}
-	if state.WorldSeed != 0 && state.WorldSeed != seed {
-		return fmt.Errorf("世界种子冲突：%s 使用 %d，当前配置为 %d；请更换 world_dir 或删除旧世界",
-			path, state.WorldSeed, seed)
+
+	switch normPolicy {
+	case config.WorldSeedPolicyReject:
+		return false, fmt.Errorf("世界种子冲突：%s 使用 %d，当前配置为 %d；请更换 world_dir、删除旧世界，或设置 world_seed_change_policy 为 rebuild/blend",
+			sourceLabel, existingSeed, seed)
+	case config.WorldSeedPolicyRebuild:
+		if err := wipeWorldRegions(worldDir); err != nil {
+			return false, fmt.Errorf("重建世界区块失败：%w", err)
+		}
+		state.WorldSeed = seed
+		if err := writeLevelStateSeed(path, state); err != nil {
+			return false, err
+		}
+		slog.Warn("已按 rebuild 策略清理旧区块并切换世界种子", "old_seed", existingSeed, "new_seed", seed, "world_dir", worldDir)
+		return true, nil
+	case config.WorldSeedPolicyBlend:
+		state.WorldSeed = seed
+		if err := writeLevelStateSeed(path, state); err != nil {
+			return false, err
+		}
+		slog.Warn("已按 blend 策略保留旧区块并开启新旧地形接缝混合", "old_seed", existingSeed, "new_seed", seed, "world_dir", worldDir)
+		return true, nil
+	default:
+		return false, fmt.Errorf("未知 world_seed_change_policy %q（可选 reject/rebuild/blend）", policy)
+	}
+}
+
+func wipeWorldRegions(worldDir string) error {
+	dirs := []string{
+		filepath.Join(worldDir, "region"),
+		filepath.Join(worldDir, "structure_starts"),
+		filepath.Join(worldDir, "the_nether", "region"),
+		filepath.Join(worldDir, "the_end", "region"),
+		filepath.Join(worldDir, "DIM-1", "region"),
+		filepath.Join(worldDir, "DIM1", "region"),
+	}
+	for _, dir := range dirs {
+		if err := os.RemoveAll(dir); err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+func writeLevelStateSeed(path string, state levelState) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(state, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, 0o644)
 }
 
 // loadLevelState 读取主世界级别状态；文件不存在时保持默认值（时间从 0 开始）。
@@ -215,6 +310,25 @@ func (s *Server) loadLevelState() error {
 		}
 		s.dragonFightMu.Unlock()
 	}
+	if state.WanderingTrader != nil {
+		s.wanderingTrader.started = state.WanderingTrader.Started
+		s.wanderingTrader.nextSpawnTick = state.WanderingTrader.NextSpawnTick
+		s.wanderingTrader.activeUUID = state.WanderingTrader.ActiveUUID
+		s.wanderingTrader.activeSince = state.WanderingTrader.ActiveSince
+		s.wanderingTrader.activeID = 0
+		if s.wanderingTrader.activeUUID != "" {
+			s.wanderingTrader.activeID = s.findMobIDByHexUUID(s.wanderingTrader.activeUUID, mobWanderingTrader)
+		}
+	}
+	if len(state.SculkCursors) > 0 {
+		s.restoreSculkCursors(state.SculkCursors)
+	}
+	if len(state.CoralDeathTicks) > 0 {
+		s.restoreCoralDeathTicks(state.CoralDeathTicks)
+	}
+	if len(state.FrostedIceTicks) > 0 {
+		s.restoreFrostedIceTicks(state.FrostedIceTicks)
+	}
 	for _, stored := range state.Spawns {
 		dim, ok := world.ParseDimension(stored.Dimension)
 		if !ok || !finiteFloat(stored.X) || !finiteFloat(stored.Y) || !finiteFloat(stored.Z) {
@@ -285,6 +399,23 @@ func (s *Server) saveLevelState() error {
 		}
 	}
 	s.dragonFightMu.Unlock()
+	if s.wanderingTrader.started || s.wanderingTrader.activeID != 0 || s.wanderingTrader.activeUUID != "" {
+		activeUUID := s.wanderingTrader.activeUUID
+		if s.wanderingTrader.activeID != 0 {
+			if resolved := s.mobHexUUID(s.wanderingTrader.activeID); resolved != "" {
+				activeUUID = resolved
+			}
+		}
+		state.WanderingTrader = &wanderingTraderState{
+			Started:       s.wanderingTrader.started,
+			NextSpawnTick: s.wanderingTrader.nextSpawnTick,
+			ActiveUUID:    activeUUID,
+			ActiveSince:   s.wanderingTrader.activeSince,
+		}
+	}
+	state.SculkCursors = s.snapshotSculkCursors()
+	state.CoralDeathTicks = s.snapshotCoralDeathTicks()
+	state.FrostedIceTicks = s.snapshotFrostedIceTicks()
 	_ = s.saveDataStorage()
 	_ = s.saveRaids()
 

@@ -415,24 +415,50 @@ func (s *Server) damageThornsArmorSlot(player *session, slot int, stack item.Sta
 	player.damageInventoryItem(slot, 2)
 }
 
-// mobThornsReflect 结算生物被近战攻击后的荆棘反弹；每件带荆棘的护甲
-// 独立掷骰并累加伤害。调用方必须持有 entityMu（读取 m.Equipment）。
-func (s *Server) mobThornsReflect(m *mob) float32 {
+// mobThornsReflectWithPackets 结算生物荆棘反弹与护甲耐久消耗，并返回需要广播的装备变更包。
+func (s *Server) mobThornsReflectWithPackets(m *mob) (float32, [][]byte) {
 	if m == nil {
-		return 0
+		return 0, nil
 	}
 	id := enchants().thorns
 	if id < 0 {
-		return 0
+		return 0, nil
 	}
 	total := float32(0)
+	var changed []protocol.EquipmentSlotEntry
 	for _, slot := range [...]int{protocol.EquipmentHead, protocol.EquipmentChest, protocol.EquipmentLegs, protocol.EquipmentFeet} {
-		level := enchantLevel(m.Equipment[slot], id)
-		if level > 0 {
-			total += s.rollThorns(level)
+		stack := m.Equipment[slot]
+		level := enchantLevel(stack, id)
+		if level <= 0 {
+			continue
+		}
+		reflect := s.rollThorns(level)
+		if reflect <= 0 {
+			continue
+		}
+		total += reflect
+		maxDamage, ok := registry.MaxDamage(stack.ItemID)
+		if !ok || maxDamage <= 0 {
+			continue
+		}
+		if unbreakingSavesDurability(s, stack, true) {
+			continue
+		}
+		stack.Damage += 2
+		if stack.Damage >= maxDamage {
+			m.Equipment[slot] = item.Empty()
+			changed = append(changed, protocol.EquipmentSlotEntry{
+				Slot: byte(slot),
+				Data: item.Empty().AppendSlot(nil),
+			})
+		} else {
+			m.Equipment[slot] = stack
 		}
 	}
-	return total
+	if len(changed) == 0 {
+		return total, nil
+	}
+	return total, [][]byte{protocol.EncodeSetEquipment(m.ID, changed)}
 }
 
 // applyThornsReflect 把荆棘反弹伤害结算给攻击者：玩家走正常受伤流程，生物按

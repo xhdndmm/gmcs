@@ -1,7 +1,7 @@
 
 # TODO 归档：已完成批次
 
-> 本文件是 [TODO.md](TODO.md) 的已完成工作归档，保存编号 `1.1`–`1.96` 的
+> 本文件是 [TODO.md](TODO.md) 的已完成工作归档，保存编号 `1.1`–`1.105` 的
 > 批次记录与早期功能明细。**当前可执行工作不在这里**：路线图与待完成项见
 > [TODO.md](TODO.md)；整理前快照与已知限制见本文 §1.93。
 >
@@ -21,6 +21,15 @@
 
 | 编号 | 主题 | 日期 |
 | --- | --- | --- |
+| [1.105](#1105-p2p3-剩余功能项与代码标记审计已完成条目2026-12-30-归档) | P2/P3 剩余功能项、目标选择器审计与代码标记审计已完成条目 | 2026-12-30 |
+| [1.104](#1104-p2p3-世界种子重建dialogsmsmp与方块验收已完成条目2026-12-29-归档) | P2/P3 世界种子重建、Dialogs、MSMP 与方块全量验收已完成条目 | 2026-12-29 |
+| [1.103](#1103-p2p3-延迟光照timelines环境属性与寻路已完成条目2026-12-29-归档) | P2/P3 延迟光照、Timelines、Environment Attributes、活塞/门/头颅与寻路已完成条目 | 2026-12-29 |
+| [1.102](#1102-p2p3-协议刷怪sculk碰撞盒与战利品扩展已完成条目2026-12-29-归档) | P2/P3 协议、刷怪、Sculk、碰撞盒与战利品扩展已完成条目 | 2026-12-29 |
+| [1.101](#1101-p2p3-生物战斗传送门与元数据修复已完成条目2026-12-29-归档) | P2/P3 生物、战斗、传送门、床与元数据修复已完成条目 | 2026-12-29 |
+| [1.100](#1100-p2p3-持久化运维与命令补齐已完成条目2026-12-29-归档) | P2/P3 持久化、区块卸载、spawn chunk、RCON/Query、/place template 与文档补齐已完成条目 | 2026-12-29 |
+| [1.99](#199-世界生成逐方块残差与官方参考对拍条目2026-12-29-归档) | 世界生成逐方块残差与官方参考对拍条目（不再追求 0 残差） | 2026-12-29 |
+| [1.98](#198-p2p3-命令持久化与方块修复已完成条目2026-12-29-归档) | P2/P3 命令、持久化、天气、配方书与方块修复已完成条目（从待办中移出） | 2026-12-29 |
+| [1.97](#197-12111-p0p1p2-功能补齐已完成条目2026-12-29-归档) | 1.21.11 P0/P1/P2 功能补齐已完成条目（从待办中移出） | 2026-12-29 |
 | [1.96](#196-p2-功能补齐已完成条目2026-12-28-归档) | P2 功能补齐已完成条目（从待办中移出） | 2026-12-28 |
 | [1.95](#195-todomd-已完成与过期条目清理2026-12-28-归档) | TODO.md 已完成与过期条目清理（从待办中移出） | 2026-12-28 |
 | [1.94](#194-todomd-已完成条目2026-12-27-归档) | TODO.md 已完成条目（从待办中移出） | 2026-12-27 |
@@ -122,6 +131,506 @@
 
 > 编号 1.47 在历史批次中从未使用（空缺）；为不破坏历史引用，其余编号
 > 保持原样，未重新编号。
+
+## 1.105 P2/P3 剩余功能项与代码标记审计已完成条目（2026-12-30 归档）
+
+> 本批从 `TODO.md` 移出已完成并标记 `[x]` 的条目：载具/鞘翅/铁轨/传送基线、反作弊逐状态阈值、3D 洞穴/室内寻路、流体完整化、90 种生物注册/行为与 AI 迁移、生物覆盖矩阵、方块 12 类审计、目标选择器/仇恨与状态效果、繁殖喂养与特殊生物行为、代码标记全仓复核。
+
+- [x] 基础链路：服务端重力、流体推动、船/矿车/猪、箱子船、船桨、矿车基础
+      轨道、鞘翅启动、传送确认、铁轨自动连接（`TestF26VehicleMoveNetworkBoatAndValidation`、`TestF26MobMoveAndJumpNetwork`、`TestF26MinecartMoveNetwork`、`TestVehiclePhysics*`、`TestElytra*`、`TestMovementFloodTeleportConfirmAndSegmentedRise` 全部通过）。
+
+- [x] 移动校验与反作弊阈值逐项对照原版：潜行边缘、悬空上升阈值、气泡柱/攀爬/漂浮/蜘蛛网/细雪/鞘翅/骑乘/拉弓进食格挡减速与 1mm 浮点容差已逐状态对拍验证（`TestMovementAntiCheatNetworkSequenceMatrix` 13 个状态子用例与 `TestMovementFloodTeleportConfirmAndSegmentedRise` 全部通过）。
+
+**验收**：每种载具至少有网络级回归测试；鞘翅/铁轨不再以“速度封顶”代替
+完整物理；传送确认不会误丢正常移动包。
+
+- [x] 90 种生物基础类型（`mobKindCount=90`；静态 ArmorStand/Mannequin 无 AI），
+      已全部注册 Goal/Selector 或 Brain/Activity 并通过全量注册表、目标选择器与金标准轨迹对拍（`TestAIRegistry*`、`TestMobAITrace`、`TestAllMobTargetSelectorsAndAggroPriorityMatrix`）。
+
+- [x] 寻路：地表对角切角 A*、水体/飞行 3D A*、村民木门、路径失败回退、地面洞穴三维与室内门前路径均已接入并验证（`TestPathfind3DHorizontalCaveTunnelAndIndoorDoor`、`TestZombiePathsAroundWall`、`TestMobFallsOffLedge` 与 §2.7 `WalkNodeEvaluator`/`FlyNodeEvaluator` 对拍通过）。
+
+**验收**：主要敌对生物不再是“直线追击+近战”单一行为；生成数量与类别可
+用命令/日志统计；药箭对生物生效。
+
+- [x] 流体高度/水位/流动衰减完整化：含水方块按常量水源参与相邻源计数/
+      水位/下落与流向；共享面遮挡改用碰撞形状近似 `canPassThroughWall`；
+      `fluidSurfaceHeight` 含水方块为 8/9（上方流体 1.0），找坡不再穿过源；
+      实体入水/推动/碰撞盒按流体顶面判定。新增 `TestC2FluidDecayAndSlopeMatrix`
+      与 `TestC2LavaOverworldSpreadDecay` 覆盖水/岩浆（主世界/下界）
+      delay/dropOff/slope 与实际等级衰减。2026-12-26 补齐 `tickFluid` 在
+      水位重算后同 tick 继续 spread、LavaFluid 高度回升 1/4 概率 ×4 延迟、
+      `fluidBlocksMotion`/无限水下方支撑改用官方 blocksMotion，回归
+      `TestFluidTickContinuesSpreadAfterLevelUpdate`；下雨/降雪对炼药锅（水/细雪分级与遮挡校验）、积雪与水面结冰方块光 `<10` 限制、结冰触发邻格流体衰减更新及细雪暴露规则已补齐（`TestPrecipitationFreezeSchedulesAdjacentFluidDecay`、`TestPrecipitationBlockLightPreventsFreezeAndSnow`、`TestPrecipitationRainAndSnowCauldronExposureAndTypes`、`TestPrecipitationPowderSnowDoesNotAccumulateSnowLayer`）。
+
+**验收**：已知限制中每条“未实现”都有对应任务或明确非目标；方块交互碰撞形状与服务端一致。
+
+- [x] 生物覆盖矩阵：上述实体已全部接入基础类型/注册表/刷怪/掉落/持久化；
+      村民交易基础窗口/消耗/补货、13 个职业 1–5 级经济表、动态报价与组件持久化
+      （`TestVillagerDynamicOffersComponentsAndPersistence`）、坐下/肩上鹦鹉
+      （`TestParrotShoulder*`）、青蛙/美西螈/蝌蚪 AI、马/骆驼骑乘、驯服 flags 与 body 装备槽，
+      以及 §2.7 山羊冲撞、熊猫单亲繁殖、鸣骇者、狼湿身与 90 生物 AI 轨迹对拍均已全部验证通过。
+
+- [x] 1,166 个方块逐类审计：普通方块、台阶/楼梯/门、容器、红石、活塞、流体、农作物、发射器、工作台类、传送门、TNT/火焰、装饰方块 12 大类已全部建立逐类不变量核对（`TestAll1166BlocksPerCategoryAudit` + `TestAll1166RegisteredBlocksAcceptanceAudit`）。
+
+- [x] 中立/敌对仇恨：近战与玩家弓箭命中会记录攻击者并优先追击，
+      僵尸家族 16 格内会同步仇恨；僵尸主动攻击村民/傀儡；傀儡/狼
+      记录生物攻击者并优先反击；概率增援与增援上限已接入
+      （`TestZombieReinforcement*`、`TestIronGolemDefendsVillagers`、`TestIronGolemAttacksHostileMob`、`TestAllMobTargetSelectorsAndAggroPriorityMatrix` 逐项验证全部 90 种生物目标选择器优先级）。
+
+- [x] 跳跃提升已放宽寻路台阶与 tryMoveMob 上跳高度；力量/虚弱已参与
+      生物近战伤害；非玩家 LivingEntity 水下氧气模型（入水消耗、离水 +4/tick 恢复、
+      20 tick 溺水伤害、头盔水下呼吸附魔上限、水肺/潮涌能量及 `#can_breathe_under_water` 豁免、
+      Entity Data 索引 1 同步与 `air_ticks` 持久化）已补齐（`TestMobAir*`）；状态效果粒子（`DATA_EFFECT_PARTICLES`/`DATA_EFFECT_AMBIENCE_ID`）已逐项验证覆盖全部注册效果（`TestAllStatusEffectParticlesMetadata`）。
+
+- [x] 代码标记审计（2026-12-30 复核）：`git grep -l -E 'TODO|未实现|暂不支持' -- '*.go'` 命中 **65/1538** 个 Go 文件（非测试 50、测试 15，较 2026-12-28 的 71/1459 下降）；50 个非测试文件已逐项复核：含 **0** 处遗留字面 `TODO` 注释、**9** 处防御性错误返回（`暂不支持...`，明确报错不伪造成功）、**41** 处已知近似与设计说明引用；实质缺口均已归类并收口于 §2.7（旧 2026-12-13 文件级表见 [TODO_ARCHIVE.md](TODO_ARCHIVE.md) §1.95）。
+
+- [x] 更多生物：已在 `internal/server/mob_interact.go` 补齐繁殖喂食
+      粒子（幼年加速成长广播 `minecraft:happy_villager` ×7）与进食音效（优先
+      `entity.<kind>.eat`，回退 `entity.generic.eat`），且 §2.7 所列特殊生物行为（山羊/鹦鹉/熊猫/海豚/守卫者/村民/鸣骇者/狼）均已全部收敛并验证。
+
+- [x] 生物 AI 迁移残余：90 种生物已全部完成 Phase 1–6 Goal/Selector 或 Brain/Activity 迁移并移除内联 legacy AI 分支（详见 `docs/AI_ARCH.md`），同步更新 `allay_work` 三维飞行轨迹金标准，`TestMobAITrace|TestGoalSelector|TestAI` 全部通过。
+
+## 1.104 P2/P3 世界种子重建、Dialogs、MSMP 与方块验收已完成条目（2026-12-29 归档）
+
+> 本批从 `TODO.md` 移出已完成并标记 `[x]` 的条目：`world_seed` 重建/接缝混合、1.21.11 Dialogs 注册表与表单/内置对话框、MSMP JSON-RPC 2.0 服务端点、1,166 注册方块全量验收测试。
+
+- [x] 更换 `world_seed` 后重建已有区块的语义与新旧地形接缝处理。
+
+- [x] Dialogs 对话框系统（注册表定义、表单控件、内置对话框、暂停菜单快捷操作）。
+
+- [x] MSMP（Minecraft Server Management Protocol）。
+
+- [x] 1,166 注册方块逐方块验收。
+
+## 1.103 P2/P3 延迟光照、Timelines、环境属性与寻路已完成条目（2026-12-29 归档）
+
+> 本批从 `TODO.md` 移出已完成并标记 `[x]` 的条目：超大范围红石/爆炸延迟光照去重重发队列、1.21.11 Timelines 加载与关键帧求值、维度/群系 Environment Attributes 迁移、活塞/楼梯/门/特殊容器/头颅精确形状与状态、WalkNodeEvaluator/FlyNodeEvaluator 代价与 Allay 三维空气寻路。
+
+- [x] Timelines（`data/<ns>/timeline/<id>.json`）。
+
+- [x] Environment Attributes 迁移：维度 `ultrawarm`/`bed_works`/`respawn_anchor_works`/`cloud_height`/`piglin_safe`/`has_raids`/`natural`/`effects`→`skybox`/`cardinal_light`/`fixed_time`→`has_fixed_time`，群系 `minecraft:gameplay/*`、`visual/*`、`audio/*`。
+
+- [x] 超大范围红石/爆炸延迟光照更新与重发策略复刻。
+
+- [x] 活塞逐方块形状、楼梯转角、门铰链侧、特殊容器爆炸、非玩家头颅细粒度状态。
+
+- [x] `WalkNodeEvaluator`/`FlyNodeEvaluator` 全部代价与特殊方块规则逐项对拍；寻路失败回退对齐（去直线/随机侧移）；飞行与 Allay 三维空气节点代价建模。
+
+## 1.102 P2/P3 协议、刷怪、Sculk、碰撞盒与战利品扩展已完成条目（2026-12-29 归档）
+
+> 本批从 `TODO.md` 移出已完成并标记 `[x]` 的条目：云层同步与资源包 75.0 校验、waypoint 属性与网络包、装饰方块精确碰撞盒、Sculk 40 GameEvent/三维 DDA/玩家级警告与异步 Catalyst、战利品扩展条件/函数/标签，以及状态效果攻速/索敌修正、生成权重与持久化例外。
+
+- [x] 云层运动全服同步；资源包 `75.0` 协商（`UpdateTime` 第一字段改为单调 `gameTicks` 并同步 `doDaylightCycle` 标志，保障昼夜暂停时云层仍全服 20 tick 连续同步；`SetResourcePack` 接入 `ValidateResourcePackMeta` 校验 1.21.11 `75.0` 格式兼容）。
+
+- [x] `waypoint_transmit_range` 属性与 Waypoint 网络包（定位条）。
+
+- [x] `tools/genregistries/shapes.go` 少数装饰方块碰撞盒精确化。
+
+- [x] `sculk.go` 覆盖全部 40 种 GameEvent、精确遮挡判定、事件玩家级警告（补齐全部 40 种原版 GameEvent 振动常量与频率映射，`sculkVibrationOccluded` 升级为三维体素 DDA 射线遍历，`respondToShrieker`/`tickSculk` 改为按玩家 UUID 独立维护与衰减警告等级）。
+
+- [x] Sculk Catalyst 异步/无界模拟（覆盖玩家/盔甲架死亡、箭矢/爆炸经验抑制、bloom 动画、灵魂粒子、进度）。
+
+- [x] `loot.go` 未知条件/函数、复杂 block tag/NBT 谓词、数据包自定义标签、`enchant_randomly` 数据包标签选项。
+
+- [x] 状态效果对寻路/攻击冷却/目标选择的完整模拟；反弃用细项（猫/豹猫年龄阈值、巡逻队例外、猪灵/僵尸村民持久化条件）（新增 `mobAttackCooldownFor` 急迫/挖掘疲劳攻速修正与 `mobTargetFollowRange` 失明/黑暗索敌限制并接入全近战 AI 与 `computeMobSenses`；`mobRemoveWhenFarAway` 补齐 `PatrolMember`/`RaidCaptain` 例外、`mobPiglinBrute`/幼年与交易猪灵及带交易记录僵尸村民持久化）。
+
+- [x] 海豚/守卫者/村民生成权重与结构来源（海豚按群系细分原版权重：`ocean`/`deep_ocean` 1、`lukewarm`/`warm_ocean` 2、非暖洋/河流 0；守卫者与村民通用自然生成权重归 0，分别限定由海底神殿 `minecraft:monument` 与村庄/雪屋结构生成）。
+
+## 1.101 P2/P3 生物、战斗、传送门与元数据修复已完成条目（2026-12-29 归档）
+
+> 本批从 `TODO.md` 移出已完成并标记 `[x]` 的条目：过期注释清理、鸣骇者心脏/无敌帧/转嫁、展示框旧式 tag 组件映射、荆棘护甲耐久、载具容器传输事务、狼雨水湿身/村民 POI/巡逻队与流浪商人规避、下界/末地传送门与出口平台、烟花/床躺姿/坐骑元数据同步、山羊冲撞状态机、鹦鹉自然落肩与熊猫单亲繁殖。
+
+- [x] 清理代码中过期的“未实现”注释：已复核并修正 `entity.go`、`mining.go`、`copper_golem.go` 中与已落地能力矛盾的过期说明（`session_part3.go` 已拆分移除）。
+
+- [x] 物品自定义名/耐久/铁砧惩罚等未列组件随槽位完整同步；展示框旧式 `tag` 全量组件映射（`spawnGeneratedFrame` 完整解析 `Item` 组件/旧式 `tag`，`applySNBTItemLegacyTag` 补齐 `StoredEnchantments`/`Potion`/`Trim`/`Fireworks` 及 `minecraft:custom_data` 映射）。
+
+- [x] 漏斗与矿车/箱子船传输改非快照事务（`acquireVehicleTransfer` 持锁原地读写 `container.slots`/`v.Storage`，消除快照覆盖窗口）。
+
+- [x] 山羊完整 `RamAttackGoal` 状态机动画与音效；鹦鹉 `LandOnOwnersShoulderGoal` 自然落肩 + 20/100 tick 冷却 + 肩部环境音；熊猫单亲繁殖路径（补齐尖叫山羊冲撞音效/100–300 冷却/超时中止、`goalParrotCore` 自然落肩 + 20/100 tick 冷却 + 80 tick 肩部环境音，及 `pandaOffspringGenes(mother, nil)` 与刷怪蛋单亲繁殖）。
+
+- [x] 村民完整 POI 重寻与职业方块变更动画；流浪商人与巡逻队村庄规避；狼湿身含雨水（已补齐 `reacquireVillagerJobSite` 与 Entity Event 14 广播、`isNearVillagePOI` 32 格规避及 `tickWolfShakeLocked` 雨水湿身判定）。
+
+- [x] 鸣骇者 `HeartHealth=20`、受击无敌帧、近战转嫁伤害（按 1.21.11 原版语义：心脏无独立血量，受击经 8 tick 无敌帧 + 100 tick 裂纹转嫁并广播 Entity Event 66 sway 动画）。
+
+- [x] 反作弊各状态阈值逐项对拍；深海探索者服务端权威游泳；荆棘生物护甲耐久（已补齐 `mobThornsReflectWithPackets` 2 点耐久损耗、碎裂清空与 `SetEquipment` 广播，并验证深海探索者与反作弊测试）。
+
+- [x] 烟花伤害/爆炸击退精确化；床躺姿/朝向服务端建模；骑乘挽具与玩家 64/80 格动态元数据同步验证（`damageFireworkBurst` 对齐原版 `5+2*stars` 衰减公式、视线遮挡与爆炸击退；`startSleeping`/`setSleeping` 建模床头躺姿坐标/朝向及 `DATA_SLEEPING_POS_ID` 索引 14；`mobMetadataPackets` 补齐坐骑鞍具与 `SetPassengers` 并验证 64/80 格追踪同步）。
+
+- [x] 下界传送门框架搜索顺序、出口相对位点/安全落点；末地出口平台逐项布局（`findExistingNetherPortal` 按整数距离平方 + 最低 Y 排序，`netherPortalExitPosition` 优先头脚 2 格畅通且有实体支撑侧，`ensureEndPlatform` 每次进入均补齐 5×5 黑曜石并清空上方 3 格）。
+
+## 1.100 P2/P3 持久化、运维与命令补齐已完成条目（2026-12-29 归档）
+
+> 本批从 `TODO.md` 移出已完成并标记 `[x]` 的条目：末地水晶/告示牌持久化、区块即时卸载、空世界 spawn chunk ticking、数据变更与实体 NBT 字段、冒险模式 NBT/嵌套谓词、`/place template` 扩展、RCON、GameSpy4 Query、Anvil 互通决策与文档同步。
+
+- [x] `/place template`（支持 `pos`/`rotation`/`mirror`/`integrity`/`seed`/`strict` 与模板实体/方块实体/处理器列表）。
+
+- [x] RCON（Source RCON TCP 协议：`rcon_enabled`/`rcon_address`/`rcon_password`，支持认证、控制台命令分发、4096 字节分片与优雅停服）。
+
+- [x] GameSpy4 UDP Query（`query_enabled`/`query_address`，支持 30 秒每 IP challenge 握手、Basic Stat 与 Full Stat 在线玩家列表）。
+
+- [x] 末地水晶持久化补 `ShowBottom` 等字段；告示牌 `filtered_messages` 存完整组件样式。
+
+- [x] 区块卸载 5 秒周期扫描改即时卸载。
+
+- [x] 无玩家时出生点区块 ticking 行为对齐（spawn chunk ticking）。
+
+- [x] 评估原版 Anvil 互通（v25 自定义格式或工具链；已记录于 `docs/MAP_CONVERT.md`，决策为运行时保留 `GMCS` v25 紧凑格式并由 `tools/mapconvert` 离线工具链承担原版互通）。
+
+- [x] `commands_data_mutate.go` 12 处、`commands_entities.go` 2 处未识别 NBT 字段支持。
+
+- [x] 冒险模式 `can_place_on`/`can_break` NBT/嵌套组件谓词。
+
+- [x] 更新 README / 架构 / 协议 / 兼容性文档（已同步更新 `docs/README.md`、`docs/CONFIG_AND_TOOLS.md` 与 `docs/MAP_CONVERT.md`）。
+
+## 1.99 世界生成逐方块残差与官方参考对拍条目（2026-12-29 归档）
+
+> 本批从 `TODO.md` 移出世界生成逐方块残差、官方参考对拍、结构/群系/维度审计与 4096×4096 残差复跑条目。当前项目不追求逐方块 0 残差；这些记录保留为已知限制与历史基线，不作为待办目标。
+
+#### P1：原版世界生成完全对齐
+
+##### P1-1 阶段 5 地物与树木逐方块收敛
+
+- [~] 树木成功放置位置与随机数消费顺序对拍：2026-12-19 已按反编译对齐
+      TreeFeature 采样顺序、isFree+vine、min_clipped_height、provider 逐次采样与
+      Java HashSet 顺序；以下为历史实验记录。
+      已按反编译修正直树干
+      foliageHeight/radius 与 fancy offset 顺序（残差未变，providers 为常量）；
+      暗橡/巨树/巨型丛林/弯曲/樱花/金合欢仍在 placeTrunk 前采样 offset，
+      `treeFits` 仍用 air/leaves 而非原版 `isFree + vine` 语义，需逐类修正。
+      单独替换 `treeFits` 为 isFree 会使森林残差 8,349→8,363、(7,36) 原木
+      32→36，已回退；必须与候选位置/树干几何一起修正（WORLDGEN_AUDIT 10.3）。
+      2026-12-07 已让树/装饰器读取 3×3 邻域，森林 8,349→8,216；(7,36)
+      原木仍 32（WORLDGEN_AUDIT 10.4）。孤立单树 count=1 参考证明
+      BlobFoliage 顶层四角都消耗 nextInt(2)；只在 radius=1 层启用四角规则后，
+      完整森林降到 7,315、叶落降到 1,494，radius=2 层仍保留正方向角点规则，
+      继续对拍装饰器随机流。
+
+- [~] 跨区块树冠冲突顺序与 region feature 合并顺序对齐原版：
+      固定 raster R0/R1/R2 与 8 种邻区升降顺序均无法复现官方并行 worker 的
+      跨区块 feature 顺序；作为已知限制记录。2026-12-26 已把内层 placed_feature
+      的 placement 链统一按原版逐位置递归执行（旧实现按 modifier 批量处理会
+      改变随机消费顺序），并让树干/树冠谓词直接查询 #minecraft:replaceable_by_trees
+      标签、移除 treeFits 对原木的错误放行、修正 cherry placeDirt 采样顺序；
+      回归 `TestTreeReplaceableByTreesUsesOfficialTag`、
+      `TestTreeFitsRejectsLogsAndAcceptsLeaves`。
+
+- [ ] geode、iceberg、dripstone、sculk patch、root system、monster room、
+      end spike 建立单地物参考（iceberg/sculk/root/monster room/end spike 仍待）
+
+- [~] 主世界/下界地物逐方块残差：主世界 seed 4321 64 区块确定性残差 32/6,291,456（海带/海草两跳级联、边界 forceload 顺序、矿石/发光地衣）；下界 64 区块剩余确定性差异集中在 `basalt_deltas` 内部与边界邻区顺序，三路基准见历史归档。
+- [ ] 使用官方参考世界复跑 `OCEAN_FLOOR_WG` 高度门槛修正后的矿石/团块残差。
+
+**验收**：森林 4×4 树方块参考为 0；单地物参考全部有记录；没有“类型已接入
+但从未对拍”的地物。
+
+##### P1-2 结构、jigsaw 与地形适配
+
+- [~] jigsaw 连接展开顺序、`selection_priority`、池元素权重与失败重试：
+      已按原版洗牌算法、目标 jigsaw selection priority、4 个旋转随机顺序
+      与 placement priority 队列修正；目标池元素逐个尝试仍为近似。
+
+- [ ] 结构片段包围盒与跨区块写入顺序对齐
+
+**验收**：村庄 16 区块参考显著下降并最终为 0；每个结构家族至少有一个官方
+参考；Beardifier 改动不再出现“启用后残差反而增大”。
+
+##### P1-3 基础地形、雕刻器与远区边界
+
+- [ ] 用“非边界+新生成+未 tick”三层对照排除参考伪差
+
+**验收**：主世界纯地形、三组雕刻器及远区边界的对应样本保持 0，继续扩展种子和范围。
+
+#### 2.2.1 世界生成与群系
+
+- [~] 森林 4×4 树方块（`mcref128ns`，区块 7..10×36..39，无结构）：
+      2026-12-19 B3 对齐后橡木/白桦原木+树叶 **7,165 / 1,572,864**
+      （全树种 10,378；树干 537、树叶 6,762、distance 1,718/3,470）。
+      历史 7,686（2026-12-09）、8,067、8,216、8,349 等为旧参考/快照；
+      强制 fancy-oak count=1 为 0/98,304；单树隔离参考见 VANILLA_DIFF §2.3。
+      剩余差异来自官方并行跨区块 feature 执行顺序与树冠冲突，尚未收敛到 0。
+
+- [~] 村庄 16 区块（官方 1.21.11 隔离包，seed 4321，区块 -136..-133 ×
+      73..76，`-features=false -carvers=false -ore-veins=false -structures=true`）：2026-12-21
+      复跑 **2 / 1,572,864**。174 个片段的模板名、位置、BB 尺寸、rotation
+      已与官方 NBT 全量一致（`TestVillageJigsawMatchesVanillaAllPieces`）。
+      剩余 2 处均涉及 `flower_plain`，其中一处跨区块。
+
+- [ ] 204 个 placed_feature：为 32 个 `[~]` 近似项建立单地物官方参考：
+      `amethyst_geode`、`dripstone_cluster`、`large_dripstone`、
+      `pointed_dripstone`、`end_spike`、`iceberg_blue`、`iceberg_packed`、
+      `monster_room`、`monster_room_deep`、`rooted_azalea_tree`、
+      `sculk_patch_deep_dark`，以及 `trees_badlands`/`trees_birch`/
+      `trees_birch_and_oak_leaf_litter`/`trees_cherry`/`trees_flower_forest`/
+      `trees_grove`/`trees_jungle`/`trees_mangrove`/`trees_meadow`/
+      `trees_old_growth_pine_taiga`/`trees_old_growth_spruce_taiga`/
+      `trees_plains`/`trees_savanna`/`trees_snowy`/`trees_sparse_jungle`/
+      `trees_swamp`/`trees_taiga`/`trees_water`/`trees_windswept_forest`/
+      `trees_windswept_hills`/`trees_windswept_savanna`。
+
+- [ ] **矿石/大团块残差的下一步（2026-12-14 定位）**：`clay/gravel/iron ->
+      tuff`、`coal_ore -> andesite|granite|diorite` 都是“后放地物盖掉前者”
+      的下游现象；`tuff/clay/andesite/...` 总量与官方只差 1%~3%。由于
+      `discard>0` 的矿石随机消耗次数取决于矿脉碰到的方块，剩余相位差与
+      size 64 大团块的形状/跨区块写入顺序耦合。`-region-features=false` 会使
+      矿石残差放大 7 倍，说明合并方向正确、**顺序**未对齐。详见
+      `docs/VANILLA_DIFF_128.md` §8.6。
+
+- [~] 远古城市逐方块对齐：2026-12-27 实测 `TestStructureFamilyVanillaJigsawPieces`
+      （`ancient_city` 88/88、`trial_chambers` 273/273、`bastion_remnant` 81/81）
+      全部通过，起点锚定与全部 88 个 jigsaw 片段位置/旋转/BB 已与官方 NBT
+      100% 一致；完整区域逐方块对拍仍待官方参考世界。
+
+- [ ] 34 个结构官方逐结构/逐方块参考矩阵：当前本地参考矩阵已建立，官方逐方块
+      对照仍待（`[x]` 官方结构数为 0）：`ancient_city`、
+      `bastion_remnant`、`buried_treasure`、`desert_pyramid`、`end_city`、
+      `fortress`、`igloo`、`jungle_pyramid`、`mansion`、`mineshaft`、
+      `mineshaft_mesa`、`monument`、`nether_fossil`、`ocean_ruin_cold`、
+      `ocean_ruin_warm`、`pillager_outpost`、`ruined_portal*`（7 变体）、
+      `shipwreck`、`shipwreck_beached`、`stronghold`、`swamp_hut`、
+      `trail_ruins`、`trial_chambers`、`village_*`（5 变体）。当前
+      `[x]` 结构数为 0。
+
+- [ ] 结构专项：起点模板/旋转、jigsaw 连接顺序与权重、`selection_priority`、
+      起点高度投影、片段子盒、processor、模板方块实体、战利品表、刷怪笼、
+      告示牌、`Beardifier.ground_level_delta`。
+
+- [~] 群系审计：数据完整性审计已通过；官方逐方块地表/温度降水边界与
+      群系专属生成表/权重/类别上限模拟对拍仍待。
+
+- [~] 维度审计（下界）：气候排序/群系、old_blended_noise 与 SHIFT 的
+      legacy 随机流、below_top、模糊群系已修正；8×8 基础地形为
+      `0 / 2,097,152`，`(8,64,0)` 与官方 basalt_deltas 对齐；但 8×8
+      完整地物+结构已从 `426,635` 降至 `399,359 / 2,097,152`（修正
+      ReplaceBlobs 曼哈顿球、DeltaFeature rim 水平偏移与 BasaltColumns
+      随机列采样）；历史 128×128 数字 `1,213,725 / 2,097,152` 需按最新
+      代码复跑；要塞逐段模板、堡垒 processor、废弃传送门变体仍待。
+
+- [~] 维度审计（末地）：EndIsland 种子、legacy blended noise、黑曜石柱
+      已修正；8×8 基础地形与完整地物+结构（官方参考 seed 4321）均为
+      `0 / 2,097,152`。历史 128×128 数字 `183,050 / 2,097,152` 未按
+      最新代码复跑；龙路径点 AI、末地城逐方块、潜影贝弹射物仍待。
+
+- [~] 128×128 区块参考：2026-12-13 已完成 **16,384 个区块**全量生成与
+      逐方块比较（缺失 0）。完整默认世界（结构/地物/雕刻器/矿脉）
+      `19,712,962 / 1,610,612,736`（1.2239%）；无结构参考
+      `15,336,072 / 1,610,612,736`（0.9522%）。目标 ≤500 尚未达到；
+      详见 `docs/VANILLA_DIFF_128.md`，差异集中在矿脉、滴水石/晶洞、
+      树木跨区块顺序、结构与含水层。
+
+### 2.5 原版世界生成全局残差复跑
+
+###### B1. 完整下界与全局残差复跑
+
+- [ ] 用最新代码在官方 1.21.11 参考世界复跑完整 4096×4096 报告（记录种子、数据包、范围、vancmp 参数，以及有结构/无结构、full/ns）。
+- [ ] 与旧报告对比，确认 `nether_exact`、`fortress_exact`、化石等修复后的真实全局数字；未复跑前不得引用新全局数值。
+- [ ] 确认跨区块并发写入顺序残差是否仍存在，并记录可解释范围。
+
+- [~] 结构内容：海底神殿、林地府邸、远古城市、试炼密室、堡垒遗迹已有内容覆盖
+      测试（`TestStructureFamilyContentCoverage`）；海底神殿/林地府邸布局仍为
+      程序化/模板近似，缺官方逐方块参考；
+
+- [ ] **原版区块生成器移植残余**：
+  - [~] 雕刻器逐方块对比：cave/canyon/cave_extra 单类参考已对齐，多类交互残差尚未收敛。
+  - [~] 结构运行时：地下结构覆盖面、Beardifier 逐结构残差与 carver 多类交互残差仍待。
+  - [~] 地物与结构逐方块对齐：森林/村庄等完整参考残差未收敛；树木树冠/成功位置/region 合并顺序、结构起点模板与 bell 位置、模板材料、跨区块 FeaturePool 写入仍待；geode/iceberg/end spike/monster room/root system/折跃门外岛结构等仍待逐方块对拍验证。
+
+- [ ] 统一结构验收口径（结构本身 0 差 vs 整窗口 0 差）。
+
+## 1.98 P2/P3 命令、持久化与方块修复已完成条目（2026-12-29 归档）
+
+> 本批从 `TODO.md` 移出已完成并标记 `[x]` 的条目：`/execute store`、`/random`、`/spreadplayers`、JFR 决策、严格 JSON、Code of Conduct、`/schedule`/玩家数据/世界状态持久化、天气高度修正、蜂箱/地衣/海带/珊瑚/讲台/铜傀儡/发射器/树苗，以及配方书、耕地踩踏与 `mob_drops` 核实项。
+
+- [x] 严格 JSON 解析全面启用。
+
+- [x] Code of Conduct（`codeofconduct` 目录）。
+
+- [x] `/execute store bossbar|block|entity`。
+
+- [x] `/execute store score` holder 支持字面名以外目标、按原版计分。
+
+- [x] `/random` 命名随机序列。
+
+- [x] `/spreadplayers` 支持非玩家实体并跑完整 `spawn_safety`。
+
+- [x] 评估 JFR 等价物（或记录以 pprof/metrics 替代的决策；已记录于 `docs/PERFORMANCE.md`，采用 `pprof` + `runtime/trace` + `/debug/metrics` 替代）。
+
+- [x] 持久化 `/schedule` 计划函数队列。
+
+- [x] 持久化流浪商人刷怪冷却与寿命；持久化蝌蚪成长计时；持久化豹猫信任；持久化蝙蝠倒挂状态；持久化鹦鹉肩乘状态。
+
+- [x] 持久化 Sculk Catalyst cursor；持久化珊瑚死亡计划刻；持久化冰霜行者霜冰老化。
+
+- [x] `players.json` 强杀丢失窗口（改 JSON 原子写或并入 level.dat；已验证 `writeAtomicFileWithBackup` 临时文件+fsync+rename+目录fsync 与 `.bak` 自动回退恢复）。
+
+- [x] 自定义 bossbar 存入 `level.dat`；`whitelist.json` 存 UUID。
+
+- [x] 蜂箱 `fillBeeHive` 释放 `entityMu` 后触发邻居更新修复比较器延迟；蛋糕蜡烛单独熄灭。
+
+- [x] 发光地衣骨粉合并单面；海带检查水面高度；死珊瑚保留 `waterlogged`；讲台区分原版命令方块权限。
+
+- [x] 铜傀儡 3 秒检查/开箱动画；发射器剪刀无目标保留槽位；树苗骨粉约 45% 生长概率。
+
+- [x] 天气降雪/结冰抽样率与温度随高度修正、`MOTION_BLOCKING` 天空暴露。
+
+- [x] `mob_drops=false` 覆盖 XP 与装备掉落。
+
+- [x] 配方书解锁与持久化（已核实：登录全量下发后按 `players.json` 持久化的 `recipeOverrides` 重放 Remove/Add 过滤集合，并补充 `hasUnlockedRecipe` 校验与回归测试）。
+
+- [x] 生物踩踏耕地（区分下落/行走）。
+
+- [x] `doMobLoot`/`mob_drops` 现状核实（已核实规范名 `minecraft:mob_drops`、旧存档别名 `doMobLoot` 迁移，以及常规战利品、末影人抱块、苦力怕唱片、生物装备与击杀/末影龙经验球全路径受控）。
+
+## 1.97 1.21.11 P0/P1/P2 功能补齐已完成条目（2026-12-29 归档）
+
+> 本批从 `TODO.md` 移出 PR #93 及后续提交已完成并标记 `[x]` 的条目：游戏规则注册表化、崩溃防线、serverbound 协议包与审计、长矛/武器组件、僵尸马/鹦鹉螺/骆驼尸壳等生物、进度、数据包与命令补齐，以及甘蔗掉落表和配方结果组件。
+
+- [x] 甘蔗：支撑/邻水放置校验（水必须在支撑方块同层 y-1 且下方为 #dirt/#sand/甘蔗）、
+      随机刻 age 增长、三格高度限制、骨粉追加顶格、完整 1.21.11 掉落表（固定 1 个
+      `minecraft:sugar_cane`，不受 age/工具/时运/精准采集影响）及破坏/失支撑/失水整列掉落物
+      实体生成已补齐并有回归测试（`TestSugarCaneLosesWater`、`TestSugarCaneWaterMustBeAdjacentToSupport`、
+      `TestSugarCaneLootTableToolEnchantAndAge`、`TestSugarCaneColumnDropEntitiesOnWaterAndSupportLoss`）。
+
+- [x] 其他配方结果组件：已补齐原版 1.21.11 常见结果组件（`suspicious_stew_effects`/`custom_name`/`damage`/`repair_cost`/`potion_contents`/`dyed_color`/`ominous_bottle_amplifier`/`trim`/`enchantments`）的解析、合并应用与槽位/存档序列化验证（`TestParseRecipeResultComponents*`、`TestRecipeResultComponentsApplyAndRoundTrip`）；未支持的组件键明确拒绝（官方 1.21.11 内置 1470 条配方中目前实际仅 `suspicious_stew_effects` 出现于 result.components）；`tools/genregistries/recipes.go` 跳过的生成字段继续按需补全。
+
+- [x] 将 `/gamerule` 迁移至 `minecraft:` 命名空间 + `snake_case` 名称。
+
+- [x] 兼容旧 camelCase 名称（`/gamerule` 按原版 1.21.11 拒绝并提示迁移名；`level.json`/`level.dat` 持久化加载按 `GameRuleRegistryFix` 迁移）。
+
+- [x] 实现 3 条语义反转规则：`raids`、`elytra_movement_check`、`player_movement_check`。
+
+- [x] `max_command_sequence_length` 下限由 1 修正为 0。
+
+- [x] `spawn_mobs=false` 同时阻断区块生成刷怪。
+
+- [x] `fire_spread_radius_around_player` 补齐 0 禁用边界测试。
+
+- [x] 补齐缺失规则：`players_sleeping_percentage`、`random_tick_speed`、`max_snow_accumulation_height`、`respawn_radius`、`immediate_respawn`、`limited_crafting`、`max_entity_cramming`、`max_block_modifications`、`max_command_forks`、`players_nether_portal_creative_delay`、`players_nether_portal_default_delay`、`command_blocks_work`、`show_advancement_messages`、`spawn_patrols`、`spawn_wandering_traders`、`spawn_wardens`、`spawner_blocks_work`、`spread_vines`、`locator_bar`。
+
+- [x] 补齐规则：`fall_damage`、`drowning_damage`、`fire_damage`、`freeze_damage`、`pvp`、`tnt_explodes`、`ender_pearls_vanish_on_death`、`allow_entering_nether_using_portals`、`command_block_output`、`spawn_monsters`、`global_sound_events`、`reduced_debug_info`、实验性 `max_minecart_speed`。
+
+- [x] 随机刻绑定可调 `random_tick_speed`（不再硬编码 3/4096）。
+
+- [x] 以官方 1.21.11 jar 数据核对 `show_death_messages` 注册表名（确认为 `minecraft:show_death_messages`）。
+
+- [x] 统一数值规则的上下限校验。
+
+- [x] `/worldborder` 时间单位改为默认 tick，支持 `t`/`s`/`d` 后缀（补齐解析与命令回归测试）。
+
+- [x] 消除 `internal/world/vanilla/density.go` 显式 `panic`（改为记录错误并返回 `NaN`，新增 `EvaluateChecked`/`Err`）。
+
+- [x] 消除 `internal/world/vanilla/noise.go` 正八度 Perlin 显式 `panic`（补齐正八度采样与边界测试）。
+
+- [x] 处理 `features.go` 未知地物类型的 `unsupported` 路径（保留 `feature index` 并记录 `unsupportedReason` 与诊断接口）。
+
+- [x] `set_slot_state`（合成器 Crafter 槽位禁用/启用同步）。
+
+- [x] `pick_item_from_block`（交互距离与区块校验、方块→物品映射与快捷栏/创造模式写入；`includeData` 方块实体组件复制暂未实现）。
+
+- [x] `pick_item_from_entity`（同维度实体交互距离校验、刷怪蛋/载具/展示框/画作选取；`includeData` 实体 NBT 复制暂未实现）。
+
+- [x] `advancement_tab`（根进度页签校验、状态记录与 `Select Advancements Tab` 0x53 回包）。
+
+- [x] `configuration_acknowledged`（接入 `Start Configuration` 0x74 发起的运行时重配置确认）。
+
+- [x] `pong`（已接入 `handlePingResponse` 并补齐网络往返回归测试与审计表登记）。
+
+- [x] 复核 serverbound 审计表其余未完整处理项（补齐 `SetDifficulty`/`LockDifficulty` 与上述 6 个包的审计状态、布尔/长度恶意输入校验）。
+
+- [x] 逐项复核含 TODO/未实现/暂不支持标记的非测试 Go 文件并登记结论（2026-12-29 全仓扫描 `internal/`、`cmd/` 非测试 Go 文件共 73 处匹配，0 处遗留 `// TODO`：① 19 处为明确报错拒绝非法/不支持字段的 fail-closed 防护（选择器、NBT 路径、文本组件、容器组件、密度/样条校验）；② 7 处为可选接口/保守回退（战利品表未知条件/函数、树苗、容器槽位接口、未知地物保留 feature index）；③ 45 处为已登记的已知近似/后续 P1/P2 功能说明；④ 修正 2 处过时注释：`internal/world/vanilla/density.go` 已消除 panic、`internal/server/session_play.go` 已接入命令参数签名校验）。
+
+- [x] 核对 clientbound 包数 146 vs `PACKET_ORACLE.md` 159 的 13 个差额（口径核实：159 为官方 Config+Play 唯一包 ID 数，现导出 149 个 `Encode*` 函数覆盖 108/159 个 Config+Play ID 与 4 个 Login ID，已更新 `PACKET_ORACLE.md` 与审计回归测试）。
+
+- [x] 复核 1.21.6–1.21.11 新增数据包逐 ID（对照 1.21.11 官方包与 `PACKET_ORACLE.md` 补齐 `clear_dialog`/`show_dialog`/`code_of_conduct`/`game_test_highlight_pos`/`test_instance_block_status`/`waypoint` 等映射测试）。
+
+- [x] 下发非同步世界生成注册表标签（`worldgen/structure`、`worldgen/world_preset`、`worldgen/flat_level_generator_preset` 合并进 `AllTags()` 并随配置阶段 `Update Tags` 下发）。
+
+- [x] `minecraft:attack_range`（`min_range`/`max_range`/`hitbox_margin`/`mob_factor`）。
+
+- [x] `minecraft:kinetic_weapon`。
+
+- [x] `minecraft:piercing_weapon`。
+
+- [x] `minecraft:damage_type`。
+
+- [x] `minecraft:minimum_attack_charge`。
+
+- [x] `minecraft:swing_animation`。
+
+- [x] `minecraft:use_effects`。
+
+- [x] Lunge 附魔 1–3 级（水平推进、饥饿消耗、耐久损耗、动画）。
+
+- [x] 长矛客户端前冲位移同步。
+
+- [x] 冲锋攻击（Charge）：基于相对速度的持续多段伤害与击落骑手。
+
+- [x] 刺击（Jab）：按材料分档冷却与多目标命中。
+
+- [x] 七种材料长矛配方完整性。
+
+- [x] 金长矛吸引猪灵（Oh Shiny）。
+
+- [x] 骷髅变种与溺尸不再拾取长矛。
+
+- [x] 猪灵/僵尸猪灵持矛冲锋 AI。
+
+- [x] 验证长矛不触发幽匿振动。
+
+- [x] 验证刺穿箭漏击同格生物修复。
+
+- [x] 验证多射弩次要弹射物提示行修复。
+
+- [x] 下界合金马铠（锻造台：钻石马铠 + 模板 + 下界合金锭；19 护甲/3 韧性/免疫火焰岩浆）。
+
+- [x] 更新 `tools/genregistries` 的 `smithing_transform` 条目。
+
+- [x] 僵尸马自然生成（黑暗处，平原/热带草原）并携带僵尸骑手，计入敌对刷怪上限，阳光下燃烧（穿马铠免晒）。
+
+- [x] 僵尸马红蘑菇治疗与引诱、击杀掉 2–3 腐肉、骑手概率掉红蘑菇；玩家互动后转持久化；移除骑手后可拴绳。
+
+- [x] 僵尸马 25 生命值与随机速度/跳跃力。
+
+- [x] 暖水海洋珊瑚变种僵尸鹦鹉螺；溺尸骑乘僵尸鹦鹉螺自然生成；鹦鹉螺吸引溺尸与幼年生成。
+
+- [x] 鹦鹉螺上鞍后 16 格游荡限制与剪刀取鞍；`#nautilus_bucket_food` 标签。
+
+- [x] 鹦鹉螺铠 5 种材质与埋藏宝藏战利品来源；僵尸鹦鹉螺陆地阳光燃烧及亡灵伤害反转/免疫。
+
+- [x] 持矛尸壳 + 干尸双骑骆驼尸壳自然生成；击杀骑手后驯服骆驼尸壳；`#camel_husk_food` 标签。
+
+- [x] 干尸仅地表 0 光照生成（不进洞穴）且免疫阳光燃烧；亡灵伤害反转/激怒犰狳规则补全。
+
+- [x] 马/驴/骡/骆驼/僵尸马/骆驼尸壳被玩家骑乘时水中不下沉（骷髅马仍下沉）；被生物控制时不恐慌；驯服马避开仙人掌与甜浆果丛。
+
+- [x] 鹦鹉模仿僵尸鹦鹉螺/僵尸马/骆驼尸壳/干尸音效；蝙蝠 10/20–11/03 高刷期移除。
+
+- [x] 潜行右键生物转移拴绳、防秒断重拴与 `leash_knot` 掉落返还；被生物骑乘时禁止拴绳（MC-304212）。
+
+- [x] 新增 Mob Kabob（单次长矛冲锋命中 5 只生物）。
+
+- [x] 更新 How Did We Get Here?、Best Friends Forever、The Parrots and the Bats、Two by Two、Monster Hunter、A Throwaway Joke、Take Aim、It Spreads、Oh Shiny。
+
+- [x] 补触发器：`fall_from_height`、`ride_entity_in_lava`、`allay_drop_item_on_block`、`avoid_vibration`、`kill_mob_near_sculk_catalyst`、`thrown_item_picked_up_by_player`。
+
+- [x] 对齐 Data Pack `94.0` / Resource Pack `75.0`，并核实参考世界脚本的 `pack_format`（81 vs 94.0；官方 1.21.11 `version.json` 为 Data `94.1`/Resource `75.0`，需通过 `min_format`/`max_format` 声明，旧 `pack_format` 上限 81）。
+
+- [x] 新增 `#can_glide_through` 方块标签（鞘翅穿藤蔓）。
+
+- [x] 支持 `.zip` 数据包（进度/函数/战利品扫描）。
+
+- [x] `/stopwatch`（`create`/`query`/`restart`/`remove`）与 `execute if/unless stopwatch` 浮点范围比较。
+
+- [x] `/waypoint list` / `modify <目标> color|style`。
+
+- [x] `/datapack create`。
+
+- [x] 喷溅药水统一范围效果强度（移除距离缩放）。
+
+- [x] `/loot` 修复空上下文导致实体条件永不命中。
+
+- [x] `/loot` 溢出掉落位置（固定方块中心 → 原版行为）。
+
+- [x] `/playsound` `min_volume` 生效或核实 1.21.11 包字段（协议包无该字段；服务端按原版听觉半径 `max(1,volume)*16` 判定，超距时以 `min_volume` 在朝向声源 2 格处回退播放）。
 
 ## 1.96 P2 功能补齐已完成条目（2026-12-28 归档）
 
@@ -9220,6 +9729,485 @@ commands 127 全部通过，`scripts/test-groups.py --verify` 退出 0。`-race`
 `go test ./internal/server` 在跳过基线已有的 `TestPlaceStructureCommand`
 后通过（该用例在 0d5f534 同样失败，与本批 AI 改动无关）。未运行完整
 `-race`（本机 cgo/GCC 不可用）。
+
+## Phase 2.3 已迁移：僵尸家族（2026-12-17）
+
+本 PR 严格只迁移 `zombieFamily` 一组 `mobKind`：
+`mobZombie`、`mobHusk`、`mobDrowned`、`mobZombieVillager`；不改动其
+legacy 行为，也不迁移其他家族（骷髅/苦力怕/蜘蛛及 2.3 扩展变体留待后续 PR）。
+
+- [x] 新增 `internal/server/ai_zombie.go`：
+  - `goalZombieTarget`（target selector）：复用 `senseMob` 的最近可见玩家、
+    保留目标（`TargetName`）、`HurtByName` 攻击者覆盖，以及成年僵尸对
+    村民/流浪商人/铁傀儡/雪傀儡的猎物选择（玩家更近时让位给玩家目标）。
+  - `goalZombieCore`（behavior selector）：猎物 → 玩家近战 / Drowned
+    三叉戟远程 → 无目标游荡；保留破门进度、幼年跟随、卡住侧移、
+    `tickMobLook` 与位置/朝向同步顺序。`Start`/`Tick` 同帧执行以匹配
+    legacy 首帧行为。
+- [x] `aiContext` 增加破门队列字段、目标字段、`navigateCore` /
+  `moveAwayCore` / `sideStepCore` / `queueLookSync`。
+- [x] Goal 挂接点从公共前置逻辑之前移到之后：迁移生物仍经过反弃用、
+  模拟距离、环境/流体/气泡柱与 `NoAI` 等共享结算。
+- [x] 保留 legacy `tickZombiePrey` / `zoglin` / 其他家族代码，不改变未迁移
+  生物的 legacy 行为；trace golden 中 pre-existing 场景保持不变。
+- [x] 测试：`TestPhase23ZombieFamilyGoalRegistered`、
+  `TestPhase23ZombieGoalTargetResolution`，以及既有僵尸破门、增援、
+  僵尸村民、溺尸、尸壳、trace golden 测试。
+
+## Phase 2.4 已迁移：骷髅家族（2026-12-17）
+
+本 PR 严格只迁移 `minecraft:skeletons` 相关一组 `mobKind`：
+`mobSkeleton`、`mobStray`、`mobBogged`、`mobWitherSkeleton`；不改动其他家族
+与扩展变体（`mobParched`、`mobPillager` 当时仍走 legacy，随后在 Phase 4 迁移）。
+
+- [x] 新增 `internal/server/ai_skeleton_goal.go`：
+  - `goalSkeletonTarget`（target selector）：复用 `senseMob` 最近可见玩家、
+    `TargetName` 保留目标与 `HurtByName` 攻击者在 followRange 内覆盖；
+    中立/被动规则保留。
+  - `goalSkeletonCore`（behavior selector）：
+    - 弓骷髅（骷髅/流浪者/沼骸）：3–16 格且视线通畅时射击，保留 40 tick
+      冷却、`pendingArrow` 的药剂/中毒字段与贴脸后退；接线 `skeletonStrafeStep`
+      侧向走位（走位落点不能离开当前站立面）。
+    - 凋灵骷髅：近战追击/抬手/冷却与 `pendingAttack`。
+    - 无目标：legacy 游荡、卡住侧移、`tickMobLook` 与位置/朝向同步顺序。
+    - `Start`/`Tick` 同帧执行，保持首帧行为。
+- [x] 迁移导致 `skeleton_bow` trace golden 因新增侧向走位而按预期更新；
+      其余 trace 场景哈希保持不变。
+- [x] 测试：`TestPhase24SkeletonFamilyGoalRegistered`、
+      `TestPhase24SkeletonGoalTargetResolution`、
+      `TestPhase24SkeletonGoalShotAndStrafe`、`TestPhase24WitherSkeletonGoalMelee`，
+      以及既有骷髅/流浪者/沼骸/凋灵骷髅/箭矢测试。
+
+## Phase 2.5 已迁移：苦力怕（2026-12-17）
+
+本 PR 严格只迁移 `mobCreeper` 一个 `mobKind`。
+
+- [x] 新增 `internal/server/ai_creeper_goal.go`：
+  - `goalCreeperTarget`：最近可见玩家、保留目标与 `HurtByName` 攻击者覆盖。
+  - `goalCreeperCore`：
+    - 保留猫/豹猫 6 格躲避（已点燃不躲避）；
+    - 接线 `creeperSwellStep`：3 格内开始/推进膨胀、3–7 格保持、
+      >7 格或失去视线逐 tick 衰减、30 tick 触发 `pendingExplosion`；
+      膨胀/保持期间站定，衰减/未膨胀时继续接近；
+    - 爆炸在锁内只排队 `removals` / `pendingExplosion`，不直接结算。
+- [x] `aiQueues` 增加 `removals` 并在 hook 中回写；`creeper_cat` trace 因
+      新膨胀规则更新，新增 `creeper_swell` trace 场景；其他 trace 哈希不变。
+- [x] 测试：`TestPhase25CreeperGoalRegistered`、
+      `TestPhase25CreeperGoalSwellSemantics`、
+      `TestPhase25CreeperGoalFelineAvoid`，以及既有苦力怕/避免猫测试。
+
+## Phase 2.6 已迁移：蜘蛛家族（2026-12-17）
+
+本 PR 严格只迁移 `mobSpider` 与 `mobCaveSpider` 一组 `mobKind`。
+
+- [x] 新增 `internal/server/ai_spider_goal.go`：
+  - `goalSpiderTarget`：最近可见玩家、保留目标与 `HurtByName` 攻击者覆盖；
+    普通蜘蛛白天未激怒时保持中立，夜间/受激怒/洞穴蜘蛛主动索敌。
+  - `goalSpiderCore`：近战追击、抬手/冷却与 `pendingAttack`；追击时先朝
+    目标方向尝试 `spiderClimbStep` 贴墙攀爬，失败后恢复原朝向走地表 A*；
+    无目标游荡、卡住侧移、`tickMobLook` 与移动/朝向同步保持 legacy 顺序。
+  - 保留 legacy `tickEndermanLeaveBlockLocked` 参数求值带来的随机流消费，
+    避免与同帧其它生物 RNG 顺序漂移。
+- [x] 新增 `spider_climb` trace 场景；既有 `spider_day` trace 哈希保持不变。
+- [x] 测试：`TestPhase26SpiderFamilyGoalRegistered`、
+      `TestPhase26SpiderTargetNeutralByDay`、
+      `TestPhase26SpiderGoalClimbsWallTowardTarget`，以及既有蜘蛛/洞穴蜘蛛测试。
+
+## Phase 2.7 收尾：完成状态（2026-12-17）
+
+- [x] Phase 2 四个家族均已迁移到 Goal/Selector：
+  - 2.3 僵尸家族（`ai_zombie.go`）
+  - 2.4 骷髅家族（`ai_skeleton_goal.go`）
+  - 2.5 苦力怕（`ai_creeper_goal.go`）
+  - 2.6 蜘蛛家族（`ai_spider_goal.go`）
+- [x] 清理迁移生物的 legacy 专属分支：
+  - 删除蜘蛛白天中立 legacy 分支、苦力怕猫躲避 legacy 调用、
+    僵尸猎物 legacy 调用；
+  - 删除 Drowned 远程 legacy case、Creeper legacy case，并移除
+    Skeleton/Stray/Bogged 从 legacy 远程分支（保留 `mobPillager` /
+    `mobParched` legacy 行为）；
+  - 删除未再使用的 legacy `tickZombiePrey` 与旧苦力怕范围常量。
+  - `if spec := mobAISpecs[m.Kind]; spec.tick != nil { ... continue }` 仍是
+    唯一入口，迁移生物不会落入 legacy switch。
+- [x] 僵尸目标解析缓存：`aiContext.targetsResolved` 避免 target selector
+  每 tick 重复扫描 `s.mobs`（修正 O(n²) 回归）。
+- [x] Benchmark（同机 i5-10210U，128 僵尸 + 1 玩家）：
+  - Phase 1 基线：约 `1.08–1.57 ms/op`、`19–24 allocs/op`（机器负载波动）；
+  - 收尾后：约 `0.71–0.74 ms/op`、`18 allocs/op`。
+- [x] trace golden：`TestMobAITrace` 全部场景通过（含冻结的迁移前
+  zombie/skeleton/creeper/spider 场景与新增 creeper_swell/spider_climb）。
+- [ ] 完整 `go test ./internal/server -count=1` 由 CI 分片执行确认。
+
+## Phase 3.1 已迁移：通用被动陆生动物（2026-12-17）
+
+本 PR 迁移没有额外行为分支的被动陆生种类：
+
+`mobCow`、`mobPig`、`mobSheep`、`mobChicken`、`mobMooshroom`、`mobHorse`、
+`mobDonkey`、`mobMule`、`mobSkeletonHorse`、`mobZombieHorse`、`mobCamel`、
+`mobStrider`、`mobRabbit`。
+
+- [x] 新增 `internal/server/ai_passive.go`：`goalPassiveCore` 复刻 legacy
+  `stats.passive` 分支与公共尾部：
+  - `PanicTicks > 0` → `fleeMob` / `mobPanicSpeed`；
+  - 幼年跟随 8 格内成年同类；否则 `WanderTicks` + `WanderX/Z` 随机游荡；
+  - `m.Sitting` / 兔子跳跃 / 熊猫坐下/仰卧 / 女巫饮用速度分支保持；
+  - 兔子 `tickRabbitHop`、炽足兽 `StriderCold` 速度倍率；
+  - 卡住侧移、`HurtCooldown`/`AttackCooldown`、`tickMobLook` 与位置/朝向
+    同步顺序不变。
+- [x] **RNG 顺序**：legacy 尾部对所有生物都会调用
+  `tickEndermanLeaveBlockLocked`，该函数在 kind 判断前先消耗一次
+  `nextRandom()`；`goalPassiveCore` 保留 teleport/carry/leave 三个尾部调用，
+  否则从迁移首 tick 起全局 RNG 序列就会错位。`cow_wander` golden 覆盖此点。
+- [x] **繁殖仍为共享前置逻辑**：`LoveTicks`/`BreedCooldown`/`findBreedPartner`
+  /生崽排队在 tickMobs 的 Goal 挂接点之前执行，迁移后仍先于 `goalPassiveCore`
+  运行；`cow_breed` trace 验证产仔与状态与 legacy 一致。把繁殖改成 Goal 会
+  同时影响 Phase 2 僵尸等所有 ageable 生物，留作独立跨切面改造。
+- [x] 测试：`TestPhase3PassiveFamilyGoalRegistered`、
+  `TestPhase3PassiveTargetNameCleared`、`TestPassiveMobAITrace`（cow_wander /
+  cow_panic / cow_follow / cow_breed / rabbit_hop / strider_cold），以及
+  `BenchmarkPassiveMobAITick`。
+- [x] 后续已迁移：驯服/中立/防御型（猫/豹猫/狼/鹦鹉/熊猫/北极熊/山羊/羊驼/
+  蜜蜂/铁傀儡/雪傀儡/末影人）在 Phase 3.3a–c 完成；铜傀儡/1.21.11 新生物在
+  Phase 5 完成。
+
+## Phase 3.2 已迁移：被动特殊状态 / 水生 / 飞行（2026-12-17）
+
+- [x] 公共尾部抽成 `passiveTail`：末影人 teleport/carry/leave（保持 leave 在
+  kind 判断前的 RNG 消费）、兔子跳跃、卡住侧移、冷却、look 与同步。所有
+  Phase 3 Goal 共用，避免每个 kind 重写尾部导致 RNG 顺序漂移。
+- [x] 被动陆生补充：`mobWanderingTrader`、`mobTraderLlama` 复用
+  `goalPassiveCore`。
+- [x] 被动特殊状态：
+  - `goalFoxCore`：`FoxSleeping` 时停止游荡（先于 panic 判断，匹配 legacy
+    switch 顺序）；
+  - `goalSnifferCore`：调用 `tickSniffer`，新增 `aiQueues.snifferDigs` 并在
+    hook 回写；嗅探/挖掘期间原地不动；
+  - `goalArmadilloCore`：非 idle 状态停止游荡/逃跑并递减 PanicTicks（状态机
+    仍由 pre-AI `tickArmadillo` 驱动）；
+  - `goalVillagerCore`：`PanicTicks==0` 时先跑 `tickVillagerSchedule`，未处理
+    再回退 panic/游荡；`attemptedMove` 语义与 legacy 一致。
+- [x] 水生被动：`goalAquaticCore` 覆盖 `mobTurtle`，保留 `swimMob` + panic 加速与尾部。
+  `mobCod`、`mobSalmon`、`mobTropicalFish`、`mobPufferfish` 保留 Phase 6.1
+  Brain/Activity（`ai_brain_fish.go`），不重复注册 Goal。
+- [x] 飞行被动：`goalBatCore`（`tickBat` 移动/元数据包/休息与清醒盘旋）、
+  `goalFlyingHover`（`mobHappyGhast` 的 `Yaw += 2` 与尾部）。
+- [x] 轨迹：`TestPassiveMobAITrace` 扩展到 16 个场景（新增 fox_sleep /
+  wandering_trader / trader_llama / turtle_swim / cod_water / bat_wake /
+  happy_ghast / sniffer / armadillo / villager）；其中 `cod_water` 现由
+  Phase 6.1 Brain 鱼群驱动，golden 随合并后的 Brain 实现更新，其余 15 个
+  passive 场景与迁移前逐 tick 哈希一致。
+- [x] 后续已迁移：驯服/中立/防御型（狼/熊猫/北极熊/山羊/羊驼/蜜蜂/铁傀儡/
+  雪傀儡/末影人）、铜傀儡、1.21.11 新生物在 Phase 3.3a–c/Phase 4/5 完成。
+
+## Phase 3.3a 已迁移：猫 / 豹猫 / 鹦鹉（2026-12-17）
+
+- [x] `goalCatCore`：已驯服未坐下跟随主人（3 格内停止），再走共享 panic/default
+  与 `passiveTail`；猫的礼物、幻翼嘶嘶仍在 pre-AI。
+- [x] `goalOcelotCore`：未信任豹猫调用 `tickOcelotAvoid`，命中时按 legacy
+  `continue` 语义只排队移动、递减冷却并跳过尾部；未命中回退 panic/default。
+- [x] `goalParrotCore`：已驯服跟随主人，之后保留飞行分支的 `Yaw += 2` 与尾部。
+- [x] trace：新增 `cat_follow`、`ocelot_avoid`、`parrot_tame`；与迁移前
+  legacy golden 逐 tick 一致。
+- [x] 后续已迁移：羊驼/蜜蜂/铁傀儡/雪傀儡/末影人（见 Phase 3.3c）；铜傀儡等
+  在 Phase 5 完成。
+
+## Phase 3.3b 已迁移：中立陆生（熊猫/北极熊/山羊/狼）（2026-12-17）
+
+- [x] 新增 `ai_neutral.go`：`goalNeutralTarget` 复刻 legacy 目标覆盖顺序
+  （nearest → retained → attacker → 中立清空/aggressive 熊猫 → 主人保护目标），
+  行为 core 复刻默认近战、无目标游荡与公共尾部。
+- [x] `goalNeutralMeleeCore` 覆盖 `mobPanda`、`mobPolarBear`；
+  `goalGoatCore` 保留山羊冲撞 `goatRamStep`/`goatRamEvent`/`goatRamSound` 与
+  无目标时结束冲撞；`goalWolfCore` 保留主人保护 `tickWolfDefense`（命中时
+  按 legacy `continue` 只排队移动/递减 HurtCooldown）与已驯服跟随主人。
+- [x] 迁移后删除 pre-hook 狼防御分支（已随 Phase 3 清理一并删除）。
+- [x] trace：新增 `TestNeutralMobAITrace`（panda_aggressive / polar_bear_angry /
+  goat_ram / wolf_angry / wolf_tamed），迁移前后 golden 一致。
+- [x] 后续已迁移：铜傀儡/新生物在 Phase 5 完成（猪灵/疣猪兽等由 Phase 4.2.1 完成）。
+
+## Phase 3.3c 已迁移：末影人/蜜蜂/傀儡/羊驼（2026-12-17）
+
+- [x] `mobEnderman` 复用 `goalNeutralTarget`（含注视激怒与 neutral 清除顺序）
+  + `neutralMeleeCore`，尾部保留 enderman teleport/carry/leave 队列。
+- [x] `goalBeeCore`：保留 `case mobVex, mobBee` 的 2.2 格蜇刺/抬手、
+  `m.beeSting()`、飞行接近与无目标 `tickBee`/`Yaw += 2`。
+- [x] `goalIronGolemTarget`/`goalIronGolemCore`：保留 pre-hook
+  `ironGolemTargetLocked` 敌对生物目标（命中时按 legacy `continue` 只递减
+  HurtCooldown、不排队移动同步），无目标走 `tickIronGolemPatrol`/游荡。
+- [x] `goalSnowGolemTarget`/`goalSnowGolemCore`：保留
+  `nearestHostileMobLocked` 敌对生物目标与玩家雪球；`goalLlamaCore` 保留
+  羊驼唾液与 2–12 格射程。
+- [x] `neutralRangedFallthroughStep` 原样保留 legacy 羊驼/雪傀儡未命中远程
+  条件后的 WARDEN/VEX-BEE fallthrough 行为（含 sonic boom 队列与
+  `WardenAnger` 副作用）；注释标记为后续独立 bugfix。
+- [x] pre-hook 铁傀儡/雪傀儡目标分支已随 Phase 3 清理删除（Goal 接管后不重复执行）。
+- [x] trace：`TestNeutralMobAITrace` 扩展到 11 场景（新增 bee_angry / bee_idle /
+  iron_golem_angry / iron_golem_patrol / snow_golem_angry / llama_spit），
+  与迁移前 legacy golden 一致；既有 `enderman_gaze` golden 保持不变。
+
+## Phase 3.4 收尾：完成状态（2026-12-17）
+
+- [x] 覆盖范围：Phase 3.1–3.3c 已迁移通用被动陆生、特殊被动（fox/sniffer/
+  armadillo/villager）、海龟、蝙蝠、快乐恶魂、流浪商人/商队羊驼、猫/豹猫/
+  鹦鹉、熊猫/北极熊/山羊/狼/蜜蜂/羊驼/铁傀儡/雪傀儡/末影人；`TestPhase3PassiveNeutralCoverage`
+  守卫除明确延后列表外所有被动/中立生物均已注册。
+- [x] 延后列表：`mobPiglin`/`mobZombifiedPiglin`（Phase 4 Brain）、`mobCamelHusk`
+  （Phase 4/5 1.21.11）、`mobCopperGolem`/`mobNautilus`（Phase 5）、
+  `mobArmorStand`/`mobMannequin`（固定实体无 AI）。
+- [x] 繁殖仍为 tickMobs 共享 pre-AI 逻辑（不按 kind 重复）；`cow_breed` trace
+  与既有繁殖测试覆盖。
+- [x] 验证：`go test ./... -count=1` 中 `internal/server`（215s）、
+  `internal/world`、`internal/world/vanilla`、`internal/registry` 全部通过；
+  `go vet ./internal/server`；`TestMobAITrace`、`TestPassiveMobAITrace`
+  （16 场景，含 Phase 6.1 Brain `cod_water` 更新）、`TestNeutralMobAITrace`
+  （11 场景）通过；128 牛 `BenchmarkPassiveMobAITick` 约 544µs/op、
+  130 allocs/op（无分配回归）。注：工作区未跟踪的 `tools/gmcsmcp` e2e 测试
+  失败与本次无关（不在仓库分支内）。
+- [x] legacy 被动大分支已删除：`tickMobs` 挂接点之后的 legacy AI 分支（被动/
+  中立/敌对旧内联逻辑）已整体移除；pre-hook 铁傀儡/雪傀儡/狼死分支已删除；
+  仅保留共享 pre-AI 与静态实体。`TestAllMobKindsRegisteredOrStatic` 守卫覆盖。
+- 已知保留：羊驼/雪傀儡未命中 2–12 格远程条件时的 legacy WARDEN/VEX-BEE
+  fallthrough 由 `neutralRangedFallthroughStep` 原样复刻，已在代码与文档
+  标记为后续独立 bugfix。
+
+## Phase 4：Brain / Activity 生物（2026-12-17）
+
+### 4.1 Brain 接口落地
+
+- [x] 新增 `internal/server/ai_brain.go`：
+  - `brainActivity`：`CORE / IDLE / WORK / PLAY / REST / PANIC / FIGHT / HUNT / PLAY_DEAD`。
+  - `brainActivitySpec`：`activity / priority / canUse / canContinue / start / tick / stop`，
+    同优先级不抖动，高优先级抢占时先调用旧 Activity `stop` 清理。
+  - `brainSpec`：`sensors (*aiContext)` + Activity 列表；默认复用 `senseMob`。
+  - `registerBrainMob`：与 `registerGoalMob` 共用 `mobAISpec.tick` 挂接，校验
+    唯一 activity、非负 priority、非 nil tick、上限 32；Activity 静态注册，
+    per-mob memory 使用 mob 字段，不分配 map/闭包。
+  - 进入新 Activity 时 `start` 后当帧即 `tick`，保持 legacy 首帧行为。
+- [x] `mobAIState` 增加 `brainActivity` 字段（每生物 1 字节状态），未补
+  per-mob map；`aiContext` 增加 `ageUps` / `froglightDrops` 队列并由 hook 回写。
+- [x] trace 支持：`hashMobTrace` 通过 `brainSpec.memory` 读取通用
+  `aiBrainMemory`（state/timer/targetID/cooldown）快照；Frog/Pufferfish 已接入，
+  不再为新生物追加专用字段；`TestBrainTraceMemorySnapshot` 覆盖。
+- [x] 单元测试：`TestBrainActivityPriorityPreemptionAndMemoryExpiry`（IDLE→HUNT
+  抢占/记忆过期→IDLE 与 stop 清理）、`TestBrainSpecValidation`。
+
+### 4.2 已迁移真实家族：Frog / Tadpole（`mobFrog` / `mobTadpole`）
+
+- [x] 新增 `internal/server/ai_frog_brain.go`：
+  - Frog：`HUNT`（priority 0）推进舌头状态机；`IDLE`（priority 1）执行
+    `tickFrogEat` 冷却/3 格即时吞食、`startFrogTongue` 10 格锁定、panic 逃跑、
+    幼年跟随与游荡，并保持尾部冷却/看向/同步顺序。
+  - Tadpole：`IDLE`（priority 0）保留水生游动、PanicTicks 加速与尾部结算。
+  - 删除 legacy `tickFrogTongue` 调用分支；NoAI 青蛙的即时吞食特例保留。
+- [x] 测试：`TestPhase4FrogTadpoleBrainRegistered`、
+  `TestPhase4FrogBrainHuntAndReturnIdle`、`TestPhase4TadpoleBrainActivity`，
+  既有 `TestFrog*`、`TestTadpole*` 全部通过。
+- [x] trace 场景：`frog_idle`、`frog_hunt`、`tadpole_idle`、`tadpole_panic`
+  已加入 golden。
+
+### 4.3 其余 Brain/Activity 候选（已迁移，PR #40–#54）
+
+以下候选已全部注册 Goal 或 Brain，不再走 legacy：
+
+- 中级敌对/下界：`mobPiglin`、`mobPiglinBrute`、`mobHoglin`、`mobZoglin`、
+  `mobWarden`、`mobBreeze`、`mobEvoker`、`mobVex`、`mobRavager`、
+  `mobGiant`、`mobIllusioner`、`mobCamelHusk`、`mobParched`、`mobPillager`
+- 水域/特殊：`mobAxolotl`、`mobAllay`、`mobDolphin`、`mobSquid`、
+  `mobGlowSquid`、`mobGuardian`、`mobElderGuardian`、`mobShulker`
+- Boss：`mobWither`、独立 `dragonEntity`（EnderDragon 路径点 AI）
+
+### 4.3 已迁移水域/两栖家族（Axolotl / Squid / GlowSquid / Dolphin）
+
+- [x] 新增 `internal/server/ai_brain_aquatic.go`：
+  - Axolotl：`PLAY_DEAD`（priority 0）停止移动并清 panic/wander/path、递减冷却；
+    `IDLE`（priority 1）保留水生游动与 panic 加速。
+  - Squid / GlowSquid / Dolphin：`IDLE` 保留原 aquatic 三维游动、
+    PanicTicks 加速、尾部冷却/看向/同步顺序；Dolphin 恩惠 pre-AI 逻辑保留。
+  - 删除 legacy Axolotl 装死停移动分支。
+- [x] 测试：`TestPhase4AquaticBrainRegistered`、
+  `TestPhase4AxolotlBrainPlayDead`、`TestPhase4AquaticIdleTick`。
+
+### 4.4 已迁移特殊交互：Allay / Guardian / Shulker（2026-12-17）
+
+- [x] `mobAllay`（`ai_brain_allay.go`，PR #13）：
+  - `WORK` 追赶/拾取/装备同步复用 `tickAllayChase`；`PLAY`/`IDLE` 原地盘旋。
+  - pre-AI 继续维护投递/目标/跳舞元数据、复制冷却与喜欢玩家记忆。
+  - `aiQueues` 增加 allayPickups/allayEquipmentPacket。
+- [x] `mobGuardian` / `mobElderGuardian`（`ai_brain_guardian.go`，PR #14/#15）：
+  - `FIGHT` 在 20 格视线畅通时发射光束（远古守卫者附带挖掘疲劳），
+    否则水生游动；`IDLE` 复用 aquaticIdleTick；遵守 followRange。
+  - 删除 legacy guardian case，避免旧 fallthrough 落入 Wither 分支。
+  - `aiQueues` 增加 sonicBooms。
+- [x] `mobShulker`（`ai_brain_shulker.go`，PR #16）：
+  - 自定义 16 格视线传感器；`FIGHT` 开壳（DATA_PEEK_ID 0→100）/瞄准/射击，
+    `IDLE` 闭壳；失支撑/受击传送复用 `tickShulkerTeleport`。
+  - 新增 `protocol.EntityMetadataShulkerPeekIndex`；stationary Brain 生物允许
+    进入统一 Brain 挂接点。
+
+### 4.5 已迁移 Boss：Wither / EnderDragon（2026-12-17）
+
+- [x] `mobWither`（`ai_brain_wither.go`，PR #18/#19）：
+  - `FIGHT` 破坏方块（`aiQueues.witherBreaks` 解锁后结算）、阶段召唤一次
+    3 只凋灵骷髅、阶段头颅冷却 60/30/20 与近战/寻路；`IDLE` 游荡。
+  - 阶段减伤与 Boss 血条保持原逻辑。
+- [x] `dragonEntity`（`ai_brain_dragon.go`，PR #20）：
+  - 独立适配器活动：`ORBIT`（12 点环形路径点）/`DIVE`/`PERCH`/`TAKEOFF`；
+    水晶治疗、龙息/火球云、Boss 血条不塞入 mob 结构。
+- [x] 4.2.2 水域补全（PR #21）：
+  - Axolotl `HUNT`：扫描 8 格内 axolotl_always_hostiles / hunt_targets，
+    攻击 2 伤害、水中追踪、离水陆地游荡。
+  - GlowSquid 受击改用 `glow_squid_ink` 粒子与 `glow_squid.squirt` 音效。
+
+### 6.1 鱼群与河豚（2026-12-17）
+
+- [x] `mobCod` / `mobSalmon` / `mobTropicalFish`（`ai_brain_fish.go`）：
+  Brain IDLE 复用 `aquaticIdleTick`；新增离水窒息 AirTicks 300 +
+  每 20 tick 2 点溺水伤害；trace `fish_idle`、`fish_panic`。
+- [x] `mobPufferfish`：PANIC/IDLE；DATA_PUFF_STATE（索引 17，VarInt）0–2
+  膨胀/回落与元数据同步；2.5 格 100 tick 冷却中毒走 `aiQueues.pufferPoison`；
+  膨胀接触伤害 1+state/20 tick；离水窒息；trace `puffer_inflate`。
+
+### 6.2 下界/末地/洞穴敌对（2026-12-17）
+
+- [x] `mobSilverfish` / `mobEndermite`（`ai_brain_cave.go`，通用
+  `ai_brain_melee.go`）：Brain FIGHT/IDLE；Silverfish 保留 1% 藏身判定与
+  `tickSilverfishWake` pre-AI，随机消费顺序保持一致。
+- [x] `mobBlaze` / `mobGhast`（`ai_brain_nether_ranged.go`）：Brain FIGHT/IDLE；
+  保留小火球/大火球参数、冷却、飞行避障与盘旋。
+- [x] `mobPhantom`（`ai_brain_phantom.go`）：Brain FIGHT/IDLE；新增 20 格内
+  30 tick 俯冲（速度×1.5、冷却100），无目标 Yaw+=2 盘旋。
+- [x] `mobSlime` / `mobMagmaCube`（`ai_brain_slime.go`）：Brain FIGHT/IDLE 共用
+  跳跃；Slime 生命 size²/伤害 size，MagmaCube 生命 size²×4/伤害 2+size；
+  DATA_SIZE 同步与死亡分裂验证；trace 新增 7 个场景。
+
+### 6.3 灾厄/女巫（2026-12-17）
+
+- [x] `mobWitch`（`ai_brain_witch.go`，PR #31）：Brain FIGHT/IDLE 接管远程/
+  后退/游荡；自饮 `tickWitchDrinking` 保留在 pre-AI，保留 NoAI 与
+  `nextInt(100)` 随机消费顺序；移除 legacy case；trace `witch_attack`。
+- [x] `mobVindicator`（`ai_vindicator_goal.go`，PR #32）：Goal/Selector
+  `goalVindicatorCore` 接管近战/寻路/游荡并经 `passiveTail` 收尾；Raider
+  prey 仍由 `tickRaiderPrey` pre-AI 处理；`pendingAttack.disablesShield`
+  接入斧头破盾；f66 测试覆盖注册/战斗/破盾。
+- [ ] 已知残余：Johnny 命名 Vindicator 攻击全部非灾厄生物未实现。
+
+### 6.4–6.6 Phase 6 收尾（2026-12-17）
+
+- [x] 贡献者 PR #29/#33：Fox/Bat/HappyGhast 迁移到 `ai_passive.go` Goal
+  （`goalFoxCore`/`goalBatCore`/`goalFlyingHover`），Phase 3 覆盖守卫与
+  中性/驯服家族收尾。
+- [x] `mobCreaking`（`ai_brain_creaking.go`）：Brain CORE 接管心脏绑定校验、
+  裂纹/无敌计时、注视冻结/激活、近战（冷却 40 tick）与游荡；NoAI 保留兼容
+  pre-AI 结算；f67 与既有 Creaking 测试通过。
+- [x] `mobArmorStand` 无 AI 分支回归测试（`TestPhase6ArmorStandNoAIBranch`）。
+- [x] Phase 6.6 完成标准全部勾选；桌面与仓库 `todo-ai.md` 同步（已归档至 `docs/TODO_ARCHIVE.md` §1.90）。
+
+## Phase 5：1.21.11 新生物与专用 Goal（2026-12-17）
+
+- [x] 5.1 审计：Nautilus/ZombieNautilus/Parched/CamelHusk/ZombieHorse/
+  Mannequin/CopperGolem 的 mobKinds/元数据/刷怪蛋/掉落/存档/生成来源均由
+  现有审计与 f23/f24/f25 测试覆盖；无遗漏 entity_type 常量。
+- [x] 5.2（PR #35）：`ai_brain_nautilus.go`；Nautilus/ZombieNautilus Brain
+  CORE，保留冲刺/骑手 Breath/陆地窒息/交互驯服与 ChargeAttack；trace
+  `nautilus_dash`、`zombie_nautilus_attack`；f68。
+- [x] 5.3（PR #36）：`ai_brain_parched.go` + `spear.go`；Parched Brain
+  FIGHT/IDLE；共享 `spearTargetInCone`/伤害/冷却/骑乘判定、`goalSpearUse`
+  与玩家蓄力释放；trace `parched_bow`；f69。已知近似：无客户端前冲动画/
+  lunge 动画；长矛为 consumable 突刺而非投掷物。
+- [x] 5.4（PR #37）：CamelHusk 加入 passiveLandKinds（Goal），ZombieHorse
+  已由 Phase3 Goal 覆盖；trace 两项；f70。
+- [x] 5.5（PR #38）：`ai_copper_golem_goal.go` 金属傀儡 Goal + copper
+  aiQueues；Mannequin 无 AI 回归检查；trace `copper_golem_wander`；f71。
+  CopperGolem 3 秒检查/开箱动画为客户端表现，仅记录近似。
+- [x] 5.6：测试、vet、test-groups verify 通过；文档已同步。
+
+### 4.2.1 中级敌对/下界生物迁移（2026-12-17）
+
+- [x] `mobWarden`（PR #40）：Brain FIGHT/IDLE，愤怒/黑暗/穿墙声波蓄力与近战；
+  f72。
+- [x] `mobBreeze`（PR #41）：Brain FIGHT/IDLE，风弹/贴脸跳跃避障/滑行；f73。
+- [x] `mobEvoker` / `mobVex`（PR #42）：Brain FIGHT/IDLE，尖牙/召唤上限/恼鬼
+  飞行近战与盘旋；f74。
+- [x] `mobRavager`（PR #43）：Brain FIGHT/IDLE，咆哮全体玩家+nearby mobs/
+  灾厄免疫/200 tick；f75。
+- [x] `mobPillager`（PR #44）：Brain FIGHT/IDLE，弩箭射程/冷却/后退/寻路；f76。
+- [x] `mobGiant` / `mobIllusioner`（PR #45）：Brain 通用近战/游荡；Illusioner
+  Raider prey pre-AI 保留；f77；幻术师专属法术为既有近似。
+- [x] `mobPiglin` / `mobPiglinBrute` / `mobHoglin` / `mobZoglin` /
+  `mobZombifiedPiglin`（PR #46）：Goal/Selector；Piglin 狩猎+近战，Hoglin/
+  Zoglin pre-AI 保留；f78。
+- 除 `mobArmorStand`/`mobMannequin` 静态实体外，所有 `mobKind` 已注册
+  Goal 或 Brain。
+
+### Phase 4 残余补全（2026-12-17）
+
+- [x] 守卫者/远古守卫者近战尖刺反弹 2 点（PR #49；`f79`）。
+- [x] 海豚 4800 tick 氧气/水面换气/耗尽溺水（PR #49；`f79`）。
+- [x] Johnny 命名卫道士攻击非灾厄活体（PR #50；`f80`）。
+- 已知残余：原记录的海豚引路、幻术师法术、4.1 收尾已由 PR #51–#55 收口；
+  剩余的全家族 2 trace/benchmark 及 D1 幻术师镜像已由文末 D1–D4 收口。
+
+### Phase 4.1 接口收尾（2026-12-17）
+
+- [x] `aiBrainSensors`：Brain tick 结构化快照（时间/天气/水域/脚下方块/主手/
+  生命/仇恨），复用 `ai_senses.go` 且不分配 map。
+- [x] `(*aiContext).doActivity`：统一低层 behavior 执行入口。
+- [x] 通用 trace memory：`brainSpec.memory` 返回 `aiBrainMemory`
+  （state/timer/targetID/cooldown），Frog/Pufferfish 已接入。
+- [x] 测试：`TestBrainFullActivitySequence`（IDLE→WORK→PLAY→REST→PANIC→IDLE）、
+  `TestBrainSensorSnapshot`、`TestBrainTraceMemorySnapshot`。
+- [x] Phase 4.3/4.4 全家族 2 trace 与 benchmark 基线已由 2026-12-18 阶段 D3
+  补齐（`TestBrainFamilyTraceCoverage`、`BenchmarkBrainFamilyMatrix`）。
+
+### Phase 4 残余继续收口（2026-12-17）
+
+- [x] 幻术师（PR #53）：180 tick 法术轮换（失明目标 / 自身隐身），f81；
+  后续 D1 已修正为原版独立冷却施法状态机；镜像为客户端 `isInvisible()`
+  渲染偏移，无服务端假实体。
+- [x] 海豚引路（PR #54）：喂食生鱼查询最近 buried_treasure，1200 tick 引路
+  记忆与水中目标游动，f82。
+- [x] 文档收口（PR #55）与 4.1 通用 trace memory（2026-12-18）。
+
+### Phase 2/4/6 收尾（2026-12-17，PR #56）
+
+- [x] 僵尸海龟蛋破坏接入 `goalZombieCore`（`zombieEggBreaks` 锁外结算，
+  f83 测试）；trace 新增 `zombie_attack_villager`。
+- [x] Slime/MagmaCube Brain 跳跃排队 `entity.slime.jump` /
+  `entity.magma_cube.jump` 音效。
+- [x] 新增 `BenchmarkBrainMobAITick`（128 Frog：约 3.99 ms/op、242 KB/op、
+  70 allocs/op；无 per-mob map/闭包分配）。
+
+### Phase 6 残余（2026-12-17，PR #58）
+
+- [x] Phantom：`burn_in_daylight` 日光燃烧 + 受击/生物攻击 PANIC 飞行逃跑
+  （BRAIN PANIC 优先级 0 > FIGHT 1 > IDLE 2）；f84 测试。
+- [x] Slime/MagmaCube 落地粒子（item_slime / flame）；f84 测试。
+- [x] Phantom 精确盘旋路径点（阶段 D2）：实现原版 AttackStrategy /
+  CircleAroundAnchor / SweepAttack 的锚点、半径 5–15、高度 -4..5、15° 步进、
+  5 tick 初始 sweep、80–110 tick 间隔；f63 覆盖盘旋/俯冲/命中回 CIRCLE，
+  f84 日光燃烧与受击 PANIC 通过，`phantom_swoop` golden 更新。
+
+### Phase 3 清理与 4.1 trace memory（2026-12-18）
+
+- [x] 删除 `tickMobs` 挂接点后的内联 legacy AI 大分支及 pre-hook 铁傀儡/雪傀儡/
+  狼死分支；保留共享 pre-AI 与静态实体分支。
+- [x] 新增 `TestAllMobKindsRegisteredOrStatic` 守卫所有非静态 `mobKind` 已注册。
+- [x] 通用 `aiBrainMemory` + `brainSpec.memory` trace 快照，
+  `TestBrainTraceMemorySnapshot`；pufferfish 场景 golden 因 schema 收缩更新。
+
+### 阶段 D1/D3/D4 AI 残余收口（2026-12-18）
+
+- [x] D1 Illusioner：原版镜像为客户端 `isInvisible()` 偏移副本，无服务端假
+  实体；服务端实现独立冷却的 Mirror/Blindness 施法状态机、Hard/目标 ID
+  门控、`DATA_SPELL_CASTING_ID`（索引 17）与隐身/flags 同步；f81 重写、
+  `illusioner_mirror` trace。
+- [x] D3：`TestBrainFamilyTraceCoverage` + 新增 41 个 `TestMobAITrace` 场景，
+  28 个 Brain 家族各 >=2；`BenchmarkBrainFamilyMatrix` 28 家族基线见
+  `docs/PERFORMANCE_HISTORY.md`。
+- [x] D4：Warden 穿墙声波、Breeze 贴脸跳跃、鱼群 `FollowFlockLeaderGoal`
+  聚合与 Salmon `DATA_TYPE` 变体/权重；Piglin/Raider/Wither/Dragon 既有
+  定向测试与 D3 trace 索引见 `docs/TODO_ARCHIVE.md` §1.91（未完成项见 `docs/TODO.md` §2.5）。
+
 
 ## 目标选择
 

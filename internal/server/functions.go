@@ -330,7 +330,7 @@ func (s *Server) handleFunctionCommandWithExecution(executor, player *session, s
 		player.tryWrite(protocol.EncodeSystemChat("用法：/function <命名空间:路径> [JSON 宏参数] 或 /function #<命名空间:标签>"))
 		return
 	}
-	target, macroArgs, hasMacroArgs, err := parseFunctionMacroCall(raw)
+	target, macroArgs, hasMacroArgs, err := s.resolveFunctionMacroCall(player, source, raw)
 	if err != nil {
 		player.tryWrite(protocol.EncodeSystemChat(err.Error()))
 		return

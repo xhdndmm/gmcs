@@ -120,3 +120,72 @@ func TestAdventurePredicatesAndBlockStateComponent(t *testing.T) {
 		t.Fatalf("应用 block_state 后 state=%d, want facing=east state=%d", applied, wantEast)
 	}
 }
+
+// TestAdventureNBTAandNestedComponentPredicates 验证冒险模式 can_place_on / can_break
+// 对方块实体 NBT 谓词与 DataComponentMatcher（精确组件 + 部分 NBT 谓词）的解析与匹配。
+func TestAdventureNBTAandNestedComponentPredicates(t *testing.T) {
+	stoneState, ok := registry.BlockStateIDs["minecraft:stone"]
+	if !ok {
+		t.Fatal("缺少 minecraft:stone")
+	}
+	stoneBlockID, ok := registry.StaticEntryID("minecraft:block", "minecraft:stone")
+	if !ok {
+		t.Fatal("缺少 minecraft:stone 注册表 ID")
+	}
+	stoneItemID, err := registry.ItemID("minecraft:stone")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 构造网络 NBT 复合体 {CustomName:"Vault"}
+	nbtCompound := []byte{0x0A, 0x08, 0x00, 0x0A}
+	nbtCompound = append(nbtCompound, []byte("CustomName")...)
+	nbtCompound = append(nbtCompound, 0x00, 0x05)
+	nbtCompound = append(nbtCompound, []byte("Vault")...)
+	nbtCompound = append(nbtCompound, 0x00)
+
+	// 构造带 NBT + 精确组件 (ID=6, payload=nbtCompound) + 部分谓词 (typeID=1, nbt=nbtCompound) 的 predicate
+	var payload []byte
+	payload = protocol.AppendVarInt(payload, 1) // 1 predicate
+	payload = append(payload, 1)                // hasBlocks = true
+	payload = protocol.AppendVarInt(payload, 2) // HolderSet size+1 = 2 (1 block)
+	payload = protocol.AppendVarInt(payload, stoneBlockID+1)
+	payload = append(payload, 0)                // hasState = false
+	payload = append(payload, 1)                // hasNBT = true
+	payload = append(payload, nbtCompound...)   // NBT compound
+	payload = protocol.AppendVarInt(payload, 1) // exactCount = 1
+	payload = protocol.AppendVarInt(payload, 6) // componentID = 6
+	payload = append(payload, nbtCompound...)   // exact payload
+	payload = protocol.AppendVarInt(payload, 1) // partialCount = 1
+	payload = protocol.AppendVarInt(payload, 1) // partialTypeID = 1
+	payload = append(payload, nbtCompound...)   // partial NBT
+
+	stack := Stack{
+		ItemID: stoneItemID,
+		Count:  1,
+		Components: []RawComponent{
+			{ID: ComponentCanBreak, Data: payload},
+		},
+	}
+
+	// 无上下文时应拒绝
+	if stack.AdventureCanBreak(stoneState) {
+		t.Fatal("无方块实体上下文时不应匹配带 NBT/组件谓词的 can_break")
+	}
+	// 上下文不匹配时应拒绝
+	wrongCtx := &AdventureBlockContext{
+		NBT:        map[string]string{"CustomName": "Other"},
+		Components: map[int32][]byte{6: nbtCompound},
+	}
+	if stack.AdventureCanBreakWithContext(stoneState, wrongCtx) {
+		t.Fatal("NBT 值不匹配时不应放行")
+	}
+	// NBT 与精确组件均匹配时应放行
+	matchCtx := &AdventureBlockContext{
+		NBT:        map[string]string{"CustomName": "Vault", "Extra": "Ignored"},
+		Components: map[int32][]byte{6: nbtCompound},
+	}
+	if !stack.AdventureCanBreakWithContext(stoneState, matchCtx) {
+		t.Fatal("NBT 与嵌套组件均匹配时应放行")
+	}
+}

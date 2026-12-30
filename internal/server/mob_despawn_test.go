@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"gmcs/internal/config"
+	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
 
@@ -151,4 +152,60 @@ func TestMobDespawnDistanceAndPersistence(t *testing.T) {
 			t.Fatal("water ambient mob remained beyond the 64-block despawn distance")
 		}
 	})
+}
+
+// TestStatusEffectAttackCooldownTargetSelectionAndDespawnEdgeCases 验证：
+// 1. 急迫/挖掘疲劳修正近战攻击冷却，失明/黑暗收缩目标选择探测半径；
+// 2. 反弃用细项：猫/豹猫 2400 tick 年龄阈值、巡逻队成员/队长例外、猪灵幼年/交易与猪灵蛮兵、僵尸村民治愈/交易持久化。
+func TestStatusEffectAttackCooldownTargetSelectionAndDespawnEdgeCases(t *testing.T) {
+	// 1) 状态效果对攻击冷却与索敌距离的影响
+	m := &mob{Kind: mobZombie}
+	if got := mobAttackCooldownFor(m, mobAttackCooldown); got != mobAttackCooldown {
+		t.Fatalf("base attack cooldown = %d, want %d", got, mobAttackCooldown)
+	}
+	m.Effects[registry.MobEffectHaste] = mobEffectInstance{active: true, amplifier: 1, duration: 100}
+	if got := mobAttackCooldownFor(m, mobAttackCooldown); got >= mobAttackCooldown {
+		t.Fatalf("haste II should shorten attack cooldown, got %d", got)
+	}
+	m.Effects[registry.MobEffectHaste] = mobEffectInstance{}
+	m.Effects[registry.MobEffectMiningFatigue] = mobEffectInstance{active: true, amplifier: 1, duration: 100}
+	if got := mobAttackCooldownFor(m, mobAttackCooldown); got <= mobAttackCooldown {
+		t.Fatalf("mining fatigue II should lengthen attack cooldown, got %d", got)
+	}
+	if got := mobTargetFollowRange(m, 16.0); got != 16.0 {
+		t.Fatalf("base follow range = %.1f, want 16.0", got)
+	}
+	m.Effects[registry.MobEffectDarkness] = mobEffectInstance{active: true, duration: 100}
+	if got := mobTargetFollowRange(m, 16.0); got != 8.0 {
+		t.Fatalf("darkness follow range = %.1f, want 8.0", got)
+	}
+	m.Effects[registry.MobEffectBlindness] = mobEffectInstance{active: true, duration: 100}
+	if got := mobTargetFollowRange(m, 16.0); got != 4.0 {
+		t.Fatalf("blindness follow range = %.1f, want 4.0", got)
+	}
+
+	// 2) 反弃用细项
+	cases := []struct {
+		name string
+		mob  mob
+		want bool
+	}{
+		{name: "patrol member pillager", mob: mob{Kind: mobPillager, PatrolMember: true}, want: false},
+		{name: "patrol captain pillager", mob: mob{Kind: mobPillager, RaidCaptain: true}, want: false},
+		{name: "regular pillager", mob: mob{Kind: mobPillager}, want: true},
+		{name: "piglin brute persistent", mob: mob{Kind: mobPiglinBrute}, want: false},
+		{name: "baby piglin persistent", mob: mob{Kind: mobPiglin, Baby: true}, want: false},
+		{name: "bartering piglin persistent", mob: mob{Kind: mobPiglin, PiglinBarterTicks: 40}, want: false},
+		{name: "adult idle piglin despawns", mob: mob{Kind: mobPiglin}, want: true},
+		{name: "traded zombie villager persistent", mob: mob{Kind: mobZombieVillager, TradeXP: 10}, want: false},
+		{name: "curing zombie villager persistent", mob: mob{Kind: mobZombieVillager, CureTicks: 100}, want: false},
+		{name: "untraded zombie villager despawns", mob: mob{Kind: mobZombieVillager}, want: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := mobRemoveWhenFarAway(&tc.mob); got != tc.want {
+				t.Fatalf("mobRemoveWhenFarAway(%s) = %v, want %v", tc.name, got, tc.want)
+			}
+		})
+	}
 }

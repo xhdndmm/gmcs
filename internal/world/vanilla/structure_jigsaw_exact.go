@@ -86,10 +86,6 @@ func jigsawFreeSpaceFromRect(rect jigsawRect) *jigsawFreeSpace {
 	return &jigsawFreeSpace{boxes: []jigsawShapeBox{jigsawShapeFromRect(rect)}}
 }
 
-func jigsawFreeSpaceFromBox(box jigsawShapeBox) *jigsawFreeSpace {
-	return &jigsawFreeSpace{boxes: []jigsawShapeBox{box}}
-}
-
 func jigsawShapeIntersects(left, right jigsawShapeBox) bool {
 	return left.minX < right.maxX && left.maxX > right.minX &&
 		left.minY < right.maxY && left.maxY > right.minY &&
@@ -115,8 +111,8 @@ func appendSubtractJigsawShape(dst []jigsawShapeBox, source, hole jigsawShapeBox
 	}
 
 	middle := source
-	middle.minX = maxInt64(source.minX, hole.minX)
-	middle.maxX = minInt64(source.maxX, hole.maxX)
+	middle.minX = max(source.minX, hole.minX)
+	middle.maxX = min(source.maxX, hole.maxX)
 	if middle.minX >= middle.maxX {
 		return result
 	}
@@ -134,8 +130,8 @@ func appendSubtractJigsawShape(dst []jigsawShapeBox, source, hole jigsawShapeBox
 	}
 
 	middleY := middle
-	middleY.minY = maxInt64(source.minY, hole.minY)
-	middleY.maxY = minInt64(source.maxY, hole.maxY)
+	middleY.minY = max(source.minY, hole.minY)
+	middleY.maxY = min(source.maxY, hole.maxY)
 	if middleY.minY >= middleY.maxY {
 		return result
 	}
@@ -218,9 +214,9 @@ func transformJigsawPos(pos [3]int, rotation templateRotation) [3]int {
 func jigsawRectFromTemplate(position [3]int, template *structureTemplate, rotation templateRotation) jigsawRect {
 	first := transformJigsawPos([3]int{0, 0, 0}, rotation)
 	last := transformJigsawPos([3]int{template.Size[0] - 1, template.Size[1] - 1, template.Size[2] - 1}, rotation)
-	minX, maxX := minInt(first[0], last[0]), maxInt(first[0], last[0])
-	minY, maxY := minInt(first[1], last[1]), maxInt(first[1], last[1])
-	minZ, maxZ := minInt(first[2], last[2]), maxInt(first[2], last[2])
+	minX, maxX := min(first[0], last[0]), max(first[0], last[0])
+	minY, maxY := min(first[1], last[1]), max(first[1], last[1])
+	minZ, maxZ := min(first[2], last[2]), max(first[2], last[2])
 	return jigsawRect{
 		minX: position[0] + minX, minY: position[1] + minY, minZ: position[2] + minZ,
 		maxX: position[0] + maxX, maxY: position[1] + maxY, maxZ: position[2] + maxZ,
@@ -488,7 +484,7 @@ func (r *structureRuntime) requiredJigsawClearance(jigsaws []jigsawBlock, rotati
 		if !box.contains(front) {
 			continue
 		}
-		required = maxInt(required, r.maxPoolHeight(jigsaw.Pool))
+		required = max(required, r.maxPoolHeight(jigsaw.Pool))
 	}
 	return required
 }
@@ -503,13 +499,13 @@ func (r *structureRuntime) maxPoolHeight(name string) int {
 	}
 	height := 0
 	for _, entry := range pool.Elements {
-		height = maxInt(height, r.maxElementHeight(entry.Element))
+		height = max(height, r.maxElementHeight(entry.Element))
 	}
 	if pool.Fallback != "" && pool.Fallback != "minecraft:empty" {
 		fallback, err := r.pool(pool.Fallback)
 		if err == nil && fallback != nil {
 			for _, entry := range fallback.Elements {
-				height = maxInt(height, r.maxElementHeight(entry.Element))
+				height = max(height, r.maxElementHeight(entry.Element))
 			}
 		}
 	}
@@ -531,7 +527,7 @@ func (r *structureRuntime) maxElementHeight(element templatePoolElementDef) int 
 	case isListPoolElement(element):
 		height := 0
 		for _, nested := range element.Elements {
-			height = maxInt(height, r.maxElementHeight(nested.Element))
+			height = max(height, r.maxElementHeight(nested.Element))
 		}
 		return height
 	default:
@@ -602,18 +598,4 @@ func (r *structureRuntime) materializeListChildren(element templatePoolElementDe
 		appendElement(entry.Element)
 	}
 	return result
-}
-
-func minInt64(left, right int64) int64 {
-	if left < right {
-		return left
-	}
-	return right
-}
-
-func maxInt64(left, right int64) int64 {
-	if left > right {
-		return left
-	}
-	return right
 }

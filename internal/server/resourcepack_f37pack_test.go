@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"gmcs/internal/config"
 	"gmcs/internal/protocol"
 )
 
@@ -448,5 +449,68 @@ func TestF37PackMismatchedUUIDWaits(t *testing.T) {
 	f37PackRequirePacketID(t, f37PackReadPacket(t, conn), configPacketIDDisconnect)
 	if ok := f37PackAwaitResult(t, result); ok {
 		t.Fatal("runConfiguration returned true after forced pack rejection")
+	}
+}
+
+// TestF37PackFormat75NegotiationAndCloudTimeSync 验证：
+// 1. 资源包 75.0 pack.mcmeta 格式校验与配置推送兼容；
+// 2. 云层运动依赖的单调 gameTicks 在 doDaylightCycle=false 时仍每 20 tick 全服连续同步，且 tickDayTime=false。
+func TestF37PackFormat75NegotiationAndCloudTimeSync(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer instance.testWorld().Close()
+
+	// 1) 资源包 75.0 协商校验
+	compat75 := []byte(`{"pack":{"description":"1.21.11 pack","min_format":[75,0],"max_format":[75,0]}}`)
+	if err := instance.SetResourcePack(&ResourcePack{
+		URL:          "https://example.invalid/pack-75.zip",
+		Required:     true,
+		PackMetaJSON: compat75,
+	}); err != nil {
+		t.Fatalf("expected 75.0 resource pack to be accepted, got %v", err)
+	}
+	incompat76 := []byte(`{"pack":{"description":"future pack","min_format":[76,0],"max_format":[76,0]}}`)
+	if err := instance.SetResourcePack(&ResourcePack{
+		URL:          "https://example.invalid/pack-76.zip",
+		PackMetaJSON: incompat76,
+	}); err == nil {
+		t.Fatal("expected incompatible 76.0 resource pack to be rejected")
+	}
+	legacyBad := []byte(`{"pack":{"description":"legacy 75","pack_format":75}}`)
+	if _, err := ValidateResourcePackMeta(legacyBad); err == nil {
+		t.Fatal("expected legacy pack_format > 64 without min/max_format to be rejected")
+	}
+
+	// 2) 云层全服同步：暂停昼夜循环时 gameTicks 仍单调递增并每 20 tick 全服广播，tickDayTime=false
+	instance.rules.doDaylightCycle.Store(false)
+	instance.worldAge.Store(6000)
+	var bufA, bufB bytes.Buffer
+	pA := &session{server: instance, writer: &bufA, name: "CloudA", entityID: 301, uuid: [16]byte{11}}
+	pB := &session{server: instance, writer: &bufB, name: "CloudB", entityID: 302, uuid: [16]byte{12}}
+	pA.joined.Store(true)
+	pB.joined.Store(true)
+	players := []*session{pA, pB}
+	for i := 0; i < worldTimeBroadcastInterval; i++ {
+		instance.gameTicks.Add(1)
+		instance.tickWorldTime(players)
+	}
+	if got := instance.gameTicks.Load(); got != worldTimeBroadcastInterval {
+		t.Fatalf("gameTicks = %d, want %d", got, worldTimeBroadcastInterval)
+	}
+	if got := instance.worldAge.Load(); got != 6000 {
+		t.Fatalf("worldAge should stay frozen when doDaylightCycle=false, got %d", got)
+	}
+	if bufA.Len() == 0 || bufB.Len() == 0 {
+		t.Fatalf("both players should receive periodic cloud/time sync packet: lenA=%d lenB=%d", bufA.Len(), bufB.Len())
+	}
+	pkt := instance.updateTimePacket()
+	want := protocol.EncodeUpdateTime(worldTimeBroadcastInterval, 6000, false)
+	if !bytes.Equal(pkt, want) {
+		t.Fatalf("updateTimePacket mismatch: got %x, want %x", pkt, want)
 	}
 }

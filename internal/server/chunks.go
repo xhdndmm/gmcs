@@ -250,15 +250,21 @@ func (s *session) syncChunks(centerX, centerZ int) error {
 
 	// 视距外多 2 圈的区块才遗忘，避免跨边界往返反复发送。
 	limit := radius + 2
+	forgot := false
 	for _, pos := range s.chunkSentSnapshot() {
 		if absInt(pos.X-centerX) > limit || absInt(pos.Z-centerZ) > limit {
 			if err := s.writePacket(protocol.EncodeForgetLevelChunk(int32(pos.X), int32(pos.Z))); err != nil {
 				return err
 			}
 			s.forgetChunkSent(pos)
+			forgot = true
 		}
 	}
 	s.setChunkCenter(world.ChunkPos{X: centerX, Z: centerZ})
+	if forgot && s.server != nil {
+		// 玩家移动导致视距外区块被遗忘时，立即唤醒卸载循环而不等待 5 秒周期扫描。
+		s.server.wakeChunkUnload()
+	}
 	return nil
 }
 
@@ -518,6 +524,7 @@ func (s *session) chunkSentSnapshot() []world.ChunkPos {
 // resetChunkTracking 清空已发送记录与待发送队列（切换维度/重生/首次进入）。
 func (s *session) resetChunkTracking() {
 	s.chunkMu.Lock()
+	hadSent := len(s.sentChunks) > 0
 	s.chunkStreamGen++
 	s.sentChunks = make(map[world.ChunkPos]struct{})
 	s.pendingBlockUpdates = make(map[world.ChunkPos][][]byte)
@@ -528,6 +535,9 @@ func (s *session) resetChunkTracking() {
 	s.chunkFillDone = false
 	s.chunkFillStart = time.Now().UnixNano()
 	s.chunkMu.Unlock()
+	if hadSent && s.server != nil {
+		s.server.wakeChunkUnload()
+	}
 }
 
 // stopChunkStream 停止后台区块流 worker；可重复调用。

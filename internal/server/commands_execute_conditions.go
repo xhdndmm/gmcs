@@ -525,13 +525,6 @@ func (s *Server) scoreboardScore(target, objective string) int32 {
 	return 0
 }
 
-// commandScoresMatch 实现目标选择器 scores={objective=分数范围,...}。
-// 分数不存在时按原版谓词视为不匹配；支持 n、n..m、..m 与 n..。
-func (s *Server) commandScoresMatch(target, expression string) bool {
-	fields, ok := parseCommandScoresFilter(expression)
-	return ok && s.commandScoresMatchParsed(target, fields)
-}
-
 func parseCommandScoresFilter(expression string) (map[string]string, bool) {
 	expression = strings.TrimSpace(expression)
 	if len(expression) < 2 || expression[0] != '{' || expression[len(expression)-1] != '}' {

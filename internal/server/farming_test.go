@@ -917,3 +917,72 @@ func TestSugarCaneBoneMealGrowsTop(t *testing.T) {
 		t.Fatalf("sugar cane above = %d, want %d", got, state)
 	}
 }
+
+// TestMobFarmlandTrampleFallVsWalk 验证生物踩踏耕地严格区分下落与行走，
+// 修正 15/16 高度耕地定位，并遵守 mob_griefing 与小型/幼体生物体积门槛。
+func TestMobFarmlandTrampleFallVsWalk(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = instance.closeWorlds() })
+
+	w := instance.worldFor(world.DimensionOverworld)
+	farmland, ok := registry.FarmlandStateWithMoisture(7)
+	if !ok {
+		t.Fatal("missing farmland state")
+	}
+	dirt := registry.BlockStateIDs["minecraft:dirt"]
+	bx, fy, bz := 10, 64, 10
+	for dy := 1; dy <= 5; dy++ {
+		w.SetBlock(bx, fy+dy, bz, world.AirBlock)
+	}
+	w.SetBlock(bx, fy, bz, farmland)
+
+	// 1. 平地行走（高度差 0）：不踩坏耕地。
+	cow := instance.addMob(world.DimensionOverworld, mobCow, float64(bx)-0.5, float64(fy)+15.0/16.0, float64(bz)+0.5)
+	instance.entityMu.Lock()
+	moved := instance.tryMoveMob(w, cow, float64(bx)+0.5, float64(bz)+0.5)
+	instance.entityMu.Unlock()
+	if !moved {
+		t.Fatal("cow walk onto farmland failed")
+	}
+	if got := w.BlockAtNoLoad(bx, fy, bz); got != farmland {
+		t.Fatalf("平地行走不应踩坏耕地，got=%d want=%d", got, farmland)
+	}
+
+	// 2. 小型生物（鸡）高处下落：体积 <= 0.512，不踩坏耕地。
+	chicken := instance.addMob(world.DimensionOverworld, mobChicken, float64(bx)-0.5, float64(fy)+3.0, float64(bz)+0.5)
+	instance.entityMu.Lock()
+	_ = instance.tryMoveMob(w, chicken, float64(bx)+0.5, float64(bz)+0.5)
+	instance.entityMu.Unlock()
+	if got := w.BlockAtNoLoad(bx, fy, bz); got != farmland {
+		t.Fatalf("鸡下落不应踩坏耕地，got=%d want=%d", got, farmland)
+	}
+
+	// 3. mob_griefing=false 时成年牛下落：不踩坏耕地。
+	instance.rules.mobGriefing.Store(false)
+	cowNoGrief := instance.addMob(world.DimensionOverworld, mobCow, float64(bx)-0.5, float64(fy)+3.0, float64(bz)+0.5)
+	instance.entityMu.Lock()
+	_ = instance.tryMoveMob(w, cowNoGrief, float64(bx)+0.5, float64(bz)+0.5)
+	instance.entityMu.Unlock()
+	if got := w.BlockAtNoLoad(bx, fy, bz); got != farmland {
+		t.Fatalf("mob_griefing=false 不应踩坏耕地，got=%d want=%d", got, farmland)
+	}
+
+	// 4. mob_griefing=true 且成年牛从 2.5 格高处下落（fall-0.5 > 1.0 必触发）：退化为泥土。
+	instance.rules.mobGriefing.Store(true)
+	cowFall := instance.addMob(world.DimensionOverworld, mobCow, float64(bx)-0.5, float64(fy)+3.0, float64(bz)+0.5)
+	instance.entityMu.Lock()
+	moved = instance.tryMoveMob(w, cowFall, float64(bx)+0.5, float64(bz)+0.5)
+	instance.entityMu.Unlock()
+	if !moved {
+		t.Fatal("cow fall onto farmland failed")
+	}
+	if got := w.BlockAtNoLoad(bx, fy, bz); got != dirt {
+		t.Fatalf("成年牛高处下落应踩坏耕地为泥土，got=%d want=%d", got, dirt)
+	}
+}

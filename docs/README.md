@@ -651,6 +651,21 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 - 审计日志（`audit_log_file`，JSONL）记录聊天/命令/加入退出/踢出/击杀等事件，
   便于事后排查；空值禁用。
 
+### 运维协议与 1.21.11 兼容性补充
+
+- **Source RCON**（`rcon_enabled`/`rcon_address`/`rcon_password`）：标准 TCP
+  Source RCON 协议，支持常量时间密码认证、转发至服务器控制台命令、4096 字节
+  UTF-8 安全分片、审计记录与 `stop` 优雅停服。
+- **GameSpy4 UDP Query**（`query_enabled`/`query_address`）：支持 30 秒每 IP
+  challenge 握手、Basic Stat 与 Full Stat（含 `splitnum` 键值区与排序后的在线玩家列表）。
+- **Code of Conduct & 严格 JSON**：支持 1.21.9+ 配置阶段行为准则（`codeofconduct`
+  目录）推送与确认，全面启用严格 JSON 解析。
+- **命令、物品与持久化增强**：`/place template` 支持 `pos`/`rotation`/`mirror`/
+  `integrity`/`seed`/`strict`、模板实体与处理器列表；冒险模式 `can_place_on`/
+  `can_break` 支持 NBT 与嵌套 `DataComponentMatcher` 谓词；玩家离开区块或切换维度时
+  触发即时区块卸载，并按 1.21.9+ 语义对齐无玩家时出生点与 forceload 区块 ticking；
+  区块存储采用 `GMCS` v25（原版 Anvil 互通决策见 [MAP_CONVERT.md](MAP_CONVERT.md)）。
+
 ### 多人
 
 - 玩家以实体互相可见：加入/退出、移动与朝向在 64 格内同步；皮肤来自正版档案属性。
@@ -710,7 +725,7 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
   `starting_items`；进入世界/跨维度传送/重生后发送 `set_held_slot` 同步客户端
   选中的槽位；死亡状态同样持久化（重连后保持死亡，发送重生请求后复活）；
   物品按命名空间 ID 存储，跨版本可读。
-- gmcs 自定义格式（非原版 `playerdata`）；强杀或崩溃最坏丢失约 30 秒进度。
+- gmcs 自定义格式（非原版 `playerdata`），采用原子写与 `.bak` 自动回退恢复，同时持久化配方书解锁过滤集合；自定义 bossbar 存入 `level.dat`，`whitelist.json` 持久化玩家 UUID；强杀或崩溃最坏丢失约 30 秒进度。
 
 ### 正版验证（online_mode）
 

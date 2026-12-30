@@ -66,7 +66,7 @@ func templateFaceCovers(state SurfaceBlock, direction int, minU, minV, maxU, max
 	}
 	var mask [16]uint16
 	for _, box := range registry.BlockStateShape(id) {
-		u1, u2, v1, v2 := int(box.X1), int(box.X2), int(box.Y1), minInt(16, int(box.Y2))
+		u1, u2, v1, v2 := int(box.X1), int(box.X2), int(box.Y1), min(16, int(box.Y2))
 		switch direction {
 		case 0:
 			if box.Z1 != 0 {
@@ -92,12 +92,12 @@ func templateFaceCovers(state SurfaceBlock, direction int, minU, minV, maxU, max
 			}
 			v1, v2 = int(box.Z1), int(box.Z2)
 		}
-		start, end := maxInt(minU, u1), minInt(maxU, u2)
+		start, end := max(minU, u1), min(maxU, u2)
 		if start >= end {
 			continue
 		}
 		span := uint16((1<<end)-1) &^ uint16((1<<start)-1)
-		for v := maxInt(minV, v1); v < minInt(maxV, v2); v++ {
+		for v := max(minV, v1); v < min(maxV, v2); v++ {
 			mask[v] |= span
 		}
 	}

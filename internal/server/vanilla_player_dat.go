@@ -645,30 +645,3 @@ func parseVanillaPlayerDatUUID(text string) ([16]byte, error) {
 	_, err := hex.Decode(uuid[:], []byte(clean))
 	return uuid, err
 }
-
-// applyVanillaPlayerDatFallback 把 playerdata/*.dat 的玩家记录合并进内存
-// playerData；players.json 中已有同 UUID 记录时不覆盖。
-func (s *Server) applyVanillaPlayerDatFallback() (int, error) {
-	records, err := readAllVanillaPlayerData(s.config.WorldDir)
-	if err != nil {
-		return 0, err
-	}
-	s.playerDataMu.Lock()
-	defer s.playerDataMu.Unlock()
-	if s.playerData == nil {
-		s.playerData = make(map[[16]byte]playerRecord)
-	}
-	restored := 0
-	for _, record := range records {
-		uuid, err := parseMobUUID(record.UUID)
-		if err != nil {
-			continue
-		}
-		if _, exists := s.playerData[uuid]; exists {
-			continue
-		}
-		s.playerData[uuid] = record
-		restored++
-	}
-	return restored, nil
-}

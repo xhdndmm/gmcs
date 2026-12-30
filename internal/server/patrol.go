@@ -120,9 +120,10 @@ func (s *Server) tickPatrols(players []*session) {
 		// 单独加锁设置时被同一帧的玩家击杀抢先。原版队长没有专用元数据
 		// （Raider 索引 16 是 DATA_IS_CELEBRATING），由头部 ominous banner
 		// 装备标识客户端的队长渲染。
-		var configure func(*mob)
-		if i == 0 {
-			configure = func(m *mob) {
+		isCaptain := i == 0
+		configure := func(m *mob) {
+			m.PatrolMember = true
+			if isCaptain {
 				m.RaidCaptain = true
 				if banner, ok := ominousBannerStack(); ok {
 					m.Equipment[protocol.EquipmentHead] = banner
@@ -226,6 +227,29 @@ func (s *Server) patrolAreaBlocked(dim world.Dimension, x, z float64) bool {
 	for _, patrol := range s.patrols {
 		dx, dz := patrol.X-x, patrol.Z-z
 		if patrol.Dim == dim && dx*dx+dz*dz <= patrolDuplicateRadius*patrolDuplicateRadius {
+			return true
+		}
+	}
+	return s.isNearVillagePOI(dim, x, z, patrolVillageAvoidRadius)
+}
+
+const patrolVillageAvoidRadius = 32.0
+
+// isNearVillagePOI 报告指定位置在 radius 格内是否存在绑定了工作站或床的村民
+// （对应原版 PatrolSpawner.tick 的 level.isCloseToVillage(pos, 2) 规避语义）。
+func (s *Server) isNearVillagePOI(dim world.Dimension, x, z, radius float64) bool {
+	limitSq := radius * radius
+	s.entityMu.Lock()
+	defer s.entityMu.Unlock()
+	for _, m := range s.mobs {
+		if m == nil || m.Dead || m.Kind != mobVillager || m.Dim != dim {
+			continue
+		}
+		if !m.HasJobSite {
+			continue
+		}
+		dx, dz := m.X-x, m.Z-z
+		if dx*dx+dz*dz <= limitSq {
 			return true
 		}
 	}
