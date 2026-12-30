@@ -1006,6 +1006,13 @@ var clientboundPackets = []clientboundPacketAudit{
 		oracle:     true,
 	},
 	{
+		name: "login:custom_query", id: 0x04, stage: packetStageLogin, encode: "EncodeLoginPluginRequest",
+		sample: func() []byte {
+			return EncodeLoginPluginRequest(1, VelocityForwardingChannel, []byte{VelocityForwardingMaxVersion})
+		},
+		verifiedBy: []string{"TestLoginPluginRequestAndResponseRoundTrip"},
+	},
+	{
 		name: "minecraft:container_set_data", id: 0x13, stage: packetStagePlay, encode: "EncodeSetContainerProperty",
 		sample: func() []byte {
 			return EncodeSetContainerProperty(3, 2, 100)

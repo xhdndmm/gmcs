@@ -189,6 +189,10 @@ type Config struct {
 	ManagementServerAddress string `json:"management_server_address"`
 	// ManagementServerSecret 是 MSMP Bearer 认证密钥（启用 MSMP 时必须非空）。
 	ManagementServerSecret string `json:"management_server_secret"`
+	// VelocityForwardingEnabled 控制是否启用 Velocity Modern Forwarding（默认关闭）。
+	VelocityForwardingEnabled bool `json:"velocity_forwarding_enabled"`
+	// VelocityForwardingSecret 是 Velocity 现代转发 HMAC-SHA256 共享密钥（启用时必须非空）。
+	VelocityForwardingSecret string `json:"velocity_forwarding_secret"`
 }
 
 // Default 返回默认配置。
@@ -219,6 +223,7 @@ func Default() Config {
 		RCONEnabled:  false, RCONAddress: "127.0.0.1:25575", RCONPassword: "",
 		QueryEnabled: false, QueryAddress: ":25565",
 		ManagementServerEnabled: false, ManagementServerAddress: "127.0.0.1:25585", ManagementServerSecret: "",
+		VelocityForwardingEnabled: false, VelocityForwardingSecret: "",
 	}
 }
 
@@ -358,6 +363,9 @@ func (c Config) Validate() error {
 		if c.ManagementServerSecret == "" {
 			return fmt.Errorf("management server secret must not be empty when management server is enabled")
 		}
+	}
+	if c.VelocityForwardingEnabled && c.VelocityForwardingSecret == "" {
+		return fmt.Errorf("velocity forwarding secret must not be empty when velocity forwarding is enabled")
 	}
 	return nil
 }

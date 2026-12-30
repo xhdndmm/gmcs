@@ -10,6 +10,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"encoding/binary"
 	"errors"
 	"log/slog"
 	"math"
@@ -564,13 +565,18 @@ func (s *session) runLogin() bool {
 	s.name = loginStart.Name
 	// 离线模式：忽略客户端上报的 UUID，按原版规则从用户名推导。
 	s.uuid = protocol.OfflineUUID(s.name)
-	if s.server.config.OnlineMode {
+	if s.server.config.VelocityForwardingEnabled {
+		if !s.runVelocityForwarding() {
+			return false
+		}
+	} else if s.server.config.OnlineMode {
 		if !s.runOnlineAuthentication() {
 			return false
 		}
 	}
-	if s.server.isIPBanned(remoteIP(s.conn)) {
-		reason := s.server.ipBanReason(remoteIP(s.conn))
+	clientAddr := s.clientIP()
+	if s.server.isIPBanned(clientAddr) {
+		reason := s.server.ipBanReason(clientAddr)
 		message := "Your IP is banned from this server!"
 		if reason != "" {
 			message += " Reason: " + reason
@@ -612,6 +618,62 @@ func (s *session) runLogin() bool {
 		return false
 	}
 	slog.Info("player logged in", "name", s.name, "remote", s.conn.RemoteAddr())
+	return true
+}
+
+// clientIP 返回玩家真实 IP：启用 Velocity 现代转发时优先使用代理透传地址。
+func (s *session) clientIP() string {
+	if s.forwardedIP != "" {
+		return s.forwardedIP
+	}
+	return remoteIP(s.conn)
+}
+
+// runVelocityForwarding 在登录阶段执行 Velocity Modern Forwarding（velocity:player_info）：
+// 发送 Login Plugin Request（0x04），校验 Login Plugin Response（0x02）中的 HMAC-SHA256
+// 签名与协议版本（v1–v4），并写入代理透传的真实 IP、UUID、用户名与皮肤属性。
+func (s *session) runVelocityForwarding() bool {
+	var msgIDBuf [4]byte
+	if _, err := rand.Read(msgIDBuf[:]); err != nil {
+		slog.Error("failed to generate velocity message id", "error", err)
+		return false
+	}
+	messageID := int32(binary.BigEndian.Uint32(msgIDBuf[:]) & 0x7FFFFFFF)
+	req := protocol.EncodeLoginPluginRequest(
+		messageID,
+		protocol.VelocityForwardingChannel,
+		[]byte{protocol.VelocityForwardingMaxVersion},
+	)
+	if err := s.writeRawPacket(req); err != nil {
+		return false
+	}
+	packet, err := s.readRawPacket(loginTimeout)
+	if err != nil {
+		slog.Debug("failed to read velocity login plugin response", "remote", s.conn.RemoteAddr(), "error", err)
+		return false
+	}
+	resp, err := protocol.ParseLoginPluginResponse(packet)
+	if err != nil || resp.MessageID != messageID || !resp.Successful {
+		slog.Warn("rejecting direct or invalid velocity forwarding connection",
+			"remote", s.conn.RemoteAddr(), "error", err, "successful", resp.Successful)
+		_ = s.writeRawPacket(protocol.EncodeLoginDisconnect("This server requires you to connect with Velocity."))
+		return false
+	}
+	info, err := protocol.ParseVelocityPlayerInfo(resp.Data, s.server.config.VelocityForwardingSecret)
+	if err != nil {
+		slog.Warn("rejecting invalid velocity forwarding payload", "remote", s.conn.RemoteAddr(), "error", err)
+		_ = s.writeRawPacket(protocol.EncodeLoginDisconnect("Unable to verify Velocity forwarding signature."))
+		return false
+	}
+	if !validUsername(info.Name) {
+		slog.Warn("rejecting invalid velocity forwarded username", "remote", s.conn.RemoteAddr(), "name", info.Name)
+		_ = s.writeRawPacket(protocol.EncodeLoginDisconnect("Invalid forwarded username."))
+		return false
+	}
+	s.forwardedIP = info.Address
+	s.uuid = info.UUID
+	s.name = info.Name
+	s.profileProperties = info.Properties
 	return true
 }
 

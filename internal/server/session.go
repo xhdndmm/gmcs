@@ -116,6 +116,8 @@ type session struct {
 
 	// profileProperties 是会话服务器返回的玩家属性（在线模式）。
 	profileProperties []protocol.GameProfileProperty
+	// forwardedIP 是 Velocity 现代转发透传的真实玩家 IP（未启用代理转发时为空）。
+	forwardedIP string
 
 	// recipeMu 保护配方书的显式解锁/加锁覆盖（/recipe give|take）。
 	// 覆盖值随 players.json 持久化，重连时重放。

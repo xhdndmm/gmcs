@@ -114,6 +114,12 @@ var serverboundPackets = []serverboundPacket{
 		verifiedBy: []string{"TestParseEncryptionResponse"},
 	},
 	{
+		constName: "LoginServerboundPacketIDCustomQueryAnswer", id: 0x02, stage: "login",
+		parse: "ParseLoginPluginResponse", handler: "session.runVelocityForwarding（Velocity 现代转发 HMAC-SHA256 校验）", completeness: "full",
+		note:       "message_id (VarInt) + successful (Bool) + 可选载荷；用于 velocity:player_info 代理透传。",
+		verifiedBy: []string{"TestLoginPluginRequestAndResponseRoundTrip", "TestVelocityPlayerInfoRoundTripAndHMACVerification"},
+	},
+	{
 		constName: "LoginServerboundPacketIDAcknowledged", id: 0x03, stage: "login",
 		parse: "ParseLoginAcknowledged", handler: "session.runLogin（切换到配置阶段）", completeness: "full",
 		note:       "空负载确认包；尾部有多余字节即视为格式错误（原版解码同样拒绝）。",
@@ -482,6 +488,7 @@ var serverboundConstantIDs = map[string]int32{
 	"ConfigServerboundPacketIDAcceptCodeOfConduct":     ConfigServerboundPacketIDAcceptCodeOfConduct,
 	"LoginPacketIDStart":                               LoginPacketIDStart,
 	"LoginServerboundPacketIDEncryptionResponse":       LoginServerboundPacketIDEncryptionResponse,
+	"LoginServerboundPacketIDCustomQueryAnswer":        LoginServerboundPacketIDCustomQueryAnswer,
 	"LoginServerboundPacketIDAcknowledged":             LoginServerboundPacketIDAcknowledged,
 	"PlayServerboundPacketIDConfirmTeleportation":      PlayServerboundPacketIDConfirmTeleportation,
 	"PlayServerboundPacketIDQueryBlockNBT":             PlayServerboundPacketIDQueryBlockNBT,
