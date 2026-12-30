@@ -1799,6 +1799,9 @@ func (s *Server) turtleEggBlockAt(w *world.World, x, y, z float64) (state uint16
 	}
 	bx, by, bz = int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))
 	state = w.BlockAtNoLoad(bx, by, bz)
+	if state == world.AirBlock {
+		return 0, 0, 0, 0, false
+	}
 	name, found := s.blockNameOf(state)
 	if !found || name != turtleEggBlockName {
 		return 0, 0, 0, 0, false

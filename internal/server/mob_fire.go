@@ -96,6 +96,15 @@ func (s *Server) tickMobEnvironment(w *world.World, m *mob) (env mobEnvironment,
 // 与 tickMobFreeze/tickMobSweetBerry 共享同一次碰撞盒扫描。
 func (s *Server) tickMobEnvironmentWithBlocks(w *world.World, m *mob, box world.Box,
 	blocks environmentBlocks, inLavaCauldron, inWaterCauldron bool) (env mobEnvironment, ok bool) {
+	feetState := uint16(world.AirBlock)
+	if w != nil && m != nil {
+		feetState = w.BlockAtNoLoad(int(math.Floor(m.X)), int(math.Floor(m.Y+0.1)), int(math.Floor(m.Z)))
+	}
+	return s.tickMobEnvironmentWithBlocksState(w, m, box, blocks, inLavaCauldron, inWaterCauldron, feetState)
+}
+
+func (s *Server) tickMobEnvironmentWithBlocksState(w *world.World, m *mob, box world.Box,
+	blocks environmentBlocks, inLavaCauldron, inWaterCauldron bool, feetState uint16) (env mobEnvironment, ok bool) {
 	if w == nil || m == nil || m.Dead {
 		return mobEnvironment{}, false
 	}
@@ -131,7 +140,7 @@ func (s *Server) tickMobEnvironmentWithBlocks(w *world.World, m *mob, box world.
 	}
 	// 营火/灵魂营火：站在点燃的营火上受到火焰伤害（原版 CampfireBlock 的
 	// entityInside，1 点/2 点；伤害频率由 0.5 秒受击无敌帧限制）。
-	if damage, ok := standingCampfireDamage(w, m.X, m.Y, m.Z); ok {
+	if damage, ok := standingCampfireDamageState(feetState); ok {
 		s.damageMob(m, damage, s.campfireDamageTypeID, &env)
 	}
 	// 火免生物不会被点燃，也不受火焰/岩浆伤害（岩浆伤害已在上方跳过）。
@@ -428,6 +437,10 @@ func syncMobAirMetadata(m *mob, maxAir int, env *mobEnvironment) {
 //   - 头部浸水递减氧气，耗尽后每 20 tick 受 2 点溺水伤害；离水后每 tick 恢复 4 点至上限；
 //   - 通过 Entity Data 索引 1（DATA_AIR_SUPPLY_ID）按步长同步到附近客户端。
 func (s *Server) tickMobAir(w *world.World, m *mob, env *mobEnvironment) {
+	s.tickMobAirWithHead(w, m, env, false, false)
+}
+
+func (s *Server) tickMobAirWithHead(w *world.World, m *mob, env *mobEnvironment, headKnown, headWater bool) {
 	if m == nil || m.Dead || mobCanBreatheUnderwater(m) {
 		return
 	}
@@ -440,7 +453,10 @@ func (s *Server) tickMobAir(w *world.World, m *mob, env *mobEnvironment) {
 		syncMobAirMetadata(m, maxAir, env)
 		return
 	}
-	if !mobHeadInWater(w, m) {
+	if !headKnown {
+		headWater = mobHeadInWater(w, m)
+	}
+	if !headWater {
 		m.DrownCooldown = 0
 		if m.AirTicks < maxAir {
 			m.AirTicks += mobAirRecoverPerTick

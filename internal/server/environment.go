@@ -208,10 +208,10 @@ func (s *Server) tickMobFreezeWithBlocks(w *world.World, m *mob, blocks environm
 // （脚底下方那一格）触发，且脚底必须落在该方块顶面 0.1 格容差内，避免悬空
 // 或嵌入方块的实体被误判（与玩家 supportedAt 的 0.1 格容差一致）。
 func magmaTopAt(w *world.World, x, y, z float64) bool {
-	if w == nil || !fluidAt(w, x, y-0.1, z, world.MagmaBlock) {
+	if w == nil || math.Abs(y-float64(math.Floor(y-0.1)+1)) > 0.1 {
 		return false
 	}
-	return math.Abs(y-float64(math.Floor(y-0.1)+1)) <= 0.1
+	return fluidAt(w, x, y-0.1, z, world.MagmaBlock)
 }
 
 // tickMobMagma 结算生物一帧的岩浆块踩踏伤害（原版 MagmaBlock.stepOn 对踩在
