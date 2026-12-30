@@ -908,7 +908,7 @@ func applyLootFunctionExtended(server *Server, function lootFunction, stack item
 		if err := json.Unmarshal(function.Raw, &wire); err == nil && wire.Tag != "" {
 			if pairs, ok := parseSNBTFlatMap(wire.Tag); ok {
 				if dmgStr, exists := pairs["Damage"]; exists {
-					if dmg, err := strconv.Atoi(strings.TrimRight(dmgStr, "bBsSlL")); err == nil && dmg >= 0 {
+					if dmg, err := strconv.ParseInt(strings.TrimRight(dmgStr, "bBsSlL"), 10, 32); err == nil && dmg >= 0 {
 						stack.Damage = int32(dmg)
 					}
 				}
