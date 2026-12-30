@@ -244,6 +244,7 @@ func (c *Chunk) SetBlockEntity(x, y, z int, entity BlockEntity) {
 			c.blockEntities = nil
 		}
 		c.blockEntityCount.Store(int32(len(c.blockEntities)))
+		c.revision++
 		return
 	}
 	if c.blockEntities == nil {
@@ -251,6 +252,7 @@ func (c *Chunk) SetBlockEntity(x, y, z int, entity BlockEntity) {
 	}
 	c.blockEntities[index] = entity
 	c.blockEntityCount.Store(int32(len(c.blockEntities)))
+	c.revision++
 }
 
 // SetBlockEntityItems 就地更新区块内坐标处方块实体的槽位（以及可选的传送冷却），
@@ -301,6 +303,7 @@ func (c *Chunk) SetBlockEntityItems(x, y, z int, typeID int32, src []ContainerIt
 			c.blockEntities = nil
 		}
 		c.blockEntityCount.Store(int32(len(c.blockEntities)))
+		c.revision++
 		return
 	}
 	if c.blockEntities == nil {
@@ -308,6 +311,7 @@ func (c *Chunk) SetBlockEntityItems(x, y, z int, typeID int32, src []ContainerIt
 	}
 	c.blockEntities[index] = entity
 	c.blockEntityCount.Store(int32(len(c.blockEntities)))
+	c.revision++
 }
 
 // RemoveBlockEntity 删除区块内坐标处的方块实体数据。
