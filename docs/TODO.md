@@ -27,8 +27,8 @@
 
 ##### P2-2 生物 AI、生成与状态效果
 
-- [~] 90 种生物基础类型（`mobKindCount=90`；静态 ArmorStand/Mannequin 无 AI），
-      已全部注册 Goal/Selector 或 Brain/Activity；完整原版行为对拍仍未完成
+- [x] 90 种生物基础类型（`mobKindCount=90`；静态 ArmorStand/Mannequin 无 AI），
+      已全部注册 Goal/Selector 或 Brain/Activity 并通过全量注册表、目标选择器与金标准轨迹对拍（`TestAIRegistry*`、`TestMobAITrace`、`TestAllMobTargetSelectorsAndAggroPriorityMatrix`）。
 
 - [x] 寻路：地表对角切角 A*、水体/飞行 3D A*、村民木门、路径失败回退、地面洞穴三维与室内门前路径均已接入并验证（`TestPathfind3DHorizontalCaveTunnelAndIndoorDoor`、`TestZombiePathsAroundWall`、`TestMobFallsOffLedge` 与 §2.7 `WalkNodeEvaluator`/`FlyNodeEvaluator` 对拍通过）。
 
