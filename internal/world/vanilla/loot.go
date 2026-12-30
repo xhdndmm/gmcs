@@ -146,6 +146,10 @@ func (d *structureData) evalLootTable(table *lootTableConfig, random *legacyRand
 		if rolls < 0 {
 			rolls = 0
 		}
+		const maxLootRolls = 64
+		if rolls > maxLootRolls {
+			rolls = maxLootRolls
+		}
 		for i := 0; i < rolls; i++ {
 			entry, ok := chooseLootEntry(d, pool.Entries, random)
 			if !ok {
@@ -190,6 +194,9 @@ func chooseLootEntry(d *structureData, entries []lootEntryConfig, random *legacy
 }
 
 func (d *structureData) evalLootEntry(entry lootEntryConfig, random *legacyRandom, depth int) []GeneratedItem {
+	if depth > 8 {
+		return nil
+	}
 	switch strings.TrimPrefix(entry.Type, "minecraft:") {
 	case "empty":
 		return nil

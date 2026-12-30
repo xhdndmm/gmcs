@@ -69,7 +69,7 @@ func DecodeInt64(data []byte, offset int) (int64, int, error) {
 }
 
 func DecodeBool(data []byte, offset int) (bool, int, error) {
-	if len(data) <= offset {
+	if offset < 0 || offset >= len(data) {
 		return false, offset, fmt.Errorf("expected 1 byte for bool")
 	}
 	return data[offset] != 0, offset + 1, nil

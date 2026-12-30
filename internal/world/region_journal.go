@@ -249,10 +249,10 @@ func decodeRegionJournal(data []byte) (header []byte, finalSize int64, writes []
 		if int64(length) > int64(len(data)-offset-4) {
 			return nil, 0, nil, fmt.Errorf("区域日志写入数据截断")
 		}
-		if writeOffset+int64(length) > finalSize {
+		if writeOffset > finalSize || int64(length) > finalSize-writeOffset {
 			return nil, 0, nil, fmt.Errorf("区域日志写入超出最终大小")
 		}
-		copyData := append([]byte(nil), data[offset:offset+int(length)]...)
+		copyData := data[offset : offset+int(length) : offset+int(length)]
 		offset += int(length)
 		writes = append(writes, regionWrite{offset: writeOffset, data: copyData})
 	}

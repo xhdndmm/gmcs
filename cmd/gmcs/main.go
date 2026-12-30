@@ -63,7 +63,13 @@ func run() error {
 	}
 
 	// 日志：控制台 + 可选文件（按大小轮转）。
-	maxBytes := int64(cfg.LogMaxSizeMB) << 20
+	logMaxMB := cfg.LogMaxSizeMB
+	if logMaxMB < 0 {
+		logMaxMB = 0
+	} else if logMaxMB > 1024 {
+		logMaxMB = 1024
+	}
+	maxBytes := int64(logMaxMB) << 20
 	logger, logCloser, err := logging.Setup(cfg.LogLevel, cfg.LogFile, maxBytes)
 	if err != nil {
 		return fmt.Errorf("初始化日志：%w", err)

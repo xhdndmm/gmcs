@@ -5,6 +5,7 @@
 package item
 
 import (
+	"math"
 	"sync"
 
 	"gmcs/internal/registry"
@@ -143,8 +144,13 @@ func (inv *Inventory) Damage(slot int, amount int32) (stack Stack, maxDamage int
 	if !damageable {
 		return current, 0, false
 	}
-	current.Damage += amount
-	if current.Damage >= limit {
+	nextDamage := int64(current.Damage) + int64(amount)
+	if nextDamage > math.MaxInt32 {
+		current.Damage = math.MaxInt32
+	} else {
+		current.Damage = int32(nextDamage)
+	}
+	if nextDamage >= int64(limit) {
 		inv.slots[slot] = Empty()
 		return current, limit, true
 	}
@@ -173,8 +179,9 @@ func (inv *Inventory) Repair(slot int, points int32) (stack Stack, used int32, o
 	if !damageable || current.Damage <= 0 || current.Damage >= limit {
 		return current, 0, false
 	}
-	repair := min(2*points, current.Damage)
-	used = (repair + 1) / 2
+	repair64 := min(int64(2)*int64(points), int64(current.Damage))
+	repair := int32(repair64)
+	used = int32((repair64 + 1) / 2)
 	current.Damage -= repair
 	inv.slots[slot] = current
 	return current, used, true

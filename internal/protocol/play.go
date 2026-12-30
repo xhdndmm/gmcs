@@ -7,6 +7,7 @@ package protocol
 import (
 	"errors"
 	"fmt"
+	"math"
 
 	"gmcs/internal/registry"
 )
@@ -662,6 +663,9 @@ func ParseUseItemOn(packet []byte) (UseItemOn, error) {
 	if use.Hand, offset, err = decodeVarIntAt(packet, offset); err != nil {
 		return use, err
 	}
+	if use.Hand != 0 && use.Hand != 1 {
+		return use, fmt.Errorf("invalid hand %d", use.Hand)
+	}
 	position, offset, err := DecodeInt64(packet, offset)
 	if err != nil {
 		return use, err
@@ -678,6 +682,11 @@ func ParseUseItemOn(packet []byte) (UseItemOn, error) {
 	}
 	if use.CursorZ, offset, err = DecodeFloat32(packet, offset); err != nil {
 		return use, err
+	}
+	if math.IsNaN(float64(use.CursorX)) || math.IsInf(float64(use.CursorX), 0) ||
+		math.IsNaN(float64(use.CursorY)) || math.IsInf(float64(use.CursorY), 0) ||
+		math.IsNaN(float64(use.CursorZ)) || math.IsInf(float64(use.CursorZ), 0) {
+		return use, fmt.Errorf("use item on has non-finite cursor position")
 	}
 	if use.InsideBlock, offset, err = DecodeBool(packet, offset); err != nil {
 		return use, err
@@ -722,6 +731,10 @@ func ParseUseItem(packet []byte) (UseItem, error) {
 	}
 	if use.Pitch, _, err = DecodeFloat32(packet, offset); err != nil {
 		return use, err
+	}
+	if math.IsNaN(float64(use.Yaw)) || math.IsInf(float64(use.Yaw), 0) ||
+		math.IsNaN(float64(use.Pitch)) || math.IsInf(float64(use.Pitch), 0) {
+		return use, fmt.Errorf("use item has non-finite rotation")
 	}
 	return use, nil
 }

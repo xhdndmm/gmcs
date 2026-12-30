@@ -156,6 +156,9 @@ func (d *nbtDecoder) list(depth int) ([]any, error) {
 	if length < 0 || length > maxNBTElements {
 		return nil, fmt.Errorf("NBT 列表长度非法：%d", length)
 	}
+	if tag == tagEnd && length > 0 {
+		return nil, fmt.Errorf("NBT 列表包含非法 TAG_End 元素，长度 %d", length)
+	}
 	// 每个元素至少占 1 字节；先按剩余输入拒绝伪造的超大长度，
 	// 避免在解压炸弹/损坏文件上预分配巨量 []any。
 	if int64(length) > int64(d.remaining()) {

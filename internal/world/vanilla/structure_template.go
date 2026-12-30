@@ -287,7 +287,16 @@ func parseTemplatePool(raw []byte) (*templatePool, error) {
 	return pool, nil
 }
 
+const maxPoolElementDepth = 16
+
 func parsePoolElement(raw json.RawMessage) (templatePoolElementDef, error) {
+	return parsePoolElementDepth(raw, 0)
+}
+
+func parsePoolElementDepth(raw json.RawMessage, depth int) (templatePoolElementDef, error) {
+	if depth > maxPoolElementDepth {
+		return templatePoolElementDef{}, fmt.Errorf("template pool element nesting exceeds %d", maxPoolElementDepth)
+	}
 	var encoded struct {
 		Type        string          `json:"type"`
 		ElementType string          `json:"element_type"`
@@ -335,7 +344,7 @@ func parsePoolElement(raw json.RawMessage) (templatePoolElementDef, error) {
 			// list_pool_element 的直接子元素：整项就是 element，权重默认 1。
 			rawElement = rawEntry
 		}
-		element, err := parsePoolElement(rawElement)
+		element, err := parsePoolElementDepth(rawElement, depth+1)
 		if err != nil {
 			return templatePoolElementDef{}, err
 		}
