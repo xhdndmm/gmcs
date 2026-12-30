@@ -10,16 +10,20 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"gmcs/internal/config"
 	"gmcs/internal/protocol"
+	"gmcs/internal/world"
 )
 
 func TestConfigurationStageDeadlineIsAbsolute(t *testing.T) {
@@ -405,5 +409,129 @@ func TestSecurityQueryChallengeStatelessNoClearDoS(t *testing.T) {
 	}
 	if store.verify(legitHost, token, now.Add(2*queryChallengeTTL+time.Second)) {
 		t.Fatal("token should expire after two 30s windows")
+	}
+}
+
+func TestSecurityExecuteRunFunctionRecursionCapped(t *testing.T) {
+	srv := newTestHeadlessServer(t, 202621)
+	fnDir := filepath.Join(srv.config.WorldDir, "datapacks", "sec", "data", "test", "function")
+	if err := os.MkdirAll(fnDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	// 通过 execute run function 间接自递归：修复前会绕过 maxFunctionRecursionDepth 导致栈溢出
+	if err := os.WriteFile(filepath.Join(fnDir, "self.mcfunction"), []byte("execute run function test:self\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	actor := &session{server: srv, name: "SecAdmin", writer: io.Discard, system: true, systemLevel: 4}
+	// 必须在深度上限内安全返回，不能栈溢出
+	srv.handleFunctionCommand(actor, actor, commandSource{}, "test:self", 0)
+
+	// /execute run execute ... 嵌套超过 32 层也应安全终止
+	deep := strings.Repeat("execute run ", maxExecuteNestingDepth+5) + "say hi"
+	srv.handleExecuteCommand(actor, actor, commandSource{}, strings.TrimPrefix(deep, "execute "))
+}
+
+func TestSecurityExecuteForkCountCapped(t *testing.T) {
+	srv := newTestHeadlessServer(t, 202622)
+	// 生成 40 只生物，as @e at @e 笛卡尔积为 1600 > maxCommandForkCount(1024)
+	srv.entityMu.Lock()
+	for i := 0; i < 40; i++ {
+		id := int32(5000 + i)
+		srv.mobs[id] = &mob{ID: id, Kind: mobPig, Dim: world.DimensionOverworld, X: float64(i), Y: 80, Z: 0, Health: 10}
+	}
+	srv.entityMu.Unlock()
+	actor := &session{server: srv, name: "ForkAdmin", writer: io.Discard, system: true, systemLevel: 4}
+	res := srv.handleExecuteCommand(actor, actor, commandSource{dim: world.DimensionOverworld}, "as @e at @e run say ping")
+	if res.success {
+		t.Fatal("expected execute fork exceeding maxCommandForkCount to abort")
+	}
+}
+
+func TestSecurityFlattenFunctionTagsDiamondDAG(t *testing.T) {
+	functions := map[string][]string{
+		"test:leaf": {"say leaf"},
+	}
+	rawTags := make(map[string][]string)
+	rawTags["test:t0"] = []string{"test:leaf", "test:leaf"}
+	// 30 层菱形 DAG：无缓存无上限时为 2^31 行（OOM）
+	for i := 1; i <= 30; i++ {
+		prev := fmt.Sprintf("#test:t%d", i-1)
+		rawTags[fmt.Sprintf("test:t%d", i)] = []string{prev, prev}
+	}
+	flattened := flattenFunctionTags(functions, rawTags)
+	if len(flattened["test:t30"]) != maxFunctionTagExpandedLines {
+		t.Fatalf("flattened diamond tag lines = %d, want cap %d", len(flattened["test:t30"]), maxFunctionTagExpandedLines)
+	}
+}
+
+func TestSecurityMacroLineCapScheduleDedupAndFunctionPermLevel(t *testing.T) {
+	// 1. 宏展开单行长度上限（32 KiB）
+	bigVal := strings.Repeat("A", 4096)
+	line := "$" + strings.Repeat("$(x)", 10)
+	if _, err := expandFunctionMacroLine(line, map[string]string{"x": bigVal}); err == nil {
+		t.Fatal("expected expandFunctionMacroLine to reject line exceeding 32 KiB")
+	}
+
+	// 2. /schedule 默认 replace 去重且队列受 maxScheduledFunctions 限制
+	srv := newTestHeadlessServer(t, 202623)
+	srv.functionMu.Lock()
+	srv.functionsLoaded = true
+	srv.functions = map[string][]string{"test:fn": {"say ok"}}
+	srv.functionTags = map[string][]string{}
+	srv.functionMu.Unlock()
+	actor := &session{server: srv, name: "SchedAdmin", writer: io.Discard, system: true, systemLevel: 4}
+	srv.handleScheduleCommand(actor, "function test:fn 10")
+	srv.handleScheduleCommand(actor, "function test:fn 20")
+	srv.scheduledMu.Lock()
+	schedLen := len(srv.scheduledFunctions)
+	srv.scheduledMu.Unlock()
+	if schedLen != 1 {
+		t.Fatalf("expected default replace mode to keep 1 entry, got %d", schedLen)
+	}
+
+	// 3. 数据包标签函数默认权限为 Level 2，禁止执行 /op
+	fnExec, _ := srv.functionExecutionSource("")
+	opSpec, ok := commandByName("op")
+	if !ok {
+		t.Fatal("op command not found")
+	}
+	if srv.canUseCommand(fnExec, opSpec) {
+		t.Fatal("datapack tag function executor must default to level 2 and not run /op")
+	}
+}
+
+func TestSecurityRedstoneTickChunkCapAndBucketedTick(t *testing.T) {
+	srv := newTestHeadlessServer(t, 202624)
+	dim := world.DimensionOverworld
+	// 单区块内尝试调度超过 maxPendingRedstoneTicksPerChunk(4096) 个计划刻
+	for i := 0; i < maxPendingRedstoneTicksPerChunk+50; i++ {
+		x := i & 15
+		z := (i >> 4) & 15
+		y := 10 + (i >> 8)
+		srv.scheduleRedstoneTickPriority(dim, [3]int{x, y, z}, 5, redstonePriorityNormal)
+	}
+	srv.redstoneMu.Lock()
+	pending := len(srv.redstoneTicks)
+	srv.redstoneMu.Unlock()
+	if pending > maxPendingRedstoneTicksPerChunk {
+		t.Fatalf("pending redstone ticks in single chunk = %d, exceeded cap %d", pending, maxPendingRedstoneTicksPerChunk)
+	}
+	// 前 4 tick 未到期，不应清空
+	for i := 0; i < 4; i++ {
+		srv.tickRedstoneOnce()
+	}
+	srv.redstoneMu.Lock()
+	beforeDue := len(srv.redstoneTicks)
+	srv.redstoneMu.Unlock()
+	if beforeDue != pending {
+		t.Fatalf("ticks fired early: remaining %d, want %d", beforeDue, pending)
+	}
+	// 第 5 tick 到期，统一从目标桶弹出
+	srv.tickRedstoneOnce()
+	srv.redstoneMu.Lock()
+	afterDue := len(srv.redstoneTicks)
+	srv.redstoneMu.Unlock()
+	if afterDue != 0 {
+		t.Fatalf("expected all due ticks popped on tick 5, remaining %d", afterDue)
 	}
 }

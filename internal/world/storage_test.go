@@ -6,6 +6,7 @@ package world
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/binary"
 	"os"
 	"path/filepath"
@@ -567,5 +568,58 @@ func TestRegionIncrementalTruncatesTrailingFreeSectors(t *testing.T) {
 		if loaded, err := LoadChunk(dir, pos.X, pos.Z); err != nil || loaded == nil {
 			t.Fatalf("区块 (%d,%d) 丢失: %v", pos.X, pos.Z, err)
 		}
+	}
+}
+
+func TestLoadChunkPayloadOver64KiBAndInvalidSectorOffset(t *testing.T) {
+	dir := t.TempDir()
+
+	// 生成 > 64 KiB 不可压缩随机数据，确保 zlib 压缩后体积 > 64 KiB（旧缓冲池会 slice bounds panic）
+	raw := make([]byte, 96<<10)
+	if _, err := rand.Read(raw); err != nil {
+		t.Fatalf("rand.Read: %v", err)
+	}
+	compressed, err := zlibCompress(raw)
+	if err != nil {
+		t.Fatalf("zlibCompress: %v", err)
+	}
+	if len(compressed) <= 64<<10 {
+		t.Fatalf("expected compressed size > 64KiB, got %d", len(compressed))
+	}
+	if err := saveRegion(regionPath(dir, 0, 0), map[int][]byte{regionSlot(0, 0): compressed}); err != nil {
+		t.Fatalf("writeRegionChunks: %v", err)
+	}
+	got, err := loadChunkPayload(dir, 0, 0, nil)
+	if err != nil {
+		t.Fatalf("loadChunkPayload (>64KiB): %v", err)
+	}
+	if !bytes.Equal(got, raw) {
+		t.Fatalf("round-trip payload mismatch: got %d bytes, want %d", len(got), len(raw))
+	}
+
+	// 构造指向头部扇区（sectorOffset = 1 < headerSectors）的畸形位置表项，应返回错误
+	rp := regionPath(dir, 32, 0)
+	if err := os.MkdirAll(filepath.Dir(rp), 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	badRegion := make([]byte, regionHeaderSize)
+	binary.BigEndian.PutUint32(badRegion[0:4], (1<<8)|1)
+	if err := os.WriteFile(rp, badRegion, 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	if _, err := loadChunkPayload(dir, 32, 0, nil); err == nil {
+		t.Fatal("expected loadChunkPayload to reject sectorOffset < headerSectors")
+	}
+}
+
+func TestDecodeBlockEntitiesRejectsOversizedSlotCount(t *testing.T) {
+	// count=1, index=0, typeID=1, slotCount=4096，但后续无任何槽位字节
+	var payload []byte
+	payload = binary.AppendUvarint(payload, 1)
+	payload = binary.AppendUvarint(payload, 0)
+	payload = binary.AppendUvarint(payload, 1)
+	payload = binary.AppendUvarint(payload, SectionVolume)
+	if _, err := decodeBlockEntities(payload, 0, &Chunk{}, 10); err == nil {
+		t.Fatal("expected decodeBlockEntities to reject slotCount exceeding remaining bytes")
 	}
 }
