@@ -2197,6 +2197,7 @@ func (s *Server) tickFrame(players []*session, simulateEntities bool) {
 	// 会一直积累；该路径只读取世界列表，不加载区块。
 	s.tickGeneratedEntities()
 	if simulateEntities {
+		s.tickRegions(players)
 		s.tickPhantomSpawns(players)
 		// 铁傀儡搭建：玩家附近的南瓜 + 铁块结构在原版中放下南瓜即生成铁傀儡，
 		// gmcs 没有方块放置回调，改为生物 tick 前按区块扫描检测（见 spawners.go）。

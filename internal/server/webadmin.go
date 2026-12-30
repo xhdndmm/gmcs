@@ -24,22 +24,36 @@ import (
 var webAdminFS embed.FS
 
 type webAdminStatusDTO struct {
-	TPS            float64 `json:"tps"`
-	Ticks          int64   `json:"ticks"`
-	TickOverruns   int64   `json:"tick_overruns"`
-	MSPTP50MS      float64 `json:"mspt_p50_ms"`
-	MSPTP95MS      float64 `json:"mspt_p95_ms"`
-	MSPTP99MS      float64 `json:"mspt_p99_ms"`
-	MSPTMaxMS      float64 `json:"mspt_max_ms"`
-	Players        int     `json:"players"`
-	LoadedChunks   int     `json:"loaded_chunks"`
-	PendingChunks  int     `json:"pending_chunks"`
-	Mobs           int     `json:"mobs"`
-	Items          int     `json:"items"`
-	Goroutines     int     `json:"goroutines"`
-	HeapAllocBytes uint64  `json:"heap_alloc_bytes"`
-	GCCycles       uint32  `json:"gc_cycles"`
-	Hibernating    bool    `json:"hibernating"`
+	TPS                float64 `json:"tps"`
+	Ticks              int64   `json:"ticks"`
+	TickOverruns       int64   `json:"tick_overruns"`
+	MSPTP50MS          float64 `json:"mspt_p50_ms"`
+	MSPTP95MS          float64 `json:"mspt_p95_ms"`
+	MSPTP99MS          float64 `json:"mspt_p99_ms"`
+	MSPTMaxMS          float64 `json:"mspt_max_ms"`
+	Players            int     `json:"players"`
+	LoadedChunks       int     `json:"loaded_chunks"`
+	PendingChunks      int     `json:"pending_chunks"`
+	Mobs               int     `json:"mobs"`
+	Items              int     `json:"items"`
+	Goroutines         int     `json:"goroutines"`
+	HeapAllocBytes     uint64  `json:"heap_alloc_bytes"`
+	GCCycles           uint32  `json:"gc_cycles"`
+	Hibernating        bool    `json:"hibernating"`
+	ActiveRegions      int     `json:"active_regions"`
+	RegionMaxMSPTMS    float64 `json:"region_max_mspt_ms"`
+	RegionPendingTasks int     `json:"region_pending_tasks"`
+	RegionTasksDrained uint64  `json:"region_tasks_drained"`
+}
+
+type webAdminRegionDTO struct {
+	ID           uint64  `json:"id"`
+	Dimension    string  `json:"dimension"`
+	Chunks       int     `json:"chunks"`
+	LastTickMS   float64 `json:"last_tick_ms"`
+	TickCount    uint64  `json:"tick_count"`
+	PendingTasks int     `json:"pending_tasks"`
+	DroppedTasks uint64  `json:"dropped_tasks"`
 }
 
 type webAdminOnlinePlayerDTO struct {
@@ -129,22 +143,26 @@ func (s *Server) webAdminHandler() http.Handler {
 			}
 		}
 		writeWebAdminJSON(w, http.StatusOK, webAdminStatusDTO{
-			TPS:            tps,
-			Ticks:          snap.Ticks,
-			TickOverruns:   snap.TickOverruns,
-			MSPTP50MS:      float64(snap.TickP50Nanos) / 1e6,
-			MSPTP95MS:      float64(snap.TickP95Nanos) / 1e6,
-			MSPTP99MS:      float64(snap.TickP99Nanos) / 1e6,
-			MSPTMaxMS:      float64(snap.MaxTickNanos) / 1e6,
-			Players:        snap.Players,
-			LoadedChunks:   snap.LoadedChunks,
-			PendingChunks:  snap.PendingChunks,
-			Mobs:           snap.Mobs,
-			Items:          snap.Items,
-			Goroutines:     runtime.NumGoroutine(),
-			HeapAllocBytes: mem.HeapAlloc,
-			GCCycles:       mem.NumGC,
-			Hibernating:    s.IsHibernating(),
+			TPS:                tps,
+			Ticks:              snap.Ticks,
+			TickOverruns:       snap.TickOverruns,
+			MSPTP50MS:          float64(snap.TickP50Nanos) / 1e6,
+			MSPTP95MS:          float64(snap.TickP95Nanos) / 1e6,
+			MSPTP99MS:          float64(snap.TickP99Nanos) / 1e6,
+			MSPTMaxMS:          float64(snap.MaxTickNanos) / 1e6,
+			Players:            snap.Players,
+			LoadedChunks:       snap.LoadedChunks,
+			PendingChunks:      snap.PendingChunks,
+			Mobs:               snap.Mobs,
+			Items:              snap.Items,
+			Goroutines:         runtime.NumGoroutine(),
+			HeapAllocBytes:     mem.HeapAlloc,
+			GCCycles:           mem.NumGC,
+			Hibernating:        s.IsHibernating(),
+			ActiveRegions:      snap.ActiveRegions,
+			RegionMaxMSPTMS:    float64(snap.RegionMaxTickNanos) / 1e6,
+			RegionPendingTasks: snap.RegionPendingTasks,
+			RegionTasksDrained: snap.RegionTasksDrained,
 		})
 	}))
 
@@ -194,6 +212,29 @@ func (s *Server) webAdminHandler() http.Handler {
 		}
 		s.worldMu.RUnlock()
 		writeWebAdminJSON(w, http.StatusOK, map[string]any{"dimensions": dims})
+	}))
+
+	mux.HandleFunc("/api/regions", requireAuth(func(w http.ResponseWriter, _ *http.Request) {
+		snap := s.MetricsSnapshot()
+		items := make([]webAdminRegionDTO, 0, len(snap.Regions))
+		for _, r := range snap.Regions {
+			items = append(items, webAdminRegionDTO{
+				ID:           uint64(r.ID),
+				Dimension:    r.Dim.String(),
+				Chunks:       r.ChunkCount,
+				LastTickMS:   float64(r.LastTickNanos) / 1e6,
+				TickCount:    r.TickCount,
+				PendingTasks: r.PendingTasks,
+				DroppedTasks: r.DroppedTasks,
+			})
+		}
+		writeWebAdminJSON(w, http.StatusOK, map[string]any{
+			"regions":       items,
+			"reconciles":    snap.RegionReconciles,
+			"splits":        snap.RegionSplits,
+			"merges":        snap.RegionMerges,
+			"tasks_drained": snap.RegionTasksDrained,
+		})
 	}))
 
 	mux.HandleFunc("/api/config", requireAuth(func(w http.ResponseWriter, r *http.Request) {

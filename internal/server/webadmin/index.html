@@ -47,6 +47,7 @@ th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--bord
     <div class="card"><h2>在线玩家</h2><div class="metric" id="mPlayers">--</div><div class="sub" id="mEntities">实体: --</div></div>
     <div class="card"><h2>已加载区块</h2><div class="metric" id="mChunks">--</div><div class="sub" id="mPending">待加载: --</div></div>
     <div class="card"><h2>内存 / Goroutine</h2><div class="metric" id="mHeap">--</div><div class="sub" id="mGo">Goroutines: --</div></div>
+    <div class="card"><h2>活跃区域 (Folia)</h2><div class="metric" id="mRegions">--</div><div class="sub" id="mRegionSub">峰值: -- ms | 队列: --</div></div>
   </section>
 
   <section class="two-col">
@@ -148,6 +149,8 @@ async function refreshAll() {
     $('mPending').textContent = '待加载: ' + st.pending_chunks;
     $('mHeap').textContent = (st.heap_alloc_bytes / 1048576).toFixed(1) + ' MiB';
     $('mGo').textContent = 'Goroutines: ' + st.goroutines + ' | GC: ' + st.gc_cycles;
+    $('mRegions').textContent = st.active_regions ?? 0;
+    $('mRegionSub').textContent = '峰值: ' + (st.region_max_mspt_ms || 0).toFixed(2) + ' ms | 队列: ' + (st.region_pending_tasks || 0);
     const badge = $('stateBadge');
     badge.textContent = st.hibernating ? '休眠中' : '活跃';
     badge.className = st.hibernating ? 'badge sleep' : 'badge';

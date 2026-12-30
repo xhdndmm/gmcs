@@ -7,6 +7,7 @@ package server
 import (
 	"cmp"
 	"context"
+	"math"
 	"runtime"
 	"slices"
 	"sync"
@@ -542,4 +543,99 @@ func compareChunkPos(a, b world.ChunkPos) int {
 		return c
 	}
 	return cmp.Compare(a.Z, b.Z)
+}
+
+// RegionCount 返回当前活跃区域数。
+func (s *RegionScheduler) RegionCount() int {
+	s.mu.RLock()
+	n := len(s.regionOrder)
+	s.mu.RUnlock()
+	return n
+}
+
+const defaultRegionReconcileInterval = 20
+
+// RegionScheduler 返回服务器挂载的动态区域调度器。
+func (s *Server) RegionScheduler() *RegionScheduler {
+	return s.regionScheduler
+}
+
+// RouteRegionTask 向目标区块所属 TickRegion 投递一条跨区域异步任务。
+func (s *Server) RouteRegionTask(task RegionTask) bool {
+	if s.regionScheduler == nil {
+		return false
+	}
+	return s.regionScheduler.RouteTask(task)
+}
+
+func (s *Server) collectActiveRegionChunks(players []*session) map[world.Dimension][]world.ChunkPos {
+	var active map[world.Dimension][]world.ChunkPos
+	addChunk := func(dim world.Dimension, pos world.ChunkPos) {
+		if active == nil {
+			active = make(map[world.Dimension][]world.ChunkPos, 3)
+		}
+		active[dim] = append(active[dim], pos)
+	}
+	for _, p := range players {
+		if p == nil || !p.isJoined() {
+			continue
+		}
+		x, _, z, _, _ := p.playerPosition()
+		cx := int(math.Floor(x)) >> 4
+		cz := int(math.Floor(z)) >> 4
+		addChunk(p.dimensionID(), world.ChunkPos{X: cx, Z: cz})
+	}
+	for dim, chunks := range s.forceLoadSnapshot() {
+		for pos := range chunks {
+			addChunk(dim, pos)
+		}
+	}
+	return active
+}
+
+// ReconcileRegionsNow 立即按当前在线玩家与 /forceload 强加载区块重算区域划分。
+func (s *Server) ReconcileRegionsNow() RegionReconcileStats {
+	return s.reconcileRegions(s.playerSnapshot())
+}
+
+func (s *Server) reconcileRegions(players []*session) RegionReconcileStats {
+	if s.regionScheduler == nil {
+		return RegionReconcileStats{}
+	}
+	active := s.collectActiveRegionChunks(players)
+	stats := s.regionScheduler.Reconcile(active)
+	s.metrics.regionReconciles.Add(1)
+	if stats.SplitCount > 0 {
+		s.metrics.regionSplits.Add(uint64(stats.SplitCount))
+	}
+	if stats.MergeCount > 0 {
+		s.metrics.regionMerges.Add(uint64(stats.MergeCount))
+	}
+	return stats
+}
+
+func (s *Server) tickRegions(players []*session) {
+	if s.regionScheduler == nil {
+		return
+	}
+	s.regionReconcileTicks++
+	needReconcile := s.regionReconcileTicks == 1 ||
+		s.regionReconcileTicks%defaultRegionReconcileInterval == 0 ||
+		(s.regionScheduler.RegionCount() == 0 && (len(players) > 0 || s.hasForceLoadedChunks()))
+	if needReconcile {
+		s.reconcileRegions(players)
+	}
+	if s.regionScheduler.RegionCount() == 0 {
+		return
+	}
+	report := s.regionScheduler.TickAll(context.Background(), func(region *TickRegion, inbound []RegionTask) {
+		for i := range inbound {
+			if inbound[i].Run != nil {
+				inbound[i].Run(region)
+			}
+		}
+	})
+	if report.TasksDrained > 0 {
+		s.metrics.regionTasksDrained.Add(uint64(report.TasksDrained))
+	}
 }

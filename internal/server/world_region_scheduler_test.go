@@ -6,10 +6,15 @@ package server
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"runtime"
+	"strings"
 	"sync/atomic"
 	"testing"
 
+	"gmcs/internal/config"
 	"gmcs/internal/world"
 )
 
@@ -224,4 +229,107 @@ func BenchmarkRegionSchedulerParallel100Players(b *testing.B) {
 	}
 	b.Run("serial_1w", func(b *testing.B) { run(b, 1) })
 	b.Run("parallel_gomaxprocs", func(b *testing.B) { run(b, runtime.GOMAXPROCS(0)) })
+}
+
+func TestRegionSchedulerServerIntegrationAndObservability(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.WebAdminSecret = "test-secret-regions"
+	srv, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatalf("newServer failed: %v", err)
+	}
+	defer srv.closeWorlds()
+
+	// 在两个相距较远的坐标添加 /forceload 区块，验证 Server tick 自动形成 2 个独立区域。
+	srv.forceLoadMu.Lock()
+	srv.forceLoaded = map[world.Dimension]map[world.ChunkPos]struct{}{
+		world.DimensionOverworld: {
+			{X: 0, Z: 0}:   {},
+			{X: 1, Z: 0}:   {},
+			{X: 20, Z: 20}: {},
+		},
+	}
+	srv.forceLoadMu.Unlock()
+
+	srv.tick()
+	snap := srv.MetricsSnapshot()
+	if snap.ActiveRegions != 2 {
+		t.Fatalf("expected 2 active regions, got %d", snap.ActiveRegions)
+	}
+	if snap.RegionReconciles < 1 {
+		t.Fatalf("expected RegionReconciles >= 1, got %d", snap.RegionReconciles)
+	}
+
+	// 投递跨区域异步任务，验证在下一帧 tick 中被目标区域执行并计入指标。
+	var ran atomic.Bool
+	ok := srv.RouteRegionTask(RegionTask{
+		Kind:        RegionTaskEntityTransfer,
+		TargetDim:   world.DimensionOverworld,
+		TargetChunk: world.ChunkPos{X: 20, Z: 20},
+		Run: func(region *TickRegion) {
+			if region.ContainsChunk(world.ChunkPos{X: 20, Z: 20}) {
+				ran.Store(true)
+			}
+		},
+	})
+	if !ok {
+		t.Fatalf("RouteRegionTask returned false for active forceload chunk")
+	}
+	srv.tick()
+	if !ran.Load() {
+		t.Fatalf("routed region task was not executed on tick")
+	}
+	snap = srv.MetricsSnapshot()
+	if snap.RegionTasksDrained < 1 {
+		t.Fatalf("expected RegionTasksDrained >= 1, got %d", snap.RegionTasksDrained)
+	}
+
+	// 验证 Prometheus 指标导出包含区域计数、每区 MSPT 与邮箱任务计数。
+	prom := srv.RenderPrometheusMetrics()
+	for _, want := range []string{
+		"gmcs_regions_active 2",
+		"gmcs_region_mspt_max_milliseconds",
+		"gmcs_region_tasks_drained_total 1",
+		"gmcs_region_last_tick_milliseconds{",
+	} {
+		if !strings.Contains(prom, want) {
+			t.Fatalf("prometheus output missing %q", want)
+		}
+	}
+
+	// 验证 WebAdmin /api/status 与 /api/regions 返回区域状态。
+	handler := srv.webAdminHandler()
+	req := httptest.NewRequest(http.MethodGet, "/api/status", nil)
+	req.Header.Set("Authorization", "Bearer test-secret-regions")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("/api/status status = %d, want 200", rec.Code)
+	}
+	var st webAdminStatusDTO
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+		t.Fatalf("decode /api/status: %v", err)
+	}
+	if st.ActiveRegions != 2 || st.RegionTasksDrained < 1 {
+		t.Fatalf("unexpected /api/status region fields: %+v", st)
+	}
+
+	req2 := httptest.NewRequest(http.MethodGet, "/api/regions", nil)
+	req2.Header.Set("Authorization", "Bearer test-secret-regions")
+	rec2 := httptest.NewRecorder()
+	handler.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("/api/regions status = %d, want 200", rec2.Code)
+	}
+	var regResp struct {
+		Regions      []webAdminRegionDTO `json:"regions"`
+		TasksDrained uint64              `json:"tasks_drained"`
+	}
+	if err := json.Unmarshal(rec2.Body.Bytes(), &regResp); err != nil {
+		t.Fatalf("decode /api/regions: %v", err)
+	}
+	if len(regResp.Regions) != 2 || regResp.TasksDrained < 1 {
+		t.Fatalf("unexpected /api/regions payload: %+v", regResp)
+	}
 }

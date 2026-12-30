@@ -71,6 +71,22 @@ func (s *Server) RenderPrometheusMetrics() string {
 	fmt.Fprintf(&b, "gmcs_entities_loaded{type=\"vehicle\"} %d\n", snap.Vehicles)
 	fmt.Fprintf(&b, "gmcs_entities_loaded{type=\"display\"} %d\n", snap.Displays)
 
+	writeGauge("gmcs_regions_active", "Current number of active dynamic tick regions.", float64(snap.ActiveRegions))
+	writeGauge("gmcs_region_mspt_max_milliseconds", "Maximum last-tick duration across active regions in milliseconds.", float64(snap.RegionMaxTickNanos)/1e6)
+	writeGauge("gmcs_region_mailbox_pending", "Total pending cross-region mailbox tasks across active regions.", float64(snap.RegionPendingTasks))
+	writeCounter("gmcs_region_mailbox_dropped_total", "Total dropped cross-region mailbox tasks due to capacity limits.", float64(snap.RegionDroppedTasks))
+	writeCounter("gmcs_region_tasks_drained_total", "Total cross-region mailbox tasks drained and executed.", float64(snap.RegionTasksDrained))
+	writeCounter("gmcs_region_reconciles_total", "Total dynamic region topology reconciliations.", float64(snap.RegionReconciles))
+	writeCounter("gmcs_region_splits_total", "Total region split events.", float64(snap.RegionSplits))
+	writeCounter("gmcs_region_merges_total", "Total region merge events.", float64(snap.RegionMerges))
+	if len(snap.Regions) > 0 {
+		fmt.Fprintf(&b, "# HELP gmcs_region_last_tick_milliseconds Last tick duration per active region in milliseconds.\n")
+		fmt.Fprintf(&b, "# TYPE gmcs_region_last_tick_milliseconds gauge\n")
+		for _, reg := range snap.Regions {
+			fmt.Fprintf(&b, "gmcs_region_last_tick_milliseconds{region_id=\"%d\",dimension=\"%s\"} %.4f\n", reg.ID, reg.Dim.String(), float64(reg.LastTickNanos)/1e6)
+		}
+	}
+
 	writeGauge("gmcs_go_goroutines", "Current number of Go goroutines.", float64(runtime.NumGoroutine()))
 	writeGauge("gmcs_go_heap_alloc_bytes", "Bytes of allocated heap objects.", float64(mem.HeapAlloc))
 	writeGauge("gmcs_go_heap_inuse_bytes", "Bytes in in-use heap spans.", float64(mem.HeapInuse))
