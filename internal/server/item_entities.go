@@ -458,11 +458,19 @@ func (s *Server) tickItems(players []*session) {
 		}
 		// 区块未加载时冻结：不推进物理，也不强制重新加载区块。
 		w := s.worldFor(e.Dim)
-		if !w.ChunkLoaded(int(math.Floor(e.X)), int(math.Floor(e.Z))) {
+		bx := int(math.Floor(e.X))
+		by := int(math.Floor(e.Y + 0.1))
+		bz := int(math.Floor(e.Z))
+		var state uint16
+		if _, yOk := world.SectionIndex(by); yOk {
+			var loaded bool
+			state, loaded = w.BlockAtLoaded(bx, by, bz)
+			if !loaded {
+				continue
+			}
+		} else if !w.ChunkLoaded(bx, bz) {
 			continue
 		}
-		// 破坏性方块（岩浆/火/仙人掌）销毁掉落物。
-		state := w.BlockAtNoLoad(int(math.Floor(e.X)), int(math.Floor(e.Y+0.1)), int(math.Floor(e.Z)))
 		// 下界传送门：掉落物在传送门方块内停留达到 entityPortalDelayTicks
 		// 后传送到目标维度（冷却防止立即回传）。
 		if e.PortalCooldown > 0 {
@@ -490,11 +498,23 @@ func (s *Server) tickItems(players []*session) {
 		// 气泡柱推动（原版 ItemEntity 覆写 Entity.onInsideBubbleColumn）：灵魂沙
 		// 柱向上、岩浆柱向下，竖直速度按柱体加速并限制上限。气泡柱分支优先于
 		// 普通水中浮力，避免两个竖直修正互相抵消。
-		inColumn, upward := bubbleColumnAt(w, e.X, e.Y, e.Z)
+		var inColumn, upward bool
+		if state != world.AirBlock {
+			inColumn, upward = bubbleColumnAt(w, e.X, e.Y, e.Z)
+		}
 		// 是否浸在水中按原版 Entity.updateFluidHeightAndDoFluidPushing 的流体
 		// 顶面规则判定（fluidHeightForBox，含含水方块）：盒底高于水面时不算在
 		// 水中，否则悬在 1/9 高流动水上方的掉落物会一直保持浮力、不下落。
-		inWater := !inColumn && fluidHeightForBox(w, itemBoxAt(e.X, e.Y, e.Z), waterBlockName) > 0
+		box := itemBoxAt(e.X, e.Y, e.Z)
+		var inWater bool
+		if !inColumn {
+			if state != world.AirBlock ||
+				int(math.Floor(box.MinX)) != bx || int(math.Floor(box.MaxX)) != bx ||
+				int(math.Floor(box.MinY)) != by || int(math.Floor(box.MaxY)) != by ||
+				int(math.Floor(box.MinZ)) != bz || int(math.Floor(box.MaxZ)) != bz {
+				inWater = fluidHeightForBox(w, box, waterBlockName) > 0
+			}
+		}
 		switch {
 		case inColumn && upward:
 			e.VelY = math.Min(itemBubbleRiseMax, e.VelY+itemBubbleRiseAccel)
@@ -542,12 +562,14 @@ func (s *Server) tickItems(players []*session) {
 		}
 		// 摩擦与反弹（原版 tick 尾部）：水平摩擦 = 落地时 脚下方块摩擦 ×0.98、
 		// 否则 0.98（冰面更滑）；垂直恒 ×0.98；落地且仍在下落时垂直速度 ×-0.5。
-		friction := itemAirDrag
-		if landed {
-			friction = itemBlockFriction(s, w, e) * itemAirDrag
+		if e.VelX != 0 || e.VelZ != 0 {
+			friction := itemAirDrag
+			if landed {
+				friction = itemBlockFriction(s, w, e) * itemAirDrag
+			}
+			e.VelX *= friction
+			e.VelZ *= friction
 		}
-		e.VelX *= friction
-		e.VelZ *= friction
 		e.VelY *= itemAirDrag
 		if landed && e.VelY < 0 {
 			e.VelY *= -0.5

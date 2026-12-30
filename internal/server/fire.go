@@ -60,11 +60,35 @@ const (
 // 下方属于 minecraft:soul_fire_base_blocks 时为灵魂火（没有 age 属性），
 // 否则为 age 指定的普通火。连接面属性（east/north/south/up/west）近似的
 // 取 true，只影响客户端渲染。
+var (
+	fireStatesOnce sync.Once
+	fireAgeStates  [fireMaxAge + 1]uint16
+	fireAgeStateOK [fireMaxAge + 1]bool
+	soulFireState  uint16
+	soulFireOK     bool
+)
+
+func initFireStates() {
+	fireStatesOnce.Do(func() {
+		soulFireState, soulFireOK = registry.BlockStateWithProps(soulFireBlockName, nil)
+		for age := 0; age <= fireMaxAge; age++ {
+			fireAgeStates[age], fireAgeStateOK[age] = registry.BlockStateWithProps(fireBlockName, map[string]string{
+				"age":   strconv.Itoa(age),
+				"east":  "true",
+				"north": "true",
+				"south": "true",
+				"up":    "true",
+				"west":  "true",
+			})
+		}
+	})
+}
+
 func (s *Server) firePlacementState(w *world.World, x, y, z, age int) (uint16, string, bool) {
+	initFireStates()
 	if _, ok := world.SectionIndex(y - 1); ok {
 		if registry.BlockTagContains("minecraft:soul_fire_base_blocks", w.BlockAtNoLoad(x, y-1, z)) {
-			state, ok := registry.BlockStateWithProps(soulFireBlockName, nil)
-			return state, soulFireBlockName, ok
+			return soulFireState, soulFireBlockName, soulFireOK
 		}
 	}
 	state, ok := fireStateForAge(fireBlockName, age)
@@ -73,6 +97,10 @@ func (s *Server) firePlacementState(w *world.World, x, y, z, age int) (uint16, s
 
 // fireStateForAge 构造火焰方块状态（含 5 个连接面属性，默认全部 true）。
 func fireStateForAge(name string, age int) (uint16, bool) {
+	if name == fireBlockName && age >= 0 && age <= fireMaxAge {
+		initFireStates()
+		return fireAgeStates[age], fireAgeStateOK[age]
+	}
 	return registry.BlockStateWithProps(name, map[string]string{
 		"age":   strconv.Itoa(age),
 		"east":  "true",
@@ -421,6 +449,18 @@ func (s *Server) fireTickBody(w *world.World, dim world.Dimension, pos [3]int, p
 	if s.isRainingAt(dim, pos[0], pos[1], pos[2]) {
 		return
 	}
+	// 预读 5x8x5 区域（覆盖 3x3x6 蔓延目标及其六邻域），把最多 371 次单格锁查询
+	// 合并为 1 次锁查询；若循环内实际写入了新火方块则失效并回退实时读取。
+	const (
+		boxSizeX = 5
+		boxSizeY = 8
+		boxSizeZ = 5
+	)
+	var spreadBox [boxSizeX * boxSizeY * boxSizeZ]uint16
+	w.BlockBoxNoLoad(pos[0]-2, pos[1]-2, pos[2]-2, boxSizeX, boxSizeY, boxSizeZ, spreadBox[:])
+	boxValid := true
+	difficultyBonus := int(s.difficultyID()) * 7
+
 	// 蔓延：原版循环顺序为 x → z → y（影响随机数消耗顺序，保持一致）。
 	for dx := -1; dx <= 1; dx++ {
 		for dz := -1; dz <= 1; dz++ {
@@ -437,12 +477,27 @@ func (s *Server) fireTickBody(w *world.World, dim world.Dimension, pos [3]int, p
 				if dy > 1 {
 					spreadChance += (dy - 1) * 100
 				}
-				fuel := s.fireIgniteOdds(w, tx, ty, tz)
+				var fuel int
+				if boxValid {
+					bx, by, bz := dx+2, dy+2, dz+2
+					centerIdx := (bx*boxSizeZ+bz)*boxSizeY + by
+					if spreadBox[centerIdx] == world.AirBlock {
+						n0, _ := registry.FireFlammability(spreadBox[centerIdx-1])
+						n1, _ := registry.FireFlammability(spreadBox[centerIdx+1])
+						n2, _ := registry.FireFlammability(spreadBox[centerIdx-boxSizeY])
+						n3, _ := registry.FireFlammability(spreadBox[centerIdx+boxSizeY])
+						n4, _ := registry.FireFlammability(spreadBox[centerIdx-boxSizeZ*boxSizeY])
+						n5, _ := registry.FireFlammability(spreadBox[centerIdx+boxSizeZ*boxSizeY])
+						fuel = max(n0, n1, n2, n3, n4, n5)
+					}
+				} else {
+					fuel = s.fireIgniteOdds(w, tx, ty, tz)
+				}
 				if fuel <= 0 {
 					continue
 				}
 				// 原版公式：(可燃度 + 40 + 难度 × 7) / (age + 30)，群系属性开启时再除以 2。
-				odds := (fuel + 40 + int(s.difficultyID())*7) / (age + 30)
+				odds := (fuel + 40 + difficultyBonus) / (age + 30)
 				if increasedBurnout {
 					odds /= 2
 				}
@@ -458,6 +513,7 @@ func (s *Server) fireTickBody(w *world.World, dim world.Dimension, pos [3]int, p
 				}
 				if state, name, ok := s.firePlacementState(w, tx, ty, tz, targetAge); ok {
 					if w.SetBlock(tx, ty, tz, state) {
+						boxValid = false
 						s.broadcastBlockUpdate(dim, tx, ty, tz, int32(state))
 						s.updateRedstoneAround(dim, tx, ty, tz)
 						// 蔓延生成的火方块同样由 onPlace 排程；灵魂火不排程。

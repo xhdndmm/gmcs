@@ -1206,6 +1206,112 @@ func (st *sectionStorage) mayContainTable(table *[65536]uint8) bool {
 // 满足 table[state] != 0 的方块并写入 dst（超出 dst 时追加到 extra）。每个 section
 // 先用调色板 O(len(palette)) 预筛，不含目标状态的段直接跳过；调用方传入栈数组时
 // 常见路径零分配。
+
+// BlockBoxNoLoad reads a rectangular box [minX..minX+sizeX) x [minY..minY+sizeY) x
+// [minZ..minZ+sizeZ) into dst (length >= sizeX*sizeY*sizeZ) under a single world
+// read lock. Unloaded chunks and out-of-bounds Y cells are filled with AirBlock.
+// Index layout: ((x-minX)*sizeZ + (z-minZ))*sizeY + (y-minY).
+func (w *World) BlockBoxNoLoad(minX, minY, minZ, sizeX, sizeY, sizeZ int, dst []uint16) {
+	if w == nil || sizeX <= 0 || sizeY <= 0 || sizeZ <= 0 {
+		return
+	}
+	total := sizeX * sizeY * sizeZ
+	clear(dst[:total])
+	maxX := minX + sizeX - 1
+	maxY := minY + sizeY - 1
+	maxZ := minZ + sizeZ - 1
+	validMinY := minY
+	if validMinY < WorldMinY {
+		validMinY = WorldMinY
+	}
+	validMaxY := maxY
+	if validMaxY >= WorldMinY+WorldHeight {
+		validMaxY = WorldMinY + WorldHeight - 1
+	}
+	if validMinY > validMaxY {
+		return
+	}
+	minCX, maxCX := minX>>4, maxX>>4
+	minCZ, maxCZ := minZ>>4, maxZ>>4
+	nChunks := (maxCX - minCX + 1) * (maxCZ - minCZ + 1)
+	var chunkStack [4]*Chunk
+	var chunks []*Chunk
+	if nChunks <= len(chunkStack) {
+		chunks = chunkStack[:nChunks]
+	} else {
+		chunks = make([]*Chunk, nChunks)
+	}
+	w.mu.RLock()
+	idx := 0
+	for cx := minCX; cx <= maxCX; cx++ {
+		for cz := minCZ; cz <= maxCZ; cz++ {
+			chunks[idx] = w.chunks[ChunkPos{X: cx, Z: cz}]
+			idx++
+		}
+	}
+	w.mu.RUnlock()
+
+	idx = 0
+	for cx := minCX; cx <= maxCX; cx++ {
+		x0 := cx << 4
+		if x0 < minX {
+			x0 = minX
+		}
+		x1 := (cx << 4) + 15
+		if x1 > maxX {
+			x1 = maxX
+		}
+		for cz := minCZ; cz <= maxCZ; cz++ {
+			chunk := chunks[idx]
+			idx++
+			if chunk == nil {
+				continue
+			}
+			z0 := cz << 4
+			if z0 < minZ {
+				z0 = minZ
+			}
+			z1 := (cz << 4) + 15
+			if z1 > maxZ {
+				z1 = maxZ
+			}
+			chunk.mu.RLock()
+			for y := validMinY; y <= validMaxY; y++ {
+				sIdx := (y - WorldMinY) >> 4
+				s := chunk.sections[sIdx]
+				if s == nil || s.storage.allAir() {
+					nextY := WorldMinY + (sIdx+1)*16 - 1
+					if nextY > validMaxY {
+						nextY = validMaxY
+					}
+					y = nextY
+					continue
+				}
+				lyOff := (y & 15) << 8
+				dy := y - minY
+				if s.storage.bits == 0 {
+					v := s.storage.uniform
+					for x := x0; x <= x1; x++ {
+						xOff := (x - minX) * sizeZ
+						for z := z0; z <= z1; z++ {
+							dst[(xOff+(z-minZ))*sizeY+dy] = v
+						}
+					}
+					continue
+				}
+				for x := x0; x <= x1; x++ {
+					lx := x & 15
+					xOff := (x - minX) * sizeZ
+					for z := z0; z <= z1; z++ {
+						dst[(xOff+(z-minZ))*sizeY+dy] = s.storage.at(lyOff | ((z & 15) << 4) | lx)
+					}
+				}
+			}
+			chunk.mu.RUnlock()
+		}
+	}
+}
+
 func (w *World) CollectLoadedByTable(minX, minY, minZ, maxX, maxY, maxZ int, table *[65536]uint8, dst []MatchedBlock) (n int, extra []MatchedBlock) {
 	if w == nil || table == nil || maxX < minX || maxY < minY || maxZ < minZ {
 		return 0, nil
