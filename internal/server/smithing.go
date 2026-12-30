@@ -240,9 +240,8 @@ func (s *Server) smithingResultClick(player *session, b smithingSlotBacking, wor
 		}
 		// 原版：结果槽 → moveItemStackTo(4, 40, true)——反向填充（先快捷栏末尾）；
 		// 背包放不下则不动。
-		remaining, _ := quickMoveArea(b, working, result, 4, 40, true)
-		if !remaining.IsEmpty() {
-			return false
+		if !quickMoveAreaWhole(b, working, result, 4, 40, true) {
+			return false // 背包放不下（整体回滚，防止半放入刷物品）
 		}
 		b.state.consumeInputs()
 		for i := 0; i < 3; i++ {

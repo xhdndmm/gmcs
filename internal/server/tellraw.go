@@ -117,14 +117,43 @@ func (s *Server) scoreboardScoreExists(target, objective string) (int32, bool) {
 
 // resolveTellrawValue 递归解析服务端动态文本组件（score、selector、nbt），
 // 返回可直接交给 appendTellrawValue 编码的文本组件树，不修改原输入。
+const (
+	maxTellrawDepth          = 16
+	maxTellrawNodes          = 1024
+	maxTellrawInterpretDepth = 4
+)
+
+type tellrawResolveBudget struct {
+	nodes int
+}
+
+func (b *tellrawResolveBudget) consume() error {
+	b.nodes++
+	if b.nodes > maxTellrawNodes {
+		return fmt.Errorf("文本组件节点数超过上限 %d", maxTellrawNodes)
+	}
+	return nil
+}
+
 func (s *Server) resolveTellrawValue(value any, sender *session, source commandSource, recipient *session) (any, error) {
+	budget := &tellrawResolveBudget{}
+	return s.resolveTellrawValueDepth(value, sender, source, recipient, 0, 0, budget)
+}
+
+func (s *Server) resolveTellrawValueDepth(value any, sender *session, source commandSource, recipient *session, depth, interpretDepth int, budget *tellrawResolveBudget) (any, error) {
+	if depth > maxTellrawDepth {
+		return nil, fmt.Errorf("文本组件嵌套深度超过上限 %d", maxTellrawDepth)
+	}
+	if err := budget.consume(); err != nil {
+		return nil, err
+	}
 	switch typed := value.(type) {
 	case string:
 		return typed, nil
 	case []any:
 		out := make([]any, len(typed))
 		for i, elem := range typed {
-			resolved, err := s.resolveTellrawValue(elem, sender, source, recipient)
+			resolved, err := s.resolveTellrawValueDepth(elem, sender, source, recipient, depth+1, interpretDepth, budget)
 			if err != nil {
 				return nil, err
 			}
@@ -137,14 +166,14 @@ func (s *Server) resolveTellrawValue(value any, sender *session, source commandS
 			copyMap[k] = v
 		}
 		if rawExtra, ok := copyMap["extra"].([]any); ok {
-			resolvedExtra, err := s.resolveTellrawValue(rawExtra, sender, source, recipient)
+			resolvedExtra, err := s.resolveTellrawValueDepth(rawExtra, sender, source, recipient, depth+1, interpretDepth, budget)
 			if err != nil {
 				return nil, err
 			}
 			copyMap["extra"] = resolvedExtra
 		}
 		if rawWith, ok := copyMap["with"].([]any); ok {
-			resolvedWith, err := s.resolveTellrawValue(rawWith, sender, source, recipient)
+			resolvedWith, err := s.resolveTellrawValueDepth(rawWith, sender, source, recipient, depth+1, interpretDepth, budget)
 			if err != nil {
 				return nil, err
 			}
@@ -193,7 +222,7 @@ func (s *Server) resolveTellrawValue(value any, sender *session, source commandS
 			}
 			var sep any = map[string]any{"text": ", ", "color": "gray"}
 			if rawSep, hasSep := copyMap["separator"]; hasSep {
-				resolvedSep, err := s.resolveTellrawValue(rawSep, sender, source, recipient)
+				resolvedSep, err := s.resolveTellrawValueDepth(rawSep, sender, source, recipient, depth+1, interpretDepth, budget)
 				if err != nil {
 					return nil, err
 				}
@@ -224,7 +253,7 @@ func (s *Server) resolveTellrawValue(value any, sender *session, source commandS
 			return copyMap, nil
 		}
 		if rawNBT, hasNBT := copyMap["nbt"]; hasNBT {
-			return s.resolveTellrawNBTComponent(copyMap, rawNBT, sender, source, recipient)
+			return s.resolveTellrawNBTComponent(copyMap, rawNBT, sender, source, recipient, depth, interpretDepth, budget)
 		}
 		return copyMap, nil
 	default:
@@ -234,7 +263,7 @@ func (s *Server) resolveTellrawValue(value any, sender *session, source commandS
 
 // resolveTellrawNBTComponent 解析 1.21.11 NbtContents 文本组件
 // （storage / entity / block + interpret + separator + source）。
-func (s *Server) resolveTellrawNBTComponent(copyMap map[string]any, rawNBT any, sender *session, source commandSource, recipient *session) (any, error) {
+func (s *Server) resolveTellrawNBTComponent(copyMap map[string]any, rawNBT any, sender *session, source commandSource, recipient *session, depth, interpretDepth int, budget *tellrawResolveBudget) (any, error) {
 	nbtPath, ok := rawNBT.(string)
 	if !ok || strings.TrimSpace(nbtPath) == "" {
 		return nil, errors.New("nbt 必须是非空字符串")
@@ -257,7 +286,7 @@ func (s *Server) resolveTellrawNBTComponent(copyMap map[string]any, rawNBT any, 
 	}
 	var sep any = map[string]any{"text": ", "}
 	if rawSep, hasSep := copyMap["separator"]; hasSep {
-		resolvedSep, err := s.resolveTellrawValue(rawSep, sender, source, recipient)
+		resolvedSep, err := s.resolveTellrawValueDepth(rawSep, sender, source, recipient, depth+1, interpretDepth, budget)
 		if err != nil {
 			return nil, err
 		}
@@ -280,11 +309,14 @@ func (s *Server) resolveTellrawNBTComponent(copyMap map[string]any, rawNBT any, 
 	var parts []any
 	for _, rawVal := range values {
 		if interpret {
+			if interpretDepth >= maxTellrawInterpretDepth {
+				return nil, fmt.Errorf("nbt interpret 重入深度超过上限 %d", maxTellrawInterpretDepth)
+			}
 			var parsed any
 			if err := json.Unmarshal([]byte(rawVal), &parsed); err != nil {
 				continue
 			}
-			resolved, err := s.resolveTellrawValue(parsed, sender, source, recipient)
+			resolved, err := s.resolveTellrawValueDepth(parsed, sender, source, recipient, depth+1, interpretDepth+1, budget)
 			if err != nil {
 				continue
 			}
@@ -422,23 +454,37 @@ func unquoteTellrawSNBTString(raw string) string {
 // root=true 时字符串可直接作为根 String Tag；嵌套字符串统一包装成
 // Compound{"text":...}，便于组成 List<Compound>。
 func appendTellrawValue(dst []byte, value any, root bool) ([]byte, error) {
+	return appendTellrawValueDepth(dst, value, root, 0)
+}
+
+func appendTellrawValueDepth(dst []byte, value any, root bool, depth int) ([]byte, error) {
+	if depth > maxTellrawDepth {
+		return nil, fmt.Errorf("文本组件编码深度超过上限 %d", maxTellrawDepth)
+	}
 	switch typed := value.(type) {
 	case string:
 		if root {
 			return protocol.AppendNBTString(dst, typed), nil
 		}
-		return appendTellrawCompound(dst, map[string]any{"text": typed})
+		return appendTellrawCompoundDepth(dst, map[string]any{"text": typed}, depth+1)
 	case map[string]any:
-		return appendTellrawCompound(dst, typed)
+		return appendTellrawCompoundDepth(dst, typed, depth+1)
 	case []any:
 		compound := map[string]any{"extra": typed}
-		return appendTellrawCompound(dst, compound)
+		return appendTellrawCompoundDepth(dst, compound, depth+1)
 	default:
 		return nil, fmt.Errorf("不支持的文本组件类型 %T", value)
 	}
 }
 
 func appendTellrawCompound(dst []byte, fields map[string]any) ([]byte, error) {
+	return appendTellrawCompoundDepth(dst, fields, 0)
+}
+
+func appendTellrawCompoundDepth(dst []byte, fields map[string]any, depth int) ([]byte, error) {
+	if depth > maxTellrawDepth {
+		return nil, fmt.Errorf("文本组件编码深度超过上限 %d", maxTellrawDepth)
+	}
 	dst = append(dst, nbtTagCompound)
 	for key, value := range fields {
 		switch key {

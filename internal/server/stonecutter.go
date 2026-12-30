@@ -319,9 +319,8 @@ func (s *Server) stonecutterResultClick(player *session, b stonecutterSlotBackin
 		}
 		// 原版：结果槽 → moveItemStackTo(2, 38, true)——反向填充（先快捷栏末尾）；
 		// 背包放不下则不动。
-		remaining, _ := quickMoveArea(b, working, result, 2, 38, true)
-		if !remaining.IsEmpty() {
-			return false // 背包放不下
+		if !quickMoveAreaWhole(b, working, result, 2, 38, true) {
+			return false // 背包放不下（整体回滚，防止半放入刷物品）
 		}
 		b.state.consumeInput()
 		working[stonecutterInputSlot] = b.state.inputStack()

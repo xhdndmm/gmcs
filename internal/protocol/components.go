@@ -56,11 +56,27 @@ type RawComponent struct {
 }
 
 // maxComponentListSize 限制组件内集合长度，避免恶意长度造成超大分配。
-const maxComponentListSize = 1 << 16
+const (
+	maxComponentListSize     = 1 << 16
+	maxComponentNestingDepth = 8
+	maxComponentTotalNodes   = 4096
+)
 
 // decodeComponentPayload 解析一个组件负载并返回结束偏移。当前只解析
 // 能够安全跳过的组件；其他组件返回 errorUnsupportedComponent。
 func decodeComponentPayload(packet []byte, offset int, id int32) (int, error) {
+	nodes := 0
+	return decodeComponentPayloadDepth(packet, offset, id, 0, &nodes)
+}
+
+func decodeComponentPayloadDepth(packet []byte, offset int, id int32, depth int, nodes *int) (int, error) {
+	if depth > maxComponentNestingDepth {
+		return offset, fmt.Errorf("component nesting depth %d exceeds limit %d", depth, maxComponentNestingDepth)
+	}
+	*nodes++
+	if *nodes > maxComponentTotalNodes {
+		return offset, fmt.Errorf("component node count exceeds limit %d", maxComponentTotalNodes)
+	}
 	switch id {
 	case 3, 19: // damage / repair_cost：单个 VarInt
 		_, next, err := decodeVarIntAt(packet, offset)
@@ -198,7 +214,7 @@ func decodeComponentPayload(packet []byte, offset int, id int32) (int, error) {
 			return offset, fmt.Errorf("invalid container item count %d", count)
 		}
 		for i := int32(0); i < count; i++ {
-			offset, err = skipItemStackPayload(packet, offset)
+			offset, err = skipItemStackPayloadDepth(packet, offset, depth+1, nodes)
 			if err != nil {
 				return offset, err
 			}
@@ -233,7 +249,7 @@ func decodeComponentPayload(packet []byte, offset int, id int32) (int, error) {
 			return offset, fmt.Errorf("invalid bundle item count %d", count)
 		}
 		for i := int32(0); i < count; i++ {
-			offset, err = skipItemStackPayload(packet, offset)
+			offset, err = skipItemStackPayloadDepth(packet, offset, depth+1, nodes)
 			if err != nil {
 				return offset, err
 			}
@@ -586,6 +602,18 @@ func DecodeComponentPayload(packet []byte, offset int, id int32) (int, error) {
 // 之外的额外包装），用于 container 组件中的嵌套物品栈。这里的结构是：
 // count、itemId、added components、removed component IDs。
 func skipItemStackPayload(packet []byte, offset int) (int, error) {
+	nodes := 0
+	return skipItemStackPayloadDepth(packet, offset, 0, &nodes)
+}
+
+func skipItemStackPayloadDepth(packet []byte, offset int, depth int, nodes *int) (int, error) {
+	if depth > maxComponentNestingDepth {
+		return offset, fmt.Errorf("nested item stack depth %d exceeds limit %d", depth, maxComponentNestingDepth)
+	}
+	*nodes++
+	if *nodes > maxComponentTotalNodes {
+		return offset, fmt.Errorf("nested item stack node count exceeds limit %d", maxComponentTotalNodes)
+	}
 	count, offset, err := decodeVarIntAt(packet, offset)
 	if err != nil {
 		return offset, err
@@ -616,7 +644,7 @@ func skipItemStackPayload(packet []byte, offset int) (int, error) {
 			return offset, err
 		}
 		offset = next
-		offset, err = decodeComponentPayload(packet, offset, id)
+		offset, err = decodeComponentPayloadDepth(packet, offset, id, depth+1, nodes)
 		if err != nil {
 			return offset, err
 		}

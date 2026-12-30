@@ -592,6 +592,9 @@ func (s *session) playReadLoop() {
 			if !s.actionBudget.allow(time.Now(), actionRate, actionBurst) {
 				continue // 交互洪泛（创造模式物品操作）
 			}
+			if s.gameModeID() != uint8(config.GameModeCreative) {
+				continue // 非创造模式直接忽略，避免触发嵌套组件解码
+			}
 			slot, err := protocol.ParseSetCreativeSlot(packet)
 			if err != nil {
 				continue

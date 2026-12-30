@@ -749,12 +749,9 @@ func (s *Server) loomResultClick(player *session, b loomSlotBacking, working []i
 		if result.IsEmpty() {
 			return false
 		}
-		working := snapshotBacking(b)
-		remaining, _ := quickMoveArea(b, working, result, loomResultSlot+1, loomSlots, true)
-		if !remaining.IsEmpty() {
+		if !quickMoveAreaWhole(b, working, result, loomResultSlot+1, loomSlots, true) {
 			return false
 		}
-		applyWorking(b, loomResultSlot+1, working)
 		b.state.consume()
 		syncLoomInputs(working, b.state)
 		return true
@@ -1047,18 +1044,14 @@ func (s *Server) cartographyResultClick(player *session, b cartographySlotBackin
 			return false
 		}
 		// 先试排确认背包能容纳结果：取走失败时不能改变地图缩放/锁定。
-		trial := snapshotBacking(b)
-		remaining, _ := quickMoveArea(b, trial, result, cartographyResultSlot+1, cartographySlots, true)
-		if !remaining.IsEmpty() {
+		trial := append([]item.Stack(nil), working...)
+		if !quickMoveAreaWhole(b, trial, result, cartographyResultSlot+1, cartographySlots, true) {
 			return false
 		}
 		result = s.applyMapPostProcessing(player, result)
-		working := snapshotBacking(b)
-		remaining, _ = quickMoveArea(b, working, result, cartographyResultSlot+1, cartographySlots, true)
-		if !remaining.IsEmpty() {
+		if !quickMoveAreaWhole(b, working, result, cartographyResultSlot+1, cartographySlots, true) {
 			return false
 		}
-		applyWorking(b, cartographyResultSlot+1, working)
 		b.state.consume()
 		syncCartographyInputs(working, b.state)
 		return true
