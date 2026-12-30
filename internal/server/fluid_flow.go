@@ -51,47 +51,49 @@ var fluidHorizontalDirs = []struct {
 // fluidFlowVector 返回 (x, y, z) 处流体的流向（原版 FlowingFluid.getFlow）。
 // 非流体位置返回零向量；静态平地水面的流向为零。
 func (s *Server) fluidFlowVector(w *world.World, pos [3]int) (float64, float64, float64) {
-	own, ok := fluidInfoForFlow(w.BlockAtNoLoad(pos[0], pos[1], pos[2]))
+	// 一次加锁预读 3x2x3 邻域（y-1..y），避免每个水平方向与下方格子重复加锁查区块。
+	var box [3 * 2 * 3]uint16
+	w.BlockBoxNoLoad(pos[0]-1, pos[1]-1, pos[2]-1, 3, 2, 3, box[:])
+	// box 索引：((dx+1)*3 + (dz+1))*2 + (dy+1)
+	own, ok := fluidInfoForFlow(box[(1*3+1)*2+1])
 	if !ok {
 		return 0, 0, 0
 	}
 	ownHeight := float64(own.amount) / 9.0
 	var sumX, sumZ float64
-	for _, dir := range fluidHorizontalDirs {
-		nx, ny, nz := pos[0]+dir.dx, pos[1]+dir.dy, pos[2]+dir.dz
-		if _, ok := world.SectionIndex(ny); !ok {
-			continue
-		}
-		neighborState := w.BlockAtNoLoad(nx, ny, nz)
-		neighbor, neighborIsFluid := fluidInfoForFlow(neighborState)
-		// 原版 affectsFlow：空流体或同种流体才参与水位差计算。
-		if neighborIsFluid && neighbor.name != own.name {
-			continue
-		}
-		neighborHeight := 0.0
-		if neighborIsFluid {
-			neighborHeight = float64(neighbor.amount) / 9.0
-		}
-		var offset float64
-		if neighborHeight == 0 {
-			if !fluidBlocksMotion(neighborState) {
-				if by := ny - 1; by >= 0 {
-					if _, ok := world.SectionIndex(by); ok {
-						if below, belowOK := fluidInfoForFlow(w.BlockAtNoLoad(nx, by, nz)); belowOK && below.name == own.name {
-							neighborHeight = float64(below.amount) / 9.0
-							if neighborHeight > 0 {
-								offset = ownHeight - (neighborHeight - 0.8888889)
-							}
+	_, nyValid := world.SectionIndex(pos[1])
+	by := pos[1] - 1
+	_, byValid := world.SectionIndex(by)
+	if nyValid {
+		for _, dir := range fluidHorizontalDirs {
+			colIdx := ((dir.dx+1)*3 + (dir.dz + 1)) * 2
+			neighborState := box[colIdx+1]
+			neighbor, neighborIsFluid := fluidInfoForFlow(neighborState)
+			// 原版 affectsFlow：空流体或同种流体才参与水位差计算。
+			if neighborIsFluid && neighbor.name != own.name {
+				continue
+			}
+			neighborHeight := 0.0
+			if neighborIsFluid {
+				neighborHeight = float64(neighbor.amount) / 9.0
+			}
+			var offset float64
+			if neighborHeight == 0 {
+				if !fluidBlocksMotion(neighborState) && by >= 0 && byValid {
+					if below, belowOK := fluidInfoForFlow(box[colIdx]); belowOK && below.name == own.name {
+						neighborHeight = float64(below.amount) / 9.0
+						if neighborHeight > 0 {
+							offset = ownHeight - (neighborHeight - 0.8888889)
 						}
 					}
 				}
+			} else {
+				offset = ownHeight - neighborHeight
 			}
-		} else {
-			offset = ownHeight - neighborHeight
-		}
-		if offset != 0 {
-			sumX += float64(dir.dx) * offset
-			sumZ += float64(dir.dz) * offset
+			if offset != 0 {
+				sumX += float64(dir.dx) * offset
+				sumZ += float64(dir.dz) * offset
+			}
 		}
 	}
 	var vy float64
