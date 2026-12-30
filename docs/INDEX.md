@@ -14,7 +14,7 @@
 | 做协议 / 客户端兼容 | [PACKET_ORACLE.md](PACKET_ORACLE.md)（Clientbound）→ [SERVERBOUND_COVERAGE.md](SERVERBOUND_COVERAGE.md)（Serverbound）→ [UPGRADE.md](UPGRADE.md)（换版本） |
 | 做世界生成对齐 | [TODO.md](TODO.md) §2.4 世界生成历史技术记录 → [STRUCTURE_MATRIX.md](STRUCTURE_MATRIX.md) |
 | 关注性能 | [PERFORMANCE.md](PERFORMANCE.md)（环境/最新数据/算法）→ [PERFORMANCE_HISTORY.md](PERFORMANCE_HISTORY.md)（历史优化记录）→ [TODO.md](TODO.md) §2.1 P0/P3 |
-| 追溯历史批次 | [TODO_ARCHIVE.md](TODO_ARCHIVE.md)（编号 1.1–1.104，按时间倒序） |
+| 追溯历史批次 | [TODO_ARCHIVE.md](TODO_ARCHIVE.md)（编号 1.1–1.105，按时间倒序） |
 | 让 AI Agent 改代码 | 仓库根目录 [AGENTS.md](../AGENTS.md) → 本索引 → 对应专题文档 |
 
 ## 2. 文档清单
@@ -54,7 +54,7 @@
 | --- | --- | --- |
 | [TODO.md](TODO.md) | 状态快照与验收入口、优先级路线图（P0–P3）、审计补充待办、已知限制 | **当前待办与限制的唯一来源** |
 | [TODO.md](TODO.md) §2.5 | 原 NEXT_TODO.md：阶段 A–E 未完成项、验收标准与开工顺序 | 阶段性可执行路线图；已完成内容见归档 §1.91 |
-| [TODO_ARCHIVE.md](TODO_ARCHIVE.md) | 已完成批次 1.1–1.104 与早期功能明细（按时间倒序） | 历史记录，只增不改；数字反映当时版本 |
+| [TODO_ARCHIVE.md](TODO_ARCHIVE.md) | 已完成批次 1.1–1.105 与早期功能明细（按时间倒序） | 历史记录，只增不改；数字反映当时版本 |
 
 ### 2.5 安全
 

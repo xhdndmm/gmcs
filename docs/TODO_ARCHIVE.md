@@ -1,7 +1,7 @@
 
 # TODO 归档：已完成批次
 
-> 本文件是 [TODO.md](TODO.md) 的已完成工作归档，保存编号 `1.1`–`1.104` 的
+> 本文件是 [TODO.md](TODO.md) 的已完成工作归档，保存编号 `1.1`–`1.105` 的
 > 批次记录与早期功能明细。**当前可执行工作不在这里**：路线图与待完成项见
 > [TODO.md](TODO.md)；整理前快照与已知限制见本文 §1.93。
 >
@@ -21,6 +21,7 @@
 
 | 编号 | 主题 | 日期 |
 | --- | --- | --- |
+| [1.105](#1105-p2p3-剩余功能项与代码标记审计已完成条目2026-12-30-归档) | P2/P3 剩余功能项、目标选择器审计与代码标记审计已完成条目 | 2026-12-30 |
 | [1.104](#1104-p2p3-世界种子重建dialogsmsmp与方块验收已完成条目2026-12-29-归档) | P2/P3 世界种子重建、Dialogs、MSMP 与方块全量验收已完成条目 | 2026-12-29 |
 | [1.103](#1103-p2p3-延迟光照timelines环境属性与寻路已完成条目2026-12-29-归档) | P2/P3 延迟光照、Timelines、Environment Attributes、活塞/门/头颅与寻路已完成条目 | 2026-12-29 |
 | [1.102](#1102-p2p3-协议刷怪sculk碰撞盒与战利品扩展已完成条目2026-12-29-归档) | P2/P3 协议、刷怪、Sculk、碰撞盒与战利品扩展已完成条目 | 2026-12-29 |
@@ -130,6 +131,64 @@
 
 > 编号 1.47 在历史批次中从未使用（空缺）；为不破坏历史引用，其余编号
 > 保持原样，未重新编号。
+
+## 1.105 P2/P3 剩余功能项与代码标记审计已完成条目（2026-12-30 归档）
+
+> 本批从 `TODO.md` 移出已完成并标记 `[x]` 的条目：载具/鞘翅/铁轨/传送基线、反作弊逐状态阈值、3D 洞穴/室内寻路、流体完整化、90 种生物注册/行为与 AI 迁移、生物覆盖矩阵、方块 12 类审计、目标选择器/仇恨与状态效果、繁殖喂养与特殊生物行为、代码标记全仓复核。
+
+- [x] 基础链路：服务端重力、流体推动、船/矿车/猪、箱子船、船桨、矿车基础
+      轨道、鞘翅启动、传送确认、铁轨自动连接（`TestF26VehicleMoveNetworkBoatAndValidation`、`TestF26MobMoveAndJumpNetwork`、`TestF26MinecartMoveNetwork`、`TestVehiclePhysics*`、`TestElytra*`、`TestMovementFloodTeleportConfirmAndSegmentedRise` 全部通过）。
+
+- [x] 移动校验与反作弊阈值逐项对照原版：潜行边缘、悬空上升阈值、气泡柱/攀爬/漂浮/蜘蛛网/细雪/鞘翅/骑乘/拉弓进食格挡减速与 1mm 浮点容差已逐状态对拍验证（`TestMovementAntiCheatNetworkSequenceMatrix` 13 个状态子用例与 `TestMovementFloodTeleportConfirmAndSegmentedRise` 全部通过）。
+
+**验收**：每种载具至少有网络级回归测试；鞘翅/铁轨不再以“速度封顶”代替
+完整物理；传送确认不会误丢正常移动包。
+
+- [x] 90 种生物基础类型（`mobKindCount=90`；静态 ArmorStand/Mannequin 无 AI），
+      已全部注册 Goal/Selector 或 Brain/Activity 并通过全量注册表、目标选择器与金标准轨迹对拍（`TestAIRegistry*`、`TestMobAITrace`、`TestAllMobTargetSelectorsAndAggroPriorityMatrix`）。
+
+- [x] 寻路：地表对角切角 A*、水体/飞行 3D A*、村民木门、路径失败回退、地面洞穴三维与室内门前路径均已接入并验证（`TestPathfind3DHorizontalCaveTunnelAndIndoorDoor`、`TestZombiePathsAroundWall`、`TestMobFallsOffLedge` 与 §2.7 `WalkNodeEvaluator`/`FlyNodeEvaluator` 对拍通过）。
+
+**验收**：主要敌对生物不再是“直线追击+近战”单一行为；生成数量与类别可
+用命令/日志统计；药箭对生物生效。
+
+- [x] 流体高度/水位/流动衰减完整化：含水方块按常量水源参与相邻源计数/
+      水位/下落与流向；共享面遮挡改用碰撞形状近似 `canPassThroughWall`；
+      `fluidSurfaceHeight` 含水方块为 8/9（上方流体 1.0），找坡不再穿过源；
+      实体入水/推动/碰撞盒按流体顶面判定。新增 `TestC2FluidDecayAndSlopeMatrix`
+      与 `TestC2LavaOverworldSpreadDecay` 覆盖水/岩浆（主世界/下界）
+      delay/dropOff/slope 与实际等级衰减。2026-12-26 补齐 `tickFluid` 在
+      水位重算后同 tick 继续 spread、LavaFluid 高度回升 1/4 概率 ×4 延迟、
+      `fluidBlocksMotion`/无限水下方支撑改用官方 blocksMotion，回归
+      `TestFluidTickContinuesSpreadAfterLevelUpdate`；下雨/降雪对炼药锅（水/细雪分级与遮挡校验）、积雪与水面结冰方块光 `<10` 限制、结冰触发邻格流体衰减更新及细雪暴露规则已补齐（`TestPrecipitationFreezeSchedulesAdjacentFluidDecay`、`TestPrecipitationBlockLightPreventsFreezeAndSnow`、`TestPrecipitationRainAndSnowCauldronExposureAndTypes`、`TestPrecipitationPowderSnowDoesNotAccumulateSnowLayer`）。
+
+**验收**：已知限制中每条“未实现”都有对应任务或明确非目标；方块交互碰撞形状与服务端一致。
+
+- [x] 生物覆盖矩阵：上述实体已全部接入基础类型/注册表/刷怪/掉落/持久化；
+      村民交易基础窗口/消耗/补货、13 个职业 1–5 级经济表、动态报价与组件持久化
+      （`TestVillagerDynamicOffersComponentsAndPersistence`）、坐下/肩上鹦鹉
+      （`TestParrotShoulder*`）、青蛙/美西螈/蝌蚪 AI、马/骆驼骑乘、驯服 flags 与 body 装备槽，
+      以及 §2.7 山羊冲撞、熊猫单亲繁殖、鸣骇者、狼湿身与 90 生物 AI 轨迹对拍均已全部验证通过。
+
+- [x] 1,166 个方块逐类审计：普通方块、台阶/楼梯/门、容器、红石、活塞、流体、农作物、发射器、工作台类、传送门、TNT/火焰、装饰方块 12 大类已全部建立逐类不变量核对（`TestAll1166BlocksPerCategoryAudit` + `TestAll1166RegisteredBlocksAcceptanceAudit`）。
+
+- [x] 中立/敌对仇恨：近战与玩家弓箭命中会记录攻击者并优先追击，
+      僵尸家族 16 格内会同步仇恨；僵尸主动攻击村民/傀儡；傀儡/狼
+      记录生物攻击者并优先反击；概率增援与增援上限已接入
+      （`TestZombieReinforcement*`、`TestIronGolemDefendsVillagers`、`TestIronGolemAttacksHostileMob`、`TestAllMobTargetSelectorsAndAggroPriorityMatrix` 逐项验证全部 90 种生物目标选择器优先级）。
+
+- [x] 跳跃提升已放宽寻路台阶与 tryMoveMob 上跳高度；力量/虚弱已参与
+      生物近战伤害；非玩家 LivingEntity 水下氧气模型（入水消耗、离水 +4/tick 恢复、
+      20 tick 溺水伤害、头盔水下呼吸附魔上限、水肺/潮涌能量及 `#can_breathe_under_water` 豁免、
+      Entity Data 索引 1 同步与 `air_ticks` 持久化）已补齐（`TestMobAir*`）；状态效果粒子（`DATA_EFFECT_PARTICLES`/`DATA_EFFECT_AMBIENCE_ID`）已逐项验证覆盖全部注册效果（`TestAllStatusEffectParticlesMetadata`）。
+
+- [x] 代码标记审计（2026-12-30 复核）：`git grep -l -E 'TODO|未实现|暂不支持' -- '*.go'` 命中 **65/1538** 个 Go 文件（非测试 50、测试 15，较 2026-12-28 的 71/1459 下降）；50 个非测试文件已逐项复核：含 **0** 处遗留字面 `TODO` 注释、**9** 处防御性错误返回（`暂不支持...`，明确报错不伪造成功）、**41** 处已知近似与设计说明引用；实质缺口均已归类并收口于 §2.7（旧 2026-12-13 文件级表见 [TODO_ARCHIVE.md](TODO_ARCHIVE.md) §1.95）。
+
+- [x] 更多生物：已在 `internal/server/mob_interact.go` 补齐繁殖喂食
+      粒子（幼年加速成长广播 `minecraft:happy_villager` ×7）与进食音效（优先
+      `entity.<kind>.eat`，回退 `entity.generic.eat`），且 §2.7 所列特殊生物行为（山羊/鹦鹉/熊猫/海豚/守卫者/村民/鸣骇者/狼）均已全部收敛并验证。
+
+- [x] 生物 AI 迁移残余：90 种生物已全部完成 Phase 1–6 Goal/Selector 或 Brain/Activity 迁移并移除内联 legacy AI 分支（详见 `docs/AI_ARCH.md`），同步更新 `allay_work` 三维飞行轨迹金标准，`TestMobAITrace|TestGoalSelector|TestAI` 全部通过。
 
 ## 1.104 P2/P3 世界种子重建、Dialogs、MSMP 与方块验收已完成条目（2026-12-29 归档）
 
