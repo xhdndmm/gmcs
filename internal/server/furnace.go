@@ -385,15 +385,16 @@ var (
 	wetSpongeItemID   int32
 )
 
-// initFurnaceItems 解析燃料与湿海绵特判相关物品 ID。
-func initFurnaceItems() (int32, int32) {
-	bucket, _ := registry.ItemID("minecraft:bucket")
-	lava, _ := registry.ItemID("minecraft:lava_bucket")
-	water, _ := registry.ItemID("minecraft:water_bucket")
-	sponge, _ := registry.ItemID("minecraft:wet_sponge")
-	bucketWaterItemID = water
-	wetSpongeItemID = sponge
-	return bucket, lava
+// initFurnaceItems 解析燃料与湿海绵特判相关物品 ID（并发安全、只解析一次）。
+var furnaceItemsOnce sync.Once
+
+func initFurnaceItems() {
+	furnaceItemsOnce.Do(func() {
+		bucketItemID, _ = registry.ItemID("minecraft:bucket")
+		bucketLavaItemID, _ = registry.ItemID("minecraft:lava_bucket")
+		bucketWaterItemID, _ = registry.ItemID("minecraft:water_bucket")
+		wetSpongeItemID, _ = registry.ItemID("minecraft:wet_sponge")
+	})
 }
 
 // broadcastFurnaceUpdate 把熔炉进度与槽位变化同步给正在查看窗口的玩家

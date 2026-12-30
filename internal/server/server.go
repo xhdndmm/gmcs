@@ -1060,7 +1060,7 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 	server.campfires = make(map[containerKey]*campfireState)
 	server.beacons = make(map[containerKey]beaconSelection)
 	server.initBrewingItems()
-	bucketItemID, bucketLavaItemID = initFurnaceItems()
+	initFurnaceItems()
 	if server.registryPackets, server.tagsPacket, err = buildRegistryPackets(); err != nil {
 		// 世界预生成 worker 已启动，构造注册表失败时同样需要释放。
 		_ = gameWorld.Close()
