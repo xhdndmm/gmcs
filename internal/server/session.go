@@ -354,6 +354,7 @@ type session struct {
 	// 快照由会话读循环刷新（物品栏由会话串行访问），Tick 线程只读取。
 	equipSnapshot [protocol.EquipmentSlotCount]item.Stack
 	equipPending  bool
+	equipDirty    atomic.Bool
 	// awaitingConfigAck 标记服务端已发送 Start Configuration（0x74），
 	// 正等待客户端回送 Configuration Acknowledged（0x0F）。
 	awaitingConfigAck atomic.Bool

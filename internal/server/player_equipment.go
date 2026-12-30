@@ -132,6 +132,7 @@ func (s *session) refreshEquipmentSnapshot() {
 	if changed {
 		s.equipSnapshot = current
 		s.equipPending = true
+		s.equipDirty.Store(true)
 		// 装备变化同时重建护甲/韧性属性修饰符；固定 ID 保证替换而非累积。
 		s.replaceEquipmentAttributeModifiersLocked(equipmentAttributeModifiers(&current))
 		// 装备属性修饰符（护甲/韧性/主手攻击）必须随装备变化同步给客户端，
@@ -160,10 +161,14 @@ func (s *session) equipmentSnapshot() [protocol.EquipmentSlotCount]item.Stack {
 
 // takeEquipmentChange 返回快照并报告自上次调用以来是否有变化（Tick 线程调用）。
 func (s *session) takeEquipmentChange() ([protocol.EquipmentSlotCount]item.Stack, bool) {
+	if !s.equipDirty.Load() {
+		return [protocol.EquipmentSlotCount]item.Stack{}, false
+	}
 	s.stateMu.Lock()
 	snapshot := s.equipSnapshot
 	pending := s.equipPending
 	s.equipPending = false
+	s.equipDirty.Store(false)
 	s.stateMu.Unlock()
 	return snapshot, pending
 }
