@@ -4,7 +4,10 @@
 
 package server
 
-import "math"
+import (
+	"math"
+	"math/bits"
+)
 
 // 本文件移植自反编译 1.21.11/26.3 EnderDragon.findPath 的浮点
 // A* 与 BinaryHeap 顺序（对照 Java 源码与 jsprismarine 的逐行校验向量）：
@@ -37,16 +40,16 @@ func (p *dragonPathState) reset() {
 
 type dragonPathHeap struct {
 	cost      [dragonNodeCount]float32
-	heapIndex [dragonNodeCount]int
-	heap      []int
+	heapIndex [dragonNodeCount]int8
+	heap      [dragonNodeCount]int8
+	size      int
 }
 
-func newDragonPathHeap() *dragonPathHeap {
-	h := &dragonPathHeap{heap: make([]int, 0, dragonNodeCount)}
+func (h *dragonPathHeap) init() {
 	for i := range h.heapIndex {
 		h.heapIndex[i] = -1
 	}
-	return h
+	h.size = 0
 }
 
 func (h *dragonPathHeap) costAt(index int) float32 {
@@ -54,20 +57,20 @@ func (h *dragonPathHeap) costAt(index int) float32 {
 }
 
 func (h *dragonPathHeap) place(index, node int) {
-	h.heap[index] = node
-	h.heapIndex[node] = index
+	h.heap[index] = int8(node)
+	h.heapIndex[node] = int8(index)
 }
 
 func (h *dragonPathHeap) upHeap(start int) {
 	index := start
-	node := h.heap[index]
+	node := int(h.heap[index])
 	cost := h.cost[node]
 	for index > 0 {
 		parent := (index - 1) >> 1
 		if !(cost < h.costAt(parent)) {
 			break
 		}
-		h.place(index, h.heap[parent])
+		h.place(index, int(h.heap[parent]))
 		index = parent
 	}
 	h.place(index, node)
@@ -75,17 +78,17 @@ func (h *dragonPathHeap) upHeap(start int) {
 
 func (h *dragonPathHeap) downHeap(start int) {
 	index := start
-	node := h.heap[index]
+	node := int(h.heap[index])
 	cost := h.cost[node]
 	for {
 		left := 1 + (index << 1)
 		right := left + 1
-		if left >= len(h.heap) {
+		if left >= h.size {
 			break
 		}
 		leftCost := h.costAt(left)
 		rightCost := float32(math.Inf(1))
-		if right < len(h.heap) {
+		if right < h.size {
 			rightCost = h.costAt(right)
 		}
 		child, childCost := left, leftCost
@@ -95,26 +98,27 @@ func (h *dragonPathHeap) downHeap(start int) {
 		if !(childCost < cost) {
 			break
 		}
-		h.place(index, h.heap[child])
+		h.place(index, int(h.heap[child]))
 		index = child
 	}
 	h.place(index, node)
 }
 
 func (h *dragonPathHeap) insert(node int) {
-	h.heap = append(h.heap, node)
-	h.upHeap(len(h.heap) - 1)
+	h.heap[h.size] = int8(node)
+	h.size++
+	h.upHeap(h.size - 1)
 }
 
 func (h *dragonPathHeap) pop() int {
-	if len(h.heap) == 0 {
+	if h.size == 0 {
 		return -1
 	}
-	popped := h.heap[0]
-	last := h.heap[len(h.heap)-1]
-	h.heap = h.heap[:len(h.heap)-1]
-	if len(h.heap) > 0 {
-		h.heap[0] = last
+	popped := int(h.heap[0])
+	h.size--
+	last := int(h.heap[h.size])
+	if h.size > 0 {
+		h.heap[0] = int8(last)
 		h.downHeap(0)
 	}
 	h.heapIndex[popped] = -1
@@ -124,7 +128,7 @@ func (h *dragonPathHeap) pop() int {
 func (h *dragonPathHeap) changeCost(node int, cost float32) {
 	old := h.cost[node]
 	h.cost[node] = cost
-	at := h.heapIndex[node]
+	at := int(h.heapIndex[node])
 	if cost < old {
 		h.upHeap(at)
 	} else {
@@ -155,53 +159,65 @@ func (d *dragonEntity) findDragonPathPoints(from, to int, last *dragonPathPoint,
 	}
 	nodes := &d.Nodes
 	start, end := nodes[from], nodes[to]
-	cameFrom := [dragonNodeCount]int{}
+	var cameFrom [dragonNodeCount]int8
 	for i := range cameFrom {
 		cameFrom[i] = -1
 	}
 	var g [dragonNodeCount]float32
-	var closed [dragonNodeCount]bool
-	open := newDragonPathHeap()
-	open.cost[from] = dragonNodeDistanceF(start, end)
+	var closedMask uint32
+	var open dragonPathHeap
+	open.init()
+	startDist := dragonNodeDistanceF(start, end)
+	open.cost[from] = startDist
 	open.insert(from)
 	closest := from
+	closestDist := startDist
 	route := func(tail int) dragonPathState {
-		indices := []int{tail}
-		for at := cameFrom[tail]; at >= 0; at = cameFrom[at] {
-			indices = append([]int{at}, indices...)
+		var rev [dragonNodeCount]int8
+		pos := dragonNodeCount
+		for at := tail; at >= 0; at = int(cameFrom[at]) {
+			pos--
+			rev[pos] = int8(at)
 		}
-		points := make([]dragonPathPoint, 0, len(indices)+1)
-		for _, idx := range indices {
-			n := nodes[idx]
-			points = append(points, dragonPathPoint{X: float64(n.X), Y: float64(n.Y), Z: float64(n.Z), YDraw: true})
+		count := dragonNodeCount - pos
+		extra := 0
+		if last != nil {
+			extra = 1
+		}
+		points := make([]dragonPathPoint, count+extra)
+		for i := 0; i < count; i++ {
+			n := nodes[rev[pos+i]]
+			points[i] = dragonPathPoint{X: float64(n.X), Y: float64(n.Y), Z: float64(n.Z), YDraw: true}
 		}
 		if last != nil {
-			points = append(points, *last)
+			points[count] = *last
 		}
 		return dragonPathState{Points: points, Next: 0, Valid: true}
 	}
-	for len(open.heap) > 0 {
+	firstMask := ^uint32(0) << uint(first)
+	for open.size > 0 {
 		current := open.pop()
-		node := nodes[current]
 		if current == to {
 			return route(current)
 		}
-		nearest := nodes[closest]
-		if dragonNodeDistanceF(node, end) < dragonNodeDistanceF(nearest, end) {
+		node := nodes[current]
+		distToEnd := dragonNodeDistanceF(node, end)
+		if distToEnd < closestDist {
 			closest = current
+			closestDist = distToEnd
 		}
-		closed[current] = true
-		for next := first; next < dragonNodeCount; next++ {
-			if dragonNodeAdjacency[current]&(1<<uint(next)) == 0 || closed[next] {
-				continue
-			}
+		closedMask |= 1 << uint(current)
+		adj := uint32(dragonNodeAdjacency[current]) & firstMask &^ closedMask
+		for adj != 0 {
+			next := bits.TrailingZeros32(adj)
+			adj &= adj - 1
 			neighbor := nodes[next]
 			reached := g[current] + dragonNodeDistanceF(node, neighbor)
 			inOpen := open.heapIndex[next] >= 0
 			if inOpen && !(reached < g[next]) {
 				continue
 			}
-			cameFrom[next] = current
+			cameFrom[next] = int8(current)
 			g[next] = reached
 			estimate := reached + dragonNodeDistanceF(neighbor, end)
 			if inOpen {

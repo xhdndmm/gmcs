@@ -809,18 +809,11 @@ func (s *Server) tickFarmlandAt(key containerKey) {
 // farmlandNearWater 报告耕地 4 格水平半径、y..y+1 范围内是否存在水
 // （原版 FarmBlock.isNearWater：检查 FluidTags.WATER）。
 func farmlandNearWater(w *world.World, x, y, z int) bool {
-	var column [2]uint16
-	for dx := -farmlandWaterRadius; dx <= farmlandWaterRadius; dx++ {
-		for dz := -farmlandWaterRadius; dz <= farmlandWaterRadius; dz++ {
-			n := w.LoadedColumn(x+dx, y, y+1, z+dz, column[:])
-			for i := 0; i < n; i++ {
-				if registry.IsWaterState(column[i]) {
-					return true
-				}
-			}
-		}
-	}
-	return false
+	return w.HasLoadedFluid(
+		x-farmlandWaterRadius, y, z-farmlandWaterRadius,
+		x+farmlandWaterRadius, y+1, z+farmlandWaterRadius,
+		registry.StateKindWater,
+	)
 }
 
 // cropLightLevel 对应原版 CropBlock.hasSufficientLight / randomTick 使用的

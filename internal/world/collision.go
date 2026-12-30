@@ -495,3 +495,106 @@ func sectionMayContainKind(st *sectionStorage, wantMask registry.StateKind) bool
 		return true
 	}
 }
+
+func (st *sectionStorage) mayContainFluidKind(wantMask registry.StateKind) bool {
+	switch st.bits {
+	case 0:
+		return registry.StateKindOf(st.uniform)&wantMask != 0
+	case 16:
+		return true
+	default:
+		for _, state := range st.palette {
+			if registry.StateKindOf(state)&wantMask != 0 {
+				return true
+			}
+		}
+		return false
+	}
+}
+
+// HasLoadedFluid reports whether any loaded block in [minX..maxX] x [minY..maxY] x
+// [minZ..maxZ] matches wantMask. Uses section palette pre-filtering and returns on
+// the first match without allocating.
+func (w *World) HasLoadedFluid(minX, minY, minZ, maxX, maxY, maxZ int, wantMask registry.StateKind) bool {
+	if w == nil || wantMask == 0 || maxX < minX || maxY < minY || maxZ < minZ {
+		return false
+	}
+	if minY < WorldMinY {
+		minY = WorldMinY
+	}
+	if maxY >= WorldMinY+WorldHeight {
+		maxY = WorldMinY + WorldHeight - 1
+	}
+	if maxY < minY {
+		return false
+	}
+	minCX, maxCX := minX>>4, maxX>>4
+	minCZ, maxCZ := minZ>>4, maxZ>>4
+	s1, s2 := (minY-WorldMinY)>>4, (maxY-WorldMinY)>>4
+	for cx := minCX; cx <= maxCX; cx++ {
+		baseX := cx << 4
+		lx1 := minX - baseX
+		if lx1 < 0 {
+			lx1 = 0
+		}
+		lx2 := maxX - baseX
+		if lx2 >= SectionSize {
+			lx2 = SectionSize - 1
+		}
+		for cz := minCZ; cz <= maxCZ; cz++ {
+			w.mu.RLock()
+			chunk := w.chunks[ChunkPos{X: cx, Z: cz}]
+			w.mu.RUnlock()
+			if chunk == nil {
+				continue
+			}
+			baseZ := cz << 4
+			lz1 := minZ - baseZ
+			if lz1 < 0 {
+				lz1 = 0
+			}
+			lz2 := maxZ - baseZ
+			if lz2 >= SectionSize {
+				lz2 = SectionSize - 1
+			}
+			chunk.mu.RLock()
+			found := false
+			for si := s1; si <= s2 && !found; si++ {
+				sec := chunk.sections[si]
+				if sec == nil || sec.storage.allAir() || !sec.storage.mayContainFluidKind(wantMask) {
+					continue
+				}
+				if sec.storage.bits == 0 {
+					found = true
+					break
+				}
+				baseY := WorldMinY + si*SectionSize
+				ly1 := minY - baseY
+				if ly1 < 0 {
+					ly1 = 0
+				}
+				ly2 := maxY - baseY
+				if ly2 >= SectionSize {
+					ly2 = SectionSize - 1
+				}
+				for ly := ly1; ly <= ly2 && !found; ly++ {
+					yOff := ly << 8
+					for lz := lz1; lz <= lz2 && !found; lz++ {
+						zOff := yOff | (lz << 4)
+						for lx := lx1; lx <= lx2; lx++ {
+							if registry.StateKindOf(sec.storage.at(zOff|lx))&wantMask != 0 {
+								found = true
+								break
+							}
+						}
+					}
+				}
+			}
+			chunk.mu.RUnlock()
+			if found {
+				return true
+			}
+		}
+	}
+	return false
+}
