@@ -28,37 +28,6 @@ import (
 	"gmcs/internal/world/vanilla"
 )
 
-func filterBiomeFeatures(input map[string]json.RawMessage, needle string, exact bool) map[string]json.RawMessage {
-	output := make(map[string]json.RawMessage, len(input))
-	for biome, raw := range input {
-		var steps [][]string
-		if json.Unmarshal(raw, &steps) != nil {
-			output[biome] = raw
-			continue
-		}
-		for i := range steps {
-			filtered := steps[i][:0]
-			for _, name := range steps[i] {
-				if exact {
-					if strings.TrimPrefix(name, "minecraft:") == strings.TrimPrefix(needle, "minecraft:") {
-						filtered = append(filtered, name)
-					}
-					continue
-				}
-				if strings.Contains(name, needle) {
-					filtered = append(filtered, name)
-				}
-			}
-			steps[i] = filtered
-		}
-		encoded, err := json.Marshal(steps)
-		if err == nil {
-			output[biome] = encoded
-		}
-	}
-	return output
-}
-
 func dimensionSetting(name string) string {
 	switch strings.ToLower(strings.TrimPrefix(name, "minecraft:")) {
 	case "nether", "the_nether":

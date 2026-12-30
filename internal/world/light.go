@@ -535,28 +535,6 @@ func (c *Chunk) lightSectionViewLocked(sky bool, slot, low, high int) []byte {
 	return source[start : start+lightSectionValues]
 }
 
-// collectLight 收集指定 section 的掩码和数组。slots 是绝对 section 下标
-// （边界为 low-1/high）。内部数组会复制，避免网络编码与 BFS 并发写冲突。
-func (c *Chunk) collectLight(sky bool, slots []int) (mask, empty uint64, arrays [][]byte) {
-	c.lightMu.RLock()
-	defer c.lightMu.RUnlock()
-	low, high := c.dim.SectionRange()
-	for _, slot := range slots {
-		bit := slot - low + 1
-		if bit < 0 || bit >= 64 {
-			continue
-		}
-		data := c.lightSectionLocked(sky, slot, low, high)
-		if allZeroLight(data) {
-			empty |= uint64(1) << uint(bit)
-			continue
-		}
-		mask |= uint64(1) << uint(bit)
-		arrays = append(arrays, data)
-	}
-	return mask, empty, arrays
-}
-
 // lightSectionLocked 返回指定绝对 section 的 nibble 数组。边界 section 返回
 // 共享的零数组/全亮天空光数组；内部 section 返回副本。
 func (c *Chunk) lightSectionLocked(sky bool, slot, low, high int) []byte {

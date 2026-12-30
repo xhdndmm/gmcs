@@ -1494,10 +1494,6 @@ func shuffleMultifaceDirections(list []multifaceDirection, random *legacyRandom)
 	return out
 }
 
-func (r *Router) placeMultiface(chunk *GeneratedChunk, random *legacyRandom, configuration multifaceConfiguration, x, y, z int) {
-	r.placeMultifaceInWorld(chunk, r.newFeatureWorld(chunk), random, configuration, x, y, z)
-}
-
 // placeMultifaceInWorld 按反编译 MultifaceGrowthFeature（eyp）、
 // MultifaceGrowthConfiguration（fah）与 MultifaceBlock/GlowLichenBlock（eey/efm）
 // 实现：

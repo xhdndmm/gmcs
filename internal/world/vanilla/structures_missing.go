@@ -12,10 +12,6 @@ import (
 // 1.21.11 IglooPieces (fhn.java) 与 OceanRuinPieces (fia.java) 的精确实现。
 // DesertPyramid / JungleTemple / SwampHut 已迁至 scattered_exact.go。
 
-func (r *structureRuntime) procPiece(name string, x, y, z int, size [3]int, blocks []structureBlockPlacement) *structureStart {
-	return &structureStart{pieces: []structurePiece{{name: name, origin: [3]int{x, y, z}, size: size, blocks: blocks}}}
-}
-
 // structureTemplateBlockPosition 返回模板中第一个指定方块名的局部坐标。
 func structureTemplateBlockPosition(template *structureTemplate, name string) ([3]int, bool) {
 	if template == nil {
@@ -327,30 +323,6 @@ func oceanRuinColdIntegrity(large bool, layer int) float32 {
 	default:
 		return 0.5
 	}
-}
-
-// applyOceanRuinIntegrity 保留供单元测试引用。
-func applyOceanRuinIntegrity(template *structureTemplate, integrity float32,
-	origin [3]int, rotation templateRotation, mirror bool) *structureTemplate {
-	if template == nil || integrity >= 1 {
-		return template
-	}
-	clone := cloneStructureTemplate(template)
-	if clone == nil {
-		return nil
-	}
-	for index := range clone.Blocks {
-		block := &clone.Blocks[index]
-		if block.State < 0 || block.State >= len(clone.Palette) {
-			continue
-		}
-		local := transformTemplatePos(block.Pos, clone.Size, rotation, mirror)
-		random := newLegacyRandom(mthGetSeed(origin[0]+local[0], origin[1]+local[1], origin[2]+local[2]))
-		if random.nextFloat() > integrity {
-			block.State = -1
-		}
-	}
-	return clone
 }
 
 // oceanRuinNextIntBetween 对应 Mth.nextInt(random, min, max)。

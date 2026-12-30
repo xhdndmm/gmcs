@@ -1360,52 +1360,6 @@ func makePiece(runtime *structureRuntime, name string, template *structureTempla
 	return piece
 }
 
-func alignPiece(runtime *structureRuntime, source structurePiece, connector pieceConnector, target *structureTemplate, name, processors string, start *structureStart, center [3]int, def structureDefinition, random *legacyRandom) (structurePiece, bool) {
-	if len(target.jigsawBlocks()) == 0 {
-		return structurePiece{}, false
-	}
-	sourceDir := directionVector(connector.direction)
-	// 原版对每个目标池元素按随机顺序尝试全部 4 个旋转（egm.b(random)），
-	// 每个旋转内再按目标 jigsaw 的 selection_priority 顺序尝试；不是
-	// 有放回地随机抽 8 次，否则随机流和连接布局都会偏离。
-	for _, rotation := range shuffledRotations(random) {
-		mirror := false
-		type candidate struct {
-			jigsaw   jigsawBlock
-			priority int
-		}
-		candidates := make([]candidate, 0, len(target.jigsawBlocks()))
-		for _, targetJigsaw := range shuffledJigsaws(target, random) {
-			if connector.target != "" && targetJigsaw.Name != connector.target {
-				continue
-			}
-			if targetDir := rotateDirection(targetJigsaw.Direction, rotation, mirror); oppositeDirection(targetDir) != connector.direction {
-				continue
-			}
-			candidates = append(candidates, candidate{jigsaw: targetJigsaw, priority: targetJigsaw.SelectionPriority})
-		}
-		sort.SliceStable(candidates, func(i, j int) bool { return candidates[i].priority > candidates[j].priority })
-		for _, item := range candidates {
-			targetPos := transformTemplatePos(item.jigsaw.Pos, target.Size, rotation, mirror)
-			origin := [3]int{
-				connector.pos[0] + sourceDir[0] - targetPos[0],
-				connector.pos[1] + sourceDir[1] - targetPos[1],
-				connector.pos[2] + sourceDir[2] - targetPos[2],
-			}
-			piece := makePiece(runtime, name, target, origin[0], origin[1], origin[2], rotation, mirror, processors, random)
-			size := transformedSize(target.Size, rotation)
-			if !withinCenter(origin, size, center, def) {
-				continue
-			}
-			if overlapsAny(piece, start.pieces) {
-				continue
-			}
-			return piece, true
-		}
-	}
-	return structurePiece{}, false
-}
-
 func withinCenter(origin [3]int, size [3]int, center [3]int, def structureDefinition) bool {
 	dx := origin[0] + size[0]/2 - center[0]
 	dz := origin[2] + size[2]/2 - center[2]
@@ -1757,24 +1711,6 @@ func chooseWeightedStructureIndex(entries []weightedStructure, random *legacyRan
 		value -= entry.Weight
 	}
 	return len(entries) - 1
-}
-
-func chooseWeightedStructure(entries []weightedStructure, random *legacyRandom) string {
-	total := 0
-	for _, entry := range entries {
-		total += entry.Weight
-	}
-	if total <= 0 {
-		return ""
-	}
-	value := random.nextIntBounded(total)
-	for _, entry := range entries {
-		if value < entry.Weight {
-			return entry.Name
-		}
-		value -= entry.Weight
-	}
-	return ""
 }
 
 func (r *structureRuntime) choosePoolElement(name string, random *legacyRandom) (templatePoolElementDef, bool) {

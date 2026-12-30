@@ -426,11 +426,6 @@ func parseNodeMemo(data *Data, where string, raw json.RawMessage, memo map[strin
 	return node, problems
 }
 
-// parseSpline 解析 spline 对象（coordinate + points，points 可递归嵌套）。
-func parseSpline(data *Data, where string, value any) (*Spline, []Problem) {
-	return parseSplineMemo(data, where, value, nil)
-}
-
 func parseSplineMemo(data *Data, where string, value any, memo map[string]*Node) (*Spline, []Problem) {
 	object, ok := value.(map[string]any)
 	if !ok {

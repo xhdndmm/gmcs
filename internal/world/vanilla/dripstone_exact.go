@@ -72,10 +72,6 @@ func dripstoneIsLava(block SurfaceBlock) bool {
 	return block.Name == "minecraft:lava"
 }
 
-func dripstoneIsEmptyOrWaterAt(view dripstoneBlockAccess, x, y, z int) bool {
-	return dripstoneIsAirOrWater(view.BlockAt(x, y, z))
-}
-
 // dripstoneColumnScan 对应 Column.scan(reader, pos, range, p1, p2)。
 func dripstoneColumnScan(view dripstoneBlockAccess, x, y, z, searchRange int, pred1 func(SurfaceBlock) bool, pred2 func(SurfaceBlock) bool) (dripstoneColumn, bool) {
 	if !pred1(view.BlockAt(x, y, z)) {
@@ -339,20 +335,6 @@ func (c *largeDripstoneColumn) heightAt(distance float32) int {
 
 func (c *largeDripstoneColumn) hasWind(cfg largeDripstoneConfiguration) bool {
 	return c.radius >= cfg.minRadiusForWind && c.bluntness >= float64(cfg.minBluntnessForWind)
-}
-
-func (c *largeDripstoneColumn) columnBaseY() int {
-	if c.isUp {
-		return c.y
-	}
-	return c.y - c.heightAt(0)
-}
-
-func (c *largeDripstoneColumn) columnTopY() int {
-	if !c.isUp {
-		return c.y
-	}
-	return c.y + c.heightAt(0)
 }
 
 func (c *largeDripstoneColumn) scanAnchor(view dripstoneBlockAccess, wind *largeDripstoneWind) bool {
@@ -846,15 +828,6 @@ func (r *Router) placePointedDripstoneInWorld(world *featureWorld, chunk *Genera
 		return
 	}
 	r.placePointedDripstoneWithView(world, random, raw, x, y, z)
-}
-
-// 兼容旧测试与旧 helper 调用名。
-func dripstonePatchReplace(chunk *GeneratedChunk, x, y, z int) {
-	dripstoneReplaceIfPossible(chunk, x, y, z)
-}
-
-func placePointedDripstonePatch(chunk *GeneratedChunk, random *legacyRandom, cfg pointedDripstoneConfiguration, x, y, z int) {
-	pointedDripstonePatch(chunk, random, cfg, x, y, z)
 }
 
 func buildPointedDripstoneColumn(chunk *GeneratedChunk, x, y, z, direction, height int) {

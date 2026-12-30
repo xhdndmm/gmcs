@@ -86,10 +86,6 @@ func jigsawFreeSpaceFromRect(rect jigsawRect) *jigsawFreeSpace {
 	return &jigsawFreeSpace{boxes: []jigsawShapeBox{jigsawShapeFromRect(rect)}}
 }
 
-func jigsawFreeSpaceFromBox(box jigsawShapeBox) *jigsawFreeSpace {
-	return &jigsawFreeSpace{boxes: []jigsawShapeBox{box}}
-}
-
 func jigsawShapeIntersects(left, right jigsawShapeBox) bool {
 	return left.minX < right.maxX && left.maxX > right.minX &&
 		left.minY < right.maxY && left.maxY > right.minY &&

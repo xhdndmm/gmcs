@@ -9,32 +9,6 @@ import (
 	"math"
 )
 
-func (r *Router) placeTwistingVines(chunk *GeneratedChunk, random *legacyRandom, raw json.RawMessage, x, y, z int) {
-	r.placeTwistingVinesInWorld(chunk, nil, random, raw, x, y, z)
-}
-
-func (r *Router) placeWeepingVines(chunk *GeneratedChunk, random *legacyRandom, x, y, z int) {
-	r.placeWeepingVinesInWorld(chunk, nil, random, x, y, z)
-}
-
-func (r *Router) placeVineColumn(chunk *GeneratedChunk, random *legacyRandom, x, y, z, height int, plant, tip string, direction int) {
-	for h := 0; h < height; h++ {
-		py := y + h*direction
-		if !chunk.InRange(x, py, z) || !chunk.BlockAt(x, py, z).IsAir() {
-			break
-		}
-		name := plant
-		if h == height-1 {
-			name = tip
-		}
-		chunk.SetBlock(x, py, z, SurfaceBlock{Name: name})
-	}
-}
-
-func (r *Router) placeChorusPlant(chunk *GeneratedChunk, random *legacyRandom, x, y, z int) {
-	r.placeChorusPlantInWorld(chunk, nil, random, x, y, z)
-}
-
 var chorusHorizontalDirs = [4][2]int{
 	{0, -1}, // north
 	{1, 0},  // east
@@ -131,10 +105,6 @@ func (r *Router) placeChorusPlantInWorld(chunk *GeneratedChunk, world *featureWo
 	}
 	world.SetBlock(x, y, z, chorusStateWithConnections(world, x, y, z))
 	growChorusTreeRecursive(world, x, y, z, random, x, z, 8, 0)
-}
-
-func (r *Router) placeEndIsland(chunk *GeneratedChunk, random *legacyRandom, x, y, z int) {
-	r.placeEndIslandInWorld(chunk, nil, random, x, y, z)
 }
 
 // placeEndIslandInWorld 复刻原版 EndIslandFeature.place：
@@ -535,8 +505,4 @@ func (r *Router) placeVoidStartPlatform(chunk *GeneratedChunk, x, y, z int) {
 	}
 	_ = x
 	_ = z
-}
-
-func (r *Router) placeSimpleBlockColumn(chunk *GeneratedChunk, random *legacyRandom, raw json.RawMessage, x, y, z int) {
-	r.placeBlockColumn(chunk, random, raw, x, y, z)
 }

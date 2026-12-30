@@ -108,11 +108,6 @@ func (n lootNumber) sampleInt(random *legacyRandom) int {
 	}
 }
 
-type lootRuntime struct {
-	mu     sync.Mutex
-	tables map[string][]GeneratedItem
-}
-
 var lootTablesCache sync.Map // string -> *lootTableConfig
 
 func (d *structureData) LootItems(name string, random *legacyRandom) []GeneratedItem {

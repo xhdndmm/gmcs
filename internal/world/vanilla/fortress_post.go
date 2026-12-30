@@ -52,16 +52,6 @@ func (e *fortressEmitter) fillBox(x1, y1, z1, x2, y2, z2 int, boundary, inside S
 	}
 }
 
-func (e *fortressEmitter) fillAir(x1, y1, z1, x2, y2, z2 int) {
-	for y := y1; y <= y2; y++ {
-		for x := x1; x <= x2; x++ {
-			for z := z1; z <= z2; z++ {
-				e.setLocal(x, y, z, fortAirState)
-			}
-		}
-	}
-}
-
 func fortReplaceableForFoundation(state SurfaceBlock) bool {
 	if state.IsAir() || state.HasFluid() {
 		return true

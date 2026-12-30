@@ -181,14 +181,6 @@ func (c *GeneratedChunk) InRange(x, y, z int) bool {
 		y >= c.MinY && y < c.MinY+c.Height
 }
 
-// blockIDAt 返回内部方块状态 ID（越界返回 blockIDAir）。
-func (c *GeneratedChunk) blockIDAt(x, y, z int) uint16 {
-	if !c.InRange(x, y, z) {
-		return blockIDAir
-	}
-	return c.blocks[c.index(x, y, z)]
-}
-
 // BlockAt 返回方块；越界返回空气（与原版 getBlockState 对区块外的处理一致）。
 func (c *GeneratedChunk) BlockAt(x, y, z int) SurfaceBlock {
 	if !c.InRange(x, y, z) {

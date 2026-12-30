@@ -7,7 +7,6 @@ package main
 import (
 	"encoding/json"
 	"math"
-	"strings"
 
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
@@ -548,8 +547,4 @@ func boolByte(value bool) byte {
 		return 1
 	}
 	return 0
-}
-
-func stripNamespace(value string) string {
-	return strings.TrimPrefix(value, "minecraft:")
 }

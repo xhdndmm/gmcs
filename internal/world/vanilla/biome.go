@@ -1236,25 +1236,6 @@ func (b *BiomeSource) FuzzyBiomeAt(x, y, z int) string {
 	return b.fuzzyBiomes[best]
 }
 
-// fuzzyBiomeDistance 等价 BiomeManager.getFiddledDistance：
-// 用 LinearCongruentialGenerator 对角点坐标与种子做三轮混合，得到三个
-// [0.9, -0.9] 抖动，再计算 (dx+jx)^2 + (dy+jy)^2 + (dz+jz)^2。
-func fuzzyBiomeDistance(seed int64, x, y, z int, dx, dy, dz float64) float64 {
-	value := seed
-	value = lcgNext(value, int64(x))
-	value = lcgNext(value, int64(y))
-	value = lcgNext(value, int64(z))
-	value = lcgNext(value, int64(x))
-	value = lcgNext(value, int64(y))
-	value = lcgNext(value, int64(z))
-	jx := fuzzyJitter(value)
-	value = lcgNext(value, seed)
-	jy := fuzzyJitter(value)
-	value = lcgNext(value, seed)
-	jz := fuzzyJitter(value)
-	return squareFloat(dz+jz) + squareFloat(dy+jy) + squareFloat(dx+jx)
-}
-
 func lcgNext(seed, salt int64) int64 {
 	seed *= seed*6364136223846793005 + 1442695040888963407
 	return seed + salt
@@ -1264,14 +1245,6 @@ func fuzzyJitter(value int64) float64 {
 	// 1024 是 2 的幂，二进制补码下 (value>>24)&1023 与 Math.floorMod(value>>24, 1024) 逐位一致。
 	f := float64((value>>24)&1023) / 1024
 	return (f - 0.5) * 0.9
-}
-
-func floorMod64(value, modulus int64) int64 {
-	result := value % modulus
-	if result < 0 {
-		result += modulus
-	}
-	return result
 }
 
 func squareFloat(value float64) float64 { return value * value }
@@ -1312,12 +1285,4 @@ func quantizeCoord(value float64) int64 {
 		return 0
 	}
 	return int64(scaled)
-}
-
-// absInt64 是 Mth.abs(long)。
-func absInt64(value int64) int64 {
-	if value < 0 {
-		return -value
-	}
-	return value
 }

@@ -470,10 +470,6 @@ type specialBlockBuilder struct {
 	boxes  []beardBox
 }
 
-func newSpecialBlockBuilder() *specialBlockBuilder {
-	return &specialBlockBuilder{blocks: make(map[[3]int]structureBlockPlacement)}
-}
-
 func (b *specialBlockBuilder) set(x, y, z int, state SurfaceBlock) {
 	if b.blocks == nil {
 		b.blocks = make(map[[3]int]structureBlockPlacement)
@@ -492,14 +488,6 @@ func (b *specialBlockBuilder) set(x, y, z int, state SurfaceBlock) {
 		}
 	}
 	b.blocks[pos] = structureBlockPlacement{pos: pos, state: state}
-}
-
-func (b *specialBlockBuilder) setEntity(x, y, z int, state SurfaceBlock, entity GeneratedBlockEntity) {
-	b.set(x, y, z, state)
-	pos := [3]int{x, y, z}
-	block := b.blocks[pos]
-	block.entity = &entity
-	b.blocks[pos] = block
 }
 
 func (b *specialBlockBuilder) fill(x0, y0, z0, x1, y1, z1 int, state SurfaceBlock) {
@@ -552,4 +540,3 @@ var caveAirState = SurfaceBlock{Name: "minecraft:cave_air"}
 
 func planksState() SurfaceBlock { return SurfaceBlock{Name: "minecraft:oak_planks"} }
 func fenceState() SurfaceBlock  { return SurfaceBlock{Name: "minecraft:oak_fence"} }
-func railState() SurfaceBlock   { return SurfaceBlock{Name: "minecraft:rail"} }

@@ -20,10 +20,6 @@ type hugeMushroomConfiguration struct {
 	foliageRadius int
 }
 
-type coralConfiguration struct {
-	kind string
-}
-
 func parseHugeMushroomConfiguration(raw json.RawMessage) (*hugeMushroomConfiguration, error) {
 	var encoded struct {
 		CapProvider struct {

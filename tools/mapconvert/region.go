@@ -44,11 +44,6 @@ func writeZeroPadding(file *os.File, count int) error {
 	return nil
 }
 
-type regionChunk struct {
-	x, z int
-	data []byte // 未压缩 NBT 或 gmcs 负载（由调用方解释）
-}
-
 // readRegion 返回区域文件中的全部非空区块（未解压）。
 func readRegion(path string) (map[int][]byte, error) {
 	file, err := os.Open(path)

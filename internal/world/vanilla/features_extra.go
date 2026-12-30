@@ -148,11 +148,6 @@ func featureState(raw json.RawMessage) (SurfaceBlock, error) {
 	return parseFeatureSurfaceBlock(raw)
 }
 
-func featureReplaceable(block SurfaceBlock) bool {
-	return block.IsAir() || block.HasFluid() || block.Name == "minecraft:short_grass" || block.Name == "minecraft:tall_grass" ||
-		block.Name == "minecraft:fern" || block.Name == "minecraft:large_fern"
-}
-
 func (r *Router) placeSimpleRandomSelector(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, raw json.RawMessage, x, y, z int) {
 	r.features.jsonCacheMu.RLock()
 	choices, ok := r.features.simpleSelectorCache[string(raw)]
@@ -261,26 +256,8 @@ func vineSupport(block SurfaceBlock, towardSupport multifaceDirection) bool {
 	}
 }
 
-// placeGlowstoneBlob 对应 GlowstoneFeature：在顶部基岩/下界岩下方生成悬挂团。
-func (r *Router) placeGlowstoneBlob(chunk *GeneratedChunk, random *legacyRandom, x, y, z int) {
-	r.placeGlowstoneBlobInWorld(chunk, nil, random, x, y, z)
-}
-
 func (r *Router) placeNetherrackBlobs(chunk *GeneratedChunk, random *legacyRandom, raw json.RawMessage, x, y, z int) {
 	r.placeNetherrackBlobsInWorld(chunk, nil, random, raw, x, y, z)
-}
-
-// placeBasaltColumns 复刻 1.21.11 BasaltColumnsFeature：
-//
-//	reach = config.reach.sample
-//	clustered = nextFloat < 0.9
-//	radius = min(reach, clustered ? 5 : 8)
-//	count  = clustered ? 50 : 15
-//
-// 在原点周围 y 固定的方盒内随机取 count 个位置，按曼哈顿距离衰减，
-// 每个位置再采样高度生成一簇玄武岩柱；不是圆柱体。
-func (r *Router) placeBasaltColumns(chunk *GeneratedChunk, random *legacyRandom, raw json.RawMessage, x, y, z int) {
-	r.placeBasaltColumnsInWorld(chunk, nil, random, raw, x, y, z)
 }
 
 // basaltCannotPlaceOn 对应 BasaltColumnsFeature.CANNOT_PLACE_ON。
@@ -289,10 +266,6 @@ var basaltCannotPlaceOn = map[string]bool{
 	"minecraft:soul_sand": true, "minecraft:nether_bricks": true,
 	"minecraft:nether_brick_fence": true, "minecraft:nether_brick_stairs": true,
 	"minecraft:nether_wart": true, "minecraft:chest": true, "minecraft:spawner": true,
-}
-
-func (r *Router) placeBasaltPillar(chunk *GeneratedChunk, random *legacyRandom, x, y, z int) {
-	r.placeBasaltPillarInWorld(chunk, nil, random, x, y, z)
 }
 
 func (r *Router) placeBlockColumn(chunk *GeneratedChunk, random *legacyRandom, raw json.RawMessage, x, y, z int) {
@@ -395,14 +368,6 @@ func (r *Router) placeBlockColumnInWorld(chunk *GeneratedChunk, world *featureWo
 			placeZ += direction[2]
 		}
 	}
-}
-
-func (r *Router) placeHugeFungus(chunk *GeneratedChunk, random *legacyRandom, raw json.RawMessage, x, y, z int) {
-	r.placeHugeFungusInWorld(chunk, nil, random, raw, x, y, z)
-}
-
-func (r *Router) placeNetherForestVegetation(chunk *GeneratedChunk, random *legacyRandom, raw json.RawMessage, x, y, z int) {
-	r.placeNetherForestVegetationInWorld(chunk, nil, random, raw, x, y, z)
 }
 
 func (r *Router) placeSeaPickle(chunk *GeneratedChunk, random *legacyRandom, raw json.RawMessage, x, y, z int) {
@@ -673,40 +638,4 @@ func (r *Router) placeDesertWell(chunk *GeneratedChunk, x, y, z int) {
 
 func (r *Router) placeDelta(chunk *GeneratedChunk, random *legacyRandom, raw json.RawMessage, x, y, z int) {
 	r.placeDeltaInWorld(chunk, nil, random, raw, x, y, z)
-}
-
-// deltaCanPlace 等价 DeltaFeature.canPlace：当前位置不是 contents，且不在
-// 保护方块集合内；下方与四个水平邻居必须是实心，上方必须不是实心。
-func deltaCanPlace(chunk *GeneratedChunk, x, y, z int, contents string) bool {
-	if !chunk.InRange(x, y, z) {
-		return false
-	}
-	state := chunk.BlockAt(x, y, z)
-	if state.Name == contents {
-		return false
-	}
-	// DeltaFeature.CANNOT_PLACE_ON。
-	switch state.Name {
-	case "minecraft:lava", "minecraft:bedrock", "minecraft:magma_block",
-		"minecraft:soul_sand", "minecraft:nether_bricks", "minecraft:nether_brick_fence",
-		"minecraft:nether_brick_stairs", "minecraft:nether_wart",
-		"minecraft:chest", "minecraft:spawner":
-		return false
-	}
-	neighborAir := func(nx, ny, nz int) bool {
-		if !chunk.InRange(nx, ny, nz) {
-			return true
-		}
-		return chunk.BlockAt(nx, ny, nz).IsAir()
-	}
-	// 上方必须是空气；下方与四个水平邻居必须不是空气（水/岩浆也算非空气）。
-	if !neighborAir(x, y+1, z) {
-		return false
-	}
-	if neighborAir(x, y-1, z) ||
-		neighborAir(x+1, y, z) || neighborAir(x-1, y, z) ||
-		neighborAir(x, y, z+1) || neighborAir(x, y, z-1) {
-		return false
-	}
-	return true
 }
