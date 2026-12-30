@@ -981,12 +981,18 @@ func (w *World) Chunk(x, z int) (*Chunk, error) {
 // ForEachBlockEntity 遍历当前已加载区块中的方块实体。维度与坐标由 fn 的
 // 世界坐标参数给出；不触发区块加载。
 func (w *World) ForEachBlockEntity(fn func(dim Dimension, x, y, z int, entity BlockEntity)) {
+	var stackBuf [8]*Chunk
+	chunks := stackBuf[:0]
 	w.mu.RLock()
-	chunks := make([]*Chunk, 0, len(w.chunks))
 	for _, chunk := range w.chunks {
-		chunks = append(chunks, chunk)
+		if chunk.blockEntityCount.Load() > 0 {
+			chunks = append(chunks, chunk)
+		}
 	}
 	w.mu.RUnlock()
+	if len(chunks) == 0 {
+		return
+	}
 	for _, chunk := range chunks {
 		minX, minZ := chunk.X*SectionSize, chunk.Z*SectionSize
 		chunk.ForEachBlockEntity(func(x, y, z int, entity BlockEntity) {

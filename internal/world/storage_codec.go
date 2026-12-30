@@ -499,6 +499,7 @@ func decodeBlockEntities(payload []byte, offset int, chunk *Chunk, version uint1
 			chunk.blockEntities[index] = entity
 		}
 	}
+	chunk.blockEntityCount.Store(int32(len(chunk.blockEntities)))
 	return offset, nil
 }
 

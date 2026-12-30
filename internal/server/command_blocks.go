@@ -65,19 +65,20 @@ func (s *Server) refreshCommandBlock(w *world.World, dim world.Dimension, pos [3
 
 // tickCommandBlocks 每 tick 推进重复型命令方块并保持传送门/红石兼容。
 func (s *Server) tickCommandBlocks() {
-	s.worldMu.Lock()
-	worlds := make([]*world.World, 0, len(s.worlds))
+	var worldBuf [4]*world.World
+	s.worldMu.RLock()
+	worlds := worldBuf[:0]
 	for _, gameWorld := range s.worlds {
 		worlds = append(worlds, gameWorld)
 	}
-	s.worldMu.Unlock()
+	s.worldMu.RUnlock()
 	type entry struct {
 		dim    world.Dimension
 		pos    [3]int
 		state  uint16
 		entity world.BlockEntity
 	}
-	entries := make([]entry, 0)
+	var entries []entry
 	for _, gameWorld := range worlds {
 		gameWorld.ForEachBlockEntity(func(dim world.Dimension, x, y, z int, entity world.BlockEntity) {
 			state := gameWorld.BlockAtNoLoad(x, y, z)

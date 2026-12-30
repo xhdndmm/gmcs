@@ -243,12 +243,14 @@ func (c *Chunk) SetBlockEntity(x, y, z int, entity BlockEntity) {
 		if len(c.blockEntities) == 0 {
 			c.blockEntities = nil
 		}
+		c.blockEntityCount.Store(int32(len(c.blockEntities)))
 		return
 	}
 	if c.blockEntities == nil {
 		c.blockEntities = make(map[int]BlockEntity)
 	}
 	c.blockEntities[index] = entity
+	c.blockEntityCount.Store(int32(len(c.blockEntities)))
 }
 
 // SetBlockEntityItems 就地更新区块内坐标处方块实体的槽位（以及可选的传送冷却），
@@ -298,12 +300,14 @@ func (c *Chunk) SetBlockEntityItems(x, y, z int, typeID int32, src []ContainerIt
 		if len(c.blockEntities) == 0 {
 			c.blockEntities = nil
 		}
+		c.blockEntityCount.Store(int32(len(c.blockEntities)))
 		return
 	}
 	if c.blockEntities == nil {
 		c.blockEntities = make(map[int]BlockEntity)
 	}
 	c.blockEntities[index] = entity
+	c.blockEntityCount.Store(int32(len(c.blockEntities)))
 }
 
 // RemoveBlockEntity 删除区块内坐标处的方块实体数据。
@@ -317,6 +321,7 @@ func (c *Chunk) RemoveBlockEntity(x, y, z int) {
 	if len(c.blockEntities) == 0 {
 		c.blockEntities = nil
 	}
+	c.blockEntityCount.Store(int32(len(c.blockEntities)))
 }
 
 // SetTransferCooldown 就地更新区块内坐标处方块实体的传送冷却字段
@@ -342,22 +347,25 @@ func (c *Chunk) SetTransferCooldown(x, y, z int, cooldown int32) bool {
 		if len(c.blockEntities) == 0 {
 			c.blockEntities = nil
 		}
+		c.blockEntityCount.Store(int32(len(c.blockEntities)))
 		return true
 	}
 	c.blockEntities[index] = entity
+	c.blockEntityCount.Store(int32(len(c.blockEntities)))
 	return true
 }
 
 // BlockEntityCount 返回区块中的方块实体数量。
 func (c *Chunk) BlockEntityCount() int {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	return len(c.blockEntities)
+	return int(c.blockEntityCount.Load())
 }
 
 // ForEachBlockEntity 遍历区块中的方块实体（顺序不确定）。回调在持有区块读锁时
 // 调用，不能回调内修改区块。
 func (c *Chunk) ForEachBlockEntity(fn func(x, y, z int, entity BlockEntity)) {
+	if c.blockEntityCount.Load() == 0 {
+		return
+	}
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	for index, entity := range c.blockEntities {

@@ -256,14 +256,17 @@ type loadedWorld struct {
 }
 
 // knownWorlds 返回当前已打开世界的快照。
-func (s *Server) knownWorlds() []loadedWorld {
-	s.worldMu.Lock()
-	defer s.worldMu.Unlock()
-	worlds := make([]loadedWorld, 0, len(s.worlds))
+func (s *Server) appendKnownWorlds(dst []loadedWorld) []loadedWorld {
+	s.worldMu.RLock()
 	for dim, w := range s.worlds {
-		worlds = append(worlds, loadedWorld{dim: dim, world: w})
+		dst = append(dst, loadedWorld{dim: dim, world: w})
 	}
-	return worlds
+	s.worldMu.RUnlock()
+	return dst
+}
+
+func (s *Server) knownWorlds() []loadedWorld {
+	return s.appendKnownWorlds(make([]loadedWorld, 0, 4))
 }
 
 // registerLoadedChunkBlocks 只扫描自上次调用以来新加载进内存的区块：
@@ -355,7 +358,8 @@ func (s *Server) registerLoadedChunkBlocks() {
 	}
 	var sectionsBuf [][2]int
 	var blocksBuf []world.FlaggedBlock
-	for _, loaded := range s.knownWorlds() {
+	var worldBuf [4]loadedWorld
+	for _, loaded := range s.appendKnownWorlds(worldBuf[:0]) {
 		pending := loaded.world.TakeLoadedChunks()
 		if len(pending) > chunkRegistrationBatch {
 			loaded.world.ReturnLoadedChunks(pending[chunkRegistrationBatch:])
@@ -427,7 +431,8 @@ func (s *Server) registerLoadedChunkBlocks() {
 
 // scanHoppers 全量扫描已加载区块中的漏斗方块并注册（低频兜底路径）。
 func (s *Server) scanHoppers() {
-	for _, loaded := range s.knownWorlds() {
+	var worldBuf [4]loadedWorld
+	for _, loaded := range s.appendKnownWorlds(worldBuf[:0]) {
 		for _, pos := range loaded.world.BlockStatePositions(isHopperState) {
 			s.registerHopper(loaded.dim, pos[0], pos[1], pos[2])
 		}

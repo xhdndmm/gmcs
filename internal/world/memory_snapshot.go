@@ -87,6 +87,7 @@ func restoreChunkFromSnapshot(c *Chunk, snap *chunkSnapshot) bool {
 	}
 	c.biomes = snap.biomes
 	c.blockEntities = cloneBlockEntities(snap.blockEntities)
+	c.blockEntityCount.Store(int32(len(c.blockEntities)))
 	c.heights = nil
 	c.revision = snap.revision
 	c.lightMu.Lock()
