@@ -37,7 +37,7 @@ func (s *Server) handleRecipeCommand(player *session, source commandSource, argu
 		player.tryWrite(protocol.EncodeSystemChat("未知操作：" + fields[0] + "（可用：give、take）"))
 		return
 	}
-	book := s.recipeBook
+	book := s.currentRecipeBook()
 	if book == nil {
 		player.tryWrite(protocol.EncodeSystemChat("配方书不可用：服务端缺少配方数据"))
 		return
@@ -154,13 +154,14 @@ func storedRecipeOverrides(player *session) []recipeOverrideRecord {
 // restoreRecipeOverrides 把 players.json 的配方覆盖恢复到会话；数据包中已不
 // 存在的配方名被丢弃（与 /recipe 的名字校验一致）。
 func (s *Server) restoreRecipeOverrides(player *session, records []recipeOverrideRecord) {
-	if s == nil || player == nil || s.recipeBook == nil || len(records) == 0 {
+	book := s.currentRecipeBook()
+	if player == nil || book == nil || len(records) == 0 {
 		return
 	}
 	player.recipeMu.Lock()
 	defer player.recipeMu.Unlock()
 	for _, record := range records {
-		name, displayIDs := s.recipeBook.lookupRecipe(record.Name)
+		name, displayIDs := book.lookupRecipe(record.Name)
 		if len(displayIDs) == 0 {
 			continue
 		}
@@ -179,7 +180,7 @@ func (s *Server) playerRecipeRestorePackets(player *session) [][]byte {
 	if s.recipeBook == nil || len(overrides) == 0 {
 		return nil
 	}
-	book := s.recipeBook
+	book := s.currentRecipeBook()
 	names := make([]string, 0, len(overrides))
 	for name := range overrides {
 		names = append(names, name)

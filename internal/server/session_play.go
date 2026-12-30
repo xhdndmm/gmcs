@@ -150,10 +150,10 @@ func (s *session) runPlay() {
 	// 向客户端声明命令树，使聊天栏支持 /help、/list、/say、/spawn、/gamemode。
 	packets = append(packets, protocol.EncodeDeclareCommands(s.server.serverCommands(s)))
 	// 配方书：声明全部配方并下发显示条目（内容与玩家无关，预编码共享）。
-	if s.server.recipeBook != nil {
+	if book := s.server.currentRecipeBook(); book != nil {
 		packets = append(packets,
-			s.server.recipeBook.updateRecipes,
-			s.server.recipeBook.addPacket,
+			book.updateRecipes,
+			book.addPacket,
 			protocol.EncodeRecipeBookSettings(
 				protocol.RecipeBookSetting{}, protocol.RecipeBookSetting{},
 				protocol.RecipeBookSetting{}, protocol.RecipeBookSetting{}),

@@ -7,6 +7,7 @@ package server
 import (
 	"cmp"
 	"context"
+	"log/slog"
 	"math"
 	"runtime"
 	"slices"
@@ -221,13 +222,12 @@ func (s *RegionScheduler) RegionForChunk(dim world.Dimension, pos world.ChunkPos
 // 若目标区块尚未归属任何活跃区域，返回 false。
 func (s *RegionScheduler) RouteTask(task RegionTask) bool {
 	s.mu.RLock()
+	defer s.mu.RUnlock()
 	id, ok := s.chunkIndex[RegionChunkKey{Dim: task.TargetDim, Pos: task.TargetChunk}]
 	if !ok {
-		s.mu.RUnlock()
 		return false
 	}
 	region := s.regions[id]
-	s.mu.RUnlock()
 	if region == nil {
 		return false
 	}
@@ -512,7 +512,14 @@ func (s *RegionScheduler) TickAll(ctx context.Context, tickFn func(region *TickR
 				r := regions[idx]
 				inbound := r.mailbox.Drain(buf, 0)
 				start := time.Now()
-				tickFn(r, inbound)
+				func() {
+					defer func() {
+						if rec := recover(); rec != nil {
+							slog.Error("region worker panic recovered", "region", r.ID, "dim", r.Dim, "panic", rec)
+						}
+					}()
+					tickFn(r, inbound)
+				}()
 				elapsed := time.Since(start).Nanoseconds()
 				r.LastTickNanos.Store(elapsed)
 				r.TickCount.Add(1)

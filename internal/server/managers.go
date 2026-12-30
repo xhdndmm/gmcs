@@ -135,6 +135,7 @@ type commandStateManager struct {
 	// dataStorage 保存 /data storage 命名空间数据（持久化到 data_storage.json）。
 	dataStorageMu sync.RWMutex
 	dataStorage   map[string]map[string]any
+	snapshotMu    sync.Mutex
 	// stopwatchMu 保护 /stopwatch 秒表状态（见 commands_stopwatch.go）。
 	stopwatchMu  sync.Mutex
 	stopwatches  map[string]time.Time

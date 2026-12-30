@@ -200,7 +200,7 @@ func (s *Server) reloadAllDatapacks() error {
 
 func (s *Server) syncRecipeBookToOnlinePlayers() {
 	s.recipeBookMu.RLock()
-	book := s.recipeBook
+	book := s.currentRecipeBook()
 	s.recipeBookMu.RUnlock()
 	if book == nil {
 		return
@@ -267,15 +267,22 @@ func (s *Server) reloadCustomRecipes() error {
 				if _, err := os.Stat(recipeDir); err != nil {
 					continue
 				}
+				var budget datapackReadBudget
 				err := filepath.WalkDir(recipeDir, func(path string, d fs.DirEntry, walkErr error) error {
-					if walkErr != nil || d.IsDir() || !strings.HasSuffix(strings.ToLower(d.Name()), ".json") {
+					if walkErr != nil {
 						return walkErr
+					}
+					if d.Type()&fs.ModeSymlink != 0 {
+						return nil // 拒绝跟随符号链接，防止读取世界目录外文件
+					}
+					if d.IsDir() || !strings.HasSuffix(strings.ToLower(d.Name()), ".json") {
+						return nil
 					}
 					rel, err := filepath.Rel(recipeDir, path)
 					if err != nil {
 						return err
 					}
-					raw, err := os.ReadFile(path)
+					raw, err := readDatapackFileLimited(path, &budget)
 					if err != nil {
 						return err
 					}

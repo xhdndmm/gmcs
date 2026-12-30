@@ -215,24 +215,29 @@ func (s *Server) acquirePreAuth(ip string) *preAuthLease {
 func (s *Server) serveClient(conn net.Conn) {
 	defer s.wg.Done()
 	ip := remoteIP(conn)
-	if !s.rateLimiter.AllowHandshake(ip, time.Now()) {
-		_ = conn.Close()
-		s.mu.Lock()
-		delete(s.conns, conn)
-		s.mu.Unlock()
-		<-s.clients
-		return
+	var lease *preAuthLease
+	// Velocity 代理模式下所有玩家共享代理源 IP：前置连接限流/预认证配额在代理侧豁免，
+	// 真实客户端 IP 在 Velocity HMAC 校验后执行封禁与限流检查。
+	if !s.config.VelocityForwardingEnabled {
+		if !s.rateLimiter.AllowHandshake(ip, time.Now()) {
+			_ = conn.Close()
+			s.mu.Lock()
+			delete(s.conns, conn)
+			s.mu.Unlock()
+			<-s.clients
+			return
+		}
+		lease = s.acquirePreAuth(ip)
+		if lease == nil {
+			_ = conn.Close()
+			s.mu.Lock()
+			delete(s.conns, conn)
+			s.mu.Unlock()
+			<-s.clients
+			return
+		}
+		defer lease.release()
 	}
-	lease := s.acquirePreAuth(ip)
-	if lease == nil {
-		_ = conn.Close()
-		s.mu.Lock()
-		delete(s.conns, conn)
-		s.mu.Unlock()
-		<-s.clients
-		return
-	}
-	defer lease.release()
 	defer func() {
 		_ = conn.Close()
 		s.mu.Lock()

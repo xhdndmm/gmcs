@@ -308,6 +308,17 @@ func (s *Server) buildRecipeBook() {
 		"propertySets", len(propertySets), "stonecutter", len(stonecutter), "bookEntries", len(addList), "specialEntries", len(specialDisplays))
 }
 
+// currentRecipeBook 并发安全地读取当前配方书快照（配合配方热重载写锁）。
+func (s *Server) currentRecipeBook() *recipeBook {
+	if s == nil {
+		return nil
+	}
+	s.recipeBookMu.RLock()
+	book := s.recipeBook
+	s.recipeBookMu.RUnlock()
+	return book
+}
+
 // lookupRecipe 解析 /recipe 的配方名：缺省命名空间补 minecraft，
 // 返回规范化后的注册名与全部匹配的显示编号（同名配方可能有多条显示）。
 // 原版 /recipe give|take 支持 "*" 表示全部配方，这里返回全部显示编号。
@@ -341,10 +352,10 @@ func (b *recipeBook) lookupRecipe(name string) (string, []int32) {
 // 已知限制：玩家数据模型没有配方解锁集合，进入世界时仍会一次性下发全部
 // 配方（见 buildRecipeBook），因此这里只对当前会话做增量解锁。
 func (s *Server) unlockRecipeForPlayer(player *session, recipeName string) bool {
-	if s == nil || player == nil || s.recipeBook == nil {
+	book := s.currentRecipeBook()
+	if player == nil || book == nil {
 		return false
 	}
-	book := s.recipeBook
 	_, displayIDs := book.lookupRecipe(recipeName)
 	if len(displayIDs) == 0 {
 		return false
@@ -380,7 +391,7 @@ func (s *Server) unlockRecipeForPlayer(player *session, recipeName string) bool 
 // 锻造台 smithing_transform 与 smithing_trim。
 // 由会话读循环调用。
 func (s *Server) handlePlaceRecipe(player *session, windowID, displayID int32, useMaxItems bool) {
-	book := s.recipeBook
+	book := s.currentRecipeBook()
 	if book == nil || displayID < 0 || int(displayID) >= len(book.entries) {
 		return
 	}
