@@ -143,6 +143,13 @@ func (r *Router) placeSculkPatchInWorld(chunk *GeneratedChunk, world *featureWor
 	if err != nil {
 		return
 	}
+	r.placeSculkPatchWithConfig(chunk, world, random, config, x, y, z)
+}
+
+func (r *Router) placeSculkPatchWithConfig(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, config *sculkPatchConfiguration, x, y, z int) {
+	if config == nil {
+		return
+	}
 	if !r.sculkCanSpreadFromAt(chunk, world, x, y, z) {
 		return
 	}

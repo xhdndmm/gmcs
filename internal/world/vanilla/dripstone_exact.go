@@ -411,6 +411,10 @@ columns:
 
 func (r *Router) placeLargeDripstoneWithView(view dripstoneBlockAccess, chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, raw json.RawMessage, x, y, z int) {
 	cfg := parseLargeDripstoneConfiguration(raw)
+	r.placeLargeDripstoneWithConfig(view, chunk, world, random, cfg, x, y, z)
+}
+
+func (r *Router) placeLargeDripstoneWithConfig(view dripstoneBlockAccess, chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, cfg largeDripstoneConfiguration, x, y, z int) {
 	if !dripstoneIsAirOrWater(view.BlockAt(x, y, z)) {
 		return
 	}
@@ -699,6 +703,10 @@ func (r *Router) placeDripstoneClusterColumn(view dripstoneBlockAccess, random *
 
 func (r *Router) placeDripstoneClusterWithView(view dripstoneBlockAccess, random *legacyRandom, raw json.RawMessage, x, y, z int) {
 	cfg := parseDripstoneClusterConfiguration(raw)
+	r.placeDripstoneClusterWithConfig(view, random, cfg, x, y, z)
+}
+
+func (r *Router) placeDripstoneClusterWithConfig(view dripstoneBlockAccess, random *legacyRandom, cfg dripstoneClusterConfiguration, x, y, z int) {
 	if !dripstoneIsAirOrWater(view.BlockAt(x, y, z)) {
 		return
 	}
@@ -804,6 +812,10 @@ func pointedDripstonePatch(view dripstoneBlockAccess, random *legacyRandom, cfg 
 
 func (r *Router) placePointedDripstoneWithView(view dripstoneBlockAccess, random *legacyRandom, raw json.RawMessage, x, y, z int) {
 	cfg := parsePointedDripstoneConfiguration(raw)
+	r.placePointedDripstoneWithConfig(view, random, cfg, x, y, z)
+}
+
+func (r *Router) placePointedDripstoneWithConfig(view dripstoneBlockAccess, random *legacyRandom, cfg pointedDripstoneConfiguration, x, y, z int) {
 	direction, ok := pointedDripstoneTipDirection(view, x, y, z, random)
 	if !ok {
 		return

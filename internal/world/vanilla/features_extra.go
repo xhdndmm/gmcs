@@ -16,6 +16,7 @@ import (
 type extraFeature struct {
 	kind   string
 	config json.RawMessage
+	parsed any
 }
 
 func (f *extraFeature) hasRuntime() bool { return f != nil }
@@ -60,7 +61,20 @@ func parseExtraFeature(kind string, config json.RawMessage) (*extraFeature, bool
 		"minecraft:coral_claw",
 		"minecraft:coral_mushroom",
 		"minecraft:void_start_platform":
-		return &extraFeature{kind: kind, config: config}, true
+		ef := &extraFeature{kind: kind, config: config}
+		switch kind {
+		case "minecraft:sculk_patch":
+			if cfg, err := parseSculkPatchConfiguration(config); err == nil {
+				ef.parsed = cfg
+			}
+		case "minecraft:large_dripstone":
+			ef.parsed = parseLargeDripstoneConfiguration(config)
+		case "minecraft:dripstone_cluster":
+			ef.parsed = parseDripstoneClusterConfiguration(config)
+		case "minecraft:pointed_dripstone":
+			ef.parsed = parsePointedDripstoneConfiguration(config)
+		}
+		return ef, true
 	default:
 		return nil, false
 	}
@@ -123,13 +137,13 @@ func (r *Router) placeExtra(chunk *GeneratedChunk, world *featureWorld, random *
 	case "minecraft:monster_room":
 		r.placeMonsterRoomInWorld(chunk, world, random, x, y, z)
 	case "minecraft:large_dripstone":
-		r.placeLargeDripstoneInWorld(world, chunk, random, feature.config, x, y, z)
+		r.placeLargeDripstoneExtra(world, chunk, random, feature, x, y, z)
 	case "minecraft:dripstone_cluster":
-		r.placeDripstoneClusterInWorld(world, chunk, random, feature.config, x, y, z)
+		r.placeDripstoneClusterExtra(world, chunk, random, feature, x, y, z)
 	case "minecraft:pointed_dripstone":
-		r.placePointedDripstoneInWorld(world, chunk, random, feature.config, x, y, z)
+		r.placePointedDripstoneExtra(world, chunk, random, feature, x, y, z)
 	case "minecraft:sculk_patch":
-		r.placeSculkPatchInWorld(chunk, world, random, feature.config, x, y, z)
+		r.placeSculkPatchExtra(chunk, world, random, feature, x, y, z)
 	case "minecraft:root_system":
 		r.placeRootSystem(chunk, random, feature.config, x, y, z)
 	case "minecraft:huge_brown_mushroom", "minecraft:huge_red_mushroom":
@@ -638,4 +652,48 @@ func (r *Router) placeDesertWell(chunk *GeneratedChunk, x, y, z int) {
 
 func (r *Router) placeDelta(chunk *GeneratedChunk, random *legacyRandom, raw json.RawMessage, x, y, z int) {
 	r.placeDeltaInWorld(chunk, nil, random, raw, x, y, z)
+}
+
+func (r *Router) placeLargeDripstoneExtra(world *featureWorld, chunk *GeneratedChunk, random *legacyRandom, feature extraFeature, x, y, z int) {
+	if cfg, ok := feature.parsed.(largeDripstoneConfiguration); ok {
+		view := dripstoneBlockAccess(chunk)
+		if world != nil {
+			view = world
+		}
+		r.placeLargeDripstoneWithConfig(view, chunk, world, random, cfg, x, y, z)
+		return
+	}
+	r.placeLargeDripstoneInWorld(world, chunk, random, feature.config, x, y, z)
+}
+
+func (r *Router) placeDripstoneClusterExtra(world *featureWorld, chunk *GeneratedChunk, random *legacyRandom, feature extraFeature, x, y, z int) {
+	if cfg, ok := feature.parsed.(dripstoneClusterConfiguration); ok {
+		view := dripstoneBlockAccess(chunk)
+		if world != nil {
+			view = world
+		}
+		r.placeDripstoneClusterWithConfig(view, random, cfg, x, y, z)
+		return
+	}
+	r.placeDripstoneClusterInWorld(world, chunk, random, feature.config, x, y, z)
+}
+
+func (r *Router) placePointedDripstoneExtra(world *featureWorld, chunk *GeneratedChunk, random *legacyRandom, feature extraFeature, x, y, z int) {
+	if cfg, ok := feature.parsed.(pointedDripstoneConfiguration); ok {
+		view := dripstoneBlockAccess(chunk)
+		if world != nil {
+			view = world
+		}
+		r.placePointedDripstoneWithConfig(view, random, cfg, x, y, z)
+		return
+	}
+	r.placePointedDripstoneInWorld(world, chunk, random, feature.config, x, y, z)
+}
+
+func (r *Router) placeSculkPatchExtra(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, feature extraFeature, x, y, z int) {
+	if cfg, ok := feature.parsed.(*sculkPatchConfiguration); ok && cfg != nil {
+		r.placeSculkPatchWithConfig(chunk, world, random, cfg, x, y, z)
+		return
+	}
+	r.placeSculkPatchInWorld(chunk, world, random, feature.config, x, y, z)
 }

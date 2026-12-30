@@ -1469,25 +1469,31 @@ var multifaceDirections = [6]multifaceDirection{
 // multifaceConfigDirections 对应 MultifaceGrowthConfiguration 构造的 i 列表：
 // 先 ceiling(up)，再 floor(down)，最后 wall 按 Plane.HORIZONTAL 顺序
 // (north, east, south, west)。
-func multifaceConfigDirections(configuration multifaceConfiguration) []multifaceDirection {
-	list := make([]multifaceDirection, 0, 6)
+func multifaceConfigDirectionsInto(dst *[6]multifaceDirection, configuration multifaceConfiguration) []multifaceDirection {
+	n := 0
 	if configuration.ceiling {
-		list = append(list, multifaceDirections[1])
+		dst[n] = multifaceDirections[1]
+		n++
 	}
 	if configuration.floor {
-		list = append(list, multifaceDirections[0])
+		dst[n] = multifaceDirections[0]
+		n++
 	}
 	if configuration.wall {
-		list = append(list, multifaceDirections[2], multifaceDirections[5], multifaceDirections[3], multifaceDirections[4])
+		dst[n] = multifaceDirections[2]
+		dst[n+1] = multifaceDirections[5]
+		dst[n+2] = multifaceDirections[3]
+		dst[n+3] = multifaceDirections[4]
+		n += 4
 	}
-	return list
+	return dst[:n]
 }
 
-// shuffleMultifaceDirections 复刻 Util.shuffledCopy（bhs.c）：
-// i 从 size 递减到 2，j = nextInt(i)，交换 i-1 与 j。
-func shuffleMultifaceDirections(list []multifaceDirection, random *legacyRandom) []multifaceDirection {
-	out := append([]multifaceDirection(nil), list...)
-	for i := len(out); i > 1; i-- {
+// shuffleMultifaceDirectionsInto 复刻 Util.shuffledCopy（bhs.c），写入调用方栈缓冲避免堆分配。
+func shuffleMultifaceDirectionsInto(dst *[6]multifaceDirection, list []multifaceDirection, random *legacyRandom) []multifaceDirection {
+	n := copy(dst[:], list)
+	out := dst[:n]
+	for i := n; i > 1; i-- {
 		j := random.nextIntBounded(i)
 		out[i-1], out[j] = out[j], out[i-1]
 	}
@@ -1510,7 +1516,8 @@ func (r *Router) placeMultifaceInWorld(chunk *GeneratedChunk, world *featureWorl
 	if world == nil {
 		world = r.newFeatureWorld(chunk)
 	}
-	baseDirs := multifaceConfigDirections(configuration)
+	var baseBuf [6]multifaceDirection
+	baseDirs := multifaceConfigDirectionsInto(&baseBuf, configuration)
 	if len(baseDirs) == 0 {
 		return
 	}
@@ -1545,7 +1552,8 @@ func (r *Router) placeMultifaceInWorld(chunk *GeneratedChunk, world *featureWorl
 	}
 	var spread func(posX, posY, posZ int, placed SurfaceBlock, face multifaceDirection)
 	spread = func(posX, posY, posZ int, placed SurfaceBlock, face multifaceDirection) {
-		all := shuffleMultifaceDirections(multifaceDirections[:], random)
+		var allBuf [6]multifaceDirection
+		all := shuffleMultifaceDirectionsInto(&allBuf, multifaceDirections[:], random)
 		for _, other := range all {
 			if other.axis == face.axis {
 				continue
@@ -1597,7 +1605,8 @@ func (r *Router) placeMultifaceInWorld(chunk *GeneratedChunk, world *featureWorl
 	if !isPlaceableState(state, false) {
 		return
 	}
-	shuffled := shuffleMultifaceDirections(baseDirs, random)
+	var shufBuf [6]multifaceDirection
+	shuffled := shuffleMultifaceDirectionsInto(&shufBuf, baseDirs, random)
 	if placeGrowth(x, y, z, state, shuffled) {
 		return
 	}
@@ -1613,13 +1622,15 @@ func (r *Router) placeMultifaceInWorld(chunk *GeneratedChunk, world *featureWorl
 		// 失败时不修改世界也不消耗随机数，重复 20 次没有可观察差异，这里
 		// 只检查一次，避免错误地向外延伸 20 格（会多生成大量 glow_lichen）。
 		px, py, pz := x+dir.dx, y+dir.dy, z+dir.dz
-		filtered := make([]multifaceDirection, 0, len(baseDirs))
+		var filtBuf, dirsBuf [6]multifaceDirection
+		filtered := filtBuf[:0]
+		oppName := multifaceDirections[dir.opposite].name
 		for _, candidate := range baseDirs {
-			if candidate.name != multifaceDirections[dir.opposite].name {
+			if candidate.name != oppName {
 				filtered = append(filtered, candidate)
 			}
 		}
-		dirs := shuffleMultifaceDirections(filtered, random)
+		dirs := shuffleMultifaceDirectionsInto(&dirsBuf, filtered, random)
 		current := world.BlockAt(px, py, pz)
 		if !isPlaceableState(current, true) {
 			continue
