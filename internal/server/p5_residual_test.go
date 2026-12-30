@@ -89,7 +89,7 @@ func TestP5MapVanillaNBTInterop(t *testing.T) {
 	}
 	defer instance.closeWorlds()
 	state := &mapState{
-		ID: 3, Scale: 2, Locked: true, Dimension: int(world.DimensionNether),
+		dirty: true, ID: 3, Scale: 2, Locked: true, Dimension: int(world.DimensionNether),
 		CenterX: 123, CenterZ: -456, Colors: make([]byte, mapFilePixels*mapFilePixels),
 	}
 	for i := range state.Colors {
@@ -949,7 +949,7 @@ func TestP5MapVanillaNBTExtraFieldsRoundTrip(t *testing.T) {
 	}
 	defer instance.closeWorlds()
 	state := &mapState{
-		ID: 7, Scale: 1, Locked: true, Dimension: int(world.DimensionOverworld),
+		dirty: true, ID: 7, Scale: 1, Locked: true, Dimension: int(world.DimensionOverworld),
 		CenterX: 10, CenterZ: 20, Colors: make([]byte, mapFilePixels*mapFilePixels),
 		TrackingPosition: true, UnlimitedTracking: true,
 		Banners: []mapBanner{{Pos: [3]int32{1, 64, 2}, Color: 14, Name: "base"}},
