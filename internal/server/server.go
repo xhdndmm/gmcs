@@ -574,6 +574,10 @@ type Server struct {
 	hibernateSince     atomic.Int64
 	hibernateCount     atomic.Int64
 	wakeCount          atomic.Int64
+	agentMu            sync.RWMutex
+	agents             map[string]*VirtualAgent
+	agentSnapshots     map[string]*MemorySnapshot
+	agentSnapSeq       atomic.Int64
 	weatherEnabled     bool
 
 	// 延迟光照重发队列（超大范围红石/爆炸分帧重发，不丢弃超额 dirty chunk）。
