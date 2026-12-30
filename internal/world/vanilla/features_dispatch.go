@@ -520,31 +520,10 @@ func (w *featureWorld) SetBlockID(x, y, z int, id uint16) {
 
 func (w *featureWorld) SetBlock(x, y, z int, block SurfaceBlock) {
 	minY := w.source.MinY
-	if y < minY || y >= minY+w.source.Height {
+	if y < minY || y >= minY+w.source.Height || !w.coversChunk(x, z) {
 		return
 	}
-	sx, sz, ok := w.chunkSlot(x, z)
-	if !ok {
-		return
-	}
-	// 越界位置由 source.SetBlock 写入 capture，不修改邻区块基础地形；
-	// overlay 让同一地物后续读取看到刚才的写入。中心区块内若 prior 有
-	// 更早邻区的覆盖，也要写入 overlay 才能遮住 prior。
-	if sx != 1 || sz != 1 {
-		w.overlay[makeBiomeKey(x, y, z)] = internBlock(block)
-		w.markOverlay(sx, sz, x, y, z, minY)
-	} else if w.priorColMask != nil {
-		yBit := uint32(1) << uint((y-minY)>>4)
-		col := ((z & 15) << 4) | (x & 15)
-		if (w.priorColMask[1][1][col] & yBit) != 0 {
-			key := makeBiomeKey(x, y, z)
-			if _, ok := w.prior[key]; ok {
-				w.overlay[key] = internBlock(block)
-				w.markOverlay(1, 1, x, y, z, minY)
-			}
-		}
-	}
-	w.source.SetBlock(x, y, z, block)
+	w.SetBlockID(x, y, z, internBlock(block))
 }
 
 // AnyOceanFloorAtLeast 在矩形范围内查找是否存在高度 >= threshold 的列。
