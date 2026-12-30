@@ -292,7 +292,11 @@ func bubbleColumnAt(w *world.World, x, y, z float64) (inColumn, upward bool) {
 	if _, ok := world.SectionIndex(by); !ok {
 		return false, false
 	}
-	name, ok := registry.BlockNameByState(w.BlockAtNoLoad(bx, by, bz))
+	state := w.BlockAtNoLoad(bx, by, bz)
+	if state == world.AirBlock {
+		return false, false
+	}
+	name, ok := registry.BlockNameByState(state)
 	if !ok || name != bubbleColumnBlockName {
 		return false, false
 	}

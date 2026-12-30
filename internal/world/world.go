@@ -1179,6 +1179,109 @@ func appendSectionMatches(result [][3]int, chunk *Chunk, pos ChunkPos, match fun
 	return result
 }
 
+// ScanLoadedBox 扫描 [minX..maxX]×[minY..maxY]×[minZ..maxZ] 内已加载区块中
+// 满足 match 的方块，并在释放区块读锁后逐个调用 visit。每个 section 先用调色板
+// 快速预筛，不含目标方块的 section 直接跳过，且不触发区块加载或地形生成。
+func (w *World) ScanLoadedBox(minX, minY, minZ, maxX, maxY, maxZ int, match func(uint16) bool, visit func(x, y, z int, state uint16)) {
+	if w == nil || match == nil || visit == nil || maxX < minX || maxY < minY || maxZ < minZ {
+		return
+	}
+	if minY < WorldMinY {
+		minY = WorldMinY
+	}
+	if maxY >= WorldMinY+WorldHeight {
+		maxY = WorldMinY + WorldHeight - 1
+	}
+	if maxY < minY {
+		return
+	}
+	minCX, maxCX := minX>>4, maxX>>4
+	minCZ, maxCZ := minZ>>4, maxZ>>4
+	s1, s2 := (minY-WorldMinY)>>4, (maxY-WorldMinY)>>4
+
+	type matchedBlock struct {
+		x, y, z int
+		state   uint16
+	}
+	var stackBuf [64]matchedBlock
+
+	for cx := minCX; cx <= maxCX; cx++ {
+		baseX := cx << 4
+		lx1 := minX - baseX
+		if lx1 < 0 {
+			lx1 = 0
+		}
+		lx2 := maxX - baseX
+		if lx2 >= SectionSize {
+			lx2 = SectionSize - 1
+		}
+		for cz := minCZ; cz <= maxCZ; cz++ {
+			w.mu.RLock()
+			chunk := w.chunks[ChunkPos{X: cx, Z: cz}]
+			w.mu.RUnlock()
+			if chunk == nil {
+				continue
+			}
+			baseZ := cz << 4
+			lz1 := minZ - baseZ
+			if lz1 < 0 {
+				lz1 = 0
+			}
+			lz2 := maxZ - baseZ
+			if lz2 >= SectionSize {
+				lz2 = SectionSize - 1
+			}
+			n := 0
+			var extra []matchedBlock
+			chunk.mu.RLock()
+			for si := s1; si <= s2; si++ {
+				sec := chunk.sections[si]
+				if sec == nil || sec.storage.allAir() || !sec.storage.mayContainState(match) {
+					continue
+				}
+				secBaseY := WorldMinY + si*SectionSize
+				ly1 := minY - secBaseY
+				if ly1 < 0 {
+					ly1 = 0
+				}
+				ly2 := maxY - secBaseY
+				if ly2 >= SectionSize {
+					ly2 = SectionSize - 1
+				}
+				for ly := ly1; ly <= ly2; ly++ {
+					yOff := ly << 8
+					wy := secBaseY + ly
+					for lz := lz1; lz <= lz2; lz++ {
+						yzOff := yOff | (lz << 4)
+						wz := baseZ + lz
+						for lx := lx1; lx <= lx2; lx++ {
+							state := sec.storage.at(yzOff | lx)
+							if state == AirBlock || !match(state) {
+								continue
+							}
+							m := matchedBlock{x: baseX + lx, y: wy, z: wz, state: state}
+							if n < len(stackBuf) {
+								stackBuf[n] = m
+								n++
+							} else {
+								extra = append(extra, m)
+							}
+						}
+					}
+				}
+			}
+			chunk.mu.RUnlock()
+			for i := 0; i < n; i++ {
+				m := stackBuf[i]
+				visit(m.x, m.y, m.z, m.state)
+			}
+			for _, m := range extra {
+				visit(m.x, m.y, m.z, m.state)
+			}
+		}
+	}
+}
+
 // ChunkAt 返回内存中已加载的区块；不在缓存中时返回 false，且不会触发
 // 加载或生成。供只读扫描（方块状态搜索、缓存键校验）使用。
 func (w *World) ChunkAt(pos ChunkPos) (*Chunk, bool) {

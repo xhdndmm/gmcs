@@ -829,8 +829,9 @@ type transferTarget struct {
 	// CrafterBlockEntity.canPlaceItem 对禁用槽位返回 false，漏斗/投掷器不得
 	// 向被开关关闭的合成器槽位插入物品。
 	disabledSlots uint16
-	// touched 记录被修改的槽位下标。
-	touched []int
+	// touched 记录被修改的槽位下标（常见单格/少量搬运复用 touchedBuf 避免堆分配）。
+	touched    []int
+	touchedBuf [4]int
 	// inner 是具体目标的提交逻辑。
 	inner transferCommit
 }
@@ -877,6 +878,9 @@ func (t *transferTarget) markTouched(index int) {
 			return
 		}
 	}
+	if t.touched == nil {
+		t.touched = t.touchedBuf[:0]
+	}
 	t.touched = append(t.touched, index)
 }
 
@@ -901,39 +905,48 @@ func (t *transferTarget) slotStackLimit(index int) int32 {
 	return t.items[index].MaxStack()
 }
 
+var (
+	transferSlots0    = []int{0}
+	transferSlots1    = []int{1}
+	transferSlots21   = []int{2, 1}
+	transferSlots3    = []int{3}
+	transferSlots0123 = []int{0, 1, 2, 3}
+	transferSlots0124 = []int{0, 1, 2, 4}
+)
+
 // slotsForFace 返回沿方向 dir 允许插入/抽取的槽位（原版 getSlotsForFace）。
 func (t *transferTarget) slotsForFace(dir string) []int {
 	switch t.kind {
 	case transferFurnace:
 		switch dir {
 		case "up":
-			return []int{0}
+			return transferSlots0
 		case "down":
-			return []int{2, 1}
+			return transferSlots21
 		default:
-			return []int{1}
+			return transferSlots1
 		}
 	case transferBrewing:
 		// 原版 BrewingStandBlockEntity.getSlotsForFace：上方只进材料，
 		// 下方可抽三个瓶子与材料，其余面可抽瓶子与燃料。
 		switch dir {
 		case "up":
-			return []int{3}
+			return transferSlots3
 		case "down":
-			return []int{0, 1, 2, 3}
+			return transferSlots0123
 		default:
-			return []int{0, 1, 2, 4}
+			return transferSlots0124
 		}
 	case transferComposterInput:
 		// 原版 InputContainer.getSlotsForFace：只有上方（level == 7 时无槽位）。
 		if dir == "up" && len(t.items) > 0 {
-			return []int{0}
+			return transferSlots0
 		}
 		return nil
 	case transferComposterOutput:
 		// 原版 OutputContainer.getSlotsForFace：只有下方。
 		if dir == "down" && len(t.items) > 0 {
-			return []int{0}
+			return transferSlots0
 		}
 		return nil
 	default:

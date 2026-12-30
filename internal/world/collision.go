@@ -413,15 +413,14 @@ func (w *World) CollectLoadedFluids(x0, y0, z0, x1, y1, z1 int, wantMask registr
 				lz2 = SectionSize - 1
 			}
 			chunk.mu.RLock()
-			// 快速检查：若重叠的所有段均为空或全空气，直接跳过整块。
-			hasNonAir := false
+			// 快速检查：按调色板掩码跳过不含目标流体的段（绝大多数陆地段直接跳过）。
+			var secMask uint32
 			for si := s1; si <= s2; si++ {
-				if sec := chunk.sections[si]; sec != nil && !sec.storage.allAir() {
-					hasNonAir = true
-					break
+				if sec := chunk.sections[si]; sec != nil && !sec.storage.allAir() && sectionMayContainKind(&sec.storage, wantMask) {
+					secMask |= 1 << uint(si)
 				}
 			}
-			if !hasNonAir {
+			if secMask == 0 {
 				chunk.mu.RUnlock()
 				continue
 			}
@@ -432,10 +431,10 @@ func (w *World) CollectLoadedFluids(x0, y0, z0, x1, y1, z1 int, wantMask registr
 					xzOff := zOff | lx
 				colLoop:
 					for si := s2; si >= s1; si-- {
-						sec := chunk.sections[si]
-						if sec == nil || sec.storage.allAir() {
+						if secMask&(1<<uint(si)) == 0 {
 							continue
 						}
+						sec := chunk.sections[si]
 						secBaseY := WorldMinY + si*SectionSize
 						ly1 := y0 - secBaseY
 						if ly1 < 0 {
@@ -478,4 +477,21 @@ func (w *World) CollectLoadedFluids(x0, y0, z0, x1, y1, z1 int, wantMask registr
 		}
 	}
 	return n, extra
+}
+
+// sectionMayContainKind 报告段调色板中是否可能含有满足 wantMask 的方块状态。
+func sectionMayContainKind(st *sectionStorage, wantMask registry.StateKind) bool {
+	switch {
+	case st.bits == 0:
+		return st.uniform != AirBlock && registry.StateKindOf(st.uniform)&wantMask != 0
+	case st.palette != nil:
+		for _, state := range st.palette {
+			if state != AirBlock && registry.StateKindOf(state)&wantMask != 0 {
+				return true
+			}
+		}
+		return false
+	default:
+		return true
+	}
 }

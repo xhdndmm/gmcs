@@ -533,8 +533,9 @@ func (s *Server) entityInNetherPortal(dim world.Dimension, x, y, z float64) bool
 	}
 	w := s.worldFor(dim)
 	bx, bz := int(math.Floor(x)), int(math.Floor(z))
-	return isNetherPortalState(w.BlockAtNoLoad(bx, int(math.Floor(y+0.1)), bz)) ||
-		isNetherPortalState(w.BlockAtNoLoad(bx, int(math.Floor(y+1)), bz))
+	feet, head := w.BlockPairNoLoad(bx, int(math.Floor(y+0.1)), int(math.Floor(y+1)), bz)
+	return (feet != world.AirBlock && isNetherPortalState(feet)) ||
+		(head != world.AirBlock && isNetherPortalState(head))
 }
 
 // netherPortalDestination 计算非玩家实体从 from 维度传送的目标坐标：

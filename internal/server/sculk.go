@@ -334,12 +334,23 @@ var sculkBlockRanges = sync.OnceValue(func() []sculkBlockRange {
 // sculkBlockKindOf 返回方块状态所属的 sculk 类别；非 sculk 方块返回 sculkBlockNone。
 // 区间表自校验失败时恒返回 sculkBlockNone。
 func sculkBlockKindOf(state uint16) sculkBlockKind {
-	for _, blockRange := range sculkBlockRanges() {
+	if state == world.AirBlock {
+		return sculkBlockNone
+	}
+	ranges := sculkBlockRanges()
+	if len(ranges) == 0 || state < ranges[0].start || state > ranges[len(ranges)-1].end {
+		return sculkBlockNone
+	}
+	for _, blockRange := range ranges {
 		if state >= blockRange.start && state <= blockRange.end {
 			return blockRange.kind
 		}
 	}
 	return sculkBlockNone
+}
+
+func isSculkBlockState(state uint16) bool {
+	return sculkBlockKindOf(state) != sculkBlockNone
 }
 
 // sculkSensorStateWithPhase 返回保留 power/waterlogged、只改 phase 的传感器
@@ -843,37 +854,29 @@ func (s *Server) scanSculkBlocks(dim world.Dimension, x, y, z float64, radius in
 		return
 	}
 	centerX, centerY, centerZ := int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))
-	var column [2*sculkMaxListenerRadius + 1]uint16
 	maxDistanceSquared := float64(radius * radius)
-	for dx := -radius; dx <= radius; dx++ {
-		for dz := -radius; dz <= radius; dz++ {
-			if float64(dx*dx+dz*dz) > maxDistanceSquared {
-				continue
+	w.ScanLoadedBox(
+		centerX-radius, centerY-radius, centerZ-radius,
+		centerX+radius, centerY+radius, centerZ+radius,
+		isSculkBlockState,
+		func(blockX, blockY, blockZ int, state uint16) {
+			dx := blockX - centerX
+			dz := blockZ - centerZ
+			horizSq := float64(dx*dx + dz*dz)
+			if horizSq > maxDistanceSquared {
+				return
 			}
-			blockX, blockZ := centerX+dx, centerZ+dz
-			if !w.ChunkLoaded(blockX, blockZ) {
-				continue
+			dy := float64(blockY) - y
+			if horizSq+dy*dy > maxDistanceSquared {
+				return
 			}
-			lowY, highY := centerY-radius, centerY+radius
-			count := w.LoadedColumn(blockX, lowY, highY, blockZ, column[:])
-			for i := 0; i < count; i++ {
-				state := column[i]
-				if state == world.AirBlock {
-					continue
-				}
-				kind := sculkBlockKindOf(state)
-				if kind == sculkBlockNone {
-					continue
-				}
-				blockY := lowY + i
-				dy := float64(blockY) - y
-				if float64(dx*dx+dz*dz)+dy*dy > maxDistanceSquared {
-					continue
-				}
-				visit([3]int{blockX, blockY, blockZ}, kind, state)
+			kind := sculkBlockKindOf(state)
+			if kind == sculkBlockNone {
+				return
 			}
-		}
-	}
+			visit([3]int{blockX, blockY, blockZ}, kind, state)
+		},
+	)
 }
 
 // deliverSculkVibrations 把一次振动投递给半径内的幽匿传感器；被激活的传感器
