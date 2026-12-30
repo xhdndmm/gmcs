@@ -3523,6 +3523,7 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	s.applySweepAttack(player, held, dim, m.ID, centerX, centerY, centerZ, px, pz, baseDamage, charge, crit)
 	// 攻击消耗疲劳度（与原版一致）。
 	player.addExhaustion(playerExhaustionAttack)
+	advancementTriggerPlayerHurtEntity(s, player, mobKinds[kind].name, "minecraft:player", false)
 	if died {
 		slog.Info("mob killed", "id", m.ID, "player", player.name)
 		s.incrementScoreboardCriteria(player.name, "totalKillCount", 1)

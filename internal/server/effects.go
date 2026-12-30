@@ -299,6 +299,7 @@ func (s *Server) applyPotionEffects(player *session, effects []registry.PotionEf
 	if health, food, saturation := player.healthStatus(); health > 0 {
 		packets = append(packets, protocol.EncodeUpdateHealth(health, food, saturation))
 	}
+	advancementTriggerEffectsChanged(s, player)
 	return packets
 }
 

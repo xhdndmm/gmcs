@@ -629,6 +629,7 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 		}
 	}
 
+	heldBeforeInteract := held
 	if consumed && player.gameModeID() != uint8(config.GameModeCreative) {
 		if bucketRemainder {
 			if bucket, err := item.FromName("minecraft:bucket", 1); err == nil {
@@ -645,12 +646,15 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 		}
 	}
 	x, y, z, dim := m.X, m.Y, m.Z, m.Dim
+	interactedKind, interactedBaby := m.Kind, m.Baby
 	s.entityMu.Unlock()
 
+	advancementTriggerPlayerInteractedWithEntity(s, player, mobKinds[interactedKind].name, interactedBaby, heldBeforeInteract)
 	if singlePandaBirth != nil {
 		s.addMobSpawnWithPandaGenes(singlePandaBirth.dim, mobPanda,
 			singlePandaBirth.x, singlePandaBirth.y, singlePandaBirth.z,
 			0, true, int(singlePandaBirth.main), int(singlePandaBirth.hidden), nil)
+		advancementTriggerBredAnimals(s, player, mobKinds[mobPanda].name, mobKinds[mobPanda].name, mobKinds[mobPanda].name)
 	}
 	if tamedAnimal {
 		// 原版 CriteriaTriggers.TAME_ANIMAL 在 TamableAnimal.tame 成功时触发；
