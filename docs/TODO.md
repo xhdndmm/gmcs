@@ -63,5 +63,5 @@
 #### 2.8.5 高并发 AI Agent / 强化学习仿真底座
 
 - [x] **无头极速步进模式（Headless Fast-Forward Tick）**：支持脱离 50ms 实时墙钟限制的手动 `Step(n)` 无阻塞步进推进与确定性 RNG 种子控制，单机支持多隔离世界实例并行全速仿真。
-- [ ] **毫秒级确定性世界快照与回滚**：实现内存级 Copy-on-Write 区块、实体与玩家状态快照（`SaveSnapshot` / `RestoreSnapshot`），支持 RL Episode 结束后在毫秒级无磁盘 I/O 确定性重置回初始状态。
+- [x] **毫秒级确定性世界快照与回滚**：实现内存级 Copy-on-Write 区块、实体与玩家状态快照（`SaveSnapshot` / `RestoreSnapshot`），支持 RL Episode 结束后在毫秒级无磁盘 I/O 确定性重置回初始状态。
 - [ ] **Agent 观测与动作控制 API（HTTP/gRPC）**：提供无需真实客户端渲染的虚拟 Agent 接入层与简洁观测/动作控制接口（局部体素网格、实体/背包/生命饥饿状态观测 + 移动/视角/挖掘/放置/使用/攻击原子动作），并附带 Gymnasium 风格客户端示例与吞吐基准。

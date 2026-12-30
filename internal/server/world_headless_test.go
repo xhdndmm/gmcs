@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"gmcs/internal/config"
+	"gmcs/internal/world"
 )
 
 func newTestHeadlessServer(t testing.TB, seed uint64) *Server {
@@ -98,5 +99,76 @@ func BenchmarkHeadlessStep1000(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		srv.Step(1000)
+	}
+}
+
+func TestHeadlessMemorySnapshotDeterministicReset(t *testing.T) {
+	srv := newTestHeadlessServer(t, 0x13579BDF)
+	w := srv.testWorld()
+	if _, err := w.Chunk(0, 0); err != nil {
+		t.Fatalf("load chunk (0,0): %v", err)
+	}
+	origBlock := w.BlockAt(2, 80, 2)
+
+	// Capture snapshot at tick 10
+	srv.Step(10)
+	snap := srv.SaveSnapshot()
+	baseHash := srv.DeterministicStateHash()
+
+	// Episode 1: mutate block and advance 100 ticks
+	if !w.SetBlock(2, 80, 2, world.DiamondOreBlock) {
+		t.Fatalf("SetBlock returned false")
+	}
+	if got := w.BlockAt(2, 80, 2); got != world.DiamondOreBlock {
+		t.Fatalf("expected DiamondOreBlock after SetBlock, got %d", got)
+	}
+	srv.Step(100)
+	ep1Hash := srv.DeterministicStateHash()
+
+	// Restore snapshot -> only modified chunk restored, state matches baseHash
+	restoredChunks, err := srv.RestoreSnapshot(snap)
+	if err != nil {
+		t.Fatalf("RestoreSnapshot: %v", err)
+	}
+	if restoredChunks == 0 {
+		t.Fatalf("expected at least 1 modified chunk restored")
+	}
+	if got := w.BlockAt(2, 80, 2); got != origBlock {
+		t.Fatalf("block after RestoreSnapshot = %d, want %d", got, origBlock)
+	}
+	if gotHash := srv.DeterministicStateHash(); gotHash != baseHash {
+		t.Fatalf("hash after RestoreSnapshot = %x, want %x", gotHash, baseHash)
+	}
+
+	// Episode 2: repeat exact same mutation + 100 ticks -> bit-for-bit identical hash
+	if !w.SetBlock(2, 80, 2, world.DiamondOreBlock) {
+		t.Fatalf("SetBlock ep2 returned false")
+	}
+	srv.Step(100)
+	ep2Hash := srv.DeterministicStateHash()
+	if ep2Hash != ep1Hash {
+		t.Fatalf("ep2 hash = %x, want ep1 hash %x", ep2Hash, ep1Hash)
+	}
+
+	// Nil snapshot must error
+	if _, err := srv.RestoreSnapshot(nil); err == nil {
+		t.Fatalf("RestoreSnapshot(nil) succeeded, want error")
+	}
+}
+
+func BenchmarkHeadlessRestoreSnapshot(b *testing.B) {
+	srv := newTestHeadlessServer(b, 2026)
+	w := srv.testWorld()
+	if _, err := w.Chunk(0, 0); err != nil {
+		b.Fatalf("load chunk: %v", err)
+	}
+	snap := srv.SaveSnapshot()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = w.SetBlock(2, 80, 2, world.StoneBlock)
+		if _, err := srv.RestoreSnapshot(snap); err != nil {
+			b.Fatalf("RestoreSnapshot: %v", err)
+		}
 	}
 }

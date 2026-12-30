@@ -5,11 +5,13 @@
 package server
 
 import (
+	"fmt"
 	"hash/fnv"
 	"math"
 	"sort"
 
 	"gmcs/internal/config"
+	"gmcs/internal/world"
 )
 
 const headlessFXSeedMix uint64 = 0x517CC1B727220A95
@@ -116,4 +118,156 @@ func (s *Server) DeterministicStateHash() uint64 {
 	s.entityMu.Unlock()
 
 	return h.Sum64()
+}
+
+// MemorySnapshot 保存服务器某一时刻的完整内存级仿真状态（零磁盘 I/O），
+// 用于 RL Episode 结束后的毫秒级确定性回滚。
+type MemorySnapshot struct {
+	GameTicks            int64
+	WorldAge             int64
+	RandState            uint64
+	FXRand               uint64
+	EntityIDs            int32
+	Weather              weatherState
+	MobSpawnTicks        [mobCategoryCount]int
+	MobVanillaSpawnTicks [vanillaMobCategoryTotal]int
+	WanderingTrader      wanderingTraderSpawner
+	Worlds               map[world.Dimension]*world.WorldMemorySnapshot
+	Mobs                 map[int32]mob
+	Items                map[int32]itemEntity
+	Crops                map[containerKey]struct{}
+	Farmlands            map[containerKey]struct{}
+	CopperBlocks         map[containerKey]struct{}
+	GrassSections        map[farmSection]struct{}
+	RandomTickSections   map[farmSection]*world.Chunk
+}
+
+func cloneContainerKeySet(src map[containerKey]struct{}) map[containerKey]struct{} {
+	dst := make(map[containerKey]struct{}, len(src))
+	for k := range src {
+		dst[k] = struct{}{}
+	}
+	return dst
+}
+
+// SaveSnapshot 捕获当前服务器所有维度已加载区块、实体、天气、随机流与刻计数的内存快照。
+func (s *Server) SaveSnapshot() *MemorySnapshot {
+	snap := &MemorySnapshot{
+		GameTicks:       s.gameTicks.Load(),
+		WorldAge:        s.worldAge.Load(),
+		RandState:       s.randState.Load(),
+		FXRand:          s.fxRand.Load(),
+		EntityIDs:       s.entityIDs.Load(),
+		WanderingTrader: s.wanderingTrader,
+	}
+
+	s.weatherMu.Lock()
+	snap.Weather = s.weather
+	s.weatherMu.Unlock()
+
+	s.worldMu.RLock()
+	snap.Worlds = make(map[world.Dimension]*world.WorldMemorySnapshot, len(s.worlds))
+	for dim, w := range s.worlds {
+		if w != nil {
+			snap.Worlds[dim] = w.CaptureMemorySnapshot()
+		}
+	}
+	s.worldMu.RUnlock()
+
+	s.entityMu.Lock()
+	snap.MobSpawnTicks = s.mobSpawnTicks
+	snap.MobVanillaSpawnTicks = s.mobVanillaSpawnTicks
+	snap.Mobs = make(map[int32]mob, len(s.mobs))
+	for id, m := range s.mobs {
+		if m != nil {
+			snap.Mobs[id] = *m
+		}
+	}
+	snap.Items = make(map[int32]itemEntity, len(s.items))
+	for id, it := range s.items {
+		if it != nil {
+			snap.Items[id] = *it
+		}
+	}
+	s.entityMu.Unlock()
+
+	s.farmMu.RLock()
+	snap.Crops = cloneContainerKeySet(s.crops)
+	snap.Farmlands = cloneContainerKeySet(s.farmlands)
+	snap.CopperBlocks = cloneContainerKeySet(s.copperBlocks)
+	snap.GrassSections = make(map[farmSection]struct{}, len(s.grassSections))
+	for k := range s.grassSections {
+		snap.GrassSections[k] = struct{}{}
+	}
+	snap.RandomTickSections = make(map[farmSection]*world.Chunk, len(s.randomTickSections))
+	for k, c := range s.randomTickSections {
+		snap.RandomTickSections[k] = c
+	}
+	s.farmMu.RUnlock()
+
+	return snap
+}
+
+// RestoreSnapshot 将服务器内存状态毫秒级回滚至指定 MemorySnapshot（无磁盘 I/O）。
+// 返回被恢复的已改动区块总数。
+func (s *Server) RestoreSnapshot(snap *MemorySnapshot) (int, error) {
+	if snap == nil {
+		return 0, fmt.Errorf("内存快照不能为空")
+	}
+
+	totalRestored := 0
+	s.worldMu.RLock()
+	for dim, wSnap := range snap.Worlds {
+		if w := s.worlds[dim]; w != nil {
+			n, err := w.RestoreMemorySnapshot(wSnap)
+			if err != nil {
+				s.worldMu.RUnlock()
+				return totalRestored, err
+			}
+			totalRestored += n
+		}
+	}
+	s.worldMu.RUnlock()
+
+	s.weatherMu.Lock()
+	s.weather = snap.Weather
+	s.weatherMu.Unlock()
+
+	s.entityMu.Lock()
+	s.mobSpawnTicks = snap.MobSpawnTicks
+	s.mobVanillaSpawnTicks = snap.MobVanillaSpawnTicks
+	clear(s.mobs)
+	for id, m := range snap.Mobs {
+		mc := m
+		s.mobs[id] = &mc
+	}
+	clear(s.items)
+	for id, it := range snap.Items {
+		ic := it
+		s.items[id] = &ic
+	}
+	s.entityMu.Unlock()
+
+	s.farmMu.Lock()
+	s.crops = cloneContainerKeySet(snap.Crops)
+	s.farmlands = cloneContainerKeySet(snap.Farmlands)
+	s.copperBlocks = cloneContainerKeySet(snap.CopperBlocks)
+	s.grassSections = make(map[farmSection]struct{}, len(snap.GrassSections))
+	for k := range snap.GrassSections {
+		s.grassSections[k] = struct{}{}
+	}
+	s.randomTickSections = make(map[farmSection]*world.Chunk, len(snap.RandomTickSections))
+	for k, c := range snap.RandomTickSections {
+		s.randomTickSections[k] = c
+	}
+	s.farmMu.Unlock()
+
+	s.wanderingTrader = snap.WanderingTrader
+	s.gameTicks.Store(snap.GameTicks)
+	s.worldAge.Store(snap.WorldAge)
+	s.randState.Store(snap.RandState)
+	s.fxRand.Store(snap.FXRand)
+	s.entityIDs.Store(snap.EntityIDs)
+
+	return totalRestored, nil
 }
