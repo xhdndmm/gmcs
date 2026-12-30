@@ -196,6 +196,23 @@
   截断（`TestSecurityRound4DialogInlineNBTStringTruncation`）；会话生命周期
   与玩家交互路径补充参数校验。
 
+### 18. 存档编码、数据存储与运维边界（第五轮）
+
+- 区块编码：修复保存缓冲区尺寸计算，玩家头颅 profile 属性与超长物品自定义名
+  不再造成编码越界/panic（`TestSecurityRound5ChunkPayloadPlayerHeadAndLongCustomNameNoPanic`）；
+  原版 NBT `TAG_List` 解码校验声明元素数与剩余字节，防止 16M 元素空列表
+  触发的内存放大（`TestSecurityRound5NBTListRemainingBytesCheck`）；
+  `GenerateRegion` 校验宽高上限，拒绝超大区域请求
+  （`TestSecurityRound5GenerateRegionBounds`）。
+- 命令与数据：`execute on` 分支同样计入 fork 上限；`data_storage` SNBT 解析
+  限制嵌套深度 64（`TestSecurityRound5DataStorageSNBTDepthLimit`）；
+  容器点击使用 CAS 校验，附魔台/末影箱/讲台/熔炉及窗口槽位访问补边界检查，
+  防止复制与越权写入。
+- 文件与网络：数据包加载与 `codeofconduct` 目录拒绝符号链接，避免读取
+  世界目录外文件（`TestSecurityRound5DatapackAndCodeOfConductRejectSymlinks`）；
+  F40 阶段协议包限流；HTTP 服务补读写超时与 favicon 缓存上限；
+  世界/关卡/地图/RAID 等保存路径统一原子写；配置文件读取增加大小限制。
+
 ## 仍存在的风险
 
 - 默认 `online_mode=false` 的离线模式仍按用户名派生 UUID；启动时若离线
@@ -235,3 +252,5 @@ go test -race ./... -count=1 -timeout=20m
 - `internal/server/security_round4_test.go`、`internal/protocol/security_round4_test.go`、
   `internal/item/security_round4_test.go`、`internal/world/region_security_round4_test.go`、
   `internal/world/vanilla/data_security_round4_test.go`（第四轮安全回归）
+- `internal/server/security_round5_test.go`、`internal/world/region_security_round5_test.go`、
+  `internal/world/vanilla/data_security_round5_test.go`（第五轮安全回归）
