@@ -478,18 +478,6 @@ func (s *Server) ensureDialogsLoaded() {
 	s.dialogsMu.Unlock()
 }
 
-func (s *Server) reloadDialogs() {
-	if s == nil {
-		return
-	}
-	defs, quick := loadDatapackDialogs(s.config.WorldDir)
-	s.dialogsMu.Lock()
-	s.dialogs = defs
-	s.dialogQuickActions = quick
-	s.dialogsLoaded = true
-	s.dialogsMu.Unlock()
-}
-
 func (s *Server) dialogByID(id string) (dialogDefinition, bool) {
 	s.ensureDialogsLoaded()
 	s.dialogsMu.RLock()
@@ -518,14 +506,6 @@ func (s *Server) showDialogToPlayer(player *session, dialogID string) bool {
 	nbt := encodeDialogInlineNBT(def)
 	player.tryWrite(protocol.EncodePlayShowDialog(-1, nbt))
 	return true
-}
-
-// clearDialogForPlayer 向玩家发送 ClearDialog 包关闭当前对话框。
-func (s *Server) clearDialogForPlayer(player *session) {
-	if player == nil {
-		return
-	}
-	player.tryWrite(protocol.EncodePlayClearDialog())
 }
 
 // handleCustomClickAction 处理客户端通过对话框按钮提交的 custom_click_action。

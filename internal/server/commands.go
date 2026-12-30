@@ -776,11 +776,6 @@ func (s *Server) handleTeleportFacingCommand(player *session, source commandSour
 	player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已将 %d 个实体传送到 (%.2f, %.2f, %.2f)", len(targets), x, y, z)))
 }
 
-// parseCommandRotation 解析 yaw（axis=0）或 pitch（axis=1），支持 ~ 相对值。
-func parseCommandRotation(player *session, text string, axis int) (float32, error) {
-	return parseCommandRotationFrom(commandSourceForSession(player), text, axis)
-}
-
 // parseCommandRotationFrom 使用指定命令来源解析朝向。
 func parseCommandRotationFrom(source commandSource, text string, axis int) (float32, error) {
 	base := source.yaw

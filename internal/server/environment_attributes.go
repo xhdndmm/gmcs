@@ -851,35 +851,6 @@ func (s *Server) envFloatAt(dim world.Dimension, biomeID, attrID string, dayTime
 	return val, found
 }
 
-// envStringAt 按“维度基础属性 -> 激活 Timelines -> 群系属性”顺序求值字符串环境属性。
-func (s *Server) envStringAt(dim world.Dimension, biomeID, attrID string, dayTime int64) (string, bool) {
-	normAttr := normalizeNamespacedID(attrID)
-	var val string
-	var found bool
-
-	dimCfg := s.dimensionEnvConfig(dim)
-	if entry, ok := dimCfg.Attributes[normAttr]; ok {
-		if str, err := parseEnvString(entry.Raw); err == nil {
-			val, found = str, true
-		}
-	}
-	if s != nil {
-		for _, tlID := range s.timelineActiveIDsForDimension(dim) {
-			if tv, ok := s.timelineStringAt(tlID, normAttr, dayTime, val); ok {
-				val, found = tv, true
-			}
-		}
-	}
-	if bCfg, ok := s.biomeEnvConfig(biomeID); ok {
-		if entry, ok := bCfg.Attributes[normAttr]; ok {
-			if str, err := parseEnvString(entry.Raw); err == nil {
-				val, found = str, true
-			}
-		}
-	}
-	return val, found
-}
-
 // envRawAt 按“维度基础属性 -> 群系属性”顺序返回复杂对象型环境属性（如 ambient_sounds/background_music/bed_rule）。
 func (s *Server) envRawAt(dim world.Dimension, biomeID, attrID string) (json.RawMessage, bool) {
 	normAttr := normalizeNamespacedID(attrID)

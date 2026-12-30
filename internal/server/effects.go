@@ -46,13 +46,6 @@ type effectSnapshot struct {
 	ShowIcon  bool
 }
 
-func (s *session) effectLocked(id int32) *mobEffectInstance {
-	if id < 0 || id >= mobEffectCount {
-		return nil
-	}
-	return &s.effects[id]
-}
-
 // hasEffect 报告玩家是否拥有某效果（等级存在即 true）。
 func (s *session) hasEffect(id int32) bool {
 	s.stateMu.Lock()
@@ -432,14 +425,6 @@ func (s *Server) tickPlayerEffects(players []*session) {
 			player.tryWrite(protocol.EncodeUpdateHealth(health, food, saturation))
 		}
 	}
-}
-
-// resistanceMultiplier 返回抗性提升的伤害倍率（每级 20%，5 级免疫）。
-func (s *session) resistanceMultiplier() float32 {
-	s.stateMu.Lock()
-	value := s.resistanceMultiplierLocked()
-	s.stateMu.Unlock()
-	return value
 }
 
 // resistanceMultiplierLocked 与 resistanceMultiplier 相同，调用方必须持有 stateMu。

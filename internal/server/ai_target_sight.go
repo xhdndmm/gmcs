@@ -11,37 +11,6 @@ import (
 	"gmcs/internal/world"
 )
 
-// aiTargetSightClear 报告生物眼睛与玩家眼睛之间是否有视线，供 tickMobs 的
-// 玩家扫描循环挑选“最近的可见玩家”使用。
-//
-// 原版多数敌对生物以 mustSee = true 的 NearestAttackableTargetGoal 索敌：
-// TargetingConditions 在扫描候选时调用 LivingEntity.hasLineOfSight，被方块
-// 挡住的玩家不会成为目标（也不会启动 PathFinderGoal）。gmcs 用下面的近似
-// 实现同样的效果：
-//   - 遮挡按碰撞形状判定（registry.BlockStateCollides）：空气、水、草、火把
-//     等无碰撞方块不挡视线；
-//   - 沿眼睛到眼睛的线段做 3D DDA 体素步进，薄墙不会被采样点漏掉；
-//   - 不把其它实体当作遮挡（原版 clip 同样只裁剪方块）。
-//
-// 这是近似而非完全一致：原版各生物 mustSee 的默认值并不统一（HurtByTargetGoal、
-// 主人保护的 Goal 都不要求视线），hasLineOfSight 也是按方块碰撞盒裁剪而不是
-// 整格判定。因此该判定只用于“未激怒时选择最近的可见玩家”；HurtByName 攻击者、
-// TargetName 保留目标、驯服狼的主人保护目标、铁傀儡/雪傀儡/狼的生物目标都不
-// 经过这里，仍可穿墙保持。
-func (s *Server) aiTargetSightClear(m *mob, px, py, pz float64) bool {
-	if m == nil {
-		// 没有实体就没有可判定的几何：按“不阻断”处理（调用方总会传入
-		// 扫描循环中的生物，这里只是防御）。
-		return true
-	}
-	w := s.worldFor(m.Dim)
-	if w == nil {
-		// 没有世界几何（未配置世界目录的轻量服务器）：不引入额外限制。
-		return true
-	}
-	return aiTargetSightSegmentClear(w, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
-}
-
 // aiTargetSightSegmentClear 用 3D DDA 体素步进检查线段是否被有碰撞形状的
 // 方块挡住。起点体素不参与判定（生物可能站在台阶/半砖上，眼睛所在整格与
 // 自身碰撞盒重叠）；终点体素参与判定，与原版 clip 命中终点所在方块一致

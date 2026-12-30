@@ -86,21 +86,6 @@ func (s *Server) ensureMobQueryIndexLocked() *mobQueryIndex {
 	return idx
 }
 
-// mobQueryCandidatesLocked 返回索引中的候选切片；tick 之外按 predicate 扫描
-// s.mobs 构造临时切片（仅测试/外部调用路径）。
-func (s *Server) mobQueryCandidatesLocked(indexed []*mob, idx *mobQueryIndex, match func(mobKind) bool) []*mob {
-	if idx != nil {
-		return indexed
-	}
-	var out []*mob
-	for _, m := range s.mobs {
-		if m != nil && match(m.Kind) {
-			out = append(out, m)
-		}
-	}
-	return out
-}
-
 // mobQueryStillPresentLocked 报告候选指针是否仍在 s.mobs 中（tick 中删除的
 // 生物不参与后续 AI 查询，与原逐次扫描一致）。调用方必须持有 entityMu。
 func (s *Server) mobQueryStillPresentLocked(candidate *mob) bool {

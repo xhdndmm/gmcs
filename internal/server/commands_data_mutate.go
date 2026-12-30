@@ -1667,15 +1667,6 @@ func parseCommandInt(value string) (int, error) {
 	return int(parsed), nil
 }
 
-func findFreeContainerSlot(items []world.ContainerItem) int {
-	for slot, item := range items {
-		if item.IsEmpty() {
-			return slot
-		}
-	}
-	return -1
-}
-
 // parseSimpleSNBT 解析无空格/无嵌套对象的简化 SNBT 复合值。
 func parseSimpleSNBT(raw string) (map[string]string, error) {
 	raw = strings.TrimSpace(raw)
@@ -3239,11 +3230,6 @@ func (s *Server) applyArmorStandCommand(entity commandEntity, apply func(*mob) [
 		}
 	}
 	return nil
-}
-
-func parseMannequinProfile(value string) (string, [16]byte, error) {
-	name, uuid, _, err := parseMannequinProfileWithProperties(value)
-	return name, uuid, err
 }
 
 func parseMannequinProfileWithProperties(value string) (string, [16]byte, []profileProperty, error) {

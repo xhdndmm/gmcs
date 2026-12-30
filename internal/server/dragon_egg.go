@@ -5,9 +5,6 @@
 package server
 
 import (
-	"math"
-
-	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
@@ -43,32 +40,4 @@ func (s *Server) teleportDragonEgg(w *world.World, dim world.Dimension, x, y, z 
 		return true
 	}
 	return false
-}
-
-// teleportShulker 在受击后寻找附近一小块可站立的空气，原地移动潜影贝。
-// 原版 Shulker 的传送还带音效和粒子；这里至少保证碰撞/客户端位置同步。
-func (s *Server) teleportShulker(m *mob) []byte {
-	if m == nil {
-		return nil
-	}
-	w := s.worldFor(m.Dim)
-	for attempt := 0; attempt < 16; attempt++ {
-		nx := m.X + float64(int(s.nextRandom()%9)-4)
-		ny := m.Y + float64(int(s.nextRandom()%9)-4)
-		nz := m.Z + float64(int(s.nextRandom()%9)-4)
-		if !s.insideBorder(nx, nz) {
-			continue
-		}
-		if w.BlockAtNoLoad(int(math.Floor(nx)), int(math.Floor(ny)), int(math.Floor(nz))) != world.AirBlock ||
-			w.BlockAtNoLoad(int(math.Floor(nx)), int(math.Floor(ny))+1, int(math.Floor(nz))) != world.AirBlock {
-			continue
-		}
-		below := w.BlockAtNoLoad(int(math.Floor(nx)), int(math.Floor(ny))-1, int(math.Floor(nz)))
-		if below == world.AirBlock || isWaterState(below) || isLavaState(below) {
-			continue
-		}
-		m.X, m.Y, m.Z = nx, ny, nz
-		return protocol.EncodeEntityPositionSync(m.ID, m.X, m.Y, m.Z, 0, 0, 0, m.Yaw, m.Pitch, true)
-	}
-	return nil
 }

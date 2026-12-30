@@ -318,12 +318,6 @@ func selectVillagerTrades(pool []villagerTrade, count int, random func(int) int)
 	return picked
 }
 
-// appendVillagerOffersForLevel 把某一等级选出的报价追加到 dst。1 级保留
-// 基础报价池里的全部条目（旧存档兼容），2–5 级每级取 2 条。
-func appendVillagerOffersForLevel(dst []merchantOffer, profession uint8, level int32, random func(int) int) []merchantOffer {
-	return appendVillagerOffersForLevelWithServer(dst, profession, level, random, nil)
-}
-
 func appendVillagerOffersForLevelWithServer(dst []merchantOffer, profession uint8, level int32, random func(int) int, server *Server) []merchantOffer {
 	pool := villagerLevelPool(profession, level)
 	count := 2

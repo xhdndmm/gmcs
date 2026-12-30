@@ -492,13 +492,6 @@ func readVanillaWorldSeed(worldDir string) (int64, bool, error) {
 
 // scoreboard.dat 兼容层 ----------------------------------------------------
 
-type vanillaScoreboardObjective struct {
-	Name         string
-	CriteriaName string
-	DisplayName  string
-	RenderType   int32
-}
-
 // scoreboardDisplayJSON 把 gmcs 的显示名转成原版组件 JSON 字符串。
 func scoreboardDisplayJSON(text string) string {
 	trimmed := strings.TrimSpace(text)
@@ -551,13 +544,6 @@ func teamCollisionName(value byte) string {
 	default:
 		return "always"
 	}
-}
-
-func teamColorName(value int32) string {
-	if value < 0 || int(value) >= len(teamColorNames) {
-		return "reset"
-	}
-	return teamColorNames[value]
 }
 
 // buildVanillaScoreboardData 从当前内存状态构造 scoreboard.dat 的 Data。

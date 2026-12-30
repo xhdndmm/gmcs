@@ -196,12 +196,6 @@ func (s *Server) barsConnectsTo(w *world.World, pos [3]int, dir string) bool {
 	return s.faceSturdy(state, oppositeDir(dir))
 }
 
-// copperBarsConnectsTo 是 barsConnectsTo 的兼容包装（历史上只检查铜栏杆；
-// 现在按 minecraft:bars 标签检查全部栏杆）。
-func (s *Server) copperBarsConnectsTo(w *world.World, pos [3]int, dir string) bool {
-	return s.barsConnectsTo(w, pos, dir)
-}
-
 // copperBarsLinkAt 按指定位置的邻居计算铜栏杆连接状态。
 func (s *Server) copperBarsLinkAt(w *world.World, pos [3]int) copperBarsLink {
 	return copperBarsLink{
@@ -270,11 +264,6 @@ func (s *Server) refreshBarsAt(dim world.Dimension, w *world.World, pos [3]int) 
 	if w.SetBlock(pos[0], pos[1], pos[2], next) {
 		s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))
 	}
-}
-
-// refreshCopperBars 是 refreshBarsAt 的兼容包装（现在同时刷新铁栏杆邻格）。
-func (s *Server) refreshCopperBars(dim world.Dimension, w *world.World, pos [3]int) {
-	s.refreshBarsAt(dim, w, pos)
 }
 
 // paneBarsMask 解码铁栏杆等 PlacementPanes 状态的连接 mask（north=1、east=2、

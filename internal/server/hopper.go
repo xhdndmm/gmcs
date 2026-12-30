@@ -164,19 +164,6 @@ func (s *Server) syncHopperCooldown(state *hopperState) {
 	gameWorld.SetTransferCooldown(pos[0], pos[1], pos[2], cooldown)
 }
 
-// hopperBlockEntityLocked 构造漏斗的方块实体数据；调用方持有 state.mu。
-func (s *Server) hopperBlockEntityLocked(state *hopperState) world.BlockEntity {
-	entity := world.BlockEntity{
-		TypeID:           state.typeID,
-		Items:            make([]world.ContainerItem, hopperSlots),
-		TransferCooldown: int32(state.cooldown),
-	}
-	for i, stack := range state.slots {
-		entity.Items[i] = containerItemFromStack(stack)
-	}
-	return entity
-}
-
 // destroyHopper 处理漏斗被破坏：移除运行时状态后按普通容器掉落内容。
 //
 // 这里不持有 containerTransferMu：搬运事务只会在“目标为箱子类容器”时取它，

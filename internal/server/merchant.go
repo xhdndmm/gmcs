@@ -305,13 +305,6 @@ func (b merchantSlotBacking) CanPlace(slot int, stack item.Stack) bool {
 	return offer.BuyB != nil && stack.ItemID == offer.BuyB.ItemID
 }
 
-// appendMerchantOffer 按原版 MerchantOffer 的流格式编码一份报价。第一个
-// 购买项使用 heroLevel 对应的调整后数量（与 merchantAdjustedBuy 的结算
-// 一致），其余字段保持存储值；传入的报价不会被修改。
-func appendMerchantOffer(dst []byte, offer merchantOffer, heroLevel int32) []byte {
-	return appendMerchantOfferWithReputation(dst, offer, heroLevel, 0)
-}
-
 func appendMerchantOfferWithReputation(dst []byte, offer merchantOffer, heroLevel, reputation int32) []byte {
 	dst = appendMerchantItemCost(dst, merchantPacketCost(merchantAdjustedBuyWithReputation(offer, heroLevel, reputation)))
 	dst = offer.Sell.AppendSlot(dst)

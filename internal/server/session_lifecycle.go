@@ -370,12 +370,6 @@ func (s *session) tryWritePooled(pf *protocol.PooledFrame) {
 	_ = s.writePooledFrame(pf)
 }
 
-// writeFrameCoalesced 与 writeFrame 相同，但标记为可聚合广播帧；Play
-// 阶段的写循环会在短窗口内合并多帧。登录/配置/测试等同步路径直接写。
-func (s *session) writeFrameCoalesced(frame []byte) error {
-	return s.writeFrameMode(frame, true)
-}
-
 func (s *session) writeFrameMode(frame []byte, coalesce bool) error {
 	if s.output != nil {
 		if coalesce {

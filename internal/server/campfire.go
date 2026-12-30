@@ -199,12 +199,6 @@ func standingCauldrons(w *world.World, x, y, z float64) (lava, water bool) {
 	return false, false
 }
 
-// standingLavaCauldron 报告实体脚部所在方块是否为岩浆锅。
-func standingLavaCauldron(w *world.World, x, y, z float64) bool {
-	lava, _ := standingCauldrons(w, x, y, z)
-	return lava
-}
-
 // registerCampfire 注册（或返回已有的）营火运行时状态。
 // 方块实体中已有的槽位与烹饪进度会被载入。由会话 goroutine 与 Tick 调用。
 func (s *Server) registerCampfire(dim world.Dimension, x, y, z int) *campfireState {

@@ -415,14 +415,6 @@ func (s *Server) damageThornsArmorSlot(player *session, slot int, stack item.Sta
 	player.damageInventoryItem(slot, 2)
 }
 
-// mobThornsReflect 结算生物被近战攻击后的荆棘反弹；每件带荆棘的护甲
-// 独立掷骰并累加伤害，触发时按原版 thorns.json 消耗 2 点耐久（尊重不灭附魔）。
-// 调用方必须持有 entityMu（读写 m.Equipment）。
-func (s *Server) mobThornsReflect(m *mob) float32 {
-	total, _ := s.mobThornsReflectWithPackets(m)
-	return total
-}
-
 // mobThornsReflectWithPackets 结算生物荆棘反弹与护甲耐久消耗，并返回需要广播的装备变更包。
 func (s *Server) mobThornsReflectWithPackets(m *mob) (float32, [][]byte) {
 	if m == nil {

@@ -36,15 +36,6 @@ type executeContext struct {
 	conditionResult commandResult
 }
 
-// executeStoreScore 是 /execute store result|success score 的写入目标。
-//
-// gmcs 的命令处理函数不返回数值结果，因此 result 与 success 目前都只能
-// 区分“命令成功派发（1）”与“命令不存在/无权限/条件不成立（0）”。
-type executeStoreScore struct {
-	holder    string
-	objective string
-}
-
 // handleExecuteCommand 实现 /execute 的核心子命令：
 //
 //	/execute as <targets> ...

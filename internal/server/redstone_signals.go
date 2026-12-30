@@ -398,14 +398,6 @@ func (s *Server) bestNeighborSignal(w *world.World, pos [3]int) int {
 	return best
 }
 
-// wirePowerAt 返回红石线当前位置的 power 属性（非红石线返回 0）。
-func (s *Server) wirePowerAt(w *world.World, pos [3]int) int {
-	if _, ok := world.SectionIndex(pos[1]); !ok {
-		return 0
-	}
-	return wirePowerOf(w.BlockAtNoLoad(pos[0], pos[1], pos[2]))
-}
-
 // diodeInputPower 返回中继器/比较器的“背面输入”强度（原版 DiodeBlock.getInputSignal）：
 // 输入方块位于 facing 方向，信号查询方向为 facing；红石线输入额外直接取其 power。
 //

@@ -37,29 +37,6 @@ func isCommandBlockState(state uint16) bool {
 	return commandBlockKind(state) != ""
 }
 
-func commandBlockFacingOffset(state uint16) [3]int {
-	_, props, ok := registry.StateProps(state)
-	if !ok {
-		return [3]int{0, 0, 1}
-	}
-	switch strings.ToLower(props["facing"]) {
-	case "north":
-		return [3]int{0, 0, -1}
-	case "south":
-		return [3]int{0, 0, 1}
-	case "west":
-		return [3]int{-1, 0, 0}
-	case "east":
-		return [3]int{1, 0, 0}
-	case "up":
-		return [3]int{0, 1, 0}
-	case "down":
-		return [3]int{0, -1, 0}
-	default:
-		return [3]int{0, 0, 1}
-	}
-}
-
 // refreshCommandBlock 在红石邻居变化时更新 powered 标志；脉冲型在上升沿
 // 立即执行，重复型由 tickCommandBlocks 在通电/自动状态持续执行。
 func (s *Server) refreshCommandBlock(w *world.World, dim world.Dimension, pos [3]int, state uint16) {

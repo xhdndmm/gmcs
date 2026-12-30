@@ -264,30 +264,6 @@ func commandDataMapFields(fields map[string]string) []commandDataField {
 	return out
 }
 
-func parseDataPath(path string) (string, int, error) {
-	path = strings.TrimSpace(path)
-	if path == "" {
-		return "", -1, fmt.Errorf("空路径")
-	}
-	open := strings.IndexByte(path, '[')
-	if open < 0 {
-		if strings.Contains(path, "]") {
-			return "", -1, fmt.Errorf("路径无效：%s", path)
-		}
-		return path, -1, nil
-	}
-	if !strings.HasSuffix(path, "]") {
-		return "", -1, fmt.Errorf("路径无效：%s", path)
-	}
-	key := strings.TrimSpace(path[:open])
-	indexText := path[open+1 : len(path)-1]
-	index, err := strconv.Atoi(indexText)
-	if err != nil || index < 0 {
-		return "", -1, fmt.Errorf("路径下标无效：%s", path)
-	}
-	return key, index, nil
-}
-
 // dataArrayElement 从简化的 [a,b] 或 [{...},{...}] 文本中取一个元素。
 func dataArrayElement(value string, index int) (string, bool) {
 	value = strings.TrimSpace(value)
@@ -998,9 +974,4 @@ func boolByte(value bool) int {
 		return 1
 	}
 	return 0
-}
-
-// sortDataFields 仅用于测试/诊断时稳定输出（正式输出保持字段顺序）。
-func sortDataFields(fields []commandDataField) {
-	sort.SliceStable(fields, func(i, j int) bool { return fields[i].key < fields[j].key })
 }

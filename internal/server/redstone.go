@@ -307,13 +307,6 @@ func (s *Server) hasRedstoneTick(dim world.Dimension, pos [3]int) bool {
 	return exists
 }
 
-// redstoneTickCountNow 返回当前红石 tick 计数（火把熔断判定用）。
-func (s *Server) redstoneTickCountNow() int64 {
-	s.redstoneMu.Lock()
-	defer s.redstoneMu.Unlock()
-	return s.redstoneTickCount
-}
-
 // tickRedstone 推进红石计划刻并立即结算活塞动画，供测试与工具路径使用。
 // 实际服务器 tick 使用 tickRedstoneOnce + tickMovingPistons，保留 2 tick 动画。
 func (s *Server) tickRedstone() {

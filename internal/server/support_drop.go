@@ -296,17 +296,6 @@ func (s *Server) dropUnsupportedSugarCane(dim world.Dimension, x, y, z int) {
 	}
 }
 
-// sugarCaneHasWater 报告甘蔗支撑方块同层四邻是否有水（源/流动/waterlogged）。
-func sugarCaneHasWater(w *world.World, x, y, z int) bool {
-	for _, off := range [][2]int{{1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
-		state := w.BlockAtNoLoad(x+off[0], y-1, z+off[1])
-		if registry.IsWaterState(state) || registry.IsWaterloggedState(state) {
-			return true
-		}
-	}
-	return false
-}
-
 // facingOffset 把 facing 转成偏移；toward=false 表示 facing 指向支撑，
 // toward=true 表示 facing 背向支撑（墙式告示牌的约定）。
 func facingOffset(facing string, away bool) (int, int, int, bool) {

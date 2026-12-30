@@ -81,18 +81,6 @@ func (d *dragonEntity) setBrainActivity(a dragonBrainActivity) {
 	}
 }
 
-// dragonOrbitWaypoint 返回第 index 个 24 节点路径图坐标（无世界数据时按
-// 高度图默认值 64 计算，供轻量测试与调试使用）。
-func dragonOrbitWaypoint(index int) (x, y, z float64) {
-	nodes := dragonNodesFor(nil)
-	index %= dragonNodeCount
-	if index < 0 {
-		index += dragonNodeCount
-	}
-	node := nodes[index]
-	return float64(node.X), float64(node.Y), float64(node.Z)
-}
-
 // advanceOrbitWaypoint 在无服务器上下文时用默认节点表推进一次；正式路径
 // 由 advanceDragonOrbitLocked 选择目标并维护路径。
 func (d *dragonEntity) advanceOrbitWaypoint() {

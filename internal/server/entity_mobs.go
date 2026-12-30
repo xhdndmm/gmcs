@@ -4268,18 +4268,6 @@ func (s *Server) spawnZombieHorseWithRider(dim world.Dimension, x, y, z float64)
 	return horse, rider
 }
 
-// dropZombieHorseRiderRedMushroom 结算僵尸马骑手死亡时概率掉落红蘑菇（50%）。
-func (s *Server) dropZombieHorseRiderRedMushroom(dim world.Dimension, x, y, z float64) bool {
-	if s.nextRandom()%2 != 0 {
-		return false
-	}
-	if id, err := registry.ItemID("minecraft:red_mushroom"); err == nil {
-		s.spawnMobLootStack(dim, item.Stack{ItemID: id, Count: 1}, x, y, z)
-		return true
-	}
-	return false
-}
-
 // zombieNautilusVariantForBiome 按 1.21.11 变种生成条件返回僵尸鹦鹉螺变种 ID：
 // minecraft:warm_ocean（#spawns_coral_variant_zombie_nautilus）返回 1（warm/coral），其余返回 0（temperate）。
 func zombieNautilusVariantForBiome(biome string) int32 {

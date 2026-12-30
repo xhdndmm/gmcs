@@ -50,10 +50,6 @@ func (b dragonPartBox) grown(across, up, down float64) dragonPartBox {
 	}
 }
 
-func (b dragonPartBox) containsPoint(x, y, z float64) bool {
-	return x >= b.MinX && x <= b.MaxX && y >= b.MinY && y <= b.MaxY && z >= b.MinZ && z <= b.MaxZ
-}
-
 func (b dragonPartBox) intersectsPlayer(x, y, z float64) bool {
 	// 玩家碰撞盒宽 0.6、高 1.8；翼展等大盒按脚底/头顶范围相交判定。
 	return x+0.3 >= b.MinX && x-0.3 <= b.MaxX &&

@@ -452,12 +452,6 @@ func (s *Server) mobPath3DCostForMode(w *world.World, m *mob, mode mobPathMode) 
 	return &cost
 }
 
-// planMobPath3D 以 m.PathBuf 作为目标切片复用容量执行三维 A*；找到路径时
-// 写入 m.Path 并清空 PathBuf 所有权。调用方必须持有 entityMu。
-func (s *Server) planMobPath3D(m *mob, checker world.Path3DChecker, from, goal world.PathNode, limits world.Path3DLimits) []world.PathNode {
-	return s.planMobPath3DWithCosts(m, checker, nil, from, goal, limits)
-}
-
 // planMobPath3DWithCosts 是带可选地形/开门代价的三维寻路入口。
 func (s *Server) planMobPath3DWithCosts(m *mob, checker world.Path3DChecker, cost *world.Path3DCost,
 	from, goal world.PathNode, limits world.Path3DLimits) []world.PathNode {

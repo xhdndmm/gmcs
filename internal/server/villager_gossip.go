@@ -335,17 +335,6 @@ func mobGossipTarget(m *mob) (key, name string) {
 	return key, name
 }
 
-func villagerGossipKey(m *mob) string {
-	if m == nil {
-		return ""
-	}
-	key := gossipKeyFromUUID(m.UUID)
-	if key == "" {
-		key = "villager:"
-	}
-	return key
-}
-
 // syncVillagerGossipSummaryLocked 把容器状态汇总回旧字段，保持既有测试与
 // 铁傀儡逻辑可观察；latestName 非空时刷新最近攻击者显示名。
 func syncVillagerGossipSummaryLocked(m *mob, latestName string) {
@@ -375,15 +364,6 @@ func (s *Server) recordVillagerHurtGossipLocked(m *mob, key, name string) {
 	m.VillagerGossipTicks = 1200
 	syncVillagerGossipSummaryLocked(m, name)
 	m.VillageGolemSpawnPending = true
-}
-
-// recordVillagerGossipLocked 保留旧调用形式：以显示名作为目标索引写入
-// MINOR_NEGATIVE。新代码应优先使用 recordVillagerHurtGossipLocked。
-func (s *Server) recordVillagerGossipLocked(m *mob, attacker string) {
-	if attacker == "" {
-		return
-	}
-	s.recordVillagerHurtGossipLocked(m, "n:"+attacker, attacker)
 }
 
 // recordVillagerMurderGossipLocked 在村民被击杀时，向附近存活且同维度的

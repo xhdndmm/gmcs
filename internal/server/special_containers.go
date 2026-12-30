@@ -398,13 +398,6 @@ func (s *Server) setLecternBlockHasBook(dim world.Dimension, pos [3]int, hasBook
 	}
 }
 
-func boolProp(value bool) string {
-	if value {
-		return "true"
-	}
-	return "false"
-}
-
 // lecternAnalogSignal 实现原版 LecternBlockEntity.getRedstoneSignal：
 // ratio = pages > 1 ? page/(pages-1) : 1；signal = floor(ratio*14) + (hasBook ? 1 : 0)。
 func (s *Server) lecternAnalogSignal(w *world.World, pos [3]int) (int, bool) {
@@ -1044,13 +1037,6 @@ func (s *Server) closeCartography(player *session, sendClose bool) {
 	if sendClose {
 		player.tryWrite(protocol.EncodeContainerClose(windowID))
 	}
-}
-
-// refreshCartographyResult 把结果槽内容发送给客户端。
-func (s *Server) refreshCartographyResult(player *session, state *cartographyState) {
-	player.windowState++
-	result := state.result()
-	player.tryWrite(protocol.EncodeSetContainerSlot(player.windowID, player.windowState, cartographyResultSlot, result.AppendSlot(nil)))
 }
 
 // cartographyResultClick 处理结果槽点击。

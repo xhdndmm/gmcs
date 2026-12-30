@@ -479,15 +479,6 @@ var randomTickSampleTable = sync.OnceValue(func() []uint8 {
 	return result
 })
 
-// randomTickSampleKind 返回方块状态的 section 抽样种类（0 表示不抽样）。
-func randomTickSampleKind(state uint16) uint8 {
-	table := randomTickSampleTable()
-	if int(state) >= len(table) {
-		return 0
-	}
-	return table[state]
-}
-
 // tickSampledSections 对每个含随机刻方块的 section 抽 3 个随机位置执行随机刻。
 // 原版每 tick 每个 section 选择 3 个随机方块位置；旧实现对每个已登记草方块/
 // 藤蔓独立掷 3/4096，二者期望相同，但旧实现的每 tick 成本与方块数成正比。

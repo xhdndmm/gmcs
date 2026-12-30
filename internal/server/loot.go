@@ -722,28 +722,6 @@ func lootEntityTypeMatches(raw json.RawMessage, entityType string) bool {
 	return entityType == want
 }
 
-// lootEntityFlagsMatch 只识别 flags.is_on_fire；未知 flags 键返回 false。
-func lootEntityFlagsMatch(raw json.RawMessage, onFire bool) bool {
-	flags, ok := parseLootJSONObject(raw)
-	if !ok {
-		return false
-	}
-	for key := range flags {
-		if key != "is_on_fire" {
-			return false
-		}
-	}
-	value, ok := flags["is_on_fire"]
-	if !ok {
-		return true
-	}
-	var want bool
-	if err := json.Unmarshal(value, &want); err != nil {
-		return false
-	}
-	return onFire == want
-}
-
 // lootEntityTypeSpecificMatch 只识别 type_specific.type；其它变体字段
 // （如 player 的游戏模式）尚未建模，出现时返回 false。
 func lootEntityTypeSpecificMatch(raw json.RawMessage, entityType string) bool {
@@ -881,11 +859,6 @@ type lootSetNameJSON struct {
 	Name   json.RawMessage `json:"name"`
 	Entity json.RawMessage `json:"entity"`
 	Target string          `json:"target"`
-}
-
-// applyLootFunctions 依次应用函数；未实现的函数保持堆栈不变。
-func applyLootFunctions(server *Server, functions []lootFunction, stack item.Stack) item.Stack {
-	return applyLootFunctionsCtx(server, functions, stack, lootRollContext{})
 }
 
 func applyLootFunctionsCtx(server *Server, functions []lootFunction, stack item.Stack, ctx lootRollContext) item.Stack {
@@ -1121,12 +1094,6 @@ func lootEnchantOptionsForServer(server *Server, raw json.RawMessage) ([]int32, 
 		}
 	}
 	return ids, true
-}
-
-// lootEnchantTagOptions 把 "#namespace:tag" 展开为 minecraft:enchantment
-// 标签成员；非标签字符串或空标签返回空列表（候选受限但没有可用附魔）。
-func lootEnchantTagOptions(name string) []int32 {
-	return lootEnchantTagOptionsForServer(nil, name)
 }
 
 func lootEnchantTagOptionsForServer(server *Server, name string) []int32 {

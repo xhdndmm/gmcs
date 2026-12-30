@@ -84,14 +84,6 @@ func (s *Server) tryUseCandle(player *session, w *world.World, use protocol.UseI
 	return true
 }
 
-// candleItemName 返回蜡烛方块对应的物品名（与方块同名）。
-func candleItemName(blockName string) string {
-	if _, ok := candleBlockNames[blockName]; ok {
-		return strings.TrimSpace(blockName)
-	}
-	return ""
-}
-
 // isCandleCakeBlockName 报告方块名是否为蛋糕插蜡烛（含 16 种颜色）。
 func isCandleCakeBlockName(name string) bool {
 	return name == "minecraft:candle_cake" ||
