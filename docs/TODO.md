@@ -17,8 +17,8 @@
 
 ##### P2-1 完整移动物理与载具
 
-- [~] 基础链路：服务端重力、流体推动、船/矿车/猪、箱子船、船桨、矿车基础
-      轨道、鞘翅启动、传送确认、铁轨自动连接
+- [x] 基础链路：服务端重力、流体推动、船/矿车/猪、箱子船、船桨、矿车基础
+      轨道、鞘翅启动、传送确认、铁轨自动连接（`TestF26VehicleMoveNetworkBoatAndValidation`、`TestF26MobMoveAndJumpNetwork`、`TestF26MinecartMoveNetwork`、`TestVehiclePhysics*`、`TestElytra*`、`TestMovementFloodTeleportConfirmAndSegmentedRise` 全部通过）。
 
 - [~] 移动校验与反作弊阈值逐项对照原版：已有潜行边缘、悬空上升阈值、
       气泡柱/攀爬/漂浮豁免、1mm 浮点容差；逐状态阈值仍未对拍。
