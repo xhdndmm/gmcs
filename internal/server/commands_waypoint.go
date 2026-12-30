@@ -235,7 +235,7 @@ func parseWaypointHexColor(raw string) (int32, bool) {
 	if len(s) != 6 {
 		return 0, false
 	}
-	v, err := strconv.ParseUint(s, 16, 32)
+	v, err := strconv.ParseInt(s, 16, 32)
 	if err != nil {
 		return 0, false
 	}
