@@ -251,6 +251,7 @@ var (
 		w, _ := zlib.NewWriterLevel(io.Discard, zlib.BestSpeed)
 		return w
 	}}
+	varintPrefixPool = sync.Pool{New: func() any { return new([10]byte) }}
 )
 
 func WritePacketWithCompression(writer io.Writer, packet []byte, threshold int32) error {
@@ -263,12 +264,14 @@ func WritePacketWithCompression(writer io.Writer, packet []byte, threshold int32
 	// 同步写路径直接写出帧前缀与负载，不构造中间 frame 切片：
 	// 前缀最多 10 字节（两个 VarInt），在栈上编码；压缩负载复用池化
 	// bytes.Buffer/zlib.Writer，写完后立即归还，避免每次发送分配一帧。
-	var prefix [10]byte
+	prefixPtr := varintPrefixPool.Get().(*[10]byte)
 	if int64(len(packet)) < int64(threshold) {
 		payloadLength := 1 + len(packet)
-		encoded := AppendVarInt(prefix[:0], int32(payloadLength))
+		encoded := AppendVarInt(prefixPtr[:0], int32(payloadLength))
 		encoded = AppendVarInt(encoded, 0)
-		if err := writeAll(writer, encoded); err != nil {
+		err := writeAll(writer, encoded)
+		varintPrefixPool.Put(prefixPtr)
+		if err != nil {
 			return err
 		}
 		return writeAll(writer, packet)
@@ -285,13 +288,16 @@ func WritePacketWithCompression(writer io.Writer, packet []byte, threshold int32
 	compressWriterPool.Put(compressor)
 	if err != nil {
 		compressBufferPool.Put(buffer)
+		varintPrefixPool.Put(prefixPtr)
 		return fmt.Errorf("compress packet: %w", err)
 	}
 	compressed := buffer.Bytes()
 	payloadLength := varIntLen(int32(len(packet))) + len(compressed)
-	encoded := AppendVarInt(prefix[:0], int32(payloadLength))
+	encoded := AppendVarInt(prefixPtr[:0], int32(payloadLength))
 	encoded = AppendVarInt(encoded, int32(len(packet)))
-	if err := writeAll(writer, encoded); err == nil {
+	err = writeAll(writer, encoded)
+	varintPrefixPool.Put(prefixPtr)
+	if err == nil {
 		err = writeAll(writer, compressed)
 	}
 	compressBufferPool.Put(buffer)
