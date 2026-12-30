@@ -1043,6 +1043,9 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 	if s.config.ManagementServerEnabled {
 		startLoop(s.msmpLoop)
 	}
+	if s.config.OnlineMode && strings.TrimRight(s.config.SessionServerURL, "/") == defaultMojangSessionServerURL {
+		startLoop(s.chatServicesKeysLoop)
+	}
 	if s.config.MetricsEnabled {
 		startLoop(s.prometheusLoop)
 	}

@@ -287,7 +287,7 @@ func Save(path string, cfg Config) error {
 		}
 	}
 	temp := path + ".tmp"
-	if err := os.WriteFile(temp, content, 0o644); err != nil {
+	if err := os.WriteFile(temp, content, 0o600); err != nil {
 		return err
 	}
 	if err := os.Rename(temp, path); err != nil {

@@ -155,9 +155,30 @@ async function refreshAll() {
     badge.textContent = st.hibernating ? '休眠中' : '活跃';
     badge.className = st.hibernating ? 'badge sleep' : 'badge';
 
-    $('playerBody').innerHTML = (pl.online || []).map(p =>
-      '<tr><td>' + p.name + '</td><td>' + p.dimension + '</td><td>' + p.x.toFixed(1) + ', ' + p.y.toFixed(1) + ', ' + p.z.toFixed(1) + '</td></tr>'
-    ).join('') || '<tr><td colspan="3" style="color:var(--muted)">暂无在线玩家</td></tr>';
+    const tbody = $('playerBody');
+    tbody.replaceChildren();
+    const onlinePlayers = pl.online || [];
+    if (onlinePlayers.length === 0) {
+      const tr = document.createElement('tr');
+      const td = document.createElement('td');
+      td.colSpan = 3;
+      td.style.color = 'var(--muted)';
+      td.textContent = '暂无在线玩家';
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+    } else {
+      for (const p of onlinePlayers) {
+        const tr = document.createElement('tr');
+        const tdName = document.createElement('td');
+        tdName.textContent = String(p.name ?? '');
+        const tdDim = document.createElement('td');
+        tdDim.textContent = String(p.dimension ?? '');
+        const tdPos = document.createElement('td');
+        tdPos.textContent = Number(p.x).toFixed(1) + ', ' + Number(p.y).toFixed(1) + ', ' + Number(p.z).toFixed(1);
+        tr.append(tdName, tdDim, tdPos);
+        tbody.appendChild(tr);
+      }
+    }
     $('aclSummary').textContent = '白名单: ' + (pl.allowlist || []).length + ' | 管理员: ' + (pl.operators || []).length + ' | 封禁: ' + (pl.bans || []).length;
     drawChunks(ch.dimensions);
 

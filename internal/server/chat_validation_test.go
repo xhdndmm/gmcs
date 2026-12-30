@@ -197,6 +197,7 @@ func setAckBit(acked *[3]byte, i int) {
 func newTestSession(uuid [16]byte, enforce bool) *session {
 	cfg := config.Default()
 	cfg.OnlineMode = enforce
+	cfg.SessionServerURL = "http://mock-session.invalid"
 	return &session{
 		server: &Server{config: cfg},
 		name:   "Tester",

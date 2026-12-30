@@ -5,6 +5,7 @@
 package server
 
 import (
+	"context"
 	"crypto"
 	"crypto/rsa"
 	"crypto/sha1"
@@ -122,9 +123,13 @@ func fetchMojangPlayerCertificateKeys(client *http.Client, url string) ([]*rsa.P
 	return parseMojangPlayerCertificateKeys(body)
 }
 
-// refreshChatServicesKeys 在在线模式启动时后台拉取 Mojang 玩家证书公钥；
-// 失败只记录日志，不阻止服务器启动（下一次启动重试）。
+// refreshChatServicesKeys 拉取一次 Mojang 玩家证书公钥并更新缓存。
 func (s *Server) refreshChatServicesKeys() {
+	_ = s.refreshChatServicesKeysOnce()
+}
+
+// refreshChatServicesKeysOnce 拉取一次 Mojang 玩家证书公钥，成功加载至少一个公钥时返回 true。
+func (s *Server) refreshChatServicesKeysOnce() bool {
 	s.chatServicesKeyMu.RLock()
 	client := s.chatPublicKeysClient
 	url := s.chatPublicKeysURL
@@ -134,22 +139,67 @@ func (s *Server) refreshChatServicesKeys() {
 	}
 	keys, err := fetchMojangPlayerCertificateKeys(client, url)
 	if err != nil {
-		slog.Warn("拉取 Mojang 玩家证书公钥失败，会话公钥 KeySignature 暂不校验", "error", err)
-		return
+		slog.Warn("拉取 Mojang 玩家证书公钥失败，将在后台退避重试", "error", err)
+		return false
 	}
 	if len(keys) == 0 {
-		slog.Warn("Mojang publickeys 未返回玩家证书公钥")
-		return
+		slog.Warn("Mojang publickeys 未返回玩家证书公钥，将在后台退避重试")
+		return false
 	}
 	s.chatServicesKeyMu.Lock()
 	s.chatServicesKeys = keys
 	s.chatServicesKeyMu.Unlock()
 	slog.Info("loaded Mojang player certificate keys", "count", len(keys))
+	return true
+}
+
+// chatServicesKeysLoop 在在线模式运行期间持续维护 Mojang 玩家证书公钥：
+// 首次拉取失败时按指数退避重试（5s -> 5m），拉取成功后每 6 小时轮换刷新。
+func (s *Server) chatServicesKeysLoop(ctx context.Context) {
+	if !s.config.OnlineMode || strings.TrimRight(s.config.SessionServerURL, "/") != defaultMojangSessionServerURL {
+		return
+	}
+	const (
+		initialRetryDelay = 5 * time.Second
+		maxRetryDelay     = 5 * time.Minute
+		refreshInterval   = 6 * time.Hour
+	)
+	retryDelay := initialRetryDelay
+	for {
+		s.chatServicesKeyMu.RLock()
+		hasKeys := len(s.chatServicesKeys) > 0
+		s.chatServicesKeyMu.RUnlock()
+
+		wait := refreshInterval
+		if !hasKeys {
+			if s.refreshChatServicesKeysOnce() {
+				retryDelay = initialRetryDelay
+				wait = refreshInterval
+			} else {
+				wait = retryDelay
+				retryDelay *= 2
+				if retryDelay > maxRetryDelay {
+					retryDelay = maxRetryDelay
+				}
+			}
+		}
+
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+			if hasKeys {
+				_ = s.refreshChatServicesKeysOnce()
+			}
+		}
+	}
 }
 
 // verifyChatKeySignature 使用服务器配置的任意一个 Mojang 服务公钥验证
-// 会话公钥签名。服务器没有配置服务公钥时返回 nil（保持旧行为，由调用方
-// 在日志/文档中标注未验证）。
+// 会话公钥签名。在强制安全档案（OnlineMode && EnforceSecureProfile）下，
+// 若服务公钥尚未加载则 Fail-Closed 拒绝；离线或非强制模式下允许跳过。
 func (s *Server) verifyChatKeySignature(profileUUID [16]byte, expireMillis int64, encodedKey, signature []byte) error {
 	if s == nil {
 		return nil
@@ -158,6 +208,13 @@ func (s *Server) verifyChatKeySignature(profileUUID [16]byte, expireMillis int64
 	keys := s.chatServicesKeys
 	s.chatServicesKeyMu.RUnlock()
 	if len(keys) == 0 {
+		s.chatServicesKeyMu.RLock()
+		customURL := s.chatPublicKeysURL
+		s.chatServicesKeyMu.RUnlock()
+		sessionURL := strings.TrimRight(s.config.SessionServerURL, "/")
+		if s.secureProfileEnforced() && (sessionURL == "" || sessionURL == defaultMojangSessionServerURL || customURL != "") {
+			return fmt.Errorf("Mojang 玩家证书公钥尚未就绪，拒绝未验证的会话公钥签名")
+		}
 		return nil
 	}
 	var lastErr error
