@@ -76,11 +76,13 @@ func (s *Server) unregisterPlayer(player *session) {
 	s.clearVehiclePassenger(player)
 	s.dropEntityTracking(player)
 	s.broadcastPlayerRemove(player)
-	s.broadcastPacketExcluding(protocol.EncodePlayerInfoRemove([][16]byte{player.uuid}), player)
-	s.broadcastPacketExcluding(protocol.EncodeSystemChat(player.name+" left the game"), player)
-	// 离开广播写给其他会话（tryWrite 进写缓冲）：立即刷出，
-	// 否则要等下一个 Tick 或接收方的下一个包才会到达。
-	s.drainPlayerWrites()
+	if !empty {
+		s.broadcastPacketExcluding(protocol.EncodePlayerInfoRemove([][16]byte{player.uuid}), player)
+		s.broadcastPacketExcluding(protocol.EncodeSystemChat(player.name+" left the game"), player)
+		// 离开广播写给其他会话（tryWrite 进写缓冲）：立即刷出，
+		// 否则要等下一个 Tick 或接收方的下一个包才会到达。
+		s.drainPlayerWrites()
+	}
 }
 
 // isFullFor 报告服务器对给定会话是否已达人数上限。
@@ -122,12 +124,10 @@ func (s *Server) broadcastPacket(packet []byte) {
 // 广播规模（玩家数）不再重复压缩与分配；无接收者时不构造。
 func (s *Server) broadcastPacketExcluding(packet []byte, except *session) {
 	players := s.playerSnapshot()
+	if len(players) == 0 || (len(players) == 1 && players[0] == except) {
+		return
+	}
 	var pf *protocol.PooledFrame
-	defer func() {
-		if pf != nil {
-			pf.Release()
-		}
-	}()
 	for _, player := range players {
 		if player == except {
 			continue
@@ -144,6 +144,9 @@ func (s *Server) broadcastPacketExcluding(packet []byte, except *session) {
 			_ = player.conn.Close()
 		}
 	}
+	if pf != nil {
+		pf.Release()
+	}
 }
 
 // broadcastChatMessage 广播一条已通过校验的玩家聊天消息（含签名与确认窗口转发）。
@@ -153,12 +156,7 @@ func (s *Server) broadcastPacketExcluding(packet []byte, except *session) {
 //   - 收到消息的连接把消息签名记入自己的确认窗口（addPending），
 //     待确认数量超过上限时断开该连接。
 func (s *Server) broadcastChatMessage(sender *session, message playerChatMessage) {
-	s.mu.Lock()
-	targets := make([]*session, 0, len(s.players))
-	for _, player := range s.players {
-		targets = append(targets, player)
-	}
-	s.mu.Unlock()
+	targets := s.playerSnapshot()
 	for _, player := range targets {
 		// 先登记确认窗口再入队发送：客户端可能在收到包后立刻回传
 		// LastSeenMessages.Update，若先发送再登记会产生窗口竞争。

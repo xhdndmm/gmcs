@@ -5,8 +5,6 @@
 package world
 
 import (
-	"errors"
-	"strings"
 	"testing"
 	"time"
 )
@@ -135,28 +133,23 @@ func TestPrefetchDegradePriorityFallsBackToNormalQueue(t *testing.T) {
 func TestPrefetchDegradeDropFailsPendingFuture(t *testing.T) {
 	w := newPrefetchDegradeTestWorld(t, 1, 1)
 	pos := ChunkPos{X: 5, Z: 5}
-	// 前置状态等价于一次已入队的高优先级请求：普通队列里是它，pending 里
-	// 是同步等待者（Chunk）正在等待的 future。
-	future := &chunkFuture{done: make(chan struct{})}
-	w.pending[pos] = future
+	// 已在普通队列中的进行中请求不应被队列满的 PrefetchPriority 误关闭（GMCS-111）；
+	// 同时，本次新建的 pending future 在双队列满时应被清理，不会残留泄漏。
+	existing := &chunkFuture{done: make(chan struct{})}
+	w.pending[pos] = existing
 	w.genQueue <- pos
 	w.priorityQueue <- ChunkPos{X: 90, Z: 90}
 
-	w.PrefetchPriority([]ChunkPos{pos})
+	newPos := ChunkPos{X: 6, Z: 6}
+	w.PrefetchPriority([]ChunkPos{pos, newPos})
 
 	select {
-	case <-future.done:
+	case <-existing.done:
+		t.Fatalf("进行中的已有 pending future 被误关闭：%v", existing.err)
 	default:
-		t.Fatal("队列满时没有结束 pending future，同步等待者会永久阻塞")
 	}
-	if future.err == nil || !strings.Contains(future.err.Error(), "预生成队列已满") {
-		t.Fatalf("pending future 的错误 = %v, want 预生成队列已满", future.err)
-	}
-	if errors.Is(future.err, errPrefetchCancelled) {
-		t.Fatal("队列满不能复用空闲取消错误：同步路径会重试并再次触发同步生成")
-	}
-	if got := w.PendingCount(); got != 0 {
-		t.Fatalf("丢弃后 pending 长度 = %d, want 0", got)
+	if got := w.PendingCount(); got != 1 {
+		t.Fatalf("丢弃新建请求后 pending 长度 = %d, want 1（仅保留既有任务）", got)
 	}
 	if _, ok := w.priorityPending[pos]; ok {
 		t.Fatal("丢弃后 priorityPending 仍保留该位置")
@@ -164,25 +157,15 @@ func TestPrefetchDegradeDropFailsPendingFuture(t *testing.T) {
 	if got := len(w.genQueue); got != 1 {
 		t.Fatalf("普通队列长度 = %d, want 1：被丢弃的请求留在队列里，worker 出队时会因无 pending 跳过", got)
 	}
-	if got := w.Stats().PrefetchQueued; got != 1 {
-		t.Fatalf("PrefetchQueued = %d, want 1", got)
+	if got := w.Stats().PrefetchQueued; got != 2 {
+		t.Fatalf("PrefetchQueued = %d, want 2", got)
+	}
+	if _, ok := w.pending[newPos]; ok {
+		t.Fatal("新建请求被双队列满丢弃后仍留在 pending 中")
 	}
 
-	// 同步等待者拿到的是同一个错误对象（Chunk 在 future 结束后返回
-	// future.err）。重新登记已结束的 future 等价于“等待者在错误发布前挂起”，
-	// 不引入任何时序竞争。
-	w.mu.Lock()
-	w.pending[pos] = future
-	w.mu.Unlock()
-	if _, err := w.Chunk(pos.X, pos.Z); err == nil || !strings.Contains(err.Error(), "预生成队列已满") {
-		t.Fatalf("同步路径返回 %v, want 预生成队列已满", err)
-	}
-
-	// 生产路径丢弃时会同时删除 pending；恢复该状态后同步加载必须正常工作。
-	w.mu.Lock()
-	delete(w.pending, pos)
-	w.mu.Unlock()
-	chunk, err := w.Chunk(pos.X, pos.Z)
+	// 新建请求丢弃后已删除 pending，同步加载必须正常工作。
+	chunk, err := w.Chunk(newPos.X, newPos.Z)
 	if err != nil {
 		t.Fatalf("丢弃后同步加载失败：%v", err)
 	}

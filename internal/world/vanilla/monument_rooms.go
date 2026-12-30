@@ -185,10 +185,19 @@ func (e *monumentEmitter) coreRoom() {
 }
 
 func (e *monumentEmitter) doubleYZRoom() {
+	if e.room == nil {
+		return
+	}
 	north := e.room.neighbors[monumentNorth]
 	south := e.room
+	if north == nil {
+		return
+	}
 	upperNorth := north.neighbors[monumentUp]
 	upperSouth := south.neighbors[monumentUp]
+	if upperNorth == nil || upperSouth == nil {
+		return
+	}
 	if e.room.id/25 > 0 {
 		e.floor(0, 8, north.open[monumentDown])
 		e.floor(0, 0, south.open[monumentDown])
@@ -267,10 +276,19 @@ func (e *monumentEmitter) doubleYZRoom() {
 }
 
 func (e *monumentEmitter) doubleXYRoom() {
+	if e.room == nil {
+		return
+	}
 	east := e.room.neighbors[monumentEast]
 	west := e.room
+	if east == nil {
+		return
+	}
 	upperWest := west.neighbors[monumentUp]
 	upperEast := east.neighbors[monumentUp]
+	if upperWest == nil || upperEast == nil {
+		return
+	}
 	if e.room.id/25 > 0 {
 		e.floor(8, 0, east.open[monumentDown])
 		e.floor(0, 0, west.open[monumentDown])
@@ -353,8 +371,14 @@ func (e *monumentEmitter) doubleXYRoom() {
 }
 
 func (e *monumentEmitter) doubleZRoom() {
+	if e.room == nil {
+		return
+	}
 	north := e.room.neighbors[monumentNorth]
 	south := e.room
+	if north == nil {
+		return
+	}
 	if e.room.id/25 > 0 {
 		e.floor(0, 8, north.open[monumentDown])
 		e.floor(0, 0, south.open[monumentDown])
@@ -422,8 +446,14 @@ func (e *monumentEmitter) doubleZRoom() {
 }
 
 func (e *monumentEmitter) doubleXRoom() {
+	if e.room == nil {
+		return
+	}
 	east := e.room.neighbors[monumentEast]
 	west := e.room
+	if east == nil {
+		return
+	}
 	if e.room.id/25 > 0 {
 		e.floor(8, 0, east.open[monumentDown])
 		e.floor(0, 0, west.open[monumentDown])
@@ -472,10 +502,16 @@ func (e *monumentEmitter) doubleXRoom() {
 }
 
 func (e *monumentEmitter) doubleYRoom() {
+	if e.room == nil {
+		return
+	}
+	upper := e.room.neighbors[monumentUp]
+	if upper == nil {
+		return
+	}
 	if e.room.id/25 > 0 {
 		e.floor(0, 0, e.room.open[monumentDown])
 	}
-	upper := e.room.neighbors[monumentUp]
 	if upper.neighbors[monumentUp] == nil {
 		e.fillWaterOnly(1, 8, 1, 6, 8, 6, monumentRough)
 	}
@@ -534,6 +570,9 @@ func (e *monumentEmitter) doubleYRoom() {
 }
 
 func (e *monumentEmitter) spongeRoom() {
+	if e.room == nil {
+		return
+	}
 	if e.room.id/25 > 0 {
 		e.floor(0, 0, e.room.open[monumentDown])
 	}
@@ -575,6 +614,9 @@ func (e *monumentEmitter) spongeRoom() {
 }
 
 func (e *monumentEmitter) simpleRoom() {
+	if e.room == nil {
+		return
+	}
 	if e.room.id/25 > 0 {
 		e.floor(0, 0, e.room.open[monumentDown])
 	}
@@ -714,6 +756,9 @@ func (e *monumentEmitter) simpleRoom() {
 }
 
 func (e *monumentEmitter) entranceRoom() {
+	if e.room == nil {
+		return
+	}
 	e.fill(0, 3, 0, 2, 3, 7, monumentBrick)
 	e.fill(5, 3, 0, 7, 3, 7, monumentBrick)
 	e.fill(0, 2, 0, 1, 2, 7, monumentBrick)

@@ -1912,7 +1912,11 @@ func (s *Server) setCommandPlayerInventory(entity commandEntity, value, action s
 	for slot := 0; slot < item.InventorySlots; slot++ {
 		var updated item.Stack
 		if slot < len(next) {
-			updated = stackFromContainer(next[slot])
+			if next[slot].ItemID == existing[slot].ItemID && next[slot].Count == existing[slot].Count {
+				updated = old[slot]
+			} else {
+				updated = stackFromContainer(next[slot])
+			}
 		}
 		if !sameStoredStack(old[slot], updated) {
 			s.setCommandInventorySlot(player, slot, updated)

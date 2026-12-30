@@ -7,6 +7,7 @@ package server
 import (
 	"sort"
 	"strconv"
+	"sync"
 
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
@@ -470,9 +471,9 @@ func (s *Server) fireRedstoneTick(key scheduledTickKey) {
 		return
 	}
 	state := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
+	blockName, nameOK := registry.BlockNameByState(state)
 	if key.kind != "" {
-		currentName, ok := registry.BlockNameByState(state)
-		if !ok || currentName != key.kind {
+		if !nameOK || blockName != key.kind {
 			return
 		}
 	}
@@ -489,8 +490,7 @@ func (s *Server) fireRedstoneTick(key scheduledTickKey) {
 	}
 	// 炼药锅滴水计划刻（AbstractCauldronBlock.tick）；必须在 StateProps
 	// 分派前处理，避免属性表缺失的回退分支吞掉该计划刻。
-	if blockName, nameOK := registry.BlockNameByState(state); nameOK &&
-		(blockName == "minecraft:cauldron" || blockName == "minecraft:water_cauldron") {
+	if nameOK && (blockName == "minecraft:cauldron" || blockName == "minecraft:water_cauldron") {
 		s.tickCauldronDripScheduled(w, key.dim, pos, state)
 		return
 	}
@@ -663,6 +663,7 @@ func (s *Server) recomputeWireNetworks(w *world.World, dim world.Dimension, seed
 	visited := make(map[[3]int]bool)
 	network := make([][3]int, 0, len(seeds))
 	queue := append([][3]int(nil), seeds...)
+	var nbBuf [14][3]int
 	for len(queue) > 0 && len(network) < maxRedstoneWireNetworkNodes {
 		point := queue[0]
 		queue = queue[1:]
@@ -677,7 +678,7 @@ func (s *Server) recomputeWireNetworks(w *world.World, dim world.Dimension, seed
 		if len(network) >= maxRedstoneWireNetworkNodes {
 			break
 		}
-		queue = append(queue, s.wireNetworkNeighbors(w, point)...)
+		queue = append(queue, s.wireNetworkNeighborsInto(w, point, nbBuf[:0])...)
 	}
 	if len(network) == 0 {
 		return nil
@@ -693,7 +694,7 @@ func (s *Server) recomputeWireNetworks(w *world.World, dim world.Dimension, seed
 		p := s.wireExternalPower(w, point)
 		power[point] = p
 		if p > 1 {
-			for _, nb := range s.wireNetworkNeighbors(w, point) {
+			for _, nb := range s.wireNetworkNeighborsInto(w, point, nbBuf[:0]) {
 				if !inDirty[nb] {
 					inDirty[nb] = true
 					dirtyQueue = append(dirtyQueue, nb)
@@ -703,7 +704,6 @@ func (s *Server) recomputeWireNetworks(w *world.World, dim world.Dimension, seed
 	}
 
 	// 增量变化队列传播：仅重算邻接信号实际抬升的红石线节点，避免 16 轮全网扫描。
-	horizontal := [4]string{"north", "south", "west", "east"}
 	for head := 0; head < len(dirtyQueue); head++ {
 		point := dirtyQueue[head]
 		inDirty[point] = false
@@ -713,9 +713,9 @@ func (s *Server) recomputeWireNetworks(w *world.World, dim world.Dimension, seed
 		incoming := 0
 		above := [3]int{point[0], point[1] + 1, point[2]}
 		aboveState := s.blockIfLoaded(w, above)
-		for _, dir := range horizontal {
-			offset := facingOffsets[dir]
-			neighbor := [3]int{point[0] + offset[0], point[1] + offset[1], point[2] + offset[2]}
+		aboveConductive := s.conductorState(aboveState)
+		for _, dir := range redstoneDirections {
+			neighbor := [3]int{point[0] + dir.dx, point[1], point[2] + dir.dz}
 			neighborState := s.blockIfLoaded(w, neighbor)
 			if isWireState(neighborState) {
 				if value := power[neighbor]; value > incoming {
@@ -725,14 +725,15 @@ func (s *Server) recomputeWireNetworks(w *world.World, dim world.Dimension, seed
 			// 原版 getIncomingWireSignal：邻居是导体且本线上方不是导体时，
 			// 取邻居“上方”的线（向上爬）；邻居不是导体时取邻居“下方”的线
 			// （从更低一层绕行上来/向下走）。
-			if s.conductorState(neighborState) && !s.conductorState(aboveState) {
+			neighborConductive := s.conductorState(neighborState)
+			if neighborConductive && !aboveConductive {
 				aboveNeighbor := [3]int{neighbor[0], neighbor[1] + 1, neighbor[2]}
 				if isWireState(s.blockIfLoaded(w, aboveNeighbor)) {
 					if value := power[aboveNeighbor]; value > incoming {
 						incoming = value
 					}
 				}
-			} else if !s.conductorState(neighborState) {
+			} else if !neighborConductive {
 				belowNeighbor := [3]int{neighbor[0], neighbor[1] - 1, neighbor[2]}
 				if isWireState(s.blockIfLoaded(w, belowNeighbor)) {
 					if value := power[belowNeighbor]; value > incoming {
@@ -747,7 +748,7 @@ func (s *Server) recomputeWireNetworks(w *world.World, dim world.Dimension, seed
 		if incoming > power[point] {
 			power[point] = incoming
 			if incoming > 1 {
-				for _, nb := range s.wireNetworkNeighbors(w, point) {
+				for _, nb := range s.wireNetworkNeighborsInto(w, point, nbBuf[:0]) {
 					if _, exists := inNetwork[nb]; exists && !inDirty[nb] {
 						inDirty[nb] = true
 						dirtyQueue = append(dirtyQueue, nb)
@@ -791,7 +792,10 @@ func (s *Server) recomputeWireNetworks(w *world.World, dim world.Dimension, seed
 // 额外的边只会扩大重算范围，不会引入错误的供电关系（供电判定本身
 // 由 recomputeWireNetworks 中的规则给出）。
 func (s *Server) wireNetworkNeighbors(w *world.World, point [3]int) [][3]int {
-	neighbors := make([][3]int, 0, 14)
+	return s.wireNetworkNeighborsInto(w, point, make([][3]int, 0, 14))
+}
+
+func (s *Server) wireNetworkNeighborsInto(w *world.World, point [3]int, neighbors [][3]int) [][3]int {
 	for _, offset := range neighborOffsets6 {
 		neighbors = append(neighbors, [3]int{point[0] + offset[0], point[1] + offset[1], point[2] + offset[2]})
 	}
@@ -799,23 +803,22 @@ func (s *Server) wireNetworkNeighbors(w *world.World, point [3]int) [][3]int {
 	belowState := s.blockIfLoaded(w, [3]int{point[0], point[1] - 1, point[2]})
 	aboveOpen := !s.conductorState(aboveState)
 	belowConductive := s.conductorState(belowState)
-	for _, dir := range [4]string{"north", "south", "west", "east"} {
-		offset := facingOffsets[dir]
-		forward := [3]int{point[0] + offset[0], point[1], point[2] + offset[2]}
-		backward := [3]int{point[0] - offset[0], point[1], point[2] - offset[2]}
-		forwardState := s.blockIfLoaded(w, forward)
-		backwardState := s.blockIfLoaded(w, backward)
+	for _, dir := range redstoneDirections {
+		forward := [3]int{point[0] + dir.dx, point[1], point[2] + dir.dz}
+		backward := [3]int{point[0] - dir.dx, point[1], point[2] - dir.dz}
+		forwardConductive := s.conductorState(s.blockIfLoaded(w, forward))
+		backwardConductive := s.conductorState(s.blockIfLoaded(w, backward))
 		// 本线从“邻居下方/上方”绕行的线收到信号（incoming 方向）。
-		if s.conductorState(forwardState) && aboveOpen {
+		if forwardConductive && aboveOpen {
 			neighbors = append(neighbors, [3]int{forward[0], forward[1] + 1, forward[2]})
-		} else if !s.conductorState(forwardState) {
+		} else if !forwardConductive {
 			neighbors = append(neighbors, [3]int{forward[0], forward[1] - 1, forward[2]})
 		}
 		// 本线向“反方向的斜上/斜下”的线供电（outgoing 方向）。
 		if aboveOpen {
 			neighbors = append(neighbors, [3]int{backward[0], backward[1] + 1, backward[2]})
 		}
-		if belowConductive && !s.conductorState(backwardState) {
+		if belowConductive && !backwardConductive {
 			neighbors = append(neighbors, [3]int{backward[0], backward[1] - 1, backward[2]})
 		}
 	}
@@ -850,6 +853,49 @@ func (s *Server) wireExternalPower(w *world.World, pos [3]int) int {
 	return best
 }
 
+var (
+	wireStateTableOnce sync.Once
+	wireStateTable     [16][3][3][3][3]uint16
+	wireStateTableOK   [16][3][3][3][3]bool
+)
+
+func initWireStateTable() {
+	wireStateTableOnce.Do(func() {
+		connNames := [3]string{"none", "side", "up"}
+		props := make(map[string]string, 5)
+		for p := 0; p <= 15; p++ {
+			props["power"] = strconv.Itoa(p)
+			for n, ns := range connNames {
+				props["north"] = ns
+				for so, ss := range connNames {
+					props["south"] = ss
+					for we, ws := range connNames {
+						props["west"] = ws
+						for e, es := range connNames {
+							props["east"] = es
+							if id, ok := registry.BlockStateWithProps(wireName, props); ok {
+								wireStateTable[p][n][so][we][e] = id
+								wireStateTableOK[p][n][so][we][e] = true
+							}
+						}
+					}
+				}
+			}
+		}
+	})
+}
+
+func wireConnIndex(conn string) int {
+	switch conn {
+	case "side":
+		return 1
+	case "up":
+		return 2
+	default:
+		return 0
+	}
+}
+
 // wireStateFor 构造红石线在指定供电强度下的方块状态（含原版连接方向规则）。
 func (s *Server) wireStateFor(w *world.World, pos [3]int, power int) uint16 {
 	if power < 0 {
@@ -858,41 +904,39 @@ func (s *Server) wireStateFor(w *world.World, pos [3]int, power int) uint16 {
 	if power > 15 {
 		power = 15
 	}
-	props := map[string]string{"power": strconv.Itoa(power)}
+	initWireStateTable()
 	aboves := s.blockIfLoaded(w, [3]int{pos[0], pos[1] + 1, pos[2]})
 	canConnectUp := !s.conductorState(aboves)
-	connected := map[string]bool{}
-	for _, direction := range redstoneDirections {
-		connection := s.wireConnectionTo(w, pos, direction, canConnectUp)
-		props[direction.prop] = connection
-		connected[direction.prop] = connection != "none"
+	// redstoneDirections order: 0=north, 1=south, 2=west, 3=east
+	var conns [4]int
+	for i, direction := range redstoneDirections {
+		conns[i] = wireConnIndex(s.wireConnectionTo(w, pos, direction, canConnectUp))
 	}
 	// 原版 getConnectionState 的“直线贯通”规则：若南北方向都未连接，
 	// 则东西方向强制连接；反之亦然（这让线段的端点也能指向机构方块）。
-	noNS := !connected["north"] && !connected["south"]
-	noEW := !connected["east"] && !connected["west"]
+	noNS := conns[0] == 0 && conns[1] == 0
+	noEW := conns[2] == 0 && conns[3] == 0
 	if noNS {
-		if !connected["west"] {
-			props["west"] = "side"
+		if conns[2] == 0 {
+			conns[2] = 1
 		}
-		if !connected["east"] {
-			props["east"] = "side"
+		if conns[3] == 0 {
+			conns[3] = 1
 		}
 	}
 	if noEW {
-		if !connected["north"] {
-			props["north"] = "side"
+		if conns[0] == 0 {
+			conns[0] = 1
 		}
-		if !connected["south"] {
-			props["south"] = "side"
+		if conns[1] == 0 {
+			conns[1] = 1
 		}
 	}
-	state, ok := registry.BlockStateWithProps(wireName, props)
-	if !ok {
-		// 理论上不可能（属性组合均存在）；回退到默认状态避免发送无效 ID。
-		return world.AirBlock
+	if wireStateTableOK[power][conns[0]][conns[1]][conns[2]][conns[3]] {
+		return wireStateTable[power][conns[0]][conns[1]][conns[2]][conns[3]]
 	}
-	return state
+	// 理论上不可能（属性组合均存在）；回退到默认状态避免发送无效 ID。
+	return world.AirBlock
 }
 
 // wireConnectionTo 返回红石线对某水平方向的连接类型（none/side/up），
@@ -1011,7 +1055,15 @@ var redstoneDirections = [4]struct {
 // 红石灯按 hasNeighborSignal 联动；二极管重算锁定/计划刻；火把重算计划刻；
 // 活塞（含准连接）重算激活状态。
 func (s *Server) refreshRedstoneConsumers(w *world.World, dim world.Dimension, pos [3]int) {
-	candidates := append([][3]int{pos}, neighborsOf(pos)...)
+	candidates := [7][3]int{
+		pos,
+		{pos[0] + 1, pos[1], pos[2]},
+		{pos[0] - 1, pos[1], pos[2]},
+		{pos[0], pos[1] + 1, pos[2]},
+		{pos[0], pos[1] - 1, pos[2]},
+		{pos[0], pos[1], pos[2] + 1},
+		{pos[0], pos[1], pos[2] - 1},
+	}
 	for _, candidate := range candidates {
 		state := s.blockIfLoaded(w, candidate)
 		switch {

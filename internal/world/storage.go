@@ -325,6 +325,10 @@ const maxRegionSectors = 1 << 24
 // scanRegionUsed 返回头部引用的扇区位图、最大已用扇区，并校验旧头部
 // 不指向文件范围之外。位图多留一个槽位便于追加分配。
 func scanRegionUsed(header []byte, fileSize int64) ([]bool, uint32, error) {
+	return scanRegionUsedInto(header, fileSize, nil)
+}
+
+func scanRegionUsedInto(header []byte, fileSize int64, dst []bool) ([]bool, uint32, error) {
 	if len(header) != regionHeaderSize {
 		return nil, 0, fmt.Errorf("区域头部长度 %d 无效", len(header))
 	}
@@ -342,7 +346,13 @@ func scanRegionUsed(header []byte, fileSize int64) ([]bool, uint32, error) {
 	if size < headerSectors {
 		size = headerSectors
 	}
-	used := make([]bool, size+1)
+	var used []bool
+	if cap(dst) >= size+1 {
+		used = dst[:size+1]
+		clear(used)
+	} else {
+		used = make([]bool, size+1)
+	}
 	maxUsed := uint32(headerSectors)
 	for slot := 0; slot < regionSize*regionSize; slot++ {
 		entry := binary.BigEndian.Uint32(header[slot*4:])
@@ -441,7 +451,8 @@ func saveRegion(path string, payloads map[int][]byte) error {
 			return fmt.Errorf("区域文件 %s 头部读取失败：%w", path, err)
 		}
 	}
-	used, maxUsed, err := scanRegionUsed(header, fileSize)
+	var usedStack [256]bool
+	used, maxUsed, err := scanRegionUsedInto(header, fileSize, usedStack[:0])
 	if err != nil {
 		return fmt.Errorf("区域文件 %s: %w", path, err)
 	}
@@ -450,7 +461,11 @@ func saveRegion(path string, payloads map[int][]byte) error {
 		nextSector = headerSectors
 	}
 
-	slots := make([]int, 0, len(payloads))
+	var slotsStack [32]int
+	slots := slotsStack[:0]
+	if len(payloads) > len(slotsStack) {
+		slots = make([]int, 0, len(payloads))
+	}
 	for slot := range payloads {
 		if slot < 0 || slot >= regionSize*regionSize {
 			return fmt.Errorf("区域 %s 槽位 %d 越界", path, slot)
@@ -585,18 +600,22 @@ func SavePayloads(dir string, payloads map[ChunkPos][]byte) error {
 	if len(payloads) == 0 {
 		return nil
 	}
-	byRegion := make(map[string]map[int][]byte)
+	type regionCoord struct{ x, z int }
+	byCoord := make(map[regionCoord]map[int][]byte)
 	for pos, payload := range payloads {
-		path := regionPath(dir, pos.X, pos.Z)
-		slots := byRegion[path]
+		rc := regionCoord{x: pos.X >> regionShift, z: pos.Z >> regionShift}
+		slots := byCoord[rc]
 		if slots == nil {
 			slots = make(map[int][]byte)
-			byRegion[path] = slots
+			byCoord[rc] = slots
 		}
 		slots[regionSlot(pos.X, pos.Z)] = payload
 	}
-	paths := make([]string, 0, len(byRegion))
-	for path := range byRegion {
+	byRegion := make(map[string]map[int][]byte, len(byCoord))
+	paths := make([]string, 0, len(byCoord))
+	for rc, slots := range byCoord {
+		path := filepath.Join(dir, fmt.Sprintf("r.%d.%d.mca", rc.x, rc.z))
+		byRegion[path] = slots
 		paths = append(paths, path)
 	}
 	// 固定顺序便于诊断；并行只改变 I/O 调度，不改变每个区域的内容。
@@ -647,9 +666,16 @@ func encodeChunkPayloadInto(chunk *Chunk, dst []byte) []byte {
 	defer chunk.mu.RUnlock()
 
 	size := 14 + SectionCount*3 + 16*2 // 32 字节群系网格
-	for _, s := range chunk.sections {
+	var uniformMask uint32
+	var uniformVals [SectionCount]uint16
+	for i, s := range chunk.sections {
 		if s != nil && !s.storage.allAir() {
-			size += compactSectionSize(&s.storage)
+			sz, val, isUniform := compactSectionSizeChecked(&s.storage)
+			size += sz
+			if isUniform {
+				uniformMask |= 1 << uint(i)
+				uniformVals[i] = val
+			}
 		}
 	}
 	// 方块实体：数量前缀 + 每项 1 字节坐标 + type/槽位数的 varint 上限，
@@ -717,7 +743,7 @@ func encodeChunkPayloadInto(chunk *Chunk, dst []byte) []byte {
 	binary.BigEndian.PutUint32(payload[6:10], uint32(int32(chunk.X)))
 	binary.BigEndian.PutUint32(payload[10:14], uint32(int32(chunk.Z)))
 	offset := 14
-	for _, s := range chunk.sections {
+	for i, s := range chunk.sections {
 		var flags byte
 		if s != nil && !s.storage.allAir() {
 			flags = 1
@@ -727,7 +753,12 @@ func encodeChunkPayloadInto(chunk *Chunk, dst []byte) []byte {
 		binary.BigEndian.PutUint16(payload[offset+1:offset+3], chunk.biomes[biomeCellIndex(2, 2)])
 		offset += 3
 		if flags&1 != 0 {
-			offset = writeCompactSection(payload, offset, &s.storage)
+			if uniformMask&(1<<uint(i)) != 0 {
+				payload[offset] = 0
+				offset += 1 + binary.PutUvarint(payload[offset+1:], uint64(uniformVals[i]))
+			} else {
+				offset = writeCompactSectionNonUniform(payload, offset, &s.storage)
+			}
 		}
 	}
 	// 群系网格（4×4 列分辨率）。
@@ -747,7 +778,11 @@ func writeBlockEntities(dst []byte, offset int, chunk *Chunk) int {
 	if len(chunk.blockEntities) == 0 {
 		return offset
 	}
-	indices := make([]int, 0, len(chunk.blockEntities))
+	var indexStack [16]int
+	indices := indexStack[:0]
+	if len(chunk.blockEntities) > len(indexStack) {
+		indices = make([]int, 0, len(chunk.blockEntities))
+	}
 	for index := range chunk.blockEntities {
 		indices = append(indices, index)
 	}
@@ -861,11 +896,18 @@ func writeBlockEntities(dst []byte, offset int, chunk *Chunk) int {
 		for _, value := range []int32{entity.TrialSpawnerCooldown, entity.TrialSpawnerRewardTicks, entity.TrialSpawnerEjectTicks} {
 			offset += binary.PutUvarint(dst[offset:], uint64(uint32(value)))
 		}
-		mobIDs := append([]int32(nil), entity.TrialSpawnerMobIDs...)
-		sort.Slice(mobIDs, func(i, j int) bool { return mobIDs[i] < mobIDs[j] })
-		offset += binary.PutUvarint(dst[offset:], uint64(len(mobIDs)))
-		for _, id := range mobIDs {
-			offset += binary.PutUvarint(dst[offset:], uint64(uint32(id)))
+		if len(entity.TrialSpawnerMobIDs) <= 1 {
+			offset += binary.PutUvarint(dst[offset:], uint64(len(entity.TrialSpawnerMobIDs)))
+			for _, id := range entity.TrialSpawnerMobIDs {
+				offset += binary.PutUvarint(dst[offset:], uint64(uint32(id)))
+			}
+		} else {
+			mobIDs := append([]int32(nil), entity.TrialSpawnerMobIDs...)
+			sort.Slice(mobIDs, func(i, j int) bool { return mobIDs[i] < mobIDs[j] })
+			offset += binary.PutUvarint(dst[offset:], uint64(len(mobIDs)))
+			for _, id := range mobIDs {
+				offset += binary.PutUvarint(dst[offset:], uint64(uint32(id)))
+			}
 		}
 		// 宝库运行时状态（v21）。
 		vaultFlags := uint64(0)
@@ -875,18 +917,25 @@ func writeBlockEntities(dst []byte, offset int, chunk *Chunk) int {
 		offset += binary.PutUvarint(dst[offset:], vaultFlags)
 		offset += binary.PutUvarint(dst[offset:], uint64(uint32(entity.VaultUnlockTicks)))
 		offset += copy(dst[offset:], entity.VaultPlayerUUID[:])
-		rewarded := append([][16]byte(nil), entity.VaultRewarded...)
-		sort.Slice(rewarded, func(i, j int) bool {
-			for k := 0; k < len(rewarded[i]); k++ {
-				if rewarded[i][k] != rewarded[j][k] {
-					return rewarded[i][k] < rewarded[j][k]
-				}
+		if len(entity.VaultRewarded) <= 1 {
+			offset += binary.PutUvarint(dst[offset:], uint64(len(entity.VaultRewarded)))
+			for _, id := range entity.VaultRewarded {
+				offset += copy(dst[offset:], id[:])
 			}
-			return false
-		})
-		offset += binary.PutUvarint(dst[offset:], uint64(len(rewarded)))
-		for _, id := range rewarded {
-			offset += copy(dst[offset:], id[:])
+		} else {
+			rewarded := append([][16]byte(nil), entity.VaultRewarded...)
+			sort.Slice(rewarded, func(i, j int) bool {
+				for k := 0; k < len(rewarded[i]); k++ {
+					if rewarded[i][k] != rewarded[j][k] {
+						return rewarded[i][k] < rewarded[j][k]
+					}
+				}
+				return false
+			})
+			offset += binary.PutUvarint(dst[offset:], uint64(len(rewarded)))
+			for _, id := range rewarded {
+				offset += copy(dst[offset:], id[:])
+			}
 		}
 		// 命令方块字段（v22）。
 		offset += binary.PutUvarint(dst[offset:], uint64(len(entity.Command)))
@@ -961,20 +1010,25 @@ func uvarintSize(v uint64) int {
 
 // compactSectionSize 返回 v13 调色板/位流 section 的编码大小。
 func compactSectionSize(st *sectionStorage) int {
+	sz, _, _ := compactSectionSizeChecked(st)
+	return sz
+}
+
+func compactSectionSizeChecked(st *sectionStorage) (int, uint16, bool) {
 	if st.bits == 0 {
-		return 1 + uvarintSize(uint64(st.uniform))
+		return 1 + uvarintSize(uint64(st.uniform)), st.uniform, true
 	}
 	if state, uniform := st.uniformState(); uniform {
-		return 1 + uvarintSize(uint64(state))
+		return 1 + uvarintSize(uint64(state)), state, true
 	}
 	if st.bits == 16 {
-		return 1 + SectionVolume*2
+		return 1 + SectionVolume*2, 0, false
 	}
 	size := 1 + uvarintSize(uint64(len(st.palette)))
 	for _, state := range st.palette {
 		size += uvarintSize(uint64(state))
 	}
-	return size + SectionVolume*int(st.bits)/8
+	return size + SectionVolume*int(st.bits)/8, 0, false
 }
 
 // writeCompactSection 把 v13 格式的 section 方块数据写入 dst 的 offset 处，
@@ -989,6 +1043,10 @@ func writeCompactSection(dst []byte, offset int, st *sectionStorage) int {
 		dst[offset] = 0
 		return offset + 1 + binary.PutUvarint(dst[offset+1:], uint64(state))
 	}
+	return writeCompactSectionNonUniform(dst, offset, st)
+}
+
+func writeCompactSectionNonUniform(dst []byte, offset int, st *sectionStorage) int {
 	if st.bits == 16 {
 		dst[offset] = 16
 		offset++

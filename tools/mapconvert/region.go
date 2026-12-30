@@ -134,12 +134,18 @@ func readRegion(path string) (map[int][]byte, error) {
 
 // writeRegion 写入一个完整区域文件；payloads 是未压缩 NBT/自定义负载。
 func writeRegion(path string, payloads map[int][]byte) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	temp := path + ".tmp"
-	file, err := os.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	file, err := os.CreateTemp(dir, filepath.Base(path)+".*.tmp")
 	if err != nil {
+		return err
+	}
+	temp := file.Name()
+	if err := file.Chmod(0o644); err != nil {
+		_ = file.Close()
+		_ = os.Remove(temp)
 		return err
 	}
 	fail := func(err error) error {
@@ -211,9 +217,9 @@ func writeRegion(path string, payloads map[int][]byte) error {
 		_ = os.Remove(temp)
 		return err
 	}
-	if dir, err := os.Open(filepath.Dir(path)); err == nil {
-		_ = dir.Sync()
-		_ = dir.Close()
+	if d, err := os.Open(dir); err == nil {
+		_ = d.Sync()
+		_ = d.Close()
 	}
 	return nil
 }

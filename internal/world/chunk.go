@@ -234,7 +234,7 @@ func SectionIndex(blockY int) (int, bool) {
 	if blockY < WorldMinY || blockY >= WorldMinY+WorldHeight {
 		return 0, false
 	}
-	return (blockY - WorldMinY) / SectionSize, true
+	return (blockY - WorldMinY) >> 4, true
 }
 
 // blockIndex 返回 section 内局部坐标的数组索引。
@@ -266,11 +266,49 @@ func (c *Chunk) CopyColumn(x, y1, y2, z int, dst []uint16) int {
 	if y2 < y1 || len(dst) == 0 {
 		return 0
 	}
+	count := y2 - y1 + 1
+	if count > len(dst) {
+		count = len(dst)
+		y2 = y1 + count - 1
+	}
+	if x < 0 || x >= SectionSize || z < 0 || z >= SectionSize {
+		clear(dst[:count])
+		return count
+	}
+	xzOff := (z << 4) | x
 	c.mu.RLock()
 	n := 0
-	for y := y1; y <= y2 && n < len(dst); y++ {
-		dst[n] = c.getBlockStateLocked(x, y, z)
-		n++
+	y := y1
+	for y <= y2 && n < count {
+		if y < WorldMinY || y >= WorldMinY+WorldHeight {
+			dst[n] = AirBlock
+			n++
+			y++
+			continue
+		}
+		secIdx := (y - WorldMinY) >> 4
+		ly := (y - WorldMinY) & 15
+		endLY := ly + (y2 - y)
+		if endLY >= SectionSize {
+			endLY = SectionSize - 1
+		}
+		span := endLY - ly + 1
+		s := c.sections[secIdx]
+		if s == nil || s.storage.allAir() {
+			clear(dst[n : n+span])
+		} else if s.storage.bits == 0 {
+			u := s.storage.uniform
+			for i := 0; i < span; i++ {
+				dst[n+i] = u
+			}
+		} else {
+			st := &s.storage
+			for i := 0; i < span; i++ {
+				dst[n+i] = st.at(((ly + i) << 8) | xzOff)
+			}
+		}
+		n += span
+		y += span
 	}
 	c.mu.RUnlock()
 	return n
@@ -774,6 +812,19 @@ func (c *Chunk) fillHeightmapLocked(heights *[SectionSize * SectionSize]uint16, 
 		}
 		secBase := sectionIndex*SectionSize + 1 - base
 		st := &s.storage
+		if remaining == SectionSize*SectionSize {
+			for localY := SectionSize - 1; localY >= 0 && remaining > 0; localY-- {
+				yOff := localY << 8
+				hVal := uint16(secBase + localY)
+				for xz := 0; xz < SectionSize*SectionSize; xz++ {
+					if heights[xz] == 0 && st.at(yOff|xz) != AirBlock {
+						heights[xz] = hVal
+						remaining--
+					}
+				}
+			}
+			continue
+		}
 		for xz := 0; xz < SectionSize*SectionSize; xz++ {
 			if heights[xz] != 0 {
 				continue

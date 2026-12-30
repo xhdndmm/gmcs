@@ -400,6 +400,9 @@ type lootRollContext struct {
 // 抽取使用 Server 的确定性随机源：相同的 randState/表/上下文产生相同结果。
 func rollLootTable(server *Server, table lootTable, ctx lootRollContext) []item.Stack {
 	var drops []item.Stack
+	if len(table.Pools) > 0 {
+		drops = make([]item.Stack, 0, len(table.Pools))
+	}
 	for i := range table.Pools {
 		pool := &table.Pools[i]
 		if !lootConditionsPass(server, pool.Conditions, ctx) {
@@ -410,8 +413,8 @@ func rollLootTable(server *Server, table lootTable, ctx lootRollContext) []item.
 		if rolls < 0 {
 			rolls = 0
 		}
-		if rolls > int64(lootMaxInt32) {
-			rolls = int64(lootMaxInt32)
+		if rolls > maxLootPoolRolls {
+			rolls = maxLootPoolRolls
 		}
 		for roll := int32(0); roll < int32(rolls); roll++ {
 			entry, ok := selectLootEntry(server, pool.Entries, ctx)
@@ -420,7 +423,7 @@ func rollLootTable(server *Server, table lootTable, ctx lootRollContext) []item.
 			}
 			for _, stack := range lootEntryStacks(server, entry, ctx) {
 				stack = applyLootFunctionsCtx(server, pool.Functions, stack, ctx)
-				drops = append(drops, splitLootStack(stack)...)
+				drops = appendSplitLootStack(drops, stack)
 			}
 		}
 	}
@@ -574,6 +577,13 @@ func lootConditionsPass(server *Server, conditions []lootCondition, ctx lootRoll
 // （宁可少给，也不错误多发）。random_chance 在 chance<=0 / chance>=1 时
 // 直接短路，不消耗随机数。
 func lootConditionPass(server *Server, condition lootCondition, ctx lootRollContext) bool {
+	return lootConditionPassDepth(server, condition, ctx, 0)
+}
+
+func lootConditionPassDepth(server *Server, condition lootCondition, ctx lootRollContext, depth int) bool {
+	if depth > maxLootConditionDepth {
+		return false
+	}
 	switch condition.Type {
 	case lootConditionRandomChance:
 		var wire lootConditionJSON
@@ -594,7 +604,7 @@ func lootConditionPass(server *Server, condition lootCondition, ctx lootRollCont
 	case lootConditionSurvivesExplosion:
 		return lootSurvivesExplosion(server, ctx)
 	default:
-		return lootConditionPassExtended(server, condition, ctx)
+		return lootConditionPassExtended(server, condition, ctx, depth)
 	}
 }
 
@@ -1137,15 +1147,20 @@ func lootEnchantOptionID(raw json.RawMessage) (int32, bool) {
 	return registry.EnchantmentID(name)
 }
 
+var allEnchantmentIDs = sync.OnceValue(func() []int32 {
+	ids := make([]int32, registry.EnchantmentCount)
+	for id := int32(0); id < registry.EnchantmentCount; id++ {
+		ids[id] = id
+	}
+	return ids
+})
+
 // lootEnchantCandidates 返回可施加到物品的候选附魔：restricted 为 false 时
 // 枚举全部附魔注册表 ID，再按 only_compatible 过滤 supported_items；附魔书
 // 接受任意附魔（原版附魔书特例）。注册表中不存在的 ID 一律跳过。
 func lootEnchantCandidates(options []int32, restricted bool, itemID int32, onlyCompatible bool) []int32 {
 	if !restricted {
-		options = make([]int32, 0, registry.EnchantmentCount)
-		for id := int32(0); id < registry.EnchantmentCount; id++ {
-			options = append(options, id)
-		}
+		options = allEnchantmentIDs()
 	}
 	candidates := make([]int32, 0, len(options))
 	for _, id := range options {
@@ -1169,20 +1184,19 @@ func lootEnchantCompatible(enchantID, itemID int32) bool {
 	return registry.EnchantmentSupported(enchantID, itemID)
 }
 
-// splitLootStack 把超过物品最大堆叠数的堆栈拆成多个堆栈。
-func splitLootStack(stack item.Stack) []item.Stack {
+// appendSplitLootStack 把超过物品最大堆叠数的堆栈拆成多个堆栈并直接追加到 dst，
+// 避免常见单堆叠掉落的临时切片分配。
+func appendSplitLootStack(dst []item.Stack, stack item.Stack) []item.Stack {
 	if stack.IsEmpty() {
-		return nil
+		return dst
 	}
 	maxStack := stack.MaxStack()
 	if maxStack < 1 {
 		maxStack = 1
 	}
 	if stack.Count <= maxStack {
-		return []item.Stack{stack}
+		return append(dst, stack)
 	}
-	capacity := int((int64(stack.Count) + int64(maxStack) - 1) / int64(maxStack))
-	stacks := make([]item.Stack, 0, capacity)
 	remaining := stack.Count
 	for remaining > 0 {
 		part := stack
@@ -1190,10 +1204,15 @@ func splitLootStack(stack item.Stack) []item.Stack {
 		if part.Count > maxStack {
 			part.Count = maxStack
 		}
-		stacks = append(stacks, part)
+		dst = append(dst, part)
 		remaining -= part.Count
 	}
-	return stacks
+	return dst
+}
+
+// splitLootStack 把超过物品最大堆叠数的堆栈拆成多个堆栈。
+func splitLootStack(stack item.Stack) []item.Stack {
+	return appendSplitLootStack(nil, stack)
 }
 
 // normalizeLootTableID 去除首尾空白；没有命名空间时补上 minecraft:。

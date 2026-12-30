@@ -6,7 +6,6 @@ package vanilla
 
 import (
 	"encoding/json"
-	"fmt"
 	"math"
 	"math/bits"
 	"sort"
@@ -1803,27 +1802,31 @@ func (r *Router) placeKelpInWorld(chunk *GeneratedChunk, world *featureWorld, ra
 		above := world.BlockAt(x, posY+1, z)
 		if current.Name == "minecraft:water" && above.Name == "minecraft:water" && kelpBelowCanSurvive(posY) {
 			if offset == height {
-				world.SetBlock(x, posY, z, SurfaceBlock{
-					Name:       "minecraft:kelp",
-					Properties: map[string]string{"age": fmt.Sprintf("%d", 20+random.nextIntBounded(4))},
-				})
+				world.SetBlock(x, posY, z, kelpAgeBlocks[random.nextIntBounded(4)])
 			} else {
-				world.SetBlock(x, posY, z, SurfaceBlock{Name: "minecraft:kelp_plant"})
+				world.SetBlock(x, posY, z, kelpPlantBlock)
 			}
 		} else if offset > 0 {
 			prevY := posY - 1
 			if !kelpBelowCanSurvive(prevY) || world.BlockAt(x, prevY-1, z).Name == "minecraft:kelp" {
 				break
 			}
-			world.SetBlock(x, prevY, z, SurfaceBlock{
-				Name:       "minecraft:kelp",
-				Properties: map[string]string{"age": fmt.Sprintf("%d", 20+random.nextIntBounded(4))},
-			})
+			world.SetBlock(x, prevY, z, kelpAgeBlocks[random.nextIntBounded(4)])
 			break
 		}
 		posY++
 	}
 }
+
+var (
+	kelpPlantBlock = SurfaceBlock{Name: "minecraft:kelp_plant"}
+	kelpAgeBlocks  = [4]SurfaceBlock{
+		{Name: "minecraft:kelp", Properties: map[string]string{"age": "20"}},
+		{Name: "minecraft:kelp", Properties: map[string]string{"age": "21"}},
+		{Name: "minecraft:kelp", Properties: map[string]string{"age": "22"}},
+		{Name: "minecraft:kelp", Properties: map[string]string{"age": "23"}},
+	}
+)
 
 func (r *Router) placeBamboo(chunk *GeneratedChunk, random *legacyRandom, configuration bambooConfiguration, x, y, z int) {
 	if !chunk.InRange(x, y, z) || !chunk.BlockAt(x, y, z).IsAir() {

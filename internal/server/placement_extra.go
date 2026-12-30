@@ -467,14 +467,21 @@ func (s *Server) propagateScaffoldingDistances(dim world.Dimension, w *world.Wor
 	}
 }
 
+const maxScaffoldingCascade = 4096
+
 // updateScaffoldingAfterRemoval 在方块被移除后处理六邻域的脚手架：
 // 仍可支撑的连通网络重算 distance；失去支撑的脚手架移除并掉落自身，
-// 再递归检查它支撑的其他脚手架。visited 防止环状网络重复处理。
+// 再以有界 BFS 队列检查它支撑的其他脚手架。visited 防止环状网络重复处理。
 func (s *Server) updateScaffoldingAfterRemoval(dim world.Dimension, w *world.World, x, y, z int) {
 	visited := make(map[[3]int]bool)
-	var walk func(pos [3]int)
-	walk = func(pos [3]int) {
-		for _, d := range [6][3]int{{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}} {
+	queue := [][3]int{{x, y, z}}
+	dirs := [6][3]int{{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}}
+	dropItems := s.rules.doTileDrops.Load()
+	processed := 0
+	for len(queue) > 0 && processed < maxScaffoldingCascade {
+		pos := queue[0]
+		queue = queue[1:]
+		for _, d := range dirs {
 			next := [3]int{pos[0] + d[0], pos[1] + d[1], pos[2] + d[2]}
 			if visited[next] || blockNameOfState(w.BlockAtNoLoad(next[0], next[1], next[2])) != "minecraft:scaffolding" {
 				continue
@@ -488,12 +495,17 @@ func (s *Server) updateScaffoldingAfterRemoval(dim world.Dimension, w *world.Wor
 			if !w.SetBlock(next[0], next[1], next[2], world.AirBlock) {
 				continue
 			}
-			s.dropBlockItem(dim, state, next[0], next[1], next[2], item.Empty())
+			if dropItems {
+				s.dropBlockItem(dim, state, next[0], next[1], next[2], item.Empty())
+			}
 			s.broadcastBlockUpdate(dim, next[0], next[1], next[2], int32(world.AirBlock))
-			walk(next)
+			queue = append(queue, next)
+			processed++
+			if processed >= maxScaffoldingCascade {
+				break
+			}
 		}
 	}
-	walk([3]int{x, y, z})
 }
 
 // blockNameOfState 是 registry.BlockNameByState 的轻量包装，供支撑判断使用。

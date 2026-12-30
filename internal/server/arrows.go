@@ -875,8 +875,8 @@ func (s *Server) tickArrows(players []*session) {
 			}
 			ox, oy, oz, _, _ := owner.playerPosition()
 			dx, dy, dz := ox-a.X, oy+0.5-a.Y, oz-a.Z
-			distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
-			if distance < 1.0 {
+			distSq := dx*dx + dy*dy + dz*dz
+			if distSq < 1.0 {
 				delete(s.arrows, id)
 				removals = append(removals, arrowRemoval{id: id, dim: a.Dim, x: a.X, y: a.Y, z: a.Z, trident: a.TypeID == s.tridentTypeID})
 				if !stack.IsEmpty() {
@@ -884,6 +884,7 @@ func (s *Server) tickArrows(players []*session) {
 				}
 				continue
 			}
+			distance := math.Sqrt(distSq)
 			speed := 0.05 * float64(a.Loyalty)
 			a.VelX, a.VelY, a.VelZ = dx/distance*speed, dy/distance*speed, dz/distance*speed
 			a.X += a.VelX
@@ -988,12 +989,20 @@ func (s *Server) tickArrows(players []*session) {
 			a.Z += a.VelZ
 		}
 
+		segPadXZ := 0.3 + arrowHitRadius
+		segMinX, segMaxX := min(startX, a.X)-segPadXZ, max(startX, a.X)+segPadXZ
+		segMinZ, segMaxZ := min(startZ, a.Z)-segPadXZ, max(startZ, a.Z)+segPadXZ
+		segMinY, segMaxY := min(startY, a.Y)-arrowHitRadius, max(startY, a.Y)+arrowHitRadius
+
 		// 喷溅/滞留药水：接触方块、生物或玩家后碎裂，不结算箭矢伤害。
 		if a.Splash || a.Lingering {
 			shatter := hitBlock || a.Y < float64(world.WorldMinY)-16
 			if !shatter {
 				for _, m := range s.mobs {
 					if m.Dim != a.Dim || m.Dead {
+						continue
+					}
+					if m.X < segMinX || m.X > segMaxX || m.Z < segMinZ || m.Z > segMaxZ || m.Y > segMaxY || m.Y+1.95 < segMinY {
 						continue
 					}
 					if segmentIntersectsBox(startX, startY, startZ, a.X, a.Y, a.Z,
@@ -1050,6 +1059,9 @@ func (s *Server) tickArrows(players []*session) {
 		hitMob := false
 		for _, m := range s.mobs {
 			if m.Dim != a.Dim || m.Dead || m.ID == a.ShooterMobID {
+				continue
+			}
+			if m.X < segMinX || m.X > segMaxX || m.Z < segMinZ || m.Z > segMaxZ || m.Y > segMaxY || m.Y+1.95 < segMinY {
 				continue
 			}
 			box := expandBox(mobBox(m.X, m.Y, m.Z), arrowHitRadius)
@@ -1351,8 +1363,19 @@ func (s *Server) tickArrows(players []*session) {
 					fishingParticles = append(fishingParticles, particle)
 				}
 			}
+			speedSq := a.VelX*a.VelX + a.VelY*a.VelY + a.VelZ*a.VelZ
+			var cachedFirstHit projectileBlockHit
+			cachedFirstHitDone := false
+			cachedFirstHitOK := false
+			firstBlockHit := func() (projectileBlockHit, bool) {
+				if !cachedFirstHitDone {
+					cachedFirstHit, cachedFirstHitOK = projectileFirstBlockHit(w, startX, startY, startZ, a.X, a.Y, a.Z)
+					cachedFirstHitDone = true
+				}
+				return cachedFirstHit, cachedFirstHitOK
+			}
 			if hitBlock && !hitMob && !hitPlayer && a.Flame {
-				if hit, ok := projectileFirstBlockHit(w, startX, startY, startZ, a.X, a.Y, a.Z); ok {
+				if hit, ok := firstBlockHit(); ok {
 					tntArrowIgnites = append(tntArrowIgnites, tntArrowIgnite{
 						dim: a.Dim, x: hit.pos[0], y: hit.pos[1], z: hit.pos[2],
 					})
@@ -1361,8 +1384,8 @@ func (s *Server) tickArrows(players []*session) {
 			// 原版 PointedDripstoneBlock.onProjectileHit：弹射物速度 > 0.6
 			// 命中时直接破坏锥体并掉落。
 			if hitBlock && !hitMob && !hitPlayer {
-				if speed := math.Sqrt(a.VelX*a.VelX + a.VelY*a.VelY + a.VelZ*a.VelZ); speed > 0.6 {
-					if hit, ok := projectileFirstBlockHit(w, startX, startY, startZ, a.X, a.Y, a.Z); ok {
+				if speedSq > 0.36 {
+					if hit, ok := firstBlockHit(); ok {
 						state := w.BlockAtNoLoad(hit.pos[0], hit.pos[1], hit.pos[2])
 						if _, isDripstone := pointedDripstonePropertiesOf(state); isDripstone {
 							dripstoneBreaks = append(dripstoneBreaks, dripstoneProjectileBreak{
@@ -1391,8 +1414,8 @@ func (s *Server) tickArrows(players []*session) {
 					a.StuckTicks = 0
 					// 记录被插入的方块：沿命中速度方向偏移半格（箭中心停在
 					// 方块边界外侧，顶面命中时 floor(中心) 是上方空气）。
-					speed := math.Sqrt(a.VelX*a.VelX + a.VelY*a.VelY + a.VelZ*a.VelZ)
-					if speed > 1e-9 {
+					if speedSq > 1e-18 {
+						speed := math.Sqrt(speedSq)
 						a.StuckBlock = [3]int{
 							int(math.Floor(a.X + a.VelX/speed*0.2)),
 							int(math.Floor(a.Y + a.VelY/speed*0.2)),

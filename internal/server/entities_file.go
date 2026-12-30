@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"gmcs/internal/item"
@@ -22,6 +23,14 @@ import (
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
+
+var mobKindByNameCache = sync.OnceValue(func() map[string]mobKind {
+	kindByName := make(map[string]mobKind, mobKindCount)
+	for kind := mobKind(0); kind < mobKindCount; kind++ {
+		kindByName[mobKinds[kind].name] = kind
+	}
+	return kindByName
+})
 
 // 实体持久化：各维度世界目录下的 entities.json（生物、掉落物、箭矢、经验球、
 // 载具、落方块、画、展示框与显示实体）。
@@ -1383,10 +1392,7 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		return err
 	}
 
-	kindByName := make(map[string]mobKind, mobKindCount)
-	for kind := mobKind(0); kind < mobKindCount; kind++ {
-		kindByName[mobKinds[kind].name] = kind
-	}
+	kindByName := mobKindByNameCache()
 
 	restored := 0
 	restoredItems := 0
@@ -1787,7 +1793,7 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 			}
 		}
 		m.HeadYaw = m.Yaw
-		m.MotionX, m.MotionY, m.MotionZ = record.MotionX, record.MotionY, record.MotionZ
+		m.MotionX, m.MotionY, m.MotionZ = storedVelocity(record.MotionX), storedVelocity(record.MotionY), storedVelocity(record.MotionZ)
 		s.mobs[m.ID] = m
 		for i := range record.Passengers {
 			if child := s.restoreMobPassengerLocked(&record.Passengers[i], dim, kindByName); child != nil {

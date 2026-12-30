@@ -89,6 +89,15 @@ const (
 
 var (
 	fluidStateKind, fluidStateAmount, fluidStateFlags = buildFluidStateTables()
+
+	waterSourceID, waterFallingID uint16
+	lavaSourceID, lavaFallingID   uint16
+	waterSourceOK, waterFallingOK bool
+	lavaSourceOK, lavaFallingOK   bool
+	waterFlowingIDs               [8]uint16
+	waterFlowingOK                [8]bool
+	lavaFlowingIDs                [8]uint16
+	lavaFlowingOK                 [8]bool
 )
 
 func buildFluidStateTables() ([]uint8, []uint8, []uint8) {
@@ -112,11 +121,29 @@ func buildFluidStateTables() ([]uint8, []uint8, []uint8) {
 			case level == 0:
 				amounts[state.ID] = 8
 				flags[state.ID] |= fluidStateFlagSource
+				if def.kind == fluidStateKindWater {
+					waterSourceID, waterSourceOK = state.ID, true
+				} else {
+					lavaSourceID, lavaSourceOK = state.ID, true
+				}
 			case level >= 8:
 				amounts[state.ID] = 8
 				flags[state.ID] |= fluidStateFlagFalling
+				if level == 8 {
+					if def.kind == fluidStateKindWater {
+						waterFallingID, waterFallingOK = state.ID, true
+					} else {
+						lavaFallingID, lavaFallingOK = state.ID, true
+					}
+				}
 			default:
-				amounts[state.ID] = uint8(8 - level)
+				amount := uint8(8 - level)
+				amounts[state.ID] = amount
+				if def.kind == fluidStateKindWater {
+					waterFlowingIDs[amount], waterFlowingOK[amount] = state.ID, true
+				} else {
+					lavaFlowingIDs[amount], lavaFlowingOK[amount] = state.ID, true
+				}
 			}
 		}
 	}
@@ -174,11 +201,31 @@ func fluidInfoForFlowWithKind(state uint16, kind registry.StateKind) (fluidInfo,
 
 // fluidSourceState 返回指定流体的源方块状态（level 0）。
 func fluidSourceState(name string) (uint16, bool) {
+	switch name {
+	case waterBlockName:
+		if waterSourceOK {
+			return waterSourceID, true
+		}
+	case lavaBlockName:
+		if lavaSourceOK {
+			return lavaSourceID, true
+		}
+	}
 	return registry.BlockStateWithProps(name, map[string]string{"level": "0"})
 }
 
 // fluidFallingState 返回指定流体的下落状态（level 8）。
 func fluidFallingState(name string) (uint16, bool) {
+	switch name {
+	case waterBlockName:
+		if waterFallingOK {
+			return waterFallingID, true
+		}
+	case lavaBlockName:
+		if lavaFallingOK {
+			return lavaFallingID, true
+		}
+	}
 	return registry.BlockStateWithProps(name, map[string]string{"level": "8"})
 }
 
@@ -186,6 +233,16 @@ func fluidFallingState(name string) (uint16, bool) {
 func fluidFlowingState(name string, amount int) (uint16, bool) {
 	if amount <= 0 || amount > 7 {
 		return 0, false
+	}
+	switch name {
+	case waterBlockName:
+		if waterFlowingOK[amount] {
+			return waterFlowingIDs[amount], true
+		}
+	case lavaBlockName:
+		if lavaFlowingOK[amount] {
+			return lavaFlowingIDs[amount], true
+		}
 	}
 	return registry.BlockStateWithProps(name, map[string]string{"level": strconv.Itoa(8 - amount)})
 }
@@ -283,11 +340,44 @@ var fluidReplaceableNames = map[string]bool{
 	"minecraft:tall_seagrass":       true,
 }
 
+// fluidReplaceableStateTable 预计算每个方块状态是否可被流体替换，避免在
+// 找坡与扩散热路径上反复调用 blockNameOf 并查询字符串表。
+var fluidReplaceableStateTable = buildFluidReplaceableStateTable()
+
+func buildFluidReplaceableStateTable() []bool {
+	maxID := registry.BlockWaterloggedStateCount
+	for name := range fluidReplaceableNames {
+		if defaultID, ok := registry.BlockStateIDs[name]; ok {
+			if r, ok := registry.BlockStateRangeOf(defaultID); ok && int(r.End)+1 > maxID {
+				maxID = int(r.End) + 1
+			}
+		}
+	}
+	table := make([]bool, maxID)
+	for name := range fluidReplaceableNames {
+		defaultID, ok := registry.BlockStateIDs[name]
+		if !ok {
+			continue
+		}
+		if r, ok := registry.BlockStateRangeOf(defaultID); ok {
+			for id := int(r.Start); id <= int(r.End) && id < len(table); id++ {
+				table[id] = true
+			}
+		} else if int(defaultID) < len(table) {
+			table[defaultID] = true
+		}
+	}
+	return table
+}
+
 // fluidReplaceable 报告方块状态是否可被指定流体的扩散替换
 // （近似原版 canHoldAnyFluid/canHoldSpecificFluid；waterlogging 不支持）。
 func (s *Server) fluidReplaceable(state uint16) bool {
 	if state == world.AirBlock || isWaterState(state) || isLavaState(state) {
 		return true
+	}
+	if int(state) < len(fluidReplaceableStateTable) {
+		return fluidReplaceableStateTable[state]
 	}
 	name, ok := s.blockNameOf(state)
 	if !ok {
@@ -312,13 +402,15 @@ func (s *Server) fluidCanBeReplacedWith(targetState uint16, incoming string, dir
 // source 不经过 SetBlock 的 updateFluidsAround/scheduleFluidTick 路径。
 // 只有向下或水平相邻存在空气/水的源才需要 tick；完全被岩浆/固体包围的
 // 湖内部源跳过，避免大岩浆湖满载计划刻。
+var worldgenLavaExposeDirs = [5][3]int{{0, -1, 0}, {1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1}}
+
 func (s *Server) scheduleWorldgenLavaTicks(w *world.World, dim world.Dimension, pos world.ChunkPos) {
 	for _, block := range w.ChunkBlockStatePositions(pos.X, pos.Z, func(state uint16) bool {
 		return state == world.LavaBlock
 	}) {
 		x, y, z := block[0], block[1], block[2]
 		exposed := false
-		for _, dir := range [][3]int{{0, -1, 0}, {1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1}} {
+		for _, dir := range worldgenLavaExposeDirs {
 			next := w.BlockAtNoLoad(x+dir[0], y+dir[1], z+dir[2])
 			if next == world.AirBlock || next == world.WaterBlock {
 				exposed = true
@@ -491,8 +583,10 @@ func (s *Server) updateFluidsAround(dim world.Dimension, x, y, z int) {
 	if w == nil {
 		return
 	}
-	pos := [3]int{x, y, z}
-	candidates := append([][3]int{pos}, neighborsOf(pos)...)
+	candidates := [7][3]int{
+		{x, y, z},
+		{x + 1, y, z}, {x - 1, y, z}, {x, y + 1, z}, {x, y - 1, z}, {x, y, z + 1}, {x, y, z - 1},
+	}
 	for _, candidate := range candidates {
 		if _, ok := world.SectionIndex(candidate[1]); !ok {
 			continue
@@ -509,7 +603,7 @@ func (s *Server) updateFluidsAround(dim world.Dimension, x, y, z int) {
 	}
 	// 水被移除/更新后，六个邻接的珊瑚需要重新检查是否脱水（原版
 	// CoralBlock.updateShape 的邻居通知路径）。
-	for _, neighbor := range neighborsOf(pos) {
+	for _, neighbor := range candidates[1:] {
 		if _, ok := world.SectionIndex(neighbor[1]); !ok {
 			continue
 		}
@@ -769,7 +863,8 @@ func (s *Server) fluidSpreadToSides(w *world.World, dim world.Dimension, pos [3]
 	if newAmount <= 0 {
 		return
 	}
-	spread := s.fluidGetSpread(w, dim, pos, state, info)
+	var spreadBuf [4]fluidSpreadEntry
+	spread := s.fluidGetSpreadInto(w, dim, pos, state, info, spreadBuf[:0])
 	for _, entry := range spread {
 		target := [3]int{pos[0] + entry.dx, pos[1], pos[2] + entry.dz}
 		targetState := s.blockIfLoaded(w, target)
@@ -786,8 +881,12 @@ type fluidSpreadEntry struct {
 // fluidGetSpread 对应原版 getSpread：在 slope 搜索距离内，只保留能到达
 // 下落点的最短路径方向（距离计算见 fluidSlopeDistance）；结果按固定顺序。
 func (s *Server) fluidGetSpread(w *world.World, dim world.Dimension, pos [3]int, state uint16, info fluidInfo) []fluidSpreadEntry {
+	return s.fluidGetSpreadInto(w, dim, pos, state, info, make([]fluidSpreadEntry, 0, 4))
+}
+
+func (s *Server) fluidGetSpreadInto(w *world.World, dim world.Dimension, pos [3]int, state uint16, info fluidInfo, result []fluidSpreadEntry) []fluidSpreadEntry {
 	minDistance := 1000
-	result := make([]fluidSpreadEntry, 0, 4)
+	result = result[:0]
 	var ctx *fluidSpreadContext
 	for _, direction := range horizontalDirections {
 		target := [3]int{pos[0] + direction.dx, pos[1], pos[2] + direction.dz}
@@ -963,26 +1062,28 @@ func (s *Server) fluidSpreadTo(w *world.World, dim world.Dimension, pos [3]int, 
 	if targetState == newState {
 		return
 	}
-	if !s.fluidCanBeReplacedWith(targetState, fluidNameOfState(newState), "down") &&
+	newInfo, _ := fluidInfoOf(newState)
+	if !s.fluidCanBeReplacedWith(targetState, newInfo.name, "down") &&
 		targetState != world.AirBlock {
 		// 仅当可替换时写入（callers 已判定；双保险）。
-		if info, ok := fluidInfoOf(targetState); !ok || info.name != fluidNameOfState(newState) {
+		if info, ok := fluidInfoOf(targetState); !ok || info.name != newInfo.name {
 			if !s.fluidReplaceable(targetState) {
 				return
 			}
 		}
 	}
-	// 原版流动流体会摧毁可替换的小方块并产生掉落物；此前直接覆盖，
-	// 草/花/树苗等会静默消失。这里在写入流体前生成对应方块物品。
-	s.dropFluidReplacedBlock(dim, pos, targetState)
 	// Tick 线程的流体扩散只能写入已加载区块；BlockAtNoLoad 会把未加载
 	// 区块当空气，若用 SetBlock 会把流体扩散变成同步区块生成（PR #78 实测
 	// 世界生成岩浆源跨区块扩散时引发数秒 tick 卡顿）。
 	if !w.SetBlockLoaded(pos[0], pos[1], pos[2], newState) {
 		return
 	}
+	// 原版流动流体会摧毁可替换的小方块并产生掉落物；仅在写入成功且
+	// doTileDrops 开启时生成对应方块物品。
+	if s.rules.doTileDrops.Load() {
+		s.dropFluidReplacedBlock(dim, pos, targetState)
+	}
 	s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(newState))
 	s.updateFluidsAround(dim, pos[0], pos[1], pos[2])
-	info, _ := fluidInfoOf(newState)
-	s.scheduleFluidTick(dim, pos, fluidTickDelay(info.name, dim))
+	s.scheduleFluidTick(dim, pos, fluidTickDelay(newInfo.name, dim))
 }

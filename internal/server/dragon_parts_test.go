@@ -62,6 +62,10 @@ func TestDragonPartsIndependentBoxesAndTouchDamage(t *testing.T) {
 	instance.entityMu.Lock()
 	instance.dragonTouchLocked(dragon, []*session{wingPlayer, headPlayer}, &actions)
 	instance.entityMu.Unlock()
+	for _, hit := range actions.touchHits {
+		pos := hit.source
+		instance.damagePlayer(hit.player, hit.damage, "dragon", hit.sourceID, instance.mobAttackDamageTypeID, &pos)
+	}
 	if health, _, _ := wingPlayer.healthStatus(); math.Abs(float64(health-(maxPlayerHealth-5))) > 1e-6 {
 		t.Fatalf("翼碰撞伤害后生命 = %v, want %v", health, maxPlayerHealth-5)
 	}

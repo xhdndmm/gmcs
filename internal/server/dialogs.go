@@ -304,11 +304,19 @@ func validateDialogSubmission(def dialogDefinition, values map[string]any) (map[
 
 // expandDialogTemplate 按原版 $(key) 宏语法展开动态命令模板。
 func expandDialogTemplate(tmpl string, values map[string]string) string {
-	out := tmpl
-	for k, v := range values {
-		out = strings.ReplaceAll(out, "$("+k+")", v)
+	if len(values) == 0 || !strings.Contains(tmpl, "$(") {
+		return tmpl
 	}
-	return out
+	keys := make([]string, 0, len(values))
+	for k := range values {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	pairs := make([]string, 0, len(keys)*2)
+	for _, k := range keys {
+		pairs = append(pairs, "$("+k+")", values[k])
+	}
+	return strings.NewReplacer(pairs...).Replace(tmpl)
 }
 
 // defaultVanillaDialogs 返回 1.21.11 内置的 3 个原版对话框：

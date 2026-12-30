@@ -319,12 +319,12 @@ func (s *Server) fireCheckBurnOut(w *world.World, dim world.Dimension, pos [3]in
 	if _, ok := world.SectionIndex(pos[1]); !ok {
 		return
 	}
-	_, flammability := registry.FireFlammability(w.BlockAtNoLoad(pos[0], pos[1], pos[2]))
+	target := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
+	_, flammability := registry.FireFlammability(target)
 	// 原版无论可燃度是否为 0 都会消耗一次随机数，这里保持一致。
 	if s.nextInt(chance) >= flammability {
 		return
 	}
-	target := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
 	// 原版：随机判定通过后，若目标位置正在下雨（看不到天空）则不点燃，
 	// 直接进入“烧毁该方块”分支（FireBlock.checkBurnOut）。
 	if s.nextInt(age+10) < 5 && !s.isRainingAt(dim, pos[0], pos[1], pos[2]) {
@@ -334,7 +334,11 @@ func (s *Server) fireCheckBurnOut(w *world.World, dim world.Dimension, pos [3]in
 		}
 		if state, name, ok := s.firePlacementState(w, pos[0], pos[1], pos[2], newAge); ok {
 			if w.SetBlock(pos[0], pos[1], pos[2], state) {
+				_ = w.RemoveBlockEntity(pos[0], pos[1], pos[2])
 				s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(state))
+				s.removeDoublePlantPair(w, dim, pos[0], pos[1], pos[2], target)
+				s.removeDoorPair(w, dim, pos[0], pos[1], pos[2], target)
+				s.removeBedPair(w, dim, pos[0], pos[1], pos[2], target)
 				s.updateRedstoneAround(dim, pos[0], pos[1], pos[2])
 				// 新生成的火方块由 onPlace 自行排程（原版 FireBlock.onPlace）；
 				// 否则被点燃的方块永远不会推进/熄灭。灵魂火没有 tick，不排程。
@@ -344,7 +348,11 @@ func (s *Server) fireCheckBurnOut(w *world.World, dim world.Dimension, pos [3]in
 			}
 		}
 	} else if w.SetBlock(pos[0], pos[1], pos[2], world.AirBlock) {
+		_ = w.RemoveBlockEntity(pos[0], pos[1], pos[2])
 		s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(world.AirBlock))
+		s.removeDoublePlantPair(w, dim, pos[0], pos[1], pos[2], target)
+		s.removeDoorPair(w, dim, pos[0], pos[1], pos[2], target)
+		s.removeBedPair(w, dim, pos[0], pos[1], pos[2], target)
 		s.updateRedstoneAround(dim, pos[0], pos[1], pos[2])
 	}
 	// 原版：被点燃的方块是 TNT 时点燃 TNT（FireBlock.checkBurnOut → TntBlock.primeTnt）。

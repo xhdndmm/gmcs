@@ -317,14 +317,14 @@ func (s *Server) saveAllPlayerData() error {
 	if len(players) == 0 {
 		return nil
 	}
-	records := make(map[[16]byte]playerRecord, len(players))
-	for _, player := range players {
-		records[player.uuid] = playerRecordFromSession(player)
+	records := make([]playerRecord, len(players))
+	for i, player := range players {
+		records[i] = playerRecordFromSession(player)
+		sanitizePlayerRecord(&records[i])
 	}
 	s.playerDataMu.Lock()
-	for uuid, record := range records {
-		sanitizePlayerRecord(&record)
-		s.playerData[uuid] = record
+	for i := range records {
+		s.playerData[players[i].uuid] = records[i]
 	}
 	err := s.writePlayerFileLocked()
 	s.playerDataMu.Unlock()

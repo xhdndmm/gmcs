@@ -130,6 +130,9 @@ func (s *Server) randIntBetween(minValue, maxValue int32) int32 {
 
 // oreDropsMultiplier 复刻原版 OreDrops：nextInt(等级+2)-1 后取 max(0)，再 +1。
 func (s *Server) oreDropsMultiplier(fortune int32) int32 {
+	if fortune <= 0 {
+		return 1
+	}
 	value := int32(s.nextRandom()%uint64(fortune+2)) - 1
 	if value < 0 {
 		value = 0

@@ -37,9 +37,18 @@ const (
 )
 
 type vehicleUpdate struct {
-	v      *vehicle
-	player *session
-	seat   int
+	id         int32
+	dim        world.Dimension
+	x, y, z    float64
+	velX       float64
+	velY       float64
+	velZ       float64
+	yaw, pitch float32
+	onGround   bool
+	seatX      float64
+	seatY      float64
+	seatZ      float64
+	player     *session
 }
 
 type vehicle struct {
@@ -435,6 +444,10 @@ func (s *Server) tryOpenVehicleContainer(player *session, vehicleID int32) bool 
 	player.windowID = player.nextWindowID()
 	player.windowState = 0
 	if err := player.writePacket(protocol.EncodeOpenScreen(player.windowID, container.def.MenuType, container.def.Title)); err != nil {
+		container.mu.Lock()
+		delete(container.viewers, player)
+		container.mu.Unlock()
+		player.setConnContainer(nil)
 		return true
 	}
 	s.sendContainerContent(player, container)
@@ -537,6 +550,10 @@ func (s *Server) openChestedMobContainer(player *session, mobID int32) bool {
 	player.windowState = 0
 	if err := player.writePacket(protocol.EncodeMountScreenOpen(
 		player.windowID, int32(columns), mobID)); err != nil {
+		container.mu.Lock()
+		delete(container.viewers, player)
+		container.mu.Unlock()
+		player.setConnContainer(nil)
 		return true
 	}
 	s.sendContainerContent(player, container)
@@ -2378,119 +2395,122 @@ func (s *Server) tickVehicles(players []*session) {
 		prevX, prevY, prevZ := v.X, v.Y, v.Z
 		prevYaw, prevPitch := v.Yaw, v.Pitch
 		bx, by, bz := int(math.Floor(v.X)), int(math.Floor(v.Y)), int(math.Floor(v.Z))
-		waterState := w.BlockAtNoLoad(bx, by, bz)
-		inWater := isWaterState(waterState)
-		waterAbove := isWaterState(w.BlockAtNoLoad(bx, int(math.Floor(v.Y+0.6)), bz))
-		belowName := ""
-		if belowState := w.BlockAtNoLoad(bx, by-1, bz); true {
-			belowName, _ = registry.BlockNameByState(belowState)
-		}
-		inBubble, bubbleUp := bubbleColumnAt(w, v.X, v.Y, v.Z)
-		onIce := strings.Contains(belowName, "ice")
-		if v.Kind == vehicleBoat && (inWater || inBubble || onIce) {
-			boatFriction, boatSpeedCap := boatWaterFriction, maxBoatSpeed
-			if onIce {
-				boatFriction, boatSpeedCap = boatIceFriction, maxBoatIceSpeed
-				if belowName == "minecraft:blue_ice" {
-					boatFriction, boatSpeedCap = boatBlueIceFriction, maxBoatBlueIceSpeed
-				}
-			}
-			if turn := boatTurnInput(v); turn != 0 {
-				v.DeltaRotation += turn * boatDeltaRotationAccel
-			}
-			if v.DeltaRotation != 0 {
-				v.Yaw += v.DeltaRotation
-				v.DeltaRotation *= boatDeltaRotationDecay
-				if math.Abs(float64(v.DeltaRotation)) < 1e-3 {
-					v.DeltaRotation = 0
-				}
-			}
-			if inBubble {
-				v.OutOfControlTicks = 0
-				// 气泡柱：灵魂沙向上、岩浆块向下；垂直位移逐轴裁剪并保持有界。
-				if bubbleUp {
-					v.VelY = math.Min(boatBubbleCap, v.VelY+boatBubbleAccel)
-				} else {
-					v.VelY = math.Max(-boatBubbleCap, v.VelY-boatBubbleAccel)
-				}
-			} else if waterAbove {
-				// 完全浸没水下：下沉并累计失控计时，满 60 tick 弹出乘客。
-				v.VelY = math.Max(-boatBubbleCap, v.VelY-boatUnderwaterSink)
-				v.OutOfControlTicks++
-				if v.OutOfControlTicks >= boatUnderwaterEjectTicks {
-					for _, passenger := range f26VehiclePassengers(v) {
-						if passenger != nil {
-							activatorEjects = append(activatorEjects, passenger)
-						}
+		boatOnFluid := false
+		if v.Kind == vehicleBoat {
+			waterState := w.BlockAtNoLoad(bx, by, bz)
+			inWater := isWaterState(waterState)
+			waterAbove := isWaterState(w.BlockAtNoLoad(bx, int(math.Floor(v.Y+0.6)), bz))
+			belowName, _ := registry.BlockNameByState(w.BlockAtNoLoad(bx, by-1, bz))
+			inBubble, bubbleUp := bubbleColumnAt(w, v.X, v.Y, v.Z)
+			onIce := strings.Contains(belowName, "ice")
+			if inWater || inBubble || onIce {
+				boatOnFluid = true
+				boatFriction, boatSpeedCap := boatWaterFriction, maxBoatSpeed
+				if onIce {
+					boatFriction, boatSpeedCap = boatIceFriction, maxBoatIceSpeed
+					if belowName == "minecraft:blue_ice" {
+						boatFriction, boatSpeedCap = boatBlueIceFriction, maxBoatBlueIceSpeed
 					}
 				}
-			} else if inWater {
-				v.OutOfControlTicks = 0
-				// 浮力 + 轻微水面波浪：拉向当前水体表面高度并逐轴裁剪。
-				surfaceY := float64(by) + boatWaterSurfaceOffset(waterState)
-				wave := math.Sin(float64(gameTick)*0.1+v.X*0.5+v.Z*0.5) * 0.003
-				targetY := surfaceY + wave
-				deltaY := (targetY - v.Y) * 0.25
-				if deltaY > 0.12 {
-					deltaY = 0.12
-				} else if deltaY < -0.1 {
-					deltaY = -0.1
+				if turn := boatTurnInput(v); turn != 0 {
+					v.DeltaRotation += turn * boatDeltaRotationAccel
 				}
-				v.VelY = deltaY
-			} else {
-				v.OutOfControlTicks = 0
-				v.VelY = 0
-			}
-			// 水流推动（原版 updateInWaterStateAndDoFluidPushing）：即使无玩家
-			// 划桨，船也会随流动水漂移。
-			if fx, _, fz := s.itemWaterFlowPush(w, vehicleBox(v), v.VelX, v.VelZ); fx != 0 || fz != 0 {
-				v.VelX += fx
-				v.VelZ += fz
-			}
-			// Player Input：bit0 前进、bit1 后退；划桨方向同时用于转向。
-			forward := boatForwardInput(v)
-			angle := float64(v.Yaw) * math.Pi / 180
-			v.VelX += math.Sin(angle) * forward * boatPaddleAcceleration
-			v.VelZ += math.Cos(angle) * forward * boatPaddleAcceleration
-			if v.VelX == 0 && v.VelZ == 0 && v.Passenger != nil {
-				v.VelX = (float64(s.nextRandom()%3) - 1) * 0.001
-			}
-			if speed := math.Hypot(v.VelX, v.VelZ); speed > boatSpeedCap {
-				scale := boatSpeedCap / speed
-				v.VelX *= scale
-				v.VelZ *= scale
-			}
-			if v.VelY != 0 {
-				dy := w.ClipMove(vehicleBox(v), 1, v.VelY)
-				v.Y += dy
-				if dy != v.VelY {
+				if v.DeltaRotation != 0 {
+					v.Yaw += v.DeltaRotation
+					v.DeltaRotation *= boatDeltaRotationDecay
+					if math.Abs(float64(v.DeltaRotation)) < 1e-3 {
+						v.DeltaRotation = 0
+					}
+				}
+				if inBubble {
+					v.OutOfControlTicks = 0
+					// 气泡柱：灵魂沙向上、岩浆块向下；垂直位移逐轴裁剪并保持有界。
+					if bubbleUp {
+						v.VelY = math.Min(boatBubbleCap, v.VelY+boatBubbleAccel)
+					} else {
+						v.VelY = math.Max(-boatBubbleCap, v.VelY-boatBubbleAccel)
+					}
+				} else if waterAbove {
+					// 完全浸没水下：下沉并累计失控计时，满 60 tick 弹出乘客。
+					v.VelY = math.Max(-boatBubbleCap, v.VelY-boatUnderwaterSink)
+					v.OutOfControlTicks++
+					if v.OutOfControlTicks >= boatUnderwaterEjectTicks {
+						for _, passenger := range f26VehiclePassengers(v) {
+							if passenger != nil {
+								activatorEjects = append(activatorEjects, passenger)
+							}
+						}
+					}
+				} else if inWater {
+					v.OutOfControlTicks = 0
+					// 浮力 + 轻微水面波浪：拉向当前水体表面高度并逐轴裁剪。
+					surfaceY := float64(by) + boatWaterSurfaceOffset(waterState)
+					wave := math.Sin(float64(gameTick)*0.1+v.X*0.5+v.Z*0.5) * 0.003
+					targetY := surfaceY + wave
+					deltaY := (targetY - v.Y) * 0.25
+					if deltaY > 0.12 {
+						deltaY = 0.12
+					} else if deltaY < -0.1 {
+						deltaY = -0.1
+					}
+					v.VelY = deltaY
+				} else {
+					v.OutOfControlTicks = 0
 					v.VelY = 0
 				}
+				// 水流推动（原版 updateInWaterStateAndDoFluidPushing）：即使无玩家
+				// 划桨，船也会随流动水漂移。
+				if fx, _, fz := s.itemWaterFlowPush(w, vehicleBox(v), v.VelX, v.VelZ); fx != 0 || fz != 0 {
+					v.VelX += fx
+					v.VelZ += fz
+				}
+				// Player Input：bit0 前进、bit1 后退；划桨方向同时用于转向。
+				forward := boatForwardInput(v)
+				angle := float64(v.Yaw) * math.Pi / 180
+				v.VelX += math.Sin(angle) * forward * boatPaddleAcceleration
+				v.VelZ += math.Cos(angle) * forward * boatPaddleAcceleration
+				if v.VelX == 0 && v.VelZ == 0 && v.Passenger != nil {
+					v.VelX = (float64(s.nextRandom()%3) - 1) * 0.001
+				}
+				if speedSq := v.VelX*v.VelX + v.VelZ*v.VelZ; speedSq > boatSpeedCap*boatSpeedCap {
+					scale := boatSpeedCap / math.Sqrt(speedSq)
+					v.VelX *= scale
+					v.VelZ *= scale
+				}
+				if v.VelY != 0 {
+					dy := w.ClipMove(vehicleBox(v), 1, v.VelY)
+					v.Y += dy
+					if dy != v.VelY {
+						v.VelY = 0
+					}
+				}
+				// 水/冰面均做逐轴碰撞，避免船穿过岸边方块。
+				dx := w.ClipMove(vehicleBox(v), 0, v.VelX)
+				v.X += dx
+				if dx != v.VelX {
+					v.VelX = 0
+				}
+				dz := w.ClipMove(vehicleBox(v), 2, v.VelZ)
+				v.Z += dz
+				if dz != v.VelZ {
+					v.VelZ = 0
+				}
+				v.VelX *= boatFriction
+				v.VelZ *= boatFriction
+				v.OnGround = !inWater || onIce
 			}
-			// 水/冰面均做逐轴碰撞，避免船穿过岸边方块。
-			dx := w.ClipMove(vehicleBox(v), 0, v.VelX)
-			v.X += dx
-			if dx != v.VelX {
-				v.VelX = 0
-			}
-			dz := w.ClipMove(vehicleBox(v), 2, v.VelZ)
-			v.Z += dz
-			if dz != v.VelZ {
-				v.VelZ = 0
-			}
-			v.VelX *= boatFriction
-			v.VelZ *= boatFriction
-			v.OnGround = !inWater || onIce
+		}
+		if boatOnFluid {
+			// handled above
 		} else if v.Kind == vehicleMinecart {
 			if v.Fuel > 0 {
 				v.Fuel--
 				if v.Fuel == 0 {
 					v.PushX, v.PushZ = 0, 0
-				} else if math.Hypot(v.PushX, v.PushZ) > 1e-7 &&
-					math.Hypot(v.VelX, v.VelZ) > 1e-3 {
+				} else if pushSq, speedSq := v.PushX*v.PushX+v.PushZ*v.PushZ, v.VelX*v.VelX+v.VelZ*v.VelZ; pushSq > 1e-14 && speedSq > 1e-6 {
 					// 原版 calculateNewPushAlong：把推力投影到当前速度方向。
-					speed := math.Hypot(v.VelX, v.VelZ)
-					pushLen := math.Hypot(v.PushX, v.PushZ)
+					speed := math.Sqrt(speedSq)
+					pushLen := math.Sqrt(pushSq)
 					v.PushX, v.PushZ = v.VelX/speed*pushLen, v.VelZ/speed*pushLen
 				}
 				v.VelX = v.VelX*0.8 + v.PushX
@@ -2510,7 +2530,7 @@ func (s *Server) tickVehicles(players []*session) {
 					}
 				}
 				if rail.name == "minecraft:powered_rail" {
-					speed := math.Hypot(v.VelX, v.VelZ)
+					speed := math.Sqrt(v.VelX*v.VelX + v.VelZ*v.VelZ)
 					if rail.powered {
 						if speed > 0.01 {
 							v.VelX += (v.VelX / speed) * minecartPoweredBoost
@@ -2556,14 +2576,14 @@ func (s *Server) tickVehicles(players []*session) {
 					v.VelZ *= drag
 				}
 				if v.Passenger != nil {
-					if speed := math.Hypot(v.VelX, v.VelZ); speed > minecartMaxRiderSpeed {
-						scale := minecartMaxRiderSpeed / speed
+					if speedSq := v.VelX*v.VelX + v.VelZ*v.VelZ; speedSq > minecartMaxRiderSpeed*minecartMaxRiderSpeed {
+						scale := minecartMaxRiderSpeed / math.Sqrt(speedSq)
 						v.VelX *= scale
 						v.VelZ *= scale
 					}
 				} else if maxSpeed := float64(s.rules.maxMinecartSpeedValue()) / 10.0; maxSpeed > 0 {
-					if speed := math.Hypot(v.VelX, v.VelZ); speed > maxSpeed {
-						scale := maxSpeed / speed
+					if speedSq := v.VelX*v.VelX + v.VelZ*v.VelZ; speedSq > maxSpeed*maxSpeed {
+						scale := maxSpeed / math.Sqrt(speedSq)
 						v.VelX *= scale
 						v.VelZ *= scale
 					}
@@ -2786,7 +2806,24 @@ func (s *Server) tickVehicles(players []*session) {
 		for seat, passenger := range f26VehiclePassengers(v) {
 			if passenger != nil {
 				hasPassenger = true
-				updates = append(updates, vehicleUpdate{v: v, player: passenger, seat: seat})
+				seatX, seatY, seatZ := f26VehicleSeatPosition(v, seat)
+				updates = append(updates, vehicleUpdate{
+					id:       v.ID,
+					dim:      v.Dim,
+					x:        v.X,
+					y:        v.Y,
+					z:        v.Z,
+					velX:     v.VelX,
+					velY:     v.VelY,
+					velZ:     v.VelZ,
+					yaw:      v.Yaw,
+					pitch:    v.Pitch,
+					onGround: v.OnGround,
+					seatX:    seatX,
+					seatY:    seatY,
+					seatZ:    seatZ,
+					player:   passenger,
+				})
 			}
 		}
 		if !hasPassenger {
@@ -2837,9 +2874,8 @@ func (s *Server) tickVehicles(players []*session) {
 		s.dismountVehicle(player)
 	}
 	for _, u := range updates {
-		x, y, z := f26VehicleSeatPosition(u.v, u.seat)
-		u.player.setPlayerPosition(x, y, z, u.v.Yaw, u.v.Pitch)
-		s.broadcastToNearby(u.v.Dim, protocol.EncodeEntityPositionSync(u.v.ID, u.v.X, u.v.Y, u.v.Z, u.v.VelX, u.v.VelY, u.v.VelZ, u.v.Yaw, u.v.Pitch, u.v.OnGround), u.v.X, u.v.Z, players)
+		u.player.setPlayerPosition(u.seatX, u.seatY, u.seatZ, u.yaw, u.pitch)
+		s.broadcastToNearby(u.dim, protocol.EncodeEntityPositionSync(u.id, u.x, u.y, u.z, u.velX, u.velY, u.velZ, u.yaw, u.pitch, u.onGround), u.x, u.z, players)
 	}
 	for _, syncPkt := range unmannedSyncs {
 		s.broadcastToNearby(syncPkt.dim, syncPkt.packet, syncPkt.x, syncPkt.z, players)

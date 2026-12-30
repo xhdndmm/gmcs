@@ -338,10 +338,14 @@ func (w *World) PrefetchPriority(positions []ChunkPos) {
 	if len(positions) == 0 {
 		return
 	}
-	var stackBuffer [32]ChunkPos
+	type prefetchEntry struct {
+		pos    ChunkPos
+		future *chunkFuture // 仅当本次调用新建时非空
+	}
+	var stackBuffer [32]prefetchEntry
 	accepted := stackBuffer[:0]
 	if len(positions) > len(stackBuffer) {
-		accepted = make([]ChunkPos, 0, len(positions))
+		accepted = make([]prefetchEntry, 0, len(positions))
 	}
 	hits := 0
 	w.mu.Lock()
@@ -354,21 +358,24 @@ func (w *World) PrefetchPriority(positions []ChunkPos) {
 			hits++
 			continue
 		}
+		var created *chunkFuture
 		if _, inFlight := w.pending[pos]; !inFlight {
-			w.pending[pos] = &chunkFuture{done: make(chan struct{})}
+			created = &chunkFuture{done: make(chan struct{})}
+			w.pending[pos] = created
 		}
 		if _, alreadyQueued := w.priorityPending[pos]; alreadyQueued {
 			hits++
 			continue
 		}
 		w.priorityPending[pos] = struct{}{}
-		accepted = append(accepted, pos)
+		accepted = append(accepted, prefetchEntry{pos: pos, future: created})
 	}
 	w.mu.Unlock()
 	if hits > 0 {
 		w.stats.prefetchHit.Add(int64(hits))
 	}
-	for _, pos := range accepted {
+	for _, entry := range accepted {
+		pos := entry.pos
 		w.stats.prefetchQueued.Add(1)
 		select {
 		case w.priorityQueue <- pos:
@@ -380,13 +387,15 @@ func (w *World) PrefetchPriority(positions []ChunkPos) {
 			select {
 			case w.genQueue <- pos:
 			default:
-				w.mu.Lock()
-				if future, ok := w.pending[pos]; ok {
-					future.err = fmt.Errorf("预生成队列已满")
-					close(future.done)
-					delete(w.pending, pos)
+				if entry.future != nil {
+					w.mu.Lock()
+					if future, ok := w.pending[pos]; ok && future == entry.future {
+						future.err = fmt.Errorf("预生成队列已满")
+						close(future.done)
+						delete(w.pending, pos)
+					}
+					w.mu.Unlock()
 				}
-				w.mu.Unlock()
 			}
 		}
 	}
@@ -577,12 +586,12 @@ func (w *World) GroundY(x, z int) (float64, bool) {
 // false，不触发磁盘加载或地形生成。供 Tick 线程上的生成点选择使用。
 func (w *World) GroundYLoaded(x, z int) (float64, bool) {
 	w.mu.RLock()
-	chunk := w.chunks[ChunkPos{X: floorDiv(x, SectionSize), Z: floorDiv(z, SectionSize)}]
+	chunk := w.chunks[ChunkPos{X: x >> 4, Z: z >> 4}]
 	w.mu.RUnlock()
 	if chunk == nil {
 		return 0, false
 	}
-	y, ok := chunk.TopSolidY(floorMod(x, SectionSize), floorMod(z, SectionSize))
+	y, ok := chunk.TopSolidY(x&15, z&15)
 	if !ok {
 		return 0, false
 	}
@@ -592,44 +601,44 @@ func (w *World) GroundYLoaded(x, z int) (float64, bool) {
 // TopBlockLoaded 读取已加载区块列顶，区块不在内存时返回 false；不触发加载。
 func (w *World) TopBlockLoaded(x, z int) (uint16, int, bool) {
 	w.mu.RLock()
-	chunk := w.chunks[ChunkPos{X: floorDiv(x, SectionSize), Z: floorDiv(z, SectionSize)}]
+	chunk := w.chunks[ChunkPos{X: x >> 4, Z: z >> 4}]
 	w.mu.RUnlock()
 	if chunk == nil {
 		return 0, 0, false
 	}
-	return chunk.TopBlock(floorMod(x, SectionSize), floorMod(z, SectionSize))
+	return chunk.TopBlock(x&15, z&15)
 }
 
 // TopBlock 返回世界坐标 (x, z) 处最高的非空气方块（包括水）。
 func (w *World) TopBlock(x, z int) (uint16, int, bool) {
-	chunk, err := w.Chunk(floorDiv(x, SectionSize), floorDiv(z, SectionSize))
+	chunk, err := w.Chunk(x>>4, z>>4)
 	if err != nil {
 		return 0, 0, false
 	}
-	return chunk.TopBlock(floorMod(x, SectionSize), floorMod(z, SectionSize))
+	return chunk.TopBlock(x&15, z&15)
 }
 
 // ColumnAtLoaded 读取已加载区块的方块列信息，区块不在内存时返回 false；
 // 不触发磁盘加载或地形生成（供随机刻/天气抽样使用）。
 func (w *World) ColumnAtLoaded(x, z int) (Column, bool) {
 	w.mu.RLock()
-	chunk, ok := w.chunks[ChunkPos{X: floorDiv(x, SectionSize), Z: floorDiv(z, SectionSize)}]
+	chunk, ok := w.chunks[ChunkPos{X: x >> 4, Z: z >> 4}]
 	w.mu.RUnlock()
 	if !ok {
 		return Column{}, false
 	}
-	return chunk.Column(floorMod(x, SectionSize), floorMod(z, SectionSize)), true
+	return chunk.Column(x&15, z&15), true
 }
 
 // ColumnAt 返回世界坐标 (x, z) 对应列的高度信息（按列缓存，方块修改后失效）。
 // 一次调用即可获得 TopBlock 与 GroundY 两者所需的数据，供生物移动等
 // 频繁查询的路径使用。区块不可用时返回 false。
 func (w *World) ColumnAt(x, z int) (Column, bool) {
-	chunk, err := w.Chunk(floorDiv(x, SectionSize), floorDiv(z, SectionSize))
+	chunk, err := w.Chunk(x>>4, z>>4)
 	if err != nil {
 		return Column{}, false
 	}
-	return chunk.Column(floorMod(x, SectionSize), floorMod(z, SectionSize)), true
+	return chunk.Column(x&15, z&15), true
 }
 
 // LoadedChunk 返回已在内存中的区块指针，未加载时返回 nil；不触发磁盘加载或地形生成。
@@ -682,8 +691,8 @@ func (w *World) BlockAt(x, y, z int) uint16 {
 	if _, ok := SectionIndex(y); !ok {
 		return AirBlock
 	}
-	cx, cz := floorDiv(x, SectionSize), floorDiv(z, SectionSize)
-	localX, localZ := floorMod(x, SectionSize), floorMod(z, SectionSize)
+	cx, cz := x>>4, z>>4
+	localX, localZ := x&15, z&15
 	// 快路径：区块已加载时用读锁查询（实体物理/实体进入方块扫描等逐格读取
 	// 非常频繁，避免每格取得排他锁与加载/生成分支）。
 	w.mu.RLock()
@@ -709,12 +718,12 @@ func (w *World) LoadedColumn(x, y1, y2, z int, dst []uint16) int {
 		return 0
 	}
 	w.mu.RLock()
-	chunk, ok := w.chunks[ChunkPos{X: floorDiv(x, SectionSize), Z: floorDiv(z, SectionSize)}]
+	chunk, ok := w.chunks[ChunkPos{X: x >> 4, Z: z >> 4}]
 	w.mu.RUnlock()
 	if !ok {
 		return 0
 	}
-	return chunk.CopyColumn(floorMod(x, SectionSize), y1, y2, floorMod(z, SectionSize), dst)
+	return chunk.CopyColumn(x&15, y1, y2, z&15, dst)
 }
 
 // SetBlock 设置世界坐标处方块的状态并标记区块待保存（下一次 Flush/卸载时落盘）。
@@ -740,7 +749,7 @@ func (w *World) SetBlockLoaded(x, y, z int, state uint16) bool {
 		return false
 	}
 	w.mu.RLock()
-	chunk := w.chunks[ChunkPos{X: floorDiv(x, SectionSize), Z: floorDiv(z, SectionSize)}]
+	chunk := w.chunks[ChunkPos{X: x >> 4, Z: z >> 4}]
 	w.mu.RUnlock()
 	if chunk == nil {
 		return false
@@ -751,7 +760,7 @@ func (w *World) SetBlockLoaded(x, y, z int, state uint16) bool {
 
 // setBlockInChunk 在已解析的区块上写入方块并执行增量光照/脏标记。
 func (w *World) setBlockInChunk(chunk *Chunk, x, y, z int, state uint16) {
-	localX, localZ := floorMod(x, SectionSize), floorMod(z, SectionSize)
+	localX, localZ := x&15, z&15
 	oldState := chunk.GetBlockState(localX, y, localZ)
 	chunk.SetBlockState(localX, y, localZ, state)
 	w.updateLight(x, y, z, oldState, state)
@@ -765,7 +774,7 @@ func (w *World) SetBlockDeferred(x, y, z int, state uint16) bool {
 	if _, ok := SectionIndex(y); !ok {
 		return false
 	}
-	chunk, err := w.Chunk(floorDiv(x, SectionSize), floorDiv(z, SectionSize))
+	chunk, err := w.Chunk(x>>4, z>>4)
 	if err != nil {
 		return false
 	}
@@ -779,7 +788,7 @@ func (w *World) SetBlockLoadedDeferred(x, y, z int, state uint16) bool {
 		return false
 	}
 	w.mu.RLock()
-	chunk := w.chunks[ChunkPos{X: floorDiv(x, SectionSize), Z: floorDiv(z, SectionSize)}]
+	chunk := w.chunks[ChunkPos{X: x >> 4, Z: z >> 4}]
 	w.mu.RUnlock()
 	if chunk == nil {
 		return false
@@ -813,7 +822,7 @@ func (w *World) enqueueLightUpdateLocked(event queuedLightUpdate) {
 }
 
 func (w *World) setBlockInChunkDeferred(chunk *Chunk, x, y, z int, state uint16) {
-	localX, localZ := floorMod(x, SectionSize), floorMod(z, SectionSize)
+	localX, localZ := x&15, z&15
 	oldState := chunk.GetBlockState(localX, y, localZ)
 	if oldState == state {
 		return
@@ -834,11 +843,11 @@ func (w *World) BlockEntityAt(x, y, z int) (BlockEntity, error) {
 	if _, ok := SectionIndex(y); !ok {
 		return BlockEntity{}, nil
 	}
-	chunk, err := w.Chunk(floorDiv(x, SectionSize), floorDiv(z, SectionSize))
+	chunk, err := w.Chunk(x>>4, z>>4)
 	if err != nil {
 		return BlockEntity{}, err
 	}
-	entity, _ := chunk.BlockEntityAt(floorMod(x, SectionSize), y, floorMod(z, SectionSize))
+	entity, _ := chunk.BlockEntityAt(x&15, y, z&15)
 	return entity, nil
 }
 
@@ -847,11 +856,11 @@ func (w *World) ReadBlockEntityItems(x, y, z int, dst []ContainerItem) (int, boo
 	if _, ok := SectionIndex(y); !ok {
 		return 0, false, nil
 	}
-	chunk, err := w.Chunk(floorDiv(x, SectionSize), floorDiv(z, SectionSize))
+	chunk, err := w.Chunk(x>>4, z>>4)
 	if err != nil {
 		return 0, false, err
 	}
-	n, ok := chunk.ReadBlockEntityItems(floorMod(x, SectionSize), y, floorMod(z, SectionSize), dst)
+	n, ok := chunk.ReadBlockEntityItems(x&15, y, z&15, dst)
 	return n, ok, nil
 }
 
@@ -860,11 +869,11 @@ func (w *World) SetBlockEntity(x, y, z int, entity BlockEntity) error {
 	if _, ok := SectionIndex(y); !ok {
 		return nil
 	}
-	chunk, err := w.Chunk(floorDiv(x, SectionSize), floorDiv(z, SectionSize))
+	chunk, err := w.Chunk(x>>4, z>>4)
 	if err != nil {
 		return err
 	}
-	chunk.SetBlockEntity(floorMod(x, SectionSize), y, floorMod(z, SectionSize), entity)
+	chunk.SetBlockEntity(x&15, y, z&15, entity)
 	w.MarkDirty(chunk)
 	return nil
 }
@@ -875,35 +884,42 @@ func (w *World) SetBlockEntityItems(x, y, z int, typeID int32, src []ContainerIt
 	if _, ok := SectionIndex(y); !ok {
 		return nil
 	}
-	chunk, err := w.Chunk(floorDiv(x, SectionSize), floorDiv(z, SectionSize))
+	chunk, err := w.Chunk(x>>4, z>>4)
 	if err != nil {
 		return err
 	}
-	chunk.SetBlockEntityItems(floorMod(x, SectionSize), y, floorMod(z, SectionSize), typeID, src, cooldown, updateCooldown)
+	chunk.SetBlockEntityItems(x&15, y, z&15, typeID, src, cooldown, updateCooldown)
 	w.MarkDirty(chunk)
 	return nil
 }
 
 // SetTransferCooldown 就地更新世界坐标处方块实体的传送冷却字段并标记区块待保存
 // （漏斗每 tick 递减时调用：不重建槽位数组，也不产生闭包分配）。
-// 为降低高频调用的锁开销，这里只取一次世界锁完成“查区块 + 标脏”，
-// 且不触发区块加载（仅更新已在内存中的区块，与漏斗 Tick 的加载检查一致）；
-// 记录不存在或区块不在内存时返回 false。
+// 为降低高频调用的锁开销，这里先用读锁查找区块并判断是否已标脏，
+// 仅在首次标脏时升级为写锁；且不触发区块加载（仅更新已在内存中的区块）。
 func (w *World) SetTransferCooldown(x, y, z int, cooldown int32) bool {
 	if _, ok := SectionIndex(y); !ok {
 		return false
 	}
-	pos := ChunkPos{X: floorDiv(x, SectionSize), Z: floorDiv(z, SectionSize)}
-	w.mu.Lock()
-	defer w.mu.Unlock()
+	pos := ChunkPos{X: x >> 4, Z: z >> 4}
+	w.mu.RLock()
 	chunk, ok := w.chunks[pos]
+	var alreadyDirty bool
+	if ok {
+		_, alreadyDirty = w.dirty[pos]
+	}
+	w.mu.RUnlock()
 	if !ok {
 		return false
 	}
-	if !chunk.SetTransferCooldown(floorMod(x, SectionSize), y, floorMod(z, SectionSize), cooldown) {
+	if !chunk.SetTransferCooldown(x&15, y, z&15, cooldown) {
 		return false
 	}
-	w.dirty[pos] = struct{}{}
+	if !alreadyDirty {
+		w.mu.Lock()
+		w.dirty[pos] = struct{}{}
+		w.mu.Unlock()
+	}
 	return true
 }
 
@@ -1054,15 +1070,21 @@ func (w *World) TakeGeneratedEntities() []PendingEntity {
 // MarkDirty 标记区块需要保存。
 func (w *World) MarkDirty(chunk *Chunk) {
 	pos := ChunkPos{X: chunk.X, Z: chunk.Z}
+	w.mu.RLock()
+	_, already := w.dirty[pos]
+	w.mu.RUnlock()
+	if already {
+		return
+	}
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	w.dirty[pos] = struct{}{}
+	w.mu.Unlock()
 }
 
 // DirtyCount 返回待保存的区块数量。
 func (w *World) DirtyCount() int {
-	w.mu.Lock()
-	defer w.mu.Unlock()
+	w.mu.RLock()
+	defer w.mu.RUnlock()
 	return len(w.dirty)
 }
 
@@ -1076,18 +1098,29 @@ func (w *World) PendingCount() int {
 
 // ChunkCount 返回内存缓存中的区块数量（观测与测试用）。
 func (w *World) ChunkCount() int {
-	w.mu.Lock()
-	defer w.mu.Unlock()
+	w.mu.RLock()
+	defer w.mu.RUnlock()
 	return len(w.chunks)
 }
 
 // FurnaceBlockPositions 返回当前已加载区块中指定类型方块实体的世界坐标快照
 // （熔炉 Tick 扫描用；调用方随后按坐标读写方块实体）。
 func (w *World) FurnaceBlockPositions(typeIDs map[int32]bool) [][3]int {
-	w.mu.Lock()
-	defer w.mu.Unlock()
+	var stackBuf [8]*Chunk
+	chunks := stackBuf[:0]
+	w.mu.RLock()
+	for _, chunk := range w.chunks {
+		if chunk.blockEntityCount.Load() > 0 {
+			chunks = append(chunks, chunk)
+		}
+	}
+	w.mu.RUnlock()
+	if len(chunks) == 0 {
+		return nil
+	}
 	var result [][3]int
-	for pos, chunk := range w.chunks {
+	for _, chunk := range chunks {
+		baseX, baseZ := chunk.X*SectionSize, chunk.Z*SectionSize
 		chunk.mu.RLock()
 		for index, entity := range chunk.blockEntities {
 			if !typeIDs[entity.TypeID] {
@@ -1096,7 +1129,7 @@ func (w *World) FurnaceBlockPositions(typeIDs map[int32]bool) [][3]int {
 			x := index & 0xF
 			z := (index >> 4) & 0xF
 			y := (index >> 8) + WorldMinY
-			result = append(result, [3]int{pos.X*SectionSize + x, y, pos.Z*SectionSize + z})
+			result = append(result, [3]int{baseX + x, y, baseZ + z})
 		}
 		chunk.mu.RUnlock()
 	}
@@ -1107,17 +1140,21 @@ func (w *World) FurnaceBlockPositions(typeIDs map[int32]bool) [][3]int {
 // （先用 section 调色板快速排除不含目标状态的 section；直连（16 位）模式逐格检查）。
 // 用于按方块种类注册运行时状态（例如尚无方块实体记录的空漏斗）。
 func (w *World) BlockStatePositions(match func(uint16) bool) [][3]int {
+	type chunkEntry struct {
+		pos   ChunkPos
+		chunk *Chunk
+	}
 	w.mu.RLock()
-	chunks := make(map[ChunkPos]*Chunk, len(w.chunks))
+	chunks := make([]chunkEntry, 0, len(w.chunks))
 	for pos, chunk := range w.chunks {
-		chunks[pos] = chunk
+		chunks = append(chunks, chunkEntry{pos: pos, chunk: chunk})
 	}
 	w.mu.RUnlock()
 	var result [][3]int
-	for pos, chunk := range chunks {
-		chunk.mu.RLock()
-		result = appendSectionMatches(result, chunk, pos, match)
-		chunk.mu.RUnlock()
+	for _, entry := range chunks {
+		entry.chunk.mu.RLock()
+		result = appendSectionMatches(result, entry.chunk, entry.pos, match)
+		entry.chunk.mu.RUnlock()
 	}
 	return result
 }
@@ -1130,22 +1167,27 @@ func (w *World) BlockStatePositionsInRadius(x, z, radius int, match func(uint16)
 	if radius < 0 {
 		radius = 0
 	}
-	minCX, maxCX := floorDiv(x-radius, SectionSize), floorDiv(x+radius, SectionSize)
-	minCZ, maxCZ := floorDiv(z-radius, SectionSize), floorDiv(z+radius, SectionSize)
+	minCX, maxCX := (x-radius)>>4, (x+radius)>>4
+	minCZ, maxCZ := (z-radius)>>4, (z+radius)>>4
+	type chunkEntry struct {
+		pos   ChunkPos
+		chunk *Chunk
+	}
+	var stackBuf [16]chunkEntry
+	chunks := stackBuf[:0]
 	w.mu.RLock()
-	chunks := make(map[ChunkPos]*Chunk)
 	for pos, chunk := range w.chunks {
 		if pos.X < minCX || pos.X > maxCX || pos.Z < minCZ || pos.Z > maxCZ {
 			continue
 		}
-		chunks[pos] = chunk
+		chunks = append(chunks, chunkEntry{pos: pos, chunk: chunk})
 	}
 	w.mu.RUnlock()
 	var result [][3]int
-	for pos, chunk := range chunks {
-		chunk.mu.RLock()
-		result = appendSectionMatches(result, chunk, pos, match)
-		chunk.mu.RUnlock()
+	for _, entry := range chunks {
+		entry.chunk.mu.RLock()
+		result = appendSectionMatches(result, entry.chunk, entry.pos, match)
+		entry.chunk.mu.RUnlock()
 	}
 	// 区块级预筛是矩形范围，仍需按半径精确过滤。
 	kept := result[:0]
@@ -1241,7 +1283,14 @@ func (w *World) BlockBoxNoLoad(minX, minY, minZ, sizeX, sizeY, sizeZ int, dst []
 	if w == nil || sizeX <= 0 || sizeY <= 0 || sizeZ <= 0 {
 		return
 	}
-	total := sizeX * sizeY * sizeZ
+	if sizeX > len(dst)/sizeY {
+		return
+	}
+	xy := sizeX * sizeY
+	if xy > len(dst)/sizeZ {
+		return
+	}
+	total := xy * sizeZ
 	clear(dst[:total])
 	maxX := minX + sizeX - 1
 	maxY := minY + sizeY - 1
@@ -1668,7 +1717,7 @@ func (c *Chunk) ScanFlaggedBlocks(
 func (w *World) ChunkLoaded(x, z int) bool {
 	w.mu.RLock()
 	defer w.mu.RUnlock()
-	_, ok := w.chunks[ChunkPos{X: floorDiv(x, SectionSize), Z: floorDiv(z, SectionSize)}]
+	_, ok := w.chunks[ChunkPos{X: x >> 4, Z: z >> 4}]
 	return ok
 }
 
@@ -1676,7 +1725,7 @@ func (w *World) ChunkLoaded(x, z int) bool {
 // （不触发加载或生成，供火焰等低频逻辑查询群系相关行为）。
 func (w *World) BiomeAt(x, z int) (uint16, bool) {
 	w.mu.RLock()
-	chunk, ok := w.chunks[ChunkPos{X: floorDiv(x, SectionSize), Z: floorDiv(z, SectionSize)}]
+	chunk, ok := w.chunks[ChunkPos{X: x >> 4, Z: z >> 4}]
 	w.mu.RUnlock()
 	if !ok {
 		return 0, false

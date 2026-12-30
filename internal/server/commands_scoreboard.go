@@ -43,6 +43,12 @@ func (s *Server) handleScoreboardCommand(player *session, source commandSource, 
 	}
 }
 
+const (
+	maxScoreboardObjectives          = 256
+	maxScoreboardObjectiveNameLen    = 64
+	maxScoreboardEntriesPerObjective = 4096
+)
+
 func (s *Server) handleScoreboardObjectives(player *session, argument string, fields []string) {
 	if len(fields) == 0 {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/scoreboard objectives add|remove|list"))
@@ -55,6 +61,10 @@ func (s *Server) handleScoreboardObjectives(player *session, argument string, fi
 			return
 		}
 		name := fields[1]
+		if len(name) > maxScoreboardObjectiveNameLen {
+			player.tryWrite(protocol.EncodeSystemChat("记分项名称过长。"))
+			return
+		}
 		criteria := fields[2]
 		// [显示名] 取剩余的整段文本（原版接受带空格的字符串或 JSON 文本
 		// 组件），不能按空格拆成多个参数。
@@ -69,6 +79,11 @@ func (s *Server) handleScoreboardObjectives(player *session, argument string, fi
 		if _, exists := s.objectives[name]; exists {
 			s.scoreboardMu.Unlock()
 			player.tryWrite(protocol.EncodeSystemChat("记分项已存在：" + name))
+			return
+		}
+		if len(s.objectives) >= maxScoreboardObjectives {
+			s.scoreboardMu.Unlock()
+			player.tryWrite(protocol.EncodeSystemChat("记分项数量已达上限。"))
 			return
 		}
 		s.objectives[name] = &scoreboardObjective{name: name, criteria: criteria, display: display}
@@ -346,7 +361,10 @@ func (s *Server) applyScoreboardScore(player *session, source commandSource, tar
 		score int32
 	}, 0, len(entities))
 	for _, entity := range entities {
-		current := s.scores[objective][entity.name]
+		current, exists := s.scores[objective][entity.name]
+		if !exists && len(s.scores[objective]) >= maxScoreboardEntriesPerObjective {
+			continue
+		}
 		switch action {
 		case "set":
 			current = score
@@ -529,6 +547,10 @@ func (s *Server) setExecuteStoreScore(holder, objective string, score int32) {
 	}
 	if s.scores[objective] == nil {
 		s.scores[objective] = make(map[string]int32)
+	}
+	if _, exists := s.scores[objective][holder]; !exists && len(s.scores[objective]) >= maxScoreboardEntriesPerObjective {
+		s.scoreboardMu.Unlock()
+		return
 	}
 	s.scores[objective][holder] = score
 	s.scoreboardMu.Unlock()

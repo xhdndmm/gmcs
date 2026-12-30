@@ -67,8 +67,9 @@ type sessionOutput struct {
 	// spillMu/spill 是主队列满时的有界溢出缓冲。只要溢出缓冲非空，新的
 	// 消息就继续追加进它（而不是主队列），writer 先写完主队列再按 FIFO
 	// 顺序取出溢出缓冲，保证数据包顺序不变。
-	spillMu sync.Mutex
-	spill   []outboundMessage
+	spillMu      sync.Mutex
+	spill        []outboundMessage
+	spillPending atomic.Bool
 	// overflowWarned 保证每个会话最多记录一次溢出断开日志（避免高频
 	// 重复广播把日志本身变成瓶颈）。
 	overflowWarned atomic.Bool
@@ -131,7 +132,9 @@ func (o *sessionOutput) drainAndReleaseRemaining() {
 					o.spill[i].pooled = nil
 				}
 			}
+			clear(o.spill)
 			o.spill = o.spill[:0]
+			o.spillPending.Store(false)
 			o.spillMu.Unlock()
 			return
 		}
@@ -346,6 +349,7 @@ func (o *sessionOutput) enqueueMessage(message outboundMessage) error {
 		return errSessionOutputClosed
 	}
 	o.spill = append(o.spill, message)
+	o.spillPending.Store(true)
 	o.spillMu.Unlock()
 	return nil
 }
@@ -354,16 +358,26 @@ func (o *sessionOutput) enqueueMessage(message outboundMessage) error {
 // dst 切片并返回；正常路径直接复用 loop 的批次缓冲，不再为每批溢出消息
 // 分配临时切片。调用方必须保证 dst 不被其他 goroutine 使用。
 func (o *sessionOutput) appendSpill(dst []outboundMessage, n int) []outboundMessage {
+	if n <= 0 || !o.spillPending.Load() {
+		return dst
+	}
 	o.spillMu.Lock()
-	defer o.spillMu.Unlock()
-	if len(o.spill) == 0 || n <= 0 {
+	if len(o.spill) == 0 {
+		o.spillPending.Store(false)
+		o.spillMu.Unlock()
 		return dst
 	}
 	if n > len(o.spill) {
 		n = len(o.spill)
 	}
 	dst = append(dst, o.spill[:n]...)
-	o.spill = append(o.spill[:0], o.spill[n:]...)
+	remaining := copy(o.spill, o.spill[n:])
+	clear(o.spill[remaining:])
+	o.spill = o.spill[:remaining]
+	if remaining == 0 {
+		o.spillPending.Store(false)
+	}
+	o.spillMu.Unlock()
 	return dst
 }
 

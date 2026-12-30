@@ -572,40 +572,47 @@ func (s *Server) tryCampfireUse(player *session, w *world.World, use protocol.Us
 	dim := player.dimensionID()
 	pos := [3]int{use.X, use.Y, use.Z}
 	if campfireLitOf(current) {
-		// 熄灭：水桶（留下空桶，近似原版）或铲子；熄灭后内容全部掉落。
-		extinguish := false
+		// 熄灭：水桶（留下空桶，近似原版）、水瓶/喷溅水瓶或铲子；熄灭后内容全部掉落。
+		const (
+			extinguishNone uint8 = iota
+			extinguishShovel
+			extinguishWaterBucket
+			extinguishWaterBottle
+			extinguishSplashWater
+		)
+		extinguishKind := extinguishNone
 		if held.ItemID != 0 && registry.ItemInTag("minecraft:shovels", held.ItemID) {
-			extinguish = true
-		}
-		if held.ItemID != 0 && held.ItemID == bucketWaterItemID {
-			extinguish = true
-			if player.gameModeID() != uint8(config.GameModeCreative) {
-				emptyBucket := item.Stack{ItemID: bucketItemID, Count: 1}
-				slot := player.selectedHotbarSlot()
-				player.inventory.Set(slot, emptyBucket)
-				player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), emptyBucket.AppendSlot(nil)))
-			}
-		}
-		// 水瓶/喷溅水瓶也能熄灭营火；水瓶留下玻璃瓶，喷溅水瓶直接消耗。
-		if held.ItemID != 0 && held.PotionID == 0 {
+			extinguishKind = extinguishShovel
+		} else if held.ItemID != 0 && held.ItemID == bucketWaterItemID {
+			extinguishKind = extinguishWaterBucket
+		} else if held.ItemID != 0 && held.PotionID == 0 {
 			if heldName, _ := registry.ItemName(held.ItemID); heldName == "minecraft:potion" {
-				extinguish = true
-				if player.gameModeID() != uint8(config.GameModeCreative) {
-					player.replaceConsumedWith(player.selectedHotbarSlot(), "minecraft:glass_bottle")
-				}
+				extinguishKind = extinguishWaterBottle
 			} else if heldName == "minecraft:splash_potion" {
-				extinguish = true
-				if player.gameModeID() != uint8(config.GameModeCreative) {
-					s.consumeHeldItem(player)
-				}
+				extinguishKind = extinguishSplashWater
 			}
 		}
-		if extinguish {
+		if extinguishKind != extinguishNone {
 			state := s.registerCampfire(dim, pos[0], pos[1], pos[2])
 			if state == nil {
 				return false
 			}
-			s.setCampfireLit(dim, state.pos, false)
+			if !s.setCampfireLit(dim, state.pos, false) {
+				return false
+			}
+			if player.gameModeID() != uint8(config.GameModeCreative) {
+				switch extinguishKind {
+				case extinguishWaterBucket:
+					emptyBucket := item.Stack{ItemID: bucketItemID, Count: 1}
+					slot := player.selectedHotbarSlot()
+					player.inventory.Set(slot, emptyBucket)
+					player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), emptyBucket.AppendSlot(nil)))
+				case extinguishWaterBottle:
+					player.replaceConsumedWith(player.selectedHotbarSlot(), "minecraft:glass_bottle")
+				case extinguishSplashWater:
+					s.consumeHeldItem(player)
+				}
+			}
 			drops := extinguishCampfireState(state)
 			s.flushCampfire(state)
 			for _, stack := range drops {

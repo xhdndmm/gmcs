@@ -265,9 +265,8 @@ func (s *session) applyChatLastSeenUpdate(msg protocol.SignedChatMessage) ([][]b
 func (s *session) resolveChatMessage(msg protocol.SignedChatMessage, lastSeen [][]byte) (playerChatMessage, string) {
 	s.chatMu.Lock()
 	chain := s.chatChain
-	s.chatMu.Unlock()
-
 	if chain == nil {
+		s.chatMu.Unlock()
 		// 未建立聊天会话（离线模式、或客户端尚未上报会话）：
 		// 与原版 Decoder.unsigned 一致——未启用安全档案时按未签名消息处理，
 		// 即使带签名也不做链校验（原版该分支完全忽略签名）。
@@ -283,20 +282,31 @@ func (s *session) resolveChatMessage(msg protocol.SignedChatMessage, lastSeen []
 	}
 	// 已建立聊天会话：原版链解码器要求必须带签名。
 	if len(msg.Signature) != protocol.MaxChatSignatureLength {
+		s.chatMu.Unlock()
 		return playerChatMessage{}, "chat.disabled.missingProfileKey"
 	}
 	if chain.expireMillis > 0 && time.Now().UnixMilli() > chain.expireMillis {
+		s.chatMu.Unlock()
 		return playerChatMessage{}, "chat.disabled.expiredProfileKey"
 	}
 	if chain.broken || chain.publicKey == nil {
+		s.chatMu.Unlock()
 		return playerChatMessage{}, "chat.disabled.chain_broken"
 	}
 	if msg.Timestamp < chain.lastMillis {
-		s.breakChatChain(chain)
+		chain.broken = true
+		s.chatMu.Unlock()
+		slog.Info("chat message chain broken", "name", s.name)
 		return playerChatMessage{}, "chat.disabled.out_of_order_chat"
 	}
-	payload := protocol.ChatSignaturePayload(s.uuid, chain.sessionUUID, chain.nextIndex, msg.Salt, msg.Timestamp, msg.Message, lastSeen)
-	if !protocol.VerifyChatSignature(chain.publicKey, payload, msg.Signature) {
+	publicKey := chain.publicKey
+	sessionUUID := chain.sessionUUID
+	index := chain.nextIndex
+	lastMillis := chain.lastMillis
+	s.chatMu.Unlock()
+
+	payload := protocol.ChatSignaturePayload(s.uuid, sessionUUID, index, msg.Salt, msg.Timestamp, msg.Message, lastSeen)
+	if !protocol.VerifyChatSignature(publicKey, payload, msg.Signature) {
 		s.breakChatChain(chain)
 		return playerChatMessage{}, "chat.disabled.invalid_signature"
 	}
@@ -304,10 +314,17 @@ func (s *session) resolveChatMessage(msg protocol.SignedChatMessage, lastSeen []
 		slog.Warn("received expired chat, is the client/server system time unsynchronized?",
 			"name", s.name, "timestamp", sentAt)
 	}
-	index := chain.nextIndex
 	s.chatMu.Lock()
+	if s.chatChain != chain || chain.broken {
+		s.chatMu.Unlock()
+		return playerChatMessage{}, "chat.disabled.chain_broken"
+	}
+	if chain.nextIndex != index || chain.lastMillis != lastMillis {
+		s.chatMu.Unlock()
+		return playerChatMessage{}, "chat.disabled.out_of_order_chat"
+	}
 	chain.lastMillis = msg.Timestamp
-	chain.nextIndex++
+	chain.nextIndex = index + 1
 	s.chatMu.Unlock()
 	return playerChatMessage{
 		content:         msg.Message,
@@ -321,6 +338,9 @@ func (s *session) resolveChatMessage(msg protocol.SignedChatMessage, lastSeen []
 
 // breakChatChain 标记消息链损坏（原版 setChainBroken），之后的签名消息一律拒绝。
 func (s *session) breakChatChain(chain *chatChainState) {
+	if chain == nil {
+		return
+	}
 	s.chatMu.Lock()
 	chain.broken = true
 	s.chatMu.Unlock()
@@ -405,6 +425,7 @@ func extractSignedCommandArguments(rawCommand string) []signedCommandArgSpec {
 		return nil
 	}
 	verb := strings.ToLower(trimmed[:verbEnd])
+	verb = strings.TrimPrefix(verb, "minecraft:")
 	rest := strings.TrimLeft(trimmed[verbEnd+1:], " 	")
 	if rest == "" {
 		return nil

@@ -20,6 +20,10 @@
 set -eu
 
 pid=${1:?用法：scripts/observe.sh <server-pid> [address] [duration]}
+if ! [[ "$pid" =~ ^[0-9]+$ ]]; then
+  echo "错误：server-pid 必须为纯数字：$pid" >&2
+  exit 2
+fi
 addr=${2:-127.0.0.1:25565}
 duration=${3:-30s}
 players=${PLAYERS:-4}
@@ -42,8 +46,8 @@ sample() {
   if [ -r "/proc/$pid/status" ]; then
     awk '/^VmRSS:/ {print $2}' "/proc/$pid/status" 2>/dev/null || echo 0
   elif command -v powershell >/dev/null 2>&1; then
-    powershell -NoProfile -Command \
-      "(Get-Process -Id $pid -ErrorAction SilentlyContinue).WorkingSet64" 2>/dev/null ||
+    GMCS_PID="$pid" powershell -NoProfile -Command \
+      '(Get-Process -Id ([int]$env:GMCS_PID) -ErrorAction SilentlyContinue).WorkingSet64' 2>/dev/null ||
       echo 0
   else
     echo 0

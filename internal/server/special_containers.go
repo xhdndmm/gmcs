@@ -798,7 +798,6 @@ func (s *Server) loomResultClick(player *session, b loomSlotBacking, working []i
 	case protocol.ClickModeThrow:
 		result := b.state.result()
 		if !result.IsEmpty() {
-			result = s.applyMapPostProcessing(player, result)
 			b.state.consume()
 			syncLoomInputs(working, b.state)
 			s.dropFromContainer(player, result)
@@ -1058,17 +1057,22 @@ func (s *Server) cartographyResultClick(player *session, b cartographySlotBackin
 		if result.IsEmpty() {
 			return false
 		}
-		// 先试排确认背包能容纳结果：取走失败时不能改变地图缩放/锁定。
+		cleaned, flag, hasFlag := stripMapPostProcessing(result)
+		// 统一使用剥离组件后的副本试排与实放，成功后再提交地图缩放/锁定与广播。
 		trial := append([]item.Stack(nil), working...)
-		if !quickMoveAreaWhole(b, trial, result, cartographyResultSlot+1, cartographySlots, true) {
+		if !quickMoveAreaWhole(b, trial, cleaned, cartographyResultSlot+1, cartographySlots, true) {
 			return false
 		}
-		result = s.applyMapPostProcessing(player, result)
-		if !quickMoveAreaWhole(b, working, result, cartographyResultSlot+1, cartographySlots, true) {
+		if !quickMoveAreaWhole(b, working, cleaned, cartographyResultSlot+1, cartographySlots, true) {
 			return false
 		}
 		b.state.consume()
 		syncCartographyInputs(working, b.state)
+		if hasFlag {
+			if id, ok := result.MapID(); ok {
+				s.commitMapPostProcessing(player, id, flag, cleaned)
+			}
+		}
 		return true
 	}
 	switch click.Mode {
@@ -1077,17 +1081,22 @@ func (s *Server) cartographyResultClick(player *session, b cartographySlotBackin
 		if result.IsEmpty() {
 			return cursor
 		}
+		cleaned, flag, hasFlag := stripMapPostProcessing(result)
 		switch {
 		case cursor.IsEmpty():
-			cursor = s.applyMapPostProcessing(player, result)
-		case cursor.ItemID == result.ItemID && cursor.Count+result.Count <= cursor.MaxStack() && cursor.SameKind(result):
-			result = s.applyMapPostProcessing(player, result)
-			cursor.Count += result.Count
+			cursor = cleaned
+		case cursor.ItemID == cleaned.ItemID && cursor.Count+cleaned.Count <= cursor.MaxStack() && cursor.SameKind(cleaned):
+			cursor.Count += cleaned.Count
 		default:
 			return cursor
 		}
 		b.state.consume()
 		syncCartographyInputs(working, b.state)
+		if hasFlag {
+			if id, ok := result.MapID(); ok {
+				s.commitMapPostProcessing(player, id, flag, cleaned)
+			}
+		}
 		return cursor
 	case protocol.ClickModeQuickMove:
 		for i := 0; i < 64; i++ {
@@ -1099,10 +1108,15 @@ func (s *Server) cartographyResultClick(player *session, b cartographySlotBackin
 	case protocol.ClickModeThrow:
 		result := b.state.result()
 		if !result.IsEmpty() {
-			result = s.applyMapPostProcessing(player, result)
+			cleaned, flag, hasFlag := stripMapPostProcessing(result)
 			b.state.consume()
 			syncCartographyInputs(working, b.state)
-			s.dropFromContainer(player, result)
+			if hasFlag {
+				if id, ok := result.MapID(); ok {
+					s.commitMapPostProcessing(player, id, flag, cleaned)
+				}
+			}
+			s.dropFromContainer(player, cleaned)
 		}
 		return cursor
 	}

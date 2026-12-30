@@ -243,13 +243,22 @@ func isEmptyPoolElement(element templatePoolElementDef) bool {
 // BlockIgnoreProcessor(STRUCTURE_BLOCK)，模板中的 air 会实际写入以清空空间；
 // LegacySinglePoolElement 使用 BlockIgnoreProcessor(AIR, STRUCTURE_BLOCK)，
 // 忽略 air。列表池元素按第一个元素判断。
+const maxJigsawElementDepth = 32
+
 func poolElementPlacesAir(element templatePoolElementDef) bool {
+	return poolElementPlacesAirDepth(element, 0)
+}
+
+func poolElementPlacesAirDepth(element templatePoolElementDef, depth int) bool {
+	if depth >= maxJigsawElementDepth {
+		return false
+	}
 	switch element.Type {
 	case "minecraft:single_pool_element":
 		return true
 	case "minecraft:list_pool_element":
 		for _, nested := range element.Elements {
-			if poolElementPlacesAir(nested.Element) {
+			if poolElementPlacesAirDepth(nested.Element, depth+1) {
 				return true
 			}
 		}
@@ -284,6 +293,13 @@ func (r *structureRuntime) jigsawElementTemplate(element templatePoolElementDef)
 }
 
 func (r *structureRuntime) jigsawElementBox(element templatePoolElementDef, template *structureTemplate, position [3]int, rotation templateRotation) jigsawRect {
+	return r.jigsawElementBoxDepth(element, template, position, rotation, 0)
+}
+
+func (r *structureRuntime) jigsawElementBoxDepth(element templatePoolElementDef, template *structureTemplate, position [3]int, rotation templateRotation, depth int) jigsawRect {
+	if depth >= maxJigsawElementDepth {
+		return jigsawRect{minX: position[0], minY: position[1], minZ: position[2], maxX: position[0], maxY: position[1], maxZ: position[2]}
+	}
 	switch {
 	case isSinglePoolElement(element) && template != nil:
 		return jigsawRectFromTemplate(position, template, rotation)
@@ -299,7 +315,7 @@ func (r *structureRuntime) jigsawElementBox(element templatePoolElementDef, temp
 			if isEmptyPoolElement(child) {
 				continue
 			}
-			childBox := r.jigsawElementBox(child, childTemplate, position, rotation)
+			childBox := r.jigsawElementBoxDepth(child, childTemplate, position, rotation, depth+1)
 			if !have {
 				result = childBox
 				have = true
@@ -315,6 +331,13 @@ func (r *structureRuntime) jigsawElementBox(element templatePoolElementDef, temp
 }
 
 func (r *structureRuntime) jigsawElementJigsaws(element templatePoolElementDef, rotation templateRotation, random *legacyRandom) []jigsawBlock {
+	return r.jigsawElementJigsawsDepth(element, rotation, random, 0)
+}
+
+func (r *structureRuntime) jigsawElementJigsawsDepth(element templatePoolElementDef, rotation templateRotation, random *legacyRandom, depth int) []jigsawBlock {
+	if depth >= maxJigsawElementDepth {
+		return nil
+	}
 	switch {
 	case isSinglePoolElement(element):
 		template, ok := r.jigsawElementTemplate(element)
@@ -334,7 +357,7 @@ func (r *structureRuntime) jigsawElementJigsaws(element templatePoolElementDef, 
 	case isListPoolElement(element) && len(element.Elements) > 0:
 		child := element.Elements[0].Element
 		child.Projection = poolElementProjection(element)
-		return r.jigsawElementJigsaws(child, rotation, random)
+		return r.jigsawElementJigsawsDepth(child, rotation, random, depth+1)
 	default:
 		return nil
 	}
@@ -513,6 +536,13 @@ func (r *structureRuntime) maxPoolHeight(name string) int {
 }
 
 func (r *structureRuntime) maxElementHeight(element templatePoolElementDef) int {
+	return r.maxElementHeightDepth(element, 0)
+}
+
+func (r *structureRuntime) maxElementHeightDepth(element templatePoolElementDef, depth int) int {
+	if depth >= maxJigsawElementDepth {
+		return 0
+	}
 	switch {
 	case isEmptyPoolElement(element):
 		return 0
@@ -527,7 +557,7 @@ func (r *structureRuntime) maxElementHeight(element templatePoolElementDef) int 
 	case isListPoolElement(element):
 		height := 0
 		for _, nested := range element.Elements {
-			height = max(height, r.maxElementHeight(nested.Element))
+			height = max(height, r.maxElementHeightDepth(nested.Element, depth+1))
 		}
 		return height
 	default:
@@ -542,8 +572,11 @@ func (r *structureRuntime) maxElementHeight(element templatePoolElementDef) int 
 func (r *structureRuntime) materializeListChildren(element templatePoolElementDef, parent structurePiece, random *legacyRandom) []structurePiece {
 	projection := poolElementProjection(element)
 	var result []structurePiece
-	var appendElement func(templatePoolElementDef)
-	appendElement = func(child templatePoolElementDef) {
+	var appendElement func(templatePoolElementDef, int)
+	appendElement = func(child templatePoolElementDef, depth int) {
+		if depth >= maxJigsawElementDepth {
+			return
+		}
 		child.Projection = projection
 		switch {
 		case isEmptyPoolElement(child):
@@ -552,7 +585,7 @@ func (r *structureRuntime) materializeListChildren(element templatePoolElementDe
 			for _, nested := range child.Elements {
 				next := nested.Element
 				next.Projection = projection
-				appendElement(next)
+				appendElement(next, depth+1)
 			}
 		case isFeaturePoolElement(child):
 			result = append(result, structurePiece{
@@ -595,7 +628,7 @@ func (r *structureRuntime) materializeListChildren(element templatePoolElementDe
 		}
 	}
 	for _, entry := range element.Elements {
-		appendElement(entry.Element)
+		appendElement(entry.Element, 0)
 	}
 	return result
 }

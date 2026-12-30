@@ -128,14 +128,18 @@ var commands = []commandSpec{
 	{Name: "datapack", ArgName: "create|list|enable|disable", Level: 2, Node: "gmcs.command.datapack"},
 }
 
+var commandIndex = sync.OnceValue(func() map[string]commandSpec {
+	index := make(map[string]commandSpec, len(commands))
+	for _, command := range commands {
+		index[command.Name] = command
+	}
+	return index
+})
+
 // commandByName 按名查找命令。
 func commandByName(name string) (commandSpec, bool) {
-	for _, command := range commands {
-		if command.Name == name {
-			return command, true
-		}
-	}
-	return commandSpec{}, false
+	command, ok := commandIndex()[name]
+	return command, ok
 }
 
 // serverCommands 返回服务器向客户端声明的命令（按玩家权限过滤；

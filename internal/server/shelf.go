@@ -517,17 +517,26 @@ func (s *Server) dropShelfContents(dim world.Dimension, x, y, z int) {
 	if w == nil {
 		return
 	}
+	s.containerTransferMu.Lock()
 	entity, err := w.BlockEntityAt(x, y, z)
 	if err != nil {
+		s.containerTransferMu.Unlock()
 		return
 	}
+	var drops []item.Stack
 	for _, slot := range entity.Items {
 		if slot.IsEmpty() {
 			continue
 		}
-		s.spawnContainerDrop(dim, stackFromContainer(slot), x, y, z)
+		drops = append(drops, stackFromContainer(slot))
 	}
-	if err := w.RemoveBlockEntity(x, y, z); err != nil {
-		slog.Error("清除架子方块实体失败", "x", x, "y", y, "z", z, "error", err)
+	removeErr := w.RemoveBlockEntity(x, y, z)
+	s.containerTransferMu.Unlock()
+	if removeErr != nil {
+		slog.Error("清除架子方块实体失败", "x", x, "y", y, "z", z, "error", removeErr)
+		return
+	}
+	for _, drop := range drops {
+		s.spawnContainerDrop(dim, drop, x, y, z)
 	}
 }

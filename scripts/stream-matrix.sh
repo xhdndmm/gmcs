@@ -123,12 +123,16 @@ JSON
 			sleep 1
 			elapsed=$((elapsed + 1))
 			json=$(gmcs_metrics_json "$pprof")
-			eval "$(gmcs_metrics_vars "$json" $fields)"
-			for f in $fields; do
-				v=$(eval "printf '%s' \"\${M_$f:-0}\"")
-				case $v in ''|*[!0-9]*) v=0 ;; esac
-				if [ "$v" -gt "${peak[$f]}" ]; then peak[$f]=$v; fi
-			done
+			while IFS='=' read -r k v; do
+				case $k in
+					M_*)
+						f=${k#M_}
+						if [[ "$f" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] && [[ "$v" =~ ^[0-9]+$ ]] && [[ -v "peak[$f]" ]]; then
+							if [ "$v" -gt "${peak[$f]}" ]; then peak[$f]=$v; fi
+						fi
+						;;
+				esac
+			done < <(gmcs_metrics_vars "$json" $fields)
 			if [ "$sampled_proc" -eq 0 ] && [ "$elapsed" -ge 2 ] && kill -0 "$load_pid" 2>/dev/null; then
 				gmcs_process_stats "$server_pid" >"$work/process_peak" || true
 				read -r rss_now _ <"$work/process_peak" || true

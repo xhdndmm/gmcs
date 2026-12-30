@@ -146,6 +146,11 @@ type farmSectionEntry struct {
 // sectionOf 返回方块坐标所属的 farmSection。
 func sectionOf(dim world.Dimension, x, y, z int) farmSection {
 	sectionY := floorDiv(y-world.WorldMinY, world.SectionSize)
+	if sectionY < 0 {
+		sectionY = 0
+	} else if sectionY >= world.SectionCount {
+		sectionY = world.SectionCount - 1
+	}
 	return farmSection{
 		dim: dim,
 		x:   int32(floorDiv(x, world.SectionSize)),
@@ -167,6 +172,9 @@ func floorDiv(a, b int) int {
 // chunk 为所属区块指针（可为 nil，此时按坐标查询）；保存指针让随机刻
 // 抽样不需要每 tick 重新查世界缓存（世界缓存读锁在 300 玩家时是热点）。
 func (s *Server) registerGrassAt(dim world.Dimension, chunk *world.Chunk, x, y, z int) {
+	if _, ok := world.SectionIndex(y); !ok {
+		return
+	}
 	section := sectionOf(dim, x, y, z)
 	if chunk == nil {
 		if w := s.worldFor(dim); w != nil {
@@ -216,6 +224,9 @@ func isSectionSampledRandomTick(name string) bool {
 // registerRandomTickSection 把方块所在 section 加入随机刻抽样集合。
 // chunk 为所属区块指针（可为 nil，此时按坐标查询）。
 func (s *Server) registerRandomTickSection(dim world.Dimension, chunk *world.Chunk, x, y, z int) {
+	if _, ok := world.SectionIndex(y); !ok {
+		return
+	}
 	section := sectionOf(dim, x, y, z)
 	if chunk == nil {
 		if w := s.worldFor(dim); w != nil {
@@ -404,17 +415,23 @@ func (s *Server) tickCrops() {
 	// 随机刻只推进模拟距离内的位置；没有玩家时（测试/控制台预热）保留
 	// 旧的确定性路径，避免离线测试与生成工具被距离过滤。
 	players := s.playerSnapshot()
+	limitSq := 0.0
+	if len(players) > 0 {
+		limit := s.mobSimulationDistance()
+		limitSq = limit * limit
+	}
 	inSimulation := func(key containerKey) bool {
 		if len(players) == 0 {
 			return true
 		}
-		limit := s.mobSimulationDistance()
+		kx, kz := float64(key.x), float64(key.z)
 		for _, player := range players {
 			if player == nil || player.dimensionID() != key.dim {
 				continue
 			}
 			px, _, pz, _, _ := player.playerPosition()
-			if math.Hypot(px-float64(key.x), pz-float64(key.z)) <= limit {
+			dx, dz := px-kx, pz-kz
+			if dx*dx+dz*dz <= limitSq {
 				return true
 			}
 		}
@@ -881,7 +898,14 @@ func (s *Server) cropGrowthSpeed(w *world.World, x, y, z int, state uint16) floa
 		}
 	}
 	sameCrop := func(nx, nz int) bool {
-		name, ok := s.blockNameOf(s.loadedBlockAt(w, nx, y, nz))
+		nb := s.loadedBlockAt(w, nx, y, nz)
+		if nb == world.AirBlock {
+			return false
+		}
+		if nb == state {
+			return true
+		}
+		name, ok := s.blockNameOf(nb)
 		return ok && name == cropName
 	}
 	westEast := sameCrop(x-1, z) || sameCrop(x+1, z)
@@ -1135,7 +1159,8 @@ func (s *Server) tryPlantPitcher(player *session, w *world.World, use protocol.U
 	if _, ok := world.SectionIndex(y + 1); !ok {
 		return false
 	}
-	if !doublePlantReplaceable(w.BlockAtNoLoad(x, y, z)) || !doublePlantReplaceable(w.BlockAtNoLoad(x, y+1, z)) {
+	prevLower := w.BlockAtNoLoad(x, y, z)
+	if !doublePlantReplaceable(prevLower) || !doublePlantReplaceable(w.BlockAtNoLoad(x, y+1, z)) {
 		return false
 	}
 	belowName, ok := s.blockNameOf(w.BlockAtNoLoad(x, y-1, z))
@@ -1157,7 +1182,11 @@ func (s *Server) tryPlantPitcher(player *session, w *world.World, use protocol.U
 	if cropLightLevel(w, x, y, z) < cropPlaceLight {
 		return false
 	}
-	if !w.SetBlockLoaded(x, y, z, lower) || !w.SetBlockLoaded(x, y+1, z, upper) {
+	if !w.SetBlockLoaded(x, y, z, lower) {
+		return false
+	}
+	if !w.SetBlockLoaded(x, y+1, z, upper) {
+		_ = w.SetBlockLoaded(x, y, z, prevLower)
 		return false
 	}
 	s.broadcastBlockUpdate(player.dimensionID(), x, y, z, int32(lower))

@@ -485,6 +485,9 @@ func (s *session) playReadLoop() {
 				s.server.handleInteract(s, details)
 			}
 		case protocol.PlayServerboundPacketIDChangeGameMode:
+			if !s.actionBudget.allow(time.Now(), actionRate, actionBurst) {
+				continue // 切换游戏模式洪泛：静默丢弃
+			}
 			mode, err := protocol.ParseChangeGameMode(packet)
 			if err == nil {
 				s.server.handleChangeGameModePacket(s, mode)
@@ -510,6 +513,9 @@ func (s *session) playReadLoop() {
 				// 0 = 重生请求。
 				s.server.respawnPlayer(s)
 			case 1:
+				if !s.actionBudget.allow(time.Now(), actionRate, actionBurst) {
+					continue // 统计请求洪泛：静默丢弃
+				}
 				// 1 = 请求统计（客户端打开统计界面时发送）：原版
 				// ServerGamePacketListenerImpl.handleClientCommand 的
 				// REQUEST_STATS 分支调用 ServerStatsCounter.sendStats。
@@ -626,6 +632,9 @@ func (s *session) playReadLoop() {
 				s.server.broadcastSwing(s, hand)
 			}
 		case protocol.PlayServerboundPacketIDSpectate:
+			if !s.actionBudget.allow(time.Now(), actionRate, actionBurst) {
+				continue // 旁观传送洪泛：静默丢弃
+			}
 			if target, err := protocol.ParseSpectate(packet); err == nil {
 				s.handleSpectate(target)
 			}
@@ -657,19 +666,25 @@ func (s *session) playReadLoop() {
 			}
 			// 容器按钮（切石机选择配方等）。
 			windowID, buttonID, err := protocol.ParseContainerButtonClick(packet)
-			if err != nil {
+			if err != nil || windowID != s.windowID {
 				continue
 			}
-			if s.getStonecutter() != nil && windowID == s.windowID {
+			s.stateMu.Lock()
+			hasStonecutter := s.stonecutter != nil
+			hasEnchanting := s.enchanting != nil
+			hasLoom := s.loom != nil
+			hasLectern := s.lectern != nil
+			s.stateMu.Unlock()
+			if hasStonecutter {
 				s.server.handleStonecutterButton(s, buttonID)
 			}
-			if s.getEnchanting() != nil && windowID == s.windowID {
+			if hasEnchanting {
 				s.server.handleEnchantingButton(s, buttonID)
 			}
-			if s.getLoom() != nil && windowID == s.windowID {
+			if hasLoom {
 				s.server.handleLoomButton(s, buttonID)
 			}
-			if s.getLectern() != nil && windowID == s.windowID {
+			if hasLectern {
 				s.server.handleLecternButton(s, buttonID)
 			}
 		case protocol.PlayServerboundPacketIDSetBeacon:
@@ -706,48 +721,63 @@ func (s *session) playReadLoop() {
 			_ = packet
 		case protocol.PlayServerboundPacketIDContainerClose:
 			windowID, err := protocol.ParseContainerClose(packet)
-			if err != nil {
+			if err != nil || windowID != s.windowID {
 				continue
 			}
-			if s.connContainer() != nil && windowID == s.windowID {
+			if s.connContainer() != nil {
 				s.server.closeContainer(s, false)
 			}
-			if s.getOpenCraft() != nil && windowID == s.windowID {
+			s.stateMu.Lock()
+			hasOpenCraft := s.openCraft != nil
+			hasStonecutter := s.stonecutter != nil
+			hasSmithing := s.smithing != nil
+			hasAnvil := s.anvil != nil
+			hasLoom := s.loom != nil
+			hasCartography := s.cartography != nil
+			hasLectern := s.lectern != nil
+			hasGrindstone := s.grindstone != nil
+			hasEnchanting := s.enchanting != nil
+			hasOpenEnder := s.openEnder
+			s.stateMu.Unlock()
+			if hasOpenCraft {
 				s.server.closeCrafting(s, false)
 			}
-			if s.getStonecutter() != nil && windowID == s.windowID {
+			if hasStonecutter {
 				s.server.closeStonecutter(s, false)
 			}
-			if s.getSmithing() != nil && windowID == s.windowID {
+			if hasSmithing {
 				s.server.closeSmithing(s, false)
 			}
-			if s.getAnvil() != nil && windowID == s.windowID {
+			if hasAnvil {
 				s.server.closeAnvil(s, false)
 			}
-			if s.getLoom() != nil && windowID == s.windowID {
+			if hasLoom {
 				s.server.closeLoom(s, false)
 			}
-			if s.getCartography() != nil && windowID == s.windowID {
+			if hasCartography {
 				s.server.closeCartography(s, false)
 			}
-			if s.getLectern() != nil && windowID == s.windowID {
+			if hasLectern {
 				s.server.closeLectern(s, false)
 			}
-			if s.getGrindstone() != nil && windowID == s.windowID {
+			if hasGrindstone {
 				s.server.closeGrindstone(s, false)
 			}
-			if s.getEnchanting() != nil && windowID == s.windowID {
+			if hasEnchanting {
 				s.server.closeEnchanting(s, false)
 			}
-			if s.getOpenEnder() && windowID == s.windowID {
+			if hasOpenEnder {
 				s.server.closeEnderChest(s, false)
 			}
 		case protocol.PlayServerboundPacketIDPlayerInput:
+			if !s.actionBudget.allow(time.Now(), actionRate, actionBurst) {
+				continue // 输入包洪泛：静默丢弃
+			}
 			if flags, err := protocol.ParsePlayerInput(packet); err == nil {
 				s.sneaking = flags&protocol.PlayerInputShift != 0
 				s.vehicleInput.Store(uint32(flags))
-				if flags&protocol.PlayerInputJump != 0 && s.airborne.Load() && s.wearingElytra() {
-					s.elytraGliding.Store(true)
+				if flags&protocol.PlayerInputJump != 0 {
+					s.startFallFlying()
 				}
 				s.setSprinting(flags&protocol.PlayerInputSprint != 0)
 				s.noteJumpInput(flags&protocol.PlayerInputJump != 0)
@@ -816,6 +846,9 @@ func (s *session) playReadLoop() {
 			}
 			s.handleCookieResponse(packet)
 		case protocol.PlayServerboundPacketIDCustomPayload:
+			if !s.actionBudget.allow(time.Now(), actionRate, actionBurst) {
+				continue // 插件消息洪泛：静默丢弃
+			}
 			// 客户端品牌（minecraft:brand）与插件消息。原版服务端监听器
 			// 对 Custom Payload 是空处理；这里解析通道并保存 brand，其余通道丢弃。
 			s.handleCustomPayload(packet)
@@ -1267,7 +1300,7 @@ func (s *session) handlePlayerCommandPacket(entityID, action, data int32) {
 // 要求不在地面、未在滑翔、未在飞行、不是乘客且胸甲为鞘翅；成功后进入滑翔
 // 并刷新姿态。
 func (s *session) startFallFlying() {
-	if !s.airborne.Load() || s.elytraGliding.Load() || s.flying.Load() ||
+	if s.dead.Load() || !s.airborne.Load() || s.elytraGliding.Load() || s.flying.Load() ||
 		s.mountedVehicle.Load() != 0 || !s.wearingElytra() {
 		return
 	}
@@ -1506,26 +1539,38 @@ func (s *session) bundleSelectionInventorySlot(windowSlot int32) (int, bool) {
 	}
 	// windowID 在关闭窗口后不会归零（只在新开窗口时递增），因此不能用
 	// windowID 判断“当前是否窗口 0”；改为按打开的专用窗口类型映射。
+	s.stateMu.Lock()
+	openCraft := s.openCraft
+	openEnder := s.openEnder
+	hasStonecutter := s.stonecutter != nil
+	hasSmithing := s.smithing != nil
+	hasAnvil := s.anvil != nil
+	hasGrindstone := s.grindstone != nil
+	hasEnchanting := s.enchanting != nil
+	hasLoom := s.loom != nil
+	hasCartography := s.cartography != nil
+	hasLectern := s.lectern != nil
+	s.stateMu.Unlock()
 	switch {
-	case s.getOpenCraft() != nil:
-		return craftSlotBacking{player: s, state: s.getOpenCraft()}.invSlot(slot)
-	case s.getOpenEnder():
+	case openCraft != nil:
+		return craftSlotBacking{player: s, state: openCraft}.invSlot(slot)
+	case openEnder:
 		return enderSlotBacking{player: s}.invSlot(slot)
-	case s.getStonecutter() != nil:
+	case hasStonecutter:
 		return specializedMenuPlayerInvSlot(slot, 2)
-	case s.getSmithing() != nil:
+	case hasSmithing:
 		return specializedMenuPlayerInvSlot(slot, 4)
-	case s.getAnvil() != nil:
+	case hasAnvil:
 		return specializedMenuPlayerInvSlot(slot, 3)
-	case s.getGrindstone() != nil:
+	case hasGrindstone:
 		return specializedMenuPlayerInvSlot(slot, 3)
-	case s.getEnchanting() != nil:
+	case hasEnchanting:
 		return specializedMenuPlayerInvSlot(slot, 2)
-	case s.getLoom() != nil:
+	case hasLoom:
 		return specializedMenuPlayerInvSlot(slot, loomResultSlot+1)
-	case s.getCartography() != nil:
+	case hasCartography:
 		return specializedMenuPlayerInvSlot(slot, cartographyResultSlot+1)
-	case s.getLectern() != nil:
+	case hasLectern:
 		// 讲台菜单只有 1 个书槽，不含玩家物品栏。
 		return 0, false
 	}

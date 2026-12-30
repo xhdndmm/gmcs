@@ -74,14 +74,52 @@ func snapshotMonument(layout *monumentLayout) *diskMonument {
 	return disk
 }
 
+const maxMonumentBoxSpan = 256
+
+func validMonumentBox(box fortBox) bool {
+	return int64(box.maxX)-int64(box.minX) >= 0 && int64(box.maxX)-int64(box.minX) <= maxMonumentBoxSpan &&
+		int64(box.maxY)-int64(box.minY) >= 0 && int64(box.maxY)-int64(box.minY) <= maxMonumentBoxSpan &&
+		int64(box.maxZ)-int64(box.minZ) >= 0 && int64(box.maxZ)-int64(box.minZ) <= maxMonumentBoxSpan
+}
+
+func monumentChildTopologyValid(kind string, room *monumentRoom) bool {
+	switch kind {
+	case "wingRoom", "penthouse":
+		return true
+	case "entranceRoom", "coreRoom", "spongeRoom", "simpleRoom":
+		return room != nil
+	case "doubleYRoom":
+		return room != nil && room.neighbors[monumentUp] != nil
+	case "doubleXRoom":
+		return room != nil && room.neighbors[monumentEast] != nil
+	case "doubleZRoom":
+		return room != nil && room.neighbors[monumentNorth] != nil
+	case "doubleXYRoom":
+		if room == nil {
+			return false
+		}
+		east := room.neighbors[monumentEast]
+		return east != nil && room.neighbors[monumentUp] != nil && east.neighbors[monumentUp] != nil
+	case "doubleYZRoom":
+		if room == nil {
+			return false
+		}
+		north := room.neighbors[monumentNorth]
+		return north != nil && room.neighbors[monumentUp] != nil && north.neighbors[monumentUp] != nil
+	default:
+		return false
+	}
+}
+
 func restoreMonument(disk diskMonument) (*monumentLayout, bool) {
-	if disk.Direction > fortWest || len(disk.Rooms) == 0 || len(disk.Children) < 5 {
+	layoutBox := monumentBoxFromArray(disk.Box)
+	if disk.Direction > fortWest || !validMonumentBox(layoutBox) || len(disk.Rooms) == 0 || len(disk.Children) < 5 {
 		return nil, false
 	}
-	layout := &monumentLayout{dir: disk.Direction, box: monumentBoxFromArray(disk.Box)}
+	layout := &monumentLayout{dir: disk.Direction, box: layoutBox}
 	rooms := make(map[int]*monumentRoom, len(disk.Rooms))
 	for _, entry := range disk.Rooms {
-		if rooms[entry.ID] != nil {
+		if entry.ID < 0 || rooms[entry.ID] != nil {
 			return nil, false
 		}
 		rooms[entry.ID] = &monumentRoom{id: entry.ID, open: entry.Open}
@@ -100,16 +138,21 @@ func restoreMonument(disk diskMonument) (*monumentLayout, bool) {
 		}
 	}
 	for _, entry := range disk.Children {
-		switch entry.Kind {
-		case "entranceRoom", "coreRoom", "doubleXYRoom", "doubleYZRoom", "doubleZRoom", "doubleXRoom", "doubleYRoom", "spongeRoom", "simpleRoom", "wingRoom", "penthouse":
-		default:
+		box := monumentBoxFromArray(entry.Box)
+		if !validMonumentBox(box) {
 			return nil, false
 		}
-		room := rooms[entry.Room]
-		if entry.Room >= 0 && room == nil {
+		var room *monumentRoom
+		if entry.Room >= 0 {
+			room = rooms[entry.Room]
+			if room == nil {
+				return nil, false
+			}
+		}
+		if !monumentChildTopologyValid(entry.Kind, room) {
 			return nil, false
 		}
-		layout.children = append(layout.children, monumentChild{kind: entry.Kind, box: monumentBoxFromArray(entry.Box), room: room, variant: entry.Variant})
+		layout.children = append(layout.children, monumentChild{kind: entry.Kind, box: box, room: room, variant: entry.Variant})
 	}
 	return layout, true
 }

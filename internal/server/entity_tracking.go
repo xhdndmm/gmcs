@@ -396,14 +396,18 @@ func (s *Server) untrackEntityEverywhere(id int32) {
 // 与装备）下发给附近玩家，并把实体登记进他们的跟踪集（进入世界、维度切换
 // 与其他实体同一套逻辑）。
 func (s *Server) sendPlayerEntityAdd(player *session, dim world.Dimension, x, z float64) {
+	s.entityMu.Lock()
+	targets := s.markTrackedNearbyLocked(dim, x, z, player, player.entityID)
+	s.entityMu.Unlock()
+	if len(targets) == 0 {
+		return
+	}
 	packets := [][]byte{s.playerSpawnPacket(player)}
 	packets = append(packets, s.playerEntityMetadataPackets(player)...)
 	// 装备包可能为 nil（无装备），放在最后避免提前截断后续元数据。
 	packets = append(packets, s.playerEquipmentPacket(player))
-	s.entityMu.Lock()
-	targets := s.markTrackedNearbyLocked(dim, x, z, player, player.entityID)
-	s.entityMu.Unlock()
-	for _, other := range targets {
+	if len(targets) == 1 {
+		other := targets[0]
 		for _, packet := range packets {
 			if packet == nil {
 				// 皮肤层等可选元数据可能缺省；跳过而不是截断后续姿态/flags。
@@ -411,6 +415,23 @@ func (s *Server) sendPlayerEntityAdd(player *session, dim world.Dimension, x, z 
 			}
 			other.tryWrite(packet)
 		}
+		return
+	}
+	for _, packet := range packets {
+		if packet == nil {
+			continue
+		}
+		pf, err := protocol.CompressPacketFramePooled(packet, compressionThreshold)
+		if err != nil {
+			for _, other := range targets {
+				other.tryWrite(packet)
+			}
+			continue
+		}
+		for _, other := range targets {
+			other.tryWritePooled(pf.Retain())
+		}
+		pf.Release()
 	}
 }
 
@@ -611,6 +632,11 @@ func (s *Server) tickEntityTracking(players []*session) {
 		tracked = append(tracked, trackedPlayer{player: player, dim: dim, x: x, z: z, tr: tr})
 	}
 
+	if len(tracked) == 0 {
+		s.entityMu.Unlock()
+		return
+	}
+
 	// 加入：非玩家实体为外层（同一实体只编码一次），玩家为内层扫描。
 	// 只处理“未跟踪且进入 64 格”的组合。
 	for _, m := range mobs {
@@ -648,19 +674,7 @@ func (s *Server) tickEntityTracking(players []*session) {
 		}
 	}
 	for _, painting := range paintings {
-		packets := s.paintingPackets(painting)
-		if len(packets) == 0 {
-			continue
-		}
 		var op trackAddOp
-		op.count = min(len(packets), len(op.packets)+len(op.extra))
-		mainPackets := min(len(packets), len(op.packets))
-		for i := 0; i < mainPackets; i++ {
-			op.packets[i] = packets[i]
-		}
-		if len(packets) > mainPackets {
-			op.extra = packets[mainPackets:]
-		}
 		built := false
 		cx, _, cz := paintingCenter(painting)
 		for i := range tracked {
@@ -672,9 +686,21 @@ func (s *Server) tickEntityTracking(players []*session) {
 				continue
 			}
 			if !built {
-				op.player = tp.player
+				packets := s.paintingPackets(painting)
+				if len(packets) == 0 {
+					break
+				}
+				op.count = len(packets)
+				mainPackets := min(len(packets), len(op.packets))
+				for k := 0; k < mainPackets; k++ {
+					op.packets[k] = packets[k]
+				}
+				if len(packets) > mainPackets {
+					op.extra = packets[mainPackets:]
+				}
 				built = true
 			}
+			op.player = tp.player
 			tp.tr.ids.add(painting.ID)
 			adds = append(adds, op)
 		}
@@ -775,19 +801,7 @@ func (s *Server) tickEntityTracking(players []*session) {
 		}
 	}
 	for _, frame := range frames {
-		packets := s.framePackets(frame)
-		if len(packets) == 0 {
-			continue
-		}
 		var op trackAddOp
-		op.count = len(packets)
-		mainPackets := min(len(packets), len(op.packets))
-		for i := 0; i < mainPackets; i++ {
-			op.packets[i] = packets[i]
-		}
-		if len(packets) > mainPackets {
-			op.extra = packets[mainPackets:]
-		}
 		built := false
 		for i := range tracked {
 			tp := &tracked[i]
@@ -798,29 +812,45 @@ func (s *Server) tickEntityTracking(players []*session) {
 				continue
 			}
 			if !built {
-				op.player = tp.player
+				packets := s.framePackets(frame)
+				if len(packets) == 0 {
+					break
+				}
+				op.count = len(packets)
+				mainPackets := min(len(packets), len(op.packets))
+				for k := 0; k < mainPackets; k++ {
+					op.packets[k] = packets[k]
+				}
+				if len(packets) > mainPackets {
+					op.extra = packets[mainPackets:]
+				}
 				built = true
 			}
+			op.player = tp.player
 			tp.tr.ids.add(frame.ID)
 			adds = append(adds, op)
 		}
 	}
 	for _, display := range displays {
-		packets := s.displayPackets(display)
-		if len(packets) == 0 {
-			continue
-		}
 		var op trackAddOp
-		op.count = min(len(packets), len(op.packets))
-		for i := 0; i < op.count; i++ {
-			op.packets[i] = packets[i]
-		}
+		built := false
 		for i := range tracked {
 			tp := &tracked[i]
 			if tp.dim != display.Dim ||
 				!inTrackingRangeSq(tp.x, tp.z, display.X, display.Z, entityTrackingRangeSq) ||
 				tp.tr.ids.has(display.ID) {
 				continue
+			}
+			if !built {
+				packets := s.displayPackets(display)
+				if len(packets) == 0 {
+					break
+				}
+				op.count = min(len(packets), len(op.packets))
+				for k := 0; k < op.count; k++ {
+					op.packets[k] = packets[k]
+				}
+				built = true
 			}
 			tp.tr.ids.add(display.ID)
 			op.player = tp.player
@@ -990,12 +1020,13 @@ func (s *Server) tickEntityTracking(players []*session) {
 	// 位置未变的玩家所跟踪的实体在最近一次扫描中全部存活且在移除范围内，
 	// 本帧不可能产生移除，跳过该玩家的逐实体扫描（O(玩家 × 实体)）。
 	scanAll := alive.changed()
+	var removeIDs []int32
 	for i := range tracked {
 		tp := &tracked[i]
 		if !scanAll && tp.tr.lastScanValid && tp.x == tp.tr.lastScanX && tp.z == tp.tr.lastScanZ {
 			continue
 		}
-		var removeIDs []int32
+		removeIDs = removeIDs[:0]
 		ids := tp.tr.ids.list
 		for j := 0; j < len(ids); {
 			id := ids[j]

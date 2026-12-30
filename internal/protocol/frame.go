@@ -43,6 +43,9 @@ func ReadVarInt(reader io.ByteReader) (int32, error) {
 // 使转换不可能溢出，也让静态分析能够验证上界（避免整数截断误报）。
 func AppendVarInt(dst []byte, value int32) []byte {
 	encoded := uint32(value)
+	if encoded <= 0x7f {
+		return append(dst, byte(encoded))
+	}
 	for encoded > 0x7f {
 		dst = append(dst, byte(encoded&0x7f)|0x80)
 		encoded >>= 7
@@ -51,6 +54,9 @@ func AppendVarInt(dst []byte, value int32) []byte {
 }
 
 func DecodeVarInt(data []byte) (int32, int, error) {
+	if len(data) > 0 && data[0] < 0x80 {
+		return int32(data[0]), 1, nil
+	}
 	var value uint32
 	for index := 0; index < 5; index++ {
 		if index >= len(data) {

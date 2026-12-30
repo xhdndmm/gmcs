@@ -47,13 +47,13 @@ type Inventory struct {
 // 再放入空槽位。返回未能放入的数量与变更的槽位列表（升序）。
 // 盔甲与副手槽不参与自动放入。
 func (inv *Inventory) Add(stack Stack) (remaining int32, changed []int) {
-	inv.mu.Lock()
-	defer inv.mu.Unlock()
 	if stack.IsEmpty() {
 		return 0, nil
 	}
 	remaining = stack.Count
 	limit := stack.MaxStack()
+	inv.mu.Lock()
+	defer inv.mu.Unlock()
 	// 先并入同类未满堆栈。
 	for slot := SlotHotbarStart; slot <= SlotMainEnd && remaining > 0; slot++ {
 		existing := inv.slots[slot]

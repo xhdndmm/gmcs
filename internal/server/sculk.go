@@ -811,13 +811,12 @@ func (s *Server) sculkVibrationOccluded(w *world.World, fromX, fromY, fromZ, toX
 		tMaxZ = (sz - math.Floor(sz)) * tDeltaZ
 	}
 
-	startPos := [3]int{x, y, z}
-	endPos := [3]int{endX, endY, endZ}
+	startX, startY, startZ := x, y, z
 	const maxSteps = 128
 	for step := 0; step < maxSteps; step++ {
-		pos := [3]int{x, y, z}
-		if pos != startPos && pos != endPos {
-			if state := s.blockIfLoaded(w, pos); state != world.AirBlock &&
+		if (x != startX || y != startY || z != startZ) &&
+			(x != endX || y != endY || z != endZ) {
+			if state := s.blockIfLoaded(w, [3]int{x, y, z}); state != world.AirBlock &&
 				registry.BlockTagContains("minecraft:occludes_vibration_signals", state) {
 				return true
 			}
@@ -1191,6 +1190,11 @@ func (s *Server) tickSculk() {
 	s.tickSculkCatalystBloomTimers()
 	var redstoneUpdates []containerKey
 	s.sculkMu.Lock()
+	if len(s.sculkSensors) == 0 && len(s.sculkShriekers) == 0 && s.sculkWarning == 0 && len(s.sculkPlayerWarnings) == 0 {
+		s.sculkWarningIdle = 0
+		s.sculkMu.Unlock()
+		return
+	}
 	for key, state := range s.sculkSensors {
 		w := s.worldFor(key.dim)
 		kind := sculkBlockNone
@@ -2079,6 +2083,11 @@ func sculkCatalystChargeForMob(kind mobKind, baby bool) int {
 	return int(xp)
 }
 
+const (
+	sculkMaxPendingCursors  = 1024 // 全局待推进游标上限
+	sculkCursorMaxIdleTicks = 1200 // 未加载区块游标最大保留 tick（60s）
+)
+
 // sculkCursorRecord 是持久化的幽匿催发体传播游标状态。
 type sculkCursorRecord struct {
 	Dimension string `json:"dimension"`
@@ -2088,6 +2097,7 @@ type sculkCursorRecord struct {
 	Update    int    `json:"update,omitempty"`
 	Decay     int    `json:"decay,omitempty"`
 	NilFaces  bool   `json:"nil_faces,omitempty"`
+	IdleTicks int    `json:"idle_ticks,omitempty"`
 }
 
 func (s *Server) enqueueSculkCursor(rec sculkCursorRecord) {
@@ -2095,7 +2105,9 @@ func (s *Server) enqueueSculkCursor(rec sculkCursorRecord) {
 		return
 	}
 	s.sculkCursorsMu.Lock()
-	s.sculkCursors = append(s.sculkCursors, rec)
+	if len(s.sculkCursors) < sculkMaxPendingCursors {
+		s.sculkCursors = append(s.sculkCursors, rec)
+	}
 	s.sculkCursorsMu.Unlock()
 }
 
@@ -2114,6 +2126,9 @@ func (s *Server) restoreSculkCursors(records []sculkCursorRecord) {
 	s.sculkCursorsMu.Lock()
 	s.sculkCursors = s.sculkCursors[:0]
 	for _, rec := range records {
+		if len(s.sculkCursors) >= sculkMaxPendingCursors {
+			break
+		}
 		if rec.Charge <= 0 {
 			continue
 		}
@@ -2147,10 +2162,14 @@ func (s *Server) tickSculkCatalystCursors() {
 		}
 		w := s.worldFor(dim)
 		if w == nil || !w.ChunkLoaded(rec.Pos[0], rec.Pos[2]) {
-			// 区块尚未加载时保留游标，等待后续加载再推进。
-			remaining = append(remaining, rec)
+			// 区块尚未加载时保留游标，超过 TTL 则丢弃防止长期泄漏。
+			rec.IdleTicks++
+			if rec.IdleTicks <= sculkCursorMaxIdleTicks {
+				remaining = append(remaining, rec)
+			}
 			continue
 		}
+		rec.IdleTicks = 0
 		decay := rec.Decay
 		if decay <= 0 {
 			decay = 1
@@ -2171,7 +2190,13 @@ func (s *Server) tickSculkCatalystCursors() {
 	}
 	if len(remaining) > 0 {
 		s.sculkCursorsMu.Lock()
-		s.sculkCursors = append(s.sculkCursors, remaining...)
+		avail := sculkMaxPendingCursors - len(s.sculkCursors)
+		if avail > 0 {
+			if len(remaining) > avail {
+				remaining = remaining[:avail]
+			}
+			s.sculkCursors = append(s.sculkCursors, remaining...)
+		}
 		s.sculkCursorsMu.Unlock()
 	}
 }

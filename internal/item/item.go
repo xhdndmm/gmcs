@@ -6,6 +6,7 @@
 package item
 
 import (
+	"bytes"
 	"fmt"
 	"slices"
 
@@ -112,8 +113,76 @@ func (s Stack) Component(id int32) ([]byte, bool) {
 	return nil, false
 }
 
+// componentsNormalized reports whether entries is already sorted strictly by ID,
+// capped at 64, and within maxRawComponentSize.
+func componentsNormalized(entries []RawComponent) bool {
+	if len(entries) > 64 {
+		return false
+	}
+	var prev int32
+	for i, entry := range entries {
+		if entry.ID <= 0 || len(entry.Data) > maxRawComponentSize {
+			return false
+		}
+		if i > 0 && entry.ID <= prev {
+			return false
+		}
+		prev = entry.ID
+	}
+	return true
+}
+
 // WithComponent 返回把指定 ID 的原始组件设为 payload 的副本。
 func (s Stack) WithComponent(id int32, payload []byte) Stack {
+	if componentsNormalized(s.Components) {
+		clone := s
+		validNew := id > 0 && len(payload) <= maxRawComponentSize
+		// Find insertion/replacement index.
+		insertAt := len(s.Components)
+		replaced := false
+		for i, entry := range s.Components {
+			if entry.ID == id {
+				insertAt = i
+				replaced = true
+				break
+			}
+			if entry.ID > id {
+				insertAt = i
+				break
+			}
+		}
+		if !validNew {
+			if !replaced {
+				return s
+			}
+			out := make([]RawComponent, len(s.Components)-1)
+			copy(out, s.Components[:insertAt])
+			copy(out[insertAt:], s.Components[insertAt+1:])
+			if len(out) == 0 {
+				out = nil
+			}
+			clone.Components = out
+			return clone
+		}
+		if !replaced && len(s.Components) >= 64 {
+			return s
+		}
+		copied := make([]byte, len(payload))
+		copy(copied, payload)
+		if replaced {
+			out := make([]RawComponent, len(s.Components))
+			copy(out, s.Components)
+			out[insertAt] = RawComponent{ID: id, Data: copied}
+			clone.Components = out
+			return clone
+		}
+		out := make([]RawComponent, len(s.Components)+1)
+		copy(out, s.Components[:insertAt])
+		out[insertAt] = RawComponent{ID: id, Data: copied}
+		copy(out[insertAt+1:], s.Components[insertAt:])
+		clone.Components = out
+		return clone
+	}
 	clone := s
 	entries := make([]RawComponent, 0, len(s.Components)+1)
 	replaced := false
@@ -137,7 +206,30 @@ func (s Stack) WithoutComponent(id int32) Stack {
 	if len(s.Components) == 0 {
 		return s
 	}
+	found := false
+	for _, entry := range s.Components {
+		if entry.ID == id {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return s
+	}
 	clone := s
+	if componentsNormalized(s.Components) {
+		out := make([]RawComponent, 0, len(s.Components)-1)
+		for _, entry := range s.Components {
+			if entry.ID != id {
+				out = append(out, entry)
+			}
+		}
+		if len(out) == 0 {
+			out = nil
+		}
+		clone.Components = out
+		return clone
+	}
 	entries := make([]RawComponent, 0, len(s.Components))
 	for _, entry := range s.Components {
 		if entry.ID != id {
@@ -199,7 +291,7 @@ func rawComponentsEqual(a, b []RawComponent) bool {
 		return false
 	}
 	for i := range a {
-		if a[i].ID != b[i].ID || !slices.Equal(a[i].Data, b[i].Data) {
+		if a[i].ID != b[i].ID || !bytes.Equal(a[i].Data, b[i].Data) {
 			return false
 		}
 	}
@@ -307,7 +399,12 @@ func (s Stack) AppendSlot(dst []byte) []byte {
 	}
 	dst = protocol.AppendVarInt(dst, s.Count)
 	dst = protocol.AppendVarInt(dst, s.ItemID)
-	ids := s.componentIDs()
+	if !s.hasAnyComponent() {
+		dst = protocol.AppendVarInt(dst, 0)  // 添加的组件数
+		return protocol.AppendVarInt(dst, 0) // 移除的组件数
+	}
+	var idsBuf [16]int32
+	ids := s.appendComponentIDs(idsBuf[:0])
 	if len(ids) == 0 {
 		dst = protocol.AppendVarInt(dst, 0)  // 添加的组件数
 		return protocol.AppendVarInt(dst, 0) // 移除的组件数
@@ -320,10 +417,24 @@ func (s Stack) AppendSlot(dst []byte) []byte {
 	return dst
 }
 
+// hasAnyComponent reports whether the stack may have any non-default component.
+func (s Stack) hasAnyComponent() bool {
+	return s.Damage > 0 || s.CustomName != "" || len(s.Enchantments) > 0 ||
+		s.RepairCost > 0 || s.PotionID > 0 ||
+		(s.TrimPattern != "" && s.TrimMaterial != "") ||
+		len(s.Components) > 0
+}
+
 // componentIDs 返回当前堆栈要写出的全部组件 ID（升序、无重复）：
 // 专用字段 + Stack.Components。同一 ID 以专用字段为准。
 func (s Stack) componentIDs() []int32 {
-	ids := make([]int32, 0, 6+len(s.Components))
+	if !s.hasAnyComponent() {
+		return nil
+	}
+	return s.appendComponentIDs(make([]int32, 0, 6+len(s.Components)))
+}
+
+func (s Stack) appendComponentIDs(ids []int32) []int32 {
 	add := func(id int32) {
 		for _, existing := range ids {
 			if existing == id {

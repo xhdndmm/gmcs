@@ -96,8 +96,8 @@ func (s *Server) advanceMobDoorClose(w *world.World, m *mob) {
 	}
 	m.DoorCloseTicks--
 	pos := m.DoorClosePos
-	distance := math.Hypot(float64(pos[0])+0.5-m.X, float64(pos[2])+0.5-m.Z)
-	if m.DoorCloseTicks > 0 && distance <= mobDoorCloseDistance {
+	dx, dz := float64(pos[0])+0.5-m.X, float64(pos[2])+0.5-m.Z
+	if m.DoorCloseTicks > 0 && dx*dx+dz*dz <= mobDoorCloseDistance*mobDoorCloseDistance {
 		return
 	}
 	s.closeMobDoor(w, m, pos)
@@ -560,7 +560,8 @@ func (s *Server) followMobPath(w *world.World, m *mob, speed float64) bool {
 	for m.PathStep < len(m.Path) {
 		node := m.Path[m.PathStep]
 		centerX, centerZ := float64(node.X)+0.5, float64(node.Z)+0.5
-		if math.Hypot(centerX-m.X, centerZ-m.Z) <= 0.3 {
+		dx, dz := centerX-m.X, centerZ-m.Z
+		if dx*dx+dz*dz <= 0.3*0.3 {
 			m.PathStep++
 			continue
 		}
@@ -781,11 +782,12 @@ const mobPanicTicks = 100
 // 调用方必须持有 entityMu。
 func (s *Server) fleeMob(w *world.World, m *mob, speed float64) bool {
 	dx, dz := m.X-m.PanicX, m.Z-m.PanicZ
-	distance := math.Hypot(dx, dz)
-	if distance < 0.5 {
+	distSq := dx*dx + dz*dz
+	if distSq < 0.5*0.5 {
 		angle := float64(s.nextRandom()%6283185) / 1000000
 		dx, dz = math.Cos(angle), math.Sin(angle)
 	} else {
+		distance := math.Sqrt(distSq)
 		dx, dz = dx/distance, dz/distance
 	}
 	return s.navigateMob(w, m, m.X+dx*8, m.Y, m.Z+dz*8, speed)
@@ -798,11 +800,12 @@ func (s *Server) followMobPath3D(w *world.World, m *mob, speed float64) bool {
 		node := m.Path[m.PathStep]
 		centerX, centerY, centerZ := float64(node.X)+0.5, float64(node.Y), float64(node.Z)+0.5
 		dx, dy, dz := centerX-m.X, centerY-m.Y, centerZ-m.Z
-		distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
-		if distance <= 0.3 {
+		distSq := dx*dx + dy*dy + dz*dz
+		if distSq <= 0.3*0.3 {
 			m.PathStep++
 			continue
 		}
+		distance := math.Sqrt(distSq)
 		step := min(speed, distance)
 		nx, ny, nz := m.X+dx/distance*step, m.Y+dy/distance*step, m.Z+dz/distance*step
 		stats := mobKinds[m.Kind]
@@ -892,11 +895,12 @@ func (s *Server) swimMob(w *world.World, m *mob, speed float64) bool {
 	}
 	m.SwimTicks--
 	dx, dy, dz := m.WanderX-m.X, m.WanderY-m.Y, m.WanderZ-m.Z
-	distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
-	if distance < 0.1 {
+	distSq := dx*dx + dy*dy + dz*dz
+	if distSq < 0.1*0.1 {
 		m.SwimTicks = 0
 		return false
 	}
+	distance := math.Sqrt(distSq)
 	step := min(speed, distance)
 	nx := m.X + dx/distance*step
 	ny := m.Y + dy/distance*step
@@ -940,7 +944,7 @@ func mobOnStandableGround(w *world.World, m *mob) bool {
 // 采样 35% 与 70% 处的方块，空气与水视为可穿过。
 // 用于避免隔墙攻击（生物打玩家与玩家打生物共用）。
 func attackPathClear(w *world.World, fromX, fromY, fromZ, toX, toY, toZ float64) bool {
-	for _, t := range []float64{0.35, 0.7} {
+	for _, t := range [2]float64{0.35, 0.7} {
 		x := int(math.Floor(fromX + (toX-fromX)*t))
 		y := int(math.Floor(fromY + (toY-fromY)*t))
 		z := int(math.Floor(fromZ + (toZ-fromZ)*t))
@@ -965,10 +969,11 @@ func (s *Server) knockbackMob(m *mob, fromX, fromZ, distance float64) []byte {
 		return nil
 	}
 	dx, dz := m.X-fromX, m.Z-fromZ
-	length := math.Hypot(dx, dz)
-	if length < 1e-6 {
+	lenSq := dx*dx + dz*dz
+	if lenSq < 1e-12 {
 		return nil
 	}
+	length := math.Sqrt(lenSq)
 	newX := m.X + dx/length*distance
 	newZ := m.Z + dz/length*distance
 	if !s.insideBorder(newX, newZ) {
@@ -991,10 +996,11 @@ func playerLooksAtMob(player *session, m *mob) bool {
 	dx := m.X - px
 	dy := (m.Y + mobEyeHeight) - (py + player.eyeHeight())
 	dz := m.Z - pz
-	distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
-	if distance < 1e-3 || distance > 24 {
+	distSq := dx*dx + dy*dy + dz*dz
+	if distSq < 1e-6 || distSq > 24*24 {
 		return false
 	}
+	distance := math.Sqrt(distSq)
 	yawRad := float64(yaw) * math.Pi / 180
 	pitchRad := float64(pitch) * math.Pi / 180
 	lookX := -math.Sin(yawRad) * math.Cos(pitchRad)
@@ -1750,7 +1756,8 @@ func catGiftReady(m *mob, owner *session) bool {
 		return false
 	}
 	ownerX, _, ownerZ, _, _ := owner.playerPosition()
-	return math.Hypot(ownerX-m.X, ownerZ-m.Z) <= mobCatGiftOwnerRange
+	dx, dz := ownerX-m.X, ownerZ-m.Z
+	return dx*dx+dz*dz <= mobCatGiftOwnerRange*mobCatGiftOwnerRange
 }
 
 // 猫项圈元数据。
@@ -3243,9 +3250,10 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	s.entityMu.Lock()
 	if s.dragon != nil && s.dragon.ID == targetID {
 		dragon := s.dragon
+		dragonDim := dragon.Dim
 		part, hit := dragonAttackPart(player, dragon)
 		s.entityMu.Unlock()
-		if dragon.Dim != player.dimensionID() || !hit {
+		if dragonDim != player.dimensionID() || !hit {
 			return
 		}
 		damage := dragonPartDamage(part, playerMeleeDamage(player))
@@ -3528,6 +3536,7 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	}
 	x, y, z := m.X, m.Y, m.Z
 	dim := m.Dim
+	baby := m.Baby
 	s.entityMu.Unlock()
 
 	s.spawnZombieReinforcements(reinforcements)
@@ -3562,7 +3571,6 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 		// 直接近战击杀：在 entityMu 之外授予击杀进度条件（环境伤害与
 		// 投射物致死不走这里）。
 		advancementTriggerKillEntity(s, player, mobKinds[kind].name)
-		baby := m.Baby
 		sculkConsumed := s.dropMobLoot(kind, dim, x, y, z, lootingLevel(held), baby, true)
 		// 与原版一致：击杀经验以经验球形式掉落（玩家靠近后拾取）。幽匿
 		// 催化剂 bloom 已把经验转换成 sculk charge 时不再掉落经验球。
@@ -3789,7 +3797,7 @@ func (s *Server) lootingExtra(level int32) int32 {
 	if level <= 0 {
 		return 0
 	}
-	return int32(s.nextRandom() % uint64(level+1))
+	return int32(s.nextRandom() % (uint64(level) + 1))
 }
 
 // spawnPlayerHead 在充能苦力怕炸死玩家时生成带 minecraft:profile 组件的
@@ -4172,7 +4180,7 @@ func (s *Server) damagePlayerWithMessage(player *session, amount float32, source
 	if player.tryBlockDamage(s, amount, damageTypeID, sourcePosition) {
 		return true
 	}
-	health, food, saturation, applied, died, totemSlot := player.applyDamage(s, amount, damageTypeID, time.Now())
+	health, food, saturation, applied, died, _ := player.applyDamage(s, amount, damageTypeID, time.Now())
 	if !applied {
 		return false
 	}
@@ -4183,22 +4191,6 @@ func (s *Server) damagePlayerWithMessage(player *session, amount float32, source
 	if sourceMobID != 0 && sourceMobID != player.entityID {
 		player.lastHurtEntityID.Store(sourceMobID)
 		player.lastHurtAt.Store(s.worldAge.Load())
-	}
-	if totemSlot >= 0 {
-		// 不死图腾：消耗物品、施加再生/抗火、同步吸收值与图腾使用音效。
-		player.inventory.Take(totemSlot)
-		player.syncInventorySlot(totemSlot)
-		if packet := player.applyEffect(registry.MobEffectRegeneration, 900, 1, false); packet != nil {
-			player.tryWrite(packet)
-		}
-		if packet := player.applyEffect(registry.MobEffectFireResistance, 800, 0, false); packet != nil {
-			player.tryWrite(packet)
-		}
-		player.tryWrite(protocol.EncodeEntityMetadataFloat(player.entityID, protocol.EntityMetadataPlayerAbsorptionIndex, 5))
-		player.tryWrite(protocol.EncodeEntityEvent(player.entityID, 35))
-		if id, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:item.totem.use"); ok {
-			player.tryWrite(protocol.EncodeSoundEffect(id, protocol.SoundCategoryPlayer, 0, 0, 0, 1, 1, 0))
-		}
 	}
 	px, py, pz, _, _ := player.playerPosition()
 	dim := player.dimensionID()
@@ -4257,9 +4249,10 @@ func (s *Server) damagePlayerWithMessage(player *session, amount float32, source
 		}
 		var dropped int32
 		if _, level, _ := player.experienceStatus(); level > 0 && !s.rules.keepInventory.Load() {
-			dropped = level * 7
-			if dropped > 100 {
+			if level >= 15 {
 				dropped = 100
+			} else {
+				dropped = level * 7
 			}
 		}
 		if s.bloomSculkCatalyst(player.dimensionID(), px, py, pz, int(dropped)) {
@@ -4345,7 +4338,8 @@ func nautilusAttractsDrowned(drowned, nautilus *mob) bool {
 	if drowned.Kind != mobDrowned || nautilus.Kind != mobNautilus || drowned.Dim != nautilus.Dim {
 		return false
 	}
-	return math.Hypot(drowned.X-nautilus.X, drowned.Z-nautilus.Z) <= 16 && math.Abs(drowned.Y-nautilus.Y) <= 8
+	dx, dz := drowned.X-nautilus.X, drowned.Z-nautilus.Z
+	return dx*dx+dz*dz <= 16*16 && math.Abs(drowned.Y-nautilus.Y) <= 8
 }
 
 // spawnCamelHuskWithRiders 按 1.21.11 规则自然生成骆驼尸壳，

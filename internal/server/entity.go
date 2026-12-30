@@ -1935,6 +1935,9 @@ type pendingAttack struct {
 	// disablesShield 表示这次命中来自持斧卫道士：正面命中格挡中的玩家时
 	// 先按原版禁用盾牌 5 秒，再结算伤害。
 	disablesShield bool
+	// damageComputed 表示 damage 已在持有 entityMu 时通过 mobAttackDamage
+	// 完成力量/虚弱修正，performMobAttack 无需在锁外解引用 source。
+	damageComputed bool
 }
 
 // pendingArrow 是一次待发射的骷髅箭矢（位置/目标为判定时的快照）。
@@ -2933,7 +2936,7 @@ func mobSlotEquipmentPacket(m *mob, slot int) pendingPacket {
 func (s *Server) tickPandaEating(m *mob, packets *[]pendingPacket) bool {
 	sitting := m.PandaFlags&pandaFlagSitting != 0
 	held := m.Equipment[protocol.EquipmentMainHand]
-	scared := pandaVariant(m) == pandaGeneWorried && s.weather.thundering
+	scared := pandaVariant(m) == pandaGeneWorried && s.isThundering()
 	if m.PandaEatTicks == 0 && sitting && !scared && !held.IsEmpty() &&
 		s.nextRandom()%pandaEatStartChance == 0 {
 		// 起始 tick 置 1 后同 tick 递增到 2；只在递增后同步一次，避免先发
@@ -3075,7 +3078,7 @@ func (s *Server) tickWanderingTraderAvoidLocked(m *mob) bool {
 		return false
 	}
 	var threat *mob
-	best := math.Inf(1)
+	bestSq := math.Inf(1)
 	for _, other := range s.mobs {
 		if other == nil || other == m || other.Dead || other.Dim != m.Dim {
 			continue
@@ -3084,11 +3087,12 @@ func (s *Server) tickWanderingTraderAvoidLocked(m *mob) bool {
 		if !ok {
 			continue
 		}
-		distance := math.Hypot(other.X-m.X, other.Z-m.Z)
-		if distance > rangeLimit || distance >= best {
+		dx, dz := other.X-m.X, other.Z-m.Z
+		distSq := dx*dx + dz*dz
+		if distSq > rangeLimit*rangeLimit || distSq >= bestSq {
 			continue
 		}
-		best, threat = distance, other
+		bestSq, threat = distSq, other
 	}
 	if threat == nil {
 		return false
@@ -3442,6 +3446,14 @@ func (s *Server) tickMobs(players []*session) {
 					dim: m.Dim, x: m.X, y: m.Y + 0.5, z: m.Z, stack: m.CopperHeld,
 				})
 				m.CopperHeld = item.Empty()
+			}
+			if m.Kind == mobPiglin && !m.PiglinBarterResult.IsEmpty() && s.itemsEnabled {
+				// 猪灵在欣赏/交易期间死亡时掉落待返还物品或战利品，避免丢失。
+				allayDrops = append(allayDrops, pendingAllayDrop{
+					dim: m.Dim, x: m.X, y: m.Y + 0.5, z: m.Z, stack: m.PiglinBarterResult,
+				})
+				m.PiglinBarterResult = item.Empty()
+				m.PiglinBarterTicks = 0
 			}
 			if m.Kind == mobEnderman && m.CarriedBlock != 0 {
 				// 原版 Enderman.dropCustomDeathLoot：携带方块按方块战利品表
@@ -3973,7 +3985,7 @@ func (s *Server) tickMobs(players []*session) {
 			}
 			// 担心基因的熊猫在雷雨中坐下（原版 Panda.aiStep）。
 			sitting := m.PandaFlags&pandaFlagSitting != 0
-			wantSitting := pandaVariant(m) == pandaGeneWorried && s.weather.thundering && !pandaInWater
+			wantSitting := pandaVariant(m) == pandaGeneWorried && s.isThundering() && !pandaInWater
 			if sitting != wantSitting {
 				if wantSitting {
 					m.PandaFlags |= pandaFlagSitting
@@ -4381,8 +4393,8 @@ func (s *Server) tickMobs(players []*session) {
 		// 仍走下面的通用近战分支，只在生物目标更近时才优先攻击生物。
 		if m.Kind == mobZoglin {
 			if prey := s.zoglinPreyLocked(m); prey != nil {
-				preyDistance := math.Hypot(prey.X-m.X, prey.Z-m.Z)
-				if nearest == nil || preyDistance <= nearestDistance {
+				dx, dz := prey.X-m.X, prey.Z-m.Z
+				if nearest == nil || dx*dx+dz*dz <= nearestDistance*nearestDistance {
 					if handled, moved := s.tickZoglinPrey(mobWorld, m, prey, stats, &envs); handled {
 						if moved {
 							appendMobMove(m, mobWorld, &moves, &insides, &heads)
@@ -4493,6 +4505,12 @@ func (s *Server) tickMobs(players []*session) {
 	if len(s.pendingBeeHiveUpdates) > 0 {
 		beeHiveUpdates = append(beeHiveUpdates, s.pendingBeeHiveUpdates...)
 		s.pendingBeeHiveUpdates = s.pendingBeeHiveUpdates[:0]
+	}
+	for i := range attacks {
+		if attacks[i].source != nil && !attacks[i].roar {
+			attacks[i].damage = mobAttackDamage(attacks[i].source, attacks[i].damage)
+			attacks[i].damageComputed = true
+		}
 	}
 	s.entityMu.Unlock()
 	for _, hive := range beeHiveUpdates {
@@ -4841,7 +4859,7 @@ func (s *Server) performMobAttack(attack pendingAttack) {
 	}
 	position := [3]float64{attack.x, attack.y + 1, attack.z}
 	damage := attack.damage
-	if attack.source != nil && !attack.roar {
+	if !attack.damageComputed && attack.source != nil && !attack.roar {
 		// 咆哮伤害是固定的 6 点（原版直接 hurt(mobAttack, 6.0F)），
 		// 不参与力量/虚弱修正。
 		damage = mobAttackDamage(attack.source, damage)

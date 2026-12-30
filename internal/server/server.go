@@ -887,18 +887,23 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 	}
 	// 管理名单损坏时必须 fail-fast，不能静默当成“空名单/白名单关闭”启动。
 	if err := server.loadWhitelist(); err != nil {
+		_ = gameWorld.Close()
 		return nil, fmt.Errorf("加载白名单失败：%w", err)
 	}
 	if err := server.loadBanList(); err != nil {
+		_ = gameWorld.Close()
 		return nil, fmt.Errorf("加载封禁名单失败：%w", err)
 	}
 	if err := server.loadOps(); err != nil {
+		_ = gameWorld.Close()
 		return nil, fmt.Errorf("加载管理员名单失败：%w", err)
 	}
 	if err := server.loadForceload(); err != nil {
+		_ = gameWorld.Close()
 		return nil, fmt.Errorf("加载 forceload 失败：%w", err)
 	}
 	if err := server.loadBanIPs(); err != nil {
+		_ = gameWorld.Close()
 		return nil, fmt.Errorf("加载 IP 封禁名单失败：%w", err)
 	}
 	if err := server.loadMaps(); err != nil {

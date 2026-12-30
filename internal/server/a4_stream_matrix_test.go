@@ -159,10 +159,18 @@ func TestA4ChunkStreamMovementScenarios(t *testing.T) {
 	t.Run("diagonal", func(t *testing.T) {
 		instance, conn, _, grid := setup(t, "A4Diag", 6)
 		player := findSession(t, instance, "A4Diag")
+		instance.handleCommand(player, "/gamemode spectator")
+		deadline := time.Now().Add(2 * time.Second)
+		for player.gameModeID() != uint8(config.GameModeSpectator) {
+			if time.Now().After(deadline) {
+				t.Fatal("切换旁观者失败")
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
 		startX, _, startZ, _, _ := player.playerPosition()
 		steps := 20
 		for i := 1; i <= steps; i++ {
-			delta := float64(i) * 3.2 // 每步约 4.5 格斜向位移
+			delta := float64(i) * 3.2 // 每步约 4.5 格斜向位移（旁观者模式下跨 4 个区块触发追平）
 			sendGroundMove(t, conn, instance, startX+delta, startZ+delta)
 		}
 		catch := waitForMetrics(t, instance, 30*time.Second, "斜向追平", func(s MetricsSnapshot) bool {

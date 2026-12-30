@@ -181,8 +181,8 @@ func (s *Server) loadRaids() error {
 			EmptyTicks:   rec.EmptyTicks,
 		}
 	}
-	if maxID > s.raidSeq {
-		s.raidSeq = maxID
+	if maxID >= s.raidSeq {
+		s.raidSeq = maxID + 1
 	}
 	s.raidMu.Unlock()
 	return nil

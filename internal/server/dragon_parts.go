@@ -7,7 +7,6 @@ package server
 import (
 	"math"
 
-	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
@@ -275,17 +274,13 @@ func (s *Server) dragonTouchLocked(d *dragonEntity, players []*session, actions 
 	}
 	sitting := isSittingDragonPhase(d.Phase)
 	bodyBox := dragonMakeBox(d.Parts.Body, 5, 3)
-	middleX := (bodyBox.MinX + bodyBox.MaxX) / 2
-	middleZ := (bodyBox.MinZ + bodyBox.MaxZ) / 2
-	wingBoxes := []dragonPartBox{
+	wingBoxes := [2]dragonPartBox{
 		dragonMakeBox(d.Parts.WingL, 4, 2).grown(4, 2, 2),
 		dragonMakeBox(d.Parts.WingR, 4, 2).grown(4, 2, 2),
 	}
 	headBox := dragonMakeBox(d.Parts.Head, 1, 1).grown(1, 1, 0)
 	neckBox := dragonMakeBox(d.Parts.Neck, 3, 3).grown(1, 1, 0)
 
-	_ = middleX
-	_ = middleZ
 	pushAway := func(x, z float64) (float64, float64) {
 		vx, _, vz := dragonWingKnockback(x, z, bodyBox)
 		return vx, vz
@@ -303,15 +298,26 @@ func (s *Server) dragonTouchLocked(d *dragonEntity, players []*session, actions 
 				if !box.intersectsPlayer(px, py, pz) {
 					continue
 				}
-				if s.damagePlayer(player, 5, "dragon", d.ID, s.mobAttackDamageTypeID, &[3]float64{d.X, d.Y, d.Z}) {
-					vx, vz := pushAway(px, pz)
-					player.tryWrite(protocol.EncodeEntityVelocity(player.entityID, vx, 0.2, vz))
-				}
+				vx, vz := pushAway(px, pz)
+				actions.touchHits = append(actions.touchHits, dragonTouchHit{
+					player:   player,
+					damage:   5,
+					sourceID: d.ID,
+					source:   [3]float64{d.X, d.Y, d.Z},
+					knock:    true,
+					knockX:   vx,
+					knockZ:   vz,
+				})
 				break
 			}
 		}
 		if headBox.intersectsPlayer(px, py, pz) || neckBox.intersectsPlayer(px, py, pz) {
-			s.damagePlayer(player, 10, "dragon", d.ID, s.mobAttackDamageTypeID, &[3]float64{d.X, d.Y, d.Z})
+			actions.touchHits = append(actions.touchHits, dragonTouchHit{
+				player:   player,
+				damage:   10,
+				sourceID: d.ID,
+				source:   [3]float64{d.X, d.Y, d.Z},
+			})
 		}
 	}
 	// 非玩家实体同样受翅膀/头颈碰撞影响。
@@ -363,32 +369,39 @@ func (s *Server) dragonCheckWallsLocked(d *dragonEntity, actions *dragonTickActi
 		// 直接读取零值安全 atomic；未初始化时默认 true（与原版默认一致）。
 		griefing = s.rules.mobGriefing.Load()
 	}
-	boxes := []dragonPartBox{
+	boxes := [3]dragonPartBox{
 		dragonMakeBox(d.Parts.Head, 1, 1),
 		dragonMakeBox(d.Parts.Neck, 3, 3),
 		dragonMakeBox(d.Parts.Body, 5, 3),
 	}
+	var bounds [3][6]int
 	inWall := false
 	removed := false
-	visited := make(map[[3]int]struct{}, 64)
-	for _, box := range boxes {
+	for i, box := range boxes {
 		x0, y0, z0 := int(math.Floor(box.MinX)), int(math.Floor(box.MinY)), int(math.Floor(box.MinZ))
 		x1, y1, z1 := int(math.Floor(box.MaxX)), int(math.Floor(box.MaxY)), int(math.Floor(box.MaxZ))
+		bounds[i] = [6]int{x0, y0, z0, x1, y1, z1}
 		for x := x0; x <= x1; x++ {
 			for y := y0; y <= y1; y++ {
 				for z := z0; z <= z1; z++ {
-					key := [3]int{x, y, z}
-					if _, ok := visited[key]; ok {
+					seen := false
+					for j := 0; j < i; j++ {
+						pb := bounds[j]
+						if x >= pb[0] && x <= pb[3] && y >= pb[1] && y <= pb[4] && z >= pb[2] && z <= pb[5] {
+							seen = true
+							break
+						}
+					}
+					if seen {
 						continue
 					}
-					visited[key] = struct{}{}
 					state := w.BlockAtNoLoad(x, y, z)
 					if s.isAirState(state) || registry.BlockTagContains("minecraft:dragon_transparent", state) {
 						continue
 					}
 					if griefing && !registry.BlockTagContains("minecraft:dragon_immune", state) {
 						if w.SetBlock(x, y, z, world.AirBlock) {
-							actions.blockBreaks = append(actions.blockBreaks, key)
+							actions.blockBreaks = append(actions.blockBreaks, [3]int{x, y, z})
 						}
 						removed = true
 					} else {
@@ -400,10 +413,10 @@ func (s *Server) dragonCheckWallsLocked(d *dragonEntity, actions *dragonTickActi
 	}
 	if removed {
 		// 原版 checkWalls 在移除方块后按最后遍历盒尺寸消耗三个随机数。
-		body := boxes[len(boxes)-1]
-		s.nextInt(int(math.Floor(body.MaxX)) - int(math.Floor(body.MinX)) + 1)
-		s.nextInt(int(math.Floor(body.MaxY)) - int(math.Floor(body.MinY)) + 1)
-		s.nextInt(int(math.Floor(body.MaxZ)) - int(math.Floor(body.MinZ)) + 1)
+		body := bounds[len(boxes)-1]
+		s.nextInt(body[3] - body[0] + 1)
+		s.nextInt(body[4] - body[1] + 1)
+		s.nextInt(body[5] - body[2] + 1)
 	}
 	d.Blocked = inWall
 }

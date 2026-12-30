@@ -351,6 +351,26 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	var mooshroomName string
 	var mooshroomNameVisible bool
 	var mooshroomYaw, mooshroomPitch float32
+	var interactDrops []item.Stack
+	replaceHeldWithItem := func(result item.Stack) {
+		if held.Count <= 1 {
+			player.inventory.Set(handSlot, result)
+			player.syncInventorySlot(handSlot)
+			return
+		}
+		held.Count--
+		player.inventory.Set(handSlot, held)
+		player.syncInventorySlot(handSlot)
+		remaining, changed := player.inventory.Add(result)
+		for _, changedSlot := range changed {
+			player.syncInventorySlot(changedSlot)
+		}
+		if remaining > 0 {
+			drop := result
+			drop.Count = remaining
+			interactDrops = append(interactDrops, drop)
+		}
+	}
 
 	// 牵引绳：再次使用解除；否则绑定到玩家。物品消耗由下方统一处理。
 	if isItem(held, "minecraft:lead") {
@@ -494,8 +514,7 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	} else if !m.Baby && m.Kind == mobMooshroom && isItem(held, "minecraft:bowl") {
 		// 对哞菇使用碗获得蘑菇煲；碗被替换而不是消耗。
 		if stewStack, err := item.FromName("minecraft:mushroom_stew", 1); err == nil {
-			player.inventory.Set(handSlot, stewStack)
-			player.syncInventorySlot(handSlot)
+			replaceHeldWithItem(stewStack)
 		}
 	} else if m.Kind == mobDolphin && !m.Baby && m.Dim == world.DimensionOverworld &&
 		(isItem(held, "minecraft:cod") || isItem(held, "minecraft:salmon")) {
@@ -548,8 +567,7 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	} else if (m.Kind == mobCow || m.Kind == mobMooshroom) && !m.Baby && isItem(held, "minecraft:bucket") {
 		milk, err := item.FromName("minecraft:milk_bucket", 1)
 		if err == nil {
-			player.inventory.Set(handSlot, milk)
-			player.syncInventorySlot(handSlot)
+			replaceHeldWithItem(milk)
 			if sound, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:item.bucket.fill"); ok {
 				packets = append(packets, protocol.EncodeEntitySoundEffect(
 					sound, protocol.SoundCategoryNeutral, m.ID, 1, 1, 0))
@@ -633,8 +651,7 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	if consumed && player.gameModeID() != uint8(config.GameModeCreative) {
 		if bucketRemainder {
 			if bucket, err := item.FromName("minecraft:bucket", 1); err == nil {
-				player.inventory.Set(handSlot, bucket)
-				player.syncInventorySlot(handSlot)
+				replaceHeldWithItem(bucket)
 			}
 		} else {
 			held.Count--
@@ -648,6 +665,10 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	x, y, z, dim := m.X, m.Y, m.Z, m.Dim
 	interactedKind, interactedBaby := m.Kind, m.Baby
 	s.entityMu.Unlock()
+
+	for _, drop := range interactDrops {
+		s.spawnItem(dim, drop, x, y+0.5, z, 0, 0.2, 0, itemPickupDelayPlayer)
+	}
 
 	advancementTriggerPlayerInteractedWithEntity(s, player, mobKinds[interactedKind].name, interactedBaby, heldBeforeInteract)
 	if singlePandaBirth != nil {

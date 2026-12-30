@@ -99,6 +99,18 @@ type dragonPhaseTarget struct {
 	valid bool
 }
 
+// dragonTouchHit 是末影龙部件碰撞对玩家产生的待处理伤害与击退快照，
+// 在释放 entityMu 后统一结算，避免 damagePlayer 重入 entityMu 自死锁。
+type dragonTouchHit struct {
+	player   *session
+	damage   float32
+	sourceID int32
+	source   [3]float64
+	knock    bool
+	knockX   float64
+	knockZ   float64
+}
+
 // dragonTickActions 是阶段机本 tick 产生的世界副作用，在释放 entityMu 后结算。
 type dragonTickActions struct {
 	breath         bool
@@ -108,6 +120,7 @@ type dragonTickActions struct {
 	fireballTarget dragonPathPoint
 	packets        [][]byte
 	blockBreaks    [][3]int
+	touchHits      []dragonTouchHit
 }
 
 func isSittingDragonPhase(p dragonPhase) bool {
@@ -181,10 +194,21 @@ func dragonNearbyPlayers(s *Server, d *dragonEntity, players []*session, rangeLi
 }
 
 func dragonNearestPlayerTo(s *Server, d *dragonEntity, players []*session, at dragonPathPoint) *session {
+	const maxRangeSq = 512.0 * 512.0
 	var best *session
 	bestAway := math.Inf(1)
-	for _, player := range dragonNearbyPlayers(s, d, players, 512) {
+	for _, player := range players {
+		if player == nil || !player.isJoined() || player.dimensionID() != world.DimensionEnd || player.isDead() {
+			continue
+		}
+		if !player.canBeAttacked() || player.gameModeID() == 3 {
+			continue
+		}
 		px, py, pz, _, _ := player.playerPosition()
+		dx, dy, dz := px-d.X, py-d.Y, pz-d.Z
+		if dx*dx+dy*dy+dz*dz > maxRangeSq {
+			continue
+		}
 		away := (px-at.X)*(px-at.X) + (py-at.Y)*(py-at.Y) + (pz-at.Z)*(pz-at.Z)
 		if away < bestAway {
 			best = player
@@ -707,11 +731,17 @@ func (s *Server) dragonLandingApproachTargetLocked(d *dragonEntity, players []*s
 func (s *Server) dragonScanTickLocked(d *dragonEntity, players []*session) {
 	d.ScanningTime++
 	here := dragonPathPoint{X: d.X, Y: d.Y, Z: d.Z}
-	candidates := dragonNearbyPlayers(s, d, players, 20)
 	var target *session
-	for _, player := range candidates {
-		_, py, _, _, _ := player.playerPosition()
-		if math.Abs(py-here.Y) > 10 || !s.dragonSenses(d, player) {
+	for _, player := range players {
+		if player == nil || !player.isJoined() || player.dimensionID() != world.DimensionEnd || player.isDead() {
+			continue
+		}
+		if !player.canBeAttacked() || player.gameModeID() == 3 {
+			continue
+		}
+		px, py, pz, _, _ := player.playerPosition()
+		dx, dy, dz := px-here.X, py-here.Y, pz-here.Z
+		if dx*dx+dy*dy+dz*dz > 20*20 || dy > 10 || dy < -10 || !s.dragonSenses(d, player) {
 			continue
 		}
 		target = player
@@ -741,7 +771,18 @@ func (s *Server) dragonScanTickLocked(d *dragonEntity, players []*session) {
 	}
 	if d.ScanningTime >= dragonScanningIdleTicks {
 		var charge *session
-		for _, player := range dragonNearbyPlayers(s, d, players, 150) {
+		for _, player := range players {
+			if player == nil || !player.isJoined() || player.dimensionID() != world.DimensionEnd || player.isDead() {
+				continue
+			}
+			if !player.canBeAttacked() || player.gameModeID() == 3 {
+				continue
+			}
+			px, py, pz, _, _ := player.playerPosition()
+			dx, dy, dz := px-here.X, py-here.Y, pz-here.Z
+			if dx*dx+dy*dy+dz*dz > 150*150 {
+				continue
+			}
 			if s.dragonSenses(d, player) {
 				charge = player
 				break
@@ -887,7 +928,9 @@ func (s *Server) dragonPhaseServerTickLocked(d *dragonEntity, players []*session
 // 阶段在 tick 中切换，再对新阶段补一次 doServerTick）、按原阶段目标飞行。
 func (s *Server) tickDragonPhaseLocked(d *dragonEntity, players []*session) dragonTickActions {
 	var actions dragonTickActions
-	d.Sensed = nil
+	if d.Sensed != nil {
+		clear(d.Sensed)
+	}
 	d.PhaseTicks++
 	if d.HurtTime > 0 {
 		d.HurtTime--

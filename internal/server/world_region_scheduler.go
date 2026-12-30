@@ -186,6 +186,7 @@ type RegionScheduler struct {
 	regions     map[RegionID]*TickRegion
 	regionOrder []*TickRegion
 	chunkIndex  map[RegionChunkKey]RegionID
+	drainPool   sync.Pool
 }
 
 // NewRegionScheduler 创建区域调度器。
@@ -275,6 +276,7 @@ func (s *RegionScheduler) Reconcile(active map[world.Dimension][]world.ChunkPos)
 	slices.Sort(dims)
 
 	r := s.mergeRadius
+	var queue []world.ChunkPos
 	for _, dim := range dims {
 		raw := active[dim]
 		unvisited := make(map[world.ChunkPos]struct{}, len(raw))
@@ -288,7 +290,6 @@ func (s *RegionScheduler) Reconcile(active map[world.Dimension][]world.ChunkPos)
 		}
 		slices.SortFunc(ordered, compareChunkPos)
 
-		var queue []world.ChunkPos
 		for _, seed := range ordered {
 			if _, ok := unvisited[seed]; !ok {
 				continue
@@ -422,14 +423,15 @@ func (s *RegionScheduler) Reconcile(active map[world.Dimension][]world.ChunkPos)
 	// 2) 发生 Split 的保留区域中，目标区块已迁往子区域的任务同样重路由到对应子区域。
 	var drainBuf []RegionTask
 	for oldID, oldReg := range s.regions {
-		if oldReg.mailbox.Len() == 0 {
-			continue
-		}
 		kept := newRegions[oldID]
 		if kept != nil && oldHitComps[oldID] <= 1 {
 			continue
 		}
 		tasks := oldReg.mailbox.Drain(drainBuf, 0)
+		if len(tasks) == 0 {
+			drainBuf = tasks[:0]
+			continue
+		}
 		for _, t := range tasks {
 			if targetID, ok := newIndex[RegionChunkKey{Dim: t.TargetDim, Pos: t.TargetChunk}]; ok {
 				if target := newRegions[targetID]; target != nil {
@@ -461,16 +463,37 @@ func (s *RegionScheduler) TickAll(ctx context.Context, tickFn func(region *TickR
 	if n == 0 || tickFn == nil {
 		return RegionTickReport{}
 	}
+	getBuf := func() []RegionTask {
+		if v := s.drainPool.Get(); v != nil {
+			return (*v.(*[]RegionTask))[:0]
+		}
+		return nil
+	}
+	putBuf := func(buf []RegionTask) {
+		if cap(buf) == 0 {
+			return
+		}
+		clear(buf[:cap(buf)])
+		b := buf[:0]
+		s.drainPool.Put(&b)
+	}
 	if n == 1 || workers <= 1 {
 		var report RegionTickReport
-		var buf []RegionTask
+		buf := getBuf()
 		for _, r := range regions {
 			if ctx != nil && ctx.Err() != nil {
 				break
 			}
 			inbound := r.mailbox.Drain(buf, 0)
 			start := time.Now()
-			tickFn(r, inbound)
+			func() {
+				defer func() {
+					if rec := recover(); rec != nil {
+						slog.Error("region worker panic recovered", "region", r.ID, "dim", r.Dim, "panic", rec)
+					}
+				}()
+				tickFn(r, inbound)
+			}()
 			elapsed := time.Since(start).Nanoseconds()
 			r.LastTickNanos.Store(elapsed)
 			r.TickCount.Add(1)
@@ -482,6 +505,7 @@ func (s *RegionScheduler) TickAll(ctx context.Context, tickFn func(region *TickR
 			}
 			buf = inbound[:0]
 		}
+		putBuf(buf)
 		return report
 	}
 
@@ -496,46 +520,65 @@ func (s *RegionScheduler) TickAll(ctx context.Context, tickFn func(region *TickR
 		count    atomic.Int64
 		wg       sync.WaitGroup
 	)
-	wg.Add(workers)
-	for w := 0; w < workers; w++ {
+	runWorker := func() {
+		var (
+			localCount   int64
+			localDrained int64
+			localSum     int64
+			localMax     int64
+		)
+		buf := getBuf()
+		for {
+			if ctx != nil && ctx.Err() != nil {
+				break
+			}
+			idx := int(nextIdx.Add(1) - 1)
+			if idx >= n {
+				break
+			}
+			r := regions[idx]
+			inbound := r.mailbox.Drain(buf, 0)
+			start := time.Now()
+			func() {
+				defer func() {
+					if rec := recover(); rec != nil {
+						slog.Error("region worker panic recovered", "region", r.ID, "dim", r.Dim, "panic", rec)
+					}
+				}()
+				tickFn(r, inbound)
+			}()
+			elapsed := time.Since(start).Nanoseconds()
+			r.LastTickNanos.Store(elapsed)
+			r.TickCount.Add(1)
+			localCount++
+			localDrained += int64(len(inbound))
+			localSum += elapsed
+			if elapsed > localMax {
+				localMax = elapsed
+			}
+			buf = inbound[:0]
+		}
+		putBuf(buf)
+		if localCount > 0 {
+			count.Add(localCount)
+			drained.Add(localDrained)
+			sumNanos.Add(localSum)
+			for {
+				prev := maxNanos.Load()
+				if localMax <= prev || maxNanos.CompareAndSwap(prev, localMax) {
+					break
+				}
+			}
+		}
+	}
+	wg.Add(workers - 1)
+	for w := 1; w < workers; w++ {
 		go func() {
 			defer wg.Done()
-			var buf []RegionTask
-			for {
-				if ctx != nil && ctx.Err() != nil {
-					return
-				}
-				idx := int(nextIdx.Add(1) - 1)
-				if idx >= n {
-					return
-				}
-				r := regions[idx]
-				inbound := r.mailbox.Drain(buf, 0)
-				start := time.Now()
-				func() {
-					defer func() {
-						if rec := recover(); rec != nil {
-							slog.Error("region worker panic recovered", "region", r.ID, "dim", r.Dim, "panic", rec)
-						}
-					}()
-					tickFn(r, inbound)
-				}()
-				elapsed := time.Since(start).Nanoseconds()
-				r.LastTickNanos.Store(elapsed)
-				r.TickCount.Add(1)
-				count.Add(1)
-				drained.Add(int64(len(inbound)))
-				sumNanos.Add(elapsed)
-				for {
-					prev := maxNanos.Load()
-					if elapsed <= prev || maxNanos.CompareAndSwap(prev, elapsed) {
-						break
-					}
-				}
-				buf = inbound[:0]
-			}
+			runWorker()
 		}()
 	}
+	runWorker()
 	wg.Wait()
 	return RegionTickReport{
 		RegionCount:    int(count.Load()),

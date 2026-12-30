@@ -428,7 +428,11 @@ func (s *session) writePackets(packets ...[]byte) error {
 			}
 			return s.output.enqueue(frame)
 		}
-		batch := make([]byte, 0, 1024)
+		capHint := 0
+		for _, packet := range packets {
+			capHint += len(packet) + 4
+		}
+		batch := make([]byte, 0, capHint)
 		for _, packet := range packets {
 			frame, err := compressForOutput(packet)
 			if err != nil {

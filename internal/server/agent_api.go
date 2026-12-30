@@ -288,9 +288,15 @@ func (s *Server) ActAgent(id string, act AgentAction) (AgentStepResult, error) {
 			res.Message = "移动或视角参数包含非有限浮点数"
 			break
 		}
-		agent.X += act.DX
-		agent.Y += act.DY
-		agent.Z += act.DZ
+		nextX := agent.X + act.DX
+		nextY := agent.Y + act.DY
+		nextZ := agent.Z + act.DZ
+		if !isFiniteFloat64(nextX) || !isFiniteFloat64(nextY) || !isFiniteFloat64(nextZ) {
+			res.Success = false
+			res.Message = "移动后坐标包含非有限浮点数"
+			break
+		}
+		agent.X, agent.Y, agent.Z = nextX, nextY, nextZ
 		if agent.Y < float64(world.WorldMinY) {
 			agent.Y = float64(world.WorldMinY)
 		}
@@ -351,6 +357,12 @@ func (s *Server) ActAgent(id string, act AgentAction) (AgentStepResult, error) {
 					if parsed, err := registry.BlockStateID(blockName); err == nil {
 						state = parsed
 					}
+				}
+			}
+			if res.Success && state != 0 {
+				if _, ok := registry.BlockNameByState(state); !ok {
+					res.Success = false
+					res.Message = fmt.Sprintf("无效的方块状态 ID: %d", state)
 				}
 			}
 			if res.Success {

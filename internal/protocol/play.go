@@ -184,14 +184,14 @@ func PackPosition(x, y, z int) int64 {
 
 // EncodeBlockChangedAck 编码 Block Changed Ack 包（回应玩家动作的 sequence）。
 func EncodeBlockChangedAck(sequence int32) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDBlockChangedAck))
+	packet := AppendVarInt(make([]byte, 0, 8), int32(PlayPacketIDBlockChangedAck))
 	return AppendVarInt(packet, sequence)
 }
 
 // EncodeBlockDestruction 编码 Block Destruction（方块破坏进度动画）包。
 // progress 为 0–10 的破坏阶段；-1 表示移除动画（原版 destroyBlockProgress）。
 func EncodeBlockDestruction(entityID int32, x, y, z int, progress int8) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDBlockDestruction))
+	packet := AppendVarInt(make([]byte, 0, 16), int32(PlayPacketIDBlockDestruction))
 	packet = AppendVarInt(packet, entityID)
 	packet = AppendInt64(packet, PackPosition(x, y, z))
 	return append(packet, byte(progress))
@@ -209,7 +209,7 @@ func EncodeSetDefaultSpawnPosition(dimension string, x, y, z int, yaw, pitch flo
 // EncodeSynchronizePlayerPosition 编码 Synchronize Player Position 包。
 // 所有轴均为绝对坐标，flags 为 0。
 func EncodeSynchronizePlayerPosition(teleportID int32, x, y, z, dx, dy, dz float64, yaw, pitch float32) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDSynchronizePlayerPos))
+	packet := AppendVarInt(make([]byte, 0, 68), int32(PlayPacketIDSynchronizePlayerPos))
 	packet = AppendVarInt(packet, teleportID)
 	packet = AppendFloat64(packet, x)
 	packet = AppendFloat64(packet, y)
@@ -224,7 +224,7 @@ func EncodeSynchronizePlayerPosition(teleportID int32, x, y, z, dx, dy, dz float
 
 // EncodeSetCenterChunk 编码 Set Center Chunk（区块缓存中心）包。
 func EncodeSetCenterChunk(x, z int32) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDSetCenterChunk))
+	packet := AppendVarInt(make([]byte, 0, 12), int32(PlayPacketIDSetCenterChunk))
 	packet = AppendVarInt(packet, x)
 	return AppendVarInt(packet, z)
 }
@@ -232,14 +232,14 @@ func EncodeSetCenterChunk(x, z int32) []byte {
 // EncodeForgetLevelChunk 编码 Forget Level Chunk 包（卸载客户端区块缓存）。
 // 注意字段顺序为 Z、X（与 Set Center Chunk 的 X、Z 相反）。
 func EncodeForgetLevelChunk(x, z int32) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDForgetLevelChunk))
+	packet := AppendVarInt(make([]byte, 0, 12), int32(PlayPacketIDForgetLevelChunk))
 	packet = AppendInt32(packet, z)
 	return AppendInt32(packet, x)
 }
 
 // EncodeKeepAlivePlay 编码 Play 阶段的 Keep Alive 包。
 func EncodeKeepAlivePlay(id int64) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDKeepAlive))
+	packet := AppendVarInt(make([]byte, 0, 12), int32(PlayPacketIDKeepAlive))
 	return AppendInt64(packet, id)
 }
 
@@ -529,7 +529,7 @@ func EncodeChangeDifficulty(difficulty uint8, locked bool) []byte {
 
 // EncodeBlockUpdate 编码 Block Update 包（单个方块状态变更）。
 func EncodeBlockUpdate(x, y, z int, state int32) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDBlockUpdate))
+	packet := AppendVarInt(make([]byte, 0, 16), int32(PlayPacketIDBlockUpdate))
 	packet = AppendInt64(packet, PackPosition(x, y, z))
 	return AppendVarInt(packet, state)
 }
@@ -537,7 +537,7 @@ func EncodeBlockUpdate(x, y, z int, state int32) []byte {
 // EncodeUpdateTime 编码 Update Time 包：age 是世界存在的时间（tick），
 // time 是当前时刻（0–23999），tickDayTime 表示客户端应推进时间。
 func EncodeUpdateTime(age, time int64, tickDayTime bool) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDUpdateTime))
+	packet := AppendVarInt(make([]byte, 0, 20), int32(PlayPacketIDUpdateTime))
 	packet = AppendInt64(packet, age)
 	packet = AppendInt64(packet, time)
 	return AppendBool(packet, tickDayTime)
@@ -552,7 +552,7 @@ func EncodeSetCooldown(group string, ticks int32) []byte {
 
 // EncodeSetExperience 编码 Set Experience 包（经验条、等级与总经验）。
 func EncodeSetExperience(bar float32, level, total int32) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDSetExperience))
+	packet := AppendVarInt(make([]byte, 0, 16), int32(PlayPacketIDSetExperience))
 	packet = AppendFloat32(packet, bar)
 	packet = AppendVarInt(packet, level)
 	return AppendVarInt(packet, total)
@@ -561,7 +561,7 @@ func EncodeSetExperience(bar float32, level, total int32) []byte {
 // EncodeBlockAction 编码 Block Action 包（方块动画与事件，如箱子开合）。
 // blockID 是方块注册表 ID（不是方块状态 ID）。
 func EncodeBlockAction(x, y, z int, paramA, paramB uint8, blockID int32) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDBlockAction))
+	packet := AppendVarInt(make([]byte, 0, 18), int32(PlayPacketIDBlockAction))
 	packet = AppendInt64(packet, PackPosition(x, y, z))
 	packet = append(packet, paramA, paramB)
 	return AppendVarInt(packet, blockID)
@@ -572,7 +572,7 @@ const WorldEventBrewingStandBrew = 1035
 
 // EncodeWorldEvent 编码 World Event 包（effectID、位置、数据与全局标志）。
 func EncodeWorldEvent(effectID int32, x, y, z int, data int32, global bool) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDWorldEvent))
+	packet := AppendVarInt(make([]byte, 0, 20), int32(PlayPacketIDWorldEvent))
 	packet = AppendInt32(packet, effectID)
 	packet = AppendInt64(packet, PackPosition(x, y, z))
 	packet = AppendInt32(packet, data)
@@ -603,7 +603,7 @@ const PlayerInputSprint = 1 << 6
 
 // EncodeRemoveEntities 编码 Remove Entities 包（实体 ID 列表）。
 func EncodeRemoveEntities(ids []int32) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDRemoveEntities))
+	packet := AppendVarInt(make([]byte, 0, 7+5*len(ids)), int32(PlayPacketIDRemoveEntities))
 	packet = AppendVarInt(packet, int32(len(ids)))
 	for _, id := range ids {
 		packet = AppendVarInt(packet, id)

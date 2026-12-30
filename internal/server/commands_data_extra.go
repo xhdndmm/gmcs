@@ -170,6 +170,7 @@ func (s *Server) setCommandExtraEntityField(entity commandEntity, key, value, ac
 		if action != "set" {
 			return true, fmt.Errorf("Motion 只支持 set 操作")
 		}
+		vx, vy, vz := storedVelocity(values[0]), storedVelocity(values[1]), storedVelocity(values[2])
 		s.entityMu.Lock()
 		switch entity.kind {
 		case commandEntityMob:
@@ -178,42 +179,42 @@ func (s *Server) setCommandExtraEntityField(entity commandEntity, key, value, ac
 				s.entityMu.Unlock()
 				return true, fmt.Errorf("实体已不存在")
 			}
-			m.MotionX, m.MotionY, m.MotionZ = values[0], values[1], values[2]
+			m.MotionX, m.MotionY, m.MotionZ = vx, vy, vz
 		case commandEntityItem:
 			e := s.items[entity.id]
 			if e == nil || e != entity.item {
 				s.entityMu.Unlock()
 				return true, fmt.Errorf("实体已不存在")
 			}
-			e.VelX, e.VelY, e.VelZ = values[0], values[1], values[2]
+			e.VelX, e.VelY, e.VelZ = vx, vy, vz
 		case commandEntityArrow:
 			e := s.arrows[entity.id]
 			if e == nil || e != entity.arrow {
 				s.entityMu.Unlock()
 				return true, fmt.Errorf("实体已不存在")
 			}
-			e.VelX, e.VelY, e.VelZ = values[0], values[1], values[2]
+			e.VelX, e.VelY, e.VelZ = vx, vy, vz
 		case commandEntityXPOrb:
 			e := s.xpOrbs[entity.id]
 			if e == nil || e != entity.xpOrb {
 				s.entityMu.Unlock()
 				return true, fmt.Errorf("实体已不存在")
 			}
-			e.VelX, e.VelY, e.VelZ = values[0], values[1], values[2]
+			e.VelX, e.VelY, e.VelZ = vx, vy, vz
 		case commandEntityTNT:
 			e := s.tnts[entity.id]
 			if e == nil || e != entity.tnt {
 				s.entityMu.Unlock()
 				return true, fmt.Errorf("实体已不存在")
 			}
-			e.VelX, e.VelY, e.VelZ = values[0], values[1], values[2]
+			e.VelX, e.VelY, e.VelZ = vx, vy, vz
 		case commandEntityVehicle:
 			e := s.vehicles[entity.id]
 			if e == nil || e != entity.vehicle {
 				s.entityMu.Unlock()
 				return true, fmt.Errorf("实体已不存在")
 			}
-			e.VelX, e.VelY, e.VelZ = values[0], values[1], values[2]
+			e.VelX, e.VelY, e.VelZ = vx, vy, vz
 		default:
 			s.entityMu.Unlock()
 			return true, fmt.Errorf("该实体没有 Motion 字段")

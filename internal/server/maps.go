@@ -633,12 +633,20 @@ func (s *Server) createMap(dim world.Dimension, centerX, centerZ int) *mapState 
 	if s.maps == nil {
 		s.maps = make(map[int32]*mapState)
 	}
+	if len(s.maps) >= maxGlobalMaps {
+		return nil
+	}
 	id := s.nextMapID
 	if id < 0 {
 		id = 0
 	}
-	s.nextMapID = id + 1
 	state := s.ensureMapLocked(id, dim, centerX, centerZ)
+	if state == nil {
+		return nil
+	}
+	if id >= s.nextMapID {
+		s.nextMapID = id + 1
+	}
 	return state
 }
 
@@ -873,22 +881,18 @@ func (s *Server) tickMaps(players []*session) {
 	}
 }
 
-// applyMapPostProcessing 在制图台取走结果时应用 map_post_processing 组件：
-// SCALE 提升地图缩放，LOCK 锁定地图；返回移除该组件后的结果物品（原版
-// CartographyTableMenu 在取走时移除组件，避免同一物品重复应用）。
-// 地图状态确实改变时，向取走者（player 非空）以及所有携带同一地图的
-// 玩家发送 Map Item Data（原版 setDirty 后按 carriedBy 广播）。
-func (s *Server) applyMapPostProcessing(player *session, stack item.Stack) item.Stack {
-	cleaned := stack
-	flag, hasFlag := stack.MapPostProcessing()
+// stripMapPostProcessing 返回移除 map_post_processing 组件后的副本（若存在）。
+func stripMapPostProcessing(stack item.Stack) (cleaned item.Stack, flag int32, hasFlag bool) {
+	flag, hasFlag = stack.MapPostProcessing()
 	if !hasFlag {
-		return cleaned
+		return stack, 0, false
 	}
-	cleaned = stack.WithMapPostProcessing(-1)
-	id, ok := stack.MapID()
-	if !ok {
-		return cleaned
-	}
+	return stack.WithMapPostProcessing(-1), flag, true
+}
+
+// commitMapPostProcessing 将已剥离的 map_post_processing 操作应用到全局地图并广播更新。
+// 调用方应在确认物品放置并消耗输入后再调用，避免放置失败时仍永久修改地图。
+func (s *Server) commitMapPostProcessing(player *session, id, flag int32, cleaned item.Stack) {
 	s.mapMu.Lock()
 	state := s.maps[id]
 	changed := false
@@ -908,7 +912,7 @@ func (s *Server) applyMapPostProcessing(player *session, stack item.Stack) item.
 	}
 	s.mapMu.Unlock()
 	if !changed {
-		return cleaned
+		return
 	}
 	if player != nil {
 		s.sendMapUpdate(player, cleaned)
@@ -922,5 +926,22 @@ func (s *Server) applyMapPostProcessing(player *session, stack item.Stack) item.
 		}
 		s.sendMapUpdate(carrier, cleaned)
 	}
+}
+
+// applyMapPostProcessing 在制图台取走结果时应用 map_post_processing 组件：
+// SCALE 提升地图缩放，LOCK 锁定地图；返回移除该组件后的结果物品（原版
+// CartographyTableMenu 在取走时移除组件，避免同一物品重复应用）。
+// 地图状态确实改变时，向取走者（player 非空）以及所有携带同一地图的
+// 玩家发送 Map Item Data（原版 setDirty 后按 carriedBy 广播）。
+func (s *Server) applyMapPostProcessing(player *session, stack item.Stack) item.Stack {
+	cleaned, flag, hasFlag := stripMapPostProcessing(stack)
+	if !hasFlag {
+		return cleaned
+	}
+	id, ok := stack.MapID()
+	if !ok {
+		return cleaned
+	}
+	s.commitMapPostProcessing(player, id, flag, cleaned)
 	return cleaned
 }

@@ -60,9 +60,15 @@ gmcs_metrics_json() {
 # `M_<Field>=<value>` 赋值语句，调用方 eval 后即可用 M_Ticks 等变量。
 # 缺失字段不输出赋值，调用方需要在 eval 前清除上一轮的值。
 gmcs_metrics_vars() {
-	local json=$1
+	local json=$1 f safe_fields=""
 	shift
-	printf '%s' "$json" | awk -v fields="$*" '
+	for f in "$@"; do
+		if [[ "$f" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+			safe_fields="${safe_fields:+$safe_fields }$f"
+		fi
+	done
+	[ -n "$safe_fields" ] || return 0
+	printf '%s' "$json" | awk -v fields="$safe_fields" '
 		BEGIN { n = split(fields, f, " ") }
 		{
 			for (i = 1; i <= n; i++) {
@@ -95,7 +101,7 @@ gmcs_sample_probe() {
 gmcs_parse_sample() {
 	local dir=$1
 	shift
-	local stats json header total field
+	local stats json header total field k v allowed=" "
 	stats=$(cat "$dir/probe-stats" 2>/dev/null)
 	S_rss=${stats%% *}
 	S_fd=${stats##* }
@@ -112,9 +118,21 @@ gmcs_parse_sample() {
 	json=$(cat "$dir/probe-metrics" 2>/dev/null)
 	S_metrics_json=$json
 	for field in "$@"; do
-		unset "M_$field"
+		if [[ "$field" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+			unset "M_$field"
+			allowed="${allowed}${field} "
+		fi
 	done
-	eval "$(gmcs_metrics_vars "$json" "$@")"
+	while IFS='=' read -r k v; do
+		if [[ "$k" =~ ^M_([A-Za-z_][A-Za-z0-9_]*)$ ]]; then
+			field=${BASH_REMATCH[1]}
+			if [[ "$v" =~ ^-?[0-9]+$ ]]; then
+				case $allowed in
+					*" $field "*) printf -v "$k" '%s' "$v" ;;
+				esac
+			fi
+		fi
+	done < <(gmcs_metrics_vars "$json" "$@")
 }
 
 # gmcs_goroutines <pprof-base> 从 goroutine profile 首行取 goroutine 总数。
@@ -136,12 +154,15 @@ gmcs_goroutines() {
 # （/proc/<pid>/winpid）；非 MSYS 环境原样返回。
 gmcs_native_pid() {
 	local pid=$1 winpid=""
+	if ! [[ "$pid" =~ ^[0-9]+$ ]]; then
+		return 1
+	fi
 	if [ -r "/proc/$pid/winpid" ]; then
 		winpid=$(tr -d '\r\n' <"/proc/$pid/winpid" 2>/dev/null)
 	fi
-	case $winpid in
-		'' | *[!0-9]*) winpid=$pid ;;
-	esac
+	if ! [[ "$winpid" =~ ^[0-9]+$ ]]; then
+		winpid=$pid
+	fi
 	printf '%s' "$winpid"
 }
 
@@ -162,6 +183,10 @@ gmcs_platform() {
 # fd 不同，只能同平台前后对比。
 gmcs_process_stats() {
 	local pid=$1 rss="" fd="" out="" winpid=""
+	if ! [[ "$pid" =~ ^[0-9]+$ ]]; then
+		printf ' '
+		return 1
+	fi
 	case $(gmcs_platform) in
 		linux)
 			if [ -r "/proc/$pid/status" ]; then
@@ -171,13 +196,15 @@ gmcs_process_stats() {
 			;;
 		windows)
 			if command -v powershell >/dev/null 2>&1; then
-				winpid=$(gmcs_native_pid "$pid")
-				out=$(powershell -NoProfile -Command \
-					"\$p = Get-Process -Id $winpid -ErrorAction SilentlyContinue; if (\$p) { [string][int](\$p.WorkingSet64/1MB) + ' ' + [string]\$p.HandleCount }" 2>/dev/null | tr -d '\r')
-				# shellcheck disable=SC2086
-				set -- $out
-				rss=${1:-}
-				fd=${2:-}
+				winpid=$(gmcs_native_pid "$pid") || winpid=""
+				if [[ "$winpid" =~ ^[0-9]+$ ]]; then
+					out=$(GMCS_WINPID="$winpid" powershell -NoProfile -Command \
+						'$p = Get-Process -Id ([int]$env:GMCS_WINPID) -ErrorAction SilentlyContinue; if ($p) { [string][int]($p.WorkingSet64/1MB) + " " + [string]$p.HandleCount }' 2>/dev/null | tr -d '\r')
+					# shellcheck disable=SC2086
+					set -- $out
+					rss=${1:-}
+					fd=${2:-}
+				fi
 			fi
 			;;
 	esac

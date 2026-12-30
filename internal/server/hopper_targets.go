@@ -243,7 +243,8 @@ func (s *Server) acquireChestTarget(dim world.Dimension, pos [3]int, def *contai
 
 // acquireCrafterTarget 以事务方式获取合成器的 9 个输入槽（原版
 // CrafterBlockEntity 的 WorldlyContainer 只向漏斗暴露输入槽；槽位 9 是
-// 输出槽，不能插入也不能被漏斗抽取）。方块实体是槽位内容的唯一权威。
+// 输出槽，不能插入也不能被漏斗抽取）。窗口打开时以 container.slots 为权威，
+// 否则以方块实体为权威，并统一在 containerTransferMu 下串行化。
 func (s *Server) acquireCrafterTarget(dim world.Dimension, pos [3]int, locked bool) *transferTarget {
 	w := s.worldFor(dim)
 	if w == nil {
@@ -252,17 +253,39 @@ func (s *Server) acquireCrafterTarget(dim world.Dimension, pos [3]int, locked bo
 	if !locked {
 		s.containerTransferMu.Lock()
 	}
-	entity, err := w.BlockEntityAt(pos[0], pos[1], pos[2])
-	if err != nil {
-		if !locked {
-			s.containerTransferMu.Unlock()
-		}
-		return nil
+	key := containerKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]}
+	s.containerMu.Lock()
+	container := s.containers[key]
+	s.containerMu.Unlock()
+	if container != nil && container.crafter == nil {
+		container = nil
 	}
 	items := make([]item.Stack, crafterInputSlots)
-	for i := range items {
-		if i < len(entity.Items) {
-			items[i] = stackFromContainer(entity.Items[i])
+	var disabledSlots uint16
+	loadedFromWindow := false
+	if container != nil {
+		container.mu.Lock()
+		if !container.closed && len(container.slots) == crafterInputSlots {
+			copy(items, container.slots)
+			loadedFromWindow = true
+		}
+		container.mu.Unlock()
+		container.crafter.mu.Lock()
+		disabledSlots = container.crafter.disabled
+		container.crafter.mu.Unlock()
+	}
+	if !loadedFromWindow {
+		entity, err := w.BlockEntityAt(pos[0], pos[1], pos[2])
+		if err != nil {
+			if !locked {
+				s.containerTransferMu.Unlock()
+			}
+			return nil
+		}
+		for i := range items {
+			if i < len(entity.Items) {
+				items[i] = stackFromContainer(entity.Items[i])
+			}
 		}
 	}
 	return &transferTarget{
@@ -270,8 +293,8 @@ func (s *Server) acquireCrafterTarget(dim world.Dimension, pos [3]int, locked bo
 		items: items,
 		// 原版 CrafterBlockEntity.canPlaceItem 对禁用槽位返回 false；把
 		// disabled_slots 位掩码带进事务，canPlace 才能跳过禁用输入槽。
-		disabledSlots: s.f33ContCrafterDisabledMask(dim, pos),
-		inner:         &crafterTransferCommit{server: s, dim: dim, pos: pos, locked: locked},
+		disabledSlots: disabledSlots,
+		inner:         &crafterTransferCommit{server: s, dim: dim, pos: pos, container: container, locked: locked},
 	}
 }
 
@@ -290,13 +313,14 @@ func (s *Server) f33ContCrafterDisabledMask(dim world.Dimension, pos [3]int) uin
 	return container.crafter.disabled
 }
 
-// crafterTransferCommit 把漏斗改动写回合成器方块实体的 9 个输入槽，
-// 保留输出槽（槽位 9）的原有内容。
+// crafterTransferCommit 把漏斗改动同步到活跃的合成器窗口槽位（如有）并写回
+// 合成器方块实体的 9 个输入槽，保留输出槽（槽位 9）的原有内容。
 type crafterTransferCommit struct {
-	server *Server
-	dim    world.Dimension
-	pos    [3]int
-	locked bool
+	server    *Server
+	dim       world.Dimension
+	pos       [3]int
+	container *containerState
+	locked    bool
 }
 
 func (c *crafterTransferCommit) apply(target *transferTarget) {
@@ -311,6 +335,36 @@ func (c *crafterTransferCommit) apply(target *transferTarget) {
 	if err != nil {
 		return
 	}
+	type slotUpdate struct {
+		index int
+		prev  item.Stack
+		stack item.Stack
+	}
+	container := c.container
+	if container == nil {
+		key := containerKey{dim: c.dim, x: c.pos[0], y: c.pos[1], z: c.pos[2]}
+		c.server.containerMu.Lock()
+		active := c.server.containers[key]
+		c.server.containerMu.Unlock()
+		if active != nil && active.crafter != nil {
+			container = active
+		}
+	}
+	var updates []slotUpdate
+	if container != nil {
+		container.mu.Lock()
+		if !container.closed && len(container.slots) == crafterInputSlots {
+			for _, index := range target.touched {
+				if index >= 0 && index < crafterInputSlots && index < len(target.items) {
+					prev := container.slots[index]
+					next := target.items[index]
+					container.slots[index] = next
+					updates = append(updates, slotUpdate{index: index, prev: prev, stack: next})
+				}
+			}
+		}
+		container.mu.Unlock()
+	}
 	items := make([]world.ContainerItem, crafterSlots)
 	for i := 0; i < crafterSlots && i < len(entity.Items); i++ {
 		items[i] = entity.Items[i]
@@ -323,7 +377,20 @@ func (c *crafterTransferCommit) apply(target *transferTarget) {
 	}
 	entity.Items = items
 	if err := w.SetBlockEntity(c.pos[0], c.pos[1], c.pos[2], entity); err != nil {
+		if container != nil && len(updates) > 0 {
+			container.mu.Lock()
+			if !container.closed && len(container.slots) == crafterInputSlots {
+				for _, u := range updates {
+					container.slots[u.index] = u.prev
+				}
+			}
+			container.mu.Unlock()
+		}
 		slog.Error("写回合成器输入槽失败", "x", c.pos[0], "y", c.pos[1], "z", c.pos[2], "error", err)
+		return
+	}
+	for _, u := range updates {
+		c.server.broadcastContainerSlot(container, u.index, u.stack, nil)
 	}
 }
 

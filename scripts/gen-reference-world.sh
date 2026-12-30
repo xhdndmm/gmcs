@@ -40,6 +40,31 @@ startup_timeout="${STARTUP_TIMEOUT:-180}"
 forceload_settle="${FORCELOAD_SETTLE_SECONDS:-15}"
 save_settle="${SAVE_SETTLE_SECONDS:-5}"
 structures="${GENERATE_STRUCTURES:-false}"
+forceload_timeout="${FORCELOAD_TIMEOUT:-600}"
+
+for coord_name in seed x1 z1 x2 z2; do
+	if ! [[ "${!coord_name}" =~ ^-?[0-9]+$ ]]; then
+		echo "错误：参数 $coord_name 必须为整数：${!coord_name}" >&2
+		exit 2
+	fi
+done
+for num_name in startup_timeout forceload_settle save_settle forceload_timeout; do
+	if ! [[ "${!num_name}" =~ ^[0-9]+$ ]]; then
+		echo "错误：参数 $num_name 必须为非负整数：${!num_name}" >&2
+		exit 2
+	fi
+done
+case "$structures" in
+	true|false) ;;
+	*)
+		echo "错误：GENERATE_STRUCTURES 必须为 true 或 false：$structures" >&2
+		exit 2
+		;;
+esac
+if ! [[ "$java_mem" =~ ^[0-9]+[kKmMgG]?$ ]]; then
+	echo "错误：JAVA_MEM 格式无效：$java_mem" >&2
+	exit 2
+fi
 
 if [ ! -f "$zip" ]; then
 	echo "错误：找不到服务器压缩包：$zip" >&2
@@ -68,9 +93,23 @@ fi
 
 # 通过逐项替换保留用户其余 server.properties；不依赖具体的文件顺序。
 set_property() {
-	local key="$1" value="$2"
-	if grep -q "^${key}=" server.properties 2>/dev/null; then
-		sed -i "s|^${key}=.*|${key}=${value}|" server.properties
+	local key="$1" value="$2" key_re escaped_value
+	if ! [[ "$key" =~ ^[A-Za-z0-9._-]+$ ]]; then
+		echo "错误：无效的配置键名：$key" >&2
+		exit 2
+	fi
+	case "$value" in
+		*$'\n'*|*$'\r'*)
+			echo "错误：配置值不能包含换行符：$key" >&2
+			exit 2
+			;;
+	esac
+	key_re=${key//./\\.}
+	escaped_value=${value//\\/\\\\}
+	escaped_value=${escaped_value//&/\\&}
+	escaped_value=${escaped_value//|/\\|}
+	if grep -q "^${key_re}=" server.properties 2>/dev/null; then
+		sed -i "s|^${key_re}=.*|${key}=${escaped_value}|" server.properties
 	else
 		printf '%s=%s\n' "$key" "$value" >>server.properties
 	fi
@@ -90,16 +129,16 @@ set_property simulation-distance 10
 set_property server-port 25599
 
 rm -rf world
-fifo="$out/server.stdin"
-rm -f "$fifo"
-mkfifo "$fifo"
+fifo_dir="$(mktemp -d)"
+fifo="$fifo_dir/server.stdin"
+mkfifo -m 600 "$fifo"
 log="$out/server.log"
 : >"$log"
 
 cleanup() {
-	rm -f "$fifo"
+	rm -rf "$fifo_dir"
 }
-trap cleanup EXIT
+trap cleanup EXIT INT TERM
 
 # 等服务器打印 "Done" 后再通过控制台写入命令，避免固定 sleep 在慢机器上失败。
 (

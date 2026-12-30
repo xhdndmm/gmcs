@@ -23,7 +23,31 @@ const (
 	shapeMaxRise = 1.5
 	// touchEpsilon 是支撑面检测的容差（玩家脚底与表面的浮点误差）。
 	touchEpsilon = 0.01
+	// maxCollisionCoord 限制浮点坐标进入整数转换前的绝对值，防止 NaN/Inf 或超大值导致溢出。
+	maxCollisionCoord = 3e7 + 1024
+	// maxCollisionSpan 限制单次碰撞/流体查询在单轴上扫描的方块跨度，防止超大盒或位移拖垮主循环。
+	maxCollisionSpan = 128
 )
+
+func isFiniteFloat(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0)
+}
+
+func (b Box) validFinite() bool {
+	return isFiniteFloat(b.MinX) && isFiniteFloat(b.MinY) && isFiniteFloat(b.MinZ) &&
+		isFiniteFloat(b.MaxX) && isFiniteFloat(b.MaxY) && isFiniteFloat(b.MaxZ) &&
+		b.MinX <= b.MaxX && b.MinY <= b.MaxY && b.MinZ <= b.MaxZ &&
+		math.Abs(b.MinX) <= maxCollisionCoord && math.Abs(b.MaxX) <= maxCollisionCoord &&
+		math.Abs(b.MinY) <= maxCollisionCoord && math.Abs(b.MaxY) <= maxCollisionCoord &&
+		math.Abs(b.MinZ) <= maxCollisionCoord && math.Abs(b.MaxZ) <= maxCollisionCoord
+}
+
+func spanExceeds(lo, hi, limit int) bool {
+	if hi < lo {
+		return false
+	}
+	return uint64(hi-lo) > uint64(limit)
+}
 
 // Box 是轴对齐碰撞盒（方块单位）。
 type Box struct {
@@ -75,6 +99,9 @@ func (w *World) collisionColumn(buf []uint16, x, y1, y2, z int) ([]uint16, bool)
 
 // Collides 报告碰撞盒是否与世界中任意碰撞形状相交（相触不算）。
 func (w *World) Collides(b Box) bool {
+	if w == nil || !b.validFinite() {
+		return false
+	}
 	x1, y1, z1, x2, y2, z2 := b.cellRange()
 	if y2 < WorldMinY || y1 >= WorldMinY+WorldHeight {
 		return false
@@ -84,6 +111,9 @@ func (w *World) Collides(b Box) bool {
 	}
 	if y2 >= WorldMinY+WorldHeight {
 		y2 = WorldMinY + WorldHeight - 1
+	}
+	if spanExceeds(x1, x2, maxCollisionSpan) || spanExceeds(y1, y2, maxCollisionSpan) || spanExceeds(z1, z2, maxCollisionSpan) {
+		return false
 	}
 	cx1, cx2 := floorDiv(x1, SectionSize), floorDiv(x2, SectionSize)
 	cz1, cz2 := floorDiv(z1, SectionSize), floorDiv(z2, SectionSize)
@@ -120,6 +150,12 @@ func (w *World) Collides(b Box) bool {
 				if sec == nil || sec.storage.allAir() {
 					continue
 				}
+				st := &sec.storage
+				if st.bits == 0 {
+					if len(registry.BlockStateShape(st.uniform)) == 0 {
+						continue
+					}
+				}
 				secBaseY := WorldMinY + si*SectionSize
 				ly1 := y1 - secBaseY
 				if ly1 < 0 {
@@ -136,7 +172,7 @@ func (w *World) Collides(b Box) bool {
 						bz := baseZ + lz
 						yzOff := yOff | (lz << 4)
 						for lx := localX1; lx <= localX2; lx++ {
-							state := sec.blockState(yzOff | lx)
+							state := st.at(yzOff | lx)
 							if state == AirBlock {
 								continue
 							}
@@ -159,8 +195,13 @@ func (w *World) Collides(b Box) bool {
 // ClipMove 沿单轴（0=X、1=Y、2=Z）把碰撞盒移动 delta，
 // 返回被碰撞形状裁剪后的实际位移（扫描式逐轴碰撞）。
 func (w *World) ClipMove(b Box, axis int, delta float64) float64 {
-	if delta == 0 {
+	if w == nil || delta == 0 || !isFiniteFloat(delta) || !b.validFinite() || axis < 0 || axis > 2 {
 		return 0
+	}
+	if delta > maxCollisionSpan {
+		delta = maxCollisionSpan
+	} else if delta < -maxCollisionSpan {
+		delta = -maxCollisionSpan
 	}
 	// 扫掠区域：盒子并上移动后的盒子。
 	swept := b
@@ -194,6 +235,9 @@ func (w *World) ClipMove(b Box, axis int, delta float64) float64 {
 	if y2 >= WorldMinY+WorldHeight {
 		y2 = WorldMinY + WorldHeight - 1
 	}
+	if spanExceeds(x1, x2, maxCollisionSpan) || spanExceeds(y1, y2, maxCollisionSpan) || spanExceeds(z1, z2, maxCollisionSpan) {
+		return 0
+	}
 	cx1, cx2 := floorDiv(x1, SectionSize), floorDiv(x2, SectionSize)
 	cz1, cz2 := floorDiv(z1, SectionSize), floorDiv(z2, SectionSize)
 	s1, s2 := (y1-WorldMinY)>>4, (y2-WorldMinY)>>4
@@ -229,6 +273,12 @@ func (w *World) ClipMove(b Box, axis int, delta float64) float64 {
 				if sec == nil || sec.storage.allAir() {
 					continue
 				}
+				st := &sec.storage
+				if st.bits == 0 {
+					if len(registry.BlockStateShape(st.uniform)) == 0 {
+						continue
+					}
+				}
 				secBaseY := WorldMinY + si*SectionSize
 				ly1 := y1 - secBaseY
 				if ly1 < 0 {
@@ -245,12 +295,16 @@ func (w *World) ClipMove(b Box, axis int, delta float64) float64 {
 						bz := baseZ + lz
 						yzOff := yOff | (lz << 4)
 						for lx := localX1; lx <= localX2; lx++ {
-							state := sec.blockState(yzOff | lx)
+							state := st.at(yzOff | lx)
 							if state == AirBlock {
 								continue
 							}
 							for _, sh := range registry.BlockStateShape(state) {
 								delta = clipAgainst(b, axis, delta, baseX+lx, by, bz, sh)
+								if delta == 0 {
+									chunk.mu.RUnlock()
+									return 0
+								}
 							}
 						}
 					}
@@ -313,6 +367,12 @@ func clipAgainst(b Box, axis int, delta float64, bx, by, bz int, s registry.Shap
 // 碰撞面高度与提供该表面的方块状态（脚底支撑面检测）。
 // 水平相触视为相交（贴边站立算支撑）。
 func (w *World) SurfaceBelow(b Box, gap float64) (float64, uint16, bool) {
+	if w == nil || !b.validFinite() || !isFiniteFloat(gap) || gap < 0 {
+		return 0, 0, false
+	}
+	if gap > maxCollisionSpan {
+		gap = maxCollisionSpan
+	}
 	low := b.MinY - gap
 	x1 := int(math.Floor(b.MinX))
 	z1 := int(math.Floor(b.MinZ))
@@ -320,9 +380,24 @@ func (w *World) SurfaceBelow(b Box, gap float64) (float64, uint16, bool) {
 	z2 := int(math.Floor(b.MaxZ))
 	y1 := int(math.Floor(low - shapeMaxRise))
 	y2 := int(math.Floor(b.MinY))
+	if y2 < WorldMinY || y1 >= WorldMinY+WorldHeight {
+		return 0, 0, false
+	}
+	if y1 < WorldMinY {
+		y1 = WorldMinY
+	}
+	if y2 >= WorldMinY+WorldHeight {
+		y2 = WorldMinY + WorldHeight - 1
+	}
+	if spanExceeds(x1, x2, maxCollisionSpan) || spanExceeds(y1, y2, maxCollisionSpan) || spanExceeds(z1, z2, maxCollisionSpan) {
+		return 0, 0, false
+	}
 	best, bestState, found := 0.0, uint16(0), false
 	var stackBuf [collisionColumnMaxSpan]uint16
 	check := func(bx, by, bz int, state uint16) {
+		if state == AirBlock {
+			return
+		}
 		for _, s := range registry.BlockStateShape(state) {
 			sx1 := float64(bx) + float64(s.X1)/16
 			sy1 := float64(by) + float64(s.Y1)/16
@@ -374,7 +449,7 @@ type FluidSample struct {
 // 因为同列更低方块的液面高度不可能高于上方同种流体），写入 dst。
 // 若命中数不超过 len(dst)，只返回写入个数 n 且 extra 为 nil（调用方栈数组零逃逸）。
 func (w *World) CollectLoadedFluids(x0, y0, z0, x1, y1, z1 int, wantMask registry.StateKind, dst []FluidSample) (n int, extra []FluidSample) {
-	if wantMask == 0 || y1 < WorldMinY || y0 >= WorldMinY+WorldHeight || x1 < x0 || y1 < y0 || z1 < z0 {
+	if w == nil || wantMask == 0 || y1 < WorldMinY || y0 >= WorldMinY+WorldHeight || x1 < x0 || y1 < y0 || z1 < z0 {
 		return 0, nil
 	}
 	if y0 < WorldMinY {
@@ -382,6 +457,9 @@ func (w *World) CollectLoadedFluids(x0, y0, z0, x1, y1, z1 int, wantMask registr
 	}
 	if y1 >= WorldMinY+WorldHeight {
 		y1 = WorldMinY + WorldHeight - 1
+	}
+	if spanExceeds(x0, x1, maxCollisionSpan) || spanExceeds(y0, y1, maxCollisionSpan) || spanExceeds(z0, z1, maxCollisionSpan) {
+		return 0, nil
 	}
 	cx1, cx2 := floorDiv(x0, SectionSize), floorDiv(x1, SectionSize)
 	cz1, cz2 := floorDiv(z0, SectionSize), floorDiv(z1, SectionSize)
@@ -415,9 +493,20 @@ func (w *World) CollectLoadedFluids(x0, y0, z0, x1, y1, z1 int, wantMask registr
 			chunk.mu.RLock()
 			// 快速检查：按调色板掩码跳过不含目标流体的段（绝大多数陆地段直接跳过）。
 			var secMask uint32
+			var secLY [SectionCount][2]int
 			for si := s1; si <= s2; si++ {
 				if sec := chunk.sections[si]; sec != nil && !sec.storage.allAir() && sectionMayContainKind(&sec.storage, wantMask) {
 					secMask |= 1 << uint(si)
+					secBaseY := WorldMinY + si*SectionSize
+					ly1 := y0 - secBaseY
+					if ly1 < 0 {
+						ly1 = 0
+					}
+					ly2 := y1 - secBaseY
+					if ly2 >= SectionSize {
+						ly2 = SectionSize - 1
+					}
+					secLY[si] = [2]int{ly1, ly2}
 				}
 			}
 			if secMask == 0 {
@@ -436,14 +525,7 @@ func (w *World) CollectLoadedFluids(x0, y0, z0, x1, y1, z1 int, wantMask registr
 						}
 						sec := chunk.sections[si]
 						secBaseY := WorldMinY + si*SectionSize
-						ly1 := y0 - secBaseY
-						if ly1 < 0 {
-							ly1 = 0
-						}
-						ly2 := y1 - secBaseY
-						if ly2 >= SectionSize {
-							ly2 = SectionSize - 1
-						}
+						ly1, ly2 := secLY[si][0], secLY[si][1]
 						for ly := ly2; ly >= ly1; ly-- {
 							state := sec.blockState((ly << 8) | xzOff)
 							if state == AirBlock {
@@ -525,7 +607,7 @@ func (w *World) HasLoadedFluid(minX, minY, minZ, maxX, maxY, maxZ int, wantMask 
 	if maxY >= WorldMinY+WorldHeight {
 		maxY = WorldMinY + WorldHeight - 1
 	}
-	if maxY < minY {
+	if maxY < minY || spanExceeds(minX, maxX, maxCollisionSpan) || spanExceeds(minY, maxY, maxCollisionSpan) || spanExceeds(minZ, maxZ, maxCollisionSpan) {
 		return false
 	}
 	minCX, maxCX := minX>>4, maxX>>4

@@ -160,17 +160,30 @@ func (s *session) syncChunks(centerX, centerZ int) error {
 	// 计时；补满时刻在 markChunkSent*/setChunkCenter 里记录。
 	s.beginChunkWindow(world.ChunkPos{X: centerX, Z: centerZ}, radius, time.Now().UnixNano())
 
-	// 按由近到远的环序收集尚未发送的区块。
+	// 按由近到远的环序收集尚未发送的区块：单次持锁 + O(radius²) 环周遍历
+	// （保持与原三重循环完全一致的顺序，同时把锁次数从 O(radius²) 降为 1）。
 	missing := make([]world.ChunkPos, 0, (2*radius+1)*(2*radius+1))
-	for ring := 0; ring <= radius; ring++ {
+	s.chunkMu.Lock()
+	if _, ok := s.sentChunks[world.ChunkPos{X: centerX, Z: centerZ}]; !ok {
+		missing = append(missing, world.ChunkPos{X: centerX, Z: centerZ})
+	}
+	for ring := 1; ring <= radius; ring++ {
 		for dx := -ring; dx <= ring; dx++ {
-			for dz := -ring; dz <= ring; dz++ {
-				if max(absInt(dx), absInt(dz)) != ring {
-					continue
+			if absInt(dx) == ring {
+				for dz := -ring; dz <= ring; dz++ {
+					pos := world.ChunkPos{X: centerX + dx, Z: centerZ + dz}
+					if _, ok := s.sentChunks[pos]; !ok {
+						missing = append(missing, pos)
+					}
 				}
-				pos := world.ChunkPos{X: centerX + dx, Z: centerZ + dz}
-				if !s.chunkSent(pos) {
-					missing = append(missing, pos)
+			} else {
+				posNeg := world.ChunkPos{X: centerX + dx, Z: centerZ - ring}
+				if _, ok := s.sentChunks[posNeg]; !ok {
+					missing = append(missing, posNeg)
+				}
+				posPos := world.ChunkPos{X: centerX + dx, Z: centerZ + ring}
+				if _, ok := s.sentChunks[posPos]; !ok {
+					missing = append(missing, posPos)
 				}
 			}
 		}
@@ -188,17 +201,27 @@ func (s *session) syncChunks(centerX, centerZ int) error {
 	}
 	// 预取范围包含视距外多一圈，玩家跨区块时新环带已在后台生成。
 	prefetchPositions := missing
-	for dx := -(radius + 1); dx <= radius+1; dx++ {
-		for dz := -(radius + 1); dz <= radius+1; dz++ {
-			if max(absInt(dx), absInt(dz)) != radius+1 {
-				continue
+	outer := radius + 1
+	for dx := -outer; dx <= outer; dx++ {
+		if absInt(dx) == outer {
+			for dz := -outer; dz <= outer; dz++ {
+				pos := world.ChunkPos{X: centerX + dx, Z: centerZ + dz}
+				if _, ok := s.sentChunks[pos]; !ok {
+					prefetchPositions = append(prefetchPositions, pos)
+				}
 			}
-			pos := world.ChunkPos{X: centerX + dx, Z: centerZ + dz}
-			if !s.chunkSent(pos) {
-				prefetchPositions = append(prefetchPositions, pos)
+		} else {
+			posNeg := world.ChunkPos{X: centerX + dx, Z: centerZ - outer}
+			if _, ok := s.sentChunks[posNeg]; !ok {
+				prefetchPositions = append(prefetchPositions, posNeg)
+			}
+			posPos := world.ChunkPos{X: centerX + dx, Z: centerZ + outer}
+			if _, ok := s.sentChunks[posPos]; !ok {
+				prefetchPositions = append(prefetchPositions, posPos)
 			}
 		}
 	}
+	s.chunkMu.Unlock()
 	prefetch := immediate + streamPrefetchAhead
 	if prefetch > len(prefetchPositions) {
 		prefetch = len(prefetchPositions)
@@ -236,29 +259,61 @@ func (s *session) syncChunks(centerX, centerZ int) error {
 		}
 	}
 
-	// 其余区块由流 worker 发送；新中心会递增 generation 让旧 worker 退出。
+	// 其余区块由单个流 worker 发送；新中心会递增 generation 并替换队列，
+	// 若已有活跃 worker 则直接复用，避免每次跨区块无界派生 goroutine。
 	s.chunkMu.Lock()
 	s.chunkStreamGen++
-	gen := s.chunkStreamGen
+	s.chunkStreamDim = dim
 	s.chunkQueue = append(s.chunkQueue[:0], missing[immediate:]...)
-	hasQueue := len(s.chunkQueue) > 0
+	startWorker := false
+	gen := s.chunkStreamGen
+	if len(s.chunkQueue) > 0 && !s.chunkStreamActive {
+		s.chunkStreamActive = true
+		startWorker = true
+	}
 	s.server.metrics.observeChunkStreamQueue(len(s.chunkQueue))
 	s.chunkMu.Unlock()
-	if hasQueue {
+	if startWorker {
 		go s.streamChunks(gen, dim)
 	}
 
 	// 视距外多 2 圈的区块才遗忘，避免跨边界往返反复发送。
+	// 直接在锁内筛选超出 limit 的区块，避免每次跨边界拷贝全部已发送集合。
 	limit := radius + 2
-	forgot := false
-	for _, pos := range s.chunkSentSnapshot() {
+	var toForget []world.ChunkPos
+	s.chunkMu.Lock()
+	for pos := range s.sentChunks {
 		if absInt(pos.X-centerX) > limit || absInt(pos.Z-centerZ) > limit {
+			toForget = append(toForget, pos)
+		}
+	}
+	s.chunkMu.Unlock()
+	forgot := false
+	if len(toForget) > 0 {
+		forgottenCount := 0
+		for _, pos := range toForget {
 			if err := s.writePacket(protocol.EncodeForgetLevelChunk(int32(pos.X), int32(pos.Z))); err != nil {
+				if forgottenCount > 0 {
+					s.chunkMu.Lock()
+					for _, fpos := range toForget[:forgottenCount] {
+						delete(s.sentChunks, fpos)
+						delete(s.pendingBlockUpdates, fpos)
+						delete(s.pendingBlockUpdatesFrame, fpos)
+					}
+					s.chunkMu.Unlock()
+				}
 				return err
 			}
-			s.forgetChunkSent(pos)
-			forgot = true
+			forgottenCount++
 		}
+		s.chunkMu.Lock()
+		for _, pos := range toForget {
+			delete(s.sentChunks, pos)
+			delete(s.pendingBlockUpdates, pos)
+			delete(s.pendingBlockUpdatesFrame, pos)
+		}
+		s.chunkMu.Unlock()
+		forgot = true
 	}
 	s.setChunkCenter(world.ChunkPos{X: centerX, Z: centerZ})
 	if forgot && s.server != nil {
@@ -332,7 +387,15 @@ func (s *session) chunkSendRate() float32 {
 // Received 的 rate 限制每 50ms 窗口发送的区块数，避免客户端尚未消费时
 // 服务器把整个队列倾泻到连接上。
 func (s *session) streamChunks(gen uint64, dim world.Dimension) {
-	gameWorld := s.server.worldFor(dim)
+	cleared := false
+	defer func() {
+		if cleared {
+			return
+		}
+		s.chunkMu.Lock()
+		s.chunkStreamActive = false
+		s.chunkMu.Unlock()
+	}()
 	if s.output == nil {
 		// 后台流只在 Play 阶段由 syncChunks 启动；Play 阶段的 writeFrame 是
 		// 有界队列的非阻塞入队（满则失败关闭连接）。未进入 Play 的轻量会话
@@ -348,8 +411,10 @@ func (s *session) streamChunks(gen uint64, dim world.Dimension) {
 	if err != nil {
 		return
 	}
+	gameWorld := s.server.worldFor(dim)
 	windowStart := time.Now()
 	sentInWindow := 0
+	aheadBuf := make([]world.ChunkPos, 0, 32)
 	for {
 		select {
 		case <-s.chunkStop:
@@ -357,20 +422,31 @@ func (s *session) streamChunks(gen uint64, dim world.Dimension) {
 		default:
 		}
 		s.chunkMu.Lock()
-		if gen != s.chunkStreamGen || len(s.chunkQueue) == 0 {
+		if len(s.chunkQueue) == 0 {
+			s.chunkQueue = s.chunkQueue[:0]
+			s.chunkStreamActive = false
+			cleared = true
 			s.chunkMu.Unlock()
 			return
+		}
+		if gen != s.chunkStreamGen || dim != s.chunkStreamDim {
+			gen = s.chunkStreamGen
+			dim = s.chunkStreamDim
+			gameWorld = s.server.worldFor(dim)
 		}
 		pos := s.chunkQueue[0]
 		s.chunkQueue = s.chunkQueue[1:]
 		aheadEnd := min(len(s.chunkQueue), 32)
-		ahead := append([]world.ChunkPos(nil), s.chunkQueue[:aheadEnd]...)
+		aheadBuf = append(aheadBuf[:0], s.chunkQueue[:aheadEnd]...)
+		if len(s.chunkQueue) == 0 {
+			s.chunkQueue = s.chunkQueue[:0]
+		}
 		s.chunkMu.Unlock()
 
 		// 当前要发送的区块高于后续远景预取，避免它排在旧队列尾部。
 		gameWorld.PrefetchPriority([]world.ChunkPos{pos})
-		if len(ahead) > 0 {
-			gameWorld.Prefetch(ahead)
+		if len(aheadBuf) > 0 {
+			gameWorld.Prefetch(aheadBuf)
 		}
 		if s.chunkSent(pos) {
 			continue
@@ -403,7 +479,7 @@ func (s *session) streamChunks(gen uint64, dim world.Dimension) {
 			pf.Release()
 			s.chunkMu.Unlock()
 			s.server.chunkSendMu.Unlock()
-			return
+			continue
 		}
 		sendErr := s.writeFrame(batchStartFrame)
 		if sendErr == nil {
@@ -528,6 +604,7 @@ func (s *session) resetChunkTracking() {
 	s.chunkStreamGen++
 	s.sentChunks = make(map[world.ChunkPos]struct{})
 	s.pendingBlockUpdates = make(map[world.ChunkPos][][]byte)
+	s.pendingBlockUpdatesFrame = make(map[world.ChunkPos][][]byte)
 	s.chunkQueue = nil
 	// 世界重建：旧窗口的计时/空洞状态作废（不产生样本），进入世界铺满
 	// 窗口从这里重新计时；旧 generation 的流 worker 也不会再推进该窗口。
@@ -912,8 +989,8 @@ func (s *Server) releaseChunkCaches(dim world.Dimension, unloaded []world.ChunkP
 	s.dropBlockTicksInChunks(dim, unloaded)
 	s.dropFarmBlocksInChunks(dim, unloaded)
 	s.dropLightningRodsInChunks(dim, unloaded)
+	s.evictChunkPackets(dim, unloaded)
 	for _, pos := range unloaded {
-		s.evictChunkPacket(dim, pos)
 		// 稀有方块扫描缓存持有 *world.Chunk 指针，不驱逐会阻止已卸载区块被
 		// GC（探测地图时内存随探索范围持续增长）。
 		s.forgetRareScan(dim, pos)
@@ -1128,6 +1205,32 @@ func (s *Server) evictChunkPacket(dim world.Dimension, pos world.ChunkPos) {
 	}
 	s.chunkPackets.mu.Unlock()
 	evicted.Release()
+}
+
+// evictChunkPackets 批量移除已卸载区块的帧缓存条目：单次持锁移除全部键，
+// 锁外统一释放池化帧引用，降低大批量卸载时的锁竞争。
+func (s *Server) evictChunkPackets(dim world.Dimension, positions []world.ChunkPos) {
+	if len(positions) == 0 {
+		return
+	}
+	var evicted []*protocol.PooledFrame
+	s.chunkPackets.mu.Lock()
+	if len(s.chunkPackets.entries) > 0 {
+		for _, pos := range positions {
+			key := chunkPacketKey{dim: dim, pos: pos}
+			if elem, ok := s.chunkPackets.entries[key]; ok {
+				s.chunkPackets.order.Remove(elem)
+				if pf := elem.Value.(*chunkPacketEntry).pooled; pf != nil {
+					evicted = append(evicted, pf)
+				}
+				delete(s.chunkPackets.entries, key)
+			}
+		}
+	}
+	s.chunkPackets.mu.Unlock()
+	for _, pf := range evicted {
+		pf.Release()
+	}
 }
 
 // unloadAllChunks 卸载所有已打开维度的全部区块并驱逐区块帧缓存；
