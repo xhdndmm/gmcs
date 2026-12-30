@@ -107,6 +107,7 @@ type msmpManager struct {
 	// 1.21.11 MSMP（Minecraft Server Management Protocol）连接与运行时设置锁。
 	msmpMu         sync.Mutex
 	msmpClients    map[*msmpClient]struct{}
+	msmpPending    int
 	msmpSettingsMu sync.RWMutex
 	// customBossMu 保护 /bossbar 创建的自定义 Boss 条；自定义条使用负数
 	// 协议 id，避免与实体（Wither/末影龙）的正数 id 冲突。

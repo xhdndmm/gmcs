@@ -7,6 +7,8 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -31,6 +33,7 @@ func TestAgentObserveActAndHTTPAPI(t *testing.T) {
 			}
 		}
 		req := httptest.NewRequest(method, path, &buf)
+		req.RemoteAddr = "127.0.0.1:12345"
 		if body != nil {
 			req.Header.Set("Content-Type", "application/json")
 		}
@@ -122,5 +125,104 @@ func BenchmarkAgentStepObserve(b *testing.B) {
 		if _, err := srv.ActAgent("bench-bot", act); err != nil {
 			b.Fatalf("ActAgent: %v", err)
 		}
+	}
+}
+
+func TestAgentHTTPHandlerSecurity(t *testing.T) {
+	srv := newTestHeadlessServer(t, 202605)
+	w := srv.testWorld()
+	if _, err := w.Chunk(0, 0); err != nil {
+		t.Fatalf("load chunk: %v", err)
+	}
+
+	// 1. 未配置密钥时拒绝非回环来源（403）
+	hNoSecret := srv.AgentHTTPHandler()
+	req := httptest.NewRequest(http.MethodPost, "/v1/world/step", bytes.NewBufferString(`{"ticks":1}`))
+	req.RemoteAddr = "203.0.113.10:5555"
+	rec := httptest.NewRecorder()
+	hNoSecret.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-loopback without secret, got %d", rec.Code)
+	}
+
+	// 2. 配置密钥后强制 Bearer 鉴权
+	hAuth := srv.AgentHTTPHandlerWithSecret("agent-secret-token")
+	reqUnauth := httptest.NewRequest(http.MethodPost, "/v1/world/step", bytes.NewBufferString(`{"ticks":1}`))
+	reqUnauth.RemoteAddr = "127.0.0.1:5555"
+	recUnauth := httptest.NewRecorder()
+	hAuth.ServeHTTP(recUnauth, reqUnauth)
+	if recUnauth.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 when bearer missing, got %d", recUnauth.Code)
+	}
+
+	reqAuthed := httptest.NewRequest(http.MethodPost, "/v1/world/step", bytes.NewBufferString(`{"ticks":2}`))
+	reqAuthed.RemoteAddr = "203.0.113.10:5555"
+	reqAuthed.Header.Set("Authorization", "Bearer agent-secret-token")
+	recAuthed := httptest.NewRecorder()
+	hAuth.ServeHTTP(recAuthed, reqAuthed)
+	if recAuthed.Code != http.StatusOK {
+		t.Fatalf("expected 200 with valid bearer, got %d: %s", recAuthed.Code, recAuthed.Body.String())
+	}
+
+	// 3. ticks 上限校验（拒绝 > 1000 或负数）
+	for _, payload := range []string{`{"ticks":1001}`, `{"ticks":-1}`} {
+		r := httptest.NewRequest(http.MethodPost, "/v1/world/step", bytes.NewBufferString(payload))
+		r.RemoteAddr = "127.0.0.1:5555"
+		wr := httptest.NewRecorder()
+		hNoSecret.ServeHTTP(wr, r)
+		if wr.Code != http.StatusBadRequest {
+			t.Fatalf("payload %s: expected 400, got %d", payload, wr.Code)
+		}
+	}
+
+	// 4. 快照池上限淘汰（<= 32）与 DELETE 释放
+	var lastSnapID string
+	for i := 0; i < maxAgentSnapshots+5; i++ {
+		r := httptest.NewRequest(http.MethodPost, "/v1/world/snapshot", bytes.NewBufferString(`{}`))
+		r.RemoteAddr = "127.0.0.1:5555"
+		wr := httptest.NewRecorder()
+		hNoSecret.ServeHTTP(wr, r)
+		if wr.Code != http.StatusOK {
+			t.Fatalf("snapshot %d failed: %d", i, wr.Code)
+		}
+		var resp struct {
+			SnapshotID string `json:"snapshot_id"`
+		}
+		_ = json.Unmarshal(wr.Body.Bytes(), &resp)
+		lastSnapID = resp.SnapshotID
+	}
+	srv.agentMu.RLock()
+	snapCount := len(srv.agentSnapshots)
+	srv.agentMu.RUnlock()
+	if snapCount > maxAgentSnapshots {
+		t.Fatalf("snapshot count %d exceeded cap %d", snapCount, maxAgentSnapshots)
+	}
+	delReq := httptest.NewRequest(http.MethodDelete, "/v1/world/snapshot?id="+lastSnapID, nil)
+	delReq.RemoteAddr = "127.0.0.1:5555"
+	delRec := httptest.NewRecorder()
+	hNoSecret.ServeHTTP(delRec, delReq)
+	if delRec.Code != http.StatusOK {
+		t.Fatalf("DELETE snapshot failed: %d %s", delRec.Code, delRec.Body.String())
+	}
+
+	// 5. Agent 数量上限与 NaN/Inf 坐标拦截
+	srv.SpawnAgent("nan-bot", 1, 80, 1)
+	nanRes, err := srv.ActAgent("nan-bot", AgentAction{Type: "move", DX: math.NaN()})
+	if err != nil || nanRes.Success {
+		t.Fatalf("expected NaN move rejected, err=%v res=%+v", err, nanRes)
+	}
+	infRes, err := srv.ActAgent("nan-bot", AgentAction{Type: "look", Yaw: float32(math.Inf(1))})
+	if err != nil || infRes.Success {
+		t.Fatalf("expected Inf look rejected, err=%v res=%+v", err, infRes)
+	}
+	for i := 0; i < maxVirtualAgents; i++ {
+		srv.SpawnAgent(fmt.Sprintf("cap-%d", i), 0, 80, 0)
+	}
+	overReq := httptest.NewRequest(http.MethodPost, "/v1/agents", bytes.NewBufferString(`{"id":"overflow-bot","x":0,"y":80,"z":0}`))
+	overReq.RemoteAddr = "127.0.0.1:5555"
+	overRec := httptest.NewRecorder()
+	hNoSecret.ServeHTTP(overRec, overReq)
+	if overRec.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 when exceeding maxVirtualAgents, got %d", overRec.Code)
 	}
 }

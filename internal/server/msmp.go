@@ -30,18 +30,21 @@ import (
 // Minecraft 1.21.11 MSMP（Minecraft Server Management Protocol）：
 // 基于 WebSocket（RFC 6455）与 HTTP POST 的 JSON-RPC 2.0 管理协议，使用 Bearer Token 鉴权。
 const (
-	msmpWebSocketGUID    = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-	msmpMaxFrameBytes    = 1 << 20 // 1 MiB 单帧上限
-	msmpMaxClients       = 16
-	msmpWriteTimeout     = 10 * time.Second
-	msmpReadIdleTimeout  = 5 * time.Minute
-	msmpJSONRPCVersion   = "2.0"
-	msmpOpenRPCVersion   = "1.3.2"
-	msmpErrParse         = -32700
-	msmpErrInvalidReq    = -32600
-	msmpErrMethodMissing = -32601
-	msmpErrInvalidParams = -32602
-	msmpErrInternal      = -32603
+	msmpWebSocketGUID         = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+	msmpMaxFrameBytes         = 1 << 20 // 1 MiB 单帧上限
+	msmpMaxBatchSize          = 64      // 单次 JSON-RPC batch 最大子请求数
+	msmpMaxBatchResponseBytes = 2 << 20 // 单次 batch 序列化响应上限（2 MiB）
+	msmpNotifyQueueSize       = 64      // 单客户端异步通知队列容量
+	msmpMaxClients            = 16
+	msmpWriteTimeout          = 10 * time.Second
+	msmpReadIdleTimeout       = 5 * time.Minute
+	msmpJSONRPCVersion        = "2.0"
+	msmpOpenRPCVersion        = "1.3.2"
+	msmpErrParse              = -32700
+	msmpErrInvalidReq         = -32600
+	msmpErrMethodMissing      = -32601
+	msmpErrInvalidParams      = -32602
+	msmpErrInternal           = -32603
 )
 
 type msmpRequest struct {
@@ -102,8 +105,55 @@ type msmpGameRuleDTO struct {
 }
 
 type msmpClient struct {
-	conn net.Conn
-	mu   sync.Mutex
+	conn      net.Conn
+	mu        sync.Mutex
+	notifyCh  chan []byte
+	done      chan struct{}
+	closeOnce sync.Once
+}
+
+func newMSMPClient(conn net.Conn) *msmpClient {
+	return &msmpClient{
+		conn:     conn,
+		notifyCh: make(chan []byte, msmpNotifyQueueSize),
+		done:     make(chan struct{}),
+	}
+}
+
+func (c *msmpClient) stopNotify() {
+	c.closeOnce.Do(func() {
+		close(c.done)
+	})
+}
+
+func (c *msmpClient) notifyLoop(s *Server) {
+	for {
+		select {
+		case <-c.done:
+			return
+		case payload := <-c.notifyCh:
+			if err := c.sendText(payload); err != nil {
+				s.unregisterMSMPClient(c)
+				_ = c.conn.Close()
+				return
+			}
+		}
+	}
+}
+
+func (c *msmpClient) enqueueNotification(payload []byte) bool {
+	select {
+	case <-c.done:
+		return false
+	default:
+	}
+	select {
+	case c.notifyCh <- payload:
+		return true
+	default:
+		// 慢速客户端队列已满时非阻塞丢弃，避免阻塞游戏主线程。
+		return false
+	}
 }
 
 func (c *msmpClient) sendText(payload []byte) error {
@@ -158,7 +208,12 @@ func (s *Server) serveMSMPListener(ctx context.Context, ln net.Listener) {
 
 func (s *Server) msmpHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !s.mgmtAuthAllowed(r.RemoteAddr) {
+			http.Error(w, "too many authentication failures", http.StatusTooManyRequests)
+			return
+		}
 		if !s.authorizeMSMPRequest(r) {
+			s.recordMgmtAuthFailure(r.RemoteAddr)
 			w.Header().Set("WWW-Authenticate", `Bearer realm="minecraft-management"`)
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
@@ -222,12 +277,23 @@ func (s *Server) handleMSMPWebSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.msmpMu.Lock()
-	if len(s.msmpClients) >= msmpMaxClients {
+	if len(s.msmpClients)+s.msmpPending >= msmpMaxClients {
 		s.msmpMu.Unlock()
 		http.Error(w, "too many management connections", http.StatusServiceUnavailable)
 		return
 	}
+	s.msmpPending++
 	s.msmpMu.Unlock()
+	pendingReleased := false
+	releasePending := func() {
+		if !pendingReleased {
+			s.msmpMu.Lock()
+			s.msmpPending--
+			s.msmpMu.Unlock()
+			pendingReleased = true
+		}
+	}
+	defer releasePending()
 
 	accept := computeWebSocketAccept(r.Header.Get("Sec-WebSocket-Key"))
 	conn, rw, err := hj.Hijack()
@@ -243,8 +309,16 @@ func (s *Server) handleMSMPWebSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	client := &msmpClient{conn: conn}
-	s.registerMSMPClient(client)
+	client := newMSMPClient(conn)
+	s.msmpMu.Lock()
+	s.msmpPending--
+	pendingReleased = true
+	if s.msmpClients == nil {
+		s.msmpClients = make(map[*msmpClient]struct{})
+	}
+	s.msmpClients[client] = struct{}{}
+	s.msmpMu.Unlock()
+	go client.notifyLoop(s)
 	defer func() {
 		s.unregisterMSMPClient(client)
 		_ = conn.Close()
@@ -288,6 +362,7 @@ func (s *Server) registerMSMPClient(c *msmpClient) {
 }
 
 func (s *Server) unregisterMSMPClient(c *msmpClient) {
+	c.stopNotify()
 	s.msmpMu.Lock()
 	delete(s.msmpClients, c)
 	s.msmpMu.Unlock()
@@ -302,6 +377,7 @@ func (s *Server) closeAllMSMPClients() {
 	s.msmpClients = nil
 	s.msmpMu.Unlock()
 	for _, c := range clients {
+		c.stopNotify()
 		c.sendClose()
 		_ = c.conn.Close()
 	}
@@ -333,10 +409,7 @@ func (s *Server) broadcastMSMPNotification(method string, params any) {
 		return
 	}
 	for _, c := range clients {
-		if err := c.sendText(raw); err != nil {
-			s.unregisterMSMPClient(c)
-			_ = c.conn.Close()
-		}
+		c.enqueueNotification(raw)
 	}
 }
 
@@ -425,9 +498,18 @@ func (s *Server) dispatchMSMPPayload(raw []byte) []byte {
 		if err := json.Unmarshal([]byte(trimmed), &batch); err != nil || len(batch) == 0 {
 			return mustMarshalMSMP(msmpErrorResp(nil, msmpErrInvalidReq, "invalid batch request"))
 		}
+		if len(batch) > msmpMaxBatchSize {
+			return mustMarshalMSMP(msmpErrorResp(nil, msmpErrInvalidReq, fmt.Sprintf("batch size exceeds limit (%d)", msmpMaxBatchSize)))
+		}
 		responses := make([]msmpResponse, 0, len(batch))
+		approxBytes := 2 // "[]"
 		for _, item := range batch {
 			if resp, hasResp := s.handleSingleMSMP(item); hasResp {
+				encoded := mustMarshalMSMP(resp)
+				approxBytes += len(encoded) + 1
+				if approxBytes > msmpMaxBatchResponseBytes {
+					return mustMarshalMSMP(msmpErrorResp(nil, msmpErrInternal, "batch response exceeds size limit"))
+				}
 				responses = append(responses, resp)
 			}
 		}

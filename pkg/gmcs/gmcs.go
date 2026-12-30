@@ -229,7 +229,13 @@ func (s *Server) IsHibernating() bool { return s.inner.IsHibernating() }
 func (s *Server) PrometheusMetrics() string { return s.inner.RenderPrometheusMetrics() }
 
 // AgentHTTPHandler 返回面向 AI Agent / RL 训练的 HTTP JSON 控制接口。
+// 当配置了 WebAdminSecret 时强制 Bearer 鉴权，否则仅允许本机回环地址访问。
 func (s *Server) AgentHTTPHandler() http.Handler { return s.inner.AgentHTTPHandler() }
+
+// AgentHTTPHandlerWithSecret 返回强制使用指定 Bearer Token 鉴权的 Agent HTTP 控制接口。
+func (s *Server) AgentHTTPHandlerWithSecret(secret string) http.Handler {
+	return s.inner.AgentHTTPHandlerWithSecret(secret)
+}
 
 // World 返回指定维度的公开 WorldView 句柄。
 func (s *Server) World(dim Dimension) WorldView {

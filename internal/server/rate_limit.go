@@ -5,6 +5,8 @@
 package server
 
 import (
+	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -21,6 +23,8 @@ const (
 	defaultHandshakePerSec = 60.0
 	defaultLoginBurst      = 30.0
 	defaultLoginPerSec     = 15.0
+	defaultMgmtAuthBurst   = 10.0
+	defaultMgmtAuthPerSec  = 0.2
 	maxTrackedRateLimitIPs = 16384
 	rateLimitEntryTTL      = 2 * time.Minute
 )
@@ -114,18 +118,45 @@ func (t *ipBucketTable) trackedCount() int {
 	return n
 }
 
-// stagedRateLimiter 管理握手与登录两级 IP 令牌桶及拒绝计数。
+// isDepleted 仅检查该 IP 令牌桶是否已耗尽（不消耗令牌），用于鉴权失败限流判定。
+func (t *ipBucketTable) isDepleted(ip string, now time.Time) bool {
+	if ip == "" {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.burst <= 0 || t.perSec <= 0 {
+		return false
+	}
+	b, ok := t.buckets[ip]
+	if !ok {
+		return false
+	}
+	if elapsed := now.Sub(b.lastTime).Seconds(); elapsed > 0 {
+		b.tokens += elapsed * t.perSec
+		if b.tokens > t.burst {
+			b.tokens = t.burst
+		}
+		b.lastTime = now
+	}
+	return b.tokens < 1.0
+}
+
+// stagedRateLimiter 管理握手、登录与管理接口鉴权失败三类 IP 令牌桶及拒绝计数。
 type stagedRateLimiter struct {
 	handshake          *ipBucketTable
 	login              *ipBucketTable
+	mgmtAuthFail       *ipBucketTable
 	rejectedHandshakes atomic.Uint64
 	rejectedLogins     atomic.Uint64
+	rejectedMgmtAuth   atomic.Uint64
 }
 
 func newStagedRateLimiter() *stagedRateLimiter {
 	return &stagedRateLimiter{
-		handshake: newIPBucketTable(defaultHandshakeBurst, defaultHandshakePerSec),
-		login:     newIPBucketTable(defaultLoginBurst, defaultLoginPerSec),
+		handshake:    newIPBucketTable(defaultHandshakeBurst, defaultHandshakePerSec),
+		login:        newIPBucketTable(defaultLoginBurst, defaultLoginPerSec),
+		mgmtAuthFail: newIPBucketTable(defaultMgmtAuthBurst, defaultMgmtAuthPerSec),
 	}
 }
 
@@ -158,4 +189,37 @@ func (s *Server) SetConnectionRateLimit(handshakeBurst, handshakePerSec, loginBu
 	}
 	s.rateLimiter.handshake.configure(handshakeBurst, handshakePerSec)
 	s.rateLimiter.login.configure(loginBurst, loginPerSec)
+}
+
+func remoteIPKey(remoteAddr string) string {
+	addr := strings.TrimSpace(remoteAddr)
+	if addr == "" {
+		return ""
+	}
+	if host, _, err := net.SplitHostPort(addr); err == nil {
+		return strings.Trim(host, "[]")
+	}
+	return strings.Trim(addr, "[]")
+}
+
+// mgmtAuthAllowed 检查来源 IP 是否因连续管理接口鉴权失败而处于限流状态。
+func (s *Server) mgmtAuthAllowed(remoteAddr string) bool {
+	if s == nil || s.rateLimiter == nil || s.rateLimiter.mgmtAuthFail == nil {
+		return true
+	}
+	ip := remoteIPKey(remoteAddr)
+	if s.rateLimiter.mgmtAuthFail.isDepleted(ip, time.Now()) {
+		s.rateLimiter.rejectedMgmtAuth.Add(1)
+		return false
+	}
+	return true
+}
+
+// recordMgmtAuthFailure 记录一次管理接口（RCON/WebAdmin/MSMP/Agent API）鉴权失败。
+func (s *Server) recordMgmtAuthFailure(remoteAddr string) {
+	if s == nil || s.rateLimiter == nil || s.rateLimiter.mgmtAuthFail == nil {
+		return
+	}
+	ip := remoteIPKey(remoteAddr)
+	s.rateLimiter.mgmtAuthFail.allow(ip, time.Now())
 }

@@ -120,7 +120,12 @@ func (s *Server) webAdminHandler() http.Handler {
 
 	requireAuth := func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
+			if !s.mgmtAuthAllowed(r.RemoteAddr) {
+				http.Error(w, "too many authentication failures", http.StatusTooManyRequests)
+				return
+			}
 			if !s.webAdminAuthorized(r) {
+				s.recordMgmtAuthFailure(r.RemoteAddr)
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
 				return
 			}
@@ -240,12 +245,15 @@ func (s *Server) webAdminHandler() http.Handler {
 	mux.HandleFunc("/api/config", requireAuth(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet:
-			writeWebAdminJSON(w, http.StatusOK, webAdminConfigDTO{
+			s.msmpSettingsMu.RLock()
+			dto := webAdminConfigDTO{
 				MOTD:                 s.config.MOTD,
 				MaxPlayers:           s.config.MaxPlayers,
 				Difficulty:           s.config.Difficulty,
 				IdleHibernateSeconds: s.config.IdleHibernateSeconds,
-			})
+			}
+			s.msmpSettingsMu.RUnlock()
+			writeWebAdminJSON(w, http.StatusOK, dto)
 		case http.MethodPost:
 			var patch webAdminConfigDTO
 			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024)).Decode(&patch); err != nil {
@@ -260,12 +268,24 @@ func (s *Server) webAdminHandler() http.Handler {
 				http.Error(w, "idle_hibernate_seconds must be >= 0", http.StatusBadRequest)
 				return
 			}
+			diff := strings.ToLower(strings.TrimSpace(patch.Difficulty))
+			if diff != "" {
+				switch diff {
+				case "peaceful", "easy", "normal", "hard":
+				default:
+					http.Error(w, "invalid difficulty (must be peaceful, easy, normal, or hard)", http.StatusBadRequest)
+					return
+				}
+			}
+			s.msmpSettingsMu.Lock()
 			s.config.MOTD = patch.MOTD
 			s.config.MaxPlayers = patch.MaxPlayers
 			s.config.IdleHibernateSeconds = patch.IdleHibernateSeconds
-			if patch.Difficulty != "" {
-				s.config.Difficulty = patch.Difficulty
+			if diff != "" {
+				s.config.Difficulty = diff
 			}
+			s.msmpSettingsMu.Unlock()
+			s.auditLog("webadmin_config", "remote", r.RemoteAddr, "max_players", patch.MaxPlayers, "difficulty", diff)
 			writeWebAdminJSON(w, http.StatusOK, map[string]any{"ok": true})
 		default:
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -284,8 +304,12 @@ func (s *Server) webAdminHandler() http.Handler {
 		}
 		switch req.Action {
 		case "command":
+			s.auditLog("webadmin_command", "remote", r.RemoteAddr, "command", req.Command)
 			out, stop := s.ExecuteConsoleCommand(req.Command)
 			writeWebAdminJSON(w, http.StatusOK, map[string]any{"output": out, "stop": stop})
+			if stop {
+				s.requestStop()
+			}
 		case "snapshot_create":
 			info, err := s.CreateWorldSnapshot()
 			if err != nil {

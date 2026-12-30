@@ -27,6 +27,7 @@ const (
 	rconMaxRequestLen      = 4096 // 原版 Minecraft RCON 单包上限
 	rconMaxResponsePayload = 4096 // 单包响应分片上限（不含头尾 10 字节）
 	rconMaxConnections     = 16
+	rconAuthTimeout        = 10 * time.Second
 	rconReadTimeout        = 5 * time.Minute
 	rconWriteTimeout       = 15 * time.Second
 )
@@ -154,20 +155,35 @@ func (s *Server) handleRCONConn(ctx context.Context, conn net.Conn) {
 	})
 	defer stopClose()
 
+	remoteAddr := ""
+	if conn.RemoteAddr() != nil {
+		remoteAddr = conn.RemoteAddr().String()
+	}
+	if !s.mgmtAuthAllowed(remoteAddr) {
+		return
+	}
 	authed := false
 	expectedPassword := []byte(s.config.RCONPassword)
 	for {
-		_ = conn.SetReadDeadline(time.Now().Add(rconReadTimeout))
+		readTimeout := rconAuthTimeout
+		if authed {
+			readTimeout = rconReadTimeout
+		}
+		_ = conn.SetReadDeadline(time.Now().Add(readTimeout))
 		pkt, err := readRCONPacket(conn)
 		if err != nil {
 			return
 		}
 		switch pkt.Type {
 		case rconTypeAuth:
+			if !s.mgmtAuthAllowed(remoteAddr) {
+				return
+			}
 			ok := len(expectedPassword) > 0 &&
 				subtle.ConstantTimeCompare([]byte(pkt.Payload), expectedPassword) == 1
 			_ = conn.SetWriteDeadline(time.Now().Add(rconWriteTimeout))
 			if !ok {
+				s.recordMgmtAuthFailure(remoteAddr)
 				_ = writeRCONPacket(conn, rconPacket{ID: -1, Type: rconTypeAuthResponse})
 				return
 			}

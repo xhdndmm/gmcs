@@ -419,7 +419,9 @@ type Server struct {
 	wakeCount          atomic.Int64
 	agentMu            sync.RWMutex
 	agents             map[string]*VirtualAgent
+	agentOrder         []string
 	agentSnapshots     map[string]*MemorySnapshot
+	agentSnapOrder     []string
 	agentSnapSeq       atomic.Int64
 	weatherEnabled     bool
 
