@@ -24,6 +24,11 @@ const (
 	executeAnchorEyes
 )
 
+const (
+	maxExecuteNestingDepth = 32   // /execute run execute ... 最大嵌套深度
+	maxCommandForkCount    = 1024 // /execute as/at/positioned/rotated/facing 最大分支上下文数
+)
+
 // executeContext 是 /execute 链中的一个执行分支。
 type executeContext struct {
 	source commandSource
@@ -53,6 +58,10 @@ type executeContext struct {
 // at 接受玩家、生物与掉落物。align/anchored/facing/in 只改命令来源，
 // 不改变 actor，因此后续 run 仍由原执行者派发。
 func (s *Server) handleExecuteCommand(executor, actor *session, source commandSource, argument string) (out commandResult) {
+	if source.executeDepth >= maxExecuteNestingDepth {
+		actor.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("execute 嵌套深度超过限制（%d），已停止执行", maxExecuteNestingDepth)))
+		return
+	}
 	argument = strings.TrimSpace(argument)
 	spans, err := splitCommandTokensWithOffsets(argument)
 	if err != nil {
@@ -94,7 +103,12 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 				if ctx.actor == nil {
 					continue
 				}
-				result := s.executeCommandWithResult(executor, ctx.actor, ctx.source, command)
+				runSource := ctx.source
+				runSource.executeDepth = source.executeDepth + 1
+				if runSource.funcExec != nil && !runSource.funcExec.allow(ctx.actor) {
+					return
+				}
+				result := s.executeCommandWithResult(executor, ctx.actor, runSource, command)
 				if result.success {
 					out.result += result.result
 					out.success = true
@@ -286,6 +300,10 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 						child.source.actorEntity = &entityCopy
 					}
 					child.source.dim = entity.dim
+					if len(next) >= maxCommandForkCount {
+						actor.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("execute 分支数量超过上限（%d），已中止执行", maxCommandForkCount)))
+						return
+					}
 					next = append(next, child)
 				}
 			}
@@ -312,6 +330,10 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 					child.source.x, child.source.y, child.source.z = entity.x, entity.y, entity.z
 					child.source.yaw, child.source.pitch = entity.yaw, entity.pitch
 					child.source.dim = entity.dim
+					if len(next) >= maxCommandForkCount {
+						actor.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("execute 分支数量超过上限（%d），已中止执行", maxCommandForkCount)))
+						return
+					}
 					next = append(next, child)
 				}
 			}
@@ -342,6 +364,10 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 						child := ctx
 						child.source.x, child.source.y, child.source.z = entity.x, entity.y, entity.z
 						child.source.dim = entity.dim
+						if len(next) >= maxCommandForkCount {
+							actor.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("execute 分支数量超过上限（%d），已中止执行", maxCommandForkCount)))
+							return
+						}
 						next = append(next, child)
 					}
 				}
@@ -416,6 +442,10 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 						child := ctx
 						child.source.yaw, child.source.pitch = entity.yaw, entity.pitch
 						child.source.dim = entity.dim
+						if len(next) >= maxCommandForkCount {
+							actor.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("execute 分支数量超过上限（%d），已中止执行", maxCommandForkCount)))
+							return
+						}
 						next = append(next, child)
 					}
 				}
@@ -524,6 +554,10 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 						toX, toY, toZ := executeEntityAnchorPosition(entity, anchor)
 						child := ctx
 						child.source.yaw, child.source.pitch = executeFacingRotation(fromX, fromY, fromZ, toX, toY, toZ)
+						if len(next) >= maxCommandForkCount {
+							actor.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("execute 分支数量超过上限（%d），已中止执行", maxCommandForkCount)))
+							return
+						}
 						next = append(next, child)
 					}
 				}

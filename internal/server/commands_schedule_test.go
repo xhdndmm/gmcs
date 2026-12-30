@@ -58,7 +58,7 @@ func TestScheduleClearPreventsExecution(t *testing.T) {
 		"pack/data/test/function/mark.mcfunction": "say scheduled mark\n",
 	})
 	runScheduleCommand(t, instance, player, buffer, "/schedule function test:mark 2")
-	runScheduleCommand(t, instance, player, buffer, "/schedule function test:mark 5")
+	runScheduleCommand(t, instance, player, buffer, "/schedule function test:mark 5 append")
 	if output := runScheduleCommand(t, instance, player, buffer, "/schedule clear test:mark"); !strings.Contains(output, "已清除 2") {
 		t.Fatalf("clear output = %q", output)
 	}

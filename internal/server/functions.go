@@ -197,19 +197,53 @@ func readPackData(packDir string, functions, rawTags map[string][]string) error 
 		if !namespace.IsDir() {
 			continue
 		}
+		var budget datapackReadBudget
 		namespaceDir := filepath.Join(dataDir, namespace.Name())
-		if err := readFunctionDirectory(namespaceDir, namespace.Name(), functions); err != nil {
+		if err := readFunctionDirectory(namespaceDir, namespace.Name(), functions, &budget); err != nil {
 			return err
 		}
-		if err := readFunctionTagDirectory(namespaceDir, namespace.Name(), rawTags); err != nil {
+		if err := readFunctionTagDirectory(namespaceDir, namespace.Name(), rawTags, &budget); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
+type datapackReadBudget struct {
+	files int
+	bytes int64
+}
+
+func readDatapackFileLimited(path string, budget *datapackReadBudget) ([]byte, error) {
+	if budget != nil {
+		budget.files++
+		if budget.files > maxZipDatapackMaxFiles {
+			return nil, fmt.Errorf("数据包文件数量超过上限 %d", maxZipDatapackMaxFiles)
+		}
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxZipDatapackEntryBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxZipDatapackEntryBytes {
+		return nil, fmt.Errorf("数据包文件 %s 超过 %d 字节上限", path, maxZipDatapackEntryBytes)
+	}
+	if budget != nil {
+		budget.bytes += int64(len(data))
+		if budget.bytes > maxZipDatapackTotalBytes {
+			return nil, fmt.Errorf("数据包总大小超过 %d 字节上限", maxZipDatapackTotalBytes)
+		}
+	}
+	return data, nil
+}
+
 // readFunctionDirectory 递归读取 <namespace>/function 下的 .mcfunction 文件。
-func readFunctionDirectory(namespaceDir, namespace string, functions map[string][]string) error {
+func readFunctionDirectory(namespaceDir, namespace string, functions map[string][]string, budget *datapackReadBudget) error {
 	functionDir := filepath.Join(namespaceDir, "function")
 	return filepath.WalkDir(functionDir, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
@@ -221,7 +255,7 @@ func readFunctionDirectory(namespaceDir, namespace string, functions map[string]
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".mcfunction") {
 			return nil
 		}
-		data, err := os.ReadFile(path)
+		data, err := readDatapackFileLimited(path, budget)
 		if err != nil {
 			return err
 		}
@@ -240,7 +274,7 @@ func readFunctionDirectory(namespaceDir, namespace string, functions map[string]
 }
 
 // readFunctionTagDirectory 读取 <namespace>/tags/function/*.json。
-func readFunctionTagDirectory(namespaceDir, namespace string, tags map[string][]string) error {
+func readFunctionTagDirectory(namespaceDir, namespace string, tags map[string][]string, budget *datapackReadBudget) error {
 	tagDir := filepath.Join(namespaceDir, "tags", "function")
 	entries, err := os.ReadDir(tagDir)
 	if err != nil {
@@ -254,7 +288,7 @@ func readFunctionTagDirectory(namespaceDir, namespace string, tags map[string][]
 			continue
 		}
 		path := filepath.Join(tagDir, entry.Name())
-		data, err := os.ReadFile(path)
+		data, err := readDatapackFileLimited(path, budget)
 		if err != nil {
 			return err
 		}
@@ -273,33 +307,77 @@ func readFunctionTagDirectory(namespaceDir, namespace string, tags map[string][]
 // flattenFunctionTags 把标签中的函数引用与嵌套标签（"#ns:tag"）展开为
 // 命令行列表；循环引用被跳过（该分支不产生命令）。只有完整求值且未遇到
 // 循环的子标签会被缓存，避免循环内的部分结果污染其他根的展开。
+const (
+	maxFunctionTagExpandedLines = 16384    // 单函数标签展平后的最大命令行数
+	maxFunctionMacroLineBytes   = 32 << 10 // 宏展开后单行最大字节数（32 KiB）
+	maxScheduledFunctions       = 1024     // /schedule 待执行队列上限
+)
+
 func flattenFunctionTags(functions, rawTags map[string][]string) map[string][]string {
 	flattened := make(map[string][]string, len(rawTags))
-	// 每个根标签独立展开，用当前递归栈跳过回边（循环引用），但继续处理
-	// 同一标签中的其它引用；这样循环标签仍会包含环外的函数引用。
-	var expand func(id string, stack map[string]struct{}) []string
-	expand = func(id string, stack map[string]struct{}) []string {
+	memo := make(map[string][]string, len(rawTags))
+	// 每个根标签独立展开，对无环子标签启用记忆化缓存并强制总行数上限，
+	// 防止多层菱形 DAG 引用引发指数级展开 OOM。
+	var expand func(id string, stack map[string]struct{}, limit int) (lines []string, sawCycle bool, truncated bool)
+	expand = func(id string, stack map[string]struct{}, limit int) ([]string, bool, bool) {
+		if limit <= 0 {
+			return nil, false, true
+		}
+		if cached, ok := memo[id]; ok {
+			if len(cached) > limit {
+				return cached[:limit], false, true
+			}
+			return cached, false, false
+		}
 		if _, ok := stack[id]; ok {
-			return nil
+			return nil, true, false
 		}
 		stack[id] = struct{}{}
 		defer delete(stack, id)
 		lines := make([]string, 0, 4)
+		hadCycle := false
+		truncated := false
 		for _, value := range rawTags[id] {
 			value = strings.TrimSpace(value)
 			if value == "" {
 				continue
 			}
+			remaining := limit - len(lines)
+			if remaining <= 0 {
+				truncated = true
+				break
+			}
 			if strings.HasPrefix(value, "#") {
-				lines = append(lines, expand(normalizeFunctionID(strings.TrimPrefix(value, "#")), stack)...)
+				sub, cyc, trunc := expand(normalizeFunctionID(strings.TrimPrefix(value, "#")), stack, remaining)
+				if cyc {
+					hadCycle = true
+				}
+				if trunc {
+					truncated = true
+				}
+				if len(sub) > remaining {
+					sub = sub[:remaining]
+					truncated = true
+				}
+				lines = append(lines, sub...)
 				continue
 			}
-			lines = append(lines, functions[normalizeFunctionID(value)]...)
+			funcLines := functions[normalizeFunctionID(value)]
+			if len(funcLines) > remaining {
+				lines = append(lines, funcLines[:remaining]...)
+				truncated = true
+				break
+			}
+			lines = append(lines, funcLines...)
 		}
-		return lines
+		if !hadCycle && !truncated {
+			memo[id] = lines
+		}
+		return lines, hadCycle, truncated
 	}
 	for id := range rawTags {
-		flattened[id] = expand(id, make(map[string]struct{}))
+		lines, _, _ := expand(id, make(map[string]struct{}), maxFunctionTagExpandedLines)
+		flattened[id] = lines
 	}
 	return flattened
 }
@@ -308,8 +386,14 @@ func flattenFunctionTags(functions, rawTags map[string][]string) map[string][]st
 // /function #<标签>。depth 为当前嵌套深度，顶层为 0。每次顶层调用
 // 开始一条新的命令链，按 maxCommandChainLength 限制执行行数。
 func (s *Server) handleFunctionCommand(executor, player *session, source commandSource, argument string, depth int) commandResult {
-	return s.handleFunctionCommandWithExecution(executor, player, source, argument, depth,
-		newFunctionExecution(s.rules.maxCommandChainLengthLimit()))
+	if source.funcDepth > depth {
+		depth = source.funcDepth
+	}
+	exec := source.funcExec
+	if exec == nil {
+		exec = newFunctionExecution(s.rules.maxCommandChainLengthLimit())
+	}
+	return s.handleFunctionCommandWithExecution(executor, player, source, argument, depth, exec)
 }
 
 // handleFunctionCommandWithExecution 在给定命令链预算内执行函数。
@@ -379,11 +463,14 @@ func (s *Server) handleFunctionCommandWithExecution(executor, player *session, s
 		}
 	}
 	before := execution.executed
+	lineSource := source
+	lineSource.funcDepth = depth + 1
+	lineSource.funcExec = execution
 	for _, line := range lines {
 		if !execution.allow(player) {
 			return commandSuccess(execution.executed - before)
 		}
-		s.executeFunctionLine(executor, player, source, line, depth+1, execution)
+		s.executeFunctionLine(executor, player, lineSource, line, depth+1, execution)
 	}
 	return commandSuccess(execution.executed - before)
 }
@@ -465,8 +552,14 @@ func expandFunctionMacroLine(line string, args map[string]string) (string, error
 	for {
 		start := strings.Index(line, "$(")
 		if start < 0 {
+			if expanded.Len()+len(line) > maxFunctionMacroLineBytes {
+				return "", fmt.Errorf("宏展开单行长度超过上限（%d 字节）", maxFunctionMacroLineBytes)
+			}
 			expanded.WriteString(line)
 			break
+		}
+		if expanded.Len()+start > maxFunctionMacroLineBytes {
+			return "", fmt.Errorf("宏展开单行长度超过上限（%d 字节）", maxFunctionMacroLineBytes)
 		}
 		expanded.WriteString(line[:start])
 		rest := line[start+2:]
@@ -484,6 +577,9 @@ func expandFunctionMacroLine(line string, args map[string]string) (string, error
 		value, ok := args[name]
 		if !ok {
 			return "", fmt.Errorf("缺少宏参数：%s", name)
+		}
+		if expanded.Len()+len(value) > maxFunctionMacroLineBytes {
+			return "", fmt.Errorf("宏展开单行长度超过上限（%d 字节）", maxFunctionMacroLineBytes)
 		}
 		expanded.WriteString(value)
 		line = rest[end+1:]
@@ -580,9 +676,21 @@ func (s *Server) handleScheduleCommand(player *session, argument string) {
 	}
 	switch strings.ToLower(fields[0]) {
 	case "function":
-		if len(fields) != 3 {
+		if len(fields) < 3 || len(fields) > 4 {
 			player.tryWrite(protocol.EncodeSystemChat(scheduleUsage))
 			return
+		}
+		replaceMode := true
+		if len(fields) == 4 {
+			switch strings.ToLower(fields[3]) {
+			case "replace":
+				replaceMode = true
+			case "append":
+				replaceMode = false
+			default:
+				player.tryWrite(protocol.EncodeSystemChat(scheduleUsage))
+				return
+			}
 		}
 		target, ok := normalizeScheduleTarget(fields[1])
 		if !ok {
@@ -608,6 +716,21 @@ func (s *Server) handleScheduleCommand(player *session, argument string) {
 			return
 		}
 		s.scheduledMu.Lock()
+		if replaceMode {
+			kept := s.scheduledFunctions[:0]
+			for _, existing := range s.scheduledFunctions {
+				if existing.target == target {
+					continue
+				}
+				kept = append(kept, existing)
+			}
+			s.scheduledFunctions = kept
+		}
+		if len(s.scheduledFunctions) >= maxScheduledFunctions {
+			s.scheduledMu.Unlock()
+			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("计划函数队列已满（上限 %d）", maxScheduledFunctions)))
+			return
+		}
 		s.scheduledFunctions = append(s.scheduledFunctions, scheduledFunction{
 			dueTick:  now + delay,
 			target:   target,
@@ -778,5 +901,9 @@ func (s *Server) functionExecutionSource(name string) (*session, commandSource) 
 			}
 		}
 	}
-	return &session{server: s, name: name, writer: io.Discard, system: name == ""}, commandSource{}
+	permLevel := s.config.FunctionPermissionLevel
+	if permLevel <= 0 {
+		permLevel = 2
+	}
+	return &session{server: s, name: name, writer: io.Discard, system: name == "", systemLevel: permLevel}, commandSource{}
 }
