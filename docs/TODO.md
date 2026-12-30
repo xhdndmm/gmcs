@@ -83,9 +83,9 @@
 
 ### 2.4 世界生成待办
 
-- [~] 更多生物：2026-12-26 已在 `internal/server/mob_interact.go` 补齐繁殖喂食
+- [x] 更多生物：已在 `internal/server/mob_interact.go` 补齐繁殖喂食
       粒子（幼年加速成长广播 `minecraft:happy_villager` ×7）与进食音效（优先
-      `entity.<kind>.eat`，回退 `entity.generic.eat`）；其余特殊生物行为按各自条目继续收敛。
+      `entity.<kind>.eat`，回退 `entity.generic.eat`），且 §2.7 所列特殊生物行为（山羊/鹦鹉/熊猫/海豚/守卫者/村民/鸣骇者/狼）均已全部收敛并验证。
 
 ### 2.6 生物 AI Phase 2–6 未完成项
 
