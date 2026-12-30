@@ -207,6 +207,12 @@ type Config struct {
 	SnapshotKeepCount int `json:"snapshot_keep_count"`
 	// IdleHibernateSeconds 是零玩家空闲多少秒后自动进入休眠态（Scale-to-Zero；0 表示禁用）。
 	IdleHibernateSeconds int `json:"idle_hibernate_seconds"`
+	// WebAdminEnabled 控制是否启用单文件嵌入式轻量 Web 运维面板（默认关闭）。
+	WebAdminEnabled bool `json:"web_admin_enabled"`
+	// WebAdminAddress 是 Web 运维面板 HTTP 监听地址（默认 127.0.0.1:25586）。
+	WebAdminAddress string `json:"web_admin_address"`
+	// WebAdminSecret 是 Web 运维面板 Bearer 鉴权密钥（启用时必须非空）。
+	WebAdminSecret string `json:"web_admin_secret"`
 }
 
 // Default 返回默认配置。
@@ -241,6 +247,7 @@ func Default() Config {
 		MetricsEnabled: false, MetricsAddress: "127.0.0.1:9100",
 		SnapshotEnabled: false, SnapshotIntervalSeconds: 3600, SnapshotDir: "snapshots", SnapshotKeepCount: 12,
 		IdleHibernateSeconds: 0,
+		WebAdminEnabled:      false, WebAdminAddress: "127.0.0.1:25586", WebAdminSecret: "",
 	}
 }
 
@@ -395,6 +402,14 @@ func (c Config) Validate() error {
 	}
 	if c.IdleHibernateSeconds < 0 {
 		return fmt.Errorf("idle hibernate seconds must not be negative")
+	}
+	if c.WebAdminEnabled {
+		if c.WebAdminAddress == "" {
+			return fmt.Errorf("web admin address must not be empty when web admin is enabled")
+		}
+		if c.WebAdminSecret == "" {
+			return fmt.Errorf("web admin secret must not be empty when web admin is enabled")
+		}
 	}
 	return nil
 }

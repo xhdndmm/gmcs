@@ -150,3 +150,14 @@ func (w *World) RestoreMemorySnapshot(snap *WorldMemorySnapshot) (int, error) {
 	}
 	return restored, nil
 }
+
+// LoadedChunkPositions 返回当前内存中所有已加载区块的坐标列表（用于可观测性与热力图）。
+func (w *World) LoadedChunkPositions() []ChunkPos {
+	w.mu.RLock()
+	out := make([]ChunkPos, 0, len(w.chunks))
+	for pos := range w.chunks {
+		out = append(out, pos)
+	}
+	w.mu.RUnlock()
+	return out
+}
