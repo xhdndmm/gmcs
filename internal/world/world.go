@@ -647,12 +647,12 @@ func (w *World) BlockAtLoaded(x, y, z int) (uint16, bool) {
 		return AirBlock, false
 	}
 	w.mu.RLock()
-	chunk, ok := w.chunks[ChunkPos{X: floorDiv(x, SectionSize), Z: floorDiv(z, SectionSize)}]
+	chunk, ok := w.chunks[ChunkPos{X: x >> 4, Z: z >> 4}]
 	w.mu.RUnlock()
 	if !ok {
 		return AirBlock, false
 	}
-	return chunk.GetBlockState(floorMod(x, SectionSize), y, floorMod(z, SectionSize)), true
+	return chunk.GetBlockState(x&15, y, z&15), true
 }
 
 // BlockAtNoLoad 与 BlockAt 相同，但区块不在内存时直接返回空气，绝不触发
@@ -661,6 +661,18 @@ func (w *World) BlockAtLoaded(x, y, z int) (uint16, bool) {
 func (w *World) BlockAtNoLoad(x, y, z int) uint16 {
 	state, _ := w.BlockAtLoaded(x, y, z)
 	return state
+}
+
+// BlockPairNoLoad 在单次世界读锁与单次区块读锁内读取同列 (x, z) 上两个高度的方块状态，
+// 区块未加载或坐标越界返回空气。
+func (w *World) BlockPairNoLoad(x, y1, y2, z int) (uint16, uint16) {
+	w.mu.RLock()
+	chunk := w.chunks[ChunkPos{X: x >> 4, Z: z >> 4}]
+	w.mu.RUnlock()
+	if chunk == nil {
+		return AirBlock, AirBlock
+	}
+	return chunk.GetBlockStatePair(x&15, y1, y2, z&15)
 }
 
 // BlockAt 返回世界坐标处方块的方块状态；超出世界高度或区块不可用时返回空气。

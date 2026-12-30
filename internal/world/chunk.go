@@ -250,6 +250,16 @@ func (c *Chunk) GetBlockState(x, y, z int) uint16 {
 	return state
 }
 
+// GetBlockStatePair 在单次读锁内读取同一列 (x, z) 上两个高度的方块状态，
+// 供传送门、脚部/头部环境检测等热路径减少锁竞争与重复查表。
+func (c *Chunk) GetBlockStatePair(x, y1, y2, z int) (uint16, uint16) {
+	c.mu.RLock()
+	s1 := c.getBlockStateLocked(x, y1, z)
+	s2 := c.getBlockStateLocked(x, y2, z)
+	c.mu.RUnlock()
+	return s1, s2
+}
+
 // CopyColumn 把 (x, z) 列上 y ∈ [y1, y2] 闭区间内的方块状态按从低到高的顺序
 // 写入 dst（最多 len(dst) 个），返回写入数量。单次加锁读取；越界位置写入空气。
 func (c *Chunk) CopyColumn(x, y1, y2, z int, dst []uint16) int {
@@ -433,6 +443,39 @@ func (c *Chunk) Column(x, z int) Column {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.columnLocked(x, z)
+}
+
+// ColumnRow 在单次读锁内批量填充本区块 localZ 行的全部 16 列信息；若该行存在尚未
+// 计算的缓存项，则自动升级写锁一次性补齐，供地图渲染等按行扫描路径消除逐像素加锁。
+func (c *Chunk) ColumnRow(z int, dst *[SectionSize]Column) {
+	if z < 0 || z >= SectionSize {
+		*dst = [SectionSize]Column{}
+		return
+	}
+	rowBase := z << 4
+	c.mu.RLock()
+	if c.heights != nil {
+		allCached := true
+		for x := 0; x < SectionSize; x++ {
+			topValue := c.heights.top[rowBase|x]
+			solidValue := c.heights.solid[rowBase|x]
+			if topValue == 0 || solidValue == 0 {
+				allCached = false
+				break
+			}
+			dst[x] = c.columnFromValuesLocked(x, z, topValue, solidValue)
+		}
+		if allCached {
+			c.mu.RUnlock()
+			return
+		}
+	}
+	c.mu.RUnlock()
+	c.mu.Lock()
+	for x := 0; x < SectionSize; x++ {
+		dst[x] = c.columnLocked(x, z)
+	}
+	c.mu.Unlock()
 }
 
 // columnLocked 返回列信息，必要时计算并填充缓存。调用方必须持有写锁。

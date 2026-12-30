@@ -160,13 +160,8 @@ func isCampfireState(state uint16) bool {
 // 普通营火 1 点、灵魂营火 2 点。调用方按每 tick 尝试结算，实际频率由
 // 0.5 秒受击无敌帧限制。脚部高度取 floor(y)，与玩家/生物站在营火顶面
 // （约 y+0.4375）时的方块坐标一致。
-func standingCampfireDamage(w *world.World, x, y, z float64) (float32, bool) {
-	if w == nil {
-		return 0, false
-	}
-	bx, by, bz := int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))
-	state := w.BlockAtNoLoad(bx, by, bz)
-	if !campfireLitOf(state) {
+func standingCampfireDamageState(state uint16) (float32, bool) {
+	if state == world.AirBlock || !campfireLitOf(state) {
 		return 0, false
 	}
 	name, ok := registry.BlockNameByState(state)
@@ -179,14 +174,18 @@ func standingCampfireDamage(w *world.World, x, y, z float64) (float32, bool) {
 	return campfireStandingDamage, true
 }
 
-// standingCauldrons 一次读取脚部方块并同时判定岩浆锅/水炼药锅，避免热路径
-// 对同一坐标重复读取方块与重复二分查找方块名。
-func standingCauldrons(w *world.World, x, y, z float64) (lava, water bool) {
+func standingCampfireDamage(w *world.World, x, y, z float64) (float32, bool) {
 	if w == nil {
+		return 0, false
+	}
+	return standingCampfireDamageState(w.BlockAtNoLoad(int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))))
+}
+
+func standingCauldronsState(state uint16) (lava, water bool) {
+	if state == world.AirBlock {
 		return false, false
 	}
-	name, ok := registry.BlockNameByState(w.BlockAtNoLoad(
-		int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))))
+	name, ok := registry.BlockNameByState(state)
 	if !ok {
 		return false, false
 	}
@@ -197,6 +196,15 @@ func standingCauldrons(w *world.World, x, y, z float64) (lava, water bool) {
 		return false, true
 	}
 	return false, false
+}
+
+// standingCauldrons 一次读取脚部方块并同时判定岩浆锅/水炼药锅，避免热路径
+// 对同一坐标重复读取方块与重复二分查找方块名。
+func standingCauldrons(w *world.World, x, y, z float64) (lava, water bool) {
+	if w == nil {
+		return false, false
+	}
+	return standingCauldronsState(w.BlockAtNoLoad(int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))))
 }
 
 // registerCampfire 注册（或返回已有的）营火运行时状态。

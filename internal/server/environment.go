@@ -309,7 +309,8 @@ func (s *session) tickEnvironment(server *Server, players []*session) {
 	// 而不是只看脚部与上方一格。
 	blocks := environmentInBox(w, playerBox(x, y, z))
 	inFire, inWater, inLava := blocks.fire, blocks.water, blocks.lava
-	inLavaCauldron, inWaterCauldron := standingCauldrons(w, x, y, z)
+	feetState := w.BlockAtNoLoad(int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z)))
+	inLavaCauldron, inWaterCauldron := standingCauldronsState(feetState)
 
 	// 岩浆：点燃 15 秒 + 结算岩浆伤害（无敌帧限制频率）。
 	if inLava {
@@ -335,7 +336,7 @@ func (s *session) tickEnvironment(server *Server, players []*session) {
 	}
 	// 营火/灵魂营火：站在点燃的营火上受到火焰伤害（原版 CampfireBlock 的
 	// entityInside；1 点/2 点，伤害频率由 0.5 秒受击无敌帧限制）。
-	if damage, ok := standingCampfireDamage(w, x, y, z); ok {
+	if damage, ok := standingCampfireDamageState(feetState); ok {
 		server.damagePlayerWithMessage(s, damage, "campfire", 0, server.campfireDamageTypeID, nil,
 			"%s walked into a campfire")
 	}
