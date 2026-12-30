@@ -148,6 +148,54 @@
   `maxDataStorageBytes`，超限写入被拒绝并回滚，不破坏既有数据。
 - 回归：`TestSecurityDataStorageConcurrentSaveAndSizeLimit`。
 
+### 15. 组件、协议与数据解析边界（第四轮）
+
+- 文本组件/对话框组件递归深度受限：协议 `bundle_contents` 等嵌套组件、
+  服务端 `tellraw` 解析限制嵌套深度（16 层），对话框内联 NBT 字符串及
+  键名截断至 32767 字节，防止栈溢出/超大包。
+- 协议解析拒绝非有限浮点：`MoveVehicle` 位置/旋转、`UseItem` 朝向、
+  `UseItemOn` 非法手部值；`DecodeBool` 拒绝负偏移；`DecodeCustomClickAction`
+  校验 UTF-8 ID 与 NBT 完整性。
+- 数据/存档解析补界：`mcnbt`/SNBT 限制递归深度并正确转义 SNBT 键名；
+  结构池元素嵌套上限 16 层；区域日志拒绝可溢出的 `writeOffset`；
+  物品 `Damage`/`Repair` 避免 `int32` 溢出。
+- 回归：`TestSecurityRound4ComponentNestingLimit`、
+  `TestSecurityRound4MoveVehicleAndUseItemRejectNonFinite`、
+  `TestSecurityRound4DecodeBoolAndCustomClickAction`、
+  `TestSecurityRound4SNBTKeyEscapingAndDepthLimit`、
+  `TestSecurityRound4PoolElementNestingLimit`、
+  `TestSecurityRound4RegionJournalOffsetOverflow`、
+  `TestSecurityRound4DamageAndRepairNoInt32Overflow`。
+
+### 16. 快照、地图、命令与运维资源上限（第四轮）
+
+- 世界快照：`SaveSnapshot` ID 仅允许安全文件名（拒绝路径分隔/`..`），
+  内存快照深拷贝方块实体列表/蜂群数据并校验目标维度，防止跨维度还原与
+  数据别名污染（`TestSecurityRound4SnapshotIDValidation`、
+  `TestSecurityRound4MemorySnapshotDeepCopyAndDimensionCheck`）。
+- 地图与动态内容：全局地图状态上限 4096，增量保存限制；聊天 RSA 公钥长度
+  限定 2048–4096 位、公钥字节上限 1024；Prometheus 指标跳过 NaN/Inf 并记录
+  GC STW 累计时间。
+- 命令/世界资源限制：`/spreadplayers` 范围 10000、目标组 256、探测区块 128；
+  `/forceload` 单维度 256 / 全局 512；自定义 BossBar 256 个且 ID ≤128 字节；
+  `/stopwatch` 256 个且 ID ≤128 字节；`/tnt` 同时存在 ≤512 个、每 tick 爆炸
+  ≤16 次；命令方块每 tick 预算限制；流体计划刻总数上限 262144。
+- 运维与管理面：休眠唤醒/空闲卸载并发保护；登录/配置流程中的 UUID 封禁与
+  白名单校验；RCON 每 IP 连接上限；配置文件读取限长；速率限制表满时优先
+  淘汰健康桶而非已耗尽攻击者桶（`TestSecurityRound4RateLimiterEvictsHealthyBeforeExhausted`）；
+  Velocity `ban-ip` 参数校验；配方书锁与数据包配方软链接/大小校验；
+  RegionScheduler 生命周期/队列边界加固。
+
+### 17. 容器、实体与交互边界（第四轮）
+
+- 修复织布机/制图台/切石机/锻造台 Shift-click 复制漏洞：按目标槽位堆叠上限
+  校验交换/合并数量（`TestSecurityRound4TellrawDepthLimit` 同批回归）。
+- 资源包 URL 仅允许 `http/https`、SHA-1 必须为 40 位十六进制；服务器链接
+  拒绝 `file://` 等非安全协议（`TestSecurityRound4ResourcePackAndServerLinksURLValidation`）。
+- 容器点击/商人交易、落方块与流体更新增加边界与预算检查；对话框内联 NBT
+  截断（`TestSecurityRound4DialogInlineNBTStringTruncation`）；会话生命周期
+  与玩家交互路径补充参数校验。
+
 ## 仍存在的风险
 
 - 默认 `online_mode=false` 的离线模式仍按用户名派生 UUID；启动时若离线
@@ -184,3 +232,6 @@ go test -race ./... -count=1 -timeout=20m
 - `internal/world/storage_test.go`（区块扇区偏移、畸形方块实体与解压上限）
 - `internal/server/world_agent_api_test.go`（Agent HTTP API 认证与并发）
 - `internal/protocol/entity_test.go`、`internal/protocol/frame_test.go`（朝向与压缩帧）
+- `internal/server/security_round4_test.go`、`internal/protocol/security_round4_test.go`、
+  `internal/item/security_round4_test.go`、`internal/world/region_security_round4_test.go`、
+  `internal/world/vanilla/data_security_round4_test.go`（第四轮安全回归）
