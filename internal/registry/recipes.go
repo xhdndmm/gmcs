@@ -89,9 +89,9 @@ func matchTransmute(grid []int32) (TransmuteRecipe, int32, bool) {
 	return TransmuteRecipe{}, 0, false
 }
 
-// matchShaped 尝试全部有序配方（含镜像与偏移放置）。
-func matchShaped(grid []int32, width, height int32) (ShapedRecipe, bool) {
-	for _, recipe := range ShapedRecipes {
+// MatchShapedSlice 在给定的有序配方列表中匹配合成格（含镜像与偏移放置）。
+func MatchShapedSlice(recipes []ShapedRecipe, grid []int32, width, height int32) (ShapedRecipe, bool) {
+	for _, recipe := range recipes {
 		if recipe.Width > width || recipe.Height > height {
 			continue
 		}
@@ -103,6 +103,11 @@ func matchShaped(grid []int32, width, height int32) (ShapedRecipe, bool) {
 		}
 	}
 	return ShapedRecipe{}, false
+}
+
+// matchShaped 尝试全部有序配方（含镜像与偏移放置）。
+func matchShaped(grid []int32, width, height int32) (ShapedRecipe, bool) {
+	return MatchShapedSlice(ShapedRecipes, grid, width, height)
 }
 
 // matchShapedAt 在给定偏移下匹配一次；mirror 表示水平镜像图案。
@@ -155,6 +160,11 @@ func shapedFitsAt(recipe ShapedRecipe, grid []int32, width, height, ox, oy int32
 
 // matchShapeless 尝试全部无序配方（多重集匹配，忽略位置与顺序）。
 func matchShapeless(grid []int32, width, height int32) (ShapelessRecipe, bool) {
+	return MatchShapelessSlice(ShapelessRecipes, grid, width, height)
+}
+
+// MatchShapelessSlice 在给定的无序配方列表中匹配合成格。
+func MatchShapelessSlice(recipes []ShapelessRecipe, grid []int32, width, height int32) (ShapelessRecipe, bool) {
 	// 统计网格中的非空物品。
 	var items []int32
 	for _, id := range grid {
@@ -165,7 +175,7 @@ func matchShapeless(grid []int32, width, height int32) (ShapelessRecipe, bool) {
 	if len(items) == 0 {
 		return ShapelessRecipe{}, false
 	}
-	for _, recipe := range ShapelessRecipes {
+	for _, recipe := range recipes {
 		if len(recipe.Ingredients) != len(items) {
 			continue
 		}

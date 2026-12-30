@@ -220,6 +220,10 @@ func (b craftSlotBacking) gridWithWorking(working []item.Stack) []item.Stack {
 // craftingResultOfGrid 按合成格内容（width×width，行主序）匹配配方并返回产物；
 // grid 不会被修改。合成窗口的结果槽与合成器共用这一入口。
 func craftingResultOfGrid(grid []item.Stack, width int) item.Stack {
+	return craftingResultOfGridWithServer(nil, grid, width)
+}
+
+func craftingResultOfGridWithServer(s *Server, grid []item.Stack, width int) item.Stack {
 	ids := make([]int32, len(grid))
 	for i, stack := range grid {
 		if !stack.IsEmpty() {
@@ -239,7 +243,16 @@ func craftingResultOfGrid(grid []item.Stack, width int) item.Stack {
 	if recipe, ok := specialCrafting(grid); ok {
 		return recipe.result
 	}
-	result, ok := registry.MatchCraftingResult(ids, int32(width), int32(width))
+	var (
+		result registry.CraftedResult
+		ok     bool
+	)
+	if s != nil {
+		result, ok = s.matchCustomCrafting(ids, int32(width), int32(width))
+	}
+	if !ok {
+		result, ok = registry.MatchCraftingResult(ids, int32(width), int32(width))
+	}
 	if !ok {
 		return item.Empty()
 	}
@@ -823,7 +836,7 @@ func (s *Server) tickCrafter(w *world.World, dim world.Dimension, pos [3]int) {
 			grid[i] = inputs[i]
 		}
 	}
-	result := craftingResultOfGrid(grid, crafterWidth)
+	result := craftingResultOfGridWithServer(s, grid, crafterWidth)
 	if result.IsEmpty() {
 		return
 	}

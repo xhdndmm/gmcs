@@ -91,6 +91,15 @@ type datapackManager struct {
 	// scheduledMu 保护 /schedule 注册的计划函数（见 functions.go）。
 	scheduledMu        sync.Mutex
 	scheduledFunctions []scheduledFunction
+
+	// 数据包启停状态（/datapack enable|disable）与自定义配方表（见 datapack_recipes.go）。
+	datapackStateMu        sync.RWMutex
+	disabledDatapacks      map[string]bool
+	customRecipesMu        sync.RWMutex
+	customShapedRecipes    []registry.ShapedRecipe
+	customShapelessRecipes []registry.ShapelessRecipe
+	customCookingRecipes   []registry.CookingRecipe
+	recipeBookMu           sync.RWMutex
 }
 
 // msmpManager 封装 MSMP 协议客户端与自定义 Boss 条状态。

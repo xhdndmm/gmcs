@@ -125,7 +125,7 @@ var commands = []commandSpec{
 	{Name: "transfer", ArgName: "host [port]", Level: 3, Node: "gmcs.command.transfer"},
 	{Name: "stopwatch", ArgName: "create|query|restart|remove", Level: 2, Node: "gmcs.command.stopwatch"},
 	{Name: "waypoint", ArgName: "list|modify", Level: 2, Node: "gmcs.command.waypoint"},
-	{Name: "datapack", ArgName: "create|list", Level: 2, Node: "gmcs.command.datapack"},
+	{Name: "datapack", ArgName: "create|list|enable|disable", Level: 2, Node: "gmcs.command.datapack"},
 }
 
 // commandByName 按名查找命令。
@@ -519,7 +519,7 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 		player.tryWrite(protocol.EncodeSystemChat("已保存全部世界。"))
 		slog.Info("worlds saved", "by", player.name)
 	case "reload":
-		if err := s.reloadFunctionDatapack(s.config.WorldDir); err != nil {
+		if err := s.reloadAllDatapacks(); err != nil {
 			player.tryWrite(protocol.EncodeSystemChat("重新加载数据包失败：" + err.Error()))
 			return
 		}

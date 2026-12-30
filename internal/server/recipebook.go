@@ -231,6 +231,44 @@ func (s *Server) buildRecipeBook() {
 			[][]int32{append([]int32(nil), recipe.Template...), append([]int32(nil), recipe.Base...), append([]int32(nil), recipe.Addition...)}, recipe.Name)
 	}
 
+	// 追加数据包自定义配方（data/<ns>/recipe/*.json），使其同步至客户端配方书与 /recipe。
+	customShaped, customShapeless, customCooking := s.customRecipeSnapshots()
+	for i, recipe := range customShaped {
+		appendAdd(protocol.RecipeDisplay{
+			Type:            protocol.RecipeDisplayCraftingShaped,
+			Width:           recipe.Width,
+			Height:          recipe.Height,
+			Ingredients:     shapedDisplayIngredients(recipe),
+			ResultItem:      recipe.Result,
+			ResultCount:     recipe.ResultCount,
+			CraftingStation: craftingTable,
+		}, protocol.RecipeCategoryCraftingMisc, bookRecipe{kind: bookShaped, index: int32(len(registry.ShapedRecipes) + i)}, shapedRequirements(recipe), recipe.Name)
+	}
+	for i, recipe := range customShapeless {
+		appendAdd(protocol.RecipeDisplay{
+			Type:            protocol.RecipeDisplayCraftingShapeless,
+			Ingredients:     copyIngredients(recipe.Ingredients),
+			ResultItem:      recipe.Result,
+			ResultCount:     recipe.ResultCount,
+			CraftingStation: craftingTable,
+		}, protocol.RecipeCategoryCraftingMisc, bookRecipe{kind: bookShapeless, index: int32(len(registry.ShapelessRecipes) + i)}, copyIngredients(recipe.Ingredients), recipe.Name)
+	}
+	for i, recipe := range customCooking {
+		meta, ok := cookingKinds[recipe.Kind]
+		if !ok {
+			continue
+		}
+		appendAdd(protocol.RecipeDisplay{
+			Type:            protocol.RecipeDisplayFurnace,
+			Ingredients:     [][]int32{append([]int32(nil), recipe.Ingredient...)},
+			ResultItem:      recipe.Result,
+			ResultCount:     recipe.ResultCount,
+			CraftingStation: meta.stationID,
+			Duration:        recipe.CookTime,
+			Experience:      float32(recipe.Experience),
+		}, meta.category, bookRecipe{kind: meta.kind, index: int32(len(registry.CookingRecipes) + i)}, [][]int32{append([]int32(nil), recipe.Ingredient...)}, recipe.Name)
+	}
+
 	// 特殊配方（护甲染色/地图复制等）没有 recipe JSON 条目，单独追加显示。
 	specialDisplays := specialBookDisplays(itemID)
 	for i, entry := range specialDisplays {
@@ -251,7 +289,7 @@ func (s *Server) buildRecipeBook() {
 		propertySets = append(propertySets, protocol.PropertySetEntry{Name: set.Name, Items: set.Items})
 	}
 
-	s.recipeBook = &recipeBook{
+	book := &recipeBook{
 		updateRecipes:     protocol.EncodeUpdateRecipes(propertySets, stonecutter),
 		addPacket:         protocol.EncodeRecipeBookAdd(addList, true),
 		addItems:          addList,
@@ -261,8 +299,11 @@ func (s *Server) buildRecipeBook() {
 		specialTargets:    make([][][]int32, len(specialDisplays)),
 	}
 	for i, entry := range specialDisplays {
-		s.recipeBook.specialTargets[i] = entry.Targets
+		book.specialTargets[i] = entry.Targets
 	}
+	s.recipeBookMu.Lock()
+	s.recipeBook = book
+	s.recipeBookMu.Unlock()
 	slog.Info("配方书已构建",
 		"propertySets", len(propertySets), "stonecutter", len(stonecutter), "bookEntries", len(addList), "specialEntries", len(specialDisplays))
 }

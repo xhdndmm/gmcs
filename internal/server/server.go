@@ -834,6 +834,12 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 	server.resolveFallDamageBlocks()
 	server.resolveContainerDefs()
 	server.initFurnaceKinds()
+	if err := server.loadDatapackState(); err != nil {
+		slog.Warn("加载数据包启停状态失败", "error", err)
+	}
+	if err := server.reloadCustomRecipes(); err != nil {
+		slog.Warn("加载数据包自定义配方失败", "error", err)
+	}
 	server.buildRecipeBook()
 	server.furnaces = make(map[containerKey]*furnaceState)
 	server.brewings = make(map[containerKey]*brewingState)
