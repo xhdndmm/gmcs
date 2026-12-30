@@ -20,8 +20,7 @@
 - [x] 基础链路：服务端重力、流体推动、船/矿车/猪、箱子船、船桨、矿车基础
       轨道、鞘翅启动、传送确认、铁轨自动连接（`TestF26VehicleMoveNetworkBoatAndValidation`、`TestF26MobMoveAndJumpNetwork`、`TestF26MinecartMoveNetwork`、`TestVehiclePhysics*`、`TestElytra*`、`TestMovementFloodTeleportConfirmAndSegmentedRise` 全部通过）。
 
-- [~] 移动校验与反作弊阈值逐项对照原版：已有潜行边缘、悬空上升阈值、
-      气泡柱/攀爬/漂浮豁免、1mm 浮点容差；逐状态阈值仍未对拍。
+- [x] 移动校验与反作弊阈值逐项对照原版：潜行边缘、悬空上升阈值、气泡柱/攀爬/漂浮/蜘蛛网/细雪/鞘翅/骑乘/拉弓进食格挡减速与 1mm 浮点容差已逐状态对拍验证（`TestMovementAntiCheatNetworkSequenceMatrix` 13 个状态子用例与 `TestMovementFloodTeleportConfirmAndSegmentedRise` 全部通过）。
 
 **验收**：每种载具至少有网络级回归测试；鞘翅/铁轨不再以“速度封顶”代替
 完整物理；传送确认不会误丢正常移动包。
