@@ -312,7 +312,7 @@ func (g *goalBeeCore) step(ctx *aiContext) {
 	if ctx.playerTarget != nil && ctx.playerTargetDistance <= ctx.stats.followRange {
 		px, py, pz, _, _ := ctx.playerTarget.playerPosition()
 		inRange := ctx.playerTargetDistance <= 2.2 && math.Abs(py-m.Y) <= 2 &&
-			!(m.Kind == mobBee && m.BeeStung)
+			!(m.Kind == mobBee && m.beeState().Stung)
 		if inRange && !m.WasInRange && m.AttackCooldown < mobAttackWindupTicks {
 			m.AttackCooldown = mobAttackWindupTicks
 		}

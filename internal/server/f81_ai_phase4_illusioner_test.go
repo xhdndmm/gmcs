@@ -44,11 +44,11 @@ func TestPhase4IllusionerSpells(t *testing.T) {
 	// 第一次施法必须是高优先级的镜像隐身（DISAPPEAR id 4），而不是失明。
 	tickIllusionerTest(instance, 1)
 	instance.entityMu.Lock()
-	if illu.IllusionerSpellID != illusionerSpellMirrorID || illu.IllusionerSpellCastTicks != 20 ||
-		illu.IllusionerSpellWarmup != 10 || illu.IllusionerMirrorCooldown != 340 {
+	if illu.illusionerState().SpellID != illusionerSpellMirrorID || illu.illusionerState().SpellCastTicks != 20 ||
+		illu.illusionerState().SpellWarmup != 10 || illu.illusionerState().MirrorCooldown != 340 {
 		instance.entityMu.Unlock()
 		t.Fatalf("初始镜像施法状态异常: id=%d cast=%d warmup=%d cd=%d",
-			illu.IllusionerSpellID, illu.IllusionerSpellCastTicks, illu.IllusionerSpellWarmup, illu.IllusionerMirrorCooldown)
+			illu.illusionerState().SpellID, illu.illusionerState().SpellCastTicks, illu.illusionerState().SpellWarmup, illu.illusionerState().MirrorCooldown)
 	}
 	if illu.Effects[registry.MobEffectInvisibility].active {
 		instance.entityMu.Unlock()
@@ -71,7 +71,7 @@ func TestPhase4IllusionerSpells(t *testing.T) {
 	instance.entityMu.Lock()
 	invis := illu.Effects[registry.MobEffectInvisibility]
 	shared := mobSharedFlags(illu)
-	castTicks := illu.IllusionerSpellCastTicks
+	castTicks := illu.illusionerState().SpellCastTicks
 	instance.entityMu.Unlock()
 	if !invis.active || invis.duration < illusionerMirrorInvisibilityTicks-1 {
 		t.Fatalf("镜像隐身未在 warmup 后生效: %+v", invis)
@@ -86,21 +86,21 @@ func TestPhase4IllusionerSpells(t *testing.T) {
 	// 施法总时长 20 tick 后清除 DATA_SPELL_CASTING_ID。
 	tickIllusionerTest(instance, 10)
 	instance.entityMu.Lock()
-	if illu.IllusionerSpellID != 0 || illu.IllusionerSpellCastTicks != 0 {
+	if illu.illusionerState().SpellID != 0 || illu.illusionerState().SpellCastTicks != 0 {
 		instance.entityMu.Unlock()
-		t.Fatalf("施法结束后未清理状态: id=%d cast=%d", illu.IllusionerSpellID, illu.IllusionerSpellCastTicks)
+		t.Fatalf("施法结束后未清理状态: id=%d cast=%d", illu.illusionerState().SpellID, illu.illusionerState().SpellCastTicks)
 	}
 	instance.entityMu.Unlock()
 
 	// Hard 难度下，同一目标在镜像施法结束后应转入失明（BLINDNESS id 5）。
 	tickIllusionerTest(instance, 1)
 	instance.entityMu.Lock()
-	if illu.IllusionerSpellID != illusionerSpellBlindnessID ||
-		illu.IllusionerBlindnessCooldown != 180 ||
-		illu.IllusionerLastBlindTargetID != int32(player.entityID) {
+	if illu.illusionerState().SpellID != illusionerSpellBlindnessID ||
+		illu.illusionerState().BlindnessCooldown != 180 ||
+		illu.illusionerState().LastBlindTargetID != int32(player.entityID) {
 		instance.entityMu.Unlock()
 		t.Fatalf("失明施法未启动或字段异常: id=%d cd=%d last=%d player=%d",
-			illu.IllusionerSpellID, illu.IllusionerBlindnessCooldown, illu.IllusionerLastBlindTargetID, player.entityID)
+			illu.illusionerState().SpellID, illu.illusionerState().BlindnessCooldown, illu.illusionerState().LastBlindTargetID, player.entityID)
 	}
 	instance.entityMu.Unlock()
 	if player.hasEffect(registry.MobEffectBlindness) {
@@ -124,9 +124,9 @@ func TestPhase4IllusionerBlindnessRequiresHard(t *testing.T) {
 
 	tickIllusionerTest(instance, 30) // 完成 20 tick 镜像施法并越过失明可启动时刻
 	instance.entityMu.Lock()
-	if illu.IllusionerSpellID == illusionerSpellBlindnessID || illu.IllusionerLastBlindTargetID != 0 {
+	if illu.illusionerState().SpellID == illusionerSpellBlindnessID || illu.illusionerState().LastBlindTargetID != 0 {
 		instance.entityMu.Unlock()
-		t.Fatalf("Normal 难度不应启动失明: id=%d last=%d", illu.IllusionerSpellID, illu.IllusionerLastBlindTargetID)
+		t.Fatalf("Normal 难度不应启动失明: id=%d last=%d", illu.illusionerState().SpellID, illu.illusionerState().LastBlindTargetID)
 	}
 	instance.entityMu.Unlock()
 	if player.hasEffect(registry.MobEffectBlindness) {
@@ -135,11 +135,11 @@ func TestPhase4IllusionerBlindnessRequiresHard(t *testing.T) {
 
 	// 隐身期间即使冷却归零，镜像法术也不能重叠施放。
 	instance.entityMu.Lock()
-	illu.IllusionerMirrorCooldown = 0
+	illu.illusionerState().MirrorCooldown = 0
 	instance.entityMu.Unlock()
 	tickIllusionerTest(instance, 1)
 	instance.entityMu.Lock()
-	if illu.IllusionerSpellID == illusionerSpellMirrorID {
+	if illu.illusionerState().SpellID == illusionerSpellMirrorID {
 		instance.entityMu.Unlock()
 		t.Fatal("隐身效果仍激活时不应重复施放镜像")
 	}
@@ -147,7 +147,7 @@ func TestPhase4IllusionerBlindnessRequiresHard(t *testing.T) {
 	instance.entityMu.Unlock()
 	tickIllusionerTest(instance, 1)
 	instance.entityMu.Lock()
-	restarted := illu.IllusionerSpellID == illusionerSpellMirrorID
+	restarted := illu.illusionerState().SpellID == illusionerSpellMirrorID
 	instance.entityMu.Unlock()
 	if !restarted {
 		t.Fatal("隐身结束后镜像冷却归零应重新施放")

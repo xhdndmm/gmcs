@@ -505,10 +505,10 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 		cx, cz := int(math.Floor(m.X))>>4, int(math.Floor(m.Z))>>4
 		if tx, tz, ok := vanilla.LocateStructure(s.config.WorldSeed, "minecraft:overworld",
 			"minecraft:buried_treasure", cx, cz, 64); ok {
-			m.DolphinGuideX = float64(tx*16 + 8)
-			m.DolphinGuideZ = float64(tz*16 + 8)
-			m.DolphinGuideTicks = 1200
-			m.DolphinGuidePlayer = player.name
+			m.dolphinState().GuideX = float64(tx*16 + 8)
+			m.dolphinState().GuideZ = float64(tz*16 + 8)
+			m.dolphinState().GuideTicks = 1200
+			m.dolphinState().GuidePlayer = player.name
 			m.PersistenceRequired = true
 			consumed = true
 		}

@@ -67,7 +67,7 @@ func snifferSeedDropCount(instance *Server) int32 {
 func snifferStateOf(instance *Server, m *mob) snifferState {
 	instance.entityMu.Lock()
 	defer instance.entityMu.Unlock()
-	return m.SnifferState
+	return m.snifferState().State
 }
 
 // tickSnifferUntilDig 推进 tick 直到出现第一份挖掘掉落，返回掉落发生的
@@ -101,7 +101,7 @@ func TestSnifferDigsSeedsOrPod(t *testing.T) {
 		t.Fatalf("第 %d tick 就掉落，早于挖掘动画 %d tick", droppedAt, snifferDigTicks)
 	}
 	instance.entityMu.Lock()
-	state, cooldown := m.SnifferState, m.SnifferCooldown
+	state, cooldown := m.snifferState().State, m.snifferState().Cooldown
 	instance.entityMu.Unlock()
 	if state != snifferIdling {
 		t.Fatalf("挖掘结束后状态 = %d, want snifferIdling", state)
@@ -128,7 +128,7 @@ func TestSnifferDigCooldownBlocksFurtherDigs(t *testing.T) {
 		}
 	}
 	instance.entityMu.Lock()
-	state, cooldown := m.SnifferState, m.SnifferCooldown
+	state, cooldown := m.snifferState().State, m.snifferState().Cooldown
 	instance.entityMu.Unlock()
 	if state != snifferIdling {
 		t.Fatalf("冷却期间状态 = %d, want snifferIdling", state)
@@ -186,7 +186,7 @@ func TestNonSnifferMobDoesNotDig(t *testing.T) {
 		t.Fatalf("牛产出了 %d 个挖掘掉落, want 0", total)
 	}
 	instance.entityMu.Lock()
-	state, cooldown := cow.SnifferState, cow.SnifferCooldown
+	state, cooldown := cow.snifferState().State, cow.snifferState().Cooldown
 	instance.entityMu.Unlock()
 	if state != snifferIdling || cooldown != 0 {
 		t.Fatalf("牛的状态 = (%d,%d), want (snifferIdling,0)", state, cooldown)

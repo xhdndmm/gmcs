@@ -221,7 +221,7 @@ func TestF29AIRavagerRoarHitsAllNearbyPlayers(t *testing.T) {
 	if ravager == nil {
 		t.Fatal("生成劫掠兽失败")
 	}
-	ravager.RavagerRoarTick = ravagerRoarTriggerTick + 1
+	ravager.ravagerState().RoarTick = ravagerRoarTriggerTick + 1
 	instance.tick()
 
 	healthA, _, _ := playerA.healthStatus()

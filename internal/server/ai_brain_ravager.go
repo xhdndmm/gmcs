@@ -60,22 +60,22 @@ func init() {
 // 近战逻辑。调用方必须持有 entityMu（Brain tick 内）。
 func ravagerStateTick(ctx *aiContext) bool {
 	m := ctx.m
-	attackActive := m.RavagerAttackTick > 0
+	attackActive := m.ravagerState().AttackTick > 0
 	if attackActive {
-		m.RavagerAttackTick--
+		m.ravagerState().AttackTick--
 	}
-	if m.RavagerRoarTick > 0 {
-		m.RavagerRoarTick--
-		if m.RavagerRoarTick == ravagerRoarTriggerTick {
+	if m.ravagerState().RoarTick > 0 {
+		m.ravagerState().RoarTick--
+		if m.ravagerState().RoarTick == ravagerRoarTriggerTick {
 			ravagerRoar(ctx)
 		}
 		finishBrainAction(ctx, false, false)
 		return true
 	}
-	if m.RavagerStunTick > 0 {
-		m.RavagerStunTick--
-		if m.RavagerStunTick == 0 {
-			m.RavagerRoarTick = ravagerRoarDurationTicks
+	if m.ravagerState().StunTick > 0 {
+		m.ravagerState().StunTick--
+		if m.ravagerState().StunTick == 0 {
+			m.ravagerState().RoarTick = ravagerRoarDurationTicks
 			if id, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.ravager.stunned"); ok {
 				ctx.q.envs = append(ctx.q.envs, mobEnvironment{
 					dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z,
@@ -208,19 +208,19 @@ const (
 // 伤害。返回 true 表示本 tick 已接管移动/攻击。
 func ravagerChargeTick(ctx *aiContext) bool {
 	m := ctx.m
-	if m.RavagerChargeCooldown > 0 {
-		m.RavagerChargeCooldown--
+	if m.ravagerState().ChargeCooldown > 0 {
+		m.ravagerState().ChargeCooldown--
 	}
 	nearest := ctx.senses.nearest
 	if nearest == nil {
-		m.RavagerChargeTicks = 0
+		m.ravagerState().ChargeTicks = 0
 		return false
 	}
 	px, py, pz, _, _ := nearest.playerPosition()
-	if m.RavagerChargeTicks > 0 {
-		m.RavagerChargeTicks--
-		if m.RavagerChargeTicks == 0 {
-			m.RavagerChargeCooldown = ravagerChargeCooldown
+	if m.ravagerState().ChargeTicks > 0 {
+		m.ravagerState().ChargeTicks--
+		if m.ravagerState().ChargeTicks == 0 {
+			m.ravagerState().ChargeCooldown = ravagerChargeCooldown
 		}
 		distance := ctx.senses.nearestDistance
 		if distance <= mobAttackRange && math.Abs(py-m.Y) < mobAttackVerticalRange && m.AttackCooldown <= 0 {
@@ -241,13 +241,13 @@ func ravagerChargeTick(ctx *aiContext) bool {
 		finishBrainAction(ctx, true, true)
 		return true
 	}
-	if m.RavagerChargeCooldown <= 0 && m.AttackCooldown <= 0 &&
+	if m.ravagerState().ChargeCooldown <= 0 && m.AttackCooldown <= 0 &&
 		ctx.senses.nearestDistance > ravagerChargeMinRange &&
 		ctx.senses.nearestDistance <= ravagerChargeMaxRange &&
 		attackPathClear(ctx.w, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz) {
-		m.RavagerChargeTicks = ravagerChargeTicks
-		m.RavagerChargeDirX = px - m.X
-		m.RavagerChargeDirZ = pz - m.Z
+		m.ravagerState().ChargeTicks = ravagerChargeTicks
+		m.ravagerState().ChargeDirX = px - m.X
+		m.ravagerState().ChargeDirZ = pz - m.Z
 		finishBrainAction(ctx, false, false)
 		return true
 	}
@@ -268,10 +268,10 @@ func (s *Server) ravagerBlockedByItem(m *mob, player *session, x, y, z float64) 
 		playerID int32
 	)
 	s.entityMu.Lock()
-	if m.RavagerRoarTick == 0 {
-		m.RavagerAttackTick = ravagerAttackDurationTicks
+	if m.ravagerState().RoarTick == 0 {
+		m.ravagerState().AttackTick = ravagerAttackDurationTicks
 		if s.nextRandomFloat24() < 0.5 {
-			m.RavagerStunTick = ravagerStunDurationTicks
+			m.ravagerState().StunTick = ravagerStunDurationTicks
 		} else if player != nil {
 			px, _, pz, _, _ := player.playerPosition()
 			dx, dz := px-x, pz-z

@@ -403,7 +403,7 @@ func TestF46AIRavagerRoarDamagesCowNotVindicator(t *testing.T) {
 		t.Fatal("生成测试生物失败")
 	}
 	instance.entityMu.Lock()
-	ravager.RavagerRoarTick = ravagerRoarTriggerTick + 1
+	ravager.ravagerState().RoarTick = ravagerRoarTriggerTick + 1
 	instance.entityMu.Unlock()
 	instance.tick()
 	if got, want := f46AIMobHealth(instance, cow), mobKinds[mobCow].health-ravagerRoarDamage; got != want {

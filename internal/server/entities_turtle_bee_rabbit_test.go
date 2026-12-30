@@ -268,10 +268,10 @@ func TestBeeWithoutPollenDoesNotPollinate(t *testing.T) {
 	if bee == nil {
 		t.Fatal("生成蜜蜂失败")
 	}
-	bee.BeeNectar = false
-	bee.BeeStay = 0
+	bee.beeState().Nectar = false
+	bee.beeState().Stay = 0
 	// 冷却中的蜜蜂不会扫描花朵，也不会调用授粉。
-	bee.BeeCooldown = 100
+	bee.beeState().Cooldown = 100
 	if instance.tickBee(w, bee) {
 		t.Fatal("冷却中的蜜蜂不应移动")
 	}

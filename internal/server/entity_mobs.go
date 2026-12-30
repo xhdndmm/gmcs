@@ -2527,11 +2527,11 @@ func mobMetadataPackets(m *mob) [][]byte {
 		packets = append(packets, protocol.EncodeEntityMetadataBool(
 			m.ID, protocol.EntityMetadataAllayCanDuplicateIndex, m.DuplicationCooldown <= 0))
 	}
-	if m.Kind == mobIllusioner && m.IllusionerSpellID != 0 {
+	if m.Kind == mobIllusioner && m.illusionerState().SpellID != 0 {
 		// SpellcasterIllager.DATA_SPELL_CASTING_ID（索引 17，Byte）：迟到跟踪
 		// 的玩家需要当前施法手势；施法结束会广播 0 清除。
 		packets = append(packets, protocol.EncodeEntityMetadataByte(
-			m.ID, protocol.EntityMetadataSpellCastingIndex, m.IllusionerSpellID))
+			m.ID, protocol.EntityMetadataSpellCastingIndex, m.illusionerState().SpellID))
 	}
 	if m.Kind == mobAllay && !m.AllayHeld.IsEmpty() {
 		// 迟到跟踪/生成时让客户端看到 Allay 主手携带的物品（AllayHeld 与
@@ -3724,46 +3724,46 @@ func (s *Server) snifferDigLootItem() string {
 func (s *Server) tickSniffer(w *world.World, m *mob, digs *[]pendingSnifferDig) bool {
 	if m.PanicTicks > 0 {
 		// 受击逃跑会打断当前嗅探/挖掘（原版 Sniffer 受伤后停止当前动画）。
-		m.SnifferState = snifferIdling
-		m.SnifferTicks = 0
+		m.snifferState().State = snifferIdling
+		m.snifferState().Ticks = 0
 		return false
 	}
-	switch m.SnifferState {
+	switch m.snifferState().State {
 	case snifferSniffing:
-		if m.SnifferTicks > 0 {
-			m.SnifferTicks--
+		if m.snifferState().Ticks > 0 {
+			m.snifferState().Ticks--
 			return true
 		}
 		if !snifferCanDig(w, m) {
 			// 嗅探结束时脚下已不是可挖掘方块：放弃本次挖掘，不消耗冷却。
-			m.SnifferState = snifferIdling
+			m.snifferState().State = snifferIdling
 			return false
 		}
-		m.SnifferState = snifferDigging
-		m.SnifferTicks = snifferDigTicks
+		m.snifferState().State = snifferDigging
+		m.snifferState().Ticks = snifferDigTicks
 		return true
 	case snifferDigging:
-		if m.SnifferTicks > 0 {
-			m.SnifferTicks--
+		if m.snifferState().Ticks > 0 {
+			m.snifferState().Ticks--
 			return true
 		}
 		*digs = append(*digs, pendingSnifferDig{
 			dim: m.Dim, x: m.X, y: m.Y, z: m.Z, item: s.snifferDigLootItem(),
 		})
-		m.SnifferState = snifferIdling
-		m.SnifferTicks = 0
-		m.SnifferCooldown = snifferDigCooldownTicks
+		m.snifferState().State = snifferIdling
+		m.snifferState().Ticks = 0
+		m.snifferState().Cooldown = snifferDigCooldownTicks
 		return true
 	default: // snifferIdling
-		if m.SnifferCooldown > 0 {
-			m.SnifferCooldown--
+		if m.snifferState().Cooldown > 0 {
+			m.snifferState().Cooldown--
 			return false
 		}
 		if !snifferCanDig(w, m) {
 			return false
 		}
-		m.SnifferState = snifferSniffing
-		m.SnifferTicks = snifferSniffTicks
+		m.snifferState().State = snifferSniffing
+		m.snifferState().Ticks = snifferSniffTicks
 		return true
 	}
 }

@@ -52,7 +52,7 @@ func TestBeeStingDamagesPoisonsAndKillsBee(t *testing.T) {
 		t.Fatalf("抬手期间玩家已受伤：%v", health)
 	}
 	instance.entityMu.Lock()
-	stungDuringWindup := bee.BeeStung
+	stungDuringWindup := bee.beeState().Stung
 	instance.entityMu.Unlock()
 	if stungDuringWindup {
 		t.Fatal("抬手期间蜜蜂已失去螫针")
@@ -75,7 +75,7 @@ func TestBeeStingDamagesPoisonsAndKillsBee(t *testing.T) {
 	}
 
 	instance.entityMu.Lock()
-	stung, stingTicks, alive := bee.BeeStung, bee.BeeStingTicks, !bee.Dead
+	stung, stingTicks, alive := bee.beeState().Stung, bee.beeState().StingTicks, !bee.Dead
 	instance.entityMu.Unlock()
 	if !stung || !alive {
 		t.Fatalf("蜇刺后蜜蜂状态：stung=%v 存活=%v", stung, alive)
@@ -130,7 +130,7 @@ func TestBeeNotAngryDoesNotSting(t *testing.T) {
 		t.Fatal("未激怒的蜜蜂施加了中毒")
 	}
 	instance.entityMu.Lock()
-	stung, dead := bee.BeeStung, bee.Dead
+	stung, dead := bee.beeState().Stung, bee.Dead
 	instance.entityMu.Unlock()
 	if stung || dead {
 		t.Fatalf("未激怒的蜜蜂状态：stung=%v dead=%v", stung, dead)
@@ -157,7 +157,7 @@ func TestBeeStingCreativeImmune(t *testing.T) {
 		t.Fatal("创造模式玩家被施加了中毒")
 	}
 	instance.entityMu.Lock()
-	stung, dead := bee.BeeStung, bee.Dead
+	stung, dead := bee.beeState().Stung, bee.Dead
 	instance.entityMu.Unlock()
 	if stung || dead {
 		t.Fatalf("创造模式玩家未受伤时蜜蜂状态：stung=%v dead=%v", stung, dead)
