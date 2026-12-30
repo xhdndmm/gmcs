@@ -73,6 +73,81 @@
 - `TestSkipNBTDepthLimit` 与 `TestSkipNBTDeepList` 覆盖 512/513 层与
   10 万层输入。
 
+### 8. 创造模式方块实体数据提权与命令方块权限
+
+- 创造模式客户端通过方块实体数据组件注入命令方块/刷怪笼等敏感方块实体时，
+  服务端校验方块实体类型、权限与 NBT 白名单，阻断 `block_entity_data` 提权。
+- 命令方块执行者、数据包标签函数与默认函数执行源的权限级别上限为 2
+  （`Level 2`），不能执行 `/op`、`/stop` 等高权限命令；显式授予的更高权限
+  路径仍按既有权限系统校验。
+- 回归：`TestSecurityCommandBlockLevel2BlocksOp`、
+  `TestSecurityMacroLineCapScheduleDedupAndFunctionPermLevel`。
+
+### 9. NBT / 区块 / 压缩数据资源耗尽
+
+- 网络 NBT 与存档 `mcnbt` 解码限制嵌套深度、元素数量与总字节数，避免深层
+  嵌套栈溢出及恶意长度导致的 CPU/OOM；方块实体槽位/物品数量与解码大小
+  均设上限（`TestDecodeBlockEntitiesRejectsOversizedSlotCount`）。
+- 区块读取校验扇区偏移与缓冲区边界，修复畸形区块数据导致的越界 panic
+  （`TestLoadChunkPayloadOver64KiBAndInvalidSectorOffset`）。
+- 协议解压缓冲采用渐进分配，避免小压缩包声明大解压长度造成约 2 MiB 级别
+  的内存放大；既有 zlib 解压上限继续生效。
+- 回归：`TestZlibDecompressLimit`、`TestChunkPayloadRoundTrip`、
+  `TestDecodeChunkPayloadRejectsCorrupt`、`TestDecodeCompactSectionRejectsMalformed`。
+
+### 10. Execute / 数据包 / 函数 / 计划任务资源上限
+
+- `/execute` 嵌套深度与分叉数受 `maxExecuteNestingDepth`、
+  `maxCommandForkCount` 限制；`execute run function` 同样复用函数递归深度
+  上限，不能绕过限制造成栈溢出（`TestSecurityExecuteRunFunctionRecursionCapped`、
+  `TestSecurityExecuteForkCountCapped`）。
+- 数据包 `.zip` 加载限制条目数量、单文件/总解压大小，防止 zip bomb。
+- 函数标签展开限制总行数，缓存菱形 DAG 展开结果，避免 2^N 指数级展开 OOM
+  （`TestSecurityFlattenFunctionTagsDiamondDAG`）。
+- 函数宏单行展开限制 32 KiB；`/schedule` 默认 `replace` 去重并限制队列长度
+  （`TestSecurityMacroLineCapScheduleDedupAndFunctionPermLevel`）。
+
+### 11. 红石 BFS 与计划刻资源上限
+
+- 红石线传播改为带上限的增量 BFS，避免超大范围红石网络一次性遍历/分配
+  造成 Tick 阻塞与内存峰值。
+- 计划红石刻按目标 tick 分桶，并限制每区块待处理计划刻数量
+  （`maxPendingRedstoneTicksPerChunk`，默认 4096），防止恶意高频红石刷爆
+  全局计划刻队列（`TestSecurityRedstoneTickChunkCapAndBucketedTick`）。
+
+### 12. 载具移动校验与协议包限流
+
+- `MoveVehicle` 增加世界边界、穿墙碰撞、非飞行载具持续上升以及短间隔超速
+  校验；多人共乘时驾驶者更新不再并发写入其他乘客的 `lastMoveTime`，修复
+  数据竞争（`TestSecurityVehicleMoveBorderCollisionRiseAndRace`）。
+- `ClientInformation` 视距切换与 `PingRequest` 使用独立令牌桶限流，避免
+  恶意切换视距触发区块同步风暴或 Ping 回包/广播放大；Play 阶段高频繁重包
+  同样受限（`TestSecurityClientInfoAndPlayPacketRateLimits`）。
+
+### 13. 运维接口、公钥校验与管理面加固
+
+- WebAdmin：玩家名等动态内容仅通过 `textContent` 渲染，修复 innerHTML XSS；
+  `/api/config` 校验 difficulty 等字段，管理认证失败按 IP 限流并返回 429。
+- 管理面（WebAdmin / MSMP 等）：认证失败与高频请求限流；MSMP JSON-RPC 批处理
+  限制最大批次，服务端通知队列满时非阻塞丢弃，避免慢客户端拖住调用方。
+- Agent HTTP API / RCON：补齐认证、来源/请求大小与速率限制及失败保护。
+- 聊天会话公钥：当 `online_mode=true` 且启用 `enforce_secure_profile` 时，
+  Mojang 玩家证书公钥缺失或拉取失败必须 fail-closed，拒绝未验证公钥会话。
+- 配置/敏感文件默认权限收紧；UDP Query challenge 改为无状态时间窗令牌，
+  伪造源 IP 洪泛不会清空合法客户端 challenge，避免放大/内存耗尽。
+- 回归：`TestSecurityMSMPBatchLimitAndAsyncNotify`、`TestSecurityMgmtAuthRateLimit`、
+  `TestSecurityWebAdminConfigDifficultyAndStop`、`TestSecurityWebAdminNoPlayerInnerHTML`、
+  `TestSecurityChatKeySignatureFailClosedWhenEnforced`、
+  `TestSecurityQueryChallengeStatelessNoClearDoS`。
+
+### 14. dataStorage 并发与持久化上限
+
+- `/data storage` 修改与 `saveDataStorage` 在锁内序列化，修复并发读写 map
+  导致的 `concurrent map iteration and map write` panic/数据竞争。
+- 存盘改用同目录临时文件 + fsync + 原子 rename，避免半写文件损坏；限制
+  `maxDataStorageBytes`，超限写入被拒绝并回滚，不破坏既有数据。
+- 回归：`TestSecurityDataStorageConcurrentSaveAndSizeLimit`。
+
 ## 仍存在的风险
 
 - 默认 `online_mode=false` 的离线模式仍按用户名派生 UUID；启动时若离线
@@ -103,4 +178,9 @@ go test -race ./... -count=1 -timeout=20m
 - `internal/protocol/entity_test.go`（非有限朝向）
 - `internal/protocol/frame_test.go`（压缩帧并发完整性）
 - `internal/server/security_test.go`（配置绝对超时、记录清理、慢客户端入队、
-  挥臂额度、同 UUID 重连）
+  挥臂额度、同 UUID 重连、命令方块权限、MSMP/管理认证限流、WebAdmin XSS、
+  公钥 fail-closed、UDP Query challenge、execute 递归/分叉、函数标签/宏/计划
+  任务、红石计划刻、载具移动与限流、dataStorage 并发/上限）
+- `internal/world/storage_test.go`（区块扇区偏移、畸形方块实体与解压上限）
+- `internal/server/world_agent_api_test.go`（Agent HTTP API 认证与并发）
+- `internal/protocol/entity_test.go`、`internal/protocol/frame_test.go`（朝向与压缩帧）
