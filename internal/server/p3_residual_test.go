@@ -143,14 +143,14 @@ func TestP3RavagerChargeStartsAndMoves(t *testing.T) {
 	}
 	stats := mobKinds[mobRavager]
 	instance.entityMu.Lock()
-	m.RavagerChargeTicks = 0
-	m.RavagerChargeCooldown = 0
+	m.ravagerState().ChargeTicks = 0
+	m.ravagerState().ChargeCooldown = 0
 	m.AttackCooldown = 0
 	ctx := instance.resetAIContext(m, w, nil, stats)
 	ctx.senses.nearest = player
 	ctx.senses.nearestDistance = 10
 	ravagerFightTick(ctx)
-	started := m.RavagerChargeTicks
+	started := m.ravagerState().ChargeTicks
 	startX := m.X
 	instance.entityMu.Unlock()
 	if started != ravagerChargeTicks {
@@ -165,7 +165,7 @@ func TestP3RavagerChargeStartsAndMoves(t *testing.T) {
 		instance.entityMu.Unlock()
 	}
 	instance.entityMu.Lock()
-	endX, cooldown, ticks := m.X, m.RavagerChargeCooldown, m.RavagerChargeTicks
+	endX, cooldown, ticks := m.X, m.ravagerState().ChargeCooldown, m.ravagerState().ChargeTicks
 	instance.entityMu.Unlock()
 	if math.Abs(endX-px) >= math.Abs(startX-px) {
 		t.Fatalf("ravager charge did not approach target: x %v -> %v (target %v)", startX, endX, px)

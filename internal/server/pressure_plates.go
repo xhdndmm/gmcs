@@ -183,8 +183,35 @@ func boxesOverlap(a, b world.Box) bool {
 
 // plateSignalStrength 返回检测盒内实体对应的信号强度
 // （原版 getSignalStrength：轻型 >0 → 15；加权 ceil(min(n, maxWeight) × 15 / maxWeight)）。
+func (s *Server) shouldCheckPlateThisTick(dim world.Dimension, pos [3]int) bool {
+	tick := s.gameTicks.Load()
+	if tick <= 0 {
+		return true
+	}
+	key := containerKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]}
+	s.plateCheckMu.Lock()
+	defer s.plateCheckMu.Unlock()
+	if s.plateCheckTick != tick {
+		s.plateCheckTick = tick
+		if s.plateCheckCoords == nil {
+			s.plateCheckCoords = make(map[containerKey]struct{})
+		} else {
+			clear(s.plateCheckCoords)
+		}
+	}
+	if _, seen := s.plateCheckCoords[key]; seen {
+		return false
+	}
+	s.plateCheckCoords[key] = struct{}{}
+	return true
+}
+
 func (s *Server) plateSignalStrength(dim world.Dimension, pos [3]int, info plateInfo) int {
-	count := s.countEntitiesInPlateBox(dim, plateTouchBox(pos[0], pos[1], pos[2]), info.livingOnly)
+	limit := 1
+	if info.kind == plateWeighted && info.maxWeight > 0 {
+		limit = info.maxWeight
+	}
+	count := s.countEntitiesInPlateBoxLimit(dim, plateTouchBox(pos[0], pos[1], pos[2]), info.livingOnly, limit)
 	if count <= 0 {
 		return 0
 	}
@@ -210,6 +237,13 @@ func (s *Server) plateSignalStrength(dim world.Dimension, pos [3]int, info plate
 // （玩家、生物、掉落物、经验球、箭矢）。旁观玩家不计入。
 // 由 tick 路径调用（entityMu 在函数内自行加锁）。
 func (s *Server) countEntitiesInPlateBox(dim world.Dimension, box world.Box, livingOnly bool) int {
+	return s.countEntitiesInPlateBoxLimit(dim, box, livingOnly, math.MaxInt)
+}
+
+func (s *Server) countEntitiesInPlateBoxLimit(dim world.Dimension, box world.Box, livingOnly bool, limit int) int {
+	if limit <= 0 {
+		return 0
+	}
 	count := 0
 	for _, player := range s.playerSnapshot() {
 		if !player.isJoined() || player.dimensionID() != dim {
@@ -221,6 +255,9 @@ func (s *Server) countEntitiesInPlateBox(dim world.Dimension, box world.Box, liv
 		x, y, z, _, _ := player.playerPosition()
 		if boxesOverlap(box, playerBox(x, y, z)) {
 			count++
+			if count >= limit {
+				return count
+			}
 		}
 	}
 	s.entityMu.Lock()
@@ -231,6 +268,9 @@ func (s *Server) countEntitiesInPlateBox(dim world.Dimension, box world.Box, liv
 		}
 		if boxesOverlap(box, mobBox(m.X, m.Y, m.Z)) {
 			count++
+			if count >= limit {
+				return count
+			}
 		}
 	}
 	if livingOnly {
@@ -242,6 +282,9 @@ func (s *Server) countEntitiesInPlateBox(dim world.Dimension, box world.Box, liv
 		}
 		if boxesOverlap(box, itemBoxAt(e.X, e.Y, e.Z)) {
 			count++
+			if count >= limit {
+				return count
+			}
 		}
 	}
 	for _, orb := range s.xpOrbs {
@@ -250,6 +293,9 @@ func (s *Server) countEntitiesInPlateBox(dim world.Dimension, box world.Box, liv
 		}
 		if boxesOverlap(box, xpOrbBoxAt(orb.X, orb.Y, orb.Z)) {
 			count++
+			if count >= limit {
+				return count
+			}
 		}
 	}
 	// 箭矢与经验球同为 0.5×0.5×0.5 碰撞盒。
@@ -259,6 +305,9 @@ func (s *Server) countEntitiesInPlateBox(dim world.Dimension, box world.Box, liv
 		}
 		if boxesOverlap(box, xpOrbBoxAt(arrow.X, arrow.Y, arrow.Z)) {
 			count++
+			if count >= limit {
+				return count
+			}
 		}
 	}
 	return count
@@ -406,7 +455,9 @@ func (s *Server) entityInsideBlocks(w *world.World, dim world.Dimension, box wor
 		cell := [3]int{m.X, m.Y, m.Z}
 		kind := entityInsideBlockFast[m.State]
 		if kind&entityInsideKindPlate != 0 {
-			s.updatePressurePlate(w, dim, cell)
+			if s.shouldCheckPlateThisTick(dim, cell) {
+				s.updatePressurePlate(w, dim, cell)
+			}
 			continue
 		}
 		if kind&entityInsideKindTripwire != 0 {
@@ -417,7 +468,9 @@ func (s *Server) entityInsideBlocks(w *world.World, dim world.Dimension, box wor
 		cell := [3]int{m.X, m.Y, m.Z}
 		kind := entityInsideBlockFast[m.State]
 		if kind&entityInsideKindPlate != 0 {
-			s.updatePressurePlate(w, dim, cell)
+			if s.shouldCheckPlateThisTick(dim, cell) {
+				s.updatePressurePlate(w, dim, cell)
+			}
 			continue
 		}
 		if kind&entityInsideKindTripwire != 0 {

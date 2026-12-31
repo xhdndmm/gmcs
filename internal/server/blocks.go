@@ -398,7 +398,7 @@ func (s *Server) ejectJukeboxRecord(dim world.Dimension, w *world.World, x, y, z
 		return
 	}
 	if err := w.RemoveBlockEntity(x, y, z); err != nil {
-		return
+		slog.Warn("弹出唱片时移除方块实体失败", "x", x, "y", y, "z", z, "err", err)
 	}
 	s.broadcastBlockUpdate(dim, x, y, z, int32(withoutRecord))
 	s.broadcastWorldEvent(dim, [3]int{x, y, z}, levelEventStopJukeboxSong, 0)
@@ -411,7 +411,7 @@ func (s *Server) ejectJukeboxRecord(dim world.Dimension, w *world.World, x, y, z
 func (s *Server) dropJukeboxRecord(dim world.Dimension, w *world.World, x, y, z int) {
 	disc := s.jukeboxRecordAt(w, x, y, z)
 	if err := w.RemoveBlockEntity(x, y, z); err != nil {
-		return
+		slog.Warn("破坏唱片机时移除方块实体失败", "x", x, "y", y, "z", z, "err", err)
 	}
 	s.popJukeboxDisc(dim, x, y, z, disc)
 }
@@ -478,34 +478,42 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	// 右键容器方块：打开窗口（潜行时改为放置，与原版一致）。
 	dim := player.dimensionID()
 	w := s.worldFor(dim)
+	offset := blockFaceOffsets[use.Direction]
+	placeX := use.X + offset[0]
+	placeY := use.Y + offset[1]
+	placeZ := use.Z + offset[2]
+	targetProtected := s.spawnProtected(player, use.X, use.Z)
+	placeProtected := s.spawnProtected(player, placeX, placeZ)
 	// 打火石点燃下界传送门 / 末影之眼填充末地传送门框（不受潜行影响）。
 	current := w.BlockAtNoLoad(use.X, use.Y, use.Z)
 	// 告示牌：原版 ServerPlayerGameMode.useItemOn 先执行方块 useItemOn/
 	// useWithoutItem，再执行物品 useOn；潜行且手持物品时跳过方块交互
 	// （由 tryUseSign 自行判断）。
-	if s.tryUseSign(player, w, dim, use, current) {
+	if !targetProtected && s.tryUseSign(player, w, dim, use, current) {
 		return
 	}
 	if held := player.inventory.Get(player.selectedHotbarSlot()); !held.IsEmpty() {
 		if heldName, ok := registry.ItemName(held.ItemID); ok {
 			switch heldName {
 			case flintAndSteelName:
-				if s.tryUseFlintAndSteel(player, w, use.X, use.Y, use.Z, current) {
-					return
-				}
-				if s.tryUseFlintAndSteelFire(player, w, use, current) {
-					return
+				if !targetProtected && !placeProtected {
+					if s.tryUseFlintAndSteel(player, w, use.X, use.Y, use.Z, current) {
+						return
+					}
+					if s.tryUseFlintAndSteelFire(player, w, use, current) {
+						return
+					}
 				}
 			case enderEyeName:
-				if s.tryPlaceEnderEye(player, w, use.X, use.Y, use.Z, current) {
+				if !targetProtected && s.tryPlaceEnderEye(player, w, use.X, use.Y, use.Z, current) {
 					return
 				}
 			case "minecraft:fire_charge":
-				if s.tryUseFireCharge(player, w, dim, use, current) {
+				if !targetProtected && !placeProtected && s.tryUseFireCharge(player, w, dim, use, current) {
 					return
 				}
 			case "minecraft:end_crystal":
-				if s.placeEndCrystal(player, w, dim, use, current) {
+				if !targetProtected && !placeProtected && s.placeEndCrystal(player, w, dim, use, current) {
 					return
 				}
 			case lodestoneCompassItemName:
@@ -515,105 +523,107 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 			}
 			// 工具物品（剪刀/斧/锹）在方块上的右键交互由 Item.useOn 处理，
 			// 必须排在方块放置主路径之前（见 tryUseToolOnBlock）。
-			if s.tryUseToolOnBlock(player, w, dim, use, current, held) {
+			if !targetProtected && s.tryUseToolOnBlock(player, w, dim, use, current, held) {
 				return
 			}
 		}
 	}
-	// 刷子考古：手持刷子右键 suspicious_sand/suspicious_gravel 开始刷拭
-	// （原版 BrushableBlock.useItemOn；见 brush.go）。
-	if s.tryStartBrushing(player, w, dim, use, current) {
-		return
-	}
-	// 钟：右键敲响并让附近袭击者发光（原版 BellBlockEntity）。
-	if s.tryUseBell(player, w, dim, use.X, use.Y, use.Z, current) {
-		return
-	}
-	// 试炼刷怪笼：右键激活并生成一波生物（见 trial_spawner.go）。
-	if s.tryUseTrialSpawner(player, w, dim, use.X, use.Y, use.Z, current) {
-		return
-	}
-	// 宝库：消耗试炼钥匙并解锁战利品（见 vault.go）。
-	if s.tryUseVault(player, w, dim, use.X, use.Y, use.Z, current) {
-		return
-	}
-	// 蜂箱/蜂巢：满蜜时用玻璃瓶取蜂蜜瓶、用剪刀取蜜脾（原版
-	// BeehiveBlock.useItemOn）。
-	if s.tryUseBeeHive(player, w, dim, use.X, use.Y, use.Z, current) {
-		return
-	}
-	// 唱片机：插入/弹出唱片（原版 JukeboxBlock.useItemOn/useWithoutItem）。
-	if name, ok := s.blockNameOf(current); ok && name == jukeboxBlockName {
-		if s.tryUseJukebox(player, w, dim, use, current) {
+	if !targetProtected {
+		// 刷子考古：手持刷子右键 suspicious_sand/suspicious_gravel 开始刷拭
+		// （原版 BrushableBlock.useItemOn；见 brush.go）。
+		if s.tryStartBrushing(player, w, dim, use, current) {
 			return
 		}
-	}
-	// 右键营火：放入食物 / 空手取出 / 水桶或铲子熄灭（见 campfire.go）。
-	if s.tryCampfireUse(player, w, use, current) {
-		return
-	}
-	// 右键堆肥桶：填入可堆肥物品 / 取出骨粉（原版 ComposterBlock.useItemOn 与
-	// useWithoutItem 的组合语义；潜行不影响）。
-	if name, ok := s.blockNameOf(current); ok && name == composterBlockName {
-		if s.tryComposterUse(player, w, use.X, use.Y, use.Z, current) {
+		// 钟：右键敲响并让附近袭击者发光（原版 BellBlockEntity）。
+		if s.tryUseBell(player, w, dim, use.X, use.Y, use.Z, current) {
 			return
 		}
-	}
-	// 音符盒：右键循环 note 并播放当前乐器音色。
-	if s.tryUseNoteBlock(w, dim, use, current) {
-		return
-	}
-	// 蜡烛：叠加、点燃（原版 CandleBlock.use/useItemOn）。
-	if s.tryUseCandle(player, w, use, current) {
-		return
-	}
-	// 蛋糕：空手右键吃一片（原版 CakeBlock.useWithoutItem）。
-	if s.tryUseCake(player, w, use, current) {
-		return
-	}
-	// 花盆：放入/取出植物（原版 FlowerPotBlock.useItemOn/useWithoutItem）。
-	if s.tryUseFlowerPot(player, w, use, current) {
-		return
-	}
-	// 农业物品（锄头/种子/骨粉）按原版顺序在方块交互之前处理。
-	if s.tryFarmUse(player, w, use, current) {
-		return
-	}
-	// 甜浆果丛：成熟时右键采摘（原版 SweetBerryBushBlock.useWithoutItem）。
-	if s.tryPickSweetBerries(player, w, use, current) {
-		return
-	}
-	// 洞穴藤蔓：右键采摘发光浆果（原版 CaveVinesBlock.useWithoutItem →
-	// CaveVines.use）。与其它方块交互一致：潜行且手持物品时改为放置方块。
-	if held := player.inventory.Get(player.selectedHotbarSlot()); !player.sneaking || held.IsEmpty() {
-		if s.tryPickCaveVines(player, w, use, current) {
+		// 试炼刷怪笼：右键激活并生成一波生物（见 trial_spawner.go）。
+		if s.tryUseTrialSpawner(player, w, dim, use.X, use.Y, use.Z, current) {
 			return
 		}
-	}
-	if s.tryUseCopper(player, w, dim, use, current) {
-		return
-	}
-	// 拴绳右键栅栏：把玩家已拴住的生物系到栅栏绳结（原版 LeadItem.useOn）。
-	if s.tryUseLeashOnFence(player, w, dim, use, current) {
-		return
-	}
-	if name, ok := s.blockNameOf(current); ok && name == respawnAnchorName {
-		if s.tryUseRespawnAnchor(player, w, dim, use, current) {
+		// 宝库：消耗试炼钥匙并解锁战利品（见 vault.go）。
+		if s.tryUseVault(player, w, dim, use.X, use.Y, use.Z, current) {
 			return
 		}
-	}
-	// 架子：右键放入/取出物品（原版 ShelfBlock 的 BlockEntity 交互）；潜行时
-	// 一次只搬运 1 件，非潜行搬运整组，因此不在 !player.sneaking 分支内。
-	if s.tryUseShelf(player, use, current) {
-		return
+		// 蜂箱/蜂巢：满蜜时用玻璃瓶取蜂蜜瓶、用剪刀取蜜脾（原版
+		// BeehiveBlock.useItemOn）。
+		if s.tryUseBeeHive(player, w, dim, use.X, use.Y, use.Z, current) {
+			return
+		}
+		// 唱片机：插入/弹出唱片（原版 JukeboxBlock.useItemOn/useWithoutItem）。
+		if name, ok := s.blockNameOf(current); ok && name == jukeboxBlockName {
+			if s.tryUseJukebox(player, w, dim, use, current) {
+				return
+			}
+		}
+		// 右键营火：放入食物 / 空手取出 / 水桶或铲子熄灭（见 campfire.go）。
+		if s.tryCampfireUse(player, w, use, current) {
+			return
+		}
+		// 右键堆肥桶：填入可堆肥物品 / 取出骨粉（原版 ComposterBlock.useItemOn 与
+		// useWithoutItem 的组合语义；潜行不影响）。
+		if name, ok := s.blockNameOf(current); ok && name == composterBlockName {
+			if s.tryComposterUse(player, w, use.X, use.Y, use.Z, current) {
+				return
+			}
+		}
+		// 音符盒：右键循环 note 并播放当前乐器音色。
+		if s.tryUseNoteBlock(w, dim, use, current) {
+			return
+		}
+		// 蜡烛：叠加、点燃（原版 CandleBlock.use/useItemOn）。
+		if s.tryUseCandle(player, w, use, current) {
+			return
+		}
+		// 蛋糕：空手右键吃一片（原版 CakeBlock.useWithoutItem）。
+		if s.tryUseCake(player, w, use, current) {
+			return
+		}
+		// 花盆：放入/取出植物（原版 FlowerPotBlock.useItemOn/useWithoutItem）。
+		if s.tryUseFlowerPot(player, w, use, current) {
+			return
+		}
+		// 农业物品（锄头/种子/骨粉）按原版顺序在方块交互之前处理。
+		if !placeProtected && s.tryFarmUse(player, w, use, current) {
+			return
+		}
+		// 甜浆果丛：成熟时右键采摘（原版 SweetBerryBushBlock.useWithoutItem）。
+		if s.tryPickSweetBerries(player, w, use, current) {
+			return
+		}
+		// 洞穴藤蔓：右键采摘发光浆果（原版 CaveVinesBlock.useWithoutItem →
+		// CaveVines.use）。与其它方块交互一致：潜行且手持物品时改为放置方块。
+		if held := player.inventory.Get(player.selectedHotbarSlot()); !player.sneaking || held.IsEmpty() {
+			if s.tryPickCaveVines(player, w, use, current) {
+				return
+			}
+		}
+		if s.tryUseCopper(player, w, dim, use, current) {
+			return
+		}
+		// 拴绳右键栅栏：把玩家已拴住的生物系到栅栏绳结（原版 LeadItem.useOn）。
+		if s.tryUseLeashOnFence(player, w, dim, use, current) {
+			return
+		}
+		if name, ok := s.blockNameOf(current); ok && name == respawnAnchorName {
+			if s.tryUseRespawnAnchor(player, w, dim, use, current) {
+				return
+			}
+		}
+		// 架子：右键放入/取出物品（原版 ShelfBlock 的 BlockEntity 交互）；潜行时
+		// 一次只搬运 1 件，非潜行搬运整组，因此不在 !player.sneaking 分支内。
+		if s.tryUseShelf(player, use, current) {
+			return
+		}
 	}
 	if !player.sneaking {
 		// 雕纹书架：右键放入/取出书（原版 ChiseledBookShelfBlock.useItemOn/useWithoutItem）。
-		if s.tryUseChiseledBookshelf(player, w, use, current) {
+		if !targetProtected && s.tryUseChiseledBookshelf(player, w, use, current) {
 			return
 		}
 		// 拉杆/按钮：切换红石状态。
-		if s.handleRedstoneUse(w, use.X, use.Y, use.Z, current) {
+		if !targetProtected && s.handleRedstoneUseBy(player, w, use.X, use.Y, use.Z, current) {
 			return
 		}
 		if def, blockName, ok := s.containerForState(current); ok {
@@ -665,7 +675,9 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 		// 讲台：有书时打开阅读界面；空讲台且手持成书时先放书再打开
 		// （原版 LecternBlock.useItemOn → tryPlaceBook + openMenu）。
 		if hasName && name == "minecraft:lectern" {
-			s.tryUseLectern(player, w, dim, use.X, use.Y, use.Z, current)
+			if !targetProtected {
+				s.tryUseLectern(player, w, dim, use.X, use.Y, use.Z, current)
+			}
 			return
 		}
 		// 右键末影箱：打开玩家自己的末影箱（内容随玩家）。
@@ -674,34 +686,32 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 			return
 		}
 	}
-	offset := blockFaceOffsets[use.Direction]
-	// 炼药锅：玻璃瓶取水（原版 AbstractCauldronBlock 的瓶交互）。
-	if s.tryUseCauldronBottle(player, w, use) {
-		return
+	if !targetProtected {
+		// 炼药锅：玻璃瓶取水（原版 AbstractCauldronBlock 的瓶交互）。
+		if s.tryUseCauldronBottle(player, w, use) {
+			return
+		}
+		// 桶：放置/收集流体（在容器交互之后、方块放置之前，与原版交互顺序一致）。
+		if !placeProtected && s.tryUseBucket(player, w, use) {
+			return
+		}
+		// 活板门：右键开合（原版 TrapDoorBlock.useWithoutItem；潜行时改为放置方块）。
+		if !player.sneaking && s.toggleTrapdoor(player, w, use, current) {
+			return
+		}
+		// 门：右键开合（铁门只能用红石开合，见 toggleDoor）。
+		if !player.sneaking && s.toggleDoor(player, w, use, current) {
+			return
+		}
+		// 栅栏门：右键开合。
+		if !player.sneaking && s.toggleFenceGate(player, w, use, current) {
+			return
+		}
+		// 床：原版右键设置重生点（潜行时改为放置方块）。
+		if !player.sneaking && s.tryUseBed(player, w, dim, use, current) {
+			return
+		}
 	}
-	// 桶：放置/收集流体（在容器交互之后、方块放置之前，与原版交互顺序一致）。
-	if s.tryUseBucket(player, w, use) {
-		return
-	}
-	// 活板门：右键开合（原版 TrapDoorBlock.useWithoutItem；潜行时改为放置方块）。
-	if !player.sneaking && s.toggleTrapdoor(player, w, use, current) {
-		return
-	}
-	// 门：右键开合（铁门只能用红石开合，见 toggleDoor）。
-	if !player.sneaking && s.toggleDoor(player, w, use, current) {
-		return
-	}
-	// 栅栏门：右键开合。
-	if !player.sneaking && s.toggleFenceGate(player, w, use, current) {
-		return
-	}
-	// 床：原版右键设置重生点（潜行时改为放置方块）。
-	if !player.sneaking && s.tryUseBed(player, w, dim, use, current) {
-		return
-	}
-	placeX := use.X + offset[0]
-	placeY := use.Y + offset[1]
-	placeZ := use.Z + offset[2]
 	stack := player.inventory.Get(player.selectedHotbarSlot())
 	if stack.IsEmpty() {
 		return
@@ -721,12 +731,14 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 			if !stack.AdventureCanPlaceOn(current) {
 				return
 			}
+		} else if name == "minecraft:painting" {
+			return
 		}
 	}
 	// 雪层叠加：手持雪球/雪块（及雪层物品）点击未满 8 层的雪层时增加
 	// layers，而不是把新方块放到雪层上方（见 tryStackSnowLayer 的原版说明）。
 	// 放在相邻格边界检查之前：在世界顶层的雪层上叠层不需要上方有空间。
-	if s.tryStackSnowLayer(player, w, dim, use, current, name) {
+	if !targetProtected && s.tryStackSnowLayer(player, w, dim, use, current, name) {
 		advancementTriggerPlacedBlock(s, player, dim, use.X, use.Y, use.Z,
 			w.BlockAtNoLoad(use.X, use.Y, use.Z), stack)
 		return
@@ -734,7 +746,7 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	// 刷怪蛋：生成对应生物（原版 SpawnEggItem.useOn）。该物品不是方块，
 	// 生成位置按自己的规则计算，因此排在上面的 placeY 高度检查之前
 	// （见 spawn_egg.go）。
-	if s.tryUseSpawnEgg(player, w, dim, use, current, name) {
+	if !targetProtected && !placeProtected && s.tryUseSpawnEgg(player, w, dim, use, current, name) {
 		return
 	}
 	if _, ok := world.SectionIndex(placeY); !ok {
@@ -745,22 +757,34 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	// 方块本身，而不是它的相邻格。
 	if replaceableClickedBlock(current, name) {
 		placeX, placeY, placeZ = use.X, use.Y, use.Z
+		placeProtected = targetProtected
 	}
 	// 物品展示框：在点击面相邻空气方块生成空展示框。
-	if (name == "minecraft:item_frame" || name == "minecraft:glow_item_frame") &&
-		s.tryPlaceItemFrame(player, w, dim, use, current) {
-		return
+	if name == "minecraft:item_frame" || name == "minecraft:glow_item_frame" {
+		if placeProtected {
+			player.sendBlockCorrection(placeX, placeY, placeZ)
+			return
+		}
+		if s.tryPlaceItemFrame(player, w, dim, use, current) {
+			return
+		}
 	}
 	// 画：在点击面相邻空气方块生成画实体。
-	if name == "minecraft:painting" && s.tryPlacePainting(player, w, dim, use, current) {
-		return
+	if name == "minecraft:painting" {
+		if placeProtected {
+			player.sendBlockCorrection(placeX, placeY, placeZ)
+			return
+		}
+		if s.tryPlacePainting(player, w, dim, use, current) {
+			return
+		}
 	}
 	// 船/矿车：放置载具实体（原版 BoatItem/MinecartItem 的 useOn）。
-	if s.tryPlaceVehicleItem(player, w, dim, name, use) {
+	if !targetProtected && !placeProtected && s.tryPlaceVehicleItem(player, w, dim, name, use) {
 		return
 	}
 	// 半砖：点击同种单半砖时叠成双半砖（放置位置就是被点击的半砖）。
-	if s.tryMergeSlab(player, w, dim, use, current, name) {
+	if !targetProtected && s.tryMergeSlab(player, w, dim, use, current, name) {
 		advancementTriggerPlacedBlock(s, player, dim, use.X, use.Y, use.Z,
 			w.BlockAtNoLoad(use.X, use.Y, use.Z), stack)
 		return
@@ -770,6 +794,10 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 		// placeDoor 按点击面计算门格，不采用上面的 placeX/placeY/placeZ，
 		// 因此触发进度时使用同一组坐标。
 		doorX, doorY, doorZ := use.X+offset[0], use.Y+offset[1], use.Z+offset[2]
+		if s.spawnProtected(player, doorX, doorZ) {
+			player.sendBlockCorrection(doorX, doorY, doorZ)
+			return
+		}
 		if s.placeDoor(player, w, dim, use, name) {
 			advancementTriggerPlacedBlock(s, player, dim, doorX, doorY, doorZ,
 				w.BlockAtNoLoad(doorX, doorY, doorZ), stack)
@@ -778,6 +806,10 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	}
 	// 床：占两格（脚格在点击位置、头格在 facing 方向）。
 	if _, isBed := registry.PlacementBeds[name]; isBed {
+		if placeProtected {
+			player.sendBlockCorrection(placeX, placeY, placeZ)
+			return
+		}
 		_, _, _, bedYaw, _ := player.playerPosition()
 		if s.placeBed(player, w, dim, placeX, placeY, placeZ, name, bedYaw) {
 			advancementTriggerPlacedBlock(s, player, dim, placeX, placeY, placeZ,
@@ -809,6 +841,10 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	_, _, _, placeYaw, placePitch := player.playerPosition()
 	// 栅栏门：单格，朝向按玩家水平朝向，通电位置直接以打开状态放置。
 	if _, isGate := registry.PlacementFenceGates[name]; isGate {
+		if placeProtected {
+			player.sendBlockCorrection(placeX, placeY, placeZ)
+			return
+		}
 		if s.placeFenceGate(player, w, dim, placeX, placeY, placeZ, name, placeYaw) {
 			advancementTriggerPlacedBlock(s, player, dim, placeX, placeY, placeZ,
 				w.BlockAtNoLoad(placeX, placeY, placeZ), stack)
@@ -998,6 +1034,9 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 		(isWaterState(existing) || concreteAdjacentWater(w, placeX, placeY, placeZ)) {
 		state = concrete
 	}
+	if isOperatorOnlyBlockName(name) && (player == nil || s.opLevel(player.name) < 2 || player.gameModeID() != uint8(config.GameModeCreative)) {
+		return
+	}
 	if !w.SetBlockLoaded(placeX, placeY, placeZ, state) {
 		return
 	}
@@ -1009,7 +1048,7 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	if placedName, ok := s.blockNameOf(state); ok && isPlayerHeadBlockName(placedName) {
 		s.placePlayerHeadBlockEntity(w, placeX, placeY, placeZ, stack)
 	}
-	s.applyPlacedBlockEntityData(w, dim, [3]int{placeX, placeY, placeZ}, stack)
+	s.applyPlacedBlockEntityData(player, w, dim, [3]int{placeX, placeY, placeZ}, stack)
 	// F45：方块放置音效只新增广播，不改变放置流程或优先级。
 	s.playBlockPlaceSoundF45(dim, placeX, placeY, placeZ, state)
 	if isOxidizableCopperState(state) {
@@ -1429,10 +1468,9 @@ func (s *Server) tryUseCake(player *session, w *world.World, use protocol.UseIte
 	if !player.inventory.Get(player.selectedHotbarSlot()).IsEmpty() {
 		return false // 只处理空手：手持物品时先走物品使用/方块放置
 	}
-	if !player.eatCakeSlice() {
+	if !player.canEatCake() {
 		return true
 	}
-	player.awardCustomStat(protocol.CustomStatEatCakeSlice, 1)
 	// bites 达到最大值时最后一片被吃掉，方块移除（原版 removeBlock）。
 	nextState := world.AirBlock
 	if bites < cakeMaxBites {
@@ -1441,6 +1479,11 @@ func (s *Server) tryUseCake(player *session, w *world.World, use protocol.UseIte
 	if !w.SetBlockLoaded(use.X, use.Y, use.Z, nextState) {
 		return true
 	}
+	if !player.eatCakeSlice() {
+		_ = w.SetBlockLoaded(use.X, use.Y, use.Z, current)
+		return true
+	}
+	player.awardCustomStat(protocol.CustomStatEatCakeSlice, 1)
 	dim := player.dimensionID()
 	s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(nextState))
 	// 比较器输出随剩余片数变化（见 cakeAnalogSignal），需要刷新周围的红石消费方。
@@ -1448,6 +1491,13 @@ func (s *Server) tryUseCake(player *session, w *world.World, use protocol.UseIte
 	health, food, saturation := player.healthStatus()
 	player.tryWrite(protocol.EncodeUpdateHealth(health, food, saturation))
 	return true
+}
+
+// canEatCake 报告玩家当前是否可以吃一片蛋糕（未死亡且饥饿值未满）。
+func (s *session) canEatCake() bool {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	return !s.dead.Load() && s.food < maxPlayerFood
 }
 
 // eatCakeSlice 应用一片蛋糕的饥饿恢复（原版 FoodData.eat(2, 0.1F)）。
@@ -1596,6 +1646,13 @@ func (s *Server) handleSetCreativeSlot(player *session, slot int, itemID int32, 
 		slog.Debug("未知的物品 ID", "name", player.name, "itemID", itemID)
 		return
 	}
+	if s.opLevel(player.name) < 2 {
+		if isOperatorOnlyItemName(name) {
+			slog.Warn("非 OP 创造模式玩家尝试获取管理员专属物品，已拒绝", "name", player.name, "item", name)
+			return
+		}
+		components = stripPrivilegedCreativeComponents(components)
+	}
 	stack, err := item.FromName(name, count)
 	if err != nil {
 		return
@@ -1618,6 +1675,13 @@ func (s *Server) dropCreativeTrash(player *session, itemID int32, count int32, p
 	if !ok {
 		return
 	}
+	if s.opLevel(player.name) < 2 {
+		if isOperatorOnlyItemName(name) {
+			slog.Warn("非 OP 创造模式玩家尝试丢弃管理员专属物品，已拒绝", "name", player.name, "item", name)
+			return
+		}
+		components = stripPrivilegedCreativeComponents(components)
+	}
 	stack, err := item.FromName(name, count)
 	if err != nil || stack.Count > stack.MaxStack() {
 		return
@@ -1637,11 +1701,12 @@ func (s *Server) dropCreativeTrash(player *session, itemID int32, count int32, p
 
 // broadcastBlockUpdate 把方块更新发送给指定维度内附近的玩家，并刷新光照。
 func (s *Server) broadcastBlockUpdate(dim world.Dimension, x, y, z int, state int32) {
+	players := s.playerSnapshot()
 	// 与区块帧入队互斥：若区块帧正在发送，先让旧帧进入队列，再让
 	// 方块更新排在它后面；若更新先到，发送方会重新编码区块帧。
 	s.chunkSendMu.Lock()
-	s.broadcastBlockUpdateNoLight(dim, x, y, z, state)
-	s.broadcastLightUpdatesAround(dim, x, z)
+	s.broadcastBlockUpdateNoLightTo(players, dim, x, y, z, state)
+	s.broadcastLightUpdatesAroundTo(players, dim, x, z)
 	s.chunkSendMu.Unlock()
 	// 任何方块变为空气都可能让上方依附方块失去支撑（爆炸、活塞、
 	// 流体等路径不经过玩家破坏入口）。
@@ -1694,6 +1759,7 @@ func (s *Server) broadcastBlockUpdateNoLightTo(players []*session, dim world.Dim
 	packet := protocol.EncodeBlockUpdate(x, y, z, state)
 	bx := float64(x) + 0.5
 	bz := float64(z) + 0.5
+	const maxRangeSq = mobMoveBroadcastRange * mobMoveBroadcastRange
 	chunkPos := world.ChunkPos{X: x >> 4, Z: z >> 4}
 	// 同一个方块更新对所有观察者字节相同：压缩一次后共享同一份只读帧，
 	// 避免每名玩家重复执行 zlib（多人同屏时方块更新/随机刻广播是热点）。
@@ -1703,7 +1769,8 @@ func (s *Server) broadcastBlockUpdateNoLightTo(players []*session, dim world.Dim
 			continue
 		}
 		px, _, pz, _, _ := player.playerPosition()
-		if math.Hypot(px-bx, pz-bz) > mobMoveBroadcastRange {
+		dx, dz := px-bx, pz-bz
+		if dx*dx+dz*dz > maxRangeSq {
 			continue
 		}
 		if player.output == nil {
@@ -1735,6 +1802,7 @@ func (s *Server) broadcastLightUpdatesAroundTo(players []*session, dim world.Dim
 	}
 	bx := float64(x) + 0.5
 	bz := float64(z) + 0.5
+	const maxRangeSq = mobMoveBroadcastRange * mobMoveBroadcastRange
 	for _, lightPacket := range gameWorld.EncodeLightUpdatesAround(x, z) {
 		var frame []byte
 		for _, player := range players {
@@ -1742,7 +1810,8 @@ func (s *Server) broadcastLightUpdatesAroundTo(players []*session, dim world.Dim
 				continue
 			}
 			px, _, pz, _, _ := player.playerPosition()
-			if math.Hypot(px-bx, pz-bz) > mobMoveBroadcastRange {
+			dx, dz := px-bx, pz-bz
+			if dx*dx+dz*dz > maxRangeSq {
 				continue
 			}
 			if player.output == nil {
@@ -3081,4 +3150,48 @@ func (s *Server) clearLodestoneTrackers(dim world.Dimension, x, y, z int) {
 			player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), cleared.AppendSlot(nil)))
 		}
 	}
+}
+
+func isOperatorOnlyBlockName(name string) bool {
+	switch name {
+	case "minecraft:command_block",
+		"minecraft:repeating_command_block",
+		"minecraft:chain_command_block",
+		"minecraft:structure_block",
+		"minecraft:jigsaw":
+		return true
+	default:
+		return false
+	}
+}
+
+func isOperatorOnlyItemName(name string) bool {
+	if isOperatorOnlyBlockName(name) {
+		return true
+	}
+	switch name {
+	case "minecraft:command_block_minecart",
+		"minecraft:debug_stick":
+		return true
+	default:
+		return false
+	}
+}
+
+// stripPrivilegedCreativeComponents 为非 OP 创造模式玩家剥离可注入特权 NBT 的物品组件
+// （minecraft:entity_data=56、minecraft:bucket_entity_data=57、minecraft:block_entity_data=58）。
+func stripPrivilegedCreativeComponents(components []item.RawComponent) []item.RawComponent {
+	if len(components) == 0 {
+		return components
+	}
+	filtered := make([]item.RawComponent, 0, len(components))
+	for _, c := range components {
+		switch c.ID {
+		case 56, 57, item.ComponentBlockEntityData:
+			continue
+		default:
+			filtered = append(filtered, c)
+		}
+	}
+	return filtered
 }

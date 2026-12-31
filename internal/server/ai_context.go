@@ -54,6 +54,7 @@ type aiQueues struct {
 	copperPickups    []pendingCopperPickup
 	copperSources    []pendingCopperSource
 	copperDeliveries []pendingCopperDelivery
+	copperScans      []pendingCopperScan
 	// Phase 3：legacy 尾部对所有生物都会调用末影人放置/拾取/传送；
 	// 放置函数在 kind 判断前消耗一次 nextRandom，必须在 Goal 中保持同样调用。
 	endermanCarryChanges []pendingEndermanBlockChange

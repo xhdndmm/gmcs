@@ -89,7 +89,7 @@ func TestP5MapVanillaNBTInterop(t *testing.T) {
 	}
 	defer instance.closeWorlds()
 	state := &mapState{
-		ID: 3, Scale: 2, Locked: true, Dimension: int(world.DimensionNether),
+		dirty: true, ID: 3, Scale: 2, Locked: true, Dimension: int(world.DimensionNether),
 		CenterX: 123, CenterZ: -456, Colors: make([]byte, mapFilePixels*mapFilePixels),
 	}
 	for i := range state.Colors {
@@ -444,7 +444,7 @@ func TestP5BlockEntityDataMergeBoundaries(t *testing.T) {
 	payload = append(payload, anonymous...)
 	stack, _ := item.FromName("minecraft:chest", 1)
 	stack = stack.WithComponent(item.ComponentBlockEntityData, payload)
-	instance.applyPlacedBlockEntityData(w, world.DimensionOverworld, [3]int{bx, by, bz}, stack)
+	instance.applyPlacedBlockEntityData(nil, w, world.DimensionOverworld, [3]int{bx, by, bz}, stack)
 	stored, err := w.BlockEntityAt(bx, by, bz)
 	if err != nil || stored.TypeID != lecternID || stored.LecternPage != 4 {
 		t.Fatalf("mismatched block_entity_data overwrote entity: %+v err=%v", stored, err)
@@ -949,7 +949,7 @@ func TestP5MapVanillaNBTExtraFieldsRoundTrip(t *testing.T) {
 	}
 	defer instance.closeWorlds()
 	state := &mapState{
-		ID: 7, Scale: 1, Locked: true, Dimension: int(world.DimensionOverworld),
+		dirty: true, ID: 7, Scale: 1, Locked: true, Dimension: int(world.DimensionOverworld),
 		CenterX: 10, CenterZ: 20, Colors: make([]byte, mapFilePixels*mapFilePixels),
 		TrackingPosition: true, UnlimitedTracking: true,
 		Banners: []mapBanner{{Pos: [3]int32{1, 64, 2}, Color: 14, Name: "base"}},

@@ -47,7 +47,16 @@ func (s *Server) snapshotRootDir() string {
 // CreateWorldSnapshot 创建一次增量世界快照：
 // 先将内存脏数据刷盘，再与最新已有快照对比文件大小与修改时间，未变化文件优先通过
 // 硬链接复用磁盘空间（跨文件系统时自动退化为复制），最后原子重命名并按保留策略清理旧快照。
+func isSafeSnapshotID(id string) bool {
+	if id == "" || id == "." || id == ".." || strings.ContainsAny(id, `/\`) {
+		return false
+	}
+	return filepath.Clean(id) == id
+}
+
 func (s *Server) CreateWorldSnapshot() (WorldSnapshotInfo, error) {
+	s.snapshotMu.Lock()
+	defer s.snapshotMu.Unlock()
 	if s.config.WorldDir == "" {
 		return WorldSnapshotInfo{}, fmt.Errorf("world_dir 未配置，无法创建快照")
 	}
@@ -170,8 +179,11 @@ func (s *Server) ListWorldSnapshots() ([]WorldSnapshotInfo, error) {
 		if err != nil {
 			continue
 		}
+		if !isSafeSnapshotID(entry.Name()) {
+			continue
+		}
 		var info WorldSnapshotInfo
-		if json.Unmarshal(raw, &info) != nil || info.ID == "" {
+		if json.Unmarshal(raw, &info) != nil || !isSafeSnapshotID(info.ID) || info.ID != entry.Name() {
 			continue
 		}
 		out = append(out, info)
@@ -187,12 +199,15 @@ func (s *Server) ListWorldSnapshots() ([]WorldSnapshotInfo, error) {
 
 // RestoreWorldSnapshot 将指定快照 ID 的内容回滚覆盖到当前世界目录。
 func (s *Server) RestoreWorldSnapshot(id string) error {
+	s.snapshotMu.Lock()
+	defer s.snapshotMu.Unlock()
 	if s.config.WorldDir == "" {
 		return fmt.Errorf("world_dir 未配置，无法回滚快照")
 	}
-	if id == "" || strings.ContainsAny(id, `/\`) || id == "." || id == ".." {
+	if !isSafeSnapshotID(id) {
 		return fmt.Errorf("非法的快照 ID：%q", id)
 	}
+	s.flushWorldsForSnapshot()
 	snapDir := filepath.Join(s.snapshotRootDir(), id)
 	if _, err := os.Stat(filepath.Join(snapDir, snapshotManifestName)); err != nil {
 		return fmt.Errorf("快照 %q 不存在或不完整：%w", id, err)
@@ -255,6 +270,9 @@ func (s *Server) pruneOldSnapshots(root string, keep int) {
 		return
 	}
 	for _, old := range snaps[keep:] {
+		if !isSafeSnapshotID(old.ID) {
+			continue
+		}
 		_ = os.RemoveAll(filepath.Join(root, old.ID))
 	}
 }

@@ -63,13 +63,14 @@ func lightPropertyOf(state uint16) lightProperty {
 
 // lightIndex 返回方块在 nibble 数组中的字节下标与半字节位置。
 func lightIndex(x, y, z int) (int, uint) {
-	sectionIndex, ok := SectionIndex(y)
-	if !ok {
+	if y < WorldMinY || y >= WorldMinY+WorldHeight {
 		return -1, 0
 	}
-	localY := y - (WorldMinY + sectionIndex*SectionSize)
-	value := blockIndex(x, localY, z)
-	return sectionIndex*lightSectionValues + value/2, uint(value & 1)
+	dy := y - WorldMinY
+	sectionIndex := dy >> 4
+	localY := dy & 15
+	value := (localY << 8) | (z << 4) | x
+	return sectionIndex*lightSectionValues + (value >> 1), uint(value & 1)
 }
 
 func lightAtArray(data []byte, x, y, z int, fallback uint8) uint8 {
@@ -123,24 +124,18 @@ func sectionHasOpaque(s *section) bool {
 	if s == nil {
 		return false
 	}
-	for _, state := range s.storage.palette {
-		if lightPropertyOf(state).opacity > 0 {
-			return true
-		}
-	}
-	return false
+	return s.storage.mayContainState(func(state uint16) bool {
+		return lightPropertyOf(state).opacity > 0
+	})
 }
 
 func sectionHasEmission(s *section) bool {
 	if s == nil {
 		return false
 	}
-	for _, state := range s.storage.palette {
-		if lightPropertyOf(state).emission > 0 {
-			return true
-		}
-	}
-	return false
+	return s.storage.mayContainState(func(state uint16) bool {
+		return lightPropertyOf(state).emission > 0
+	})
 }
 
 // computeLocalLight 只使用当前区块的方块计算天空光/方块光。跨区块边界
@@ -172,28 +167,68 @@ func (c *Chunk) computeLocalLight() {
 			copy(light.sky[base:base+lightSectionValues], fullSkyLightSection[:])
 		}
 		if topOpaqueSec >= 0 {
-			startY := WorldMinY + (topOpaqueSec+1)*SectionSize - 1
 			for x := 0; x < SectionSize; x++ {
+				half := uint(x & 1)
 				for z := 0; z < SectionSize; z++ {
+					xzOff := (z << 4) | x
+					xzByte := (z << 3) | (x >> 1)
 					level := uint8(lightMaxLevel)
-					for y := startY; y >= WorldMinY; y-- {
-						state := c.getBlockStateLocked(x, y, z)
-						opacity := lightPropertyOf(state).opacity
-						if opacity > 0 && y > maxOpaqueY {
-							maxOpaqueY = y
+					for secIdx := topOpaqueSec; secIdx >= 0; secIdx-- {
+						sec := c.sections[secIdx]
+						secBaseY := WorldMinY + (secIdx << 4)
+						secByteBase := secIdx * lightSectionValues
+						if sec == nil {
+							if level == 0 {
+								continue
+							}
+							if level == lightMaxLevel {
+								for ly := SectionSize - 1; ly >= 0; ly-- {
+									idx := secByteBase + (ly << 7) + xzByte
+									if half == 0 {
+										light.sky[idx] = light.sky[idx]&0xF0 | lightMaxLevel
+									} else {
+										light.sky[idx] = light.sky[idx]&0x0F | (lightMaxLevel << 4)
+									}
+								}
+							} else {
+								skyNeedsSpread = true
+								shifted := level << 4
+								for ly := SectionSize - 1; ly >= 0; ly-- {
+									idx := secByteBase + (ly << 7) + xzByte
+									if half == 0 {
+										light.sky[idx] = light.sky[idx]&0xF0 | level
+									} else {
+										light.sky[idx] = light.sky[idx]&0x0F | shifted
+									}
+								}
+							}
+							continue
 						}
-						if opacity >= lightMaxLevel {
-							level = 0
-						} else if level <= opacity {
-							level = 0
-						} else {
-							level -= opacity
-						}
-						if level != 0 {
-							setLightArray(light.sky, x, y, z, level)
-						}
-						if opacity == 0 && level != lightMaxLevel {
-							skyNeedsSpread = true
+						st := &sec.storage
+						for ly := SectionSize - 1; ly >= 0; ly-- {
+							opacity := lightPropertyOf(st.at((ly << 8) | xzOff)).opacity
+							if opacity > 0 {
+								y := secBaseY + ly
+								if y > maxOpaqueY {
+									maxOpaqueY = y
+								}
+							}
+							if opacity >= lightMaxLevel || level <= opacity {
+								level = 0
+							} else {
+								level -= opacity
+							}
+							if level != 0 {
+								idx := secByteBase + (ly << 7) + xzByte
+								if half == 0 {
+									light.sky[idx] = light.sky[idx]&0xF0 | level
+								} else {
+									light.sky[idx] = light.sky[idx]&0x0F | (level << 4)
+								}
+							}
+							if opacity == 0 && level != lightMaxLevel {
+								skyNeedsSpread = true
+							}
 						}
 					}
 				}
@@ -216,11 +251,14 @@ func (c *Chunk) computeLocalLight() {
 			continue
 		}
 		baseY := WorldMinY + secIdx*SectionSize
+		st := &sec.storage
 		for ly := 0; ly < SectionSize; ly++ {
 			y := baseY + ly
+			yOff := ly << 8
 			for z := 0; z < SectionSize; z++ {
+				yzOff := yOff | (z << 4)
 				for x := 0; x < SectionSize; x++ {
-					emission := lightPropertyOf(sec.blockState(blockIndex(x, ly, z))).emission
+					emission := lightPropertyOf(st.at(yzOff | x)).emission
 					if emission == 0 {
 						continue
 					}
@@ -234,7 +272,7 @@ func (c *Chunk) computeLocalLight() {
 		}
 	}
 	if len(queue) > 0 {
-		localLightBFS(light.block, queue, c.getBlockStateLocked)
+		c.localLightBFS(light.block, queue)
 	}
 
 	// 天空光水平传播：高于 maxOpaqueY+1 的所有格天空光均为 15 且透明，
@@ -246,20 +284,29 @@ func (c *Chunk) computeLocalLight() {
 			scanMaxY = WorldMinY + WorldHeight - 1
 		}
 		for y := WorldMinY; y <= scanMaxY; y++ {
+			dy := y - WorldMinY
+			secByteBase := (dy>>4)*lightSectionValues + ((dy & 15) << 7)
 			for z := 0; z < SectionSize; z++ {
+				rowOff := secByteBase + (z << 3)
 				for x := 0; x < SectionSize; x++ {
-					level := lightAtArray(light.sky, x, y, z, 0)
+					b := light.sky[rowOff+(x>>1)]
+					var level uint8
+					if x&1 == 0 {
+						level = b & 0x0F
+					} else {
+						level = b >> 4
+					}
 					if level == 0 {
 						continue
 					}
-					if skyCanImprove(light.sky, c.getBlockStateLocked, x, y, z, level) {
+					if c.skyCanImprove(light.sky, x, y, z, level) {
 						queue = append(queue, lightCell{x: x, y: y, z: z, level: level, sky: true})
 					}
 				}
 			}
 		}
 		if len(queue) > 0 {
-			localLightBFS(light.sky, queue, c.getBlockStateLocked)
+			c.localLightBFS(light.sky, queue)
 		}
 	}
 
@@ -286,22 +333,31 @@ func lightCost(sky bool, dy int, targetOpacity uint8) uint8 {
 	return 1 + targetOpacity
 }
 
-// skyCanImprove 判断某格当前天空光能否通过六邻域提高另一格。
-func skyCanImprove(data []byte, blockAt func(int, int, int) uint16, x, y, z int, level uint8) bool {
+// skyCanImprove 判断某格当前天空光能否通过六邻域提高另一格（调用方持有 c.mu 读锁）。
+func (c *Chunk) skyCanImprove(data []byte, x, y, z int, level uint8) bool {
 	for _, direction := range lightDirections {
 		nx, ny, nz := x+direction[0], y+direction[1], z+direction[2]
 		if nx < 0 || nx >= SectionSize || nz < 0 || nz >= SectionSize ||
 			ny < WorldMinY || ny >= WorldMinY+WorldHeight {
 			continue
 		}
-		// 先比较光照值；开阔天空的邻居通常是 15，直接跳过昂贵的
-		// 方块状态/不透明度查询。水平方向至少衰减 1，向下直射才可能
-		// 保持同级；同级的向下邻居也不会被提高。
-		target := lightAtArray(data, nx, ny, nz, 0)
+		dy := ny - WorldMinY
+		secIdx := dy >> 4
+		ly := dy & 15
+		idx := secIdx*lightSectionValues + (ly << 7) + (nz << 3) + (nx >> 1)
+		var target uint8
+		if nx&1 == 0 {
+			target = data[idx] & 0x0F
+		} else {
+			target = data[idx] >> 4
+		}
 		if target >= level {
 			continue
 		}
-		opacity := lightPropertyOf(blockAt(nx, ny, nz)).opacity
+		var opacity uint8
+		if sec := c.sections[secIdx]; sec != nil {
+			opacity = lightPropertyOf(sec.storage.at((ly << 8) | (nz << 4) | nx)).opacity
+		}
 		cost := lightCost(true, direction[1], opacity)
 		if level > cost && level-cost > target {
 			return true
@@ -310,7 +366,7 @@ func skyCanImprove(data []byte, blockAt func(int, int, int) uint16, x, y, z int,
 	return false
 }
 
-func localLightBFS(data []byte, queue []lightCell, blockAt func(int, int, int) uint16) {
+func (c *Chunk) localLightBFS(data []byte, queue []lightCell) {
 	for head := 0; head < len(queue); head++ {
 		cell := queue[head]
 		for _, direction := range lightDirections {
@@ -319,16 +375,31 @@ func localLightBFS(data []byte, queue []lightCell, blockAt func(int, int, int) u
 				ny < WorldMinY || ny >= WorldMinY+WorldHeight {
 				continue
 			}
-			opacity := lightPropertyOf(blockAt(nx, ny, nz)).opacity
+			dy := ny - WorldMinY
+			secIdx := dy >> 4
+			ly := dy & 15
+			var opacity uint8
+			if sec := c.sections[secIdx]; sec != nil {
+				opacity = lightPropertyOf(sec.storage.at((ly << 8) | (nz << 4) | nx)).opacity
+			}
 			cost := lightCost(cell.sky, direction[1], opacity)
 			if cell.level <= cost {
 				continue
 			}
 			next := cell.level - cost
-			if next <= lightAtArray(data, nx, ny, nz, 0) {
-				continue
+			idx := secIdx*lightSectionValues + (ly << 7) + (nz << 3) + (nx >> 1)
+			b := data[idx]
+			if nx&1 == 0 {
+				if next <= (b & 0x0F) {
+					continue
+				}
+				data[idx] = b&0xF0 | next
+			} else {
+				if next <= (b >> 4) {
+					continue
+				}
+				data[idx] = b&0x0F | (next << 4)
 			}
-			setLightArray(data, nx, ny, nz, next)
 			queue = append(queue, lightCell{x: nx, y: ny, z: nz, level: next, sky: cell.sky})
 		}
 	}
@@ -407,8 +478,12 @@ func (c *Chunk) takeLightDirty() (sky, block []int) {
 	}
 	sky = sortedLightSections(c.light.dirtySky)
 	block = sortedLightSections(c.light.dirtyBlock)
-	c.light.dirtySky = make(map[int]struct{})
-	c.light.dirtyBlock = make(map[int]struct{})
+	if len(c.light.dirtySky) > 0 {
+		clear(c.light.dirtySky)
+	}
+	if len(c.light.dirtyBlock) > 0 {
+		clear(c.light.dirtyBlock)
+	}
 	return sky, block
 }
 
@@ -655,6 +730,50 @@ type queuedLightUpdate struct {
 	oldState, newState uint16
 }
 
+var lightUpdaterPool = sync.Pool{
+	New: func() any {
+		return &lightUpdater{
+			touched: make(map[*Chunk]struct{}, 8),
+		}
+	},
+}
+
+func acquireLightUpdater(w *World, pos ChunkPos, chunk *Chunk) *lightUpdater {
+	u := lightUpdaterPool.Get().(*lightUpdater)
+	u.w = w
+	u.current = pos
+	u.chunk = chunk
+	u.removeQueue = u.removeQueue[:0]
+	u.removeHead = 0
+	u.queue = u.queue[:0]
+	u.queueHead = 0
+	clear(u.touched)
+	return u
+}
+
+func releaseLightUpdater(u *lightUpdater) {
+	if u == nil {
+		return
+	}
+	u.w = nil
+	u.chunk = nil
+	u.current = ChunkPos{}
+	if cap(u.removeQueue) > 32768 {
+		u.removeQueue = nil
+	} else {
+		u.removeQueue = u.removeQueue[:0]
+	}
+	u.removeHead = 0
+	if cap(u.queue) > 32768 {
+		u.queue = nil
+	} else {
+		u.queue = u.queue[:0]
+	}
+	u.queueHead = 0
+	clear(u.touched)
+	lightUpdaterPool.Put(u)
+}
+
 // prepareLightUpdate 为一次方块变化构造增量 updater；没有光照影响或所在
 // 区块未加载时返回 nil。updater 尚未执行任何 BFS，由 step 按预算推进。
 func (w *World) prepareLightUpdate(x, y, z int, oldState, newState uint16) *lightUpdater {
@@ -670,7 +789,7 @@ func (w *World) prepareLightUpdate(x, y, z int, oldState, newState uint16) *ligh
 	}
 	opacityChanged := oldProps.opacity != newProps.opacity
 	emissionChanged := oldProps.emission != newProps.emission
-	pos := ChunkPos{X: floorDiv(x, SectionSize), Z: floorDiv(z, SectionSize)}
+	pos := ChunkPos{X: x >> 4, Z: z >> 4}
 	w.mu.RLock()
 	chunk := w.chunks[pos]
 	w.mu.RUnlock()
@@ -679,12 +798,7 @@ func (w *World) prepareLightUpdate(x, y, z int, oldState, newState uint16) *ligh
 	}
 	chunk.EnsureLight()
 
-	updater := &lightUpdater{
-		w:       w,
-		current: pos,
-		chunk:   chunk,
-		touched: make(map[*Chunk]struct{}),
-	}
+	updater := acquireLightUpdater(w, pos, chunk)
 	for _, sky := range []bool{true, false} {
 		if sky && !opacityChanged {
 			continue // 只有发光属性变化时不会改变天空光
@@ -692,7 +806,7 @@ func (w *World) prepareLightUpdate(x, y, z int, oldState, newState uint16) *ligh
 		if !sky && !opacityChanged && !emissionChanged {
 			continue
 		}
-		oldLevel := chunk.lightAt(sky, floorMod(x, SectionSize), y, floorMod(z, SectionSize))
+		oldLevel := chunk.lightAt(sky, x&15, y, z&15)
 		if oldLevel > 0 {
 			// 移除 BFS 延后到 step 中执行，避免单次方块变化在 Tick 内
 			// 同步扫完整片受影响的区域。
@@ -725,14 +839,45 @@ func (w *World) finalizeLightUpdate(updater *lightUpdater) {
 	}
 }
 
+const (
+	maxSyncLightStepBudget  = 16384
+	maxPendingLightUpdaters = 64
+)
+
+func (w *World) enqueuePendingLightUpdater(updater *lightUpdater) {
+	w.lightQueueMu.Lock()
+	if w.activeLight == nil {
+		w.activeLight = updater
+		w.lightQueueMu.Unlock()
+		return
+	}
+	if len(w.pendingLightUpdaters) < maxPendingLightUpdaters {
+		w.pendingLightUpdaters = append(w.pendingLightUpdaters, updater)
+		w.lightQueueMu.Unlock()
+		return
+	}
+	if w.dirtyLightChunk == nil {
+		w.dirtyLightChunk = make(map[ChunkPos]struct{})
+	}
+	for touched := range updater.touched {
+		w.dirtyLightChunk[ChunkPos{X: touched.X, Z: touched.Z}] = struct{}{}
+	}
+	w.lightQueueMu.Unlock()
+	releaseLightUpdater(updater)
+}
+
 func (w *World) updateLight(x, y, z int, oldState, newState uint16) {
 	updater := w.prepareLightUpdate(x, y, z, oldState, newState)
 	if updater == nil {
 		return
 	}
-	for !updater.step(1 << 30) {
+	updater.stepBudget(maxSyncLightStepBudget)
+	if updater.done() {
+		w.finalizeLightUpdate(updater)
+		releaseLightUpdater(updater)
+		return
 	}
-	w.finalizeLightUpdate(updater)
+	w.enqueuePendingLightUpdater(updater)
 }
 
 // ProcessLightUpdates 按预算推进延迟光照队列，返回本批完成光照变更的区块。
@@ -746,24 +891,39 @@ func (w *World) ProcessLightUpdates(budget int) []ChunkPos {
 	for budget > 0 {
 		w.lightQueueMu.Lock()
 		if w.activeLight == nil {
-			if w.lightQueueHead >= len(w.lightQueue) {
-				w.lightQueue = w.lightQueue[:0]
-				w.lightQueueHead = 0
-				w.lightQueueMu.Unlock()
-				break
+			if len(w.pendingLightUpdaters) > 0 {
+				w.activeLight = w.pendingLightUpdaters[0]
+				w.pendingLightUpdaters[0] = nil
+				w.pendingLightUpdaters = w.pendingLightUpdaters[1:]
+				if len(w.pendingLightUpdaters) == 0 {
+					w.pendingLightUpdaters = nil
+				}
+			} else {
+				if w.lightQueueHead >= len(w.lightQueue) {
+					w.lightQueue = w.lightQueue[:0]
+					w.lightQueueHead = 0
+					clear(w.lightQueueIndex)
+					w.lightQueueMu.Unlock()
+					break
+				}
+				event := w.lightQueue[w.lightQueueHead]
+				w.lightQueueHead++
+				delete(w.lightQueueIndex, [3]int{event.x, event.y, event.z})
+				if w.lightQueueHead >= 64 && w.lightQueueHead*2 >= len(w.lightQueue) {
+					w.lightQueue = append(w.lightQueue[:0], w.lightQueue[w.lightQueueHead:]...)
+					w.lightQueueHead = 0
+					clear(w.lightQueueIndex)
+					for i, item := range w.lightQueue {
+						w.lightQueueIndex[[3]int{item.x, item.y, item.z}] = i
+					}
+				}
+				updater := w.prepareLightUpdate(event.x, event.y, event.z, event.oldState, event.newState)
+				if updater == nil {
+					w.lightQueueMu.Unlock()
+					continue
+				}
+				w.activeLight = updater
 			}
-			event := w.lightQueue[w.lightQueueHead]
-			w.lightQueueHead++
-			if w.lightQueueHead >= 64 && w.lightQueueHead*2 >= len(w.lightQueue) {
-				w.lightQueue = append(w.lightQueue[:0], w.lightQueue[w.lightQueueHead:]...)
-				w.lightQueueHead = 0
-			}
-			updater := w.prepareLightUpdate(event.x, event.y, event.z, event.oldState, event.newState)
-			if updater == nil {
-				w.lightQueueMu.Unlock()
-				continue
-			}
-			w.activeLight = updater
 		}
 		updater := w.activeLight
 		w.lightQueueMu.Unlock()
@@ -775,6 +935,7 @@ func (w *World) ProcessLightUpdates(budget int) []ChunkPos {
 			w.lightQueueMu.Lock()
 			w.activeLight = nil
 			w.lightQueueMu.Unlock()
+			releaseLightUpdater(updater)
 			continue
 		}
 		w.lightQueueMu.Lock()
@@ -789,6 +950,7 @@ func (w *World) ProcessLightUpdates(budget int) []ChunkPos {
 			}
 			w.lightQueueMu.Unlock()
 			w.finalizeLightUpdate(updater)
+			releaseLightUpdater(updater)
 			continue
 		}
 		w.lightQueueMu.Unlock()
@@ -806,7 +968,7 @@ func (w *World) ProcessLightUpdates(budget int) []ChunkPos {
 func (w *World) PendingLightUpdates() int {
 	w.lightQueueMu.Lock()
 	defer w.lightQueueMu.Unlock()
-	pending := len(w.lightQueue) - w.lightQueueHead
+	pending := len(w.lightQueue) - w.lightQueueHead + len(w.pendingLightUpdaters)
 	if w.activeLight != nil && !w.activeLight.done() {
 		pending++
 	}
@@ -1110,12 +1272,7 @@ func (w *World) seedChunkBoundaryLight(chunk *Chunk) {
 	if neighbors[0] == nil && neighbors[1] == nil && neighbors[2] == nil && neighbors[3] == nil {
 		return
 	}
-	updater := &lightUpdater{
-		w:       w,
-		current: pos,
-		chunk:   chunk,
-		touched: make(map[*Chunk]struct{}),
-	}
+	updater := acquireLightUpdater(w, pos, chunk)
 	for index, neighbor := range neighbors {
 		if neighbor == nil {
 			continue
@@ -1269,12 +1426,13 @@ func (w *World) seedChunkBoundaryLight(chunk *Chunk) {
 		chunk.lightMu.RUnlock()
 		neighbor.lightMu.RUnlock()
 	}
-	for !updater.step(1 << 30) {
+	updater.stepBudget(maxSyncLightStepBudget)
+	if updater.done() {
+		w.finalizeLightUpdate(updater)
+		releaseLightUpdater(updater)
+		return
 	}
-	for touched := range updater.touched {
-		touched.touchLightRevision()
-		touched.markLightSettled()
-	}
+	w.enqueuePendingLightUpdater(updater)
 }
 
 // EnableLightStorage / decodeChunkLight 等定义见下方。
@@ -1296,24 +1454,23 @@ func (w *World) EncodeLightUpdatePacket(chunkX, chunkZ int) []byte {
 // 包。方块光/天空光最多传播 15 格，边界光源最多影响相邻一个区块；把邻域
 // 一起编码可避免观察者收到旧光照直到区块重发。
 func (w *World) EncodeLightUpdatesAround(x, z int) [][]byte {
-	cx, cz := floorDiv(x, SectionSize), floorDiv(z, SectionSize)
-	type target struct {
-		chunk *Chunk
-	}
-	targets := make([]target, 0, 9)
+	cx, cz := x>>4, z>>4
+	var targets [9]*Chunk
+	n := 0
 	w.mu.RLock()
 	for dz := -1; dz <= 1; dz++ {
 		for dx := -1; dx <= 1; dx++ {
 			pos := ChunkPos{X: cx + dx, Z: cz + dz}
 			if chunk := w.chunks[pos]; chunk != nil {
-				targets = append(targets, target{chunk: chunk})
+				targets[n] = chunk
+				n++
 			}
 		}
 	}
 	w.mu.RUnlock()
-	packets := make([][]byte, 0, len(targets))
-	for _, target := range targets {
-		if packet := target.chunk.appendLightUpdatePacket(nil); packet != nil {
+	var packets [][]byte
+	for i := 0; i < n; i++ {
+		if packet := targets[i].appendLightUpdatePacket(nil); packet != nil {
 			packets = append(packets, packet)
 		}
 	}
@@ -1328,7 +1485,7 @@ func (w *World) RawBrightnessAt(x, y, z, skyDarken int) (value int, ok bool) {
 	if _, valid := SectionIndex(y); !valid {
 		return 0, false
 	}
-	pos := ChunkPos{X: floorDiv(x, SectionSize), Z: floorDiv(z, SectionSize)}
+	pos := ChunkPos{X: x >> 4, Z: z >> 4}
 	w.mu.RLock()
 	chunk := w.chunks[pos]
 	w.mu.RUnlock()
@@ -1336,7 +1493,7 @@ func (w *World) RawBrightnessAt(x, y, z, skyDarken int) (value int, ok bool) {
 		return 0, false
 	}
 	chunk.EnsureLight()
-	localX, localZ := floorMod(x, SectionSize), floorMod(z, SectionSize)
+	localX, localZ := x&15, z&15
 	chunk.lightMu.RLock()
 	light := chunk.light
 	block := int(chunk.lightValueLocked(light, false, localX, y, localZ))
@@ -1357,7 +1514,7 @@ func (w *World) LightAt(x, y, z int, sky bool) uint8 {
 	if _, ok := SectionIndex(y); !ok {
 		return 0
 	}
-	pos := ChunkPos{X: floorDiv(x, SectionSize), Z: floorDiv(z, SectionSize)}
+	pos := ChunkPos{X: x >> 4, Z: z >> 4}
 	w.mu.RLock()
 	chunk := w.chunks[pos]
 	w.mu.RUnlock()
@@ -1365,5 +1522,5 @@ func (w *World) LightAt(x, y, z int, sky bool) uint8 {
 		return 0
 	}
 	chunk.EnsureLight()
-	return chunk.lightAt(sky, floorMod(x, SectionSize), y, floorMod(z, SectionSize))
+	return chunk.lightAt(sky, x&15, y, z&15)
 }

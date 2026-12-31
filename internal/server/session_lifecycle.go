@@ -368,6 +368,10 @@ func (s *session) tryWritePooled(pf *protocol.PooledFrame) {
 	if pf == nil {
 		return
 	}
+	if s.reconfiguring.Load() {
+		pf.Release()
+		return
+	}
 	_ = s.writePooledFrame(pf)
 }
 
@@ -424,7 +428,11 @@ func (s *session) writePackets(packets ...[]byte) error {
 			}
 			return s.output.enqueue(frame)
 		}
-		batch := make([]byte, 0, 1024)
+		capHint := 0
+		for _, packet := range packets {
+			capHint += len(packet) + 4
+		}
+		batch := make([]byte, 0, capHint)
 		for _, packet := range packets {
 			frame, err := compressForOutput(packet)
 			if err != nil {
@@ -472,7 +480,7 @@ func (s *session) flushWrites() {
 // tryWriteShared 入队一个已经压缩好的帧。帧内容只读，可由多个会话共享
 // （广播路径压缩一次）；调用方必须保证 output 已启动。
 func (s *session) tryWriteShared(frame []byte) {
-	if s.output == nil {
+	if s.output == nil || s.reconfiguring.Load() {
 		return
 	}
 	if err := s.output.enqueue(frame); err != nil {
@@ -482,6 +490,9 @@ func (s *session) tryWriteShared(frame []byte) {
 
 // tryWrite 尽力发送一个数据包；Play 阶段只入队，失败时关闭连接。
 func (s *session) tryWrite(packet []byte) {
+	if s.reconfiguring.Load() {
+		return
+	}
 	if s.output != nil {
 		frame, err := compressForOutput(packet)
 		if err != nil {
@@ -562,9 +573,6 @@ func (s *session) runLogin() bool {
 		slog.Debug("rejecting invalid username", "remote", s.conn.RemoteAddr(), "name", loginStart.Name)
 		return false
 	}
-	if _, _, wakeErr := s.server.Wake(); wakeErr != nil {
-		slog.Error("登录唤醒休眠服务器失败", "error", wakeErr)
-	}
 	s.name = loginStart.Name
 	// 离线模式：忽略客户端上报的 UUID，按原版规则从用户名推导。
 	s.uuid = protocol.OfflineUUID(s.name)
@@ -578,6 +586,11 @@ func (s *session) runLogin() bool {
 		}
 	}
 	clientAddr := s.clientIP()
+	if s.server.config.VelocityForwardingEnabled && !s.server.rateLimiter.AllowHandshake(clientAddr, time.Now()) {
+		slog.Info("player rejected by forwarded IP rate limit", "name", s.name, "clientIP", clientAddr)
+		_ = s.writeRawPacket(protocol.EncodeLoginDisconnect("Connection throttled! Please wait before reconnecting."))
+		return false
+	}
 	if s.server.isIPBanned(clientAddr) {
 		reason := s.server.ipBanReason(clientAddr)
 		message := "Your IP is banned from this server!"
@@ -588,8 +601,8 @@ func (s *session) runLogin() bool {
 		_ = s.writeRawPacket(protocol.EncodeLoginDisconnect(message))
 		return false
 	}
-	if s.server.isBanned(s.name) {
-		reason := s.server.banReason(s.name)
+	if s.server.isBannedPlayer(s.uuid, s.name) {
+		reason := s.server.banReasonPlayer(s.uuid, s.name)
 		message := "You are banned from this server!"
 		if reason != "" {
 			message += " Reason: " + reason
@@ -602,6 +615,10 @@ func (s *session) runLogin() bool {
 		slog.Info("player rejected by whitelist", "name", s.name, "remote", s.conn.RemoteAddr())
 		_ = s.writeRawPacket(protocol.EncodeLoginDisconnect("You are not white-listed on this server!"))
 		return false
+	}
+	// 仅在通过身份认证、IP/玩家封禁与白名单检查后才唤醒休眠服务器，防止未认证连接反复唤醒。
+	if _, _, wakeErr := s.server.Wake(); wakeErr != nil {
+		slog.Error("登录唤醒休眠服务器失败", "error", wakeErr)
 	}
 	s.entityID = s.server.entityIDs.Add(1)
 

@@ -224,7 +224,7 @@ func (s *SurfaceSystem) surfaceDepth(x, z int) float64 {
 
 // band 等价原版 SurfaceSystem.getBand(x, y, z)。
 func (s *SurfaceSystem) band(x, y, z int) SurfaceBlock {
-	offset := int(math.Round(s.noiseClayBandsOffset.Value(float64(x), 0, float64(z)) * 4))
+	offset := int(math.Floor(s.noiseClayBandsOffset.Value(float64(x), 0, float64(z))*4 + 0.5))
 	n := len(s.clayBands)
 	index := (y + offset + n) % n
 	if index < 0 {
@@ -234,7 +234,7 @@ func (s *SurfaceSystem) band(x, y, z int) SurfaceBlock {
 }
 
 func (s *SurfaceSystem) bandID(x, y, z int) uint16 {
-	offset := int(math.Round(s.noiseClayBandsOffset.Value(float64(x), 0, float64(z)) * 4))
+	offset := int(math.Floor(s.noiseClayBandsOffset.Value(float64(x), 0, float64(z))*4 + 0.5))
 	n := len(s.clayBandIDs)
 	if n == 0 {
 		return internBlock(s.band(x, y, z))
@@ -435,7 +435,7 @@ func (c *surfaceContext) bandIDAtY(y int) uint16 {
 		return internBlock(c.system.band(c.blockX, y, c.blockZ))
 	}
 	if !c.hasBandOffset {
-		c.bandOffset = int(math.Round(c.system.noiseClayBandsOffset.Value(float64(c.blockX), 0, float64(c.blockZ)) * 4))
+		c.bandOffset = int(math.Floor(c.system.noiseClayBandsOffset.Value(float64(c.blockX), 0, float64(c.blockZ))*4 + 0.5))
 		c.hasBandOffset = true
 	}
 	index := (y + c.bandOffset + n) % n
@@ -513,12 +513,18 @@ func (c *surfaceContext) steep() bool {
 // 公式（FROZEN 温度修正器 + y > 80 的高度衰减）统一在 biomeClimate 上，
 // 地表规则与降水判定共用同一份实现。
 func (c *surfaceContext) coldEnoughToSnow() bool {
+	if !c.hasBiome && c.biomes != nil {
+		c.biome()
+	}
 	return c.climate.coldEnoughToSnow(c.blockX, c.blockY, c.blockZ)
 }
 
 // heightAdjustedTemperature 对应 Biome.getHeightAdjustedTemperature。
 // 只依赖群系气候与位置：原版该方法是 Biome 的实例方法，拿不到维度海平面。
 func (c *surfaceContext) heightAdjustedTemperature() float32 {
+	if !c.hasBiome && c.biomes != nil {
+		c.biome()
+	}
 	return c.climate.heightAdjustedTemperature(c.blockX, c.blockY, c.blockZ)
 }
 

@@ -16,7 +16,12 @@ import (
 
 // spreadplayersMaxAttempts 是每个落点寻找可行位置的最大随机尝试次数，
 // 与原版 SpreadPlayersCommand 的 1000 次一致。
-const spreadplayersMaxAttempts = 1000
+const (
+	spreadplayersMaxAttempts   = 1000
+	spreadplayersMaxRange      = 10000.0
+	spreadplayersMaxGroups     = 256
+	spreadplayersMaxChunkLoads = 128
+)
 
 // spreadEntityGroup 是 /spreadplayers 共享同一落点的一组实体（玩家或非玩家）。
 type spreadEntityGroup struct {
@@ -61,6 +66,10 @@ func (s *Server) handleSpreadPlayersCommand(player *session, source commandSourc
 		player.tryWrite(protocol.EncodeSystemChat("maxRange 不能小于 spreadDistance。"))
 		return
 	}
+	if maxRange > spreadplayersMaxRange {
+		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("maxRange 不能超过 %.0f。", spreadplayersMaxRange)))
+		return
+	}
 	// Brigadier 的 BoolArgument 只接受字面量 true/false；ParseBool 还会接受
 	// 1/t/TRUE，这里必须拒绝这些扩展写法。
 	respectTeams := false
@@ -83,9 +92,14 @@ func (s *Server) handleSpreadPlayersCommand(player *session, source commandSourc
 		return
 	}
 	groups := s.spreadEntitiesGroups(targets, respectTeams)
+	if len(groups) > spreadplayersMaxGroups {
+		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("分散目标组数超过上限 %d。", spreadplayersMaxGroups)))
+		return
+	}
+	probedChunks := make(map[world.ChunkPos]struct{})
 	placed := make([]spreadPlayerPlacement, 0, len(groups))
 	for range groups {
-		placement, ok := s.findSpreadPlacement(source.dim, centerX, centerZ, maxRange, spreadDistance, placed)
+		placement, ok := s.findSpreadPlacement(source.dim, centerX, centerZ, maxRange, spreadDistance, placed, probedChunks)
 		if !ok {
 			player.tryWrite(protocol.EncodeSystemChat("无法为所有目标找到合适的分散位置。"))
 			return
@@ -194,7 +208,7 @@ func (s *Server) isSpreadSurfaceSafe(w *world.World, x, y, z float64) bool {
 // findSpreadPlacement 在中心周围 [-maxRange, maxRange] 内寻找一个与已选
 // 落点水平距离均不小于 spreadDistance 且通过完整 spawn_safety（无卡方块、
 // 非液体/火焰地面）的落点。找不到时返回 false。
-func (s *Server) findSpreadPlacement(dim world.Dimension, centerX, centerZ, maxRange, spreadDistance float64, placed []spreadPlayerPlacement) (spreadPlayerPlacement, bool) {
+func (s *Server) findSpreadPlacement(dim world.Dimension, centerX, centerZ, maxRange, spreadDistance float64, placed []spreadPlayerPlacement, probedChunks map[world.ChunkPos]struct{}) (spreadPlayerPlacement, bool) {
 	gameWorld := s.worldFor(dim)
 	if gameWorld == nil {
 		return spreadPlayerPlacement{}, false
@@ -208,7 +222,17 @@ func (s *Server) findSpreadPlacement(dim world.Dimension, centerX, centerZ, maxR
 		if !spreadPlayersFarEnough(x, z, placed, spreadDistance) {
 			continue
 		}
-		y, ok := gameWorld.GroundY(int(math.Floor(x)), int(math.Floor(z)))
+		bx, bz := int(math.Floor(x)), int(math.Floor(z))
+		cpos := world.ChunkPos{X: bx >> 4, Z: bz >> 4}
+		if probedChunks != nil {
+			if _, seen := probedChunks[cpos]; !seen {
+				if len(probedChunks) >= spreadplayersMaxChunkLoads {
+					return spreadPlayerPlacement{}, false
+				}
+				probedChunks[cpos] = struct{}{}
+			}
+		}
+		y, ok := gameWorld.GroundY(bx, bz)
 		if !ok {
 			continue
 		}

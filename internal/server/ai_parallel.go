@@ -5,6 +5,7 @@
 package server
 
 import (
+	"log/slog"
 	"math"
 	"runtime"
 	"sync"
@@ -264,8 +265,15 @@ func (p *aiWorkerPool) workerLoop() {
 			if !ok {
 				return
 			}
-			p.job.runPartition(r.start, r.end)
-			p.wg.Done()
+			func() {
+				defer p.wg.Done()
+				defer func() {
+					if rec := recover(); rec != nil {
+						slog.Error("ai worker panic recovered", "start", r.start, "end", r.end, "panic", rec)
+					}
+				}()
+				p.job.runPartition(r.start, r.end)
+			}()
 			if !timer.Stop() {
 				select {
 				case <-timer.C:
@@ -354,7 +362,7 @@ func (j *aiBatchJob) runPartition(start, end int) {
 
 		// 4) 地面追击生物的 A* 寻路预计算（直线受阻且冷却到期时提前算好）。
 		if !stats.stationary && !stats.flying && !stats.aquatic && m.PathCooldown <= 1 {
-			aiPrecomputeGroundPath(s, w, m, stats, &out.senses, targets, out)
+			aiPrecomputeGroundPath(s, w, &reader, m, stats, &out.senses, targets, out)
 		}
 	}
 }
@@ -558,6 +566,15 @@ func computeMobSensesWithReader(s *Server, r *aiChunkReader, m *mob, stats mobSt
 	}
 	effectiveFollowRange := mobTargetFollowRange(m, stats.followRange)
 	followRangeSq := effectiveFollowRange * effectiveFollowRange
+	followRangeSmaller := effectiveFollowRange < stats.followRange
+	isTamedWolf := m.Kind == mobWolf && m.Tamed
+	isUnangryPiglin := m.Kind == mobPiglin && !m.Angry
+	hasHurtBy := m.HurtByName != ""
+	hasTarget := m.TargetName != ""
+	var worldAge int64
+	if isTamedWolf {
+		worldAge = s.worldAge.Load()
+	}
 	for i := range targets {
 		target := &targets[i]
 		dx := target.x - m.X
@@ -576,25 +593,25 @@ func computeMobSensesWithReader(s *Server, r *aiChunkReader, m *mob, stats mobSt
 			senses.ownerPlayer = target.player
 		}
 		// 驯服狼的主人的最近攻击者（玩家）优先级高于普通索敌。
-		if m.Kind == mobWolf && m.Tamed && senses.ownerPlayer != nil && target.attackable &&
-			target.player.entityID == senses.ownerPlayer.lastHurtEntityID.Load() &&
-			s.worldAge.Load()-senses.ownerPlayer.lastHurtAt.Load() <= 200 {
-			senses.ownerAttacker = target.player
-			senses.ownerAttackerDistanceSq = horizontalDistanceSq
+		if isTamedWolf && senses.ownerPlayer != nil && target.attackable {
+			if target.player.entityID == senses.ownerPlayer.lastHurtEntityID.Load() &&
+				worldAge-senses.ownerPlayer.lastHurtAt.Load() <= 200 {
+				senses.ownerAttacker = target.player
+				senses.ownerAttackerDistanceSq = horizontalDistanceSq
+			}
+			if target.player.entityID == senses.ownerPlayer.lastAttackEntityID.Load() &&
+				worldAge-senses.ownerPlayer.lastAttackAt.Load() <= 200 {
+				senses.ownerTarget = target.player
+				senses.ownerTargetDistanceSq = horizontalDistanceSq
+			}
 		}
-		if m.Kind == mobWolf && m.Tamed && senses.ownerPlayer != nil && target.attackable &&
-			target.player.entityID == senses.ownerPlayer.lastAttackEntityID.Load() &&
-			s.worldAge.Load()-senses.ownerPlayer.lastAttackAt.Load() <= 200 {
-			senses.ownerTarget = target.player
-			senses.ownerTargetDistanceSq = horizontalDistanceSq
-		}
-		if m.HurtByName != "" && target.player.name == m.HurtByName && target.attackable &&
+		if hasHurtBy && target.player.name == m.HurtByName && target.attackable &&
 			!(horizontalDistanceSq > 4 && target.invisible) {
 			senses.attackerPlayer = target.player
 			senses.attackerDistanceSq = horizontalDistanceSq
 			senses.attackerIdx = i
 		}
-		if m.TargetName != "" && target.player.name == m.TargetName && target.attackable &&
+		if hasTarget && target.player.name == m.TargetName && target.attackable &&
 			!(horizontalDistanceSq > 4 && target.invisible) {
 			senses.retained = target.player
 			senses.retainedDistanceSq = horizontalDistanceSq
@@ -602,9 +619,9 @@ func computeMobSensesWithReader(s *Server, r *aiChunkReader, m *mob, stats mobSt
 		}
 		// 距离先判：大多数玩家都比当前最近目标远，能跳过效果/装备查询。
 		if horizontalDistanceSq < senses.nearestDistanceSq && target.attackable &&
-			!(m.Kind == mobPiglin && !m.Angry && target.wearsGoldArmor()) &&
+			!(isUnangryPiglin && target.wearsGoldArmor()) &&
 			!(horizontalDistanceSq > 4 && target.invisible) &&
-			!(effectiveFollowRange < stats.followRange && horizontalDistanceSq > followRangeSq) {
+			!(followRangeSmaller && horizontalDistanceSq > followRangeSq) {
 			if horizontalDistanceSq <= followRangeSq &&
 				!aiTargetSightSegmentClearWithReader(r, m.X, m.Y+mobEyeHeight, m.Z, target.x, target.y+mobEyeHeight, target.z) {
 				continue
@@ -639,7 +656,7 @@ func computeMobSensesWithReader(s *Server, r *aiChunkReader, m *mob, stats mobSt
 // aiPrecomputeGroundPath 在并行工作协程中为直线受阻的地面追击生物预计算 A* 路径
 // （含高度差 > 1.5 格时的 3D 洞穴回退）。全程只读世界与生物状态，使用栈上局部
 // mobPathCheck，避免接触 Server.pathCheck 产生数据竞争。
-func aiPrecomputeGroundPath(s *Server, w *world.World, m *mob, stats mobStats,
+func aiPrecomputeGroundPath(s *Server, w *world.World, pathReader *aiChunkReader, m *mob, stats mobStats,
 	senses *aiSenses, targets []mobTargetPlayer, out *aiPrecomputed) {
 	// 只为会主动追击玩家的敌对/激怒生物预计算追击路径，避免对和平动物白算。
 	if stats.passive && !m.Angry && m.HurtByName == "" {
@@ -676,10 +693,9 @@ func aiPrecomputeGroundPath(s *Server, w *world.World, m *mob, stats mobStats,
 	goal := world.PathNode{X: int(math.Floor(targetX)), Y: int(math.Floor(targetY + 0.5)), Z: int(math.Floor(targetZ))}
 	limits := world.DefaultPathLimits()
 	limits.MaxStepUp += mobJumpBoostLevel(m)
-	var pathReader aiChunkReader
 	pathReader.reset(w)
-	path := world.FindPathWithCosts(s.aiPathGrid(&pathReader, m), s.aiPathOpenableGrid(&pathReader, m),
-		s.aiPathTerrainCost(&pathReader), from, goal, limits)
+	path := world.FindPathWithCosts(s.aiPathGrid(pathReader, m), s.aiPathOpenableGrid(pathReader, m),
+		s.aiPathTerrainCost(pathReader), from, goal, limits)
 	path3D := false
 	if len(path) == 0 && (math.Abs(targetY-m.Y) > 1.5 ||
 		s.mobInCaveOrCovered(w, from.X, from.Y, from.Z) ||
@@ -893,10 +909,11 @@ func (s *Server) aiPathTerrainCost(r *aiChunkReader) world.PathCostFunc {
 func (s *Server) canMoveMobTowardReadOnly(w *world.World, m *mob, targetX, targetZ, speed float64) bool {
 	speed *= mobMovementMultiplier(m)
 	dx, dz := targetX-m.X, targetZ-m.Z
-	distance := math.Hypot(dx, dz)
-	if distance < 0.05 {
+	distSq := dx*dx + dz*dz
+	if distSq < 0.05*0.05 {
 		return true
 	}
+	distance := math.Sqrt(distSq)
 	stepX := dx / distance * speed
 	stepZ := dz / distance * speed
 	if stepX == 0 && stepZ == 0 {

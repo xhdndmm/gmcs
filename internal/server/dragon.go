@@ -277,6 +277,15 @@ func (s *Server) tickDragon(players []*session) {
 	if breath {
 		s.dragonBreath(id, x, y, z, players)
 	}
+	for _, hit := range actions.touchHits {
+		if hit.player == nil {
+			continue
+		}
+		pos := hit.source
+		if s.damagePlayer(hit.player, hit.damage, "dragon", hit.sourceID, s.mobAttackDamageTypeID, &pos) && hit.knock {
+			hit.player.tryWrite(protocol.EncodeEntityVelocity(hit.player.entityID, hit.knockX, 0.2, hit.knockZ))
+		}
+	}
 	if diveHit && divePlayer != nil {
 		position := [3]float64{x, y, z}
 		s.damagePlayer(divePlayer, 10, "dragon", id, s.mobAttackDamageTypeID, &position)
@@ -444,12 +453,17 @@ func (s *Server) tickDragonHealLocked(dragon *dragonEntity) {
 	if dragon.Health >= dragonMaxHealth {
 		return
 	}
+	const healRangeSq = dragonCrystalHealRange * dragonCrystalHealRange
 	for _, crystal := range s.dragonCrystals {
 		if crystal == nil || crystal.Dead || crystal.Dim != world.DimensionEnd {
 			continue
 		}
-		if math.Hypot(crystal.X-dragon.X, crystal.Z-dragon.Z) > dragonCrystalHealRange ||
-			math.Abs(crystal.Y-dragon.Y) > dragonCrystalHealRange {
+		dy := crystal.Y - dragon.Y
+		if dy > dragonCrystalHealRange || dy < -dragonCrystalHealRange {
+			continue
+		}
+		dx, dz := crystal.X-dragon.X, crystal.Z-dragon.Z
+		if dx*dx+dz*dz > healRangeSq {
 			continue
 		}
 		dragon.Health = min(dragonMaxHealth, dragon.Health+1)
@@ -582,14 +596,22 @@ type dragonCrystalBeamTarget struct {
 // 只有处于治疗范围内的水晶才会向龙发射治疗光束（范围外水晶不应绘制光束）。
 // 调用方必须持有 entityMu。
 func dragonCrystalBeamTargetsNear(crystals []*endCrystal, x, y, z float64) []dragonCrystalBeamTarget {
-	targets := make([]dragonCrystalBeamTarget, 0, len(crystals))
+	const healRangeSq = dragonCrystalHealRange * dragonCrystalHealRange
+	var targets []dragonCrystalBeamTarget
 	for _, crystal := range crystals {
 		if crystal == nil || crystal.Dead || crystal.Dim != world.DimensionEnd {
 			continue
 		}
-		if math.Hypot(crystal.X-x, crystal.Z-z) > dragonCrystalHealRange ||
-			math.Abs(crystal.Y-y) > dragonCrystalHealRange {
+		dy := crystal.Y - y
+		if dy > dragonCrystalHealRange || dy < -dragonCrystalHealRange {
 			continue
+		}
+		dx, dz := crystal.X-x, crystal.Z-z
+		if dx*dx+dz*dz > healRangeSq {
+			continue
+		}
+		if targets == nil {
+			targets = make([]dragonCrystalBeamTarget, 0, len(crystals))
 		}
 		targets = append(targets, dragonCrystalBeamTarget{
 			id: crystal.ID, x: crystal.X, z: crystal.Z,
@@ -636,15 +658,20 @@ func dragonCrystalBeamBroadcasts(targets []dragonCrystalBeamTarget, target *[3]i
 
 // dragonBreath 对栖息龙周围 12 格内的玩家造成一次龙息伤害。
 func (s *Server) dragonBreath(id int32, x, y, z float64, players []*session) {
+	position := [3]float64{x, y, z}
 	for _, player := range players {
 		if !player.isJoined() || player.dimensionID() != world.DimensionEnd || player.isDead() {
 			continue
 		}
 		px, py, pz, _, _ := player.playerPosition()
-		if math.Hypot(px-x, pz-z) > 12 || math.Abs(py-y) > 12 {
+		dy := py - y
+		if dy > 12 || dy < -12 {
 			continue
 		}
-		position := [3]float64{x, y, z}
+		dx, dz := px-x, pz-z
+		if dx*dx+dz*dz > 144 {
+			continue
+		}
 		s.damagePlayer(player, dragonBreathDamage, "dragon breath", id, s.magicDamageTypeID, &position)
 	}
 }
@@ -789,12 +816,13 @@ func (s *Server) damageDragon(player *session, dragon *dragonEntity, damage floa
 	}
 	s.entityMu.Unlock()
 	position := [3]float64{x, y, z}
-	s.broadcastToNearby(world.DimensionEnd, protocol.EncodeHurtAnimation(id, 0), x, z, s.playerSnapshot())
+	players := s.playerSnapshot()
+	s.broadcastToNearby(world.DimensionEnd, protocol.EncodeHurtAnimation(id, 0), x, z, players)
 	sourceID := int32(0)
 	if player != nil {
 		sourceID = player.entityID
 	}
-	s.broadcastToNearby(world.DimensionEnd, protocol.EncodeDamageEvent(id, s.playerAttackDamageTypeID, sourceID, sourceID, &position), x, z, s.playerSnapshot())
+	s.broadcastToNearby(world.DimensionEnd, protocol.EncodeDamageEvent(id, s.playerAttackDamageTypeID, sourceID, sourceID, &position), x, z, players)
 	if died {
 		// 玩家击杀末影龙掉落龙头（原版 EnderDragon 战利品表）。
 		s.spawnMobLootItem(world.DimensionEnd, x, y, z, "minecraft:dragon_head", 1)
@@ -805,7 +833,6 @@ func (s *Server) damageDragon(player *session, dragon *dragonEntity, damage floa
 		// 立即清除水晶治疗光束；实体死亡事件、WIN_GAME、出口传送门与经验球
 		// 由 tickDragonDeathLocked 在 200 tick 死亡动画期间/结束时处理。
 		clearBeams := dragonCrystalBeamBroadcasts(clearTargets, nil)
-		players := s.playerSnapshot()
 		for _, beam := range clearBeams {
 			s.broadcastToNearby(world.DimensionEnd, beam.packet, beam.x, beam.z, players)
 		}

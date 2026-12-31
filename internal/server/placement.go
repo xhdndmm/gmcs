@@ -238,6 +238,9 @@ func poweredTrapdoorState(name string, closed uint16) (uint16, bool) {
 // tryMergeSlab 处理“点击单半砖时叠成双半砖”（原版 SlabBlock.canBeReplaced：
 // 单半砖可被替换，放置位置即被点击的半砖）。返回 true 表示已处理。
 func (s *Server) tryMergeSlab(player *session, w *world.World, dim world.Dimension, use protocol.UseItemOn, current uint16, itemName string) bool {
+	if s.spawnProtected(player, use.X, use.Z) {
+		return false
+	}
 	table, ok := registry.PlacementSlabs[itemName]
 	if !ok {
 		return false
@@ -249,7 +252,7 @@ func (s *Server) tryMergeSlab(player *session, w *world.World, dim world.Dimensi
 	if current != table[0] && current != table[1] {
 		return false // 已是双半砖或不是本方块的半砖
 	}
-	if !w.SetBlock(use.X, use.Y, use.Z, table[2]) {
+	if !w.SetBlockLoaded(use.X, use.Y, use.Z, table[2]) {
 		return false
 	}
 	s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(table[2]))
@@ -262,8 +265,11 @@ func (s *Server) tryMergeSlab(player *session, w *world.World, dim world.Dimensi
 // toggleTrapdoor 处理右键开合活板门（原版 TrapDoorBlock.useWithoutItem：
 // 切换 open，保留 facing/half/powered）。返回 true 表示已处理。
 func (s *Server) toggleTrapdoor(player *session, w *world.World, use protocol.UseItemOn, current uint16) bool {
+	if s.spawnProtected(player, use.X, use.Z) {
+		return false
+	}
 	name, ok := s.blockNameOf(current)
-	if !ok || !strings.HasSuffix(name, "_trapdoor") {
+	if !ok || !strings.HasSuffix(name, "_trapdoor") || name == "minecraft:iron_trapdoor" {
 		return false
 	}
 	closed, ok := registry.PlacementTrapdoors[name]
@@ -292,7 +298,7 @@ func (s *Server) toggleTrapdoor(player *session, w *world.World, use protocol.Us
 	if !found {
 		return false
 	}
-	if !w.SetBlock(use.X, use.Y, use.Z, next) {
+	if !w.SetBlockLoaded(use.X, use.Y, use.Z, next) {
 		return false
 	}
 	s.broadcastBlockUpdate(player.dimensionID(), use.X, use.Y, use.Z, int32(next))
@@ -423,6 +429,9 @@ func (s *Server) placeDoor(player *session, w *world.World, dim world.Dimension,
 	}
 	offset := blockFaceOffsets[use.Direction]
 	x, y, z := use.X+offset[0], use.Y+offset[1], use.Z+offset[2]
+	if s.spawnProtected(player, x, z) {
+		return false
+	}
 	if _, ok := world.SectionIndex(y); !ok {
 		return false
 	}
@@ -451,11 +460,12 @@ func (s *Server) placeDoor(player *session, w *world.World, dim world.Dimension,
 			upper = powered[1][facingIndex][hinge]
 		}
 	}
-	if !w.SetBlock(x, y, z, lower) {
+	prevLower := w.BlockAtNoLoad(x, y, z)
+	if !w.SetBlockLoaded(x, y, z, lower) {
 		return false
 	}
-	if !w.SetBlock(x, y+1, z, upper) {
-		w.SetBlock(x, y, z, world.AirBlock)
+	if !w.SetBlockLoaded(x, y+1, z, upper) {
+		w.SetBlockLoaded(x, y, z, prevLower)
 		return false
 	}
 	s.broadcastBlockUpdate(dim, x, y, z, int32(lower))
@@ -523,7 +533,7 @@ func (s *Server) setDoorOpen(w *world.World, dim world.Dimension, pos [3]int, cu
 	if !found {
 		return false
 	}
-	if !w.SetBlock(pos[0], pos[1], pos[2], next) {
+	if !w.SetBlockLoaded(pos[0], pos[1], pos[2], next) {
 		return false
 	}
 	s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))
@@ -532,7 +542,7 @@ func (s *Server) setDoorOpen(w *world.World, dim world.Dimension, pos [3]int, cu
 		siblingY = pos[1] - 1
 	}
 	if siblingName, ok := s.blockNameOf(w.BlockAtNoLoad(pos[0], siblingY, pos[2])); ok && siblingName == name {
-		if w.SetBlock(pos[0], siblingY, pos[2], sibling) {
+		if w.SetBlockLoaded(pos[0], siblingY, pos[2], sibling) {
 			s.broadcastBlockUpdate(dim, pos[0], siblingY, pos[2], int32(sibling))
 		}
 	}
@@ -554,6 +564,9 @@ func mobOpensDoors(kind mobKind) bool {
 // toggleDoor 处理右键开合门（原版 DoorBlock.useWithoutItem：切换 open，
 // 通过邻居更新把同样的 open 值同步到另一半；铁门只能由红石打开）。
 func (s *Server) toggleDoor(player *session, w *world.World, use protocol.UseItemOn, current uint16) bool {
+	if s.spawnProtected(player, use.X, use.Z) {
+		return false
+	}
 	name, ok := s.blockNameOf(current)
 	if !ok || isIronDoorName(name) {
 		return false
@@ -593,7 +606,7 @@ func (s *Server) toggleDoor(player *session, w *world.World, use protocol.UseIte
 		return false
 	}
 	dim := player.dimensionID()
-	if w.SetBlock(use.X, use.Y, use.Z, next) {
+	if w.SetBlockLoaded(use.X, use.Y, use.Z, next) {
 		s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(next))
 	}
 	// 另一半（半格索引相反的 y 方向）。
@@ -602,7 +615,7 @@ func (s *Server) toggleDoor(player *session, w *world.World, use protocol.UseIte
 		siblingY = use.Y - 1
 	}
 	if siblingName, ok := s.blockNameOf(w.BlockAtNoLoad(use.X, siblingY, use.Z)); ok && siblingName == name {
-		if w.SetBlock(use.X, siblingY, use.Z, sibling) {
+		if w.SetBlockLoaded(use.X, siblingY, use.Z, sibling) {
 			s.broadcastBlockUpdate(dim, use.X, siblingY, use.Z, int32(sibling))
 		}
 	}
@@ -638,7 +651,7 @@ func (s *Server) removeDoorPair(w *world.World, dim world.Dimension, x, y, z int
 	if otherHalf, ok := doorHalfOf(name, other); !ok || otherHalf == half {
 		return
 	}
-	if w.SetBlock(x, siblingY, z, world.AirBlock) {
+	if w.SetBlockLoaded(x, siblingY, z, world.AirBlock) {
 		s.broadcastBlockUpdate(dim, x, siblingY, z, int32(world.AirBlock))
 	}
 }

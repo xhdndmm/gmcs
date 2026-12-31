@@ -26,6 +26,8 @@ const (
 	headerSectors = 2
 	// maxRegionChunkPayload 限制单个区块解压后的 NBT 大小，防止压缩炸弹。
 	maxRegionChunkPayload = 64 << 20
+	// maxRegionTotalPayload 限制单个区域文件所有区块解压后的总大小。
+	maxRegionTotalPayload = 256 << 20
 )
 
 var zeroSector [sectorSize]byte
@@ -56,6 +58,7 @@ func readRegion(path string) (map[int][]byte, error) {
 		return nil, fmt.Errorf("读取区域头 %s: %w", path, err)
 	}
 	result := make(map[int][]byte)
+	var totalDecompressed int64
 	for slot := 0; slot < regionSize*regionSize; slot++ {
 		entry := binary.BigEndian.Uint32(header[slot*4:])
 		if entry == 0 {
@@ -80,6 +83,10 @@ func readRegion(path string) (map[int][]byte, error) {
 		}
 		compression := payload[0]
 		raw := payload[1:]
+		limit := int64(maxRegionChunkPayload)
+		if remaining := int64(maxRegionTotalPayload) - totalDecompressed; remaining < limit {
+			limit = remaining
+		}
 		var data []byte
 		switch compression {
 		case 1:
@@ -87,7 +94,7 @@ func readRegion(path string) (map[int][]byte, error) {
 			if err != nil {
 				return nil, err
 			}
-			data, err = io.ReadAll(io.LimitReader(reader, maxRegionChunkPayload+1))
+			data, err = io.ReadAll(io.LimitReader(reader, limit+1))
 			_ = reader.Close()
 			if err != nil {
 				return nil, err
@@ -97,18 +104,28 @@ func readRegion(path string) (map[int][]byte, error) {
 			if err != nil {
 				return nil, err
 			}
-			data, err = io.ReadAll(io.LimitReader(reader, maxRegionChunkPayload+1))
+			data, err = io.ReadAll(io.LimitReader(reader, limit+1))
 			_ = reader.Close()
 			if err != nil {
 				return nil, err
 			}
 		case 3:
+			if int64(len(raw)) > maxRegionChunkPayload {
+				return nil, fmt.Errorf("区域 %s 槽位 %d 解压后超过上限 %d 字节", path, slot, maxRegionChunkPayload)
+			}
+			if totalDecompressed+int64(len(raw)) > maxRegionTotalPayload {
+				return nil, fmt.Errorf("区域 %s 解压总大小超过上限 %d 字节", path, maxRegionTotalPayload)
+			}
 			data = append([]byte(nil), raw...)
 		default:
 			return nil, fmt.Errorf("区域 %s 槽位 %d 压缩类型 %d 不受支持", path, slot, compression)
 		}
 		if len(data) > maxRegionChunkPayload {
 			return nil, fmt.Errorf("区域 %s 槽位 %d 解压后超过上限 %d 字节", path, slot, maxRegionChunkPayload)
+		}
+		totalDecompressed += int64(len(data))
+		if totalDecompressed > maxRegionTotalPayload {
+			return nil, fmt.Errorf("区域 %s 解压总大小超过上限 %d 字节", path, maxRegionTotalPayload)
 		}
 		result[slot] = data
 	}
@@ -117,12 +134,18 @@ func readRegion(path string) (map[int][]byte, error) {
 
 // writeRegion 写入一个完整区域文件；payloads 是未压缩 NBT/自定义负载。
 func writeRegion(path string, payloads map[int][]byte) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	temp := path + ".tmp"
-	file, err := os.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	file, err := os.CreateTemp(dir, filepath.Base(path)+".*.tmp")
 	if err != nil {
+		return err
+	}
+	temp := file.Name()
+	if err := file.Chmod(0o644); err != nil {
+		_ = file.Close()
+		_ = os.Remove(temp)
 		return err
 	}
 	fail := func(err error) error {
@@ -194,9 +217,9 @@ func writeRegion(path string, payloads map[int][]byte) error {
 		_ = os.Remove(temp)
 		return err
 	}
-	if dir, err := os.Open(filepath.Dir(path)); err == nil {
-		_ = dir.Sync()
-		_ = dir.Close()
+	if d, err := os.Open(dir); err == nil {
+		_ = d.Sync()
+		_ = d.Close()
 	}
 	return nil
 }

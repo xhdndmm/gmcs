@@ -162,7 +162,11 @@ type storedComponent struct {
 }
 
 // maxStoredComponentSize 是单个数据组件持久化负载上限（与协议层一致）。
-const maxStoredComponentSize = 1 << 20
+const (
+	maxStoredComponentSize   = 1 << 20
+	maxStoredComponentCount  = 64
+	maxStoredEffectAmplifier = 255
+)
 
 // storedComponents 把物品组件转为持久化格式。
 func storedComponents(entries []item.RawComponent) []storedComponent {
@@ -242,8 +246,7 @@ func (s *Server) loadPlayerData() error {
 			return err
 		}
 	}
-	s.playerDataMu.Lock()
-	defer s.playerDataMu.Unlock()
+	loaded := make(map[[16]byte]playerRecord, len(file.Players))
 	for _, record := range file.Players {
 		sanitizePlayerRecord(&record)
 		uuid, uuidErr := parseMobUUID(record.UUID)
@@ -268,10 +271,13 @@ func (s *Server) loadPlayerData() error {
 				record.Advancements = advancements
 			}
 		}
-		s.playerData[uuid] = record
+		loaded[uuid] = record
 	}
-	if len(s.playerData) > 0 {
-		slog.Info("loaded player data", "count", len(s.playerData))
+	s.playerDataMu.Lock()
+	s.playerData = loaded
+	s.playerDataMu.Unlock()
+	if len(loaded) > 0 {
+		slog.Info("loaded player data", "count", len(loaded))
 	}
 	return nil
 }
@@ -317,18 +323,21 @@ func (s *Server) saveAllPlayerData() error {
 	if len(players) == 0 {
 		return nil
 	}
-	records := make(map[[16]byte]playerRecord, len(players))
-	for _, player := range players {
-		records[player.uuid] = playerRecordFromSession(player)
+	records := make([]playerRecord, len(players))
+	for i, player := range players {
+		records[i] = playerRecordFromSession(player)
+		sanitizePlayerRecord(&records[i])
 	}
 	s.playerDataMu.Lock()
-	for uuid, record := range records {
-		sanitizePlayerRecord(&record)
-		s.playerData[uuid] = record
+	for i := range records {
+		s.playerData[players[i].uuid] = records[i]
 	}
-	err := s.writePlayerFileLocked()
+	_, err := s.writePlayersJSONLocked()
 	s.playerDataMu.Unlock()
-	return err
+	if err != nil {
+		return err
+	}
+	return writeVanillaPlayerExtrasBatch(s.config.WorldDir, records)
 }
 
 // savePlayerData 把单个玩家的状态写入内存表并落盘（退出路径与测试使用）。
@@ -348,15 +357,18 @@ func (s *Server) savePlayerData(player *session) {
 		s.playerData = make(map[[16]byte]playerRecord)
 	}
 	s.playerData[player.uuid] = record
-	err := s.writePlayerFileLocked()
+	_, err := s.writePlayersJSONLocked()
 	s.playerDataMu.Unlock()
+	if err == nil {
+		err = writeVanillaPlayerExtras(s.config.WorldDir, record)
+	}
 	if err != nil {
 		slog.Error("保存玩家数据失败", "name", player.name, "error", err)
 	}
 }
 
 // writePlayerFileLocked 把全部玩家数据原子写入磁盘；调用方必须持有 playerDataMu。
-func (s *Server) writePlayerFileLocked() error {
+func (s *Server) writePlayersJSONLocked() ([]playerRecord, error) {
 	records := make([]playerRecord, 0, len(s.playerData))
 	for _, record := range s.playerData {
 		sanitizePlayerRecord(&record)
@@ -365,21 +377,31 @@ func (s *Server) writePlayerFileLocked() error {
 	sort.Slice(records, func(i, j int) bool { return records[i].UUID < records[j].UUID })
 	content, err := json.MarshalIndent(playerFile{Players: records}, "", "  ")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	content = append(content, '\n')
 	if err := writeAtomicFileWithBackup(filepath.Join(s.config.WorldDir, playerFileName), content, 0o644); err != nil {
-		return err
+		return nil, err
 	}
-	// 同步镜像原版 stats/<uuid>.json 与 advancements/<uuid>.json。
-	// 单个文件失败不阻止其余玩家写入，返回第一个错误由调用方记录。
+	return records, nil
+}
+
+func writeVanillaPlayerExtrasBatch(worldDir string, records []playerRecord) error {
 	var firstErr error
 	for _, record := range records {
-		if err := writeVanillaPlayerExtras(s.config.WorldDir, record); err != nil && firstErr == nil {
+		if err := writeVanillaPlayerExtras(worldDir, record); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
 	return firstErr
+}
+
+func (s *Server) writePlayerFileLocked() error {
+	records, err := s.writePlayersJSONLocked()
+	if err != nil {
+		return err
+	}
+	return writeVanillaPlayerExtrasBatch(s.config.WorldDir, records)
 }
 
 // sanitizePlayerRecord 隔离持久化记录中的非有限数值、非法属性条目与五个
@@ -404,6 +426,13 @@ func sanitizePlayerRecord(record *playerRecord) {
 		record.Health = maxPlayerHealth
 		invalid = true
 	}
+	if record.Food < 0 {
+		record.Food = 0
+		invalid = true
+	} else if record.Food > maxPlayerFood {
+		record.Food = maxPlayerFood
+		invalid = true
+	}
 	if !finiteFloat64(float64(record.Saturation)) {
 		record.Saturation = playerSaturation
 		invalid = true
@@ -426,10 +455,6 @@ func sanitizePlayerRecord(record *playerRecord) {
 	if invalid {
 		slog.Warn("玩家记录包含非法字段，已重置或清理", "uuid", record.UUID, "name", record.Name)
 	}
-}
-
-func finiteFloat64(value float64) bool {
-	return !math.IsNaN(value) && !math.IsInf(value, 0)
 }
 
 // sanitizePlayerRecordSlices 清洗记录里五个可选子系统字段（末影箱、效果、
@@ -507,8 +532,8 @@ func sanitizeStoredEffects(entries []effectRecord) ([]effectRecord, bool) {
 			changed = true
 			continue
 		}
-		if entry.Amplifier < 0 {
-			entry.Amplifier = 0
+		if clamped := min(max(entry.Amplifier, 0), maxStoredEffectAmplifier); clamped != entry.Amplifier {
+			entry.Amplifier = clamped
 			changed = true
 		}
 		if _, exists := byID[entry.ID]; exists {
@@ -858,7 +883,8 @@ func (s *session) applyPlayerRecord(record playerRecord) {
 	}
 	for _, effect := range record.Effects {
 		if effect.ID == registry.MobEffectHealthBoost && effect.Duration > 0 {
-			maxHealth += 4 * float32(max(effect.Amplifier, 0)+1)
+			amp := min(max(effect.Amplifier, 0), maxStoredEffectAmplifier)
+			maxHealth += 4 * float32(amp+1)
 			break
 		}
 	}
@@ -942,7 +968,8 @@ func (s *session) applyPlayerRecord(record playerRecord) {
 		if effect.ID < 0 || effect.ID >= mobEffectCount || effect.Duration == 0 || effect.Duration < -1 {
 			continue
 		}
-		instance := mobEffectInstance{active: true, duration: effect.Duration, amplifier: max(effect.Amplifier, 0),
+		amp := min(max(effect.Amplifier, 0), maxStoredEffectAmplifier)
+		instance := mobEffectInstance{active: true, duration: effect.Duration, amplifier: amp,
 			ambient: effect.Ambient, visible: effect.Visible, showIcon: effect.ShowIcon}
 		switch effect.ID {
 		case registry.MobEffectRegeneration:
@@ -956,7 +983,8 @@ func (s *session) applyPlayerRecord(record playerRecord) {
 	}
 	if record.Absorption == nil && s.effects[registry.MobEffectAbsorption].active {
 		// 旧记录没有吸收字段：按效果等级恢复到满吸收值。
-		s.absorption = min(float32(4*(max(s.effects[registry.MobEffectAbsorption].amplifier, 0)+1)), maxPlayerHealth)
+		amp := min(max(s.effects[registry.MobEffectAbsorption].amplifier, 0), maxStoredEffectAmplifier)
+		s.absorption = min(float32(4*(amp+1)), maxPlayerHealth)
 	}
 	s.clampHealthLocked()
 	s.stateMu.Unlock()

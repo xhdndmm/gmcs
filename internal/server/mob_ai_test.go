@@ -273,11 +273,11 @@ func TestBeePollinatesCrop(t *testing.T) {
 	w.SetBlock(x, y, z, crop)
 	bee := &mob{Kind: mobBee, Dim: world.DimensionOverworld,
 		X: float64(x) + 0.5, Y: float64(y), Z: float64(z) + 0.5,
-		BeeTargetX: float64(x) + 0.5, BeeTargetY: float64(y), BeeTargetZ: float64(z) + 0.5}
+		bee: &mobBeeState{TargetX: float64(x) + 0.5, TargetY: float64(y), TargetZ: float64(z) + 0.5}}
 	instance.entityMu.Lock()
 	instance.tickBee(w, bee)
 	instance.entityMu.Unlock()
-	if !bee.BeeNectar {
+	if !bee.beeState().Nectar {
 		t.Fatal("bee did not harvest nectar")
 	}
 	age, ok := registry.BlockStateAge(w.BlockAt(x, y, z))
@@ -384,7 +384,7 @@ func TestRavagerRoar(t *testing.T) {
 		t.Fatal("spawn ravager failed")
 	}
 	instance.entityMu.Lock()
-	ravager.RavagerRoarTick = ravagerRoarTriggerTick + 1
+	ravager.ravagerState().RoarTick = ravagerRoarTriggerTick + 1
 	instance.entityMu.Unlock()
 	before := float32(maxPlayerHealth)
 	instance.tick()
@@ -425,7 +425,7 @@ func TestBeeFillsHive(t *testing.T) {
 	w.SetBlock(x, y, z, base)
 	bee := &mob{Kind: mobBee, Dim: world.DimensionOverworld,
 		X: float64(x) + 0.5, Y: float64(y), Z: float64(z) + 0.5,
-		BeeNectar: true, BeeTargetX: float64(x) + 0.5, BeeTargetY: float64(y), BeeTargetZ: float64(z) + 0.5}
+		bee: &mobBeeState{Nectar: true, TargetX: float64(x) + 0.5, TargetY: float64(y), TargetZ: float64(z) + 0.5}}
 	instance.entityMu.Lock()
 	instance.tickBee(w, bee)
 	instance.entityMu.Unlock()

@@ -2,6 +2,7 @@ package server
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -30,7 +31,7 @@ func loadCodeOfConductDir(root string) (codeOfConductStore, error) {
 		return store, fmt.Errorf("读取 codeofconduct 目录失败：%w", err)
 	}
 	for _, entry := range entries {
-		if entry.IsDir() {
+		if !entry.Type().IsRegular() {
 			continue
 		}
 		name := entry.Name()
@@ -48,9 +49,17 @@ func loadCodeOfConductDir(root string) (codeOfConductStore, error) {
 		if info.Size() > maxCodeOfConductFileBytes {
 			return store, fmt.Errorf("行为准则文件 %s 超过 %d 字节上限", name, maxCodeOfConductFileBytes)
 		}
-		data, err := os.ReadFile(filepath.Join(dir, name))
+		f, err := os.Open(filepath.Join(dir, name))
 		if err != nil {
 			return store, fmt.Errorf("读取行为准则文件 %s 失败：%w", name, err)
+		}
+		data, err := io.ReadAll(io.LimitReader(f, maxCodeOfConductFileBytes+1))
+		_ = f.Close()
+		if err != nil {
+			return store, fmt.Errorf("读取行为准则文件 %s 失败：%w", name, err)
+		}
+		if len(data) > maxCodeOfConductFileBytes {
+			return store, fmt.Errorf("行为准则文件 %s 超过 %d 字节上限", name, maxCodeOfConductFileBytes)
 		}
 		store.byLocale[locale] = string(data)
 	}

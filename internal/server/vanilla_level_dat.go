@@ -375,13 +375,8 @@ func (s *Server) mirrorVanillaLevelDat(state levelState) error {
 		return err
 	}
 	path := filepath.Join(s.config.WorldDir, "level.dat")
-	temp := path + ".tmp"
-	if err := os.WriteFile(temp, raw, 0o644); err != nil {
-		return fmt.Errorf("写入 %s：%w", temp, err)
-	}
-	if err := os.Rename(temp, path); err != nil {
-		_ = os.Remove(temp)
-		return fmt.Errorf("重命名 %s：%w", path, err)
+	if err := writeAtomicFile(path, raw, 0o644); err != nil {
+		return fmt.Errorf("写入 %s：%w", path, err)
 	}
 	return nil
 }
@@ -675,13 +670,8 @@ func (s *Server) saveVanillaScoreboardDat() error {
 		return err
 	}
 	path := filepath.Join(s.config.WorldDir, "scoreboard.dat")
-	temp := path + ".tmp"
-	if err := os.WriteFile(temp, raw, 0o644); err != nil {
-		return fmt.Errorf("写入 %s：%w", temp, err)
-	}
-	if err := os.Rename(temp, path); err != nil {
-		_ = os.Remove(temp)
-		return fmt.Errorf("重命名 %s：%w", path, err)
+	if err := writeAtomicFile(path, raw, 0o644); err != nil {
+		return fmt.Errorf("写入 %s：%w", path, err)
 	}
 	return nil
 }

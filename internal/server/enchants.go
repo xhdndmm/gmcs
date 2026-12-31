@@ -212,13 +212,28 @@ func (s *session) armorValues() (armor, toughness float32) {
 
 // damageAfterArmor 复刻原版 CombatRules.getDamageAfterAbsorb：
 // 有效护甲 = clamp(护甲 - 伤害/(2 + 韧性/4), 护甲×0.2, 20)，伤害 ×(1 - 有效护甲/25)。
+func finiteFloat32(v float32) bool {
+	return !math.IsNaN(float64(v)) && !math.IsInf(float64(v), 0)
+}
+
+const maxEnchantCalcLevel = 255
+
 func damageAfterArmor(amount, armor, toughness float32) float32 {
-	if amount <= 0 || armor <= 0 {
+	if !finiteFloat32(amount) || amount <= 0 {
+		return 0
+	}
+	if !finiteFloat32(armor) || armor <= 0 {
 		return amount
+	}
+	if !finiteFloat32(toughness) || toughness < 0 {
+		toughness = 0
 	}
 	effective := armor - amount/(2+toughness/4)
 	effective = max(effective, armor*0.2)
 	effective = min(effective, 20)
+	if !finiteFloat32(effective) {
+		return amount
+	}
 	return amount * (1 - effective/25)
 }
 
@@ -267,7 +282,7 @@ func damageAfterEnchantments(amount, epf float32) float32 {
 //
 // 护甲耐久量按原版使用“减伤前的伤害”：max(1, 伤害/4)。
 func (s *Server) computePlayerDamage(player *session, amount float32, damageTypeID int32) (final, armorDamage float32) {
-	if amount <= 0 {
+	if !finiteFloat32(amount) || amount <= 0 {
 		return 0, 0
 	}
 	final = amount
@@ -279,7 +294,7 @@ func (s *Server) computePlayerDamage(player *session, amount float32, damageType
 	if !registry.DamageTypeInTag("minecraft:bypasses_enchantments", damageTypeID) {
 		final = damageAfterEnchantments(final, player.protectionEPF(damageTypeID))
 	}
-	if final < 0 {
+	if !finiteFloat32(final) || final < 0 {
 		final = 0
 	}
 	return final, armorDamage
@@ -328,7 +343,10 @@ func thornsChancePercent(level int32) int {
 	if level <= 0 {
 		return 0
 	}
-	return int(min(level*15, 100))
+	if level >= 7 {
+		return 100
+	}
+	return int(level * 15)
 }
 
 // thornsRollHits 判定 0–99 的均匀随机数 roll 是否命中荆棘触发概率。
@@ -522,9 +540,13 @@ func unbreakingSavesDurability(server *Server, stack item.Stack, armor bool) boo
 // 读-改-写在物品栏锁内一次完成，避免与读循环的槽位写入互相覆盖
 // （Tick 线程的护甲损耗与读循环的容器操作可能并发）。
 func (s *session) damageInventoryItem(slot int, amount int32) {
-	stack, maxDamage, ok := s.inventory.Damage(slot, amount)
+	_ = s.damageInventoryItemMatching(slot, amount, nil)
+}
+
+func (s *session) damageInventoryItemMatching(slot int, amount int32, match func(item.Stack) bool) bool {
+	stack, maxDamage, ok := s.inventory.DamageMatching(slot, amount, match)
 	if !ok {
-		return
+		return false
 	}
 	if stack.Damage >= maxDamage {
 		if name, ok := registry.ItemName(stack.ItemID); ok {
@@ -534,9 +556,10 @@ func (s *session) damageInventoryItem(slot int, amount int32) {
 		// 原版物品损坏：Range/Entity Event 0（播放损坏音效）。
 		x, _, z, _, _ := s.playerPosition()
 		s.server.writeToNearbyPlayers(protocol.EncodeEntityEvent(s.entityID, 0), s.dimensionID(), x, z, nil)
-		return
+		return true
 	}
 	s.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), stack.AppendSlot(nil)))
+	return true
 }
 
 // swiftSneakLevel 返回装备提供的迅捷潜行等级（0 表示无附魔）。
@@ -592,6 +615,9 @@ func miningEnchantSpeed(held item.Stack, base float32) float32 {
 	level := enchantLevel(held, enchants().efficiency)
 	if level <= 0 {
 		return base
+	}
+	if level > maxEnchantCalcLevel {
+		level = maxEnchantCalcLevel
 	}
 	return base + float32(level*level+1)
 }

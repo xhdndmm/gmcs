@@ -239,7 +239,7 @@ func (r *Router) placeGlowstoneBlobInWorld(chunk *GeneratedChunk, world *feature
 		px := x + random.nextIntBounded(8) - random.nextIntBounded(8)
 		py := y - random.nextIntBounded(12)
 		pz := z + random.nextIntBounded(8) - random.nextIntBounded(8)
-		if !nfBlockAt(chunk, world, px, py, pz).IsAir() {
+		if !nfInRange(chunk, world, px, py, pz) || !nfBlockAt(chunk, world, px, py, pz).IsAir() {
 			continue
 		}
 		neighbors := 0

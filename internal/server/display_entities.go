@@ -61,7 +61,9 @@ const (
 	displayMetadataVector3Type    = 35
 	displayMetadataQuaternionType = 36
 
-	maxDisplayTextJSONSize = 1 << 20
+	maxDisplayTextJSONSize  = 32 << 10
+	maxDisplayEntities      = 4096
+	maxInteractionDimension = 64.0
 )
 
 // displayEntity 是服务端只读状态实体；客户端负责实际插值和渲染。
@@ -206,6 +208,10 @@ func (s *Server) spawnDisplay(dim world.Dimension, kind displayKind, x, y, z flo
 	metadata := s.displayMetadataPacket(d)
 
 	s.entityMu.Lock()
+	if len(s.displays) >= maxDisplayEntities {
+		s.entityMu.Unlock()
+		return nil
+	}
 	if s.displays == nil {
 		s.displays = make(map[int32]*displayEntity)
 	}
@@ -309,11 +315,18 @@ func interactionInReach(px, py, pz float64, d *displayEntity, limit float64) boo
 	}
 	width := float64(d.Width)
 	height := float64(d.Height)
+	if !finiteFloat(width) || !finiteFloat(height) {
+		return false
+	}
 	if width <= 0 {
 		width = 1
+	} else if width > maxInteractionDimension {
+		width = maxInteractionDimension
 	}
 	if height <= 0 {
 		height = 1
+	} else if height > maxInteractionDimension {
+		height = maxInteractionDimension
 	}
 	horizontal := math.Hypot(px-d.X, pz-d.Z)
 	vertical := math.Abs(py - d.Y)
@@ -558,13 +571,13 @@ func (s *Server) setDisplayCommandField(entity commandEntity, key, value, action
 		}
 	case "width":
 		err = setFloat(&d.Width)
-		if err == nil && d.Width < 0 {
-			err = fmt.Errorf("width 不能为负")
+		if err == nil && (!finiteFloat(float64(d.Width)) || d.Width < 0 || float64(d.Width) > maxInteractionDimension) {
+			err = fmt.Errorf("width 必须在 0 到 %.0f 之间", maxInteractionDimension)
 		}
 	case "height":
 		err = setFloat(&d.Height)
-		if err == nil && d.Height < 0 {
-			err = fmt.Errorf("height 不能为负")
+		if err == nil && (!finiteFloat(float64(d.Height)) || d.Height < 0 || float64(d.Height) > maxInteractionDimension) {
+			err = fmt.Errorf("height 必须在 0 到 %.0f 之间", maxInteractionDimension)
 		}
 	case "glow_color_override":
 		err = setInt(&d.GlowColorOverride, -1, 0xFFFFFF)
@@ -714,8 +727,8 @@ func setInteractionDimension(value string, target *float32) error {
 	value = strings.TrimSpace(value)
 	value = strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(value, "f"), "F"), "d"), "D")
 	parsed, err := strconv.ParseFloat(value, 32)
-	if err != nil || !finiteFloat(parsed) || parsed <= 0 {
-		return fmt.Errorf("interaction 尺寸必须大于 0：%s", value)
+	if err != nil || !finiteFloat(parsed) || parsed <= 0 || parsed > maxInteractionDimension {
+		return fmt.Errorf("interaction 尺寸必须在 (0, %.0f] 之间：%s", maxInteractionDimension, value)
 	}
 	*target = float32(parsed)
 	return nil

@@ -27,11 +27,11 @@ func templateEntityNBTString(raw nbtCompound) string {
 	sort.Strings(keys)
 	parts := make([]string, 0, len(keys))
 	for _, key := range keys {
-		encoded, ok := nbtValueToSNBT(raw[key])
+		encoded, ok := nbtValueToSNBTDepth(raw[key], 1)
 		if !ok {
 			continue
 		}
-		parts = append(parts, key+":"+encoded)
+		parts = append(parts, formatSNBTKey(key)+":"+encoded)
 	}
 	if len(parts) == 0 {
 		return ""
@@ -39,7 +39,31 @@ func templateEntityNBTString(raw nbtCompound) string {
 	return "{" + strings.Join(parts, ",") + "}"
 }
 
+const maxSNBTDepth = 32
+
+func formatSNBTKey(key string) string {
+	if key == "" {
+		return strconv.Quote(key)
+	}
+	for i := 0; i < len(key); i++ {
+		c := key[i]
+		isWord := (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+			c == '.' || c == '_' || c == '+' || c == '-'
+		if !isWord {
+			return strconv.Quote(key)
+		}
+	}
+	return key
+}
+
 func nbtValueToSNBT(value any) (string, bool) {
+	return nbtValueToSNBTDepth(value, 0)
+}
+
+func nbtValueToSNBTDepth(value any, depth int) (string, bool) {
+	if depth > maxSNBTDepth {
+		return "", false
+	}
 	switch typed := value.(type) {
 	case string:
 		return strconv.Quote(typed), true
@@ -81,7 +105,7 @@ func nbtValueToSNBT(value any) (string, bool) {
 	case []any:
 		parts := make([]string, 0, len(typed))
 		for _, item := range typed {
-			encoded, ok := nbtValueToSNBT(item)
+			encoded, ok := nbtValueToSNBTDepth(item, depth+1)
 			if !ok {
 				continue
 			}
@@ -96,15 +120,15 @@ func nbtValueToSNBT(value any) (string, bool) {
 		sort.Strings(keys)
 		parts := make([]string, 0, len(keys))
 		for _, key := range keys {
-			encoded, ok := nbtValueToSNBT(typed[key])
+			encoded, ok := nbtValueToSNBTDepth(typed[key], depth+1)
 			if !ok {
 				continue
 			}
-			parts = append(parts, key+":"+encoded)
+			parts = append(parts, formatSNBTKey(key)+":"+encoded)
 		}
 		return "{" + strings.Join(parts, ",") + "}", true
 	case map[string]any:
-		return nbtValueToSNBT(nbtCompound(typed))
+		return nbtValueToSNBTDepth(nbtCompound(typed), depth)
 	}
 	return "", false
 }

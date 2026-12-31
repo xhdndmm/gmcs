@@ -171,13 +171,9 @@ func rotateMansionBlock(state SurfaceBlock, rotation templateRotation, mirrorX, 
 		(mirrorZ && (facing == "north" || facing == "south") || mirrorX && (facing == "east" || facing == "west")) {
 		switch props["shape"] {
 		case "inner_left":
-			if mirrorZ {
-				props["shape"] = "inner_right"
-			}
+			props["shape"] = "inner_right"
 		case "inner_right":
-			if mirrorZ {
-				props["shape"] = "inner_left"
-			}
+			props["shape"] = "inner_left"
 		case "outer_left":
 			props["shape"] = "outer_right"
 		case "outer_right":

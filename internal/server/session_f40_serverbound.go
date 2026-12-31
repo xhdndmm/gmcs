@@ -124,6 +124,8 @@ func (s *session) handleConfigurationAcknowledged(packet []byte) {
 	if !s.awaitingConfigAck.CompareAndSwap(true, false) {
 		return
 	}
+	s.reconfiguring.Store(true)
+	defer s.reconfiguring.Store(false)
 	if !s.runConfiguration() {
 		_ = s.conn.Close()
 	}

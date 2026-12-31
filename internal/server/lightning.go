@@ -219,7 +219,7 @@ func (s *Server) igniteLightningFire(w *world.World, dim world.Dimension, x, y, 
 		return false
 	}
 	state, name, ok := s.firePlacementState(w, x, y, z, 0)
-	if !ok || !w.SetBlock(x, y, z, state) {
+	if !ok || !w.SetBlockLoaded(x, y, z, state) {
 		return false
 	}
 	s.broadcastBlockUpdate(dim, x, y, z, int32(state))
@@ -305,19 +305,36 @@ func (s *Server) tickLightningRod(w *world.World, dim world.Dimension, pos [3]in
 	s.setRedstoneBlock(w, pos[0], pos[1], pos[2], name, next)
 }
 
+type lightningChunkKey struct {
+	dim world.Dimension
+	cx  int
+	cz  int
+}
+
 // trackLightningRod 在方块更新时维护避雷针索引；非避雷针状态会移除同位置条目。
 func (s *Server) trackLightningRod(dim world.Dimension, x, y, z int, state uint16) {
 	s.lightningMu.Lock()
 	defer s.lightningMu.Unlock()
+	ck := lightningChunkKey{dim: dim, cx: x >> 4, cz: z >> 4}
 	key := containerKey{dim: dim, x: x, y: y, z: z}
 	if isLightningRodState(state) {
 		if s.lightningRods == nil {
-			s.lightningRods = make(map[containerKey]struct{})
+			s.lightningRods = make(map[lightningChunkKey]map[containerKey]struct{})
 		}
-		s.lightningRods[key] = struct{}{}
+		bucket := s.lightningRods[ck]
+		if bucket == nil {
+			bucket = make(map[containerKey]struct{})
+			s.lightningRods[ck] = bucket
+		}
+		bucket[key] = struct{}{}
 		return
 	}
-	delete(s.lightningRods, key)
+	if bucket := s.lightningRods[ck]; bucket != nil {
+		delete(bucket, key)
+		if len(bucket) == 0 {
+			delete(s.lightningRods, ck)
+		}
+	}
 }
 
 // findLightningRod 在 128 格范围内寻找最近的避雷针（原版 ServerLevel 的
@@ -328,16 +345,23 @@ func (s *Server) findLightningRod(dim world.Dimension, x, y, z int) (int, int, i
 	bestDist := math.MaxInt
 	best := [3]int{}
 	found := false
-	for key := range s.lightningRods {
-		if key.dim != dim || absInt(key.x-x) > 128 || absInt(key.y-y) > 128 || absInt(key.z-z) > 128 {
-			continue
-		}
-		dx, dy, dz := key.x-x, key.y-y, key.z-z
-		dist := dx*dx + dy*dy + dz*dz
-		if dist < bestDist {
-			bestDist = dist
-			best = [3]int{key.x, key.y, key.z}
-			found = true
+	minCX, maxCX := (x-128)>>4, (x+128)>>4
+	minCZ, maxCZ := (z-128)>>4, (z+128)>>4
+	for cx := minCX; cx <= maxCX; cx++ {
+		for cz := minCZ; cz <= maxCZ; cz++ {
+			bucket := s.lightningRods[lightningChunkKey{dim: dim, cx: cx, cz: cz}]
+			for key := range bucket {
+				if absInt(key.x-x) > 128 || absInt(key.y-y) > 128 || absInt(key.z-z) > 128 {
+					continue
+				}
+				dx, dy, dz := key.x-x, key.y-y, key.z-z
+				dist := dx*dx + dy*dy + dz*dz
+				if dist < bestDist {
+					bestDist = dist
+					best = [3]int{key.x, key.y, key.z}
+					found = true
+				}
+			}
 		}
 	}
 	return best[0], best[1], best[2], found
@@ -348,18 +372,9 @@ func (s *Server) dropLightningRodsInChunks(dim world.Dimension, unloaded []world
 	if len(unloaded) == 0 {
 		return
 	}
-	type chunkKey [2]int
-	keys := make(map[chunkKey]struct{}, len(unloaded))
-	for _, pos := range unloaded {
-		keys[chunkKey{pos.X, pos.Z}] = struct{}{}
-	}
 	s.lightningMu.Lock()
-	for key := range s.lightningRods {
-		if key.dim == dim {
-			if _, ok := keys[chunkKey{key.x >> 4, key.z >> 4}]; ok {
-				delete(s.lightningRods, key)
-			}
-		}
+	for _, pos := range unloaded {
+		delete(s.lightningRods, lightningChunkKey{dim: dim, cx: pos.X, cz: pos.Z})
 	}
 	s.lightningMu.Unlock()
 }

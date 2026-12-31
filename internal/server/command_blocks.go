@@ -59,7 +59,8 @@ func (s *Server) refreshCommandBlock(w *world.World, dim world.Dimension, pos [3
 		_ = w.SetBlockEntity(pos[0], pos[1], pos[2], entity)
 	}
 	if powered && changed && commandBlockKind(state) == "impulse" {
-		s.executeCommandBlockChain(dim, pos, state, entity, map[[3]int]struct{}{}, s.rules.maxCommandChainLengthLimit())
+		budget := s.rules.maxCommandChainLengthLimit()
+		s.executeCommandBlockChain(dim, pos, state, entity, map[[3]int]struct{}{}, &budget)
 	}
 }
 
@@ -101,14 +102,15 @@ func (s *Server) tickCommandBlocks() {
 				_ = w.SetBlockEntity(e.pos[0], e.pos[1], e.pos[2], e.entity)
 			}
 			if e.entity.CommandBlockAuto || powered {
-				s.executeCommandBlockChain(e.dim, e.pos, e.state, e.entity, map[[3]int]struct{}{}, s.rules.maxCommandChainLengthLimit())
+				budget := s.rules.maxCommandChainLengthLimit()
+				s.executeCommandBlockChain(e.dim, e.pos, e.state, e.entity, map[[3]int]struct{}{}, &budget)
 			}
 		}
 	}
 }
 
-func (s *Server) executeCommandBlockChain(dim world.Dimension, pos [3]int, state uint16, entity world.BlockEntity, visited map[[3]int]struct{}, budget int) {
-	if budget <= 0 || !s.rules.commandBlocksWorkEnabled() {
+func (s *Server) executeCommandBlockChain(dim world.Dimension, pos [3]int, state uint16, entity world.BlockEntity, visited map[[3]int]struct{}, budget *int) {
+	if budget == nil || *budget <= 0 || !s.rules.commandBlocksWorkEnabled() {
 		return
 	}
 	if _, seen := visited[pos]; seen {
@@ -122,7 +124,7 @@ func (s *Server) executeCommandBlockChain(dim world.Dimension, pos [3]int, state
 	commandText := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(entity.Command), "/"))
 	success := int32(0)
 	if commandText != "" {
-		executor := &session{server: s, name: "CommandBlock", writer: io.Discard, system: true}
+		executor := &session{server: s, name: "CommandBlock", writer: io.Discard, system: true, systemLevel: 2}
 		source := commandSource{
 			x: float64(pos[0]) + 0.5, y: float64(pos[1]), z: float64(pos[2]) + 0.5, dim: dim,
 		}
@@ -136,7 +138,7 @@ func (s *Server) executeCommandBlockChain(dim world.Dimension, pos [3]int, state
 	}
 	entity.SuccessCount = success
 	_ = w.SetBlockEntity(pos[0], pos[1], pos[2], entity)
-	budget--
+	*budget--
 	// 沿当前命令方块朝向触发相邻的连锁命令方块。
 	for _, offset := range neighborOffsets6 {
 		nextPos := [3]int{pos[0] + offset[0], pos[1] + offset[1], pos[2] + offset[2]}
@@ -154,7 +156,7 @@ func (s *Server) executeCommandBlockChain(dim world.Dimension, pos [3]int, state
 			}
 		}
 		s.executeCommandBlockChain(dim, nextPos, nextState, nextEntity, visited, budget)
-		if budget <= 0 {
+		if *budget <= 0 {
 			return
 		}
 	}

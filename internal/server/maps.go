@@ -58,6 +58,7 @@ type mapFrame struct {
 }
 
 type mapState struct {
+	dirty     bool  `json:"-"`
 	ID        int32 `json:"id"`
 	Scale     int32 `json:"scale"`
 	Locked    bool  `json:"locked"`
@@ -219,10 +220,15 @@ func (s *Server) loadMaps() error {
 func (s *Server) saveMaps() error {
 	s.mapMu.Lock()
 	file := mapFile{NextID: s.nextMapID, Maps: make([]*mapState, 0, len(s.maps))}
+	dirtyIDs := make(map[int32]bool, len(s.maps))
 	for _, state := range s.maps {
 		copyState := *state
 		copyState.Colors = append([]byte(nil), state.Colors...)
 		file.Maps = append(file.Maps, &copyState)
+		if state.dirty {
+			dirtyIDs[state.ID] = true
+			state.dirty = false
+		}
 	}
 	s.mapMu.Unlock()
 
@@ -242,16 +248,17 @@ func (s *Server) saveMaps() error {
 	}
 	levelSaveMu.Lock()
 	defer levelSaveMu.Unlock()
-	temp := path + ".tmp"
-	if err := os.WriteFile(temp, content, 0o644); err != nil {
-		return fmt.Errorf("写入 %s：%w", temp, err)
+	if err := writeAtomicFile(path, content, 0o644); err != nil {
+		return fmt.Errorf("写入 %s：%w", path, err)
 	}
-	if err := os.Rename(temp, path); err != nil {
-		_ = os.Remove(temp)
-		return fmt.Errorf("重命名 %s：%w", path, err)
-	}
-	// 同时写出原版 data/map_<id>.dat，便于与正版服务端/编辑器互操作。
+	// 仅增量写出脏地图或尚未落盘的原版 data/map_<id>.dat，避免每次保存全量重写所有地图。
 	for _, state := range file.Maps {
+		if !dirtyIDs[state.ID] {
+			datPath := filepath.Join(s.config.WorldDir, "data", fmt.Sprintf("map_%d.dat", state.ID))
+			if _, err := os.Stat(datPath); err == nil {
+				continue
+			}
+		}
 		if err := writeVanillaMapDat(s.config.WorldDir, state); err != nil {
 			return err
 		}
@@ -594,15 +601,24 @@ func clampMapScale(scale int32) int32 {
 
 // ensureMapLocked 返回地图；不存在时按给定中心创建。
 // 调用方必须持有 mapMu。
+const maxGlobalMaps = 4096
+
 func (s *Server) ensureMapLocked(id int32, dim world.Dimension, centerX, centerZ int) *mapState {
+	if id < 0 {
+		return nil
+	}
 	if state := s.maps[id]; state != nil {
 		return state
+	}
+	if len(s.maps) >= maxGlobalMaps {
+		return nil
 	}
 	if id >= s.nextMapID {
 		s.nextMapID = id + 1
 	}
 	state := &mapState{
-		ID: id, Dimension: int(dim),
+		dirty: true,
+		ID:    id, Dimension: int(dim),
 		CenterX: int32(centerX), CenterZ: int32(centerZ),
 		Colors: make([]byte, mapFilePixels*mapFilePixels),
 	}
@@ -617,12 +633,20 @@ func (s *Server) createMap(dim world.Dimension, centerX, centerZ int) *mapState 
 	if s.maps == nil {
 		s.maps = make(map[int32]*mapState)
 	}
+	if len(s.maps) >= maxGlobalMaps {
+		return nil
+	}
 	id := s.nextMapID
 	if id < 0 {
 		id = 0
 	}
-	s.nextMapID = id + 1
 	state := s.ensureMapLocked(id, dim, centerX, centerZ)
+	if state == nil {
+		return nil
+	}
+	if id >= s.nextMapID {
+		s.nextMapID = id + 1
+	}
 	return state
 }
 
@@ -750,14 +774,22 @@ func (s *Server) sendMapUpdate(player *session, stack item.Stack) {
 	if !ok {
 		return
 	}
-	px, _, pz, _, _ := player.playerPosition()
 	s.mapMu.Lock()
 	if s.maps == nil {
 		s.maps = make(map[int32]*mapState)
 	}
-	state := s.ensureMapLocked(id, player.dimensionID(), int(px), int(pz))
+	if id < 0 {
+		s.mapMu.Unlock()
+		return
+	}
+	state := s.maps[id]
+	if state == nil {
+		s.mapMu.Unlock()
+		return // 禁止手持未知 map_id 触发自动建表与磁盘膨胀
+	}
 	if !state.Locked {
 		s.renderMapLocked(state)
+		state.dirty = true
 	}
 	scale := clampMapScale(state.Scale)
 	locked := state.Locked
@@ -780,6 +812,9 @@ func (s *Server) useMapItem(player *session, slot int, stack item.Stack) bool {
 	case "minecraft:map":
 		px, _, pz, _, _ := player.playerPosition()
 		state := s.createMap(player.dimensionID(), int(px), int(pz))
+		if state == nil {
+			return false
+		}
 		template, err := item.FromName("minecraft:filled_map", 1)
 		if err != nil {
 			return false
@@ -846,22 +881,18 @@ func (s *Server) tickMaps(players []*session) {
 	}
 }
 
-// applyMapPostProcessing 在制图台取走结果时应用 map_post_processing 组件：
-// SCALE 提升地图缩放，LOCK 锁定地图；返回移除该组件后的结果物品（原版
-// CartographyTableMenu 在取走时移除组件，避免同一物品重复应用）。
-// 地图状态确实改变时，向取走者（player 非空）以及所有携带同一地图的
-// 玩家发送 Map Item Data（原版 setDirty 后按 carriedBy 广播）。
-func (s *Server) applyMapPostProcessing(player *session, stack item.Stack) item.Stack {
-	cleaned := stack
-	flag, hasFlag := stack.MapPostProcessing()
+// stripMapPostProcessing 返回移除 map_post_processing 组件后的副本（若存在）。
+func stripMapPostProcessing(stack item.Stack) (cleaned item.Stack, flag int32, hasFlag bool) {
+	flag, hasFlag = stack.MapPostProcessing()
 	if !hasFlag {
-		return cleaned
+		return stack, 0, false
 	}
-	cleaned = stack.WithMapPostProcessing(-1)
-	id, ok := stack.MapID()
-	if !ok {
-		return cleaned
-	}
+	return stack.WithMapPostProcessing(-1), flag, true
+}
+
+// commitMapPostProcessing 将已剥离的 map_post_processing 操作应用到全局地图并广播更新。
+// 调用方应在确认物品放置并消耗输入后再调用，避免放置失败时仍永久修改地图。
+func (s *Server) commitMapPostProcessing(player *session, id, flag int32, cleaned item.Stack) {
 	s.mapMu.Lock()
 	state := s.maps[id]
 	changed := false
@@ -881,7 +912,7 @@ func (s *Server) applyMapPostProcessing(player *session, stack item.Stack) item.
 	}
 	s.mapMu.Unlock()
 	if !changed {
-		return cleaned
+		return
 	}
 	if player != nil {
 		s.sendMapUpdate(player, cleaned)
@@ -895,5 +926,22 @@ func (s *Server) applyMapPostProcessing(player *session, stack item.Stack) item.
 		}
 		s.sendMapUpdate(carrier, cleaned)
 	}
+}
+
+// applyMapPostProcessing 在制图台取走结果时应用 map_post_processing 组件：
+// SCALE 提升地图缩放，LOCK 锁定地图；返回移除该组件后的结果物品（原版
+// CartographyTableMenu 在取走时移除组件，避免同一物品重复应用）。
+// 地图状态确实改变时，向取走者（player 非空）以及所有携带同一地图的
+// 玩家发送 Map Item Data（原版 setDirty 后按 carriedBy 广播）。
+func (s *Server) applyMapPostProcessing(player *session, stack item.Stack) item.Stack {
+	cleaned, flag, hasFlag := stripMapPostProcessing(stack)
+	if !hasFlag {
+		return cleaned
+	}
+	id, ok := stack.MapID()
+	if !ok {
+		return cleaned
+	}
+	s.commitMapPostProcessing(player, id, flag, cleaned)
 	return cleaned
 }

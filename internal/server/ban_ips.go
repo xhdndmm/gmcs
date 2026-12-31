@@ -123,7 +123,7 @@ func (s *Server) handleBanIPCommand(player *session, action, argument string) {
 	}
 	ip := normalizeIP(fields[0])
 	if target := s.findJoinedPlayer(fields[0]); target != nil {
-		ip = remoteIP(target.conn)
+		ip = target.clientIP()
 	}
 	if ip == "" {
 		player.tryWrite(protocol.EncodeSystemChat("IP 无效"))
@@ -144,7 +144,7 @@ func (s *Server) handleBanIPCommand(player *session, action, argument string) {
 		}
 		player.tryWrite(protocol.EncodeSystemChat("已封禁 IP " + ip))
 		for _, victim := range s.playerSnapshot() {
-			if victim != nil && remoteIP(victim.conn) == ip {
+			if victim != nil && victim.clientIP() == ip {
 				victim.kickWithMessage("You are banned from this server!")
 			}
 		}

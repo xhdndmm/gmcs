@@ -38,6 +38,9 @@ type compound map[string]any
 
 func decodeNBT(raw []byte) (compound, error) {
 	decoder := &nbtDecoder{data: raw}
+	if err := decoder.countNode(); err != nil {
+		return nil, err
+	}
 	tag, err := decoder.byte()
 	if err != nil {
 		return nil, err
@@ -54,6 +57,15 @@ func decodeNBT(raw []byte) (compound, error) {
 type nbtDecoder struct {
 	data   []byte
 	offset int
+	nodes  int
+}
+
+func (d *nbtDecoder) countNode() error {
+	d.nodes++
+	if d.nodes > maxNBTElements {
+		return fmt.Errorf("NBT 节点总数超过上限 %d", maxNBTElements)
+	}
+	return nil
 }
 
 func (d *nbtDecoder) remaining() int { return len(d.data) - d.offset }
@@ -156,6 +168,9 @@ func (d *nbtDecoder) list(depth int) ([]any, error) {
 	if length < 0 || length > maxNBTElements {
 		return nil, fmt.Errorf("NBT 列表长度非法：%d", length)
 	}
+	if tag == tagEnd && length > 0 {
+		return nil, fmt.Errorf("NBT 列表包含非法 TAG_End 元素，长度 %d", length)
+	}
 	// 每个元素至少占 1 字节；先按剩余输入拒绝伪造的超大长度，
 	// 避免在解压炸弹/损坏文件上预分配巨量 []any。
 	if int64(length) > int64(d.remaining()) {
@@ -175,6 +190,9 @@ func (d *nbtDecoder) list(depth int) ([]any, error) {
 func (d *nbtDecoder) value(tag byte, depth int) (any, error) {
 	if depth > maxNBTDepth {
 		return nil, fmt.Errorf("NBT 嵌套过深")
+	}
+	if err := d.countNode(); err != nil {
+		return nil, err
 	}
 	switch tag {
 	case tagByte:
@@ -250,7 +268,9 @@ func (d *nbtDecoder) value(tag byte, depth int) (any, error) {
 func encodeNBT(root compound) ([]byte, error) {
 	var buffer bytes.Buffer
 	buffer.WriteByte(tagCompound)
-	writeNBTString(&buffer, "")
+	if err := writeNBTString(&buffer, ""); err != nil {
+		return nil, err
+	}
 	if err := writeCompound(&buffer, root, 0); err != nil {
 		return nil, err
 	}
@@ -267,7 +287,9 @@ func writeCompound(buffer *bytes.Buffer, value compound, depth int) error {
 			return fmt.Errorf("字段 %q: %w", name, err)
 		}
 		buffer.WriteByte(tag)
-		writeNBTString(buffer, name)
+		if err := writeNBTString(buffer, name); err != nil {
+			return fmt.Errorf("字段 %q: %w", name, err)
+		}
 		if err := writeNBTValue(buffer, field, depth+1); err != nil {
 			return fmt.Errorf("字段 %q: %w", name, err)
 		}
@@ -341,7 +363,7 @@ func writeNBTValue(buffer *bytes.Buffer, value any, depth int) error {
 		buffer.Write(raw[:])
 		buffer.Write(field)
 	case string:
-		writeNBTString(buffer, field)
+		return writeNBTString(buffer, field)
 	case []any:
 		return writeNBTList(buffer, field, depth)
 	case compound:
@@ -399,9 +421,13 @@ func writeNBTList(buffer *bytes.Buffer, list []any, depth int) error {
 	return nil
 }
 
-func writeNBTString(buffer *bytes.Buffer, value string) {
+func writeNBTString(buffer *bytes.Buffer, value string) error {
+	if len(value) > math.MaxUint16 {
+		return fmt.Errorf("NBT 字符串过长：%d 字节（上限 %d）", len(value), math.MaxUint16)
+	}
 	var raw [2]byte
 	binary.BigEndian.PutUint16(raw[:], uint16(len(value)))
 	buffer.Write(raw[:])
 	buffer.WriteString(value)
+	return nil
 }

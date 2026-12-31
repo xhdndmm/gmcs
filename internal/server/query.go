@@ -7,7 +7,10 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/binary"
 	"errors"
 	"log/slog"
@@ -15,7 +18,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
-	"sync"
 	"time"
 )
 
@@ -26,66 +28,51 @@ const (
 	queryTypeStat      byte = 0x00
 	queryTypeHandshake byte = 0x09
 
-	queryChallengeTTL       = 30 * time.Second
-	queryChallengeMaxClient = 4096
+	queryChallengeTTL = 30 * time.Second
 )
 
-type queryChallenge struct {
-	token   int32
-	expires time.Time
-}
-
+// queryChallengeStore 使用无状态轮转 HMAC-SHA256 签发与校验 GameSpy4 challenge token，
+// 不保存客户端状态表，彻底消除伪造源 IP 洪泛导致的内存增长或全表清空 DoS。
 type queryChallengeStore struct {
-	mu      sync.Mutex
-	entries map[string]queryChallenge
+	secret [32]byte
 }
 
 func newQueryChallengeStore() *queryChallengeStore {
-	return &queryChallengeStore{
-		entries: make(map[string]queryChallenge),
+	s := &queryChallengeStore{}
+	if _, err := rand.Read(s.secret[:]); err != nil {
+		binary.BigEndian.PutUint64(s.secret[:8], uint64(time.Now().UnixNano()))
 	}
+	return s
+}
+
+func queryTimeBucket(now time.Time) int64 {
+	win := int64(queryChallengeTTL / time.Second)
+	if win <= 0 {
+		win = 30
+	}
+	return now.Unix() / win
+}
+
+func (c *queryChallengeStore) deriveToken(host string, bucket int64) int32 {
+	mac := hmac.New(sha256.New, c.secret[:])
+	_, _ = mac.Write([]byte(host))
+	var buf [9]byte
+	buf[0] = 0
+	binary.BigEndian.PutUint64(buf[1:], uint64(bucket))
+	_, _ = mac.Write(buf[:])
+	sum := mac.Sum(nil)
+	return int32(binary.BigEndian.Uint32(sum[:4]) & 0x7FFFFFFF)
 }
 
 func (c *queryChallengeStore) issue(host string, now time.Time) int32 {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if existing, ok := c.entries[host]; ok && now.Before(existing.expires) {
-		return existing.token
-	}
-	if len(c.entries) >= queryChallengeMaxClient {
-		for k, v := range c.entries {
-			if !now.Before(v.expires) {
-				delete(c.entries, k)
-			}
-		}
-		if len(c.entries) >= queryChallengeMaxClient {
-			clear(c.entries)
-		}
-	}
-	token := randomQueryToken()
-	c.entries[host] = queryChallenge{
-		token:   token,
-		expires: now.Add(queryChallengeTTL),
-	}
-	return token
+	return c.deriveToken(host, queryTimeBucket(now))
 }
 
 func (c *queryChallengeStore) verify(host string, token int32, now time.Time) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	entry, ok := c.entries[host]
-	if !ok || !now.Before(entry.expires) {
-		return false
-	}
-	return entry.token == token
-}
-
-func randomQueryToken() int32 {
-	var b [4]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return int32(time.Now().UnixNano() & 0x7FFFFFFF)
-	}
-	return int32(binary.BigEndian.Uint32(b[:]) & 0x7FFFFFFF)
+	bucket := queryTimeBucket(now)
+	curr := c.deriveToken(host, bucket)
+	prev := c.deriveToken(host, bucket-1)
+	return subtle.ConstantTimeEq(token, curr) == 1 || subtle.ConstantTimeEq(token, prev) == 1
 }
 
 func queryHostKey(addr net.Addr) string {
@@ -218,11 +205,11 @@ func (s *Server) encodeQueryBasicStat(sessionID []byte) []byte {
 	var out bytes.Buffer
 	out.WriteByte(queryTypeStat)
 	out.Write(sessionID)
-	writeQueryCString(&out, s.config.MOTD)
+	writeQueryCString(&out, s.serverMOTD())
 	writeQueryCString(&out, "SMP")
 	writeQueryCString(&out, s.queryWorldMapName())
 	writeQueryCString(&out, strconv.Itoa(len(players)))
-	writeQueryCString(&out, strconv.Itoa(s.config.MaxPlayers))
+	writeQueryCString(&out, strconv.Itoa(s.serverMaxPlayers()))
 	var portBuf [2]byte
 	binary.LittleEndian.PutUint16(portBuf[:], hostPort)
 	out.Write(portBuf[:])
@@ -240,14 +227,14 @@ func (s *Server) encodeQueryFullStat(sessionID []byte) []byte {
 	out.Write([]byte{'s', 'p', 'l', 'i', 't', 'n', 'u', 'm', 0x00, 0x80, 0x00})
 
 	kv := [][2]string{
-		{"hostname", s.config.MOTD},
+		{"hostname", s.serverMOTD()},
 		{"gametype", "SMP"},
 		{"game_id", "MINECRAFT"},
 		{"version", s.config.VersionName},
 		{"plugins", ""},
 		{"map", s.queryWorldMapName()},
 		{"numplayers", strconv.Itoa(len(players))},
-		{"maxplayers", strconv.Itoa(s.config.MaxPlayers)},
+		{"maxplayers", strconv.Itoa(s.serverMaxPlayers())},
 		{"hostport", strconv.Itoa(int(hostPort))},
 		{"hostip", hostIP},
 	}

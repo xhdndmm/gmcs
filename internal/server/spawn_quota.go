@@ -202,14 +202,13 @@ func vanillaMobPerChunkDensityCap(category vanillaMobCategory) int {
 
 // vanillaMobChunkDensityExceeded 报告 (x, z) 所在区块内指定原版 MobCategory 的
 // 非持久化存活生物是否已达单区块密度上限。
-func (s *Server) vanillaMobChunkDensityExceeded(dim world.Dimension, x, z int, category vanillaMobCategory) bool {
+func (s *Server) vanillaMobChunkDensityExceededLocked(dim world.Dimension, x, z int, category vanillaMobCategory) bool {
 	limit := vanillaMobPerChunkDensityCap(category)
 	if limit <= 0 {
 		return false
 	}
 	chunkX, chunkZ := x>>4, z>>4
 	count := 0
-	s.entityMu.Lock()
 	for _, m := range s.mobs {
 		if !mobCountsTowardCap(m) || m.Dim != dim || mobVanillaCategoryOf(m.Kind) != category {
 			continue
@@ -219,17 +218,21 @@ func (s *Server) vanillaMobChunkDensityExceeded(dim world.Dimension, x, z int, c
 		}
 		count++
 	}
-	s.entityMu.Unlock()
 	return count >= limit
 }
 
-// mobChunkDensityExceeded 报告 (x, z) 所在区块内同类生物是否已达密度上限。
-// 区块归属与实体跟踪一致：floor 坐标后算术右移 4 位（负数同样向下取整）。
-func (s *Server) mobChunkDensityExceeded(dim world.Dimension, x, z int, category mobCategoryClass) bool {
+func (s *Server) vanillaMobChunkDensityExceeded(dim world.Dimension, x, z int, category vanillaMobCategory) bool {
+	s.entityMu.Lock()
+	exceeded := s.vanillaMobChunkDensityExceededLocked(dim, x, z, category)
+	s.entityMu.Unlock()
+	return exceeded
+}
+
+// mobChunkDensityExceededLocked 报告 (x, z) 所在区块内同类生物是否已达密度上限（调用方需持有 entityMu）。
+func (s *Server) mobChunkDensityExceededLocked(dim world.Dimension, x, z int, category mobCategoryClass) bool {
 	chunkX, chunkZ := x>>4, z>>4
 	limit := mobPerChunkDensityCap(category)
 	count := 0
-	s.entityMu.Lock()
 	for _, m := range s.mobs {
 		if !mobCountsTowardCap(m) || m.Dim != dim || mobCategoryOf(m.Kind) != category {
 			continue
@@ -239,8 +242,21 @@ func (s *Server) mobChunkDensityExceeded(dim world.Dimension, x, z int, category
 		}
 		count++
 	}
-	s.entityMu.Unlock()
 	return count >= limit
+}
+
+// mobChunkDensityExceeded 报告 (x, z) 所在区块内同类生物是否已达密度上限。
+// 区块归属与实体跟踪一致：floor 坐标后算术右移 4 位（负数同样向下取整）。
+func (s *Server) mobChunkDensityExceeded(dim world.Dimension, x, z int, category mobCategoryClass) bool {
+	s.entityMu.Lock()
+	exceeded := s.mobChunkDensityExceededLocked(dim, x, z, category)
+	s.entityMu.Unlock()
+	return exceeded
+}
+
+func (s *Server) naturalMobChunkDensityExceededLocked(dim world.Dimension, x, z int, kind mobKind) bool {
+	return s.mobChunkDensityExceededLocked(dim, x, z, mobCategoryOf(kind)) ||
+		s.vanillaMobChunkDensityExceededLocked(dim, x, z, mobVanillaCategoryOf(kind))
 }
 
 // spawnNaturalMob 是自然刷怪路径的 addMob：先应用粗分桶与原版 MobCategory 的
@@ -274,7 +290,9 @@ func (s *Server) spawnNaturalMob(dim world.Dimension, kind mobKind, x, y, z floa
 		camel, _, _ := s.spawnCamelHuskWithRiders(dim, x, y, z)
 		return camel
 	}
-	return s.addMob(dim, kind, x, y, z)
+	return s.addMobSpawnWithAdmit(dim, kind, x, y, z, 0, false, func() bool {
+		return !s.naturalMobChunkDensityExceededLocked(dim, bx, bz, kind)
+	})
 }
 
 // withinMobSpawnDistance 过滤掉不在模拟距离内、或离玩家过近的生成点。
@@ -368,16 +386,6 @@ func (s *Server) vanillaMobSpawnDueCategories() []vanillaMobCategory {
 
 // tickMobSpawning 按类别独立计时推进自然刷怪：每个到期的类别各尝试一次。
 func (s *Server) tickMobSpawning(players []*session) {
-	for category := vanillaMobMonster; category < vanillaMobMisc; category++ {
-		interval := vanillaMobCategorySpawnInterval(category)
-		if interval <= 0 {
-			continue
-		}
-		s.mobVanillaSpawnTicks[category]++
-		if s.mobVanillaSpawnTicks[category] >= interval {
-			s.mobVanillaSpawnTicks[category] = 0
-		}
-	}
 	for category := mobCategoryMonster; category < mobCategoryCount; category++ {
 		s.mobSpawnTicks[category]++
 		if s.mobSpawnTicks[category] < mobCategorySpawnInterval(category) {

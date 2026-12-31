@@ -22,6 +22,10 @@ type commandSource struct {
 	// actorEntity 是 /execute as 选中的非玩家执行实体；@s 在实体命令
 	// 解析中优先返回它（玩家 actor 仍通过 sourceSession 处理）。
 	actorEntity *commandEntity
+	// funcDepth/funcExec 跨 /execute run function 透传递归深度与命令链预算，防止间接自递归绕过限制。
+	funcDepth    int
+	funcExec     *functionExecution
+	executeDepth int
 }
 
 func commandSourceForSession(player *session) commandSource {

@@ -7,10 +7,13 @@ import (
 	"io"
 )
 
+const maxStrictJSONDepth = 64
+
 // ValidateStrictJSON 按 Minecraft 1.21.6+ 严格 JSON（RFC 8259）语义校验字节流：
 //   - 拒绝 UTF-8 BOM、注释、尾随逗号、单引号、未加引号的键名；
 //   - 拒绝根值之后的任何多余 token；
-//   - 拒绝任意嵌套层级中的重复对象键名。
+//   - 拒绝任意嵌套层级中的重复对象键名；
+//   - 限制对象/数组最大嵌套深度，防止超深输入导致栈溢出。
 func ValidateStrictJSON(data []byte) error {
 	if len(data) == 0 {
 		return fmt.Errorf("严格 JSON 校验失败：内容为空")
@@ -20,7 +23,7 @@ func ValidateStrictJSON(data []byte) error {
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
-	if err := validateStrictJSONValue(dec); err != nil {
+	if err := validateStrictJSONValue(dec, 0); err != nil {
 		return err
 	}
 	if tok, err := dec.Token(); err != io.EOF {
@@ -32,21 +35,24 @@ func ValidateStrictJSON(data []byte) error {
 	return nil
 }
 
-func validateStrictJSONValue(dec *json.Decoder) error {
+func validateStrictJSONValue(dec *json.Decoder, depth int) error {
 	tok, err := dec.Token()
 	if err != nil {
 		return fmt.Errorf("严格 JSON 校验失败：%w", err)
 	}
-	return validateStrictJSONToken(dec, tok)
+	return validateStrictJSONToken(dec, tok, depth)
 }
 
-func validateStrictJSONToken(dec *json.Decoder, tok json.Token) error {
+func validateStrictJSONToken(dec *json.Decoder, tok json.Token, depth int) error {
 	delim, ok := tok.(json.Delim)
 	if !ok {
 		return nil
 	}
 	switch delim {
 	case '{':
+		if depth >= maxStrictJSONDepth {
+			return fmt.Errorf("严格 JSON 校验失败：嵌套深度超过上限 %d", maxStrictJSONDepth)
+		}
 		seen := make(map[string]struct{})
 		for dec.More() {
 			keyTok, err := dec.Token()
@@ -61,7 +67,7 @@ func validateStrictJSONToken(dec *json.Decoder, tok json.Token) error {
 				return fmt.Errorf("严格 JSON 校验失败：对象存在重复键名 %q", key)
 			}
 			seen[key] = struct{}{}
-			if err := validateStrictJSONValue(dec); err != nil {
+			if err := validateStrictJSONValue(dec, depth+1); err != nil {
 				return err
 			}
 		}
@@ -73,8 +79,11 @@ func validateStrictJSONToken(dec *json.Decoder, tok json.Token) error {
 			return fmt.Errorf("严格 JSON 校验失败：期望 '}'，实际为 %v", endTok)
 		}
 	case '[':
+		if depth >= maxStrictJSONDepth {
+			return fmt.Errorf("严格 JSON 校验失败：嵌套深度超过上限 %d", maxStrictJSONDepth)
+		}
 		for dec.More() {
-			if err := validateStrictJSONValue(dec); err != nil {
+			if err := validateStrictJSONValue(dec, depth+1); err != nil {
 				return err
 			}
 		}

@@ -6,6 +6,7 @@ package server
 
 import (
 	"math"
+	"sync"
 
 	"gmcs/internal/config"
 	"gmcs/internal/item"
@@ -153,6 +154,9 @@ func (s *session) takeBlockChangedAck() int32 {
 	return sequence
 }
 
+// miningDelayedDims 绑定会话延迟破坏所在的维度，防止跨维切换后误破坏目标维度方块。
+var miningDelayedDims sync.Map // *session -> world.Dimension
+
 // resetMiningState 清除挖掘跟踪（重生时调用，与原版重建
 // ServerPlayerGameMode 一致）。
 func (s *session) resetMiningState() {
@@ -162,6 +166,7 @@ func (s *session) resetMiningState() {
 	s.miningDeferredCompletion = false
 	s.miningLastProgress = -1
 	s.stateMu.Unlock()
+	miningDelayedDims.Delete(s)
 	s.miningPendingDamage.Store(0)
 }
 
@@ -518,6 +523,18 @@ func (s *session) applyDeferredMiningEffects() {
 		return
 	}
 	dim := s.dimensionID()
+	delayedDimVal, hasDelayedDim := miningDelayedDims.LoadAndDelete(s)
+	if s.dead.Load() || !s.isJoined() {
+		return
+	}
+	if hasDelayedDim {
+		if delayedDim, ok := delayedDimVal.(world.Dimension); ok && delayedDim != dim {
+			return
+		}
+	}
+	if !s.withinBlockReach(pos[0], pos[1], pos[2]) {
+		return
+	}
 	w := s.playerWorld()
 	state := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
 	if state == world.AirBlock {
@@ -584,7 +601,7 @@ func (s *Server) startDestroyBlock(player *session, action protocol.PlayerAction
 	if hadOld && oldPos != [3]int{action.X, action.Y, action.Z} {
 		player.sendBlockCorrection(oldPos[0], oldPos[1], oldPos[2])
 	}
-	value := int32(int(progress * 10))
+	value := miningProgressStage(progress)
 	s.broadcastBlockDestruction(dim, player.entityID, action.X, action.Y, action.Z, int8(value))
 	player.setMiningLastProgress(value)
 }
@@ -611,7 +628,7 @@ func (s *Server) stopDestroyBlock(player *session, action protocol.PlayerAction)
 		}
 		if !delayed {
 			// 进度不足：转入延迟破坏（按原开始刻继续计时，进度满 1 后破坏）。
-			player.beginDelayedMining(pos, start)
+			player.beginDelayedMining(dim, pos, start)
 		}
 	}
 }
@@ -648,21 +665,25 @@ func (s *session) clearMiningTrack() {
 	s.stateMu.Unlock()
 }
 
-// beginDelayedMining 转入延迟破坏（保留原开始刻）。
-func (s *session) beginDelayedMining(pos [3]int, startTick int64) {
+// beginDelayedMining 转入延迟破坏（保留原开始刻并绑定维度）。
+func (s *session) beginDelayedMining(dim world.Dimension, pos [3]int, startTick int64) {
 	s.stateMu.Lock()
 	s.miningDestroying = false
 	s.miningDelayed = true
 	s.miningDelayedPos = pos
 	s.miningDelayedStartTick = startTick
 	s.stateMu.Unlock()
+	miningDelayedDims.Store(s, dim)
 }
 
 // miningSnapshot 返回挖掘跟踪状态（受 stateMu 保护）。
 func (s *session) miningSnapshot() (pos [3]int, destroying bool, startTick int64, delayed bool) {
 	s.stateMu.Lock()
 	defer s.stateMu.Unlock()
-	return s.miningPos, s.miningDestroying, s.miningStartTick, s.miningDelayed
+	if s.miningDelayed {
+		return s.miningDelayedPos, s.miningDestroying, s.miningDelayedStartTick, true
+	}
+	return s.miningPos, s.miningDestroying, s.miningStartTick, false
 }
 
 // setMiningLastProgress 记录最近发送的破坏进度（原版 n 缓存）。
@@ -672,10 +693,28 @@ func (s *session) setMiningLastProgress(value int32) {
 	s.stateMu.Unlock()
 }
 
+// miningProgressStage 把累计挖掘进度安全转换为协议阶段 [0, 10]，拦截 NaN/Inf。
+func miningProgressStage(progress float32) int32 {
+	if math.IsNaN(float64(progress)) || progress <= 0 {
+		return 0
+	}
+	if math.IsInf(float64(progress), 1) || progress >= 1 {
+		return 10
+	}
+	value := int32(int(progress * 10))
+	if value < 0 {
+		return 0
+	}
+	if value > 10 {
+		return 10
+	}
+	return value
+}
+
 // sendMiningProgress 计算并从缓存差值发送破坏进度（原版 ServerPlayerGameMode
 // 的进度辅助方法）：返回本次累计进度。
 func (s *session) sendMiningProgress(dim world.Dimension, pos [3]int, progress float32) float32 {
-	value := int32(int(progress * 10))
+	value := miningProgressStage(progress)
 	s.stateMu.Lock()
 	last := s.miningLastProgress
 	s.stateMu.Unlock()
@@ -712,6 +751,26 @@ func (s *Server) advanceMining(player *session) {
 	held := player.equipmentSnapshot()[protocol.EquipmentMainHand]
 	tick := s.gameTicks.Load()
 	if delayed {
+		if player.dead.Load() || !player.isJoined() {
+			player.clearDelayedMining()
+			s.broadcastBlockDestruction(dim, player.entityID, pos[0], pos[1], pos[2], -1)
+			player.setMiningLastProgress(-1)
+			return
+		}
+		if v, ok := miningDelayedDims.Load(player); ok {
+			if delayedDim, ok := v.(world.Dimension); ok && delayedDim != dim {
+				player.clearDelayedMining()
+				s.broadcastBlockDestruction(delayedDim, player.entityID, pos[0], pos[1], pos[2], -1)
+				player.setMiningLastProgress(-1)
+				return
+			}
+		}
+		if !player.withinBlockReach(pos[0], pos[1], pos[2]) {
+			player.clearDelayedMining()
+			s.broadcastBlockDestruction(dim, player.entityID, pos[0], pos[1], pos[2], -1)
+			player.setMiningLastProgress(-1)
+			return
+		}
 		state := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
 		if state == world.AirBlock {
 			player.clearDelayedMining()
@@ -743,13 +802,24 @@ func (s *session) clearDelayedMining() {
 	s.stateMu.Lock()
 	s.miningDelayed = false
 	s.stateMu.Unlock()
+	miningDelayedDims.Delete(s)
 }
 
 // completeDelayedDestroy 执行延迟破坏的完成结算（Tick 线程）。
 // 会触碰会话窗口状态的方块（容器/铁砧/砂轮机/附魔台/活塞联动）不能在此完成，
 // 标记后由读循环补发；其余方块直接结算（耐久损耗排队给读循环）。
 func (s *Server) completeDelayedDestroy(player *session, held item.Stack, dim world.Dimension, pos [3]int, state uint16) {
+	if player.dead.Load() || !player.isJoined() || player.dimensionID() != dim || !player.withinBlockReach(pos[0], pos[1], pos[2]) {
+		s.broadcastBlockDestruction(dim, player.entityID, pos[0], pos[1], pos[2], -1)
+		player.setMiningLastProgress(-1)
+		return
+	}
+	if s.spawnProtected(player, pos[0], pos[2]) {
+		player.sendBlockCorrection(pos[0], pos[1], pos[2])
+		return
+	}
 	if s.breakHasWindowHooks(state) {
+		miningDelayedDims.Store(player, dim)
 		player.stateMu.Lock()
 		player.miningDeferredCompletion = true
 		player.miningDelayedPos = pos
@@ -768,12 +838,26 @@ func (s *Server) completeDelayedDestroy(player *session, held item.Stack, dim wo
 	if !s.removeBlockAndBroadcast(dim, w, pos[0], pos[1], pos[2], state) {
 		return
 	}
+	s.removeDoublePlantPair(w, dim, pos[0], pos[1], pos[2], state)
+	s.removeDoorPair(w, dim, pos[0], pos[1], pos[2], state)
+	s.removeBedPair(w, dim, pos[0], pos[1], pos[2], state)
+	if isChorusState(state) {
+		s.removeChorusConnected(w, dim, pos[0], pos[1], pos[2])
+	}
+	s.tryStartFallingAt(w, dim, pos[0], pos[1]+1, pos[2])
+	_ = w.RemoveBlockEntity(pos[0], pos[1], pos[2])
 	s.awardMinedBlockStat(player, held, state)
 	s.awardMiningToolUseStat(player, held)
 	if player.gameModeID() == uint8(config.GameModeCreative) {
 		return
 	}
-	if miningHasCorrectToolForDrops(state, held) {
+	dropAllowed := true
+	if name, ok := s.blockNameOf(state); ok {
+		if half, ok := doorHalfOf(name, state); ok && half == 1 {
+			dropAllowed = false
+		}
+	}
+	if dropAllowed && miningHasCorrectToolForDrops(state, held) && s.rules.doTileDrops.Load() {
 		s.dropBlockItem(dim, state, pos[0], pos[1], pos[2], held)
 	}
 	if damage := miningToolDamage(held, state); damage > 0 {
@@ -782,9 +866,9 @@ func (s *Server) completeDelayedDestroy(player *session, held item.Stack, dim wo
 }
 
 // breakHasWindowHooks 报告破坏该方块是否会触碰破坏者会话的窗口状态
-// （容器内容物、铁砧/砂轮机/附魔台窗口关闭、活塞联动），或需要在读循环完成
-// 内容物掉落与方块实体清理（雕纹书架）：这类方块的延迟破坏
-// 由读循环完成，避免 Tick 线程并发访问读循环独占的字段。
+// （容器内容物、铁砧/砂轮机/附魔台/织布机/制图台/讲台窗口关闭、活塞联动），
+// 或需要在读循环完成内容物掉落与方块实体/运行时状态清理：这类方块的延迟
+// 破坏由读循环完成，避免 Tick 线程并发访问读循环独占的字段。
 func (s *Server) breakHasWindowHooks(state uint16) bool {
 	if _, _, ok := s.containerForState(state); ok {
 		return true
@@ -796,5 +880,17 @@ func (s *Server) breakHasWindowHooks(state uint16) bool {
 	if !ok {
 		return true // 未知识别的状态按需要钩子处理（保守）
 	}
-	return name == grindstoneBlockName || name == enchantingTableName || name == chiseledBookshelfName
+	if registry.IsSignName(name) || isCampfireBlockName(name) || isShelfBlockName(name) ||
+		isPlayerHeadBlockName(name) || isCandleCakeBlockName(name) {
+		return true
+	}
+	switch name {
+	case grindstoneBlockName, enchantingTableName, chiseledBookshelfName,
+		decoratedPotName, beehiveBlockName, beeNestBlockName,
+		jukeboxBlockName, crafterBlockName, lecternBlockName,
+		trialSpawnerBlockName, vaultBlockName, lodestoneBlockName,
+		"minecraft:loom", "minecraft:cartography_table":
+		return true
+	}
+	return false
 }

@@ -215,9 +215,11 @@ func (r *Router) placeEndGateway(chunk *GeneratedChunk, world *featureWorld, raw
 		Exit  []int `json:"exit"`
 	}
 	if json.Unmarshal(raw, &encoded) == nil {
-		entity.Data = nbtCompound{"exact": encoded.Exact}
+		entity.Data = nbtCompound{"ExactTeleport": encoded.Exact, "exact": encoded.Exact}
 		if len(encoded.Exit) == 3 {
-			entity.Data["exit"] = []any{int32(encoded.Exit[0]), int32(encoded.Exit[1]), int32(encoded.Exit[2])}
+			exitVal := []any{int32(encoded.Exit[0]), int32(encoded.Exit[1]), int32(encoded.Exit[2])}
+			entity.Data["exit_portal"] = exitVal
+			entity.Data["exit"] = exitVal
 		}
 	}
 	chunk.SetBlockEntity(x, y, z, entity)
@@ -457,13 +459,14 @@ func (r *Router) placeMonsterRoomInWorld(chunk *GeneratedChunk, world *featureWo
 				// 原版 MonsterRoomFeature 在成功放置箱子后调用 RandomizableContainer.setBlockEntityLootTable，
 				// 以 random.nextLong() 生成 LootTableSeed。这个 nextLong 会推进后续 attempt 的随机流；
 				// 外层 attempt 仍继续，每个房间最多放置 2 个箱子（每次 attempt 一个）。
-				_ = random.nextLong()
+				lootSeed := random.nextLong()
 				chunk.SetBlockEntity(px, py, pz, GeneratedBlockEntity{
 					Type:      "minecraft:chest",
 					LootTable: "minecraft:chests/simple_dungeon",
 					Data: nbtCompound{
-						"id":        "minecraft:chest",
-						"LootTable": "minecraft:chests/simple_dungeon",
+						"id":            "minecraft:chest",
+						"LootTable":     "minecraft:chests/simple_dungeon",
+						"LootTableSeed": lootSeed,
 					},
 				})
 				break
@@ -474,7 +477,7 @@ func (r *Router) placeMonsterRoomInWorld(chunk *GeneratedChunk, world *featureWo
 	// 原版 MonsterRoomFeature 先用 nextInt(3) 选择 skeleton/zombie/spider，
 	// 再写入 MobSpawner 的 SpawnData 与 200..800 tick 的生成延迟。此前
 	// 刷怪笼没有 SpawnData，服务器的 tickSpawners 会直接跳过它。
-	spawnerEntity := [3]string{"minecraft:skeleton", "minecraft:zombie", "minecraft:spider"}[random.nextIntBounded(3)]
+	spawnerEntity := [4]string{"minecraft:skeleton", "minecraft:zombie", "minecraft:zombie", "minecraft:spider"}[random.nextIntBounded(4)]
 	chunk.SetBlockEntity(x, y, z, GeneratedBlockEntity{
 		Type:            "minecraft:spawner",
 		SpawnerEntity:   spawnerEntity,

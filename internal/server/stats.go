@@ -75,7 +75,12 @@ func (s *session) awardStat(category, stat int32, delta int32) {
 		s.statsDirty = make(map[statKey]struct{}, 16)
 	}
 	key := statKey{category: category, stat: stat}
-	s.stats[key] += delta
+	current := s.stats[key]
+	if current > math.MaxInt32-delta {
+		s.stats[key] = math.MaxInt32
+	} else {
+		s.stats[key] = current + delta
+	}
 	s.statsDirty[key] = struct{}{}
 	s.statsMu.Unlock()
 }
@@ -92,7 +97,15 @@ func (s *session) awardDistanceStat(stat int32, blocks float64) {
 	if blocks <= 0 || math.IsNaN(blocks) || math.IsInf(blocks, 0) {
 		return
 	}
-	s.awardCustomStat(stat, int32(math.Round(blocks*100)))
+	cm := math.Round(blocks * 100)
+	if cm <= 0 {
+		return
+	}
+	if cm >= math.MaxInt32 {
+		s.awardCustomStat(stat, math.MaxInt32)
+		return
+	}
+	s.awardCustomStat(stat, int32(cm))
 }
 
 // statValue 返回某条统计的当前值（0 表示未记过）。

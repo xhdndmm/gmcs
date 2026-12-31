@@ -651,8 +651,22 @@ func (s *Server) tryUseCauldronBottle(player *session, w *world.World, use proto
 	}
 	bottle.PotionID = waterPotionID + 1
 	slot := player.selectedHotbarSlot()
-	player.inventory.Set(slot, bottle)
-	player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), bottle.AppendSlot(nil)))
-	s.playBucketSound(dim, use.X, use.Y, use.Z, "minecraft:water_bucket")
+	if held.Count <= 1 {
+		player.inventory.Set(slot, bottle)
+		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), bottle.AppendSlot(nil)))
+	} else {
+		held.Count--
+		player.inventory.Set(slot, held)
+		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), held.AppendSlot(nil)))
+		remaining, changed := player.inventory.Add(bottle)
+		for _, changedSlot := range changed {
+			player.tryWrite(protocol.EncodeSetPlayerInventory(int32(changedSlot), player.inventory.Get(changedSlot).AppendSlot(nil)))
+		}
+		if remaining > 0 {
+			bottle.Count = remaining
+			s.dropItemFromPlayerStack(player, bottle)
+		}
+	}
+	s.playBucketSound(dim, use.X, use.Y, use.Z, "minecraft:item.bottle.fill")
 	return true
 }

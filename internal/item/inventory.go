@@ -5,6 +5,7 @@
 package item
 
 import (
+	"math"
 	"sync"
 
 	"gmcs/internal/registry"
@@ -46,13 +47,13 @@ type Inventory struct {
 // 再放入空槽位。返回未能放入的数量与变更的槽位列表（升序）。
 // 盔甲与副手槽不参与自动放入。
 func (inv *Inventory) Add(stack Stack) (remaining int32, changed []int) {
-	inv.mu.Lock()
-	defer inv.mu.Unlock()
 	if stack.IsEmpty() {
 		return 0, nil
 	}
 	remaining = stack.Count
 	limit := stack.MaxStack()
+	inv.mu.Lock()
+	defer inv.mu.Unlock()
 	// 先并入同类未满堆栈。
 	for slot := SlotHotbarStart; slot <= SlotMainEnd && remaining > 0; slot++ {
 		existing := inv.slots[slot]
@@ -109,6 +110,71 @@ func (inv *Inventory) Slots() [InventorySlots]Stack {
 // Take 在持锁状态下取走槽位物品并清空槽位。
 // 越界或空槽位返回空堆栈。用于死亡掉落等“读取并清空”场景，
 // 避免 Get 后 Set(Empty) 之间被其他 goroutine 的写入覆盖。
+// WithLock 在持有背包互斥锁期间执行回调；回调内不得再调用本 Inventory 的加锁方法。
+func (inv *Inventory) WithLock(fn func(slots *[InventorySlots]Stack)) {
+	inv.mu.Lock()
+	defer inv.mu.Unlock()
+	fn(&inv.slots)
+}
+
+// ConsumeMatching 在持锁状态下原子扣减指定槽位 count 个物品；
+// 若 expectedItemID > 0，则要求槽位当前 ItemID 与之一致。
+func (inv *Inventory) ConsumeMatching(slot int, expectedItemID, count int32) (Stack, bool) {
+	if count <= 0 {
+		return Empty(), false
+	}
+	inv.mu.Lock()
+	defer inv.mu.Unlock()
+	if slot < 0 || slot >= InventorySlots {
+		return Empty(), false
+	}
+	current := inv.slots[slot]
+	if current.IsEmpty() || current.Count < count {
+		return current, false
+	}
+	if expectedItemID > 0 && current.ItemID != expectedItemID {
+		return current, false
+	}
+	current.Count -= count
+	if current.Count <= 0 {
+		current = Empty()
+	}
+	inv.slots[slot] = current
+	return current, true
+}
+
+// DamageMatching 在持锁状态下校验槽位物品满足 match 后原子扣除耐久。
+func (inv *Inventory) DamageMatching(slot int, amount int32, match func(Stack) bool) (Stack, int32, bool) {
+	if amount <= 0 {
+		return Empty(), 0, false
+	}
+	inv.mu.Lock()
+	defer inv.mu.Unlock()
+	if slot < 0 || slot >= InventorySlots {
+		return Empty(), 0, false
+	}
+	current := inv.slots[slot]
+	if current.IsEmpty() || (match != nil && !match(current)) {
+		return current, 0, false
+	}
+	limit, damageable := registry.MaxDamage(current.ItemID)
+	if !damageable {
+		return current, 0, false
+	}
+	nextDamage := int64(current.Damage) + int64(amount)
+	if nextDamage > math.MaxInt32 {
+		current.Damage = math.MaxInt32
+	} else {
+		current.Damage = int32(nextDamage)
+	}
+	if nextDamage >= int64(limit) {
+		inv.slots[slot] = Empty()
+		return current, limit, true
+	}
+	inv.slots[slot] = current
+	return current, limit, true
+}
+
 func (inv *Inventory) Take(slot int) Stack {
 	inv.mu.Lock()
 	defer inv.mu.Unlock()
@@ -143,8 +209,13 @@ func (inv *Inventory) Damage(slot int, amount int32) (stack Stack, maxDamage int
 	if !damageable {
 		return current, 0, false
 	}
-	current.Damage += amount
-	if current.Damage >= limit {
+	nextDamage := int64(current.Damage) + int64(amount)
+	if nextDamage > math.MaxInt32 {
+		current.Damage = math.MaxInt32
+	} else {
+		current.Damage = int32(nextDamage)
+	}
+	if nextDamage >= int64(limit) {
 		inv.slots[slot] = Empty()
 		return current, limit, true
 	}
@@ -173,8 +244,9 @@ func (inv *Inventory) Repair(slot int, points int32) (stack Stack, used int32, o
 	if !damageable || current.Damage <= 0 || current.Damage >= limit {
 		return current, 0, false
 	}
-	repair := min(2*points, current.Damage)
-	used = (repair + 1) / 2
+	repair64 := min(int64(2)*int64(points), int64(current.Damage))
+	repair := int32(repair64)
+	used = int32((repair64 + 1) / 2)
 	current.Damage -= repair
 	inv.slots[slot] = current
 	return current, used, true

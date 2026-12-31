@@ -64,28 +64,35 @@ type leashKnotTable struct {
 	knots map[containerKey]*leashKnot
 }
 
-// leashKnotTables 以 Server 为键保存运行时绳结表。Server 结构体在 server.go
-// 中定义，本批修改范围不包含该文件，因此绳结表放在本文件的包级表中；实际
-// 服务器通常只有一个实例，测试中的空表也很小。使用 sync.Map 让方块更新
-// 热路径的“是否存在绳结”查询不争用全局互斥锁。
-var leashKnotTables sync.Map // map[*Server]*leashKnotTable
-
-// leashKnotTableFor 返回（必要时创建）服务器的绳结表。
+// leashKnotTableFor 返回（必要时创建）服务器的绳结表，生命周期绑定于 Server 实例。
 func leashKnotTableFor(s *Server) *leashKnotTable {
-	if existing, ok := leashKnotTables.Load(s); ok {
-		return existing.(*leashKnotTable)
+	if s == nil {
+		return &leashKnotTable{knots: make(map[containerKey]*leashKnot)}
+	}
+	if existing := s.leashKnots.Load(); existing != nil {
+		return existing
 	}
 	table := &leashKnotTable{knots: make(map[containerKey]*leashKnot)}
-	actual, _ := leashKnotTables.LoadOrStore(s, table)
-	return actual.(*leashKnotTable)
+	if s.leashKnots.CompareAndSwap(nil, table) {
+		return table
+	}
+	return s.leashKnots.Load()
 }
 
 // leashKnotTableIfExists 返回服务器已有的绳结表；没有绳结时不分配表。
 func leashKnotTableIfExists(s *Server) *leashKnotTable {
-	if existing, ok := leashKnotTables.Load(s); ok {
-		return existing.(*leashKnotTable)
+	if s == nil {
+		return nil
 	}
-	return nil
+	return s.leashKnots.Load()
+}
+
+// clearLeashKnots 释放服务器实例关联的绳结表，便于服务器停止后回收内存。
+func (s *Server) clearLeashKnots() {
+	if s == nil {
+		return
+	}
+	s.leashKnots.Store(nil)
 }
 
 // leashKnotEntityTypeID 解析 minecraft:leash_knot 的实体类型 ID。
@@ -248,7 +255,7 @@ func (s *Server) tickLeashes(players []*session) {
 	var links []pendingPacket
 	var leashDrops []leashDrop
 	for _, m := range s.mobs {
-		if m.Dead || m.LeashHolder == ([16]byte{}) {
+		if m == nil || m.Dead || m.LeashHolder == ([16]byte{}) {
 			continue
 		}
 		if holder := byUUID[m.LeashHolder]; holder != nil {
@@ -256,6 +263,7 @@ func (s *Server) tickLeashes(players []*session) {
 				m.LeashHolder = [16]byte{}
 				m.LeashHolderID = 0
 				links = append(links, pendingPacket{dim: m.Dim, packet: protocol.EncodeSetEntityLink(m.ID, 0), x: m.X, z: m.Z})
+				leashDrops = append(leashDrops, leashDrop{dim: m.Dim, x: m.X, y: m.Y, z: m.Z})
 				continue
 			}
 			if m.LeashHolderID != holder.entityID {

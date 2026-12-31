@@ -236,6 +236,13 @@ func (s *Server) resolveDatapackTagMembers(category, tagName string) []string {
 	seen := make(map[string]bool)
 	var result []string
 
+	var byCat map[string][]string
+	if s != nil {
+		s.lootMu.Lock()
+		byCat = s.datapackTags[category]
+		defer s.lootMu.Unlock()
+	}
+
 	var walk func(cur string)
 	walk = func(cur string) {
 		if visited[cur] {
@@ -243,14 +250,10 @@ func (s *Server) resolveDatapackTagMembers(category, tagName string) []string {
 		}
 		visited[cur] = true
 		var rawMembers []string
-		if s != nil {
-			s.lootMu.Lock()
-			if byCat := s.datapackTags[category]; byCat != nil {
-				if list, ok := byCat[cur]; ok {
-					rawMembers = append([]string(nil), list...)
-				}
+		if byCat != nil {
+			if list, ok := byCat[cur]; ok {
+				rawMembers = list
 			}
-			s.lootMu.Unlock()
 		}
 		if rawMembers == nil {
 			rawMembers = staticTagMemberNames(category, cur)
@@ -345,8 +348,24 @@ func lootSingleNameOrTagMatch(server *Server, category, want, actualID string) b
 	return normalizeNamespacedID(want) == actualID
 }
 
+const (
+	maxLootConditionDepth = 32
+	maxLootNBTDepth       = 32
+	maxLootPoolRolls      = 1024
+	maxLootBonusTrials    = 1024
+	maxLootDecayTrials    = 1024
+	maxLootStackCount     = 64 * 1024
+)
+
 // lootNBTSubsetMatch 执行 SNBT 子集匹配（键存在且值相等，支持嵌套大括号和布尔/数值后缀）。
 func lootNBTSubsetMatch(actualSNBT, wantSNBT string) bool {
+	return lootNBTSubsetMatchDepth(actualSNBT, wantSNBT, 0)
+}
+
+func lootNBTSubsetMatchDepth(actualSNBT, wantSNBT string, depth int) bool {
+	if depth > maxLootNBTDepth {
+		return false
+	}
 	wantPairs, okW := parseSNBTFlatMap(wantSNBT)
 	if !okW {
 		return false
@@ -364,7 +383,7 @@ func lootNBTSubsetMatch(actualSNBT, wantSNBT string) bool {
 			return false
 		}
 		if strings.HasPrefix(wantVal, "{") && strings.HasSuffix(wantVal, "}") {
-			if !lootNBTSubsetMatch(gotVal, wantVal) {
+			if !lootNBTSubsetMatchDepth(gotVal, wantVal, depth+1) {
 				return false
 			}
 			continue
@@ -494,7 +513,10 @@ func lootBlockPredicateMatch(server *Server, raw json.RawMessage, ctx lootRollCo
 }
 
 // lootConditionPassExtended 处理扩展的 1.21.11 战利品表条件。
-func lootConditionPassExtended(server *Server, condition lootCondition, ctx lootRollContext) bool {
+func lootConditionPassExtended(server *Server, condition lootCondition, ctx lootRollContext, depth int) bool {
+	if depth > maxLootConditionDepth {
+		return false
+	}
 	switch condition.Type {
 	case lootConditionInverted:
 		var wire struct {
@@ -507,7 +529,7 @@ func lootConditionPassExtended(server *Server, condition lootCondition, ctx loot
 		if err != nil {
 			return false
 		}
-		return !lootConditionPass(server, lootCondition{Type: name, Raw: preserved}, ctx)
+		return !lootConditionPassDepth(server, lootCondition{Type: name, Raw: preserved}, ctx, depth+1)
 
 	case lootConditionAllOf:
 		var wire struct {
@@ -518,7 +540,7 @@ func lootConditionPassExtended(server *Server, condition lootCondition, ctx loot
 		}
 		for _, term := range wire.Terms {
 			name, preserved, err := parseLootPayload(term, "condition")
-			if err != nil || !lootConditionPass(server, lootCondition{Type: name, Raw: preserved}, ctx) {
+			if err != nil || !lootConditionPassDepth(server, lootCondition{Type: name, Raw: preserved}, ctx, depth+1) {
 				return false
 			}
 		}
@@ -533,7 +555,7 @@ func lootConditionPassExtended(server *Server, condition lootCondition, ctx loot
 		}
 		for _, term := range wire.Terms {
 			name, preserved, err := parseLootPayload(term, "condition")
-			if err == nil && lootConditionPass(server, lootCondition{Type: name, Raw: preserved}, ctx) {
+			if err == nil && lootConditionPassDepth(server, lootCondition{Type: name, Raw: preserved}, ctx, depth+1) {
 				return true
 			}
 		}
@@ -803,10 +825,18 @@ func applyLootFunctionExtended(server *Server, function lootFunction, stack item
 			}
 			stack.Count *= int32(i + 1)
 		case "minecraft:binomial_with_bonus_count":
-			trials := int(lvl + wire.Parameters.Extra)
-			for i := 0; i < trials; i++ {
+			trials := int64(lvl) + int64(wire.Parameters.Extra)
+			if trials < 0 {
+				trials = 0
+			}
+			if trials > maxLootBonusTrials {
+				trials = maxLootBonusTrials
+			}
+			for i := int64(0); i < trials; i++ {
 				if server.nextRandomFloat24() < wire.Parameters.Probability {
-					stack.Count++
+					if stack.Count < maxLootStackCount {
+						stack.Count++
+					}
 				}
 			}
 		case "minecraft:uniform_bonus_count":
@@ -814,7 +844,15 @@ func applyLootFunctionExtended(server *Server, function lootFunction, stack item
 			if mult <= 0 {
 				mult = 1
 			}
-			stack.Count += int32(server.nextInt(int(lvl*mult) + 1))
+			bound := int64(lvl)*int64(mult) + 1
+			if bound <= 0 || bound > maxLootStackCount {
+				bound = maxLootStackCount
+			}
+			next := int64(stack.Count) + int64(server.nextInt(int(bound)))
+			if next > maxLootStackCount {
+				next = maxLootStackCount
+			}
+			stack.Count = int32(next)
 		}
 		return stack
 
@@ -859,8 +897,12 @@ func applyLootFunctionExtended(server *Server, function lootFunction, stack item
 		if chance >= 1 {
 			return stack
 		}
+		count := stack.Count
+		if count > maxLootDecayTrials {
+			count = maxLootDecayTrials
+		}
 		var kept int32
-		for i := int32(0); i < stack.Count; i++ {
+		for i := int32(0); i < count; i++ {
 			if server.nextRandomFloat24() <= chance {
 				kept++
 			}

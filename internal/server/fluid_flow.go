@@ -51,47 +51,49 @@ var fluidHorizontalDirs = []struct {
 // fluidFlowVector 返回 (x, y, z) 处流体的流向（原版 FlowingFluid.getFlow）。
 // 非流体位置返回零向量；静态平地水面的流向为零。
 func (s *Server) fluidFlowVector(w *world.World, pos [3]int) (float64, float64, float64) {
-	own, ok := fluidInfoForFlow(w.BlockAtNoLoad(pos[0], pos[1], pos[2]))
+	// 一次加锁预读 3x2x3 邻域（y-1..y），避免每个水平方向与下方格子重复加锁查区块。
+	var box [3 * 2 * 3]uint16
+	w.BlockBoxNoLoad(pos[0]-1, pos[1]-1, pos[2]-1, 3, 2, 3, box[:])
+	// box 索引：((dx+1)*3 + (dz+1))*2 + (dy+1)
+	own, ok := fluidInfoForFlow(box[(1*3+1)*2+1])
 	if !ok {
 		return 0, 0, 0
 	}
 	ownHeight := float64(own.amount) / 9.0
 	var sumX, sumZ float64
-	for _, dir := range fluidHorizontalDirs {
-		nx, ny, nz := pos[0]+dir.dx, pos[1]+dir.dy, pos[2]+dir.dz
-		if _, ok := world.SectionIndex(ny); !ok {
-			continue
-		}
-		neighborState := w.BlockAtNoLoad(nx, ny, nz)
-		neighbor, neighborIsFluid := fluidInfoForFlow(neighborState)
-		// 原版 affectsFlow：空流体或同种流体才参与水位差计算。
-		if neighborIsFluid && neighbor.name != own.name {
-			continue
-		}
-		neighborHeight := 0.0
-		if neighborIsFluid {
-			neighborHeight = float64(neighbor.amount) / 9.0
-		}
-		var offset float64
-		if neighborHeight == 0 {
-			if !fluidBlocksMotion(neighborState) {
-				if by := ny - 1; by >= 0 {
-					if _, ok := world.SectionIndex(by); ok {
-						if below, belowOK := fluidInfoForFlow(w.BlockAtNoLoad(nx, by, nz)); belowOK && below.name == own.name {
-							neighborHeight = float64(below.amount) / 9.0
-							if neighborHeight > 0 {
-								offset = ownHeight - (neighborHeight - 0.8888889)
-							}
+	_, nyValid := world.SectionIndex(pos[1])
+	by := pos[1] - 1
+	_, byValid := world.SectionIndex(by)
+	if nyValid {
+		for _, dir := range fluidHorizontalDirs {
+			colIdx := ((dir.dx+1)*3 + (dir.dz + 1)) * 2
+			neighborState := box[colIdx+1]
+			neighbor, neighborIsFluid := fluidInfoForFlow(neighborState)
+			// 原版 affectsFlow：空流体或同种流体才参与水位差计算。
+			if neighborIsFluid && neighbor.name != own.name {
+				continue
+			}
+			neighborHeight := 0.0
+			if neighborIsFluid {
+				neighborHeight = float64(neighbor.amount) / 9.0
+			}
+			var offset float64
+			if neighborHeight == 0 {
+				if !fluidBlocksMotion(neighborState) && byValid {
+					if below, belowOK := fluidInfoForFlow(box[colIdx]); belowOK && below.name == own.name {
+						neighborHeight = float64(below.amount) / 9.0
+						if neighborHeight > 0 {
+							offset = ownHeight - (neighborHeight - 0.8888889)
 						}
 					}
 				}
+			} else {
+				offset = ownHeight - neighborHeight
 			}
-		} else {
-			offset = ownHeight - neighborHeight
-		}
-		if offset != 0 {
-			sumX += float64(dir.dx) * offset
-			sumZ += float64(dir.dz) * offset
+			if offset != 0 {
+				sumX += float64(dir.dx) * offset
+				sumZ += float64(dir.dz) * offset
+			}
 		}
 	}
 	var vy float64
@@ -198,13 +200,46 @@ func fluidTopAboveBox(w *world.World, bx, by, bz int, minY float64, name string)
 // 盒底高于水面（例如只有 1/9 高的流动水）、或恰好齐平水面时不算“在水中”。
 // 这是与“盒所在的方块是流体”单点近似的关键差别：后者会让悬在浅水面上方的
 // 实体保持浮力，也会把 level 1–7 的流动水当成整格顶面。
+const (
+	maxFluidBoxSpan  = 64
+	maxFluidBoxCells = 4096
+)
+
+func fluidBoxBounds(box world.Box) (x0, y0, z0, x1, y1, z1 int, ok bool) {
+	if math.IsNaN(box.MinX) || math.IsInf(box.MinX, 0) ||
+		math.IsNaN(box.MaxX) || math.IsInf(box.MaxX, 0) ||
+		math.IsNaN(box.MinY) || math.IsInf(box.MinY, 0) ||
+		math.IsNaN(box.MaxY) || math.IsInf(box.MaxY, 0) ||
+		math.IsNaN(box.MinZ) || math.IsInf(box.MinZ, 0) ||
+		math.IsNaN(box.MaxZ) || math.IsInf(box.MaxZ, 0) {
+		return 0, 0, 0, 0, 0, 0, false
+	}
+	if box.MinX > box.MaxX || box.MinY > box.MaxY || box.MinZ > box.MaxZ {
+		return 0, 0, 0, 0, 0, 0, false
+	}
+	if box.MaxX-box.MinX > maxFluidBoxSpan || box.MaxY-box.MinY > maxFluidBoxSpan || box.MaxZ-box.MinZ > maxFluidBoxSpan {
+		return 0, 0, 0, 0, 0, 0, false
+	}
+	x0, x1 = int(math.Floor(box.MinX)), int(math.Floor(box.MaxX))
+	y0, y1 = int(math.Floor(box.MinY)), int(math.Floor(box.MaxY))
+	z0, z1 = int(math.Floor(box.MinZ)), int(math.Floor(box.MaxZ))
+	dx := int64(x1) - int64(x0) + 1
+	dy := int64(y1) - int64(y0) + 1
+	dz := int64(z1) - int64(z0) + 1
+	if dx <= 0 || dy <= 0 || dz <= 0 || dx > maxFluidBoxSpan || dy > maxFluidBoxSpan || dz > maxFluidBoxSpan {
+		return 0, 0, 0, 0, 0, 0, false
+	}
+	if dx*dy > maxFluidBoxCells || dx*dy*dz > maxFluidBoxCells {
+		return 0, 0, 0, 0, 0, 0, false
+	}
+	return x0, y0, z0, x1, y1, z1, true
+}
+
 func fluidHeightForBox(w *world.World, box world.Box, name string) float64 {
-	x0 := int(math.Floor(box.MinX))
-	x1 := int(math.Floor(box.MaxX))
-	y0 := int(math.Floor(box.MinY))
-	y1 := int(math.Floor(box.MaxY))
-	z0 := int(math.Floor(box.MinZ))
-	z1 := int(math.Floor(box.MaxZ))
+	x0, y0, z0, x1, y1, z1, ok := fluidBoxBounds(box)
+	if !ok {
+		return 0
+	}
 	var wantMask registry.StateKind
 	switch name {
 	case waterBlockName:
@@ -324,12 +359,10 @@ func bubbleColumnAt(w *world.World, x, y, z float64) (inColumn, upward bool) {
 // 遍历碰撞盒覆盖的方块，取水中流向的平均值（流体高度低于 0.4 时按高度缩放），
 // 非玩家实体按原版归一化并乘 0.014；水平速度与流向都很小时把流向抬到 0.0045。
 func (s *Server) itemWaterFlowPush(w *world.World, box world.Box, velX, velZ float64) (float64, float64, float64) {
-	x0 := int(math.Floor(box.MinX))
-	x1 := int(math.Floor(box.MaxX))
-	z0 := int(math.Floor(box.MinZ))
-	z1 := int(math.Floor(box.MaxZ))
-	y0 := int(math.Floor(box.MinY))
-	y1 := int(math.Floor(box.MaxY))
+	x0, y0, z0, x1, y1, z1, ok := fluidBoxBounds(box)
+	if !ok {
+		return 0, 0, 0
+	}
 	var sumX, sumY, sumZ float64
 	count := 0
 	for bx := x0; bx <= x1; bx++ {

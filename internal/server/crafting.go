@@ -220,7 +220,23 @@ func (b craftSlotBacking) gridWithWorking(working []item.Stack) []item.Stack {
 // craftingResultOfGrid 按合成格内容（width×width，行主序）匹配配方并返回产物；
 // grid 不会被修改。合成窗口的结果槽与合成器共用这一入口。
 func craftingResultOfGrid(grid []item.Stack, width int) item.Stack {
-	ids := make([]int32, len(grid))
+	return craftingResultOfGridWithServer(nil, grid, width)
+}
+
+func craftingResultOfGridWithServer(s *Server, grid []item.Stack, width int) item.Stack {
+	var (
+		idsBuf    [9]int32
+		windowBuf [10]item.Stack
+		ids       []int32
+		window    []item.Stack
+	)
+	if len(grid) <= len(idsBuf) {
+		ids = idsBuf[:len(grid)]
+		window = windowBuf[:1+len(grid)]
+	} else {
+		ids = make([]int32, len(grid))
+		window = make([]item.Stack, 1+len(grid))
+	}
 	for i, stack := range grid {
 		if !stack.IsEmpty() {
 			ids[i] = stack.ItemID
@@ -228,7 +244,6 @@ func craftingResultOfGrid(grid []item.Stack, width int) item.Stack {
 	}
 	// 修复/药箭配方按合成窗口的布局读取（下标 0 是结果槽占位，合成格从 1 开始），
 	// 因此构造一层窗口切片传入；下标 0 的内容不会被读到。
-	window := make([]item.Stack, 1+len(grid))
 	copy(window[1:], grid)
 	if result, ok := repairCraftingResult(grid, window, width); ok {
 		return result
@@ -239,7 +254,16 @@ func craftingResultOfGrid(grid []item.Stack, width int) item.Stack {
 	if recipe, ok := specialCrafting(grid); ok {
 		return recipe.result
 	}
-	result, ok := registry.MatchCraftingResult(ids, int32(width), int32(width))
+	var (
+		result registry.CraftedResult
+		ok     bool
+	)
+	if s != nil {
+		result, ok = s.matchCustomCrafting(ids, int32(width), int32(width))
+	}
+	if !ok {
+		result, ok = registry.MatchCraftingResult(ids, int32(width), int32(width))
+	}
 	if !ok {
 		return item.Empty()
 	}
@@ -276,7 +300,8 @@ func craftingResultOfGrid(grid []item.Stack, width int) item.Stack {
 // 同类、数量为 1 的可损坏物品时，按原版 RepairItemRecipe 合并耐久：
 // 剩余耐久 = 两件剩余耐久之和 + 最大耐久 × 5%；附魔取两者较高等级。
 func repairCraftingResult(grid, working []item.Stack, width int) (item.Stack, bool) {
-	stacks := make([]item.Stack, 0, 2)
+	var stacksBuf [2]item.Stack
+	stacks := stacksBuf[:0]
 	for i := 0; i < width*width; i++ {
 		stack := grid[i]
 		if working != nil {
@@ -794,37 +819,60 @@ func crafterOutputWith(output, result item.Stack) (item.Stack, bool) {
 //   - 输出槽放不下产物（已有其它物品或已满）时本次不合成、不消耗、不掉落；
 //   - 配方不匹配时什么都不做；计划刻等待期间断电则本次合成取消。
 func (s *Server) tickCrafter(w *world.World, dim world.Dimension, pos [3]int) {
-	state := s.crafterStateAt(dim, pos)
-	if state == nil {
+	key := containerKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]}
+	s.containerTransferMu.Lock()
+	s.containerMu.Lock()
+	container := s.containers[key]
+	s.containerMu.Unlock()
+	if container == nil || container.crafter == nil {
+		s.containerTransferMu.Unlock()
 		return
 	}
+	state := container.crafter
 	state.mu.Lock()
 	powered, disabled := state.powered, state.disabled
 	state.mu.Unlock()
 	if !powered {
+		s.containerTransferMu.Unlock()
 		return
 	}
-	// 坐标处必须是合成器（方块可能已被替换）。方块实体是槽位内容的唯一权威。
+	// 坐标处必须是合成器（方块可能已被替换）。
 	if name, ok := s.blockNameOf(w.BlockAtNoLoad(pos[0], pos[1], pos[2])); !ok || name != crafterBlockName {
+		s.containerTransferMu.Unlock()
 		return
 	}
 	entity, err := w.BlockEntityAt(pos[0], pos[1], pos[2])
 	if err != nil {
+		s.containerTransferMu.Unlock()
 		slog.Debug("无法读取合成器内容", "x", pos[0], "y", pos[1], "z", pos[2], "error", err)
 		return
 	}
-	inputs := make([]item.Stack, crafterInputSlots)
-	grid := make([]item.Stack, crafterInputSlots)
-	for i := range inputs {
-		if i < len(entity.Items) {
-			inputs[i] = stackFromContainer(entity.Items[i])
+	var inputsBuf [crafterInputSlots]item.Stack
+	inputs := inputsBuf[:]
+	windowOpen := false
+	container.mu.Lock()
+	if !container.closed && len(container.slots) == crafterInputSlots {
+		copy(inputs, container.slots)
+		windowOpen = true
+	}
+	container.mu.Unlock()
+	if !windowOpen {
+		for i := range inputs {
+			if i < len(entity.Items) {
+				inputs[i] = stackFromContainer(entity.Items[i])
+			}
 		}
+	}
+	var gridBuf [crafterInputSlots]item.Stack
+	grid := gridBuf[:]
+	for i := range inputs {
 		if disabled&(uint16(1)<<uint(i)) == 0 {
 			grid[i] = inputs[i]
 		}
 	}
-	result := craftingResultOfGrid(grid, crafterWidth)
+	result := craftingResultOfGridWithServer(s, grid, crafterWidth)
 	if result.IsEmpty() {
+		s.containerTransferMu.Unlock()
 		return
 	}
 	output := item.Empty()
@@ -833,15 +881,18 @@ func (s *Server) tickCrafter(w *world.World, dim world.Dimension, pos [3]int) {
 	}
 	merged, ok := crafterOutputWith(output, result)
 	if !ok {
+		s.containerTransferMu.Unlock()
 		return
 	}
 	consumeCraftingGrid(grid)
 	items := make([]world.ContainerItem, crafterSlots)
+	var newInputs [crafterInputSlots]item.Stack
 	for i := 0; i < crafterInputSlots; i++ {
 		stack := grid[i]
 		if disabled&(uint16(1)<<uint(i)) != 0 {
 			stack = inputs[i] // 禁用槽位不消耗
 		}
+		newInputs[i] = stack
 		items[i] = containerItemFromStack(stack)
 	}
 	items[crafterOutputSlot] = containerItemFromStack(merged)
@@ -849,8 +900,43 @@ func (s *Server) tickCrafter(w *world.World, dim world.Dimension, pos [3]int) {
 	if entity.TypeID == 0 {
 		entity.TypeID = crafterBlockEntityTypeID()
 	}
+	type slotUpdate struct {
+		index int
+		prev  item.Stack
+		stack item.Stack
+	}
+	var updatesBuf [crafterInputSlots]slotUpdate
+	updates := updatesBuf[:0]
+	if windowOpen {
+		container.mu.Lock()
+		if !container.closed && len(container.slots) == crafterInputSlots {
+			for i := 0; i < crafterInputSlots; i++ {
+				prev := container.slots[i]
+				next := newInputs[i]
+				if !prev.Equal(next) {
+					container.slots[i] = next
+					updates = append(updates, slotUpdate{index: i, prev: prev, stack: next})
+				}
+			}
+		}
+		container.mu.Unlock()
+	}
 	if err := w.SetBlockEntity(pos[0], pos[1], pos[2], entity); err != nil {
+		if len(updates) > 0 {
+			container.mu.Lock()
+			if !container.closed && len(container.slots) == crafterInputSlots {
+				for _, u := range updates {
+					container.slots[u.index] = u.prev
+				}
+			}
+			container.mu.Unlock()
+			updates = nil
+		}
 		slog.Error("保存合成器内容失败", "x", pos[0], "y", pos[1], "z", pos[2], "error", err)
+	}
+	s.containerTransferMu.Unlock()
+	for _, u := range updates {
+		s.broadcastContainerSlot(container, u.index, u.stack, nil)
 	}
 }
 
@@ -940,6 +1026,8 @@ func (s *Server) openCrafter(player *session, x, y, z int) {
 		Title:             "Crafter",
 	}
 	key := containerKey{dim: dim, x: x, y: y, z: z}
+	// 与 tickCrafter/漏斗搬运/closeContainer 串行化，防止打开窗口时读到过期块实体快照。
+	s.containerTransferMu.Lock()
 	s.containerMu.Lock()
 	container := s.containers[key]
 	if container == nil || container.crafter == nil {
@@ -964,6 +1052,7 @@ func (s *Server) openCrafter(player *session, x, y, z int) {
 	}
 	container.viewers[player] = struct{}{}
 	container.mu.Unlock()
+	s.containerTransferMu.Unlock()
 
 	player.setConnContainer(container)
 	player.windowID = player.nextWindowID()
@@ -1001,27 +1090,56 @@ func (s *Server) sendCrafterProperties(player *session, container *containerStat
 
 // flushCrafter 把合成器窗口的 9 个输入槽写回方块实体，同时保留输出槽（槽位 9）。
 func (s *Server) flushCrafter(container *containerState) {
+	s.flushCrafterState(container, false)
+}
+
+// flushCrafterState 在 containerTransferMu 下把活跃合成器窗口的 9 个输入槽
+// 同步到方块实体（保留输出槽 9），仅在输入槽确实变化时写入；clearSlots 为
+// true 时在同一临界区内清空窗口槽位副本（仅保留运行时状态）。
+func (s *Server) flushCrafterState(container *containerState, clearSlots bool) {
 	if container == nil || container.crafter == nil {
 		return
 	}
 	w := s.worldFor(container.dim)
-	if w == nil {
+	s.containerTransferMu.Lock()
+	defer s.containerTransferMu.Unlock()
+	container.mu.Lock()
+	if container.closed || len(container.slots) != crafterInputSlots {
+		if clearSlots {
+			container.slots = nil
+			container.def = nil
+		}
+		container.mu.Unlock()
 		return
 	}
-	container.mu.Lock()
 	inputs := append([]item.Stack(nil), container.slots...)
 	pos := container.pos
+	if clearSlots {
+		container.slots = nil
+		container.def = nil
+	}
 	container.mu.Unlock()
-	if len(inputs) == 0 {
+	if w == nil {
 		return
 	}
 	entity, err := w.BlockEntityAt(pos[0], pos[1], pos[2])
 	if err != nil {
 		return
 	}
+	changed := false
 	items := make([]world.ContainerItem, crafterSlots)
-	for i := 0; i < crafterInputSlots && i < len(inputs); i++ {
+	for i := 0; i < crafterInputSlots; i++ {
+		existing := item.Empty()
+		if i < len(entity.Items) {
+			existing = stackFromContainer(entity.Items[i])
+		}
+		if !existing.Equal(inputs[i]) {
+			changed = true
+		}
 		items[i] = containerItemFromStack(inputs[i])
+	}
+	if !changed {
+		return
 	}
 	if len(entity.Items) > crafterOutputSlot {
 		items[crafterOutputSlot] = entity.Items[crafterOutputSlot]
@@ -1030,7 +1148,9 @@ func (s *Server) flushCrafter(container *containerState) {
 		entity.TypeID = crafterBlockEntityTypeID()
 	}
 	entity.Items = items
-	_ = w.SetBlockEntity(pos[0], pos[1], pos[2], entity)
+	if err := w.SetBlockEntity(pos[0], pos[1], pos[2], entity); err != nil {
+		slog.Error("写回合成器窗口内容失败", "x", pos[0], "y", pos[1], "z", pos[2], "error", err)
+	}
 }
 
 // setCrafterSlotStateFromWindow 处理客户端发来的 Set Slot State（0x13）：

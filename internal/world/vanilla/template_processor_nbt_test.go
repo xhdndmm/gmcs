@@ -5,6 +5,8 @@
 package vanilla
 
 import (
+	"bytes"
+	"compress/gzip"
 	"strings"
 	"testing"
 )
@@ -51,5 +53,22 @@ func TestTemplateEntityNBTStringRetainsFullNBT(t *testing.T) {
 	}
 	if strings.Contains(got, "pos:") || strings.Contains(got, "id:") {
 		t.Fatalf("NBT should drop id/pos: %q", got)
+	}
+}
+
+func TestDecodeNBTGzipLimit(t *testing.T) {
+	var buf bytes.Buffer
+	gw := gzip.NewWriter(&buf)
+	zeros := make([]byte, 1<<20)
+	for i := 0; i < 17; i++ {
+		if _, err := gw.Write(zeros); err != nil {
+			t.Fatalf("gzip write: %v", err)
+		}
+	}
+	if err := gw.Close(); err != nil {
+		t.Fatalf("gzip close: %v", err)
+	}
+	if _, err := decodeNBT(buf.Bytes()); err == nil {
+		t.Fatal("expected decodeNBT to reject gzip payload exceeding 16 MiB limit")
 	}
 }

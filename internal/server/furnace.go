@@ -602,7 +602,7 @@ func (s *Server) furnaceResultClick(player *session, b furnaceSlotBacking, worki
 			working[2] = item.Empty()
 			s.awardFurnaceXP(player, b.state)
 			return result
-		case cursor.ItemID == result.ItemID && cursor.Count+result.Count <= cursor.MaxStack():
+		case cursor.SameKind(result) && cursor.Count+result.Count <= cursor.MaxStack():
 			working[2] = item.Empty()
 			cursor.Count += result.Count
 			s.awardFurnaceXP(player, b.state)

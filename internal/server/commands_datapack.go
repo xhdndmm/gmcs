@@ -5,13 +5,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 
 	"gmcs/internal/protocol"
 )
 
-const datapackUsage = "用法：/datapack create <id> <name> | /datapack list [available|enabled]"
+const datapackUsage = "用法：/datapack create <id> <name> | /datapack list [available|enabled] | /datapack enable <name> | /datapack disable <name>"
 
 // isValidDatapackID 校验数据包目录名（防路径穿越与非法文件名）。
 func isValidDatapackID(id string) bool {
@@ -69,6 +68,10 @@ func (s *Server) handleDatapackCommand(player *session, rawArg string) commandRe
 		return s.handleDatapackCreate(player, rest)
 	case "list":
 		return s.handleDatapackList(player, rest)
+	case "enable":
+		return s.handleDatapackToggle(player, rest, true)
+	case "disable":
+		return s.handleDatapackToggle(player, rest, false)
 	default:
 		player.tryWrite(protocol.EncodeSystemChat(datapackUsage))
 		return commandFailure()
@@ -123,7 +126,7 @@ func (s *Server) handleDatapackCreate(player *session, rest string) commandResul
 		return commandFailure()
 	}
 	metaPath := filepath.Join(packDir, "pack.mcmeta")
-	if err := os.WriteFile(metaPath, metaBytes, 0o644); err != nil {
+	if err := writeAtomicFile(metaPath, metaBytes, 0o644); err != nil {
 		player.tryWrite(protocol.EncodeSystemChat("写入 pack.mcmeta 失败：" + err.Error()))
 		return commandFailure()
 	}
@@ -137,22 +140,38 @@ func (s *Server) handleDatapackList(player *session, filter string) commandResul
 		player.tryWrite(protocol.EncodeSystemChat("用法：/datapack list [available|enabled]"))
 		return commandFailure()
 	}
-	packs := []string{"vanilla"}
-	if s.config.WorldDir != "" {
-		entries, err := os.ReadDir(filepath.Join(s.config.WorldDir, "datapacks"))
-		if err == nil {
-			for _, e := range entries {
-				if e.IsDir() || isZipDatapackFile(e.Name()) {
-					packs = append(packs, "file/"+e.Name())
-				}
-			}
-		}
-	}
-	sort.Strings(packs)
+	enabled, available := s.listDatapacks()
 	if mode == "available" {
-		player.tryWrite(protocol.EncodeSystemChat("没有额外未启用的可用数据包"))
-		return commandSuccess(0)
+		if len(available) == 0 {
+			player.tryWrite(protocol.EncodeSystemChat("没有额外未启用的可用数据包"))
+			return commandSuccess(0)
+		}
+		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("未启用的可用数据包（%d 个）：%s", len(available), strings.Join(available, ", "))))
+		return commandSuccess(len(available))
 	}
-	player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已启用 %d 个数据包：%s", len(packs), strings.Join(packs, ", "))))
-	return commandSuccess(len(packs))
+	player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已启用 %d 个数据包：%s", len(enabled), strings.Join(enabled, ", "))))
+	return commandSuccess(len(enabled))
+}
+
+func (s *Server) handleDatapackToggle(player *session, rawName string, enable bool) commandResult {
+	name := strings.TrimSpace(rawName)
+	if name == "" {
+		if enable {
+			player.tryWrite(protocol.EncodeSystemChat("用法：/datapack enable <name>"))
+		} else {
+			player.tryWrite(protocol.EncodeSystemChat("用法：/datapack disable <name>"))
+		}
+		return commandFailure()
+	}
+	packName, err := s.setDatapackEnabled(name, enable)
+	if err != nil {
+		player.tryWrite(protocol.EncodeSystemChat(err.Error()))
+		return commandFailure()
+	}
+	if enable {
+		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已启用数据包 %s", packName)))
+	} else {
+		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已禁用数据包 %s", packName)))
+	}
+	return commandSuccess(1)
 }

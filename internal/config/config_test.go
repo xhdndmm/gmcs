@@ -334,3 +334,19 @@ func TestDifficultyDefaultsAndParsing(t *testing.T) {
 		t.Fatal("unknown difficulty should fail validation")
 	}
 }
+
+func TestConfigSavePermissions0600(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "server.json")
+	cfg := Default()
+	cfg.RCONPassword = "top-secret-password"
+	if err := Save(path, cfg); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("Stat: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm&0o077 != 0 {
+		t.Fatalf("config file permissions = %04o, want 0600 (no group/other access)", perm)
+	}
+}

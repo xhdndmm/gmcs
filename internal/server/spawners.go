@@ -146,8 +146,55 @@ func (s *Server) tryBuildIronGolem(dim world.Dimension, w *world.World, x, y, z 
 	return false
 }
 
+const (
+	spawnerSpawnRange        = 4 // 原版 BaseSpawner.spawnRange
+	spawnerMaxNearbyEntities = 6 // 原版 BaseSpawner.maxNearbyEntities
+)
+
+// canSpawnerSpawn 检查全局生物上限与刷怪笼附近的同类生物数量上限。
+func (s *Server) canSpawnerSpawn(dim world.Dimension, x, y, z int, kind mobKind) bool {
+	if s.config.MaxMobs <= 0 {
+		return false
+	}
+	cx, cy, cz := float64(x)+0.5, float64(y)+0.5, float64(z)+0.5
+	halfExtent := float64(spawnerSpawnRange) + 0.5
+	s.entityMu.Lock()
+	defer s.entityMu.Unlock()
+	if len(s.mobs) >= s.config.MaxMobs {
+		return false
+	}
+	nearby := 0
+	for _, m := range s.mobs {
+		if m == nil || m.Dim != dim || m.Kind != kind {
+			continue
+		}
+		if math.Abs(m.X-cx) <= halfExtent && math.Abs(m.Y-cy) <= halfExtent && math.Abs(m.Z-cz) <= halfExtent {
+			nearby++
+			if nearby >= spawnerMaxNearbyEntities {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// currentSpawnerEntity 在写回或生成前重新核验方块实体未被移除或替换。
+func currentSpawnerEntity(gameWorld *world.World, entry spawnerEntry) (world.BlockEntity, bool) {
+	if gameWorld == nil {
+		return world.BlockEntity{}, false
+	}
+	current, err := gameWorld.BlockEntityAt(entry.x, entry.y, entry.z)
+	if err != nil {
+		return world.BlockEntity{}, false
+	}
+	if current.SpawnerEntity == "" || current.TypeID != entry.entity.TypeID || current.SpawnerEntity != entry.entity.SpawnerEntity {
+		return world.BlockEntity{}, false
+	}
+	return current, true
+}
+
 // tickSpawners 每 20 tick 推进结构刷怪笼。原版刷怪笼有玩家半径、光照与
-// 生成数量限制；gmcs 先实现玩家半径与延迟，不声称完全复刻原版生成算法。
+// 生成数量限制；gmcs 实现玩家半径、延迟与局部/全局数量上限。
 func (s *Server) tickSpawners(players []*session) {
 	if !s.mobsEnabled || !s.rules.spawnerBlocksWorkEnabled() {
 		return
@@ -167,15 +214,20 @@ func (s *Server) tickSpawners(players []*session) {
 		})
 	}
 	for _, entry := range entries {
-		if entry.entity.SpawnerDelay > 0 {
-			entry.entity.SpawnerDelay--
-			_ = s.worldFor(entry.dim).SetBlockEntity(entry.x, entry.y, entry.z, entry.entity)
+		gameWorld := s.worldFor(entry.dim)
+		current, ok := currentSpawnerEntity(gameWorld, entry)
+		if !ok {
 			continue
 		}
-		kind, ok := spawnerMobs[entry.entity.SpawnerEntity]
+		if current.SpawnerDelay > 0 {
+			current.SpawnerDelay--
+			_ = gameWorld.SetBlockEntity(entry.x, entry.y, entry.z, current)
+			continue
+		}
+		kind, ok := spawnerMobs[current.SpawnerEntity]
 		if !ok {
-			entry.entity.SpawnerDelay = 200
-			_ = s.worldFor(entry.dim).SetBlockEntity(entry.x, entry.y, entry.z, entry.entity)
+			current.SpawnerDelay = 200
+			_ = gameWorld.SetBlockEntity(entry.x, entry.y, entry.z, current)
 			continue
 		}
 		near := false
@@ -189,14 +241,16 @@ func (s *Server) tickSpawners(players []*session) {
 				break
 			}
 		}
-		if near {
-			gameWorld := s.worldFor(entry.dim)
-			if gameWorld != nil && s.spawnLightAllowed(gameWorld, entry.dim, entry.x, entry.y+1, entry.z, false) {
-				s.addMob(entry.dim, kind, float64(entry.x)+0.5, float64(entry.y), float64(entry.z)+0.5)
-			}
+		if near && s.spawnLightAllowed(gameWorld, entry.dim, entry.x, entry.y+1, entry.z, false) &&
+			s.canSpawnerSpawn(entry.dim, entry.x, entry.y, entry.z, kind) {
+			s.addMob(entry.dim, kind, float64(entry.x)+0.5, float64(entry.y), float64(entry.z)+0.5)
 		}
-		// 200–800 tick 的近似原版延迟。
-		entry.entity.SpawnerDelay = 200 + int32(s.nextRandom()%601)
-		_ = s.worldFor(entry.dim).SetBlockEntity(entry.x, entry.y, entry.z, entry.entity)
+		// 200–800 tick 的近似原版延迟；写回前重新核验，避免覆盖已破坏/替换的方块实体。
+		current, ok = currentSpawnerEntity(gameWorld, entry)
+		if !ok {
+			continue
+		}
+		current.SpawnerDelay = 200 + int32(s.nextRandom()%601)
+		_ = gameWorld.SetBlockEntity(entry.x, entry.y, entry.z, current)
 	}
 }

@@ -231,6 +231,44 @@ func (s *Server) buildRecipeBook() {
 			[][]int32{append([]int32(nil), recipe.Template...), append([]int32(nil), recipe.Base...), append([]int32(nil), recipe.Addition...)}, recipe.Name)
 	}
 
+	// 追加数据包自定义配方（data/<ns>/recipe/*.json），使其同步至客户端配方书与 /recipe。
+	customShaped, customShapeless, customCooking := s.customRecipeSnapshots()
+	for i, recipe := range customShaped {
+		appendAdd(protocol.RecipeDisplay{
+			Type:            protocol.RecipeDisplayCraftingShaped,
+			Width:           recipe.Width,
+			Height:          recipe.Height,
+			Ingredients:     shapedDisplayIngredients(recipe),
+			ResultItem:      recipe.Result,
+			ResultCount:     recipe.ResultCount,
+			CraftingStation: craftingTable,
+		}, protocol.RecipeCategoryCraftingMisc, bookRecipe{kind: bookShaped, index: int32(len(registry.ShapedRecipes) + i)}, shapedRequirements(recipe), recipe.Name)
+	}
+	for i, recipe := range customShapeless {
+		appendAdd(protocol.RecipeDisplay{
+			Type:            protocol.RecipeDisplayCraftingShapeless,
+			Ingredients:     copyIngredients(recipe.Ingredients),
+			ResultItem:      recipe.Result,
+			ResultCount:     recipe.ResultCount,
+			CraftingStation: craftingTable,
+		}, protocol.RecipeCategoryCraftingMisc, bookRecipe{kind: bookShapeless, index: int32(len(registry.ShapelessRecipes) + i)}, copyIngredients(recipe.Ingredients), recipe.Name)
+	}
+	for i, recipe := range customCooking {
+		meta, ok := cookingKinds[recipe.Kind]
+		if !ok {
+			continue
+		}
+		appendAdd(protocol.RecipeDisplay{
+			Type:            protocol.RecipeDisplayFurnace,
+			Ingredients:     [][]int32{append([]int32(nil), recipe.Ingredient...)},
+			ResultItem:      recipe.Result,
+			ResultCount:     recipe.ResultCount,
+			CraftingStation: meta.stationID,
+			Duration:        recipe.CookTime,
+			Experience:      float32(recipe.Experience),
+		}, meta.category, bookRecipe{kind: meta.kind, index: int32(len(registry.CookingRecipes) + i)}, [][]int32{append([]int32(nil), recipe.Ingredient...)}, recipe.Name)
+	}
+
 	// 特殊配方（护甲染色/地图复制等）没有 recipe JSON 条目，单独追加显示。
 	specialDisplays := specialBookDisplays(itemID)
 	for i, entry := range specialDisplays {
@@ -251,7 +289,7 @@ func (s *Server) buildRecipeBook() {
 		propertySets = append(propertySets, protocol.PropertySetEntry{Name: set.Name, Items: set.Items})
 	}
 
-	s.recipeBook = &recipeBook{
+	book := &recipeBook{
 		updateRecipes:     protocol.EncodeUpdateRecipes(propertySets, stonecutter),
 		addPacket:         protocol.EncodeRecipeBookAdd(addList, true),
 		addItems:          addList,
@@ -261,10 +299,24 @@ func (s *Server) buildRecipeBook() {
 		specialTargets:    make([][][]int32, len(specialDisplays)),
 	}
 	for i, entry := range specialDisplays {
-		s.recipeBook.specialTargets[i] = entry.Targets
+		book.specialTargets[i] = entry.Targets
 	}
+	s.recipeBookMu.Lock()
+	s.recipeBook = book
+	s.recipeBookMu.Unlock()
 	slog.Info("配方书已构建",
 		"propertySets", len(propertySets), "stonecutter", len(stonecutter), "bookEntries", len(addList), "specialEntries", len(specialDisplays))
+}
+
+// currentRecipeBook 并发安全地读取当前配方书快照（配合配方热重载写锁）。
+func (s *Server) currentRecipeBook() *recipeBook {
+	if s == nil {
+		return nil
+	}
+	s.recipeBookMu.RLock()
+	book := s.recipeBook
+	s.recipeBookMu.RUnlock()
+	return book
 }
 
 // lookupRecipe 解析 /recipe 的配方名：缺省命名空间补 minecraft，
@@ -300,10 +352,10 @@ func (b *recipeBook) lookupRecipe(name string) (string, []int32) {
 // 已知限制：玩家数据模型没有配方解锁集合，进入世界时仍会一次性下发全部
 // 配方（见 buildRecipeBook），因此这里只对当前会话做增量解锁。
 func (s *Server) unlockRecipeForPlayer(player *session, recipeName string) bool {
-	if s == nil || player == nil || s.recipeBook == nil {
+	book := s.currentRecipeBook()
+	if player == nil || book == nil {
 		return false
 	}
-	book := s.recipeBook
 	_, displayIDs := book.lookupRecipe(recipeName)
 	if len(displayIDs) == 0 {
 		return false
@@ -339,7 +391,7 @@ func (s *Server) unlockRecipeForPlayer(player *session, recipeName string) bool 
 // 锻造台 smithing_transform 与 smithing_trim。
 // 由会话读循环调用。
 func (s *Server) handlePlaceRecipe(player *session, windowID, displayID int32, useMaxItems bool) {
-	book := s.recipeBook
+	book := s.currentRecipeBook()
 	if book == nil || displayID < 0 || int(displayID) >= len(book.entries) {
 		return
 	}
@@ -374,9 +426,11 @@ func (s *Server) handlePlaceRecipe(player *session, windowID, displayID int32, u
 	targets := make([][]int32, gridCount)
 	switch ref.kind {
 	case bookShaped:
-		recipe := registry.ShapedRecipes[ref.index]
-		if int(recipe.Width) > gridWidth || int(recipe.Height) > gridWidth {
-			return // 配方放不进当前合成格
+		recipe, ok := s.shapedRecipeAt(ref.index)
+		if !ok || recipe.Width <= 0 || recipe.Height <= 0 ||
+			int(recipe.Width) > gridWidth || int(recipe.Height) > gridWidth ||
+			len(recipe.Cells) < int(recipe.Width)*int(recipe.Height) {
+			return // 配方无效或放不进当前合成格
 		}
 		for y := 0; y < int(recipe.Height); y++ {
 			for x := 0; x < int(recipe.Width); x++ {
@@ -384,12 +438,15 @@ func (s *Server) handlePlaceRecipe(player *session, windowID, displayID int32, u
 				if cell < 0 {
 					continue
 				}
+				if int(cell) >= len(recipe.Ingredients) {
+					return
+				}
 				targets[y*gridWidth+x] = recipe.Ingredients[cell]
 			}
 		}
 	case bookShapeless:
-		recipe := registry.ShapelessRecipes[ref.index]
-		if len(recipe.Ingredients) > gridCount {
+		recipe, ok := s.shapelessRecipeAt(ref.index)
+		if !ok || len(recipe.Ingredients) > gridCount {
 			return
 		}
 		for i, ingredient := range recipe.Ingredients {
@@ -408,78 +465,158 @@ func (s *Server) handlePlaceRecipe(player *session, windowID, displayID int32, u
 		return // 烹饪/锻造配方不参与放置
 	}
 
-	// 全部在窗口快照上操作：先记下当前内容与背包区间。
-	working := make([]item.Stack, backing.SlotCount())
-	for i := range working {
-		working[i] = backing.Get(i)
-	}
 	ranges := backing.invRanges()
 	invStart, invEnd := ranges[0][0], ranges[len(ranges)-1][1]
+	slotCount := backing.SlotCount()
+	working := make([]item.Stack, slotCount)
+	committed := false
+	sendGhost := false
 
-	// 合成格当前是否已摆成该配方，以及占据格的最小数量
-	// （原版 CraftingMenuAccess.matches 与 calculateAmountToCraft）。
-	gridMatches := true
-	gridMinCount := 0
-	for slot := 0; slot < gridCount; slot++ {
-		stack := working[1+slot]
-		candidates := targets[slot]
-		if len(candidates) == 0 {
-			if !stack.IsEmpty() {
-				gridMatches = false
+	// 严格按 container/craft mu -> player.inventory.mu 顺序原子完成快照、校验与写回。
+	backing.state.mu.Lock()
+	player.inventory.WithLock(func(invSlots *[item.InventorySlots]item.Stack) {
+		for i := 0; i < gridCount; i++ {
+			working[1+i] = backing.state.grid[i]
+		}
+		for i := 1 + gridCount; i < slotCount; i++ {
+			if slot, ok := backing.invSlot(i); ok && slot >= 0 && slot < item.InventorySlots {
+				working[i] = invSlots[slot]
 			}
-			continue
 		}
-		if stack.IsEmpty() || !itemIDIn(stack.ItemID, candidates) {
-			gridMatches = false
-			continue
-		}
-		if gridMinCount == 0 || int(stack.Count) < gridMinCount {
-			gridMinCount = int(stack.Count)
-		}
-	}
-	if !gridMatches {
-		gridMinCount = 0
-	}
 
-	// 最多可合成次数（原版 StackedItemContents.getMaxCraftable 的等价贪心：
-	// 每次合成按格子顺序取一种可用原料，取不满即停止）。
-	maxCrafts := recipeMaxCrafts(working, invStart, invEnd, gridCount, targets)
-	if maxCrafts <= 0 {
-		// 原料不足：清空合成格并显示幽灵配方（原版 clearGrid + Place Ghost Recipe）。
+		gridMatches := true
+		gridMinCount := 0
+		for slot := 0; slot < gridCount; slot++ {
+			stack := working[1+slot]
+			candidates := targets[slot]
+			if len(candidates) == 0 {
+				if !stack.IsEmpty() {
+					gridMatches = false
+				}
+				continue
+			}
+			if stack.IsEmpty() || !itemIDIn(stack.ItemID, candidates) {
+				gridMatches = false
+				continue
+			}
+			if gridMinCount == 0 || int(stack.Count) < gridMinCount {
+				gridMinCount = int(stack.Count)
+			}
+		}
+		if !gridMatches {
+			gridMinCount = 0
+		}
+
+		maxCrafts := recipeMaxCrafts(working, invStart, invEnd, gridCount, targets)
+		if maxCrafts <= 0 {
+			if !clearCraftGrid(working, gridCount, invStart, invEnd) {
+				return
+			}
+			for i := 0; i < gridCount; i++ {
+				backing.state.grid[i] = working[1+i]
+			}
+			for i := 1 + gridCount; i < slotCount; i++ {
+				if slot, ok := backing.invSlot(i); ok && slot >= 0 && slot < item.InventorySlots {
+					invSlots[slot] = working[i]
+				}
+			}
+			committed = true
+			sendGhost = true
+			return
+		}
+
 		if !clearCraftGrid(working, gridCount, invStart, invEnd) {
-			return // 合成格物品退不回背包：保持原样（原版 testClearGrid 失败）
+			return
 		}
-		s.writeBackCraft(player, backing, working, gridCount)
+
+		amount := 1
+		if useMaxItems {
+			amount = maxCrafts
+		} else if gridMinCount > 0 {
+			amount = gridMinCount + 1
+		}
+		for slot, candidates := range targets {
+			if len(candidates) == 0 {
+				continue
+			}
+			placeUpTo(working, invStart, invEnd, candidates, 1+slot, amount)
+		}
+
+		for i := 0; i < gridCount; i++ {
+			backing.state.grid[i] = working[1+i]
+		}
+		for i := 1 + gridCount; i < slotCount; i++ {
+			if slot, ok := backing.invSlot(i); ok && slot >= 0 && slot < item.InventorySlots {
+				invSlots[slot] = working[i]
+			}
+		}
+		committed = true
+	})
+	backing.state.mu.Unlock()
+
+	if !committed {
+		return
+	}
+	if backing.windowZero {
+		_ = player.writePacket(s.inventoryContentPacketFor(player, backing))
+	} else {
+		s.sendCraftContent(player, backing)
+	}
+	if sendGhost {
 		_ = player.writePacket(protocol.EncodePlaceGhostRecipe(windowID, book.addItems[displayID].Display))
-		return
 	}
+}
 
-	// 现有合成格物品退回背包；放不下则中止（快照丢弃，不产生任何变更）。
-	if !clearCraftGrid(working, gridCount, invStart, invEnd) {
-		return
+func (s *Server) shapedRecipeAt(index int32) (registry.ShapedRecipe, bool) {
+	idx := int(index)
+	if idx < 0 {
+		return registry.ShapedRecipe{}, false
 	}
+	if idx < len(registry.ShapedRecipes) {
+		return registry.ShapedRecipes[idx], true
+	}
+	customShaped, _, _ := s.customRecipeSnapshots()
+	cIdx := idx - len(registry.ShapedRecipes)
+	if cIdx < 0 || cIdx >= len(customShaped) {
+		return registry.ShapedRecipe{}, false
+	}
+	return customShaped[cIdx], true
+}
 
-	// 每格放置数量（原版 calculateAmountToCraft）。
-	amount := 1
-	if useMaxItems {
-		amount = maxCrafts
-	} else if gridMinCount > 0 {
-		amount = gridMinCount + 1
+func (s *Server) shapelessRecipeAt(index int32) (registry.ShapelessRecipe, bool) {
+	idx := int(index)
+	if idx < 0 {
+		return registry.ShapelessRecipe{}, false
 	}
-	for slot, candidates := range targets {
-		if len(candidates) == 0 {
-			continue
-		}
-		placeUpTo(working, invStart, invEnd, candidates, 1+slot, amount)
+	if idx < len(registry.ShapelessRecipes) {
+		return registry.ShapelessRecipes[idx], true
 	}
+	_, customShapeless, _ := s.customRecipeSnapshots()
+	cIdx := idx - len(registry.ShapelessRecipes)
+	if cIdx < 0 || cIdx >= len(customShapeless) {
+		return registry.ShapelessRecipe{}, false
+	}
+	return customShapeless[cIdx], true
+}
 
-	s.writeBackCraft(player, backing, working, gridCount)
+func (s *Server) cookingRecipeAt(index int32) (registry.CookingRecipe, bool) {
+	idx := int(index)
+	if idx < 0 {
+		return registry.CookingRecipe{}, false
+	}
+	if idx < len(registry.CookingRecipes) {
+		return registry.CookingRecipes[idx], true
+	}
+	_, _, customCooking := s.customRecipeSnapshots()
+	cIdx := idx - len(registry.CookingRecipes)
+	if cIdx < 0 || cIdx >= len(customCooking) {
+		return registry.CookingRecipe{}, false
+	}
+	return customCooking[cIdx], true
 }
 
 // placeFurnaceRecipe 处理熔炉类窗口的配方书点击：只把匹配原料放入输入槽，
-// 不自动添加燃料，也不改动产物槽。原版 1.21.2+ 的 ServerPlaceRecipe 对
-// 处理型容器使用同一条 moveItemToGrid 路径；这里保持“普通点击放 1 个、
-// Shift 放尽可能多”的语义，避免把整栈原料误移到燃料/产物槽。
+// 不自动添加燃料，也不改动产物槽。
 func (s *Server) placeFurnaceRecipe(player *session, container *containerState, ref bookRecipe, useMaxItems bool) {
 	if container == nil || container.furnace == nil {
 		return
@@ -487,10 +624,11 @@ func (s *Server) placeFurnaceRecipe(player *session, container *containerState, 
 	var recipe registry.CookingRecipe
 	switch ref.kind {
 	case bookSmelting, bookBlasting, bookSmoking, bookCampfire:
-		if int(ref.index) < 0 || int(ref.index) >= len(registry.CookingRecipes) {
+		var ok bool
+		recipe, ok = s.cookingRecipeAt(ref.index)
+		if !ok {
 			return
 		}
-		recipe = registry.CookingRecipes[ref.index]
 	default:
 		return
 	}
@@ -499,33 +637,47 @@ func (s *Server) placeFurnaceRecipe(player *session, container *containerState, 
 	}
 	backing := furnaceSlotBacking{player: player, state: container.furnace}
 	working := make([]item.Stack, backing.SlotCount())
-	for i := range working {
-		working[i] = backing.Get(i)
-	}
-	if !working[furnaceInputSlot].IsEmpty() && !itemIDIn(working[furnaceInputSlot].ItemID, recipe.Ingredient) {
-		return
-	}
-	amount := 1
-	if useMaxItems {
-		amount = 64
-	}
-	before := working[furnaceInputSlot]
-	placeUpTo(working, 3, len(working), recipe.Ingredient, furnaceInputSlot, amount)
-	if working[furnaceInputSlot].IsEmpty() {
-		return
-	}
-	// 没有实际移动时不刷新窗口。
-	if before.ItemID == working[furnaceInputSlot].ItemID && before.Count == working[furnaceInputSlot].Count {
-		return
-	}
+	changed := false
 	container.furnace.mu.Lock()
-	container.furnace.slots[furnaceInputSlot] = working[furnaceInputSlot]
-	container.furnace.dirty = true
+	player.inventory.WithLock(func(invSlots *[item.InventorySlots]item.Stack) {
+		for i := 0; i < 3; i++ {
+			working[i] = container.furnace.slots[i]
+		}
+		for i := 3; i < len(working); i++ {
+			slot := furnaceInvSlot(i)
+			if slot >= 0 && slot < item.InventorySlots {
+				working[i] = invSlots[slot]
+			}
+		}
+		if !working[furnaceInputSlot].IsEmpty() && !itemIDIn(working[furnaceInputSlot].ItemID, recipe.Ingredient) {
+			return
+		}
+		amount := 1
+		if useMaxItems {
+			amount = 64
+		}
+		before := working[furnaceInputSlot]
+		placeUpTo(working, 3, len(working), recipe.Ingredient, furnaceInputSlot, amount)
+		if working[furnaceInputSlot].IsEmpty() {
+			return
+		}
+		if before.ItemID == working[furnaceInputSlot].ItemID && before.Count == working[furnaceInputSlot].Count {
+			return
+		}
+		container.furnace.slots[furnaceInputSlot] = working[furnaceInputSlot]
+		container.furnace.dirty = true
+		for i := 3; i < len(working); i++ {
+			slot := furnaceInvSlot(i)
+			if slot >= 0 && slot < item.InventorySlots {
+				invSlots[slot] = working[i]
+			}
+		}
+		changed = true
+	})
 	container.furnace.mu.Unlock()
-	for i := 3; i < len(working); i++ {
-		backing.Set(i, working[i])
+	if changed {
+		s.sendContainerContent(player, container)
 	}
-	s.sendContainerContent(player, container)
 }
 
 // placeSmithingRecipe 处理锻造台窗口的配方书点击：template/base/addition
@@ -554,28 +706,41 @@ func (s *Server) placeSmithingRecipe(player *session, ref bookRecipe) {
 	}
 	backing := smithingSlotBacking{player: player, state: state}
 	working := make([]item.Stack, backing.SlotCount())
-	for i := range working {
-		working[i] = backing.Get(i)
-	}
-	for i := 0; i < 3; i++ {
-		if !working[i].IsEmpty() && !itemIDIn(working[i].ItemID, targets[i]) {
-			return
+	committed := false
+	state.mu.Lock()
+	player.inventory.WithLock(func(invSlots *[item.InventorySlots]item.Stack) {
+		for i := 0; i < 3; i++ {
+			working[i] = state.inputs[i]
 		}
-	}
-	for i := 0; i < 3; i++ {
-		before := working[i]
-		placeUpTo(working, 4, len(working), targets[i], i, 1)
-		if before.ItemID == working[i].ItemID && before.Count == working[i].Count {
-			continue
+		for i := 4; i < len(working); i++ {
+			slot := containerPlayerInvSlot(i - 4)
+			if slot >= 0 && slot < item.InventorySlots {
+				working[i] = invSlots[slot]
+			}
 		}
+		for i := 0; i < 3; i++ {
+			if !working[i].IsEmpty() && !itemIDIn(working[i].ItemID, targets[i]) {
+				return
+			}
+		}
+		for i := 0; i < 3; i++ {
+			placeUpTo(working, 4, len(working), targets[i], i, 1)
+		}
+		for i := 0; i < 3; i++ {
+			state.inputs[i] = working[i]
+		}
+		for i := 4; i < len(working); i++ {
+			slot := containerPlayerInvSlot(i - 4)
+			if slot >= 0 && slot < item.InventorySlots {
+				invSlots[slot] = working[i]
+			}
+		}
+		committed = true
+	})
+	state.mu.Unlock()
+	if committed {
+		s.sendSmithingContent(player)
 	}
-	for i := 0; i < 3; i++ {
-		backing.Set(i, working[i])
-	}
-	for i := 4; i < len(working); i++ {
-		backing.Set(i, working[i])
-	}
-	s.sendSmithingContent(player)
 }
 
 // placeStonecutterRecipe 处理切石机配方书点击：把输入放入槽位并选中配方。
@@ -590,22 +755,43 @@ func (s *Server) placeStonecutterRecipe(player *session, ref bookRecipe) {
 	recipe := registry.StonecuttingRecipes[ref.index]
 	backing := stonecutterSlotBacking{player: player, state: state}
 	working := make([]item.Stack, backing.SlotCount())
-	for i := range working {
-		working[i] = backing.Get(i)
-	}
-	if !working[stonecutterInputSlot].IsEmpty() &&
-		!itemIDIn(working[stonecutterInputSlot].ItemID, recipe.Ingredient) {
+	committed := false
+	var inputItemID int32
+	state.mu.Lock()
+	player.inventory.WithLock(func(invSlots *[item.InventorySlots]item.Stack) {
+		working[stonecutterInputSlot] = state.input
+		for i := 2; i < len(working); i++ {
+			slot := containerPlayerInvSlot(i - 2)
+			if slot >= 0 && slot < item.InventorySlots {
+				working[i] = invSlots[slot]
+			}
+		}
+		if !working[stonecutterInputSlot].IsEmpty() &&
+			!itemIDIn(working[stonecutterInputSlot].ItemID, recipe.Ingredient) {
+			return
+		}
+		placeUpTo(working, 2, len(working), recipe.Ingredient, stonecutterInputSlot, 1)
+		if working[stonecutterInputSlot].IsEmpty() {
+			return
+		}
+		for i := 2; i < len(working); i++ {
+			slot := containerPlayerInvSlot(i - 2)
+			if slot >= 0 && slot < item.InventorySlots {
+				invSlots[slot] = working[i]
+			}
+		}
+		if state.input.ItemID != working[stonecutterInputSlot].ItemID {
+			state.selected = -1
+		}
+		state.input = working[stonecutterInputSlot]
+		inputItemID = state.input.ItemID
+		committed = true
+	})
+	state.mu.Unlock()
+	if !committed {
 		return
 	}
-	placeUpTo(working, 2, len(working), recipe.Ingredient, stonecutterInputSlot, 1)
-	if working[stonecutterInputSlot].IsEmpty() {
-		return
-	}
-	for i := 2; i < len(working); i++ {
-		backing.Set(i, working[i])
-	}
-	backing.Set(stonecutterInputSlot, working[stonecutterInputSlot])
-	matches := registry.StonecuttingRecipesFor(working[stonecutterInputSlot].ItemID)
+	matches := registry.StonecuttingRecipesFor(inputItemID)
 	for filtered, global := range matches {
 		if global == ref.index {
 			state.selectRecipe(int32(filtered))

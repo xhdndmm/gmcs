@@ -6,13 +6,42 @@ package vanilla
 
 import (
 	"cmp"
-	"fmt"
 	"math"
 	"slices"
 	"strings"
 	"sync"
 
 	"gmcs/internal/registry"
+)
+
+var (
+	cocoaDirs = [4]struct {
+		dx, dz int
+	}{
+		{0, 1}, {-1, 0}, {0, -1}, {1, 0},
+	}
+	cocoaAgeBlocks = [4][3]SurfaceBlock{
+		{
+			{Name: "minecraft:cocoa", Properties: map[string]string{"age": "0", "facing": "north"}},
+			{Name: "minecraft:cocoa", Properties: map[string]string{"age": "1", "facing": "north"}},
+			{Name: "minecraft:cocoa", Properties: map[string]string{"age": "2", "facing": "north"}},
+		},
+		{
+			{Name: "minecraft:cocoa", Properties: map[string]string{"age": "0", "facing": "east"}},
+			{Name: "minecraft:cocoa", Properties: map[string]string{"age": "1", "facing": "east"}},
+			{Name: "minecraft:cocoa", Properties: map[string]string{"age": "2", "facing": "east"}},
+		},
+		{
+			{Name: "minecraft:cocoa", Properties: map[string]string{"age": "0", "facing": "south"}},
+			{Name: "minecraft:cocoa", Properties: map[string]string{"age": "1", "facing": "south"}},
+			{Name: "minecraft:cocoa", Properties: map[string]string{"age": "2", "facing": "south"}},
+		},
+		{
+			{Name: "minecraft:cocoa", Properties: map[string]string{"age": "0", "facing": "west"}},
+			{Name: "minecraft:cocoa", Properties: map[string]string{"age": "1", "facing": "west"}},
+			{Name: "minecraft:cocoa", Properties: map[string]string{"age": "2", "facing": "west"}},
+		},
+	}
 )
 
 func sortFeaturePositionsByY(positions []featurePosition) {
@@ -242,12 +271,7 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, world *featureWorld,
 				if log.y-baseY > 2 {
 					continue
 				}
-				for _, dir := range []struct {
-					facing string
-					dx, dz int
-				}{
-					{"north", 0, 1}, {"east", -1, 0}, {"south", 0, -1}, {"west", 1, 0},
-				} {
+				for dirIdx, dir := range cocoaDirs {
 					if random.nextFloat() > 0.25 {
 						continue
 					}
@@ -255,13 +279,7 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, world *featureWorld,
 					if !treeViewInRange(chunk, world, px, log.y, pz) || !treeViewBlockAt(chunk, world, px, log.y, pz).IsAir() {
 						continue
 					}
-					setDecoration(px, log.y, pz, SurfaceBlock{
-						Name: "minecraft:cocoa",
-						Properties: map[string]string{
-							"age":    fmt.Sprintf("%d", random.nextIntBounded(3)),
-							"facing": dir.facing,
-						},
-					})
+					setDecoration(px, log.y, pz, cocoaAgeBlocks[dirIdx][random.nextIntBounded(3)])
 				}
 			}
 		case "minecraft:alter_ground":

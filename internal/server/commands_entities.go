@@ -36,6 +36,8 @@ const (
 	commandEntityDisplay
 )
 
+const maxSelectorNBTEvaluations = 256
+
 // commandEntity 是实体目标选择器解析后的只读快照。
 // 真正修改实体前仍需按 ID 重新检查/加锁（实体可能已被移除）。
 type commandEntity struct {
@@ -338,7 +340,7 @@ func (s *Server) resolveCommandEntitiesFrom(sourceSession *session, source comma
 				}
 				advFilter = parsed
 			case "predicate":
-				_ = strings.TrimSpace(value)
+				return nil, fmt.Errorf("暂不支持目标选择器选项：predicate")
 			default:
 				return nil, fmt.Errorf("暂不支持目标选择器选项：%s", key)
 			}
@@ -364,6 +366,7 @@ func (s *Server) resolveCommandEntitiesFrom(sourceSession *session, source comma
 	filtered := make([]commandEntity, 0, len(entities))
 	minDistSq := minDist * minDist
 	maxDistSq := maxDist * maxDist
+	nbtEvaluations := 0
 	for _, entity := range entities {
 		if entity.dim != source.dim {
 			continue
@@ -387,9 +390,6 @@ func (s *Server) resolveCommandEntitiesFrom(sourceSession *session, source comma
 			continue
 		}
 		if scoresEnabled && !s.commandScoresMatchParsed(entity.name, scoresFilter) {
-			continue
-		}
-		if nbtEnabled && !commandNBTMatches(s.commandEntityData(entity), nbtFilter) {
 			continue
 		}
 		if pitchEnabled && !matchSelectorAngle(entity.pitch, minPitch, maxPitch) {
@@ -421,8 +421,17 @@ func (s *Server) resolveCommandEntitiesFrom(sourceSession *session, source comma
 		sx, sy, sz := source.x, source.y, source.z
 		dx, dy, dz := entity.x-sx, entity.y-sy, entity.z-sz
 		distanceSq := dx*dx + dy*dy + dz*dz
-		if distanceSq < minDistSq || distanceSq > maxDistSq {
+		if math.IsNaN(distanceSq) || math.IsInf(distanceSq, 0) || math.IsNaN(minDistSq) || math.IsNaN(maxDistSq) || distanceSq < minDistSq || distanceSq > maxDistSq {
 			continue
+		}
+		if nbtEnabled {
+			nbtEvaluations++
+			if nbtEvaluations > maxSelectorNBTEvaluations {
+				return nil, fmt.Errorf("nbt 选择器评估实体数量超出上限：%d", maxSelectorNBTEvaluations)
+			}
+			if !commandNBTMatches(s.commandEntityData(entity), nbtFilter) {
+				continue
+			}
 		}
 		filtered = append(filtered, entity)
 	}
@@ -545,7 +554,7 @@ func (s *Server) filterActorEntitySelector(entity commandEntity, options string)
 				}
 				advFilter = parsed
 			case "predicate":
-				_ = strings.TrimSpace(value)
+				return nil, fmt.Errorf("暂不支持目标选择器选项：predicate")
 			case "limit", "sort":
 				// 单实体 @s 上 limit/sort 不改变结果，仅校验语法。
 				if key == "limit" {
@@ -656,7 +665,9 @@ func validateActorSelectorDistance(entity commandEntity, source commandSource, o
 		}
 		dx, dy, dz := entity.x-source.x, entity.y-source.y, entity.z-source.z
 		distanceSq := dx*dx + dy*dy + dz*dz
-		if distanceSq < lower*lower || distanceSq > upper*upper {
+		minDistSq := lower * lower
+		maxDistSq := upper * upper
+		if math.IsNaN(distanceSq) || math.IsInf(distanceSq, 0) || math.IsNaN(minDistSq) || math.IsNaN(maxDistSq) || distanceSq < minDistSq || distanceSq > maxDistSq {
 			return fmt.Errorf("没有匹配的目标")
 		}
 	}
@@ -1007,6 +1018,7 @@ func (s *Server) killCommandEntity(entity commandEntity) bool {
 			return false
 		}
 		delete(s.paintings, entity.id)
+		s.removePaintingChunkIndexLocked(p)
 		s.detachAttachedPassengersLocked(entity.id)
 		s.entityMu.Unlock()
 		s.finishPaintingRemoval(p, nil)
@@ -1075,10 +1087,6 @@ func (s *Server) teleportCommandEntity(entity commandEntity, dim world.Dimension
 		switch entity.kind {
 		case commandEntityDragon, commandEntityCrystal:
 			return fmt.Errorf("该实体不支持跨维度传送")
-		case commandEntityVehicle:
-			if entity.vehicle != nil && entity.vehicle.Passenger != nil {
-				return fmt.Errorf("载有玩家的载具不支持跨维度传送")
-			}
 		}
 	}
 	oldDim, oldX, oldZ := entity.dim, entity.x, entity.z
@@ -1157,6 +1165,10 @@ func (s *Server) teleportCommandEntity(entity commandEntity, dim world.Dimension
 		if v == nil || v != entity.vehicle {
 			s.entityMu.Unlock()
 			return fmt.Errorf("实体已不存在")
+		}
+		if crossDim && v.Passenger != nil {
+			s.entityMu.Unlock()
+			return fmt.Errorf("载有玩家的载具不支持跨维度传送")
 		}
 		v.Dim = dim
 		v.X, v.Y, v.Z = x, y, z

@@ -39,14 +39,14 @@ func TestPhase6PhantomSwoopAndIdle(t *testing.T) {
 	instance.tickMobs(instance.playerSnapshot())
 	instance.entityMu.Lock()
 	act := phantom.AI.brainActivity
-	phase := phantom.PhantomAttackPhase
-	orbit := phantom.PhantomFlags&phantomFlagOrbitActive != 0
-	anc := phantom.PhantomFlags&phantomFlagAnchorSet != 0
-	dist := phantom.PhantomDistance
-	height := phantom.PhantomHeight
-	clock := phantom.PhantomClockwise
-	ax, ay, az := float64(phantom.PhantomAnchorX), float64(phantom.PhantomAnchorY), float64(phantom.PhantomAnchorZ)
-	tx, ty, tz := phantom.PhantomTargetX, phantom.PhantomTargetY, phantom.PhantomTargetZ
+	phase := phantom.phantomState().AttackPhase
+	orbit := phantom.phantomState().Flags&phantomFlagOrbitActive != 0
+	anc := phantom.phantomState().Flags&phantomFlagAnchorSet != 0
+	dist := phantom.phantomState().Distance
+	height := phantom.phantomState().Height
+	clock := phantom.phantomState().Clockwise
+	ax, ay, az := float64(phantom.phantomState().AnchorX), float64(phantom.phantomState().AnchorY), float64(phantom.phantomState().AnchorZ)
+	tx, ty, tz := phantom.phantomState().TargetX, phantom.phantomState().TargetY, phantom.phantomState().TargetZ
 	instance.entityMu.Unlock()
 	if act != brainActivityFight || phase != phantomAttackPhaseCircle || !orbit || !anc {
 		t.Fatalf("Phantom 初始 FIGHT 状态异常: act=%v phase=%d orbit=%v anchor=%v", act, phase, orbit, anc)
@@ -69,12 +69,12 @@ func TestPhase6PhantomSwoopAndIdle(t *testing.T) {
 		t.Fatal("Phantom 盘旋未移动")
 	}
 	// 初始 sweep 延迟为 5 tick（start 当帧已 tick 一次，剩余 4 tick）。
-	for i := 0; i < 8 && phantom.PhantomAttackPhase != phantomAttackPhaseSwoop; i++ {
+	for i := 0; i < 8 && phantom.phantomState().AttackPhase != phantomAttackPhaseSwoop; i++ {
 		instance.tickMobs(instance.playerSnapshot())
 	}
 	instance.entityMu.Lock()
-	phase = phantom.PhantomAttackPhase
-	nextSweep := phantom.PhantomNextSweepTicks
+	phase = phantom.phantomState().AttackPhase
+	nextSweep := phantom.phantomState().NextSweepTicks
 	instance.entityMu.Unlock()
 	if phase != phantomAttackPhaseSwoop {
 		t.Fatalf("Phantom 未进入 SWOOP: phase=%d", phase)
@@ -88,8 +88,8 @@ func TestPhase6PhantomSwoopAndIdle(t *testing.T) {
 	instance.tickMobs(instance.playerSnapshot())
 	instance.entityMu.Lock()
 	act = phantom.AI.brainActivity
-	orbit = phantom.PhantomFlags&phantomFlagOrbitActive != 0
-	phase = phantom.PhantomAttackPhase
+	orbit = phantom.phantomState().Flags&phantomFlagOrbitActive != 0
+	phase = phantom.phantomState().AttackPhase
 	instance.entityMu.Unlock()
 	if act != brainActivityIdle || !orbit || phase != phantomAttackPhaseCircle {
 		t.Fatalf("Phantom 无目标状态异常: act=%v orbit=%v phase=%d", act, orbit, phase)
@@ -114,8 +114,8 @@ func TestPhase6PhantomSwoopAttackResetsToCircle(t *testing.T) {
 	before, _, _ := player.healthStatus()
 	instance.entityMu.Lock()
 	phantom.X, phantom.Y, phantom.Z = px+1.5, py, pz
-	phantom.PhantomAttackPhase = phantomAttackPhaseSwoop
-	phantom.PhantomFlags &^= phantomFlagOrbitActive
+	phantom.phantomState().AttackPhase = phantomAttackPhaseSwoop
+	phantom.phantomState().Flags &^= phantomFlagOrbitActive
 	phantom.AttackCooldown = 0
 	phantom.WasInRange = false
 	instance.entityMu.Unlock()
@@ -124,15 +124,15 @@ func TestPhase6PhantomSwoopAttackResetsToCircle(t *testing.T) {
 		instance.tickMobs(instance.playerSnapshot())
 		after, _, _ = player.healthStatus()
 		instance.entityMu.Lock()
-		phase := phantom.PhantomAttackPhase
+		phase := phantom.phantomState().AttackPhase
 		instance.entityMu.Unlock()
 		if phase == phantomAttackPhaseCircle {
 			break
 		}
 	}
 	instance.entityMu.Lock()
-	phase := phantom.PhantomAttackPhase
-	orbit := phantom.PhantomFlags&phantomFlagOrbitActive != 0
+	phase := phantom.phantomState().AttackPhase
+	orbit := phantom.phantomState().Flags&phantomFlagOrbitActive != 0
 	instance.entityMu.Unlock()
 	if after >= before {
 		t.Fatalf("Phantom 俯冲攻击未命中: health %v -> %v", before, after)

@@ -7,6 +7,7 @@ package server
 import (
 	"math"
 
+	"gmcs/internal/config"
 	"gmcs/internal/item"
 	"gmcs/internal/mcnbt"
 	"gmcs/internal/registry"
@@ -16,7 +17,22 @@ import (
 // applyPlacedBlockEntityData 在方块放置后合并物品的 minecraft:block_entity_data
 // 组件（原版 BlockItem.updateBlockEntityTag）：仅当组件类型与放置出的方块实体
 // 类型一致（或该方块尚未建立方块实体记录）时应用，字段按 NBT 原样覆盖已有值。
-func (s *Server) applyPlacedBlockEntityData(w *world.World, dim world.Dimension, pos [3]int, stack item.Stack) {
+func isOperatorBlockEntityType(typeID int32) bool {
+	for _, name := range []string{
+		"minecraft:command_block",
+		"minecraft:structure_block",
+		"minecraft:jigsaw",
+		"minecraft:mob_spawner",
+		"minecraft:trial_spawner",
+	} {
+		if id, ok := registry.StaticEntryID("minecraft:block_entity_type", name); ok && id == typeID {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) applyPlacedBlockEntityData(player *session, w *world.World, dim world.Dimension, pos [3]int, stack item.Stack) {
 	typeID, nbtPayload, present, ok := stack.BlockEntityData()
 	if !present || !ok || len(nbtPayload) == 0 {
 		return
@@ -28,6 +44,11 @@ func (s *Server) applyPlacedBlockEntityData(w *world.World, dim world.Dimension,
 	if entity.TypeID != 0 && entity.TypeID != typeID {
 		return
 	}
+	if isCommandBlockState(w.BlockAt(pos[0], pos[1], pos[2])) || isOperatorBlockEntityType(typeID) {
+		if player == nil || (!player.system && (s.opLevel(player.name) < 2 || player.gameModeID() != uint8(config.GameModeCreative))) {
+			return
+		}
+	}
 	// 网络 NBT 根是匿名 TAG_Compound；mcnbt.Decode 需要带空名的标准根。
 	if nbtPayload[0] != mcnbt.TagCompound {
 		return
@@ -35,7 +56,7 @@ func (s *Server) applyPlacedBlockEntityData(w *world.World, dim world.Dimension,
 	named := make([]byte, 0, len(nbtPayload)+2)
 	named = append(named, nbtPayload[0], 0, 0)
 	named = append(named, nbtPayload[1:]...)
-	root, err := mcnbt.Decode(named)
+	root, err := mcnbt.DecodeLimited(named, 64*1024, 4096)
 	if err != nil {
 		return
 	}
@@ -44,10 +65,8 @@ func (s *Server) applyPlacedBlockEntityData(w *world.World, dim world.Dimension,
 	if !entity.Empty() {
 		_ = w.SetBlockEntity(pos[0], pos[1], pos[2], entity)
 	}
-	// 营火/讲台等运行时缓存需要从新的方块实体重新载入。
-	if isCampfireBlockName(mustBlockNameAt(w, pos)) {
-		s.invalidateCampfireRuntime(dim, pos)
-	}
+	// 营火/熔炉/漏斗/酿造台等运行时缓存需要从新的方块实体重新载入。
+	s.invalidateBlockEntityRuntime(dim, pos, mustBlockNameAt(w, pos))
 }
 
 func mustBlockNameAt(w *world.World, pos [3]int) string {
@@ -56,6 +75,22 @@ func mustBlockNameAt(w *world.World, pos [3]int) string {
 	}
 	name, _ := registry.BlockNameByState(w.BlockAtNoLoad(pos[0], pos[1], pos[2]))
 	return name
+}
+
+func (s *Server) invalidateBlockEntityRuntime(dim world.Dimension, pos [3]int, blockName string) {
+	key := containerKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]}
+	if isCampfireBlockName(blockName) {
+		s.invalidateCampfireRuntime(dim, pos)
+	}
+	s.furnaceMu.Lock()
+	delete(s.furnaces, key)
+	s.furnaceMu.Unlock()
+	s.hopperMu.Lock()
+	delete(s.hoppers, key)
+	s.hopperMu.Unlock()
+	s.brewingMu.Lock()
+	delete(s.brewings, key)
+	s.brewingMu.Unlock()
 }
 
 func (s *Server) invalidateCampfireRuntime(dim world.Dimension, pos [3]int) {
@@ -158,6 +193,9 @@ func nbtContainerItem(value any) (world.ContainerItem, int, bool) {
 	stack, err := item.FromName(id, count)
 	if err != nil {
 		return world.ContainerItem{}, slot, false
+	}
+	if maxStack := stack.MaxStack(); maxStack > 0 && stack.Count > maxStack {
+		stack.Count = maxStack
 	}
 	return containerItemFromStack(stack), slot, true
 }

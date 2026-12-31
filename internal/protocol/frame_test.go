@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"compress/zlib"
 	"errors"
+	"runtime"
 	"sync"
 	"testing"
 )
@@ -311,5 +312,32 @@ func TestCompressPacketFramePooledRoundtripAndConcurrentReuse(t *testing.T) {
 		}
 		pf.Release()
 		wg.Wait()
+	}
+}
+
+// TestReadPacketWithCompressionDoesNotPreallocateMaxSize 验证声明最大解压长度的
+// 小型畸形压缩帧不会预分配 2 MiB 缓冲区，避免低带宽内存/GC 放大。
+func TestReadPacketWithCompressionDoesNotPreallocateMaxSize(t *testing.T) {
+	// 构造合法 zlib 头 + 非法 deflate 体，包头声明解压长度为 MaxPacketSize（2 MiB）。
+	var body []byte
+	body = AppendVarInt(body, MaxPacketSize)
+	body = append(body, 0x78, 0x9c, 0xff, 0xff, 0xff, 0xff)
+	var frame []byte
+	frame = AppendVarInt(frame, int32(len(body)))
+	frame = append(frame, body...)
+
+	// 预热解压器池，排除首次初始化分配。
+	_, _ = ReadPacketWithCompression(bytes.NewReader(frame), 1)
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, err := ReadPacketWithCompression(bytes.NewReader(frame), 1)
+	runtime.ReadMemStats(&after)
+	if err == nil {
+		t.Fatal("畸形压缩帧应返回错误")
+	}
+	delta := after.TotalAlloc - before.TotalAlloc
+	if delta >= 512*1024 {
+		t.Fatalf("小型畸形压缩帧触发过大堆分配：%d bytes（期望远小于 2 MiB）", delta)
 	}
 }

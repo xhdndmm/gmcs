@@ -43,6 +43,9 @@ func ReadVarInt(reader io.ByteReader) (int32, error) {
 // 使转换不可能溢出，也让静态分析能够验证上界（避免整数截断误报）。
 func AppendVarInt(dst []byte, value int32) []byte {
 	encoded := uint32(value)
+	if encoded <= 0x7f {
+		return append(dst, byte(encoded))
+	}
 	for encoded > 0x7f {
 		dst = append(dst, byte(encoded&0x7f)|0x80)
 		encoded >>= 7
@@ -51,6 +54,9 @@ func AppendVarInt(dst []byte, value int32) []byte {
 }
 
 func DecodeVarInt(data []byte) (int32, int, error) {
+	if len(data) > 0 && data[0] < 0x80 {
+		return int32(data[0]), 1, nil
+	}
 	var value uint32
 	for index := 0; index < 5; index++ {
 		if index >= len(data) {
@@ -75,7 +81,6 @@ func ReadPacket(reader io.Reader) ([]byte, error) {
 type pooledDecompressor struct {
 	br     bytes.Reader
 	reader io.ReadCloser
-	extra  [1]byte
 }
 
 const maxPooledReadFrame = 64 * 1024
@@ -151,29 +156,35 @@ func ReadPacketWithCompression(reader io.Reader, threshold int32) ([]byte, error
 		returnScratch()
 		return nil, fmt.Errorf("invalid uncompressed packet length %d for threshold %d", dataLength, threshold)
 	}
-	// 解压长度已在包头声明：按声明长度精确分配并读取，复用解压器与 bytes.Reader。
-	pd, err := acquirePacketDecompressor(frame[offset:])
+	// 渐进解压读取：不直接按客户端声明的 dataLength 预分配高达 2 MiB 的切片，
+	// 防止小畸形压缩帧反复触发大块堆分配与 GC 放大；读完后再严格校验长度一致。
+	compressed := frame[offset:]
+	pd, err := acquirePacketDecompressor(compressed)
 	if err != nil {
 		returnScratch()
 		return nil, fmt.Errorf("create packet decompressor: %w", err)
 	}
-	packet := make([]byte, int(dataLength))
-	_, readErr := io.ReadFull(pd.reader, packet)
+	const maxInitialDecompressAlloc = 16 * 1024
+	initCap := int(dataLength)
+	if initCap > maxInitialDecompressAlloc {
+		initCap = maxInitialDecompressAlloc
+	}
+	if scaled := len(compressed) * 8; scaled < initCap {
+		initCap = scaled
+	}
+	if initCap < 256 && int(dataLength) > 256 {
+		initCap = 256
+	} else if initCap < 0 {
+		initCap = 0
+	}
+	var buf bytes.Buffer
+	buf.Grow(initCap)
+	n, readErr := io.Copy(&buf, io.LimitReader(pd.reader, int64(dataLength)+1))
 	if readErr == nil {
-		// 声明长度之后不允许还有解压数据；多读一个字节探测 EOF。
-		for probe := 0; probe < 4; probe++ {
-			n, probeErr := pd.reader.Read(pd.extra[:])
-			if n > 0 {
-				readErr = fmt.Errorf("decompressed packet is longer than declared length %d", dataLength)
-				break
-			}
-			if probeErr == io.EOF {
-				break
-			}
-			if probeErr != nil {
-				readErr = probeErr
-				break
-			}
+		if n > int64(dataLength) {
+			readErr = fmt.Errorf("decompressed packet is longer than declared length %d", dataLength)
+		} else if n < int64(dataLength) {
+			readErr = fmt.Errorf("decompressed packet is shorter than declared length %d: got %d", dataLength, n)
 		}
 	}
 	closeErr := pd.reader.Close()
@@ -186,7 +197,7 @@ func ReadPacketWithCompression(reader io.Reader, threshold int32) ([]byte, error
 	if closeErr != nil {
 		return nil, fmt.Errorf("close packet decompressor: %w", closeErr)
 	}
-	return packet, nil
+	return buf.Bytes(), nil
 }
 
 // packetDecompressPool 复用 zlib 解压器与 bytes.Reader。

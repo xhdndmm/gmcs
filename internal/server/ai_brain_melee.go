@@ -71,7 +71,7 @@ func brainMeleeFightTick(ctx *aiContext) {
 		}
 		ctx.attackPlayer(nearest, ctx.stats.damage)
 		if m.Kind == mobRavager {
-			m.RavagerAttackTick = ravagerAttackDurationTicks
+			m.ravagerState().AttackTick = ravagerAttackDurationTicks
 		}
 	} else if !clear {
 		attempted = true

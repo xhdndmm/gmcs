@@ -657,6 +657,9 @@ func (s *Server) travelThroughEndGateway(player *session, x, y, z float64, yaw, 
 	if player.dimensionID() != world.DimensionEnd {
 		return
 	}
+	if math.IsNaN(x) || math.IsInf(x, 0) || math.IsNaN(y) || math.IsInf(y, 0) || math.IsNaN(z) || math.IsInf(z, 0) {
+		return
+	}
 	targetX := x + 1000
 	if targetX > 29000000 {
 		targetX = x - 1000
@@ -678,6 +681,10 @@ func (s *Server) travelThroughEndGateway(player *session, x, y, z float64, yaw, 
 			break
 		}
 	}
+	if math.IsNaN(targetX) || math.IsInf(targetX, 0) || math.IsNaN(targetZ) || math.IsInf(targetZ, 0) {
+		return
+	}
+	targetX, targetZ = s.clampToWorldBorder(targetX, targetZ)
 	// 折跃门的目标通常是外岛地面；若目标列是虚空，才构建保底平台。
 	// exact=true 时 ExitPortal 已经是精确落点；exact=false / 无 NBT 时
 	// 从目标列地形选择一个安全站立高度（虚空则建平台）。
@@ -691,6 +698,9 @@ func (s *Server) travelThroughEndGateway(player *session, x, y, z float64, yaw, 
 	if targetY <= world.WorldMinY {
 		s.ensureEndPlatform(end, int(math.Floor(targetX)), int(math.Floor(targetZ)))
 		targetY = endPlatformY
+	}
+	if maxY := world.DimensionEnd.MinY() + world.DimensionEnd.Height() - 1; targetY > maxY {
+		targetY = maxY
 	}
 	destY := float64(targetY)
 	s.playPortalSound(player, x, y, z)
@@ -878,10 +888,7 @@ func (s *Server) buildNetherPortal(w *world.World, dim world.Dimension, x, y, z 
 	if axis == "z" {
 		ux, uz = 0, 1
 	}
-	nx, nz := 1, 0
-	if axis == "z" {
-		nx, nz = 0, 1
-	}
+	nx, nz := uz, ux
 	// 清理 4×5×5 区域并铺底部黑曜石平台（原版平台布局）。
 	for du := -1; du <= 2; du++ {
 		for dn := -2; dn <= 2; dn++ {

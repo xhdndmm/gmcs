@@ -7,6 +7,7 @@ package server
 import (
 	"sort"
 	"strconv"
+	"sync"
 
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
@@ -99,6 +100,13 @@ func wirePowerOf(state uint16) int {
 
 // handleRedstoneUse 处理右键拉杆/按钮/中继器/比较器。
 // 返回是否已处理该交互（true 时调用方不应再执行其他交互）。
+func (s *Server) handleRedstoneUseBy(player *session, w *world.World, x, y, z int, state uint16) bool {
+	if s.spawnProtected(player, x, z) {
+		return false
+	}
+	return s.handleRedstoneUse(w, x, y, z, state)
+}
+
 func (s *Server) handleRedstoneUse(w *world.World, x, y, z int, state uint16) bool {
 	name, props, ok := registry.StateProps(state)
 	if !ok {
@@ -178,7 +186,7 @@ func (s *Server) setRedstoneBlock(w *world.World, x, y, z int, name string, prop
 		return false
 	}
 	oldState := w.BlockAtNoLoad(x, y, z)
-	if !w.SetBlock(x, y, z, state) {
+	if !w.SetBlockLoaded(x, y, z, state) {
 		return false
 	}
 	s.playRedstoneComponentSound(w.Dimension(), [3]int{x, y, z}, oldState, state)
@@ -236,6 +244,108 @@ func (s *Server) scheduledBlockKindAt(dim world.Dimension, pos [3]int) string {
 	return name
 }
 
+const (
+	maxPendingRedstoneTicks         = 131072 // 全局挂起红石计划刻上限（2x 单 tick 预算）
+	maxPendingRedstoneTicksPerChunk = 4096   // 单区块挂起红石计划刻上限
+	maxRedstoneWireNetworkNodes     = 4096
+	maxRedstoneUpdateIterations     = 4096 // 单次红石线网络重算 BFS 最大节点数
+)
+
+type redstoneChunkKey struct {
+	dim world.Dimension
+	cx  int
+	cz  int
+}
+
+func redstoneChunkKeyOf(key scheduledTickKey) redstoneChunkKey {
+	return redstoneChunkKey{dim: key.dim, cx: key.x >> 4, cz: key.z >> 4}
+}
+
+func (s *Server) ensureRedstoneMapsLocked() {
+	if s.redstoneTicks == nil {
+		s.redstoneTicks = make(map[scheduledTickKey]int)
+	}
+	if s.redstoneDue == nil {
+		s.redstoneDue = make(map[scheduledTickKey]int64)
+	}
+	if s.redstoneBuckets == nil {
+		s.redstoneBuckets = make(map[int64][]scheduledTickKey)
+	}
+	if s.redstoneChunkCounts == nil {
+		s.redstoneChunkCounts = make(map[redstoneChunkKey]int)
+	}
+	if s.redstoneOrder == nil {
+		s.redstoneOrder = make(map[scheduledTickKey]int64)
+	}
+	if s.redstonePriority == nil {
+		s.redstonePriority = make(map[scheduledTickKey]int)
+	}
+}
+
+func (s *Server) putRedstoneTickLocked(key scheduledTickKey, ticks, priority int, replace, keepOrder bool) bool {
+	s.ensureRedstoneMapsLocked()
+	_, exists := s.redstoneTicks[key]
+	if exists && !replace {
+		return false
+	}
+	ck := redstoneChunkKeyOf(key)
+	if !exists {
+		if len(s.redstoneTicks) >= maxPendingRedstoneTicks || s.redstoneChunkCounts[ck] >= maxPendingRedstoneTicksPerChunk {
+			return false
+		}
+		s.redstoneChunkCounts[ck]++
+	}
+	due := s.redstoneTickCount + int64(ticks)
+	oldDue, hasOldDue := s.redstoneDue[key]
+	s.redstoneTicks[key] = ticks
+	s.redstoneDue[key] = due
+	if !exists || !hasOldDue || oldDue != due {
+		if hasOldDue && oldDue != due {
+			s.removeFromRedstoneBucketLocked(oldDue, key)
+		}
+		s.redstoneBuckets[due] = append(s.redstoneBuckets[due], key)
+	}
+	if !exists || !keepOrder {
+		s.redstoneSeq++
+		s.redstoneOrder[key] = s.redstoneSeq
+		s.redstonePriority[key] = priority
+	}
+	return true
+}
+
+func (s *Server) removeFromRedstoneBucketLocked(due int64, key scheduledTickKey) {
+	bucket := s.redstoneBuckets[due]
+	for i := len(bucket) - 1; i >= 0; i-- {
+		if bucket[i] == key {
+			last := len(bucket) - 1
+			bucket[i] = bucket[last]
+			bucket[last] = scheduledTickKey{}
+			bucket = bucket[:last]
+		}
+	}
+	if len(bucket) == 0 {
+		delete(s.redstoneBuckets, due)
+		return
+	}
+	s.redstoneBuckets[due] = bucket
+}
+
+func (s *Server) deleteRedstoneTickLocked(key scheduledTickKey) {
+	if _, ok := s.redstoneTicks[key]; !ok {
+		return
+	}
+	delete(s.redstoneTicks, key)
+	delete(s.redstoneDue, key)
+	delete(s.redstoneOrder, key)
+	delete(s.redstonePriority, key)
+	ck := redstoneChunkKeyOf(key)
+	if n := s.redstoneChunkCounts[ck]; n <= 1 {
+		delete(s.redstoneChunkCounts, ck)
+	} else {
+		s.redstoneChunkCounts[ck] = n - 1
+	}
+}
+
 func (s *Server) scheduleRedstoneTickPriority(dim world.Dimension, pos [3]int, ticks, priority int) {
 	if ticks < 1 {
 		ticks = 1
@@ -245,21 +355,7 @@ func (s *Server) scheduleRedstoneTickPriority(dim world.Dimension, pos [3]int, t
 		kind:         s.scheduledBlockKindAt(dim, pos),
 	}
 	s.redstoneMu.Lock()
-	if s.redstoneTicks == nil {
-		s.redstoneTicks = make(map[scheduledTickKey]int)
-	}
-	if s.redstoneOrder == nil {
-		s.redstoneOrder = make(map[scheduledTickKey]int64)
-	}
-	if s.redstonePriority == nil {
-		s.redstonePriority = make(map[scheduledTickKey]int)
-	}
-	if _, exists := s.redstoneTicks[key]; !exists {
-		s.redstoneTicks[key] = ticks
-		s.redstoneSeq++
-		s.redstoneOrder[key] = s.redstoneSeq
-		s.redstonePriority[key] = priority
-	}
+	s.putRedstoneTickLocked(key, ticks, priority, false, false)
 	s.redstoneMu.Unlock()
 }
 
@@ -276,21 +372,7 @@ func (s *Server) refreshRedstoneTick(dim world.Dimension, pos [3]int, ticks int)
 		kind:         s.scheduledBlockKindAt(dim, pos),
 	}
 	s.redstoneMu.Lock()
-	if s.redstoneTicks == nil {
-		s.redstoneTicks = make(map[scheduledTickKey]int)
-	}
-	if s.redstoneOrder == nil {
-		s.redstoneOrder = make(map[scheduledTickKey]int64)
-	}
-	if s.redstonePriority == nil {
-		s.redstonePriority = make(map[scheduledTickKey]int)
-	}
-	if _, exists := s.redstoneTicks[key]; !exists {
-		s.redstoneSeq++
-		s.redstoneOrder[key] = s.redstoneSeq
-		s.redstonePriority[key] = priority
-	}
-	s.redstoneTicks[key] = ticks
+	s.putRedstoneTickLocked(key, ticks, priority, true, true)
 	s.redstoneMu.Unlock()
 }
 
@@ -329,20 +411,36 @@ func (s *Server) tickRedstoneOnce() {
 		order    int64
 		priority int
 	}
+	now := s.redstoneTickCount
 	var fires []scheduledFire
-	for key, remaining := range s.redstoneTicks {
-		remaining--
-		if remaining <= 0 {
+	if bucket := s.redstoneBuckets[now]; len(bucket) > 0 {
+		delete(s.redstoneBuckets, now)
+		fires = make([]scheduledFire, 0, len(bucket))
+		for _, key := range bucket {
+			due, ok := s.redstoneDue[key]
+			if !ok || due != now {
+				continue
+			}
 			fires = append(fires, scheduledFire{key: key, order: s.redstoneOrder[key], priority: s.redstonePriority[key]})
-			delete(s.redstoneTicks, key)
-			delete(s.redstoneOrder, key)
-			delete(s.redstonePriority, key)
-			continue
+			s.deleteRedstoneTickLocked(key)
 		}
-		s.redstoneTicks[key] = remaining
 	}
-	// 原版同一 tick 的计划刻按优先级再按调度顺序执行；map 遍历是随机的，
-	// 必须显式排序。
+	// 兼容极少数直接写入 s.redstoneTicks 而未走调度接口的测试路径。
+	if len(s.redstoneTicks) > len(s.redstoneDue) {
+		for key, remaining := range s.redstoneTicks {
+			if _, tracked := s.redstoneDue[key]; tracked {
+				continue
+			}
+			remaining--
+			if remaining <= 0 {
+				fires = append(fires, scheduledFire{key: key, order: s.redstoneOrder[key], priority: s.redstonePriority[key]})
+				s.deleteRedstoneTickLocked(key)
+				continue
+			}
+			s.redstoneTicks[key] = remaining
+		}
+	}
+	// 原版同一 tick 的计划刻按优先级再按调度顺序执行；必须显式排序。
 	sort.SliceStable(fires, func(i, j int) bool {
 		if fires[i].priority != fires[j].priority {
 			return fires[i].priority < fires[j].priority
@@ -366,10 +464,17 @@ func (s *Server) tickRedstoneOnce() {
 		return a.kind < b.kind
 	})
 	if len(fires) > maxScheduledTicksPerTick {
-		// 超出单 tick 预算的到期计划刻重新挂回队列（剩余 1 tick），
-		// 保留原优先级与调度序号，下一 tick 继续按原顺序结算。
+		// 超出单 tick 预算的到期计划刻重新挂回下一 tick 桶（保留原优先级与调度序号）。
+		s.ensureRedstoneMapsLocked()
+		nextTick := now + 1
 		for _, fire := range fires[maxScheduledTicksPerTick:] {
+			ck := redstoneChunkKeyOf(fire.key)
+			if _, exists := s.redstoneTicks[fire.key]; !exists {
+				s.redstoneChunkCounts[ck]++
+			}
 			s.redstoneTicks[fire.key] = 1
+			s.redstoneDue[fire.key] = nextTick
+			s.redstoneBuckets[nextTick] = append(s.redstoneBuckets[nextTick], fire.key)
 			s.redstoneOrder[fire.key] = fire.order
 			s.redstonePriority[fire.key] = fire.priority
 		}
@@ -395,9 +500,9 @@ func (s *Server) fireRedstoneTick(key scheduledTickKey) {
 		return
 	}
 	state := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
+	blockName, nameOK := registry.BlockNameByState(state)
 	if key.kind != "" {
-		currentName, ok := registry.BlockNameByState(state)
-		if !ok || currentName != key.kind {
+		if !nameOK || blockName != key.kind {
 			return
 		}
 	}
@@ -414,8 +519,7 @@ func (s *Server) fireRedstoneTick(key scheduledTickKey) {
 	}
 	// 炼药锅滴水计划刻（AbstractCauldronBlock.tick）；必须在 StateProps
 	// 分派前处理，避免属性表缺失的回退分支吞掉该计划刻。
-	if blockName, nameOK := registry.BlockNameByState(state); nameOK &&
-		(blockName == "minecraft:cauldron" || blockName == "minecraft:water_cauldron") {
+	if nameOK && (blockName == "minecraft:cauldron" || blockName == "minecraft:water_cauldron") {
 		s.tickCauldronDripScheduled(w, key.dim, pos, state)
 		return
 	}
@@ -518,6 +622,62 @@ func (s *Server) updateRedstoneAround(dim world.Dimension, x, y, z int) {
 	if w == nil {
 		return
 	}
+	key := containerKey{dim: dim, x: x, y: y, z: z}
+	s.redstoneUpdateMu.Lock()
+	if s.redstoneUpdateActive {
+		if s.redstoneUpdateQueued == nil {
+			s.redstoneUpdateQueued = make(map[containerKey]struct{})
+		}
+		if _, dup := s.redstoneUpdateQueued[key]; !dup {
+			s.redstoneUpdateQueued[key] = struct{}{}
+			s.redstoneUpdateQueue = append(s.redstoneUpdateQueue, key)
+		}
+		s.redstoneUpdateMu.Unlock()
+		return
+	}
+	s.redstoneUpdateActive = true
+	if s.redstoneUpdateQueued == nil {
+		s.redstoneUpdateQueued = make(map[containerKey]struct{})
+	}
+	s.redstoneUpdateQueued[key] = struct{}{}
+	s.redstoneUpdateQueue = append(s.redstoneUpdateQueue[:0], key)
+	s.redstoneUpdateMu.Unlock()
+
+	defer func() {
+		var overflow []containerKey
+		s.redstoneUpdateMu.Lock()
+		if len(s.redstoneUpdateQueue) > 0 {
+			overflow = append(overflow, s.redstoneUpdateQueue...)
+			s.redstoneUpdateQueue = s.redstoneUpdateQueue[:0]
+		}
+		clear(s.redstoneUpdateQueued)
+		s.redstoneUpdateActive = false
+		s.redstoneUpdateMu.Unlock()
+		for _, rem := range overflow {
+			s.scheduleRedstoneTick(rem.dim, [3]int{rem.x, rem.y, rem.z}, 1)
+		}
+	}()
+
+	for iters := 0; iters < maxRedstoneUpdateIterations; iters++ {
+		s.redstoneUpdateMu.Lock()
+		if len(s.redstoneUpdateQueue) == 0 {
+			s.redstoneUpdateMu.Unlock()
+			break
+		}
+		curr := s.redstoneUpdateQueue[0]
+		s.redstoneUpdateQueue = s.redstoneUpdateQueue[1:]
+		delete(s.redstoneUpdateQueued, curr)
+		s.redstoneUpdateMu.Unlock()
+
+		cw := s.worldFor(curr.dim)
+		if cw == nil {
+			continue
+		}
+		s.updateRedstoneAroundOnce(cw, curr.dim, curr.x, curr.y, curr.z)
+	}
+}
+
+func (s *Server) updateRedstoneAroundOnce(w *world.World, dim world.Dimension, x, y, z int) {
 	pos := [3]int{x, y, z}
 	if isDaylightDetectorState(s.blockIfLoaded(w, pos)) {
 		s.scheduleRedstoneTick(dim, pos, daylightSensorInterval)
@@ -585,21 +745,33 @@ func (s *Server) recomputeWireNetworks(w *world.World, dim world.Dimension, seed
 		return nil
 	}
 	// BFS 收集网络（六向连通 + 原版 getIncomingWireSignal 的上下跨格关系）。
-	visited := make(map[[3]int]bool)
+	visited := make(map[[3]int]bool, len(seeds))
 	network := make([][3]int, 0, len(seeds))
-	queue := append([][3]int(nil), seeds...)
-	for len(queue) > 0 {
-		point := queue[0]
-		queue = queue[1:]
-		if visited[point] {
+	queue := make([][3]int, 0, len(seeds))
+	for _, seed := range seeds {
+		if visited[seed] {
 			continue
 		}
-		visited[point] = true
+		visited[seed] = true
+		queue = append(queue, seed)
+	}
+	var nbBuf [14][3]int
+	for head := 0; head < len(queue) && len(network) < maxRedstoneWireNetworkNodes; head++ {
+		point := queue[head]
 		if !isWireState(s.blockIfLoaded(w, point)) {
 			continue
 		}
 		network = append(network, point)
-		queue = append(queue, s.wireNetworkNeighbors(w, point)...)
+		if len(network) >= maxRedstoneWireNetworkNodes {
+			break
+		}
+		for _, nb := range s.wireNetworkNeighborsInto(w, point, nbBuf[:0]) {
+			if visited[nb] {
+				continue
+			}
+			visited[nb] = true
+			queue = append(queue, nb)
+		}
 	}
 	if len(network) == 0 {
 		return nil
@@ -607,61 +779,75 @@ func (s *Server) recomputeWireNetworks(w *world.World, dim world.Dimension, seed
 
 	// 初始值：外部电源（相邻方块发射值，红石线按原版在查询中返回 0）。
 	power := make(map[[3]int]int, len(network))
+	inNetwork := make(map[[3]int]struct{}, len(network))
+	dirtyQueue := make([][3]int, 0, len(network))
+	inDirty := make(map[[3]int]bool, len(network))
 	for _, point := range network {
-		power[point] = s.wireExternalPower(w, point)
+		inNetwork[point] = struct{}{}
+		p := s.wireExternalPower(w, point)
+		power[point] = p
+		if p > 1 {
+			for _, nb := range s.wireNetworkNeighborsInto(w, point, nbBuf[:0]) {
+				if !inDirty[nb] {
+					inDirty[nb] = true
+					dirtyQueue = append(dirtyQueue, nb)
+				}
+			}
+		}
 	}
 
-	// 线间传播：max(0, incoming-1)，多轮松弛至收敛（与原版多轮
-	// 邻居更新的稳态一致）。
-	horizontal := [4]string{"north", "south", "west", "east"}
-	for iter := 0; iter < 16; iter++ {
-		changed := false
-		for _, point := range network {
-			incoming := 0
-			above := [3]int{point[0], point[1] + 1, point[2]}
-			aboveState := s.blockIfLoaded(w, above)
-			for _, dir := range horizontal {
-				offset := facingOffsets[dir]
-				neighbor := [3]int{point[0] + offset[0], point[1] + offset[1], point[2] + offset[2]}
-				neighborState := s.blockIfLoaded(w, neighbor)
-				if isWireState(neighborState) {
-					if value := power[neighbor]; value > incoming {
+	// 增量变化队列传播：仅重算邻接信号实际抬升的红石线节点，避免 16 轮全网扫描。
+	for head := 0; head < len(dirtyQueue); head++ {
+		point := dirtyQueue[head]
+		inDirty[point] = false
+		if _, ok := inNetwork[point]; !ok {
+			continue
+		}
+		incoming := 0
+		above := [3]int{point[0], point[1] + 1, point[2]}
+		aboveState := s.blockIfLoaded(w, above)
+		aboveConductive := s.conductorState(aboveState)
+		for _, dir := range redstoneDirections {
+			neighbor := [3]int{point[0] + dir.dx, point[1], point[2] + dir.dz}
+			neighborState := s.blockIfLoaded(w, neighbor)
+			if isWireState(neighborState) {
+				if value := power[neighbor]; value > incoming {
+					incoming = value
+				}
+			}
+			// 原版 getIncomingWireSignal：邻居是导体且本线上方不是导体时，
+			// 取邻居“上方”的线（向上爬）；邻居不是导体时取邻居“下方”的线
+			// （从更低一层绕行上来/向下走）。
+			neighborConductive := s.conductorState(neighborState)
+			if neighborConductive && !aboveConductive {
+				aboveNeighbor := [3]int{neighbor[0], neighbor[1] + 1, neighbor[2]}
+				if isWireState(s.blockIfLoaded(w, aboveNeighbor)) {
+					if value := power[aboveNeighbor]; value > incoming {
 						incoming = value
 					}
 				}
-				// 原版 getIncomingWireSignal：邻居是导体且本线上方不是导体时，
-				// 取邻居“上方”的线（向上爬）；邻居不是导体时取邻居“下方”的线
-				// （从更低一层绕行上来/向下走）。
-				if s.conductorState(neighborState) && !s.conductorState(aboveState) {
-					aboveNeighbor := [3]int{neighbor[0], neighbor[1] + 1, neighbor[2]}
-					if isWireState(s.blockIfLoaded(w, aboveNeighbor)) {
-						if value := power[aboveNeighbor]; value > incoming {
-							incoming = value
-						}
-					}
-				} else if !s.conductorState(neighborState) {
-					belowNeighbor := [3]int{neighbor[0], neighbor[1] - 1, neighbor[2]}
-					if isWireState(s.blockIfLoaded(w, belowNeighbor)) {
-						if value := power[belowNeighbor]; value > incoming {
-							incoming = value
-						}
+			} else if !neighborConductive {
+				belowNeighbor := [3]int{neighbor[0], neighbor[1] - 1, neighbor[2]}
+				if isWireState(s.blockIfLoaded(w, belowNeighbor)) {
+					if value := power[belowNeighbor]; value > incoming {
+						incoming = value
 					}
 				}
 			}
-			if incoming > 0 {
-				incoming--
-			}
-			candidate := power[point]
-			if incoming > candidate {
-				candidate = incoming
-			}
-			if candidate != power[point] {
-				power[point] = candidate
-				changed = true
-			}
 		}
-		if !changed {
-			break
+		if incoming > 0 {
+			incoming--
+		}
+		if incoming > power[point] {
+			power[point] = incoming
+			if incoming > 1 {
+				for _, nb := range s.wireNetworkNeighborsInto(w, point, nbBuf[:0]) {
+					if _, exists := inNetwork[nb]; exists && !inDirty[nb] {
+						inDirty[nb] = true
+						dirtyQueue = append(dirtyQueue, nb)
+					}
+				}
+			}
 		}
 	}
 
@@ -676,13 +862,13 @@ func (s *Server) recomputeWireNetworks(w *world.World, dim world.Dimension, seed
 			continue
 		}
 		if deferLight {
-			if w.SetBlockDeferred(point[0], point[1], point[2], next) {
+			if w.SetBlockLoadedDeferred(point[0], point[1], point[2], next) {
 				s.writeToNearbyPlayers(protocol.EncodeBlockUpdate(point[0], point[1], point[2], int32(next)),
 					dim, float64(point[0])+0.5, float64(point[2])+0.5, nil)
 				deferredChunks = append(deferredChunks, world.ChunkPos{X: point[0] >> 4, Z: point[2] >> 4})
 				changed = append(changed, point)
 			}
-		} else if w.SetBlock(point[0], point[1], point[2], next) {
+		} else if w.SetBlockLoaded(point[0], point[1], point[2], next) {
 			s.broadcastBlockUpdate(dim, point[0], point[1], point[2], int32(next))
 			changed = append(changed, point)
 		}
@@ -699,7 +885,10 @@ func (s *Server) recomputeWireNetworks(w *world.World, dim world.Dimension, seed
 // 额外的边只会扩大重算范围，不会引入错误的供电关系（供电判定本身
 // 由 recomputeWireNetworks 中的规则给出）。
 func (s *Server) wireNetworkNeighbors(w *world.World, point [3]int) [][3]int {
-	neighbors := make([][3]int, 0, 14)
+	return s.wireNetworkNeighborsInto(w, point, make([][3]int, 0, 14))
+}
+
+func (s *Server) wireNetworkNeighborsInto(w *world.World, point [3]int, neighbors [][3]int) [][3]int {
 	for _, offset := range neighborOffsets6 {
 		neighbors = append(neighbors, [3]int{point[0] + offset[0], point[1] + offset[1], point[2] + offset[2]})
 	}
@@ -707,23 +896,22 @@ func (s *Server) wireNetworkNeighbors(w *world.World, point [3]int) [][3]int {
 	belowState := s.blockIfLoaded(w, [3]int{point[0], point[1] - 1, point[2]})
 	aboveOpen := !s.conductorState(aboveState)
 	belowConductive := s.conductorState(belowState)
-	for _, dir := range [4]string{"north", "south", "west", "east"} {
-		offset := facingOffsets[dir]
-		forward := [3]int{point[0] + offset[0], point[1], point[2] + offset[2]}
-		backward := [3]int{point[0] - offset[0], point[1], point[2] - offset[2]}
-		forwardState := s.blockIfLoaded(w, forward)
-		backwardState := s.blockIfLoaded(w, backward)
+	for _, dir := range redstoneDirections {
+		forward := [3]int{point[0] + dir.dx, point[1], point[2] + dir.dz}
+		backward := [3]int{point[0] - dir.dx, point[1], point[2] - dir.dz}
+		forwardConductive := s.conductorState(s.blockIfLoaded(w, forward))
+		backwardConductive := s.conductorState(s.blockIfLoaded(w, backward))
 		// 本线从“邻居下方/上方”绕行的线收到信号（incoming 方向）。
-		if s.conductorState(forwardState) && aboveOpen {
+		if forwardConductive && aboveOpen {
 			neighbors = append(neighbors, [3]int{forward[0], forward[1] + 1, forward[2]})
-		} else if !s.conductorState(forwardState) {
+		} else if !forwardConductive {
 			neighbors = append(neighbors, [3]int{forward[0], forward[1] - 1, forward[2]})
 		}
 		// 本线向“反方向的斜上/斜下”的线供电（outgoing 方向）。
 		if aboveOpen {
 			neighbors = append(neighbors, [3]int{backward[0], backward[1] + 1, backward[2]})
 		}
-		if belowConductive && !s.conductorState(backwardState) {
+		if belowConductive && !backwardConductive {
 			neighbors = append(neighbors, [3]int{backward[0], backward[1] - 1, backward[2]})
 		}
 	}
@@ -758,6 +946,49 @@ func (s *Server) wireExternalPower(w *world.World, pos [3]int) int {
 	return best
 }
 
+var (
+	wireStateTableOnce sync.Once
+	wireStateTable     [16][3][3][3][3]uint16
+	wireStateTableOK   [16][3][3][3][3]bool
+)
+
+func initWireStateTable() {
+	wireStateTableOnce.Do(func() {
+		connNames := [3]string{"none", "side", "up"}
+		props := make(map[string]string, 5)
+		for p := 0; p <= 15; p++ {
+			props["power"] = strconv.Itoa(p)
+			for n, ns := range connNames {
+				props["north"] = ns
+				for so, ss := range connNames {
+					props["south"] = ss
+					for we, ws := range connNames {
+						props["west"] = ws
+						for e, es := range connNames {
+							props["east"] = es
+							if id, ok := registry.BlockStateWithProps(wireName, props); ok {
+								wireStateTable[p][n][so][we][e] = id
+								wireStateTableOK[p][n][so][we][e] = true
+							}
+						}
+					}
+				}
+			}
+		}
+	})
+}
+
+func wireConnIndex(conn string) int {
+	switch conn {
+	case "side":
+		return 1
+	case "up":
+		return 2
+	default:
+		return 0
+	}
+}
+
 // wireStateFor 构造红石线在指定供电强度下的方块状态（含原版连接方向规则）。
 func (s *Server) wireStateFor(w *world.World, pos [3]int, power int) uint16 {
 	if power < 0 {
@@ -766,41 +997,39 @@ func (s *Server) wireStateFor(w *world.World, pos [3]int, power int) uint16 {
 	if power > 15 {
 		power = 15
 	}
-	props := map[string]string{"power": strconv.Itoa(power)}
+	initWireStateTable()
 	aboves := s.blockIfLoaded(w, [3]int{pos[0], pos[1] + 1, pos[2]})
 	canConnectUp := !s.conductorState(aboves)
-	connected := map[string]bool{}
-	for _, direction := range redstoneDirections {
-		connection := s.wireConnectionTo(w, pos, direction, canConnectUp)
-		props[direction.prop] = connection
-		connected[direction.prop] = connection != "none"
+	// redstoneDirections order: 0=north, 1=south, 2=west, 3=east
+	var conns [4]int
+	for i, direction := range redstoneDirections {
+		conns[i] = wireConnIndex(s.wireConnectionTo(w, pos, direction, canConnectUp))
 	}
 	// 原版 getConnectionState 的“直线贯通”规则：若南北方向都未连接，
 	// 则东西方向强制连接；反之亦然（这让线段的端点也能指向机构方块）。
-	noNS := !connected["north"] && !connected["south"]
-	noEW := !connected["east"] && !connected["west"]
+	noNS := conns[0] == 0 && conns[1] == 0
+	noEW := conns[2] == 0 && conns[3] == 0
 	if noNS {
-		if !connected["west"] {
-			props["west"] = "side"
+		if conns[2] == 0 {
+			conns[2] = 1
 		}
-		if !connected["east"] {
-			props["east"] = "side"
+		if conns[3] == 0 {
+			conns[3] = 1
 		}
 	}
 	if noEW {
-		if !connected["north"] {
-			props["north"] = "side"
+		if conns[0] == 0 {
+			conns[0] = 1
 		}
-		if !connected["south"] {
-			props["south"] = "side"
+		if conns[1] == 0 {
+			conns[1] = 1
 		}
 	}
-	state, ok := registry.BlockStateWithProps(wireName, props)
-	if !ok {
-		// 理论上不可能（属性组合均存在）；回退到默认状态避免发送无效 ID。
-		return world.AirBlock
+	if wireStateTableOK[power][conns[0]][conns[1]][conns[2]][conns[3]] {
+		return wireStateTable[power][conns[0]][conns[1]][conns[2]][conns[3]]
 	}
-	return state
+	// 理论上不可能（属性组合均存在）；回退到默认状态避免发送无效 ID。
+	return world.AirBlock
 }
 
 // wireConnectionTo 返回红石线对某水平方向的连接类型（none/side/up），
@@ -919,7 +1148,15 @@ var redstoneDirections = [4]struct {
 // 红石灯按 hasNeighborSignal 联动；二极管重算锁定/计划刻；火把重算计划刻；
 // 活塞（含准连接）重算激活状态。
 func (s *Server) refreshRedstoneConsumers(w *world.World, dim world.Dimension, pos [3]int) {
-	candidates := append([][3]int{pos}, neighborsOf(pos)...)
+	candidates := [7][3]int{
+		pos,
+		{pos[0] + 1, pos[1], pos[2]},
+		{pos[0] - 1, pos[1], pos[2]},
+		{pos[0], pos[1] + 1, pos[2]},
+		{pos[0], pos[1] - 1, pos[2]},
+		{pos[0], pos[1], pos[2] + 1},
+		{pos[0], pos[1], pos[2] - 1},
+	}
 	for _, candidate := range candidates {
 		state := s.blockIfLoaded(w, candidate)
 		switch {
@@ -1031,13 +1268,28 @@ func (s *Server) migrateScheduledBlockTick(key containerKey, oldKind, newKind st
 	if !ok {
 		return
 	}
+	due, hasDue := s.redstoneDue[oldKey]
 	order := s.redstoneOrder[oldKey]
 	priority := s.redstonePriority[oldKey]
-	delete(s.redstoneTicks, oldKey)
-	delete(s.redstoneOrder, oldKey)
-	delete(s.redstonePriority, oldKey)
-	if existing, exists := s.redstoneTicks[newKey]; !exists || ticks < existing {
-		s.redstoneTicks[newKey] = ticks
+	s.deleteRedstoneTickLocked(oldKey)
+	if !hasDue {
+		due = s.redstoneTickCount + int64(ticks)
+	}
+	rem := int(due - s.redstoneTickCount)
+	if rem < 1 {
+		rem = 1
+	}
+	if existingDue, exists := s.redstoneDue[newKey]; !exists || due < existingDue {
+		s.ensureRedstoneMapsLocked()
+		if exists {
+			s.removeFromRedstoneBucketLocked(existingDue, newKey)
+		} else {
+			ck := redstoneChunkKeyOf(newKey)
+			s.redstoneChunkCounts[ck]++
+		}
+		s.redstoneTicks[newKey] = rem
+		s.redstoneDue[newKey] = due
+		s.redstoneBuckets[due] = append(s.redstoneBuckets[due], newKey)
 		s.redstoneOrder[newKey] = order
 		s.redstonePriority[newKey] = priority
 	}
@@ -1051,7 +1303,7 @@ func (s *Server) refreshHeadPowered(w *world.World, dim world.Dimension, pos [3]
 	if !ok || next == state {
 		return
 	}
-	if w.SetBlock(pos[0], pos[1], pos[2], next) {
+	if w.SetBlockLoaded(pos[0], pos[1], pos[2], next) {
 		s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))
 	}
 }

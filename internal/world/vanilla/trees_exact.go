@@ -103,7 +103,7 @@ func (r *Router) placeFancyTree(chunk *GeneratedChunk, world *featureWorld, rand
 	r.setTreeDirt(chunk, world, configuration, random, x, y-1, z)
 	trunkHeight := height + 2
 	top := y + int(math.Floor(float64(trunkHeight)*0.618))
-	clusterCount := int(math.Min(1, math.Floor(1.382+math.Pow(float64(trunkHeight)/13.0, 2.0))))
+	clusterCount := int(math.Max(1, math.Floor(1.382+math.Pow(float64(trunkHeight)/13.0, 2.0))))
 	if clusterCount < 1 {
 		clusterCount = 1
 	}
@@ -130,7 +130,7 @@ func (r *Router) placeFancyTree(chunk *GeneratedChunk, world *featureWorld, rand
 			dx := x - px
 			dz := z - pz
 			branchY := float64(py) - math.Sqrt(float64(dx*dx+dz*dz))*0.381
-			baseY := int(branchY)
+			baseY := int(math.Floor(branchY))
 			if branchY > float64(top) {
 				baseY = top
 			}

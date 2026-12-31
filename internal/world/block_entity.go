@@ -7,7 +7,9 @@ package world
 import (
 	"encoding/binary"
 	"encoding/json"
+	"math"
 	"sync"
+	"unicode/utf8"
 
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
@@ -244,6 +246,7 @@ func (c *Chunk) SetBlockEntity(x, y, z int, entity BlockEntity) {
 			c.blockEntities = nil
 		}
 		c.blockEntityCount.Store(int32(len(c.blockEntities)))
+		c.revision++
 		return
 	}
 	if c.blockEntities == nil {
@@ -251,6 +254,7 @@ func (c *Chunk) SetBlockEntity(x, y, z int, entity BlockEntity) {
 	}
 	c.blockEntities[index] = entity
 	c.blockEntityCount.Store(int32(len(c.blockEntities)))
+	c.revision++
 }
 
 // SetBlockEntityItems 就地更新区块内坐标处方块实体的槽位（以及可选的传送冷却），
@@ -301,6 +305,7 @@ func (c *Chunk) SetBlockEntityItems(x, y, z int, typeID int32, src []ContainerIt
 			c.blockEntities = nil
 		}
 		c.blockEntityCount.Store(int32(len(c.blockEntities)))
+		c.revision++
 		return
 	}
 	if c.blockEntities == nil {
@@ -308,6 +313,7 @@ func (c *Chunk) SetBlockEntityItems(x, y, z int, typeID int32, src []ContainerIt
 	}
 	c.blockEntities[index] = entity
 	c.blockEntityCount.Store(int32(len(c.blockEntities)))
+	c.revision++
 }
 
 // RemoveBlockEntity 删除区块内坐标处的方块实体数据。
@@ -568,7 +574,19 @@ func appendSignText(dst []byte, name string, lines, filtered [4]string, color ui
 	return dst
 }
 
+func truncateNBTString(value string) string {
+	if len(value) <= math.MaxUint16 {
+		return value
+	}
+	end := math.MaxUint16
+	for end > 0 && !utf8.RuneStart(value[end]) {
+		end--
+	}
+	return value[:end]
+}
+
 func appendNBTName(dst []byte, name string) []byte {
+	name = truncateNBTString(name)
 	dst = binary.BigEndian.AppendUint16(dst, uint16(len(name)))
 	return append(dst, name...)
 }
@@ -580,6 +598,7 @@ func appendNBTString(dst []byte, name, value string) []byte {
 }
 
 func appendNBTStringPayload(dst []byte, value string) []byte {
+	value = truncateNBTString(value)
 	dst = binary.BigEndian.AppendUint16(dst, uint16(len(value)))
 	return append(dst, value...)
 }

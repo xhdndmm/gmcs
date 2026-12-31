@@ -35,12 +35,13 @@ func (s *Server) alertZombieGroupLocked(source *mob, attacker string) {
 		if other == source || other.Dead || other.Dim != source.Dim || !zombieFamily(other.Kind) {
 			continue
 		}
-		distance := math.Hypot(other.X-source.X, other.Z-source.Z)
-		if distance > 16 {
+		dx, dz := other.X-source.X, other.Z-source.Z
+		distSq := dx*dx + dz*dz
+		if distSq > 16*16 {
 			continue
 		}
 		// 原版僵尸增援按难度概率触发；2 格内保证，远处 50% 近似。
-		if distance > 2 && s.nextRandom()%2 != 0 {
+		if distSq > 2*2 && s.nextRandom()%2 != 0 {
 			continue
 		}
 		other.HurtByName = attacker
@@ -135,11 +136,13 @@ func (s *Server) zombieReinforcementLocked(source *mob, attacker string) []zombi
 // 数量，用于 gmcs 的增援硬上限。调用方必须持有 entityMu。
 func (s *Server) zombieReinforcementNearbyLocked(source *mob) int {
 	count := 0
+	const rangeSq = zombieReinforcementNearbyRange * zombieReinforcementNearbyRange
 	for _, other := range s.mobs {
 		if other == nil || other.Dead || other.Dim != source.Dim || !zombieFamily(other.Kind) {
 			continue
 		}
-		if math.Hypot(other.X-source.X, other.Z-source.Z) <= zombieReinforcementNearbyRange {
+		dx, dz := other.X-source.X, other.Z-source.Z
+		if dx*dx+dz*dz <= rangeSq {
 			count++
 		}
 	}
@@ -186,7 +189,8 @@ func (s *Server) zombieReinforcementNearPlayerLocked(dim world.Dimension, x, y, 
 			continue
 		}
 		px, py, pz, _, _ := player.playerPosition()
-		if math.Hypot(px-x, pz-z) < 7 && math.Abs(py-y) < 7 {
+		dx, dz := px-x, pz-z
+		if dx*dx+dz*dz < 7*7 && math.Abs(py-y) < 7 {
 			return true
 		}
 	}
@@ -308,7 +312,7 @@ func (s *Server) zombieDoorToBreakLocked(w *world.World, m *mob, targetX, target
 				continue
 			}
 			wx, wz := float64(pos[0])+0.5-m.X, float64(pos[2])+0.5-m.Z
-			if math.Hypot(wx, wz) > zombieDoorBreakReach {
+			if wx*wx+wz*wz > zombieDoorBreakReach*zombieDoorBreakReach {
 				continue
 			}
 			// 门必须夹在生物与目标之间：投影在 0..length 内，垂直距离
@@ -352,7 +356,8 @@ func (s *Server) applyZombieDoorBreak(broken pendingZombieDoorBreak) {
 // 保护主人使用。调用方必须持有 entityMu。
 func (s *Server) nearestHostileMobNearLocked(source *mob, cx, cz, radius float64) *mob {
 	var best *mob
-	bestDistance := radius
+	maxRange := min(radius, sourceFollowRange(source))
+	bestDistSq := maxRange * maxRange
 	for _, candidate := range s.mobs {
 		if candidate == nil || candidate == source || candidate.Dead || candidate.Dim != source.Dim {
 			continue
@@ -364,9 +369,10 @@ func (s *Server) nearestHostileMobNearLocked(source *mob, cx, cz, radius float64
 		case mobCreeper, mobIronGolem, mobSnowGolem, mobWolf:
 			continue
 		}
-		distance := math.Hypot(candidate.X-cx, candidate.Z-cz)
-		if distance <= bestDistance && distance <= sourceFollowRange(source) {
-			best, bestDistance = candidate, distance
+		dx, dz := candidate.X-cx, candidate.Z-cz
+		distSq := dx*dx + dz*dz
+		if distSq <= bestDistSq {
+			best, bestDistSq = candidate, distSq
 		}
 	}
 	return best
@@ -377,21 +383,26 @@ func (s *Server) nearestHostileMobNearLocked(source *mob, cx, cz, radius float64
 func (s *Server) tickWolfDefense(w *world.World, m *mob, owner *session, stats mobStats, envs *[]mobEnvironment) (bool, bool) {
 	ox, _, oz, _, _ := owner.playerPosition()
 	var target *mob
+	followSq := stats.followRange * stats.followRange
+	worldAge := s.worldAge.Load()
 	// 1) 主人最近被某个生物攻击：优先反击该生物（200 tick 仇恨窗口）。
-	if id := owner.lastHurtEntityID.Load(); id != 0 && s.worldAge.Load()-owner.lastHurtAt.Load() <= 200 {
+	if id := owner.lastHurtEntityID.Load(); id != 0 && worldAge-owner.lastHurtAt.Load() <= 200 {
 		if attacker := s.mobs[id]; attacker != nil && !attacker.Dead &&
 			attacker.Dim == m.Dim && attacker != m {
-			if math.Hypot(attacker.X-m.X, attacker.Z-m.Z) <= stats.followRange {
+			dx, dz := attacker.X-m.X, attacker.Z-m.Z
+			if dx*dx+dz*dz <= followSq {
 				target = attacker
 			}
 		}
 	}
 	// 2) 主人最近攻击的生物目标（OwnerHurtTargetGoal）。
 	if target == nil {
-		if id := owner.lastAttackEntityID.Load(); id != 0 && s.worldAge.Load()-owner.lastAttackAt.Load() <= 200 {
-			if attacked := s.mobs[id]; attacked != nil && !attacked.Dead && attacked.Dim == m.Dim &&
-				math.Hypot(attacked.X-m.X, attacked.Z-m.Z) <= stats.followRange {
-				target = attacked
+		if id := owner.lastAttackEntityID.Load(); id != 0 && worldAge-owner.lastAttackAt.Load() <= 200 {
+			if attacked := s.mobs[id]; attacked != nil && !attacked.Dead && attacked.Dim == m.Dim {
+				dx, dz := attacked.X-m.X, attacked.Z-m.Z
+				if dx*dx+dz*dz <= followSq {
+					target = attacked
+				}
 			}
 		}
 	}
@@ -403,8 +414,8 @@ func (s *Server) tickWolfDefense(w *world.World, m *mob, owner *session, stats m
 		return false, false
 	}
 	tx, ty, tz := target.X, target.Y, target.Z
-	distance := math.Hypot(tx-m.X, tz-m.Z)
-	if distance <= 2.2 && math.Abs(ty-m.Y) <= 2 {
+	dx, dz := tx-m.X, tz-m.Z
+	if dx*dx+dz*dz <= 2.2*2.2 && math.Abs(ty-m.Y) <= 2 {
 		if m.AttackCooldown > 0 {
 			m.AttackCooldown--
 		}
@@ -529,7 +540,7 @@ const (
 // entity.parrot.imitate.<mob> 音效的敌对生物，并返回音效注册表 ID。
 // 调用方必须持有 entityMu（遍历 s.mobs）。
 func (s *Server) parrotImitationSoundLocked(m *mob) (int32, bool) {
-	bestDistance := mobParrotImitateRange
+	bestDistSq := mobParrotImitateRange * mobParrotImitateRange
 	bestID := int32(0)
 	const namePrefix = "minecraft:"
 	for _, candidate := range s.mobs {
@@ -540,8 +551,9 @@ func (s *Server) parrotImitationSoundLocked(m *mob) (int32, bool) {
 		if stats.passive && candidate.Kind != mobZombieHorse && candidate.Kind != mobCamelHusk {
 			continue
 		}
-		distance := math.Hypot(candidate.X-m.X, candidate.Z-m.Z)
-		if distance > bestDistance {
+		dx, dz := candidate.X-m.X, candidate.Z-m.Z
+		distSq := dx*dx + dz*dz
+		if distSq > bestDistSq {
 			continue
 		}
 		// 豹猫等没有模仿音效的生物会因注册表查找失败而自然跳过（例如
@@ -555,7 +567,7 @@ func (s *Server) parrotImitationSoundLocked(m *mob) (int32, bool) {
 		if !ok {
 			continue
 		}
-		bestDistance, bestID = distance, soundID
+		bestDistSq, bestID = distSq, soundID
 	}
 	return bestID, bestID != 0
 }
@@ -634,13 +646,14 @@ func (s *Server) tickOcelotAvoid(w *world.World, m *mob, targets []mobTargetPlay
 	if m == nil || m.Kind != mobOcelot || m.Tamed || m.Trusting || m.Sitting {
 		return false, false
 	}
-	bestDistance := mobOcelotAvoidRange
+	bestDistSq := mobOcelotAvoidRange * mobOcelotAvoidRange
 	var threat *mobTargetPlayer
 	for i := range targets {
 		target := &targets[i]
-		distance := math.Hypot(target.x-m.X, target.z-m.Z)
-		if distance <= bestDistance {
-			bestDistance, threat = distance, target
+		dx, dz := target.x-m.X, target.z-m.Z
+		distSq := dx*dx + dz*dz
+		if distSq <= bestDistSq {
+			bestDistSq, threat = distSq, target
 		}
 	}
 	if threat == nil {
@@ -797,7 +810,8 @@ func (s *Server) alertPolarBearParentsLocked(baby *mob, attacker string) {
 		if other == baby || other.Dead || other.Kind != mobPolarBear || other.Dim != baby.Dim || other.Baby {
 			continue
 		}
-		if math.Hypot(other.X-baby.X, other.Z-baby.Z) <= 16 {
+		dx, dz := other.X-baby.X, other.Z-baby.Z
+		if dx*dx+dz*dz <= 16*16 {
 			other.Angry = true
 			other.HurtByName = attacker
 			other.HurtByTicks = 200
@@ -909,7 +923,7 @@ func (s *Server) f23ZNautilusHostileTargetLocked(m *mob, targets []mobTargetPlay
 		return nil, nil
 	}
 	var best *mob
-	bestDistance := f23ZNautilusTargetRange
+	bestDistSq := f23ZNautilusTargetRange * f23ZNautilusTargetRange
 	for _, candidate := range s.mobs {
 		if candidate == nil || candidate == m || candidate.Dead || candidate.Dim != m.Dim {
 			continue
@@ -918,15 +932,15 @@ func (s *Server) f23ZNautilusHostileTargetLocked(m *mob, targets []mobTargetPlay
 			continue
 		}
 		dx, dy, dz := candidate.X-m.X, candidate.Y-m.Y, candidate.Z-m.Z
-		distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
-		if distance > bestDistance {
+		distSq := dx*dx + dy*dy + dz*dz
+		if distSq > bestDistSq {
 			continue
 		}
 		if !attackPathClear(w, m.X, m.Y+mobEyeHeight, m.Z,
 			candidate.X, candidate.Y+mobEyeHeight, candidate.Z) {
 			continue
 		}
-		best, bestDistance = candidate, distance
+		best, bestDistSq = candidate, distSq
 	}
 	return best, nil
 }
@@ -940,10 +954,11 @@ func (s *Server) f23ZNautilusChargeStep(w *world.World, m *mob, tx, ty, tz float
 		return false
 	}
 	dx, dy, dz := tx-m.X, ty-m.Y, tz-m.Z
-	distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
-	if distance < 1e-3 {
+	distSq := dx*dx + dy*dy + dz*dz
+	if distSq < 1e-6 {
 		return false
 	}
+	distance := math.Sqrt(distSq)
 	step := math.Min(f23ZNautilusChargeSpeed, distance)
 	nx := m.X + dx/distance*step
 	ny := m.Y + dy/distance*step
@@ -975,8 +990,8 @@ func (s *Server) tickF23ZNautilusHostile(w *world.World, m *mob, stats mobStats,
 	} else {
 		tx, ty, tz = playerTarget.x, playerTarget.y, playerTarget.z
 	}
-	distance := math.Hypot(tx-m.X, tz-m.Z)
-	if distance <= mobAttackRange && math.Abs(ty-m.Y) < mobAttackVerticalRange &&
+	dx, dz := tx-m.X, tz-m.Z
+	if dx*dx+dz*dz <= mobAttackRange*mobAttackRange && math.Abs(ty-m.Y) < mobAttackVerticalRange &&
 		attackPathClear(w, m.X, m.Y+mobEyeHeight, m.Z, tx, ty+mobEyeHeight, tz) {
 		m.Yaw = float32(math.Atan2(-(tx-m.X), tz-m.Z) * 180 / math.Pi)
 		if m.AttackCooldown <= 0 {
@@ -1068,7 +1083,8 @@ func (s *Server) zoglinPreyLocked(source *mob) *mob {
 		return nil
 	}
 	var best *mob
-	bestDistance := sourceFollowRange(source)
+	follow := sourceFollowRange(source)
+	bestDistSq := follow * follow
 	for _, candidate := range s.mobs {
 		if candidate == nil || candidate == source || candidate.Dead || candidate.Dim != source.Dim {
 			continue
@@ -1077,9 +1093,10 @@ func (s *Server) zoglinPreyLocked(source *mob) *mob {
 		case mobZoglin, mobCreeper:
 			continue
 		}
-		distance := math.Hypot(candidate.X-source.X, candidate.Z-source.Z)
-		if distance <= bestDistance {
-			best, bestDistance = candidate, distance
+		dx, dz := candidate.X-source.X, candidate.Z-source.Z
+		distSq := dx*dx + dz*dz
+		if distSq <= bestDistSq {
+			best, bestDistSq = candidate, distSq
 		}
 	}
 	return best
@@ -1093,8 +1110,8 @@ func (s *Server) tickZoglinPrey(w *world.World, m *mob, prey *mob, stats mobStat
 		return false, false
 	}
 	tx, ty, tz := prey.X, prey.Y, prey.Z
-	distance := math.Hypot(tx-m.X, tz-m.Z)
-	if distance <= 2.2 && math.Abs(ty-m.Y) <= 2 {
+	dx, dz := tx-m.X, tz-m.Z
+	if dx*dx+dz*dz <= 2.2*2.2 && math.Abs(ty-m.Y) <= 2 {
 		if m.AttackCooldown > 0 {
 			m.AttackCooldown--
 		}
@@ -1147,7 +1164,8 @@ func (s *Server) tickFoxSleep(w *world.World, m *mob, playerNear bool, envs *[]m
 	// 与上次采样位置比较判断是否静止（阈值 0.05 格，与 moveMobToward 的
 	// 最小步长一致）。navigateMob 直接写 m.X/m.Z，因此能观察到上一 tick 的
 	// 实际位移。
-	if math.Hypot(m.X-m.FoxRestX, m.Z-m.FoxRestZ) > 0.05 {
+	dx, dz := m.X-m.FoxRestX, m.Z-m.FoxRestZ
+	if dx*dx+dz*dz > 0.05*0.05 {
 		m.FoxIdleTicks = 0
 	} else {
 		m.FoxIdleTicks++
@@ -1330,15 +1348,15 @@ func (s *Server) tickFrogTongue(m *mob, w *world.World, stats mobStats,
 		return true
 	}
 	dx, dy, dz := target.X-m.X, target.Y-m.Y, target.Z-m.Z
-	distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
+	distSq := dx*dx + dy*dy + dz*dz
 	switch m.FrogTongueState {
 	case frogTongueApproach:
-		if m.FrogTongueTicks >= frogTongueGoalTimeout || distance > frogTongueTargetRange {
+		if m.FrogTongueTicks >= frogTongueGoalTimeout || distSq > frogTongueTargetRange*frogTongueTargetRange {
 			s.stopFrogTongue(m, packets)
 			m.FrogEatCooldown = frogTongueEatCooldown
 			return true
 		}
-		if distance < frogTongueHitRange {
+		if distSq < frogTongueHitRange*frogTongueHitRange {
 			m.FrogTongueState = frogTongueCatch
 			m.FrogTongueTicks = 0
 			s.playFrogTongueSound(m, frogTongueSoundName, packets)
@@ -1655,17 +1673,17 @@ func (s *Server) tickCatPhantomHiss(m *mob) (mobEnvironment, bool) {
 		return mobEnvironment{}, false
 	}
 	var nearest *mob
-	best := catPhantomHissRange
+	bestSq := catPhantomHissRange * catPhantomHissRange
 	for _, other := range s.mobs {
 		if other == nil || other == m || other.Dead || other.Dim != m.Dim || other.Kind != mobPhantom {
 			continue
 		}
 		dx, dy, dz := other.X-m.X, other.Y-m.Y, other.Z-m.Z
-		distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
-		if distance > best {
+		distSq := dx*dx + dy*dy + dz*dz
+		if distSq > bestSq {
 			continue
 		}
-		best, nearest = distance, other
+		bestSq, nearest = distSq, other
 	}
 	if nearest == nil {
 		return mobEnvironment{}, false
@@ -1790,6 +1808,9 @@ func (s *Server) tickPiglinBarterPickupLocked(m *mob) (pendingPiglinBarter, bool
 				return pendingPiglinBarter{}, false
 			}
 			reward = rolled
+		} else {
+			// 非金锭的猪灵喜爱物品（如金长矛）只触发端详吸引，不产生以物易物奖励。
+			reward = item.Empty()
 		}
 		var packet []byte
 		if e.Stack.Count > 1 {

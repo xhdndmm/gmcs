@@ -218,6 +218,29 @@ func (s *Server) handleForceloadCommand(player *session, source commandSource, a
 			set = make(map[world.ChunkPos]struct{})
 			s.forceLoaded[source.dim] = set
 		}
+		const (
+			maxForceloadPerDim = 256
+			maxForceloadGlobal = 512
+		)
+		if action == "add" {
+			newCount := 0
+			for cx := cx1; cx <= cx2; cx++ {
+				for cz := cz1; cz <= cz2; cz++ {
+					if _, exists := set[world.ChunkPos{X: cx, Z: cz}]; !exists {
+						newCount++
+					}
+				}
+			}
+			totalForced := 0
+			for _, dimSet := range s.forceLoaded {
+				totalForced += len(dimSet)
+			}
+			if len(set)+newCount > maxForceloadPerDim || totalForced+newCount > maxForceloadGlobal {
+				s.forceLoadMu.Unlock()
+				player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("forceload 常驻区块数超过上限（单维度 %d / 全局 %d）", maxForceloadPerDim, maxForceloadGlobal)))
+				return
+			}
+		}
 		for cx := cx1; cx <= cx2; cx++ {
 			for cz := cz1; cz <= cz2; cz++ {
 				pos := world.ChunkPos{X: cx, Z: cz}

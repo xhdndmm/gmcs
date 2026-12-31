@@ -765,18 +765,14 @@ func (s *Server) closeContainer(player *session, sendClose bool) {
 		case container.merchant != nil:
 			s.closeMerchant(player, container)
 		case container.crafter != nil:
-			s.flushCrafter(container)
+			s.flushCrafterState(container, empty)
 		default:
 			s.flushContainer(container)
 		}
 	}
 	if empty {
 		if !closed && container.crafter != nil {
-			// 合成器保留运行时状态（禁用槽位掩码与红石上电沿锁存），仅清空窗口槽位副本。
-			container.mu.Lock()
-			container.slots = nil
-			container.def = nil
-			container.mu.Unlock()
+			// 合成器已在 flushCrafterState 中与方块实体同步并清空窗口槽位副本（仅保留运行时状态）。
 		} else {
 			key := containerMapKey(container)
 			s.containerMu.Lock()
@@ -1282,15 +1278,37 @@ func (s *Server) sendWindowProperties(container *containerState, viewer *session
 		container.windowProperties = make(map[*session][]int16)
 	}
 	last := container.windowProperties[viewer]
-	next := make([]int16, len(props))
-	copy(next, props)
-	container.windowProperties[viewer] = next
-	container.mu.Unlock()
-	for index, value := range props {
-		if index < len(last) && last[index] == value {
-			continue
+	if len(last) == len(props) {
+		same := true
+		for i, v := range props {
+			if last[i] != v {
+				same = false
+				break
+			}
 		}
-		viewer.tryWrite(protocol.EncodeSetContainerProperty(windowID, int16(index), value))
+		if same {
+			container.mu.Unlock()
+			return
+		}
+	}
+	var changed []int
+	for index, value := range props {
+		if index >= len(last) || last[index] != value {
+			changed = append(changed, index)
+		}
+	}
+	if cap(last) >= len(props) {
+		next := last[:len(props)]
+		copy(next, props)
+		container.windowProperties[viewer] = next
+	} else {
+		next := make([]int16, len(props))
+		copy(next, props)
+		container.windowProperties[viewer] = next
+	}
+	container.mu.Unlock()
+	for _, index := range changed {
+		viewer.tryWrite(protocol.EncodeSetContainerProperty(windowID, int16(index), props[index]))
 	}
 }
 
@@ -1298,6 +1316,10 @@ func (s *Server) sendWindowProperties(container *containerState, viewer *session
 // 只下发变化项）。
 func (s *Server) broadcastWindowProperties(container *containerState, props []int16) {
 	container.mu.Lock()
+	if len(container.viewers) == 0 {
+		container.mu.Unlock()
+		return
+	}
 	viewers := make([]*session, 0, len(container.viewers))
 	for viewer := range container.viewers {
 		viewers = append(viewers, viewer)
@@ -1429,7 +1451,26 @@ func (s *Server) flushContainer(container *containerState) {
 	typeID := container.def.BlockEntityTypeID
 	doubleChest, pos2 := container.doubleChest, container.pos2
 	half := container.def.Slots
-	slots := append([]item.Stack(nil), container.slots...)
+	var (
+		items  []world.ContainerItem
+		items0 []world.ContainerItem
+		items1 []world.ContainerItem
+	)
+	if doubleChest {
+		items0 = make([]world.ContainerItem, half)
+		items1 = make([]world.ContainerItem, half)
+		for i := 0; i < half && i < len(container.slots); i++ {
+			items0[i] = containerItemFromStack(container.slots[i])
+		}
+		for i := 0; i < half && half+i < len(container.slots); i++ {
+			items1[i] = containerItemFromStack(container.slots[half+i])
+		}
+	} else {
+		items = make([]world.ContainerItem, len(container.slots))
+		for i, stack := range container.slots {
+			items[i] = containerItemFromStack(stack)
+		}
+	}
 	container.mu.Unlock()
 
 	gameWorld := s.worldFor(dim)
@@ -1440,23 +1481,18 @@ func (s *Server) flushContainer(container *containerState) {
 		// 双箱：前 def.Slots 个槽位写回主箱，后 def.Slots 个写回副箱
 		// （原版 CompoundContainer 的两半各自持有 27 格 BlockEntity 库存）。
 		for part, target := range [2][3]int{pos, pos2} {
-			items := make([]world.ContainerItem, half)
-			start := part * half
-			for i := 0; i < half && start+i < len(slots); i++ {
-				items[i] = containerItemFromStack(slots[start+i])
+			partItems := items0
+			if part == 1 {
+				partItems = items1
 			}
 			if err := gameWorld.SetBlockEntity(target[0], target[1], target[2], world.BlockEntity{
 				TypeID: typeID,
-				Items:  items,
+				Items:  partItems,
 			}); err != nil {
 				slog.Error("保存双箱内容失败", "x", target[0], "y", target[1], "z", target[2], "error", err)
 			}
 		}
 		return
-	}
-	items := make([]world.ContainerItem, len(slots))
-	for i, stack := range slots {
-		items[i] = containerItemFromStack(stack)
 	}
 	if err := gameWorld.SetBlockEntity(pos[0], pos[1], pos[2], world.BlockEntity{
 		TypeID: typeID,
@@ -1521,6 +1557,10 @@ func (b containerSlotBacking) Get(index int) item.Stack {
 func (b containerSlotBacking) Set(index int, stack item.Stack) {
 	if index < len(b.container.slots) {
 		b.container.mu.Lock()
+		if b.container.closed {
+			b.container.mu.Unlock()
+			return
+		}
 		changed := !b.container.slots[index].Equal(stack)
 		b.container.slots[index] = stack
 		b.container.mu.Unlock()
@@ -1594,7 +1634,21 @@ func (b containerSlotBacking) SlotLimit(slot int) int32 {
 
 // broadcastContainerSlot 把单个槽位变更发送给容器的其他观察者。
 func (s *Server) broadcastContainerSlot(container *containerState, index int, stack item.Stack, except *session) {
+	if index < math.MinInt16 || index > math.MaxInt16 {
+		slog.Warn("broadcastContainerSlot: slot index out of int16 range", "index", index)
+		return
+	}
 	container.mu.Lock()
+	if len(container.viewers) == 0 {
+		container.mu.Unlock()
+		return
+	}
+	if len(container.viewers) == 1 && except != nil {
+		if _, ok := container.viewers[except]; ok {
+			container.mu.Unlock()
+			return
+		}
+	}
 	viewers := make([]*session, 0, len(container.viewers))
 	for viewer := range container.viewers {
 		if viewer != except {
@@ -1602,12 +1656,12 @@ func (s *Server) broadcastContainerSlot(container *containerState, index int, st
 		}
 	}
 	container.mu.Unlock()
+	if len(viewers) == 0 {
+		return
+	}
+	encoded := stack.AppendSlot(nil)
 	for _, viewer := range viewers {
-		if index < math.MinInt16 || index > math.MaxInt16 {
-			slog.Warn("broadcastContainerSlot: slot index out of int16 range", "index", index)
-			continue
-		}
-		viewer.tryWrite(protocol.EncodeSetContainerSlot(viewer.windowID, viewer.windowState, int16(index), stack.AppendSlot(nil)))
+		viewer.tryWrite(protocol.EncodeSetContainerSlot(viewer.windowID, viewer.windowState, int16(index), encoded))
 	}
 }
 
@@ -1881,16 +1935,57 @@ func (s *Server) handleContainerClick(player *session, click protocol.ContainerC
 		working[merchantResultSlot] = merchant.OutputFor(working)
 	}
 
+	// 共享容器原子 CAS 提交：持锁校验容器未关闭且本次修改涉及的容器槽位未被并发
+	// 修改（防止多人/漏斗并发点击产生 TOCTOU 刷物或吞物）。冲突时放弃提交并重同步。
+	var committedSharedSlots []int
+	if simple, isShared := backing.(containerSlotBacking); isShared && simple.container != nil {
+		containerSlots := len(simple.container.slots)
+		simple.container.mu.Lock()
+		conflict := simple.container.closed
+		if !conflict {
+			for i := 0; i < containerSlots && i < len(working); i++ {
+				if !working[i].Equal(before[i]) && !simple.container.slots[i].Equal(before[i]) {
+					conflict = true
+					break
+				}
+			}
+		}
+		if conflict {
+			simple.container.mu.Unlock()
+			s.resyncWindowContents(player, windowID, backing, openContainer)
+			return
+		}
+		for i := 0; i < containerSlots && i < len(working); i++ {
+			if !working[i].Equal(before[i]) {
+				simple.container.slots[i] = working[i]
+				committedSharedSlots = append(committedSharedSlots, i)
+			}
+		}
+		simple.container.mu.Unlock()
+		if len(committedSharedSlots) > 0 {
+			s.flushContainer(simple.container)
+			for _, idx := range committedSharedSlots {
+				s.broadcastContainerSlot(simple.container, idx, working[idx], player)
+			}
+		}
+	}
+
 	// 只有真正下发槽位更新时才推进状态号：windowState 必须等于最后发给
 	// 客户端的槽位状态号，否则下一次合法点击会被误判为失步（例如空点击）。
 	stateSent := false
+	sharedCount := 0
+	if simple, isShared := backing.(containerSlotBacking); isShared && simple.container != nil {
+		sharedCount = len(simple.container.slots)
+	}
 	for i := range working {
 		if !working[i].Equal(before[i]) {
 			if !stateSent {
 				player.windowState++
 				stateSent = true
 			}
-			backing.Set(i, working[i])
+			if i >= sharedCount {
+				backing.Set(i, working[i])
+			}
 			player.tryWrite(protocol.EncodeSetContainerSlot(windowID, player.windowState, int16(i), working[i].AppendSlot(nil)))
 		}
 	}

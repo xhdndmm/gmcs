@@ -244,7 +244,7 @@ func TestD4RavagerBlockedByShieldTriggersStunAndRoar(t *testing.T) {
 		t.Fatal("盾牌格挡未损耗耐久")
 	}
 	instance.entityMu.Lock()
-	attackTick, stunTick := ravager.RavagerAttackTick, ravager.RavagerStunTick
+	attackTick, stunTick := ravager.ravagerState().AttackTick, ravager.ravagerState().StunTick
 	instance.entityMu.Unlock()
 	if attackTick != ravagerAttackDurationTicks {
 		t.Fatalf("格挡后 attackTick = %d, want %d", attackTick, ravagerAttackDurationTicks)
@@ -254,7 +254,7 @@ func TestD4RavagerBlockedByShieldTriggersStunAndRoar(t *testing.T) {
 	}
 	// 眩晕结束 -> roarTick=20 -> 递减到 10 时执行咆哮。
 	instance.entityMu.Lock()
-	ravager.RavagerStunTick = 1
+	ravager.ravagerState().StunTick = 1
 	instance.entityMu.Unlock()
 	player.blocking.Store(false)
 	for i := 0; i < 11; i++ {

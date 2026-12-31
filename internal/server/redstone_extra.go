@@ -274,7 +274,7 @@ func (s *Server) itemFrameAnalogSignal(dim world.Dimension, pos [3]int) int {
 	defer s.entityMu.Unlock()
 	for _, frame := range s.frames {
 		if frame != nil && frame.Dim == dim &&
-			int(frame.X) == pos[0] && int(frame.Y) == pos[1] && int(frame.Z) == pos[2] &&
+			int(math.Floor(frame.X)) == pos[0] && int(math.Floor(frame.Y)) == pos[1] && int(math.Floor(frame.Z)) == pos[2] &&
 			frame.ItemID != 0 {
 			rotation := frame.Rotation & 7
 			return rotation + 1

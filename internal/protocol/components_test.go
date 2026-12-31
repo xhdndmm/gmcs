@@ -157,3 +157,31 @@ func TestParseSetCreativeSlotWithContainerComponent(t *testing.T) {
 		t.Fatal("container payload was not preserved")
 	}
 }
+
+func TestSkipNBTRejectsTagEndListAndExcessiveNodes(t *testing.T) {
+	// Compound { "a": TAG_List(element=TAG_End, length=0x7fffffff) }
+	malicious := []byte{
+		0x0a,       // TAG_Compound (network unnamed root)
+		0x09,       // TAG_List
+		0x00, 0x01, // name len = 1
+		'a',                    // name = "a"
+		0x00,                   // element type = TAG_End
+		0x7f, 0xff, 0xff, 0xff, // length = 2147483647
+		0x00, // TAG_End
+	}
+	if _, err := SkipNBT(malicious, 0); err == nil {
+		t.Fatal("expected SkipNBT to reject TAG_List of TAG_End with positive length")
+	}
+
+	// Nested list claiming > maxNBTSkipNodes elements of TAG_Byte
+	tooMany := []byte{
+		0x0a,
+		0x09,
+		0x00, 0x01, 'b',
+		0x01,                   // TAG_Byte
+		0x00, 0x02, 0x00, 0x00, // 131072 > maxNBTSkipNodes (65536)
+	}
+	if _, err := SkipNBT(tooMany, 0); err == nil {
+		t.Fatal("expected SkipNBT to reject list exceeding node budget")
+	}
+}

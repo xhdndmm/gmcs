@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"gmcs/internal/registry"
 )
@@ -196,15 +197,17 @@ type structureRuntime struct {
 	pools map[string]*templatePool
 	// stepIndexes 按 1.21.11 内置 structure registry 顺序，记录每种结构在
 	// 所属 generation step 内的下标。该下标参与 FeaturePoolElement 的随机种子。
-	stepIndexes map[string]int
-	poolMu      sync.Mutex
+	stepIndexes    map[string]int
+	poolMu         sync.RWMutex
+	processorMu    sync.RWMutex
+	processorCache map[string]*parsedProcessorList
 	// cache 只缓存最近展开的 structure start。结构 start 可能包含矿洞/要塞的
 	// 数千个方块，若按探索范围无限保留会持续占用内存；磁盘持久化仍负责
 	// 跨重启一致性，缓存只是热路径加速。
 	// preferredBiomeSets 缓存 preferred_biomes 字符串拆分结果（环原点群系
 	// 搜索的热路径，避免每次分割字符串）。
 	preferredBiomeSets map[string][]string
-	cacheMu            sync.Mutex
+	cacheMu            sync.RWMutex
 	cache              map[structureStartKey]*structureStart
 	cacheOrder         []structureStartKey
 	negCache           map[structureStartKey]struct{}
@@ -212,7 +215,7 @@ type structureRuntime struct {
 	ringMu             sync.Mutex
 	rings              map[ringCacheKey]*ringState
 	storeMu            sync.Mutex
-	store              *structureStartStore
+	storePtr           atomic.Pointer[structureStartStore]
 }
 
 // structureStartKey 是结构 start 的缓存键。dimension 让内存缓存与磁盘
@@ -857,8 +860,8 @@ const (
 )
 
 func (r *structureRuntime) cacheGet(key structureStartKey) (*structureStart, bool) {
-	r.cacheMu.Lock()
-	defer r.cacheMu.Unlock()
+	r.cacheMu.RLock()
+	defer r.cacheMu.RUnlock()
 	if start, ok := r.cache[key]; ok {
 		return start, true
 	}
@@ -878,10 +881,14 @@ func (r *structureRuntime) cachePut(key structureStartKey, start *structureStart
 		r.cacheOrder = append(r.cacheOrder, key)
 	}
 	r.cache[key] = start
-	for len(r.cacheOrder) > structureStartCacheLimit {
-		oldest := r.cacheOrder[0]
-		r.cacheOrder = r.cacheOrder[1:]
-		delete(r.cache, oldest)
+	if len(r.cacheOrder) > structureStartCacheLimit {
+		drop := len(r.cacheOrder) - structureStartCacheLimit
+		for i := 0; i < drop; i++ {
+			delete(r.cache, r.cacheOrder[i])
+		}
+		n := copy(r.cacheOrder, r.cacheOrder[drop:])
+		clear(r.cacheOrder[n:])
+		r.cacheOrder = r.cacheOrder[:n]
 	}
 }
 
@@ -898,10 +905,14 @@ func (r *structureRuntime) cachePutNeg(key structureStartKey) {
 		r.negCacheOrder = append(r.negCacheOrder, key)
 		r.negCache[key] = struct{}{}
 	}
-	for len(r.negCacheOrder) > structureNegCacheLimit {
-		oldest := r.negCacheOrder[0]
-		r.negCacheOrder = r.negCacheOrder[1:]
-		delete(r.negCache, oldest)
+	if len(r.negCacheOrder) > structureNegCacheLimit {
+		drop := len(r.negCacheOrder) - structureNegCacheLimit
+		for i := 0; i < drop; i++ {
+			delete(r.negCache, r.negCacheOrder[i])
+		}
+		n := copy(r.negCacheOrder, r.negCacheOrder[drop:])
+		clear(r.negCacheOrder[n:])
+		r.negCacheOrder = r.negCacheOrder[:n]
 	}
 }
 
@@ -927,15 +938,20 @@ func (r *structureRuntime) cachedStart(seed int64, setIndex, originX, originZ in
 }
 
 // startStore 返回当前的 structure start 磁盘缓存 store。
-// store 不可变（dir 只在创建时设置），目录变化时整体替换指针，因此这个返回值
-// 可以被多个生成 worker 同时使用。
+// store 不可变（dir 只在创建时设置），目录变化时整体替换原子指针，因此热路径
+// 读无需加锁，返回值也可以被多个生成 worker 同时使用。
 func (r *structureRuntime) startStore() *structureStartStore {
+	if s := r.storePtr.Load(); s != nil {
+		return s
+	}
 	r.storeMu.Lock()
 	defer r.storeMu.Unlock()
-	if r.store == nil {
-		r.store = &structureStartStore{}
+	if s := r.storePtr.Load(); s != nil {
+		return s
 	}
-	return r.store
+	s := &structureStartStore{}
+	r.storePtr.Store(s)
+	return s
 }
 
 // SetStructureCacheDir 配置结构 start 的磁盘缓存目录；空字符串关闭持久化。
@@ -944,12 +960,15 @@ func (r *structureRuntime) startStore() *structureStartStore {
 // 必须直接返回：store 是不可变的，改目录要替换指针，不能去写并发读取的
 // store.dir（那会是数据竞争）；同时避免每区块替换实例造成分配。
 func (r *structureRuntime) SetStructureCacheDir(dir string) {
-	r.storeMu.Lock()
-	defer r.storeMu.Unlock()
-	if r.store != nil && r.store.dir == dir {
+	if s := r.storePtr.Load(); s != nil && s.dir == dir {
 		return
 	}
-	r.store = &structureStartStore{dir: dir}
+	r.storeMu.Lock()
+	defer r.storeMu.Unlock()
+	if s := r.storePtr.Load(); s != nil && s.dir == dir {
+		return
+	}
+	r.storePtr.Store(&structureStartStore{dir: dir})
 }
 
 func (r *structureRuntime) selectStartStructure(seed int64, setIndex, originX, originZ int,
@@ -1798,12 +1817,12 @@ func (r *structureRuntime) choosePoolElement(name string, random *legacyRandom) 
 
 func (r *structureRuntime) pool(name string) (*templatePool, error) {
 	name = qualify(name)
-	r.poolMu.Lock()
+	r.poolMu.RLock()
 	if pool, ok := r.pools[name]; ok {
-		r.poolMu.Unlock()
+		r.poolMu.RUnlock()
 		return pool, nil
 	}
-	r.poolMu.Unlock()
+	r.poolMu.RUnlock()
 	raw, ok := r.data.TemplatePool(name)
 	if !ok {
 		return nil, nil
@@ -1822,16 +1841,29 @@ func (r *structureRuntime) pool(name string) (*templatePool, error) {
 	return pool, nil
 }
 
+var horizontalDirections = [4]string{"north", "east", "south", "west"}
+
 func rotateDirection(direction string, rotation templateRotation, mirror bool) string {
-	if direction == "up" || direction == "down" {
+	var index int
+	switch direction {
+	case "up", "down":
 		return direction
+	case "north":
+		index = 0
+	case "east":
+		index = 1
+	case "south":
+		index = 2
+	case "west":
+		index = 3
+	default:
+		index = 0
 	}
-	index := map[string]int{"north": 0, "east": 1, "south": 2, "west": 3}[direction]
 	if mirror {
 		index = (4 - index) % 4
 	}
 	index = (index + int(rotation)) % 4
-	return []string{"north", "east", "south", "west"}[(index+4)%4]
+	return horizontalDirections[(index+4)%4]
 }
 
 func oppositeDirection(direction string) string {

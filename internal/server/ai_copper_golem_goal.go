@@ -35,8 +35,8 @@ func (g *goalCopperGolemCore) step(ctx *aiContext) {
 	m := ctx.m
 	m.TargetName = ""
 	passiveResetDoor(ctx)
-	handled, moved := ctx.s.tickCopperGolem(ctx.w, m,
-		&ctx.q.copperPickups, &ctx.q.copperSources, &ctx.q.copperDeliveries, &ctx.q.envs)
+	handled, moved := ctx.s.tickCopperGolemWithScans(ctx.w, m,
+		&ctx.q.copperPickups, &ctx.q.copperSources, &ctx.q.copperDeliveries, &ctx.q.copperScans, &ctx.q.envs)
 	attempted := false
 	if handled {
 		attempted = true

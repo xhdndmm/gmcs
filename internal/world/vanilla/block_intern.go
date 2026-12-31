@@ -185,7 +185,7 @@ func internBlockSlow(b SurfaceBlock) uint16 {
 		return id
 	}
 	if len(old.entries) >= 1<<16 {
-		panic("vanilla: block intern table overflow")
+		return blockIDAir
 	}
 	id := uint16(len(old.entries))
 	entries := make([]internedBlock, len(old.entries)+1)
@@ -214,7 +214,10 @@ func internBlockSlowExact(b SurfaceBlock, h uint64) uint16 {
 		return id
 	}
 	if len(old.entries) >= 1<<16 {
-		panic("vanilla: block intern table overflow")
+		if id, ok := old.byName[b.Name]; ok {
+			return id
+		}
+		return blockIDAir
 	}
 	id := uint16(len(old.entries))
 	entries := make([]internedBlock, len(old.entries)+1)

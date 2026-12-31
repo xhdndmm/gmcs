@@ -387,6 +387,9 @@ func (e *monumentEmitter) elderGuardian(x, y, z int) {
 
 func placeMonumentPiece(chunk *GeneratedChunk, piece structurePiece, random *legacyRandom, seaLevel int) {
 	layout := piece.monument
+	if layout == nil {
+		return
+	}
 	e := monumentEmitter{chunk: chunk, box: layout.box, dir: layout.dir, random: random, seaLevel: seaLevel}
 	e.flood(0, 0, 0, 58, max(seaLevel, 64)-e.box.minY, 58)
 	e.wingShell(false, 0)

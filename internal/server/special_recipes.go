@@ -5,6 +5,8 @@
 package server
 
 import (
+	"math"
+
 	"gmcs/internal/item"
 	"gmcs/internal/registry"
 )
@@ -303,7 +305,11 @@ func bookCloningRecipe(grid []item.Stack) (specialCraftRecipe, bool) {
 			continue
 		}
 		if registry.ItemInTag("minecraft:book_cloning_target", stack.ItemID) {
-			targets += stack.Count
+			if stack.Count > math.MaxInt32-targets {
+				targets = math.MaxInt32
+			} else {
+				targets += stack.Count
+			}
 			continue
 		}
 		return specialCraftRecipe{}, false
@@ -319,6 +325,9 @@ func bookCloningRecipe(grid []item.Stack) (specialCraftRecipe, bool) {
 	result, ok := book.WithWrittenBookGeneration(content.Generation + 1)
 	if !ok {
 		return specialCraftRecipe{}, false
+	}
+	if max := result.MaxStack(); max > 0 && targets > max {
+		targets = max
 	}
 	result.Count = targets
 	consume := make([]int32, len(grid))
@@ -349,7 +358,11 @@ func mapCloningRecipe(grid []item.Stack) (specialCraftRecipe, bool) {
 			continue
 		}
 		if name, ok := specialItemName(stack); ok && name == "minecraft:map" {
-			emptyMaps += stack.Count
+			if stack.Count > math.MaxInt32-emptyMaps {
+				emptyMaps = math.MaxInt32
+			} else {
+				emptyMaps += stack.Count
+			}
 			continue
 		}
 		return specialCraftRecipe{}, false
@@ -357,8 +370,15 @@ func mapCloningRecipe(grid []item.Stack) (specialCraftRecipe, bool) {
 	if mapIndex < 0 || emptyMaps < 1 {
 		return specialCraftRecipe{}, false
 	}
+	count := emptyMaps
+	if count < math.MaxInt32 {
+		count++
+	}
 	result := grid[mapIndex]
-	result.Count = emptyMaps + 1
+	if max := result.MaxStack(); max > 0 && count > max {
+		count = max
+	}
+	result.Count = count
 	consume := make([]int32, len(grid))
 	for i, stack := range grid {
 		if i == mapIndex {
@@ -478,6 +498,8 @@ func fireworkStarRecipe(grid []item.Stack) (specialCraftRecipe, bool) {
 	return specialCraftRecipe{result: result, consume: consumedPerSlot(grid)}, true
 }
 
+const maxFireworkFadeColors = 64
+
 // fireworkStarFadeRecipe 实现 crafting_special_firework_star_fade：
 // 烟花之星 + 染料 → 追加淡出颜色。
 func fireworkStarFadeRecipe(grid []item.Stack) (specialCraftRecipe, bool) {
@@ -505,6 +527,13 @@ func fireworkStarFadeRecipe(grid []item.Stack) (specialCraftRecipe, bool) {
 	}
 	star := grid[starIndex]
 	explosion, _ := star.FireworkExplosionComponent()
+	if len(explosion.FadeColors) >= maxFireworkFadeColors {
+		return specialCraftRecipe{}, false
+	}
+	remaining := maxFireworkFadeColors - len(explosion.FadeColors)
+	if len(fades) > remaining {
+		fades = fades[:remaining]
+	}
 	explosion.FadeColors = append(explosion.FadeColors, fades...)
 	result := star
 	result.Count = 1

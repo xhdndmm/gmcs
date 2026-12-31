@@ -285,12 +285,16 @@ func (s *session) soulSpeedLevelOn(w *world.World, x, y, z float64) int32 {
 	if w == nil {
 		return 0
 	}
+	level := soulSpeedLevel(s.inventory.Get(item.SlotFeet))
+	if level <= 0 {
+		return 0
+	}
 	// 原版 getBlockStateOn：取脚底支撑面方块（脚底 0.1 格以内的碰撞面）。
 	_, surface, ok := w.SurfaceBelow(playerBox(x, y, z), 0.1)
 	if !ok || !registry.BlockTagContains("minecraft:soul_speed_blocks", surface) {
 		return 0
 	}
-	return soulSpeedLevel(s.inventory.Get(item.SlotFeet))
+	return level
 }
 
 // soulSpeedMovementMultiplierAt 返回灵魂疾行在 (x, y, z) 处提供的移动速度
@@ -465,9 +469,10 @@ type elytraVelocity struct {
 //
 // horizSpeed 取迭代前的水平速率（原版在函数开头一次性取值）。
 func elytraFallFlyingStep(v elytraVelocity, yaw, pitch float32, gravity float64) elytraVelocity {
-	lookX, _, lookZ := elytraLookVector(yaw, pitch)
-	pitchRad := float64(pitch) * math.Pi / 180
-	cosPitch := math.Cos(pitchRad)
+	sinYaw, cosYaw := math.Sincos(float64(yaw) * math.Pi / 180)
+	sinPitch, cosPitch := math.Sincos(float64(pitch) * math.Pi / 180)
+	lookX := -sinYaw * cosPitch
+	lookZ := cosYaw * cosPitch
 	cosSquared := cosPitch * cosPitch
 	horizLook := math.Hypot(lookX, lookZ)
 	horizSpeed := math.Hypot(v.x, v.z)
@@ -487,7 +492,7 @@ func elytraFallFlyingStep(v elytraVelocity, yaw, pitch float32, gravity float64)
 	// 抬头：只有已积累的水平速度能换成上升（原版乘 horizSpeed），因此
 	// 从静止抬头不会起飞，与原版一致。
 	if pitch < 0 && horizLook > 0 {
-		lift := horizSpeed * -math.Sin(pitchRad) * elytraClimbAcceleration
+		lift := horizSpeed * -sinPitch * elytraClimbAcceleration
 		out.x -= lookX * lift / horizLook
 		out.y += lift * elytraClimbLiftScale
 		out.z -= lookZ * lift / horizLook
@@ -550,16 +555,21 @@ func (s *Server) tickPlayerGravity(players []*session) {
 		if player.mountedVehicle.Load() != 0 {
 			continue
 		}
+		// updateFallState 在滑翔期间会清掉 airborne 标志以避免累计普通摔落
+		// 伤害，因此滑翔状态本身也视为腾空；否则服务端只在第一 tick 补算。
+		airborne := player.airborne.Load()
+		glidingFlag := player.elytraGliding.Load()
+		if !airborne && !glidingFlag {
+			continue
+		}
+		gliding := glidingFlag && player.wearingElytra()
+		if !airborne && !gliding {
+			continue
+		}
 		player.stateMu.Lock()
 		sleeping := player.sleeping
 		player.stateMu.Unlock()
 		if sleeping {
-			continue
-		}
-		// updateFallState 在滑翔期间会清掉 airborne 标志以避免累计普通摔落
-		// 伤害，因此滑翔状态本身也视为腾空；否则服务端只在第一 tick 补算。
-		gliding := player.elytraGliding.Load() && player.wearingElytra()
-		if !player.airborne.Load() && !gliding {
 			continue
 		}
 		w := player.playerWorld()
@@ -902,6 +912,8 @@ const (
 	frostWalkerIceLightBase = 11
 	// frostWalkerIceTrackCapacity 是会话霜冰登记表的初始容量。
 	frostWalkerIceTrackCapacity = 64
+	// frostWalkerIceMaxEntries 是单会话霜冰登记表的最大条目数，防止无界增长。
+	frostWalkerIceMaxEntries = 2048
 )
 
 // frostWalkerRadius 返回冰霜行者等级的冻结半径；无附魔返回 0。
@@ -1007,23 +1019,45 @@ func (s *Server) freezeFrostWalkerWater(player *session, w *world.World, x, y, z
 		return 0
 	}
 	level := frostWalkerLevel(player.inventory.Get(item.SlotFeet))
-	ice, ok := frostedIceStateOfAge(0)
-	if level <= 0 || !ok {
+	if level <= 0 {
 		return 0
 	}
+	ice, ok := frostedIceStateOfAge(0)
+	if !ok {
+		return 0
+	}
+	radius := frostWalkerRadius(level)
+	if radius <= 0 {
+		return 0
+	}
+	iceY := int(math.Floor(y)) - 1
+	baseX, baseZ := int(math.Floor(x)), int(math.Floor(z))
+	limit := float64(radius) * float64(radius)
+	dy3 := float64(iceY) + 0.5 - y
+	dy3Sq := dy3 * dy3
 	dim := player.dimensionID()
 	frozen := 0
-	for _, cell := range frostWalkerCandidateCells(level, x, y, z) {
-		if !s.frostWalkerFreezableAt(w, cell[0], cell[1], cell[2]) {
-			continue
+	for dx := -radius; dx <= radius; dx++ {
+		cellX := baseX + dx
+		dx3 := float64(cellX) + 0.5 - x
+		dx3Sq := dx3*dx3 + dy3Sq
+		for dz := -radius; dz <= radius; dz++ {
+			cellZ := baseZ + dz
+			dz3 := float64(cellZ) + 0.5 - z
+			if dx3Sq+dz3*dz3 >= limit {
+				continue
+			}
+			if !s.frostWalkerFreezableAt(w, cellX, iceY, cellZ) {
+				continue
+			}
+			if !w.SetBlock(cellX, iceY, cellZ, ice) {
+				continue
+			}
+			s.broadcastBlockUpdate(dim, cellX, iceY, cellZ, int32(ice))
+			player.trackFrostWalkerIce(containerKey{dim: dim, x: cellX, y: iceY, z: cellZ},
+				s.randIntBetween(frostWalkerIceInitialDelayMin, frostWalkerIceInitialDelayMax))
+			frozen++
 		}
-		if !w.SetBlock(cell[0], cell[1], cell[2], ice) {
-			continue
-		}
-		s.broadcastBlockUpdate(dim, cell[0], cell[1], cell[2], int32(ice))
-		player.trackFrostWalkerIce(containerKey{dim: dim, x: cell[0], y: cell[1], z: cell[2]},
-			s.randIntBetween(frostWalkerIceInitialDelayMin, frostWalkerIceInitialDelayMax))
-		frozen++
 	}
 	return frozen
 }
@@ -1034,6 +1068,10 @@ func (s *session) trackFrostWalkerIce(key containerKey, delay int32) {
 	s.frostWalkerMu.Lock()
 	if s.frostWalkerIce == nil {
 		s.frostWalkerIce = make(map[containerKey]int32, frostWalkerIceTrackCapacity)
+	}
+	if _, exists := s.frostWalkerIce[key]; !exists && len(s.frostWalkerIce) >= frostWalkerIceMaxEntries {
+		s.frostWalkerMu.Unlock()
+		return
 	}
 	s.frostWalkerIce[key] = delay
 	s.frostWalkerMu.Unlock()
@@ -1081,12 +1119,13 @@ func (s *Server) trackServerFrostedIce(key containerKey, delay int32) {
 }
 
 func (s *Server) advanceServerFrostedIce() {
+	var dueBuf [16]containerKey
+	due := dueBuf[:0]
 	s.frostedIceMu.Lock()
 	if len(s.frostedIceTicks) == 0 {
 		s.frostedIceMu.Unlock()
 		return
 	}
-	var due []containerKey
 	for key, remaining := range s.frostedIceTicks {
 		remaining--
 		if remaining > 0 {
@@ -1096,16 +1135,23 @@ func (s *Server) advanceServerFrostedIce() {
 		due = append(due, key)
 	}
 	s.frostedIceMu.Unlock()
+	if len(due) == 0 {
+		return
+	}
+	var nextBuf [16]int32
+	nexts := nextBuf[:0]
 	for _, key := range due {
-		next := s.ageFrostWalkerIce(key)
-		s.frostedIceMu.Lock()
-		if next > 0 {
+		nexts = append(nexts, s.ageFrostWalkerIce(key))
+	}
+	s.frostedIceMu.Lock()
+	for i, key := range due {
+		if next := nexts[i]; next > 0 {
 			s.frostedIceTicks[key] = next
 		} else {
 			delete(s.frostedIceTicks, key)
 		}
-		s.frostedIceMu.Unlock()
 	}
+	s.frostedIceMu.Unlock()
 }
 
 // snapshotFrostedIceTicks 合并服务端与全部在线玩家登记的霜冰老化计划刻以便持久化。
@@ -1168,12 +1214,13 @@ func (s *Server) restoreFrostedIceTicks(records []frostedIceTickRecord) {
 // advanceFrostWalkerIce 递减该玩家登记表里每个霜冰格的延迟，到期格逐个结算。
 // 到期格在锁外结算（结算会写方块/广播/刷新光照，不应持有会话锁）。
 func (s *session) advanceFrostWalkerIce(server *Server) {
+	var dueBuf [16]containerKey
+	due := dueBuf[:0]
 	s.frostWalkerMu.Lock()
 	if len(s.frostWalkerIce) == 0 {
 		s.frostWalkerMu.Unlock()
 		return
 	}
-	var due []containerKey
 	for key, remaining := range s.frostWalkerIce {
 		remaining--
 		if remaining > 0 {
@@ -1183,16 +1230,23 @@ func (s *session) advanceFrostWalkerIce(server *Server) {
 		due = append(due, key)
 	}
 	s.frostWalkerMu.Unlock()
+	if len(due) == 0 {
+		return
+	}
+	var nextBuf [16]int32
+	nexts := nextBuf[:0]
 	for _, key := range due {
-		next := server.ageFrostWalkerIce(key)
-		s.frostWalkerMu.Lock()
-		if next > 0 {
+		nexts = append(nexts, server.ageFrostWalkerIce(key))
+	}
+	s.frostWalkerMu.Lock()
+	for i, key := range due {
+		if next := nexts[i]; next > 0 {
 			s.frostWalkerIce[key] = next
 		} else {
 			delete(s.frostWalkerIce, key)
 		}
-		s.frostWalkerMu.Unlock()
 	}
+	s.frostWalkerMu.Unlock()
 }
 
 // ageFrostWalkerIce 结算一个到期霜冰格，返回下一次检查的延迟（0 表示不再跟踪：

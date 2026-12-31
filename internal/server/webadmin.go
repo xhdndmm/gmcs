@@ -24,22 +24,36 @@ import (
 var webAdminFS embed.FS
 
 type webAdminStatusDTO struct {
-	TPS            float64 `json:"tps"`
-	Ticks          int64   `json:"ticks"`
-	TickOverruns   int64   `json:"tick_overruns"`
-	MSPTP50MS      float64 `json:"mspt_p50_ms"`
-	MSPTP95MS      float64 `json:"mspt_p95_ms"`
-	MSPTP99MS      float64 `json:"mspt_p99_ms"`
-	MSPTMaxMS      float64 `json:"mspt_max_ms"`
-	Players        int     `json:"players"`
-	LoadedChunks   int     `json:"loaded_chunks"`
-	PendingChunks  int     `json:"pending_chunks"`
-	Mobs           int     `json:"mobs"`
-	Items          int     `json:"items"`
-	Goroutines     int     `json:"goroutines"`
-	HeapAllocBytes uint64  `json:"heap_alloc_bytes"`
-	GCCycles       uint32  `json:"gc_cycles"`
-	Hibernating    bool    `json:"hibernating"`
+	TPS                float64 `json:"tps"`
+	Ticks              int64   `json:"ticks"`
+	TickOverruns       int64   `json:"tick_overruns"`
+	MSPTP50MS          float64 `json:"mspt_p50_ms"`
+	MSPTP95MS          float64 `json:"mspt_p95_ms"`
+	MSPTP99MS          float64 `json:"mspt_p99_ms"`
+	MSPTMaxMS          float64 `json:"mspt_max_ms"`
+	Players            int     `json:"players"`
+	LoadedChunks       int     `json:"loaded_chunks"`
+	PendingChunks      int     `json:"pending_chunks"`
+	Mobs               int     `json:"mobs"`
+	Items              int     `json:"items"`
+	Goroutines         int     `json:"goroutines"`
+	HeapAllocBytes     uint64  `json:"heap_alloc_bytes"`
+	GCCycles           uint32  `json:"gc_cycles"`
+	Hibernating        bool    `json:"hibernating"`
+	ActiveRegions      int     `json:"active_regions"`
+	RegionMaxMSPTMS    float64 `json:"region_max_mspt_ms"`
+	RegionPendingTasks int     `json:"region_pending_tasks"`
+	RegionTasksDrained uint64  `json:"region_tasks_drained"`
+}
+
+type webAdminRegionDTO struct {
+	ID           uint64  `json:"id"`
+	Dimension    string  `json:"dimension"`
+	Chunks       int     `json:"chunks"`
+	LastTickMS   float64 `json:"last_tick_ms"`
+	TickCount    uint64  `json:"tick_count"`
+	PendingTasks int     `json:"pending_tasks"`
+	DroppedTasks uint64  `json:"dropped_tasks"`
 }
 
 type webAdminOnlinePlayerDTO struct {
@@ -106,7 +120,12 @@ func (s *Server) webAdminHandler() http.Handler {
 
 	requireAuth := func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
+			if !s.mgmtAuthAllowed(r.RemoteAddr) {
+				http.Error(w, "too many authentication failures", http.StatusTooManyRequests)
+				return
+			}
 			if !s.webAdminAuthorized(r) {
+				s.recordMgmtAuthFailure(r.RemoteAddr)
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
 				return
 			}
@@ -129,22 +148,26 @@ func (s *Server) webAdminHandler() http.Handler {
 			}
 		}
 		writeWebAdminJSON(w, http.StatusOK, webAdminStatusDTO{
-			TPS:            tps,
-			Ticks:          snap.Ticks,
-			TickOverruns:   snap.TickOverruns,
-			MSPTP50MS:      float64(snap.TickP50Nanos) / 1e6,
-			MSPTP95MS:      float64(snap.TickP95Nanos) / 1e6,
-			MSPTP99MS:      float64(snap.TickP99Nanos) / 1e6,
-			MSPTMaxMS:      float64(snap.MaxTickNanos) / 1e6,
-			Players:        snap.Players,
-			LoadedChunks:   snap.LoadedChunks,
-			PendingChunks:  snap.PendingChunks,
-			Mobs:           snap.Mobs,
-			Items:          snap.Items,
-			Goroutines:     runtime.NumGoroutine(),
-			HeapAllocBytes: mem.HeapAlloc,
-			GCCycles:       mem.NumGC,
-			Hibernating:    s.IsHibernating(),
+			TPS:                tps,
+			Ticks:              snap.Ticks,
+			TickOverruns:       snap.TickOverruns,
+			MSPTP50MS:          float64(snap.TickP50Nanos) / 1e6,
+			MSPTP95MS:          float64(snap.TickP95Nanos) / 1e6,
+			MSPTP99MS:          float64(snap.TickP99Nanos) / 1e6,
+			MSPTMaxMS:          float64(snap.MaxTickNanos) / 1e6,
+			Players:            snap.Players,
+			LoadedChunks:       snap.LoadedChunks,
+			PendingChunks:      snap.PendingChunks,
+			Mobs:               snap.Mobs,
+			Items:              snap.Items,
+			Goroutines:         runtime.NumGoroutine(),
+			HeapAllocBytes:     mem.HeapAlloc,
+			GCCycles:           mem.NumGC,
+			Hibernating:        s.IsHibernating(),
+			ActiveRegions:      snap.ActiveRegions,
+			RegionMaxMSPTMS:    float64(snap.RegionMaxTickNanos) / 1e6,
+			RegionPendingTasks: snap.RegionPendingTasks,
+			RegionTasksDrained: snap.RegionTasksDrained,
 		})
 	}))
 
@@ -196,15 +219,41 @@ func (s *Server) webAdminHandler() http.Handler {
 		writeWebAdminJSON(w, http.StatusOK, map[string]any{"dimensions": dims})
 	}))
 
+	mux.HandleFunc("/api/regions", requireAuth(func(w http.ResponseWriter, _ *http.Request) {
+		snap := s.MetricsSnapshot()
+		items := make([]webAdminRegionDTO, 0, len(snap.Regions))
+		for _, r := range snap.Regions {
+			items = append(items, webAdminRegionDTO{
+				ID:           uint64(r.ID),
+				Dimension:    r.Dim.String(),
+				Chunks:       r.ChunkCount,
+				LastTickMS:   float64(r.LastTickNanos) / 1e6,
+				TickCount:    r.TickCount,
+				PendingTasks: r.PendingTasks,
+				DroppedTasks: r.DroppedTasks,
+			})
+		}
+		writeWebAdminJSON(w, http.StatusOK, map[string]any{
+			"regions":       items,
+			"reconciles":    snap.RegionReconciles,
+			"splits":        snap.RegionSplits,
+			"merges":        snap.RegionMerges,
+			"tasks_drained": snap.RegionTasksDrained,
+		})
+	}))
+
 	mux.HandleFunc("/api/config", requireAuth(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet:
-			writeWebAdminJSON(w, http.StatusOK, webAdminConfigDTO{
+			s.msmpSettingsMu.RLock()
+			dto := webAdminConfigDTO{
 				MOTD:                 s.config.MOTD,
 				MaxPlayers:           s.config.MaxPlayers,
 				Difficulty:           s.config.Difficulty,
 				IdleHibernateSeconds: s.config.IdleHibernateSeconds,
-			})
+			}
+			s.msmpSettingsMu.RUnlock()
+			writeWebAdminJSON(w, http.StatusOK, dto)
 		case http.MethodPost:
 			var patch webAdminConfigDTO
 			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024)).Decode(&patch); err != nil {
@@ -219,12 +268,24 @@ func (s *Server) webAdminHandler() http.Handler {
 				http.Error(w, "idle_hibernate_seconds must be >= 0", http.StatusBadRequest)
 				return
 			}
+			diff := strings.ToLower(strings.TrimSpace(patch.Difficulty))
+			if diff != "" {
+				switch diff {
+				case "peaceful", "easy", "normal", "hard":
+				default:
+					http.Error(w, "invalid difficulty (must be peaceful, easy, normal, or hard)", http.StatusBadRequest)
+					return
+				}
+			}
+			s.msmpSettingsMu.Lock()
 			s.config.MOTD = patch.MOTD
 			s.config.MaxPlayers = patch.MaxPlayers
 			s.config.IdleHibernateSeconds = patch.IdleHibernateSeconds
-			if patch.Difficulty != "" {
-				s.config.Difficulty = patch.Difficulty
+			if diff != "" {
+				s.config.Difficulty = diff
 			}
+			s.msmpSettingsMu.Unlock()
+			s.auditLog("webadmin_config", "remote", r.RemoteAddr, "max_players", patch.MaxPlayers, "difficulty", diff)
 			writeWebAdminJSON(w, http.StatusOK, map[string]any{"ok": true})
 		default:
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -243,8 +304,12 @@ func (s *Server) webAdminHandler() http.Handler {
 		}
 		switch req.Action {
 		case "command":
+			s.auditLog("webadmin_command", "remote", r.RemoteAddr, "command", req.Command)
 			out, stop := s.ExecuteConsoleCommand(req.Command)
 			writeWebAdminJSON(w, http.StatusOK, map[string]any{"output": out, "stop": stop})
+			if stop {
+				s.requestStop()
+			}
 		case "snapshot_create":
 			info, err := s.CreateWorldSnapshot()
 			if err != nil {
@@ -290,6 +355,9 @@ func (s *Server) webAdminLoop(ctx context.Context) {
 	srv := &http.Server{
 		Handler:           s.webAdminHandler(),
 		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 	go func() {
 		<-ctx.Done()

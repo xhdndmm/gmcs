@@ -137,3 +137,31 @@ func TestNBTNetworkRoundTripAndNull(t *testing.T) {
 		t.Fatal("带尾部字节的网络 NBT 应当被拒绝")
 	}
 }
+
+func TestDecodeListOOMGuardAndDecodeLimited(t *testing.T) {
+	// Named root compound "" { "l": TAG_List(TAG_Byte, length=0x7fffffff) }
+	malicious := []byte{
+		0x0a, 0x00, 0x00, // root compound ""
+		0x09, 0x00, 0x01, 'l', // TAG_List "l"
+		0x01,                   // TAG_Byte
+		0x7f, 0xff, 0xff, 0xff, // 2147483647 elements, 0 remaining bytes
+	}
+	if _, err := Decode(malicious); err == nil {
+		t.Fatal("expected Decode to fail fast on oversized TAG_List without OOM")
+	}
+	if _, err := DecodeLimited(malicious, 64, 16); err == nil {
+		t.Fatal("expected DecodeLimited to fail on oversized TAG_List")
+	}
+
+	// Byte and node limit enforcement
+	valid, err := Encode(Compound{"k": "hello world"})
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	if _, err := DecodeLimited(valid, 4, 100); err == nil {
+		t.Fatal("expected DecodeLimited to reject payload exceeding maxBytes")
+	}
+	if _, err := DecodeLimited(valid, 1024, 1); err == nil {
+		t.Fatal("expected DecodeLimited to reject payload exceeding maxNodes")
+	}
+}

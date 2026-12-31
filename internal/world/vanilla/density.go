@@ -55,6 +55,7 @@ type Evaluator struct {
 	cache2DBuf    []cache2DEntry
 	cache2DCount  int
 	onceSlots     []onceSlotEntry
+	cellFast      [32]cellFastEntry
 	finalDensity  *Node
 	columns       map[columnKey]float64
 	flatColumns   map[columnKey]float64
@@ -91,6 +92,13 @@ type onceSlotEntry struct {
 	ctx   Context
 	gen   uint32
 	value float64
+}
+
+type cellFastEntry struct {
+	node    *Node
+	x, y, z int
+	gen     uint32
+	corners [2][2][2]float64
 }
 
 // flatCacheCell 是原版 FlatCache（euu$g）的采样网格：QuartPos 固定的 4 格。
@@ -222,6 +230,7 @@ func (e *Evaluator) ResetInterpolationCache() {
 		clear(e.flatBuf)
 		clear(e.cache2DBuf)
 		clear(e.onceSlots)
+		clear(e.cellFast[:])
 	}
 	// 回退 map 仅在非空时清空（正常路由全部走槽位数组，map 为空，零开销）。
 	if len(e.corners) > 0 {
@@ -527,14 +536,15 @@ func (e *Evaluator) evaluateInterpolated(node *Node, ctx Context) float64 {
 	deltaY := float64(ctx.Y-cellY) / float64(e.cellHeight)
 	deltaZ := float64(ctx.Z-cellZ) / float64(e.cellWidth)
 
-	corners := e.cellCorners(node, cellX, cellY, cellZ)
+	corners := e.cellCornersPtr(node, cellX, cellY, cellZ)
 	// 与原版 11 参数 Mth.lerp2 相同的嵌套顺序：x 最内，其次 y，最后 z。
-	plane := func(iz int) float64 {
-		return lerp(deltaY,
-			lerp(deltaX, corners[0][0][iz], corners[1][0][iz]),
-			lerp(deltaX, corners[0][1][iz], corners[1][1][iz]))
-	}
-	return lerp(deltaZ, plane(0), plane(1))
+	plane0 := lerp(deltaY,
+		lerp(deltaX, corners[0][0][0], corners[1][0][0]),
+		lerp(deltaX, corners[0][1][0], corners[1][1][0]))
+	plane1 := lerp(deltaY,
+		lerp(deltaX, corners[0][0][1], corners[1][0][1]),
+		lerp(deltaX, corners[0][1][1], corners[1][1][1]))
+	return lerp(deltaZ, plane0, plane1)
 }
 
 // columnValue 取 cache_2d 子节点在某个 (x, z) 的值并缓存
@@ -642,22 +652,32 @@ func (e *Evaluator) allInCellValue(node *Node, ctx Context) float64 {
 	return values[index]
 }
 
-// cellCorners 返回某个单元格 8 个角点的值（按单元格缓存）。
-func (e *Evaluator) cellCorners(node *Node, cellX, cellY, cellZ int) [2][2][2]float64 {
-	key := cellKey{node: node, x: cellX, y: cellY, z: cellZ}
-	if corners, ok := e.cells[key]; ok {
-		return corners
+// cellCornersPtr 返回某个单元格 8 个角点的值指针（先查 32 槽直接映射缓存，未命中再查 map）。
+func (e *Evaluator) cellCornersPtr(node *Node, cellX, cellY, cellZ int) *[2][2][2]float64 {
+	slot := (int(node.GridSlot)*7 ^ (cellX >> 2) ^ ((cellY >> 3) * 3) ^ ((cellZ >> 2) * 5)) & 31
+	entry := &e.cellFast[slot]
+	if entry.gen == e.cacheGen && entry.node == node && entry.x == cellX && entry.y == cellY && entry.z == cellZ {
+		return &entry.corners
 	}
-	var corners [2][2][2]float64
-	for ix := 0; ix < 2; ix++ {
-		for iy := 0; iy < 2; iy++ {
-			for iz := 0; iz < 2; iz++ {
-				corners[ix][iy][iz] = e.cornerValue(node, cellX+ix*e.cellWidth, cellY+iy*e.cellHeight, cellZ+iz*e.cellWidth)
+	key := cellKey{node: node, x: cellX, y: cellY, z: cellZ}
+	corners, ok := e.cells[key]
+	if !ok {
+		for ix := 0; ix < 2; ix++ {
+			for iy := 0; iy < 2; iy++ {
+				for iz := 0; iz < 2; iz++ {
+					corners[ix][iy][iz] = e.cornerValue(node, cellX+ix*e.cellWidth, cellY+iy*e.cellHeight, cellZ+iz*e.cellWidth)
+				}
 			}
 		}
+		e.cells[key] = corners
 	}
-	e.cells[key] = corners
-	return corners
+	entry.node = node
+	entry.x = cellX
+	entry.y = cellY
+	entry.z = cellZ
+	entry.gen = e.cacheGen
+	entry.corners = corners
+	return &entry.corners
 }
 
 // cornerValue 取 interpolated 子节点在某个格点上的值，并按（节点, 坐标）缓存。

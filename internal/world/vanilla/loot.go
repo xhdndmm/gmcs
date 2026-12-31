@@ -146,6 +146,10 @@ func (d *structureData) evalLootTable(table *lootTableConfig, random *legacyRand
 		if rolls < 0 {
 			rolls = 0
 		}
+		const maxLootRolls = 64
+		if rolls > maxLootRolls {
+			rolls = maxLootRolls
+		}
 		for i := 0; i < rolls; i++ {
 			entry, ok := chooseLootEntry(d, pool.Entries, random)
 			if !ok {
@@ -158,6 +162,7 @@ func (d *structureData) evalLootTable(table *lootTableConfig, random *legacyRand
 }
 
 func chooseLootEntry(d *structureData, entries []lootEntryConfig, random *legacyRandom) (lootEntryConfig, bool) {
+	var eligible []lootEntryConfig
 	total := 0
 	for _, entry := range entries {
 		if !lootConditionsPass(entry.Conditions, random) {
@@ -167,16 +172,14 @@ func chooseLootEntry(d *structureData, entries []lootEntryConfig, random *legacy
 		if weight <= 0 {
 			weight = 1
 		}
+		eligible = append(eligible, entry)
 		total += weight
 	}
 	if total <= 0 {
 		return lootEntryConfig{}, false
 	}
 	roll := random.nextIntBounded(total)
-	for _, entry := range entries {
-		if !lootConditionsPass(entry.Conditions, random) {
-			continue
-		}
+	for _, entry := range eligible {
 		weight := entry.Weight
 		if weight <= 0 {
 			weight = 1
@@ -190,6 +193,9 @@ func chooseLootEntry(d *structureData, entries []lootEntryConfig, random *legacy
 }
 
 func (d *structureData) evalLootEntry(entry lootEntryConfig, random *legacyRandom, depth int) []GeneratedItem {
+	if depth > 8 {
+		return nil
+	}
 	switch strings.TrimPrefix(entry.Type, "minecraft:") {
 	case "empty":
 		return nil

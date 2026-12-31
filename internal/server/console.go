@@ -43,7 +43,7 @@ func (s *Server) ExecuteConsoleCommand(line string) (output string, stop bool) {
 		return consoleHelpText, false
 	case "list":
 		names := s.onlineNames()
-		return fmt.Sprintf("当前有 %d/%d 名玩家在线：%s", len(names), s.config.MaxPlayers, strings.Join(names, ", ")), false
+		return fmt.Sprintf("当前有 %d/%d 名玩家在线：%s", len(names), s.serverMaxPlayers(), strings.Join(names, ", ")), false
 	case "seed":
 		if len(fields) > 1 {
 			return "用法：seed", false

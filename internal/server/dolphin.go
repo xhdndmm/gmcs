@@ -32,8 +32,8 @@ const (
 // 获得“海豚的恩惠”的玩家（同一玩家可能被多只海豚同时返回，重复施加等价）。
 // 调用方必须持有 entityMu；applyEffect/tryWrite 由调用方在锁外执行。
 func (s *Server) dolphinGracePlayersLocked(m *mob, targets []mobTargetPlayer) []*session {
-	if m.DolphinGraceCooldown > 0 {
-		m.DolphinGraceCooldown--
+	if m.dolphinState().GraceCooldown > 0 {
+		m.dolphinState().GraceCooldown--
 		return nil
 	}
 	w := s.worldFor(m.Dim)
@@ -57,7 +57,7 @@ func (s *Server) dolphinGracePlayersLocked(m *mob, targets []mobTargetPlayer) []
 		granted = append(granted, target.player)
 	}
 	if len(granted) > 0 {
-		m.DolphinGraceCooldown = dolphinGraceRefreshTicks
+		m.dolphinState().GraceCooldown = dolphinGraceRefreshTicks
 	}
 	return granted
 }

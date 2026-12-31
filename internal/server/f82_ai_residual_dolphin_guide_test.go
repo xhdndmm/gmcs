@@ -36,16 +36,16 @@ func TestDolphinLeadingMoveAndFeeding(t *testing.T) {
 	}
 	instance.entityMu.Lock()
 	d.PersistenceRequired = true
-	d.DolphinGuideX = float64(baseX+5) + 0.5
-	d.DolphinGuideZ = float64(baseZ) + 0.5
-	d.DolphinGuideTicks = 1200
-	d.DolphinGuidePlayer = player.name
+	d.dolphinState().GuideX = float64(baseX+5) + 0.5
+	d.dolphinState().GuideZ = float64(baseZ) + 0.5
+	d.dolphinState().GuideTicks = 1200
+	d.dolphinState().GuidePlayer = player.name
 	instance.entityMu.Unlock()
 	startX := d.X
 	instance.tickMobs(instance.playerSnapshot())
 	instance.entityMu.Lock()
 	moved := d.X > startX
-	ticks := d.DolphinGuideTicks
+	ticks := d.dolphinState().GuideTicks
 	instance.entityMu.Unlock()
 	if !moved || ticks >= 1200 {
 		t.Fatalf("海豚引路未移动: x %v -> %v ticks=%d", startX, d.X, ticks)
@@ -53,12 +53,12 @@ func TestDolphinLeadingMoveAndFeeding(t *testing.T) {
 	// 玩家喂食生鳕鱼设置引路（若该种子 12 区块内有 buried_treasure）。
 	player.setPlayerPosition(d.X, d.Y, d.Z, 0, 0)
 	instance.entityMu.Lock()
-	d.DolphinGuideTicks = 0
+	d.dolphinState().GuideTicks = 0
 	instance.entityMu.Unlock()
 	player.inventory.Set(player.selectedHotbarSlot(), testStack(t, "minecraft:cod", 1))
 	instance.handleInteract(player, protocol.InteractDetails{TargetID: d.ID, Action: protocol.InteractActionInteract, Hand: 0})
 	instance.entityMu.Lock()
-	guideTicks := d.DolphinGuideTicks
+	guideTicks := d.dolphinState().GuideTicks
 	instance.entityMu.Unlock()
 	if guideTicks <= 0 {
 		t.Fatalf("喂食后海豚未获得引路记忆: %d", guideTicks)

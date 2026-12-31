@@ -47,13 +47,49 @@ func cloneSection(src *section) *section {
 	return dst
 }
 
+func cloneBlockEntity(v BlockEntity) BlockEntity {
+	if len(v.Items) > 0 {
+		items := make([]ContainerItem, len(v.Items))
+		for i, it := range v.Items {
+			if len(it.Enchantments) > 0 {
+				it.Enchantments = append([]EnchantedItem(nil), it.Enchantments...)
+			}
+			if len(it.Components) > 0 {
+				comps := make([]StoredComponent, len(it.Components))
+				for j, c := range it.Components {
+					if len(c.Data) > 0 {
+						c.Data = append([]byte(nil), c.Data...)
+					}
+					comps[j] = c
+				}
+				it.Components = comps
+			}
+			items[i] = it
+		}
+		v.Items = items
+	}
+	if len(v.Bees) > 0 {
+		v.Bees = append([]BeeEntry(nil), v.Bees...)
+	}
+	if len(v.TrialSpawnerMobIDs) > 0 {
+		v.TrialSpawnerMobIDs = append([]int32(nil), v.TrialSpawnerMobIDs...)
+	}
+	if len(v.VaultRewarded) > 0 {
+		v.VaultRewarded = append([][16]byte(nil), v.VaultRewarded...)
+	}
+	if len(v.ProfileProperties) > 0 {
+		v.ProfileProperties = append([]BlockEntityProfileProperty(nil), v.ProfileProperties...)
+	}
+	return v
+}
+
 func cloneBlockEntities(src map[int]BlockEntity) map[int]BlockEntity {
 	if len(src) == 0 {
 		return nil
 	}
 	dst := make(map[int]BlockEntity, len(src))
 	for k, v := range src {
-		dst[k] = v
+		dst[k] = cloneBlockEntity(v)
 	}
 	return dst
 }
@@ -122,6 +158,9 @@ func (w *World) RestoreMemorySnapshot(snap *WorldMemorySnapshot) (int, error) {
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if snap.Dimension != w.dimension {
+		return 0, fmt.Errorf("内存快照维度 %v 与当前世界维度 %v 不匹配", snap.Dimension, w.dimension)
+	}
 
 	restored := 0
 	// 移除快照之后新加载的区块，保持加载集合一致

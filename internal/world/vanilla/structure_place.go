@@ -9,6 +9,7 @@ import (
 	"maps"
 	"math"
 	"strings"
+	"sync/atomic"
 )
 
 type templateWorld interface {
@@ -140,23 +141,84 @@ func templateNonMotionBlocking(name string) bool {
 	return false
 }
 
+const (
+	templateHMValidBit          uint32 = 1 << 0
+	templateHMOceanFloorBit     uint32 = 1 << 1
+	templateHMMotionBlockingBit uint32 = 1 << 2
+	templateHMMotionNoLeavesBit uint32 = 1 << 3
+)
+
+var templateHeightmapMaskCache [65536]atomic.Uint32
+
+func templateHeightmapFlagsForID(id uint16) uint32 {
+	if v := templateHeightmapMaskCache[id].Load(); v != 0 {
+		return v
+	}
+	block := SurfaceBlockByID(id)
+	flags := templateHMValidBit
+	if !block.IsAir() {
+		isLeaf := strings.HasSuffix(block.Name, "_leaves")
+		hasFluid := block.HasFluid()
+		nonBlocking := templateNonMotionBlocking(block.Name)
+		if !hasFluid && !isLeaf && !nonBlocking {
+			flags |= templateHMOceanFloorBit
+		}
+		if hasFluid || !nonBlocking {
+			flags |= templateHMMotionBlockingBit
+			if !isLeaf {
+				flags |= templateHMMotionNoLeavesBit
+			}
+		}
+	}
+	templateHeightmapMaskCache[id].Store(flags)
+	return flags
+}
+
 func (c *GeneratedChunk) HeightmapY(x, z int, heightmap string) (int, bool) {
 	if c == nil || !c.InRange(x, c.MinY, z) {
 		return 0, false
 	}
-	kind := strings.ToUpper(strings.TrimSpace(heightmap))
-	switch kind {
-	case "", "WORLD_SURFACE_WG", "WORLD_SURFACE", "OCEAN_FLOOR_WG", "OCEAN_FLOOR",
-		"MOTION_BLOCKING", "MOTION_BLOCKING_NO_LEAVES":
+	var wantBit uint32
+	switch heightmap {
+	case "", "WORLD_SURFACE_WG", "WORLD_SURFACE":
+		col := (z-c.MinZ)*16 + (x - c.MinX)
+		return c.heights[col], true
+	case "OCEAN_FLOOR_WG", "OCEAN_FLOOR":
+		wantBit = templateHMOceanFloorBit
+	case "MOTION_BLOCKING":
+		wantBit = templateHMMotionBlockingBit
+	case "MOTION_BLOCKING_NO_LEAVES":
+		wantBit = templateHMMotionNoLeavesBit
 	default:
-		return 0, false
+		kind := strings.ToUpper(strings.TrimSpace(heightmap))
+		switch kind {
+		case "", "WORLD_SURFACE_WG", "WORLD_SURFACE":
+			col := (z-c.MinZ)*16 + (x - c.MinX)
+			return c.heights[col], true
+		case "OCEAN_FLOOR_WG", "OCEAN_FLOOR":
+			wantBit = templateHMOceanFloorBit
+		case "MOTION_BLOCKING":
+			wantBit = templateHMMotionBlockingBit
+		case "MOTION_BLOCKING_NO_LEAVES":
+			wantBit = templateHMMotionNoLeavesBit
+		default:
+			return 0, false
+		}
 	}
-	for y := c.MinY + c.Height - 1; y >= c.MinY; y-- {
-		if templateHeightmapMatches(c.BlockAt(x, y, z), kind) {
+	col := (z-c.MinZ)*16 + (x - c.MinX)
+	top := c.heights[col]
+	minY := c.MinY
+	blocks := c.blocks
+	for y := top; y >= minY; y-- {
+		id := blocks[(y-minY)*256+col]
+		if id == blockIDAir {
+			continue
+		}
+		if (templateHeightmapFlagsForID(id) & wantBit) != 0 {
 			return y, true
 		}
 	}
-	return c.MinY - 1, true
+	return minY - 1, true
 }
 
 func templateGravityHeight(world templateWorld, x, z int, heightmap string) (int, bool) {
@@ -467,9 +529,15 @@ func rotateSurfaceBlock(state SurfaceBlock, rotation templateRotation, mirror bo
 	for key, value := range state.Properties {
 		properties[key] = value
 	}
+	origFacing := state.Properties["facing"]
 	if facing, ok := properties["facing"]; ok {
 		facing = rotateDirection(facing, rotation, mirror)
 		properties["facing"] = facing
+	}
+	for _, name := range [...]string{"north", "east", "south", "west"} {
+		if value, ok := state.Properties[name]; ok {
+			properties[rotateDirection(name, rotation, mirror)] = value
+		}
 	}
 	if axis, ok := properties["axis"]; ok && (rotation == rotateClockwise90 || rotation == rotateCounterClockwise90) {
 		switch axis {
@@ -482,28 +550,28 @@ func rotateSurfaceBlock(state SurfaceBlock, rotation templateRotation, mirror bo
 	if orientation, ok := properties["orientation"]; ok {
 		parts := strings.SplitN(orientation, "_", 2)
 		parts[0] = rotateDirection(parts[0], rotation, mirror)
+		if len(parts) == 2 {
+			parts[1] = rotateDirection(parts[1], rotation, mirror)
+		}
 		properties["orientation"] = strings.Join(parts, "_")
 	}
-	// 镜像会翻转 east/west 的铰链侧；rotation 90/270 也会交换 hinge。
-	if hinge, ok := properties["hinge"]; ok {
-		if mirror || rotation == rotateClockwise90 || rotation == rotateCounterClockwise90 {
-			if hinge == "left" {
-				properties["hinge"] = "right"
-			} else if hinge == "right" {
-				properties["hinge"] = "left"
-			}
+	if hinge, ok := properties["hinge"]; ok && mirror {
+		if hinge == "left" {
+			properties["hinge"] = "right"
+		} else if hinge == "right" {
+			properties["hinge"] = "left"
 		}
 	}
-	if shape, ok := properties["shape"]; ok {
-		switch shape {
+	if strings.HasSuffix(state.Name, "_stairs") && mirror && (origFacing == "east" || origFacing == "west") {
+		switch properties["shape"] {
 		case "inner_left":
-			if rotation == rotateClockwise90 {
-				properties["shape"] = "inner_right"
-			}
+			properties["shape"] = "inner_right"
 		case "inner_right":
-			if rotation == rotateCounterClockwise90 {
-				properties["shape"] = "inner_left"
-			}
+			properties["shape"] = "inner_left"
+		case "outer_left":
+			properties["shape"] = "outer_right"
+		case "outer_right":
+			properties["shape"] = "outer_left"
 		}
 	}
 	return SurfaceBlock{Name: state.Name, Properties: properties}

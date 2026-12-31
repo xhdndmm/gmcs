@@ -1129,15 +1129,6 @@ type mob struct {
 	// PufferPuffState 是 Pufferfish.DATA_PUFF_STATE（0 未膨胀、1 半膨胀、
 	// 2 全膨胀），由 Brain PANIC 活动推进并同步元数据索引 17。
 	PufferPuffState uint8
-	// DolphinGuideTicks/DolphinGuideX/DolphinGuideZ/DolphinGuidePlayer 是
-	// 玩家喂食生鱼后海豚引路记忆（目标为最近 buried_treasure 中心坐标）。
-	DolphinGuideTicks  int
-	DolphinGuideX      float64
-	DolphinGuideZ      float64
-	DolphinGuidePlayer string
-	// DolphinGraceCooldown 是海豚下一次扫描并刷新“海豚的恩惠”的剩余冷却
-	// tick（见 dolphin.go）；0 表示本 tick 扫描并给附近水中玩家施加效果。
-	DolphinGraceCooldown int
 	// FrogEatCooldown 是青蛙吞食小史莱姆/岩浆怪后的冷却 tick。
 	FrogEatCooldown int
 	// FrogVariant 是青蛙变体（0 temperate、1 warm、2 cold，见 froglight.go）；
@@ -1166,6 +1157,7 @@ type mob struct {
 	// AllayPickupCooldown 是 Allay 投递物品后的拾取冷却 tick（避免它立刻
 	// 捡回自己刚放下的物品）。
 	AllayPickupCooldown int
+	AllaySearchCooldown int
 	// AllayTargetID 是 Allay 当前飞向的拾取目标（掉落物实体 ID，0 表示没有
 	// 目标）。只记实体 ID：位置每 tick 按 s.items 里的当前坐标重新读取，
 	// 目标消失/走远时按 ID 立即失效（见 allay_delivery.go）。
@@ -1335,22 +1327,13 @@ type mob struct {
 	SummonCooldown int
 	// PillagerCharge 是掠夺者弩箭装填剩余 tick（原版弩装填 25 tick）；
 	// RavagerChargeTicks/Cooldown 与方向用于劫掠兽冲撞状态。
-	PillagerCharge        int
-	RavagerChargeTicks    int
-	RavagerChargeCooldown int
-	RavagerChargeDirX     float64
-	RavagerChargeDirZ     float64
+	PillagerCharge int
 	// ShulkerTeleportCooldown 是潜影贝距离下一次可尝试传送的剩余 tick
 	// （受击传送与失支撑传送共用，见 shulker.go）。
 	ShulkerTeleportCooldown int
 	// ShulkerPeek 是 Shulker.DATA_PEEK_ID 的开壳进度（0–100），由 Brain
 	// FIGHT/IDLE 活动推进并在变化时同步元数据。
 	ShulkerPeek byte
-	// RavagerAttackTick/RavagerStunTick/RavagerRoarTick 对应原版 Ravager
-	// 的 attackTick/stunnedTick/roarTick（1.21.11 反编译常量 10/40/20）。
-	RavagerAttackTick int
-	RavagerStunTick   int
-	RavagerRoarTick   int
 	// SilverfishWakeTicks 是蠹虫“唤醒同伴”的剩余倒计时（原版 daf$b /
 	// SilverfishWakeUpFriendsGoal）：受击时置为 20，归零时扫描附近的
 	// infested 方块并生成蠹虫（见 silverfish.go）。
@@ -1531,23 +1514,6 @@ type mob struct {
 	// SheepColor 是羊的羊毛 DyeColor ID（0 white … 15 black，原版
 	// Sheep.DATA_WOOL_ID 索引 17 Byte）；剪毛与繁殖按该颜色结算。
 	SheepColor uint8
-	// BeeNectar/BeeStay/BeeCooldown/BeeTarget* 是蜜蜂授粉与归巢状态。
-	// BeeTarget 为花朵或蜂巢坐标；BeeStay 表示在蜂巢内停留的剩余 tick。
-	BeeNectar   bool
-	BeeStay     int
-	BeeCooldown int
-	BeeTargetX  float64
-	BeeTargetY  float64
-	BeeTargetZ  float64
-	// BeeStung/BeeStingTicks 记录蜜蜂已蜇刺（失去螫针）与距死亡的剩余 tick。
-	BeeStung      bool
-	BeeStingTicks int
-	// SnifferState/SnifferTicks/SnifferCooldown 是嗅探兽的挖掘循环状态
-	// （原版 Sniffer.State：空闲/嗅探/挖掘）。SnifferTicks 是当前状态的
-	// 剩余 tick，SnifferCooldown 是距离下一次可挖掘的剩余 tick。
-	SnifferState    snifferState
-	SnifferTicks    int
-	SnifferCooldown int
 	// Angry 标记末影人是否已被激怒（被注视或受击后敌视玩家）。
 	Angry bool
 	// HurtByName/HurtByTicks 记录最近一次近战攻击者的玩家名与仇恨剩余
@@ -1564,16 +1530,6 @@ type mob struct {
 	TargetName string
 	// LifeTicks 是唤魔者召唤的恼鬼剩余寿命（原版 Vex 约 60 秒）。
 	LifeTicks int
-	// Illusioner 法术状态对应原版 IllusionerMirrorSpellGoal /
-	// IllusionerBlindnessSpellGoal / SpellcasterIllager.SpellcasterUseSpellGoal：
-	// mirror/blindness 各自独立冷却，施法期间 spellCastingTickCount 非零并同步
-	// DATA_SPELL_CASTING_ID；warmup 为 adjustedTickDelay(20)=10，到 0 时结算。
-	IllusionerMirrorCooldown    int
-	IllusionerBlindnessCooldown int
-	IllusionerSpellCastTicks    int
-	IllusionerSpellWarmup       int
-	IllusionerSpellID           uint8
-	IllusionerLastBlindTargetID int32
 	// 鱼群 FollowFlockLeaderGoal / AbstractSchoolingFish 状态：LeaderID=0 表示
 	// 非跟随者；SchoolSize 仅领队维护（含自身，初始 1）；PathTicks=5 对应
 	// adjustedTickDelay(10) 的重新寻路间隔。
@@ -1585,17 +1541,6 @@ type mob struct {
 	SalmonVariant uint8
 	// ZombieEggBreak 是僵尸踩碎海龟蛋的破坏进度（Phase 2 遗留接线）。
 	ZombieEggBreak zombieTurtleEggBreakState
-	// PhantomTargetX/Y/Z、PhantomAnchor* 与角度/半径/高度/方向对应原版
-	// Phantom.PhantomCircleAroundAnchorGoal 的 moveTargetPoint / anchorPoint /
-	// 盘旋 memory；俯冲阶段由 PhantomAttackPhase 与 PhantomNextSweepTicks 驱动。
-	// PhantomFlags bit0=anchorSet、bit1=orbitActive。
-	PhantomTargetX, PhantomTargetY, PhantomTargetZ float64
-	PhantomAnchorX, PhantomAnchorY, PhantomAnchorZ int32
-	PhantomAngle, PhantomDistance, PhantomHeight   float32
-	PhantomClockwise                               float32
-	PhantomNextSweepTicks                          int32
-	PhantomAttackPhase                             uint8
-	PhantomFlags                                   uint8
 	// RaidCaptain 标记该生物是袭击波次/巡逻队生成的袭击队长（原版
 	// Raider 的 isCaptain）：每个波次只标记一只劫掠者，死亡时给击杀玩家
 	// 施加不祥之兆。该标记通过 Raider.DATA_IS_CAPTAIN 元数据同步给客户端
@@ -1655,6 +1600,7 @@ type mob struct {
 	Gossips                gossipContainer
 	LastGossipDecayTime    int64
 	LastVillagerGossipTime int64
+	GossipScanCooldown     int
 	// VillagerGossipName/Reputation/Ticks 是旧版单槽摘要字段，由 Gossips
 	// 同步维护，保留给既有测试与可观察状态。
 	VillagerGossipName       string
@@ -1685,6 +1631,14 @@ type mob struct {
 	IronGolemPatrolX, IronGolemPatrolZ float64
 	IronGolemPatrolSet                 bool
 	IronGolemPatrolWait                int
+
+	// 物种专属按需子状态指针（非对应物种保持 nil，见 mob_species_state.go）。
+	phantom    *mobPhantomState
+	illusioner *mobIllusionerState
+	dolphin    *mobDolphinState
+	sniffer    *mobSnifferState
+	bee        *mobBeeState
+	ravager    *mobRavagerState
 
 	// AI 是新 Goal/Selector 架构的每生物运行状态；legacy 生物保持 0。
 	AI mobAIState
@@ -1983,6 +1937,9 @@ type pendingAttack struct {
 	// disablesShield 表示这次命中来自持斧卫道士：正面命中格挡中的玩家时
 	// 先按原版禁用盾牌 5 秒，再结算伤害。
 	disablesShield bool
+	// damageComputed 表示 damage 已在持有 entityMu 时通过 mobAttackDamage
+	// 完成力量/虚弱修正，performMobAttack 无需在锁外解引用 source。
+	damageComputed bool
 }
 
 // pendingArrow 是一次待发射的骷髅箭矢（位置/目标为判定时的快照）。
@@ -2197,6 +2154,7 @@ func (s *Server) tickFrame(players []*session, simulateEntities bool) {
 	// 会一直积累；该路径只读取世界列表，不加载区块。
 	s.tickGeneratedEntities()
 	if simulateEntities {
+		s.tickRegions(players)
 		s.tickPhantomSpawns(players)
 		// 铁傀儡搭建：玩家附近的南瓜 + 铁块结构在原版中放下南瓜即生成铁傀儡，
 		// gmcs 没有方块放置回调，改为生物 tick 前按区块扫描检测（见 spawners.go）。
@@ -2275,6 +2233,7 @@ func (s *Server) tickFrame(players []*session, simulateEntities bool) {
 	// 兼容路径：旧的心脏生命实现可能登记待移除方块；1.21.11 的鸣骇者受击
 	// 只刷新裂纹计时，不会自动破坏心脏（见 creaking_heart.go）。
 	s.drainCreakingHeartBreaks()
+	s.flushPendingPaintingRefreshes()
 	// 延迟光照队列：按每帧 BFS 预算推进爆炸/批量修改的光照传播，并向
 	// 附近玩家补发 dirty chunk 的 Light Update（见 light_schedule.go）。
 	s.tickDeferredLight(players)
@@ -2980,7 +2939,7 @@ func mobSlotEquipmentPacket(m *mob, slot int) pendingPacket {
 func (s *Server) tickPandaEating(m *mob, packets *[]pendingPacket) bool {
 	sitting := m.PandaFlags&pandaFlagSitting != 0
 	held := m.Equipment[protocol.EquipmentMainHand]
-	scared := pandaVariant(m) == pandaGeneWorried && s.weather.thundering
+	scared := pandaVariant(m) == pandaGeneWorried && s.isThundering()
 	if m.PandaEatTicks == 0 && sitting && !scared && !held.IsEmpty() &&
 		s.nextRandom()%pandaEatStartChance == 0 {
 		// 起始 tick 置 1 后同 tick 递增到 2；只在递增后同步一次，避免先发
@@ -3122,7 +3081,7 @@ func (s *Server) tickWanderingTraderAvoidLocked(m *mob) bool {
 		return false
 	}
 	var threat *mob
-	best := math.Inf(1)
+	bestSq := math.Inf(1)
 	for _, other := range s.mobs {
 		if other == nil || other == m || other.Dead || other.Dim != m.Dim {
 			continue
@@ -3131,11 +3090,12 @@ func (s *Server) tickWanderingTraderAvoidLocked(m *mob) bool {
 		if !ok {
 			continue
 		}
-		distance := math.Hypot(other.X-m.X, other.Z-m.Z)
-		if distance > rangeLimit || distance >= best {
+		dx, dz := other.X-m.X, other.Z-m.Z
+		distSq := dx*dx + dz*dz
+		if distSq > rangeLimit*rangeLimit || distSq >= bestSq {
 			continue
 		}
-		best, threat = distance, other
+		bestSq, threat = distSq, other
 	}
 	if threat == nil {
 		return false
@@ -3186,6 +3146,34 @@ func (s *Server) tickWanderingTraderPotionLocked(m *mob) (mobEnvironment, bool) 
 }
 
 // tickMobs 更新全部生物：追击/游荡、攻击玩家、清理死亡与远离的生物。
+
+// buildMobTargetsByDim 在不持有 Server.entityMu 的前提下构建各维度玩家索敌快照。
+func buildMobTargetsByDim(players []*session, dst *[3][]mobTargetPlayer) *[3][]mobTargetPlayer {
+	for i := range dst {
+		dst[i] = dst[i][:0]
+	}
+	for _, player := range players {
+		if player == nil {
+			continue
+		}
+		x, y, z, _, _ := player.playerPosition()
+		dim := player.dimensionID()
+		if int(dim) >= len(dst) {
+			continue
+		}
+		dst[dim] = append(dst[dim], mobTargetPlayer{
+			player:     player,
+			dim:        dim,
+			x:          x,
+			y:          y,
+			z:          z,
+			attackable: player.canBeAttacked(),
+			invisible:  player.hasEffect(registry.MobEffectInvisibility),
+		})
+	}
+	return dst
+}
+
 func (s *Server) tickMobs(players []*session) {
 	if !s.mobsEnabled {
 		return
@@ -3233,6 +3221,7 @@ func (s *Server) tickMobs(players []*session) {
 	var copperPickups []pendingCopperPickup
 	var copperSources []pendingCopperSource
 	var copperDeliveries []pendingCopperDelivery
+	var copperScans []pendingCopperScan
 	// 铜傀儡完全氧化后的雕像转化在锁外写方块/广播，步骤同其它转化事件。
 	var copperStatues []pendingCopperGolemStatue
 	// 疣猪兽在主世界停留过久后转化为僵尸疣猪兽：锁内只排队，解锁后
@@ -3325,10 +3314,12 @@ func (s *Server) tickMobs(players []*session) {
 		scratch.riderDismounts = riderDismounts
 	}()
 
+	// Phase 1（无 entityMu 锁）：先读取在线玩家位置与状态构建维度分桶目标快照，
+	// 彻底消除 tickMobs 持有 entityMu 期间嵌套获取 player.stateMu 的锁耦合。
+	targetsByDim := buildMobTargetsByDim(players, &scratch.mobTargetsByDim)
+
+	// Phase 2（持有 entityMu 锁）：生物 AI 预计算与单帧状态推进。
 	s.entityMu.Lock()
-	// 没有生物也没有末影龙时，本帧没有任何实体逻辑可做。常见空服务器
-	// （未刷怪/生物已清空）不应为每名玩家加锁构建索敌快照；Boss 血条
-	// 仍需同步（清掉可能残留的旧血条）。
 	if len(s.mobs) == 0 && s.dragon == nil {
 		var beeHiveUpdates []containerKey
 		if len(s.pendingBeeHiveUpdates) > 0 {
@@ -3344,30 +3335,6 @@ func (s *Server) tickMobs(players []*session) {
 	}
 	scratch.mobQuery.reset()
 	defer scratch.mobQuery.deactivate()
-	// 玩家快照只构建一次：后续每只生物的内层循环复用。隐身状态在 tick
-	// 期间不会变化（玩家效果在本函数之前推进），因此无需逐生物加锁读取。
-	// 快照按维度分桶：生物只扫描同维度玩家，内层循环不再比较维度。
-	targetsByDim := &scratch.mobTargetsByDim
-	for i := range targetsByDim {
-		targetsByDim[i] = targetsByDim[i][:0]
-	}
-	for _, player := range players {
-		x, y, z, _, _ := player.playerPosition()
-		dim := player.dimensionID()
-		if int(dim) >= len(targetsByDim) {
-			// 未知维度：原逻辑下它也不会匹配任何生物的有效维度。
-			continue
-		}
-		targetsByDim[dim] = append(targetsByDim[dim], mobTargetPlayer{
-			player:     player,
-			dim:        dim,
-			x:          x,
-			y:          y,
-			z:          z,
-			attackable: player.canBeAttacked(),
-			invisible:  player.hasEffect(registry.MobEffectInvisibility),
-		})
-	}
 	simulationDistance := s.mobSimulationDistance()
 	aiBatchGen := s.prepareMobAIBatchLocked(targetsByDim, simulationDistance)
 	defer func() {
@@ -3483,6 +3450,14 @@ func (s *Server) tickMobs(players []*session) {
 					dim: m.Dim, x: m.X, y: m.Y + 0.5, z: m.Z, stack: m.CopperHeld,
 				})
 				m.CopperHeld = item.Empty()
+			}
+			if m.Kind == mobPiglin && !m.PiglinBarterResult.IsEmpty() && s.itemsEnabled {
+				// 猪灵在欣赏/交易期间死亡时掉落待返还物品或战利品，避免丢失。
+				allayDrops = append(allayDrops, pendingAllayDrop{
+					dim: m.Dim, x: m.X, y: m.Y + 0.5, z: m.Z, stack: m.PiglinBarterResult,
+				})
+				m.PiglinBarterResult = item.Empty()
+				m.PiglinBarterTicks = 0
 			}
 			if m.Kind == mobEnderman && m.CarriedBlock != 0 {
 				// 原版 Enderman.dropCustomDeathLoot：携带方块按方块战利品表
@@ -4014,7 +3989,7 @@ func (s *Server) tickMobs(players []*session) {
 			}
 			// 担心基因的熊猫在雷雨中坐下（原版 Panda.aiStep）。
 			sitting := m.PandaFlags&pandaFlagSitting != 0
-			wantSitting := pandaVariant(m) == pandaGeneWorried && s.weather.thundering && !pandaInWater
+			wantSitting := pandaVariant(m) == pandaGeneWorried && s.isThundering() && !pandaInWater
 			if sitting != wantSitting {
 				if wantSitting {
 					m.PandaFlags |= pandaFlagSitting
@@ -4422,8 +4397,8 @@ func (s *Server) tickMobs(players []*session) {
 		// 仍走下面的通用近战分支，只在生物目标更近时才优先攻击生物。
 		if m.Kind == mobZoglin {
 			if prey := s.zoglinPreyLocked(m); prey != nil {
-				preyDistance := math.Hypot(prey.X-m.X, prey.Z-m.Z)
-				if nearest == nil || preyDistance <= nearestDistance {
+				dx, dz := prey.X-m.X, prey.Z-m.Z
+				if nearest == nil || dx*dx+dz*dz <= nearestDistance*nearestDistance {
 					if handled, moved := s.tickZoglinPrey(mobWorld, m, prey, stats, &envs); handled {
 						if moved {
 							appendMobMove(m, mobWorld, &moves, &insides, &heads)
@@ -4482,6 +4457,7 @@ func (s *Server) tickMobs(players []*session) {
 				copperPickups:        copperPickups,
 				copperSources:        copperSources,
 				copperDeliveries:     copperDeliveries,
+				copperScans:          copperScans,
 				zombieEggBreaks:      zombieEggBreaks,
 				endermanCarryChanges: endermanCarryChanges, endermanBlockPlaces: endermanBlockPlaces,
 			}
@@ -4507,6 +4483,7 @@ func (s *Server) tickMobs(players []*session) {
 			copperPickups = ctx.q.copperPickups
 			copperSources = ctx.q.copperSources
 			copperDeliveries = ctx.q.copperDeliveries
+			copperScans = ctx.q.copperScans
 			zombieEggBreaks = ctx.q.zombieEggBreaks
 			endermanCarryChanges = ctx.q.endermanCarryChanges
 			endermanBlockPlaces = ctx.q.endermanBlockPlaces
@@ -4535,6 +4512,12 @@ func (s *Server) tickMobs(players []*session) {
 		beeHiveUpdates = append(beeHiveUpdates, s.pendingBeeHiveUpdates...)
 		s.pendingBeeHiveUpdates = s.pendingBeeHiveUpdates[:0]
 	}
+	for i := range attacks {
+		if attacks[i].source != nil && !attacks[i].roar {
+			attacks[i].damage = mobAttackDamage(attacks[i].source, attacks[i].damage)
+			attacks[i].damageComputed = true
+		}
+	}
 	s.entityMu.Unlock()
 	for _, hive := range beeHiveUpdates {
 		s.updateRedstoneAround(hive.dim, hive.x, hive.y, hive.z)
@@ -4554,6 +4537,9 @@ func (s *Server) tickMobs(players []*session) {
 	}
 	for _, delivery := range copperDeliveries {
 		s.deliverCopperHeld(delivery)
+	}
+	for _, scan := range copperScans {
+		s.resolveCopperScan(scan)
 	}
 	// Allay 到期投递：先在锁外尝试玩家物品栏（锁内只排队），再把未放下的
 	// 剩余物品生成到安全落点。
@@ -4882,7 +4868,7 @@ func (s *Server) performMobAttack(attack pendingAttack) {
 	}
 	position := [3]float64{attack.x, attack.y + 1, attack.z}
 	damage := attack.damage
-	if attack.source != nil && !attack.roar {
+	if !attack.damageComputed && attack.source != nil && !attack.roar {
 		// 咆哮伤害是固定的 6 点（原版直接 hurt(mobAttack, 6.0F)），
 		// 不参与力量/虚弱修正。
 		damage = mobAttackDamage(attack.source, damage)

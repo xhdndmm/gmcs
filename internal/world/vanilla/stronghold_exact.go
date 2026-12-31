@@ -553,8 +553,8 @@ func (e *shEmitter) placeBlock(lx, ly, lz int, state SurfaceBlock) {
 
 func (e *shEmitter) fillBox(x1, y1, z1, x2, y2, z2 int, boundary, inside SurfaceBlock, skipAir bool) {
 	for y := y1; y <= y2; y++ {
-		for x := x1; x <= x2; x++ {
-			for z := z1; z <= z2; z++ {
+		for z := z1; z <= z2; z++ {
+			for x := x1; x <= x2; x++ {
 				if skipAir && e.getBlock(x, y, z).IsAir() {
 					continue
 				}
@@ -605,8 +605,8 @@ func shSmoothStoneNext(random *legacyRandom, isEdge bool) SurfaceBlock {
 
 func (e *shEmitter) fillSmoothStone(x1, y1, z1, x2, y2, z2 int, skipAir bool, random *legacyRandom) {
 	for y := y1; y <= y2; y++ {
-		for x := x1; x <= x2; x++ {
-			for z := z1; z <= z2; z++ {
+		for z := z1; z <= z2; z++ {
+			for x := x1; x <= x2; x++ {
 				if skipAir && e.getBlock(x, y, z).IsAir() {
 					continue
 				}
@@ -619,8 +619,8 @@ func (e *shEmitter) fillSmoothStone(x1, y1, z1, x2, y2, z2 int, skipAir bool, ra
 
 func (e *shEmitter) maybeBox(random *legacyRandom, prob float32, x1, y1, z1, x2, y2, z2 int, boundary, inside SurfaceBlock) {
 	for y := y1; y <= y2; y++ {
-		for x := x1; x <= x2; x++ {
-			for z := z1; z <= z2; z++ {
+		for z := z1; z <= z2; z++ {
+			for x := x1; x <= x2; x++ {
 				if random.nextFloat() > prob {
 					continue
 				}

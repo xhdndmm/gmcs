@@ -39,6 +39,10 @@ func FuzzServerboundParsers(f *testing.F) {
 		ParseFinishConfigurationAck(data)
 		ParseConfigurationKeepAlive(data)
 		ParseConfigurationPong(data)
+		ParseAcceptCodeOfConduct(data)
+		ParseCookieResponse(data)
+		ParseCustomClickAction(data)
+		DecodeCustomClickAction(data)
 		ParseChunkBatchReceived(data)
 		ParsePlayKeepAlive(data)
 		ParseConfirmTeleportation(data)
@@ -67,6 +71,8 @@ func FuzzServerboundParsers(f *testing.F) {
 		ParseContainerClick(data)
 		ParseContainerClose(data)
 		ParseRenameItem(data)
+		ParseSetBeaconEffect(data)
+		ParseSlotItem(data)
 		ParseSelectTrade(data)
 		ParseTabCompleteRequest(data)
 		ParseChatCommand(data)
@@ -74,5 +80,38 @@ func FuzzServerboundParsers(f *testing.F) {
 		SkipNBT(data, 0)
 		ReadPacket(bytes.NewReader(data))
 		ReadPacketWithCompression(bytes.NewReader(data), 256)
+	})
+}
+
+// FuzzCompressedPacketFraming 针对数据包分帧与 zlib 压缩解码做专项模糊测试，
+// 验证恶意长度字段、截断流与损坏的压缩负载只能返回错误，绝不 panic 或 OOM。
+func FuzzCompressedPacketFraming(f *testing.F) {
+	f.Add([]byte{0x02, 0x00, 0x00}, int32(256))
+	f.Add([]byte{0x05, 0x01, 0x78, 0x9c, 0x03, 0x00}, int32(1))
+	f.Add([]byte{0xff, 0xff, 0xff, 0xff, 0x0f}, int32(64))
+	f.Fuzz(func(t *testing.T, data []byte, threshold int32) {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				t.Fatalf("panic in framing fuzz (threshold=%d): %v", threshold, recovered)
+			}
+		}()
+		_, _ = ReadPacket(bytes.NewReader(data))
+		_, _ = ReadPacketWithCompression(bytes.NewReader(data), threshold)
+	})
+}
+
+// FuzzComponentAndNBTDecoders 针对 1.21.11 物品组件与 NBT 跳过解析器做专项模糊测试。
+func FuzzComponentAndNBTDecoders(f *testing.F) {
+	f.Add([]byte{0x0a, 0x00}, int32(0))
+	f.Add([]byte{0x01, 0x02, 0x03, 0x04, 0x05}, int32(1))
+	f.Add(bytes.Repeat([]byte{0x0a}, 32), int32(12))
+	f.Fuzz(func(t *testing.T, data []byte, compID int32) {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				t.Fatalf("panic in component/NBT fuzz (compID=%d): %v", compID, recovered)
+			}
+		}()
+		_, _ = SkipNBT(data, 0)
+		_, _ = DecodeComponentPayload(data, 0, compID)
 	})
 }

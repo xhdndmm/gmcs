@@ -31,8 +31,9 @@ const (
 )
 
 const (
-	nbtMaxDepth    = 512
-	nbtMaxElements = 1 << 24
+	nbtMaxDepth             = 512
+	nbtMaxElements          = 1 << 24
+	nbtMaxDecompressedBytes = 16 << 20 // 16 MiB 结构模板解压上限
 )
 
 // nbtCompound 是 NBT 复合标签的通用表示。
@@ -47,9 +48,12 @@ func decodeNBT(raw []byte) (nbtCompound, error) {
 			return nil, fmt.Errorf("解压 NBT 失败：%w", err)
 		}
 		defer reader.Close()
-		payload, err := io.ReadAll(reader)
+		payload, err := io.ReadAll(io.LimitReader(reader, nbtMaxDecompressedBytes+1))
 		if err != nil {
 			return nil, fmt.Errorf("读取 NBT 失败：%w", err)
+		}
+		if len(payload) > nbtMaxDecompressedBytes {
+			return nil, fmt.Errorf("NBT 解压后体积超过上限 %d 字节", nbtMaxDecompressedBytes)
 		}
 		raw = payload
 	}
@@ -177,7 +181,17 @@ func (d *nbtDecoder) list(depth int) ([]any, error) {
 	if length < 0 || length > nbtMaxElements {
 		return nil, fmt.Errorf("NBT 列表长度非法：%d", length)
 	}
-	values := make([]any, 0, length)
+	if tag == nbtTagEnd && length > 0 {
+		return nil, fmt.Errorf("NBT 列表包含非法 TAG_End 元素，长度 %d", length)
+	}
+	if int64(length) > int64(d.remaining()) {
+		return nil, fmt.Errorf("NBT 列表长度 %d 超过剩余字节 %d", length, d.remaining())
+	}
+	initCap := int(length)
+	if initCap > 64 {
+		initCap = 64
+	}
+	values := make([]any, 0, initCap)
 	for i := int32(0); i < length; i++ {
 		value, err := d.value(tag, depth+1)
 		if err != nil {

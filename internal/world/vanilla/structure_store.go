@@ -7,6 +7,7 @@ package vanilla
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 )
@@ -193,12 +194,36 @@ func (s *structureStartStore) path(key structureStartKey) string {
 		fmt.Sprintf("%s_%d_%d_%d_%d.json", dimension, key.seed, key.set, key.originX, key.originZ))
 }
 
+const (
+	maxStructureStartFileBytes = 64 << 20
+	maxStructureBoxSpan        = 4096
+)
+
+func validDiskBox(minX, minY, minZ, maxX, maxY, maxZ int) bool {
+	return int64(maxX)-int64(minX) >= 0 && int64(maxX)-int64(minX) <= maxStructureBoxSpan &&
+		int64(maxY)-int64(minY) >= 0 && int64(maxY)-int64(minY) <= maxStructureBoxSpan &&
+		int64(maxZ)-int64(minZ) >= 0 && int64(maxZ)-int64(minZ) <= maxStructureBoxSpan
+}
+
+func validTemplateRotation(r int) bool {
+	return r >= int(rotateNone) && r <= int(rotateCounterClockwise90)
+}
+
 func (s *structureStartStore) load(key structureStartKey, runtime *structureRuntime) (*structureStart, bool) {
 	if s == nil || s.dir == "" {
 		return nil, false
 	}
-	raw, err := os.ReadFile(s.path(key))
+	f, err := os.Open(s.path(key))
 	if err != nil {
+		return nil, false
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxStructureStartFileBytes {
+		return nil, false
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxStructureStartFileBytes+1))
+	if err != nil || len(raw) > maxStructureStartFileBytes {
 		return nil, false
 	}
 	var disk diskStructureStart
@@ -210,6 +235,9 @@ func (s *structureStartStore) load(key structureStartKey, runtime *structureRunt
 		junctions: make([]structureJunction, 0, len(disk.Junctions)),
 	}
 	for _, item := range disk.Junctions {
+		if !validDiskBox(item.Owner[0], item.Owner[1], item.Owner[2], item.Owner[3], item.Owner[4], item.Owner[5]) {
+			return nil, false
+		}
 		start.junctions = append(start.junctions, structureJunction{
 			point: beardBox{
 				MinX: item.Point[0], MinY: item.Point[1], MinZ: item.Point[2],
@@ -222,6 +250,9 @@ func (s *structureStartStore) load(key structureStartKey, runtime *structureRunt
 		})
 	}
 	for _, item := range disk.Pieces {
+		if !validTemplateRotation(item.Rotation) {
+			return nil, false
+		}
 		piece := structurePiece{
 			name:              item.Name,
 			origin:            item.Origin,
@@ -241,6 +272,9 @@ func (s *structureStartStore) load(key structureStartKey, runtime *structureRunt
 		if len(item.BeardBoxes) > 0 {
 			piece.beardBoxes = make([]beardBox, 0, len(item.BeardBoxes))
 			for _, b := range item.BeardBoxes {
+				if !validDiskBox(b[0], b[1], b[2], b[3], b[4], b[5]) {
+					return nil, false
+				}
 				piece.beardBoxes = append(piece.beardBoxes, beardBox{MinX: b[0], MinY: b[1], MinZ: b[2], MaxX: b[3], MaxY: b[4], MaxZ: b[5]})
 			}
 		}
@@ -271,19 +305,28 @@ func (s *structureStartStore) load(key structureStartKey, runtime *structureRunt
 			restoreRuinedPortalPostProcess(&piece, *item.RuinedPortal)
 		}
 		if item.Fortress != nil {
+			ft := item.Fortress
+			if ft.Kind > uint8(fortStairsRoom) || ft.Dir > uint8(fortWest) ||
+				!validDiskBox(ft.MinX, ft.MinY, ft.MinZ, ft.MaxX, ft.MaxY, ft.MaxZ) {
+				return nil, false
+			}
 			piece.fortress = &fortressPieceData{
-				kind: fortPieceKind(item.Fortress.Kind),
-				dir:  fortDir(item.Fortress.Dir),
+				kind: fortPieceKind(ft.Kind),
+				dir:  fortDir(ft.Dir),
 				box: fortBox{
-					minX: item.Fortress.MinX, minY: item.Fortress.MinY, minZ: item.Fortress.MinZ,
-					maxX: item.Fortress.MaxX, maxY: item.Fortress.MaxY, maxZ: item.Fortress.MaxZ,
+					minX: ft.MinX, minY: ft.MinY, minZ: ft.MinZ,
+					maxX: ft.MaxX, maxY: ft.MaxY, maxZ: ft.MaxZ,
 				},
-				selfSeed: item.Fortress.SelfSeed,
-				hasChest: item.Fortress.HasChest,
+				selfSeed: ft.SelfSeed,
+				hasChest: ft.HasChest,
 			}
 		}
 		if item.Stronghold != nil {
 			sh := item.Stronghold
+			if sh.Kind > uint8(shFillerCorridor) || sh.Dir > uint8(fortWest) || sh.EntryDoor > uint8(shDoorIron) ||
+				!validDiskBox(sh.MinX, sh.MinY, sh.MinZ, sh.MaxX, sh.MaxY, sh.MaxZ) {
+				return nil, false
+			}
 			piece.stronghold = &strongholdPieceData{
 				kind: shPieceKind(sh.Kind), dir: fortDir(sh.Dir),
 				box:      fortBox{minX: sh.MinX, minY: sh.MinY, minZ: sh.MinZ, maxX: sh.MaxX, maxY: sh.MaxY, maxZ: sh.MaxZ},
@@ -294,8 +337,15 @@ func (s *structureStartStore) load(key structureStartKey, runtime *structureRunt
 		}
 		if item.Mineshaft != nil {
 			ms := item.Mineshaft
+			if ms.Kind > uint8(msStairs) || ms.Dir > uint8(fortWest) || ms.CrossDir > uint8(fortWest) ||
+				!validDiskBox(ms.MinX, ms.MinY, ms.MinZ, ms.MaxX, ms.MaxY, ms.MaxZ) {
+				return nil, false
+			}
 			var entrances []fortBox
 			for _, e := range ms.Entrances {
+				if !validDiskBox(e[0], e[1], e[2], e[3], e[4], e[5]) {
+					return nil, false
+				}
 				entrances = append(entrances, fortBox{minX: e[0], minY: e[1], minZ: e[2], maxX: e[3], maxY: e[4], maxZ: e[5]})
 			}
 			piece.mineshaft = &mineshaftPieceData{
@@ -307,6 +357,10 @@ func (s *structureStartStore) load(key structureStartKey, runtime *structureRunt
 		}
 		if item.Scattered != nil {
 			sc := item.Scattered
+			if sc.Kind < uint8(scatteredSwampHut) || sc.Kind > uint8(scatteredJungleTemple) || sc.Dir > uint8(fortWest) ||
+				!validDiskBox(sc.MinX, sc.MinY, sc.MinZ, sc.MaxX, sc.MaxY, sc.MaxZ) {
+				return nil, false
+			}
 			piece.scattered = &scatteredPieceData{
 				kind: scatteredPieceKind(sc.Kind), dir: fortDir(sc.Dir),
 				box:   fortBox{minX: sc.MinX, minY: sc.MinY, minZ: sc.MinZ, maxX: sc.MaxX, maxY: sc.MaxY, maxZ: sc.MaxZ},
@@ -316,6 +370,9 @@ func (s *structureStartStore) load(key structureStartKey, runtime *structureRunt
 		}
 		if item.Igloo != nil {
 			ig := item.Igloo
+			if !validTemplateRotation(ig.Rotation) {
+				return nil, false
+			}
 			piece.igloo = &iglooPieceData{
 				templateName: ig.TemplateName, pos: ig.Pos, rotation: templateRotation(ig.Rotation),
 				pivot: ig.Pivot, offset: ig.Offset, placedY: ig.PlacedY,
@@ -323,6 +380,9 @@ func (s *structureStartStore) load(key structureStartKey, runtime *structureRunt
 		}
 		if item.OceanRuin != nil {
 			orp := item.OceanRuin
+			if !validTemplateRotation(orp.Rotation) {
+				return nil, false
+			}
 			piece.oceanRuin = &oceanRuinPieceData{
 				templateName: orp.TemplateName, pos: orp.Pos, rotation: templateRotation(orp.Rotation),
 				integrity: orp.Integrity, isWarm: orp.IsWarm, isLarge: orp.IsLarge, seed: orp.Seed,

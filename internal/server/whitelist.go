@@ -196,6 +196,15 @@ func (s *Server) isWhitelistedPlayer(uuid [16]byte, name string) bool {
 		if _, ok := s.whitelistUUIDs[uuid]; ok {
 			return true
 		}
+		// 在线/Velocity 模式下，若白名单中已存在绑定了其他 UUID 的同名条目，拒绝按姓名回退绕过。
+		if s.config.OnlineMode || s.config.VelocityForwardingEnabled {
+			lower := strings.ToLower(strings.TrimSpace(name))
+			for _, boundName := range s.whitelistUUIDs {
+				if strings.ToLower(strings.TrimSpace(boundName)) == lower {
+					return false
+				}
+			}
+		}
 	}
 	_, ok := s.whitelistPlayers[strings.ToLower(strings.TrimSpace(name))]
 	return ok

@@ -30,6 +30,9 @@ func (s *Server) expandExecuteOn(executor *session, contexts []executeContext, r
 		}
 		related := s.executeRelatedEntities(current, relation, ctx.actor, executor)
 		for _, entity := range related {
+			if len(next) >= maxCommandForkCount {
+				return nil, fmt.Errorf("execute on 分支数量超过上限 %d", maxCommandForkCount)
+			}
 			child := ctx
 			if entity.kind == commandEntityPlayer && entity.player != nil {
 				child.actor = entity.player

@@ -334,14 +334,32 @@ func (s *Server) handleLecternButton(player *session, buttonID int32) {
 		// 原版 LecternMenu.clickMenuButton(BUTTON_TAKE_BOOK) 检查 player.mayBuild()
 		// （生存/创造模式可取书，冒险/旁观模式禁止）；与命令方块所需的
 		// canUseGameMasterBlocks（创造模式且具备 OP 权限）区分开。
-		if !s.canTakeLecternBook(player) {
+		if !s.canTakeLecternBook(player) || !s.lecternStillValid(player, state) {
 			return
 		}
 		_ = pages
-		book := state.removeBook()
+		state.mu.Lock()
+		dim, pos := state.dim, state.pos
+		state.mu.Unlock()
+
+		s.lecternMu.Lock()
+		var book item.Stack
+		if w := s.worldFor(dim); w != nil {
+			if entity, err := w.BlockEntityAt(pos[0], pos[1], pos[2]); err == nil && len(entity.Items) > 0 {
+				book = stackFromContainer(entity.Items[0])
+			}
+		}
+		_ = state.removeBook()
 		if book.IsEmpty() {
+			s.lecternMu.Unlock()
+			player.tryWrite(protocol.EncodeSetContainerSlot(player.windowID, player.windowState, lecternSlotBook, item.Empty().AppendSlot(nil)))
+			s.syncLecternPage(player, state)
 			return
 		}
+		s.setLecternBookState(player, state, false)
+		s.flushLectern(state)
+		s.lecternMu.Unlock()
+
 		if remaining, changed := player.inventory.Add(book); remaining > 0 {
 			left := book
 			left.Count = remaining
@@ -351,10 +369,7 @@ func (s *Server) handleLecternButton(player *session, buttonID int32) {
 				player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), player.inventory.Get(slot).AppendSlot(nil)))
 			}
 		}
-		s.setLecternBookState(player, state, false)
-		s.flushLectern(state)
-		player.tryWrite(protocol.EncodeSetContainerSlot(player.windowID, player.windowState, lecternSlotBook, item.Empty().AppendSlot(nil)))
-		s.syncLecternPage(player, state)
+		s.syncLecternWindowBook(dim, pos, item.Empty())
 	}
 }
 
@@ -749,12 +764,9 @@ func (s *Server) loomResultClick(player *session, b loomSlotBacking, working []i
 		if result.IsEmpty() {
 			return false
 		}
-		working := snapshotBacking(b)
-		remaining, _ := quickMoveArea(b, working, result, loomResultSlot+1, loomSlots, true)
-		if !remaining.IsEmpty() {
+		if !quickMoveAreaWhole(b, working, result, loomResultSlot+1, loomSlots, true) {
 			return false
 		}
-		applyWorking(b, loomResultSlot+1, working)
 		b.state.consume()
 		syncLoomInputs(working, b.state)
 		return true
@@ -786,7 +798,6 @@ func (s *Server) loomResultClick(player *session, b loomSlotBacking, working []i
 	case protocol.ClickModeThrow:
 		result := b.state.result()
 		if !result.IsEmpty() {
-			result = s.applyMapPostProcessing(player, result)
 			b.state.consume()
 			syncLoomInputs(working, b.state)
 			s.dropFromContainer(player, result)
@@ -1046,21 +1057,22 @@ func (s *Server) cartographyResultClick(player *session, b cartographySlotBackin
 		if result.IsEmpty() {
 			return false
 		}
-		// 先试排确认背包能容纳结果：取走失败时不能改变地图缩放/锁定。
-		trial := snapshotBacking(b)
-		remaining, _ := quickMoveArea(b, trial, result, cartographyResultSlot+1, cartographySlots, true)
-		if !remaining.IsEmpty() {
+		cleaned, flag, hasFlag := stripMapPostProcessing(result)
+		// 统一使用剥离组件后的副本试排与实放，成功后再提交地图缩放/锁定与广播。
+		trial := append([]item.Stack(nil), working...)
+		if !quickMoveAreaWhole(b, trial, cleaned, cartographyResultSlot+1, cartographySlots, true) {
 			return false
 		}
-		result = s.applyMapPostProcessing(player, result)
-		working := snapshotBacking(b)
-		remaining, _ = quickMoveArea(b, working, result, cartographyResultSlot+1, cartographySlots, true)
-		if !remaining.IsEmpty() {
+		if !quickMoveAreaWhole(b, working, cleaned, cartographyResultSlot+1, cartographySlots, true) {
 			return false
 		}
-		applyWorking(b, cartographyResultSlot+1, working)
 		b.state.consume()
 		syncCartographyInputs(working, b.state)
+		if hasFlag {
+			if id, ok := result.MapID(); ok {
+				s.commitMapPostProcessing(player, id, flag, cleaned)
+			}
+		}
 		return true
 	}
 	switch click.Mode {
@@ -1069,17 +1081,22 @@ func (s *Server) cartographyResultClick(player *session, b cartographySlotBackin
 		if result.IsEmpty() {
 			return cursor
 		}
+		cleaned, flag, hasFlag := stripMapPostProcessing(result)
 		switch {
 		case cursor.IsEmpty():
-			cursor = s.applyMapPostProcessing(player, result)
-		case cursor.ItemID == result.ItemID && cursor.Count+result.Count <= cursor.MaxStack() && cursor.SameKind(result):
-			result = s.applyMapPostProcessing(player, result)
-			cursor.Count += result.Count
+			cursor = cleaned
+		case cursor.ItemID == cleaned.ItemID && cursor.Count+cleaned.Count <= cursor.MaxStack() && cursor.SameKind(cleaned):
+			cursor.Count += cleaned.Count
 		default:
 			return cursor
 		}
 		b.state.consume()
 		syncCartographyInputs(working, b.state)
+		if hasFlag {
+			if id, ok := result.MapID(); ok {
+				s.commitMapPostProcessing(player, id, flag, cleaned)
+			}
+		}
 		return cursor
 	case protocol.ClickModeQuickMove:
 		for i := 0; i < 64; i++ {
@@ -1091,10 +1108,15 @@ func (s *Server) cartographyResultClick(player *session, b cartographySlotBackin
 	case protocol.ClickModeThrow:
 		result := b.state.result()
 		if !result.IsEmpty() {
-			result = s.applyMapPostProcessing(player, result)
+			cleaned, flag, hasFlag := stripMapPostProcessing(result)
 			b.state.consume()
 			syncCartographyInputs(working, b.state)
-			s.dropFromContainer(player, result)
+			if hasFlag {
+				if id, ok := result.MapID(); ok {
+					s.commitMapPostProcessing(player, id, flag, cleaned)
+				}
+			}
+			s.dropFromContainer(player, cleaned)
 		}
 		return cursor
 	}
@@ -1132,6 +1154,9 @@ func (s *Server) closeAllWindows(player *session) {
 	}
 	if player.getLectern() != nil {
 		s.closeLectern(player, false)
+	}
+	if player.getOpenEnder() {
+		s.closeEnderChest(player, false)
 	}
 }
 

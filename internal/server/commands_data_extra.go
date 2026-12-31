@@ -13,6 +13,52 @@ import (
 	"gmcs/internal/world"
 )
 
+const (
+	maxCommandPassengerDepth     = 8
+	maxCommandPassengersPerLevel = 16
+	maxCommandPassengersTotal    = 64
+)
+
+// validateCommandPassengersList 递归校验 Passengers 列表的嵌套深度、
+// 单层元素上限与整棵乘客树的总实体数上限。
+func validateCommandPassengersList(raw string, depth int, remaining *int) error {
+	if depth >= maxCommandPassengerDepth {
+		return fmt.Errorf("Passengers 嵌套过深")
+	}
+	raw = strings.TrimSpace(raw)
+	if len(raw) < 2 || raw[0] != '[' || raw[len(raw)-1] != ']' {
+		return fmt.Errorf("Passengers 必须是列表")
+	}
+	body := strings.TrimSpace(raw[1 : len(raw)-1])
+	if body == "" {
+		return nil
+	}
+	parts := splitTopLevel(body, ',')
+	if len(parts) > maxCommandPassengersPerLevel {
+		return fmt.Errorf("Passengers 单层数量过多：%d（上限 %d）", len(parts), maxCommandPassengersPerLevel)
+	}
+	for _, part := range parts {
+		if *remaining <= 0 {
+			return fmt.Errorf("Passengers 总实体数超过上限（%d）", maxCommandPassengersTotal)
+		}
+		*remaining--
+		compound := strings.TrimSpace(part)
+		if len(compound) < 2 || compound[0] != '{' || compound[len(compound)-1] != '}' {
+			return fmt.Errorf("Passengers 元素必须是复合值")
+		}
+		fields, err := parseSimpleSNBT(compound)
+		if err != nil {
+			return fmt.Errorf("Passengers 解析失败：%w", err)
+		}
+		if nested := snbtFieldValue(fields, "Passengers"); nested != "" {
+			if err := validateCommandPassengersList(nested, depth+1, remaining); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // setCommandExtraEntityField 处理 /data merge|modify|remove entity 中
 // 与实体类型相关的更多原版 NBT 字段（Motion/Age/PickupDelay/fuse/
 // Fire/PortalCooldown/TicksFrozen，以及物品实体与物品展示框的 Item、
@@ -124,6 +170,7 @@ func (s *Server) setCommandExtraEntityField(entity commandEntity, key, value, ac
 		if action != "set" {
 			return true, fmt.Errorf("Motion 只支持 set 操作")
 		}
+		vx, vy, vz := storedVelocity(values[0]), storedVelocity(values[1]), storedVelocity(values[2])
 		s.entityMu.Lock()
 		switch entity.kind {
 		case commandEntityMob:
@@ -132,42 +179,42 @@ func (s *Server) setCommandExtraEntityField(entity commandEntity, key, value, ac
 				s.entityMu.Unlock()
 				return true, fmt.Errorf("实体已不存在")
 			}
-			m.MotionX, m.MotionY, m.MotionZ = values[0], values[1], values[2]
+			m.MotionX, m.MotionY, m.MotionZ = vx, vy, vz
 		case commandEntityItem:
 			e := s.items[entity.id]
 			if e == nil || e != entity.item {
 				s.entityMu.Unlock()
 				return true, fmt.Errorf("实体已不存在")
 			}
-			e.VelX, e.VelY, e.VelZ = values[0], values[1], values[2]
+			e.VelX, e.VelY, e.VelZ = vx, vy, vz
 		case commandEntityArrow:
 			e := s.arrows[entity.id]
 			if e == nil || e != entity.arrow {
 				s.entityMu.Unlock()
 				return true, fmt.Errorf("实体已不存在")
 			}
-			e.VelX, e.VelY, e.VelZ = values[0], values[1], values[2]
+			e.VelX, e.VelY, e.VelZ = vx, vy, vz
 		case commandEntityXPOrb:
 			e := s.xpOrbs[entity.id]
 			if e == nil || e != entity.xpOrb {
 				s.entityMu.Unlock()
 				return true, fmt.Errorf("实体已不存在")
 			}
-			e.VelX, e.VelY, e.VelZ = values[0], values[1], values[2]
+			e.VelX, e.VelY, e.VelZ = vx, vy, vz
 		case commandEntityTNT:
 			e := s.tnts[entity.id]
 			if e == nil || e != entity.tnt {
 				s.entityMu.Unlock()
 				return true, fmt.Errorf("实体已不存在")
 			}
-			e.VelX, e.VelY, e.VelZ = values[0], values[1], values[2]
+			e.VelX, e.VelY, e.VelZ = vx, vy, vz
 		case commandEntityVehicle:
 			e := s.vehicles[entity.id]
 			if e == nil || e != entity.vehicle {
 				s.entityMu.Unlock()
 				return true, fmt.Errorf("实体已不存在")
 			}
-			e.VelX, e.VelY, e.VelZ = values[0], values[1], values[2]
+			e.VelX, e.VelY, e.VelZ = vx, vy, vz
 		default:
 			s.entityMu.Unlock()
 			return true, fmt.Errorf("该实体没有 Motion 字段")
@@ -226,7 +273,7 @@ func (s *Server) setCommandExtraEntityField(entity commandEntity, key, value, ac
 		default:
 			return true, fmt.Errorf("该实体没有 Passengers 字段")
 		}
-		if entity.nbtDepth >= 8 {
+		if entity.nbtDepth >= maxCommandPassengerDepth {
 			return true, fmt.Errorf("Passengers 嵌套过深")
 		}
 		raw := strings.TrimSpace(value)
@@ -236,6 +283,10 @@ func (s *Server) setCommandExtraEntityField(entity commandEntity, key, value, ac
 		body := strings.TrimSpace(raw[1 : len(raw)-1])
 		if body == "" {
 			return true, nil
+		}
+		remaining := maxCommandPassengersTotal
+		if err := validateCommandPassengersList(raw, entity.nbtDepth, &remaining); err != nil {
+			return true, err
 		}
 		parts := splitTopLevel(body, ',')
 		var spawned []*mob

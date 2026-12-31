@@ -70,6 +70,8 @@ const (
 	gossipEverlastingReputation = 20
 	gossipTradeReputation       = 2
 	gossipDiscardThreshold      = 2
+	gossipMaxTargets            = 64
+	gossipScanCooldownTicks     = 40
 	gossipDecayTicks            = 24000
 	gossipTransferCooldownTicks = 1200
 	gossipTransferMaxCount      = 10
@@ -100,6 +102,9 @@ func (g *gossipContainer) getOrCreate(target string) *gossipTargetEntries {
 	}
 	entry := g.entries[target]
 	if entry == nil {
+		if len(g.entries) >= gossipMaxTargets {
+			return nil
+		}
 		entry = &gossipTargetEntries{}
 		g.entries[target] = entry
 	}
@@ -114,6 +119,9 @@ func (g *gossipContainer) add(target string, typ gossipType, amount int) {
 	}
 	info := gossipTypes[typ]
 	entry := g.getOrCreate(target)
+	if entry == nil {
+		return
+	}
 	oldValue := entry.values[typ]
 	newValue := oldValue + amount
 	if newValue > info.max {
@@ -234,6 +242,9 @@ func (g *gossipContainer) putAll(other *gossipContainer) {
 	}
 	for target, entry := range other.entries {
 		dst := g.getOrCreate(target)
+		if dst == nil {
+			continue
+		}
 		for typ := gossipType(0); typ < gossipTypeCount; typ++ {
 			if entry.values[typ] >= gossipDiscardThreshold {
 				dst.values[typ] = entry.values[typ]
@@ -254,7 +265,7 @@ func (g *gossipContainer) copy() gossipContainer {
 // transferFrom 从 source 按加权随机选择最多 maxCount 条 gossip，减去传播
 // 衰减后合并（同类型取新旧最大值），返回被选中的条数。
 func (g *gossipContainer) transferFrom(source *gossipContainer, random func() uint64, maxCount int) int {
-	if g == nil || source == nil || maxCount <= 0 {
+	if g == nil || source == nil || random == nil || maxCount <= 0 {
 		return 0
 	}
 	var entryBuf [32]gossipEntry
@@ -323,6 +334,9 @@ func (g *gossipContainer) transferFrom(source *gossipContainer, random func() ui
 			continue
 		}
 		target := g.getOrCreate(entry.target)
+		if target == nil {
+			continue
+		}
 		if decayed > target.values[entry.typ] {
 			target.values[entry.typ] = decayed
 		}
@@ -357,7 +371,9 @@ func mobGossipTarget(m *mob) (key, name string) {
 		return "", ""
 	}
 	key = gossipKeyFromUUID(m.UUID)
-	name = mobKinds[m.Kind].name
+	if int(m.Kind) >= 0 && int(m.Kind) < len(mobKinds) {
+		name = mobKinds[m.Kind].name
+	}
 	if key == "" {
 		if name != "" {
 			key = "mob:" + name
@@ -499,6 +515,11 @@ func (s *Server) tickVillagerGossipStateLocked(m *mob) {
 	if mobGossipSpreadBlocked(m) {
 		return
 	}
+	if m.GossipScanCooldown > 0 {
+		m.GossipScanCooldown--
+		return
+	}
+	spread := false
 	for _, other := range s.mobs {
 		if other == nil || other == m || other.Dead || other.Kind != mobVillager || other.Dim != m.Dim {
 			continue
@@ -531,6 +552,10 @@ func (s *Server) tickVillagerGossipStateLocked(m *mob) {
 		m.LastVillagerGossipTime = now
 		other.LastVillagerGossipTime = now
 		syncVillagerGossipSummaryLocked(m, "")
+		spread = true
 		break
+	}
+	if !spread {
+		m.GossipScanCooldown = gossipScanCooldownTicks
 	}
 }

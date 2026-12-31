@@ -4,7 +4,10 @@
 
 package protocol
 
-import "fmt"
+import (
+	"fmt"
+	"math"
+)
 
 // 载具相关数据包（1.21.11 protocol 774）。
 //
@@ -65,6 +68,13 @@ func ParseMoveVehicle(packet []byte) (MoveVehicle, error) {
 	}
 	if offset != len(packet) {
 		return MoveVehicle{}, fmt.Errorf("move vehicle packet has %d trailing bytes", len(packet)-offset)
+	}
+	if math.IsNaN(result.X) || math.IsInf(result.X, 0) ||
+		math.IsNaN(result.Y) || math.IsInf(result.Y, 0) ||
+		math.IsNaN(result.Z) || math.IsInf(result.Z, 0) ||
+		math.IsNaN(float64(result.Yaw)) || math.IsInf(float64(result.Yaw), 0) ||
+		math.IsNaN(float64(result.Pitch)) || math.IsInf(float64(result.Pitch), 0) {
+		return MoveVehicle{}, fmt.Errorf("move vehicle packet has non-finite coordinates or rotation")
 	}
 	return result, nil
 }

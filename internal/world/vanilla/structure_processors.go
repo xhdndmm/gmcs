@@ -166,22 +166,124 @@ func agedBlockState(state SurfaceBlock, mossiness float32, random *legacyRandom)
 
 // applyProcessorList 对模板做一份副本并应用 processor_list。
 // 支持 block_rot / protected_blocks / block_ignore / rule / capped(rule)。
-func (r *structureRuntime) applyProcessorList(template *structureTemplate, name string, random *legacyRandom) *structureTemplate {
-	if name == "" {
-		return template
+type parsedProcessor struct {
+	kind             string
+	rottable         map[string]struct{}
+	integrity        float32
+	protected        map[string]struct{}
+	ignored          map[string]struct{}
+	mossiness        float32
+	gravityHeightmap string
+	gravityOffset    int
+	rules            []processorRule
+}
+
+type parsedProcessorList struct {
+	processors []parsedProcessor
+}
+
+func (r *structureRuntime) parsedProcessors(name string) (*parsedProcessorList, bool) {
+	r.processorMu.RLock()
+	if r.processorCache != nil {
+		if cached, ok := r.processorCache[name]; ok {
+			r.processorMu.RUnlock()
+			return cached, cached != nil
+		}
 	}
+	r.processorMu.RUnlock()
+
 	raw, ok := r.data.ProcessorList(name)
 	if !ok {
-		return template
+		r.processorMu.Lock()
+		if r.processorCache == nil {
+			r.processorCache = make(map[string]*parsedProcessorList)
+		}
+		r.processorCache[name] = nil
+		r.processorMu.Unlock()
+		return nil, false
 	}
 	var encoded encodedProcessorList
 	if err := json.Unmarshal(raw, &encoded); err != nil {
 		// 原版 StructureProcessorType.DIRECT_CODEC 也接受裸数组形式。
 		var bare []encodedProcessor
 		if bareErr := json.Unmarshal(raw, &bare); bareErr != nil {
-			return template
+			r.processorMu.Lock()
+			if r.processorCache == nil {
+				r.processorCache = make(map[string]*parsedProcessorList)
+			}
+			r.processorCache[name] = nil
+			r.processorMu.Unlock()
+			return nil, false
 		}
 		encoded.Processors = bare
+	}
+	parsed := &parsedProcessorList{
+		processors: make([]parsedProcessor, 0, len(encoded.Processors)),
+	}
+	for _, processor := range encoded.Processors {
+		kind := qualify(processor.Type)
+		item := parsedProcessor{
+			kind:      kind,
+			integrity: processor.Integrity,
+			mossiness: processor.Mossiness,
+		}
+		switch kind {
+		case "minecraft:block_rot":
+			rottable := map[string]struct{}{}
+			var single string
+			if json.Unmarshal(processor.Rottable, &single) == nil {
+				rottable[qualify(single)] = struct{}{}
+			} else {
+				var many []string
+				if json.Unmarshal(processor.Rottable, &many) == nil {
+					for _, block := range many {
+						rottable[qualify(block)] = struct{}{}
+					}
+				}
+			}
+			item.rottable = rottable
+		case "minecraft:protected_blocks":
+			item.protected = parseBlockList(processor.Value)
+		case "minecraft:block_ignore":
+			item.ignored = parseBlockList(processor.Blocks)
+		case "minecraft:gravity":
+			item.gravityHeightmap = strings.ToUpper(processor.Heightmap)
+			item.gravityOffset = processor.Offset
+		case "minecraft:rule":
+			item.rules = parseProcessorRules(processor.Rules, 0)
+		case "minecraft:capped":
+			var delegate encodedProcessor
+			if err := json.Unmarshal(processor.Delegate, &delegate); err != nil {
+				continue
+			}
+			if qualify(delegate.Type) == "minecraft:rule" {
+				item.rules = parseProcessorRules(delegate.Rules, int(processor.Limit))
+			} else {
+				continue
+			}
+		}
+		parsed.processors = append(parsed.processors, item)
+	}
+	r.processorMu.Lock()
+	if r.processorCache == nil {
+		r.processorCache = make(map[string]*parsedProcessorList)
+	}
+	if existing, ok := r.processorCache[name]; ok {
+		r.processorMu.Unlock()
+		return existing, existing != nil
+	}
+	r.processorCache[name] = parsed
+	r.processorMu.Unlock()
+	return parsed, true
+}
+
+func (r *structureRuntime) applyProcessorList(template *structureTemplate, name string, random *legacyRandom) *structureTemplate {
+	if name == "" {
+		return template
+	}
+	list, ok := r.parsedProcessors(name)
+	if !ok {
+		return template
 	}
 	clone := &structureTemplate{
 		Size:             template.Size,
@@ -198,47 +300,33 @@ func (r *structureRuntime) applyProcessorList(template *structureTemplate, name 
 	if len(template.Palettes) > 0 {
 		clone.Palettes = append([][]SurfaceBlock(nil), template.Palettes...)
 	}
-	for _, processor := range encoded.Processors {
-		switch qualify(processor.Type) {
+	for _, processor := range list.processors {
+		switch processor.kind {
 		case "minecraft:block_rot":
-			rottable := map[string]struct{}{}
-			var single string
-			if json.Unmarshal(processor.Rottable, &single) == nil {
-				rottable[qualify(single)] = struct{}{}
-			} else {
-				var many []string
-				if json.Unmarshal(processor.Rottable, &many) == nil {
-					for _, block := range many {
-						rottable[qualify(block)] = struct{}{}
-					}
-				}
-			}
 			for i := range clone.Blocks {
 				if clone.Blocks[i].State < 0 || clone.Blocks[i].State >= len(clone.Palette) {
 					continue
 				}
 				block := clone.Palette[clone.Blocks[i].State]
-				if !processorMatches(rottable, block.Name) {
+				if !processorMatches(processor.rottable, block.Name) {
 					continue
 				}
-				if random.nextFloat() > processor.Integrity {
+				if random.nextFloat() > processor.integrity {
 					clone.Blocks[i].State = -1
 				}
 			}
 		case "minecraft:protected_blocks":
 			// 原版 ProtectedBlockProcessor 在放置时检查世界已有方块是否命中
 			// value 标签；命中则保留世界方块，绝不能预先删除模板方块。
-			protected := parseBlockList(processor.Value)
-			if len(protected) > 0 {
-				clone.protectedBlocks = append(clone.protectedBlocks, protected)
+			if len(processor.protected) > 0 {
+				clone.protectedBlocks = append(clone.protectedBlocks, processor.protected)
 			}
 		case "minecraft:block_ignore":
-			ignored := parseBlockList(processor.Blocks)
 			for i := range clone.Blocks {
 				if clone.Blocks[i].State < 0 || clone.Blocks[i].State >= len(clone.Palette) {
 					continue
 				}
-				if processorMatches(ignored, clone.Palette[clone.Blocks[i].State].Name) {
+				if processorMatches(processor.ignored, clone.Palette[clone.Blocks[i].State].Name) {
 					clone.Blocks[i].State = -1
 				}
 			}
@@ -247,7 +335,7 @@ func (r *structureRuntime) applyProcessorList(template *structureTemplate, name 
 				if clone.Blocks[i].State < 0 || clone.Blocks[i].State >= len(clone.Palette) {
 					continue
 				}
-				next, ok := agedBlockState(clone.Palette[clone.Blocks[i].State], processor.Mossiness, random)
+				next, ok := agedBlockState(clone.Palette[clone.Blocks[i].State], processor.mossiness, random)
 				if !ok {
 					continue
 				}
@@ -281,19 +369,13 @@ func (r *structureRuntime) applyProcessorList(template *structureTemplate, name 
 		case "minecraft:lava_submerged_block":
 			clone.lavaSubmerged = true
 		case "minecraft:gravity":
-			clone.gravityHeightmap = strings.ToUpper(processor.Heightmap)
-			clone.gravityOffset = processor.Offset
+			clone.gravityHeightmap = processor.gravityHeightmap
+			clone.gravityOffset = processor.gravityOffset
 		case "minecraft:nop":
 			// 无操作占位处理器。
-		case "minecraft:rule":
-			clone.rules = append(clone.rules, parseProcessorRules(processor.Rules, 0)...)
-		case "minecraft:capped":
-			var delegate encodedProcessor
-			if err := json.Unmarshal(processor.Delegate, &delegate); err != nil {
-				continue
-			}
-			if qualify(delegate.Type) == "minecraft:rule" {
-				clone.rules = append(clone.rules, parseProcessorRules(delegate.Rules, int(processor.Limit))...)
+		case "minecraft:rule", "minecraft:capped":
+			if len(processor.rules) > 0 {
+				clone.rules = append(clone.rules, processor.rules...)
 			}
 		}
 	}
@@ -490,7 +572,16 @@ func parseProcessorRules(encoded []encodedRule, limit int) []processorRule {
 	return rules
 }
 
+const maxRuleTestDepth = 32
+
 func parseRuleTestSpec(encoded encodedRuleTest) *ruleTestSpec {
+	return parseRuleTestSpecDepth(encoded, 0)
+}
+
+func parseRuleTestSpecDepth(encoded encodedRuleTest, depth int) *ruleTestSpec {
+	if depth >= maxRuleTestDepth {
+		return nil
+	}
 	if encoded.PredicateType == "" && encoded.Block == "" && encoded.Tag == "" &&
 		len(encoded.Rules) == 0 && encoded.Rule == nil && encoded.MinInclusive == nil &&
 		encoded.MaxInclusive == nil && encoded.MinY == nil && encoded.MaxY == nil {
@@ -511,33 +602,40 @@ func parseRuleTestSpec(encoded encodedRuleTest) *ruleTestSpec {
 		spec.MaxInclusive = encoded.MaxY
 	}
 	for _, child := range encoded.Rules {
-		if converted := parseRuleTestSpec(child); converted != nil {
+		if converted := parseRuleTestSpecDepth(child, depth+1); converted != nil {
 			spec.Rules = append(spec.Rules, *converted)
 		}
 	}
 	if encoded.Rule != nil {
-		spec.Rule = parseRuleTestSpec(*encoded.Rule)
+		spec.Rule = parseRuleTestSpecDepth(*encoded.Rule, depth+1)
 	}
 	return spec
 }
 
 func ruleTestMatches(spec *ruleTestSpec, block SurfaceBlock, x, y, z int, random *legacyRandom) bool {
+	return ruleTestMatchesDepth(spec, block, x, y, z, random, 0)
+}
+
+func ruleTestMatchesDepth(spec *ruleTestSpec, block SurfaceBlock, x, y, z int, random *legacyRandom, depth int) bool {
 	if spec == nil {
 		return true
+	}
+	if depth >= maxRuleTestDepth {
+		return false
 	}
 	switch spec.Type {
 	case "minecraft:always_true":
 		return true
 	case "minecraft:all_of":
 		for i := range spec.Rules {
-			if !ruleTestMatches(&spec.Rules[i], block, x, y, z, random) {
+			if !ruleTestMatchesDepth(&spec.Rules[i], block, x, y, z, random, depth+1) {
 				return false
 			}
 		}
 		return true
 	case "minecraft:any_of":
 		for i := range spec.Rules {
-			if ruleTestMatches(&spec.Rules[i], block, x, y, z, random) {
+			if ruleTestMatchesDepth(&spec.Rules[i], block, x, y, z, random, depth+1) {
 				return true
 			}
 		}
@@ -546,7 +644,7 @@ func ruleTestMatches(spec *ruleTestSpec, block SurfaceBlock, x, y, z int, random
 		if spec.Rule == nil {
 			return false
 		}
-		return !ruleTestMatches(spec.Rule, block, x, y, z, random)
+		return !ruleTestMatchesDepth(spec.Rule, block, x, y, z, random, depth+1)
 	case "minecraft:height_match":
 		if spec.MinInclusive != nil && y < *spec.MinInclusive {
 			return false

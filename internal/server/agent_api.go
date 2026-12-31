@@ -5,9 +5,11 @@
 package server
 
 import (
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"math"
+	"net"
 	"net/http"
 	"sort"
 	"strconv"
@@ -16,6 +18,36 @@ import (
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
+
+const (
+	// agentMaxStepTicks 限制单次 HTTP/动作推进的最大游戏刻数，防止单请求长期阻塞主线程。
+	agentMaxStepTicks = 1000
+	// maxVirtualAgents 限制同时注册的虚拟 Agent 上限，防止内存无限增长。
+	maxVirtualAgents = 256
+	// maxAgentSnapshots 限制内存快照池上限，超限时按 FIFO 自动淘汰最旧快照。
+	maxAgentSnapshots = 32
+)
+
+func isFiniteFloat64(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0)
+}
+
+func isFiniteFloat32(v float32) bool {
+	return isFiniteFloat64(float64(v))
+}
+
+func isLoopbackRemoteAddr(remoteAddr string) bool {
+	host := strings.TrimSpace(remoteAddr)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.Trim(host, "[]")
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
 
 // VirtualAgent 是无需真实客户端 TCP/渲染接入的轻量级虚拟 AI Agent 会话状态。
 type VirtualAgent struct {
@@ -96,6 +128,15 @@ func (s *Server) SpawnAgent(id string, x, y, z float64) *VirtualAgent {
 	if id == "" {
 		id = "agent-0"
 	}
+	if !isFiniteFloat64(x) {
+		x = 0
+	}
+	if !isFiniteFloat64(y) {
+		y = 64
+	}
+	if !isFiniteFloat64(z) {
+		z = 0
+	}
 	agent := &VirtualAgent{
 		ID:        id,
 		Dimension: world.DimensionOverworld,
@@ -109,6 +150,15 @@ func (s *Server) SpawnAgent(id string, x, y, z float64) *VirtualAgent {
 	s.agentMu.Lock()
 	if s.agents == nil {
 		s.agents = make(map[string]*VirtualAgent)
+	}
+	_, exists := s.agents[id]
+	if !exists {
+		for len(s.agents) >= maxVirtualAgents && len(s.agentOrder) > 0 {
+			oldest := s.agentOrder[0]
+			s.agentOrder = s.agentOrder[1:]
+			delete(s.agents, oldest)
+		}
+		s.agentOrder = append(s.agentOrder, id)
 	}
 	s.agents[id] = agent
 	s.agentMu.Unlock()
@@ -131,6 +181,12 @@ func (s *Server) GetAgent(id string) (VirtualAgent, bool) {
 func (s *Server) RemoveAgent(id string) {
 	s.agentMu.Lock()
 	delete(s.agents, id)
+	for i, existing := range s.agentOrder {
+		if existing == id {
+			s.agentOrder = append(s.agentOrder[:i], s.agentOrder[i+1:]...)
+			break
+		}
+	}
 	s.agentMu.Unlock()
 }
 
@@ -226,9 +282,21 @@ func (s *Server) ActAgent(id string, act AgentAction) (AgentStepResult, error) {
 	switch act.Type {
 	case "", "noop":
 	case "move":
-		agent.X += act.DX
-		agent.Y += act.DY
-		agent.Z += act.DZ
+		if !isFiniteFloat64(act.DX) || !isFiniteFloat64(act.DY) || !isFiniteFloat64(act.DZ) ||
+			!isFiniteFloat32(act.Yaw) || !isFiniteFloat32(act.Pitch) {
+			res.Success = false
+			res.Message = "移动或视角参数包含非有限浮点数"
+			break
+		}
+		nextX := agent.X + act.DX
+		nextY := agent.Y + act.DY
+		nextZ := agent.Z + act.DZ
+		if !isFiniteFloat64(nextX) || !isFiniteFloat64(nextY) || !isFiniteFloat64(nextZ) {
+			res.Success = false
+			res.Message = "移动后坐标包含非有限浮点数"
+			break
+		}
+		agent.X, agent.Y, agent.Z = nextX, nextY, nextZ
 		if agent.Y < float64(world.WorldMinY) {
 			agent.Y = float64(world.WorldMinY)
 		}
@@ -240,6 +308,11 @@ func (s *Server) ActAgent(id string, act AgentAction) (AgentStepResult, error) {
 			agent.Pitch = act.Pitch
 		}
 	case "look":
+		if !isFiniteFloat32(act.Yaw) || !isFiniteFloat32(act.Pitch) {
+			res.Success = false
+			res.Message = "视角参数包含非有限浮点数"
+			break
+		}
 		agent.Yaw = act.Yaw
 		agent.Pitch = act.Pitch
 	case "use":
@@ -286,6 +359,12 @@ func (s *Server) ActAgent(id string, act AgentAction) (AgentStepResult, error) {
 					}
 				}
 			}
+			if res.Success && state != 0 {
+				if _, ok := registry.BlockNameByState(state); !ok {
+					res.Success = false
+					res.Message = fmt.Sprintf("无效的方块状态 ID: %d", state)
+				}
+			}
 			if res.Success {
 				if w := s.worldFor(agent.Dimension); w != nil {
 					res.PreviousBlock = w.BlockAtNoLoad(act.TargetX, act.TargetY, act.TargetZ)
@@ -320,7 +399,11 @@ func (s *Server) ActAgent(id string, act AgentAction) (AgentStepResult, error) {
 
 afterAction:
 	if act.StepTicks > 0 {
-		res.SteppedTicks = s.Step(act.StepTicks)
+		ticks := act.StepTicks
+		if ticks > agentMaxStepTicks {
+			ticks = agentMaxStepTicks
+		}
+		res.SteppedTicks = s.Step(ticks)
 	}
 	obs, err := s.ObserveAgent(id, act.ObserveRadius)
 	if err != nil {
@@ -335,14 +418,25 @@ func withinAgentReach(ax, ay, az, tx, ty, tz, maxDist float64) bool {
 	return dx*dx+dy*dy+dz*dz <= maxDist*maxDist
 }
 
-// AgentHTTPHandler 返回面向 AI Agent / 强化学习训练的轻量级 HTTP JSON 控制接口：
-//   - POST /v1/agents                     创建虚拟 Agent
-//   - GET  /v1/agents/{id}/observe        获取局部体素网格与周边实体观测
-//   - POST /v1/agents/{id}/step           执行原子动作并步进指定游戏刻
-//   - POST /v1/world/step                 全局推进 N 刻
-//   - POST /v1/world/snapshot             保存零磁盘 I/O 内存快照
-//   - POST /v1/world/restore              毫秒级回滚至指定内存快照
+// AgentHTTPHandler 返回面向 AI Agent / RL 训练的轻量级 HTTP JSON 控制接口：
+//   - POST   /v1/agents                     创建虚拟 Agent
+//   - DELETE /v1/agents/{id}                注销虚拟 Agent
+//   - GET    /v1/agents/{id}/observe        获取局部体素网格与周边实体观测
+//   - POST   /v1/agents/{id}/step           执行原子动作并步进指定游戏刻
+//   - POST   /v1/world/step                 全局推进 N 刻（单次上限 1000 刻）
+//   - POST   /v1/world/snapshot             保存零磁盘 I/O 内存快照（池上限 32，FIFO 淘汰）
+//   - DELETE /v1/world/snapshot?id=...      释放指定内存快照
+//   - POST   /v1/world/restore              毫秒级回滚至指定内存快照
+//
+// 安全策略：若服务端配置了 WebAdminSecret，则强制要求 Authorization: Bearer <secret>；
+// 若未配置密钥，则仅允许本机回环地址（127.0.0.1 / ::1）访问，防止误暴露公网。
 func (s *Server) AgentHTTPHandler() http.Handler {
+	return s.AgentHTTPHandlerWithSecret(s.config.WebAdminSecret)
+}
+
+// AgentHTTPHandlerWithSecret 返回强制使用指定 Bearer 密钥鉴权的 Agent HTTP 控制接口；
+// 当 secret 为空时仅允许本机回环地址访问。
+func (s *Server) AgentHTTPHandlerWithSecret(secret string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/agents", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -359,13 +453,38 @@ func (s *Server) AgentHTTPHandler() http.Handler {
 			http.Error(w, "invalid json", http.StatusBadRequest)
 			return
 		}
-		agent := s.SpawnAgent(req.ID, req.X, req.Y, req.Z)
+		if !isFiniteFloat64(req.X) || !isFiniteFloat64(req.Y) || !isFiniteFloat64(req.Z) {
+			http.Error(w, "coordinates must be finite numbers", http.StatusBadRequest)
+			return
+		}
+		id := req.ID
+		if id == "" {
+			id = "agent-0"
+		}
+		s.agentMu.RLock()
+		_, exists := s.agents[id]
+		count := len(s.agents)
+		s.agentMu.RUnlock()
+		if !exists && count >= maxVirtualAgents {
+			http.Error(w, "too many virtual agents", http.StatusTooManyRequests)
+			return
+		}
+		agent := s.SpawnAgent(id, req.X, req.Y, req.Z)
 		writeWebAdminJSON(w, http.StatusOK, agent)
 	})
 
 	mux.HandleFunc("/v1/agents/", func(w http.ResponseWriter, r *http.Request) {
 		trimmed := strings.TrimPrefix(r.URL.Path, "/v1/agents/")
 		parts := strings.Split(trimmed, "/")
+		if len(parts) == 1 && parts[0] != "" {
+			if r.Method != http.MethodDelete {
+				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			s.RemoveAgent(parts[0])
+			writeWebAdminJSON(w, http.StatusOK, map[string]any{"removed": parts[0]})
+			return
+		}
 		if len(parts) != 2 || parts[0] == "" {
 			http.NotFound(w, r)
 			return
@@ -399,6 +518,15 @@ func (s *Server) AgentHTTPHandler() http.Handler {
 				http.Error(w, "invalid json", http.StatusBadRequest)
 				return
 			}
+			if act.StepTicks < 0 || act.StepTicks > agentMaxStepTicks {
+				http.Error(w, fmt.Sprintf("step_ticks must be in 0..%d", agentMaxStepTicks), http.StatusBadRequest)
+				return
+			}
+			if !isFiniteFloat64(act.DX) || !isFiniteFloat64(act.DY) || !isFiniteFloat64(act.DZ) ||
+				!isFiniteFloat32(act.Yaw) || !isFiniteFloat32(act.Pitch) {
+				http.Error(w, "action floats must be finite numbers", http.StatusBadRequest)
+				return
+			}
 			res, err := s.ActAgent(agentID, act)
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusNotFound)
@@ -422,6 +550,10 @@ func (s *Server) AgentHTTPHandler() http.Handler {
 			http.Error(w, "invalid json", http.StatusBadRequest)
 			return
 		}
+		if req.Ticks < 0 || req.Ticks > agentMaxStepTicks {
+			http.Error(w, fmt.Sprintf("ticks must be in 0..%d", agentMaxStepTicks), http.StatusBadRequest)
+			return
+		}
 		ran := s.Step(req.Ticks)
 		writeWebAdminJSON(w, http.StatusOK, map[string]any{
 			"stepped_ticks": ran,
@@ -431,22 +563,50 @@ func (s *Server) AgentHTTPHandler() http.Handler {
 	})
 
 	mux.HandleFunc("/v1/world/snapshot", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
+		switch r.Method {
+		case http.MethodPost:
+			snap := s.SaveSnapshot()
+			snapID := fmt.Sprintf("snap-%d", s.agentSnapSeq.Add(1))
+			s.agentMu.Lock()
+			if s.agentSnapshots == nil {
+				s.agentSnapshots = make(map[string]*MemorySnapshot)
+			}
+			for len(s.agentSnapshots) >= maxAgentSnapshots && len(s.agentSnapOrder) > 0 {
+				oldest := s.agentSnapOrder[0]
+				s.agentSnapOrder = s.agentSnapOrder[1:]
+				delete(s.agentSnapshots, oldest)
+			}
+			s.agentSnapshots[snapID] = snap
+			s.agentSnapOrder = append(s.agentSnapOrder, snapID)
+			s.agentMu.Unlock()
+			writeWebAdminJSON(w, http.StatusOK, map[string]any{
+				"snapshot_id": snapID,
+				"game_tick":   snap.GameTicks,
+			})
+		case http.MethodDelete:
+			snapID := strings.TrimSpace(r.URL.Query().Get("id"))
+			if snapID == "" {
+				http.Error(w, "missing snapshot id", http.StatusBadRequest)
+				return
+			}
+			s.agentMu.Lock()
+			_, existed := s.agentSnapshots[snapID]
+			delete(s.agentSnapshots, snapID)
+			for i, existing := range s.agentSnapOrder {
+				if existing == snapID {
+					s.agentSnapOrder = append(s.agentSnapOrder[:i], s.agentSnapOrder[i+1:]...)
+					break
+				}
+			}
+			s.agentMu.Unlock()
+			if !existed {
+				http.Error(w, "snapshot not found", http.StatusNotFound)
+				return
+			}
+			writeWebAdminJSON(w, http.StatusOK, map[string]any{"deleted": snapID})
+		default:
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			return
 		}
-		snap := s.SaveSnapshot()
-		snapID := fmt.Sprintf("snap-%d", s.agentSnapSeq.Add(1))
-		s.agentMu.Lock()
-		if s.agentSnapshots == nil {
-			s.agentSnapshots = make(map[string]*MemorySnapshot)
-		}
-		s.agentSnapshots[snapID] = snap
-		s.agentMu.Unlock()
-		writeWebAdminJSON(w, http.StatusOK, map[string]any{
-			"snapshot_id": snapID,
-			"game_tick":   snap.GameTicks,
-		})
 	})
 
 	mux.HandleFunc("/v1/world/restore", func(w http.ResponseWriter, r *http.Request) {
@@ -479,5 +639,25 @@ func (s *Server) AgentHTTPHandler() http.Handler {
 		})
 	})
 
-	return mux
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if secret != "" {
+			if !s.mgmtAuthAllowed(r.RemoteAddr) {
+				http.Error(w, "too many authentication failures", http.StatusTooManyRequests)
+				return
+			}
+			auth := strings.TrimSpace(r.Header.Get("Authorization"))
+			const prefix = "Bearer "
+			if len(auth) <= len(prefix) || !strings.EqualFold(auth[:len(prefix)], prefix) ||
+				subtle.ConstantTimeCompare([]byte(strings.TrimSpace(auth[len(prefix):])), []byte(secret)) != 1 {
+				s.recordMgmtAuthFailure(r.RemoteAddr)
+				w.Header().Set("WWW-Authenticate", `Bearer realm="gmcs-agent"`)
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+		} else if !isLoopbackRemoteAddr(r.RemoteAddr) {
+			http.Error(w, "agent api requires bearer auth or loopback access", http.StatusForbidden)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
 }

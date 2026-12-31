@@ -121,7 +121,11 @@ func (s Stack) BannerLayers() ([]BannerLayer, bool) {
 	if !present {
 		return nil, true
 	}
-	layers := make([]BannerLayer, 0)
+	count, _, err := readVarInt(payload, 0)
+	if err != nil || count < 0 || count > maxBannerPatternLayers {
+		return nil, false
+	}
+	layers := make([]BannerLayer, 0, count)
 	if _, ok := scanBannerLayers(payload, func(pattern string, color int32) {
 		layers = append(layers, BannerLayer{Pattern: pattern, Color: color})
 	}); !ok {
@@ -144,7 +148,8 @@ func (s Stack) WithBannerLayers(layers []BannerLayer) Stack {
 	if len(layers) > maxBannerPatternLayers {
 		return s
 	}
-	ids := make([]int32, len(layers))
+	var idsBuf [maxBannerPatternLayers]int32
+	ids := idsBuf[:len(layers)]
 	for i, layer := range layers {
 		id, ok := registry.SyncEntryID("minecraft:banner_pattern", layer.Pattern)
 		if !ok || layer.Color < 0 || layer.Color > bannerLayerColorMax {
@@ -152,7 +157,8 @@ func (s Stack) WithBannerLayers(layers []BannerLayer) Stack {
 		}
 		ids[i] = id
 	}
-	dst := protocol.AppendVarInt(nil, int32(len(layers)))
+	dst := make([]byte, 0, 1+len(layers)*4)
+	dst = protocol.AppendVarInt(dst, int32(len(layers)))
 	for i, layer := range layers {
 		dst = protocol.AppendVarInt(dst, ids[i]+1) // inline Holder：注册表 ID + 1
 		dst = protocol.AppendVarInt(dst, layer.Color)
@@ -250,15 +256,16 @@ func (s Stack) WithWrittenBookGeneration(gen int32) (Stack, bool) {
 	if !present {
 		return s, false
 	}
-	if _, _, err := writtenBookPrefix(payload); err != nil {
-		return s, false
-	}
-	genStart, err := writtenBookGenerationOffset(payload)
+	_, offset, err := readFilterableString(payload, 0)
 	if err != nil {
 		return s, false
 	}
-	_, genEnd, err := readVarInt(payload, genStart)
+	_, genStart, err := readString(payload, offset)
 	if err != nil {
+		return s, false
+	}
+	oldGen, genEnd, err := readVarInt(payload, genStart)
+	if err != nil || oldGen < 0 || oldGen > 3 {
 		return s, false
 	}
 	rebuilt := make([]byte, 0, len(payload)+2)
@@ -266,18 +273,6 @@ func (s Stack) WithWrittenBookGeneration(gen int32) (Stack, bool) {
 	rebuilt = protocol.AppendVarInt(rebuilt, gen)
 	rebuilt = append(rebuilt, payload[genEnd:]...)
 	return s.WithComponent(ComponentWrittenBookContent, rebuilt), true
-}
-
-// writtenBookGenerationOffset 返回代数 varint 的起始偏移。
-func writtenBookGenerationOffset(payload []byte) (int, error) {
-	_, offset, err := readFilterableString(payload, 0)
-	if err != nil {
-		return 0, err
-	}
-	if _, offset, err = readString(payload, offset); err != nil {
-		return 0, err
-	}
-	return offset, nil
 }
 
 // 书页与标题上限（原版 1.21.11 ServerboundEditBookPacket：
@@ -321,7 +316,18 @@ func (s Stack) WithWritableBookPages(pages []string) Stack {
 	if len(pages) == 0 {
 		return s.WithoutComponent(ComponentWritableBookContent)
 	}
-	dst := protocol.AppendVarInt(nil, int32(len(pages)))
+	if len(pages) > MaxBookPages {
+		return s.WithoutComponent(ComponentWritableBookContent)
+	}
+	totalBytes := 5
+	for _, page := range pages {
+		if utf8.RuneCountInString(page) > MaxBookPageLength {
+			return s.WithoutComponent(ComponentWritableBookContent)
+		}
+		totalBytes += len(page) + 6
+	}
+	dst := make([]byte, 0, totalBytes)
+	dst = protocol.AppendVarInt(dst, int32(len(pages)))
 	for _, page := range pages {
 		dst = appendFilterableString(dst, page)
 	}
@@ -400,7 +406,12 @@ func (s Stack) SignWritableBookPages(title, author string, pages []string) (Stac
 // Filterable<String> 标题、作者、代数、Filterable<Component> 页列表、resolved。
 // 页文本写成纯字符串 NBT 组件（与原版客户端发送的普通书页一致）。
 func appendWrittenBookContent(title, author string, generation int32, pages []string, resolved bool) []byte {
-	dst := appendFilterableString(nil, title)
+	totalBytes := len(title) + len(author) + 24
+	for _, page := range pages {
+		totalBytes += len(page) + 8
+	}
+	dst := make([]byte, 0, totalBytes)
+	dst = appendFilterableString(dst, title)
 	dst = protocol.AppendVarInt(dst, int32(len(author)))
 	dst = append(dst, author...)
 	dst = protocol.AppendVarInt(dst, generation)
@@ -503,7 +514,12 @@ func (s Stack) LodestoneTracker() (LodestoneTracker, bool) {
 
 // WithLodestoneTracker 返回带 lodestone_tracker 组件的副本。
 func (s Stack) WithLodestoneTracker(tracker LodestoneTracker) Stack {
-	dst := protocol.AppendBool(nil, tracker.HasTarget)
+	size := 2
+	if tracker.HasTarget {
+		size += 5 + len(tracker.Target.Dimension) + 8
+	}
+	dst := make([]byte, 0, size)
+	dst = protocol.AppendBool(dst, tracker.HasTarget)
 	if tracker.HasTarget {
 		dst = protocol.AppendString(dst, tracker.Target.Dimension)
 		dst = appendPackedBlockPos(dst, tracker.Target.X, tracker.Target.Y, tracker.Target.Z)
@@ -591,7 +607,8 @@ func (s Stack) WithSuspiciousStewEffects(effects []StewEffect) Stack {
 	if len(effects) == 0 {
 		return s.WithoutComponent(ComponentSuspiciousStewEffect)
 	}
-	dst := protocol.AppendVarInt(nil, int32(len(effects)))
+	dst := make([]byte, 0, 1+len(effects)*4)
+	dst = protocol.AppendVarInt(dst, int32(len(effects)))
 	for _, effect := range effects {
 		dst = protocol.AppendVarInt(dst, effect.Effect)
 		dst = protocol.AppendVarInt(dst, effect.Duration)
@@ -690,7 +707,8 @@ func (s Stack) Fireworks() (FireworkRocket, bool) {
 
 // WithFireworks 设置烟花火箭的 fireworks 组件。
 func (s Stack) WithFireworks(rocket FireworkRocket) Stack {
-	dst := protocol.AppendVarInt(nil, rocket.Flight)
+	dst := make([]byte, 0, 2+len(rocket.Explosions)*16)
+	dst = protocol.AppendVarInt(dst, rocket.Flight)
 	dst = protocol.AppendVarInt(dst, int32(len(rocket.Explosions)))
 	for _, explosion := range rocket.Explosions {
 		dst = appendFireworkExplosion(dst, explosion)
@@ -739,6 +757,9 @@ func readFireworkExplosion(payload []byte, offset int) (FireworkExplosion, int, 
 
 // readVarInt 读取一个 VarInt（最多 5 字节）。
 func readVarInt(data []byte, offset int) (int32, int, error) {
+	if offset < 0 || offset > len(data) {
+		return 0, offset, fmt.Errorf("varint offset out of range")
+	}
 	value, size, err := protocol.DecodeVarInt(data[offset:])
 	if err != nil {
 		return 0, offset, err
@@ -826,7 +847,8 @@ func (s Stack) WithContainerContents(slots []Stack) Stack {
 	if !filled {
 		return s.WithoutComponent(ComponentContainer)
 	}
-	dst := protocol.AppendVarInt(nil, int32(len(slots)))
+	dst := make([]byte, 0, 2+len(slots)*4)
+	dst = protocol.AppendVarInt(dst, int32(len(slots)))
 	for _, slot := range slots {
 		dst = appendNestedStack(dst, slot.normalizeTypedComponents())
 	}
@@ -856,7 +878,8 @@ func (s Stack) WithChargedProjectiles(projectiles []Stack) Stack {
 	if !filled {
 		return s.WithoutComponent(ComponentChargedProjectiles)
 	}
-	dst := protocol.AppendVarInt(nil, int32(len(projectiles)))
+	dst := make([]byte, 0, 2+len(projectiles)*4)
+	dst = protocol.AppendVarInt(dst, int32(len(projectiles)))
 	for _, projectile := range projectiles {
 		dst = appendNestedStack(dst, projectile.normalizeTypedComponents())
 	}
@@ -872,7 +895,12 @@ func appendNestedStack(dst []byte, s Stack) []byte {
 	}
 	dst = protocol.AppendVarInt(dst, s.Count)
 	dst = protocol.AppendVarInt(dst, s.ItemID)
-	ids := s.componentIDs()
+	if !s.hasAnyComponent() {
+		dst = protocol.AppendVarInt(dst, 0)  // 添加的组件数
+		return protocol.AppendVarInt(dst, 0) // 移除的组件数
+	}
+	var idsBuf [16]int32
+	ids := s.appendComponentIDs(idsBuf[:0])
 	dst = protocol.AppendVarInt(dst, int32(len(ids)))
 	dst = protocol.AppendVarInt(dst, 0) // 移除的组件数
 	for _, id := range ids {
@@ -893,13 +921,41 @@ func (s Stack) WithRawComponents(entries []RawComponent) Stack {
 	if len(entries) == 0 {
 		return s
 	}
+	if len(entries) == 1 {
+		if !rawComponentSafe(entries[0]) {
+			return s.normalizeTypedComponents()
+		}
+		return s.WithComponent(entries[0].ID, entries[0].Data).normalizeTypedComponents()
+	}
+	merged := make([]RawComponent, 0, min(len(s.Components)+len(entries), 64))
+	merged = append(merged, s.Components...)
 	for _, entry := range entries {
 		if !rawComponentSafe(entry) {
 			continue
 		}
-		s = s.WithComponent(entry.ID, entry.Data)
+		if entry.ID <= 0 || len(entry.Data) > maxRawComponentSize {
+			// Preserve WithComponent behavior for invalid IDs / oversized payloads.
+			if idx := slices.IndexFunc(merged, func(r RawComponent) bool { return r.ID == entry.ID }); idx >= 0 {
+				merged = slices.Delete(merged, idx, idx+1)
+			}
+			continue
+		}
+		if idx := slices.IndexFunc(merged, func(r RawComponent) bool { return r.ID == entry.ID }); idx >= 0 {
+			data := make([]byte, len(entry.Data))
+			copy(data, entry.Data)
+			merged[idx] = RawComponent{ID: entry.ID, Data: data}
+			continue
+		}
+		if len(merged) >= 64 {
+			continue
+		}
+		data := make([]byte, len(entry.Data))
+		copy(data, entry.Data)
+		merged = append(merged, RawComponent{ID: entry.ID, Data: data})
 	}
-	return s.normalizeTypedComponents()
+	clone := s
+	clone.Components = normalizeComponents(merged)
+	return clone.normalizeTypedComponents()
 }
 
 // rawComponentSafe 报告一个由客户端提交的组件负载是否可以安全保存与转发。
@@ -1255,12 +1311,15 @@ func readNestedStack(payload []byte, offset, depth int) (Stack, int, error) {
 	if err != nil {
 		return Stack{}, offset, err
 	}
-	if count <= 0 {
+	if count < 0 {
+		return Stack{}, offset, fmt.Errorf("invalid nested item count %d", count)
+	}
+	if count == 0 {
 		return Stack{}, offset, nil // 空槽
 	}
 	itemID, offset, err := readVarInt(payload, offset)
-	if err != nil {
-		return Stack{}, offset, err
+	if err != nil || itemID < 0 {
+		return Stack{}, offset, fmt.Errorf("invalid nested item id")
 	}
 	added, offset, err := readVarInt(payload, offset)
 	if err != nil || added < 0 || added > maxContainerSlots {
@@ -1269,6 +1328,10 @@ func readNestedStack(payload []byte, offset, depth int) (Stack, int, error) {
 	removed, offset, err := readVarInt(payload, offset)
 	if err != nil || removed < 0 || removed > maxContainerSlots {
 		return Stack{}, offset, fmt.Errorf("invalid nested removed component count")
+	}
+	// 本服务器从不写出移除列表；出现时拒绝而不是忽略（否则组件语义会悄悄改变）。
+	if removed != 0 {
+		return Stack{}, offset, fmt.Errorf("unsupported nested removed components")
 	}
 	stack := Stack{ItemID: itemID, Count: count}
 	for i := int32(0); i < added; i++ {
@@ -1287,16 +1350,16 @@ func readNestedStack(payload []byte, offset, depth int) (Stack, int, error) {
 			if _, ok := readContainerContents(payload[start:end], depth+1); !ok {
 				return Stack{}, offset, fmt.Errorf("invalid nested container")
 			}
+		} else if id == ComponentBundleContents {
+			if _, ok := readBundleContents(payload[start:end], depth+1); !ok {
+				return Stack{}, offset, fmt.Errorf("invalid nested bundle")
+			}
 		}
 		if converted, ok := stack.withTypedComponent(id, payload[start:end]); ok {
 			stack = converted
 			continue
 		}
 		stack = stack.WithComponent(id, payload[start:end])
-	}
-	// 本服务器从不写出移除列表；出现时拒绝而不是忽略（否则组件语义会悄悄改变）。
-	if removed != 0 {
-		return Stack{}, offset, fmt.Errorf("unsupported nested removed components")
 	}
 	return stack, offset, nil
 }
@@ -1375,7 +1438,8 @@ func (s Stack) WithBundleContents(items []Stack) Stack {
 	if !filled {
 		return s.WithoutComponent(ComponentBundleContents)
 	}
-	dst := protocol.AppendVarInt(nil, int32(len(items)))
+	dst := make([]byte, 0, 2+len(items)*4)
+	dst = protocol.AppendVarInt(dst, int32(len(items)))
 	for _, stack := range items {
 		dst = stack.normalizeTypedComponents().AppendSlot(dst)
 	}
@@ -1416,14 +1480,14 @@ func readBundleContents(payload []byte, depth int) ([]Stack, bool) {
 // 与客户端使用的组件补丁顺序不同；bundle_contents 必须与客户端一致。
 func readBundleItemStack(payload []byte, offset, depth int) (Stack, int, bool) {
 	count, offset, err := readVarInt(payload, offset)
-	if err != nil {
+	if err != nil || count < 0 {
 		return Stack{}, offset, false
 	}
-	if count <= 0 {
+	if count == 0 {
 		return Stack{}, offset, true // 空条目
 	}
 	itemID, offset, err := readVarInt(payload, offset)
-	if err != nil {
+	if err != nil || itemID < 0 {
 		return Stack{}, offset, false
 	}
 	added, offset, err := readVarInt(payload, offset)
@@ -1447,13 +1511,17 @@ func readBundleItemStack(payload []byte, offset, depth int) (Stack, int, bool) {
 		offset = next
 		start := offset
 		end, err := protocol.DecodeComponentPayload(payload, offset, id)
-		if err != nil || end <= start || end > len(payload) {
+		if err != nil || end < start || end > len(payload) {
 			return Stack{}, offset, false
 		}
 		offset = end
 		if id == ComponentBundleContents {
 			// 本服务器拒绝嵌套收纳袋，但客户端负载仍可能携带：递归校验限制深度。
 			if _, ok := readBundleContents(payload[start:end], depth+1); !ok {
+				return Stack{}, offset, false
+			}
+		} else if id == ComponentContainer || id == ComponentChargedProjectiles {
+			if _, ok := readContainerContents(payload[start:end], depth+1); !ok {
 				return Stack{}, offset, false
 			}
 		}

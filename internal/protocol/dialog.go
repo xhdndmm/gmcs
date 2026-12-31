@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"unicode/utf8"
 )
 
 // 1.21.11（协议 774）Dialogs 对话框协议包 ID。
@@ -77,22 +78,45 @@ func DecodeCustomClickAction(payload []byte) (CustomClickAction, error) {
 	if strLen < 0 || strLen > 32767 {
 		return CustomClickAction{}, fmt.Errorf("custom_click_action id len out of range: %d", strLen)
 	}
+	if int(strLen) > r.Len() {
+		return CustomClickAction{}, fmt.Errorf("custom_click_action id truncated: need %d, have %d", strLen, r.Len())
+	}
 	idBuf := make([]byte, strLen)
 	if _, err := io.ReadFull(r, idBuf); err != nil {
 		return CustomClickAction{}, fmt.Errorf("custom_click_action id: %w", err)
+	}
+	if !utf8.Valid(idBuf) {
+		return CustomClickAction{}, fmt.Errorf("custom_click_action id is not valid UTF-8")
+	}
+	id := string(idBuf)
+	if !ValidIdentifier(id) {
+		return CustomClickAction{}, fmt.Errorf("custom_click_action id is not a valid identifier: %q", id)
 	}
 	flag, err := r.ReadByte()
 	if err != nil {
 		return CustomClickAction{}, fmt.Errorf("custom_click_action has_payload: %w", err)
 	}
+	if flag > 1 {
+		return CustomClickAction{}, fmt.Errorf("custom_click_action invalid has_payload flag: %d", flag)
+	}
 	act := CustomClickAction{
-		ID:         string(idBuf),
-		HasPayload: flag != 0,
+		ID:         id,
+		HasPayload: flag == 1,
 	}
 	if act.HasPayload {
-		rest, err := io.ReadAll(r)
+		const maxCustomClickPayloadBytes = 64 * 1024
+		rest, err := io.ReadAll(io.LimitReader(r, maxCustomClickPayloadBytes+1))
 		if err != nil {
 			return CustomClickAction{}, fmt.Errorf("custom_click_action payload: %w", err)
+		}
+		if len(rest) > maxCustomClickPayloadBytes {
+			return CustomClickAction{}, fmt.Errorf("custom_click_action payload exceeds %d bytes", maxCustomClickPayloadBytes)
+		}
+		if len(rest) > 0 {
+			end, err := SkipNBT(rest, 0)
+			if err != nil || end != len(rest) {
+				return CustomClickAction{}, fmt.Errorf("custom_click_action payload invalid NBT")
+			}
 		}
 		act.PayloadNBT = rest
 	}

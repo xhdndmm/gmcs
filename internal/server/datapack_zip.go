@@ -10,7 +10,11 @@ import (
 	"strings"
 )
 
-const maxZipDatapackEntryBytes = 8 << 20 // 单个压缩条目上限 8 MiB，防 zip 炸弹
+const (
+	maxZipDatapackEntryBytes = 8 << 20  // 单个压缩条目上限 8 MiB，防 zip 炸弹
+	maxZipDatapackTotalBytes = 32 << 20 // 单个数据包累计解压总上限 32 MiB
+	maxZipDatapackMaxFiles   = 4096     // 单个数据包最大文件条目数
+)
 
 // isZipDatapackFile 报告目录项是否为 .zip 压缩数据包。
 func isZipDatapackFile(name string) bool {
@@ -29,9 +33,15 @@ func walkZipDatapackFiles(zipPath string, fn func(slashPath string, data []byte)
 	files := append([]*zip.File(nil), reader.File...)
 	sort.Slice(files, func(i, j int) bool { return files[i].Name < files[j].Name })
 
+	var totalFiles int
+	var totalBytes int64
 	for _, f := range files {
 		if f.FileInfo().IsDir() {
 			continue
+		}
+		totalFiles++
+		if totalFiles > maxZipDatapackMaxFiles {
+			return fmt.Errorf("zip 数据包 %s 文件数超过 %d 上限", zipPath, maxZipDatapackMaxFiles)
 		}
 		cleaned := path.Clean(strings.ReplaceAll(f.Name, "\\", "/"))
 		cleaned = strings.TrimPrefix(cleaned, "./")
@@ -52,6 +62,10 @@ func walkZipDatapackFiles(zipPath string, fn func(slashPath string, data []byte)
 		}
 		if len(data) > maxZipDatapackEntryBytes {
 			return fmt.Errorf("zip 条目 %s 超过 %d 字节上限", f.Name, maxZipDatapackEntryBytes)
+		}
+		totalBytes += int64(len(data))
+		if totalBytes > maxZipDatapackTotalBytes {
+			return fmt.Errorf("zip 数据包 %s 累计解压体积超过 %d 字节上限", zipPath, maxZipDatapackTotalBytes)
 		}
 		if err := fn(cleaned, data); err != nil {
 			return err

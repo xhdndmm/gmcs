@@ -46,6 +46,12 @@ type serverMetrics struct {
 	compressOutputBytes atomic.Int64
 	compressSamples     [tickDurationSamples]atomic.Int64
 	compressSampleCount atomic.Uint64
+
+	// Folia 动态区域调度累计指标。
+	regionTasksDrained atomic.Uint64
+	regionReconciles   atomic.Uint64
+	regionSplits       atomic.Uint64
+	regionMerges       atomic.Uint64
 }
 
 // MetricsSnapshot 是 Server.MetricsSnapshot 的只读结果。
@@ -130,6 +136,18 @@ type MetricsSnapshot struct {
 	CompressP99Nanos    int64
 	CompressInputBytes  int64
 	CompressOutputBytes int64
+	// Folia 动态区域调度可观测指标。
+	ActiveRegions         int
+	RegionMaxTickNanos    int64
+	RegionPendingTasks    int
+	RegionDroppedTasks    uint64
+	RegionTasksDrained    uint64
+	RegionReconciles      uint64
+	RegionSplits          uint64
+	RegionMerges          uint64
+	Regions               []RegionSnapshot
+	RateLimitedHandshakes uint64
+	RateLimitedLogins     uint64
 }
 
 // MetricsSnapshot 返回当前服务器指标（用于诊断/压测；不改变世界状态）。
@@ -196,6 +214,26 @@ func (s *Server) MetricsSnapshot() MetricsSnapshot {
 	s.hopperMu.Lock()
 	snapshot.Hoppers = len(s.hoppers)
 	s.hopperMu.Unlock()
+	if s.regionScheduler != nil {
+		regs := s.regionScheduler.Snapshot()
+		snapshot.ActiveRegions = len(regs)
+		snapshot.Regions = regs
+		for _, r := range regs {
+			if r.LastTickNanos > snapshot.RegionMaxTickNanos {
+				snapshot.RegionMaxTickNanos = r.LastTickNanos
+			}
+			snapshot.RegionPendingTasks += r.PendingTasks
+			snapshot.RegionDroppedTasks += r.DroppedTasks
+		}
+	}
+	snapshot.RegionTasksDrained = s.metrics.regionTasksDrained.Load()
+	snapshot.RegionReconciles = s.metrics.regionReconciles.Load()
+	snapshot.RegionSplits = s.metrics.regionSplits.Load()
+	snapshot.RegionMerges = s.metrics.regionMerges.Load()
+	if s.rateLimiter != nil {
+		snapshot.RateLimitedHandshakes = s.rateLimiter.rejectedHandshakes.Load()
+		snapshot.RateLimitedLogins = s.rateLimiter.rejectedLogins.Load()
+	}
 	return snapshot
 }
 

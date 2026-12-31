@@ -52,7 +52,7 @@ func f34AIMobHealth(instance *Server, m *mob) float32 {
 func f34AIBeeState(instance *Server, bee *mob) (stay int, nectar bool, targetX, targetZ float64) {
 	instance.entityMu.Lock()
 	defer instance.entityMu.Unlock()
-	return bee.BeeStay, bee.BeeNectar, bee.BeeTargetX, bee.BeeTargetZ
+	return bee.beeState().Stay, bee.beeState().Nectar, bee.beeState().TargetX, bee.beeState().TargetZ
 }
 
 // TestF34AIVillagerSchedulePhase 验证工作/休息时段边界与全天归一化。

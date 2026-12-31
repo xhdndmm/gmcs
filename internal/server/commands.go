@@ -125,17 +125,21 @@ var commands = []commandSpec{
 	{Name: "transfer", ArgName: "host [port]", Level: 3, Node: "gmcs.command.transfer"},
 	{Name: "stopwatch", ArgName: "create|query|restart|remove", Level: 2, Node: "gmcs.command.stopwatch"},
 	{Name: "waypoint", ArgName: "list|modify", Level: 2, Node: "gmcs.command.waypoint"},
-	{Name: "datapack", ArgName: "create|list", Level: 2, Node: "gmcs.command.datapack"},
+	{Name: "datapack", ArgName: "create|list|enable|disable", Level: 2, Node: "gmcs.command.datapack"},
 }
+
+var commandIndex = sync.OnceValue(func() map[string]commandSpec {
+	index := make(map[string]commandSpec, len(commands))
+	for _, command := range commands {
+		index[command.Name] = command
+	}
+	return index
+})
 
 // commandByName 按名查找命令。
 func commandByName(name string) (commandSpec, bool) {
-	for _, command := range commands {
-		if command.Name == name {
-			return command, true
-		}
-	}
-	return commandSpec{}, false
+	command, ok := commandIndex()[name]
+	return command, ok
 }
 
 // serverCommands 返回服务器向客户端声明的命令（按玩家权限过滤；
@@ -171,6 +175,9 @@ func (s *Server) canUseCommand(player *session, command commandSpec) bool {
 	// 服务器自身的函数执行来源（#minecraft:load / tick 与 /schedule）
 	// 与原版控制台一样不受玩家权限限制。
 	if player.system {
+		if player.systemLevel > 0 {
+			return player.systemLevel >= command.Level
+		}
 		return true
 	}
 	if s.opLevel(player.name) >= command.Level {
@@ -330,7 +337,7 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 	case "list":
 		names := s.onlineNames()
 		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
-			"当前有 %d/%d 名玩家在线：%s", len(names), s.config.MaxPlayers, strings.Join(names, ", "))))
+			"当前有 %d/%d 名玩家在线：%s", len(names), s.serverMaxPlayers(), strings.Join(names, ", "))))
 	case "seed":
 		// 原版 /seed 是无参数命令；多写的参数必须在解析阶段拒绝，
 		// 不能静默忽略后照常输出种子。
@@ -519,7 +526,7 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 		player.tryWrite(protocol.EncodeSystemChat("已保存全部世界。"))
 		slog.Info("worlds saved", "by", player.name)
 	case "reload":
-		if err := s.reloadFunctionDatapack(s.config.WorldDir); err != nil {
+		if err := s.reloadAllDatapacks(); err != nil {
 			player.tryWrite(protocol.EncodeSystemChat("重新加载数据包失败：" + err.Error()))
 			return
 		}

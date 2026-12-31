@@ -112,9 +112,21 @@ func (s *Server) applyContainerClick(player *session, backing slotBacking, worki
 		if hotbarSlot < 0 || hotbarSlot == slot {
 			return cursor
 		}
-		// 快捷栏物品将被换入槽位：按原版 Slot.mayPlace 校验。
+		// 快捷栏物品将被换入槽位：按原版 Slot.mayPlace 与槽位堆叠上限校验。
 		if !canPlaceInto(backing, slot, working[hotbarSlot]) {
 			return cursor
+		}
+		if !working[hotbarSlot].IsEmpty() {
+			swapLimit := slotLimitAt(backing, slot, working[hotbarSlot].MaxStack())
+			if working[hotbarSlot].Count > swapLimit {
+				return cursor
+			}
+		}
+		if !working[slot].IsEmpty() {
+			hotbarLimit := slotLimitAt(backing, hotbarSlot, working[slot].MaxStack())
+			if working[slot].Count > hotbarLimit {
+				return cursor
+			}
 		}
 		working[hotbarSlot], working[slot] = working[slot], working[hotbarSlot]
 		return cursor

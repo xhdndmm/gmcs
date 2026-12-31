@@ -47,6 +47,7 @@ th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--bord
     <div class="card"><h2>在线玩家</h2><div class="metric" id="mPlayers">--</div><div class="sub" id="mEntities">实体: --</div></div>
     <div class="card"><h2>已加载区块</h2><div class="metric" id="mChunks">--</div><div class="sub" id="mPending">待加载: --</div></div>
     <div class="card"><h2>内存 / Goroutine</h2><div class="metric" id="mHeap">--</div><div class="sub" id="mGo">Goroutines: --</div></div>
+    <div class="card"><h2>活跃区域 (Folia)</h2><div class="metric" id="mRegions">--</div><div class="sub" id="mRegionSub">峰值: -- ms | 队列: --</div></div>
   </section>
 
   <section class="two-col">
@@ -148,13 +149,36 @@ async function refreshAll() {
     $('mPending').textContent = '待加载: ' + st.pending_chunks;
     $('mHeap').textContent = (st.heap_alloc_bytes / 1048576).toFixed(1) + ' MiB';
     $('mGo').textContent = 'Goroutines: ' + st.goroutines + ' | GC: ' + st.gc_cycles;
+    $('mRegions').textContent = st.active_regions ?? 0;
+    $('mRegionSub').textContent = '峰值: ' + (st.region_max_mspt_ms || 0).toFixed(2) + ' ms | 队列: ' + (st.region_pending_tasks || 0);
     const badge = $('stateBadge');
     badge.textContent = st.hibernating ? '休眠中' : '活跃';
     badge.className = st.hibernating ? 'badge sleep' : 'badge';
 
-    $('playerBody').innerHTML = (pl.online || []).map(p =>
-      '<tr><td>' + p.name + '</td><td>' + p.dimension + '</td><td>' + p.x.toFixed(1) + ', ' + p.y.toFixed(1) + ', ' + p.z.toFixed(1) + '</td></tr>'
-    ).join('') || '<tr><td colspan="3" style="color:var(--muted)">暂无在线玩家</td></tr>';
+    const tbody = $('playerBody');
+    tbody.replaceChildren();
+    const onlinePlayers = pl.online || [];
+    if (onlinePlayers.length === 0) {
+      const tr = document.createElement('tr');
+      const td = document.createElement('td');
+      td.colSpan = 3;
+      td.style.color = 'var(--muted)';
+      td.textContent = '暂无在线玩家';
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+    } else {
+      for (const p of onlinePlayers) {
+        const tr = document.createElement('tr');
+        const tdName = document.createElement('td');
+        tdName.textContent = String(p.name ?? '');
+        const tdDim = document.createElement('td');
+        tdDim.textContent = String(p.dimension ?? '');
+        const tdPos = document.createElement('td');
+        tdPos.textContent = Number(p.x).toFixed(1) + ', ' + Number(p.y).toFixed(1) + ', ' + Number(p.z).toFixed(1);
+        tr.append(tdName, tdDim, tdPos);
+        tbody.appendChild(tr);
+      }
+    }
     $('aclSummary').textContent = '白名单: ' + (pl.allowlist || []).length + ' | 管理员: ' + (pl.operators || []).length + ' | 封禁: ' + (pl.bans || []).length;
     drawChunks(ch.dimensions);
 

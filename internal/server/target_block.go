@@ -22,6 +22,11 @@ const (
 	// targetBlockHitMargin 是投射物命中搜索时沿运动方向的延长量，
 	// 与箭矢自身碰撞盒半宽一致。
 	targetBlockHitMargin = 0.15
+	// maxProjectileRaycastDistance 是单次投射物射线检测允许的最大位移（格）。
+	// 正常高速箭矢/三叉戟每 tick 位移远小于该值。
+	maxProjectileRaycastDistance = 64.0
+	// maxProjectileRaycastSteps 是 3D DDA 射线遍历的体素访问上限。
+	maxProjectileRaycastSteps = 256
 )
 
 // targetBlockStateTable 把 power 0–15 映射为方块状态 ID。
@@ -171,27 +176,70 @@ type projectileBlockHit struct {
 	x, y, z float64
 }
 
+func isFiniteFloat(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0)
+}
+
+func raycastAxisSetup(origin, delta float64, voxel int) (step int, tMax, tDelta float64) {
+	if delta > 0 {
+		return 1, (float64(voxel+1) - origin) / delta, 1.0 / delta
+	}
+	if delta < 0 {
+		return -1, (float64(voxel) - origin) / delta, -1.0 / delta
+	}
+	return 0, math.Inf(1), math.Inf(1)
+}
+
 // projectileFirstBlockHit 返回投射物移动线段 (x0,y0,z0)→(x1,y1,z1) 命中的
 // 第一个有碰撞形状的方块。箭矢碰撞按自身 0.3 格碰撞盒裁剪，中心停在方块
 // 面前 0.15 格处，因此先把线段沿运动方向延长该距离，再取“第一个命中的碰撞
 // 形状”；非完整方块（台阶/栅栏等）的遮挡顺序与碰撞一致。
 func projectileFirstBlockHit(w *world.World, x0, y0, z0, x1, y1, z1 float64) (projectileBlockHit, bool) {
-	dx, dy, dz := x1-x0, y1-y0, z1-z0
-	length := math.Sqrt(dx*dx + dy*dy + dz*dz)
-	if length < 1e-9 {
+	if w == nil ||
+		!isFiniteFloat(x0) || !isFiniteFloat(y0) || !isFiniteFloat(z0) ||
+		!isFiniteFloat(x1) || !isFiniteFloat(y1) || !isFiniteFloat(z1) {
 		return projectileBlockHit{}, false
 	}
+	dx, dy, dz := x1-x0, y1-y0, z1-z0
+	if !isFiniteFloat(dx) || !isFiniteFloat(dy) || !isFiniteFloat(dz) {
+		return projectileBlockHit{}, false
+	}
+	length := math.Sqrt(dx*dx + dy*dy + dz*dz)
+	if !isFiniteFloat(length) || length < 1e-9 {
+		return projectileBlockHit{}, false
+	}
+	if length > maxProjectileRaycastDistance {
+		clampScale := maxProjectileRaycastDistance / length
+		dx *= clampScale
+		dy *= clampScale
+		dz *= clampScale
+		length = maxProjectileRaycastDistance
+	}
 	maxComponent := math.Max(math.Abs(dx), math.Max(math.Abs(dy), math.Abs(dz)))
+	if !isFiniteFloat(maxComponent) || maxComponent == 0 {
+		return projectileBlockHit{}, false
+	}
 	extension := targetBlockHitMargin*length/maxComponent + 1e-9
 	scale := (length + extension) / length
 	x1, y1, z1 = x0+dx*scale, y0+dy*scale, z0+dz*scale
+	if !isFiniteFloat(x1) || !isFiniteFloat(y1) || !isFiniteFloat(z1) {
+		return projectileBlockHit{}, false
+	}
+	dx, dy, dz = x1-x0, y1-y0, z1-z0
+	if !isFiniteFloat(dx) || !isFiniteFloat(dy) || !isFiniteFloat(dz) {
+		return projectileBlockHit{}, false
+	}
 
-	minX := int(math.Floor(math.Min(x0, x1)))
-	maxX := int(math.Floor(math.Max(x0, x1)))
-	minY := int(math.Floor(math.Min(y0, y1)))
-	maxY := int(math.Floor(math.Max(y0, y1)))
-	minZ := int(math.Floor(math.Min(z0, z1)))
-	maxZ := int(math.Floor(math.Max(z0, z1)))
+	x := int(math.Floor(x0))
+	y := int(math.Floor(y0))
+	z := int(math.Floor(z0))
+	endX := int(math.Floor(x1))
+	endY := int(math.Floor(y1))
+	endZ := int(math.Floor(z1))
+
+	stepX, tMaxX, tDeltaX := raycastAxisSetup(x0, dx, x)
+	stepY, tMaxY, tDeltaY := raycastAxisSetup(y0, dy, y)
+	stepZ, tMaxZ, tDeltaZ := raycastAxisSetup(z0, dz, z)
 
 	var (
 		bestT     = math.Inf(1)
@@ -199,26 +247,38 @@ func projectileFirstBlockHit(w *world.World, x0, y0, z0, x1, y1, z1 float64) (pr
 		bestState uint16
 		found     bool
 	)
-	for x := minX; x <= maxX; x++ {
-		for y := minY; y <= maxY; y++ {
-			if _, ok := world.SectionIndex(y); !ok {
-				continue
-			}
-			for z := minZ; z <= maxZ; z++ {
-				state := w.BlockAtNoLoad(x, y, z)
-				for _, shape := range registry.BlockStateShape(state) {
-					box := world.Box{
-						MinX: float64(x) + float64(shape.X1)/16, MinY: float64(y) + float64(shape.Y1)/16,
-						MinZ: float64(z) + float64(shape.Z1)/16, MaxX: float64(x) + float64(shape.X2)/16,
-						MaxY: float64(y) + float64(shape.Y2)/16, MaxZ: float64(z) + float64(shape.Z2)/16,
-					}
-					t, ok := segmentBoxEntry(x0, y0, z0, x1, y1, z1, box)
-					if !ok || t >= bestT {
-						continue
-					}
-					bestT, bestPos, bestState, found = t, [3]int{x, y, z}, state, true
+	for steps := 0; steps < maxProjectileRaycastSteps; steps++ {
+		if _, ok := world.SectionIndex(y); ok {
+			state := w.BlockAtNoLoad(x, y, z)
+			for _, shape := range registry.BlockStateShape(state) {
+				box := world.Box{
+					MinX: float64(x) + float64(shape.X1)/16, MinY: float64(y) + float64(shape.Y1)/16,
+					MinZ: float64(z) + float64(shape.Z1)/16, MaxX: float64(x) + float64(shape.X2)/16,
+					MaxY: float64(y) + float64(shape.Y2)/16, MaxZ: float64(z) + float64(shape.Z2)/16,
 				}
+				t, ok := segmentBoxEntry(x0, y0, z0, x1, y1, z1, box)
+				if !ok || t >= bestT {
+					continue
+				}
+				bestT, bestPos, bestState, found = t, [3]int{x, y, z}, state, true
 			}
+		}
+		nextT := math.Min(tMaxX, math.Min(tMaxY, tMaxZ))
+		if found && bestT < nextT {
+			break
+		}
+		if nextT > 1.0 || (x == endX && y == endY && z == endZ) {
+			break
+		}
+		if tMaxX <= tMaxY && tMaxX <= tMaxZ {
+			x += stepX
+			tMaxX += tDeltaX
+		} else if tMaxY <= tMaxZ {
+			y += stepY
+			tMaxY += tDeltaY
+		} else {
+			z += stepZ
+			tMaxZ += tDeltaZ
 		}
 	}
 	if !found {
@@ -227,9 +287,9 @@ func projectileFirstBlockHit(w *world.World, x0, y0, z0, x1, y1, z1 float64) (pr
 	return projectileBlockHit{
 		pos:   bestPos,
 		state: bestState,
-		x:     x0 + (x1-x0)*bestT,
-		y:     y0 + (y1-y0)*bestT,
-		z:     z0 + (z1-z0)*bestT,
+		x:     x0 + dx*bestT,
+		y:     y0 + dy*bestT,
+		z:     z0 + dz*bestT,
 	}, true
 }
 

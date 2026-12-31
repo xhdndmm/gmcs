@@ -142,7 +142,11 @@ func (s *Server) releaseIdleRuntimeCaches() {
 
 	s.redstoneMu.Lock()
 	clear(s.redstoneTicks)
+	clear(s.redstoneDue)
+	clear(s.redstoneBuckets)
+	clear(s.redstoneChunkCounts)
 	clear(s.redstoneOrder)
+	clear(s.redstonePriority)
 	s.redstoneSeq = 0
 	clear(s.torchToggles)
 	s.redstoneMu.Unlock()
@@ -201,6 +205,7 @@ func (s *Server) releaseIdleEntities() error {
 	clear(s.lightningBolts)
 	clear(s.frames)
 	clear(s.paintings)
+	clear(s.paintingByChunk)
 	clear(s.fallingBlocks)
 	clear(s.vehicles)
 	clear(s.displays)

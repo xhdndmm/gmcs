@@ -113,7 +113,7 @@ func (s *Server) Wake() (bool, time.Duration, error) {
 }
 
 func (s *Server) idleHibernateLoop(ctx context.Context) {
-	threshold := time.Duration(s.config.IdleHibernateSeconds) * time.Second
+	threshold := time.Duration(s.serverIdleHibernateSeconds()) * time.Second
 	if threshold <= 0 {
 		return
 	}

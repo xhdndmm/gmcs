@@ -24,6 +24,9 @@ import (
 // 在管理命令中产生无界的内存/磁盘写入。
 const placeMaxChanges = 1 << 20
 
+// placeMaxChunks 是单次 /place 最多允许加载或修改的唯一区块数。
+const placeMaxChunks = 256
+
 type commandPlacementKey struct {
 	setting string
 	seed    int64
@@ -218,9 +221,17 @@ func (s *Server) applyPlacementChangesWithMode(dim world.Dimension, w *world.Wor
 		}
 		return a[0] < b[0]
 	})
+	uniqueChunks := make(map[[2]int]struct{})
+	for _, pos := range positions {
+		chunkPos := [2]int{pos[0] >> 4, pos[2] >> 4}
+		uniqueChunks[chunkPos] = struct{}{}
+		if len(uniqueChunks) > placeMaxChunks {
+			return 0, fmt.Errorf("放置涉及区块数超出上限 %d", placeMaxChunks)
+		}
+	}
 	players := s.playerSnapshot()
 	lightChunks := make(map[[2]int]struct{})
-	loadedChunks := make(map[[2]int]struct{})
+	loadedChunks := make(map[[2]int]struct{}, len(uniqueChunks))
 	changed := 0
 	for _, pos := range positions {
 		chunkPos := [2]int{pos[0] >> 4, pos[2] >> 4}
@@ -261,6 +272,20 @@ func (s *Server) applyPlacementChangesWithMode(dim world.Dimension, w *world.Wor
 func (s *Server) applyPlacementBlockEntities(dim world.Dimension, w *world.World, changes []vanilla.TemplateBlockEntityChange) (int, error) {
 	if len(changes) == 0 {
 		return 0, nil
+	}
+	if len(changes) > placeMaxChanges {
+		return 0, fmt.Errorf("放置方块实体数 %d 超出上限 %d", len(changes), placeMaxChanges)
+	}
+	uniqueChunks := make(map[[2]int]struct{})
+	for _, change := range changes {
+		if _, ok := world.SectionIndex(change.Y); !ok {
+			continue
+		}
+		chunkPos := [2]int{change.X >> 4, change.Z >> 4}
+		uniqueChunks[chunkPos] = struct{}{}
+		if len(uniqueChunks) > placeMaxChunks {
+			return 0, fmt.Errorf("放置方块实体涉及区块数超出上限 %d", placeMaxChunks)
+		}
 	}
 	changed := 0
 	for _, change := range changes {

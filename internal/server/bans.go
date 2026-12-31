@@ -26,6 +26,7 @@ var (
 )
 
 type diskBannedPlayer struct {
+	UUID   string `json:"uuid,omitempty"`
 	Name   string `json:"name"`
 	Reason string `json:"reason,omitempty"`
 }
@@ -58,22 +59,29 @@ func (s *Server) loadBanList() error {
 		return fmt.Errorf("解析 %s：%w", bannedPlayersFileName, err)
 	}
 	players := make(map[string]string, len(disk.Players))
+	uuids := make(map[[16]byte]string)
 	for _, entry := range disk.Players {
-		var name, reason string
+		var name, reason, rawUUID string
 		if err := json.Unmarshal(entry, &name); err != nil {
 			var record diskBannedPlayer
 			if err := json.Unmarshal(entry, &record); err != nil {
 				continue
 			}
-			name, reason = record.Name, record.Reason
+			name, reason, rawUUID = record.Name, record.Reason, record.UUID
 		}
 		name = strings.ToLower(strings.TrimSpace(name))
 		if name != "" {
 			players[name] = reason
 		}
+		if rawUUID != "" {
+			if parsed, err := parseVanillaPlayerDatUUID(rawUUID); err == nil {
+				uuids[parsed] = reason
+			}
+		}
 	}
 	s.banMu.Lock()
 	s.bannedPlayers = players
+	s.bannedUUIDs = uuids
 	s.banMu.Unlock()
 	return nil
 }
@@ -109,10 +117,35 @@ func (s *Server) isBanned(name string) bool {
 	return ok
 }
 
+func (s *Server) isBannedPlayer(uuid [16]byte, name string) bool {
+	s.banMu.Lock()
+	defer s.banMu.Unlock()
+	var zero [16]byte
+	if uuid != zero {
+		if _, ok := s.bannedUUIDs[uuid]; ok {
+			return true
+		}
+	}
+	_, ok := s.bannedPlayers[strings.ToLower(strings.TrimSpace(name))]
+	return ok
+}
+
 // banReason 返回封禁原因；未封禁返回空串。
 func (s *Server) banReason(name string) string {
 	s.banMu.Lock()
 	defer s.banMu.Unlock()
+	return s.bannedPlayers[strings.ToLower(strings.TrimSpace(name))]
+}
+
+func (s *Server) banReasonPlayer(uuid [16]byte, name string) string {
+	s.banMu.Lock()
+	defer s.banMu.Unlock()
+	var zero [16]byte
+	if uuid != zero {
+		if reason, ok := s.bannedUUIDs[uuid]; ok {
+			return reason
+		}
+	}
 	return s.bannedPlayers[strings.ToLower(strings.TrimSpace(name))]
 }
 

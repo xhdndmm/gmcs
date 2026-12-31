@@ -38,10 +38,14 @@ func BlockEntityFromVanilla(entity vanilla.GeneratedBlockEntity) (BlockEntity, b
 		Command:           entity.Command,
 	}
 	if entity.Type == "minecraft:end_gateway" {
-		if exact, ok := entity.Data["exact"].(bool); ok {
+		if exact, ok := entity.Data["ExactTeleport"].(bool); ok {
+			blockEntity.GatewayExact = exact
+		} else if exact, ok := entity.Data["exact"].(bool); ok {
 			blockEntity.GatewayExact = exact
 		}
-		if exit, ok := generatedInts(entity.Data["exit"]); ok && len(exit) == 3 {
+		if exit, ok := generatedInts(entity.Data["exit_portal"]); ok && len(exit) == 3 {
+			blockEntity.GatewayExit = [3]int{exit[0], exit[1], exit[2]}
+		} else if exit, ok := generatedInts(entity.Data["exit"]); ok && len(exit) == 3 {
 			blockEntity.GatewayExit = [3]int{exit[0], exit[1], exit[2]}
 		}
 	}
@@ -69,6 +73,10 @@ func canonicalBlockEntityType(name string) string {
 		return "minecraft:hanging_sign"
 	case name == "minecraft:sign" || strings.HasSuffix(name, "_sign"):
 		return "minecraft:sign"
+	case name == "minecraft:spawner":
+		return "minecraft:mob_spawner"
+	case name == "minecraft:bee_nest":
+		return "minecraft:beehive"
 	default:
 		return name
 	}

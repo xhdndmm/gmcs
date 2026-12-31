@@ -309,7 +309,15 @@ func (s *session) tickEnvironment(server *Server, players []*session) {
 	// 而不是只看脚部与上方一格。
 	blocks := environmentInBox(w, playerBox(x, y, z))
 	inFire, inWater, inLava := blocks.fire, blocks.water, blocks.lava
-	feetState := w.BlockAtNoLoad(int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z)))
+	fx, fy, fz := int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))
+	var envCol [2]uint16
+	var belowState, feetState uint16
+	if n := w.LoadedColumn(fx, fy-1, fy, fz, envCol[:]); n > 0 {
+		belowState = envCol[0]
+		if n > 1 {
+			feetState = envCol[1]
+		}
+	}
 	inLavaCauldron, inWaterCauldron := standingCauldronsState(feetState)
 
 	// 岩浆：点燃 15 秒 + 结算岩浆伤害（无敌帧限制频率）。
@@ -375,7 +383,18 @@ func (s *session) tickEnvironment(server *Server, players []*session) {
 	}
 	// 岩浆块：站在顶面时周期性伤害（原版 MagmaBlock.stepOn；节奏由 0.5 秒
 	// 受击无敌帧决定，即每 10 tick 1 点）。生物的同类结算见 tickMobMagma。
-	if supportedAt(w, x, y, z) && magmaTopAt(w, x, y, z) {
+	belowY := int(math.Floor(y - 0.1))
+	var onMagma bool
+	if math.Abs(y-float64(belowY+1)) <= 0.1 {
+		if belowY == fy-1 {
+			onMagma = belowState == world.MagmaBlock
+		} else if belowY == fy {
+			onMagma = feetState == world.MagmaBlock
+		} else {
+			onMagma = fluidAt(w, x, y-0.1, z, world.MagmaBlock)
+		}
+	}
+	if onMagma && supportedAt(w, x, y, z) {
 		server.damagePlayerWithMessage(s, envMagmaDamage, "magma", 0, server.hotFloorDamageTypeID, nil,
 			"%s discovered the floor was lava")
 	}
@@ -388,7 +407,7 @@ func (s *session) tickEnvironment(server *Server, players []*session) {
 	maxAir := s.airCapacityValue()
 	air := s.air.Load()
 	waterBreathing := s.hasEffect(registry.MobEffectWaterBreathing)
-	if headInWater(w, x, y, z) && !waterBreathing {
+	if inWater && !waterBreathing && headInWater(w, x, y, z) {
 		if air > -20 {
 			air--
 		}

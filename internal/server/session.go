@@ -84,8 +84,9 @@ type session struct {
 	entityID int32
 	// system 标记服务器自身构造的虚拟会话（函数标签与计划函数的服务器
 	// 执行来源）：没有真实连接，权限校验按控制台放行。
-	system     bool
-	teleportID atomic.Int32
+	system      bool
+	systemLevel int
+	teleportID  atomic.Int32
 	// teleportPending 是已发送但尚未收到 Confirm Teleportation 的 ID；
 	// 用于客户端预测回滚的确认与陈旧确认包过滤。
 	teleportPending atomic.Int32
@@ -165,6 +166,8 @@ type session struct {
 	pendingBlockUpdatesFrame map[world.ChunkPos][][]byte
 	chunkQueue               []world.ChunkPos
 	chunkStreamGen           uint64
+	chunkStreamDim           world.Dimension
+	chunkStreamActive        bool
 	chunkStop                chan struct{}
 	chunkStreamOnce          sync.Once
 	centerChunk              world.ChunkPos
@@ -354,9 +357,13 @@ type session struct {
 	// 快照由会话读循环刷新（物品栏由会话串行访问），Tick 线程只读取。
 	equipSnapshot [protocol.EquipmentSlotCount]item.Stack
 	equipPending  bool
+	equipDirty    atomic.Bool
 	// awaitingConfigAck 标记服务端已发送 Start Configuration（0x74），
 	// 正等待客户端回送 Configuration Acknowledged（0x0F）。
 	awaitingConfigAck atomic.Bool
+	// reconfiguring 标记会话正处于运行时重配置（Configuration 阶段），
+	// 期间丢弃 Play 阶段广播包以避免协议状态错乱。
+	reconfiguring atomic.Bool
 	// selectedAdvancementTab 记录客户端当前选中的进度页签（受 stateMu 保护）。
 	selectedAdvancementTab string
 	// openEnder 标记末影箱窗口是否打开。
@@ -553,11 +560,13 @@ type session struct {
 
 	// 高频包限流（令牌桶，仅读循环访问）：聊天/命令与移动都会转发给
 	// 其他玩家，防止单客户端包洪泛放大广播成本。
-	chatBudget   packetBudget
-	moveBudget   packetBudget
-	actionBudget packetBudget
-	swingBudget  packetBudget
-	tabBudget    packetBudget
+	chatBudget       packetBudget
+	moveBudget       packetBudget
+	actionBudget     packetBudget
+	swingBudget      packetBudget
+	tabBudget        packetBudget
+	clientInfoBudget packetBudget
+	pingBudget       packetBudget
 
 	// lastMoveTime 是上一个被接受的移动包时间（逐 tick 速度上限用）。
 	lastMoveTime time.Time
@@ -701,6 +710,7 @@ func (s *session) setPlayerPosition(x, y, z float64, yaw, pitch float32) {
 	if s.positionHistoryN < len(s.positionHistory) {
 		s.positionHistoryN++
 	}
+	dim := pose.dim
 	var wakeBed *bedSpawnPoint
 	wasSleeping := s.sleeping
 	if s.sleeping {
@@ -721,7 +731,6 @@ func (s *session) setPlayerPosition(x, y, z float64, yaw, pitch float32) {
 	}
 	// 玩家进入方块（压力板）：与原版实体移动后调用 checkInsideBlocks 一致。
 	if s.server != nil {
-		dim := s.dimensionID()
 		s.server.entityInsideBlocks(s.server.worldFor(dim), dim, playerBox(x, y, z))
 		// 位置类进度触发器（enter_block/location）只在脚下方块或维度/
 		// 群系变化时求值，见 advancements.go。
@@ -732,18 +741,19 @@ func (s *session) setPlayerPosition(x, y, z float64, yaw, pitch float32) {
 // lastClearPosition 从位置历史中向前寻找最近一个不与碰撞形状相交的位置。
 // 只在拒绝移动时调用；返回 false 表示历史里也没有可恢复位置。
 func (s *session) lastClearPosition(w *world.World) (x, y, z float64, yaw, pitch float32, ok bool) {
+	var samples [16]playerPositionSample
 	s.stateMu.Lock()
 	count := s.positionHistoryN
 	if count > len(s.positionHistory) {
 		count = len(s.positionHistory)
 	}
-	samples := make([]playerPositionSample, 0, count)
 	for i := 0; i < count; i++ {
 		index := (s.positionHistoryI - 1 - i + len(s.positionHistory)) % len(s.positionHistory)
-		samples = append(samples, s.positionHistory[index])
+		samples[i] = s.positionHistory[index]
 	}
 	s.stateMu.Unlock()
-	for _, sample := range samples {
+	for i := 0; i < count; i++ {
+		sample := samples[i]
 		if positionClear(w, sample.x, sample.y, sample.z) {
 			return sample.x, sample.y, sample.z, sample.yaw, sample.pitch, true
 		}
@@ -766,12 +776,12 @@ func (s *session) setPlayerRotation(yaw, pitch float32) {
 // finitePose 是会话层的最后一道 NaN/Inf 防线：协议解析已拒绝非法移动包，
 // 但命令、传送或测试路径仍可能直接传入非有限值。
 func finitePose(x, y, z float64, yaw, pitch float32) bool {
-	for _, value := range []float64{x, y, z, float64(yaw), float64(pitch)} {
-		if math.IsNaN(value) || math.IsInf(value, 0) {
-			return false
-		}
-	}
-	return true
+	y64, p64 := float64(yaw), float64(pitch)
+	return !math.IsNaN(x) && !math.IsInf(x, 0) &&
+		!math.IsNaN(y) && !math.IsInf(y, 0) &&
+		!math.IsNaN(z) && !math.IsInf(z, 0) &&
+		!math.IsNaN(y64) && !math.IsInf(y64, 0) &&
+		!math.IsNaN(p64) && !math.IsInf(p64, 0)
 }
 
 // isDead 报告玩家是否处于死亡状态。
@@ -824,7 +834,7 @@ func (s *session) handleMove(x, y, z float64, yaw, pitch float32, rotate bool, n
 		return
 	}
 	w := s.playerWorld()
-	if !s.server.insideBorder(x, z) || !s.acceptMove(x, y, z, now) {
+	if !s.server.insideBorder(x, z) || !s.acceptMoveAt(w, prevX, prevY, prevZ, x, y, z, now) {
 		s.resyncPosition()
 		return
 	}
@@ -947,16 +957,20 @@ func (b *packetBudget) allow(now time.Time, rate, burst float64) bool {
 // 容器点击/创造柜操作与 Tab 补全同样限流：防止包洪泛放大
 // （每次点击触发槽位校验与广播，每次补全会构造命令树响应）。
 const (
-	chatRate    = 2.0
-	chatBurst   = 10.0
-	moveRate    = 60.0
-	moveBurst   = 80.0
-	actionRate  = 50.0
-	actionBurst = 100.0
-	swingRate   = 20.0
-	swingBurst  = 40.0
-	tabRate     = 20.0
-	tabBurst    = 40.0
+	chatRate        = 2.0
+	chatBurst       = 10.0
+	moveRate        = 60.0
+	moveBurst       = 80.0
+	actionRate      = 50.0
+	actionBurst     = 100.0
+	swingRate       = 20.0
+	swingBurst      = 40.0
+	tabRate         = 20.0
+	tabBurst        = 40.0
+	clientInfoRate  = 1.0
+	clientInfoBurst = 3.0
+	pingRate        = 20.0
+	pingBurst       = 40.0
 )
 
 // acceptRise 校验悬空状态下的上升（简易飞行检测）：一次腾空累计上升
@@ -1053,8 +1067,16 @@ const movementSpeedMultiplierFloor = 0.01
 // 移动误判成作弊并回拉。属性值 <= 0 时直接取 1% 下限：原版允许 0 速度
 // （无法移动），这里不给出零/负乘数，避免零预算回拉或乘数符号翻转。
 func (s *session) movementSpeedMultiplier() float64 {
-	speed := float64(s.effectLevel(registry.MobEffectSpeed))
-	slowness := float64(s.effectLevel(registry.MobEffectSlowness))
+	s.stateMu.Lock()
+	var speed, slowness float64
+	if e := s.effects[registry.MobEffectSpeed]; e.active {
+		speed = float64(e.amplifier + 1)
+	}
+	if e := s.effects[registry.MobEffectSlowness]; e.active {
+		slowness = float64(e.amplifier + 1)
+	}
+	attribute := s.attributeValueLocked(attrMovementSpeed)
+	s.stateMu.Unlock()
 	multiplier := 1 + 0.2*speed - 0.15*slowness
 	if s.sneaking && !s.airborne.Load() {
 		multiplier *= sneakSpeedMultiplier(s.swiftSneakLevel())
@@ -1064,7 +1086,6 @@ func (s *session) movementSpeedMultiplier() float64 {
 		// 移动速度降至 20%，服务端以此校验移动包。
 		multiplier *= playerUsingItemSpeedMultiplier
 	}
-	attribute := s.attributeValue(attrMovementSpeed)
 	if attribute <= 0 {
 		return movementSpeedMultiplierFloor
 	}
@@ -1137,6 +1158,15 @@ func sneakClamp(w *world.World, prevX, prevZ, x, y, z float64) (float64, float64
 
 // acceptMove 报告目标位置是否在允许的位移与速度范围内。
 func (s *session) acceptMove(x, y, z float64, now time.Time) bool {
+	px, py, pz, _, _ := s.playerPosition()
+	var w *world.World
+	if s.server != nil {
+		w = s.playerWorld()
+	}
+	return s.acceptMoveAt(w, px, py, pz, x, y, z, now)
+}
+
+func (s *session) acceptMoveAt(w *world.World, px, py, pz, x, y, z float64, now time.Time) bool {
 	if s.server != nil {
 		if !s.server.rules.playerMovementCheckEnabled() {
 			return true
@@ -1145,7 +1175,6 @@ func (s *session) acceptMove(x, y, z float64, now time.Time) bool {
 			return true
 		}
 	}
-	px, py, pz, _, _ := s.playerPosition()
 	dx, dy, dz := x-px, y-py, z-pz
 	distanceSq := dx*dx + dy*dy + dz*dz
 	if distanceSq > maxMoveDistance*maxMoveDistance {
@@ -1160,15 +1189,14 @@ func (s *session) acceptMove(x, y, z float64, now time.Time) bool {
 	}
 	// 灵魂疾行在灵魂沙/灵魂土上提高移动速度（原版 movement_speed 修饰），
 	// 不把合法的高速移动误判为超速。
-	speed := s.movementSpeedMultiplier()
-	if s.server != nil {
-		if w := s.playerWorld(); w != nil {
-			speed *= s.soulSpeedMovementMultiplierAt(w, x, y, z)
-		}
+	baseSpeed := s.movementSpeedMultiplier()
+	speed := baseSpeed
+	if w != nil {
+		speed *= s.soulSpeedMovementMultiplierAt(w, x, y, z)
 	}
 	allowed := moveSpeedPerTick * speed * math.Sqrt(elapsedTicks)
 	inWater := false
-	if factor, ok := s.waterSpeedFactorAt(x, y, z); ok {
+	if factor, ok := s.waterSpeedFactorAtWorld(w, px, py, pz, x, y, z, baseSpeed); ok {
 		// 水中：水平允许位移按原版 travelInWater 模型缩放（深海探索者每级
 		// 降低 1/3 水中阻尼），垂直分量保持原上限——附魔只改水平阻尼，
 		// 原版水中垂直速度仍是 ×0.8。
@@ -1176,16 +1204,15 @@ func (s *session) acceptMove(x, y, z float64, now time.Time) bool {
 		if math.Hypot(dx, dz) > allowed*factor || math.Abs(dy) > allowed {
 			return false
 		}
-	} else if math.Sqrt(distanceSq) > allowed {
+	} else if distanceSq > allowed*allowed {
 		return false
 	}
 	return s.acceptMoveAcceleration(dx, dz, elapsedTicks, inWater)
 }
 
 // acceptMoveAcceleration 对“每包都略高于合法水平速度”的连续小幅加速做
-// 累计校验：单包大幅位移（> moveAccelerationBurstCap，如命令传送/延迟
-// 补偿）维持旧行为并清空累计；连续超过合法水平速度时累计超额，超过
-// moveExcessBudgetLimit 后拒绝并回拉。正常行走/疾跑/游泳不会超过合法值。
+// 累计校验：仅在合法传送确认时重置累计；连续超过合法水平速度时累计超额，
+// 超过 moveExcessBudgetLimit 后拒绝并回拉。正常行走/疾跑/游泳不会超过合法值。
 func (s *session) acceptMoveAcceleration(dx, dz, elapsedTicks float64, inWater bool) bool {
 	switch s.gameModeID() {
 	case uint8(config.GameModeCreative), uint8(config.GameModeSpectator):
@@ -1263,10 +1290,17 @@ func (s *session) waterSpeedFactorAt(x, y, z float64) (float64, bool) {
 		return 0, false
 	}
 	px, py, pz, _, _ := s.playerPosition()
+	return s.waterSpeedFactorAtWorld(w, px, py, pz, x, y, z, s.movementSpeedMultiplier())
+}
+
+func (s *session) waterSpeedFactorAtWorld(w *world.World, px, py, pz, x, y, z, speedMultiplier float64) (float64, bool) {
+	if w == nil {
+		return 0, false
+	}
 	if !feetInWater(w, x, y, z) && !feetInWater(w, px, py, pz) {
 		return 0, false
 	}
-	speed := playerBaseMovementSpeed * s.movementSpeedMultiplier()
+	speed := playerBaseMovementSpeed * speedMultiplier
 	level := depthStriderLevel(s.inventory.Get(item.SlotFeet))
 	water := playerHorizontalSpeedPerTick(true, level, speed, s.sprinting)
 	return water / landHorizontalSpeedPerTick(speed, s.sprinting), true
@@ -1363,7 +1397,12 @@ func (s *session) noteTeleport(id int32) {
 
 // confirmTeleport 处理客户端确认；只有当前待确认 ID 会被接受。
 func (s *session) confirmTeleport(id int32) bool {
-	return s.teleportPending.CompareAndSwap(id, 0)
+	if !s.teleportPending.CompareAndSwap(id, 0) {
+		return false
+	}
+	s.moveSpeedStreak = 0
+	s.moveExcessBudget = 0
+	return true
 }
 
 // teleportAwaitingConfirmation 报告是否还有未确认的服务器传送。
@@ -1772,27 +1811,22 @@ func (s *session) clearEffectsForTotemLocked() []int32 {
 // applyDamage 扣减生命。处于死亡、无敌帧或创造/旁观模式时不生效。
 // 护甲减伤、保护附魔与护甲耐久在无敌帧判定之后结算（与原版
 // LivingEntity.hurtServer 的顺序一致）。
-// 返回扣减后的状态与是否生效、是否因此死亡，以及本次使用的图腾槽（-1 表示未使用）。
+// 返回扣减后的状态与是否生效、是否因此死亡，以及未由本函数消费的图腾槽（-1 表示未使用或已原子消费）。
 func (s *session) applyDamage(server *Server, amount float32, damageTypeID int32, now time.Time) (health float32, food int32, saturation float32, applied, died bool, totemSlot int) {
-	totemSlot = -1
-	for _, slot := range []int{item.SlotOffhand, s.selectedHotbarSlot()} {
-		if isItem(s.inventory.Get(slot), "minecraft:totem_of_undying") {
-			totemSlot = slot
-			break
-		}
-	}
 	// 火焰抗性完全免疫火焰/岩浆/岩浆块伤害（原版 LivingEntity.hurt 的
 	// isDamageSourceFire 分支）。
 	if s.hasEffect(registry.MobEffectFireResistance) &&
 		(damageTypeID == server.fireDamageTypeID || damageTypeID == server.lavaDamageTypeID ||
 			damageTypeID == server.hotFloorDamageTypeID || damageTypeID == server.campfireDamageTypeID) {
-		return s.health, s.food, s.saturation, false, false, -1
+		health, food, saturation = s.healthStatus()
+		return health, food, saturation, false, false, -1
 	}
 	// 冰霜行者：burn_from_stepping（campfire / hot_floor）伤害免疫，对应
 	// 附魔数据的 minecraft:damage_immunity effect；免疫时与原版一样不进入
 	// 受伤流程（不广播受击动画、不设置无敌帧、不损耗护甲）。
 	if s.frostWalkerDamageImmune(damageTypeID) {
-		return s.health, s.food, s.saturation, false, false, -1
+		health, food, saturation = s.healthStatus()
+		return health, food, saturation, false, false, -1
 	}
 	// bypasses_invulnerability（out_of_world / generic_kill 等）既无视无敌帧，
 	// 也绕过创造/旁观模式的无敌状态（原版 LivingEntity.hurtServer 的
@@ -1802,12 +1836,14 @@ func (s *session) applyDamage(server *Server, amount float32, damageTypeID int32
 	if s.dead.Load() ||
 		(!bypassInvulnerability && (s.gameMode.Load() == uint32(config.GameModeCreative) ||
 			s.gameMode.Load() == uint32(config.GameModeSpectator))) {
+		health, food, saturation = s.health, s.food, s.saturation
 		s.stateMu.Unlock()
-		return s.health, s.food, s.saturation, false, false, -1
+		return health, food, saturation, false, false, -1
 	}
 	if !bypassInvulnerability && !s.lastHurt.IsZero() && now.Sub(s.lastHurt) < playerHurtCooldown {
+		health, food, saturation = s.health, s.food, s.saturation
 		s.stateMu.Unlock()
-		return s.health, s.food, s.saturation, false, false, -1
+		return health, food, saturation, false, false, -1
 	}
 	s.lastHurt = now
 	var removedEffects []int32
@@ -1831,11 +1867,34 @@ func (s *session) applyDamage(server *Server, amount float32, damageTypeID int32
 		s.exhaustion += playerExhaustionDamage
 		s.health -= final
 	}
-	totemUsed := wouldDie && totemSlot >= 0
+	totemUsed := false
+	consumedTotemSlot := -1
+	if wouldDie && !bypassInvulnerability {
+		// 在临界区内原子校验并消耗不死图腾（避免锁外预扫描与解锁后 Take 之间的 TOCTOU）。
+		for _, slot := range []int{item.SlotOffhand, s.selectedHotbarSlot()} {
+			if !isItem(s.inventory.Get(slot), "minecraft:totem_of_undying") {
+				continue
+			}
+			taken := s.inventory.Take(slot)
+			if !isItem(taken, "minecraft:totem_of_undying") {
+				if !taken.IsEmpty() {
+					s.inventory.Set(slot, taken)
+				}
+				continue
+			}
+			if taken.Count > 1 {
+				taken.Count--
+				s.inventory.Set(slot, taken)
+			}
+			consumedTotemSlot = slot
+			totemUsed = true
+			break
+		}
+	}
 	dead := s.health <= 0 && !totemUsed
 	if totemUsed {
 		// 不死图腾：原版 death_protection 先清除全部状态效果，再把生命设为 1
-		// 并给予 5 点吸收；再生/抗火由调用方在解锁后施加。
+		// 并给予 5 点吸收；再生/抗火与音效动画在解锁后施加。
 		removedEffects = s.clearEffectsForTotemLocked()
 		s.health = 1
 		s.absorption = 5
@@ -1853,13 +1912,26 @@ func (s *session) applyDamage(server *Server, amount float32, damageTypeID int32
 	for _, id := range removedEffects {
 		s.tryWrite(protocol.EncodeRemoveMobEffect(s.entityID, id))
 	}
+	if totemUsed {
+		// 图腾已在临界区内原子消费：同步槽位并施加再生/抗火与动画音效。
+		// 返回 totemSlot = -1，避免调用方再次无校验 Take。
+		s.syncInventorySlot(consumedTotemSlot)
+		if packet := s.applyEffect(registry.MobEffectRegeneration, 900, 1, false); packet != nil {
+			s.tryWrite(packet)
+		}
+		if packet := s.applyEffect(registry.MobEffectFireResistance, 800, 0, false); packet != nil {
+			s.tryWrite(packet)
+		}
+		s.tryWrite(protocol.EncodeEntityMetadataFloat(s.entityID, protocol.EntityMetadataPlayerAbsorptionIndex, 5))
+		s.tryWrite(protocol.EncodeEntityEvent(s.entityID, 35))
+		if id, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:item.totem.use"); ok {
+			s.tryWrite(protocol.EncodeSoundEffect(id, protocol.SoundCategoryPlayer, 0, 0, 0, 1, 1, 0))
+		}
+	}
 	if armorDamage > 0 {
 		server.damagePlayerArmor(s, armorDamage)
 	}
-	if !totemUsed {
-		totemSlot = -1
-	}
-	return health, food, saturation, true, dead, totemSlot
+	return health, food, saturation, true, dead, -1
 }
 
 // selectedAdvancementTabID 返回会话当前选中的进度页签 ID（未选中为空）。

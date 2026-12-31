@@ -200,7 +200,14 @@ func (s *Server) tryStartFallingAt(w *world.World, dim world.Dimension, x, y, z 
 	if s.fallingTypeID == 0 {
 		return false
 	}
-	if !w.SetBlock(x, y, z, world.AirBlock) {
+	const maxGlobalFallingBlocks = 512
+	s.entityMu.Lock()
+	atCap := len(s.fallingBlocks) >= maxGlobalFallingBlocks
+	s.entityMu.Unlock()
+	if atCap {
+		return false
+	}
+	if !w.SetBlockLoaded(x, y, z, world.AirBlock) {
 		return false
 	}
 	s.broadcastBlockUpdate(dim, x, y, z, int32(world.AirBlock))
@@ -307,8 +314,14 @@ func (s *Server) tickFallingBlocks() {
 		mobHits []fallingMobHit
 	)
 
+	const maxFallingBlocksPerTick = 256
 	s.entityMu.Lock()
+	processed := 0
 	for id, f := range s.fallingBlocks {
+		if processed >= maxFallingBlocksPerTick {
+			break
+		}
+		processed++
 		w := s.worldFor(f.Dim)
 		if w == nil {
 			continue
@@ -323,15 +336,32 @@ func (s *Server) tickFallingBlocks() {
 		f.FallDistance += -f.VelY
 		newY := f.Y + f.VelY
 		bx, bz := int(math.Floor(f.X)), int(math.Floor(f.Z))
+		startBy := int(math.Floor(f.Y))
 		by := int(math.Floor(newY))
-		below := w.BlockAtNoLoad(bx, by-1, bz)
 		concrete, concreteOK := concreteStateForPowderState(f.State)
-		waterBelow := isWaterState(below) || registry.IsWaterloggedState(below)
-		landBlocked := by-1 >= world.WorldMinY && !fallingStateIsFree(below)
+		waterBelow := false
+		landBlocked := false
+		for cy := startBy; cy >= by; cy-- {
+			if cy-1 < world.WorldMinY {
+				by = cy
+				break
+			}
+			below := w.BlockAtNoLoad(bx, cy-1, bz)
+			if concreteOK && (isWaterState(below) || registry.IsWaterloggedState(below)) {
+				by = cy
+				waterBelow = true
+				break
+			}
+			if !fallingStateIsFree(below) {
+				by = cy
+				landBlocked = true
+				break
+			}
+		}
 		if by-1 >= world.WorldMinY && concreteOK && waterBelow {
 			// 混凝土粉末接触水立即凝固（原版 ConcretePowderBlock）；不像沙/
 			// 砂砾/铁砧/龙蛋那样穿水，而是在水面落点固化。
-			if w.SetBlock(bx, by, bz, concrete) {
+			if fallingStateIsFree(w.BlockAtNoLoad(bx, by, bz)) && w.SetBlockLoaded(bx, by, bz, concrete) {
 				updates = append(updates, fallingBlockUpdate{
 					dim: f.Dim, x: bx, y: by, z: bz, state: concrete,
 				})
@@ -358,19 +388,19 @@ func (s *Server) tickFallingBlocks() {
 					landState = newState
 				}
 			}
-			canPlace := !shatter
+			canPlace := !shatter && fallingStateIsFree(w.BlockAtNoLoad(bx, by, bz))
 			if canPlace {
 				if _, isDripstone := pointedDripstonePropertiesOf(landState); isDripstone {
 					canPlace = pointedDripstoneCanSurvive(w, bx, by, bz, landState)
 				}
 			}
-			if canPlace && w.SetBlock(bx, by, bz, landState) {
+			if canPlace && w.SetBlockLoaded(bx, by, bz, landState) {
 				updates = append(updates, fallingBlockUpdate{
 					dim: f.Dim, x: bx, y: by, z: bz, state: landState,
 				})
-			} else if !canPlace && !shatter {
-				// 原版 FallingBlockEntity 落地时 canSurvive 失败：不放置方块，
-				// 走 onBrokenAfterFall 并掉落物品。
+			} else if !shatter {
+				// 原版 FallingBlockEntity 落地时落点被占/canSurvive 失败/区块未加载：
+				// 不覆写目标方块，走 onBrokenAfterFall 并掉落物品。
 				drops = append(drops, fallingDrop{
 					dim: f.Dim, state: f.State, x: f.X, y: f.Y, z: f.Z,
 				})

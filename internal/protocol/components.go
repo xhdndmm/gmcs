@@ -56,17 +56,34 @@ type RawComponent struct {
 }
 
 // maxComponentListSize 限制组件内集合长度，避免恶意长度造成超大分配。
-const maxComponentListSize = 1 << 16
+const (
+	maxComponentListSize     = 1 << 16
+	maxComponentNestingDepth = 8
+	maxComponentTotalNodes   = 4096
+)
 
 // decodeComponentPayload 解析一个组件负载并返回结束偏移。当前只解析
 // 能够安全跳过的组件；其他组件返回 errorUnsupportedComponent。
 func decodeComponentPayload(packet []byte, offset int, id int32) (int, error) {
+	nodes := 0
+	nbtBudget := maxNBTSkipNodes
+	return decodeComponentPayloadDepth(packet, offset, id, 0, &nodes, &nbtBudget)
+}
+
+func decodeComponentPayloadDepth(packet []byte, offset int, id int32, depth int, nodes *int, nbtBudget *int) (int, error) {
+	if depth > maxComponentNestingDepth {
+		return offset, fmt.Errorf("component nesting depth %d exceeds limit %d", depth, maxComponentNestingDepth)
+	}
+	*nodes++
+	if *nodes > maxComponentTotalNodes {
+		return offset, fmt.Errorf("component node count exceeds limit %d", maxComponentTotalNodes)
+	}
 	switch id {
 	case 3, 19: // damage / repair_cost：单个 VarInt
 		_, next, err := decodeVarIntAt(packet, offset)
 		return next, err
 	case 6: // custom_name：网络 NBT 文本组件
-		return SkipNBT(packet, offset)
+		return skipNBTWithBudget(packet, offset, nbtBudget)
 	case 13, 41: // enchantments / stored_enchantments：map<Holder, VarInt>
 		count, offset, err := decodeVarIntAt(packet, offset)
 		if err != nil {
@@ -152,7 +169,7 @@ func decodeComponentPayload(packet []byte, offset int, id int32) (int, error) {
 		}
 		return offset, nil
 	case componentWrittenBookContent:
-		return decodeWrittenBookContent(packet, offset)
+		return decodeWrittenBookContent(packet, offset, nbtBudget)
 	case componentPotDecorations:
 		count, offset, err := decodeVarIntAt(packet, offset)
 		if err != nil {
@@ -198,7 +215,7 @@ func decodeComponentPayload(packet []byte, offset int, id int32) (int, error) {
 			return offset, fmt.Errorf("invalid container item count %d", count)
 		}
 		for i := int32(0); i < count; i++ {
-			offset, err = skipItemStackPayload(packet, offset)
+			offset, err = skipItemStackPayloadDepth(packet, offset, depth+1, nodes, nbtBudget)
 			if err != nil {
 				return offset, err
 			}
@@ -233,7 +250,7 @@ func decodeComponentPayload(packet []byte, offset int, id int32) (int, error) {
 			return offset, fmt.Errorf("invalid bundle item count %d", count)
 		}
 		for i := int32(0); i < count; i++ {
-			offset, err = skipItemStackPayload(packet, offset)
+			offset, err = skipItemStackPayloadDepth(packet, offset, depth+1, nodes, nbtBudget)
 			if err != nil {
 				return offset, err
 			}
@@ -259,7 +276,7 @@ func decodeComponentPayload(packet []byte, offset int, id int32) (int, error) {
 		if err != nil {
 			return offset, err
 		}
-		return SkipNBT(packet, next)
+		return skipNBTWithBudget(packet, next, nbtBudget)
 	case componentLodestoneTracker:
 		// LodestoneTracker.STREAM_CODEC：optional(GlobalPos) + bool tracked；
 		// GlobalPos 为维度标识字符串 + 打包方块坐标 long。
@@ -586,6 +603,19 @@ func DecodeComponentPayload(packet []byte, offset int, id int32) (int, error) {
 // 之外的额外包装），用于 container 组件中的嵌套物品栈。这里的结构是：
 // count、itemId、added components、removed component IDs。
 func skipItemStackPayload(packet []byte, offset int) (int, error) {
+	nodes := 0
+	nbtBudget := maxNBTSkipNodes
+	return skipItemStackPayloadDepth(packet, offset, 0, &nodes, &nbtBudget)
+}
+
+func skipItemStackPayloadDepth(packet []byte, offset int, depth int, nodes *int, nbtBudget *int) (int, error) {
+	if depth > maxComponentNestingDepth {
+		return offset, fmt.Errorf("nested item stack depth %d exceeds limit %d", depth, maxComponentNestingDepth)
+	}
+	*nodes++
+	if *nodes > maxComponentTotalNodes {
+		return offset, fmt.Errorf("nested item stack node count exceeds limit %d", maxComponentTotalNodes)
+	}
 	count, offset, err := decodeVarIntAt(packet, offset)
 	if err != nil {
 		return offset, err
@@ -616,7 +646,7 @@ func skipItemStackPayload(packet []byte, offset int) (int, error) {
 			return offset, err
 		}
 		offset = next
-		offset, err = decodeComponentPayload(packet, offset, id)
+		offset, err = decodeComponentPayloadDepth(packet, offset, id, depth+1, nodes, nbtBudget)
 		if err != nil {
 			return offset, err
 		}
@@ -627,6 +657,15 @@ func skipItemStackPayload(packet []byte, offset int) (int, error) {
 		}
 	}
 	return offset, nil
+}
+
+// skipNBTWithBudget 跳过一个网络 NBT 标签并共享调用方的节点预算。
+func skipNBTWithBudget(data []byte, offset int, budget *int) (int, error) {
+	if budget == nil {
+		b := maxNBTSkipNodes
+		budget = &b
+	}
+	return skipNBT(data, offset, 0, budget)
 }
 
 // decodeFilterableString 解析 Filterable<String>：
@@ -656,8 +695,8 @@ func decodeFilterableString(packet []byte, offset int) (int, error) {
 }
 
 // decodeFilterableComponent 解析 Filterable<Component>（网络 NBT 文本组件）。
-func decodeFilterableComponent(packet []byte, offset int) (int, error) {
-	next, err := SkipNBT(packet, offset)
+func decodeFilterableComponent(packet []byte, offset int, nbtBudget *int) (int, error) {
+	next, err := skipNBTWithBudget(packet, offset, nbtBudget)
 	if err != nil {
 		return offset, err
 	}
@@ -671,7 +710,7 @@ func decodeFilterableComponent(packet []byte, offset int) (int, error) {
 		return offset, fmt.Errorf("invalid filterable component flag")
 	}
 	if filtered == 1 {
-		next, err := SkipNBT(packet, offset)
+		next, err := skipNBTWithBudget(packet, offset, nbtBudget)
 		if err != nil {
 			return offset, err
 		}
@@ -683,7 +722,7 @@ func decodeFilterableComponent(packet []byte, offset int) (int, error) {
 // decodeWrittenBookContent 解析 WrittenBookContent.STREAM_CODEC：
 // Filterable<String> title | String author | VarInt generation |
 // VarInt pages + pages × Filterable<Component> | bool resolved。
-func decodeWrittenBookContent(packet []byte, offset int) (int, error) {
+func decodeWrittenBookContent(packet []byte, offset int, nbtBudget *int) (int, error) {
 	var err error
 	offset, err = decodeFilterableString(packet, offset)
 	if err != nil {
@@ -706,7 +745,7 @@ func decodeWrittenBookContent(packet []byte, offset int) (int, error) {
 		return offset, fmt.Errorf("invalid book page count %d", pages)
 	}
 	for i := int32(0); i < pages; i++ {
-		offset, err = decodeFilterableComponent(packet, offset)
+		offset, err = decodeFilterableComponent(packet, offset, nbtBudget)
 		if err != nil {
 			return offset, err
 		}

@@ -284,12 +284,12 @@ func parseSummonAreaEffectCloudParticle(values map[string]string) (string, int32
 			}
 		}
 		if pRaw, has := snbtField(sub, "power"); has {
-			if pVal, pErr := strconv.ParseFloat(strings.TrimRight(strings.TrimSpace(pRaw), "fFdD"), 32); pErr == nil && pVal > 0 {
+			if pVal, pErr := strconv.ParseFloat(strings.TrimRight(strings.TrimSpace(pRaw), "fFdD"), 32); pErr == nil && !math.IsNaN(pVal) && !math.IsInf(pVal, 0) && pVal > 0 {
 				power = float32(pVal)
 			}
 		}
 		if sRaw, has := snbtField(sub, "scale"); has {
-			if sVal, sErr := strconv.ParseFloat(strings.TrimRight(strings.TrimSpace(sRaw), "fFdD"), 32); sErr == nil && sVal > 0 {
+			if sVal, sErr := strconv.ParseFloat(strings.TrimRight(strings.TrimSpace(sRaw), "fFdD"), 32); sErr == nil && !math.IsNaN(sVal) && !math.IsInf(sVal, 0) && sVal > 0 {
 				scale = float32(sVal)
 			}
 		}
@@ -576,10 +576,16 @@ func (s *Server) summonSimpleEntity(player *session, dim world.Dimension, wanted
 		}
 		packets := s.paintingPackets(p)
 		s.entityMu.Lock()
+		if !s.paintingCanInsertLocked(p) {
+			s.entityMu.Unlock()
+			player.tryWrite(protocol.EncodeSystemChat("该位置无法生成更多画或与已有画重叠。"))
+			return false, true
+		}
 		if s.paintings == nil {
 			s.paintings = make(map[int32]*paintingEntity)
 		}
 		s.paintings[p.ID] = p
+		s.addPaintingChunkIndexLocked(p)
 		cx, _, cz := paintingCenter(p)
 		targets := s.markTrackedNearbyLocked(dim, cx, cz, nil, p.ID)
 		s.entityMu.Unlock()

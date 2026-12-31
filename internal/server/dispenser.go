@@ -143,19 +143,7 @@ func (s *Server) rescheduleRedstoneTick(dim world.Dimension, pos [3]int, ticks i
 		kind:         s.scheduledBlockKindAt(dim, pos),
 	}
 	s.redstoneMu.Lock()
-	if s.redstoneTicks == nil {
-		s.redstoneTicks = make(map[scheduledTickKey]int)
-	}
-	if s.redstoneOrder == nil {
-		s.redstoneOrder = make(map[scheduledTickKey]int64)
-	}
-	if s.redstonePriority == nil {
-		s.redstonePriority = make(map[scheduledTickKey]int)
-	}
-	s.redstoneTicks[key] = ticks
-	s.redstoneSeq++
-	s.redstoneOrder[key] = s.redstoneSeq
-	s.redstonePriority[key] = priority
+	s.putRedstoneTickLocked(key, ticks, priority, true, false)
 	s.redstoneMu.Unlock()
 }
 
@@ -213,10 +201,14 @@ func (s *Server) dispenserHandleSideItem(target *transferTarget, dim world.Dimen
 			return
 		}
 		if existing.SameKind(side) && existing.Count < existing.MaxStack() {
-			existing.Count++
+			move := min(existing.MaxStack()-existing.Count, side.Count)
+			existing.Count += move
 			target.items[i] = existing
 			target.markTouched(i)
-			return
+			side.Count -= move
+			if side.Count <= 0 {
+				return
+			}
 		}
 	}
 	if !s.itemsEnabled {
@@ -375,10 +367,6 @@ func (s *Server) dispenserBehavior(w *world.World, dim world.Dimension, pos [3]i
 			return succeedWith(remaining, side, dim, pos, facing, s)
 		}
 		return s.dispenseEject(dim, pos, facing, stack), item.Empty()
-	case "minecraft:shulker_box":
-		if s.dispenserPlaceBlock(w, dim, pos, facing, "minecraft:shulker_box") {
-			return succeed()
-		}
 	case "minecraft:bone_meal":
 		if s.dispenserBoneMeal(w, dim, pos, facing) {
 			return succeed()
@@ -407,6 +395,11 @@ func (s *Server) dispenserBehavior(w *world.World, dim world.Dimension, pos [3]i
 			return consumeOne(stack), item.Empty()
 		}
 	default:
+		if isShulkerBoxBlockName(name) {
+			if s.dispenserPlaceBlock(w, dim, pos, facing, name, stack) {
+				return succeed()
+			}
+		}
 		if kind, ok := spawnEggMobKind(name); ok {
 			if s.dispenserSpawnEgg(w, dim, pos, facing, kind) {
 				return succeed()
@@ -890,7 +883,7 @@ func (s *Server) dispenserIgnite(dim world.Dimension, pos [3]int, facing string)
 }
 
 // dispenserPlaceBlock 在发射位置放置方块（潜影盒等）；目标不可替换时失败。
-func (s *Server) dispenserPlaceBlock(w *world.World, dim world.Dimension, pos [3]int, facing, blockName string) bool {
+func (s *Server) dispenserPlaceBlock(w *world.World, dim world.Dimension, pos [3]int, facing, blockName string, stack item.Stack) bool {
 	offset := dispenserFacingOffset(facing)
 	x, y, z := pos[0]+offset[0], pos[1]+offset[1], pos[2]+offset[2]
 	if _, ok := world.SectionIndex(y); !ok {
@@ -906,6 +899,9 @@ func (s *Server) dispenserPlaceBlock(w *world.World, dim world.Dimension, pos [3
 	}
 	if !w.SetBlock(x, y, z, state) {
 		return false
+	}
+	if isShulkerBoxBlockName(blockName) {
+		s.restoreShulkerBoxContents(w, dim, x, y, z, stack)
 	}
 	s.broadcastBlockUpdate(dim, x, y, z, int32(state))
 	s.updateRedstoneAround(dim, x, y, z)

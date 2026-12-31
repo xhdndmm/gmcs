@@ -441,8 +441,15 @@ func (r *Router) placeSeaPickle(chunk *GeneratedChunk, random *legacyRandom, raw
 		if !chunk.BlockAt(px, py, pz).IsWater() {
 			continue
 		}
-		chunk.SetBlock(px, py, pz, SurfaceBlock{Name: "minecraft:sea_pickle", Properties: map[string]string{"pickles": fmt.Sprintf("%d", random.nextIntBounded(4)+1), "waterlogged": "true"}})
+		chunk.SetBlock(px, py, pz, seaPickleBlocks[random.nextIntBounded(4)])
 	}
+}
+
+var seaPickleBlocks = [4]SurfaceBlock{
+	{Name: "minecraft:sea_pickle", Properties: map[string]string{"pickles": "1", "waterlogged": "true"}},
+	{Name: "minecraft:sea_pickle", Properties: map[string]string{"pickles": "2", "waterlogged": "true"}},
+	{Name: "minecraft:sea_pickle", Properties: map[string]string{"pickles": "3", "waterlogged": "true"}},
+	{Name: "minecraft:sea_pickle", Properties: map[string]string{"pickles": "4", "waterlogged": "true"}},
 }
 
 func (r *Router) placeUnderwaterMagma(chunk *GeneratedChunk, random *legacyRandom, raw json.RawMessage, x, y, z int) {

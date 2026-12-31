@@ -25,11 +25,20 @@ type denseGrid struct {
 	data                      []float64
 	// lazy=true 时按需计算单个 lattice 角点（known[idx]==gen 表示已计算），
 	// 用于面条洞穴/矿脉等仅在少数单元格才触发的条件性 interpolated 节点。
-	lazy  bool
-	node  *Node
-	eval  *Evaluator
-	known []uint32
-	gen   uint32
+	lazy     bool
+	node     *Node
+	eval     *Evaluator
+	known    []uint32
+	gen      uint32
+	lastBase int
+	lastC000 float64
+	lastC100 float64
+	lastC010 float64
+	lastC110 float64
+	lastC001 float64
+	lastC101 float64
+	lastC011 float64
+	lastC111 float64
 }
 
 func (g *denseGrid) index(ix, iy, iz int) int {
@@ -101,32 +110,35 @@ func (g *denseGrid) sample(ctx Context) (float64, bool) {
 		return 0, false
 	}
 
-	var c000, c100, c010, c110, c001, c101, c011, c111 float64
 	row := g.countZ
 	plane := g.countX * row
 	base := iy*plane + ix*row + iz
-	if !g.lazy {
-		c000 = g.data[base]
-		c100 = g.data[base+row]
-		c010 = g.data[base+plane]
-		c110 = g.data[base+plane+row]
-		c001 = g.data[base+1]
-		c101 = g.data[base+row+1]
-		c011 = g.data[base+plane+1]
-		c111 = g.data[base+plane+row+1]
-	} else {
-		c000 = g.at(base, ix, iy, iz)
-		c100 = g.at(base+row, ix+1, iy, iz)
-		c010 = g.at(base+plane, ix, iy+1, iz)
-		c110 = g.at(base+plane+row, ix+1, iy+1, iz)
-		c001 = g.at(base+1, ix, iy, iz+1)
-		c101 = g.at(base+row+1, ix+1, iy, iz+1)
-		c011 = g.at(base+plane+1, ix, iy+1, iz+1)
-		c111 = g.at(base+plane+row+1, ix+1, iy+1, iz+1)
+	if base != g.lastBase {
+		if !g.lazy {
+			d := g.data
+			g.lastC000 = d[base]
+			g.lastC100 = d[base+row]
+			g.lastC010 = d[base+plane]
+			g.lastC110 = d[base+plane+row]
+			g.lastC001 = d[base+1]
+			g.lastC101 = d[base+row+1]
+			g.lastC011 = d[base+plane+1]
+			g.lastC111 = d[base+plane+row+1]
+		} else {
+			g.lastC000 = g.at(base, ix, iy, iz)
+			g.lastC100 = g.at(base+row, ix+1, iy, iz)
+			g.lastC010 = g.at(base+plane, ix, iy+1, iz)
+			g.lastC110 = g.at(base+plane+row, ix+1, iy+1, iz)
+			g.lastC001 = g.at(base+1, ix, iy, iz+1)
+			g.lastC101 = g.at(base+row+1, ix+1, iy, iz+1)
+			g.lastC011 = g.at(base+plane+1, ix, iy+1, iz+1)
+			g.lastC111 = g.at(base+plane+row+1, ix+1, iy+1, iz+1)
+		}
+		g.lastBase = base
 	}
 
-	plane0 := lerp(deltaY, lerp(deltaX, c000, c100), lerp(deltaX, c010, c110))
-	plane1 := lerp(deltaY, lerp(deltaX, c001, c101), lerp(deltaX, c011, c111))
+	plane0 := lerp(deltaY, lerp(deltaX, g.lastC000, g.lastC100), lerp(deltaX, g.lastC010, g.lastC110))
+	plane1 := lerp(deltaY, lerp(deltaX, g.lastC001, g.lastC101), lerp(deltaX, g.lastC011, g.lastC111))
 	return lerp(deltaZ, plane0, plane1), true
 }
 
@@ -266,6 +278,7 @@ func (s *ChunkSampler) buildGrid(node *Node, lazy bool) *denseGrid {
 	if grid == nil || len(grid.data) != size {
 		grid = &denseGrid{data: make([]float64, size)}
 	}
+	grid.lastBase = -1
 	grid.originX = s.originX
 	grid.originY = s.setting.MinY
 	grid.originZ = s.originZ
