@@ -1,3 +1,7 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
 package registry
 
 // SpearWeaponProfile 保存 1.21.11 七种材料长矛的默认武器数据组件参数，
