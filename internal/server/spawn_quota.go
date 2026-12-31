@@ -6,6 +6,7 @@ package server
 
 import (
 	"math"
+	"sync"
 
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
@@ -69,12 +70,17 @@ func vanillaMobCategoryCap(maxInstances, spawnableChunks, maxMobs int) int {
 // ServerChunkCache 的 naturalSpawnChunkCount：把每个玩家的模拟距离内的区块
 // 去重计数。原版按真实加载/可 tick 区块统计，这里只按玩家位置与模拟距离近似，
 // 因此结果会略大于实际加载区块数。
+var spawnableChunkSeenPool = sync.Pool{
+	New: func() any { return make(map[world.ChunkPos]struct{}, 512) },
+}
+
 func (s *Server) spawnableMobChunkCount(dim world.Dimension, players []*session) int {
 	radius := int(math.Ceil(s.mobSimulationDistance() / 16))
 	if radius < 1 {
 		radius = 1
 	}
-	seen := make(map[world.ChunkPos]struct{}, len(players)*(2*radius+1)*(2*radius+1))
+	seen := spawnableChunkSeenPool.Get().(map[world.ChunkPos]struct{})
+	clear(seen)
 	for _, player := range players {
 		if player == nil || !player.isJoined() || player.dimensionID() != dim {
 			continue
@@ -87,7 +93,12 @@ func (s *Server) spawnableMobChunkCount(dim world.Dimension, players []*session)
 			}
 		}
 	}
-	return len(seen)
+	count := len(seen)
+	if count <= 8192 {
+		clear(seen)
+		spawnableChunkSeenPool.Put(seen)
+	}
+	return count
 }
 
 // naturalSpawnCounts 是一次自然刷怪尝试前的生物数量快照。
@@ -255,8 +266,34 @@ func (s *Server) mobChunkDensityExceeded(dim world.Dimension, x, z int, category
 }
 
 func (s *Server) naturalMobChunkDensityExceededLocked(dim world.Dimension, x, z int, kind mobKind) bool {
-	return s.mobChunkDensityExceededLocked(dim, x, z, mobCategoryOf(kind)) ||
-		s.vanillaMobChunkDensityExceededLocked(dim, x, z, mobVanillaCategoryOf(kind))
+	chunkX, chunkZ := x>>4, z>>4
+	cat := mobCategoryOf(kind)
+	catLimit := mobPerChunkDensityCap(cat)
+	vanillaCat := mobVanillaCategoryOf(kind)
+	vanillaLimit := vanillaMobPerChunkDensityCap(vanillaCat)
+	catCount := 0
+	vanillaCount := 0
+	for _, m := range s.mobs {
+		if !mobCountsTowardCap(m) || m.Dim != dim {
+			continue
+		}
+		if int(math.Floor(m.X))>>4 != chunkX || int(math.Floor(m.Z))>>4 != chunkZ {
+			continue
+		}
+		if mobCategoryOf(m.Kind) == cat {
+			catCount++
+			if catCount >= catLimit {
+				return true
+			}
+		}
+		if vanillaLimit > 0 && mobVanillaCategoryOf(m.Kind) == vanillaCat {
+			vanillaCount++
+			if vanillaCount >= vanillaLimit {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // spawnNaturalMob 是自然刷怪路径的 addMob：先应用粗分桶与原版 MobCategory 的

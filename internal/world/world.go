@@ -761,8 +761,10 @@ func (w *World) SetBlockLoaded(x, y, z int, state uint16) bool {
 // setBlockInChunk 在已解析的区块上写入方块并执行增量光照/脏标记。
 func (w *World) setBlockInChunk(chunk *Chunk, x, y, z int, state uint16) {
 	localX, localZ := x&15, z&15
-	oldState := chunk.GetBlockState(localX, y, localZ)
-	chunk.SetBlockState(localX, y, localZ, state)
+	oldState, changed := chunk.SetBlockStateSwap(localX, y, localZ, state)
+	if !changed {
+		return
+	}
 	w.updateLight(x, y, z, oldState, state)
 	w.MarkDirty(chunk)
 }
@@ -823,11 +825,10 @@ func (w *World) enqueueLightUpdateLocked(event queuedLightUpdate) {
 
 func (w *World) setBlockInChunkDeferred(chunk *Chunk, x, y, z int, state uint16) {
 	localX, localZ := x&15, z&15
-	oldState := chunk.GetBlockState(localX, y, localZ)
-	if oldState == state {
+	oldState, changed := chunk.SetBlockStateSwap(localX, y, localZ, state)
+	if !changed {
 		return
 	}
-	chunk.SetBlockState(localX, y, localZ, state)
 	oldProps := lightPropertyOf(oldState)
 	newProps := lightPropertyOf(state)
 	if oldProps.opacity != newProps.opacity || oldProps.emission != newProps.emission {
@@ -1992,19 +1993,63 @@ func (w *World) Flush() error {
 
 	payloads := make(map[ChunkPos][]byte, len(items))
 	var encodeErr error
-	for _, item := range items {
-		compressed, err := encodeCompressedChunkPayload(item.chunk)
-		if err != nil {
-			// 保留为待保存，下一次 Flush 重试。
-			if encodeErr == nil {
-				encodeErr = fmt.Errorf("区块 (%d,%d) 编码失败：%w", item.pos.X, item.pos.Z, err)
-			}
-			w.mu.Lock()
-			w.dirty[item.pos] = struct{}{}
-			w.mu.Unlock()
-			continue
+	if len(items) >= 4 {
+		type encodedItem struct {
+			data []byte
+			err  error
 		}
-		payloads[item.pos] = compressed
+		results := make([]encodedItem, len(items))
+		workers := min(maxConcurrentRegionSaves, len(items))
+		var nextIdx atomic.Int64
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for range workers {
+			go func() {
+				defer wg.Done()
+				for {
+					i := int(nextIdx.Add(1) - 1)
+					if i >= len(items) {
+						return
+					}
+					data, err := encodeCompressedChunkPayload(items[i].chunk)
+					results[i] = encodedItem{data: data, err: err}
+				}
+			}()
+		}
+		wg.Wait()
+		var failed []ChunkPos
+		for i, item := range items {
+			if results[i].err != nil {
+				if encodeErr == nil {
+					encodeErr = fmt.Errorf("区块 (%d,%d) 编码失败：%w", item.pos.X, item.pos.Z, results[i].err)
+				}
+				failed = append(failed, item.pos)
+				continue
+			}
+			payloads[item.pos] = results[i].data
+		}
+		if len(failed) > 0 {
+			w.mu.Lock()
+			for _, pos := range failed {
+				w.dirty[pos] = struct{}{}
+			}
+			w.mu.Unlock()
+		}
+	} else {
+		for _, item := range items {
+			compressed, err := encodeCompressedChunkPayload(item.chunk)
+			if err != nil {
+				// 保留为待保存，下一次 Flush 重试。
+				if encodeErr == nil {
+					encodeErr = fmt.Errorf("区块 (%d,%d) 编码失败：%w", item.pos.X, item.pos.Z, err)
+				}
+				w.mu.Lock()
+				w.dirty[item.pos] = struct{}{}
+				w.mu.Unlock()
+				continue
+			}
+			payloads[item.pos] = compressed
+		}
 	}
 
 	if len(payloads) > 0 {

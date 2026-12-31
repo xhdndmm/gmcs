@@ -19,6 +19,8 @@ const (
 	nbtTagEnd      = 0x00
 )
 
+var nbtPrimitiveSize = [7]int{0, 1, 2, 4, 8, 4, 8}
+
 var (
 	errNBTTruncated = fmt.Errorf("truncated NBT payload")
 	// errNBTTooDeep 表示嵌套层数超过原版 NbtAccounter 的默认上限。
@@ -96,7 +98,7 @@ func skipNBT(data []byte, offset, depth int, budget *int) (int, error) {
 	case nbtTagEnd:
 		return offset, nil
 	case 1, 2, 3, 4, 5, 6: // byte/short/int/long/float/double
-		size := map[byte]int{1: 1, 2: 2, 3: 4, 4: 8, 5: 4, 6: 8}[tag]
+		size := nbtPrimitiveSize[tag]
 		if offset+size > len(data) {
 			return offset, errNBTTruncated
 		}
@@ -208,7 +210,7 @@ func skipNBTValue(data []byte, offset int, tag byte, depth int, budget *int) (in
 	case nbtTagEnd:
 		return offset, nil
 	case 1, 2, 3, 4, 5, 6:
-		size := map[byte]int{1: 1, 2: 2, 3: 4, 4: 8, 5: 4, 6: 8}[tag]
+		size := nbtPrimitiveSize[tag]
 		if offset+size > len(data) {
 			return offset, errNBTTruncated
 		}

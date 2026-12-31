@@ -17,6 +17,7 @@ import (
 	"io"
 	"math"
 	"slices"
+	"sync"
 )
 
 // 标签类型常量（与原版 NbtIo 一致）。
@@ -58,14 +59,50 @@ const (
 //	TagLongArray -> []int64
 type Compound map[string]any
 
+var (
+	gzipReaderPool = sync.Pool{}
+	gzipWriterPool = sync.Pool{
+		New: func() any { return gzip.NewWriter(io.Discard) },
+	}
+	nbtBufPool = sync.Pool{
+		New: func() any { return new(bytes.Buffer) },
+	}
+)
+
+const maxPooledNBTBuf = 1 << 20
+
+func putNBTBuf(b *bytes.Buffer) {
+	if b == nil || b.Cap() > maxPooledNBTBuf {
+		return
+	}
+	b.Reset()
+	nbtBufPool.Put(b)
+}
+
 // Decode 解码未压缩或 gzip 压缩的 NBT 根复合标签。
 func Decode(raw []byte) (Compound, error) {
 	if len(raw) >= 2 && raw[0] == 0x1f && raw[1] == 0x8b {
-		reader, err := gzip.NewReader(bytes.NewReader(raw))
+		br := bytes.NewReader(raw)
+		var (
+			reader *gzip.Reader
+			err    error
+		)
+		if pooled := gzipReaderPool.Get(); pooled != nil {
+			reader = pooled.(*gzip.Reader)
+			err = reader.Reset(br)
+		} else {
+			reader, err = gzip.NewReader(br)
+		}
 		if err != nil {
+			if reader != nil {
+				gzipReaderPool.Put(reader)
+			}
 			return nil, fmt.Errorf("解压 NBT 失败：%w", err)
 		}
-		defer reader.Close()
+		defer func() {
+			_ = reader.Close()
+			gzipReaderPool.Put(reader)
+		}()
 		// 限制解压后大小，避免压缩炸弹耗尽内存（64 MiB 足够 level.dat/
 		// scoreboard.dat，结构模板也远小于此）。
 		payload, err := io.ReadAll(io.LimitReader(reader, 64<<20+1))
@@ -100,24 +137,31 @@ func Encode(root Compound) ([]byte, error) {
 	if root == nil {
 		root = Compound{}
 	}
-	var payload bytes.Buffer
+	payload := nbtBufPool.Get().(*bytes.Buffer)
+	payload.Reset()
+	defer putNBTBuf(payload)
 	if n := len(root); n > 0 {
 		payload.Grow(min(n*16+16, 4096))
 	}
 	payload.WriteByte(TagCompound)
-	if err := writeString(&payload, ""); err != nil {
+	if err := writeString(payload, ""); err != nil {
 		return nil, err
 	}
-	if err := encodeCompound(&payload, root, 0); err != nil {
+	if err := encodeCompound(payload, root, 0); err != nil {
 		return nil, err
 	}
 	var out bytes.Buffer
-	writer := gzip.NewWriter(&out)
-	if _, err := writer.Write(payload.Bytes()); err != nil {
-		return nil, err
+	writer := gzipWriterPool.Get().(*gzip.Writer)
+	writer.Reset(&out)
+	_, writeErr := writer.Write(payload.Bytes())
+	closeErr := writer.Close()
+	writer.Reset(io.Discard)
+	gzipWriterPool.Put(writer)
+	if writeErr != nil {
+		return nil, writeErr
 	}
-	if err := writer.Close(); err != nil {
-		return nil, err
+	if closeErr != nil {
+		return nil, closeErr
 	}
 	return out.Bytes(), nil
 }
@@ -624,12 +668,25 @@ func encodeCompound(buf *bytes.Buffer, compound Compound, depth int) error {
 	if depth > MaxDepth {
 		return errors.New("NBT 嵌套过深")
 	}
-	// 按 key 排序保证同一状态编码稳定。
-	keys := make([]string, 0, len(compound))
-	for key := range compound {
-		keys = append(keys, key)
+	if len(compound) == 0 {
+		buf.WriteByte(TagEnd)
+		return nil
 	}
-	slices.Sort(keys)
+	// 按 key 排序保证同一状态编码稳定；单键无需分配排序切片。
+	var singleKey [1]string
+	var keys []string
+	if len(compound) == 1 {
+		for key := range compound {
+			singleKey[0] = key
+		}
+		keys = singleKey[:]
+	} else {
+		keys = make([]string, 0, len(compound))
+		for key := range compound {
+			keys = append(keys, key)
+		}
+		slices.Sort(keys)
+	}
 	for _, key := range keys {
 		if len(key) > math.MaxUint16 {
 			return fmt.Errorf("NBT 字段名过长：%d", len(key))

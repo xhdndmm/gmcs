@@ -81,6 +81,7 @@ func ReadPacket(reader io.Reader) ([]byte, error) {
 type pooledDecompressor struct {
 	br     bytes.Reader
 	reader io.ReadCloser
+	buf    bytes.Buffer
 }
 
 const maxPooledReadFrame = 64 * 1024
@@ -177,9 +178,12 @@ func ReadPacketWithCompression(reader io.Reader, threshold int32) ([]byte, error
 	} else if initCap < 0 {
 		initCap = 0
 	}
-	var buf bytes.Buffer
-	buf.Grow(initCap)
-	n, readErr := io.Copy(&buf, io.LimitReader(pd.reader, int64(dataLength)+1))
+	const maxPooledDecompressBuf = 256 * 1024
+	pd.buf.Reset()
+	if pd.buf.Cap() < initCap {
+		pd.buf.Grow(initCap)
+	}
+	n, readErr := io.Copy(&pd.buf, io.LimitReader(pd.reader, int64(dataLength)+1))
 	if readErr == nil {
 		if n > int64(dataLength) {
 			readErr = fmt.Errorf("decompressed packet is longer than declared length %d", dataLength)
@@ -188,6 +192,16 @@ func ReadPacketWithCompression(reader io.Reader, threshold int32) ([]byte, error
 		}
 	}
 	closeErr := pd.reader.Close()
+	var out []byte
+	if readErr == nil && closeErr == nil {
+		out = make([]byte, pd.buf.Len())
+		copy(out, pd.buf.Bytes())
+	}
+	if pd.buf.Cap() > maxPooledDecompressBuf {
+		pd.buf = bytes.Buffer{}
+	} else {
+		pd.buf.Reset()
+	}
 	pd.br.Reset(nil)
 	packetDecompressPool.Put(pd)
 	returnScratch()
@@ -197,7 +211,7 @@ func ReadPacketWithCompression(reader io.Reader, threshold int32) ([]byte, error
 	if closeErr != nil {
 		return nil, fmt.Errorf("close packet decompressor: %w", closeErr)
 	}
-	return buf.Bytes(), nil
+	return out, nil
 }
 
 // packetDecompressPool 复用 zlib 解压器与 bytes.Reader。

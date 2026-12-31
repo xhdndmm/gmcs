@@ -396,11 +396,11 @@ func (s *session) writeFrameMode(frame []byte, coalesce bool) error {
 // 并发调用。Play 阶段只入队，由 writer goroutine 负责网络写。
 func (s *session) writePacket(packet []byte) error {
 	if s.output != nil {
-		frame, err := compressForOutput(packet)
+		pf, err := protocol.CompressPacketFramePooled(packet, compressionThreshold)
 		if err != nil {
 			return err
 		}
-		return s.output.enqueue(frame)
+		return s.output.enqueuePooled(pf)
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
@@ -422,11 +422,11 @@ func (s *session) writePackets(packets ...[]byte) error {
 			return nil
 		}
 		if len(packets) == 1 {
-			frame, err := compressForOutput(packets[0])
+			pf, err := protocol.CompressPacketFramePooled(packets[0], compressionThreshold)
 			if err != nil {
 				return err
 			}
-			return s.output.enqueue(frame)
+			return s.output.enqueuePooled(pf)
 		}
 		capHint := 0
 		for _, packet := range packets {
@@ -434,11 +434,12 @@ func (s *session) writePackets(packets ...[]byte) error {
 		}
 		batch := make([]byte, 0, capHint)
 		for _, packet := range packets {
-			frame, err := compressForOutput(packet)
+			pf, err := protocol.CompressPacketFramePooled(packet, compressionThreshold)
 			if err != nil {
 				return err
 			}
-			batch = append(batch, frame...)
+			batch = append(batch, pf.Bytes()...)
+			pf.Release()
 		}
 		return s.output.enqueue(batch)
 	}
@@ -494,12 +495,12 @@ func (s *session) tryWrite(packet []byte) {
 		return
 	}
 	if s.output != nil {
-		frame, err := compressForOutput(packet)
+		pf, err := protocol.CompressPacketFramePooled(packet, compressionThreshold)
 		if err != nil {
 			_ = s.conn.Close()
 			return
 		}
-		if err := s.output.enqueue(frame); err != nil {
+		if err := s.output.enqueuePooled(pf); err != nil {
 			_ = s.conn.Close()
 		}
 		return
@@ -547,8 +548,17 @@ func (s *session) readConfigurationPacket() ([]byte, error) {
 
 // readPacket 重设读超时并读取一个压缩格式的数据包。
 func (s *session) readPacket(timeout time.Duration) ([]byte, error) {
-	if err := s.conn.SetReadDeadline(time.Now().Add(timeout)); err != nil {
-		return nil, err
+	now := time.Now()
+	if timeout < 2*time.Second || timeout != s.lastReadTimeout || s.readDeadlineAt.IsZero() || now.After(s.readDeadlineAt) {
+		if err := s.conn.SetReadDeadline(now.Add(timeout)); err != nil {
+			return nil, err
+		}
+		s.lastReadTimeout = timeout
+		if timeout >= 2*time.Second {
+			s.readDeadlineAt = now.Add(time.Second)
+		} else {
+			s.readDeadlineAt = time.Time{}
+		}
 	}
 	return protocol.ReadPacketWithCompression(s.reader, compressionThreshold)
 }

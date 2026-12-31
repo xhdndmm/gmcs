@@ -64,6 +64,10 @@ type cfb8 struct {
 	block   cipher.Block
 	iv      []byte
 	tmp     []byte
+	iv16    [16]byte
+	tmp16   [16]byte
+	win     [16 + 256]byte
+	block16 bool
 	decrypt bool
 }
 
@@ -81,22 +85,62 @@ func newCFB8(block cipher.Block, iv []byte, decrypt bool) *cfb8 {
 	if len(iv) != block.BlockSize() {
 		panic("protocol: CFB8 IV length must equal block size")
 	}
-	return &cfb8{
+	c := &cfb8{
 		block:   block,
-		iv:      append([]byte(nil), iv...),
-		tmp:     make([]byte, block.BlockSize()),
 		decrypt: decrypt,
 	}
+	if len(iv) == 16 {
+		c.block16 = true
+		copy(c.iv16[:], iv)
+	} else {
+		c.iv = append([]byte(nil), iv...)
+		c.tmp = make([]byte, block.BlockSize())
+	}
+	return c
 }
 
 // XORKeyStream 逐字节异或；每字节后把密文反馈回 IV 尾部。
 // 支持 dst 与 src 为同一底层数组（就地加解密）。
 func (c *cfb8) XORKeyStream(dst, src []byte) {
+	if c.block16 {
+		const chunkSize = 256
+		win := &c.win
+		copy(win[:16], c.iv16[:])
+		tmp := c.tmp16[:]
+		block := c.block
+		off := 0
+		for off < len(src) {
+			n := len(src) - off
+			if n > chunkSize {
+				n = chunkSize
+			}
+			s := src[off : off+n]
+			d := dst[off : off+n]
+			if c.decrypt {
+				for i := 0; i < n; i++ {
+					in := s[i]
+					block.Encrypt(tmp, win[i:i+16])
+					d[i] = in ^ tmp[0]
+					win[i+16] = in
+				}
+			} else {
+				for i := 0; i < n; i++ {
+					block.Encrypt(tmp, win[i:i+16])
+					out := s[i] ^ tmp[0]
+					d[i] = out
+					win[i+16] = out
+				}
+			}
+			copy(win[:16], win[n:n+16])
+			off += n
+		}
+		copy(c.iv16[:], win[:16])
+		return
+	}
 	for i := range src {
 		in := src[i]
 		c.block.Encrypt(c.tmp, c.iv)
 		dst[i] = in ^ c.tmp[0]
-		// 反馈字节：加密时为输出（密文），解密时为输入（密文）。
 		feedback := in
 		if !c.decrypt {
 			feedback = dst[i]

@@ -78,6 +78,9 @@ func normalizeComponents(entries []RawComponent) []RawComponent {
 		copy(data, entry.Data)
 		out = append(out, RawComponent{ID: entry.ID, Data: data})
 	}
+	if len(out) <= 1 {
+		return out
+	}
 	slices.SortStableFunc(out, func(a, b RawComponent) int {
 		switch {
 		case a.ID < b.ID:
@@ -435,41 +438,43 @@ func (s Stack) componentIDs() []int32 {
 }
 
 func (s Stack) appendComponentIDs(ids []int32) []int32 {
-	add := func(id int32) {
-		for _, existing := range ids {
-			if existing == id {
-				return
-			}
-		}
-		ids = append(ids, id)
-	}
+	start := len(ids)
 	if s.Damage > 0 {
-		add(damageComponentID)
+		ids = append(ids, damageComponentID)
 	}
 	if s.CustomName != "" {
-		add(customNameComponentID)
+		ids = append(ids, customNameComponentID)
 	}
 	if len(s.Enchantments) > 0 {
 		if registry.HasStoredEnchantments(s.ItemID) {
-			add(storedEnchantmentsComponentID)
+			ids = append(ids, storedEnchantmentsComponentID)
 		} else {
-			add(enchantmentsComponentID)
+			ids = append(ids, enchantmentsComponentID)
 		}
 	}
 	if s.RepairCost > 0 {
-		add(repairCostComponentID)
+		ids = append(ids, repairCostComponentID)
 	}
 	if s.PotionID > 0 {
-		add(potionContentsComponentID)
+		ids = append(ids, potionContentsComponentID)
 	}
 	if _, _, hasTrim := s.trimHolders(); hasTrim {
-		add(trimComponentID)
+		ids = append(ids, trimComponentID)
 	}
 	for _, entry := range s.Components {
-		add(entry.ID)
+		ids = append(ids, entry.ID)
+	}
+	if len(ids)-start <= 1 {
+		return ids
 	}
 	slices.Sort(ids)
-	return ids
+	out := ids[:1]
+	for _, id := range ids[1:] {
+		if id != out[len(out)-1] {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 // appendComponent 追加单个组件（组件 ID + 负载）。调用方保证 ID 来自

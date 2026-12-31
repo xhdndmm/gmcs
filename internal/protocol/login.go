@@ -116,9 +116,8 @@ func OfflineUUID(username string) [16]byte {
 }
 
 func appendString(dst []byte, value string) []byte {
-	encoded := []byte(value)
-	dst = AppendVarInt(dst, int32(len(encoded)))
-	return append(dst, encoded...)
+	dst = AppendVarInt(dst, int32(len(value)))
+	return append(dst, value...)
 }
 
 func readStringAt(data []byte, offset int) (string, int, error) {

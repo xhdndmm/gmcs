@@ -26,9 +26,15 @@ func (s *section) blockState(index int) uint16 {
 
 // setBlock 写入 section 内局部索引处的方块状态，返回状态是否发生变化。
 func (s *section) setBlock(index int, state uint16) bool {
+	_, changed := s.swapBlock(index, state)
+	return changed
+}
+
+// swapBlock 写入 section 内局部索引处的方块状态，返回旧状态与是否发生变化。
+func (s *section) swapBlock(index int, state uint16) (uint16, bool) {
 	previous := s.storage.at(index)
 	if previous == state {
-		return false
+		return previous, false
 	}
 	if previous == AirBlock {
 		s.nonAir++
@@ -39,10 +45,10 @@ func (s *section) setBlock(index int, state uint16) bool {
 		// 挖空后回退为零值（全空气）存储，释放位流数组；
 		// 后续写入会自动重建，语义与全空气一致。
 		s.storage = sectionStorage{}
-		return true
+		return previous, true
 	}
 	s.storage.set(index, state)
-	return true
+	return previous, true
 }
 
 // sectionStorage 是 section 方块状态的紧凑存储。
@@ -212,11 +218,11 @@ func (st *sectionStorage) grow() {
 			}
 		}
 		if usedCount < 256 {
-			remap := make([]int, 256)
+			var remap [256]uint8
 			compacted := make([]uint16, 0, usedCount)
 			for index, state := range st.palette {
 				if used[index] {
-					remap[index] = len(compacted)
+					remap[index] = uint8(len(compacted))
 					compacted = append(compacted, state)
 				}
 			}

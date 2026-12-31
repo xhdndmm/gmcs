@@ -290,21 +290,12 @@ func (s *session) syncChunks(centerX, centerZ int) error {
 	s.chunkMu.Unlock()
 	forgot := false
 	if len(toForget) > 0 {
-		forgottenCount := 0
-		for _, pos := range toForget {
-			if err := s.writePacket(protocol.EncodeForgetLevelChunk(int32(pos.X), int32(pos.Z))); err != nil {
-				if forgottenCount > 0 {
-					s.chunkMu.Lock()
-					for _, fpos := range toForget[:forgottenCount] {
-						delete(s.sentChunks, fpos)
-						delete(s.pendingBlockUpdates, fpos)
-						delete(s.pendingBlockUpdatesFrame, fpos)
-					}
-					s.chunkMu.Unlock()
-				}
-				return err
-			}
-			forgottenCount++
+		forgetPackets := make([][]byte, len(toForget))
+		for i, pos := range toForget {
+			forgetPackets[i] = protocol.EncodeForgetLevelChunk(int32(pos.X), int32(pos.Z))
+		}
+		if err := s.writePackets(forgetPackets...); err != nil {
+			return err
 		}
 		s.chunkMu.Lock()
 		for _, pos := range toForget {
@@ -415,6 +406,12 @@ func (s *session) streamChunks(gen uint64, dim world.Dimension) {
 	windowStart := time.Now()
 	sentInWindow := 0
 	aheadBuf := make([]world.ChunkPos, 0, 32)
+	var rateTimer *time.Timer
+	defer func() {
+		if rateTimer != nil {
+			rateTimer.Stop()
+		}
+	}()
 	for {
 		select {
 		case <-s.chunkStop:
@@ -514,8 +511,13 @@ func (s *session) streamChunks(gen uint64, dim world.Dimension) {
 		}
 		if perWindow > 0 && sentInWindow >= perWindow {
 			if wait := 50*time.Millisecond - time.Since(windowStart); wait > 0 {
+				if rateTimer == nil {
+					rateTimer = time.NewTimer(wait)
+				} else {
+					rateTimer.Reset(wait)
+				}
 				select {
-				case <-time.After(wait):
+				case <-rateTimer.C:
 				case <-s.chunkStop:
 					return
 				}

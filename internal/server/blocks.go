@@ -1804,7 +1804,7 @@ func (s *Server) broadcastLightUpdatesAroundTo(players []*session, dim world.Dim
 	bz := float64(z) + 0.5
 	const maxRangeSq = mobMoveBroadcastRange * mobMoveBroadcastRange
 	for _, lightPacket := range gameWorld.EncodeLightUpdatesAround(x, z) {
-		var frame []byte
+		var pf *protocol.PooledFrame
 		for _, player := range players {
 			if !player.isJoined() || player.dimensionID() != dim {
 				continue
@@ -1818,15 +1818,18 @@ func (s *Server) broadcastLightUpdatesAroundTo(players []*session, dim world.Dim
 				player.tryWrite(lightPacket)
 				continue
 			}
-			if frame == nil {
-				compressed, err := protocol.CompressPacketFrame(lightPacket, compressionThreshold)
+			if pf == nil {
+				compressed, err := protocol.CompressPacketFramePooled(lightPacket, compressionThreshold)
 				if err != nil {
 					slog.Error("构造光照更新帧失败", "error", err)
 					break
 				}
-				frame = compressed
+				pf = compressed
 			}
-			player.tryWriteShared(frame)
+			player.tryWritePooled(pf.Retain())
+		}
+		if pf != nil {
+			pf.Release()
 		}
 	}
 }

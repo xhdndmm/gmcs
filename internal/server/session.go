@@ -395,6 +395,8 @@ type session struct {
 	// configurationDeadline / configurationPackets 仅由会话 goroutine 访问。
 	configurationDeadline time.Time
 	configurationPackets  int
+	readDeadlineAt        time.Time
+	lastReadTimeout       time.Duration
 	// 玩家战斗与位置状态：由读循环与实体 Tick 共同访问。位置/朝向/维度
 	// 与死亡/游戏模式是高频只读字段（实体 Tick 每 mob × 每玩家都要读）：
 	// pose 以不可变快照 + 原子指针发布、dead/gameMode 原子存储，热路径
