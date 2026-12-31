@@ -220,15 +220,11 @@ func (b craftSlotBacking) resultOf(working []item.Stack) item.Stack {
 // gridWithWorking 返回合成格内容：working 非空时取窗口工作副本的合成格部分
 // （working[1+i]），否则读取会话状态的快照。
 func (b craftSlotBacking) gridWithWorking(working []item.Stack) []item.Stack {
-	count := b.gridCount()
-	grid := make([]item.Stack, count)
 	if working != nil {
-		copy(grid, working[1:1+count])
-		return grid
+		return working[1 : 1+b.gridCount()]
 	}
-	b.state.mu.Lock()
-	copy(grid, b.state.grid)
-	b.state.mu.Unlock()
+	grid := make([]item.Stack, b.gridCount())
+	copy(grid, b.state.gridSnapshot())
 	return grid
 }
 
@@ -240,13 +236,17 @@ func craftingResultOfGrid(grid []item.Stack, width int) item.Stack {
 
 func craftingResultOfGridWithServer(s *Server, grid []item.Stack, width int) item.Stack {
 	var (
-		idsBuf [9]int32
-		ids    []int32
+		idsBuf    [9]int32
+		windowBuf [10]item.Stack
+		ids       []int32
+		window    []item.Stack
 	)
 	if len(grid) <= len(idsBuf) {
 		ids = idsBuf[:len(grid)]
+		window = windowBuf[:1+len(grid)]
 	} else {
 		ids = make([]int32, len(grid))
+		window = make([]item.Stack, 1+len(grid))
 	}
 	nonEmpty := 0
 	for i, stack := range grid {
@@ -258,11 +258,19 @@ func craftingResultOfGridWithServer(s *Server, grid []item.Stack, width int) ite
 	if nonEmpty == 0 {
 		return item.Empty()
 	}
-	if result, ok := repairCraftingResult(grid, nil, width); ok {
-		return result
+	// 修复/药箭配方按合成窗口的布局读取（下标 0 是结果槽占位，合成格从 1 开始），
+	// 仅在非空格数量满足条件时构造窗口切片并调用。
+	if nonEmpty == 2 {
+		copy(window[1:], grid)
+		if result, ok := repairCraftingResult(grid, window, width); ok {
+			return result
+		}
 	}
-	if result, ok := tippedArrowCraftingResult(grid, nil, width); ok {
-		return result
+	if width == 3 && nonEmpty == 9 {
+		copy(window[1:], grid)
+		if result, ok := tippedArrowCraftingResult(grid, window, width); ok {
+			return result
+		}
 	}
 	if recipe, ok := specialCrafting(grid); ok {
 		return recipe.result
@@ -371,15 +379,13 @@ func tippedArrowCraftingResult(grid, working []item.Stack, width int) (item.Stac
 		return item.Stack{}, false
 	}
 	stacks := working
-	offset := 1
 	if stacks == nil {
 		stacks = grid
-		offset = 0
 	}
-	if len(stacks) < offset+9 {
+	if len(stacks) < 10 {
 		return item.Stack{}, false
 	}
-	center := stacks[offset+4]
+	center := stacks[1+4]
 	if center.IsEmpty() {
 		return item.Stack{}, false
 	}
@@ -399,7 +405,7 @@ func tippedArrowCraftingResult(grid, working []item.Stack, width int) (item.Stac
 		if i == 4 {
 			continue
 		}
-		stack := stacks[offset+i]
+		stack := stacks[1+i]
 		if stack.IsEmpty() || stack.ItemID != arrowID {
 			return item.Stack{}, false
 		}
@@ -411,21 +417,7 @@ func tippedArrowCraftingResult(grid, working []item.Stack, width int) (item.Stac
 // （原版 Item.Properties#craftRemainder）：原料格消耗后为空时剩余物留在原格；
 // 原料格仍有余量时剩余物放入玩家物品栏，放不下则沿视线抛出。
 func (b craftSlotBacking) consumeGrid(working []item.Stack) {
-	count := b.gridCount()
-	var gridBuf [9]item.Stack
-	var grid []item.Stack
-	if count <= len(gridBuf) {
-		grid = gridBuf[:count]
-	} else {
-		grid = make([]item.Stack, count)
-	}
-	if working != nil {
-		copy(grid, working[1:1+count])
-	} else {
-		b.state.mu.Lock()
-		copy(grid, b.state.grid)
-		b.state.mu.Unlock()
-	}
+	grid := b.gridWithWorking(working)
 	spilled := consumeCraftingGridWithRemainders(grid)
 	for _, remainder := range spilled {
 		placed := false
@@ -438,6 +430,9 @@ func (b craftSlotBacking) consumeGrid(working []item.Stack) {
 		if !placed && b.player != nil && b.player.server != nil {
 			b.player.server.dropFromContainer(b.player, remainder)
 		}
+	}
+	for i := range grid {
+		working[1+i] = grid[i]
 	}
 }
 

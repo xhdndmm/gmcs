@@ -348,44 +348,44 @@ func (e *Evaluator) Evaluate(node *Node, ctx Context) float64 {
 		}
 		return e.recordError(fmt.Errorf("vanilla: 未知的内置坐标密度函数 %q", node.RefName))
 	case nodeAdd:
-		return e.Evaluate(node.Children[0], ctx) + e.Evaluate(node.Children[1], ctx)
+		return e.child(node, 0, ctx) + e.child(node, 1, ctx)
 	case nodeMul:
-		a := e.Evaluate(node.Children[0], ctx)
+		a := e.child(node, 0, ctx)
 		if a == 0 {
 			return 0
 		}
-		return a * e.Evaluate(node.Children[1], ctx)
+		return a * e.child(node, 1, ctx)
 	case nodeMin:
-		return math.Min(e.Evaluate(node.Children[0], ctx), e.Evaluate(node.Children[1], ctx))
+		return math.Min(e.child(node, 0, ctx), e.child(node, 1, ctx))
 	case nodeMax:
-		return math.Max(e.Evaluate(node.Children[0], ctx), e.Evaluate(node.Children[1], ctx))
+		return math.Max(e.child(node, 0, ctx), e.child(node, 1, ctx))
 	case nodeAbs:
-		return math.Abs(e.Evaluate(node.Children[0], ctx))
+		return math.Abs(e.child(node, 0, ctx))
 	case nodeSquare:
-		v := e.Evaluate(node.Children[0], ctx)
+		v := e.child(node, 0, ctx)
 		return v * v
 	case nodeCube:
-		v := e.Evaluate(node.Children[0], ctx)
+		v := e.child(node, 0, ctx)
 		return v * v * v
 	case nodeHalfNegative:
-		v := e.Evaluate(node.Children[0], ctx)
+		v := e.child(node, 0, ctx)
 		if v > 0 {
 			return v
 		}
 		return v * 0.5
 	case nodeQuarterNegative:
-		v := e.Evaluate(node.Children[0], ctx)
+		v := e.child(node, 0, ctx)
 		if v > 0 {
 			return v
 		}
 		return v * 0.25
 	case nodeInvert:
-		return 1 / e.Evaluate(node.Children[0], ctx)
+		return 1 / e.child(node, 0, ctx)
 	case nodeSqueeze:
-		clamped := clampValue(e.Evaluate(node.Children[0], ctx), -1, 1)
+		clamped := clampValue(e.child(node, 0, ctx), -1, 1)
 		return clamped/2 - clamped*clamped*clamped/24
 	case nodeClamp:
-		return clampValue(e.Evaluate(node.Children[0], ctx), node.Min, node.Max)
+		return clampValue(e.child(node, 0, ctx), node.Min, node.Max)
 	case nodeYClampedGradient:
 		return clampedMap(float64(ctx.Y), node.FromY, node.ToY, node.FromValue, node.ToValue)
 	case nodeNoise:
@@ -394,9 +394,9 @@ func (e *Evaluator) Evaluate(node *Node, ctx Context) float64 {
 		return noise.Value(x*node.XZScale, y*node.YScale, z*node.XZScale)
 	case nodeShiftedNoise:
 		noise := e.noiseNode(node)
-		x := float64(ctx.X)*node.XZScale + e.Evaluate(node.Children[0], ctx)
-		y := float64(ctx.Y)*node.YScale + e.Evaluate(node.Children[1], ctx)
-		z := float64(ctx.Z)*node.XZScale + e.Evaluate(node.Children[2], ctx)
+		x := float64(ctx.X)*node.XZScale + e.child(node, 0, ctx)
+		y := float64(ctx.Y)*node.YScale + e.child(node, 1, ctx)
+		z := float64(ctx.Z)*node.XZScale + e.child(node, 2, ctx)
 		return noise.Value(x, y, z)
 	case nodeShift, nodeShiftA, nodeShiftB:
 		noise := e.noiseNode(node)
@@ -421,14 +421,14 @@ func (e *Evaluator) Evaluate(node *Node, ctx Context) float64 {
 			float64(ctx.Z)/scale,
 		))
 	case nodeRangeChoice:
-		value := e.Evaluate(node.Children[0], ctx)
+		value := e.child(node, 0, ctx)
 		if value >= node.Min && value < node.Max {
-			return e.Evaluate(node.Children[1], ctx)
+			return e.child(node, 1, ctx)
 		}
-		return e.Evaluate(node.Children[2], ctx)
+		return e.child(node, 2, ctx)
 	case nodeBlendDensity:
 		// 没有邻区块混合时原版 Blender.blendDensity 是恒等变换。
-		return e.Evaluate(node.Children[0], ctx)
+		return e.child(node, 0, ctx)
 	case nodeEndIslands:
 		return endIslandsValue(e.noises.seed, ctx.X, ctx.Z)
 	case nodeBlendAlpha:
@@ -599,7 +599,7 @@ func (e *Evaluator) columnValue(node *Node, ctx Context) float64 {
 		if entry.gen == e.cacheGen && int(entry.x) == ctx.X && int(entry.z) == ctx.Z {
 			return entry.value
 		}
-		value := e.Evaluate(node.Children[0], ctx)
+		value := e.child(node, 0, ctx)
 		*entry = cache2DEntry{x: int32(ctx.X), z: int32(ctx.Z), gen: e.cacheGen, value: value}
 		return value
 	}
@@ -626,7 +626,7 @@ func (e *Evaluator) flatColumnValue(node *Node, ctx Context) float64 {
 		if entry.gen == e.cacheGen && int(entry.qx) == qx && int(entry.qz) == qz {
 			return entry.value
 		}
-		value := e.Evaluate(node.Children[0], Context{X: qx << 2, Y: 0, Z: qz << 2})
+		value := e.child(node, 0, Context{X: qx << 2, Y: 0, Z: qz << 2})
 		*entry = flatCacheEntry{qx: int32(qx), qz: int32(qz), gen: e.cacheGen, value: value}
 		return value
 	}
@@ -650,7 +650,7 @@ func (e *Evaluator) onceValue(node *Node, ctx Context) float64 {
 		if entry.gen == e.cacheGen && entry.ctx == ctx {
 			return entry.value
 		}
-		value := e.Evaluate(node.Children[0], ctx)
+		value := e.child(node, 0, ctx)
 		*entry = onceSlotEntry{ctx: ctx, gen: e.cacheGen, value: value}
 		return value
 	}
