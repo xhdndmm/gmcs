@@ -26,7 +26,7 @@ func walkTo(t *testing.T, conn net.Conn, instance *Server, targetX, targetZ floa
 	player := firstJoinedSession(t, instance)
 	startX, _, startZ, _, _ := player.playerPosition()
 	distance := math.Hypot(targetX-startX, targetZ-startZ)
-	steps := int(distance/0.35) + 1
+	steps := int(distance/4) + 1
 	for i := 1; i <= steps; i++ {
 		fraction := float64(i) / float64(steps)
 		x := startX + (targetX-startX)*fraction

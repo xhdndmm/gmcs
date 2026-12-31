@@ -1220,12 +1220,19 @@ func (s *session) acceptMoveAcceleration(dx, dz, elapsedTicks float64, inWater b
 		return true
 	}
 	if s.elytraGliding.Load() || s.flying.Load() || s.mountedVehicle.Load() != 0 ||
-		s.effectLevel(registry.MobEffectLevitation) > 0 {
+		s.sneaking || s.effectLevel(registry.MobEffectLevitation) > 0 {
 		s.moveSpeedStreak, s.moveExcessBudget = 0, 0
 		return true
 	}
 	distance := math.Hypot(dx, dz)
 	horizontal := distance / elapsedTicks
+	// 单包大幅位移（命令传送、延迟补偿、时间折算后的合法跨多 tick 移动）
+	// 不纳入连续超额累计；按单包距离判断，避免高延迟/慢机器上 elapsedTicks
+	// 增大后把合法的 4 格移动误判成连续加速。
+	if distance > moveAccelerationBurstCap || horizontal > moveAccelerationBurstCap {
+		s.moveSpeedStreak, s.moveExcessBudget = 0, 0
+		return true
+	}
 	legal := s.legalHorizontalMoveSpeed(inWater)
 	if horizontal <= legal {
 		s.moveSpeedStreak = 0

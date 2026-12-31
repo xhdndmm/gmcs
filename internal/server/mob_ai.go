@@ -1809,8 +1809,8 @@ func (s *Server) tickPiglinBarterPickupLocked(m *mob) (pendingPiglinBarter, bool
 			}
 			reward = rolled
 		} else {
-			reward = e.Stack
-			reward.Count = 1
+			// 非金锭的猪灵喜爱物品（如金长矛）只触发端详吸引，不产生以物易物奖励。
+			reward = item.Empty()
 		}
 		var packet []byte
 		if e.Stack.Count > 1 {
