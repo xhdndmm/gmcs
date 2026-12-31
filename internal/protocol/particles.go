@@ -22,7 +22,7 @@ const PlayPacketIDLevelParticles = 0x2E
 
 // EncodeLevelParticles 编码无参数粒子包。
 func EncodeLevelParticles(x, y, z float64, distX, distY, distZ, maxSpeed float32, count int32, particleID int32, force bool) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDLevelParticles))
+	packet := AppendVarInt(make([]byte, 0, 64), int32(PlayPacketIDLevelParticles))
 	packet = AppendBool(packet, force)
 	packet = AppendBool(packet, false)
 	packet = AppendFloat64(packet, x)

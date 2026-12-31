@@ -265,6 +265,7 @@ func (s *session) syncChunks(centerX, centerZ int) error {
 	s.chunkStreamGen++
 	s.chunkStreamDim = dim
 	s.chunkQueue = append(s.chunkQueue[:0], missing[immediate:]...)
+	s.chunkQueueHead = 0
 	startWorker := false
 	gen := s.chunkStreamGen
 	if len(s.chunkQueue) > 0 && !s.chunkStreamActive {
@@ -406,6 +407,7 @@ func (s *session) streamChunks(gen uint64, dim world.Dimension) {
 	windowStart := time.Now()
 	sentInWindow := 0
 	aheadBuf := make([]world.ChunkPos, 0, 32)
+	prefetchCountdown := 0
 	var rateTimer *time.Timer
 	defer func() {
 		if rateTimer != nil {
@@ -419,8 +421,9 @@ func (s *session) streamChunks(gen uint64, dim world.Dimension) {
 		default:
 		}
 		s.chunkMu.Lock()
-		if len(s.chunkQueue) == 0 {
+		if s.chunkQueueHead >= len(s.chunkQueue) {
 			s.chunkQueue = s.chunkQueue[:0]
+			s.chunkQueueHead = 0
 			s.chunkStreamActive = false
 			cleared = true
 			s.chunkMu.Unlock()
@@ -430,24 +433,34 @@ func (s *session) streamChunks(gen uint64, dim world.Dimension) {
 			gen = s.chunkStreamGen
 			dim = s.chunkStreamDim
 			gameWorld = s.server.worldFor(dim)
+			prefetchCountdown = 0
 		}
-		pos := s.chunkQueue[0]
-		s.chunkQueue = s.chunkQueue[1:]
-		aheadEnd := min(len(s.chunkQueue), 32)
-		aheadBuf = append(aheadBuf[:0], s.chunkQueue[:aheadEnd]...)
-		if len(s.chunkQueue) == 0 {
+		pos := s.chunkQueue[s.chunkQueueHead]
+		s.chunkQueueHead++
+		aheadBuf = aheadBuf[:0]
+		if prefetchCountdown <= 0 {
+			rem := s.chunkQueue[s.chunkQueueHead:]
+			aheadEnd := min(len(rem), 32)
+			aheadBuf = append(aheadBuf, rem[:aheadEnd]...)
+			prefetchCountdown = 32
+		}
+		prefetchCountdown--
+		if s.chunkQueueHead >= len(s.chunkQueue) {
 			s.chunkQueue = s.chunkQueue[:0]
+			s.chunkQueueHead = 0
 		}
 		s.chunkMu.Unlock()
 
-		// 当前要发送的区块高于后续远景预取，避免它排在旧队列尾部。
-		gameWorld.PrefetchPriority([]world.ChunkPos{pos})
 		if len(aheadBuf) > 0 {
 			gameWorld.Prefetch(aheadBuf)
 		}
 		if s.chunkSent(pos) {
 			continue
 		}
+		// 当前要发送的区块高于后续远景预取，避免它排在旧队列尾部。
+		var prioPos [1]world.ChunkPos
+		prioPos[0] = pos
+		gameWorld.PrefetchPriority(prioPos[:])
 		chunk, err := gameWorld.Chunk(pos.X, pos.Z)
 		if err != nil {
 			return
@@ -607,7 +620,8 @@ func (s *session) resetChunkTracking() {
 	s.sentChunks = make(map[world.ChunkPos]struct{})
 	s.pendingBlockUpdates = make(map[world.ChunkPos][][]byte)
 	s.pendingBlockUpdatesFrame = make(map[world.ChunkPos][][]byte)
-	s.chunkQueue = nil
+	s.chunkQueue = s.chunkQueue[:0]
+	s.chunkQueueHead = 0
 	// 世界重建：旧窗口的计时/空洞状态作废（不产生样本），进入世界铺满
 	// 窗口从这里重新计时；旧 generation 的流 worker 也不会再推进该窗口。
 	s.chunkWindow = chunkStreamWindow{}

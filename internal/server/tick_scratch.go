@@ -93,6 +93,11 @@ type tickScratch struct {
 	vehicleUpdates []vehicleUpdate
 	// trackAlive 是存活实体索引（id → 维度与水平位置），跨帧复用。
 	trackAlive trackedAliveIndex
+	// trackRemoveIDs 复用每帧实体移除 ID 切片，避免每帧分配。
+	trackRemoveIDs []int32
+	// trackPlayerBuckets 是 64 格空间网格（玩家数 >= 16 时启用），将
+	// 实体加入扫描从 O(E×P) / O(P²) 降至 O(E + P)。
+	trackPlayerBuckets map[uint64][]int
 	// trackPlayerJoinsSettled 表示上一帧已完整登记“同维度且在范围内的
 	// 玩家互相可见性”，且之后没有玩家移动或跟踪集变化：本帧可跳过
 	// O(玩家²) 的玩家实体加入扫描（见 tickEntityTracking）。

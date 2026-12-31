@@ -69,7 +69,7 @@ func EncodeExplosion(x, y, z float64, radius float32, blockCount int32, particle
 
 // EncodeEntityVelocity 编码 Set Entity Motion 包（entityId + LpVec3 速度）。
 func EncodeEntityVelocity(entityID int32, vx, vy, vz float64) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDEntityVelocity))
+	packet := AppendVarInt(make([]byte, 0, 16), int32(PlayPacketIDEntityVelocity))
 	packet = AppendVarInt(packet, entityID)
 	return appendLpVec3(packet, vx, vy, vz)
 }

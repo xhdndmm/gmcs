@@ -280,7 +280,7 @@ type Aquifer struct {
 	statusKnown []bool
 	locations   []int64
 
-	prelimCache [256]preliminaryCacheEntry
+	prelimCache [1024]preliminaryCacheEntry
 	prelimGen   uint32
 
 	shouldScheduleFluidUpdate bool
@@ -402,7 +402,7 @@ func (a *Aquifer) ShouldScheduleFluidUpdate() bool {
 func (a *Aquifer) preliminarySurfaceLevel(x, z int) int {
 	qx := x >> 2
 	qz := z >> 2
-	slot := ((qx & 15) << 4) | (qz & 15)
+	slot := ((qx & 31) << 5) | (qz & 31)
 	entry := &a.prelimCache[slot]
 	if entry.gen == a.prelimGen && int(entry.x) == qx && int(entry.z) == qz {
 		return entry.value

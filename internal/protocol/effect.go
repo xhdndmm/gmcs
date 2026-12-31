@@ -27,7 +27,7 @@ const (
 // effectID 是静态 minecraft:mob_effect 注册表的原始 protocol_id；
 // amplifier/duration 为 VarInt，flags 为单字节。
 func EncodeUpdateMobEffect(entityID, effectID, amplifier, duration int32, flags uint8) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDUpdateMobEffect))
+	packet := AppendVarInt(make([]byte, 0, 20), int32(PlayPacketIDUpdateMobEffect))
 	packet = AppendVarInt(packet, entityID)
 	packet = AppendVarInt(packet, effectID)
 	packet = AppendVarInt(packet, amplifier)
@@ -37,7 +37,7 @@ func EncodeUpdateMobEffect(entityID, effectID, amplifier, duration int32, flags 
 
 // EncodeRemoveMobEffect 编码 Remove Mob Effect 包。
 func EncodeRemoveMobEffect(entityID, effectID int32) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDRemoveMobEffect))
+	packet := AppendVarInt(make([]byte, 0, 12), int32(PlayPacketIDRemoveMobEffect))
 	packet = AppendVarInt(packet, entityID)
 	return AppendVarInt(packet, effectID)
 }

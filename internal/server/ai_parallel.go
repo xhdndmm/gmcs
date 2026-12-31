@@ -255,6 +255,16 @@ func (p *aiWorkerPool) run(job aiBatchJob) {
 	p.mu.Unlock()
 }
 
+func (p *aiWorkerPool) runWorkerPartition(r aiPartitionRange) {
+	defer p.wg.Done()
+	defer func() {
+		if rec := recover(); rec != nil {
+			slog.Error("ai worker panic recovered", "start", r.start, "end", r.end, "panic", rec)
+		}
+	}()
+	p.job.runPartition(r.start, r.end)
+}
+
 func (p *aiWorkerPool) workerLoop() {
 	defer p.lifecycleWG.Done()
 	timer := time.NewTimer(aiWorkerIdleTimeout)
@@ -265,15 +275,7 @@ func (p *aiWorkerPool) workerLoop() {
 			if !ok {
 				return
 			}
-			func() {
-				defer p.wg.Done()
-				defer func() {
-					if rec := recover(); rec != nil {
-						slog.Error("ai worker panic recovered", "start", r.start, "end", r.end, "panic", rec)
-					}
-				}()
-				p.job.runPartition(r.start, r.end)
-			}()
+			p.runWorkerPartition(r)
 			if !timer.Stop() {
 				select {
 				case <-timer.C:
@@ -745,17 +747,12 @@ func (s *Server) aiPathGrid(r *aiChunkReader, m *mob) world.PathGrid {
 		var rangeBuf [10]uint16
 		var bodyBuf [6]uint16
 		probeRange := rangeBuf[:rangeLen]
-		_, feet, walkable := c.SurfaceColumnProbe(x&15, z&15, amphibious, rangeY0, probeRange, height, bodyBuf[:])
-		blockAt := func(y int) uint16 {
-			if idx := y - rangeY0; idx >= 0 && idx < len(probeRange) {
-				return probeRange[idx]
-			}
-			return c.GetBlockState(x&15, y, z&15)
-		}
+		localX, localZ := x&15, z&15
+		_, feet, walkable := c.SurfaceColumnProbe(localX, localZ, amphibious, rangeY0, probeRange, height, bodyBuf[:])
 		// 1) 门（与 mobDoorAt 逻辑完全一致）。
 		doorStart := feetBlock + 2
 		for y := doorStart; y >= doorStart-4 && y >= world.WorldMinY; y-- {
-			state := blockAt(y)
+			state := probeOrChunkBlock(c, localX, y, localZ, rangeY0, probeRange)
 			if state == world.AirBlock || !isDoorState(state) {
 				continue
 			}
@@ -767,7 +764,7 @@ func (s *Server) aiPathGrid(r *aiChunkReader, m *mob) world.PathGrid {
 			dy := y
 			if half == 1 {
 				dy--
-				state = blockAt(dy)
+				state = probeOrChunkBlock(c, localX, dy, localZ, rangeY0, probeRange)
 				name, ok = s.blockNameOf(state)
 				if !ok || !isDoorState(state) {
 					break
@@ -781,7 +778,7 @@ func (s *Server) aiPathGrid(r *aiChunkReader, m *mob) world.PathGrid {
 		// 2) 栅栏门（与 mobFenceGateAt 逻辑完全一致）。
 		gateStart := feetBlock + 1
 		for y := gateStart; y >= gateStart-2 && y >= world.WorldMinY; y-- {
-			state := blockAt(y)
+			state := probeOrChunkBlock(c, localX, y, localZ, rangeY0, probeRange)
 			if state == world.AirBlock {
 				continue
 			}
@@ -799,7 +796,7 @@ func (s *Server) aiPathGrid(r *aiChunkReader, m *mob) world.PathGrid {
 		}
 		// 3) 活板门（与 mobTrapdoorAt 逻辑完全一致）。
 		for y := feetBlock + height - 1; y >= feetBlock && y >= world.WorldMinY; y-- {
-			state := blockAt(y)
+			state := probeOrChunkBlock(c, localX, y, localZ, rangeY0, probeRange)
 			if state == world.AirBlock {
 				continue
 			}
@@ -1019,4 +1016,11 @@ func (s *Server) prepareMobAIBatchLocked(targetsByDim *[tickDimensionBucketCount
 		mobGriefing:        s.rules.mobGriefing.Load(),
 	})
 	return gen
+}
+
+func probeOrChunkBlock(c *world.Chunk, localX, y, localZ, rangeY0 int, probeRange []uint16) uint16 {
+	if idx := y - rangeY0; idx >= 0 && idx < len(probeRange) {
+		return probeRange[idx]
+	}
+	return c.GetBlockState(localX, y, localZ)
 }

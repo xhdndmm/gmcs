@@ -530,6 +530,7 @@ func (r *Router) applyRegionFeaturesOrdered(chunk *GeneratedChunk, biomes *Biome
 	var beardedBase *GeneratedChunk
 	if chunk.bearded && !chunk.featuresApplied {
 		beardedBase = chunk.cloneTerrain()
+		defer beardedBase.Release()
 	}
 	r.prefetchBaseNeighborhood(chunk)
 	if r.featureCache != nil {

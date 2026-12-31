@@ -1404,6 +1404,24 @@ func (w *World) CollectLoadedByTable(minX, minY, minZ, maxX, maxY, maxZ int, tab
 	minCX, maxCX := minX>>4, maxX>>4
 	minCZ, maxCZ := minZ>>4, maxZ>>4
 	s1, s2 := (minY-WorldMinY)>>4, (maxY-WorldMinY)>>4
+	numChunks := (maxCX - minCX + 1) * (maxCZ - minCZ + 1)
+	var chunkStack [4]*Chunk
+	var chunks []*Chunk
+	if numChunks <= len(chunkStack) {
+		chunks = chunkStack[:numChunks]
+	} else {
+		chunks = make([]*Chunk, numChunks)
+	}
+	w.mu.RLock()
+	idx := 0
+	for cx := minCX; cx <= maxCX; cx++ {
+		for cz := minCZ; cz <= maxCZ; cz++ {
+			chunks[idx] = w.chunks[ChunkPos{X: cx, Z: cz}]
+			idx++
+		}
+	}
+	w.mu.RUnlock()
+	idx = 0
 	for cx := minCX; cx <= maxCX; cx++ {
 		baseX := cx << 4
 		lx1 := minX - baseX
@@ -1415,9 +1433,8 @@ func (w *World) CollectLoadedByTable(minX, minY, minZ, maxX, maxY, maxZ int, tab
 			lx2 = SectionSize - 1
 		}
 		for cz := minCZ; cz <= maxCZ; cz++ {
-			w.mu.RLock()
-			chunk := w.chunks[ChunkPos{X: cx, Z: cz}]
-			w.mu.RUnlock()
+			chunk := chunks[idx]
+			idx++
 			if chunk == nil {
 				continue
 			}
@@ -1498,6 +1515,24 @@ func (w *World) ScanLoadedBox(minX, minY, minZ, maxX, maxY, maxZ int, match func
 		state   uint16
 	}
 	var stackBuf [64]matchedBlock
+	numChunks := (maxCX - minCX + 1) * (maxCZ - minCZ + 1)
+	var chunkStack [4]*Chunk
+	var chunks []*Chunk
+	if numChunks <= len(chunkStack) {
+		chunks = chunkStack[:numChunks]
+	} else {
+		chunks = make([]*Chunk, numChunks)
+	}
+	w.mu.RLock()
+	idx := 0
+	for cx := minCX; cx <= maxCX; cx++ {
+		for cz := minCZ; cz <= maxCZ; cz++ {
+			chunks[idx] = w.chunks[ChunkPos{X: cx, Z: cz}]
+			idx++
+		}
+	}
+	w.mu.RUnlock()
+	idx = 0
 
 	for cx := minCX; cx <= maxCX; cx++ {
 		baseX := cx << 4
@@ -1510,9 +1545,8 @@ func (w *World) ScanLoadedBox(minX, minY, minZ, maxX, maxY, maxZ int, match func
 			lx2 = SectionSize - 1
 		}
 		for cz := minCZ; cz <= maxCZ; cz++ {
-			w.mu.RLock()
-			chunk := w.chunks[ChunkPos{X: cx, Z: cz}]
-			w.mu.RUnlock()
+			chunk := chunks[idx]
+			idx++
 			if chunk == nil {
 				continue
 			}
@@ -1973,6 +2007,10 @@ func (w *World) Flush() error {
 	defer w.saveMu.Unlock()
 
 	w.mu.Lock()
+	if len(w.dirty) == 0 {
+		w.mu.Unlock()
+		return nil
+	}
 	// 先快照待保存列表并释放世界锁：编码（zlib 压缩）在锁外进行，
 	// 避免保存期间阻塞方块查询/移动碰撞等读路径。
 	type saveItem struct {

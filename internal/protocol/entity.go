@@ -588,7 +588,7 @@ func EncodeAnimate(id int32, animation uint8) []byte {
 // sourceCauseID 与 sourceDirectID 为进攻者实体 ID（-1 表示无），
 // 编码时 +1（与协议中 0 表示无进攻者的约定一致）。
 func EncodeDamageEvent(victimID int32, damageTypeID, sourceCauseID, sourceDirectID int32, position *[3]float64) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDDamageEvent))
+	packet := AppendVarInt(make([]byte, 0, 24), int32(PlayPacketIDDamageEvent))
 	packet = AppendVarInt(packet, victimID)
 	packet = AppendVarInt(packet, damageTypeID)
 	packet = AppendVarInt(packet, sourceCauseID+1)
@@ -734,7 +734,7 @@ func AppendEntityHeadRotation(dst []byte, id int32, yaw float32) []byte {
 
 // EncodeEntityHeadRotation 编码 Rotate Head 包（头部朝向，1/256 圈字节角度）。
 func EncodeEntityHeadRotation(id int32, yaw float32) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDEntityHeadRotation))
+	packet := AppendVarInt(make([]byte, 0, 8), int32(PlayPacketIDEntityHeadRotation))
 	packet = AppendVarInt(packet, id)
 	return append(packet, angleByte(yaw))
 }
@@ -991,7 +991,7 @@ const PlayPacketIDSetEntityLink = 0x62
 
 // EncodeSetEntityLink 编码实体牵引链接；destID=0 表示解除。
 func EncodeSetEntityLink(sourceID, destID int32) []byte {
-	packet := AppendVarInt(nil, PlayPacketIDSetEntityLink)
+	packet := AppendVarInt(make([]byte, 0, 10), PlayPacketIDSetEntityLink)
 	// 1.21.11 ClientboundSetEntityLinkPacket 的 sourceId/destId 是定长 int32
 	// （官方 write/readInt），不是 VarInt。
 	packet = AppendInt32(packet, sourceID)

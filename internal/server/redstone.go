@@ -773,16 +773,50 @@ func (s *Server) redstonePropagationOrigins(w *world.World, pos [3]int) [][3]int
 	return nil
 }
 
+type wireNetworkScratch struct {
+	visited    map[[3]int]bool
+	network    [][3]int
+	queue      [][3]int
+	power      map[[3]int]int
+	dirtyQueue [][3]int
+	inDirty    map[[3]int]bool
+}
+
+var wireNetworkScratchPool = sync.Pool{
+	New: func() any {
+		return &wireNetworkScratch{
+			visited:    make(map[[3]int]bool, 32),
+			network:    make([][3]int, 0, 32),
+			queue:      make([][3]int, 0, 32),
+			power:      make(map[[3]int]int, 32),
+			dirtyQueue: make([][3]int, 0, 32),
+			inDirty:    make(map[[3]int]bool, 32),
+		}
+	},
+}
+
 // recomputeWireNetworks 重算包含种子的红石线网络：线间传播迭代至收敛，
 // 变化的状态批量写回并广播。返回发生变化的线位置。
 func (s *Server) recomputeWireNetworks(w *world.World, dim world.Dimension, seeds [][3]int) [][3]int {
 	if len(seeds) == 0 {
 		return nil
 	}
+	sc := wireNetworkScratchPool.Get().(*wireNetworkScratch)
+	defer func() {
+		clear(sc.visited)
+		clear(sc.power)
+		clear(sc.inDirty)
+		sc.network = sc.network[:0]
+		sc.queue = sc.queue[:0]
+		sc.dirtyQueue = sc.dirtyQueue[:0]
+		if cap(sc.network) <= 4096 && cap(sc.queue) <= 4096 && cap(sc.dirtyQueue) <= 4096 {
+			wireNetworkScratchPool.Put(sc)
+		}
+	}()
 	// BFS 收集网络（六向连通 + 原版 getIncomingWireSignal 的上下跨格关系）。
-	visited := make(map[[3]int]bool, len(seeds))
-	network := make([][3]int, 0, len(seeds))
-	queue := make([][3]int, 0, len(seeds))
+	visited := sc.visited
+	network := sc.network[:0]
+	queue := sc.queue[:0]
 	for _, seed := range seeds {
 		if visited[seed] {
 			continue
@@ -808,17 +842,17 @@ func (s *Server) recomputeWireNetworks(w *world.World, dim world.Dimension, seed
 			queue = append(queue, nb)
 		}
 	}
+	sc.network = network
+	sc.queue = queue
 	if len(network) == 0 {
 		return nil
 	}
 
 	// 初始值：外部电源（相邻方块发射值，红石线按原版在查询中返回 0）。
-	power := make(map[[3]int]int, len(network))
-	inNetwork := make(map[[3]int]struct{}, len(network))
-	dirtyQueue := make([][3]int, 0, len(network))
-	inDirty := make(map[[3]int]bool, len(network))
+	power := sc.power
+	dirtyQueue := sc.dirtyQueue[:0]
+	inDirty := sc.inDirty
 	for _, point := range network {
-		inNetwork[point] = struct{}{}
 		p := s.wireExternalPower(w, point)
 		power[point] = p
 		if p > 1 {
@@ -835,7 +869,8 @@ func (s *Server) recomputeWireNetworks(w *world.World, dim world.Dimension, seed
 	for head := 0; head < len(dirtyQueue); head++ {
 		point := dirtyQueue[head]
 		inDirty[point] = false
-		if _, ok := inNetwork[point]; !ok {
+		curPower, ok := power[point]
+		if !ok {
 			continue
 		}
 		incoming := 0
@@ -873,11 +908,11 @@ func (s *Server) recomputeWireNetworks(w *world.World, dim world.Dimension, seed
 		if incoming > 0 {
 			incoming--
 		}
-		if incoming > power[point] {
+		if incoming > curPower {
 			power[point] = incoming
 			if incoming > 1 {
 				for _, nb := range s.wireNetworkNeighborsInto(w, point, nbBuf[:0]) {
-					if _, exists := inNetwork[nb]; exists && !inDirty[nb] {
+					if _, exists := power[nb]; exists && !inDirty[nb] {
 						inDirty[nb] = true
 						dirtyQueue = append(dirtyQueue, nb)
 					}
@@ -885,6 +920,7 @@ func (s *Server) recomputeWireNetworks(w *world.World, dim world.Dimension, seed
 			}
 		}
 	}
+	sc.dirtyQueue = dirtyQueue
 
 	// 写回变化：超大范围红石网络走延迟光照队列，避免逐格同步 BFS 与刷屏 Light Update。
 	var changed [][3]int

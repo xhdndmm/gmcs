@@ -1013,11 +1013,18 @@ func (s *Server) tickArrows(players []*session) {
 				}
 			}
 			if !shatter {
+				segMinX, segMaxX := min(startX, a.X)-(0.3+arrowHitRadius), max(startX, a.X)+(0.3+arrowHitRadius)
+				segMinY, segMaxY := min(startY, a.Y), max(startY, a.Y)
+				segMinZ, segMaxZ := min(startZ, a.Z)-(0.3+arrowHitRadius), max(startZ, a.Z)+(0.3+arrowHitRadius)
 				for _, player := range players {
 					if player.dimensionID() != a.Dim || !player.canBeAttacked() || player.entityID == a.OwnerID {
 						continue
 					}
 					px, py, pz, _, _ := player.playerPosition()
+					if px < segMinX || px > segMaxX || pz < segMinZ || pz > segMaxZ ||
+						py+1.8+arrowHitRadius < segMinY || py-arrowHitRadius > segMaxY {
+						continue
+					}
 					if segmentIntersectsBox(startX, startY, startZ, a.X, a.Y, a.Z,
 						expandBox(playerBox(px, py, pz), arrowHitRadius)) {
 						shatter = true
@@ -1253,6 +1260,11 @@ func (s *Server) tickArrows(players []*session) {
 					}
 				}
 				px, py, pz, _, _ := player.playerPosition()
+				if px < min(startX, a.X)-(0.3+arrowHitRadius) || px > max(startX, a.X)+(0.3+arrowHitRadius) ||
+					pz < min(startZ, a.Z)-(0.3+arrowHitRadius) || pz > max(startZ, a.Z)+(0.3+arrowHitRadius) ||
+					py+1.8+arrowHitRadius < min(startY, a.Y) || py-arrowHitRadius > max(startY, a.Y) {
+					continue
+				}
 				box := expandBox(playerBox(px, py, pz), arrowHitRadius)
 				if !segmentIntersectsBox(startX, startY, startZ, a.X, a.Y, a.Z, box) {
 					continue

@@ -383,17 +383,25 @@ func scanRegionUsedInto(header []byte, fileSize int64, dst []bool) ([]bool, uint
 
 // findFreeSectors 在 used 中寻找第一个连续 count 个空闲扇区；找不到返回 -1。
 func findFreeSectors(used []bool, count int) int {
-	for start := headerSectors; start+count <= len(used); start++ {
-		free := true
+	return findFreeSectorsFrom(used, headerSectors, count)
+}
+
+func findFreeSectorsFrom(used []bool, startFrom, count int) int {
+	if startFrom < headerSectors {
+		startFrom = headerSectors
+	}
+	for start := startFrom; start+count <= len(used); {
+		hit := -1
 		for i := 0; i < count; i++ {
 			if used[start+i] {
-				free = false
+				hit = i
 				break
 			}
 		}
-		if free {
+		if hit < 0 {
 			return start
 		}
+		start += hit + 1
 	}
 	return -1
 }
@@ -506,12 +514,16 @@ func saveRegion(path string, payloads map[int][]byte) error {
 		writes = make([]regionWrite, 0, len(slots))
 	}
 	bufPos := 0
+	firstFree := headerSectors
 	for _, slot := range slots {
 		payload := payloads[slot]
 		total := 1 + len(payload)
 		stored := 4 + total
 		sectorCount := (stored + sectorSize - 1) / sectorSize
-		start := findFreeSectors(used, sectorCount)
+		for firstFree < len(used) && used[firstFree] {
+			firstFree++
+		}
+		start := findFreeSectorsFrom(used, firstFree, sectorCount)
 		if start < 0 {
 			start = int(nextSector)
 			nextSector += uint32(sectorCount)

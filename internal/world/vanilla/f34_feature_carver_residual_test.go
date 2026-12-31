@@ -153,7 +153,6 @@ func f34FeatCarverContext(t *testing.T, router *Router) (*carvingContext, *Gener
 		router: router,
 		chunk:  chunk,
 		mask:   make([]bool, len(chunk.blocks)),
-		water:  SurfaceBlock{Name: "minecraft:water", Properties: map[string]string{"level": "0"}},
 	}, chunk
 }
 
@@ -178,7 +177,7 @@ func TestF34FeatCarverNetherUsesCaveAir(t *testing.T) {
 	context, chunk := f34FeatCarverContext(t, router)
 	f34FeatFillNetherrackBox(chunk, 8, y, 8, 5)
 	definition := router.carvers["minecraft:nether_cave"]
-	context.carveEllipsoid(8, float64(y), 8, 4, 4, 4, definition, true, func(float64, float64, float64, int) bool { return false })
+	context.carveEllipsoid(8, float64(y), 8, 4, 4, 4, definition, true, carveSkipFilter{mode: carveSkipNone})
 
 	caveAir, lava := 0, 0
 	for x := 4; x <= 12; x++ {
@@ -209,7 +208,7 @@ func TestF34FeatCarverNetherBelowLavaLineUsesLava(t *testing.T) {
 	context, chunk := f34FeatCarverContext(t, router)
 	f34FeatFillNetherrackBox(chunk, 8, y, 8, 5)
 	definition := router.carvers["minecraft:nether_cave"]
-	context.carveEllipsoid(8, float64(y), 8, 4, 4, 4, definition, true, func(float64, float64, float64, int) bool { return false })
+	context.carveEllipsoid(8, float64(y), 8, 4, 4, 4, definition, true, carveSkipFilter{mode: carveSkipNone})
 
 	lava := 0
 	for x := 4; x <= 12; x++ {
@@ -242,7 +241,7 @@ func TestF34FeatCarverReplaceableTagControlsCarving(t *testing.T) {
 	chunk.SetBlock(8, y, 6, SurfaceBlock{Name: "minecraft:netherrack"})
 	definition := router.carvers["minecraft:nether_cave"]
 	definition.replaceable = "#minecraft:base_stone_nether"
-	context.carveEllipsoid(8, float64(y), 8, 5, 5, 5, definition, true, func(float64, float64, float64, int) bool { return false })
+	context.carveEllipsoid(8, float64(y), 8, 5, 5, 5, definition, true, carveSkipFilter{mode: carveSkipNone})
 
 	if got := chunk.BlockAt(6, y, 8).Name; got != "minecraft:cave_air" {
 		t.Fatalf("下界岩 (6,%d,8) = %s，want minecraft:cave_air", y, got)

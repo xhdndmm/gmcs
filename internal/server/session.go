@@ -165,6 +165,7 @@ type session struct {
 	// （广播路径压缩一次、多会话共享）。
 	pendingBlockUpdatesFrame map[world.ChunkPos][][]byte
 	chunkQueue               []world.ChunkPos
+	chunkQueueHead           int
 	chunkStreamGen           uint64
 	chunkStreamDim           world.Dimension
 	chunkStreamActive        bool

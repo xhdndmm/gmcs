@@ -172,7 +172,7 @@ func EncodePlayerAbilities(flags uint8, flyingSpeed, walkingSpeed float32) []byt
 
 // EncodeGameEvent 编码 Game Event 包（13 = 开始等待区块）。
 func EncodeGameEvent(event uint8, value float32) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDGameEvent))
+	packet := AppendVarInt(make([]byte, 0, 8), int32(PlayPacketIDGameEvent))
 	packet = append(packet, event)
 	return AppendFloat32(packet, value)
 }
@@ -319,7 +319,7 @@ func EncodeChunkBatchFinished(batchSize int32) []byte {
 // EncodeCollect 编码 Pickup Item 包（拾取动画）：collectedID 为被拾取的
 // 掉落物实体，collectorID 为拾取者，count 为拾取数量。
 func EncodeCollect(collectedID, collectorID, count int32) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDCollect))
+	packet := AppendVarInt(make([]byte, 0, 16), int32(PlayPacketIDCollect))
 	packet = AppendVarInt(packet, collectedID)
 	packet = AppendVarInt(packet, collectorID)
 	return AppendVarInt(packet, count)
@@ -492,7 +492,7 @@ func EncodeSetPlayerInventory(slot int32, slotData []byte) []byte {
 
 // EncodeSetHeldSlot 编码 Set Held Slot 包（切换客户端选中的快捷栏槽位，0–8）。
 func EncodeSetHeldSlot(slot int32) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDSetHeldSlot))
+	packet := AppendVarInt(make([]byte, 0, 4), int32(PlayPacketIDSetHeldSlot))
 	return AppendVarInt(packet, slot)
 }
 

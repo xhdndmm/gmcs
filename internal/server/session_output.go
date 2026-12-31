@@ -69,6 +69,8 @@ type sessionOutput struct {
 	// 顺序取出溢出缓冲，保证数据包顺序不变。
 	spillMu      sync.Mutex
 	spill        []outboundMessage
+	spillHead    int
+	spillCount   int
 	spillPending atomic.Bool
 	// overflowWarned 保证每个会话最多记录一次溢出断开日志（避免高频
 	// 重复广播把日志本身变成瓶颈）。
@@ -127,14 +129,19 @@ func (o *sessionOutput) drainAndReleaseRemaining() {
 				msg.pooled.Release()
 			}
 		default:
-			for i := range o.spill {
-				if o.spill[i].pooled != nil {
-					o.spill[i].pooled.Release()
-					o.spill[i].pooled = nil
+			if len(o.spill) > 0 && o.spillCount > 0 {
+				capSpill := len(o.spill)
+				for i := 0; i < o.spillCount; i++ {
+					idx := (o.spillHead + i) % capSpill
+					if o.spill[idx].pooled != nil {
+						o.spill[idx].pooled.Release()
+						o.spill[idx].pooled = nil
+					}
+					o.spill[idx].frame = nil
 				}
 			}
-			clear(o.spill)
-			o.spill = o.spill[:0]
+			o.spillHead = 0
+			o.spillCount = 0
 			o.spillPending.Store(false)
 			o.spillMu.Unlock()
 			return
@@ -147,9 +154,10 @@ func (o *sessionOutput) loop() {
 		o.drainAndReleaseRemaining()
 		close(o.done)
 	}()
-	// 复用批次切片，避免每个网络批次分配一次；batch 只在本次循环写入完成
-	// 前持有帧引用，Flush 后立即释放池化帧引用。
+	// 复用批次切片与 writev 向量缓冲，避免每个网络批次分配一次；batch 只在
+	// 本次循环写入完成前持有帧引用，Flush 后立即释放池化帧引用。
 	batch := make([]outboundMessage, 0, sessionOutputBatch)
+	iov := make(net.Buffers, 0, sessionOutputBatch)
 	for {
 		// 严格 FIFO：主队列中的帧永远先于溢出缓冲入队（enqueueMessage 在
 		// spill 非空时只追加到 spill），因此每次循环必须先排空主队列，
@@ -242,21 +250,48 @@ func (o *sessionOutput) loop() {
 			// 写入 writer；整批写入期间持有 writeMu，保证 writer 读写无竞态。
 			o.session.writeMu.Lock()
 			var writeErr error
+			totalBytes := 0
 			for _, item := range batch {
-				if len(item.frame) > 0 {
-					// 直接写入会话已有的 writer（可能包裹加密流和 bufio）：
-					// 不能在这里再套一层 bufio，否则外层 Flush 只会写进内层
-					// 缓冲区，数据不会到达连接。
-					if _, writeErr = o.session.writer.Write(item.frame); writeErr != nil {
-						break
-					}
-				}
+				totalBytes += len(item.frame)
 				if item.closeAfter {
 					closeAfter = true
 				}
 			}
-			if writeErr == nil && o.session.buffered != nil {
-				writeErr = o.session.buffered.Flush()
+			if o.session.buffered != nil && o.session.writer == o.session.buffered &&
+				o.session.conn != nil && len(batch) > 1 && totalBytes > sessionWriteBufferSize {
+				// 未加密大批量发送走 writev（net.Buffers），绕过 32 KiB bufio
+				// 分段拷贝与多次 write 系统调用。
+				if o.session.buffered.Buffered() > 0 {
+					writeErr = o.session.buffered.Flush()
+				}
+				if writeErr == nil {
+					iov = iov[:0]
+					for _, item := range batch {
+						if len(item.frame) > 0 {
+							iov = append(iov, item.frame)
+						}
+					}
+					iovLen := len(iov)
+					if iovLen > 0 {
+						bufs := iov
+						_, writeErr = bufs.WriteTo(o.session.conn)
+						clear(iov[:iovLen])
+					}
+				}
+			} else {
+				for _, item := range batch {
+					if len(item.frame) > 0 {
+						// 直接写入会话已有的 writer（可能包裹加密流和 bufio）：
+						// 不能在这里再套一层 bufio，否则外层 Flush 只会写进内层
+						// 缓冲区，数据不会到达连接。
+						if _, writeErr = o.session.writer.Write(item.frame); writeErr != nil {
+							break
+						}
+					}
+				}
+				if writeErr == nil && o.session.buffered != nil {
+					writeErr = o.session.buffered.Flush()
+				}
 			}
 			o.session.writeMu.Unlock()
 			releaseOutboundBatch(batch)
@@ -341,7 +376,7 @@ func (o *sessionOutput) enqueueMessage(message outboundMessage) error {
 		}
 		return errSessionOutputClosed
 	}
-	if len(o.spill) == 0 {
+	if o.spillCount == 0 {
 		select {
 		case o.messages <- message:
 			o.spillMu.Unlock()
@@ -349,7 +384,7 @@ func (o *sessionOutput) enqueueMessage(message outboundMessage) error {
 		default:
 		}
 	}
-	if len(o.spill) >= sessionOutputOverflowLimit {
+	if o.spillCount >= sessionOutputOverflowLimit {
 		o.spillMu.Unlock()
 		if message.pooled != nil {
 			message.pooled.Release()
@@ -357,33 +392,67 @@ func (o *sessionOutput) enqueueMessage(message outboundMessage) error {
 		o.fail("发送队列与溢出缓冲均已满（客户端长期不读取数据）")
 		return errSessionOutputClosed
 	}
-	o.spill = append(o.spill, message)
+	o.pushSpillLocked(message)
 	o.spillPending.Store(true)
 	o.spillMu.Unlock()
 	return nil
 }
 
+func (o *sessionOutput) pushSpillLocked(message outboundMessage) {
+	if o.spillCount == len(o.spill) {
+		newCap := len(o.spill) * 2
+		if newCap < 256 {
+			newCap = 256
+		}
+		if newCap > sessionOutputOverflowLimit {
+			newCap = sessionOutputOverflowLimit
+		}
+		next := make([]outboundMessage, newCap)
+		if o.spillCount > 0 {
+			first := copy(next, o.spill[o.spillHead:])
+			if first < o.spillCount {
+				copy(next[first:], o.spill[:o.spillCount-first])
+			}
+		}
+		o.spill = next
+		o.spillHead = 0
+	}
+	tail := (o.spillHead + o.spillCount) % len(o.spill)
+	o.spill[tail] = message
+	o.spillCount++
+}
+
 // appendSpill 从溢出缓冲取出最多 n 条消息（FIFO），追加到调用方提供的
-// dst 切片并返回；正常路径直接复用 loop 的批次缓冲，不再为每批溢出消息
-// 分配临时切片。调用方必须保证 dst 不被其他 goroutine 使用。
+// dst 切片并返回；采用环形游标消除 O(n) 前移拷贝，并复用 loop 的批次缓冲。
 func (o *sessionOutput) appendSpill(dst []outboundMessage, n int) []outboundMessage {
 	if n <= 0 || !o.spillPending.Load() {
 		return dst
 	}
 	o.spillMu.Lock()
-	if len(o.spill) == 0 {
+	if o.spillCount == 0 {
 		o.spillPending.Store(false)
 		o.spillMu.Unlock()
 		return dst
 	}
-	if n > len(o.spill) {
-		n = len(o.spill)
+	if n > o.spillCount {
+		n = o.spillCount
 	}
-	dst = append(dst, o.spill[:n]...)
-	remaining := copy(o.spill, o.spill[n:])
-	clear(o.spill[remaining:])
-	o.spill = o.spill[:remaining]
-	if remaining == 0 {
+	capSpill := len(o.spill)
+	first := capSpill - o.spillHead
+	if first > n {
+		first = n
+	}
+	dst = append(dst, o.spill[o.spillHead:o.spillHead+first]...)
+	clear(o.spill[o.spillHead : o.spillHead+first])
+	if first < n {
+		rest := n - first
+		dst = append(dst, o.spill[:rest]...)
+		clear(o.spill[:rest])
+	}
+	o.spillHead = (o.spillHead + n) % capSpill
+	o.spillCount -= n
+	if o.spillCount == 0 {
+		o.spillHead = 0
 		o.spillPending.Store(false)
 	}
 	o.spillMu.Unlock()

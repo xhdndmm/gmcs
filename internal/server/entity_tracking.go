@@ -7,6 +7,7 @@ package server
 import (
 	"gmcs/internal/protocol"
 	"gmcs/internal/world"
+	"math"
 )
 
 // 实体跟踪生命周期：为每名玩家维护“客户端当前持有的实体集合”，
@@ -481,6 +482,38 @@ func inTrackingRangeSq(px, pz, x, z float64, limitSq float64) bool {
 	return dx*dx+dz*dz <= limitSq
 }
 
+const trackSpatialBucketThreshold = 16
+
+func trackBucketKey(dim world.Dimension, bx, bz int) uint64 {
+	return (uint64(uint8(dim)) << 56) | (uint64(uint32(bx)&0x0FFFFFFF) << 28) | uint64(uint32(bz)&0x0FFFFFFF)
+}
+
+func forEachTrackedCandidate(tracked []trackedPlayer, buckets map[uint64][]int, dim world.Dimension, x, z float64, fn func(*trackedPlayer)) {
+	if buckets == nil {
+		for i := range tracked {
+			tp := &tracked[i]
+			if tp.dim != dim || !inTrackingRangeSq(tp.x, tp.z, x, z, entityTrackingRangeSq) {
+				continue
+			}
+			fn(tp)
+		}
+		return
+	}
+	cx := int(math.Floor(x)) >> 6
+	cz := int(math.Floor(z)) >> 6
+	for dx := -1; dx <= 1; dx++ {
+		for dz := -1; dz <= 1; dz++ {
+			for _, idx := range buckets[trackBucketKey(dim, cx+dx, cz+dz)] {
+				tp := &tracked[idx]
+				if !inTrackingRangeSq(tp.x, tp.z, x, z, entityTrackingRangeSq) {
+					continue
+				}
+				fn(tp)
+			}
+		}
+	}
+}
+
 // tickEntityTracking 为每名玩家增量同步实体集合（加入/移除/治愈）。
 // 由 tick() 每帧调用。实体编码在 entityMu 内完成（此时实体字段不会被
 // 并发修改），发送在锁外进行（tryWrite 会同步写连接，不能持锁阻塞）。
@@ -637,6 +670,23 @@ func (s *Server) tickEntityTracking(players []*session) {
 		return
 	}
 
+	var playerBuckets map[uint64][]int
+	if len(tracked) >= trackSpatialBucketThreshold {
+		if scratch.trackPlayerBuckets == nil {
+			scratch.trackPlayerBuckets = make(map[uint64][]int, len(tracked))
+		} else {
+			for k, list := range scratch.trackPlayerBuckets {
+				scratch.trackPlayerBuckets[k] = list[:0]
+			}
+		}
+		playerBuckets = scratch.trackPlayerBuckets
+		for i := range tracked {
+			tp := &tracked[i]
+			key := trackBucketKey(tp.dim, int(math.Floor(tp.x))>>6, int(math.Floor(tp.z))>>6)
+			playerBuckets[key] = append(playerBuckets[key], i)
+		}
+	}
+
 	// 加入：非玩家实体为外层（同一实体只编码一次），玩家为内层扫描。
 	// 只处理“未跟踪且进入 64 格”的组合。
 	for _, m := range mobs {
@@ -646,13 +696,9 @@ func (s *Server) tickEntityTracking(players []*session) {
 		var p1 []byte
 		var metadata [][]byte
 		built := false
-		for i := range tracked {
-			tp := &tracked[i]
-			if tp.dim != m.Dim || !inTrackingRangeSq(tp.x, tp.z, m.X, m.Z, entityTrackingRangeSq) {
-				continue
-			}
+		forEachTrackedCandidate(tracked, playerBuckets, m.Dim, m.X, m.Z, func(tp *trackedPlayer) {
 			if tp.tr.ids.has(m.ID) {
-				continue
+				return
 			}
 			if !built {
 				p1 = protocol.EncodeAddEntity(m.ID, m.UUID, m.TypeID, m.X, m.Y, m.Z, 0, 0, 0, m.Yaw, m.Pitch)
@@ -671,7 +717,7 @@ func (s *Server) tickEntityTracking(players []*session) {
 			}
 			op.count = 1 + len(metadata)
 			adds = append(adds, op)
-		}
+		})
 	}
 	for _, painting := range paintings {
 		var op trackAddOp
@@ -708,13 +754,9 @@ func (s *Server) tickEntityTracking(players []*session) {
 	for _, e := range items {
 		var p1, p2 []byte
 		built := false
-		for i := range tracked {
-			tp := &tracked[i]
-			if tp.dim != e.Dim || !inTrackingRangeSq(tp.x, tp.z, e.X, e.Z, entityTrackingRangeSq) {
-				continue
-			}
+		forEachTrackedCandidate(tracked, playerBuckets, e.Dim, e.X, e.Z, func(tp *trackedPlayer) {
 			if tp.tr.ids.has(e.ID) {
-				continue
+				return
 			}
 			if !built {
 				p1 = protocol.EncodeAddEntity(e.ID, e.UUID, s.itemTypeID, e.X, e.Y, e.Z, e.VelX, e.VelY, e.VelZ, 0, 0)
@@ -723,7 +765,7 @@ func (s *Server) tickEntityTracking(players []*session) {
 			}
 			tp.tr.ids.add(e.ID)
 			adds = append(adds, trackAddOp{player: tp.player, packets: [3][]byte{p1, p2}, count: 2})
-		}
+		})
 	}
 	for _, dragon := range dragons {
 		var p1, p2 []byte
@@ -979,13 +1021,9 @@ func (s *Server) tickEntityTracking(players []*session) {
 				// 移除后到重生前不再重新下发。
 				continue
 			}
-			for j := range tracked {
-				tp := &tracked[j]
-				if tp.player == q.player || tp.dim != q.dim || !inTrackingRangeSq(tp.x, tp.z, q.x, q.z, entityTrackingRangeSq) {
-					continue
-				}
-				if tp.tr.ids.has(q.player.entityID) {
-					continue
+			forEachTrackedCandidate(tracked, playerBuckets, q.dim, q.x, q.z, func(tp *trackedPlayer) {
+				if tp.player == q.player || tp.tr.ids.has(q.player.entityID) {
+					return
 				}
 				if !built {
 					p1 = s.playerSpawnPacket(q.player)
@@ -1006,7 +1044,7 @@ func (s *Server) tickEntityTracking(players []*session) {
 					op.extra = metadata[mainMetadata:]
 				}
 				adds = append(adds, op)
-			}
+			})
 		}
 		// 本次完整扫描后，所有在范围内的玩家组合都已登记：后续帧可在
 		// “无玩家移动、无跟踪集变化”时沿用该结果。
@@ -1020,7 +1058,10 @@ func (s *Server) tickEntityTracking(players []*session) {
 	// 位置未变的玩家所跟踪的实体在最近一次扫描中全部存活且在移除范围内，
 	// 本帧不可能产生移除，跳过该玩家的逐实体扫描（O(玩家 × 实体)）。
 	scanAll := alive.changed()
-	var removeIDs []int32
+	removeIDs := scratch.trackRemoveIDs[:0]
+	defer func() {
+		scratch.trackRemoveIDs = removeIDs[:0]
+	}()
 	for i := range tracked {
 		tp := &tracked[i]
 		if !scanAll && tp.tr.lastScanValid && tp.x == tp.tr.lastScanX && tp.z == tp.tr.lastScanZ {

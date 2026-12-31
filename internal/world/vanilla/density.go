@@ -55,7 +55,7 @@ type Evaluator struct {
 	cache2DBuf    []cache2DEntry
 	cache2DCount  int
 	onceSlots     []onceSlotEntry
-	cellFast      [32]cellFastEntry
+	cellFast      [256]cellFastEntry
 	finalDensity  *Node
 	columns       map[columnKey]float64
 	flatColumns   map[columnKey]float64
@@ -529,12 +529,23 @@ func (e *Evaluator) evaluateInterpolated(node *Node, ctx Context) float64 {
 			return value
 		}
 	}
-	cellX := floorDiv(ctx.X, e.cellWidth) * e.cellWidth
-	cellY := floorDiv(ctx.Y, e.cellHeight) * e.cellHeight
-	cellZ := floorDiv(ctx.Z, e.cellWidth) * e.cellWidth
-	deltaX := float64(ctx.X-cellX) / float64(e.cellWidth)
-	deltaY := float64(ctx.Y-cellY) / float64(e.cellHeight)
-	deltaZ := float64(ctx.Z-cellZ) / float64(e.cellWidth)
+	var cellX, cellY, cellZ int
+	var deltaX, deltaY, deltaZ float64
+	if e.cellWidth == 4 && e.cellHeight == 8 {
+		cellX = ctx.X &^ 3
+		cellY = ctx.Y &^ 7
+		cellZ = ctx.Z &^ 3
+		deltaX = float64(ctx.X-cellX) * 0.25
+		deltaY = float64(ctx.Y-cellY) * 0.125
+		deltaZ = float64(ctx.Z-cellZ) * 0.25
+	} else {
+		cellX = floorDiv(ctx.X, e.cellWidth) * e.cellWidth
+		cellY = floorDiv(ctx.Y, e.cellHeight) * e.cellHeight
+		cellZ = floorDiv(ctx.Z, e.cellWidth) * e.cellWidth
+		deltaX = float64(ctx.X-cellX) / float64(e.cellWidth)
+		deltaY = float64(ctx.Y-cellY) / float64(e.cellHeight)
+		deltaZ = float64(ctx.Z-cellZ) / float64(e.cellWidth)
+	}
 
 	corners := e.cellCornersPtr(node, cellX, cellY, cellZ)
 	// 与原版 11 参数 Mth.lerp2 相同的嵌套顺序：x 最内，其次 y，最后 z。
@@ -654,7 +665,7 @@ func (e *Evaluator) allInCellValue(node *Node, ctx Context) float64 {
 
 // cellCornersPtr 返回某个单元格 8 个角点的值指针（先查 32 槽直接映射缓存，未命中再查 map）。
 func (e *Evaluator) cellCornersPtr(node *Node, cellX, cellY, cellZ int) *[2][2][2]float64 {
-	slot := (int(node.GridSlot)*7 ^ (cellX >> 2) ^ ((cellY >> 3) * 3) ^ ((cellZ >> 2) * 5)) & 31
+	slot := (int(node.GridSlot)*31 ^ (cellX >> 2) ^ ((cellY >> 3) * 17) ^ ((cellZ >> 2) * 5)) & 255
 	entry := &e.cellFast[slot]
 	if entry.gen == e.cacheGen && entry.node == node && entry.x == cellX && entry.y == cellY && entry.z == cellZ {
 		return &entry.corners

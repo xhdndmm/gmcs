@@ -253,11 +253,14 @@ func (s *Server) countEntitiesInPlateBoxLimit(dim world.Dimension, box world.Box
 			continue // 旁观者不计入（原版 EntitySelector.NO_SPECTATORS）
 		}
 		x, y, z, _, _ := player.playerPosition()
-		if boxesOverlap(box, playerBox(x, y, z)) {
-			count++
-			if count >= limit {
-				return count
-			}
+		if x+0.3 <= box.MinX || x-0.3 >= box.MaxX ||
+			z+0.3 <= box.MinZ || z-0.3 >= box.MaxZ ||
+			y+1.8 <= box.MinY || y >= box.MaxY {
+			continue
+		}
+		count++
+		if count >= limit {
+			return count
 		}
 	}
 	s.entityMu.Lock()
@@ -266,11 +269,14 @@ func (s *Server) countEntitiesInPlateBoxLimit(dim world.Dimension, box world.Box
 		if m.Dim != dim {
 			continue
 		}
-		if boxesOverlap(box, mobBox(m.X, m.Y, m.Z)) {
-			count++
-			if count >= limit {
-				return count
-			}
+		if m.X+0.3 <= box.MinX || m.X-0.3 >= box.MaxX ||
+			m.Z+0.3 <= box.MinZ || m.Z-0.3 >= box.MaxZ ||
+			m.Y+1.95 <= box.MinY || m.Y >= box.MaxY {
+			continue
+		}
+		count++
+		if count >= limit {
+			return count
 		}
 	}
 	if livingOnly {
@@ -280,22 +286,28 @@ func (s *Server) countEntitiesInPlateBoxLimit(dim world.Dimension, box world.Box
 		if e.Dim != dim {
 			continue
 		}
-		if boxesOverlap(box, itemBoxAt(e.X, e.Y, e.Z)) {
-			count++
-			if count >= limit {
-				return count
-			}
+		if e.X+itemHalfWidth <= box.MinX || e.X-itemHalfWidth >= box.MaxX ||
+			e.Z+itemHalfWidth <= box.MinZ || e.Z-itemHalfWidth >= box.MaxZ ||
+			e.Y+itemHeight <= box.MinY || e.Y >= box.MaxY {
+			continue
+		}
+		count++
+		if count >= limit {
+			return count
 		}
 	}
 	for _, orb := range s.xpOrbs {
 		if orb.Dim != dim {
 			continue
 		}
-		if boxesOverlap(box, xpOrbBoxAt(orb.X, orb.Y, orb.Z)) {
-			count++
-			if count >= limit {
-				return count
-			}
+		if orb.X+xpOrbHalfWidth <= box.MinX || orb.X-xpOrbHalfWidth >= box.MaxX ||
+			orb.Z+xpOrbHalfWidth <= box.MinZ || orb.Z-xpOrbHalfWidth >= box.MaxZ ||
+			orb.Y+xpOrbHeight <= box.MinY || orb.Y >= box.MaxY {
+			continue
+		}
+		count++
+		if count >= limit {
+			return count
 		}
 	}
 	// 箭矢与经验球同为 0.5×0.5×0.5 碰撞盒。
@@ -303,11 +315,14 @@ func (s *Server) countEntitiesInPlateBoxLimit(dim world.Dimension, box world.Box
 		if arrow.Dim != dim {
 			continue
 		}
-		if boxesOverlap(box, xpOrbBoxAt(arrow.X, arrow.Y, arrow.Z)) {
-			count++
-			if count >= limit {
-				return count
-			}
+		if arrow.X+xpOrbHalfWidth <= box.MinX || arrow.X-xpOrbHalfWidth >= box.MaxX ||
+			arrow.Z+xpOrbHalfWidth <= box.MinZ || arrow.Z-xpOrbHalfWidth >= box.MaxZ ||
+			arrow.Y+xpOrbHeight <= box.MinY || arrow.Y >= box.MaxY {
+			continue
+		}
+		count++
+		if count >= limit {
+			return count
 		}
 	}
 	return count

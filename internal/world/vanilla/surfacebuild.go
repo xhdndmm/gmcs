@@ -22,10 +22,14 @@ func (s *SurfaceSystem) biomeSampleY(topY int) int {
 // BuildSurface 等价原版 SurfaceSystem.buildSurface：逐列从地表往下扫描，
 // 对 default_block 应用规则树，并在侵蚀恶地/冰冻海洋上做整列扩展。
 func (s *SurfaceSystem) BuildSurface(chunk *GeneratedChunk, biomes *BiomeSource) {
+	s.buildSurfaceWithPreliminary(chunk, biomes, s.preliminary)
+}
+
+func (s *SurfaceSystem) buildSurfaceWithPreliminary(chunk *GeneratedChunk, biomes *BiomeSource, preliminaryFn func(x, z int) int) {
 	if s.rule == nil {
 		return
 	}
-	ctx := &surfaceContext{system: s, chunk: chunk, biomes: biomes}
+	ctx := &surfaceContext{system: s, chunk: chunk, biomes: biomes, preliminaryFn: preliminaryFn}
 	ctx.preloadChunkPreliminary(chunk.ChunkX, chunk.ChunkZ)
 	defaultBlockID := internBlock(SurfaceBlock{Name: qualify(s.defaultBlock)})
 	snap := blockInternSnap.Load()
