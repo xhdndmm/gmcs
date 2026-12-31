@@ -73,19 +73,12 @@ func (p *regionWorkerPool) setMaxWorkers(n int) {
 	p.mu.Unlock()
 }
 
-func (p *regionWorkerPool) workerLimit() int {
-	if p == nil {
+func (p *regionWorkerPool) workerLimitLocked() int {
+	if p.closed {
 		return 1
 	}
-	p.mu.Lock()
-	limit := p.maxWorkers
-	closed := p.closed
-	p.mu.Unlock()
-	if closed {
-		return 1
-	}
-	if limit > 0 {
-		return limit
+	if p.maxWorkers > 0 {
+		return p.maxWorkers
 	}
 	n := runtime.GOMAXPROCS(0)
 	if p.root != nil {
@@ -94,12 +87,22 @@ func (p *regionWorkerPool) workerLimit() int {
 		}
 	}
 	if n < 1 {
-		n = 1
+		return 1
 	}
 	if n > maxRegionWorkers {
-		n = maxRegionWorkers
+		return maxRegionWorkers
 	}
 	return n
+}
+
+func (p *regionWorkerPool) workerLimit() int {
+	if p == nil {
+		return 1
+	}
+	p.mu.Lock()
+	limit := p.workerLimitLocked()
+	p.mu.Unlock()
+	return limit
 }
 
 // runBatch 以有界工作窃取方式并行执行 [0, count) 索引任务。
@@ -108,26 +111,25 @@ func (p *regionWorkerPool) runBatch(caller *Router, count int, fn func(session *
 	if count <= 0 {
 		return
 	}
-	workers := p.workerLimit()
-	if p == nil || workers <= 1 || count == 1 || (caller != nil && caller.inRegionWorker) {
+	if p == nil || count == 1 || (caller != nil && caller.inRegionWorker) {
 		for i := 0; i < count; i++ {
 			fn(caller, i)
 		}
 		return
 	}
 
-	helpers := workers - 1
-	if helpers > count-1 {
-		helpers = count - 1
-	}
-
 	p.mu.Lock()
-	if p.closed {
+	workers := p.workerLimitLocked()
+	if p.closed || workers <= 1 {
 		p.mu.Unlock()
 		for i := 0; i < count; i++ {
 			fn(caller, i)
 		}
 		return
+	}
+	helpers := workers - 1
+	if helpers > count-1 {
+		helpers = count - 1
 	}
 	if p.tasks == nil {
 		p.tasks = make(chan *regionBatchTask, maxRegionWorkers*2)
@@ -311,33 +313,38 @@ func (r *Router) GenerateRegion(minChunkX, minChunkZ, width, height int, withStr
 			})
 		}
 
-		// 阶段 2：并行计算 (width+2)×(height+2) 的独立地物结果（被所有目标区块的 3×3 复用）。
-		featKeys := make([]chunkCoord, 0, (width+2)*(height+2))
-		for x := minChunkX - 1; x <= minChunkX+width; x++ {
-			for z := minChunkZ - 1; z <= minChunkZ+height; z++ {
-				featKeys = append(featKeys, chunkCoord{x: x, z: z})
+		// 阶段 2：按 3*x+z 波前并行计算 (width+2)×(height+2) 的单遍因果地物结果：
+		// 同一波前内任意两块互不依赖（collectCausalNetherPrior 仅读取 dx∈[-2,0],
+		// dz∈[-2,2] 且更早的块，其 3*dx+dz <= -1），与逐块 (x,z) 递增顺序逐方块完全一致。
+		minFeatX := minChunkX - 1
+		maxFeatX := minChunkX + width
+		minFeatZ := minChunkZ - 1
+		maxFeatZ := minChunkZ + height
+		totalFeat := (width + 2) * (height + 2)
+		minWave := 3*minFeatX + minFeatZ
+		maxWave := 3*maxFeatX + maxFeatZ
+		numWaves := maxWave - minWave + 1
+		waveBuf := make([]int, numWaves*2+1)
+		counts := waveBuf[:numWaves]
+		offsets := waveBuf[numWaves:]
+		for x := minFeatX; x <= maxFeatX; x++ {
+			base := 3*x - minWave
+			for z := minFeatZ; z <= maxFeatZ; z++ {
+				counts[base+z]++
 			}
 		}
-		// 按 3*x+z 波前并行计算单遍因果地物：同一波前内任意两块互不依赖
-		// （collectCausalNetherPrior 仅读取 dx∈[-2,0], dz∈[-2,2] 且更早的块，
-		// 其 3*dx+dz <= -1），与逐块 (x,z) 递增顺序逐方块完全一致。
-		minWave := 3*(minChunkX-1) + (minChunkZ - 1)
-		maxWave := 3*(minChunkX+width) + (minChunkZ + height)
-		numWaves := maxWave - minWave + 1
-		counts := make([]int, numWaves)
-		for _, key := range featKeys {
-			counts[3*key.x+key.z-minWave]++
-		}
-		offsets := make([]int, numWaves+1)
 		for i, c := range counts {
 			offsets[i+1] = offsets[i] + c
 		}
-		ordered := make([]chunkCoord, len(featKeys))
+		ordered := make([]chunkCoord, totalFeat)
 		copy(counts, offsets[:numWaves])
-		for _, key := range featKeys {
-			w := 3*key.x + key.z - minWave
-			ordered[counts[w]] = key
-			counts[w]++
+		for x := minFeatX; x <= maxFeatX; x++ {
+			base := 3*x - minWave
+			for z := minFeatZ; z <= maxFeatZ; z++ {
+				w := base + z
+				ordered[counts[w]] = chunkCoord{x: x, z: z}
+				counts[w]++
+			}
 		}
 		for w := 0; w < numWaves; w++ {
 			waveKeys := ordered[offsets[w]:offsets[w+1]]

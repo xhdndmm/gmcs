@@ -5,9 +5,13 @@
 package server
 
 import (
+	"sync"
+
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
+
+var dragonEggMu sync.Mutex
 
 // teleportDragonEgg 复刻 DragonEggBlock 被玩家击打时的随机瞬移：
 // 在 15×7×15 范围内寻找空气方块，把龙蛋移动过去并广播两端方块更新。
@@ -15,6 +19,11 @@ import (
 func (s *Server) teleportDragonEgg(w *world.World, dim world.Dimension, x, y, z int) bool {
 	egg, ok := registry.BlockStateIDs["minecraft:dragon_egg"]
 	if !ok {
+		return false
+	}
+	dragonEggMu.Lock()
+	defer dragonEggMu.Unlock()
+	if w.BlockAtNoLoad(x, y, z) != egg {
 		return false
 	}
 	for attempt := 0; attempt < 16; attempt++ {
@@ -27,8 +36,14 @@ func (s *Server) teleportDragonEgg(w *world.World, dim world.Dimension, x, y, z 
 		if _, valid := world.SectionIndex(ny); !valid {
 			continue
 		}
+		if !s.insideBorder(float64(nx)+0.5, float64(nz)+0.5) {
+			continue
+		}
 		if w.BlockAtNoLoad(nx, ny, nz) != world.AirBlock {
 			continue
+		}
+		if w.BlockAtNoLoad(x, y, z) != egg {
+			return false
 		}
 		if !w.SetBlock(nx, ny, nz, egg) {
 			continue

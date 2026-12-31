@@ -290,7 +290,7 @@ func (s *Server) executeCondition(actor *session, source commandSource, tokens [
 		if len(tokens) < 6 {
 			return false, false, fmt.Errorf("用法：/execute if|unless biome <x> <y> <z> <群系>")
 		}
-		x, _, z, parseErr := parseCommandPositionFrom(source, tokens[2], tokens[3], tokens[4])
+		bx, _, bz, parseErr := commandBlockPositionFrom(source, tokens[2], tokens[3], tokens[4])
 		if parseErr != nil {
 			return false, false, fmt.Errorf("坐标无效：%w", parseErr)
 		}
@@ -298,7 +298,10 @@ func (s *Server) executeCondition(actor *session, source commandSource, tokens [
 		if w == nil {
 			return false, false, fmt.Errorf("目标维度不可用")
 		}
-		biome, ok := w.BiomeAt(int(x), int(z))
+		if !w.ChunkLoaded(bx>>4, bz>>4) {
+			return negate, true, nil
+		}
+		biome, ok := w.BiomeAt(bx, bz)
 		if !ok {
 			return negate, true, nil
 		}
@@ -384,7 +387,7 @@ func (s *Server) executeCondition(actor *session, source commandSource, tokens [
 			if len(tokens) < 7 {
 				return false, false, fmt.Errorf("用法：/execute if|unless data block <x> <y> <z> <路径>")
 			}
-			x, y, z, parseErr := parseCommandPositionFrom(source, tokens[3], tokens[4], tokens[5])
+			bx, by, bz, parseErr := commandBlockPositionFrom(source, tokens[3], tokens[4], tokens[5])
 			if parseErr != nil {
 				return false, false, fmt.Errorf("坐标无效：%w", parseErr)
 			}
@@ -392,7 +395,10 @@ func (s *Server) executeCondition(actor *session, source commandSource, tokens [
 			if w == nil {
 				return false, false, fmt.Errorf("目标维度不可用")
 			}
-			entity, blockErr := w.BlockEntityAt(int(x), int(y), int(z))
+			if !w.ChunkLoaded(bx>>4, bz>>4) {
+				return negate, true, nil
+			}
+			entity, blockErr := w.BlockEntityAt(bx, by, bz)
 			if blockErr != nil {
 				return false, false, fmt.Errorf("读取方块实体失败：%w", blockErr)
 			}

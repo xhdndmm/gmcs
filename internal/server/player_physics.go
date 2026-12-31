@@ -209,7 +209,7 @@ func (s *session) noteSlimeBlockLanding(w *world.World, x, y, z float64) {
 	}
 	// 原版生物反弹系数是 1.0，但垂直 0.98 阻尼让实际反弹高度略低于落差，
 	// 因此取落差作为上升预算的上界（近似）。
-	if fall := s.fallStartY - top; fall > 0 {
+	if fall := s.loadFallStartY() - top; fall > 0 {
 		s.slimeBounceRise = fall
 	}
 }
@@ -363,12 +363,16 @@ func (s *session) playerGravity() float64 {
 	return playerGravity
 }
 
+var elytraItemID = sync.OnceValues(func() (int32, bool) {
+	id, err := registry.ItemID("minecraft:elytra")
+	return id, err == nil
+})
+
 func (s *session) wearingElytra() bool {
 	// 物品栏只由会话读循环串行访问；Tick 线程必须读取装备快照，
 	// 否则会与读循环里的背包修改形成数据竞争。
-	stack := s.equipmentSnapshot()[protocol.EquipmentChest]
-	name, ok := registry.ItemName(stack.ItemID)
-	return ok && name == "minecraft:elytra"
+	id, ok := elytraItemID()
+	return ok && s.equipmentSnapshot()[protocol.EquipmentChest].ItemID == id
 }
 
 // physicsVelocityLimit 是位置包换算出的单 tick 速度上界（格/tick）：客户端
@@ -377,6 +381,9 @@ const physicsVelocityLimit = 10.0
 
 // clampPhysicsVelocity 把位置包换算出的速度限制在 ±physicsVelocityLimit。
 func clampPhysicsVelocity(value float64) float64 {
+	if math.IsNaN(value) || math.IsInf(value, 0) {
+		return 0
+	}
 	if math.Abs(value) > physicsVelocityLimit {
 		return math.Copysign(physicsVelocityLimit, value)
 	}
@@ -556,6 +563,9 @@ func elytraFireworkBoost(v, look elytraVelocity) elytraVelocity {
 // 上报的异常速度在服务端补算中放大成无限位移。
 func clampElytraVelocity(v elytraVelocity) elytraVelocity {
 	clamp := func(value float64) float64 {
+		if math.IsNaN(value) || math.IsInf(value, 0) {
+			return 0
+		}
 		if value > elytraMaxSpeed {
 			return elytraMaxSpeed
 		}
@@ -774,16 +784,24 @@ func (s *Server) tickElytraGlide(player *session, w *world.World, x, y, z float6
 	player.updateFallState(w, newX, newY, newZ)
 }
 
+var cachedFlyIntoWallDamageType = sync.OnceValues(func() (int32, bool) {
+	return registry.SyncEntryID("minecraft:damage_type", "minecraft:fly_into_wall")
+})
+
 // applyElytraWallCrash 在服务端滑翔补算检测到水平碰撞时结算撞墙伤害。
 // 原版 LivingEntity.handleFallFlyingCollisions：lost = 碰撞前/后水平速度差，
 // damage = lost×10-3（lost 不足 0.3 格/tick 时伤害非正），伤害类型
 // minecraft:fly_into_wall，死亡消息 "%s experienced kinetic energy"。
+var flyIntoWallDamageType = sync.OnceValues(func() (int32, bool) {
+	return registry.SyncEntryID("minecraft:damage_type", "minecraft:fly_into_wall")
+})
+
 func (s *Server) applyElytraWallCrash(player *session, lostHorizontalSpeed float64) {
 	damage := float32(lostHorizontalSpeed*elytraWallCrashDamageScale - elytraWallCrashDamageBase)
 	if damage <= 0 {
 		return
 	}
-	damageTypeID, ok := registry.SyncEntryID("minecraft:damage_type", "minecraft:fly_into_wall")
+	damageTypeID, ok := cachedFlyIntoWallDamageType()
 	if !ok {
 		damageTypeID = s.fallDamageTypeID
 	}
@@ -798,8 +816,8 @@ func (s *Server) applyElytraWallCrash(player *session, lostHorizontalSpeed float
 func (s *session) stopElytraGliding(y float64) {
 	s.elytraGliding.Store(false)
 	s.airborne.Store(false)
-	s.fallStartY = y
 	s.physicsMu.Lock()
+	s.fallStartY = y
 	s.verticalVelocity = 0
 	s.horizontalVelocityX = 0
 	s.horizontalVelocityZ = 0
@@ -988,17 +1006,25 @@ func frostWalkerCandidateCells(level int32, x, y, z float64) []frostWalkerCell {
 // frostedIceBlockName 是霜冰的方块名。
 const frostedIceBlockName = "minecraft:frosted_ice"
 
+var cachedFrostedIceRange = sync.OnceValues(func() (registry.BlockStateRange, bool) {
+	base, ok := registry.BlockStateIDs[frostedIceBlockName]
+	if !ok {
+		return registry.BlockStateRange{}, false
+	}
+	r, ok := registry.BlockStateRangeOf(base)
+	if !ok || r.Name != frostedIceBlockName || int(r.End-r.Start) != frostWalkerIceMaxAge || base != r.Start {
+		return registry.BlockStateRange{}, false
+	}
+	return r, true
+})
+
 // frostedIceRangeOf 返回霜冰状态所属的连续区间，并校验派生 age 所需的布局前提：
 // 区间正好 4 个状态（age 0–3）、默认状态是区间起点（age 0）。
 // 霜冰不在 registry.BlockPropertyStates 中，没有属性匹配表可用，只能按
 // “状态 − 区间起点”派生；前提不成立时返回 false（不猜测布局）。
 func frostedIceRangeOf(state uint16) (registry.BlockStateRange, bool) {
-	r, ok := registry.BlockStateRangeOf(state)
-	if !ok || r.Name != frostedIceBlockName || int(r.End-r.Start) != frostWalkerIceMaxAge {
-		return registry.BlockStateRange{}, false
-	}
-	base, ok := registry.BlockStateIDs[frostedIceBlockName]
-	if !ok || base != r.Start {
+	r, ok := cachedFrostedIceRange()
+	if !ok || state < r.Start || state > r.End {
 		return registry.BlockStateRange{}, false
 	}
 	return r, true
@@ -1006,8 +1032,8 @@ func frostedIceRangeOf(state uint16) (registry.BlockStateRange, bool) {
 
 // frostedIceAgeOf 返回霜冰状态的老化等级（0–3）；非霜冰返回 false。
 func frostedIceAgeOf(state uint16) (int, bool) {
-	r, ok := frostedIceRangeOf(state)
-	if !ok {
+	r, ok := cachedFrostedIceRange()
+	if !ok || state < r.Start || state > r.End {
 		return 0, false
 	}
 	return int(state - r.Start), true
@@ -1015,11 +1041,7 @@ func frostedIceAgeOf(state uint16) (int, bool) {
 
 // frostedIceStateOfAge 返回指定老化等级的霜冰状态。
 func frostedIceStateOfAge(age int) (uint16, bool) {
-	state, ok := registry.BlockStateIDs[frostedIceBlockName]
-	if !ok {
-		return 0, false
-	}
-	r, ok := frostedIceRangeOf(state)
+	r, ok := cachedFrostedIceRange()
 	if !ok || age < 0 || age > frostWalkerIceMaxAge {
 		return 0, false
 	}
@@ -1285,6 +1307,10 @@ func (s *session) advanceFrostWalkerIce(server *Server) {
 //
 // 方块光 > 11 - age 时老化一级；age 3 融回水源（原版 FrostedIceBlock.tick 的
 // slightlyMelt / melt）；光照不足时按 frostWalkerIceRetryMin–Max 重试。
+var waterSourceState = sync.OnceValues(func() (uint16, bool) {
+	return fluidSourceState(waterBlockName)
+})
+
 func (s *Server) ageFrostWalkerIce(key containerKey) int32 {
 	w := s.worldFor(key.dim)
 	if w == nil {
@@ -1299,7 +1325,7 @@ func (s *Server) ageFrostWalkerIce(key containerKey) int32 {
 		return s.randIntBetween(frostWalkerIceStepMin, frostWalkerIceStepMax)
 	}
 	if age >= frostWalkerIceMaxAge {
-		water, ok := fluidSourceState(waterBlockName)
+		water, ok := waterSourceState()
 		if !ok || !w.SetBlock(key.x, key.y, key.z, water) {
 			return 0
 		}

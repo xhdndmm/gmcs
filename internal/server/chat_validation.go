@@ -510,6 +510,8 @@ func (s *session) verifySignedChatCommand(command protocol.SignedChatCommand, la
 	publicKey := chain.publicKey
 	sessionUUID := chain.sessionUUID
 	curIndex := chain.nextIndex
+	origIndex := chain.nextIndex
+	origLastMillis := chain.lastMillis
 	s.chatMu.Unlock()
 
 	matched := make([]bool, len(signableArgs))
@@ -558,6 +560,10 @@ func (s *session) verifySignedChatCommand(command protocol.SignedChatCommand, la
 	}
 
 	s.chatMu.Lock()
+	if s.chatChain != chain || chain.broken || chain.nextIndex != origIndex || chain.lastMillis != origLastMillis {
+		s.chatMu.Unlock()
+		return "chat.disabled.invalid_signature"
+	}
 	chain.lastMillis = command.Timestamp
 	chain.nextIndex = curIndex
 	s.chatMu.Unlock()

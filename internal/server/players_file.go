@@ -282,12 +282,97 @@ func (s *Server) loadPlayerData() error {
 	return nil
 }
 
-// playerDataSnapshot 返回某个玩家的持久化记录（副本）与是否存在。
+// playerDataSnapshot 返回某个玩家的持久化记录（深拷贝副本）与是否存在。
 func (s *Server) playerDataSnapshot(uuid [16]byte) (playerRecord, bool) {
 	s.playerDataMu.Lock()
 	defer s.playerDataMu.Unlock()
 	record, ok := s.playerData[uuid]
-	return record, ok
+	if !ok {
+		return playerRecord{}, false
+	}
+	return clonePlayerRecord(record), true
+}
+
+func clonePlayerRecord(r playerRecord) playerRecord {
+	if r.Absorption != nil {
+		v := *r.Absorption
+		r.Absorption = &v
+	}
+	if r.Air != nil {
+		v := *r.Air
+		r.Air = &v
+	}
+	if r.Spawn != nil {
+		v := *r.Spawn
+		r.Spawn = &v
+	}
+	r.Inventory = clonePlayerItems(r.Inventory)
+	r.EnderItems = clonePlayerItems(r.EnderItems)
+	if r.Effects != nil {
+		r.Effects = append([]effectRecord(nil), r.Effects...)
+	}
+	if r.Attributes != nil {
+		attrs := make([]storedAttribute, len(r.Attributes))
+		for i, a := range r.Attributes {
+			if a.Modifiers != nil {
+				a.Modifiers = append([]storedAttributeModifier(nil), a.Modifiers...)
+			}
+			attrs[i] = a
+		}
+		r.Attributes = attrs
+	}
+	if r.Advancements != nil {
+		advs := make([]advancementProgressRecord, len(r.Advancements))
+		for i, a := range r.Advancements {
+			if a.Criteria != nil {
+				a.Criteria = append([]string(nil), a.Criteria...)
+			}
+			advs[i] = a
+		}
+		r.Advancements = advs
+	}
+	if r.Recipes != nil {
+		r.Recipes = append([]recipeOverrideRecord(nil), r.Recipes...)
+	}
+	if r.Stats != nil {
+		r.Stats = append([]storedStat(nil), r.Stats...)
+	}
+	r.ShoulderParrotLeft = cloneShoulderParrotRecord(r.ShoulderParrotLeft)
+	r.ShoulderParrotRight = cloneShoulderParrotRecord(r.ShoulderParrotRight)
+	return r
+}
+
+func clonePlayerItems(items []playerItem) []playerItem {
+	if items == nil {
+		return nil
+	}
+	out := make([]playerItem, len(items))
+	for i, it := range items {
+		if it.Enchantments != nil {
+			it.Enchantments = append([]storedEnchantment(nil), it.Enchantments...)
+		}
+		if it.Components != nil {
+			comps := make([]storedComponent, len(it.Components))
+			for j, c := range it.Components {
+				if c.Data != nil {
+					c.Data = append([]byte(nil), c.Data...)
+				}
+				comps[j] = c
+			}
+			it.Components = comps
+		}
+		out[i] = it
+	}
+	return out
+}
+
+func cloneShoulderParrotRecord(p *shoulderParrotRecord) *shoulderParrotRecord {
+	if p == nil {
+		return nil
+	}
+	cp := *p
+	cp.Equipment = clonePlayerItems(p.Equipment)
+	return &cp
 }
 
 // playerAutosaveLoop 周期性保存全部在线玩家；ctx 取消时退出。

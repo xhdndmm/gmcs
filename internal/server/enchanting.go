@@ -285,7 +285,14 @@ func (s *Server) enchantingStillValid(player *session, state *enchantingState) b
 	state.mu.Lock()
 	dim, pos := state.dim, state.pos
 	state.mu.Unlock()
-	if !isEnchantingTableState(s.worldFor(dim).BlockAt(pos[0], pos[1], pos[2])) {
+	if player.dimensionID() != dim {
+		return false
+	}
+	w := s.worldFor(dim)
+	if w == nil {
+		return false
+	}
+	if !isEnchantingTableState(w.BlockAt(pos[0], pos[1], pos[2])) {
 		return false
 	}
 	return player.withinContainerReach(pos[0], pos[1], pos[2])

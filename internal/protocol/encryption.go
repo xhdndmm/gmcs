@@ -7,15 +7,16 @@ package protocol
 import (
 	"crypto/cipher"
 	"crypto/sha1"
+	"encoding/hex"
 	"fmt"
 	"io"
-	"math/big"
 )
 
 // EncodeEncryptionRequest 编码 Encryption Request（官名 hello，1.20.5+ 含
 // shouldAuthenticate 字段）。
 func EncodeEncryptionRequest(serverID string, publicKey, verifyToken []byte, shouldAuthenticate bool) []byte {
-	packet := AppendVarInt(nil, int32(LoginPacketIDEncryptionRequest))
+	capHint := 1 + 5 + len(serverID) + 5 + len(publicKey) + 5 + len(verifyToken) + 1
+	packet := AppendVarInt(make([]byte, 0, capHint), int32(LoginPacketIDEncryptionRequest))
 	packet = appendString(packet, serverID)
 	packet = appendByteArray(packet, publicKey)
 	packet = appendByteArray(packet, verifyToken)
@@ -45,17 +46,37 @@ func ParseEncryptionResponse(packet []byte) (sharedSecret, verifyToken []byte, e
 // 表示（最高位为 1 时结果带负号前缀）。
 func ServerHash(serverID string, sharedSecret, publicKey []byte) string {
 	hash := sha1.New()
-	hash.Write([]byte(serverID))
+	if serverID != "" {
+		_, _ = io.WriteString(hash, serverID)
+	}
 	hash.Write(sharedSecret)
 	hash.Write(publicKey)
-	digest := hash.Sum(nil)
+	var digest [sha1.Size]byte
+	hash.Sum(digest[:0])
 
 	// 与 Java BigInteger（有符号大端）的十六进制表示一致。
-	value := new(big.Int).SetBytes(digest)
-	if value.Bit(159) == 1 {
-		value.Sub(value, new(big.Int).Lsh(big.NewInt(1), 160))
+	negative := digest[0]&0x80 != 0
+	if negative {
+		carry := byte(1)
+		for i := len(digest) - 1; i >= 0; i-- {
+			v := ^digest[i] + carry
+			digest[i] = v
+			if v != 0 {
+				carry = 0
+			}
+		}
 	}
-	return value.Text(16)
+	var hexBuf [sha1.Size*2 + 1]byte
+	hex.Encode(hexBuf[1:], digest[:])
+	start := 1
+	for start < len(hexBuf)-1 && hexBuf[start] == '0' {
+		start++
+	}
+	if negative {
+		start--
+		hexBuf[start] = '-'
+	}
+	return string(hexBuf[start:])
 }
 
 // cfb8 实现 Minecraft 使用的 AES/CFB8 流加密
@@ -102,6 +123,9 @@ func newCFB8(block cipher.Block, iv []byte, decrypt bool) *cfb8 {
 // XORKeyStream 逐字节异或；每字节后把密文反馈回 IV 尾部。
 // 支持 dst 与 src 为同一底层数组（就地加解密）。
 func (c *cfb8) XORKeyStream(dst, src []byte) {
+	if len(src) == 0 {
+		return
+	}
 	if c.block16 {
 		const chunkSize = 256
 		win := &c.win
@@ -114,8 +138,11 @@ func (c *cfb8) XORKeyStream(dst, src []byte) {
 			if n > chunkSize {
 				n = chunkSize
 			}
-			s := src[off : off+n]
-			d := dst[off : off+n]
+			s := src[off : off+n : off+n]
+			d := dst[off : off+n : off+n]
+			_ = s[n-1]
+			_ = d[n-1]
+			_ = win[n+15]
 			if c.decrypt {
 				for i := 0; i < n; i++ {
 					in := s[i]
@@ -185,8 +212,15 @@ func NewStreamWriter(w io.Writer, stream cipher.Stream) *StreamWriter {
 }
 
 func (s *StreamWriter) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
 	if cap(s.scratch) < len(p) {
-		s.scratch = make([]byte, len(p))
+		newCap := cap(s.scratch) * 2
+		if newCap < len(p) {
+			newCap = len(p)
+		}
+		s.scratch = make([]byte, len(p), newCap)
 	} else {
 		s.scratch = s.scratch[:len(p)]
 	}

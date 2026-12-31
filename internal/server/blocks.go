@@ -45,6 +45,16 @@ func (s *Server) spawnProtected(player *session, x, z int) bool {
 	return math.Abs(float64(x)-sx) <= float64(radius) && math.Abs(float64(z)-sz) <= float64(radius)
 }
 
+// isInSpawnProtection 报告指定维度坐标是否位于出生点保护范围内。
+func (s *Server) isInSpawnProtection(dim world.Dimension, x, z int) bool {
+	radius := s.config.SpawnProtectionRadius
+	if radius <= 0 || dim != world.DimensionOverworld {
+		return false
+	}
+	sx, _, sz := s.spawnPositionFor(world.DimensionOverworld)
+	return math.Abs(float64(x)-sx) <= float64(radius) && math.Abs(float64(z)-sz) <= float64(radius)
+}
+
 // handlePlayerAction 处理 Player Action（block_dig）包：破坏方块、丢弃物品、
 // 与副手交换与释放使用键。状态编号与原版一致（1.21.11 枚举序号，包按序号编解码）：
 // 0 START_DESTROY_BLOCK、1 ABORT_DESTROY_BLOCK、2 STOP_DESTROY_BLOCK、
@@ -334,6 +344,10 @@ func (s *Server) tryUseJukebox(player *session, w *world.World, dim world.Dimens
 	if !ok {
 		return false
 	}
+	withoutRecord, ok := jukeboxState(false)
+	if !ok {
+		return false
+	}
 	if state == withRecord {
 		s.ejectJukeboxRecord(dim, w, use.X, use.Y, use.Z)
 		return true
@@ -368,14 +382,28 @@ func (s *Server) tryUseJukebox(player *session, w *world.World, dim world.Dimens
 		TypeID: typeID,
 		Items:  []world.ContainerItem{containerItemFromStack(disc)},
 	}
+	s.containerTransferMu.Lock()
+	current := w.BlockAtNoLoad(use.X, use.Y, use.Z)
+	if current == withRecord {
+		s.containerTransferMu.Unlock()
+		s.ejectJukeboxRecord(dim, w, use.X, use.Y, use.Z)
+		return true
+	}
+	if current != withoutRecord {
+		s.containerTransferMu.Unlock()
+		return false
+	}
 	if err := w.SetBlockEntity(use.X, use.Y, use.Z, entity); err != nil {
+		s.containerTransferMu.Unlock()
 		return false
 	}
 	if !w.SetBlockLoaded(use.X, use.Y, use.Z, withRecord) {
 		// 方块写入失败时回滚方块实体，避免留下无人使用的唱片记录。
 		_ = w.RemoveBlockEntity(use.X, use.Y, use.Z)
+		s.containerTransferMu.Unlock()
 		return false
 	}
+	s.containerTransferMu.Unlock()
 	s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(withRecord))
 	s.broadcastWorldEvent(dim, [3]int{use.X, use.Y, use.Z}, levelEventPlayJukeboxSong, songID)
 	// 原版 JukeboxSongPlayer.play 在开始播放后 updateNeighborsAt(pos, block)，
@@ -389,17 +417,28 @@ func (s *Server) tryUseJukebox(player *session, w *world.World, dim world.Dimens
 // JukeboxBlockEntity.popOutTheItem）：清空方块实体、has_record=false、
 // 世界事件 1011 停止播放，并把唱片作为掉落物弹出到方块中心上方。
 func (s *Server) ejectJukeboxRecord(dim world.Dimension, w *world.World, x, y, z int) {
+	withRecord, ok := jukeboxState(true)
+	if !ok {
+		return
+	}
 	withoutRecord, ok := jukeboxState(false)
 	if !ok {
 		return
 	}
+	s.containerTransferMu.Lock()
+	if w.BlockAtNoLoad(x, y, z) != withRecord {
+		s.containerTransferMu.Unlock()
+		return
+	}
 	disc := s.jukeboxRecordAt(w, x, y, z)
 	if !w.SetBlockLoaded(x, y, z, withoutRecord) {
+		s.containerTransferMu.Unlock()
 		return
 	}
 	if err := w.RemoveBlockEntity(x, y, z); err != nil {
 		slog.Warn("弹出唱片时移除方块实体失败", "x", x, "y", y, "z", z, "err", err)
 	}
+	s.containerTransferMu.Unlock()
 	s.broadcastBlockUpdate(dim, x, y, z, int32(withoutRecord))
 	s.broadcastWorldEvent(dim, [3]int{x, y, z}, levelEventStopJukeboxSong, 0)
 	s.updateRedstoneAround(dim, x, y, z)
@@ -409,10 +448,12 @@ func (s *Server) ejectJukeboxRecord(dim world.Dimension, w *world.World, x, y, z
 // dropJukeboxRecord 在唱片机被破坏时掉出唱片并删除方块实体
 // （原版 JukeboxBlock.onRemove → Containers.dropContents）。
 func (s *Server) dropJukeboxRecord(dim world.Dimension, w *world.World, x, y, z int) {
+	s.containerTransferMu.Lock()
 	disc := s.jukeboxRecordAt(w, x, y, z)
 	if err := w.RemoveBlockEntity(x, y, z); err != nil {
 		slog.Warn("破坏唱片机时移除方块实体失败", "x", x, "y", y, "z", z, "err", err)
 	}
+	s.containerTransferMu.Unlock()
 	s.popJukeboxDisc(dim, x, y, z, disc)
 }
 
@@ -1222,6 +1263,9 @@ func (s *Server) tryShearsCarvePumpkin(player *session, w *world.World, dim worl
 	}
 	table, ok := registry.PlacementFacing["minecraft:carved_pumpkin"]
 	if !ok {
+		return false
+	}
+	if use.Direction < 0 || int(use.Direction) >= len(faceNames) {
 		return false
 	}
 	facing := faceNames[use.Direction]
@@ -2641,7 +2685,7 @@ func (s *Server) applyBeaconEffectList(players []*session, dim world.Dimension, 
 	radius := beaconEffectRange(levels)
 	duration := beaconEffectDuration(levels)
 	for _, player := range players {
-		if player == nil || !player.isJoined() || player.dimensionID() != dim {
+		if player == nil || !player.isJoined() || player.isDead() || player.dimensionID() != dim {
 			continue
 		}
 		x, y, z, _, _ := player.playerPosition()
@@ -2665,7 +2709,7 @@ func (s *Server) applyBeaconEffectList(players []*session, dim world.Dimension, 
 // 按钮同样只在基座有效时可用）。此路径写入的是“未选择效果”的激活状态，效果选择
 // 由 handleSetBeaconEffect 负责。由会话读循环在窗口点击后调用。
 func (s *Server) activateBeaconFromSlot(player *session, container *containerState) {
-	if player == nil || container == nil || !container.def.IsBeacon {
+	if player == nil || container == nil || container.def == nil || !container.def.IsBeacon {
 		return
 	}
 	dim, pos := container.dim, container.pos
@@ -2683,6 +2727,10 @@ func (s *Server) activateBeaconFromSlot(player *session, container *containerSta
 // 支付物品时返回 false 且不做任何修改。
 func (s *Server) consumeBeaconPayment(player *session, container *containerState) bool {
 	container.mu.Lock()
+	if beaconPaymentSlot >= len(container.slots) {
+		container.mu.Unlock()
+		return false
+	}
 	slot := container.slots[beaconPaymentSlot]
 	if !isBeaconPaymentItem(slot) {
 		container.mu.Unlock()
@@ -2717,7 +2765,7 @@ func (s *Server) handleSetBeaconEffect(player *session, primary int32, hasPrimar
 		return
 	}
 	container := player.connContainer()
-	if container == nil || !container.def.IsBeacon {
+	if container == nil || container.def == nil || !container.def.IsBeacon {
 		return
 	}
 	if !s.containerStillValid(player, container) {
@@ -2914,10 +2962,10 @@ func isConduitFrameState(state uint16) bool {
 	if !ok {
 		return false
 	}
-	for _, frame := range conduitFrameNames {
-		if name == frame {
-			return true
-		}
+	switch name {
+	case "minecraft:prismarine", "minecraft:prismarine_bricks",
+		"minecraft:dark_prismarine", "minecraft:sea_lantern":
+		return true
 	}
 	return false
 }

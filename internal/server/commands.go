@@ -544,7 +544,12 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 			return
 		}
 		reason := strings.Join(fields[1:], " ")
+		callerLevel := s.callerOpLevel(player)
 		for _, victim := range victims {
+			if s.opLevel(victim.name) > callerLevel {
+				player.tryWrite(protocol.EncodeSystemChat("权限不足：不能踢出高于自身等级的管理员 " + victim.name))
+				continue
+			}
 			// 发送断开提示后由异步 writer 写完再关闭（读循环随即退出）。
 			message := "Kicked by an operator"
 			if reason != "" {

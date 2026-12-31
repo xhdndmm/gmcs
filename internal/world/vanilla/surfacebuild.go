@@ -137,21 +137,31 @@ func (s *SurfaceSystem) erodedBadlandsExtension(chunk *GeneratedChunk, x, z, top
 	if topY > top {
 		return
 	}
-	defaultBlock := SurfaceBlock{Name: s.defaultBlock}
+	defaultBlockID := internBlock(SurfaceBlock{Name: s.defaultBlock})
+	snap := blockInternSnap.Load()
+	maxY := chunk.MinY + chunk.Height - 1
+	colSlot := (z-chunk.MinZ)*16 + (x - chunk.MinX)
 	for y := top; y >= chunk.MinY; y-- {
-		state := chunk.BlockAt(x, y, z)
-		if state.Name == s.defaultBlock {
+		if y > maxY {
+			continue
+		}
+		id := chunk.blocks[(y-chunk.MinY)*256+colSlot]
+		if id == defaultBlockID {
 			break
 		}
-		if state.IsWater() {
+		if id != blockIDAir && snap.entries[id].block.IsWater() {
 			return
 		}
 	}
 	for y := top; y >= chunk.MinY; y-- {
-		if !chunk.BlockAt(x, y, z).IsAir() {
+		if y > maxY {
+			continue
+		}
+		id := chunk.blocks[(y-chunk.MinY)*256+colSlot]
+		if id != blockIDAir && !snap.entries[id].isAir {
 			break
 		}
-		chunk.SetBlock(x, y, z, defaultBlock)
+		chunk.setBlockIDInRange(x, y, z, defaultBlockID)
 	}
 }
 
@@ -191,22 +201,44 @@ func (s *SurfaceSystem) icebergExtension(minSurfaceLevel int, chunk *GeneratedCh
 	if int(surfaceLevel)+1 > start {
 		start = int(surfaceLevel) + 1
 	}
+	snowBlockID := internBlock(SurfaceBlock{Name: "minecraft:snow_block"})
+	packedIceID := internBlock(SurfaceBlock{Name: "minecraft:packed_ice"})
+	snap := blockInternSnap.Load()
+	maxY := chunk.MinY + chunk.Height - 1
+	colSlot := (z-chunk.MinZ)*16 + (x - chunk.MinX)
 	for y := start; y >= minSurfaceLevel; y-- {
-		state := chunk.BlockAt(x, y, z)
+		var isAir, isWater bool
+		if y < chunk.MinY || y > maxY {
+			isAir = true
+		} else {
+			id := chunk.blocks[(y-chunk.MinY)*256+colSlot]
+			if id == blockIDAir {
+				isAir = true
+			} else {
+				entry := snap.entries[id]
+				isAir = entry.isAir
+				if !isAir {
+					isWater = entry.block.IsWater()
+				}
+			}
+		}
 		fill := false
-		if state.IsAir() && y < int(surfaceLevel) && random.NextDouble() > 0.01 {
+		if isAir && y < int(surfaceLevel) && random.NextDouble() > 0.01 {
 			fill = true
-		} else if state.IsWater() && y > int(waterTop) && y < s.seaLevel && waterTop != 0 && random.NextDouble() > 0.15 {
+		} else if isWater && y > int(waterTop) && y < s.seaLevel && waterTop != 0 && random.NextDouble() > 0.15 {
 			fill = true
 		}
 		if !fill {
 			continue
 		}
+		if y < chunk.MinY || y > maxY {
+			continue
+		}
 		if placed <= snowLayers && y > snowLimit {
-			chunk.SetBlock(x, y, z, SurfaceBlock{Name: "minecraft:snow_block"})
+			chunk.setBlockIDInRange(x, y, z, snowBlockID)
 			placed++
 		} else {
-			chunk.SetBlock(x, y, z, SurfaceBlock{Name: "minecraft:packed_ice"})
+			chunk.setBlockIDInRange(x, y, z, packedIceID)
 		}
 	}
 }

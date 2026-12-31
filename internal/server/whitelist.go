@@ -289,6 +289,11 @@ func (s *Server) handleWhitelistCommand(player *session, argument string) {
 			player.tryWrite(protocol.EncodeSystemChat("玩家名不能为空"))
 			return
 		}
+		const maxWhitelistTargetLen = 64
+		if len(rawTarget) > maxWhitelistTargetLen {
+			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("玩家名或 UUID 过长（最多 %d 字节）", maxWhitelistTargetLen)))
+			return
+		}
 		if action == "add" {
 			uuid, display := s.resolveWhitelistTarget(rawTarget)
 			s.whitelistMu.Lock()

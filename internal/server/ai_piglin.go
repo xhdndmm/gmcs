@@ -270,6 +270,8 @@ func (s *Server) nearestPiglinRepellent(w *world.World, m *mob) (float64, float6
 	if w == nil || m == nil {
 		return 0, 0, false
 	}
+	flags := getAIStateFlags()
+	flagsLen := len(flags)
 	cx, cy, cz := int(math.Floor(m.X)), int(math.Floor(m.Y)), int(math.Floor(m.Z))
 	bestSq := 8.0*8.0 + 1
 	bestX, bestZ := 0.0, 0.0
@@ -281,11 +283,7 @@ func (s *Server) nearestPiglinRepellent(w *world.World, m *mob) (float64, float6
 			}
 			for dy := -2; dy <= 2; dy++ {
 				state := w.BlockAtNoLoad(cx+dx, cy+dy, cz+dz)
-				if state == world.AirBlock {
-					continue
-				}
-				name, ok := s.blockNameOf(state)
-				if !ok || !piglinRepellentBlock(name) {
+				if state == world.AirBlock || int(state) >= flagsLen || flags[state]&aiStateFlagPiglinRepellent == 0 {
 					continue
 				}
 				dSq := float64(dx*dx + dz*dz)

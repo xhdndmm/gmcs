@@ -326,6 +326,14 @@ func (g *gossipContainer) transferFrom(source *gossipContainer, random func() ui
 		}
 		picked = append(picked, index)
 	}
+	type pendingTransfer struct {
+		entryIdx int
+		decayed  int
+	}
+	var newBuf [16]pendingTransfer
+	pendingNew := newBuf[:0]
+	var seenNewBuf [16]string
+	seenNew := seenNewBuf[:0]
 	count := 0
 	for _, idx := range picked {
 		entry := entries[idx]
@@ -333,12 +341,49 @@ func (g *gossipContainer) transferFrom(source *gossipContainer, random func() ui
 		if decayed < gossipDiscardThreshold {
 			continue
 		}
-		target := g.getOrCreate(entry.target)
-		if target == nil {
-			continue
+		if g.entries != nil {
+			if target := g.entries[entry.target]; target != nil {
+				if decayed > target.values[entry.typ] {
+					target.values[entry.typ] = decayed
+				}
+				count++
+				continue
+			}
 		}
-		if decayed > target.values[entry.typ] {
-			target.values[entry.typ] = decayed
+		pendingNew = append(pendingNew, pendingTransfer{entryIdx: idx, decayed: decayed})
+		dup := false
+		for _, t := range seenNew {
+			if t == entry.target {
+				dup = true
+				break
+			}
+		}
+		if !dup && len(g.entries)+len(seenNew) < gossipMaxTargets {
+			seenNew = append(seenNew, entry.target)
+		}
+	}
+	newTargets := len(seenNew)
+	if newTargets == 0 {
+		return count
+	}
+	if g.entries == nil {
+		g.entries = make(map[string]*gossipTargetEntries, newTargets)
+	}
+	slab := make([]gossipTargetEntries, newTargets)
+	slabIdx := 0
+	for _, item := range pendingNew {
+		entry := entries[item.entryIdx]
+		target := g.entries[entry.target]
+		if target == nil {
+			if slabIdx >= newTargets {
+				continue
+			}
+			target = &slab[slabIdx]
+			slabIdx++
+			g.entries[entry.target] = target
+		}
+		if item.decayed > target.values[entry.typ] {
+			target.values[entry.typ] = item.decayed
 		}
 		count++
 	}
@@ -421,6 +466,7 @@ func (s *Server) recordVillagerMurderGossipLocked(victim *mob, killerKey, killer
 	if s == nil || victim == nil || victim.Kind != mobVillager || killerKey == "" {
 		return
 	}
+	const witnessRangeSq = gossipMurderWitnessRange * gossipMurderWitnessRange
 	for _, witness := range s.mobs {
 		if witness == nil || witness == victim || witness.Dead || witness.Kind != mobVillager || witness.Dim != victim.Dim {
 			continue
@@ -428,7 +474,7 @@ func (s *Server) recordVillagerMurderGossipLocked(victim *mob, killerKey, killer
 		dx := witness.X - victim.X
 		dy := witness.Y - victim.Y
 		dz := witness.Z - victim.Z
-		if math.Sqrt(dx*dx+dy*dy+dz*dz) > gossipMurderWitnessRange {
+		if dx*dx+dy*dy+dz*dz > witnessRangeSq {
 			continue
 		}
 		witness.Gossips.add(killerKey, gossipMajorNegative, gossipEventReputation)
@@ -483,7 +529,8 @@ func (s *Server) tickVillagerGossipStateLocked(m *mob) {
 	}
 	// 未加载区块中的村民不 tick（原版 EntityTickList/区块加载语义）：既不
 	// 衰减也不与其它村民传播，避免卸载区块里的村民随时间变化或跨区块传染。
-	if w := s.worldFor(m.Dim); w != nil && !w.ChunkLoaded(int(math.Floor(m.X)), int(math.Floor(m.Z))) {
+	w := s.worldFor(m.Dim)
+	if w != nil && !w.ChunkLoaded(int(math.Floor(m.X)), int(math.Floor(m.Z))) {
 		return
 	}
 	now := s.worldAge.Load()
@@ -536,7 +583,7 @@ func (s *Server) tickVillagerGossipStateLocked(m *mob) {
 		if mobGossipSpreadBlocked(other) {
 			continue
 		}
-		if w := s.worldFor(other.Dim); w != nil && !w.ChunkLoaded(int(math.Floor(other.X)), int(math.Floor(other.Z))) {
+		if w != nil && !w.ChunkLoaded(int(math.Floor(other.X)), int(math.Floor(other.Z))) {
 			continue
 		}
 		if other.Gossips.empty() {
@@ -545,7 +592,7 @@ func (s *Server) tickVillagerGossipStateLocked(m *mob) {
 		if now < other.LastVillagerGossipTime+gossipTransferCooldownTicks {
 			continue
 		}
-		if w := s.worldFor(m.Dim); w != nil &&
+		if w != nil &&
 			!aiTargetSightSegmentClear(w, m.X, m.Y+mobEyeHeight, m.Z, other.X, other.Y+mobEyeHeight, other.Z) {
 			continue // 原版传播要求两名村民之间无方块遮挡（hasLineOfSight）
 		}

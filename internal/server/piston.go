@@ -137,11 +137,27 @@ func axisOf(dir string) string {
 	}
 }
 
+var (
+	caveAirStateID, caveAirStateOK  = registry.BlockStateIDs["minecraft:cave_air"]
+	voidAirStateID, voidAirStateOK  = registry.BlockStateIDs["minecraft:void_air"]
+	slimeBlockStateID, slimeBlockOK = registry.BlockStateIDs["minecraft:slime_block"]
+	honeyBlockStateID, honeyBlockOK = registry.BlockStateIDs["minecraft:honey_block"]
+	pistonStateRange                = computeBlockStateRange(pistonName)
+	stickyPistonStateRange          = computeBlockStateRange(stickyPistonName)
+	pistonHeadStateRange            = computeBlockStateRange(pistonHeadName)
+)
+
 // isAirState 报告状态是否为空气类方块（原版 state.isAir()）。
 func (s *Server) isAirState(state uint16) bool {
+	if state == world.AirBlock {
+		return true
+	}
+	if caveAirStateOK && voidAirStateOK {
+		return state == caveAirStateID || state == voidAirStateID
+	}
 	name, ok := s.blockNameOf(state)
 	if !ok {
-		return state == world.AirBlock
+		return false
 	}
 	switch name {
 	case "minecraft:air", "minecraft:cave_air", "minecraft:void_air":
@@ -152,6 +168,9 @@ func (s *Server) isAirState(state uint16) bool {
 
 // isStickyState 报告状态是否为粘性方块（粘液块/蜂蜜块）。
 func (s *Server) isStickyState(state uint16) bool {
+	if slimeBlockOK && honeyBlockOK {
+		return state == slimeBlockStateID || state == honeyBlockStateID
+	}
 	name, ok := s.blockNameOf(state)
 	return ok && (name == "minecraft:slime_block" || name == "minecraft:honey_block")
 }
@@ -159,6 +178,14 @@ func (s *Server) isStickyState(state uint16) bool {
 // canStickToEachOther 对应原版 PistonStructureResolver.canStickToEachOther：
 // 粘液块与蜂蜜块不能互相粘连，其余情况任一方为粘性方块即可。
 func (s *Server) canStickToEachOther(a, b uint16) bool {
+	if slimeBlockOK && honeyBlockOK {
+		if (a == honeyBlockStateID && b == slimeBlockStateID) ||
+			(a == slimeBlockStateID && b == honeyBlockStateID) {
+			return false
+		}
+		return a == slimeBlockStateID || a == honeyBlockStateID ||
+			b == slimeBlockStateID || b == honeyBlockStateID
+	}
 	aName, aOK := s.blockNameOf(a)
 	bName, bOK := s.blockNameOf(b)
 	if aOK && bOK && ((aName == "minecraft:honey_block" && bName == "minecraft:slime_block") ||
@@ -170,12 +197,18 @@ func (s *Server) canStickToEachOther(a, b uint16) bool {
 
 // isPistonState 报告状态是否为活塞基座（普通或粘性）。
 func (s *Server) isPistonState(state uint16) bool {
+	if pistonStateRange.valid && stickyPistonStateRange.valid {
+		return pistonStateRange.contains(state) || stickyPistonStateRange.contains(state)
+	}
 	name, ok := s.blockNameOf(state)
 	return ok && (name == pistonName || name == stickyPistonName)
 }
 
 // isPistonHeadState 报告状态是否为活塞头。
 func (s *Server) isPistonHeadState(state uint16) bool {
+	if pistonHeadStateRange.valid {
+		return pistonHeadStateRange.contains(state)
+	}
 	name, ok := s.blockNameOf(state)
 	return ok && name == pistonHeadName
 }
@@ -193,7 +226,7 @@ func (s *Server) pistonReaction(state uint16) registry.PushReaction {
 // 告示牌、悬挂告示牌、墙上的告示牌（_sign）与旗帜/墙旗（_banner）的变体逐个
 // 列举成本很高，后缀即可完整覆盖。头颅/头（_skull/_head）虽然也带方块实体，
 // 但推反应是 DESTROY，由反应表先行决定被破坏，无需在此识别。
-var pistonBlockEntitySuffixes = [...]string{"_sign", "_banner"}
+var pistonBlockEntitySuffixes = [...]string{"_sign", "_banner", "_shelf"}
 
 // pistonBlockEntityName 报告方块名是否带方块实体（原版 state.hasBlockEntity()）。
 func pistonBlockEntityName(name string) bool {
@@ -252,12 +285,11 @@ func (s *Server) pistonNeighborSignal(w *world.World, pos [3]int, facing string)
 // 伸展前先做一次结构解算（与原版一致：解算失败则不发事件）。
 func (s *Server) checkPistonAt(w *world.World, dim world.Dimension, pos [3]int) {
 	state := s.blockIfLoaded(w, pos)
-	_, props, ok := registry.StateProps(state)
-	if !ok {
+	if !s.isPistonState(state) {
 		return
 	}
-	name, _ := s.blockNameOf(state)
-	if name != pistonName && name != stickyPistonName {
+	_, props, ok := registry.StateProps(state)
+	if !ok {
 		return
 	}
 	if s.hasRedstoneTick(dim, pos) {
@@ -312,6 +344,8 @@ type pistonResolver struct {
 	startPos        [3]int
 	toPush          [][3]int
 	toDestroy       [][3]int
+	toPushBuf       [pistonMaxPushDepth][3]int
+	toDestroyBuf    [pistonMaxPushDepth][3]int
 }
 
 // newPistonResolver 构造解算器（拉伸时从 facing 侧一格起算，
@@ -324,6 +358,8 @@ func (s *Server) newPistonResolver(w *world.World, pos [3]int, direction string,
 		pistonDirection: direction,
 		extending:       extending,
 	}
+	r.toPush = r.toPushBuf[:0]
+	r.toDestroy = r.toDestroyBuf[:0]
 	if extending {
 		r.pushDirection = direction
 		r.startPos = offsetDir(pos, direction)
@@ -365,6 +401,16 @@ func (r *pistonResolver) resolve() bool {
 // 加入 toDestroy），其余情况返回 false。
 func (s *Server) pistonIsPushable(w *world.World, state uint16, pos [3]int, pushDirection string, allowDestroy bool, pistonDirection string) bool {
 	if _, ok := world.SectionIndex(pos[1]); !ok {
+		return false
+	}
+	dest := offsetDir(pos, pushDirection)
+	if !s.insideBorder(float64(pos[0])+0.5, float64(pos[2])+0.5) ||
+		!s.insideBorder(float64(dest[0])+0.5, float64(dest[2])+0.5) {
+		return false
+	}
+	if w == s.worldFor(world.DimensionOverworld) &&
+		s.isInSpawnProtection(world.DimensionOverworld, dest[0], dest[2]) &&
+		!s.isInSpawnProtection(world.DimensionOverworld, pos[0], pos[2]) {
 		return false
 	}
 	if s.isAirState(state) {
@@ -500,13 +546,18 @@ func (r *pistonResolver) indexOfPush(pos [3]int) int {
 // 把碰撞点到末尾的 added 个元素移到碰撞点之前。
 func (r *pistonResolver) reorderListAtCollision(added, idx int) {
 	size := len(r.toPush)
-	head := append([][3]int(nil), r.toPush[:idx]...)
-	tail := append([][3]int(nil), r.toPush[size-added:]...)
-	middle := append([][3]int(nil), r.toPush[idx:size-added]...)
-	r.toPush = r.toPush[:0]
-	r.toPush = append(r.toPush, head...)
-	r.toPush = append(r.toPush, tail...)
-	r.toPush = append(r.toPush, middle...)
+	tailStart := size - added
+	if size <= pistonMaxPushDepth {
+		var tmp [pistonMaxPushDepth][3]int
+		n := copy(tmp[:], r.toPush[tailStart:])
+		copy(tmp[n:], r.toPush[idx:tailStart])
+		copy(r.toPush[idx:], tmp[:size-idx])
+		return
+	}
+	tmp := make([][3]int, size-idx)
+	n := copy(tmp, r.toPush[tailStart:])
+	copy(tmp[n:], r.toPush[idx:tailStart])
+	copy(r.toPush[idx:], tmp)
 }
 
 // addBranchingBlocks 对应原版 addBranchingBlocks：粘性方块垂直于推方向的
@@ -575,7 +626,8 @@ func (s *Server) retractPiston(w *world.World, dim world.Dimension, pos [3]int, 
 		}
 	}
 	// 不拉取/拉取解算失败：头部随收回动画回到基座并消失，基座进入未伸展状态。
-	changed := make([][3]int, 0, 3)
+	var changedBuf [3][3]int
+	changed := changedBuf[:0]
 	if pullHeadRemoved {
 		// 拉取失败时头部已在解算前移除；补记位置以广播方块更新与邻接红石。
 		changed = append(changed, headPos)
@@ -611,13 +663,32 @@ func (s *Server) pistonMoveBlocks(w *world.World, dim world.Dimension, pos [3]in
 	animated := s.movingPistonBlockState(facing, sticky) != world.AirBlock
 
 	// 快照被推动方块（原版同样先快照再移动）。
-	moved := append([][3]int(nil), resolver.toPush...)
-	states := make([]uint16, len(moved))
+	var movedBuf [16][3]int
+	var moved [][3]int
+	if len(resolver.toPush) <= len(movedBuf) {
+		moved = append(movedBuf[:0], resolver.toPush...)
+	} else {
+		moved = append([][3]int(nil), resolver.toPush...)
+	}
+	var statesBuf [16]uint16
+	var states []uint16
+	if len(moved) <= len(statesBuf) {
+		states = statesBuf[:len(moved)]
+	} else {
+		states = make([]uint16, len(moved))
+	}
 	for i, cell := range moved {
 		states[i] = s.blockIfLoaded(w, cell)
 	}
 
-	changed := make([][3]int, 0, len(resolver.toPush)+len(resolver.toDestroy)+2)
+	var changedBuf [32][3]int
+	changedCap := len(resolver.toPush) + len(resolver.toDestroy) + 2
+	var changed [][3]int
+	if changedCap <= len(changedBuf) {
+		changed = changedBuf[:0]
+	} else {
+		changed = make([][3]int, 0, changedCap)
+	}
 
 	// 1. 破坏 DESTROY 反应方块（远→近）：原版 dropResources 后置空。
 	for i := len(resolver.toDestroy) - 1; i >= 0; i-- {
@@ -652,16 +723,39 @@ func (s *Server) pistonMoveBlocks(w *world.World, dim world.Dimension, pos [3]in
 	}
 
 	// 3. 清空来源格（跳过作为其它方块目标的格子）。
-	destinations := make(map[[3]int]bool, len(moved))
-	for _, cell := range moved {
-		destinations[offsetDir(cell, moveDir)] = true
-	}
-	for _, cell := range moved {
-		if destinations[cell] {
-			continue
+	if len(moved) <= 16 {
+		var destBuf [16][3]int
+		dests := destBuf[:len(moved)]
+		for i, cell := range moved {
+			dests[i] = offsetDir(cell, moveDir)
 		}
-		if w.SetBlock(cell[0], cell[1], cell[2], world.AirBlock) {
-			changed = append(changed, cell)
+		for _, cell := range moved {
+			isDest := false
+			for _, d := range dests {
+				if d == cell {
+					isDest = true
+					break
+				}
+			}
+			if isDest {
+				continue
+			}
+			if w.SetBlock(cell[0], cell[1], cell[2], world.AirBlock) {
+				changed = append(changed, cell)
+			}
+		}
+	} else {
+		destinations := make(map[[3]int]bool, len(moved))
+		for _, cell := range moved {
+			destinations[offsetDir(cell, moveDir)] = true
+		}
+		for _, cell := range moved {
+			if destinations[cell] {
+				continue
+			}
+			if w.SetBlock(cell[0], cell[1], cell[2], world.AirBlock) {
+				changed = append(changed, cell)
+			}
 		}
 	}
 
@@ -699,6 +793,24 @@ func (s *Server) pistonMoveBlocks(w *world.World, dim world.Dimension, pos [3]in
 func (s *Server) pistonFinish(dim world.Dimension, changed [][3]int) {
 	w := s.worldFor(dim)
 	if w == nil {
+		return
+	}
+	if len(changed) <= 32 {
+		for i, cell := range changed {
+			dup := false
+			for j := 0; j < i; j++ {
+				if changed[j] == cell {
+					dup = true
+					break
+				}
+			}
+			if dup {
+				continue
+			}
+			state := w.BlockAtNoLoad(cell[0], cell[1], cell[2])
+			s.broadcastBlockUpdate(dim, cell[0], cell[1], cell[2], int32(state))
+			s.updateRedstoneAround(dim, cell[0], cell[1], cell[2])
+		}
 		return
 	}
 	seen := make(map[[3]int]bool, len(changed))
@@ -740,36 +852,97 @@ func (s *Server) moveContainerKey(dim world.Dimension, from, to [3]int) {
 	s.furnaceMu.Unlock()
 }
 
+func pistonDirIndex(dir string) int {
+	switch dir {
+	case "down":
+		return 0
+	case "up":
+		return 1
+	case "north":
+		return 2
+	case "south":
+		return 3
+	case "west":
+		return 4
+	case "east":
+		return 5
+	default:
+		return -1
+	}
+}
+
+var (
+	pistonBaseStateCache = func() [2][6][2]uint16 {
+		var table [2][6][2]uint16
+		names := [2]string{pistonName, stickyPistonName}
+		props := make(map[string]string, 2)
+		for si, name := range names {
+			for di, dir := range pistonDirectionOrder {
+				props["facing"] = dir
+				for ei, ext := range [2]string{"false", "true"} {
+					props["extended"] = ext
+					if id, ok := registry.BlockStateWithProps(name, props); ok {
+						table[si][di][ei] = id
+					} else {
+						table[si][di][ei] = world.AirBlock
+					}
+				}
+			}
+		}
+		return table
+	}()
+	pistonHeadStateCache = func() [2][6]uint16 {
+		var table [2][6]uint16
+		types := [2]string{"normal", "sticky"}
+		props := map[string]string{"short": "false"}
+		for si, headType := range types {
+			props["type"] = headType
+			for di, dir := range pistonDirectionOrder {
+				props["facing"] = dir
+				if id, ok := registry.BlockStateWithProps(pistonHeadName, props); ok {
+					table[si][di] = id
+				} else {
+					table[si][di] = world.AirBlock
+				}
+			}
+		}
+		return table
+	}()
+)
+
 // pistonBaseState 构造活塞基座状态。
 func (s *Server) pistonBaseState(name, facing string, extended bool) uint16 {
-	if name != pistonName && name != stickyPistonName {
+	si := -1
+	switch name {
+	case pistonName:
+		si = 0
+	case stickyPistonName:
+		si = 1
+	default:
 		return world.AirBlock
 	}
-	state, ok := registry.BlockStateWithProps(name, map[string]string{
-		"facing":   facing,
-		"extended": boolString(extended),
-	})
-	if !ok {
+	di := pistonDirIndex(facing)
+	if di < 0 {
 		return world.AirBlock
 	}
-	return state
+	ei := 0
+	if extended {
+		ei = 1
+	}
+	return pistonBaseStateCache[si][di][ei]
 }
 
 // pistonHeadState 构造活塞头状态（type 由同名的粘性变体决定）。
 func (s *Server) pistonHeadState(facing string, sticky bool) uint16 {
-	headType := "normal"
-	if sticky {
-		headType = "sticky"
-	}
-	state, ok := registry.BlockStateWithProps(pistonHeadName, map[string]string{
-		"facing": facing,
-		"type":   headType,
-		"short":  "false",
-	})
-	if !ok {
+	di := pistonDirIndex(facing)
+	if di < 0 {
 		return world.AirBlock
 	}
-	return state
+	si := 0
+	if sticky {
+		si = 1
+	}
+	return pistonHeadStateCache[si][di]
 }
 
 // boolString 返回原版布尔属性字符串。
@@ -806,7 +979,8 @@ func (s *Server) handlePistonBreak(dim world.Dimension, player *session, w *worl
 		}
 		facing := props["facing"]
 		headPos := offsetDir(pos, facing)
-		changed := make([][3]int, 0, 2)
+		var changedBuf [2][3]int
+		changed := changedBuf[:0]
 		if w.SetBlock(x, y, z, world.AirBlock) {
 			changed = append(changed, pos)
 		}
@@ -823,7 +997,8 @@ func (s *Server) handlePistonBreak(dim world.Dimension, player *session, w *worl
 		facing := props["facing"]
 		basePos := offsetDir(pos, oppositeDir(facing))
 		baseState := s.blockIfLoaded(w, basePos)
-		changed := make([][3]int, 0, 2)
+		var changedBuf [2][3]int
+		changed := changedBuf[:0]
 		if baseName, baseProps, ok := registry.StateProps(baseState); ok &&
 			(baseName == pistonName || baseName == stickyPistonName) &&
 			baseProps["facing"] == facing && baseProps["extended"] == "true" {
@@ -858,7 +1033,13 @@ func (s *Server) pistonPushEntities(w *world.World, dim world.Dimension, pos [3]
 	// （这样站在柱体上的实体也会被包含）。
 	axis := axisOf(facing)
 	positive := facing == "up" || facing == "east" || facing == "south"
-	swept := make([]world.Box, 0, count)
+	var sweptBuf [pistonMaxPushDepth + 1]world.Box
+	var swept []world.Box
+	if count <= len(sweptBuf) {
+		swept = sweptBuf[:0]
+	} else {
+		swept = make([]world.Box, 0, count)
+	}
 	far := 0.0
 	first := true
 	for k := 1; k <= count; k++ {

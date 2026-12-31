@@ -53,10 +53,23 @@ func lookupCommandDataField(data commandData, key string) (commandDataField, boo
 	return commandDataField{}, false
 }
 
+const (
+	maxCommandDataListElements   = 256
+	maxCommandDataCompoundFields = 256
+	maxCommandDataValueBytes     = 65536
+)
+
 // mutateSNBTValue 修改 raw 表示的一个 NBT 值：index >= 0 时先选择列表元素，
 // 再按 rest 路径继续；rest 为空时在当前值上执行 action（set/append/
 // prepend/insert/merge）。不修改输入字符串。
 func mutateSNBTValue(raw string, index int, rest, value, action string, insertIndex int) (string, error) {
+	return mutateSNBTValueDepth(raw, index, rest, value, action, insertIndex, 0)
+}
+
+func mutateSNBTValueDepth(raw string, index int, rest, value, action string, insertIndex, depth int) (string, error) {
+	if depth > maxCommandDataLookupDepth {
+		return "", fmt.Errorf("路径嵌套过深（最大 %d 层）", maxCommandDataLookupDepth)
+	}
 	rest = strings.TrimSpace(rest)
 	if index >= 0 {
 		prefix, elements, ok := parseSNBTList(raw)
@@ -72,14 +85,22 @@ func mutateSNBTValue(raw string, index int, rest, value, action string, insertIn
 				return "", err
 			}
 			elements[index] = updated
-			return formatSNBTList(prefix, elements), nil
+			out := formatSNBTList(prefix, elements)
+			if len(out) > maxCommandDataValueBytes {
+				return "", fmt.Errorf("数据大小超出上限（%d 字节）", maxCommandDataValueBytes)
+			}
+			return out, nil
 		}
-		updated, err := mutateSNBTValue(elements[index], -1, rest, value, action, insertIndex)
+		updated, err := mutateSNBTValueDepth(elements[index], -1, rest, value, action, insertIndex, depth+1)
 		if err != nil {
 			return "", err
 		}
 		elements[index] = updated
-		return formatSNBTList(prefix, elements), nil
+		out := formatSNBTList(prefix, elements)
+		if len(out) > maxCommandDataValueBytes {
+			return "", fmt.Errorf("数据大小超出上限（%d 字节）", maxCommandDataValueBytes)
+		}
+		return out, nil
 	}
 	if rest == "" {
 		return applySNBTLeafAction(raw, value, action, insertIndex)
@@ -101,29 +122,48 @@ func mutateSNBTValue(raw string, index int, rest, value, action string, insertIn
 	}
 	if found < 0 {
 		if action == "set" {
+			if len(fields) >= maxCommandDataCompoundFields {
+				return "", fmt.Errorf("复合值字段数超出上限（%d）", maxCommandDataCompoundFields)
+			}
 			if nextIndex < 0 && nextRest == "" {
-				fields = append(fields, commandDataField{key: key, value: strings.TrimSpace(value)})
-				return formatSNBTCompound(fields), nil
+				trimmed := strings.TrimSpace(value)
+				if len(trimmed) > maxCommandDataValueBytes {
+					return "", fmt.Errorf("数据大小超出上限（%d 字节）", maxCommandDataValueBytes)
+				}
+				fields = append(fields, commandDataField{key: key, value: trimmed})
+				out := formatSNBTCompound(fields)
+				if len(out) > maxCommandDataValueBytes {
+					return "", fmt.Errorf("数据大小超出上限（%d 字节）", maxCommandDataValueBytes)
+				}
+				return out, nil
 			}
 			if nextIndex < 0 {
 				// 与 NbtPathArgument 的 CompoundChildNode.getOrCreateTag 一致：
 				// set 会为缺失的中间复合键创建空复合值。
-				created, err := mutateSNBTValue("{}", -1, nextRest, value, action, insertIndex)
+				created, err := mutateSNBTValueDepth("{}", -1, nextRest, value, action, insertIndex, depth+1)
 				if err != nil {
 					return "", err
 				}
 				fields = append(fields, commandDataField{key: key, value: created})
-				return formatSNBTCompound(fields), nil
+				out := formatSNBTCompound(fields)
+				if len(out) > maxCommandDataValueBytes {
+					return "", fmt.Errorf("数据大小超出上限（%d 字节）", maxCommandDataValueBytes)
+				}
+				return out, nil
 			}
 		}
 		return "", fmt.Errorf("路径不存在：%s", rest)
 	}
-	updated, err := mutateSNBTValue(fields[found].value, nextIndex, nextRest, value, action, insertIndex)
+	updated, err := mutateSNBTValueDepth(fields[found].value, nextIndex, nextRest, value, action, insertIndex, depth+1)
 	if err != nil {
 		return "", err
 	}
 	fields[found].value = updated
-	return formatSNBTCompound(fields), nil
+	out := formatSNBTCompound(fields)
+	if len(out) > maxCommandDataValueBytes {
+		return "", fmt.Errorf("数据大小超出上限（%d 字节）", maxCommandDataValueBytes)
+	}
+	return out, nil
 }
 
 // applySNBTLeafAction 在不存在的路径末端执行操作；append/prepend/insert
@@ -131,6 +171,9 @@ func mutateSNBTValue(raw string, index int, rest, value, action string, insertIn
 func applySNBTLeafAction(raw, value, action string, insertIndex int) (string, error) {
 	raw = strings.TrimSpace(raw)
 	value = strings.TrimSpace(value)
+	if len(value) > maxCommandDataValueBytes {
+		return "", fmt.Errorf("数据大小超出上限（%d 字节）", maxCommandDataValueBytes)
+	}
 	switch action {
 	case "set":
 		return value, nil
@@ -153,16 +196,26 @@ func applySNBTLeafAction(raw, value, action string, insertIndex int) (string, er
 				}
 			}
 			if !replaced {
+				if len(target) >= maxCommandDataCompoundFields {
+					return "", fmt.Errorf("复合值字段数超出上限（%d）", maxCommandDataCompoundFields)
+				}
 				target = append(target, field)
 			}
 		}
-		return formatSNBTCompound(target), nil
+		out := formatSNBTCompound(target)
+		if len(out) > maxCommandDataValueBytes {
+			return "", fmt.Errorf("数据大小超出上限（%d 字节）", maxCommandDataValueBytes)
+		}
+		return out, nil
 	case "append", "prepend", "insert":
 		prefix, elements, ok := parseSNBTList(raw)
 		if !ok {
 			return "", fmt.Errorf("%s 需要列表：%s", action, raw)
 		}
 		newElements := snbtListValues(value)
+		if len(elements)+len(newElements) > maxCommandDataListElements {
+			return "", fmt.Errorf("列表元素数量超出上限（%d）", maxCommandDataListElements)
+		}
 		position := len(elements)
 		switch action {
 		case "prepend":
@@ -177,7 +230,11 @@ func applySNBTLeafAction(raw, value, action string, insertIndex int) (string, er
 		next = append(next, elements[:position]...)
 		next = append(next, newElements...)
 		next = append(next, elements[position:]...)
-		return formatSNBTList(prefix, next), nil
+		out := formatSNBTList(prefix, next)
+		if len(out) > maxCommandDataValueBytes {
+			return "", fmt.Errorf("数据大小超出上限（%d 字节）", maxCommandDataValueBytes)
+		}
+		return out, nil
 	default:
 		return "", fmt.Errorf("不支持的操作：%s", action)
 	}

@@ -176,27 +176,60 @@ func merchantAdjustedBuyWithReputation(offer merchantOffer, heroLevel, reputatio
 	if buy.Count <= 1 {
 		return buy
 	}
-	base := buy.Count
+	base := int64(buy.Count)
 	cost := base
-	if offer.Demand > 0 && offer.PriceMultiplier != 0 {
-		cost += int32(math.Floor(float64(base) * float64(offer.PriceMultiplier) * float64(offer.Demand)))
+	priceMult := float64(offer.PriceMultiplier)
+	if math.IsNaN(priceMult) || math.IsInf(priceMult, 0) {
+		priceMult = 0
 	}
-	cost += offer.SpecialPrice
-	if reputation != 0 && offer.PriceMultiplier != 0 {
-		cost -= int32(math.Floor(float64(reputation) * float64(offer.PriceMultiplier)))
+	if offer.Demand > 0 && priceMult != 0 {
+		delta := math.Floor(float64(base) * priceMult * float64(offer.Demand))
+		if !math.IsNaN(delta) && !math.IsInf(delta, 0) {
+			if delta > float64(math.MaxInt32) {
+				cost = math.MaxInt32
+			} else if delta < float64(math.MinInt32) {
+				cost = 1
+			} else {
+				cost += int64(delta)
+			}
+		}
+	}
+	cost += int64(offer.SpecialPrice)
+	if reputation != 0 && priceMult != 0 {
+		delta := math.Floor(float64(reputation) * priceMult)
+		if !math.IsNaN(delta) && !math.IsInf(delta, 0) {
+			if delta > float64(math.MaxInt32) {
+				cost -= math.MaxInt32
+			} else if delta < float64(math.MinInt32) {
+				cost -= math.MinInt32
+			} else {
+				cost -= int64(delta)
+			}
+		}
 	}
 	if heroLevel > 0 {
 		amplifier := float64(heroLevel - 1)
 		discount := math.Floor(float64(base) * (0.3 + 0.0625*amplifier))
-		cost -= int32(discount)
+		if !math.IsNaN(discount) && !math.IsInf(discount, 0) {
+			if discount > float64(math.MaxInt32) {
+				cost -= math.MaxInt32
+			} else if discount < float64(math.MinInt32) {
+				cost -= math.MinInt32
+			} else {
+				cost -= int64(discount)
+			}
+		}
 	}
-	if maxStack := buy.MaxStack(); maxStack > 0 && cost > maxStack {
+	if maxStack := int64(buy.MaxStack()); maxStack > 0 && cost > maxStack {
 		cost = maxStack
 	}
 	if cost < 1 {
 		cost = 1
 	}
-	buy.Count = cost
+	if cost > math.MaxInt32 {
+		cost = math.MaxInt32
+	}
+	buy.Count = int32(cost)
 	return buy
 }
 
@@ -1064,7 +1097,7 @@ func (s *Server) merchantResultClick(player *session, backing merchantSlotBackin
 	}
 	result := offer.Sell
 	if click.Mode == protocol.ClickModePickup {
-		if !cursor.IsEmpty() && (!cursor.SameKind(result) || cursor.Count+result.Count > cursor.MaxStack()) {
+		if !cursor.IsEmpty() && (!cursor.SameKind(result) || int64(cursor.Count)+int64(result.Count) > int64(cursor.MaxStack())) {
 			state.mu.Unlock()
 			return cursor
 		}

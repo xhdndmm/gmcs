@@ -1613,8 +1613,12 @@ func parseCommandContainerItems(value string) ([]commandContainerItem, error) {
 	if body == "" {
 		return nil, nil
 	}
-	items := make([]commandContainerItem, 0, len(splitTopLevel(body, ',')))
-	for _, entry := range splitTopLevel(body, ',') {
+	parts := splitTopLevel(body, ',')
+	if len(parts) > maxCommandContainerSlots {
+		return nil, fmt.Errorf("items 条目数超出上限（%d）", maxCommandContainerSlots)
+	}
+	items := make([]commandContainerItem, 0, len(parts))
+	for _, entry := range parts {
 		fields, err := parseSimpleSNBT(entry)
 		if err != nil {
 			return nil, err

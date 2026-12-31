@@ -526,9 +526,10 @@ func (s *Server) broadcastBrewingProperties(container *containerState, propertie
 // brewingSlotBacking 是酿造台窗口的槽位访问层：
 // 0–2 瓶子、3 材料、4 燃料、5–31 主背包、32–40 快捷栏（共 41 槽）。
 type brewingSlotBacking struct {
-	server *Server
-	player *session
-	state  *brewingState
+	server    *Server
+	player    *session
+	container *containerState
+	state     *brewingState
 }
 
 // brewingInvSlot 把窗口槽位（玩家部分）映射到物品栏槽位。
@@ -541,6 +542,49 @@ func brewingInvSlot(index int) int {
 
 // SlotCount 返回窗口槽位总数（5 + 36）。
 func (b brewingSlotBacking) SlotCount() int { return brewingSlots + 36 }
+
+func (b brewingSlotBacking) sharedSlotCount() int {
+	if b.state == nil {
+		return 0
+	}
+	return len(b.state.slots)
+}
+
+func (b brewingSlotBacking) commitShared(before, working []item.Stack) ([]int, bool) {
+	if b.state == nil {
+		return nil, true
+	}
+	if b.container != nil {
+		b.container.mu.Lock()
+		closed := b.container.closed
+		b.container.mu.Unlock()
+		if closed {
+			return nil, false
+		}
+	}
+	b.state.mu.Lock()
+	defer b.state.mu.Unlock()
+	for i := 0; i < len(b.state.slots) && i < len(working); i++ {
+		if !working[i].Equal(before[i]) && !b.state.slots[i].Equal(before[i]) {
+			return nil, false
+		}
+	}
+	var committed []int
+	for i := 0; i < len(b.state.slots) && i < len(working); i++ {
+		if !working[i].Equal(before[i]) {
+			b.state.slots[i] = working[i]
+			b.state.dirty = true
+			committed = append(committed, i)
+		}
+	}
+	return committed, true
+}
+
+func (b brewingSlotBacking) afterSharedCommit(committed []int, working []item.Stack) {
+	if len(committed) > 0 && b.server != nil {
+		b.server.flushBrewing(b.state)
+	}
+}
 
 // Get 返回槽位内容。
 func (b brewingSlotBacking) Get(index int) item.Stack {

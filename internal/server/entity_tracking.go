@@ -77,17 +77,21 @@ type trackedAliveEntry struct {
 // 由此 changed() 能在 O(1) 内（低 ID）报告“存活集合与位置是否与上一帧
 // 完全一致”，tickEntityTracking 据此批量跳过不可能产生移除的清理扫描。
 type trackedAliveIndex struct {
-	present     []uint64
-	prevPresent []uint64
-	low         []trackedAliveEntry
-	high        [3]map[int32]trackPos
-	count       int
-	prevCount   int
+	present        []uint64
+	prevPresent    []uint64
+	low            []trackedAliveEntry
+	high           [3]map[int32]trackPos
+	count          int
+	prevCount      int
+	clearWords     int
+	prevClearWords int
 	// frameChanged 表示本帧出现了新实体、实体位置/维度变化或高 ID。
 	frameChanged bool
 	// highUsed 一旦出现高 ID 就保持为真：高 ID 走 map，无法用位图精确
 	// 比较集合变化，保守地把之后所有帧都视为“有变化”。
 	highUsed bool
+	// removeIDs 是 tickEntityTracking 清理扫描复用的临时移除 ID 切片。
+	removeIDs []int32
 }
 
 const trackedAliveInitialSlots = 1024
@@ -114,16 +118,18 @@ func (a *trackedAliveIndex) ensureLowSlot(id int32) {
 }
 
 func (a *trackedAliveIndex) reset() {
-	// 交换相邻两帧的存活位图：prevPresent 变成上一帧结果（供 set 比较），
-	// present 清空后写入本帧结果。
-	a.prevPresent, a.present = a.present, a.prevPresent
-	if a.present != nil {
-		clear(a.present)
+	// 仅清空上两帧实际写入过的位图字区间（避免每 tick 清空整个 8 KiB）。
+	if a.prevPresent != nil && a.prevClearWords > 0 {
+		clear(a.prevPresent[:a.prevClearWords])
 	}
+	// 交换相邻两帧的存活位图：prevPresent 变成上一帧结果（供 set 比较），
+	// present 已清零后写入本帧结果。
+	a.prevPresent, a.present = a.present, a.prevPresent
+	a.prevClearWords, a.clearWords = a.clearWords, 0
 	a.prevCount, a.count = a.count, 0
 	a.frameChanged = a.highUsed
 	for i := range a.high {
-		if a.high[i] != nil {
+		if len(a.high[i]) > 0 {
 			clear(a.high[i])
 		}
 	}
@@ -133,13 +139,17 @@ func (a *trackedAliveIndex) set(dim world.Dimension, id int32, x, z float64) {
 	a.count++
 	if id >= 0 && id < trackedIDBitsetSize {
 		a.ensureLowSlot(id)
+		word := int(id >> 6)
+		if word+1 > a.clearWords {
+			a.clearWords = word + 1
+		}
 		entry := &a.low[id]
 		mask := uint64(1) << uint(id&63)
-		if a.prevPresent[id>>6]&mask == 0 || entry.x != x || entry.z != z || entry.dim != dim {
+		if a.prevPresent[word]&mask == 0 || entry.x != x || entry.z != z || entry.dim != dim {
 			a.frameChanged = true
 		}
 		entry.x, entry.z, entry.dim = x, z, dim
-		a.present[id>>6] |= mask
+		a.present[word] |= mask
 		return
 	}
 	// 高 ID 没有直接索引，无法与上一帧精确比较：保守视为变化。
@@ -357,7 +367,7 @@ func (s *Server) dropEntityTracking(player *session) {
 // 处于 suspend 窗口的玩家不登记（resume 后会由 tickEntityTracking 补发）。
 func (s *Server) markTrackedNearbyLocked(dim world.Dimension, x, z float64, except *session, id int32) []*session {
 	var targets []*session
-	rangeSq := float64(entityTrackingRange * entityTrackingRange)
+	const rangeSq = float64(entityTrackingRangeSq)
 	for _, player := range s.playerSnapshot() {
 		if player == except || !player.isJoined() || player.dimensionID() != dim {
 			continue
@@ -440,7 +450,7 @@ func (s *Server) sendPlayerEntityAdd(player *session, dim world.Dimension, x, z 
 // 玩家，并把这些玩家实体登记进新玩家的跟踪集（避免 tickEntityTracking
 // 在下一帧重复下发）。
 func (s *Server) markVisiblePlayersForJoin(player *session, others []*session, dim world.Dimension, x, z float64) []*session {
-	rangeSq := float64(entityTrackingRange * entityTrackingRange)
+	const rangeSq = float64(entityTrackingRangeSq)
 	s.entityMu.Lock()
 	tr := s.ensureTrackerLocked(player)
 	tr.suspended = false
@@ -539,7 +549,43 @@ func (s *Server) tickEntityTracking(players []*session) {
 	vehicles := scratch.trackVehicles[:0]
 	falling := scratch.trackFalling[:0]
 	paintings := scratch.trackPaintings[:0]
-	defer func() {
+
+	s.entityMu.Lock()
+	// 存活索引（按维度分桶）：id → 水平位置。用于“离开范围”判定与
+	// “已不存在”的清理（清理时同样补发一次移除，见文件头说明）。
+	alive := &scratch.trackAlive
+	alive.reset()
+
+	// 先快照玩家：若没有已加入且未暂停的玩家，可跳过全部实体映射扫描。
+	playerMoved := false
+	for _, player := range players {
+		if !player.isJoined() {
+			continue
+		}
+		x, _, z, _, _ := player.playerPosition()
+		dim := player.dimensionID()
+		tr := s.ensureTrackerLocked(player)
+		if tr.prevValid && (tr.prevX != x || tr.prevZ != z || tr.prevDim != dim) {
+			playerMoved = true
+		}
+		tr.prevX, tr.prevZ, tr.prevDim, tr.prevValid = x, z, dim, true
+		if tr.dim != dim {
+			// 未走 suspend 路径的维度变化：整体重建（正常情况下
+			// teleportTo 会先 suspend/resume）。
+			tr.ids.clear()
+			tr.dim = dim
+			tr.lastScanValid = false
+			scratch.trackPlayerJoinsSettled = false
+		}
+		alive.set(dim, player.entityID, x, z)
+		if tr.suspended {
+			continue
+		}
+		tracked = append(tracked, trackedPlayer{player: player, dim: dim, x: x, z: z, tr: tr})
+	}
+
+	if len(tracked) == 0 {
+		s.entityMu.Unlock()
 		scratch.trackAdds = adds
 		scratch.trackRemoves = removes
 		scratch.trackPlayers = tracked
@@ -555,13 +601,9 @@ func (s *Server) tickEntityTracking(players []*session) {
 		scratch.trackVehicles = vehicles
 		scratch.trackFalling = falling
 		scratch.trackPaintings = paintings
-	}()
+		return
+	}
 
-	s.entityMu.Lock()
-	// 存活索引（按维度分桶）：id → 水平位置。用于“离开范围”判定与
-	// “已不存在”的清理（清理时同样补发一次移除，见文件头说明）。
-	alive := &scratch.trackAlive
-	alive.reset()
 	for _, m := range s.mobs {
 		mobs = append(mobs, m)
 		alive.set(m.Dim, m.ID, m.X, m.Z)
@@ -634,42 +676,6 @@ func (s *Server) tickEntityTracking(players []*session) {
 		alive.set(f.Dim, f.ID, f.X, f.Z)
 	}
 
-	// 玩家快照（既是跟踪集的归属者，也是彼此可见性的“实体”来源）：
-	// 位置与维度各读取一次。同时比较上一帧位置，得到“本帧是否有玩家
-	// 移动”——它是玩家互相可见性组合发生变化的唯一原因（除跟踪集被
-	// 清理/重建外）。
-	playerMoved := false
-	for _, player := range players {
-		if !player.isJoined() {
-			continue
-		}
-		x, _, z, _, _ := player.playerPosition()
-		dim := player.dimensionID()
-		tr := s.ensureTrackerLocked(player)
-		if tr.prevValid && (tr.prevX != x || tr.prevZ != z || tr.prevDim != dim) {
-			playerMoved = true
-		}
-		tr.prevX, tr.prevZ, tr.prevDim, tr.prevValid = x, z, dim, true
-		if tr.dim != dim {
-			// 未走 suspend 路径的维度变化：整体重建（正常情况下
-			// teleportTo 会先 suspend/resume）。
-			tr.ids.clear()
-			tr.dim = dim
-			tr.lastScanValid = false
-			scratch.trackPlayerJoinsSettled = false
-		}
-		alive.set(dim, player.entityID, x, z)
-		if tr.suspended {
-			continue
-		}
-		tracked = append(tracked, trackedPlayer{player: player, dim: dim, x: x, z: z, tr: tr})
-	}
-
-	if len(tracked) == 0 {
-		s.entityMu.Unlock()
-		return
-	}
-
 	var playerBuckets map[uint64][]int
 	if len(tracked) >= trackSpatialBucketThreshold {
 		if scratch.trackPlayerBuckets == nil {
@@ -696,6 +702,31 @@ func (s *Server) tickEntityTracking(players []*session) {
 		var p1 []byte
 		var metadata [][]byte
 		built := false
+		if playerBuckets == nil {
+			for i := range tracked {
+				tp := &tracked[i]
+				if tp.dim != m.Dim || tp.tr.ids.has(m.ID) || !inTrackingRangeSq(tp.x, tp.z, m.X, m.Z, entityTrackingRangeSq) {
+					continue
+				}
+				if !built {
+					p1 = protocol.EncodeAddEntity(m.ID, m.UUID, m.TypeID, m.X, m.Y, m.Z, 0, 0, 0, m.Yaw, m.Pitch)
+					metadata = mobMetadataPackets(m)
+					built = true
+				}
+				tp.tr.ids.add(m.ID)
+				op := trackAddOp{player: tp.player, count: 1 + len(metadata)}
+				op.packets[0] = p1
+				mainMetadata := min(len(metadata), len(op.packets)-1)
+				for j := 0; j < mainMetadata; j++ {
+					op.packets[1+j] = metadata[j]
+				}
+				if len(metadata) > mainMetadata {
+					op.extra = metadata[mainMetadata:]
+				}
+				adds = append(adds, op)
+			}
+			continue
+		}
 		forEachTrackedCandidate(tracked, playerBuckets, m.Dim, m.X, m.Z, func(tp *trackedPlayer) {
 			if tp.tr.ids.has(m.ID) {
 				return
@@ -706,7 +737,7 @@ func (s *Server) tickEntityTracking(players []*session) {
 				built = true
 			}
 			tp.tr.ids.add(m.ID)
-			op := trackAddOp{player: tp.player, count: 1}
+			op := trackAddOp{player: tp.player, count: 1 + len(metadata)}
 			op.packets[0] = p1
 			mainMetadata := min(len(metadata), len(op.packets)-1)
 			for i := 0; i < mainMetadata; i++ {
@@ -715,7 +746,6 @@ func (s *Server) tickEntityTracking(players []*session) {
 			if len(metadata) > mainMetadata {
 				op.extra = metadata[mainMetadata:]
 			}
-			op.count = 1 + len(metadata)
 			adds = append(adds, op)
 		})
 	}
@@ -754,6 +784,22 @@ func (s *Server) tickEntityTracking(players []*session) {
 	for _, e := range items {
 		var p1, p2 []byte
 		built := false
+		if playerBuckets == nil {
+			for i := range tracked {
+				tp := &tracked[i]
+				if tp.dim != e.Dim || tp.tr.ids.has(e.ID) || !inTrackingRangeSq(tp.x, tp.z, e.X, e.Z, entityTrackingRangeSq) {
+					continue
+				}
+				if !built {
+					p1 = protocol.EncodeAddEntity(e.ID, e.UUID, s.itemTypeID, e.X, e.Y, e.Z, e.VelX, e.VelY, e.VelZ, 0, 0)
+					p2 = protocol.EncodeEntityMetadataItem(e.ID, e.Stack.AppendSlot(nil))
+					built = true
+				}
+				tp.tr.ids.add(e.ID)
+				adds = append(adds, trackAddOp{player: tp.player, packets: [3][]byte{p1, p2}, count: 2})
+			}
+			continue
+		}
 		forEachTrackedCandidate(tracked, playerBuckets, e.Dim, e.X, e.Z, func(tp *trackedPlayer) {
 			if tp.tr.ids.has(e.ID) {
 				return
@@ -1059,9 +1105,6 @@ func (s *Server) tickEntityTracking(players []*session) {
 	// 本帧不可能产生移除，跳过该玩家的逐实体扫描（O(玩家 × 实体)）。
 	scanAll := alive.changed()
 	removeIDs := scratch.trackRemoveIDs[:0]
-	defer func() {
-		scratch.trackRemoveIDs = removeIDs[:0]
-	}()
 	for i := range tracked {
 		tp := &tracked[i]
 		if !scanAll && tp.tr.lastScanValid && tp.x == tp.tr.lastScanX && tp.z == tp.tr.lastScanZ {
@@ -1095,6 +1138,7 @@ func (s *Server) tickEntityTracking(players []*session) {
 			removes = append(removes, trackRemoveOp{player: tp.player, packet: protocol.EncodeRemoveEntities(removeIDs)})
 		}
 	}
+	scratch.trackRemoveIDs = removeIDs[:0]
 	s.entityMu.Unlock()
 
 	// 发送阶段在锁外完成，不阻塞其他实体处理。
@@ -1110,4 +1154,19 @@ func (s *Server) tickEntityTracking(players []*session) {
 	for _, op := range removes {
 		op.player.tryWrite(op.packet)
 	}
+	scratch.trackAdds = adds
+	scratch.trackRemoves = removes
+	scratch.trackPlayers = tracked
+	scratch.trackMobs = mobs
+	scratch.trackItems = items
+	scratch.trackArrows = arrows
+	scratch.trackTnts = tnts
+	scratch.trackOrbs = orbs
+	scratch.trackFrames = frames
+	scratch.trackDisplays = displays
+	scratch.trackDragons = dragons
+	scratch.trackCrystals = crystals
+	scratch.trackVehicles = vehicles
+	scratch.trackFalling = falling
+	scratch.trackPaintings = paintings
 }

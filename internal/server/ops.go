@@ -137,6 +137,20 @@ func (s *Server) sendPlayerPermissionLevel(name string, level int) {
 	}
 }
 
+// callerOpLevel 返回命令执行者的权限等级（控制台/systemLevel==0 返回 4）。
+func (s *Server) callerOpLevel(player *session) int {
+	if player == nil {
+		return 0
+	}
+	if player.system {
+		if player.systemLevel > 0 {
+			return player.systemLevel
+		}
+		return 4
+	}
+	return s.opLevel(player.name)
+}
+
 // handleOpCommand 实现 /op <玩家> [等级] 与 /deop <玩家>。
 func (s *Server) handleOpCommand(player *session, action, argument string) {
 	s.opsCommandMu.Lock()
@@ -151,30 +165,42 @@ func (s *Server) handleOpCommand(player *session, action, argument string) {
 		player.tryWrite(protocol.EncodeSystemChat("玩家名不能为空"))
 		return
 	}
-	level := 4
-	if strings.EqualFold(action, "op") && len(fields) == 2 {
-		parsed, err := strconv.Atoi(fields[1])
-		if err != nil || parsed < 1 || parsed > 4 {
-			player.tryWrite(protocol.EncodeSystemChat("等级必须是 1–4"))
+	callerLevel := s.callerOpLevel(player)
+	targetLevel := s.opLevel(name)
+	if strings.EqualFold(action, "op") {
+		level := min(4, callerLevel)
+		if len(fields) == 2 {
+			parsed, err := strconv.Atoi(fields[1])
+			if err != nil || parsed < 1 || parsed > 4 {
+				player.tryWrite(protocol.EncodeSystemChat("等级必须是 1–4"))
+				return
+			}
+			level = parsed
+		}
+		if level < 1 || level > callerLevel {
+			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("权限不足：不能授予高于自身等级（%d）的管理员权限", callerLevel)))
 			return
 		}
-		level = parsed
+		if targetLevel > callerLevel {
+			player.tryWrite(protocol.EncodeSystemChat("权限不足：不能修改高于自身等级的管理员"))
+			return
+		}
+		if err := s.setOpLevel(name, level); err != nil {
+			player.tryWrite(protocol.EncodeSystemChat("管理员名单已修改，但保存失败：" + err.Error()))
+			return
+		}
+		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已将 %s 设为管理员（等级 %d）", name, level)))
+		s.sendPlayerPermissionLevel(name, level)
+		return
 	}
-	var err error
-	if strings.EqualFold(action, "op") {
-		err = s.setOpLevel(name, level)
-	} else {
-		err = s.removeOpLevel(name)
+	if targetLevel > callerLevel {
+		player.tryWrite(protocol.EncodeSystemChat("权限不足：不能撤销高于自身等级的管理员"))
+		return
 	}
-	if err != nil {
+	if err := s.removeOpLevel(name); err != nil {
 		player.tryWrite(protocol.EncodeSystemChat("管理员名单已修改，但保存失败：" + err.Error()))
 		return
 	}
-	if strings.EqualFold(action, "op") {
-		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已将 %s 设为管理员（等级 %d）", name, level)))
-		s.sendPlayerPermissionLevel(name, level)
-	} else {
-		player.tryWrite(protocol.EncodeSystemChat("已移除管理员 " + name))
-		s.sendPlayerPermissionLevel(name, 0)
-	}
+	player.tryWrite(protocol.EncodeSystemChat("已移除管理员 " + name))
+	s.sendPlayerPermissionLevel(name, 0)
 }

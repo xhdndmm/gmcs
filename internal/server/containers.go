@@ -526,7 +526,7 @@ func (s *Server) registerViewerAt(dim world.Dimension, primary, secondary [3]int
 		container.mu.Unlock()
 		if closed {
 			if container.doubleChest {
-				for _, at := range [][3]int{container.pos, container.pos2} {
+				for _, at := range [2][3]int{container.pos, container.pos2} {
 					key := containerKey{dim: dim, x: at[0], y: at[1], z: at[2]}
 					if s.containers[key] == container {
 						delete(s.containers, key)
@@ -635,8 +635,13 @@ func (s *Server) closeWindowOutOfReach(player *session) {
 			if !s.merchantStillValid(player, container.merchant) {
 				s.closeContainer(player, true)
 			}
-		} else if !player.withinContainerReach(container.pos[0], container.pos[1], container.pos[2]) {
-			s.closeContainer(player, true)
+		} else {
+			container.mu.Lock()
+			cdim, cpos := container.dim, container.pos
+			container.mu.Unlock()
+			if player.dimensionID() != cdim || !player.withinContainerReach(cpos[0], cpos[1], cpos[2]) {
+				s.closeContainer(player, true)
+			}
 		}
 	case player.getAnvil() != nil:
 		if state := player.getAnvil(); !s.anvilStillValid(player, state) {
@@ -665,26 +670,26 @@ func (s *Server) closeWindowOutOfReach(player *session) {
 	case player.getStonecutter() != nil:
 		state := player.getStonecutter()
 		state.mu.Lock()
-		pos := state.pos
+		dim, pos := state.dim, state.pos
 		state.mu.Unlock()
-		if !player.withinContainerReach(pos[0], pos[1], pos[2]) {
+		if player.dimensionID() != dim || !player.withinContainerReach(pos[0], pos[1], pos[2]) {
 			s.closeStonecutter(player, true)
 		}
 	case player.getSmithing() != nil:
 		state := player.getSmithing()
 		state.mu.Lock()
-		pos := state.pos
+		dim, pos := state.dim, state.pos
 		state.mu.Unlock()
-		if !player.withinContainerReach(pos[0], pos[1], pos[2]) {
+		if player.dimensionID() != dim || !player.withinContainerReach(pos[0], pos[1], pos[2]) {
 			s.closeSmithing(player, true)
 		}
 	case player.getOpenCraft() != nil:
 		state := player.getOpenCraft()
 		state.mu.Lock()
-		pos, hasPos := state.pos, state.hasPos
+		dim, pos, hasPos := state.dim, state.pos, state.hasPos
 		state.mu.Unlock()
 		// 工作台/切石机等窗口只校验距离（方块被破坏时由方块更新路径关闭）。
-		if hasPos && !player.withinContainerReach(pos[0], pos[1], pos[2]) {
+		if hasPos && (player.dimensionID() != dim || !player.withinContainerReach(pos[0], pos[1], pos[2])) {
 			s.closeCrafting(player, true)
 		}
 	}
@@ -822,7 +827,7 @@ func (s *Server) destroyContainer(dim world.Dimension, breaker *session, x, y, z
 	if container != nil && container.doubleChest {
 		// 双箱两半坐标映射到同一状态；破坏任意一半都要注销两个键（被破坏的
 		// 那一半可能就是副箱 pos2，不能只按 pos2 删除）。
-		for _, at := range [][3]int{container.pos, container.pos2} {
+		for _, at := range [2][3]int{container.pos, container.pos2} {
 			partnerKey := containerKey{dim: dim, x: at[0], y: at[1], z: at[2]}
 			if s.containers[partnerKey] == container {
 				delete(s.containers, partnerKey)
@@ -875,7 +880,11 @@ func (s *Server) destroyContainer(dim world.Dimension, breaker *session, x, y, z
 				container.slots[i] = item.Empty()
 			}
 		}
-		viewers := make([]*session, 0, len(container.viewers))
+		var viewersBuf [8]*session
+		viewers := viewersBuf[:0]
+		if len(container.viewers) > len(viewersBuf) {
+			viewers = make([]*session, 0, len(container.viewers))
+		}
 		for viewer := range container.viewers {
 			viewers = append(viewers, viewer)
 		}
@@ -906,7 +915,7 @@ func (s *Server) destroyContainer(dim world.Dimension, breaker *session, x, y, z
 				vz := (float64(s.nextRandom()%1000)/1000 - 0.5) * 0.2
 				s.spawnItem(dim, stack, float64(x)+0.5, float64(y)+0.5, float64(z)+0.5, vx, 0.2, vz, itemPickupDelayPlayer)
 			}
-			for _, pos := range [][3]int{doublePrimary, doublePartner} {
+			for _, pos := range [2][3]int{doublePrimary, doublePartner} {
 				if err := w.RemoveBlockEntity(pos[0], pos[1], pos[2]); err != nil {
 					slog.Error("清除双箱方块实体失败", "x", pos[0], "y", pos[1], "z", pos[2], "error", err)
 				}
@@ -1291,7 +1300,8 @@ func (s *Server) sendWindowProperties(container *containerState, viewer *session
 			return
 		}
 	}
-	var changed []int
+	var changedBuf [8]int
+	changed := changedBuf[:0]
 	for index, value := range props {
 		if index >= len(last) || last[index] != value {
 			changed = append(changed, index)
@@ -1320,7 +1330,11 @@ func (s *Server) broadcastWindowProperties(container *containerState, props []in
 		container.mu.Unlock()
 		return
 	}
-	viewers := make([]*session, 0, len(container.viewers))
+	var viewersBuf [8]*session
+	viewers := viewersBuf[:0]
+	if len(container.viewers) > len(viewersBuf) {
+		viewers = make([]*session, 0, len(container.viewers))
+	}
 	for viewer := range container.viewers {
 		viewers = append(viewers, viewer)
 	}
@@ -1538,9 +1552,61 @@ type slotBacking interface {
 	Supported(index int) bool
 }
 
+// atomicCommitBacking 是共享状态窗口（普通容器、熔炉、漏斗、酿造台）的原子
+// CAS 提交接口：在对应状态锁内校验窗口未关闭且本次修改涉及的共享槽位未被并发
+// 改动，冲突时放弃提交并由调用方触发全窗口重同步。
+type atomicCommitBacking interface {
+	sharedSlotCount() int
+	commitShared(before, working []item.Stack) (committed []int, ok bool)
+	afterSharedCommit(committed []int, working []item.Stack)
+}
+
 // SlotCount 返回窗口槽位总数（容器 + 玩家背包 + 快捷栏）。
 func (b containerSlotBacking) SlotCount() int {
 	return len(b.container.slots) + 36
+}
+
+func (b containerSlotBacking) sharedSlotCount() int {
+	if b.container == nil {
+		return 0
+	}
+	return len(b.container.slots)
+}
+
+func (b containerSlotBacking) commitShared(before, working []item.Stack) ([]int, bool) {
+	if b.container == nil {
+		return nil, true
+	}
+	containerSlots := len(b.container.slots)
+	b.container.mu.Lock()
+	if b.container.closed {
+		b.container.mu.Unlock()
+		return nil, false
+	}
+	for i := 0; i < containerSlots && i < len(working); i++ {
+		if !working[i].Equal(before[i]) && !b.container.slots[i].Equal(before[i]) {
+			b.container.mu.Unlock()
+			return nil, false
+		}
+	}
+	var committed []int
+	for i := 0; i < containerSlots && i < len(working); i++ {
+		if !working[i].Equal(before[i]) {
+			b.container.slots[i] = working[i]
+			committed = append(committed, i)
+		}
+	}
+	b.container.mu.Unlock()
+	return committed, true
+}
+
+func (b containerSlotBacking) afterSharedCommit(committed []int, working []item.Stack) {
+	if len(committed) > 0 && b.server != nil {
+		b.server.flushContainer(b.container)
+		for _, idx := range committed {
+			b.server.broadcastContainerSlot(b.container, idx, working[idx], b.player)
+		}
+	}
 }
 
 // Get 返回槽位内容。
@@ -1649,7 +1715,11 @@ func (s *Server) broadcastContainerSlot(container *containerState, index int, st
 			return
 		}
 	}
-	viewers := make([]*session, 0, len(container.viewers))
+	var viewersBuf [8]*session
+	viewers := viewersBuf[:0]
+	if len(container.viewers) > len(viewersBuf) {
+		viewers = make([]*session, 0, len(container.viewers))
+	}
 	for viewer := range container.viewers {
 		if viewer != except {
 			viewers = append(viewers, viewer)
@@ -1793,13 +1863,13 @@ func (s *Server) handleContainerClick(player *session, click protocol.ContainerC
 		if container.merchant != nil {
 			backing = merchantSlotBacking{server: s, player: player, container: container}
 		} else if container.furnace != nil {
-			backing = furnaceSlotBacking{player: player, state: container.furnace}
+			backing = furnaceSlotBacking{server: s, player: player, container: container, state: container.furnace}
 		} else if container.hopper != nil {
 			// 漏斗槽位由 hopperState 权威持有（与传输 Tick 共享同一份状态）。
-			backing = hopperSlotBacking{server: s, player: player, state: container.hopper}
+			backing = hopperSlotBacking{server: s, player: player, container: container, state: container.hopper}
 		} else if container.brewing != nil {
 			// 酿造台槽位由 brewingState 权威持有（与酿造 Tick 共享同一份状态）。
-			backing = brewingSlotBacking{server: s, player: player, state: container.brewing}
+			backing = brewingSlotBacking{server: s, player: player, container: container, state: container.brewing}
 		} else {
 			backing = containerSlotBacking{server: s, player: player, container: container}
 		}
@@ -1819,13 +1889,30 @@ func (s *Server) handleContainerClick(player *session, click protocol.ContainerC
 		return
 	}
 
-	before := make([]item.Stack, backing.SlotCount())
+	slotCount := backing.SlotCount()
+	var (
+		beforeBuf  [96]item.Stack
+		workingBuf [96]item.Stack
+		before     []item.Stack
+		working    []item.Stack
+	)
+	if slotCount <= len(beforeBuf) {
+		before = beforeBuf[:slotCount]
+		working = workingBuf[:slotCount]
+	} else {
+		before = make([]item.Stack, slotCount)
+		working = make([]item.Stack, slotCount)
+	}
 	for i := range before {
 		before[i] = backing.Get(i)
 	}
-	working := make([]item.Stack, len(before))
 	copy(working, before)
 	cursor := player.getCursor()
+	var (
+		furnaceAwardXP    bool
+		furnaceXPState    *furnaceState
+		furnaceDropResult item.Stack
+	)
 
 	// 原版 doClick：拖拽进行中收到其他模式的点击时，只重置拖拽状态并丢弃该次点击。
 	if click.Mode != protocol.ClickModeQuickCraft && player.drag != nil {
@@ -1846,7 +1933,8 @@ func (s *Server) handleContainerClick(player *session, click protocol.ContainerC
 			break
 		}
 		if furnace, ok := backing.(furnaceSlotBacking); ok {
-			cursor = s.furnaceResultClick(player, furnace, working, cursor, click)
+			cursor, furnaceAwardXP, furnaceDropResult = s.furnaceResultClick(player, furnace, working, cursor, click)
+			furnaceXPState = furnace.state
 			break
 		}
 		if anvil, ok := backing.(anvilSlotBacking); ok {
@@ -1935,48 +2023,29 @@ func (s *Server) handleContainerClick(player *session, click protocol.ContainerC
 		working[merchantResultSlot] = merchant.OutputFor(working)
 	}
 
-	// 共享容器原子 CAS 提交：持锁校验容器未关闭且本次修改涉及的容器槽位未被并发
-	// 修改（防止多人/漏斗并发点击产生 TOCTOU 刷物或吞物）。冲突时放弃提交并重同步。
-	var committedSharedSlots []int
-	if simple, isShared := backing.(containerSlotBacking); isShared && simple.container != nil {
-		containerSlots := len(simple.container.slots)
-		simple.container.mu.Lock()
-		conflict := simple.container.closed
-		if !conflict {
-			for i := 0; i < containerSlots && i < len(working); i++ {
-				if !working[i].Equal(before[i]) && !simple.container.slots[i].Equal(before[i]) {
-					conflict = true
-					break
-				}
-			}
-		}
-		if conflict {
-			simple.container.mu.Unlock()
+	// 共享容器原子 CAS 提交：持锁校验容器未关闭且本次修改涉及的共享槽位未被并发
+	// 修改（防止多人/漏斗/熔炉/酿造台并发点击产生 TOCTOU 刷物或吞物）。冲突时
+	// 放弃提交（且不发放熔炉经验或丢弃物品）并重同步。
+	sharedCount := 0
+	if atomic, isShared := backing.(atomicCommitBacking); isShared {
+		sharedCount = atomic.sharedSlotCount()
+		committedSharedSlots, ok := atomic.commitShared(before, working)
+		if !ok {
 			s.resyncWindowContents(player, windowID, backing, openContainer)
 			return
 		}
-		for i := 0; i < containerSlots && i < len(working); i++ {
-			if !working[i].Equal(before[i]) {
-				simple.container.slots[i] = working[i]
-				committedSharedSlots = append(committedSharedSlots, i)
-			}
-		}
-		simple.container.mu.Unlock()
-		if len(committedSharedSlots) > 0 {
-			s.flushContainer(simple.container)
-			for _, idx := range committedSharedSlots {
-				s.broadcastContainerSlot(simple.container, idx, working[idx], player)
-			}
-		}
+		atomic.afterSharedCommit(committedSharedSlots, working)
+	}
+	if furnaceAwardXP && furnaceXPState != nil {
+		s.awardFurnaceXP(player, furnaceXPState)
+	}
+	if !furnaceDropResult.IsEmpty() {
+		s.dropFromContainer(player, furnaceDropResult)
 	}
 
 	// 只有真正下发槽位更新时才推进状态号：windowState 必须等于最后发给
 	// 客户端的槽位状态号，否则下一次合法点击会被误判为失步（例如空点击）。
 	stateSent := false
-	sharedCount := 0
-	if simple, isShared := backing.(containerSlotBacking); isShared && simple.container != nil {
-		sharedCount = len(simple.container.slots)
-	}
 	for i := range working {
 		if !working[i].Equal(before[i]) {
 			if !stateSent {

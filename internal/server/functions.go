@@ -168,10 +168,11 @@ func readFunctionDatapack(root string) (map[string][]string, map[string][]string
 		}
 		return nil, nil, err
 	}
+	var budget datapackReadBudget
 	for _, pack := range packs {
 		packPath := filepath.Join(datapacksDir, pack.Name())
 		if pack.IsDir() {
-			if err := readPackData(packPath, functions, rawTags); err != nil {
+			if err := readPackData(packPath, functions, rawTags, &budget); err != nil {
 				return nil, nil, err
 			}
 		} else if isZipDatapackFile(pack.Name()) {
@@ -184,7 +185,7 @@ func readFunctionDatapack(root string) (map[string][]string, map[string][]string
 }
 
 // readPackData 读取单个数据包的 data/<namespace> 目录。
-func readPackData(packDir string, functions, rawTags map[string][]string) error {
+func readPackData(packDir string, functions, rawTags map[string][]string, budget *datapackReadBudget) error {
 	dataDir := filepath.Join(packDir, "data")
 	namespaces, err := os.ReadDir(dataDir)
 	if err != nil {
@@ -193,16 +194,15 @@ func readPackData(packDir string, functions, rawTags map[string][]string) error 
 		}
 		return err
 	}
-	var budget datapackReadBudget
 	for _, namespace := range namespaces {
 		if !namespace.IsDir() {
 			continue
 		}
 		namespaceDir := filepath.Join(dataDir, namespace.Name())
-		if err := readFunctionDirectory(namespaceDir, namespace.Name(), functions, &budget); err != nil {
+		if err := readFunctionDirectory(namespaceDir, namespace.Name(), functions, budget); err != nil {
 			return err
 		}
-		if err := readFunctionTagDirectory(namespaceDir, namespace.Name(), rawTags, &budget); err != nil {
+		if err := readFunctionTagDirectory(namespaceDir, namespace.Name(), rawTags, budget); err != nil {
 			return err
 		}
 	}

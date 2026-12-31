@@ -136,3 +136,147 @@ func BenchmarkCompressPacketFramePooled(b *testing.B) {
 		pf.Release()
 	}
 }
+
+func BenchmarkWritePacket(b *testing.B) {
+	packet := make([]byte, 256)
+	b.SetBytes(int64(len(packet)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		if err := WritePacket(io.Discard, packet); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkReadPacket(b *testing.B) {
+	packet := make([]byte, 256)
+	var framed bytes.Buffer
+	if err := WritePacket(&framed, packet); err != nil {
+		b.Fatal(err)
+	}
+	data := framed.Bytes()
+	reader := bytes.NewReader(nil)
+	b.SetBytes(int64(len(packet)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		reader.Reset(data)
+		got, err := ReadPacket(reader)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if len(got) != len(packet) {
+			b.Fatalf("len = %d, want %d", len(got), len(packet))
+		}
+	}
+}
+
+func BenchmarkEncodeEntityMetadataVillagerData(b *testing.B) {
+	b.ReportAllocs()
+	for b.Loop() {
+		_ = EncodeEntityMetadataVillagerData(42, EntityMetadataVillagerDataIndex, 2, 5, 3)
+	}
+}
+
+func BenchmarkEncodeEntityMetadataEffectParticles(b *testing.B) {
+	colors := []int32{-0x00EEDDCD, -0x00BBAA9A, -0x00887767}
+	b.ReportAllocs()
+	for b.Loop() {
+		_ = EncodeEntityMetadataEffectParticles(42, colors, false)
+	}
+}
+
+func BenchmarkEncodeEntityHeadRotation(b *testing.B) {
+	b.ReportAllocs()
+	for b.Loop() {
+		_ = EncodeEntityHeadRotation(42, 90)
+	}
+}
+
+func BenchmarkEncodeInitializeWorldBorder(b *testing.B) {
+	b.ReportAllocs()
+	for b.Loop() {
+		_ = EncodeInitializeWorldBorder(0, 0, 60000000, 60000000, 0, 29999984, 5, 15)
+	}
+}
+
+func BenchmarkEncodeRespawn(b *testing.B) {
+	spawn := SpawnInfo{
+		DimensionTypeID:  0,
+		DimensionName:    "minecraft:overworld",
+		HashedSeed:       123456789,
+		GameMode:         0,
+		PreviousGameMode: 0xFF,
+		SeaLevel:         63,
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		_ = EncodeRespawn(spawn, 0)
+	}
+}
+
+func BenchmarkEncodeLoginPlay(b *testing.B) {
+	data := LoginPlayData{
+		EntityID:            1,
+		DimensionNames:      []string{"minecraft:overworld", "minecraft:the_nether", "minecraft:the_end"},
+		MaxPlayers:          20,
+		ViewDistance:        10,
+		SimulationDistance:  8,
+		EnableRespawnScreen: true,
+		Spawn: SpawnInfo{
+			DimensionTypeID:  0,
+			DimensionName:    "minecraft:overworld",
+			HashedSeed:       123456789,
+			GameMode:         0,
+			PreviousGameMode: 0xFF,
+			SeaLevel:         63,
+		},
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		_ = EncodeLoginPlay(data)
+	}
+}
+
+func BenchmarkEncodePlayerInfoAddPlayer(b *testing.B) {
+	uuid := [16]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+	props := []GameProfileProperty{
+		{Name: "textures", Value: "eyJ0ZXh0dXJlcyI6e319", Signed: true, Signature: "sigdata1234567890"},
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		_ = EncodePlayerInfoAddPlayer(uuid, "Steve", props)
+	}
+}
+
+func BenchmarkEncodePlayerInfoRemove(b *testing.B) {
+	uuids := [][16]byte{{1}, {2}, {3}, {4}}
+	b.ReportAllocs()
+	for b.Loop() {
+		_ = EncodePlayerInfoRemove(uuids)
+	}
+}
+
+func BenchmarkEncodePlayerChatMessage(b *testing.B) {
+	chat := PlayerChatData{
+		GlobalIndex: 7,
+		SenderUUID:  [16]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16},
+		SenderIndex: 3,
+		Message:     "Hello world, this is a benchmark message!",
+		Timestamp:   1700000000000,
+		Salt:        99999,
+		DisplayName: "Steve",
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		_ = EncodePlayerChatMessage(chat)
+	}
+}
+
+func BenchmarkEncodeSetDefaultSpawnPosition(b *testing.B) {
+	b.ReportAllocs()
+	for b.Loop() {
+		_ = EncodeSetDefaultSpawnPosition("minecraft:overworld", 0, 64, 0, 0, 0)
+	}
+}

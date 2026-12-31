@@ -407,11 +407,36 @@ func (s *Server) tickCrops() {
 	// 先按每方块 3/4096 的概率筛选本帧需要推进的位置，只把选中的键复制到
 	// scratch。草方块等常见方块会大量登记，旧实现对全表逐键复制并逐键查询
 	// 世界/区块，单 tick 成本随已加载地表面积线性增长。
+	speed := s.rules.randomTickSpeedValue()
+	var (
+		crops     []containerKey
+		farmlands []containerKey
+		copper    []containerKey
+		entries   []farmSectionEntry
+	)
 	s.farmMu.RLock()
-	crops := s.selectFarmTicks(&s.farmCropScratch, s.crops)
-	farmlands := s.selectFarmTicks(&s.farmFarmlandScratch, s.farmlands)
-	copper := s.selectFarmTicks(&s.farmCopperScratch, s.copperBlocks)
+	hasRandom := len(s.crops) > 0 || len(s.farmlands) > 0 || len(s.copperBlocks) > 0
+	if hasRandom && speed > 0 {
+		rngState := s.nextRandom()
+		crops, rngState = s.selectFarmTicksWithState(&s.farmCropScratch, s.crops, speed, rngState)
+		farmlands, rngState = s.selectFarmTicksWithState(&s.farmFarmlandScratch, s.farmlands, speed, rngState)
+		copper, _ = s.selectFarmTicksWithState(&s.farmCopperScratch, s.copperBlocks, speed, rngState)
+	} else {
+		s.farmCropScratch = s.farmCropScratch[:0]
+		s.farmFarmlandScratch = s.farmFarmlandScratch[:0]
+		s.farmCopperScratch = s.farmCopperScratch[:0]
+	}
+	if speed > 0 && len(s.randomTickSections) > 0 {
+		entries = s.randomSectionScratch[:0]
+		for section, chunk := range s.randomTickSections {
+			entries = append(entries, farmSectionEntry{section: section, chunk: chunk})
+		}
+		s.randomSectionScratch = entries[:0]
+	}
 	s.farmMu.RUnlock()
+	if len(crops) == 0 && len(farmlands) == 0 && len(copper) == 0 && len(entries) == 0 {
+		return
+	}
 	// 随机刻只推进模拟距离内的位置；没有玩家时（测试/控制台预热）保留
 	// 旧的确定性路径，避免离线测试与生成工具被距离过滤。
 	players := s.playerSnapshot()
@@ -452,7 +477,9 @@ func (s *Server) tickCrops() {
 			s.tickCopperAt(key)
 		}
 	}
-	s.tickSampledSections(players)
+	if len(entries) > 0 {
+		s.tickSampledSectionsWithEntries(players, int(speed), entries)
+	}
 }
 
 // randomTickSampleTable 把方块状态 ID 映射到 section 抽样的随机刻种类：
@@ -520,6 +547,10 @@ func (s *Server) tickSampledSections(players []*session) {
 	if len(entries) == 0 {
 		return
 	}
+	s.tickSampledSectionsWithEntries(players, speed, entries)
+}
+
+func (s *Server) tickSampledSectionsWithEntries(players []*session, speed int, entries []farmSectionEntry) {
 	if s.deterministicOrder {
 		slices.SortFunc(entries, func(left, right farmSectionEntry) int {
 			a, b := left.section, right.section
@@ -629,26 +660,35 @@ func grassInSimulation(players []*session, key containerKey, limitSq float64) bo
 // 选出本帧要推进的位置，并写入复用的临时切片（tick 单线程持有，避免每帧
 // 重新分配）。调用方需持有 farmMu 读锁。
 func (s *Server) selectFarmTicks(dst *[]containerKey, source map[containerKey]struct{}) []containerKey {
-	out := (*dst)[:0]
 	speed := s.rules.randomTickSpeedValue()
 	if len(source) == 0 || speed <= 0 {
+		*dst = (*dst)[:0]
+		return *dst
+	}
+	out, _ := s.selectFarmTicksWithState(dst, source, speed, s.nextRandom())
+	return out
+}
+
+func (s *Server) selectFarmTicksWithState(dst *[]containerKey, source map[containerKey]struct{}, speed int32, state uint64) ([]containerKey, uint64) {
+	out := (*dst)[:0]
+	if len(source) == 0 || speed <= 0 {
 		*dst = out
-		return out
+		return out, state
 	}
 	threshold := uint64(speed)
-	state := s.nextRandom()
+	always := threshold >= cropRandomTickDenominator
 	for key := range source {
 		state += 0x9e3779b97f4a7c15
 		z := state
 		z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9
 		z = (z ^ (z >> 27)) * 0x94d049bb133111eb
 		z ^= z >> 31
-		if threshold >= cropRandomTickDenominator || z%cropRandomTickDenominator < threshold {
+		if always || (z&(cropRandomTickDenominator-1)) < threshold {
 			out = append(out, key)
 		}
 	}
 	*dst = out
-	return out
+	return out, state
 }
 
 // tickCropAt 对单个已登记作物位置执行一次随机刻。
@@ -666,7 +706,7 @@ func (s *Server) tickSampledFarmBlockAt(key containerKey) {
 // 逐方块作物表中移除（玩家种植的作物/耕地路径）。
 func (s *Server) tickFarmBlockAt(key containerKey, unregister bool) {
 	w := s.worldFor(key.dim)
-	if w == nil || !w.ChunkLoaded(key.x, key.z) {
+	if w == nil {
 		if unregister {
 			s.unregisterCrop(key.dim, key.x, key.y, key.z)
 		}
@@ -679,22 +719,23 @@ func (s *Server) tickFarmBlockAt(key containerKey, unregister bool) {
 		}
 		return
 	}
+	name, hasName := s.blockNameOf(state)
 	// 海龟蛋不是作物，但复用同一张随机刻登记表推进孵化。
-	if name, ok := s.blockNameOf(state); ok && name == turtleEggBlockName {
-		s.turtleEggRandomTick(w, key.dim, key.x, key.y, key.z, state)
-		return
-	}
-	if name, ok := s.blockNameOf(state); ok && name == cactusBlockName {
-		s.cactusRandomTick(w, key.dim, key.x, key.y, key.z, state)
-		return
-	}
-	if name, ok := s.blockNameOf(state); ok && name == bambooBlockName {
-		s.bambooRandomTick(w, key.dim, key.x, key.y, key.z, state)
-		return
-	}
-	if name, ok := s.blockNameOf(state); ok && name == kelpBlockName {
-		s.kelpRandomTick(w, key.dim, key.x, key.y, key.z, state)
-		return
+	if hasName {
+		switch name {
+		case turtleEggBlockName:
+			s.turtleEggRandomTick(w, key.dim, key.x, key.y, key.z, state)
+			return
+		case cactusBlockName:
+			s.cactusRandomTick(w, key.dim, key.x, key.y, key.z, state)
+			return
+		case bambooBlockName:
+			s.bambooRandomTick(w, key.dim, key.x, key.y, key.z, state)
+			return
+		case kelpBlockName:
+			s.kelpRandomTick(w, key.dim, key.x, key.y, key.z, state)
+			return
+		}
 	}
 	if !isGrowableCropState(state) {
 		// 已被破坏或替换（玩家收割、活塞推动、流体冲走等）。
@@ -707,54 +748,46 @@ func (s *Server) tickFarmBlockAt(key containerKey, unregister bool) {
 		next uint16
 		grew bool
 	)
-	name, hasName := s.blockNameOf(state)
-	if hasName && (name == grassBlockName || name == myceliumBlockName) {
-		s.spreadingDirtTick(w, key.dim, key.x, key.y, key.z, state)
-		return
-	}
-	if hasName && (name == crimsonNyliumBlockName || name == warpedNyliumBlockName) {
-		s.nyliumRandomTick(w, key.dim, key.x, key.y, key.z)
-		return
-	}
-	if hasName && isSaplingBlockName(name) {
-		s.tickSaplingAt(w, key, name)
-		return
-	}
-	if hasName && name == pitcherCropName {
-		s.tickPitcherAt(w, key, state)
-		return
-	}
-	if hasName && name == chorusFlowerName {
-		s.tickChorusAt(w, key, state)
-		return
-	}
-	if hasName && name == sugarCaneBlockName {
-		s.tickSugarCaneAt(w, key, state)
-		return
-	}
-	if hasName && (name == caveVinesBlockName || name == caveVinesPlantBlockName) {
-		s.tickCaveVinesAt(w, key, state, name)
-		return
-	}
-	if hasName && name == vineBlockName {
-		s.tickVineAt(w, key, state)
-		return
-	}
-	if hasName && name == weepingVinesBlockName {
-		s.tickWeepingVinesAt(w, key, state)
-		return
-	}
-	if hasName && name == twistingVinesBlockName {
-		s.tickTwistingVinesAt(w, key, state)
-		return
-	}
-	if hasName && name == buddingAmethystName {
-		s.tickBuddingAmethystAt(w, key)
-		return
-	}
-	if hasName && name == pointedDripstoneBlockName {
-		s.tickPointedDripstoneAt(w, key, state)
-		return
+	if hasName {
+		switch name {
+		case grassBlockName, myceliumBlockName:
+			s.spreadingDirtTick(w, key.dim, key.x, key.y, key.z, state)
+			return
+		case crimsonNyliumBlockName, warpedNyliumBlockName:
+			s.nyliumRandomTick(w, key.dim, key.x, key.y, key.z)
+			return
+		case pitcherCropName:
+			s.tickPitcherAt(w, key, state)
+			return
+		case chorusFlowerName:
+			s.tickChorusAt(w, key, state)
+			return
+		case sugarCaneBlockName:
+			s.tickSugarCaneAt(w, key, state)
+			return
+		case caveVinesBlockName, caveVinesPlantBlockName:
+			s.tickCaveVinesAt(w, key, state, name)
+			return
+		case vineBlockName:
+			s.tickVineAt(w, key, state)
+			return
+		case weepingVinesBlockName:
+			s.tickWeepingVinesAt(w, key, state)
+			return
+		case twistingVinesBlockName:
+			s.tickTwistingVinesAt(w, key, state)
+			return
+		case buddingAmethystName:
+			s.tickBuddingAmethystAt(w, key)
+			return
+		case pointedDripstoneBlockName:
+			s.tickPointedDripstoneAt(w, key, state)
+			return
+		}
+		if isSaplingBlockName(name) {
+			s.tickSaplingAt(w, key, name)
+			return
+		}
 	}
 	switch {
 	case hasName && name == sweetBerryBushName:
@@ -780,7 +813,7 @@ func (s *Server) tickFarmBlockAt(key containerKey, unregister bool) {
 // tickFarmlandAt 对单个已登记耕地方块执行一次随机刻（原版 FarmBlock.randomTick）。
 func (s *Server) tickFarmlandAt(key containerKey) {
 	w := s.worldFor(key.dim)
-	if w == nil || !w.ChunkLoaded(key.x, key.z) {
+	if w == nil {
 		s.unregisterFarmland(key.dim, key.x, key.y, key.z)
 		return
 	}

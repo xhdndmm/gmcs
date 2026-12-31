@@ -162,7 +162,7 @@ func (s *session) syncChunks(centerX, centerZ int) error {
 
 	// 按由近到远的环序收集尚未发送的区块：单次持锁 + O(radius²) 环周遍历
 	// （保持与原三重循环完全一致的顺序，同时把锁次数从 O(radius²) 降为 1）。
-	missing := make([]world.ChunkPos, 0, (2*radius+1)*(2*radius+1))
+	missing := make([]world.ChunkPos, 0, (2*radius+3)*(2*radius+3))
 	s.chunkMu.Lock()
 	if _, ok := s.sentChunks[world.ChunkPos{X: centerX, Z: centerZ}]; !ok {
 		missing = append(missing, world.ChunkPos{X: centerX, Z: centerZ})
@@ -421,22 +421,29 @@ func (s *session) streamChunks(gen uint64, dim world.Dimension) {
 		default:
 		}
 		s.chunkMu.Lock()
-		if s.chunkQueueHead >= len(s.chunkQueue) {
-			s.chunkQueue = s.chunkQueue[:0]
-			s.chunkQueueHead = 0
-			s.chunkStreamActive = false
-			cleared = true
-			s.chunkMu.Unlock()
-			return
+		var pos world.ChunkPos
+		alreadySent := false
+		for {
+			if s.chunkQueueHead >= len(s.chunkQueue) {
+				s.chunkQueue = s.chunkQueue[:0]
+				s.chunkQueueHead = 0
+				s.chunkStreamActive = false
+				cleared = true
+				s.chunkMu.Unlock()
+				return
+			}
+			if gen != s.chunkStreamGen || dim != s.chunkStreamDim {
+				gen = s.chunkStreamGen
+				dim = s.chunkStreamDim
+				gameWorld = s.server.worldFor(dim)
+				prefetchCountdown = 0
+			}
+			pos = s.chunkQueue[s.chunkQueueHead]
+			s.chunkQueueHead++
+			if _, alreadySent = s.sentChunks[pos]; !alreadySent {
+				break
+			}
 		}
-		if gen != s.chunkStreamGen || dim != s.chunkStreamDim {
-			gen = s.chunkStreamGen
-			dim = s.chunkStreamDim
-			gameWorld = s.server.worldFor(dim)
-			prefetchCountdown = 0
-		}
-		pos := s.chunkQueue[s.chunkQueueHead]
-		s.chunkQueueHead++
 		aheadBuf = aheadBuf[:0]
 		if prefetchCountdown <= 0 {
 			rem := s.chunkQueue[s.chunkQueueHead:]
@@ -453,9 +460,6 @@ func (s *session) streamChunks(gen uint64, dim world.Dimension) {
 
 		if len(aheadBuf) > 0 {
 			gameWorld.Prefetch(aheadBuf)
-		}
-		if s.chunkSent(pos) {
-			continue
 		}
 		// 当前要发送的区块高于后续远景预取，避免它排在旧队列尾部。
 		var prioPos [1]world.ChunkPos
@@ -1029,6 +1033,12 @@ func (s *Server) dropFurnacesInChunks(dim world.Dimension, unloaded []world.Chun
 	if len(unloaded) == 0 {
 		return
 	}
+	s.furnaceMu.Lock()
+	empty := len(s.furnaces) == 0
+	s.furnaceMu.Unlock()
+	if empty {
+		return
+	}
 	chunks := unloadedChunkSet(unloaded)
 	// 先快照打开的容器，避免持有 furnaceMu 时再取 containerMu（锁顺序）。
 	s.containerMu.Lock()
@@ -1056,6 +1066,12 @@ func (s *Server) dropFurnacesInChunks(dim world.Dimension, unloaded []world.Chun
 // dropBrewingsInChunks 丢弃已卸载区块的酿造台运行时状态（规则同熔炉）。
 func (s *Server) dropBrewingsInChunks(dim world.Dimension, unloaded []world.ChunkPos) {
 	if len(unloaded) == 0 {
+		return
+	}
+	s.brewingMu.Lock()
+	empty := len(s.brewings) == 0
+	s.brewingMu.Unlock()
+	if empty {
 		return
 	}
 	chunks := unloadedChunkSet(unloaded)
@@ -1087,8 +1103,12 @@ func (s *Server) dropCompostersInChunks(dim world.Dimension, unloaded []world.Ch
 	if len(unloaded) == 0 {
 		return
 	}
-	chunks := unloadedChunkSet(unloaded)
 	s.composterMu.Lock()
+	if len(s.composterDue) == 0 {
+		s.composterMu.Unlock()
+		return
+	}
+	chunks := unloadedChunkSet(unloaded)
 	for key := range s.composterDue {
 		if key.dim != dim {
 			continue

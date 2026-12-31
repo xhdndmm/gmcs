@@ -133,6 +133,8 @@ const (
 	maxScoreboardTeams   = 1024
 	maxTeamNameLength    = 64
 	maxTeamDisplayLength = 128
+	maxTeamAffixLength   = 128
+	maxTeamMembers       = 4096
 )
 
 func (s *Server) handleTeamAdd(player *session, fields []string) {
@@ -243,6 +245,9 @@ func (s *Server) handleTeamJoin(player *session, source commandSource, fields []
 		if _, exists := team.members[member]; exists {
 			continue
 		}
+		if len(team.members) >= maxTeamMembers {
+			break
+		}
 		for otherName, other := range s.teams {
 			if otherName == name {
 				continue
@@ -349,10 +354,25 @@ func (s *Server) handleTeamModify(player *session, fields []string) {
 			player.tryWrite(protocol.EncodeSystemChat("显示名不能为空。"))
 			return
 		}
+		if len(value) > maxTeamDisplayLength {
+			s.scoreboardMu.Unlock()
+			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("队伍显示名过长（最多 %d 字节）。", maxTeamDisplayLength)))
+			return
+		}
 		team.display = value
 	case "prefix":
+		if len(value) > maxTeamAffixLength {
+			s.scoreboardMu.Unlock()
+			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("队伍前缀过长（最多 %d 字节）。", maxTeamAffixLength)))
+			return
+		}
 		team.prefix = value
 	case "suffix":
+		if len(value) > maxTeamAffixLength {
+			s.scoreboardMu.Unlock()
+			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("队伍后缀过长（最多 %d 字节）。", maxTeamAffixLength)))
+			return
+		}
 		team.suffix = value
 	case "color":
 		color, ok := teamColorID(value)

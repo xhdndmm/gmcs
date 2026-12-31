@@ -122,10 +122,12 @@ func (s *session) runPlay() {
 		return
 	}
 
-	packets = [][]byte{
+	visible := s.server.markVisiblePlayersForJoin(s, others, dim, x, z)
+	packets = make([][]byte, 0, 16+len(others)*2+len(visible)*4)
+	packets = append(packets,
 		protocol.EncodeSynchronizePlayerPosition(s.teleportID.Load(), x, y, z, 0, 0, 0, yaw, pitch),
 		protocol.EncodePlayerInfoAddPlayer(s.uuid, s.name, s.profileProperties),
-	}
+	)
 	for _, other := range others {
 		packets = append(packets, protocol.EncodePlayerInfoAddPlayer(other.uuid, other.name, other.profileProperties))
 	}
@@ -135,7 +137,6 @@ func (s *session) runPlay() {
 			packets = append(packets, protocol.EncodePlayerInfoChatSession(other.uuid, *session))
 		}
 	}
-	visible := s.server.markVisiblePlayersForJoin(s, others, dim, x, z)
 	for _, other := range visible {
 		// 其他玩家已在世界中的实体（皮肤来自上面的玩家列表档案属性；
 		// 动态元数据包含皮肤层、主手、姿态、共享 flags 与 living flags）。
@@ -250,12 +251,24 @@ func (s *session) setSelectedHotbarSlot(slot int) {
 // inventoryContentPacket 返回玩家物品栏窗口（窗口 0）的完整内容包。
 func (s *session) inventoryContentPacket() []byte {
 	backing := craftSlotBacking{player: s, state: s.invCraftState(), windowZero: true}
-	slots := make([][]byte, 0, backing.SlotCount())
-	for i := range backing.SlotCount() {
-		slots = append(slots, backing.Get(i).AppendSlot(nil))
+	count := backing.SlotCount()
+	buf := make([]byte, 0, count*2+2)
+	type span struct{ start, end int }
+	spans := make([]span, count)
+	for i := range count {
+		start := len(buf)
+		buf = backing.Get(i).AppendSlot(buf)
+		spans[i] = span{start: start, end: len(buf)}
+	}
+	cursorStart := len(buf)
+	buf = s.getCursor().AppendSlot(buf)
+	cursor := buf[cursorStart:]
+	slots := make([][]byte, count)
+	for i, sp := range spans {
+		slots[i] = buf[sp.start:sp.end]
 	}
 	return protocol.EncodeContainerSetContent(
-		protocol.PlayerInventoryWindowID, s.windowState, slots, s.getCursor().AppendSlot(nil))
+		protocol.PlayerInventoryWindowID, s.windowState, slots, cursor)
 }
 
 // giveStartingItems 把配置中的初始物品发放到快捷栏，返回同步给客户端的数据包。
@@ -525,7 +538,7 @@ func (s *session) playReadLoop() {
 			// 客户端回报期望的每 tick 区块数；流 worker 按该速率限制 50ms
 			// 窗口内的区块发送量。
 			if rate, err := protocol.ParseChunkBatchReceived(packet); err == nil {
-				if rate < 0 || rate > 256 {
+				if math.IsNaN(float64(rate)) || math.IsInf(float64(rate), 0) || rate < 0 || rate > 256 {
 					rate = 0
 				}
 				s.desiredChunksPerTick.Store(math.Float32bits(rate))
@@ -605,9 +618,12 @@ func (s *session) playReadLoop() {
 			if err != nil {
 				continue
 			}
-			components := make([]item.RawComponent, 0, len(slot.Components))
-			for _, component := range slot.Components {
-				components = append(components, item.RawComponent{ID: component.ID, Data: component.Data})
+			var components []item.RawComponent
+			if len(slot.Components) > 0 {
+				components = make([]item.RawComponent, 0, len(slot.Components))
+				for _, component := range slot.Components {
+					components = append(components, item.RawComponent{ID: component.ID, Data: component.Data})
+				}
 			}
 			s.server.handleSetCreativeSlot(s, slot.Slot, slot.ItemID, slot.Count, slot.PotionID, components)
 		case protocol.PlayServerboundPacketIDSignUpdate:
@@ -639,6 +655,9 @@ func (s *session) playReadLoop() {
 				s.handleSpectate(target)
 			}
 		case protocol.PlayServerboundPacketIDSelectTrade:
+			if !s.actionBudget.allow(time.Now(), actionRate, actionBurst) {
+				continue // 交易选择洪泛：静默丢弃
+			}
 			if index, err := protocol.ParseSelectTrade(packet); err == nil {
 				s.server.handleSelectTrade(s, index)
 			}
@@ -1605,10 +1624,9 @@ func validUsername(name string) bool {
 	if len(name) == 0 || len(name) > 16 {
 		return false
 	}
-	for _, r := range name {
-		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '_':
-		default:
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') {
 			return false
 		}
 	}

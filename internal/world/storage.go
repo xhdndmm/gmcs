@@ -9,9 +9,11 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -54,9 +56,18 @@ func openRegion(path string) (*regionFileEntry, error) {
 		entry.refs++
 		return entry, nil
 	}
-	file, err := os.Open(path)
+	file, err := openReadNoFollow(path)
 	if err != nil {
 		return nil, err
+	}
+	info, err := file.Stat()
+	if err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		_ = file.Close()
+		return nil, fmt.Errorf("拒绝打开非普通区域文件 %s", path)
 	}
 	entry := &regionFileEntry{path: path, file: file, refs: 1}
 	regionCache.entries[path] = regionCache.order.PushFront(entry)
@@ -235,10 +246,48 @@ func regionSlot(x, z int) int {
 	return (x & (regionSize - 1)) + (z&(regionSize-1))*regionSize
 }
 
+// regionFilePath 构造区域文件路径，避免热路径上的 fmt.Sprintf 与 filepath.Join 额外分配。
+func regionFilePath(dir string, rx, rz int) string {
+	if dir == "" {
+		var buf [64]byte
+		b := append(buf[:0], 'r', '.')
+		b = strconv.AppendInt(b, int64(rx), 10)
+		b = append(b, '.')
+		b = strconv.AppendInt(b, int64(rz), 10)
+		b = append(b, ".mca"...)
+		return string(b)
+	}
+	var buf [256]byte
+	// 最长文件名部分 r.-2147483648.-2147483648.mca + sep ≈ 30 字节。
+	if len(dir)+32 <= len(buf) {
+		b := append(buf[:0], dir...)
+		if !os.IsPathSeparator(dir[len(dir)-1]) {
+			b = append(b, filepath.Separator)
+		}
+		b = append(b, 'r', '.')
+		b = strconv.AppendInt(b, int64(rx), 10)
+		b = append(b, '.')
+		b = strconv.AppendInt(b, int64(rz), 10)
+		b = append(b, ".mca"...)
+		return string(b)
+	}
+	b := make([]byte, 0, len(dir)+32)
+	b = append(b, dir...)
+	if !os.IsPathSeparator(dir[len(dir)-1]) {
+		b = append(b, filepath.Separator)
+	}
+	b = append(b, 'r', '.')
+	b = strconv.AppendInt(b, int64(rx), 10)
+	b = append(b, '.')
+	b = strconv.AppendInt(b, int64(rz), 10)
+	b = append(b, ".mca"...)
+	return string(b)
+}
+
 // regionPath 返回区块所在区域文件的路径。
 // 算术右移对负数即向下取整除法，负坐标区域文件名为 r.-1.-1.mca 形式。
 func regionPath(dir string, x, z int) string {
-	return filepath.Join(dir, fmt.Sprintf("r.%d.%d.mca", x>>regionShift, z>>regionShift))
+	return regionFilePath(dir, x>>regionShift, z>>regionShift)
 }
 
 // loadChunkPayload 读取单个区块的负载（已解压）；区块不存在时返回 (nil, nil)。
@@ -418,21 +467,82 @@ var (
 	}
 )
 
+type regionSlotPayload struct {
+	slot    int
+	payload []byte
+}
+
+func sortRegionSlots(slots []regionSlotPayload) {
+	if len(slots) <= 1 {
+		return
+	}
+	if len(slots) <= 32 {
+		for i := 1; i < len(slots); i++ {
+			cur := slots[i]
+			j := i - 1
+			for j >= 0 && slots[j].slot > cur.slot {
+				slots[j+1] = slots[j]
+				j--
+			}
+			slots[j+1] = cur
+		}
+		return
+	}
+	sort.Slice(slots, func(i, j int) bool { return slots[i].slot < slots[j].slot })
+}
+
+// openRegionForSave 获取旧区域文件句柄用于读取头部：若缓存中已有则复用引用，
+// 否则直接 os.Open，避免为随后会被 dropRegion 淘汰的句柄分配缓存节点。
+func openRegionForSave(path string) (*os.File, *regionFileEntry, error) {
+	regionCache.mu.Lock()
+	if elem, ok := regionCache.entries[path]; ok {
+		entry := elem.Value.(*regionFileEntry)
+		entry.refs++
+		regionCache.mu.Unlock()
+		return entry.file, entry, nil
+	}
+	regionCache.mu.Unlock()
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	return file, nil, nil
+}
+
 // saveRegion 以 copy-on-write + sidecar 日志增量更新区域文件：
 // 新负载写入旧头部未引用的扇区，提交头部后旧扇区自然变成空闲区，
 // 后续保存可复用；文件末尾的空闲扇区在提交后 truncate 回收。
 func saveRegion(path string, payloads map[int][]byte) error {
+	if len(payloads) == 0 {
+		lock := regionLock(path)
+		lock.Lock()
+		defer lock.Unlock()
+		return recoverRegion(path)
+	}
+	var slotsStack [32]regionSlotPayload
+	slots := slotsStack[:0]
+	if len(payloads) > len(slotsStack) {
+		slots = make([]regionSlotPayload, 0, len(payloads))
+	}
+	for slot, payload := range payloads {
+		slots = append(slots, regionSlotPayload{slot: slot, payload: payload})
+	}
+	return saveRegionSlots(path, slots)
+}
+
+func saveRegionSlots(path string, slots []regionSlotPayload) error {
 	lock := regionLock(path)
 	lock.Lock()
 	defer lock.Unlock()
-	if err := recoverRegion(path); err != nil {
+	journal := regionJournalPath(path)
+	if err := recoverRegionAt(path, journal); err != nil {
 		return err
 	}
-	if len(payloads) == 0 {
+	if len(slots) == 0 {
 		return nil
 	}
 
-	oldEntry, err := openRegion(path)
+	oldFile, oldEntry, err := openRegionForSave(path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
@@ -440,18 +550,19 @@ func saveRegion(path string, payloads map[int][]byte) error {
 	clear(headerPtr[:])
 	defer regionHeaderPool.Put(headerPtr)
 	var (
-		oldFile  *os.File
 		fileSize int64
 		header   = headerPtr[:]
 	)
-	if oldEntry != nil {
-		defer oldEntry.release()
-		oldFile = oldEntry.file
-		info, err := oldFile.Stat()
+	if oldFile != nil {
+		if oldEntry != nil {
+			defer oldEntry.release()
+		} else {
+			defer oldFile.Close()
+		}
+		fileSize, err = oldFile.Seek(0, io.SeekEnd)
 		if err != nil {
 			return err
 		}
-		fileSize = info.Size()
 		if fileSize < int64(regionHeaderSize) {
 			return fmt.Errorf("区域文件 %s 长度 %d 小于头部", path, fileSize)
 		}
@@ -469,28 +580,21 @@ func saveRegion(path string, payloads map[int][]byte) error {
 		nextSector = headerSectors
 	}
 
-	var slotsStack [32]int
-	slots := slotsStack[:0]
-	if len(payloads) > len(slotsStack) {
-		slots = make([]int, 0, len(payloads))
-	}
-	for slot := range payloads {
+	totalWriteBytes := 0
+	for i := range slots {
+		slot := slots[i].slot
 		if slot < 0 || slot >= regionSize*regionSize {
 			return fmt.Errorf("区域 %s 槽位 %d 越界", path, slot)
 		}
-		slots = append(slots, slot)
-	}
-	sort.Ints(slots)
-
-	totalWriteBytes := 0
-	for _, slot := range slots {
-		stored := 5 + len(payloads[slot])
+		stored := 5 + len(slots[i].payload)
 		sectorCount := (stored + sectorSize - 1) / sectorSize
 		if sectorCount == 0 || sectorCount > 255 {
-			return fmt.Errorf("区域文件 %s 槽位 %d 的区块负载过大（压缩后 %d 字节）", path, slot, len(payloads[slot]))
+			return fmt.Errorf("区域文件 %s 槽位 %d 的区块负载过大（压缩后 %d 字节）", path, slot, len(slots[i].payload))
 		}
 		totalWriteBytes += sectorCount * sectorSize
 	}
+	sortRegionSlots(slots)
+
 	sectorBufPtr := regionSectorBufPool.Get().(*[]byte)
 	sectorBuf := *sectorBufPtr
 	if cap(sectorBuf) < totalWriteBytes {
@@ -506,17 +610,28 @@ func saveRegion(path string, payloads map[int][]byte) error {
 	}()
 
 	now := uint32(time.Now().Unix())
-	var writesStack [8]regionWrite
+	var writesStack [32]regionWrite
 	var writes []regionWrite
 	if len(slots) <= len(writesStack) {
 		writes = writesStack[:0]
 	} else {
 		writes = make([]regionWrite, 0, len(slots))
 	}
+	var applyWritesStack [32]regionWrite
+	var applyWrites []regionWrite
+	if len(slots) <= len(applyWritesStack) {
+		applyWrites = applyWritesStack[:0]
+	} else {
+		applyWrites = make([]regionWrite, 0, len(slots))
+	}
 	bufPos := 0
+	applyRunStartOffset := int64(0)
+	applyRunStartBuf := 0
+	applyRunLen := 0
 	firstFree := headerSectors
-	for _, slot := range slots {
-		payload := payloads[slot]
+	for i := range slots {
+		slot := slots[i].slot
+		payload := slots[i].payload
 		total := 1 + len(payload)
 		stored := 4 + total
 		sectorCount := (stored + sectorSize - 1) / sectorSize
@@ -537,8 +652,8 @@ func saveRegion(path string, payloads map[int][]byte) error {
 		if start < headerSectors || start+sectorCount > maxRegionSectors {
 			return fmt.Errorf("区域文件 %s 槽位 %d 的扇区分配无效", path, slot)
 		}
-		for i := 0; i < sectorCount; i++ {
-			used[start+i] = true
+		for j := 0; j < sectorCount; j++ {
+			used[start+j] = true
 		}
 		end := uint32(start + sectorCount)
 		if end > maxUsed {
@@ -549,25 +664,45 @@ func saveRegion(path string, payloads map[int][]byte) error {
 		}
 		nBytes := sectorCount * sectorSize
 		data := sectorBuf[bufPos : bufPos+nBytes]
-		bufPos += nBytes
+		fileOffset := int64(start) * sectorSize
 		binary.BigEndian.PutUint32(data[:4], uint32(total))
 		data[4] = 2 // zlib
 		copy(data[5:], payload)
 		clear(data[5+len(payload):])
-		writes = append(writes, regionWrite{offset: int64(start) * sectorSize, data: data})
+		writes = append(writes, regionWrite{offset: fileOffset, data: data})
+		if applyRunLen > 0 && applyRunStartOffset+int64(applyRunLen) == fileOffset {
+			applyRunLen += nBytes
+		} else {
+			if applyRunLen > 0 {
+				applyWrites = append(applyWrites, regionWrite{
+					offset: applyRunStartOffset,
+					data:   sectorBuf[applyRunStartBuf : applyRunStartBuf+applyRunLen],
+				})
+			}
+			applyRunStartOffset = fileOffset
+			applyRunStartBuf = bufPos
+			applyRunLen = nBytes
+		}
+		bufPos += nBytes
 
 		binary.BigEndian.PutUint32(header[slot*4:], uint32(start)<<8|uint32(sectorCount))
 		binary.BigEndian.PutUint32(header[regionSize*regionSize*4+slot*4:], now)
 	}
+	if applyRunLen > 0 {
+		applyWrites = append(applyWrites, regionWrite{
+			offset: applyRunStartOffset,
+			data:   sectorBuf[applyRunStartBuf : applyRunStartBuf+applyRunLen],
+		})
+	}
 	finalSize := int64(maxUsed) * sectorSize
-	if err := writeRegionJournal(path, header, finalSize, writes); err != nil {
+	if err := writeRegionJournalAt(path, journal, header, finalSize, writes); err != nil {
 		return fmt.Errorf("写入区域日志 %s: %w", path, err)
 	}
-	if err := applyRegionJournal(path, header, finalSize, writes); err != nil {
+	if err := applyRegionJournal(path, header, finalSize, applyWrites); err != nil {
 		// 保留日志，下一次读取/保存会重放。
 		return fmt.Errorf("应用区域日志 %s: %w", path, err)
 	}
-	if err := os.Remove(regionJournalPath(path)); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := os.Remove(journal); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("删除区域日志 %s: %w", path, err)
 	}
 	// 不在这里再同步目录：若删除目录项未持久化，崩溃后残留的日志重放
@@ -612,32 +747,57 @@ func SavePayloads(dir string, payloads map[ChunkPos][]byte) error {
 	if len(payloads) == 0 {
 		return nil
 	}
+	if len(payloads) == 1 {
+		for pos, payload := range payloads {
+			single := [1]regionSlotPayload{{slot: regionSlot(pos.X, pos.Z), payload: payload}}
+			return saveRegionSlots(regionFilePath(dir, pos.X>>regionShift, pos.Z>>regionShift), single[:])
+		}
+	}
 	type regionCoord struct{ x, z int }
-	byCoord := make(map[regionCoord]map[int][]byte)
+	var (
+		firstRC    regionCoord
+		hasFirst   bool
+		slotsStack [32]regionSlotPayload
+		singleList = slotsStack[:0]
+		byCoord    map[regionCoord][]regionSlotPayload
+	)
 	for pos, payload := range payloads {
 		rc := regionCoord{x: pos.X >> regionShift, z: pos.Z >> regionShift}
-		slots := byCoord[rc]
-		if slots == nil {
-			slots = make(map[int][]byte)
-			byCoord[rc] = slots
+		item := regionSlotPayload{slot: regionSlot(pos.X, pos.Z), payload: payload}
+		if byCoord == nil {
+			if !hasFirst {
+				firstRC = rc
+				hasFirst = true
+				singleList = append(singleList, item)
+				continue
+			}
+			if rc == firstRC {
+				singleList = append(singleList, item)
+				continue
+			}
+			byCoord = make(map[regionCoord][]regionSlotPayload)
+			byCoord[firstRC] = singleList
 		}
-		slots[regionSlot(pos.X, pos.Z)] = payload
+		byCoord[rc] = append(byCoord[rc], item)
+	}
+	if byCoord == nil {
+		return saveRegionSlots(regionFilePath(dir, firstRC.x, firstRC.z), singleList)
 	}
 	type regionJob struct {
 		path  string
-		slots map[int][]byte
+		slots []regionSlotPayload
 	}
 	jobList := make([]regionJob, 0, len(byCoord))
 	for rc, slots := range byCoord {
 		jobList = append(jobList, regionJob{
-			path:  filepath.Join(dir, fmt.Sprintf("r.%d.%d.mca", rc.x, rc.z)),
+			path:  regionFilePath(dir, rc.x, rc.z),
 			slots: slots,
 		})
 	}
 	// 固定顺序便于诊断；并行只改变 I/O 调度，不改变每个区域的内容。
 	sort.Slice(jobList, func(i, j int) bool { return jobList[i].path < jobList[j].path })
 	if len(jobList) == 1 {
-		return saveRegion(jobList[0].path, jobList[0].slots)
+		return saveRegionSlots(jobList[0].path, jobList[0].slots)
 	}
 	workers := maxConcurrentRegionSaves
 	if workers > len(jobList) {
@@ -652,7 +812,7 @@ func SavePayloads(dir string, payloads map[ChunkPos][]byte) error {
 		go func() {
 			defer wg.Done()
 			for job := range jobs {
-				if err := saveRegion(job.path, job.slots); err != nil {
+				if err := saveRegionSlots(job.path, job.slots); err != nil {
 					errMu.Lock()
 					if firstErr == nil {
 						firstErr = err
@@ -1072,11 +1232,11 @@ func writeCompactSectionNonUniform(dst []byte, offset int, st *sectionStorage) i
 	if st.bits == 16 {
 		dst[offset] = 16
 		offset++
-		for _, word := range st.data {
-			binary.LittleEndian.PutUint64(dst[offset:], word)
-			offset += 8
+		out := dst[offset : offset+len(st.data)*8]
+		for i, word := range st.data {
+			binary.LittleEndian.PutUint64(out[i*8:], word)
 		}
-		return offset
+		return offset + len(st.data)*8
 	}
 	dst[offset] = st.bits
 	offset++
@@ -1084,11 +1244,12 @@ func writeCompactSectionNonUniform(dst []byte, offset int, st *sectionStorage) i
 	for _, state := range st.palette {
 		offset += binary.PutUvarint(dst[offset:], uint64(state))
 	}
-	for _, word := range st.data[:SectionVolume*int(st.bits)/64] {
-		binary.LittleEndian.PutUint64(dst[offset:], word)
-		offset += 8
+	words := SectionVolume * int(st.bits) / 64
+	out := dst[offset : offset+words*8]
+	for i, word := range st.data[:words] {
+		binary.LittleEndian.PutUint64(out[i*8:], word)
 	}
-	return offset
+	return offset + words*8
 }
 
 // readStoredName 读取一个长度前缀的存储字符串（uvarint 长度 + 字节），
@@ -1176,8 +1337,9 @@ func decodeLegacySection(payload []byte, offset int, chunk *Chunk, index int) (i
 	}
 	s := &section{}
 	// 顺序解码为紧凑存储：全空气保持零值；其余方块走增量维护。
+	src := payload[offset : offset+need]
 	for i := 0; i < SectionVolume; i++ {
-		state := binary.BigEndian.Uint16(payload[offset+2*i : offset+2*i+2])
+		state := binary.BigEndian.Uint16(src[2*i:])
 		if state != AirBlock {
 			s.setBlock(i, state)
 		}
@@ -1228,10 +1390,11 @@ func decodeCompactSection(payload []byte, offset int, chunk *Chunk, index int) (
 			return 0, fmt.Errorf("区块负载截断于 section %d 的位流", index)
 		}
 		st.data = make([]uint64, words)
+		src := payload[offset : offset+words*8]
 		for i := range st.data {
-			st.data[i] = binary.LittleEndian.Uint64(payload[offset:])
-			offset += 8
+			st.data[i] = binary.LittleEndian.Uint64(src[i*8:])
 		}
+		offset += words * 8
 	}
 
 	var nonAir uint16

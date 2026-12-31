@@ -360,7 +360,14 @@ func (s *Server) grindstoneStillValid(player *session, state *grindstoneState) b
 	state.mu.Lock()
 	dim, pos := state.dim, state.pos
 	state.mu.Unlock()
-	current := s.worldFor(dim).BlockAt(pos[0], pos[1], pos[2])
+	if player.dimensionID() != dim {
+		return false
+	}
+	w := s.worldFor(dim)
+	if w == nil {
+		return false
+	}
+	current := w.BlockAt(pos[0], pos[1], pos[2])
 	if name, ok := s.blockNameOf(current); !ok || name != grindstoneBlockName {
 		return false
 	}

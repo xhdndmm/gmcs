@@ -28,7 +28,10 @@ const (
 	queryTypeStat      byte = 0x00
 	queryTypeHandshake byte = 0x09
 
-	queryChallengeTTL = 30 * time.Second
+	queryChallengeTTL     = 30 * time.Second
+	queryRateLimitBurst   = 30.0
+	queryRateLimitPerSec  = 10.0
+	queryMaxResponseBytes = 1400
 )
 
 // queryChallengeStore 使用无状态轮转 HMAC-SHA256 签发与校验 GameSpy4 challenge token，
@@ -124,6 +127,7 @@ func (s *Server) ServeQuery(ctx context.Context, conn net.PacketConn) error {
 	defer stopClose()
 
 	challenges := newQueryChallengeStore()
+	limiter := newIPBucketTable(queryRateLimitBurst, queryRateLimitPerSec)
 	buf := make([]byte, 1460)
 	for {
 		n, remote, err := conn.ReadFrom(buf)
@@ -133,7 +137,12 @@ func (s *Server) ServeQuery(ctx context.Context, conn net.PacketConn) error {
 			}
 			return err
 		}
-		reply := s.handleQueryDatagram(challenges, queryHostKey(remote), buf[:n], time.Now())
+		now := time.Now()
+		host := queryHostKey(remote)
+		if !limiter.allow(host, now) {
+			continue
+		}
+		reply := s.handleQueryDatagram(challenges, host, buf[:n], now)
 		if len(reply) == 0 {
 			continue
 		}
@@ -245,6 +254,9 @@ func (s *Server) encodeQueryFullStat(sessionID []byte) []byte {
 	out.WriteByte(0)
 	out.Write([]byte{0x01, 'p', 'l', 'a', 'y', 'e', 'r', '_', 0x00, 0x00})
 	for _, name := range players {
+		if out.Len()+len(name)+2 > queryMaxResponseBytes {
+			break
+		}
 		writeQueryCString(&out, name)
 	}
 	out.WriteByte(0)

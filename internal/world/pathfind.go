@@ -209,50 +209,59 @@ func (ps *pathSearch) reset(maxNodes int) {
 	}
 }
 
-// find 返回键对应的槽位下标；键不在表中时返回 -1。
-func (ps *pathSearch) find(key uint64) int32 {
+// probe 返回键对应的槽位下标（found=true）；若键不在表中，返回可直接插入的空槽位下标（found=false）。
+func (ps *pathSearch) probe(key uint64) (int32, bool) {
 	mask := uint64(len(ps.slots) - 1)
+	gen := ps.generation
+	slots := ps.slots
 	for i := pathHash(key) & mask; ; i = (i + 1) & mask {
-		slot := &ps.slots[i]
-		if slot.gen != ps.generation {
-			return -1
+		slot := &slots[i]
+		if slot.gen != gen {
+			return int32(i), false
 		}
 		if slot.key == key {
-			return int32(i)
+			return int32(i), true
 		}
 	}
+}
+
+// find 返回键对应的槽位下标；键不在表中时返回 -1。
+func (ps *pathSearch) find(key uint64) int32 {
+	slot, found := ps.probe(key)
+	if !found {
+		return -1
+	}
+	return slot
 }
 
 // insert 写入新槽位并返回其下标；调用方必须保证键不在表中。
 func (ps *pathSearch) insert(key uint64, feetY int32, walked bool, g float64, parent int32) int32 {
-	mask := uint64(len(ps.slots) - 1)
-	for i := pathHash(key) & mask; ; i = (i + 1) & mask {
-		slot := &ps.slots[i]
-		if slot.gen != ps.generation {
-			slot.gen = ps.generation
-			slot.key = key
-			slot.feetY = feetY
-			slot.walked = walked
-			slot.g = g
-			slot.parent = parent
-			slot.closed = false
-			return int32(i)
-		}
-	}
+	slot, _ := ps.probe(key)
+	s := &ps.slots[slot]
+	s.gen = ps.generation
+	s.key = key
+	s.feetY = feetY
+	s.walked = walked
+	s.g = g
+	s.parent = parent
+	s.closed = false
+	return slot
 }
 
 // push 把槽位按 f 值送入最小堆。
 func (ps *pathSearch) push(slot int32, f float64) {
-	ps.heap = append(ps.heap, pathHeapItem{slot: slot, f: f})
-	i := len(ps.heap) - 1
+	h := append(ps.heap, pathHeapItem{})
+	i := len(h) - 1
 	for i > 0 {
 		parent := (i - 1) / 2
-		if ps.heap[parent].f <= ps.heap[i].f {
+		if h[parent].f <= f {
 			break
 		}
-		ps.heap[parent], ps.heap[i] = ps.heap[i], ps.heap[parent]
+		h[i] = h[parent]
 		i = parent
 	}
+	h[i] = pathHeapItem{slot: slot, f: f}
+	ps.heap = h
 }
 
 // pop 弹出并返回 f 值最小的元素；调用方必须保证堆非空。
@@ -434,72 +443,95 @@ func FindPathWithCosts(grid PathGrid, openable PathOpenable, terrainCost PathCos
 	search.push(start, pathHeuristic(from, goal))
 
 	visited := 0
-	neighbors := [8][2]int{
+	var pathNeighbors = [8][2]int{
 		{1, 0}, {-1, 0}, {0, 1}, {0, -1},
 		{1, 1}, {1, -1}, {-1, 1}, {-1, -1},
 	}
+	gen := search.generation
+	slots := search.slots
 
 	for len(search.heap) > 0 {
 		item := search.pop()
-		state := &search.slots[item.slot]
+		state := &slots[item.slot]
 		if state.closed {
 			continue // 懒删除：槽位可能以更优代价被重新入堆
 		}
-		current := PathNode{X: pathUnpackX(state.key), Y: int(state.feetY), Z: pathUnpackZ(state.key)}
+		currentX := pathUnpackX(state.key)
+		currentY := int(state.feetY)
+		currentZ := pathUnpackZ(state.key)
+		current := PathNode{X: currentX, Y: currentY, Z: currentZ}
 		if pathArrived(current, goal) {
 			return search.reconstruct(item.slot, start)
 		}
 		state.closed = true
+		currentG := state.g
 		visited++
 		if visited > limits.MaxNodes {
 			return nil
 		}
-		// 缓存四正交邻格通行性，避免四个对角分支重复调用 grid。
 		var cardX, cardZ [3]bool
-		_, cardX[0] = grid(current.X-1, current.Z)
-		_, cardX[2] = grid(current.X+1, current.Z)
-		_, cardZ[0] = grid(current.X, current.Z-1)
-		_, cardZ[2] = grid(current.X, current.Z+1)
-		for _, d := range neighbors {
-			nx, nz := current.X+d[0], current.Z+d[1]
-			diagonal := d[0] != 0 && d[1] != 0
+		for ni, d := range pathNeighbors {
+			diagonal := ni >= 4
 			// 禁止从两个不可行走的方块之间斜穿（贴墙切角）。
 			if diagonal {
 				if !cardX[d[0]+1] || !cardZ[d[1]+1] {
 					continue
 				}
 			}
+			nx, nz := currentX+d[0], currentZ+d[1]
 			key := pathKey(nx, nz)
-			next := search.find(key)
-			if next < 0 {
+			next, found := search.probe(key)
+			nextState := &slots[next]
+			if !found {
 				// 首次访问该列：查询网格并缓存（不可行走的列同样缓存，
 				// 避免相邻扩展时反复查询同一列）。
 				feet, ok := grid(nx, nz)
+				nextState.gen = gen
+				nextState.key = key
+				nextState.closed = false
+				nextState.parent = -1
 				if !ok {
-					search.insert(key, 0, false, 0, -1)
+					nextState.feetY = 0
+					nextState.walked = false
+					nextState.g = 0
 					continue
 				}
-				next = search.insert(key, int32(feet), true, math.Inf(1), -1)
-			} else if !search.slots[next].walked {
+				nextState.feetY = int32(feet)
+				nextState.walked = true
+				nextState.g = math.Inf(1)
+			}
+			if !nextState.walked {
 				continue
 			}
-			nextState := &search.slots[next]
-			dy := int(nextState.feetY) - current.Y
+			if ni < 2 {
+				cardX[d[0]+1] = true
+			} else if ni < 4 {
+				cardZ[d[1]+1] = true
+			}
+			if nextState.closed {
+				continue
+			}
+			dy := int(nextState.feetY) - currentY
 			if dy > limits.MaxStepUp || dy < -limits.MaxFall {
 				continue
 			}
-			cost := pathStepCost(dy, diagonal)
+			g := currentG + pathStepCost(dy, diagonal)
+			if nextState.g <= g {
+				continue
+			}
 			if terrainCost != nil {
 				if extra := terrainCost(nx, nz); extra > 0 {
-					cost += extra
+					g += extra
+					if nextState.g <= g {
+						continue
+					}
 				}
 			}
 			if openable != nil && limits.OpenableCost > 0 && openable(nx, nz) {
-				cost += limits.OpenableCost
-			}
-			g := state.g + cost
-			if nextState.closed || nextState.g <= g {
-				continue
+				g += limits.OpenableCost
+				if nextState.g <= g {
+					continue
+				}
 			}
 			nextState.g = g
 			nextState.parent = item.slot

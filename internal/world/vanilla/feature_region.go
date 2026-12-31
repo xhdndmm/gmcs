@@ -103,17 +103,18 @@ func (c *featureResultCache) setPrepared(key chunkCoord, result *featureResult, 
 	c.preparedOrder = append(c.preparedOrder, key)
 	// 只淘汰最旧的 prepared 项。order 中可能已有 taken/evicted 的 key，
 	// 跳过它们即可；正常情况下循环最多处理新增的少量项。
-	for len(c.preparedOrder) > c.preparedLimit {
-		oldest := c.preparedOrder[0]
-		c.preparedOrder = c.preparedOrder[1:]
-		old, ok := c.entries[oldest]
-		if !ok || old.result == nil || old.result.prepared == nil {
-			continue
-		}
-		if old.result.prepared != nil {
+	if drop := len(c.preparedOrder) - c.preparedLimit; drop > 0 {
+		for i := 0; i < drop; i++ {
+			oldest := c.preparedOrder[i]
+			old, ok := c.entries[oldest]
+			if !ok || old.result == nil || old.result.prepared == nil {
+				continue
+			}
 			releaseGeneratedChunkBlocks(old.result.prepared)
 			old.result.prepared = nil
 		}
+		n := copy(c.preparedOrder, c.preparedOrder[drop:])
+		c.preparedOrder = c.preparedOrder[:n]
 	}
 	c.mu.Unlock()
 }
@@ -169,15 +170,20 @@ func (c *featureResultCache) get(key chunkCoord) *featureResultEntry {
 	entry := &featureResultEntry{}
 	c.entries[key] = entry
 	c.order = append(c.order, key)
-	if c.limit > 0 && len(c.order) > c.limit {
-		oldest := c.order[0]
-		c.order = c.order[1:]
-		if old, ok := c.entries[oldest]; ok && old != entry {
-			if old.result != nil && old.result.prepared != nil {
-				releaseGeneratedChunkBlocks(old.result.prepared)
-				old.result.prepared = nil
+	if c.limit > 0 {
+		if drop := len(c.order) - c.limit; drop > 0 {
+			for i := 0; i < drop; i++ {
+				oldest := c.order[i]
+				if old, ok := c.entries[oldest]; ok && old != entry {
+					if old.result != nil && old.result.prepared != nil {
+						releaseGeneratedChunkBlocks(old.result.prepared)
+						old.result.prepared = nil
+					}
+					delete(c.entries, oldest)
+				}
 			}
-			delete(c.entries, oldest)
+			n := copy(c.order, c.order[drop:])
+			c.order = c.order[:n]
 		}
 	}
 	return entry
@@ -218,7 +224,7 @@ func (r *Router) ensureFeatureResult(chunkX, chunkZ int, base *GeneratedChunk, b
 			r.baseChunkCache.put(key, chunk)
 		}
 		result := &featureResult{
-			entities: make(map[[3]int]GeneratedBlockEntity),
+			entities: acquireEntityMap(),
 		}
 		writeBuf := acquireCompactWriteBuf()
 		// 记录完整结果（包括当前区块内的写入），这样该区块以后作为
@@ -230,6 +236,7 @@ func (r *Router) ensureFeatureResult(chunkX, chunkZ int, base *GeneratedChunk, b
 		r.applyFeatures(chunk, biomes)
 		chunk.captureCompact = nil
 		chunk.captureEntities = nil
+		result.entities = finishEntityMap(result.entities)
 		result.writes = finishCompactWriteBuf(writeBuf)
 		r.featureCache.setResult(entry, result)
 		// 只有邻域探测生成的独立 base chunk 才能交给 prepared 缓存。
@@ -245,6 +252,25 @@ func (r *Router) ensureFeatureResult(chunkX, chunkZ int, base *GeneratedChunk, b
 // ensureRefinedFeatureResult 计算区块在顺序生成语义下（能看到 chunkX 外层、
 // chunkZ 内层更早的 4 个相邻区块地物写入）的地物结果。它只依赖更早邻区的
 // 独立结果 result，因此与调用顺序和并发调度无关，可安全并发/缓存。
+
+var entityMapPool = sync.Pool{
+	New: func() any {
+		return make(map[[3]int]GeneratedBlockEntity)
+	},
+}
+
+func acquireEntityMap() map[[3]int]GeneratedBlockEntity {
+	return entityMapPool.Get().(map[[3]int]GeneratedBlockEntity)
+}
+
+func finishEntityMap(m map[[3]int]GeneratedBlockEntity) map[[3]int]GeneratedBlockEntity {
+	if len(m) == 0 {
+		clear(m)
+		entityMapPool.Put(m)
+		return nil
+	}
+	return m
+}
 
 var compactWriteBufPool = sync.Pool{
 	New: func() any {
@@ -351,7 +377,7 @@ func (r *Router) ensureRefinedFeatureResult(chunkX, chunkZ int, biomes *BiomeSou
 		}
 		refinedChunk := baseSnap.materialize()
 		refined := &featureResult{
-			entities: make(map[[3]int]GeneratedBlockEntity),
+			entities: acquireEntityMap(),
 		}
 		writeBuf := acquireCompactWriteBuf()
 		refinedChunk.captureCompact = writeBuf
@@ -360,6 +386,7 @@ func (r *Router) ensureRefinedFeatureResult(chunkX, chunkZ int, biomes *BiomeSou
 		r.applyFeaturesWithPrior(refinedChunk, biomes, prior)
 		refinedChunk.captureCompact = nil
 		refinedChunk.captureEntities = nil
+		refined.entities = finishEntityMap(refined.entities)
 		refined.writes = finishCompactWriteBuf(writeBuf)
 		releaseGeneratedBlocks(refinedChunk.blocks, refinedChunk.Height*16*16)
 		refinedChunk.blocks = nil
@@ -420,7 +447,7 @@ func (r *Router) ensureRefined2FeatureResult(chunkX, chunkZ int, biomes *BiomeSo
 		}
 		refinedChunk := baseSnap.materialize()
 		refined := &featureResult{
-			entities: make(map[[3]int]GeneratedBlockEntity),
+			entities: acquireEntityMap(),
 		}
 		writeBuf := acquireCompactWriteBuf()
 		refinedChunk.captureCompact = writeBuf
@@ -429,6 +456,7 @@ func (r *Router) ensureRefined2FeatureResult(chunkX, chunkZ int, biomes *BiomeSo
 		r.applyFeaturesWithPrior(refinedChunk, biomes, prior)
 		refinedChunk.captureCompact = nil
 		refinedChunk.captureEntities = nil
+		refined.entities = finishEntityMap(refined.entities)
 		refined.writes = finishCompactWriteBuf(writeBuf)
 		releaseGeneratedBlocks(refinedChunk.blocks, refinedChunk.Height*16*16)
 		refinedChunk.blocks = nil
@@ -481,15 +509,17 @@ func (r *Router) prefetchBaseNeighborhood(chunk *GeneratedChunk) {
 // 每个邻域区块执行自身地物时还会读取它的 3×3，因此中心 3×3 实际会扩散
 // 到 5×5；这 25 块就是邻域地物可能读取的全部基础地形。
 func (r *Router) neighborhoodBaseKeys(chunkX, chunkZ int) []chunkCoord {
+	var buf [24]chunkCoord
+	return r.neighborhoodBaseKeysInto(buf[:0], chunkX, chunkZ)
+}
+
+func (r *Router) neighborhoodBaseKeysInto(dst []chunkCoord, chunkX, chunkZ int) []chunkCoord {
 	if r.baseChunkCache == nil {
 		return nil
 	}
-	// 顺序精炼会为 3×3 内每个区块计算 refined 结果，其依赖的更早邻区
-	// 独立结果最多落在中心 7×7 邻域；一起预取可避免地物执行期间按需
-	// 串行生成基础地形。
 	// 所有维度统一采用单遍因果区域地物，仅需 5×5（radius=2）基础地形邻域。
-	radius := 2
-	keys := make([]chunkCoord, 0, (2*radius+1)*(2*radius+1)-1)
+	const radius = 2
+	keys := dst[:0]
 	for dz := -radius; dz <= radius; dz++ {
 		for dx := -radius; dx <= radius; dx++ {
 			if dx == 0 && dz == 0 {
@@ -499,6 +529,9 @@ func (r *Router) neighborhoodBaseKeys(chunkX, chunkZ int) []chunkCoord {
 			if r.baseChunkCache.getCompact(key) != nil {
 				continue
 			}
+			if keys == nil {
+				keys = make([]chunkCoord, 0, (2*radius+1)*(2*radius+1)-1)
+			}
 			keys = append(keys, key)
 		}
 	}
@@ -506,7 +539,8 @@ func (r *Router) neighborhoodBaseKeys(chunkX, chunkZ int) []chunkCoord {
 }
 
 func (r *Router) prefetchBaseNeighborhoodAt(chunkX, chunkZ int) {
-	keys := r.neighborhoodBaseKeys(chunkX, chunkZ)
+	var keysBuf [24]chunkCoord
+	keys := r.neighborhoodBaseKeysInto(keysBuf[:0], chunkX, chunkZ)
 	if len(keys) == 0 {
 		return
 	}
@@ -537,7 +571,8 @@ func (r *Router) applyRegionFeaturesOrdered(chunk *GeneratedChunk, biomes *Biome
 		// 单遍因果区域地物：按 (x,z) 递增顺序依次计算 3×3 邻域的 causal
 		// 结果。causal 的 prior 来自与调用顺序无关的独立地物结果，因此
 		// 同一区块无论冷生成还是先由邻域预热，结果都保持一致。
-		items := make([]item, 0, 9)
+		var itemsBuf [9]item
+		items := itemsBuf[:0]
 		for dx := -1; dx <= 1; dx++ {
 			for dz := -1; dz <= 1; dz++ {
 				x := chunk.ChunkX + dx
@@ -583,7 +618,8 @@ func (r *Router) applyRegionFeaturesOrdered(chunk *GeneratedChunk, biomes *Biome
 		chunk.featuresApplied = true
 		return
 	}
-	items := make([]item, 0, 9)
+	var itemsBuf [9]item
+	items := itemsBuf[:0]
 	center := r.ensureFeatureResult(chunk.ChunkX, chunk.ChunkZ, chunk, biomes)
 	items = append(items, item{result: center})
 	var neighborOffsets [8][2]int
@@ -610,7 +646,8 @@ func (r *Router) applyRegionFeaturesOrdered(chunk *GeneratedChunk, biomes *Biome
 	// 写入，避免 prepared/R0 中心区块残留已被 refined 覆盖掉的写入。
 	// 若中心区块经过 Beardifier（如要塞、村庄等），不能用无 beard 的 baseSnap
 	// 重跑中心地物，否则矿石/装饰会错失 beard 填充后的石头/深板岩。
-	refinedResults := make([]*featureResult, len(items))
+	var refinedResultsBuf [9]*featureResult
+	refinedResults := refinedResultsBuf[:len(items)]
 	r.regionPool.runBatch(r, len(items), func(session *Router, idx int) {
 		x := chunk.ChunkX + items[idx].dx
 		z := chunk.ChunkZ + items[idx].dz
@@ -678,6 +715,8 @@ func (r *Router) collectCausalNetherPrior(chunkX, chunkZ int) map[biomeKey]uint1
 	if r.featureCache == nil {
 		return nil
 	}
+	minY := r.setting.MinY
+	maxY := minY + r.setting.Height
 	var prior map[biomeKey]uint16
 	// 按 (x,z) 递增顺序叠加更早邻区的独立地物写入（覆盖 2 跳范围内落入
 	// 当前区块 3×3 读取窗口的写入），保持覆盖语义且不依赖缓存时序。
@@ -700,7 +739,7 @@ func (r *Router) collectCausalNetherPrior(chunkX, chunkZ int) map[biomeKey]uint1
 				if cdx < -1 || cdx > 1 || cdz < -1 || cdz > 1 {
 					continue
 				}
-				if wy < r.setting.MinY || wy >= r.setting.MinY+r.setting.Height {
+				if wy < minY || wy >= maxY {
 					continue
 				}
 				if prior == nil {
@@ -728,7 +767,7 @@ func (r *Router) computeCausalNetherOnChunk(baseChunk *GeneratedChunk, biomes *B
 		defer releasePriorMap(prior)
 	}
 	refined := &featureResult{
-		entities: make(map[[3]int]GeneratedBlockEntity),
+		entities: acquireEntityMap(),
 	}
 	writeBuf := acquireCompactWriteBuf()
 	baseChunk.captureCompact = writeBuf
@@ -737,6 +776,7 @@ func (r *Router) computeCausalNetherOnChunk(baseChunk *GeneratedChunk, biomes *B
 	r.applyFeaturesWithPrior(baseChunk, biomes, prior)
 	baseChunk.captureCompact = nil
 	baseChunk.captureEntities = nil
+	refined.entities = finishEntityMap(refined.entities)
 	refined.writes = finishCompactWriteBuf(writeBuf)
 	releaseGeneratedBlocks(baseChunk.blocks, baseChunk.Height*16*16)
 	baseChunk.blocks = nil
@@ -808,7 +848,7 @@ func (r *Router) computeRefined2OnChunk(baseChunk *GeneratedChunk, biomes *Biome
 		}
 	}
 	refined := &featureResult{
-		entities: make(map[[3]int]GeneratedBlockEntity),
+		entities: acquireEntityMap(),
 	}
 	writeBuf := acquireCompactWriteBuf()
 	baseChunk.captureCompact = writeBuf
@@ -817,6 +857,7 @@ func (r *Router) computeRefined2OnChunk(baseChunk *GeneratedChunk, biomes *Biome
 	r.applyFeaturesWithPrior(baseChunk, biomes, prior)
 	baseChunk.captureCompact = nil
 	baseChunk.captureEntities = nil
+	refined.entities = finishEntityMap(refined.entities)
 	refined.writes = finishCompactWriteBuf(writeBuf)
 	releaseGeneratedBlocks(baseChunk.blocks, baseChunk.Height*16*16)
 	baseChunk.blocks = nil

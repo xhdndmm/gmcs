@@ -143,9 +143,30 @@ type MemorySnapshot struct {
 }
 
 func cloneContainerKeySet(src map[containerKey]struct{}) map[containerKey]struct{} {
+	if len(src) == 0 {
+		return nil
+	}
 	dst := make(map[containerKey]struct{}, len(src))
 	for k := range src {
 		dst[k] = struct{}{}
+	}
+	return dst
+}
+
+func restoreMap[K comparable, V any](dst, src map[K]V) map[K]V {
+	if len(src) == 0 {
+		if len(dst) > 0 {
+			clear(dst)
+		}
+		return dst
+	}
+	if dst == nil {
+		dst = make(map[K]V, len(src))
+	} else if len(dst) > 0 {
+		clear(dst)
+	}
+	for k, v := range src {
+		dst[k] = v
 	}
 	return dst
 }
@@ -195,13 +216,17 @@ func (s *Server) SaveSnapshot() *MemorySnapshot {
 	snap.Crops = cloneContainerKeySet(s.crops)
 	snap.Farmlands = cloneContainerKeySet(s.farmlands)
 	snap.CopperBlocks = cloneContainerKeySet(s.copperBlocks)
-	snap.GrassSections = make(map[farmSection]struct{}, len(s.grassSections))
-	for k := range s.grassSections {
-		snap.GrassSections[k] = struct{}{}
+	if len(s.grassSections) > 0 {
+		snap.GrassSections = make(map[farmSection]struct{}, len(s.grassSections))
+		for k := range s.grassSections {
+			snap.GrassSections[k] = struct{}{}
+		}
 	}
-	snap.RandomTickSections = make(map[farmSection]*world.Chunk, len(s.randomTickSections))
-	for k, c := range s.randomTickSections {
-		snap.RandomTickSections[k] = c
+	if len(s.randomTickSections) > 0 {
+		snap.RandomTickSections = make(map[farmSection]*world.Chunk, len(s.randomTickSections))
+		for k, c := range s.randomTickSections {
+			snap.RandomTickSections[k] = c
+		}
 	}
 	s.farmMu.RUnlock()
 
@@ -236,12 +261,16 @@ func (s *Server) RestoreSnapshot(snap *MemorySnapshot) (int, error) {
 	s.entityMu.Lock()
 	s.mobSpawnTicks = snap.MobSpawnTicks
 	s.mobVanillaSpawnTicks = snap.MobVanillaSpawnTicks
-	clear(s.mobs)
+	if len(s.mobs) > 0 {
+		clear(s.mobs)
+	}
 	for id, m := range snap.Mobs {
 		mc := m
 		s.mobs[id] = &mc
 	}
-	clear(s.items)
+	if len(s.items) > 0 {
+		clear(s.items)
+	}
 	for id, it := range snap.Items {
 		ic := it
 		s.items[id] = &ic
@@ -249,17 +278,11 @@ func (s *Server) RestoreSnapshot(snap *MemorySnapshot) (int, error) {
 	s.entityMu.Unlock()
 
 	s.farmMu.Lock()
-	s.crops = cloneContainerKeySet(snap.Crops)
-	s.farmlands = cloneContainerKeySet(snap.Farmlands)
-	s.copperBlocks = cloneContainerKeySet(snap.CopperBlocks)
-	s.grassSections = make(map[farmSection]struct{}, len(snap.GrassSections))
-	for k := range snap.GrassSections {
-		s.grassSections[k] = struct{}{}
-	}
-	s.randomTickSections = make(map[farmSection]*world.Chunk, len(snap.RandomTickSections))
-	for k, c := range snap.RandomTickSections {
-		s.randomTickSections[k] = c
-	}
+	s.crops = restoreMap(s.crops, snap.Crops)
+	s.farmlands = restoreMap(s.farmlands, snap.Farmlands)
+	s.copperBlocks = restoreMap(s.copperBlocks, snap.CopperBlocks)
+	s.grassSections = restoreMap(s.grassSections, snap.GrassSections)
+	s.randomTickSections = restoreMap(s.randomTickSections, snap.RandomTickSections)
 	s.farmMu.Unlock()
 
 	s.wanderingTrader = snap.WanderingTrader

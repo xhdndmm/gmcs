@@ -64,9 +64,9 @@ type sessionOutput struct {
 	stopOnce sync.Once
 	closed   atomic.Bool
 	closing  atomic.Bool
-	// spillMu/spill 是主队列满时的有界溢出缓冲。只要溢出缓冲非空，新的
+	// spillMu/spill/spillHead 是主队列满时的有界溢出缓冲。只要溢出缓冲非空，新的
 	// 消息就继续追加进它（而不是主队列），writer 先写完主队列再按 FIFO
-	// 顺序取出溢出缓冲，保证数据包顺序不变。
+	// 顺序从 spillHead 处取出溢出缓冲，保证数据包顺序不变并避免每次排空 O(N²) 搬移。
 	spillMu      sync.Mutex
 	spill        []outboundMessage
 	spillHead    int
@@ -164,6 +164,7 @@ func (o *sessionOutput) loop() {
 		// 再从 spill 取出后续帧。
 		batch = batch[:0]
 		coalesce := false
+		tookFromSpill := false
 		select {
 		case <-o.stop:
 			return
@@ -173,6 +174,7 @@ func (o *sessionOutput) loop() {
 		default:
 			if batch = o.appendSpill(batch, sessionOutputBatch); len(batch) > 0 {
 				coalesce = batch[0].coalesce
+				tookFromSpill = true
 			} else {
 				select {
 				case <-o.stop:
@@ -187,7 +189,6 @@ func (o *sessionOutput) loop() {
 			// 同一批次合并最多 sessionOutputBatch 帧，减少 Flush 次数。
 			// 仅当本批未从 spill 取帧时继续 drain 主队列（若已取 spill，
 			// 主队列已经排空，后续帧只能继续从 spill 取）。
-			tookFromSpill := len(batch) > 0 && o.spillPending.Load()
 			if !tookFromSpill {
 			drain:
 				for len(batch) < sessionOutputBatch {
@@ -246,10 +247,6 @@ func (o *sessionOutput) loop() {
 				_ = o.session.conn.Close()
 				return
 			}
-			// 同步路径（测试/登录阶段）可能与 writer goroutine 并发替换或
-			// 写入 writer；整批写入期间持有 writeMu，保证 writer 读写无竞态。
-			o.session.writeMu.Lock()
-			var writeErr error
 			totalBytes := 0
 			for _, item := range batch {
 				totalBytes += len(item.frame)
@@ -257,6 +254,10 @@ func (o *sessionOutput) loop() {
 					closeAfter = true
 				}
 			}
+			// 同步路径（测试/登录阶段）可能与 writer goroutine 并发替换或
+			// 写入 writer；整批写入期间持有 writeMu，保证 writer 读写无竞态。
+			o.session.writeMu.Lock()
+			var writeErr error
 			if o.session.buffered != nil && o.session.writer == o.session.buffered &&
 				o.session.conn != nil && len(batch) > 1 && totalBytes > sessionWriteBufferSize {
 				// 未加密大批量发送走 writev（net.Buffers），绕过 32 KiB bufio

@@ -151,8 +151,8 @@ func (c *Chunk) computeLocalLight() {
 		ready: true,
 	}
 
-	// 天空光按列向下计算。顶部全透明段直接按整段填充 0xFF，避免对
-	// 高空空气段逐格调用 getBlockStateLocked/setLightArray。
+	// 天空光按段自顶向下扫描（section-major，保证 st.storage 顺序读取与
+	// 整字节成对写入 light.sky）。所有列归零且低于 maxOpaqueY 后立即终止。
 	skyNeedsSpread := false
 	maxOpaqueY := WorldMinY - 1
 	if c.dim.HasSkyLight() {
@@ -166,71 +166,259 @@ func (c *Chunk) computeLocalLight() {
 			copy(light.sky[base:base+lightSectionValues], fullSkyLightSection[:])
 		}
 		if topOpaqueSec >= 0 {
-			for x := 0; x < SectionSize; x++ {
-				half := uint(x & 1)
-				for z := 0; z < SectionSize; z++ {
-					xzOff := (z << 4) | x
-					xzByte := (z << 3) | (x >> 1)
-					level := uint8(lightMaxLevel)
-					for secIdx := topOpaqueSec; secIdx >= 0; secIdx-- {
-						sec := c.sections[secIdx]
-						secBaseY := WorldMinY + (secIdx << 4)
-						secByteBase := secIdx * lightSectionValues
-						if sec == nil {
-							if level == 0 {
-								continue
+			var colLevel [256]uint8
+			for i := range colLevel {
+				colLevel[i] = lightMaxLevel
+			}
+			activeCols := 256
+			var palOpacity [256]uint8
+
+			for secIdx := topOpaqueSec; secIdx >= 0; secIdx-- {
+				secBaseY := WorldMinY + (secIdx << 4)
+				if activeCols == 0 && secBaseY+SectionSize-1 <= maxOpaqueY {
+					break
+				}
+				secByteBase := secIdx * lightSectionValues
+				sec := c.sections[secIdx]
+				if sec == nil {
+					if activeCols == 0 {
+						continue
+					}
+					if activeCols == 256 {
+						allMax := true
+						for i := 0; i < 256; i++ {
+							if colLevel[i] != lightMaxLevel {
+								allMax = false
+								break
 							}
-							if level == lightMaxLevel {
-								for ly := SectionSize - 1; ly >= 0; ly-- {
-									idx := secByteBase + (ly << 7) + xzByte
-									if half == 0 {
-										light.sky[idx] = light.sky[idx]&0xF0 | lightMaxLevel
-									} else {
-										light.sky[idx] = light.sky[idx]&0x0F | (lightMaxLevel << 4)
-									}
-								}
-							} else {
-								skyNeedsSpread = true
-								shifted := level << 4
-								for ly := SectionSize - 1; ly >= 0; ly-- {
-									idx := secByteBase + (ly << 7) + xzByte
-									if half == 0 {
-										light.sky[idx] = light.sky[idx]&0xF0 | level
-									} else {
-										light.sky[idx] = light.sky[idx]&0x0F | shifted
-									}
-								}
-							}
+						}
+						if allMax {
+							copy(light.sky[secByteBase:secByteBase+lightSectionValues], fullSkyLightSection[:])
 							continue
 						}
-						st := &sec.storage
-						for ly := SectionSize - 1; ly >= 0; ly-- {
-							opacity := lightPropertyOf(st.at((ly << 8) | xzOff)).opacity
-							if opacity > 0 {
-								y := secBaseY + ly
-								if y > maxOpaqueY {
-									maxOpaqueY = y
-								}
-							}
-							if opacity >= lightMaxLevel || level <= opacity {
-								level = 0
-							} else {
-								level -= opacity
-							}
-							if level != 0 {
-								idx := secByteBase + (ly << 7) + xzByte
-								if half == 0 {
-									light.sky[idx] = light.sky[idx]&0xF0 | level
-								} else {
-									light.sky[idx] = light.sky[idx]&0x0F | (level << 4)
-								}
-							}
-							if opacity == 0 && level != lightMaxLevel {
+					}
+					var layer [128]byte
+					for z := 0; z < SectionSize; z++ {
+						xzBase := z << 4
+						rowOff := z << 3
+						for x := 0; x < SectionSize; x += 2 {
+							l0 := colLevel[xzBase|x]
+							l1 := colLevel[xzBase|x|1]
+							if (l0 > 0 && l0 < lightMaxLevel) || (l1 > 0 && l1 < lightMaxLevel) {
 								skyNeedsSpread = true
+							}
+							layer[rowOff+(x>>1)] = l0 | (l1 << 4)
+						}
+					}
+					for ly := 0; ly < SectionSize; ly++ {
+						dstOff := secByteBase + (ly << 7)
+						copy(light.sky[dstOff:dstOff+128], layer[:])
+					}
+					continue
+				}
+
+				st := &sec.storage
+				if st.bits == 0 {
+					opacity := lightPropertyOf(st.uniform).opacity
+					if opacity > 0 && secBaseY+SectionSize-1 > maxOpaqueY {
+						maxOpaqueY = secBaseY + SectionSize - 1
+					}
+					if activeCols == 0 {
+						continue
+					}
+					if opacity == 0 {
+						var layer [128]byte
+						for z := 0; z < SectionSize; z++ {
+							xzBase := z << 4
+							rowOff := z << 3
+							for x := 0; x < SectionSize; x += 2 {
+								l0 := colLevel[xzBase|x]
+								l1 := colLevel[xzBase|x|1]
+								if (l0 > 0 && l0 < lightMaxLevel) || (l1 > 0 && l1 < lightMaxLevel) {
+									skyNeedsSpread = true
+								}
+								layer[rowOff+(x>>1)] = l0 | (l1 << 4)
+							}
+						}
+						for ly := 0; ly < SectionSize; ly++ {
+							dstOff := secByteBase + (ly << 7)
+							copy(light.sky[dstOff:dstOff+128], layer[:])
+						}
+						continue
+					}
+					if opacity >= lightMaxLevel {
+						activeCols = 0
+						clear(colLevel[:])
+						continue
+					}
+					for ly := SectionSize - 1; ly >= 0; ly-- {
+						if activeCols == 0 {
+							break
+						}
+						dstOff := secByteBase + (ly << 7)
+						for z := 0; z < SectionSize; z++ {
+							xzBase := z << 4
+							rowOff := dstOff + (z << 3)
+							for x := 0; x < SectionSize; x += 2 {
+								xz0 := xzBase | x
+								xz1 := xz0 | 1
+								l0 := colLevel[xz0]
+								if l0 > 0 {
+									if l0 <= opacity {
+										l0 = 0
+										activeCols--
+									} else {
+										l0 -= opacity
+									}
+									colLevel[xz0] = l0
+								}
+								l1 := colLevel[xz1]
+								if l1 > 0 {
+									if l1 <= opacity {
+										l1 = 0
+										activeCols--
+									} else {
+										l1 -= opacity
+									}
+									colLevel[xz1] = l1
+								}
+								if l0|l1 != 0 {
+									light.sky[rowOff+(x>>1)] = l0 | (l1 << 4)
+								}
+							}
+						}
+					}
+					continue
+				}
+
+				usePalette := st.palette != nil
+				if usePalette {
+					for pi, state := range st.palette {
+						palOpacity[pi] = lightPropertyOf(state).opacity
+					}
+				}
+				secMaxOpaque := maxOpaqueY
+				bitsW := uint(st.bits)
+				mask := uint64(1)<<bitsW - 1
+				entriesPerWord := 64 / bitsW
+
+				for ly := SectionSize - 1; ly >= 0; ly-- {
+					y := secBaseY + ly
+					if activeCols == 0 && y <= secMaxOpaque {
+						break
+					}
+					yOff := ly << 8
+					dstOff := secByteBase + (ly << 7)
+					for z := 0; z < SectionSize; z++ {
+						yzOff := yOff | (z << 4)
+						xzBase := z << 4
+						rowOff := dstOff + (z << 3)
+						if usePalette {
+							for x := 0; x < SectionSize; x += 2 {
+								idx0 := yzOff | x
+								pos0 := uint(idx0) * bitsW
+								word := st.data[pos0>>6]
+								shift0 := pos0 & 63
+								op0 := palOpacity[int((word>>shift0)&mask)]
+								if op0 > 0 && y > secMaxOpaque {
+									secMaxOpaque = y
+								}
+								xz0 := xzBase | x
+								l0 := colLevel[xz0]
+								if op0 >= lightMaxLevel || l0 <= op0 {
+									if l0 > 0 {
+										activeCols--
+										colLevel[xz0] = 0
+									}
+									l0 = 0
+								} else {
+									l0 -= op0
+									colLevel[xz0] = l0
+								}
+								if op0 == 0 && l0 != lightMaxLevel {
+									skyNeedsSpread = true
+								}
+
+								var op1 uint8
+								if shift0+bitsW < 64 && entriesPerWord > 1 {
+									op1 = palOpacity[int((word>>(shift0+bitsW))&mask)]
+								} else {
+									pos1 := pos0 + bitsW
+									op1 = palOpacity[int((st.data[pos1>>6]>>(pos1&63))&mask)]
+								}
+								if op1 > 0 && y > secMaxOpaque {
+									secMaxOpaque = y
+								}
+								xz1 := xz0 | 1
+								l1 := colLevel[xz1]
+								if op1 >= lightMaxLevel || l1 <= op1 {
+									if l1 > 0 {
+										activeCols--
+										colLevel[xz1] = 0
+									}
+									l1 = 0
+								} else {
+									l1 -= op1
+									colLevel[xz1] = l1
+								}
+								if op1 == 0 && l1 != lightMaxLevel {
+									skyNeedsSpread = true
+								}
+
+								if l0|l1 != 0 {
+									light.sky[rowOff+(x>>1)] = l0 | (l1 << 4)
+								}
+							}
+						} else {
+							for x := 0; x < SectionSize; x += 2 {
+								op0 := lightPropertyOf(st.at(yzOff | x)).opacity
+								if op0 > 0 && y > secMaxOpaque {
+									secMaxOpaque = y
+								}
+								xz0 := xzBase | x
+								l0 := colLevel[xz0]
+								if op0 >= lightMaxLevel || l0 <= op0 {
+									if l0 > 0 {
+										activeCols--
+										colLevel[xz0] = 0
+									}
+									l0 = 0
+								} else {
+									l0 -= op0
+									colLevel[xz0] = l0
+								}
+								if op0 == 0 && l0 != lightMaxLevel {
+									skyNeedsSpread = true
+								}
+
+								op1 := lightPropertyOf(st.at(yzOff | x | 1)).opacity
+								if op1 > 0 && y > secMaxOpaque {
+									secMaxOpaque = y
+								}
+								xz1 := xz0 | 1
+								l1 := colLevel[xz1]
+								if op1 >= lightMaxLevel || l1 <= op1 {
+									if l1 > 0 {
+										activeCols--
+										colLevel[xz1] = 0
+									}
+									l1 = 0
+								} else {
+									l1 -= op1
+									colLevel[xz1] = l1
+								}
+								if op1 == 0 && l1 != lightMaxLevel {
+									skyNeedsSpread = true
+								}
+
+								if l0|l1 != 0 {
+									light.sky[rowOff+(x>>1)] = l0 | (l1 << 4)
+								}
 							}
 						}
 					}
 				}
+				maxOpaqueY = secMaxOpaque
 			}
 		}
 	}
@@ -244,68 +432,131 @@ func (c *Chunk) computeLocalLight() {
 			localLightQueuePool.Put(qPtr)
 		}
 	}()
+	var palEmit [256]uint8
 	for secIdx := 0; secIdx < SectionCount; secIdx++ {
 		sec := c.sections[secIdx]
 		if !sectionHasEmission(sec) {
 			continue
 		}
-		baseY := WorldMinY + secIdx*SectionSize
+		baseDY := secIdx << 4
+		secByteBase := secIdx * lightSectionValues
 		st := &sec.storage
+		if st.bits == 0 {
+			emission := lightPropertyOf(st.uniform).emission
+			if emission == 0 {
+				continue
+			}
+			if light.block == nil {
+				light.block = make([]byte, lightSectionsStored*lightSectionValues)
+			}
+			packed := emission | (emission << 4)
+			for i := 0; i < lightSectionValues; i++ {
+				light.block[secByteBase+i] = packed
+			}
+			for ly := 0; ly < SectionSize; ly++ {
+				dy := baseDY + ly
+				for z := 0; z < SectionSize; z++ {
+					for x := 0; x < SectionSize; x++ {
+						queue = append(queue, packLightCell(x, dy, z, emission))
+					}
+				}
+			}
+			continue
+		}
+		usePalette := st.palette != nil
+		if usePalette {
+			for pi, state := range st.palette {
+				palEmit[pi] = lightPropertyOf(state).emission
+			}
+		}
 		for ly := 0; ly < SectionSize; ly++ {
-			y := baseY + ly
+			dy := baseDY + ly
 			yOff := ly << 8
+			byteYOff := secByteBase + (ly << 7)
 			for z := 0; z < SectionSize; z++ {
 				yzOff := yOff | (z << 4)
+				rowOff := byteYOff + (z << 3)
 				for x := 0; x < SectionSize; x++ {
-					emission := lightPropertyOf(st.at(yzOff | x)).emission
+					var emission uint8
+					if usePalette {
+						emission = palEmit[st.wordAt(yzOff|x)]
+					} else {
+						emission = lightPropertyOf(st.at(yzOff | x)).emission
+					}
 					if emission == 0 {
 						continue
 					}
 					if light.block == nil {
 						light.block = make([]byte, lightSectionsStored*lightSectionValues)
 					}
-					setLightArray(light.block, x, y, z, emission)
-					queue = append(queue, lightCell{x: x, y: y, z: z, level: emission, sky: false})
+					idx := rowOff + (x >> 1)
+					if x&1 == 0 {
+						light.block[idx] = light.block[idx]&0xF0 | emission
+					} else {
+						light.block[idx] = light.block[idx]&0x0F | (emission << 4)
+					}
+					queue = append(queue, packLightCell(x, dy, z, emission))
 				}
 			}
 		}
 	}
 	if len(queue) > 0 {
-		c.localLightBFS(light.block, queue)
+		c.localLightBFS(light.block, queue, false)
 	}
 
 	// 天空光水平传播：高于 maxOpaqueY+1 的所有格天空光均为 15 且透明，
-	// 不可能提高任何邻居，直接截断扫描上界。
+	// 不可能提高任何邻居，直接截断扫描上界；整行为 0 或全 15 且邻域全 15 时跳过。
 	if skyNeedsSpread && maxOpaqueY >= WorldMinY {
 		queue = queue[:0]
-		scanMaxY := maxOpaqueY + 1
-		if scanMaxY >= WorldMinY+WorldHeight {
-			scanMaxY = WorldMinY + WorldHeight - 1
+		scanMaxDY := maxOpaqueY - WorldMinY + 1
+		if scanMaxDY >= WorldHeight {
+			scanMaxDY = WorldHeight - 1
 		}
-		for y := WorldMinY; y <= scanMaxY; y++ {
-			dy := y - WorldMinY
+		const fullRowWord = uint64(0xFFFFFFFFFFFFFFFF)
+		sky := light.sky
+		for dy := 0; dy <= scanMaxDY; dy++ {
 			secByteBase := (dy>>4)*lightSectionValues + ((dy & 15) << 7)
 			for z := 0; z < SectionSize; z++ {
 				rowOff := secByteBase + (z << 3)
-				for x := 0; x < SectionSize; x++ {
-					b := light.sky[rowOff+(x>>1)]
-					var level uint8
-					if x&1 == 0 {
-						level = b & 0x0F
-					} else {
-						level = b >> 4
+				rowWord := binary.LittleEndian.Uint64(sky[rowOff:])
+				if rowWord == 0 {
+					continue
+				}
+				if rowWord == fullRowWord {
+					if (z == 0 || binary.LittleEndian.Uint64(sky[rowOff-8:]) == fullRowWord) &&
+						(z == SectionSize-1 || binary.LittleEndian.Uint64(sky[rowOff+8:]) == fullRowWord) {
+						belowFull := dy == 0
+						if !belowFull {
+							bdy := dy - 1
+							bOff := (bdy>>4)*lightSectionValues + ((bdy & 15) << 7) + (z << 3)
+							belowFull = binary.LittleEndian.Uint64(sky[bOff:]) == fullRowWord
+						}
+						if belowFull {
+							aboveFull := dy == WorldHeight-1
+							if !aboveFull {
+								ady := dy + 1
+								aOff := (ady>>4)*lightSectionValues + ((ady & 15) << 7) + (z << 3)
+								aboveFull = binary.LittleEndian.Uint64(sky[aOff:]) == fullRowWord
+							}
+							if aboveFull {
+								continue
+							}
+						}
 					}
+				}
+				for x := 0; x < SectionSize; x++ {
+					level := uint8((rowWord >> (uint(x) << 2)) & 0x0F)
 					if level == 0 {
 						continue
 					}
-					if c.skyCanImprove(light.sky, x, y, z, level) {
-						queue = append(queue, lightCell{x: x, y: y, z: z, level: level, sky: true})
+					if c.skyCanImproveDY(sky, x, dy, z, level) {
+						queue = append(queue, packLightCell(x, dy, z, level))
 					}
 				}
 			}
 		}
 		if len(queue) > 0 {
-			c.localLightBFS(light.sky, queue)
+			c.localLightBFS(sky, queue, true)
 		}
 	}
 
@@ -315,10 +566,12 @@ func (c *Chunk) computeLocalLight() {
 	c.lightMu.Unlock()
 }
 
-type lightCell struct {
-	x, y, z int
-	level   uint8
-	sky     bool
+// lightCell 将局部坐标与光照等级压缩到 uint32：
+// bits 0..3: x, 4..7: z, 8..16: dy (y-WorldMinY), 17..20: level。
+type lightCell uint32
+
+func packLightCell(x, dy, z int, level uint8) lightCell {
+	return lightCell(x) | lightCell(z<<4) | lightCell(dy<<8) | lightCell(uint32(level)<<17)
 }
 
 var lightDirections = [6][3]int{
@@ -334,15 +587,17 @@ func lightCost(sky bool, dy int, targetOpacity uint8) uint8 {
 
 // skyCanImprove 判断某格当前天空光能否通过六邻域提高另一格（调用方持有 c.mu 读锁）。
 func (c *Chunk) skyCanImprove(data []byte, x, y, z int, level uint8) bool {
+	return c.skyCanImproveDY(data, x, y-WorldMinY, z, level)
+}
+
+func (c *Chunk) skyCanImproveDY(data []byte, x, dy, z int, level uint8) bool {
 	for _, direction := range lightDirections {
-		nx, ny, nz := x+direction[0], y+direction[1], z+direction[2]
-		if nx < 0 || nx >= SectionSize || nz < 0 || nz >= SectionSize ||
-			ny < WorldMinY || ny >= WorldMinY+WorldHeight {
+		nx, ndy, nz := x+direction[0], dy+direction[1], z+direction[2]
+		if uint(nx) >= SectionSize || uint(nz) >= SectionSize || uint(ndy) >= WorldHeight {
 			continue
 		}
-		dy := ny - WorldMinY
-		secIdx := dy >> 4
-		ly := dy & 15
+		secIdx := ndy >> 4
+		ly := ndy & 15
 		idx := secIdx*lightSectionValues + (ly << 7) + (nz << 3) + (nx >> 1)
 		var target uint8
 		if nx&1 == 0 {
@@ -357,7 +612,12 @@ func (c *Chunk) skyCanImprove(data []byte, x, y, z int, level uint8) bool {
 		if sec := c.sections[secIdx]; sec != nil {
 			opacity = lightPropertyOf(sec.storage.at((ly << 8) | (nz << 4) | nx)).opacity
 		}
-		cost := lightCost(true, direction[1], opacity)
+		var cost uint8
+		if direction[1] < 0 && opacity == 0 {
+			cost = 0
+		} else {
+			cost = 1 + opacity
+		}
 		if level > cost && level-cost > target {
 			return true
 		}
@@ -365,41 +625,56 @@ func (c *Chunk) skyCanImprove(data []byte, x, y, z int, level uint8) bool {
 	return false
 }
 
-func (c *Chunk) localLightBFS(data []byte, queue []lightCell) {
+func (c *Chunk) localLightBFS(data []byte, queue []lightCell, sky bool) {
 	for head := 0; head < len(queue); head++ {
 		cell := queue[head]
+		cx := int(cell & 0x0F)
+		cz := int((cell >> 4) & 0x0F)
+		cdy := int((cell >> 8) & 0x1FF)
+		level := uint8((cell >> 17) & 0x0F)
 		for _, direction := range lightDirections {
-			nx, ny, nz := cell.x+direction[0], cell.y+direction[1], cell.z+direction[2]
-			if nx < 0 || nx >= SectionSize || nz < 0 || nz >= SectionSize ||
-				ny < WorldMinY || ny >= WorldMinY+WorldHeight {
+			nx, ndy, nz := cx+direction[0], cdy+direction[1], cz+direction[2]
+			if uint(nx) >= SectionSize || uint(nz) >= SectionSize || uint(ndy) >= WorldHeight {
 				continue
 			}
-			dy := ny - WorldMinY
-			secIdx := dy >> 4
-			ly := dy & 15
+			secIdx := ndy >> 4
+			ly := ndy & 15
+			idx := secIdx*lightSectionValues + (ly << 7) + (nz << 3) + (nx >> 1)
+			b := data[idx]
+			var current uint8
+			if nx&1 == 0 {
+				current = b & 0x0F
+			} else {
+				current = b >> 4
+			}
+			// 预筛：即使 cost==0（天空向下），也不可能提高 >= level 的邻居；
+			// 非向下或方块光 cost>=1，不可能提高 >= level-1 的邻居。
+			if current >= level || ((!sky || direction[1] >= 0) && current+1 >= level) {
+				continue
+			}
 			var opacity uint8
 			if sec := c.sections[secIdx]; sec != nil {
 				opacity = lightPropertyOf(sec.storage.at((ly << 8) | (nz << 4) | nx)).opacity
 			}
-			cost := lightCost(cell.sky, direction[1], opacity)
-			if cell.level <= cost {
+			var cost uint8
+			if sky && direction[1] < 0 && opacity == 0 {
+				cost = 0
+			} else {
+				cost = 1 + opacity
+			}
+			if level <= cost {
 				continue
 			}
-			next := cell.level - cost
-			idx := secIdx*lightSectionValues + (ly << 7) + (nz << 3) + (nx >> 1)
-			b := data[idx]
+			next := level - cost
+			if next <= current {
+				continue
+			}
 			if nx&1 == 0 {
-				if next <= (b & 0x0F) {
-					continue
-				}
 				data[idx] = b&0xF0 | next
 			} else {
-				if next <= (b >> 4) {
-					continue
-				}
 				data[idx] = b&0x0F | (next << 4)
 			}
-			queue = append(queue, lightCell{x: nx, y: ny, z: nz, level: next, sky: cell.sky})
+			queue = append(queue, packLightCell(nx, ndy, nz, next))
 		}
 	}
 }
@@ -1069,24 +1344,36 @@ func (u *lightUpdater) removeCell(cell lightCellWorld) {
 
 // propagateCell 处理一个待传播的新光照单元。
 func (u *lightUpdater) propagateCell(cell lightCellWorld) {
+	sky := cell.sky
+	level := cell.level
 	for _, direction := range lightDirections {
-		nx, ny, nz := cell.x+direction[0], cell.y+direction[1], cell.z+direction[2]
+		dyDir := direction[1]
+		if level <= 1 && (!sky || dyDir >= 0) {
+			continue
+		}
+		nx, ny, nz := cell.x+direction[0], cell.y+dyDir, cell.z+direction[2]
 		if ny < WorldMinY || ny >= WorldMinY+WorldHeight {
 			continue
 		}
-		opacity := lightPropertyOf(u.blockAt(nx, ny, nz)).opacity
-		cost := lightCost(cell.sky, direction[1], opacity)
-		if cell.level <= cost {
+		chunk := u.chunkAt(nx, nz)
+		if chunk == nil {
 			continue
 		}
-		next := cell.level - cost
-		if next <= u.lightAt(nx, ny, nz, cell.sky) {
+		lx, lz := floorMod(nx, SectionSize), floorMod(nz, SectionSize)
+		opacity := lightPropertyOf(chunk.GetBlockState(lx, ny, lz)).opacity
+		cost := lightCost(sky, dyDir, opacity)
+		if level <= cost {
 			continue
 		}
-		if !u.setLight(nx, ny, nz, next, cell.sky) {
+		next := level - cost
+		if next <= chunk.lightAt(sky, lx, ny, lz) {
 			continue
 		}
-		u.queue = append(u.queue, lightCellWorld{x: nx, y: ny, z: nz, level: next, sky: cell.sky})
+		if !chunk.setLight(sky, lx, ny, lz, next) {
+			continue
+		}
+		u.touched[chunk] = struct{}{}
+		u.queue = append(u.queue, lightCellWorld{x: nx, y: ny, z: nz, level: next, sky: sky})
 	}
 }
 
@@ -1335,9 +1622,9 @@ func (w *World) seedChunkBoundaryLight(chunk *Chunk) {
 								shift := uint(along) << 2
 								ownLevel := uint8((ownWord >> shift) & 0x0F)
 								nbLevel := uint8((nbWord >> shift) & 0x0F)
-								if ownLevel > nbLevel {
+								if ownLevel > nbLevel+1 {
 									updater.queue = append(updater.queue, lightCellWorld{x: ownBaseX + along, y: y, z: ownBaseZ + ownZ, level: ownLevel, sky: true})
-								} else if nbLevel > ownLevel {
+								} else if nbLevel > ownLevel+1 {
 									updater.queue = append(updater.queue, lightCellWorld{x: nbBaseX + along, y: y, z: nbBaseZ + nbZ, level: nbLevel, sky: true})
 								}
 							}
@@ -1356,9 +1643,9 @@ func (w *World) seedChunkBoundaryLight(chunk *Chunk) {
 								shift := uint(along) << 2
 								ownLevel := uint8((ownWord >> shift) & 0x0F)
 								nbLevel := uint8((nbWord >> shift) & 0x0F)
-								if ownLevel > nbLevel {
+								if ownLevel > nbLevel+1 {
 									updater.queue = append(updater.queue, lightCellWorld{x: ownBaseX + along, y: y, z: ownBaseZ + ownZ, level: ownLevel, sky: false})
-								} else if nbLevel > ownLevel {
+								} else if nbLevel > ownLevel+1 {
 									updater.queue = append(updater.queue, lightCellWorld{x: nbBaseX + along, y: y, z: nbBaseZ + nbZ, level: nbLevel, sky: false})
 								}
 							}
@@ -1392,9 +1679,9 @@ func (w *World) seedChunkBoundaryLight(chunk *Chunk) {
 									nbLevel = nbSky[zOff+7] >> 4
 								}
 							}
-							if ownLevel > nbLevel {
+							if ownLevel > nbLevel+1 {
 								updater.queue = append(updater.queue, lightCellWorld{x: ownWorldX, y: y, z: ownBaseZ + along, level: ownLevel, sky: true})
-							} else if nbLevel > ownLevel {
+							} else if nbLevel > ownLevel+1 {
 								updater.queue = append(updater.queue, lightCellWorld{x: nbWorldX, y: y, z: nbBaseZ + along, level: nbLevel, sky: true})
 							}
 						}
@@ -1414,9 +1701,9 @@ func (w *World) seedChunkBoundaryLight(chunk *Chunk) {
 									nbLevel = nbBlk[zOff+7] >> 4
 								}
 							}
-							if ownLevel > nbLevel {
+							if ownLevel > nbLevel+1 {
 								updater.queue = append(updater.queue, lightCellWorld{x: ownWorldX, y: y, z: ownBaseZ + along, level: ownLevel, sky: false})
-							} else if nbLevel > ownLevel {
+							} else if nbLevel > ownLevel+1 {
 								updater.queue = append(updater.queue, lightCellWorld{x: nbWorldX, y: y, z: nbBaseZ + along, level: nbLevel, sky: false})
 							}
 						}

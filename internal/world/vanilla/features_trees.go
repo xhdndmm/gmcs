@@ -42,6 +42,20 @@ var (
 			{Name: "minecraft:cocoa", Properties: map[string]string{"age": "2", "facing": "west"}},
 		},
 	}
+	creakingHeartDormantBlock = SurfaceBlock{
+		Name: "minecraft:creaking_heart",
+		Properties: map[string]string{
+			"axis":                 "y",
+			"creaking_heart_state": "dormant",
+			"natural":              "true",
+		},
+	}
+	beeNestSouthBlock = SurfaceBlock{
+		Name:       "minecraft:bee_nest",
+		Properties: map[string]string{"facing": "south", "honey_level": "0"},
+	}
+	paleMossCarpetBlock       = SurfaceBlock{Name: "minecraft:pale_moss_carpet", Properties: map[string]string{"bottom": "false"}}
+	paleMossCarpetBottomBlock = SurfaceBlock{Name: "minecraft:pale_moss_carpet", Properties: map[string]string{"bottom": "true"}}
 )
 
 func sortFeaturePositionsByY(positions []featurePosition) {
@@ -518,14 +532,7 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, world *featureWorld,
 				if !allNeighborsAreLogs(chunk, world, log.x, log.y, log.z) {
 					continue
 				}
-				setDecoration(log.x, log.y, log.z, SurfaceBlock{
-					Name: "minecraft:creaking_heart",
-					Properties: map[string]string{
-						"axis":                 "y",
-						"creaking_heart_state": "dormant",
-						"natural":              "true",
-					},
-				})
+				setDecoration(log.x, log.y, log.z, creakingHeartDormantBlock)
 				break
 			}
 		case "minecraft:beehive":
@@ -575,8 +582,7 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, world *featureWorld,
 					!treeViewBlockAt(chunk, world, candidate.x, candidate.y, candidate.z+1).IsAir() {
 					continue
 				}
-				setDecoration(candidate.x, candidate.y, candidate.z,
-					SurfaceBlock{Name: "minecraft:bee_nest", Properties: map[string]string{"facing": "south", "honey_level": "0"}})
+				setDecoration(candidate.x, candidate.y, candidate.z, beeNestSouthBlock)
 				count := 2 + random.nextIntBounded(2)
 				bees := make([]GeneratedBee, count)
 				for index := range bees {
@@ -618,7 +624,6 @@ func (r *Router) treeLogPositions(chunk *GeneratedChunk, world *featureWorld, co
 		return logs
 	}
 	logs := make([]featurePosition, 0, height+4)
-	seen := make(map[[3]int]struct{})
 	radius := 3
 	for py := y; py <= y+height+2; py++ {
 		for px := x - radius; px <= x+radius; px++ {
@@ -627,17 +632,9 @@ func (r *Router) treeLogPositions(chunk *GeneratedChunk, world *featureWorld, co
 					continue
 				}
 				block := treeViewBlockAt(chunk, world, px, py, pz)
-				if world != nil {
-					block = world.BlockAt(px, py, pz)
-				}
 				if block.Name != configuration.trunk.Name && !isLogSurfaceName(block.Name) {
 					continue
 				}
-				key := [3]int{px, py, pz}
-				if _, ok := seen[key]; ok {
-					continue
-				}
-				seen[key] = struct{}{}
 				logs = append(logs, featurePosition{x: px, y: py, z: pz})
 			}
 		}
@@ -673,16 +670,10 @@ func addPaleMossHanger(chunk *GeneratedChunk, world *featureWorld, random *legac
 		if random.nextFloat() < 0.5 {
 			break
 		}
-		setBlock(x, y, z, SurfaceBlock{
-			Name:       "minecraft:pale_moss_carpet",
-			Properties: map[string]string{"bottom": "false"},
-		})
+		setBlock(x, y, z, paleMossCarpetBlock)
 		y--
 	}
-	setBlock(x, y, z, SurfaceBlock{
-		Name:       "minecraft:pale_moss_carpet",
-		Properties: map[string]string{"bottom": "true"},
-	})
+	setBlock(x, y, z, paleMossCarpetBottomBlock)
 }
 
 func allNeighborsAreLogs(chunk *GeneratedChunk, world *featureWorld, x, y, z int) bool {
@@ -1212,13 +1203,33 @@ func oreTargetPlaceAllowed(random *legacyRandom, discard float32, world *feature
 }
 
 func (w *featureWorld) HasAirExposure(x, y, z int) bool {
-	neighbors := [...][3]int{{x + 1, y, z}, {x - 1, y, z}, {x, y + 1, z}, {x, y - 1, z}, {x, y, z + 1}, {x, y, z - 1}}
-	for _, neighbor := range neighbors {
-		if !w.InRange(neighbor[0], neighbor[1], neighbor[2]) {
-			continue
+	if w.InRange(x+1, y, z) {
+		if id := w.BlockIDAt(x+1, y, z); id == blockIDAir || id == blockIDCaveAir || id == blockIDVoidAir {
+			return true
 		}
-		id := w.BlockIDAt(neighbor[0], neighbor[1], neighbor[2])
-		if id == blockIDAir || id == blockIDCaveAir || id == blockIDVoidAir {
+	}
+	if w.InRange(x-1, y, z) {
+		if id := w.BlockIDAt(x-1, y, z); id == blockIDAir || id == blockIDCaveAir || id == blockIDVoidAir {
+			return true
+		}
+	}
+	if w.InRange(x, y+1, z) {
+		if id := w.BlockIDAt(x, y+1, z); id == blockIDAir || id == blockIDCaveAir || id == blockIDVoidAir {
+			return true
+		}
+	}
+	if w.InRange(x, y-1, z) {
+		if id := w.BlockIDAt(x, y-1, z); id == blockIDAir || id == blockIDCaveAir || id == blockIDVoidAir {
+			return true
+		}
+	}
+	if w.InRange(x, y, z+1) {
+		if id := w.BlockIDAt(x, y, z+1); id == blockIDAir || id == blockIDCaveAir || id == blockIDVoidAir {
+			return true
+		}
+	}
+	if w.InRange(x, y, z-1) {
+		if id := w.BlockIDAt(x, y, z-1); id == blockIDAir || id == blockIDCaveAir || id == blockIDVoidAir {
 			return true
 		}
 	}

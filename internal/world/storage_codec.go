@@ -157,6 +157,9 @@ func decodeBlockEntities(payload []byte, offset int, chunk *Chunk, version uint1
 					if count > 64 {
 						return 0, fmt.Errorf("容器槽位组件数量 %d 越界", count)
 					}
+					if count > 0 {
+						components = make([]StoredComponent, 0, count)
+					}
 					for j := uint64(0); j < count; j++ {
 						componentID, idSize := binary.Uvarint(payload[offset:])
 						if idSize <= 0 {
@@ -407,8 +410,9 @@ func decodeBlockEntities(payload []byte, offset int, chunk *Chunk, version uint1
 			}
 		}
 		if version >= 22 {
+			const maxStoredCommandLength = 32767
 			commandLength, size := binary.Uvarint(payload[offset:])
-			if size <= 0 || commandLength > uint64(len(payload)-offset-size) {
+			if size <= 0 || commandLength > maxStoredCommandLength || commandLength > uint64(len(payload)-offset-size) {
 				return 0, fmt.Errorf("命令方块 Command 字段无效")
 			}
 			offset += size

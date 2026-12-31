@@ -103,7 +103,24 @@ const (
 // 字段布局参考 node-minecraft-protocol 的 lpVec3 实现。
 func appendLpVec3(dst []byte, x, y, z float64) []byte {
 	x, y, z = sanitizeLpVec3(x), sanitizeLpVec3(y), sanitizeLpVec3(z)
-	maxValue := math.Max(math.Abs(x), math.Max(math.Abs(y), math.Abs(z)))
+	maxValue := x
+	if maxValue < 0 {
+		maxValue = -maxValue
+	}
+	if ay := y; ay < 0 {
+		if -ay > maxValue {
+			maxValue = -ay
+		}
+	} else if ay > maxValue {
+		maxValue = ay
+	}
+	if az := z; az < 0 {
+		if -az > maxValue {
+			maxValue = -az
+		}
+	} else if az > maxValue {
+		maxValue = az
+	}
 	if maxValue < lpVec3MinValue {
 		return append(dst, 0x00)
 	}
@@ -114,14 +131,20 @@ func appendLpVec3(dst []byte, x, y, z float64) []byte {
 	} else {
 		markers = uint64(int64(scale))
 	}
+	invScale := 1.0 / scale
 	packed := markers +
-		packLpVec3(x/scale)*0x8 +
-		packLpVec3(y/scale)*0x40000 +
-		packLpVec3(z/scale)*0x200000000
-	dst = append(dst, byte(packed%0x100), byte(packed/0x100%0x100))
-	var rest [4]byte
-	binary.BigEndian.PutUint32(rest[:], uint32(packed/0x10000%0x100000000))
-	dst = append(dst, rest[:]...)
+		packLpVec3(x*invScale)*0x8 +
+		packLpVec3(y*invScale)*0x40000 +
+		packLpVec3(z*invScale)*0x200000000
+	p32 := uint32(packed >> 16)
+	dst = append(dst,
+		byte(packed),
+		byte(packed>>8),
+		byte(p32>>24),
+		byte(p32>>16),
+		byte(p32>>8),
+		byte(p32),
+	)
 	if scale > 3 {
 		dst = AppendVarInt(dst, int32(math.Floor(scale/4)))
 	}
@@ -133,10 +156,16 @@ func packLpVec3(value float64) uint64 {
 }
 
 func sanitizeLpVec3(value float64) float64 {
-	if math.IsNaN(value) {
+	if value != value { // NaN check without calling math.IsNaN
 		return 0
 	}
-	return math.Min(math.Max(value, -lpVec3MaxValue), lpVec3MaxValue)
+	if value < -lpVec3MaxValue {
+		return -lpVec3MaxValue
+	}
+	if value > lpVec3MaxValue {
+		return lpVec3MaxValue
+	}
+	return value
 }
 
 // angleByte 把角度（度）转换为 1/256 圈的字节角度。
@@ -151,12 +180,24 @@ func EncodeAddEntity(id int32, uuid [16]byte, typeID int32, x, y, z, velocityX, 
 		velocityX, velocityY, velocityZ, yaw, pitch, 0)
 }
 
+// AppendAddEntity 把 Add Entity 包追加到 dst（调用方可传池化/栈上缓冲实现零分配）。
+func AppendAddEntity(dst []byte, id int32, uuid [16]byte, typeID int32, x, y, z, velocityX, velocityY, velocityZ float64, yaw, pitch float32) []byte {
+	return AppendAddEntityWithData(dst, id, uuid, typeID, x, y, z,
+		velocityX, velocityY, velocityZ, yaw, pitch, 0)
+}
+
 // EncodeAddEntityWithData 编码带对象数据（object data，VarInt）的 Add Entity 包。
 // 对象数据的语义由实体类型决定：落方块（FallingBlockEntity）用方块状态 ID。
 func EncodeAddEntityWithData(id int32, uuid [16]byte, typeID int32, x, y, z, velocityX, velocityY, velocityZ float64, yaw, pitch float32, objectData int32) []byte {
 	// 固定布局 ≈70 字节：包 ID 2 + 实体 ID 5 + UUID 16 + 类型 5 + 坐标 24
 	// + 速度 ≤7 + 角度 3 + 对象数据 5；预分配避免倍增扩容。
-	packet := AppendVarInt(make([]byte, 0, 80), int32(PlayPacketIDAddEntity))
+	return AppendAddEntityWithData(make([]byte, 0, 80), id, uuid, typeID, x, y, z,
+		velocityX, velocityY, velocityZ, yaw, pitch, objectData)
+}
+
+// AppendAddEntityWithData 把带对象数据的 Add Entity 包追加到 dst。
+func AppendAddEntityWithData(dst []byte, id int32, uuid [16]byte, typeID int32, x, y, z, velocityX, velocityY, velocityZ float64, yaw, pitch float32, objectData int32) []byte {
+	packet := AppendVarInt(dst, int32(PlayPacketIDAddEntity))
 	packet = AppendVarInt(packet, id)
 	packet = append(packet, uuid[:]...)
 	packet = AppendVarInt(packet, typeID)
@@ -164,9 +205,7 @@ func EncodeAddEntityWithData(id int32, uuid [16]byte, typeID int32, x, y, z, vel
 	packet = AppendFloat64(packet, y)
 	packet = AppendFloat64(packet, z)
 	packet = appendLpVec3(packet, velocityX, velocityY, velocityZ)
-	packet = append(packet, angleByte(pitch))
-	packet = append(packet, angleByte(yaw))
-	packet = append(packet, angleByte(yaw)) // head yaw
+	packet = append(packet, angleByte(pitch), angleByte(yaw), angleByte(yaw)) // head yaw
 	return AppendVarInt(packet, objectData)
 }
 

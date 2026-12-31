@@ -40,7 +40,8 @@ func (r *Router) placeForkingTree(chunk *GeneratedChunk, world *featureWorld, ra
 	}
 	height = freeHeight
 	r.setTreeDirt(chunk, world, configuration, random, x, y-1, z)
-	attachments := make([]treeAttachment, 0, 2)
+	var attachBuf [2]treeAttachment
+	attachments := attachBuf[:0]
 	direction := randomHorizontalDirection(random)
 	branchHeight := height - random.nextIntBounded(4) - 1
 	branchSteps := 3 - random.nextIntBounded(3)
@@ -84,7 +85,8 @@ func (r *Router) placeForkingTree(chunk *GeneratedChunk, world *featureWorld, ra
 			attachments = append(attachments, treeAttachment{x: bx, y: top, z: bz})
 		}
 	}
-	leaves := make([]featurePosition, 0, 64)
+	var leavesBuf [64]featurePosition
+	leaves := leavesBuf[:0]
 	for _, attachment := range attachments {
 		r.placeAcaciaFoliage(chunk, world, random, configuration, attachment, foliageHeight, radius, &leaves)
 	}
@@ -107,7 +109,8 @@ func (r *Router) placeFancyTree(chunk *GeneratedChunk, world *featureWorld, rand
 	if clusterCount < 1 {
 		clusterCount = 1
 	}
-	coords := make([]treeFoliageCoords, 0, 16)
+	var coordsBuf [16]treeFoliageCoords
+	coords := coordsBuf[:0]
 	coords = append(coords, treeFoliageCoords{
 		attachment: treeAttachment{x: x, y: y + trunkHeight - 5, z: z},
 		branchBase: top,
@@ -153,7 +156,8 @@ func (r *Router) placeFancyTree(chunk *GeneratedChunk, world *featureWorld, rand
 		}
 		_ = r.fancyLimb(chunk, world, configuration, random, [3]int{x, coordinate.branchBase, z}, [3]int{coordinate.attachment.x, coordinate.attachment.y, coordinate.attachment.z}, true)
 	}
-	leaves := make([]featurePosition, 0, 96)
+	var leavesBuf [96]featurePosition
+	leaves := leavesBuf[:0]
 	for _, coordinate := range coords {
 		if !fancyTrimBranches(trunkHeight, coordinate.branchBase-y) {
 			continue
@@ -197,7 +201,8 @@ func (r *Router) placeDarkOakTree(chunk *GeneratedChunk, world *featureWorld, ra
 		r.placeTreeLog(chunk, world, configuration, random, bx, by, bz+1)
 		r.placeTreeLog(chunk, world, configuration, random, bx+1, by, bz+1)
 	}
-	attachments := []treeAttachment{{x: bx, y: topY, z: bz, doubleTrunk: true}}
+	var attachBuf [16]treeAttachment
+	attachments := append(attachBuf[:0], treeAttachment{x: bx, y: topY, z: bz, doubleTrunk: true})
 	for dx := -1; dx <= 2; dx++ {
 		for dz := -1; dz <= 2; dz++ {
 			if dx >= 0 && dx <= 1 && dz >= 0 && dz <= 1 {
@@ -213,7 +218,8 @@ func (r *Router) placeDarkOakTree(chunk *GeneratedChunk, world *featureWorld, ra
 			attachments = append(attachments, treeAttachment{x: x + dx, y: topY, z: z + dz})
 		}
 	}
-	leaves := make([]featurePosition, 0, 96)
+	var leavesBuf [96]featurePosition
+	leaves := leavesBuf[:0]
 	for _, attachment := range attachments {
 		r.placeDarkOakFoliage(chunk, world, random, configuration, attachment, foliageHeight, radius, &leaves)
 	}
@@ -252,6 +258,8 @@ func (r *Router) treeFits(chunk *GeneratedChunk, world *featureWorld, configurat
 	return height, true
 }
 
+var defaultDirtBlock = SurfaceBlock{Name: "minecraft:dirt"}
+
 func (r *Router) setTreeDirt(chunk *GeneratedChunk, world *featureWorld, configuration treeConfiguration, random *legacyRandom, x, y, z int) {
 	current := treeViewBlockAt(chunk, world, x, y, z)
 	// TrunkPlacer.placeDirt（fdk.a）：force_dirt 为非 #dirt 方块，或是
@@ -264,7 +272,7 @@ func (r *Router) setTreeDirt(chunk *GeneratedChunk, world *featureWorld, configu
 		if configuration.hasDirtProvider {
 			dirt = configuration.dirtProvider.sampleAt(random, x, y, z)
 		} else if !configuration.hasDirt || dirt.Name == "" {
-			dirt = SurfaceBlock{Name: "minecraft:dirt"}
+			dirt = defaultDirtBlock
 		}
 		setTreeBlock(chunk, world, x, y, z, dirt)
 		r.treeRoots = append(r.treeRoots, featurePosition{x: x, y: y, z: z})
@@ -544,9 +552,11 @@ func (r *Router) placeTreeLeavesRow(chunk *GeneratedChunk, world *featureWorld, 
 				continue
 			}
 			x, y, z := baseX+dx, baseY, baseZ+dz
-			target := chunk.BlockAt(x, y, z)
+			var target SurfaceBlock
 			if world != nil {
 				target = world.BlockAt(x, y, z)
+			} else {
+				target = chunk.BlockAt(x, y, z)
 			}
 			if !treeLeafCanReplace(target) {
 				continue
@@ -584,7 +594,8 @@ func (r *Router) placeGiantTree(chunk *GeneratedChunk, world *featureWorld, rand
 		r.placeTreeLog(chunk, world, configuration, random, x, y+step, z+1)
 	}
 	attachment := treeAttachment{x: x, y: y + height, z: z, doubleTrunk: true}
-	leaves := make([]featurePosition, 0, 128)
+	var leavesBuf [128]featurePosition
+	leaves := leavesBuf[:0]
 	r.placeMegaPineFoliage(chunk, world, random, configuration, attachment, foliageHeight, radius, &leaves)
 	r.applyTreeDecorators(chunk, world, random, configuration, x, y, z, height, leaves)
 }
@@ -611,7 +622,8 @@ func (r *Router) placeMegaJungleTree(chunk *GeneratedChunk, world *featureWorld,
 		r.placeTreeLog(chunk, world, configuration, random, x+1, y+step, z+1)
 		r.placeTreeLog(chunk, world, configuration, random, x, y+step, z+1)
 	}
-	attachments := []treeAttachment{{x: x, y: y + height, z: z, doubleTrunk: true}}
+	var attachBuf [8]treeAttachment
+	attachments := append(attachBuf[:0], treeAttachment{x: x, y: y + height, z: z, doubleTrunk: true})
 	for current := height - 2 - random.nextIntBounded(4); current > height/2; current -= 2 + random.nextIntBounded(4) {
 		angle := random.nextFloat() * (float32(math.Pi) * 2)
 		dx, dz := 0, 0
@@ -622,7 +634,8 @@ func (r *Router) placeMegaJungleTree(chunk *GeneratedChunk, world *featureWorld,
 		}
 		attachments = append(attachments, treeAttachment{x: x + dx, y: y + current, z: z + dz, radiusOffset: -2})
 	}
-	leaves := make([]featurePosition, 0, 128)
+	var leavesBuf [128]featurePosition
+	leaves := leavesBuf[:0]
 	for _, attachment := range attachments {
 		r.placeMegaJungleFoliage(chunk, world, random, configuration, attachment, foliageHeight, radius, &leaves)
 	}
@@ -697,29 +710,29 @@ func (r *Router) placeMangroveRoots(chunk *GeneratedChunk, world *featureWorld, 
 			return false
 		}
 	}
-	rootPositions := make([][3]int, 0, 32)
-	rootPositions = append(rootPositions, [3]int{originX, trunkY - 1, originZ})
+	var rootBuf [32][3]int
+	rootPositions := append(rootBuf[:0], [3]int{originX, trunkY - 1, originZ})
 
-	potentialRootPositions := func(px, py, pz, dx, dz int) [][3]int {
+	potentialRootPositions := func(px, py, pz, dx, dz int) ([2][3]int, int) {
 		below := [3]int{px, py - 1, pz}
 		nextTo := [3]int{px + dx, py, pz + dz}
 		width := absInt(px-originX) + absInt(py-trunkY) + absInt(pz-originZ)
 		if width > cfg.maxRootWidth-3 && width <= cfg.maxRootWidth {
 			if random.nextFloat() < cfg.randomSkewChance {
-				return [][3]int{below, {nextTo[0], nextTo[1] - 1, nextTo[2]}}
+				return [2][3]int{below, {nextTo[0], nextTo[1] - 1, nextTo[2]}}, 2
 			}
-			return [][3]int{below}
+			return [2][3]int{below}, 1
 		}
 		if width > cfg.maxRootWidth {
-			return [][3]int{below}
+			return [2][3]int{below}, 1
 		}
 		if random.nextFloat() < cfg.randomSkewChance {
-			return [][3]int{below}
+			return [2][3]int{below}, 1
 		}
 		if random.nextBoolean() {
-			return [][3]int{nextTo}
+			return [2][3]int{nextTo}, 1
 		}
-		return [][3]int{below}
+		return [2][3]int{below}, 1
 	}
 
 	var simulateRoots func(px, py, pz, dx, dz int, out *[][3]int, layer int) bool
@@ -727,7 +740,9 @@ func (r *Router) placeMangroveRoots(chunk *GeneratedChunk, world *featureWorld, 
 		if layer == cfg.maxRootLength || len(*out) > cfg.maxRootLength {
 			return false
 		}
-		for _, pos := range potentialRootPositions(px, py, pz, dx, dz) {
+		potentials, nPot := potentialRootPositions(px, py, pz, dx, dz)
+		for i := 0; i < nPot; i++ {
+			pos := potentials[i]
 			if canPlaceRoot(pos[0], pos[1], pos[2]) {
 				*out = append(*out, pos)
 				if !simulateRoots(pos[0], pos[1], pos[2], dx, dz, out, layer+1) {
@@ -740,9 +755,10 @@ func (r *Router) placeMangroveRoots(chunk *GeneratedChunk, world *featureWorld, 
 
 	// Direction.Plane.HORIZONTAL 顺序：NORTH, EAST, SOUTH, WEST。
 	horizontalDirs := [4][2]int{{0, -1}, {1, 0}, {0, 1}, {-1, 0}}
+	var dirBuf [16][3]int
 	for _, dir := range horizontalDirs {
 		startPos := [3]int{originX + dir[0], trunkY, originZ + dir[1]}
-		dirPositions := make([][3]int, 0, 16)
+		dirPositions := dirBuf[:0]
 		if !simulateRoots(startPos[0], startPos[1], startPos[2], dir[0], dir[1], &dirPositions, 0) {
 			return false
 		}
@@ -803,7 +819,8 @@ func (r *Router) placeUpwardsTree(chunk *GeneratedChunk, world *featureWorld, ra
 			return
 		}
 	}
-	attachments := make([]treeAttachment, 0, 8)
+	var attachBuf [8]treeAttachment
+	attachments := attachBuf[:0]
 	for step := 0; step < height; step++ {
 		by := trunkY + step
 		placed := r.placeUpwardsTreeLog(chunk, world, configuration, random, x, by, z)
@@ -837,7 +854,8 @@ func (r *Router) placeUpwardsTree(chunk *GeneratedChunk, world *featureWorld, ra
 			attachments = append(attachments, treeAttachment{x: x, y: by + 1, z: z})
 		}
 	}
-	leaves := make([]featurePosition, 0, 128)
+	var leavesBuf [128]featurePosition
+	leaves := leavesBuf[:0]
 	for _, attachment := range attachments {
 		r.placeRandomSpreadFoliage(chunk, world, random, configuration, attachment, foliageHeight, radius, &leaves)
 	}
@@ -857,7 +875,8 @@ func (r *Router) placeBendingTree(chunk *GeneratedChunk, world *featureWorld, ra
 	top := height - 1
 	r.setTreeDirt(chunk, world, configuration, random, x, y-1, z)
 	bx, bz, by := x, z, y
-	attachments := make([]treeAttachment, 0, height+8)
+	var attachBuf [16]treeAttachment
+	attachments := attachBuf[:0]
 	for step := 0; step <= top; step++ {
 		if step+1 >= top+random.nextIntBounded(2) {
 			bx += direction[0]
@@ -880,7 +899,8 @@ func (r *Router) placeBendingTree(chunk *GeneratedChunk, world *featureWorld, ra
 		bx += direction[0]
 		bz += direction[1]
 	}
-	leaves := make([]featurePosition, 0, 128)
+	var leavesBuf [128]featurePosition
+	leaves := leavesBuf[:0]
 	for _, attachment := range attachments {
 		r.placeRandomSpreadFoliage(chunk, world, random, configuration, attachment, foliageHeight, radius, &leaves)
 	}
@@ -915,7 +935,8 @@ func (r *Router) placeCherryTree(chunk *GeneratedChunk, world *featureWorld, ran
 	for step := 0; step < mainHeight; step++ {
 		r.placeTreeLog(chunk, world, configuration, random, x, y+step, z)
 	}
-	attachments := make([]treeAttachment, 0, 3)
+	var attachBuf [3]treeAttachment
+	attachments := attachBuf[:0]
 	if three {
 		attachments = append(attachments, treeAttachment{x: x, y: y + mainHeight, z: z})
 	}
@@ -924,7 +945,8 @@ func (r *Router) placeCherryTree(chunk *GeneratedChunk, world *featureWorld, ran
 	if two {
 		attachments = append(attachments, r.cherryBranch(chunk, world, random, configuration, x, y, z, height, [2]int{-direction[0], -direction[1]}, secondStart, secondStart < mainHeight-1))
 	}
-	leaves := make([]featurePosition, 0, 96)
+	var leavesBuf [96]featurePosition
+	leaves := leavesBuf[:0]
 	for _, attachment := range attachments {
 		r.placeCherryFoliage(chunk, world, random, configuration, attachment, foliageHeight, radius, &leaves)
 	}
@@ -1104,9 +1126,11 @@ func (r *Router) placeCherryFoliage(chunk *GeneratedChunk, world *featureWorld, 
 						if hy < chunk.MinY || hy >= chunk.MinY+chunk.Height {
 							return
 						}
-						target := chunk.BlockAt(hx, hy, hz)
+						var target SurfaceBlock
 						if world != nil {
 							target = world.BlockAt(hx, hy, hz)
+						} else {
+							target = chunk.BlockAt(hx, hy, hz)
 						}
 						if !treeLeafCanReplace(target) {
 							return

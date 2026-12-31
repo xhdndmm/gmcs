@@ -43,6 +43,16 @@ func (s *Server) loadDataStorage() error {
 		return nil
 	}
 	path := filepath.Join(s.config.WorldDir, dataStorageFileName)
+	lfi, err := os.Lstat(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("读取 %s：%w", path, err)
+	}
+	if !lfi.Mode().IsRegular() {
+		return fmt.Errorf("拒绝读取非常规文件 %s", path)
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {

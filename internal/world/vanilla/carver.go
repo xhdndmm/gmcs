@@ -327,47 +327,73 @@ func (f carveSkipFilter) shouldSkip(nx, ny, nz float64, blockY int) bool {
 	}
 }
 
+type carveScratch struct {
+	mask         []bool
+	canyonWidths []float32
+}
+
 var carveMaskPool = sync.Pool{
 	New: func() any {
-		m := make([]bool, 0, 16*16*384)
-		return &m
+		return &carveScratch{
+			mask: make([]bool, 0, 16*16*384),
+		}
 	},
 }
 
 func (r *Router) carveChunk(chunk *GeneratedChunk, sampler *ChunkSampler, biomes *BiomeSource) error {
-	if len(r.biomeCarvers) == 0 {
+	biomeCarvers := r.biomeCarvers
+	if len(biomeCarvers) == 0 {
 		return nil
 	}
-	maskPtr := carveMaskPool.Get().(*[]bool)
-	mask := *maskPtr
-	if cap(mask) < len(chunk.blocks) {
-		mask = make([]bool, len(chunk.blocks))
-	} else {
-		mask = mask[:len(chunk.blocks)]
-		clear(mask)
-	}
+	carvers := r.carvers
+	seed := r.seed
+	var scratch *carveScratch
+	var context carvingContext
+	initialized := false
 	defer func() {
-		*maskPtr = mask
-		carveMaskPool.Put(maskPtr)
+		if scratch != nil {
+			scratch.mask = context.mask
+			scratch.canyonWidths = context.canyonWidths
+			carveMaskPool.Put(scratch)
+		}
 	}()
-	context := carvingContext{
-		router:  r,
-		chunk:   chunk,
-		aquifer: sampler.Aquifer(),
-		mask:    mask,
-	}
 	random := newWorldgenRandom()
 	for sourceX := chunk.ChunkX - 8; sourceX <= chunk.ChunkX+8; sourceX++ {
 		for sourceZ := chunk.ChunkZ - 8; sourceZ <= chunk.ChunkZ+8; sourceZ++ {
 			biome := biomes.BiomeAtBlock(sourceX*16, 0, sourceZ*16)
-			for index, name := range r.biomeCarvers[biome] {
-				definition, ok := r.carvers[qualify(name)]
+			names := biomeCarvers[biome]
+			if len(names) == 0 {
+				continue
+			}
+			for index, name := range names {
+				definition, ok := carvers[name]
 				if !ok {
-					return fmt.Errorf("群系 %s 引用了未知雕刻器 %s", biome, name)
+					definition, ok = carvers[qualify(name)]
+					if !ok {
+						return fmt.Errorf("群系 %s 引用了未知雕刻器 %s", biome, name)
+					}
 				}
-				random.setLargeFeatureSeed(r.seed+int64(index), sourceX, sourceZ)
+				random.setLargeFeatureSeed(seed+int64(index), sourceX, sourceZ)
 				if random.nextFloat() > definition.probability {
 					continue
+				}
+				if !initialized {
+					scratch = carveMaskPool.Get().(*carveScratch)
+					mask := scratch.mask
+					if cap(mask) < len(chunk.blocks) {
+						mask = make([]bool, len(chunk.blocks))
+					} else {
+						mask = mask[:len(chunk.blocks)]
+						clear(mask)
+					}
+					context = carvingContext{
+						router:       r,
+						chunk:        chunk,
+						aquifer:      sampler.Aquifer(),
+						mask:         mask,
+						canyonWidths: scratch.canyonWidths,
+					}
+					initialized = true
 				}
 				switch definition.kind {
 				case "minecraft:cave":
@@ -390,21 +416,20 @@ type caveCarverProfile struct {
 	caveBound int
 	yScale    float64
 	nether    bool
-	thickness func(*worldgenRandom) float32
 }
 
-var caveCarverProfiles = map[string]caveCarverProfile{
-	"minecraft:cave":        {caveBound: 15, yScale: 1, thickness: caveThickness},
-	"minecraft:nether_cave": {caveBound: 10, yScale: 5, nether: true, thickness: netherCaveThickness},
-}
+var (
+	caveProfileOverworld = caveCarverProfile{caveBound: 15, yScale: 1}
+	caveProfileNether    = caveCarverProfile{caveBound: 10, yScale: 5, nether: true}
+)
 
 // carveCaves 对应原版 CaveWorldCarver.carve（1.21.11 字节码逐条复刻）。
 func (c *carvingContext) carveCaves(definition carverDefinition, sourceX, sourceZ int, random *worldgenRandom) {
-	c.carveCaveLike(definition, sourceX, sourceZ, random, caveCarverProfiles["minecraft:cave"])
+	c.carveCaveLike(definition, sourceX, sourceZ, random, caveProfileOverworld)
 }
 
 func (c *carvingContext) carveNetherCaves(definition carverDefinition, sourceX, sourceZ int, random *worldgenRandom) {
-	c.carveCaveLike(definition, sourceX, sourceZ, random, caveCarverProfiles["minecraft:nether_cave"])
+	c.carveCaveLike(definition, sourceX, sourceZ, random, caveProfileNether)
 }
 
 func (c *carvingContext) carveCaveLike(definition carverDefinition, sourceX, sourceZ int, random *worldgenRandom, profile caveCarverProfile) {
@@ -432,7 +457,12 @@ func (c *carvingContext) carveCaveLike(definition carverDefinition, sourceX, sou
 		for range tunnelCount {
 			yaw := random.nextFloat() * 2 * float32(math.Pi)
 			pitch := (random.nextFloat() - 0.5) / 4
-			thickness := profile.thickness(random)
+			var thickness float32
+			if profile.nether {
+				thickness = netherCaveThickness(random)
+			} else {
+				thickness = caveThickness(random)
+			}
 			// getRange() 固定为 4：SectionPos.sectionToBlockCoord(4*2-1) = 112。
 			length := 112 - random.nextIntBounded(112/4)
 			seed := random.nextLong()
@@ -685,25 +715,36 @@ func (c *carvingContext) carveEllipsoid(centerX, centerY, centerZ, radiusX, radi
 	entries := snap.entries
 	blocks := c.chunk.blocks
 	mask := c.mask
+	chunkMinX := c.chunk.MinX
 	chunkMinY := c.chunk.MinY
+	chunkMinZ := c.chunk.MinZ
+	maxYBase := (maxY - chunkMinY) * 256
 	for x := minX; x <= maxX; x++ {
 		nx := (float64(x) + 0.5 - centerX) / radiusX
+		nx2 := nx * nx
+		if nx2 >= 1 {
+			continue
+		}
+		localX := x - chunkMinX
 		for z := minZ; z <= maxZ; z++ {
 			nz := (float64(z) + 0.5 - centerZ) / radiusZ
-			if nx*nx+nz*nz >= 1 {
+			if nx2+nz*nz >= 1 {
 				continue
 			}
+			index := maxYBase + (z-chunkMinZ)*16 + localX
 			for y := maxY; y > minY; y-- {
 				ny := (float64(y) - 0.5 - centerY) / radiusY
 				if skipFilter.shouldSkip(nx, ny, nz, y) {
+					index -= 256
 					continue
 				}
-				index := c.chunk.index(x, y, z)
 				if mask[index] {
+					index -= 256
 					continue
 				}
 				mask[index] = true
 				id := blocks[index]
+				index -= 256
 				if int(id) >= len(entries) {
 					snap = blockInternSnap.Load()
 					entries = snap.entries

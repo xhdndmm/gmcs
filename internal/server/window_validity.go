@@ -33,7 +33,7 @@ func (s *Server) containerStillValid(player *session, container *containerState)
 	container.mu.Lock()
 	dim, pos, def, closed := container.dim, container.pos, container.def, container.closed
 	container.mu.Unlock()
-	if closed {
+	if closed || player.dimensionID() != dim {
 		return false
 	}
 	ok := s.blockStillIs(dim, pos, func(state uint16) bool {
@@ -58,6 +58,9 @@ func (s *Server) craftStillValid(player *session, state *craftingState) bool {
 	if !hasPos {
 		return true
 	}
+	if player.dimensionID() != dim {
+		return false
+	}
 	if !s.blockStillIs(dim, pos, func(state uint16) bool {
 		name, ok := s.blockNameOf(state)
 		return ok && name == "minecraft:crafting_table"
@@ -72,6 +75,9 @@ func (s *Server) stonecutterStillValid(player *session, state *stonecutterState)
 	state.mu.Lock()
 	dim, pos := state.dim, state.pos
 	state.mu.Unlock()
+	if player.dimensionID() != dim {
+		return false
+	}
 	if !s.blockStillIs(dim, pos, func(state uint16) bool {
 		name, ok := s.blockNameOf(state)
 		return ok && name == "minecraft:stonecutter"
@@ -86,6 +92,9 @@ func (s *Server) smithingStillValid(player *session, state *smithingState) bool 
 	state.mu.Lock()
 	dim, pos := state.dim, state.pos
 	state.mu.Unlock()
+	if player.dimensionID() != dim {
+		return false
+	}
 	if !s.blockStillIs(dim, pos, func(state uint16) bool {
 		name, ok := s.blockNameOf(state)
 		return ok && name == "minecraft:smithing_table"
@@ -100,6 +109,9 @@ func (s *Server) loomStillValid(player *session, state *loomState) bool {
 	state.mu.Lock()
 	dim, pos := state.dim, state.pos
 	state.mu.Unlock()
+	if player.dimensionID() != dim {
+		return false
+	}
 	if !s.blockStillIs(dim, pos, func(state uint16) bool {
 		name, ok := s.blockNameOf(state)
 		return ok && name == "minecraft:loom"
@@ -114,6 +126,9 @@ func (s *Server) cartographyStillValid(player *session, state *cartographyState)
 	state.mu.Lock()
 	dim, pos := state.dim, state.pos
 	state.mu.Unlock()
+	if player.dimensionID() != dim {
+		return false
+	}
 	if !s.blockStillIs(dim, pos, func(state uint16) bool {
 		name, ok := s.blockNameOf(state)
 		return ok && name == "minecraft:cartography_table"
@@ -128,6 +143,9 @@ func (s *Server) lecternStillValid(player *session, state *lecternState) bool {
 	state.mu.Lock()
 	dim, pos := state.dim, state.pos
 	state.mu.Unlock()
+	if player.dimensionID() != dim {
+		return false
+	}
 	if !s.blockStillIs(dim, pos, func(state uint16) bool {
 		name, ok := s.blockNameOf(state)
 		return ok && name == "minecraft:lectern"

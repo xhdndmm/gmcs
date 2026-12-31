@@ -38,7 +38,7 @@ const (
 )
 
 // fluidHorizontalDirs 是原版 Direction.Plane.HORIZONTAL 的顺序与方向名。
-var fluidHorizontalDirs = []struct {
+var fluidHorizontalDirs = [4]struct {
 	dx, dy, dz int
 	dir        string
 }{
@@ -100,8 +100,8 @@ func (s *Server) fluidFlowVector(w *world.World, pos [3]int) (float64, float64, 
 	if own.falling {
 		// 下落水流被水平方向的实心面挡住时整体向下。
 		for _, dir := range fluidHorizontalDirs {
-			nx, ny, nz := pos[0]+dir.dx, pos[1]+dir.dy, pos[2]+dir.dz
-			if s.fluidSolidFace(w, nx, ny, nz, dir.dir) || s.fluidSolidFace(w, nx, ny-1, nz, dir.dir) {
+			colIdx := ((dir.dx+1)*3 + (dir.dz + 1)) * 2
+			if (nyValid && s.fluidSolidFaceState(box[colIdx+1], dir.dir)) || (byValid && s.fluidSolidFaceState(box[colIdx], dir.dir)) {
 				// 原版先归一化水平分量，再叠加 -6 的垂直分量。
 				if length := math.Hypot(sumX, sumZ); length > 0 {
 					sumX /= length
@@ -125,6 +125,14 @@ func fluidBlocksMotion(state uint16) bool {
 	return registry.BlockStateBlocksMotion(state)
 }
 
+// fluidSolidFaceState 报告已读取方块状态在 dir 方向的表面是否完整。
+func (s *Server) fluidSolidFaceState(state uint16, dir string) bool {
+	if _, ok := fluidInfoForFlow(state); ok {
+		return false
+	}
+	return s.faceSturdy(state, dir)
+}
+
 // fluidSolidFace 报告 (x, y, z) 方块在 dir 方向的表面是否完整（原版
 // FlowingFluid.isSolidFace 的近似）。流体（含含水方块持有的水源）本身
 // 不构成实心面；其余用碰撞形状的完整面近似 isFaceSturdy。
@@ -132,11 +140,7 @@ func (s *Server) fluidSolidFace(w *world.World, x, y, z int, dir string) bool {
 	if _, ok := world.SectionIndex(y); !ok {
 		return false
 	}
-	state := w.BlockAtNoLoad(x, y, z)
-	if _, ok := fluidInfoForFlow(state); ok {
-		return false
-	}
-	return s.faceSturdy(state, dir)
+	return s.fluidSolidFaceState(w.BlockAtNoLoad(x, y, z), dir)
 }
 
 // fluidCanPassThroughWall 对应原版 FlowingFluid.canPassThroughWall：报告
@@ -363,28 +367,69 @@ func (s *Server) itemWaterFlowPush(w *world.World, box world.Box, velX, velZ flo
 	if !ok {
 		return 0, 0, 0
 	}
+	sx, sy, sz := x1-x0+1, y1-y0+2, z1-z0+1
 	var sumX, sumY, sumZ float64
 	count := 0
-	for bx := x0; bx <= x1; bx++ {
-		for by := y0; by <= y1; by++ {
-			if _, ok := world.SectionIndex(by); !ok {
-				continue
+	if sx*sy*sz <= 64 {
+		var blockBuf [64]uint16
+		w.BlockBoxNoLoad(x0, y0, z0, sx, sy, sz, blockBuf[:sx*sy*sz])
+		for dx := 0; dx < sx; dx++ {
+			bx := x0 + dx
+			for dz := 0; dz < sz; dz++ {
+				bz := z0 + dz
+				colBase := (dx*sz + dz) * sy
+				for dy := 0; dy < sy-1; dy++ {
+					by := y0 + dy
+					if _, ok := world.SectionIndex(by); !ok {
+						continue
+					}
+					info, ok := fluidInfoForFlow(blockBuf[colBase+dy])
+					if !ok || info.name != waterBlockName {
+						continue
+					}
+					surface := float64(info.amount) / 9.0
+					if _, ok := world.SectionIndex(by + 1); ok {
+						if above, aboveOK := fluidInfoForFlow(blockBuf[colBase+dy+1]); aboveOK && above.name == info.name {
+							surface = 1.0
+						}
+					}
+					height := float64(by) + surface - box.MinY
+					if height <= 0 {
+						continue
+					}
+					vx, vy, vz := s.fluidFlowVector(w, [3]int{bx, by, bz})
+					if height < fluidFlowLowHeight {
+						vx, vy, vz = vx*height, vy*height, vz*height
+					}
+					sumX += vx
+					sumY += vy
+					sumZ += vz
+					count++
+				}
 			}
-			for bz := z0; bz <= z1; bz++ {
-				// 原版：流体顶面（y + getHeight）低于实体盒底部时不参与推动。
-				// getHeight 在上方仍是同种流体时返回 1.0，否则返回 amount/9。
-				height, ok := fluidTopAboveBox(w, bx, by, bz, box.MinY, waterBlockName)
-				if !ok {
+		}
+	} else {
+		for bx := x0; bx <= x1; bx++ {
+			for by := y0; by <= y1; by++ {
+				if _, ok := world.SectionIndex(by); !ok {
 					continue
 				}
-				vx, vy, vz := s.fluidFlowVector(w, [3]int{bx, by, bz})
-				if height < fluidFlowLowHeight {
-					vx, vy, vz = vx*height, vy*height, vz*height
+				for bz := z0; bz <= z1; bz++ {
+					// 原版：流体顶面（y + getHeight）低于实体盒底部时不参与推动。
+					// getHeight 在上方仍是同种流体时返回 1.0，否则返回 amount/9。
+					height, ok := fluidTopAboveBox(w, bx, by, bz, box.MinY, waterBlockName)
+					if !ok {
+						continue
+					}
+					vx, vy, vz := s.fluidFlowVector(w, [3]int{bx, by, bz})
+					if height < fluidFlowLowHeight {
+						vx, vy, vz = vx*height, vy*height, vz*height
+					}
+					sumX += vx
+					sumY += vy
+					sumZ += vz
+					count++
 				}
-				sumX += vx
-				sumY += vy
-				sumZ += vz
-				count++
 			}
 		}
 	}

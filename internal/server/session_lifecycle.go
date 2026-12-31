@@ -5,10 +5,10 @@
 package server
 
 import (
-	"bytes"
 	"crypto/aes"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/subtle"
 	"crypto/x509"
 	"encoding/binary"
 	"errors"
@@ -596,7 +596,7 @@ func (s *session) runLogin() bool {
 		}
 	}
 	clientAddr := s.clientIP()
-	if s.server.config.VelocityForwardingEnabled && !s.server.rateLimiter.AllowHandshake(clientAddr, time.Now()) {
+	if s.server.config.VelocityForwardingEnabled && !s.server.rateLimiter.AllowLogin(clientAddr, time.Now()) {
 		slog.Info("player rejected by forwarded IP rate limit", "name", s.name, "clientIP", clientAddr)
 		_ = s.writeRawPacket(protocol.EncodeLoginDisconnect("Connection throttled! Please wait before reconnecting."))
 		return false
@@ -737,13 +737,13 @@ func (s *session) runOnlineAuthentication() bool {
 	// Minecraft 协议规定 Encryption Response 使用 RSA/PKCS#1 v1.5（不能用 OAEP）。
 	// 标准库出于 Bleichenbacher 攻击风险将该 API 标记为弃用，但协议兼容性
 	// 要求此处保留 PKCS#1 v1.5；不能替换为 rsa.DecryptOAEP。
-	sharedSecret, err := rsa.DecryptPKCS1v15(nil, s.server.rsaKey, encryptedSecret)
+	sharedSecret, err := rsa.DecryptPKCS1v15(rand.Reader, s.server.rsaKey, encryptedSecret)
 	if err != nil || len(sharedSecret) != 16 {
 		slog.Debug("failed to decrypt shared secret", "remote", s.conn.RemoteAddr(), "error", err)
 		return false
 	}
-	token, err := rsa.DecryptPKCS1v15(nil, s.server.rsaKey, encryptedToken)
-	if err != nil || !bytes.Equal(token, verifyToken) {
+	token, err := rsa.DecryptPKCS1v15(rand.Reader, s.server.rsaKey, encryptedToken)
+	if err != nil || subtle.ConstantTimeCompare(token, verifyToken) != 1 {
 		slog.Debug("encryption verify token mismatch", "remote", s.conn.RemoteAddr())
 		return false
 	}

@@ -66,36 +66,63 @@ func fastFloor(v float64) int {
 	return i
 }
 
+// fastFloorFrac 同时返回 floor(v) 与 v - floor(v)，避免重复执行 int→float64 转换。
+// 当 |v| < 2^52 时 fi 与 fi-1 均精确可表示，与 v - float64(fastFloor(v)) 逐位一致；
+// 当 |v| >= 2^52 且落在 int64 范围内时 v 为精确整数，不会进入 v < fi 分支。
+func fastFloorFrac(v float64) (int, float64) {
+	i := int(v)
+	fi := float64(i)
+	if v < fi {
+		return i - 1, v - (fi - 1)
+	}
+	return i, v - fi
+}
+
 // Noise 返回 (x, y, z) 处的 perlin 噪声（等价原版 ImprovedNoise.noise(x,y,z)）。
 func (n *ImprovedNoise) Noise(x, y, z float64) float64 {
-	d := x + n.xo
-	e := y + n.yo
-	f := z + n.zo
-	i := fastFloor(d)
-	j := fastFloor(e)
-	k := fastFloor(f)
-	dx := d - float64(i)
-	dy := e - float64(j)
-	dz := f - float64(k)
+	i, dx := fastFloorFrac(x + n.xo)
+	j, dy := fastFloorFrac(y + n.yo)
+	k, dz := fastFloorFrac(z + n.zo)
 	fx := dx * dx * dx * (dx*(dx*6-15) + 10)
 	fy := dy * dy * dy * (dy*(dy*6-15) + 10)
 	fz := dz * dz * dz * (dz*(dz*6-15) + 10)
-	return n.sampleXYZ(i, j, k, dx, dy, dz, fx, fy, fz)
+
+	i0 := i & 255
+	j0 := j & 255
+	k0 := k & 255
+	a := int(n.p[i0]) + j0
+	b := int(n.p[i0+1]) + j0
+	p0 := int(n.p[a]) + k0
+	q0 := int(n.p[a+1]) + k0
+	p1 := int(n.p[b]) + k0
+	q1 := int(n.p[b+1]) + k0
+
+	d1, e1, f1 := dx-1, dy-1, dz-1
+	c000 := gradDot(int(n.p[p0]), dx, dy, dz)
+	c100 := gradDot(int(n.p[p1]), d1, dy, dz)
+	c010 := gradDot(int(n.p[q0]), dx, e1, dz)
+	c110 := gradDot(int(n.p[q1]), d1, e1, dz)
+	c001 := gradDot(int(n.p[p0+1]), dx, dy, f1)
+	c101 := gradDot(int(n.p[p1+1]), d1, dy, f1)
+	c011 := gradDot(int(n.p[q0+1]), dx, e1, f1)
+	c111 := gradDot(int(n.p[q1+1]), d1, e1, f1)
+
+	x00 := c000 + fx*(c100-c000)
+	x10 := c010 + fx*(c110-c010)
+	x01 := c001 + fx*(c101-c001)
+	x11 := c011 + fx*(c111-c011)
+	y0 := x00 + fy*(x10-x00)
+	y1 := x01 + fy*(x11-x01)
+	return y0 + fz*(y1-y0)
 }
 
 // NoiseSmeared 等价原版 ImprovedNoise.noise(x, y, z, yScale, yMax)：
 // 沿 y 轴把采样点按 yScale 量化（OldBlendedNoise 用它抹平层间跳变）。
 // 量化后的偏移用于取 8 个角点，而 y 方向的插值系数仍用未量化的 h（原版 local 10）。
 func (n *ImprovedNoise) NoiseSmeared(x, y, z, yScale, yMax float64) float64 {
-	d := x + n.xo
-	e := y + n.yo
-	f := z + n.zo
-	i := fastFloor(d)
-	j := fastFloor(e)
-	k := fastFloor(f)
-	dx := d - float64(i)
-	hy := e - float64(j)
-	dz := f - float64(k)
+	i, dx := fastFloorFrac(x + n.xo)
+	j, hy := fastFloorFrac(y + n.yo)
+	k, dz := fastFloorFrac(z + n.zo)
 	smear := 0.0
 	if yScale != 0 {
 		bound := hy
@@ -109,7 +136,35 @@ func (n *ImprovedNoise) NoiseSmeared(x, y, z, yScale, yMax float64) float64 {
 	fx := dx * dx * dx * (dx*(dx*6-15) + 10)
 	fy := hy * hy * hy * (hy*(hy*6-15) + 10)
 	fz := dz * dz * dz * (dz*(dz*6-15) + 10)
-	return n.sampleXYZ(i, j, k, dx, hy-smear, dz, fx, fy, fz)
+	e := hy - smear
+
+	i0 := i & 255
+	j0 := j & 255
+	k0 := k & 255
+	a := int(n.p[i0]) + j0
+	b := int(n.p[i0+1]) + j0
+	p0 := int(n.p[a]) + k0
+	q0 := int(n.p[a+1]) + k0
+	p1 := int(n.p[b]) + k0
+	q1 := int(n.p[b+1]) + k0
+
+	d1, e1, f1 := dx-1, e-1, dz-1
+	c000 := gradDot(int(n.p[p0]), dx, e, dz)
+	c100 := gradDot(int(n.p[p1]), d1, e, dz)
+	c010 := gradDot(int(n.p[q0]), dx, e1, dz)
+	c110 := gradDot(int(n.p[q1]), d1, e1, dz)
+	c001 := gradDot(int(n.p[p0+1]), dx, e, f1)
+	c101 := gradDot(int(n.p[p1+1]), d1, e, f1)
+	c011 := gradDot(int(n.p[q0+1]), dx, e1, f1)
+	c111 := gradDot(int(n.p[q1+1]), d1, e1, f1)
+
+	x00 := c000 + fx*(c100-c000)
+	x10 := c010 + fx*(c110-c010)
+	x01 := c001 + fx*(c101-c001)
+	x11 := c011 + fx*(c111-c011)
+	y0 := x00 + fy*(x10-x00)
+	y1 := x01 + fy*(x11-x01)
+	return y0 + fz*(y1-y0)
 }
 
 // sampleXYZ 展开 blendXYZ 的 8 角点梯度点积与三线性插值。

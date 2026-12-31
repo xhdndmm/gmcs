@@ -8,11 +8,41 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 )
 
-const saveBackupSuffix = ".bak"
+const (
+	saveBackupSuffix      = ".bak"
+	maxJSONBackupFileSize = 64 << 20
+)
+
+func readRegularFileBounded(path string, maxBytes int64) ([]byte, error) {
+	f, err := openReadNoFollow(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("拒绝读取非普通文件 %s", path)
+	}
+	if info.Size() > maxBytes {
+		return nil, fmt.Errorf("文件过大 (%d > %d): %s", info.Size(), maxBytes, path)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("文件过大 (> %d): %s", maxBytes, path)
+	}
+	return data, nil
+}
 
 // writeAtomicFileWithBackup 在原子写入正式文件后同步写入 .bak 备份。正式
 // 文件损坏（例如外部截断/位翻转或未走原子路径的旧版本遗留）时，加载会
@@ -28,7 +58,7 @@ func writeAtomicFileWithBackup(path string, data []byte, perm os.FileMode) error
 // 有效则把备份内容原子写回正式文件并记录警告，返回 usedBackup=true。
 // 备份不存在或同样损坏时返回正式文件的原始错误，不修改磁盘。
 func loadJSONWithBackup(path string, target any) (bool, error) {
-	content, err := os.ReadFile(path)
+	content, err := readRegularFileBounded(path, maxJSONBackupFileSize)
 	if err == nil {
 		if parseErr := json.Unmarshal(content, target); parseErr == nil {
 			return false, nil
@@ -41,7 +71,7 @@ func loadJSONWithBackup(path string, target any) (bool, error) {
 		return false, fmt.Errorf("读取 %s：%w", path, err)
 	}
 	backupPath := path + saveBackupSuffix
-	backupContent, backupReadErr := os.ReadFile(backupPath)
+	backupContent, backupReadErr := readRegularFileBounded(backupPath, maxJSONBackupFileSize)
 	if backupReadErr != nil {
 		return false, err
 	}

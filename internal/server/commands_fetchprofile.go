@@ -54,7 +54,7 @@ func (s *Server) handleFetchProfileCommand(player *session, argument string) {
 			"档案：%s（UUID %s）", name, uuidString(uuid))))
 		return
 	}
-	if len(query) > 16 {
+	if !isValidMinecraftProfileName(query) {
 		player.tryWrite(protocol.EncodeSystemChat("无效的玩家名或 UUID：" + query))
 		return
 	}
@@ -67,8 +67,24 @@ func (s *Server) handleFetchProfileCommand(player *session, argument string) {
 		"档案：%s（UUID %s）", name, uuidString(uuid))))
 }
 
+func isValidMinecraftProfileName(name string) bool {
+	if len(name) == 0 || len(name) > 16 {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Server) fetchProfileByName(name string) (string, [16]byte, error) {
 	var uuid [16]byte
+	if !isValidMinecraftProfileName(name) {
+		return "", uuid, fmt.Errorf("无效的玩家名：%s", name)
+	}
 	endpoint := s.profileAPIBase() + "/users/profiles/minecraft/" + url.PathEscape(name)
 	response, err := s.fetchProfileLookup(endpoint)
 	if err != nil {
@@ -105,11 +121,34 @@ func (s *Server) fetchProfileByUUID(uuid [16]byte) (string, error) {
 	return response.Name, nil
 }
 
-var defaultProfileHTTPClient = &http.Client{Timeout: 10 * time.Second}
+const (
+	fetchProfileMaxResponseBytes = 128 << 10
+	fetchProfileMaxInFlight      = 8
+)
+
+var (
+	fetchProfileInFlightSem  = make(chan struct{}, fetchProfileMaxInFlight)
+	defaultProfileHTTPClient = &http.Client{
+		Timeout: 10 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+)
 
 // fetchProfileLookup 执行一次档案查询并解析公共字段。
 func (s *Server) fetchProfileLookup(endpoint string) (profileLookupResponse, error) {
 	var response profileLookupResponse
+	parsedURL, err := url.Parse(endpoint)
+	if err != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") || parsedURL.Host == "" {
+		return response, fmt.Errorf("构建档案请求失败：无效的档案服务地址")
+	}
+	select {
+	case fetchProfileInFlightSem <- struct{}{}:
+		defer func() { <-fetchProfileInFlightSem }()
+	default:
+		return response, fmt.Errorf("档案查询并发已达上限，请稍后重试")
+	}
 	request, err := http.NewRequest(http.MethodGet, endpoint, nil)
 	if err != nil {
 		return response, fmt.Errorf("构建档案请求失败：%w", err)
@@ -117,6 +156,15 @@ func (s *Server) fetchProfileLookup(endpoint string) (profileLookupResponse, err
 	client := s.httpClient
 	if client == nil {
 		client = defaultProfileHTTPClient
+	} else if client.CheckRedirect == nil {
+		copied := *client
+		copied.CheckRedirect = func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}
+		if copied.Timeout <= 0 {
+			copied.Timeout = 10 * time.Second
+		}
+		client = &copied
 	}
 	httpResponse, err := client.Do(request)
 	if err != nil {
@@ -130,7 +178,7 @@ func (s *Server) fetchProfileLookup(endpoint string) (profileLookupResponse, err
 	default:
 		return response, fmt.Errorf("档案服务返回状态码 %d", httpResponse.StatusCode)
 	}
-	if err := json.NewDecoder(io.LimitReader(httpResponse.Body, 1<<20)).Decode(&response); err != nil {
+	if err := json.NewDecoder(io.LimitReader(httpResponse.Body, fetchProfileMaxResponseBytes)).Decode(&response); err != nil {
 		return response, fmt.Errorf("解析档案响应失败：%w", err)
 	}
 	return response, nil

@@ -243,14 +243,14 @@ func parseAdventurePredicates(payload []byte) ([]adventurePredicate, bool) {
 				}
 				pred.exactComponents = append(pred.exactComponents, adventureExactComponent{
 					id:      compID,
-					payload: append([]byte(nil), payload[lenOff:lenOff+int(byteLen)]...),
+					payload: payload[lenOff : lenOff+int(byteLen)],
 				})
 				off = lenOff + int(byteLen)
 				continue
 			}
 			pred.exactComponents = append(pred.exactComponents, adventureExactComponent{
 				id:      compID,
-				payload: append([]byte(nil), payload[off:compEnd]...),
+				payload: payload[off:compEnd],
 			})
 			off = compEnd
 		}

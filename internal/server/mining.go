@@ -174,8 +174,13 @@ func (s *session) resetMiningState() {
 // 工具速度，效率附魔 +等级²+1（仅在工具速度 > 1 时），悬空时 ÷5，
 // 头部浸水时 ÷5（水下速掘附魔可免除），与原版顺序一致。
 func (s *Server) miningSpeedFor(player *session, held item.Stack, state uint16) float32 {
+	tool, hasTool := registry.ItemTool(held.ItemID)
+	return s.miningSpeedWithTool(player, held, tool, hasTool, state)
+}
+
+func (s *Server) miningSpeedWithTool(player *session, held item.Stack, tool registry.ToolComponent, hasTool bool, state uint16) float32 {
 	speed := float32(1)
-	if tool, ok := registry.ItemTool(held.ItemID); ok {
+	if hasTool {
 		speed = tool.MiningSpeed(state)
 	}
 	speed = miningEnchantSpeed(held, speed)
@@ -196,10 +201,12 @@ func (s *Server) miningSpeedFor(player *session, held item.Stack, state uint16) 
 	if !player.playerOnGround() {
 		speed /= 5
 	}
-	if w := player.playerWorld(); w != nil {
-		x, y, z, _, _ := player.playerPosition()
-		if headInWater(w, x, y, z) && enchantLevel(held, enchants().aquaAffinity) <= 0 {
-			speed /= 5
+	if enchantLevel(held, enchants().aquaAffinity) <= 0 {
+		if w := player.playerWorld(); w != nil {
+			x, y, z, _, _ := player.playerPosition()
+			if headInWater(w, x, y, z) {
+				speed /= 5
+			}
 		}
 	}
 	return speed
@@ -221,15 +228,16 @@ func miningHasCorrectToolForDrops(state uint16, held item.Stack) bool {
 // BlockBehaviour.getDestroyProgress：速度 / 硬度 /（正确工具 ? 30 : 100）；
 // 硬度 -1 的不可破坏方块返回 0，硬度 0 的方块为 +Inf 立即完成）。
 func (s *Server) destroyProgressFor(player *session, held item.Stack, state uint16) float32 {
-	hardness, _ := registry.BlockHardness(state)
+	hardness, requires := registry.BlockHardness(state)
 	if hardness < 0 {
 		return 0
 	}
+	tool, hasTool := registry.ItemTool(held.ItemID)
 	divisor := float32(100)
-	if miningHasCorrectToolForDrops(state, held) {
+	if !requires || (hasTool && tool.CorrectForDrops(state)) {
 		divisor = 30
 	}
-	return s.miningSpeedFor(player, held, state) / hardness / divisor
+	return s.miningSpeedWithTool(player, held, tool, hasTool, state) / hardness / divisor
 }
 
 // miningToolDamage 返回破坏方块应付出的工具耐久（原版 Item.mineBlock：
@@ -400,17 +408,18 @@ func (s *Server) destroyBlockByPlayer(player *session, held item.Stack, dim worl
 		player.sendBlockCorrection(x, y, z)
 		return
 	}
+	name, hasName := s.blockNameOf(state)
 	// 装饰罐的方块实体在破坏时会随方块一起移除，掉落的 pot_decorations
 	// 必须在 finishBreakBlock 之前读取。
 	potStack, potDrop := item.Stack{}, false
-	if name, ok := s.blockNameOf(state); ok && name == decoratedPotName {
+	if hasName && name == decoratedPotName {
 		if w := s.worldFor(dim); w != nil {
 			potStack, potDrop = decoratedPotDropStack(w, x, y, z)
 		}
 	}
 	// 玩家头方块实体在破坏时会随方块移除；提前保留 profile 以写回掉落物。
 	var headProfile *world.BlockEntity
-	if name, ok := s.blockNameOf(state); ok && isPlayerHeadBlockName(name) {
+	if hasName && isPlayerHeadBlockName(name) {
 		if w := s.worldFor(dim); w != nil {
 			if entity, err := w.BlockEntityAt(x, y, z); err == nil &&
 				(entity.ProfileName != "" || entity.ProfileUUID != ([16]byte{}) || len(entity.ProfileProperties) > 0) {
@@ -434,7 +443,7 @@ func (s *Server) destroyBlockByPlayer(player *session, held item.Stack, dim worl
 	// → BeehiveBlockEntity.emptyAllLivingFromHive）；精准采集时蜜蜂随方块
 	// 保留、不释放。必须在掉落分支前结算：创造模式也要释放（原版不看游戏
 	// 模式）。
-	if name, ok := s.blockNameOf(state); ok && (name == beehiveBlockName || name == beeNestBlockName) {
+	if hasName && (name == beehiveBlockName || name == beeNestBlockName) {
 		s.releaseBeehiveBees(dim, x, y, z, player, hasSilkTouch(held) > 0)
 	}
 	if player.gameModeID() == uint8(config.GameModeCreative) {
@@ -446,7 +455,7 @@ func (s *Server) destroyBlockByPlayer(player *session, held item.Stack, dim worl
 	}
 	// 门的上半格不掉落（原版战利品表带 half=lower 条件）；耐久损耗照常。
 	dropAllowed := true
-	if name, ok := s.blockNameOf(state); ok {
+	if hasName {
 		if half, ok := doorHalfOf(name, state); ok && half == 1 {
 			dropAllowed = false
 		}
@@ -570,7 +579,17 @@ func (s *Server) startDestroyBlock(player *session, action protocol.PlayerAction
 	w := s.worldFor(dim)
 	state := w.BlockAtNoLoad(action.X, action.Y, action.Z)
 	held := player.inventory.Get(player.selectedHotbarSlot()) // 读循环：可直接访问物品栏
+	if player.gameModeID() == uint8(config.GameModeSpectator) ||
+		(player.gameModeID() == uint8(config.GameModeAdventure) && !held.AdventureCanBreak(state)) {
+		// 旁观/冒险（原版 mayInteract/mayBuild 拒绝）：回发方块状态。
+		player.sendBlockCorrection(action.X, action.Y, action.Z)
+		return
+	}
 	if name, ok := s.blockNameOf(state); ok && name == "minecraft:dragon_egg" {
+		if s.spawnProtected(player, action.X, action.Z) {
+			player.sendBlockCorrection(action.X, action.Y, action.Z)
+			return
+		}
 		s.teleportDragonEgg(w, dim, action.X, action.Y, action.Z)
 		return
 	}
@@ -578,12 +597,6 @@ func (s *Server) startDestroyBlock(player *session, action protocol.PlayerAction
 		// 原版：创造模式在 START 时立即破坏（含 canDestroyBlock /
 		// GameMasterBlock 校验；被拒绝时回发方块状态）。
 		s.destroyBlockByPlayer(player, held, dim, action.X, action.Y, action.Z, state)
-		return
-	}
-	if player.gameModeID() == uint8(config.GameModeSpectator) ||
-		(player.gameModeID() == uint8(config.GameModeAdventure) && !held.AdventureCanBreak(state)) {
-		// 旁观/冒险（原版 mayInteract/mayBuild 拒绝）：回发方块状态。
-		player.sendBlockCorrection(action.X, action.Y, action.Z)
 		return
 	}
 	progress := float32(instaMineProgress)

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"math"
 
+	"gmcs/internal/config"
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
@@ -375,13 +376,70 @@ func (s *Server) fireArrow(p pendingArrow) {
 // 检测会直接穿过 0.6 格宽的生物。
 func segmentIntersectsBox(x0, y0, z0, x1, y1, z1 float64, box world.Box) bool {
 	tmin, tmax := 0.0, 1.0
-	if !clipSlab(x1-x0, x0, box.MinX, box.MaxX, &tmin, &tmax) {
-		return false
+
+	dx := x1 - x0
+	if dx > -1e-12 && dx < 1e-12 {
+		if x0 < box.MinX || x0 > box.MaxX {
+			return false
+		}
+	} else {
+		inv := 1.0 / dx
+		t1 := (box.MinX - x0) * inv
+		t2 := (box.MaxX - x0) * inv
+		if dx < 0 {
+			t1, t2 = t2, t1
+		}
+		if t1 > tmin {
+			tmin = t1
+		}
+		if t2 < tmax {
+			tmax = t2
+		}
+		if tmin > tmax {
+			return false
+		}
 	}
-	if !clipSlab(y1-y0, y0, box.MinY, box.MaxY, &tmin, &tmax) {
-		return false
+
+	dy := y1 - y0
+	if dy > -1e-12 && dy < 1e-12 {
+		if y0 < box.MinY || y0 > box.MaxY {
+			return false
+		}
+	} else {
+		inv := 1.0 / dy
+		t1 := (box.MinY - y0) * inv
+		t2 := (box.MaxY - y0) * inv
+		if dy < 0 {
+			t1, t2 = t2, t1
+		}
+		if t1 > tmin {
+			tmin = t1
+		}
+		if t2 < tmax {
+			tmax = t2
+		}
+		if tmin > tmax {
+			return false
+		}
 	}
-	return clipSlab(z1-z0, z0, box.MinZ, box.MaxZ, &tmin, &tmax)
+
+	dz := z1 - z0
+	if dz > -1e-12 && dz < 1e-12 {
+		return z0 >= box.MinZ && z0 <= box.MaxZ
+	}
+	inv := 1.0 / dz
+	t1 := (box.MinZ - z0) * inv
+	t2 := (box.MaxZ - z0) * inv
+	if dz < 0 {
+		t1, t2 = t2, t1
+	}
+	if t1 > tmin {
+		tmin = t1
+	}
+	if t2 < tmax {
+		tmax = t2
+	}
+	return tmin <= tmax
 }
 
 // clipSlab 用一条轴上的区间裁剪参数区间 [tmin, tmax]。
@@ -389,13 +447,18 @@ func clipSlab(d, origin, minValue, maxValue float64, tmin, tmax *float64) bool {
 	if math.Abs(d) < 1e-12 {
 		return origin >= minValue && origin <= maxValue
 	}
-	t1 := (minValue - origin) / d
-	t2 := (maxValue - origin) / d
-	if t1 > t2 {
+	inv := 1.0 / d
+	t1 := (minValue - origin) * inv
+	t2 := (maxValue - origin) * inv
+	if d < 0 {
 		t1, t2 = t2, t1
 	}
-	*tmin = max(*tmin, t1)
-	*tmax = min(*tmax, t2)
+	if t1 > *tmin {
+		*tmin = t1
+	}
+	if t2 < *tmax {
+		*tmax = t2
+	}
 	return *tmin <= *tmax
 }
 
@@ -916,7 +979,8 @@ func (s *Server) tickArrows(players []*session) {
 				if a.OwnerID != 0 {
 					picked := false
 					for _, player := range players {
-						if player.dimensionID() != a.Dim || player.isDead() {
+						if player == nil || player.dimensionID() != a.Dim || player.isDead() ||
+							player.gameModeID() == uint8(config.GameModeSpectator) {
 							continue
 						}
 						px, py, pz, _, _ := player.playerPosition()
@@ -950,6 +1014,9 @@ func (s *Server) tickArrows(players []*session) {
 			continue
 		}
 		w := s.worldFor(a.Dim)
+		if w == nil {
+			continue
+		}
 		// 速度：重力 + 阻力。
 		a.VelY -= arrowGravityPerTick
 		a.VelX *= arrowDrag
@@ -1498,7 +1565,9 @@ func (s *Server) tickArrows(players []*session) {
 			}
 		}
 		for _, player := range players {
-			if player == nil || player.dimensionID() != burst.dim || player.entityID == burst.excludePlayerID {
+			if player == nil || !player.isJoined() || player.isDead() ||
+				player.gameModeID() == uint8(config.GameModeSpectator) ||
+				player.dimensionID() != burst.dim || player.entityID == burst.excludePlayerID {
 				continue
 			}
 			px, py, pz, _, _ := player.playerPosition()
@@ -1535,8 +1604,12 @@ func (s *Server) tickArrows(players []*session) {
 		s.emitVibration(vibration.dim, vibration.x, vibration.y, vibration.z, vibration.kind)
 	}
 	for _, pearl := range pearls {
+		if !s.insideBorder(pearl.x, pearl.z) {
+			continue
+		}
 		for _, player := range players {
-			if player.entityID != pearl.ownerID || player.dimensionID() != pearl.dim {
+			if player == nil || !player.isJoined() || player.isDead() ||
+				player.entityID != pearl.ownerID || player.dimensionID() != pearl.dim {
 				continue
 			}
 			player.teleportToPosition(pearl.x, pearl.y, pearl.z)
@@ -1671,7 +1744,7 @@ func (s *Server) tickArrows(players []*session) {
 	for _, removal := range removals {
 		destroy := protocol.EncodeEntityDestroy([]int32{removal.id})
 		for _, player := range players {
-			if player.dimensionID() == removal.dim {
+			if player != nil && player.dimensionID() == removal.dim {
 				player.tryWrite(destroy)
 			}
 		}
@@ -1871,6 +1944,9 @@ func (s *Server) broadcastArrowHurtAnimation(player *session, sourcePosition [3]
 // 方块销毁为简化模型：无掉落、跳过爆炸抗性方块（见 explosionResistantBlocks）。
 func (s *Server) explode(dim world.Dimension, x, y, z float64, radius float32, power float32, sourceName string, chargedCreeper bool) {
 	w := s.worldFor(dim)
+	if w == nil || radius <= 0 {
+		return
+	}
 	// mobGriefing=false 时苦力怕仍造成伤害/击退，但不破坏方块（原版 Creeper）。
 	destroyBlocks := (sourceName != "Creeper" && sourceName != "Ghast") || s.rules.mobGriefing.Load()
 	baseX, baseY, baseZ := int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))
@@ -1956,7 +2032,7 @@ func (s *Server) explode(dim world.Dimension, x, y, z float64, radius float32, p
 	// 常规小范围爆炸仍同步下发中心 3×3 区块的 Light Update 保证即时观感。
 	var lightPackets [][]byte
 	if len(destroyedCells) >= explosionDeferredLightThreshold {
-		affected := make([]world.ChunkPos, 0, 16)
+		affected := make([]world.ChunkPos, 0, len(destroyedCells))
 		for _, cell := range destroyedCells {
 			affected = append(affected, world.ChunkPos{X: cell[0] >> 4, Z: cell[2] >> 4})
 		}
@@ -2236,9 +2312,12 @@ func (s *Server) damageMobsInExplosion(dim world.Dimension, x, y, z float64, dam
 	}
 	var results []result
 	headDropped := false
+	if damageRadius <= 0 {
+		return
+	}
 	s.entityMu.Lock()
 	for _, m := range s.mobs {
-		if m.Dim != dim || m.Dead {
+		if m == nil || m.Dim != dim || m.Dead {
 			continue
 		}
 		distance := math.Hypot(math.Hypot(m.X-x, m.Y-(y-0.5)), m.Z-z)
@@ -2292,10 +2371,13 @@ func (s *Server) damageMobsInExplosion(dim world.Dimension, x, y, z float64, dam
 
 // knockbackItemsInExplosion 对爆炸范围内的掉落物施加击飞速度（不销毁物品）。
 func (s *Server) knockbackItemsInExplosion(dim world.Dimension, x, y, z float64, damageRadius float32) {
+	if damageRadius <= 0 {
+		return
+	}
 	s.entityMu.Lock()
 	defer s.entityMu.Unlock()
 	for _, e := range s.items {
-		if e.Dim != dim {
+		if e == nil || e.Dim != dim {
 			continue
 		}
 		dx, dy, dz := e.X-x, e.Y-y, e.Z-z

@@ -5,6 +5,7 @@
 package vanilla
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -297,7 +298,8 @@ func parseStateProvider(raw json.RawMessage) (stateProvider, error) {
 		return stateProvider{}, err
 	}
 	var provider stateProvider
-	switch qualify(encoded.Type) {
+	kind := qualify(encoded.Type)
+	switch kind {
 	case "minecraft:simple_state_provider":
 		state, err := parseFeatureSurfaceBlock(encoded.State)
 		if err != nil {
@@ -314,6 +316,7 @@ func parseStateProvider(raw json.RawMessage) (stateProvider, error) {
 		provider.entries = []weightedState{{state: state, weight: 1}}
 	case "minecraft:weighted_state_provider":
 		provider.kind = "minecraft:weighted_state_provider"
+		provider.entries = make([]weightedState, 0, len(encoded.Entries))
 		for _, entry := range encoded.Entries {
 			state, err := parseFeatureSurfaceBlock(entry.Data)
 			if err != nil {
@@ -352,7 +355,7 @@ func parseStateProvider(raw json.RawMessage) (stateProvider, error) {
 		if err := json.Unmarshal(raw, &noiseEncoded); err != nil {
 			return stateProvider{}, err
 		}
-		provider.kind = qualify(encoded.Type)
+		provider.kind = kind
 		provider.noiseScale = noiseEncoded.Scale
 		provider.noise = NewNormalNoiseLegacySource(
 			newLegacyRandom(noiseEncoded.Seed),
@@ -1138,6 +1141,11 @@ func parseOptionalIntProvider(raw json.RawMessage, fallback int) (intProvider, e
 	return parseIntProvider(raw)
 }
 
+var (
+	minInclusiveBytes = []byte(`"min_inclusive"`)
+	maxInclusiveBytes = []byte(`"max_inclusive"`)
+)
+
 func parseIntProvider(raw json.RawMessage) (intProvider, error) {
 	var constant int
 	if err := json.Unmarshal(raw, &constant); err == nil {
@@ -1159,7 +1167,7 @@ func parseIntProvider(raw json.RawMessage) (intProvider, error) {
 	if err := json.Unmarshal(raw, &encoded); err != nil {
 		return intProvider{}, err
 	}
-	if encoded.Type == "" && strings.Contains(string(raw), `"min_inclusive"`) && strings.Contains(string(raw), `"max_inclusive"`) {
+	if encoded.Type == "" && bytes.Contains(raw, minInclusiveBytes) && bytes.Contains(raw, maxInclusiveBytes) {
 		// 原版 UniformInt（ccn）codec 直接编码 min_inclusive/max_inclusive，
 		// 不带 type（如 CherryTrunkPlacer 的 branch_start_offset_from_top）。
 		encoded.Type = "minecraft:uniform"

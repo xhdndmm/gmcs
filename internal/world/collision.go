@@ -151,10 +151,36 @@ func (w *World) Collides(b Box) bool {
 					continue
 				}
 				st := &sec.storage
-				if st.bits == 0 {
-					if len(registry.BlockStateShape(st.uniform)) == 0 {
+				bits := int(st.bits)
+				if bits == 0 {
+					shapes := registry.BlockStateShape(st.uniform)
+					if len(shapes) == 0 {
 						continue
 					}
+					secBaseY := WorldMinY + si*SectionSize
+					ly1 := y1 - secBaseY
+					if ly1 < 0 {
+						ly1 = 0
+					}
+					ly2 := y2 - secBaseY
+					if ly2 >= SectionSize {
+						ly2 = SectionSize - 1
+					}
+					for ly := ly1; ly <= ly2; ly++ {
+						by := secBaseY + ly
+						for lz := localZ1; lz <= localZ2; lz++ {
+							bz := baseZ + lz
+							for lx := localX1; lx <= localX2; lx++ {
+								for _, sh := range shapes {
+									if b.shapeOverlaps(baseX+lx, by, bz, sh) {
+										chunk.mu.RUnlock()
+										return true
+									}
+								}
+							}
+						}
+					}
+					continue
 				}
 				secBaseY := WorldMinY + si*SectionSize
 				ly1 := y1 - secBaseY
@@ -165,6 +191,11 @@ func (w *World) Collides(b Box) bool {
 				if ly2 >= SectionSize {
 					ly2 = SectionSize - 1
 				}
+				data := st.data
+				palette := st.palette
+				mask := uint64(1)<<uint(bits) - 1
+				lastState := AirBlock
+				var lastShapes []registry.ShapeBox
 				for ly := ly1; ly <= ly2; ly++ {
 					by := secBaseY + ly
 					yOff := ly << 8
@@ -172,11 +203,22 @@ func (w *World) Collides(b Box) bool {
 						bz := baseZ + lz
 						yzOff := yOff | (lz << 4)
 						for lx := localX1; lx <= localX2; lx++ {
-							state := st.at(yzOff | lx)
+							pos := (yzOff | lx) * bits
+							raw := int((data[pos>>6] >> uint(pos&63)) & mask)
+							var state uint16
+							if bits == 16 {
+								state = uint16(raw)
+							} else {
+								state = palette[raw]
+							}
 							if state == AirBlock {
 								continue
 							}
-							for _, sh := range registry.BlockStateShape(state) {
+							if state != lastState {
+								lastState = state
+								lastShapes = registry.BlockStateShape(state)
+							}
+							for _, sh := range lastShapes {
 								if b.shapeOverlaps(baseX+lx, by, bz, sh) {
 									chunk.mu.RUnlock()
 									return true
@@ -274,10 +316,37 @@ func (w *World) ClipMove(b Box, axis int, delta float64) float64 {
 					continue
 				}
 				st := &sec.storage
-				if st.bits == 0 {
-					if len(registry.BlockStateShape(st.uniform)) == 0 {
+				bits := int(st.bits)
+				if bits == 0 {
+					shapes := registry.BlockStateShape(st.uniform)
+					if len(shapes) == 0 {
 						continue
 					}
+					secBaseY := WorldMinY + si*SectionSize
+					ly1 := y1 - secBaseY
+					if ly1 < 0 {
+						ly1 = 0
+					}
+					ly2 := y2 - secBaseY
+					if ly2 >= SectionSize {
+						ly2 = SectionSize - 1
+					}
+					for ly := ly1; ly <= ly2; ly++ {
+						by := secBaseY + ly
+						for lz := localZ1; lz <= localZ2; lz++ {
+							bz := baseZ + lz
+							for lx := localX1; lx <= localX2; lx++ {
+								for _, sh := range shapes {
+									delta = clipAgainst(b, axis, delta, baseX+lx, by, bz, sh)
+									if delta == 0 {
+										chunk.mu.RUnlock()
+										return 0
+									}
+								}
+							}
+						}
+					}
+					continue
 				}
 				secBaseY := WorldMinY + si*SectionSize
 				ly1 := y1 - secBaseY
@@ -288,6 +357,11 @@ func (w *World) ClipMove(b Box, axis int, delta float64) float64 {
 				if ly2 >= SectionSize {
 					ly2 = SectionSize - 1
 				}
+				data := st.data
+				palette := st.palette
+				mask := uint64(1)<<uint(bits) - 1
+				lastState := AirBlock
+				var lastShapes []registry.ShapeBox
 				for ly := ly1; ly <= ly2; ly++ {
 					by := secBaseY + ly
 					yOff := ly << 8
@@ -295,11 +369,22 @@ func (w *World) ClipMove(b Box, axis int, delta float64) float64 {
 						bz := baseZ + lz
 						yzOff := yOff | (lz << 4)
 						for lx := localX1; lx <= localX2; lx++ {
-							state := st.at(yzOff | lx)
+							pos := (yzOff | lx) * bits
+							raw := int((data[pos>>6] >> uint(pos&63)) & mask)
+							var state uint16
+							if bits == 16 {
+								state = uint16(raw)
+							} else {
+								state = palette[raw]
+							}
 							if state == AirBlock {
 								continue
 							}
-							for _, sh := range registry.BlockStateShape(state) {
+							if state != lastState {
+								lastState = state
+								lastShapes = registry.BlockStateShape(state)
+							}
+							for _, sh := range lastShapes {
 								delta = clipAgainst(b, axis, delta, baseX+lx, by, bz, sh)
 								if delta == 0 {
 									chunk.mu.RUnlock()
@@ -393,12 +478,18 @@ func (w *World) SurfaceBelow(b Box, gap float64) (float64, uint16, bool) {
 		return 0, 0, false
 	}
 	best, bestState, found := 0.0, uint16(0), false
+	lastState := AirBlock
+	var lastShapes []registry.ShapeBox
 	var stackBuf [collisionColumnMaxSpan]uint16
 	check := func(bx, by, bz int, state uint16) {
 		if state == AirBlock {
 			return
 		}
-		for _, s := range registry.BlockStateShape(state) {
+		if state != lastState {
+			lastState = state
+			lastShapes = registry.BlockStateShape(state)
+		}
+		for _, s := range lastShapes {
 			sx1 := float64(bx) + float64(s.X1)/16
 			sy1 := float64(by) + float64(s.Y1)/16
 			sz1 := float64(bz) + float64(s.Z1)/16
@@ -643,12 +734,17 @@ func (w *World) HasLoadedFluid(minX, minY, minZ, maxX, maxY, maxZ int, wantMask 
 			found := false
 			for si := s1; si <= s2 && !found; si++ {
 				sec := chunk.sections[si]
-				if sec == nil || sec.storage.allAir() || !sec.storage.mayContainFluidKind(wantMask) {
+				if sec == nil || sec.storage.allAir() {
 					continue
 				}
-				if sec.storage.bits == 0 {
-					found = true
-					break
+				st := &sec.storage
+				bits := int(st.bits)
+				if bits == 0 {
+					if registry.StateKindOf(st.uniform)&wantMask != 0 {
+						found = true
+						break
+					}
+					continue
 				}
 				baseY := WorldMinY + si*SectionSize
 				ly1 := minY - baseY
@@ -659,12 +755,44 @@ func (w *World) HasLoadedFluid(minX, minY, minZ, maxX, maxY, maxZ int, wantMask 
 				if ly2 >= SectionSize {
 					ly2 = SectionSize - 1
 				}
+				data := st.data
+				mask := uint64(1)<<uint(bits) - 1
+				if bits == 16 {
+					for ly := ly1; ly <= ly2 && !found; ly++ {
+						yOff := ly << 8
+						for lz := lz1; lz <= lz2 && !found; lz++ {
+							zOff := yOff | (lz << 4)
+							for lx := lx1; lx <= lx2; lx++ {
+								pos := (zOff | lx) * 16
+								state := uint16((data[pos>>6] >> uint(pos&63)) & 0xFFFF)
+								if registry.StateKindOf(state)&wantMask != 0 {
+									found = true
+									break
+								}
+							}
+						}
+					}
+					continue
+				}
+				var matchBits [4]uint64
+				anyMatch := false
+				for idx, state := range st.palette {
+					if registry.StateKindOf(state)&wantMask != 0 {
+						matchBits[idx>>6] |= 1 << uint(idx&63)
+						anyMatch = true
+					}
+				}
+				if !anyMatch {
+					continue
+				}
 				for ly := ly1; ly <= ly2 && !found; ly++ {
 					yOff := ly << 8
 					for lz := lz1; lz <= lz2 && !found; lz++ {
 						zOff := yOff | (lz << 4)
 						for lx := lx1; lx <= lx2; lx++ {
-							if registry.StateKindOf(sec.storage.at(zOff|lx))&wantMask != 0 {
+							pos := (zOff | lx) * bits
+							idx := int((data[pos>>6] >> uint(pos&63)) & mask)
+							if (matchBits[idx>>6]>>uint(idx&63))&1 != 0 {
 								found = true
 								break
 							}

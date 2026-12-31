@@ -332,23 +332,27 @@ func newAquifer(s *ChunkSampler) *Aquifer {
 			aquifer.depth = s.router.aquiferNodes[5]
 			aquifer.preliminary = s.router.aquiferNodes[6]
 		} else {
-			for _, field := range []struct {
-				name   string
-				target **Node
-			}{
-				{"barrier", &aquifer.barrier},
-				{"fluid_level_floodedness", &aquifer.floodedness},
-				{"fluid_level_spread", &aquifer.spread},
-				{"lava", &aquifer.lava},
-				{"erosion", &aquifer.erosion},
-				{"depth", &aquifer.depth},
-				{"preliminary_surface_level", &aquifer.preliminary},
-			} {
-				node, ok := s.router.nodes[field.name]
-				if !ok {
-					panic("vanilla: 噪声设置 " + setting.Name + " 缺少噪声路由项 " + field.name)
-				}
-				*field.target = node
+			var ok bool
+			if aquifer.barrier, ok = s.router.nodes["barrier"]; !ok {
+				panic("vanilla: 噪声设置 " + setting.Name + " 缺少噪声路由项 barrier")
+			}
+			if aquifer.floodedness, ok = s.router.nodes["fluid_level_floodedness"]; !ok {
+				panic("vanilla: 噪声设置 " + setting.Name + " 缺少噪声路由项 fluid_level_floodedness")
+			}
+			if aquifer.spread, ok = s.router.nodes["fluid_level_spread"]; !ok {
+				panic("vanilla: 噪声设置 " + setting.Name + " 缺少噪声路由项 fluid_level_spread")
+			}
+			if aquifer.lava, ok = s.router.nodes["lava"]; !ok {
+				panic("vanilla: 噪声设置 " + setting.Name + " 缺少噪声路由项 lava")
+			}
+			if aquifer.erosion, ok = s.router.nodes["erosion"]; !ok {
+				panic("vanilla: 噪声设置 " + setting.Name + " 缺少噪声路由项 erosion")
+			}
+			if aquifer.depth, ok = s.router.nodes["depth"]; !ok {
+				panic("vanilla: 噪声设置 " + setting.Name + " 缺少噪声路由项 depth")
+			}
+			if aquifer.preliminary, ok = s.router.nodes["preliminary_surface_level"]; !ok {
+				panic("vanilla: 噪声设置 " + setting.Name + " 缺少噪声路由项 preliminary_surface_level")
 			}
 		}
 		s.router.aquiferReuse = aquifer
@@ -441,6 +445,10 @@ func (a *Aquifer) statusAt(index int) fluidStatus {
 	if a.statusKnown[index] {
 		return a.statuses[index]
 	}
+	return a.statusAtSlow(index)
+}
+
+func (a *Aquifer) statusAtSlow(index int) fluidStatus {
 	loc := a.locations[index]
 	status := a.computeFluid(aquiferBlockPosX(loc), aquiferBlockPosY(loc), aquiferBlockPosZ(loc))
 	a.statuses[index] = status
@@ -594,13 +602,19 @@ func (a *Aquifer) ComputeSubstance(x, y, z int, density float64) (kind fluidKind
 
 	if !a.lastGridValid || a.lastGridX != gridX || a.lastGridY != gridY || a.lastGridZ != gridZ {
 		k := 0
+		strideZ := a.grid.sizeX
+		strideY := a.grid.sizeZ * strideZ
+		baseX := ((gridY-1-a.grid.originY)*a.grid.sizeZ+(gridZ-a.grid.originZ))*strideZ + (gridX - a.grid.originX)
 		for offsetX := 0; offsetX <= 1; offsetX++ {
 			cellX := gridX + offsetX
+			baseY := baseX + offsetX
 			for offsetY := -1; offsetY <= 1; offsetY++ {
 				cellY := gridY + offsetY
+				baseZ := baseY
 				for offsetZ := 0; offsetZ <= 1; offsetZ++ {
 					cellZ := gridZ + offsetZ
-					index := a.grid.index(cellX, cellY, cellZ)
+					index := baseZ
+					baseZ += strideZ
 					loc := a.locations[index]
 					if loc == math.MaxInt64 {
 						rng := a.random.At(cellX, cellY, cellZ)
@@ -619,6 +633,7 @@ func (a *Aquifer) ComputeSubstance(x, y, z int, density float64) (kind fluidKind
 					}
 					k++
 				}
+				baseY += strideY
 			}
 		}
 		a.lastGridX = gridX
@@ -652,15 +667,16 @@ func (a *Aquifer) ComputeSubstance(x, y, z int, density float64) (kind fluidKind
 			i3, d3 = idx, dist
 		}
 	}
-	bestDist := [4]int{d0, d1, d2, d3}
-	bestIndex := [4]int{i0, i1, i2, i3}
 
-	status1 := a.statusAt(bestIndex[0])
-	pressure12 := aquiferPressure(bestDist[0], bestDist[1])
+	status1 := a.statusAt(i0)
+	diff12 := d1 - d0
 	state := status1.at(y)
-	if pressure12 <= 0 {
-		if pressure12 >= aquiferPressureThreshold {
-			status2 := a.statusAt(bestIndex[1])
+	// aquiferPressure(a, b) = 1 - float64(b-a)/25:
+	//   <= 0  <=>  b-a >= 25
+	//   >= -0.76 (aquiferPressureThreshold)  <=>  b-a <= 44
+	if diff12 >= 25 {
+		if diff12 <= 44 {
+			status2 := a.statusAt(i1)
 			a.shouldScheduleFluidUpdate = status1 != status2
 		} else {
 			a.shouldScheduleFluidUpdate = false
@@ -669,22 +685,24 @@ func (a *Aquifer) ComputeSubstance(x, y, z int, density float64) (kind fluidKind
 	}
 
 	// 水面上方紧邻岩浆时，需要调度流体更新（原版在水与岩浆交界的处理）。
-	if state == fluidWater && a.picker.computeFluid(x, y-1, z).at(y-1) == fluidLava {
+	if state == fluidWater && y-1 < a.picker.threshold {
 		a.shouldScheduleFluidUpdate = true
 		return state, false
 	}
 
+	pressure12 := aquiferPressure(d0, d1)
 	cached := math.NaN()
-	status2 := a.statusAt(bestIndex[1])
+	status2 := a.statusAt(i1)
 	p12 := pressure12 * a.calculatePressure(x, y, z, status1, status2, &cached)
 	if density+p12 > 0 {
 		a.shouldScheduleFluidUpdate = false
 		return fluidAir, true
 	}
 
-	status3 := a.statusAt(bestIndex[2])
-	pressure13 := aquiferPressure(bestDist[0], bestDist[2])
-	if pressure13 > 0 {
+	status3 := a.statusAt(i2)
+	diff13 := d2 - d0
+	if diff13 < 25 {
+		pressure13 := aquiferPressure(d0, d2)
 		p13 := pressure12 * pressure13 * a.calculatePressure(x, y, z, status1, status3, &cached)
 		if density+p13 > 0 {
 			a.shouldScheduleFluidUpdate = false
@@ -692,8 +710,9 @@ func (a *Aquifer) ComputeSubstance(x, y, z int, density float64) (kind fluidKind
 		}
 	}
 
-	pressure23 := aquiferPressure(bestDist[1], bestDist[2])
-	if pressure23 > 0 {
+	diff23 := d2 - d1
+	if diff23 < 25 {
+		pressure23 := aquiferPressure(d1, d2)
 		p23 := pressure12 * pressure23 * a.calculatePressure(x, y, z, status2, status3, &cached)
 		if density+p23 > 0 {
 			a.shouldScheduleFluidUpdate = false
@@ -701,15 +720,15 @@ func (a *Aquifer) ComputeSubstance(x, y, z int, density float64) (kind fluidKind
 		}
 	}
 
-	status4 := a.statusAt(bestIndex[3])
+	status4 := a.statusAt(i3)
 	neighbourDiffers := status1 != status2
-	secondDiffers := pressure23 >= aquiferPressureThreshold && status2 != status3
-	thirdDiffers := pressure13 >= aquiferPressureThreshold && status1 != status3
+	secondDiffers := diff23 <= 44 && status2 != status3
+	thirdDiffers := diff13 <= 44 && status1 != status3
 	if neighbourDiffers || secondDiffers || thirdDiffers {
 		a.shouldScheduleFluidUpdate = true
 	} else {
-		a.shouldScheduleFluidUpdate = pressure13 >= aquiferPressureThreshold &&
-			aquiferPressure(bestDist[0], bestDist[3]) >= aquiferPressureThreshold &&
+		a.shouldScheduleFluidUpdate = diff13 <= 44 &&
+			d3-d0 <= 44 &&
 			status1 != status4
 	}
 	return state, false

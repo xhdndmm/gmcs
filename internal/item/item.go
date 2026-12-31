@@ -137,6 +137,10 @@ func componentsNormalized(entries []RawComponent) bool {
 
 // WithComponent 返回把指定 ID 的原始组件设为 payload 的副本。
 func (s Stack) WithComponent(id int32, payload []byte) Stack {
+	return s.withComponent(id, payload, true)
+}
+
+func (s Stack) withComponent(id int32, payload []byte, copyPayload bool) Stack {
 	if componentsNormalized(s.Components) {
 		clone := s
 		validNew := id > 0 && len(payload) <= maxRawComponentSize
@@ -170,18 +174,21 @@ func (s Stack) WithComponent(id int32, payload []byte) Stack {
 		if !replaced && len(s.Components) >= 64 {
 			return s
 		}
-		copied := make([]byte, len(payload))
-		copy(copied, payload)
+		data := payload
+		if copyPayload {
+			data = make([]byte, len(payload))
+			copy(data, payload)
+		}
 		if replaced {
 			out := make([]RawComponent, len(s.Components))
 			copy(out, s.Components)
-			out[insertAt] = RawComponent{ID: id, Data: copied}
+			out[insertAt] = RawComponent{ID: id, Data: data}
 			clone.Components = out
 			return clone
 		}
 		out := make([]RawComponent, len(s.Components)+1)
 		copy(out, s.Components[:insertAt])
-		out[insertAt] = RawComponent{ID: id, Data: copied}
+		out[insertAt] = RawComponent{ID: id, Data: data}
 		copy(out[insertAt+1:], s.Components[insertAt:])
 		clone.Components = out
 		return clone
@@ -333,28 +340,49 @@ func (s Stack) EnchantmentLevel(id int32) int32 {
 // WithEnchantment 返回把指定附魔设为给定等级的堆栈副本（含并发安全考量，
 // 总是新建切片）。等级 <= 0 表示移除该附魔。
 func (s Stack) WithEnchantment(id, level int32) Stack {
-	entries := make([]EnchantmentEntry, 0, len(s.Enchantments)+1)
-	replaced := false
-	for _, entry := range s.Enchantments {
-		switch {
-		case entry.ID == id:
-			if level > 0 {
-				entries = append(entries, EnchantmentEntry{ID: id, Level: level})
-			}
-			replaced = true
-		case entry.ID > id && !replaced:
-			if level > 0 {
-				entries = append(entries, EnchantmentEntry{ID: id, Level: level})
-			}
-			replaced = true
-			entries = append(entries, entry)
-		default:
-			entries = append(entries, entry)
+	idx := -1
+	for i, entry := range s.Enchantments {
+		if entry.ID == id {
+			idx = i
+			break
+		}
+		if entry.ID > id {
+			break
 		}
 	}
-	if !replaced && level > 0 {
-		entries = append(entries, EnchantmentEntry{ID: id, Level: level})
+	if level <= 0 {
+		if idx < 0 {
+			return s
+		}
+		entries := make([]EnchantmentEntry, len(s.Enchantments)-1)
+		copy(entries, s.Enchantments[:idx])
+		copy(entries[idx:], s.Enchantments[idx+1:])
+		if len(entries) == 0 {
+			entries = nil
+		}
+		clone := s
+		clone.Enchantments = entries
+		return clone
 	}
+	if idx >= 0 {
+		entries := make([]EnchantmentEntry, len(s.Enchantments))
+		copy(entries, s.Enchantments)
+		entries[idx] = EnchantmentEntry{ID: id, Level: level}
+		clone := s
+		clone.Enchantments = entries
+		return clone
+	}
+	insertAt := len(s.Enchantments)
+	for i, entry := range s.Enchantments {
+		if entry.ID > id {
+			insertAt = i
+			break
+		}
+	}
+	entries := make([]EnchantmentEntry, len(s.Enchantments)+1)
+	copy(entries, s.Enchantments[:insertAt])
+	entries[insertAt] = EnchantmentEntry{ID: id, Level: level}
+	copy(entries[insertAt+1:], s.Enchantments[insertAt:])
 	clone := s
 	clone.Enchantments = entries
 	return clone
@@ -406,6 +434,9 @@ func (s Stack) AppendSlot(dst []byte) []byte {
 		dst = protocol.AppendVarInt(dst, 0)  // 添加的组件数
 		return protocol.AppendVarInt(dst, 0) // 移除的组件数
 	}
+	if len(s.Components) == 0 {
+		return s.appendTypedComponents(dst)
+	}
 	var idsBuf [16]int32
 	ids := s.appendComponentIDs(idsBuf[:0])
 	if len(ids) == 0 {
@@ -416,6 +447,71 @@ func (s Stack) AppendSlot(dst []byte) []byte {
 	dst = protocol.AppendVarInt(dst, 0) // 移除的组件数
 	for _, id := range ids {
 		dst = s.appendComponent(dst, id)
+	}
+	return dst
+}
+
+// appendTypedComponents writes the component patch (added count, removed count=0,
+// and ascending component entries) when s.Components is empty. It avoids
+// building/sorting an ID list and resolves trimHolders/HasStoredEnchantments once.
+func (s Stack) appendTypedComponents(dst []byte) []byte {
+	var count int32
+	if s.Damage > 0 {
+		count++
+	}
+	if s.CustomName != "" {
+		count++
+	}
+	var hasStoredEnch bool
+	if len(s.Enchantments) > 0 {
+		hasStoredEnch = registry.HasStoredEnchantments(s.ItemID)
+		count++
+	}
+	if s.RepairCost > 0 {
+		count++
+	}
+	if s.PotionID > 0 {
+		count++
+	}
+	var trimMaterialID, trimPatternID int32
+	var hasTrim bool
+	if s.TrimPattern != "" && s.TrimMaterial != "" {
+		trimMaterialID, trimPatternID, hasTrim = s.trimHolders()
+		if hasTrim {
+			count++
+		}
+	}
+	dst = protocol.AppendVarInt(dst, count)
+	dst = protocol.AppendVarInt(dst, 0) // 移除的组件数
+	if count == 0 {
+		return dst
+	}
+	// Emit in strictly ascending component ID order: 3, 6, 13, 19, 41, 49, 54.
+	if s.Damage > 0 {
+		dst = protocol.AppendVarInt(dst, damageComponentID)
+		dst = protocol.AppendVarInt(dst, s.Damage)
+	}
+	if s.CustomName != "" {
+		dst = protocol.AppendVarInt(dst, customNameComponentID)
+		dst = protocol.AppendNBTString(dst, s.CustomName)
+	}
+	if len(s.Enchantments) > 0 && !hasStoredEnch {
+		dst = appendEnchantments(dst, enchantmentsComponentID, s.Enchantments)
+	}
+	if s.RepairCost > 0 {
+		dst = protocol.AppendVarInt(dst, repairCostComponentID)
+		dst = protocol.AppendVarInt(dst, s.RepairCost)
+	}
+	if len(s.Enchantments) > 0 && hasStoredEnch {
+		dst = appendEnchantments(dst, storedEnchantmentsComponentID, s.Enchantments)
+	}
+	if s.PotionID > 0 {
+		dst = appendPotionContents(dst, s.PotionID-1)
+	}
+	if hasTrim {
+		dst = protocol.AppendVarInt(dst, trimComponentID)
+		dst = protocol.AppendVarInt(dst, trimMaterialID+1) // Holder：注册表 ID + 1
+		dst = protocol.AppendVarInt(dst, trimPatternID+1)  // Holder：注册表 ID + 1
 	}
 	return dst
 }
@@ -485,9 +581,11 @@ func (s Stack) appendComponentIDs(ids []int32) []int32 {
 // （例如复合文本组件的 custom_name）。专用字段有值时仍以专用字段为准，
 // 保证服务器修改（附魔/耐久/改名）后的编码一致。
 func (s Stack) appendComponent(dst []byte, id int32) []byte {
-	if payload, ok := s.rawComponentPayload(id); ok {
-		dst = protocol.AppendVarInt(dst, id)
-		return append(dst, payload...)
+	if len(s.Components) > 0 {
+		if payload, ok := s.rawComponentPayload(id); ok {
+			dst = protocol.AppendVarInt(dst, id)
+			return append(dst, payload...)
+		}
 	}
 	switch id {
 	case damageComponentID:

@@ -263,6 +263,7 @@ SUITES: dict[str, dict[str, object]] = {
                     "prefetch",
                     "section",
                     "spawn",
+                    "security",
                     "vanilla_generator",
                     "vanilla_block_entity",
                     "biome_set",

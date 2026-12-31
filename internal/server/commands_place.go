@@ -74,14 +74,14 @@ func (s *Server) handlePlaceCommand(player *session, source commandSource, argum
 	if kind == "jigsaw" {
 		startPool = qualifyEntityName(fields[1])
 		targetPool = qualifyEntityName(fields[2])
-		if startPool == "" || targetPool == "" {
-			player.tryWrite(protocol.EncodeSystemChat("模板池名称不能为空。"))
+		if !isSafePlaceResourceName(startPool) || !isSafePlaceResourceName(targetPool) {
+			player.tryWrite(protocol.EncodeSystemChat("模板池名称无效。"))
 			return
 		}
 	} else {
 		name = qualifyEntityName(fields[1])
-		if name == "" {
-			player.tryWrite(protocol.EncodeSystemChat("名称不能为空。"))
+		if !isSafePlaceResourceName(name) {
+			player.tryWrite(protocol.EncodeSystemChat("名称无效。"))
 			return
 		}
 	}
@@ -334,8 +334,8 @@ func (s *Server) handlePlaceTemplateCommand(player *session, source commandSourc
 		return
 	}
 	name := qualifyEntityName(fields[1])
-	if name == "" {
-		player.tryWrite(protocol.EncodeSystemChat("模板名称不能为空。"))
+	if !isSafePlaceResourceName(name) {
+		player.tryWrite(protocol.EncodeSystemChat("模板名称无效。"))
 		return
 	}
 	x := int(math.Floor(source.x))
@@ -420,6 +420,10 @@ func (s *Server) handlePlaceTemplateCommand(player *session, source commandSourc
 				return
 			}
 			processorName = qualifyEntityName(fields[index+1])
+			if !isSafePlaceResourceName(processorName) {
+				player.tryWrite(protocol.EncodeSystemChat("处理器名称无效。"))
+				return
+			}
 			index++
 		default:
 			player.tryWrite(protocol.EncodeSystemChat(usage))
@@ -516,7 +520,27 @@ func (s *Server) handlePlaceTemplateCommand(player *session, source commandSourc
 	return commandSuccess(changed + spawned)
 }
 
-const placeTemplateMaxEntities = 4096
+const (
+	placeTemplateMaxEntities  = 4096
+	placeTemplateMaxNBTBytes  = 65536
+	placeMaxResourceNameBytes = 256
+)
+
+func isSafePlaceResourceName(name string) bool {
+	if name == "" || len(name) > placeMaxResourceNameBytes {
+		return false
+	}
+	if strings.Contains(name, "..") || strings.ContainsRune(name, '\\') {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if c <= 0x20 || c == 0x7f {
+			return false
+		}
+	}
+	return true
+}
 
 // spawnTemplateEntities 把 /place template 模板自带的实体生成到世界。
 // 覆盖已注册生物（PersistenceRequired=true）、物品展示框；未知/未支持实体
@@ -533,6 +557,9 @@ func (s *Server) spawnTemplateEntities(player *session, source commandSource, en
 	}
 	for _, entity := range entities {
 		if _, ok := world.SectionIndex(int(math.Floor(entity.Y))); !ok {
+			continue
+		}
+		if !isSafePlaceResourceName(entity.Type) || len(entity.NBT) > placeTemplateMaxNBTBytes {
 			continue
 		}
 		if entity.Type == "minecraft:item_frame" || entity.Type == "minecraft:glow_item_frame" {

@@ -49,6 +49,7 @@ type processorRule struct {
 	BlockEntityModifierType string
 	BlockEntityData         nbtCompound
 	BlockEntityLootTable    string
+	BlockEntityLootTableAny any
 	// 复合规则谓词（all_of/any_of/not/height_match）；为空时回退上方扁平字段。
 	InputTest    *ruleTestSpec
 	LocationTest *ruleTestSpec
@@ -483,14 +484,14 @@ func jsonNBTValue(value any) (any, bool) {
 }
 
 // applyRuleBlockEntityModifier 对命中规则的模板方块 NBT 应用修改器。
-func applyRuleBlockEntityModifier(rule processorRule, current nbtCompound, random *legacyRandom) (nbtCompound, bool) {
+func applyRuleBlockEntityModifier(rule *processorRule, current nbtCompound, random *legacyRandom) (nbtCompound, bool) {
 	switch rule.BlockEntityModifierType {
 	case "", "minecraft:passthrough":
 		return current, false
 	case "minecraft:clear":
 		return nil, true
 	case "minecraft:append_static":
-		out := nbtCompound{}
+		out := make(nbtCompound, len(current)+len(rule.BlockEntityData))
 		for key, value := range current {
 			out[key] = value
 		}
@@ -499,12 +500,20 @@ func applyRuleBlockEntityModifier(rule processorRule, current nbtCompound, rando
 		}
 		return out, false
 	case "minecraft:append_loot":
-		out := nbtCompound{}
+		extra := 1
+		if rule.BlockEntityLootTable != "" {
+			extra = 2
+		}
+		out := make(nbtCompound, len(current)+extra)
 		for key, value := range current {
 			out[key] = value
 		}
 		if rule.BlockEntityLootTable != "" {
-			out["LootTable"] = rule.BlockEntityLootTable
+			if rule.BlockEntityLootTableAny != nil {
+				out["LootTable"] = rule.BlockEntityLootTableAny
+			} else {
+				out["LootTable"] = rule.BlockEntityLootTable
+			}
 		}
 		var seed int64
 		if random != nil {
@@ -541,6 +550,10 @@ func parseProcessorRules(encoded []encodedRule, limit int) []processorRule {
 			positionType = "minecraft:always_true"
 		}
 		modifierType, modifierData, modifierLoot := parseRuleBlockEntityModifier(rule.BlockEntityModifier)
+		var modifierLootAny any
+		if modifierLoot != "" {
+			modifierLootAny = modifierLoot
+		}
 		inputSpec := parseRuleTestSpec(rule.InputPredicate)
 		locationSpec := parseRuleTestSpec(rule.LocationPredicate)
 		rules = append(rules, processorRule{
@@ -565,6 +578,7 @@ func parseProcessorRules(encoded []encodedRule, limit int) []processorRule {
 			BlockEntityModifierType: modifierType,
 			BlockEntityData:         modifierData,
 			BlockEntityLootTable:    modifierLoot,
+			BlockEntityLootTableAny: modifierLootAny,
 			InputTest:               inputSpec,
 			LocationTest:            locationSpec,
 		})
@@ -710,7 +724,8 @@ func applyTemplateRulesWithNBTAtStatus(template *structureTemplate, state Surfac
 	var rng legacyRandom
 	rng.setSeed(mthGetSeed(x, y, z))
 	random := &rng
-	for index, rule := range template.rules {
+	for index := range template.rules {
+		rule := &template.rules[index]
 		if rule.Output == nil {
 			continue
 		}
@@ -729,16 +744,22 @@ func applyTemplateRulesWithNBTAtStatus(template *structureTemplate, state Surfac
 				continue
 			}
 		}
-		location := worldAt(x, y, z)
 		if rule.LocationTest != nil {
-			if !ruleTestMatches(rule.LocationTest, location, x, y, z, random) {
+			if rule.LocationTest.Type != "minecraft:always_true" {
+				location := worldAt(x, y, z)
+				if !ruleTestMatches(rule.LocationTest, location, x, y, z, random) {
+					continue
+				}
+			}
+		} else if rule.LocationType != "" && rule.LocationType != "minecraft:always_true" {
+			location := worldAt(x, y, z)
+			if !processorLocationMatches(rule.LocationType, rule.LocationBlock, rule.LocationTag,
+				rule.LocationProperties, rule.LocationProbability, location, random) {
 				continue
 			}
-		} else if !processorLocationMatches(rule.LocationType, rule.LocationBlock, rule.LocationTag,
-			rule.LocationProperties, rule.LocationProbability, location, random) {
-			continue
 		}
-		if !processorPositionPredicateMatches(rule, x, y, z, anchor, random) {
+		if rule.PositionType != "" && rule.PositionType != "minecraft:always_true" &&
+			!processorPositionPredicateMatches(*rule, x, y, z, anchor, random) {
 			continue
 		}
 		limits[index]++

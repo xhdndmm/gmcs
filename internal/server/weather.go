@@ -209,29 +209,45 @@ func (s *Server) tickWeather(players []*session) {
 	// 发布无锁快照（IsRaining 热路径读）。
 	s.rainingFlag.Store(raining)
 
+	if !thunderChanged && !rainChanged && !transitioned {
+		return
+	}
+	if len(players) == 0 {
+		return
+	}
+	var raw [3][8]byte
 	var packets [3][]byte
 	count := 0
 	if thunderChanged {
-		packets[count] = protocol.EncodeGameEvent(gameEventThunderLevel, thunderLevel)
+		packets[count] = encodeGameEventInto(raw[count][:], gameEventThunderLevel, thunderLevel)
 		count++
 	}
 	if rainChanged {
-		packets[count] = protocol.EncodeGameEvent(gameEventRainLevel, rainLevel)
+		packets[count] = encodeGameEventInto(raw[count][:], gameEventRainLevel, rainLevel)
 		count++
 	}
 	if transitioned {
-		event := uint8(gameEventStartRaining)
+		var event uint8 = gameEventStartRaining
 		if !raining {
 			event = gameEventStopRaining
 		}
-		s.broadcastToOverworld(protocol.EncodeGameEvent(event, 0), players)
+		var startBuf, thunderBuf, rainBuf [8]byte
+		s.broadcastToOverworld(encodeGameEventInto(startBuf[:], event, 0), players)
 		// 原版在翻转后补发一次雷/雨强度，保证客户端立刻对齐。
-		s.broadcastToOverworld(protocol.EncodeGameEvent(gameEventThunderLevel, thunderLevel), players)
-		s.broadcastToOverworld(protocol.EncodeGameEvent(gameEventRainLevel, rainLevel), players)
+		s.broadcastToOverworld(encodeGameEventInto(thunderBuf[:], gameEventThunderLevel, thunderLevel), players)
+		s.broadcastToOverworld(encodeGameEventInto(rainBuf[:], gameEventRainLevel, rainLevel), players)
 	}
 	for i := 0; i < count; i++ {
 		s.broadcastToOverworld(packets[i], players)
 	}
+}
+
+// encodeGameEventInto 把 Game Event 包写入调用方提供的栈缓冲区（8 字节足够），
+// 避免天气过渡路径在每次广播时产生堆分配。
+func encodeGameEventInto(buf []byte, event uint8, value float32) []byte {
+	packet := protocol.AppendVarInt(buf[:0], int32(protocol.PlayPacketIDGameEvent))
+	packet = append(packet, event)
+	return protocol.AppendFloat32(packet, value)
 }
 
 // advanceWeatherLevel 把天气强度朝目标值推进 0.01 并 clamp 到 [0, 1]。

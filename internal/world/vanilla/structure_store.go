@@ -8,8 +8,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // structureStartStore 把已经生成的结构 start 持久化到磁盘，避免服务器重启后
@@ -190,6 +192,9 @@ func (s *structureStartStore) path(key structureStartKey) string {
 		// 兼容手工构造的键（测试/旧调用点）：缺省为主世界。
 		dimension = "overworld"
 	}
+	if strings.ContainsAny(dimension, `/\`) || strings.Contains(dimension, "..") || dimension == "." {
+		return ""
+	}
 	return filepath.Join(s.dir,
 		fmt.Sprintf("%s_%d_%d_%d_%d.json", dimension, key.seed, key.set, key.originX, key.originZ))
 }
@@ -213,7 +218,15 @@ func (s *structureStartStore) load(key structureStartKey, runtime *structureRunt
 	if s == nil || s.dir == "" {
 		return nil, false
 	}
-	f, err := os.Open(s.path(key))
+	p := s.path(key)
+	if p == "" {
+		return nil, false
+	}
+	lfi, err := os.Lstat(p)
+	if err != nil || !lfi.Mode().IsRegular() || lfi.Size() > maxStructureStartFileBytes {
+		return nil, false
+	}
+	f, err := os.Open(p)
 	if err != nil {
 		return nil, false
 	}
@@ -302,6 +315,9 @@ func (s *structureStartStore) load(key structureStartKey, runtime *structureRunt
 			piece.size = item.Size
 		}
 		if item.RuinedPortal != nil {
+			if math.IsNaN(float64(item.RuinedPortal.Mossiness)) || math.IsInf(float64(item.RuinedPortal.Mossiness), 0) {
+				return nil, false
+			}
 			restoreRuinedPortalPostProcess(&piece, *item.RuinedPortal)
 		}
 		if item.Fortress != nil {
@@ -380,7 +396,7 @@ func (s *structureStartStore) load(key structureStartKey, runtime *structureRunt
 		}
 		if item.OceanRuin != nil {
 			orp := item.OceanRuin
-			if !validTemplateRotation(orp.Rotation) {
+			if !validTemplateRotation(orp.Rotation) || math.IsNaN(float64(orp.Integrity)) || math.IsInf(float64(orp.Integrity), 0) {
 				return nil, false
 			}
 			piece.oceanRuin = &oceanRuinPieceData{

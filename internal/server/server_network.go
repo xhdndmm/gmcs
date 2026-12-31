@@ -259,7 +259,7 @@ func (s *Server) serveClient(conn net.Conn) {
 	case 1:
 		s.handleStatus(conn)
 	case 2:
-		if s.config.ConnectionRateLimit.Enabled && !s.rateLimiter.AllowLogin(ip, time.Now()) {
+		if !s.config.VelocityForwardingEnabled && s.config.ConnectionRateLimit.Enabled && !s.rateLimiter.AllowLogin(ip, time.Now()) {
 			return
 		}
 		if handshake.ProtocolVersion != supportedProtocolVersion {

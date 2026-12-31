@@ -7,7 +7,6 @@ package server
 import (
 	"math"
 
-	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
 
@@ -170,6 +169,8 @@ func (s *Server) villageHasBedAndWorkstationLocked(w *world.World, v *mob) bool 
 	if w == nil || v == nil {
 		return false
 	}
+	flags := getAIStateFlags()
+	flagsLen := len(flags)
 	centerX := int(math.Floor(v.X))
 	centerY := int(math.Floor(v.Y))
 	centerZ := int(math.Floor(v.Z))
@@ -179,17 +180,14 @@ func (s *Server) villageHasBedAndWorkstationLocked(w *world.World, v *mob) bool 
 		for dy := -limit; dy <= limit; dy++ {
 			for dz := -limit; dz <= limit; dz++ {
 				state := w.BlockAtNoLoad(centerX+dx, centerY+dy, centerZ+dz)
-				if state == world.AirBlock {
+				if state == world.AirBlock || int(state) >= flagsLen {
 					continue
 				}
-				name, ok := s.blockNameOf(state)
-				if !ok {
-					continue
-				}
-				if _, ok := registry.PlacementBeds[name]; ok {
+				f := flags[state]
+				if f&aiStateFlagBed != 0 {
 					hasBed = true
 				}
-				if _, ok := jobSiteProfession(name); ok {
+				if f&aiStateFlagWorkstation != 0 {
 					hasWorkstation = true
 				}
 				if hasBed && hasWorkstation {
@@ -272,6 +270,8 @@ func (s *Server) findVillagerBedLocked(w *world.World, v *mob) ([3]int, bool) {
 	if w == nil || v == nil {
 		return [3]int{}, false
 	}
+	flags := getAIStateFlags()
+	flagsLen := len(flags)
 	centerX := int(math.Floor(v.X))
 	centerY := int(math.Floor(v.Y))
 	centerZ := int(math.Floor(v.Z))
@@ -282,14 +282,7 @@ func (s *Server) findVillagerBedLocked(w *world.World, v *mob) ([3]int, bool) {
 			for dy := -villagerScheduleBedHeight; dy <= villagerScheduleBedHeight; dy++ {
 				x, y, z := centerX+dx, centerY+dy, centerZ+dz
 				state := w.BlockAtNoLoad(x, y, z)
-				if state == world.AirBlock {
-					continue
-				}
-				name, ok := s.blockNameOf(state)
-				if !ok {
-					continue
-				}
-				if _, ok := registry.PlacementBeds[name]; !ok {
+				if state == world.AirBlock || int(state) >= flagsLen || flags[state]&aiStateFlagBed == 0 {
 					continue
 				}
 				distance := float64(dx*dx + dy*dy + dz*dz)
@@ -308,12 +301,8 @@ func (s *Server) villagerBedAt(w *world.World, pos [3]int) bool {
 	if w == nil {
 		return false
 	}
-	name, ok := s.blockNameOf(w.BlockAtNoLoad(pos[0], pos[1], pos[2]))
-	if !ok {
-		return false
-	}
-	_, ok = registry.PlacementBeds[name]
-	return ok
+	state := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
+	return state != world.AirBlock && aiStateFlagOf(state)&aiStateFlagBed != 0
 }
 
 // tickVillagerSchedule 推进村民工作日/休息日目标移动。handled=false 表示

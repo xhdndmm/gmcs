@@ -15,6 +15,7 @@ import (
 	"io"
 	"math"
 	"slices"
+	"sync"
 )
 
 // BiomeParameterFileName 是 overworld 多噪声群系参数表的数据文件。
@@ -312,7 +313,7 @@ func NewBiomeSource(router *Router) (*BiomeSource, error) {
 		}, nil
 	}
 	fileName := biomeParameterFileName(router.setting.Name)
-	points, err := loadBiomeParameters(fileName)
+	points, tree, err := loadBiomeParametersAndTreeCached(fileName)
 	if err != nil {
 		return nil, err
 	}
@@ -326,6 +327,7 @@ func NewBiomeSource(router *Router) (*BiomeSource, error) {
 		points:     points,
 		climates:   climates,
 		end:        isEnd,
+		tree:       tree,
 		cacheLimit: router.biomeCacheLimit,
 		lastLeaf:   -1,
 		fuzzySeed:  fuzzyBiomeSeed(router.seed),
@@ -352,8 +354,44 @@ func NewBiomeSource(router *Router) (*BiomeSource, error) {
 				newLegacyRandom(router.seed+int64(index)), -7, legacyAmplitudes)
 		}
 	}
-	source.tree = newBiomeTree(points)
 	return source, nil
+}
+
+type cachedBiomeParamTree struct {
+	once   sync.Once
+	points []biomeParameterPoint
+	tree   *biomeTree
+	err    error
+}
+
+var (
+	cachedOverworldBiomeParams cachedBiomeParamTree
+	cachedNetherBiomeParams    cachedBiomeParamTree
+)
+
+func loadBiomeParametersAndTreeCached(fileName string) ([]biomeParameterPoint, *biomeTree, error) {
+	var slot *cachedBiomeParamTree
+	if fileName == BiomeParameterNetherFileName {
+		slot = &cachedNetherBiomeParams
+	} else if fileName == BiomeParameterFileName {
+		slot = &cachedOverworldBiomeParams
+	} else {
+		points, err := loadBiomeParameters(fileName)
+		if err != nil {
+			return nil, nil, err
+		}
+		return points, newBiomeTree(points), nil
+	}
+	slot.once.Do(func() {
+		points, err := loadBiomeParameters(fileName)
+		if err != nil {
+			slot.err = err
+			return
+		}
+		slot.points = points
+		slot.tree = newBiomeTree(points)
+	})
+	return slot.points, slot.tree, slot.err
 }
 
 // validateBiomeParameterClimates 校验多噪声参数表引用的群系都有气候数据。
@@ -1104,8 +1142,8 @@ func (t *biomeTree) queryLower(nodeIdx int, target *climateTarget, best *int, be
 	bi := *best
 	for i := 0; i < count; i++ {
 		c := &children[i]
-		d := c.boxDistance(target)
-		if d > bd || (d == bd && int(c.minPointIdx) >= bi) {
+		d, pruned := c.boxDistancePruned(target, bd, bi)
+		if pruned {
 			continue
 		}
 		// 叶子直接更新最优值，减少一次递归压栈。
@@ -1142,6 +1180,57 @@ func (t *biomeTree) queryLower(nodeIdx int, target *climateTarget, best *int, be
 		}
 		t.queryLower(idx, target, best, bestDistance)
 	}
+}
+
+func (e *biomeRNode) boxDistancePruned(target *climateTarget, bestDist int64, bestIdx int) (int64, bool) {
+	tiePrune := int(e.minPointIdx) >= bestIdx
+	d := e.minOffsetSq
+	if d > bestDist || (d == bestDist && tiePrune) {
+		return d, true
+	}
+	t0 := target.values[0]
+	if g := max(int64(e.min[0])-t0, t0-int64(e.max[0]), 0); g != 0 {
+		d += g * g
+		if d > bestDist || (d == bestDist && tiePrune) {
+			return d, true
+		}
+	}
+	t1 := target.values[1]
+	if g := max(int64(e.min[1])-t1, t1-int64(e.max[1]), 0); g != 0 {
+		d += g * g
+		if d > bestDist || (d == bestDist && tiePrune) {
+			return d, true
+		}
+	}
+	t2 := target.values[2]
+	if g := max(int64(e.min[2])-t2, t2-int64(e.max[2]), 0); g != 0 {
+		d += g * g
+		if d > bestDist || (d == bestDist && tiePrune) {
+			return d, true
+		}
+	}
+	t3 := target.values[3]
+	if g := max(int64(e.min[3])-t3, t3-int64(e.max[3]), 0); g != 0 {
+		d += g * g
+		if d > bestDist || (d == bestDist && tiePrune) {
+			return d, true
+		}
+	}
+	t4 := target.values[4]
+	if g := max(int64(e.min[4])-t4, t4-int64(e.max[4]), 0); g != 0 {
+		d += g * g
+		if d > bestDist || (d == bestDist && tiePrune) {
+			return d, true
+		}
+	}
+	t5 := target.values[5]
+	if g := max(int64(e.min[5])-t5, t5-int64(e.max[5]), 0); g != 0 {
+		d += g * g
+		if d > bestDist || (d == bestDist && tiePrune) {
+			return d, true
+		}
+	}
+	return d, false
 }
 
 func (e *biomeRNode) boxDistance(target *climateTarget) int64 {

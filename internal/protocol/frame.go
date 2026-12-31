@@ -81,6 +81,7 @@ func ReadPacket(reader io.Reader) ([]byte, error) {
 type pooledDecompressor struct {
 	br     bytes.Reader
 	reader io.ReadCloser
+	lr     io.LimitedReader
 	buf    bytes.Buffer
 }
 
@@ -183,7 +184,10 @@ func ReadPacketWithCompression(reader io.Reader, threshold int32) ([]byte, error
 	if pd.buf.Cap() < initCap {
 		pd.buf.Grow(initCap)
 	}
-	n, readErr := io.Copy(&pd.buf, io.LimitReader(pd.reader, int64(dataLength)+1))
+	pd.lr.R = pd.reader
+	pd.lr.N = int64(dataLength) + 1
+	n, readErr := pd.buf.ReadFrom(&pd.lr)
+	pd.lr.R = nil
 	if readErr == nil {
 		if n > int64(dataLength) {
 			readErr = fmt.Errorf("decompressed packet is longer than declared length %d", dataLength)
@@ -493,16 +497,24 @@ func CompressPacketFramePooled(packet []byte, threshold int32) (*PooledFrame, er
 	return pf, nil
 }
 
+var frameSliceWriterPool = sync.Pool{
+	New: func() any { return new(frameSliceWriter) },
+}
+
 // CompressPacketFrame 构造 WritePacketWithCompression 将写出的完整帧字节
 // （帧长度 varint + 数据长度 varint + 包数据/压缩数据）。直接在预留 10 字节
 // 头部空位的目标切片中压缩并回填 VarInt 前缀，零负载拷贝；返回切片只读共享。
 func CompressPacketFrame(packet []byte, threshold int32) ([]byte, error) {
-	var w frameSliceWriter
-	start, err := compressPacketIntoWriter(&w, packet, threshold)
+	w := frameSliceWriterPool.Get().(*frameSliceWriter)
+	w.buf = nil
+	start, err := compressPacketIntoWriter(w, packet, threshold)
+	buf := w.buf
+	w.buf = nil
+	frameSliceWriterPool.Put(w)
 	if err != nil {
 		return nil, err
 	}
-	return w.buf[start:], nil
+	return buf[start:], nil
 }
 
 // varIntLen 返回非负 int32 的 VarInt 编码字节数。

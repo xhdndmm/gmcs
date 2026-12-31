@@ -121,6 +121,7 @@ const (
 	maxTellrawDepth          = 16
 	maxTellrawNodes          = 1024
 	maxTellrawInterpretDepth = 4
+	maxTellrawEncodedBytes   = 256 * 1024
 )
 
 type tellrawResolveBudget struct {
@@ -178,6 +179,42 @@ func (s *Server) resolveTellrawValueDepth(value any, sender *session, source com
 				return nil, err
 			}
 			copyMap["with"] = resolvedWith
+		}
+		for _, hoverKey := range []string{"hover_event", "hoverEvent"} {
+			rawHover, ok := copyMap[hoverKey].(map[string]any)
+			if !ok {
+				continue
+			}
+			hoverCopy := make(map[string]any, len(rawHover))
+			for hk, hv := range rawHover {
+				hoverCopy[hk] = hv
+			}
+			switch action, _ := hoverCopy["action"].(string); action {
+			case "show_text":
+				if val, exists := hoverCopy["value"]; exists {
+					resolved, err := s.resolveTellrawValueDepth(val, sender, source, recipient, depth+1, interpretDepth, budget)
+					if err != nil {
+						return nil, err
+					}
+					hoverCopy["value"] = resolved
+				}
+				if val, exists := hoverCopy["contents"]; exists {
+					resolved, err := s.resolveTellrawValueDepth(val, sender, source, recipient, depth+1, interpretDepth, budget)
+					if err != nil {
+						return nil, err
+					}
+					hoverCopy["contents"] = resolved
+				}
+			case "show_entity":
+				if val, exists := hoverCopy["name"]; exists {
+					resolved, err := s.resolveTellrawValueDepth(val, sender, source, recipient, depth+1, interpretDepth, budget)
+					if err != nil {
+						return nil, err
+					}
+					hoverCopy["name"] = resolved
+				}
+			}
+			copyMap[hoverKey] = hoverCopy
 		}
 		if rawScore, hasScore := copyMap["score"]; hasScore {
 			scoreObj, ok := rawScore.(map[string]any)
@@ -453,37 +490,69 @@ func unquoteTellrawSNBTString(raw string) string {
 // appendTellrawValue 把 JSON 文本组件编码为网络 NBT。
 // root=true 时字符串可直接作为根 String Tag；嵌套字符串统一包装成
 // Compound{"text":...}，便于组成 List<Compound>。
-func appendTellrawValue(dst []byte, value any, root bool) ([]byte, error) {
-	return appendTellrawValueDepth(dst, value, root, 0)
+type tellrawEncodeBudget struct {
+	nodes int
 }
 
-func appendTellrawValueDepth(dst []byte, value any, root bool, depth int) ([]byte, error) {
+func (b *tellrawEncodeBudget) consume() error {
+	b.nodes++
+	if b.nodes > maxTellrawNodes {
+		return fmt.Errorf("文本组件编码节点数超过上限 %d", maxTellrawNodes)
+	}
+	return nil
+}
+
+func checkTellrawEncodedSize(size int) error {
+	if size > maxTellrawEncodedBytes {
+		return fmt.Errorf("文本组件编码大小超过上限 %d 字节", maxTellrawEncodedBytes)
+	}
+	return nil
+}
+
+func appendTellrawValue(dst []byte, value any, root bool) ([]byte, error) {
+	return appendTellrawValueDepth(dst, value, root, 0, &tellrawEncodeBudget{})
+}
+
+func appendTellrawValueDepth(dst []byte, value any, root bool, depth int, budget *tellrawEncodeBudget) ([]byte, error) {
 	if depth > maxTellrawDepth {
 		return nil, fmt.Errorf("文本组件编码深度超过上限 %d", maxTellrawDepth)
+	}
+	if err := budget.consume(); err != nil {
+		return nil, err
+	}
+	if err := checkTellrawEncodedSize(len(dst)); err != nil {
+		return nil, err
 	}
 	switch typed := value.(type) {
 	case string:
 		if root {
-			return protocol.AppendNBTString(dst, typed), nil
+			out := protocol.AppendNBTString(dst, typed)
+			if err := checkTellrawEncodedSize(len(out)); err != nil {
+				return nil, err
+			}
+			return out, nil
 		}
-		return appendTellrawCompoundDepth(dst, map[string]any{"text": typed}, depth+1)
+		return appendTellrawCompoundDepth(dst, map[string]any{"text": typed}, depth+1, budget)
 	case map[string]any:
-		return appendTellrawCompoundDepth(dst, typed, depth+1)
+		return appendTellrawCompoundDepth(dst, typed, depth+1, budget)
 	case []any:
 		compound := map[string]any{"extra": typed}
-		return appendTellrawCompoundDepth(dst, compound, depth+1)
+		return appendTellrawCompoundDepth(dst, compound, depth+1, budget)
 	default:
 		return nil, fmt.Errorf("不支持的文本组件类型 %T", value)
 	}
 }
 
 func appendTellrawCompound(dst []byte, fields map[string]any) ([]byte, error) {
-	return appendTellrawCompoundDepth(dst, fields, 0)
+	return appendTellrawCompoundDepth(dst, fields, 0, &tellrawEncodeBudget{})
 }
 
-func appendTellrawCompoundDepth(dst []byte, fields map[string]any, depth int) ([]byte, error) {
+func appendTellrawCompoundDepth(dst []byte, fields map[string]any, depth int, budget *tellrawEncodeBudget) ([]byte, error) {
 	if depth > maxTellrawDepth {
 		return nil, fmt.Errorf("文本组件编码深度超过上限 %d", maxTellrawDepth)
+	}
+	if err := budget.consume(); err != nil {
+		return nil, err
 	}
 	dst = append(dst, nbtTagCompound)
 	for key, value := range fields {
@@ -531,7 +600,7 @@ func appendTellrawCompoundDepth(dst []byte, fields map[string]any, depth int) ([
 				return nil, err
 			}
 		case "separator":
-			encoded, err := appendTellrawValue(nil, value, true)
+			encoded, err := appendTellrawValueDepth(nil, value, true, depth+1, budget)
 			if err != nil {
 				return nil, err
 			}
@@ -554,7 +623,7 @@ func appendTellrawCompoundDepth(dst []byte, fields map[string]any, depth int) ([
 				return nil, errors.New("extra 必须是数组")
 			}
 			var err error
-			dst, err = appendNBTComponentList(dst, "extra", list)
+			dst, err = appendNBTComponentList(dst, "extra", list, depth+1, budget)
 			if err != nil {
 				return nil, err
 			}
@@ -564,7 +633,7 @@ func appendTellrawCompoundDepth(dst []byte, fields map[string]any, depth int) ([
 				return nil, errors.New("with 必须是数组")
 			}
 			var err error
-			dst, err = appendNBTComponentList(dst, "with", list)
+			dst, err = appendNBTComponentList(dst, "with", list, depth+1, budget)
 			if err != nil {
 				return nil, err
 			}
@@ -577,7 +646,7 @@ func appendTellrawCompoundDepth(dst []byte, fields map[string]any, depth int) ([
 				return nil, err
 			}
 		case "hover_event", "hoverEvent":
-			encoded, err := appendHoverEvent(value)
+			encoded, err := appendHoverEvent(value, depth+1, budget)
 			if err != nil {
 				return nil, err
 			}
@@ -587,17 +656,27 @@ func appendTellrawCompoundDepth(dst []byte, fields map[string]any, depth int) ([
 		default:
 			return nil, fmt.Errorf("暂不支持文本组件字段 %s", key)
 		}
+		if err := checkTellrawEncodedSize(len(dst)); err != nil {
+			return nil, err
+		}
 	}
-	return append(dst, 0), nil // TAG_End
+	dst = append(dst, 0) // TAG_End
+	if err := checkTellrawEncodedSize(len(dst)); err != nil {
+		return nil, err
+	}
+	return dst, nil
 }
 
-func appendNBTComponentList(dst []byte, name string, values []any) ([]byte, error) {
+func appendNBTComponentList(dst []byte, name string, values []any, depth int, budget *tellrawEncodeBudget) ([]byte, error) {
+	if depth > maxTellrawDepth {
+		return nil, fmt.Errorf("文本组件编码深度超过上限 %d", maxTellrawDepth)
+	}
 	dst = append(dst, nbtTagList)
 	dst = appendNBTName(dst, name)
 	dst = append(dst, nbtTagCompound)
 	dst = appendInt32(dst, int32(len(values)))
 	for _, value := range values {
-		element, err := appendTellrawValue(nil, value, false)
+		element, err := appendTellrawValueDepth(nil, value, false, depth+1, budget)
 		if err != nil {
 			return nil, err
 		}
@@ -606,6 +685,9 @@ func appendNBTComponentList(dst []byte, name string, values []any) ([]byte, erro
 			return nil, errors.New("列表元素必须是文本组件 Compound")
 		}
 		dst = append(dst, element[1:]...)
+		if err := checkTellrawEncodedSize(len(dst)); err != nil {
+			return nil, err
+		}
 	}
 	return dst, nil
 }
@@ -753,7 +835,13 @@ func appendClickEvent(value any) ([]byte, error) {
 
 // appendHoverEvent 编码 hover_event。show_text 的 value 是嵌套组件；
 // show_item 支持 id/count，其余字段明确拒绝。
-func appendHoverEvent(value any) ([]byte, error) {
+func appendHoverEvent(value any, depth int, budget *tellrawEncodeBudget) ([]byte, error) {
+	if depth > maxTellrawDepth {
+		return nil, fmt.Errorf("文本组件编码深度超过上限 %d", maxTellrawDepth)
+	}
+	if err := budget.consume(); err != nil {
+		return nil, err
+	}
 	fields, ok := value.(map[string]any)
 	if !ok {
 		return nil, errors.New("hover_event 必须是对象")
@@ -770,7 +858,7 @@ func appendHoverEvent(value any) ([]byte, error) {
 		if !exists {
 			return nil, errors.New("hover_event.show_text 缺少 value")
 		}
-		nested, err := appendTellrawValue(nil, component, true)
+		nested, err := appendTellrawValueDepth(nil, component, true, depth+1, budget)
 		if err != nil {
 			return nil, err
 		}
@@ -798,7 +886,7 @@ func appendHoverEvent(value any) ([]byte, error) {
 		encoded = appendNBTFieldString(encoded, "id", normalizeResourceLocation(id))
 		encoded = appendNBTFieldIntArray(encoded, "uuid", uuidValues)
 		if component, exists := fields["name"]; exists {
-			nested, err := appendTellrawValue(nil, component, true)
+			nested, err := appendTellrawValueDepth(nil, component, true, depth+1, budget)
 			if err != nil {
 				return nil, err
 			}
@@ -845,7 +933,11 @@ func appendHoverEvent(value any) ([]byte, error) {
 	default:
 		return nil, fmt.Errorf("hover_event action %s 暂不支持", action)
 	}
-	return append(encoded, 0), nil
+	encoded = append(encoded, 0)
+	if err := checkTellrawEncodedSize(len(encoded)); err != nil {
+		return nil, err
+	}
+	return encoded, nil
 }
 
 func normalizeResourceLocation(value string) string {

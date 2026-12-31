@@ -380,6 +380,7 @@ func loadDatapackDialogs(worldDir string) (map[string]dialogDefinition, []string
 	}
 	sort.Strings(names)
 	seenQuick := make(map[string]struct{})
+	var budget datapackReadBudget
 	for _, packName := range names {
 		dataDir := filepath.Join(packsDir, packName, "data")
 		namespaces, err := os.ReadDir(dataDir)
@@ -401,7 +402,7 @@ func loadDatapackDialogs(worldDir string) (map[string]dialogDefinition, []string
 					return nil
 				}
 				id := nsName + ":" + strings.TrimSuffix(filepath.ToSlash(rel), ".json")
-				raw, err := os.ReadFile(path)
+				raw, err := readDatapackFileLimited(path, &budget)
 				if err != nil {
 					return nil
 				}
@@ -417,7 +418,7 @@ func loadDatapackDialogs(worldDir string) (map[string]dialogDefinition, []string
 			// 加载 #minecraft:quick_actions 暂停菜单快捷操作标签
 			if nsName == "minecraft" {
 				qaPath := filepath.Join(dataDir, "minecraft", "tags", "dialog", "quick_actions.json")
-				if raw, err := os.ReadFile(qaPath); err == nil {
+				if raw, err := readDatapackFileLimited(qaPath, &budget); err == nil {
 					var tagFile struct {
 						Replace bool     `json:"replace"`
 						Values  []string `json:"values"`

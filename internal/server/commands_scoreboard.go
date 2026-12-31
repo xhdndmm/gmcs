@@ -46,6 +46,7 @@ func (s *Server) handleScoreboardCommand(player *session, source commandSource, 
 const (
 	maxScoreboardObjectives          = 256
 	maxScoreboardObjectiveNameLen    = 64
+	maxScoreboardDisplayLen          = 256
 	maxScoreboardEntriesPerObjective = 4096
 )
 
@@ -71,6 +72,10 @@ func (s *Server) handleScoreboardObjectives(player *session, argument string, fi
 		display := name
 		if rest := commandArgumentRemainder(argument, 4); rest != "" {
 			display = normalizeScoreboardDisplayName(rest)
+		}
+		if len(display) > maxScoreboardDisplayLen {
+			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("记分项显示名过长（最多 %d 字节）。", maxScoreboardDisplayLen)))
+			return
 		}
 		s.scoreboardMu.Lock()
 		if s.objectives == nil {
@@ -192,6 +197,11 @@ func (s *Server) handleScoreboardObjectiveModify(player *session, fields []strin
 		if value == "" {
 			s.scoreboardMu.Unlock()
 			player.tryWrite(protocol.EncodeSystemChat("显示名不能为空。"))
+			return
+		}
+		if len(value) > maxScoreboardDisplayLen {
+			s.scoreboardMu.Unlock()
+			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("记分项显示名过长（最多 %d 字节）。", maxScoreboardDisplayLen)))
 			return
 		}
 		objective.display = value
@@ -455,7 +465,10 @@ func (s *Server) applyScoreboardOperation(player *session, source commandSource,
 	}
 	updates := make([]update, 0, len(targets))
 	for _, targetEntity := range targets {
-		current := s.scores[targetObjective][targetEntity.name]
+		current, exists := s.scores[targetObjective][targetEntity.name]
+		if !exists && len(s.scores[targetObjective]) >= maxScoreboardEntriesPerObjective {
+			continue
+		}
 		var next int32
 		switch op {
 		case "=":
@@ -476,7 +489,10 @@ func (s *Server) applyScoreboardOperation(player *session, source commandSource,
 			next = max(current, sourceScore)
 		case "><":
 			// 原版按 ScoreAccess 逐个目标交换；来源分数可能在不同目标间变化。
-			currentSource := s.scores[sourceObjective][sourceName]
+			currentSource, sourceExists := s.scores[sourceObjective][sourceName]
+			if !sourceExists && len(s.scores[sourceObjective]) >= maxScoreboardEntriesPerObjective {
+				continue
+			}
 			s.scores[targetObjective][targetEntity.name] = currentSource
 			s.scores[sourceObjective][sourceName] = current
 			updates = append(updates, update{owner: targetEntity.name, score: currentSource})

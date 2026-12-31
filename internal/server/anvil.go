@@ -563,7 +563,14 @@ func (s *Server) anvilStillValid(player *session, state *anvilState) bool {
 	state.mu.Lock()
 	dim, pos := state.dim, state.pos
 	state.mu.Unlock()
-	if !isAnvilState(s.worldFor(dim).BlockAt(pos[0], pos[1], pos[2])) {
+	if player.dimensionID() != dim {
+		return false
+	}
+	w := s.worldFor(dim)
+	if w == nil {
+		return false
+	}
+	if !isAnvilState(w.BlockAt(pos[0], pos[1], pos[2])) {
 		return false
 	}
 	return player.withinContainerReach(pos[0], pos[1], pos[2])

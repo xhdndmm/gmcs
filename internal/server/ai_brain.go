@@ -85,9 +85,11 @@ type aiBrainMemory struct {
 // （玩家/保留/攻击者/主人快照）；自定义传感器只允许读取并写 aiContext/家族
 // memory 字段，不能直接广播或写世界。
 type brainSpec struct {
-	sensors    func(*aiContext)
-	memory     func(*mob) aiBrainMemory
-	activities []brainActivitySpec
+	sensors     func(*aiContext)
+	memory      func(*mob) aiBrainMemory
+	activities  []brainActivitySpec
+	activityIdx [brainActivityPlayDead + 1]int8
+	sorted      bool
 }
 
 // registerBrainMob 把 kind 注册为 Brain/Activity 驱动生物；同一 kind 只能
@@ -106,10 +108,19 @@ func registerBrainMob(kind mobKind, spec *brainSpec) {
 		sensors:    spec.sensors,
 		memory:     spec.memory,
 		activities: append([]brainActivitySpec(nil), spec.activities...),
+		sorted:     true,
 	}
 	sort.SliceStable(copied.activities, func(i, j int) bool {
 		return copied.activities[i].priority < copied.activities[j].priority
 	})
+	for i := range copied.activityIdx {
+		copied.activityIdx[i] = -1
+	}
+	for i := range copied.activities {
+		if int(copied.activities[i].activity) < len(copied.activityIdx) {
+			copied.activityIdx[copied.activities[i].activity] = int8(i)
+		}
+	}
 	mobAISpecs[kind] = mobAISpec{
 		tick:  tickBrainMob,
 		brain: copied,
@@ -177,10 +188,14 @@ func tickBrainActivity(ctx *aiContext, spec *brainSpec) {
 	m := ctx.m
 	current := -1
 	if m.AI.brainActivity != brainActivityNone {
-		for i := range spec.activities {
-			if spec.activities[i].activity == m.AI.brainActivity {
-				current = i
-				break
+		if spec.sorted && int(m.AI.brainActivity) < len(spec.activityIdx) {
+			current = int(spec.activityIdx[m.AI.brainActivity])
+		} else {
+			for i := range spec.activities {
+				if spec.activities[i].activity == m.AI.brainActivity {
+					current = i
+					break
+				}
 			}
 		}
 		if current < 0 {
@@ -200,7 +215,7 @@ func tickBrainActivity(ctx *aiContext, spec *brainSpec) {
 	}
 	// 选择最高优先级的可运行 Activity。当前 Activity 未被更高优先级抢占时
 	// 继续运行；同优先级 Activity 不会互相抢占，避免每 tick 抖动。
-	// 这里不依赖 activities 已排序（注册时会排序，单测可直接注入乱序 spec）。
+	// 注册的 spec 已按 priority 排序，可直接提前终止扫描；单测注入乱序 spec 时仍完整扫描。
 	chosen := current
 	bestPriority := int(^uint(0) >> 1)
 	if current >= 0 {
@@ -211,10 +226,10 @@ func tickBrainActivity(ctx *aiContext, spec *brainSpec) {
 			continue
 		}
 		cand := &spec.activities[i]
-		if current >= 0 && cand.priority >= spec.activities[current].priority {
-			continue
-		}
 		if cand.priority >= bestPriority {
+			if spec.sorted {
+				break
+			}
 			continue
 		}
 		if cand.canUse != nil && !cand.canUse(ctx) {
@@ -222,6 +237,10 @@ func tickBrainActivity(ctx *aiContext, spec *brainSpec) {
 		}
 		chosen = i
 		bestPriority = cand.priority
+		if spec.sorted {
+			// 升序排列下首个可运行且优先级严格更高者即为最优。
+			break
+		}
 	}
 	if chosen < 0 {
 		if current >= 0 {

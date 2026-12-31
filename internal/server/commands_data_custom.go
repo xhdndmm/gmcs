@@ -85,9 +85,24 @@ func (s *Server) getCustomEntityField(uuid [16]byte, key string) (string, bool) 
 	return value, ok
 }
 
+const (
+	maxCustomEntityFieldKeyLen     = 64
+	maxCustomEntityFieldBytes      = 65536
+	maxCustomEntityFieldsPerEntity = 64
+	maxCustomEntityDataEntities    = 4096
+)
+
 func (s *Server) setCustomEntityField(entity commandEntity, key, value string) error {
-	if strings.TrimSpace(key) == "" {
+	key = strings.TrimSpace(key)
+	if key == "" {
 		return fmt.Errorf("自定义字段名不能为空")
+	}
+	if len(key) > maxCustomEntityFieldKeyLen {
+		return fmt.Errorf("自定义字段名过长（最多 %d 字节）", maxCustomEntityFieldKeyLen)
+	}
+	value = strings.TrimSpace(value)
+	if len(value) > maxCustomEntityFieldBytes {
+		return fmt.Errorf("自定义字段值过长（最多 %d 字节）", maxCustomEntityFieldBytes)
 	}
 	s.entityDataMu.Lock()
 	defer s.entityDataMu.Unlock()
@@ -95,10 +110,18 @@ func (s *Server) setCustomEntityField(entity commandEntity, key, value string) e
 		s.entityCustomData = make(map[string]map[string]string)
 	}
 	id := entityCustomDataKey(entity.uuid)
-	if s.entityCustomData[id] == nil {
-		s.entityCustomData[id] = make(map[string]string)
+	fields := s.entityCustomData[id]
+	if fields == nil {
+		if len(s.entityCustomData) >= maxCustomEntityDataEntities {
+			return fmt.Errorf("自定义实体 NBT 存储已达上限（%d）", maxCustomEntityDataEntities)
+		}
+		fields = make(map[string]string)
+		s.entityCustomData[id] = fields
 	}
-	s.entityCustomData[id][key] = strings.TrimSpace(value)
+	if _, exists := fields[key]; !exists && len(fields) >= maxCustomEntityFieldsPerEntity {
+		return fmt.Errorf("实体自定义字段数已达上限（%d）", maxCustomEntityFieldsPerEntity)
+	}
+	fields[key] = value
 	return nil
 }
 
@@ -166,6 +189,13 @@ func (s *Server) setCommandEntityNestedPathCustom(entity commandEntity, path, va
 // removeSNBTValue 从简化 SNBT 值中移除列表下标元素或复合键；返回更新后的
 // 文本与是否实际移除。
 func removeSNBTValue(raw string, index int, rest string) (string, bool, error) {
+	return removeSNBTValueDepth(raw, index, rest, 0)
+}
+
+func removeSNBTValueDepth(raw string, index int, rest string, depth int) (string, bool, error) {
+	if depth > maxCommandDataLookupDepth {
+		return "", false, fmt.Errorf("路径嵌套过深（最大 %d 层）", maxCommandDataLookupDepth)
+	}
 	rest = strings.TrimSpace(rest)
 	if index >= 0 {
 		prefix, elements, ok := parseSNBTList(raw)
@@ -179,7 +209,7 @@ func removeSNBTValue(raw string, index int, rest string) (string, bool, error) {
 			elements = append(elements[:index], elements[index+1:]...)
 			return formatSNBTList(prefix, elements), true, nil
 		}
-		updated, removed, err := removeSNBTValue(elements[index], -1, rest)
+		updated, removed, err := removeSNBTValueDepth(elements[index], -1, rest, depth+1)
 		if err != nil || !removed {
 			return raw, removed, err
 		}
@@ -211,7 +241,7 @@ func removeSNBTValue(raw string, index int, rest string) (string, bool, error) {
 		fields = append(fields[:found], fields[found+1:]...)
 		return formatSNBTCompound(fields), true, nil
 	}
-	updated, removed, err := removeSNBTValue(fields[found].value, nextIndex, nextRest)
+	updated, removed, err := removeSNBTValueDepth(fields[found].value, nextIndex, nextRest, depth+1)
 	if err != nil || !removed {
 		return raw, removed, err
 	}

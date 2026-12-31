@@ -365,10 +365,13 @@ func (s *Server) furnaceBurnTicks(state *furnaceState, fuel item.Stack) int32 {
 
 // recipeOutputFits 报告产物槽能否容纳本次产出。
 func recipeOutputFits(result item.Stack, itemID, count int32) bool {
-	if result.IsEmpty() {
-		return true
+	if count <= 0 {
+		return false
 	}
-	return result.ItemID == itemID && result.Count+count <= result.MaxStack()
+	if result.IsEmpty() {
+		return count <= item.Stack{ItemID: itemID, Count: 1}.MaxStack()
+	}
+	return result.ItemID == itemID && count <= result.MaxStack()-result.Count
 }
 
 // isLavaBucket 报告物品是否为岩浆桶（燃料耗尽留下空桶）。
@@ -529,8 +532,10 @@ const (
 // furnaceSlotBacking 是熔炉窗口的槽位访问层：
 // 0 原料、1 燃料、2 产物、3–29 主背包、30–38 快捷栏（共 39 槽）。
 type furnaceSlotBacking struct {
-	player *session
-	state  *furnaceState
+	server    *Server
+	player    *session
+	container *containerState
+	state     *furnaceState
 }
 
 // furnaceInvSlot 把窗口槽位映射到物品栏槽位。
@@ -543,6 +548,49 @@ func furnaceInvSlot(index int) int {
 
 // SlotCount 返回窗口槽位总数（3 + 36）。
 func (b furnaceSlotBacking) SlotCount() int { return 3 + 36 }
+
+func (b furnaceSlotBacking) sharedSlotCount() int {
+	if b.state == nil {
+		return 0
+	}
+	return len(b.state.slots)
+}
+
+func (b furnaceSlotBacking) commitShared(before, working []item.Stack) ([]int, bool) {
+	if b.state == nil {
+		return nil, true
+	}
+	if b.container != nil {
+		b.container.mu.Lock()
+		closed := b.container.closed
+		b.container.mu.Unlock()
+		if closed {
+			return nil, false
+		}
+	}
+	b.state.mu.Lock()
+	defer b.state.mu.Unlock()
+	for i := 0; i < len(b.state.slots) && i < len(working); i++ {
+		if !working[i].Equal(before[i]) && !b.state.slots[i].Equal(before[i]) {
+			return nil, false
+		}
+	}
+	var committed []int
+	for i := 0; i < len(b.state.slots) && i < len(working); i++ {
+		if !working[i].Equal(before[i]) {
+			b.state.slots[i] = working[i]
+			b.state.dirty = true
+			committed = append(committed, i)
+		}
+	}
+	return committed, true
+}
+
+func (b furnaceSlotBacking) afterSharedCommit(committed []int, working []item.Stack) {
+	if len(committed) > 0 && b.server != nil {
+		b.server.flushFurnace(b.state)
+	}
+}
 
 // Get 返回槽位内容。
 func (b furnaceSlotBacking) Get(index int) item.Stack {
@@ -589,24 +637,23 @@ func (b furnaceSlotBacking) CanPlace(index int, stack item.Stack) bool {
 	return current.IsEmpty() || current.ItemID != bucketItemID
 }
 
-// furnaceResultClick 处理产物槽点击（只取不放），返回新的光标。
-func (s *Server) furnaceResultClick(player *session, b furnaceSlotBacking, working []item.Stack, cursor item.Stack, click protocol.ContainerClick) item.Stack {
+// furnaceResultClick 处理产物槽点击（只取不放），返回新的光标、是否需要发放经验，
+// 以及需要丢弃到世界的物品（由调用方在原子 CAS 提交成功后执行副作用）。
+func (s *Server) furnaceResultClick(player *session, b furnaceSlotBacking, working []item.Stack, cursor item.Stack, click protocol.ContainerClick) (item.Stack, bool, item.Stack) {
 	result := working[2]
 	if result.IsEmpty() {
-		return cursor
+		return cursor, false, item.Empty()
 	}
 	switch click.Mode {
 	case protocol.ClickModePickup:
 		switch {
 		case cursor.IsEmpty():
 			working[2] = item.Empty()
-			s.awardFurnaceXP(player, b.state)
-			return result
+			return result, true, item.Empty()
 		case cursor.SameKind(result) && cursor.Count+result.Count <= cursor.MaxStack():
 			working[2] = item.Empty()
 			cursor.Count += result.Count
-			s.awardFurnaceXP(player, b.state)
-			return cursor
+			return cursor, true, item.Empty()
 		}
 	case protocol.ClickModeQuickMove:
 		// 原版：结果槽 → moveItemStackTo(3, 39, true)——反向填充（先快捷栏末尾）；
@@ -614,12 +661,11 @@ func (s *Server) furnaceResultClick(player *session, b furnaceSlotBacking, worki
 		if fitsInArea(working, 3, 39, result) {
 			quickMoveArea(b, working, result, 3, 39, true)
 			working[2] = item.Empty()
-			s.awardFurnaceXP(player, b.state)
+			return cursor, true, item.Empty()
 		}
 	case protocol.ClickModeThrow:
 		working[2] = item.Empty()
-		s.awardFurnaceXP(player, b.state)
-		s.dropFromContainer(player, result)
+		return cursor, true, result
 	}
-	return cursor
+	return cursor, false, item.Empty()
 }

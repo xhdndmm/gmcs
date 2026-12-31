@@ -320,11 +320,21 @@ func (s *Server) fireCheckBurnOut(w *world.World, dim world.Dimension, pos [3]in
 		return
 	}
 	target := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
+	s.fireCheckBurnOutWithTarget(w, dim, pos, target, chance, age)
+}
+
+// fireCheckBurnOutWithTarget 与 fireCheckBurnOut 相同，但复用调用方已读取的 target；
+// 返回 true 表示修改了目标方块（调用方据此失效 spreadBox）。
+func (s *Server) fireCheckBurnOutWithTarget(w *world.World, dim world.Dimension, pos [3]int, target uint16, chance, age int) bool {
+	if _, ok := world.SectionIndex(pos[1]); !ok {
+		return false
+	}
 	_, flammability := registry.FireFlammability(target)
 	// 原版无论可燃度是否为 0 都会消耗一次随机数，这里保持一致。
 	if s.nextInt(chance) >= flammability {
-		return
+		return false
 	}
+	modified := false
 	// 原版：随机判定通过后，若目标位置正在下雨（看不到天空）则不点燃，
 	// 直接进入“烧毁该方块”分支（FireBlock.checkBurnOut）。
 	if s.nextInt(age+10) < 5 && !s.isRainingAt(dim, pos[0], pos[1], pos[2]) {
@@ -334,6 +344,7 @@ func (s *Server) fireCheckBurnOut(w *world.World, dim world.Dimension, pos [3]in
 		}
 		if state, name, ok := s.firePlacementState(w, pos[0], pos[1], pos[2], newAge); ok {
 			if w.SetBlock(pos[0], pos[1], pos[2], state) {
+				modified = true
 				_ = w.RemoveBlockEntity(pos[0], pos[1], pos[2])
 				s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(state))
 				s.removeDoublePlantPair(w, dim, pos[0], pos[1], pos[2], target)
@@ -348,6 +359,7 @@ func (s *Server) fireCheckBurnOut(w *world.World, dim world.Dimension, pos [3]in
 			}
 		}
 	} else if w.SetBlock(pos[0], pos[1], pos[2], world.AirBlock) {
+		modified = true
 		_ = w.RemoveBlockEntity(pos[0], pos[1], pos[2])
 		s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(world.AirBlock))
 		s.removeDoublePlantPair(w, dim, pos[0], pos[1], pos[2], target)
@@ -358,7 +370,9 @@ func (s *Server) fireCheckBurnOut(w *world.World, dim world.Dimension, pos [3]in
 	// 原版：被点燃的方块是 TNT 时点燃 TNT（FireBlock.checkBurnOut → TntBlock.primeTnt）。
 	if name, ok := s.blockNameOf(target); ok && name == "minecraft:tnt" {
 		s.primeTntBlock(dim, w, pos[0], pos[1], pos[2])
+		modified = true
 	}
+	return modified
 }
 
 // tickFire 是普通火方块的一次计划刻（原版 FireBlock.tick 的完整移植）。
@@ -395,18 +409,52 @@ func (s *Server) tickFire(w *world.World, dim world.Dimension, pos [3]int, state
 // fireTickBody 执行一次火焰推进（原版 FireBlock.tick 在 canSurvive/年龄/
 // 燃烧判定/蔓延部分的行为；区块与玩家半径门控在 tickFire 中）。
 func (s *Server) fireTickBody(w *world.World, dim world.Dimension, pos [3]int, props map[string]string) {
-	if !s.fireCanSurvive(w, fireBlockName, pos) {
+	// 预读 5x8x5 区域（覆盖 3x3x6 蔓延目标、自身六邻域及其六邻域），
+	// 把 fireCanSurvive/fireNearFuel/checkBurnOut/蔓延循环的数百次单格锁查询合并为 1 次。
+	// 若后续燃烧判定或蔓延实际写入了方块，则失效并回退实时读取。
+	const (
+		boxSizeX = 5
+		boxSizeY = 8
+		boxSizeZ = 5
+		// 自身 (pos) 在 spreadBox 中的坐标为 (2, 2, 2)。
+		selfIdx = (2*boxSizeZ+2)*boxSizeY + 2
+	)
+	var spreadBox [boxSizeX * boxSizeY * boxSizeZ]uint16
+	w.BlockBoxNoLoad(pos[0]-2, pos[1]-2, pos[2]-2, boxSizeX, boxSizeY, boxSizeZ, spreadBox[:])
+	boxValid := true
+
+	var belowID uint16
+	_, belowOK := world.SectionIndex(pos[1] - 1)
+	if belowOK {
+		belowID = spreadBox[selfIdx-1]
+	}
+	belowSturdy := belowOK && s.faceSturdy(belowID, "up")
+	// 从已预读的六邻域计算 nearFuel（顺序与 fireNeighborOffsets 一致）。
+	nearFuel := false
+	for _, offset := range fireNeighborOffsets {
+		ny := pos[1] + offset[1]
+		if _, ok := world.SectionIndex(ny); !ok {
+			continue
+		}
+		nIdx := selfIdx + offset[0]*boxSizeZ*boxSizeY + offset[2]*boxSizeY + offset[1]
+		if s.fireIsFuel(spreadBox[nIdx]) {
+			nearFuel = true
+			break
+		}
+	}
+	if !belowSturdy && !nearFuel {
 		// 原版：失去支撑时先移除，然后继续执行后面的分支（可能以新 age 重新放置）。
 		s.removeFire(w, dim, pos)
 	}
-	var belowID uint16
-	if _, ok := world.SectionIndex(pos[1] - 1); ok {
-		belowID = w.BlockAtNoLoad(pos[0], pos[1]-1, pos[2])
-	}
 	infiniburn := registry.BlockTagContains(fireInfiniburnTag(dim), belowID)
-	age, err := strconv.Atoi(props["age"])
-	if err != nil {
-		age = 0
+	ageStr := props["age"]
+	var age int
+	if len(ageStr) == 1 && ageStr[0] >= '0' && ageStr[0] <= '9' {
+		age = int(ageStr[0] - '0')
+	} else if len(ageStr) == 2 && ageStr[0] == '1' && ageStr[1] >= '0' && ageStr[1] <= '5' {
+		age = 10 + int(ageStr[1]-'0')
+	} else if parsed, err := strconv.Atoi(ageStr); err == nil {
+		age = parsed
 	}
 	// 原版：正在下雨且火焰附近（自身 + 四个水平邻居）下雨时，按
 	// 0.2 + age × 0.03 的概率直接被浇灭（FireBlock.tick 中先于年龄推进结算）。
@@ -423,15 +471,16 @@ func (s *Server) fireTickBody(w *world.World, dim world.Dimension, pos [3]int, p
 	}
 	if newAge != age {
 		if updated, ok := fireStateForAge(fireBlockName, newAge); ok && w.SetBlock(pos[0], pos[1], pos[2], updated) {
+			spreadBox[selfIdx] = updated
 			s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(updated))
 		}
 	}
 	increasedBurnout := s.fireIncreasedBurnout(w, pos)
 	if !infiniburn {
-		if !s.fireNearFuel(w, pos) {
+		if !nearFuel {
 			// 原版：下方顶面不再完整，或顶面完整但 age 已超过 3 → 熄灭；
 			// 只有“下方顶面完整且 age ≤ 3”的无燃料火焰才继续燃烧。
-			if !s.faceSturdy(belowID, "up") || age > 3 {
+			if !belowSturdy || age > 3 {
 				s.removeFire(w, dim, pos)
 			}
 			return
@@ -447,26 +496,27 @@ func (s *Server) fireTickBody(w *world.World, dim world.Dimension, pos [3]int, p
 	if increasedBurnout {
 		chance -= fireIncreasedBurnoutReduction
 	}
-	s.fireCheckBurnOut(w, dim, [3]int{pos[0] + 1, pos[1], pos[2]}, chance, age)
-	s.fireCheckBurnOut(w, dim, [3]int{pos[0] - 1, pos[1], pos[2]}, chance, age)
-	s.fireCheckBurnOut(w, dim, [3]int{pos[0], pos[1] - 1, pos[2]}, chance-fireIncreasedBurnoutReduction, age)
-	s.fireCheckBurnOut(w, dim, [3]int{pos[0], pos[1] + 1, pos[2]}, chance-fireIncreasedBurnoutReduction, age)
-	s.fireCheckBurnOut(w, dim, [3]int{pos[0], pos[1], pos[2] - 1}, chance, age)
-	s.fireCheckBurnOut(w, dim, [3]int{pos[0], pos[1], pos[2] + 1}, chance, age)
+	checkBurn := func(npos [3]int, nIdx, c int) {
+		var target uint16
+		if boxValid {
+			target = spreadBox[nIdx]
+		} else {
+			target = w.BlockAtNoLoad(npos[0], npos[1], npos[2])
+		}
+		if s.fireCheckBurnOutWithTarget(w, dim, npos, target, c, age) {
+			boxValid = false
+		}
+	}
+	checkBurn([3]int{pos[0] + 1, pos[1], pos[2]}, selfIdx+boxSizeZ*boxSizeY, chance)
+	checkBurn([3]int{pos[0] - 1, pos[1], pos[2]}, selfIdx-boxSizeZ*boxSizeY, chance)
+	checkBurn([3]int{pos[0], pos[1] - 1, pos[2]}, selfIdx-1, chance-fireIncreasedBurnoutReduction)
+	checkBurn([3]int{pos[0], pos[1] + 1, pos[2]}, selfIdx+1, chance-fireIncreasedBurnoutReduction)
+	checkBurn([3]int{pos[0], pos[1], pos[2] - 1}, selfIdx-boxSizeY, chance)
+	checkBurn([3]int{pos[0], pos[1], pos[2] + 1}, selfIdx+boxSizeY, chance)
 	// 原版：火焰自身位置下雨时不向周围空气蔓延（FireBlock.tick 的蔓延循环）。
 	if s.isRainingAt(dim, pos[0], pos[1], pos[2]) {
 		return
 	}
-	// 预读 5x8x5 区域（覆盖 3x3x6 蔓延目标及其六邻域），把最多 371 次单格锁查询
-	// 合并为 1 次锁查询；若循环内实际写入了新火方块则失效并回退实时读取。
-	const (
-		boxSizeX = 5
-		boxSizeY = 8
-		boxSizeZ = 5
-	)
-	var spreadBox [boxSizeX * boxSizeY * boxSizeZ]uint16
-	w.BlockBoxNoLoad(pos[0]-2, pos[1]-2, pos[2]-2, boxSizeX, boxSizeY, boxSizeZ, spreadBox[:])
-	boxValid := true
 	difficultyBonus := int(s.difficultyID()) * 7
 
 	// 蔓延：原版循环顺序为 x → z → y（影响随机数消耗顺序，保持一致）。

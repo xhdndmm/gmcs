@@ -332,22 +332,29 @@ func (s *Server) countEntitiesInPlateBoxLimit(dim world.Dimension, box world.Box
 // （原版 BasePressurePlateBlock.updateSignalStrength）：
 // 从当前位置的方块状态重新读取类型（防止方块已被替换后使用陈旧信息），
 // 信号变化时更新方块状态（含红石传播），仍在按下状态时安排释放计划刻。
+// platePowerStrings 避免加权压力板更新时调用 strconv.Itoa。
+var platePowerStrings = [16]string{
+	"0", "1", "2", "3", "4", "5", "6", "7",
+	"8", "9", "10", "11", "12", "13", "14", "15",
+}
+
 func (s *Server) updatePressurePlate(w *world.World, dim world.Dimension, pos [3]int) {
 	state := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
-	name, props, ok := registry.StateProps(state)
-	if !ok {
-		return
-	}
-	info, known := plateInfos[name]
+	entry, known := plateStateTable[state]
 	if !known {
 		return // 方块已被替换为非压力板
 	}
-	oldSignal := plateSignalOfProps(info, props)
+	info := entry.info
+	oldSignal := entry.signal
 	newSignal := s.plateSignalStrength(dim, pos, info)
 	if oldSignal != newSignal {
+		name, props, ok := registry.StateProps(state)
+		if !ok {
+			return
+		}
 		next := cloneProps(props)
 		if info.kind == plateWeighted {
-			next[platePowerProperty] = strconv.Itoa(newSignal)
+			next[platePowerProperty] = platePowerStrings[newSignal]
 		} else if newSignal > 0 {
 			next[platePoweredProperty] = "true"
 		} else {

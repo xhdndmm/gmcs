@@ -148,12 +148,18 @@ func (r *Router) applyFeaturesWithPrior(chunk *GeneratedChunk, biomes *BiomeSour
 			structureRandoms = make(map[string]*legacyRandom)
 		}
 	}
+	var indicesBuf [64]int
+	indices := indicesBuf[:0]
+	var inlineBuf [16]chunkStructureEntry
 	for step, order := range r.features.featureSteps {
 		if step == 4 || step == 7 {
 			if entries := structsByStep[step]; len(entries) > 0 {
-				inlineEntries := make([]chunkStructureEntry, 0, len(entries))
+				inlineEntries := inlineBuf[:0]
 				for _, entry := range entries {
 					if isInlineStepStructure(entry) {
+						if inlineEntries == nil {
+							inlineEntries = make([]chunkStructureEntry, 0, len(entries))
+						}
 						inlineEntries = append(inlineEntries, entry)
 					}
 				}
@@ -162,14 +168,18 @@ func (r *Router) applyFeaturesWithPrior(chunk *GeneratedChunk, biomes *BiomeSour
 				}
 			}
 		}
-		indices := make([]int, 0, len(order.names))
+		indices = indices[:0]
 		for biome := range present {
 			steps := r.features.biomeFeatures[biome]
 			if step >= len(steps) {
 				continue
 			}
 			for _, name := range steps[step] {
-				if index, ok := order.index[qualify(name)]; ok {
+				index, ok := order.index[name]
+				if !ok {
+					index, ok = order.index[qualify(name)]
+				}
+				if ok {
 					indices = append(indices, index)
 				}
 			}
@@ -264,7 +274,8 @@ func (r *Router) chunkBiomeSet(chunkX, chunkZ, minY, height int, biomes *BiomeSo
 		const sharedBiomeSetLimit = 4096
 		if len(r.features.biomeSetOrder) > sharedBiomeSetLimit {
 			oldest := r.features.biomeSetOrder[0]
-			r.features.biomeSetOrder = r.features.biomeSetOrder[1:]
+			n := copy(r.features.biomeSetOrder, r.features.biomeSetOrder[1:])
+			r.features.biomeSetOrder = r.features.biomeSetOrder[:n]
 			delete(r.features.biomeSetCache, oldest)
 		}
 		r.features.biomeSetMu.Unlock()
@@ -872,7 +883,8 @@ func (r *Router) applyPlacedFeatureFrom(chunk *GeneratedChunk, world *featureWor
 			// CountOnEveryLayerPlacement 在返回 Stream 前已经把所有层的随机数
 			// 消耗完，因此先完整生成输出，再逐个交给下游；注意原版 fej.java 的
 			// for (int i = 0; i < this.count.sample(random); i++) 每次迭代都采样 count。
-			next := make([]featurePosition, 0)
+			var nextBuf [32]featurePosition
+			next := nextBuf[:0]
 			layer := 0
 			for {
 				found := false
@@ -977,19 +989,18 @@ func countOnEveryLayerY(chunk *GeneratedChunk, world *featureWorld, x, z, layer 
 	top := treeViewHeightmap(chunk, world, x, z, "MOTION_BLOCKING")
 	topY := top + 1
 	previous := nfBlockAt(chunk, world, x, topY, z)
+	prevEmpty := previous.IsAir() || previous.Name == "minecraft:water" || previous.Name == "minecraft:lava"
 	seen := 0
 	for y := topY; y >= chunk.MinY+1; y-- {
 		current := nfBlockAt(chunk, world, x, y-1, z)
-		empty := func(block SurfaceBlock) bool {
-			return block.IsAir() || block.Name == "minecraft:water" || block.Name == "minecraft:lava"
-		}
-		if !empty(current) && empty(previous) && current.Name != "minecraft:bedrock" {
+		currEmpty := current.IsAir() || current.Name == "minecraft:water" || current.Name == "minecraft:lava"
+		if !currEmpty && prevEmpty && current.Name != "minecraft:bedrock" {
 			if seen == layer {
 				return y
 			}
 			seen++
 		}
-		previous = current
+		prevEmpty = currEmpty
 	}
 	return math.MinInt
 }
@@ -1186,7 +1197,7 @@ func (r *Router) blockPredicateMatchesAt(chunk *GeneratedChunk, world *featureWo
 			if below.Name != "minecraft:sand" && below.Name != "minecraft:red_sand" {
 				return false
 			}
-			for _, direction := range [][2]int{{-1, 0}, {1, 0}, {0, -1}, {0, 1}} {
+			for _, direction := range [4][2]int{{-1, 0}, {1, 0}, {0, -1}, {0, 1}} {
 				if heightmapOceanFloorSolid(treeViewBlockAt(chunk, world, x+direction[0], y, z+direction[1])) {
 					return false
 				}
@@ -1216,11 +1227,11 @@ func (r *Router) blockPredicateMatchesAt(chunk *GeneratedChunk, world *featureWo
 		}
 		return !below.IsAir() && !below.HasFluid()
 	case "minecraft:matching_blocks":
-		if predicate.block != "" && qualify(predicate.block) == block.Name {
+		if predicate.block != "" && (predicate.block == block.Name || qualify(predicate.block) == block.Name) {
 			return true
 		}
 		for _, name := range predicate.blocks {
-			if qualify(name) == block.Name {
+			if name == block.Name || qualify(name) == block.Name {
 				return true
 			}
 		}
@@ -1819,13 +1830,16 @@ func (r *Router) placeKelpInWorld(chunk *GeneratedChunk, world *featureWorld, ra
 }
 
 var (
-	kelpPlantBlock = SurfaceBlock{Name: "minecraft:kelp_plant"}
-	kelpAgeBlocks  = [4]SurfaceBlock{
+	waterLevel0Block = SurfaceBlock{Name: "minecraft:water", Properties: map[string]string{"level": "0"}}
+	kelpPlantBlock   = SurfaceBlock{Name: "minecraft:kelp_plant"}
+	kelpAgeBlocks    = [4]SurfaceBlock{
 		{Name: "minecraft:kelp", Properties: map[string]string{"age": "20"}},
 		{Name: "minecraft:kelp", Properties: map[string]string{"age": "21"}},
 		{Name: "minecraft:kelp", Properties: map[string]string{"age": "22"}},
 		{Name: "minecraft:kelp", Properties: map[string]string{"age": "23"}},
 	}
+	podzolBlock = SurfaceBlock{Name: "minecraft:podzol"}
+	bambooBlock = SurfaceBlock{Name: "minecraft:bamboo"}
 )
 
 func (r *Router) placeBamboo(chunk *GeneratedChunk, random *legacyRandom, configuration bambooConfiguration, x, y, z int) {
@@ -1849,7 +1863,7 @@ func (r *Router) placeBamboo(chunk *GeneratedChunk, random *legacyRandom, config
 					continue
 				}
 				if block := chunk.BlockAt(posX, y-1, posZ); block.Name == "minecraft:grass_block" || block.Name == "minecraft:dirt" {
-					chunk.SetBlock(posX, y-1, posZ, SurfaceBlock{Name: "minecraft:podzol"})
+					chunk.SetBlock(posX, y-1, posZ, podzolBlock)
 				}
 			}
 		}
@@ -1858,7 +1872,7 @@ func (r *Router) placeBamboo(chunk *GeneratedChunk, random *legacyRandom, config
 		if !chunk.BlockAt(x, y+offset, z).IsAir() {
 			break
 		}
-		chunk.SetBlock(x, y+offset, z, SurfaceBlock{Name: "minecraft:bamboo"})
+		chunk.SetBlock(x, y+offset, z, bambooBlock)
 	}
 }
 
@@ -2013,9 +2027,8 @@ func (r *Router) placeVegetationPatch(chunk *GeneratedChunk, world *featureWorld
 				poolList = append(poolList, pos)
 			}
 		}
-		water := SurfaceBlock{Name: "minecraft:water", Properties: map[string]string{"level": "0"}}
 		for _, pos := range poolList {
-			world.SetBlock(pos.x, pos.y, pos.z, water)
+			world.SetBlock(pos.x, pos.y, pos.z, waterLevel0Block)
 		}
 		orderedSurface = javaBlockPosHashSetOrder(poolList)
 	}
