@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"slices"
 	"sync"
 )
 
@@ -730,6 +731,7 @@ func encodeCompound(buf *bytes.Buffer, compound Compound, depth int) error {
 	for key := range compound {
 		keys = append(keys, key)
 	}
+	slices.Sort(keys)
 	for _, key := range keys {
 		if err := encodeCompoundEntry(buf, key, compound[key], depth); err != nil {
 			return err
