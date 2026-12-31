@@ -525,7 +525,7 @@ func (s *session) playReadLoop() {
 			// 客户端回报期望的每 tick 区块数；流 worker 按该速率限制 50ms
 			// 窗口内的区块发送量。
 			if rate, err := protocol.ParseChunkBatchReceived(packet); err == nil {
-				if rate < 0 || rate > 256 {
+				if math.IsNaN(float64(rate)) || math.IsInf(float64(rate), 0) || rate < 0 || rate > 256 {
 					rate = 0
 				}
 				s.desiredChunksPerTick.Store(math.Float32bits(rate))
@@ -639,6 +639,9 @@ func (s *session) playReadLoop() {
 				s.handleSpectate(target)
 			}
 		case protocol.PlayServerboundPacketIDSelectTrade:
+			if !s.actionBudget.allow(time.Now(), actionRate, actionBurst) {
+				continue // 交易选择洪泛：静默丢弃
+			}
 			if index, err := protocol.ParseSelectTrade(packet); err == nil {
 				s.server.handleSelectTrade(s, index)
 			}

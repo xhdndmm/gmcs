@@ -20,6 +20,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 )
 
@@ -56,7 +57,7 @@ func NewRotatingWriter(path string, maxBytes int64) (*RotatingWriter, error) {
 
 // open 打开文件并记录当前大小。
 func (w *RotatingWriter) open() error {
-	file, err := os.OpenFile(w.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	file, err := openAppendNoFollow(w.path, 0o600)
 	if err != nil {
 		return fmt.Errorf("打开日志文件 %s：%w", w.path, err)
 	}
@@ -64,6 +65,10 @@ func (w *RotatingWriter) open() error {
 	if err != nil {
 		_ = file.Close()
 		return fmt.Errorf("读取日志文件状态 %s：%w", w.path, err)
+	}
+	if !info.Mode().IsRegular() {
+		_ = file.Close()
+		return fmt.Errorf("拒绝打开非普通日志文件 %s", w.path)
 	}
 	w.file = file
 	w.size = info.Size()
@@ -77,7 +82,7 @@ func (w *RotatingWriter) Write(p []byte) (int, error) {
 	if w.closed {
 		return 0, os.ErrClosed
 	}
-	if w.size+int64(len(p)) > w.maxBytes && w.size > 0 {
+	if w.size > 0 && (w.size >= w.maxBytes || int64(len(p)) > w.maxBytes-w.size) {
 		if err := w.rotate(); err != nil {
 			// 轮转失败时继续写入当前文件（日志不能拖垮服务器）；
 			// rotate 失败后会尽力重新打开原文件，保证 w.file 仍然有效。
@@ -115,8 +120,10 @@ func (w *RotatingWriter) rotate() error {
 		return cause
 	}
 	backup := w.path + ".1"
-	if err := os.Remove(backup); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return recoverFile(err)
+	if runtime.GOOS == "windows" {
+		if err := os.Remove(backup); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return recoverFile(err)
+		}
 	}
 	if err := os.Rename(w.path, backup); err != nil {
 		return recoverFile(err)

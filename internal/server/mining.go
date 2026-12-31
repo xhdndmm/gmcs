@@ -570,7 +570,17 @@ func (s *Server) startDestroyBlock(player *session, action protocol.PlayerAction
 	w := s.worldFor(dim)
 	state := w.BlockAtNoLoad(action.X, action.Y, action.Z)
 	held := player.inventory.Get(player.selectedHotbarSlot()) // 读循环：可直接访问物品栏
+	if player.gameModeID() == uint8(config.GameModeSpectator) ||
+		(player.gameModeID() == uint8(config.GameModeAdventure) && !held.AdventureCanBreak(state)) {
+		// 旁观/冒险（原版 mayInteract/mayBuild 拒绝）：回发方块状态。
+		player.sendBlockCorrection(action.X, action.Y, action.Z)
+		return
+	}
 	if name, ok := s.blockNameOf(state); ok && name == "minecraft:dragon_egg" {
+		if s.spawnProtected(player, action.X, action.Z) {
+			player.sendBlockCorrection(action.X, action.Y, action.Z)
+			return
+		}
 		s.teleportDragonEgg(w, dim, action.X, action.Y, action.Z)
 		return
 	}
@@ -578,12 +588,6 @@ func (s *Server) startDestroyBlock(player *session, action protocol.PlayerAction
 		// 原版：创造模式在 START 时立即破坏（含 canDestroyBlock /
 		// GameMasterBlock 校验；被拒绝时回发方块状态）。
 		s.destroyBlockByPlayer(player, held, dim, action.X, action.Y, action.Z, state)
-		return
-	}
-	if player.gameModeID() == uint8(config.GameModeSpectator) ||
-		(player.gameModeID() == uint8(config.GameModeAdventure) && !held.AdventureCanBreak(state)) {
-		// 旁观/冒险（原版 mayInteract/mayBuild 拒绝）：回发方块状态。
-		player.sendBlockCorrection(action.X, action.Y, action.Z)
 		return
 	}
 	progress := float32(instaMineProgress)

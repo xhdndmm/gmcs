@@ -248,6 +248,9 @@ func (d *decoder) countNode() error {
 
 // DecodeLimited 在总字节数与总节点数预算内解码标准 NBT（供客户端网络数据路径使用）。
 func DecodeLimited(data []byte, maxBytes, maxNodes int) (Compound, error) {
+	if maxNodes <= 0 {
+		return nil, errors.New("NBT 节点数上限必须为正数")
+	}
 	if maxBytes > 0 && len(data) > maxBytes {
 		return nil, fmt.Errorf("NBT 载荷过大：%d > %d", len(data), maxBytes)
 	}

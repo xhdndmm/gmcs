@@ -100,6 +100,17 @@ func (inv *Inventory) Set(slot int, stack Stack) {
 	inv.slots[slot] = stack
 }
 
+// SetIfEmpty 在持锁状态下仅当槽位为空时写入 stack，返回是否成功写入。
+func (inv *Inventory) SetIfEmpty(slot int, stack Stack) bool {
+	inv.mu.Lock()
+	defer inv.mu.Unlock()
+	if slot < 0 || slot >= InventorySlots || !inv.slots[slot].IsEmpty() {
+		return false
+	}
+	inv.slots[slot] = stack
+	return true
+}
+
 // Slots 返回全部槽位的快照。
 func (inv *Inventory) Slots() [InventorySlots]Stack {
 	inv.mu.Lock()

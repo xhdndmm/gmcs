@@ -258,7 +258,7 @@ func (s *Server) smithingResultClick(player *session, b smithingSlotBacking, wor
 		switch {
 		case cursor.IsEmpty():
 			cursor = result
-		case cursor.ItemID == result.ItemID && cursor.Count+result.Count <= cursor.MaxStack():
+		case cursor.SameKind(result) && cursor.Count+result.Count <= cursor.MaxStack():
 			cursor.Count += result.Count
 		default:
 			return cursor

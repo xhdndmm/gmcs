@@ -377,6 +377,9 @@ const physicsVelocityLimit = 10.0
 
 // clampPhysicsVelocity 把位置包换算出的速度限制在 ±physicsVelocityLimit。
 func clampPhysicsVelocity(value float64) float64 {
+	if math.IsNaN(value) || math.IsInf(value, 0) {
+		return 0
+	}
 	if math.Abs(value) > physicsVelocityLimit {
 		return math.Copysign(physicsVelocityLimit, value)
 	}
@@ -556,6 +559,9 @@ func elytraFireworkBoost(v, look elytraVelocity) elytraVelocity {
 // 上报的异常速度在服务端补算中放大成无限位移。
 func clampElytraVelocity(v elytraVelocity) elytraVelocity {
 	clamp := func(value float64) float64 {
+		if math.IsNaN(value) || math.IsInf(value, 0) {
+			return 0
+		}
 		if value > elytraMaxSpeed {
 			return elytraMaxSpeed
 		}
@@ -798,8 +804,8 @@ func (s *Server) applyElytraWallCrash(player *session, lostHorizontalSpeed float
 func (s *session) stopElytraGliding(y float64) {
 	s.elytraGliding.Store(false)
 	s.airborne.Store(false)
-	s.fallStartY = y
 	s.physicsMu.Lock()
+	s.fallStartY = y
 	s.verticalVelocity = 0
 	s.horizontalVelocityX = 0
 	s.horizontalVelocityZ = 0

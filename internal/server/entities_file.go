@@ -732,8 +732,14 @@ func storedMobHeldItem(stack item.Stack) *playerItem {
 	}
 }
 
+const maxPassengerDepth = 16
+
 func storedMobPassengers(passengers []*mob) []mobPassengerRecord {
-	if len(passengers) == 0 {
+	return storedMobPassengersDepth(passengers, 0, make(map[*mob]struct{}))
+}
+
+func storedMobPassengersDepth(passengers []*mob, depth int, visited map[*mob]struct{}) []mobPassengerRecord {
+	if len(passengers) == 0 || depth >= maxPassengerDepth {
 		return nil
 	}
 	out := make([]mobPassengerRecord, 0, len(passengers))
@@ -741,6 +747,10 @@ func storedMobPassengers(passengers []*mob) []mobPassengerRecord {
 		if m == nil || m.Dead {
 			continue
 		}
+		if _, seen := visited[m]; seen {
+			continue
+		}
+		visited[m] = struct{}{}
 		out = append(out, mobPassengerRecord{
 			Type: mobKinds[m.Kind].name, UUID: hex.EncodeToString(m.UUID[:]),
 			X: m.X, Y: m.Y, Z: m.Z, Yaw: m.Yaw, Pitch: m.Pitch, Health: m.Health,
@@ -748,7 +758,7 @@ func storedMobPassengers(passengers []*mob) []mobPassengerRecord {
 			NoAI: m.NoAI, PersistenceRequired: m.PersistenceRequired,
 			Invulnerable: m.Invulnerable, Glowing: m.Glowing,
 			MotionX: m.MotionX, MotionY: m.MotionY, MotionZ: m.MotionZ,
-			Passengers: storedMobPassengers(m.MobPassengers),
+			Passengers: storedMobPassengersDepth(m.MobPassengers, depth+1, visited),
 			Equipment:  storedMobEquipment(m),
 		})
 	}
@@ -804,7 +814,11 @@ func (s *Server) detachAttachedPassengersLocked(parentID int32) {
 }
 
 func (s *Server) restoreMobPassengerLocked(record *mobPassengerRecord, dim world.Dimension, kindByName map[string]mobKind) *mob {
-	if record == nil {
+	return s.restoreMobPassengerDepthLocked(record, dim, kindByName, 0)
+}
+
+func (s *Server) restoreMobPassengerDepthLocked(record *mobPassengerRecord, dim world.Dimension, kindByName map[string]mobKind, depth int) *mob {
+	if record == nil || depth >= maxPassengerDepth {
 		return nil
 	}
 	kind, ok := kindByName[record.Type]
@@ -834,7 +848,7 @@ func (s *Server) restoreMobPassengerLocked(record *mobPassengerRecord, dim world
 	}
 	s.mobs[m.ID] = m
 	for i := range record.Passengers {
-		if child := s.restoreMobPassengerLocked(&record.Passengers[i], dim, kindByName); child != nil {
+		if child := s.restoreMobPassengerDepthLocked(&record.Passengers[i], dim, kindByName, depth+1); child != nil {
 			child.PassengerParentID = m.ID
 			m.MobPassengers = append(m.MobPassengers, child)
 		}

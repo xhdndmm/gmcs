@@ -233,6 +233,9 @@ func clickPickupLeft(working []item.Stack, slot int, cursor item.Stack, limit in
 		return cursor
 	case current.SameKind(cursor):
 		space := limit - current.Count
+		if space <= 0 {
+			return cursor
+		}
 		moved := min(space, cursor.Count)
 		current.Count += moved
 		cursor.Count -= moved
@@ -327,6 +330,9 @@ func clickPickupAll(player *session, backing slotBacking, working []item.Stack, 
 			continue
 		}
 		moved := min(limit-cursor.Count, stack.Count)
+		if moved <= 0 {
+			continue
+		}
 		cursor.Count += moved
 		stack.Count -= moved
 		if stack.Count <= 0 {

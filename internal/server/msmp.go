@@ -19,6 +19,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -276,7 +277,23 @@ func computeWebSocketAccept(key string) string {
 	return base64.StdEncoding.EncodeToString(sum[:])
 }
 
+func isAllowedMSMPOrigin(r *http.Request) bool {
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	return strings.EqualFold(u.Host, r.Host)
+}
+
 func (s *Server) handleMSMPWebSocket(w http.ResponseWriter, r *http.Request) {
+	if !isAllowedMSMPOrigin(r) {
+		http.Error(w, "cross-origin websocket rejected", http.StatusForbidden)
+		return
+	}
 	hj, ok := w.(http.Hijacker)
 	if !ok {
 		http.Error(w, "websocket hijack unsupported", http.StatusInternalServerError)
@@ -676,6 +693,9 @@ func (s *Server) executeMSMPMethod(method string, params json.RawMessage) (any, 
 		s.whitelistMu.Lock()
 		s.whitelistEnabled = val
 		s.whitelistMu.Unlock()
+		if err := s.saveWhitelist(); err != nil {
+			slog.Warn("failed to persist allowlist setting", "err", err)
+		}
 		return val, nil
 	case "minecraft:serversettings/max_players":
 		s.msmpSettingsMu.RLock()
@@ -1310,6 +1330,9 @@ func (s *Server) msmpUpdateGameRule(params json.RawMessage) (any, *msmpRPCError)
 	}
 	if err := s.rules.set(key, valStr); err != nil {
 		return nil, &msmpRPCError{Code: msmpErrInvalidParams, Message: err.Error()}
+	}
+	if err := s.saveLevelState(); err != nil {
+		slog.Warn("failed to persist gamerule update", "key", key, "err", err)
 	}
 	spec, _ := gameRuleSpecByName(key)
 	dto := msmpGameRuleDTO{Key: spec.name}

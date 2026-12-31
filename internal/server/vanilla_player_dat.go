@@ -438,7 +438,12 @@ func writeVanillaPlayerDat(worldDir string, record playerRecord) error {
 }
 
 func readVanillaPlayerDatCompound(path string) (mcnbt.Compound, error) {
-	info, err := os.Lstat(path)
+	f, err := openReadNoFollow(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
 	if err != nil {
 		return nil, err
 	}
@@ -448,11 +453,6 @@ func readVanillaPlayerDatCompound(path string) (mcnbt.Compound, error) {
 	if info.Size() > maxVanillaPlayerDatSize {
 		return nil, fmt.Errorf("playerdata 文件过大 (%d > %d): %s", info.Size(), maxVanillaPlayerDatSize, path)
 	}
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
 	raw, err := io.ReadAll(io.LimitReader(f, maxVanillaPlayerDatSize+1))
 	if err != nil {
 		return nil, err

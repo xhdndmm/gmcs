@@ -54,9 +54,18 @@ func openRegion(path string) (*regionFileEntry, error) {
 		entry.refs++
 		return entry, nil
 	}
-	file, err := os.Open(path)
+	file, err := openReadNoFollow(path)
 	if err != nil {
 		return nil, err
+	}
+	info, err := file.Stat()
+	if err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		_ = file.Close()
+		return nil, fmt.Errorf("拒绝打开非普通区域文件 %s", path)
 	}
 	entry := &regionFileEntry{path: path, file: file, refs: 1}
 	regionCache.entries[path] = regionCache.order.PushFront(entry)

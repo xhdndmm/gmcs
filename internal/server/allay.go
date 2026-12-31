@@ -142,14 +142,21 @@ func (s *Server) duplicateAllay(source *mob) *mob {
 		return nil
 	}
 	s.entityMu.Lock()
+	if source.Dead || source.DuplicationCooldown != 0 {
+		s.entityMu.Unlock()
+		return nil
+	}
+	source.DuplicationCooldown = allayDuplicationCooldownTicks
 	dim, x, y, z := source.Dim, source.X, source.Y, source.Z
 	s.entityMu.Unlock()
 	duplicate := s.addMob(dim, mobAllay, x+0.6, y, z+0.6)
 	if duplicate == nil {
+		s.entityMu.Lock()
+		source.DuplicationCooldown = 0
+		s.entityMu.Unlock()
 		return nil
 	}
 	s.entityMu.Lock()
-	source.DuplicationCooldown = allayDuplicationCooldownTicks
 	duplicate.DuplicationCooldown = allayDuplicationCooldownTicks
 	var canDuplicatePackets []pendingPacket
 	for _, target := range []*mob{source, duplicate} {

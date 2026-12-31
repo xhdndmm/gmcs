@@ -1160,6 +1160,9 @@ func (s *Server) setCrafterSlotStateFromWindow(player *session, slotID, windowID
 	if slotID < 0 || slotID >= crafterInputSlots {
 		return
 	}
+	if windowID != int32(player.windowID) {
+		return
+	}
 	container := player.connContainer()
 	if container == nil || container.crafter == nil {
 		return

@@ -407,8 +407,9 @@ func decodeBlockEntities(payload []byte, offset int, chunk *Chunk, version uint1
 			}
 		}
 		if version >= 22 {
+			const maxStoredCommandLength = 32767
 			commandLength, size := binary.Uvarint(payload[offset:])
-			if size <= 0 || commandLength > uint64(len(payload)-offset-size) {
+			if size <= 0 || commandLength > maxStoredCommandLength || commandLength > uint64(len(payload)-offset-size) {
 				return 0, fmt.Errorf("命令方块 Command 字段无效")
 			}
 			offset += size

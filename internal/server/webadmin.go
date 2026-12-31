@@ -92,7 +92,19 @@ func (s *Server) webAdminAuthorized(r *http.Request) bool {
 		return false
 	}
 	got := auth[len(prefix):]
-	return len(got) == len(secret) && subtle.ConstantTimeCompare([]byte(got), []byte(secret)) == 1
+	return subtle.ConstantTimeCompare([]byte(got), []byte(secret)) == 1
+}
+
+const (
+	webAdminMaxIdleHibernateSeconds = 86400 * 30
+	webAdminCSP                     = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'"
+)
+
+func setWebAdminSecurityHeaders(w http.ResponseWriter) {
+	h := w.Header()
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("X-Frame-Options", "DENY")
+	h.Set("Content-Security-Policy", webAdminCSP)
 }
 
 func writeWebAdminJSON(w http.ResponseWriter, status int, payload any) {
@@ -260,12 +272,16 @@ func (s *Server) webAdminHandler() http.Handler {
 				http.Error(w, "invalid json", http.StatusBadRequest)
 				return
 			}
-			if patch.MaxPlayers < 1 {
-				http.Error(w, "max_players must be >= 1", http.StatusBadRequest)
+			if patch.MaxPlayers < 1 || patch.MaxPlayers > msmpMaxPlayersLimit {
+				http.Error(w, fmt.Sprintf("max_players must be between 1 and %d", msmpMaxPlayersLimit), http.StatusBadRequest)
 				return
 			}
-			if patch.IdleHibernateSeconds < 0 {
-				http.Error(w, "idle_hibernate_seconds must be >= 0", http.StatusBadRequest)
+			if len(patch.MOTD) > msmpMaxMOTDBytes {
+				http.Error(w, fmt.Sprintf("motd exceeds maximum length (%d bytes)", msmpMaxMOTDBytes), http.StatusBadRequest)
+				return
+			}
+			if patch.IdleHibernateSeconds < 0 || patch.IdleHibernateSeconds > webAdminMaxIdleHibernateSeconds {
+				http.Error(w, fmt.Sprintf("idle_hibernate_seconds must be between 0 and %d", webAdminMaxIdleHibernateSeconds), http.StatusBadRequest)
 				return
 			}
 			diff := strings.ToLower(strings.TrimSpace(patch.Difficulty))
@@ -343,7 +359,10 @@ func (s *Server) webAdminHandler() http.Handler {
 		}
 	}))
 
-	return mux
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		setWebAdminSecurityHeaders(w)
+		mux.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) webAdminLoop(ctx context.Context) {

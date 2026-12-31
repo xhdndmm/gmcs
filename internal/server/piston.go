@@ -193,7 +193,7 @@ func (s *Server) pistonReaction(state uint16) registry.PushReaction {
 // 告示牌、悬挂告示牌、墙上的告示牌（_sign）与旗帜/墙旗（_banner）的变体逐个
 // 列举成本很高，后缀即可完整覆盖。头颅/头（_skull/_head）虽然也带方块实体，
 // 但推反应是 DESTROY，由反应表先行决定被破坏，无需在此识别。
-var pistonBlockEntitySuffixes = [...]string{"_sign", "_banner"}
+var pistonBlockEntitySuffixes = [...]string{"_sign", "_banner", "_shelf"}
 
 // pistonBlockEntityName 报告方块名是否带方块实体（原版 state.hasBlockEntity()）。
 func pistonBlockEntityName(name string) bool {
@@ -365,6 +365,16 @@ func (r *pistonResolver) resolve() bool {
 // 加入 toDestroy），其余情况返回 false。
 func (s *Server) pistonIsPushable(w *world.World, state uint16, pos [3]int, pushDirection string, allowDestroy bool, pistonDirection string) bool {
 	if _, ok := world.SectionIndex(pos[1]); !ok {
+		return false
+	}
+	dest := offsetDir(pos, pushDirection)
+	if !s.insideBorder(float64(pos[0])+0.5, float64(pos[2])+0.5) ||
+		!s.insideBorder(float64(dest[0])+0.5, float64(dest[2])+0.5) {
+		return false
+	}
+	if w == s.worldFor(world.DimensionOverworld) &&
+		s.isInSpawnProtection(world.DimensionOverworld, dest[0], dest[2]) &&
+		!s.isInSpawnProtection(world.DimensionOverworld, pos[0], pos[2]) {
 		return false
 	}
 	if s.isAirState(state) {

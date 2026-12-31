@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"image/png"
+	"io"
 	"log/slog"
 	"net"
 	"os"
@@ -235,11 +236,39 @@ func encodeStatusResponse(status []byte) ([]byte, error) {
 	return append(packet, status...), nil
 }
 
+const maxStatusRequestPacketBytes = 64
+
+type statusByteReader struct{ r io.Reader }
+
+func (b statusByteReader) ReadByte() (byte, error) {
+	var one [1]byte
+	if _, err := io.ReadFull(b.r, one[:]); err != nil {
+		return 0, err
+	}
+	return one[0], nil
+}
+
+// readStatusPacketLimited 读取长度受限的未压缩状态阶段数据包，防止预认证 2 MiB 分配。
+func readStatusPacketLimited(r io.Reader, maxLen int) ([]byte, error) {
+	length, err := protocol.ReadVarInt(statusByteReader{r: r})
+	if err != nil {
+		return nil, err
+	}
+	if length <= 0 || int(length) > maxLen {
+		return nil, fmt.Errorf("status packet length %d out of range [1, %d]", length, maxLen)
+	}
+	buf := make([]byte, length)
+	if _, err := io.ReadFull(r, buf); err != nil {
+		return nil, err
+	}
+	return buf, nil
+}
+
 // handleStatus 处理 Status 阶段：Status Request → Status Response →
 // Ping Request → Pong Response。握手包中的客户端协议号不参与状态响应：
 // 服务器始终返回自身协议号，由客户端据此显示版本不匹配提示。
 func (s *Server) handleStatus(conn net.Conn) {
-	request, err := protocol.ReadPacket(conn)
+	request, err := readStatusPacketLimited(conn, maxStatusRequestPacketBytes)
 	if err != nil {
 		return
 	}
@@ -261,7 +290,7 @@ func (s *Server) handleStatus(conn net.Conn) {
 		return
 	}
 
-	ping, err := protocol.ReadPacket(conn)
+	ping, err := readStatusPacketLimited(conn, maxStatusRequestPacketBytes)
 	if err != nil {
 		return
 	}

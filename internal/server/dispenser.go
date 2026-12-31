@@ -444,12 +444,11 @@ func (s *Server) dispenseArmor(dim world.Dimension, pos [3]int, facing string, s
 		if !boxesOverlap(box, playerBox(x, y, z)) {
 			continue
 		}
-		if !player.inventory.Get(inventorySlot).IsEmpty() {
-			continue
-		}
 		armor := stack
 		armor.Count = 1
-		player.inventory.Set(inventorySlot, armor)
+		if !player.inventory.SetIfEmpty(inventorySlot, armor) {
+			continue
+		}
 		player.syncInventorySlot(inventorySlot)
 		return true
 	}
@@ -887,6 +886,13 @@ func (s *Server) dispenserPlaceBlock(w *world.World, dim world.Dimension, pos [3
 	offset := dispenserFacingOffset(facing)
 	x, y, z := pos[0]+offset[0], pos[1]+offset[1], pos[2]+offset[2]
 	if _, ok := world.SectionIndex(y); !ok {
+		return false
+	}
+	if !s.insideBorder(float64(pos[0])+0.5, float64(pos[2])+0.5) ||
+		!s.insideBorder(float64(x)+0.5, float64(z)+0.5) {
+		return false
+	}
+	if s.isInSpawnProtection(dim, x, z) && !s.isInSpawnProtection(dim, pos[0], pos[2]) {
 		return false
 	}
 	state, ok := registry.BlockStateIDs[blockName]

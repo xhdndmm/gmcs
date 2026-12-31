@@ -765,8 +765,8 @@ func (w *World) setBlockInChunk(chunk *Chunk, x, y, z int, state uint16) {
 	if !changed {
 		return
 	}
-	w.updateLight(x, y, z, oldState, state)
 	w.MarkDirty(chunk)
+	w.updateLight(x, y, z, oldState, state)
 }
 
 // SetBlockDeferred 与 SetBlock 相同，但光照变化只入队，由 ProcessLightUpdates
@@ -2268,9 +2268,12 @@ func (w *World) unloadChunks(keep func(pos ChunkPos, chunk *Chunk) bool) ([]Chun
 		if item.chunk == nil {
 			continue
 		}
-		if _, dirty := w.dirty[item.pos]; dirty {
+		if _, dirty := w.dirty[item.pos]; dirty || item.chunk.Revision() != item.rev {
 			// 编码后又发生修改（或编码/保存失败）：保留在内存中，
 			// 等待下一次卸载/保存。
+			if !dirty {
+				w.dirty[item.pos] = struct{}{}
+			}
 			continue
 		}
 		if _, ok := w.chunks[item.pos]; ok {

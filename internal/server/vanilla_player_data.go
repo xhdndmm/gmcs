@@ -71,11 +71,13 @@ func vanillaNamespaced(name string) string {
 	return "minecraft:" + name
 }
 
+const maxVanillaPlayerJSONSize int64 = 16 << 20
+
 // readVanillaPlayerStats 从 stats/<uuid>.json 读取统计。文件不存在时返回
 // (nil, nil)；JSON 损坏时返回错误，由调用方记录并继续按无统计处理。
 func readVanillaPlayerStats(worldDir string, uuid [16]byte) ([]storedStat, error) {
 	path := vanillaPlayerFilePath(worldDir, vanillaPlayerStatsDir, uuid)
-	content, err := os.ReadFile(path)
+	content, err := readRegularFileBounded(path, maxVanillaPlayerJSONSize)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil
@@ -152,7 +154,7 @@ func writeVanillaPlayerStats(worldDir string, uuid [16]byte, records []storedSta
 // 保存（players.json 只保存已完成条件）。
 func readVanillaPlayerAdvancements(worldDir string, uuid [16]byte) ([]advancementProgressRecord, error) {
 	path := vanillaPlayerFilePath(worldDir, vanillaPlayerAdvancementsDir, uuid)
-	content, err := os.ReadFile(path)
+	content, err := readRegularFileBounded(path, maxVanillaPlayerJSONSize)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil

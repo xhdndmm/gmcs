@@ -53,6 +53,9 @@ func readRCONPacket(r io.Reader) (rconPacket, error) {
 	}
 	id := int32(binary.LittleEndian.Uint32(body[0:4]))
 	pktType := int32(binary.LittleEndian.Uint32(body[4:8]))
+	if body[len(body)-2] != 0 || body[len(body)-1] != 0 {
+		return rconPacket{}, errors.New("invalid rcon packet terminator")
+	}
 	payloadBytes := body[8 : len(body)-2]
 	return rconPacket{
 		ID:      id,
@@ -224,7 +227,7 @@ func (s *Server) handleRCONConn(ctx context.Context, conn net.Conn) {
 				return
 			}
 			output, stop := s.ExecuteConsoleCommand(pkt.Payload)
-			s.auditLog("rcon_command", "remote", conn.RemoteAddr().String(), "command", pkt.Payload)
+			s.auditLog("rcon_command", "remote", remoteAddr, "command", pkt.Payload)
 			for _, chunk := range splitRCONPayload(output, rconMaxResponsePayload) {
 				_ = conn.SetWriteDeadline(time.Now().Add(rconWriteTimeout))
 				if err := writeRCONPacket(conn, rconPacket{

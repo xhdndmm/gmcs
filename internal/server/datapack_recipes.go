@@ -517,9 +517,17 @@ func parseRecipeResult(raw json.RawMessage) (int32, int32, bool) {
 	count := obj.Count
 	if count <= 0 {
 		count = 1
+	} else if count > maxRecipeResultCount {
+		count = maxRecipeResultCount
 	}
 	return id, count, true
 }
+
+const (
+	maxRecipeResultCount     = 64
+	maxRecipeIngredientDepth = 8
+	maxRecipeIngredientIDs   = 4096
+)
 
 func resolveRecipeItemID(name string) (int32, bool) {
 	name = strings.ToLower(strings.TrimSpace(name))
@@ -534,17 +542,26 @@ func resolveRecipeItemID(name string) (int32, bool) {
 }
 
 func parseRecipeIngredient(raw json.RawMessage) registry.Ingredient {
-	if len(raw) == 0 {
+	seen := make(map[int32]struct{})
+	ids := parseRecipeIngredientDepth(raw, 0, seen)
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	return ids
+}
+
+func parseRecipeIngredientDepth(raw json.RawMessage, depth int, seen map[int32]struct{}) []int32 {
+	if len(raw) == 0 || depth > maxRecipeIngredientDepth || len(seen) >= maxRecipeIngredientIDs {
 		return nil
 	}
 	var ids []int32
 	addUnique := func(id int32) {
-		if id == 0 {
+		if id == 0 || len(seen) >= maxRecipeIngredientIDs {
 			return
 		}
-		if !slices.Contains(ids, id) {
-			ids = append(ids, id)
+		if _, dup := seen[id]; dup {
+			return
 		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
 	}
 	addString := func(s string) {
 		s = strings.ToLower(strings.TrimSpace(s))
@@ -569,17 +586,16 @@ func parseRecipeIngredient(raw json.RawMessage) registry.Ingredient {
 	var s string
 	if err := json.Unmarshal(raw, &s); err == nil {
 		addString(s)
-		sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
 		return ids
 	}
 	var arr []json.RawMessage
 	if err := json.Unmarshal(raw, &arr); err == nil {
 		for _, elem := range arr {
-			for _, id := range parseRecipeIngredient(elem) {
-				addUnique(id)
+			if len(seen) >= maxRecipeIngredientIDs {
+				break
 			}
+			ids = append(ids, parseRecipeIngredientDepth(elem, depth+1, seen)...)
 		}
-		sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
 		return ids
 	}
 	var obj struct {
@@ -594,6 +610,5 @@ func parseRecipeIngredient(raw json.RawMessage) registry.Ingredient {
 			addString("#" + strings.TrimPrefix(obj.Tag, "#"))
 		}
 	}
-	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
 	return ids
 }
