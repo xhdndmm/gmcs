@@ -609,7 +609,8 @@ func (r *Router) applyStructuresExceptInlineSurface(chunk *GeneratedChunk, biome
 			continue
 		}
 		if step == 4 || step == 7 {
-			filtered := make([]chunkStructureEntry, 0, len(entries))
+			var filteredBuf [16]chunkStructureEntry
+			filtered := filteredBuf[:0]
 			for _, entry := range entries {
 				if !isInlineStepStructure(entry) {
 					filtered = append(filtered, entry)
@@ -1212,7 +1213,8 @@ func (r *structureRuntime) expandJigsawStartAt(def structureDefinition, piece st
 		currentBox := jigsawPieceBox(current)
 		currentConnectors := r.shuffledPieceConnectors(current, random)
 		var localInsideFree *jigsawFreeSpace
-		var candidates []templatePoolElementDef
+		var candidatesBuf [16]templatePoolElementDef
+		candidates := candidatesBuf[:0]
 		for _, sourceConnector := range currentConnectors {
 			poolName := resolvePoolAlias(poolAliases, sourceConnector.pool)
 			if poolOverride != "" {
@@ -1264,7 +1266,7 @@ func (r *structureRuntime) expandJigsawStartAt(def structureDefinition, piece st
 				if isEmptyPoolElement(targetElement) {
 					break
 				}
-				rotations := shuffledRotationsArray(random)
+				rotations := shuffledRotations(random)
 				for _, targetRotation := range rotations {
 					targetJigsaws, initialBox, ok := r.jigsawElementGeometry(targetElement, targetRotation, random)
 					if !ok {
@@ -1368,7 +1370,9 @@ func (r *structureRuntime) expandJigsawStartAt(def structureDefinition, piece st
 	expand(piece, 0, free)
 	for len(queue) > 0 {
 		item := queue[0]
-		queue = queue[1:]
+		n := copy(queue, queue[1:])
+		queue[n] = queuedPiece{}
+		queue = queue[:n]
 		expand(item.piece, item.depth, item.free)
 	}
 	for index := range start.pieces {
@@ -1402,12 +1406,7 @@ func shuffledJigsaws(template *structureTemplate, random *legacyRandom) []jigsaw
 	return jigsaws
 }
 
-func shuffledRotations(random *legacyRandom) []templateRotation {
-	rotations := shuffledRotationsArray(random)
-	return rotations[:]
-}
-
-func shuffledRotationsArray(random *legacyRandom) [4]templateRotation {
+func shuffledRotations(random *legacyRandom) [4]templateRotation {
 	rotations := [4]templateRotation{rotateNone, rotateClockwise90, rotate180, rotateCounterClockwise90}
 	shuffleList(rotations[:], random)
 	return rotations
@@ -1609,11 +1608,12 @@ func (r *structureRuntime) startHeight(router *Router, def structureDefinition, 
 			router.structureTerrain[key] = entry
 			router.structureTerrainOrder = append(router.structureTerrainOrder, key)
 			const terrainCacheLimit = 64
-			for len(router.structureTerrainOrder) > terrainCacheLimit {
-				oldest := router.structureTerrainOrder[0]
-				n := copy(router.structureTerrainOrder, router.structureTerrainOrder[1:])
+			if drop := len(router.structureTerrainOrder) - terrainCacheLimit; drop > 0 {
+				for i := 0; i < drop; i++ {
+					delete(router.structureTerrain, router.structureTerrainOrder[i])
+				}
+				n := copy(router.structureTerrainOrder, router.structureTerrainOrder[drop:])
 				router.structureTerrainOrder = router.structureTerrainOrder[:n]
-				delete(router.structureTerrain, oldest)
 			}
 		}
 		heights, ok := entry[heightmap]
@@ -1696,11 +1696,12 @@ func (r *structureRuntime) worldgenSurfaceHeight(router *Router, x, z int) int {
 		router.structureTerrain[key] = entry
 		router.structureTerrainOrder = append(router.structureTerrainOrder, key)
 		const terrainCacheLimit = 64
-		for len(router.structureTerrainOrder) > terrainCacheLimit {
-			oldest := router.structureTerrainOrder[0]
-			n := copy(router.structureTerrainOrder, router.structureTerrainOrder[1:])
+		if drop := len(router.structureTerrainOrder) - terrainCacheLimit; drop > 0 {
+			for i := 0; i < drop; i++ {
+				delete(router.structureTerrain, router.structureTerrainOrder[i])
+			}
+			n := copy(router.structureTerrainOrder, router.structureTerrainOrder[drop:])
 			router.structureTerrainOrder = router.structureTerrainOrder[:n]
-			delete(router.structureTerrain, oldest)
 		}
 	}
 	const cacheKey = "WORLDGEN_SURFACE_DENSITY"

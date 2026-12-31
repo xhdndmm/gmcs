@@ -88,8 +88,11 @@ type Beardifier struct {
 // 注意不能逐个外扩后取并集：对于彼此相隔较远的片段，这样做会丢失外层
 // 公共边界，导致区块边缘的 Beardifier 偏移被提前裁剪。
 func NewBeardifier(rigids []beardRigid, pieces []beardBox) *Beardifier {
-	activeRigids := make([]beardRigid, 0, len(rigids))
-	b := &Beardifier{pieces: pieces}
+	if len(rigids) == 0 && len(pieces) == 0 {
+		return nil
+	}
+	var activeRigids []beardRigid
+	var bounds beardBox
 	first := true
 	for _, rigid := range rigids {
 		if rigid.box.empty() {
@@ -97,32 +100,52 @@ func NewBeardifier(rigids []beardRigid, pieces []beardBox) *Beardifier {
 		}
 		box := rigid.box
 		if first {
-			b.bounds, first = box, false
+			bounds, first = box, false
 		} else {
-			b.bounds = unionBeardBox(b.bounds, box)
+			bounds = unionBeardBox(bounds, box)
 		}
 		if kind := parseBeardAdjustment(rigid.terrainAdjustment); kind != beardAdjNone {
+			if activeRigids == nil {
+				activeRigids = make([]beardRigid, 0, len(rigids))
+			}
 			rigid.adjKind = kind
 			rigid.groundY = rigid.box.MinY + rigid.groundLevelDelta
 			activeRigids = append(activeRigids, rigid)
 		}
 	}
-	b.rigids = activeRigids
+	hasEmptyPiece := false
+	hasNonEmptyPiece := false
 	for _, box := range pieces {
 		if box.empty() {
+			hasEmptyPiece = true
 			continue
 		}
+		hasNonEmptyPiece = true
 		if first {
-			b.bounds, first = box, false
+			bounds, first = box, false
 		} else {
-			b.bounds = unionBeardBox(b.bounds, box)
+			bounds = unionBeardBox(bounds, box)
 		}
 	}
-	if first {
+	if first || (len(activeRigids) == 0 && !hasNonEmptyPiece) {
 		return nil
 	}
-	b.bounds = b.bounds.expand(beardKernelRadius * 2)
-	return b
+	activePieces := pieces
+	if !hasNonEmptyPiece {
+		activePieces = nil
+	} else if hasEmptyPiece {
+		activePieces = make([]beardBox, 0, len(pieces))
+		for _, box := range pieces {
+			if !box.empty() {
+				activePieces = append(activePieces, box)
+			}
+		}
+	}
+	return &Beardifier{
+		rigids: activeRigids,
+		pieces: activePieces,
+		bounds: bounds.expand(beardKernelRadius * 2),
+	}
 }
 
 func unionBeardBox(a, b beardBox) beardBox {
@@ -139,8 +162,9 @@ func (b *Beardifier) Offset(x, y, z int) float64 {
 		return 0
 	}
 	result := 0.0
-	for i := range b.rigids {
-		rigid := &b.rigids[i]
+	rigids := b.rigids
+	for i := range rigids {
+		rigid := &rigids[i]
 		dx := max(0, max(rigid.box.MinX-x, x-rigid.box.MaxX))
 		if dx >= beardKernelRadius {
 			continue
@@ -169,8 +193,9 @@ func (b *Beardifier) Offset(x, y, z int) float64 {
 			result += beardBurialOffset(float64(dx)/2, float64(dy)/2, float64(dz)/2) * 0.8
 		}
 	}
-	for i := range b.pieces {
-		piece := &b.pieces[i]
+	pieces := b.pieces
+	for i := range pieces {
+		piece := &pieces[i]
 		dx := x - piece.MinX
 		if dx < -beardKernelRadius || dx >= beardKernelRadius {
 			continue
@@ -230,7 +255,7 @@ func beardKernelOffset(dx, dy, dz, height int) float64 {
 }
 
 func beardKernelInRange(v int) bool {
-	return v >= 0 && v < beardKernelSize
+	return uint(v) < beardKernelSize
 }
 
 // invSqrtApprox 精确复刻 Mth.invsqrt(double)：位级初始猜测 + 一次牛顿迭代。

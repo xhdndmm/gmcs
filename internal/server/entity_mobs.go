@@ -146,7 +146,7 @@ func (s *Server) mobFenceGateAt(w *world.World, x, z int, fromY float64) ([3]int
 // fenceGateIsOpenState 报告栅栏门状态是否已打开（open=true，含通电打开）。
 // 原版 FenceGateBlock 在 open=true 时碰撞形状为空，生物可以直接穿过。
 func fenceGateIsOpenState(name string, state uint16) bool {
-	for _, tables := range []map[string][2][4]uint16{
+	for _, tables := range [2]map[string][2][4]uint16{
 		registry.PlacementFenceGatesOpen, registry.PlacementFenceGatesPowered,
 	} {
 		table, ok := tables[name]
@@ -1197,10 +1197,12 @@ func (s *Server) trySpawnMobCategory(players []*session, category mobCategoryCla
 		case world.GrassBlock, world.RedSandBlock, world.SandBlock, world.SnowBlock:
 			allowed = true
 		}
-		if name, nameOK := s.blockNameOf(column.TopState); nameOK {
-			switch name {
-			case "minecraft:mycelium", "minecraft:podzol", "minecraft:coarse_dirt":
-				allowed = true
+		if !allowed {
+			if name, nameOK := s.blockNameOf(column.TopState); nameOK {
+				switch name {
+				case "minecraft:mycelium", "minecraft:podzol", "minecraft:coarse_dirt":
+					allowed = true
+				}
 			}
 		}
 		if !allowed {

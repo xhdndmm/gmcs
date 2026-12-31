@@ -838,7 +838,12 @@ func (s *session) handleMove(x, y, z float64, yaw, pitch float32, rotate bool, n
 		return
 	}
 	w := s.playerWorld()
-	if !s.server.insideBorder(x, z) || !s.acceptMoveAt(w, prevX, prevY, prevZ, x, y, z, now) {
+	if !s.server.insideBorder(x, z) {
+		s.resyncPosition()
+		return
+	}
+	moveCheck := s.acceptMoveAtChecked(w, prevX, prevY, prevZ, x, y, z, now)
+	if !moveCheck.accepted {
 		s.resyncPosition()
 		return
 	}
@@ -868,7 +873,7 @@ func (s *session) handleMove(x, y, z float64, yaw, pitch float32, rotate bool, n
 		s.resyncPosition()
 		return
 	}
-	if !s.acceptRise(w, prevX, prevY, x, y, z) {
+	if !s.acceptRiseChecked(w, prevX, prevY, x, y, z, moveCheck) {
 		s.resyncPosition()
 		return
 	}
@@ -892,7 +897,10 @@ func (s *session) handleMove(x, y, z float64, yaw, pitch float32, rotate bool, n
 		s.server.notePlayerStep(s, x, y, z, prevX, prevZ)
 	}
 	// 游泳按水平位移发出 swim 振动；从水中移动到水面外时发出 splash。
-	inWater := feetInWater(w, x, y, z)
+	inWater := moveCheck.targetInWater
+	if !moveCheck.waterKnown {
+		inWater = feetInWater(w, x, y, z)
+	}
 	if inWater && !s.sneaking && !spectator {
 		s.server.notePlayerSwim(s, x, y, z, prevX, prevZ)
 	}
@@ -984,7 +992,22 @@ const (
 // 动量换成高度、烟花加速爬升）的高度变化完全由滑翔模型决定，不豁免会把
 // 真实滑翔判成飞行并回拉（见 player_physics.go 的 elytraFallFlyingStep）。
 // 注意：被回拉（resync）不清零——否则作弊者可“分段上升”绕过限制。
+// moveCheckResult carries state already computed during acceptMoveAtChecked so
+// acceptRiseChecked and handleMove can avoid duplicate stateMu locks and
+// redundant feetInWater block lookups.
+type moveCheckResult struct {
+	accepted        bool
+	targetInWater   bool
+	waterKnown      bool
+	hasLevitation   bool
+	levitationKnown bool
+}
+
 func (s *session) acceptRise(w *world.World, prevX, prevY, x, y, z float64) bool {
+	return s.acceptRiseChecked(w, prevX, prevY, x, y, z, moveCheckResult{})
+}
+
+func (s *session) acceptRiseChecked(w *world.World, prevX, prevY, x, y, z float64, check moveCheckResult) bool {
 	switch s.gameModeID() {
 	case uint8(config.GameModeCreative), uint8(config.GameModeSpectator):
 		s.airRise = 0
@@ -996,7 +1019,11 @@ func (s *session) acceptRise(w *world.World, prevX, prevY, x, y, z float64) bool
 		s.airHoverTicks = 0
 		return true
 	}
-	if feetInWater(w, x, y, z) || feetInWater(w, prevX, prevY, z) || feetInBubbleColumn(w, x, y, z) {
+	targetInWater := check.targetInWater
+	if !check.waterKnown {
+		targetInWater = feetInWater(w, x, y, z)
+	}
+	if targetInWater || feetInWater(w, prevX, prevY, z) || feetInBubbleColumn(w, x, y, z) {
 		s.airRise = 0
 		s.slimeBounceRise = 0
 		s.airHoverTicks = 0
@@ -1011,7 +1038,11 @@ func (s *session) acceptRise(w *world.World, prevX, prevY, x, y, z float64) bool
 		s.airHoverTicks = 0
 		return true
 	}
-	if s.effectLevel(registry.MobEffectLevitation) > 0 {
+	hasLevitation := check.hasLevitation
+	if !check.levitationKnown {
+		hasLevitation = s.effectLevel(registry.MobEffectLevitation) > 0
+	}
+	if hasLevitation {
 		// 漂浮效果会让客户端持续上升；服务端不再按普通跳跃高度回拉。
 		s.airRise = 0
 		s.slimeBounceRise = 0
@@ -1070,7 +1101,10 @@ const movementSpeedMultiplierFloor = 0.01
 // 可能快于地面潜行速度，不参与该乘数，否则逐 tick 速度校验会把合法
 // 移动误判成作弊并回拉。属性值 <= 0 时直接取 1% 下限：原版允许 0 速度
 // （无法移动），这里不给出零/负乘数，避免零预算回拉或乘数符号翻转。
-func (s *session) movementSpeedMultiplier() float64 {
+// movementState reads speed/slowness/levitation effects and the movement_speed
+// attribute under a single stateMu lock to avoid repeated lock acquisitions on
+// every move packet.
+func (s *session) movementState() (multiplier, attribute float64, hasLevitation bool) {
 	s.stateMu.Lock()
 	var speed, slowness float64
 	if e := s.effects[registry.MobEffectSpeed]; e.active {
@@ -1079,9 +1113,10 @@ func (s *session) movementSpeedMultiplier() float64 {
 	if e := s.effects[registry.MobEffectSlowness]; e.active {
 		slowness = float64(e.amplifier + 1)
 	}
-	attribute := s.attributeValueLocked(attrMovementSpeed)
+	hasLevitation = s.effects[registry.MobEffectLevitation].active
+	attribute = s.attributeValueLocked(attrMovementSpeed)
 	s.stateMu.Unlock()
-	multiplier := 1 + 0.2*speed - 0.15*slowness
+	multiplier = 1 + 0.2*speed - 0.15*slowness
 	if s.sneaking && !s.airborne.Load() {
 		multiplier *= sneakSpeedMultiplier(s.swiftSneakLevel())
 	}
@@ -1091,12 +1126,17 @@ func (s *session) movementSpeedMultiplier() float64 {
 		multiplier *= playerUsingItemSpeedMultiplier
 	}
 	if attribute <= 0 {
-		return movementSpeedMultiplierFloor
+		return movementSpeedMultiplierFloor, attribute, hasLevitation
 	}
 	multiplier *= attribute / movementSpeedAttributeBaseline
 	if multiplier < movementSpeedMultiplierFloor {
-		return movementSpeedMultiplierFloor
+		return movementSpeedMultiplierFloor, attribute, hasLevitation
 	}
+	return multiplier, attribute, hasLevitation
+}
+
+func (s *session) movementSpeedMultiplier() float64 {
+	multiplier, _, _ := s.movementState()
 	return multiplier
 }
 
@@ -1171,18 +1211,22 @@ func (s *session) acceptMove(x, y, z float64, now time.Time) bool {
 }
 
 func (s *session) acceptMoveAt(w *world.World, px, py, pz, x, y, z float64, now time.Time) bool {
+	return s.acceptMoveAtChecked(w, px, py, pz, x, y, z, now).accepted
+}
+
+func (s *session) acceptMoveAtChecked(w *world.World, px, py, pz, x, y, z float64, now time.Time) moveCheckResult {
 	if s.server != nil {
 		if !s.server.rules.playerMovementCheckEnabled() {
-			return true
+			return moveCheckResult{accepted: true}
 		}
 		if s.elytraGliding.Load() && !s.server.rules.elytraMovementCheckEnabled() {
-			return true
+			return moveCheckResult{accepted: true}
 		}
 	}
 	dx, dy, dz := x-px, y-py, z-pz
 	distanceSq := dx*dx + dy*dy + dz*dz
 	if distanceSq > maxMoveDistance*maxMoveDistance {
-		return false
+		return moveCheckResult{accepted: false}
 	}
 	elapsedTicks := 1.0
 	if !s.lastMoveTime.IsZero() {
@@ -1193,31 +1237,71 @@ func (s *session) acceptMoveAt(w *world.World, px, py, pz, x, y, z float64, now 
 	}
 	// 灵魂疾行在灵魂沙/灵魂土上提高移动速度（原版 movement_speed 修饰），
 	// 不把合法的高速移动误判为超速。
-	baseSpeed := s.movementSpeedMultiplier()
+	baseSpeed, attribute, hasLevitation := s.movementState()
 	speed := baseSpeed
 	if w != nil {
 		speed *= s.soulSpeedMovementMultiplierAt(w, x, y, z)
 	}
 	allowed := moveSpeedPerTick * speed * math.Sqrt(elapsedTicks)
 	inWater := false
-	if factor, ok := s.waterSpeedFactorAtWorld(w, px, py, pz, x, y, z, baseSpeed); ok {
-		// 水中：水平允许位移按原版 travelInWater 模型缩放（深海探索者每级
-		// 降低 1/3 水中阻尼），垂直分量保持原上限——附魔只改水平阻尼，
-		// 原版水中垂直速度仍是 ×0.8。
-		inWater = true
-		if math.Hypot(dx, dz) > allowed*factor || math.Abs(dy) > allowed {
-			return false
+	targetInWater := false
+	waterKnown := false
+	if w != nil {
+		targetInWater = feetInWater(w, x, y, z)
+		waterKnown = true
+		if targetInWater || feetInWater(w, px, py, pz) {
+			// 水中：水平允许位移按原版 travelInWater 模型缩放（深海探索者每级
+			// 降低 1/3 水中阻尼），垂直分量保持原上限——附魔只改水平阻尼，
+			// 原版水中垂直速度仍是 ×0.8。
+			waterSpeed := playerBaseMovementSpeed * baseSpeed
+			level := depthStriderLevel(s.inventory.Get(item.SlotFeet))
+			water := playerHorizontalSpeedPerTick(true, level, waterSpeed, s.sprinting)
+			factor := water / landHorizontalSpeedPerTick(waterSpeed, s.sprinting)
+			inWater = true
+			if math.Hypot(dx, dz) > allowed*factor || math.Abs(dy) > allowed {
+				return moveCheckResult{
+					accepted:        false,
+					targetInWater:   targetInWater,
+					waterKnown:      true,
+					hasLevitation:   hasLevitation,
+					levitationKnown: true,
+				}
+			}
+		} else if distanceSq > allowed*allowed {
+			return moveCheckResult{
+				accepted:        false,
+				targetInWater:   targetInWater,
+				waterKnown:      true,
+				hasLevitation:   hasLevitation,
+				levitationKnown: true,
+			}
 		}
 	} else if distanceSq > allowed*allowed {
-		return false
+		return moveCheckResult{
+			accepted:        false,
+			hasLevitation:   hasLevitation,
+			levitationKnown: true,
+		}
 	}
-	return s.acceptMoveAcceleration(dx, dz, elapsedTicks, inWater)
+	accepted := s.acceptMoveAccelerationWith(dx, dz, elapsedTicks, inWater, baseSpeed, attribute, hasLevitation)
+	return moveCheckResult{
+		accepted:        accepted,
+		targetInWater:   targetInWater,
+		waterKnown:      waterKnown,
+		hasLevitation:   hasLevitation,
+		levitationKnown: true,
+	}
 }
 
 // acceptMoveAcceleration 对“每包都略高于合法水平速度”的连续小幅加速做
 // 累计校验：仅在合法传送确认时重置累计；连续超过合法水平速度时累计超额，
 // 超过 moveExcessBudgetLimit 后拒绝并回拉。正常行走/疾跑/游泳不会超过合法值。
 func (s *session) acceptMoveAcceleration(dx, dz, elapsedTicks float64, inWater bool) bool {
+	speedMultiplier, attribute, hasLevitation := s.movementState()
+	return s.acceptMoveAccelerationWith(dx, dz, elapsedTicks, inWater, speedMultiplier, attribute, hasLevitation)
+}
+
+func (s *session) acceptMoveAccelerationWith(dx, dz, elapsedTicks float64, inWater bool, speedMultiplier, attribute float64, hasLevitation bool) bool {
 	s.moveAccelMu.Lock()
 	defer s.moveAccelMu.Unlock()
 	switch s.gameModeID() {
@@ -1226,7 +1310,7 @@ func (s *session) acceptMoveAcceleration(dx, dz, elapsedTicks float64, inWater b
 		return true
 	}
 	if s.elytraGliding.Load() || s.flying.Load() || s.mountedVehicle.Load() != 0 ||
-		s.sneaking || s.effectLevel(registry.MobEffectLevitation) > 0 {
+		s.sneaking || hasLevitation {
 		s.moveSpeedStreak, s.moveExcessBudget = 0, 0
 		return true
 	}
@@ -1239,7 +1323,7 @@ func (s *session) acceptMoveAcceleration(dx, dz, elapsedTicks float64, inWater b
 		s.moveSpeedStreak, s.moveExcessBudget = 0, 0
 		return true
 	}
-	legal := s.legalHorizontalMoveSpeed(inWater)
+	legal := s.legalHorizontalMoveSpeedWith(inWater, speedMultiplier, attribute)
 	if horizontal <= legal {
 		s.moveSpeedStreak = 0
 		if s.moveExcessBudget > 0 {
@@ -1261,8 +1345,11 @@ func (s *session) acceptMoveAcceleration(dx, dz, elapsedTicks float64, inWater b
 // 陆地步行/疾跑终端速度（含速度/缓慢与潜行、使用物品倍率）或水中模型，
 // 并留 1.5 倍 +0.1 的容差吸收跳跃弧、台阶与网络量化误差。
 func (s *session) legalHorizontalMoveSpeed(inWater bool) float64 {
-	speedMultiplier := s.movementSpeedMultiplier()
-	attribute := s.attributeValue(attrMovementSpeed)
+	speedMultiplier, attribute, _ := s.movementState()
+	return s.legalHorizontalMoveSpeedWith(inWater, speedMultiplier, attribute)
+}
+
+func (s *session) legalHorizontalMoveSpeedWith(inWater bool, speedMultiplier, attribute float64) float64 {
 	if attribute <= 0 {
 		attribute = movementSpeedAttributeBaseline
 	}

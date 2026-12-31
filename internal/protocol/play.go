@@ -141,14 +141,14 @@ func appendSpawnInfo(packet []byte, spawn SpawnInfo) []byte {
 
 // EncodeLoginPlay 编码 Login (play) 包。
 func EncodeLoginPlay(play LoginPlayData) []byte {
-	initCap := 56 + len(play.Spawn.DimensionName)
+	capHint := 1 + 4 + 1 + 5 + 15 + 3 + 5 + 5 + len(play.Spawn.DimensionName) + 8 + 1 + 1 + 3 + 10 + 1
 	for _, name := range play.DimensionNames {
-		initCap += 5 + len(name)
+		capHint += 5 + len(name)
 	}
 	if play.Spawn.HasDeathLocation {
-		initCap += 13 + len(play.Spawn.DeathDimension)
+		capHint += 5 + len(play.Spawn.DeathDimension) + 8
 	}
-	packet := AppendVarInt(make([]byte, 0, initCap), int32(PlayPacketIDLogin))
+	packet := AppendVarInt(make([]byte, 0, capHint), int32(PlayPacketIDLogin))
 	packet = AppendInt32(packet, play.EntityID)
 	packet = AppendBool(packet, play.Hardcore)
 	packet = AppendVarInt(packet, int32(len(play.DimensionNames)))
@@ -170,7 +170,7 @@ func EncodeLoginPlay(play LoginPlayData) []byte {
 // 0x01 invulnerable、0x02 flying、0x04 allow flying、0x08 creative。
 // 与 1.21.11 ClientboundPlayerAbilitiesPacket 的字段顺序一致。
 func EncodePlayerAbilities(flags uint8, flyingSpeed, walkingSpeed float32) []byte {
-	packet := AppendVarInt(make([]byte, 0, 12), int32(PlayPacketIDPlayerAbilities))
+	packet := AppendVarInt(make([]byte, 0, 10), int32(PlayPacketIDPlayerAbilities))
 	packet = append(packet, flags)
 	packet = AppendFloat32(packet, flyingSpeed)
 	packet = AppendFloat32(packet, walkingSpeed)
@@ -206,7 +206,7 @@ func EncodeBlockDestruction(entityID int32, x, y, z int, progress int8) []byte {
 
 // EncodeSetDefaultSpawnPosition 编码 Set Default Spawn Position 包。
 func EncodeSetDefaultSpawnPosition(dimension string, x, y, z int, yaw, pitch float32) []byte {
-	packet := AppendVarInt(make([]byte, 0, 24+len(dimension)), int32(PlayPacketIDSetDefaultSpawn))
+	packet := AppendVarInt(make([]byte, 0, 22+len(dimension)), int32(PlayPacketIDSetDefaultSpawn))
 	packet = appendString(packet, dimension)
 	packet = AppendInt64(packet, PackPosition(x, y, z))
 	packet = AppendFloat32(packet, yaw)
@@ -258,14 +258,14 @@ func EncodePlayerInfoAddPlayer(uuid [16]byte, username string, properties []Game
 		actionAddPlayer    = 0x01
 		actionUpdateListed = 0x08
 	)
-	initCap := 32 + len(username)
+	capHint := 1 + 1 + 1 + 16 + 5 + len(username) + 5 + 1
 	for _, property := range properties {
-		initCap += 11 + len(property.Name) + len(property.Value)
+		capHint += 5 + len(property.Name) + 5 + len(property.Value) + 1
 		if property.Signed {
-			initCap += 5 + len(property.Signature)
+			capHint += 5 + len(property.Signature)
 		}
 	}
-	packet := AppendVarInt(make([]byte, 0, initCap), int32(PlayPacketIDPlayerInfoUpdate))
+	packet := AppendVarInt(make([]byte, 0, capHint), int32(PlayPacketIDPlayerInfoUpdate))
 	packet = append(packet, actionAddPlayer|actionUpdateListed)
 	packet = AppendVarInt(packet, 1) // 玩家数量
 	packet = append(packet, uuid[:]...)
@@ -286,20 +286,22 @@ func EncodePlayerInfoAddPlayer(uuid [16]byte, username string, properties []Game
 
 // EncodeSystemChat 编码 System Chat Message 包；内容为只含文本的 NBT String Tag。
 func EncodeSystemChat(text string) []byte {
-	return EncodeSystemChatComponent(AppendNBTString(nil, text), false)
+	packet := AppendVarInt(make([]byte, 0, 5+len(text)), int32(PlayPacketIDSystemChat))
+	packet = AppendNBTString(packet, text)
+	return AppendBool(packet, false)
 }
 
 // EncodeSystemChatComponent 编码带任意文本组件 NBT 的 System Chat；
 // overlay=true 表示显示在动作栏。
 func EncodeSystemChatComponent(component []byte, overlay bool) []byte {
-	packet := AppendVarInt(make([]byte, 0, 4+len(component)), int32(PlayPacketIDSystemChat))
+	packet := AppendVarInt(make([]byte, 0, 2+len(component)), int32(PlayPacketIDSystemChat))
 	packet = append(packet, component...)
 	return AppendBool(packet, overlay)
 }
 
 // EncodePlayDisconnect 编码 Play 阶段的 Disconnect 包。
 func EncodePlayDisconnect(reason string) []byte {
-	packet := AppendVarInt(make([]byte, 0, 6+len(reason)), int32(PlayPacketIDDisconnect))
+	packet := AppendVarInt(make([]byte, 0, 4+len(reason)), int32(PlayPacketIDDisconnect))
 	return AppendNBTString(packet, reason)
 }
 
@@ -321,12 +323,12 @@ func EncodePlayDisconnectTranslatable(key string) []byte {
 // EncodeChunkBatchStart 编码 Chunk Batch Start 包（空负载）。
 // 客户端用它测量批次耗时，并向服务器回报期望的每 tick 区块数。
 func EncodeChunkBatchStart() []byte {
-	return AppendVarInt(make([]byte, 0, 2), int32(PlayPacketIDChunkBatchStart))
+	return []byte{PlayPacketIDChunkBatchStart}
 }
 
 // EncodeChunkBatchFinished 编码 Chunk Batch Finished 包（批次中的区块数量）。
 func EncodeChunkBatchFinished(batchSize int32) []byte {
-	packet := AppendVarInt(make([]byte, 0, 8), int32(PlayPacketIDChunkBatchFinished))
+	packet := AppendVarInt(make([]byte, 0, 6), int32(PlayPacketIDChunkBatchFinished))
 	return AppendVarInt(packet, batchSize)
 }
 
@@ -443,19 +445,19 @@ type PlayerChatData struct {
 
 // EncodePlayerChatMessage 编码 Player Chat 包。
 func EncodePlayerChatMessage(chat PlayerChatData) []byte {
-	initCap := 72 + 2*len(chat.Message) + len(chat.DisplayName)
+	capHint := 1 + 5 + 16 + 5 + 1 + 5 + len(chat.Message) + 8 + 8 + 5 + 1 + 3 + len(chat.Message) + 1 + 5 + 3 + len(chat.DisplayName) + 1
 	if len(chat.Signature) == MaxChatSignatureLength {
-		initCap += MaxChatSignatureLength
+		capHint += MaxChatSignatureLength
 	}
 	for _, signature := range chat.LastSeen {
 		if len(signature) == MaxChatSignatureLength {
-			initCap += 1 + MaxChatSignatureLength
+			capHint += 1 + MaxChatSignatureLength
 		}
 	}
 	if chat.TargetName != "" {
-		initCap += 4 + len(chat.TargetName)
+		capHint += 3 + len(chat.TargetName)
 	}
-	packet := AppendVarInt(make([]byte, 0, initCap), int32(PlayPacketIDPlayerChat))
+	packet := AppendVarInt(make([]byte, 0, capHint), int32(PlayPacketIDPlayerChat))
 	packet = AppendVarInt(packet, chat.GlobalIndex)
 	packet = append(packet, chat.SenderUUID[:]...)
 	packet = AppendVarInt(packet, chat.SenderIndex)
@@ -499,7 +501,7 @@ func EncodePlayerChatMessage(chat PlayerChatData) []byte {
 
 // EncodePlayerInfoRemove 编码 Player Info Remove 包（从玩家列表移除条目）。
 func EncodePlayerInfoRemove(uuids [][16]byte) []byte {
-	packet := AppendVarInt(make([]byte, 0, 7+16*len(uuids)), int32(PlayPacketIDPlayerInfoRemove))
+	packet := AppendVarInt(make([]byte, 0, 6+16*len(uuids)), int32(PlayPacketIDPlayerInfoRemove))
 	packet = AppendVarInt(packet, int32(len(uuids)))
 	for _, uuid := range uuids {
 		packet = append(packet, uuid[:]...)
@@ -511,7 +513,7 @@ func EncodePlayerInfoRemove(uuids [][16]byte) []byte {
 // slot 编号：0–8 快捷栏、9–35 主背包、36–39 盔甲、40 副手。
 // slotData 是已编码的 Slot 数据（见 item.Stack.AppendSlot）。
 func EncodeSetPlayerInventory(slot int32, slotData []byte) []byte {
-	packet := AppendVarInt(make([]byte, 0, 8+len(slotData)), int32(PlayPacketIDSetPlayerInventory))
+	packet := AppendVarInt(make([]byte, 0, 6+len(slotData)), int32(PlayPacketIDSetPlayerInventory))
 	packet = AppendVarInt(packet, slot)
 	return append(packet, slotData...)
 }
@@ -525,14 +527,10 @@ func EncodeSetHeldSlot(slot int32) []byte {
 // EncodeSelectAdvancementsTab 编码 Select Advancements Tab（0x53）：
 // tabID 非空时写入 true + Identifier，空字符串时写入 false（清除选中页签）。
 func EncodeSelectAdvancementsTab(tabID string) []byte {
-	initCap := 3
-	if tabID != "" {
-		initCap = 8 + len(tabID)
-	}
-	packet := AppendVarInt(make([]byte, 0, initCap), int32(PlayPacketIDSelectAdvancementsTab))
 	if tabID == "" {
-		return AppendBool(packet, false)
+		return []byte{PlayPacketIDSelectAdvancementsTab, 0}
 	}
+	packet := AppendVarInt(make([]byte, 0, 7+len(tabID)), int32(PlayPacketIDSelectAdvancementsTab))
 	packet = AppendBool(packet, true)
 	return AppendString(packet, tabID)
 }
@@ -540,7 +538,7 @@ func EncodeSelectAdvancementsTab(tabID string) []byte {
 // EncodeStartConfiguration 编码 Start Configuration（0x74）：空负载，
 // 通知客户端进入重配置流程并回送 Configuration Acknowledged（0x0F）。
 func EncodeStartConfiguration() []byte {
-	return AppendVarInt(make([]byte, 0, 2), int32(PlayPacketIDStartConfiguration))
+	return []byte{PlayPacketIDStartConfiguration}
 }
 
 // UnpackPosition 解包协议的 Position 类型（与 PackPosition 互逆）。
@@ -552,7 +550,7 @@ func UnpackPosition(value int64) (x, y, z int) {
 // difficulty 为原版 Difficulty 枚举序号（Peaceful=0/Easy=1/Normal=2/Hard=3），
 // locked 表示客户端不能通过界面修改难度。
 func EncodeChangeDifficulty(difficulty uint8, locked bool) []byte {
-	packet := AppendVarInt(make([]byte, 0, 4), int32(PlayPacketIDChangeDifficulty))
+	packet := AppendVarInt(make([]byte, 0, 3), int32(PlayPacketIDChangeDifficulty))
 	packet = append(packet, difficulty)
 	return AppendBool(packet, locked)
 }
@@ -575,7 +573,7 @@ func EncodeUpdateTime(age, time int64, tickDayTime bool) []byte {
 
 // EncodeSetCooldown 编码 Set Cooldown（cooldown group Identifier + 持续 tick）。
 func EncodeSetCooldown(group string, ticks int32) []byte {
-	packet := AppendVarInt(make([]byte, 0, 12+len(group)), int32(PlayPacketIDCooldown))
+	packet := AppendVarInt(make([]byte, 0, 11+len(group)), int32(PlayPacketIDCooldown))
 	packet = appendString(packet, group)
 	return AppendVarInt(packet, ticks)
 }
@@ -847,10 +845,15 @@ func ParseSetCreativeSlot(packet []byte) (CreativeSlot, error) {
 	}
 	if added > 0 {
 		capHint := int(added)
-		if capHint > 16 {
-			capHint = 16
+		if rem := len(packet) - offset; capHint > rem {
+			capHint = rem
 		}
-		result.Components = make([]RawComponent, 0, capHint)
+		if capHint > 64 {
+			capHint = 64
+		}
+		if capHint > 0 {
+			result.Components = make([]RawComponent, 0, capHint)
+		}
 	}
 	for i := int32(0); i < added; i++ {
 		componentID, next, err := decodeVarIntAt(packet, offset)
@@ -859,21 +862,24 @@ func ParseSetCreativeSlot(packet []byte) (CreativeSlot, error) {
 		}
 		offset = next
 		start := offset
-		end, err := decodeComponentPayload(packet, offset, componentID)
-		if err != nil {
-			return result, err
+		var end int
+		if componentID == potionContentsComponentID {
+			var potionID int32
+			potionID, end, err = decodePotionContents(packet, offset)
+			if err != nil {
+				return result, err
+			}
+			result.PotionID = potionID
+		} else {
+			end, err = decodeComponentPayload(packet, offset, componentID)
+			if err != nil {
+				return result, err
+			}
 		}
 		offset = end
 		data := make([]byte, end-start)
 		copy(data, packet[start:end])
 		result.Components = append(result.Components, RawComponent{ID: componentID, Data: data})
-		if componentID == potionContentsComponentID {
-			potionID, _, err := decodePotionContents(packet, start)
-			if err != nil {
-				return result, err
-			}
-			result.PotionID = potionID
-		}
 	}
 	return result, nil
 }

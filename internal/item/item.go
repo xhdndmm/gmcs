@@ -140,12 +140,6 @@ func (s Stack) WithComponent(id int32, payload []byte) Stack {
 	return s.withComponent(id, payload, true)
 }
 
-// withOwnedComponent 与 WithComponent 等价，但要求调用方保证 payload 是刚分配、
-// 之后不会再修改的新切片，从而省去二次拷贝。
-func (s Stack) withOwnedComponent(id int32, payload []byte) Stack {
-	return s.withComponent(id, payload, false)
-}
-
 func (s Stack) withComponent(id int32, payload []byte, copyPayload bool) Stack {
 	if componentsNormalized(s.Components) {
 		clone := s

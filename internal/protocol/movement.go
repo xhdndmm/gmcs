@@ -16,18 +16,12 @@ func ParsePlayerPosition(packet []byte) (x, y, z float64, onGround bool, err err
 	if err != nil || packetID != PlayServerboundPacketIDPlayerPosition {
 		return 0, 0, 0, false, fmt.Errorf("invalid player position packet")
 	}
-	if x, offset, err = DecodeFloat64(packet, offset); err != nil {
-		return 0, 0, 0, false, err
-	}
-	if y, offset, err = DecodeFloat64(packet, offset); err != nil {
-		return 0, 0, 0, false, err
-	}
-	if z, offset, err = DecodeFloat64(packet, offset); err != nil {
-		return 0, 0, 0, false, err
-	}
-	if offset >= len(packet) {
+	if len(packet)-offset < 25 {
 		return 0, 0, 0, false, fmt.Errorf("truncated player position packet")
 	}
+	x, offset, _ = DecodeFloat64(packet, offset)
+	y, offset, _ = DecodeFloat64(packet, offset)
+	z, offset, _ = DecodeFloat64(packet, offset)
 	flags := packet[offset]
 	if !isFinite(x) || !isFinite(y) || !isFinite(z) {
 		return 0, 0, 0, false, fmt.Errorf("non-finite coordinate")
@@ -41,26 +35,16 @@ func ParsePlayerPositionRotation(packet []byte) (x, y, z float64, yaw, pitch flo
 	if err != nil || packetID != PlayServerboundPacketIDPlayerPositionRotation {
 		return 0, 0, 0, 0, 0, false, fmt.Errorf("invalid player position rotation packet")
 	}
-	if x, offset, err = DecodeFloat64(packet, offset); err != nil {
-		return 0, 0, 0, 0, 0, false, err
-	}
-	if y, offset, err = DecodeFloat64(packet, offset); err != nil {
-		return 0, 0, 0, 0, 0, false, err
-	}
-	if z, offset, err = DecodeFloat64(packet, offset); err != nil {
-		return 0, 0, 0, 0, 0, false, err
-	}
-	if yaw, offset, err = DecodeFloat32(packet, offset); err != nil {
-		return 0, 0, 0, 0, 0, false, err
-	}
-	if pitch, offset, err = DecodeFloat32(packet, offset); err != nil {
-		return 0, 0, 0, 0, 0, false, err
-	}
-	if offset >= len(packet) {
+	if len(packet)-offset < 33 {
 		return 0, 0, 0, 0, 0, false, fmt.Errorf("truncated player position rotation packet")
 	}
+	x, offset, _ = DecodeFloat64(packet, offset)
+	y, offset, _ = DecodeFloat64(packet, offset)
+	z, offset, _ = DecodeFloat64(packet, offset)
+	yaw, offset, _ = DecodeFloat32(packet, offset)
+	pitch, offset, _ = DecodeFloat32(packet, offset)
 	flags := packet[offset]
-	if !isFinite(x) || !isFinite(y) || !isFinite(z) || !isFinite(float64(yaw)) || !isFinite(float64(pitch)) {
+	if !isFinite(x) || !isFinite(y) || !isFinite(z) || !isFinite32(yaw) || !isFinite32(pitch) {
 		return 0, 0, 0, 0, 0, false, fmt.Errorf("non-finite coordinate")
 	}
 	return x, y, z, yaw, pitch, flags&0x01 != 0, nil
@@ -75,23 +59,24 @@ func ParsePlayerRotation(packet []byte) (yaw, pitch float32, onGround bool, err 
 	if err != nil || packetID != PlayServerboundPacketIDPlayerRotation {
 		return 0, 0, false, fmt.Errorf("invalid player rotation packet")
 	}
-	if yaw, offset, err = DecodeFloat32(packet, offset); err != nil {
-		return 0, 0, false, err
-	}
-	if pitch, offset, err = DecodeFloat32(packet, offset); err != nil {
-		return 0, 0, false, err
-	}
-	if offset >= len(packet) {
+	if len(packet)-offset < 9 {
 		return 0, 0, false, fmt.Errorf("truncated player rotation packet")
 	}
+	yaw, offset, _ = DecodeFloat32(packet, offset)
+	pitch, offset, _ = DecodeFloat32(packet, offset)
 	flags := packet[offset]
-	if !isFinite(float64(yaw)) || !isFinite(float64(pitch)) {
+	if !isFinite32(yaw) || !isFinite32(pitch) {
 		return 0, 0, false, fmt.Errorf("non-finite coordinate")
 	}
 	return yaw, pitch, flags&0x01 != 0, nil
 }
 
-// isFinite 报告浮点坐标是否为有限值（非 NaN/Inf），避免变参切片逃逸。
+// isFinite 报告 float64 是否为有限值（非 NaN/Inf），单次位运算避免多次分支。
 func isFinite(v float64) bool {
-	return !math.IsNaN(v) && !math.IsInf(v, 0)
+	return math.Float64bits(v)&0x7FF0000000000000 != 0x7FF0000000000000
+}
+
+// isFinite32 报告 float32 是否为有限值（非 NaN/Inf），单次位运算避免转 float64。
+func isFinite32(v float32) bool {
+	return math.Float32bits(v)&0x7F800000 != 0x7F800000
 }

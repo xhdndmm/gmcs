@@ -2962,10 +2962,10 @@ func isConduitFrameState(state uint16) bool {
 	if !ok {
 		return false
 	}
-	for _, frame := range conduitFrameNames {
-		if name == frame {
-			return true
-		}
+	switch name {
+	case "minecraft:prismarine", "minecraft:prismarine_bricks",
+		"minecraft:dark_prismarine", "minecraft:sea_lantern":
+		return true
 	}
 	return false
 }

@@ -781,7 +781,7 @@ func decodeFireworkExplosion(packet []byte, offset int) (int, error) {
 		}
 		offset += int(count) * 4
 	}
-	if offset+2 > len(packet) {
+	if len(packet)-offset < 2 {
 		return offset, fmt.Errorf("truncated firework flags")
 	}
 	if packet[offset] > 1 || packet[offset+1] > 1 {

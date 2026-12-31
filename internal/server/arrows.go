@@ -376,13 +376,70 @@ func (s *Server) fireArrow(p pendingArrow) {
 // 检测会直接穿过 0.6 格宽的生物。
 func segmentIntersectsBox(x0, y0, z0, x1, y1, z1 float64, box world.Box) bool {
 	tmin, tmax := 0.0, 1.0
-	if !clipSlab(x1-x0, x0, box.MinX, box.MaxX, &tmin, &tmax) {
-		return false
+
+	dx := x1 - x0
+	if dx > -1e-12 && dx < 1e-12 {
+		if x0 < box.MinX || x0 > box.MaxX {
+			return false
+		}
+	} else {
+		inv := 1.0 / dx
+		t1 := (box.MinX - x0) * inv
+		t2 := (box.MaxX - x0) * inv
+		if dx < 0 {
+			t1, t2 = t2, t1
+		}
+		if t1 > tmin {
+			tmin = t1
+		}
+		if t2 < tmax {
+			tmax = t2
+		}
+		if tmin > tmax {
+			return false
+		}
 	}
-	if !clipSlab(y1-y0, y0, box.MinY, box.MaxY, &tmin, &tmax) {
-		return false
+
+	dy := y1 - y0
+	if dy > -1e-12 && dy < 1e-12 {
+		if y0 < box.MinY || y0 > box.MaxY {
+			return false
+		}
+	} else {
+		inv := 1.0 / dy
+		t1 := (box.MinY - y0) * inv
+		t2 := (box.MaxY - y0) * inv
+		if dy < 0 {
+			t1, t2 = t2, t1
+		}
+		if t1 > tmin {
+			tmin = t1
+		}
+		if t2 < tmax {
+			tmax = t2
+		}
+		if tmin > tmax {
+			return false
+		}
 	}
-	return clipSlab(z1-z0, z0, box.MinZ, box.MaxZ, &tmin, &tmax)
+
+	dz := z1 - z0
+	if dz > -1e-12 && dz < 1e-12 {
+		return z0 >= box.MinZ && z0 <= box.MaxZ
+	}
+	inv := 1.0 / dz
+	t1 := (box.MinZ - z0) * inv
+	t2 := (box.MaxZ - z0) * inv
+	if dz < 0 {
+		t1, t2 = t2, t1
+	}
+	if t1 > tmin {
+		tmin = t1
+	}
+	if t2 < tmax {
+		tmax = t2
+	}
+	return tmin <= tmax
 }
 
 // clipSlab 用一条轴上的区间裁剪参数区间 [tmin, tmax]。
@@ -390,13 +447,18 @@ func clipSlab(d, origin, minValue, maxValue float64, tmin, tmax *float64) bool {
 	if math.Abs(d) < 1e-12 {
 		return origin >= minValue && origin <= maxValue
 	}
-	t1 := (minValue - origin) / d
-	t2 := (maxValue - origin) / d
-	if t1 > t2 {
+	inv := 1.0 / d
+	t1 := (minValue - origin) * inv
+	t2 := (maxValue - origin) * inv
+	if d < 0 {
 		t1, t2 = t2, t1
 	}
-	*tmin = max(*tmin, t1)
-	*tmax = min(*tmax, t2)
+	if t1 > *tmin {
+		*tmin = t1
+	}
+	if t2 < *tmax {
+		*tmax = t2
+	}
 	return *tmin <= *tmax
 }
 
@@ -1970,7 +2032,7 @@ func (s *Server) explode(dim world.Dimension, x, y, z float64, radius float32, p
 	// 常规小范围爆炸仍同步下发中心 3×3 区块的 Light Update 保证即时观感。
 	var lightPackets [][]byte
 	if len(destroyedCells) >= explosionDeferredLightThreshold {
-		affected := make([]world.ChunkPos, 0, 16)
+		affected := make([]world.ChunkPos, 0, len(destroyedCells))
 		for _, cell := range destroyedCells {
 			affected = append(affected, world.ChunkPos{X: cell[0] >> 4, Z: cell[2] >> 4})
 		}

@@ -166,6 +166,58 @@ func (s Stack) WithBannerLayers(layers []BannerLayer) Stack {
 	return s.withOwnedComponent(ComponentBannerPatterns, dst)
 }
 
+// withOwnedComponent 把调用方新分配的 payload 直接写入组件列表，避免 WithComponent 的二次拷贝。
+// 调用方在传入后不得再修改 payload。
+func (s Stack) withOwnedComponent(id int32, payload []byte) Stack {
+	if componentsNormalized(s.Components) {
+		clone := s
+		validNew := id > 0 && len(payload) <= maxRawComponentSize
+		insertAt := len(s.Components)
+		replaced := false
+		for i, entry := range s.Components {
+			if entry.ID == id {
+				insertAt = i
+				replaced = true
+				break
+			}
+			if entry.ID > id {
+				insertAt = i
+				break
+			}
+		}
+		if !validNew {
+			if !replaced {
+				return s
+			}
+			out := make([]RawComponent, len(s.Components)-1)
+			copy(out, s.Components[:insertAt])
+			copy(out[insertAt:], s.Components[insertAt+1:])
+			if len(out) == 0 {
+				out = nil
+			}
+			clone.Components = out
+			return clone
+		}
+		if !replaced && len(s.Components) >= 64 {
+			return s
+		}
+		if replaced {
+			out := make([]RawComponent, len(s.Components))
+			copy(out, s.Components)
+			out[insertAt] = RawComponent{ID: id, Data: payload}
+			clone.Components = out
+			return clone
+		}
+		out := make([]RawComponent, len(s.Components)+1)
+		copy(out, s.Components[:insertAt])
+		out[insertAt] = RawComponent{ID: id, Data: payload}
+		copy(out[insertAt+1:], s.Components[insertAt:])
+		clone.Components = out
+		return clone
+	}
+	return s.WithComponent(id, payload)
+}
+
 // BaseColor 返回旗帜底色组件；组件缺失时 ok=false。
 func (s Stack) BaseColor() (int32, bool) {
 	payload, present := s.Component(ComponentBaseColor)
@@ -186,7 +238,7 @@ func (s Stack) WithBaseColor(color int32) Stack {
 	if color < 0 || color > bannerLayerColorMax {
 		return s
 	}
-	return s.withOwnedComponent(ComponentBaseColor, protocol.AppendVarInt(nil, color))
+	return s.withOwnedComponent(ComponentBaseColor, []byte{byte(color)})
 }
 
 // WrittenBook 是成书内容中服务器关心的字段（标题/作者/代数/页数/是否已解析）。
@@ -346,19 +398,42 @@ func appendFilterableString(dst []byte, value string) []byte {
 // 书与笔取 writable_book_content（原版 LecternBlockEntity.getPageCount 先查
 // 成书、再查书与笔）。组件缺失时返回 0 与 ok=true；存在但损坏时 ok=false。
 func (s Stack) BookPageCount() (int32, bool) {
-	if _, present := s.Component(ComponentWrittenBookContent); present {
-		content, ok := s.WrittenBookContent()
-		if !ok {
+	if payload, present := s.Component(ComponentWrittenBookContent); present {
+		_, offset, err := writtenBookPrefix(payload)
+		if err != nil {
 			return 0, false
 		}
-		return content.Pages, true
+		pages, offset, err := readVarInt(payload, offset)
+		if err != nil || pages < 0 || pages > MaxBookPages {
+			return 0, false
+		}
+		for i := int32(0); i < pages; i++ {
+			offset, err = skipFilterableComponent(payload, offset)
+			if err != nil {
+				return 0, false
+			}
+		}
+		if offset >= len(payload) || payload[offset] > 1 || offset+1 != len(payload) {
+			return 0, false
+		}
+		return pages, true
 	}
-	if _, present := s.Component(ComponentWritableBookContent); present {
-		pages, ok := s.WritableBookPages()
-		if !ok {
+	if payload, present := s.Component(ComponentWritableBookContent); present {
+		count, offset, err := readVarInt(payload, 0)
+		if err != nil || count < 0 || count > MaxBookPages {
 			return 0, false
 		}
-		return int32(len(pages)), true
+		for i := int32(0); i < count; i++ {
+			page, next, err := readFilterableString(payload, offset)
+			if err != nil || utf8.RuneCountInString(page) > MaxBookPageLength {
+				return 0, false
+			}
+			offset = next
+		}
+		if offset != len(payload) {
+			return 0, false
+		}
+		return count, true
 	}
 	return 0, true
 }
@@ -441,7 +516,7 @@ func (s Stack) WithMapID(id int32) Stack {
 	if id < 0 {
 		return s.WithoutComponent(ComponentMapID)
 	}
-	return s.withOwnedComponent(ComponentMapID, protocol.AppendVarInt(nil, id))
+	return s.withOwnedComponent(ComponentMapID, protocol.AppendVarInt(make([]byte, 0, 5), id))
 }
 
 // MapPostProcessing 返回地图后处理标记（0 = 无，1 = 缩放）。
@@ -463,7 +538,7 @@ func (s Stack) WithMapPostProcessing(flag int32) Stack {
 	if flag < 0 {
 		return s.WithoutComponent(ComponentMapPostProcessing)
 	}
-	return s.withOwnedComponent(ComponentMapPostProcessing, protocol.AppendVarInt(nil, flag))
+	return s.withOwnedComponent(ComponentMapPostProcessing, protocol.AppendVarInt(make([]byte, 0, 5), flag))
 }
 
 // LodestoneTarget 是指南针指向的目标（原版 GlobalPos）：维度标识 + 方块坐标。
@@ -631,21 +706,24 @@ type FireworkRocket struct {
 	Explosions []FireworkExplosion
 }
 
+func appendFireworkColors(dst []byte, colors []int32) []byte {
+	dst = protocol.AppendVarInt(dst, int32(len(colors)))
+	for _, color := range colors {
+		encodedColor := int32(0)
+		if color >= 0 && color <= 0xFFFFFF {
+			encodedColor = color
+		}
+		u := uint32(encodedColor)
+		dst = append(dst, byte(u>>24), byte(u>>16), byte(u>>8), byte(u))
+	}
+	return dst
+}
+
 // fireworksPayload 追加一个爆炸的负载。
 func appendFireworkExplosion(dst []byte, explosion FireworkExplosion) []byte {
 	dst = protocol.AppendVarInt(dst, explosion.Shape)
-	lists := [2][]int32{explosion.Colors, explosion.FadeColors}
-	for _, colors := range lists {
-		dst = protocol.AppendVarInt(dst, int32(len(colors)))
-		for _, color := range colors {
-			encodedColor := int32(0)
-			if color >= 0 && color <= 0xFFFFFF {
-				encodedColor = color
-			}
-			u := uint32(encodedColor)
-			dst = append(dst, byte(u>>24), byte(u>>16), byte(u>>8), byte(u))
-		}
-	}
+	dst = appendFireworkColors(dst, explosion.Colors)
+	dst = appendFireworkColors(dst, explosion.FadeColors)
 	if explosion.Trail {
 		dst = append(dst, 1)
 	} else {
@@ -674,9 +752,8 @@ func (s Stack) FireworkExplosionComponent() (FireworkExplosion, bool) {
 
 // WithFireworkExplosion 设置烟花之星的爆炸组件。
 func (s Stack) WithFireworkExplosion(explosion FireworkExplosion) Stack {
-	need := 17 + (len(explosion.Colors)+len(explosion.FadeColors))*4
-	dst := make([]byte, 0, need)
-	return s.withOwnedComponent(ComponentFireworkExplosion, appendFireworkExplosion(dst, explosion))
+	capHint := 1 + 5 + len(explosion.Colors)*4 + 5 + len(explosion.FadeColors)*4 + 2
+	return s.withOwnedComponent(ComponentFireworkExplosion, appendFireworkExplosion(make([]byte, 0, capHint), explosion))
 }
 
 // Fireworks 解析烟花火箭的 fireworks 组件。
@@ -710,7 +787,11 @@ func (s Stack) Fireworks() (FireworkRocket, bool) {
 
 // WithFireworks 设置烟花火箭的 fireworks 组件。
 func (s Stack) WithFireworks(rocket FireworkRocket) Stack {
-	dst := make([]byte, 0, 2+len(rocket.Explosions)*16)
+	capHint := 10
+	for _, explosion := range rocket.Explosions {
+		capHint += 1 + 5 + len(explosion.Colors)*4 + 5 + len(explosion.FadeColors)*4 + 2
+	}
+	dst := make([]byte, 0, capHint)
 	dst = protocol.AppendVarInt(dst, rocket.Flight)
 	dst = protocol.AppendVarInt(dst, int32(len(rocket.Explosions)))
 	for _, explosion := range rocket.Explosions {
@@ -933,8 +1014,15 @@ func (s Stack) WithRawComponents(entries []RawComponent) Stack {
 		}
 		return s.WithComponent(entries[0].ID, entries[0].Data).normalizeTypedComponents()
 	}
-	merged := make([]RawComponent, 0, min(len(s.Components)+len(entries), 64))
-	merged = append(merged, s.Components...)
+	baseNormalized := componentsNormalized(s.Components)
+	var merged []RawComponent
+	if baseNormalized {
+		merged = make([]RawComponent, len(s.Components), min(len(s.Components)+len(entries), 64))
+		copy(merged, s.Components)
+	} else {
+		merged = make([]RawComponent, 0, min(len(s.Components)+len(entries), 64))
+		merged = append(merged, s.Components...)
+	}
 	for _, entry := range entries {
 		if !rawComponentSafe(entry) {
 			continue
@@ -981,7 +1069,24 @@ func (s Stack) WithRawComponents(entries []RawComponent) Stack {
 		dedup = nil
 	}
 	clone := s
-	clone.Components = dedup
+	if baseNormalized {
+		if len(merged) == 0 {
+			clone.Components = nil
+		} else {
+			slices.SortFunc(merged, func(a, b RawComponent) int {
+				switch {
+				case a.ID < b.ID:
+					return -1
+				case a.ID > b.ID:
+					return 1
+				}
+				return 0
+			})
+			clone.Components = merged
+		}
+	} else {
+		clone.Components = normalizeComponents(merged)
+	}
 	return clone.normalizeTypedComponents()
 }
 
@@ -1052,16 +1157,21 @@ func (s Stack) normalizeTypedComponents() Stack {
 		return s
 	}
 	clone := s
-	kept := make([]RawComponent, 0, len(s.Components))
-	for _, entry := range s.Components {
-		converted, ok := clone.withTypedComponent(entry.ID, entry.Data)
-		if ok {
+	var kept []RawComponent
+	for i, entry := range s.Components {
+		if converted, ok := clone.withTypedComponent(entry.ID, entry.Data); ok {
+			if kept == nil {
+				kept = make([]RawComponent, i, len(s.Components)-1)
+				copy(kept, s.Components[:i])
+			}
 			clone = converted
 			continue
 		}
-		kept = append(kept, entry)
+		if kept != nil {
+			kept = append(kept, entry)
+		}
 	}
-	if len(kept) == len(s.Components) {
+	if kept == nil {
 		return clone
 	}
 	if len(kept) == 0 {
@@ -1070,9 +1180,9 @@ func (s Stack) normalizeTypedComponents() Stack {
 	}
 	if componentsNormalized(s.Components) {
 		clone.Components = kept
-		return clone
+	} else {
+		clone.Components = normalizeComponents(kept)
 	}
-	clone.Components = normalizeComponents(kept)
 	return clone
 }
 
@@ -1686,7 +1796,9 @@ func (s Stack) BundleInsert(source Stack) (bundle, rest Stack, moved int32, ok b
 		items = slices.Delete(items, i, i+1)
 		break
 	}
-	items = append([]Stack{stored}, items...)
+	items = append(items, Stack{})
+	copy(items[1:], items)
+	items[0] = stored
 	return s.WithBundleContents(items), rest, count, true
 }
 
@@ -1730,7 +1842,7 @@ func (s Stack) WithOminousBottleAmplifier(amplifier int32) Stack {
 	if amplifier < 0 || amplifier > 4 {
 		return s.WithoutComponent(ComponentOminousBottleAmplifier)
 	}
-	return s.withOwnedComponent(ComponentOminousBottleAmplifier, protocol.AppendVarInt(nil, amplifier))
+	return s.withOwnedComponent(ComponentOminousBottleAmplifier, []byte{byte(amplifier)})
 }
 
 func (s Stack) OminousBottleAmplifier() (int32, bool) {

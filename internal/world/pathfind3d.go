@@ -88,40 +88,50 @@ type path3DItem struct {
 type path3DHeap []path3DItem
 
 func (h *path3DHeap) push(item path3DItem) {
-	*h = append(*h, item)
-	i := len(*h) - 1
+	s := append(*h, item)
+	i := len(s) - 1
+	itemF := item.f
 	for i > 0 {
-		parent := (i - 1) / 2
-		if (*h)[parent].f <= (*h)[i].f {
+		parent := (i - 1) >> 1
+		p := s[parent]
+		if p.f <= itemF {
 			break
 		}
-		(*h)[parent], (*h)[i] = (*h)[i], (*h)[parent]
+		s[i] = p
 		i = parent
 	}
+	s[i] = item
+	*h = s
 }
 
 func (h *path3DHeap) pop() path3DItem {
-	old := *h
-	top := old[0]
-	last := len(old) - 1
-	old[0] = old[last]
-	*h = old[:last]
-	i := 0
-	for {
-		left := 2*i + 1
-		if left >= len(*h) {
-			break
+	s := *h
+	top := s[0]
+	last := len(s) - 1
+	item := s[last]
+	s = s[:last]
+	if last > 0 {
+		i := 0
+		half := last >> 1
+		itemF := item.f
+		for i < half {
+			left := (i << 1) + 1
+			child := s[left]
+			if right := left + 1; right < last {
+				if r := s[right]; r.f < child.f {
+					left = right
+					child = r
+				}
+			}
+			if itemF <= child.f {
+				break
+			}
+			s[i] = child
+			i = left
 		}
-		smallest := left
-		if right := left + 1; right < len(*h) && (*h)[right].f < (*h)[left].f {
-			smallest = right
-		}
-		if (*h)[i].f <= (*h)[smallest].f {
-			break
-		}
-		(*h)[i], (*h)[smallest] = (*h)[smallest], (*h)[i]
-		i = smallest
+		s[i] = item
 	}
+	*h = s
 	return top
 }
 
@@ -192,8 +202,9 @@ func (s *path3DScratch) growBuckets() {
 	buckets := make([]path3DBucket, newCap)
 	mask := uint64(newCap - 1)
 	gen := s.gen
-	for idx := range s.nodes {
-		n := &s.nodes[idx]
+	nodes := s.nodes
+	for idx := range nodes {
+		n := &nodes[idx]
 		for p := path3DHash(n.x, n.y, n.z) & mask; ; p = (p + 1) & mask {
 			if buckets[p].gen != gen {
 				buckets[p] = path3DBucket{gen: gen, idx: int32(idx)}
@@ -205,16 +216,19 @@ func (s *path3DScratch) growBuckets() {
 }
 
 func (s *path3DScratch) findOrInsert(x, y, z int32, parent int32, g float64) (int32, bool) {
-	if len(s.nodes)*4 >= len(s.buckets)*3 {
+	nodes := s.nodes
+	buckets := s.buckets
+	if len(nodes)*4 >= len(buckets)*3 {
 		s.growBuckets()
+		buckets = s.buckets
 	}
-	mask := uint64(len(s.buckets) - 1)
+	mask := uint64(len(buckets) - 1)
 	gen := s.gen
 	for p := path3DHash(x, y, z) & mask; ; p = (p + 1) & mask {
-		b := &s.buckets[p]
+		b := &buckets[p]
 		if b.gen != gen {
-			idx := int32(len(s.nodes))
-			s.nodes = append(s.nodes, path3DNode{
+			idx := int32(len(nodes))
+			s.nodes = append(nodes, path3DNode{
 				x: x, y: y, z: z,
 				parent: parent,
 				g:      g,
@@ -223,7 +237,7 @@ func (s *path3DScratch) findOrInsert(x, y, z int32, parent int32, g float64) (in
 			b.idx = idx
 			return idx, false
 		}
-		n := &s.nodes[b.idx]
+		n := &nodes[b.idx]
 		if n.x == x && n.y == y && n.z == z {
 			return b.idx, true
 		}
@@ -268,7 +282,7 @@ func FindPath3DCheckerWithCostsInto(grid Path3DChecker, cost *Path3DCost, from, 
 	return findPath3DInto(grid, from, goal, limits, dst, cost)
 }
 
-func findPath3DInto(grid interface{ Passable(x, y, z int) bool }, from, goal PathNode, limits Path3DLimits, dst []PathNode, cost *Path3DCost) []PathNode {
+func findPath3DInto(grid Path3DChecker, from, goal PathNode, limits Path3DLimits, dst []PathNode, cost *Path3DCost) []PathNode {
 	if limits.MaxNodes <= 0 {
 		limits.MaxNodes = 768
 	}
@@ -293,8 +307,40 @@ func findPath3DInto(grid interface{ Passable(x, y, z int) bool }, from, goal Pat
 		}
 		return dst[:0]
 	}
+
+	var (
+		hasJumpCost  bool
+		jumpBaseCost float64
+		terrainFn    func(x, y, z int) float64
+		openableFn   func(x, y, z int) bool
+		openableCost float64
+	)
+	if cost != nil {
+		if cost.JumpCost > 0 {
+			hasJumpCost = true
+			jumpBaseCost = cost.JumpCost
+		}
+		terrainFn = cost.Terrain
+		if cost.Openable != nil && cost.OpenableCost > 0 {
+			openableFn = cost.Openable
+			openableCost = cost.OpenableCost
+		}
+	}
+
+	minDY, maxDY := -1, 1
+	if limits.GroundMode {
+		minDY = -limits.MaxFall
+		maxDY = limits.MaxStepUp
+	}
+	gx, gy, gz := goal.X, goal.Y, goal.Z
+	groundMode := limits.GroundMode
+	allowVertical := limits.AllowVertical
+	maxStepUp := limits.MaxStepUp
+	maxFall := limits.MaxFall
+	maxNodes := limits.MaxNodes
+
 	scratch := path3DScratchPool.Get().(*path3DScratch)
-	scratch.reset(limits.MaxNodes)
+	scratch.reset(maxNodes)
 	startIdx, _ := scratch.findOrInsert(int32(from.X), int32(from.Y), int32(from.Z), -1, 0)
 	scratch.heap.push(path3DItem{idx: startIdx, f: path3DHeuristic(from.X, from.Y, from.Z, goal)})
 	closedCount := 0
@@ -339,7 +385,7 @@ search:
 		cur.closed = true
 		curG := cur.g
 		closedCount++
-		if closedCount > limits.MaxNodes {
+		if closedCount > maxNodes {
 			break search
 		}
 		// 缓存当前高度 cy 的四正交邻格通行性，避免在 dy<=0 的多个对角分支中重复调用 grid.Passable。
@@ -348,47 +394,58 @@ search:
 		cardX[2] = grid.Passable(cx+1, cy, cz)
 		cardZ[0] = grid.Passable(cx, cy, cz-1)
 		cardZ[2] = grid.Passable(cx, cy, cz+1)
-		minDY, maxDY := -1, 1
-		if limits.GroundMode {
-			minDY = -limits.MaxFall
-			maxDY = limits.MaxStepUp
-		}
 		for dy := minDY; dy <= maxDY; dy++ {
-			if dy != 0 && !limits.AllowVertical {
+			if dy != 0 && !allowVertical {
 				continue
 			}
-			if dy > limits.MaxStepUp || dy < -limits.MaxFall {
+			if dy > maxStepUp || dy < -maxFall {
 				continue
 			}
 			ny := cy + dy
 			dy2 := dy * dy
+			dyExtraCost := 0.0
+			if groundMode && dy < 0 {
+				dyExtraCost = 0.2 * float64(-dy)
+			} else if hasJumpCost && dy > 0 {
+				dyExtraCost = jumpBaseCost + 0.4*float64(dy)
+			}
+			// 缓存 dy > 0 层四正交邻格通行性，消除每个 dy > 0 对角分支的重复 grid.Passable 调用。
+			var nyCardX, nyCardZ [3]bool
+			layerX, layerZ := &cardX, &cardZ
+			if dy > 0 {
+				nyCardX[0] = grid.Passable(cx-1, ny, cz)
+				nyCardX[2] = grid.Passable(cx+1, ny, cz)
+				nyCardZ[0] = grid.Passable(cx, ny, cz-1)
+				nyCardZ[2] = grid.Passable(cx, ny, cz+1)
+				layerX, layerZ = &nyCardX, &nyCardZ
+			}
+			hdy := ny - gy
+			hdy2 := float64(hdy * hdy)
 			for dx := -1; dx <= 1; dx++ {
 				nx := cx + dx
 				dxy2 := dx*dx + dy2
+				hdx := nx - gx
+				hdxy2 := hdy2 + float64(hdx*hdx)
+				okX := layerX[dx+1]
 				for dz := -1; dz <= 1; dz++ {
-					if dx == 0 && dy == 0 && dz == 0 {
+					if dy == 0 && dx == 0 && dz == 0 {
 						continue
 					}
-					if limits.GroundMode && dx == 0 && dz == 0 {
+					if groundMode && dx == 0 && dz == 0 {
 						continue
-					}
-					// 防对角切角：水平对角移动时两侧正交邻格必须可通行（防止飞行/地面生物穿墙角）。
-					if dx != 0 && dz != 0 {
-						if dy <= 0 {
-							if !cardX[dx+1] || !cardZ[dz+1] {
-								continue
-							}
-						} else if !grid.Passable(nx, ny, cz) || !grid.Passable(cx, ny, cz+dz) {
-							continue
-						}
 					}
 					nz := cz + dz
-					if dy == 0 && dx != 0 && dz == 0 {
-						if !cardX[dx+1] {
+					// 防对角切角：水平对角移动时两侧正交邻格必须可通行（防止飞行/地面生物穿墙角）。
+					if dx != 0 && dz != 0 {
+						if !okX || !layerZ[dz+1] || !grid.Passable(nx, ny, nz) {
 							continue
 						}
-					} else if dy == 0 && dx == 0 && dz != 0 {
-						if !cardZ[dz+1] {
+					} else if dy >= 0 && dx != 0 {
+						if !okX {
+							continue
+						}
+					} else if dy >= 0 && dz != 0 {
+						if !layerZ[dz+1] {
 							continue
 						}
 					} else if !grid.Passable(nx, ny, nz) {
@@ -400,21 +457,14 @@ search:
 					} else {
 						step = math.Sqrt(float64(distSq))
 					}
-					if limits.GroundMode && dy < 0 {
-						step += 0.2 * float64(-dy)
+					step += dyExtraCost
+					if terrainFn != nil {
+						if extra := terrainFn(nx, ny, nz); extra > 0 {
+							step += extra
+						}
 					}
-					if cost != nil {
-						if dy > 0 && cost.JumpCost > 0 {
-							step += cost.JumpCost + 0.4*float64(dy)
-						}
-						if cost.Terrain != nil {
-							if extra := cost.Terrain(nx, ny, nz); extra > 0 {
-								step += extra
-							}
-						}
-						if cost.Openable != nil && cost.OpenableCost > 0 && cost.Openable(nx, ny, nz) {
-							step += cost.OpenableCost
-						}
+					if openableFn != nil && openableFn(nx, ny, nz) {
+						step += openableCost
 					}
 					g := curG + step
 					nextIdx, seen := scratch.findOrInsert(int32(nx), int32(ny), int32(nz), item.idx, g)
@@ -426,7 +476,8 @@ search:
 						existing.g = g
 						existing.parent = item.idx
 					}
-					scratch.heap.push(path3DItem{idx: nextIdx, f: g + path3DHeuristic(nx, ny, nz, goal)})
+					hdz := nz - gz
+					scratch.heap.push(path3DItem{idx: nextIdx, f: g + math.Sqrt(hdxy2+float64(hdz*hdz))})
 				}
 			}
 		}

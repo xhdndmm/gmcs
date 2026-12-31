@@ -622,6 +622,9 @@ func (r *Router) EvaluateNamed(name string, ctx Context) (float64, error) {
 
 // FinalDensity 返回 final_density 的取值（> 0 表示实心）。
 func (r *Router) FinalDensity(ctx Context) float64 {
+	if node := r.evaluator.finalDensity; node != nil {
+		return r.evaluator.Evaluate(node, ctx)
+	}
 	return r.Field("final_density", ctx)
 }
 

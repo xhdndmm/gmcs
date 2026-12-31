@@ -7,6 +7,7 @@ package vanilla
 import (
 	"encoding/json"
 	"math"
+	"sync/atomic"
 )
 
 // 本文件实现原版 SurfaceSystem（1.21.11 混淆名 evi）的区块地表构建流程。
@@ -54,6 +55,11 @@ var surfaceSystemNoiseNames = struct {
 	icebergSurface:     "minecraft:iceberg_surface",
 }
 
+type surfaceGradCacheEntry struct {
+	name    string
+	factory surfaceGradientFactory
+}
+
 // SurfaceSystem 等价原版 SurfaceSystem：把密度/含水层的结果按 surface_rule 换成
 // 最终方块（草、沙、深板岩、冰等）。
 type SurfaceSystem struct {
@@ -83,6 +89,7 @@ type SurfaceSystem struct {
 	compiledRule *compiledSurfaceProgram
 
 	static            *surfaceSystemStatic
+	gradInline        [8]atomic.Pointer[surfaceGradCacheEntry]
 	gradientFactories map[string]surfaceGradientFactory
 	gradCache         [4]struct {
 		name    string
@@ -143,6 +150,7 @@ func (r *Router) sharedSurfaceSystem() (*SurfaceSystem, error) {
 		cache.system = &SurfaceSystem{
 			setting:                 setting,
 			defaultBlock:            setting.DefaultBlock,
+			defaultBlockID:          internBlock(SurfaceBlock{Name: qualify(setting.DefaultBlock)}),
 			seaLevel:                setting.SeaLevel,
 			positional:              reg.factory,
 			legacy:                  reg.legacy,
@@ -301,16 +309,18 @@ func (s *SurfaceSystem) bandID(x, y, z int) uint16 {
 // gradientValue 等价原版 RandomState.getOrCreateRandomFactory(name).at(x,y,z)
 // 的 NextFloat；下界 legacy 使用 LegacyRandomSource。
 func (s *SurfaceSystem) gradientValue(name string, x, y, z int) float32 {
-	for i := 0; i < s.gradCacheLen; i++ {
-		if s.gradCache[i].name == name {
-			return s.gradCache[i].factory.at(x, y, z)
+	for i := range s.gradInline {
+		entry := s.gradInline[i].Load()
+		if entry == nil {
+			break
+		}
+		if entry.name == name {
+			return entry.factory.at(x, y, z)
 		}
 	}
-	var factory surfaceGradientFactory
 	if s.static != nil {
 		s.static.gradMu.RLock()
-		var ok bool
-		factory, ok = s.static.gradientFactories[name]
+		factory, ok := s.static.gradientFactories[name]
 		s.static.gradMu.RUnlock()
 		if !ok {
 			s.static.gradMu.Lock()
@@ -325,27 +335,41 @@ func (s *SurfaceSystem) gradientValue(name string, x, y, z int) float32 {
 			}
 			s.static.gradMu.Unlock()
 		}
-	} else {
-		if s.gradientFactories == nil {
-			s.gradientFactories = make(map[string]surfaceGradientFactory)
-		}
-		var ok bool
-		factory, ok = s.gradientFactories[name]
-		if !ok {
-			if s.legacy {
-				factory = legacyGradientFactory{f: s.legacyFactory.FromHashOf(name).ForkPositional()}
-			} else {
-				factory = xoroshiroGradientFactory{f: s.positional.FromHashOf(name).ForkPositional()}
-			}
-			s.gradientFactories[name] = factory
-		}
+		s.storeGradInline(name, factory)
+		return factory.at(x, y, z)
 	}
-	if s.gradCacheLen < len(s.gradCache) {
-		s.gradCache[s.gradCacheLen].name = name
-		s.gradCache[s.gradCacheLen].factory = factory
-		s.gradCacheLen++
+	if s.gradientFactories == nil {
+		s.gradientFactories = make(map[string]surfaceGradientFactory)
 	}
+	factory, ok := s.gradientFactories[name]
+	if !ok {
+		if s.legacy {
+			factory = legacyGradientFactory{f: s.legacyFactory.FromHashOf(name).ForkPositional()}
+		} else {
+			factory = xoroshiroGradientFactory{f: s.positional.FromHashOf(name).ForkPositional()}
+		}
+		s.gradientFactories[name] = factory
+	}
+	s.storeGradInline(name, factory)
 	return factory.at(x, y, z)
+}
+
+func (s *SurfaceSystem) storeGradInline(name string, factory surfaceGradientFactory) {
+	newEntry := &surfaceGradCacheEntry{name: name, factory: factory}
+	for i := range s.gradInline {
+		existing := s.gradInline[i].Load()
+		if existing != nil && existing.name == name {
+			return
+		}
+		if existing == nil {
+			if s.gradInline[i].CompareAndSwap(nil, newEntry) {
+				return
+			}
+			if existing = s.gradInline[i].Load(); existing != nil && existing.name == name {
+				return
+			}
+		}
+	}
 }
 
 // buildClayBands 等价原版 SurfaceSystem.<clinit> 之后的粘土带初始化。
@@ -457,7 +481,10 @@ func (c *surfaceContext) preliminaryAt(x, z int) int {
 	if c.preliminaryFn != nil {
 		return c.preliminaryFn(x, z)
 	}
-	return c.system.preliminaryAt(x, z)
+	if c.system.aquifer != nil {
+		return c.system.aquifer.preliminarySurfaceLevel(x, z)
+	}
+	return c.system.preliminary(x, z)
 }
 
 func (c *surfaceContext) preloadChunkPreliminary(chunkX, chunkZ int) {

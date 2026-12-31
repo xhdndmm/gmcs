@@ -514,6 +514,16 @@ var (
 	goatImpactRamSoundOK     bool
 	goatScreamImpRamSoundID  int32
 	goatScreamImpRamSoundOK  bool
+	witchDrinkSoundID        int32
+	witchDrinkSoundOK        bool
+	catPhantomHissSoundID    int32
+	catPhantomHissSoundOK    bool
+	frogTongueSoundID        int32
+	frogTongueSoundOK        bool
+	frogEatSoundID           int32
+	frogEatSoundOK           bool
+	goldIngotItemID          int32
+	goldIngotItemOK          bool
 )
 
 func initMobAISoundCache() {
@@ -534,6 +544,14 @@ func initMobAISoundCache() {
 		goatScreamPrepRamSoundID, goatScreamPrepRamSoundOK = registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.goat.screaming.prepare_ram")
 		goatImpactRamSoundID, goatImpactRamSoundOK = registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.goat.ram_impact")
 		goatScreamImpRamSoundID, goatScreamImpRamSoundOK = registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.goat.screaming.ram_impact")
+		witchDrinkSoundID, witchDrinkSoundOK = registry.StaticEntryID("minecraft:sound_event", witchDrinkSoundName)
+		catPhantomHissSoundID, catPhantomHissSoundOK = registry.StaticEntryID("minecraft:sound_event", catPhantomHissSoundName)
+		frogTongueSoundID, frogTongueSoundOK = registry.StaticEntryID("minecraft:sound_event", frogTongueSoundName)
+		frogEatSoundID, frogEatSoundOK = registry.StaticEntryID("minecraft:sound_event", frogEatSoundName)
+		if id, err := registry.ItemID("minecraft:gold_ingot"); err == nil {
+			goldIngotItemID = id
+			goldIngotItemOK = true
+		}
 	})
 }
 
@@ -1516,7 +1534,17 @@ func (s *Server) stopFrogTongue(m *mob, packets *[]pendingPacket) {
 
 // playFrogTongueSound 播放 ShootTongue 验证过的 neutral 音效（音量 2、音调 1）。
 func (s *Server) playFrogTongueSound(m *mob, name string, packets *[]pendingPacket) {
-	soundID, ok := registry.StaticEntryID("minecraft:sound_event", name)
+	initMobAISoundCache()
+	var soundID int32
+	var ok bool
+	switch name {
+	case frogTongueSoundName:
+		soundID, ok = frogTongueSoundID, frogTongueSoundOK
+	case frogEatSoundName:
+		soundID, ok = frogEatSoundID, frogEatSoundOK
+	default:
+		soundID, ok = registry.StaticEntryID("minecraft:sound_event", name)
+	}
 	if !ok {
 		return
 	}
@@ -1692,12 +1720,13 @@ func (s *Server) tickWitchDrinking(w *world.World, m *mob, targetDistanceSq floa
 		dim: m.Dim, x: m.X, z: m.Z,
 		packet: protocol.EncodeEntityMetadataBool(m.ID, witchUsingItemMetadataIndex, true),
 	})
-	if soundID, ok := registry.StaticEntryID("minecraft:sound_event", witchDrinkSoundName); ok {
+	initMobAISoundCache()
+	if witchDrinkSoundOK {
 		// 原版音量 1、音高 0.8 + random.nextFloat() * 0.4，声源 HOSTILE。
 		pitch := 0.8 + float32(s.nextInt(1000))/2500
 		*packets = append(*packets, pendingPacket{
 			dim: m.Dim, x: m.X, z: m.Z,
-			packet: protocol.EncodeEntitySoundEffect(soundID, protocol.SoundCategoryHostile,
+			packet: protocol.EncodeEntitySoundEffect(witchDrinkSoundID, protocol.SoundCategoryHostile,
 				m.ID, 1, pitch, 0),
 		})
 	}
@@ -1728,16 +1757,31 @@ func (s *Server) tickCatPhantomHiss(m *mob) (mobEnvironment, bool) {
 	}
 	var nearest *mob
 	bestSq := catPhantomHissRange * catPhantomHissRange
-	for _, other := range s.mobs {
-		if other == nil || other == m || other.Dead || other.Dim != m.Dim || other.Kind != mobPhantom {
-			continue
+	if idx := s.ensureMobQueryIndexLocked(); idx != nil && int(mobPhantom) < len(idx.kindBuckets) {
+		for _, other := range idx.kindBuckets[mobPhantom] {
+			if other == nil || other == m || other.Dead || other.Dim != m.Dim || other.Kind != mobPhantom ||
+				!s.mobQueryStillPresentLocked(other) {
+				continue
+			}
+			dx, dy, dz := other.X-m.X, other.Y-m.Y, other.Z-m.Z
+			distSq := dx*dx + dy*dy + dz*dz
+			if distSq > bestSq {
+				continue
+			}
+			bestSq, nearest = distSq, other
 		}
-		dx, dy, dz := other.X-m.X, other.Y-m.Y, other.Z-m.Z
-		distSq := dx*dx + dy*dy + dz*dz
-		if distSq > bestSq {
-			continue
+	} else {
+		for _, other := range s.mobs {
+			if other == nil || other == m || other.Dead || other.Dim != m.Dim || other.Kind != mobPhantom {
+				continue
+			}
+			dx, dy, dz := other.X-m.X, other.Y-m.Y, other.Z-m.Z
+			distSq := dx*dx + dy*dy + dz*dz
+			if distSq > bestSq {
+				continue
+			}
+			bestSq, nearest = distSq, other
 		}
-		bestSq, nearest = distSq, other
 	}
 	if nearest == nil {
 		return mobEnvironment{}, false
@@ -1747,9 +1791,10 @@ func (s *Server) tickCatPhantomHiss(m *mob) (mobEnvironment, bool) {
 	m.PanicTicks = mobPanicTicks
 	m.PanicX, m.PanicZ = nearest.X, nearest.Z
 	env := mobEnvironment{dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z}
-	if soundID, ok := registry.StaticEntryID("minecraft:sound_event", catPhantomHissSoundName); ok {
+	initMobAISoundCache()
+	if catPhantomHissSoundOK {
 		env.packets = append(env.packets, protocol.EncodeEntitySoundEffect(
-			soundID, protocol.SoundCategoryNeutral, m.ID, 1, 1, 0))
+			catPhantomHissSoundID, protocol.SoundCategoryNeutral, m.ID, 1, 1, 0))
 	}
 	return env, len(env.packets) > 0
 }
@@ -1837,10 +1882,11 @@ func (s *Server) tickPiglinBarterPickupLocked(m *mob) (pendingPiglinBarter, bool
 	if !s.itemsEnabled || len(s.items) == 0 {
 		return pendingPiglinBarter{}, false
 	}
-	goldIngot, err := registry.ItemID("minecraft:gold_ingot")
-	if err != nil {
+	initMobAISoundCache()
+	if !goldIngotItemOK {
 		return pendingPiglinBarter{}, false
 	}
+	goldIngot := goldIngotItemID
 	for id, e := range s.items {
 		if e == nil || e.Dim != m.Dim || e.Stack.IsEmpty() {
 			continue

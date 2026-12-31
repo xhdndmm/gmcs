@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/bits"
 	"os"
 	"runtime"
 	"sync"
@@ -287,7 +288,7 @@ func (w *World) Prefetch(positions []ChunkPos) {
 	// 整批一次加锁：进入世界/跨区块时一次提交数百个位置，逐位置加锁会让
 	// 世界写锁频繁与 Tick 的读锁竞争。队列投递（非阻塞 channel 发送）在
 	// 解锁后进行，只有队列满回滚才重新加锁（罕见路径）。
-	var stackBuffer [32]ChunkPos
+	var stackBuffer [64]ChunkPos
 	accepted := stackBuffer[:0]
 	if len(positions) > len(stackBuffer) {
 		accepted = make([]ChunkPos, 0, len(positions))
@@ -299,23 +300,25 @@ func (w *World) Prefetch(positions []ChunkPos) {
 		return
 	}
 	for _, pos := range positions {
-		_, cached := w.chunks[pos]
-		_, inFlight := w.pending[pos]
-		if !cached && !inFlight {
-			w.pending[pos] = &chunkFuture{done: make(chan struct{})}
-		}
-		if cached || inFlight {
+		if _, cached := w.chunks[pos]; cached {
 			hits++
 			continue
 		}
+		if _, inFlight := w.pending[pos]; inFlight {
+			hits++
+			continue
+		}
+		w.pending[pos] = &chunkFuture{done: make(chan struct{})}
 		accepted = append(accepted, pos)
 	}
 	w.mu.Unlock()
 	if hits > 0 {
 		w.stats.prefetchHit.Add(int64(hits))
 	}
+	if len(accepted) > 0 {
+		w.stats.prefetchQueued.Add(int64(len(accepted)))
+	}
 	for _, pos := range accepted {
-		w.stats.prefetchQueued.Add(1)
 		select {
 		case w.genQueue <- pos:
 		default:
@@ -374,9 +377,11 @@ func (w *World) PrefetchPriority(positions []ChunkPos) {
 	if hits > 0 {
 		w.stats.prefetchHit.Add(int64(hits))
 	}
+	if len(accepted) > 0 {
+		w.stats.prefetchQueued.Add(int64(len(accepted)))
+	}
 	for _, entry := range accepted {
 		pos := entry.pos
-		w.stats.prefetchQueued.Add(1)
 		select {
 		case w.priorityQueue <- pos:
 		default:
@@ -732,7 +737,7 @@ func (w *World) SetBlock(x, y, z int, state uint16) bool {
 	if _, ok := SectionIndex(y); !ok {
 		return false
 	}
-	chunk, err := w.Chunk(floorDiv(x, SectionSize), floorDiv(z, SectionSize))
+	chunk, err := w.Chunk(x>>4, z>>4)
 	if err != nil {
 		return false
 	}
@@ -766,7 +771,11 @@ func (w *World) setBlockInChunk(chunk *Chunk, x, y, z int, state uint16) {
 		return
 	}
 	w.MarkDirty(chunk)
-	w.updateLight(x, y, z, oldState, state)
+	oldProps := lightPropertyOf(oldState)
+	newProps := lightPropertyOf(state)
+	if oldProps.opacity != newProps.opacity || oldProps.emission != newProps.emission {
+		w.updateLight(x, y, z, oldState, state)
+	}
 }
 
 // SetBlockDeferred 与 SetBlock 相同，但光照变化只入队，由 ProcessLightUpdates
@@ -1145,8 +1154,14 @@ func (w *World) BlockStatePositions(match func(uint16) bool) [][3]int {
 		pos   ChunkPos
 		chunk *Chunk
 	}
+	var stackBuf [64]chunkEntry
+	var chunks []chunkEntry
 	w.mu.RLock()
-	chunks := make([]chunkEntry, 0, len(w.chunks))
+	if len(w.chunks) <= len(stackBuf) {
+		chunks = stackBuf[:0]
+	} else {
+		chunks = make([]chunkEntry, 0, len(w.chunks))
+	}
 	for pos, chunk := range w.chunks {
 		chunks = append(chunks, chunkEntry{pos: pos, chunk: chunk})
 	}
@@ -1224,26 +1239,198 @@ func (w *World) ChunkBlockStatePositions(cx, cz int, match func(uint16) bool) []
 }
 
 // appendSectionMatches 把 chunk 中匹配 match 的方块坐标追加到 result
-// （调用方持有 chunk.mu 读锁）。先用 section 的调色板排除不含目标状态的
-// section，再在命中的 section 内逐格检查。
+// （调用方持有 chunk.mu 读锁）。先用 section 的调色板构建 256 位命中掩码，
+// 不含目标状态的 section 直接跳过；uniform/调色板模式均走词级快速扫描。
 func appendSectionMatches(result [][3]int, chunk *Chunk, pos ChunkPos, match func(uint16) bool) [][3]int {
+	baseX := pos.X * SectionSize
+	baseZ := pos.Z * SectionSize
+	var stack [16][3]int
+	stackLen := 0
+	emit := func(pt [3]int) {
+		if result == nil {
+			if stackLen < len(stack) {
+				stack[stackLen] = pt
+				stackLen++
+				return
+			}
+			result = make([][3]int, stackLen, stackLen*2)
+			copy(result, stack[:stackLen])
+			stackLen = 0
+		}
+		result = append(result, pt)
+	}
+
 	for sectionIndex, section := range chunk.sections {
 		if section == nil || section.storage.allAir() {
 			continue
 		}
-		if !section.storage.mayContainState(match) {
-			continue
-		}
+		st := &section.storage
 		baseY := WorldMinY + sectionIndex*SectionSize
-		for index := 0; index < SectionVolume; index++ {
-			if !match(section.storage.at(index)) {
+		switch {
+		case st.bits == 0:
+			if !match(st.uniform) {
 				continue
 			}
-			x := index & 0xF
-			z := (index >> 4) & 0xF
-			y := (index >> 8) + baseY
-			result = append(result, [3]int{pos.X*SectionSize + x, y, pos.Z*SectionSize + z})
+			if result == nil {
+				need := stackLen + SectionVolume
+				result = make([][3]int, stackLen, need)
+				copy(result, stack[:stackLen])
+				stackLen = 0
+			} else if cap(result)-len(result) < SectionVolume {
+				grown := make([][3]int, len(result), len(result)+SectionVolume)
+				copy(grown, result)
+				result = grown
+			}
+			start := len(result)
+			result = result[:start+SectionVolume]
+			out := result[start:]
+			idx := 0
+			for ly := 0; ly < SectionSize; ly++ {
+				wy := baseY + ly
+				for lz := 0; lz < SectionSize; lz++ {
+					wz := baseZ + lz
+					for lx := 0; lx < SectionSize; lx++ {
+						out[idx] = [3]int{baseX + lx, wy, wz}
+						idx++
+					}
+				}
+			}
+
+		case st.palette != nil:
+			var matched [4]uint64
+			anyMatch := false
+			for i, state := range st.palette {
+				if match(state) {
+					matched[i>>6] |= uint64(1) << (uint(i) & 63)
+					anyMatch = true
+				}
+			}
+			if !anyMatch {
+				continue
+			}
+			matchZero := matched[0]&1 != 0
+			switch st.bits {
+			case 1:
+				matchOne := matched[0]&2 != 0
+				if matchZero && matchOne {
+					if result == nil {
+						need := stackLen + SectionVolume
+						result = make([][3]int, stackLen, need)
+						copy(result, stack[:stackLen])
+						stackLen = 0
+					} else if cap(result)-len(result) < SectionVolume {
+						grown := make([][3]int, len(result), len(result)+SectionVolume)
+						copy(grown, result)
+						result = grown
+					}
+					start := len(result)
+					result = result[:start+SectionVolume]
+					out := result[start:]
+					idx := 0
+					for ly := 0; ly < SectionSize; ly++ {
+						wy := baseY + ly
+						for lz := 0; lz < SectionSize; lz++ {
+							wz := baseZ + lz
+							for lx := 0; lx < SectionSize; lx++ {
+								out[idx] = [3]int{baseX + lx, wy, wz}
+								idx++
+							}
+						}
+					}
+					continue
+				}
+				for wIdx, word := range st.data {
+					if matchZero {
+						word = ^word
+					}
+					baseIdx := wIdx << 6
+					for word != 0 {
+						tz := bits.TrailingZeros64(word)
+						index := baseIdx + tz
+						emit([3]int{baseX + (index & 0xF), (index >> 8) + baseY, baseZ + ((index >> 4) & 0xF)})
+						word &= word - 1
+					}
+				}
+			case 2:
+				m0 := matched[0]
+				for wIdx, word := range st.data {
+					if word == 0 && !matchZero {
+						continue
+					}
+					baseIdx := wIdx << 5
+					for slot := 0; slot < 32; slot++ {
+						if m0&(uint64(1)<<(word&3)) != 0 {
+							index := baseIdx + slot
+							emit([3]int{baseX + (index & 0xF), (index >> 8) + baseY, baseZ + ((index >> 4) & 0xF)})
+						}
+						word >>= 2
+					}
+				}
+			case 4:
+				m0 := matched[0]
+				for wIdx, word := range st.data {
+					if word == 0 && !matchZero {
+						continue
+					}
+					baseIdx := wIdx << 4
+					for slot := 0; slot < 16; slot++ {
+						if m0&(uint64(1)<<(word&0xF)) != 0 {
+							index := baseIdx + slot
+							emit([3]int{baseX + (index & 0xF), (index >> 8) + baseY, baseZ + ((index >> 4) & 0xF)})
+						}
+						word >>= 4
+					}
+				}
+			case 8:
+				for wIdx, word := range st.data {
+					if word == 0 && !matchZero {
+						continue
+					}
+					baseIdx := wIdx << 3
+					for slot := 0; slot < 8; slot++ {
+						pIdx := word & 0xFF
+						if matched[pIdx>>6]&(uint64(1)<<(pIdx&63)) != 0 {
+							index := baseIdx + slot
+							emit([3]int{baseX + (index & 0xF), (index >> 8) + baseY, baseZ + ((index >> 4) & 0xF)})
+						}
+						word >>= 8
+					}
+				}
+			default:
+				for index := 0; index < SectionVolume; index++ {
+					if !match(st.at(index)) {
+						continue
+					}
+					emit([3]int{baseX + (index & 0xF), (index >> 8) + baseY, baseZ + ((index >> 4) & 0xF)})
+				}
+			}
+
+		default:
+			// 直连（16 位）模式：每 64 位字包含 4 个方块状态。
+			for wIdx, word := range st.data {
+				baseIdx := wIdx << 2
+				if match(uint16(word)) {
+					index := baseIdx
+					emit([3]int{baseX + (index & 0xF), (index >> 8) + baseY, baseZ + ((index >> 4) & 0xF)})
+				}
+				if match(uint16(word >> 16)) {
+					index := baseIdx + 1
+					emit([3]int{baseX + (index & 0xF), (index >> 8) + baseY, baseZ + ((index >> 4) & 0xF)})
+				}
+				if match(uint16(word >> 32)) {
+					index := baseIdx + 2
+					emit([3]int{baseX + (index & 0xF), (index >> 8) + baseY, baseZ + ((index >> 4) & 0xF)})
+				}
+				if match(uint16(word >> 48)) {
+					index := baseIdx + 3
+					emit([3]int{baseX + (index & 0xF), (index >> 8) + baseY, baseZ + ((index >> 4) & 0xF)})
+				}
+			}
 		}
+	}
+	if result == nil && stackLen > 0 {
+		result = make([][3]int, stackLen)
+		copy(result, stack[:stackLen])
 	}
 	return result
 }
@@ -1307,6 +1494,8 @@ func (w *World) BlockBoxNoLoad(minX, minY, minZ, sizeX, sizeY, sizeZ int, dst []
 	if validMinY > validMaxY {
 		return
 	}
+	s1 := (validMinY - WorldMinY) >> 4
+	s2 := (validMaxY - WorldMinY) >> 4
 	minCX, maxCX := minX>>4, maxX>>4
 	minCZ, maxCZ := minZ>>4, maxZ>>4
 	nChunks := (maxCX - minCX + 1) * (maxCZ - minCZ + 1)
@@ -1351,35 +1540,48 @@ func (w *World) BlockBoxNoLoad(minX, minY, minZ, sizeX, sizeY, sizeZ int, dst []
 			if z1 > maxZ {
 				z1 = maxZ
 			}
+			z0Base := z0 - minZ
 			chunk.mu.RLock()
-			for y := validMinY; y <= validMaxY; y++ {
-				sIdx := (y - WorldMinY) >> 4
-				s := chunk.sections[sIdx]
+			for si := s1; si <= s2; si++ {
+				s := chunk.sections[si]
 				if s == nil || s.storage.allAir() {
-					nextY := WorldMinY + (sIdx+1)*16 - 1
-					if nextY > validMaxY {
-						nextY = validMaxY
-					}
-					y = nextY
 					continue
 				}
-				lyOff := (y & 15) << 8
-				dy := y - minY
+				secBaseY := WorldMinY + (si << 4)
+				y0 := secBaseY
+				if y0 < validMinY {
+					y0 = validMinY
+				}
+				y1 := secBaseY + 15
+				if y1 > validMaxY {
+					y1 = validMaxY
+				}
 				if s.storage.bits == 0 {
 					v := s.storage.uniform
 					for x := x0; x <= x1; x++ {
-						xOff := (x - minX) * sizeZ
+						xzBase := ((x-minX)*sizeZ + z0Base) * sizeY
 						for z := z0; z <= z1; z++ {
-							dst[(xOff+(z-minZ))*sizeY+dy] = v
+							base := xzBase + (y0 - minY)
+							for y := y0; y <= y1; y++ {
+								dst[base] = v
+								base++
+							}
+							xzBase += sizeY
 						}
 					}
 					continue
 				}
-				for x := x0; x <= x1; x++ {
-					lx := x & 15
-					xOff := (x - minX) * sizeZ
-					for z := z0; z <= z1; z++ {
-						dst[(xOff+(z-minZ))*sizeY+dy] = s.storage.at(lyOff | ((z & 15) << 4) | lx)
+				st := &s.storage
+				for y := y0; y <= y1; y++ {
+					lyOff := (y & 15) << 8
+					dy := y - minY
+					for x := x0; x <= x1; x++ {
+						lx := x & 15
+						dstIdx := ((x-minX)*sizeZ+z0Base)*sizeY + dy
+						for z := z0; z <= z1; z++ {
+							dst[dstIdx] = st.at(lyOff | ((z & 15) << 4) | lx)
+							dstIdx += sizeY
+						}
 					}
 				}
 			}

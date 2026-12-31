@@ -7,6 +7,7 @@ package server
 import (
 	"log/slog"
 	"strings"
+	"sync"
 
 	"gmcs/internal/item"
 	"gmcs/internal/registry"
@@ -76,22 +77,86 @@ var blockDropOverrides = map[string]blockDropSpec{
 	"minecraft:nether_quartz_ore": {Item: "minecraft:quartz", Count: 1},
 }
 
-// oreDrops 是使用 ore_drops 公式（随机 1..等级+1 倍）的原版掉落。
-var oreDrops = map[string]string{
-	"minecraft:coal_ore":              "minecraft:coal",
-	"minecraft:deepslate_coal_ore":    "minecraft:coal",
-	"minecraft:iron_ore":              "minecraft:raw_iron",
-	"minecraft:deepslate_iron_ore":    "minecraft:raw_iron",
-	"minecraft:copper_ore":            "minecraft:raw_copper",
-	"minecraft:deepslate_copper_ore":  "minecraft:raw_copper",
-	"minecraft:gold_ore":              "minecraft:raw_gold",
-	"minecraft:deepslate_gold_ore":    "minecraft:raw_gold",
-	"minecraft:diamond_ore":           "minecraft:diamond",
-	"minecraft:deepslate_diamond_ore": "minecraft:diamond",
-	"minecraft:emerald_ore":           "minecraft:emerald",
-	"minecraft:deepslate_emerald_ore": "minecraft:emerald",
-	"minecraft:nether_quartz_ore":     "minecraft:quartz",
+// oreDropKind 标识使用 ore_drops 公式的矿石掉落物种类。
+const (
+	oreDropCoal = iota
+	oreDropRawIron
+	oreDropRawCopper
+	oreDropRawGold
+	oreDropDiamond
+	oreDropEmerald
+	oreDropQuartz
+	oreDropKinds
+)
+
+const oreDropMaxPrecomputed = 8
+
+// oreDropSpecs 为常见 ore_drops 数量（1..8）预计算只读切片，消除热路径堆分配。
+var oreDropSpecs = func() [oreDropKinds][oreDropMaxPrecomputed][1]blockDropSpec {
+	items := [oreDropKinds]string{
+		oreDropCoal:      "minecraft:coal",
+		oreDropRawIron:   "minecraft:raw_iron",
+		oreDropRawCopper: "minecraft:raw_copper",
+		oreDropRawGold:   "minecraft:raw_gold",
+		oreDropDiamond:   "minecraft:diamond",
+		oreDropEmerald:   "minecraft:emerald",
+		oreDropQuartz:    "minecraft:quartz",
+	}
+	var table [oreDropKinds][oreDropMaxPrecomputed][1]blockDropSpec
+	for kind, itemName := range items {
+		for i := 0; i < oreDropMaxPrecomputed; i++ {
+			table[kind][i][0] = blockDropSpec{Item: itemName, Count: int32(i + 1)}
+		}
+	}
+	return table
+}()
+
+// oreDropKindOf 返回使用 ore_drops 公式（随机 1..等级+1 倍）的原版矿石掉落种类。
+func oreDropKindOf(name string) (int, bool) {
+	switch name {
+	case "minecraft:coal_ore", "minecraft:deepslate_coal_ore":
+		return oreDropCoal, true
+	case "minecraft:iron_ore", "minecraft:deepslate_iron_ore":
+		return oreDropRawIron, true
+	case "minecraft:copper_ore", "minecraft:deepslate_copper_ore":
+		return oreDropRawCopper, true
+	case "minecraft:gold_ore", "minecraft:deepslate_gold_ore":
+		return oreDropRawGold, true
+	case "minecraft:diamond_ore", "minecraft:deepslate_diamond_ore":
+		return oreDropDiamond, true
+	case "minecraft:emerald_ore", "minecraft:deepslate_emerald_ore":
+		return oreDropEmerald, true
+	case "minecraft:nether_quartz_ore":
+		return oreDropQuartz, true
+	}
+	return 0, false
 }
+
+// 预计算的只读单物品掉落切片（避免热路径重复分配）。
+var (
+	sugarCaneDropSpec    = [1]blockDropSpec{{Item: sugarCaneBlockName, Count: 1}}
+	turtleEggDropSpec    = [1]blockDropSpec{{Item: turtleEggBlockName, Count: 1}}
+	glowBerriesDropSpec  = [1]blockDropSpec{{Item: glowBerriesItemName, Count: 1}}
+	chorusFruitDropSpec  = [1]blockDropSpec{{Item: "minecraft:chorus_fruit", Count: 1}}
+	chorusFlowerDropSpec = [1]blockDropSpec{{Item: "minecraft:chorus_flower", Count: 1}}
+	snowBlockDropSpec    = [1]blockDropSpec{{Item: "minecraft:snowball", Count: 4}}
+	gravelFlintDropSpec  = [1]blockDropSpec{{Item: "minecraft:flint", Count: 1}}
+	gravelSelfDropSpec   = [1]blockDropSpec{{Item: "minecraft:gravel", Count: 1}}
+	snowLayerDropSpecs   = [9][1]blockDropSpec{
+		{},
+		{{Item: "minecraft:snowball", Count: 1}},
+		{{Item: "minecraft:snowball", Count: 2}},
+		{{Item: "minecraft:snowball", Count: 3}},
+		{{Item: "minecraft:snowball", Count: 4}},
+		{{Item: "minecraft:snowball", Count: 5}},
+		{{Item: "minecraft:snowball", Count: 6}},
+		{{Item: "minecraft:snowball", Count: 7}},
+		{{Item: "minecraft:snowball", Count: 8}},
+	}
+	leafSaplingChances = [...]uint32{500, 625, 833, 1000}
+	leafStickChances   = [...]uint32{200, 222, 250, 333, 1000}
+	gravelFlintChances = [...]uint32{1000, 1429, 2500, 10000}
+)
 
 // blocksNeverDropping 是无论是否精准采集都不掉落的方块。
 func blocksNeverDropping(name string) bool {
@@ -114,10 +179,18 @@ func (s *Server) blockNameOf(state uint16) (string, bool) {
 	return registry.BlockNameByState(state)
 }
 
+var shearsItemID = sync.OnceValue(func() int32 {
+	id, err := registry.ItemID("minecraft:shears")
+	if err != nil {
+		return -1
+	}
+	return id
+})
+
 // isShearsItem 报告物品是否为剪刀。
 func isShearsItem(itemID int32) bool {
-	name, ok := registry.ItemName(itemID)
-	return ok && name == "minecraft:shears"
+	id := shearsItemID()
+	return id >= 0 && itemID == id
 }
 
 // randIntBetween 返回 [min, max] 的均匀随机整数（调用方保证 max >= min）。
@@ -324,8 +397,9 @@ func leavesSapling(name string) string {
 	return base + "_sapling"
 }
 
-// doublePlants 是掉落只由下半格结算的双格植物。
-var doublePlants = map[string]bool{"minecraft:tall_grass": true,
+// doublePlants 是掉落只由下半格结算的双格植物（保留供 support_drop.go 等调用方使用）。
+var doublePlants = map[string]bool{
+	"minecraft:tall_grass":    true,
 	"minecraft:large_fern":    true,
 	"minecraft:tall_seagrass": true,
 	"minecraft:sunflower":     true,
@@ -333,6 +407,18 @@ var doublePlants = map[string]bool{"minecraft:tall_grass": true,
 	"minecraft:rose_bush":     true,
 	"minecraft:peony":         true,
 	"minecraft:pitcher_plant": true,
+}
+
+// isDoublePlant 报告是否为掉落只由下半格结算的双格植物。
+func isDoublePlant(name string) bool {
+	switch name {
+	case "minecraft:tall_grass", "minecraft:large_fern",
+		"minecraft:tall_seagrass", "minecraft:sunflower",
+		"minecraft:lilac", "minecraft:rose_bush",
+		"minecraft:peony", "minecraft:pitcher_plant":
+		return true
+	}
+	return false
 }
 
 // removeDoublePlantPair 在破坏双格植物的一格后移除另一半（不掉落）。
@@ -345,7 +431,7 @@ func (s *Server) removeDoublePlantPair(w *world.World, dim world.Dimension, x, y
 	}
 	var upper, known bool
 	switch {
-	case doublePlants[name]:
+	case isDoublePlant(name):
 		upper, known = registry.BlockStateHalfUpper(state)
 	case name == "minecraft:pitcher_crop":
 		upper, known = registry.BlockStateCropUpperHalf(state)
@@ -364,7 +450,7 @@ func (s *Server) removeDoublePlantPair(w *world.World, dim world.Dimension, x, y
 	}
 	var otherUpper bool
 	switch {
-	case doublePlants[name]:
+	case isDoublePlant(name):
 		otherUpper, known = registry.BlockStateHalfUpper(other)
 	case name == "minecraft:pitcher_crop":
 		otherUpper, known = registry.BlockStateCropUpperHalf(other)
@@ -386,7 +472,7 @@ func (s *Server) blockDrops(state uint16, held item.Stack) []blockDropSpec {
 	// 原版双格植物：破坏任一半都会移除另一半，掉落由“下半格”的战利品表
 	// 结算一次（例如破坏向日葵上半格时，下半格因邻居更新被移除并掉花）。
 	// 因此上半格改用下半格状态继续结算，避免双倍/零掉落。
-	if doublePlants[name] {
+	if isDoublePlant(name) {
 		r, ok := registry.BlockStateRangeOf(state)
 		if !ok || r.End-r.Start != 1 {
 			return nil
@@ -402,7 +488,7 @@ func (s *Server) blockDrops(state uint16, held item.Stack) []blockDropSpec {
 	// 单池 rolls=1（survives_explosion），固定掉落 1 个 minecraft:sugar_cane，
 	// 不受 age、工具类型、时运或精准采集影响。
 	if name == sugarCaneBlockName {
-		return []blockDropSpec{{Item: sugarCaneBlockName, Count: 1}}
+		return sugarCaneDropSpec[:]
 	}
 	silk := hasSilkTouch(held) > 0
 	fortune := fortuneLevel(held)
@@ -448,13 +534,13 @@ func (s *Server) blockDrops(state uint16, held item.Stack) []blockDropSpec {
 	// 时运同样只改变“是否掉落”，不改变数量。踩踏破坏（tryTrampleTurtleEgg）
 	// 与挖掘共用该规则。
 	if name == turtleEggBlockName {
-		return []blockDropSpec{{Item: name, Count: 1}}
+		return turtleEggDropSpec[:]
 	}
 	// 洞穴藤蔓：只有带浆果的藤蔓掉落 1 个发光浆果（近似：1.21.11 战利品表
 	// 的 berries 条件未核对；不带浆果的藤蔓不掉落，也没有对应物品）。
 	if name == caveVinesBlockName || name == caveVinesPlantBlockName {
 		if berries, ok := caveVinesBerries(state); ok && berries {
-			return []blockDropSpec{{Item: glowBerriesItemName, Count: 1}}
+			return glowBerriesDropSpec[:]
 		}
 		return nil
 	}
@@ -478,12 +564,12 @@ func (s *Server) blockDrops(state uint16, held item.Stack) []blockDropSpec {
 	// 花掉落自身。
 	if name == "minecraft:chorus_plant" {
 		if s.nextRandom()%2 == 0 {
-			return []blockDropSpec{{Item: "minecraft:chorus_fruit", Count: 1}}
+			return chorusFruitDropSpec[:]
 		}
 		return nil
 	}
 	if name == "minecraft:chorus_flower" {
-		return []blockDropSpec{{Item: "minecraft:chorus_flower", Count: 1}}
+		return chorusFlowerDropSpec[:]
 	}
 
 	// 树叶：剪刀或精准采集掉树叶本身；否则按原版概率表掉树苗/木棍/苹果。
@@ -494,12 +580,12 @@ func (s *Server) blockDrops(state uint16, held item.Stack) []blockDropSpec {
 		var drops []blockDropSpec
 		if sapling := leavesSapling(name); sapling != "" {
 			// 原版 table_bonus：[0.05, 0.0625, 1/12, 0.1]
-			if s.tableBonus(fortune, []uint32{500, 625, 833, 1000}) {
+			if s.tableBonus(fortune, leafSaplingChances[:]) {
 				drops = append(drops, blockDropSpec{Item: sapling, Count: 1})
 			}
 		}
 		// 木棍：[0.02, 0.0222, 0.025, 0.0333, 0.1]
-		if s.tableBonus(fortune, []uint32{200, 222, 250, 333, 1000}) {
+		if s.tableBonus(fortune, leafStickChances[:]) {
 			drops = append(drops, blockDropSpec{Item: "minecraft:stick", Count: s.randIntBetween(1, 2)})
 		}
 		// 苹果：仅橡木/深色橡木，固定 0.5%。
@@ -578,10 +664,10 @@ func (s *Server) blockDrops(state uint16, held item.Stack) []blockDropSpec {
 
 	// 砂砾：原版 10% 燧石，时运概率 [0.1, 0.1429, 0.25, 1.0]。
 	if name == "minecraft:gravel" {
-		if s.tableBonus(fortune, []uint32{1000, 1429, 2500, 10000}) {
-			return []blockDropSpec{{Item: "minecraft:flint", Count: 1}}
+		if s.tableBonus(fortune, gravelFlintChances[:]) {
+			return gravelFlintDropSpec[:]
 		}
-		return []blockDropSpec{{Item: "minecraft:gravel", Count: 1}}
+		return gravelSelfDropSpec[:]
 	}
 
 	// 红石：4–5 + uniform(0..等级)。
@@ -615,7 +701,7 @@ func (s *Server) blockDrops(state uint16, held item.Stack) []blockDropSpec {
 
 	// 雪块：4 个雪球（时运不影响）。
 	if name == "minecraft:snow_block" {
-		return []blockDropSpec{{Item: "minecraft:snowball", Count: 4}}
+		return snowBlockDropSpec[:]
 	}
 
 	// 雪层：无精准采集时按层数掉 1 个/层的雪球（时运不影响）；精准采集
@@ -624,14 +710,17 @@ func (s *Server) blockDrops(state uint16, held item.Stack) []blockDropSpec {
 	// 避免 int -> int32 转换，同时把异常状态限制在 1–8 层。
 	if name == "minecraft:snow" && !silk {
 		if layers, ok := snowLayerCount(state); ok && layers >= 1 && layers <= 8 {
-			snowballs := [9]int32{0, 1, 2, 3, 4, 5, 6, 7, 8}
-			return []blockDropSpec{{Item: "minecraft:snowball", Count: snowballs[layers]}}
+			return snowLayerDropSpecs[layers][:]
 		}
 	}
 
 	// 矿石：ore_drops（base 1）。
-	if drop, ok := oreDrops[name]; ok {
-		return []blockDropSpec{{Item: drop, Count: s.oreDropsMultiplier(fortune)}}
+	if kind, ok := oreDropKindOf(name); ok {
+		count := s.oreDropsMultiplier(fortune)
+		if count >= 1 && count <= oreDropMaxPrecomputed {
+			return oreDropSpecs[kind][count-1][:]
+		}
+		return []blockDropSpec{{Item: oreDropSpecs[kind][0][0].Item, Count: count}}
 	}
 
 	// 黏土/雪块：固定数量。

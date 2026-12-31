@@ -1188,7 +1188,8 @@ func (s *Server) playSculkSound(dim world.Dimension, x, y, z float64, sound, cat
 func (s *Server) tickSculk() {
 	s.tickSculkCatalystCursors()
 	s.tickSculkCatalystBloomTimers()
-	var redstoneUpdates []containerKey
+	var redstoneBuf [8]containerKey
+	redstoneUpdates := redstoneBuf[:0]
 	s.sculkMu.Lock()
 	if len(s.sculkSensors) == 0 && len(s.sculkShriekers) == 0 && s.sculkWarning == 0 && len(s.sculkPlayerWarnings) == 0 {
 		s.sculkWarningIdle = 0
@@ -1481,7 +1482,8 @@ func sculkCatalystBloomState(bloom bool) (uint16, bool) {
 
 // tickSculkCatalystBloomTimers 递减幽匿催发体的 bloom 动画计时，到期恢复 bloom=false。
 func (s *Server) tickSculkCatalystBloomTimers() {
-	var expired []containerKey
+	var expiredBuf [8]containerKey
+	expired := expiredBuf[:0]
 	s.sculkMu.Lock()
 	for key, ticks := range s.sculkBloomTimers {
 		if ticks <= 1 {
@@ -2154,7 +2156,7 @@ func (s *Server) tickSculkCatalystCursors() {
 	s.sculkCursors = nil
 	s.sculkCursorsMu.Unlock()
 
-	var remaining []sculkCursorRecord
+	remaining := pending[:0]
 	for _, rec := range pending {
 		dim, ok := world.ParseDimension(rec.Dimension)
 		if !ok || rec.Charge <= 0 {
@@ -2174,7 +2176,7 @@ func (s *Server) tickSculkCatalystCursors() {
 		if decay <= 0 {
 			decay = 1
 		}
-		b := &sculkBloom{
+		b := sculkBloom{
 			s: s, dim: dim, w: w, catalyst: rec.Catalyst, pos: rec.Pos,
 			charge: rec.Charge, update: rec.Update, decay: decay, nilFaces: rec.NilFaces,
 		}

@@ -162,6 +162,9 @@ func f26VehicleRemovePassenger(v *vehicle, player *session) bool {
 
 // f26VehiclePassengerIDs 返回 Set Passengers 的乘客顺序。
 func f26VehiclePassengerIDs(v *vehicle) []int32 {
+	if v == nil || (v.Passenger == nil && v.Passenger2 == nil) {
+		return nil
+	}
 	ids := make([]int32, 0, 2)
 	for _, passenger := range f26VehiclePassengers(v) {
 		if passenger != nil {
@@ -1216,8 +1219,15 @@ func (s *Server) minecartRailAt(w *world.World, v *vehicle) (railInfo, bool) {
 	for i := 0; i < count; i++ {
 		y := levels[i]
 		state := w.BlockAtNoLoad(x, y, z)
-		name, props, ok := registry.StateProps(state)
+		if state == world.AirBlock {
+			continue
+		}
+		name, ok := registry.BlockNameByState(state)
 		if !ok || !isRailBlockName(name) {
+			continue
+		}
+		_, props, ok := registry.StateProps(state)
+		if !ok {
 			continue
 		}
 		return railInfo{
@@ -1512,6 +1522,9 @@ func (m *mob) removePassenger(player *session) bool {
 // 或独占访问 mob。
 func mobPassengerIDs(m *mob) []int32 {
 	if m == nil {
+		return nil
+	}
+	if m.Passenger == nil && m.Passenger2 == nil && m.Passenger3 == nil && m.Passenger4 == nil && len(m.MobPassengers) == 0 {
 		return nil
 	}
 	ids := make([]int32, 0, mobMaxPassengerSlots)
@@ -2263,6 +2276,9 @@ func boatTurnInput(v *vehicle) float32 {
 
 // boatWaterSurfaceOffset 返回船浮在水面时的相对 Y 目标偏移。
 func boatWaterSurfaceOffset(waterState uint16) float64 {
+	if waterState == world.WaterBlock {
+		return 8.0/9.0 - 0.1
+	}
 	_, props, ok := registry.StateProps(waterState)
 	if !ok {
 		return 0.78
@@ -2864,7 +2880,7 @@ func (s *Server) tickVehicles(players []*session) {
 		broadcastPlayers := players
 		if broadcastPlayers == nil {
 			broadcastPlayers = s.playerSnapshot()
-		} else {
+		} else if !allJoinedSessions(broadcastPlayers) {
 			filtered := make([]*session, 0, len(broadcastPlayers))
 			for _, p := range broadcastPlayers {
 				if p != nil && p.isJoined() {
@@ -2890,7 +2906,7 @@ func (s *Server) tickVehicles(players []*session) {
 		broadcastPlayers := players
 		if broadcastPlayers == nil {
 			broadcastPlayers = s.playerSnapshot()
-		} else {
+		} else if !allJoinedSessions(broadcastPlayers) {
 			filtered := make([]*session, 0, len(broadcastPlayers))
 			for _, p := range broadcastPlayers {
 				if p != nil && p.isJoined() {
@@ -2961,4 +2977,13 @@ func tickMountedMobWaterBuoyancy(w *world.World, m *mob) bool {
 		return math.Abs(dy) > 1e-9
 	}
 	return false
+}
+
+func allJoinedSessions(players []*session) bool {
+	for _, p := range players {
+		if p == nil || !p.isJoined() {
+			return false
+		}
+	}
+	return true
 }
