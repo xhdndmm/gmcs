@@ -2742,6 +2742,11 @@ func (s *Server) tickVehicles(players []*session) {
 				if m == nil || m.Dead || m.Dim != v.Dim {
 					continue
 				}
+				if m.X+0.3 <= box.MinX || m.X-0.3 >= box.MaxX ||
+					m.Z+0.3 <= box.MinZ || m.Z-0.3 >= box.MaxZ ||
+					m.Y+1.95 <= box.MinY || m.Y >= box.MaxY {
+					continue
+				}
 				if !f26VehicleBoxesOverlap(box, mobBox(m.X, m.Y, m.Z)) {
 					continue
 				}
@@ -2788,6 +2793,9 @@ func (s *Server) tickVehicles(players []*session) {
 		box := vehicleBox(v)
 		for _, other := range s.vehicles {
 			if other == nil || other.ID <= v.ID || other.Dim != v.Dim {
+				continue
+			}
+			if math.Abs(other.X-v.X) > 2.5 || math.Abs(other.Z-v.Z) > 2.5 || math.Abs(other.Y-v.Y) > 2.5 {
 				continue
 			}
 			if !f26VehicleBoxesOverlap(box, vehicleBox(other)) {
@@ -2840,8 +2848,22 @@ func (s *Server) tickVehicles(players []*session) {
 		}
 	}
 	s.entityMu.Unlock()
-	for _, push := range mobPushes {
-		s.broadcastToNearby(push.dim, push.packet, push.x, push.z, s.playerSnapshot())
+	if len(mobPushes) > 0 {
+		broadcastPlayers := players
+		if broadcastPlayers == nil {
+			broadcastPlayers = s.playerSnapshot()
+		} else {
+			filtered := make([]*session, 0, len(broadcastPlayers))
+			for _, p := range broadcastPlayers {
+				if p != nil && p.isJoined() {
+					filtered = append(filtered, p)
+				}
+			}
+			broadcastPlayers = filtered
+		}
+		for _, push := range mobPushes {
+			s.broadcastToNearby(push.dim, push.packet, push.x, push.z, broadcastPlayers)
+		}
 	}
 	for _, push := range playerPushes {
 		push.player.tryWrite(protocol.EncodeEntityVelocity(push.player.entityID, push.dx, 0, push.dz))
@@ -2852,15 +2874,29 @@ func (s *Server) tickVehicles(players []*session) {
 			s.updateDetectorRail(w, press)
 		}
 	}
-	for _, gone := range destroyed {
-		s.closeEntityContainer(gone.dim, gone.id)
-		if gone.passenger != nil {
-			gone.passenger.setPlayerPosition(gone.x, gone.y+0.7, gone.z, gone.passenger.pitchOrZero(), 0)
-			gone.passenger.resetMovementState()
-			gone.passenger.resyncPosition()
-			s.broadcastToNearby(gone.dim, protocol.EncodeSetPassengers(gone.id, nil), gone.x, gone.z, s.playerSnapshot())
+	if len(destroyed) > 0 {
+		broadcastPlayers := players
+		if broadcastPlayers == nil {
+			broadcastPlayers = s.playerSnapshot()
+		} else {
+			filtered := make([]*session, 0, len(broadcastPlayers))
+			for _, p := range broadcastPlayers {
+				if p != nil && p.isJoined() {
+					filtered = append(filtered, p)
+				}
+			}
+			broadcastPlayers = filtered
 		}
-		s.broadcastToNearby(gone.dim, protocol.EncodeRemoveEntities([]int32{gone.id}), gone.x, gone.z, s.playerSnapshot())
+		for _, gone := range destroyed {
+			s.closeEntityContainer(gone.dim, gone.id)
+			if gone.passenger != nil {
+				gone.passenger.setPlayerPosition(gone.x, gone.y+0.7, gone.z, gone.passenger.pitchOrZero(), 0)
+				gone.passenger.resetMovementState()
+				gone.passenger.resyncPosition()
+				s.broadcastToNearby(gone.dim, protocol.EncodeSetPassengers(gone.id, nil), gone.x, gone.z, broadcastPlayers)
+			}
+			s.broadcastToNearby(gone.dim, protocol.EncodeRemoveEntities([]int32{gone.id}), gone.x, gone.z, broadcastPlayers)
+		}
 	}
 	for _, prime := range tntPrimes {
 		if s.tntsEnabled {

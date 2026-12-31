@@ -6,6 +6,7 @@ package server
 
 import (
 	"math"
+	"sync"
 	"time"
 
 	"gmcs/internal/config"
@@ -142,10 +143,40 @@ func slimeBlockBounceVelocity(vy float64, suppressBounce bool) float64 {
 	return -vy * slimeBlockLivingBounce
 }
 
+var (
+	physicsBlockCacheOnce sync.Once
+	slimeBlockStateMin    uint16
+	slimeBlockStateMax    uint16
+	slimeBlockStateValid  bool
+	canGlideThroughTable  [65536]bool
+)
+
+func initPhysicsBlockCache() {
+	physicsBlockCacheOnce.Do(func() {
+		if id, err := registry.BlockStateID("minecraft:slime_block"); err == nil {
+			if r, ok := registry.BlockStateRangeOf(id); ok {
+				slimeBlockStateMin, slimeBlockStateMax, slimeBlockStateValid = r.Start, r.End, true
+			} else {
+				slimeBlockStateMin, slimeBlockStateMax, slimeBlockStateValid = id, id, true
+			}
+		}
+		for st := 0; st < len(canGlideThroughTable); st++ {
+			name, ok := registry.BlockNameByState(uint16(st))
+			if !ok {
+				continue
+			}
+			blockID, ok := registry.StaticEntryID("minecraft:block", name)
+			if ok && registry.BlockInTag("minecraft:can_glide_through", blockID) {
+				canGlideThroughTable[st] = true
+			}
+		}
+	})
+}
+
 // isSlimeBlockState 报告方块状态是否为黏液块。
 func (s *Server) isSlimeBlockState(state uint16) bool {
-	name, ok := s.blockNameOf(state)
-	return ok && name == "minecraft:slime_block"
+	initPhysicsBlockCache()
+	return slimeBlockStateValid && state >= slimeBlockStateMin && state <= slimeBlockStateMax
 }
 
 // slimeBlockLandingBounce 返回玩家落在黏液块顶面时应反弹的垂直速度。
@@ -1286,15 +1317,8 @@ func (s *Server) ageFrostWalkerIce(key containerKey) int32 {
 // canGlideThroughBlock 报告方块是否属于 1.21.11 #minecraft:can_glide_through 标签
 // （普通藤蔓、缠怨藤、垂泪藤、洞穴藤蔓）：鞘翅滑翔穿过这类方块时不中断滑翔。
 func canGlideThroughBlock(state uint16) bool {
-	name, ok := registry.BlockNameByState(state)
-	if !ok {
-		return false
-	}
-	blockID, ok := registry.StaticEntryID("minecraft:block", name)
-	if !ok {
-		return false
-	}
-	return registry.BlockInTag("minecraft:can_glide_through", blockID)
+	initPhysicsBlockCache()
+	return canGlideThroughTable[state]
 }
 
 // feetOnClimbableForPhysics 在滑翔状态下放行 #minecraft:can_glide_through 方块。

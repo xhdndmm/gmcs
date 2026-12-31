@@ -5,8 +5,6 @@
 package server
 
 import (
-	"math"
-
 	"gmcs/internal/world"
 )
 
@@ -41,7 +39,28 @@ func (s *Server) tickCreeperAvoidCats(w *world.World, m *mob, stats mobStats) (m
 // 也不为每只猫单独执行 A* 寻路。调用方必须持有 entityMu。
 func (s *Server) nearestCreeperFelineLocked(source *mob) *mob {
 	var nearest *mob
-	bestDistance := mobCreeperAvoidCatRange
+	bestDistSq := mobCreeperAvoidCatRange * mobCreeperAvoidCatRange
+	if idx := s.ensureMobQueryIndexLocked(); idx != nil {
+		for _, kind := range [2]mobKind{mobCat, mobOcelot} {
+			if int(kind) >= len(idx.kindBuckets) {
+				continue
+			}
+			for _, candidate := range idx.kindBuckets[kind] {
+				if candidate == nil || candidate == source || candidate.Dead ||
+					candidate.Dim != source.Dim || candidate.Kind != kind ||
+					!s.mobQueryStillPresentLocked(candidate) {
+					continue
+				}
+				dx, dz := candidate.X-source.X, candidate.Z-source.Z
+				distSq := dx*dx + dz*dz
+				if distSq <= bestDistSq {
+					bestDistSq = distSq
+					nearest = candidate
+				}
+			}
+		}
+		return nearest
+	}
 	for _, candidate := range s.mobs {
 		if candidate == nil || candidate == source || candidate.Dead || candidate.Dim != source.Dim {
 			continue
@@ -49,9 +68,10 @@ func (s *Server) nearestCreeperFelineLocked(source *mob) *mob {
 		if candidate.Kind != mobCat && candidate.Kind != mobOcelot {
 			continue
 		}
-		distance := math.Hypot(candidate.X-source.X, candidate.Z-source.Z)
-		if distance <= bestDistance {
-			bestDistance = distance
+		dx, dz := candidate.X-source.X, candidate.Z-source.Z
+		distSq := dx*dx + dz*dz
+		if distSq <= bestDistSq {
+			bestDistSq = distSq
 			nearest = candidate
 		}
 	}

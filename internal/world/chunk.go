@@ -374,26 +374,32 @@ func (c *Chunk) SampleSectionStates(sectionIndex int, coords *[3][3]int) [3]uint
 
 // SetBlockState 设置世界坐标处的方块状态；越界时忽略。
 func (c *Chunk) SetBlockState(x, y, z int, state uint16) {
+	c.SetBlockStateSwap(x, y, z, state)
+}
+
+// SetBlockStateSwap 在单次加锁内读取旧状态并写入新状态，返回旧状态与是否发生变化。
+func (c *Chunk) SetBlockStateSwap(x, y, z int, state uint16) (uint16, bool) {
 	if x < 0 || x >= SectionSize || z < 0 || z >= SectionSize {
-		return
+		return AirBlock, false
 	}
 	sectionIndex, ok := SectionIndex(y)
 	if !ok {
-		return
+		return AirBlock, false
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	s := c.sections[sectionIndex]
 	if s == nil {
 		if state == AirBlock {
-			return // 全空气 section 保持 nil
+			return AirBlock, false // 全空气 section 保持 nil
 		}
 		s = &section{}
 		c.sections[sectionIndex] = s
 	}
 	localY := y - (WorldMinY + sectionIndex*SectionSize)
-	if !s.setBlock(blockIndex(x, localY, z), state) {
-		return
+	old, changed := s.swapBlock(blockIndex(x, localY, z), state)
+	if !changed {
+		return old, false
 	}
 	c.revision++
 	if c.heights != nil {
@@ -401,6 +407,7 @@ func (c *Chunk) SetBlockState(x, y, z int, state uint16) {
 		c.heights.top[column] = 0
 		c.heights.solid[column] = 0
 	}
+	return old, true
 }
 
 // setBlockStateDirect 是生成期的无锁写入：调用方必须保证区块尚未发布
@@ -882,7 +889,7 @@ func appendSectionWithBiomes(dst []byte, s *section, encodedBiomes []byte) []byt
 	// Block count 为大端 short。
 	dst = append(dst, byte(blockCount>>8), byte(blockCount))
 
-	dst = appendBlockStates(dst, storage)
+	dst = appendBlockStatesChecked(dst, storage, blockCount == 0 || blockCount == SectionVolume)
 	return append(dst, encodedBiomes...)
 }
 
@@ -956,18 +963,29 @@ func appendBiomeUniform(dst []byte, biome uint16) []byte {
 
 // majorityBiome 返回网格中出现次数最多的群系（并列取先出现者）。
 func majorityBiome(grid [16]uint16) uint16 {
-	best, bestCount := grid[0], 0
-	for i, id := range grid {
-		count := 0
-		for _, other := range grid {
-			if other == id {
-				count++
+	var vals [16]uint16
+	var counts [16]uint8
+	unique := 0
+	for _, id := range grid {
+		found := false
+		for i := 0; i < unique; i++ {
+			if vals[i] == id {
+				counts[i]++
+				found = true
+				break
 			}
 		}
-		if count > bestCount {
-			best, bestCount = id, count
+		if !found {
+			vals[unique] = id
+			counts[unique] = 1
+			unique++
 		}
-		_ = i
+	}
+	best, bestCount := vals[0], counts[0]
+	for i := 1; i < unique; i++ {
+		if counts[i] > bestCount {
+			best, bestCount = vals[i], counts[i]
+		}
 	}
 	return best
 }
@@ -984,6 +1002,10 @@ func majorityBiome(grid [16]uint16) uint16 {
 // 调色板索引按网络位宽（4–8 位）重新紧密打包；
 // 调色板超过 256 项（bits == 16）时使用全局调色板（15 位、每 long 独立）。
 func appendBlockStates(dst []byte, storage *sectionStorage) []byte {
+	return appendBlockStatesChecked(dst, storage, true)
+}
+
+func appendBlockStatesChecked(dst []byte, storage *sectionStorage, mayBeUniform bool) []byte {
 	if storage == nil || storage.bits == 0 {
 		// 单值调色板。
 		state := AirBlock
@@ -994,10 +1016,12 @@ func appendBlockStates(dst []byte, storage *sectionStorage) []byte {
 		return protocol.AppendVarInt(dst, int32(state))
 	}
 	// 紧凑存储可能包含历史遗留的未使用条目（如被完全覆盖的空气）：
-	// 打包条目全部相同时按单值调色板发送，省去 2 KiB 数据数组。
-	if state, uniform := storage.uniformState(); uniform {
-		dst = append(dst, 0x00)
-		return protocol.AppendVarInt(dst, int32(state))
+	// 仅当区段可能全同（全空气或全非空气）时再扫描校验，跳过混合区段的全表扫描。
+	if mayBeUniform {
+		if state, uniform := storage.uniformState(); uniform {
+			dst = append(dst, 0x00)
+			return protocol.AppendVarInt(dst, int32(state))
+		}
 	}
 	if storage.bits == 16 {
 		// 全局调色板：直接使用全局方块状态 ID（15 位、每 long 独立打包，

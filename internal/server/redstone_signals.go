@@ -226,7 +226,7 @@ func (s *Server) blockOwnSignal(w *world.World, pos [3]int, state uint16, dir st
 	}
 	switch {
 	case name == wireName:
-		power := wirePowerOf(state)
+		power, _ := parseIntProp(props, "power")
 		if power == 0 || dir == "down" {
 			return 0
 		}

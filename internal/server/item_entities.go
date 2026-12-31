@@ -305,6 +305,9 @@ func (s *Server) itemHazardState(state uint16) bool {
 // itemDestroyedByHazard 报告掉落物在当前方块状态中是否会被销毁：
 // 防火物品免疫岩浆/火/灵魂火，但仍会被仙人掌销毁。
 func (s *Server) itemDestroyedByHazard(state uint16, stack item.Stack) bool {
+	if state == world.AirBlock {
+		return false
+	}
 	name, ok := s.blockNameOf(state)
 	if !ok {
 		return false
@@ -612,7 +615,13 @@ func (s *Server) tickItems(players []*session) {
 		}
 	}
 	// 拾取检查：每个存活玩家一帧内可拾取多个掉落物（仅同维度）。
-	if len(s.items) > 0 {
+	// 复用 2×2 空间分桶索引，把 O(players × items) 降至 O(players × local_items)。
+	if len(s.items) > 0 && len(players) > 0 {
+		if !mergeIndexBuilt {
+			s.rebuildItemMergeIndex()
+			mergeIndexBuilt = true
+		}
+		itemBuckets := s.tickScratch.itemBuckets
 		for _, player := range players {
 			if !player.isJoined() || player.isDead() {
 				continue
@@ -624,31 +633,41 @@ func (s *Server) tickItems(players []*session) {
 			}
 			playerDim := player.dimensionID()
 			px, py, pz, _, _ := player.playerPosition()
-			for id, e := range s.items {
-				if e.PickupDelayTicks > 0 || e.Dim != playerDim {
-					continue
-				}
-				if math.Abs(e.X-px) > itemPickupRange || math.Abs(e.Z-pz) > itemPickupRange {
-					continue
-				}
-				if e.Y < py-itemPickupVerticalRange || e.Y > py+itemPickupVerticalRange {
-					continue
-				}
-				remaining, changed := player.inventory.Add(e.Stack)
-				added := e.Stack.Count - remaining
-				if added <= 0 {
-					continue
-				}
-				pickups = append(pickups, itemPickup{
-					player: player, entityID: id, itemID: e.Stack.ItemID,
-					x: e.X, y: e.Y, z: e.Z, added: added, slots: changed,
-				})
-				if remaining == 0 {
-					delete(s.items, id)
-					removals = append(removals, id)
-				} else {
-					e.Stack.Count = remaining
-					updates = append(updates, protocol.EncodeEntityMetadataItem(e.ID, e.Stack.AppendSlot(nil)))
+			bcx, bcz := entityBucketCoord(px), entityBucketCoord(pz)
+			for dx := -1; dx <= 1; dx++ {
+				for dz := -1; dz <= 1; dz++ {
+					bucket := itemBuckets[entityBucketKey(playerDim, bcx+dx, bcz+dz)]
+					for _, e := range bucket {
+						id := e.ID
+						if _, stillPresent := s.items[id]; !stillPresent {
+							continue
+						}
+						if e.PickupDelayTicks > 0 || e.Dim != playerDim {
+							continue
+						}
+						if math.Abs(e.X-px) > itemPickupRange || math.Abs(e.Z-pz) > itemPickupRange {
+							continue
+						}
+						if e.Y < py-itemPickupVerticalRange || e.Y > py+itemPickupVerticalRange {
+							continue
+						}
+						remaining, changed := player.inventory.Add(e.Stack)
+						added := e.Stack.Count - remaining
+						if added <= 0 {
+							continue
+						}
+						pickups = append(pickups, itemPickup{
+							player: player, entityID: id, itemID: e.Stack.ItemID,
+							x: e.X, y: e.Y, z: e.Z, added: added, slots: changed,
+						})
+						if remaining == 0 {
+							delete(s.items, id)
+							removals = append(removals, id)
+						} else {
+							e.Stack.Count = remaining
+							updates = append(updates, protocol.EncodeEntityMetadataItem(e.ID, e.Stack.AppendSlot(nil)))
+						}
+					}
 				}
 			}
 		}

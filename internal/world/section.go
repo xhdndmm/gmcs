@@ -26,9 +26,15 @@ func (s *section) blockState(index int) uint16 {
 
 // setBlock 写入 section 内局部索引处的方块状态，返回状态是否发生变化。
 func (s *section) setBlock(index int, state uint16) bool {
+	_, changed := s.swapBlock(index, state)
+	return changed
+}
+
+// swapBlock 写入 section 内局部索引处的方块状态，返回旧状态与是否发生变化。
+func (s *section) swapBlock(index int, state uint16) (uint16, bool) {
 	previous := s.storage.at(index)
 	if previous == state {
-		return false
+		return previous, false
 	}
 	if previous == AirBlock {
 		s.nonAir++
@@ -39,10 +45,10 @@ func (s *section) setBlock(index int, state uint16) bool {
 		// 挖空后回退为零值（全空气）存储，释放位流数组；
 		// 后续写入会自动重建，语义与全空气一致。
 		s.storage = sectionStorage{}
-		return true
+		return previous, true
 	}
 	s.storage.set(index, state)
-	return true
+	return previous, true
 }
 
 // sectionStorage 是 section 方块状态的紧凑存储。
@@ -64,6 +70,8 @@ type sectionStorage struct {
 	uniform uint16
 	// bits 是每个条目的位宽（0/1/2/4/8/16）。
 	bits uint8
+	// lastIdx 缓存上次命中的调色板下标（落入结构体尾部填充字节，0 内存增量）。
+	lastIdx uint8
 }
 
 // allAir 报告存储是否表示全空气。
@@ -137,13 +145,19 @@ func (st *sectionStorage) set(i int, value uint16) {
 		// uniform 升级为两位调色板（1 位/方块 = 512 字节）。
 		st.palette = []uint16{st.uniform, value}
 		st.bits = 1
+		st.lastIdx = 1
 		st.data = make([]uint64, SectionVolume/64)
 		st.setWord(i, 1)
 	case 16:
 		st.setWord(i, int(value))
 	default:
+		if idx := int(st.lastIdx); idx < len(st.palette) && st.palette[idx] == value {
+			st.setWord(i, idx)
+			return
+		}
 		for index, entry := range st.palette {
 			if entry == value {
+				st.lastIdx = uint8(index)
 				st.setWord(i, index)
 				return
 			}
@@ -151,6 +165,7 @@ func (st *sectionStorage) set(i int, value uint16) {
 		if len(st.palette) < 1<<uint(st.bits) {
 			index := len(st.palette)
 			st.palette = append(st.palette, value)
+			st.lastIdx = uint8(index)
 			st.setWord(i, index)
 			return
 		}
@@ -212,21 +227,23 @@ func (st *sectionStorage) grow() {
 			}
 		}
 		if usedCount < 256 {
-			remap := make([]int, 256)
-			compacted := make([]uint16, 0, usedCount)
+			var remap [256]uint8
+			compacted := st.palette[:0]
 			for index, state := range st.palette {
 				if used[index] {
-					remap[index] = len(compacted)
+					remap[index] = uint8(len(compacted))
 					compacted = append(compacted, state)
 				}
 			}
-			for i := 0; i < SectionVolume; i++ {
-				position := i * 8
-				word := position >> 6
-				shift := uint(position & 63)
-				st.data[word] = st.data[word]&^(uint64(0xFF)<<shift) | uint64(remap[st.wordAt(i)])<<shift
+			for w, word := range st.data {
+				var out uint64
+				for shift := uint(0); shift < 64; shift += 8 {
+					out |= uint64(remap[byte(word>>shift)]) << shift
+				}
+				st.data[w] = out
 			}
 			st.palette = compacted
+			st.lastIdx = 0
 			return
 		}
 		data := make([]uint64, SectionVolume*16/64)

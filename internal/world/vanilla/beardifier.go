@@ -152,7 +152,7 @@ func (b *Beardifier) Offset(x, y, z int) float64 {
 		aboveGround := y - rigid.groundY
 		switch rigid.adjKind {
 		case beardAdjBury:
-			if dx >= 6 || dz >= 6 {
+			if dx >= 6 || dz >= 6 || aboveGround <= -12 || aboveGround >= 12 {
 				continue
 			}
 			result += beardBurialOffset(float64(dx), float64(aboveGround)/2, float64(dz))
@@ -163,6 +163,9 @@ func (b *Beardifier) Offset(x, y, z int) float64 {
 			result += beardKernelOffset(dx, dy, dz, aboveGround) * 0.8
 		case beardAdjEncapsulate:
 			dy := max(0, max(rigid.box.MinY-y, y-rigid.box.MaxY))
+			if dy >= 12 {
+				continue
+			}
 			result += beardBurialOffset(float64(dx)/2, float64(dy)/2, float64(dz)/2) * 0.8
 		}
 	}
@@ -177,6 +180,9 @@ func (b *Beardifier) Offset(x, y, z int) float64 {
 			continue
 		}
 		dy := y - piece.MinY
+		if dy < -beardKernelRadius || dy >= beardKernelRadius {
+			continue
+		}
 		result += beardKernelOffset(dx, dy, dz, dy) * 0.4
 	}
 	return result
@@ -192,6 +198,24 @@ func beardBurialOffset(x, y, z float64) float64 {
 // beardKernelOffset 对应 eud.a(int,int,int,int)。height 是用于计算
 // 垂直衰减的距离；dy 是核函数查表使用的 y 偏移。两者在 beard_thin 中
 // 相同，在 beard_box 中不同。
+var beardKernelTable = func() [beardKernelSize * beardKernelSize * beardKernelSize]float32 {
+	var table [beardKernelSize * beardKernelSize * beardKernelSize]float32
+	for z := 0; z < beardKernelSize; z++ {
+		dz := z - beardKernelRadius
+		dz2 := float64(dz * dz)
+		for x := 0; x < beardKernelSize; x++ {
+			dx := x - beardKernelRadius
+			dx2 := float64(dx * dx)
+			base := (z*beardKernelSize + x) * beardKernelSize
+			for y := 0; y < beardKernelSize; y++ {
+				kernelY := float64(y-beardKernelRadius) + 0.5
+				table[base+y] = float32(math.Exp(-(dx2 + kernelY*kernelY + dz2) / 16))
+			}
+		}
+	}
+	return table
+}()
+
 func beardKernelOffset(dx, dy, dz, height int) float64 {
 	x := dx + beardKernelRadius
 	y := dy + beardKernelRadius
@@ -200,12 +224,7 @@ func beardKernelOffset(dx, dy, dz, height int) float64 {
 		return 0
 	}
 	d := float64(height) + 0.5
-	// 核函数查表的 +0.5 落在 dy 轴上（eud.h 的初始化把 0.5 加在查表
-	// 索引最内层的坐标上），不是 height 轴；beard_box 中两者不同。
-	kernelY := float64(dy) + 0.5
-	// 原版把核函数表初始化为 float[]，因此这里也要先截断到 float32，
-	// 否则在密度符号附近会出现与官方不同的舍入结果。
-	kernel := float64(float32(math.Exp(-(float64(dx*dx) + kernelY*kernelY + float64(dz*dz)) / 16)))
+	kernel := float64(beardKernelTable[(z*beardKernelSize+x)*beardKernelSize+y])
 	factor := -d * invSqrtApprox((float64(dx*dx)+d*d+float64(dz*dz))/2) / 2
 	return factor * kernel
 }

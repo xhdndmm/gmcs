@@ -29,7 +29,10 @@ func ParsePlayerPosition(packet []byte) (x, y, z float64, onGround bool, err err
 		return 0, 0, 0, false, fmt.Errorf("truncated player position packet")
 	}
 	flags := packet[offset]
-	return x, y, z, flags&0x01 != 0, validFinite(x, y, z)
+	if !isFinite(x) || !isFinite(y) || !isFinite(z) {
+		return 0, 0, 0, false, fmt.Errorf("non-finite coordinate")
+	}
+	return x, y, z, flags&0x01 != 0, nil
 }
 
 // ParsePlayerPositionRotation 解析 Player Position and Rotation（0x1E）包。
@@ -57,8 +60,8 @@ func ParsePlayerPositionRotation(packet []byte) (x, y, z float64, yaw, pitch flo
 		return 0, 0, 0, 0, 0, false, fmt.Errorf("truncated player position rotation packet")
 	}
 	flags := packet[offset]
-	if err := validFinite(x, y, z, float64(yaw), float64(pitch)); err != nil {
-		return 0, 0, 0, 0, 0, false, err
+	if !isFinite(x) || !isFinite(y) || !isFinite(z) || !isFinite(float64(yaw)) || !isFinite(float64(pitch)) {
+		return 0, 0, 0, 0, 0, false, fmt.Errorf("non-finite coordinate")
 	}
 	return x, y, z, yaw, pitch, flags&0x01 != 0, nil
 }
@@ -82,18 +85,13 @@ func ParsePlayerRotation(packet []byte) (yaw, pitch float32, onGround bool, err 
 		return 0, 0, false, fmt.Errorf("truncated player rotation packet")
 	}
 	flags := packet[offset]
-	if err := validFinite(float64(yaw), float64(pitch)); err != nil {
-		return 0, 0, false, err
+	if !isFinite(float64(yaw)) || !isFinite(float64(pitch)) {
+		return 0, 0, false, fmt.Errorf("non-finite coordinate")
 	}
 	return yaw, pitch, flags&0x01 != 0, nil
 }
 
-// validFinite 拒绝 NaN/Inf 坐标。
-func validFinite(values ...float64) error {
-	for _, value := range values {
-		if math.IsNaN(value) || math.IsInf(value, 0) {
-			return fmt.Errorf("non-finite coordinate")
-		}
-	}
-	return nil
+// isFinite 报告浮点坐标是否为有限值（非 NaN/Inf），避免变参切片逃逸。
+func isFinite(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0)
 }

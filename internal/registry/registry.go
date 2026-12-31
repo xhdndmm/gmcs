@@ -143,16 +143,38 @@ func (r ToolRule) Matches(state uint16) bool {
 	return false
 }
 
+var maxStackSizeTable = sync.OnceValue(func() []int32 {
+	byID := itemNamesByID()
+	maxID := int32(-1)
+	for id := range byID {
+		if id > maxID {
+			maxID = id
+		}
+	}
+	if maxID < 0 {
+		return nil
+	}
+	table := make([]int32, maxID+1)
+	for i := range table {
+		table[i] = 64
+	}
+	for id, name := range byID {
+		if id >= 0 {
+			if size, ok := MaxStackSizes[name]; ok && size > 0 {
+				table[id] = size
+			}
+		}
+	}
+	return table
+})
+
 // MaxStackSize 返回物品的堆叠上限（未收录的物品按 64 处理）。
 func MaxStackSize(itemID int32) int32 {
-	name, ok := ItemName(itemID)
-	if !ok {
+	table := maxStackSizeTable()
+	if itemID < 0 || int(itemID) >= len(table) {
 		return 64
 	}
-	if size, ok := MaxStackSizes[name]; ok && size > 0 {
-		return size
-	}
-	return 64
+	return table[itemID]
 }
 
 // MaxDamage 返回物品的耐久上限；不可损坏物品返回 false。
@@ -241,12 +263,7 @@ var cachedTags = sync.OnceValue(func() []RegistryTags {
 // ChatTypeID 返回同步注册表 minecraft:chat_type 的数字 ID（0 起）。
 // chat_type 不参与静态注册表 protocol_id，而是按客户端数据包顺序分配。
 func ChatTypeID(name string) (int32, bool) {
-	for index, entry := range syncEntries["minecraft:chat_type"] {
-		if entry == name {
-			return int32(index), true
-		}
-	}
-	return 0, false
+	return SyncEntryID("minecraft:chat_type", name)
 }
 
 // staticIndex 是 StaticEntryIDs 的查询副本（注册表名 → 条目 → ID）。

@@ -383,17 +383,25 @@ func scanRegionUsedInto(header []byte, fileSize int64, dst []bool) ([]bool, uint
 
 // findFreeSectors 在 used 中寻找第一个连续 count 个空闲扇区；找不到返回 -1。
 func findFreeSectors(used []bool, count int) int {
-	for start := headerSectors; start+count <= len(used); start++ {
-		free := true
+	return findFreeSectorsFrom(used, headerSectors, count)
+}
+
+func findFreeSectorsFrom(used []bool, startFrom, count int) int {
+	if startFrom < headerSectors {
+		startFrom = headerSectors
+	}
+	for start := startFrom; start+count <= len(used); {
+		hit := -1
 		for i := 0; i < count; i++ {
 			if used[start+i] {
-				free = false
+				hit = i
 				break
 			}
 		}
-		if free {
+		if hit < 0 {
 			return start
 		}
+		start += hit + 1
 	}
 	return -1
 }
@@ -506,12 +514,16 @@ func saveRegion(path string, payloads map[int][]byte) error {
 		writes = make([]regionWrite, 0, len(slots))
 	}
 	bufPos := 0
+	firstFree := headerSectors
 	for _, slot := range slots {
 		payload := payloads[slot]
 		total := 1 + len(payload)
 		stored := 4 + total
 		sectorCount := (stored + sectorSize - 1) / sectorSize
-		start := findFreeSectors(used, sectorCount)
+		for firstFree < len(used) && used[firstFree] {
+			firstFree++
+		}
+		start := findFreeSectorsFrom(used, firstFree, sectorCount)
 		if start < 0 {
 			start = int(nextSector)
 			nextSector += uint32(sectorCount)
@@ -611,23 +623,27 @@ func SavePayloads(dir string, payloads map[ChunkPos][]byte) error {
 		}
 		slots[regionSlot(pos.X, pos.Z)] = payload
 	}
-	byRegion := make(map[string]map[int][]byte, len(byCoord))
-	paths := make([]string, 0, len(byCoord))
+	type regionJob struct {
+		path  string
+		slots map[int][]byte
+	}
+	jobList := make([]regionJob, 0, len(byCoord))
 	for rc, slots := range byCoord {
-		path := filepath.Join(dir, fmt.Sprintf("r.%d.%d.mca", rc.x, rc.z))
-		byRegion[path] = slots
-		paths = append(paths, path)
+		jobList = append(jobList, regionJob{
+			path:  filepath.Join(dir, fmt.Sprintf("r.%d.%d.mca", rc.x, rc.z)),
+			slots: slots,
+		})
 	}
 	// 固定顺序便于诊断；并行只改变 I/O 调度，不改变每个区域的内容。
-	sort.Strings(paths)
-	if len(paths) == 1 {
-		return saveRegion(paths[0], byRegion[paths[0]])
+	sort.Slice(jobList, func(i, j int) bool { return jobList[i].path < jobList[j].path })
+	if len(jobList) == 1 {
+		return saveRegion(jobList[0].path, jobList[0].slots)
 	}
 	workers := maxConcurrentRegionSaves
-	if workers > len(paths) {
-		workers = len(paths)
+	if workers > len(jobList) {
+		workers = len(jobList)
 	}
-	jobs := make(chan string)
+	jobs := make(chan regionJob)
 	var wg sync.WaitGroup
 	var errMu sync.Mutex
 	var firstErr error
@@ -635,8 +651,8 @@ func SavePayloads(dir string, payloads map[ChunkPos][]byte) error {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for path := range jobs {
-				if err := saveRegion(path, byRegion[path]); err != nil {
+			for job := range jobs {
+				if err := saveRegion(job.path, job.slots); err != nil {
 					errMu.Lock()
 					if firstErr == nil {
 						firstErr = err
@@ -646,8 +662,8 @@ func SavePayloads(dir string, payloads map[ChunkPos][]byte) error {
 			}
 		}()
 	}
-	for _, path := range paths {
-		jobs <- path
+	for _, job := range jobList {
+		jobs <- job
 	}
 	close(jobs)
 	wg.Wait()
@@ -670,7 +686,7 @@ func encodeChunkPayloadInto(chunk *Chunk, dst []byte) []byte {
 	var uniformVals [SectionCount]uint16
 	for i, s := range chunk.sections {
 		if s != nil && !s.storage.allAir() {
-			sz, val, isUniform := compactSectionSizeChecked(&s.storage)
+			sz, val, isUniform := compactSectionSizeCheckedOpt(&s.storage, s.nonAir == 0 || s.nonAir == SectionVolume)
 			size += sz
 			if isUniform {
 				uniformMask |= 1 << uint(i)
@@ -1015,11 +1031,17 @@ func compactSectionSize(st *sectionStorage) int {
 }
 
 func compactSectionSizeChecked(st *sectionStorage) (int, uint16, bool) {
+	return compactSectionSizeCheckedOpt(st, true)
+}
+
+func compactSectionSizeCheckedOpt(st *sectionStorage, mayBeUniform bool) (int, uint16, bool) {
 	if st.bits == 0 {
 		return 1 + uvarintSize(uint64(st.uniform)), st.uniform, true
 	}
-	if state, uniform := st.uniformState(); uniform {
-		return 1 + uvarintSize(uint64(state)), state, true
+	if mayBeUniform {
+		if state, uniform := st.uniformState(); uniform {
+			return 1 + uvarintSize(uint64(state)), state, true
+		}
 	}
 	if st.bits == 16 {
 		return 1 + SectionVolume*2, 0, false

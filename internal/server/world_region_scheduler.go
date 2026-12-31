@@ -452,6 +452,39 @@ func (s *RegionScheduler) Reconcile(active map[world.Dimension][]world.ChunkPos)
 	return stats
 }
 
+type regionDrainBuf struct {
+	tasks []RegionTask
+}
+
+func (s *RegionScheduler) getDrainBuf() *regionDrainBuf {
+	if v := s.drainPool.Get(); v != nil {
+		b := v.(*regionDrainBuf)
+		b.tasks = b.tasks[:0]
+		return b
+	}
+	return &regionDrainBuf{}
+}
+
+func (s *RegionScheduler) putDrainBuf(b *regionDrainBuf) {
+	if b == nil {
+		return
+	}
+	if cap(b.tasks) > 0 {
+		clear(b.tasks[:cap(b.tasks)])
+		b.tasks = b.tasks[:0]
+	}
+	s.drainPool.Put(b)
+}
+
+func runRegionTickSafe(r *TickRegion, inbound []RegionTask, tickFn func(region *TickRegion, inbound []RegionTask)) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			slog.Error("region worker panic recovered", "region", r.ID, "dim", r.Dim, "panic", rec)
+		}
+	}()
+	tickFn(r, inbound)
+}
+
 // TickAll 并行执行所有活跃区域的单帧 Tick，并在进入 tickFn 前取出各区域邮箱内的入站任务。
 func (s *RegionScheduler) TickAll(ctx context.Context, tickFn func(region *TickRegion, inbound []RegionTask)) RegionTickReport {
 	s.mu.RLock()
@@ -463,37 +496,16 @@ func (s *RegionScheduler) TickAll(ctx context.Context, tickFn func(region *TickR
 	if n == 0 || tickFn == nil {
 		return RegionTickReport{}
 	}
-	getBuf := func() []RegionTask {
-		if v := s.drainPool.Get(); v != nil {
-			return (*v.(*[]RegionTask))[:0]
-		}
-		return nil
-	}
-	putBuf := func(buf []RegionTask) {
-		if cap(buf) == 0 {
-			return
-		}
-		clear(buf[:cap(buf)])
-		b := buf[:0]
-		s.drainPool.Put(&b)
-	}
 	if n == 1 || workers <= 1 {
 		var report RegionTickReport
-		buf := getBuf()
+		buf := s.getDrainBuf()
 		for _, r := range regions {
 			if ctx != nil && ctx.Err() != nil {
 				break
 			}
-			inbound := r.mailbox.Drain(buf, 0)
+			inbound := r.mailbox.Drain(buf.tasks, 0)
 			start := time.Now()
-			func() {
-				defer func() {
-					if rec := recover(); rec != nil {
-						slog.Error("region worker panic recovered", "region", r.ID, "dim", r.Dim, "panic", rec)
-					}
-				}()
-				tickFn(r, inbound)
-			}()
+			runRegionTickSafe(r, inbound, tickFn)
 			elapsed := time.Since(start).Nanoseconds()
 			r.LastTickNanos.Store(elapsed)
 			r.TickCount.Add(1)
@@ -503,9 +515,9 @@ func (s *RegionScheduler) TickAll(ctx context.Context, tickFn func(region *TickR
 			if elapsed > report.MaxRegionNanos {
 				report.MaxRegionNanos = elapsed
 			}
-			buf = inbound[:0]
+			buf.tasks = inbound[:0]
 		}
-		putBuf(buf)
+		s.putDrainBuf(buf)
 		return report
 	}
 
@@ -527,7 +539,7 @@ func (s *RegionScheduler) TickAll(ctx context.Context, tickFn func(region *TickR
 			localSum     int64
 			localMax     int64
 		)
-		buf := getBuf()
+		buf := s.getDrainBuf()
 		for {
 			if ctx != nil && ctx.Err() != nil {
 				break
@@ -537,16 +549,9 @@ func (s *RegionScheduler) TickAll(ctx context.Context, tickFn func(region *TickR
 				break
 			}
 			r := regions[idx]
-			inbound := r.mailbox.Drain(buf, 0)
+			inbound := r.mailbox.Drain(buf.tasks, 0)
 			start := time.Now()
-			func() {
-				defer func() {
-					if rec := recover(); rec != nil {
-						slog.Error("region worker panic recovered", "region", r.ID, "dim", r.Dim, "panic", rec)
-					}
-				}()
-				tickFn(r, inbound)
-			}()
+			runRegionTickSafe(r, inbound, tickFn)
 			elapsed := time.Since(start).Nanoseconds()
 			r.LastTickNanos.Store(elapsed)
 			r.TickCount.Add(1)
@@ -556,9 +561,9 @@ func (s *RegionScheduler) TickAll(ctx context.Context, tickFn func(region *TickR
 			if elapsed > localMax {
 				localMax = elapsed
 			}
-			buf = inbound[:0]
+			buf.tasks = inbound[:0]
 		}
-		putBuf(buf)
+		s.putDrainBuf(buf)
 		if localCount > 0 {
 			count.Add(localCount)
 			drained.Add(localDrained)

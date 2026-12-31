@@ -5,7 +5,8 @@
 package server
 
 import (
-	"sort"
+	"cmp"
+	"slices"
 	"strconv"
 	"sync"
 
@@ -406,16 +407,14 @@ func (s *Server) tickRedstoneOnce() {
 	if s.redstoneTickCount%20 == 0 {
 		s.pruneTorchTogglesLocked()
 	}
-	type scheduledFire struct {
-		key      scheduledTickKey
-		order    int64
-		priority int
-	}
 	now := s.redstoneTickCount
-	var fires []scheduledFire
+	firesBuf := acquireRedstoneFireBuf()
+	fires := firesBuf.items[:0]
 	if bucket := s.redstoneBuckets[now]; len(bucket) > 0 {
 		delete(s.redstoneBuckets, now)
-		fires = make([]scheduledFire, 0, len(bucket))
+		if cap(fires) < len(bucket) {
+			fires = make([]scheduledFire, 0, len(bucket))
+		}
 		for _, key := range bucket {
 			due, ok := s.redstoneDue[key]
 			if !ok || due != now {
@@ -441,28 +440,9 @@ func (s *Server) tickRedstoneOnce() {
 		}
 	}
 	// 原版同一 tick 的计划刻按优先级再按调度顺序执行；必须显式排序。
-	sort.SliceStable(fires, func(i, j int) bool {
-		if fires[i].priority != fires[j].priority {
-			return fires[i].priority < fires[j].priority
-		}
-		if fires[i].order != fires[j].order {
-			return fires[i].order < fires[j].order
-		}
-		a, b := fires[i].key, fires[j].key
-		if a.dim != b.dim {
-			return a.dim < b.dim
-		}
-		if a.x != b.x {
-			return a.x < b.x
-		}
-		if a.y != b.y {
-			return a.y < b.y
-		}
-		if a.z != b.z {
-			return a.z < b.z
-		}
-		return a.kind < b.kind
-	})
+	if len(fires) > 1 {
+		slices.SortStableFunc(fires, compareScheduledFire)
+	}
 	if len(fires) > maxScheduledTicksPerTick {
 		// 超出单 tick 预算的到期计划刻重新挂回下一 tick 桶（保留原优先级与调度序号）。
 		s.ensureRedstoneMapsLocked()
@@ -485,6 +465,61 @@ func (s *Server) tickRedstoneOnce() {
 	for _, fire := range fires {
 		s.fireRedstoneTick(fire.key)
 	}
+	firesBuf.items = fires[:0]
+	releaseRedstoneFireBuf(firesBuf)
+}
+
+type scheduledFire struct {
+	key      scheduledTickKey
+	order    int64
+	priority int
+}
+
+type scheduledFireBuf struct {
+	items []scheduledFire
+}
+
+var redstoneFirePool sync.Pool
+
+func acquireRedstoneFireBuf() *scheduledFireBuf {
+	if v := redstoneFirePool.Get(); v != nil {
+		return v.(*scheduledFireBuf)
+	}
+	return &scheduledFireBuf{}
+}
+
+func releaseRedstoneFireBuf(b *scheduledFireBuf) {
+	if b == nil {
+		return
+	}
+	if cap(b.items) > maxScheduledTicksPerTick*2 {
+		b.items = nil
+	} else {
+		b.items = b.items[:0]
+	}
+	redstoneFirePool.Put(b)
+}
+
+func compareScheduledFire(a, b scheduledFire) int {
+	if c := cmp.Compare(a.priority, b.priority); c != 0 {
+		return c
+	}
+	if c := cmp.Compare(a.order, b.order); c != 0 {
+		return c
+	}
+	if c := cmp.Compare(a.key.dim, b.key.dim); c != 0 {
+		return c
+	}
+	if c := cmp.Compare(a.key.x, b.key.x); c != 0 {
+		return c
+	}
+	if c := cmp.Compare(a.key.y, b.key.y); c != 0 {
+		return c
+	}
+	if c := cmp.Compare(a.key.z, b.key.z); c != 0 {
+		return c
+	}
+	return cmp.Compare(a.key.kind, b.key.kind)
 }
 
 // fireRedstoneTick 触发到期计划刻：先验证当前方块类型仍与计划刻类型一致
@@ -738,16 +773,50 @@ func (s *Server) redstonePropagationOrigins(w *world.World, pos [3]int) [][3]int
 	return nil
 }
 
+type wireNetworkScratch struct {
+	visited    map[[3]int]bool
+	network    [][3]int
+	queue      [][3]int
+	power      map[[3]int]int
+	dirtyQueue [][3]int
+	inDirty    map[[3]int]bool
+}
+
+var wireNetworkScratchPool = sync.Pool{
+	New: func() any {
+		return &wireNetworkScratch{
+			visited:    make(map[[3]int]bool, 32),
+			network:    make([][3]int, 0, 32),
+			queue:      make([][3]int, 0, 32),
+			power:      make(map[[3]int]int, 32),
+			dirtyQueue: make([][3]int, 0, 32),
+			inDirty:    make(map[[3]int]bool, 32),
+		}
+	},
+}
+
 // recomputeWireNetworks 重算包含种子的红石线网络：线间传播迭代至收敛，
 // 变化的状态批量写回并广播。返回发生变化的线位置。
 func (s *Server) recomputeWireNetworks(w *world.World, dim world.Dimension, seeds [][3]int) [][3]int {
 	if len(seeds) == 0 {
 		return nil
 	}
+	sc := wireNetworkScratchPool.Get().(*wireNetworkScratch)
+	defer func() {
+		clear(sc.visited)
+		clear(sc.power)
+		clear(sc.inDirty)
+		sc.network = sc.network[:0]
+		sc.queue = sc.queue[:0]
+		sc.dirtyQueue = sc.dirtyQueue[:0]
+		if cap(sc.network) <= 4096 && cap(sc.queue) <= 4096 && cap(sc.dirtyQueue) <= 4096 {
+			wireNetworkScratchPool.Put(sc)
+		}
+	}()
 	// BFS 收集网络（六向连通 + 原版 getIncomingWireSignal 的上下跨格关系）。
-	visited := make(map[[3]int]bool, len(seeds))
-	network := make([][3]int, 0, len(seeds))
-	queue := make([][3]int, 0, len(seeds))
+	visited := sc.visited
+	network := sc.network[:0]
+	queue := sc.queue[:0]
 	for _, seed := range seeds {
 		if visited[seed] {
 			continue
@@ -773,17 +842,17 @@ func (s *Server) recomputeWireNetworks(w *world.World, dim world.Dimension, seed
 			queue = append(queue, nb)
 		}
 	}
+	sc.network = network
+	sc.queue = queue
 	if len(network) == 0 {
 		return nil
 	}
 
 	// 初始值：外部电源（相邻方块发射值，红石线按原版在查询中返回 0）。
-	power := make(map[[3]int]int, len(network))
-	inNetwork := make(map[[3]int]struct{}, len(network))
-	dirtyQueue := make([][3]int, 0, len(network))
-	inDirty := make(map[[3]int]bool, len(network))
+	power := sc.power
+	dirtyQueue := sc.dirtyQueue[:0]
+	inDirty := sc.inDirty
 	for _, point := range network {
-		inNetwork[point] = struct{}{}
 		p := s.wireExternalPower(w, point)
 		power[point] = p
 		if p > 1 {
@@ -800,7 +869,8 @@ func (s *Server) recomputeWireNetworks(w *world.World, dim world.Dimension, seed
 	for head := 0; head < len(dirtyQueue); head++ {
 		point := dirtyQueue[head]
 		inDirty[point] = false
-		if _, ok := inNetwork[point]; !ok {
+		curPower, ok := power[point]
+		if !ok {
 			continue
 		}
 		incoming := 0
@@ -838,11 +908,11 @@ func (s *Server) recomputeWireNetworks(w *world.World, dim world.Dimension, seed
 		if incoming > 0 {
 			incoming--
 		}
-		if incoming > power[point] {
+		if incoming > curPower {
 			power[point] = incoming
 			if incoming > 1 {
 				for _, nb := range s.wireNetworkNeighborsInto(w, point, nbBuf[:0]) {
-					if _, exists := inNetwork[nb]; exists && !inDirty[nb] {
+					if _, exists := power[nb]; exists && !inDirty[nb] {
 						inDirty[nb] = true
 						dirtyQueue = append(dirtyQueue, nb)
 					}
@@ -850,6 +920,7 @@ func (s *Server) recomputeWireNetworks(w *world.World, dim world.Dimension, seed
 			}
 		}
 	}
+	sc.dirtyQueue = dirtyQueue
 
 	// 写回变化：超大范围红石网络走延迟光照队列，避免逐格同步 BFS 与刷屏 Light Update。
 	var changed [][3]int

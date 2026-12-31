@@ -200,7 +200,7 @@ func (s *Server) updateTripwireAt(w *world.World, dim world.Dimension, pos [3]in
 	}
 	powered := false
 	for _, cell := range line.wires {
-		if s.countEntitiesInPlateBox(dim, tripwireBox(cell[0], cell[1], cell[2]), false) > 0 {
+		if s.countEntitiesInPlateBoxLimit(dim, tripwireBox(cell[0], cell[1], cell[2]), false, 1) > 0 {
 			powered = true
 			break
 		}

@@ -30,6 +30,12 @@ type regionBatchTask struct {
 	fn    func(session *Router, idx int)
 }
 
+var regionBatchTaskPool = sync.Pool{
+	New: func() any {
+		return &regionBatchTask{}
+	},
+}
+
 // regionWorkerPool 是跨区块复用的有界区块生成工作池：
 //   - 每个常驻工作协程持有一份温热的 Router 会话（复用 Evaluator/Aquifer/BiomeSource 缓冲），
 //     消除原先每个区块 3 次临时起停 goroutine 池与反复 NewSession/ReleaseSession 的开销；
@@ -137,10 +143,10 @@ func (p *regionWorkerPool) runBatch(caller *Router, count int, fn func(session *
 	tasksCh := p.tasks
 	p.mu.Unlock()
 
-	task := &regionBatchTask{
-		count: int32(count),
-		fn:    fn,
-	}
+	task := regionBatchTaskPool.Get().(*regionBatchTask)
+	task.count = int32(count)
+	task.next.Store(0)
+	task.fn = fn
 
 	// 非阻塞派发最多 helpers 个协作名额；若池中协程已被其他并发调用占满，
 	// 当前调用方仍会在下方循环里窃取剩余项，绝不死锁。
@@ -163,6 +169,8 @@ func (p *regionWorkerPool) runBatch(caller *Router, count int, fn func(session *
 		fn(caller, idx)
 	}
 	task.wg.Wait()
+	task.fn = nil
+	regionBatchTaskPool.Put(task)
 
 	p.mu.Lock()
 	p.active--
@@ -315,14 +323,24 @@ func (r *Router) GenerateRegion(minChunkX, minChunkZ, width, height int, withStr
 		// 其 3*dx+dz <= -1），与逐块 (x,z) 递增顺序逐方块完全一致。
 		minWave := 3*(minChunkX-1) + (minChunkZ - 1)
 		maxWave := 3*(minChunkX+width) + (minChunkZ + height)
-		var waveKeys []chunkCoord
-		for wave := minWave; wave <= maxWave; wave++ {
-			waveKeys = waveKeys[:0]
-			for _, key := range featKeys {
-				if 3*key.x+key.z == wave {
-					waveKeys = append(waveKeys, key)
-				}
-			}
+		numWaves := maxWave - minWave + 1
+		counts := make([]int, numWaves)
+		for _, key := range featKeys {
+			counts[3*key.x+key.z-minWave]++
+		}
+		offsets := make([]int, numWaves+1)
+		for i, c := range counts {
+			offsets[i+1] = offsets[i] + c
+		}
+		ordered := make([]chunkCoord, len(featKeys))
+		copy(counts, offsets[:numWaves])
+		for _, key := range featKeys {
+			w := 3*key.x + key.z - minWave
+			ordered[counts[w]] = key
+			counts[w]++
+		}
+		for w := 0; w < numWaves; w++ {
+			waveKeys := ordered[offsets[w]:offsets[w+1]]
 			if len(waveKeys) == 0 {
 				continue
 			}

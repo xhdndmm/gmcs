@@ -56,17 +56,32 @@ func (s *Server) nearestPiglinHuntPreyLocked(source *mob) *mob {
 	if source.PiglinHuntCooldown > 0 {
 		return nil
 	}
+	idx := s.ensureMobQueryIndexLocked()
 	// 附近成年猪灵仍处于 HUNTED_RECENTLY 时不同时开始新狩猎。
-	for _, other := range s.mobs {
-		if other == nil || other == source || other.Dead || other.Kind != mobPiglin ||
-			other.Baby || other.Dim != source.Dim {
-			continue
+	if idx != nil && int(mobPiglin) < len(idx.kindBuckets) {
+		for _, other := range idx.kindBuckets[mobPiglin] {
+			if other == nil || other == source || other.Dead || other.Kind != mobPiglin ||
+				other.Baby || other.Dim != source.Dim || other.PiglinHuntCooldown <= 0 ||
+				!s.mobQueryStillPresentLocked(other) {
+				continue
+			}
+			dx, dz := other.X-source.X, other.Z-source.Z
+			if dx*dx+dz*dz <= 100 {
+				return nil
+			}
 		}
-		if math.Hypot(other.X-source.X, other.Z-source.Z) <= 10 && other.PiglinHuntCooldown > 0 {
-			return nil
+	} else {
+		for _, other := range s.mobs {
+			if other == nil || other == source || other.Dead || other.Kind != mobPiglin ||
+				other.Baby || other.Dim != source.Dim || other.PiglinHuntCooldown <= 0 {
+				continue
+			}
+			dx, dz := other.X-source.X, other.Z-source.Z
+			if dx*dx+dz*dz <= 100 {
+				return nil
+			}
 		}
 	}
-	idx := s.ensureMobQueryIndexLocked()
 	var candidates []*mob
 	if idx != nil && int(mobHoglin) < len(idx.kindBuckets) {
 		candidates = idx.kindBuckets[mobHoglin]
@@ -96,14 +111,29 @@ func (s *Server) nearestPiglinHuntPreyLocked(source *mob) *mob {
 		cooldown := 600 + int(s.nextInt(1801))
 		source.PiglinHuntCooldown = cooldown
 		// broadcastAngerTarget：8 格内成年猪灵共享目标与狩猎冷却。
-		for _, other := range s.mobs {
-			if other == nil || other == source || other.Dead || other.Kind != mobPiglin ||
-				other.Baby || other.Dim != source.Dim {
-				continue
+		if idx != nil && int(mobPiglin) < len(idx.kindBuckets) {
+			for _, other := range idx.kindBuckets[mobPiglin] {
+				if other == nil || other == source || other.Dead || other.Kind != mobPiglin ||
+					other.Baby || other.Dim != source.Dim || !s.mobQueryStillPresentLocked(other) {
+					continue
+				}
+				dx, dz := other.X-source.X, other.Z-source.Z
+				if dx*dx+dz*dz <= 64 {
+					other.PiglinHuntTargetID = best.ID
+					other.PiglinHuntCooldown = 600 + int(s.nextInt(1801))
+				}
 			}
-			if math.Hypot(other.X-source.X, other.Z-source.Z) <= 8 {
-				other.PiglinHuntTargetID = best.ID
-				other.PiglinHuntCooldown = 600 + int(s.nextInt(1801))
+		} else {
+			for _, other := range s.mobs {
+				if other == nil || other == source || other.Dead || other.Kind != mobPiglin ||
+					other.Baby || other.Dim != source.Dim {
+					continue
+				}
+				dx, dz := other.X-source.X, other.Z-source.Z
+				if dx*dx+dz*dz <= 64 {
+					other.PiglinHuntTargetID = best.ID
+					other.PiglinHuntCooldown = 600 + int(s.nextInt(1801))
+				}
 			}
 		}
 	}

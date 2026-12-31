@@ -7,6 +7,7 @@ package world
 import (
 	"encoding/binary"
 	"fmt"
+	"math/bits"
 	"sync"
 
 	"gmcs/internal/protocol"
@@ -44,8 +45,8 @@ type chunkLight struct {
 	// 这种情况下宁可下次加载重算，也不持久化过期光照。
 	settledRevision uint64
 
-	dirtySky   map[int]struct{}
-	dirtyBlock map[int]struct{}
+	dirtySky   uint32
+	dirtyBlock uint32
 }
 
 // lightProperty 是方块状态的光照属性。
@@ -146,10 +147,8 @@ func (c *Chunk) computeLocalLight() {
 	defer c.mu.RUnlock()
 
 	light := &chunkLight{
-		sky:        make([]byte, lightSectionsStored*lightSectionValues),
-		ready:      true,
-		dirtySky:   make(map[int]struct{}),
-		dirtyBlock: make(map[int]struct{}),
+		sky:   make([]byte, lightSectionsStored*lightSectionValues),
+		ready: true,
 	}
 
 	// 天空光按列向下计算。顶部全透明段直接按整段填充 0xFF，避免对
@@ -436,10 +435,8 @@ func (c *Chunk) setLight(sky bool, x, y, z int, value uint8) bool {
 		return false
 	}
 	data := c.light.block
-	dirty := c.light.dirtyBlock
 	if sky {
 		data = c.light.sky
-		dirty = c.light.dirtySky
 	} else if data == nil {
 		data = make([]byte, lightSectionsStored*lightSectionValues)
 		c.light.block = data
@@ -457,7 +454,12 @@ func (c *Chunk) setLight(sky bool, x, y, z int, value uint8) bool {
 	setLightArray(data, x, y, z, value)
 	section, ok := SectionIndex(y)
 	if ok {
-		dirty[section] = struct{}{}
+		bit := uint32(1) << uint(section)
+		if sky {
+			c.light.dirtySky |= bit
+		} else {
+			c.light.dirtyBlock |= bit
+		}
 	}
 	return true
 }
@@ -466,7 +468,7 @@ func (c *Chunk) setLight(sky bool, x, y, z int, value uint8) bool {
 func (c *Chunk) HasPendingLight() bool {
 	c.lightMu.RLock()
 	defer c.lightMu.RUnlock()
-	return c.light != nil && (len(c.light.dirtySky) > 0 || len(c.light.dirtyBlock) > 0)
+	return c.light != nil && (c.light.dirtySky != 0 || c.light.dirtyBlock != 0)
 }
 
 // takeLightDirty 取出待发送的光照 section 集合并清空。返回按 section 排序。
@@ -478,24 +480,21 @@ func (c *Chunk) takeLightDirty() (sky, block []int) {
 	}
 	sky = sortedLightSections(c.light.dirtySky)
 	block = sortedLightSections(c.light.dirtyBlock)
-	if len(c.light.dirtySky) > 0 {
-		clear(c.light.dirtySky)
-	}
-	if len(c.light.dirtyBlock) > 0 {
-		clear(c.light.dirtyBlock)
-	}
+	c.light.dirtySky = 0
+	c.light.dirtyBlock = 0
 	return sky, block
 }
 
-func sortedLightSections(set map[int]struct{}) []int {
-	if len(set) == 0 {
+func sortedLightSections(mask uint32) []int {
+	if mask == 0 {
 		return nil
 	}
-	result := make([]int, 0, len(set))
-	for section := range set {
+	result := make([]int, 0, bits.OnesCount32(mask))
+	for mask != 0 {
+		section := bits.TrailingZeros32(mask)
 		result = append(result, section)
+		mask &= mask - 1
 	}
-	sortInts(result)
 	return result
 }
 
@@ -705,9 +704,9 @@ func appendLightFields(dst []byte, skyMask, blockMask, emptySky, emptyBlock uint
 // 区块指针从 World.chunks 快照读取；区块被卸载时指针仍然有效，写入一个
 // 已卸载区块的光照数组不会影响世界数据，下一次重新加载会重新计算。
 type lightUpdater struct {
-	w       *World
-	current ChunkPos
-	chunk   *Chunk
+	w          *World
+	cachePos   [4]ChunkPos
+	cacheChunk [4]*Chunk
 	// removeQueue 是待清除的旧光照单元（FIFO，保证按 BFS 层级由高到低清空，
 	// 避免 LIFO 先弹出低亮度单元误把同层未清空的高亮度邻居当边界重播种）；
 	// queue 是待传播的新光照单元（FIFO，queueHead 为下一个未处理位置）。
@@ -741,8 +740,10 @@ var lightUpdaterPool = sync.Pool{
 func acquireLightUpdater(w *World, pos ChunkPos, chunk *Chunk) *lightUpdater {
 	u := lightUpdaterPool.Get().(*lightUpdater)
 	u.w = w
-	u.current = pos
-	u.chunk = chunk
+	u.cacheChunk = [4]*Chunk{}
+	slot := (pos.X & 1) | ((pos.Z & 1) << 1)
+	u.cachePos[slot] = pos
+	u.cacheChunk[slot] = chunk
 	u.removeQueue = u.removeQueue[:0]
 	u.removeHead = 0
 	u.queue = u.queue[:0]
@@ -756,8 +757,8 @@ func releaseLightUpdater(u *lightUpdater) {
 		return
 	}
 	u.w = nil
-	u.chunk = nil
-	u.current = ChunkPos{}
+	u.cacheChunk = [4]*Chunk{}
+	u.cachePos = [4]ChunkPos{}
 	if cap(u.removeQueue) > 32768 {
 		u.removeQueue = nil
 	} else {
@@ -980,8 +981,9 @@ func (w *World) PendingLightUpdates() int {
 
 func (u *lightUpdater) chunkAt(x, z int) *Chunk {
 	pos := ChunkPos{X: floorDiv(x, SectionSize), Z: floorDiv(z, SectionSize)}
-	if u.chunk != nil && pos == u.current {
-		return u.chunk
+	slot := (pos.X & 1) | ((pos.Z & 1) << 1)
+	if chunk := u.cacheChunk[slot]; chunk != nil && u.cachePos[slot] == pos {
+		return chunk
 	}
 	u.w.mu.RLock()
 	chunk := u.w.chunks[pos]
@@ -989,7 +991,8 @@ func (u *lightUpdater) chunkAt(x, z int) *Chunk {
 	// 不在这里调用 EnsureLight：区块可能刚发布、本地光照还在加载 worker
 	// 计算，同步补算会把整个邻域的光照成本拖进 Tick 线程。未就绪区块的
 	// setLight 会安全返回 false，等 seedChunkBoundaryLight 完成后再传播。
-	u.current, u.chunk = pos, chunk
+	u.cachePos[slot] = pos
+	u.cacheChunk[slot] = chunk
 	return chunk
 }
 
@@ -1127,9 +1130,9 @@ func (u *lightUpdater) stepBudget(budget int) int {
 		used++
 	}
 	if u.done() {
-		u.removeQueue = nil
+		u.removeQueue = u.removeQueue[:0]
 		u.removeHead = 0
-		u.queue = nil
+		u.queue = u.queue[:0]
 		u.queueHead = 0
 	}
 	return used
@@ -1235,8 +1238,6 @@ func decodeChunkLight(payload []byte, offset int, chunk *Chunk) (int, error) {
 		block:           block,
 		ready:           true,
 		settledRevision: chunk.revision,
-		dirtySky:        make(map[int]struct{}),
-		dirtyBlock:      make(map[int]struct{}),
 	}
 	chunk.lightMu.Unlock()
 	// 已从磁盘恢复：标记一次性初始化已完成，避免 EnsureLight 重新计算。

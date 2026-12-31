@@ -6,6 +6,7 @@ package server
 
 import (
 	"math"
+	"sync"
 
 	"gmcs/internal/config"
 	"gmcs/internal/item"
@@ -497,8 +498,60 @@ func goatRamEvent(m *mob, status uint8) pendingPacket {
 
 // goatRamSound 生成一次山羊冲撞音效包（实体音效，音量与音高为 1）；
 // 注册表缺失该音效时返回 false。
+var (
+	mobAISoundCacheOnce      sync.Once
+	parrotImitationSoundIDs  [mobKindCount]int32
+	wolfShakeSoundID         int32
+	wolfShakeSoundOK         bool
+	goatPrepareRamSoundID    int32
+	goatPrepareRamSoundOK    bool
+	goatScreamPrepRamSoundID int32
+	goatScreamPrepRamSoundOK bool
+	goatImpactRamSoundID     int32
+	goatImpactRamSoundOK     bool
+	goatScreamImpRamSoundID  int32
+	goatScreamImpRamSoundOK  bool
+)
+
+func initMobAISoundCache() {
+	mobAISoundCacheOnce.Do(func() {
+		const namePrefix = "minecraft:"
+		for kind := mobKind(0); kind < mobKindCount; kind++ {
+			parrotImitationSoundIDs[kind] = -1
+			name := mobKinds[kind].name
+			if len(name) <= len(namePrefix) || name[:len(namePrefix)] != namePrefix {
+				continue
+			}
+			if id, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.parrot.imitate."+name[len(namePrefix):]); ok {
+				parrotImitationSoundIDs[kind] = id
+			}
+		}
+		wolfShakeSoundID, wolfShakeSoundOK = registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.wolf.shake")
+		goatPrepareRamSoundID, goatPrepareRamSoundOK = registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.goat.prepare_ram")
+		goatScreamPrepRamSoundID, goatScreamPrepRamSoundOK = registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.goat.screaming.prepare_ram")
+		goatImpactRamSoundID, goatImpactRamSoundOK = registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.goat.ram_impact")
+		goatScreamImpRamSoundID, goatScreamImpRamSoundOK = registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.goat.screaming.ram_impact")
+	})
+}
+
+func lookupGoatRamSoundID(name string) (int32, bool) {
+	initMobAISoundCache()
+	switch name {
+	case "minecraft:entity.goat.prepare_ram":
+		return goatPrepareRamSoundID, goatPrepareRamSoundOK
+	case "minecraft:entity.goat.screaming.prepare_ram":
+		return goatScreamPrepRamSoundID, goatScreamPrepRamSoundOK
+	case "minecraft:entity.goat.ram_impact":
+		return goatImpactRamSoundID, goatImpactRamSoundOK
+	case "minecraft:entity.goat.screaming.ram_impact":
+		return goatScreamImpRamSoundID, goatScreamImpRamSoundOK
+	default:
+		return registry.StaticEntryID("minecraft:sound_event", name)
+	}
+}
+
 func goatRamSound(m *mob, name string) (pendingPacket, bool) {
-	soundID, ok := registry.StaticEntryID("minecraft:sound_event", name)
+	soundID, ok := lookupGoatRamSoundID(name)
 	if !ok {
 		return pendingPacket{}, false
 	}
@@ -540,15 +593,23 @@ const (
 // entity.parrot.imitate.<mob> 音效的敌对生物，并返回音效注册表 ID。
 // 调用方必须持有 entityMu（遍历 s.mobs）。
 func (s *Server) parrotImitationSoundLocked(m *mob) (int32, bool) {
+	initMobAISoundCache()
 	bestDistSq := mobParrotImitateRange * mobParrotImitateRange
 	bestID := int32(0)
-	const namePrefix = "minecraft:"
+	bestFound := false
 	for _, candidate := range s.mobs {
 		if candidate == nil || candidate == m || candidate.Dead || candidate.Dim != m.Dim {
 			continue
 		}
+		if candidate.Kind >= mobKindCount {
+			continue
+		}
 		stats := mobKinds[candidate.Kind]
 		if stats.passive && candidate.Kind != mobZombieHorse && candidate.Kind != mobCamelHusk {
+			continue
+		}
+		soundID := parrotImitationSoundIDs[candidate.Kind]
+		if soundID < 0 {
 			continue
 		}
 		dx, dz := candidate.X-m.X, candidate.Z-m.Z
@@ -556,20 +617,9 @@ func (s *Server) parrotImitationSoundLocked(m *mob) (int32, bool) {
 		if distSq > bestDistSq {
 			continue
 		}
-		// 豹猫等没有模仿音效的生物会因注册表查找失败而自然跳过（例如
-		// cave_spider 的原版模仿音效名是 imitate.spider）。
-		name := stats.name
-		if len(name) <= len(namePrefix) || name[:len(namePrefix)] != namePrefix {
-			continue
-		}
-		soundID, ok := registry.StaticEntryID("minecraft:sound_event",
-			"minecraft:entity.parrot.imitate."+name[len(namePrefix):])
-		if !ok {
-			continue
-		}
-		bestDistSq, bestID = distSq, soundID
+		bestDistSq, bestID, bestFound = distSq, soundID, true
 	}
-	return bestID, bestID != 0
+	return bestID, bestFound
 }
 
 // tickParrotImitationLocked 推进鹦鹉的模仿行为：坐下的鹦鹉不模仿
@@ -621,10 +671,11 @@ func (s *Server) tickWolfShakeLocked(w *world.World, m *mob) (mobEnvironment, bo
 	if !m.WolfWet || !mobOnStandableGround(w, m) {
 		return mobEnvironment{}, false
 	}
-	soundID, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.wolf.shake")
-	if !ok {
+	initMobAISoundCache()
+	if !wolfShakeSoundOK {
 		return mobEnvironment{}, false
 	}
+	soundID := wolfShakeSoundID
 	m.WolfWet = false
 	m.WolfShakeCooldown = mobWolfShakeCooldownTicks
 	return mobEnvironment{

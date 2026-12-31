@@ -378,14 +378,31 @@ func FarmlandMoisture(state uint16) (int, bool) {
 	return moisture, true
 }
 
+var farmlandMoistureStates = sync.OnceValue(func() [8]struct {
+	state uint16
+	ok    bool
+} {
+	var table [8]struct {
+		state uint16
+		ok    bool
+	}
+	for m := 0; m < 8; m++ {
+		st, ok := BlockStateWithProps(farmLandBlockName, map[string]string{
+			"moisture": strconv.Itoa(m),
+		})
+		table[m].state = st
+		table[m].ok = ok
+	}
+	return table
+})
+
 // FarmlandStateWithMoisture 返回指定含水量的耕地状态（0..7）。
 func FarmlandStateWithMoisture(moisture int) (uint16, bool) {
 	if moisture < 0 || moisture > 7 {
 		return 0, false
 	}
-	return BlockStateWithProps(farmLandBlockName, map[string]string{
-		"moisture": strconv.Itoa(moisture),
-	})
+	entry := farmlandMoistureStates()[moisture]
+	return entry.state, entry.ok
 }
 
 // farmLandBlockName 是耕地方块名（1.20.5+ 原版类名为 FarmBlock）。
@@ -432,6 +449,11 @@ var stateLookupCache sync.Map
 func stateCacheKey(name string, props map[string]string) string {
 	if len(props) == 0 {
 		return name + "|"
+	}
+	if len(props) == 1 {
+		for k, v := range props {
+			return name + "|" + k + "=" + v
+		}
 	}
 	keys := make([]string, 0, len(props))
 	for key := range props {

@@ -5,8 +5,9 @@
 package server
 
 import (
-	"sort"
+	"slices"
 	"strconv"
+	"sync"
 
 	"gmcs/internal/item"
 	"gmcs/internal/registry"
@@ -491,11 +492,14 @@ func (s *Server) tickFluids() {
 		s.fluidMu.Unlock()
 		return
 	}
-	type scheduledFluid struct {
-		key   scheduledTickKey
-		order int64
-	}
-	fires := make([]scheduledFluid, 0, len(bucket))
+	firesPtr := scheduledFluidPool.Get().(*[]scheduledFluid)
+	fires := (*firesPtr)[:0]
+	defer func() {
+		if cap(fires) <= 4096 {
+			*firesPtr = fires[:0]
+			scheduledFluidPool.Put(firesPtr)
+		}
+	}()
 	for _, key := range bucket {
 		due, ok := s.fluidTicks[key]
 		if !ok || due != now {
@@ -511,25 +515,7 @@ func (s *Server) tickFluids() {
 	}
 	// 原版 LevelTicks 同 tick 按 subTickOrder 结算；必须显式排序，
 	// 否则相同输入可能产生不同的流体传播结果。
-	sort.SliceStable(fires, func(i, j int) bool {
-		if fires[i].order != fires[j].order {
-			return fires[i].order < fires[j].order
-		}
-		a, b := fires[i].key, fires[j].key
-		if a.dim != b.dim {
-			return a.dim < b.dim
-		}
-		if a.x != b.x {
-			return a.x < b.x
-		}
-		if a.y != b.y {
-			return a.y < b.y
-		}
-		if a.z != b.z {
-			return a.z < b.z
-		}
-		return a.kind < b.kind
-	})
+	slices.SortStableFunc(fires, compareScheduledFluid)
 	if len(fires) > maxScheduledTicksPerTick {
 		// 与方块计划刻相同：超出单 tick 预算的到期流体刻保留到下一 tick，
 		// 保持原调度顺序。
@@ -903,7 +889,8 @@ func (s *Server) fluidGetSpreadInto(w *world.World, dim world.Dimension, pos [3]
 			continue
 		}
 		if ctx == nil {
-			ctx = newFluidSpreadContext(s, w)
+			ctx = acquireFluidSpreadContext(s, w)
+			defer releaseFluidSpreadContext(ctx)
 		}
 		distance := 0
 		if !ctx.isHole(target) {
@@ -980,6 +967,59 @@ func (s *Server) fluidSourceNeighborCount(w *world.World, pos [3]int, name strin
 	return count
 }
 
+type scheduledFluid struct {
+	key   scheduledTickKey
+	order int64
+}
+
+var scheduledFluidPool = sync.Pool{
+	New: func() any {
+		s := make([]scheduledFluid, 0, 64)
+		return &s
+	},
+}
+
+func compareScheduledFluid(x, y scheduledFluid) int {
+	if x.order != y.order {
+		if x.order < y.order {
+			return -1
+		}
+		return 1
+	}
+	a, b := x.key, y.key
+	if a.dim != b.dim {
+		if a.dim < b.dim {
+			return -1
+		}
+		return 1
+	}
+	if a.x != b.x {
+		if a.x < b.x {
+			return -1
+		}
+		return 1
+	}
+	if a.y != b.y {
+		if a.y < b.y {
+			return -1
+		}
+		return 1
+	}
+	if a.z != b.z {
+		if a.z < b.z {
+			return -1
+		}
+		return 1
+	}
+	if a.kind < b.kind {
+		return -1
+	}
+	if a.kind > b.kind {
+		return 1
+	}
+	return 0
+}
+
 // fluidSpreadContext 缓存一次扩散计算中的方块状态与“水孔”判定
 // （对应原版 FlowingFluid.SpreadContext）。
 type fluidSpreadContext struct {
@@ -989,7 +1029,16 @@ type fluidSpreadContext struct {
 	isHoles map[[3]int]bool
 }
 
-// newFluidSpreadContext 创建扩散上下文。
+var fluidSpreadCtxPool = sync.Pool{
+	New: func() any {
+		return &fluidSpreadContext{
+			states:  make(map[[3]int]uint16, 32),
+			isHoles: make(map[[3]int]bool, 16),
+		}
+	},
+}
+
+// newFluidSpreadContext 创建扩散上下文（测试兼容入口）。
 func newFluidSpreadContext(s *Server, w *world.World) *fluidSpreadContext {
 	return &fluidSpreadContext{
 		server:  s,
@@ -997,6 +1046,21 @@ func newFluidSpreadContext(s *Server, w *world.World) *fluidSpreadContext {
 		states:  make(map[[3]int]uint16, 32),
 		isHoles: make(map[[3]int]bool, 16),
 	}
+}
+
+func acquireFluidSpreadContext(s *Server, w *world.World) *fluidSpreadContext {
+	ctx := fluidSpreadCtxPool.Get().(*fluidSpreadContext)
+	ctx.server = s
+	ctx.w = w
+	return ctx
+}
+
+func releaseFluidSpreadContext(ctx *fluidSpreadContext) {
+	clear(ctx.states)
+	clear(ctx.isHoles)
+	ctx.server = nil
+	ctx.w = nil
+	fluidSpreadCtxPool.Put(ctx)
 }
 
 // blockState 返回位置状态（带缓存）。

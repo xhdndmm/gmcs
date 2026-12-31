@@ -21,6 +21,7 @@ package world
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -198,10 +199,17 @@ func readRegionJournal(path string) (header []byte, finalSize int64, writes []re
 	if info.Size() > maxRegionJournalSize {
 		return nil, 0, nil, fmt.Errorf("区域日志超过大小上限 %d", maxRegionJournalSize)
 	}
-	data, err := io.ReadAll(io.LimitReader(file, maxRegionJournalSize+1))
-	if err != nil {
+	initCap := int(info.Size())
+	if initCap < 0 {
+		initCap = 0
+	} else if initCap > maxRegionJournalSize {
+		initCap = maxRegionJournalSize
+	}
+	buf := bytes.NewBuffer(make([]byte, 0, initCap+1))
+	if _, err := buf.ReadFrom(io.LimitReader(file, maxRegionJournalSize+1)); err != nil {
 		return nil, 0, nil, err
 	}
+	data := buf.Bytes()
 	if len(data) > maxRegionJournalSize {
 		return nil, 0, nil, fmt.Errorf("区域日志超过大小上限 %d", maxRegionJournalSize)
 	}

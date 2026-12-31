@@ -69,7 +69,7 @@ func (p *biomeParameterPoint) distance(target *climateTarget) int64 {
 	g3 := max(p.spans[3].min-target.values[3], target.values[3]-p.spans[3].max, 0)
 	g4 := max(p.spans[4].min-target.values[4], target.values[4]-p.spans[4].max, 0)
 	g5 := max(p.spans[5].min-target.values[5], target.values[5]-p.spans[5].max, 0)
-	return g0*g0 + g1*g1 + g2*g2 + g3*g3 + g4*g4 + g5*g5 + p.offset*p.offset
+	return g0*g0 + g1*g1 + g2*g2 + g3*g3 + g4*g4 + g5*g5 + p.offsetSq
 }
 
 // climateTarget 等价原版 Climate.TargetPoint（量化后的六维坐标）。
@@ -408,7 +408,8 @@ func loadBiomeParameters(fileName string) ([]biomeParameterPoint, error) {
 				{min: record.Depth[0], max: record.Depth[1]},
 				{min: record.Weirdness[0], max: record.Weirdness[1]},
 			},
-			offset: record.Offset,
+			offset:   record.Offset,
+			offsetSq: record.Offset * record.Offset,
 		}
 	}
 	return points, nil
@@ -659,11 +660,15 @@ func (b *BiomeSource) BiomeAt(quartX, quartY, quartZ int) string {
 		set := &b.l1Cache[biomeL1Slot(key)]
 		f := set.flags
 		if f&1 != 0 && set.key0 == key {
-			set.flags = f | 4
+			if f&4 == 0 {
+				set.flags = f | 4
+			}
 			return b.points[set.idx0].biome
 		}
 		if f&2 != 0 && set.key1 == key {
-			set.flags = f &^ 4
+			if f&4 != 0 {
+				set.flags = f &^ 4
+			}
 			return b.points[set.idx1].biome
 		}
 		nodes := b.climateNodes()

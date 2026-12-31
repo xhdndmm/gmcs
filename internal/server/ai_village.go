@@ -95,24 +95,52 @@ func (s *Server) villageGolemSpawnLocked(v *mob) (pendingVillageGolemSpawn, bool
 	if w == nil {
 		return pendingVillageGolemSpawn{}, false
 	}
+	idx := s.ensureMobQueryIndexLocked()
 	villagers := 0
-	for _, other := range s.mobs {
-		if other == nil || other.Dead || other.Kind != mobVillager || other.Dim != v.Dim {
-			continue
+	if idx != nil && int(mobVillager) < len(idx.kindBuckets) {
+		for _, other := range idx.kindBuckets[mobVillager] {
+			if other == nil || other.Dead || other.Kind != mobVillager || other.Dim != v.Dim ||
+				!s.mobQueryStillPresentLocked(other) {
+				continue
+			}
+			if mobWithinVillageBox(v, other, villageGolemVillageRange) {
+				villagers++
+			}
 		}
-		if mobWithinVillageBox(v, other, villageGolemVillageRange) {
-			villagers++
+	} else {
+		for _, other := range s.mobs {
+			if other == nil || other.Dead || other.Kind != mobVillager || other.Dim != v.Dim {
+				continue
+			}
+			if mobWithinVillageBox(v, other, villageGolemVillageRange) {
+				villagers++
+			}
 		}
 	}
 	if villagers < villageGolemMinVillagers {
 		return pendingVillageGolemSpawn{}, false
 	}
-	for _, other := range s.mobs {
-		if other == nil || other.Dead || other.Kind != mobIronGolem || other.Dim != v.Dim {
-			continue
+	const detectRangeSq = villageGolemDetectRange * villageGolemDetectRange
+	if idx != nil && int(mobIronGolem) < len(idx.kindBuckets) {
+		for _, other := range idx.kindBuckets[mobIronGolem] {
+			if other == nil || other.Dead || other.Kind != mobIronGolem || other.Dim != v.Dim ||
+				!s.mobQueryStillPresentLocked(other) {
+				continue
+			}
+			dx, dz := other.X-v.X, other.Z-v.Z
+			if dx*dx+dz*dz <= detectRangeSq {
+				return pendingVillageGolemSpawn{}, false
+			}
 		}
-		if math.Hypot(other.X-v.X, other.Z-v.Z) <= villageGolemDetectRange {
-			return pendingVillageGolemSpawn{}, false
+	} else {
+		for _, other := range s.mobs {
+			if other == nil || other.Dead || other.Kind != mobIronGolem || other.Dim != v.Dim {
+				continue
+			}
+			dx, dz := other.X-v.X, other.Z-v.Z
+			if dx*dx+dz*dz <= detectRangeSq {
+				return pendingVillageGolemSpawn{}, false
+			}
 		}
 	}
 	if !s.villageHasBedAndWorkstationLocked(w, v) {

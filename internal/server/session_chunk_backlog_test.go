@@ -217,7 +217,7 @@ func recordPlayPackets(conn net.Conn, arrivals *playArrivals, done chan<- struct
 func chunkStreamSnapshot(s *session) (queued, sent int) {
 	s.chunkMu.Lock()
 	defer s.chunkMu.Unlock()
-	return len(s.chunkQueue), len(s.sentChunks)
+	return len(s.chunkQueue) - s.chunkQueueHead, len(s.sentChunks)
 }
 
 // waitForChunkStream 轮询区块流送状态直到 cond 成立，返回期间观测到的队列

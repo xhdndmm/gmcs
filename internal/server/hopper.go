@@ -682,13 +682,20 @@ func (s *Server) collectItemEntities(state *hopperState, w *world.World) bool {
 	}
 	pos := state.pos
 	suction := hopperSuctionBox(pos[0], pos[1], pos[2])
-	var candidates []itemCandidate
+	var candBuf [8]itemCandidate
+	candidates := candBuf[:0]
 	s.entityMu.Lock()
+	if len(s.items) == 0 {
+		s.entityMu.Unlock()
+		return false
+	}
 	for id, entity := range s.items {
 		if entity.Dim != state.dim || entity.Stack.IsEmpty() {
 			continue
 		}
-		if !boxesOverlap(suction, itemBoxAt(entity.X, entity.Y, entity.Z)) {
+		if entity.X+itemHalfWidth <= suction.MinX || entity.X-itemHalfWidth >= suction.MaxX ||
+			entity.Z+itemHalfWidth <= suction.MinZ || entity.Z-itemHalfWidth >= suction.MaxZ ||
+			entity.Y+itemHeight <= suction.MinY || entity.Y >= suction.MaxY {
 			continue
 		}
 		candidates = append(candidates, itemCandidate{id: id, x: entity.X, y: entity.Y, z: entity.Z})

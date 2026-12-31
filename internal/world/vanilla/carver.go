@@ -292,11 +292,39 @@ func parseFloatProvider(raw json.RawMessage) (floatProvider, error) {
 }
 
 type carvingContext struct {
-	router  *Router
-	chunk   *GeneratedChunk
-	aquifer *Aquifer
-	mask    []bool
-	water   SurfaceBlock
+	router       *Router
+	chunk        *GeneratedChunk
+	aquifer      *Aquifer
+	mask         []bool
+	canyonWidths []float32
+}
+
+const (
+	carveSkipCave uint8 = iota
+	carveSkipCanyon
+	carveSkipNone
+)
+
+type carveSkipFilter struct {
+	mode         uint8
+	floor        float64
+	minY         int
+	widthFactors []float32
+}
+
+func (f carveSkipFilter) shouldSkip(nx, ny, nz float64, blockY int) bool {
+	switch f.mode {
+	case carveSkipCave:
+		return caveShouldSkip(nx, ny, nz, f.floor)
+	case carveSkipCanyon:
+		index := blockY - f.minY - 1
+		if index < 0 || index >= len(f.widthFactors) {
+			return true
+		}
+		return (nx*nx+nz*nz)*float64(f.widthFactors[index])+ny*ny/6 >= 1
+	default:
+		return false
+	}
 }
 
 var carveMaskPool = sync.Pool{
@@ -322,12 +350,11 @@ func (r *Router) carveChunk(chunk *GeneratedChunk, sampler *ChunkSampler, biomes
 		*maskPtr = mask
 		carveMaskPool.Put(maskPtr)
 	}()
-	context := &carvingContext{
+	context := carvingContext{
 		router:  r,
 		chunk:   chunk,
 		aquifer: sampler.Aquifer(),
 		mask:    mask,
-		water:   SurfaceBlock{Name: "minecraft:water", Properties: map[string]string{"level": "0"}},
 	}
 	random := newWorldgenRandom()
 	for sourceX := chunk.ChunkX - 8; sourceX <= chunk.ChunkX+8; sourceX++ {
@@ -390,9 +417,7 @@ func (c *carvingContext) carveCaveLike(definition carverDefinition, sourceX, sou
 		horizontal := definition.horizontalRadiusMultiplier.sample(random)
 		vertical := definition.verticalRadiusMultiplier.sample(random)
 		floor := definition.floorLevel.sample(random)
-		shouldSkip := func(nx, ny, nz float64, _ int) bool {
-			return caveShouldSkip(nx, ny, nz, float64(floor))
-		}
+		skipFilter := carveSkipFilter{floor: float64(floor)}
 		tunnelCount := 1
 		if random.nextIntBounded(4) == 0 {
 			yScale := definition.yScale.sample(random)
@@ -401,7 +426,7 @@ func (c *carvingContext) carveCaveLike(definition carverDefinition, sourceX, sou
 			// 垂直半径 = 水平半径 * yScale。
 			horizontalRadius := 1.5 + float64(mthSin(math.Pi/2)*roomRadius)
 			verticalRadius := horizontalRadius * float64(yScale)
-			c.carveEllipsoid(x+1, y, z, horizontalRadius, verticalRadius, horizontalRadius, definition, profile.nether, shouldSkip)
+			c.carveEllipsoid(x+1, y, z, horizontalRadius, verticalRadius, horizontalRadius, definition, profile.nether, skipFilter)
 			tunnelCount += random.nextIntBounded(4)
 		}
 		for range tunnelCount {
@@ -411,7 +436,7 @@ func (c *carvingContext) carveCaveLike(definition carverDefinition, sourceX, sou
 			// getRange() 固定为 4：SectionPos.sectionToBlockCoord(4*2-1) = 112。
 			length := 112 - random.nextIntBounded(112/4)
 			seed := random.nextLong()
-			c.carveCaveTunnel(definition, seed, x, y, z, thickness, yaw, pitch, float64(horizontal), float64(vertical), profile.yScale, length, 0, profile.nether, shouldSkip)
+			c.carveCaveTunnel(definition, seed, x, y, z, thickness, yaw, pitch, float64(horizontal), float64(vertical), profile.yScale, length, 0, profile.nether, skipFilter)
 		}
 	}
 }
@@ -445,7 +470,7 @@ func netherCaveThickness(random *worldgenRandom) float32 {
 
 // carveCaveTunnel 对应原版 CaveWorldCarver.createTunnel。
 // 注意：隧道内部的随机流是 RandomSource.create(seed)，即 LegacyRandomSource。
-func (c *carvingContext) carveCaveTunnel(definition carverDefinition, seed int64, x, y, z float64, thickness, yaw, pitch float32, horizontal, vertical, yScale float64, length, start int, nether bool, shouldSkip func(float64, float64, float64, int) bool) {
+func (c *carvingContext) carveCaveTunnel(definition carverDefinition, seed int64, x, y, z float64, thickness, yaw, pitch float32, horizontal, vertical, yScale float64, length, start int, nether bool, skipFilter carveSkipFilter) {
 	random := newLegacyRandom(seed)
 	branchStep := random.nextIntBounded(length/2) + length/4
 	branch := random.nextIntBounded(6) == 0
@@ -477,8 +502,8 @@ func (c *carvingContext) carveCaveTunnel(definition carverDefinition, seed int64
 		if step == branchStep && thickness > 1 {
 			branchSeedA, branchThicknessA, branchSeedB, branchThicknessB := caveBranchParams(random)
 			// 原版递归分支把 yScale 参数固定传 1.0（不是父隧道的 yScale）。
-			c.carveCaveTunnel(definition, branchSeedA, x, y, z, branchThicknessA, yaw-float32(math.Pi/2), pitch/3, horizontal, vertical, 1.0, length, step, nether, shouldSkip)
-			c.carveCaveTunnel(definition, branchSeedB, x, y, z, branchThicknessB, yaw+float32(math.Pi/2), pitch/3, horizontal, vertical, 1.0, length, step, nether, shouldSkip)
+			c.carveCaveTunnel(definition, branchSeedA, x, y, z, branchThicknessA, yaw-float32(math.Pi/2), pitch/3, horizontal, vertical, 1.0, length, step, nether, skipFilter)
+			c.carveCaveTunnel(definition, branchSeedB, x, y, z, branchThicknessB, yaw+float32(math.Pi/2), pitch/3, horizontal, vertical, 1.0, length, step, nether, skipFilter)
 			return
 		}
 		if random.nextIntBounded(4) == 0 {
@@ -487,7 +512,7 @@ func (c *carvingContext) carveCaveTunnel(definition carverDefinition, seed int64
 		if !canReachChunk(c.chunk, x, z, step, length, thickness) {
 			return
 		}
-		c.carveEllipsoid(x, y, z, radiusX, radiusY, radiusZ, definition, nether, shouldSkip)
+		c.carveEllipsoid(x, y, z, radiusX, radiusY, radiusZ, definition, nether, skipFilter)
 	}
 }
 
@@ -530,13 +555,21 @@ func (c *carvingContext) doCarveCanyon(definition carverDefinition, seed int64, 
 	// 原版 CanyonWorldCarver 的宽度因子数组长度是生成器高度
 	// （ChunkGenerator.getGenDepth() = noise_settings.height），
 	// 不是 256 高的区块高度。
-	widthFactors := make([]float32, c.router.setting.Height)
+	if cap(c.canyonWidths) < c.router.setting.Height {
+		c.canyonWidths = make([]float32, c.router.setting.Height)
+	}
+	widthFactors := c.canyonWidths[:c.router.setting.Height]
 	factor := float32(1)
 	for index := range widthFactors {
 		if index == 0 || random.nextIntBounded(definition.shape.widthSmoothness) == 0 {
 			factor = 1 + random.nextFloat()*random.nextFloat()
 		}
 		widthFactors[index] = factor * factor
+	}
+	skipFilter := carveSkipFilter{
+		mode:         carveSkipCanyon,
+		minY:         c.router.setting.MinY,
+		widthFactors: widthFactors,
 	}
 	yawChange, pitchChange := float32(0), float32(0)
 	for step := 0; step < length; step++ {
@@ -560,14 +593,7 @@ func (c *carvingContext) doCarveCanyon(definition carverDefinition, seed int64, 
 		if !canReachChunk(c.chunk, x, z, step, length, thickness) {
 			return
 		}
-		shouldSkip := func(nx, ny, nz float64, blockY int) bool {
-			index := blockY - c.router.setting.MinY - 1
-			if index < 0 || index >= len(widthFactors) {
-				return true
-			}
-			return (nx*nx+nz*nz)*float64(widthFactors[index])+ny*ny/6 >= 1
-		}
-		c.carveEllipsoid(x, y, z, horizontalRadius, verticalRadius, horizontalRadius, definition, false, shouldSkip)
+		c.carveEllipsoid(x, y, z, horizontalRadius, verticalRadius, horizontalRadius, definition, false, skipFilter)
 	}
 }
 
@@ -616,7 +642,24 @@ func canReachChunk(chunk *GeneratedChunk, x, z float64, step, length int, radius
 	return dx*dx+dz*dz-remaining*remaining <= limit*limit
 }
 
-func (c *carvingContext) carveEllipsoid(centerX, centerY, centerZ, radiusX, radiusY, radiusZ float64, definition carverDefinition, nether bool, shouldSkip func(float64, float64, float64, int) bool) {
+func (c *carvingContext) resolveReplaceables(definition carverDefinition, nether bool) (map[string]struct{}, string) {
+	if definition.replaceable == "" {
+		if nether {
+			return c.router.netherCarverReplaceables, ""
+		}
+		return c.router.carverReplaceables, ""
+	}
+	tag := strings.TrimPrefix(definition.replaceable, "#")
+	switch tag {
+	case "minecraft:overworld_carver_replaceables":
+		return c.router.carverReplaceables, ""
+	case "minecraft:nether_carver_replaceables":
+		return c.router.netherCarverReplaceables, ""
+	}
+	return nil, tag
+}
+
+func (c *carvingContext) carveEllipsoid(centerX, centerY, centerZ, radiusX, radiusY, radiusZ float64, definition carverDefinition, nether bool, skipFilter carveSkipFilter) {
 	if radiusX <= 0 || radiusY <= 0 || radiusZ <= 0 {
 		return
 	}
@@ -633,7 +676,16 @@ func (c *carvingContext) carveEllipsoid(centerX, centerY, centerZ, radiusX, radi
 	maxY := min(int(math.Floor(centerY+radiusY))+1, setting.MinY+setting.Height-1-7)
 	minZ := max(c.chunk.MinZ, int(math.Floor(centerZ-radiusZ))-1)
 	maxZ := min(c.chunk.MinZ+15, int(math.Floor(centerZ+radiusZ)))
-	lavaLevel := definition.lavaLevel.resolve(c.router.setting)
+	if minX > maxX || minZ > maxZ || maxY <= minY {
+		return
+	}
+	lavaLevel := definition.lavaLevel.resolve(setting)
+	replaceables, customTag := c.resolveReplaceables(definition, nether)
+	snap := blockInternSnap.Load()
+	entries := snap.entries
+	blocks := c.chunk.blocks
+	mask := c.mask
+	chunkMinY := c.chunk.MinY
 	for x := minX; x <= maxX; x++ {
 		nx := (float64(x) + 0.5 - centerX) / radiusX
 		for z := minZ; z <= maxZ; z++ {
@@ -643,30 +695,43 @@ func (c *carvingContext) carveEllipsoid(centerX, centerY, centerZ, radiusX, radi
 			}
 			for y := maxY; y > minY; y-- {
 				ny := (float64(y) - 0.5 - centerY) / radiusY
-				if shouldSkip(nx, ny, nz, y) {
+				if skipFilter.shouldSkip(nx, ny, nz, y) {
 					continue
 				}
 				index := c.chunk.index(x, y, z)
-				if c.mask[index] {
+				if mask[index] {
 					continue
 				}
-				c.mask[index] = true
-				if !c.carverReplaceable(definition, c.chunk.BlockAt(x, y, z), nether) {
-					continue
+				mask[index] = true
+				id := blocks[index]
+				if int(id) >= len(entries) {
+					snap = blockInternSnap.Load()
+					entries = snap.entries
+				}
+				blockName := entries[id].block.Name
+				if replaceables != nil {
+					if _, ok := replaceables[blockName]; !ok {
+						continue
+					}
+				} else {
+					state, err := registry.BlockStateID(blockName)
+					if err != nil || !registry.BlockTagContains(customTag, state) {
+						continue
+					}
 				}
 				if nether {
 					// 原版 NetherWorldCarver.carveBlock：y <= minY+31 放岩浆，否则放
 					// cave_air（不是普通 air）。cave_air 与 air 的碰撞相同，但方块
 					// 状态会随区块数据下发，二者不能互换。
-					if y <= c.chunk.MinY+31 {
-						c.chunk.SetBlock(x, y, z, SurfaceBlock{Name: "minecraft:lava"})
+					if y <= chunkMinY+31 {
+						c.chunk.SetBlockID(x, y, z, blockIDLava)
 					} else {
-						c.chunk.SetBlock(x, y, z, SurfaceBlock{Name: "minecraft:cave_air"})
+						c.chunk.SetBlockID(x, y, z, blockIDCaveAir)
 					}
 					continue
 				}
 				if y <= lavaLevel {
-					c.chunk.SetBlock(x, y, z, SurfaceBlock{Name: "minecraft:lava"})
+					c.chunk.SetBlockID(x, y, z, blockIDLava)
 					continue
 				}
 				kind, defaultBlock := c.aquifer.ComputeSubstance(x, y, z, 0)
@@ -675,11 +740,11 @@ func (c *carvingContext) carveEllipsoid(centerX, centerY, centerZ, radiusX, radi
 				}
 				switch kind {
 				case fluidWater:
-					c.chunk.SetBlock(x, y, z, c.water)
+					c.chunk.SetBlockID(x, y, z, blockIDWaterLevel0)
 				case fluidLava:
-					c.chunk.SetBlock(x, y, z, SurfaceBlock{Name: "minecraft:lava"})
+					c.chunk.SetBlockID(x, y, z, blockIDLava)
 				default:
-					c.chunk.SetBlock(x, y, z, SurfaceBlock{Name: "minecraft:air"})
+					c.chunk.SetBlockID(x, y, z, blockIDAir)
 				}
 				if kind != fluidAir && c.aquifer.ShouldScheduleFluidUpdate() {
 					c.chunk.markTerrainFluid(x, y, z)

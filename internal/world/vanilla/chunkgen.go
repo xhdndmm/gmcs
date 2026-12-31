@@ -72,6 +72,8 @@ func (c *GeneratedChunk) cloneTerrain() *GeneratedChunk {
 	if c == nil {
 		return nil
 	}
+	blocks := acquireGeneratedBlocksRaw(len(c.blocks))
+	copy(blocks, c.blocks)
 	return &GeneratedChunk{
 		ChunkX:        c.ChunkX,
 		ChunkZ:        c.ChunkZ,
@@ -79,7 +81,7 @@ func (c *GeneratedChunk) cloneTerrain() *GeneratedChunk {
 		MinZ:          c.MinZ,
 		MinY:          c.MinY,
 		Height:        c.Height,
-		blocks:        append([]uint16(nil), c.blocks...),
+		blocks:        blocks,
 		heights:       c.heights,
 		baseHeights:   c.baseHeights,
 		oceanHeights:  c.oceanHeights,
@@ -513,12 +515,12 @@ func (r *Router) generateBaseChunkWithBeard(chunkX, chunkZ int, beard *Beardifie
 	}
 	// 原版 ChunkStatus 顺序为 NOISE → SURFACE → CARVERS：
 	// 表面规则先于雕刻器执行，雕刻出的洞穴/峡谷不会被重新铺上草/沙/水。
-	system, err := NewSurfaceSystem(sampler)
+	system, err := r.sharedSurfaceSystem()
 	if err != nil {
 		return nil, nil, err
 	}
 	if system != nil {
-		system.BuildSurface(chunk, biomes)
+		system.buildSurfaceWithPreliminary(chunk, biomes, sampler.Aquifer().preliminarySurfaceLevel)
 	}
 	if err := r.carveChunk(chunk, sampler, biomes); err != nil {
 		return nil, nil, err

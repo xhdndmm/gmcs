@@ -501,7 +501,7 @@ func decodeBlockEntities(payload []byte, offset int, chunk *Chunk, version uint1
 			}
 		}
 		if chunk.blockEntities == nil {
-			chunk.blockEntities = make(map[int]BlockEntity)
+			chunk.blockEntities = make(map[int]BlockEntity, count)
 		}
 		if !entity.Empty() {
 			chunk.blockEntities[index] = entity

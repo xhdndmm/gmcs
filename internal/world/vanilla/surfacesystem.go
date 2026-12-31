@@ -115,6 +115,50 @@ func (r *Router) surfaceSystemStatic() *surfaceSystemStatic {
 	return cache.static
 }
 
+// sharedSurfaceSystem 返回当前 Router 可复用的只读 SurfaceSystem（不含 per-sampler preliminary 闭包）。
+func (r *Router) sharedSurfaceSystem() (*SurfaceSystem, error) {
+	cache := r.surfaceCache
+	if cache == nil {
+		cache = &surfaceRuleCache{}
+	}
+	cache.systemOnce.Do(func() {
+		rule, compiled, err := r.surfaceRuleCompiled()
+		if err != nil {
+			cache.systemErr = err
+			return
+		}
+		if rule == nil {
+			return
+		}
+		setting := r.setting
+		reg := r.registry
+		static := r.surfaceSystemStatic()
+		cache.system = &SurfaceSystem{
+			setting:                 setting,
+			defaultBlock:            setting.DefaultBlock,
+			seaLevel:                setting.SeaLevel,
+			positional:              reg.factory,
+			legacy:                  reg.legacy,
+			legacyFactory:           reg.legacyFactory,
+			noiseSurface:            static.noiseSurface,
+			noiseSurfaceSecondary:   static.noiseSurfaceSecondary,
+			noiseClayBandsOffset:    static.noiseClayBandsOffset,
+			noiseBadlandsPillar:     static.noiseBadlandsPillar,
+			noiseBadlandsPillarRoof: static.noiseBadlandsPillarRoof,
+			noiseBadlandsSurface:    static.noiseBadlandsSurface,
+			noiseIcebergPillar:      static.noiseIcebergPillar,
+			noiseIcebergPillarRoof:  static.noiseIcebergPillarRoof,
+			noiseIcebergSurface:     static.noiseIcebergSurface,
+			clayBands:               static.clayBands,
+			clayBandIDs:             static.clayBandIDs,
+			rule:                    rule,
+			compiledRule:            compiled,
+			static:                  static,
+		}
+	})
+	return cache.system, cache.systemErr
+}
+
 // NewSurfaceSystem 为给定区块采样器建立地表系统（与含水层共享求值器状态）。
 func NewSurfaceSystem(s *ChunkSampler) (*SurfaceSystem, error) {
 	rule, compiled, err := s.router.surfaceRuleCompiled()
@@ -340,11 +384,12 @@ func fillClayBands(random *Xoroshiro, bands []SurfaceBlock, thickness int, name 
 
 // surfaceContext 等价原版 SurfaceRules.Context。
 type surfaceContext struct {
-	system  *SurfaceSystem
-	chunk   *GeneratedChunk
-	biomes  *BiomeSource
-	rule    surfaceRule
-	pending int64
+	system        *SurfaceSystem
+	chunk         *GeneratedChunk
+	biomes        *BiomeSource
+	preliminaryFn func(x, z int) int
+	rule          surfaceRule
+	pending       int64
 
 	blockX, blockZ          int
 	minSurfaceLevel         int
@@ -381,13 +426,20 @@ type surfaceContext struct {
 	bandOffset        int
 }
 
+func (c *surfaceContext) preliminaryAt(x, z int) int {
+	if c.preliminaryFn != nil {
+		return c.preliminaryFn(x, z)
+	}
+	return c.system.preliminary(x, z)
+}
+
 func (c *surfaceContext) preloadChunkPreliminary(chunkX, chunkZ int) {
 	c.prelimChunkX = chunkX
 	c.prelimChunkZ = chunkZ
-	c.p00 = float64(c.system.preliminary(chunkX<<4, chunkZ<<4))
-	c.p10 = float64(c.system.preliminary((chunkX+1)<<4, chunkZ<<4))
-	c.p01 = float64(c.system.preliminary(chunkX<<4, (chunkZ+1)<<4))
-	c.p11 = float64(c.system.preliminary((chunkX+1)<<4, (chunkZ+1)<<4))
+	c.p00 = float64(c.preliminaryAt(chunkX<<4, chunkZ<<4))
+	c.p10 = float64(c.preliminaryAt((chunkX+1)<<4, chunkZ<<4))
+	c.p01 = float64(c.preliminaryAt(chunkX<<4, (chunkZ+1)<<4))
+	c.p11 = float64(c.preliminaryAt((chunkX+1)<<4, (chunkZ+1)<<4))
 	c.chunkPrelimReady = true
 }
 
@@ -454,10 +506,10 @@ func (c *surfaceContext) computePreliminarySurfaceLevel() int {
 	if c.chunkPrelimReady && chunkX == c.prelimChunkX && chunkZ == c.prelimChunkZ {
 		p00, p10, p01, p11 = c.p00, c.p10, c.p01, c.p11
 	} else {
-		p00 = float64(c.system.preliminary(chunkX<<4, chunkZ<<4))
-		p10 = float64(c.system.preliminary((chunkX+1)<<4, chunkZ<<4))
-		p01 = float64(c.system.preliminary(chunkX<<4, (chunkZ+1)<<4))
-		p11 = float64(c.system.preliminary((chunkX+1)<<4, (chunkZ+1)<<4))
+		p00 = float64(c.preliminaryAt(chunkX<<4, chunkZ<<4))
+		p10 = float64(c.preliminaryAt((chunkX+1)<<4, chunkZ<<4))
+		p01 = float64(c.preliminaryAt(chunkX<<4, (chunkZ+1)<<4))
+		p11 = float64(c.preliminaryAt((chunkX+1)<<4, (chunkZ+1)<<4))
 	}
 	deltaX := float64(c.blockX&15) / 16.0
 	deltaZ := float64(c.blockZ&15) / 16.0

@@ -1702,10 +1702,12 @@ func (s *Server) dropCreativeTrash(player *session, itemID int32, count int32, p
 // broadcastBlockUpdate 把方块更新发送给指定维度内附近的玩家，并刷新光照。
 func (s *Server) broadcastBlockUpdate(dim world.Dimension, x, y, z int, state int32) {
 	players := s.playerSnapshot()
+	s.broadcastBlockUpdateHooks(dim, x, y, z, state)
+	packet := protocol.EncodeBlockUpdate(x, y, z, state)
 	// 与区块帧入队互斥：若区块帧正在发送，先让旧帧进入队列，再让
 	// 方块更新排在它后面；若更新先到，发送方会重新编码区块帧。
 	s.chunkSendMu.Lock()
-	s.broadcastBlockUpdateNoLightTo(players, dim, x, y, z, state)
+	s.broadcastEncodedBlockUpdateTo(players, dim, x, z, packet)
 	s.broadcastLightUpdatesAroundTo(players, dim, x, z)
 	s.chunkSendMu.Unlock()
 	// 任何方块变为空气都可能让上方依附方块失去支撑（爆炸、活塞、
@@ -1748,15 +1750,23 @@ func (s *Server) broadcastBlockUpdateNoLight(dim world.Dimension, x, y, z int, s
 	s.broadcastBlockUpdateNoLightTo(s.playerSnapshot(), dim, x, y, z, state)
 }
 
-// broadcastBlockUpdateNoLightTo 是 broadcastBlockUpdateNoLight 的快照版本，
-// 批量修改（如 /fill）可复用同一玩家快照，避免每方块重新分配/扫描玩家列表。
-func (s *Server) broadcastBlockUpdateNoLightTo(players []*session, dim world.Dimension, x, y, z int, state int32) {
+func (s *Server) broadcastBlockUpdateHooks(dim world.Dimension, x, y, z int, state int32) {
 	if state >= 0 && state <= 0xFFFF {
 		s.trackLightningRod(dim, x, y, z, uint16(state))
 	}
 	// 方块变化通知观察该位置的侦测器（脉冲输出）。
 	s.notifyObservers(dim, x, y, z)
+}
+
+// broadcastBlockUpdateNoLightTo 是 broadcastBlockUpdateNoLight 的快照版本，
+// 批量修改（如 /fill）可复用同一玩家快照，避免每方块重新分配/扫描玩家列表。
+func (s *Server) broadcastBlockUpdateNoLightTo(players []*session, dim world.Dimension, x, y, z int, state int32) {
+	s.broadcastBlockUpdateHooks(dim, x, y, z, state)
 	packet := protocol.EncodeBlockUpdate(x, y, z, state)
+	s.broadcastEncodedBlockUpdateTo(players, dim, x, z, packet)
+}
+
+func (s *Server) broadcastEncodedBlockUpdateTo(players []*session, dim world.Dimension, x, z int, packet []byte) {
 	bx := float64(x) + 0.5
 	bz := float64(z) + 0.5
 	const maxRangeSq = mobMoveBroadcastRange * mobMoveBroadcastRange
@@ -1804,7 +1814,7 @@ func (s *Server) broadcastLightUpdatesAroundTo(players []*session, dim world.Dim
 	bz := float64(z) + 0.5
 	const maxRangeSq = mobMoveBroadcastRange * mobMoveBroadcastRange
 	for _, lightPacket := range gameWorld.EncodeLightUpdatesAround(x, z) {
-		var frame []byte
+		var pf *protocol.PooledFrame
 		for _, player := range players {
 			if !player.isJoined() || player.dimensionID() != dim {
 				continue
@@ -1818,15 +1828,18 @@ func (s *Server) broadcastLightUpdatesAroundTo(players []*session, dim world.Dim
 				player.tryWrite(lightPacket)
 				continue
 			}
-			if frame == nil {
-				compressed, err := protocol.CompressPacketFrame(lightPacket, compressionThreshold)
+			if pf == nil {
+				compressed, err := protocol.CompressPacketFramePooled(lightPacket, compressionThreshold)
 				if err != nil {
 					slog.Error("构造光照更新帧失败", "error", err)
 					break
 				}
-				frame = compressed
+				pf = compressed
 			}
-			player.tryWriteShared(frame)
+			player.tryWritePooled(pf.Retain())
+		}
+		if pf != nil {
+			pf.Release()
 		}
 	}
 }
