@@ -520,10 +520,19 @@ func (s *Server) tickVillagerGossipStateLocked(m *mob) {
 		return
 	}
 	spread := false
+	sawNearby := false
 	for _, other := range s.mobs {
 		if other == nil || other == m || other.Dead || other.Kind != mobVillager || other.Dim != m.Dim {
 			continue
 		}
+		dx := math.Abs(other.X - m.X)
+		dz := math.Abs(other.Z - m.Z)
+		if dx > gossipMeetRange || dz > gossipMeetRange || math.Abs(other.Y-m.Y) > gossipMeetVerticalRange {
+			continue
+		}
+		// 附近存在可配对村民时不做 40 tick 扫描退避：否则阻塞状态解除、
+		// 墙体移除或另一村民进入可传播状态后，传播会被无意义延迟。
+		sawNearby = true
 		if mobGossipSpreadBlocked(other) {
 			continue
 		}
@@ -534,11 +543,6 @@ func (s *Server) tickVillagerGossipStateLocked(m *mob) {
 			continue
 		}
 		if now < other.LastVillagerGossipTime+gossipTransferCooldownTicks {
-			continue
-		}
-		dx := math.Abs(other.X - m.X)
-		dz := math.Abs(other.Z - m.Z)
-		if dx > gossipMeetRange || dz > gossipMeetRange || math.Abs(other.Y-m.Y) > gossipMeetVerticalRange {
 			continue
 		}
 		if w := s.worldFor(m.Dim); w != nil &&
@@ -555,7 +559,7 @@ func (s *Server) tickVillagerGossipStateLocked(m *mob) {
 		spread = true
 		break
 	}
-	if !spread {
+	if !spread && !sawNearby {
 		m.GossipScanCooldown = gossipScanCooldownTicks
 	}
 }

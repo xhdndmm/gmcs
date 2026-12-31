@@ -219,8 +219,11 @@ func finiteFloat32(v float32) bool {
 const maxEnchantCalcLevel = 255
 
 func damageAfterArmor(amount, armor, toughness float32) float32 {
-	if !finiteFloat32(amount) || amount <= 0 {
+	if !finiteFloat32(amount) {
 		return 0
+	}
+	if amount <= 0 {
+		return amount
 	}
 	if !finiteFloat32(armor) || armor <= 0 {
 		return amount

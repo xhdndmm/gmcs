@@ -493,6 +493,7 @@ type session struct {
 	// moveSpeedStreak/moveExcessBudget 累计连续小幅超速：单包不超旧上限但
 	// 持续高于合法水平速度时累计超额，超过预算回拉；一次正常击退/位移后
 	// 合法速度会清零 streak。
+	moveAccelMu      sync.Mutex
 	moveSpeedStreak  int
 	moveExcessBudget float64
 	// slimeBounceRise 是黏液块反弹剩余的允许上升量（方块，0 表示无反弹）：
@@ -1214,6 +1215,8 @@ func (s *session) acceptMoveAt(w *world.World, px, py, pz, x, y, z float64, now 
 // 累计校验：仅在合法传送确认时重置累计；连续超过合法水平速度时累计超额，
 // 超过 moveExcessBudgetLimit 后拒绝并回拉。正常行走/疾跑/游泳不会超过合法值。
 func (s *session) acceptMoveAcceleration(dx, dz, elapsedTicks float64, inWater bool) bool {
+	s.moveAccelMu.Lock()
+	defer s.moveAccelMu.Unlock()
 	switch s.gameModeID() {
 	case uint8(config.GameModeCreative), uint8(config.GameModeSpectator):
 		s.moveSpeedStreak, s.moveExcessBudget = 0, 0
@@ -1400,9 +1403,17 @@ func (s *session) confirmTeleport(id int32) bool {
 	if !s.teleportPending.CompareAndSwap(id, 0) {
 		return false
 	}
+	s.resetMoveAcceleration()
+	return true
+}
+
+// resetMoveAcceleration 清零连续超速累计；读循环与 Tick/命令线程都可能
+// 触发重置，因此由 moveAccelMu 保护。
+func (s *session) resetMoveAcceleration() {
+	s.moveAccelMu.Lock()
 	s.moveSpeedStreak = 0
 	s.moveExcessBudget = 0
-	return true
+	s.moveAccelMu.Unlock()
 }
 
 // teleportAwaitingConfirmation 报告是否还有未确认的服务器传送。
@@ -1686,8 +1697,7 @@ func (s *session) resetMovementState() {
 	s.lastMoveTime = time.Time{}
 	s.airRise = 0
 	s.airHoverTicks = 0
-	s.moveSpeedStreak = 0
-	s.moveExcessBudget = 0
+	s.resetMoveAcceleration()
 	s.physicsMu.Lock()
 	s.verticalVelocity = 0
 	s.horizontalVelocityX = 0
