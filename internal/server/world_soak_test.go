@@ -59,6 +59,55 @@ func TestStagedIPRateLimiterAndBoundedMemory(t *testing.T) {
 	}
 }
 
+func TestConnectionRateLimitConfigWiring(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	cfg.ConnectionRateLimit.Enabled = false
+	srv, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatalf("newServer failed: %v", err)
+	}
+	defer srv.closeWorlds()
+	now := time.Unix(1_700_000_000, 0)
+	for i := 0; i < 200; i++ {
+		if !srv.rateLimiter.AllowHandshake("203.0.113.9", now) {
+			t.Fatalf("禁用连接限流后第 %d 次握手仍被拒绝", i+1)
+		}
+		if !srv.rateLimiter.AllowLogin("203.0.113.9", now) {
+			t.Fatalf("禁用连接限流后第 %d 次登录仍被拒绝", i+1)
+		}
+	}
+
+	cfg2 := config.Default()
+	cfg2.WorldDir = t.TempDir()
+	cfg2.SpawnMonsters = false
+	cfg2.ConnectionRateLimit.LoginBurst = 2
+	cfg2.ConnectionRateLimit.LoginPerSec = 1
+	cfg2.ConnectionRateLimit.MaxPreAuthPerIP = 2
+	srv2, err := newServer(cfg2, testGenerator{})
+	if err != nil {
+		t.Fatalf("newServer failed: %v", err)
+	}
+	defer srv2.closeWorlds()
+	if !srv2.rateLimiter.AllowLogin("203.0.113.9", now) || !srv2.rateLimiter.AllowLogin("203.0.113.9", now) {
+		t.Fatal("配置的登录突发 2 应允许前两次")
+	}
+	if srv2.rateLimiter.AllowLogin("203.0.113.9", now) {
+		t.Fatal("配置的登录突发 2 应拒绝第三次")
+	}
+	l1 := srv2.acquirePreAuth("203.0.113.9")
+	l2 := srv2.acquirePreAuth("203.0.113.9")
+	if l1 == nil || l2 == nil {
+		t.Fatal("配置的预认证上限 2 应允许前两个连接")
+	}
+	if l3 := srv2.acquirePreAuth("203.0.113.9"); l3 != nil {
+		t.Fatal("配置的预认证上限 2 应拒绝第三个连接")
+	}
+	l1.release()
+	l2.release()
+}
+
 func TestServerSoakBaseline(t *testing.T) {
 	cfg := config.Default()
 	cfg.WorldDir = t.TempDir()

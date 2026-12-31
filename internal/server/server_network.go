@@ -204,7 +204,7 @@ func (s *Server) acquirePreAuth(ip string) *preAuthLease {
 	if s.preAuth == nil {
 		s.preAuth = make(map[string]int)
 	}
-	if s.preAuth[ip] >= maxPreAuthPerIP {
+	if s.preAuthLimit > 0 && s.preAuth[ip] >= s.preAuthLimit {
 		return nil
 	}
 	s.preAuth[ip]++
@@ -217,7 +217,7 @@ func (s *Server) serveClient(conn net.Conn) {
 	var lease *preAuthLease
 	// Velocity 代理模式下所有玩家共享代理源 IP：前置连接限流/预认证配额在代理侧豁免，
 	// 真实客户端 IP 在 Velocity HMAC 校验后执行封禁与限流检查。
-	if !s.config.VelocityForwardingEnabled {
+	if !s.config.VelocityForwardingEnabled && s.config.ConnectionRateLimit.Enabled {
 		if !s.rateLimiter.AllowHandshake(ip, time.Now()) {
 			_ = conn.Close()
 			s.mu.Lock()
@@ -259,7 +259,7 @@ func (s *Server) serveClient(conn net.Conn) {
 	case 1:
 		s.handleStatus(conn)
 	case 2:
-		if !s.rateLimiter.AllowLogin(ip, time.Now()) {
+		if s.config.ConnectionRateLimit.Enabled && !s.rateLimiter.AllowLogin(ip, time.Now()) {
 			return
 		}
 		if handshake.ProtocolVersion != supportedProtocolVersion {

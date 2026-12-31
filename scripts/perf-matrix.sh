@@ -7,6 +7,9 @@
 # loopback 性能矩阵采样脚本。每个场景使用全新世界、独立服务器进程与
 # 真实 gmcsload 客户端；CPU/内存环境用 GOMAXPROCS 与 memory_limit_mib
 # 模拟（不是真实虚拟机/cgroup），因此结果只用于同机横向对比。
+# 所有 loopback 客户端共享 127.0.0.1，脚本在每个场景显式关闭连接阶段单 IP
+# 限流与预认证配额（connection_rate_limit.enabled=false），以覆盖满员进入压力；
+# 生产默认配置仍保持限流开启。
 #
 # 用法：
 #   scripts/perf-matrix.sh [--out logs/perf-matrix]
@@ -127,6 +130,14 @@ run_one() {
   "max_connections": 1024,
   "max_mobs": 0,
   "spawn_monsters": false,
+  "connection_rate_limit": {
+    "enabled": false,
+    "handshake_burst": 120,
+    "handshake_per_sec": 60,
+    "login_burst": 30,
+    "login_per_sec": 15,
+    "max_pre_auth_per_ip": 0
+  },
   "online_mode": false,
   "game_mode": "creative",
   "difficulty": "peaceful",

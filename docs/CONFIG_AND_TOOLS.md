@@ -39,6 +39,7 @@
 | `protocol_version` | int | `774` | 服务器列表协议号（1.21.11）；同时用于拒绝不兼容客户端 |
 | `max_players` | int | `100` | 列表显示的最大玩家数（≥1） |
 | `max_connections` | int | `256` | 最大并发 TCP 连接数（≥1，含未登录连接） |
+| `connection_rate_limit` | object | 见下方说明 | 连接阶段单 IP 限流与预认证连接配额；默认保持安全基线开启 |
 | `view_distance` | int | `10` | 发给客户端的视距（区块，2–32） |
 | `world_dir` | string | `"world"` | 世界数据目录（区块/实体/玩家/level.json） |
 | `memory_mode` | string | `"auto"` | 内存/性能档位：`auto` / `low` / `mid` / `high`，见 §1.1.1 |
@@ -73,6 +74,26 @@
 
 `StringList` 类型字段（`starting_items`、`ops` 及 `permissions` 的值）支持
 两种写法：JSON 数组，或单个字符串（`"ops": "Alice"` 等价 `"ops": ["Alice"]`）。
+
+`connection_rate_limit` 字段：
+
+| 子字段 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `enabled` | bool | `true` | 客户端握手/登录限流与每 IP 预认证配额的总开关；`false` 时三项均跳过。管理接口鉴权失败限流不受此开关影响，始终启用 |
+| `handshake_burst` | float | `120` | 握手阶段单 IP 令牌桶突发容量；`<=0` 表示该级不限流 |
+| `handshake_per_sec` | float | `60` | 握手阶段单 IP 每秒补充令牌数；`<=0` 表示该级不限流 |
+| `login_burst` | float | `30` | 登录阶段单 IP 令牌桶突发容量；`<=0` 表示该级不限流 |
+| `login_per_sec` | float | `15` | 登录阶段单 IP 每秒补充令牌数；`<=0` 表示该级不限流 |
+| `max_pre_auth_per_ip` | int | `16` | 单 IP 同时处于握手/登录/配置阶段的连接数上限；`0` 表示不限制；不能为负数 |
+
+示例（仅用于本机压测/调试；所有客户端共享同一 loopback IP 时需关闭或调高，
+**不要在生产公网配置中关闭**）：
+
+```json
+"connection_rate_limit": {
+  "enabled": false
+}
+```
 
 `server_links` 示例：
 

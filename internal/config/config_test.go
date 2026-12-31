@@ -157,6 +157,41 @@ func TestValidateRejectsInvalidValues(t *testing.T) {
 	}
 }
 
+func TestConnectionRateLimitConfig(t *testing.T) {
+	def := Default().ConnectionRateLimit
+	if !def.Enabled || def.HandshakeBurst != 120 || def.HandshakePerSec != 60 ||
+		def.LoginBurst != 30 || def.LoginPerSec != 15 || def.MaxPreAuthPerIP != 16 {
+		t.Fatalf("unexpected default connection rate limit: %+v", def)
+	}
+	path := filepath.Join(t.TempDir(), "gmcs.json")
+	if err := os.WriteFile(path, []byte(`{"connection_rate_limit":{"enabled":false,"login_burst":0,"max_pre_auth_per_ip":0}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.ConnectionRateLimit.Enabled {
+		t.Fatal("connection_rate_limit.enabled 未从文件读取")
+	}
+	if loaded.ConnectionRateLimit.LoginBurst != 0 || loaded.ConnectionRateLimit.MaxPreAuthPerIP != 0 {
+		t.Fatalf("connection_rate_limit 显式覆盖值丢失: %+v", loaded.ConnectionRateLimit)
+	}
+	// 缺失的子字段应保留默认值。
+	if loaded.ConnectionRateLimit.HandshakeBurst != 120 || loaded.ConnectionRateLimit.LoginPerSec != 15 {
+		t.Fatalf("connection_rate_limit 缺失子字段应保留默认值: %+v", loaded.ConnectionRateLimit)
+	}
+	if err := loaded.Validate(); err != nil {
+		t.Fatalf("合法 connection_rate_limit 配置被拒绝: %v", err)
+	}
+
+	bad := Default()
+	bad.ConnectionRateLimit.MaxPreAuthPerIP = -1
+	if err := bad.Validate(); err == nil {
+		t.Fatal("负数 max_pre_auth_per_ip 应被拒绝")
+	}
+}
+
 func TestLoadCreatesDefaultFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "gmcs.json")
 	cfg, err := Load(path)

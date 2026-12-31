@@ -159,7 +159,7 @@ func TestDuplicateLoginReplacesOldSession(t *testing.T) {
 }
 
 func TestPreAuthPerIPLimitAndRelease(t *testing.T) {
-	s := &Server{}
+	s := &Server{preAuthLimit: maxPreAuthPerIP}
 	leases := make([]*preAuthLease, 0, maxPreAuthPerIP)
 	for i := 0; i < maxPreAuthPerIP; i++ {
 		lease := s.acquirePreAuth("203.0.113.7")

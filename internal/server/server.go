@@ -107,7 +107,9 @@ type Server struct {
 	// preAuth 是每 IP 的预认证连接计数（受 preAuthMu 保护）。
 	preAuthMu sync.Mutex
 	preAuth   map[string]int
-	players   map[[16]byte]*session
+	// preAuthLimit 是配置的单 IP 预认证连接上限；0 表示不限制。
+	preAuthLimit int
+	players      map[[16]byte]*session
 	// regionScheduler 是 Folia 风格动态区域调度器（见 world_region_scheduler.go）。
 	regionScheduler      *RegionScheduler
 	rateLimiter          *stagedRateLimiter
@@ -780,6 +782,7 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 		serverLinks:            serverLinks,
 		regionScheduler:        NewRegionScheduler(1, 0),
 		rateLimiter:            newStagedRateLimiter(),
+		preAuthLimit:           cfg.ConnectionRateLimit.MaxPreAuthPerIP,
 		clients:                make(chan struct{}, cfg.MaxConnections),
 		conns:                  make(map[net.Conn]struct{}),
 		preAuth:                make(map[string]int),
@@ -820,6 +823,11 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 		worlds:                 map[world.Dimension]*world.World{world.DimensionOverworld: gameWorld},
 		spawns:                 make(map[world.Dimension]spawnPoint),
 		weatherEnabled:         true,
+	}
+	if cfg.ConnectionRateLimit.Enabled {
+		server.SetConnectionRateLimit(cfg.ConnectionRateLimit.HandshakeBurst, cfg.ConnectionRateLimit.HandshakePerSec, cfg.ConnectionRateLimit.LoginBurst, cfg.ConnectionRateLimit.LoginPerSec)
+	} else {
+		server.SetConnectionRateLimit(0, 0, 0, 0)
 	}
 	server.publishWorldsCacheLocked()
 	difficulty, _ := config.DifficultyID(cfg.Difficulty)

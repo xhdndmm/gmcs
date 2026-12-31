@@ -68,6 +68,23 @@ func (l *StringList) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// ConnectionRateLimitConfig 控制连接阶段的单 IP 速率限制与预认证连接配额。
+// 默认值与 internal/server/rate_limit.go 的安全基线一致；管理接口鉴权失败
+// 限流不在此配置范围内，始终启用。
+type ConnectionRateLimitConfig struct {
+	// Enabled 是客户端握手/登录限流与每 IP 预认证配额的总开关。
+	Enabled bool `json:"enabled"`
+	// HandshakeBurst 与 HandshakePerSec 控制握手阶段令牌桶（<=0 表示该级不限流）。
+	HandshakeBurst  float64 `json:"handshake_burst"`
+	HandshakePerSec float64 `json:"handshake_per_sec"`
+	// LoginBurst 与 LoginPerSec 控制登录阶段令牌桶（<=0 表示该级不限流）。
+	LoginBurst  float64 `json:"login_burst"`
+	LoginPerSec float64 `json:"login_per_sec"`
+	// MaxPreAuthPerIP 限制单 IP 同时处于握手/登录/配置阶段的连接数；
+	// 0 表示不限制。
+	MaxPreAuthPerIP int `json:"max_pre_auth_per_ip"`
+}
+
 // Config 是服务器的全部配置。
 // 字段与 JSON 中的 snake_case 名称一一对应；加载时缺失字段保留默认值。
 type Config struct {
@@ -214,6 +231,9 @@ type Config struct {
 	WebAdminAddress string `json:"web_admin_address"`
 	// WebAdminSecret 是 Web 运维面板 Bearer 鉴权密钥（启用时必须非空）。
 	WebAdminSecret string `json:"web_admin_secret"`
+	// ConnectionRateLimit 控制客户端连接阶段的单 IP 限流与预认证配额；
+	// 默认保持安全基线开启，压测/本地调试可显式关闭。
+	ConnectionRateLimit ConnectionRateLimitConfig `json:"connection_rate_limit"`
 }
 
 // Default 返回默认配置。
@@ -250,6 +270,14 @@ func Default() Config {
 		SnapshotEnabled: false, SnapshotIntervalSeconds: 3600, SnapshotDir: "snapshots", SnapshotKeepCount: 12,
 		IdleHibernateSeconds: 0,
 		WebAdminEnabled:      false, WebAdminAddress: "127.0.0.1:25586", WebAdminSecret: "",
+		ConnectionRateLimit: ConnectionRateLimitConfig{
+			Enabled:         true,
+			HandshakeBurst:  120,
+			HandshakePerSec: 60,
+			LoginBurst:      30,
+			LoginPerSec:     15,
+			MaxPreAuthPerIP: 16,
+		},
 	}
 }
 
@@ -419,6 +447,9 @@ func (c Config) Validate() error {
 	}
 	if c.IdleHibernateSeconds < 0 {
 		return fmt.Errorf("idle hibernate seconds must not be negative")
+	}
+	if c.ConnectionRateLimit.MaxPreAuthPerIP < 0 {
+		return fmt.Errorf("max pre-auth connections per IP must not be negative")
 	}
 	if c.WebAdminEnabled {
 		if c.WebAdminAddress == "" {
