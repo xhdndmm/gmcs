@@ -343,11 +343,18 @@ func (s *Server) resolveTellrawNBTComponent(copyMap map[string]any, rawNBT any, 
 	if copyMap["type"] == "nbt" {
 		delete(copyMap, "type")
 	}
+	const maxTellrawNBTValues = 64
 	var parts []any
 	for _, rawVal := range values {
+		if len(parts) >= maxTellrawNBTValues {
+			break
+		}
 		if interpret {
 			if interpretDepth >= maxTellrawInterpretDepth {
 				return nil, fmt.Errorf("nbt interpret 重入深度超过上限 %d", maxTellrawInterpretDepth)
+			}
+			if budget != nil && budget.nodes >= maxTellrawNodes {
+				break
 			}
 			var parsed any
 			if err := json.Unmarshal([]byte(rawVal), &parsed); err != nil {
@@ -355,6 +362,9 @@ func (s *Server) resolveTellrawNBTComponent(copyMap map[string]any, rawNBT any, 
 			}
 			resolved, err := s.resolveTellrawValueDepth(parsed, sender, source, recipient, depth+1, interpretDepth+1, budget)
 			if err != nil {
+				if budget != nil && budget.nodes >= maxTellrawNodes {
+					break
+				}
 				continue
 			}
 			if len(parts) > 0 {
@@ -713,7 +723,7 @@ func appendNBTFieldInt(dst []byte, name string, value int32) []byte {
 func parseShadowColorARGB(value any) (int32, error) {
 	switch typed := value.(type) {
 	case float64:
-		if typed != math.Trunc(typed) || typed < math.MinInt32 || typed > math.MaxUint32 {
+		if math.IsNaN(typed) || math.IsInf(typed, 0) || typed != math.Trunc(typed) || typed < math.MinInt32 || typed > math.MaxUint32 {
 			return 0, errors.New("shadow_color 整数超出范围")
 		}
 		return int32(int64(typed)), nil
@@ -724,7 +734,7 @@ func parseShadowColorARGB(value any) (int32, error) {
 		var rgba [4]uint32
 		for i, elem := range typed {
 			f, ok := elem.(float64)
-			if !ok || f < 0 || f > 1 {
+			if !ok || math.IsNaN(f) || math.IsInf(f, 0) || f < 0 || f > 1 {
 				return 0, errors.New("shadow_color 数组分量必须是 0..1 浮点数")
 			}
 			rgba[i] = uint32(math.Round(f * 255))

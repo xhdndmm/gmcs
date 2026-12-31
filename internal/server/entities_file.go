@@ -837,13 +837,20 @@ func (s *Server) restoreMobPassengerDepthLocked(record *mobPassengerRecord, dim 
 	if !finiteFloat(float64(health)) || health <= 0 || health > mobKinds[kind].health {
 		health = mobKinds[kind].health
 	}
+	yaw, pitch := record.Yaw, record.Pitch
+	if !finiteFloat(float64(yaw)) {
+		yaw = 0
+	}
+	if !finiteFloat(float64(pitch)) {
+		pitch = 0
+	}
 	m := &mob{
 		ID: s.entityIDs.Add(1), UUID: uuid, TypeID: typeID, Kind: kind, Dim: dim,
-		X: record.X, Y: record.Y, Z: record.Z, Yaw: record.Yaw, Pitch: record.Pitch, Health: health,
+		X: record.X, Y: record.Y, Z: record.Z, Yaw: yaw, Pitch: pitch, Health: health,
 		CustomName: record.CustomName, CustomNameVisible: record.CustomNameVisible,
 		NoAI: record.NoAI, PersistenceRequired: record.PersistenceRequired,
 		Invulnerable: record.Invulnerable, Glowing: record.Glowing,
-		MotionX: record.MotionX, MotionY: record.MotionY, MotionZ: record.MotionZ,
+		MotionX: storedVelocity(record.MotionX), MotionY: storedVelocity(record.MotionY), MotionZ: storedVelocity(record.MotionZ),
 		Equipment: loadMobPassengerEquipment(record.Equipment),
 	}
 	s.mobs[m.ID] = m
@@ -920,11 +927,15 @@ func loadMerchantOffers(records []merchantOfferRecord) []merchantOffer {
 		}
 		applyMerchantItemData(&buy, record.BuyData)
 		applyMerchantItemData(&sell, record.SellData)
+		priceMultiplier := record.PriceMultiplier
+		if !finiteFloat(float64(priceMultiplier)) || priceMultiplier < 0 {
+			priceMultiplier = 0
+		}
 		offer := merchantOffer{
 			Buy: buy, Sell: sell,
 			Uses: max(0, record.Uses), MaxUses: max(1, record.MaxUses), XP: max(0, record.XP),
 			SpecialPrice: record.SpecialPrice, Demand: record.Demand,
-			PriceMultiplier: record.PriceMultiplier,
+			PriceMultiplier: priceMultiplier,
 		}
 		if record.BuyB != "" {
 			if stack, err := item.FromName(record.BuyB, max(1, record.BuyBCount)); err == nil {
@@ -1601,8 +1612,12 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 					m.ArmorStandFlags |= armorStandFlagMarker
 				}
 				m.ArmorStandPose = [6][3]float32{
-					saved.Pose.Head, saved.Pose.Body, saved.Pose.LeftArm,
-					saved.Pose.RightArm, saved.Pose.LeftLeg, saved.Pose.RightLeg,
+					finiteFloat32Array3(saved.Pose.Head, [3]float32{}),
+					finiteFloat32Array3(saved.Pose.Body, [3]float32{}),
+					finiteFloat32Array3(saved.Pose.LeftArm, [3]float32{}),
+					finiteFloat32Array3(saved.Pose.RightArm, [3]float32{}),
+					finiteFloat32Array3(saved.Pose.LeftLeg, [3]float32{}),
+					finiteFloat32Array3(saved.Pose.RightLeg, [3]float32{}),
 				}
 			}
 		}
@@ -1963,6 +1978,8 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 			!finiteFloat(record.MaxRadius) || record.MaxRadius < 0 ||
 			!finiteFloat(record.Damage) || record.Damage < 0 ||
 			!finiteFloat(record.PotionScale) || record.PotionScale < 0 ||
+			!finiteFloat(float64(record.ParticlePower)) || record.ParticlePower < 0 ||
+			!finiteFloat(float64(record.ParticleScale)) || record.ParticleScale < 0 ||
 			record.Remaining < 1 {
 			continue
 		}
@@ -2246,8 +2263,8 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 			VelY:                  storedVelocity(record.VelY),
 			Age:                   clampStoredInt(record.AgeTicks, 0, 600),
 			HurtEntities:          record.HurtEntities,
-			FallDamagePerDistance: record.FallDamagePerDistance,
-			FallDamageMax:         record.FallDamageMax,
+			FallDamagePerDistance: storedDamage(record.FallDamagePerDistance),
+			FallDamageMax:         storedDamage(record.FallDamageMax),
 		}
 		s.fallingBlocks[f.ID] = f
 		restoredFalling++

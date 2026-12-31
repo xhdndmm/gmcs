@@ -143,7 +143,7 @@ func nbtIntSlice(value any) ([]int, bool) {
 // vanillaLevelDatData 读取世界目录的 level.dat 并返回 Data 复合标签。
 // 文件不存在返回 (nil, os.ErrNotExist)。
 func readVanillaLevelDat(worldDir string) (mcnbt.Compound, error) {
-	raw, err := os.ReadFile(filepath.Join(worldDir, "level.dat"))
+	raw, err := readRegularFileBounded(filepath.Join(worldDir, "level.dat"), maxJSONBackupFileSize)
 	if err != nil {
 		return nil, err
 	}
@@ -228,13 +228,13 @@ func (s *Server) applyVanillaLevelDat(data mcnbt.Compound) error {
 		if value, ok := nbtFloat64Value(border["CenterZ"]); ok && finiteFloat(value) {
 			s.borderCenterZ = value
 		}
-		if value, ok := nbtFloat64Value(border["Size"]); ok && value >= 0 {
+		if value, ok := nbtFloat64Value(border["Size"]); ok && finiteFloat(value) && value >= 0 {
 			s.borderHalfSize = value / 2
 		}
-		if value, ok := nbtFloat64Value(border["DamagePerBlock"]); ok && value >= 0 {
+		if value, ok := nbtFloat64Value(border["DamagePerBlock"]); ok && finiteFloat(value) && value >= 0 {
 			s.borderDamageAmount = value
 		}
-		if value, ok := nbtFloat64Value(border["SafeZone"]); ok && value >= 0 {
+		if value, ok := nbtFloat64Value(border["SafeZone"]); ok && finiteFloat(value) && value >= 0 {
 			s.borderDamageBuffer = value
 		}
 		if value, ok := nbtInt32Value(border["WarningBlocks"]); ok && value >= 0 {
@@ -680,7 +680,7 @@ func (s *Server) saveVanillaScoreboardDat() error {
 // 合并到当前服务器状态（仅在 command_state.json 缺失时调用）。未知字段
 // 与非法条目被忽略。
 func (s *Server) loadVanillaScoreboardDat() error {
-	raw, err := os.ReadFile(filepath.Join(s.config.WorldDir, "scoreboard.dat"))
+	raw, err := readRegularFileBounded(filepath.Join(s.config.WorldDir, "scoreboard.dat"), maxJSONBackupFileSize)
 	if err != nil {
 		return err
 	}

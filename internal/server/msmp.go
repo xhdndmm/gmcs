@@ -459,6 +459,9 @@ func readWSFrame(r *bufio.Reader) (byte, []byte, error) {
 		}
 		length = binary.BigEndian.Uint64(ext[:])
 	}
+	if opcode&0x08 != 0 && length > 125 {
+		return 0, nil, fmt.Errorf("websocket control frame too large: %d", length)
+	}
 	if length > msmpMaxFrameBytes {
 		return 0, nil, fmt.Errorf("websocket frame too large: %d", length)
 	}
@@ -889,10 +892,28 @@ func (s *Server) msmpGetAllowlist() []msmpPlayerDTO {
 	return out
 }
 
+const maxMSMPBatchEntries = 256
+
+func validMSMPOperatorName(name string) bool {
+	if name == "" || len(name) > 64 || strings.ContainsRune(name, ':') {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if c < 0x20 || c == 0x7f || c == '\r' || c == '\n' {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Server) msmpSetAllowlist(params json.RawMessage) (any, *msmpRPCError) {
 	players, err := decodeMSMPPlayerList(params, "players")
 	if err != nil {
 		return nil, &msmpRPCError{Code: msmpErrInvalidParams, Message: err.Error()}
+	}
+	if len(players) > maxMSMPBatchEntries {
+		return nil, &msmpRPCError{Code: msmpErrInvalidParams, Message: fmt.Sprintf("too many allowlist entries (max %d)", maxMSMPBatchEntries)}
 	}
 	s.whitelistMu.Lock()
 	s.whitelistPlayers = make(map[string]struct{}, len(players))
@@ -910,6 +931,9 @@ func (s *Server) msmpAddAllowlist(params json.RawMessage) (any, *msmpRPCError) {
 	players, err := decodeMSMPPlayerList(params, "add")
 	if err != nil {
 		return nil, &msmpRPCError{Code: msmpErrInvalidParams, Message: err.Error()}
+	}
+	if len(players) > maxMSMPBatchEntries {
+		return nil, &msmpRPCError{Code: msmpErrInvalidParams, Message: fmt.Sprintf("too many allowlist entries (max %d)", maxMSMPBatchEntries)}
 	}
 	added := make([]msmpPlayerDTO, 0, len(players))
 	s.whitelistMu.Lock()
@@ -937,6 +961,9 @@ func (s *Server) msmpRemoveAllowlist(params json.RawMessage) (any, *msmpRPCError
 	players, err := decodeMSMPPlayerList(params, "remove")
 	if err != nil {
 		return nil, &msmpRPCError{Code: msmpErrInvalidParams, Message: err.Error()}
+	}
+	if len(players) > maxMSMPBatchEntries {
+		return nil, &msmpRPCError{Code: msmpErrInvalidParams, Message: fmt.Sprintf("too many allowlist entries (max %d)", maxMSMPBatchEntries)}
 	}
 	removed := make([]msmpPlayerDTO, 0, len(players))
 	s.whitelistMu.Lock()
@@ -985,6 +1012,9 @@ func (s *Server) msmpSetBans(params json.RawMessage) (any, *msmpRPCError) {
 	if err != nil {
 		return nil, &msmpRPCError{Code: msmpErrInvalidParams, Message: err.Error()}
 	}
+	if len(bans) > maxMSMPBatchEntries {
+		return nil, &msmpRPCError{Code: msmpErrInvalidParams, Message: fmt.Sprintf("too many ban entries (max %d)", maxMSMPBatchEntries)}
+	}
 	s.banMu.Lock()
 	s.bannedPlayers = make(map[string]string, len(bans))
 	for _, b := range bans {
@@ -1001,6 +1031,9 @@ func (s *Server) msmpAddBans(params json.RawMessage) (any, *msmpRPCError) {
 	bans, err := decodeMSMPBanList(params, "add")
 	if err != nil {
 		return nil, &msmpRPCError{Code: msmpErrInvalidParams, Message: err.Error()}
+	}
+	if len(bans) > maxMSMPBatchEntries {
+		return nil, &msmpRPCError{Code: msmpErrInvalidParams, Message: fmt.Sprintf("too many ban entries (max %d)", maxMSMPBatchEntries)}
 	}
 	added := make([]msmpBanDTO, 0, len(bans))
 	s.banMu.Lock()
@@ -1025,6 +1058,9 @@ func (s *Server) msmpRemoveBans(params json.RawMessage) (any, *msmpRPCError) {
 	players, err := decodeMSMPPlayerList(params, "remove")
 	if err != nil {
 		return nil, &msmpRPCError{Code: msmpErrInvalidParams, Message: err.Error()}
+	}
+	if len(players) > maxMSMPBatchEntries {
+		return nil, &msmpRPCError{Code: msmpErrInvalidParams, Message: fmt.Sprintf("too many ban entries (max %d)", maxMSMPBatchEntries)}
 	}
 	removed := make([]msmpPlayerDTO, 0, len(players))
 	s.banMu.Lock()
@@ -1069,6 +1105,9 @@ func (s *Server) msmpSetIPBans(params json.RawMessage) (any, *msmpRPCError) {
 	if err != nil {
 		return nil, &msmpRPCError{Code: msmpErrInvalidParams, Message: err.Error()}
 	}
+	if len(bans) > maxMSMPBatchEntries {
+		return nil, &msmpRPCError{Code: msmpErrInvalidParams, Message: fmt.Sprintf("too many ip ban entries (max %d)", maxMSMPBatchEntries)}
+	}
 	s.banIPMu.Lock()
 	s.bannedIPs = make(map[string]string, len(bans))
 	for _, b := range bans {
@@ -1085,6 +1124,9 @@ func (s *Server) msmpAddIPBans(params json.RawMessage) (any, *msmpRPCError) {
 	bans, err := decodeMSMPIPBanList(params, "add")
 	if err != nil {
 		return nil, &msmpRPCError{Code: msmpErrInvalidParams, Message: err.Error()}
+	}
+	if len(bans) > maxMSMPBatchEntries {
+		return nil, &msmpRPCError{Code: msmpErrInvalidParams, Message: fmt.Sprintf("too many ip ban entries (max %d)", maxMSMPBatchEntries)}
 	}
 	added := make([]msmpIPBanDTO, 0, len(bans))
 	s.banIPMu.Lock()
@@ -1115,6 +1157,9 @@ func (s *Server) msmpRemoveIPBans(params json.RawMessage) (any, *msmpRPCError) {
 		if err2 := json.Unmarshal(params, &arr); err2 == nil && len(arr) > 0 {
 			_ = json.Unmarshal(arr[0], &ips)
 		}
+	}
+	if len(ips) > maxMSMPBatchEntries {
+		return nil, &msmpRPCError{Code: msmpErrInvalidParams, Message: fmt.Sprintf("too many ip ban entries (max %d)", maxMSMPBatchEntries)}
 	}
 	removed := make([]string, 0, len(ips))
 	s.banIPMu.Lock()
@@ -1167,11 +1212,14 @@ func (s *Server) msmpSetOperators(params json.RawMessage) (any, *msmpRPCError) {
 	if err != nil {
 		return nil, &msmpRPCError{Code: msmpErrInvalidParams, Message: err.Error()}
 	}
+	if len(ops) > maxMSMPBatchEntries {
+		return nil, &msmpRPCError{Code: msmpErrInvalidParams, Message: fmt.Sprintf("too many operator entries (max %d)", maxMSMPBatchEntries)}
+	}
 	next := make([]string, 0, len(ops))
 	for _, op := range ops {
 		name := strings.TrimSpace(op.Player.Name)
-		if name == "" {
-			continue
+		if !validMSMPOperatorName(name) {
+			return nil, &msmpRPCError{Code: msmpErrInvalidParams, Message: "invalid operator name"}
 		}
 		lvl := op.PermissionLevel
 		if lvl < 1 || lvl > 4 {
@@ -1197,11 +1245,14 @@ func (s *Server) msmpAddOperators(params json.RawMessage) (any, *msmpRPCError) {
 	if err != nil {
 		return nil, &msmpRPCError{Code: msmpErrInvalidParams, Message: err.Error()}
 	}
+	if len(ops) > maxMSMPBatchEntries {
+		return nil, &msmpRPCError{Code: msmpErrInvalidParams, Message: fmt.Sprintf("too many operator entries (max %d)", maxMSMPBatchEntries)}
+	}
 	toAdd := make([]msmpOperatorDTO, 0, len(ops))
 	for _, op := range ops {
 		name := strings.TrimSpace(op.Player.Name)
-		if name == "" {
-			continue
+		if !validMSMPOperatorName(name) {
+			return nil, &msmpRPCError{Code: msmpErrInvalidParams, Message: "invalid operator name"}
 		}
 		lvl := op.PermissionLevel
 		if lvl < 1 || lvl > 4 {
@@ -1235,6 +1286,9 @@ func (s *Server) msmpRemoveOperators(params json.RawMessage) (any, *msmpRPCError
 	players, err := decodeMSMPPlayerList(params, "remove")
 	if err != nil {
 		return nil, &msmpRPCError{Code: msmpErrInvalidParams, Message: err.Error()}
+	}
+	if len(players) > maxMSMPBatchEntries {
+		return nil, &msmpRPCError{Code: msmpErrInvalidParams, Message: fmt.Sprintf("too many operator entries (max %d)", maxMSMPBatchEntries)}
 	}
 	s.opsCommandMu.Lock()
 	removed := make([]string, 0, len(players))

@@ -135,11 +135,19 @@ func (s *session) eatFoodAllowFull(itemID int32, allowFull bool) bool {
 	return true
 }
 
+const maxSafeExperienceLevel int64 = 21862
+
 // addExperience 增加经验值并返回新的经验条状态（原版等级公式）。
 func (s *session) addExperience(points int32) (bar float32, level, total int32) {
 	s.stateMu.Lock()
 	defer s.stateMu.Unlock()
-	s.experience += points
+	next := int64(s.experience) + int64(points)
+	if next < 0 {
+		next = 0
+	} else if next > math.MaxInt32 {
+		next = math.MaxInt32
+	}
+	s.experience = int32(next)
 	level, progress := experienceLevel(s.experience)
 	s.experienceBar = progress
 	return s.experienceBar, level, s.experience
@@ -153,18 +161,27 @@ func (s *session) giveExperienceLevels(amount int32) (bar float32, level, total 
 	s.stateMu.Lock()
 	defer s.stateMu.Unlock()
 	currentLevel, progress := experienceLevel(s.experience)
-	newLevel := currentLevel + amount
+	newLevel := int64(currentLevel) + int64(amount)
 	if newLevel < 0 {
 		s.experience = 0
 		s.experienceBar = 0
 		return 0, 0, 0
 	}
-	cost := experienceCost(newLevel)
-	extra := int32(float64(progress)*float64(cost) + 0.5)
-	if cost > 0 && extra >= cost {
-		extra = cost - 1
+	if newLevel > maxSafeExperienceLevel {
+		newLevel = maxSafeExperienceLevel
 	}
-	s.experience = experienceForLevel(newLevel) + extra
+	cost := experienceCost(int32(newLevel))
+	extra := int64(float64(progress)*float64(cost) + 0.5)
+	if cost > 0 && extra >= int64(cost) {
+		extra = int64(cost) - 1
+	}
+	nextTotal := int64(experienceForLevel(int32(newLevel))) + extra
+	if nextTotal < 0 {
+		nextTotal = 0
+	} else if nextTotal > math.MaxInt32 {
+		nextTotal = math.MaxInt32
+	}
+	s.experience = int32(nextTotal)
 	finalLevel, finalProgress := experienceLevel(s.experience)
 	s.experienceBar = finalProgress
 	return finalProgress, finalLevel, s.experience

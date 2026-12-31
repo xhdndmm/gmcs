@@ -270,8 +270,13 @@ func dragonJavaCosF(radians float32) float32 {
 }
 
 func dragonNormalizeF(x, y, z float32) (float32, float32, float32) {
+	if math.IsNaN(float64(x)) || math.IsInf(float64(x), 0) ||
+		math.IsNaN(float64(y)) || math.IsInf(float64(y), 0) ||
+		math.IsNaN(float64(z)) || math.IsInf(float64(z), 0) {
+		return 0, 0, 0
+	}
 	length := float32(math.Sqrt(float64(x*x + y*y + z*z)))
-	if length < dragonNormalizeEpsilon {
+	if math.IsNaN(float64(length)) || math.IsInf(float64(length), 0) || length < dragonNormalizeEpsilon {
 		return 0, 0, 0
 	}
 	return x / length, y / length, z / length
@@ -466,10 +471,21 @@ func (d *dragonEntity) dragonFly(phase dragonPhase, target dragonPathPoint, targ
 	if !targetValid {
 		return
 	}
+	if math.IsNaN(here.X) || math.IsInf(here.X, 0) ||
+		math.IsNaN(here.Y) || math.IsInf(here.Y, 0) ||
+		math.IsNaN(here.Z) || math.IsInf(here.Z, 0) ||
+		math.IsNaN(target.X) || math.IsInf(target.X, 0) ||
+		math.IsNaN(target.Y) || math.IsInf(target.Y, 0) ||
+		math.IsNaN(target.Z) || math.IsInf(target.Z, 0) {
+		return
+	}
 	dx := target.X - here.X
 	dy := target.Y - here.Y
 	dz := target.Z - here.Z
 	awaySq := dx*dx + dy*dy + dz*dz
+	if math.IsNaN(awaySq) || math.IsInf(awaySq, 0) {
+		return
+	}
 	rise := d.dragonFlySpeed(phase)
 	across := math.Sqrt(dx*dx + dz*dz)
 	if across > 0 {
@@ -592,9 +608,21 @@ func (s *Server) dragonHoldingPatternTargetLocked(d *dragonEntity, players []*se
 		away := 64.0
 		if player != nil {
 			px, py, pz, _, _ := player.playerPosition()
-			away = dragonDistanceToCenterSquared(portal, dragonPathPoint{X: px, Y: py, Z: pz}) / 512
+			if !math.IsNaN(px) && !math.IsInf(px, 0) &&
+				!math.IsNaN(py) && !math.IsInf(py, 0) &&
+				!math.IsNaN(pz) && !math.IsInf(pz, 0) {
+				away = dragonDistanceToCenterSquared(portal, dragonPathPoint{X: px, Y: py, Z: pz}) / 512
+			}
 		}
-		if player != nil && (s.nextInt(int(away+2)) == 0 || s.nextInt(crystals+2) == 0) {
+		awayBound := 2
+		if !math.IsNaN(away) && !math.IsInf(away, 0) && away >= 0 {
+			const maxAway = 1 << 20
+			if away > maxAway {
+				away = maxAway
+			}
+			awayBound = int(away + 2)
+		}
+		if player != nil && (s.nextInt(awayBound) == 0 || s.nextInt(crystals+2) == 0) {
 			d.TargetPlayer = player
 			s.setDragonPhaseLocked(d, dragonPhaseStrafePlayer)
 			return

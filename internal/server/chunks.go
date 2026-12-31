@@ -315,6 +315,8 @@ func (s *session) syncChunks(centerX, centerZ int) error {
 	return nil
 }
 
+const maxPendingBlockUpdatesPerChunk = 4096
+
 // queueBlockUpdate 把方块更新发给已经收到该区块的玩家；若区块尚未发送，
 // 先按区块暂存，待 markChunkSent 时补发，避免客户端的未加载区块丢弃更新。
 func (s *session) queueBlockUpdate(pos world.ChunkPos, packet []byte) {
@@ -327,7 +329,9 @@ func (s *session) queueBlockUpdate(pos world.ChunkPos, packet []byte) {
 	if s.pendingBlockUpdates == nil {
 		s.pendingBlockUpdates = make(map[world.ChunkPos][][]byte)
 	}
-	s.pendingBlockUpdates[pos] = append(s.pendingBlockUpdates[pos], packet)
+	if len(s.pendingBlockUpdates[pos]) < maxPendingBlockUpdatesPerChunk {
+		s.pendingBlockUpdates[pos] = append(s.pendingBlockUpdates[pos], packet)
+	}
 	s.chunkMu.Unlock()
 }
 
@@ -343,7 +347,9 @@ func (s *session) queueBlockUpdateFrame(pos world.ChunkPos, frame []byte) {
 	if s.pendingBlockUpdatesFrame == nil {
 		s.pendingBlockUpdatesFrame = make(map[world.ChunkPos][][]byte)
 	}
-	s.pendingBlockUpdatesFrame[pos] = append(s.pendingBlockUpdatesFrame[pos], frame)
+	if len(s.pendingBlockUpdatesFrame[pos]) < maxPendingBlockUpdatesPerChunk {
+		s.pendingBlockUpdatesFrame[pos] = append(s.pendingBlockUpdatesFrame[pos], frame)
+	}
 	s.chunkMu.Unlock()
 }
 

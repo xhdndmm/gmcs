@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -991,7 +990,7 @@ func (s *session) applyPlayerRecord(record playerRecord) {
 	}
 	s.food = food
 	saturation := record.Saturation
-	if saturation < 0 || math.IsNaN(float64(saturation)) {
+	if !finiteFloat(float64(saturation)) || saturation < 0 {
 		saturation = 0
 	} else if saturation > float32(maxPlayerFood) {
 		saturation = float32(maxPlayerFood)
@@ -1000,7 +999,7 @@ func (s *session) applyPlayerRecord(record playerRecord) {
 	absorption := float32(0)
 	if record.Absorption != nil {
 		absorption = *record.Absorption
-		if math.IsNaN(float64(absorption)) || absorption < 0 {
+		if !finiteFloat(float64(absorption)) || absorption < 0 {
 			absorption = 0
 		} else if absorption > maxPlayerHealth {
 			absorption = maxPlayerHealth
@@ -1015,7 +1014,7 @@ func (s *session) applyPlayerRecord(record playerRecord) {
 	}
 	// 疲劳度与饥饿计时（原版 foodExhaustionLevel / foodTickTimer）。
 	exhaustion := record.Exhaustion
-	if math.IsNaN(float64(exhaustion)) || exhaustion < 0 {
+	if !finiteFloat(float64(exhaustion)) || exhaustion < 0 {
 		exhaustion = 0
 	} else if exhaustion > maxStoredExhaustion {
 		exhaustion = maxStoredExhaustion

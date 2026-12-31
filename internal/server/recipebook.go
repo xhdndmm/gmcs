@@ -391,6 +391,9 @@ func (s *Server) unlockRecipeForPlayer(player *session, recipeName string) bool 
 // 锻造台 smithing_transform 与 smithing_trim。
 // 由会话读循环调用。
 func (s *Server) handlePlaceRecipe(player *session, windowID, displayID int32, useMaxItems bool) {
+	if player.dead.Load() {
+		return
+	}
 	book := s.currentRecipeBook()
 	if book == nil || displayID < 0 || int(displayID) >= len(book.entries) {
 		return

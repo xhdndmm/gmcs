@@ -155,6 +155,9 @@ func (a *trackedAliveIndex) set(dim world.Dimension, id int32, x, z float64) {
 	// 高 ID 没有直接索引，无法与上一帧精确比较：保守视为变化。
 	a.highUsed = true
 	a.frameChanged = true
+	if int(dim) < 0 || int(dim) >= len(a.high) {
+		return
+	}
 	if a.high[dim] == nil {
 		a.high[dim] = make(map[int32]trackPos)
 	}
@@ -179,6 +182,9 @@ func (a *trackedAliveIndex) get(dim world.Dimension, id int32) (trackPos, bool) 
 			return trackPos{}, false
 		}
 		return trackPos{x: entry.x, z: entry.z}, true
+	}
+	if int(dim) < 0 || int(dim) >= len(a.high) {
+		return trackPos{}, false
 	}
 	pos, ok := a.high[dim][id]
 	return pos, ok

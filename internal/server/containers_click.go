@@ -59,21 +59,31 @@ func canPlaceInto(backing slotBacking, slot int, stack item.Stack) bool {
 // applyContainerClick 在 working 副本上执行一次点击，返回新的光标物品。
 // 行为对齐原版 AbstractContainerMenu#doClick 的主要模式。
 func (s *Server) applyContainerClick(player *session, backing slotBacking, working []item.Stack, cursor item.Stack, click protocol.ContainerClick) item.Stack {
+	next, pendingThrowDrop := s.applyContainerClickDeferred(player, backing, working, cursor, click)
+	if !pendingThrowDrop.IsEmpty() {
+		s.dropFromContainer(player, pendingThrowDrop)
+	}
+	return next
+}
+
+// applyContainerClickDeferred 在 working 副本上执行一次点击，返回新的光标物品以及
+// 需要延迟到共享容器 CAS 提交成功后才掉落的物品（ClickModeThrow）。
+func (s *Server) applyContainerClickDeferred(player *session, backing slotBacking, working []item.Stack, cursor item.Stack, click protocol.ContainerClick) (item.Stack, item.Stack) {
 	slot := int(click.Slot)
 	if click.Mode == protocol.ClickModeQuickCraft {
-		return s.applyQuickCraft(player, backing, working, cursor, click)
+		return s.applyQuickCraft(player, backing, working, cursor, click), item.Empty()
 	}
 	if slot < 0 || slot >= len(working) || !backing.Supported(slot) {
-		return cursor
+		return cursor, item.Empty()
 	}
 	if !canPickupFrom(backing, slot, player) {
-		return cursor
+		return cursor, item.Empty()
 	}
 	// 收纳袋的窗口右键交互（原版 BundleItem 的 override 钩子）在普通点击之前
 	// 处理，避免把“点入/取出”当成普通取放；放在 canPickupFrom 之后，
 	// 让绑定诅咒等槽位限制同样生效。
 	if bundleCursor, handled := s.clickBundleContainer(player, working, cursor, click); handled {
-		return bundleCursor
+		return bundleCursor, item.Empty()
 	}
 	limit := cursor.MaxStack()
 	if cursor.IsEmpty() {
@@ -84,9 +94,9 @@ func (s *Server) applyContainerClick(player *session, backing slotBacking, worki
 	case protocol.ClickModePickup:
 		canPlace := func(stack item.Stack) bool { return canPlaceInto(backing, slot, stack) }
 		if click.MouseButton == 0 {
-			return clickPickupLeft(working, slot, cursor, limit, canPlace)
+			return clickPickupLeft(working, slot, cursor, limit, canPlace), item.Empty()
 		}
-		return clickPickupRight(working, slot, cursor, limit, canPlace)
+		return clickPickupRight(working, slot, cursor, limit, canPlace), item.Empty()
 	case protocol.ClickModeQuickMove:
 		// 原版 AbstractContainerMenu#clicked 的快速移动：反复调用 quickMoveStack，
 		// 直到槽位清空或本次调用没有推进（每次调用至少移动 1 个物品，
@@ -102,49 +112,49 @@ func (s *Server) applyContainerClick(player *session, backing slotBacking, worki
 				break
 			}
 		}
-		return cursor
+		return cursor, item.Empty()
 	case protocol.ClickModeSwapHotbar:
 		hotbar := int(click.MouseButton)
 		if hotbar < 0 || hotbar > 8 {
-			return cursor
+			return cursor, item.Empty()
 		}
 		hotbarSlot := swapHotbarIndex(backing, hotbar)
 		if hotbarSlot < 0 || hotbarSlot == slot {
-			return cursor
+			return cursor, item.Empty()
 		}
 		// 快捷栏物品将被换入槽位：按原版 Slot.mayPlace 与槽位堆叠上限校验。
 		if !canPlaceInto(backing, slot, working[hotbarSlot]) {
-			return cursor
+			return cursor, item.Empty()
 		}
 		if !working[hotbarSlot].IsEmpty() {
 			swapLimit := slotLimitAt(backing, slot, working[hotbarSlot].MaxStack())
 			if working[hotbarSlot].Count > swapLimit {
-				return cursor
+				return cursor, item.Empty()
 			}
 		}
 		if !working[slot].IsEmpty() {
 			hotbarLimit := slotLimitAt(backing, hotbarSlot, working[slot].MaxStack())
 			if working[slot].Count > hotbarLimit {
-				return cursor
+				return cursor, item.Empty()
 			}
 		}
 		working[hotbarSlot], working[slot] = working[slot], working[hotbarSlot]
-		return cursor
+		return cursor, item.Empty()
 	case protocol.ClickModeClone:
 		if player.gameModeID() != uint8(config.GameModeCreative) {
-			return cursor
+			return cursor, item.Empty()
 		}
 		stack := working[slot]
 		if stack.IsEmpty() {
-			return cursor
+			return cursor, item.Empty()
 		}
 		clone := stack
 		clone.Count = limit
-		return clone
+		return clone, item.Empty()
 	case protocol.ClickModeThrow:
 		stack := working[slot]
 		if stack.IsEmpty() {
-			return cursor
+			return cursor, item.Empty()
 		}
 		dropped := stack
 		if click.MouseButton == 0 {
@@ -155,12 +165,11 @@ func (s *Server) applyContainerClick(player *session, backing slotBacking, worki
 			stack = item.Empty()
 		}
 		working[slot] = stack
-		s.dropFromContainer(player, dropped)
-		return cursor
+		return cursor, dropped
 	case protocol.ClickModePickupAll:
-		return clickPickupAll(player, backing, working, cursor, limit)
+		return clickPickupAll(player, backing, working, cursor, limit), item.Empty()
 	}
-	return cursor
+	return cursor, item.Empty()
 }
 
 // swapHotbarIndex 把快捷栏下标（0–8）映射为当前窗口中的槽位下标。
@@ -494,6 +503,9 @@ func quickCraftDistribute(backing slotBacking, working []item.Stack, cursor item
 			existing = stack.Count
 		}
 		limit := min(cursor.MaxStack(), slotLimitAt(backing, slot, cursor.MaxStack()))
+		if existing >= limit {
+			continue
+		}
 		target := min(perSlot+existing, limit)
 		remaining -= target - existing
 		placed := cursor

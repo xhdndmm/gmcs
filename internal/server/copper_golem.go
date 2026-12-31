@@ -883,6 +883,9 @@ func (s *Server) copperGolemReadyForShearing(w *world.World, m *mob) bool {
 // != -2）→ 斧头除蜡（-2）→ 斧头刮削（weather_state != unaffected）→
 // 剪刀剪天线（readyForShearing 时）。
 func (s *Server) tryCopperGolemInteraction(player *session, details protocol.InteractDetails) bool {
+	if player == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
+		return false
+	}
 	handSlot := player.selectedHotbarSlot()
 	if details.Hand == 1 {
 		handSlot = item.SlotOffhand

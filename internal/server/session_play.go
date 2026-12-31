@@ -789,6 +789,9 @@ func (s *session) playReadLoop() {
 				s.server.closeEnderChest(s, false)
 			}
 		case protocol.PlayServerboundPacketIDPlayerInput:
+			if s.dead.Load() {
+				continue
+			}
 			if !s.actionBudget.allow(time.Now(), actionRate, actionBurst) {
 				continue // 输入包洪泛：静默丢弃
 			}
@@ -808,6 +811,12 @@ func (s *session) playReadLoop() {
 				s.server.syncPlayerInputMetadata(s)
 			}
 		case playServerboundPacketIDPlayerCommand:
+			if s.dead.Load() {
+				continue
+			}
+			if !s.actionBudget.allow(time.Now(), actionRate, actionBurst) {
+				continue // 玩家动作命令洪泛：静默丢弃
+			}
 			if entityID, action, data, err := parseServerboundPlayerCommand(packet); err == nil {
 				s.handlePlayerCommandPacket(entityID, action, data)
 			}

@@ -503,8 +503,6 @@ func (p *aiWorkerPool) run(job aiBatchJob) {
 		p.lifecycleWG.Add(1)
 		go p.workerLoop()
 	}
-	p.mu.Unlock()
-
 	p.job = job
 	chunkSize := (n + numParts - 1) / numParts
 	firstEnd := chunkSize
@@ -526,6 +524,7 @@ func (p *aiWorkerPool) run(job aiBatchJob) {
 		p.tasks <- aiPartitionRange{start: start, end: end}
 		dispatched++
 	}
+	p.mu.Unlock()
 
 	// 调用线程直接执行第 0 分区，降低唤醒延迟并充分利用所有核心。
 	p.job.runPartitionWithScratch(0, firstEnd, &p.callerScratch)
@@ -534,6 +533,7 @@ func (p *aiWorkerPool) run(job aiBatchJob) {
 	}
 
 	p.mu.Lock()
+	p.job = aiBatchJob{}
 	p.active = false
 	p.lastActive = time.Now()
 	p.mu.Unlock()
@@ -662,6 +662,10 @@ func (j *aiBatchJob) runPartitionWithScratch(start, end int, pathScratch *aiPath
 func aiTargetSightSegmentClearWithReader(r *aiChunkReader, fromX, fromY, fromZ, toX, toY, toZ float64) bool {
 	if r == nil || r.w == nil {
 		return true
+	}
+	if math.IsNaN(fromX) || math.IsInf(fromX, 0) || math.IsNaN(fromY) || math.IsInf(fromY, 0) || math.IsNaN(fromZ) || math.IsInf(fromZ, 0) ||
+		math.IsNaN(toX) || math.IsInf(toX, 0) || math.IsNaN(toY) || math.IsInf(toY, 0) || math.IsNaN(toZ) || math.IsInf(toZ, 0) {
+		return false
 	}
 	x, y, z := int(math.Floor(fromX)), int(math.Floor(fromY)), int(math.Floor(fromZ))
 	endX, endY, endZ := int(math.Floor(toX)), int(math.Floor(toY)), int(math.Floor(toZ))

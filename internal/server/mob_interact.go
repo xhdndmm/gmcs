@@ -719,13 +719,16 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	}
 	if allayDuplicate && s.duplicateAllay(m) != nil &&
 		player.gameModeID() != uint8(config.GameModeCreative) {
-		// 复制成功后才消耗紫水晶碎片。
-		held.Count--
-		if held.Count <= 0 {
-			held = item.Empty()
+		// 复制成功后重读槽位，避免并发改动导致旧快照覆写或错扣物品。
+		cur := player.inventory.Get(handSlot)
+		if cur.ItemID == held.ItemID && cur.Count > 0 {
+			cur.Count--
+			if cur.Count <= 0 {
+				cur = item.Empty()
+			}
+			player.inventory.Set(handSlot, cur)
+			player.syncInventorySlot(handSlot)
 		}
-		player.inventory.Set(handSlot, held)
-		player.syncInventorySlot(handSlot)
 	}
 	for _, packet := range packets {
 		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())

@@ -5,6 +5,7 @@
 package server
 
 import (
+	"math"
 	"strings"
 
 	"gmcs/internal/config"
@@ -828,6 +829,9 @@ func (s *Server) pistonFinish(dim world.Dimension, changed [][3]int) {
 // moveContainerKey 把容器（含熔炉）的运行时状态从 from 迁移到 to
 // （对应原版移动方块实体时同步迁移方块实体与容器数据）。
 func (s *Server) moveContainerKey(dim world.Dimension, from, to [3]int) {
+	s.containerTransferMu.Lock()
+	defer s.containerTransferMu.Unlock()
+
 	fromKey := containerKey{dim: dim, x: from[0], y: from[1], z: from[2]}
 	toKey := containerKey{dim: dim, x: to[0], y: to[1], z: to[2]}
 
@@ -1101,6 +1105,11 @@ func (s *Server) pistonPushEntities(w *world.World, dim world.Dimension, pos [3]
 
 	// pushed 返回实体应沿推动方向移动的距离；不与扫掠区域相交时返回 false。
 	pushed := func(box world.Box) (float64, bool) {
+		if math.IsNaN(box.MinX) || math.IsInf(box.MinX, 0) || math.IsNaN(box.MaxX) || math.IsInf(box.MaxX, 0) ||
+			math.IsNaN(box.MinY) || math.IsInf(box.MinY, 0) || math.IsNaN(box.MaxY) || math.IsInf(box.MaxY, 0) ||
+			math.IsNaN(box.MinZ) || math.IsInf(box.MinZ, 0) || math.IsNaN(box.MaxZ) || math.IsInf(box.MaxZ, 0) {
+			return 0, false
+		}
 		intersects := false
 		for _, sweptBox := range swept {
 			if box.MinX >= sweptBox.MaxX || box.MaxX <= sweptBox.MinX ||
@@ -1114,23 +1123,31 @@ func (s *Server) pistonPushEntities(w *world.World, dim world.Dimension, pos [3]
 		if !intersects {
 			return 0, false
 		}
+		var delta float64
 		switch axis {
 		case "x":
 			if positive {
-				return far - box.MinX, true
+				delta = far - box.MinX
+			} else {
+				delta = box.MaxX - far
 			}
-			return box.MaxX - far, true
 		case "y":
 			if positive {
-				return far - box.MinY, true
+				delta = far - box.MinY
+			} else {
+				delta = box.MaxY - far
 			}
-			return box.MaxY - far, true
 		default:
 			if positive {
-				return far - box.MinZ, true
+				delta = far - box.MinZ
+			} else {
+				delta = box.MaxZ - far
 			}
-			return box.MaxZ - far, true
 		}
+		if math.IsNaN(delta) || math.IsInf(delta, 0) {
+			return 0, false
+		}
+		return delta, true
 	}
 
 	// displace 按推动方向平移一个实体的坐标。

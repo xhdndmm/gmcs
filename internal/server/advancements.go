@@ -208,6 +208,12 @@ func normalizeAdvancementID(id string) string {
 	return "minecraft:" + id
 }
 
+const (
+	maxAdvancementCriteria  = 256
+	maxAdvancements         = 4096
+	maxAdvancementFileBytes = 4 << 20
+)
+
 // parseAdvancement 解析单个进度文件。criteria 必填；display 存在时要求
 // title/description/icon.item 齐全；requirements 引用的条件必须存在。
 func parseAdvancement(id string, data []byte) (*advancement, error) {
@@ -217,6 +223,9 @@ func parseAdvancement(id string, data []byte) (*advancement, error) {
 	}
 	if len(wire.Criteria) == 0 {
 		return nil, fmt.Errorf("缺少 criteria")
+	}
+	if len(wire.Criteria) > maxAdvancementCriteria {
+		return nil, fmt.Errorf("criteria 数量超过上限 %d", maxAdvancementCriteria)
 	}
 	adv := &advancement{
 		ID:     id,
@@ -310,9 +319,17 @@ func parseAdvancementDisplay(wire *advancementDisplayJSON) (*advancementDisplay,
 		display.AnnounceToChat = *wire.AnnounceToChat
 	}
 	if wire.X != nil {
+		x := float64(*wire.X)
+		if math.IsNaN(x) || math.IsInf(x, 0) {
+			return nil, fmt.Errorf("display.x 必须是有限数值")
+		}
 		display.X = *wire.X
 	}
 	if wire.Y != nil {
+		y := float64(*wire.Y)
+		if math.IsNaN(y) || math.IsInf(y, 0) {
+			return nil, fmt.Errorf("display.y 必须是有限数值")
+		}
 		display.Y = *wire.Y
 	}
 	return display, nil
@@ -478,8 +495,21 @@ func readAdvancementNamespace(namespaceDir, namespace string, advancements map[s
 			}
 			return err
 		}
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+		if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 || !strings.HasSuffix(entry.Name(), ".json") {
 			return nil
+		}
+		if len(advancements) >= maxAdvancements {
+			return fmt.Errorf("进度数量超过上限 %d", maxAdvancements)
+		}
+		info, statErr := os.Lstat(path)
+		if statErr != nil {
+			return statErr
+		}
+		if !info.Mode().IsRegular() {
+			return nil
+		}
+		if info.Size() > maxAdvancementFileBytes {
+			return fmt.Errorf("进度文件 %s 超过大小上限 %d 字节", path, maxAdvancementFileBytes)
 		}
 		data, err := os.ReadFile(path)
 		if err != nil {

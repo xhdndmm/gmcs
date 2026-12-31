@@ -6,6 +6,7 @@ package server
 
 import (
 	"log/slog"
+	"math"
 	"sync"
 
 	"gmcs/internal/item"
@@ -126,22 +127,17 @@ func (s *Server) acquireChestTarget(dim world.Dimension, pos [3]int, def *contai
 		// 已关闭的副本（方块被破坏/爆炸）不能作为搬运目标：它的槽位已被
 		// 清空，写回会把内容复活到已移除的方块位置。回退到方块实体路径。
 		container.mu.Lock()
-		closed := container.closed
-		container.mu.Unlock()
-		if closed {
-			container = nil
-		}
-	}
-	if container != nil {
-		container.mu.Lock()
-		target := &transferTarget{
-			kind:         transferChest,
-			items:        append([]item.Stack(nil), container.slots...),
-			isShulkerBox: def.IsShulkerBox,
-			inner:        &chestTransferCommit{server: s, container: container, pos: pos, def: def, locked: locked},
+		if !container.closed {
+			target := &transferTarget{
+				kind:         transferChest,
+				items:        append([]item.Stack(nil), container.slots...),
+				isShulkerBox: def.IsShulkerBox,
+				inner:        &chestTransferCommit{server: s, container: container, pos: pos, def: def, locked: locked},
+			}
+			container.mu.Unlock()
+			return target
 		}
 		container.mu.Unlock()
-		return target
 	}
 	w := s.worldFor(dim)
 	if w == nil {
@@ -492,8 +488,12 @@ type chestTransferCommit struct {
 
 func (c *chestTransferCommit) apply(target *transferTarget) {
 	c.container.mu.Lock()
+	if c.container.closed {
+		c.container.mu.Unlock()
+		return
+	}
 	for _, index := range target.touched {
-		if index < len(c.container.slots) {
+		if index >= 0 && index < len(c.container.slots) && index < len(target.items) {
 			c.container.slots[index] = target.items[index]
 		}
 	}
@@ -502,8 +502,12 @@ func (c *chestTransferCommit) apply(target *transferTarget) {
 	// 广播改动槽位（观察者需要看到漏斗搬运的结果）。
 	for _, index := range target.touched {
 		c.container.mu.Lock()
+		if c.container.closed {
+			c.container.mu.Unlock()
+			return
+		}
 		stack := item.Empty()
-		if index < len(c.container.slots) {
+		if index >= 0 && index < len(c.container.slots) {
 			stack = c.container.slots[index]
 		}
 		c.container.mu.Unlock()
@@ -870,7 +874,7 @@ func (s *Server) acquireVehicleTransfer(dim world.Dimension, pos [3]int) *transf
 	)
 	s.entityMu.Lock()
 	for _, v := range s.vehicles {
-		if v == nil || v.Dim != dim || int(v.X) != pos[0] || int(v.Y) != pos[1] || int(v.Z) != pos[2] {
+		if v == nil || v.Dim != dim || int(math.Floor(v.X)) != pos[0] || int(math.Floor(v.Y)) != pos[1] || int(math.Floor(v.Z)) != pos[2] {
 			continue
 		}
 		slots = vehicleTransferSlots(v.ItemName)
