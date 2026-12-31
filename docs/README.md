@@ -750,20 +750,22 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 
 完整测试条件、原始指标与算法说明维护在 [PERFORMANCE.md](PERFORMANCE.md)，
 历史优化记录见 [PERFORMANCE_HISTORY.md](PERFORMANCE_HISTORY.md)；这里只给
-结论摘要（2026-12-30 最新全量基准与 45 场景矩阵，均为服务端 loopback /
+结论摘要（2026-12-31 最新全量基准与 45 场景矩阵，均为服务端 loopback /
 进程内低配模拟，不是真实客户端渲染、公网或长时间 soak 验收）：
 
-- **全量基准**：2026-12-30 采集 91 个顶层 benchmark（135 条结果）全部通过；
-  `BenchmarkServerTick` 约 58.8 µs/op，`BenchmarkServerTickManyPlayers`
-  约 173 µs/op，`BenchmarkGenerateChunkWarm` 约 98.0 ms/op，
-  `BenchmarkGenerateChunkSequential` 约 42.6 ms/op（`-count=1` 单次观测，
+- **全量基准**：2026-12-31 采集 92 个顶层 benchmark（137 条结果）全部通过；
+  `BenchmarkServerTick` 约 46.2 µs/op，`BenchmarkServerTickManyPlayers`
+  约 148 µs/op，`BenchmarkGenerateChunkWarm` 约 99.8 ms/op，
+  `BenchmarkGenerateChunkSequential` 约 41.8 ms/op（`-count=1` 单次观测，
   不能直接当作稳定基线）。完整表见 PERF §2.1。
 - **三档内存 × 环境 × 玩家矩阵**：低/中/高三档在模拟 1c1g/4c4g/full 下
   分别测试 10/50/100/300/500 名随机移动客户端，记录进入世界、Tick
   分位数/最大帧/超时、RSS 与 CPU；结果表与限制见 PERF §2.2（1c1g/4c4g 是
-  `GOMAXPROCS` + Go 软上限模拟，不是真实 1 GiB/4 GiB 虚拟机）。完整 20 核
-  full 档各人数三档均完整进入且 0 次 >50 ms Tick，100/300/500 人 P99 分别为
-  2.06–3.97 / 4.57–6.01 / 11.66–14.01 ms。
+  `GOMAXPROCS` + Go 软上限模拟，不是真实 1 GiB/4 GiB 虚拟机）。本轮成功
+  进入数受默认单 IP 登录限流影响，三档环境基本一致（10 人 10/10、50 人
+  45/50、100 人 60/100、300 人 121–122/300、500 人 107/500），不能视作
+  完整容量验证。完整 20 核 full 档各场景均 0 次 >50 ms Tick，100/300/500 人
+  P99 分别为 1.95–3.51 / 2.38–3.33 / 2.43–3.56 ms。
 - **官方 1.21.11 对照（旧数据）**：2026-12-12 100/300 人同屏压测中 gmcs 的
   Tick 延迟、加入耗时与峰值 RSS 明显更低；2026-12-15 同机、同种子、开启
   结构下 gmcs Low/High 档区块生成吞吐高于官方。官方数据本轮未复跑，完整
