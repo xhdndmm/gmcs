@@ -60,6 +60,8 @@ func (s *Server) handleLocateCommand(player *session, source commandSource, argu
 			found = true
 		}
 	}
+	const locateBiomeMaxChunkLoads = 64
+	chunkLoads := 0
 	// 先检查脚下区块，再按区块环向外搜索；同一环内找最近列。
 	for radius := 0; radius <= locateBiomeRadiusChunks && !found; radius++ {
 		for cx := -radius; cx <= radius; cx++ {
@@ -69,9 +71,17 @@ func (s *Server) handleLocateCommand(player *session, source commandSource, argu
 				}
 				chunkX := int(math.Floor(float64(px)/16)) + cx
 				chunkZ := int(math.Floor(float64(pz)/16)) + cz
-				chunk, err := w.Chunk(chunkX, chunkZ)
-				if err != nil || chunk == nil {
-					continue
+				chunk := w.LoadedChunk(chunkX, chunkZ)
+				if chunk == nil {
+					if chunkLoads >= locateBiomeMaxChunkLoads {
+						continue
+					}
+					chunkLoads++
+					var err error
+					chunk, err = w.Chunk(chunkX, chunkZ)
+					if err != nil || chunk == nil {
+						continue
+					}
 				}
 				grid := chunk.BiomeGrid()
 				for cellX := 0; cellX < 4; cellX++ {

@@ -221,14 +221,22 @@ func appendRecipeDisplay(dst []byte, display RecipeDisplay) []byte {
 		dst = appendSlotDisplayItemStack(dst, display.ResultItem, display.ResultCount)
 		dst = appendSlotDisplayIngredient(dst, stationItems(display.CraftingStation))
 	case RecipeDisplayFurnace:
-		dst = appendSlotDisplayIngredient(dst, display.Ingredients[0])
+		var ingredient []int32
+		if len(display.Ingredients) > 0 {
+			ingredient = display.Ingredients[0]
+		}
+		dst = appendSlotDisplayIngredient(dst, ingredient)
 		dst = AppendVarInt(dst, SlotDisplayAnyFuel)
 		dst = appendSlotDisplayItemStack(dst, display.ResultItem, display.ResultCount)
 		dst = appendSlotDisplayIngredient(dst, stationItems(display.CraftingStation))
 		dst = AppendVarInt(dst, display.Duration)
 		dst = AppendFloat32(dst, display.Experience)
 	case RecipeDisplayStonecutter:
-		dst = appendSlotDisplayIngredient(dst, display.Ingredients[0])
+		var ingredient []int32
+		if len(display.Ingredients) > 0 {
+			ingredient = display.Ingredients[0]
+		}
+		dst = appendSlotDisplayIngredient(dst, ingredient)
 		dst = appendSlotDisplayItemStack(dst, display.ResultItem, display.ResultCount)
 		dst = appendSlotDisplayIngredient(dst, stationItems(display.CraftingStation))
 	case RecipeDisplaySmithing:

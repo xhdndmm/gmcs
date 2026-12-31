@@ -365,6 +365,9 @@ func (s *Server) spawnVehicleEntity(dim world.Dimension, name string, kind vehic
 
 // tryPlaceVehicleItem 处理船/矿车物品右键。成功时消耗物品并返回 true。
 func (s *Server) tryPlaceVehicleItem(player *session, w *world.World, dim world.Dimension, name string, use protocol.UseItemOn) bool {
+	if w == nil {
+		return false
+	}
 	kind, ok := vehicleSpec(name)
 	if !ok {
 		return false
@@ -376,6 +379,9 @@ func (s *Server) tryPlaceVehicleItem(player *session, w *world.World, dim world.
 	case vehicleBoat:
 		if !isWaterState(clicked) {
 			// 允许对着水面旁边的方块放置，但目标格必须是水。
+			if use.Direction < 0 || int(use.Direction) >= len(blockFaceOffsets) {
+				return false
+			}
 			offset := blockFaceOffsets[use.Direction]
 			if !isWaterState(w.BlockAtNoLoad(use.X+offset[0], use.Y+offset[1], use.Z+offset[2])) {
 				return false
@@ -410,7 +416,8 @@ func (s *Server) tryPlaceVehicleItem(player *session, w *world.World, dim world.
 // tryOpenVehicleContainer 打开箱子船/箱子矿车库存。其他载具返回 false，
 // 由骑乘逻辑处理。
 func (s *Server) tryOpenVehicleContainer(player *session, vehicleID int32) bool {
-	if player.connContainer() != nil || player.getOpenCraft() != nil {
+	if player == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) ||
+		player.connContainer() != nil || player.getOpenCraft() != nil {
 		return false
 	}
 	px, py, pz, _, _ := player.playerPosition()
@@ -509,7 +516,8 @@ func (s *Server) tryChestedMobInteraction(player *session, targetID int32, hand 
 // 菜单槽位为 [鞍, body 装备, 3 × columns 库存, 36 玩家物品栏]；
 // 1.21.11 使用 Mount Screen Open（0x28）而不是通用 Open Screen。
 func (s *Server) openChestedMobContainer(player *session, mobID int32) bool {
-	if player == nil || player.connContainer() != nil || player.getOpenCraft() != nil {
+	if player == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) ||
+		player.connContainer() != nil || player.getOpenCraft() != nil {
 		return false
 	}
 	px, py, pz, _, _ := player.playerPosition()
@@ -604,7 +612,8 @@ func (s *Server) tryFuelFurnaceMinecart(player *session, vehicleID int32, hand i
 // tryMountVehicle 处理右键载具；成功返回 true。普通船允许两名玩家
 // （AbstractBoat.getMaxPassengers=2），箱子船与矿车只有一名乘客。
 func (s *Server) tryMountVehicle(player *session, vehicleID int32) bool {
-	if player.mountedVehicle.Load() != 0 {
+	if player == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) ||
+		player.mountedVehicle.Load() != 0 {
 		return false
 	}
 	px, py, pz, _, _ := player.playerPosition()
@@ -901,6 +910,9 @@ func (s *Server) damageVehiclesInExplosion(dim world.Dimension, x, y, z float64,
 // 伤害（每次攻击 ×10，超过 40 点摧毁）；创造模式攻击直接移除且不掉落。
 // 返回 true 表示目标确实是载具（后续不再按生物/玩家处理）。
 func (s *Server) tryAttackVehicle(player *session, targetID int32) bool {
+	if player == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
+		return false
+	}
 	px, py, pz, _, _ := player.playerPosition()
 	s.entityMu.Lock()
 	v := s.vehicles[targetID]
@@ -1668,7 +1680,7 @@ func (s *Server) handlePlayerCommand(player *session, entityID, action, data int
 // （chv.getJumpCooldown 默认 0），这里同样不额外加冷却。服务端额外按
 // LivingEntity.getJumpPower 推进竖直速度，水平位置仍以客户端 Move Vehicle 为准。
 func (s *Server) handleStartRidingJump(player *session, _ int32, rawScale int32) {
-	if player == nil || rawScale <= 0 {
+	if player == nil || player.isDead() || rawScale <= 0 {
 		return
 	}
 	id := player.mountedVehicle.Load()

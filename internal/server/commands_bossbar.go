@@ -21,6 +21,8 @@ import (
 // customBossBar 是 /bossbar 创建的服务端 Boss 条。字段由 Server.customBossMu
 // 保护；players 为 nil 表示没有玩家可见。titleNBT/players 在更新时整体替换，
 // 因此快照可以在锁外安全读取旧值。
+const maxBossBarTitleBytes = 4096
+
 type customBossBar struct {
 	id       string
 	protoID  int32
@@ -132,18 +134,26 @@ func (s *Server) bossBarAdd(player *session, argument string, spans []commandTok
 		player.tryWrite(protocol.EncodeSystemChat("Boss 条 id 不能为空"))
 		return
 	}
-	nameJSON := bossBarComponentArgument(argument, spans, 1)
-	titleNBT, err := encodeBossBarTitle(nameJSON)
-	if err != nil {
-		player.tryWrite(protocol.EncodeSystemChat("名称组件无效：" + err.Error()))
-		return
-	}
 	const (
 		maxCustomBossBars = 256
 		maxBossBarIDLen   = 128
 	)
 	if len(id) > maxBossBarIDLen {
 		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("Boss 条 ID 长度不能超过 %d 字节", maxBossBarIDLen)))
+		return
+	}
+	nameJSON := bossBarComponentArgument(argument, spans, 1)
+	if len(nameJSON) > maxBossBarTitleBytes {
+		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("Boss 条名称组件过长（最多 %d 字节）", maxBossBarTitleBytes)))
+		return
+	}
+	titleNBT, err := encodeBossBarTitle(nameJSON)
+	if err != nil {
+		player.tryWrite(protocol.EncodeSystemChat("名称组件无效：" + err.Error()))
+		return
+	}
+	if len(titleNBT) > maxBossBarTitleBytes {
+		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("Boss 条名称过长（最多 %d 字节）", maxBossBarTitleBytes)))
 		return
 	}
 	s.customBossMu.Lock()
@@ -276,10 +286,20 @@ func (s *Server) bossBarSet(player *session, source commandSource, argument stri
 	var message string
 	switch field {
 	case "name":
+		if len(value) > maxBossBarTitleBytes {
+			s.customBossMu.Unlock()
+			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("Boss 条名称组件过长（最多 %d 字节）", maxBossBarTitleBytes)))
+			return
+		}
 		titleNBT, err := encodeBossBarTitle(value)
 		if err != nil {
 			s.customBossMu.Unlock()
 			player.tryWrite(protocol.EncodeSystemChat("名称组件无效：" + err.Error()))
+			return
+		}
+		if len(titleNBT) > maxBossBarTitleBytes {
+			s.customBossMu.Unlock()
+			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("Boss 条名称过长（最多 %d 字节）", maxBossBarTitleBytes)))
 			return
 		}
 		bar.titleNBT = titleNBT

@@ -183,10 +183,6 @@ func (s *Server) firePlayerBow(player *session) {
 			spectral = true
 		}
 	}
-	if !creative && !infinity {
-		consumeArrow(player, arrowSlot)
-	}
-
 	x, y, z, _, _ := player.playerPosition()
 	yaw, pitch := player.useDirection()
 	yawRad := float64(yaw) * math.Pi / 180
@@ -216,6 +212,9 @@ func (s *Server) firePlayerBow(player *session) {
 	}
 	if arrow == nil {
 		return
+	}
+	if !creative && !infinity {
+		consumeArrow(player, arrowSlot)
 	}
 	s.entityMu.Lock()
 	arrow.OwnerName = player.name
@@ -792,7 +791,8 @@ func (s *session) applyWindBurst() {
 	s.tryWrite(protocol.EncodeEntityVelocity(s.entityID, 0, multiplier, 0))
 
 	for _, other := range server.playerSnapshot() {
-		if other == nil || other == s || other.entityID == s.entityID || !other.isJoined() || other.dimensionID() != dim {
+		if other == nil || other == s || other.entityID == s.entityID || !other.isJoined() || other.isDead() ||
+			other.gameModeID() == uint8(config.GameModeSpectator) || other.dimensionID() != dim {
 			continue
 		}
 		ox, oy, oz, _, _ := other.playerPosition()
@@ -852,7 +852,7 @@ func (s *session) playerFallDistance(y float64) float64 {
 	if !s.airborne.Load() {
 		return 0
 	}
-	return s.fallStartY - y
+	return s.loadFallStartY() - y
 }
 
 // maceSmashFallDistance 返回本次攻击可用于下落攻击的下落距离，0 表示这次
@@ -877,8 +877,10 @@ func (s *session) maceSmashFallDistance(held item.Stack, y float64) float64 {
 // 并按附魔等级结算 Wind Burst 后效（applyWindBurst）。
 // 仅由会话读循环调用（与 updateFallState 同 goroutine）。
 func (s *session) resetFallForSmash(y float64) {
+	s.physicsMu.Lock()
 	fall := s.fallStartY - y
 	s.fallStartY = y
+	s.physicsMu.Unlock()
 	if s.server != nil && fall > maceSmashMinFall {
 		s.server.playMaceSmashEffects(s, fall)
 		s.applyWindBurst()

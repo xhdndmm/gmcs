@@ -610,27 +610,7 @@ func (s *Server) craftResultClick(player *session, b craftSlotBacking, working [
 // 由会话 goroutine 调用。
 func (s *Server) openCraftingTable(player *session, x, y, z int) {
 	// 关闭上一个窗口（原版同一时间只允许一个活动窗口）。
-	if player.connContainer() != nil {
-		s.closeContainer(player, false)
-	}
-	if player.getOpenCraft() != nil {
-		s.closeCrafting(player, false)
-	}
-	if player.getStonecutter() != nil {
-		s.closeStonecutter(player, false)
-	}
-	if player.getSmithing() != nil {
-		s.closeSmithing(player, false)
-	}
-	if player.getAnvil() != nil {
-		s.closeAnvil(player, false)
-	}
-	if player.getGrindstone() != nil {
-		s.closeGrindstone(player, false)
-	}
-	if player.getEnchanting() != nil {
-		s.closeEnchanting(player, false)
-	}
+	s.closeAllWindows(player)
 	menuType, ok := registry.StaticEntryID("minecraft:menu", "minecraft:crafting")
 	if !ok {
 		return
@@ -644,6 +624,7 @@ func (s *Server) openCraftingTable(player *session, x, y, z int) {
 	player.windowState = 0
 
 	if err := player.writePacket(protocol.EncodeOpenScreen(player.windowID, menuType, "Crafting")); err != nil {
+		player.setOpenCraft(nil)
 		return
 	}
 	s.sendCraftContent(player, craftSlotBacking{player: player, state: player.getOpenCraft()})
@@ -969,26 +950,53 @@ func (s *Server) tickCrafter(w *world.World, dim world.Dimension, pos [3]int) {
 // dropContainerContents 一致。空合成器（方块实体不存在或全部槽位为空）不掉出
 // 任何物品。槽位先读出再删除方块实体，掉落只发生一次，不复制也不丢失内容。
 func (s *Server) dropCrafterContents(dim world.Dimension, x, y, z int) {
-	// 运行时状态（禁用槽位/上电沿锁存）属于被破坏的方块，一并清除：同坐标
-	// 重新放置的合成器不得继承旧锁存（否则可能漏判上电沿）。
-	s.clearCrafterRuntimeState(dim, [3]int{x, y, z})
-	w := s.worldFor(dim)
-	if w == nil {
-		return
-	}
-	entity, err := w.BlockEntityAt(x, y, z)
-	if err != nil {
-		slog.Error("读取合成器内容失败", "x", x, "y", y, "z", z, "error", err)
-		return
-	}
-	for _, slot := range entity.Items {
-		if slot.IsEmpty() {
-			continue
+	key := containerKey{dim: dim, x: x, y: y, z: z}
+	s.containerTransferMu.Lock()
+	var dropped []item.Stack
+	var viewers []*session
+	hasActive := false
+	s.containerMu.Lock()
+	if container := s.containers[key]; container != nil && container.crafter != nil {
+		delete(s.containers, key)
+		container.mu.Lock()
+		container.closed = true
+		hasActive = len(container.slots) > 0
+		for _, slot := range container.slots {
+			if !slot.IsEmpty() {
+				dropped = append(dropped, slot)
+			}
 		}
-		s.spawnContainerDrop(dim, stackFromContainer(slot), x, y, z)
+		for viewer := range container.viewers {
+			viewers = append(viewers, viewer)
+		}
+		clear(container.viewers)
+		container.mu.Unlock()
 	}
-	if err := w.RemoveBlockEntity(x, y, z); err != nil {
-		slog.Error("清除合成器方块实体失败", "x", x, "y", y, "z", z, "error", err)
+	s.containerMu.Unlock()
+	w := s.worldFor(dim)
+	if w != nil {
+		if !hasActive {
+			if entity, err := w.BlockEntityAt(x, y, z); err != nil {
+				slog.Error("读取合成器内容失败", "x", x, "y", y, "z", z, "error", err)
+			} else {
+				for _, slot := range entity.Items {
+					if !slot.IsEmpty() {
+						dropped = append(dropped, stackFromContainer(slot))
+					}
+				}
+			}
+		}
+		if err := w.RemoveBlockEntity(x, y, z); err != nil {
+			slog.Error("清除合成器方块实体失败", "x", x, "y", y, "z", z, "error", err)
+		}
+	}
+	s.containerTransferMu.Unlock()
+	for _, viewer := range viewers {
+		viewer.setConnContainer(nil)
+		viewer.tryWrite(protocol.EncodeContainerClose(viewer.windowID))
+	}
+	for _, stack := range dropped {
+		s.spawnContainerDrop(dim, stack, x, y, z)
 	}
 }
 
@@ -1006,10 +1014,12 @@ func (s *Server) clearCrafterRuntimeState(dim world.Dimension, pos [3]int) {
 		for viewer := range container.viewers {
 			viewers = append(viewers, viewer)
 		}
+		clear(container.viewers)
 		container.mu.Unlock()
 	}
 	s.containerMu.Unlock()
 	for _, viewer := range viewers {
+		viewer.setConnContainer(nil)
 		viewer.tryWrite(protocol.EncodeContainerClose(viewer.windowID))
 	}
 }
@@ -1026,12 +1036,7 @@ func (s *Server) openCrafter(player *session, x, y, z int) {
 	if menuType == 0 {
 		return
 	}
-	if player.connContainer() != nil {
-		s.closeContainer(player, false)
-	}
-	if player.getOpenCraft() != nil {
-		s.closeCrafting(player, false)
-	}
+	s.closeAllWindows(player)
 	dim := player.dimensionID()
 	pos := [3]int{x, y, z}
 	w := s.worldFor(dim)
@@ -1077,6 +1082,7 @@ func (s *Server) openCrafter(player *session, x, y, z int) {
 	player.windowID = player.nextWindowID()
 	player.windowState = 0
 	if err := player.writePacket(protocol.EncodeOpenScreen(player.windowID, menuType, def.Title)); err != nil {
+		s.closeContainer(player, false)
 		return
 	}
 	s.sendContainerContent(player, container)

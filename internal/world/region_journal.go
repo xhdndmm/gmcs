@@ -184,7 +184,18 @@ func writeRegionJournal(path string, header []byte, finalSize int64, writes []re
 
 // readRegionJournal 读取并校验日志；任何结构/校验失败都拒绝重放。
 func readRegionJournal(path string) (header []byte, finalSize int64, writes []regionWrite, err error) {
-	file, err := os.Open(regionJournalPath(path))
+	journalPath := regionJournalPath(path)
+	lfi, err := os.Lstat(journalPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, 0, nil, nil
+		}
+		return nil, 0, nil, err
+	}
+	if !lfi.Mode().IsRegular() {
+		return nil, 0, nil, fmt.Errorf("区域日志不是常规文件")
+	}
+	file, err := os.Open(journalPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, 0, nil, nil
@@ -196,14 +207,18 @@ func readRegionJournal(path string) (header []byte, finalSize int64, writes []re
 	if err != nil {
 		return nil, 0, nil, err
 	}
+	if !info.Mode().IsRegular() {
+		return nil, 0, nil, fmt.Errorf("区域日志不是常规文件")
+	}
 	if info.Size() > maxRegionJournalSize {
 		return nil, 0, nil, fmt.Errorf("区域日志超过大小上限 %d", maxRegionJournalSize)
 	}
+	const maxInitJournalAlloc = 1 << 20
 	initCap := int(info.Size())
 	if initCap < 0 {
 		initCap = 0
-	} else if initCap > maxRegionJournalSize {
-		initCap = maxRegionJournalSize
+	} else if initCap > maxInitJournalAlloc {
+		initCap = maxInitJournalAlloc
 	}
 	buf := bytes.NewBuffer(make([]byte, 0, initCap+1))
 	if _, err := buf.ReadFrom(io.LimitReader(file, maxRegionJournalSize+1)); err != nil {

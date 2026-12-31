@@ -76,8 +76,9 @@ func decodeNBT(raw []byte) (nbtCompound, error) {
 }
 
 type nbtDecoder struct {
-	data   []byte
-	offset int
+	data     []byte
+	offset   int
+	elements int
 }
 
 func (d *nbtDecoder) remaining() int { return len(d.data) - d.offset }
@@ -181,6 +182,10 @@ func (d *nbtDecoder) list(depth int) ([]any, error) {
 	if length < 0 || length > nbtMaxElements {
 		return nil, fmt.Errorf("NBT 列表长度非法：%d", length)
 	}
+	if int64(d.elements)+int64(length) > nbtMaxElements {
+		return nil, fmt.Errorf("NBT 累计元素数量超过上限 %d", nbtMaxElements)
+	}
+	d.elements += int(length)
 	if tag == nbtTagEnd && length > 0 {
 		return nil, fmt.Errorf("NBT 列表包含非法 TAG_End 元素，长度 %d", length)
 	}

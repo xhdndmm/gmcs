@@ -1265,6 +1265,9 @@ func (s *Server) tryShearsCarvePumpkin(player *session, w *world.World, dim worl
 	if !ok {
 		return false
 	}
+	if use.Direction < 0 || int(use.Direction) >= len(faceNames) {
+		return false
+	}
 	facing := faceNames[use.Direction]
 	if use.Direction < 2 {
 		_, _, _, yaw, _ := player.playerPosition()
@@ -2682,7 +2685,7 @@ func (s *Server) applyBeaconEffectList(players []*session, dim world.Dimension, 
 	radius := beaconEffectRange(levels)
 	duration := beaconEffectDuration(levels)
 	for _, player := range players {
-		if player == nil || !player.isJoined() || player.dimensionID() != dim {
+		if player == nil || !player.isJoined() || player.isDead() || player.dimensionID() != dim {
 			continue
 		}
 		x, y, z, _, _ := player.playerPosition()
@@ -2706,7 +2709,7 @@ func (s *Server) applyBeaconEffectList(players []*session, dim world.Dimension, 
 // 按钮同样只在基座有效时可用）。此路径写入的是“未选择效果”的激活状态，效果选择
 // 由 handleSetBeaconEffect 负责。由会话读循环在窗口点击后调用。
 func (s *Server) activateBeaconFromSlot(player *session, container *containerState) {
-	if player == nil || container == nil || !container.def.IsBeacon {
+	if player == nil || container == nil || container.def == nil || !container.def.IsBeacon {
 		return
 	}
 	dim, pos := container.dim, container.pos
@@ -2724,6 +2727,10 @@ func (s *Server) activateBeaconFromSlot(player *session, container *containerSta
 // 支付物品时返回 false 且不做任何修改。
 func (s *Server) consumeBeaconPayment(player *session, container *containerState) bool {
 	container.mu.Lock()
+	if beaconPaymentSlot >= len(container.slots) {
+		container.mu.Unlock()
+		return false
+	}
 	slot := container.slots[beaconPaymentSlot]
 	if !isBeaconPaymentItem(slot) {
 		container.mu.Unlock()
@@ -2758,7 +2765,7 @@ func (s *Server) handleSetBeaconEffect(player *session, primary int32, hasPrimar
 		return
 	}
 	container := player.connContainer()
-	if container == nil || !container.def.IsBeacon {
+	if container == nil || container.def == nil || !container.def.IsBeacon {
 		return
 	}
 	if !s.containerStillValid(player, container) {

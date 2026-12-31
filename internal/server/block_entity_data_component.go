@@ -203,7 +203,7 @@ func nbtContainerItem(value any) (world.ContainerItem, int, bool) {
 func applyBlockEntityNBTFields(entity *world.BlockEntity, root mcnbt.Compound) {
 	if raw, ok := root["Items"]; ok {
 		if list, ok := nbtListValue(raw); ok {
-			items := make([]world.ContainerItem, 0, len(list))
+			items := make([]world.ContainerItem, 0, min(len(list), 256))
 			for i, element := range list {
 				slotItem, slot, ok := nbtContainerItem(element)
 				if !ok {
@@ -342,6 +342,9 @@ func applyBlockEntityNBTFields(entity *world.BlockEntity, root mcnbt.Compound) {
 			}
 			if properties, ok := nbtListValue(compound["properties"]); ok {
 				for _, rawProperty := range properties {
+					if len(entity.ProfileProperties) >= 16 {
+						break
+					}
 					propCompound, ok := nbtCompoundValue(rawProperty)
 					if !ok {
 						continue

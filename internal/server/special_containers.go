@@ -201,7 +201,11 @@ func (b lecternSlotBacking) CanPlace(int, item.Stack) bool {
 func (s *Server) openLectern(player *session, x, y, z int) {
 	s.closeAllWindows(player)
 	dim := player.dimensionID()
-	entity, err := s.worldFor(dim).BlockEntityAt(x, y, z)
+	w := s.worldFor(dim)
+	if w == nil {
+		return
+	}
+	entity, err := w.BlockEntityAt(x, y, z)
 	if err != nil {
 		return
 	}
@@ -221,6 +225,7 @@ func (s *Server) openLectern(player *session, x, y, z int) {
 	player.windowID = player.nextWindowID()
 	player.windowState = 0
 	if err := player.writePacket(protocol.EncodeOpenScreen(player.windowID, menuType, "Lectern")); err != nil {
+		player.setLectern(nil)
 		return
 	}
 	s.sendLecternContent(player)
@@ -315,6 +320,9 @@ func (s *Server) handleLecternButton(player *session, buttonID int32) {
 		return
 	}
 	if buttonID >= lecternPageJumpStart {
+		if !s.lecternStillValid(player, state) {
+			return
+		}
 		if state.setPage(buttonID - lecternPageJumpStart) {
 			s.syncLecternPage(player, state)
 		}
@@ -323,10 +331,16 @@ func (s *Server) handleLecternButton(player *session, buttonID int32) {
 	page, pages := state.pageInfo()
 	switch buttonID {
 	case lecternButtonPrev:
+		if !s.lecternStillValid(player, state) {
+			return
+		}
 		if state.setPage(page - 1) {
 			s.syncLecternPage(player, state)
 		}
 	case lecternButtonNext:
+		if !s.lecternStillValid(player, state) {
+			return
+		}
 		if state.setPage(page + 1) {
 			s.syncLecternPage(player, state)
 		}
@@ -684,6 +698,7 @@ func (s *Server) openLoom(player *session, x, y, z int) {
 	player.windowID = player.nextWindowID()
 	player.windowState = 0
 	if err := player.writePacket(protocol.EncodeOpenScreen(player.windowID, menuType, "Loom")); err != nil {
+		player.setLoom(nil)
 		return
 	}
 	s.sendLoomContent(player)
@@ -1003,6 +1018,7 @@ func (s *Server) openCartography(player *session, x, y, z int) {
 	player.windowID = player.nextWindowID()
 	player.windowState = 0
 	if err := player.writePacket(protocol.EncodeOpenScreen(player.windowID, menuType, "Cartography Table")); err != nil {
+		player.setCartography(nil)
 		return
 	}
 	s.sendCartographyContent(player)
@@ -1176,20 +1192,27 @@ func (s *Server) tryUseLectern(player *session, w *world.World, dim world.Dimens
 		if !ok {
 			return
 		}
+		s.lecternMu.Lock()
 		entity, err := w.BlockEntityAt(x, y, z)
 		if err != nil {
+			s.lecternMu.Unlock()
 			return
 		}
+		prevEntity := entity
 		book := held
 		book.Count = 1
 		entity.Items = []world.ContainerItem{containerItemFromStack(book)}
 		entity.LecternPage = 0
 		if err := w.SetBlockEntity(x, y, z, entity); err != nil {
+			s.lecternMu.Unlock()
 			return
 		}
 		if !w.SetBlock(x, y, z, target) {
+			_ = w.SetBlockEntity(x, y, z, prevEntity)
+			s.lecternMu.Unlock()
 			return
 		}
+		s.lecternMu.Unlock()
 		s.broadcastBlockUpdate(dim, x, y, z, int32(target))
 		remaining := held
 		remaining.Count--
@@ -1209,11 +1232,15 @@ func (s *Server) dropLecternBook(dim world.Dimension, breaker *session, x, y, z 
 	if w == nil {
 		return
 	}
+	s.lecternMu.Lock()
 	entity, err := w.BlockEntityAt(x, y, z)
 	if err != nil || len(entity.Items) == 0 {
+		s.lecternMu.Unlock()
 		return
 	}
 	book := stackFromContainer(entity.Items[0])
+	_ = w.RemoveBlockEntity(x, y, z)
+	s.lecternMu.Unlock()
 	if !book.IsEmpty() {
 		if breaker != nil {
 			s.dropFromContainer(breaker, book)
@@ -1221,7 +1248,7 @@ func (s *Server) dropLecternBook(dim world.Dimension, breaker *session, x, y, z 
 			s.spawnContainerDrop(dim, book, x, y, z)
 		}
 	}
-	_ = w.RemoveBlockEntity(x, y, z)
+	s.syncLecternWindowBook(dim, [3]int{x, y, z}, item.Empty())
 }
 
 // snapshotBacking 返回窗口全部槽位的副本。

@@ -209,7 +209,7 @@ func (s *session) noteSlimeBlockLanding(w *world.World, x, y, z float64) {
 	}
 	// 原版生物反弹系数是 1.0，但垂直 0.98 阻尼让实际反弹高度略低于落差，
 	// 因此取落差作为上升预算的上界（近似）。
-	if fall := s.fallStartY - top; fall > 0 {
+	if fall := s.loadFallStartY() - top; fall > 0 {
 		s.slimeBounceRise = fall
 	}
 }

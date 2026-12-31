@@ -709,6 +709,11 @@ func (s *Server) updateRedstoneAround(dim world.Dimension, x, y, z int) {
 			s.redstoneUpdateQueued = make(map[containerKey]struct{})
 		}
 		if _, dup := s.redstoneUpdateQueued[key]; !dup {
+			if len(s.redstoneUpdateQueue) >= maxRedstoneUpdateIterations {
+				s.redstoneUpdateMu.Unlock()
+				s.scheduleRedstoneTick(key.dim, [3]int{key.x, key.y, key.z}, 1)
+				return
+			}
 			s.redstoneUpdateQueued[key] = struct{}{}
 			s.redstoneUpdateQueue = append(s.redstoneUpdateQueue, key)
 		}

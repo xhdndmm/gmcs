@@ -90,12 +90,20 @@ func (s *Server) saveBanList() error {
 	s.banSaveMu.Lock()
 	defer s.banSaveMu.Unlock()
 	s.banMu.Lock()
-	players := make([]diskBannedPlayer, 0, len(s.bannedPlayers))
+	players := make([]diskBannedPlayer, 0, len(s.bannedPlayers)+len(s.bannedUUIDs))
 	for name, reason := range s.bannedPlayers {
 		players = append(players, diskBannedPlayer{Name: name, Reason: reason})
 	}
+	for uuid, reason := range s.bannedUUIDs {
+		players = append(players, diskBannedPlayer{UUID: vanillaPlayerDatUUIDString(uuid), Reason: reason})
+	}
 	s.banMu.Unlock()
-	sort.Slice(players, func(i, j int) bool { return players[i].Name < players[j].Name })
+	sort.Slice(players, func(i, j int) bool {
+		if players[i].Name != players[j].Name {
+			return players[i].Name < players[j].Name
+		}
+		return players[i].UUID < players[j].UUID
+	})
 	if len(players) == 0 {
 		if err := os.Remove(s.bannedPlayersPath()); err != nil && !os.IsNotExist(err) {
 			return err
@@ -187,7 +195,18 @@ func (s *Server) handleBanCommand(player *session, action, argument string) {
 		player.tryWrite(protocol.EncodeSystemChat("玩家名不能为空"))
 		return
 	}
+	const (
+		maxBanNameLen   = 64
+		maxBanReasonLen = 256
+	)
+	if len(name) > maxBanNameLen {
+		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("玩家名过长（最多 %d 字节）", maxBanNameLen)))
+		return
+	}
 	reason := strings.TrimSpace(strings.Join(fields[1:], " "))
+	if len(reason) > maxBanReasonLen {
+		reason = reason[:maxBanReasonLen]
+	}
 	switch strings.ToLower(action) {
 	case "ban":
 		s.banMu.Lock()
@@ -210,8 +229,12 @@ func (s *Server) handleBanCommand(player *session, action, argument string) {
 			target.kickWithMessage("You are banned from this server!")
 		}
 	case "pardon":
+		parsedUUID, isUUID := parseVanillaPlayerDatUUID(name)
 		s.banMu.Lock()
 		delete(s.bannedPlayers, name)
+		if isUUID == nil {
+			delete(s.bannedUUIDs, parsedUUID)
+		}
 		s.banMu.Unlock()
 		if err := s.saveBanList(); err != nil {
 			player.tryWrite(protocol.EncodeSystemChat("解除封禁已应用，但保存失败：" + err.Error()))

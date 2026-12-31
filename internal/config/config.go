@@ -13,6 +13,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
+	"net/url"
 	"os"
 	"path/filepath"
 	"time"
@@ -316,9 +318,15 @@ func Save(path string, cfg Config) error {
 			return err
 		}
 	}
-	temp := path + ".tmp"
-	f, err := os.OpenFile(temp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	dir := filepath.Dir(path)
+	f, err := os.CreateTemp(dir, filepath.Base(path)+".tmp-*")
 	if err != nil {
+		return err
+	}
+	temp := f.Name()
+	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
+		_ = os.Remove(temp)
 		return err
 	}
 	if _, err := f.Write(content); err != nil {
@@ -397,9 +405,19 @@ func (c Config) Validate() error {
 	if c.OnlineMode && c.SessionServerURL == "" {
 		return fmt.Errorf("session server URL must not be empty in online mode")
 	}
+	if c.OnlineMode {
+		parsed, err := url.Parse(c.SessionServerURL)
+		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+			return fmt.Errorf("session server URL %q must be a valid http or https URL", c.SessionServerURL)
+		}
+	}
 	for i, link := range c.ServerLinks {
 		if link.URL == "" {
 			return fmt.Errorf("server_links[%d] URL must not be empty", i)
+		}
+		parsed, err := url.Parse(link.URL)
+		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+			return fmt.Errorf("server_links[%d] URL %q must be a valid http or https URL", i, link.URL)
 		}
 		if link.Type == "" && link.Label == "" {
 			return fmt.Errorf("server_links[%d] must set type or label", i)
@@ -450,6 +468,16 @@ func (c Config) Validate() error {
 	}
 	if c.ConnectionRateLimit.MaxPreAuthPerIP < 0 {
 		return fmt.Errorf("max pre-auth connections per IP must not be negative")
+	}
+	for name, val := range map[string]float64{
+		"handshake_burst":   c.ConnectionRateLimit.HandshakeBurst,
+		"handshake_per_sec": c.ConnectionRateLimit.HandshakePerSec,
+		"login_burst":       c.ConnectionRateLimit.LoginBurst,
+		"login_per_sec":     c.ConnectionRateLimit.LoginPerSec,
+	} {
+		if math.IsNaN(val) || math.IsInf(val, 0) {
+			return fmt.Errorf("connection_rate_limit.%s must be finite", name)
+		}
 	}
 	if c.WebAdminEnabled {
 		if c.WebAdminAddress == "" {

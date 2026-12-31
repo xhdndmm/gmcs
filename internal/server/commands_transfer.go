@@ -32,6 +32,12 @@ func (s *Server) handleTransferCommand(player *session, argument string) {
 		player.tryWrite(protocol.EncodeSystemChat("主机地址过长（最多 255 字节）。"))
 		return
 	}
+	for i := 0; i < len(host); i++ {
+		if host[i] < 0x20 || host[i] == 0x7f {
+			player.tryWrite(protocol.EncodeSystemChat("主机地址包含无效控制字符。"))
+			return
+		}
+	}
 	port := transferDefaultPort
 	if len(fields) == 2 {
 		parsed, err := strconv.Atoi(fields[1])

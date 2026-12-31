@@ -1453,6 +1453,27 @@ const fallDamageThreshold = 3.0
 // 攀爬/细雪/骑乘会取消滑翔（见 stopElytraGliding）。
 // 贴着蜂蜜块侧面下滑期间不累计下落距离（见 honeySlide）。
 // 创造/旁观模式由 applyDamage 直接忽略。仅由会话读循环调用。
+func (s *session) loadFallStartY() float64 {
+	s.physicsMu.Lock()
+	v := s.fallStartY
+	s.physicsMu.Unlock()
+	return v
+}
+
+func (s *session) storeFallStartY(y float64) {
+	s.physicsMu.Lock()
+	s.fallStartY = y
+	s.physicsMu.Unlock()
+}
+
+func (s *session) raiseFallStartY(y float64) {
+	s.physicsMu.Lock()
+	if y > s.fallStartY {
+		s.fallStartY = y
+	}
+	s.physicsMu.Unlock()
+}
+
 func (s *session) updateFallState(w *world.World, x, y, z float64) {
 	if s.elytraGliding.Load() {
 		// 滑翔结束条件按原版：落水、可攀爬方块、细雪、骑乘都会结束滑翔。
@@ -1486,13 +1507,13 @@ func (s *session) updateFallState(w *world.World, x, y, z float64) {
 		// 每 tick 把 fallDistance 压回 1.0 格，低于 3 格安全摔落距离，因此
 		// 正常滑翔落地不结算摔落伤害）；这里把下落起点始终贴在当前高度。
 		s.airborne.Store(false)
-		s.fallStartY = y
+		s.storeFallStartY(y)
 		return
 	}
 	// 缓降效果期间不累计摔落伤害；效果结束后从当前高度重新开始坠落判定。
 	if s.effectLevel(registry.MobEffectSlowFalling) > 0 {
 		s.airborne.Store(false)
-		s.fallStartY = y
+		s.storeFallStartY(y)
 		return
 	}
 	// #minecraft:fall_damage_resetting 内的方块内效果会重置下落距离。
@@ -1502,7 +1523,7 @@ func (s *session) updateFallState(w *world.World, x, y, z float64) {
 	// 蛛网/甜浆果丛会继续累计落差并在落地时多结算摔落伤害。
 	if playerInFallDamageResetting(w, x, y, z) {
 		s.airborne.Store(false)
-		s.fallStartY = y
+		s.storeFallStartY(y)
 		return
 	}
 	// 气泡柱：原版 BubbleColumnBlock.getFluidState 返回水源，实体在柱内
@@ -1511,7 +1532,7 @@ func (s *session) updateFallState(w *world.World, x, y, z float64) {
 	// 气泡柱会在柱底结算摔落伤害。
 	if s.airborne.Load() && feetInBubbleColumn(w, x, y, z) {
 		s.airborne.Store(false)
-		s.fallStartY = y
+		s.storeFallStartY(y)
 		return
 	}
 	// 细雪：原版 PowderSnowBlock.entityInside 调用 Entity.makeStuckInBlock，
@@ -1521,7 +1542,7 @@ func (s *session) updateFallState(w *world.World, x, y, z float64) {
 	// 是否与细雪方块相交。
 	if s.airborne.Load() && boxInPowderSnow(w, playerBox(x, y, z)) {
 		s.airborne.Store(false)
-		s.fallStartY = y
+		s.storeFallStartY(y)
 		return
 	}
 	top, surface, supported := w.SurfaceBelow(playerBox(x, y, z), 0.1)
@@ -1530,7 +1551,7 @@ func (s *session) updateFallState(w *world.World, x, y, z float64) {
 			// 落水/游泳中断下落，避免把“高处落水再上岸”算成摔落。
 			s.airborne.Store(false)
 			s.elytraGliding.Store(false)
-			s.fallStartY = y
+			s.storeFallStartY(y)
 			return
 		}
 		if s.honeySlide(w, x, y, z) {
@@ -1538,7 +1559,7 @@ func (s *session) updateFallState(w *world.World, x, y, z float64) {
 			// resetFallDistance，因此下滑期间下落起点始终贴在当前高度，
 			// 滑到地面不掉血；离开蜂蜜块后从当时高度重新累计。
 			s.airborne.Store(true)
-			s.fallStartY = y
+			s.storeFallStartY(y)
 			return
 		}
 		// pointed_dripstone 在方块形状表中没有碰撞盒，SurfaceBelow 看不到
@@ -1550,7 +1571,7 @@ func (s *session) updateFallState(w *world.World, x, y, z float64) {
 	if !supported {
 		if !s.airborne.Load() {
 			s.airborne.Store(true)
-			s.fallStartY = y
+			s.storeFallStartY(y)
 		} else if s.landedOnEntity(x, y, z) {
 			// 落在实体（生物/船/矿车等）顶面：原版 Entity.checkFallDamage
 			// 只在方块 onGround（落地）时结算摔落伤害，实体接触不产生
@@ -1558,9 +1579,9 @@ func (s *session) updateFallState(w *world.World, x, y, z float64) {
 			// 上免摔伤的可观察行为），并把下落起点贴到当前高度，避免从
 			// 实体上滑落后把这段落差重复计入下一次落地。
 			s.airborne.Store(false)
-			s.fallStartY = y
-		} else if y > s.fallStartY {
-			s.fallStartY = y
+			s.storeFallStartY(y)
+		} else {
+			s.raiseFallStartY(y)
 		}
 		return
 	}
@@ -1569,7 +1590,7 @@ func (s *session) updateFallState(w *world.World, x, y, z float64) {
 		return
 	}
 	s.airborne.Store(false)
-	fall := s.fallStartY - top
+	fall := s.loadFallStartY() - top
 	// 摔落距离统计（原版 Stats.FALL_ONE_CM）：ServerPlayer 在落地时按
 	// Entity.fallDistance 累加。gmcs 在同一个落地分支用整段落差
 	// （fallStartY - top）近似；落水/蛛网/甜浆果丛/细雪/缓降/实体接触等
@@ -1826,6 +1847,10 @@ func (s *session) clearEffectsForTotemLocked() []int32 {
 // LivingEntity.hurtServer 的顺序一致）。
 // 返回扣减后的状态与是否生效、是否因此死亡，以及未由本函数消费的图腾槽（-1 表示未使用或已原子消费）。
 func (s *session) applyDamage(server *Server, amount float32, damageTypeID int32, now time.Time) (health float32, food int32, saturation float32, applied, died bool, totemSlot int) {
+	if math.IsNaN(float64(amount)) || math.IsInf(float64(amount), 0) || amount < 0 {
+		health, food, saturation = s.healthStatus()
+		return health, food, saturation, false, false, -1
+	}
 	// 火焰抗性完全免疫火焰/岩浆/岩浆块伤害（原版 LivingEntity.hurt 的
 	// isDamageSourceFire 分支）。
 	if s.hasEffect(registry.MobEffectFireResistance) &&

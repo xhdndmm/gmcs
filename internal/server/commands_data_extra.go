@@ -290,13 +290,21 @@ func (s *Server) setCommandExtraEntityField(entity commandEntity, key, value, ac
 		}
 		parts := splitTopLevel(body, ',')
 		var spawned []*mob
+		cleanupSpawned := func() {
+			for _, child := range spawned {
+				s.removeSummonedMob(child)
+			}
+			spawned = nil
+		}
 		for _, part := range parts {
 			compound := strings.TrimSpace(part)
 			if len(compound) < 2 || compound[0] != '{' || compound[len(compound)-1] != '}' {
+				cleanupSpawned()
 				return true, fmt.Errorf("Passengers 元素必须是复合值")
 			}
 			fields, err := parseSimpleSNBT(compound)
 			if err != nil {
+				cleanupSpawned()
 				return true, fmt.Errorf("Passengers 解析失败：%w", err)
 			}
 			typeName := qualifyEntityName(strings.Trim(strings.TrimSpace(snbtFieldValue(fields, "id")), `"'`))
@@ -309,10 +317,12 @@ func (s *Server) setCommandExtraEntityField(entity commandEntity, key, value, ac
 				}
 			}
 			if !found {
+				cleanupSpawned()
 				return true, fmt.Errorf("Passengers 不支持的实体类型：%s", typeName)
 			}
 			child := s.addMob(entity.dim, kind, entity.x, entity.y, entity.z)
 			if child == nil {
+				cleanupSpawned()
 				return true, fmt.Errorf("Passengers 生成实体失败：%s", typeName)
 			}
 			if err := s.applySummonNBTDepth(commandEntity{
@@ -322,6 +332,7 @@ func (s *Server) setCommandExtraEntityField(entity commandEntity, key, value, ac
 				nbtDepth: entity.nbtDepth + 1,
 			}, compound, entity.nbtDepth+1); err != nil {
 				s.removeSummonedMob(child)
+				cleanupSpawned()
 				return true, err
 			}
 			spawned = append(spawned, child)
@@ -336,7 +347,13 @@ func (s *Server) setCommandExtraEntityField(entity commandEntity, key, value, ac
 			parent := s.mobs[entity.id]
 			if parent == nil || parent != entity.mob {
 				s.entityMu.Unlock()
+				cleanupSpawned()
 				return true, fmt.Errorf("实体已不存在")
+			}
+			if len(parent.MobPassengers)+len(spawned) > maxCommandPassengersTotal {
+				s.entityMu.Unlock()
+				cleanupSpawned()
+				return true, fmt.Errorf("Passengers 总实体数超过上限（%d）", maxCommandPassengersTotal)
 			}
 			for _, child := range spawned {
 				child.PassengerParentID = parent.ID
@@ -348,6 +365,7 @@ func (s *Server) setCommandExtraEntityField(entity commandEntity, key, value, ac
 			f := s.frames[entity.id]
 			if f == nil || f != entity.frame {
 				s.entityMu.Unlock()
+				cleanupSpawned()
 				return true, fmt.Errorf("实体已不存在")
 			}
 			parentID, dim, px, pz = f.ID, f.Dim, f.X, f.Z
@@ -355,6 +373,7 @@ func (s *Server) setCommandExtraEntityField(entity commandEntity, key, value, ac
 			p := s.paintings[entity.id]
 			if p == nil || p != entity.painting {
 				s.entityMu.Unlock()
+				cleanupSpawned()
 				return true, fmt.Errorf("实体已不存在")
 			}
 			px, _, pz = paintingCenter(p)
@@ -370,18 +389,25 @@ func (s *Server) setCommandExtraEntityField(entity commandEntity, key, value, ac
 			}
 			if !found {
 				s.entityMu.Unlock()
+				cleanupSpawned()
 				return true, fmt.Errorf("实体已不存在")
 			}
 		case commandEntityDisplay:
 			d := s.displays[entity.id]
 			if d == nil || d != entity.display {
 				s.entityMu.Unlock()
+				cleanupSpawned()
 				return true, fmt.Errorf("实体已不存在")
 			}
 			parentID, dim, px, pz = d.ID, d.Dim, d.X, d.Z
 		}
 		if s.entityPassengers == nil {
 			s.entityPassengers = make(map[int32][]*mob)
+		}
+		if entity.kind != commandEntityMob && len(s.entityPassengers[parentID])+len(spawned) > maxCommandPassengersTotal {
+			s.entityMu.Unlock()
+			cleanupSpawned()
+			return true, fmt.Errorf("Passengers 总实体数超过上限（%d）", maxCommandPassengersTotal)
 		}
 		for _, child := range spawned {
 			child.PassengerParentID = parentID

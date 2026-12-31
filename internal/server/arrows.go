@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"math"
 
+	"gmcs/internal/config"
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
@@ -916,7 +917,8 @@ func (s *Server) tickArrows(players []*session) {
 				if a.OwnerID != 0 {
 					picked := false
 					for _, player := range players {
-						if player.dimensionID() != a.Dim || player.isDead() {
+						if player == nil || player.dimensionID() != a.Dim || player.isDead() ||
+							player.gameModeID() == uint8(config.GameModeSpectator) {
 							continue
 						}
 						px, py, pz, _, _ := player.playerPosition()
@@ -950,6 +952,9 @@ func (s *Server) tickArrows(players []*session) {
 			continue
 		}
 		w := s.worldFor(a.Dim)
+		if w == nil {
+			continue
+		}
 		// 速度：重力 + 阻力。
 		a.VelY -= arrowGravityPerTick
 		a.VelX *= arrowDrag
@@ -1498,7 +1503,9 @@ func (s *Server) tickArrows(players []*session) {
 			}
 		}
 		for _, player := range players {
-			if player == nil || player.dimensionID() != burst.dim || player.entityID == burst.excludePlayerID {
+			if player == nil || !player.isJoined() || player.isDead() ||
+				player.gameModeID() == uint8(config.GameModeSpectator) ||
+				player.dimensionID() != burst.dim || player.entityID == burst.excludePlayerID {
 				continue
 			}
 			px, py, pz, _, _ := player.playerPosition()
@@ -1535,8 +1542,12 @@ func (s *Server) tickArrows(players []*session) {
 		s.emitVibration(vibration.dim, vibration.x, vibration.y, vibration.z, vibration.kind)
 	}
 	for _, pearl := range pearls {
+		if !s.insideBorder(pearl.x, pearl.z) {
+			continue
+		}
 		for _, player := range players {
-			if player.entityID != pearl.ownerID || player.dimensionID() != pearl.dim {
+			if player == nil || !player.isJoined() || player.isDead() ||
+				player.entityID != pearl.ownerID || player.dimensionID() != pearl.dim {
 				continue
 			}
 			player.teleportToPosition(pearl.x, pearl.y, pearl.z)
@@ -1671,7 +1682,7 @@ func (s *Server) tickArrows(players []*session) {
 	for _, removal := range removals {
 		destroy := protocol.EncodeEntityDestroy([]int32{removal.id})
 		for _, player := range players {
-			if player.dimensionID() == removal.dim {
+			if player != nil && player.dimensionID() == removal.dim {
 				player.tryWrite(destroy)
 			}
 		}
@@ -1871,6 +1882,9 @@ func (s *Server) broadcastArrowHurtAnimation(player *session, sourcePosition [3]
 // 方块销毁为简化模型：无掉落、跳过爆炸抗性方块（见 explosionResistantBlocks）。
 func (s *Server) explode(dim world.Dimension, x, y, z float64, radius float32, power float32, sourceName string, chargedCreeper bool) {
 	w := s.worldFor(dim)
+	if w == nil || radius <= 0 {
+		return
+	}
 	// mobGriefing=false 时苦力怕仍造成伤害/击退，但不破坏方块（原版 Creeper）。
 	destroyBlocks := (sourceName != "Creeper" && sourceName != "Ghast") || s.rules.mobGriefing.Load()
 	baseX, baseY, baseZ := int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))
@@ -2236,9 +2250,12 @@ func (s *Server) damageMobsInExplosion(dim world.Dimension, x, y, z float64, dam
 	}
 	var results []result
 	headDropped := false
+	if damageRadius <= 0 {
+		return
+	}
 	s.entityMu.Lock()
 	for _, m := range s.mobs {
-		if m.Dim != dim || m.Dead {
+		if m == nil || m.Dim != dim || m.Dead {
 			continue
 		}
 		distance := math.Hypot(math.Hypot(m.X-x, m.Y-(y-0.5)), m.Z-z)
@@ -2292,10 +2309,13 @@ func (s *Server) damageMobsInExplosion(dim world.Dimension, x, y, z float64, dam
 
 // knockbackItemsInExplosion 对爆炸范围内的掉落物施加击飞速度（不销毁物品）。
 func (s *Server) knockbackItemsInExplosion(dim world.Dimension, x, y, z float64, damageRadius float32) {
+	if damageRadius <= 0 {
+		return
+	}
 	s.entityMu.Lock()
 	defer s.entityMu.Unlock()
 	for _, e := range s.items {
-		if e.Dim != dim {
+		if e == nil || e.Dim != dim {
 			continue
 		}
 		dx, dy, dz := e.X-x, e.Y-y, e.Z-z

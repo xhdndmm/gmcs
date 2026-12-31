@@ -57,9 +57,22 @@ func (s *Server) handleFillBiomeCommand(player *session, source commandSource, a
 	if z1 > z2 {
 		z1, z2 = z2, z1
 	}
-	area := int64(x2-x1+1) * int64(z2-z1+1)
+	sizeX := int64(x2) - int64(x1) + 1
+	sizeZ := int64(z2) - int64(z1) + 1
+	if sizeX <= 0 || sizeZ <= 0 || sizeX > fillMaxVolume || sizeZ > fillMaxVolume {
+		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("区域方块数超出上限 %d", fillMaxVolume)))
+		return
+	}
+	area := sizeX * sizeZ
 	if area <= 0 || area > fillMaxVolume {
 		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("区域方块数 %d 超出上限 %d", area, fillMaxVolume)))
+		return
+	}
+	const maxFillBiomeChunks = 256
+	chunksX := int64(x2>>4) - int64(x1>>4) + 1
+	chunksZ := int64(z2>>4) - int64(z1>>4) + 1
+	if chunksX <= 0 || chunksZ <= 0 || chunksX > maxFillBiomeChunks || chunksZ > maxFillBiomeChunks || chunksX*chunksZ > maxFillBiomeChunks {
+		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("区域涉及区块数超出上限 %d", maxFillBiomeChunks)))
 		return
 	}
 	w := s.worldFor(source.dim)

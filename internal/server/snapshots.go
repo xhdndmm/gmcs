@@ -120,7 +120,7 @@ func (s *Server) CreateWorldSnapshot() (WorldSnapshotInfo, error) {
 		linked := false
 		if prevDir != "" {
 			prevPath := filepath.Join(prevDir, rel)
-			if pfi, statErr := os.Stat(prevPath); statErr == nil && pfi.Mode().IsRegular() &&
+			if pfi, statErr := os.Lstat(prevPath); statErr == nil && pfi.Mode().IsRegular() &&
 				pfi.Size() == fi.Size() && pfi.ModTime().Equal(fi.ModTime()) {
 				if linkErr := os.Link(prevPath, dstPath); linkErr == nil {
 					linked = true
@@ -209,8 +209,11 @@ func (s *Server) RestoreWorldSnapshot(id string) error {
 	}
 	s.flushWorldsForSnapshot()
 	snapDir := filepath.Join(s.snapshotRootDir(), id)
-	if _, err := os.Stat(filepath.Join(snapDir, snapshotManifestName)); err != nil {
-		return fmt.Errorf("快照 %q 不存在或不完整：%w", id, err)
+	if dfi, err := os.Lstat(snapDir); err != nil || !dfi.IsDir() {
+		return fmt.Errorf("快照 %q 不存在或不是常规目录", id)
+	}
+	if mfi, err := os.Lstat(filepath.Join(snapDir, snapshotManifestName)); err != nil || !mfi.Mode().IsRegular() {
+		return fmt.Errorf("快照 %q 清单缺失或不是常规文件", id)
 	}
 	return filepath.WalkDir(snapDir, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {

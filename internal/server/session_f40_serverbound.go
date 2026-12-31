@@ -328,45 +328,67 @@ func (s *session) applyPickedItem(stack item.Stack) {
 	if stack.IsEmpty() {
 		return
 	}
-	// 1. 快捷栏已有同类物品：直接切换到该槽位。
-	for slot := 0; slot < 9; slot++ {
-		if cur := s.inventory.Get(slot); !cur.IsEmpty() && cur.ItemID == stack.ItemID {
-			s.setSelectedHotbarSlot(slot)
-			s.tryWrite(protocol.EncodeSetHeldSlot(int32(slot)))
-			return
-		}
-	}
-	// 2. 主背包（9–35）已有同类物品：换入空快捷栏或当前选中快捷栏槽位。
-	for invSlot := 9; invSlot < 36; invSlot++ {
-		if cur := s.inventory.Get(invSlot); !cur.IsEmpty() && cur.ItemID == stack.ItemID {
-			target := s.pickTargetHotbarSlot()
-			prev := s.inventory.Get(target)
-			s.inventory.Set(target, cur)
-			s.inventory.Set(invSlot, prev)
-			s.syncInventorySlot(target)
-			s.syncInventorySlot(invSlot)
-			s.setSelectedHotbarSlot(target)
-			s.tryWrite(protocol.EncodeSetHeldSlot(int32(target)))
-			return
-		}
-	}
-	// 3. 创造模式：背包中没有时生成 1 件放入空/当前快捷栏槽位。
-	if s.gameModeID() != uint8(config.GameModeCreative) {
-		return
-	}
-	target := s.pickTargetHotbarSlot()
-	if prev := s.inventory.Get(target); !prev.IsEmpty() {
-		// 若当前快捷栏槽位非空，尽量把原物品移到主背包空位。
-		for invSlot := 9; invSlot < 36; invSlot++ {
-			if s.inventory.Get(invSlot).IsEmpty() {
-				s.inventory.Set(invSlot, prev)
-				s.syncInventorySlot(invSlot)
-				break
+	target := -1
+	syncSlot := -1
+	selected := s.selectedHotbarSlot()
+	creative := s.gameModeID() == uint8(config.GameModeCreative)
+	pickTarget := func(invSlots *[item.InventorySlots]item.Stack) int {
+		for slot := 0; slot < 9; slot++ {
+			if invSlots[slot].IsEmpty() {
+				return slot
 			}
 		}
+		if selected >= 0 && selected < 9 {
+			return selected
+		}
+		return 0
 	}
-	stack.Count = 1
-	s.inventory.Set(target, stack)
+
+	s.inventory.WithLock(func(invSlots *[item.InventorySlots]item.Stack) {
+		// 1. 快捷栏已有同类物品：直接切换到该槽位。
+		for slot := 0; slot < 9; slot++ {
+			if cur := invSlots[slot]; !cur.IsEmpty() && cur.ItemID == stack.ItemID {
+				target = slot
+				return
+			}
+		}
+		// 2. 主背包（9–35）已有同类物品：换入空快捷栏或当前选中快捷栏槽位。
+		for invSlot := 9; invSlot < 36; invSlot++ {
+			if cur := invSlots[invSlot]; !cur.IsEmpty() && cur.ItemID == stack.ItemID {
+				t := pickTarget(invSlots)
+				prev := invSlots[t]
+				invSlots[t] = cur
+				invSlots[invSlot] = prev
+				target = t
+				syncSlot = invSlot
+				return
+			}
+		}
+		// 3. 创造模式：背包中没有时生成 1 件放入空/当前快捷栏槽位。
+		if !creative {
+			return
+		}
+		t := pickTarget(invSlots)
+		if prev := invSlots[t]; !prev.IsEmpty() {
+			// 若当前快捷栏槽位非空，尽量把原物品移到主背包空位。
+			for invSlot := 9; invSlot < 36; invSlot++ {
+				if invSlots[invSlot].IsEmpty() {
+					invSlots[invSlot] = prev
+					syncSlot = invSlot
+					break
+				}
+			}
+		}
+		stack.Count = 1
+		invSlots[t] = stack
+		target = t
+	})
+	if target < 0 {
+		return
+	}
+	if syncSlot >= 0 {
+		s.syncInventorySlot(syncSlot)
+	}
 	s.syncInventorySlot(target)
 	s.setSelectedHotbarSlot(target)
 	s.tryWrite(protocol.EncodeSetHeldSlot(int32(target)))
