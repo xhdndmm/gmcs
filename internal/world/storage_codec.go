@@ -157,6 +157,9 @@ func decodeBlockEntities(payload []byte, offset int, chunk *Chunk, version uint1
 					if count > 64 {
 						return 0, fmt.Errorf("容器槽位组件数量 %d 越界", count)
 					}
+					if count > 0 {
+						components = make([]StoredComponent, 0, count)
+					}
 					for j := uint64(0); j < count; j++ {
 						componentID, idSize := binary.Uvarint(payload[offset:])
 						if idSize <= 0 {

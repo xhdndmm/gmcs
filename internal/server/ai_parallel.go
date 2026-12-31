@@ -248,6 +248,7 @@ func (p *aiWorkerPool) run(job aiBatchJob) {
 	if dispatched > 0 {
 		p.wg.Wait()
 	}
+	p.job = aiBatchJob{}
 
 	p.mu.Lock()
 	p.active = false
@@ -318,6 +319,7 @@ func (j *aiBatchJob) runPartition(start, end int) {
 	for i := start; i < end; i++ {
 		m := j.batch[i]
 		out := &j.results[i]
+		oldPath := out.path[:0]
 		*out = aiPrecomputed{
 			x:          m.X,
 			y:          m.Y,
@@ -342,6 +344,7 @@ func (j *aiBatchJob) runPartition(start, end int) {
 		// 超出模拟距离的生物在 tickMobs 中不会进入环境与 AI 移动阶段，直接跳过。
 		if out.senses.nearestPlayer != nil && out.senses.playerDistance > j.simulationDistance {
 			out.outOfSimDist = true
+			out.path = oldPath
 			continue
 		}
 
@@ -353,6 +356,7 @@ func (j *aiBatchJob) runPartition(start, end int) {
 		}
 
 		if m.NoAI || w == nil {
+			out.path = oldPath
 			continue
 		}
 
@@ -364,7 +368,9 @@ func (j *aiBatchJob) runPartition(start, end int) {
 
 		// 4) 地面追击生物的 A* 寻路预计算（直线受阻且冷却到期时提前算好）。
 		if !stats.stationary && !stats.flying && !stats.aquatic && m.PathCooldown <= 1 {
-			aiPrecomputeGroundPath(s, w, &reader, m, stats, &out.senses, targets, out)
+			aiPrecomputeGroundPath(s, w, &reader, m, stats, &out.senses, targets, out, oldPath)
+		} else {
+			out.path = oldPath
 		}
 	}
 }
@@ -659,9 +665,10 @@ func computeMobSensesWithReader(s *Server, r *aiChunkReader, m *mob, stats mobSt
 // （含高度差 > 1.5 格时的 3D 洞穴回退）。全程只读世界与生物状态，使用栈上局部
 // mobPathCheck，避免接触 Server.pathCheck 产生数据竞争。
 func aiPrecomputeGroundPath(s *Server, w *world.World, pathReader *aiChunkReader, m *mob, stats mobStats,
-	senses *aiSenses, targets []mobTargetPlayer, out *aiPrecomputed) {
+	senses *aiSenses, targets []mobTargetPlayer, out *aiPrecomputed, pathDst []world.PathNode) {
 	// 只为会主动追击玩家的敌对/激怒生物预计算追击路径，避免对和平动物白算。
 	if stats.passive && !m.Angry && m.HurtByName == "" {
+		out.path = pathDst
 		return
 	}
 	// 解析有效玩家目标（与 tickMobs 优先级一致：attacker > retained > nearest）。
@@ -677,6 +684,7 @@ func aiPrecomputeGroundPath(s *Server, w *world.World, pathReader *aiChunkReader
 	}
 	// 已在近战范围内时生物直接攻击而不调用 navigateMob，跳过寻路预计算。
 	if targetIdx < 0 || targetIdx >= len(targets) || targetDist > stats.followRange || targetDist <= mobAttackRange {
+		out.path = pathDst
 		return
 	}
 	target := &targets[targetIdx]
@@ -684,10 +692,12 @@ func aiPrecomputeGroundPath(s *Server, w *world.World, pathReader *aiChunkReader
 
 	// 已有有效路径且目标未偏离 > 2 格时，navigateMob 会沿现有路径走，无需重算。
 	if len(m.Path) > 0 && math.Abs(m.PathGoalX-targetX) <= 2 && math.Abs(m.PathGoalZ-targetZ) <= 2 {
+		out.path = pathDst
 		return
 	}
 	// 直线可走时 navigateMob 不会触发 A*，避免无谓寻路开销。
 	if s.canMoveMobTowardReadOnly(w, m, targetX, targetZ, stats.walkSpeed) {
+		out.path = pathDst
 		return
 	}
 
@@ -695,7 +705,6 @@ func aiPrecomputeGroundPath(s *Server, w *world.World, pathReader *aiChunkReader
 	goal := world.PathNode{X: int(math.Floor(targetX)), Y: int(math.Floor(targetY + 0.5)), Z: int(math.Floor(targetZ))}
 	limits := world.DefaultPathLimits()
 	limits.MaxStepUp += mobJumpBoostLevel(m)
-	pathReader.reset(w)
 	path := world.FindPathWithCosts(s.aiPathGrid(pathReader, m), s.aiPathOpenableGrid(pathReader, m),
 		s.aiPathTerrainCost(pathReader), from, goal, limits)
 	path3D := false
@@ -710,8 +719,10 @@ func aiPrecomputeGroundPath(s *Server, w *world.World, pathReader *aiChunkReader
 		limits3D.GroundMode = true
 		cost3D := s.mobPath3DCostForMode(w, m, mobPathModeGround3D)
 		checker := mobPathCheck{s: s, w: w, kind: m.Kind, mode: mobPathModeGround3D}
-		path = world.FindPath3DCheckerWithCostsInto(&checker, cost3D, from, goal, limits3D, nil)
+		path = world.FindPath3DCheckerWithCostsInto(&checker, cost3D, from, goal, limits3D, pathDst)
 		path3D = len(path) > 0
+	} else if len(path) == 0 {
+		path = pathDst
 	}
 	out.path = path
 	out.pathFrom = from
@@ -989,7 +1000,11 @@ func (s *Server) prepareMobAIBatchLocked(targetsByDim *[tickDimensionBucketCount
 	gen := scratch.aiBatchGen
 
 	if cap(scratch.aiResults) < len(batch) {
-		scratch.aiResults = make([]aiPrecomputed, len(batch))
+		newCap := cap(scratch.aiResults) * 2
+		if newCap < len(batch) {
+			newCap = len(batch)
+		}
+		scratch.aiResults = make([]aiPrecomputed, len(batch), newCap)
 	} else {
 		scratch.aiResults = scratch.aiResults[:len(batch)]
 	}

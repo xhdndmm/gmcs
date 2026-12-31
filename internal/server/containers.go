@@ -526,7 +526,7 @@ func (s *Server) registerViewerAt(dim world.Dimension, primary, secondary [3]int
 		container.mu.Unlock()
 		if closed {
 			if container.doubleChest {
-				for _, at := range [][3]int{container.pos, container.pos2} {
+				for _, at := range [2][3]int{container.pos, container.pos2} {
 					key := containerKey{dim: dim, x: at[0], y: at[1], z: at[2]}
 					if s.containers[key] == container {
 						delete(s.containers, key)
@@ -827,7 +827,7 @@ func (s *Server) destroyContainer(dim world.Dimension, breaker *session, x, y, z
 	if container != nil && container.doubleChest {
 		// 双箱两半坐标映射到同一状态；破坏任意一半都要注销两个键（被破坏的
 		// 那一半可能就是副箱 pos2，不能只按 pos2 删除）。
-		for _, at := range [][3]int{container.pos, container.pos2} {
+		for _, at := range [2][3]int{container.pos, container.pos2} {
 			partnerKey := containerKey{dim: dim, x: at[0], y: at[1], z: at[2]}
 			if s.containers[partnerKey] == container {
 				delete(s.containers, partnerKey)
@@ -880,7 +880,11 @@ func (s *Server) destroyContainer(dim world.Dimension, breaker *session, x, y, z
 				container.slots[i] = item.Empty()
 			}
 		}
-		viewers := make([]*session, 0, len(container.viewers))
+		var viewersBuf [8]*session
+		viewers := viewersBuf[:0]
+		if len(container.viewers) > len(viewersBuf) {
+			viewers = make([]*session, 0, len(container.viewers))
+		}
 		for viewer := range container.viewers {
 			viewers = append(viewers, viewer)
 		}
@@ -911,7 +915,7 @@ func (s *Server) destroyContainer(dim world.Dimension, breaker *session, x, y, z
 				vz := (float64(s.nextRandom()%1000)/1000 - 0.5) * 0.2
 				s.spawnItem(dim, stack, float64(x)+0.5, float64(y)+0.5, float64(z)+0.5, vx, 0.2, vz, itemPickupDelayPlayer)
 			}
-			for _, pos := range [][3]int{doublePrimary, doublePartner} {
+			for _, pos := range [2][3]int{doublePrimary, doublePartner} {
 				if err := w.RemoveBlockEntity(pos[0], pos[1], pos[2]); err != nil {
 					slog.Error("清除双箱方块实体失败", "x", pos[0], "y", pos[1], "z", pos[2], "error", err)
 				}
@@ -1296,7 +1300,8 @@ func (s *Server) sendWindowProperties(container *containerState, viewer *session
 			return
 		}
 	}
-	var changed []int
+	var changedBuf [8]int
+	changed := changedBuf[:0]
 	for index, value := range props {
 		if index >= len(last) || last[index] != value {
 			changed = append(changed, index)
@@ -1325,7 +1330,11 @@ func (s *Server) broadcastWindowProperties(container *containerState, props []in
 		container.mu.Unlock()
 		return
 	}
-	viewers := make([]*session, 0, len(container.viewers))
+	var viewersBuf [8]*session
+	viewers := viewersBuf[:0]
+	if len(container.viewers) > len(viewersBuf) {
+		viewers = make([]*session, 0, len(container.viewers))
+	}
 	for viewer := range container.viewers {
 		viewers = append(viewers, viewer)
 	}
@@ -1706,7 +1715,11 @@ func (s *Server) broadcastContainerSlot(container *containerState, index int, st
 			return
 		}
 	}
-	viewers := make([]*session, 0, len(container.viewers))
+	var viewersBuf [8]*session
+	viewers := viewersBuf[:0]
+	if len(container.viewers) > len(viewersBuf) {
+		viewers = make([]*session, 0, len(container.viewers))
+	}
 	for viewer := range container.viewers {
 		if viewer != except {
 			viewers = append(viewers, viewer)

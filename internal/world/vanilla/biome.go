@@ -15,6 +15,7 @@ import (
 	"io"
 	"math"
 	"slices"
+	"sync"
 )
 
 // BiomeParameterFileName 是 overworld 多噪声群系参数表的数据文件。
@@ -312,7 +313,7 @@ func NewBiomeSource(router *Router) (*BiomeSource, error) {
 		}, nil
 	}
 	fileName := biomeParameterFileName(router.setting.Name)
-	points, err := loadBiomeParameters(fileName)
+	points, tree, err := loadBiomeParametersAndTree(fileName)
 	if err != nil {
 		return nil, err
 	}
@@ -326,6 +327,7 @@ func NewBiomeSource(router *Router) (*BiomeSource, error) {
 		points:     points,
 		climates:   climates,
 		end:        isEnd,
+		tree:       tree,
 		cacheLimit: router.biomeCacheLimit,
 		lastLeaf:   -1,
 		fuzzySeed:  fuzzyBiomeSeed(router.seed),
@@ -352,7 +354,6 @@ func NewBiomeSource(router *Router) (*BiomeSource, error) {
 				newLegacyRandom(router.seed+int64(index)), -7, legacyAmplitudes)
 		}
 	}
-	source.tree = newBiomeTree(points)
 	return source, nil
 }
 
@@ -367,6 +368,40 @@ func validateBiomeParameterClimates(fileName string, points []biomeParameterPoin
 		}
 	}
 	return nil
+}
+
+type biomeParamCacheEntry struct {
+	once   sync.Once
+	points []biomeParameterPoint
+	tree   *biomeTree
+	err    error
+}
+
+var (
+	biomeParamCacheMu sync.Mutex
+	biomeParamCache   = make(map[string]*biomeParamCacheEntry, 2)
+)
+
+// loadBiomeParametersAndTree 加载并缓存内嵌群系参数表与 6D R-树。
+// 两者只依赖 fileName，构造后完全只读，可安全跨会话/并行 worker 共享。
+func loadBiomeParametersAndTree(fileName string) ([]biomeParameterPoint, *biomeTree, error) {
+	biomeParamCacheMu.Lock()
+	entry, ok := biomeParamCache[fileName]
+	if !ok {
+		entry = &biomeParamCacheEntry{}
+		biomeParamCache[fileName] = entry
+	}
+	biomeParamCacheMu.Unlock()
+	entry.once.Do(func() {
+		points, err := loadBiomeParameters(fileName)
+		if err != nil {
+			entry.err = err
+			return
+		}
+		entry.points = points
+		entry.tree = newBiomeTree(points)
+	})
+	return entry.points, entry.tree, entry.err
 }
 
 // loadBiomeParameters 读取内嵌的群系参数表。

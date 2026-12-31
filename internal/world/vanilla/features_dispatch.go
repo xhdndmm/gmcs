@@ -148,12 +148,16 @@ func (r *Router) applyFeaturesWithPrior(chunk *GeneratedChunk, biomes *BiomeSour
 			structureRandoms = make(map[string]*legacyRandom)
 		}
 	}
+	var indices []int
 	for step, order := range r.features.featureSteps {
 		if step == 4 || step == 7 {
 			if entries := structsByStep[step]; len(entries) > 0 {
-				inlineEntries := make([]chunkStructureEntry, 0, len(entries))
+				var inlineEntries []chunkStructureEntry
 				for _, entry := range entries {
 					if isInlineStepStructure(entry) {
+						if inlineEntries == nil {
+							inlineEntries = make([]chunkStructureEntry, 0, len(entries))
+						}
 						inlineEntries = append(inlineEntries, entry)
 					}
 				}
@@ -162,14 +166,20 @@ func (r *Router) applyFeaturesWithPrior(chunk *GeneratedChunk, biomes *BiomeSour
 				}
 			}
 		}
-		indices := make([]int, 0, len(order.names))
+		if cap(indices) < len(order.names) {
+			indices = make([]int, 0, len(order.names))
+		} else {
+			indices = indices[:0]
+		}
 		for biome := range present {
 			steps := r.features.biomeFeatures[biome]
 			if step >= len(steps) {
 				continue
 			}
 			for _, name := range steps[step] {
-				if index, ok := order.index[qualify(name)]; ok {
+				if index, ok := order.index[name]; ok {
+					indices = append(indices, index)
+				} else if index, ok := order.index[qualify(name)]; ok {
 					indices = append(indices, index)
 				}
 			}
@@ -872,7 +882,7 @@ func (r *Router) applyPlacedFeatureFrom(chunk *GeneratedChunk, world *featureWor
 			// CountOnEveryLayerPlacement 在返回 Stream 前已经把所有层的随机数
 			// 消耗完，因此先完整生成输出，再逐个交给下游；注意原版 fej.java 的
 			// for (int i = 0; i < this.count.sample(random); i++) 每次迭代都采样 count。
-			next := make([]featurePosition, 0)
+			var next []featurePosition
 			layer := 0
 			for {
 				found := false
@@ -1819,8 +1829,9 @@ func (r *Router) placeKelpInWorld(chunk *GeneratedChunk, world *featureWorld, ra
 }
 
 var (
-	kelpPlantBlock = SurfaceBlock{Name: "minecraft:kelp_plant"}
-	kelpAgeBlocks  = [4]SurfaceBlock{
+	waterLevel0Block = SurfaceBlock{Name: "minecraft:water", Properties: map[string]string{"level": "0"}}
+	kelpPlantBlock   = SurfaceBlock{Name: "minecraft:kelp_plant"}
+	kelpAgeBlocks    = [4]SurfaceBlock{
 		{Name: "minecraft:kelp", Properties: map[string]string{"age": "20"}},
 		{Name: "minecraft:kelp", Properties: map[string]string{"age": "21"}},
 		{Name: "minecraft:kelp", Properties: map[string]string{"age": "22"}},
@@ -2013,9 +2024,8 @@ func (r *Router) placeVegetationPatch(chunk *GeneratedChunk, world *featureWorld
 				poolList = append(poolList, pos)
 			}
 		}
-		water := SurfaceBlock{Name: "minecraft:water", Properties: map[string]string{"level": "0"}}
 		for _, pos := range poolList {
-			world.SetBlock(pos.x, pos.y, pos.z, water)
+			world.SetBlock(pos.x, pos.y, pos.z, waterLevel0Block)
 		}
 		orderedSurface = javaBlockPosHashSetOrder(poolList)
 	}

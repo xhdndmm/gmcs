@@ -88,6 +88,8 @@ type trackedAliveIndex struct {
 	// highUsed 一旦出现高 ID 就保持为真：高 ID 走 map，无法用位图精确
 	// 比较集合变化，保守地把之后所有帧都视为“有变化”。
 	highUsed bool
+	// removeIDs 是 tickEntityTracking 清理扫描复用的临时移除 ID 切片。
+	removeIDs []int32
 }
 
 const trackedAliveInitialSlots = 1024
@@ -135,7 +137,7 @@ func (a *trackedAliveIndex) set(dim world.Dimension, id int32, x, z float64) {
 		a.ensureLowSlot(id)
 		entry := &a.low[id]
 		mask := uint64(1) << uint(id&63)
-		if a.prevPresent[id>>6]&mask == 0 || entry.x != x || entry.z != z || entry.dim != dim {
+		if !a.frameChanged && (a.prevPresent[id>>6]&mask == 0 || entry.x != x || entry.z != z || entry.dim != dim) {
 			a.frameChanged = true
 		}
 		entry.x, entry.z, entry.dim = x, z, dim
@@ -357,7 +359,7 @@ func (s *Server) dropEntityTracking(player *session) {
 // 处于 suspend 窗口的玩家不登记（resume 后会由 tickEntityTracking 补发）。
 func (s *Server) markTrackedNearbyLocked(dim world.Dimension, x, z float64, except *session, id int32) []*session {
 	var targets []*session
-	rangeSq := float64(entityTrackingRange * entityTrackingRange)
+	const rangeSq = float64(entityTrackingRangeSq)
 	for _, player := range s.playerSnapshot() {
 		if player == except || !player.isJoined() || player.dimensionID() != dim {
 			continue
@@ -440,7 +442,7 @@ func (s *Server) sendPlayerEntityAdd(player *session, dim world.Dimension, x, z 
 // 玩家，并把这些玩家实体登记进新玩家的跟踪集（避免 tickEntityTracking
 // 在下一帧重复下发）。
 func (s *Server) markVisiblePlayersForJoin(player *session, others []*session, dim world.Dimension, x, z float64) []*session {
-	rangeSq := float64(entityTrackingRange * entityTrackingRange)
+	const rangeSq = float64(entityTrackingRangeSq)
 	s.entityMu.Lock()
 	tr := s.ensureTrackerLocked(player)
 	tr.suspended = false
@@ -1095,6 +1097,7 @@ func (s *Server) tickEntityTracking(players []*session) {
 			removes = append(removes, trackRemoveOp{player: tp.player, packet: protocol.EncodeRemoveEntities(removeIDs)})
 		}
 	}
+	alive.removeIDs = removeIDs
 	s.entityMu.Unlock()
 
 	// 发送阶段在锁外完成，不阻塞其他实体处理。

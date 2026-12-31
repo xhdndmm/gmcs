@@ -122,10 +122,12 @@ func (s *session) runPlay() {
 		return
 	}
 
-	packets = [][]byte{
+	visible := s.server.markVisiblePlayersForJoin(s, others, dim, x, z)
+	packets = make([][]byte, 0, 16+len(others)*2+len(visible)*4)
+	packets = append(packets,
 		protocol.EncodeSynchronizePlayerPosition(s.teleportID.Load(), x, y, z, 0, 0, 0, yaw, pitch),
 		protocol.EncodePlayerInfoAddPlayer(s.uuid, s.name, s.profileProperties),
-	}
+	)
 	for _, other := range others {
 		packets = append(packets, protocol.EncodePlayerInfoAddPlayer(other.uuid, other.name, other.profileProperties))
 	}
@@ -135,7 +137,6 @@ func (s *session) runPlay() {
 			packets = append(packets, protocol.EncodePlayerInfoChatSession(other.uuid, *session))
 		}
 	}
-	visible := s.server.markVisiblePlayersForJoin(s, others, dim, x, z)
 	for _, other := range visible {
 		// 其他玩家已在世界中的实体（皮肤来自上面的玩家列表档案属性；
 		// 动态元数据包含皮肤层、主手、姿态、共享 flags 与 living flags）。
@@ -250,12 +251,19 @@ func (s *session) setSelectedHotbarSlot(slot int) {
 // inventoryContentPacket 返回玩家物品栏窗口（窗口 0）的完整内容包。
 func (s *session) inventoryContentPacket() []byte {
 	backing := craftSlotBacking{player: s, state: s.invCraftState(), windowZero: true}
-	slots := make([][]byte, 0, backing.SlotCount())
-	for i := range backing.SlotCount() {
-		slots = append(slots, backing.Get(i).AppendSlot(nil))
+	slotCount := backing.SlotCount()
+	slots := make([][]byte, slotCount)
+	slab := make([]byte, 0, (slotCount+1)*4)
+	for i := range slotCount {
+		start := len(slab)
+		slab = backing.Get(i).AppendSlot(slab)
+		slots[i] = slab[start:len(slab):len(slab)]
 	}
+	start := len(slab)
+	slab = s.getCursor().AppendSlot(slab)
+	cursor := slab[start:len(slab):len(slab)]
 	return protocol.EncodeContainerSetContent(
-		protocol.PlayerInventoryWindowID, s.windowState, slots, s.getCursor().AppendSlot(nil))
+		protocol.PlayerInventoryWindowID, s.windowState, slots, cursor)
 }
 
 // giveStartingItems 把配置中的初始物品发放到快捷栏，返回同步给客户端的数据包。
@@ -605,9 +613,12 @@ func (s *session) playReadLoop() {
 			if err != nil {
 				continue
 			}
-			components := make([]item.RawComponent, 0, len(slot.Components))
-			for _, component := range slot.Components {
-				components = append(components, item.RawComponent{ID: component.ID, Data: component.Data})
+			var components []item.RawComponent
+			if len(slot.Components) > 0 {
+				components = make([]item.RawComponent, 0, len(slot.Components))
+				for _, component := range slot.Components {
+					components = append(components, item.RawComponent{ID: component.ID, Data: component.Data})
+				}
 			}
 			s.server.handleSetCreativeSlot(s, slot.Slot, slot.ItemID, slot.Count, slot.PotionID, components)
 		case protocol.PlayServerboundPacketIDSignUpdate:

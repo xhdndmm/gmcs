@@ -492,6 +492,25 @@ func isHopperState(state uint16) bool {
 	return registry.IsPropertyBlockState(hopperBlockName, state)
 }
 
+var hopperStateEnabled, hopperStateFacing = func() ([]bool, []string) {
+	if !hopperStateRangeValid {
+		return nil, nil
+	}
+	n := int(hopperStateMax-hopperStateMin) + 1
+	enabled := make([]bool, n)
+	facing := make([]string, n)
+	for i := 0; i < n; i++ {
+		st := hopperStateMin + uint16(i)
+		_, props, ok := registry.StateProps(st)
+		if !ok {
+			return nil, nil
+		}
+		enabled[i] = props["enabled"] == "true"
+		facing[i] = props["facing"]
+	}
+	return enabled, facing
+}()
+
 // tickHopper 推进单个漏斗一 tick；返回本次 tick 的状态变更类型。
 func (s *Server) tickHopper(state *hopperState) hopperTickResult {
 	w := s.worldFor(state.dim)
@@ -517,14 +536,26 @@ func (s *Server) tickHopper(state *hopperState) hopperTickResult {
 	cooldownExpired := previousCooldown > 0
 
 	blockState := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
-	name, props, ok := registry.StateProps(blockState)
-	if !ok || name != hopperBlockName {
-		if cooldownExpired {
-			return hopperTickCooldown
+	var (
+		enabled bool
+		facing  string
+	)
+	if hopperStateEnabled != nil && blockState >= hopperStateMin && blockState <= hopperStateMax {
+		idx := int(blockState - hopperStateMin)
+		enabled = hopperStateEnabled[idx]
+		facing = hopperStateFacing[idx]
+	} else {
+		name, props, ok := registry.StateProps(blockState)
+		if !ok || name != hopperBlockName {
+			if cooldownExpired {
+				return hopperTickCooldown
+			}
+			return hopperTickIdle // 方块已被替换（状态清理由破坏/扫描负责）
 		}
-		return hopperTickIdle // 方块已被替换（状态清理由破坏/扫描负责）
+		enabled = props["enabled"] == "true"
+		facing = props["facing"]
 	}
-	if props["enabled"] != "true" {
+	if !enabled {
 		if cooldownExpired {
 			return hopperTickCooldown
 		}
@@ -533,7 +564,7 @@ func (s *Server) tickHopper(state *hopperState) hopperTickResult {
 
 	moved := false
 	if !hopperEmpty(state) {
-		moved = s.hopperPush(state, props["facing"])
+		moved = s.hopperPush(state, facing)
 	}
 	// 原版两者不互斥：推出成功后仍会尝试吸入（结果取或）。
 	if !hopperFull(state) {
@@ -648,14 +679,14 @@ func (s *Server) hopperSuck(state *hopperState, w *world.World) bool {
 // does_not_block_hoppers 标签（1.21.11 = #minecraft:beehives）中）。
 func (s *Server) hopperSuctionBlocked(w *world.World, above [3]int) bool {
 	state := w.BlockAtNoLoad(above[0], above[1], above[2])
+	if state == world.AirBlock || !fullCubeState(state) {
+		return false
+	}
 	name, ok := s.blockNameOf(state)
 	if !ok {
 		return false
 	}
-	if name == "minecraft:bee_nest" || name == "minecraft:beehive" {
-		return false
-	}
-	return fullCubeState(state)
+	return name != "minecraft:bee_nest" && name != "minecraft:beehive"
 }
 
 // hopperSuctionBox 返回漏斗的吸入盒（世界坐标；原版 SUCK_AABB = box(16, 11, 32)）。
@@ -682,7 +713,7 @@ func (s *Server) collectItemEntities(state *hopperState, w *world.World) bool {
 	}
 	pos := state.pos
 	suction := hopperSuctionBox(pos[0], pos[1], pos[2])
-	var candBuf [8]itemCandidate
+	var candBuf [16]itemCandidate
 	candidates := candBuf[:0]
 	s.entityMu.Lock()
 	if len(s.items) == 0 {

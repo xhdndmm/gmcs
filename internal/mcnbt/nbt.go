@@ -20,6 +20,34 @@ import (
 	"sync"
 )
 
+const maxPooledBufCap = 256 << 10
+
+var (
+	bufPool = sync.Pool{
+		New: func() any { return new(bytes.Buffer) },
+	}
+	gzipWriterPool = sync.Pool{
+		New: func() any { return gzip.NewWriter(io.Discard) },
+	}
+	gzipReaderPool sync.Pool
+)
+
+func getBuf(hint int) *bytes.Buffer {
+	buf := bufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	if hint > 0 {
+		buf.Grow(min(hint, 4096))
+	}
+	return buf
+}
+
+func putBuf(buf *bytes.Buffer) {
+	if buf.Cap() <= maxPooledBufCap {
+		buf.Reset()
+		bufPool.Put(buf)
+	}
+}
+
 // 标签类型常量（与原版 NbtIo 一致）。
 const (
 	TagEnd       byte = 0
@@ -59,26 +87,6 @@ const (
 //	TagLongArray -> []int64
 type Compound map[string]any
 
-var (
-	gzipReaderPool = sync.Pool{}
-	gzipWriterPool = sync.Pool{
-		New: func() any { return gzip.NewWriter(io.Discard) },
-	}
-	nbtBufPool = sync.Pool{
-		New: func() any { return new(bytes.Buffer) },
-	}
-)
-
-const maxPooledNBTBuf = 1 << 20
-
-func putNBTBuf(b *bytes.Buffer) {
-	if b == nil || b.Cap() > maxPooledNBTBuf {
-		return
-	}
-	b.Reset()
-	nbtBufPool.Put(b)
-}
-
 // Decode 解码未压缩或 gzip 压缩的 NBT 根复合标签。
 func Decode(raw []byte) (Compound, error) {
 	if len(raw) >= 2 && raw[0] == 0x1f && raw[1] == 0x8b {
@@ -114,18 +122,18 @@ func Decode(raw []byte) (Compound, error) {
 		}
 		raw = payload
 	}
-	decoder := &decoder{data: raw, maxNodes: DefaultMaxNodes}
-	tag, err := decoder.byte()
+	dec := decoder{data: raw, maxNodes: DefaultMaxNodes}
+	tag, err := dec.byte()
 	if err != nil {
 		return nil, err
 	}
 	if tag != TagCompound {
 		return nil, fmt.Errorf("NBT 根标签类型 %d，期望 compound", tag)
 	}
-	if _, err := decoder.str(); err != nil {
+	if _, err := dec.str(); err != nil {
 		return nil, err
 	}
-	root, err := decoder.compound(0)
+	root, err := dec.compound(0)
 	if err != nil {
 		return nil, err
 	}
@@ -137,12 +145,8 @@ func Encode(root Compound) ([]byte, error) {
 	if root == nil {
 		root = Compound{}
 	}
-	payload := nbtBufPool.Get().(*bytes.Buffer)
-	payload.Reset()
-	defer putNBTBuf(payload)
-	if n := len(root); n > 0 {
-		payload.Grow(min(n*16+16, 4096))
-	}
+	payload := getBuf(len(root)*16 + 16)
+	defer putBuf(payload)
 	payload.WriteByte(TagCompound)
 	if err := writeString(payload, ""); err != nil {
 		return nil, err
@@ -171,18 +175,18 @@ func EncodeRaw(root Compound) ([]byte, error) {
 	if root == nil {
 		root = Compound{}
 	}
-	var out bytes.Buffer
-	if n := len(root); n > 0 {
-		out.Grow(min(n*16+16, 4096))
-	}
-	out.WriteByte(TagCompound)
-	if err := writeString(&out, ""); err != nil {
+	buf := getBuf(len(root)*16 + 16)
+	defer putBuf(buf)
+	buf.WriteByte(TagCompound)
+	if err := writeString(buf, ""); err != nil {
 		return nil, err
 	}
-	if err := encodeCompound(&out, root, 0); err != nil {
+	if err := encodeCompound(buf, root, 0); err != nil {
 		return nil, err
 	}
-	return out.Bytes(), nil
+	out := make([]byte, buf.Len())
+	copy(out, buf.Bytes())
+	return out, nil
 }
 
 // EncodeNetwork 编码 1.20.2+ 网络格式 NBT 根复合标签（匿名 TAG_Compound，
@@ -192,15 +196,15 @@ func EncodeNetwork(root Compound) ([]byte, error) {
 	if root == nil {
 		return []byte{TagEnd}, nil
 	}
-	var out bytes.Buffer
-	if n := len(root); n > 0 {
-		out.Grow(min(n*16+16, 4096))
-	}
-	out.WriteByte(TagCompound)
-	if err := encodeCompound(&out, root, 0); err != nil {
+	buf := getBuf(len(root)*16 + 16)
+	defer putBuf(buf)
+	buf.WriteByte(TagCompound)
+	if err := encodeCompound(buf, root, 0); err != nil {
 		return nil, err
 	}
-	return out.Bytes(), nil
+	out := make([]byte, buf.Len())
+	copy(out, buf.Bytes())
+	return out, nil
 }
 
 // DecodeNetwork 解码 1.20.2+ 网络格式 NBT（匿名 TAG_Compound 或单个 TagEnd）。
@@ -218,7 +222,7 @@ func DecodeNetwork(raw []byte) (Compound, error) {
 	if raw[0] != TagCompound {
 		return nil, fmt.Errorf("网络 NBT 根标签类型 %d，期望 compound", raw[0])
 	}
-	dec := &decoder{data: raw, offset: 1, maxNodes: DefaultMaxNodes}
+	dec := decoder{data: raw, offset: 1, maxNodes: DefaultMaxNodes}
 	root, err := dec.compound(0)
 	if err != nil {
 		return nil, err
@@ -646,9 +650,15 @@ func encodeValue(buf *bytes.Buffer, value any, depth int) (byte, error) {
 		var b [4]byte
 		binary.BigEndian.PutUint32(b[:], uint32(len(v)))
 		buf.Write(b[:])
-		for _, item := range v {
-			binary.BigEndian.PutUint32(b[:], uint32(item))
-			buf.Write(b[:])
+		var chunk [64]byte
+		for i := 0; i < len(v); i += 16 {
+			end := min(i+16, len(v))
+			off := 0
+			for _, item := range v[i:end] {
+				binary.BigEndian.PutUint32(chunk[off:], uint32(item))
+				off += 4
+			}
+			buf.Write(chunk[:off])
 		}
 		return TagIntArray, nil
 	case []int64:
@@ -656,10 +666,15 @@ func encodeValue(buf *bytes.Buffer, value any, depth int) (byte, error) {
 		var b [4]byte
 		binary.BigEndian.PutUint32(b[:], uint32(len(v)))
 		buf.Write(b[:])
-		var e [8]byte
-		for _, item := range v {
-			binary.BigEndian.PutUint64(e[:], uint64(item))
-			buf.Write(e[:])
+		var chunk [64]byte
+		for i := 0; i < len(v); i += 8 {
+			end := min(i+8, len(v))
+			off := 0
+			for _, item := range v[i:end] {
+				binary.BigEndian.PutUint64(chunk[off:], uint64(item))
+				off += 8
+			}
+			buf.Write(chunk[:off])
 		}
 		return TagLongArray, nil
 	default:
@@ -667,46 +682,58 @@ func encodeValue(buf *bytes.Buffer, value any, depth int) (byte, error) {
 	}
 }
 
+func encodeCompoundEntry(buf *bytes.Buffer, key string, value any, depth int) error {
+	if len(key) > math.MaxUint16 {
+		return fmt.Errorf("NBT 字段名过长：%d", len(key))
+	}
+	if value == nil {
+		return nil
+	}
+	tag, err := valueTag(value)
+	if err != nil {
+		return fmt.Errorf("字段 %q：%w", key, err)
+	}
+	if err := writeTagHeader(buf, tag, key); err != nil {
+		return err
+	}
+	if _, err := encodeValue(buf, value, depth); err != nil {
+		return fmt.Errorf("字段 %q：%w", key, err)
+	}
+	return nil
+}
+
 func encodeCompound(buf *bytes.Buffer, compound Compound, depth int) error {
 	if depth > MaxDepth {
 		return errors.New("NBT 嵌套过深")
 	}
-	if len(compound) == 0 {
+	n := len(compound)
+	if n == 0 {
 		buf.WriteByte(TagEnd)
 		return nil
 	}
-	// 按 key 排序保证同一状态编码稳定；单键无需分配排序切片。
-	var singleKey [1]string
+	if n == 1 {
+		for key, value := range compound {
+			if err := encodeCompoundEntry(buf, key, value, depth); err != nil {
+				return err
+			}
+		}
+		buf.WriteByte(TagEnd)
+		return nil
+	}
+	// 按 key 排序保证同一状态编码稳定。
+	var keyBuf [16]string
 	var keys []string
-	if len(compound) == 1 {
-		for key := range compound {
-			singleKey[0] = key
-		}
-		keys = singleKey[:]
+	if n <= len(keyBuf) {
+		keys = keyBuf[:0]
 	} else {
-		keys = make([]string, 0, len(compound))
-		for key := range compound {
-			keys = append(keys, key)
-		}
-		slices.Sort(keys)
+		keys = make([]string, 0, n)
+	}
+	for key := range compound {
+		keys = append(keys, key)
 	}
 	for _, key := range keys {
-		if len(key) > math.MaxUint16 {
-			return fmt.Errorf("NBT 字段名过长：%d", len(key))
-		}
-		value := compound[key]
-		if value == nil {
-			continue
-		}
-		tag, err := valueTag(value)
-		if err != nil {
-			return fmt.Errorf("字段 %q：%w", key, err)
-		}
-		if err := writeTagHeader(buf, tag, key); err != nil {
+		if err := encodeCompoundEntry(buf, key, compound[key], depth); err != nil {
 			return err
-		}
-		if _, err := encodeValue(buf, value, depth); err != nil {
-			return fmt.Errorf("字段 %q：%w", key, err)
 		}
 	}
 	buf.WriteByte(TagEnd)

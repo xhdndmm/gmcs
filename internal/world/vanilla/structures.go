@@ -1212,6 +1212,7 @@ func (r *structureRuntime) expandJigsawStartAt(def structureDefinition, piece st
 		currentBox := jigsawPieceBox(current)
 		currentConnectors := r.shuffledPieceConnectors(current, random)
 		var localInsideFree *jigsawFreeSpace
+		var candidates []templatePoolElementDef
 		for _, sourceConnector := range currentConnectors {
 			poolName := resolvePoolAlias(poolAliases, sourceConnector.pool)
 			if poolOverride != "" {
@@ -1245,7 +1246,7 @@ func (r *structureRuntime) expandJigsawStartAt(def structureDefinition, piece st
 				branchFree = localInsideFree
 			}
 
-			candidates := make([]templatePoolElementDef, 0, 16)
+			candidates = candidates[:0]
 			if depth != def.Size {
 				candidates = append(candidates, r.shuffledPoolElements(poolName, random)...)
 			}
@@ -1263,7 +1264,8 @@ func (r *structureRuntime) expandJigsawStartAt(def structureDefinition, piece st
 				if isEmptyPoolElement(targetElement) {
 					break
 				}
-				for _, targetRotation := range shuffledRotations(random) {
+				rotations := shuffledRotationsArray(random)
+				for _, targetRotation := range rotations {
 					targetJigsaws, initialBox, ok := r.jigsawElementGeometry(targetElement, targetRotation, random)
 					if !ok {
 						continue
@@ -1401,8 +1403,13 @@ func shuffledJigsaws(template *structureTemplate, random *legacyRandom) []jigsaw
 }
 
 func shuffledRotations(random *legacyRandom) []templateRotation {
-	rotations := []templateRotation{rotateNone, rotateClockwise90, rotate180, rotateCounterClockwise90}
-	shuffleList(rotations, random)
+	rotations := shuffledRotationsArray(random)
+	return rotations[:]
+}
+
+func shuffledRotationsArray(random *legacyRandom) [4]templateRotation {
+	rotations := [4]templateRotation{rotateNone, rotateClockwise90, rotate180, rotateCounterClockwise90}
+	shuffleList(rotations[:], random)
 	return rotations
 }
 
@@ -1604,7 +1611,8 @@ func (r *structureRuntime) startHeight(router *Router, def structureDefinition, 
 			const terrainCacheLimit = 64
 			for len(router.structureTerrainOrder) > terrainCacheLimit {
 				oldest := router.structureTerrainOrder[0]
-				router.structureTerrainOrder = router.structureTerrainOrder[1:]
+				n := copy(router.structureTerrainOrder, router.structureTerrainOrder[1:])
+				router.structureTerrainOrder = router.structureTerrainOrder[:n]
 				delete(router.structureTerrain, oldest)
 			}
 		}
@@ -1690,7 +1698,8 @@ func (r *structureRuntime) worldgenSurfaceHeight(router *Router, x, z int) int {
 		const terrainCacheLimit = 64
 		for len(router.structureTerrainOrder) > terrainCacheLimit {
 			oldest := router.structureTerrainOrder[0]
-			router.structureTerrainOrder = router.structureTerrainOrder[1:]
+			n := copy(router.structureTerrainOrder, router.structureTerrainOrder[1:])
+			router.structureTerrainOrder = router.structureTerrainOrder[:n]
 			delete(router.structureTerrain, oldest)
 		}
 	}

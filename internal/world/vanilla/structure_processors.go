@@ -483,14 +483,14 @@ func jsonNBTValue(value any) (any, bool) {
 }
 
 // applyRuleBlockEntityModifier 对命中规则的模板方块 NBT 应用修改器。
-func applyRuleBlockEntityModifier(rule processorRule, current nbtCompound, random *legacyRandom) (nbtCompound, bool) {
+func applyRuleBlockEntityModifier(rule *processorRule, current nbtCompound, random *legacyRandom) (nbtCompound, bool) {
 	switch rule.BlockEntityModifierType {
 	case "", "minecraft:passthrough":
 		return current, false
 	case "minecraft:clear":
 		return nil, true
 	case "minecraft:append_static":
-		out := nbtCompound{}
+		out := make(nbtCompound, len(current)+len(rule.BlockEntityData))
 		for key, value := range current {
 			out[key] = value
 		}
@@ -499,7 +499,11 @@ func applyRuleBlockEntityModifier(rule processorRule, current nbtCompound, rando
 		}
 		return out, false
 	case "minecraft:append_loot":
-		out := nbtCompound{}
+		capHint := len(current) + 1
+		if rule.BlockEntityLootTable != "" {
+			capHint++
+		}
+		out := make(nbtCompound, capHint)
 		for key, value := range current {
 			out[key] = value
 		}
@@ -710,7 +714,8 @@ func applyTemplateRulesWithNBTAtStatus(template *structureTemplate, state Surfac
 	var rng legacyRandom
 	rng.setSeed(mthGetSeed(x, y, z))
 	random := &rng
-	for index, rule := range template.rules {
+	for index := range template.rules {
+		rule := &template.rules[index]
 		if rule.Output == nil {
 			continue
 		}
@@ -738,10 +743,13 @@ func applyTemplateRulesWithNBTAtStatus(template *structureTemplate, state Surfac
 			rule.LocationProperties, rule.LocationProbability, location, random) {
 			continue
 		}
-		if !processorPositionPredicateMatches(rule, x, y, z, anchor, random) {
+		if rule.PositionType != "" && rule.PositionType != "minecraft:always_true" &&
+			!processorPositionPredicateMatches(*rule, x, y, z, anchor, random) {
 			continue
 		}
-		limits[index]++
+		if rule.Limit > 0 {
+			limits[index]++
+		}
 		state = *rule.Output
 		var cleared bool
 		nbt, cleared = applyRuleBlockEntityModifier(rule, nbt, random)
@@ -893,9 +901,18 @@ func processorMatches(blocks map[string]struct{}, name string) bool {
 	if _, ok := blocks[name]; ok {
 		return true
 	}
+	var state uint16
+	stateLoaded := false
+	stateOK := false
 	for key := range blocks {
-		if strings.HasPrefix(key, "#") {
-			if state, err := registry.BlockStateID(name); err == nil && registry.BlockTagContains(strings.TrimPrefix(key, "#"), state) {
+		if len(key) > 0 && key[0] == '#' {
+			if !stateLoaded {
+				var err error
+				state, err = registry.BlockStateID(name)
+				stateOK = err == nil
+				stateLoaded = true
+			}
+			if stateOK && registry.BlockTagContains(key[1:], state) {
 				return true
 			}
 		}
@@ -1221,20 +1238,23 @@ func ruinedPortalBlackstoneState(state SurfaceBlock) SurfaceBlock {
 	if !ok {
 		return state
 	}
-	properties := map[string]string{}
+	var properties map[string]string
 	switch {
 	case strings.HasSuffix(name, "_stairs"):
 		// BlackstoneReplaceProcessor 只复制 FACING/HALF；默认状态补齐
 		// SHAPE=straight、WATERLOGGED=false。
+		properties = make(map[string]string, 4)
 		properties["shape"] = "straight"
 		properties["waterlogged"] = "false"
-		for _, key := range [...]string{"facing", "half"} {
-			if value, ok := state.Properties[key]; ok {
-				properties[key] = value
-			}
+		if value, ok := state.Properties["facing"]; ok {
+			properties["facing"] = value
+		}
+		if value, ok := state.Properties["half"]; ok {
+			properties["half"] = value
 		}
 	case strings.HasSuffix(name, "_slab"):
 		// 只复制 TYPE；WATERLOGGED 保持默认 false。
+		properties = make(map[string]string, 2)
 		properties["waterlogged"] = "false"
 		if value, ok := state.Properties["type"]; ok {
 			properties["type"] = value
@@ -1359,6 +1379,12 @@ func carveRuinedPortalAirPocket(chunk *GeneratedChunk, piece structurePiece) int
 var (
 	ruinedPortalHorizontalDirections = [4][3]int{{0, 0, -1}, {1, 0, 0}, {0, 0, 1}, {-1, 0, 0}}
 	ruinedPortalHorizontalFaces      = [4]string{"north", "east", "south", "west"}
+	ruinedPortalVineBlocks           = [4]SurfaceBlock{
+		{Name: "minecraft:vine", Properties: map[string]string{"north": "true", "east": "false", "south": "false", "west": "false", "up": "false", "waterlogged": "false"}},
+		{Name: "minecraft:vine", Properties: map[string]string{"north": "false", "east": "true", "south": "false", "west": "false", "up": "false", "waterlogged": "false"}},
+		{Name: "minecraft:vine", Properties: map[string]string{"north": "false", "east": "false", "south": "true", "west": "false", "up": "false", "waterlogged": "false"}},
+		{Name: "minecraft:vine", Properties: map[string]string{"north": "false", "east": "false", "south": "false", "west": "true", "up": "false", "waterlogged": "false"}},
+	}
 )
 
 // growRuinedPortalVines 对应 RuinedPortalPiece.addVine：遍历结构包围盒，
@@ -1388,12 +1414,7 @@ func growRuinedPortalVines(chunk *GeneratedChunk, piece structurePiece) int {
 				if !chunk.InRange(nx, y, nz) || !chunk.BlockAt(nx, y, nz).IsAir() {
 					continue
 				}
-				properties := map[string]string{
-					"north": "false", "east": "false", "south": "false", "west": "false",
-					"up": "false", "waterlogged": "false",
-				}
-				properties[ruinedPortalHorizontalFaces[index]] = "true"
-				chunk.SetBlock(nx, y, nz, SurfaceBlock{Name: "minecraft:vine", Properties: properties})
+				chunk.SetBlock(nx, y, nz, ruinedPortalVineBlocks[index])
 				placed++
 			}
 		}

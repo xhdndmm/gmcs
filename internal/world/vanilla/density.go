@@ -61,6 +61,7 @@ type Evaluator struct {
 	flatColumns   map[columnKey]float64
 	once          map[*Node]onceValue
 	allCells      map[cellKey][]float64
+	allCellFree   [][]float64
 	cellWidth     int
 	cellHeight    int
 	allCellVolume int
@@ -524,9 +525,11 @@ func (e *Evaluator) evaluateInterpolated(node *Node, ctx Context) float64 {
 				return value
 			}
 		}
-	} else if grid, ok := e.grids[node]; ok {
-		if value, ok := grid.sample(ctx); ok {
-			return value
+	} else if len(e.grids) > 0 {
+		if grid, ok := e.grids[node]; ok {
+			if value, ok := grid.sample(ctx); ok {
+				return value
+			}
 		}
 	}
 	var cellX, cellY, cellZ int
@@ -641,7 +644,17 @@ func (e *Evaluator) allInCellValue(node *Node, ctx Context) float64 {
 	key := cellKey{node: node, x: cellX, y: cellY, z: cellZ}
 	values, ok := e.allCells[key]
 	if !ok {
-		values = make([]float64, e.allCellVolume)
+		if n := len(e.allCellFree); n > 0 {
+			buf := e.allCellFree[n-1]
+			e.allCellFree = e.allCellFree[:n-1]
+			if cap(buf) >= e.allCellVolume {
+				values = buf[:e.allCellVolume]
+			} else {
+				values = make([]float64, e.allCellVolume)
+			}
+		} else {
+			values = make([]float64, e.allCellVolume)
+		}
 		for localY := 0; localY < e.cellHeight; localY++ {
 			for localX := 0; localX < e.cellWidth; localX++ {
 				for localZ := 0; localZ < e.cellWidth; localZ++ {

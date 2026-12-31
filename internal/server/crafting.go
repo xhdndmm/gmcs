@@ -206,13 +206,10 @@ func (b craftSlotBacking) resultOf(working []item.Stack) item.Stack {
 // gridWithWorking 返回合成格内容：working 非空时取窗口工作副本的合成格部分
 // （working[1+i]），否则读取会话状态的快照。
 func (b craftSlotBacking) gridWithWorking(working []item.Stack) []item.Stack {
-	grid := make([]item.Stack, b.gridCount())
 	if working != nil {
-		for i := range grid {
-			grid[i] = working[1+i]
-		}
-		return grid
+		return working[1 : 1+b.gridCount()]
 	}
+	grid := make([]item.Stack, b.gridCount())
 	copy(grid, b.state.gridSnapshot())
 	return grid
 }
@@ -237,19 +234,29 @@ func craftingResultOfGridWithServer(s *Server, grid []item.Stack, width int) ite
 		ids = make([]int32, len(grid))
 		window = make([]item.Stack, 1+len(grid))
 	}
+	nonEmpty := 0
 	for i, stack := range grid {
 		if !stack.IsEmpty() {
 			ids[i] = stack.ItemID
+			nonEmpty++
 		}
 	}
-	// 修复/药箭配方按合成窗口的布局读取（下标 0 是结果槽占位，合成格从 1 开始），
-	// 因此构造一层窗口切片传入；下标 0 的内容不会被读到。
-	copy(window[1:], grid)
-	if result, ok := repairCraftingResult(grid, window, width); ok {
-		return result
+	if nonEmpty == 0 {
+		return item.Empty()
 	}
-	if result, ok := tippedArrowCraftingResult(grid, window, width); ok {
-		return result
+	// 修复/药箭配方按合成窗口的布局读取（下标 0 是结果槽占位，合成格从 1 开始），
+	// 仅在非空格数量满足条件时构造窗口切片并调用。
+	if nonEmpty == 2 {
+		copy(window[1:], grid)
+		if result, ok := repairCraftingResult(grid, window, width); ok {
+			return result
+		}
+	}
+	if width == 3 && nonEmpty == 9 {
+		copy(window[1:], grid)
+		if result, ok := tippedArrowCraftingResult(grid, window, width); ok {
+			return result
+		}
 	}
 	if recipe, ok := specialCrafting(grid); ok {
 		return recipe.result
@@ -344,6 +351,29 @@ func repairCraftingResult(grid, working []item.Stack, width int) (item.Stack, bo
 	return result, true
 }
 
+var tippedArrowItemIDs = sync.OnceValue(func() (ids struct {
+	arrow, tipped, lingering int32
+	ok                       bool
+}) {
+	arrowID, err := registry.ItemID("minecraft:arrow")
+	if err != nil {
+		return ids
+	}
+	tippedID, err := registry.ItemID("minecraft:tipped_arrow")
+	if err != nil {
+		return ids
+	}
+	lingeringID, err := registry.ItemID("minecraft:lingering_potion")
+	if err != nil {
+		return ids
+	}
+	ids.arrow = arrowID
+	ids.tipped = tippedID
+	ids.lingering = lingeringID
+	ids.ok = true
+	return ids
+})
+
 // tippedArrowCraftingResult 实现 crafting_special_tippedarrow：
 // 3×3 合成格中心必须是一瓶滞留药水，其余 8 格必须是普通箭，
 // 产物为 8 支带相同药水内容的药箭（原版 TippedArrowRecipe）。
@@ -358,20 +388,12 @@ func tippedArrowCraftingResult(grid, working []item.Stack, width int) (item.Stac
 	if len(stacks) < 10 {
 		return item.Stack{}, false
 	}
-	arrowID, err := registry.ItemID("minecraft:arrow")
-	if err != nil {
-		return item.Stack{}, false
-	}
-	tippedID, err := registry.ItemID("minecraft:tipped_arrow")
-	if err != nil {
-		return item.Stack{}, false
-	}
-	lingeringID, err := registry.ItemID("minecraft:lingering_potion")
-	if err != nil {
+	ids := tippedArrowItemIDs()
+	if !ids.ok {
 		return item.Stack{}, false
 	}
 	center := stacks[1+4]
-	if center.IsEmpty() || center.ItemID != lingeringID {
+	if center.IsEmpty() || center.ItemID != ids.lingering {
 		return item.Stack{}, false
 	}
 	for i := 0; i < 9; i++ {
@@ -379,11 +401,11 @@ func tippedArrowCraftingResult(grid, working []item.Stack, width int) (item.Stac
 			continue
 		}
 		stack := stacks[1+i]
-		if stack.IsEmpty() || stack.ItemID != arrowID {
+		if stack.IsEmpty() || stack.ItemID != ids.arrow {
 			return item.Stack{}, false
 		}
 	}
-	return item.Stack{ItemID: tippedID, Count: 8, PotionID: center.PotionID}, true
+	return item.Stack{ItemID: ids.tipped, Count: 8, PotionID: center.PotionID}, true
 }
 
 // consumeGrid 消耗一轮原料（每个占用格 −1），并处理容器类原料的剩余物
@@ -403,9 +425,6 @@ func (b craftSlotBacking) consumeGrid(working []item.Stack) {
 		if !placed && b.player != nil && b.player.server != nil {
 			b.player.server.dropFromContainer(b.player, remainder)
 		}
-	}
-	for i := range grid {
-		working[1+i] = grid[i]
 	}
 }
 
@@ -504,11 +523,11 @@ func (b craftSlotBacking) invRange() (int, int) {
 }
 
 // invRanges 返回玩家槽位区的目标区间（Shift 移动用；按尝试顺序）。
-func (b craftSlotBacking) invRanges() [][2]int {
+func (b craftSlotBacking) invRanges() [2][2]int {
 	if b.windowZero {
-		return [][2]int{{9, 36}, {36, 45}}
+		return [2][2]int{{9, 36}, {36, 45}}
 	}
-	return [][2]int{{10, 37}, {37, 46}}
+	return [2][2]int{{10, 37}, {37, 46}}
 }
 
 // fitsInArea 报告堆栈能否完整放入 [start, end) 区间（有空槽或同类有空间）。
@@ -1112,7 +1131,12 @@ func (s *Server) flushCrafterState(container *containerState, clearSlots bool) {
 		container.mu.Unlock()
 		return
 	}
-	inputs := append([]item.Stack(nil), container.slots...)
+	var inputsBuf [crafterInputSlots]item.Stack
+	inputs := inputsBuf[:len(container.slots)]
+	if len(container.slots) > len(inputsBuf) {
+		inputs = make([]item.Stack, len(container.slots))
+	}
+	copy(inputs, container.slots)
 	pos := container.pos
 	if clearSlots {
 		container.slots = nil
@@ -1178,7 +1202,11 @@ func (s *Server) setCrafterSlotStateFromWindow(player *session, slotID, windowID
 		return
 	}
 	dim, pos := container.dim, container.pos
-	viewers := make([]*session, 0, len(container.viewers))
+	var viewersBuf [8]*session
+	viewers := viewersBuf[:0]
+	if len(container.viewers) > len(viewersBuf) {
+		viewers = make([]*session, 0, len(container.viewers))
+	}
 	for viewer := range container.viewers {
 		viewers = append(viewers, viewer)
 	}

@@ -118,10 +118,8 @@ func appendLpVec3(dst []byte, x, y, z float64) []byte {
 		packLpVec3(x/scale)*0x8 +
 		packLpVec3(y/scale)*0x40000 +
 		packLpVec3(z/scale)*0x200000000
-	dst = append(dst, byte(packed%0x100), byte(packed/0x100%0x100))
-	var rest [4]byte
-	binary.BigEndian.PutUint32(rest[:], uint32(packed/0x10000%0x100000000))
-	dst = append(dst, rest[:]...)
+	dst = append(dst, byte(packed), byte(packed>>8))
+	dst = binary.BigEndian.AppendUint32(dst, uint32(packed>>16))
 	if scale > 3 {
 		dst = AppendVarInt(dst, int32(math.Floor(scale/4)))
 	}
@@ -298,7 +296,7 @@ const EntityMetadataHumanoidArmType = 38
 
 // EncodeEntityMetadataHumanoidArm 编码玩家主手枚举元数据（0=左，1=右）。
 func EncodeEntityMetadataHumanoidArm(id int32, index uint8, arm int32) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDEntityMetadata))
+	packet := AppendVarInt(make([]byte, 0, 16), int32(PlayPacketIDEntityMetadata))
 	packet = AppendVarInt(packet, id)
 	packet = append(packet, index)
 	packet = AppendVarInt(packet, EntityMetadataHumanoidArmType)
@@ -311,7 +309,7 @@ const EntityMetadataPoseType = 20
 
 // EncodeEntityMetadataPose 编码 Pose 枚举元数据；payload 使用枚举序号。
 func EncodeEntityMetadataPose(id int32, index uint8, pose int32) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDEntityMetadata))
+	packet := AppendVarInt(make([]byte, 0, 16), int32(PlayPacketIDEntityMetadata))
 	packet = AppendVarInt(packet, id)
 	packet = append(packet, index)
 	packet = AppendVarInt(packet, EntityMetadataPoseType)
@@ -360,7 +358,7 @@ const EntityMetadataProfileType = 37
 
 // EncodeEntityMetadataProfile 编码 ResolvableProfile 元数据负载。
 func EncodeEntityMetadataProfile(id int32, index uint8, profile []byte) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDEntityMetadata))
+	packet := AppendVarInt(make([]byte, 0, 12+len(profile)), int32(PlayPacketIDEntityMetadata))
 	packet = AppendVarInt(packet, id)
 	packet = append(packet, index)
 	packet = AppendVarInt(packet, EntityMetadataProfileType)
@@ -446,7 +444,7 @@ const EntityMetadataOptionalIntType = 19
 // EncodeEntityMetadataOptionalInt 编码 OptionalInt 元数据：缺席写 0，
 // 存在写 value+1（与官方 OptionalInt 序列化器一致）。
 func EncodeEntityMetadataOptionalInt(id int32, index uint8, value *int32) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDEntityMetadata))
+	packet := AppendVarInt(make([]byte, 0, 16), int32(PlayPacketIDEntityMetadata))
 	packet = AppendVarInt(packet, id)
 	packet = append(packet, index)
 	packet = AppendVarInt(packet, EntityMetadataOptionalIntType)
@@ -502,7 +500,7 @@ func EncodeEntityMetadataFloat(id int32, index uint8, value float32) []byte {
 // EncodeEntityMetadataBlockState 编码 Set Entity Data 包，设置方块状态
 // 元数据字段（元数据类型 14 = block_state；负载为 VarInt 状态 ID）。
 func EncodeEntityMetadataBlockState(id int32, index uint8, state int32) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDEntityMetadata))
+	packet := AppendVarInt(make([]byte, 0, 16), int32(PlayPacketIDEntityMetadata))
 	packet = AppendVarInt(packet, id)
 	packet = append(packet, index)
 	packet = AppendVarInt(packet, 14) // 元数据类型：block_state
@@ -522,7 +520,7 @@ const EntityMetadataEndermanCarriedBlockIndex = 16
 // EncodeEntityMetadataOptionalBlockState 编码 Optional<BlockState> 元数据。
 // 缺席（空气）写 0；存在时写方块状态全局 ID（官方序列化器不做 +1）。
 func EncodeEntityMetadataOptionalBlockState(id int32, index uint8, state int32) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDEntityMetadata))
+	packet := AppendVarInt(make([]byte, 0, 16), int32(PlayPacketIDEntityMetadata))
 	packet = AppendVarInt(packet, id)
 	packet = append(packet, index)
 	packet = AppendVarInt(packet, EntityMetadataOptionalBlockStateType)
@@ -541,7 +539,11 @@ const EntityMetadataEndCrystalShowBottomIndex = 9
 // EncodeEntityMetadataOptionalBlockPos 编码 Optional<BlockPos> 元数据
 // （类型 11：boolean present + optional packed BlockPos long）。
 func EncodeEntityMetadataOptionalBlockPos(id int32, index uint8, pos *[3]int) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDEntityMetadata))
+	initCap := 12
+	if pos != nil {
+		initCap = 20
+	}
+	packet := AppendVarInt(make([]byte, 0, initCap), int32(PlayPacketIDEntityMetadata))
 	packet = AppendVarInt(packet, id)
 	packet = append(packet, index)
 	packet = AppendVarInt(packet, 11) // 元数据类型：optional_block_pos
@@ -588,7 +590,11 @@ func EncodeAnimate(id int32, animation uint8) []byte {
 // sourceCauseID 与 sourceDirectID 为进攻者实体 ID（-1 表示无），
 // 编码时 +1（与协议中 0 表示无进攻者的约定一致）。
 func EncodeDamageEvent(victimID int32, damageTypeID, sourceCauseID, sourceDirectID int32, position *[3]float64) []byte {
-	packet := AppendVarInt(make([]byte, 0, 24), int32(PlayPacketIDDamageEvent))
+	initCap := 24
+	if position != nil {
+		initCap = 48
+	}
+	packet := AppendVarInt(make([]byte, 0, initCap), int32(PlayPacketIDDamageEvent))
 	packet = AppendVarInt(packet, victimID)
 	packet = AppendVarInt(packet, damageTypeID)
 	packet = AppendVarInt(packet, sourceCauseID+1)
@@ -613,7 +619,11 @@ func EncodeUpdateHealth(health float32, food int32, saturation float32) []byte {
 // EncodeRespawn 编码 Respawn 包（世界状态 + 保留元数据标志）。
 // 调用方应在之后重发区块与位置。
 func EncodeRespawn(spawn SpawnInfo, copyMetadata uint8) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDRespawn))
+	initCap := 34 + len(spawn.DimensionName)
+	if spawn.HasDeathLocation {
+		initCap += 13 + len(spawn.DeathDimension)
+	}
+	packet := AppendVarInt(make([]byte, 0, initCap), int32(PlayPacketIDRespawn))
 	packet = appendSpawnInfo(packet, spawn)
 	return append(packet, copyMetadata)
 }
@@ -734,7 +744,7 @@ func AppendEntityHeadRotation(dst []byte, id int32, yaw float32) []byte {
 
 // EncodeEntityHeadRotation 编码 Rotate Head 包（头部朝向，1/256 圈字节角度）。
 func EncodeEntityHeadRotation(id int32, yaw float32) []byte {
-	packet := AppendVarInt(make([]byte, 0, 8), int32(PlayPacketIDEntityHeadRotation))
+	packet := AppendVarInt(make([]byte, 0, EntityHeadRotationMaxSize), int32(PlayPacketIDEntityHeadRotation))
 	packet = AppendVarInt(packet, id)
 	return append(packet, angleByte(yaw))
 }
@@ -742,7 +752,7 @@ func EncodeEntityHeadRotation(id int32, yaw float32) []byte {
 // EncodeInitializeWorldBorder 编码 Initialize World Border 包（正方形边界）。
 // portalBoundary 是传送门生效距离（未使用时传 29999984）。
 func EncodeInitializeWorldBorder(x, z, oldDiameter, newDiameter float64, speed, portalBoundary, warningBlocks, warningTime int32) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDInitializeWorldBorder))
+	packet := AppendVarInt(make([]byte, 0, 56), int32(PlayPacketIDInitializeWorldBorder))
 	packet = AppendFloat64(packet, x)
 	packet = AppendFloat64(packet, z)
 	packet = AppendFloat64(packet, oldDiameter)
@@ -880,7 +890,7 @@ const EntityMetadataVillagerDataType = 18
 // 为注册表 ID（0 起始，无 +1）。level 是 VarInt
 // （原版 VillagerData 构造函数钳制为至少 1）。
 func EncodeEntityMetadataVillagerData(id int32, index uint8, villagerTypeID, professionID, level int32) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDEntityMetadata))
+	packet := AppendVarInt(make([]byte, 0, 28), int32(PlayPacketIDEntityMetadata))
 	packet = AppendVarInt(packet, id)
 	packet = append(packet, index)
 	packet = AppendVarInt(packet, EntityMetadataVillagerDataType)
@@ -962,7 +972,7 @@ const EntityMetadataComponentType = 5
 
 // EncodeEntityMetadataComponent 编码一个必选文本组件元数据。
 func EncodeEntityMetadataComponent(id int32, index uint8, componentNBT []byte) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDEntityMetadata))
+	packet := AppendVarInt(make([]byte, 0, 12+len(componentNBT)), int32(PlayPacketIDEntityMetadata))
 	packet = AppendVarInt(packet, id)
 	packet = append(packet, index)
 	packet = AppendVarInt(packet, EntityMetadataComponentType)
@@ -973,7 +983,7 @@ func EncodeEntityMetadataComponent(id int32, index uint8, componentNBT []byte) [
 // EncodeEntityMetadataOptionalText 编码 Optional<Component> 元数据；
 // componentNBT 为空表示 absent（清除自定义名称）。
 func EncodeEntityMetadataOptionalText(id int32, index uint8, componentNBT []byte) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDEntityMetadata))
+	packet := AppendVarInt(make([]byte, 0, 12+len(componentNBT)), int32(PlayPacketIDEntityMetadata))
 	packet = AppendVarInt(packet, id)
 	packet = append(packet, index)
 	packet = AppendVarInt(packet, EntityMetadataOptionalComponentType)
@@ -1037,7 +1047,7 @@ const (
 // DATA_EFFECT_PARTICLES（索引 10，ColorParticleOption 列表）与 DATA_EFFECT_AMBIENCE_ID（索引 11）。
 // 每个 color 为 32 位 ARGB（普通效果 alpha=0xFF，环境效果 alpha=0x26）。
 func EncodeEntityMetadataEffectParticles(id int32, colors []int32, ambient bool) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDEntityMetadata))
+	packet := AppendVarInt(make([]byte, 0, 18+5*len(colors)), int32(PlayPacketIDEntityMetadata))
 	packet = AppendVarInt(packet, id)
 	// 索引 10: PARTICLES (type=17) -> VarInt(count) + [VarInt(21) + int32(argb)]...
 	packet = append(packet, EntityMetadataLivingEffectParticlesIndex)

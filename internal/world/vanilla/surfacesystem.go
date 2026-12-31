@@ -57,13 +57,15 @@ var surfaceSystemNoiseNames = struct {
 // SurfaceSystem 等价原版 SurfaceSystem：把密度/含水层的结果按 surface_rule 换成
 // 最终方块（草、沙、深板岩、冰等）。
 type SurfaceSystem struct {
-	setting       NoiseSetting
-	defaultBlock  string
-	seaLevel      int
-	positional    positionalRandomFactory
-	legacy        bool
-	legacyFactory legacyPositionalRandomFactory
-	preliminary   func(x, z int) int
+	setting        NoiseSetting
+	defaultBlock   string
+	defaultBlockID uint16
+	seaLevel       int
+	positional     positionalRandomFactory
+	legacy         bool
+	legacyFactory  legacyPositionalRandomFactory
+	aquifer        *Aquifer
+	preliminary    func(x, z int) int
 
 	noiseSurface            *NormalNoise
 	noiseSurfaceSecondary   *NormalNoise
@@ -82,6 +84,11 @@ type SurfaceSystem struct {
 
 	static            *surfaceSystemStatic
 	gradientFactories map[string]surfaceGradientFactory
+	gradCache         [4]struct {
+		name    string
+		factory surfaceGradientFactory
+	}
+	gradCacheLen int
 }
 
 func (r *Router) surfaceSystemStatic() *surfaceSystemStatic {
@@ -174,11 +181,12 @@ func NewSurfaceSystem(s *ChunkSampler) (*SurfaceSystem, error) {
 	return &SurfaceSystem{
 		setting:                 setting,
 		defaultBlock:            setting.DefaultBlock,
+		defaultBlockID:          internBlock(SurfaceBlock{Name: qualify(setting.DefaultBlock)}),
 		seaLevel:                setting.SeaLevel,
 		positional:              registry.factory,
 		legacy:                  registry.legacy,
 		legacyFactory:           registry.legacyFactory,
-		preliminary:             s.Aquifer().preliminarySurfaceLevel,
+		aquifer:                 s.Aquifer(),
 		noiseSurface:            static.noiseSurface,
 		noiseSurfaceSecondary:   static.noiseSurfaceSecondary,
 		noiseClayBandsOffset:    static.noiseClayBandsOffset,
@@ -293,37 +301,49 @@ func (s *SurfaceSystem) bandID(x, y, z int) uint16 {
 // gradientValue 等价原版 RandomState.getOrCreateRandomFactory(name).at(x,y,z)
 // 的 NextFloat；下界 legacy 使用 LegacyRandomSource。
 func (s *SurfaceSystem) gradientValue(name string, x, y, z int) float32 {
+	for i := 0; i < s.gradCacheLen; i++ {
+		if s.gradCache[i].name == name {
+			return s.gradCache[i].factory.at(x, y, z)
+		}
+	}
+	var factory surfaceGradientFactory
 	if s.static != nil {
 		s.static.gradMu.RLock()
-		factory, ok := s.static.gradientFactories[name]
-		s.static.gradMu.RUnlock()
-		if ok {
-			return factory.at(x, y, z)
-		}
-		s.static.gradMu.Lock()
+		var ok bool
 		factory, ok = s.static.gradientFactories[name]
+		s.static.gradMu.RUnlock()
+		if !ok {
+			s.static.gradMu.Lock()
+			factory, ok = s.static.gradientFactories[name]
+			if !ok {
+				if s.legacy {
+					factory = legacyGradientFactory{f: s.legacyFactory.FromHashOf(name).ForkPositional()}
+				} else {
+					factory = xoroshiroGradientFactory{f: s.positional.FromHashOf(name).ForkPositional()}
+				}
+				s.static.gradientFactories[name] = factory
+			}
+			s.static.gradMu.Unlock()
+		}
+	} else {
+		if s.gradientFactories == nil {
+			s.gradientFactories = make(map[string]surfaceGradientFactory)
+		}
+		var ok bool
+		factory, ok = s.gradientFactories[name]
 		if !ok {
 			if s.legacy {
 				factory = legacyGradientFactory{f: s.legacyFactory.FromHashOf(name).ForkPositional()}
 			} else {
 				factory = xoroshiroGradientFactory{f: s.positional.FromHashOf(name).ForkPositional()}
 			}
-			s.static.gradientFactories[name] = factory
+			s.gradientFactories[name] = factory
 		}
-		s.static.gradMu.Unlock()
-		return factory.at(x, y, z)
 	}
-	if s.gradientFactories == nil {
-		s.gradientFactories = make(map[string]surfaceGradientFactory)
-	}
-	factory, ok := s.gradientFactories[name]
-	if !ok {
-		if s.legacy {
-			factory = legacyGradientFactory{f: s.legacyFactory.FromHashOf(name).ForkPositional()}
-		} else {
-			factory = xoroshiroGradientFactory{f: s.positional.FromHashOf(name).ForkPositional()}
-		}
-		s.gradientFactories[name] = factory
+	if s.gradCacheLen < len(s.gradCache) {
+		s.gradCache[s.gradCacheLen].name = name
+		s.gradCache[s.gradCacheLen].factory = factory
+		s.gradCacheLen++
 	}
 	return factory.at(x, y, z)
 }
@@ -426,11 +446,18 @@ type surfaceContext struct {
 	bandOffset        int
 }
 
+func (s *SurfaceSystem) preliminaryAt(x, z int) int {
+	if s.aquifer != nil {
+		return s.aquifer.preliminarySurfaceLevel(x, z)
+	}
+	return s.preliminary(x, z)
+}
+
 func (c *surfaceContext) preliminaryAt(x, z int) int {
 	if c.preliminaryFn != nil {
 		return c.preliminaryFn(x, z)
 	}
-	return c.system.preliminary(x, z)
+	return c.system.preliminaryAt(x, z)
 }
 
 func (c *surfaceContext) preloadChunkPreliminary(chunkX, chunkZ int) {

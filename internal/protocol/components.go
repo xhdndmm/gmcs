@@ -547,7 +547,7 @@ func decodeCustomModelData(packet []byte, offset int) (int, error) {
 	if count < 0 || count > maxComponentListSize {
 		return offset, fmt.Errorf("invalid custom model data float count %d", count)
 	}
-	if offset+int(count)*4 > len(packet) {
+	if int(count) > (len(packet)-offset)/4 {
 		return offset, fmt.Errorf("truncated custom model data floats")
 	}
 	offset += int(count) * 4
@@ -556,7 +556,7 @@ func decodeCustomModelData(packet []byte, offset int) (int, error) {
 	if err != nil {
 		return offset, err
 	}
-	if count < 0 || count > maxComponentListSize || offset+int(count) > len(packet) {
+	if count < 0 || count > maxComponentListSize || int(count) > len(packet)-offset {
 		return offset, fmt.Errorf("invalid custom model data flag count %d", count)
 	}
 	offset += int(count)
@@ -776,12 +776,10 @@ func decodeFireworkExplosion(packet []byte, offset int) (int, error) {
 			return offset, fmt.Errorf("invalid firework color count %d", count)
 		}
 		offset = next
-		for i := int32(0); i < count; i++ {
-			if offset+4 > len(packet) {
-				return offset, fmt.Errorf("truncated firework color")
-			}
-			offset += 4
+		if int(count) > (len(packet)-offset)/4 {
+			return offset, fmt.Errorf("truncated firework color")
 		}
+		offset += int(count) * 4
 	}
 	if offset+2 > len(packet) {
 		return offset, fmt.Errorf("truncated firework flags")

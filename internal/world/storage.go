@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -244,10 +245,21 @@ func regionSlot(x, z int) int {
 	return (x & (regionSize - 1)) + (z&(regionSize-1))*regionSize
 }
 
+// formatRegionFilename formats "r.<rx>.<rz>.mca" without fmt.Sprintf reflection/boxing.
+func formatRegionFilename(rx, rz int) string {
+	var buf [32]byte
+	b := append(buf[:0], 'r', '.')
+	b = strconv.AppendInt(b, int64(rx), 10)
+	b = append(b, '.')
+	b = strconv.AppendInt(b, int64(rz), 10)
+	b = append(b, '.', 'm', 'c', 'a')
+	return string(b)
+}
+
 // regionPath 返回区块所在区域文件的路径。
 // 算术右移对负数即向下取整除法，负坐标区域文件名为 r.-1.-1.mca 形式。
 func regionPath(dir string, x, z int) string {
-	return filepath.Join(dir, fmt.Sprintf("r.%d.%d.mca", x>>regionShift, z>>regionShift))
+	return filepath.Join(dir, formatRegionFilename(x>>regionShift, z>>regionShift))
 }
 
 // loadChunkPayload 读取单个区块的负载（已解压）；区块不存在时返回 (nil, nil)。
@@ -639,7 +651,7 @@ func SavePayloads(dir string, payloads map[ChunkPos][]byte) error {
 	jobList := make([]regionJob, 0, len(byCoord))
 	for rc, slots := range byCoord {
 		jobList = append(jobList, regionJob{
-			path:  filepath.Join(dir, fmt.Sprintf("r.%d.%d.mca", rc.x, rc.z)),
+			path:  filepath.Join(dir, formatRegionFilename(rc.x, rc.z)),
 			slots: slots,
 		})
 	}
@@ -1081,11 +1093,11 @@ func writeCompactSectionNonUniform(dst []byte, offset int, st *sectionStorage) i
 	if st.bits == 16 {
 		dst[offset] = 16
 		offset++
-		for _, word := range st.data {
-			binary.LittleEndian.PutUint64(dst[offset:], word)
-			offset += 8
+		out := dst[offset : offset+len(st.data)*8]
+		for i, word := range st.data {
+			binary.LittleEndian.PutUint64(out[i*8:], word)
 		}
-		return offset
+		return offset + len(st.data)*8
 	}
 	dst[offset] = st.bits
 	offset++
@@ -1093,11 +1105,12 @@ func writeCompactSectionNonUniform(dst []byte, offset int, st *sectionStorage) i
 	for _, state := range st.palette {
 		offset += binary.PutUvarint(dst[offset:], uint64(state))
 	}
-	for _, word := range st.data[:SectionVolume*int(st.bits)/64] {
-		binary.LittleEndian.PutUint64(dst[offset:], word)
-		offset += 8
+	words := SectionVolume * int(st.bits) / 64
+	out := dst[offset : offset+words*8]
+	for i, word := range st.data[:words] {
+		binary.LittleEndian.PutUint64(out[i*8:], word)
 	}
-	return offset
+	return offset + words*8
 }
 
 // readStoredName 读取一个长度前缀的存储字符串（uvarint 长度 + 字节），
@@ -1185,8 +1198,9 @@ func decodeLegacySection(payload []byte, offset int, chunk *Chunk, index int) (i
 	}
 	s := &section{}
 	// 顺序解码为紧凑存储：全空气保持零值；其余方块走增量维护。
+	src := payload[offset : offset+need]
 	for i := 0; i < SectionVolume; i++ {
-		state := binary.BigEndian.Uint16(payload[offset+2*i : offset+2*i+2])
+		state := binary.BigEndian.Uint16(src[2*i:])
 		if state != AirBlock {
 			s.setBlock(i, state)
 		}
@@ -1237,10 +1251,11 @@ func decodeCompactSection(payload []byte, offset int, chunk *Chunk, index int) (
 			return 0, fmt.Errorf("区块负载截断于 section %d 的位流", index)
 		}
 		st.data = make([]uint64, words)
+		src := payload[offset : offset+words*8]
 		for i := range st.data {
-			st.data[i] = binary.LittleEndian.Uint64(payload[offset:])
-			offset += 8
+			st.data[i] = binary.LittleEndian.Uint64(src[i*8:])
 		}
+		offset += words * 8
 	}
 
 	var nonAir uint16

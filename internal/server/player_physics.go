@@ -780,6 +780,10 @@ func (s *Server) tickElytraGlide(player *session, w *world.World, x, y, z float6
 	player.updateFallState(w, newX, newY, newZ)
 }
 
+var cachedFlyIntoWallDamageType = sync.OnceValues(func() (int32, bool) {
+	return registry.SyncEntryID("minecraft:damage_type", "minecraft:fly_into_wall")
+})
+
 // applyElytraWallCrash 在服务端滑翔补算检测到水平碰撞时结算撞墙伤害。
 // 原版 LivingEntity.handleFallFlyingCollisions：lost = 碰撞前/后水平速度差，
 // damage = lost×10-3（lost 不足 0.3 格/tick 时伤害非正），伤害类型
@@ -789,7 +793,7 @@ func (s *Server) applyElytraWallCrash(player *session, lostHorizontalSpeed float
 	if damage <= 0 {
 		return
 	}
-	damageTypeID, ok := registry.SyncEntryID("minecraft:damage_type", "minecraft:fly_into_wall")
+	damageTypeID, ok := cachedFlyIntoWallDamageType()
 	if !ok {
 		damageTypeID = s.fallDamageTypeID
 	}
@@ -994,17 +998,25 @@ func frostWalkerCandidateCells(level int32, x, y, z float64) []frostWalkerCell {
 // frostedIceBlockName 是霜冰的方块名。
 const frostedIceBlockName = "minecraft:frosted_ice"
 
+var cachedFrostedIceRange = sync.OnceValues(func() (registry.BlockStateRange, bool) {
+	base, ok := registry.BlockStateIDs[frostedIceBlockName]
+	if !ok {
+		return registry.BlockStateRange{}, false
+	}
+	r, ok := registry.BlockStateRangeOf(base)
+	if !ok || r.Name != frostedIceBlockName || int(r.End-r.Start) != frostWalkerIceMaxAge || base != r.Start {
+		return registry.BlockStateRange{}, false
+	}
+	return r, true
+})
+
 // frostedIceRangeOf 返回霜冰状态所属的连续区间，并校验派生 age 所需的布局前提：
 // 区间正好 4 个状态（age 0–3）、默认状态是区间起点（age 0）。
 // 霜冰不在 registry.BlockPropertyStates 中，没有属性匹配表可用，只能按
 // “状态 − 区间起点”派生；前提不成立时返回 false（不猜测布局）。
 func frostedIceRangeOf(state uint16) (registry.BlockStateRange, bool) {
-	r, ok := registry.BlockStateRangeOf(state)
-	if !ok || r.Name != frostedIceBlockName || int(r.End-r.Start) != frostWalkerIceMaxAge {
-		return registry.BlockStateRange{}, false
-	}
-	base, ok := registry.BlockStateIDs[frostedIceBlockName]
-	if !ok || base != r.Start {
+	r, ok := cachedFrostedIceRange()
+	if !ok || state < r.Start || state > r.End {
 		return registry.BlockStateRange{}, false
 	}
 	return r, true
@@ -1021,11 +1033,7 @@ func frostedIceAgeOf(state uint16) (int, bool) {
 
 // frostedIceStateOfAge 返回指定老化等级的霜冰状态。
 func frostedIceStateOfAge(age int) (uint16, bool) {
-	state, ok := registry.BlockStateIDs[frostedIceBlockName]
-	if !ok {
-		return 0, false
-	}
-	r, ok := frostedIceRangeOf(state)
+	r, ok := cachedFrostedIceRange()
 	if !ok || age < 0 || age > frostWalkerIceMaxAge {
 		return 0, false
 	}

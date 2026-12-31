@@ -105,7 +105,8 @@ func (c *featureResultCache) setPrepared(key chunkCoord, result *featureResult, 
 	// 跳过它们即可；正常情况下循环最多处理新增的少量项。
 	for len(c.preparedOrder) > c.preparedLimit {
 		oldest := c.preparedOrder[0]
-		c.preparedOrder = c.preparedOrder[1:]
+		n := copy(c.preparedOrder, c.preparedOrder[1:])
+		c.preparedOrder = c.preparedOrder[:n]
 		old, ok := c.entries[oldest]
 		if !ok || old.result == nil || old.result.prepared == nil {
 			continue
@@ -171,7 +172,8 @@ func (c *featureResultCache) get(key chunkCoord) *featureResultEntry {
 	c.order = append(c.order, key)
 	if c.limit > 0 && len(c.order) > c.limit {
 		oldest := c.order[0]
-		c.order = c.order[1:]
+		n := copy(c.order, c.order[1:])
+		c.order = c.order[:n]
 		if old, ok := c.entries[oldest]; ok && old != entry {
 			if old.result != nil && old.result.prepared != nil {
 				releaseGeneratedChunkBlocks(old.result.prepared)
@@ -489,7 +491,7 @@ func (r *Router) neighborhoodBaseKeys(chunkX, chunkZ int) []chunkCoord {
 	// 串行生成基础地形。
 	// 所有维度统一采用单遍因果区域地物，仅需 5×5（radius=2）基础地形邻域。
 	radius := 2
-	keys := make([]chunkCoord, 0, (2*radius+1)*(2*radius+1)-1)
+	var keys []chunkCoord
 	for dz := -radius; dz <= radius; dz++ {
 		for dx := -radius; dx <= radius; dx++ {
 			if dx == 0 && dz == 0 {
@@ -498,6 +500,9 @@ func (r *Router) neighborhoodBaseKeys(chunkX, chunkZ int) []chunkCoord {
 			key := chunkCoord{x: chunkX + dx, z: chunkZ + dz}
 			if r.baseChunkCache.getCompact(key) != nil {
 				continue
+			}
+			if keys == nil {
+				keys = make([]chunkCoord, 0, (2*radius+1)*(2*radius+1)-1)
 			}
 			keys = append(keys, key)
 		}
@@ -537,7 +542,8 @@ func (r *Router) applyRegionFeaturesOrdered(chunk *GeneratedChunk, biomes *Biome
 		// 单遍因果区域地物：按 (x,z) 递增顺序依次计算 3×3 邻域的 causal
 		// 结果。causal 的 prior 来自与调用顺序无关的独立地物结果，因此
 		// 同一区块无论冷生成还是先由邻域预热，结果都保持一致。
-		items := make([]item, 0, 9)
+		var items [9]item
+		itemCount := 0
 		for dx := -1; dx <= 1; dx++ {
 			for dz := -1; dz <= 1; dz++ {
 				x := chunk.ChunkX + dx
@@ -548,7 +554,8 @@ func (r *Router) applyRegionFeaturesOrdered(chunk *GeneratedChunk, biomes *Biome
 				} else {
 					res = r.ensureCausalNetherFeatureResult(x, z, biomes)
 				}
-				items = append(items, item{dx: dx, dz: dz, result: res})
+				items[itemCount] = item{dx: dx, dz: dz, result: res}
+				itemCount++
 			}
 		}
 		if beardedBase != nil {
@@ -678,6 +685,8 @@ func (r *Router) collectCausalNetherPrior(chunkX, chunkZ int) map[biomeKey]uint1
 	if r.featureCache == nil {
 		return nil
 	}
+	minY := r.setting.MinY
+	maxY := minY + r.setting.Height
 	var prior map[biomeKey]uint16
 	// 按 (x,z) 递增顺序叠加更早邻区的独立地物写入（覆盖 2 跳范围内落入
 	// 当前区块 3×3 读取窗口的写入），保持覆盖语义且不依赖缓存时序。
@@ -700,7 +709,7 @@ func (r *Router) collectCausalNetherPrior(chunkX, chunkZ int) map[biomeKey]uint1
 				if cdx < -1 || cdx > 1 || cdz < -1 || cdz > 1 {
 					continue
 				}
-				if wy < r.setting.MinY || wy >= r.setting.MinY+r.setting.Height {
+				if wy < minY || wy >= maxY {
 					continue
 				}
 				if prior == nil {

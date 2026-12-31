@@ -130,7 +130,8 @@ func NewGeneratedChunk(chunkX, chunkZ, minY, height int) *GeneratedChunk {
 // 供 materialize 等会整块覆盖的调用方使用）。
 func acquireGeneratedBlocksRaw(blockCount int) []uint16 {
 	if value := generatedBlockPool.Get(); value != nil {
-		blocks := value.([]uint16)
+		bp := value.(*[]uint16)
+		blocks := *bp
 		if cap(blocks) >= blockCount {
 			return blocks[:blockCount]
 		}
@@ -141,7 +142,8 @@ func acquireGeneratedBlocksRaw(blockCount int) []uint16 {
 // acquireGeneratedBlocks 返回全零（blockIDAir == 0）的 uint16 方块数组。
 func acquireGeneratedBlocks(blockCount int) []uint16 {
 	if value := generatedBlockPool.Get(); value != nil {
-		blocks := value.([]uint16)
+		bp := value.(*[]uint16)
+		blocks := *bp
 		if cap(blocks) >= blockCount {
 			blocks = blocks[:blockCount]
 			clear(blocks)
@@ -169,7 +171,8 @@ func releaseGeneratedBlocks(blocks []uint16, blockCount int) {
 	if blocks == nil || cap(blocks) < blockCount {
 		return
 	}
-	generatedBlockPool.Put(blocks[:blockCount])
+	b := blocks[:blockCount]
+	generatedBlockPool.Put(&b)
 }
 
 func (c *GeneratedChunk) index(x, y, z int) int {
@@ -485,8 +488,8 @@ func (r *Router) generateBaseChunkWithBeard(chunkX, chunkZ int, beard *Beardifie
 					case defaultBlock:
 						id := stoneID
 						if setting.OreVeinsEnabled && y >= -60 && y <= 50 {
-							if vein, ok := r.oreVeinAt(sampler, x, y, z); ok {
-								id = internBlock(vein)
+							if veinID, ok := r.oreVeinIDAt(sampler, x, y, z); ok {
+								id = veinID
 							}
 						}
 						chunk.blocks[rowBase+colSlot] = id
@@ -530,10 +533,9 @@ func (r *Router) generateBaseChunkWithBeard(chunkX, chunkZ int, beard *Beardifie
 		// 原版下界基岩顶位于噪声设置高度范围的最高一层（y=127）。
 		// 表面规则在部分列会留下净岩，这里按维度边界补齐；不改变 y<127 的洞穴。
 		roof := setting.MinY + setting.Height - 1
-		bedrock := SurfaceBlock{Name: "minecraft:bedrock"}
 		for x := chunk.MinX; x < chunk.MinX+16; x++ {
 			for z := chunk.MinZ; z < chunk.MinZ+16; z++ {
-				chunk.SetBlock(x, roof, z, bedrock)
+				chunk.setBlockIDInRange(x, roof, z, blockIDBedrock)
 			}
 		}
 	}
@@ -611,13 +613,34 @@ func (r *Router) generateChunkInternal(chunkX, chunkZ int, withStructures bool) 
 	return chunk, nil
 }
 
-// oreVeinAt 复刻 1.21.11 OreVeinifier。
+var (
+	oreVeinIDsOnce     sync.Once
+	oreVeinCopperID    uint16
+	oreVeinRawCopperID uint16
+	oreVeinGraniteID   uint16
+	oreVeinIronID      uint16
+	oreVeinRawIronID   uint16
+	oreVeinTuffID      uint16
+)
+
+func initOreVeinIDs() {
+	oreVeinIDsOnce.Do(func() {
+		oreVeinCopperID = internBlock(SurfaceBlock{Name: "minecraft:copper_ore"})
+		oreVeinRawCopperID = internBlock(SurfaceBlock{Name: "minecraft:raw_copper_block"})
+		oreVeinGraniteID = internBlock(SurfaceBlock{Name: "minecraft:granite"})
+		oreVeinIronID = internBlock(SurfaceBlock{Name: "minecraft:deepslate_iron_ore"})
+		oreVeinRawIronID = internBlock(SurfaceBlock{Name: "minecraft:raw_iron_block"})
+		oreVeinTuffID = internBlock(SurfaceBlock{Name: "minecraft:tuff"})
+	})
+}
+
+// oreVeinIDAt 复刻 1.21.11 OreVeinifier 并直接返回驻留方块 ID。
 // 铜脉 y∈[0,50]、铁脉 y∈[-60,-8]；toggle>0 选铜，否则选铁。
-func (r *Router) oreVeinAt(sampler *ChunkSampler, x, y, z int) (SurfaceBlock, bool) {
+func (r *Router) oreVeinIDAt(sampler *ChunkSampler, x, y, z int) (uint16, bool) {
 	// 铜脉 [0,50]、铁脉 [-60,-8]；高度落在这两个区间外（含 [-7,-1] 间隙）时不可能产生矿脉，
 	// 提前返回避免白算 vein_toggle 密度函数。
 	if y < -60 || y > 50 || (y > -8 && y < 0) {
-		return SurfaceBlock{}, false
+		return 0, false
 	}
 	var toggle float64
 	if r.veinToggleNode != nil {
@@ -627,21 +650,22 @@ func (r *Router) oreVeinAt(sampler *ChunkSampler, x, y, z int) (SurfaceBlock, bo
 	}
 	veininess := math.Abs(toggle)
 	var minimum, maximum int
-	var ore, raw, shell string
+	var oreID, rawID, shellID uint16
+	initOreVeinIDs()
 	if toggle > 0 {
 		minimum, maximum = 0, 50
-		ore, raw, shell = "minecraft:copper_ore", "minecraft:raw_copper_block", "minecraft:granite"
+		oreID, rawID, shellID = oreVeinCopperID, oreVeinRawCopperID, oreVeinGraniteID
 	} else {
 		minimum, maximum = -60, -8
-		ore, raw, shell = "minecraft:deepslate_iron_ore", "minecraft:raw_iron_block", "minecraft:tuff"
+		oreID, rawID, shellID = oreVeinIronID, oreVeinRawIronID, oreVeinTuffID
 	}
 	if y < minimum || y > maximum {
-		return SurfaceBlock{}, false
+		return 0, false
 	}
 	distanceToEdge := min(maximum-y, y-minimum)
 	edgeFactor := clampedMap(float64(distanceToEdge), 0, 20, -0.2, 0)
 	if veininess+edgeFactor < 0.4 {
-		return SurfaceBlock{}, false
+		return 0, false
 	}
 	var legacyRng *legacyRandom
 	var xoroRng *Xoroshiro
@@ -654,7 +678,7 @@ func (r *Router) oreVeinAt(sampler *ChunkSampler, x, y, z int) (SurfaceBlock, bo
 		r1 = xoroRng.NextFloat()
 	}
 	if r1 > 0.7 {
-		return SurfaceBlock{}, false
+		return 0, false
 	}
 	var ridged float64
 	if r.veinRidgedNode != nil {
@@ -663,7 +687,7 @@ func (r *Router) oreVeinAt(sampler *ChunkSampler, x, y, z int) (SurfaceBlock, bo
 		ridged = sampler.Field("vein_ridged", x, y, z)
 	}
 	if ridged >= 0 {
-		return SurfaceBlock{}, false
+		return 0, false
 	}
 	threshold := clampedMap(veininess, 0.4, 0.6, 0.1, 0.3)
 	var r2 float32
@@ -687,12 +711,22 @@ func (r *Router) oreVeinAt(sampler *ChunkSampler, x, y, z int) (SurfaceBlock, bo
 				r3 = xoroRng.NextFloat()
 			}
 			if r3 < 0.02 {
-				return SurfaceBlock{Name: raw}, true
+				return rawID, true
 			}
-			return SurfaceBlock{Name: ore}, true
+			return oreID, true
 		}
 	}
-	return SurfaceBlock{Name: shell}, true
+	return shellID, true
+}
+
+// oreVeinAt 复刻 1.21.11 OreVeinifier。
+// 铜脉 y∈[0,50]、铁脉 y∈[-60,-8]；toggle>0 选铜，否则选铁。
+func (r *Router) oreVeinAt(sampler *ChunkSampler, x, y, z int) (SurfaceBlock, bool) {
+	id, ok := r.oreVeinIDAt(sampler, x, y, z)
+	if !ok {
+		return SurfaceBlock{}, false
+	}
+	return SurfaceBlockByID(id), true
 }
 
 // isSolidBlock 等价原版 SurfaceSystem 的"实心"判定：
@@ -901,6 +935,7 @@ func (r *Router) fillBaseChunkCells(chunk *GeneratedChunk, sampler *ChunkSampler
 	aqMaxY := aquifer.maxGridY
 	picker := aquifer.picker
 	blocks := chunk.blocks
+	md := mainGrid.data
 
 	for cy := 0; cy < cellsY; cy++ {
 		cellY0 := minY + cy*ch
@@ -920,7 +955,6 @@ func (r *Router) fillBaseChunkCells(chunk *GeneratedChunk, sampler *ChunkSampler
 				localZ0 := cz * cw
 				base := ixBase + cz
 
-				md := mainGrid.data
 				m000 := md[base]
 				m100 := md[base+rowStride]
 				m010 := md[base+planeStride]
@@ -1009,8 +1043,8 @@ func (r *Router) fillBaseChunkCells(chunk *GeneratedChunk, sampler *ChunkSampler
 								for lx := 0; lx < cw; lx++ {
 									id := stoneID
 									if checkOre {
-										if vein, ok := r.oreVeinAt(sampler, cellX0+lx, y, z); ok {
-											id = internBlock(vein)
+										if veinID, ok := r.oreVeinIDAt(sampler, cellX0+lx, y, z); ok {
+											id = veinID
 										}
 									}
 									blocks[row+lx] = id
@@ -1115,8 +1149,8 @@ func (r *Router) fillBaseChunkCells(chunk *GeneratedChunk, sampler *ChunkSampler
 							if density > 0 {
 								id := stoneID
 								if checkOre {
-									if vein, ok := r.oreVeinAt(sampler, x, y, z); ok {
-										id = internBlock(vein)
+									if veinID, ok := r.oreVeinIDAt(sampler, x, y, z); ok {
+										id = veinID
 									}
 								}
 								blocks[row+lx] = id
@@ -1136,8 +1170,8 @@ func (r *Router) fillBaseChunkCells(chunk *GeneratedChunk, sampler *ChunkSampler
 								if defaultBlock {
 									id := stoneID
 									if checkOre {
-										if vein, ok := r.oreVeinAt(sampler, x, y, z); ok {
-											id = internBlock(vein)
+										if veinID, ok := r.oreVeinIDAt(sampler, x, y, z); ok {
+											id = veinID
 										}
 									}
 									blocks[row+lx] = id

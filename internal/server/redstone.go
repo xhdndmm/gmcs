@@ -70,24 +70,69 @@ const (
 	bellBlockName         = "minecraft:bell"
 )
 
+func blockStateRange(name string) (uint16, uint16, bool) {
+	base, ok := registry.BlockStateIDs[name]
+	if !ok {
+		return 0, 0, false
+	}
+	r, ok := registry.BlockStateRangeOf(base)
+	if !ok || r.End < r.Start {
+		return 0, 0, false
+	}
+	for st := r.Start; ; st++ {
+		if !registry.IsPropertyBlockState(name, st) {
+			return 0, 0, false
+		}
+		if st == r.End {
+			break
+		}
+	}
+	return r.Start, r.End, true
+}
+
+var (
+	wireStateMin, wireStateMax, wireStateRangeValid                = blockStateRange(wireName)
+	lampStateMin, lampStateMax, lampStateRangeValid                = blockStateRange(lampName)
+	torchStateMin, torchStateMax, torchStateRangeValid             = blockStateRange(redstoneTorchName)
+	wallTorchStateMin, wallTorchStateMax, wallTorchStateRangeValid = blockStateRange(redstoneWallTorchName)
+)
+
 // isWireState 报告方块状态是否为红石线。
 func isWireState(state uint16) bool {
+	if wireStateRangeValid {
+		return state >= wireStateMin && state <= wireStateMax
+	}
 	return registry.IsPropertyBlockState(wireName, state)
 }
 
 // isLampState 报告方块状态是否为红石灯。
 func isLampState(state uint16) bool {
+	if lampStateRangeValid {
+		return state >= lampStateMin && state <= lampStateMax
+	}
 	return registry.IsPropertyBlockState(lampName, state)
 }
 
 // isTorchState 报告方块状态是否为（立式或墙式）红石火把。
 func isTorchState(state uint16) bool {
+	if torchStateRangeValid && state >= torchStateMin && state <= torchStateMax {
+		return true
+	}
+	if wallTorchStateRangeValid && state >= wallTorchStateMin && state <= wallTorchStateMax {
+		return true
+	}
+	if torchStateRangeValid && wallTorchStateRangeValid {
+		return false
+	}
 	return registry.IsPropertyBlockState(redstoneTorchName, state) ||
 		registry.IsPropertyBlockState(redstoneWallTorchName, state)
 }
 
 // wirePowerOf 返回红石线状态当前的 power 属性值（非红石线返回 0）。
 func wirePowerOf(state uint16) int {
+	if !isWireState(state) {
+		return 0
+	}
 	name, props, ok := registry.StateProps(state)
 	if !ok || name != wireName {
 		return 0
@@ -717,10 +762,16 @@ func (s *Server) updateRedstoneAroundOnce(w *world.World, dim world.Dimension, x
 	if isDaylightDetectorState(s.blockIfLoaded(w, pos)) {
 		s.scheduleRedstoneTick(dim, pos, daylightSensorInterval)
 	}
-	origins := append([][3]int{pos}, s.redstonePropagationOrigins(w, pos)...)
+	var originsBuf [2][3]int
+	originsBuf[0] = pos
+	origins := originsBuf[:1]
+	if extra, ok := s.redstonePropagationOrigin(w, pos); ok {
+		origins = append(origins, extra)
+	}
 
 	// 种子：每个源自身与六个相邻位置中的红石线。
-	seeds := make([][3]int, 0, 7*len(origins))
+	var seedsBuf [14][3]int
+	seeds := seedsBuf[:0]
 	for _, origin := range origins {
 		if isWireState(s.blockIfLoaded(w, origin)) {
 			seeds = append(seeds, origin)
@@ -734,41 +785,49 @@ func (s *Server) updateRedstoneAroundOnce(w *world.World, dim world.Dimension, x
 	}
 
 	changed := s.recomputeWireNetworks(w, dim, seeds)
-	points := append(append([][3]int(nil), origins...), changed...)
-	for _, point := range points {
+	for _, point := range origins {
 		s.refreshRedstoneConsumers(w, dim, point)
 	}
+	for _, point := range changed {
+		s.refreshRedstoneConsumers(w, dim, point)
+	}
+}
+
+// redstonePropagationOrigin 返回原版组件在状态变化时额外通知的单个方块位置
+// （见 updateRedstoneAround 的注释），避免为常见的单元素切片做堆分配。
+func (s *Server) redstonePropagationOrigin(w *world.World, pos [3]int) ([3]int, bool) {
+	state := s.blockIfLoaded(w, pos)
+	name, props, ok := registry.StateProps(state)
+	if !ok {
+		return [3]int{}, false
+	}
+	switch {
+	case name == leverName || isButtonName(name):
+		// connectedDirection 指向“支撑方块 → 组件”，附着方块在其反方向。
+		return offsetDir(pos, oppositeDir(connectedDirection(props))), true
+	case name == repeaterName || name == comparatorName:
+		return offsetDir(pos, oppositeDir(props["facing"])), true
+	case name == observerName:
+		return offsetDir(pos, oppositeDir(props["facing"])), true
+	case name == redstoneTorchName || name == redstoneWallTorchName:
+		// 原版 RedstoneTorchBlock.getDirectSignal 只在 direction=DOWN 时输出，
+		// 即强充能火把上方一格；状态变化时原版还会更新上方方块的邻居
+		// （updateNeighbours(pos.above())），否则上方导体旁的线不会重算。
+		return offsetDir(pos, "up"), true
+	case name == detectorRailName:
+		// 原版 DetectorRailBlock.getDirectSignal 在 powered 时向 UP（接收者
+		// 位于铁轨下方）强充能；状态变化时同步刷新下方方块的邻居，
+		// 覆盖“铁轨 → 下方导体 → 旁侧红石线”的供电路径。
+		return offsetDir(pos, "down"), true
+	}
+	return [3]int{}, false
 }
 
 // redstonePropagationOrigins 返回原版组件在状态变化时额外通知的方块位置
 // （见 updateRedstoneAround 的注释）。
 func (s *Server) redstonePropagationOrigins(w *world.World, pos [3]int) [][3]int {
-	state := s.blockIfLoaded(w, pos)
-	name, props, ok := registry.StateProps(state)
-	if !ok {
-		return nil
-	}
-	switch {
-	case name == leverName || isButtonName(name):
-		// connectedDirection 指向“支撑方块 → 组件”，附着方块在其反方向。
-		support := offsetDir(pos, oppositeDir(connectedDirection(props)))
-		return [][3]int{support}
-	case name == repeaterName || name == comparatorName:
-		output := offsetDir(pos, oppositeDir(props["facing"]))
-		return [][3]int{output}
-	case name == observerName:
-		output := offsetDir(pos, oppositeDir(props["facing"]))
-		return [][3]int{output}
-	case name == redstoneTorchName || name == redstoneWallTorchName:
-		// 原版 RedstoneTorchBlock.getDirectSignal 只在 direction=DOWN 时输出，
-		// 即强充能火把上方一格；状态变化时原版还会更新上方方块的邻居
-		// （updateNeighbours(pos.above())），否则上方导体旁的线不会重算。
-		return [][3]int{offsetDir(pos, "up")}
-	case name == detectorRailName:
-		// 原版 DetectorRailBlock.getDirectSignal 在 powered 时向 UP（接收者
-		// 位于铁轨下方）强充能；状态变化时同步刷新下方方块的邻居，
-		// 覆盖“铁轨 → 下方导体 → 旁侧红石线”的供电路径。
-		return [][3]int{offsetDir(pos, "down")}
+	if extra, ok := s.redstonePropagationOrigin(w, pos); ok {
+		return [][3]int{extra}
 	}
 	return nil
 }
@@ -1230,6 +1289,9 @@ func (s *Server) refreshRedstoneConsumers(w *world.World, dim world.Dimension, p
 	}
 	for _, candidate := range candidates {
 		state := s.blockIfLoaded(w, candidate)
+		if state == world.AirBlock {
+			continue
+		}
 		switch {
 		case isLampState(state):
 			s.refreshLamp(w, candidate, state)
@@ -1263,9 +1325,10 @@ func (s *Server) refreshRedstoneConsumers(w *world.World, dim world.Dimension, p
 			s.refreshCommandBlock(w, dim, candidate, state)
 		case isHeadBlockState(state):
 			s.refreshHeadPowered(w, dim, candidate, state)
-		}
-		if name, _, ok := registry.StateProps(state); ok && isDispenserBlockName(name) {
-			s.refreshDispenser(w, candidate, state)
+		default:
+			if name, _, ok := registry.StateProps(state); ok && isDispenserBlockName(name) {
+				s.refreshDispenser(w, candidate, state)
+			}
 		}
 	}
 	// 活塞：变更点与其邻居处的活塞（普通供电），以及它们下方的活塞（准连接）。
