@@ -272,7 +272,7 @@ func (s *session) syncChunks(centerX, centerZ int) error {
 		s.chunkStreamActive = true
 		startWorker = true
 	}
-	s.server.metrics.observeChunkStreamQueue(len(s.chunkQueue))
+	s.server.metrics.observeChunkStreamQueue(len(s.chunkQueue) - s.chunkQueueHead)
 	s.chunkMu.Unlock()
 	if startWorker {
 		go s.streamChunks(gen, dim)

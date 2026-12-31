@@ -2852,6 +2852,14 @@ func (s *Server) tickVehicles(players []*session) {
 		broadcastPlayers := players
 		if broadcastPlayers == nil {
 			broadcastPlayers = s.playerSnapshot()
+		} else {
+			filtered := make([]*session, 0, len(broadcastPlayers))
+			for _, p := range broadcastPlayers {
+				if p != nil && p.isJoined() {
+					filtered = append(filtered, p)
+				}
+			}
+			broadcastPlayers = filtered
 		}
 		for _, push := range mobPushes {
 			s.broadcastToNearby(push.dim, push.packet, push.x, push.z, broadcastPlayers)
@@ -2870,6 +2878,14 @@ func (s *Server) tickVehicles(players []*session) {
 		broadcastPlayers := players
 		if broadcastPlayers == nil {
 			broadcastPlayers = s.playerSnapshot()
+		} else {
+			filtered := make([]*session, 0, len(broadcastPlayers))
+			for _, p := range broadcastPlayers {
+				if p != nil && p.isJoined() {
+					filtered = append(filtered, p)
+				}
+			}
+			broadcastPlayers = filtered
 		}
 		for _, gone := range destroyed {
 			s.closeEntityContainer(gone.dim, gone.id)
