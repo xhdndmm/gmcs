@@ -154,6 +154,8 @@ type Server struct {
 	// entityTrack 是各玩家已下发的实体集合（为靠近的玩家补发实体、
 	// 为离开范围的实体补发移除；见 entity_tracking.go），受 entityMu 保护。
 	entityTrack map[*session]*sessionTracker
+	// leashKnots 保存本服务器的栅栏绳结表，避免包级 sync.Map 泄漏 *Server/*session。
+	leashKnots atomic.Pointer[leashKnotTable]
 
 	// tickInterval 是实体 Tick 间隔；<= 0 时禁用后台 Tick（测试手动驱动）。
 	tickInterval time.Duration
@@ -324,23 +326,26 @@ type Server struct {
 	soundEndermanTeleport int32
 
 	// 生成阶段产生的展示框（例如末地船鞘翅）；受 entityMu 保护。
-	itemFrameTypeID      int32
-	glowItemFrameTypeID  int32
-	paintingTypeID       int32
-	frames               map[int32]*frameEntity
-	paintings            map[int32]*paintingEntity
-	textDisplayTypeID    int32
-	itemDisplayTypeID    int32
-	blockDisplayTypeID   int32
-	markerTypeID         int32
-	interactionTypeID    int32
-	displays             map[int32]*displayEntity
-	fallingBlocks        map[int32]*fallingBlock
-	fallingTypeID        int32
-	fireworkRocketTypeID int32
-	fireworkRocketItemID int32
-	shulkerBullets       map[int32]*shulkerBullet
-	shulkerBulletTypeID  int32
+	itemFrameTypeID          int32
+	glowItemFrameTypeID      int32
+	paintingTypeID           int32
+	frames                   map[int32]*frameEntity
+	paintings                map[int32]*paintingEntity
+	paintingByChunk          map[paintingChunkKey]map[int32]struct{}
+	pendingPaintingMu        sync.Mutex
+	pendingPaintingRefreshes []containerKey
+	textDisplayTypeID        int32
+	itemDisplayTypeID        int32
+	blockDisplayTypeID       int32
+	markerTypeID             int32
+	interactionTypeID        int32
+	displays                 map[int32]*displayEntity
+	fallingBlocks            map[int32]*fallingBlock
+	fallingTypeID            int32
+	fireworkRocketTypeID     int32
+	fireworkRocketItemID     int32
+	shulkerBullets           map[int32]*shulkerBullet
+	shulkerBulletTypeID      int32
 	// evokerFangs 是唤魔者尖牙（20 tick 预警后伤害周围实体；不持久化）。
 	evokerFangs      map[int32]*evokerFang
 	evokerFangTypeID int32
@@ -391,7 +396,7 @@ type Server struct {
 	// lightningRods 是已加载区块中的避雷针位置索引（受 lightningMu 保护），
 	// 避免落雷时扫描 128 格范围内的全部方块。
 	lightningMu   sync.Mutex
-	lightningRods map[containerKey]struct{}
+	lightningRods map[lightningChunkKey]map[containerKey]struct{}
 
 	// precipitationCursor 是群系降水抽样的玩家轮转游标（只由主 tick 线程访问，
 	// 见 precipitation.go）。
@@ -444,12 +449,18 @@ type Server struct {
 	soundFenceGateClose int32
 
 	// 压力板点击音效（按木质/石质/金属分组；缺失时播放时静默跳过）。
-	plateClickOn  [plateSoundGroups]int32
-	plateClickOff [plateSoundGroups]int32
+	plateClickOn       [plateSoundGroups]int32
+	plateCheckMu       sync.Mutex
+	plateCheckTick     int64
+	plateCheckCoords   map[containerKey]struct{}
+	plateCheckedTick   int64
+	plateCheckedCoords map[containerKey]struct{}
+	plateClickOff      [plateSoundGroups]int32
 
 	// creakingHearts 是鸣骇者心脏方块 → 绑定的鸣骇者实体 ID（受 entityMu
 	// 保护，见 creaking_heart.go）。
-	creakingHearts map[containerKey]int32
+	creakingHearts         map[containerKey]int32
+	creakingRestorePending atomic.Bool
 	// pendingCreakingHeartBreaks 是伤害转嫁耗尽生命、待移除的心脏方块
 	// （受 entityMu 保护；在持有 entityMu 的伤害路径登记，tick 末尾在锁外
 	// 移除，见 creaking_heart.go）。
@@ -1103,6 +1114,7 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 	s.wg.Wait()
 	loops.Wait()
 	s.aiPool.close()
+	s.clearLeashKnots()
 	// 全部会话结束、后台循环停止：保存全部已加载维度世界。
 	if err := s.closeWorlds(); err != nil {
 		slog.Error("failed to save the world", "error", err)

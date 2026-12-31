@@ -5,6 +5,8 @@
 package server
 
 import (
+	"math"
+
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 )
@@ -23,7 +25,33 @@ const (
 	// effectHungerExhaustionPerTick 是每 tick、每级饥饿效果增加的疲劳度
 	// （原版 HungerMobEffect.applyEffectTick 的 0.005 × (amplifier+1)）。
 	effectHungerExhaustionPerTick = 0.005
+	// maxEffectAmplifier 与原版 1.21.x 协议 byte/VarInt 上限对齐，防止超大等级溢出。
+	maxEffectAmplifier = 255
+	// maxInstantEffectShift 限制瞬间治疗/伤害的位移指数，防止 int32 移位溢出回绕为负或 0。
+	maxInstantEffectShift = 20
 )
+
+func clampEffectAmplifier(amplifier int32) int32 {
+	if amplifier < 0 {
+		return 0
+	}
+	if amplifier > maxEffectAmplifier {
+		return maxEffectAmplifier
+	}
+	return amplifier
+}
+
+func effectIntervalTicks(base, amplifier int32) int32 {
+	amp := clampEffectAmplifier(amplifier)
+	if amp >= 31 {
+		return 1
+	}
+	interval := base >> uint(amp)
+	if interval < 1 {
+		return 1
+	}
+	return interval
+}
 
 type mobEffectInstance struct {
 	active    bool
@@ -92,6 +120,7 @@ func (s *session) applyEffectWithVisibility(id, duration, amplifier int32, ambie
 	if id < 0 || id >= mobEffectCount || duration == 0 || duration < -1 {
 		return nil
 	}
+	amplifier = clampEffectAmplifier(amplifier)
 	s.stateMu.Lock()
 	effect := &s.effects[id]
 	if effect.active {
@@ -105,11 +134,11 @@ func (s *session) applyEffectWithVisibility(id, duration, amplifier int32, ambie
 		}
 		// 重新施加时重置周期计时，保证立即开始按新等级结算。
 		if id == registry.MobEffectRegeneration {
-			effect.nextTick = effectRegenerationInterval >> max(effect.amplifier, 0)
+			effect.nextTick = effectIntervalTicks(effectRegenerationInterval, effect.amplifier)
 		} else if id == registry.MobEffectPoison {
-			effect.nextTick = effectPoisonInterval >> max(effect.amplifier, 0)
+			effect.nextTick = effectIntervalTicks(effectPoisonInterval, effect.amplifier)
 		} else if id == registry.MobEffectWither {
-			effect.nextTick = effectWitherInterval >> max(effect.amplifier, 0)
+			effect.nextTick = effectIntervalTicks(effectWitherInterval, effect.amplifier)
 		}
 		effect.ambient = effect.ambient || ambient
 		effect.visible = visible
@@ -126,11 +155,11 @@ func (s *session) applyEffectWithVisibility(id, duration, amplifier int32, ambie
 	s.applyAbsorptionLocked(id, amplifier)
 	switch id {
 	case registry.MobEffectRegeneration:
-		effect.nextTick = effectRegenerationInterval >> max(amplifier, 0)
+		effect.nextTick = effectIntervalTicks(effectRegenerationInterval, amplifier)
 	case registry.MobEffectPoison:
-		effect.nextTick = effectPoisonInterval >> max(amplifier, 0)
+		effect.nextTick = effectIntervalTicks(effectPoisonInterval, amplifier)
 	case registry.MobEffectWither:
-		effect.nextTick = effectWitherInterval >> max(amplifier, 0)
+		effect.nextTick = effectIntervalTicks(effectWitherInterval, amplifier)
 	}
 	packet := effectPacket(s.entityID, id, *effect)
 	s.stateMu.Unlock()
@@ -172,7 +201,7 @@ func (s *session) applyConduitPower(duration int32) [][]byte {
 func (s *session) maxHealthLocked() float32 {
 	base := float32(s.attributeValueLocked(attrMaxHealth))
 	if s.effects[registry.MobEffectHealthBoost].active {
-		return base + 4*float32(max(s.effects[registry.MobEffectHealthBoost].amplifier, 0)+1)
+		return base + 4*float32(clampEffectAmplifier(s.effects[registry.MobEffectHealthBoost].amplifier)+1)
 	}
 	return base
 }
@@ -202,7 +231,7 @@ func (s *session) applyAbsorptionLocked(id, amplifier int32) {
 	if id != registry.MobEffectAbsorption {
 		return
 	}
-	amount := float32(4 * (max(amplifier, 0) + 1))
+	amount := float32(4 * (clampEffectAmplifier(amplifier) + 1))
 	s.absorption = min(maxPlayerHealth, s.absorption+amount)
 }
 
@@ -281,17 +310,20 @@ func (s *session) activeEffects() []effectSnapshot {
 func (s *Server) applyPotionEffects(player *session, effects []registry.PotionEffect) [][]byte {
 	packets := make([][]byte, 0, len(effects))
 	for _, effect := range effects {
+		amp := clampEffectAmplifier(effect.Amplifier)
 		switch effect.ID {
 		case registry.MobEffectInstantHealth:
-			amount := int32(4) << uint(max(effect.Amplifier, 0))
+			shift := min(amp, int32(maxInstantEffectShift))
+			amount := int32(4) << uint(shift)
 			player.healImmediate(float32(amount))
 		case registry.MobEffectInstantDamage:
-			amount := int32(6) << uint(max(effect.Amplifier, 0))
+			shift := min(amp, int32(maxInstantEffectShift))
+			amount := int32(6) << uint(shift)
 			s.damagePlayer(player, float32(amount), "magic", 0, s.magicDamageTypeID, nil)
 		case registry.MobEffectSaturation:
-			player.addSaturation(float32(effect.Amplifier + 1))
+			player.addSaturation(float32(amp + 1))
 		default:
-			if packet := player.applyEffect(effect.ID, effect.Duration, effect.Amplifier, false); packet != nil {
+			if packet := player.applyEffect(effect.ID, effect.Duration, amp, false); packet != nil {
 				packets = append(packets, packet)
 			}
 		}
@@ -304,6 +336,9 @@ func (s *Server) applyPotionEffects(player *session, effects []registry.PotionEf
 }
 
 func (s *session) healImmediate(amount float32) {
+	if amount <= 0 || math.IsNaN(float64(amount)) || math.IsInf(float64(amount), 0) {
+		return
+	}
 	s.stateMu.Lock()
 	if s.health > 0 {
 		s.health = min(s.maxHealthLocked(), s.health+amount)
@@ -363,11 +398,11 @@ func (s *session) tickEffects() effectTickResult {
 			// 原版 HungerMobEffect 每 tick 直接累加疲劳度；疲劳度由下一次
 			// 饥饿 Tick 按 FoodData.tick 消耗饱食度/饥饿值。
 			s.exhaustion = min(s.exhaustion+
-				effectHungerExhaustionPerTick*float32(max(effect.amplifier, 0)+1), maxPlayerExhaustion)
+				effectHungerExhaustionPerTick*float32(clampEffectAmplifier(effect.amplifier)+1), maxPlayerExhaustion)
 		case registry.MobEffectRegeneration:
 			effect.nextTick--
 			if effect.nextTick <= 0 {
-				effect.nextTick = effectRegenerationInterval >> max(effect.amplifier, 0)
+				effect.nextTick = effectIntervalTicks(effectRegenerationInterval, effect.amplifier)
 				if s.health > 0 && s.health < s.maxHealthLocked() {
 					s.health = min(s.maxHealthLocked(), s.health+1)
 					result.changed = true
@@ -376,7 +411,7 @@ func (s *session) tickEffects() effectTickResult {
 		case registry.MobEffectPoison:
 			effect.nextTick--
 			if effect.nextTick <= 0 {
-				effect.nextTick = effectPoisonInterval >> max(effect.amplifier, 0)
+				effect.nextTick = effectIntervalTicks(effectPoisonInterval, effect.amplifier)
 				if s.health > 1 {
 					result.damage = 1
 					result.damageEffect = registry.MobEffectPoison
@@ -385,7 +420,7 @@ func (s *session) tickEffects() effectTickResult {
 		case registry.MobEffectWither:
 			effect.nextTick--
 			if effect.nextTick <= 0 {
-				effect.nextTick = effectWitherInterval >> max(effect.amplifier, 0)
+				effect.nextTick = effectIntervalTicks(effectWitherInterval, effect.amplifier)
 				if s.health > 0 {
 					result.damage = 1
 					result.damageEffect = registry.MobEffectWither
@@ -430,10 +465,10 @@ func (s *Server) tickPlayerEffects(players []*session) {
 
 // resistanceMultiplierLocked 与 resistanceMultiplier 相同，调用方必须持有 stateMu。
 func (s *session) resistanceMultiplierLocked() float32 {
-	level := s.effects[registry.MobEffectResistance].amplifier + 1
-	if !s.effects[registry.MobEffectResistance].active || level <= 0 {
+	if !s.effects[registry.MobEffectResistance].active {
 		return 1
 	}
+	level := clampEffectAmplifier(s.effects[registry.MobEffectResistance].amplifier) + 1
 	return max(0, 1-0.2*float32(level))
 }
 

@@ -40,6 +40,7 @@ func (s *SurfaceSystem) BuildSurface(chunk *GeneratedChunk, biomes *BiomeSource)
 			biomeName := biomes.FuzzyBiomeAt(x, s.biomeSampleY(topY), z)
 			if biomeName == "minecraft:eroded_badlands" {
 				s.erodedBadlandsExtension(chunk, x, z, topY)
+				topY = chunk.heights[colSlot] + 1
 				snap = blockInternSnap.Load()
 			}
 

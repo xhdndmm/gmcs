@@ -358,12 +358,17 @@ func allayWantsItem(m *mob, target *itemEntity) bool {
 //
 // 实际飞行与拾取见 tickAllayChase（在 AI 的飞行分支里执行，位置同步走
 // tickMobs 的常规移动广播）。
+const allaySearchCooldownTicks = 20
+
 func (s *Server) tickAllayTarget(m *mob) {
 	if m == nil || m.Kind != mobAllay || !s.itemsEnabled {
 		return
 	}
 	if m.AllayPickupCooldown > 0 {
 		m.AllayPickupCooldown--
+	}
+	if m.AllaySearchCooldown > 0 {
+		m.AllaySearchCooldown--
 	}
 	if m.AllayPickupCooldown > 0 {
 		m.AllayTargetID = 0
@@ -386,6 +391,9 @@ func (s *Server) tickAllayTarget(m *mob) {
 		}
 	}
 	m.AllayTargetID = 0
+	if m.AllaySearchCooldown > 0 {
+		return
+	}
 	var nearest *itemEntity
 	nearestDistanceSq := radius * radius
 	for _, e := range s.items {
@@ -402,6 +410,8 @@ func (s *Server) tickAllayTarget(m *mob) {
 	}
 	if nearest != nil {
 		m.AllayTargetID = nearest.ID
+	} else {
+		m.AllaySearchCooldown = allaySearchCooldownTicks
 	}
 }
 

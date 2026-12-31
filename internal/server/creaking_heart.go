@@ -384,7 +384,7 @@ func (s *Server) updateCreakingHeartBlockState(key containerKey) {
 	if !ok || next == state {
 		return
 	}
-	if w.SetBlock(key.x, key.y, key.z, next) {
+	if w.SetBlockLoaded(key.x, key.y, key.z, next) {
 		s.broadcastBlockUpdate(key.dim, key.x, key.y, key.z, int32(next))
 	}
 }
@@ -528,68 +528,78 @@ func (s *Server) trySpawnCreakingProtector(w *world.World, dim world.Dimension, 
 // 位置重建。新建鸣骇者在 addMob 中已标记 SpawnChecked=true，因此这里只处理
 // 从 entities.json 恢复的鸣骇者。
 func (s *Server) restoreCreakingHeartBindings() {
+	type pendingCreaking struct {
+		id      int32
+		dim     world.Dimension
+		x, y, z float64
+	}
 	s.entityMu.Lock()
-	pendingDims := make(map[world.Dimension]struct{})
+	var pending []pendingCreaking
 	for _, m := range s.mobs {
 		if m != nil && m.Kind == mobCreaking && !m.Dead && !m.CreakingSpawnChecked {
-			pendingDims[m.Dim] = struct{}{}
+			pending = append(pending, pendingCreaking{
+				id: m.ID, dim: m.Dim, x: m.X, y: m.Y, z: m.Z,
+			})
 		}
 	}
 	s.entityMu.Unlock()
-	if len(pendingDims) == 0 {
+	if len(pending) == 0 {
+		s.creakingRestorePending.Store(false)
 		return
 	}
-	for dim := range pendingDims {
-		w := s.worldFor(dim)
+	s.creakingRestorePending.Store(true)
+	radius := int(math.Ceil(creakingHeartBindDistance))
+	isNonUprootedHeart := func(state uint16) bool {
+		if !isCreakingHeartState(state) {
+			return false
+		}
+		value, ok := creakingHeartStateOf(state)
+		return ok && value != 0
+	}
+	for _, item := range pending {
+		w := s.worldFor(item.dim)
 		if w == nil {
 			continue
 		}
-		hearts := w.BlockStatePositions(func(state uint16) bool {
-			if !isCreakingHeartState(state) {
-				return false
-			}
-			value, ok := creakingHeartStateOf(state)
-			return ok && value != 0
-		})
+		hearts := w.BlockStatePositionsInRadius(int(math.Floor(item.x)), int(math.Floor(item.z)), radius, isNonUprootedHeart)
 		s.entityMu.Lock()
-		for _, m := range s.mobs {
-			if m == nil || m.Kind != mobCreaking || m.Dead || m.CreakingSpawnChecked || m.Dim != dim {
-				continue
-			}
-			m.CreakingRestoreTicks++
-			if len(hearts) == 0 {
-				if m.CreakingRestoreTicks >= creakingHeartRestoreRetryTicks {
-					m.CreakingSpawnChecked = true
-				}
-				continue
-			}
-			bestDistance := creakingHeartBindDistance * creakingHeartBindDistance
-			var best containerKey
-			found := false
-			for _, pos := range hearts {
-				dx := float64(pos[0]) + 0.5 - m.X
-				dy := float64(pos[1]) + 0.5 - m.Y
-				dz := float64(pos[2]) + 0.5 - m.Z
-				distance := dx*dx + dy*dy + dz*dz
-				if distance > bestDistance {
-					continue
-				}
-				key := containerKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]}
-				if s.creakingHeartProtectorLocked(key) != nil {
-					continue
-				}
-				bestDistance = distance
-				best = key
-				found = true
-			}
-			if found {
-				s.bindCreakingHeartLocked(m, best)
-				m.CreakingSpawnChecked = true
-			} else if m.CreakingRestoreTicks >= creakingHeartRestoreRetryTicks {
-				// 已有心脏都不在 34 格内：可能是目标区块尚未加载，再等
-				// 一个恢复窗口后判定为无绑定。
+		m := s.mobs[item.id]
+		if m == nil || m.Kind != mobCreaking || m.Dead || m.CreakingSpawnChecked || m.Dim != item.dim {
+			s.entityMu.Unlock()
+			continue
+		}
+		m.CreakingRestoreTicks++
+		if len(hearts) == 0 {
+			if m.CreakingRestoreTicks >= creakingHeartRestoreRetryTicks {
 				m.CreakingSpawnChecked = true
 			}
+			s.entityMu.Unlock()
+			continue
+		}
+		bestDistance := creakingHeartBindDistance * creakingHeartBindDistance
+		var best containerKey
+		found := false
+		for _, pos := range hearts {
+			dx := float64(pos[0]) + 0.5 - m.X
+			dy := float64(pos[1]) + 0.5 - m.Y
+			dz := float64(pos[2]) + 0.5 - m.Z
+			distance := dx*dx + dy*dy + dz*dz
+			if distance > bestDistance {
+				continue
+			}
+			key := containerKey{dim: item.dim, x: pos[0], y: pos[1], z: pos[2]}
+			if s.creakingHeartProtectorLocked(key) != nil {
+				continue
+			}
+			bestDistance = distance
+			best = key
+			found = true
+		}
+		if found {
+			s.bindCreakingHeartLocked(m, best)
+			m.CreakingSpawnChecked = true
+		} else if m.CreakingRestoreTicks >= creakingHeartRestoreRetryTicks {
+			m.CreakingSpawnChecked = true
 		}
 		s.entityMu.Unlock()
 	}
@@ -699,7 +709,7 @@ func (s *Server) releaseCreakingHeart(dim world.Dimension, pos [3]int) {
 	key := containerKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]}
 	s.entityMu.Lock()
 	creakingID, ok := s.creakingHearts[key]
-	if !ok {
+	if !ok && s.creakingRestorePending.Load() {
 		// 绑定表可能尚未恢复（例如载入后第一个 tick 前玩家就拆了心脏）；
 		// 按实体上的 home 坐标回退查找。
 		for id, candidate := range s.mobs {

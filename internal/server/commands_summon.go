@@ -576,10 +576,16 @@ func (s *Server) summonSimpleEntity(player *session, dim world.Dimension, wanted
 		}
 		packets := s.paintingPackets(p)
 		s.entityMu.Lock()
+		if !s.paintingCanInsertLocked(p) {
+			s.entityMu.Unlock()
+			player.tryWrite(protocol.EncodeSystemChat("该位置无法生成更多画或与已有画重叠。"))
+			return false, true
+		}
 		if s.paintings == nil {
 			s.paintings = make(map[int32]*paintingEntity)
 		}
 		s.paintings[p.ID] = p
+		s.addPaintingChunkIndexLocked(p)
 		cx, _, cz := paintingCenter(p)
 		targets := s.markTrackedNearbyLocked(dim, cx, cz, nil, p.ID)
 		s.entityMu.Unlock()

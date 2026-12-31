@@ -4,6 +4,8 @@
 
 package vanilla
 
+import "strings"
+
 // mineshaft_exact.go 按 1.21.11 反编译 MineshaftStructure（fht）与
 // MineshaftPieces（fhs）逐段移植废弃矿井（普通/恶地）：setLargeFeatureSeed +
 // nextDouble 消费、起点房间/走廊/十字路口/楼梯递归生成与碰撞检测、高度调整
@@ -580,8 +582,8 @@ func (e *msEmitter) fillBox(x1, y1, z1, x2, y2, z2 int, boundary, inside Surface
 
 func (e *msEmitter) maybeBox(random *legacyRandom, prob float32, x1, y1, z1, x2, y2, z2 int, boundary, inside SurfaceBlock, skipAir, onlyInterior bool) {
 	for y := y1; y <= y2; y++ {
-		for x := x1; x <= x2; x++ {
-			for z := z1; z <= z2; z++ {
+		for z := z1; z <= z2; z++ {
+			for x := x1; x <= x2; x++ {
 				if random.nextFloat() > prob {
 					continue
 				}
@@ -636,7 +638,19 @@ func msFaceSturdy(state SurfaceBlock) bool {
 	}
 	switch state.Name {
 	case "minecraft:oak_fence", "minecraft:dark_oak_fence", "minecraft:iron_chain",
-		"minecraft:iron_bars", "minecraft:chest", "minecraft:mob_spawner", "minecraft:spawner":
+		"minecraft:iron_bars", "minecraft:chest", "minecraft:mob_spawner", "minecraft:spawner",
+		"minecraft:cobweb", "minecraft:rail", "minecraft:torch", "minecraft:wall_torch":
+		return false
+	}
+	if strings.HasSuffix(state.Name, "_slab") && state.Properties["type"] == "bottom" {
+		return false
+	}
+	if strings.HasSuffix(state.Name, "_stairs") && state.Properties["half"] != "top" {
+		return false
+	}
+	if strings.HasSuffix(state.Name, "_fence") || strings.HasSuffix(state.Name, "_wall") ||
+		strings.HasSuffix(state.Name, "_pane") || strings.HasSuffix(state.Name, "_door") ||
+		strings.HasSuffix(state.Name, "_trapdoor") {
 		return false
 	}
 	return true
@@ -910,7 +924,7 @@ func placeMineshaftPiece(chunk *GeneratedChunk, piece structurePiece, biomes *Bi
 			rail := SurfaceBlock{Name: "minecraft:rail", Properties: map[string]string{"shape": "north_south", "waterlogged": "false"}}
 			for z := 0; z <= maxZ; z++ {
 				below := e.getBlock(1, -1, z)
-				if below.IsAir() || !fortSolidRender(below) {
+				if !msFaceSturdy(below) {
 					continue
 				}
 				prob := float32(0.9)

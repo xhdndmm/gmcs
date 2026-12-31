@@ -529,9 +529,15 @@ func rotateSurfaceBlock(state SurfaceBlock, rotation templateRotation, mirror bo
 	for key, value := range state.Properties {
 		properties[key] = value
 	}
+	origFacing := state.Properties["facing"]
 	if facing, ok := properties["facing"]; ok {
 		facing = rotateDirection(facing, rotation, mirror)
 		properties["facing"] = facing
+	}
+	for _, name := range [...]string{"north", "east", "south", "west"} {
+		if value, ok := state.Properties[name]; ok {
+			properties[rotateDirection(name, rotation, mirror)] = value
+		}
 	}
 	if axis, ok := properties["axis"]; ok && (rotation == rotateClockwise90 || rotation == rotateCounterClockwise90) {
 		switch axis {
@@ -544,28 +550,28 @@ func rotateSurfaceBlock(state SurfaceBlock, rotation templateRotation, mirror bo
 	if orientation, ok := properties["orientation"]; ok {
 		parts := strings.SplitN(orientation, "_", 2)
 		parts[0] = rotateDirection(parts[0], rotation, mirror)
+		if len(parts) == 2 {
+			parts[1] = rotateDirection(parts[1], rotation, mirror)
+		}
 		properties["orientation"] = strings.Join(parts, "_")
 	}
-	// 镜像会翻转 east/west 的铰链侧；rotation 90/270 也会交换 hinge。
-	if hinge, ok := properties["hinge"]; ok {
-		if mirror || rotation == rotateClockwise90 || rotation == rotateCounterClockwise90 {
-			if hinge == "left" {
-				properties["hinge"] = "right"
-			} else if hinge == "right" {
-				properties["hinge"] = "left"
-			}
+	if hinge, ok := properties["hinge"]; ok && mirror {
+		if hinge == "left" {
+			properties["hinge"] = "right"
+		} else if hinge == "right" {
+			properties["hinge"] = "left"
 		}
 	}
-	if shape, ok := properties["shape"]; ok {
-		switch shape {
+	if strings.HasSuffix(state.Name, "_stairs") && mirror && (origFacing == "east" || origFacing == "west") {
+		switch properties["shape"] {
 		case "inner_left":
-			if rotation == rotateClockwise90 {
-				properties["shape"] = "inner_right"
-			}
+			properties["shape"] = "inner_right"
 		case "inner_right":
-			if rotation == rotateCounterClockwise90 {
-				properties["shape"] = "inner_left"
-			}
+			properties["shape"] = "inner_left"
+		case "outer_left":
+			properties["shape"] = "outer_right"
+		case "outer_right":
+			properties["shape"] = "outer_left"
 		}
 	}
 	return SurfaceBlock{Name: state.Name, Properties: properties}

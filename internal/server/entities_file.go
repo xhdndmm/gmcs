@@ -1795,6 +1795,9 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		m.HeadYaw = m.Yaw
 		m.MotionX, m.MotionY, m.MotionZ = storedVelocity(record.MotionX), storedVelocity(record.MotionY), storedVelocity(record.MotionZ)
 		s.mobs[m.ID] = m
+		if m.Kind == mobCreaking && !m.CreakingSpawnChecked {
+			s.creakingRestorePending.Store(true)
+		}
 		for i := range record.Passengers {
 			if child := s.restoreMobPassengerLocked(&record.Passengers[i], dim, kindByName); child != nil {
 				child.PassengerParentID = m.ID
@@ -2028,6 +2031,7 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 			s.paintings = make(map[int32]*paintingEntity)
 		}
 		s.paintings[p.ID] = p
+		s.addPaintingChunkIndexLocked(p)
 		s.restoreAttachedPassengersLocked(record.Passengers, dim, p.ID, kindByName)
 		restoredPaintings++
 	}

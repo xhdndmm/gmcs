@@ -23,7 +23,7 @@ func (e *fortressEmitter) setLocal(lx, ly, lz int, state SurfaceBlock) {
 	if !e.chunk.InRange(wx, wy, wz) {
 		return
 	}
-	nfSetBlock(e.chunk, e.world, wx, wy, wz, state)
+	nfSetBlock(e.chunk, e.world, wx, wy, wz, shTransformState(state, e.data.dir))
 }
 
 func (e *fortressEmitter) fillBox(x1, y1, z1, x2, y2, z2 int, boundary, inside SurfaceBlock) {
@@ -71,7 +71,7 @@ func (e *fortressEmitter) chest(lx, ly, lz int) {
 	nfSetBlock(e.chunk, e.world, wx, wy, wz, state)
 	e.chunk.SetBlockEntity(wx, wy, wz, GeneratedBlockEntity{
 		Type: "minecraft:chest", LootTable: "minecraft:chests/nether_bridge",
-		Data: nbtCompound{"id": "minecraft:chest"},
+		Data: nbtCompound{"id": "minecraft:chest", "LootTable": "minecraft:chests/nether_bridge"},
 	})
 }
 
@@ -84,7 +84,13 @@ func (e *fortressEmitter) spawner(lx, ly, lz int) {
 	e.chunk.SetBlockEntity(wx, wy, wz, GeneratedBlockEntity{
 		Type: "minecraft:spawner", SpawnerEntity: "minecraft:blaze",
 		SpawnerDelay: 20, SpawnerMinDelay: 200, SpawnerMaxDelay: 800,
-		Data: nbtCompound{"id": "minecraft:spawner"},
+		Data: nbtCompound{
+			"id":            "minecraft:mob_spawner",
+			"SpawnData":     nbtCompound{"entity": nbtCompound{"id": "minecraft:blaze"}},
+			"Delay":         int32(20),
+			"MinSpawnDelay": int32(200),
+			"MaxSpawnDelay": int32(800),
+		},
 	})
 }
 

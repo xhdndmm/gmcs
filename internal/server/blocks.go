@@ -623,7 +623,7 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 			return
 		}
 		// 拉杆/按钮：切换红石状态。
-		if !targetProtected && s.handleRedstoneUse(w, use.X, use.Y, use.Z, current) {
+		if !targetProtected && s.handleRedstoneUseBy(player, w, use.X, use.Y, use.Z, current) {
 			return
 		}
 		if def, blockName, ok := s.containerForState(current); ok {
@@ -731,6 +731,8 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 			if !stack.AdventureCanPlaceOn(current) {
 				return
 			}
+		} else if name == "minecraft:painting" {
+			return
 		}
 	}
 	// 雪层叠加：手持雪球/雪块（及雪层物品）点击未满 8 层的雪层时增加

@@ -196,20 +196,18 @@ func (s *Server) executeCondition(actor *session, source commandSource, tokens [
 		if len(tokens) < 11 {
 			return false, false, fmt.Errorf("用法：/execute if|unless blocks <起点> <终点> <目标起点> [all|masked]")
 		}
-		x1, y1, z1, parseErr := parseCommandPositionFrom(source, tokens[2], tokens[3], tokens[4])
+		ax, ay, az, parseErr := commandBlockPositionFrom(source, tokens[2], tokens[3], tokens[4])
 		if parseErr != nil {
 			return false, false, fmt.Errorf("起点坐标无效：%w", parseErr)
 		}
-		x2, y2, z2, parseErr := parseCommandPositionFrom(source, tokens[5], tokens[6], tokens[7])
+		bx, by, bz, parseErr := commandBlockPositionFrom(source, tokens[5], tokens[6], tokens[7])
 		if parseErr != nil {
 			return false, false, fmt.Errorf("终点坐标无效：%w", parseErr)
 		}
-		dx, dy, dz, parseErr := parseCommandPositionFrom(source, tokens[8], tokens[9], tokens[10])
+		ox, oy, oz, parseErr := commandBlockPositionFrom(source, tokens[8], tokens[9], tokens[10])
 		if parseErr != nil {
 			return false, false, fmt.Errorf("目标坐标无效：%w", parseErr)
 		}
-		ax, ay, az := int(math.Floor(x1)), int(math.Floor(y1)), int(math.Floor(z1))
-		bx, by, bz := int(math.Floor(x2)), int(math.Floor(y2)), int(math.Floor(z2))
 		if ax > bx {
 			ax, bx = bx, ax
 		}
@@ -219,10 +217,17 @@ func (s *Server) executeCondition(actor *session, source commandSource, tokens [
 		if az > bz {
 			az, bz = bz, az
 		}
-		sx, sy, sz := bx-ax+1, by-ay+1, bz-az+1
-		if int64(sx)*int64(sy)*int64(sz) > 32768 {
+		const maxBlocksVolume = int64(32768)
+		sx64 := int64(bx) - int64(ax) + 1
+		sy64 := int64(by) - int64(ay) + 1
+		sz64 := int64(bz) - int64(az) + 1
+		if sx64 <= 0 || sy64 <= 0 || sz64 <= 0 ||
+			sx64 > maxBlocksVolume ||
+			sy64 > maxBlocksVolume/sx64 ||
+			sz64 > maxBlocksVolume/(sx64*sy64) {
 			return false, false, fmt.Errorf("区域过大（最大 32768 格）")
 		}
+		sx, sy, sz := int(sx64), int(sy64), int(sz64)
 		mode := "all"
 		if len(tokens) > 11 {
 			switch strings.ToLower(tokens[11]) {
@@ -237,16 +242,29 @@ func (s *Server) executeCondition(actor *session, source commandSource, tokens [
 		if w == nil {
 			return false, false, fmt.Errorf("目标维度不可用")
 		}
-		ox, oy, oz := int(math.Floor(dx)), int(math.Floor(dy)), int(math.Floor(dz))
+		for cz := az >> 4; cz <= bz>>4; cz++ {
+			for cx := ax >> 4; cx <= bx>>4; cx++ {
+				if !w.ChunkLoaded(cx, cz) {
+					return false, false, fmt.Errorf("源区域包含未加载的区块")
+				}
+			}
+		}
+		for cz := oz >> 4; cz <= (oz+sz-1)>>4; cz++ {
+			for cx := ox >> 4; cx <= (ox+sx-1)>>4; cx++ {
+				if !w.ChunkLoaded(cx, cz) {
+					return false, false, fmt.Errorf("目标区域包含未加载的区块")
+				}
+			}
+		}
 		matched := true
 		for y := 0; y < sy && matched; y++ {
 			for z := 0; z < sz && matched; z++ {
 				for x := 0; x < sx; x++ {
-					sourceState := w.BlockAt(ax+x, ay+y, az+z)
+					sourceState := w.BlockAtNoLoad(ax+x, ay+y, az+z)
 					if mode == "masked" && sourceState == world.AirBlock {
 						continue
 					}
-					if w.BlockAt(ox+x, oy+y, oz+z) != sourceState {
+					if w.BlockAtNoLoad(ox+x, oy+y, oz+z) != sourceState {
 						matched = false
 						break
 					}

@@ -205,6 +205,7 @@ func (s *Server) releaseIdleEntities() error {
 	clear(s.lightningBolts)
 	clear(s.frames)
 	clear(s.paintings)
+	clear(s.paintingByChunk)
 	clear(s.fallingBlocks)
 	clear(s.vehicles)
 	clear(s.displays)

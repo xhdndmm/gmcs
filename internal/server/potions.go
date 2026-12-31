@@ -31,6 +31,8 @@ const (
 	// 原版 AreaEffectCloud 每 5 tick 检查一次，同一实体有 20 tick 的
 	// reapplicationDelay；gmcs 直接按 20 tick 结算一次（等效稳态节奏的近似）。
 	lingeringPotionApplyTicks = 20
+	// maxPotionClouds 限制全局滞留药水云数量，防止 O(N*M) tick 放大。
+	maxPotionClouds = 128
 )
 
 // potionMinEffectDurationTicks 是非瞬间药水效果经距离缩放后仍会施加的最短
@@ -53,11 +55,18 @@ func (s *Server) throwPotion(player *session, slot int, stack item.Stack, linger
 	dirX := -math.Cos(pitchRad) * math.Sin(yawRad)
 	dirY := -math.Sin(pitchRad)
 	dirZ := math.Cos(pitchRad) * math.Cos(yawRad)
-	if !s.spawnPotionProjectile(player.dimensionID(), x, y+player.eyeHeight()-0.1, z,
-		dirX*speed, dirY*speed, dirZ*speed, stack.PotionID, stack.ItemID, player.entityID, lingering) {
+	if !s.consumeItemMatching(player, slot, stack.ItemID) {
 		return
 	}
-	s.consumeItemAt(player, slot)
+	if !s.spawnPotionProjectile(player.dimensionID(), x, y+player.eyeHeight()-0.1, z,
+		dirX*speed, dirY*speed, dirZ*speed, stack.PotionID, stack.ItemID, player.entityID, lingering) {
+		if player.gameModeID() != uint8(config.GameModeCreative) {
+			refund := stack
+			refund.Count = 1
+			s.givePlayerItem(player, refund)
+		}
+		return
+	}
 }
 
 // spawnPotionProjectile 创建药水投射物并广播 Add Entity 与物品元数据。
@@ -100,21 +109,25 @@ func (s *Server) spawnPotionProjectile(dim world.Dimension, x, y, z, vx, vy, vz 
 	return true
 }
 
+// consumeItemMatching 原子校验并消耗指定槽位的 1 件预期物品（创造模式直接返回 true）。
+func (s *Server) consumeItemMatching(player *session, slot int, expectedItemID int32) bool {
+	if player == nil {
+		return false
+	}
+	if player.gameModeID() == uint8(config.GameModeCreative) {
+		return true
+	}
+	after, ok := player.inventory.ConsumeMatching(slot, expectedItemID, 1)
+	if !ok {
+		return false
+	}
+	player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), after.AppendSlot(nil)))
+	return true
+}
+
 // consumeItemAt 消耗指定槽位的一个物品并同步客户端（创造模式不消耗）。
 func (s *Server) consumeItemAt(player *session, slot int) {
-	if player.gameModeID() == uint8(config.GameModeCreative) {
-		return
-	}
-	stack := player.inventory.Get(slot)
-	if stack.IsEmpty() {
-		return
-	}
-	stack.Count--
-	if stack.Count <= 0 {
-		stack = item.Empty()
-	}
-	player.inventory.Set(slot, stack)
-	player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), stack.AppendSlot(nil)))
+	_ = s.consumeItemMatching(player, slot, 0)
 }
 
 // potionCloud 是一片滞留药水效果云（原版 AreaEffectCloud 的服务端简化：
@@ -137,6 +150,10 @@ func (s *Server) addPotionCloud(shatter potionShatter) {
 		return
 	}
 	s.entityMu.Lock()
+	if len(s.potionClouds) >= maxPotionClouds {
+		s.entityMu.Unlock()
+		return
+	}
 	s.potionClouds = append(s.potionClouds, &potionCloud{
 		dim: shatter.dim, x: shatter.x, y: shatter.y, z: shatter.z,
 		potionID: shatter.potionID, radius: lingeringPotionRadius,
@@ -174,6 +191,7 @@ func (s *Server) tickPotionClouds(players []*session) {
 		}
 		active = append(active, cloud)
 	}
+	clear(s.potionClouds[len(active):])
 	s.potionClouds = active
 	s.entityMu.Unlock()
 	for _, cloud := range steps {
@@ -424,17 +442,24 @@ func (s *Server) throwEnderPearl(player *session, slot int, stack item.Stack) {
 	dirY := -math.Sin(pitchRad)
 	dirZ := math.Cos(pitchRad) * math.Cos(yawRad)
 	itemID, _ := registry.ItemID("minecraft:ender_pearl")
+	if !s.consumeItemMatching(player, slot, itemID) {
+		return
+	}
 	projectile := s.spawnProjectile(player.dimensionID(), x, y+player.eyeHeight()-0.1, z,
 		dirX*speed, dirY*speed, dirZ*speed, 0, player.entityID, 0, false, 0,
 		s.enderPearlTypeID, itemID, "")
 	if projectile == nil {
+		if player.gameModeID() != uint8(config.GameModeCreative) {
+			refund := stack
+			refund.Count = 1
+			s.givePlayerItem(player, refund)
+		}
 		return
 	}
 	s.entityMu.Lock()
 	projectile.EnderPearl = true
 	projectile.NoDrop = true
 	s.entityMu.Unlock()
-	s.consumeItemAt(player, slot)
 	// 原版 use_cooldown 组件在物品使用后应用 20 tick 冷却（创造模式同样生效）；
 	// 客户端据此禁用快捷栏。
 	player.enderPearlCooldown.Store(enderPearlCooldownTicks)

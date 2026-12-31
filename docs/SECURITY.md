@@ -252,6 +252,15 @@
   并行寻路热路径优化；世界生成结构/地物/模板处理路径降低分配与重复拷贝。
 - 本轮补丁未新增独立安全回归测试文件，既有安全/世界/协议测试与构建检查保持通过。
 
+### 21. 第十二轮安全修复与世界生成 P0 残留修复
+
+- 安全修复：
+  - 会话输出队列并发 `enqueue`/`closeAfter` 加锁与生命周期保护，避免关闭后写入与数据竞争（`TestSecurityRound12SessionOutputConcurrent`）。
+  - 物品栏 `ConsumeMatching`/`DamageMatching` 改为锁内原子校验物品 ID 与谓词后再扣除/损耗，避免并发换槽导致误吃/误损（`TestSecurityRound12InventoryAtomicOps`）。
+  - 属性与附魔计算拒绝 NaN/Inf 及等级/数值乘法溢出；玩家记录保存前再次清洗非有限数值。
+  - 展示实体数量/字段边界限制；村民八卦记录数量上限与 nil 安全；拴绳绑定限定服务器/维度范围；流体盒查询坐标拒绝有限性/越界（`TestSecurityRound12DisplayEntityLimits`、`TestSecurityRound12VillagerGossipCapAndNilSafe`、`TestSecurityRound12LeashServerScoped`、`TestSecurityRound12FluidBoxBounds`）。
+- 世界生成 P0 残留：表面方块旋转/镜面属性（楼梯/门/栅栏/拼图朝向）、林地府邸镜面旋转、堡垒 processor 局部旋转、战利品单 roll 选择、矿洞 `faceSturdy` 支撑判定、树叶距离 BFS 隔离、表面构建空群系守卫、Java 半入整数舍入，以及原版方块实体类型规范化映射（`TestResidualP0*`、`TestBlockEntityFromVanillaCanonicalTypes`）。
+
 ## 仍存在的风险
 
 - 默认 `online_mode=false` 的离线模式仍按用户名派生 UUID；启动时若离线
@@ -293,3 +302,5 @@ go test -race ./... -count=1 -timeout=20m
   `internal/world/vanilla/data_security_round4_test.go`（第四轮安全回归）
 - `internal/server/security_round5_test.go`、`internal/world/region_security_round5_test.go`、
   `internal/world/vanilla/data_security_round5_test.go`（第五轮安全回归）
+- `internal/server/security_round12_test.go`（第十二轮并发/边界安全回归）
+- `internal/world/vanilla/residual_p0_fixes_test.go`、`internal/world/vanilla_block_entity_test.go`（世界生成 P0 残留修复回归）

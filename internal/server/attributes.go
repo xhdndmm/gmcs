@@ -6,6 +6,7 @@ package server
 
 import (
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 
@@ -47,9 +48,16 @@ type attributeModifier struct {
 }
 
 // validate 校验修饰符能否被结算：ID 非空且结算方式已知。
+func finiteFloat64(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0)
+}
+
 func (m attributeModifier) validate() error {
 	if m.ID == "" {
 		return fmt.Errorf("属性修饰符 ID 不能为空")
+	}
+	if !finiteFloat64(m.Amount) {
+		return fmt.Errorf("属性修饰符 %q 的数值无效：%v", m.ID, m.Amount)
 	}
 	switch m.Operation {
 	case attributeAdd, attributeMultiplyBase, attributeMultiplyTotal:
@@ -267,13 +275,18 @@ func (s *session) attributeValueLocked(id attributeID) float64 {
 	base := attributeDefaultBase(id)
 	modifiers := []attributeModifier(nil)
 	if instance := s.attributes[id]; instance != nil {
-		base = instance.Base
+		if finiteFloat64(instance.Base) {
+			base = instance.Base
+		}
 		modifiers = instance.Modifiers
 	}
 	add := 0.0
 	multiplyBase := 0.0
 	multiplyTotal := 0.0
 	for _, modifier := range modifiers {
+		if !finiteFloat64(modifier.Amount) {
+			continue
+		}
 		switch modifier.Operation {
 		case attributeAdd:
 			add += modifier.Amount
@@ -284,6 +297,9 @@ func (s *session) attributeValueLocked(id attributeID) float64 {
 		}
 	}
 	value := (base + add) * (1 + multiplyBase) * (1 + multiplyTotal)
+	if !finiteFloat64(value) {
+		value = attributeDefaultBase(id)
+	}
 	if id == attrMaxHealth && value < 1 {
 		return 1
 	}
@@ -579,6 +595,9 @@ func (s *session) sendAttributePackets(packets ...[]byte) {
 // setAttributeBase 设置属性的基础值，并在最大生命下降时把当前生命夹到
 // 新上限（提高上限不会自动治疗，与原版一致），随后把新属性同步给该玩家。
 func (s *session) setAttributeBase(id attributeID, base float64) {
+	if !finiteFloat64(base) {
+		return
+	}
 	s.stateMu.Lock()
 	s.attributeInstanceLocked(id).Base = base
 	healthChanged := id == attrMaxHealth && s.clampHealthLocked()

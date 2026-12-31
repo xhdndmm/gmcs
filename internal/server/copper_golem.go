@@ -86,6 +86,14 @@ type pendingCopperDelivery struct {
 	stack item.Stack
 }
 
+// pendingCopperScan 是一次移到 entityMu 锁外执行的铜傀儡容器 3D 方块扫描。
+type pendingCopperScan struct {
+	mobID       int32
+	dim         world.Dimension
+	x, y, z     float64
+	forDelivery bool
+}
+
 // copperGolemContainerBlock 报告方块名是否属于铜傀儡可访问的容器家族。
 // 它同时覆盖铜箱子（源）与箱子/陷阱箱（目标），供底层库存事务使用；
 // AI 的投递目标选择必须使用 copperGolemDeliveryContainerBlock。
@@ -133,6 +141,12 @@ func (s *Server) copperGolemContainerDef(name string) (*containerDef, bool) {
 func (s *Server) tickCopperGolem(w *world.World, m *mob, pickups *[]pendingCopperPickup,
 	sources *[]pendingCopperSource, deliveries *[]pendingCopperDelivery,
 	envs *[]mobEnvironment) (handled, moved bool) {
+	return s.tickCopperGolemWithScans(w, m, pickups, sources, deliveries, nil, envs)
+}
+
+func (s *Server) tickCopperGolemWithScans(w *world.World, m *mob, pickups *[]pendingCopperPickup,
+	sources *[]pendingCopperSource, deliveries *[]pendingCopperDelivery,
+	scans *[]pendingCopperScan, envs *[]mobEnvironment) (handled, moved bool) {
 	if s == nil || w == nil || m == nil || m.Kind != mobCopperGolem || m.Dead {
 		return false, false
 	}
@@ -161,16 +175,16 @@ func (s *Server) tickCopperGolem(w *world.World, m *mob, pickups *[]pendingCoppe
 		}
 	}
 	if !m.CopperHeld.IsEmpty() {
-		return s.tickCopperGolemDelivery(w, m, deliveries)
+		return s.tickCopperGolemDelivery(w, m, deliveries, scans)
 	}
-	return s.tickCopperGolemPickup(w, m, pickups, sources, envs)
+	return s.tickCopperGolemPickup(w, m, pickups, sources, scans, envs)
 }
 
 // tickCopperGolemPickup 为空手的铜傀儡寻找铜箱子源；没有铜箱子时保留
 // 旧的掉落物拾取近似路径。调用方必须持有 entityMu。
 func (s *Server) tickCopperGolemPickup(w *world.World, m *mob,
 	pickups *[]pendingCopperPickup, sources *[]pendingCopperSource,
-	envs *[]mobEnvironment) (handled, moved bool) {
+	scans *[]pendingCopperScan, envs *[]mobEnvironment) (handled, moved bool) {
 	if m.CopperDeliveryQueued {
 		return true, false
 	}
@@ -210,7 +224,13 @@ func (s *Server) tickCopperGolemPickup(w *world.World, m *mob,
 			return false, false
 		}
 		// 原版源谓词是 BlockTags.COPPER_CHESTS；找到后优先于掉落物。
-		if pos, ok := s.nearestCopperGolemSourceLocked(w, m); ok {
+		// tickMobs 路径将大范围 3D 方块扫描移出 entityMu 临界区。
+		if scans != nil {
+			m.CopperSearchCooldown = copperGolemSearchCooldownTicks
+			*scans = append(*scans, pendingCopperScan{
+				mobID: m.ID, dim: m.Dim, x: m.X, y: m.Y, z: m.Z, forDelivery: false,
+			})
+		} else if pos, ok := s.nearestCopperGolemSourceLocked(w, m); ok {
 			m.CopperContainer = pos
 			m.HasCopperContainer = true
 			return s.tickCopperGolemSourceApproach(w, m, sources)
@@ -264,7 +284,7 @@ func (s *Server) tickCopperGolemSourceApproach(w *world.World, m *mob,
 // 一次投递事务。调用方必须持有 entityMu。目标谓词排除铜箱子（原版
 // TRANSPORT_ITEM_DESTINATION_BLOCK 只包含箱子/陷阱箱）。
 func (s *Server) tickCopperGolemDelivery(w *world.World, m *mob,
-	deliveries *[]pendingCopperDelivery) (handled, moved bool) {
+	deliveries *[]pendingCopperDelivery, scans *[]pendingCopperScan) (handled, moved bool) {
 	if m.CopperDeliveryQueued {
 		return true, false
 	}
@@ -279,6 +299,13 @@ func (s *Server) tickCopperGolemDelivery(w *world.World, m *mob,
 	}
 	if !m.HasCopperContainer {
 		if m.CopperSearchCooldown > 0 {
+			return true, false
+		}
+		if scans != nil {
+			m.CopperSearchCooldown = copperGolemSearchCooldownTicks
+			*scans = append(*scans, pendingCopperScan{
+				mobID: m.ID, dim: m.Dim, x: m.X, y: m.Y, z: m.Z, forDelivery: true,
+			})
 			return true, false
 		}
 		pos, ok := s.nearestCopperGolemDestinationLocked(w, m)
@@ -381,20 +408,29 @@ func (s *Server) nearestCopperGolemDestinationLocked(w *world.World, m *mob) ([3
 // 最近位置。调用方必须持有 entityMu。
 func (s *Server) nearestCopperGolemBlockLocked(w *world.World, m *mob,
 	match func(string) bool) ([3]int, bool) {
-	if w == nil || m == nil || match == nil {
+	if m == nil {
 		return [3]int{}, false
 	}
-	centerX := int(math.Floor(m.X))
-	centerY := int(math.Floor(m.Y))
-	centerZ := int(math.Floor(m.Z))
+	return s.nearestCopperGolemBlock(w, m.X, m.Y, m.Z, match)
+}
+
+// nearestCopperGolemBlock 在不依赖 entityMu 的前提下扫描 (x,y,z) 周围匹配 match 的最近方块。
+func (s *Server) nearestCopperGolemBlock(w *world.World, x, y, z float64,
+	match func(string) bool) ([3]int, bool) {
+	if w == nil || match == nil {
+		return [3]int{}, false
+	}
+	centerX := int(math.Floor(x))
+	centerY := int(math.Floor(y))
+	centerZ := int(math.Floor(z))
 	bestDistance := float64(copperGolemContainerRadius*copperGolemContainerRadius + copperGolemContainerHeight*copperGolemContainerHeight)
 	var best [3]int
 	found := false
 	for dx := -copperGolemContainerRadius; dx <= copperGolemContainerRadius; dx++ {
 		for dy := -copperGolemContainerHeight; dy <= copperGolemContainerHeight; dy++ {
 			for dz := -copperGolemContainerRadius; dz <= copperGolemContainerRadius; dz++ {
-				x, y, z := centerX+dx, centerY+dy, centerZ+dz
-				state := w.BlockAtNoLoad(x, y, z)
+				bx, by, bz := centerX+dx, centerY+dy, centerZ+dz
+				state := w.BlockAtNoLoad(bx, by, bz)
 				if state == world.AirBlock {
 					continue
 				}
@@ -407,12 +443,39 @@ func (s *Server) nearestCopperGolemBlockLocked(w *world.World, m *mob,
 					continue
 				}
 				bestDistance = distance
-				best = [3]int{x, y, z}
+				best = [3]int{bx, by, bz}
 				found = true
 			}
 		}
 	}
 	return best, found
+}
+
+// resolveCopperScan 在 entityMu 锁外执行 3D 容器方块扫描，再短锁回写目标坐标。
+func (s *Server) resolveCopperScan(scan pendingCopperScan) {
+	w := s.worldFor(scan.dim)
+	if w == nil {
+		return
+	}
+	match := copperGolemCopperChestBlock
+	if scan.forDelivery {
+		match = copperGolemDeliveryContainerBlock
+	}
+	pos, ok := s.nearestCopperGolemBlock(w, scan.x, scan.y, scan.z, match)
+	if !ok {
+		return
+	}
+	s.entityMu.Lock()
+	defer s.entityMu.Unlock()
+	m := s.mobs[scan.mobID]
+	if m == nil || m.Dead || m.Kind != mobCopperGolem || m.Dim != scan.dim || m.HasCopperContainer {
+		return
+	}
+	if scan.forDelivery != !m.CopperHeld.IsEmpty() {
+		return
+	}
+	m.CopperContainer = pos
+	m.HasCopperContainer = true
 }
 
 // deliverCopperHeld 在实体锁外结算一次投递：读取容器副本、插入、提交，
@@ -840,6 +903,9 @@ func (s *Server) tryCopperGolemInteraction(player *session, details protocol.Int
 		s.entityMu.Unlock()
 		return false
 	}
+	prevWaxed := m.CopperWaxed
+	prevWeatherAt := m.CopperWeatherAt
+	prevWeatherState := m.CopperWeatherState
 	consumed := false
 	damaged := false
 	sound := ""
@@ -885,16 +951,29 @@ func (s *Server) tryCopperGolemInteraction(player *session, details protocol.Int
 	id, dim, x, y, z := m.ID, m.Dim, m.X, m.Y, m.Z
 	s.entityMu.Unlock()
 
-	if consumed && player.gameModeID() != uint8(config.GameModeCreative) {
-		held.Count--
-		if held.Count <= 0 {
-			held = item.Empty()
+	revert := func() {
+		s.entityMu.Lock()
+		if cur := s.mobs[id]; cur != nil && !cur.Dead && cur.Kind == mobCopperGolem {
+			cur.CopperWaxed = prevWaxed
+			cur.CopperWeatherAt = prevWeatherAt
+			cur.CopperWeatherState = prevWeatherState
 		}
-		player.inventory.Set(handSlot, held)
+		s.entityMu.Unlock()
+	}
+	if consumed && player.gameModeID() != uint8(config.GameModeCreative) {
+		if _, ok := player.inventory.ConsumeMatching(handSlot, held.ItemID, 1); !ok {
+			revert()
+			return false
+		}
 		player.syncInventorySlot(handSlot)
 	}
 	if damaged && player.gameModeID() != uint8(config.GameModeCreative) {
-		player.damageInventoryItem(handSlot, 1)
+		if !player.damageInventoryItemMatching(handSlot, 1, func(cur item.Stack) bool {
+			return cur.ItemID == held.ItemID
+		}) {
+			revert()
+			return false
+		}
 		player.syncInventorySlot(handSlot)
 	}
 	if metadata != nil {

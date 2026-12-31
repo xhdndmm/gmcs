@@ -9,6 +9,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -26,7 +29,10 @@ import (
 // dat 中未识别的字段（例如原版插件附加数据），gmcs 私有的数据组件放在
 // 每个物品的 gmcs_components 字段中，保证自身往返无损。
 
-const vanillaPlayerDataDir = "playerdata"
+const (
+	vanillaPlayerDataDir    = "playerdata"
+	maxVanillaPlayerDatSize = 16 << 20
+)
 
 func vanillaPlayerDatUUIDString(uuid [16]byte) string {
 	raw := hex.EncodeToString(uuid[:])
@@ -97,8 +103,9 @@ func vanillaPlayerDatUUID(compound mcnbt.Compound) ([16]byte, bool) {
 }
 
 func vanillaPlayerDatItemToNBT(stored playerItem) mcnbt.Compound {
+	slot := min(max(stored.Slot, 0), math.MaxInt8)
 	out := mcnbt.Compound{
-		"Slot":  int8(stored.Slot),
+		"Slot":  int8(slot),
 		"id":    stored.Item,
 		"count": max(int32(1), stored.Count),
 	}
@@ -230,13 +237,16 @@ func vanillaPlayerDatItemFromNBT(compound mcnbt.Compound) (playerItem, bool) {
 		}
 		if raw, ok := private["components"].([]any); ok {
 			for _, entry := range raw {
+				if len(out.Components) >= maxStoredComponentCount {
+					break
+				}
 				component, ok := nbtCompound(entry)
 				if !ok {
 					continue
 				}
 				id, idOK := nbtInt32Value(component["id"])
 				data, dataOK := component["data"].([]byte)
-				if idOK && dataOK {
+				if idOK && dataOK && id > 0 && len(data) <= maxStoredComponentSize {
 					out.Components = append(out.Components, storedComponent{ID: id, Data: append([]byte(nil), data...)})
 				}
 			}
@@ -342,8 +352,8 @@ func writeVanillaPlayerDat(worldDir string, record playerRecord) error {
 	if record.Air != nil {
 		air = *record.Air
 	}
-	data["Air"] = int16(air)
-	data["Fire"] = int16(record.FireTicks)
+	data["Air"] = int16(clampInt32(air, math.MinInt16, math.MaxInt16))
+	data["Fire"] = int16(clampInt32(record.FireTicks, math.MinInt16, math.MaxInt16))
 	data["TicksFrozen"] = record.TicksFrozen
 	// Inventory / EnderItems
 	data["Inventory"] = vanillaPlayerDatItemsToNBT(record.Inventory)
@@ -352,8 +362,8 @@ func writeVanillaPlayerDat(worldDir string, record playerRecord) error {
 		effects := make([]any, 0, len(record.Effects))
 		for _, effect := range record.Effects {
 			effects = append(effects, mcnbt.Compound{
-				"Id":            int8(effect.ID),
-				"Amplifier":     int8(effect.Amplifier),
+				"Id":            int8(clampInt32(effect.ID, 0, math.MaxInt8)),
+				"Amplifier":     int8(clampInt32(effect.Amplifier, 0, math.MaxInt8)),
 				"Duration":      effect.Duration,
 				"Ambient":       nbtBoolByte(effect.Ambient),
 				"ShowParticles": nbtBoolByte(effect.Visible),
@@ -428,9 +438,27 @@ func writeVanillaPlayerDat(worldDir string, record playerRecord) error {
 }
 
 func readVanillaPlayerDatCompound(path string) (mcnbt.Compound, error) {
-	raw, err := os.ReadFile(path)
+	info, err := os.Lstat(path)
 	if err != nil {
 		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("拒绝读取非普通文件 %s", path)
+	}
+	if info.Size() > maxVanillaPlayerDatSize {
+		return nil, fmt.Errorf("playerdata 文件过大 (%d > %d): %s", info.Size(), maxVanillaPlayerDatSize, path)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, maxVanillaPlayerDatSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(raw)) > maxVanillaPlayerDatSize {
+		return nil, fmt.Errorf("playerdata 文件过大 (> %d): %s", maxVanillaPlayerDatSize, path)
 	}
 	data, err := mcnbt.Decode(raw)
 	if err != nil {
@@ -490,8 +518,8 @@ func readVanillaPlayerDat(worldDir string, uuid [16]byte) (playerRecord, error) 
 	if slot, ok := nbtInt32Value(data["SelectedItemSlot"]); ok {
 		record.SelectedSlot = slot
 	}
-	if mode, ok := nbtInt32Value(data["playerGameType"]); ok {
-		if name, ok := config.GameModeName(config.GameMode(uint8(mode))); ok {
+	if mode, ok := nbtInt32Value(data["playerGameType"]); ok && mode >= 0 && mode <= int32(config.GameModeSpectator) {
+		if name, ok := config.GameModeName(config.GameMode(mode)); ok {
 			record.GameMode = name
 		}
 	}
@@ -618,7 +646,7 @@ func readAllVanillaPlayerData(worldDir string) ([]playerRecord, error) {
 	}
 	records := make([]playerRecord, 0, len(entries))
 	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".dat") {
+		if entry.IsDir() || entry.Type()&fs.ModeSymlink != 0 || !strings.HasSuffix(entry.Name(), ".dat") {
 			continue
 		}
 		rawUUID := strings.TrimSuffix(entry.Name(), ".dat")

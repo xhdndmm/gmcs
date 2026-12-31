@@ -162,6 +162,7 @@ func (d *structureData) evalLootTable(table *lootTableConfig, random *legacyRand
 }
 
 func chooseLootEntry(d *structureData, entries []lootEntryConfig, random *legacyRandom) (lootEntryConfig, bool) {
+	var eligible []lootEntryConfig
 	total := 0
 	for _, entry := range entries {
 		if !lootConditionsPass(entry.Conditions, random) {
@@ -171,16 +172,14 @@ func chooseLootEntry(d *structureData, entries []lootEntryConfig, random *legacy
 		if weight <= 0 {
 			weight = 1
 		}
+		eligible = append(eligible, entry)
 		total += weight
 	}
 	if total <= 0 {
 		return lootEntryConfig{}, false
 	}
 	roll := random.nextIntBounded(total)
-	for _, entry := range entries {
-		if !lootConditionsPass(entry.Conditions, random) {
-			continue
-		}
+	for _, entry := range eligible {
 		weight := entry.Weight
 		if weight <= 0 {
 			weight = 1

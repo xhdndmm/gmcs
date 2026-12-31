@@ -2905,7 +2905,15 @@ func (s *Server) addPandaOffspringMob(dim world.Dimension, x, y, z float64, main
 // 负数时按原版生成规则随机（主基因沿用既有 0–6 均匀分布，隐藏基因使用
 // Panda.Gene.getRandom 的 1/16 权重表）。configure 在 Add Entity/元数据包
 // 构造前执行，用于恢复肩乘鹦鹉等预配置状态。
+func (s *Server) addMobSpawnWithAdmit(dim world.Dimension, kind mobKind, x, y, z float64, size int, forceBaby bool, admit func() bool) *mob {
+	return s.addMobSpawnFull(dim, kind, x, y, z, size, forceBaby, -1, -1, nil, admit)
+}
+
 func (s *Server) addMobSpawnWithPandaGenes(dim world.Dimension, kind mobKind, x, y, z float64, size int, forceBaby bool, mainGene, hiddenGene int, configure func(*mob)) *mob {
+	return s.addMobSpawnFull(dim, kind, x, y, z, size, forceBaby, mainGene, hiddenGene, configure, nil)
+}
+
+func (s *Server) addMobSpawnFull(dim world.Dimension, kind mobKind, x, y, z float64, size int, forceBaby bool, mainGene, hiddenGene int, configure func(*mob), admit func() bool) *mob {
 	if kind >= mobKindCount {
 		return nil
 	}
@@ -3107,6 +3115,10 @@ func (s *Server) addMobSpawnWithPandaGenes(dim world.Dimension, kind mobKind, x,
 	packets = append(packets, mobMetadataPackets(m)...)
 	logID, logX, logY, logZ := m.ID, m.X, m.Y, m.Z
 	s.entityMu.Lock()
+	if admit != nil && !admit() {
+		s.entityMu.Unlock()
+		return nil
+	}
 	s.mobs[m.ID] = m
 	targets := s.markTrackedNearbyLocked(dim, x, z, nil, m.ID)
 	s.entityMu.Unlock()

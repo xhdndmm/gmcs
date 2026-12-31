@@ -118,7 +118,10 @@ func (s *Server) handleSetBlockCommand(player *session, source commandSource, ar
 // 与 /fill ... destroy 一致：方块本身走掉落表，容器内容物单独掉落到坐标中心；
 // 潜影盒则把内容写进掉落物品的 container 组件。
 func (s *Server) dropDestroyedBlockLoot(dim world.Dimension, breaker *session, x, y, z int, old uint16) {
-	held := breaker.inventory.Get(breaker.selectedHotbarSlot())
+	var held item.Stack
+	if breaker != nil {
+		held = breaker.inventory.Get(breaker.selectedHotbarSlot())
+	}
 	var shulkerDef *containerDef
 	if def, _, ok := s.containerForState(old); ok {
 		switch {

@@ -1157,6 +1157,7 @@ type mob struct {
 	// AllayPickupCooldown 是 Allay 投递物品后的拾取冷却 tick（避免它立刻
 	// 捡回自己刚放下的物品）。
 	AllayPickupCooldown int
+	AllaySearchCooldown int
 	// AllayTargetID 是 Allay 当前飞向的拾取目标（掉落物实体 ID，0 表示没有
 	// 目标）。只记实体 ID：位置每 tick 按 s.items 里的当前坐标重新读取，
 	// 目标消失/走远时按 ID 立即失效（见 allay_delivery.go）。
@@ -1599,6 +1600,7 @@ type mob struct {
 	Gossips                gossipContainer
 	LastGossipDecayTime    int64
 	LastVillagerGossipTime int64
+	GossipScanCooldown     int
 	// VillagerGossipName/Reputation/Ticks 是旧版单槽摘要字段，由 Gossips
 	// 同步维护，保留给既有测试与可观察状态。
 	VillagerGossipName       string
@@ -2231,6 +2233,7 @@ func (s *Server) tickFrame(players []*session, simulateEntities bool) {
 	// 兼容路径：旧的心脏生命实现可能登记待移除方块；1.21.11 的鸣骇者受击
 	// 只刷新裂纹计时，不会自动破坏心脏（见 creaking_heart.go）。
 	s.drainCreakingHeartBreaks()
+	s.flushPendingPaintingRefreshes()
 	// 延迟光照队列：按每帧 BFS 预算推进爆炸/批量修改的光照传播，并向
 	// 附近玩家补发 dirty chunk 的 Light Update（见 light_schedule.go）。
 	s.tickDeferredLight(players)
@@ -3218,6 +3221,7 @@ func (s *Server) tickMobs(players []*session) {
 	var copperPickups []pendingCopperPickup
 	var copperSources []pendingCopperSource
 	var copperDeliveries []pendingCopperDelivery
+	var copperScans []pendingCopperScan
 	// 铜傀儡完全氧化后的雕像转化在锁外写方块/广播，步骤同其它转化事件。
 	var copperStatues []pendingCopperGolemStatue
 	// 疣猪兽在主世界停留过久后转化为僵尸疣猪兽：锁内只排队，解锁后
@@ -4453,6 +4457,7 @@ func (s *Server) tickMobs(players []*session) {
 				copperPickups:        copperPickups,
 				copperSources:        copperSources,
 				copperDeliveries:     copperDeliveries,
+				copperScans:          copperScans,
 				zombieEggBreaks:      zombieEggBreaks,
 				endermanCarryChanges: endermanCarryChanges, endermanBlockPlaces: endermanBlockPlaces,
 			}
@@ -4478,6 +4483,7 @@ func (s *Server) tickMobs(players []*session) {
 			copperPickups = ctx.q.copperPickups
 			copperSources = ctx.q.copperSources
 			copperDeliveries = ctx.q.copperDeliveries
+			copperScans = ctx.q.copperScans
 			zombieEggBreaks = ctx.q.zombieEggBreaks
 			endermanCarryChanges = ctx.q.endermanCarryChanges
 			endermanBlockPlaces = ctx.q.endermanBlockPlaces
@@ -4531,6 +4537,9 @@ func (s *Server) tickMobs(players []*session) {
 	}
 	for _, delivery := range copperDeliveries {
 		s.deliverCopperHeld(delivery)
+	}
+	for _, scan := range copperScans {
+		s.resolveCopperScan(scan)
 	}
 	// Allay 到期投递：先在锁外尝试玩家物品栏（锁内只排队），再把未放下的
 	// 剩余物品生成到安全落点。

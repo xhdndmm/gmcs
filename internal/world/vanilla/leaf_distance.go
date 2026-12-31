@@ -274,7 +274,7 @@ func finishTreePlacementBitset(chunk *GeneratedChunk, world *featureWorld, lo, h
 			if !meta.isLeaf && !meta.isLog {
 				continue
 			}
-			d := min(int(meta.distance), nextDistance+1)
+			d := min(int(meta.distance), distance+1)
 			if d >= len(pending) {
 				continue
 			}
@@ -328,7 +328,7 @@ func finishTreePlacementMap(chunk *GeneratedChunk, world *featureWorld, lo, hi f
 			if !meta.isLeaf && !meta.isLog {
 				continue
 			}
-			d := min(int(meta.distance), nextDistance+1)
+			d := min(int(meta.distance), distance+1)
 			if d >= len(pending) {
 				continue
 			}

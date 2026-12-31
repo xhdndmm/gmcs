@@ -85,8 +85,10 @@ func (s *Server) handleDataCommand(player *session, source commandSource, argume
 		}
 		data := blockEntityData(entity)
 		if blockName, ok := s.blockNameOf(w.BlockAtNoLoad(x, y, z)); ok && registry.IsSignName(blockName) {
-			s.seedSignState(w, source.dim, [3]int{x, y, z})
-			state := signEditTableFor(s).get(signEditKey{dim: source.dim, pos: [3]int{x, y, z}})
+			state, found := signEditTableFor(s).getExisting(signEditKey{dim: source.dim, pos: [3]int{x, y, z}})
+			if !found {
+				state = signStateFromBlockEntity(entity)
+			}
 			data = signCommandData(entity, blockName, state)
 		}
 		path := ""
@@ -166,7 +168,16 @@ func commandDataPathLabel(path string) string {
 // commandDataLookup 支持 Compound 路径的逐级点访问；数组下标仍由
 // selectCommandData 在最终值上处理。未知/非 Compound 路径返回 false，
 // 不把解析失败伪装成空值。
+const maxCommandDataLookupDepth = 16
+
 func commandDataLookup(data commandData, path string) (string, bool) {
+	return commandDataLookupDepth(data, path, 0)
+}
+
+func commandDataLookupDepth(data commandData, path string, depth int) (string, bool) {
+	if depth > maxCommandDataLookupDepth {
+		return "", false
+	}
 	if value, ok := data.get(path); ok {
 		return value, true
 	}
@@ -182,12 +193,19 @@ func commandDataLookup(data commandData, path string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	return commandDataLookup(commandData{fields: commandDataMapFields(fields)}, child)
+	return commandDataLookupDepth(commandData{fields: commandDataMapFields(fields)}, child, depth+1)
 }
 
 // commandDataLookupPath 支持复合值逐级点访问和任意层级的数组下标，
 // 例如 profile.properties[0].value、Items[0].id、Pos[0]。
 func commandDataLookupPath(data commandData, path string) (string, bool, error) {
+	return commandDataLookupPathDepth(data, path, 0)
+}
+
+func commandDataLookupPathDepth(data commandData, path string, depth int) (string, bool, error) {
+	if depth > maxCommandDataLookupDepth {
+		return "", false, fmt.Errorf("路径嵌套过深（最大 %d 层）", maxCommandDataLookupDepth)
+	}
 	if value, ok := data.get(path); ok {
 		return value, true, nil
 	}
@@ -213,7 +231,7 @@ func commandDataLookupPath(data commandData, path string) (string, bool, error) 
 	if err != nil {
 		return "", false, nil
 	}
-	return commandDataLookupPath(commandData{fields: commandDataMapFields(fields)}, rest)
+	return commandDataLookupPathDepth(commandData{fields: commandDataMapFields(fields)}, rest, depth+1)
 }
 
 func parseDataPathSegment(path string) (key string, index int, rest string, err error) {

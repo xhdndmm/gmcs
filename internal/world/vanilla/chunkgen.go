@@ -520,10 +520,10 @@ func (r *Router) generateBaseChunkWithBeard(chunkX, chunkZ int, beard *Beardifie
 	if system != nil {
 		system.BuildSurface(chunk, biomes)
 	}
-	chunk.orderTerrainFluids(setting.CellWidth)
 	if err := r.carveChunk(chunk, sampler, biomes); err != nil {
 		return nil, nil, err
 	}
+	chunk.orderTerrainFluids(setting.CellWidth)
 	if setting.Name == "minecraft:nether" {
 		// 原版下界基岩顶位于噪声设置高度范围的最高一层（y=127）。
 		// 表面规则在部分列会留下净岩，这里按维度边界补齐；不改变 y<127 的洞穴。

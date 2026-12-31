@@ -201,7 +201,11 @@ type redstoneManager struct {
 	torchToggles      map[containerKey][]int64
 	redstoneTickCount int64
 	// movingPistons 是进行中的活塞移动动画（目标格 → 最终方块）；受 redstoneMu 保护。
-	movingPistons map[containerKey]*movingPistonBlock
+	movingPistons        map[containerKey]*movingPistonBlock
+	redstoneUpdateMu     sync.Mutex
+	redstoneUpdateActive bool
+	redstoneUpdateQueue  []containerKey
+	redstoneUpdateQueued map[containerKey]struct{}
 
 	// 幽匿（sculk）：传感器相位、尖啸者尖啸计时与尖啸警告等级，受
 	// sculkMu 保护（见 sculk.go）。

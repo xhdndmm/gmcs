@@ -36,6 +36,103 @@ type paintingFootprint struct {
 	x2, y2, z2 int
 }
 
+const (
+	maxPaintingsGlobal        = 4096
+	maxPaintingsPerChunk      = 64
+	maxPendingPaintingRefresh = 256
+)
+
+type paintingChunkKey struct {
+	dim world.Dimension
+	cx  int
+	cz  int
+}
+
+func paintingChunkKeyOf(p *paintingEntity) paintingChunkKey {
+	ax, _, az := paintingAnchor(p)
+	return paintingChunkKey{dim: p.Dim, cx: ax >> 4, cz: az >> 4}
+}
+
+func paintingFootprintsOverlap(a, b paintingFootprint) bool {
+	return a.x1 <= b.x2 && a.x2 >= b.x1 &&
+		a.y1 <= b.y2 && a.y2 >= b.y1 &&
+		a.z1 <= b.z2 && a.z2 >= b.z1
+}
+
+func (s *Server) addPaintingChunkIndexLocked(p *paintingEntity) {
+	if p == nil {
+		return
+	}
+	if s.paintingByChunk == nil {
+		s.paintingByChunk = make(map[paintingChunkKey]map[int32]struct{})
+	}
+	ck := paintingChunkKeyOf(p)
+	bucket := s.paintingByChunk[ck]
+	if bucket == nil {
+		bucket = make(map[int32]struct{})
+		s.paintingByChunk[ck] = bucket
+	}
+	bucket[p.ID] = struct{}{}
+}
+
+func (s *Server) removePaintingChunkIndexLocked(p *paintingEntity) {
+	if p == nil || len(s.paintingByChunk) == 0 {
+		return
+	}
+	ck := paintingChunkKeyOf(p)
+	bucket := s.paintingByChunk[ck]
+	if bucket == nil {
+		return
+	}
+	delete(bucket, p.ID)
+	if len(bucket) == 0 {
+		delete(s.paintingByChunk, ck)
+	}
+}
+
+func (s *Server) paintingCanInsertLocked(p *paintingEntity) bool {
+	if p == nil {
+		return false
+	}
+	if len(s.paintings) >= maxPaintingsGlobal {
+		return false
+	}
+	ck := paintingChunkKeyOf(p)
+	if len(s.paintingByChunk[ck]) >= maxPaintingsPerChunk {
+		return false
+	}
+	fp, ok := paintingFootprintFor(p)
+	if !ok {
+		return false
+	}
+	for dx := -1; dx <= 1; dx++ {
+		for dz := -1; dz <= 1; dz++ {
+			for id := range s.paintingByChunk[paintingChunkKey{dim: ck.dim, cx: ck.cx + dx, cz: ck.cz + dz}] {
+				existing := s.paintings[id]
+				if existing == nil || existing.Dim != p.Dim || existing.Direction != p.Direction {
+					continue
+				}
+				efp, ok := paintingFootprintFor(existing)
+				if ok && paintingFootprintsOverlap(fp, efp) {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+func (s *Server) paintingFootprintProtected(player *session, dim world.Dimension, fp paintingFootprint) bool {
+	for x := fp.x1; x <= fp.x2; x++ {
+		for z := fp.z1; z <= fp.z2; z++ {
+			if s.spawnProtected(player, x, z) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // paintingAnchor 返回画锚点方块坐标。
 func paintingAnchor(p *paintingEntity) (x, y, z int) {
 	return int(math.Floor(p.X)), int(math.Floor(p.Y)), int(math.Floor(p.Z))
@@ -364,6 +461,8 @@ func (s *Server) choosePaintingVariant(w *world.World, x, y, z int, direction by
 // tryPlacePainting 处理画物品右键：在点击面的相邻方块放置画。
 func (s *Server) tryPlacePainting(player *session, w *world.World, dim world.Dimension, use protocol.UseItemOn, clicked uint16) bool {
 	if s.paintingTypeID == 0 || player == nil || w == nil || player.isDead() ||
+		player.gameModeID() == uint8(config.GameModeAdventure) ||
+		player.gameModeID() == uint8(config.GameModeSpectator) ||
 		use.Direction < 2 || use.Direction > 5 {
 		return false
 	}
@@ -372,6 +471,9 @@ func (s *Server) tryPlacePainting(player *session, w *world.World, dim world.Dim
 	}
 	offset := blockFaceOffsets[use.Direction]
 	x, y, z := use.X+offset[0], use.Y+offset[1], use.Z+offset[2]
+	if s.spawnProtected(player, use.X, use.Z) || s.spawnProtected(player, x, z) {
+		return false
+	}
 	if _, ok := world.SectionIndex(y); !ok {
 		return false
 	}
@@ -384,13 +486,21 @@ func (s *Server) tryPlacePainting(player *session, w *world.World, dim world.Dim
 		X: float64(x) + 0.5, Y: float64(y) + 0.5, Z: float64(z) + 0.5,
 		Direction: byte(use.Direction), Variant: variant,
 	}
+	if fp, ok := paintingFootprintFor(p); !ok || s.paintingFootprintProtected(player, dim, fp) {
+		return false
+	}
 	packets := s.paintingPackets(p)
 	soundX, soundY, soundZ := paintingCenter(p)
 	s.entityMu.Lock()
+	if !s.paintingCanInsertLocked(p) {
+		s.entityMu.Unlock()
+		return false
+	}
 	if s.paintings == nil {
 		s.paintings = make(map[int32]*paintingEntity)
 	}
 	s.paintings[p.ID] = p
+	s.addPaintingChunkIndexLocked(p)
 	targets := s.markTrackedNearbyLocked(dim, soundX, soundZ, player, p.ID)
 	s.entityMu.Unlock()
 	for _, packet := range packets {
@@ -453,6 +563,38 @@ func (s *Server) finishPaintingRemoval(p *paintingEntity, player *session) {
 
 // refreshPaintingsAt 在方块变化后复核受影响画是否仍有完整空间与支撑。
 // 仅检查占位或支撑墙命中的画，避免每次方块更新扫描全部实体。
+func (s *Server) queuePendingPaintingRefresh(dim world.Dimension, x, y, z int) {
+	key := containerKey{dim: dim, x: x, y: y, z: z}
+	s.pendingPaintingMu.Lock()
+	if len(s.pendingPaintingRefreshes) < maxPendingPaintingRefresh {
+		dup := false
+		for _, existing := range s.pendingPaintingRefreshes {
+			if existing == key {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			s.pendingPaintingRefreshes = append(s.pendingPaintingRefreshes, key)
+		}
+	}
+	s.pendingPaintingMu.Unlock()
+}
+
+func (s *Server) flushPendingPaintingRefreshes() {
+	s.pendingPaintingMu.Lock()
+	if len(s.pendingPaintingRefreshes) == 0 {
+		s.pendingPaintingMu.Unlock()
+		return
+	}
+	pending := s.pendingPaintingRefreshes
+	s.pendingPaintingRefreshes = nil
+	s.pendingPaintingMu.Unlock()
+	for _, key := range pending {
+		s.refreshPaintingsAt(key.dim, key.x, key.y, key.z)
+	}
+}
+
 func (s *Server) refreshPaintingsAt(dim world.Dimension, x, y, z int) {
 	w := s.worldFor(dim)
 	if w == nil {
@@ -460,39 +602,63 @@ func (s *Server) refreshPaintingsAt(dim world.Dimension, x, y, z int) {
 	}
 	var removed []*paintingEntity
 	// broadcastBlockUpdate 可能由持有 entityMu 的路径调用（例如合唱花
-	// setChorusBlock）；这里不能阻塞等待同一把锁。拿不到锁时跳过本次同步
-	// 复核，避免实体 tick 与方块更新互锁；下一次非嵌套方块更新会再次检查。
+	// setChorusBlock）；这里不能阻塞等待同一把锁。拿不到锁时写入延迟队列，
+	// 在本 tick 解锁后统一复核。
 	if !s.entityMu.TryLock() {
+		s.queuePendingPaintingRefresh(dim, x, y, z)
 		return
 	}
-	for id, p := range s.paintings {
+	checkPainting := func(id int32, p *paintingEntity) {
 		if p == nil || p.Dim != dim {
-			continue
+			return
 		}
 		footprint, ok := paintingFootprintFor(p)
 		if !ok {
 			delete(s.paintings, id)
+			s.removePaintingChunkIndexLocked(p)
 			removed = append(removed, p)
-			continue
+			return
 		}
 		normal := blockFaceOffsets[p.Direction]
 		inSpace := x >= footprint.x1 && x <= footprint.x2 &&
 			y >= footprint.y1 && y <= footprint.y2 &&
 			z >= footprint.z1 && z <= footprint.z2
-		// 支撑格 = 占位格 - normal（向墙内一格）；从被移除的支撑格反推
-		// 占位格应加回 normal。
 		supportX, supportZ := x+normal[0], z+normal[2]
 		inSupport := supportX >= footprint.x1 && supportX <= footprint.x2 &&
 			y >= footprint.y1 && y <= footprint.y2 &&
 			supportZ >= footprint.z1 && supportZ <= footprint.z2
 		if !inSpace && !inSupport {
-			continue
+			return
 		}
 		if paintingSpaceValid(w, p, false) {
-			continue
+			return
 		}
 		delete(s.paintings, id)
+		s.removePaintingChunkIndexLocked(p)
 		removed = append(removed, p)
+	}
+	if len(s.paintingByChunk) > 0 {
+		cx, cz := x>>4, z>>4
+		checked := [5]paintingChunkKey{
+			{dim: dim, cx: cx, cz: cz},
+			{dim: dim, cx: cx - 1, cz: cz},
+			{dim: dim, cx: cx + 1, cz: cz},
+			{dim: dim, cx: cx, cz: cz - 1},
+			{dim: dim, cx: cx, cz: cz + 1},
+		}
+		var candidateIDs []int32
+		for _, ck := range checked {
+			for id := range s.paintingByChunk[ck] {
+				candidateIDs = append(candidateIDs, id)
+			}
+		}
+		for _, id := range candidateIDs {
+			checkPainting(id, s.paintings[id])
+		}
+	} else {
+		for id, p := range s.paintings {
+			checkPainting(id, p)
+		}
 	}
 	s.entityMu.Unlock()
 	for _, p := range removed {
@@ -502,6 +668,11 @@ func (s *Server) refreshPaintingsAt(dim world.Dimension, x, y, z int) {
 
 // tryAttackPainting 处理攻击画：掉落画物品并删除实体。
 func (s *Server) tryAttackPainting(player *session, targetID int32) bool {
+	if player == nil || player.isDead() ||
+		player.gameModeID() == uint8(config.GameModeAdventure) ||
+		player.gameModeID() == uint8(config.GameModeSpectator) {
+		return false
+	}
 	px, py, pz, _, _ := player.playerPosition()
 	s.entityMu.Lock()
 	p := s.paintings[targetID]
@@ -510,7 +681,17 @@ func (s *Server) tryAttackPainting(player *session, targetID int32) bool {
 		s.entityMu.Unlock()
 		return false
 	}
+	ax, _, az := paintingAnchor(p)
+	if s.spawnProtected(player, ax, az) {
+		s.entityMu.Unlock()
+		return false
+	}
+	if fp, ok := paintingFootprintFor(p); ok && s.paintingFootprintProtected(player, p.Dim, fp) {
+		s.entityMu.Unlock()
+		return false
+	}
 	delete(s.paintings, targetID)
+	s.removePaintingChunkIndexLocked(p)
 	s.entityMu.Unlock()
 	s.finishPaintingRemoval(p, player)
 	return true

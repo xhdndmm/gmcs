@@ -229,7 +229,7 @@ func (s *Server) refreshBarsAt(dim world.Dimension, w *world.World, pos [3]int) 
 		if !ok {
 			return
 		}
-		if w.SetBlock(pos[0], pos[1], pos[2], next) {
+		if w.SetBlockLoaded(pos[0], pos[1], pos[2], next) {
 			s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))
 		}
 		return
@@ -261,7 +261,7 @@ func (s *Server) refreshBarsAt(dim world.Dimension, w *world.World, pos [3]int) 
 	if !ok {
 		return
 	}
-	if w.SetBlock(pos[0], pos[1], pos[2], next) {
+	if w.SetBlockLoaded(pos[0], pos[1], pos[2], next) {
 		s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))
 	}
 }

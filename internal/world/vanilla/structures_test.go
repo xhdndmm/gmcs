@@ -512,10 +512,14 @@ func TestGeneratedBlockEntityParsesSpawnerAndSign(t *testing.T) {
 }
 
 func TestRotateSurfaceBlockDirections(t *testing.T) {
-	state := SurfaceBlock{Name: "minecraft:oak_stairs", Properties: map[string]string{"facing": "north", "hinge": "left"}}
+	state := SurfaceBlock{Name: "minecraft:oak_door", Properties: map[string]string{"facing": "north", "hinge": "left"}}
 	rotated := rotateSurfaceBlock(state, rotateClockwise90, false)
-	if rotated.Properties["facing"] != "east" || rotated.Properties["hinge"] != "right" {
+	if rotated.Properties["facing"] != "east" || rotated.Properties["hinge"] != "left" {
 		t.Fatalf("rotated = %+v", rotated.Properties)
+	}
+	mirrored := rotateSurfaceBlock(state, rotateNone, true)
+	if mirrored.Properties["hinge"] != "right" {
+		t.Fatalf("mirrored = %+v", mirrored.Properties)
 	}
 	axis := rotateSurfaceBlock(SurfaceBlock{Name: "minecraft:oak_log", Properties: map[string]string{"axis": "x"}}, rotateClockwise90, false)
 	if axis.Properties["axis"] != "z" {

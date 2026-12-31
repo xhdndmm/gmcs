@@ -165,11 +165,19 @@ func TestPlayerAttributePersistenceRejectsNonFiniteValues(t *testing.T) {
 		{ID: "nan", Amount: math.NaN(), Operation: attributeAdd},
 		{ID: "inf", Amount: math.Inf(1), Operation: attributeMultiplyTotal},
 	} {
-		if err := player.addAttributeModifier(attrAttackDamage, modifier); err != nil {
-			t.Fatalf("添加修饰符 %q 失败：%v", modifier.ID, err)
+		if err := player.addAttributeModifier(attrAttackDamage, modifier); err == nil {
+			t.Fatalf("非有限修饰符 %q 应被 addAttributeModifier 拒绝", modifier.ID)
 		}
 	}
 	record := playerRecordFromSession(player)
+	for i := range record.Attributes {
+		if record.Attributes[i].ID == "attack_damage" {
+			record.Attributes[i].Modifiers = append(record.Attributes[i].Modifiers,
+				storedAttributeModifier{ID: "nan", Amount: math.NaN(), Operation: "add_value"},
+				storedAttributeModifier{ID: "inf", Amount: math.Inf(1), Operation: "add_multiplied_total"},
+			)
+		}
+	}
 	sanitizePlayerRecord(&record)
 	if len(record.Attributes) != 1 || record.Attributes[0].ID != "attack_damage" {
 		t.Fatalf("清理后的属性 = %+v, want 仅 attack_damage", record.Attributes)
