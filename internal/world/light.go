@@ -1273,7 +1273,6 @@ func (w *World) seedChunkBoundaryLight(chunk *Chunk) {
 		return
 	}
 	updater := acquireLightUpdater(w, pos, chunk)
-	defer releaseLightUpdater(updater)
 	for index, neighbor := range neighbors {
 		if neighbor == nil {
 			continue
