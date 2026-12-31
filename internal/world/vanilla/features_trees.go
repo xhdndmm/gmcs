@@ -1203,13 +1203,33 @@ func oreTargetPlaceAllowed(random *legacyRandom, discard float32, world *feature
 }
 
 func (w *featureWorld) HasAirExposure(x, y, z int) bool {
-	neighbors := [...][3]int{{x + 1, y, z}, {x - 1, y, z}, {x, y + 1, z}, {x, y - 1, z}, {x, y, z + 1}, {x, y, z - 1}}
-	for _, neighbor := range neighbors {
-		if !w.InRange(neighbor[0], neighbor[1], neighbor[2]) {
-			continue
+	if w.InRange(x+1, y, z) {
+		if id := w.BlockIDAt(x+1, y, z); id == blockIDAir || id == blockIDCaveAir || id == blockIDVoidAir {
+			return true
 		}
-		id := w.BlockIDAt(neighbor[0], neighbor[1], neighbor[2])
-		if id == blockIDAir || id == blockIDCaveAir || id == blockIDVoidAir {
+	}
+	if w.InRange(x-1, y, z) {
+		if id := w.BlockIDAt(x-1, y, z); id == blockIDAir || id == blockIDCaveAir || id == blockIDVoidAir {
+			return true
+		}
+	}
+	if w.InRange(x, y+1, z) {
+		if id := w.BlockIDAt(x, y+1, z); id == blockIDAir || id == blockIDCaveAir || id == blockIDVoidAir {
+			return true
+		}
+	}
+	if w.InRange(x, y-1, z) {
+		if id := w.BlockIDAt(x, y-1, z); id == blockIDAir || id == blockIDCaveAir || id == blockIDVoidAir {
+			return true
+		}
+	}
+	if w.InRange(x, y, z+1) {
+		if id := w.BlockIDAt(x, y, z+1); id == blockIDAir || id == blockIDCaveAir || id == blockIDVoidAir {
+			return true
+		}
+	}
+	if w.InRange(x, y, z-1) {
+		if id := w.BlockIDAt(x, y, z-1); id == blockIDAir || id == blockIDCaveAir || id == blockIDVoidAir {
 			return true
 		}
 	}

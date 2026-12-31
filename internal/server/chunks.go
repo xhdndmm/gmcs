@@ -162,9 +162,7 @@ func (s *session) syncChunks(centerX, centerZ int) error {
 
 	// 按由近到远的环序收集尚未发送的区块：单次持锁 + O(radius²) 环周遍历
 	// （保持与原三重循环完全一致的顺序，同时把锁次数从 O(radius²) 降为 1）。
-	// 预留外圈预取容量，避免后续追加 radius+1 环带时重新分配并拷贝切片。
-	outer := radius + 1
-	missing := make([]world.ChunkPos, 0, (2*outer+1)*(2*outer+1))
+	missing := make([]world.ChunkPos, 0, (2*radius+3)*(2*radius+3))
 	s.chunkMu.Lock()
 	if _, ok := s.sentChunks[world.ChunkPos{X: centerX, Z: centerZ}]; !ok {
 		missing = append(missing, world.ChunkPos{X: centerX, Z: centerZ})
@@ -203,6 +201,7 @@ func (s *session) syncChunks(centerX, centerZ int) error {
 	}
 	// 预取范围包含视距外多一圈，玩家跨区块时新环带已在后台生成。
 	prefetchPositions := missing
+	outer := radius + 1
 	for dx := -outer; dx <= outer; dx++ {
 		if absInt(dx) == outer {
 			for dz := -outer; dz <= outer; dz++ {
@@ -409,11 +408,10 @@ func (s *session) streamChunks(gen uint64, dim world.Dimension) {
 	sentInWindow := 0
 	aheadBuf := make([]world.ChunkPos, 0, 32)
 	prefetchCountdown := 0
-	var priorityBuf [1]world.ChunkPos
-	var throttleTimer *time.Timer
+	var rateTimer *time.Timer
 	defer func() {
-		if throttleTimer != nil {
-			throttleTimer.Stop()
+		if rateTimer != nil {
+			rateTimer.Stop()
 		}
 	}()
 	for {
@@ -422,40 +420,29 @@ func (s *session) streamChunks(gen uint64, dim world.Dimension) {
 			return
 		default:
 		}
-		var pos world.ChunkPos
-		found := false
 		s.chunkMu.Lock()
-		if s.chunkQueueHead >= len(s.chunkQueue) {
-			s.chunkQueue = s.chunkQueue[:0]
-			s.chunkQueueHead = 0
-			s.chunkStreamActive = false
-			cleared = true
-			s.chunkMu.Unlock()
-			return
-		}
-		if gen != s.chunkStreamGen || dim != s.chunkStreamDim {
-			gen = s.chunkStreamGen
-			dim = s.chunkStreamDim
-			gameWorld = s.server.worldFor(dim)
-			prefetchCountdown = 0
-		}
-		for s.chunkQueueHead < len(s.chunkQueue) {
-			candidate := s.chunkQueue[s.chunkQueueHead]
-			s.chunkQueueHead++
-			if _, alreadySent := s.sentChunks[candidate]; alreadySent {
-				continue
+		var pos world.ChunkPos
+		alreadySent := false
+		for {
+			if s.chunkQueueHead >= len(s.chunkQueue) {
+				s.chunkQueue = s.chunkQueue[:0]
+				s.chunkQueueHead = 0
+				s.chunkStreamActive = false
+				cleared = true
+				s.chunkMu.Unlock()
+				return
 			}
-			pos = candidate
-			found = true
-			break
-		}
-		if !found {
-			s.chunkQueue = s.chunkQueue[:0]
-			s.chunkQueueHead = 0
-			s.chunkStreamActive = false
-			cleared = true
-			s.chunkMu.Unlock()
-			return
+			if gen != s.chunkStreamGen || dim != s.chunkStreamDim {
+				gen = s.chunkStreamGen
+				dim = s.chunkStreamDim
+				gameWorld = s.server.worldFor(dim)
+				prefetchCountdown = 0
+			}
+			pos = s.chunkQueue[s.chunkQueueHead]
+			s.chunkQueueHead++
+			if _, alreadySent = s.sentChunks[pos]; !alreadySent {
+				break
+			}
 		}
 		aheadBuf = aheadBuf[:0]
 		if prefetchCountdown <= 0 {
@@ -471,11 +458,13 @@ func (s *session) streamChunks(gen uint64, dim world.Dimension) {
 		}
 		s.chunkMu.Unlock()
 
-		priorityBuf[0] = pos
-		gameWorld.PrefetchPriority(priorityBuf[:])
 		if len(aheadBuf) > 0 {
 			gameWorld.Prefetch(aheadBuf)
 		}
+		// 当前要发送的区块高于后续远景预取，避免它排在旧队列尾部。
+		var prioPos [1]world.ChunkPos
+		prioPos[0] = pos
+		gameWorld.PrefetchPriority(prioPos[:])
 		chunk, err := gameWorld.Chunk(pos.X, pos.Z)
 		if err != nil {
 			return
@@ -539,19 +528,13 @@ func (s *session) streamChunks(gen uint64, dim world.Dimension) {
 		}
 		if perWindow > 0 && sentInWindow >= perWindow {
 			if wait := 50*time.Millisecond - time.Since(windowStart); wait > 0 {
-				if throttleTimer == nil {
-					throttleTimer = time.NewTimer(wait)
+				if rateTimer == nil {
+					rateTimer = time.NewTimer(wait)
 				} else {
-					if !throttleTimer.Stop() {
-						select {
-						case <-throttleTimer.C:
-						default:
-						}
-					}
-					throttleTimer.Reset(wait)
+					rateTimer.Reset(wait)
 				}
 				select {
-				case <-throttleTimer.C:
+				case <-rateTimer.C:
 				case <-s.chunkStop:
 					return
 				}
@@ -1019,13 +1002,11 @@ func (s *Server) releaseChunkCaches(dim world.Dimension, unloaded []world.ChunkP
 	if len(unloaded) == 0 {
 		return
 	}
-	chunks := unloadedChunkSet(unloaded)
-	open := s.openContainerKeySet()
 	s.dropHoppersInChunks(dim, unloaded)
-	s.dropFurnacesInChunkSet(dim, chunks, open)
-	s.dropBrewingsInChunkSet(dim, chunks, open)
-	s.dropCompostersInChunkSet(dim, chunks)
-	s.dropBlockTicksInChunkSet(dim, chunks)
+	s.dropFurnacesInChunks(dim, unloaded)
+	s.dropBrewingsInChunks(dim, unloaded)
+	s.dropCompostersInChunks(dim, unloaded)
+	s.dropBlockTicksInChunks(dim, unloaded)
 	s.dropFarmBlocksInChunks(dim, unloaded)
 	s.dropLightningRodsInChunks(dim, unloaded)
 	s.evictChunkPackets(dim, unloaded)
@@ -1045,20 +1026,6 @@ func unloadedChunkSet(unloaded []world.ChunkPos) map[[2]int]struct{} {
 	return keys
 }
 
-// openContainerKeySet 快照当前打开的容器键集合，供多个 drop* 复用并保持锁顺序。
-func (s *Server) openContainerKeySet() map[containerKey]struct{} {
-	s.containerMu.Lock()
-	defer s.containerMu.Unlock()
-	if len(s.containers) == 0 {
-		return nil
-	}
-	open := make(map[containerKey]struct{}, len(s.containers))
-	for key := range s.containers {
-		open[key] = struct{}{}
-	}
-	return open
-}
-
 // dropFurnacesInChunks 丢弃已卸载区块的熔炉运行时状态。状态在每次变化时
 // 已写回方块实体并随脏区块保存；保留缓存会让 tickFurnaces 通过写回路径
 // 重新加载区块（与漏斗同理）。仍被玩家打开的容器不丢弃。
@@ -1066,10 +1033,20 @@ func (s *Server) dropFurnacesInChunks(dim world.Dimension, unloaded []world.Chun
 	if len(unloaded) == 0 {
 		return
 	}
-	s.dropFurnacesInChunkSet(dim, unloadedChunkSet(unloaded), s.openContainerKeySet())
-}
-
-func (s *Server) dropFurnacesInChunkSet(dim world.Dimension, chunks map[[2]int]struct{}, open map[containerKey]struct{}) {
+	s.furnaceMu.Lock()
+	empty := len(s.furnaces) == 0
+	s.furnaceMu.Unlock()
+	if empty {
+		return
+	}
+	chunks := unloadedChunkSet(unloaded)
+	// 先快照打开的容器，避免持有 furnaceMu 时再取 containerMu（锁顺序）。
+	s.containerMu.Lock()
+	open := make(map[containerKey]struct{}, len(s.containers))
+	for key := range s.containers {
+		open[key] = struct{}{}
+	}
+	s.containerMu.Unlock()
 	s.furnaceMu.Lock()
 	for key := range s.furnaces {
 		if key.dim != dim {
@@ -1091,10 +1068,19 @@ func (s *Server) dropBrewingsInChunks(dim world.Dimension, unloaded []world.Chun
 	if len(unloaded) == 0 {
 		return
 	}
-	s.dropBrewingsInChunkSet(dim, unloadedChunkSet(unloaded), s.openContainerKeySet())
-}
-
-func (s *Server) dropBrewingsInChunkSet(dim world.Dimension, chunks map[[2]int]struct{}, open map[containerKey]struct{}) {
+	s.brewingMu.Lock()
+	empty := len(s.brewings) == 0
+	s.brewingMu.Unlock()
+	if empty {
+		return
+	}
+	chunks := unloadedChunkSet(unloaded)
+	s.containerMu.Lock()
+	open := make(map[containerKey]struct{}, len(s.containers))
+	for key := range s.containers {
+		open[key] = struct{}{}
+	}
+	s.containerMu.Unlock()
 	s.brewingMu.Lock()
 	for key := range s.brewings {
 		if key.dim != dim {
@@ -1117,11 +1103,12 @@ func (s *Server) dropCompostersInChunks(dim world.Dimension, unloaded []world.Ch
 	if len(unloaded) == 0 {
 		return
 	}
-	s.dropCompostersInChunkSet(dim, unloadedChunkSet(unloaded))
-}
-
-func (s *Server) dropCompostersInChunkSet(dim world.Dimension, chunks map[[2]int]struct{}) {
 	s.composterMu.Lock()
+	if len(s.composterDue) == 0 {
+		s.composterMu.Unlock()
+		return
+	}
+	chunks := unloadedChunkSet(unloaded)
 	for key := range s.composterDue {
 		if key.dim != dim {
 			continue
@@ -1140,10 +1127,7 @@ func (s *Server) dropBlockTicksInChunks(dim world.Dimension, unloaded []world.Ch
 	if len(unloaded) == 0 {
 		return
 	}
-	s.dropBlockTicksInChunkSet(dim, unloadedChunkSet(unloaded))
-}
-
-func (s *Server) dropBlockTicksInChunkSet(dim world.Dimension, chunks map[[2]int]struct{}) {
+	chunks := unloadedChunkSet(unloaded)
 	inChunk := func(key containerKey) bool {
 		if key.dim != dim {
 			return false

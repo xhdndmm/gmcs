@@ -564,6 +564,11 @@ func (s *Server) fireFluidTick(key scheduledTickKey) {
 // updateFluidsAround 在方块变更后通知 1 环邻域内的流体（原版 neighbor 更新：
 // LiquidBlock.neighborChanged 的 shouldSpreadLiquid 判定 + updateShape 的
 // 源方块重调度），可能的变化由随后的计划刻处理。
+var (
+	soulSoilStateID, soulSoilStateOK = registry.BlockStateIDs["minecraft:soul_soil"]
+	blueIceStateID, blueIceStateOK   = registry.BlockStateIDs["minecraft:blue_ice"]
+)
+
 func (s *Server) updateFluidsAround(dim world.Dimension, x, y, z int) {
 	w := s.worldFor(dim)
 	if w == nil {
@@ -573,11 +578,15 @@ func (s *Server) updateFluidsAround(dim world.Dimension, x, y, z int) {
 		{x, y, z},
 		{x + 1, y, z}, {x - 1, y, z}, {x, y + 1, z}, {x, y - 1, z}, {x, y, z + 1}, {x, y, z - 1},
 	}
-	for _, candidate := range candidates {
+	var neighborStates [6]uint16
+	for i, candidate := range candidates {
 		if _, ok := world.SectionIndex(candidate[1]); !ok {
 			continue
 		}
 		state := w.BlockAtNoLoad(candidate[0], candidate[1], candidate[2])
+		if i > 0 {
+			neighborStates[i-1] = state
+		}
 		info, ok := fluidInfoOf(state)
 		if !ok {
 			continue
@@ -589,12 +598,11 @@ func (s *Server) updateFluidsAround(dim world.Dimension, x, y, z int) {
 	}
 	// 水被移除/更新后，六个邻接的珊瑚需要重新检查是否脱水（原版
 	// CoralBlock.updateShape 的邻居通知路径）。
-	for _, neighbor := range candidates[1:] {
+	for i, neighbor := range candidates[1:] {
 		if _, ok := world.SectionIndex(neighbor[1]); !ok {
 			continue
 		}
-		state := w.BlockAtNoLoad(neighbor[0], neighbor[1], neighbor[2])
-		s.scheduleCoralDeathIfNeeded(dim, w, neighbor[0], neighbor[1], neighbor[2], state)
+		s.scheduleCoralDeathIfNeeded(dim, w, neighbor[0], neighbor[1], neighbor[2], neighborStates[i])
 	}
 }
 
@@ -616,7 +624,10 @@ func (s *Server) fluidShouldSpread(w *world.World, dim world.Dimension, pos [3]i
 	}
 	soulSoilBelow := false
 	if _, ok := world.SectionIndex(pos[1] - 1); ok {
-		if name, ok := s.blockNameOf(w.BlockAtNoLoad(pos[0], pos[1]-1, pos[2])); ok && name == "minecraft:soul_soil" {
+		belowState := w.BlockAtNoLoad(pos[0], pos[1]-1, pos[2])
+		if soulSoilStateOK {
+			soulSoilBelow = belowState == soulSoilStateID
+		} else if name, ok := s.blockNameOf(belowState); ok && name == "minecraft:soul_soil" {
 			soulSoilBelow = true
 		}
 	}
@@ -637,7 +648,13 @@ func (s *Server) fluidShouldSpread(w *world.World, dim world.Dimension, pos [3]i
 			return false
 		}
 		if soulSoilBelow {
-			if name, ok := s.blockNameOf(candidateState); ok && name == "minecraft:blue_ice" {
+			isBlueIce := false
+			if blueIceStateOK {
+				isBlueIce = candidateState == blueIceStateID
+			} else if name, ok := s.blockNameOf(candidateState); ok && name == "minecraft:blue_ice" {
+				isBlueIce = true
+			}
+			if isBlueIce {
 				if !s.setFluidBlock(w, dim, pos, "minecraft:basalt") {
 					return true
 				}
@@ -1106,6 +1123,9 @@ func (c *fluidSpreadContext) isHole(pos [3]int) bool {
 // 找不到物品的方块（火、红石线等）保持静默，避免生成错误物品。
 func (s *Server) dropFluidReplacedBlock(dim world.Dimension, pos [3]int, targetState uint16) {
 	if targetState == world.AirBlock || isWaterState(targetState) || isLavaState(targetState) {
+		return
+	}
+	if int(targetState) < len(fluidReplaceableStateTable) && !fluidReplaceableStateTable[targetState] {
 		return
 	}
 	name, ok := s.blockNameOf(targetState)

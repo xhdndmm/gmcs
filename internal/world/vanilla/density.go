@@ -56,6 +56,7 @@ type Evaluator struct {
 	cache2DCount  int
 	onceSlots     []onceSlotEntry
 	cellFast      [256]cellFastEntry
+	cornerFast    [1024]cornerFastEntry
 	finalDensity  *Node
 	columns       map[columnKey]float64
 	flatColumns   map[columnKey]float64
@@ -100,6 +101,13 @@ type cellFastEntry struct {
 	x, y, z int
 	gen     uint32
 	corners [2][2][2]float64
+}
+
+type cornerFastEntry struct {
+	node    *Node
+	x, y, z int
+	gen     uint32
+	value   float64
 }
 
 // flatCacheCell 是原版 FlatCache（euu$g）的采样网格：QuartPos 固定的 4 格。
@@ -232,6 +240,7 @@ func (e *Evaluator) ResetInterpolationCache() {
 		clear(e.cache2DBuf)
 		clear(e.onceSlots)
 		clear(e.cellFast[:])
+		clear(e.cornerFast[:])
 	}
 	// 回退 map 仅在非空时清空（正常路由全部走槽位数组，map 为空，零开销）。
 	if len(e.corners) > 0 {
@@ -350,12 +359,31 @@ func (e *Evaluator) Evaluate(node *Node, ctx Context) float64 {
 		return math.Min(e.Evaluate(node.Children[0], ctx), e.Evaluate(node.Children[1], ctx))
 	case nodeMax:
 		return math.Max(e.Evaluate(node.Children[0], ctx), e.Evaluate(node.Children[1], ctx))
-	case nodeAbs, nodeSquare, nodeCube, nodeHalfNegative, nodeQuarterNegative, nodeInvert, nodeSqueeze:
-		v, err := mappedValue(kind, e.child(node, 0, ctx))
-		if err != nil {
-			return e.recordError(err)
+	case nodeAbs:
+		return math.Abs(e.Evaluate(node.Children[0], ctx))
+	case nodeSquare:
+		v := e.Evaluate(node.Children[0], ctx)
+		return v * v
+	case nodeCube:
+		v := e.Evaluate(node.Children[0], ctx)
+		return v * v * v
+	case nodeHalfNegative:
+		v := e.Evaluate(node.Children[0], ctx)
+		if v > 0 {
+			return v
 		}
-		return v
+		return v * 0.5
+	case nodeQuarterNegative:
+		v := e.Evaluate(node.Children[0], ctx)
+		if v > 0 {
+			return v
+		}
+		return v * 0.25
+	case nodeInvert:
+		return 1 / e.Evaluate(node.Children[0], ctx)
+	case nodeSqueeze:
+		clamped := clampValue(e.Evaluate(node.Children[0], ctx), -1, 1)
+		return clamped/2 - clamped*clamped*clamped/24
 	case nodeClamp:
 		return clampValue(e.Evaluate(node.Children[0], ctx), node.Min, node.Max)
 	case nodeYClampedGradient:
@@ -686,13 +714,16 @@ func (e *Evaluator) cellCornersPtr(node *Node, cellX, cellY, cellZ int) *[2][2][
 	key := cellKey{node: node, x: cellX, y: cellY, z: cellZ}
 	corners, ok := e.cells[key]
 	if !ok {
-		for ix := 0; ix < 2; ix++ {
-			for iy := 0; iy < 2; iy++ {
-				for iz := 0; iz < 2; iz++ {
-					corners[ix][iy][iz] = e.cornerValue(node, cellX+ix*e.cellWidth, cellY+iy*e.cellHeight, cellZ+iz*e.cellWidth)
-				}
-			}
-		}
+		cw := e.cellWidth
+		ch := e.cellHeight
+		corners[0][0][0] = e.cornerValue(node, cellX, cellY, cellZ)
+		corners[0][0][1] = e.cornerValue(node, cellX, cellY, cellZ+cw)
+		corners[0][1][0] = e.cornerValue(node, cellX, cellY+ch, cellZ)
+		corners[0][1][1] = e.cornerValue(node, cellX, cellY+ch, cellZ+cw)
+		corners[1][0][0] = e.cornerValue(node, cellX+cw, cellY, cellZ)
+		corners[1][0][1] = e.cornerValue(node, cellX+cw, cellY, cellZ+cw)
+		corners[1][1][0] = e.cornerValue(node, cellX+cw, cellY+ch, cellZ)
+		corners[1][1][1] = e.cornerValue(node, cellX+cw, cellY+ch, cellZ+cw)
 		e.cells[key] = corners
 	}
 	entry.node = node
@@ -707,12 +738,19 @@ func (e *Evaluator) cellCornersPtr(node *Node, cellX, cellY, cellZ int) *[2][2][
 // cornerValue 取 interpolated 子节点在某个格点上的值，并按（节点, 坐标）缓存。
 // 相邻单元格共享角点，缓存后每区块每个节点的 lattice 只算一次。
 func (e *Evaluator) cornerValue(node *Node, x, y, z int) float64 {
+	slot := (int(node.GridSlot)*31 ^ (x >> 2) ^ ((y >> 3) * 17) ^ ((z >> 2) * 5)) & 1023
+	fast := &e.cornerFast[slot]
+	if fast.gen == e.cacheGen && fast.node == node && fast.x == x && fast.y == y && fast.z == z {
+		return fast.value
+	}
 	key := cornerKey{node: node, x: x, y: y, z: z}
 	if value, ok := e.corners[key]; ok {
+		*fast = cornerFastEntry{node: node, x: x, y: y, z: z, gen: e.cacheGen, value: value}
 		return value
 	}
 	value := e.child(node, 0, Context{X: x, Y: y, Z: z})
 	e.corners[key] = value
+	*fast = cornerFastEntry{node: node, x: x, y: y, z: z, gen: e.cacheGen, value: value}
 	return value
 }
 

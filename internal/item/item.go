@@ -587,9 +587,11 @@ func (s Stack) appendComponentIDs(ids []int32) []int32 {
 // （例如复合文本组件的 custom_name）。专用字段有值时仍以专用字段为准，
 // 保证服务器修改（附魔/耐久/改名）后的编码一致。
 func (s Stack) appendComponent(dst []byte, id int32) []byte {
-	if payload, ok := s.rawComponentPayload(id); ok {
-		dst = protocol.AppendVarInt(dst, id)
-		return append(dst, payload...)
+	if len(s.Components) > 0 {
+		if payload, ok := s.rawComponentPayload(id); ok {
+			dst = protocol.AppendVarInt(dst, id)
+			return append(dst, payload...)
+		}
 	}
 	switch id {
 	case damageComponentID:

@@ -4,26 +4,7 @@
 
 package vanilla
 
-import (
-	"math"
-	"sync"
-)
-
-var (
-	surfaceContextPool = sync.Pool{
-		New: func() any { return new(surfaceContext) },
-	}
-	surfaceExtIDsOnce  sync.Once
-	surfaceSnowBlockID uint16
-	surfacePackedIceID uint16
-)
-
-func initSurfaceExtIDs() {
-	surfaceExtIDsOnce.Do(func() {
-		surfaceSnowBlockID = internBlock(SurfaceBlock{Name: "minecraft:snow_block"})
-		surfacePackedIceID = internBlock(SurfaceBlock{Name: "minecraft:packed_ice"})
-	})
-}
+import "math"
 
 // biomeSampleY 等价原版 SurfaceSystem.buildSurface 选择列群系采样高度的分支：
 //
@@ -48,22 +29,12 @@ func (s *SurfaceSystem) buildSurfaceWithPreliminary(chunk *GeneratedChunk, biome
 	if s.rule == nil {
 		return
 	}
-	ctx := surfaceContextPool.Get().(*surfaceContext)
-	*ctx = surfaceContext{system: s, chunk: chunk, biomes: biomes, preliminaryFn: preliminaryFn}
-	defer func() {
-		*ctx = surfaceContext{}
-		surfaceContextPool.Put(ctx)
-	}()
+	ctx := &surfaceContext{system: s, chunk: chunk, biomes: biomes, preliminaryFn: preliminaryFn}
 	ctx.preloadChunkPreliminary(chunk.ChunkX, chunk.ChunkZ)
-	defaultBlockID := s.defaultBlockID
-	if defaultBlockID == 0 {
-		defaultBlockID = internBlock(SurfaceBlock{Name: qualify(s.defaultBlock)})
-	}
+	defaultBlockID := internBlock(SurfaceBlock{Name: qualify(s.defaultBlock)})
 	snap := blockInternSnap.Load()
-	blocks := chunk.blocks
 	minY := chunk.MinY
 	maxY := minY + chunk.Height - 1
-	compiledRule := s.compiledRule
 	for localX := 0; localX < 16; localX++ {
 		for localZ := 0; localZ < 16; localZ++ {
 			x := chunk.MinX + localX
@@ -81,11 +52,10 @@ func (s *SurfaceSystem) buildSurfaceWithPreliminary(chunk *GeneratedChunk, biome
 			stoneDepthAbove := 0
 			stoneDepthBelow := noStoneDepth
 			columnTop := math.MaxInt32
-			pos := (topY-minY)*256 + colSlot
-			for y := topY; y >= minY; y, pos = y-1, pos-256 {
+			for y := topY; y >= minY; y-- {
 				var id uint16
 				if y <= maxY {
-					id = blocks[pos]
+					id = chunk.blocks[(y-minY)*256+colSlot]
 				}
 				if id == blockIDAir {
 					stoneDepthAbove = 0
@@ -106,13 +76,12 @@ func (s *SurfaceSystem) buildSurfaceWithPreliminary(chunk *GeneratedChunk, biome
 				}
 				if columnTop >= y {
 					columnTop = aquiferWayBelowMinY
-					probePos := pos - 256
-					for probe := y - 1; probe >= minY-1; probe, probePos = probe-1, probePos-256 {
+					for probe := y - 1; probe >= minY-1; probe-- {
 						if probe < minY {
 							columnTop = probe + 1
 							break
 						}
-						pid := blocks[probePos]
+						pid := chunk.blocks[(probe-minY)*256+colSlot]
 						if pid == blockIDAir {
 							columnTop = probe + 1
 							break
@@ -131,46 +100,15 @@ func (s *SurfaceSystem) buildSurfaceWithPreliminary(chunk *GeneratedChunk, biome
 				}
 				var newID uint16
 				var ok bool
-				if compiledRule != nil {
-					newID, ok = compiledRule.applyID(ctx, x, y, z)
+				if s.compiledRule != nil {
+					newID, ok = s.compiledRule.applyID(ctx, x, y, z)
 				} else {
 					newID, ok = s.rule.applyID(ctx, x, y, z)
 				}
 				if ok && newID != id {
-					blocks[pos] = newID
+					chunk.setBlockIDInRange(x, y, z, newID)
 					if int(newID) >= len(snap.entries) {
 						snap = blockInternSnap.Load()
-					}
-					newEntry := snap.entries[newID]
-					if !newEntry.isAir {
-						if y > chunk.heights[colSlot] {
-							chunk.heights[colSlot] = y
-						}
-					} else if y == chunk.heights[colSlot] {
-						top := minY - 1
-						scanPos := pos - 256
-						for candidate := y - 1; candidate >= minY; candidate, scanPos = candidate-1, scanPos-256 {
-							if !snap.entries[blocks[scanPos]].isAir {
-								top = candidate
-								break
-							}
-						}
-						chunk.heights[colSlot] = top
-					}
-					if newEntry.oceanFloor {
-						if y > chunk.oceanHeights[colSlot] {
-							chunk.oceanHeights[colSlot] = y
-						}
-					} else if y == chunk.oceanHeights[colSlot] {
-						top := minY - 1
-						scanPos := pos - 256
-						for candidate := y - 1; candidate >= minY; candidate, scanPos = candidate-1, scanPos-256 {
-							if snap.entries[blocks[scanPos]].oceanFloor {
-								top = candidate
-								break
-							}
-						}
-						chunk.oceanHeights[colSlot] = top
 					}
 				}
 			}
@@ -199,26 +137,31 @@ func (s *SurfaceSystem) erodedBadlandsExtension(chunk *GeneratedChunk, x, z, top
 	if topY > top {
 		return
 	}
-	defaultBlockID := s.defaultBlockID
-	if defaultBlockID == 0 {
-		defaultBlockID = internBlock(SurfaceBlock{Name: qualify(s.defaultBlock)})
-	}
+	defaultBlockID := internBlock(SurfaceBlock{Name: s.defaultBlock})
 	snap := blockInternSnap.Load()
+	maxY := chunk.MinY + chunk.Height - 1
+	colSlot := (z-chunk.MinZ)*16 + (x - chunk.MinX)
 	for y := top; y >= chunk.MinY; y-- {
-		id := chunk.BlockIDAt(x, y, z)
+		if y > maxY {
+			continue
+		}
+		id := chunk.blocks[(y-chunk.MinY)*256+colSlot]
 		if id == defaultBlockID {
 			break
 		}
-		if snap.entries[id].isWater {
+		if id != blockIDAir && snap.entries[id].block.IsWater() {
 			return
 		}
 	}
 	for y := top; y >= chunk.MinY; y-- {
-		id := chunk.BlockIDAt(x, y, z)
-		if !snap.entries[id].isAir {
+		if y > maxY {
+			continue
+		}
+		id := chunk.blocks[(y-chunk.MinY)*256+colSlot]
+		if id != blockIDAir && !snap.entries[id].isAir {
 			break
 		}
-		chunk.SetBlockID(x, y, z, defaultBlockID)
+		chunk.setBlockIDInRange(x, y, z, defaultBlockID)
 	}
 }
 
@@ -250,8 +193,6 @@ func (s *SurfaceSystem) icebergExtension(minSurfaceLevel int, chunk *GeneratedCh
 		surfaceLevel = 0
 	}
 
-	initSurfaceExtIDs()
-	snap := blockInternSnap.Load()
 	random := s.positional.At(x, 0, z)
 	snowLayers := 2 + random.NextInt(4)
 	snowLimit := s.seaLevel + 18 + random.NextInt(10)
@@ -260,23 +201,44 @@ func (s *SurfaceSystem) icebergExtension(minSurfaceLevel int, chunk *GeneratedCh
 	if int(surfaceLevel)+1 > start {
 		start = int(surfaceLevel) + 1
 	}
+	snowBlockID := internBlock(SurfaceBlock{Name: "minecraft:snow_block"})
+	packedIceID := internBlock(SurfaceBlock{Name: "minecraft:packed_ice"})
+	snap := blockInternSnap.Load()
+	maxY := chunk.MinY + chunk.Height - 1
+	colSlot := (z-chunk.MinZ)*16 + (x - chunk.MinX)
 	for y := start; y >= minSurfaceLevel; y-- {
-		id := chunk.BlockIDAt(x, y, z)
-		entry := snap.entries[id]
+		var isAir, isWater bool
+		if y < chunk.MinY || y > maxY {
+			isAir = true
+		} else {
+			id := chunk.blocks[(y-chunk.MinY)*256+colSlot]
+			if id == blockIDAir {
+				isAir = true
+			} else {
+				entry := snap.entries[id]
+				isAir = entry.isAir
+				if !isAir {
+					isWater = entry.block.IsWater()
+				}
+			}
+		}
 		fill := false
-		if entry.isAir && y < int(surfaceLevel) && random.NextDouble() > 0.01 {
+		if isAir && y < int(surfaceLevel) && random.NextDouble() > 0.01 {
 			fill = true
-		} else if entry.isWater && y > int(waterTop) && y < s.seaLevel && waterTop != 0 && random.NextDouble() > 0.15 {
+		} else if isWater && y > int(waterTop) && y < s.seaLevel && waterTop != 0 && random.NextDouble() > 0.15 {
 			fill = true
 		}
 		if !fill {
 			continue
 		}
+		if y < chunk.MinY || y > maxY {
+			continue
+		}
 		if placed <= snowLayers && y > snowLimit {
-			chunk.SetBlockID(x, y, z, surfaceSnowBlockID)
+			chunk.setBlockIDInRange(x, y, z, snowBlockID)
 			placed++
 		} else {
-			chunk.SetBlockID(x, y, z, surfacePackedIceID)
+			chunk.setBlockIDInRange(x, y, z, packedIceID)
 		}
 	}
 }

@@ -28,6 +28,289 @@ const (
 	aiWorkerIdleTimeout = 2 * time.Second
 )
 
+const (
+	aiStateFlagDoor uint8 = 1 << iota
+	aiStateFlagFenceGate
+	aiStateFlagTrapdoor
+	aiStateFlagLavaCauldron
+	aiStateFlagWaterCauldron
+	aiStateFlagPiglinRepellent
+	aiStateFlagBed
+	aiStateFlagWorkstation
+)
+
+const aiStateFlagOpenableMask = aiStateFlagDoor | aiStateFlagFenceGate | aiStateFlagTrapdoor
+
+var (
+	aiStateFlagsOnce sync.Once
+	aiStateFlags     []uint8
+)
+
+func getAIStateFlags() []uint8 {
+	aiStateFlagsOnce.Do(func() {
+		const maxStates = 1 << 16
+		var tmp [maxStates]uint8
+		maxIdx := 0
+		for st := 1; st < maxStates; st++ {
+			name, ok := registry.BlockNameByState(uint16(st))
+			if !ok {
+				continue
+			}
+			var f uint8
+			if _, ok := registry.PlacementDoors[name]; ok {
+				f |= aiStateFlagDoor
+			}
+			if _, ok := registry.PlacementFenceGates[name]; ok {
+				f |= aiStateFlagFenceGate
+			}
+			if _, ok := registry.PlacementTrapdoors[name]; ok {
+				f |= aiStateFlagTrapdoor
+			}
+			switch name {
+			case "minecraft:lava_cauldron":
+				f |= aiStateFlagLavaCauldron
+			case "minecraft:water_cauldron":
+				f |= aiStateFlagWaterCauldron
+			}
+			if piglinRepellentBlock(name) {
+				f |= aiStateFlagPiglinRepellent
+			}
+			if _, ok := registry.PlacementBeds[name]; ok {
+				f |= aiStateFlagBed
+			}
+			if _, ok := jobSiteProfession(name); ok {
+				f |= aiStateFlagWorkstation
+			}
+			if f != 0 {
+				tmp[st] = f
+				maxIdx = st
+			}
+		}
+		if maxIdx > 0 {
+			aiStateFlags = make([]uint8, maxIdx+1)
+			copy(aiStateFlags, tmp[:maxIdx+1])
+		}
+	})
+	return aiStateFlags
+}
+
+func aiStateFlagOf(state uint16) uint8 {
+	flags := getAIStateFlags()
+	if int(state) >= len(flags) {
+		return 0
+	}
+	return flags[state]
+}
+
+// aiPathScratch holds worker-local reusable pathfinding state and closures so
+// per-mob A* calls avoid allocating new closures for every mob each tick.
+type aiPathScratch struct {
+	s          *Server
+	reader     aiChunkReader
+	m          *mob
+	amphibious bool
+	openDoors  bool
+	height     int
+	feetBlock  int
+	rangeY0    int
+	rangeLen   int
+	flags      []uint8
+
+	gridFn     world.PathGrid
+	openableFn world.PathOpenable
+	costFn     world.PathCostFunc
+}
+
+func (ps *aiPathScratch) ensureClosures() {
+	if ps.gridFn != nil {
+		return
+	}
+	ps.flags = getAIStateFlags()
+	ps.gridFn = func(x, z int) (int, bool) {
+		c := ps.reader.chunkAt(x>>4, z>>4)
+		if c == nil {
+			return 0, false
+		}
+		var rangeBuf [10]uint16
+		var bodyBuf [6]uint16
+		probeRange := rangeBuf[:ps.rangeLen]
+		localX, localZ := x&15, z&15
+		_, feet, walkable := c.SurfaceColumnProbe(localX, localZ, ps.amphibious, ps.rangeY0, probeRange, ps.height, bodyBuf[:])
+
+		var hasOpenable uint8
+		flags := ps.flags
+		flagsLen := len(flags)
+		for _, st := range probeRange {
+			if st != world.AirBlock && int(st) < flagsLen {
+				hasOpenable |= flags[st]
+			}
+		}
+		if hasOpenable&aiStateFlagOpenableMask != 0 {
+			s := ps.s
+			feetBlock := ps.feetBlock
+			openDoors := ps.openDoors
+			if hasOpenable&aiStateFlagDoor != 0 {
+				doorStart := feetBlock + 2
+				for y := doorStart; y >= doorStart-4 && y >= world.WorldMinY; y-- {
+					state := probeOrChunkBlock(c, localX, y, localZ, ps.rangeY0, probeRange)
+					if state == world.AirBlock || int(state) >= flagsLen || flags[state]&aiStateFlagDoor == 0 {
+						continue
+					}
+					name, ok := s.blockNameOf(state)
+					if !ok {
+						continue
+					}
+					half, _ := doorHalfOf(name, state)
+					dy := y
+					if half == 1 {
+						dy--
+						state = probeOrChunkBlock(c, localX, dy, localZ, ps.rangeY0, probeRange)
+						name, ok = s.blockNameOf(state)
+						if !ok || int(state) >= flagsLen || flags[state]&aiStateFlagDoor == 0 {
+							break
+						}
+					}
+					if doorIsOpenState(name, state) || (openDoors && !isIronDoorName(name)) {
+						return dy, true
+					}
+					return 0, false
+				}
+			}
+			if hasOpenable&aiStateFlagFenceGate != 0 {
+				gateStart := feetBlock + 1
+				for y := gateStart; y >= gateStart-2 && y >= world.WorldMinY; y-- {
+					state := probeOrChunkBlock(c, localX, y, localZ, ps.rangeY0, probeRange)
+					if state == world.AirBlock || int(state) >= flagsLen || flags[state]&aiStateFlagFenceGate == 0 {
+						continue
+					}
+					name, ok := s.blockNameOf(state)
+					if !ok {
+						continue
+					}
+					if fenceGateIsOpenState(name, state) || openDoors {
+						return y, true
+					}
+					return 0, false
+				}
+			}
+			if hasOpenable&aiStateFlagTrapdoor != 0 {
+				for y := feetBlock + ps.height - 1; y >= feetBlock && y >= world.WorldMinY; y-- {
+					state := probeOrChunkBlock(c, localX, y, localZ, ps.rangeY0, probeRange)
+					if state == world.AirBlock || int(state) >= flagsLen || flags[state]&aiStateFlagTrapdoor == 0 {
+						continue
+					}
+					name, ok := s.blockNameOf(state)
+					if !ok {
+						continue
+					}
+					if !trapdoorIsOpenState(name, state) && trapdoorClosedBottom(name, state) {
+						top := float64(y) + trapdoorSlabHeight
+						if top <= float64(feetBlock)+mobStepHeight {
+							return y, true
+						}
+					}
+					return 0, false
+				}
+			}
+		}
+
+		if !walkable {
+			return 0, false
+		}
+		for i := 0; i < ps.height; i++ {
+			var state uint16
+			if i < len(bodyBuf) {
+				state = bodyBuf[i]
+			} else {
+				state = c.GetBlockState(localX, feet+i, localZ)
+			}
+			if state == world.AirBlock {
+				continue
+			}
+			if !ps.s.mobPathBodyPassable(state, ps.amphibious) {
+				return 0, false
+			}
+		}
+		return feet, true
+	}
+	ps.openableFn = func(x, z int) bool {
+		s := ps.s
+		feetBlock := ps.feetBlock
+		flags := ps.flags
+		flagsLen := len(flags)
+		doorStart := feetBlock + 2
+		for y := doorStart; y >= doorStart-4 && y >= world.WorldMinY; y-- {
+			state := ps.reader.blockAt(x, y, z)
+			if state == world.AirBlock || int(state) >= flagsLen || flags[state]&aiStateFlagDoor == 0 {
+				continue
+			}
+			name, ok := s.blockNameOf(state)
+			if !ok {
+				continue
+			}
+			half, _ := doorHalfOf(name, state)
+			if half == 1 {
+				state = ps.reader.blockAt(x, y-1, z)
+				name, ok = s.blockNameOf(state)
+				if !ok || int(state) >= flagsLen || flags[state]&aiStateFlagDoor == 0 {
+					break
+				}
+			}
+			return !isIronDoorName(name) && !doorIsOpenState(name, state)
+		}
+		gateStart := feetBlock + 1
+		for y := gateStart; y >= gateStart-2 && y >= world.WorldMinY; y-- {
+			state := ps.reader.blockAt(x, y, z)
+			if state == world.AirBlock || int(state) >= flagsLen || flags[state]&aiStateFlagFenceGate == 0 {
+				continue
+			}
+			name, ok := s.blockNameOf(state)
+			if !ok {
+				continue
+			}
+			return !fenceGateIsOpenState(name, state)
+		}
+		return false
+	}
+	ps.costFn = func(x, z int) float64 {
+		c := ps.reader.chunkAt(x>>4, z>>4)
+		if c == nil {
+			return 0
+		}
+		topState, feetState, supportState, walkable := c.SurfaceTerrainProbe(x&15, z&15)
+		if !walkable {
+			return mobPathStateMalus(topState)
+		}
+		malus := mobPathStateMalus(feetState)
+		if support := mobPathStateMalus(supportState); support > malus {
+			malus = support
+		}
+		return malus
+	}
+}
+
+func (ps *aiPathScratch) prepare(s *Server, w *world.World, m *mob) {
+	ps.s = s
+	ps.m = m
+	ps.reader.reset(w)
+	ps.amphibious = mobAmphibious(m.Kind)
+	ps.openDoors = mobOpensDoors(m.Kind)
+	height := mobBodyHeight(m.Kind)
+	if height <= 0 {
+		height = 1
+	}
+	ps.height = height
+	feetBlock := int(math.Floor(m.Y))
+	ps.feetBlock = feetBlock
+	ps.rangeY0 = feetBlock - 3
+	maxY := feetBlock + 2
+	if top := feetBlock + height - 1; top > maxY {
+		maxY = top
+	}
+	ps.rangeLen = maxY - ps.rangeY0 + 1
+	ps.ensureClosures()
+}
+
 // aiPrecomputed 保存单只生物在并行预计算阶段产出的只读感知与寻路结果。
 // 结构体仅包含值字段与本生物独占的路径切片，写入阶段无共享写、无锁竞争。
 type aiPrecomputed struct {
@@ -142,16 +425,17 @@ type aiBatchJob struct {
 // 调用方（tick 线程）直接承担第 0 分区，其余分区由最多 workers-1 个池内协程
 // 并行执行；所有状态写入均为每生物独占的 results[i]，无数据竞争。
 type aiWorkerPool struct {
-	mu          sync.Mutex
-	maxWorkers  int // <=0 表示使用默认 clamp(GOMAXPROCS, 1, maxAIParallelWorkers)
-	running     int
-	closed      bool
-	active      bool
-	lastActive  time.Time
-	tasks       chan aiPartitionRange
-	wg          sync.WaitGroup
-	lifecycleWG sync.WaitGroup
-	job         aiBatchJob
+	mu            sync.Mutex
+	maxWorkers    int // <=0 表示使用默认 clamp(GOMAXPROCS, 1, maxAIParallelWorkers)
+	running       int
+	closed        bool
+	active        bool
+	lastActive    time.Time
+	tasks         chan aiPartitionRange
+	wg            sync.WaitGroup
+	lifecycleWG   sync.WaitGroup
+	job           aiBatchJob
+	callerScratch aiPathScratch
 }
 
 // workerCount 返回当前工作池允许使用的总并发度（含调用线程）。
@@ -190,7 +474,7 @@ func (p *aiWorkerPool) run(job aiBatchJob) {
 	}
 	workers := p.workerCount()
 	if workers <= 1 || n < aiParallelMinMobs {
-		job.runPartition(0, n)
+		job.runPartitionWithScratch(0, n, &p.callerScratch)
 		return
 	}
 	numParts := (n + aiParallelMinChunk - 1) / aiParallelMinChunk
@@ -198,7 +482,7 @@ func (p *aiWorkerPool) run(job aiBatchJob) {
 		numParts = workers
 	}
 	if numParts <= 1 {
-		job.runPartition(0, n)
+		job.runPartitionWithScratch(0, n, &p.callerScratch)
 		return
 	}
 
@@ -206,7 +490,7 @@ func (p *aiWorkerPool) run(job aiBatchJob) {
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
-		job.runPartition(0, n)
+		job.runPartitionWithScratch(0, n, &p.callerScratch)
 		return
 	}
 	if p.tasks == nil {
@@ -244,11 +528,10 @@ func (p *aiWorkerPool) run(job aiBatchJob) {
 	}
 
 	// 调用线程直接执行第 0 分区，降低唤醒延迟并充分利用所有核心。
-	p.job.runPartition(0, firstEnd)
+	p.job.runPartitionWithScratch(0, firstEnd, &p.callerScratch)
 	if dispatched > 0 {
 		p.wg.Wait()
 	}
-	p.job = aiBatchJob{}
 
 	p.mu.Lock()
 	p.active = false
@@ -256,18 +539,19 @@ func (p *aiWorkerPool) run(job aiBatchJob) {
 	p.mu.Unlock()
 }
 
-func (p *aiWorkerPool) runWorkerPartition(r aiPartitionRange) {
+func (p *aiWorkerPool) runWorkerPartition(r aiPartitionRange, ps *aiPathScratch) {
 	defer p.wg.Done()
 	defer func() {
 		if rec := recover(); rec != nil {
 			slog.Error("ai worker panic recovered", "start", r.start, "end", r.end, "panic", rec)
 		}
 	}()
-	p.job.runPartition(r.start, r.end)
+	p.job.runPartitionWithScratch(r.start, r.end, ps)
 }
 
 func (p *aiWorkerPool) workerLoop() {
 	defer p.lifecycleWG.Done()
+	var scratch aiPathScratch
 	timer := time.NewTimer(aiWorkerIdleTimeout)
 	defer timer.Stop()
 	for {
@@ -276,7 +560,7 @@ func (p *aiWorkerPool) workerLoop() {
 			if !ok {
 				return
 			}
-			p.runWorkerPartition(r)
+			p.runWorkerPartition(r, &scratch)
 			if !timer.Stop() {
 				select {
 				case <-timer.C:
@@ -314,12 +598,16 @@ func (p *aiWorkerPool) close() {
 
 // runPartition 对 batch[start:end] 中的每只生物执行纯只读感知、环境扫描与寻路预计算。
 func (j *aiBatchJob) runPartition(start, end int) {
+	var scratch aiPathScratch
+	j.runPartitionWithScratch(start, end, &scratch)
+}
+
+func (j *aiBatchJob) runPartitionWithScratch(start, end int, pathScratch *aiPathScratch) {
 	s := j.s
 	var reader aiChunkReader
 	for i := start; i < end; i++ {
 		m := j.batch[i]
 		out := &j.results[i]
-		oldPath := out.path[:0]
 		*out = aiPrecomputed{
 			x:          m.X,
 			y:          m.Y,
@@ -344,19 +632,16 @@ func (j *aiBatchJob) runPartition(start, end int) {
 		// 超出模拟距离的生物在 tickMobs 中不会进入环境与 AI 移动阶段，直接跳过。
 		if out.senses.nearestPlayer != nil && out.senses.playerDistance > j.simulationDistance {
 			out.outOfSimDist = true
-			out.path = oldPath
 			continue
 		}
 
-		// 2) 环境碰撞盒与炼药锅扫描（若后续流体/击退移动了生物，串行阶段会按新坐标重扫）。
+		// 2) 环境碰撞盒与炼药锅扫描（合并为单次列扫描，避免重复区块读锁）。
 		if w != nil {
-			out.envBlocks = environmentInBoxWithReader(&reader, mobBox(m.X, m.Y, m.Z))
-			out.envLavaCauldron, out.envWaterCauldron = standingCauldronsWithReader(&reader, m.X, m.Y, m.Z)
+			out.envBlocks, out.envLavaCauldron, out.envWaterCauldron = environmentAndCauldronsWithReader(&reader, mobBox(m.X, m.Y, m.Z), m.X, m.Y, m.Z)
 			out.envReady = true
 		}
 
 		if m.NoAI || w == nil {
-			out.path = oldPath
 			continue
 		}
 
@@ -368,9 +653,7 @@ func (j *aiBatchJob) runPartition(start, end int) {
 
 		// 4) 地面追击生物的 A* 寻路预计算（直线受阻且冷却到期时提前算好）。
 		if !stats.stationary && !stats.flying && !stats.aquatic && m.PathCooldown <= 1 {
-			aiPrecomputeGroundPath(s, w, &reader, m, stats, &out.senses, targets, out, oldPath)
-		} else {
-			out.path = oldPath
+			aiPrecomputeGroundPath(s, w, pathScratch, m, stats, &out.senses, targets, out)
 		}
 	}
 }
@@ -418,9 +701,22 @@ func aiTargetSightSegmentClearWithReader(r *aiChunkReader, fromX, fromY, fromZ, 
 
 // environmentInBoxWithReader 是 environmentInBox 的区块缓存版本，语义完全一致。
 func environmentInBoxWithReader(r *aiChunkReader, box world.Box) environmentBlocks {
-	var blocks environmentBlocks
+	blocks, _, _ := environmentAndCauldronsWithReader(r, box, math.NaN(), math.NaN(), math.NaN())
+	return blocks
+}
+
+// environmentAndCauldronsWithReader 合并环境方块扫描与脚下炼药锅检测，
+// 避免同一 tick 对脚下方块重复获取区块读锁与二分查表。
+func environmentAndCauldronsWithReader(r *aiChunkReader, box world.Box, mx, my, mz float64) (blocks environmentBlocks, lavaCauldron, waterCauldron bool) {
 	if r == nil || r.w == nil {
-		return blocks
+		return blocks, false, false
+	}
+	checkStand := !math.IsNaN(mx)
+	standX, standY, standZ := 0, 0, 0
+	standSeen := false
+	var standState uint16
+	if checkStand {
+		standX, standY, standZ = int(math.Floor(mx)), int(math.Floor(my)), int(math.Floor(mz))
 	}
 	waterSeen := false
 	x0, y0, z0, x1, y1, z1 := entityBlockSpan(box)
@@ -433,6 +729,10 @@ func environmentInBoxWithReader(r *aiChunkReader, box world.Box) environmentBloc
 					to = y1
 				}
 				n := r.loadedColumn(x, y, to, z, buf[:to-y+1])
+				if checkStand && x == standX && z == standZ && standY >= y && standY < y+n {
+					standState = buf[standY-y]
+					standSeen = true
+				}
 				for i := 0; i < n; i++ {
 					kind := registry.StateKindOf(buf[i])
 					switch {
@@ -463,7 +763,17 @@ func environmentInBoxWithReader(r *aiChunkReader, box world.Box) environmentBloc
 	if waterSeen {
 		blocks.water = boxInWater(r.w, box)
 	}
-	return blocks
+	if checkStand {
+		if !standSeen {
+			standState = r.blockAt(standX, standY, standZ)
+		}
+		if standState != world.AirBlock {
+			f := aiStateFlagOf(standState)
+			lavaCauldron = f&aiStateFlagLavaCauldron != 0
+			waterCauldron = f&aiStateFlagWaterCauldron != 0
+		}
+	}
+	return blocks, lavaCauldron, waterCauldron
 }
 
 // standingCauldronsWithReader 是 standingCauldrons 的区块缓存版本，对空气直接短路。
@@ -475,17 +785,8 @@ func standingCauldronsWithReader(r *aiChunkReader, x, y, z float64) (lava, water
 	if state == world.AirBlock {
 		return false, false
 	}
-	name, ok := registry.BlockNameByState(state)
-	if !ok {
-		return false, false
-	}
-	switch name {
-	case "minecraft:lava_cauldron":
-		return true, false
-	case "minecraft:water_cauldron":
-		return false, true
-	}
-	return false, false
+	f := aiStateFlagOf(state)
+	return f&aiStateFlagLavaCauldron != 0, f&aiStateFlagWaterCauldron != 0
 }
 
 // zombieTurtleEggWithReader 是 zombieTurtleEggToBreakLocked 的区块缓存版本。
@@ -664,11 +965,10 @@ func computeMobSensesWithReader(s *Server, r *aiChunkReader, m *mob, stats mobSt
 // aiPrecomputeGroundPath 在并行工作协程中为直线受阻的地面追击生物预计算 A* 路径
 // （含高度差 > 1.5 格时的 3D 洞穴回退）。全程只读世界与生物状态，使用栈上局部
 // mobPathCheck，避免接触 Server.pathCheck 产生数据竞争。
-func aiPrecomputeGroundPath(s *Server, w *world.World, pathReader *aiChunkReader, m *mob, stats mobStats,
-	senses *aiSenses, targets []mobTargetPlayer, out *aiPrecomputed, pathDst []world.PathNode) {
+func aiPrecomputeGroundPath(s *Server, w *world.World, pathScratch *aiPathScratch, m *mob, stats mobStats,
+	senses *aiSenses, targets []mobTargetPlayer, out *aiPrecomputed) {
 	// 只为会主动追击玩家的敌对/激怒生物预计算追击路径，避免对和平动物白算。
 	if stats.passive && !m.Angry && m.HurtByName == "" {
-		out.path = pathDst
 		return
 	}
 	// 解析有效玩家目标（与 tickMobs 优先级一致：attacker > retained > nearest）。
@@ -684,7 +984,6 @@ func aiPrecomputeGroundPath(s *Server, w *world.World, pathReader *aiChunkReader
 	}
 	// 已在近战范围内时生物直接攻击而不调用 navigateMob，跳过寻路预计算。
 	if targetIdx < 0 || targetIdx >= len(targets) || targetDist > stats.followRange || targetDist <= mobAttackRange {
-		out.path = pathDst
 		return
 	}
 	target := &targets[targetIdx]
@@ -692,12 +991,10 @@ func aiPrecomputeGroundPath(s *Server, w *world.World, pathReader *aiChunkReader
 
 	// 已有有效路径且目标未偏离 > 2 格时，navigateMob 会沿现有路径走，无需重算。
 	if len(m.Path) > 0 && math.Abs(m.PathGoalX-targetX) <= 2 && math.Abs(m.PathGoalZ-targetZ) <= 2 {
-		out.path = pathDst
 		return
 	}
 	// 直线可走时 navigateMob 不会触发 A*，避免无谓寻路开销。
 	if s.canMoveMobTowardReadOnly(w, m, targetX, targetZ, stats.walkSpeed) {
-		out.path = pathDst
 		return
 	}
 
@@ -705,8 +1002,12 @@ func aiPrecomputeGroundPath(s *Server, w *world.World, pathReader *aiChunkReader
 	goal := world.PathNode{X: int(math.Floor(targetX)), Y: int(math.Floor(targetY + 0.5)), Z: int(math.Floor(targetZ))}
 	limits := world.DefaultPathLimits()
 	limits.MaxStepUp += mobJumpBoostLevel(m)
-	path := world.FindPathWithCosts(s.aiPathGrid(pathReader, m), s.aiPathOpenableGrid(pathReader, m),
-		s.aiPathTerrainCost(pathReader), from, goal, limits)
+	pathScratch.prepare(s, w, m)
+	var openable world.PathOpenable
+	if pathScratch.openDoors {
+		openable = pathScratch.openableFn
+	}
+	path := world.FindPathWithCosts(pathScratch.gridFn, openable, pathScratch.costFn, from, goal, limits)
 	path3D := false
 	if len(path) == 0 && (math.Abs(targetY-m.Y) > 1.5 ||
 		s.mobInCaveOrCovered(w, from.X, from.Y, from.Z) ||
@@ -719,10 +1020,8 @@ func aiPrecomputeGroundPath(s *Server, w *world.World, pathReader *aiChunkReader
 		limits3D.GroundMode = true
 		cost3D := s.mobPath3DCostForMode(w, m, mobPathModeGround3D)
 		checker := mobPathCheck{s: s, w: w, kind: m.Kind, mode: mobPathModeGround3D}
-		path = world.FindPath3DCheckerWithCostsInto(&checker, cost3D, from, goal, limits3D, pathDst)
+		path = world.FindPath3DCheckerWithCostsInto(&checker, cost3D, from, goal, limits3D, nil)
 		path3D = len(path) > 0
-	} else if len(path) == 0 {
-		path = pathDst
 	}
 	out.path = path
 	out.pathFrom = from
@@ -750,6 +1049,8 @@ func (s *Server) aiPathGrid(r *aiChunkReader, m *mob) world.PathGrid {
 		maxY = top
 	}
 	rangeLen := maxY - rangeY0 + 1
+	flags := getAIStateFlags()
+	flagsLen := len(flags)
 	return func(x, z int) (int, bool) {
 		c := r.chunkAt(x>>4, z>>4)
 		if c == nil {
@@ -760,71 +1061,79 @@ func (s *Server) aiPathGrid(r *aiChunkReader, m *mob) world.PathGrid {
 		probeRange := rangeBuf[:rangeLen]
 		localX, localZ := x&15, z&15
 		_, feet, walkable := c.SurfaceColumnProbe(localX, localZ, amphibious, rangeY0, probeRange, height, bodyBuf[:])
-		// 1) 门（与 mobDoorAt 逻辑完全一致）。
-		doorStart := feetBlock + 2
-		for y := doorStart; y >= doorStart-4 && y >= world.WorldMinY; y-- {
-			state := probeOrChunkBlock(c, localX, y, localZ, rangeY0, probeRange)
-			if state == world.AirBlock || !isDoorState(state) {
-				continue
+		var hasOpenable uint8
+		for _, st := range probeRange {
+			if st != world.AirBlock && int(st) < flagsLen {
+				hasOpenable |= flags[st]
 			}
-			name, ok := s.blockNameOf(state)
-			if !ok {
-				continue
-			}
-			half, _ := doorHalfOf(name, state)
-			dy := y
-			if half == 1 {
-				dy--
-				state = probeOrChunkBlock(c, localX, dy, localZ, rangeY0, probeRange)
-				name, ok = s.blockNameOf(state)
-				if !ok || !isDoorState(state) {
-					break
+		}
+		if hasOpenable&aiStateFlagOpenableMask != 0 {
+			// 1) 门（与 mobDoorAt 逻辑完全一致）。
+			if hasOpenable&aiStateFlagDoor != 0 {
+				doorStart := feetBlock + 2
+				for y := doorStart; y >= doorStart-4 && y >= world.WorldMinY; y-- {
+					state := probeOrChunkBlock(c, localX, y, localZ, rangeY0, probeRange)
+					if state == world.AirBlock || int(state) >= flagsLen || flags[state]&aiStateFlagDoor == 0 {
+						continue
+					}
+					name, ok := s.blockNameOf(state)
+					if !ok {
+						continue
+					}
+					half, _ := doorHalfOf(name, state)
+					dy := y
+					if half == 1 {
+						dy--
+						state = probeOrChunkBlock(c, localX, dy, localZ, rangeY0, probeRange)
+						name, ok = s.blockNameOf(state)
+						if !ok || int(state) >= flagsLen || flags[state]&aiStateFlagDoor == 0 {
+							break
+						}
+					}
+					if doorIsOpenState(name, state) || (openDoors && !isIronDoorName(name)) {
+						return dy, true
+					}
+					return 0, false
 				}
 			}
-			if doorIsOpenState(name, state) || (openDoors && !isIronDoorName(name)) {
-				return dy, true
-			}
-			return 0, false
-		}
-		// 2) 栅栏门（与 mobFenceGateAt 逻辑完全一致）。
-		gateStart := feetBlock + 1
-		for y := gateStart; y >= gateStart-2 && y >= world.WorldMinY; y-- {
-			state := probeOrChunkBlock(c, localX, y, localZ, rangeY0, probeRange)
-			if state == world.AirBlock {
-				continue
-			}
-			name, ok := s.blockNameOf(state)
-			if !ok {
-				continue
-			}
-			if _, gate := registry.PlacementFenceGates[name]; !gate {
-				continue
-			}
-			if fenceGateIsOpenState(name, state) || openDoors {
-				return y, true
-			}
-			return 0, false
-		}
-		// 3) 活板门（与 mobTrapdoorAt 逻辑完全一致）。
-		for y := feetBlock + height - 1; y >= feetBlock && y >= world.WorldMinY; y-- {
-			state := probeOrChunkBlock(c, localX, y, localZ, rangeY0, probeRange)
-			if state == world.AirBlock {
-				continue
-			}
-			name, ok := s.blockNameOf(state)
-			if !ok {
-				continue
-			}
-			if _, trapdoor := registry.PlacementTrapdoors[name]; !trapdoor {
-				continue
-			}
-			if !trapdoorIsOpenState(name, state) && trapdoorClosedBottom(name, state) {
-				top := float64(y) + trapdoorSlabHeight
-				if top <= float64(feetBlock)+mobStepHeight {
-					return y, true
+			// 2) 栅栏门（与 mobFenceGateAt 逻辑完全一致）。
+			if hasOpenable&aiStateFlagFenceGate != 0 {
+				gateStart := feetBlock + 1
+				for y := gateStart; y >= gateStart-2 && y >= world.WorldMinY; y-- {
+					state := probeOrChunkBlock(c, localX, y, localZ, rangeY0, probeRange)
+					if state == world.AirBlock || int(state) >= flagsLen || flags[state]&aiStateFlagFenceGate == 0 {
+						continue
+					}
+					name, ok := s.blockNameOf(state)
+					if !ok {
+						continue
+					}
+					if fenceGateIsOpenState(name, state) || openDoors {
+						return y, true
+					}
+					return 0, false
 				}
 			}
-			return 0, false
+			// 3) 活板门（与 mobTrapdoorAt 逻辑完全一致）。
+			if hasOpenable&aiStateFlagTrapdoor != 0 {
+				for y := feetBlock + height - 1; y >= feetBlock && y >= world.WorldMinY; y-- {
+					state := probeOrChunkBlock(c, localX, y, localZ, rangeY0, probeRange)
+					if state == world.AirBlock || int(state) >= flagsLen || flags[state]&aiStateFlagTrapdoor == 0 {
+						continue
+					}
+					name, ok := s.blockNameOf(state)
+					if !ok {
+						continue
+					}
+					if !trapdoorIsOpenState(name, state) && trapdoorClosedBottom(name, state) {
+						top := float64(y) + trapdoorSlabHeight
+						if top <= float64(feetBlock)+mobStepHeight {
+							return y, true
+						}
+					}
+					return 0, false
+				}
+			}
 		}
 		if !walkable {
 			return 0, false
@@ -835,6 +1144,9 @@ func (s *Server) aiPathGrid(r *aiChunkReader, m *mob) world.PathGrid {
 				state = bodyBuf[i]
 			} else {
 				state = c.GetBlockState(x&15, feet+i, z&15)
+			}
+			if state == world.AirBlock {
+				continue
 			}
 			if !s.mobPathBodyPassable(state, amphibious) {
 				return 0, false
@@ -850,11 +1162,13 @@ func (s *Server) aiPathOpenableGrid(r *aiChunkReader, m *mob) world.PathOpenable
 		return nil
 	}
 	feetBlock := int(math.Floor(m.Y))
+	flags := getAIStateFlags()
+	flagsLen := len(flags)
 	return func(x, z int) bool {
 		doorStart := feetBlock + 2
 		for y := doorStart; y >= doorStart-4 && y >= world.WorldMinY; y-- {
 			state := r.blockAt(x, y, z)
-			if state == world.AirBlock || !isDoorState(state) {
+			if state == world.AirBlock || int(state) >= flagsLen || flags[state]&aiStateFlagDoor == 0 {
 				continue
 			}
 			name, ok := s.blockNameOf(state)
@@ -865,7 +1179,7 @@ func (s *Server) aiPathOpenableGrid(r *aiChunkReader, m *mob) world.PathOpenable
 			if half == 1 {
 				state = r.blockAt(x, y-1, z)
 				name, ok = s.blockNameOf(state)
-				if !ok || !isDoorState(state) {
+				if !ok || int(state) >= flagsLen || flags[state]&aiStateFlagDoor == 0 {
 					break
 				}
 			}
@@ -874,14 +1188,11 @@ func (s *Server) aiPathOpenableGrid(r *aiChunkReader, m *mob) world.PathOpenable
 		gateStart := feetBlock + 1
 		for y := gateStart; y >= gateStart-2 && y >= world.WorldMinY; y-- {
 			state := r.blockAt(x, y, z)
-			if state == world.AirBlock {
+			if state == world.AirBlock || int(state) >= flagsLen || flags[state]&aiStateFlagFenceGate == 0 {
 				continue
 			}
 			name, ok := s.blockNameOf(state)
 			if !ok {
-				continue
-			}
-			if _, gate := registry.PlacementFenceGates[name]; !gate {
 				continue
 			}
 			return !fenceGateIsOpenState(name, state)
@@ -1000,11 +1311,7 @@ func (s *Server) prepareMobAIBatchLocked(targetsByDim *[tickDimensionBucketCount
 	gen := scratch.aiBatchGen
 
 	if cap(scratch.aiResults) < len(batch) {
-		newCap := cap(scratch.aiResults) * 2
-		if newCap < len(batch) {
-			newCap = len(batch)
-		}
-		scratch.aiResults = make([]aiPrecomputed, len(batch), newCap)
+		scratch.aiResults = make([]aiPrecomputed, len(batch))
 	} else {
 		scratch.aiResults = scratch.aiResults[:len(batch)]
 	}

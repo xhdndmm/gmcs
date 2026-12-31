@@ -209,52 +209,58 @@ func (ps *pathSearch) reset(maxNodes int) {
 	}
 }
 
-// find 返回键对应的槽位下标；键不在表中时返回 -1。
-func (ps *pathSearch) find(key uint64) int32 {
+// probe 返回键对应的槽位下标（found=true）；若键不在表中，返回可直接插入的空槽位下标（found=false）。
+func (ps *pathSearch) probe(key uint64) (int32, bool) {
 	mask := uint64(len(ps.slots) - 1)
+	gen := ps.generation
+	slots := ps.slots
 	for i := pathHash(key) & mask; ; i = (i + 1) & mask {
-		slot := &ps.slots[i]
-		if slot.gen != ps.generation {
-			return -1
+		slot := &slots[i]
+		if slot.gen != gen {
+			return int32(i), false
 		}
 		if slot.key == key {
-			return int32(i)
+			return int32(i), true
 		}
 	}
+}
+
+// find 返回键对应的槽位下标；键不在表中时返回 -1。
+func (ps *pathSearch) find(key uint64) int32 {
+	slot, found := ps.probe(key)
+	if !found {
+		return -1
+	}
+	return slot
 }
 
 // insert 写入新槽位并返回其下标；调用方必须保证键不在表中。
 func (ps *pathSearch) insert(key uint64, feetY int32, walked bool, g float64, parent int32) int32 {
-	mask := uint64(len(ps.slots) - 1)
-	for i := pathHash(key) & mask; ; i = (i + 1) & mask {
-		slot := &ps.slots[i]
-		if slot.gen != ps.generation {
-			slot.gen = ps.generation
-			slot.key = key
-			slot.feetY = feetY
-			slot.walked = walked
-			slot.g = g
-			slot.parent = parent
-			slot.closed = false
-			return int32(i)
-		}
-	}
+	slot, _ := ps.probe(key)
+	s := &ps.slots[slot]
+	s.gen = ps.generation
+	s.key = key
+	s.feetY = feetY
+	s.walked = walked
+	s.g = g
+	s.parent = parent
+	s.closed = false
+	return slot
 }
 
 // push 把槽位按 f 值送入最小堆。
 func (ps *pathSearch) push(slot int32, f float64) {
-	item := pathHeapItem{slot: slot, f: f}
-	h := append(ps.heap, item)
+	h := append(ps.heap, pathHeapItem{})
 	i := len(h) - 1
 	for i > 0 {
-		parent := (i - 1) >> 1
+		parent := (i - 1) / 2
 		if h[parent].f <= f {
 			break
 		}
 		h[i] = h[parent]
 		i = parent
 	}
-	h[i] = item
+	h[i] = pathHeapItem{slot: slot, f: f}
 	ps.heap = h
 }
 
@@ -437,10 +443,11 @@ func FindPathWithCosts(grid PathGrid, openable PathOpenable, terrainCost PathCos
 	search.push(start, pathHeuristic(from, goal))
 
 	visited := 0
-	neighbors := [8][2]int{
+	var pathNeighbors = [8][2]int{
 		{1, 0}, {-1, 0}, {0, 1}, {0, -1},
 		{1, 1}, {1, -1}, {-1, 1}, {-1, -1},
 	}
+	gen := search.generation
 	slots := search.slots
 
 	for len(search.heap) > 0 {
@@ -449,65 +456,82 @@ func FindPathWithCosts(grid PathGrid, openable PathOpenable, terrainCost PathCos
 		if state.closed {
 			continue // 懒删除：槽位可能以更优代价被重新入堆
 		}
-		current := PathNode{X: pathUnpackX(state.key), Y: int(state.feetY), Z: pathUnpackZ(state.key)}
+		currentX := pathUnpackX(state.key)
+		currentY := int(state.feetY)
+		currentZ := pathUnpackZ(state.key)
+		current := PathNode{X: currentX, Y: currentY, Z: currentZ}
 		if pathArrived(current, goal) {
 			return search.reconstruct(item.slot, start)
 		}
 		state.closed = true
+		currentG := state.g
 		visited++
 		if visited > limits.MaxNodes {
 			return nil
 		}
-		currentG := state.g
-		// 正交邻格（neighbors[0..3]）先扩展并记录通行性到 cardX/cardZ，
-		// 供后续四个对角邻格（neighbors[4..7]）直接复用，消除每节点 4 次冗余 grid 查询。
 		var cardX, cardZ [3]bool
-		for i, d := range neighbors {
-			dx, dz := d[0], d[1]
-			nx, nz := current.X+dx, current.Z+dz
-			diagonal := i >= 4
+		for ni, d := range pathNeighbors {
+			diagonal := ni >= 4
 			// 禁止从两个不可行走的方块之间斜穿（贴墙切角）。
-			if diagonal && (!cardX[dx+1] || !cardZ[dz+1]) {
-				continue
+			if diagonal {
+				if !cardX[d[0]+1] || !cardZ[d[1]+1] {
+					continue
+				}
 			}
+			nx, nz := currentX+d[0], currentZ+d[1]
 			key := pathKey(nx, nz)
-			next := search.find(key)
-			if next < 0 {
+			next, found := search.probe(key)
+			nextState := &slots[next]
+			if !found {
 				// 首次访问该列：查询网格并缓存（不可行走的列同样缓存，
 				// 避免相邻扩展时反复查询同一列）。
 				feet, ok := grid(nx, nz)
+				nextState.gen = gen
+				nextState.key = key
+				nextState.closed = false
+				nextState.parent = -1
 				if !ok {
-					search.insert(key, 0, false, 0, -1)
+					nextState.feetY = 0
+					nextState.walked = false
+					nextState.g = 0
 					continue
 				}
-				next = search.insert(key, int32(feet), true, math.Inf(1), -1)
-			} else if !slots[next].walked {
+				nextState.feetY = int32(feet)
+				nextState.walked = true
+				nextState.g = math.Inf(1)
+			}
+			if !nextState.walked {
 				continue
 			}
-			if !diagonal {
-				if dx != 0 {
-					cardX[dx+1] = true
-				} else {
-					cardZ[dz+1] = true
-				}
+			if ni < 2 {
+				cardX[d[0]+1] = true
+			} else if ni < 4 {
+				cardZ[d[1]+1] = true
 			}
-			nextState := &slots[next]
-			dy := int(nextState.feetY) - current.Y
+			if nextState.closed {
+				continue
+			}
+			dy := int(nextState.feetY) - currentY
 			if dy > limits.MaxStepUp || dy < -limits.MaxFall {
 				continue
 			}
-			cost := pathStepCost(dy, diagonal)
+			g := currentG + pathStepCost(dy, diagonal)
+			if nextState.g <= g {
+				continue
+			}
 			if terrainCost != nil {
 				if extra := terrainCost(nx, nz); extra > 0 {
-					cost += extra
+					g += extra
+					if nextState.g <= g {
+						continue
+					}
 				}
 			}
 			if openable != nil && limits.OpenableCost > 0 && openable(nx, nz) {
-				cost += limits.OpenableCost
-			}
-			g := currentG + cost
-			if nextState.closed || nextState.g <= g {
-				continue
+				g += limits.OpenableCost
+				if nextState.g <= g {
+					continue
+				}
 			}
 			nextState.g = g
 			nextState.parent = item.slot
@@ -529,52 +553,20 @@ func (c *Chunk) surfacePathFeetLocked(lx, lz int, col Column, waterAllowed bool)
 		}
 		return col.TopY + 1, true
 	}
-	if col.TopY < WorldMinY {
-		return 0, false
-	}
-	xzOff := (lz << 4) | lx
-	startSec := (col.TopY - WorldMinY) >> 4
-	if startSec >= SectionCount {
-		startSec = SectionCount - 1
-	}
-	for secIdx := startSec; secIdx >= 0; secIdx-- {
-		s := c.sections[secIdx]
-		if s == nil || s.storage.allAir() {
+	for y := col.TopY; y >= WorldMinY; y-- {
+		state := c.getBlockStateLocked(lx, y, lz)
+		if registry.IsWaterState(state) || registry.IsLavaState(state) {
+			return 0, false
+		}
+		if !pathSupportingState(state) {
 			continue
 		}
-		secBaseY := WorldMinY + secIdx*SectionSize
-		lyStart := SectionSize - 1
-		if secIdx == startSec {
-			if ly := col.TopY - secBaseY; ly < lyStart {
-				lyStart = ly
-			}
+		feet := y + 1
+		feetState := c.getBlockStateLocked(lx, feet, lz)
+		if feetState != AirBlock && len(registry.BlockStateShape(feetState)) != 0 {
+			return 0, false
 		}
-		st := &s.storage
-		for ly := lyStart; ly >= 0; ly-- {
-			state := st.at((ly << 8) | xzOff)
-			if state == AirBlock {
-				continue
-			}
-			if registry.IsWaterState(state) || registry.IsLavaState(state) {
-				return 0, false
-			}
-			if !pathSupportingState(state) {
-				continue
-			}
-			feet := secBaseY + ly + 1
-			var feetState uint16
-			if ly < SectionSize-1 {
-				feetState = st.at(((ly + 1) << 8) | xzOff)
-			} else if secIdx+1 < SectionCount {
-				if upSec := c.sections[secIdx+1]; upSec != nil {
-					feetState = upSec.storage.at(xzOff)
-				}
-			}
-			if feetState != AirBlock && len(registry.BlockStateShape(feetState)) != 0 {
-				return 0, false
-			}
-			return feet, true
-		}
+		return feet, true
 	}
 	return 0, false
 }

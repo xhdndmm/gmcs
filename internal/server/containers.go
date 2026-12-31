@@ -1889,11 +1889,23 @@ func (s *Server) handleContainerClick(player *session, click protocol.ContainerC
 		return
 	}
 
-	before := make([]item.Stack, backing.SlotCount())
+	slotCount := backing.SlotCount()
+	var (
+		beforeBuf  [96]item.Stack
+		workingBuf [96]item.Stack
+		before     []item.Stack
+		working    []item.Stack
+	)
+	if slotCount <= len(beforeBuf) {
+		before = beforeBuf[:slotCount]
+		working = workingBuf[:slotCount]
+	} else {
+		before = make([]item.Stack, slotCount)
+		working = make([]item.Stack, slotCount)
+	}
 	for i := range before {
 		before[i] = backing.Get(i)
 	}
-	working := make([]item.Stack, len(before))
 	copy(working, before)
 	cursor := player.getCursor()
 	var (

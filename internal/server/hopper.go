@@ -446,12 +446,32 @@ func (s *Server) dropHoppersInChunks(dim world.Dimension, unloaded []world.Chunk
 	if !s.hoppersEnabled || len(unloaded) == 0 {
 		return
 	}
+	s.hopperMu.Lock()
+	if len(s.hoppers) == 0 {
+		s.hopperMu.Unlock()
+		return
+	}
+	if len(unloaded) <= 16 {
+		for key := range s.hoppers {
+			if key.dim != dim {
+				continue
+			}
+			cx, cz := key.x>>4, key.z>>4
+			for _, pos := range unloaded {
+				if pos.X == cx && pos.Z == cz {
+					delete(s.hoppers, key)
+					break
+				}
+			}
+		}
+		s.hopperMu.Unlock()
+		return
+	}
 	type chunkKey [2]int
 	keys := make(map[chunkKey]struct{}, len(unloaded))
 	for _, pos := range unloaded {
 		keys[chunkKey{pos.X, pos.Z}] = struct{}{}
 	}
-	s.hopperMu.Lock()
 	for key := range s.hoppers {
 		if key.dim != dim {
 			continue
@@ -464,25 +484,51 @@ func (s *Server) dropHoppersInChunks(dim world.Dimension, unloaded []world.Chunk
 	s.hopperMu.Unlock()
 }
 
-var hopperStateMin, hopperStateMax, hopperStateRangeValid = func() (uint16, uint16, bool) {
+type hopperPropsEntry struct {
+	facing  string
+	enabled bool
+}
+
+var hopperStateMin, hopperStateMax, hopperStateRangeValid, hopperPropsTable = func() (uint16, uint16, bool, []hopperPropsEntry) {
 	base, ok := registry.BlockStateIDs[hopperBlockName]
 	if !ok {
-		return 0, 0, false
+		return 0, 0, false, nil
 	}
 	r, ok := registry.BlockStateRangeOf(base)
 	if !ok || r.End < r.Start {
-		return 0, 0, false
+		return 0, 0, false, nil
 	}
+	table := make([]hopperPropsEntry, int(r.End-r.Start)+1)
 	for st := r.Start; ; st++ {
-		if !registry.IsPropertyBlockState(hopperBlockName, st) {
-			return 0, 0, false
+		name, props, ok := registry.StateProps(st)
+		if !ok || name != hopperBlockName {
+			return 0, 0, false, nil
+		}
+		table[int(st-r.Start)] = hopperPropsEntry{
+			facing:  props["facing"],
+			enabled: props["enabled"] == "true",
 		}
 		if st == r.End {
 			break
 		}
 	}
-	return r.Start, r.End, true
+	return r.Start, r.End, true, table
 }()
+
+func hopperStateInfo(state uint16) (facing string, enabled bool, ok bool) {
+	if hopperStateRangeValid {
+		if state < hopperStateMin || state > hopperStateMax {
+			return "", false, false
+		}
+		entry := hopperPropsTable[int(state-hopperStateMin)]
+		return entry.facing, entry.enabled, true
+	}
+	name, props, valid := registry.StateProps(state)
+	if !valid || name != hopperBlockName {
+		return "", false, false
+	}
+	return props["facing"], props["enabled"] == "true", true
+}
 
 // isHopperState 报告方块状态是否为漏斗。
 func isHopperState(state uint16) bool {
@@ -491,25 +537,6 @@ func isHopperState(state uint16) bool {
 	}
 	return registry.IsPropertyBlockState(hopperBlockName, state)
 }
-
-var hopperStateEnabled, hopperStateFacing = func() ([]bool, []string) {
-	if !hopperStateRangeValid {
-		return nil, nil
-	}
-	n := int(hopperStateMax-hopperStateMin) + 1
-	enabled := make([]bool, n)
-	facing := make([]string, n)
-	for i := 0; i < n; i++ {
-		st := hopperStateMin + uint16(i)
-		_, props, ok := registry.StateProps(st)
-		if !ok {
-			return nil, nil
-		}
-		enabled[i] = props["enabled"] == "true"
-		facing[i] = props["facing"]
-	}
-	return enabled, facing
-}()
 
 // tickHopper 推进单个漏斗一 tick；返回本次 tick 的状态变更类型。
 func (s *Server) tickHopper(state *hopperState) hopperTickResult {
@@ -536,24 +563,12 @@ func (s *Server) tickHopper(state *hopperState) hopperTickResult {
 	cooldownExpired := previousCooldown > 0
 
 	blockState := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
-	var (
-		enabled bool
-		facing  string
-	)
-	if hopperStateEnabled != nil && blockState >= hopperStateMin && blockState <= hopperStateMax {
-		idx := int(blockState - hopperStateMin)
-		enabled = hopperStateEnabled[idx]
-		facing = hopperStateFacing[idx]
-	} else {
-		name, props, ok := registry.StateProps(blockState)
-		if !ok || name != hopperBlockName {
-			if cooldownExpired {
-				return hopperTickCooldown
-			}
-			return hopperTickIdle // 方块已被替换（状态清理由破坏/扫描负责）
+	facing, enabled, ok := hopperStateInfo(blockState)
+	if !ok {
+		if cooldownExpired {
+			return hopperTickCooldown
 		}
-		enabled = props["enabled"] == "true"
-		facing = props["facing"]
+		return hopperTickIdle // 方块已被替换（状态清理由破坏/扫描负责）
 	}
 	if !enabled {
 		if cooldownExpired {
@@ -674,19 +689,63 @@ func (s *Server) hopperSuck(state *hopperState, w *world.World) bool {
 	return s.collectItemEntities(state, w)
 }
 
+type stateRange struct {
+	min   uint16
+	max   uint16
+	valid bool
+}
+
+func computeBlockStateRange(blockName string) stateRange {
+	base, ok := registry.BlockStateIDs[blockName]
+	if !ok {
+		return stateRange{}
+	}
+	r, ok := registry.BlockStateRangeOf(base)
+	if !ok || r.End < r.Start {
+		return stateRange{}
+	}
+	for st := r.Start; ; st++ {
+		if !registry.IsPropertyBlockState(blockName, st) {
+			return stateRange{}
+		}
+		if st == r.End {
+			break
+		}
+	}
+	return stateRange{min: r.Start, max: r.End, valid: true}
+}
+
+var (
+	beeNestStateRange = computeBlockStateRange("minecraft:bee_nest")
+	beehiveStateRange = computeBlockStateRange("minecraft:beehive")
+)
+
+func (r stateRange) contains(state uint16) bool {
+	return r.valid && state >= r.min && state <= r.max
+}
+
 // hopperSuctionBlocked 报告上方方块是否阻挡掉落物收集（原版 suckInItems：
 // `isCollisionShapeFullBlock` 即碰撞形状为完整方块，且不在
 // does_not_block_hoppers 标签（1.21.11 = #minecraft:beehives）中）。
 func (s *Server) hopperSuctionBlocked(w *world.World, above [3]int) bool {
 	state := w.BlockAtNoLoad(above[0], above[1], above[2])
-	if state == world.AirBlock || !fullCubeState(state) {
+	if state == world.AirBlock {
 		return false
+	}
+	if beeNestStateRange.valid && beehiveStateRange.valid {
+		if beeNestStateRange.contains(state) || beehiveStateRange.contains(state) {
+			return false
+		}
+		return fullCubeState(state)
 	}
 	name, ok := s.blockNameOf(state)
 	if !ok {
 		return false
 	}
-	return name != "minecraft:bee_nest" && name != "minecraft:beehive"
+	if name == "minecraft:bee_nest" || name == "minecraft:beehive" {
+		return false
+	}
+	return fullCubeState(state)
 }
 
 // hopperSuctionBox 返回漏斗的吸入盒（世界坐标；原版 SUCK_AABB = box(16, 11, 32)）。
@@ -713,7 +772,7 @@ func (s *Server) collectItemEntities(state *hopperState, w *world.World) bool {
 	}
 	pos := state.pos
 	suction := hopperSuctionBox(pos[0], pos[1], pos[2])
-	var candBuf [16]itemCandidate
+	var candBuf [8]itemCandidate
 	candidates := candBuf[:0]
 	s.entityMu.Lock()
 	if len(s.items) == 0 {

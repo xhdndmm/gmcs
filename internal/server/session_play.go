@@ -251,17 +251,22 @@ func (s *session) setSelectedHotbarSlot(slot int) {
 // inventoryContentPacket 返回玩家物品栏窗口（窗口 0）的完整内容包。
 func (s *session) inventoryContentPacket() []byte {
 	backing := craftSlotBacking{player: s, state: s.invCraftState(), windowZero: true}
-	slotCount := backing.SlotCount()
-	slots := make([][]byte, slotCount)
-	slab := make([]byte, 0, (slotCount+1)*4)
-	for i := range slotCount {
-		start := len(slab)
-		slab = backing.Get(i).AppendSlot(slab)
-		slots[i] = slab[start:len(slab):len(slab)]
+	count := backing.SlotCount()
+	buf := make([]byte, 0, count*2+2)
+	type span struct{ start, end int }
+	spans := make([]span, count)
+	for i := range count {
+		start := len(buf)
+		buf = backing.Get(i).AppendSlot(buf)
+		spans[i] = span{start: start, end: len(buf)}
 	}
-	start := len(slab)
-	slab = s.getCursor().AppendSlot(slab)
-	cursor := slab[start:len(slab):len(slab)]
+	cursorStart := len(buf)
+	buf = s.getCursor().AppendSlot(buf)
+	cursor := buf[cursorStart:]
+	slots := make([][]byte, count)
+	for i, sp := range spans {
+		slots[i] = buf[sp.start:sp.end]
+	}
 	return protocol.EncodeContainerSetContent(
 		protocol.PlayerInventoryWindowID, s.windowState, slots, cursor)
 }
@@ -1619,10 +1624,9 @@ func validUsername(name string) bool {
 	if len(name) == 0 || len(name) > 16 {
 		return false
 	}
-	for _, r := range name {
-		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '_':
-		default:
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') {
 			return false
 		}
 	}

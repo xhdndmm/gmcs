@@ -130,8 +130,7 @@ func NewGeneratedChunk(chunkX, chunkZ, minY, height int) *GeneratedChunk {
 // 供 materialize 等会整块覆盖的调用方使用）。
 func acquireGeneratedBlocksRaw(blockCount int) []uint16 {
 	if value := generatedBlockPool.Get(); value != nil {
-		bp := value.(*[]uint16)
-		blocks := *bp
+		blocks := value.([]uint16)
 		if cap(blocks) >= blockCount {
 			return blocks[:blockCount]
 		}
@@ -142,8 +141,7 @@ func acquireGeneratedBlocksRaw(blockCount int) []uint16 {
 // acquireGeneratedBlocks 返回全零（blockIDAir == 0）的 uint16 方块数组。
 func acquireGeneratedBlocks(blockCount int) []uint16 {
 	if value := generatedBlockPool.Get(); value != nil {
-		bp := value.(*[]uint16)
-		blocks := *bp
+		blocks := value.([]uint16)
 		if cap(blocks) >= blockCount {
 			blocks = blocks[:blockCount]
 			clear(blocks)
@@ -171,8 +169,7 @@ func releaseGeneratedBlocks(blocks []uint16, blockCount int) {
 	if blocks == nil || cap(blocks) < blockCount {
 		return
 	}
-	b := blocks[:blockCount]
-	generatedBlockPool.Put(&b)
+	generatedBlockPool.Put(blocks[:blockCount])
 }
 
 func (c *GeneratedChunk) index(x, y, z int) int {
@@ -533,9 +530,10 @@ func (r *Router) generateBaseChunkWithBeard(chunkX, chunkZ int, beard *Beardifie
 		// 原版下界基岩顶位于噪声设置高度范围的最高一层（y=127）。
 		// 表面规则在部分列会留下净岩，这里按维度边界补齐；不改变 y<127 的洞穴。
 		roof := setting.MinY + setting.Height - 1
+		bedrock := SurfaceBlock{Name: "minecraft:bedrock"}
 		for x := chunk.MinX; x < chunk.MinX+16; x++ {
 			for z := chunk.MinZ; z < chunk.MinZ+16; z++ {
-				chunk.setBlockIDInRange(x, roof, z, blockIDBedrock)
+				chunk.SetBlock(x, roof, z, bedrock)
 			}
 		}
 	}
@@ -613,28 +611,25 @@ func (r *Router) generateChunkInternal(chunkX, chunkZ int, withStructures bool) 
 	return chunk, nil
 }
 
-var (
-	oreVeinIDsOnce     sync.Once
-	oreVeinCopperID    uint16
-	oreVeinRawCopperID uint16
-	oreVeinGraniteID   uint16
-	oreVeinIronID      uint16
-	oreVeinRawIronID   uint16
-	oreVeinTuffID      uint16
-)
+// oreVeinIDs holds pre-interned block IDs for OreVeinifier outputs to avoid
+// string-keyed internBlock lookups inside the chunk generation hot loop.
+var oreVeinIDs struct {
+	once                                                           sync.Once
+	copperOre, rawCopper, granite, deepslateIronOre, rawIron, tuff uint16
+}
 
 func initOreVeinIDs() {
-	oreVeinIDsOnce.Do(func() {
-		oreVeinCopperID = internBlock(SurfaceBlock{Name: "minecraft:copper_ore"})
-		oreVeinRawCopperID = internBlock(SurfaceBlock{Name: "minecraft:raw_copper_block"})
-		oreVeinGraniteID = internBlock(SurfaceBlock{Name: "minecraft:granite"})
-		oreVeinIronID = internBlock(SurfaceBlock{Name: "minecraft:deepslate_iron_ore"})
-		oreVeinRawIronID = internBlock(SurfaceBlock{Name: "minecraft:raw_iron_block"})
-		oreVeinTuffID = internBlock(SurfaceBlock{Name: "minecraft:tuff"})
+	oreVeinIDs.once.Do(func() {
+		oreVeinIDs.copperOre = internBlock(SurfaceBlock{Name: "minecraft:copper_ore"})
+		oreVeinIDs.rawCopper = internBlock(SurfaceBlock{Name: "minecraft:raw_copper_block"})
+		oreVeinIDs.granite = internBlock(SurfaceBlock{Name: "minecraft:granite"})
+		oreVeinIDs.deepslateIronOre = internBlock(SurfaceBlock{Name: "minecraft:deepslate_iron_ore"})
+		oreVeinIDs.rawIron = internBlock(SurfaceBlock{Name: "minecraft:raw_iron_block"})
+		oreVeinIDs.tuff = internBlock(SurfaceBlock{Name: "minecraft:tuff"})
 	})
 }
 
-// oreVeinIDAt 复刻 1.21.11 OreVeinifier 并直接返回驻留方块 ID。
+// oreVeinIDAt 复刻 1.21.11 OreVeinifier，直接返回驻留方块 ID。
 // 铜脉 y∈[0,50]、铁脉 y∈[-60,-8]；toggle>0 选铜，否则选铁。
 func (r *Router) oreVeinIDAt(sampler *ChunkSampler, x, y, z int) (uint16, bool) {
 	// 铜脉 [0,50]、铁脉 [-60,-8]；高度落在这两个区间外（含 [-7,-1] 间隙）时不可能产生矿脉，
@@ -651,13 +646,14 @@ func (r *Router) oreVeinIDAt(sampler *ChunkSampler, x, y, z int) (uint16, bool) 
 	veininess := math.Abs(toggle)
 	var minimum, maximum int
 	var oreID, rawID, shellID uint16
-	initOreVeinIDs()
 	if toggle > 0 {
 		minimum, maximum = 0, 50
-		oreID, rawID, shellID = oreVeinCopperID, oreVeinRawCopperID, oreVeinGraniteID
+		initOreVeinIDs()
+		oreID, rawID, shellID = oreVeinIDs.copperOre, oreVeinIDs.rawCopper, oreVeinIDs.granite
 	} else {
 		minimum, maximum = -60, -8
-		oreID, rawID, shellID = oreVeinIronID, oreVeinRawIronID, oreVeinTuffID
+		initOreVeinIDs()
+		oreID, rawID, shellID = oreVeinIDs.deepslateIronOre, oreVeinIDs.rawIron, oreVeinIDs.tuff
 	}
 	if y < minimum || y > maximum {
 		return 0, false
@@ -1093,6 +1089,10 @@ func (r *Router) fillBaseChunkCells(chunk *GeneratedChunk, sampler *ChunkSampler
 					yBase := (y - minY) * 256
 					checkOre := cellCheckOre && y >= -60 && y <= 50 && (y <= -8 || y >= 0)
 					simpleAquiferY := aqDisabled || y > aqMaxY
+					var globalFluidY fluidKind
+					if simpleAquiferY {
+						globalFluidY = picker.computeFluid(0, y, 0).at(y)
+					}
 
 					for lz := 0; lz < cw; lz++ {
 						z := cellZ0 + lz
@@ -1157,11 +1157,10 @@ func (r *Router) fillBaseChunkCells(chunk *GeneratedChunk, sampler *ChunkSampler
 								chunk.heights[colBase+lx] = y
 								chunk.oceanHeights[colBase+lx] = y
 							} else if simpleAquiferY {
-								kind := picker.computeFluid(x, y, z).at(y)
-								if kind == fluidWater {
+								if globalFluidY == fluidWater {
 									blocks[row+lx] = waterID
 									chunk.heights[colBase+lx] = y
-								} else if kind == fluidLava {
+								} else if globalFluidY == fluidLava {
 									blocks[row+lx] = lavaID
 									chunk.heights[colBase+lx] = y
 								}

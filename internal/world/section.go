@@ -219,11 +219,13 @@ func (st *sectionStorage) grow() {
 	if st.bits == 8 {
 		var used [256]bool
 		usedCount := 0
-		for i := 0; i < SectionVolume; i++ {
-			index := st.wordAt(i)
-			if !used[index] {
-				used[index] = true
-				usedCount++
+		for _, word := range st.data {
+			for shift := uint(0); shift < 64; shift += 8 {
+				index := byte(word >> shift)
+				if !used[index] {
+					used[index] = true
+					usedCount++
+				}
 			}
 		}
 		if usedCount < 256 {
@@ -246,26 +248,56 @@ func (st *sectionStorage) grow() {
 			st.lastIdx = 0
 			return
 		}
+		palette := st.palette
 		data := make([]uint64, SectionVolume*16/64)
-		for i := 0; i < SectionVolume; i++ {
-			position := i * 16
-			if value := st.wordAt(i); value != 0 {
-				data[position>>6] |= uint64(st.palette[value]) << uint(position&63)
-			}
+		for w, word := range st.data {
+			outBase := w * 2
+			data[outBase] = uint64(palette[byte(word)]) |
+				uint64(palette[byte(word>>8)])<<16 |
+				uint64(palette[byte(word>>16)])<<32 |
+				uint64(palette[byte(word>>24)])<<48
+			data[outBase+1] = uint64(palette[byte(word>>32)]) |
+				uint64(palette[byte(word>>40)])<<16 |
+				uint64(palette[byte(word>>48)])<<32 |
+				uint64(palette[byte(word>>56)])<<48
 		}
 		st.palette = nil
 		st.bits = 16
 		st.data = data
 		return
 	}
-	newBits := int(st.bits) * 2
+	oldBits := int(st.bits)
+	newBits := oldBits * 2
+	mask := uint64(1)<<uint(oldBits) - 1
 	data := make([]uint64, SectionVolume*newBits/64)
-	for i := 0; i < SectionVolume; i++ {
-		position := i * newBits
-		if value := st.wordAt(i); value != 0 {
-			data[position>>6] |= uint64(value) << uint(position&63)
+	for w, word := range st.data {
+		if word == 0 {
+			continue
 		}
+		var lo, hi uint64
+		srcShift := 0
+		for dstShift := 0; dstShift < 64; dstShift += newBits {
+			lo |= ((word >> uint(srcShift)) & mask) << uint(dstShift)
+			srcShift += oldBits
+		}
+		for dstShift := 0; dstShift < 64; dstShift += newBits {
+			hi |= ((word >> uint(srcShift)) & mask) << uint(dstShift)
+			srcShift += oldBits
+		}
+		outBase := w * 2
+		data[outBase] = lo
+		data[outBase+1] = hi
 	}
 	st.bits = uint8(newBits)
 	st.data = data
+}
+
+// paletteIndexOf returns the palette index for state when bits is 1..8.
+func (st *sectionStorage) paletteIndexOf(state uint16) (int, bool) {
+	for i, entry := range st.palette {
+		if entry == state {
+			return i, true
+		}
+	}
+	return -1, false
 }

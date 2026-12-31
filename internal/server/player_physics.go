@@ -363,12 +363,16 @@ func (s *session) playerGravity() float64 {
 	return playerGravity
 }
 
+var elytraItemID = sync.OnceValues(func() (int32, bool) {
+	id, err := registry.ItemID("minecraft:elytra")
+	return id, err == nil
+})
+
 func (s *session) wearingElytra() bool {
 	// 物品栏只由会话读循环串行访问；Tick 线程必须读取装备快照，
 	// 否则会与读循环里的背包修改形成数据竞争。
-	stack := s.equipmentSnapshot()[protocol.EquipmentChest]
-	name, ok := registry.ItemName(stack.ItemID)
-	return ok && name == "minecraft:elytra"
+	id, ok := elytraItemID()
+	return ok && s.equipmentSnapshot()[protocol.EquipmentChest].ItemID == id
 }
 
 // physicsVelocityLimit 是位置包换算出的单 tick 速度上界（格/tick）：客户端
@@ -788,6 +792,10 @@ var cachedFlyIntoWallDamageType = sync.OnceValues(func() (int32, bool) {
 // 原版 LivingEntity.handleFallFlyingCollisions：lost = 碰撞前/后水平速度差，
 // damage = lost×10-3（lost 不足 0.3 格/tick 时伤害非正），伤害类型
 // minecraft:fly_into_wall，死亡消息 "%s experienced kinetic energy"。
+var flyIntoWallDamageType = sync.OnceValues(func() (int32, bool) {
+	return registry.SyncEntryID("minecraft:damage_type", "minecraft:fly_into_wall")
+})
+
 func (s *Server) applyElytraWallCrash(player *session, lostHorizontalSpeed float64) {
 	damage := float32(lostHorizontalSpeed*elytraWallCrashDamageScale - elytraWallCrashDamageBase)
 	if damage <= 0 {
@@ -1024,8 +1032,8 @@ func frostedIceRangeOf(state uint16) (registry.BlockStateRange, bool) {
 
 // frostedIceAgeOf 返回霜冰状态的老化等级（0–3）；非霜冰返回 false。
 func frostedIceAgeOf(state uint16) (int, bool) {
-	r, ok := frostedIceRangeOf(state)
-	if !ok {
+	r, ok := cachedFrostedIceRange()
+	if !ok || state < r.Start || state > r.End {
 		return 0, false
 	}
 	return int(state - r.Start), true
@@ -1299,6 +1307,10 @@ func (s *session) advanceFrostWalkerIce(server *Server) {
 //
 // 方块光 > 11 - age 时老化一级；age 3 融回水源（原版 FrostedIceBlock.tick 的
 // slightlyMelt / melt）；光照不足时按 frostWalkerIceRetryMin–Max 重试。
+var waterSourceState = sync.OnceValues(func() (uint16, bool) {
+	return fluidSourceState(waterBlockName)
+})
+
 func (s *Server) ageFrostWalkerIce(key containerKey) int32 {
 	w := s.worldFor(key.dim)
 	if w == nil {
@@ -1313,7 +1325,7 @@ func (s *Server) ageFrostWalkerIce(key containerKey) int32 {
 		return s.randIntBetween(frostWalkerIceStepMin, frostWalkerIceStepMax)
 	}
 	if age >= frostWalkerIceMaxAge {
-		water, ok := fluidSourceState(waterBlockName)
+		water, ok := waterSourceState()
 		if !ok || !w.SetBlock(key.x, key.y, key.z, water) {
 			return 0
 		}

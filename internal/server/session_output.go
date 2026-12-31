@@ -247,10 +247,6 @@ func (o *sessionOutput) loop() {
 				_ = o.session.conn.Close()
 				return
 			}
-			// 同步路径（测试/登录阶段）可能与 writer goroutine 并发替换或
-			// 写入 writer；整批写入期间持有 writeMu，保证 writer 读写无竞态。
-			o.session.writeMu.Lock()
-			var writeErr error
 			totalBytes := 0
 			for _, item := range batch {
 				totalBytes += len(item.frame)
@@ -258,6 +254,10 @@ func (o *sessionOutput) loop() {
 					closeAfter = true
 				}
 			}
+			// 同步路径（测试/登录阶段）可能与 writer goroutine 并发替换或
+			// 写入 writer；整批写入期间持有 writeMu，保证 writer 读写无竞态。
+			o.session.writeMu.Lock()
+			var writeErr error
 			if o.session.buffered != nil && o.session.writer == o.session.buffered &&
 				o.session.conn != nil && len(batch) > 1 && totalBytes > sessionWriteBufferSize {
 				// 未加密大批量发送走 writev（net.Buffers），绕过 32 KiB bufio

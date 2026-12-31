@@ -200,17 +200,35 @@ func equipQuickMoveTarget(working []item.Stack, stack item.Stack) int {
 
 // resultOf 计算当前合成结果；working 非空时按 working 副本计算。
 func (b craftSlotBacking) resultOf(working []item.Stack) item.Stack {
-	return craftingResultOfGrid(b.gridWithWorking(working), b.state.width)
+	count := b.gridCount()
+	if working != nil {
+		return craftingResultOfGrid(working[1:1+count], b.state.width)
+	}
+	var gridBuf [9]item.Stack
+	var grid []item.Stack
+	if count <= len(gridBuf) {
+		grid = gridBuf[:count]
+	} else {
+		grid = make([]item.Stack, count)
+	}
+	b.state.mu.Lock()
+	copy(grid, b.state.grid)
+	b.state.mu.Unlock()
+	return craftingResultOfGrid(grid, b.state.width)
 }
 
 // gridWithWorking 返回合成格内容：working 非空时取窗口工作副本的合成格部分
 // （working[1+i]），否则读取会话状态的快照。
 func (b craftSlotBacking) gridWithWorking(working []item.Stack) []item.Stack {
+	count := b.gridCount()
+	grid := make([]item.Stack, count)
 	if working != nil {
-		return working[1 : 1+b.gridCount()]
+		copy(grid, working[1:1+count])
+		return grid
 	}
-	grid := make([]item.Stack, b.gridCount())
-	copy(grid, b.state.gridSnapshot())
+	b.state.mu.Lock()
+	copy(grid, b.state.grid)
+	b.state.mu.Unlock()
 	return grid
 }
 
@@ -222,17 +240,13 @@ func craftingResultOfGrid(grid []item.Stack, width int) item.Stack {
 
 func craftingResultOfGridWithServer(s *Server, grid []item.Stack, width int) item.Stack {
 	var (
-		idsBuf    [9]int32
-		windowBuf [10]item.Stack
-		ids       []int32
-		window    []item.Stack
+		idsBuf [9]int32
+		ids    []int32
 	)
 	if len(grid) <= len(idsBuf) {
 		ids = idsBuf[:len(grid)]
-		window = windowBuf[:1+len(grid)]
 	} else {
 		ids = make([]int32, len(grid))
-		window = make([]item.Stack, 1+len(grid))
 	}
 	nonEmpty := 0
 	for i, stack := range grid {
@@ -244,19 +258,11 @@ func craftingResultOfGridWithServer(s *Server, grid []item.Stack, width int) ite
 	if nonEmpty == 0 {
 		return item.Empty()
 	}
-	// 修复/药箭配方按合成窗口的布局读取（下标 0 是结果槽占位，合成格从 1 开始），
-	// 仅在非空格数量满足条件时构造窗口切片并调用。
-	if nonEmpty == 2 {
-		copy(window[1:], grid)
-		if result, ok := repairCraftingResult(grid, window, width); ok {
-			return result
-		}
+	if result, ok := repairCraftingResult(grid, nil, width); ok {
+		return result
 	}
-	if width == 3 && nonEmpty == 9 {
-		copy(window[1:], grid)
-		if result, ok := tippedArrowCraftingResult(grid, window, width); ok {
-			return result
-		}
+	if result, ok := tippedArrowCraftingResult(grid, nil, width); ok {
+		return result
 	}
 	if recipe, ok := specialCrafting(grid); ok {
 		return recipe.result
@@ -351,28 +357,11 @@ func repairCraftingResult(grid, working []item.Stack, width int) (item.Stack, bo
 	return result, true
 }
 
-var tippedArrowItemIDs = sync.OnceValue(func() (ids struct {
-	arrow, tipped, lingering int32
-	ok                       bool
-}) {
-	arrowID, err := registry.ItemID("minecraft:arrow")
-	if err != nil {
-		return ids
-	}
-	tippedID, err := registry.ItemID("minecraft:tipped_arrow")
-	if err != nil {
-		return ids
-	}
-	lingeringID, err := registry.ItemID("minecraft:lingering_potion")
-	if err != nil {
-		return ids
-	}
-	ids.arrow = arrowID
-	ids.tipped = tippedID
-	ids.lingering = lingeringID
-	ids.ok = true
-	return ids
-})
+var (
+	tippedArrowID   = sync.OnceValues(func() (int32, bool) { id, err := registry.ItemID("minecraft:tipped_arrow"); return id, err == nil })
+	arrowItemID     = sync.OnceValues(func() (int32, bool) { id, err := registry.ItemID("minecraft:arrow"); return id, err == nil })
+	lingeringItemID = sync.OnceValues(func() (int32, bool) { id, err := registry.ItemID("minecraft:lingering_potion"); return id, err == nil })
+)
 
 // tippedArrowCraftingResult 实现 crafting_special_tippedarrow：
 // 3×3 合成格中心必须是一瓶滞留药水，其余 8 格必须是普通箭，
@@ -382,37 +371,61 @@ func tippedArrowCraftingResult(grid, working []item.Stack, width int) (item.Stac
 		return item.Stack{}, false
 	}
 	stacks := working
+	offset := 1
 	if stacks == nil {
 		stacks = grid
+		offset = 0
 	}
-	if len(stacks) < 10 {
+	if len(stacks) < offset+9 {
 		return item.Stack{}, false
 	}
-	ids := tippedArrowItemIDs()
-	if !ids.ok {
+	center := stacks[offset+4]
+	if center.IsEmpty() {
 		return item.Stack{}, false
 	}
-	center := stacks[1+4]
-	if center.IsEmpty() || center.ItemID != ids.lingering {
+	lingeringID, ok := lingeringItemID()
+	if !ok || center.ItemID != lingeringID {
+		return item.Stack{}, false
+	}
+	arrowID, ok := arrowItemID()
+	if !ok {
+		return item.Stack{}, false
+	}
+	tippedID, ok := tippedArrowID()
+	if !ok {
 		return item.Stack{}, false
 	}
 	for i := 0; i < 9; i++ {
 		if i == 4 {
 			continue
 		}
-		stack := stacks[1+i]
-		if stack.IsEmpty() || stack.ItemID != ids.arrow {
+		stack := stacks[offset+i]
+		if stack.IsEmpty() || stack.ItemID != arrowID {
 			return item.Stack{}, false
 		}
 	}
-	return item.Stack{ItemID: ids.tipped, Count: 8, PotionID: center.PotionID}, true
+	return item.Stack{ItemID: tippedID, Count: 8, PotionID: center.PotionID}, true
 }
 
 // consumeGrid 消耗一轮原料（每个占用格 −1），并处理容器类原料的剩余物
 // （原版 Item.Properties#craftRemainder）：原料格消耗后为空时剩余物留在原格；
 // 原料格仍有余量时剩余物放入玩家物品栏，放不下则沿视线抛出。
 func (b craftSlotBacking) consumeGrid(working []item.Stack) {
-	grid := b.gridWithWorking(working)
+	count := b.gridCount()
+	var gridBuf [9]item.Stack
+	var grid []item.Stack
+	if count <= len(gridBuf) {
+		grid = gridBuf[:count]
+	} else {
+		grid = make([]item.Stack, count)
+	}
+	if working != nil {
+		copy(grid, working[1:1+count])
+	} else {
+		b.state.mu.Lock()
+		copy(grid, b.state.grid)
+		b.state.mu.Unlock()
+	}
 	spilled := consumeCraftingGridWithRemainders(grid)
 	for _, remainder := range spilled {
 		placed := false
@@ -1006,7 +1019,8 @@ func (s *Server) dropCrafterContents(dim world.Dimension, x, y, z int) {
 func (s *Server) clearCrafterRuntimeState(dim world.Dimension, pos [3]int) {
 	key := containerKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]}
 	s.containerMu.Lock()
-	var viewers []*session
+	var viewersBuf [8]*session
+	viewers := viewersBuf[:0]
 	if container := s.containers[key]; container != nil && container.crafter != nil {
 		delete(s.containers, key)
 		container.mu.Lock()
@@ -1137,12 +1151,8 @@ func (s *Server) flushCrafterState(container *containerState, clearSlots bool) {
 		container.mu.Unlock()
 		return
 	}
-	var inputsBuf [crafterInputSlots]item.Stack
-	inputs := inputsBuf[:len(container.slots)]
-	if len(container.slots) > len(inputsBuf) {
-		inputs = make([]item.Stack, len(container.slots))
-	}
-	copy(inputs, container.slots)
+	var inputs [crafterInputSlots]item.Stack
+	copy(inputs[:], container.slots)
 	pos := container.pos
 	if clearSlots {
 		container.slots = nil

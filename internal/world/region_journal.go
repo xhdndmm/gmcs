@@ -28,7 +28,6 @@ import (
 	"hash/crc32"
 	"io"
 	"os"
-	"path/filepath"
 	"sync"
 )
 
@@ -74,8 +73,25 @@ func regionHasJournal(path string) bool {
 	return err == nil
 }
 
+func parentDir(path string) string {
+	end := len(path)
+	for end > 1 && os.IsPathSeparator(path[end-1]) {
+		end--
+	}
+	for i := end - 1; i >= 0; i-- {
+		if os.IsPathSeparator(path[i]) {
+			if i == 0 {
+				return path[:1]
+			}
+			// 保持常见绝对/相对路径的零分配快速路径。
+			return path[:i]
+		}
+	}
+	return "."
+}
+
 func syncDir(path string) {
-	if dir, err := os.Open(filepath.Dir(path)); err == nil {
+	if dir, err := os.Open(parentDir(path)); err == nil {
 		_ = dir.Sync()
 		_ = dir.Close()
 	}
@@ -88,6 +104,10 @@ var regionJournalWriterPool = sync.Pool{
 // writeRegionJournal 原子安装日志：先写 .journal.tmp，fsync 后 rename，
 // 再同步目录。日志包含完整新头部、最终大小和所有新扇区数据。
 func writeRegionJournal(path string, header []byte, finalSize int64, writes []regionWrite) error {
+	return writeRegionJournalAt(path, regionJournalPath(path), header, finalSize, writes)
+}
+
+func writeRegionJournalAt(path, journal string, header []byte, finalSize int64, writes []regionWrite) error {
 	if len(header) != regionHeaderSize {
 		return fmt.Errorf("区域日志头部长度 %d 无效", len(header))
 	}
@@ -104,12 +124,14 @@ func writeRegionJournal(path string, header []byte, finalSize int64, writes []re
 	if totalSize > maxRegionJournalSize {
 		return fmt.Errorf("区域日志过大：%d 字节（上限 %d）", totalSize, maxRegionJournalSize)
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	journal := regionJournalPath(path)
 	temp := journal + ".tmp"
 	file, err := os.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	if errors.Is(err, os.ErrNotExist) {
+		if mkErr := os.MkdirAll(parentDir(path), 0o755); mkErr != nil {
+			return mkErr
+		}
+		file, err = os.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	}
 	if err != nil {
 		return err
 	}
@@ -184,18 +206,21 @@ func writeRegionJournal(path string, header []byte, finalSize int64, writes []re
 
 // readRegionJournal 读取并校验日志；任何结构/校验失败都拒绝重放。
 func readRegionJournal(path string) (header []byte, finalSize int64, writes []regionWrite, err error) {
-	journalPath := regionJournalPath(path)
-	lfi, err := os.Lstat(journalPath)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
+	return readRegionJournalAt(regionJournalPath(path))
+}
+
+func readRegionJournalAt(journal string) (header []byte, finalSize int64, writes []regionWrite, err error) {
+	lfi, statErr := os.Lstat(journal)
+	if statErr != nil {
+		if errors.Is(statErr, os.ErrNotExist) {
 			return nil, 0, nil, nil
 		}
-		return nil, 0, nil, err
+		return nil, 0, nil, statErr
 	}
 	if !lfi.Mode().IsRegular() {
 		return nil, 0, nil, fmt.Errorf("区域日志不是常规文件")
 	}
-	file, err := os.Open(journalPath)
+	file, err := os.Open(journal)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, 0, nil, nil
@@ -286,10 +311,13 @@ func decodeRegionJournal(data []byte) (header []byte, finalSize int64, writes []
 }
 
 func applyRegionJournal(path string, header []byte, finalSize int64, writes []regionWrite) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
 	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o644)
+	if errors.Is(err, os.ErrNotExist) {
+		if mkErr := os.MkdirAll(parentDir(path), 0o755); mkErr != nil {
+			return mkErr
+		}
+		file, err = os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o644)
+	}
 	if err != nil {
 		return err
 	}
@@ -324,7 +352,11 @@ func applyRegionJournal(path string, header []byte, finalSize int64, writes []re
 // recoverRegion 重放 region 目录中的 sidecar 日志；调用方必须持有该区域的
 // 写分片锁。没有日志时是快速路径（一次 stat）。
 func recoverRegion(path string) error {
-	header, finalSize, writes, err := readRegionJournal(path)
+	return recoverRegionAt(path, regionJournalPath(path))
+}
+
+func recoverRegionAt(path, journal string) error {
+	header, finalSize, writes, err := readRegionJournalAt(journal)
 	if err != nil {
 		return fmt.Errorf("读取区域日志 %s: %w", path, err)
 	}
@@ -337,7 +369,7 @@ func recoverRegion(path string) error {
 	if err := applyRegionJournal(path, header, finalSize, writes); err != nil {
 		return fmt.Errorf("重放区域日志 %s: %w", path, err)
 	}
-	if err := os.Remove(regionJournalPath(path)); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := os.Remove(journal); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("删除区域日志 %s: %w", path, err)
 	}
 	syncDir(path)

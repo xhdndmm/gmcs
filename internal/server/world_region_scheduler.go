@@ -63,6 +63,7 @@ type RegionMailbox struct {
 	mu      sync.Mutex
 	cap     int
 	items   []RegionTask
+	pending atomic.Int64
 	dropped atomic.Uint64
 }
 
@@ -82,6 +83,7 @@ func (m *RegionMailbox) Enqueue(task RegionTask) bool {
 		return false
 	}
 	m.items = append(m.items, task)
+	m.pending.Store(int64(len(m.items)))
 	m.mu.Unlock()
 	return true
 }
@@ -89,9 +91,13 @@ func (m *RegionMailbox) Enqueue(task RegionTask) bool {
 // Drain 最多取出 limit 条任务追加到 dst[:0]（limit <= 0 表示全部取出）。
 func (m *RegionMailbox) Drain(dst []RegionTask, limit int) []RegionTask {
 	out := dst[:0]
+	if m.pending.Load() == 0 {
+		return out
+	}
 	m.mu.Lock()
 	n := len(m.items)
 	if n == 0 {
+		m.pending.Store(0)
 		m.mu.Unlock()
 		return out
 	}
@@ -107,16 +113,14 @@ func (m *RegionMailbox) Drain(dst []RegionTask, limit int) []RegionTask {
 		clear(m.items[rem:])
 		m.items = m.items[:rem]
 	}
+	m.pending.Store(int64(len(m.items)))
 	m.mu.Unlock()
 	return out
 }
 
 // Len 返回当前待处理任务数。
 func (m *RegionMailbox) Len() int {
-	m.mu.Lock()
-	n := len(m.items)
-	m.mu.Unlock()
-	return n
+	return int(m.pending.Load())
 }
 
 // Dropped 返回因队列满被丢弃的任务总数。
@@ -178,15 +182,17 @@ type RegionTickReport struct {
 
 // RegionScheduler 管理动态区域划分、跨区消息路由与并行区域 Tick 执行。
 type RegionScheduler struct {
-	mu          sync.RWMutex
-	mergeRadius int
-	mailboxCap  int
-	maxWorkers  int
-	nextID      uint64
-	regions     map[RegionID]*TickRegion
-	regionOrder []*TickRegion
-	chunkIndex  map[RegionChunkKey]RegionID
-	drainPool   sync.Pool
+	mu            sync.RWMutex
+	mergeRadius   int
+	mailboxCap    int
+	maxWorkers    int
+	nextID        uint64
+	regions       map[RegionID]*TickRegion
+	regionOrder   []*TickRegion
+	regionCount   atomic.Int32
+	chunkIndex    map[RegionChunkKey]RegionID
+	drainPool     sync.Pool
+	tickStatePool sync.Pool
 }
 
 // NewRegionScheduler 创建区域调度器。
@@ -266,12 +272,20 @@ func (s *RegionScheduler) Reconcile(active map[world.Dimension][]world.ChunkPos)
 		set    map[world.ChunkPos]struct{}
 	}
 
+	if len(active) == 0 && len(s.regions) == 0 {
+		return RegionReconcileStats{}
+	}
+
 	var components []rawComponent
-	dims := make([]world.Dimension, 0, len(active))
+	var dimsBuf [3]world.Dimension
+	dims := dimsBuf[:0]
 	for dim, list := range active {
 		if len(list) > 0 {
 			dims = append(dims, dim)
 		}
+	}
+	if len(dims) == 0 && len(s.regions) == 0 {
+		return RegionReconcileStats{}
 	}
 	slices.Sort(dims)
 
@@ -447,6 +461,7 @@ func (s *RegionScheduler) Reconcile(active map[world.Dimension][]world.ChunkPos)
 
 	s.regions = newRegions
 	s.regionOrder = newOrder
+	s.regionCount.Store(int32(len(newOrder)))
 	s.chunkIndex = newIndex
 	stats.RegionCount = len(newOrder)
 	return stats
@@ -485,6 +500,108 @@ func runRegionTickSafe(r *TickRegion, inbound []RegionTask, tickFn func(region *
 	tickFn(r, inbound)
 }
 
+type regionTickState struct {
+	sched    *RegionScheduler
+	ctx      context.Context
+	checkCtx bool
+	regions  []*TickRegion
+	n        int
+	tickFn   func(region *TickRegion, inbound []RegionTask)
+	nextIdx  atomic.Int64
+	maxNanos atomic.Int64
+	sumNanos atomic.Int64
+	drained  atomic.Int64
+	count    atomic.Int64
+	wg       sync.WaitGroup
+}
+
+func (s *RegionScheduler) getTickState() *regionTickState {
+	if v := s.tickStatePool.Get(); v != nil {
+		st := v.(*regionTickState)
+		st.nextIdx.Store(0)
+		st.maxNanos.Store(0)
+		st.sumNanos.Store(0)
+		st.drained.Store(0)
+		st.count.Store(0)
+		return st
+	}
+	return &regionTickState{}
+}
+
+func (s *RegionScheduler) putTickState(st *regionTickState) {
+	st.sched = nil
+	st.ctx = nil
+	st.regions = nil
+	st.tickFn = nil
+	s.tickStatePool.Put(st)
+}
+
+func runRegionWorkerDone(st *regionTickState) {
+	defer st.wg.Done()
+	runRegionWorker(st)
+}
+
+func runRegionWorker(st *regionTickState) {
+	var (
+		localCount   int64
+		localDrained int64
+		localSum     int64
+		localMax     int64
+		buf          *regionDrainBuf
+	)
+	s := st.sched
+	regions := st.regions
+	n := st.n
+	ctx := st.ctx
+	checkCtx := st.checkCtx
+	tickFn := st.tickFn
+	for {
+		if checkCtx && ctx.Err() != nil {
+			break
+		}
+		idx := int(st.nextIdx.Add(1) - 1)
+		if idx >= n {
+			break
+		}
+		r := regions[idx]
+		var inbound []RegionTask
+		if r.mailbox.pending.Load() > 0 {
+			if buf == nil {
+				buf = s.getDrainBuf()
+			}
+			inbound = r.mailbox.Drain(buf.tasks, 0)
+		}
+		start := time.Now()
+		runRegionTickSafe(r, inbound, tickFn)
+		elapsed := time.Since(start).Nanoseconds()
+		r.LastTickNanos.Store(elapsed)
+		r.TickCount.Add(1)
+		localCount++
+		localDrained += int64(len(inbound))
+		localSum += elapsed
+		if elapsed > localMax {
+			localMax = elapsed
+		}
+		if buf != nil {
+			buf.tasks = inbound[:0]
+		}
+	}
+	if buf != nil {
+		s.putDrainBuf(buf)
+	}
+	if localCount > 0 {
+		st.count.Add(localCount)
+		st.drained.Add(localDrained)
+		st.sumNanos.Add(localSum)
+		for {
+			prev := st.maxNanos.Load()
+			if localMax <= prev || st.maxNanos.CompareAndSwap(prev, localMax) {
+				break
+			}
+		}
+	}
+}
+
 // TickAll 并行执行所有活跃区域的单帧 Tick，并在进入 tickFn 前取出各区域邮箱内的入站任务。
 func (s *RegionScheduler) TickAll(ctx context.Context, tickFn func(region *TickRegion, inbound []RegionTask)) RegionTickReport {
 	s.mu.RLock()
@@ -496,14 +613,21 @@ func (s *RegionScheduler) TickAll(ctx context.Context, tickFn func(region *TickR
 	if n == 0 || tickFn == nil {
 		return RegionTickReport{}
 	}
+	checkCtx := ctx != nil && ctx.Done() != nil
 	if n == 1 || workers <= 1 {
 		var report RegionTickReport
-		buf := s.getDrainBuf()
+		var buf *regionDrainBuf
 		for _, r := range regions {
-			if ctx != nil && ctx.Err() != nil {
+			if checkCtx && ctx.Err() != nil {
 				break
 			}
-			inbound := r.mailbox.Drain(buf.tasks, 0)
+			var inbound []RegionTask
+			if r.mailbox.pending.Load() > 0 {
+				if buf == nil {
+					buf = s.getDrainBuf()
+				}
+				inbound = r.mailbox.Drain(buf.tasks, 0)
+			}
 			start := time.Now()
 			runRegionTickSafe(r, inbound, tickFn)
 			elapsed := time.Since(start).Nanoseconds()
@@ -515,82 +639,40 @@ func (s *RegionScheduler) TickAll(ctx context.Context, tickFn func(region *TickR
 			if elapsed > report.MaxRegionNanos {
 				report.MaxRegionNanos = elapsed
 			}
-			buf.tasks = inbound[:0]
+			if buf != nil {
+				buf.tasks = inbound[:0]
+			}
 		}
-		s.putDrainBuf(buf)
+		if buf != nil {
+			s.putDrainBuf(buf)
+		}
 		return report
 	}
 
 	if workers > n {
 		workers = n
 	}
-	var (
-		nextIdx  atomic.Int64
-		maxNanos atomic.Int64
-		sumNanos atomic.Int64
-		drained  atomic.Int64
-		count    atomic.Int64
-		wg       sync.WaitGroup
-	)
-	runWorker := func() {
-		var (
-			localCount   int64
-			localDrained int64
-			localSum     int64
-			localMax     int64
-		)
-		buf := s.getDrainBuf()
-		for {
-			if ctx != nil && ctx.Err() != nil {
-				break
-			}
-			idx := int(nextIdx.Add(1) - 1)
-			if idx >= n {
-				break
-			}
-			r := regions[idx]
-			inbound := r.mailbox.Drain(buf.tasks, 0)
-			start := time.Now()
-			runRegionTickSafe(r, inbound, tickFn)
-			elapsed := time.Since(start).Nanoseconds()
-			r.LastTickNanos.Store(elapsed)
-			r.TickCount.Add(1)
-			localCount++
-			localDrained += int64(len(inbound))
-			localSum += elapsed
-			if elapsed > localMax {
-				localMax = elapsed
-			}
-			buf.tasks = inbound[:0]
-		}
-		s.putDrainBuf(buf)
-		if localCount > 0 {
-			count.Add(localCount)
-			drained.Add(localDrained)
-			sumNanos.Add(localSum)
-			for {
-				prev := maxNanos.Load()
-				if localMax <= prev || maxNanos.CompareAndSwap(prev, localMax) {
-					break
-				}
-			}
-		}
-	}
-	wg.Add(workers - 1)
+	st := s.getTickState()
+	st.sched = s
+	st.ctx = ctx
+	st.checkCtx = checkCtx
+	st.regions = regions
+	st.n = n
+	st.tickFn = tickFn
+	st.wg.Add(workers - 1)
 	for w := 1; w < workers; w++ {
-		go func() {
-			defer wg.Done()
-			runWorker()
-		}()
+		go runRegionWorkerDone(st)
 	}
-	runWorker()
-	wg.Wait()
-	return RegionTickReport{
-		RegionCount:    int(count.Load()),
-		MaxRegionNanos: maxNanos.Load(),
-		SumRegionNanos: sumNanos.Load(),
-		TasksDrained:   int(drained.Load()),
+	runRegionWorker(st)
+	st.wg.Wait()
+	report := RegionTickReport{
+		RegionCount:    int(st.count.Load()),
+		MaxRegionNanos: st.maxNanos.Load(),
+		SumRegionNanos: st.sumNanos.Load(),
+		TasksDrained:   int(st.drained.Load()),
 	}
+	s.putTickState(st)
+	return report
 }
 
 func compareChunkPos(a, b world.ChunkPos) int {
@@ -602,10 +684,7 @@ func compareChunkPos(a, b world.ChunkPos) int {
 
 // RegionCount 返回当前活跃区域数。
 func (s *RegionScheduler) RegionCount() int {
-	s.mu.RLock()
-	n := len(s.regionOrder)
-	s.mu.RUnlock()
-	return n
+	return int(s.regionCount.Load())
 }
 
 const defaultRegionReconcileInterval = 20
@@ -624,6 +703,10 @@ func (s *Server) RouteRegionTask(task RegionTask) bool {
 }
 
 func (s *Server) collectActiveRegionChunks(players []*session) map[world.Dimension][]world.ChunkPos {
+	hasForced := s.hasForceLoadedChunks()
+	if len(players) == 0 && !hasForced {
+		return nil
+	}
 	var active map[world.Dimension][]world.ChunkPos
 	addChunk := func(dim world.Dimension, pos world.ChunkPos) {
 		if active == nil {
@@ -640,9 +723,11 @@ func (s *Server) collectActiveRegionChunks(players []*session) map[world.Dimensi
 		cz := int(math.Floor(z)) >> 4
 		addChunk(p.dimensionID(), world.ChunkPos{X: cx, Z: cz})
 	}
-	for dim, chunks := range s.forceLoadSnapshot() {
-		for pos := range chunks {
-			addChunk(dim, pos)
+	if hasForced {
+		for dim, chunks := range s.forceLoadSnapshot() {
+			for pos := range chunks {
+				addChunk(dim, pos)
+			}
 		}
 	}
 	return active
@@ -669,6 +754,14 @@ func (s *Server) reconcileRegions(players []*session) RegionReconcileStats {
 	return stats
 }
 
+func runRegionInboundTasks(region *TickRegion, inbound []RegionTask) {
+	for i := range inbound {
+		if inbound[i].Run != nil {
+			inbound[i].Run(region)
+		}
+	}
+}
+
 func (s *Server) tickRegions(players []*session) {
 	if s.regionScheduler == nil {
 		return
@@ -683,13 +776,7 @@ func (s *Server) tickRegions(players []*session) {
 	if s.regionScheduler.RegionCount() == 0 {
 		return
 	}
-	report := s.regionScheduler.TickAll(context.Background(), func(region *TickRegion, inbound []RegionTask) {
-		for i := range inbound {
-			if inbound[i].Run != nil {
-				inbound[i].Run(region)
-			}
-		}
-	})
+	report := s.regionScheduler.TickAll(context.Background(), runRegionInboundTasks)
 	if report.TasksDrained > 0 {
 		s.metrics.regionTasksDrained.Add(uint64(report.TasksDrained))
 	}

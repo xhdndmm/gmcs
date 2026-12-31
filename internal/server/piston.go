@@ -138,14 +138,13 @@ func axisOf(dir string) string {
 }
 
 var (
-	pistonStateMin, pistonStateMax, pistonStateRangeValid                   = blockStateRange(pistonName)
-	stickyPistonStateMin, stickyPistonStateMax, stickyPistonStateRangeValid = blockStateRange(stickyPistonName)
-	pistonHeadStateMin, pistonHeadStateMax, pistonHeadStateRangeValid       = blockStateRange(pistonHeadName)
-	slimeBlockStateID, slimeBlockStateOK                                    = registry.BlockStateIDs["minecraft:slime_block"]
-	honeyBlockStateID, honeyBlockStateOK                                    = registry.BlockStateIDs["minecraft:honey_block"]
-	airStateID, airStateOK                                                  = registry.BlockStateIDs["minecraft:air"]
-	caveAirStateID, caveAirStateOK                                          = registry.BlockStateIDs["minecraft:cave_air"]
-	voidAirStateID, voidAirStateOK                                          = registry.BlockStateIDs["minecraft:void_air"]
+	caveAirStateID, caveAirStateOK  = registry.BlockStateIDs["minecraft:cave_air"]
+	voidAirStateID, voidAirStateOK  = registry.BlockStateIDs["minecraft:void_air"]
+	slimeBlockStateID, slimeBlockOK = registry.BlockStateIDs["minecraft:slime_block"]
+	honeyBlockStateID, honeyBlockOK = registry.BlockStateIDs["minecraft:honey_block"]
+	pistonStateRange                = computeBlockStateRange(pistonName)
+	stickyPistonStateRange          = computeBlockStateRange(stickyPistonName)
+	pistonHeadStateRange            = computeBlockStateRange(pistonHeadName)
 )
 
 // isAirState 报告状态是否为空气类方块（原版 state.isAir()）。
@@ -153,8 +152,8 @@ func (s *Server) isAirState(state uint16) bool {
 	if state == world.AirBlock {
 		return true
 	}
-	if airStateOK && caveAirStateOK && voidAirStateOK {
-		return state == airStateID || state == caveAirStateID || state == voidAirStateID
+	if caveAirStateOK && voidAirStateOK {
+		return state == caveAirStateID || state == voidAirStateID
 	}
 	name, ok := s.blockNameOf(state)
 	if !ok {
@@ -169,7 +168,7 @@ func (s *Server) isAirState(state uint16) bool {
 
 // isStickyState 报告状态是否为粘性方块（粘液块/蜂蜜块）。
 func (s *Server) isStickyState(state uint16) bool {
-	if slimeBlockStateOK && honeyBlockStateOK {
+	if slimeBlockOK && honeyBlockOK {
 		return state == slimeBlockStateID || state == honeyBlockStateID
 	}
 	name, ok := s.blockNameOf(state)
@@ -179,11 +178,13 @@ func (s *Server) isStickyState(state uint16) bool {
 // canStickToEachOther 对应原版 PistonStructureResolver.canStickToEachOther：
 // 粘液块与蜂蜜块不能互相粘连，其余情况任一方为粘性方块即可。
 func (s *Server) canStickToEachOther(a, b uint16) bool {
-	if slimeBlockStateOK && honeyBlockStateOK {
-		if (a == honeyBlockStateID && b == slimeBlockStateID) || (a == slimeBlockStateID && b == honeyBlockStateID) {
+	if slimeBlockOK && honeyBlockOK {
+		if (a == honeyBlockStateID && b == slimeBlockStateID) ||
+			(a == slimeBlockStateID && b == honeyBlockStateID) {
 			return false
 		}
-		return a == slimeBlockStateID || a == honeyBlockStateID || b == slimeBlockStateID || b == honeyBlockStateID
+		return a == slimeBlockStateID || a == honeyBlockStateID ||
+			b == slimeBlockStateID || b == honeyBlockStateID
 	}
 	aName, aOK := s.blockNameOf(a)
 	bName, bOK := s.blockNameOf(b)
@@ -196,14 +197,8 @@ func (s *Server) canStickToEachOther(a, b uint16) bool {
 
 // isPistonState 报告状态是否为活塞基座（普通或粘性）。
 func (s *Server) isPistonState(state uint16) bool {
-	if pistonStateRangeValid && state >= pistonStateMin && state <= pistonStateMax {
-		return true
-	}
-	if stickyPistonStateRangeValid && state >= stickyPistonStateMin && state <= stickyPistonStateMax {
-		return true
-	}
-	if pistonStateRangeValid && stickyPistonStateRangeValid {
-		return false
+	if pistonStateRange.valid && stickyPistonStateRange.valid {
+		return pistonStateRange.contains(state) || stickyPistonStateRange.contains(state)
 	}
 	name, ok := s.blockNameOf(state)
 	return ok && (name == pistonName || name == stickyPistonName)
@@ -211,8 +206,8 @@ func (s *Server) isPistonState(state uint16) bool {
 
 // isPistonHeadState 报告状态是否为活塞头。
 func (s *Server) isPistonHeadState(state uint16) bool {
-	if pistonHeadStateRangeValid {
-		return state >= pistonHeadStateMin && state <= pistonHeadStateMax
+	if pistonHeadStateRange.valid {
+		return pistonHeadStateRange.contains(state)
 	}
 	name, ok := s.blockNameOf(state)
 	return ok && name == pistonHeadName
@@ -668,9 +663,14 @@ func (s *Server) pistonMoveBlocks(w *world.World, dim world.Dimension, pos [3]in
 	animated := s.movingPistonBlockState(facing, sticky) != world.AirBlock
 
 	// 快照被推动方块（原版同样先快照再移动）。
-	var movedBuf [pistonMaxPushDepth][3]int
-	var statesBuf [pistonMaxPushDepth]uint16
-	moved := append(movedBuf[:0], resolver.toPush...)
+	var movedBuf [16][3]int
+	var moved [][3]int
+	if len(resolver.toPush) <= len(movedBuf) {
+		moved = append(movedBuf[:0], resolver.toPush...)
+	} else {
+		moved = append([][3]int(nil), resolver.toPush...)
+	}
+	var statesBuf [16]uint16
 	var states []uint16
 	if len(moved) <= len(statesBuf) {
 		states = statesBuf[:len(moved)]
@@ -681,8 +681,14 @@ func (s *Server) pistonMoveBlocks(w *world.World, dim world.Dimension, pos [3]in
 		states[i] = s.blockIfLoaded(w, cell)
 	}
 
-	var changedBuf [pistonMaxPushDepth*2 + 2][3]int
-	changed := changedBuf[:0]
+	var changedBuf [32][3]int
+	changedCap := len(resolver.toPush) + len(resolver.toDestroy) + 2
+	var changed [][3]int
+	if changedCap <= len(changedBuf) {
+		changed = changedBuf[:0]
+	} else {
+		changed = make([][3]int, 0, changedCap)
+	}
 
 	// 1. 破坏 DESTROY 反应方块（远→近）：原版 dropResources 后置空。
 	for i := len(resolver.toDestroy) - 1; i >= 0; i-- {
@@ -717,8 +723,8 @@ func (s *Server) pistonMoveBlocks(w *world.World, dim world.Dimension, pos [3]in
 	}
 
 	// 3. 清空来源格（跳过作为其它方块目标的格子）。
-	if len(moved) <= pistonMaxPushDepth {
-		var destBuf [pistonMaxPushDepth][3]int
+	if len(moved) <= 16 {
+		var destBuf [16][3]int
 		dests := destBuf[:len(moved)]
 		for i, cell := range moved {
 			dests[i] = offsetDir(cell, moveDir)

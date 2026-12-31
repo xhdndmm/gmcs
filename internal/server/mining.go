@@ -175,10 +175,10 @@ func (s *session) resetMiningState() {
 // 头部浸水时 ÷5（水下速掘附魔可免除），与原版顺序一致。
 func (s *Server) miningSpeedFor(player *session, held item.Stack, state uint16) float32 {
 	tool, hasTool := registry.ItemTool(held.ItemID)
-	return s.miningSpeedForWithTool(player, held, state, tool, hasTool)
+	return s.miningSpeedWithTool(player, held, tool, hasTool, state)
 }
 
-func (s *Server) miningSpeedForWithTool(player *session, held item.Stack, state uint16, tool registry.ToolComponent, hasTool bool) float32 {
+func (s *Server) miningSpeedWithTool(player *session, held item.Stack, tool registry.ToolComponent, hasTool bool, state uint16) float32 {
 	speed := float32(1)
 	if hasTool {
 		speed = tool.MiningSpeed(state)
@@ -237,7 +237,7 @@ func (s *Server) destroyProgressFor(player *session, held item.Stack, state uint
 	if !requires || (hasTool && tool.CorrectForDrops(state)) {
 		divisor = 30
 	}
-	return s.miningSpeedForWithTool(player, held, state, tool, hasTool) / hardness / divisor
+	return s.miningSpeedWithTool(player, held, tool, hasTool, state) / hardness / divisor
 }
 
 // miningToolDamage 返回破坏方块应付出的工具耐久（原版 Item.mineBlock：
@@ -408,7 +408,6 @@ func (s *Server) destroyBlockByPlayer(player *session, held item.Stack, dim worl
 		player.sendBlockCorrection(x, y, z)
 		return
 	}
-	// 装饰罐/玩家头/蜂箱/门的判断复用同一次 blockNameOf 查询。
 	name, hasName := s.blockNameOf(state)
 	// 装饰罐的方块实体在破坏时会随方块一起移除，掉落的 pot_decorations
 	// 必须在 finishBreakBlock 之前读取。

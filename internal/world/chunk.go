@@ -8,6 +8,7 @@ package world
 import (
 	"encoding/binary"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -304,19 +305,8 @@ func (c *Chunk) CopyColumn(x, y1, y2, z int, dst []uint16) int {
 			}
 		} else {
 			st := &s.storage
-			bits := uint(st.bits)
-			mask := (uint64(1) << bits) - 1
-			data := st.data
-			palette := st.palette
-			isDirect := st.bits == 16
 			for i := 0; i < span; i++ {
-				pos := uint(((ly+i)<<8)|xzOff) * bits
-				raw := (data[pos>>6] >> (pos & 63)) & mask
-				if isDirect {
-					dst[n+i] = uint16(raw)
-				} else {
-					dst[n+i] = palette[raw]
-				}
+				dst[n+i] = st.at(((ly + i) << 8) | xzOff)
 			}
 		}
 		n += span
@@ -573,39 +563,14 @@ func (c *Chunk) columnFromValuesLocked(x, z int, topValue, solidValue int16) Col
 // 按 section 扫描并跳过未分配的 section（全空气）以减少遍历。
 func (c *Chunk) computeColumnLocked(x, z int) (topValue, solidValue int16) {
 	topValue, solidValue = -1, -1
-	xzOff := (z << 4) | x
 	for sectionIndex := SectionCount - 1; sectionIndex >= 0; sectionIndex-- {
 		s := c.sections[sectionIndex]
 		if s == nil || s.storage.allAir() {
 			continue
 		}
 		base := sectionIndex * SectionSize
-		st := &s.storage
-		if st.bits == 0 {
-			u := st.uniform
-			if topValue < 0 {
-				topValue = int16(base + SectionSize)
-			}
-			if u != WaterBlock {
-				solidValue = int16(base + SectionSize)
-				return topValue, solidValue
-			}
-			continue
-		}
-		bits := uint(st.bits)
-		mask := (uint64(1) << bits) - 1
-		data := st.data
-		palette := st.palette
-		isDirect := st.bits == 16
 		for localY := SectionSize - 1; localY >= 0; localY-- {
-			pos := uint((localY<<8)|xzOff) * bits
-			raw := (data[pos>>6] >> (pos & 63)) & mask
-			var state uint16
-			if isDirect {
-				state = uint16(raw)
-			} else {
-				state = palette[raw]
-			}
+			state := s.blockState(blockIndex(x, localY, z))
 			if state == AirBlock {
 				continue
 			}
@@ -818,17 +783,28 @@ func appendPackedHeightmapData(dst []byte, values []uint16, bits int) []byte {
 	perLong := 64 / bits
 	longCount := (len(values) + perLong - 1) / perLong
 	dst = protocol.AppendVarInt(dst, int32(longCount))
+	start := len(dst)
+	dst = slices.Grow(dst, longCount*8)[:start+longCount*8]
+	out := dst[start:]
 	var accumulator uint64
-	for i, value := range values {
-		slot := i % perLong
-		accumulator |= uint64(value) << (uint(slot) * uint(bits))
-		if slot == perLong-1 {
-			dst = protocol.AppendInt64(dst, int64(accumulator))
+	outOff := 0
+	slot := 0
+	shift := uint(0)
+	ubits := uint(bits)
+	for _, value := range values {
+		accumulator |= uint64(value) << shift
+		slot++
+		shift += ubits
+		if slot == perLong {
+			binary.BigEndian.PutUint64(out[outOff:], accumulator)
+			outOff += 8
 			accumulator = 0
+			slot = 0
+			shift = 0
 		}
 	}
-	if len(values)%perLong != 0 {
-		dst = protocol.AppendInt64(dst, int64(accumulator))
+	if slot != 0 {
+		binary.BigEndian.PutUint64(out[outOff:], accumulator)
 	}
 	return dst
 }
@@ -846,7 +822,8 @@ func (c *Chunk) fillHeightmapLocked(heights *[SectionSize * SectionSize]uint16, 
 			continue
 		}
 		secTop := uint16(sectionIndex*SectionSize + SectionSize - base)
-		if s.nonAir == SectionVolume || (s.storage.bits == 0 && s.storage.uniform != AirBlock) {
+		st := &s.storage
+		if s.nonAir == SectionVolume || (st.bits == 0 && st.uniform != AirBlock) {
 			for i := range heights {
 				if heights[i] == 0 {
 					heights[i] = secTop
@@ -855,29 +832,68 @@ func (c *Chunk) fillHeightmapLocked(heights *[SectionSize * SectionSize]uint16, 
 			return
 		}
 		secBase := sectionIndex*SectionSize + 1 - base
-		st := &s.storage
-		bits := uint(st.bits)
-		mask := (uint64(1) << bits) - 1
-		data := st.data
-		palette := st.palette
-		isDirect := st.bits == 16
+		bits := int(st.bits)
+		if bits > 0 && bits < 16 {
+			airIdx, hasAir := st.paletteIndexOf(AirBlock)
+			if !hasAir {
+				for i := range heights {
+					if heights[i] == 0 {
+						heights[i] = secTop
+					}
+				}
+				return
+			}
+			air := uint64(airIdx)
+			mask := uint64(1)<<uint(bits) - 1
+			airFill := air
+			for shift := bits; shift < 64; shift += bits {
+				airFill |= air << uint(shift)
+			}
+			data := st.data
+			perWord := 64 / bits
+			wordsPerY := (SectionSize * SectionSize) / perWord
+			if remaining == SectionSize*SectionSize {
+				for localY := SectionSize - 1; localY >= 0 && remaining > 0; localY-- {
+					hVal := uint16(secBase + localY)
+					wordBase := localY * wordsPerY
+					for w := 0; w < wordsPerY; w++ {
+						word := data[wordBase+w]
+						if word == airFill {
+							continue
+						}
+						xzBase := w * perWord
+						for k := 0; k < perWord; k++ {
+							xz := xzBase + k
+							if heights[xz] == 0 && (word>>uint(k*bits))&mask != air {
+								heights[xz] = hVal
+								remaining--
+							}
+						}
+					}
+				}
+				continue
+			}
+			for xz := 0; xz < SectionSize*SectionSize; xz++ {
+				if heights[xz] != 0 {
+					continue
+				}
+				for localY := SectionSize - 1; localY >= 0; localY-- {
+					pos := ((localY << 8) | xz) * bits
+					if (data[pos>>6]>>uint(pos&63))&mask != air {
+						heights[xz] = uint16(secBase + localY)
+						remaining--
+						break
+					}
+				}
+			}
+			continue
+		}
 		if remaining == SectionSize*SectionSize {
 			for localY := SectionSize - 1; localY >= 0 && remaining > 0; localY-- {
 				yOff := localY << 8
 				hVal := uint16(secBase + localY)
 				for xz := 0; xz < SectionSize*SectionSize; xz++ {
-					if heights[xz] != 0 {
-						continue
-					}
-					pos := uint(yOff|xz) * bits
-					raw := (data[pos>>6] >> (pos & 63)) & mask
-					var state uint16
-					if isDirect {
-						state = uint16(raw)
-					} else {
-						state = palette[raw]
-					}
-					if state != AirBlock {
+					if heights[xz] == 0 && st.at(yOff|xz) != AirBlock {
 						heights[xz] = hVal
 						remaining--
 					}
@@ -890,15 +906,7 @@ func (c *Chunk) fillHeightmapLocked(heights *[SectionSize * SectionSize]uint16, 
 				continue
 			}
 			for localY := SectionSize - 1; localY >= 0; localY-- {
-				pos := uint((localY<<8)|xz) * bits
-				raw := (data[pos>>6] >> (pos & 63)) & mask
-				var state uint16
-				if isDirect {
-					state = uint16(raw)
-				} else {
-					state = palette[raw]
-				}
-				if state != AirBlock {
+				if st.at((localY<<8)|xz) != AirBlock {
 					heights[xz] = uint16(secBase + localY)
 					remaining--
 					break
@@ -959,12 +967,21 @@ func appendSectionWithBiomes(dst []byte, s *section, encodedBiomes []byte) []byt
 // 单值调色板（BPE=0）或 1–3 位间接调色板（与原版 BIOME 策略的位宽上限一致）；
 // 单个 section 内超过 8 种群系时退化为多数群系的单值调色板。
 func appendBiomes(dst []byte, grid [16]uint16) []byte {
-	var (
-		palette [8]uint16
-		layer   [16]uint64
-	)
+	first := grid[0]
+	uniform := true
+	for i := 1; i < len(grid); i++ {
+		if grid[i] != first {
+			uniform = false
+			break
+		}
+	}
+	if uniform {
+		return appendBiomeUniform(dst, first)
+	}
+	var palette [8]uint16
+	var cellIdx [16]uint8
 	paletteSize := 0
-	for cell, id := range grid {
+	for c, id := range grid {
 		index := -1
 		for i := 0; i < paletteSize; i++ {
 			if palette[i] == id {
@@ -980,10 +997,7 @@ func appendBiomes(dst []byte, grid [16]uint16) []byte {
 			palette[index] = id
 			paletteSize++
 		}
-		layer[cell] = uint64(index)
-	}
-	if paletteSize == 1 {
-		return appendBiomeUniform(dst, palette[0])
+		cellIdx[c] = uint8(index)
 	}
 	bits := 1
 	for 1<<bits < paletteSize {
@@ -997,35 +1011,19 @@ func appendBiomes(dst []byte, grid [16]uint16) []byte {
 	// 数据数组（1.21.5+ 无长度前缀）：条目不跨 long（valuesPerLong = 64/bits）。
 	valuesPerLong := 64 / bits
 	longCount := (64 + valuesPerLong - 1) / valuesPerLong
-	offset := len(dst)
-	need := offset + longCount*8
-	if cap(dst) < need {
-		grown := make([]byte, need, max(need, cap(dst)*2))
-		copy(grown, dst)
-		dst = grown
-	} else {
-		dst = dst[:need]
+	var longs [4]uint64
+	mask := uint64(1<<bits) - 1
+	for cell := 0; cell < 64; cell++ {
+		index := cellIdx[cell&15] // 垂直不变：每层 16 项相同
+		longIndex := cell / valuesPerLong
+		bitPos := (cell % valuesPerLong) * bits
+		longs[longIndex] |= (uint64(index) & mask) << bitPos
 	}
-	out := dst[offset:]
-	var (
-		current uint64
-		filled  int
-		outPos  int
-	)
-	// 垂直不变：每层 16 项相同，直接复用 layer[0..15] 共 4 遍。
-	for y := 0; y < 4; y++ {
-		for _, idx := range layer {
-			current |= idx << uint(filled*bits)
-			filled++
-			if filled == valuesPerLong {
-				binary.BigEndian.PutUint64(out[outPos:outPos+8], current)
-				outPos += 8
-				current, filled = 0, 0
-			}
-		}
-	}
-	if filled > 0 {
-		binary.BigEndian.PutUint64(out[outPos:outPos+8], current)
+	start := len(dst)
+	dst = slices.Grow(dst, longCount*8)[:start+longCount*8]
+	out := dst[start:]
+	for i := 0; i < longCount; i++ {
+		binary.BigEndian.PutUint64(out[i*8:], longs[i])
 	}
 	return dst
 }
@@ -1103,23 +1101,17 @@ func appendBlockStatesChecked(dst []byte, storage *sectionStorage, mayBeUniform 
 		// 4 项/long）。当前全部方块状态 ID < 32768（29670），
 		// 如需更多请扩展位宽。
 		dst = append(dst, 15)
-		offset := len(dst)
-		need := offset + len(storage.data)*8
-		if cap(dst) < need {
-			grown := make([]byte, need, max(need, cap(dst)*2))
-			copy(grown, dst)
-			dst = grown
-		} else {
-			dst = dst[:need]
-		}
-		out := dst[offset:]
+		start := len(dst)
+		nbytes := len(storage.data) * 8
+		dst = slices.Grow(dst, nbytes)[:start+nbytes]
+		out := dst[start:]
 		for i, word := range storage.data {
 			first := word & 0xFFFF
 			second := (word >> 16) & 0xFFFF
 			third := (word >> 32) & 0xFFFF
 			fourth := word >> 48
 			packed := (first & 0x7FFF) | (second&0x7FFF)<<15 | (third&0x7FFF)<<30 | (fourth&0x7FFF)<<45
-			binary.BigEndian.PutUint64(out[i*8:i*8+8], packed)
+			binary.BigEndian.PutUint64(out[i*8:], packed)
 		}
 		return dst
 	}
@@ -1133,18 +1125,12 @@ func appendBlockStatesChecked(dst []byte, storage *sectionStorage, mayBeUniform 
 	// 位宽一致且为 2 的幂时（1/2/4/8），紧凑存储与网络布局相同
 	// （64 能被整除，条目不跨字），可直接复制数据数组（常见路径：4 位）。
 	if bits == int(storage.bits) && 64%bits == 0 {
-		offset := len(dst)
-		need := offset + len(storage.data)*8
-		if cap(dst) < need {
-			grown := make([]byte, need, max(need, cap(dst)*2))
-			copy(grown, dst)
-			dst = grown
-		} else {
-			dst = dst[:need]
-		}
-		out := dst[offset:]
+		start := len(dst)
+		nbytes := len(storage.data) * 8
+		dst = slices.Grow(dst, nbytes)[:start+nbytes]
+		out := dst[start:]
 		for i, word := range storage.data {
-			binary.BigEndian.PutUint64(out[i*8:i*8+8], word)
+			binary.BigEndian.PutUint64(out[i*8:], word)
 		}
 		return dst
 	}
@@ -1160,50 +1146,36 @@ func appendBlockStatesChecked(dst []byte, storage *sectionStorage, mayBeUniform 
 // （IndexOutOfBoundsException: readLong exceeds writerIndex）。
 func appendPackedIndices(dst []byte, storage *sectionStorage, bits int) []byte {
 	sourceBits := int(storage.bits)
-	srcMask := (uint64(1) << uint(sourceBits)) - 1
-	perSrcLong := 64 / sourceBits
+	mask := uint64(1)<<uint(sourceBits) - 1
 	valuesPerLong := 64 / bits
 	longCount := (SectionVolume + valuesPerLong - 1) / valuesPerLong
-	offset := len(dst)
-	need := offset + longCount*8
-	if cap(dst) < need {
-		grown := make([]byte, need, max(need, cap(dst)*2))
-		copy(grown, dst)
-		dst = grown
-	} else {
-		dst = dst[:need]
-	}
-	out := dst[offset:]
+	start := len(dst)
+	dst = slices.Grow(dst, longCount*8)[:start+longCount*8]
+	out := dst[start:]
 	var (
 		current uint64
 		filled  int
-		outPos  int
-		written int
+		shift   uint
+		outOff  int
 	)
+	ubits := uint(bits)
+	srcPerWord := 64 / sourceBits
+	usrcBits := uint(sourceBits)
 	for _, word := range storage.data {
-		remaining := SectionVolume - written
-		count := perSrcLong
-		if count > remaining {
-			count = remaining
-		}
-		for k := 0; k < count; k++ {
-			value := word & srcMask
-			word >>= uint(sourceBits)
-			current |= value << uint(filled*bits)
+		for k := 0; k < srcPerWord; k++ {
+			value := (word >> (uint(k) * usrcBits)) & mask
+			current |= value << shift
 			filled++
+			shift += ubits
 			if filled == valuesPerLong {
-				binary.BigEndian.PutUint64(out[outPos:outPos+8], current)
-				outPos += 8
-				current, filled = 0, 0
+				binary.BigEndian.PutUint64(out[outOff:], current)
+				outOff += 8
+				current, filled, shift = 0, 0, 0
 			}
-		}
-		written += count
-		if written == SectionVolume {
-			break
 		}
 	}
 	if filled > 0 {
-		binary.BigEndian.PutUint64(out[outPos:outPos+8], current)
+		binary.BigEndian.PutUint64(out[outOff:], current)
 	}
 	return dst
 }

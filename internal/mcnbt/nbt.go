@@ -89,6 +89,7 @@ type Compound map[string]any
 
 // Decode 解码未压缩或 gzip 压缩的 NBT 根复合标签。
 func Decode(raw []byte) (Compound, error) {
+	pooledGzip := false
 	if len(raw) >= 2 && raw[0] == 0x1f && raw[1] == 0x8b {
 		br := bytes.NewReader(raw)
 		var (
@@ -113,16 +114,19 @@ func Decode(raw []byte) (Compound, error) {
 		}()
 		// 限制解压后大小，避免压缩炸弹耗尽内存（64 MiB 足够 level.dat/
 		// scoreboard.dat，结构模板也远小于此）。
-		payload, err := io.ReadAll(io.LimitReader(reader, 64<<20+1))
-		if err != nil {
+		buf := getBuf(0)
+		defer putBuf(buf)
+		lr := io.LimitedReader{R: reader, N: 64<<20 + 1}
+		if _, err := buf.ReadFrom(&lr); err != nil {
 			return nil, fmt.Errorf("读取 NBT 失败：%w", err)
 		}
-		if len(payload) > 64<<20 {
+		if buf.Len() > 64<<20 {
 			return nil, errors.New("NBT 解压后超过 64 MiB 上限")
 		}
-		raw = payload
+		raw = buf.Bytes()
+		pooledGzip = true
 	}
-	dec := decoder{data: raw, maxNodes: DefaultMaxNodes}
+	dec := decoder{data: raw, maxNodes: DefaultMaxNodes, pooledData: len(raw) > 0 && pooledGzip}
 	tag, err := dec.byte()
 	if err != nil {
 		return nil, err
@@ -234,10 +238,11 @@ func DecodeNetwork(raw []byte) (Compound, error) {
 }
 
 type decoder struct {
-	data     []byte
-	offset   int
-	maxNodes int
-	nodes    int
+	data       []byte
+	offset     int
+	maxNodes   int
+	nodes      int
+	pooledData bool
 }
 
 func (d *decoder) countNode() error {
@@ -420,7 +425,16 @@ func (d *decoder) value(tag byte, depth int) (any, error) {
 		if length < 0 || int(length) > d.remaining() {
 			return nil, fmt.Errorf("NBT byte array 长度非法：%d", length)
 		}
-		return d.read(int(length))
+		src, err := d.read(int(length))
+		if err != nil {
+			return nil, err
+		}
+		if d.pooledData {
+			copied := make([]byte, len(src))
+			copy(copied, src)
+			return copied, nil
+		}
+		return src, nil
 	case TagString:
 		return d.str()
 	case TagList:
@@ -706,32 +720,23 @@ func encodeCompound(buf *bytes.Buffer, compound Compound, depth int) error {
 	if depth > MaxDepth {
 		return errors.New("NBT 嵌套过深")
 	}
-	n := len(compound)
-	if n == 0 {
-		buf.WriteByte(TagEnd)
-		return nil
-	}
-	if n == 1 {
-		for key, value := range compound {
-			if err := encodeCompoundEntry(buf, key, value, depth); err != nil {
-				return err
-			}
-		}
-		buf.WriteByte(TagEnd)
-		return nil
-	}
-	// 按 key 排序保证同一状态编码稳定。
-	var keyBuf [16]string
+	// 按 key 排序保证同一状态编码稳定；<=16 键无需堆分配排序切片。
+	var stackKeys [16]string
 	var keys []string
-	if n <= len(keyBuf) {
-		keys = keyBuf[:0]
+	if len(compound) <= len(stackKeys) {
+		keys = stackKeys[:0]
+		for key := range compound {
+			keys = append(keys, key)
+		}
 	} else {
-		keys = make([]string, 0, n)
+		keys = make([]string, 0, len(compound))
+		for key := range compound {
+			keys = append(keys, key)
+		}
 	}
-	for key := range compound {
-		keys = append(keys, key)
+	if len(keys) > 1 {
+		slices.Sort(keys)
 	}
-	slices.Sort(keys)
 	for _, key := range keys {
 		if err := encodeCompoundEntry(buf, key, compound[key], depth); err != nil {
 			return err

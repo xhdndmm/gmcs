@@ -372,18 +372,21 @@ func (s *Server) mergeItems(e *itemEntity, updates [][]byte, removals []int32) (
 		for dcz := -1; dcz <= 1 && e.Stack.Count < limit; dcz++ {
 			key := entityBucketKey(e.Dim, baseX+dcx, baseZ+dcz)
 			for _, other := range index[key] {
-				if other == e || !other.Stack.SameKind(e.Stack) || other.Dim != e.Dim {
+				if other == e || other.Stack.ItemID != e.Stack.ItemID || other.Dim != e.Dim {
 					continue
 				}
-				// 索引是建桶时刻的快照：已被合并掉的条目不再处理。
-				if current, ok := s.items[other.ID]; !ok || current != other {
-					continue
-				}
-				if other.Stack.Count >= limit {
+				if other.Stack.Count <= 0 || other.Stack.Count >= limit {
 					continue
 				}
 				if math.Abs(other.X-e.X) > itemMergeRange || math.Abs(other.Y-e.Y) > itemMergeRange ||
 					math.Abs(other.Z-e.Z) > itemMergeRange {
+					continue
+				}
+				if !other.Stack.SameKind(e.Stack) {
+					continue
+				}
+				// 索引是建桶时刻的快照：已被合并掉的条目不再处理。
+				if current, ok := s.items[other.ID]; !ok || current != other {
 					continue
 				}
 				if !attackPathClear(mergeWorld, e.X, e.Y+0.1, e.Z, other.X, other.Y+0.1, other.Z) {
@@ -448,6 +451,11 @@ func (s *Server) tickItems(players []*session) {
 	// 实体；无掉落物进入传送门的帧不分配切片。
 	var portalMoves []pendingEntityPortal
 
+	var (
+		lastDim    world.Dimension
+		lastW      *world.World
+		hasLastDim bool
+	)
 	s.entityMu.Lock()
 	for id, e := range s.items {
 		e.AgeTicks++
@@ -460,7 +468,15 @@ func (s *Server) tickItems(players []*session) {
 			e.PickupDelayTicks--
 		}
 		// 区块未加载时冻结：不推进物理，也不强制重新加载区块。
-		w := s.worldFor(e.Dim)
+		var w *world.World
+		if hasLastDim && e.Dim == lastDim {
+			w = lastW
+		} else {
+			w = s.worldFor(e.Dim)
+			lastDim = e.Dim
+			lastW = w
+			hasLastDim = true
+		}
 		bx := int(math.Floor(e.X))
 		by := int(math.Floor(e.Y + 0.1))
 		bz := int(math.Floor(e.Z))
@@ -492,7 +508,7 @@ func (s *Server) tickItems(players []*session) {
 		} else {
 			e.PortalTicks = 0
 		}
-		if s.itemDestroyedByHazard(state, e.Stack) {
+		if state != world.AirBlock && s.itemDestroyedByHazard(state, e.Stack) {
 			delete(s.items, id)
 			removals = append(removals, id)
 			continue
@@ -638,10 +654,6 @@ func (s *Server) tickItems(players []*session) {
 				for dz := -1; dz <= 1; dz++ {
 					bucket := itemBuckets[entityBucketKey(playerDim, bcx+dx, bcz+dz)]
 					for _, e := range bucket {
-						id := e.ID
-						if _, stillPresent := s.items[id]; !stillPresent {
-							continue
-						}
 						if e.PickupDelayTicks > 0 || e.Dim != playerDim {
 							continue
 						}
@@ -649,6 +661,10 @@ func (s *Server) tickItems(players []*session) {
 							continue
 						}
 						if e.Y < py-itemPickupVerticalRange || e.Y > py+itemPickupVerticalRange {
+							continue
+						}
+						id := e.ID
+						if _, stillPresent := s.items[id]; !stillPresent {
 							continue
 						}
 						remaining, changed := player.inventory.Add(e.Stack)

@@ -70,59 +70,51 @@ const (
 	bellBlockName         = "minecraft:bell"
 )
 
-func blockStateRange(name string) (uint16, uint16, bool) {
-	base, ok := registry.BlockStateIDs[name]
-	if !ok {
-		return 0, 0, false
-	}
-	r, ok := registry.BlockStateRangeOf(base)
-	if !ok || r.End < r.Start {
-		return 0, 0, false
-	}
-	for st := r.Start; ; st++ {
-		if !registry.IsPropertyBlockState(name, st) {
-			return 0, 0, false
-		}
-		if st == r.End {
-			break
-		}
-	}
-	return r.Start, r.End, true
-}
-
 var (
-	wireStateMin, wireStateMax, wireStateRangeValid                = blockStateRange(wireName)
-	lampStateMin, lampStateMax, lampStateRangeValid                = blockStateRange(lampName)
-	torchStateMin, torchStateMax, torchStateRangeValid             = blockStateRange(redstoneTorchName)
-	wallTorchStateMin, wallTorchStateMax, wallTorchStateRangeValid = blockStateRange(redstoneWallTorchName)
+	wireStateRange              = computeBlockStateRange(wireName)
+	lampStateRange              = computeBlockStateRange(lampName)
+	redstoneTorchStateRange     = computeBlockStateRange(redstoneTorchName)
+	redstoneWallTorchStateRange = computeBlockStateRange(redstoneWallTorchName)
+	wirePowerTable              = func() []uint8 {
+		if !wireStateRange.valid {
+			return nil
+		}
+		table := make([]uint8, int(wireStateRange.max-wireStateRange.min)+1)
+		for st := wireStateRange.min; ; st++ {
+			_, props, ok := registry.StateProps(st)
+			if ok {
+				if power, err := strconv.Atoi(props["power"]); err == nil && power >= 0 && power <= 15 {
+					table[int(st-wireStateRange.min)] = uint8(power)
+				}
+			}
+			if st == wireStateRange.max {
+				break
+			}
+		}
+		return table
+	}()
 )
 
 // isWireState 报告方块状态是否为红石线。
 func isWireState(state uint16) bool {
-	if wireStateRangeValid {
-		return state >= wireStateMin && state <= wireStateMax
+	if wireStateRange.valid {
+		return wireStateRange.contains(state)
 	}
 	return registry.IsPropertyBlockState(wireName, state)
 }
 
 // isLampState 报告方块状态是否为红石灯。
 func isLampState(state uint16) bool {
-	if lampStateRangeValid {
-		return state >= lampStateMin && state <= lampStateMax
+	if lampStateRange.valid {
+		return lampStateRange.contains(state)
 	}
 	return registry.IsPropertyBlockState(lampName, state)
 }
 
 // isTorchState 报告方块状态是否为（立式或墙式）红石火把。
 func isTorchState(state uint16) bool {
-	if torchStateRangeValid && state >= torchStateMin && state <= torchStateMax {
-		return true
-	}
-	if wallTorchStateRangeValid && state >= wallTorchStateMin && state <= wallTorchStateMax {
-		return true
-	}
-	if torchStateRangeValid && wallTorchStateRangeValid {
-		return false
+	if redstoneTorchStateRange.valid && redstoneWallTorchStateRange.valid {
+		return redstoneTorchStateRange.contains(state) || redstoneWallTorchStateRange.contains(state)
 	}
 	return registry.IsPropertyBlockState(redstoneTorchName, state) ||
 		registry.IsPropertyBlockState(redstoneWallTorchName, state)
@@ -130,8 +122,11 @@ func isTorchState(state uint16) bool {
 
 // wirePowerOf 返回红石线状态当前的 power 属性值（非红石线返回 0）。
 func wirePowerOf(state uint16) int {
-	if !isWireState(state) {
-		return 0
+	if wireStateRange.valid && wirePowerTable != nil {
+		if !wireStateRange.contains(state) {
+			return 0
+		}
+		return int(wirePowerTable[int(state-wireStateRange.min)])
 	}
 	name, props, ok := registry.StateProps(state)
 	if !ok || name != wireName {
@@ -1207,6 +1202,9 @@ func (s *Server) wireConnectionTo(w *world.World, pos [3]int, direction struct {
 // shouldConnectWireTo 对应原版 RedStoneWireBlock.shouldConnectTo（带方向版本）：
 // 红石线连向线自身、中继器（两端均可）、侦测器（正面）以及所有信号源方块。
 func (s *Server) shouldConnectWireTo(state uint16, dir string) bool {
+	if isWireState(state) {
+		return true
+	}
 	name, props, ok := registry.StateProps(state)
 	if !ok {
 		current, hasName := s.blockNameOf(state)
@@ -1226,7 +1224,7 @@ func (s *Server) shouldConnectWireTo(state uint16, dir string) bool {
 // canSurviveWireOn 对应原版 RedStoneWireBlock.canSurviveOn：
 // 方块顶面完整（可放置红石线）或是漏斗。
 func (s *Server) canSurviveWireOn(state uint16) bool {
-	if name, ok := s.blockNameOf(state); ok && name == "minecraft:hopper" {
+	if isHopperState(state) {
 		return true
 	}
 	return s.faceSturdy(state, "up")
