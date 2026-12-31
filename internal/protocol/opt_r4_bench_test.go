@@ -5,36 +5,6 @@ import (
 	"testing"
 )
 
-func BenchmarkEncodeLoginPlay(b *testing.B) {
-	data := LoginPlayData{
-		EntityID:            42,
-		Hardcore:            false,
-		DimensionNames:      []string{"minecraft:overworld", "minecraft:the_nether", "minecraft:the_end"},
-		MaxPlayers:          20,
-		ViewDistance:        10,
-		SimulationDistance:  10,
-		ReducedDebugInfo:    false,
-		EnableRespawnScreen: true,
-		LimitedCrafting:     false,
-		Spawn: SpawnInfo{
-			DimensionTypeID:  0,
-			DimensionName:    "minecraft:overworld",
-			HashedSeed:       123456789,
-			GameMode:         0,
-			PreviousGameMode: 0xFF,
-			HasDeathLocation: true,
-			DeathDimension:   "minecraft:overworld",
-			DeathPosition:    [3]int{10, 64, -20},
-			SeaLevel:         63,
-		},
-		EnforcesSecureChat: true,
-	}
-	b.ReportAllocs()
-	for i := 0; i < b.N; i++ {
-		_ = EncodeLoginPlay(data)
-	}
-}
-
 func BenchmarkEncodePlayerAbilities(b *testing.B) {
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
@@ -42,53 +12,10 @@ func BenchmarkEncodePlayerAbilities(b *testing.B) {
 	}
 }
 
-func BenchmarkEncodeSetDefaultSpawnPosition(b *testing.B) {
-	b.ReportAllocs()
-	for i := 0; i < b.N; i++ {
-		_ = EncodeSetDefaultSpawnPosition("minecraft:overworld", 100, 64, -200, 90, 0)
-	}
-}
-
-func BenchmarkEncodePlayerInfoAddPlayer(b *testing.B) {
-	var uuid [16]byte
-	uuid[0] = 1
-	props := []GameProfileProperty{
-		{Name: "textures", Value: "eyJ0ZXh0dXJlcyI6e319", Signed: true, Signature: "sig1234567890"},
-	}
-	b.ReportAllocs()
-	for i := 0; i < b.N; i++ {
-		_ = EncodePlayerInfoAddPlayer(uuid, "Steve", props)
-	}
-}
-
 func BenchmarkEncodeSystemChat(b *testing.B) {
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
 		_ = EncodeSystemChat("Hello, world! Welcome to the server.")
-	}
-}
-
-func BenchmarkEncodePlayerChatMessage(b *testing.B) {
-	var uuid [16]byte
-	sig := make([]byte, MaxChatSignatureLength)
-	for i := range sig {
-		sig[i] = byte(i)
-	}
-	chat := PlayerChatData{
-		GlobalIndex: 7,
-		SenderUUID:  uuid,
-		SenderIndex: 3,
-		Signature:   sig,
-		Message:     "Hello everyone in chat!",
-		Timestamp:   1700000000000,
-		Salt:        987654321,
-		LastSeen:    [][]byte{sig},
-		DisplayName: "Steve",
-		ChatTypeID:  0,
-	}
-	b.ReportAllocs()
-	for i := 0; i < b.N; i++ {
-		_ = EncodePlayerChatMessage(chat)
 	}
 }
 

@@ -6,45 +6,6 @@ import (
 	"gmcs/internal/protocol"
 )
 
-func BenchmarkWithBaseColor(b *testing.B) {
-	base := Stack{ItemID: 1, Count: 1}
-	b.ReportAllocs()
-	for i := 0; i < b.N; i++ {
-		_ = base.WithBaseColor(int32(i & 15))
-	}
-}
-
-func BenchmarkWithDyedColor(b *testing.B) {
-	base := Stack{ItemID: 1, Count: 1}
-	b.ReportAllocs()
-	for i := 0; i < b.N; i++ {
-		_ = base.WithDyedColor(0x336699)
-	}
-}
-
-func BenchmarkWithMapID(b *testing.B) {
-	base := Stack{ItemID: 1, Count: 1}
-	b.ReportAllocs()
-	for i := 0; i < b.N; i++ {
-		_ = base.WithMapID(42)
-	}
-}
-
-func BenchmarkWithFireworkExplosion(b *testing.B) {
-	base := Stack{ItemID: 1, Count: 1}
-	exp := FireworkExplosion{
-		Shape:      1,
-		Colors:     []int32{0xFF0000, 0x00FF00, 0x0000FF},
-		FadeColors: []int32{0xFFFFFF},
-		Trail:      true,
-		Twinkle:    false,
-	}
-	b.ReportAllocs()
-	for i := 0; i < b.N; i++ {
-		_ = base.WithFireworkExplosion(exp)
-	}
-}
-
 func BenchmarkBookPageCountWritable(b *testing.B) {
 	base := Stack{ItemID: 1, Count: 1}.WithWritableBookPages([]string{"page 1", "page 2", "page 3", "page 4"})
 	b.ReportAllocs()
