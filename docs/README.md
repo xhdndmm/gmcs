@@ -753,10 +753,10 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 结论摘要（2026-12-31 最新全量基准与 45 场景矩阵，均为服务端 loopback /
 进程内低配模拟，不是真实客户端渲染、公网或长时间 soak 验收）：
 
-- **全量基准**：2026-12-31 采集 92 个顶层 benchmark（137 条结果）全部通过；
-  `BenchmarkServerTick` 约 44.7 µs/op，`BenchmarkServerTickManyPlayers`
-  约 143 µs/op，`BenchmarkGenerateChunkWarm` 约 98.8 ms/op，
-  `BenchmarkGenerateChunkSequential` 约 41.9 ms/op（`-count=1` 单次观测，
+- **全量基准**：2026-12-31 采集 161 个顶层 benchmark（206 条结果）全部通过；
+  `BenchmarkServerTick` 约 46.1 µs/op，`BenchmarkServerTickManyPlayers`
+  约 151 µs/op，`BenchmarkGenerateChunkWarm` 约 101.4 ms/op，
+  `BenchmarkGenerateChunkSequential` 约 40.2 ms/op（`-count=1` 单次观测，
   不能直接当作稳定基线）。完整表见 PERF §2.1。
 - **三档内存 × 环境 × 玩家矩阵**：低/中/高三档在模拟 1c1g/4c4g/full 下
   分别测试 10/50/100/300/500 名随机移动客户端，记录进入世界、Tick
@@ -764,7 +764,7 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
   `GOMAXPROCS` + Go 软上限模拟，不是真实 1 GiB/4 GiB 虚拟机）。矩阵脚本
   在测试配置中显式关闭了连接限流，三档环境所有场景均完整进入（最高
   500/500）；生产默认仍开启限流。完整 20 核 full 档各场景均 0 次 >50 ms
-  Tick，100/300/500 人 P99 分别为 1.78–3.92 / 4.28–5.45 / 10.91–15.10 ms。
+  Tick，100/300/500 人 P99 分别为 2.04–3.01 / 4.67–4.80 / 10.05–13.96 ms。
 - **官方 1.21.11 对照（旧数据）**：2026-12-12 100/300 人同屏压测中 gmcs 的
   Tick 延迟、加入耗时与峰值 RSS 明显更低；2026-12-15 同机、同种子、开启
   结构下 gmcs Low/High 档区块生成吞吐高于官方。官方数据本轮未复跑，完整
