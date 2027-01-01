@@ -126,6 +126,9 @@ func nearestLookingDirection(yaw, pitch float32) string {
 // orientPlacement 按原版放置规则返回放置状态与放置出的方块名。
 // ok=false 表示该点击方式下不能放置（原版 getStateForPlacement 返回 null）。
 func orientPlacement(name string, state uint16, yaw, pitch float32, use protocol.UseItemOn) (uint16, string, bool) {
+	if use.Direction < 0 || int(use.Direction) >= len(faceNames) {
+		return 0, "", false
+	}
 	// 头颅：贴墙时切换墙式变体并按点击面设置 facing，否则按玩家 yaw 设置 rotation。
 	if isHeadBlockName(name) {
 		return headPlacementState(name, yaw, use)
@@ -238,7 +241,7 @@ func poweredTrapdoorState(name string, closed uint16) (uint16, bool) {
 // tryMergeSlab 处理“点击单半砖时叠成双半砖”（原版 SlabBlock.canBeReplaced：
 // 单半砖可被替换，放置位置即被点击的半砖）。返回 true 表示已处理。
 func (s *Server) tryMergeSlab(player *session, w *world.World, dim world.Dimension, use protocol.UseItemOn, current uint16, itemName string) bool {
-	if s.spawnProtected(player, use.X, use.Z) {
+	if s.spawnProtected(player, use.X, use.Z) || !s.insideBorder(float64(use.X)+0.5, float64(use.Z)+0.5) {
 		return false
 	}
 	table, ok := registry.PlacementSlabs[itemName]
@@ -429,7 +432,7 @@ func (s *Server) placeDoor(player *session, w *world.World, dim world.Dimension,
 	}
 	offset := blockFaceOffsets[use.Direction]
 	x, y, z := use.X+offset[0], use.Y+offset[1], use.Z+offset[2]
-	if s.spawnProtected(player, x, z) {
+	if s.spawnProtected(player, x, z) || !s.insideBorder(float64(x)+0.5, float64(z)+0.5) {
 		return false
 	}
 	if _, ok := world.SectionIndex(y); !ok {

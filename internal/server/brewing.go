@@ -401,7 +401,11 @@ func (s *Server) flushBrewing(state *brewingState) {
 	state.dirty = false
 	state.mu.Unlock()
 
-	if err := s.worldFor(state.dim).SetBlockEntity(state.pos[0], state.pos[1], state.pos[2], entity); err != nil {
+	w := s.worldFor(state.dim)
+	if w == nil {
+		return
+	}
+	if err := w.SetBlockEntity(state.pos[0], state.pos[1], state.pos[2], entity); err != nil {
 		slog.Error("写回酿造台状态失败", "x", state.pos[0], "y", state.pos[1], "z", state.pos[2], "error", err)
 		return
 	}
@@ -604,7 +608,7 @@ func (b brewingSlotBacking) Set(index int, stack item.Stack) {
 		b.state.slots[index] = stack
 		b.state.dirty = true
 		b.state.mu.Unlock()
-		if changed {
+		if changed && b.server != nil {
 			b.server.flushBrewing(b.state)
 		}
 		return

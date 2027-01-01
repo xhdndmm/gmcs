@@ -75,6 +75,9 @@ func (s *Server) registerFurnace(dim world.Dimension, x, y, z int) *furnaceState
 	s.furnaceMu.Unlock()
 
 	w := s.worldFor(dim)
+	if w == nil {
+		return nil
+	}
 	entity, err := w.BlockEntityAt(x, y, z)
 	if err != nil {
 		return nil
@@ -484,7 +487,11 @@ func (s *Server) flushFurnace(state *furnaceState) {
 	state.dirty = false
 	state.mu.Unlock()
 
-	if err := s.worldFor(state.dim).SetBlockEntity(state.pos[0], state.pos[1], state.pos[2], entity); err != nil {
+	w := s.worldFor(state.dim)
+	if w == nil {
+		return
+	}
+	if err := w.SetBlockEntity(state.pos[0], state.pos[1], state.pos[2], entity); err != nil {
 		slog.Error("写回熔炉状态失败", "x", state.pos[0], "y", state.pos[1], "z", state.pos[2], "error", err)
 	}
 }

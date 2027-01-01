@@ -160,6 +160,9 @@ func (s *Server) tickDispenser(w *world.World, dim world.Dimension, pos [3]int, 
 // dispenseFrom 执行一次发射（原版 DispenserBlock.dispenseFrom / DropperBlock.dispenseFrom）：
 // 取随机非空槽位，应用对应行为，把结果写回槽位。
 func (s *Server) dispenseFrom(w *world.World, dim world.Dimension, pos [3]int, blockName, facing string) {
+	if w == nil {
+		return
+	}
 	target := s.acquireTransferTarget(dim, pos)
 	if target == nil {
 		return
@@ -871,6 +874,13 @@ func (s *Server) dispenserIgnite(dim world.Dimension, pos [3]int, facing string)
 	if _, ok := world.SectionIndex(target[1]); !ok {
 		return false
 	}
+	if !s.insideBorder(float64(pos[0])+0.5, float64(pos[2])+0.5) ||
+		!s.insideBorder(float64(target[0])+0.5, float64(target[2])+0.5) {
+		return false
+	}
+	if s.isInSpawnProtection(dim, target[0], target[2]) && !s.isInSpawnProtection(dim, pos[0], pos[2]) {
+		return false
+	}
 	state := w.BlockAtNoLoad(target[0], target[1], target[2])
 	if name, ok := s.blockNameOf(state); ok && name == "minecraft:tnt" {
 		if s.primeTntBlock(dim, w, target[0], target[1], target[2]) {
@@ -923,6 +933,13 @@ func (s *Server) dispenserBoneMeal(w *world.World, dim world.Dimension, pos [3]i
 	offset := dispenserFacingOffset(facing)
 	tx, ty, tz := pos[0]+offset[0], pos[1]+offset[1], pos[2]+offset[2]
 	if _, ok := world.SectionIndex(ty); !ok {
+		return false
+	}
+	if !s.insideBorder(float64(pos[0])+0.5, float64(pos[2])+0.5) ||
+		!s.insideBorder(float64(tx)+0.5, float64(tz)+0.5) {
+		return false
+	}
+	if s.isInSpawnProtection(dim, tx, tz) && !s.isInSpawnProtection(dim, pos[0], pos[2]) {
 		return false
 	}
 	state := w.BlockAtNoLoad(tx, ty, tz)

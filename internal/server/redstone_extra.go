@@ -351,6 +351,9 @@ func daylightDetectorStateWithPower(inverted bool, power int) (uint16, bool) {
 // getBrightness(LightLayer.SKY, pos)）线性衰减。天空光为 0（被方块完全遮挡）
 // 时输出 0；晴天露天位置保持原曲线。反相状态由调用方取 15-power。
 func (s *Server) daylightDetectorPower(w *world.World, pos [3]int) int {
+	if w == nil {
+		return 0
+	}
 	skyLight := int(w.LightAt(pos[0], pos[1], pos[2], true))
 	if skyLight <= 0 {
 		return 0
@@ -629,6 +632,9 @@ func (s *Server) hasAnalogOutputSignal(state uint16) bool {
 // 信号 = floor(fill×14) + (非空 ? 1 : 0)）。例外：雕纹书架读最后交互槽位
 // + 1（bookshelfAnalogSignal）；堆肥桶读 level（0–8）；蛋糕读 (7−bites)×2。
 func (s *Server) containerAnalogSignal(w *world.World, pos [3]int) int {
+	if w == nil {
+		return 0
+	}
 	name, ok := s.blockNameOf(s.blockIfLoaded(w, pos))
 	if !ok {
 		return 0
@@ -667,7 +673,7 @@ func (s *Server) containerAnalogSignal(w *world.World, pos [3]int) int {
 		return cakeAnalogSignal(s.blockIfLoaded(w, pos))
 	}
 	def := s.containerDefs[name]
-	if def == nil {
+	if def == nil || def.Slots <= 0 {
 		return 0
 	}
 	slots := make([]item.Stack, def.Slots)

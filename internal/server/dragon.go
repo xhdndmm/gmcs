@@ -7,6 +7,7 @@ package server
 import (
 	"math"
 
+	"gmcs/internal/config"
 	"gmcs/internal/protocol"
 	"gmcs/internal/world"
 )
@@ -318,7 +319,8 @@ func (s *Server) spawnDragonFireball(ownerID int32, x, y, z, targetX, targetY, t
 	arrow.NoDrop = true
 	arrow.ShooterMobID = ownerID
 	// 登记到射手龙名下：命中后由 tickDragonBreath 在命中点生成龙息云。
-	if dragon := s.dragon; dragon != nil && dragon.ID == ownerID {
+	const maxDragonFireballs = 64
+	if dragon := s.dragon; dragon != nil && dragon.ID == ownerID && len(dragon.Fireballs) < maxDragonFireballs {
 		dragon.Fireballs = append(dragon.Fireballs, &dragonFireballTrack{
 			id: arrow.ID, arrow: arrow, lastSeen: s.gameTicks.Load(),
 		})
@@ -745,6 +747,11 @@ func (s *Server) destroyDragonCrystalBy(crystal *endCrystal, attacker *session) 
 
 // tryAttackDragonCrystal 处理玩家攻击末地水晶；命中并销毁返回 true。
 func (s *Server) tryAttackDragonCrystal(player *session, targetID int32) bool {
+	if player == nil || player.isDead() ||
+		player.gameModeID() == uint8(config.GameModeSpectator) ||
+		player.gameModeID() == uint8(config.GameModeAdventure) {
+		return false
+	}
 	s.entityMu.Lock()
 	var crystal *endCrystal
 	for _, c := range s.dragonCrystals {
@@ -770,6 +777,9 @@ func (s *Server) tryAttackDragonCrystal(player *session, targetID int32) bool {
 
 // damageDragon 结算玩家对末影龙的近战伤害。
 func (s *Server) damageDragon(player *session, dragon *dragonEntity, damage float32) {
+	if !finiteFloat(float64(damage)) || damage <= 0 {
+		return
+	}
 	s.entityMu.Lock()
 	if dragon == nil || dragon.Dead || dragon.Health <= 0 {
 		s.entityMu.Unlock()

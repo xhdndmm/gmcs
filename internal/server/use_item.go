@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"gmcs/internal/config"
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
@@ -619,7 +620,8 @@ func (s *Server) handleEditBookPacket(player *session, packet []byte) {
 // 槽位或副手槽（客户端只能编辑手中的书与笔），槽位必须是书与笔。书页编辑
 // 界面完全在客户端，服务端只接收这个包的结果并写回槽位。
 func (s *Server) handleEditBook(player *session, edit editBookPacket) {
-	if player == nil || edit.Slot < 0 || edit.Slot >= item.InventorySlots {
+	if player == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) ||
+		edit.Slot < 0 || edit.Slot >= item.InventorySlots {
 		return
 	}
 	if edit.Slot != item.SlotOffhand && (edit.Slot < item.SlotHotbarStart || edit.Slot > item.SlotHotbarEnd) {
@@ -633,6 +635,9 @@ func (s *Server) handleEditBook(player *session, edit editBookPacket) {
 		if utf8.RuneCountInString(page) > item.MaxBookPageLength {
 			return
 		}
+	}
+	if edit.HasTitle && utf8.RuneCountInString(edit.Title) > item.MaxBookTitleLength {
+		return
 	}
 	stack := player.inventory.Get(slot)
 	name, known := registry.ItemName(stack.ItemID)

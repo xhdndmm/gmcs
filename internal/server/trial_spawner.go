@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"sync"
 
+	"gmcs/internal/config"
 	"gmcs/internal/item"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
@@ -109,9 +110,9 @@ func trialSpawnerRuntimeFromEntity(entity world.BlockEntity) *trialSpawnerRuntim
 		Starting:      entity.TrialSpawnerStarting,
 		Active:        entity.TrialSpawnerActive,
 		Ominous:       entity.TrialSpawnerOminous,
-		Cooldown:      int(entity.TrialSpawnerCooldown),
-		RewardTicks:   int(entity.TrialSpawnerRewardTicks),
-		EjectTicks:    int(entity.TrialSpawnerEjectTicks),
+		Cooldown:      max(0, int(entity.TrialSpawnerCooldown)),
+		RewardTicks:   max(0, int(entity.TrialSpawnerRewardTicks)),
+		EjectTicks:    max(0, int(entity.TrialSpawnerEjectTicks)),
 		OminousReward: entity.TrialSpawnerOminousReward,
 	}
 	if len(entity.TrialSpawnerMobIDs) > 0 {
@@ -301,6 +302,9 @@ func (s *Server) setTrialSpawnerBlockState(dim world.Dimension, pos [3]int, omin
 // 刷怪笼或手持物品时返回 false（交回物品使用/方块放置流程）；其余情况
 // 返回 true，表示交互已被方块消费。
 func (s *Server) tryUseTrialSpawner(player *session, w *world.World, dim world.Dimension, x, y, z int, current uint16) bool {
+	if player == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
+		return false
+	}
 	name, ok := s.blockNameOf(current)
 	if !ok || name != trialSpawnerBlockName {
 		return false
@@ -397,7 +401,8 @@ func (s *Server) trialSpawnerPlayerCount(player *session, dim world.Dimension, x
 	count := 1
 	cx, cz := float64(x)+0.5, float64(z)+0.5
 	for _, other := range s.playerSnapshot() {
-		if other == player || other == nil || !other.isJoined() || other.dimensionID() != dim {
+		if other == player || other == nil || !other.isJoined() || other.isDead() ||
+			other.gameModeID() == uint8(config.GameModeSpectator) || other.dimensionID() != dim {
 			continue
 		}
 		ox, oy, oz, _, _ := other.playerPosition()

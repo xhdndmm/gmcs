@@ -117,8 +117,14 @@ func (s *Server) resolveItemRegistryIDs() {
 
 // spawnItem 生成一个掉落物：向所在维度的玩家广播 Add Entity 与 Item 元数据。
 // pickupDelay 为可拾取延迟（tick）。dim 是掉落物所在维度。
+const maxItemEntities = 8192
+
 func (s *Server) spawnItem(dim world.Dimension, stack item.Stack, x, y, z, vx, vy, vz float64, pickupDelay int) *itemEntity {
 	if !s.itemsEnabled || stack.IsEmpty() {
+		return nil
+	}
+	if !finiteFloat(x) || !finiteFloat(y) || !finiteFloat(z) ||
+		!finiteFloat(vx) || !finiteFloat(vy) || !finiteFloat(vz) {
 		return nil
 	}
 	if limit := stack.MaxStack(); stack.Count > limit {
@@ -142,6 +148,13 @@ func (s *Server) spawnItem(dim world.Dimension, stack item.Stack, x, y, z, vx, v
 	add := protocol.EncodeAddEntity(e.ID, e.UUID, s.itemTypeID, x, y, z, vx, vy, vz, 0, 0)
 	meta := protocol.EncodeEntityMetadataItem(e.ID, stack.AppendSlot(nil))
 	s.entityMu.Lock()
+	if len(s.items) >= maxItemEntities {
+		s.entityMu.Unlock()
+		return nil
+	}
+	if s.items == nil {
+		s.items = make(map[int32]*itemEntity)
+	}
 	s.items[e.ID] = e
 	targets := s.markTrackedNearbyLocked(dim, x, z, nil, e.ID)
 	s.entityMu.Unlock()
@@ -392,9 +405,10 @@ func (s *Server) mergeItems(e *itemEntity, updates [][]byte, removals []int32) (
 				if !attackPathClear(mergeWorld, e.X, e.Y+0.1, e.Z, other.X, other.Y+0.1, other.Z) {
 					continue // 隔墙不合并（与原版 Paper 的修复一致）
 				}
-				total := e.Stack.Count + other.Stack.Count
-				e.Stack.Count = min(total, limit)
-				other.Stack.Count = total - e.Stack.Count
+				total := int64(e.Stack.Count) + int64(other.Stack.Count)
+				merged := min(total, int64(limit))
+				e.Stack.Count = int32(merged)
+				other.Stack.Count = int32(total - merged)
 				e.PickupDelayTicks = max(e.PickupDelayTicks, other.PickupDelayTicks)
 				e.AgeTicks = min(e.AgeTicks, other.AgeTicks)
 				changed = true
@@ -476,6 +490,15 @@ func (s *Server) tickItems(players []*session) {
 			lastDim = e.Dim
 			lastW = w
 			hasLastDim = true
+		}
+		if w == nil {
+			continue
+		}
+		if !finiteFloat(e.X) || !finiteFloat(e.Y) || !finiteFloat(e.Z) ||
+			!finiteFloat(e.VelX) || !finiteFloat(e.VelY) || !finiteFloat(e.VelZ) {
+			delete(s.items, id)
+			removals = append(removals, id)
+			continue
 		}
 		bx := int(math.Floor(e.X))
 		by := int(math.Floor(e.Y + 0.1))

@@ -169,6 +169,9 @@ func linearEnchantValue(base, perLevel float32, level int32) float32 {
 	if level <= 0 {
 		return 0
 	}
+	if level > maxEnchantCalcLevel {
+		level = maxEnchantCalcLevel
+	}
 	return base + perLevel*float32(level-1)
 }
 
@@ -593,6 +596,9 @@ func airCapacityForHelmet(helmet item.Stack) int {
 	level := enchantLevel(helmet, enchants().respiration)
 	if level <= 0 {
 		return maxPlayerAir
+	}
+	if level > maxEnchantCalcLevel {
+		level = maxEnchantCalcLevel
 	}
 	return maxPlayerAir + int(level)*20
 }

@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"math"
 
+	"gmcs/internal/config"
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
@@ -129,6 +130,12 @@ func (s *Server) tryUseBucket(player *session, w *world.World, use protocol.UseI
 	if !ok {
 		return false
 	}
+	if use.Direction < 0 || int(use.Direction) >= len(blockFaceOffsets) {
+		return false
+	}
+	if player.gameModeID() == uint8(config.GameModeAdventure) {
+		return false
+	}
 	dim := w.Dimension()
 	offset := blockFaceOffsets[use.Direction]
 	// 炼药锅：岩浆/细雪锅的桶装入与取出（原版 Cauldron 的
@@ -138,6 +145,9 @@ func (s *Server) tryUseBucket(player *session, w *world.World, use protocol.UseI
 	}
 	// 空桶：收集点击位置的源流体（原版 SOURCE_ONLY 射线检测）。
 	if name == bucketItemName {
+		if _, ok := world.SectionIndex(use.Y); !ok || !s.insideBorder(float64(use.X)+0.5, float64(use.Z)+0.5) {
+			return false
+		}
 		targetState := w.BlockAtNoLoad(use.X, use.Y, use.Z)
 		info, isFluid := fluidInfoOf(targetState)
 		if !isFluid && registry.IsWaterloggedState(targetState) {
@@ -182,6 +192,9 @@ func (s *Server) tryUseBucket(player *session, w *world.World, use protocol.UseI
 		return false
 	}
 	tx, ty, tz := use.X+offset[0], use.Y+offset[1], use.Z+offset[2]
+	if !s.insideBorder(float64(tx)+0.5, float64(tz)+0.5) {
+		return false
+	}
 	placed, fizz := s.placeFluidSource(w, dim, tx, ty, tz, fluidName)
 	if fizz {
 		s.broadcastWorldEvent(dim, [3]int{tx, ty, tz}, 1501, 0)
@@ -249,9 +262,12 @@ func (s *Server) tryBucketAxolotl(player *session, details protocol.InteractDeta
 // releaseAxolotlBucket 处理美西螈桶右键水面：在点击面外侧生成生物并变回空桶
 // （原版 FishBucketItem.use；gmcs 以点击水面作为释放条件）。
 func (s *Server) releaseAxolotlBucket(player *session, w *world.World, use protocol.UseItemOn) bool {
+	if use.Direction < 0 || int(use.Direction) >= len(blockFaceOffsets) {
+		return false
+	}
 	offset := blockFaceOffsets[use.Direction]
 	tx, ty, tz := use.X+offset[0], use.Y+offset[1], use.Z+offset[2]
-	if _, ok := world.SectionIndex(ty); !ok {
+	if _, ok := world.SectionIndex(ty); !ok || !s.insideBorder(float64(tx)+0.5, float64(tz)+0.5) {
 		return false
 	}
 	if !isWaterBlockState(w.BlockAtNoLoad(use.X, use.Y, use.Z)) && !isWaterBlockState(w.BlockAtNoLoad(tx, ty, tz)) {
@@ -433,6 +449,13 @@ func (s *Server) dispenserEmptyBucket(w *world.World, dim world.Dimension, pos [
 	}
 	offset := dispenserFacingOffset(facing)
 	x, y, z := pos[0]+offset[0], pos[1]+offset[1], pos[2]+offset[2]
+	if !s.insideBorder(float64(pos[0])+0.5, float64(pos[2])+0.5) ||
+		!s.insideBorder(float64(x)+0.5, float64(z)+0.5) {
+		return stack, false
+	}
+	if s.isInSpawnProtection(dim, x, z) && !s.isInSpawnProtection(dim, pos[0], pos[2]) {
+		return stack, false
+	}
 	placed, fizz := s.placeFluidSource(w, dim, x, y, z, fluidName)
 	if fizz {
 		s.broadcastWorldEvent(dim, [3]int{x, y, z}, 1501, 0)
@@ -454,6 +477,13 @@ func (s *Server) dispenserFillBucket(w *world.World, dim world.Dimension, pos [3
 	offset := dispenserFacingOffset(facing)
 	x, y, z := pos[0]+offset[0], pos[1]+offset[1], pos[2]+offset[2]
 	if _, ok := world.SectionIndex(y); !ok {
+		return stack, item.Empty(), false
+	}
+	if !s.insideBorder(float64(pos[0])+0.5, float64(pos[2])+0.5) ||
+		!s.insideBorder(float64(x)+0.5, float64(z)+0.5) {
+		return stack, item.Empty(), false
+	}
+	if s.isInSpawnProtection(dim, x, z) && !s.isInSpawnProtection(dim, pos[0], pos[2]) {
 		return stack, item.Empty(), false
 	}
 	state := w.BlockAtNoLoad(x, y, z)

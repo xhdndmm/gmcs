@@ -7,7 +7,9 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -24,7 +26,12 @@ import (
 //   - 原料支持物品 ID 字符串、#物品标签、数组以及 {item/tag} 对象；
 //   - /reload 与 /datapack enable|disable 自动重载自定义配方、重建配方书并向在线玩家下发。
 
-const datapackStateFileName = "datapack_state.json"
+const (
+	datapackStateFileName = "datapack_state.json"
+	maxDatapackStateSize  = 1 << 20
+	maxCustomRecipes      = 4096
+	maxRecipeCookTime     = 72000
+)
 
 type diskDatapackState struct {
 	Disabled []string `json:"disabled,omitempty"`
@@ -50,7 +57,8 @@ func (s *Server) loadDatapackState() error {
 	if s.config.WorldDir == "" {
 		return nil
 	}
-	raw, err := os.ReadFile(s.datapackStatePath())
+	path := s.datapackStatePath()
+	f, err := openReadNoFollow(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			s.datapackStateMu.Lock()
@@ -59,6 +67,24 @@ func (s *Server) loadDatapackState() error {
 			return nil
 		}
 		return err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("拒绝读取非普通文件 %s", path)
+	}
+	if info.Size() > maxDatapackStateSize {
+		return fmt.Errorf("%s 文件过大 (%d > %d)", datapackStateFileName, info.Size(), maxDatapackStateSize)
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxDatapackStateSize+1))
+	if err != nil {
+		return err
+	}
+	if int64(len(raw)) > maxDatapackStateSize {
+		return fmt.Errorf("%s 文件过大 (> %d)", datapackStateFileName, maxDatapackStateSize)
 	}
 	var disk diskDatapackState
 	if err := json.Unmarshal(raw, &disk); err != nil {
@@ -121,6 +147,9 @@ func (s *Server) discoverDatapackEntries() []string {
 	}
 	out := make([]string, 0, len(entries))
 	for _, e := range entries {
+		if e.Type()&fs.ModeSymlink != 0 {
+			continue
+		}
 		if e.IsDir() || isZipDatapackFile(e.Name()) {
 			out = append(out, e.Name())
 		}
@@ -230,9 +259,13 @@ func (s *Server) reloadCustomRecipes() error {
 	cookingMap := make(map[string]registry.CookingRecipe)
 
 	consumeRecipe := func(id string, data []byte) error {
+		if len(shapedMap)+len(shapelessMap)+len(cookingMap) >= maxCustomRecipes {
+			return fmt.Errorf("自定义配方数量超过上限 %d", maxCustomRecipes)
+		}
 		return parseDatapackRecipeJSON(id, data, shapedMap, shapelessMap, cookingMap)
 	}
 
+	var budget datapackReadBudget
 	for _, name := range entries {
 		if s.isDatapackDisabled(name) {
 			continue
@@ -258,7 +291,7 @@ func (s *Server) reloadCustomRecipes() error {
 			continue
 		}
 		for _, nsEntry := range nsEntries {
-			if !nsEntry.IsDir() {
+			if !nsEntry.IsDir() || nsEntry.Type()&fs.ModeSymlink != 0 {
 				continue
 			}
 			ns := nsEntry.Name()
@@ -267,7 +300,6 @@ func (s *Server) reloadCustomRecipes() error {
 				if _, err := os.Stat(recipeDir); err != nil {
 					continue
 				}
-				var budget datapackReadBudget
 				err := filepath.WalkDir(recipeDir, func(path string, d fs.DirEntry, walkErr error) error {
 					if walkErr != nil {
 						return walkErr
@@ -474,6 +506,12 @@ func parseDatapackRecipeJSON(
 		cookTime := doc.CookingTime
 		if cookTime <= 0 {
 			cookTime = defaultTime
+		} else if cookTime > maxRecipeCookTime {
+			cookTime = maxRecipeCookTime
+		}
+		exp := doc.Experience
+		if math.IsNaN(exp) || math.IsInf(exp, 0) || exp < 0 {
+			exp = 0
 		}
 		cookingOut[id] = registry.CookingRecipe{
 			Name:        id,
@@ -482,7 +520,7 @@ func parseDatapackRecipeJSON(
 			Ingredient:  ing,
 			Result:      resultID,
 			ResultCount: resultCount,
-			Experience:  doc.Experience,
+			Experience:  exp,
 			CookTime:    cookTime,
 		}
 	}

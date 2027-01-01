@@ -27,6 +27,7 @@ const (
 const (
 	maxExecuteNestingDepth = 32   // /execute run execute ... 最大嵌套深度
 	maxCommandForkCount    = 1024 // /execute as/at/positioned/rotated/facing 最大分支上下文数
+	maxExecuteClauses      = 64   // /execute 单条链最大子命令数量
 )
 
 // executeContext 是 /execute 链中的一个执行分支。
@@ -79,7 +80,13 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 	contexts := []executeContext{{source: source, actor: actor}}
 	var store *executeStoreTarget
 	lastWasCondition := false
+	clauses := 0
 	for i := 0; i < len(tokens); {
+		clauses++
+		if clauses > maxExecuteClauses {
+			actor.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("execute 子命令链长度超过限制（%d），已中止执行", maxExecuteClauses)))
+			return
+		}
 		clause := strings.ToLower(tokens[i])
 		lastWasCondition = false
 		switch clause {
@@ -785,10 +792,19 @@ func executeFacingRotation(fromX, fromY, fromZ, toX, toY, toZ float64) (float32,
 	dz := toZ - fromZ
 	yaw := math.Atan2(-dx, dz) * 180 / math.Pi
 	pitch := -math.Atan2(dy, math.Hypot(dx, dz)) * 180 / math.Pi
+	if math.IsNaN(yaw) || math.IsInf(yaw, 0) {
+		yaw = 0
+	}
+	if math.IsNaN(pitch) || math.IsInf(pitch, 0) {
+		pitch = 0
+	}
 	return float32(executeWrapDegrees(yaw)), float32(pitch)
 }
 
 func executeWrapDegrees(value float64) float64 {
+	if math.IsNaN(value) || math.IsInf(value, 0) {
+		return 0
+	}
 	value = math.Mod(value, 360)
 	if value >= 180 {
 		value -= 360

@@ -682,6 +682,9 @@ func (s Stack) WithSuspiciousStewEffects(effects []StewEffect) Stack {
 	if len(effects) == 0 {
 		return s.WithoutComponent(ComponentSuspiciousStewEffect)
 	}
+	if len(effects) > 64 {
+		effects = effects[:64]
+	}
 	dst := make([]byte, 0, 1+len(effects)*4)
 	dst = protocol.AppendVarInt(dst, int32(len(effects)))
 	for _, effect := range effects {
@@ -787,14 +790,18 @@ func (s Stack) Fireworks() (FireworkRocket, bool) {
 
 // WithFireworks 设置烟花火箭的 fireworks 组件。
 func (s Stack) WithFireworks(rocket FireworkRocket) Stack {
+	explosions := rocket.Explosions
+	if len(explosions) > 256 {
+		explosions = explosions[:256]
+	}
 	capHint := 10
-	for _, explosion := range rocket.Explosions {
+	for _, explosion := range explosions {
 		capHint += 1 + 5 + len(explosion.Colors)*4 + 5 + len(explosion.FadeColors)*4 + 2
 	}
 	dst := make([]byte, 0, capHint)
 	dst = protocol.AppendVarInt(dst, rocket.Flight)
-	dst = protocol.AppendVarInt(dst, int32(len(rocket.Explosions)))
-	for _, explosion := range rocket.Explosions {
+	dst = protocol.AppendVarInt(dst, int32(len(explosions)))
+	for _, explosion := range explosions {
 		dst = appendFireworkExplosion(dst, explosion)
 	}
 	return s.withOwnedComponent(ComponentFireworks, dst)

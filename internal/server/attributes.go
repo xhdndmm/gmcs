@@ -52,9 +52,21 @@ func finiteFloat64(v float64) bool {
 	return !math.IsNaN(v) && !math.IsInf(v, 0)
 }
 
+const (
+	maxAttributeModifiersPerAttr = 64
+	maxAttributeModifierIDLen    = 256
+	maxAttributeModifierNameLen  = 256
+)
+
 func (m attributeModifier) validate() error {
 	if m.ID == "" {
 		return fmt.Errorf("属性修饰符 ID 不能为空")
+	}
+	if len(m.ID) > maxAttributeModifierIDLen {
+		return fmt.Errorf("属性修饰符 ID 过长（最大 %d）", maxAttributeModifierIDLen)
+	}
+	if len(m.Name) > maxAttributeModifierNameLen {
+		return fmt.Errorf("属性修饰符名称过长（最大 %d）", maxAttributeModifierNameLen)
 	}
 	if !finiteFloat64(m.Amount) {
 		return fmt.Errorf("属性修饰符 %q 的数值无效：%v", m.ID, m.Amount)
@@ -406,7 +418,8 @@ func (s *session) restoreAttributesLocked(entries []storedAttribute) {
 		}
 		instance := &attributeInstance{Base: entry.Base}
 		for _, stored := range entry.Modifiers {
-			if stored.ID == "" || isEquipmentAttributeModifier(stored.ID) || !finiteFloat64(stored.Amount) {
+			if stored.ID == "" || len(stored.ID) > maxAttributeModifierIDLen || len(stored.Name) > maxAttributeModifierNameLen ||
+				isEquipmentAttributeModifier(stored.ID) || !finiteFloat64(stored.Amount) {
 				continue
 			}
 			operation, ok := attributeOperationFromName(stored.Operation)
@@ -423,6 +436,9 @@ func (s *session) restoreAttributesLocked(entries []storedAttribute) {
 				}
 			}
 			if !replaced {
+				if len(instance.Modifiers) >= maxAttributeModifiersPerAttr {
+					continue
+				}
 				instance.Modifiers = append(instance.Modifiers, modifier)
 			}
 		}
@@ -452,7 +468,12 @@ func sanitizeStoredAttributes(entries []storedAttribute) ([]storedAttribute, boo
 		}
 		stored := storedAttribute{ID: attributeName(id), Base: entry.Base}
 		for _, modifier := range entry.Modifiers {
-			if modifier.ID == "" || isEquipmentAttributeModifier(modifier.ID) || !finiteFloat64(modifier.Amount) {
+			if modifier.ID == "" || len(modifier.ID) > maxAttributeModifierIDLen || len(modifier.Name) > maxAttributeModifierNameLen ||
+				isEquipmentAttributeModifier(modifier.ID) || !finiteFloat64(modifier.Amount) {
+				changed = true
+				continue
+			}
+			if len(stored.Modifiers) >= maxAttributeModifiersPerAttr {
 				changed = true
 				continue
 			}
@@ -512,7 +533,9 @@ func (s *session) attributeUpdatePacketLocked(id attributeID) []byte {
 	base := attributeDefaultBase(id)
 	var modifiers []protocol.AttributeModifierSnapshot
 	if instance := s.attributes[id]; instance != nil {
-		base = instance.Base
+		if finiteFloat64(instance.Base) {
+			base = instance.Base
+		}
 		for _, modifier := range instance.Modifiers {
 			identifier, ok := attributeModifierProtocolID(modifier.ID)
 			if !ok {
@@ -622,6 +645,10 @@ func (s *session) addAttributeModifier(id attributeID, modifier attributeModifie
 		}
 	}
 	if !replaced {
+		if len(instance.Modifiers) >= maxAttributeModifiersPerAttr {
+			s.stateMu.Unlock()
+			return fmt.Errorf("属性修饰符数量超过上限（%d）", maxAttributeModifiersPerAttr)
+		}
 		instance.Modifiers = append(instance.Modifiers, modifier)
 	}
 	healthChanged := id == attrMaxHealth && s.clampHealthLocked()

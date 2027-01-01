@@ -30,8 +30,11 @@ import (
 // 每个物品的 gmcs_components 字段中，保证自身往返无损。
 
 const (
-	vanillaPlayerDataDir    = "playerdata"
-	maxVanillaPlayerDatSize = 16 << 20
+	vanillaPlayerDataDir          = "playerdata"
+	maxVanillaPlayerDatSize       = 16 << 20
+	maxVanillaPlayerDatItems      = 256
+	maxVanillaPlayerDatAttributes = 64
+	maxVanillaPlayerDatEffects    = 64
 )
 
 func vanillaPlayerDatUUIDString(uuid [16]byte) string {
@@ -272,8 +275,15 @@ func vanillaPlayerDatItemsFromNBT(compound mcnbt.Compound, key string) []playerI
 	if !ok {
 		return nil
 	}
-	out := make([]playerItem, 0, len(raw))
+	limit := len(raw)
+	if limit > maxVanillaPlayerDatItems {
+		limit = maxVanillaPlayerDatItems
+	}
+	out := make([]playerItem, 0, limit)
 	for _, entry := range raw {
+		if len(out) >= maxVanillaPlayerDatItems {
+			break
+		}
 		itemCompound, ok := nbtCompound(entry)
 		if !ok {
 			continue
@@ -482,19 +492,21 @@ func readVanillaPlayerDat(worldDir string, uuid [16]byte) (playerRecord, error) 
 		record.Name = name
 	}
 	if pos, ok := nbtPosList(data, "Pos"); ok {
-		record.X, record.Y, record.Z = pos[0], pos[1], pos[2]
+		if isFiniteFloat64(pos[0]) && isFiniteFloat64(pos[1]) && isFiniteFloat64(pos[2]) {
+			record.X, record.Y, record.Z = pos[0], pos[1], pos[2]
+		}
 	}
 	if raw, ok := data["Rotation"].([]any); ok && len(raw) >= 2 {
 		yaw, yawOK := nbtFloat64(raw[0])
 		pitch, pitchOK := nbtFloat64(raw[1])
-		if yawOK && pitchOK {
+		if yawOK && pitchOK && isFiniteFloat64(yaw) && isFiniteFloat64(pitch) {
 			record.Yaw, record.Pitch = float32(yaw), float32(pitch)
 		}
 	}
 	if dim, ok := nbtString(data["Dimension"]); ok && dim != "" {
 		record.Dimension = strings.TrimPrefix(dim, "minecraft:")
 	}
-	if health, ok := nbtFloat32(data["Health"]); ok {
+	if health, ok := nbtFloat32(data["Health"]); ok && isFiniteFloat32(health) {
 		record.Health = health
 		if health <= 0 {
 			record.Dead = true
@@ -503,10 +515,10 @@ func readVanillaPlayerDat(worldDir string, uuid [16]byte) (playerRecord, error) 
 	if food, ok := nbtInt32Value(data["foodLevel"]); ok {
 		record.Food = food
 	}
-	if sat, ok := nbtFloat32(data["foodSaturationLevel"]); ok {
+	if sat, ok := nbtFloat32(data["foodSaturationLevel"]); ok && isFiniteFloat32(sat) {
 		record.Saturation = sat
 	}
-	if exhaust, ok := nbtFloat32(data["foodExhaustionLevel"]); ok {
+	if exhaust, ok := nbtFloat32(data["foodExhaustionLevel"]); ok && isFiniteFloat32(exhaust) {
 		record.Exhaustion = exhaust
 	}
 	if timer, ok := nbtInt32Value(data["foodTickTimer"]); ok {
@@ -523,12 +535,15 @@ func readVanillaPlayerDat(worldDir string, uuid [16]byte) (playerRecord, error) 
 			record.GameMode = name
 		}
 	}
-	if absorption, ok := nbtFloat32(data["Absorption"]); ok {
+	if absorption, ok := nbtFloat32(data["Absorption"]); ok && isFiniteFloat32(absorption) {
 		value := absorption
 		record.Absorption = &value
 	}
 	if rawAttributes, ok := data["Attributes"].([]any); ok {
 		for _, entry := range rawAttributes {
+			if len(record.Attributes) >= maxVanillaPlayerDatAttributes {
+				break
+			}
 			attrCompound, ok := nbtCompound(entry)
 			if !ok {
 				continue
@@ -536,12 +551,15 @@ func readVanillaPlayerDat(worldDir string, uuid [16]byte) (playerRecord, error) 
 			name, _ := nbtString(attrCompound["Name"])
 			name = strings.TrimPrefix(qualifyEntityName(name), "minecraft:")
 			base, baseOK := nbtFloat64(attrCompound["Base"])
-			if name == "" || !baseOK {
+			if name == "" || !baseOK || !isFiniteFloat64(base) {
 				continue
 			}
 			attribute := storedAttribute{ID: name, Base: base}
 			if rawModifiers, ok := attrCompound["Modifiers"].([]any); ok {
 				for _, rawModifier := range rawModifiers {
+					if len(attribute.Modifiers) >= maxAttributeModifiersPerAttr {
+						break
+					}
 					modCompound, ok := nbtCompound(rawModifier)
 					if !ok {
 						continue
@@ -552,7 +570,10 @@ func readVanillaPlayerDat(worldDir string, uuid [16]byte) (playerRecord, error) 
 					}
 					amount, ok := nbtFloat64(modCompound["amount"])
 					if !ok {
-						amount, _ = nbtFloat64(modCompound["Amount"])
+						amount, ok = nbtFloat64(modCompound["Amount"])
+					}
+					if !ok || !isFiniteFloat64(amount) {
+						continue
 					}
 					operation := ""
 					if rawOp, ok := modCompound["operation"]; ok {
@@ -569,7 +590,7 @@ func readVanillaPlayerDat(worldDir string, uuid [16]byte) (playerRecord, error) 
 							}
 						}
 					}
-					if id == "" || operation == "" {
+					if id == "" || len(id) > maxAttributeModifierIDLen || operation == "" {
 						continue
 					}
 					switch operation {
@@ -602,6 +623,9 @@ func readVanillaPlayerDat(worldDir string, uuid [16]byte) (playerRecord, error) 
 	record.EnderItems = vanillaPlayerDatItemsFromNBT(data, "EnderItems")
 	if raw, ok := data["ActiveEffects"].([]any); ok {
 		for _, entry := range raw {
+			if len(record.Effects) >= maxVanillaPlayerDatEffects {
+				break
+			}
 			effectCompound, ok := nbtCompound(entry)
 			if !ok {
 				continue

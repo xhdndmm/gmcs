@@ -144,8 +144,13 @@ func (d commandData) get(key string) (string, bool) {
 	return "", false
 }
 
+const maxCommandDataPathLen = 512
+
 // selectCommandData 选择完整数据或简单路径；返回显示标签和值。
 func selectCommandData(data commandData, path string) (string, string, error) {
+	if len(path) > maxCommandDataPathLen {
+		return "", "", fmt.Errorf("路径过长（最大 %d 字符）", maxCommandDataPathLen)
+	}
 	if strings.TrimSpace(path) == "" {
 		return data.full(), "", nil
 	}

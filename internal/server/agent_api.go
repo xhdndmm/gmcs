@@ -11,9 +11,11 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
@@ -26,6 +28,10 @@ const (
 	maxVirtualAgents = 256
 	// maxAgentSnapshots 限制内存快照池上限，超限时按 FIFO 自动淘汰最旧快照。
 	maxAgentSnapshots = 32
+	// maxAgentIDLen 限制虚拟 Agent ID 最大长度。
+	maxAgentIDLen = 64
+	// maxAgentBlockNameLen 限制 place 动作的方块名最大长度。
+	maxAgentBlockNameLen = 128
 )
 
 func isFiniteFloat64(v float64) bool {
@@ -47,6 +53,31 @@ func isLoopbackRemoteAddr(remoteAddr string) bool {
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
+}
+
+func isValidAgentID(id string) bool {
+	if id == "" || len(id) > maxAgentIDLen {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		ch := id[i]
+		if ch <= 0x20 || ch >= 0x7f || ch == '/' || ch == '\\' || ch == '?' || ch == '#' || ch == '%' {
+			return false
+		}
+	}
+	return true
+}
+
+func isAllowedAgentOrigin(origin string) bool {
+	origin = strings.TrimSpace(origin)
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	return isLoopbackRemoteAddr(u.Host)
 }
 
 // VirtualAgent 是无需真实客户端 TCP/渲染接入的轻量级虚拟 AI Agent 会话状态。
@@ -233,9 +264,13 @@ func (s *Server) ObserveAgent(id string, voxelRadius int) (AgentObservation, err
 		ddx, ddy, ddz := m.X-agent.X, m.Y-agent.Y, m.Z-agent.Z
 		distSq := ddx*ddx + ddy*ddy + ddz*ddz
 		if distSq <= entityRadiusSq {
+			mobName := "unknown"
+			if int(m.Kind) >= 0 && int(m.Kind) < len(mobKinds) {
+				mobName = mobKinds[m.Kind].name
+			}
 			nearby = append(nearby, AgentEntityObs{
 				ID:       entID,
-				Type:     mobKinds[m.Kind].name,
+				Type:     mobName,
 				X:        m.X,
 				Y:        m.Y,
 				Z:        m.Z,
@@ -438,6 +473,7 @@ func (s *Server) AgentHTTPHandler() http.Handler {
 // 当 secret 为空时仅允许本机回环地址访问。
 func (s *Server) AgentHTTPHandlerWithSecret(secret string) http.Handler {
 	mux := http.NewServeMux()
+	var stepMu sync.Mutex
 	mux.HandleFunc("/v1/agents", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -460,6 +496,10 @@ func (s *Server) AgentHTTPHandlerWithSecret(secret string) http.Handler {
 		id := req.ID
 		if id == "" {
 			id = "agent-0"
+		}
+		if !isValidAgentID(id) {
+			http.Error(w, "invalid agent id", http.StatusBadRequest)
+			return
 		}
 		s.agentMu.RLock()
 		_, exists := s.agents[id]
@@ -527,7 +567,13 @@ func (s *Server) AgentHTTPHandlerWithSecret(secret string) http.Handler {
 				http.Error(w, "action floats must be finite numbers", http.StatusBadRequest)
 				return
 			}
+			if len(act.BlockName) > maxAgentBlockNameLen {
+				http.Error(w, "block_name too long", http.StatusBadRequest)
+				return
+			}
+			stepMu.Lock()
 			res, err := s.ActAgent(agentID, act)
+			stepMu.Unlock()
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusNotFound)
 				return
@@ -554,7 +600,9 @@ func (s *Server) AgentHTTPHandlerWithSecret(secret string) http.Handler {
 			http.Error(w, fmt.Sprintf("ticks must be in 0..%d", agentMaxStepTicks), http.StatusBadRequest)
 			return
 		}
+		stepMu.Lock()
 		ran := s.Step(req.Ticks)
+		stepMu.Unlock()
 		writeWebAdminJSON(w, http.StatusOK, map[string]any{
 			"stepped_ticks": ran,
 			"game_tick":     s.GameTick(),
@@ -565,7 +613,9 @@ func (s *Server) AgentHTTPHandlerWithSecret(secret string) http.Handler {
 	mux.HandleFunc("/v1/world/snapshot", func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodPost:
+			stepMu.Lock()
 			snap := s.SaveSnapshot()
+			stepMu.Unlock()
 			snapID := fmt.Sprintf("snap-%d", s.agentSnapSeq.Add(1))
 			s.agentMu.Lock()
 			if s.agentSnapshots == nil {
@@ -628,7 +678,9 @@ func (s *Server) AgentHTTPHandlerWithSecret(secret string) http.Handler {
 			http.Error(w, "snapshot not found", http.StatusNotFound)
 			return
 		}
+		stepMu.Lock()
 		restored, err := s.RestoreSnapshot(snap)
+		stepMu.Unlock()
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -656,6 +708,9 @@ func (s *Server) AgentHTTPHandlerWithSecret(secret string) http.Handler {
 			}
 		} else if !isLoopbackRemoteAddr(r.RemoteAddr) {
 			http.Error(w, "agent api requires bearer auth or loopback access", http.StatusForbidden)
+			return
+		} else if !isAllowedAgentOrigin(r.Header.Get("Origin")) {
+			http.Error(w, "cross-origin agent api request forbidden", http.StatusForbidden)
 			return
 		}
 		mux.ServeHTTP(w, r)
