@@ -139,7 +139,7 @@ func slimeCoreTick(ctx *aiContext, hasTarget bool) {
 		if hasTarget && nearest != nil {
 			angle = math.Atan2(px-m.X, pz-m.Z) // 注意 game yaw 轴：dx=sin, dz=cos
 		}
-		dirX, dirZ := math.Sin(angle), math.Cos(angle)
+		dirX, dirZ := math.Sincos(angle)
 		speed := ctx.stats.walkSpeed * (0.8 + 0.2*float64(size))
 		moved = ctx.s.moveMobToward(ctx.w, m, m.X+dirX*2, m.Z+dirZ*2, speed)
 		// 即使水平被挡住也起跳（原版跳跃动画仍发生）。

@@ -134,18 +134,33 @@ func (s *Server) openEnderChest(player *session) {
 		player.setOpenEnder(false)
 		return
 	}
+	var enderSnapshot [enderChestSlots]item.Stack
+	player.enderChest.r1307Snapshot(&enderSnapshot)
 	backing := enderSlotBacking{player: player}
 	count := backing.SlotCount()
 	var slotHeaders [enderChestSlots + 36][]byte
 	buf := make([]byte, 0, count*8)
 	for i := 0; i < count; i++ {
 		start := len(buf)
-		buf = backing.Get(i).AppendSlot(buf)
+		var stack item.Stack
+		if i < enderChestSlots {
+			stack = enderSnapshot[i]
+		} else if slot, ok := backing.invSlot(i); ok {
+			stack = player.inventory.Get(slot)
+		}
+		buf = stack.AppendSlot(buf)
 		slotHeaders[i] = buf[start:len(buf):len(buf)]
 	}
 	var cursorBuf [64]byte
 	_ = player.writePacket(protocol.EncodeContainerSetContent(
 		player.windowID, player.windowState, slotHeaders[:count], player.getCursor().AppendSlot(cursorBuf[:0])))
+}
+
+// r1307Snapshot 在单次加锁下复制全部末影箱槽位。
+func (e *enderChestStorage) r1307Snapshot(dst *[enderChestSlots]item.Stack) {
+	e.mu.Lock()
+	*dst = e.slots
+	e.mu.Unlock()
 }
 
 // closeEnderChest 关闭末影箱窗口（内容已实时保存在会话状态，随玩家数据持久化）。

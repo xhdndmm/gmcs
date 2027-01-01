@@ -46,7 +46,9 @@ type megaMushroomSpec struct {
 	// stemHeight 是菌柄层数（小蘑菇所在层为 dy=0）。
 	stemHeight int
 	// capRadii 是自下而上的菌盖层半径（格）；0 表示没有该层，整层跳过。
-	capRadii [megaMushroomCapLayers]int
+	capRadii      [megaMushroomCapLayers]int
+	plantRange    registry.BlockStateRange
+	hasPlantRange bool
 }
 
 var megaMushroomSpecsCached = sync.OnceValue(func() [2]struct {
@@ -90,6 +92,12 @@ func megaMushroomSpecWithState(spec megaMushroomSpec, stemName, capName string) 
 		return megaMushroomSpec{}, false
 	}
 	spec.stem, spec.cap = stem, capState
+	if plantState, ok := registry.BlockStateIDs[spec.plant]; ok {
+		if r, ok := registry.BlockStateRangeOf(plantState); ok && r.Name == spec.plant {
+			spec.plantRange = r
+			spec.hasPlantRange = true
+		}
+	}
 	return spec, true
 }
 
@@ -97,13 +105,7 @@ func megaMushroomSpecWithState(spec megaMushroomSpec, stemName, capName string) 
 // #minecraft:dirt 标签（泥土/草方块/砂土/灰化土/菌丝体等）与
 // #minecraft:mushroom_grow_block 标签（灰化土/菌丝体/菌岩）都允许生长。
 func megaMushroomSoil(state uint16) bool {
-	if state == world.AirBlock {
-		return false
-	}
-	if registry.BlockTagContains("minecraft:dirt", state) {
-		return true
-	}
-	return registry.BlockTagContains("minecraft:mushroom_grow_block", state)
+	return leafStateFlags(state)&(r1306LeafFlagIsDirt|r1306LeafFlagIsMushroomGrow) != 0
 }
 
 // appendMegaMushroomBlocks appends the fixed mega mushroom template blocks to dst.
@@ -141,7 +143,12 @@ func (s *Server) growMegaMushroom(w *world.World, dim world.Dimension, pos [3]in
 	if !w.ChunkLoaded(x, z) {
 		return false
 	}
-	if blockNameOfState(w.BlockAtNoLoad(x, y, z)) != spec.plant {
+	current := w.BlockAtNoLoad(x, y, z)
+	if spec.hasPlantRange {
+		if current < spec.plantRange.Start || current > spec.plantRange.End {
+			return false
+		}
+	} else if blockNameOfState(current) != spec.plant {
 		return false
 	}
 	var buf [128]growthBlock
@@ -150,9 +157,7 @@ func (s *Server) growMegaMushroom(w *world.World, dim world.Dimension, pos [3]in
 	if !growthRectLoaded(w, x+minDX, x+maxDX, z+minDZ, z+maxDZ) {
 		return false
 	}
-	if !growthBlocksReplaceable(w, x, y, z, blocks, func(block growthBlock) bool {
-		return block.dx == 0 && block.dy == 0 && block.dz == 0 // 小蘑菇本身
-	}) {
+	if !r1306GrowthBlocksReplaceable(w, x, y, z, blocks, r1306SkipOrigin) {
 		return false
 	}
 	s.growthBlocksWrite(w, dim, x, y, z, blocks)

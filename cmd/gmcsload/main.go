@@ -38,6 +38,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -126,7 +127,7 @@ func main() {
 	for i := 0; i < *players; i++ {
 		cfg := clientConfig{
 			addr:            *addr,
-			name:            fmt.Sprintf("%s%d", *prefix, i),
+			name:            *prefix + strconv.Itoa(i),
 			protocolVersion: int32(*protocolVersion),
 			moveInterval:    *moveInterval,
 			randomMove:      *randomMove,
@@ -419,7 +420,13 @@ func runClient(ctx context.Context, cfg clientConfig) clientResult {
 		packet, err := readPacketWithCompression(conn, threshold)
 		if err != nil {
 			var netErr net.Error
-			if errors.As(err, &netErr) && netErr.Timeout() {
+			isTimeout := false
+			if ne, ok := err.(net.Error); ok {
+				isTimeout = ne.Timeout()
+			} else if errors.As(err, &netErr) {
+				isTimeout = netErr.Timeout()
+			}
+			if isTimeout {
 				if err := sim.tick(conn, threshold, cfg, move); err != nil {
 					result.err = err
 					return result
@@ -908,7 +915,12 @@ func (m *movementState) seedDirection(baseAngle float64) {
 
 // refreshLook 根据行进方向与视角偏移重算 yaw。
 func (m *movementState) refreshLook() {
-	m.yaw = wrapYaw(m.headingYaw() + m.yawOffset)
+	heading := m.headingYaw()
+	if m.yawOffset == 0 {
+		m.yaw = heading
+		return
+	}
+	m.yaw = wrapYaw(heading + m.yawOffset)
 }
 
 // headingYaw 返回当前行进方向对应的原版 yaw（度）。原版 yaw 0 朝 +Z、

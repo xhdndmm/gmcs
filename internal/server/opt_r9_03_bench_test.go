@@ -74,10 +74,10 @@ func BenchmarkOptR903_SlimeAssetCache(b *testing.B) {
 }
 
 func BenchmarkOptR903_WitchSplashPotionCache(b *testing.B) {
-	_ = cachedSplashPotionItemID()
+	_ = witchCachedSplashPotionItemID()
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		_ = cachedSplashPotionItemID()
+		_ = witchCachedSplashPotionItemID()
 	}
 }

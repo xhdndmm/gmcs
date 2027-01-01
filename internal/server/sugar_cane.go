@@ -43,15 +43,10 @@ func sugarCaneCanSurvive(w *world.World, x, y, z int) bool {
 	if isSugarCaneState(below) {
 		return true
 	}
-	belowName, ok := registry.BlockNameByState(below)
-	if !ok {
-		return false
-	}
 	// 原版 SugarCaneBlock.canSurvive：下方必须是 #minecraft:dirt 或
 	// #minecraft:sand，且水平四邻在**支撑方块同一层**（y-1）存在水或
 	// waterlogged 方块；不是甘蔗自身同层。
-	if !registry.BlockNameInTag("minecraft:dirt", belowName) &&
-		!registry.BlockNameInTag("minecraft:sand", belowName) {
+	if leafStateFlags(below)&(r1306LeafFlagIsDirt|r1306LeafFlagIsSand) == 0 {
 		return false
 	}
 	for _, dir := range sugarCaneHorizDirs {
@@ -69,13 +64,24 @@ func sugarCaneCanSurvive(w *world.World, x, y, z int) bool {
 // tickSugarCaneAt 实现甘蔗随机刻：最多三格高；age<15 时增加 age，
 // age=15 时在顶部长出新甘蔗并把当前 age 重置为 0（原版 SugarCaneBlock）。
 func (s *Server) tickSugarCaneAt(w *world.World, key containerKey, state uint16) {
-	age, ok := registry.BlockStateAge(state)
-	if !ok || age < 0 || age > 15 {
+	r, hasRange := sugarCaneRangeCached()
+	if !hasRange || state < r.Start || state > r.End {
 		return
+	}
+	var age int
+	if r.End-r.Start == 15 {
+		age = int(state - r.Start)
+	} else {
+		var ok bool
+		age, ok = registry.BlockStateAge(state)
+		if !ok || age < 0 || age > 15 {
+			return
+		}
 	}
 	height := 0
 	for y := key.y - 1; y >= key.y-3; y-- {
-		if !isSugarCaneState(w.BlockAtNoLoad(key.x, y, key.z)) {
+		st := w.BlockAtNoLoad(key.x, y, key.z)
+		if st < r.Start || st > r.End {
 			break
 		}
 		height++
@@ -84,7 +90,13 @@ func (s *Server) tickSugarCaneAt(w *world.World, key containerKey, state uint16)
 		return
 	}
 	if age < 15 {
-		next, ok := registry.BlockStateWithAge(state, age+1)
+		var next uint16
+		var ok bool
+		if r.End-r.Start == 15 {
+			next, ok = state+1, true
+		} else {
+			next, ok = registry.BlockStateWithAge(state, age+1)
+		}
 		if ok && w.SetBlock(key.x, key.y, key.z, next) {
 			s.broadcastBlockUpdate(key.dim, key.x, key.y, key.z, int32(next))
 		}
@@ -94,13 +106,13 @@ func (s *Server) tickSugarCaneAt(w *world.World, key containerKey, state uint16)
 	if w.BlockAtNoLoad(aboveX, aboveY, aboveZ) != world.AirBlock {
 		return
 	}
-	top, ok := registry.BlockStateWithAge(state, 0)
-	if !ok {
-		return
-	}
-	r, hasRange := sugarCaneRangeCached()
-	if !hasRange {
-		return
+	top := r.Start
+	if r.End-r.Start != 15 {
+		var ok bool
+		top, ok = registry.BlockStateWithAge(state, 0)
+		if !ok {
+			return
+		}
 	}
 	// 先放置新顶格，再重置当前 age；顺序不影响最终状态。
 	if w.SetBlock(aboveX, aboveY, aboveZ, r.Start) {
@@ -115,9 +127,14 @@ func (s *Server) tickSugarCaneAt(w *world.World, key containerKey, state uint16)
 // applySugarCaneBoneMeal 对甘蔗使用骨粉：最多补到三格高。原版
 // SugarCaneBlock 的 Bonemealable 分支会在顶部追加新甘蔗。
 func (s *Server) applySugarCaneBoneMeal(w *world.World, dim world.Dimension, pos [3]int, state uint16) bool {
+	r, hasRange := sugarCaneRangeCached()
+	if !hasRange {
+		return false
+	}
 	height := 1
 	for y := pos[1] - 1; y >= pos[1]-2; y-- {
-		if !isSugarCaneState(w.BlockAtNoLoad(pos[0], y, pos[2])) {
+		st := w.BlockAtNoLoad(pos[0], y, pos[2])
+		if st < r.Start || st > r.End {
 			break
 		}
 		height++
@@ -129,16 +146,18 @@ func (s *Server) applySugarCaneBoneMeal(w *world.World, dim world.Dimension, pos
 	if w.BlockAtNoLoad(aboveX, aboveY, aboveZ) != world.AirBlock {
 		return false
 	}
-	r, hasRange := sugarCaneRangeCached()
-	if !hasRange {
-		return false
-	}
 	if !w.SetBlock(aboveX, aboveY, aboveZ, r.Start) {
 		return false
 	}
 	s.registerCrop(dim, aboveX, aboveY, aboveZ)
 	s.broadcastBlockUpdate(dim, aboveX, aboveY, aboveZ, int32(r.Start))
-	if age, ok := registry.BlockStateAge(state); ok && age != 0 {
+	if r.End-r.Start == 15 {
+		if state >= r.Start && state <= r.End && state != r.Start {
+			if w.SetBlock(pos[0], pos[1], pos[2], r.Start) {
+				s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(r.Start))
+			}
+		}
+	} else if age, ok := registry.BlockStateAge(state); ok && age != 0 {
 		if reset, ok := registry.BlockStateWithAge(state, 0); ok {
 			if w.SetBlock(pos[0], pos[1], pos[2], reset) {
 				s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(reset))

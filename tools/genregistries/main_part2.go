@@ -32,7 +32,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -359,7 +359,7 @@ func expandItemRefs(refs []string, itemIDs map[string]int32, itemTags map[string
 			ids = append(ids, id)
 		}
 	}
-	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	slices.Sort(ids)
 	return ids, nil
 }
 
@@ -369,7 +369,7 @@ func sortedKeys[V any](m map[string]V) []string {
 	for key := range m {
 		keys = append(keys, key)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	return keys
 }
 
@@ -437,35 +437,8 @@ func (r *tagResolver) resolve(name string) ([]int32, error) {
 		}
 		add(id)
 	}
-	sort.Slice(values, func(i, j int) bool { return values[i] < values[j] })
-	if r.preserveOrder {
-		// 保序模式：按定义顺序重建（嵌套 tag 递归同样保序）。
-		ordered := make([]int32, 0, len(values))
-		seenOrdered := make(map[int32]bool, len(values))
-		for _, value := range raw.values {
-			if strings.HasPrefix(value.id, "#") {
-				nested, err := r.resolve(normalizeTagName(value.id[1:]))
-				if err != nil {
-					return nil, err
-				}
-				for _, id := range nested {
-					if !seenOrdered[id] {
-						seenOrdered[id] = true
-						ordered = append(ordered, id)
-					}
-				}
-				continue
-			}
-			id, ok := r.index[normalizeEntryName(value.id)]
-			if !ok {
-				continue
-			}
-			if !seenOrdered[id] {
-				seenOrdered[id] = true
-				ordered = append(ordered, id)
-			}
-		}
-		values = ordered
+	if !r.preserveOrder {
+		slices.Sort(values)
 	}
 	r.memo[name] = values
 	return values, nil

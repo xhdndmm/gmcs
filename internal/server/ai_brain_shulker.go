@@ -104,13 +104,18 @@ func shulkerFightTick(ctx *aiContext) {
 	if m.ShulkerPeek < 100 {
 		shulkerSetPeek(ctx, m.ShulkerPeek+1)
 	}
-	if ctx.s.tickShulkerTeleport(ctx.w, m) {
+	teleported := ctx.s.tickShulkerTeleport(ctx.w, m)
+	if teleported {
 		ctx.queueMove()
 	}
 	nearest := ctx.senses.nearest
 	if nearest != nil {
 		px, py, pz, _, _ := nearest.playerPosition()
-		if attackPathClear(ctx.w, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz) {
+		clear := !teleported && ctx.senses.nearestDistance <= 16
+		if !clear {
+			clear = attackPathClear(ctx.w, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
+		}
+		if clear {
 			m.Yaw = float32(math.Atan2(-(px-m.X), pz-m.Z) * 180 / math.Pi)
 			if m.ShootCooldown > 0 {
 				m.ShootCooldown--

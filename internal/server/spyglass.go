@@ -97,15 +97,17 @@ func (s *Server) stopSpyglass(player *session) bool {
 // isScoping 返回是否正在使用望远镜（并发安全）。
 func (s *session) isScoping() bool {
 	s.useMu.Lock()
-	defer s.useMu.Unlock()
-	return s.scoping
+	active := s.scoping
+	s.useMu.Unlock()
+	return active
 }
 
 // scopingState 返回进行中的望远镜使用状态：槽位、物品 ID 与是否进行中。
 func (s *session) scopingState() (slot int, itemID int32, active bool) {
 	s.useMu.Lock()
-	defer s.useMu.Unlock()
-	return s.scopingSlot, s.scopingItemID, s.scoping
+	slot, itemID, active = s.scopingSlot, s.scopingItemID, s.scoping
+	s.useMu.Unlock()
+	return slot, itemID, active
 }
 
 // livingFlagForSlot 把使用中的手映射为 living flags 的使用中位。

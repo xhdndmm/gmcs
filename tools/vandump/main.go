@@ -80,8 +80,9 @@ func run(addr, name, outPath string, stopAfter int32) error {
 	if _, err := protocol.ReadPacketWithCompression(conn, threshold); err != nil {
 		return err
 	}
+	var idBuf [8]byte
 	if err := protocol.WritePacketWithCompression(conn,
-		protocol.AppendVarInt(nil, 0x03), threshold); err != nil {
+		protocol.AppendVarInt(idBuf[:0], 0x03), threshold); err != nil {
 		return err
 	}
 
@@ -109,7 +110,7 @@ func run(addr, name, outPath string, stopAfter int32) error {
 			}
 		case protocol.ConfigPacketIDFinishConfiguration:
 			if err := protocol.WritePacketWithCompression(conn,
-				protocol.AppendVarInt(nil, protocol.ConfigPacketIDFinishConfiguration), threshold); err != nil {
+				protocol.AppendVarInt(idBuf[:0], protocol.ConfigPacketIDFinishConfiguration), threshold); err != nil {
 				return err
 			}
 			configured = true
@@ -128,6 +129,7 @@ func run(addr, name, outPath string, stopAfter int32) error {
 
 	var hexBuf []byte
 	var replyBuf []byte
+	var prefixBuf [16]byte
 	for {
 		packet, err := protocol.ReadPacketWithCompression(conn, threshold)
 		if err != nil {
@@ -148,7 +150,7 @@ func run(addr, name, outPath string, stopAfter int32) error {
 			hexBuf = hexBuf[:needHex]
 		}
 		hex.Encode(hexBuf, packet)
-		if _, err := fmt.Fprintf(bw, "%#04x ", packetID); err != nil {
+		if _, err := bw.Write(appendPacketIDHex(prefixBuf[:0], packetID)); err != nil {
 			return err
 		}
 		if _, err := bw.Write(hexBuf); err != nil {
@@ -173,6 +175,31 @@ func run(addr, name, outPath string, stopAfter int32) error {
 			return bw.Flush()
 		}
 	}
+}
+
+const hexDigits = "0123456789abcdef"
+
+// appendPacketIDHex appends packetID formatted identically to fmt "%#04x ".
+func appendPacketIDHex(dst []byte, packetID int32) []byte {
+	v := uint32(packetID)
+	if packetID < 0 {
+		dst = append(dst, '-')
+		v = -v
+	}
+	dst = append(dst, '0', 'x')
+	var tmp [8]byte
+	i := len(tmp)
+	for v > 0 {
+		i--
+		tmp[i] = hexDigits[v&0xf]
+		v >>= 4
+	}
+	for len(tmp)-i < 2 {
+		i--
+		tmp[i] = '0'
+	}
+	dst = append(dst, tmp[i:]...)
+	return append(dst, ' ')
 }
 
 // appendString 追加一个 VarInt 长度前缀的 UTF-8 字符串。

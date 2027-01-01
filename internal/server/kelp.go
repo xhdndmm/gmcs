@@ -60,12 +60,7 @@ func kelpStateWithAge(age int) (uint16, bool) {
 	return r.Start + uint16(age), true
 }
 
-// kelpColumnHeight 返回海带列总高度。
-func kelpColumnHeight(w *world.World, x, y, z int) int {
-	r, ok := kelpRangeCached()
-	if !ok {
-		return 0
-	}
+func r1306KelpColumnHeightAtMost(w *world.World, x, y, z int, r registry.BlockStateRange, limit int) int {
 	height := 0
 	for yy := y; yy >= world.WorldMinY; yy-- {
 		st := w.BlockAtNoLoad(x, yy, z)
@@ -73,6 +68,9 @@ func kelpColumnHeight(w *world.World, x, y, z int) int {
 			break
 		}
 		height++
+		if height >= limit {
+			return height
+		}
 	}
 	for yy := y + 1; yy < world.WorldMinY+world.WorldHeight; yy++ {
 		st := w.BlockAtNoLoad(x, yy, z)
@@ -80,8 +78,20 @@ func kelpColumnHeight(w *world.World, x, y, z int) int {
 			break
 		}
 		height++
+		if height >= limit {
+			return height
+		}
 	}
 	return height
+}
+
+// kelpColumnHeight 返回海带列总高度。
+func kelpColumnHeight(w *world.World, x, y, z int) int {
+	r, ok := kelpRangeCached()
+	if !ok {
+		return 0
+	}
+	return r1306KelpColumnHeightAtMost(w, x, y, z, r, world.WorldHeight)
 }
 
 // kelpRandomTick 推进一次海带随机刻。
@@ -102,7 +112,7 @@ func (s *Server) kelpRandomTick(w *world.World, dim world.Dimension, x, y, z int
 		s.broadcastBlockUpdate(dim, x, y, z, int32(next))
 		return true
 	}
-	if kelpColumnHeight(w, x, y, z) >= kelpMaxAge {
+	if r1306KelpColumnHeightAtMost(w, x, y, z, r, kelpMaxAge) >= kelpMaxAge {
 		return false
 	}
 	// 原版 KelpBlock.canGrowInto：仅允许长入完整水源方块（level == 0），

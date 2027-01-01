@@ -95,7 +95,7 @@ func CheckBatch(cases []Case) ([]Result, error) {
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("packet oracle failed: %w (stderr: %s)", err, strings.TrimSpace(stderr.String()))
+		return nil, fmt.Errorf("packet oracle failed: %w (stderr: %s)", err, bytes.TrimSpace(stderr.Bytes()))
 	}
 	results := make([]Result, 0, len(cases))
 	scanner := bufio.NewScanner(&stdout)
@@ -106,7 +106,7 @@ func CheckBatch(cases []Case) ([]Result, error) {
 		}
 		var result Result
 		if err := json.Unmarshal(line, &result); err != nil {
-			return nil, fmt.Errorf("parse oracle output %q: %w", string(line), err)
+			return nil, fmt.Errorf("parse oracle output %q: %w", line, err)
 		}
 		results = append(results, result)
 	}
@@ -115,7 +115,7 @@ func CheckBatch(cases []Case) ([]Result, error) {
 	}
 	if len(results) != len(cases) {
 		return nil, fmt.Errorf("oracle returned %d results for %d cases (stderr: %s)",
-			len(results), len(cases), strings.TrimSpace(stderr.String()))
+			len(results), len(cases), bytes.TrimSpace(stderr.Bytes()))
 	}
 	return results, nil
 }
@@ -166,15 +166,17 @@ func prepare() (string, []string, error) {
 			defaultRunner.err = fmt.Errorf("%w: source %s: %v", ErrUnavailable, source, err)
 			return
 		}
-		classpath := strings.Join(append([]string{clientJar}, libJars...), string(os.PathListSeparator))
+		sep := string(os.PathListSeparator)
+		libClasspath := strings.Join(libJars, sep)
+		classpath := clientJar + sep + libClasspath
 		compile := exec.Command(javac, "-proc:none", "-cp", classpath, "-d", outDir, source)
 		var compileErr bytes.Buffer
 		compile.Stderr = &compileErr
 		if err := compile.Run(); err != nil {
-			defaultRunner.err = fmt.Errorf("compile packet oracle: %w (stderr: %s)", err, strings.TrimSpace(compileErr.String()))
+			defaultRunner.err = fmt.Errorf("compile packet oracle: %w (stderr: %s)", err, bytes.TrimSpace(compileErr.Bytes()))
 			return
 		}
-		runClasspath := strings.Join(append([]string{outDir, clientJar}, libJars...), string(os.PathListSeparator))
+		runClasspath := outDir + sep + classpath
 		defaultRunner.runPath = java
 		defaultRunner.runArgs = []string{"-cp", runClasspath, "oracle.ClientOracle"}
 	})

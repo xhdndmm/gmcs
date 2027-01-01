@@ -13,14 +13,20 @@ import (
 )
 
 type concreteTables struct {
-	nameByPowderName   map[string]string
-	stateByPowderState map[uint16]uint16
+	nameByPowderName map[string]string
+	minPowderState   uint16
+	maxPowderState   uint16
+	hasPowderRange   bool
+	stateByOffset    []uint16
+	validByOffset    []bool
 }
 
 var cachedConcreteTables = sync.OnceValue(func() concreteTables {
 	nameMap := make(map[string]string, 16)
 	stateMap := make(map[uint16]uint16, 16)
 	const powderSuffix = "_concrete_powder"
+	var minSt, maxSt uint16
+	first := true
 	for name, powderID := range registry.BlockStateIDs {
 		if !strings.HasSuffix(name, powderSuffix) {
 			continue
@@ -34,15 +40,50 @@ var cachedConcreteTables = sync.OnceValue(func() concreteTables {
 		if r, ok := registry.BlockStateRangeOf(powderID); ok && r.Name == name {
 			for st := r.Start; st <= r.End; st++ {
 				stateMap[st] = concreteID
+				if first {
+					minSt, maxSt = st, st
+					first = false
+				} else {
+					if st < minSt {
+						minSt = st
+					}
+					if st > maxSt {
+						maxSt = st
+					}
+				}
 			}
 		} else {
 			stateMap[powderID] = concreteID
+			if first {
+				minSt, maxSt = powderID, powderID
+				first = false
+			} else {
+				if powderID < minSt {
+					minSt = powderID
+				}
+				if powderID > maxSt {
+					maxSt = powderID
+				}
+			}
 		}
 	}
-	return concreteTables{
-		nameByPowderName:   nameMap,
-		stateByPowderState: stateMap,
+	out := concreteTables{
+		nameByPowderName: nameMap,
 	}
+	if !first {
+		size := int(maxSt-minSt) + 1
+		out.minPowderState = minSt
+		out.maxPowderState = maxSt
+		out.hasPowderRange = true
+		out.stateByOffset = make([]uint16, size)
+		out.validByOffset = make([]bool, size)
+		for st, cid := range stateMap {
+			idx := int(st - minSt)
+			out.stateByOffset[idx] = cid
+			out.validByOffset[idx] = true
+		}
+	}
+	return out
 })
 
 // 混凝土粉末遇水凝固（原版 ConcretePowderBlock）：
@@ -61,8 +102,15 @@ func concreteStateForPowderState(state uint16) (uint16, bool) {
 	if state == world.AirBlock {
 		return 0, false
 	}
-	next, ok := cachedConcreteTables().stateByPowderState[state]
-	return next, ok
+	t := cachedConcreteTables()
+	if !t.hasPowderRange || state < t.minPowderState || state > t.maxPowderState {
+		return 0, false
+	}
+	idx := state - t.minPowderState
+	if !t.validByOffset[idx] {
+		return 0, false
+	}
+	return t.stateByOffset[idx], true
 }
 
 // concreteAdjacentWater 报告 6 邻接是否有水/waterlogged 方块。原版混凝土

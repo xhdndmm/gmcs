@@ -6,11 +6,29 @@ package server
 
 import (
 	"math"
+	"sync"
 
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 )
+
+var (
+	r1310EggOnce  sync.Once
+	r1310EggCache item.Stack
+	r1310EggOK    bool
+)
+
+func r1310EggStack() (item.Stack, bool) {
+	r1310EggOnce.Do(func() {
+		stack, err := item.FromName("minecraft:egg", 1)
+		if err == nil && !stack.IsEmpty() && len(stack.Enchantments) == 0 && len(stack.Components) == 0 {
+			r1310EggCache = stack
+			r1310EggOK = true
+		}
+	})
+	return r1310EggCache, r1310EggOK
+}
 
 // flushMobSonicBooms 在实体锁外结算监守者/远古守卫者/潜影贝的穿透音波伤害、击退与状态效果。
 func (s *Server) flushMobSonicBooms(sonicBooms []pendingSonicBoom) {
@@ -129,11 +147,12 @@ func (s *Server) flushMobBirthsAndEggs(players []*session, births []pendingBirth
 			s.spawnXPOrbs(birth.dim, birth.x, birth.y+0.5, birth.z, 1+int32(s.nextInt(7)))
 		}
 	}
-	for i := range eggs {
-		egg := &eggs[i]
-		stack, err := item.FromName("minecraft:egg", 1)
-		if err == nil {
-			s.spawnItem(egg.dim, stack, egg.x, egg.y+0.3, egg.z, 0, 0.05, 0, mobDropPickupDelay)
+	if len(eggs) > 0 {
+		if stack, ok := r1310EggStack(); ok {
+			for i := range eggs {
+				egg := &eggs[i]
+				s.spawnItem(egg.dim, stack, egg.x, egg.y+0.3, egg.z, 0, 0.05, 0, mobDropPickupDelay)
+			}
 		}
 	}
 }

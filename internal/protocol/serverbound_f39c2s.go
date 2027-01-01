@@ -102,6 +102,9 @@ func ParseQueryBlockNBT(packet []byte) (transactionID int32, x, y, z int, err er
 // 原版 Difficulty 只有 Peaceful(0)/Easy(1)/Normal(2)/Hard(3)，越界值拒绝，
 // 避免把非法枚举带到上层。
 func ParseSetDifficulty(packet []byte) (int32, error) {
+	if len(packet) == 2 && packet[0] == PlayServerboundPacketIDSetDifficulty && packet[1] <= 3 {
+		return int32(packet[1]), nil
+	}
 	if len(packet) == 0 || packet[0] != PlayServerboundPacketIDSetDifficulty {
 		return 0, errInvalidSetDifficulty
 	}
@@ -200,6 +203,14 @@ func ParseLockDifficulty(packet []byte) (bool, error) {
 // ParsePickItemFromBlock 解析 Pick Item From Block（0x23）：
 // BlockPos + includeData 布尔。
 func ParsePickItemFromBlock(packet []byte) (x, y, z int, includeData bool, err error) {
+	if len(packet) == 10 && packet[0] == PlayServerboundPacketIDPickItemFromBlock {
+		b := packet[9]
+		if b > 1 {
+			return 0, 0, 0, false, fmt.Errorf("pick item from block include data: invalid bool byte %#x", b)
+		}
+		x, y, z = UnpackPosition(int64(binary.BigEndian.Uint64(packet[1:9])))
+		return x, y, z, b == 1, nil
+	}
 	if len(packet) == 0 || packet[0] != PlayServerboundPacketIDPickItemFromBlock {
 		return 0, 0, 0, false, errInvalidPickItemFromBlock
 	}
@@ -240,6 +251,9 @@ func ParsePickItemFromEntity(packet []byte) (entityID int32, includeData bool, e
 // action=0（OPENED_TAB）后跟页签 Identifier，action=1（CLOSED_SCREEN）没有
 // 后续字段。该包只影响客户端进度界面，不改变服务端进度数据。
 func ParseAdvancementTab(packet []byte) (action int32, tabID string, err error) {
+	if len(packet) == 2 && packet[0] == PlayServerboundPacketIDAdvancementTab && packet[1] == 1 {
+		return 1, "", nil
+	}
 	if len(packet) == 0 || packet[0] != PlayServerboundPacketIDAdvancementTab {
 		return 0, "", errInvalidAdvancementTab
 	}
@@ -260,7 +274,7 @@ func ParseAdvancementTab(packet []byte) (action int32, tabID string, err error) 
 		end := start + int(length)
 		raw := packet[start:end]
 		if !validIdentifierBytes(raw) {
-			return 0, "", fmt.Errorf("invalid advancement tab id %q", string(raw))
+			return 0, "", fmt.Errorf("invalid advancement tab id %q", raw)
 		}
 		offset = end
 		if offset != len(packet) {

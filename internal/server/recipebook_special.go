@@ -5,6 +5,8 @@
 package server
 
 import (
+	"sync"
+
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 )
@@ -30,32 +32,75 @@ type specialBookDisplay struct {
 	Targets [][]int32
 }
 
+type r1308SpecialItemScanData struct {
+	damageableNames    []string
+	potIngredientNames []string
+	transmuteNames     []string
+}
+
+var r1308SpecialItemScan = sync.OnceValue(func() r1308SpecialItemScanData {
+	var data r1308SpecialItemScanData
+	for _, name := range registry.ItemNames() {
+		id, err := registry.ItemID(name)
+		if err != nil || id <= 0 {
+			continue
+		}
+		if maxDamage, ok := registry.MaxDamage(id); ok && maxDamage > 0 {
+			data.damageableNames = append(data.damageableNames, name)
+		}
+		if registry.ItemInTag("minecraft:decorated_pot_ingredients", id) {
+			data.potIngredientNames = append(data.potIngredientNames, name)
+		}
+	}
+	data.transmuteNames = make([]string, len(registry.TransmuteRecipes))
+	for i, recipe := range registry.TransmuteRecipes {
+		if name, ok := registry.ItemName(recipe.Result); ok {
+			data.transmuteNames[i] = name
+		} else {
+			data.transmuteNames[i] = "minecraft:air"
+		}
+	}
+	return data
+})
+
+var r1308LeatherArmorNames = [...]string{
+	"minecraft:leather_helmet", "minecraft:leather_chestplate",
+	"minecraft:leather_leggings", "minecraft:leather_boots",
+}
+
+var r1308BannerNames = [...]string{
+	"minecraft:white_banner", "minecraft:orange_banner", "minecraft:magenta_banner",
+	"minecraft:light_blue_banner", "minecraft:yellow_banner", "minecraft:lime_banner",
+	"minecraft:pink_banner", "minecraft:gray_banner", "minecraft:light_gray_banner",
+	"minecraft:cyan_banner", "minecraft:purple_banner", "minecraft:blue_banner",
+	"minecraft:brown_banner", "minecraft:green_banner", "minecraft:red_banner",
+	"minecraft:black_banner",
+}
+
+func r1308ResolveItemIDs(itemID func(string) int32, names []string) []int32 {
+	out := make([]int32, 0, len(names))
+	for _, name := range names {
+		if id := itemID(name); id > 0 {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
 func specialBookDisplays(itemID func(string) int32) []specialBookDisplay {
-	ids := func(names ...string) []int32 {
-		out := make([]int32, 0, len(names))
-		for _, name := range names {
-			if id := itemID(name); id > 0 {
-				out = append(out, id)
-			}
+	one := func(name string) []int32 {
+		if id := itemID(name); id > 0 {
+			return []int32{id}
 		}
-		return out
+		return []int32{}
 	}
-	one := func(name string) []int32 { return ids(name) }
-	dyes := func() []int32 {
-		out := make([]int32, 0, len(dyeColorNames))
-		for _, name := range dyeColorNames {
-			if id := itemID(name); id > 0 {
-				out = append(out, id)
-			}
-		}
-		return out
-	}
+	craftingTableID := itemID("minecraft:crafting_table")
 	shapeless := func(result string, count int32, ingredients ...[]int32) specialBookDisplay {
 		return specialBookDisplay{
 			Display: protocol.RecipeDisplay{
 				Type: protocol.RecipeDisplayCraftingShapeless, Ingredients: ingredients,
 				ResultItem: itemID(result), ResultCount: count,
-				CraftingStation: itemID("minecraft:crafting_table"),
+				CraftingStation: craftingTableID,
 			},
 			Category: protocol.RecipeCategoryCraftingMisc, Requirements: ingredients,
 			Targets: ingredients,
@@ -75,7 +120,7 @@ func specialBookDisplays(itemID func(string) int32) []specialBookDisplay {
 			Display: protocol.RecipeDisplay{
 				Type: protocol.RecipeDisplayCraftingShaped, Width: width, Height: height,
 				Ingredients: ingredients, ResultItem: itemID(result), ResultCount: count,
-				CraftingStation: itemID("minecraft:crafting_table"),
+				CraftingStation: craftingTableID,
 			},
 			Category: protocol.RecipeCategoryCraftingMisc, Requirements: requirements,
 			Targets: ingredients,
@@ -91,38 +136,14 @@ func specialBookDisplays(itemID func(string) int32) []specialBookDisplay {
 	paper := one("minecraft:paper")
 	gunpowder := one("minecraft:gunpowder")
 	fireworkStar := one("minecraft:firework_star")
-	dyeIDs := dyes()
-	allLeatherArmor := ids(
-		"minecraft:leather_helmet", "minecraft:leather_chestplate",
-		"minecraft:leather_leggings", "minecraft:leather_boots",
-	)
-	allBanners := ids(
-		"minecraft:white_banner", "minecraft:orange_banner", "minecraft:magenta_banner",
-		"minecraft:light_blue_banner", "minecraft:yellow_banner", "minecraft:lime_banner",
-		"minecraft:pink_banner", "minecraft:gray_banner", "minecraft:light_gray_banner",
-		"minecraft:cyan_banner", "minecraft:purple_banner", "minecraft:blue_banner",
-		"minecraft:brown_banner", "minecraft:green_banner", "minecraft:red_banner",
-		"minecraft:black_banner",
-	)
+	dyeIDs := r1308ResolveItemIDs(itemID, dyeColorNames[:])
+	allLeatherArmor := r1308ResolveItemIDs(itemID, r1308LeatherArmorNames[:])
+	allBanners := r1308ResolveItemIDs(itemID, r1308BannerNames[:])
 
-	var damageable []int32
-	var lingeringPotions []int32
-	var potIngredients []int32
-	for _, name := range registry.ItemNames() {
-		id := itemID(name)
-		if id <= 0 {
-			continue
-		}
-		if maxDamage, ok := registry.MaxDamage(id); ok && maxDamage > 0 {
-			damageable = append(damageable, id)
-		}
-		if name == "minecraft:lingering_potion" {
-			lingeringPotions = append(lingeringPotions, id)
-		}
-		if registry.ItemInTag("minecraft:decorated_pot_ingredients", id) {
-			potIngredients = append(potIngredients, id)
-		}
-	}
+	scan := r1308SpecialItemScan()
+	damageable := r1308ResolveItemIDs(itemID, scan.damageableNames)
+	potIngredients := r1308ResolveItemIDs(itemID, scan.potIngredientNames)
+	lingeringPotions := one("minecraft:lingering_potion")
 	arrow := one("minecraft:arrow")
 	entries := make([]specialBookDisplay, 0, 12+len(registry.TransmuteRecipes))
 	entries = append(entries,
@@ -151,13 +172,15 @@ func specialBookDisplays(itemID func(string) int32) []specialBookDisplay {
 			arrow, arrow, arrow,
 		}))
 	}
-	for _, recipe := range registry.TransmuteRecipes {
+	for i, recipe := range registry.TransmuteRecipes {
 		if recipe.Result <= 0 {
 			continue
 		}
-		inputs := append([]int32(nil), recipe.Input...)
-		materials := append([]int32(nil), recipe.Material...)
-		entries = append(entries, shapeless(mustSpecialItemName(itemID, recipe.Result), recipe.ResultCount, inputs, materials))
+		inputs := make([]int32, len(recipe.Input))
+		copy(inputs, recipe.Input)
+		materials := make([]int32, len(recipe.Material))
+		copy(materials, recipe.Material)
+		entries = append(entries, shapeless(scan.transmuteNames[i], recipe.ResultCount, inputs, materials))
 	}
 	if len(potIngredients) > 0 {
 		entries = append(entries, shaped("minecraft:decorated_pot", 1, 3, 3, [][]int32{
@@ -181,24 +204,7 @@ func specialBookDisplays(itemID func(string) int32) []specialBookDisplay {
 		if entry.Display.ResultItem <= 0 {
 			continue
 		}
-		valid := true
-		for _, ingredient := range entry.Targets {
-			if len(ingredient) == 0 {
-				continue // 有序配方的空格
-			}
-		}
-		if valid {
-			out = append(out, entry)
-		}
+		out = append(out, entry)
 	}
 	return out
-}
-
-// specialDisplayName 把物品 ID 转成 itemID 函数可接受的名称；仅用于本文件的
-// 配方书显示构建。
-func mustSpecialItemName(itemID func(string) int32, id int32) string {
-	if name, ok := registry.ItemName(id); ok {
-		return name
-	}
-	return "minecraft:air"
 }

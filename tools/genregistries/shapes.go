@@ -11,7 +11,7 @@ import (
 	"go/format"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -717,7 +717,7 @@ func writeBlockShapes(outDir, version string, blocks map[string]blockShapeData) 
 	for name := range blocks {
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 
 	maxState := 0
 	for _, block := range blocks {
@@ -736,6 +736,7 @@ func writeBlockShapes(outDir, version string, blocks map[string]blockShapeData) 
 	boxes := make([]shapeBox, 0, 512)
 	stateShapes := make([]uint16, maxState+1)
 	unknown := map[string]string{}
+	var keyStack [192]byte
 
 	for _, name := range names {
 		block := blocks[name]
@@ -748,11 +749,11 @@ func writeBlockShapes(outDir, version string, blocks map[string]blockShapeData) 
 				}
 				return err
 			}
-			key := shapeKey(shape)
-			id, ok := shapeIDs[key]
+			key := appendShapeKey(keyStack[:0], shape)
+			id, ok := shapeIDs[string(key)]
 			if !ok {
 				id = uint16(len(spans))
-				shapeIDs[key] = id
+				shapeIDs[string(key)] = id
 				spans = append(spans, span{len(boxes), len(shape)})
 				boxes = append(boxes, shape...)
 			}
@@ -762,9 +763,9 @@ func writeBlockShapes(outDir, version string, blocks map[string]blockShapeData) 
 	if len(unknown) > 0 {
 		types := make([]string, 0, len(unknown))
 		for defType := range unknown {
-			types = append(types, fmt.Sprintf("%s（例：%s）", defType, unknown[defType]))
+			types = append(types, defType+"（例："+unknown[defType]+"）")
 		}
-		sort.Strings(types)
+		slices.Sort(types)
 		return fmt.Errorf("以下定义类型未分类：%s", strings.Join(types, "、"))
 	}
 
@@ -856,22 +857,37 @@ func shapeKey(shape []shapeBox) string {
 		return ""
 	}
 	var stack [192]byte
-	key := stack[:0]
+	return string(appendShapeKey(stack[:0], shape))
+}
+
+func appendUint8Dec(dst []byte, v uint8) []byte {
+	if v >= 100 {
+		q := v / 100
+		r := v - q*100
+		return append(dst, '0'+q, '0'+r/10, '0'+r%10)
+	}
+	if v >= 10 {
+		return append(dst, '0'+v/10, '0'+v%10)
+	}
+	return append(dst, '0'+v)
+}
+
+func appendShapeKey(key []byte, shape []shapeBox) []byte {
 	for _, box := range shape {
-		key = strconv.AppendUint(key, uint64(box.x1), 10)
+		key = appendUint8Dec(key, box.x1)
 		key = append(key, ',')
-		key = strconv.AppendUint(key, uint64(box.y1), 10)
+		key = appendUint8Dec(key, box.y1)
 		key = append(key, ',')
-		key = strconv.AppendUint(key, uint64(box.z1), 10)
+		key = appendUint8Dec(key, box.z1)
 		key = append(key, ',')
-		key = strconv.AppendUint(key, uint64(box.x2), 10)
+		key = appendUint8Dec(key, box.x2)
 		key = append(key, ',')
-		key = strconv.AppendUint(key, uint64(box.y2), 10)
+		key = appendUint8Dec(key, box.y2)
 		key = append(key, ',')
-		key = strconv.AppendUint(key, uint64(box.z2), 10)
+		key = appendUint8Dec(key, box.z2)
 		key = append(key, ';')
 	}
-	return string(key)
+	return key
 }
 
 // chainBoxes 计算锁链三轴碰撞盒（原版 ChainBlock 按 axis 取 3×16×3，1/16 整数网格取 6..10）。

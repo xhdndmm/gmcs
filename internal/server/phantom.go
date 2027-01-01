@@ -49,8 +49,9 @@ func (s *Server) tickPhantomSpawns(players []*session) {
 			continue
 		}
 		n := 1 + int(s.nextRandom()%2)
+		r1305Dim := player.dimensionID()
 		for i := 0; i < n; i++ {
-			s.addMob(player.dimensionID(), mobPhantom, x+float64(i), py+6, z)
+			s.addMob(r1305Dim, mobPhantom, x+float64(i), py+6, z)
 		}
 		player.stateMu.Lock()
 		player.restTicks = 0

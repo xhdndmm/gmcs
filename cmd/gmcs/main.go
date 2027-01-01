@@ -156,9 +156,17 @@ func isLoopbackAddress(addr string) bool {
 	return ip.Unmap().IsLoopback()
 }
 
-var metricsBufPool = sync.Pool{
+type metricsWriter struct {
+	buf bytes.Buffer
+	enc *json.Encoder
+}
+
+var metricsWriterPool = sync.Pool{
 	New: func() any {
-		return bytes.NewBuffer(make([]byte, 0, 512))
+		w := &metricsWriter{}
+		w.buf.Grow(512)
+		w.enc = json.NewEncoder(&w.buf)
+		return w
 	},
 }
 
@@ -173,16 +181,16 @@ func diagnosticMux(metrics func() server.MetricsSnapshot) *http.ServeMux {
 	mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
 	if metrics != nil {
 		mux.HandleFunc("/debug/metrics", func(writer http.ResponseWriter, request *http.Request) {
-			buf := metricsBufPool.Get().(*bytes.Buffer)
-			buf.Reset()
-			defer metricsBufPool.Put(buf)
-			if err := json.NewEncoder(buf).Encode(metrics()); err != nil {
+			mw := metricsWriterPool.Get().(*metricsWriter)
+			mw.buf.Reset()
+			defer metricsWriterPool.Put(mw)
+			if err := mw.enc.Encode(metrics()); err != nil {
 				slog.Warn("metrics response", "error", err)
 				return
 			}
 			writer.Header().Set("Content-Type", "application/json")
 			writer.Header().Set("Cache-Control", "no-store")
-			if _, err := writer.Write(buf.Bytes()); err != nil {
+			if _, err := writer.Write(mw.buf.Bytes()); err != nil {
 				slog.Warn("metrics response", "error", err)
 			}
 		})

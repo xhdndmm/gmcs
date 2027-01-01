@@ -38,6 +38,7 @@ const (
 	// 的停留区间（原版 RandomStrollGoal 的 idle 停顿近似）。
 	ironGolemPatrolWaitMinTicks = 40
 	ironGolemPatrolWaitMaxTicks = 100
+	r1304IronGolemArriveRangeSq = ironGolemPatrolArriveRange * ironGolemPatrolArriveRange
 )
 
 // ironGolemPatrolWaitTicks 返回一次巡逻点停留的随机 tick 数。
@@ -67,7 +68,7 @@ func (s *Server) tickIronGolemPatrol(w *world.World, m *mob, stats mobStats) (ha
 	if m.WanderTicks > 0 {
 		dx, dz := m.WanderX-m.X, m.WanderZ-m.Z
 		if math.Abs(dx) <= ironGolemPatrolArriveRange && math.Abs(dz) <= ironGolemPatrolArriveRange &&
-			math.Hypot(dx, dz) <= ironGolemPatrolArriveRange {
+			dx*dx+dz*dz <= r1304IronGolemArriveRangeSq {
 			m.WanderTicks = 0
 			m.clearPath()
 			m.PathStep = 0

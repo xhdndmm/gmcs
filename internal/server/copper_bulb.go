@@ -12,13 +12,23 @@ import (
 	"gmcs/internal/world"
 )
 
-type copperBulbStateInfo struct {
+type r1307CopperBulbEntry struct {
 	// nextState[0] is target state when unpowered; nextState[1] when powered.
 	nextState [2]uint16
+	valid     bool
 }
 
-var cachedCopperBulbStates = sync.OnceValue(func() map[uint16]copperBulbStateInfo {
-	table := make(map[uint16]copperBulbStateInfo, 32)
+type r1307CopperBulbTable struct {
+	minState uint16
+	maxState uint16
+	ok       bool
+	entries  []r1307CopperBulbEntry
+}
+
+var r1307CachedCopperBulbTable = sync.OnceValue(func() r1307CopperBulbTable {
+	var out r1307CopperBulbTable
+	tmp := make(map[uint16][2]uint16, 32)
+	first := true
 	for name, base := range registry.BlockStateIDs {
 		if name != "minecraft:copper_bulb" && !strings.HasSuffix(name, "_copper_bulb") {
 			continue
@@ -34,32 +44,54 @@ var cachedCopperBulbStates = sync.OnceValue(func() map[uint16]copperBulbStateInf
 			}
 			wasPowered := props["powered"] == "true"
 			lit := props["lit"] == "true"
-			info := copperBulbStateInfo{nextState: [2]uint16{st, st}}
+			next := [2]uint16{st, st}
 			unpowProps := cloneProps(props)
 			unpowProps["powered"] = "false"
-			if next, ok := registry.BlockStateWithProps(name, unpowProps); ok {
-				info.nextState[0] = next
+			if n, ok := registry.BlockStateWithProps(name, unpowProps); ok {
+				next[0] = n
 			}
 			powProps := cloneProps(props)
 			powProps["powered"] = "true"
 			if !wasPowered {
 				powProps["lit"] = boolString(!lit)
 			}
-			if next, ok := registry.BlockStateWithProps(name, powProps); ok {
-				info.nextState[1] = next
+			if n, ok := registry.BlockStateWithProps(name, powProps); ok {
+				next[1] = n
 			}
-			table[st] = info
+			tmp[st] = next
+			if first {
+				out.minState, out.maxState = st, st
+				first = false
+			} else {
+				if st < out.minState {
+					out.minState = st
+				}
+				if st > out.maxState {
+					out.maxState = st
+				}
+			}
 		}
 	}
-	return table
+	if first {
+		return out
+	}
+	out.entries = make([]r1307CopperBulbEntry, int(out.maxState-out.minState)+1)
+	for st, next := range tmp {
+		out.entries[st-out.minState] = r1307CopperBulbEntry{nextState: next, valid: true}
+	}
+	out.ok = true
+	return out
 })
 
 func isCopperBulbState(state uint16) bool {
 	if state == world.AirBlock {
 		return false
 	}
-	_, ok := cachedCopperBulbStates()[state]
-	return ok
+	t := r1307CachedCopperBulbTable()
+	if !t.ok || state < t.minState || state > t.maxState {
+		return false
+	}
+	return t.entries[state-t.minState].valid
 }
 
 // refreshCopperBulb 实现 CopperBulbBlock 的红石边沿语义：
@@ -68,8 +100,12 @@ func (s *Server) refreshCopperBulb(w *world.World, pos [3]int, state uint16) {
 	if state == world.AirBlock {
 		return
 	}
-	info, ok := cachedCopperBulbStates()[state]
-	if !ok {
+	t := r1307CachedCopperBulbTable()
+	if !t.ok || state < t.minState || state > t.maxState {
+		return
+	}
+	info := t.entries[state-t.minState]
+	if !info.valid {
 		return
 	}
 	idx := 0

@@ -28,7 +28,7 @@ var (
 	witchSplashPotionID   int32
 )
 
-func cachedSplashPotionItemID() int32 {
+func witchCachedSplashPotionItemID() int32 {
 	witchSplashPotionOnce.Do(func() {
 		witchSplashPotionID = splashPotionItemID()
 	})
@@ -103,7 +103,7 @@ func witchFightTick(ctx *aiContext) {
 					ctx.q.potions = append(ctx.q.potions, pendingPotion{
 						dim: m.Dim, x: m.X + dx/distance, y: m.Y + mobEyeHeight, z: m.Z + dz/distance,
 						vx: dx / distance * speed, vy: dy / distance * speed, vz: dz / distance * speed,
-						potionID: aiWitchAttackPotion(target, weaknessRoll), itemID: cachedSplashPotionItemID(),
+						potionID: aiWitchAttackPotion(target, weaknessRoll), itemID: witchCachedSplashPotionItemID(),
 					})
 				}
 			}

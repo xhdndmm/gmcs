@@ -28,6 +28,7 @@ const (
 	mobLookRotStep = 10.0
 	// mobLookTriggerModulo 是触发概率的分母（原版 2% 概率 → 每 50 tick 期望一次）。
 	mobLookTriggerModulo = 50
+	r1304MobLookRangeSq  = mobLookPlayerRange * mobLookPlayerRange
 )
 
 // tickMobLook 让生物看向最近的玩家（原版 LookAtPlayerGoal + LookControl）。
@@ -56,12 +57,13 @@ func (s *Server) tickMobLook(m *mob, nearestPlayer *session, playerDistance floa
 		m.LookTicks = 0
 		return false
 	}
-	horizontal := math.Hypot(dx, dz)
-	if horizontal > mobLookPlayerRange {
+	horizontalSq := dx*dx + dz*dz
+	if horizontalSq > r1304MobLookRangeSq {
 		m.LookTarget = nil
 		m.LookTicks = 0
 		return false
 	}
+	horizontal := math.Sqrt(horizontalSq)
 	// 原版 LookControl：朝向目标的水平角与俯仰角，按步长截断后旋转。
 	desiredYaw := float32(math.Atan2(-dx, dz) * 180 / math.Pi)
 	desiredPitch := float32(-math.Atan2(py-m.Y, horizontal) * 180 / math.Pi)

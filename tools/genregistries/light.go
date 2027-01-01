@@ -47,7 +47,13 @@ func loadBlockLight(path string) ([]lightState, error) {
 		reader = gzipReader
 	}
 
-	states := make([]lightState, 0, 256)
+	initCap := 256
+	if len(payload) < 2 || payload[0] != 0x1F || payload[1] != 0x8B {
+		if est := len(payload) / 6; est > initCap {
+			initCap = est
+		}
+	}
+	states := make([]lightState, 0, initCap)
 	scanner := bufio.NewScanner(reader)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	lineNumber := 0

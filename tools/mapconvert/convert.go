@@ -77,6 +77,9 @@ func convertGMCS2Vanilla(opts convertOptions) error {
 		if err != nil {
 			return err
 		}
+		if len(payloads) == 0 {
+			continue
+		}
 		out := make(map[int][]byte, len(payloads))
 		for slot, payload := range payloads {
 			chunk, err := world.DecodeChunkPayload(payload)

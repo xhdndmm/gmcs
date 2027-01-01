@@ -43,7 +43,9 @@ func (s *Server) dolphinGracePlayersLocked(m *mob, targets []mobTargetPlayer) []
 	if w == nil {
 		return nil
 	}
+	var r1305GrantedBuf [8]*session
 	var granted []*session
+	n := 0
 	for i := range targets {
 		target := &targets[i]
 		if target.player == nil || !target.player.isJoined() || target.player.isDead() {
@@ -57,10 +59,24 @@ func (s *Server) dolphinGracePlayersLocked(m *mob, targets []mobTargetPlayer) []
 		if !feetInWater(w, target.x, target.y, target.z) {
 			continue
 		}
+		if granted == nil {
+			if n < len(r1305GrantedBuf) {
+				r1305GrantedBuf[n] = target.player
+				n++
+				continue
+			}
+			granted = make([]*session, n, n*2)
+			copy(granted, r1305GrantedBuf[:n])
+		}
 		granted = append(granted, target.player)
 	}
-	if len(granted) > 0 {
-		m.dolphinState().GraceCooldown = dolphinGraceRefreshTicks
+	if granted == nil {
+		if n == 0 {
+			return nil
+		}
+		granted = make([]*session, n)
+		copy(granted, r1305GrantedBuf[:n])
 	}
+	m.dolphinState().GraceCooldown = dolphinGraceRefreshTicks
 	return granted
 }

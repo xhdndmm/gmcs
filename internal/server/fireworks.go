@@ -95,9 +95,10 @@ func (s *Server) useFireworkRocket(player *session, slot int, stack item.Stack) 
 		return
 	}
 	// 手持烟花火箭时沿视线方向发射；若视线几乎水平仍保留少量上升速度。
-	dirX := -math.Sin(float64(yaw) * math.Pi / 180)
-	dirZ := math.Cos(float64(yaw) * math.Pi / 180)
-	dirY := -math.Sin(float64(pitch) * math.Pi / 180)
+	sinYaw, cosYaw := math.Sincos(float64(yaw) * r1308DegToRad)
+	dirX := -sinYaw
+	dirZ := cosYaw
+	dirY := -math.Sin(float64(pitch) * r1308DegToRad)
 	vx, vy, vz := dirX*0.35, dirY*0.35+0.25, dirZ*0.35
 	s.spawnFireworkProjectile(player.dimensionID(), px, py+1.6, pz,
 		vx, vy, vz, player.entityID, stack, life, rocket.Explosions)

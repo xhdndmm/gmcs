@@ -6,7 +6,6 @@ package server
 
 import (
 	"strconv"
-	"strings"
 
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
@@ -21,7 +20,8 @@ var r1005FillBiomeYRangeMsg = "Y 坐标超出世界范围（" + strconv.Itoa(wor
 // x/z 矩形批量设置群系单元；from/to 的 Y 坐标只做世界范围校验，不参与
 // 群系选择。修改会标记区块待保存，并立即反映在 World.BiomeAt 上。
 func (s *Server) handleFillBiomeCommand(player *session, source commandSource, argument string) {
-	fields := strings.Fields(argument)
+	var fieldBuf [8]string
+	fields := r1202FieldsASCII(argument, fieldBuf[:])
 	if len(fields) != 7 {
 		player.tryWrite(protocol.EncodeSystemChat(
 			"用法：/fillbiome <x1> <y1> <z1> <x2> <y2> <z2> <群系>"))

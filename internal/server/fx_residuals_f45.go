@@ -35,24 +35,136 @@ const (
 	fxCrossbowLoadingEndF45 = "minecraft:item.crossbow.loading_end"
 )
 
-// broadcastSoundF45 在方块/实体中心广播一个无实体来源音效。
-func (s *Server) broadcastSoundF45(dim world.Dimension, x, y, z float64, name string, category int32, volume, pitch float32) {
-	soundID, ok := registry.StaticEntryID("minecraft:sound_event", name)
-	if !ok {
+type r1308FXStaticIDs struct {
+	furnaceCrackle       cachedStaticID
+	blastFurnaceCrackle  cachedStaticID
+	smokerSmoke          cachedStaticID
+	splashPotionBreak    cachedStaticID
+	shieldBreak          cachedStaticID
+	experienceBottle     cachedStaticID
+	fireAmbient          cachedStaticID
+	campfireCrackle      cachedStaticID
+	portalAmbient        cachedStaticID
+	respawnAnchorDeplete cachedStaticID
+	crossbowLoadStart    cachedStaticID
+	crossbowLoadEnd      cachedStaticID
+
+	enchantParticle      cachedStaticID
+	splashParticle       cachedStaticID
+	portalParticle       cachedStaticID
+	itemSlimeParticle    cachedStaticID
+	campfireCosySmoke    cachedStaticID
+	campfireSignalSmoke  cachedStaticID
+	itemSnowballParticle cachedStaticID
+
+	enderChestOpen       cachedStaticID
+	enderChestClose      cachedStaticID
+	chestOpen            cachedStaticID
+	chestClose           cachedStaticID
+	barrelOpen           cachedStaticID
+	barrelClose          cachedStaticID
+	shulkerOpen          cachedStaticID
+	shulkerClose         cachedStaticID
+	copperChestOpen      cachedStaticID
+	copperChestClose     cachedStaticID
+	copperWeatheredOpen  cachedStaticID
+	copperWeatheredClose cachedStaticID
+	copperOxidizedOpen   cachedStaticID
+	copperOxidizedClose  cachedStaticID
+}
+
+func r1308LookupStaticID(reg, name string) cachedStaticID {
+	id, ok := registry.StaticEntryID(reg, name)
+	return cachedStaticID{id: id, ok: ok}
+}
+
+var r1308FXStaticTable = sync.OnceValue(func() r1308FXStaticIDs {
+	return r1308FXStaticIDs{
+		furnaceCrackle:       r1308LookupStaticID("minecraft:sound_event", "minecraft:block.furnace.fire_crackle"),
+		blastFurnaceCrackle:  r1308LookupStaticID("minecraft:sound_event", "minecraft:block.blastfurnace.fire_crackle"),
+		smokerSmoke:          r1308LookupStaticID("minecraft:sound_event", "minecraft:block.smoker.smoke"),
+		splashPotionBreak:    r1308LookupStaticID("minecraft:sound_event", "minecraft:entity.splash_potion.break"),
+		shieldBreak:          r1308LookupStaticID("minecraft:sound_event", "minecraft:item.shield.break"),
+		experienceBottle:     r1308LookupStaticID("minecraft:sound_event", "minecraft:entity.experience_bottle.throw"),
+		fireAmbient:          r1308LookupStaticID("minecraft:sound_event", "minecraft:block.fire.ambient"),
+		campfireCrackle:      r1308LookupStaticID("minecraft:sound_event", "minecraft:block.campfire.crackle"),
+		portalAmbient:        r1308LookupStaticID("minecraft:sound_event", "minecraft:block.portal.ambient"),
+		respawnAnchorDeplete: r1308LookupStaticID("minecraft:sound_event", "minecraft:block.respawn_anchor.deplete"),
+		crossbowLoadStart:    r1308LookupStaticID("minecraft:sound_event", fxCrossbowLoadingStartF45),
+		crossbowLoadEnd:      r1308LookupStaticID("minecraft:sound_event", fxCrossbowLoadingEndF45),
+
+		enchantParticle:      r1308LookupStaticID("minecraft:particle_type", "minecraft:enchant"),
+		splashParticle:       r1308LookupStaticID("minecraft:particle_type", "minecraft:splash"),
+		portalParticle:       r1308LookupStaticID("minecraft:particle_type", "minecraft:portal"),
+		itemSlimeParticle:    r1308LookupStaticID("minecraft:particle_type", "minecraft:item_slime"),
+		campfireCosySmoke:    r1308LookupStaticID("minecraft:particle_type", "minecraft:campfire_cosy_smoke"),
+		campfireSignalSmoke:  r1308LookupStaticID("minecraft:particle_type", "minecraft:campfire_signal_smoke"),
+		itemSnowballParticle: r1308LookupStaticID("minecraft:particle_type", "minecraft:item_snowball"),
+
+		enderChestOpen:       r1308LookupStaticID("minecraft:sound_event", "minecraft:block.ender_chest.open"),
+		enderChestClose:      r1308LookupStaticID("minecraft:sound_event", "minecraft:block.ender_chest.close"),
+		chestOpen:            r1308LookupStaticID("minecraft:sound_event", "minecraft:block.chest.open"),
+		chestClose:           r1308LookupStaticID("minecraft:sound_event", "minecraft:block.chest.close"),
+		barrelOpen:           r1308LookupStaticID("minecraft:sound_event", "minecraft:block.barrel.open"),
+		barrelClose:          r1308LookupStaticID("minecraft:sound_event", "minecraft:block.barrel.close"),
+		shulkerOpen:          r1308LookupStaticID("minecraft:sound_event", "minecraft:block.shulker_box.open"),
+		shulkerClose:         r1308LookupStaticID("minecraft:sound_event", "minecraft:block.shulker_box.close"),
+		copperChestOpen:      r1308LookupStaticID("minecraft:sound_event", "minecraft:block.copper_chest.open"),
+		copperChestClose:     r1308LookupStaticID("minecraft:sound_event", "minecraft:block.copper_chest.close"),
+		copperWeatheredOpen:  r1308LookupStaticID("minecraft:sound_event", "minecraft:block.copper_chest_weathered.open"),
+		copperWeatheredClose: r1308LookupStaticID("minecraft:sound_event", "minecraft:block.copper_chest_weathered.close"),
+		copperOxidizedOpen:   r1308LookupStaticID("minecraft:sound_event", "minecraft:block.copper_chest_oxidized.open"),
+		copperOxidizedClose:  r1308LookupStaticID("minecraft:sound_event", "minecraft:block.copper_chest_oxidized.close"),
+	}
+})
+
+var (
+	r1308SoundIDCache    sync.Map
+	r1308ParticleIDCache sync.Map
+)
+
+func r1308CachedSoundID(name string) cachedStaticID {
+	if v, ok := r1308SoundIDCache.Load(name); ok {
+		return v.(cachedStaticID)
+	}
+	entry := r1308LookupStaticID("minecraft:sound_event", name)
+	r1308SoundIDCache.Store(name, entry)
+	return entry
+}
+
+func r1308CachedParticleID(name string) cachedStaticID {
+	if v, ok := r1308ParticleIDCache.Load(name); ok {
+		return v.(cachedStaticID)
+	}
+	entry := r1308LookupStaticID("minecraft:particle_type", name)
+	r1308ParticleIDCache.Store(name, entry)
+	return entry
+}
+
+func (s *Server) r1308BroadcastSoundID(dim world.Dimension, x, y, z float64, sound cachedStaticID, category int32, volume, pitch float32) {
+	if !sound.ok {
 		return
 	}
-	packet := protocol.EncodeSoundEffect(soundID, category, x, y, z, volume, pitch, 0)
+	packet := protocol.EncodeSoundEffect(sound.id, category, x, y, z, volume, pitch, 0)
 	s.writeToNearbyPlayers(packet, dim, x, z, nil)
+}
+
+func (s *Server) r1308BroadcastParticleID(dim world.Dimension, x, y, z float64, distX, distY, distZ, speed float32, count int32, particle cachedStaticID) {
+	if !particle.ok {
+		return
+	}
+	packet := protocol.EncodeLevelParticles(x, y, z, distX, distY, distZ, speed, count, particle.id, false)
+	s.writeToNearbyPlayers(packet, dim, x, z, nil)
+}
+
+// broadcastSoundF45 在方块/实体中心广播一个无实体来源音效。
+func (s *Server) broadcastSoundF45(dim world.Dimension, x, y, z float64, name string, category int32, volume, pitch float32) {
+	s.r1308BroadcastSoundID(dim, x, y, z, r1308CachedSoundID(name), category, volume, pitch)
 }
 
 // broadcastParticleF45 广播一个无额外参数（ParticleOptions 为空）的粒子簇。
 func (s *Server) broadcastParticleF45(dim world.Dimension, x, y, z float64, distX, distY, distZ, speed float32, count int32, name string) {
-	particleID, ok := registry.StaticEntryID("minecraft:particle_type", name)
-	if !ok {
-		return
-	}
-	packet := protocol.EncodeLevelParticles(x, y, z, distX, distY, distZ, speed, count, particleID, false)
-	s.writeToNearbyPlayers(packet, dim, x, z, nil)
+	s.r1308BroadcastParticleID(dim, x, y, z, distX, distY, distZ, speed, count, r1308CachedParticleID(name))
 }
 
 // fxBlockSoundGroupF45 按方块名近似原版 SoundType 分组。原版 SoundType 是
@@ -200,17 +312,48 @@ func fxWoodBlockNameF45(name string) bool {
 	return false
 }
 
+type r1308BlockSoundEntry struct {
+	place cachedStaticID
+	step  cachedStaticID
+}
+
+var (
+	r1308BlockSoundMu    sync.RWMutex
+	r1308BlockSoundCache = make(map[uint16]r1308BlockSoundEntry, 128)
+)
+
+func (s *Server) r1308BlockSoundForState(state uint16) (r1308BlockSoundEntry, bool) {
+	r1308BlockSoundMu.RLock()
+	entry, ok := r1308BlockSoundCache[state]
+	r1308BlockSoundMu.RUnlock()
+	if ok {
+		return entry, true
+	}
+	name, ok := s.blockNameOf(state)
+	if !ok {
+		return r1308BlockSoundEntry{}, false
+	}
+	group := cachedBlockSoundGroupF45(name)
+	entry = r1308BlockSoundEntry{
+		place: r1308CachedSoundID(cachedPlaceSoundNameF45(group)),
+		step:  r1308CachedSoundID(cachedStepSoundNameF45(group)),
+	}
+	r1308BlockSoundMu.Lock()
+	r1308BlockSoundCache[state] = entry
+	r1308BlockSoundMu.Unlock()
+	return entry, true
+}
+
 // playBlockPlaceSoundF45 广播方块放置音效（原版 BlockItem.place 的
 // SoundType.getPlaceSound，SoundSource.BLOCKS）。音高取 0.8（原版
 // SoundType 的默认 pitch 乘 0.8）。
 func (s *Server) playBlockPlaceSoundF45(dim world.Dimension, x, y, z int, state uint16) {
-	name, ok := s.blockNameOf(state)
+	entry, ok := s.r1308BlockSoundForState(state)
 	if !ok {
 		return
 	}
-	soundName := cachedPlaceSoundNameF45(cachedBlockSoundGroupF45(name))
-	s.broadcastSoundF45(dim, float64(x)+0.5, float64(y)+0.5, float64(z)+0.5,
-		soundName, protocol.SoundCategoryBlock, 1, 0.8)
+	s.r1308BroadcastSoundID(dim, float64(x)+0.5, float64(y)+0.5, float64(z)+0.5,
+		entry.place, protocol.SoundCategoryBlock, 1, 0.8)
 }
 
 // playPlayerFootstepSoundF45 广播玩家脚步（原版 Entity.playStepSound 的
@@ -231,12 +374,14 @@ func (s *Server) playPlayerFootstepSoundF45(sess *session, x, y, z float64) {
 		by = int(math.Floor(y - 0.51))
 		state = w.BlockAtNoLoad(bx, by, bz)
 	}
-	name, ok := s.blockNameOf(state)
-	if !ok || state == world.AirBlock || isWaterState(state) || isLavaState(state) {
+	if state == world.AirBlock || isWaterState(state) || isLavaState(state) {
 		return
 	}
-	soundName := cachedStepSoundNameF45(cachedBlockSoundGroupF45(name))
-	s.broadcastSoundF45(sess.dimensionID(), x, y, z, soundName,
+	entry, ok := s.r1308BlockSoundForState(state)
+	if !ok {
+		return
+	}
+	s.r1308BroadcastSoundID(sess.dimensionID(), x, y, z, entry.step,
 		protocol.SoundCategoryPlayer, 0.15, 1)
 }
 
@@ -286,18 +431,58 @@ func fxContainerSoundNameF45(name string, open bool) (string, bool) {
 	return "", false
 }
 
+func r1308ContainerSoundID(name string, open bool) cachedStaticID {
+	t := r1308FXStaticTable()
+	switch {
+	case name == "minecraft:ender_chest":
+		if open {
+			return t.enderChestOpen
+		}
+		return t.enderChestClose
+	case name == "minecraft:chest" || name == "minecraft:trapped_chest":
+		if open {
+			return t.chestOpen
+		}
+		return t.chestClose
+	case name == "minecraft:barrel":
+		if open {
+			return t.barrelOpen
+		}
+		return t.barrelClose
+	case strings.Contains(name, "shulker_box"):
+		if open {
+			return t.shulkerOpen
+		}
+		return t.shulkerClose
+	case strings.Contains(name, "copper_chest"):
+		if strings.Contains(name, "oxidized") {
+			if open {
+				return t.copperOxidizedOpen
+			}
+			return t.copperOxidizedClose
+		}
+		if strings.Contains(name, "weathered") {
+			if open {
+				return t.copperWeatheredOpen
+			}
+			return t.copperWeatheredClose
+		}
+		if open {
+			return t.copperChestOpen
+		}
+		return t.copperChestClose
+	}
+	return cachedStaticID{}
+}
+
 // playContainerOpenCloseSoundF45 广播容器开合音效（方块中心、SoundSource.BLOCKS，
 // 音高 0.9–1.0，与 playBlockOpenSound 的门类音效参数一致）。
 func (s *Server) playContainerOpenCloseSoundF45(dim world.Dimension, pos [3]int, name string, open bool) {
-	soundName, ok := fxContainerSoundNameF45(name, open)
-	if !ok {
+	sound := r1308ContainerSoundID(name, open)
+	if !sound.ok {
 		return
 	}
-	soundID, ok := registry.StaticEntryID("minecraft:sound_event", soundName)
-	if !ok {
-		return
-	}
-	s.playBlockOpenSound(dim, pos, soundID)
+	s.playBlockOpenSound(dim, pos, sound.id)
 }
 
 // playFurnaceAmbientSoundF45 按固定节拍广播熔炉/高炉/烟熏炉环境音。
@@ -313,15 +498,16 @@ func (s *Server) playFurnaceAmbientSoundF45(state *furnaceState) {
 	if (tick+int64(pos[0]*31+pos[2]*17))%fxFurnaceCrackleIntervalF45 != 0 {
 		return
 	}
-	soundName := "minecraft:block.furnace.fire_crackle"
+	t := r1308FXStaticTable()
+	sound := t.furnaceCrackle
 	switch kind {
 	case registry.CookingBlasting:
-		soundName = "minecraft:block.blastfurnace.fire_crackle"
+		sound = t.blastFurnaceCrackle
 	case registry.CookingSmoking:
-		soundName = "minecraft:block.smoker.smoke"
+		sound = t.smokerSmoke
 	}
-	s.broadcastSoundF45(dim, float64(pos[0])+0.5, float64(pos[1])+0.5, float64(pos[2])+0.5,
-		soundName, protocol.SoundCategoryBlock, 0.5, 1)
+	s.r1308BroadcastSoundID(dim, float64(pos[0])+0.5, float64(pos[1])+0.5, float64(pos[2])+0.5,
+		sound, protocol.SoundCategoryBlock, 0.5, 1)
 }
 
 // playEnchantingGlyphParticlesF45 在附魔台周围广播符文粒子近似原版
@@ -330,33 +516,33 @@ func (s *Server) playEnchantingGlyphParticlesF45(state *enchantingState) {
 	state.mu.Lock()
 	dim, pos := state.dim, state.pos
 	state.mu.Unlock()
-	s.broadcastParticleF45(dim, float64(pos[0])+0.5, float64(pos[1])+1.1, float64(pos[2])+0.5,
-		0.6, 0.5, 0.6, 0.1, 12, "minecraft:enchant")
+	s.r1308BroadcastParticleID(dim, float64(pos[0])+0.5, float64(pos[1])+1.1, float64(pos[2])+0.5,
+		0.6, 0.5, 0.6, 0.1, 12, r1308FXStaticTable().enchantParticle)
 }
 
 // playPotionBreakSoundF45 广播喷溅/滞留药水碎裂音效（原版
 // ThrownPotion.onHit 的 entity.splash_potion.break）。
 func (s *Server) playPotionBreakSoundF45(dim world.Dimension, x, y, z float64) {
 	pitch := 0.8 + s.fxNextFloat()*0.4
-	s.broadcastSoundF45(dim, x, y, z, "minecraft:entity.splash_potion.break",
+	s.r1308BroadcastSoundID(dim, x, y, z, r1308FXStaticTable().splashPotionBreak,
 		protocol.SoundCategoryNeutral, 1, pitch)
 }
 
 // playPotionBreakParticlesF45 广播药水碎裂的水花粒子（原版 2002 世界事件
 // 的 splash 粒子；gmcs 直接使用 Level Particles，避免依赖客户端事件表）。
 func (s *Server) playPotionBreakParticlesF45(dim world.Dimension, x, y, z float64) {
-	s.broadcastParticleF45(dim, x, y, z, 0.3, 0.3, 0.3, 0.1, 24, "minecraft:splash")
+	s.r1308BroadcastParticleID(dim, x, y, z, 0.3, 0.3, 0.3, 0.1, 24, r1308FXStaticTable().splashParticle)
 }
 
 // fishingWaterEntryParticleF45 返回钓鱼浮标首次入水时的水花粒子。
 func fishingWaterEntryParticleF45(dim world.Dimension, x, y, z float64) (fishingParticle, bool) {
-	id, ok := registry.StaticEntryID("minecraft:particle_type", "minecraft:splash")
-	if !ok {
+	p := r1308FXStaticTable().splashParticle
+	if !p.ok {
 		return fishingParticle{}, false
 	}
 	return fishingParticle{
 		dim: dim, x: x, y: y, z: z,
-		distX: 0.2, distY: 0.2, distZ: 0.2, speed: 0.1, count: 8, id: id,
+		distX: 0.2, distY: 0.2, distZ: 0.2, speed: 0.1, count: 8, id: p.id,
 	}, true
 }
 
@@ -366,8 +552,17 @@ func (s *Server) playCrossbowLoadingSoundF45(player *session, soundName string) 
 		return
 	}
 	x, y, z, _, _ := player.playerPosition()
-	s.broadcastSoundF45(player.dimensionID(), x, y+player.eyeHeight(), z,
-		soundName, protocol.SoundCategoryPlayer, 1, 1)
+	var sound cachedStaticID
+	switch soundName {
+	case fxCrossbowLoadingStartF45:
+		sound = r1308FXStaticTable().crossbowLoadStart
+	case fxCrossbowLoadingEndF45:
+		sound = r1308FXStaticTable().crossbowLoadEnd
+	default:
+		sound = r1308CachedSoundID(soundName)
+	}
+	s.r1308BroadcastSoundID(player.dimensionID(), x, y+player.eyeHeight(), z,
+		sound, protocol.SoundCategoryPlayer, 1, 1)
 }
 
 // playShieldBreakSoundF45 在盾牌耐久耗尽时广播 item.shield.break。
@@ -376,40 +571,40 @@ func (s *Server) playShieldBreakSoundF45(player *session) {
 		return
 	}
 	x, y, z, _, _ := player.playerPosition()
-	s.broadcastSoundF45(player.dimensionID(), x, y+player.eyeHeight(), z,
-		"minecraft:item.shield.break", protocol.SoundCategoryPlayer, 1, 1)
+	s.r1308BroadcastSoundID(player.dimensionID(), x, y+player.eyeHeight(), z,
+		r1308FXStaticTable().shieldBreak, protocol.SoundCategoryPlayer, 1, 1)
 }
 
 // endermanTeleportParticlePacketF45 构造末影人传送的 portal 粒子包。原版
 // Enderman.teleport 在起点与终点各生成一簇 PORTAL 粒子。
 func endermanTeleportParticlePacketF45(x, y, z float64) []byte {
-	particleID, ok := registry.StaticEntryID("minecraft:particle_type", "minecraft:portal")
-	if !ok {
+	p := r1308FXStaticTable().portalParticle
+	if !p.ok {
 		return nil
 	}
-	return protocol.EncodeLevelParticles(x, y, z, 0.5, 0.5, 0.5, 0.1, 32, particleID, false)
+	return protocol.EncodeLevelParticles(x, y, z, 0.5, 0.5, 0.5, 0.1, 32, p.id, false)
 }
 
 // playExperienceBottleBreakSoundF45 广播附魔之瓶碎裂音效（原版
 // ThrownExperienceBottle.onHit 使用 entity.experience_bottle.throw）。
 func (s *Server) playExperienceBottleBreakSoundF45(bottle experienceBottleBreak) {
 	pitch := 0.8 + s.fxNextFloat()*0.4
-	s.broadcastSoundF45(bottle.dim, bottle.x, bottle.y, bottle.z,
-		"minecraft:entity.experience_bottle.throw", protocol.SoundCategoryNeutral, 1, pitch)
+	s.r1308BroadcastSoundID(bottle.dim, bottle.x, bottle.y, bottle.z,
+		r1308FXStaticTable().experienceBottle, protocol.SoundCategoryNeutral, 1, pitch)
 }
 
 // playExperienceBottleBreakParticlesF45 广播附魔之瓶碎裂的 item_slime 粒子
 // （原版 ThrownExperienceBottle.onHit 的 8 个绿色黏液粒子）。
 func (s *Server) playExperienceBottleBreakParticlesF45(bottle experienceBottleBreak) {
-	s.broadcastParticleF45(bottle.dim, bottle.x, bottle.y, bottle.z,
-		0.2, 0.2, 0.2, 0.1, 8, "minecraft:item_slime")
+	s.r1308BroadcastParticleID(bottle.dim, bottle.x, bottle.y, bottle.z,
+		0.2, 0.2, 0.2, 0.1, 8, r1308FXStaticTable().itemSlimeParticle)
 }
 
 // playFireAmbientSoundF45 广播火焰环境音（原版 FireBlock.animateTick 的
 // block.fire.ambient；音量 0.5、音高 1.0）。
 func (s *Server) playFireAmbientSoundF45(dim world.Dimension, pos [3]int) {
-	s.broadcastSoundF45(dim, float64(pos[0])+0.5, float64(pos[1])+0.5, float64(pos[2])+0.5,
-		"minecraft:block.fire.ambient", protocol.SoundCategoryBlock, 0.5, 1)
+	s.r1308BroadcastSoundID(dim, float64(pos[0])+0.5, float64(pos[1])+0.5, float64(pos[2])+0.5,
+		r1308FXStaticTable().fireAmbient, protocol.SoundCategoryBlock, 0.5, 1)
 }
 
 // playCampfireCrackleSoundF45 广播营火噼啪声（原版 CampfireBlock.animateTick
@@ -421,8 +616,29 @@ func (s *Server) playCampfireCrackleSoundF45(state *campfireState) {
 	if !lit {
 		return
 	}
-	s.broadcastSoundF45(dim, float64(pos[0])+0.5, float64(pos[1])+0.5, float64(pos[2])+0.5,
-		"minecraft:block.campfire.crackle", protocol.SoundCategoryBlock, 0.5, 1)
+	s.r1308BroadcastSoundID(dim, float64(pos[0])+0.5, float64(pos[1])+0.5, float64(pos[2])+0.5,
+		r1308FXStaticTable().campfireCrackle, protocol.SoundCategoryBlock, 0.5, 1)
+}
+
+var (
+	r1308CampfireSignalMu    sync.RWMutex
+	r1308CampfireSignalCache = make(map[uint16]bool, 32)
+)
+
+func r1308IsSignalFireState(st uint16) bool {
+	r1308CampfireSignalMu.RLock()
+	sig, ok := r1308CampfireSignalCache[st]
+	r1308CampfireSignalMu.RUnlock()
+	if ok {
+		return sig
+	}
+	if _, props, exists := registry.StateProps(st); exists {
+		sig = props["signal_fire"] == "true"
+	}
+	r1308CampfireSignalMu.Lock()
+	r1308CampfireSignalCache[st] = sig
+	r1308CampfireSignalMu.Unlock()
+	return sig
 }
 
 // playCampfireSmokeParticlesF45 广播营火烟雾粒子。信号火（signal_fire=true）
@@ -434,15 +650,13 @@ func (s *Server) playCampfireSmokeParticlesF45(state *campfireState) {
 	if !lit {
 		return
 	}
-	particleName := "minecraft:campfire_cosy_smoke"
-	if w := s.worldFor(dim); w != nil {
-		if _, props, ok := registry.StateProps(w.BlockAtNoLoad(pos[0], pos[1], pos[2])); ok &&
-			props["signal_fire"] == "true" {
-			particleName = "minecraft:campfire_signal_smoke"
-		}
+	t := r1308FXStaticTable()
+	particle := t.campfireCosySmoke
+	if w := s.worldFor(dim); w != nil && r1308IsSignalFireState(w.BlockAtNoLoad(pos[0], pos[1], pos[2])) {
+		particle = t.campfireSignalSmoke
 	}
-	s.broadcastParticleF45(dim, float64(pos[0])+0.5, float64(pos[1])+1.0, float64(pos[2])+0.5,
-		0.1, 0.5, 0.1, 0.01, 2, particleName)
+	s.r1308BroadcastParticleID(dim, float64(pos[0])+0.5, float64(pos[1])+1.0, float64(pos[2])+0.5,
+		0.1, 0.5, 0.1, 0.01, 2, particle)
 }
 
 // playPortalAmbientSoundF45 按节拍广播下界传送门环境音（原版
@@ -452,26 +666,26 @@ func (s *Server) playPortalAmbientSoundF45(dim world.Dimension, x, y, z float64)
 	if (tick+int64(int(math.Floor(x))*31+int(math.Floor(z))*17))%fxPortalAmbientIntervalF45 != 0 {
 		return
 	}
-	s.broadcastSoundF45(dim, x, y+0.5, z, "minecraft:block.portal.ambient",
+	s.r1308BroadcastSoundID(dim, x, y+0.5, z, r1308FXStaticTable().portalAmbient,
 		protocol.SoundCategoryAmbient, 0.5, 1)
 }
 
 // playRespawnAnchorDepleteSoundF45 在消耗最后一点充能时广播重生锚耗尽音效
 // （原版 RespawnAnchorBlock 的 block.respawn_anchor.deplete）。
 func (s *Server) playRespawnAnchorDepleteSoundF45(dim world.Dimension, pos [3]int) {
-	s.broadcastSoundF45(dim, float64(pos[0])+0.5, float64(pos[1])+0.5, float64(pos[2])+0.5,
-		"minecraft:block.respawn_anchor.deplete", protocol.SoundCategoryBlock, 1, 1)
+	s.r1308BroadcastSoundID(dim, float64(pos[0])+0.5, float64(pos[1])+0.5, float64(pos[2])+0.5,
+		r1308FXStaticTable().respawnAnchorDeplete, protocol.SoundCategoryBlock, 1, 1)
 }
 
 // snowballHitParticleF45 返回雪球命中时的 item_snowball 粒子（原版
 // ThrownSnowball.onHit 的 8 个雪球碎片）。
 func snowballHitParticleF45(dim world.Dimension, x, y, z float64) (fishingParticle, bool) {
-	id, ok := registry.StaticEntryID("minecraft:particle_type", "minecraft:item_snowball")
-	if !ok {
+	p := r1308FXStaticTable().itemSnowballParticle
+	if !p.ok {
 		return fishingParticle{}, false
 	}
 	return fishingParticle{
 		dim: dim, x: x, y: y, z: z,
-		distX: 0.2, distY: 0.2, distZ: 0.2, speed: 0.1, count: 8, id: id,
+		distX: 0.2, distY: 0.2, distZ: 0.2, speed: 0.1, count: 8, id: p.id,
 	}, true
 }

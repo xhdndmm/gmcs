@@ -147,6 +147,9 @@ type shelfStateInfo struct {
 	name        string
 	facing      string
 	sideChain   string
+	base        uint16
+	facingOrd   uint8
+	chainOrd    uint8
 	powered     bool
 	waterlogged bool
 }
@@ -163,10 +166,16 @@ type shelfStateTableData struct {
 	byState  []shelfStateInfo
 	valid    []bool
 	variants map[string]shelfVariantRange
+	leftOff  [4][3]int
+	rightOff [4][3]int
 }
 
 var shelfStateTable = sync.OnceValue(func() shelfStateTableData {
 	var data shelfStateTableData
+	for i, f := range horizontalFacings {
+		data.leftOff[i] = offsetDir([3]int{}, counterClockwiseDir(f))
+		data.rightOff[i] = offsetDir([3]int{}, clockwiseDir(f))
+	}
 	data.variants = make(map[string]shelfVariantRange, len(shelfBlockNames))
 	first := true
 	for _, name := range shelfBlockNames {
@@ -211,17 +220,22 @@ var shelfStateTable = sync.OnceValue(func() shelfStateTableData {
 				continue
 			}
 			rem := offset
-			facing := horizontalFacings[rem/shelfFacingStride]
+			facingOrd := rem / shelfFacingStride
+			facing := horizontalFacings[facingOrd]
 			rem %= shelfFacingStride
 			powered := rem/shelfPoweredStride == 0
 			rem %= shelfPoweredStride
-			sideChain := shelfSideChains[rem/shelfSideChainStride]
+			chainOrd := rem / shelfSideChainStride
+			sideChain := shelfSideChains[chainOrd]
 			waterlogged := rem%shelfSideChainStride == 0
 			idx := int(st - data.minState)
 			data.byState[idx] = shelfStateInfo{
 				name:        name,
 				facing:      facing,
 				sideChain:   sideChain,
+				base:        uint16(vr.base),
+				facingOrd:   uint8(facingOrd),
+				chainOrd:    uint8(chainOrd),
 				powered:     powered,
 				waterlogged: waterlogged,
 			}
@@ -325,7 +339,7 @@ func (s *Server) saveShelf(dim world.Dimension, pos [3]int, slots *[shelfSlots]i
 		return false
 	}
 	s.syncShelfState(dim, w, pos)
-	s.syncShelfBlockEntity(dim, pos, slots)
+	s.r1307SyncShelfBlockEntity(entityType.typeID, dim, pos, slots)
 	return true
 }
 
@@ -338,7 +352,11 @@ func (s *Server) syncShelfBlockEntity(dim world.Dimension, pos [3]int, slots *[s
 	if !entityType.ok {
 		return
 	}
-	packet := encodeShelfBlockEntityData(entityType.typeID, pos, slots)
+	s.r1307SyncShelfBlockEntity(entityType.typeID, dim, pos, slots)
+}
+
+func (s *Server) r1307SyncShelfBlockEntity(typeID int32, dim world.Dimension, pos [3]int, slots *[shelfSlots]item.Stack) {
+	packet := encodeShelfBlockEntityData(typeID, pos, slots)
 	s.writeToNearbyPlayers(packet, dim, float64(pos[0])+0.5, float64(pos[2])+0.5, nil)
 }
 
@@ -403,21 +421,33 @@ func (s *Server) shelfConnectsAt(w *world.World, pos [3]int, facing string) bool
 	return ok && info.facing == facing
 }
 
+// r1307ShelfSideChainOrd 按 facingOrd 的左右水平邻居计算 side_chain 序号。
+func (s *Server) r1307ShelfSideChainOrd(w *world.World, pos [3]int, facingOrd uint8, facing string) uint8 {
+	t := shelfStateTable()
+	lo := t.leftOff[facingOrd]
+	ro := t.rightOff[facingOrd]
+	left := s.shelfConnectsAt(w, [3]int{pos[0] + lo[0], pos[1] + lo[1], pos[2] + lo[2]}, facing)
+	right := s.shelfConnectsAt(w, [3]int{pos[0] + ro[0], pos[1] + ro[1], pos[2] + ro[2]}, facing)
+	switch {
+	case left && right:
+		return 2 // center
+	case left:
+		return 3 // left
+	case right:
+		return 1 // right
+	default:
+		return 0 // unconnected
+	}
+}
+
 // shelfSideChainAt 按 facing 的左右水平邻居计算 side_chain：左右都连接为
 // center，仅一侧连接为 left/right，否则 unconnected。
 func (s *Server) shelfSideChainAt(w *world.World, pos [3]int, facing string) string {
-	left := s.shelfConnectsAt(w, offsetDir(pos, counterClockwiseDir(facing)), facing)
-	right := s.shelfConnectsAt(w, offsetDir(pos, clockwiseDir(facing)), facing)
-	switch {
-	case left && right:
-		return "center"
-	case left:
-		return "left"
-	case right:
-		return "right"
-	default:
+	facingOrd, ok := horizontalFacingOrdinal(facing)
+	if !ok {
 		return "unconnected"
 	}
+	return shelfSideChains[s.r1307ShelfSideChainOrd(w, pos, uint8(facingOrd), facing)]
 }
 
 // applyShelfState 按当前红石信号与相邻架子重算 powered/side_chain（facing 与
@@ -427,12 +457,23 @@ func (s *Server) applyShelfState(dim world.Dimension, w *world.World, pos [3]int
 		return false
 	}
 	powered := s.bestNeighborSignal(w, pos) > 0
-	sideChain := s.shelfSideChainAt(w, pos, info.facing)
-	if powered == info.powered && sideChain == info.sideChain {
+	chainOrd := s.r1307ShelfSideChainOrd(w, pos, info.facingOrd, info.facing)
+	if powered == info.powered && chainOrd == info.chainOrd {
 		return true
 	}
-	next, ok := shelfState(info.name, info.facing, sideChain, powered, info.waterlogged)
-	if !ok {
+	t := shelfStateTable()
+	offset := int(info.base) + int(info.facingOrd)*shelfFacingStride + int(chainOrd)*shelfSideChainStride
+	if !powered {
+		offset += shelfPoweredStride
+	}
+	if !info.waterlogged {
+		offset++
+	}
+	if !t.ok || offset < int(t.minState) || offset > int(t.maxState) {
+		return false
+	}
+	next := uint16(offset)
+	if !t.valid[next-t.minState] || t.byState[next-t.minState].name != info.name {
 		return false
 	}
 	if !w.SetBlock(pos[0], pos[1], pos[2], next) {
@@ -612,7 +653,8 @@ func (s *Server) dropShelfContents(dim world.Dimension, x, y, z int) {
 		s.containerTransferMu.Unlock()
 		return
 	}
-	var drops []item.Stack
+	var dropsBuf [shelfSlots]item.Stack
+	drops := dropsBuf[:0]
 	for _, slot := range entity.Items {
 		if slot.IsEmpty() {
 			continue

@@ -48,6 +48,18 @@ var (
 		}
 		return offsets
 	})
+	r1305EndPortalStateID = sync.OnceValues(func() (uint16, bool) {
+		st, ok := registry.BlockStateIDs["minecraft:end_portal"]
+		return st, ok
+	})
+	r1305DragonEggStateID = sync.OnceValues(func() (uint16, bool) {
+		st, ok := registry.BlockStateIDs["minecraft:dragon_egg"]
+		return st, ok
+	})
+	r1305EndGatewayStateID = sync.OnceValues(func() (uint16, bool) {
+		st, ok := registry.BlockStateIDs["minecraft:end_gateway"]
+		return st, ok
+	})
 )
 
 type dragonBlockUpdate struct {
@@ -219,7 +231,7 @@ func buildDragonExitPortalStage(w *world.World, stage, centerY int, firstKill bo
 			}
 		}
 	case dragonDeathPortalStageCore:
-		portalState, ok := registry.BlockStateIDs["minecraft:end_portal"]
+		portalState, ok := r1305EndPortalStateID()
 		if !ok {
 			return nil
 		}
@@ -232,7 +244,7 @@ func buildDragonExitPortalStage(w *world.World, stage, centerY int, firstKill bo
 		if !firstKill {
 			return nil
 		}
-		eggState, ok := registry.BlockStateIDs["minecraft:dragon_egg"]
+		eggState, ok := r1305DragonEggStateID()
 		if !ok {
 			return nil
 		}
@@ -243,7 +255,7 @@ func buildDragonExitPortalStage(w *world.World, stage, centerY int, firstKill bo
 			set(0, centerY+1, 0, eggState)
 		}
 	case dragonDeathPortalStageGates:
-		gatewayState, ok := registry.BlockStateIDs["minecraft:end_gateway"]
+		gatewayState, ok := r1305EndGatewayStateID()
 		if !ok {
 			return nil
 		}

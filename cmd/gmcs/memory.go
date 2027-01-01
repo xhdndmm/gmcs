@@ -88,7 +88,19 @@ func resolveMemoryMode(cfg config.Config, freeBytes uint64, detected bool) (mode
 	case "", memoryModeAuto, memoryModeLow, memoryModeMid, memoryModeHigh:
 		mode = cfg.MemoryMode
 	default:
-		mode = strings.ToLower(strings.TrimSpace(cfg.MemoryMode))
+		trimmed := strings.TrimSpace(cfg.MemoryMode)
+		switch {
+		case trimmed == "" || strings.EqualFold(trimmed, memoryModeAuto):
+			mode = memoryModeAuto
+		case strings.EqualFold(trimmed, memoryModeLow):
+			mode = memoryModeLow
+		case strings.EqualFold(trimmed, memoryModeMid):
+			mode = memoryModeMid
+		case strings.EqualFold(trimmed, memoryModeHigh):
+			mode = memoryModeHigh
+		default:
+			mode = strings.ToLower(trimmed)
+		}
 	}
 	if mode == "" || mode == memoryModeAuto {
 		// 显式的小堆上限意味着用户主动选择紧凑内存策略；即使机器空闲很

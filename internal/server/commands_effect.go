@@ -6,7 +6,6 @@ package server
 
 import (
 	"strconv"
-	"strings"
 
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
@@ -15,14 +14,15 @@ import (
 // handleEffectCommand 实现 /effect give|clear，target 支持玩家/实体名与
 // @a/@p/@r/@s/@e 目标选择器；玩家与生物目标均可施加/清除状态效果。
 func (s *Server) handleEffectCommand(player *session, source commandSource, argument string) {
-	fields := strings.Fields(argument)
+	var fieldBuf [8]string
+	fields := r1202FieldsASCII(argument, fieldBuf[:])
 	if len(fields) < 2 || len(fields) > 6 {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/effect give <目标> <效果> [秒] [等级] [隐藏粒子] | /effect clear <目标> [效果]"))
 		return
 	}
 	action := fields[0]
-	isClear := strings.EqualFold(action, "clear")
-	isGive := !isClear && strings.EqualFold(action, "give")
+	isClear := r1005EqualFoldASCII(action, "clear")
+	isGive := !isClear && r1005EqualFoldASCII(action, "give")
 	targets, err := s.resolveCommandEntitiesFrom(player, source, toLowerASCIIFast(fields[1]))
 	if err != nil {
 		player.tryWrite(protocol.EncodeSystemChat(err.Error()))
@@ -53,7 +53,7 @@ func (s *Server) handleEffectCommand(player *session, source commandSource, argu
 		seconds := int64(30)
 		infinite := false
 		if len(fields) >= 4 {
-			if strings.EqualFold(fields[3], "infinite") {
+			if r1005EqualFoldASCII(fields[3], "infinite") {
 				infinite = true
 				seconds = -1
 			} else {

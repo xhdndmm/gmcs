@@ -28,36 +28,55 @@ type movingPistonBlock struct {
 
 const movingPistonTicks = 2
 
-var movingPistonStatesCached = sync.OnceValue(func() [2]map[string]uint16 {
+func r1308PistonFacingIndex(facing string) int {
+	switch facing {
+	case "north":
+		return 0
+	case "south":
+		return 1
+	case "east":
+		return 2
+	case "west":
+		return 3
+	case "up":
+		return 4
+	case "down":
+		return 5
+	default:
+		return -1
+	}
+}
+
+var movingPistonStatesCached = sync.OnceValue(func() [2][6]uint16 {
 	facings := [6]string{"north", "south", "east", "west", "up", "down"}
 	kinds := [2]string{"normal", "sticky"}
-	var out [2]map[string]uint16
+	var out [2][6]uint16
 	props := map[string]string{"facing": "", "type": ""}
 	for i, kind := range kinds {
-		m := make(map[string]uint16, len(facings))
 		props["type"] = kind
-		for _, facing := range facings {
+		for j, facing := range facings {
 			props["facing"] = facing
 			if st, ok := registry.BlockStateWithProps("minecraft:moving_piston", props); ok {
-				m[facing] = st
+				out[i][j] = st
+			} else {
+				out[i][j] = world.AirBlock
 			}
 		}
-		out[i] = m
 	}
 	return out
 })
 
 // movingPistonBlockState 构造移动活塞方块状态。
 func (s *Server) movingPistonBlockState(facing string, sticky bool) uint16 {
+	fidx := r1308PistonFacingIndex(facing)
+	if fidx < 0 {
+		return world.AirBlock
+	}
 	idx := 0
 	if sticky {
 		idx = 1
 	}
-	states := movingPistonStatesCached()
-	if st, ok := states[idx][facing]; ok {
-		return st
-	}
-	return world.AirBlock
+	return movingPistonStatesCached()[idx][fidx]
 }
 
 // startMovingPiston 把目标格替换为 MOVING_PISTON 并登记 2 tick 后落地。
@@ -152,8 +171,9 @@ func (s *Server) finishMovingPistons(force bool) {
 		s.tickMovingPistons()
 		return
 	}
+	var entriesBuf [16]*movingPistonBlock
+	entries := entriesBuf[:0]
 	s.redstoneMu.Lock()
-	entries := make([]*movingPistonBlock, 0, len(s.movingPistons))
 	for key, entry := range s.movingPistons {
 		entries = append(entries, entry)
 		delete(s.movingPistons, key)

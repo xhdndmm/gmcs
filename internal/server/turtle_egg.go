@@ -61,7 +61,7 @@ func (s *Server) turtleEggLayFor(w *world.World, m *mob) (pendingTurtleEggLay, b
 	if w.BlockAtNoLoad(bx, by, bz) != world.AirBlock {
 		return pendingTurtleEggLay{}, false
 	}
-	if !registry.BlockTagContains(turtleEggSandTag, w.BlockAtNoLoad(bx, by-1, bz)) {
+	if leafStateFlags(w.BlockAtNoLoad(bx, by-1, bz))&r1306LeafFlagIsSand == 0 {
 		return pendingTurtleEggLay{}, false
 	}
 	state, ok := turtleEggState(1+s.nextInt(turtleEggMaxClusterEggs), 0)

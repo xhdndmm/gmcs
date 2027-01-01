@@ -57,12 +57,7 @@ func bambooStateWithAge(state uint16, age int) (uint16, bool) {
 	return state + uint16((age-current)*6), true
 }
 
-// bambooColumnHeight 返回竹子列总高度。
-func bambooColumnHeight(w *world.World, x, y, z int) int {
-	r := cachedBambooStateRange()
-	if !r.valid {
-		return 0
-	}
+func r1306BambooColumnHeightAtMost(w *world.World, x, y, z int, r bambooStateRange, limit int) int {
 	height := 0
 	for yy := y; yy >= world.WorldMinY; yy-- {
 		st := w.BlockAtNoLoad(x, yy, z)
@@ -70,6 +65,9 @@ func bambooColumnHeight(w *world.World, x, y, z int) int {
 			break
 		}
 		height++
+		if height >= limit {
+			return height
+		}
 	}
 	for yy := y + 1; yy < world.WorldMinY+world.WorldHeight; yy++ {
 		st := w.BlockAtNoLoad(x, yy, z)
@@ -77,8 +75,20 @@ func bambooColumnHeight(w *world.World, x, y, z int) int {
 			break
 		}
 		height++
+		if height >= limit {
+			return height
+		}
 	}
 	return height
+}
+
+// bambooColumnHeight 返回竹子列总高度。
+func bambooColumnHeight(w *world.World, x, y, z int) int {
+	r := cachedBambooStateRange()
+	if !r.valid {
+		return 0
+	}
+	return r1306BambooColumnHeightAtMost(w, x, y, z, r, world.WorldHeight)
 }
 
 // bambooRandomTick 推进一次竹子随机刻。
@@ -99,7 +109,7 @@ func (s *Server) bambooRandomTick(w *world.World, dim world.Dimension, x, y, z i
 		s.broadcastBlockUpdate(dim, x, y, z, int32(next))
 		return true
 	}
-	if bambooColumnHeight(w, x, y, z) >= 12 {
+	if r1306BambooColumnHeightAtMost(w, x, y, z, r, 12) >= 12 {
 		return false
 	}
 	if w.BlockAtNoLoad(x, y+1, z) != world.AirBlock || !w.SetBlockLoaded(x, y+1, z, r.base) {

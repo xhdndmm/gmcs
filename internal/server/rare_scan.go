@@ -85,8 +85,10 @@ func (s *Server) scanRareChunk(kind rareScanKind, dim world.Dimension, pos world
 	matches := w.ChunkBlockStatePositions(pos.X, pos.Z, match)
 
 	cache.mu.Lock()
-	if cache.entries == nil || len(cache.entries) >= rareScanCacheLimit {
+	if cache.entries == nil {
 		cache.entries = make(map[rareScanKey]*rareScanEntry)
+	} else if len(cache.entries) >= rareScanCacheLimit {
+		clear(cache.entries)
 	}
 	if entry, ok := cache.entries[key]; ok {
 		entry.chunk = chunk
@@ -140,8 +142,10 @@ func (s *Server) scanRareChunkOnce(kind rareScanKind, dim world.Dimension, pos w
 	matches := w.ChunkBlockStatePositions(pos.X, pos.Z, match)
 
 	cache.mu.Lock()
-	if cache.entries == nil || len(cache.entries) >= rareScanCacheLimit {
+	if cache.entries == nil {
 		cache.entries = make(map[rareScanKey]*rareScanEntry)
+	} else if len(cache.entries) >= rareScanCacheLimit {
+		clear(cache.entries)
 	}
 	if existing, ok := cache.entries[key]; ok {
 		existing.chunk = chunk

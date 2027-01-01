@@ -55,12 +55,7 @@ func cactusStateWithAge(age int) (uint16, bool) {
 	return r.Start + uint16(age), true
 }
 
-// cactusColumnHeight 返回 (x,y,z) 所在仙人掌列的总高度（向下计数）。
-func cactusColumnHeight(w *world.World, x, y, z int) int {
-	r, ok := cactusRangeCached()
-	if !ok {
-		return 0
-	}
+func r1306CactusColumnHeightAtMost(w *world.World, x, y, z int, r registry.BlockStateRange, limit int) int {
 	height := 0
 	for yy := y; yy >= world.WorldMinY; yy-- {
 		st := w.BlockAtNoLoad(x, yy, z)
@@ -68,6 +63,9 @@ func cactusColumnHeight(w *world.World, x, y, z int) int {
 			break
 		}
 		height++
+		if height >= limit {
+			return height
+		}
 	}
 	for yy := y + 1; yy < world.WorldMinY+world.WorldHeight; yy++ {
 		st := w.BlockAtNoLoad(x, yy, z)
@@ -75,8 +73,20 @@ func cactusColumnHeight(w *world.World, x, y, z int) int {
 			break
 		}
 		height++
+		if height >= limit {
+			return height
+		}
 	}
 	return height
+}
+
+// cactusColumnHeight 返回 (x,y,z) 所在仙人掌列的总高度（向下计数）。
+func cactusColumnHeight(w *world.World, x, y, z int) int {
+	r, ok := cactusRangeCached()
+	if !ok {
+		return 0
+	}
+	return r1306CactusColumnHeightAtMost(w, x, y, z, r, world.WorldHeight)
 }
 
 // cactusRandomTick 推进一次仙人掌随机刻。
@@ -97,7 +107,7 @@ func (s *Server) cactusRandomTick(w *world.World, dim world.Dimension, x, y, z i
 		s.broadcastBlockUpdate(dim, x, y, z, int32(next))
 		return true
 	}
-	if cactusColumnHeight(w, x, y, z) >= 3 {
+	if r1306CactusColumnHeightAtMost(w, x, y, z, r, 3) >= 3 {
 		return false
 	}
 	base := r.Start
