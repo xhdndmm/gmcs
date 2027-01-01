@@ -7,6 +7,7 @@ package server
 import (
 	"sync"
 
+	"gmcs/internal/config"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"

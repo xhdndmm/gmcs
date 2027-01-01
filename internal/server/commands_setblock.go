@@ -308,7 +308,7 @@ func blockStateMatchesProps(state uint16, want map[string]string) bool {
 
 // parseBlockStateSpec 解析命令中的方块状态文本，返回注册表状态 ID。
 func parseBlockStateSpec(spec string) (uint16, error) {
-	spec = toLowerIfNeeded(strings.TrimSpace(spec))
+	spec = strings.ToLower(strings.TrimSpace(spec))
 	if spec == "" {
 		return 0, fmt.Errorf("方块状态为空")
 	}
@@ -388,13 +388,8 @@ func parseBlockStateSpec(spec string) (uint16, error) {
 		}
 		return state, nil
 	}
-	_, defaults, hasDefaults := registry.StateProps(defaultID)
-	mergedCap := len(props)
-	if hasDefaults {
-		mergedCap += len(defaults)
-	}
-	merged := make(map[string]string, mergedCap)
-	if hasDefaults {
+	merged := make(map[string]string, len(props))
+	if _, defaults, ok := registry.StateProps(defaultID); ok {
 		for key, value := range defaults {
 			merged[key] = value
 		}
@@ -474,8 +469,7 @@ func parseBlockStateSpec(spec string) (uint16, error) {
 
 // parseBlockStateProps 解析 [a=b,c=d] 中的属性表。
 func parseBlockStateProps(raw string) (map[string]string, error) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
+	if strings.TrimSpace(raw) == "" {
 		return nil, fmt.Errorf("属性列表为空")
 	}
 	pairs := strings.Split(raw, ",")
@@ -497,9 +491,6 @@ func parseBlockStateProps(raw string) (map[string]string, error) {
 			return nil, fmt.Errorf("属性 %s 重复", key)
 		}
 		props[key] = value
-		if !more {
-			break
-		}
 	}
 	return props, nil
 }
@@ -549,24 +540,14 @@ func leafStateWithProps(defaultID uint16, props map[string]string) (uint16, bool
 	return r.Start + uint16(index), true
 }
 
-func toLowerIfNeeded(s string) string {
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if c >= 'A' && c <= 'Z' || c >= 0x80 {
-			return strings.ToLower(s)
-		}
-	}
-	return s
-}
-
 // qualifyBlockName 补全默认命名空间并转小写。
 func qualifyBlockName(name string) string {
-	name = toLowerIfNeeded(strings.TrimSpace(name))
+	name = strings.ToLower(strings.TrimSpace(name))
 	if name == "" {
 		return ""
 	}
-	if strings.IndexByte(name, ':') < 0 {
-		return "minecraft:" + name
+	if !strings.Contains(name, ":") {
+		name = "minecraft:" + name
 	}
 	return name
 }
@@ -578,14 +559,9 @@ func formatBlockProps(props map[string]string) string {
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
-	var b strings.Builder
-	for i, key := range keys {
-		if i > 0 {
-			b.WriteByte(',')
-		}
-		b.WriteString(key)
-		b.WriteByte('=')
-		b.WriteString(props[key])
+	parts := make([]string, 0, len(keys))
+	for _, key := range keys {
+		parts = append(parts, key+"="+props[key])
 	}
-	return b.String()
+	return strings.Join(parts, ",")
 }

@@ -700,25 +700,8 @@ func commandEntityTypeMatches(entity commandEntity, wanted string) bool {
 
 // snapshotCommandEntities 在 entityMu 下复制生物/掉落物字段；玩家通过已有快照读取。
 func (s *Server) snapshotCommandEntities() []commandEntity {
-	players := s.playerSnapshot()
-	s.entityMu.Lock()
-	capacity := len(players) + len(s.mobs) + len(s.vehicles) + len(s.frames) +
-		len(s.paintings) + len(s.dragonCrystals) + len(s.displays) + 1
-	if s.itemsEnabled {
-		capacity += len(s.items)
-	}
-	if s.arrowsEnabled {
-		capacity += len(s.arrows)
-	}
-	if s.xpOrbsEnabled {
-		capacity += len(s.xpOrbs)
-	}
-	if s.tntsEnabled {
-		capacity += len(s.tnts)
-	}
-	s.entityMu.Unlock()
-	out := make([]commandEntity, 0, capacity)
-	for _, player := range players {
+	out := make([]commandEntity, 0, 32)
+	for _, player := range s.playerSnapshot() {
 		if player == nil || !player.isJoined() || player.isDead() {
 			continue
 		}
@@ -792,13 +775,9 @@ func (s *Server) snapshotCommandEntities() []commandEntity {
 			continue
 		}
 		name := vehicleEntityName(v.ItemName)
-		typeName := name
-		if !strings.HasPrefix(name, "minecraft:") {
-			typeName = "minecraft:" + name
-		}
 		entity := commandEntity{
 			kind: commandEntityVehicle, id: v.ID, uuid: v.UUID,
-			name: name, typeName: typeName,
+			name: name, typeName: "minecraft:" + strings.TrimPrefix(name, "minecraft:"),
 			dim: v.Dim, x: v.X, y: v.Y, z: v.Z, yaw: v.Yaw, pitch: v.Pitch, vehicle: v,
 		}
 		out = append(out, snapshotCommandEntity(s, entity))
@@ -1258,7 +1237,8 @@ func parseSelectorFloatRange(raw string) (float64, float64, error) {
 	if raw == "" {
 		return 0, 0, fmt.Errorf("范围不能为空")
 	}
-	if left, right, ok := strings.Cut(raw, ".."); ok {
+	if strings.Contains(raw, "..") {
+		parts := strings.SplitN(raw, "..", 2)
 		lower := math.Inf(-1)
 		upper := math.Inf(1)
 		if strings.TrimSpace(parts[0]) != "" {
@@ -1322,13 +1302,13 @@ func parseSelectorAdvancements(raw string) (map[string]bool, error) {
 		if len(kv) != 2 {
 			return nil, fmt.Errorf("advancements 条目无效：%s", entry)
 		}
-		id := strings.Trim(strings.TrimSpace(k), `"'`)
-		if strings.IndexByte(id, ':') < 0 {
+		id := strings.Trim(strings.TrimSpace(kv[0]), `"'`)
+		if !strings.Contains(id, ":") {
 			id = "minecraft:" + id
 		}
-		val, err := parseSNBTBool(strings.TrimSpace(v))
+		val, err := parseSNBTBool(strings.TrimSpace(kv[1]))
 		if err != nil {
-			return nil, fmt.Errorf("advancements 值无效：%s", v)
+			return nil, fmt.Errorf("advancements 值无效：%s", kv[1])
 		}
 		out[id] = val
 	}

@@ -28,7 +28,6 @@ import (
 type RotatingWriter struct {
 	mu       sync.Mutex
 	path     string
-	backup   string
 	maxBytes int64
 	file     *os.File
 	size     int64
@@ -46,11 +45,10 @@ func NewRotatingWriter(path string, maxBytes int64) (*RotatingWriter, error) {
 	if maxBytes <= 0 {
 		maxBytes = DefaultMaxBytes
 	}
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil && dir != "." {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil && filepath.Dir(path) != "." {
 		return nil, fmt.Errorf("创建日志目录：%w", err)
 	}
-	writer := &RotatingWriter{path: path, backup: path + ".1", maxBytes: maxBytes}
+	writer := &RotatingWriter{path: path, maxBytes: maxBytes}
 	if err := writer.open(); err != nil {
 		return nil, err
 	}
@@ -168,26 +166,14 @@ func (h *TeeHandler) Enabled(ctx context.Context, level slog.Level) bool {
 
 // Handle 依次写入两个处理器；返回合并的错误。
 func (h *TeeHandler) Handle(ctx context.Context, record slog.Record) error {
-	consoleEnabled := h.console.Enabled(ctx, record.Level)
-	fileEnabled := h.file.Enabled(ctx, record.Level)
-	if !consoleEnabled && !fileEnabled {
-		return nil
+	var errs []error
+	if h.console.Enabled(ctx, record.Level) {
+		errs = append(errs, h.console.Handle(ctx, record.Clone()))
 	}
-	if consoleEnabled && !fileEnabled {
-		return h.console.Handle(ctx, record)
+	if h.file.Enabled(ctx, record.Level) {
+		errs = append(errs, h.file.Handle(ctx, record.Clone()))
 	}
-	if !consoleEnabled && fileEnabled {
-		return h.file.Handle(ctx, record)
-	}
-	err1 := h.console.Handle(ctx, record.Clone())
-	err2 := h.file.Handle(ctx, record)
-	if err1 == nil {
-		return err2
-	}
-	if err2 == nil {
-		return err1
-	}
-	return errors.Join(err1, err2)
+	return errors.Join(errs...)
 }
 
 // WithAttrs 返回携带附加属性的 TeeHandler。
@@ -200,33 +186,17 @@ func (h *TeeHandler) WithGroup(name string) slog.Handler {
 	return &TeeHandler{console: h.console.WithGroup(name), file: h.file.WithGroup(name)}
 }
 
-func parseLogLevel(level string) (slog.Level, error) {
-	switch level {
-	case "", "info", "INFO":
-		return slog.LevelInfo, nil
-	case "debug", "DEBUG":
-		return slog.LevelDebug, nil
-	case "warn", "WARN":
-		return slog.LevelWarn, nil
-	case "error", "ERROR":
-		return slog.LevelError, nil
-	}
-	var slogLevel slog.Level
-	if err := slogLevel.UnmarshalText([]byte(level)); err != nil {
-		return 0, fmt.Errorf("未知日志级别 %q：%w", level, err)
-	}
-	return slogLevel, nil
-}
-
 // Setup 按参数构建全局日志处理器：
 //
 //   - level：最低级别（如 "debug"、"info"、"warn"、"error"）；
 //   - filePath 非空时，日志同时写入该文件（按 maxBytes 轮转）；
 //   - 返回的 io.Closer 用于关闭文件（可安全多次调用）。
 func Setup(level string, filePath string, maxBytes int64) (*slog.Logger, io.Closer, error) {
-	slogLevel, err := parseLogLevel(level)
-	if err != nil {
-		return nil, nil, err
+	var slogLevel slog.Level
+	if level != "" {
+		if err := slogLevel.UnmarshalText([]byte(level)); err != nil {
+			return nil, nil, fmt.Errorf("未知日志级别 %q：%w", level, err)
+		}
 	}
 	options := &slog.HandlerOptions{Level: slogLevel}
 	console := slog.NewTextHandler(os.Stderr, options)

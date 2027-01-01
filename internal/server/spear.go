@@ -7,7 +7,7 @@ package server
 import (
 	"math"
 	"slices"
-	"sync"
+	"sort"
 	"time"
 
 	"gmcs/internal/config"
@@ -36,42 +36,24 @@ const (
 	spearMaxChargeDamage     = 100.0
 )
 
-var (
-	spearIDsOnce       sync.Once
-	spearIDSet         map[int32]struct{}
-	spearFallbackNames = [7]string{
-		"minecraft:wooden_spear", "minecraft:stone_spear", "minecraft:copper_spear",
-		"minecraft:iron_spear", "minecraft:golden_spear", "minecraft:diamond_spear",
-		"minecraft:netherite_spear",
-	}
-	spearLungeSounds = [3]string{
-		"minecraft:item.spear.lunge_1",
-		"minecraft:item.spear.lunge_2",
-		"minecraft:item.spear.lunge_3",
-	}
-)
-
-func initSpearIDCache() {
-	spearIDsOnce.Do(func() {
-		set := make(map[int32]struct{}, len(spearFallbackNames))
-		for _, name := range spearFallbackNames {
-			if id, err := registry.ItemID(name); err == nil {
-				set[id] = struct{}{}
-			}
-		}
-		spearIDSet = set
-	})
-}
-
 func isSpearStack(stack item.Stack) bool {
 	if stack.IsEmpty() {
 		return false
 	}
-	initSpearIDCache()
-	if _, ok := spearIDSet[stack.ItemID]; ok {
+	if registry.ItemInTag(spearTagName, stack.ItemID) {
 		return true
 	}
-	return registry.ItemInTag(spearTagName, stack.ItemID)
+	name, ok := registry.ItemName(stack.ItemID)
+	if !ok {
+		return false
+	}
+	switch name {
+	case "minecraft:wooden_spear", "minecraft:stone_spear", "minecraft:copper_spear",
+		"minecraft:iron_spear", "minecraft:golden_spear", "minecraft:diamond_spear",
+		"minecraft:netherite_spear":
+		return true
+	}
+	return false
 }
 
 func spearAttackDamage(stack item.Stack) float32 {
@@ -355,7 +337,12 @@ func (s *Server) applySpearLunge(player *session, slot int, stack item.Stack) bo
 	}
 
 	s.broadcastSwing(player, 0)
-	soundName := spearLungeSounds[level-1]
+	soundNames := []string{
+		"minecraft:item.spear.lunge_1",
+		"minecraft:item.spear.lunge_2",
+		"minecraft:item.spear.lunge_3",
+	}
+	soundName := soundNames[level-1]
 	soundID, ok := registry.StaticEntryID("minecraft:sound_event", soundName)
 	if !ok {
 		soundID, ok = registry.StaticEntryID("minecraft:sound_event", "minecraft:item.spear.attack")
@@ -383,7 +370,7 @@ func (s *Server) dismountMobTargetLocked(m *mob, packets *[][]byte) bool {
 				return p == nil || p.ID == m.ID
 			})
 			var remaining []int32
-			for _, p := range [4]*session{parent.Passenger, parent.Passenger2, parent.Passenger3, parent.Passenger4} {
+			for _, p := range []*session{parent.Passenger, parent.Passenger2, parent.Passenger3, parent.Passenger4} {
 				if p != nil {
 					remaining = append(remaining, p.entityID)
 				}
@@ -399,7 +386,7 @@ func (s *Server) dismountMobTargetLocked(m *mob, packets *[][]byte) bool {
 		dismounted = true
 	}
 	if m.Passenger != nil || m.Passenger2 != nil || m.Passenger3 != nil || m.Passenger4 != nil || len(m.MobPassengers) > 0 {
-		for _, p := range [4]*session{m.Passenger, m.Passenger2, m.Passenger3, m.Passenger4} {
+		for _, p := range []*session{m.Passenger, m.Passenger2, m.Passenger3, m.Passenger4} {
 			if p != nil {
 				p.mountedVehicle.Store(0)
 			}
@@ -453,7 +440,6 @@ func (s *Server) performSpearJab(player *session) int {
 
 	px, py, pz, yaw, pitch := player.playerPosition()
 	dirX, dirY, dirZ := elytraLookVector(yaw, pitch)
-	hx, hz := horizontalForwardVector(yaw)
 	w := s.worldFor(player.dimensionID())
 	eyeY := py + player.eyeHeight()
 	dmgTypeID := spearDamageTypeID(s, stack)
@@ -478,15 +464,7 @@ func (s *Server) performSpearJab(player *session) int {
 		}
 		hits = append(hits, spearHitCandidate{mob: m, dist: dist})
 	}
-	slices.SortFunc(hits, func(a, b spearHitCandidate) int {
-		if a.dist < b.dist {
-			return -1
-		}
-		if a.dist > b.dist {
-			return 1
-		}
-		return 0
-	})
+	sort.Slice(hits, func(i, j int) bool { return hits[i].dist < hits[j].dist })
 
 	for _, c := range hits {
 		var env mobEnvironment
@@ -514,13 +492,6 @@ func (s *Server) performSpearJab(player *session) int {
 		player.lastAttackAt.Store(s.worldAge.Load())
 	}
 
-	var players []*session
-	getPlayers := func() []*session {
-		if players == nil {
-			players = s.playerSnapshot()
-		}
-		return players
-	}
 	// Lunge 附魔在刺击时触发（自带挥动广播）；无 Lunge 时广播普通刺击挥动。
 	if !s.applySpearLunge(player, slot, stack) {
 		s.broadcastSwing(player, 0)
@@ -528,7 +499,7 @@ func (s *Server) performSpearJab(player *session) int {
 			if soundID, ok := registry.StaticEntryID("minecraft:sound_event", pw.Sound); ok {
 				s.broadcastToNearby(player.dimensionID(),
 					protocol.EncodeSoundEffect(soundID, protocol.SoundCategoryPlayer, px, py, pz, 1, 1, 0),
-					px, pz, getPlayers())
+					px, pz, s.playerSnapshot())
 			}
 		}
 	}
@@ -536,13 +507,13 @@ func (s *Server) performSpearJab(player *session) int {
 		if soundID, ok := registry.StaticEntryID("minecraft:sound_event", pw.HitSound); ok {
 			s.broadcastToNearby(player.dimensionID(),
 				protocol.EncodeSoundEffect(soundID, protocol.SoundCategoryPlayer, px, py, pz, 1, 1, 0),
-				px, pz, getPlayers())
+				px, pz, s.playerSnapshot())
 		}
 	}
 	if len(allPackets) > 0 {
-		ps := getPlayers()
+		players := s.playerSnapshot()
 		for _, packet := range allPackets {
-			s.broadcastToNearby(player.dimensionID(), packet, px, pz, ps)
+			s.broadcastToNearby(player.dimensionID(), packet, px, pz, players)
 		}
 	}
 	return hitCount
@@ -583,7 +554,6 @@ func (s *Server) tickPlayerSpearCharge(player *session, vx, vy, vz float64) int 
 
 	px, py, pz, yaw, pitch := player.playerPosition()
 	dirX, dirY, dirZ := elytraLookVector(yaw, pitch)
-	hx, hz := horizontalForwardVector(yaw)
 	eyeY := py + player.eyeHeight()
 	w := s.worldFor(player.dimensionID())
 	if math.IsNaN(vx) || math.IsInf(vx, 0) ||
@@ -608,14 +578,15 @@ func (s *Server) tickPlayerSpearCharge(player *session, vx, vy, vz float64) int 
 	var lastHitID int32
 
 	s.entityMu.Lock()
+	if player.spearChargeHitTicks == nil {
+		player.spearChargeHitTicks = make(map[int32]int64)
+	}
 	for _, m := range s.mobs {
 		if m == nil || m.Dead || m.Dim != player.dimensionID() {
 			continue
 		}
-		if player.spearChargeHitTicks != nil {
-			if lastTick, seen := player.spearChargeHitTicks[m.ID]; seen && nowTick-lastTick < cooldown {
-				continue
-			}
+		if lastTick, seen := player.spearChargeHitTicks[m.ID]; seen && nowTick-lastTick < cooldown {
+			continue
 		}
 		if _, ok := spearTargetInRange(px, eyeY, pz, dirX, dirY, dirZ, m.X, m.Y+mobEyeHeight, m.Z, minReach, maxReach); !ok {
 			continue
@@ -670,9 +641,6 @@ func (s *Server) tickPlayerSpearCharge(player *session, vx, vy, vz float64) int 
 			}
 		}
 		if acted {
-			if player.spearChargeHitTicks == nil {
-				player.spearChargeHitTicks = make(map[int32]int64)
-			}
 			player.spearChargeHitTicks[m.ID] = nowTick
 			hitCount++
 			lastHitID = m.ID
@@ -686,14 +654,14 @@ func (s *Server) tickPlayerSpearCharge(player *session, vx, vy, vz float64) int 
 		advancementTriggerSpearMobs(s, player, uniqueHits)
 		player.lastAttackEntityID.Store(lastHitID)
 		player.lastAttackAt.Store(nowTick)
-		players := s.playerSnapshot()
 		if kw.HitSound != "" {
 			if soundID, ok := registry.StaticEntryID("minecraft:sound_event", kw.HitSound); ok {
 				s.broadcastToNearby(player.dimensionID(),
 					protocol.EncodeSoundEffect(soundID, protocol.SoundCategoryPlayer, px, py, pz, 1, 1, 0),
-					px, pz, players)
+					px, pz, s.playerSnapshot())
 			}
 		}
+		players := s.playerSnapshot()
 		for _, packet := range allPackets {
 			s.broadcastToNearby(player.dimensionID(), packet, px, pz, players)
 		}
@@ -830,13 +798,12 @@ func (s *Server) firePlayerSpear(player *session) {
 	player.spearCooldownUntil = time.Now().Add(time.Duration(spearCooldownTicks(stack)) * 50 * time.Millisecond)
 	player.spearCharging = true // releaseUseItem 的 cancelUseItem 会清理
 	s.broadcastSwing(player, 0)
-	players := s.playerSnapshot()
 	if sound, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:item.spear.hit"); ok {
 		s.broadcastToNearby(player.dimensionID(),
 			protocol.EncodeSoundEffect(sound, protocol.SoundCategoryPlayer, tx, py, tz, 1, 1, 0),
-			tx, tz, players)
+			tx, tz, s.playerSnapshot())
 	}
 	for _, packet := range env.packets {
-		s.broadcastToNearby(player.dimensionID(), packet, tx, tz, players)
+		s.broadcastToNearby(player.dimensionID(), packet, tx, tz, s.playerSnapshot())
 	}
 }

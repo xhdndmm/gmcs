@@ -507,11 +507,12 @@ func (s *Server) timelineFloatAt(timelineID, attr string, worldTime int64, fallb
 	}
 	eased := applyTimelineEaseKind(track.easeKind, prog)
 	val := v1 + (v2-v1)*eased
+	var out float64
 	switch track.modifierKind {
 	case timelineModifierAdd:
-		return fallback + val, true
+		out = fallback + val
 	case timelineModifierMultiply:
-		return fallback * val, true
+		out = fallback * val
 	default:
 		out = val
 	}
