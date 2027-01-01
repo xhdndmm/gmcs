@@ -137,11 +137,91 @@ func (d *nbtDecoder) string() (string, error) {
 	return string(value), nil
 }
 
+func internNBTKey(value []byte) string {
+	switch string(value) {
+	case "Name":
+		return "Name"
+	case "Properties":
+		return "Properties"
+	case "Y":
+		return "Y"
+	case "palette":
+		return "palette"
+	case "data":
+		return "data"
+	case "block_states":
+		return "block_states"
+	case "biomes":
+		return "biomes"
+	case "sections":
+		return "sections"
+	case "DataVersion":
+		return "DataVersion"
+	case "xPos":
+		return "xPos"
+	case "yPos":
+		return "yPos"
+	case "zPos":
+		return "zPos"
+	case "Status":
+		return "Status"
+	case "LastUpdate":
+		return "LastUpdate"
+	case "InhabitedTime":
+		return "InhabitedTime"
+	case "block_entities":
+		return "block_entities"
+	case "entities":
+		return "entities"
+	case "Heightmaps":
+		return "Heightmaps"
+	case "MOTION_BLOCKING":
+		return "MOTION_BLOCKING"
+	case "WORLD_SURFACE":
+		return "WORLD_SURFACE"
+	case "isLightOn":
+		return "isLightOn"
+	case "structures":
+		return "structures"
+	case "starts":
+		return "starts"
+	case "id":
+		return "id"
+	case "x":
+		return "x"
+	case "y":
+		return "y"
+	case "z":
+		return "z"
+	case "Items":
+		return "Items"
+	case "Slot":
+		return "Slot"
+	case "count":
+		return "count"
+	case "Count":
+		return "Count"
+	}
+	return string(value)
+}
+
+func (d *nbtDecoder) keyString() (string, error) {
+	length, err := d.read(2)
+	if err != nil {
+		return "", err
+	}
+	value, err := d.read(int(binary.BigEndian.Uint16(length)))
+	if err != nil {
+		return "", err
+	}
+	return internNBTKey(value), nil
+}
+
 func (d *nbtDecoder) compound(depth int) (compound, error) {
 	if depth > maxNBTDepth {
 		return nil, fmt.Errorf("NBT 嵌套过深")
 	}
-	result := compound{}
+	result := make(compound, 8)
 	for {
 		tag, err := d.byte()
 		if err != nil {
@@ -150,7 +230,7 @@ func (d *nbtDecoder) compound(depth int) (compound, error) {
 		if tag == tagEnd {
 			return result, nil
 		}
-		name, err := d.string()
+		name, err := d.keyString()
 		if err != nil {
 			return nil, err
 		}
@@ -389,13 +469,13 @@ func writeNBTValue(buffer *bytes.Buffer, value any, depth int) error {
 		return writeCompound(buffer, field, depth)
 	case []int32:
 		buffer.Grow(4 + len(field)*4)
-		var scratch [256]byte
+		var scratch [1024]byte
 		binary.BigEndian.PutUint32(scratch[:4], uint32(len(field)))
 		buffer.Write(scratch[:4])
 		for i := 0; i < len(field); {
 			n := len(field) - i
-			if n > 64 {
-				n = 64
+			if n > 256 {
+				n = 256
 			}
 			for j := 0; j < n; j++ {
 				binary.BigEndian.PutUint32(scratch[j*4:j*4+4], uint32(field[i+j]))
@@ -405,13 +485,13 @@ func writeNBTValue(buffer *bytes.Buffer, value any, depth int) error {
 		}
 	case []int64:
 		buffer.Grow(4 + len(field)*8)
-		var scratch [256]byte
+		var scratch [1024]byte
 		binary.BigEndian.PutUint32(scratch[:4], uint32(len(field)))
 		buffer.Write(scratch[:4])
 		for i := 0; i < len(field); {
 			n := len(field) - i
-			if n > 32 {
-				n = 32
+			if n > 128 {
+				n = 128
 			}
 			for j := 0; j < n; j++ {
 				binary.BigEndian.PutUint64(scratch[j*8:j*8+8], uint64(field[i+j]))

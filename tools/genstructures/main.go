@@ -12,25 +12,35 @@ import (
 	"bytes"
 	"compress/gzip"
 	"flag"
-	"fmt"
 	"os"
 	"path"
-	"sort"
+	"slices"
+	"strconv"
 	"strings"
 )
+
+func fatal(msg string, err error) {
+	var buf [256]byte
+	out := append(buf[:0], msg...)
+	if err != nil {
+		out = append(out, err.Error()...)
+	}
+	out = append(out, '\n')
+	_, _ = os.Stderr.Write(out)
+	os.Exit(1)
+}
 
 func main() {
 	jarPath := flag.String("jar", "", "Minecraft 服务端（或客户端）jar 路径")
 	out := flag.String("out", "internal/world/vanilla/data/structures.tar.gz", "输出文件")
 	flag.Parse()
 	if *jarPath == "" {
-		fmt.Fprintln(os.Stderr, "缺少 -jar 参数")
+		_, _ = os.Stderr.WriteString("缺少 -jar 参数\n")
 		os.Exit(2)
 	}
 	reader, err := zip.OpenReader(*jarPath)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "打开 jar 失败: %v\n", err)
-		os.Exit(1)
+		fatal("打开 jar 失败: ", err)
 	}
 	defer reader.Close()
 	files := make(map[string]*zip.File, len(reader.File))
@@ -48,7 +58,7 @@ func main() {
 	pProcessorList := base + "worldgen/processor_list/"
 	pStructNBT := base + "structure/"
 	pLootTable := base + "loot_table/"
-	entries := make([]string, 0, 256)
+	entries := make([]string, 0, max(256, len(files)/2))
 	for name := range files {
 		if strings.HasPrefix(name, pStructure) ||
 			strings.HasPrefix(name, pStructureSet) ||
@@ -59,51 +69,53 @@ func main() {
 			entries = append(entries, name)
 		}
 	}
-	sort.Strings(entries)
+	slices.Sort(entries)
 	file, err := os.Create(*out)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "创建输出文件失败: %v\n", err)
-		os.Exit(1)
+		fatal("创建输出文件失败: ", err)
 	}
 	defer file.Close()
 	bufWriter := bufio.NewWriterSize(file, 64*1024)
 	gzipWriter := gzip.NewWriter(bufWriter)
 	tarWriter := tar.NewWriter(gzipWriter)
 	var readBuf bytes.Buffer
+	readBuf.Grow(64 * 1024)
 	count := 0
 	for _, name := range entries {
 		key := strings.TrimPrefix(name, base)
 		info := files[name]
 		raw, err := readZipFileInto(info, &readBuf)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "读取 %s 失败: %v\n", name, err)
-			os.Exit(1)
+			fatal("读取 "+name+" 失败: ", err)
 		}
 		header := tar.Header{Name: path.Clean(key), Mode: 0o644, Size: int64(len(raw)), Typeflag: tar.TypeReg}
 		if err := tarWriter.WriteHeader(&header); err != nil {
-			fmt.Fprintf(os.Stderr, "写入 tar 头失败: %v\n", err)
-			os.Exit(1)
+			fatal("写入 tar 头失败: ", err)
 		}
 		if _, err := tarWriter.Write(raw); err != nil {
-			fmt.Fprintf(os.Stderr, "写入 %s 失败: %v\n", name, err)
-			os.Exit(1)
+			fatal("写入 "+name+" 失败: ", err)
 		}
 		count++
 	}
 	if err := tarWriter.Close(); err != nil {
-		fmt.Fprintf(os.Stderr, "关闭 tar 失败: %v\n", err)
-		os.Exit(1)
+		fatal("关闭 tar 失败: ", err)
 	}
 	if err := gzipWriter.Close(); err != nil {
-		fmt.Fprintf(os.Stderr, "关闭 gzip 失败: %v\n", err)
-		os.Exit(1)
+		fatal("关闭 gzip 失败: ", err)
 	}
 	if err := bufWriter.Flush(); err != nil {
-		fmt.Fprintf(os.Stderr, "刷新输出文件失败: %v\n", err)
-		os.Exit(1)
+		fatal("刷新输出文件失败: ", err)
 	}
 	stat, _ := file.Stat()
-	fmt.Printf("完成：%s（%d 个文件，%d 字节）\n", *out, count, stat.Size())
+	var msg [256]byte
+	line := append(msg[:0], "完成："...)
+	line = append(line, *out...)
+	line = append(line, "（"...)
+	line = strconv.AppendInt(line, int64(count), 10)
+	line = append(line, " 个文件，"...)
+	line = strconv.AppendInt(line, stat.Size(), 10)
+	line = append(line, " 字节）\n"...)
+	_, _ = os.Stdout.Write(line)
 }
 
 func readZipFileInto(file *zip.File, buf *bytes.Buffer) ([]byte, error) {

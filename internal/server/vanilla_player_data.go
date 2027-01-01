@@ -6,6 +6,7 @@ package server
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -13,7 +14,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 )
@@ -91,9 +92,13 @@ func readVanillaPlayerStats(worldDir string, uuid [16]byte) ([]storedStat, error
 	if err := json.Unmarshal(content, &file); err != nil {
 		return nil, fmt.Errorf("解析 %s：%w", path, err)
 	}
-	var out []storedStat
+	total := 0
+	for _, entries := range file.Stats {
+		total += len(entries)
+	}
+	out := make([]storedStat, 0, total)
 	for rawCategory, entries := range file.Stats {
-		categoryName := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(rawCategory)), "minecraft:")
+		categoryName := strings.TrimPrefix(r1102ToLowerASCII(strings.TrimSpace(rawCategory)), "minecraft:")
 		category, ok := statCategoryID(categoryName)
 		if !ok {
 			continue
@@ -102,7 +107,7 @@ func readVanillaPlayerStats(worldDir string, uuid [16]byte) ([]storedStat, error
 			if value <= 0 {
 				continue
 			}
-			name := vanillaNamespaced(strings.ToLower(strings.TrimSpace(rawName)))
+			name := vanillaNamespaced(r1102ToLowerASCII(strings.TrimSpace(rawName)))
 			if _, ok := statRegistryID(category, name); !ok {
 				continue
 			}
@@ -128,11 +133,11 @@ func writeVanillaPlayerStats(worldDir string, uuid [16]byte, records []storedSta
 		if record.Value <= 0 {
 			continue
 		}
-		categoryName := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(record.Category)), "minecraft:")
+		categoryName := strings.TrimPrefix(r1102ToLowerASCII(strings.TrimSpace(record.Category)), "minecraft:")
 		if _, ok := statCategoryID(categoryName); !ok {
 			continue
 		}
-		name := vanillaNamespaced(strings.ToLower(strings.TrimSpace(record.Stat)))
+		name := vanillaNamespaced(r1102ToLowerASCII(strings.TrimSpace(record.Stat)))
 		if name == "" {
 			continue
 		}
@@ -196,10 +201,10 @@ func readVanillaPlayerAdvancements(worldDir string, uuid [16]byte) ([]advancemen
 		if len(criteria) == 0 {
 			continue
 		}
-		sort.Strings(criteria)
+		slices.Sort(criteria)
 		out = append(out, advancementProgressRecord{ID: id, Criteria: criteria})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	slices.SortFunc(out, func(a, b advancementProgressRecord) int { return cmp.Compare(a.ID, b.ID) })
 	return out, nil
 }
 
@@ -208,7 +213,7 @@ func readVanillaPlayerAdvancements(worldDir string, uuid [16]byte) ([]advancemen
 // null/空字符串视为未完成。
 func vanillaCriterionCompleted(raw json.RawMessage) bool {
 	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+	if len(trimmed) == 0 || string(trimmed) == "null" {
 		return false
 	}
 	if trimmed[0] == '"' {
@@ -227,7 +232,7 @@ func vanillaCriterionCompleted(raw json.RawMessage) bool {
 	}
 	for _, value := range object {
 		val := bytes.TrimSpace(value)
-		if len(val) != 0 && !bytes.Equal(val, []byte("null")) {
+		if len(val) != 0 && string(val) != "null" {
 			return true
 		}
 	}
@@ -296,11 +301,11 @@ func (s *Server) loadVanillaPlayerExtras(uuid [16]byte) ([]storedStat, []advance
 
 // sortStoredStats 按类别、统计名排序，保证输出确定。
 func sortStoredStats(records []storedStat) {
-	sort.Slice(records, func(i, j int) bool {
-		if records[i].Category != records[j].Category {
-			return records[i].Category < records[j].Category
+	slices.SortFunc(records, func(a, b storedStat) int {
+		if c := cmp.Compare(a.Category, b.Category); c != 0 {
+			return c
 		}
-		return records[i].Stat < records[j].Stat
+		return cmp.Compare(a.Stat, b.Stat)
 	})
 }
 

@@ -5,10 +5,10 @@
 package server
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -26,7 +26,7 @@ func (s *Server) handleDataMutation(player *session, source commandSource, field
 	if len(fields) < 2 {
 		return false
 	}
-	action := strings.ToLower(fields[0])
+	action := r1101LowerASCII(fields[0])
 	if action != "merge" && action != "modify" && action != "remove" {
 		return false
 	}
@@ -94,7 +94,7 @@ func (s *Server) handleDataMutation(player *session, source commandSource, field
 			player.tryWrite(protocol.EncodeSystemChat("用法：/data modify entity <目标> <路径> <set|append|prepend|merge|insert> ..."))
 			return true
 		}
-		operation := strings.ToLower(fields[4])
+		operation := r1101LowerASCII(fields[4])
 		insertIndex := -1
 		valueIndex := 5
 		switch operation {
@@ -155,12 +155,11 @@ func orderedCommandEntityFields(values map[string]string) []string {
 			return 2
 		}
 	}
-	sort.SliceStable(keys, func(i, j int) bool {
-		left, right := priority(keys[i]), priority(keys[j])
-		if left != right {
-			return left < right
+	slices.SortStableFunc(keys, func(a, b string) int {
+		if c := cmp.Compare(priority(a), priority(b)); c != 0 {
+			return c
 		}
-		return keys[i] < keys[j]
+		return cmp.Compare(a, b)
 	})
 	return keys
 }
@@ -251,7 +250,7 @@ func (s *Server) handleDataBlockMutation(player *session, source commandSource, 
 			player.tryWrite(protocol.EncodeSystemChat("用法：/data modify block <x> <y> <z> <路径> <set|append|prepend|merge|insert> ..."))
 			return true
 		}
-		operation := strings.ToLower(fields[6])
+		operation := r1101LowerASCII(fields[6])
 		insertIndex := -1
 		valueIndex := 7
 		switch operation {
@@ -319,7 +318,7 @@ applied:
 // 嵌套字段修改；返回 handled=false 时交给普通方块实体路径。
 func applyCommandSignFieldPath(s *Server, table *signEditTable, key signEditKey,
 	entity *world.BlockEntity, path, value, action string, insertIndex int) (bool, error) {
-	lower := strings.ToLower(strings.TrimSpace(path))
+	lower := r1101LowerTrimASCII(path)
 	if !strings.HasPrefix(lower, "front_text") && !strings.HasPrefix(lower, "back_text") {
 		return false, nil
 	}
@@ -334,11 +333,11 @@ func applyCommandSignFieldPath(s *Server, table *signEditTable, key signEditKey,
 // applyCommandSignField 应用告示牌一侧文本/样式字段：
 // front_text|back_text、.messages、.filtered_messages、.color、.glowing/has_glowing_text。
 func applyCommandSignField(state *signState, entity *world.BlockEntity, path, value, action string, insertIndex int) (bool, error) {
-	lower := strings.ToLower(strings.TrimSpace(path))
-	parts := strings.SplitN(lower, ".", 2)
+	lower := r1101LowerTrimASCII(path)
+	head, rest, hasDot := strings.Cut(lower, ".")
 	var lines, filtered *[4]string
 	var meta *signTextMeta
-	switch parts[0] {
+	switch head {
 	case "front_text":
 		lines, filtered, meta = &entity.FrontText, &state.frontFiltered, &state.front
 	case "back_text":
@@ -346,9 +345,8 @@ func applyCommandSignField(state *signState, entity *world.BlockEntity, path, va
 	default:
 		return false, nil
 	}
-	rest := ""
-	if len(parts) == 2 {
-		rest = strings.TrimSpace(parts[1])
+	if hasDot {
+		rest = r1101TrimSpaceASCII(rest)
 	}
 	switch rest {
 	case "":
@@ -359,11 +357,11 @@ func applyCommandSignField(state *signState, entity *world.BlockEntity, path, va
 			return true, nil
 		}
 		if action != "set" && action != "merge" {
-			return true, fmt.Errorf("%s 只支持 set/merge/remove 操作", parts[0])
+			return true, fmt.Errorf("%s 只支持 set/merge/remove 操作", head)
 		}
-		fields, err := parseSimpleSNBT(strings.TrimSpace(value))
+		fields, err := parseSimpleSNBT(r1101TrimSpaceASCII(value))
 		if err != nil {
-			return true, fmt.Errorf("%s 无效：%w", parts[0], err)
+			return true, fmt.Errorf("%s 无效：%w", head, err)
 		}
 		if _, ok := snbtField(fields, "messages"); ok {
 			parsed, err := parseCommandSignText(value)
@@ -406,7 +404,7 @@ func applyCommandSignField(state *signState, entity *world.BlockEntity, path, va
 			return true, nil
 		}
 		if action != "set" && action != "merge" {
-			return true, fmt.Errorf("%s.messages 只支持 set/merge/remove 操作", parts[0])
+			return true, fmt.Errorf("%s.messages 只支持 set/merge/remove 操作", head)
 		}
 		parsed, err := parseCommandSignText("{messages:" + value + "}")
 		if err != nil {
@@ -420,7 +418,7 @@ func applyCommandSignField(state *signState, entity *world.BlockEntity, path, va
 			return true, nil
 		}
 		if action != "set" && action != "merge" {
-			return true, fmt.Errorf("%s.filtered_messages 只支持 set/merge/remove 操作", parts[0])
+			return true, fmt.Errorf("%s.filtered_messages 只支持 set/merge/remove 操作", head)
 		}
 		parsed, err := parseCommandSignComponentText("{messages:" + value + "}")
 		if err != nil {
@@ -468,7 +466,7 @@ func (s *Server) commandDataModifySource(player *session, source commandSource, 
 	if len(fields) < 3 || !strings.EqualFold(fields[0], "from") {
 		return "", fmt.Errorf("用法：from entity <来源> <路径> | from block <x> <y> <z> <路径> | from storage <id> [路径]")
 	}
-	switch strings.ToLower(fields[1]) {
+	switch r1101LowerASCII(fields[1]) {
 	case "storage":
 		if len(fields) < 3 || len(fields) > 4 {
 			return "", fmt.Errorf("用法：from storage <id> [路径]")
@@ -479,7 +477,7 @@ func (s *Server) commandDataModifySource(player *session, source commandSource, 
 		}
 		return s.storageValueSNBTForModify(fields[2], path)
 	case "entity":
-		if len(fields) != 4 || strings.TrimSpace(fields[3]) == "" {
+		if len(fields) != 4 || r1101TrimSpaceASCII(fields[3]) == "" {
 			return "", fmt.Errorf("用法：from entity <来源> <路径>")
 		}
 		entities, err := s.resolveCommandEntitiesFrom(player, source, fields[2])
@@ -495,7 +493,7 @@ func (s *Server) commandDataModifySource(player *session, source commandSource, 
 		}
 		return value, nil
 	case "block":
-		if len(fields) != 6 || strings.TrimSpace(fields[5]) == "" {
+		if len(fields) != 6 || r1101TrimSpaceASCII(fields[5]) == "" {
 			return "", fmt.Errorf("用法：from block <x> <y> <z> <路径>")
 		}
 		x, y, z, err := commandBlockPositionFrom(source, fields[2], fields[3], fields[4])
@@ -538,7 +536,7 @@ func applyBlockEntityFieldAt(entity *world.BlockEntity, path, value, action stri
 	if err != nil {
 		return err
 	}
-	switch strings.ToLower(key) {
+	switch r1101LowerASCII(key) {
 	case "items":
 		if rest != "" {
 			if index < 0 {
@@ -563,7 +561,7 @@ func applyBlockEntityFieldAt(entity *world.BlockEntity, path, value, action stri
 		if index >= 0 || rest != "" {
 			return fmt.Errorf("LootTable 不支持嵌套路径：%s", path)
 		}
-		value = strings.Trim(strings.TrimSpace(value), `"'`)
+		value = r1101TrimQuotesASCII(value)
 		if action == "append" || action == "merge" {
 			return fmt.Errorf("LootTable 不支持 %s 操作", action)
 		}
@@ -602,7 +600,7 @@ func applyBlockEntityFieldAt(entity *world.BlockEntity, path, value, action stri
 		if err != nil {
 			return fmt.Errorf("%s 无效：%s", key, value)
 		}
-		switch strings.ToLower(key) {
+		switch r1101LowerASCII(key) {
 		case "trackoutput":
 			entity.TrackOutput = parsed
 		case "powered":
@@ -654,7 +652,7 @@ func applyBlockEntityFieldAt(entity *world.BlockEntity, path, value, action stri
 		if rest != "" {
 			return fmt.Errorf("%s 不支持嵌套路径：%s", key, path)
 		}
-		if strings.TrimSpace(value) == "{}" || strings.TrimSpace(value) == "" {
+		if r1101TrimSpaceASCII(value) == "{}" || r1101TrimSpaceASCII(value) == "" {
 			if len(entity.Items) > 0 {
 				entity.Items[0] = world.ContainerItem{}
 			}
@@ -703,7 +701,7 @@ func applyBlockEntityFieldAt(entity *world.BlockEntity, path, value, action stri
 			if action != "set" {
 				return fmt.Errorf("bees 子字段只支持 set 操作")
 			}
-			switch strings.ToLower(strings.TrimSpace(rest)) {
+			switch r1101LowerTrimASCII(rest) {
 			case "ticks_in_hive":
 				parsed, err := parseCommandInt32(value)
 				if err != nil || parsed < 0 {
@@ -840,7 +838,7 @@ func applyBlockEntityFieldAt(entity *world.BlockEntity, path, value, action stri
 		if index >= 0 {
 			return fmt.Errorf("SpawnData 不支持列表下标：%s", path)
 		}
-		switch strings.ToLower(strings.TrimSpace(rest)) {
+		switch r1101LowerTrimASCII(rest) {
 		case "":
 			fields, err := parseSimpleSNBT(value)
 			if err != nil {
@@ -858,7 +856,7 @@ func applyBlockEntityFieldAt(entity *world.BlockEntity, path, value, action stri
 			if !ok {
 				return fmt.Errorf("SpawnData.entity 缺少 id 字段")
 			}
-			id := strings.Trim(strings.TrimSpace(idRaw), `"'`)
+			id := r1101TrimQuotesASCII(idRaw)
 			if id == "" {
 				return fmt.Errorf("SpawnData.entity.id 不能为空")
 			}
@@ -875,7 +873,7 @@ func applyBlockEntityFieldAt(entity *world.BlockEntity, path, value, action stri
 			if !ok {
 				return fmt.Errorf("SpawnData.entity 缺少 id 字段")
 			}
-			id := strings.Trim(strings.TrimSpace(idRaw), `"'`)
+			id := r1101TrimQuotesASCII(idRaw)
 			if id == "" {
 				return fmt.Errorf("SpawnData.entity.id 不能为空")
 			}
@@ -884,7 +882,7 @@ func applyBlockEntityFieldAt(entity *world.BlockEntity, path, value, action stri
 			}
 			entity.SpawnerEntity = id
 		case "entity.id":
-			id := strings.Trim(strings.TrimSpace(value), `"'`)
+			id := r1101TrimQuotesASCII(value)
 			if id == "" {
 				return fmt.Errorf("SpawnData.entity.id 不能为空")
 			}
@@ -926,7 +924,7 @@ func lookupSNBTFieldFold(fields map[string]string, name string) (string, bool) {
 }
 
 func parseCommandBlockPos(value string) ([3]int, error) {
-	trimmed := strings.TrimSpace(value)
+	trimmed := r1101TrimSpaceASCII(value)
 	if strings.HasPrefix(trimmed, "[") {
 		nums, err := parseCommandIntArray(trimmed)
 		if err != nil || len(nums) != 3 {
@@ -965,21 +963,21 @@ func parseCommandBlockPos(value string) ([3]int, error) {
 }
 
 func parseCommandIntArray(value string) ([]int32, error) {
-	value = strings.TrimSpace(value)
+	value = r1101TrimSpaceASCII(value)
 	if strings.HasPrefix(value, "[I;") {
 		value = "[" + value[3:]
 	}
 	if len(value) < 2 || value[0] != '[' || value[len(value)-1] != ']' {
 		return nil, fmt.Errorf("数值列表无效：%s", value)
 	}
-	body := strings.TrimSpace(value[1 : len(value)-1])
+	body := r1101TrimSpaceASCII(value[1 : len(value)-1])
 	if body == "" {
 		return nil, nil
 	}
 	parts := splitTopLevel(body, ',')
 	out := make([]int32, 0, len(parts))
 	for _, part := range parts {
-		parsed, err := parseCommandInt32(strings.TrimSpace(part))
+		parsed, err := parseCommandInt32(r1101TrimSpaceASCII(part))
 		if err != nil {
 			return nil, fmt.Errorf("数值列表元素无效：%s", part)
 		}
@@ -989,11 +987,11 @@ func parseCommandIntArray(value string) ([]int32, error) {
 }
 
 func parseCommandItemList(value string, limit int) ([]int32, error) {
-	value = strings.TrimSpace(value)
+	value = r1101TrimSpaceASCII(value)
 	if len(value) < 2 || value[0] != '[' || value[len(value)-1] != ']' {
 		return nil, fmt.Errorf("物品列表无效：%s", value)
 	}
-	body := strings.TrimSpace(value[1 : len(value)-1])
+	body := r1101TrimSpaceASCII(value[1 : len(value)-1])
 	if body == "" {
 		return nil, nil
 	}
@@ -1003,7 +1001,7 @@ func parseCommandItemList(value string, limit int) ([]int32, error) {
 	}
 	out := make([]int32, 0, len(parts))
 	for _, part := range parts {
-		name := strings.Trim(strings.TrimSpace(part), `"'`)
+		name := r1101TrimQuotesASCII(part)
 		if name == "" || name == "minecraft:air" {
 			out = append(out, 0)
 			continue
@@ -1020,16 +1018,16 @@ func parseCommandItemList(value string, limit int) ([]int32, error) {
 // parseCommandBeeEntries 解析 bees 列表（每项为 compound）：
 // entity_data.id 可选且必须为 minecraft:bee，ticks_in_hive/min_ticks_in_hive 默认 0。
 func parseCommandBeeEntries(value string) ([]world.BeeEntry, error) {
-	value = strings.TrimSpace(value)
+	value = r1101TrimSpaceASCII(value)
 	if len(value) >= 2 && value[0] == '[' && value[len(value)-1] == ']' {
-		body := strings.TrimSpace(value[1 : len(value)-1])
+		body := r1101TrimSpaceASCII(value[1 : len(value)-1])
 		if body == "" {
 			return nil, nil
 		}
 		parts := splitTopLevel(body, ',')
 		entries := make([]world.BeeEntry, 0, len(parts))
 		for _, part := range parts {
-			fields, err := parseSimpleSNBT(strings.TrimSpace(part))
+			fields, err := parseSimpleSNBT(r1101TrimSpaceASCII(part))
 			if err != nil {
 				return nil, fmt.Errorf("bees 条目无效：%w", err)
 			}
@@ -1040,13 +1038,13 @@ func parseCommandBeeEntries(value string) ([]world.BeeEntry, error) {
 					return nil, fmt.Errorf("entity_data 无效：%w", err)
 				}
 				if rawID, ok := snbtField(data, "id"); ok {
-					id := strings.Trim(strings.TrimSpace(rawID), `"'`)
+					id := r1101TrimQuotesASCII(rawID)
 					if id != "" && id != "minecraft:bee" {
 						return nil, fmt.Errorf("bees 仅支持 minecraft:bee：%s", id)
 					}
 				}
 			} else if rawID, ok := snbtField(fields, "id"); ok {
-				id := strings.Trim(strings.TrimSpace(rawID), `"'`)
+				id := r1101TrimQuotesASCII(rawID)
 				if id != "" && id != "minecraft:bee" {
 					return nil, fmt.Errorf("bees 仅支持 minecraft:bee：%s", id)
 				}
@@ -1079,7 +1077,7 @@ func parseCommandBeeEntries(value string) ([]world.BeeEntry, error) {
 
 func parseCommandSignText(value string) ([4]string, error) {
 	var lines [4]string
-	fields, err := parseSimpleSNBT(strings.TrimSpace(value))
+	fields, err := parseSimpleSNBT(r1101TrimSpaceASCII(value))
 	if err != nil {
 		return lines, fmt.Errorf("告示牌文本无效：%w", err)
 	}
@@ -1087,11 +1085,11 @@ func parseCommandSignText(value string) ([4]string, error) {
 	if !ok {
 		return lines, nil
 	}
-	rawMessages = strings.TrimSpace(rawMessages)
+	rawMessages = r1101TrimSpaceASCII(rawMessages)
 	if len(rawMessages) < 2 || rawMessages[0] != '[' || rawMessages[len(rawMessages)-1] != ']' {
 		return lines, fmt.Errorf("messages 必须是列表")
 	}
-	body := strings.TrimSpace(rawMessages[1 : len(rawMessages)-1])
+	body := r1101TrimSpaceASCII(rawMessages[1 : len(rawMessages)-1])
 	if body == "" {
 		return lines, nil
 	}
@@ -1106,7 +1104,7 @@ func parseCommandSignText(value string) ([4]string, error) {
 // （例如 {"text":"safe","color":"red","bold":true}），纯文本仍按字符串解包。
 func parseCommandSignComponentText(value string) ([4]string, error) {
 	var lines [4]string
-	fields, err := parseSimpleSNBT(strings.TrimSpace(value))
+	fields, err := parseSimpleSNBT(r1101TrimSpaceASCII(value))
 	if err != nil {
 		return lines, fmt.Errorf("告示牌文本无效：%w", err)
 	}
@@ -1114,27 +1112,27 @@ func parseCommandSignComponentText(value string) ([4]string, error) {
 	if !ok {
 		return lines, nil
 	}
-	rawMessages = strings.TrimSpace(rawMessages)
+	rawMessages = r1101TrimSpaceASCII(rawMessages)
 	if len(rawMessages) < 2 || rawMessages[0] != '[' || rawMessages[len(rawMessages)-1] != ']' {
 		return lines, fmt.Errorf("messages 必须是列表")
 	}
-	body := strings.TrimSpace(rawMessages[1 : len(rawMessages)-1])
+	body := r1101TrimSpaceASCII(rawMessages[1 : len(rawMessages)-1])
 	if body == "" {
 		return lines, nil
 	}
 	parts := splitTopLevel(body, ',')
 	for i := 0; i < len(parts) && i < len(lines); i++ {
-		item := strings.TrimSpace(parts[i])
+		item := r1101TrimSpaceASCII(parts[i])
 		if strings.HasPrefix(item, "{") && strings.HasSuffix(item, "}") {
 			lines[i] = item
 			continue
 		}
-		if unquoted, err := strconv.Unquote(item); err == nil && strings.HasPrefix(strings.TrimSpace(unquoted), "{") {
-			lines[i] = strings.TrimSpace(unquoted)
+		if unquoted, err := strconv.Unquote(item); err == nil && strings.HasPrefix(r1101TrimSpaceASCII(unquoted), "{") {
+			lines[i] = r1101TrimSpaceASCII(unquoted)
 			continue
 		}
 		if len(item) >= 2 && item[0] == '\'' && item[len(item)-1] == '\'' {
-			inner := strings.TrimSpace(item[1 : len(item)-1])
+			inner := r1101TrimSpaceASCII(item[1 : len(item)-1])
 			if strings.HasPrefix(inner, "{") && strings.HasSuffix(inner, "}") {
 				lines[i] = inner
 				continue
@@ -1296,7 +1294,7 @@ func applyBlockEntityItemEntry(entity *world.BlockEntity, index int, value, acti
 		for key := range fields {
 			keys = append(keys, key)
 		}
-		sort.Strings(keys)
+		slices.Sort(keys)
 		for _, key := range keys {
 			if strings.EqualFold(key, "Slot") {
 				continue
@@ -1328,7 +1326,7 @@ func setBlockEntityItemField(entity *world.BlockEntity, index int, field, value,
 	if index < 0 || index >= len(entity.Items) {
 		return fmt.Errorf("Items 下标超出范围：%d（有效范围 0–%d）", index, len(entity.Items)-1)
 	}
-	switch strings.ToLower(strings.TrimSpace(field)) {
+	switch r1101LowerTrimASCII(field) {
 	case "count":
 		parsed, err := parseCommandInt32(value)
 		if err != nil || parsed < 0 {
@@ -1336,7 +1334,7 @@ func setBlockEntityItemField(entity *world.BlockEntity, index int, field, value,
 		}
 		entity.Items[index].Count = parsed
 	case "id":
-		_, name, ok := resolveItemName(strings.Trim(strings.TrimSpace(value), `"'`))
+		_, name, ok := resolveItemName(r1101TrimQuotesASCII(value))
 		if !ok {
 			return fmt.Errorf("items 物品无效：%s", value)
 		}
@@ -1352,7 +1350,7 @@ func setBlockEntityItemField(entity *world.BlockEntity, index int, field, value,
 		}
 		entity.Items[index].Damage = parsed
 	case "custom_name", "customname":
-		text := strings.Trim(strings.TrimSpace(value), `"'`)
+		text := r1101TrimQuotesASCII(value)
 		if len(text) > 256 {
 			return fmt.Errorf("items 自定义名称过长")
 		}
@@ -1377,7 +1375,7 @@ func setBlockEntityItemField(entity *world.BlockEntity, index int, field, value,
 		entity.Items[index] = containerItemFromStack(stack)
 	case "potion_contents":
 		stack := stackFromContainer(entity.Items[index])
-		applySNBTItemComponents(&stack, "{minecraft:potion_contents:"+strings.TrimSpace(value)+"}")
+		applySNBTItemComponents(&stack, "{minecraft:potion_contents:"+r1101TrimSpaceASCII(value)+"}")
 		entity.Items[index] = containerItemFromStack(stack)
 	case "slot":
 		parsed, err := parseCommandInt32(value)
@@ -1414,13 +1412,13 @@ func removeBlockEntityField(entity *world.BlockEntity, path string) error {
 	if err != nil {
 		return err
 	}
-	switch strings.ToLower(key) {
+	switch r1101LowerASCII(key) {
 	case "items":
 		if rest != "" {
 			if index < 0 || index >= len(entity.Items) {
 				return fmt.Errorf("Items 下标超出范围：%d（有效范围 0–%d）", index, len(entity.Items)-1)
 			}
-			switch strings.ToLower(strings.TrimSpace(rest)) {
+			switch r1101LowerTrimASCII(rest) {
 			case "count":
 				entity.Items[index].Count = 0
 			case "damage":
@@ -1515,7 +1513,7 @@ func removeBlockEntityField(entity *world.BlockEntity, path string) error {
 			if index < 0 || index >= len(entity.Bees) {
 				return fmt.Errorf("bees 下标超出范围：%d", index)
 			}
-			switch strings.ToLower(strings.TrimSpace(rest)) {
+			switch r1101LowerTrimASCII(rest) {
 			case "ticks_in_hive":
 				entity.Bees[index].TicksInHive = 0
 			case "min_ticks_in_hive":
@@ -1580,7 +1578,7 @@ func removeBlockEntityField(entity *world.BlockEntity, path string) error {
 		entity.GatewayExit = [3]int{}
 		return nil
 	case "trackoutput", "powered", "auto":
-		switch strings.ToLower(key) {
+		switch r1101LowerASCII(key) {
 		case "trackoutput":
 			entity.TrackOutput = false
 		case "powered":
@@ -1601,7 +1599,7 @@ type commandContainerItem struct {
 }
 
 func parseCommandContainerItems(value string) ([]commandContainerItem, error) {
-	value = strings.TrimSpace(value)
+	value = r1101TrimSpaceASCII(value)
 	// /data modify ... append/merge 的值可以是单个 Compound，也可以是 List。
 	if len(value) >= 2 && value[0] == '{' && value[len(value)-1] == '}' {
 		value = "[" + value + "]"
@@ -1609,7 +1607,7 @@ func parseCommandContainerItems(value string) ([]commandContainerItem, error) {
 	if len(value) < 2 || value[0] != '[' || value[len(value)-1] != ']' {
 		return nil, fmt.Errorf("items 必须是列表")
 	}
-	body := strings.TrimSpace(value[1 : len(value)-1])
+	body := r1101TrimSpaceASCII(value[1 : len(value)-1])
 	if body == "" {
 		return nil, nil
 	}
@@ -1631,7 +1629,7 @@ func parseCommandContainerItems(value string) ([]commandContainerItem, error) {
 			}
 			slot = number
 		}
-		idText := strings.Trim(strings.TrimSpace(snbtFieldValue(fields, "id")), `"'`)
+		idText := strings.Trim(r1101TrimSpaceASCII(snbtFieldValue(fields, "id")), `"'`)
 		if _, err := registry.ItemID(idText); err != nil {
 			return nil, fmt.Errorf("items 物品无效：%s", idText)
 		}
@@ -1667,7 +1665,7 @@ func parseCommandContainerItems(value string) ([]commandContainerItem, error) {
 }
 
 func parseCommandInt(value string) (int, error) {
-	value = strings.TrimSpace(value)
+	value = r1101TrimSpaceASCII(value)
 	value = strings.TrimSuffix(strings.TrimSuffix(value, "b"), "s")
 	parsed, err := strconv.ParseInt(value, 10, 32)
 	if err != nil {
@@ -1678,11 +1676,11 @@ func parseCommandInt(value string) (int, error) {
 
 // parseSimpleSNBT 解析无空格/无嵌套对象的简化 SNBT 复合值。
 func parseSimpleSNBT(raw string) (map[string]string, error) {
-	raw = strings.TrimSpace(raw)
+	raw = r1101TrimSpaceASCII(raw)
 	if len(raw) < 2 || raw[0] != '{' || raw[len(raw)-1] != '}' {
 		return nil, fmt.Errorf("NBT 必须是复合值")
 	}
-	body := strings.TrimSpace(raw[1 : len(raw)-1])
+	body := r1101TrimSpaceASCII(raw[1 : len(raw)-1])
 	if body == "" {
 		return make(map[string]string), nil
 	}
@@ -1693,8 +1691,8 @@ func parseSimpleSNBT(raw string) (map[string]string, error) {
 		if colon < 0 {
 			return nil, fmt.Errorf("NBT 字段无效：%s", field)
 		}
-		key := strings.Trim(strings.TrimSpace(field[:colon]), `"'`)
-		value := strings.TrimSpace(field[colon+1:])
+		key := r1101TrimQuotesASCII(field[:colon])
+		value := r1101TrimSpaceASCII(field[colon+1:])
 		result[key] = value
 	}
 	return result, nil
@@ -1782,28 +1780,28 @@ func splitTopLevel(body string, separator byte) []string {
 			depth--
 		case separator:
 			if depth == 0 {
-				parts = append(parts, strings.TrimSpace(body[start:i]))
+				parts = append(parts, r1101TrimSpaceASCII(body[start:i]))
 				start = i + 1
 			}
 		}
 	}
-	parts = append(parts, strings.TrimSpace(body[start:]))
+	parts = append(parts, r1101TrimSpaceASCII(body[start:]))
 	return parts
 }
 
 func parseTagValue(value string) []string {
-	value = strings.TrimSpace(value)
+	value = r1101TrimSpaceASCII(value)
 	if len(value) < 2 || value[0] != '[' || value[len(value)-1] != ']' {
 		return nil
 	}
-	body := strings.TrimSpace(value[1 : len(value)-1])
+	body := r1101TrimSpaceASCII(value[1 : len(value)-1])
 	if body == "" {
 		return []string{}
 	}
 	parts := splitTopLevel(body, ',')
 	tags := make([]string, 0, len(parts))
 	for _, part := range parts {
-		tag := strings.Trim(strings.TrimSpace(part), `"'`)
+		tag := r1101TrimQuotesASCII(part)
 		if tag != "" {
 			tags = append(tags, tag)
 		}
@@ -1818,7 +1816,7 @@ func (s *Server) setCommandEntityIndexedField(entity commandEntity, path, value,
 	if err != nil {
 		return err
 	}
-	switch strings.ToLower(key) {
+	switch r1101LowerASCII(key) {
 	case "pos":
 		if rest != "" || index < 0 || index > 2 {
 			return fmt.Errorf("Pos 路径下标无效：%s", path)
@@ -1870,7 +1868,7 @@ func (s *Server) setCommandEntityIndexedField(entity commandEntity, path, value,
 
 // parseCommandFloatComponent 解析单个浮点分量（Pos[i]/Rotation[i]）。
 func parseCommandFloatComponent(value string) (float64, error) {
-	value = strings.TrimSpace(value)
+	value = r1101TrimSpaceASCII(value)
 	if len(value) > 0 {
 		switch value[len(value)-1] {
 		case 'd', 'D', 'f', 'F':
@@ -1988,7 +1986,7 @@ func (s *Server) setCommandPlayerInventoryPath(player *session, index int, rest,
 			for key := range fields {
 				keys = append(keys, key)
 			}
-			sort.Strings(keys)
+			slices.Sort(keys)
 			for _, key := range keys {
 				if strings.EqualFold(key, "Slot") {
 					continue
@@ -2016,7 +2014,7 @@ func (s *Server) setCommandPlayerInventoryField(player *session, slot int, field
 	if stack.IsEmpty() {
 		return fmt.Errorf("Inventory 槽位 %d 没有物品", slot)
 	}
-	switch strings.ToLower(strings.TrimSpace(field)) {
+	switch r1101LowerTrimASCII(field) {
 	case "count":
 		parsed, err := parseCommandInt32(value)
 		if err != nil || parsed < 0 {
@@ -2032,7 +2030,7 @@ func (s *Server) setCommandPlayerInventoryField(player *session, slot int, field
 		}
 		s.setCommandInventorySlot(player, slot, stack)
 	case "id":
-		_, name, ok := resolveItemName(strings.Trim(strings.TrimSpace(value), `"'`))
+		_, name, ok := resolveItemName(r1101TrimQuotesASCII(value))
 		if !ok {
 			return fmt.Errorf("Inventory 物品无效：%s", value)
 		}
@@ -2061,7 +2059,7 @@ func (s *Server) setCommandPlayerInventoryField(player *session, slot int, field
 		stack.Damage = parsed
 		s.setCommandInventorySlot(player, slot, stack)
 	case "custom_name", "customname":
-		text := strings.Trim(strings.TrimSpace(value), `"'`)
+		text := r1101TrimQuotesASCII(value)
 		if len(text) > 256 {
 			return fmt.Errorf("Inventory 自定义名称过长")
 		}
@@ -2085,7 +2083,7 @@ func (s *Server) removeCommandEntityIndexedField(entity commandEntity, path stri
 	if err != nil {
 		return err
 	}
-	switch strings.ToLower(key) {
+	switch r1101LowerASCII(key) {
 	case "inventory":
 		if entity.kind != commandEntityPlayer || entity.player == nil {
 			return fmt.Errorf("该实体没有 Inventory 字段")
@@ -2098,7 +2096,7 @@ func (s *Server) removeCommandEntityIndexedField(entity commandEntity, path stri
 			s.setCommandInventorySlot(entity.player, slots[index], item.Empty())
 			return nil
 		}
-		switch strings.ToLower(strings.TrimSpace(rest)) {
+		switch r1101LowerTrimASCII(rest) {
 		case "count":
 			s.setCommandInventorySlot(entity.player, slots[index], item.Empty())
 		case "damage":
@@ -2137,7 +2135,7 @@ func (s *Server) setCommandEntityField(entity commandEntity, key, value, action 
 }
 
 func (s *Server) setCommandEntityFieldAt(entity commandEntity, key, value, action string, insertIndex int) error {
-	normalizedKey := strings.ToLower(key)
+	normalizedKey := r1101LowerASCII(key)
 	if handled, err := s.setCommandExtraEntityField(entity, normalizedKey, value, action); handled {
 		return err
 	}
@@ -2294,7 +2292,7 @@ func (s *Server) setCommandEntityFieldAt(entity commandEntity, key, value, actio
 		current := append([]string(nil), entity.tags...)
 		next := parseTagValue(value)
 		if next == nil {
-			scalar := strings.Trim(strings.TrimSpace(value), `"'`)
+			scalar := r1101TrimQuotesASCII(value)
 			if scalar != "" {
 				next = []string{scalar}
 			}
@@ -2323,7 +2321,7 @@ func (s *Server) setCommandEntityFieldAt(entity commandEntity, key, value, actio
 		if entity.kind != commandEntityMob || entity.mob == nil {
 			return fmt.Errorf("该实体没有 CustomName 字段")
 		}
-		raw := strings.Trim(strings.TrimSpace(value), `"'`)
+		raw := r1101TrimQuotesASCII(value)
 		if len(raw) > 256 {
 			return fmt.Errorf("CustomName 过长")
 		}
@@ -2456,7 +2454,7 @@ func (s *Server) setPaintingCommandField(entity commandEntity, key, value, actio
 	}
 	switch key {
 	case "variant":
-		name := qualifyEntityName(strings.Trim(strings.TrimSpace(value), `"'`))
+		name := qualifyEntityName(r1101TrimQuotesASCII(value))
 		variant, ok := registry.SyncEntryID("minecraft:painting_variant", name)
 		if !ok {
 			s.entityMu.Unlock()
@@ -2477,7 +2475,7 @@ func (s *Server) setPaintingCommandField(entity commandEntity, key, value, actio
 		p.Variant = variant
 	case "facing":
 		direction := p.Direction
-		raw := strings.Trim(strings.TrimSpace(value), `"'`)
+		raw := r1101TrimQuotesASCII(value)
 		if parsed, err := strconv.Atoi(strings.TrimRight(raw, "bBsSlL")); err == nil {
 			if parsed < 2 || parsed > 5 {
 				s.entityMu.Unlock()
@@ -2485,7 +2483,7 @@ func (s *Server) setPaintingCommandField(entity commandEntity, key, value, actio
 			}
 			direction = byte(parsed)
 		} else {
-			switch strings.ToLower(raw) {
+			switch r1101LowerASCII(raw) {
 			case "north":
 				direction = 2
 			case "south":
@@ -2535,7 +2533,7 @@ func (s *Server) setMannequinCommandField(entity commandEntity, key, value, acti
 			m.MannequinLayers = parsed
 		}
 	case "main_hand":
-		switch strings.ToLower(strings.Trim(strings.TrimSpace(value), `"'`)) {
+		switch r1101LowerTrimQuotesASCII(value) {
 		case "left", "0", "0b":
 			m.MannequinMainHand = 0
 		case "right", "1", "1b":
@@ -2568,12 +2566,12 @@ func (s *Server) setMannequinCommandField(entity commandEntity, key, value, acti
 			m.MannequinHideDesc = parsed
 		}
 	case "description":
-		raw := strings.Trim(strings.TrimSpace(value), `"'`)
+		raw := r1101TrimQuotesASCII(value)
 		if len(raw) > maxDisplayTextJSONSize {
 			err = fmt.Errorf("description 组件过大")
 			break
 		}
-		if trimmed := strings.TrimSpace(raw); strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
+		if trimmed := r1101TrimSpaceASCII(raw); strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
 			if _, componentErr := encodeTellrawComponent(raw); componentErr != nil {
 				err = fmt.Errorf("description 组件无效：%w", componentErr)
 				break
@@ -2610,7 +2608,7 @@ func (s *Server) setMannequinCommandField(entity commandEntity, key, value, acti
 // 使用的可见层掩码。列表项是隐藏的 PlayerModelPart；数字形式沿用旧的
 // hidden 位掩码（bit=1 隐藏），两者都会取反成 DATA_PLAYER_MODE_CUSTOMISATION。
 func parseMannequinHiddenLayers(value string) (byte, error) {
-	value = strings.TrimSpace(value)
+	value = r1101TrimSpaceASCII(value)
 	if strings.HasPrefix(value, "[") {
 		layers := parseTagValue(value)
 		if layers == nil {
@@ -2618,7 +2616,7 @@ func parseMannequinHiddenLayers(value string) (byte, error) {
 		}
 		hidden := byte(0)
 		for _, layer := range layers {
-			switch strings.ToLower(strings.TrimSpace(layer)) {
+			switch r1101LowerTrimASCII(layer) {
 			case "cape":
 				hidden |= 1
 			case "jacket":
@@ -2649,7 +2647,7 @@ func parseMannequinHiddenLayers(value string) (byte, error) {
 // mobEquipmentSlot 把 LivingEntity equipment compound 的槽位名映射为
 // 协议装备槽。
 func mobEquipmentSlot(key string) (int, bool) {
-	key = strings.ToLower(strings.Trim(strings.TrimSpace(key), `"'`))
+	key = r1101LowerTrimQuotesASCII(key)
 	for slot, name := range mobEquipmentSlotNames {
 		if name == key {
 			return slot, true
@@ -2661,7 +2659,7 @@ func mobEquipmentSlot(key string) (int, bool) {
 // parseMobEquipmentStack 解析 equipment 单个槽位的物品 compound。
 // 空复合值或 minecraft:air 表示清空该槽。
 func parseMobEquipmentStack(value string) (item.Stack, error) {
-	raw := strings.Trim(strings.TrimSpace(value), `"'`)
+	raw := r1101TrimQuotesASCII(value)
 	if raw == "" || raw == "{}" {
 		return item.Empty(), nil
 	}
@@ -2669,7 +2667,7 @@ func parseMobEquipmentStack(value string) (item.Stack, error) {
 	if err != nil {
 		return item.Empty(), fmt.Errorf("equipment 物品无效：%w", err)
 	}
-	id := strings.Trim(strings.TrimSpace(snbtFieldValue(fields, "id")), `"'`)
+	id := strings.Trim(r1101TrimSpaceASCII(snbtFieldValue(fields, "id")), `"'`)
 	if id == "" || id == "minecraft:air" {
 		return item.Empty(), nil
 	}
@@ -2719,7 +2717,7 @@ func applySNBTItemComponents(stack *item.Stack, raw string) {
 		return
 	}
 	for key, value := range fields {
-		name := strings.Trim(strings.ToLower(strings.TrimSpace(key)), `"'`)
+		name := r1101LowerTrimQuotesASCII(key)
 		switch name {
 		case "minecraft:custom_name", "custom_name":
 			stack.CustomName = parseSNBTItemText(value)
@@ -2737,7 +2735,7 @@ func applySNBTItemComponents(stack *item.Stack, raw string) {
 			applySNBTItemTrim(stack, value)
 		case "minecraft:potion_contents", "potion_contents":
 			if f, err := parseSimpleSNBT(value); err == nil {
-				if potion := strings.Trim(strings.TrimSpace(snbtFieldValue(f, "potion")), `"'`); potion != "" {
+				if potion := strings.Trim(r1101TrimSpaceASCII(snbtFieldValue(f, "potion")), `"'`); potion != "" {
 					if id, ok := registry.PotionIDByName(potion); ok {
 						stack.PotionID = id
 					}
@@ -2772,9 +2770,9 @@ func applySNBTItemFireworks(stack *item.Stack, value string) {
 		rawExplosions, ok = snbtField(fields, "Explosions")
 	}
 	if ok {
-		raw := strings.TrimSpace(rawExplosions)
+		raw := r1101TrimSpaceASCII(rawExplosions)
 		if len(raw) >= 2 && raw[0] == '[' && raw[len(raw)-1] == ']' {
-			body := strings.TrimSpace(raw[1 : len(raw)-1])
+			body := r1101TrimSpaceASCII(raw[1 : len(raw)-1])
 			if body != "" {
 				for _, part := range splitTopLevel(body, ',') {
 					if explosion, ok := parseSNBTFireworkExplosion(part); ok {
@@ -2789,14 +2787,14 @@ func applySNBTItemFireworks(stack *item.Stack, value string) {
 }
 
 func parseSNBTFireworkExplosion(raw string) (item.FireworkExplosion, bool) {
-	fields, err := parseSimpleSNBT(strings.TrimSpace(raw))
+	fields, err := parseSimpleSNBT(r1101TrimSpaceASCII(raw))
 	if err != nil {
 		return item.FireworkExplosion{}, false
 	}
 	explosion := item.FireworkExplosion{}
 	if value, ok := snbtField(fields, "shape"); ok {
-		trimmed := strings.Trim(strings.TrimSpace(value), `"'`)
-		switch strings.TrimPrefix(strings.ToLower(trimmed), "minecraft:") {
+		trimmed := r1101TrimQuotesASCII(value)
+		switch strings.TrimPrefix(r1101LowerASCII(trimmed), "minecraft:") {
 		case "small_ball":
 			explosion.Shape = 0
 		case "large_ball":
@@ -2839,18 +2837,18 @@ func parseSNBTFireworkExplosion(raw string) (item.FireworkExplosion, bool) {
 }
 
 func parseSNBTInt32List(raw string) []int32 {
-	raw = strings.TrimSpace(raw)
+	raw = r1101TrimSpaceASCII(raw)
 	if len(raw) < 2 || raw[0] != '[' || raw[len(raw)-1] != ']' {
 		return nil
 	}
-	body := strings.TrimSpace(raw[1 : len(raw)-1])
+	body := r1101TrimSpaceASCII(raw[1 : len(raw)-1])
 	if body == "" {
 		return nil
 	}
 	parts := splitTopLevel(body, ',')
 	out := make([]int32, 0, len(parts))
 	for _, part := range parts {
-		parsed, err := parseCommandInt32(strings.TrimSpace(part))
+		parsed, err := parseCommandInt32(r1101TrimSpaceASCII(part))
 		if err != nil || parsed < 0 || parsed > 0xFFFFFF {
 			continue
 		}
@@ -2860,11 +2858,11 @@ func parseSNBTInt32List(raw string) []int32 {
 }
 
 func parseSNBTItemText(value string) string {
-	value = strings.TrimSpace(value)
+	value = r1101TrimSpaceASCII(value)
 	if strings.HasPrefix(value, "{") {
 		if fields, err := parseSimpleSNBT(value); err == nil {
 			if text, ok := snbtField(fields, "text"); ok {
-				return strings.Trim(strings.TrimSpace(text), `"'`)
+				return r1101TrimQuotesASCII(text)
 			}
 		}
 	}
@@ -2872,14 +2870,14 @@ func parseSNBTItemText(value string) string {
 	// 兼容旧 JSON 文本组件 {"text":"Name"} 或纯字符串。
 	if strings.HasPrefix(value, "{\"text\":") {
 		if trimmed := strings.TrimSuffix(strings.TrimPrefix(value, "{\"text\":"), "}"); trimmed != "" {
-			return strings.Trim(strings.TrimSpace(trimmed), `"'`)
+			return r1101TrimQuotesASCII(trimmed)
 		}
 	}
 	return value
 }
 
 func applySNBTItemEnchantments(stack *item.Stack, value string) {
-	value = strings.TrimSpace(value)
+	value = r1101TrimSpaceASCII(value)
 	if !strings.HasPrefix(value, "{") {
 		return
 	}
@@ -2897,7 +2895,7 @@ func applySNBTItemEnchantments(stack *item.Stack, value string) {
 	}
 	entries := make([]item.EnchantmentEntry, 0, len(levels))
 	for name, rawLevel := range levels {
-		id, ok := registry.EnchantmentID(strings.Trim(strings.TrimSpace(name), `"'`))
+		id, ok := registry.EnchantmentID(r1101TrimQuotesASCII(name))
 		if !ok {
 			continue
 		}
@@ -2922,21 +2920,21 @@ func applySNBTItemEnchantments(stack *item.Stack, value string) {
 }
 
 func applySNBTItemTrim(stack *item.Stack, value string) {
-	fields, err := parseSimpleSNBT(strings.TrimSpace(value))
+	fields, err := parseSimpleSNBT(r1101TrimSpaceASCII(value))
 	if err != nil {
 		return
 	}
-	pattern := strings.Trim(strings.TrimSpace(snbtFieldValue(fields, "pattern")), `"'`)
-	material := strings.Trim(strings.TrimSpace(snbtFieldValue(fields, "material")), `"'`)
+	pattern := strings.Trim(r1101TrimSpaceASCII(snbtFieldValue(fields, "pattern")), `"'`)
+	material := strings.Trim(r1101TrimSpaceASCII(snbtFieldValue(fields, "material")), `"'`)
 	// 组件 Holder 也可能是 compound {asset_id/...}，取其中 asset_id/pattern 字段。
 	if strings.HasPrefix(pattern, "{") {
 		if f, err := parseSimpleSNBT(pattern); err == nil {
-			pattern = strings.Trim(strings.TrimSpace(snbtFieldValue(f, "asset_id")), `"'`)
+			pattern = strings.Trim(r1101TrimSpaceASCII(snbtFieldValue(f, "asset_id")), `"'`)
 		}
 	}
 	if strings.HasPrefix(material, "{") {
 		if f, err := parseSimpleSNBT(material); err == nil {
-			material = strings.Trim(strings.TrimSpace(snbtFieldValue(f, "asset_id")), `"'`)
+			material = strings.Trim(r1101TrimSpaceASCII(snbtFieldValue(f, "asset_id")), `"'`)
 		}
 	}
 	if item.IsValidTrim(pattern, material) {
@@ -2945,7 +2943,7 @@ func applySNBTItemTrim(stack *item.Stack, value string) {
 }
 
 func applySNBTItemLegacyTag(stack *item.Stack, raw string) {
-	fields, err := parseSimpleSNBT(strings.TrimSpace(raw))
+	fields, err := parseSimpleSNBT(r1101TrimSpaceASCII(raw))
 	if err != nil {
 		return
 	}
@@ -2967,12 +2965,12 @@ func applySNBTItemLegacyTag(stack *item.Stack, raw string) {
 		}
 	}
 	parseLegacyEnchList := func(rawEnch string) {
-		rawEnch = strings.TrimSpace(rawEnch)
+		rawEnch = r1101TrimSpaceASCII(rawEnch)
 		if len(rawEnch) < 2 || rawEnch[0] != '[' || rawEnch[len(rawEnch)-1] != ']' {
 			return
 		}
 		for _, entry := range splitTopLevel(rawEnch[1:len(rawEnch)-1], ',') {
-			entry = strings.TrimSpace(entry)
+			entry = r1101TrimSpaceASCII(entry)
 			if !strings.HasPrefix(entry, "{") {
 				continue
 			}
@@ -2980,7 +2978,7 @@ func applySNBTItemLegacyTag(stack *item.Stack, raw string) {
 			if err != nil {
 				continue
 			}
-			id, ok := registry.EnchantmentID(strings.Trim(strings.TrimSpace(snbtFieldValue(ef, "id")), `"'`))
+			id, ok := registry.EnchantmentID(strings.Trim(r1101TrimSpaceASCII(snbtFieldValue(ef, "id")), `"'`))
 			if !ok {
 				continue
 			}
@@ -3003,7 +3001,7 @@ func applySNBTItemLegacyTag(stack *item.Stack, raw string) {
 		parseLegacyEnchList(rawStored)
 	}
 	if rawPotion, ok := snbtField(fields, "Potion"); ok {
-		potionName := strings.Trim(strings.TrimSpace(rawPotion), `"'`)
+		potionName := r1101TrimQuotesASCII(rawPotion)
 		if pid, ok := registry.PotionIDByName(potionName); ok {
 			stack.PotionID = pid + 1
 		}
@@ -3017,7 +3015,7 @@ func applySNBTItemLegacyTag(stack *item.Stack, raw string) {
 	// 其余旧式 tag 字段（如 Unbreakable、CustomModelData 或自定义键）统一映射到 minecraft:custom_data，
 	// 保证槽位与展示框往返不丢数据。
 	for key, val := range fields {
-		switch strings.ToLower(strings.Trim(strings.TrimSpace(key), `"'`)) {
+		switch r1101LowerTrimQuotesASCII(key) {
 		case "display", "damage", "repaircost", "enchantments", "storedenchantments", "potion", "trim", "fireworks":
 			continue
 		default:
@@ -3029,7 +3027,7 @@ func applySNBTItemLegacyTag(stack *item.Stack, raw string) {
 // parseMobEquipment 解析 equipment 复合值；返回的 map 只包含显式出现的
 // 槽位，供 merge 语义使用。
 func parseMobEquipment(value string) (map[int]item.Stack, error) {
-	raw := strings.TrimSpace(value)
+	raw := r1101TrimSpaceASCII(value)
 	if raw == "" || raw == "{}" {
 		return map[int]item.Stack{}, nil
 	}
@@ -3099,7 +3097,7 @@ func (s *Server) setMobEquipmentField(entity commandEntity, value, action string
 // armorStandPoseIndex 返回 Pose 复合值键对应的姿态下标；大小写不敏感。
 func armorStandPoseIndex(name string) (int, bool) {
 	for index, candidate := range armorStandPoseNBTNames {
-		if strings.EqualFold(strings.TrimSpace(name), candidate) {
+		if strings.EqualFold(r1101TrimSpaceASCII(name), candidate) {
 			return index, true
 		}
 	}
@@ -3117,7 +3115,7 @@ func parseArmorStandPoseRotation(value string) ([3]float32, error) {
 
 // parseArmorStandPoseUpdates 解析 Pose 复合值；只返回显式出现的分量。
 func parseArmorStandPoseUpdates(value string) (map[int][3]float32, error) {
-	raw := strings.TrimSpace(value)
+	raw := r1101TrimSpaceASCII(value)
 	if raw == "" || raw == "{}" {
 		return map[int][3]float32{}, nil
 	}
@@ -3147,7 +3145,7 @@ func (s *Server) setArmorStandCommandField(entity commandEntity, key, value, act
 	if entity.kind != commandEntityMob || entity.mob == nil {
 		return fmt.Errorf("该实体没有 ArmorStand 字段")
 	}
-	normalized := strings.ToLower(strings.TrimSpace(key))
+	normalized := r1101LowerTrimASCII(key)
 	if normalized == "equipment" {
 		return s.setMobEquipmentField(entity, value, action)
 	}
@@ -3208,13 +3206,13 @@ func (s *Server) setArmorStandCommandField(entity commandEntity, key, value, act
 			}
 			updates = parsed
 		} else {
-			index, ok := armorStandPoseIndex(strings.TrimSpace(key)[len("pose."):])
+			index, ok := armorStandPoseIndex(r1101TrimSpaceASCII(key)[len("pose."):])
 			if !ok {
 				return fmt.Errorf("未知 Pose 分量：%s", key)
 			}
 			rotation, err := parseArmorStandPoseRotation(value)
 			if err != nil {
-				return fmt.Errorf("Pose.%s 无效：%w", strings.TrimSpace(key)[len("pose."):], err)
+				return fmt.Errorf("Pose.%s 无效：%w", r1101TrimSpaceASCII(key)[len("pose."):], err)
 			}
 			updates = map[int][3]float32{index: rotation}
 		}
@@ -3254,13 +3252,13 @@ func (s *Server) applyArmorStandCommand(entity commandEntity, apply func(*mob) [
 
 func parseMannequinProfileWithProperties(value string) (string, [16]byte, []profileProperty, error) {
 	var uuid [16]byte
-	raw := strings.TrimSpace(value)
+	raw := r1101TrimSpaceASCII(value)
 	if strings.HasPrefix(raw, "{") {
 		fields, err := parseSimpleSNBT(raw)
 		if err != nil {
 			return "", uuid, nil, fmt.Errorf("profile 无效：%w", err)
 		}
-		name := strings.Trim(strings.TrimSpace(fields["name"]), `"'`)
+		name := r1101TrimQuotesASCII(fields["name"])
 		if name != "" && len(name) > 16 {
 			return "", uuid, nil, fmt.Errorf("profile name 长度不能超过 16")
 		}
@@ -3291,7 +3289,7 @@ func parseMannequinProfileWithProperties(value string) (string, [16]byte, []prof
 }
 
 func parseProfileProperties(value string) ([]profileProperty, error) {
-	value = strings.TrimSpace(value)
+	value = r1101TrimSpaceASCII(value)
 	if value == "" || value == "[]" {
 		return nil, nil
 	}
@@ -3310,7 +3308,7 @@ func parseProfileProperties(value string) ([]profileProperty, error) {
 		for name := range fields {
 			names = append(names, name)
 		}
-		sort.Strings(names)
+		slices.Sort(names)
 		var properties []profileProperty
 		for _, name := range names {
 			if name == "" || len(name) > 64 {
@@ -3335,7 +3333,7 @@ func parseProfileProperties(value string) ([]profileProperty, error) {
 	if len(value) < 2 || value[0] != '[' || value[len(value)-1] != ']' {
 		return nil, fmt.Errorf("profile properties 必须是列表")
 	}
-	body := strings.TrimSpace(value[1 : len(value)-1])
+	body := r1101TrimSpaceASCII(value[1 : len(value)-1])
 	if body == "" {
 		return nil, nil
 	}
@@ -3350,15 +3348,15 @@ func parseProfileProperties(value string) ([]profileProperty, error) {
 			return nil, fmt.Errorf("profile property 无效：%w", err)
 		}
 		for key := range fields {
-			switch strings.ToLower(strings.TrimSpace(key)) {
+			switch r1101LowerTrimASCII(key) {
 			case "name", "value", "signature":
 			default:
 				continue
 			}
 		}
-		name := strings.Trim(strings.TrimSpace(fields["name"]), `"'`)
-		propertyValue := strings.Trim(strings.TrimSpace(fields["value"]), `"'`)
-		signature := strings.Trim(strings.TrimSpace(fields["signature"]), `"'`)
+		name := r1101TrimQuotesASCII(fields["name"])
+		propertyValue := r1101TrimQuotesASCII(fields["value"])
+		signature := r1101TrimQuotesASCII(fields["signature"])
 		if name == "" || propertyValue == "" {
 			return nil, fmt.Errorf("profile property 必须包含 name 和 value")
 		}
@@ -3374,7 +3372,7 @@ func parseProfileProperties(value string) ([]profileProperty, error) {
 
 // parseCommandFloatList 解析 /data 使用的 [a,b,...] 数值列表。
 func parseCommandFloatList(value string, want int) ([]float64, error) {
-	value = strings.TrimSpace(value)
+	value = r1101TrimSpaceASCII(value)
 	if len(value) < 2 || value[0] != '[' || value[len(value)-1] != ']' {
 		return nil, fmt.Errorf("需要 [%d 个数值]", want)
 	}
@@ -3384,7 +3382,7 @@ func parseCommandFloatList(value string, want int) ([]float64, error) {
 	}
 	out := make([]float64, want)
 	for i, part := range parts {
-		part = strings.TrimSpace(strings.TrimSuffix(strings.TrimSuffix(part, "d"), "f"))
+		part = r1101TrimSpaceASCII(strings.TrimSuffix(strings.TrimSuffix(part, "d"), "f"))
 		number, err := strconv.ParseFloat(part, 64)
 		if err != nil || math.IsNaN(number) || math.IsInf(number, 0) {
 			return nil, fmt.Errorf("数值无效：%s", part)
@@ -3417,7 +3415,7 @@ func (s *Server) removeCommandEntityField(entity commandEntity, path string) err
 		return s.setCommandEntityField(entity, "Health", "0", "set")
 	}
 	if entity.kind == commandEntityMob && entity.isMannequin() {
-		lower := strings.ToLower(strings.TrimSpace(path))
+		lower := r1101LowerTrimASCII(path)
 		if lower == "equipment" {
 			return s.setMobEquipmentField(entity, "{}", "set")
 		}
@@ -3456,12 +3454,12 @@ func (s *Server) removeCommandEntityField(entity commandEntity, path string) err
 			"hide_description": "false",
 			"profile":          "{}",
 		}
-		if value, ok := defaults[strings.ToLower(path)]; ok {
+		if value, ok := defaults[r1101LowerASCII(path)]; ok {
 			return s.setCommandEntityField(entity, path, value, "set")
 		}
 	}
 	if entity.kind == commandEntityMob && entity.mob != nil && entity.mob.Kind == mobArmorStand {
-		lower := strings.ToLower(strings.TrimSpace(path))
+		lower := r1101LowerTrimASCII(path)
 		if lower == "equipment" {
 			return s.setMobEquipmentField(entity, "{}", "set")
 		}
@@ -3490,7 +3488,7 @@ func (s *Server) removeCommandEntityField(entity commandEntity, path string) err
 		if strings.EqualFold(path, "block_state_properties") {
 			return s.setCommandEntityField(entity, "block_state", "\"minecraft:stone\"", "set")
 		}
-		lowerPath := strings.ToLower(path)
+		lowerPath := r1101LowerASCII(path)
 		s.entityMu.Lock()
 		d := s.displays[entity.id]
 		if d == nil || d != entity.display {
@@ -3549,7 +3547,7 @@ func (s *Server) removeCommandEntityField(entity commandEntity, path string) err
 			"item_display":           "0b",
 			"block_state":            "\"minecraft:stone\"",
 		}
-		if value, ok := defaults[strings.ToLower(path)]; ok {
+		if value, ok := defaults[r1101LowerASCII(path)]; ok {
 			return s.setCommandEntityField(entity, path, value, "set")
 		}
 	}
@@ -3581,7 +3579,7 @@ func setStackExtraNBTField(stack *item.Stack, field, value string) {
 	if stack == nil || stack.IsEmpty() {
 		return
 	}
-	field = strings.TrimSpace(field)
+	field = r1101TrimSpaceASCII(field)
 	if field == "" {
 		return
 	}
@@ -3620,13 +3618,16 @@ func setStackExtraNBTField(stack *item.Stack, field, value string) {
 			break
 		}
 	}
-	entries[field] = strings.TrimSpace(value)
+	entries[field] = r1101TrimSpaceASCII(value)
 	keys := make([]string, 0, len(entries))
-	for k := range entries {
+	nbtCap := 2 // compound tag header + end tag
+	for k, v := range entries {
 		keys = append(keys, k)
+		nbtCap += 5 + len(k) + len(v)
 	}
-	sort.Strings(keys)
-	nbt := []byte{nbtTagCompound}
+	slices.Sort(keys)
+	nbt := make([]byte, 1, nbtCap)
+	nbt[0] = nbtTagCompound
 	for _, k := range keys {
 		nbt = appendNBTFieldString(nbt, k, entries[k])
 	}

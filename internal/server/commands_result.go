@@ -57,7 +57,7 @@ func (s *Server) executeCommandWithResult(executor, player *session, source comm
 	if len(fields) == 0 {
 		return commandFailure()
 	}
-	name := strings.ToLower(strings.TrimPrefix(fields[0], "/"))
+	name := r1102ToLowerASCII(strings.TrimPrefix(fields[0], "/"))
 	command, ok := commandByName(name)
 	if !ok {
 		s.writeUnknownCommand(executor, player, name)
@@ -136,11 +136,11 @@ func (s *Server) executeDataCommandResult(player *session, source commandSource,
 	if len(fields) >= 1 && s.handleDataMutation(player, source, fields) {
 		return commandSuccess(1)
 	}
-	if len(fields) < 2 || !strings.EqualFold(fields[0], "get") {
+	if len(fields) < 2 || !r1102EqualFoldASCII(fields[0], "get") {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/data get|merge|modify|remove entity|block ..."))
 		return commandFailure()
 	}
-	switch strings.ToLower(fields[1]) {
+	switch r1102ToLowerASCII(fields[1]) {
 	case "entity":
 		if len(fields) < 3 || len(fields) > 5 {
 			player.tryWrite(protocol.EncodeSystemChat("用法：/data get entity <目标> [路径] [scale]"))

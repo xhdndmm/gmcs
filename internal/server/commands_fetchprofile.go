@@ -50,8 +50,13 @@ func (s *Server) handleFetchProfileCommand(player *session, argument string) {
 			player.tryWrite(protocol.EncodeSystemChat(err.Error()))
 			return
 		}
-		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
-			"档案：%s（UUID %s）", name, uuidString(uuid))))
+		var buf [128]byte
+		b := append(buf[:0], "档案："...)
+		b = append(b, name...)
+		b = append(b, "（UUID "...)
+		b = append(b, uuidString(uuid)...)
+		b = append(b, "）"...)
+		player.tryWrite(protocol.EncodeSystemChat(string(b)))
 		return
 	}
 	if !isValidMinecraftProfileName(query) {
@@ -63,8 +68,13 @@ func (s *Server) handleFetchProfileCommand(player *session, argument string) {
 		player.tryWrite(protocol.EncodeSystemChat(err.Error()))
 		return
 	}
-	player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
-		"档案：%s（UUID %s）", name, uuidString(uuid))))
+	var buf [128]byte
+	b := append(buf[:0], "档案："...)
+	b = append(b, name...)
+	b = append(b, "（UUID "...)
+	b = append(b, uuidString(uuid)...)
+	b = append(b, "）"...)
+	player.tryWrite(protocol.EncodeSystemChat(string(b)))
 }
 
 func isValidMinecraftProfileName(name string) bool {

@@ -55,14 +55,41 @@ func (l *StringList) UnmarshalJSON(data []byte) error {
 		return nil
 	}
 	if trimmed[0] == '"' {
+		if len(trimmed) >= 2 && trimmed[len(trimmed)-1] == '"' {
+			inner := trimmed[1 : len(trimmed)-1]
+			plain := true
+			for _, b := range inner {
+				if b < 0x20 || b == '"' || b == '\\' || b >= 0x80 {
+					plain = false
+					break
+				}
+			}
+			if plain {
+				if cap(*l) >= 1 {
+					*l = (*l)[:1]
+					(*l)[0] = string(inner)
+				} else {
+					*l = StringList{string(inner)}
+				}
+				return nil
+			}
+		}
 		var single string
 		if err := json.Unmarshal(trimmed, &single); err != nil {
 			return err
 		}
-		*l = StringList{single}
+		if cap(*l) >= 1 {
+			*l = (*l)[:1]
+			(*l)[0] = single
+		} else {
+			*l = StringList{single}
+		}
 		return nil
 	}
 	var list []string
+	if cap(*l) > 0 {
+		list = (*l)[:0]
+	}
 	if err := json.Unmarshal(trimmed, &list); err != nil {
 		return err
 	}
@@ -308,11 +335,14 @@ func Load(path string) (Config, error) {
 
 // Save 原子地把配置写入 path（先写临时文件再重命名，避免部分写入）。
 func Save(path string, cfg Config) error {
-	content, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
+	var buf bytes.Buffer
+	buf.Grow(2048)
+	enc := json.NewEncoder(&buf)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(cfg); err != nil {
 		return err
 	}
-	content = append(content, '\n')
+	content := buf.Bytes()
 	if dir := filepath.Dir(path); dir != "." && dir != "" {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return err
@@ -353,25 +383,25 @@ func Save(path string, cfg Config) error {
 // Validate 校验配置。
 func (c Config) Validate() error {
 	if c.ListenAddress == "" {
-		return fmt.Errorf("listen address must not be empty")
+		return errors.New("listen address must not be empty")
 	}
 	if c.VersionName == "" {
-		return fmt.Errorf("version name must not be empty")
+		return errors.New("version name must not be empty")
 	}
 	if c.ProtocolVersion < 0 {
-		return fmt.Errorf("protocol version must not be negative")
+		return errors.New("protocol version must not be negative")
 	}
 	if c.MaxPlayers < 1 {
-		return fmt.Errorf("max players must be positive")
+		return errors.New("max players must be positive")
 	}
 	if c.MaxConnections < 1 {
-		return fmt.Errorf("max connections must be positive")
+		return errors.New("max connections must be positive")
 	}
 	if c.ViewDistance < 2 || c.ViewDistance > 32 {
-		return fmt.Errorf("view distance must be between 2 and 32")
+		return errors.New("view distance must be between 2 and 32")
 	}
 	if c.WorldDir == "" {
-		return fmt.Errorf("world directory must not be empty")
+		return errors.New("world directory must not be empty")
 	}
 	switch c.MemoryMode {
 	case "", "auto", "low", "mid", "high":
@@ -379,22 +409,22 @@ func (c Config) Validate() error {
 		return fmt.Errorf("unknown memory mode %q (want auto, low, mid or high)", c.MemoryMode)
 	}
 	if c.MemoryLimitMiB < 0 {
-		return fmt.Errorf("memory limit must not be negative")
+		return errors.New("memory limit must not be negative")
 	}
 	if c.AutosaveSeconds < 0 {
-		return fmt.Errorf("autosave seconds must not be negative")
+		return errors.New("autosave seconds must not be negative")
 	}
 	if c.MaxMobs < 0 {
-		return fmt.Errorf("max mobs must not be negative")
+		return errors.New("max mobs must not be negative")
 	}
 	if c.WorldBorderSize < 0 {
-		return fmt.Errorf("world border size must not be negative")
+		return errors.New("world border size must not be negative")
 	}
 	if c.WorldBorderSize > 0 && c.WorldBorderSize < 16 {
-		return fmt.Errorf("world border size must be at least 16 blocks")
+		return errors.New("world border size must be at least 16 blocks")
 	}
 	if c.SpawnProtectionRadius < 0 {
-		return fmt.Errorf("spawn protection radius must not be negative")
+		return errors.New("spawn protection radius must not be negative")
 	}
 	if _, ok := GameModeID(c.GameMode); !ok {
 		return fmt.Errorf("unknown game mode %q", c.GameMode)
@@ -403,7 +433,7 @@ func (c Config) Validate() error {
 		return fmt.Errorf("unknown difficulty %q", c.Difficulty)
 	}
 	if c.OnlineMode && c.SessionServerURL == "" {
-		return fmt.Errorf("session server URL must not be empty in online mode")
+		return errors.New("session server URL must not be empty in online mode")
 	}
 	if c.OnlineMode {
 		parsed, err := url.Parse(c.SessionServerURL)
@@ -434,44 +464,44 @@ func (c Config) Validate() error {
 		}
 	}
 	if c.LogMaxSizeMB < 0 {
-		return fmt.Errorf("log max size must not be negative")
+		return errors.New("log max size must not be negative")
 	}
 	if c.RCONEnabled {
 		if c.RCONAddress == "" {
-			return fmt.Errorf("rcon address must not be empty when rcon is enabled")
+			return errors.New("rcon address must not be empty when rcon is enabled")
 		}
 		if c.RCONPassword == "" {
-			return fmt.Errorf("rcon password must not be empty when rcon is enabled")
+			return errors.New("rcon password must not be empty when rcon is enabled")
 		}
 	}
 	if c.QueryEnabled && c.QueryAddress == "" {
-		return fmt.Errorf("query address must not be empty when query is enabled")
+		return errors.New("query address must not be empty when query is enabled")
 	}
 	if c.ManagementServerEnabled {
 		if c.ManagementServerAddress == "" {
-			return fmt.Errorf("management server address must not be empty when management server is enabled")
+			return errors.New("management server address must not be empty when management server is enabled")
 		}
 		if c.ManagementServerSecret == "" {
-			return fmt.Errorf("management server secret must not be empty when management server is enabled")
+			return errors.New("management server secret must not be empty when management server is enabled")
 		}
 	}
 	if c.VelocityForwardingEnabled && c.VelocityForwardingSecret == "" {
-		return fmt.Errorf("velocity forwarding secret must not be empty when velocity forwarding is enabled")
+		return errors.New("velocity forwarding secret must not be empty when velocity forwarding is enabled")
 	}
 	if c.MetricsEnabled && c.MetricsAddress == "" {
-		return fmt.Errorf("metrics address must not be empty when metrics is enabled")
+		return errors.New("metrics address must not be empty when metrics is enabled")
 	}
 	if c.SnapshotIntervalSeconds < 0 {
-		return fmt.Errorf("snapshot interval seconds must not be negative")
+		return errors.New("snapshot interval seconds must not be negative")
 	}
 	if c.SnapshotKeepCount < 0 {
-		return fmt.Errorf("snapshot keep count must not be negative")
+		return errors.New("snapshot keep count must not be negative")
 	}
 	if c.IdleHibernateSeconds < 0 {
-		return fmt.Errorf("idle hibernate seconds must not be negative")
+		return errors.New("idle hibernate seconds must not be negative")
 	}
 	if c.ConnectionRateLimit.MaxPreAuthPerIP < 0 {
-		return fmt.Errorf("max pre-auth connections per IP must not be negative")
+		return errors.New("max pre-auth connections per IP must not be negative")
 	}
 	for name, val := range map[string]float64{
 		"handshake_burst":   c.ConnectionRateLimit.HandshakeBurst,
@@ -485,10 +515,10 @@ func (c Config) Validate() error {
 	}
 	if c.WebAdminEnabled {
 		if c.WebAdminAddress == "" {
-			return fmt.Errorf("web admin address must not be empty when web admin is enabled")
+			return errors.New("web admin address must not be empty when web admin is enabled")
 		}
 		if c.WebAdminSecret == "" {
-			return fmt.Errorf("web admin secret must not be empty when web admin is enabled")
+			return errors.New("web admin secret must not be empty when web admin is enabled")
 		}
 	}
 	return nil

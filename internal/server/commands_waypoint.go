@@ -5,9 +5,8 @@
 package server
 
 import (
-	"fmt"
 	"math"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -61,13 +60,13 @@ func (s *Server) handleWaypointCommand(player *session, source commandSource, ar
 		return commandFailure()
 	}
 	switch {
-	case strings.EqualFold(fields[0], "list"):
+	case r1102EqualFoldASCII(fields[0], "list"):
 		if len(fields) != 1 {
 			player.tryWrite(protocol.EncodeSystemChat("用法：/waypoint list"))
 			return commandFailure()
 		}
 		return s.handleWaypointList(player, source)
-	case strings.EqualFold(fields[0], "modify"):
+	case r1102EqualFoldASCII(fields[0], "modify"):
 		return s.handleWaypointModify(player, source, fields[1:])
 	default:
 		player.tryWrite(protocol.EncodeSystemChat(waypointUsage))
@@ -122,7 +121,7 @@ func (s *Server) handleWaypointList(player *session, source commandSource) comma
 		}
 	}
 	if len(names) > 1 {
-		sort.Strings(names)
+		slices.Sort(names)
 	}
 	if len(names) == 0 {
 		player.tryWrite(protocol.EncodeSystemChat("当前维度没有活跃的路径点"))
@@ -172,7 +171,7 @@ func (s *Server) handleWaypointModify(player *session, source commandSource, arg
 	cfg := s.waypointIcons[target.uuid]
 
 	switch {
-	case strings.EqualFold(prop, "color"):
+	case r1102EqualFoldASCII(prop, "color"):
 		mode := toLowerASCIIFast(args[2])
 		switch {
 		case mode == "reset" && len(args) == 3:
@@ -193,7 +192,12 @@ func (s *Server) handleWaypointModify(player *session, source commandSource, arg
 			cfg.Color = rgb
 			s.saveWaypointConfigLocked(target.uuid, cfg)
 			s.waypointMu.Unlock()
-			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已将 %s 的路径点颜色设为 #%06X", target.name, rgb)))
+			var buf [128]byte
+			b := append(buf[:0], "已将 "...)
+			b = append(b, target.name...)
+			b = append(b, " 的路径点颜色设为 #"...)
+			b = r1102AppendHex6Upper(b, rgb)
+			player.tryWrite(protocol.EncodeSystemChat(string(b)))
 			return commandSuccess(1)
 		case len(args) == 3:
 			rgb, ok := waypointNamedColors[mode]
@@ -206,7 +210,15 @@ func (s *Server) handleWaypointModify(player *session, source commandSource, arg
 			cfg.Color = rgb
 			s.saveWaypointConfigLocked(target.uuid, cfg)
 			s.waypointMu.Unlock()
-			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已将 %s 的路径点颜色设为 %s (#%06X)", target.name, mode, rgb)))
+			var buf [128]byte
+			b := append(buf[:0], "已将 "...)
+			b = append(b, target.name...)
+			b = append(b, " 的路径点颜色设为 "...)
+			b = append(b, mode...)
+			b = append(b, " (#"...)
+			b = r1102AppendHex6Upper(b, rgb)
+			b = append(b, ')')
+			player.tryWrite(protocol.EncodeSystemChat(string(b)))
 			return commandSuccess(1)
 		default:
 			s.waypointMu.Unlock()
@@ -214,10 +226,10 @@ func (s *Server) handleWaypointModify(player *session, source commandSource, arg
 			return commandFailure()
 		}
 
-	case strings.EqualFold(prop, "style"):
+	case r1102EqualFoldASCII(prop, "style"):
 		action := args[2]
 		switch {
-		case strings.EqualFold(action, "reset") && len(args) == 3:
+		case r1102EqualFoldASCII(action, "reset") && len(args) == 3:
 			cfg.Style = ""
 			s.saveWaypointConfigLocked(target.uuid, cfg)
 			s.waypointMu.Unlock()
@@ -226,7 +238,7 @@ func (s *Server) handleWaypointModify(player *session, source commandSource, arg
 			}
 			player.tryWrite(protocol.EncodeSystemChat("已重置 " + target.name + " 的路径点样式"))
 			return commandSuccess(1)
-		case strings.EqualFold(action, "set") && len(args) == 4:
+		case r1102EqualFoldASCII(action, "set") && len(args) == 4:
 			styleID, ok := normalizeStopwatchID(args[3])
 			if !ok {
 				s.waypointMu.Unlock()

@@ -14,6 +14,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"compress/zlib"
 	"encoding/binary"
@@ -23,7 +24,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -108,7 +110,7 @@ func main() {
 			for name := range data.Functions {
 				names = append(names, name)
 			}
-			sort.Strings(names)
+			slices.Sort(names)
 			for _, name := range names {
 				fmt.Println(name)
 			}
@@ -191,11 +193,11 @@ func main() {
 		}
 		positions = append(positions, pos)
 	}
-	sort.Slice(positions, func(i, j int) bool {
-		if positions[i].z != positions[j].z {
-			return positions[i].z < positions[j].z
+	slices.SortFunc(positions, func(a, b chunkPos) int {
+		if c := cmp.Compare(a.z, b.z); c != 0 {
+			return c
 		}
-		return positions[i].x < positions[j].x
+		return cmp.Compare(a.x, b.x)
 	})
 
 	if *names {
@@ -211,7 +213,7 @@ func main() {
 			for name := range counts {
 				keys = append(keys, name)
 			}
-			sort.Slice(keys, func(i, j int) bool { return counts[keys[i]] > counts[keys[j]] })
+			slices.SortFunc(keys, func(a, b string) int { return cmp.Compare(counts[b], counts[a]) })
 			fmt.Printf("chunk (%d,%d) blocks=%d\n", pos.x, pos.z, len(region[pos]))
 			for i, name := range keys {
 				if i >= *nameLimit {
@@ -467,10 +469,10 @@ func main() {
 			if compared == 1 {
 				fmt.Println("每列最高的石头高度差 (官方 - gmcs)：")
 				worldXBase, worldZBase := pos.x*16, pos.z*16
-				var line strings.Builder
-				line.Grow(16 * 4)
+				lineBuf := make([]byte, 0, 16*4)
+				var numBuf [20]byte
 				for z := 0; z < 16; z++ {
-					line.Reset()
+					lineBuf = lineBuf[:0]
 					for x := 0; x < 16; x++ {
 						wantTop, gotTop := -999, -999
 						colOffset := (z << 4) + x
@@ -486,9 +488,13 @@ func main() {
 								break
 							}
 						}
-						fmt.Fprintf(&line, "%4d", wantTop-gotTop)
+						num := strconv.AppendInt(numBuf[:0], int64(wantTop-gotTop), 10)
+						for pad := 4 - len(num); pad > 0; pad-- {
+							lineBuf = append(lineBuf, ' ')
+						}
+						lineBuf = append(lineBuf, num...)
 					}
-					fmt.Println(line.String())
+					fmt.Println(string(lineBuf))
 				}
 			}
 		}
@@ -654,6 +660,10 @@ func main() {
 			}
 		}
 		worldXBase, worldZBase := pos.x*16, pos.z*16
+		var rowBuf []byte
+		if blockFile != nil || leafDistanceFile != nil || diffFile != nil {
+			rowBuf = make([]byte, 0, 128)
+		}
 		if blockFile != nil && len(onlyBlocks) != 0 {
 			for y := officialMinY; y < officialMinY+officialHeight; y++ {
 				yBase := (y - officialMinY) << 8
@@ -665,12 +675,14 @@ func main() {
 						wx := worldXBase + x
 						if index < len(official) {
 							if _, ok := onlyBlocks[official[index]]; ok {
-								fmt.Fprintf(blockFile, "official %d %d %d %s\n", wx, y, wz, official[index])
+								rowBuf = appendBlockLine(rowBuf[:0], "official ", wx, y, wz, official[index])
+								_, _ = blockFile.Write(rowBuf)
 							}
 						}
 						block := chunk.BlockAt(wx, y, wz).Name
 						if _, ok := onlyBlocks[block]; ok {
-							fmt.Fprintf(blockFile, "gmcs %d %d %d %s\n", wx, y, wz, block)
+							rowBuf = appendBlockLine(rowBuf[:0], "gmcs ", wx, y, wz, block)
+							_, _ = blockFile.Write(rowBuf)
 						}
 					}
 				}
@@ -701,8 +713,8 @@ func main() {
 						if gotDistance != distances[index] {
 							leafDistanceMismatch++
 							if leafDistanceFile != nil {
-								fmt.Fprintf(leafDistanceFile, "%d %d %d %d %d\n", wx, y, wz,
-									distances[index], gotDistance)
+								rowBuf = appendLeafDistanceLine(rowBuf[:0], wx, y, wz, distances[index], gotDistance)
+								_, _ = leafDistanceFile.Write(rowBuf)
 							}
 						}
 					}
@@ -728,7 +740,8 @@ func main() {
 								perName[extraLabel]++
 							}
 							if diffFile != nil {
-								fmt.Fprintf(diffFile, "%d %d %d %s %s\n", wx, y, wz, want, got)
+								rowBuf = appendDiffLine(rowBuf[:0], wx, y, wz, want, got)
+								_, _ = diffFile.Write(rowBuf)
 							}
 						}
 						continue
@@ -739,7 +752,8 @@ func main() {
 						perY[y]++
 						perName[want+" -> "+got]++
 						if diffFile != nil {
-							fmt.Fprintf(diffFile, "%d %d %d %s %s\n", wx, y, wz, want, got)
+							rowBuf = appendDiffLine(rowBuf[:0], wx, y, wz, want, got)
+							_, _ = diffFile.Write(rowBuf)
 						}
 						if examples < 5 {
 							fmt.Printf("   (%d,%d,%d) 官方=%s gmcs=%s\n",
@@ -764,7 +778,7 @@ func main() {
 		for key := range perName {
 			keys = append(keys, key)
 		}
-		sort.Slice(keys, func(i, j int) bool { return perName[keys[i]] > perName[keys[j]] })
+		slices.SortFunc(keys, func(a, b string) int { return cmp.Compare(perName[b], perName[a]) })
 		for i, key := range keys {
 			if i >= 6 {
 				fmt.Printf("   ... 共 %d 种差异\n", len(keys))
@@ -1021,11 +1035,68 @@ func readRegion(path string, minY, height int, cxMin, cxMax, czMin, czMax int, l
 
 // regionCoords 从 r.X.Z.mca 解析区域坐标。
 func regionCoords(name string) (int, int, error) {
-	var x, z int
-	if _, err := fmt.Sscanf(name, "r.%d.%d.mca", &x, &z); err != nil {
+	rest, ok := strings.CutPrefix(name, "r.")
+	if !ok {
+		return 0, 0, fmt.Errorf("invalid region filename %q", name)
+	}
+	rest, ok = strings.CutSuffix(rest, ".mca")
+	if !ok {
+		return 0, 0, fmt.Errorf("invalid region filename %q", name)
+	}
+	xs, zs, ok := strings.Cut(rest, ".")
+	if !ok {
+		return 0, 0, fmt.Errorf("invalid region filename %q", name)
+	}
+	x, err := strconv.Atoi(xs)
+	if err != nil {
+		return 0, 0, err
+	}
+	z, err := strconv.Atoi(zs)
+	if err != nil {
 		return 0, 0, err
 	}
 	return x, z, nil
+}
+
+func appendBlockLine(buf []byte, prefix string, x, y, z int, block string) []byte {
+	buf = append(buf, prefix...)
+	buf = strconv.AppendInt(buf, int64(x), 10)
+	buf = append(buf, ' ')
+	buf = strconv.AppendInt(buf, int64(y), 10)
+	buf = append(buf, ' ')
+	buf = strconv.AppendInt(buf, int64(z), 10)
+	buf = append(buf, ' ')
+	buf = append(buf, block...)
+	buf = append(buf, '\n')
+	return buf
+}
+
+func appendLeafDistanceLine(buf []byte, x, y, z int, wantDist, gotDist byte) []byte {
+	buf = strconv.AppendInt(buf, int64(x), 10)
+	buf = append(buf, ' ')
+	buf = strconv.AppendInt(buf, int64(y), 10)
+	buf = append(buf, ' ')
+	buf = strconv.AppendInt(buf, int64(z), 10)
+	buf = append(buf, ' ')
+	buf = strconv.AppendUint(buf, uint64(wantDist), 10)
+	buf = append(buf, ' ')
+	buf = strconv.AppendUint(buf, uint64(gotDist), 10)
+	buf = append(buf, '\n')
+	return buf
+}
+
+func appendDiffLine(buf []byte, x, y, z int, want, got string) []byte {
+	buf = strconv.AppendInt(buf, int64(x), 10)
+	buf = append(buf, ' ')
+	buf = strconv.AppendInt(buf, int64(y), 10)
+	buf = append(buf, ' ')
+	buf = strconv.AppendInt(buf, int64(z), 10)
+	buf = append(buf, ' ')
+	buf = append(buf, want...)
+	buf = append(buf, ' ')
+	buf = append(buf, got...)
+	buf = append(buf, '\n')
+	return buf
 }
 
 var (

@@ -6,11 +6,12 @@ package server
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 
@@ -96,8 +97,8 @@ func (s *Server) loadWhitelist() error {
 		return fmt.Errorf("解析 %s：%w", whitelistFileName, err)
 	}
 	for _, entry := range disk.Entries {
-		name := strings.TrimSpace(entry.Name)
-		lower := lowerASCII(name)
+		name := r1101TrimSpaceASCII(entry.Name)
+		lower := r1101LowerASCII(name)
 		if lower != "" {
 			players[lower] = struct{}{}
 		}
@@ -111,7 +112,7 @@ func (s *Server) loadWhitelist() error {
 		}
 	}
 	for _, name := range disk.Players {
-		name = lowerTrimASCII(name)
+		name = r1101LowerTrimASCII(name)
 		if name != "" {
 			players[name] = struct{}{}
 		}
@@ -165,12 +166,11 @@ func (s *Server) saveWhitelist() error {
 		return nil
 	}
 	if len(entries) > 1 {
-		sort.Slice(entries, func(i, j int) bool {
-			li, lj := lowerASCII(entries[i].Name), lowerASCII(entries[j].Name)
-			if li != lj {
-				return li < lj
+		slices.SortFunc(entries, func(a, b diskWhitelistEntry) int {
+			if c := cmp.Compare(r1101LowerASCII(a.Name), r1101LowerASCII(b.Name)); c != 0 {
+				return c
 			}
-			return entries[i].UUID < entries[j].UUID
+			return cmp.Compare(a.UUID, b.UUID)
 		})
 	}
 	disk := diskWhitelist{Enabled: enabled, Entries: entries}
@@ -188,7 +188,7 @@ func (s *Server) isWhitelisted(name string) bool {
 
 // isWhitelistedPlayer 按 UUID 优先、名称回退判断玩家是否在白名单中。
 func (s *Server) isWhitelistedPlayer(uuid [16]byte, name string) bool {
-	lower := lowerTrimASCII(name)
+	lower := r1101LowerTrimASCII(name)
 	var zero [16]byte
 	onlineOrVelocity := s.config.OnlineMode || s.config.VelocityForwardingEnabled
 	s.whitelistMu.Lock()
@@ -203,7 +203,7 @@ func (s *Server) isWhitelistedPlayer(uuid [16]byte, name string) bool {
 		// 在线/Velocity 模式下，若白名单中已存在绑定了其他 UUID 的同名条目，拒绝按姓名回退绕过。
 		if onlineOrVelocity && lower != "" {
 			for _, boundName := range s.whitelistUUIDs {
-				if lowerTrimASCII(boundName) == lower {
+				if r1101LowerTrimASCII(boundName) == lower {
 					return false
 				}
 			}
@@ -224,14 +224,14 @@ func (s *Server) whitelistNames() []string {
 	}
 	seen := make(map[string]struct{}, len(s.whitelistUUIDs)+len(s.whitelistPlayers))
 	for uuid, name := range s.whitelistUUIDs {
-		lower := lowerTrimASCII(name)
+		lower := r1101LowerTrimASCII(name)
 		if lower == "" {
 			lower = vanillaPlayerDatUUIDString(uuid)
 		}
 		seen[lower] = struct{}{}
 	}
 	for name := range s.whitelistPlayers {
-		lower := lowerTrimASCII(name)
+		lower := r1101LowerTrimASCII(name)
 		if lower != "" {
 			seen[lower] = struct{}{}
 		}
@@ -241,7 +241,7 @@ func (s *Server) whitelistNames() []string {
 	for name := range seen {
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	return names
 }
 
@@ -277,24 +277,29 @@ func (s *Server) handleWhitelistCommand(player *session, argument string) {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/whitelist on|off|add <玩家>|remove <玩家>|list|reload"))
 		return
 	}
-	action := strings.ToLower(fields[0])
+	action := r1101LowerASCII(fields[0])
 	switch action {
 	case "on", "off":
+		enabled := action == "on"
 		s.whitelistMu.Lock()
-		s.whitelistEnabled = action == "on"
+		s.whitelistEnabled = enabled
 		s.whitelistMu.Unlock()
 		if err := s.saveWhitelist(); err != nil {
 			player.tryWrite(protocol.EncodeSystemChat("白名单已修改，但保存失败：" + err.Error()))
 			return
 		}
-		player.tryWrite(protocol.EncodeSystemChat("白名单已" + map[bool]string{true: "开启", false: "关闭"}[action == "on"]))
+		if enabled {
+			player.tryWrite(protocol.EncodeSystemChat("白名单已开启"))
+		} else {
+			player.tryWrite(protocol.EncodeSystemChat("白名单已关闭"))
+		}
 	case "add", "remove":
 		if len(fields) != 2 {
 			player.tryWrite(protocol.EncodeSystemChat("用法：/whitelist " + action + " <玩家>"))
 			return
 		}
-		rawTarget := strings.TrimSpace(fields[1])
-		lower := strings.ToLower(rawTarget)
+		rawTarget := r1101TrimSpaceASCII(fields[1])
+		lower := r1101LowerASCII(rawTarget)
 		if lower == "" {
 			player.tryWrite(protocol.EncodeSystemChat("玩家名不能为空"))
 			return
@@ -313,7 +318,7 @@ func (s *Server) handleWhitelistCommand(player *session, argument string) {
 			if s.whitelistUUIDs == nil {
 				s.whitelistUUIDs = make(map[[16]byte]string)
 			}
-			s.whitelistPlayers[strings.ToLower(display)] = struct{}{}
+			s.whitelistPlayers[r1101LowerASCII(display)] = struct{}{}
 			s.whitelistUUIDs[uuid] = display
 			s.whitelistMu.Unlock()
 		} else {
@@ -323,7 +328,7 @@ func (s *Server) handleWhitelistCommand(player *session, argument string) {
 			for u, storedName := range s.whitelistUUIDs {
 				if strings.EqualFold(storedName, rawTarget) || (isUUID == nil && u == parsedUUID) {
 					delete(s.whitelistUUIDs, u)
-					delete(s.whitelistPlayers, strings.ToLower(storedName))
+					delete(s.whitelistPlayers, r1101LowerASCII(storedName))
 				}
 			}
 			s.whitelistMu.Unlock()
@@ -332,7 +337,11 @@ func (s *Server) handleWhitelistCommand(player *session, argument string) {
 			player.tryWrite(protocol.EncodeSystemChat("白名单已修改，但保存失败：" + err.Error()))
 			return
 		}
-		player.tryWrite(protocol.EncodeSystemChat("白名单已" + map[bool]string{true: "添加", false: "移除"}[action == "add"] + " " + lower))
+		if action == "add" {
+			player.tryWrite(protocol.EncodeSystemChat("白名单已添加 " + lower))
+		} else {
+			player.tryWrite(protocol.EncodeSystemChat("白名单已移除 " + lower))
+		}
 	case "list":
 		names := s.whitelistNames()
 		if len(names) == 0 {

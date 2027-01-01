@@ -113,7 +113,7 @@ func (s *Server) handleParticleCommand(player *session, source commandSource, ar
 		player.tryWrite(protocol.EncodeSystemChat("用法：/particle <粒子> [x y z [dx dy dz]] <speed> <count> [force|normal] [viewers]"))
 		return
 	}
-	name := strings.ToLower(strings.TrimSpace(fields[0]))
+	name := r1102ToLowerASCII(strings.TrimSpace(fields[0]))
 	if !strings.Contains(name, ":") {
 		name = "minecraft:" + name
 	}
@@ -186,7 +186,7 @@ func (s *Server) handleParticleCommand(player *session, source commandSource, ar
 
 	force := false
 	if modeIndex < len(fields) {
-		switch strings.ToLower(fields[modeIndex]) {
+		switch r1102ToLowerASCII(fields[modeIndex]) {
 		case "force":
 			force = true
 		case "normal":
@@ -219,7 +219,15 @@ func (s *Server) handleParticleCommand(player *session, source commandSource, ar
 	for _, target := range targets {
 		target.tryWrite(packet)
 	}
-	player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已发送 %d 个 %s 粒子给 %d 名玩家", count64, name, len(targets))))
+	var buf [160]byte
+	b := append(buf[:0], "已发送 "...)
+	b = strconv.AppendInt(b, count64, 10)
+	b = append(b, " 个 "...)
+	b = append(b, name...)
+	b = append(b, " 粒子给 "...)
+	b = strconv.AppendInt(b, int64(len(targets)), 10)
+	b = append(b, " 名玩家"...)
+	player.tryWrite(protocol.EncodeSystemChat(string(b)))
 }
 
 func parseParticleFloat(text string) (float32, error) {

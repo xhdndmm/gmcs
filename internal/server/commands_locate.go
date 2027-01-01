@@ -5,8 +5,8 @@
 package server
 
 import (
-	"fmt"
 	"math"
+	"strconv"
 	"strings"
 
 	"gmcs/internal/protocol"
@@ -14,6 +14,34 @@ import (
 	"gmcs/internal/world"
 	"gmcs/internal/world/vanilla"
 )
+
+func r1102FormatLocateFound(name string, x, y, z int, dist float64) string {
+	var buf [160]byte
+	b := append(buf[:0], "最近的 "...)
+	b = append(b, name...)
+	b = append(b, " 位于 ("...)
+	b = strconv.AppendInt(b, int64(x), 10)
+	b = append(b, ", "...)
+	b = strconv.AppendInt(b, int64(y), 10)
+	b = append(b, ", "...)
+	b = strconv.AppendInt(b, int64(z), 10)
+	b = append(b, ")，距离玩家 "...)
+	b = strconv.AppendFloat(b, dist, 'f', 1, 64)
+	b = append(b, " 格。"...)
+	return string(b)
+}
+
+func r1102FormatLocateNotFound(radiusBlocks int, kind, name string) string {
+	var buf [128]byte
+	b := append(buf[:0], "在 "...)
+	b = strconv.AppendInt(b, int64(radiusBlocks), 10)
+	b = append(b, " 格范围内没有找到"...)
+	b = append(b, kind...)
+	b = append(b, ' ')
+	b = append(b, name...)
+	b = append(b, "。"...)
+	return string(b)
+}
 
 // locateBiomeRadiusChunks 是 /locate biome 的最大搜索半径（区块）。
 // 搜索会按需加载/生成区块；限制半径避免管理命令意外生成大片地形。
@@ -26,11 +54,11 @@ func (s *Server) handleLocateCommand(player *session, source commandSource, argu
 		player.tryWrite(protocol.EncodeSystemChat("用法：/locate biome <群系>"))
 		return
 	}
-	if strings.EqualFold(fields[0], "structure") {
+	if r1102EqualFoldASCII(fields[0], "structure") {
 		s.locateStructure(player, source, qualifyEntityName(fields[1]))
 		return
 	}
-	if !strings.EqualFold(fields[0], "biome") {
+	if !r1102EqualFoldASCII(fields[0], "biome") {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/locate biome <群系> 或 /locate structure <结构>"))
 		return
 	}
@@ -96,12 +124,11 @@ func (s *Server) handleLocateCommand(player *session, source commandSource, argu
 		}
 	}
 	if !found {
-		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("在 %d 格范围内没有找到群系 %s。", locateBiomeRadiusChunks*16, name)))
+		player.tryWrite(protocol.EncodeSystemChat(r1102FormatLocateNotFound(locateBiomeRadiusChunks*16, "群系", name)))
 		return
 	}
 	y := w.SurfaceY(bestX, bestZ)
-	player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
-		"最近的 %s 位于 (%d, %d, %d)，距离玩家 %.1f 格。", name, bestX, y, bestZ, bestDistance)))
+	player.tryWrite(protocol.EncodeSystemChat(r1102FormatLocateFound(name, bestX, y, bestZ, bestDistance)))
 }
 
 // locateStructure 搜索 random_spread 结构集与 concentric_rings 要塞的最近
@@ -120,7 +147,7 @@ func (s *Server) locateStructure(player *session, source commandSource, name str
 	const locateStructureRadiusChunks = 64
 	x, z, ok := vanilla.LocateStructure(s.config.WorldSeed, setting, name, cx, cz, locateStructureRadiusChunks)
 	if !ok {
-		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("在 %d 格范围内没有找到结构 %s。", locateStructureRadiusChunks*16, name)))
+		player.tryWrite(protocol.EncodeSystemChat(r1102FormatLocateNotFound(locateStructureRadiusChunks*16, "结构", name)))
 		return
 	}
 	w := s.worldFor(source.dim)
@@ -128,7 +155,6 @@ func (s *Server) locateStructure(player *session, source commandSource, name str
 	if w != nil {
 		y = w.SurfaceY(x*16+8, z*16+8)
 	}
-	player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
-		"最近的 %s 位于 (%d, %d, %d)，距离玩家 %.1f 格。",
-		name, x*16+8, y, z*16+8, math.Hypot(float64(x*16+8)-source.x, float64(z*16+8)-source.z))))
+	bx, bz := x*16+8, z*16+8
+	player.tryWrite(protocol.EncodeSystemChat(r1102FormatLocateFound(name, bx, y, bz, math.Hypot(float64(bx)-source.x, float64(bz)-source.z))))
 }

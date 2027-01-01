@@ -34,7 +34,8 @@ import (
 	"fmt"
 	"os"
 	"path"
-	"sort"
+	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -59,20 +60,30 @@ type bundle struct {
 	Biomes map[string]json.RawMessage `json:"biomes"`
 }
 
+func fatal(msg string, err error) {
+	var buf [256]byte
+	out := append(buf[:0], msg...)
+	if err != nil {
+		out = append(out, err.Error()...)
+	}
+	out = append(out, '\n')
+	_, _ = os.Stderr.Write(out)
+	os.Exit(1)
+}
+
 func main() {
 	jarPath := flag.String("jar", "", "Minecraft 服务端（或客户端）jar 路径")
 	out := flag.String("out", "internal/world/vanilla/data/worldgen.json.gz", "输出文件")
 	version := flag.String("version", "", "版本标记（默认从 jar 内的 version.json 读取）")
 	flag.Parse()
 	if *jarPath == "" {
-		fmt.Fprintln(os.Stderr, "缺少 -jar 参数")
+		_, _ = os.Stderr.WriteString("缺少 -jar 参数\n")
 		flag.Usage()
 		os.Exit(2)
 	}
 	reader, err := zip.OpenReader(*jarPath)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "打开 jar 失败: %v\n", err)
-		os.Exit(1)
+		fatal("打开 jar 失败: ", err)
 	}
 	defer reader.Close()
 
@@ -101,36 +112,7 @@ func main() {
 		}
 	}
 	if dataPrefix == "" {
-		fmt.Fprintln(os.Stderr, "jar 内缺少 data/minecraft/worldgen/noise_settings/overworld.json")
-		os.Exit(1)
-	}
-
-	result := bundle{
-		Version:            *version,
-		Source:             path.Base(*jarPath),
-		NoiseSettings:      make(map[string]json.RawMessage, 4),
-		Functions:          make(map[string]json.RawMessage, 64),
-		Noises:             make(map[string]json.RawMessage, 64),
-		BiomeSources:       make(map[string]json.RawMessage, 4),
-		ConfiguredCarvers:  make(map[string]json.RawMessage, 8),
-		BiomeCarvers:       make(map[string]json.RawMessage, 64),
-		ConfiguredFeatures: make(map[string]json.RawMessage, 128),
-		PlacedFeatures:     make(map[string]json.RawMessage, 128),
-		BiomeFeatures:      make(map[string]json.RawMessage, 64),
-		DimensionTypes:     make(map[string]json.RawMessage, 4),
-		Biomes:             make(map[string]json.RawMessage, 64),
-	}
-	if result.Version == "" {
-		if file, ok := files[dataPrefix+"version.json"]; ok {
-			if raw, err := readFile(file, nil); err == nil {
-				var meta struct {
-					Name string `json:"name"`
-				}
-				if json.Unmarshal(raw, &meta) == nil {
-					result.Version = meta.Name
-				}
-			}
-		}
+		fatal("jar 内缺少 data/minecraft/worldgen/noise_settings/overworld.json", nil)
 	}
 
 	// Sort jar entry names once so collect() scans only matching prefixes without re-iterating the full map.
@@ -152,11 +134,41 @@ func main() {
 		}
 	}
 
+	biomeCount := len(dirFiles["biome"])
+	result := bundle{
+		Version:            *version,
+		Source:             path.Base(*jarPath),
+		NoiseSettings:      make(map[string]json.RawMessage, 4),
+		Functions:          make(map[string]json.RawMessage, max(64, len(dirFiles["density_function"]))),
+		Noises:             make(map[string]json.RawMessage, max(64, len(dirFiles["noise"]))),
+		BiomeSources:       make(map[string]json.RawMessage, 4),
+		ConfiguredCarvers:  make(map[string]json.RawMessage, max(8, len(dirFiles["configured_carver"]))),
+		BiomeCarvers:       make(map[string]json.RawMessage, max(64, biomeCount)),
+		ConfiguredFeatures: make(map[string]json.RawMessage, max(128, len(dirFiles["configured_feature"]))),
+		PlacedFeatures:     make(map[string]json.RawMessage, max(128, len(dirFiles["placed_feature"]))),
+		BiomeFeatures:      make(map[string]json.RawMessage, max(64, biomeCount)),
+		DimensionTypes:     make(map[string]json.RawMessage, 4),
+		Biomes:             make(map[string]json.RawMessage, max(64, biomeCount)),
+	}
+	if result.Version == "" {
+		if file, ok := files[dataPrefix+"version.json"]; ok {
+			if raw, err := readFile(file, nil); err == nil {
+				var meta struct {
+					Name string `json:"name"`
+				}
+				if json.Unmarshal(raw, &meta) == nil {
+					result.Version = meta.Name
+				}
+			}
+		}
+	}
+
 	var readBuf bytes.Buffer
+	readBuf.Grow(64 * 1024)
 	collect := func(dir string, keep func(key string) bool, dst map[string]json.RawMessage) error {
 		prefix := worldgenPrefix + dir + "/"
 		names := dirFiles[dir]
-		sort.Strings(names)
+		slices.Sort(names)
 		for _, name := range names {
 			key := "minecraft:" + strings.TrimSuffix(strings.TrimPrefix(name, prefix), ".json")
 			if keep != nil && !keep(key) {
@@ -188,28 +200,23 @@ func main() {
 		return key == "minecraft:overworld" || key == "minecraft:nether" || key == "minecraft:the_end" || key == "minecraft:end"
 	}
 	if err := collect("noise_settings", dimensionOnly, result.NoiseSettings); err != nil {
-		fmt.Fprintf(os.Stderr, "提取 noise_settings 失败: %v\n", err)
-		os.Exit(1)
+		fatal("提取 noise_settings 失败: ", err)
 	}
 	if err := collect("density_function", nil, result.Functions); err != nil {
-		fmt.Fprintf(os.Stderr, "提取 density_function 失败: %v\n", err)
-		os.Exit(1)
+		fatal("提取 density_function 失败: ", err)
 	}
 	if err := collect("noise", nil, result.Noises); err != nil {
-		fmt.Fprintf(os.Stderr, "提取 noise 失败: %v\n", err)
-		os.Exit(1)
+		fatal("提取 noise 失败: ", err)
 	}
 	if err := collect("multi_noise_biome_source_parameter_list", dimensionOnly, result.BiomeSources); err != nil {
-		fmt.Fprintf(os.Stderr, "提取群系参数表失败: %v\n", err)
-		os.Exit(1)
+		fatal("提取群系参数表失败: ", err)
 	}
 	if err := collect("configured_carver", nil, result.ConfiguredCarvers); err != nil {
-		fmt.Fprintf(os.Stderr, "提取 configured_carver 失败: %v\n", err)
-		os.Exit(1)
+		fatal("提取 configured_carver 失败: ", err)
 	}
 	// dimension_type 不在 worldgen/ 目录下；只保留三个维度，供刷怪亮度与
 	// 维度光照属性使用。
-	sort.Strings(dimensionEntries)
+	slices.Sort(dimensionEntries)
 	for _, name := range dimensionEntries {
 		key := "minecraft:" + strings.TrimSuffix(strings.TrimPrefix(name, dimensionPrefix), ".json")
 		if key != "minecraft:overworld" && key != "minecraft:the_nether" && key != "minecraft:the_end" {
@@ -217,52 +224,43 @@ func main() {
 		}
 		raw, err := readFile(files[name], &readBuf)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "提取 dimension_type %s 失败: %v\n", key, err)
-			os.Exit(1)
+			fatal("提取 dimension_type "+key+" 失败: ", err)
 		}
 		var probe any
 		if err := json.Unmarshal(raw, &probe); err != nil {
-			fmt.Fprintf(os.Stderr, "dimension_type %s 非法 JSON: %v\n", key, err)
-			os.Exit(1)
+			fatal("dimension_type "+key+" 非法 JSON: ", err)
 		}
 		compact, err := json.Marshal(probe)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "序列化 dimension_type %s 失败: %v\n", key, err)
-			os.Exit(1)
+			fatal("序列化 dimension_type "+key+" 失败: ", err)
 		}
 		result.DimensionTypes[key] = compact
 	}
 	if err := collect("configured_feature", nil, result.ConfiguredFeatures); err != nil {
-		fmt.Fprintf(os.Stderr, "提取 configured_feature 失败: %v\n", err)
-		os.Exit(1)
+		fatal("提取 configured_feature 失败: ", err)
 	}
 	if err := collect("placed_feature", nil, result.PlacedFeatures); err != nil {
-		fmt.Fprintf(os.Stderr, "提取 placed_feature 失败: %v\n", err)
-		os.Exit(1)
+		fatal("提取 placed_feature 失败: ", err)
 	}
 	result.CarverReplaceables, err = extractCarverReplaceables(files, dataPrefix, "minecraft:overworld_carver_replaceables")
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "提取 overworld_carver_replaceables 失败: %v\n", err)
-		os.Exit(1)
+		fatal("提取 overworld_carver_replaceables 失败: ", err)
 	}
 	result.NetherCarverReplaceables, err = extractCarverReplaceables(files, dataPrefix, "minecraft:nether_carver_replaceables")
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "提取 nether_carver_replaceables 失败: %v\n", err)
-		os.Exit(1)
+		fatal("提取 nether_carver_replaceables 失败: ", err)
 	}
 	// 群系只保留气候字段：完整群系 JSON 含特征列表/生成设置，体积大且与地形无关。
-	biomeData := make(map[string]json.RawMessage, len(dirFiles["biome"]))
+	biomeData := make(map[string]json.RawMessage, biomeCount)
 	if err := collect("biome", nil, biomeData); err != nil {
-		fmt.Fprintf(os.Stderr, "提取群系失败: %v\n", err)
-		os.Exit(1)
+		fatal("提取群系失败: ", err)
 	}
 	climateKeys := []string{"temperature", "downfall", "has_precipitation", "temperature_modifier"}
 	trimmed := make(map[string]json.RawMessage, len(climateKeys))
 	for name, raw := range biomeData {
 		var full map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &full); err != nil {
-			fmt.Fprintf(os.Stderr, "解析群系 %s 失败: %v\n", name, err)
-			os.Exit(1)
+			fatal("解析群系 "+name+" 失败: ", err)
 		}
 		clear(trimmed)
 		for _, key := range climateKeys {
@@ -272,8 +270,7 @@ func main() {
 		}
 		compact, err := json.Marshal(trimmed)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "序列化群系 %s 失败: %v\n", name, err)
-			os.Exit(1)
+			fatal("序列化群系 "+name+" 失败: ", err)
 		}
 		result.Biomes[name] = compact
 		if features, ok := full["features"]; ok {
@@ -288,35 +285,55 @@ func main() {
 
 	payload, err := json.Marshal(result)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "序列化失败: %v\n", err)
-		os.Exit(1)
+		fatal("序列化失败: ", err)
 	}
 	if err := os.MkdirAll(path.Dir(*out), 0o755); err != nil {
-		fmt.Fprintf(os.Stderr, "创建目录失败: %v\n", err)
-		os.Exit(1)
+		fatal("创建目录失败: ", err)
 	}
 	var buf bytes.Buffer
 	buf.Grow(len(payload)/4 + 1024)
 	writer, err := gzip.NewWriterLevel(&buf, gzip.BestCompression)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "初始化 gzip 失败: %v\n", err)
-		os.Exit(1)
+		fatal("初始化 gzip 失败: ", err)
 	}
 	if _, err := writer.Write(payload); err != nil {
-		fmt.Fprintf(os.Stderr, "写入 gzip 失败: %v\n", err)
-		os.Exit(1)
+		fatal("写入 gzip 失败: ", err)
 	}
 	if err := writer.Close(); err != nil {
-		fmt.Fprintf(os.Stderr, "关闭 gzip 失败: %v\n", err)
-		os.Exit(1)
+		fatal("关闭 gzip 失败: ", err)
 	}
 	if err := os.WriteFile(*out, buf.Bytes(), 0o644); err != nil {
-		fmt.Fprintf(os.Stderr, "写入 %s 失败: %v\n", *out, err)
-		os.Exit(1)
+		fatal("写入 "+*out+" 失败: ", err)
 	}
-	fmt.Printf("完成：%s（%d 条噪声设置 / %d 条密度函数 / %d 条噪声参数 / %d 条群系参数表 / %d 条配置雕刻器 / %d 条群系雕刻器 / %d 条配置地物 / %d 条放置地物 / %d 条群系地物 / %d 条群系气候，原始 %d 字节、压缩后 %d 字节）\n",
-		*out, len(result.NoiseSettings), len(result.Functions), len(result.Noises), len(result.BiomeSources), len(result.ConfiguredCarvers), len(result.BiomeCarvers), len(result.ConfiguredFeatures), len(result.PlacedFeatures), len(result.BiomeFeatures), len(result.Biomes),
-		len(payload), buf.Len())
+	summary := make([]byte, 0, 256)
+	summary = append(summary, "完成："...)
+	summary = append(summary, *out...)
+	summary = append(summary, "（"...)
+	summary = strconv.AppendInt(summary, int64(len(result.NoiseSettings)), 10)
+	summary = append(summary, " 条噪声设置 / "...)
+	summary = strconv.AppendInt(summary, int64(len(result.Functions)), 10)
+	summary = append(summary, " 条密度函数 / "...)
+	summary = strconv.AppendInt(summary, int64(len(result.Noises)), 10)
+	summary = append(summary, " 条噪声参数 / "...)
+	summary = strconv.AppendInt(summary, int64(len(result.BiomeSources)), 10)
+	summary = append(summary, " 条群系参数表 / "...)
+	summary = strconv.AppendInt(summary, int64(len(result.ConfiguredCarvers)), 10)
+	summary = append(summary, " 条配置雕刻器 / "...)
+	summary = strconv.AppendInt(summary, int64(len(result.BiomeCarvers)), 10)
+	summary = append(summary, " 条群系雕刻器 / "...)
+	summary = strconv.AppendInt(summary, int64(len(result.ConfiguredFeatures)), 10)
+	summary = append(summary, " 条配置地物 / "...)
+	summary = strconv.AppendInt(summary, int64(len(result.PlacedFeatures)), 10)
+	summary = append(summary, " 条放置地物 / "...)
+	summary = strconv.AppendInt(summary, int64(len(result.BiomeFeatures)), 10)
+	summary = append(summary, " 条群系地物 / "...)
+	summary = strconv.AppendInt(summary, int64(len(result.Biomes)), 10)
+	summary = append(summary, " 条群系气候，原始 "...)
+	summary = strconv.AppendInt(summary, int64(len(payload)), 10)
+	summary = append(summary, " 字节、压缩后 "...)
+	summary = strconv.AppendInt(summary, int64(buf.Len()), 10)
+	summary = append(summary, " 字节）\n"...)
+	_, _ = os.Stdout.Write(summary)
 }
 
 // readFile 读取 zip 条目内容（可选复用 buf）。
@@ -401,6 +418,6 @@ func extractCarverReplaceables(files map[string]*zip.File, dataPrefix string, ro
 	for name := range blocks {
 		result = append(result, name)
 	}
-	sort.Strings(result)
+	slices.Sort(result)
 	return result, nil
 }
