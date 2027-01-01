@@ -146,7 +146,7 @@ func TestSecurityAuditClickPickupNegativeMovedV10(t *testing.T) {
 	// Overfilled slot (current.Count > limit) must not pull negative items.
 	cur := item.Stack{ItemID: 1, Count: 10}
 	working := []item.Stack{{ItemID: 1, Count: 70}}
-	got := clickPickupLeft(working, 0, cur, 64, func(item.Stack) bool { return true })
+	got := clickPickupLeft(simpleTestBacking{slots: working}, working, 0, cur, 64)
 	if got.Count != 10 || working[0].Count != 70 {
 		t.Fatalf("clickPickupLeft modified overfilled stack: cursor=%+v slot=%+v", got, working[0])
 	}

@@ -20,18 +20,20 @@ func BenchmarkInventoryAdd(b *testing.B) {
 		for s := 0; s < 30; s++ {
 			base.Set(s, Stack{ItemID: int32(s + 1), Count: 64})
 		}
+		slots := base.slots
 		b.ReportAllocs()
 		for i := 0; i < b.N; i++ {
-			inv := base
+			inv := Inventory{slots: slots}
 			_, _ = inv.Add(Stack{ItemID: 999, Count: 16})
 		}
 	})
 	b.Run("MergeExisting", func(b *testing.B) {
 		var base Inventory
 		base.Set(15, Stack{ItemID: 10, Count: 32})
+		slots := base.slots
 		b.ReportAllocs()
 		for i := 0; i < b.N; i++ {
-			inv := base
+			inv := Inventory{slots: slots}
 			_, _ = inv.Add(Stack{ItemID: 10, Count: 16})
 		}
 	})
