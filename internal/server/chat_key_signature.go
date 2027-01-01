@@ -46,11 +46,25 @@ const defaultMojangSessionServerURL = "https://sessionserver.mojang.com"
 
 // mojangPlayerKeySignaturePayload 构造被 Mojang 签名的负载。
 func mojangPlayerKeySignaturePayload(profileUUID [16]byte, expireMillis int64, encodedKey []byte) []byte {
-	payload := make([]byte, 0, 16+8+len(encodedKey))
-	payload = append(payload, profileUUID[:]...)
-	payload = binary.BigEndian.AppendUint64(payload, uint64(expireMillis))
-	payload = append(payload, encodedKey...)
+	payload := make([]byte, 16+8+len(encodedKey))
+	copy(payload[0:16], profileUUID[:])
+	binary.BigEndian.PutUint64(payload[16:24], uint64(expireMillis))
+	copy(payload[24:], encodedKey)
 	return payload
+}
+
+// mojangPlayerKeySignatureDigest 计算 Mojang 玩家证书签名负载的 SHA-1 摘要，
+// 对常见 DER 公钥（≤488 字节，覆盖 RSA-2048）使用栈缓冲避免堆分配。
+func mojangPlayerKeySignatureDigest(profileUUID [16]byte, expireMillis int64, encodedKey []byte) [sha1.Size]byte {
+	var stackBuf [512]byte
+	total := 16 + 8 + len(encodedKey)
+	if total <= len(stackBuf) {
+		copy(stackBuf[0:16], profileUUID[:])
+		binary.BigEndian.PutUint64(stackBuf[16:24], uint64(expireMillis))
+		copy(stackBuf[24:total], encodedKey)
+		return sha1.Sum(stackBuf[:total])
+	}
+	return sha1.Sum(mojangPlayerKeySignaturePayload(profileUUID, expireMillis, encodedKey))
 }
 
 // verifyMojangPlayerKeySignature 用单个服务公钥验证会话公钥签名。
@@ -61,8 +75,7 @@ func verifyMojangPlayerKeySignature(serviceKey *rsa.PublicKey, profileUUID [16]b
 	if len(signature) == 0 {
 		return fmt.Errorf("会话公钥签名缺失")
 	}
-	payload := mojangPlayerKeySignaturePayload(profileUUID, expireMillis, encodedKey)
-	digest := sha1.Sum(payload)
+	digest := mojangPlayerKeySignatureDigest(profileUUID, expireMillis, encodedKey)
 	if err := rsa.VerifyPKCS1v15(serviceKey, crypto.SHA1, digest[:], signature); err != nil {
 		return fmt.Errorf("会话公钥签名无效：%w", err)
 	}
@@ -206,23 +219,29 @@ func (s *Server) verifyChatKeySignature(profileUUID [16]byte, expireMillis int64
 	}
 	s.chatServicesKeyMu.RLock()
 	keys := s.chatServicesKeys
+	customURL := s.chatPublicKeysURL
 	s.chatServicesKeyMu.RUnlock()
 	if len(keys) == 0 {
-		s.chatServicesKeyMu.RLock()
-		customURL := s.chatPublicKeysURL
-		s.chatServicesKeyMu.RUnlock()
 		sessionURL := strings.TrimRight(s.config.SessionServerURL, "/")
 		if s.secureProfileEnforced() && (sessionURL == "" || sessionURL == defaultMojangSessionServerURL || customURL != "") {
 			return fmt.Errorf("Mojang 玩家证书公钥尚未就绪，拒绝未验证的会话公钥签名")
 		}
 		return nil
 	}
+	if len(signature) == 0 {
+		return fmt.Errorf("会话公钥签名缺失")
+	}
+	digest := mojangPlayerKeySignatureDigest(profileUUID, expireMillis, encodedKey)
 	var lastErr error
 	for _, key := range keys {
-		if err := verifyMojangPlayerKeySignature(key, profileUUID, expireMillis, encodedKey, signature); err == nil {
+		if key == nil {
+			lastErr = fmt.Errorf("Mojang 服务公钥为空")
+			continue
+		}
+		if err := rsa.VerifyPKCS1v15(key, crypto.SHA1, digest[:], signature); err == nil {
 			return nil
 		} else {
-			lastErr = err
+			lastErr = fmt.Errorf("会话公钥签名无效：%w", err)
 		}
 	}
 	if lastErr == nil {

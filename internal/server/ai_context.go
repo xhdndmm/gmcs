@@ -146,6 +146,9 @@ func (c *aiContext) sideStepCore() bool {
 
 // queueMove 把当前位置/朝向排入移动同步队列；同时登记压力板/头部朝向。
 func (c *aiContext) queueMove() {
+	if c == nil || c.m == nil {
+		return
+	}
 	appendMobMove(c.m, c.w, &c.q.moves, &c.q.insides, &c.q.heads)
 }
 

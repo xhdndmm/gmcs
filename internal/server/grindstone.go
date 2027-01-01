@@ -154,14 +154,20 @@ func grindstoneComputeResult(input, additional item.Stack) item.Stack {
 //   - 累积惩罚重置为「诅咒数」次 min(2n+1, MaxInt32) 递增（无诅咒时为 0，
 //     即清除之前的铁砧惩罚）。
 func grindstoneRemoveNonCurses(stack item.Stack) item.Stack {
-	remaining := make([]item.EnchantmentEntry, 0, len(stack.Enchantments))
+	curseCount := 0
 	for _, entry := range stack.Enchantments {
 		if registry.EnchantmentIsCurse(entry.ID) {
-			remaining = append(remaining, entry)
+			curseCount++
 		}
 	}
-	if len(remaining) == 0 {
-		remaining = nil
+	var remaining []item.EnchantmentEntry
+	if curseCount > 0 {
+		remaining = make([]item.EnchantmentEntry, 0, curseCount)
+		for _, entry := range stack.Enchantments {
+			if registry.EnchantmentIsCurse(entry.ID) {
+				remaining = append(remaining, entry)
+			}
+		}
 	}
 	clone := stack
 	clone.Enchantments = remaining
@@ -228,30 +234,46 @@ func grindstoneMergeEnchantments(base, extra []item.EnchantmentEntry) []item.Enc
 	if len(base) == 0 && len(extra) == 0 {
 		return nil
 	}
-	merged := make(map[int32]int32, len(base)+len(extra))
-	ids := make([]int32, 0, len(base)+len(extra))
+	entries := make([]item.EnchantmentEntry, 0, len(base)+len(extra))
 	for _, entry := range base {
-		if _, exists := merged[entry.ID]; !exists {
-			ids = append(ids, entry.ID)
+		found := false
+		for i := range entries {
+			if entries[i].ID == entry.ID {
+				entries[i].Level = entry.Level
+				found = true
+				break
+			}
 		}
-		merged[entry.ID] = entry.Level
+		if !found {
+			entries = append(entries, entry)
+		}
 	}
 	for _, entry := range extra {
-		if _, exists := merged[entry.ID]; exists {
-			// 结果已有该附魔：诅咒保留原等级；非诅咒覆盖（随后会被移除）。
-			if registry.EnchantmentIsCurse(entry.ID) {
-				continue
+		found := false
+		for i := range entries {
+			if entries[i].ID == entry.ID {
+				// 结果已有该附魔：诅咒保留原等级；非诅咒覆盖（随后会被移除）。
+				if !registry.EnchantmentIsCurse(entry.ID) {
+					entries[i].Level = entry.Level
+				}
+				found = true
+				break
 			}
-			merged[entry.ID] = entry.Level
-			continue
 		}
-		merged[entry.ID] = entry.Level
-		ids = append(ids, entry.ID)
+		if !found {
+			entries = append(entries, entry)
+		}
 	}
-	slices.Sort(ids)
-	entries := make([]item.EnchantmentEntry, 0, len(ids))
-	for _, id := range ids {
-		entries = append(entries, item.EnchantmentEntry{ID: id, Level: merged[id]})
+	if len(entries) > 1 {
+		slices.SortFunc(entries, func(a, b item.EnchantmentEntry) int {
+			if a.ID < b.ID {
+				return -1
+			}
+			if a.ID > b.ID {
+				return 1
+			}
+			return 0
+		})
 	}
 	return entries
 }

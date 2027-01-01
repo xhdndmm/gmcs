@@ -5,7 +5,6 @@
 package server
 
 import (
-	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -13,11 +12,14 @@ import (
 	"crypto/subtle"
 	"encoding/binary"
 	"errors"
+	"hash"
+	"io"
 	"log/slog"
 	"net"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
+	"sync"
 	"time"
 )
 
@@ -37,13 +39,17 @@ const (
 // queryChallengeStore 使用无状态轮转 HMAC-SHA256 签发与校验 GameSpy4 challenge token，
 // 不保存客户端状态表，彻底消除伪造源 IP 洪泛导致的内存增长或全表清空 DoS。
 type queryChallengeStore struct {
-	secret [32]byte
+	secret  [32]byte
+	macPool sync.Pool
 }
 
 func newQueryChallengeStore() *queryChallengeStore {
 	s := &queryChallengeStore{}
 	if _, err := rand.Read(s.secret[:]); err != nil {
 		binary.BigEndian.PutUint64(s.secret[:8], uint64(time.Now().UnixNano()))
+	}
+	s.macPool.New = func() any {
+		return hmac.New(sha256.New, s.secret[:])
 	}
 	return s
 }
@@ -57,13 +63,20 @@ func queryTimeBucket(now time.Time) int64 {
 }
 
 func (c *queryChallengeStore) deriveToken(host string, bucket int64) int32 {
-	mac := hmac.New(sha256.New, c.secret[:])
-	_, _ = mac.Write([]byte(host))
+	mac, ok := c.macPool.Get().(hash.Hash)
+	if !ok || mac == nil {
+		mac = hmac.New(sha256.New, c.secret[:])
+	} else {
+		mac.Reset()
+	}
+	_, _ = io.WriteString(mac, host)
 	var buf [9]byte
 	buf[0] = 0
 	binary.BigEndian.PutUint64(buf[1:], uint64(bucket))
 	_, _ = mac.Write(buf[:])
-	sum := mac.Sum(nil)
+	var sumBuf [sha256.Size]byte
+	sum := mac.Sum(sumBuf[:0])
+	c.macPool.Put(mac)
 	return int32(binary.BigEndian.Uint32(sum[:4]) & 0x7FFFFFFF)
 }
 
@@ -161,13 +174,12 @@ func (s *Server) handleQueryDatagram(challenges *queryChallengeStore, host strin
 	switch pktType {
 	case queryTypeHandshake:
 		token := challenges.issue(host, now)
-		tokenStr := strconv.FormatInt(int64(token), 10)
-		var out bytes.Buffer
-		out.WriteByte(queryTypeHandshake)
-		out.Write(sessionID)
-		out.WriteString(tokenStr)
-		out.WriteByte(0)
-		return out.Bytes()
+		out := make([]byte, 0, 20)
+		out = append(out, queryTypeHandshake)
+		out = append(out, sessionID...)
+		out = strconv.AppendInt(out, int64(token), 10)
+		out = append(out, 0)
+		return out
 
 	case queryTypeStat:
 		if len(data) < 11 {
@@ -197,13 +209,18 @@ func (s *Server) queryWorldMapName() string {
 
 func (s *Server) queryOnlinePlayerNames() []string {
 	players := s.playerSnapshot()
+	if len(players) == 0 {
+		return nil
+	}
 	names := make([]string, 0, len(players))
 	for _, p := range players {
 		if p != nil && p.name != "" {
 			names = append(names, p.name)
 		}
 	}
-	sort.Strings(names)
+	if len(names) > 1 {
+		slices.Sort(names)
+	}
 	return names
 }
 
@@ -211,59 +228,63 @@ func (s *Server) encodeQueryBasicStat(sessionID []byte) []byte {
 	hostIP, hostPort := queryListenHostPort(s.config.ListenAddress)
 	players := s.queryOnlinePlayerNames()
 
-	var out bytes.Buffer
-	out.WriteByte(queryTypeStat)
-	out.Write(sessionID)
-	writeQueryCString(&out, s.serverMOTD())
-	writeQueryCString(&out, "SMP")
-	writeQueryCString(&out, s.queryWorldMapName())
-	writeQueryCString(&out, strconv.Itoa(len(players)))
-	writeQueryCString(&out, strconv.Itoa(s.serverMaxPlayers()))
-	var portBuf [2]byte
-	binary.LittleEndian.PutUint16(portBuf[:], hostPort)
-	out.Write(portBuf[:])
-	writeQueryCString(&out, hostIP)
-	return out.Bytes()
+	out := make([]byte, 0, 128)
+	out = append(out, queryTypeStat)
+	out = append(out, sessionID...)
+	out = appendQueryCString(out, s.serverMOTD())
+	out = appendQueryCString(out, "SMP")
+	out = appendQueryCString(out, s.queryWorldMapName())
+	out = strconv.AppendInt(out, int64(len(players)), 10)
+	out = append(out, 0)
+	out = strconv.AppendInt(out, int64(s.serverMaxPlayers()), 10)
+	out = append(out, 0)
+	out = binary.LittleEndian.AppendUint16(out, hostPort)
+	out = appendQueryCString(out, hostIP)
+	return out
 }
 
 func (s *Server) encodeQueryFullStat(sessionID []byte) []byte {
 	hostIP, hostPort := queryListenHostPort(s.config.ListenAddress)
 	players := s.queryOnlinePlayerNames()
 
-	var out bytes.Buffer
-	out.WriteByte(queryTypeStat)
-	out.Write(sessionID)
-	out.Write([]byte{'s', 'p', 'l', 'i', 't', 'n', 'u', 'm', 0x00, 0x80, 0x00})
+	out := make([]byte, 0, 256)
+	out = append(out, queryTypeStat)
+	out = append(out, sessionID...)
+	out = append(out, 's', 'p', 'l', 'i', 't', 'n', 'u', 'm', 0x00, 0x80, 0x00)
 
-	kv := [][2]string{
-		{"hostname", s.serverMOTD()},
-		{"gametype", "SMP"},
-		{"game_id", "MINECRAFT"},
-		{"version", s.config.VersionName},
-		{"plugins", ""},
-		{"map", s.queryWorldMapName()},
-		{"numplayers", strconv.Itoa(len(players))},
-		{"maxplayers", strconv.Itoa(s.serverMaxPlayers())},
-		{"hostport", strconv.Itoa(int(hostPort))},
-		{"hostip", hostIP},
-	}
-	for _, pair := range kv {
-		writeQueryCString(&out, pair[0])
-		writeQueryCString(&out, pair[1])
-	}
-	out.WriteByte(0)
-	out.Write([]byte{0x01, 'p', 'l', 'a', 'y', 'e', 'r', '_', 0x00, 0x00})
+	out = appendQueryKV(out, "hostname", s.serverMOTD())
+	out = appendQueryKV(out, "gametype", "SMP")
+	out = appendQueryKV(out, "game_id", "MINECRAFT")
+	out = appendQueryKV(out, "version", s.config.VersionName)
+	out = appendQueryKV(out, "plugins", "")
+	out = appendQueryKV(out, "map", s.queryWorldMapName())
+	out = appendQueryCString(out, "numplayers")
+	out = strconv.AppendInt(out, int64(len(players)), 10)
+	out = append(out, 0)
+	out = appendQueryCString(out, "maxplayers")
+	out = strconv.AppendInt(out, int64(s.serverMaxPlayers()), 10)
+	out = append(out, 0)
+	out = appendQueryCString(out, "hostport")
+	out = strconv.AppendInt(out, int64(hostPort), 10)
+	out = append(out, 0)
+	out = appendQueryKV(out, "hostip", hostIP)
+	out = append(out, 0, 0x01, 'p', 'l', 'a', 'y', 'e', 'r', '_', 0x00, 0x00)
 	for _, name := range players {
 		if out.Len()+len(name)+2 > queryMaxResponseBytes {
 			break
 		}
 		writeQueryCString(&out, name)
 	}
-	out.WriteByte(0)
-	return out.Bytes()
+	out = append(out, 0)
+	return out
 }
 
-func writeQueryCString(buf *bytes.Buffer, s string) {
-	buf.WriteString(s)
-	buf.WriteByte(0)
+func appendQueryCString(dst []byte, s string) []byte {
+	dst = append(dst, s...)
+	return append(dst, 0)
+}
+
+func appendQueryKV(dst []byte, k, v string) []byte {
+	dst = appendQueryCString(dst, k)
+	return appendQueryCString(dst, v)
 }

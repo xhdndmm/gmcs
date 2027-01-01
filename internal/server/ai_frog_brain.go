@@ -70,6 +70,9 @@ func frogHuntCanUse(ctx *aiContext) bool {
 }
 
 func frogHuntTick(ctx *aiContext) {
+	if ctx == nil || ctx.m == nil {
+		return
+	}
 	m := ctx.m
 	// 进入 HUNT 时舌头状态非 idle；tickFrogTongue 会推进 approach/catch/eat。
 	handled := ctx.s.tickFrogTongue(m, ctx.w, ctx.stats,
@@ -100,6 +103,9 @@ func frogIdleCanUse(*aiContext) bool      { return true }
 func frogIdleCanContinue(*aiContext) bool { return true }
 
 func frogIdleTick(ctx *aiContext) {
+	if ctx == nil || ctx.m == nil {
+		return
+	}
 	m := ctx.m
 	// 保留原版空闲舌头逻辑：推进吞食冷却/3 格即时吞食，并在无冷却时尝试
 	// 通过 startFrogTongue 锁定 10 格内的史莱姆/岩浆怪。
@@ -175,6 +181,9 @@ func frogIdleTick(ctx *aiContext) {
 }
 
 func tadpoleIdleTick(ctx *aiContext) {
+	if ctx == nil || ctx.m == nil {
+		return
+	}
 	m := ctx.m
 	swimSpeed := ctx.stats.walkSpeed
 	if m.PanicTicks > 0 {

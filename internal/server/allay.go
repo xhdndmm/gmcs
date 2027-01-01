@@ -6,11 +6,25 @@ package server
 
 import (
 	"math"
+	"sync"
 
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
+
+var (
+	jukeboxPlayingOnce  sync.Once
+	jukeboxPlayingState uint16
+	jukeboxPlayingOK    bool
+)
+
+func cachedJukeboxPlayingState() (uint16, bool) {
+	jukeboxPlayingOnce.Do(func() {
+		jukeboxPlayingState, jukeboxPlayingOK = jukeboxState(true)
+	})
+	return jukeboxPlayingState, jukeboxPlayingOK
+}
 
 // Allay 复制：玩家在 Allay 跳舞（3 格内有正在播放的唱片机）且它不在复制冷却
 // 中时，给它紫水晶碎片会让它复制出一只新的 Allay，两者都进入复制冷却。
@@ -52,10 +66,10 @@ const (
 // 播放的唱片机（has_record=true）。Allay 与鹦鹉的跳舞判定共用该扫描。
 func (s *Server) jukeboxPlayingNear(dim world.Dimension, x, y, z float64, radius int) bool {
 	w := s.worldFor(dim)
-	if w == nil {
+	if w == nil || radius < 0 {
 		return false
 	}
-	playing, ok := jukeboxState(true)
+	playing, ok := cachedJukeboxPlayingState()
 	if !ok {
 		return false
 	}
@@ -159,7 +173,7 @@ func (s *Server) duplicateAllay(source *mob) *mob {
 	s.entityMu.Lock()
 	duplicate.DuplicationCooldown = allayDuplicationCooldownTicks
 	var canDuplicatePackets []pendingPacket
-	for _, target := range []*mob{source, duplicate} {
+	for _, target := range [2]*mob{source, duplicate} {
 		if packet := s.allayCanDuplicateUpdate(target); packet != nil {
 			canDuplicatePackets = append(canDuplicatePackets, pendingPacket{
 				dim: dim, x: target.X, z: target.Z, packet: packet,
@@ -167,14 +181,15 @@ func (s *Server) duplicateAllay(source *mob) *mob {
 		}
 	}
 	s.entityMu.Unlock()
+	players := s.playerSnapshot()
 	for _, pending := range canDuplicatePackets {
-		s.broadcastToNearby(pending.dim, pending.packet, pending.x, pending.z, s.playerSnapshot())
+		s.broadcastToNearby(pending.dim, pending.packet, pending.x, pending.z, players)
 	}
 	if particleID, ok := registry.StaticEntryID("minecraft:particle_type", "minecraft:heart"); ok {
 		s.broadcastToNearby(dim,
 			protocol.EncodeLevelParticles(x, y+1, z, 0.5, 0.5, 0.5, 0,
 				allayDuplicationHeartParticles, particleID, false),
-			x, z, s.playerSnapshot())
+			x, z, players)
 	}
 	return duplicate
 }

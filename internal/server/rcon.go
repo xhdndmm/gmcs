@@ -47,7 +47,13 @@ func readRCONPacket(r io.Reader) (rconPacket, error) {
 	if pktLen < rconMinPacketLen || pktLen > rconMaxRequestLen {
 		return rconPacket{}, fmt.Errorf("invalid rcon packet length %d", pktLen)
 	}
-	body := make([]byte, pktLen)
+	var stackBuf [256]byte
+	var body []byte
+	if int(pktLen) <= len(stackBuf) {
+		body = stackBuf[:pktLen]
+	} else {
+		body = make([]byte, pktLen)
+	}
 	if _, err := io.ReadFull(r, body); err != nil {
 		return rconPacket{}, err
 	}
@@ -65,15 +71,22 @@ func readRCONPacket(r io.Reader) (rconPacket, error) {
 }
 
 func writeRCONPacket(w io.Writer, pkt rconPacket) error {
-	payload := []byte(pkt.Payload)
-	pktLen := int32(4 + 4 + len(payload) + 2)
-	buf := make([]byte, 4+pktLen)
+	payloadLen := len(pkt.Payload)
+	pktLen := int32(4 + 4 + payloadLen + 2)
+	totalLen := 4 + int(pktLen)
+	var stackBuf [256]byte
+	var buf []byte
+	if totalLen <= len(stackBuf) {
+		buf = stackBuf[:totalLen]
+	} else {
+		buf = make([]byte, totalLen)
+	}
 	binary.LittleEndian.PutUint32(buf[0:4], uint32(pktLen))
 	binary.LittleEndian.PutUint32(buf[4:8], uint32(pkt.ID))
 	binary.LittleEndian.PutUint32(buf[8:12], uint32(pkt.Type))
-	copy(buf[12:12+len(payload)], payload)
-	buf[12+len(payload)] = 0
-	buf[13+len(payload)] = 0
+	copy(buf[12:12+payloadLen], pkt.Payload)
+	buf[12+payloadLen] = 0
+	buf[13+payloadLen] = 0
 	_, err := w.Write(buf)
 	return err
 }

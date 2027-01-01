@@ -127,7 +127,14 @@ func bossHealthFraction(health, maxHealth float32) float32 {
 	if maxHealth <= 0 {
 		return 0
 	}
-	return float32(math.Max(0, math.Min(1, float64(health/maxHealth))))
+	v := health / maxHealth
+	if !(v > 0) {
+		return 0
+	}
+	if v > 1 {
+		return 1
+	}
+	return v
 }
 
 // syncBossBars 把当前 Boss 血条同步给在线玩家。
@@ -150,26 +157,73 @@ func (s *Server) syncBossBars(players []*session) {
 // syncBossBars 同步单个玩家的血条集合：新增/更新/移除。
 // bossMu 只保护 bossBars 映射；网络写入在锁外完成。
 func (s *session) syncBossBars(bars []bossBarView) {
-	dim := s.dimensionID()
-	var want map[int32]bossBarView
-	for _, bar := range bars {
-		if !bar.allDims && bar.dim != dim {
-			continue
+	if len(bars) == 0 {
+		s.bossMu.Lock()
+		if len(s.bossBars) == 0 {
+			s.bossMu.Unlock()
+			return
 		}
-		if bar.players != nil {
-			if _, ok := bar.players[s.uuid]; !ok {
+		packets := make([][]byte, 0, len(s.bossBars))
+		for id, seen := range s.bossBars {
+			packets = append(packets, protocol.EncodeBossBarRemove(seen.uuid))
+			delete(s.bossBars, id)
+		}
+		s.bossMu.Unlock()
+		for _, packet := range packets {
+			s.tryWrite(packet)
+		}
+		return
+	}
+
+	dim := s.dimensionID()
+	var stackWant [8]bossBarView
+	wantSlice := stackWant[:0]
+	var wantMap map[int32]bossBarView
+	if len(bars) <= len(stackWant) {
+		for _, bar := range bars {
+			if !bar.allDims && bar.dim != dim {
 				continue
 			}
+			if bar.players != nil {
+				if _, ok := bar.players[s.uuid]; !ok {
+					continue
+				}
+			}
+			wantSlice = append(wantSlice, bar)
 		}
-		if want == nil {
-			want = make(map[int32]bossBarView, len(bars))
+	} else {
+		for _, bar := range bars {
+			if !bar.allDims && bar.dim != dim {
+				continue
+			}
+			if bar.players != nil {
+				if _, ok := bar.players[s.uuid]; !ok {
+					continue
+				}
+			}
+			if wantMap == nil {
+				wantMap = make(map[int32]bossBarView, len(bars))
+			}
+			wantMap[bar.id] = bar
 		}
-		want[bar.id] = bar
+	}
+
+	hasWant := func(id int32) bool {
+		if wantMap != nil {
+			_, ok := wantMap[id]
+			return ok
+		}
+		for i := range wantSlice {
+			if wantSlice[i].id == id {
+				return true
+			}
+		}
+		return false
 	}
 
 	s.bossMu.Lock()
 	if s.bossBars == nil {
-		if len(want) == 0 {
+		if len(wantSlice) == 0 && len(wantMap) == 0 {
 			s.bossMu.Unlock()
 			return
 		}
@@ -177,12 +231,13 @@ func (s *session) syncBossBars(bars []bossBarView) {
 	}
 	var packets [][]byte
 	for id, seen := range s.bossBars {
-		if _, ok := want[id]; !ok {
+		if !hasWant(id) {
 			packets = append(packets, protocol.EncodeBossBarRemove(seen.uuid))
 			delete(s.bossBars, id)
 		}
 	}
-	for id, bar := range want {
+	applyBar := func(bar bossBarView) {
+		id := bar.id
 		seen, ok := s.bossBars[id]
 		title := bossBarTitle(bar)
 		if !ok || seen.uuid != bar.uuid {
@@ -197,7 +252,7 @@ func (s *session) syncBossBars(bars []bossBarView) {
 				uuid: bar.uuid, title: title, color: bar.color, overlay: bar.overlay,
 				flags: bar.flags, health: bar.health,
 			}
-			continue
+			return
 		}
 		if seen.title != title {
 			if bar.titleNBT != nil {
@@ -215,11 +270,20 @@ func (s *session) syncBossBars(bars []bossBarView) {
 			packets = append(packets, protocol.EncodeBossBarProperties(bar.uuid, bar.flags))
 			seen.flags = bar.flags
 		}
-		if math.Abs(float64(seen.health-bar.health)) > 0.0001 {
+		if diff := math.Abs(float64(seen.health - bar.health)); diff > 0.0001 {
 			packets = append(packets, protocol.EncodeBossBarHealth(bar.uuid, bar.health))
 			seen.health = bar.health
 		}
 		s.bossBars[id] = seen
+	}
+	if wantMap != nil {
+		for _, bar := range wantMap {
+			applyBar(bar)
+		}
+	} else {
+		for i := range wantSlice {
+			applyBar(wantSlice[i])
+		}
 	}
 	s.bossMu.Unlock()
 

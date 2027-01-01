@@ -7,6 +7,7 @@ package server
 import (
 	"math"
 	"strings"
+	"sync"
 
 	"gmcs/internal/config"
 	"gmcs/internal/item"
@@ -138,14 +139,38 @@ func paintingAnchor(p *paintingEntity) (x, y, z int) {
 	return int(math.Floor(p.X)), int(math.Floor(p.Y)), int(math.Floor(p.Z))
 }
 
+var paintingVariantDimsTable = sync.OnceValue(func() [][2]int {
+	names := registry.SyncEntryNames("minecraft:painting_variant")
+	table := make([][2]int, len(names))
+	for i, name := range names {
+		size, found := paintingVariantSizes[strings.TrimPrefix(name, "minecraft:")]
+		if found && size[0] > 0 && size[1] > 0 {
+			table[i] = size
+		}
+	}
+	return table
+})
+
+var placeablePaintingVariants = sync.OnceValue(func() []int32 {
+	variants := registry.SyncTagEntries("minecraft:painting_variant", "minecraft:placeable")
+	if len(variants) == 0 {
+		names := registry.SyncEntryNames("minecraft:painting_variant")
+		variants = make([]int32, len(names))
+		for i := range names {
+			variants[i] = int32(i)
+		}
+	}
+	return variants
+})
+
 // paintingVariantDimensions 返回官方 painting_variant 的宽高（格）。
 func paintingVariantDimensions(variant int32) (width, height int, ok bool) {
-	names := registry.SyncEntryNames("minecraft:painting_variant")
-	if variant < 0 || int(variant) >= len(names) {
+	table := paintingVariantDimsTable()
+	if variant < 0 || int(variant) >= len(table) {
 		return 0, 0, false
 	}
-	size, found := paintingVariantSizes[strings.TrimPrefix(names[variant], "minecraft:")]
-	if !found || size[0] <= 0 || size[1] <= 0 {
+	size := table[variant]
+	if size[0] <= 0 || size[1] <= 0 {
 		return 0, 0, false
 	}
 	return size[0], size[1], true
@@ -423,37 +448,33 @@ func (s *Server) choosePaintingVariant(w *world.World, x, y, z int, direction by
 	if direction < 2 || direction > 5 {
 		return 0, false
 	}
-	variants := registry.SyncTagEntries("minecraft:painting_variant", "minecraft:placeable")
-	if len(variants) == 0 {
-		// 数据缺失时退回全部变体，避免画完全无法放置。
-		names := registry.SyncEntryNames("minecraft:painting_variant")
-		variants = make([]int32, len(names))
-		for i := range names {
-			variants[i] = int32(i)
-		}
-	}
+	variants := placeablePaintingVariants()
+	dims := paintingVariantDimsTable()
 	bestArea := 0
-	candidates := make([]int32, 0, 8)
+	var candBuf [16]int32
+	candidates := candBuf[:0]
 	for _, variant := range variants {
-		width, height, ok := paintingVariantDimensions(variant)
-		if !ok {
+		if variant < 0 || int(variant) >= len(dims) {
 			continue
 		}
-		probe := &paintingEntity{
-			X: float64(x) + 0.5, Y: float64(y) + 0.5, Z: float64(z) + 0.5,
-			Direction: direction, Variant: variant,
-		}
-		if !paintingSpaceValid(w, probe, true) {
+		size := dims[variant]
+		width, height := size[0], size[1]
+		if width <= 0 || height <= 0 {
 			continue
 		}
 		area := width * height
+		if area < bestArea {
+			continue
+		}
+		fp, ok := paintingFootprintAt(x, y, z, direction, width, height)
+		if !ok || !paintingFootprintValid(w, fp, direction, true) {
+			continue
+		}
 		if area > bestArea {
 			bestArea = area
 			candidates = candidates[:0]
 		}
-		if area == bestArea {
-			candidates = append(candidates, variant)
-		}
+		candidates = append(candidates, variant)
 	}
 	if len(candidates) == 0 {
 		return 0, false
@@ -548,7 +569,9 @@ func (s *Server) finishPaintingRemoval(p *paintingEntity, player *session) {
 	s.entityMu.Unlock()
 	x, y, z := paintingCenter(p)
 	dim := p.Dim
-	s.broadcastToNearby(dim, protocol.EncodeEntityDestroy([]int32{p.ID}), x, z, s.playerSnapshot())
+	var destroyIDs [1]int32
+	destroyIDs[0] = p.ID
+	s.broadcastToNearby(dim, protocol.EncodeEntityDestroy(destroyIDs[:]), x, z, s.playerSnapshot())
 	if !s.rules.doEntityDrops.Load() {
 		return
 	}
@@ -603,7 +626,8 @@ func (s *Server) refreshPaintingsAt(dim world.Dimension, x, y, z int) {
 	if w == nil {
 		return
 	}
-	var removed []*paintingEntity
+	var removedBuf [4]*paintingEntity
+	removed := removedBuf[:0]
 	// broadcastBlockUpdate 可能由持有 entityMu 的路径调用（例如合唱花
 	// setChorusBlock）；这里不能阻塞等待同一把锁。拿不到锁时写入延迟队列，
 	// 在本 tick 解锁后统一复核。
@@ -649,7 +673,8 @@ func (s *Server) refreshPaintingsAt(dim world.Dimension, x, y, z int) {
 			{dim: dim, cx: cx, cz: cz - 1},
 			{dim: dim, cx: cx, cz: cz + 1},
 		}
-		var candidateIDs []int32
+		var candBuf [32]int32
+		candidateIDs := candBuf[:0]
 		for _, ck := range checked {
 			for id := range s.paintingByChunk[ck] {
 				candidateIDs = append(candidateIDs, id)

@@ -8,7 +8,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"sort"
-	"strings"
 
 	"gmcs/internal/item"
 	"gmcs/internal/registry"
@@ -65,9 +64,13 @@ func advancementTriggerEffectsChanged(server *Server, player *session) {
 	})
 }
 
+func isEmptyAdvancementJSON(trimmed []byte) bool {
+	return len(trimmed) == 0 || (len(trimmed) == 2 && trimmed[0] == '{' && trimmed[1] == '}')
+}
+
 func advancementEffectsChangedConditionsMatch(raw json.RawMessage, player *session) bool {
 	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("{}")) {
+	if isEmptyAdvancementJSON(trimmed) {
 		return true
 	}
 	var cond struct {
@@ -98,20 +101,24 @@ func advancementTriggerBredAnimals(server *Server, player *session, parentName, 
 
 func advancementBredAnimalsConditionsMatch(raw json.RawMessage, parentName, partnerName, childName string) bool {
 	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("{}")) {
+	if isEmptyAdvancementJSON(trimmed) {
 		return true
 	}
-	var cond map[string]json.RawMessage
+	var cond struct {
+		Child   json.RawMessage `json:"child"`
+		Parent  json.RawMessage `json:"parent"`
+		Partner json.RawMessage `json:"partner"`
+	}
 	if err := json.Unmarshal(trimmed, &cond); err != nil {
 		return false
 	}
-	if childRaw, ok := cond["child"]; ok && !advancementEntityPredicateMatches(childRaw, childName) {
+	if len(cond.Child) > 0 && !advancementEntityPredicateMatches(cond.Child, childName) {
 		return false
 	}
-	if parentRaw, ok := cond["parent"]; ok && !advancementEntityPredicateMatches(parentRaw, parentName) {
+	if len(cond.Parent) > 0 && !advancementEntityPredicateMatches(cond.Parent, parentName) {
 		return false
 	}
-	if partnerRaw, ok := cond["partner"]; ok && !advancementEntityPredicateMatches(partnerRaw, partnerName) {
+	if len(cond.Partner) > 0 && !advancementEntityPredicateMatches(cond.Partner, partnerName) {
 		return false
 	}
 	return true
@@ -130,18 +137,12 @@ func advancementTriggerPlayerHurtEntity(server *Server, player *session, victimN
 
 func advancementPlayerHurtEntityConditionsMatch(raw json.RawMessage, victimName, directEntityName string, isProjectile bool) bool {
 	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("{}")) {
+	if isEmptyAdvancementJSON(trimmed) {
 		return true
 	}
-	var cond map[string]json.RawMessage
-	if err := json.Unmarshal(trimmed, &cond); err != nil {
-		return false
-	}
-	if entityRaw, ok := cond["entity"]; ok && !advancementEntityPredicateMatches(entityRaw, victimName) {
-		return false
-	}
-	if damageRaw, ok := cond["damage"]; ok {
-		var dmg struct {
+	var cond struct {
+		Entity json.RawMessage `json:"entity"`
+		Damage *struct {
 			Type struct {
 				DirectEntity json.RawMessage `json:"direct_entity"`
 				Tags         []struct {
@@ -149,16 +150,21 @@ func advancementPlayerHurtEntityConditionsMatch(raw json.RawMessage, victimName,
 					Expected bool   `json:"expected"`
 				} `json:"tags"`
 			} `json:"type"`
-		}
-		if err := json.Unmarshal(damageRaw, &dmg); err != nil {
-			return false
-		}
-		if len(bytes.TrimSpace(dmg.Type.DirectEntity)) > 0 {
-			if directEntityName == "" || !advancementEntityPredicateMatches(dmg.Type.DirectEntity, directEntityName) {
+		} `json:"damage"`
+	}
+	if err := json.Unmarshal(trimmed, &cond); err != nil {
+		return false
+	}
+	if len(cond.Entity) > 0 && !advancementEntityPredicateMatches(cond.Entity, victimName) {
+		return false
+	}
+	if cond.Damage != nil {
+		if len(bytes.TrimSpace(cond.Damage.Type.DirectEntity)) > 0 {
+			if directEntityName == "" || !advancementEntityPredicateMatches(cond.Damage.Type.DirectEntity, directEntityName) {
 				return false
 			}
 		}
-		for _, tag := range dmg.Type.Tags {
+		for _, tag := range cond.Damage.Type.Tags {
 			if normalizeAdvancementID(tag.ID) == "minecraft:is_projectile" && isProjectile != tag.Expected {
 				return false
 			}
@@ -191,17 +197,20 @@ func advancementTriggerPlayerInteractedWithEntity(server *Server, player *sessio
 
 func advancementEntityItemConditionsMatch(raw json.RawMessage, entityName string, isBaby bool, stack item.Stack) bool {
 	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("{}")) {
+	if isEmptyAdvancementJSON(trimmed) {
 		return true
 	}
-	var cond map[string]json.RawMessage
+	var cond struct {
+		Entity json.RawMessage `json:"entity"`
+		Item   json.RawMessage `json:"item"`
+	}
 	if err := json.Unmarshal(trimmed, &cond); err != nil {
 		return false
 	}
-	if entityRaw, ok := cond["entity"]; ok && !advancementEntityPredicateMatchesWithFlags(entityRaw, entityName, isBaby) {
+	if len(cond.Entity) > 0 && !advancementEntityPredicateMatchesWithFlags(cond.Entity, entityName, isBaby) {
 		return false
 	}
-	if itemRaw, ok := cond["item"]; ok && !advancementItemPredicateMatches(itemRaw, stack) {
+	if len(cond.Item) > 0 && !advancementItemPredicateMatches(cond.Item, stack) {
 		return false
 	}
 	return true
@@ -210,7 +219,7 @@ func advancementEntityItemConditionsMatch(raw json.RawMessage, entityName string
 // advancementEntityPredicateMatchesWithFlags 扩展实体谓词匹配，额外支持 flags.is_baby。
 func advancementEntityPredicateMatchesWithFlags(raw json.RawMessage, entityName string, isBaby bool) bool {
 	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+	if len(trimmed) == 0 || (len(trimmed) == 4 && string(trimmed) == "null") {
 		return true
 	}
 	if trimmed[0] == '[' {
@@ -228,55 +237,40 @@ func advancementEntityPredicateMatchesWithFlags(raw json.RawMessage, entityName 
 	if trimmed[0] != '{' {
 		return advancementEntityPredicateMatches(trimmed, entityName)
 	}
-	var obj map[string]json.RawMessage
-	if err := json.Unmarshal(trimmed, &obj); err != nil {
+	var pred struct {
+		Condition *string         `json:"condition"`
+		Predicate json.RawMessage `json:"predicate"`
+		Type      *string         `json:"type"`
+		Tag       *string         `json:"tag"`
+		Flags     *struct {
+			IsBaby *bool `json:"is_baby"`
+		} `json:"flags"`
+	}
+	if err := json.Unmarshal(trimmed, &pred); err != nil {
 		return false
 	}
-	if condRaw, ok := obj["condition"]; ok {
-		var condName string
-		if err := json.Unmarshal(condRaw, &condName); err != nil {
-			return false
-		}
-		if normalizeAdvancementID(condName) == "minecraft:inverted" {
+	if pred.Condition != nil {
+		condName := normalizeAdvancementID(*pred.Condition)
+		if condName == "minecraft:inverted" {
 			// 保守放行：未建模的反转前置条件（如穿金甲检查）不影响纯事件单元测试。
 			return true
 		}
-		if normalizeAdvancementID(condName) != "minecraft:entity_properties" {
+		if condName != "minecraft:entity_properties" {
 			return false
 		}
-		predRaw, ok := obj["predicate"]
-		if !ok {
+		if len(pred.Predicate) == 0 {
 			return true
 		}
-		return advancementEntityPredicateMatchesWithFlags(predRaw, entityName, isBaby)
+		return advancementEntityPredicateMatchesWithFlags(pred.Predicate, entityName, isBaby)
 	}
-	for key, val := range obj {
-		switch key {
-		case "type":
-			var typeName string
-			if err := json.Unmarshal(val, &typeName); err != nil || !advancementEntityTypeMatches(typeName, entityName) {
-				return false
-			}
-		case "tag":
-			var tag string
-			if err := json.Unmarshal(val, &tag); err != nil || !advancementEntityTagMatches(tag, entityName) {
-				return false
-			}
-		case "flags":
-			var flags struct {
-				IsBaby *bool `json:"is_baby"`
-			}
-			if err := json.Unmarshal(val, &flags); err != nil {
-				return false
-			}
-			if flags.IsBaby != nil && *flags.IsBaby != isBaby {
-				return false
-			}
-		default:
-			if strings.TrimSpace(key) == "" {
-				return false
-			}
-		}
+	if pred.Type != nil && !advancementEntityTypeMatches(*pred.Type, entityName) {
+		return false
+	}
+	if pred.Tag != nil && !advancementEntityTagMatches(*pred.Tag, entityName) {
+		return false
+	}
+	if pred.Flags != nil && pred.Flags.IsBaby != nil && *pred.Flags.IsBaby != isBaby {
+		return false
 	}
 	return true
 }

@@ -18,7 +18,16 @@ const PlayServerboundPacketIDSelectTrade = 0x32
 // 1.21.11 ClientboundMerchantOffersPacket 中 villagerLevel 与 villagerXp
 // 都是 VarInt（不是定长 int32）。
 func EncodeMerchantOffers(windowID int32, offers [][]byte, villagerLevel, villagerXP int32, showProgress, canRestock bool) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDMerchantOffers))
+	size := varIntLen(PlayPacketIDMerchantOffers) +
+		varIntLen(windowID) +
+		varIntLen(int32(len(offers))) +
+		varIntLen(villagerLevel) +
+		varIntLen(villagerXP) + 2
+	for _, offer := range offers {
+		size += len(offer)
+	}
+	packet := make([]byte, 0, size)
+	packet = AppendVarInt(packet, int32(PlayPacketIDMerchantOffers))
 	packet = AppendVarInt(packet, windowID)
 	packet = AppendVarInt(packet, int32(len(offers)))
 	for _, offer := range offers {

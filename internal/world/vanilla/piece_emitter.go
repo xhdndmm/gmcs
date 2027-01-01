@@ -29,17 +29,51 @@ func fillPieceBox(
 	getBlock func(x, y, z int) SurfaceBlock,
 	placeBlock func(x, y, z int, block SurfaceBlock),
 ) {
-	for y := y1; y <= y2; y++ {
-		for x := x1; x <= x2; x++ {
-			for z := z1; z <= z2; z++ {
-				if skipAir && getBlock(x, y, z).IsAir() {
+	if y1 > y2 || x1 > x2 || z1 > z2 {
+		return
+	}
+	if !skipAir {
+		for y := y1; y <= y2; y++ {
+			yEdge := y == y1 || y == y2
+			for x := x1; x <= x2; x++ {
+				if yEdge || x == x1 || x == x2 {
+					for z := z1; z <= z2; z++ {
+						placeBlock(x, y, z, boundary)
+					}
 					continue
 				}
-				if y == y1 || y == y2 || x == x1 || x == x2 || z == z1 || z == z2 {
-					placeBlock(x, y, z, boundary)
-				} else {
+				placeBlock(x, y, z1, boundary)
+				for z := z1 + 1; z < z2; z++ {
 					placeBlock(x, y, z, inside)
 				}
+				if z2 > z1 {
+					placeBlock(x, y, z2, boundary)
+				}
+			}
+		}
+		return
+	}
+	for y := y1; y <= y2; y++ {
+		yEdge := y == y1 || y == y2
+		for x := x1; x <= x2; x++ {
+			if yEdge || x == x1 || x == x2 {
+				for z := z1; z <= z2; z++ {
+					if !getBlock(x, y, z).IsAir() {
+						placeBlock(x, y, z, boundary)
+					}
+				}
+				continue
+			}
+			if !getBlock(x, y, z1).IsAir() {
+				placeBlock(x, y, z1, boundary)
+			}
+			for z := z1 + 1; z < z2; z++ {
+				if !getBlock(x, y, z).IsAir() {
+					placeBlock(x, y, z, inside)
+				}
+			}
+			if z2 > z1 && !getBlock(x, y, z2).IsAir() {
+				placeBlock(x, y, z2, boundary)
 			}
 		}
 	}

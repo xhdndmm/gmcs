@@ -109,12 +109,15 @@ func (s *Server) encodeAdvancementSnapshot(player *session) []byte {
 		return nil
 	}
 	player.stateMu.Lock()
-	progress := make(map[string]map[string]bool)
-	for id, completed := range player.advancementProgress {
-		if len(completed) == 0 {
-			continue
+	var progress map[string]map[string]bool
+	if len(player.advancementProgress) > 0 {
+		progress = make(map[string]map[string]bool, len(player.advancementProgress))
+		for id, completed := range player.advancementProgress {
+			if len(completed) == 0 {
+				continue
+			}
+			progress[id] = cloneAdvancementProgress(completed)
 		}
-		progress[id] = cloneAdvancementProgress(completed)
 	}
 	player.stateMu.Unlock()
 	packetEntries := make([]advancementPacketEntry, 0, len(entries))
@@ -207,11 +210,18 @@ func appendAdvancementHolder(dst []byte, adv *advancement) []byte {
 	if adv.Display != nil {
 		dst = appendAdvancementDisplay(dst, adv.Display)
 	}
-	groups := advancementRequirementGroups(adv)
-	dst = protocol.AppendVarInt(dst, int32(len(groups)))
-	for _, group := range groups {
-		dst = protocol.AppendVarInt(dst, int32(len(group)))
-		for _, name := range group {
+	if len(adv.Requirements.Groups) > 0 {
+		dst = protocol.AppendVarInt(dst, int32(len(adv.Requirements.Groups)))
+		for _, group := range adv.Requirements.Groups {
+			dst = protocol.AppendVarInt(dst, int32(len(group)))
+			for _, name := range group {
+				dst = protocol.AppendString(dst, name)
+			}
+		}
+	} else {
+		dst = protocol.AppendVarInt(dst, int32(len(adv.Requirements.All)))
+		for _, name := range adv.Requirements.All {
+			dst = protocol.AppendVarInt(dst, 1)
 			dst = protocol.AppendString(dst, name)
 		}
 	}
@@ -265,8 +275,23 @@ func appendAdvancementProgress(dst []byte, adv *advancement, progress map[string
 		return dst
 	}
 	dst = protocol.AppendString(dst, adv.ID)
+	count := len(adv.Criteria)
+	dst = protocol.AppendVarInt(dst, int32(count))
+	if count == 0 {
+		return dst
+	}
+	if count == 1 {
+		for name := range adv.Criteria {
+			dst = protocol.AppendString(dst, name)
+			obtained := progress[name]
+			dst = protocol.AppendBool(dst, obtained)
+			if obtained {
+				dst = protocol.AppendInt64(dst, nowMillis)
+			}
+		}
+		return dst
+	}
 	names := sortedAdvancementCriteria(adv)
-	dst = protocol.AppendVarInt(dst, int32(len(names)))
 	for _, name := range names {
 		dst = protocol.AppendString(dst, name)
 		obtained := progress[name]
@@ -315,14 +340,20 @@ func advancementFramePacketID(frame string) int32 {
 	}
 }
 
+// appendAdvancementComponentNBT 把进度 JSON 文本组件直接追加编码为网络 NBT，
+// 避免失败路径的临时切片分配与成功路径的额外拷贝。
+func appendAdvancementComponentNBT(dst []byte, raw json.RawMessage) []byte {
+	component, err := encodeTellrawComponent(string(raw))
+	if err != nil {
+		return protocol.AppendNBTString(dst, "")
+	}
+	return append(dst, component...)
+}
+
 // advancementComponentNBT 把进度 JSON 文本组件编码为网络 NBT。无法编码
 // 的形状退化为空文本，保证进度包仍可解析（原版进度数据只使用常见形状）。
 func advancementComponentNBT(raw json.RawMessage) []byte {
-	component, err := encodeTellrawComponent(string(raw))
-	if err != nil {
-		return protocol.AppendNBTString(nil, "")
-	}
-	return component
+	return appendAdvancementComponentNBT(nil, raw)
 }
 
 // advancementIconItemID 查询图标物品的注册表 ID；未知物品使用 0（air），
@@ -366,8 +397,19 @@ func advancementAnnouncementComponent(player *session, adv *advancement) ([]byte
 	if err := json.Unmarshal(adv.Display.Title, &title); err != nil || title == nil {
 		title = map[string]any{"text": adv.ID}
 	}
+	var translateKey string
+	switch adv.Display.Frame {
+	case advancementFrameTask:
+		translateKey = "chat.type.advancement.task"
+	case advancementFrameChallenge:
+		translateKey = "chat.type.advancement.challenge"
+	case advancementFrameGoal:
+		translateKey = "chat.type.advancement.goal"
+	default:
+		translateKey = "chat.type.advancement." + adv.Display.Frame
+	}
 	component, err := appendTellrawCompound(nil, map[string]any{
-		"translate": "chat.type.advancement." + adv.Display.Frame,
+		"translate": translateKey,
 		"with": []any{
 			map[string]any{"text": name},
 			title,

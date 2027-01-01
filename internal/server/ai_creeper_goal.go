@@ -30,10 +30,10 @@ func resolveCreeperTarget(ctx *aiContext) (*session, float64) {
 		return nil, 0
 	}
 	m, stats := ctx.m, ctx.stats
-	nearest, nearestDistance := selectAITargetPlayer(ctx, func(source aiTargetSource) bool {
-		return stats.passive || (mobNeutralUntilProvoked(m.Kind) && !m.Angry)
-	})
-	return nearest, nearestDistance
+	if stats.passive || (mobNeutralUntilProvoked(m.Kind) && !m.Angry) {
+		return nil, 0
+	}
+	return selectAITargetPlayer(ctx, nil)
 }
 
 func (g *goalCreeperTarget) apply(ctx *aiContext) {

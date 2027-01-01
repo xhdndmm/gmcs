@@ -22,31 +22,38 @@ const (
 // ClientboundClearTitlesPacket.resetTimes：/title reset 为 true（同时把
 // 标题动画时间恢复默认），/title clear 为 false。
 func EncodeClearTitles(resetTimes bool) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDClearTitles))
-	return AppendBool(packet, resetTimes)
+	var b byte
+	if resetTimes {
+		b = 1
+	}
+	return []byte{PlayPacketIDClearTitles, b}
 }
 
 // EncodeSetTitleText 编码标题组件（componentNBT 为网络 NBT 组件）。
 func EncodeSetTitleText(componentNBT []byte) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDSetTitleText))
+	packet := make([]byte, 0, varIntLen(PlayPacketIDSetTitleText)+len(componentNBT))
+	packet = AppendVarInt(packet, int32(PlayPacketIDSetTitleText))
 	return append(packet, componentNBT...)
 }
 
 // EncodeSetSubtitleText 编码副标题组件。
 func EncodeSetSubtitleText(componentNBT []byte) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDSetSubtitleText))
+	packet := make([]byte, 0, varIntLen(PlayPacketIDSetSubtitleText)+len(componentNBT))
+	packet = AppendVarInt(packet, int32(PlayPacketIDSetSubtitleText))
 	return append(packet, componentNBT...)
 }
 
 // EncodeSetActionBarText 编码动作栏组件。
 func EncodeSetActionBarText(componentNBT []byte) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDSetActionBarText))
+	packet := make([]byte, 0, varIntLen(PlayPacketIDSetActionBarText)+len(componentNBT))
+	packet = AppendVarInt(packet, int32(PlayPacketIDSetActionBarText))
 	return append(packet, componentNBT...)
 }
 
 // EncodeSetTitlesAnimation 编码标题淡入/停留/淡出（tick）。
 func EncodeSetTitlesAnimation(fadeIn, stay, fadeOut int32) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDSetTitlesAnimation))
+	packet := make([]byte, 0, varIntLen(PlayPacketIDSetTitlesAnimation)+12)
+	packet = AppendVarInt(packet, int32(PlayPacketIDSetTitlesAnimation))
 	packet = AppendInt32(packet, fadeIn)
 	packet = AppendInt32(packet, stay)
 	packet = AppendInt32(packet, fadeOut)

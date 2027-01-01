@@ -82,9 +82,10 @@ func (s *Server) zombieTurtleEggToBreakLocked(w *world.World, m *mob) ([3]int, u
 	if lo > hi {
 		return [3]int{}, 0, false
 	}
-	baseX := int(math.Floor(m.X))
-	baseY := int(math.Floor(m.Y))
-	baseZ := int(math.Floor(m.Z))
+	mx, my, mz := m.X, m.Y, m.Z
+	baseX := int(math.Floor(mx))
+	baseY := int(math.Floor(my))
+	baseZ := int(math.Floor(mz))
 	bestDistanceSq := math.Inf(1)
 	reachSq := zombieTurtleEggReach * zombieTurtleEggReach
 	var bestPos [3]int
@@ -100,10 +101,10 @@ func (s *Server) zombieTurtleEggToBreakLocked(w *world.World, m *mob) ([3]int, u
 					continue
 				}
 				by := baseY - 1 + i
-				ddx := float64(bx) + 0.5 - m.X
-				ddz := float64(bz) + 0.5 - m.Z
+				ddx := float64(bx) + 0.5 - mx
+				ddz := float64(bz) + 0.5 - mz
 				distanceSq := ddx*ddx + ddz*ddz
-				if distanceSq > reachSq || math.Abs(float64(by)-m.Y) > 1 {
+				if distanceSq > reachSq || math.Abs(float64(by)-my) > 1 {
 					continue
 				}
 				if distanceSq < bestDistanceSq {
@@ -211,8 +212,8 @@ func (s *Server) applyZombieTurtleEggBreak(broken pendingZombieTurtleEggBreak) {
 	if current != broken.state {
 		return
 	}
-	name, ok := s.blockNameOf(current)
-	if !ok || name != turtleEggBlockName {
+	bounds := turtleEggStateBounds()
+	if bounds[0] > bounds[1] || current < bounds[0] || current > bounds[1] {
 		return
 	}
 	s.broadcastBlockDestruction(broken.dim, broken.mobID, broken.x, broken.y, broken.z, -1)

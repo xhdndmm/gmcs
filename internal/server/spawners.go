@@ -6,6 +6,7 @@ package server
 
 import (
 	"math"
+	"sync"
 
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
@@ -93,19 +94,56 @@ func (s *Server) tickIronGolemBuilds(players []*session) {
 	}
 }
 
+var ironGolemBuildStates = sync.OnceValue(func() struct {
+	pumpkin [2]registry.BlockStateRange
+	body    uint16
+	bodyOK  bool
+} {
+	var out struct {
+		pumpkin [2]registry.BlockStateRange
+		body    uint16
+		bodyOK  bool
+	}
+	if def, ok := registry.BlockStateIDs[ironGolemBuildPumpkinName]; ok {
+		if r, ok := registry.BlockStateRangeOf(def); ok {
+			out.pumpkin[0] = r
+		}
+	}
+	if def, ok := registry.BlockStateIDs[ironGolemBuildLanternName]; ok {
+		if r, ok := registry.BlockStateRangeOf(def); ok {
+			out.pumpkin[1] = r
+		}
+	}
+	if def, ok := registry.BlockStateIDs[ironGolemBuildBodyName]; ok {
+		if r, ok := registry.BlockStateRangeOf(def); ok && r.Start == r.End {
+			out.body = def
+			out.bodyOK = true
+		}
+	}
+	return out
+})
+
 // isIronGolemBuildPumpkinState 报告方块状态是否为可用于搭建铁傀儡的南瓜。
 func isIronGolemBuildPumpkinState(state uint16) bool {
-	name, ok := registry.BlockNameByState(state)
-	if !ok {
+	if state == world.AirBlock {
 		return false
 	}
-	return name == ironGolemBuildPumpkinName || name == ironGolemBuildLanternName
+	cache := ironGolemBuildStates()
+	for _, r := range cache.pumpkin {
+		if r.Name != "" && state >= r.Start && state <= r.End {
+			return true
+		}
+	}
+	return false
 }
 
 // isIronGolemBuildBodyState 报告方块状态是否为铁块（铁块无属性，只有单一状态）。
 func isIronGolemBuildBodyState(state uint16) bool {
-	name, ok := registry.BlockNameByState(state)
-	return ok && name == ironGolemBuildBodyName
+	if state == world.AirBlock {
+		return false
+	}
+	cache := ironGolemBuildStates()
+	return cache.bodyOK && state == cache.body
 }
 
 // tryBuildIronGolem 检查 (x, y, z) 处的南瓜是否坐落在完整的铁傀儡结构上；
@@ -205,13 +243,16 @@ func (s *Server) tickSpawners(players []*session) {
 		worlds = append(worlds, gameWorld)
 	}
 	s.worldMu.Unlock()
-	entries := make([]spawnerEntry, 0)
+	var entries []spawnerEntry
 	for _, gameWorld := range worlds {
 		gameWorld.ForEachBlockEntity(func(dim world.Dimension, x, y, z int, entity world.BlockEntity) {
 			if entity.SpawnerEntity != "" {
 				entries = append(entries, spawnerEntry{dim: dim, x: x, y: y, z: z, entity: entity})
 			}
 		})
+	}
+	if len(entries) == 0 {
+		return
 	}
 	for _, entry := range entries {
 		gameWorld := s.worldFor(entry.dim)

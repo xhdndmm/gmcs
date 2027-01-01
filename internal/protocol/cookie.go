@@ -72,16 +72,19 @@ func validIdentifierPathByte(c byte) bool {
 // EncodeCookieRequest 编码 Play 阶段的 Cookie Request 包：
 // 单个 Identifier（key）。客户端收到后应以 Cookie Response 返回同名 cookie。
 func EncodeCookieRequest(key string) []byte {
-	return appendCookieRequest(AppendVarInt(nil, PlayPacketIDCookieRequest), key)
+	return encodeCookieRequest(PlayPacketIDCookieRequest, key)
 }
 
 // EncodeConfigurationCookieRequest 编码配置阶段的 Cookie Request 包。
 // 字段布局与 Play 阶段相同，仅包 ID 不同。
 func EncodeConfigurationCookieRequest(key string) []byte {
-	return appendCookieRequest(AppendVarInt(nil, ConfigPacketIDCookieRequest), key)
+	return encodeCookieRequest(ConfigPacketIDCookieRequest, key)
 }
 
-func appendCookieRequest(packet []byte, key string) []byte {
+func encodeCookieRequest(packetID int32, key string) []byte {
+	size := varIntLen(packetID) + varIntLen(int32(len(key))) + len(key)
+	packet := make([]byte, 0, size)
+	packet = AppendVarInt(packet, packetID)
 	return AppendString(packet, key)
 }
 
@@ -131,7 +134,10 @@ func ParseCookieResponse(packet []byte) (CookieResponse, error) {
 			return response, fmt.Errorf("truncated cookie payload: %d bytes, want %d", len(packet)-offset, length)
 		}
 		response.HasPayload = true
-		response.Payload = append([]byte(nil), packet[offset:offset+int(length)]...)
+		if length > 0 {
+			response.Payload = make([]byte, int(length))
+			copy(response.Payload, packet[offset:offset+int(length)])
+		}
 		offset += int(length)
 	default:
 		return response, fmt.Errorf("invalid cookie payload flag %#x", packet[offset])

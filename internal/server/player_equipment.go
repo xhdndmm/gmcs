@@ -5,6 +5,8 @@
 package server
 
 import (
+	"sync"
+
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
@@ -34,29 +36,70 @@ func playerEquipmentStacks(player *session, out *[protocol.EquipmentSlotCount]it
 // encodeEquipmentPacket 把 6 个装备槽编码为 Set Equipment 包（含空槽，
 // 空槽负载为单个 0x00，客户端会清空该槽位）。
 func encodeEquipmentPacket(entityID int32, stacks *[protocol.EquipmentSlotCount]item.Stack) []byte {
-	entries := make([]protocol.EquipmentSlotEntry, 0, protocol.EquipmentSlotCount)
+	var entries [protocol.EquipmentSlotCount]protocol.EquipmentSlotEntry
+	var rawBuf [protocol.EquipmentSlotCount * 16]byte
+	var starts, ends [protocol.EquipmentSlotCount]int
+	buf := rawBuf[:0]
 	for slot := byte(0); slot < protocol.EquipmentSlotCount; slot++ {
-		entries = append(entries, protocol.EquipmentSlotEntry{
-			Slot: slot,
-			Data: stacks[slot].AppendSlot(nil),
-		})
+		starts[slot] = len(buf)
+		buf = stacks[slot].AppendSlot(buf)
+		ends[slot] = len(buf)
 	}
-	return protocol.EncodeSetEquipment(entityID, entries)
+	for slot := byte(0); slot < protocol.EquipmentSlotCount; slot++ {
+		entries[slot] = protocol.EquipmentSlotEntry{
+			Slot: slot,
+			Data: buf[starts[slot]:ends[slot]],
+		}
+	}
+	return protocol.EncodeSetEquipment(entityID, entries[:])
 }
 
-// playerArmorEquipmentSlots 把玩家盔甲槽映射到固定修饰符 ID 前缀与显示名。
-// 盔甲值/韧性只来自 registry.ArmorStats（原版 minecraft:attribute_modifiers
-// 的 minecraft:armor / minecraft:armor_toughness）。
-var playerArmorEquipmentSlots = [...]struct {
-	slot        byte
-	name        string
-	displayName string
-}{
-	{protocol.EquipmentHead, "head", "Helmet"},
-	{protocol.EquipmentChest, "chest", "Chestplate"},
-	{protocol.EquipmentLegs, "legs", "Leggings"},
-	{protocol.EquipmentFeet, "feet", "Boots"},
+type armorSlotModifierMeta struct {
+	slot           byte
+	armorModID     string
+	armorName      string
+	toughnessModID string
+	toughnessName  string
 }
+
+var playerArmorModifierMeta = sync.OnceValue(func() [4]armorSlotModifierMeta {
+	return [4]armorSlotModifierMeta{
+		{
+			slot:           protocol.EquipmentHead,
+			armorModID:     equipmentAttributeModifierID("head", attrArmor),
+			armorName:      "Helmet armor",
+			toughnessModID: equipmentAttributeModifierID("head", attrArmorToughness),
+			toughnessName:  "Helmet armor toughness",
+		},
+		{
+			slot:           protocol.EquipmentChest,
+			armorModID:     equipmentAttributeModifierID("chest", attrArmor),
+			armorName:      "Chestplate armor",
+			toughnessModID: equipmentAttributeModifierID("chest", attrArmorToughness),
+			toughnessName:  "Chestplate armor toughness",
+		},
+		{
+			slot:           protocol.EquipmentLegs,
+			armorModID:     equipmentAttributeModifierID("legs", attrArmor),
+			armorName:      "Leggings armor",
+			toughnessModID: equipmentAttributeModifierID("legs", attrArmorToughness),
+			toughnessName:  "Leggings armor toughness",
+		},
+		{
+			slot:           protocol.EquipmentFeet,
+			armorModID:     equipmentAttributeModifierID("feet", attrArmor),
+			armorName:      "Boots armor",
+			toughnessModID: equipmentAttributeModifierID("feet", attrArmorToughness),
+			toughnessName:  "Boots armor toughness",
+		},
+	}
+})
+
+var mainHandAttackDamageModID = sync.OnceValue(func() string {
+	return equipmentAttributeModifierID("mainhand", attrAttackDamage)
+})
+
+var equipmentSyncedAttributes = [...]attributeID{attrArmor, attrArmorToughness, attrAttackDamage}
 
 // equipmentAttributeModifiers 汇总当前装备派生的属性修饰符。
 //
@@ -66,13 +109,14 @@ var playerArmorEquipmentSlots = [...]struct {
 // 属性系统（gmcs 没有 attack_speed 属性），由 player_combat.go 直接按物品
 // 读取。每个槽位使用固定修饰符 ID，装备刷新时替换而不是累积。
 func equipmentAttributeModifiers(stacks *[protocol.EquipmentSlotCount]item.Stack) []equipmentAttributeModifier {
-	modifiers := make([]equipmentAttributeModifier, 0, len(playerArmorEquipmentSlots)*2+1)
+	armorMeta := playerArmorModifierMeta()
+	modifiers := make([]equipmentAttributeModifier, 0, len(armorMeta)*2+1)
 	if mainHand := stacks[protocol.EquipmentMainHand]; !mainHand.IsEmpty() {
 		if stat, ok := registry.ItemCombatStat(mainHand.ItemID); ok && stat.AttackDamage != 0 {
 			modifiers = append(modifiers, equipmentAttributeModifier{
 				Attribute: attrAttackDamage,
 				Modifier: attributeModifier{
-					ID:        equipmentAttributeModifierID("mainhand", attrAttackDamage),
+					ID:        mainHandAttackDamageModID(),
 					Name:      "Main hand attack damage",
 					Amount:    float64(stat.AttackDamage),
 					Operation: attributeAdd,
@@ -80,8 +124,9 @@ func equipmentAttributeModifiers(stacks *[protocol.EquipmentSlotCount]item.Stack
 			})
 		}
 	}
-	for _, armorSlot := range playerArmorEquipmentSlots {
-		stack := stacks[armorSlot.slot]
+	for i := range armorMeta {
+		meta := &armorMeta[i]
+		stack := stacks[meta.slot]
 		if stack.IsEmpty() {
 			continue
 		}
@@ -93,8 +138,8 @@ func equipmentAttributeModifiers(stacks *[protocol.EquipmentSlotCount]item.Stack
 			modifiers = append(modifiers, equipmentAttributeModifier{
 				Attribute: attrArmor,
 				Modifier: attributeModifier{
-					ID:        equipmentAttributeModifierID(armorSlot.name, attrArmor),
-					Name:      armorSlot.displayName + " armor",
+					ID:        meta.armorModID,
+					Name:      meta.armorName,
 					Amount:    float64(stats.Armor),
 					Operation: attributeAdd,
 				},
@@ -104,8 +149,8 @@ func equipmentAttributeModifiers(stacks *[protocol.EquipmentSlotCount]item.Stack
 			modifiers = append(modifiers, equipmentAttributeModifier{
 				Attribute: attrArmorToughness,
 				Modifier: attributeModifier{
-					ID:        equipmentAttributeModifierID(armorSlot.name, attrArmorToughness),
-					Name:      armorSlot.displayName + " armor toughness",
+					ID:        meta.toughnessModID,
+					Name:      meta.toughnessName,
 					Amount:    float64(stats.Toughness),
 					Operation: attributeAdd,
 				},
@@ -128,7 +173,8 @@ func (s *session) refreshEquipmentSnapshot() {
 			break
 		}
 	}
-	var attributePackets [][]byte
+	var packetBuf [len(equipmentSyncedAttributes)][]byte
+	attributePackets := packetBuf[:0]
 	if changed {
 		s.equipSnapshot = current
 		s.equipPending = true
@@ -137,7 +183,7 @@ func (s *session) refreshEquipmentSnapshot() {
 		s.replaceEquipmentAttributeModifiersLocked(equipmentAttributeModifiers(&current))
 		// 装备属性修饰符（护甲/韧性/主手攻击）必须随装备变化同步给客户端，
 		// 否则客户端护甲条与属性缓存不会更新。
-		for _, id := range []attributeID{attrArmor, attrArmorToughness, attrAttackDamage} {
+		for _, id := range equipmentSyncedAttributes {
 			if packet := s.attributeUpdatePacketLocked(id); packet != nil {
 				attributePackets = append(attributePackets, packet)
 			}

@@ -27,6 +27,16 @@ func (s *Server) blockStillIs(dim world.Dimension, pos [3]int, match func(state 
 	return match(gameWorld.BlockAt(pos[0], pos[1], pos[2]))
 }
 
+// blockNameStillIs 报告指定维度坐标处的方块名称是否等于 wantName。
+func (s *Server) blockNameStillIs(dim world.Dimension, pos [3]int, wantName string) bool {
+	gameWorld := s.worldFor(dim)
+	if gameWorld == nil {
+		return false
+	}
+	name, ok := s.blockNameOf(gameWorld.BlockAt(pos[0], pos[1], pos[2]))
+	return ok && name == wantName
+}
+
 // containerStillValid 报告容器窗口是否仍有效（原版 ChestMenu.stillValid 等）：
 // 方块仍是同一种容器且在交互距离内。
 func (s *Server) containerStillValid(player *session, container *containerState) bool {
@@ -36,15 +46,20 @@ func (s *Server) containerStillValid(player *session, container *containerState)
 	if closed || player.dimensionID() != dim {
 		return false
 	}
-	ok := s.blockStillIs(dim, pos, func(state uint16) bool {
-		if container.crafter != nil {
-			return isCrafterState(state)
-		}
-		gotDef, _, found := s.containerForState(state)
-		return found && gotDef == def
-	})
-	if !ok {
+	gameWorld := s.worldFor(dim)
+	if gameWorld == nil {
 		return false
+	}
+	state := gameWorld.BlockAt(pos[0], pos[1], pos[2])
+	if container.crafter != nil {
+		if !isCrafterState(state) {
+			return false
+		}
+	} else {
+		gotDef, _, found := s.containerForState(state)
+		if !found || gotDef != def {
+			return false
+		}
 	}
 	return player.withinContainerReach(pos[0], pos[1], pos[2])
 }
@@ -162,45 +177,62 @@ func (s *session) validateOpenWindow() {
 	if server == nil {
 		return
 	}
-	switch {
-	case s.connContainer() != nil:
-		if !server.containerStillValid(s, s.connContainer()) {
+	if c := s.connContainer(); c != nil {
+		if !server.containerStillValid(s, c) {
 			server.closeContainer(s, true)
 		}
-	case s.getOpenCraft() != nil:
-		if !server.craftStillValid(s, s.getOpenCraft()) {
+		return
+	}
+	if c := s.getOpenCraft(); c != nil {
+		if !server.craftStillValid(s, c) {
 			server.closeCrafting(s, true)
 		}
-	case s.getStonecutter() != nil:
-		if !server.stonecutterStillValid(s, s.getStonecutter()) {
+		return
+	}
+	if c := s.getStonecutter(); c != nil {
+		if !server.stonecutterStillValid(s, c) {
 			server.closeStonecutter(s, true)
 		}
-	case s.getSmithing() != nil:
-		if !server.smithingStillValid(s, s.getSmithing()) {
+		return
+	}
+	if c := s.getSmithing(); c != nil {
+		if !server.smithingStillValid(s, c) {
 			server.closeSmithing(s, true)
 		}
-	case s.getAnvil() != nil:
-		if !server.anvilStillValid(s, s.getAnvil()) {
+		return
+	}
+	if c := s.getAnvil(); c != nil {
+		if !server.anvilStillValid(s, c) {
 			server.closeAnvil(s, true)
 		}
-	case s.getGrindstone() != nil:
-		if !server.grindstoneStillValid(s, s.getGrindstone()) {
+		return
+	}
+	if c := s.getGrindstone(); c != nil {
+		if !server.grindstoneStillValid(s, c) {
 			server.closeGrindstone(s, true)
 		}
-	case s.getEnchanting() != nil:
-		if !server.enchantingStillValid(s, s.getEnchanting()) {
+		return
+	}
+	if c := s.getEnchanting(); c != nil {
+		if !server.enchantingStillValid(s, c) {
 			server.closeEnchanting(s, true)
 		}
-	case s.getLoom() != nil:
-		if !server.loomStillValid(s, s.getLoom()) {
+		return
+	}
+	if c := s.getLoom(); c != nil {
+		if !server.loomStillValid(s, c) {
 			server.closeLoom(s, true)
 		}
-	case s.getCartography() != nil:
-		if !server.cartographyStillValid(s, s.getCartography()) {
+		return
+	}
+	if c := s.getCartography(); c != nil {
+		if !server.cartographyStillValid(s, c) {
 			server.closeCartography(s, true)
 		}
-	case s.getLectern() != nil:
-		if !server.lecternStillValid(s, s.getLectern()) {
+		return
+	}
+	if c := s.getLectern(); c != nil {
+		if !server.lecternStillValid(s, c) {
 			server.closeLectern(s, true)
 		}
 	}

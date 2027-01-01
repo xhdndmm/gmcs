@@ -284,10 +284,11 @@ func (b merchantSlotBacking) SlotCount() int { return merchantSlotCount + 36 }
 func (b merchantSlotBacking) Get(index int) item.Stack {
 	if index < merchantSlotCount {
 		if index == merchantResultSlot {
+			var slotsBuf [merchantSlotCount]item.Stack
 			b.container.mu.Lock()
-			slots := append([]item.Stack(nil), b.container.slots...)
+			copy(slotsBuf[:], b.container.slots)
 			b.container.mu.Unlock()
-			return b.container.merchant.OutputFor(slots)
+			return b.container.merchant.OutputFor(slotsBuf[:])
 		}
 		b.container.mu.Lock()
 		defer b.container.mu.Unlock()
@@ -707,12 +708,28 @@ var wanderingTraderPools = []struct {
 // selectWanderingTraderTrades 从 pool 中无重复地随机取 count 条；random 为
 // nil 时按顺序取前 count 条，供存档恢复路径生成确定性报价。
 func selectWanderingTraderTrades(pool []wanderingTraderTrade, count int, random func(int) int) []wanderingTraderTrade {
-	candidates := append([]wanderingTraderTrade(nil), pool...)
+	if count <= 0 || len(pool) == 0 {
+		return nil
+	}
+	if count > len(pool) {
+		count = len(pool)
+	}
+	if random == nil {
+		return pool[:count]
+	}
+	var candBuf [80]wanderingTraderTrade
+	var candidates []wanderingTraderTrade
+	if len(pool) <= len(candBuf) {
+		candidates = candBuf[:len(pool)]
+		copy(candidates, pool)
+	} else {
+		candidates = append([]wanderingTraderTrade(nil), pool...)
+	}
 	picked := make([]wanderingTraderTrade, 0, count)
 	for len(picked) < count && len(candidates) > 0 {
-		index := 0
-		if random != nil {
-			index = random(len(candidates))
+		index := random(len(candidates))
+		if index < 0 || index >= len(candidates) {
+			index = 0
 		}
 		picked = append(picked, candidates[index])
 		candidates = append(candidates[:index], candidates[index+1:]...)
@@ -720,19 +737,51 @@ func selectWanderingTraderTrades(pool []wanderingTraderTrade, count int, random 
 	return picked
 }
 
+var cachedMerchantItemIDs sync.Map
+
+func cachedItemIDByName(name string) (int32, bool) {
+	if v, ok := cachedMerchantItemIDs.Load(name); ok {
+		id := v.(int32)
+		return id, id >= 0
+	}
+	id, err := registry.ItemID(name)
+	if err != nil {
+		cachedMerchantItemIDs.Store(name, int32(-1))
+		return 0, false
+	}
+	cachedMerchantItemIDs.Store(name, id)
+	return id, true
+}
+
+func cachedWanderingTraderItemID(shortName string) (int32, bool) {
+	if v, ok := cachedMerchantItemIDs.Load(shortName); ok {
+		id := v.(int32)
+		return id, id >= 0
+	}
+	id, err := registry.ItemID("minecraft:" + shortName)
+	if err != nil {
+		cachedMerchantItemIDs.Store(shortName, int32(-1))
+		return 0, false
+	}
+	cachedMerchantItemIDs.Store(shortName, id)
+	return id, true
+}
+
 // wanderingTraderOffer 把一条模板转成报价；模板物品不在 gmcs 注册表时返回
 // false（调用方会跳过该条，避免窗口里出现空槽）。
 func wanderingTraderOffer(trade wanderingTraderTrade) (merchantOffer, bool) {
-	buy, err := item.FromName("minecraft:"+trade.buy, trade.buyCount)
-	if err != nil {
+	buyID, ok := cachedWanderingTraderItemID(trade.buy)
+	if !ok {
 		return merchantOffer{}, false
 	}
-	sell, err := item.FromName("minecraft:"+trade.sell, trade.sellCount)
-	if err != nil {
+	sellID, ok := cachedWanderingTraderItemID(trade.sell)
+	if !ok {
 		return merchantOffer{}, false
 	}
 	return merchantOffer{
-		Buy: buy, Sell: sell, MaxUses: trade.maxUses, XP: trade.xp,
+		Buy:     item.Stack{ItemID: buyID, Count: trade.buyCount},
+		Sell:    item.Stack{ItemID: sellID, Count: trade.sellCount},
+		MaxUses: trade.maxUses, XP: trade.xp,
 		PriceMultiplier: trade.priceMultiplier,
 	}, true
 }
@@ -1241,8 +1290,9 @@ func (s *Server) closeMerchant(player *session, container *containerState) {
 		return
 	}
 	state := container.merchant
+	var inputs [merchantResultSlot]item.Stack
 	container.mu.Lock()
-	inputs := append([]item.Stack(nil), container.slots[:merchantResultSlot]...)
+	copy(inputs[:], container.slots[:merchantResultSlot])
 	for i := 0; i < merchantResultSlot; i++ {
 		container.slots[i] = item.Empty()
 	}

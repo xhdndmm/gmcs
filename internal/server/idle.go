@@ -39,7 +39,6 @@ func (s *Server) resetIdleRelease() {
 // 调用；now 可注入测试时间。
 func (s *Server) advanceIdleRelease(now time.Time) {
 	s.idleReleaseMu.Lock()
-	defer s.idleReleaseMu.Unlock()
 	s.idleMu.Lock()
 	if s.idleSince.IsZero() {
 		s.idleSince = now
@@ -65,11 +64,13 @@ func (s *Server) advanceIdleRelease(now time.Time) {
 	}
 	if desired <= s.idleStage {
 		s.idleMu.Unlock()
+		s.idleReleaseMu.Unlock()
 		return
 	}
 	from := s.idleStage
 	s.idleStage = desired
 	s.idleMu.Unlock()
+	defer s.idleReleaseMu.Unlock()
 
 	for stage := from + 1; stage <= desired; stage++ {
 		if s.hasJoinedIdlePlayers() {

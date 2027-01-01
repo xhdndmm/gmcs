@@ -6,6 +6,7 @@ package server
 
 import (
 	"math"
+	"sync"
 
 	"gmcs/internal/config"
 	"gmcs/internal/item"
@@ -184,7 +185,8 @@ func (s *Server) tickPotionClouds(players []*session) {
 		return
 	}
 	active := s.potionClouds[:0]
-	steps := make([]potionCloud, 0, len(active))
+	var stepBuf [8]potionCloud
+	steps := stepBuf[:0]
 	for _, cloud := range s.potionClouds {
 		cloud.age++
 		// 原版 serverTick：age - waitTime >= duration 时消散。
@@ -207,7 +209,8 @@ func (s *Server) tickPotionClouds(players []*session) {
 	clear(s.potionClouds[len(active):])
 	s.potionClouds = active
 	s.entityMu.Unlock()
-	for _, cloud := range steps {
+	for i := range steps {
+		cloud := &steps[i]
 		s.applyPotionCloudAoe(cloud.dim, cloud.x, cloud.y, cloud.z,
 			cloud.potionID, cloud.radius, players)
 	}
@@ -230,18 +233,23 @@ func potionInstantEffect(id int32) bool {
 
 // potionDistanceSqToBox 返回点到轴对齐碰撞盒的最近距离平方。
 func potionDistanceSqToBox(x, y, z float64, box world.Box) float64 {
-	axis := func(origin, minValue, maxValue float64) float64 {
-		switch {
-		case origin < minValue:
-			delta := minValue - origin
-			return delta * delta
-		case origin > maxValue:
-			delta := origin - maxValue
-			return delta * delta
-		}
-		return 0
+	var dx, dy, dz float64
+	if x < box.MinX {
+		dx = box.MinX - x
+	} else if x > box.MaxX {
+		dx = x - box.MaxX
 	}
-	return axis(x, box.MinX, box.MaxX) + axis(y, box.MinY, box.MaxY) + axis(z, box.MinZ, box.MaxZ)
+	if y < box.MinY {
+		dy = box.MinY - y
+	} else if y > box.MaxY {
+		dy = y - box.MaxY
+	}
+	if z < box.MinZ {
+		dz = box.MinZ - z
+	} else if z > box.MaxZ {
+		dz = z - box.MaxZ
+	}
+	return dx*dx + dy*dy + dz*dz
 }
 
 // potionEffectsAt 返回喷溅药水在爆点半径内的效果副本。
@@ -329,11 +337,7 @@ func (s *Server) applyPotionAoeScaled(dim world.Dimension, x, y, z float64, poti
 		if !finiteFloat(distanceSq) || distanceSq > radiusSq {
 			continue
 		}
-		scaled := potionEffectsAt(effects, distanceSq, radius)
-		if len(scaled) == 0 {
-			continue
-		}
-		for _, packet := range s.applyPotionEffects(player, scaled) {
+		for _, packet := range s.applyPotionEffects(player, effects) {
 			player.tryWrite(packet)
 		}
 	}
@@ -359,7 +363,8 @@ func (s *Server) applyPotionMobAoeWithScale(dim world.Dimension, x, y, z, radius
 		x, z    float64
 		packets [][]byte
 	}
-	results := make([]mobPotionResult, 0, 4)
+	var resultsBuf [4]mobPotionResult
+	results := resultsBuf[:0]
 	radiusSq := radius * radius
 	s.entityMu.Lock()
 	for _, m := range s.mobs {
@@ -373,12 +378,8 @@ func (s *Server) applyPotionMobAoeWithScale(dim world.Dimension, x, y, z, radius
 		if !finiteFloat(distanceSq) || distanceSq > radiusSq {
 			continue
 		}
-		applied := effects
-		if scale {
-			applied = potionEffectsAt(effects, distanceSq, radius)
-		}
 		env := mobEnvironment{dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z}
-		s.applyPotionEffectsToMobLocked(m, applied, &env)
+		s.applyPotionEffectsToMobLocked(m, effects, &env)
 		if len(env.packets) > 0 {
 			results = append(results, mobPotionResult{x: m.X, z: m.Z, packets: env.packets})
 		}
@@ -419,7 +420,8 @@ func (s *Server) extinguishPotionAoe(dim world.Dimension, x, y, z float64, playe
 		x, z    float64
 		packets [][]byte
 	}
-	results := make([]mobWaterResult, 0, 4)
+	var resultsBuf [4]mobWaterResult
+	results := resultsBuf[:0]
 	s.entityMu.Lock()
 	for _, m := range s.mobs {
 		if m == nil || m.Dim != dim || m.Dead {
@@ -457,10 +459,19 @@ func (s *Server) extinguishPotionAoe(dim world.Dimension, x, y, z float64, playe
 // registryPotionHarming 是喷溅伤害药水的 potion_contents 编码（1-based）。
 const registryPotionHarming = registry.PotionHarming + 1
 
-// splashPotionItemID 返回喷溅药水物品 ID（注册表缺失时为 0）。
-func splashPotionItemID() int32 {
+var cachedSplashPotionItemID = sync.OnceValue(func() int32 {
 	id, _ := registry.ItemID("minecraft:splash_potion")
 	return id
+})
+
+var cachedEnderPearlItemID = sync.OnceValue(func() int32 {
+	id, _ := registry.ItemID("minecraft:ender_pearl")
+	return id
+})
+
+// splashPotionItemID 返回喷溅药水物品 ID（注册表缺失时为 0）。
+func splashPotionItemID() int32 {
+	return cachedSplashPotionItemID()
 }
 
 // throwEnderPearl 投掷末影珍珠；命中后由 tickArrows 结算传送。
@@ -486,7 +497,7 @@ func (s *Server) throwEnderPearl(player *session, slot int, stack item.Stack) {
 	dirX := -math.Cos(pitchRad) * math.Sin(yawRad)
 	dirY := -math.Sin(pitchRad)
 	dirZ := math.Cos(pitchRad) * math.Cos(yawRad)
-	itemID, _ := registry.ItemID("minecraft:ender_pearl")
+	itemID := cachedEnderPearlItemID()
 	if !s.consumeItemMatching(player, slot, itemID) {
 		return
 	}

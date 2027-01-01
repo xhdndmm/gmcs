@@ -48,16 +48,31 @@ type ServerLink struct {
 
 // EncodeServerLinks 编码 Play 阶段的 Server Links 包。
 func EncodeServerLinks(links []ServerLink) []byte {
-	return appendServerLinks(AppendVarInt(nil, PlayPacketIDServerLinks), links)
+	return encodeServerLinks(PlayPacketIDServerLinks, links)
 }
 
 // EncodeConfigurationServerLinks 编码配置阶段的 Server Links 包。
 // 字段布局与 Play 阶段相同，仅包 ID 不同。
 func EncodeConfigurationServerLinks(links []ServerLink) []byte {
-	return appendServerLinks(AppendVarInt(nil, ConfigPacketIDServerLinks), links)
+	return encodeServerLinks(ConfigPacketIDServerLinks, links)
 }
 
-func appendServerLinks(packet []byte, links []ServerLink) []byte {
+func encodeServerLinks(packetID int32, links []ServerLink) []byte {
+	size := varIntLen(packetID) + varIntLen(int32(len(links)))
+	for _, link := range links {
+		if link.KnownType >= 0 {
+			size += 1 + varIntLen(link.KnownType)
+		} else {
+			labelLen := len(link.Label)
+			if labelLen > 0xFFFF {
+				labelLen = 0xFFFF
+			}
+			size += 1 + 1 + 2 + labelLen
+		}
+		size += varIntLen(int32(len(link.URL))) + len(link.URL)
+	}
+	packet := make([]byte, 0, size)
+	packet = AppendVarInt(packet, packetID)
 	packet = AppendVarInt(packet, int32(len(links)))
 	for _, link := range links {
 		if link.KnownType >= 0 {

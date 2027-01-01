@@ -253,7 +253,12 @@ func (s *Server) displayMetadataPacket(d *displayEntity) []byte {
 	if d == nil || d.Kind == displayMarker {
 		return nil
 	}
-	packet := protocol.AppendVarInt(nil, int32(protocol.PlayPacketIDEntityMetadata))
+	capHint := 128
+	if d.Kind == displayInteraction {
+		capHint = 32
+	}
+	packet := make([]byte, 0, capHint)
+	packet = protocol.AppendVarInt(packet, int32(protocol.PlayPacketIDEntityMetadata))
 	packet = protocol.AppendVarInt(packet, d.ID)
 	if d.Kind == displayInteraction {
 		appendDisplayMetadataFloat(&packet, interactionMetadataWidth, d.Width)
@@ -299,7 +304,7 @@ func (s *Server) displayMetadataPacket(d *displayEntity) []byte {
 		packet = append(packet, d.TextSeeThrough)
 	case displayItem:
 		appendDisplayMetadataEntry(&packet, displayMetadataContent, 7)
-		packet = append(packet, d.Item.AppendSlot(nil)...)
+		packet = d.Item.AppendSlot(packet)
 		appendDisplayMetadataEntry(&packet, displayMetadataItemDisplay, 0)
 		packet = append(packet, d.ItemDisplay)
 	case displayBlock:
@@ -316,7 +321,7 @@ func interactionInReach(px, py, pz float64, d *displayEntity, limit float64) boo
 		return false
 	}
 	if !finiteFloat(px) || !finiteFloat(py) || !finiteFloat(pz) ||
-		!finiteFloat(float64(d.X)) || !finiteFloat(float64(d.Y)) || !finiteFloat(float64(d.Z)) {
+		!finiteFloat(d.X) || !finiteFloat(d.Y) || !finiteFloat(d.Z) {
 		return false
 	}
 	width := float64(d.Width)
@@ -334,9 +339,13 @@ func interactionInReach(px, py, pz float64, d *displayEntity, limit float64) boo
 	} else if height > maxInteractionDimension {
 		height = maxInteractionDimension
 	}
-	horizontal := math.Hypot(px-d.X, pz-d.Z)
+	maxHoriz := limit + width/2
+	if maxHoriz < 0 {
+		return false
+	}
+	dx, dz := px-d.X, pz-d.Z
 	vertical := math.Abs(py - d.Y)
-	return horizontal <= limit+width/2 && vertical <= 3+height
+	return dx*dx+dz*dz <= maxHoriz*maxHoriz && vertical <= 3+height
 }
 
 // tryAttackInteraction 记录原版 Interaction.w(attack) 的玩家 UUID 与时间戳，

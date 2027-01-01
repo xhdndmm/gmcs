@@ -6,30 +6,58 @@ package server
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"math"
 	"net"
 	"net/http"
 	"runtime"
 	"runtime/metrics"
-	"strings"
+	"strconv"
 	"time"
 )
 
 const prometheusContentType = "text/plain; version=0.0.4; charset=utf-8"
 
+func appendPromMetric(buf []byte, typ, name, help string, val float64) []byte {
+	buf = append(buf, "# HELP "...)
+	buf = append(buf, name...)
+	buf = append(buf, ' ')
+	buf = append(buf, help...)
+	buf = append(buf, "\n# TYPE "...)
+	buf = append(buf, name...)
+	buf = append(buf, ' ')
+	buf = append(buf, typ...)
+	buf = append(buf, '\n')
+	buf = append(buf, name...)
+	buf = append(buf, ' ')
+	buf = strconv.AppendFloat(buf, val, 'g', -1, 64)
+	buf = append(buf, '\n')
+	return buf
+}
+
+func appendPromGauge(buf []byte, name, help string, val float64) []byte {
+	return appendPromMetric(buf, "gauge", name, help, val)
+}
+
+func appendPromCounter(buf []byte, name, help string, val float64) []byte {
+	return appendPromMetric(buf, "counter", name, help, val)
+}
+
 // RenderPrometheusMetrics 将服务器运行时指标与 Go 内存/GC 统计渲染为
 // Prometheus Text Exposition 格式（零外部依赖）。
 func (s *Server) RenderPrometheusMetrics() string {
+	return string(s.renderPrometheusMetricsBytes())
+}
+
+func (s *Server) renderPrometheusMetricsBytes() []byte {
 	snap := s.MetricsSnapshot()
-	samples := []metrics.Sample{
+	samples := [4]metrics.Sample{
 		{Name: "/memory/classes/heap/objects:bytes"},
 		{Name: "/memory/classes/heap/unused:bytes"},
 		{Name: "/gc/cycles/total:gc-cycles"},
 		{Name: "/gc/pauses:seconds"},
 	}
-	metrics.Read(samples)
+	metrics.Read(samples[:])
 	var heapAlloc, heapInuse, numGC uint64
 	var pauseTotalSec float64
 	if samples[0].Value.Kind() == metrics.KindUint64 {
@@ -63,69 +91,73 @@ func (s *Server) RenderPrometheusMetrics() string {
 		}
 	}
 
-	var b strings.Builder
-	b.Grow(2048)
+	b := make([]byte, 0, 2560)
 
-	writeGauge := func(name, help string, val float64) {
-		fmt.Fprintf(&b, "# HELP %s %s\n# TYPE %s gauge\n%s %g\n", name, help, name, name, val)
-	}
-	writeCounter := func(name, help string, val float64) {
-		fmt.Fprintf(&b, "# HELP %s %s\n# TYPE %s counter\n%s %g\n", name, help, name, name, val)
-	}
+	b = appendPromGauge(b, "gmcs_tps", "Estimated server ticks per second (capped at 20).", tps)
+	b = appendPromCounter(b, "gmcs_ticks_total", "Total server ticks executed.", float64(snap.Ticks))
+	b = appendPromCounter(b, "gmcs_tick_overruns_total", "Total server ticks exceeding the 50ms budget.", float64(snap.TickOverruns))
 
-	writeGauge("gmcs_tps", "Estimated server ticks per second (capped at 20).", tps)
-	writeCounter("gmcs_ticks_total", "Total server ticks executed.", float64(snap.Ticks))
-	writeCounter("gmcs_tick_overruns_total", "Total server ticks exceeding the 50ms budget.", float64(snap.TickOverruns))
+	b = append(b, "# HELP gmcs_mspt_milliseconds Server tick duration percentiles in milliseconds.\n# TYPE gmcs_mspt_milliseconds gauge\ngmcs_mspt_milliseconds{quantile=\"0.5\"} "...)
+	b = strconv.AppendFloat(b, float64(snap.TickP50Nanos)/1e6, 'f', 4, 64)
+	b = append(b, "\ngmcs_mspt_milliseconds{quantile=\"0.95\"} "...)
+	b = strconv.AppendFloat(b, float64(snap.TickP95Nanos)/1e6, 'f', 4, 64)
+	b = append(b, "\ngmcs_mspt_milliseconds{quantile=\"0.99\"} "...)
+	b = strconv.AppendFloat(b, float64(snap.TickP99Nanos)/1e6, 'f', 4, 64)
+	b = append(b, '\n')
+	b = appendPromGauge(b, "gmcs_mspt_max_milliseconds", "Maximum observed single-tick duration in milliseconds.", float64(snap.MaxTickNanos)/1e6)
 
-	fmt.Fprintf(&b, "# HELP gmcs_mspt_milliseconds Server tick duration percentiles in milliseconds.\n")
-	fmt.Fprintf(&b, "# TYPE gmcs_mspt_milliseconds gauge\n")
-	fmt.Fprintf(&b, "gmcs_mspt_milliseconds{quantile=\"0.5\"} %.4f\n", float64(snap.TickP50Nanos)/1e6)
-	fmt.Fprintf(&b, "gmcs_mspt_milliseconds{quantile=\"0.95\"} %.4f\n", float64(snap.TickP95Nanos)/1e6)
-	fmt.Fprintf(&b, "gmcs_mspt_milliseconds{quantile=\"0.99\"} %.4f\n", float64(snap.TickP99Nanos)/1e6)
-	writeGauge("gmcs_mspt_max_milliseconds", "Maximum observed single-tick duration in milliseconds.", float64(snap.MaxTickNanos)/1e6)
+	b = appendPromGauge(b, "gmcs_players_online", "Current number of connected players.", float64(snap.Players))
+	b = appendPromGauge(b, "gmcs_chunks_loaded", "Current number of loaded chunks across all dimensions.", float64(snap.LoadedChunks))
+	b = appendPromGauge(b, "gmcs_chunks_pending", "Current number of pending chunk loads or generations.", float64(snap.PendingChunks))
+	b = appendPromCounter(b, "gmcs_chunks_sent_total", "Total chunk packets sent to players.", float64(snap.ChunksSent))
+	b = appendPromCounter(b, "gmcs_chunks_generated_total", "Total chunks generated.", float64(snap.ChunkGenerations))
 
-	writeGauge("gmcs_players_online", "Current number of connected players.", float64(snap.Players))
-	writeGauge("gmcs_chunks_loaded", "Current number of loaded chunks across all dimensions.", float64(snap.LoadedChunks))
-	writeGauge("gmcs_chunks_pending", "Current number of pending chunk loads or generations.", float64(snap.PendingChunks))
-	writeCounter("gmcs_chunks_sent_total", "Total chunk packets sent to players.", float64(snap.ChunksSent))
-	writeCounter("gmcs_chunks_generated_total", "Total chunks generated.", float64(snap.ChunkGenerations))
+	b = append(b, "# HELP gmcs_entities_loaded Current number of active entities by category.\n# TYPE gmcs_entities_loaded gauge\ngmcs_entities_loaded{type=\"mob\"} "...)
+	b = strconv.AppendInt(b, int64(snap.Mobs), 10)
+	b = append(b, "\ngmcs_entities_loaded{type=\"item\"} "...)
+	b = strconv.AppendInt(b, int64(snap.Items), 10)
+	b = append(b, "\ngmcs_entities_loaded{type=\"xp_orb\"} "...)
+	b = strconv.AppendInt(b, int64(snap.XPOrbs), 10)
+	b = append(b, "\ngmcs_entities_loaded{type=\"vehicle\"} "...)
+	b = strconv.AppendInt(b, int64(snap.Vehicles), 10)
+	b = append(b, "\ngmcs_entities_loaded{type=\"display\"} "...)
+	b = strconv.AppendInt(b, int64(snap.Displays), 10)
+	b = append(b, '\n')
 
-	fmt.Fprintf(&b, "# HELP gmcs_entities_loaded Current number of active entities by category.\n")
-	fmt.Fprintf(&b, "# TYPE gmcs_entities_loaded gauge\n")
-	fmt.Fprintf(&b, "gmcs_entities_loaded{type=\"mob\"} %d\n", snap.Mobs)
-	fmt.Fprintf(&b, "gmcs_entities_loaded{type=\"item\"} %d\n", snap.Items)
-	fmt.Fprintf(&b, "gmcs_entities_loaded{type=\"xp_orb\"} %d\n", snap.XPOrbs)
-	fmt.Fprintf(&b, "gmcs_entities_loaded{type=\"vehicle\"} %d\n", snap.Vehicles)
-	fmt.Fprintf(&b, "gmcs_entities_loaded{type=\"display\"} %d\n", snap.Displays)
-
-	writeGauge("gmcs_regions_active", "Current number of active dynamic tick regions.", float64(snap.ActiveRegions))
-	writeGauge("gmcs_region_mspt_max_milliseconds", "Maximum last-tick duration across active regions in milliseconds.", float64(snap.RegionMaxTickNanos)/1e6)
-	writeGauge("gmcs_region_mailbox_pending", "Total pending cross-region mailbox tasks across active regions.", float64(snap.RegionPendingTasks))
-	writeCounter("gmcs_region_mailbox_dropped_total", "Total dropped cross-region mailbox tasks due to capacity limits.", float64(snap.RegionDroppedTasks))
-	writeCounter("gmcs_region_tasks_drained_total", "Total cross-region mailbox tasks drained and executed.", float64(snap.RegionTasksDrained))
-	writeCounter("gmcs_region_reconciles_total", "Total dynamic region topology reconciliations.", float64(snap.RegionReconciles))
-	writeCounter("gmcs_region_splits_total", "Total region split events.", float64(snap.RegionSplits))
-	writeCounter("gmcs_region_merges_total", "Total region merge events.", float64(snap.RegionMerges))
+	b = appendPromGauge(b, "gmcs_regions_active", "Current number of active dynamic tick regions.", float64(snap.ActiveRegions))
+	b = appendPromGauge(b, "gmcs_region_mspt_max_milliseconds", "Maximum last-tick duration across active regions in milliseconds.", float64(snap.RegionMaxTickNanos)/1e6)
+	b = appendPromGauge(b, "gmcs_region_mailbox_pending", "Total pending cross-region mailbox tasks across active regions.", float64(snap.RegionPendingTasks))
+	b = appendPromCounter(b, "gmcs_region_mailbox_dropped_total", "Total dropped cross-region mailbox tasks due to capacity limits.", float64(snap.RegionDroppedTasks))
+	b = appendPromCounter(b, "gmcs_region_tasks_drained_total", "Total cross-region mailbox tasks drained and executed.", float64(snap.RegionTasksDrained))
+	b = appendPromCounter(b, "gmcs_region_reconciles_total", "Total dynamic region topology reconciliations.", float64(snap.RegionReconciles))
+	b = appendPromCounter(b, "gmcs_region_splits_total", "Total region split events.", float64(snap.RegionSplits))
+	b = appendPromCounter(b, "gmcs_region_merges_total", "Total region merge events.", float64(snap.RegionMerges))
 	if len(snap.Regions) > 0 {
-		fmt.Fprintf(&b, "# HELP gmcs_region_last_tick_milliseconds Last tick duration per active region in milliseconds.\n")
-		fmt.Fprintf(&b, "# TYPE gmcs_region_last_tick_milliseconds gauge\n")
+		b = append(b, "# HELP gmcs_region_last_tick_milliseconds Last tick duration per active region in milliseconds.\n# TYPE gmcs_region_last_tick_milliseconds gauge\n"...)
 		for _, reg := range snap.Regions {
-			fmt.Fprintf(&b, "gmcs_region_last_tick_milliseconds{region_id=\"%d\",dimension=\"%s\"} %.4f\n", reg.ID, reg.Dim.String(), float64(reg.LastTickNanos)/1e6)
+			b = append(b, "gmcs_region_last_tick_milliseconds{region_id=\""...)
+			b = strconv.AppendUint(b, uint64(reg.ID), 10)
+			b = append(b, "\",dimension=\""...)
+			b = append(b, reg.Dim.String()...)
+			b = append(b, "\"} "...)
+			b = strconv.AppendFloat(b, float64(reg.LastTickNanos)/1e6, 'f', 4, 64)
+			b = append(b, '\n')
 		}
 	}
 
-	fmt.Fprintf(&b, "# HELP gmcs_rate_limited_connections_total Total connections rejected by staged IP rate limiting.\n")
-	fmt.Fprintf(&b, "# TYPE gmcs_rate_limited_connections_total counter\n")
-	fmt.Fprintf(&b, "gmcs_rate_limited_connections_total{stage=\"handshake\"} %d\n", snap.RateLimitedHandshakes)
-	fmt.Fprintf(&b, "gmcs_rate_limited_connections_total{stage=\"login\"} %d\n", snap.RateLimitedLogins)
+	b = append(b, "# HELP gmcs_rate_limited_connections_total Total connections rejected by staged IP rate limiting.\n# TYPE gmcs_rate_limited_connections_total counter\ngmcs_rate_limited_connections_total{stage=\"handshake\"} "...)
+	b = strconv.AppendUint(b, snap.RateLimitedHandshakes, 10)
+	b = append(b, "\ngmcs_rate_limited_connections_total{stage=\"login\"} "...)
+	b = strconv.AppendUint(b, snap.RateLimitedLogins, 10)
+	b = append(b, '\n')
 
-	writeGauge("gmcs_go_goroutines", "Current number of Go goroutines.", float64(runtime.NumGoroutine()))
-	writeGauge("gmcs_go_heap_alloc_bytes", "Bytes of allocated heap objects.", float64(heapAlloc))
-	writeGauge("gmcs_go_heap_inuse_bytes", "Bytes in in-use heap spans.", float64(heapInuse))
-	writeCounter("gmcs_go_gc_cycles_total", "Total completed Go garbage collection cycles.", float64(numGC))
-	writeCounter("gmcs_go_gc_pause_seconds_total", "Cumulative Go GC stop-the-world pause duration in seconds.", pauseTotalSec)
+	b = appendPromGauge(b, "gmcs_go_goroutines", "Current number of Go goroutines.", float64(runtime.NumGoroutine()))
+	b = appendPromGauge(b, "gmcs_go_heap_alloc_bytes", "Bytes of allocated heap objects.", float64(heapAlloc))
+	b = appendPromGauge(b, "gmcs_go_heap_inuse_bytes", "Bytes in in-use heap spans.", float64(heapInuse))
+	b = appendPromCounter(b, "gmcs_go_gc_cycles_total", "Total completed Go garbage collection cycles.", float64(numGC))
+	b = appendPromCounter(b, "gmcs_go_gc_pause_seconds_total", "Cumulative Go GC stop-the-world pause duration in seconds.", pauseTotalSec)
 
-	return b.String()
+	return b
 }
 
 func (s *Server) prometheusHandler() http.Handler {
@@ -138,7 +170,7 @@ func (s *Server) prometheusHandler() http.Handler {
 		w.Header().Set("Content-Type", prometheusContentType)
 		w.WriteHeader(http.StatusOK)
 		if r.Method == http.MethodGet {
-			_, _ = w.Write([]byte(s.RenderPrometheusMetrics()))
+			_, _ = w.Write(s.renderPrometheusMetricsBytes())
 		}
 	})
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {

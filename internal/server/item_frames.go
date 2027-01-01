@@ -72,7 +72,8 @@ func (s *Server) tryUseItemFrame(player *session, targetID int32, hand int32) bo
 		return false
 	}
 	held := player.inventory.Get(slot)
-	var packets [][]byte
+	var packetBuf [2][]byte
+	packets := packetBuf[:0]
 	consume := false
 	if held.IsEmpty() {
 		frame.Rotation = (frame.Rotation + 1) & 7
@@ -115,7 +116,9 @@ func (s *Server) tryAttackItemFrame(player *session, targetID int32) bool {
 	dim, x, y, z := frame.Dim, frame.X, frame.Y, frame.Z
 	content := frameItemStack(frame)
 	s.entityMu.Unlock()
-	s.broadcastToNearby(dim, protocol.EncodeEntityDestroy([]int32{targetID}), x, z, s.playerSnapshot())
+	var destroyIDs [1]int32
+	destroyIDs[0] = targetID
+	s.broadcastToNearby(dim, protocol.EncodeEntityDestroy(destroyIDs[:]), x, z, s.playerSnapshot())
 	if s.rules.doEntityDrops.Load() {
 		if !content.IsEmpty() {
 			s.spawnItem(dim, content, x, y, z, 0, 0.1, 0, itemPickupDelayPlayer)
@@ -156,7 +159,8 @@ func (s *Server) refreshFramesAt(dim world.Dimension, x, y, z int) {
 	if w == nil {
 		return
 	}
-	var removed []*frameEntity
+	var removedBuf [4]*frameEntity
+	removed := removedBuf[:0]
 	if !s.entityMu.TryLock() {
 		return
 	}
@@ -186,7 +190,9 @@ func (s *Server) refreshFramesAt(dim world.Dimension, x, y, z int) {
 func (s *Server) finishFrameRemoval(frame *frameEntity) {
 	dim, x, y, z := frame.Dim, frame.X, frame.Y, frame.Z
 	content := frameItemStack(frame)
-	s.broadcastToNearby(dim, protocol.EncodeEntityDestroy([]int32{frame.ID}), x, z, s.playerSnapshot())
+	var destroyIDs [1]int32
+	destroyIDs[0] = frame.ID
+	s.broadcastToNearby(dim, protocol.EncodeEntityDestroy(destroyIDs[:]), x, z, s.playerSnapshot())
 	if !s.rules.doEntityDrops.Load() {
 		return
 	}

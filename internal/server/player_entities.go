@@ -52,14 +52,13 @@ func (s *Server) playerSkinPacket(player *session) []byte {
 // playerMoveBroadcastRange）且已完成进入世界的玩家。
 // 压缩帧惰性构造：附近有多名玩家时才编码一次并共享同一份只读字节。
 func (s *Server) writeToNearbyPlayers(packet []byte, dim world.Dimension, x, z float64, except *session) {
+	players := s.playerSnapshot()
+	if len(players) == 0 || (len(players) == 1 && players[0] == except) {
+		return
+	}
 	const limitSquared = playerMoveBroadcastRange * playerMoveBroadcastRange
 	var pf *protocol.PooledFrame
-	defer func() {
-		if pf != nil {
-			pf.Release()
-		}
-	}()
-	for _, player := range s.playerSnapshot() {
+	for _, player := range players {
 		if player == except || !player.isJoined() || player.dimensionID() != dim {
 			continue
 		}
@@ -78,6 +77,9 @@ func (s *Server) writeToNearbyPlayers(packet []byte, dim world.Dimension, x, z f
 		if err := player.writePooledFrameCoalesced(pf.Retain()); err != nil {
 			_ = player.conn.Close()
 		}
+	}
+	if pf != nil {
+		pf.Release()
 	}
 }
 
@@ -133,8 +135,14 @@ func (s *Server) broadcastPlayerRemoveFrom(player *session, dim world.Dimension)
 	if !s.playerEntitiesEnabled {
 		return
 	}
-	packet := protocol.EncodeRemoveEntities([]int32{player.entityID})
-	for _, other := range s.playerSnapshot() {
+	players := s.playerSnapshot()
+	if len(players) == 0 || (len(players) == 1 && players[0] == player) {
+		return
+	}
+	var ids [1]int32
+	ids[0] = player.entityID
+	packet := protocol.EncodeRemoveEntities(ids[:])
+	for _, other := range players {
 		if other == player || !other.isJoined() || other.dimensionID() != dim {
 			continue
 		}

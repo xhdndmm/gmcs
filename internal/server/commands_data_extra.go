@@ -441,20 +441,25 @@ func (s *Server) setCommandExtraEntityField(entity commandEntity, key, value, ac
 		if body != "" {
 			parts = splitTopLevel(body, ',')
 		}
+		var slotBuf [4]int
 		var slots []int
 		if key == "armoritems" {
-			slots = []int{2, 3, 4, 5} // feet, legs, chest, head
+			slotBuf = [4]int{2, 3, 4, 5} // feet, legs, chest, head
+			slots = slotBuf[:4]
 		} else {
-			slots = []int{0, 1} // mainhand, offhand
+			slotBuf[0], slotBuf[1] = 0, 1 // mainhand, offhand
+			slots = slotBuf[:2]
 		}
 		if len(parts) > len(slots) {
 			return true, fmt.Errorf("%s 元素过多：%d", key, len(parts))
 		}
-		updates := map[int]item.Stack{}
+		var updates [4]item.Stack
+		var hasUpdate [4]bool
 		for i := 0; i < len(slots); i++ {
 			if i >= len(parts) {
 				if action == "set" {
-					updates[slots[i]] = item.Empty()
+					updates[i] = item.Empty()
+					hasUpdate[i] = true
 				}
 				continue
 			}
@@ -462,7 +467,8 @@ func (s *Server) setCommandExtraEntityField(entity commandEntity, key, value, ac
 			if err != nil {
 				return true, err
 			}
-			updates[slots[i]] = stack
+			updates[i] = stack
+			hasUpdate[i] = true
 		}
 		s.entityMu.Lock()
 		m := s.mobs[entity.id]
@@ -475,8 +481,10 @@ func (s *Server) setCommandExtraEntityField(entity commandEntity, key, value, ac
 				m.Equipment[slot] = item.Empty()
 			}
 		}
-		for slot, stack := range updates {
-			m.Equipment[slot] = stack
+		for i, slot := range slots {
+			if hasUpdate[i] {
+				m.Equipment[slot] = updates[i]
+			}
 		}
 		packet := mobEquipmentSyncPacket(m)
 		dim, x, z := m.Dim, m.X, m.Z

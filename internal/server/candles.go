@@ -7,6 +7,7 @@ package server
 import (
 	"strconv"
 	"strings"
+	"sync"
 
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
@@ -23,9 +24,43 @@ var candleBlockNames = map[string]struct{}{
 	"minecraft:red_candle": {}, "minecraft:black_candle": {},
 }
 
+type candleCakeStateMeta struct {
+	name string
+	lit  bool
+}
+
+var candleCakeTables = sync.OnceValue(func() struct {
+	byName  map[string]registry.BlockStateRange
+	byState map[uint16]candleCakeStateMeta
+} {
+	byName := make(map[string]registry.BlockStateRange, len(candleBlockNames))
+	byState := make(map[uint16]candleCakeStateMeta, len(candleBlockNames)*2)
+	for candleName := range candleBlockNames {
+		cakeName := candleName + "_cake"
+		base, ok := registry.BlockStateIDs[cakeName]
+		if !ok {
+			continue
+		}
+		r, ok := registry.BlockStateRangeOf(base)
+		if !ok || r.Name != cakeName || r.End-r.Start != 1 || base != r.End {
+			continue
+		}
+		byName[cakeName] = r
+		byState[r.Start] = candleCakeStateMeta{name: cakeName, lit: true}
+		byState[r.End] = candleCakeStateMeta{name: cakeName, lit: false}
+	}
+	return struct {
+		byName  map[string]registry.BlockStateRange
+		byState map[uint16]candleCakeStateMeta
+	}{byName: byName, byState: byState}
+})
+
 // tryUseCandle 实现 CandleBlock 的叠加与点燃。蜡烛的 candles/lit/
 // waterlogged 都在方块状态里；这里保留现有 waterlogged，只修改前两者。
 func (s *Server) tryUseCandle(player *session, w *world.World, use protocol.UseItemOn, current uint16) bool {
+	if current == world.AirBlock {
+		return false
+	}
 	if s.tryPlaceCandleOnCake(player, w, use, current) {
 		return true
 	}
@@ -39,11 +74,6 @@ func (s *Server) tryUseCandle(player *session, w *world.World, use protocol.UseI
 	if _, isCandle := candleBlockNames[name]; !isCandle {
 		return false
 	}
-	// StateProps 返回注册表缓存 map；就地修改会污染后续区块/测试。
-	props := make(map[string]string, len(cachedProps)+1)
-	for key, value := range cachedProps {
-		props[key] = value
-	}
 	stack := player.inventory.Get(player.selectedHotbarSlot())
 	if stack.IsEmpty() {
 		return false
@@ -53,8 +83,13 @@ func (s *Server) tryUseCandle(player *session, w *world.World, use protocol.UseI
 		return false
 	}
 	if heldName == "minecraft:flint_and_steel" {
-		if props["lit"] == "true" {
+		if cachedProps["lit"] == "true" {
 			return false
+		}
+		// StateProps 返回注册表缓存 map；仅在写回前克隆副本。
+		props := make(map[string]string, len(cachedProps)+1)
+		for key, value := range cachedProps {
+			props[key] = value
 		}
 		props["lit"] = "true"
 		next, ok := registry.BlockStateWithProps(name, props)
@@ -67,12 +102,16 @@ func (s *Server) tryUseCandle(player *session, w *world.World, use protocol.UseI
 	if heldName != name || player.sneaking {
 		return false
 	}
-	count, _ := strconv.Atoi(props["candles"])
+	count, _ := strconv.Atoi(cachedProps["candles"])
 	if count <= 0 {
 		count = 1
 	}
 	if count >= 4 {
 		return false
+	}
+	props := make(map[string]string, len(cachedProps)+1)
+	for key, value := range cachedProps {
+		props[key] = value
 	}
 	props["candles"] = strconv.Itoa(count + 1)
 	next, ok := registry.BlockStateWithProps(name, props)
@@ -103,23 +142,22 @@ func candleCakeCandleName(blockName string) (string, bool) {
 // 无法用 BlockStateWithProps；其 2 个状态在 reports/blocks.json 中按
 // lit=true、lit=false（默认）连续排列，因此用区间起点/默认状态派生。
 func candleCakeStateWithLit(name string, lit bool) (uint16, bool) {
-	base, ok := registry.BlockStateIDs[name]
+	r, ok := candleCakeTables().byName[name]
 	if !ok {
-		return 0, false
-	}
-	r, ok := registry.BlockStateRangeOf(base)
-	if !ok || r.Name != name || r.End-r.Start != 1 || base != r.End {
 		return 0, false
 	}
 	if lit {
 		return r.Start, true
 	}
-	return base, true
+	return r.End, true
 }
 
 // tryPlaceCandleOnCake 把蜡烛放到完整蛋糕上，生成未点燃的蜡烛蛋糕并消耗蜡烛
 // （原版 CandleBlock/CakeBlock 交互；蛋糕有 bites=0 时才允许）。
 func (s *Server) tryPlaceCandleOnCake(player *session, w *world.World, use protocol.UseItemOn, current uint16) bool {
+	if current == world.AirBlock {
+		return false
+	}
 	name, ok := s.blockNameOf(current)
 	if !ok || name != cakeBlockName {
 		return false
@@ -151,32 +189,27 @@ func (s *Server) tryPlaceCandleOnCake(player *session, w *world.World, use proto
 
 // candleCakeLitOf 返回蜡烛蛋糕状态是否点燃；无法确认布局时返回 false,false。
 func candleCakeLitOf(state uint16) (bool, bool) {
-	name, ok := registry.BlockNameByState(state)
-	if !ok || !isCandleCakeBlockName(name) {
+	if state == world.AirBlock {
 		return false, false
 	}
-	base, ok := registry.BlockStateIDs[name]
+	meta, ok := candleCakeTables().byState[state]
 	if !ok {
 		return false, false
 	}
-	r, ok := registry.BlockStateRangeOf(base)
-	if !ok || r.Name != name || r.End-r.Start != 1 || base != r.End {
-		return false, false
-	}
-	return state == r.Start, true
+	return meta.lit, true
 }
 
 // tryUseCandleCake 处理蜡烛蛋糕：打火石/火焰弹点燃；空手吃一片时蜡烛掉落，
 // 方块变回 bites=1 的普通蛋糕（原版 CandleCakeBlock.useWithoutItem）。
 func (s *Server) tryUseCandleCake(player *session, w *world.World, use protocol.UseItemOn, current uint16) bool {
-	name, ok := registry.BlockNameByState(current)
-	if !ok || !isCandleCakeBlockName(name) {
+	if current == world.AirBlock {
 		return false
 	}
-	lit, ok := candleCakeLitOf(current)
+	meta, ok := candleCakeTables().byState[current]
 	if !ok {
 		return false
 	}
+	name, lit := meta.name, meta.lit
 	held := player.inventory.Get(player.selectedHotbarSlot())
 	heldName, _ := registry.ItemName(held.ItemID)
 	if heldName == flintAndSteelName || heldName == "minecraft:fire_charge" {

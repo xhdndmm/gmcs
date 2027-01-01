@@ -240,9 +240,9 @@ func (s *Server) sendSmithingContent(player *session) {
 		return
 	}
 	backing := smithingSlotBacking{player: player, state: state}
-	slots := make([][]byte, 0, smithingSlots)
+	slots := make([][]byte, smithingSlots)
 	for i := 0; i < smithingSlots; i++ {
-		slots = append(slots, backing.Get(i).AppendSlot(nil))
+		slots[i] = backing.Get(i).AppendSlot(nil)
 	}
 	_ = player.writePacket(protocol.EncodeContainerSetContent(
 		player.windowID, player.windowState, slots, player.getCursor().AppendSlot(nil)))

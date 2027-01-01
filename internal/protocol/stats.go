@@ -136,7 +136,12 @@ type StatisticEntry struct {
 // EncodeAwardStatistics 编码 Award Statistics（0x03）包。entries 为空时
 // 写入 count=0 的空表（对客户端无副作用，仅作为请求的应答）。
 func EncodeAwardStatistics(entries []StatisticEntry) []byte {
-	packet := AppendVarInt(nil, PlayPacketIDAwardStatistics)
+	size := varIntLen(PlayPacketIDAwardStatistics) + varIntLen(int32(len(entries)))
+	for _, entry := range entries {
+		size += varIntLen(entry.Category) + varIntLen(entry.Stat) + varIntLen(entry.Value)
+	}
+	packet := make([]byte, 0, size)
+	packet = AppendVarInt(packet, PlayPacketIDAwardStatistics)
 	packet = AppendVarInt(packet, int32(len(entries)))
 	for _, entry := range entries {
 		packet = AppendVarInt(packet, entry.Category)

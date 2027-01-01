@@ -7,6 +7,7 @@ package vanilla
 import (
 	"fmt"
 	"sync"
+	"sync/atomic"
 )
 
 // NoiseRegistry 按种子构造与原版一致的 NormalNoise 实例。
@@ -26,12 +27,14 @@ type NoiseRegistry struct {
 	legacyFactory legacyPositionalRandomFactory
 	mu            sync.Mutex
 	cache         map[string]*NormalNoise
+	cachePtr      atomic.Pointer[map[string]*NormalNoise]
 	// blended 缓存 old_blended_noise 的 BlendedNoise 实例。它只依赖种子、
 	// 节点参数与维度随机源，构造一次后完全只读；每个 Router 会话原本都会
 	// 重建一棵 16+16+8 八度的 Perlin 树（约 70 KB），3×3 邻域并发生成时
 	// 会放大到数十 MB。
-	blendedMu sync.Mutex
-	blended   map[*Node]*BlendedNoise
+	blendedMu  sync.Mutex
+	blended    map[*Node]*BlendedNoise
+	blendedPtr atomic.Pointer[map[*Node]*BlendedNoise]
 }
 
 // NewNoiseRegistry 为给定数据包与种子创建噪声注册表。
@@ -47,6 +50,8 @@ func NewNoiseRegistryWithSetting(data *Data, seed int64, legacy bool) *NoiseRegi
 		cache:   make(map[string]*NormalNoise),
 		blended: make(map[*Node]*BlendedNoise),
 	}
+	registry.cachePtr.Store(&registry.cache)
+	registry.blendedPtr.Store(&registry.blended)
 	if legacy {
 		registry.legacyFactory = newLegacyRandom(seed).ForkPositional()
 	} else {
@@ -81,6 +86,11 @@ func (r *NoiseRegistry) Noise(name string) *NormalNoise {
 	if r.legacy && key == "minecraft:offset" {
 		return zeroNormalNoise
 	}
+	if snap := r.cachePtr.Load(); snap != nil {
+		if noise, ok := (*snap)[key]; ok {
+			return noise
+		}
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if noise, ok := r.cache[key]; ok {
@@ -96,7 +106,13 @@ func (r *NoiseRegistry) Noise(name string) *NormalNoise {
 	} else {
 		noise = NewNormalNoiseLegacy(r.factory.FromHashOf(key), params.FirstOctave, params.Amplitudes)
 	}
-	r.cache[key] = noise
+	next := make(map[string]*NormalNoise, len(r.cache)+1)
+	for k, v := range r.cache {
+		next[k] = v
+	}
+	next[key] = noise
+	r.cache = next
+	r.cachePtr.Store(&next)
 	return noise
 }
 
@@ -111,6 +127,11 @@ func (r *NoiseRegistry) FromHashOf(name string) *Xoroshiro {
 func (r *NoiseRegistry) BlendedNoiseFor(node *Node) *BlendedNoise {
 	if node == nil {
 		panic("vanilla: nil old_blended_noise 节点")
+	}
+	if snap := r.blendedPtr.Load(); snap != nil {
+		if noise, ok := (*snap)[node]; ok {
+			return noise
+		}
 	}
 	r.blendedMu.Lock()
 	defer r.blendedMu.Unlock()
@@ -132,6 +153,12 @@ func (r *NoiseRegistry) BlendedNoiseFor(node *Node) *BlendedNoise {
 			node.XZScale, node.YScale, node.Legacy[2], node.Legacy[3], node.Legacy[4],
 		)
 	}
-	r.blended[node] = noise
+	next := make(map[*Node]*BlendedNoise, len(r.blended)+1)
+	for k, v := range r.blended {
+		next[k] = v
+	}
+	next[node] = noise
+	r.blended = next
+	r.blendedPtr.Store(&next)
 	return noise
 }

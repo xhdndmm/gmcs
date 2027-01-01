@@ -5,9 +5,35 @@
 package server
 
 import (
+	"sync"
+
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
+
+var (
+	driedGhastRangeOnce sync.Once
+	driedGhastBaseState uint16
+	driedGhastRangeOK   bool
+)
+
+func initDriedGhastStateRange() {
+	driedGhastRangeOnce.Do(func() {
+		def, ok := registry.BlockStateIDs[driedGhastBlockName]
+		if !ok || def == 0 {
+			return
+		}
+		base := def - 1
+		if name, ok := registry.BlockNameByState(base); !ok || name != driedGhastBlockName {
+			return
+		}
+		if name, ok := registry.BlockNameByState(base + driedGhastStateCount - 1); !ok || name != driedGhastBlockName {
+			return
+		}
+		driedGhastBaseState = base
+		driedGhastRangeOK = true
+	})
+}
 
 // 干燥恶魂（minecraft:dried_ghast）的水合与复活。
 //
@@ -61,41 +87,28 @@ type driedGhastStateInfo struct {
 
 // driedGhastState 按属性返回干燥恶魂方块状态。
 func driedGhastState(facing string, hydration int, waterlogged bool) (uint16, bool) {
-	def, ok := registry.BlockStateIDs[driedGhastBlockName]
-	if !ok {
+	initDriedGhastStateRange()
+	if !driedGhastRangeOK {
 		return 0, false
 	}
 	facingOrdinal, ok := horizontalFacingOrdinal(facing)
 	if !ok || hydration < 0 || hydration > driedGhastMaxHydration {
 		return 0, false
 	}
-	offset := int(def) - 1 + facingOrdinal*driedGhastFacingStride + hydration*driedGhastHydrationStride
+	offset := facingOrdinal*driedGhastFacingStride + hydration*driedGhastHydrationStride
 	if !waterlogged {
 		offset++
 	}
-	if offset < 0 {
-		return 0, false
-	}
-	state := uint16(offset)
-	if name, ok := registry.BlockNameByState(state); !ok || name != driedGhastBlockName {
-		return 0, false
-	}
-	return state, true
+	return driedGhastBaseState + uint16(offset), true
 }
 
 // driedGhastStateOf 解码干燥恶魂方块状态；其它方块返回 false。
 func driedGhastStateOf(state uint16) (driedGhastStateInfo, bool) {
-	if !isDriedGhastState(state) {
+	initDriedGhastStateRange()
+	if !driedGhastRangeOK || state < driedGhastBaseState || state >= driedGhastBaseState+driedGhastStateCount {
 		return driedGhastStateInfo{}, false
 	}
-	def, ok := registry.BlockStateIDs[driedGhastBlockName]
-	if !ok {
-		return driedGhastStateInfo{}, false
-	}
-	offset := int(state) - (int(def) - 1)
-	if offset < 0 || offset >= driedGhastStateCount {
-		return driedGhastStateInfo{}, false
-	}
+	offset := int(state - driedGhastBaseState)
 	info := driedGhastStateInfo{facing: horizontalFacings[offset/driedGhastFacingStride]}
 	offset %= driedGhastFacingStride
 	info.hydration = offset / driedGhastHydrationStride
@@ -105,8 +118,8 @@ func driedGhastStateOf(state uint16) (driedGhastStateInfo, bool) {
 
 // isDriedGhastState 报告方块状态是否为干燥恶魂（区块加载扫描用）。
 func isDriedGhastState(state uint16) bool {
-	name, ok := registry.BlockNameByState(state)
-	return ok && name == driedGhastBlockName
+	initDriedGhastStateRange()
+	return driedGhastRangeOK && state >= driedGhastBaseState && state < driedGhastBaseState+driedGhastStateCount
 }
 
 // driedGhastProgress 是一个干燥恶魂的运行时计时（当前阶段已累计的 tick）。
@@ -183,7 +196,16 @@ func (s *Server) tickDriedGhasts(elapsed int32) {
 		return
 	}
 	s.driedGhastMu.Lock()
-	keys := make([]containerKey, 0, len(s.driedGhasts))
+	n := len(s.driedGhasts)
+	if n == 0 {
+		s.driedGhastMu.Unlock()
+		return
+	}
+	var stackBuf [8]containerKey
+	keys := stackBuf[:0]
+	if n > len(stackBuf) {
+		keys = make([]containerKey, 0, n)
+	}
 	for key := range s.driedGhasts {
 		keys = append(keys, key)
 	}

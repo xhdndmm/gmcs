@@ -568,6 +568,24 @@ const (
 )
 
 func resolveRecipeItemID(name string) (int32, bool) {
+	if name == "" {
+		return 0, false
+	}
+	// Fast path: already trimmed lowercase with namespace.
+	hasUpper := false
+	hasColon := false
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if c >= 'A' && c <= 'Z' {
+			hasUpper = true
+		} else if c == ':' {
+			hasColon = true
+		}
+	}
+	if hasColon && !hasUpper && name[0] > ' ' && name[len(name)-1] > ' ' {
+		id, err := registry.ItemID(name)
+		return id, err == nil
+	}
 	name = strings.ToLower(strings.TrimSpace(name))
 	if name == "" {
 		return 0, false
@@ -611,7 +629,11 @@ func parseRecipeIngredientDepth(raw json.RawMessage, depth int, seen map[int32]s
 			if !strings.Contains(tag, ":") {
 				tag = "minecraft:" + tag
 			}
-			for _, id := range registry.SyncTagEntries("minecraft:item", tag) {
+			entries := registry.SyncTagEntries("minecraft:item", tag)
+			if len(ids) == 0 && len(entries) > 0 {
+				ids = make([]int32, 0, len(entries))
+			}
+			for _, id := range entries {
 				addUnique(id)
 			}
 			return

@@ -164,9 +164,9 @@ func (s *Server) tickSleep(players []*session) {
 		if !player.isJoined() || player.dimensionID() != world.DimensionOverworld {
 			continue
 		}
-		if player.isSleeping() {
+		if ticks := player.advanceSleepTick(); ticks > 0 {
 			sleeping++
-			if player.advanceSleepTick() >= sleepNightTicks {
+			if ticks >= sleepNightTicks {
 				ready = true
 			}
 		} else {

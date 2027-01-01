@@ -290,19 +290,20 @@ func (s *Server) handleScoreboardPlayers(player *session, source commandSource, 
 			objective = fields[2]
 		}
 		s.scoreboardMu.Lock()
-		reset := make([]struct{ owner, objective string }, 0)
+		var reset []struct{ owner, objective string }
 		for _, entity := range entities {
 			if objective != "" {
-				if _, ok := s.scores[objective][entity.name]; ok {
+				objScores := s.scores[objective]
+				if _, ok := objScores[entity.name]; ok {
 					reset = append(reset, struct{ owner, objective string }{entity.name, objective})
+					delete(objScores, entity.name)
 				}
-				delete(s.scores[objective], entity.name)
 			} else {
-				for name := range s.scores {
-					if _, ok := s.scores[name][entity.name]; ok {
+				for name, objScores := range s.scores {
+					if _, ok := objScores[entity.name]; ok {
 						reset = append(reset, struct{ owner, objective string }{entity.name, name})
+						delete(objScores, entity.name)
 					}
-					delete(s.scores[name], entity.name)
 				}
 			}
 		}
@@ -317,7 +318,11 @@ func (s *Server) handleScoreboardPlayers(player *session, source commandSource, 
 			return
 		}
 		s.scoreboardMu.Lock()
-		seen := make(map[string]struct{})
+		total := 0
+		for _, scores := range s.scores {
+			total += len(scores)
+		}
+		seen := make(map[string]struct{}, total)
 		for _, scores := range s.scores {
 			for name := range scores {
 				seen[name] = struct{}{}
@@ -363,16 +368,18 @@ func (s *Server) applyScoreboardScore(player *session, source commandSource, tar
 	if s.scores == nil {
 		s.scores = make(map[string]map[string]int32)
 	}
-	if s.scores[objective] == nil {
-		s.scores[objective] = make(map[string]int32)
+	objScores := s.scores[objective]
+	if objScores == nil {
+		objScores = make(map[string]int32, len(entities))
+		s.scores[objective] = objScores
 	}
 	updates := make([]struct {
 		name  string
 		score int32
 	}, 0, len(entities))
 	for _, entity := range entities {
-		current, exists := s.scores[objective][entity.name]
-		if !exists && len(s.scores[objective]) >= maxScoreboardEntriesPerObjective {
+		current, exists := objScores[entity.name]
+		if !exists && len(objScores) >= maxScoreboardEntriesPerObjective {
 			continue
 		}
 		switch action {
@@ -383,7 +390,7 @@ func (s *Server) applyScoreboardScore(player *session, source commandSource, tar
 		case "remove":
 			current -= score
 		}
-		s.scores[objective][entity.name] = current
+		objScores[entity.name] = current
 		updates = append(updates, struct {
 			name  string
 			score int32
@@ -445,14 +452,18 @@ func (s *Server) applyScoreboardOperation(player *session, source commandSource,
 	if s.scores == nil {
 		s.scores = make(map[string]map[string]int32)
 	}
-	if s.scores[targetObjective] == nil {
-		s.scores[targetObjective] = make(map[string]int32)
+	targetScores := s.scores[targetObjective]
+	if targetScores == nil {
+		targetScores = make(map[string]int32, len(targets))
+		s.scores[targetObjective] = targetScores
 	}
-	if s.scores[sourceObjective] == nil {
-		s.scores[sourceObjective] = make(map[string]int32)
+	sourceScores := s.scores[sourceObjective]
+	if sourceScores == nil {
+		sourceScores = make(map[string]int32)
+		s.scores[sourceObjective] = sourceScores
 	}
 	sourceName := sources[0].name
-	sourceScore := s.scores[sourceObjective][sourceName]
+	sourceScore := sourceScores[sourceName]
 	if (op == "/=" || op == "%=") && sourceScore == 0 {
 		s.scoreboardMu.Unlock()
 		player.tryWrite(protocol.EncodeSystemChat("不能除以零。"))
@@ -501,7 +512,7 @@ func (s *Server) applyScoreboardOperation(player *session, source commandSource,
 			}
 			continue
 		}
-		s.scores[targetObjective][targetEntity.name] = next
+		targetScores[targetEntity.name] = next
 		updates = append(updates, update{owner: targetEntity.name, score: next})
 	}
 	s.scoreboardMu.Unlock()
@@ -561,14 +572,16 @@ func (s *Server) setExecuteStoreScore(holder, objective string, score int32) {
 	if s.scores == nil {
 		s.scores = make(map[string]map[string]int32)
 	}
-	if s.scores[objective] == nil {
-		s.scores[objective] = make(map[string]int32)
+	objScores := s.scores[objective]
+	if objScores == nil {
+		objScores = make(map[string]int32)
+		s.scores[objective] = objScores
 	}
-	if _, exists := s.scores[objective][holder]; !exists && len(s.scores[objective]) >= maxScoreboardEntriesPerObjective {
+	if _, exists := objScores[holder]; !exists && len(objScores) >= maxScoreboardEntriesPerObjective {
 		s.scoreboardMu.Unlock()
 		return
 	}
-	s.scores[objective][holder] = score
+	objScores[holder] = score
 	s.scoreboardMu.Unlock()
 	s.broadcastScoreboard(protocol.EncodeSetScore(holder, objective, score))
 }

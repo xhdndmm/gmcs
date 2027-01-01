@@ -110,25 +110,28 @@ func (s *Server) tickEyeOfEnders(players []*session) {
 		packet []byte
 	}
 	var moves []moveBroadcast
+	if len(players) > 0 {
+		moves = make([]moveBroadcast, 0, len(s.eyeOfEnders))
+	}
 	var finished []eyeOfEnderFinish
 	for id, eye := range s.eyeOfEnders {
 		dx := eye.TargetX - eye.X
-		dy := eye.TargetY - eye.Y
 		dz := eye.TargetZ - eye.Z
-		dist := math.Hypot(dx, dz)
-		speed := math.Hypot(eye.VX, eye.VZ)
+		distSq := dx*dx + dz*dz
+		dist := math.Sqrt(distSq)
+		speed := math.Sqrt(eye.VX*eye.VX + eye.VZ*eye.VZ)
 		targetSpeed := speed + (0.0025-speed)*0.025
 		if dist < 1.0 {
 			targetSpeed *= 0.8
 			eye.VY *= 0.8
 		}
 		if dist > 1e-6 {
-			angle := math.Atan2(dz, dx)
 			if speed < 0.25 && dist >= 1.0 {
 				targetSpeed = math.Min(0.35, speed+0.03)
 			}
-			eye.VX = math.Cos(angle) * targetSpeed
-			eye.VZ = math.Sin(angle) * targetSpeed
+			invDist := targetSpeed / dist
+			eye.VX = dx * invDist
+			eye.VZ = dz * invDist
 		}
 		if eye.Y < eye.TargetY {
 			eye.VY += (1.0 - eye.VY) * 0.014999999664723873
@@ -141,7 +144,6 @@ func (s *Server) tickEyeOfEnders(players []*session) {
 		} else if eye.VY < -0.2 {
 			eye.VY = -0.2
 		}
-		_ = dy
 		eye.X += eye.VX
 		eye.Y += eye.VY
 		eye.Z += eye.VZ
@@ -153,20 +155,24 @@ func (s *Server) tickEyeOfEnders(players []*session) {
 			})
 			continue
 		}
-		pkt := protocol.EncodeEntityPositionSync(
-			eye.ID, eye.X, eye.Y, eye.Z, eye.VX, eye.VY, eye.VZ, 0, 0, false,
-		)
-		moves = append(moves, moveBroadcast{dim: eye.Dim, x: eye.X, z: eye.Z, packet: pkt})
+		if len(players) > 0 {
+			pkt := protocol.EncodeEntityPositionSync(
+				eye.ID, eye.X, eye.Y, eye.Z, eye.VX, eye.VY, eye.VZ, 0, 0, false,
+			)
+			moves = append(moves, moveBroadcast{dim: eye.Dim, x: eye.X, z: eye.Z, packet: pkt})
+		}
 	}
 	s.entityMu.Unlock()
 
+	const broadcastDistSq = 64 * 64
 	for _, mv := range moves {
 		for _, p := range players {
 			if p.dimensionID() != mv.dim {
 				continue
 			}
 			px, _, pz, _, _ := p.playerPosition()
-			if math.Hypot(px-mv.x, pz-mv.z) <= 64 {
+			pdx, pdz := px-mv.x, pz-mv.z
+			if pdx*pdx+pdz*pdz <= broadcastDistSq {
 				p.tryWrite(mv.packet)
 			}
 		}
@@ -193,7 +199,8 @@ func (s *Server) tickEyeOfEnders(players []*session) {
 					continue
 				}
 				px, _, pz, _, _ := p.playerPosition()
-				if math.Hypot(px-fin.x, pz-fin.z) <= 64 {
+				pdx, pdz := px-fin.x, pz-fin.z
+				if pdx*pdx+pdz*pdz <= broadcastDistSq {
 					p.tryWrite(evPkt)
 				}
 			}

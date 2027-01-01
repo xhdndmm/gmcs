@@ -6,6 +6,7 @@ package server
 
 import (
 	"strings"
+	"sync"
 
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
@@ -21,19 +22,60 @@ const (
 	coralDeathDelayMax = 99
 )
 
+type coralStateMeta struct {
+	name      string
+	deadState uint16
+	hasDead   bool
+}
+
+var coralStateTable = sync.OnceValue(func() map[uint16]coralStateMeta {
+	table := make(map[uint16]coralStateMeta, 128)
+	for name, def := range registry.BlockStateIDs {
+		liveName, ok := coralNameOfStateName(name)
+		if !ok {
+			continue
+		}
+		liveRange, okLive := registry.BlockStateRangeOf(def)
+		if !okLive {
+			continue
+		}
+		deadName, hasDead := deadCoralName(liveName)
+		var deadBase uint16
+		var deadRange registry.BlockStateRange
+		var okDead bool
+		if hasDead {
+			if deadBase, hasDead = registry.BlockStateIDs[deadName]; hasDead {
+				deadRange, okDead = registry.BlockStateRangeOf(deadBase)
+			}
+		}
+		for state := liveRange.Start; ; state++ {
+			next := deadBase
+			if okDead && liveRange.End-liveRange.Start == deadRange.End-deadRange.Start {
+				next = deadRange.Start + (state - liveRange.Start)
+			}
+			table[state] = coralStateMeta{
+				name:      liveName,
+				deadState: next,
+				hasDead:   hasDead,
+			}
+			if state == liveRange.End {
+				break
+			}
+		}
+	}
+	return table
+})
+
 // coralNameOfState 返回活珊瑚方块名；dead_ 或非珊瑚返回 false。
 func coralNameOfState(state uint16) (string, bool) {
-	name, ok := registry.BlockNameByState(state)
-	if !ok || !strings.Contains(name, "coral") || strings.Contains(name, "dead_") {
+	if state == world.AirBlock {
 		return "", false
 	}
-	rest := strings.TrimPrefix(name, "minecraft:")
-	// 只覆盖珊瑚块/珊瑚/扇/墙扇，排除珊瑚块台阶等未来扩展。
-	if !(strings.HasSuffix(rest, "_coral") || strings.HasSuffix(rest, "_coral_block") ||
-		strings.HasSuffix(rest, "_coral_fan") || strings.HasSuffix(rest, "_coral_wall_fan")) {
+	meta, ok := coralStateTable()[state]
+	if !ok {
 		return "", false
 	}
-	return name, true
+	return meta.name, true
 }
 
 // deadCoralName 返回对应 dead_ 珊瑚方块名。
@@ -73,6 +115,9 @@ func coralHasWater(w *world.World, x, y, z int, state uint16) bool {
 	}
 	for _, d := range neighborOffsets6 {
 		neighbor := w.BlockAtNoLoad(x+d[0], y+d[1], z+d[2])
+		if neighbor == world.AirBlock {
+			continue
+		}
 		if isWaterState(neighbor) || registry.IsWaterloggedState(neighbor) {
 			return true
 		}
@@ -91,28 +136,15 @@ func (s *Server) scheduleCoralDeathIfNeeded(dim world.Dimension, w *world.World,
 
 // tickCoral 处理珊瑚死亡计划刻。
 func (s *Server) tickCoral(w *world.World, dim world.Dimension, x, y, z int, state uint16) {
-	name, ok := coralNameOfState(state)
-	if !ok || coralHasWater(w, x, y, z, state) {
+	if state == world.AirBlock {
 		return
 	}
-	dead, ok := deadCoralName(name)
-	if !ok {
+	meta, ok := coralStateTable()[state]
+	if !ok || !meta.hasDead || coralHasWater(w, x, y, z, state) {
 		return
 	}
-	deadBase, ok := registry.BlockStateIDs[dead]
-	if !ok {
-		return
-	}
-	next := deadBase
-	// 活珊瑚与对应 dead_ 珊瑚拥有完全一致的属性布局（waterlogged / facing），
-	// 按状态区间偏移量映射即可无损保留 waterlogged 与朝向。
-	if liveRange, okLive := registry.BlockStateRangeOf(state); okLive {
-		if deadRange, okDead := registry.BlockStateRangeOf(deadBase); okDead &&
-			liveRange.End-liveRange.Start == deadRange.End-deadRange.Start {
-			next = deadRange.Start + (state - liveRange.Start)
-		}
-	}
-	if !ok || !w.SetBlockLoaded(x, y, z, next) {
+	next := meta.deadState
+	if !w.SetBlockLoaded(x, y, z, next) {
 		return
 	}
 	s.broadcastBlockUpdate(dim, x, y, z, int32(next))

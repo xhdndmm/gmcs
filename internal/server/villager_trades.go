@@ -254,11 +254,11 @@ func buildVillagerOffer(trade villagerTrade) (merchantOffer, bool) {
 		if name == "" || count <= 0 {
 			return item.Empty()
 		}
-		stack, err := item.FromName(name, count)
-		if err != nil {
+		id, ok := cachedItemIDByName(name)
+		if !ok {
 			return item.Empty()
 		}
-		return stack
+		return item.Stack{ItemID: id, Count: count}
 	}
 	buy := makeStack(trade.buy, trade.buyCount)
 	sell := makeStack(trade.sell, trade.sellCount)
@@ -303,9 +303,16 @@ func selectVillagerTrades(pool []villagerTrade, count int, random func(int) int)
 		count = len(pool)
 	}
 	if random == nil {
-		return append([]villagerTrade(nil), pool[:count]...)
+		return pool[:count]
 	}
-	candidates := append([]villagerTrade(nil), pool...)
+	var candBuf [16]villagerTrade
+	var candidates []villagerTrade
+	if len(pool) <= len(candBuf) {
+		candidates = candBuf[:len(pool)]
+		copy(candidates, pool)
+	} else {
+		candidates = append([]villagerTrade(nil), pool...)
+	}
 	picked := make([]villagerTrade, 0, count)
 	for len(picked) < count && len(candidates) > 0 {
 		index := random(len(candidates))

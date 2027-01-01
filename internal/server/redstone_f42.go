@@ -56,6 +56,9 @@ func redstoneButtonSoundName(name string, pressed bool) string {
 // 自身的交互/切换音效。只处理由方块状态差异能明确识别的音效，避免在
 // tick 热路径产生无意义查询。
 func (s *Server) playRedstoneComponentSound(dim world.Dimension, pos [3]int, oldState, newState uint16) {
+	if oldState == newState || oldState == world.AirBlock || newState == world.AirBlock {
+		return
+	}
 	oldName, oldProps, oldOK := registry.StateProps(oldState)
 	newName, newProps, newOK := registry.StateProps(newState)
 	if !oldOK || !newOK {
@@ -135,12 +138,18 @@ var bellStateRange = sync.OnceValues(func() (registry.BlockStateRange, bool) {
 
 // isBellState 报告状态是否属于 minecraft:bell。
 func isBellState(state uint16) bool {
-	name, ok := registry.BlockNameByState(state)
-	return ok && name == bellBlockName
+	if state == world.AirBlock {
+		return false
+	}
+	r, ok := bellStateRange()
+	return ok && state >= r.Start && state <= r.End
 }
 
 // bellStatePoweredOf 返回钟状态的 powered 值（布局见 bellStateRange）。
 func bellStatePoweredOf(state uint16) (bool, bool) {
+	if state == world.AirBlock {
+		return false, false
+	}
 	r, ok := bellStateRange()
 	if !ok || state < r.Start || state > r.End {
 		return false, false

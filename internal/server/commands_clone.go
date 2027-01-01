@@ -44,9 +44,9 @@ func (s *Server) handleCloneCommand(player *session, source commandSource, argum
 	forceOverlap := false
 	var filter commandBlockFilter
 	if index < len(fields) {
-		switch strings.ToLower(fields[index]) {
+		switch token := strings.ToLower(fields[index]); token {
 		case "replace", "masked":
-			mode = strings.ToLower(fields[index])
+			mode = token
 			index++
 		case "filtered":
 			mode = "filtered"
@@ -137,13 +137,16 @@ func (s *Server) handleCloneCommand(player *session, source commandSource, argum
 
 	// 先完整读取源区域，使 force 允许的重叠复制也不会边写边读。
 	states := make([]uint16, volume)
-	entities := make(map[int]world.BlockEntity)
+	var entities map[int]world.BlockEntity
 	idx := 0
 	for y := y1; y <= y2; y++ {
 		for x := x1; x <= x2; x++ {
 			for z := z1; z <= z2; z++ {
 				states[idx] = w.BlockAt(x, y, z)
 				if entity, err := w.BlockEntityAt(x, y, z); err == nil && !entity.Empty() {
+					if entities == nil {
+						entities = make(map[int]world.BlockEntity)
+					}
 					entities[idx] = entity
 				}
 				idx++
@@ -152,23 +155,35 @@ func (s *Server) handleCloneCommand(player *session, source commandSource, argum
 	}
 
 	players := s.playerSnapshot()
-	lightChunks := make(map[[2]int]struct{})
-	stairsCandidates := make(map[[3]int]struct{})
+	chunkSpan := ((dx+sizeX-1)>>4 - (dx >> 4) + 1) * ((dz+sizeZ-1)>>4 - (dz >> 4) + 1)
+	if chunkSpan < 1 {
+		chunkSpan = 1
+	} else if chunkSpan > 1024 {
+		chunkSpan = 1024
+	}
+	lightChunks := make(map[[2]int]struct{}, chunkSpan)
+	var stairsCandidates map[[3]int]struct{}
 	changedPositions := make([][3]int, 0, min(int(volume), 4096))
 	changed := 0
+	isFiltered := mode == "filtered"
+	isMasked := mode == "masked"
 	idx = 0
 	for oy := 0; oy < sizeY; oy++ {
 		for ox := 0; ox < sizeX; ox++ {
 			for oz := 0; oz < sizeZ; oz++ {
 				sourceState := states[idx]
-				entity, hasEntity := entities[idx]
+				var entity world.BlockEntity
+				hasEntity := false
+				if entities != nil {
+					entity, hasEntity = entities[idx]
+				}
 				idx++
-				if mode == "filtered" && !filter.matches(sourceState) {
+				if isFiltered && !filter.matches(sourceState) {
 					continue
 				}
 				wx, wy, wz := dx+ox, dy+oy, dz+oz
 				old := w.BlockAt(wx, wy, wz)
-				if mode == "masked" && old != world.AirBlock {
+				if isMasked && old != world.AirBlock {
 					continue
 				}
 				if old == sourceState && !hasEntity {
@@ -188,6 +203,9 @@ func (s *Server) handleCloneCommand(player *session, source commandSource, argum
 				changedPositions = append(changedPositions, [3]int{wx, wy, wz})
 				changed++
 				if s.isStairState(old) || s.isStairState(sourceState) {
+					if stairsCandidates == nil {
+						stairsCandidates = make(map[[3]int]struct{})
+					}
 					for zz := -1; zz <= 1; zz++ {
 						for xx := -1; xx <= 1; xx++ {
 							stairsCandidates[[3]int{wx + xx, wy, wz + zz}] = struct{}{}

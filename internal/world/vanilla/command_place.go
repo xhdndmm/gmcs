@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -178,8 +179,7 @@ func (p *Placement) PlaceJigsaw(startPool, targetPool string, x, y, z int, cente
 	return blockChanges(writes), nil
 }
 
-// TemplatePoolNames 返回全部已加载模板池的注册名（排序），供 /place jigsaw 补全。
-func TemplatePoolNames() ([]string, error) {
+var templatePoolNamesCached = sync.OnceValues(func() ([]string, error) {
 	data, err := LoadStructureData()
 	if err != nil {
 		return nil, err
@@ -190,6 +190,15 @@ func TemplatePoolNames() ([]string, error) {
 	}
 	sort.Strings(names)
 	return names, nil
+})
+
+// TemplatePoolNames 返回全部已加载模板池的注册名（排序），供 /place jigsaw 补全。
+func TemplatePoolNames() ([]string, error) {
+	names, err := templatePoolNamesCached()
+	if err != nil {
+		return nil, err
+	}
+	return slices.Clone(names), nil
 }
 
 // commandFeature 解析 placed_feature 或 configured_feature。configured 定义
@@ -226,9 +235,12 @@ func (r *Router) commandFeature(name string) (placedFeature, error) {
 }
 
 func blockChanges(writes []featureWrite) []BlockChange {
-	changes := make([]BlockChange, 0, len(writes))
-	for _, write := range writes {
-		changes = append(changes, BlockChange{X: write.x, Y: write.y, Z: write.z, Block: write.block})
+	if len(writes) == 0 {
+		return nil
+	}
+	changes := make([]BlockChange, len(writes))
+	for i, write := range writes {
+		changes[i] = BlockChange{X: write.x, Y: write.y, Z: write.z, Block: write.block}
 	}
 	return changes
 }
@@ -262,8 +274,7 @@ func FeatureNames() ([]string, error) {
 	return worldgenFeatureNames()
 }
 
-// StructureNames 返回全部已加载结构的注册名（排序）。
-func StructureNames() ([]string, error) {
+var structureNamesCached = sync.OnceValues(func() ([]string, error) {
 	runtime, err := loadStructureRuntime()
 	if err != nil {
 		return nil, err
@@ -274,6 +285,15 @@ func StructureNames() ([]string, error) {
 	}
 	sort.Strings(names)
 	return names, nil
+})
+
+// StructureNames 返回全部已加载结构的注册名（排序）。
+func StructureNames() ([]string, error) {
+	names, err := structureNamesCached()
+	if err != nil {
+		return nil, err
+	}
+	return slices.Clone(names), nil
 }
 
 // TemplateEntity 是 /place template 放置模板时带出的实体（位置已按
@@ -371,46 +391,53 @@ func (p *Placement) PlaceTemplateWithProcessors(name string, x, y, z int, rotati
 		center.captureEntities = nil
 		center.captureClearedEntities = nil
 		result.Changes = blockChanges(writes)
-		positions := make([][3]int, 0, len(beCaptured)+len(beCleared))
-		for pos := range beCaptured {
-			positions = append(positions, pos)
-		}
-		for pos := range beCleared {
-			if _, ok := beCaptured[pos]; !ok {
+		if totalBE := len(beCaptured) + len(beCleared); totalBE > 0 {
+			positions := make([][3]int, 0, totalBE)
+			for pos := range beCaptured {
 				positions = append(positions, pos)
 			}
-		}
-		sort.Slice(positions, func(i, j int) bool {
-			a, b := positions[i], positions[j]
-			if a[1] != b[1] {
-				return a[1] < b[1]
+			for pos := range beCleared {
+				if _, ok := beCaptured[pos]; !ok {
+					positions = append(positions, pos)
+				}
 			}
-			if a[2] != b[2] {
-				return a[2] < b[2]
+			if len(positions) > 1 {
+				sort.Slice(positions, func(i, j int) bool {
+					a, b := positions[i], positions[j]
+					if a[1] != b[1] {
+						return a[1] < b[1]
+					}
+					if a[2] != b[2] {
+						return a[2] < b[2]
+					}
+					return a[0] < b[0]
+				})
 			}
-			return a[0] < b[0]
-		})
-		for _, pos := range positions {
-			if entity, ok := beCaptured[pos]; ok {
-				result.BlockEntities = append(result.BlockEntities, TemplateBlockEntityChange{
-					X: pos[0], Y: pos[1], Z: pos[2], Entity: entity,
-				})
-			} else {
-				result.BlockEntities = append(result.BlockEntities, TemplateBlockEntityChange{
-					X: pos[0], Y: pos[1], Z: pos[2], Clear: true,
-				})
+			result.BlockEntities = make([]TemplateBlockEntityChange, 0, len(positions))
+			for _, pos := range positions {
+				if entity, ok := beCaptured[pos]; ok {
+					result.BlockEntities = append(result.BlockEntities, TemplateBlockEntityChange{
+						X: pos[0], Y: pos[1], Z: pos[2], Entity: entity,
+					})
+				} else {
+					result.BlockEntities = append(result.BlockEntities, TemplateBlockEntityChange{
+						X: pos[0], Y: pos[1], Z: pos[2], Clear: true,
+					})
+				}
 			}
 		}
 	}
-	if entities {
+	if entities && len(template.Entities) > 0 {
 		// 重新按相同的 rotation/mirror 变换模板实体位置；placeTemplateWithSettingsMirror
 		// 也会把实体追加到 center.entities，这里直接用变换结果构造返回列表。
+		result.Entities = make([]TemplateEntity, 0, len(template.Entities))
 		for _, rawEntity := range template.Entities {
 			pos, ok := templateEntityPos(rawEntity["pos"])
 			if !ok {
 				continue
 			}
-			local := [3]int{int(math.Floor(pos[0])), int(math.Floor(pos[1])), int(math.Floor(pos[2]))}
+			fx, fy, fz := math.Floor(pos[0]), math.Floor(pos[1]), math.Floor(pos[2])
+			local := [3]int{int(fx), int(fy), int(fz)}
 			if mirrorX {
 				local[0] = template.Size[0] - 1 - local[0]
 			}
@@ -433,9 +460,9 @@ func (p *Placement) PlaceTemplateWithProcessors(name string, x, y, z int, rotati
 			}
 			result.Entities = append(result.Entities, TemplateEntity{
 				Type: qualify(entityType),
-				X:    float64(x+transformed[0]) + pos[0] - math.Floor(pos[0]),
-				Y:    float64(y+transformed[1]) + pos[1] - math.Floor(pos[1]),
-				Z:    float64(z+transformed[2]) + pos[2] - math.Floor(pos[2]),
+				X:    float64(x+transformed[0]) + pos[0] - fx,
+				Y:    float64(y+transformed[1]) + pos[1] - fy,
+				Z:    float64(z+transformed[2]) + pos[2] - fz,
 				Item: itemID, Facing: facing,
 				NBT: templateEntityNBTString(rawEntity),
 			})
@@ -445,6 +472,16 @@ func (p *Placement) PlaceTemplateWithProcessors(name string, x, y, z int, rotati
 }
 
 func parseTemplateRotationName(name string) (templateRotation, error) {
+	switch name {
+	case "", "none", "0":
+		return rotateNone, nil
+	case "clockwise_90", "90", "clockwise90":
+		return rotateClockwise90, nil
+	case "180":
+		return rotate180, nil
+	case "counterclockwise_90", "270", "counterclockwise90":
+		return rotateCounterClockwise90, nil
+	}
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "", "none", "0":
 		return rotateNone, nil
@@ -459,6 +496,14 @@ func parseTemplateRotationName(name string) (templateRotation, error) {
 }
 
 func parseTemplateMirrorName(name string) (mirrorX, mirrorZ bool, err error) {
+	switch name {
+	case "", "none":
+		return false, false, nil
+	case "left_right":
+		return true, false, nil
+	case "front_back":
+		return false, true, nil
+	}
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "", "none":
 		return false, false, nil
@@ -470,8 +515,7 @@ func parseTemplateMirrorName(name string) (mirrorX, mirrorZ bool, err error) {
 	return false, false, fmt.Errorf("未知模板镜像：%s（可用：none、left_right、front_back）", name)
 }
 
-// TemplateNames 返回全部已加载结构模板的注册名（排序），供 /place template 补全。
-func TemplateNames() ([]string, error) {
+var templateNamesCached = sync.OnceValues(func() ([]string, error) {
 	data, err := LoadStructureData()
 	if err != nil {
 		return nil, err
@@ -482,4 +526,13 @@ func TemplateNames() ([]string, error) {
 	}
 	sort.Strings(names)
 	return names, nil
+})
+
+// TemplateNames 返回全部已加载结构模板的注册名（排序），供 /place template 补全。
+func TemplateNames() ([]string, error) {
+	names, err := templateNamesCached()
+	if err != nil {
+		return nil, err
+	}
+	return slices.Clone(names), nil
 }

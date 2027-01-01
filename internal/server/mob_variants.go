@@ -132,16 +132,31 @@ const (
 	sheepColorCount     uint8 = 16
 )
 
+var woolItemNames = [16]string{
+	"minecraft:white_wool",
+	"minecraft:orange_wool",
+	"minecraft:magenta_wool",
+	"minecraft:light_blue_wool",
+	"minecraft:yellow_wool",
+	"minecraft:lime_wool",
+	"minecraft:pink_wool",
+	"minecraft:gray_wool",
+	"minecraft:light_gray_wool",
+	"minecraft:cyan_wool",
+	"minecraft:purple_wool",
+	"minecraft:blue_wool",
+	"minecraft:brown_wool",
+	"minecraft:green_wool",
+	"minecraft:red_wool",
+	"minecraft:black_wool",
+}
+
 // woolItemNameForColor 返回 DyeColor 对应的羊毛物品名。
 func woolItemNameForColor(color uint8) string {
-	names := [...]string{
-		"white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray",
-		"light_gray", "cyan", "purple", "blue", "brown", "green", "red", "black",
-	}
-	if int(color) >= len(names) {
+	if int(color) >= len(woolItemNames) {
 		return "minecraft:white_wool"
 	}
-	return "minecraft:" + names[color] + "_wool"
+	return woolItemNames[color]
 }
 
 // sheepSpawnColorAt 复刻 1.21.11 Sheep.getRandomSheepColor：按群系
@@ -200,28 +215,37 @@ func (s *Server) sheepSpawnColorAt(dim world.Dimension, x, z float64) uint8 {
 	return primary
 }
 
-// dyeMixRecipe 是原版 1.21.11 数据包中两个染料无序合成（crafting_shapeless
-// 2 个染料）的配方结果表；DyeColor.getMixedColor 会用两个染料物品查询
-// 工作台配方，命中则直接采用配方产物颜色。
-var dyeMixRecipe = map[[2]uint8]uint8{
-	{sheepColorBlue, sheepColorGreen}:  sheepColorCyan,
-	{sheepColorBlack, sheepColorWhite}: sheepColorGray,
-	{sheepColorBlue, sheepColorWhite}:  sheepColorLightBlue,
-	{sheepColorGray, sheepColorWhite}:  sheepColorLightGray,
-	{sheepColorGreen, sheepColorWhite}: sheepColorLime,
-	{sheepColorPurple, sheepColorPink}: sheepColorMagenta,
-	{sheepColorRed, sheepColorYellow}:  sheepColorOrange,
-	{sheepColorRed, sheepColorWhite}:   sheepColorPink,
-	{sheepColorBlue, sheepColorRed}:    sheepColorPurple,
-}
+// dyeMixTable 是原版 1.21.11 数据包中两个染料无序合成的对称查找表，
+// 存储 result+1（0 表示无配方），避免 map 哈希查询。
+var dyeMixTable = func() [16][16]uint8 {
+	var t [16][16]uint8
+	set := func(a, b, res uint8) {
+		t[a][b] = res + 1
+		t[b][a] = res + 1
+	}
+	set(sheepColorBlue, sheepColorGreen, sheepColorCyan)
+	set(sheepColorBlack, sheepColorWhite, sheepColorGray)
+	set(sheepColorBlue, sheepColorWhite, sheepColorLightBlue)
+	set(sheepColorGray, sheepColorWhite, sheepColorLightGray)
+	set(sheepColorGreen, sheepColorWhite, sheepColorLime)
+	set(sheepColorPurple, sheepColorPink, sheepColorMagenta)
+	set(sheepColorRed, sheepColorYellow, sheepColorOrange)
+	set(sheepColorRed, sheepColorWhite, sheepColorPink)
+	set(sheepColorBlue, sheepColorRed, sheepColorPurple)
+	return t
+}()
+
+var moonBrightnessTable = [8]float32{1.0, 0.75, 0.5, 0.25, 0.0, 0.25, 0.5, 0.75}
 
 // dyeMixResult 返回两个 DyeColor 的无序合成结果。
 func dyeMixResult(a, b uint8) (uint8, bool) {
-	if result, ok := dyeMixRecipe[[2]uint8{a, b}]; ok {
-		return result, true
+	if a >= sheepColorCount || b >= sheepColorCount {
+		return 0, false
 	}
-	result, ok := dyeMixRecipe[[2]uint8{b, a}]
-	return result, ok
+	if encoded := dyeMixTable[a][b]; encoded != 0 {
+		return encoded - 1, true
+	}
+	return 0, false
 }
 
 // sheepOffspringColor 复刻 Sheep.getBreedOffspring 调用的
@@ -341,12 +365,11 @@ func rabbitDefaultVariantFromRoll(roll int) uint8 {
 // moonBrightness 复刻原版 DimensionType.moonPhase 的亮度表：按世界天数
 // 取 8 个相位，满月（相位 0）亮度 1.0。
 func (s *Server) moonBrightness() float32 {
-	table := [...]float32{1.0, 0.75, 0.5, 0.25, 0.0, 0.25, 0.5, 0.75}
 	age := s.worldAge.Load()
 	if age < 0 {
 		age = -age
 	}
-	return table[(age/worldDayLength)%int64(len(table))]
+	return moonBrightnessTable[(age/worldDayLength)%int64(len(moonBrightnessTable))]
 }
 
 // catSpawnVariantAt 复刻 Cat 的变体生成条件：

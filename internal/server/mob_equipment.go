@@ -5,10 +5,23 @@
 package server
 
 import (
+	"sync"
+
 	"gmcs/internal/config"
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
+)
+
+var (
+	mobArmorEquipSlots = [4]int{protocol.EquipmentHead, protocol.EquipmentChest, protocol.EquipmentLegs, protocol.EquipmentFeet}
+	mobArmorAllSlots   = [5]int{protocol.EquipmentHead, protocol.EquipmentChest, protocol.EquipmentLegs, protocol.EquipmentFeet, protocol.EquipmentBody}
+	emptySlotBytes     = [1]byte{0}
+
+	tridentIDOnce      sync.Once
+	cachedTridentID    int32
+	ironSpearOnce      sync.Once
+	ironSpearAvailable bool
 )
 
 // equipmentRandomFloat 返回 [0,1) 随机数（一次 nextRandom 调用，对应原版
@@ -63,7 +76,7 @@ func (s *Server) rollMobEquipment(m *mob) {
 				partialChance = 0.1
 			}
 			first := true
-			for index, slot := range []int{protocol.EquipmentHead, protocol.EquipmentChest, protocol.EquipmentLegs, protocol.EquipmentFeet} {
+			for index, slot := range mobArmorEquipSlots {
 				if !first && s.equipmentRandomFloat() < partialChance {
 					break
 				}
@@ -86,7 +99,11 @@ func (s *Server) rollMobEquipment(m *mob) {
 			if roll == 0 {
 				name = "minecraft:iron_sword"
 			} else if roll == 1 {
-				if _, err := registry.ItemID("minecraft:iron_spear"); err == nil {
+				ironSpearOnce.Do(func() {
+					_, err := registry.ItemID("minecraft:iron_spear")
+					ironSpearAvailable = err == nil
+				})
+				if ironSpearAvailable {
 					name = "minecraft:iron_spear"
 				}
 			}
@@ -148,14 +165,20 @@ func mobEquipmentPacket(m *mob) []byte {
 // mobEquipmentPacketAlways 编码生物全部 7 个装备槽（即使全部为空也下发，
 // 用于清空客户端最后一格装备）。
 func mobEquipmentPacketAlways(m *mob) []byte {
-	entries := make([]protocol.EquipmentSlotEntry, 0, protocol.EquipmentSlotCount)
+	var entries [protocol.EquipmentSlotCount]protocol.EquipmentSlotEntry
 	for slot := byte(0); slot < protocol.EquipmentSlotCount; slot++ {
-		entries = append(entries, protocol.EquipmentSlotEntry{
+		var data []byte
+		if m.Equipment[slot].IsEmpty() {
+			data = emptySlotBytes[:]
+		} else {
+			data = m.Equipment[slot].AppendSlot(nil)
+		}
+		entries[slot] = protocol.EquipmentSlotEntry{
 			Slot: slot,
-			Data: m.Equipment[slot].AppendSlot(nil),
-		})
+			Data: data,
+		}
 	}
-	return protocol.EncodeSetEquipment(m.ID, entries)
+	return protocol.EncodeSetEquipment(m.ID, entries[:])
 }
 
 // damageMobHeadEquipmentLocked 处理阳光点燃前的头部装备损耗（原版
@@ -184,7 +207,7 @@ func (s *Server) damageMobHeadEquipmentLocked(m *mob, env *mobEnvironment) bool 
 
 // mobArmorValues 汇总生物盔甲（含 body 槽马铠/鹦鹉螺铠）的护甲值与韧性。
 func mobArmorValues(m *mob) (armor, toughness float32) {
-	for _, slot := range []int{protocol.EquipmentHead, protocol.EquipmentChest, protocol.EquipmentLegs, protocol.EquipmentFeet, protocol.EquipmentBody} {
+	for _, slot := range mobArmorAllSlots {
 		stack := m.Equipment[slot]
 		if stack.IsEmpty() {
 			continue
@@ -233,8 +256,10 @@ func mobHoldsTrident(m *mob) bool {
 
 // tridentItemID 返回三叉戟物品 ID（注册表缺失时为 0）。
 func tridentItemID() int32 {
-	id, _ := registry.ItemID("minecraft:trident")
-	return id
+	tridentIDOnce.Do(func() {
+		cachedTridentID, _ = registry.ItemID("minecraft:trident")
+	})
+	return cachedTridentID
 }
 
 // mobCanPickUpItem 报告生物是否允许拾取该物品作为装备：
@@ -243,9 +268,9 @@ func mobCanPickUpItem(kind mobKind, stack item.Stack) bool {
 	if stack.IsEmpty() {
 		return false
 	}
-	if isSpearStack(stack) {
-		switch kind {
-		case mobSkeleton, mobStray, mobBogged, mobWitherSkeleton, mobParched, mobDrowned:
+	switch kind {
+	case mobSkeleton, mobStray, mobBogged, mobWitherSkeleton, mobParched, mobDrowned:
+		if isSpearStack(stack) {
 			return false
 		}
 	}

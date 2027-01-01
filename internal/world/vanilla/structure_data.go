@@ -72,9 +72,17 @@ func loadStructureData() (*structureData, error) {
 		if header.Typeflag != tar.TypeReg {
 			continue
 		}
-		raw, err := io.ReadAll(reader)
-		if err != nil {
-			return nil, fmt.Errorf("读取 %s 失败：%w", header.Name, err)
+		var raw []byte
+		if header.Size >= 0 {
+			raw = make([]byte, header.Size)
+			if _, err = io.ReadFull(reader, raw); err != nil {
+				return nil, fmt.Errorf("读取 %s 失败：%w", header.Name, err)
+			}
+		} else {
+			raw, err = io.ReadAll(reader)
+			if err != nil {
+				return nil, fmt.Errorf("读取 %s 失败：%w", header.Name, err)
+			}
 		}
 		name := header.Name
 		switch {
@@ -98,7 +106,7 @@ func loadStructureData() (*structureData, error) {
 func structureKey(name, prefix, suffix string) string {
 	key := strings.TrimPrefix(name, prefix)
 	key = strings.TrimSuffix(key, suffix)
-	return qualify("minecraft:" + key)
+	return "minecraft:" + key
 }
 
 // Template 返回按注册名索引的模板 NBT 原始字节。
@@ -113,7 +121,7 @@ func (d *structureData) ParsedTemplate(name string) (*structureTemplate, error) 
 	if cached, ok := templateCache.Load(name); ok {
 		return cached.(*structureTemplate), nil
 	}
-	raw, ok := d.Template(name)
+	raw, ok := d.Templates[name]
 	if !ok {
 		return nil, fmt.Errorf("缺少结构模板 %s", name)
 	}
