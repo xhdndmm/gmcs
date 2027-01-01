@@ -5,6 +5,8 @@
 package server
 
 import (
+	"fmt"
+
 	"log/slog"
 	"strconv"
 	"strings"
