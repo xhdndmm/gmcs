@@ -42,11 +42,13 @@ func specialBookDisplays(itemID func(string) int32) []specialBookDisplay {
 	}
 	one := func(name string) []int32 { return ids(name) }
 	dyes := func() []int32 {
-		names := make([]string, 0, len(dyeColorNames))
+		out := make([]int32, 0, len(dyeColorNames))
 		for _, name := range dyeColorNames {
-			names = append(names, name)
+			if id := itemID(name); id > 0 {
+				out = append(out, id)
+			}
 		}
-		return ids(names...)
+		return out
 	}
 	shapeless := func(result string, count int32, ingredients ...[]int32) specialBookDisplay {
 		return specialBookDisplay{
@@ -89,6 +91,7 @@ func specialBookDisplays(itemID func(string) int32) []specialBookDisplay {
 	paper := one("minecraft:paper")
 	gunpowder := one("minecraft:gunpowder")
 	fireworkStar := one("minecraft:firework_star")
+	dyeIDs := dyes()
 	allLeatherArmor := ids(
 		"minecraft:leather_helmet", "minecraft:leather_chestplate",
 		"minecraft:leather_leggings", "minecraft:leather_boots",
@@ -104,6 +107,7 @@ func specialBookDisplays(itemID func(string) int32) []specialBookDisplay {
 
 	var damageable []int32
 	var lingeringPotions []int32
+	var potIngredients []int32
 	for _, name := range registry.ItemNames() {
 		id := itemID(name)
 		if id <= 0 {
@@ -115,17 +119,14 @@ func specialBookDisplays(itemID func(string) int32) []specialBookDisplay {
 		if name == "minecraft:lingering_potion" {
 			lingeringPotions = append(lingeringPotions, id)
 		}
-	}
-	arrow := one("minecraft:arrow")
-	var potIngredients []int32
-	for _, name := range registry.ItemNames() {
-		id := itemID(name)
-		if id > 0 && registry.ItemInTag("minecraft:decorated_pot_ingredients", id) {
+		if registry.ItemInTag("minecraft:decorated_pot_ingredients", id) {
 			potIngredients = append(potIngredients, id)
 		}
 	}
-	entries := []specialBookDisplay{
-		shapeless("minecraft:leather_helmet", 1, leatherHelmet, dyes()),
+	arrow := one("minecraft:arrow")
+	entries := make([]specialBookDisplay, 0, 12+len(registry.TransmuteRecipes))
+	entries = append(entries,
+		shapeless("minecraft:leather_helmet", 1, leatherHelmet, dyeIDs),
 		shapeless("minecraft:white_banner", 1, banner, banner),
 		shapeless("minecraft:shield", 1, shield, banner),
 		shapeless("minecraft:written_book", 1, writtenBook, bookAndQuill),
@@ -136,10 +137,10 @@ func specialBookDisplays(itemID func(string) int32) []specialBookDisplay {
 			paper, filledMap, paper,
 			paper, paper, paper,
 		}),
-		shapeless("minecraft:firework_star", 1, gunpowder, dyes()),
-		shapeless("minecraft:firework_star", 1, fireworkStar, dyes()),
+		shapeless("minecraft:firework_star", 1, gunpowder, dyeIDs),
+		shapeless("minecraft:firework_star", 1, fireworkStar, dyeIDs),
 		shapeless("minecraft:firework_rocket", 3, paper, gunpowder, fireworkStar),
-	}
+	)
 	if len(damageable) > 0 {
 		entries = append(entries, shapeless("minecraft:iron_pickaxe", 1, damageable, damageable))
 	}

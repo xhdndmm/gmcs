@@ -32,9 +32,27 @@ type aiGoal interface {
 }
 
 // goalSpec 是注册表里的静态 goal 条目；bit 是每生物运行状态位。
+// priority/flags/metaInit 由 buildGoalSpecs 预填充，避免每 tick 反复调用接口 getter。
 type goalSpec struct {
-	goal aiGoal
-	bit  uint32
+	goal     aiGoal
+	bit      uint32
+	priority int
+	flags    goalFlags
+	metaInit bool
+}
+
+func (s *goalSpec) goalFlags() goalFlags {
+	if s.metaInit {
+		return s.flags
+	}
+	return s.goal.Flags()
+}
+
+func (s *goalSpec) goalPriority() int {
+	if s.metaInit {
+		return s.priority
+	}
+	return s.goal.Priority()
 }
 
 // tickGoalSelector 运行一个 selector。target 为 true 时只考虑带 goalTarget
@@ -52,50 +70,52 @@ func tickGoalSelector(ctx *aiContext, specs []goalSpec, running *uint32, target 
 		return
 	}
 
+	initialRun := *running
+	run := initialRun
 	used := goalFlags(0)
-	for i := range specs {
-		spec := &specs[i]
-		if *running&spec.bit == 0 {
-			continue
-		}
-		if !spec.goal.CanContinue(ctx) {
-			spec.goal.Stop(ctx)
-			*running &^= spec.bit
-			continue
-		}
-		spec.goal.Tick(ctx)
-		used |= spec.goal.Flags()
-	}
-
-	var conflicts [aiMaxGoals]uint32
-	for i := range specs {
-		spec := &specs[i]
-		if *running&spec.bit != 0 {
-			continue
-		}
-		flags := spec.goal.Flags()
-		if target {
-			if flags&goalTarget == 0 {
+	if run != 0 {
+		for i := range specs {
+			spec := &specs[i]
+			if run&spec.bit == 0 {
 				continue
 			}
-		} else if flags&goalTarget != 0 {
+			goal := spec.goal
+			if !goal.CanContinue(ctx) {
+				goal.Stop(ctx)
+				run &^= spec.bit
+				continue
+			}
+			goal.Tick(ctx)
+			used |= spec.goalFlags()
+		}
+	}
+
+	var conflictIdx [aiMaxGoals]int
+	for i := range specs {
+		spec := &specs[i]
+		if run&spec.bit != 0 {
+			continue
+		}
+		flags := spec.goalFlags()
+		if (flags&goalTarget != 0) != target {
 			continue
 		}
 
 		conflictCount := 0
 		blocked := false
 		if flags&used != 0 {
+			specPriority := spec.goalPriority()
 			for j := range specs {
 				other := &specs[j]
-				if *running&other.bit == 0 || other.goal.Flags()&flags == 0 {
+				if run&other.bit == 0 || other.goalFlags()&flags == 0 {
 					continue
 				}
-				if other.goal.Priority() <= spec.goal.Priority() {
+				if other.goalPriority() <= specPriority {
 					blocked = true
 					break
 				}
-				if conflictCount < len(conflicts) {
-					conflicts[conflictCount] = other.bit
+				if conflictCount < len(conflictIdx) {
+					conflictIdx[conflictCount] = j
 					conflictCount++
 				}
 			}
@@ -108,27 +128,24 @@ func tickGoalSelector(ctx *aiContext, specs []goalSpec, running *uint32, target 
 		}
 
 		for k := 0; k < conflictCount; k++ {
-			bit := conflicts[k]
-			for j := range specs {
-				if specs[j].bit != bit {
-					continue
-				}
-				specs[j].goal.Stop(ctx)
-				break
-			}
-			*running &^= bit
+			other := &specs[conflictIdx[k]]
+			other.goal.Stop(ctx)
+			run &^= other.bit
 		}
 		if conflictCount > 0 {
 			used = 0
 			for j := range specs {
-				if *running&specs[j].bit != 0 {
-					used |= specs[j].goal.Flags()
+				if run&specs[j].bit != 0 {
+					used |= specs[j].goalFlags()
 				}
 			}
 		}
 
 		spec.goal.Start(ctx)
-		*running |= spec.bit
+		run |= spec.bit
 		used |= flags
+	}
+	if run != initialRun {
+		*running = run
 	}
 }

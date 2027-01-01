@@ -71,7 +71,7 @@ func (s *Server) loadWhitelist() error {
 		}
 		for _, entry := range entries {
 			name := strings.TrimSpace(entry.Name)
-			lower := strings.ToLower(name)
+			lower := lowerASCII(name)
 			if lower != "" {
 				players[lower] = struct{}{}
 			}
@@ -97,7 +97,7 @@ func (s *Server) loadWhitelist() error {
 	}
 	for _, entry := range disk.Entries {
 		name := strings.TrimSpace(entry.Name)
-		lower := strings.ToLower(name)
+		lower := lowerASCII(name)
 		if lower != "" {
 			players[lower] = struct{}{}
 		}
@@ -111,7 +111,7 @@ func (s *Server) loadWhitelist() error {
 		}
 	}
 	for _, name := range disk.Players {
-		name = strings.ToLower(strings.TrimSpace(name))
+		name = lowerTrimASCII(name)
 		if name != "" {
 			players[name] = struct{}{}
 		}
@@ -141,10 +141,10 @@ func (s *Server) saveWhitelist() error {
 			UUID: vanillaPlayerDatUUIDString(uuid),
 			Name: display,
 		})
-		seenLower[strings.ToLower(display)] = struct{}{}
+		seenLower[lowerASCII(display)] = struct{}{}
 	}
 	for name := range s.whitelistPlayers {
-		lower := strings.ToLower(strings.TrimSpace(name))
+		lower := lowerTrimASCII(name)
 		if lower == "" {
 			continue
 		}
@@ -158,20 +158,22 @@ func (s *Server) saveWhitelist() error {
 		seenLower[lower] = struct{}{}
 	}
 	s.whitelistMu.Unlock()
-	sort.Slice(entries, func(i, j int) bool {
-		li, lj := strings.ToLower(entries[i].Name), strings.ToLower(entries[j].Name)
-		if li != lj {
-			return li < lj
-		}
-		return entries[i].UUID < entries[j].UUID
-	})
-	disk := diskWhitelist{Enabled: enabled, Entries: entries}
 	if !enabled && len(entries) == 0 {
 		if err := os.Remove(s.whitelistPath()); err != nil && !os.IsNotExist(err) {
 			return err
 		}
 		return nil
 	}
+	if len(entries) > 1 {
+		sort.Slice(entries, func(i, j int) bool {
+			li, lj := lowerASCII(entries[i].Name), lowerASCII(entries[j].Name)
+			if li != lj {
+				return li < lj
+			}
+			return entries[i].UUID < entries[j].UUID
+		})
+	}
+	disk := diskWhitelist{Enabled: enabled, Entries: entries}
 	raw, err := json.MarshalIndent(disk, "", "  ")
 	if err != nil {
 		return err
@@ -186,42 +188,50 @@ func (s *Server) isWhitelisted(name string) bool {
 
 // isWhitelistedPlayer 按 UUID 优先、名称回退判断玩家是否在白名单中。
 func (s *Server) isWhitelistedPlayer(uuid [16]byte, name string) bool {
+	lower := lowerTrimASCII(name)
+	var zero [16]byte
+	onlineOrVelocity := s.config.OnlineMode || s.config.VelocityForwardingEnabled
 	s.whitelistMu.Lock()
 	defer s.whitelistMu.Unlock()
 	if !s.whitelistEnabled {
 		return true
 	}
-	var zero [16]byte
 	if uuid != zero {
 		if _, ok := s.whitelistUUIDs[uuid]; ok {
 			return true
 		}
 		// 在线/Velocity 模式下，若白名单中已存在绑定了其他 UUID 的同名条目，拒绝按姓名回退绕过。
-		if s.config.OnlineMode || s.config.VelocityForwardingEnabled {
-			lower := strings.ToLower(strings.TrimSpace(name))
+		if onlineOrVelocity && lower != "" {
 			for _, boundName := range s.whitelistUUIDs {
-				if strings.ToLower(strings.TrimSpace(boundName)) == lower {
+				if lowerTrimASCII(boundName) == lower {
 					return false
 				}
 			}
 		}
 	}
-	_, ok := s.whitelistPlayers[strings.ToLower(strings.TrimSpace(name))]
+	if lower == "" {
+		return false
+	}
+	_, ok := s.whitelistPlayers[lower]
 	return ok
 }
 
 func (s *Server) whitelistNames() []string {
 	s.whitelistMu.Lock()
+	if len(s.whitelistUUIDs) == 0 && len(s.whitelistPlayers) == 0 {
+		s.whitelistMu.Unlock()
+		return nil
+	}
 	seen := make(map[string]struct{}, len(s.whitelistUUIDs)+len(s.whitelistPlayers))
 	for uuid, name := range s.whitelistUUIDs {
-		lower := strings.ToLower(strings.TrimSpace(name))
+		lower := lowerTrimASCII(name)
 		if lower == "" {
 			lower = vanillaPlayerDatUUIDString(uuid)
 		}
 		seen[lower] = struct{}{}
 	}
 	for name := range s.whitelistPlayers {
-		lower := strings.ToLower(strings.TrimSpace(name))
+		lower := lowerTrimASCII(name)
 		if lower != "" {
 			seen[lower] = struct{}{}
 		}

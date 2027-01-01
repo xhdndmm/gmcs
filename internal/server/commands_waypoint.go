@@ -60,14 +60,14 @@ func (s *Server) handleWaypointCommand(player *session, source commandSource, ar
 		player.tryWrite(protocol.EncodeSystemChat(waypointUsage))
 		return commandFailure()
 	}
-	switch strings.ToLower(fields[0]) {
-	case "list":
+	switch {
+	case strings.EqualFold(fields[0], "list"):
 		if len(fields) != 1 {
 			player.tryWrite(protocol.EncodeSystemChat("用法：/waypoint list"))
 			return commandFailure()
 		}
 		return s.handleWaypointList(player, source)
-	case "modify":
+	case strings.EqualFold(fields[0], "modify"):
 		return s.handleWaypointModify(player, source, fields[1:])
 	default:
 		player.tryWrite(protocol.EncodeSystemChat(waypointUsage))
@@ -76,45 +76,70 @@ func (s *Server) handleWaypointCommand(player *session, source commandSource, ar
 }
 
 func (s *Server) handleWaypointList(player *session, source commandSource) commandResult {
-	names := make([]string, 0, 4)
-	seen := make(map[[16]byte]struct{})
-	for _, p := range s.playerSnapshot() {
+	players := s.playerSnapshot()
+	names := make([]string, 0, len(players))
+	s.waypointMu.Lock()
+	iconCount := len(s.waypointIcons)
+	s.waypointMu.Unlock()
+
+	var seen map[[16]byte]struct{}
+	if iconCount > 0 {
+		seen = make(map[[16]byte]struct{}, len(players))
+	}
+	for _, p := range players {
 		if p == nil || !p.isJoined() || p.isDead() || p.dimensionID() != source.dim {
 			continue
 		}
-		seen[p.uuid] = struct{}{}
+		if seen != nil {
+			seen[p.uuid] = struct{}{}
+		}
 		names = append(names, p.name)
 	}
-	s.waypointMu.Lock()
-	extraUUIDs := make(map[[16]byte]struct{}, len(s.waypointIcons))
-	for id := range s.waypointIcons {
-		if _, ok := seen[id]; !ok {
-			extraUUIDs[id] = struct{}{}
-		}
-	}
-	s.waypointMu.Unlock()
-	if len(extraUUIDs) > 0 {
-		s.entityMu.Lock()
-		for _, m := range s.mobs {
-			if m == nil || m.Dead || m.Dim != source.dim {
-				continue
+	if iconCount > 0 {
+		s.waypointMu.Lock()
+		extraUUIDs := make(map[[16]byte]struct{}, len(s.waypointIcons))
+		for id := range s.waypointIcons {
+			if _, ok := seen[id]; !ok {
+				extraUUIDs[id] = struct{}{}
 			}
-			if _, ok := extraUUIDs[m.UUID]; ok {
-				name := m.CustomName
-				if name == "" {
-					name = fmt.Sprintf("entity#%d", m.ID)
+		}
+		s.waypointMu.Unlock()
+		if len(extraUUIDs) > 0 {
+			s.entityMu.Lock()
+			for _, m := range s.mobs {
+				if m == nil || m.Dead || m.Dim != source.dim {
+					continue
 				}
-				names = append(names, name)
+				if _, ok := extraUUIDs[m.UUID]; ok {
+					name := m.CustomName
+					if name == "" {
+						name = "entity#" + strconv.FormatInt(int64(m.ID), 10)
+					}
+					names = append(names, name)
+				}
 			}
+			s.entityMu.Unlock()
 		}
-		s.entityMu.Unlock()
 	}
-	sort.Strings(names)
+	if len(names) > 1 {
+		sort.Strings(names)
+	}
 	if len(names) == 0 {
 		player.tryWrite(protocol.EncodeSystemChat("当前维度没有活跃的路径点"))
 		return commandSuccess(0)
 	}
-	player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("当前维度共有 %d 个路径点：%s", len(names), strings.Join(names, ", "))))
+	var joined string
+	if len(names) == 1 {
+		joined = names[0]
+	} else {
+		joined = strings.Join(names, ", ")
+	}
+	var buf [128]byte
+	b := append(buf[:0], "当前维度共有 "...)
+	b = strconv.AppendInt(b, int64(len(names)), 10)
+	b = append(b, " 个路径点："...)
+	b = append(b, joined...)
+	player.tryWrite(protocol.EncodeSystemChat(string(b)))
 	return commandSuccess(len(names))
 }
 
@@ -138,7 +163,7 @@ func (s *Server) handleWaypointModify(player *session, source commandSource, arg
 		return commandFailure()
 	}
 	target := entities[0]
-	prop := strings.ToLower(args[1])
+	prop := args[1]
 
 	s.waypointMu.Lock()
 	if s.waypointIcons == nil {
@@ -146,16 +171,16 @@ func (s *Server) handleWaypointModify(player *session, source commandSource, arg
 	}
 	cfg := s.waypointIcons[target.uuid]
 
-	switch prop {
-	case "color":
-		mode := strings.ToLower(args[2])
+	switch {
+	case strings.EqualFold(prop, "color"):
+		mode := toLowerASCIIFast(args[2])
 		switch {
 		case mode == "reset" && len(args) == 3:
 			cfg.HasColor = false
 			cfg.Color = 0
 			s.saveWaypointConfigLocked(target.uuid, cfg)
 			s.waypointMu.Unlock()
-			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已重置 %s 的路径点颜色", target.name)))
+			player.tryWrite(protocol.EncodeSystemChat("已重置 " + target.name + " 的路径点颜色"))
 			return commandSuccess(1)
 		case mode == "hex" && len(args) == 4:
 			rgb, ok := parseWaypointHexColor(args[3])
@@ -189,19 +214,19 @@ func (s *Server) handleWaypointModify(player *session, source commandSource, arg
 			return commandFailure()
 		}
 
-	case "style":
-		action := strings.ToLower(args[2])
+	case strings.EqualFold(prop, "style"):
+		action := args[2]
 		switch {
-		case action == "reset" && len(args) == 3:
+		case strings.EqualFold(action, "reset") && len(args) == 3:
 			cfg.Style = ""
 			s.saveWaypointConfigLocked(target.uuid, cfg)
 			s.waypointMu.Unlock()
 			if target.player != nil {
 				s.broadcastPlayerWaypointUpdate(target.player, protocol.WaypointOpUpdate)
 			}
-			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已重置 %s 的路径点样式", target.name)))
+			player.tryWrite(protocol.EncodeSystemChat("已重置 " + target.name + " 的路径点样式"))
 			return commandSuccess(1)
-		case action == "set" && len(args) == 4:
+		case strings.EqualFold(action, "set") && len(args) == 4:
 			styleID, ok := normalizeStopwatchID(args[3])
 			if !ok {
 				s.waypointMu.Unlock()
@@ -214,7 +239,7 @@ func (s *Server) handleWaypointModify(player *session, source commandSource, arg
 			if target.player != nil {
 				s.broadcastPlayerWaypointUpdate(target.player, protocol.WaypointOpUpdate)
 			}
-			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已将 %s 的路径点样式设为 %s", target.name, styleID)))
+			player.tryWrite(protocol.EncodeSystemChat("已将 " + target.name + " 的路径点样式设为 " + styleID))
 			return commandSuccess(1)
 		default:
 			s.waypointMu.Unlock()
@@ -247,11 +272,23 @@ func parseWaypointHexColor(raw string) (int32, bool) {
 	if len(s) != 6 {
 		return 0, false
 	}
-	v, err := strconv.ParseInt(s, 16, 32)
-	if err != nil {
-		return 0, false
+	var v int32
+	for i := 0; i < 6; i++ {
+		c := s[i]
+		var nibble int32
+		switch {
+		case c >= '0' && c <= '9':
+			nibble = int32(c - '0')
+		case c >= 'a' && c <= 'f':
+			nibble = int32(c - 'a' + 10)
+		case c >= 'A' && c <= 'F':
+			nibble = int32(c - 'A' + 10)
+		default:
+			return 0, false
+		}
+		v = (v << 4) | nibble
 	}
-	return int32(v), true
+	return v, true
 }
 
 const (

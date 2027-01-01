@@ -53,7 +53,7 @@ const rareScanCacheLimit = 16384
 // 成本会随玩家数 × 附近区块数线性增长。区块内容只在 revision 变化时
 // 改变，因此扫描结果在 revision 不变时可以安全复用。
 type rareScanCache struct {
-	mu      sync.Mutex
+	mu      sync.RWMutex
 	entries map[rareScanKey]*rareScanEntry
 }
 
@@ -74,13 +74,13 @@ func (s *Server) scanRareChunk(kind rareScanKind, dim world.Dimension, pos world
 	key := rareScanKey{kind: kind, dim: dim, pos: pos}
 
 	cache := &s.rareScans
-	cache.mu.Lock()
+	cache.mu.RLock()
 	if entry, ok := cache.entries[key]; ok && entry.chunk == chunk && entry.rev == revision {
 		matches := entry.matches
-		cache.mu.Unlock()
+		cache.mu.RUnlock()
 		return matches
 	}
-	cache.mu.Unlock()
+	cache.mu.RUnlock()
 
 	matches := w.ChunkBlockStatePositions(pos.X, pos.Z, match)
 
@@ -88,7 +88,13 @@ func (s *Server) scanRareChunk(kind rareScanKind, dim world.Dimension, pos world
 	if cache.entries == nil || len(cache.entries) >= rareScanCacheLimit {
 		cache.entries = make(map[rareScanKey]*rareScanEntry)
 	}
-	cache.entries[key] = &rareScanEntry{chunk: chunk, rev: revision, matches: matches}
+	if entry, ok := cache.entries[key]; ok {
+		entry.chunk = chunk
+		entry.rev = revision
+		entry.matches = matches
+	} else {
+		cache.entries[key] = &rareScanEntry{chunk: chunk, rev: revision, matches: matches}
+	}
 	cache.mu.Unlock()
 	return matches
 }
@@ -99,13 +105,13 @@ func (s *Server) scanRareChunkOnce(kind rareScanKind, dim world.Dimension, pos w
 	tick := s.gameTicks.Load()
 	key := rareScanKey{kind: kind, dim: dim, pos: pos}
 	cache := &s.rareScans
-	cache.mu.Lock()
+	cache.mu.RLock()
 	entry := cache.entries[key]
 	if entry != nil && entry.visitTick == tick {
-		cache.mu.Unlock()
+		cache.mu.RUnlock()
 		return nil
 	}
-	cache.mu.Unlock()
+	cache.mu.RUnlock()
 
 	w := s.worldFor(dim)
 	if w == nil {
@@ -137,7 +143,14 @@ func (s *Server) scanRareChunkOnce(kind rareScanKind, dim world.Dimension, pos w
 	if cache.entries == nil || len(cache.entries) >= rareScanCacheLimit {
 		cache.entries = make(map[rareScanKey]*rareScanEntry)
 	}
-	cache.entries[key] = &rareScanEntry{chunk: chunk, rev: revision, matches: matches, visitTick: tick}
+	if existing, ok := cache.entries[key]; ok {
+		existing.chunk = chunk
+		existing.rev = revision
+		existing.matches = matches
+		existing.visitTick = tick
+	} else {
+		cache.entries[key] = &rareScanEntry{chunk: chunk, rev: revision, matches: matches, visitTick: tick}
+	}
 	cache.mu.Unlock()
 	return matches
 }
@@ -147,6 +160,10 @@ func (s *Server) scanRareChunkOnce(kind rareScanKind, dim world.Dimension, pos w
 func (s *Server) forgetRareScan(dim world.Dimension, pos world.ChunkPos) {
 	cache := &s.rareScans
 	cache.mu.Lock()
+	if len(cache.entries) == 0 {
+		cache.mu.Unlock()
+		return
+	}
 	for kind := rareScanKind(0); kind < rareScanKindCount; kind++ {
 		delete(cache.entries, rareScanKey{kind: kind, dim: dim, pos: pos})
 	}

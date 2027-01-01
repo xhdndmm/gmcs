@@ -146,10 +146,10 @@ func orderedCommandEntityFields(values map[string]string) []string {
 		keys = append(keys, key)
 	}
 	priority := func(key string) int {
-		switch strings.ToLower(key) {
-		case "block_state", "item":
+		switch {
+		case strings.EqualFold(key, "block_state"), strings.EqualFold(key, "item"):
 			return 0
-		case "block_state_properties", "item_display":
+		case strings.EqualFold(key, "block_state_properties"), strings.EqualFold(key, "item_display"):
 			return 1
 		default:
 			return 2
@@ -1683,11 +1683,12 @@ func parseSimpleSNBT(raw string) (map[string]string, error) {
 		return nil, fmt.Errorf("NBT 必须是复合值")
 	}
 	body := strings.TrimSpace(raw[1 : len(raw)-1])
-	result := make(map[string]string)
 	if body == "" {
-		return result, nil
+		return make(map[string]string), nil
 	}
-	for _, field := range splitTopLevel(body, ',') {
+	fields := splitTopLevel(body, ',')
+	result := make(map[string]string, len(fields))
+	for _, field := range fields {
 		colon := snbtKeyValueColon(field)
 		if colon < 0 {
 			return nil, fmt.Errorf("NBT 字段无效：%s", field)
@@ -1870,7 +1871,12 @@ func (s *Server) setCommandEntityIndexedField(entity commandEntity, path, value,
 // parseCommandFloatComponent 解析单个浮点分量（Pos[i]/Rotation[i]）。
 func parseCommandFloatComponent(value string) (float64, error) {
 	value = strings.TrimSpace(value)
-	value = strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(value, "d"), "D"), "f"), "F")
+	if len(value) > 0 {
+		switch value[len(value)-1] {
+		case 'd', 'D', 'f', 'F':
+			value = value[:len(value)-1]
+		}
+	}
 	number, err := strconv.ParseFloat(value, 64)
 	if err != nil || math.IsNaN(number) || math.IsInf(number, 0) {
 		return 0, fmt.Errorf("数值无效：%s", value)
@@ -2841,8 +2847,9 @@ func parseSNBTInt32List(raw string) []int32 {
 	if body == "" {
 		return nil
 	}
-	var out []int32
-	for _, part := range splitTopLevel(body, ',') {
+	parts := splitTopLevel(body, ',')
+	out := make([]int32, 0, len(parts))
+	for _, part := range parts {
 		parsed, err := parseCommandInt32(strings.TrimSpace(part))
 		if err != nil || parsed < 0 || parsed > 0xFFFFFF {
 			continue

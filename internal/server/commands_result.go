@@ -5,7 +5,6 @@
 package server
 
 import (
-	"fmt"
 	"math"
 	"strconv"
 	"strings"
@@ -117,7 +116,7 @@ func (s *Server) executeSeedCommandResult(player *session, fields []string) comm
 		return commandFailure()
 	}
 	s.auditLog("command", "player", player.name, "command", strings.Join(fields, " "))
-	player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("世界种子：%d", s.config.WorldSeed)))
+	player.tryWrite(protocol.EncodeSystemChat("世界种子：" + strconv.FormatInt(s.config.WorldSeed, 10)))
 	// 原版 /seed 的结果就是世界种子；scoreboard 只能存 32 位整数，赋值时
 	// 由 setExecuteStoreScore 截断，与 GameCommand 的 int 返回值一致。
 	return commandSuccess(int(int32(s.config.WorldSeed)))
@@ -216,7 +215,19 @@ func (s *Server) executeDataCommandResult(player *session, source commandSource,
 			player.tryWrite(protocol.EncodeSystemChat(err.Error()))
 			return commandFailure()
 		}
-		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("Block at (%d, %d, %d) has the following block data: %s", x, y, z, formatDataResult(label, value))))
+		formatted := formatDataResult(label, value)
+		var b strings.Builder
+		var numBuf [24]byte
+		b.Grow(64 + len(formatted))
+		b.WriteString("Block at (")
+		b.Write(strconv.AppendInt(numBuf[:0], int64(x), 10))
+		b.WriteString(", ")
+		b.Write(strconv.AppendInt(numBuf[:0], int64(y), 10))
+		b.WriteString(", ")
+		b.Write(strconv.AppendInt(numBuf[:0], int64(z), 10))
+		b.WriteString(") has the following block data: ")
+		b.WriteString(formatted)
+		player.tryWrite(protocol.EncodeSystemChat(b.String()))
 		return commandSuccess(commandDataResultValue(value, path, scale))
 	default:
 		player.tryWrite(protocol.EncodeSystemChat("用法：/data get|merge|modify|remove entity|block ..."))
@@ -260,14 +271,14 @@ func parseDataNumericValue(value string) (float64, bool) {
 	if text == "" {
 		return 0, false
 	}
-	if len(text) > 0 {
-		last := text[len(text)-1]
-		switch last {
-		case 'b', 'B', 's', 'S', 'L', 'l', 'f', 'F', 'd', 'D':
-			// 仅当后缀前是合法数字时才剥离，避免把 "foo" 误判为数值。
-			if _, err := strconv.ParseFloat(text[:len(text)-1], 64); err == nil {
-				text = text[:len(text)-1]
+	switch text[len(text)-1] {
+	case 'b', 'B', 's', 'S', 'L', 'l', 'f', 'F', 'd', 'D':
+		// 仅当后缀前是合法数字时才剥离，避免把 "foo" 误判为数值。
+		if number, err := strconv.ParseFloat(text[:len(text)-1], 64); err == nil {
+			if math.IsNaN(number) || math.IsInf(number, 0) {
+				return 0, false
 			}
+			return number, true
 		}
 	}
 	number, err := strconv.ParseFloat(text, 64)

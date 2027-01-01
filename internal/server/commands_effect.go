@@ -5,7 +5,6 @@
 package server
 
 import (
-	"fmt"
 	"strconv"
 	"strings"
 
@@ -16,17 +15,20 @@ import (
 // handleEffectCommand 实现 /effect give|clear，target 支持玩家/实体名与
 // @a/@p/@r/@s/@e 目标选择器；玩家与生物目标均可施加/清除状态效果。
 func (s *Server) handleEffectCommand(player *session, source commandSource, argument string) {
-	fields := strings.Fields(strings.ToLower(argument))
+	fields := strings.Fields(argument)
 	if len(fields) < 2 || len(fields) > 6 {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/effect give <目标> <效果> [秒] [等级] [隐藏粒子] | /effect clear <目标> [效果]"))
 		return
 	}
-	targets, err := s.resolveCommandEntitiesFrom(player, source, fields[1])
+	action := fields[0]
+	isClear := strings.EqualFold(action, "clear")
+	isGive := !isClear && strings.EqualFold(action, "give")
+	targets, err := s.resolveCommandEntitiesFrom(player, source, toLowerASCIIFast(fields[1]))
 	if err != nil {
 		player.tryWrite(protocol.EncodeSystemChat(err.Error()))
 		return
 	}
-	if fields[0] == "clear" && len(fields) == 2 {
+	if isClear && len(fields) == 2 {
 		for _, target := range targets {
 			if !s.clearCommandEntityEffects(player, target, 0, false) {
 				continue
@@ -39,14 +41,15 @@ func (s *Server) handleEffectCommand(player *session, source commandSource, argu
 		player.tryWrite(protocol.EncodeSystemChat("用法：/effect give <目标> <效果> [秒] [等级] | /effect clear <目标> [效果]"))
 		return
 	}
-	effectName := qualifyEntityName(fields[2])
+	effectArg := toLowerASCIIFast(fields[2])
+	effectName := qualifyEntityName(effectArg)
 	effectID, ok := registry.MobEffectIDs[effectName]
 	if !ok {
-		player.tryWrite(protocol.EncodeSystemChat("未知效果：" + fields[2]))
+		player.tryWrite(protocol.EncodeSystemChat("未知效果：" + effectArg))
 		return
 	}
-	switch fields[0] {
-	case "give":
+	switch {
+	case isGive:
 		seconds := int64(30)
 		infinite := false
 		if len(fields) >= 4 {
@@ -84,18 +87,30 @@ func (s *Server) handleEffectCommand(player *session, source commandSource, argu
 		if infinite {
 			duration = -1
 		}
+		var buf [192]byte
 		for _, target := range targets {
 			if !s.giveCommandEntityEffect(player, target, effectID, duration, amplifier, hideParticles) {
 				continue
 			}
-			durationText := fmt.Sprintf("%d 秒", seconds)
+			b := append(buf[:0], "已给予 "...)
+			b = append(b, commandEntityEffectName(target)...)
+			b = append(b, " 效果 "...)
+			b = append(b, effectName...)
+			b = append(b, "（"...)
 			if infinite {
-				durationText = "无限时长"
+				b = append(b, "无限时长"...)
+			} else {
+				b = strconv.AppendInt(b, seconds, 10)
+				b = append(b, " 秒"...)
 			}
-			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已给予 %s 效果 %s（%s，等级 %d，隐藏粒子=%t）",
-				commandEntityEffectName(target), effectName, durationText, amplifier, hideParticles)))
+			b = append(b, "，等级 "...)
+			b = strconv.AppendInt(b, int64(amplifier), 10)
+			b = append(b, "，隐藏粒子="...)
+			b = strconv.AppendBool(b, hideParticles)
+			b = append(b, "）"...)
+			player.tryWrite(protocol.EncodeSystemChat(string(b)))
 		}
-	case "clear":
+	case isClear:
 		for _, target := range targets {
 			if len(fields) >= 3 {
 				if !s.clearCommandEntityEffects(player, target, effectID, true) {
@@ -155,7 +170,8 @@ func (s *Server) giveCommandEntityEffect(requester *session, target commandEntit
 		return true
 	case commandEntityMob:
 		var env mobEnvironment
-		var packets [][]byte
+		var pktBuf [4][]byte
+		packets := pktBuf[:0]
 		s.entityMu.Lock()
 		m := s.mobs[target.id]
 		if m == nil || m != target.mob || m.Dead {
@@ -196,8 +212,11 @@ func (s *Server) giveCommandEntityEffect(requester *session, target commandEntit
 		baby := env.baby
 		dim := m.Dim
 		s.entityMu.Unlock()
-		for _, packet := range packets {
-			s.broadcastToNearby(dim, packet, target.x, target.z, s.playerSnapshot())
+		if len(packets) > 0 {
+			players := s.playerSnapshot()
+			for _, packet := range packets {
+				s.broadcastToNearby(dim, packet, target.x, target.z, players)
+			}
 		}
 		if drop {
 			s.dropMobLoot(kind, dim, lootX, lootY, lootZ, 0, baby, false)
@@ -231,7 +250,8 @@ func (s *Server) clearCommandEntityEffects(requester *session, target commandEnt
 		}
 		return true
 	case commandEntityMob:
-		var packets [][]byte
+		var pktBuf [4][]byte
+		packets := pktBuf[:0]
 		s.entityMu.Lock()
 		m := s.mobs[target.id]
 		if m == nil || m != target.mob || m.Dead {
@@ -273,8 +293,11 @@ func (s *Server) clearCommandEntityEffects(requester *session, target commandEnt
 		}
 		dimID := m.Dim
 		s.entityMu.Unlock()
-		for _, packet := range packets {
-			s.broadcastToNearby(dimID, packet, target.x, target.z, s.playerSnapshot())
+		if len(packets) > 0 {
+			players := s.playerSnapshot()
+			for _, packet := range packets {
+				s.broadcastToNearby(dimID, packet, target.x, target.z, players)
+			}
 		}
 		return true
 	default:

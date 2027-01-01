@@ -29,47 +29,30 @@ var aiTargetPriorityDefault = []aiTargetSource{
 	targetSourceNearest,
 }
 
-// aiTargetPriorityByKind 是逐物种目标来源优先级表；未列出的物种使用
-// aiTargetPriorityDefault。驯服狼把主人的目标/攻击者置于自身攻击者之前
-// （原版 DefendOwnerTargetGoal / DefendOwnerGoal 优先级高于 HurtByTargetGoal）。
-var aiTargetPriorityByKind = map[mobKind][]aiTargetSource{
-	mobWolf: {
-		targetSourceOwnerAttacker,
-		targetSourceOwnerTarget,
-		targetSourceAttacker,
-		targetSourceRetained,
-		targetSourceNearest,
-	},
-	mobZombie:          aiTargetPriorityDefault,
-	mobHusk:            aiTargetPriorityDefault,
-	mobDrowned:         aiTargetPriorityDefault,
-	mobZombieVillager:  aiTargetPriorityDefault,
-	mobSkeleton:        aiTargetPriorityDefault,
-	mobStray:           aiTargetPriorityDefault,
-	mobBogged:          aiTargetPriorityDefault,
-	mobWitherSkeleton:  aiTargetPriorityDefault,
-	mobSpider:          aiTargetPriorityDefault,
-	mobCaveSpider:      aiTargetPriorityDefault,
-	mobCreeper:         aiTargetPriorityDefault,
-	mobPiglin:          aiTargetPriorityDefault,
-	mobPiglinBrute:     aiTargetPriorityDefault,
-	mobZombifiedPiglin: aiTargetPriorityDefault,
-	mobHoglin:          aiTargetPriorityDefault,
-	mobZoglin:          aiTargetPriorityDefault,
-	mobEnderman:        aiTargetPriorityDefault,
-	mobPanda:           aiTargetPriorityDefault,
-	mobPolarBear:       aiTargetPriorityDefault,
-	mobGoat:            aiTargetPriorityDefault,
-	mobBee:             aiTargetPriorityDefault,
-	mobLlama:           aiTargetPriorityDefault,
-	mobTraderLlama:     aiTargetPriorityDefault,
-	mobIronGolem:       aiTargetPriorityDefault,
+// aiTargetPriorityWolf 是驯服狼的目标来源优先级顺序（从高到低）。
+var aiTargetPriorityWolf = []aiTargetSource{
+	targetSourceOwnerAttacker,
+	targetSourceOwnerTarget,
+	targetSourceAttacker,
+	targetSourceRetained,
+	targetSourceNearest,
+}
+
+// aiTargetPriorityByKind 是按 mobKind 下标直接索引的目标来源优先级表；
+// 使用定长数组替代 map，避免每次目标评估的哈希查找开销。
+var aiTargetPriorityByKind [mobKindCount][]aiTargetSource
+
+func init() {
+	for i := range aiTargetPriorityByKind {
+		aiTargetPriorityByKind[i] = aiTargetPriorityDefault
+	}
+	aiTargetPriorityByKind[mobWolf] = aiTargetPriorityWolf
 }
 
 // aiTargetPriority 返回该物种的目标来源优先级顺序（从高到低）。
 func aiTargetPriority(kind mobKind) []aiTargetSource {
-	if order, ok := aiTargetPriorityByKind[kind]; ok {
-		return order
+	if int(kind) < len(aiTargetPriorityByKind) {
+		return aiTargetPriorityByKind[kind]
 	}
 	return aiTargetPriorityDefault
 }
@@ -111,6 +94,11 @@ func aiTargetSourceCandidate(ctx *aiContext, source aiTargetSource) (*session, f
 // 可跳过某些来源（例如中立未激怒生物跳过非主人来源）。
 func selectAITargetPlayer(ctx *aiContext, skipSource func(aiTargetSource) bool) (*session, float64) {
 	if ctx == nil || ctx.m == nil {
+		return nil, 0
+	}
+	senses := &ctx.senses
+	if senses.nearest == nil && senses.retained == nil && senses.attackerPlayer == nil &&
+		senses.ownerTarget == nil && senses.ownerAttacker == nil {
 		return nil, 0
 	}
 	for _, source := range aiTargetPriority(ctx.m.Kind) {

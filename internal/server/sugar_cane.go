@@ -5,20 +5,47 @@
 package server
 
 import (
+	"sync"
+
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
 
 const sugarCaneBlockName = "minecraft:sugar_cane"
 
+var sugarCaneHorizDirs = [4][2]int{{0, -1}, {0, 1}, {-1, 0}, {1, 0}}
+
+var sugarCaneRangeCached = sync.OnceValues(func() (registry.BlockStateRange, bool) {
+	base, ok := registry.BlockStateIDs[sugarCaneBlockName]
+	if !ok {
+		return registry.BlockStateRange{}, false
+	}
+	r, ok := registry.BlockStateRangeOf(base)
+	if !ok || r.Name != sugarCaneBlockName {
+		return registry.BlockStateRange{}, false
+	}
+	return r, true
+})
+
+func isSugarCaneState(state uint16) bool {
+	if state == world.AirBlock {
+		return false
+	}
+	r, ok := sugarCaneRangeCached()
+	return ok && state >= r.Start && state <= r.End
+}
+
 func sugarCaneCanSurvive(w *world.World, x, y, z int) bool {
 	below := w.BlockAtNoLoad(x, y-1, z)
+	if below == world.AirBlock {
+		return false
+	}
+	if isSugarCaneState(below) {
+		return true
+	}
 	belowName, ok := registry.BlockNameByState(below)
 	if !ok {
 		return false
-	}
-	if belowName == sugarCaneBlockName {
-		return true
 	}
 	// 原版 SugarCaneBlock.canSurvive：下方必须是 #minecraft:dirt 或
 	// #minecraft:sand，且水平四邻在**支撑方块同一层**（y-1）存在水或
@@ -27,8 +54,11 @@ func sugarCaneCanSurvive(w *world.World, x, y, z int) bool {
 		!registry.BlockNameInTag("minecraft:sand", belowName) {
 		return false
 	}
-	for _, dir := range [][2]int{{0, -1}, {0, 1}, {-1, 0}, {1, 0}} {
+	for _, dir := range sugarCaneHorizDirs {
 		neighbor := w.BlockAtNoLoad(x+dir[0], y-1, z+dir[1])
+		if neighbor == world.AirBlock {
+			continue
+		}
 		if isWaterState(neighbor) || registry.IsWaterloggedState(neighbor) {
 			return true
 		}
@@ -45,8 +75,7 @@ func (s *Server) tickSugarCaneAt(w *world.World, key containerKey, state uint16)
 	}
 	height := 0
 	for y := key.y - 1; y >= key.y-3; y-- {
-		name, ok := registry.BlockNameByState(w.BlockAtNoLoad(key.x, y, key.z))
-		if !ok || name != sugarCaneBlockName {
+		if !isSugarCaneState(w.BlockAtNoLoad(key.x, y, key.z)) {
 			break
 		}
 		height++
@@ -61,18 +90,22 @@ func (s *Server) tickSugarCaneAt(w *world.World, key containerKey, state uint16)
 		}
 		return
 	}
-	above := [3]int{key.x, key.y + 1, key.z}
-	if w.BlockAtNoLoad(above[0], above[1], above[2]) != world.AirBlock {
+	aboveX, aboveY, aboveZ := key.x, key.y+1, key.z
+	if w.BlockAtNoLoad(aboveX, aboveY, aboveZ) != world.AirBlock {
 		return
 	}
 	top, ok := registry.BlockStateWithAge(state, 0)
 	if !ok {
 		return
 	}
+	r, hasRange := sugarCaneRangeCached()
+	if !hasRange {
+		return
+	}
 	// 先放置新顶格，再重置当前 age；顺序不影响最终状态。
-	if w.SetBlock(above[0], above[1], above[2], registry.BlockStateIDs[sugarCaneBlockName]) {
-		s.registerCrop(key.dim, above[0], above[1], above[2])
-		s.broadcastBlockUpdate(key.dim, above[0], above[1], above[2], int32(registry.BlockStateIDs[sugarCaneBlockName]))
+	if w.SetBlock(aboveX, aboveY, aboveZ, r.Start) {
+		s.registerCrop(key.dim, aboveX, aboveY, aboveZ)
+		s.broadcastBlockUpdate(key.dim, aboveX, aboveY, aboveZ, int32(r.Start))
 	}
 	if w.SetBlock(key.x, key.y, key.z, top) {
 		s.broadcastBlockUpdate(key.dim, key.x, key.y, key.z, int32(top))
@@ -84,8 +117,7 @@ func (s *Server) tickSugarCaneAt(w *world.World, key containerKey, state uint16)
 func (s *Server) applySugarCaneBoneMeal(w *world.World, dim world.Dimension, pos [3]int, state uint16) bool {
 	height := 1
 	for y := pos[1] - 1; y >= pos[1]-2; y-- {
-		name, ok := registry.BlockNameByState(w.BlockAtNoLoad(pos[0], y, pos[2]))
-		if !ok || name != sugarCaneBlockName {
+		if !isSugarCaneState(w.BlockAtNoLoad(pos[0], y, pos[2])) {
 			break
 		}
 		height++
@@ -93,16 +125,19 @@ func (s *Server) applySugarCaneBoneMeal(w *world.World, dim world.Dimension, pos
 	if height >= 3 {
 		return false
 	}
-	above := [3]int{pos[0], pos[1] + 1, pos[2]}
-	if w.BlockAtNoLoad(above[0], above[1], above[2]) != world.AirBlock {
+	aboveX, aboveY, aboveZ := pos[0], pos[1]+1, pos[2]
+	if w.BlockAtNoLoad(aboveX, aboveY, aboveZ) != world.AirBlock {
 		return false
 	}
-	base := registry.BlockStateIDs[sugarCaneBlockName]
-	if !w.SetBlock(above[0], above[1], above[2], base) {
+	r, hasRange := sugarCaneRangeCached()
+	if !hasRange {
 		return false
 	}
-	s.registerCrop(dim, above[0], above[1], above[2])
-	s.broadcastBlockUpdate(dim, above[0], above[1], above[2], int32(base))
+	if !w.SetBlock(aboveX, aboveY, aboveZ, r.Start) {
+		return false
+	}
+	s.registerCrop(dim, aboveX, aboveY, aboveZ)
+	s.broadcastBlockUpdate(dim, aboveX, aboveY, aboveZ, int32(r.Start))
 	if age, ok := registry.BlockStateAge(state); ok && age != 0 {
 		if reset, ok := registry.BlockStateWithAge(state, 0); ok {
 			if w.SetBlock(pos[0], pos[1], pos[2], reset) {

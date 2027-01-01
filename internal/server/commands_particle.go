@@ -9,6 +9,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"sync"
 
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
@@ -79,6 +80,25 @@ var simpleParticleNames = map[string]struct{}{
 	"minecraft:witch":                 {},
 }
 
+var (
+	simpleParticleIDsOnce sync.Once
+	simpleParticleIDs     map[string]int32
+)
+
+func simpleParticleRegistryID(name string) (int32, bool) {
+	simpleParticleIDsOnce.Do(func() {
+		ids := make(map[string]int32, len(simpleParticleNames))
+		for n := range simpleParticleNames {
+			if id, ok := registry.StaticEntryID("minecraft:particle_type", n); ok {
+				ids[n] = id
+			}
+		}
+		simpleParticleIDs = ids
+	})
+	id, ok := simpleParticleIDs[name]
+	return id, ok
+}
+
 // handleParticleCommand 实现 /particle 的常用无参数粒子形式：
 //
 //	/particle <name> <speed> <count> [force|normal] [viewers]
@@ -101,7 +121,7 @@ func (s *Server) handleParticleCommand(player *session, source commandSource, ar
 		player.tryWrite(protocol.EncodeSystemChat("不支持的粒子（仅支持无参数粒子）：" + name))
 		return
 	}
-	particleID, ok := registry.StaticEntryID("minecraft:particle_type", name)
+	particleID, ok := simpleParticleRegistryID(name)
 	if !ok {
 		player.tryWrite(protocol.EncodeSystemChat("未知粒子注册表项：" + name))
 		return
@@ -183,7 +203,9 @@ func (s *Server) handleParticleCommand(player *session, source commandSource, ar
 			return
 		}
 	} else {
-		for _, candidate := range s.playerSnapshot() {
+		snapshot := s.playerSnapshot()
+		targets = make([]*session, 0, len(snapshot))
+		for _, candidate := range snapshot {
 			if candidate.isJoined() && candidate.dimensionID() == source.dim {
 				targets = append(targets, candidate)
 			}

@@ -64,10 +64,24 @@ func buildGoalSpecs(goals []aiGoal) []goalSpec {
 	}
 	specs := make([]goalSpec, len(goals))
 	for i, goal := range goals {
-		specs[i] = goalSpec{goal: goal, bit: 1 << uint(i)}
+		var priority int
+		var flags goalFlags
+		var metaInit bool
+		if goal != nil {
+			priority = goal.Priority()
+			flags = goal.Flags()
+			metaInit = true
+		}
+		specs[i] = goalSpec{
+			goal:     goal,
+			bit:      1 << uint(i),
+			priority: priority,
+			flags:    flags,
+			metaInit: metaInit,
+		}
 	}
 	sort.SliceStable(specs, func(i, j int) bool {
-		return specs[i].goal.Priority() < specs[j].goal.Priority()
+		return specs[i].priority < specs[j].priority
 	})
 	return specs
 }
@@ -77,8 +91,12 @@ func buildGoalSpecs(goals []aiGoal) []goalSpec {
 func tickGoalMob(ctx *aiContext) {
 	spec := &mobAISpecs[ctx.m.Kind]
 	ctx.s.senseMob(ctx)
-	tickGoalSelector(ctx, spec.targetGoals, &ctx.m.AI.targetRunning, true)
-	tickGoalSelector(ctx, spec.goals, &ctx.m.AI.goalRunning, false)
+	if len(spec.targetGoals) > 0 {
+		tickGoalSelector(ctx, spec.targetGoals, &ctx.m.AI.targetRunning, true)
+	}
+	if len(spec.goals) > 0 {
+		tickGoalSelector(ctx, spec.goals, &ctx.m.AI.goalRunning, false)
+	}
 }
 
 // validateMobAISpecs 在 init 时校验注册表，避免位重复/越界。

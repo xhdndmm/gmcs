@@ -5,6 +5,7 @@
 package server
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -306,18 +307,20 @@ func (s *Server) mirrorVanillaLevelDat(state levelState) error {
 	data["thunderTime"] = state.ThunderTicks
 	data["clearWeatherTime"] = state.ClearTicks
 
-	gameRules := mcnbt.Compound{}
-	for name, raw := range state.GameRules {
-		text := strings.TrimSpace(string(raw))
-		if len(text) >= 2 && text[0] == '"' && text[len(text)-1] == '"' {
-			var decoded string
-			if json.Unmarshal(raw, &decoded) == nil {
-				text = decoded
+	var gameRules mcnbt.Compound
+	if len(state.GameRules) > 0 {
+		gameRules = make(mcnbt.Compound, len(state.GameRules))
+		for name, raw := range state.GameRules {
+			trimmed := bytes.TrimSpace(raw)
+			if len(trimmed) >= 2 && trimmed[0] == '"' && trimmed[len(trimmed)-1] == '"' {
+				var decoded string
+				if json.Unmarshal(trimmed, &decoded) == nil {
+					gameRules[name] = decoded
+					continue
+				}
 			}
+			gameRules[name] = string(trimmed)
 		}
-		gameRules[name] = text
-	}
-	if len(gameRules) > 0 {
 		data["GameRules"] = gameRules
 	}
 
@@ -331,22 +334,21 @@ func (s *Server) mirrorVanillaLevelDat(state levelState) error {
 	if borderTargetHalf > 0 {
 		borderLerpTarget = borderTargetHalf * 2
 	}
-	border := mcnbt.Compound{
-		"CenterX":        borderCenterX,
-		"CenterZ":        borderCenterZ,
-		"Size":           borderHalf * 2,
-		"DamagePerBlock": borderDamageAmount,
-		"SafeZone":       borderDamageBuffer,
-		"WarningBlocks":  borderWarningBlocks,
-		"WarningTime":    borderWarningTime,
-		"SizeLerpTarget": borderLerpTarget,
-		"SizeLerpTime":   int64(borderTicksLeft),
-	}
+	border := make(mcnbt.Compound, 9)
+	border["CenterX"] = borderCenterX
+	border["CenterZ"] = borderCenterZ
+	border["Size"] = borderHalf * 2
+	border["DamagePerBlock"] = borderDamageAmount
+	border["SafeZone"] = borderDamageBuffer
+	border["WarningBlocks"] = borderWarningBlocks
+	border["WarningTime"] = borderWarningTime
+	border["SizeLerpTarget"] = borderLerpTarget
+	border["SizeLerpTime"] = int64(borderTicksLeft)
 	data["WorldBorder"] = border
 	if state.DragonFight != nil {
 		dragonFight, ok := nbtCompound(data["DragonFight"])
 		if !ok {
-			dragonFight = mcnbt.Compound{}
+			dragonFight = make(mcnbt.Compound, 3)
 		}
 		dragonFight["DragonKilled"] = int8(boolToNBTByte(state.DragonFight.DragonKilled))
 		dragonFight["PreviouslyKilled"] = int8(boolToNBTByte(state.DragonFight.PreviouslyKilled))
@@ -381,6 +383,20 @@ func (s *Server) mirrorVanillaLevelDat(state levelState) error {
 	return nil
 }
 
+type vanillaWorldGenDimDefault struct {
+	key       string
+	dimType   string
+	settings  string
+	biomeType string
+	preset    string
+}
+
+var vanillaWorldGenDefaults = [...]vanillaWorldGenDimDefault{
+	{"minecraft:overworld", "minecraft:overworld", "minecraft:overworld", "minecraft:multi_noise", "minecraft:overworld"},
+	{"minecraft:the_nether", "minecraft:the_nether", "minecraft:nether", "minecraft:multi_noise", "minecraft:nether"},
+	{"minecraft:the_end", "minecraft:the_end", "minecraft:end", "minecraft:the_end", ""},
+}
+
 // mergeVanillaWorldGenSettings 生成完整的原版 WorldGenSettings 复合标签：
 // 保留已有 Data 中未识别字段，补齐三个维度及 noise generator 的必填字段。
 func mergeVanillaWorldGenSettings(existing any, seed int64) mcnbt.Compound {
@@ -398,22 +414,11 @@ func mergeVanillaWorldGenSettings(existing any, seed int64) mcnbt.Compound {
 		out["generate_features"] = int8(1)
 	}
 	existingDims, _ := nbtCompound(out["dimensions"])
-	dims := mcnbt.Compound{}
+	dims := make(mcnbt.Compound, len(existingDims)+len(vanillaWorldGenDefaults))
 	for key, value := range existingDims {
 		dims[key] = value
 	}
-	defaults := []struct {
-		key       string
-		dimType   string
-		settings  string
-		biomeType string
-		preset    string
-	}{
-		{"minecraft:overworld", "minecraft:overworld", "minecraft:overworld", "minecraft:multi_noise", "minecraft:overworld"},
-		{"minecraft:the_nether", "minecraft:the_nether", "minecraft:nether", "minecraft:multi_noise", "minecraft:nether"},
-		{"minecraft:the_end", "minecraft:the_end", "minecraft:end", "minecraft:the_end", ""},
-	}
-	for _, def := range defaults {
+	for _, def := range vanillaWorldGenDefaults {
 		dim := mcnbt.Compound{}
 		if old, ok := nbtCompound(dims[def.key]); ok {
 			for key, value := range old {
@@ -487,23 +492,31 @@ func readVanillaWorldSeed(worldDir string) (int64, bool, error) {
 
 // scoreboard.dat 兼容层 ----------------------------------------------------
 
+type scoreboardTextComponent struct {
+	Text string `json:"text"`
+}
+
 // scoreboardDisplayJSON 把 gmcs 的显示名转成原版组件 JSON 字符串。
 func scoreboardDisplayJSON(text string) string {
 	trimmed := strings.TrimSpace(text)
-	if strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
+	if len(trimmed) > 0 && (trimmed[0] == '{' || trimmed[0] == '[') {
 		if json.Valid([]byte(trimmed)) {
 			return trimmed
 		}
 	}
-	raw, _ := json.Marshal(map[string]string{"text": text})
+	raw, _ := json.Marshal(scoreboardTextComponent{Text: text})
 	return string(raw)
 }
 
 // scoreboardDisplayFromJSON 尝试把单 text 文本组件降回纯文本；带样式或
 // 多段组件保留 JSON 字符串，供网络编码继续按 JSON 解析。
 func scoreboardDisplayFromJSON(text string) string {
+	trimmed := strings.TrimSpace(text)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return text
+	}
 	var object map[string]any
-	if err := json.Unmarshal([]byte(text), &object); err != nil {
+	if err := json.Unmarshal([]byte(trimmed), &object); err != nil {
 		return text
 	}
 	if len(object) == 1 {
@@ -942,7 +955,7 @@ func (s *Server) buildVanillaCustomBossEvents() mcnbt.Compound {
 				uuids = append(uuids, u)
 			}
 			sort.Slice(uuids, func(i, j int) bool {
-				return vanillaPlayerDatUUIDString(uuids[i]) < vanillaPlayerDatUUIDString(uuids[j])
+				return bytes.Compare(uuids[i][:], uuids[j][:]) < 0
 			})
 			players := make([]any, 0, len(uuids))
 			for _, u := range uuids {

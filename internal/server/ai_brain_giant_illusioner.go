@@ -56,31 +56,37 @@ const (
 )
 
 func illusionerBrainMemory(m *mob) aiBrainMemory {
-	if m == nil {
+	if m == nil || m.illusioner == nil {
 		return aiBrainMemory{}
 	}
+	st := m.illusioner
 	return aiBrainMemory{
-		state:    uint32(m.illusionerState().SpellID),
-		timer:    int32(m.illusionerState().SpellCastTicks),
-		targetID: m.illusionerState().LastBlindTargetID,
-		cooldown: int32(m.illusionerState().MirrorCooldown),
+		state:    uint32(st.SpellID),
+		timer:    int32(st.SpellCastTicks),
+		targetID: st.LastBlindTargetID,
+		cooldown: int32(st.MirrorCooldown),
 	}
 }
 
 func illusionerCooldownTick(m *mob) {
-	if m.illusionerState().MirrorCooldown > 0 {
-		m.illusionerState().MirrorCooldown--
+	st := m.illusioner
+	if st == nil {
+		return
 	}
-	if m.illusionerState().BlindnessCooldown > 0 {
-		m.illusionerState().BlindnessCooldown--
+	if st.MirrorCooldown > 0 {
+		st.MirrorCooldown--
+	}
+	if st.BlindnessCooldown > 0 {
+		st.BlindnessCooldown--
 	}
 }
 
 func illusionerStartSpell(ctx *aiContext, spellID uint8, cooldown *int, interval int) {
 	m := ctx.m
-	m.illusionerState().SpellID = spellID
-	m.illusionerState().SpellCastTicks = illusionerSpellCastTicks
-	m.illusionerState().SpellWarmup = illusionerSpellWarmupTicks
+	st := m.illusionerState()
+	st.SpellID = spellID
+	st.SpellCastTicks = illusionerSpellCastTicks
+	st.SpellWarmup = illusionerSpellWarmupTicks
 	*cooldown = interval
 	ctx.queueEnv(mobEnvironment{
 		dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z,
@@ -94,14 +100,15 @@ func illusionerStartSpell(ctx *aiContext, spellID uint8, cooldown *int, interval
 // 时长结束时清空 DATA_SPELL_CASTING_ID；期间停止走位/攻击并看向目标。
 func illusionerTickCasting(ctx *aiContext, nearest *session) {
 	m := ctx.m
+	st := m.illusionerState()
 	if nearest != nil {
 		px, py, pz, _, _ := nearest.playerPosition()
 		ctx.lookAt(px, py+1, pz)
 	}
-	if m.illusionerState().SpellWarmup > 0 {
-		m.illusionerState().SpellWarmup--
-		if m.illusionerState().SpellWarmup == 0 {
-			switch m.illusionerState().SpellID {
+	if st.SpellWarmup > 0 {
+		st.SpellWarmup--
+		if st.SpellWarmup == 0 {
+			switch st.SpellID {
 			case illusionerSpellMirrorID:
 				applyMobEffectInstance(&m.Effects, registry.MobEffectInvisibility, illusionerMirrorInvisibilityTicks, 0)
 				effect := m.Effects[registry.MobEffectInvisibility]
@@ -121,10 +128,10 @@ func illusionerTickCasting(ctx *aiContext, nearest *session) {
 			}
 		}
 	}
-	if m.illusionerState().SpellCastTicks > 0 {
-		m.illusionerState().SpellCastTicks--
-		if m.illusionerState().SpellCastTicks == 0 {
-			m.illusionerState().SpellID = 0
+	if st.SpellCastTicks > 0 {
+		st.SpellCastTicks--
+		if st.SpellCastTicks == 0 {
+			st.SpellID = 0
 			ctx.queueEnv(mobEnvironment{
 				dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z,
 				packets: [][]byte{
@@ -146,8 +153,8 @@ func illusionerBowFightTick(ctx *aiContext, nearest *session) {
 		return
 	}
 	px, py, pz, _, _ := nearest.playerPosition()
-	clear := attackPathClear(ctx.w, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
-	if clear && ctx.senses.nearestDistance <= illusionerBowRange {
+	nearestDist := ctx.senses.nearestDistance
+	if nearestDist <= illusionerBowRange && attackPathClear(ctx.w, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz) {
 		ctx.lookAt(px, py+1, pz)
 		if m.ShootCooldown > 0 {
 			m.ShootCooldown--
@@ -174,27 +181,28 @@ func illusionerFightTick(ctx *aiContext) {
 	m := ctx.m
 	nearest := ctx.senses.nearest
 	illusionerCooldownTick(m)
-	if m.illusionerState().SpellCastTicks > 0 {
+	st := m.illusioner
+	if st != nil && st.SpellCastTicks > 0 {
 		illusionerTickCasting(ctx, nearest)
 		return
 	}
 	if nearest != nil {
-		if m.illusionerState().MirrorCooldown <= 0 && !m.Effects[registry.MobEffectInvisibility].active {
-			illusionerStartSpell(ctx, illusionerSpellMirrorID, &m.illusionerState().MirrorCooldown, illusionerMirrorIntervalTicks)
+		if (st == nil || st.MirrorCooldown <= 0) && !m.Effects[registry.MobEffectInvisibility].active {
+			st = m.illusionerState()
+			illusionerStartSpell(ctx, illusionerSpellMirrorID, &st.MirrorCooldown, illusionerMirrorIntervalTicks)
 			ctx.queueMove()
 			return
 		}
 		targetID := int32(nearest.entityID)
-		if m.illusionerState().BlindnessCooldown <= 0 &&
+		if (st == nil || st.BlindnessCooldown <= 0) &&
 			ctx.s.difficultyID() == uint8(config.DifficultyHard) &&
-			targetID != m.illusionerState().LastBlindTargetID {
-			m.illusionerState().LastBlindTargetID = targetID
-			illusionerStartSpell(ctx, illusionerSpellBlindnessID, &m.illusionerState().BlindnessCooldown, illusionerBlindnessIntervalTicks)
+			(st == nil || targetID != st.LastBlindTargetID) {
+			st = m.illusionerState()
+			st.LastBlindTargetID = targetID
+			illusionerStartSpell(ctx, illusionerSpellBlindnessID, &st.BlindnessCooldown, illusionerBlindnessIntervalTicks)
 			ctx.queueMove()
 			return
 		}
-	}
-	if nearest != nil {
 		illusionerBowFightTick(ctx, nearest)
 		return
 	}
@@ -204,7 +212,7 @@ func illusionerFightTick(ctx *aiContext) {
 func illusionerIdleTick(ctx *aiContext) {
 	m := ctx.m
 	illusionerCooldownTick(m)
-	if m.illusionerState().SpellCastTicks > 0 {
+	if st := m.illusioner; st != nil && st.SpellCastTicks > 0 {
 		illusionerTickCasting(ctx, nil)
 		return
 	}

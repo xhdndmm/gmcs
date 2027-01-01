@@ -53,28 +53,37 @@ func (s *Server) syncScoreboard(player *session) {
 		owner, objective string
 		score            int32
 	}
-	s.scoreboardMu.Lock()
-	objectives := make([]*scoreboardObjective, 0, len(s.objectives))
-	for _, objective := range s.objectives {
-		if objective != nil {
-			copyObjective := *objective
-			objectives = append(objectives, &copyObjective)
-		}
-	}
-	scores := make([]scoreEntry, 0)
-	for objective, entries := range s.scores {
-		for owner, score := range entries {
-			scores = append(scores, scoreEntry{owner: owner, objective: objective, score: score})
-		}
-	}
-	display := make(map[string]string, len(s.scoreboardDisplay))
-	for slot, objective := range s.scoreboardDisplay {
-		display[slot] = objective
+	type displayEntry struct {
+		id        int32
+		objective string
 	}
 	type teamSnapshot struct {
 		name       string
 		parameters protocol.TeamParameters
 		members    []string
+	}
+	s.scoreboardMu.Lock()
+	objectives := make([]scoreboardObjective, 0, len(s.objectives))
+	for _, objective := range s.objectives {
+		if objective != nil {
+			objectives = append(objectives, *objective)
+		}
+	}
+	totalScores := 0
+	for _, entries := range s.scores {
+		totalScores += len(entries)
+	}
+	scores := make([]scoreEntry, 0, totalScores)
+	for objective, entries := range s.scores {
+		for owner, score := range entries {
+			scores = append(scores, scoreEntry{owner: owner, objective: objective, score: score})
+		}
+	}
+	display := make([]displayEntry, 0, len(s.scoreboardDisplay))
+	for slot, objective := range s.scoreboardDisplay {
+		if id, ok := scoreboardSlotID(slot); ok {
+			display = append(display, displayEntry{id: id, objective: objective})
+		}
 	}
 	teams := make([]teamSnapshot, 0, len(s.teams))
 	for _, team := range s.teams {
@@ -88,20 +97,20 @@ func (s *Server) syncScoreboard(player *session) {
 		})
 	}
 	s.scoreboardMu.Unlock()
-	for _, objective := range objectives {
+	for i := range objectives {
+		objective := &objectives[i]
 		player.tryWrite(protocol.EncodeSetObjectiveWithRenderTypeComponent(objective.name,
 			scoreboardDisplayComponent(objective.display), protocol.ObjectiveMethodAdd, objective.renderType))
 	}
-	for _, entry := range scores {
+	for i := range scores {
+		entry := &scores[i]
 		player.tryWrite(protocol.EncodeSetScore(entry.owner, entry.objective, entry.score))
 	}
-	for slot, objective := range display {
-		id, ok := scoreboardSlotID(slot)
-		if ok {
-			player.tryWrite(protocol.EncodeSetDisplayObjective(id, objective))
-		}
+	for _, entry := range display {
+		player.tryWrite(protocol.EncodeSetDisplayObjective(entry.id, entry.objective))
 	}
-	for _, team := range teams {
+	for i := range teams {
+		team := &teams[i]
 		player.tryWrite(protocol.EncodeSetPlayerTeam(team.name, protocol.TeamMethodAdd, team.parameters, team.members))
 	}
 }
@@ -137,5 +146,5 @@ func scoreboardDisplayComponent(display string) []byte {
 			return component
 		}
 	}
-	return protocol.AppendNBTString(nil, display)
+	return protocol.AppendNBTString(make([]byte, 0, len(display)+4), display)
 }

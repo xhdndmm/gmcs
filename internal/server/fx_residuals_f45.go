@@ -7,6 +7,7 @@ package server
 import (
 	"math"
 	"strings"
+	"sync"
 
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
@@ -143,13 +144,48 @@ func fxBlockSoundGroupF45(name string) string {
 	}
 }
 
+var fxWoodBlockSuffixesF45 = [...]string{
+	"_planks", "_log", "_wood", "_stem", "_hyphae", "_fence", "_fence_gate",
+	"_door", "_trapdoor", "_stairs", "_slab", "_sign", "_button",
+	"_pressure_plate", "_boat", "_raft", "_mosaic", "_hanging_sign",
+}
+
+var (
+	fxBlockSoundGroupCacheF45 sync.Map
+	fxPlaceSoundNameCacheF45  sync.Map
+	fxStepSoundNameCacheF45   sync.Map
+)
+
+func cachedBlockSoundGroupF45(name string) string {
+	if v, ok := fxBlockSoundGroupCacheF45.Load(name); ok {
+		return v.(string)
+	}
+	group := fxBlockSoundGroupF45(name)
+	fxBlockSoundGroupCacheF45.Store(name, group)
+	return group
+}
+
+func cachedPlaceSoundNameF45(group string) string {
+	if v, ok := fxPlaceSoundNameCacheF45.Load(group); ok {
+		return v.(string)
+	}
+	name := "minecraft:block." + group + ".place"
+	fxPlaceSoundNameCacheF45.Store(group, name)
+	return name
+}
+
+func cachedStepSoundNameF45(group string) string {
+	if v, ok := fxStepSoundNameCacheF45.Load(group); ok {
+		return v.(string)
+	}
+	name := "minecraft:block." + group + ".step"
+	fxStepSoundNameCacheF45.Store(group, name)
+	return name
+}
+
 // fxWoodBlockNameF45 报告方块名是否属于木质 SoundType 家族。
 func fxWoodBlockNameF45(name string) bool {
-	for _, suffix := range []string{
-		"_planks", "_log", "_wood", "_stem", "_hyphae", "_fence", "_fence_gate",
-		"_door", "_trapdoor", "_stairs", "_slab", "_sign", "_button",
-		"_pressure_plate", "_boat", "_raft", "_mosaic", "_hanging_sign",
-	} {
+	for _, suffix := range fxWoodBlockSuffixesF45 {
 		if strings.HasSuffix(name, suffix) {
 			return true
 		}
@@ -172,7 +208,7 @@ func (s *Server) playBlockPlaceSoundF45(dim world.Dimension, x, y, z int, state 
 	if !ok {
 		return
 	}
-	soundName := "minecraft:block." + fxBlockSoundGroupF45(name) + ".place"
+	soundName := cachedPlaceSoundNameF45(cachedBlockSoundGroupF45(name))
 	s.broadcastSoundF45(dim, float64(x)+0.5, float64(y)+0.5, float64(z)+0.5,
 		soundName, protocol.SoundCategoryBlock, 1, 0.8)
 }
@@ -199,7 +235,7 @@ func (s *Server) playPlayerFootstepSoundF45(sess *session, x, y, z float64) {
 	if !ok || state == world.AirBlock || isWaterState(state) || isLavaState(state) {
 		return
 	}
-	soundName := "minecraft:block." + fxBlockSoundGroupF45(name) + ".step"
+	soundName := cachedStepSoundNameF45(cachedBlockSoundGroupF45(name))
 	s.broadcastSoundF45(sess.dimensionID(), x, y, z, soundName,
 		protocol.SoundCategoryPlayer, 0.15, 1)
 }
@@ -208,27 +244,44 @@ func (s *Server) playPlayerFootstepSoundF45(sess *session, x, y, z float64) {
 // ShulkerBoxBlock/EnderChestBlock 使用各自的 BlockSetType；铜箱按氧化等级
 // 选择三套音效（打蜡变体复用未打蜡等级）。
 func fxContainerSoundNameF45(name string, open bool) (string, bool) {
-	suffix := ".close"
-	if open {
-		suffix = ".open"
-	}
 	switch {
 	case name == "minecraft:ender_chest":
-		return "minecraft:block.ender_chest" + suffix, true
-	case name == "minecraft:chest" || name == "minecraft:trapped_chest":
-		return "minecraft:block.chest" + suffix, true
-	case name == "minecraft:barrel":
-		return "minecraft:block.barrel" + suffix, true
-	case strings.Contains(name, "shulker_box"):
-		return "minecraft:block.shulker_box" + suffix, true
-	case strings.Contains(name, "copper_chest"):
-		base := "minecraft:block.copper_chest"
-		if strings.Contains(name, "oxidized") {
-			base = "minecraft:block.copper_chest_oxidized"
-		} else if strings.Contains(name, "weathered") {
-			base = "minecraft:block.copper_chest_weathered"
+		if open {
+			return "minecraft:block.ender_chest.open", true
 		}
-		return base + suffix, true
+		return "minecraft:block.ender_chest.close", true
+	case name == "minecraft:chest" || name == "minecraft:trapped_chest":
+		if open {
+			return "minecraft:block.chest.open", true
+		}
+		return "minecraft:block.chest.close", true
+	case name == "minecraft:barrel":
+		if open {
+			return "minecraft:block.barrel.open", true
+		}
+		return "minecraft:block.barrel.close", true
+	case strings.Contains(name, "shulker_box"):
+		if open {
+			return "minecraft:block.shulker_box.open", true
+		}
+		return "minecraft:block.shulker_box.close", true
+	case strings.Contains(name, "copper_chest"):
+		if strings.Contains(name, "oxidized") {
+			if open {
+				return "minecraft:block.copper_chest_oxidized.open", true
+			}
+			return "minecraft:block.copper_chest_oxidized.close", true
+		}
+		if strings.Contains(name, "weathered") {
+			if open {
+				return "minecraft:block.copper_chest_weathered.open", true
+			}
+			return "minecraft:block.copper_chest_weathered.close", true
+		}
+		if open {
+			return "minecraft:block.copper_chest.open", true
+		}
+		return "minecraft:block.copper_chest.close", true
 	}
 	return "", false
 }

@@ -65,8 +65,9 @@ func (s *Server) tickIronGolemPatrol(w *world.World, m *mob, stats mobStats) (ha
 		return true, false
 	}
 	if m.WanderTicks > 0 {
-		distance := math.Hypot(m.WanderX-m.X, m.WanderZ-m.Z)
-		if distance <= ironGolemPatrolArriveRange {
+		dx, dz := m.WanderX-m.X, m.WanderZ-m.Z
+		if math.Abs(dx) <= ironGolemPatrolArriveRange && math.Abs(dz) <= ironGolemPatrolArriveRange &&
+			math.Hypot(dx, dz) <= ironGolemPatrolArriveRange {
 			m.WanderTicks = 0
 			m.clearPath()
 			m.PathStep = 0
@@ -86,7 +87,7 @@ func (s *Server) tickIronGolemPatrol(w *world.World, m *mob, stats mobStats) (ha
 	// 没有当前巡逻点：围绕中心选一个 2–8 格的点。角度与半径都来自
 	// 服务器的确定性随机源，便于测试复现。
 	angle := float64(s.nextRandom()%6283185) / 1000000
-	span := int(ironGolemPatrolRadius - ironGolemPatrolMinDistance)
+	const span = int(ironGolemPatrolRadius - ironGolemPatrolMinDistance)
 	radius := ironGolemPatrolMinDistance + float64(s.nextInt(span+1))
 	targetX := m.IronGolemPatrolX + math.Cos(angle)*radius
 	targetZ := m.IronGolemPatrolZ + math.Sin(angle)*radius

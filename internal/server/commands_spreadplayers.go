@@ -24,6 +24,11 @@ const (
 	spreadplayersMaxChunkLoads = 128
 )
 
+var (
+	spreadplayersMaxRangeMsg  = "maxRange 不能超过 10000。"
+	spreadplayersMaxGroupsMsg = "分散目标组数超过上限 " + strconv.Itoa(spreadplayersMaxGroups) + "。"
+)
+
 // spreadEntityGroup 是 /spreadplayers 共享同一落点的一组实体（玩家或非玩家）。
 type spreadEntityGroup struct {
 	entities []commandEntity
@@ -68,7 +73,7 @@ func (s *Server) handleSpreadPlayersCommand(player *session, source commandSourc
 		return
 	}
 	if maxRange > spreadplayersMaxRange {
-		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("maxRange 不能超过 %.0f。", spreadplayersMaxRange)))
+		player.tryWrite(protocol.EncodeSystemChat(spreadplayersMaxRangeMsg))
 		return
 	}
 	// Brigadier 的 BoolArgument 只接受字面量 true/false；ParseBool 还会接受
@@ -94,10 +99,10 @@ func (s *Server) handleSpreadPlayersCommand(player *session, source commandSourc
 	}
 	groups := s.spreadEntitiesGroups(targets, respectTeams)
 	if len(groups) > spreadplayersMaxGroups {
-		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("分散目标组数超过上限 %d。", spreadplayersMaxGroups)))
+		player.tryWrite(protocol.EncodeSystemChat(spreadplayersMaxGroupsMsg))
 		return
 	}
-	probedChunks := make(map[world.ChunkPos]struct{})
+	probedChunks := make(map[world.ChunkPos]struct{}, len(groups))
 	placed := make([]spreadPlayerPlacement, 0, len(groups))
 	for range groups {
 		placement, ok := s.findSpreadPlacement(source.dim, centerX, centerZ, maxRange, spreadDistance, placed, probedChunks)
@@ -115,7 +120,13 @@ func (s *Server) handleSpreadPlayersCommand(player *session, source commandSourc
 			}
 		}
 	}
-	player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已将 %d 个目标分散到 %d 个位置。", len(targets), len(groups))))
+	var buf [96]byte
+	b := append(buf[:0], "已将 "...)
+	b = strconv.AppendInt(b, int64(len(targets)), 10)
+	b = append(b, " 个目标分散到 "...)
+	b = strconv.AppendInt(b, int64(len(groups)), 10)
+	b = append(b, " 个位置。"...)
+	player.tryWrite(protocol.EncodeSystemChat(string(b)))
 }
 
 // parseSpreadCoordinate 解析单个水平坐标：绝对坐标或 ~ 相对坐标。
@@ -124,12 +135,12 @@ func parseSpreadCoordinate(base float64, text string) (float64, error) {
 	if text == "" {
 		return 0, fmt.Errorf("空坐标")
 	}
-	if strings.HasPrefix(text, "^") {
+	if text[0] == '^' {
 		return 0, fmt.Errorf("不支持 ^ 局部坐标")
 	}
 	value := base
-	if strings.HasPrefix(text, "~") {
-		delta, err := parseCoordinateNumber(strings.TrimPrefix(text, "~"))
+	if text[0] == '~' {
+		delta, err := parseCoordinateNumber(text[1:])
 		if err != nil {
 			return 0, err
 		}
@@ -160,29 +171,24 @@ func spreadEntityTeamKey(entity commandEntity) string {
 // spreadEntitiesGroups 把目标按落点分组：respectTeams 为 false 时每个实体独立；
 // 为 true 时同队实体共享一组，无队伍实体各自独立。
 func (s *Server) spreadEntitiesGroups(targets []commandEntity, respectTeams bool) []spreadEntityGroup {
+	groups := make([]spreadEntityGroup, 0, len(targets))
 	if !respectTeams {
-		groups := make([]spreadEntityGroup, 0, len(targets))
 		for _, target := range targets {
 			groups = append(groups, spreadEntityGroup{entities: []commandEntity{target}})
 		}
 		return groups
 	}
-	groups := make([]spreadEntityGroup, 0, len(targets))
+	teamIndex := make(map[string]int, len(targets))
 	for _, target := range targets {
 		team := s.commandEntityTeam(spreadEntityTeamKey(target))
-		joined := false
 		if team != "" {
-			for i := range groups {
-				if s.commandEntityTeam(spreadEntityTeamKey(groups[i].entities[0])) == team {
-					groups[i].entities = append(groups[i].entities, target)
-					joined = true
-					break
-				}
+			if idx, ok := teamIndex[team]; ok {
+				groups[idx].entities = append(groups[idx].entities, target)
+				continue
 			}
+			teamIndex[team] = len(groups)
 		}
-		if !joined {
-			groups = append(groups, spreadEntityGroup{entities: []commandEntity{target}})
-		}
+		groups = append(groups, spreadEntityGroup{entities: []commandEntity{target}})
 	}
 	return groups
 }
@@ -223,13 +229,17 @@ func (s *Server) findSpreadPlacement(dim world.Dimension, centerX, centerZ, maxR
 	if gameWorld == nil {
 		return spreadPlayerPlacement{}, false
 	}
+	maxRangeSq := maxRange * maxRange
+	spreadDistSq := spreadDistance * spreadDistance
 	for attempt := 0; attempt < spreadplayersMaxAttempts; attempt++ {
-		x := centerX + s.spreadRandomOffset(maxRange)
-		z := centerZ + s.spreadRandomOffset(maxRange)
-		if math.Hypot(x-centerX, z-centerZ) > maxRange {
+		dx := s.spreadRandomOffset(maxRange)
+		dz := s.spreadRandomOffset(maxRange)
+		if dx*dx+dz*dz > maxRangeSq {
 			continue
 		}
-		if !spreadPlayersFarEnough(x, z, placed, spreadDistance) {
+		x := centerX + dx
+		z := centerZ + dz
+		if !spreadPlayersFarEnoughSq(x, z, placed, spreadDistSq) {
 			continue
 		}
 		bx, bz := int(math.Floor(x)), int(math.Floor(z))
@@ -254,10 +264,12 @@ func (s *Server) findSpreadPlacement(dim world.Dimension, centerX, centerZ, maxR
 			continue
 		}
 		if adjusted {
-			if math.Hypot(nx-centerX, nz-centerZ) > maxRange {
+			adx := nx - centerX
+			adz := nz - centerZ
+			if adx*adx+adz*adz > maxRangeSq {
 				continue
 			}
-			if !spreadPlayersFarEnough(nx, nz, placed, spreadDistance) {
+			if !spreadPlayersFarEnoughSq(nx, nz, placed, spreadDistSq) {
 				continue
 			}
 		}
@@ -275,8 +287,14 @@ func (s *Server) spreadRandomOffset(maxRange float64) float64 {
 // spreadPlayersFarEnough 报告候选落点与全部已选落点的水平距离是否都
 // 不小于 spreadDistance。
 func spreadPlayersFarEnough(x, z float64, placed []spreadPlayerPlacement, spreadDistance float64) bool {
+	return spreadPlayersFarEnoughSq(x, z, placed, spreadDistance*spreadDistance)
+}
+
+func spreadPlayersFarEnoughSq(x, z float64, placed []spreadPlayerPlacement, spreadDistSq float64) bool {
 	for _, p := range placed {
-		if math.Hypot(x-p.x, z-p.z) < spreadDistance {
+		dx := x - p.x
+		dz := z - p.z
+		if dx*dx+dz*dz < spreadDistSq {
 			return false
 		}
 	}

@@ -8,6 +8,7 @@ import (
 	"crypto/md5"
 	"fmt"
 	"net/url"
+	"sync"
 
 	"gmcs/internal/protocol"
 )
@@ -204,7 +205,12 @@ func (s *Server) SetResourcePack(pack *ResourcePack) error {
 // encodeResourcePackPush 编码配置阶段的 Resource Pack Push。
 // 字段顺序：UUID、URL、Hash、required、Optional prompt（bool + 网络 NBT 文本组件）。
 func encodeResourcePackPush(uuid [16]byte, url, hash string, required bool, prompt string) []byte {
-	packet := protocol.AppendVarInt(nil, configPacketIDResourcePackPush)
+	capHint := 1 + 16 + 5 + len(url) + 5 + len(hash) + 2
+	if prompt != "" {
+		capHint += 3 + len(prompt)
+	}
+	packet := make([]byte, 0, capHint)
+	packet = protocol.AppendVarInt(packet, configPacketIDResourcePackPush)
 	packet = append(packet, uuid[:]...)
 	packet = protocol.AppendString(packet, url)
 	packet = protocol.AppendString(packet, hash)
@@ -243,10 +249,24 @@ func parseResourcePackResponse(packet []byte) (resourcePackResponse, error) {
 	return response, nil
 }
 
+var (
+	cachedReqRPDisconnectOnce sync.Once
+	cachedReqRPDisconnectPkt  []byte
+)
+
 // encodeConfigurationDisconnectTranslatable 编码配置阶段的踢出包。
 // 与原版一致使用翻译键，由客户端按本地语言显示原因。
 func encodeConfigurationDisconnectTranslatable(key string) []byte {
-	packet := protocol.AppendVarInt(nil, configPacketIDDisconnect)
+	if key == requiredResourcePackDisconnectKey {
+		cachedReqRPDisconnectOnce.Do(func() {
+			packet := make([]byte, 0, 16+len(key))
+			packet = protocol.AppendVarInt(packet, configPacketIDDisconnect)
+			cachedReqRPDisconnectPkt = protocol.AppendNBTTranslatable(packet, key)
+		})
+		return cachedReqRPDisconnectPkt
+	}
+	packet := make([]byte, 0, 16+len(key))
+	packet = protocol.AppendVarInt(packet, configPacketIDDisconnect)
 	return protocol.AppendNBTTranslatable(packet, key)
 }
 

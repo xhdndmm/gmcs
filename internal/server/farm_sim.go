@@ -64,21 +64,37 @@ func (s *Server) farmSimBoxes(players []*session, limit float64) []farmSimBox {
 	return boxes
 }
 
+func farmSimBoxLess(a, b farmSimBox) bool {
+	if a.dim != b.dim {
+		return a.dim < b.dim
+	}
+	if a.minCX != b.minCX {
+		return a.minCX < b.minCX
+	}
+	return a.minCZ < b.minCZ
+}
+
 // mergeFarmSimBoxes 把同维度相交（或相邻）的包围盒合并，减少每 section 的
 // 包含判断次数。玩家聚在一起时通常只会得到 1 个盒子。
 func mergeFarmSimBoxes(boxes []farmSimBox) []farmSimBox {
 	if len(boxes) <= 1 {
 		return boxes
 	}
-	sort.Slice(boxes, func(i, j int) bool {
-		if boxes[i].dim != boxes[j].dim {
-			return boxes[i].dim < boxes[j].dim
+	if len(boxes) <= 16 {
+		for i := 1; i < len(boxes); i++ {
+			cur := boxes[i]
+			j := i - 1
+			for j >= 0 && farmSimBoxLess(cur, boxes[j]) {
+				boxes[j+1] = boxes[j]
+				j--
+			}
+			boxes[j+1] = cur
 		}
-		if boxes[i].minCX != boxes[j].minCX {
-			return boxes[i].minCX < boxes[j].minCX
-		}
-		return boxes[i].minCZ < boxes[j].minCZ
-	})
+	} else {
+		sort.Slice(boxes, func(i, j int) bool {
+			return farmSimBoxLess(boxes[i], boxes[j])
+		})
+	}
 	merged := boxes[:1]
 	for _, box := range boxes[1:] {
 		last := &merged[len(merged)-1]

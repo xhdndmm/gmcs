@@ -47,20 +47,22 @@ func senseShulker(ctx *aiContext) {
 		return
 	}
 	m := ctx.m
+	mx, eyeY, mz := m.X, m.Y+mobEyeHeight, m.Z
+	dim := m.Dim
 	best := math.MaxFloat64
 	var target *session
 	for i := range ctx.targets {
 		t := &ctx.targets[i]
 		if t.player == nil || !t.attackable || t.player.isDead() ||
-			t.player.dimensionID() != m.Dim {
+			t.player.dimensionID() != dim {
 			continue
 		}
-		dx, dz := t.x-m.X, t.z-m.Z
+		dx, dz := t.x-mx, t.z-mz
 		distSq := dx*dx + dz*dz
 		if distSq > 16*16 || distSq >= best {
 			continue
 		}
-		if !attackPathClear(ctx.w, m.X, m.Y+mobEyeHeight, m.Z,
+		if !attackPathClear(ctx.w, mx, eyeY, mz,
 			t.x, t.y+mobEyeHeight, t.z) {
 			continue
 		}
@@ -99,7 +101,9 @@ func shulkerSetPeek(ctx *aiContext, peek byte) {
 
 func shulkerFightTick(ctx *aiContext) {
 	m := ctx.m
-	shulkerSetPeek(ctx, m.ShulkerPeek+1)
+	if m.ShulkerPeek < 100 {
+		shulkerSetPeek(ctx, m.ShulkerPeek+1)
+	}
 	if ctx.s.tickShulkerTeleport(ctx.w, m) {
 		ctx.queueMove()
 	}

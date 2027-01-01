@@ -5,6 +5,8 @@
 package server
 
 import (
+	"sync"
+
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
@@ -16,8 +18,10 @@ var glowLichenFaceBit = map[string]uint16{
 	"down": 64, "east": 32, "north": 16, "south": 8, "up": 4, "west": 1,
 }
 
-// glowLichenStateRange 返回 glow_lichen 的 128 状态区间。
-func glowLichenStateRange() (registry.BlockStateRange, bool) {
+// glowLichenFaceBits matches the order: down, up, north, south, west, east.
+var glowLichenFaceBits = [6]uint16{64, 4, 16, 8, 1, 32}
+
+var glowLichenRangeCached = sync.OnceValues(func() (registry.BlockStateRange, bool) {
 	base, ok := registry.BlockStateIDs["minecraft:glow_lichen"]
 	if !ok {
 		return registry.BlockStateRange{}, false
@@ -27,6 +31,11 @@ func glowLichenStateRange() (registry.BlockStateRange, bool) {
 		return registry.BlockStateRange{}, false
 	}
 	return r, true
+})
+
+// glowLichenStateRange 返回 glow_lichen 的 128 状态区间。
+func glowLichenStateRange() (registry.BlockStateRange, bool) {
+	return glowLichenRangeCached()
 }
 
 // glowLichenStateForFace 返回只在一个方向附着、未含水的发光地衣状态。
@@ -36,7 +45,7 @@ func glowLichenStateForFace(face string) (uint16, bool) {
 	if !ok {
 		return 0, false
 	}
-	r, ok := glowLichenStateRange()
+	r, ok := glowLichenRangeCached()
 	if !ok {
 		return 0, false
 	}
@@ -50,7 +59,7 @@ func glowLichenMergeFace(existing uint16, face string) (uint16, bool) {
 	if !ok {
 		return 0, false
 	}
-	r, ok := glowLichenStateRange()
+	r, ok := glowLichenRangeCached()
 	if !ok || existing < r.Start || existing > r.End {
 		return 0, false
 	}
@@ -65,28 +74,38 @@ func glowLichenMergeFace(existing uint16, face string) (uint16, bool) {
 // 对发光地衣使用骨粉时，在 7×7×7 范围内选择空气或已有发光地衣方块，把新单面
 // 贴到相邻实体方块面上（已有发光地衣则合并新面并保留原有面与含水属性）。
 func (s *Server) applyGlowLichenBoneMeal(w *world.World, dim world.Dimension, pos [3]int) bool {
+	r, hasRange := glowLichenRangeCached()
+	if !hasRange {
+		return false
+	}
 	placed := 0
 	target := 2 + int(s.nextInt(3)) // 2–4
-	faces := [...]string{"down", "up", "north", "south", "west", "east"}
 	for attempt := 0; attempt < 48 && placed < target; attempt++ {
 		x := pos[0] + int(s.nextInt(7)) - 3
 		y := pos[1] + int(s.nextInt(7)) - 3
 		z := pos[2] + int(s.nextInt(7)) - 3
 		cur := w.BlockAtNoLoad(x, y, z)
-		faceIndex := int(s.nextInt(len(faces)))
+		faceIndex := int(s.nextInt(len(glowLichenFaceBits)))
 		offset := blockFaceOffsets[faceIndex]
 		support := w.BlockAtNoLoad(x+offset[0], y+offset[1], z+offset[2])
-		if len(registry.BlockStateShape(support)) == 0 {
+		if support == world.AirBlock || len(registry.BlockStateShape(support)) == 0 {
 			continue
 		}
+		bit := glowLichenFaceBits[faceIndex]
 		var next uint16
-		var ok bool
 		if cur == world.AirBlock {
-			next, ok = glowLichenStateForFace(faces[faceIndex])
+			next = r.End - bit
 		} else {
-			next, ok = glowLichenMergeFace(cur, faces[faceIndex])
+			if cur < r.Start || cur > r.End {
+				continue
+			}
+			bits := r.End - cur
+			if bits&bit != 0 {
+				continue
+			}
+			next = r.End - (bits | bit)
 		}
-		if !ok || !w.SetBlock(x, y, z, next) {
+		if !w.SetBlock(x, y, z, next) {
 			continue
 		}
 		s.broadcastBlockUpdate(dim, x, y, z, int32(next))

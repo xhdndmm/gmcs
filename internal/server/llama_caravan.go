@@ -46,13 +46,28 @@ func (s *Server) tickTraderLlamaFollow(w *world.World, m *mob, moves *[]pendingM
 			return
 		}
 		best := llamaCaravanRange
-		for _, other := range s.mobs {
+		checkTrader := func(other *mob) {
 			if other == nil || other.Dead || other.Dim != m.Dim || other.Kind != mobWanderingTrader {
-				continue
+				return
 			}
-			dist := math.Hypot(other.X-m.X, other.Z-m.Z)
+			dx, dz := other.X-m.X, other.Z-m.Z
+			if math.Abs(dx) > best || math.Abs(dz) > best {
+				return
+			}
+			dist := math.Hypot(dx, dz)
 			if dist <= best {
 				best, trader = dist, other
+			}
+		}
+		if idx := s.ensureMobQueryIndexLocked(); idx != nil {
+			for _, other := range idx.kindBuckets[mobWanderingTrader] {
+				if s.mobQueryStillPresentLocked(other) {
+					checkTrader(other)
+				}
+			}
+		} else {
+			for _, other := range s.mobs {
+				checkTrader(other)
 			}
 		}
 		if trader == nil {

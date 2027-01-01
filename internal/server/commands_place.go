@@ -34,6 +34,12 @@ type commandPlacementKey struct {
 
 var commandPlacements sync.Map // commandPlacementKey -> *vanilla.Placement
 
+var (
+	placeYRangeErrMsg = fmt.Sprintf(
+		"Y 坐标超出世界范围（%d..%d）", world.WorldMinY, world.WorldMinY+world.WorldHeight-1)
+	placeMaxChunksErrMsg = "放置涉及区块数超出上限 " + strconv.Itoa(placeMaxChunks)
+)
+
 // handlePlaceCommand 实现 /place feature、/place structure 与 /place jigsaw：
 //
 //	/place feature <feature> [x y z]
@@ -50,7 +56,7 @@ func (s *Server) handlePlaceCommand(player *session, source commandSource, argum
 			"用法：/place feature|structure <名称> [x y z] | /place jigsaw <起点池> <目标池> [x y z] | /place template <模板> [x y z] [rotation] [mirror] [blocks|entities]"))
 		return
 	}
-	kind := strings.ToLower(fields[0])
+	kind := toLowerASCIIFast(fields[0])
 	if kind == "template" {
 		return s.handlePlaceTemplateCommand(player, source, fields)
 	}
@@ -102,8 +108,7 @@ func (s *Server) handlePlaceCommand(player *session, source commandSource, argum
 		}
 	}
 	if _, ok := world.SectionIndex(y); !ok {
-		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
-			"Y 坐标超出世界范围（%d..%d）", world.WorldMinY, world.WorldMinY+world.WorldHeight-1)))
+		player.tryWrite(protocol.EncodeSystemChat(placeYRangeErrMsg))
 		return
 	}
 	w := s.worldFor(source.dim)
@@ -149,14 +154,31 @@ func (s *Server) handlePlaceCommand(player *session, source commandSource, argum
 		player.tryWrite(protocol.EncodeSystemChat("放置失败：没有方块被修改。"))
 		return
 	}
+	var buf [192]byte
 	switch kind {
 	case "feature":
-		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已放置地物 %s，修改了 %d 个方块。", name, changed)))
+		b := append(buf[:0], "已放置地物 "...)
+		b = append(b, name...)
+		b = append(b, "，修改了 "...)
+		b = strconv.AppendInt(b, int64(changed), 10)
+		b = append(b, " 个方块。"...)
+		player.tryWrite(protocol.EncodeSystemChat(string(b)))
 	case "structure":
-		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已放置结构 %s，修改了 %d 个方块。", name, changed)))
+		b := append(buf[:0], "已放置结构 "...)
+		b = append(b, name...)
+		b = append(b, "，修改了 "...)
+		b = strconv.AppendInt(b, int64(changed), 10)
+		b = append(b, " 个方块。"...)
+		player.tryWrite(protocol.EncodeSystemChat(string(b)))
 	case "jigsaw":
-		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
-			"已放置拼图结构（起点池 %s，目标池 %s），修改了 %d 个方块。", startPool, targetPool, changed)))
+		b := append(buf[:0], "已放置拼图结构（起点池 "...)
+		b = append(b, startPool...)
+		b = append(b, "，目标池 "...)
+		b = append(b, targetPool...)
+		b = append(b, "），修改了 "...)
+		b = strconv.AppendInt(b, int64(changed), 10)
+		b = append(b, " 个方块。"...)
+		player.tryWrite(protocol.EncodeSystemChat(string(b)))
 	}
 	return commandSuccess(changed)
 }
@@ -221,25 +243,33 @@ func (s *Server) applyPlacementChangesWithMode(dim world.Dimension, w *world.Wor
 		}
 		return a[0] < b[0]
 	})
-	uniqueChunks := make(map[[2]int]struct{})
+	const (
+		placeChunkLoaded uint8 = 1 << iota
+		placeChunkLight
+	)
+	chunkInit := len(positions)/256 + 1
+	if chunkInit > placeMaxChunks {
+		chunkInit = placeMaxChunks
+	}
+	chunkFlags := make(map[[2]int]uint8, chunkInit)
 	for _, pos := range positions {
 		chunkPos := [2]int{pos[0] >> 4, pos[2] >> 4}
-		uniqueChunks[chunkPos] = struct{}{}
-		if len(uniqueChunks) > placeMaxChunks {
-			return 0, fmt.Errorf("放置涉及区块数超出上限 %d", placeMaxChunks)
+		chunkFlags[chunkPos] = 0
+		if len(chunkFlags) > placeMaxChunks {
+			return 0, fmt.Errorf("%s", placeMaxChunksErrMsg)
 		}
 	}
 	players := s.playerSnapshot()
-	lightChunks := make(map[[2]int]struct{})
-	loadedChunks := make(map[[2]int]struct{}, len(uniqueChunks))
 	changed := 0
 	for _, pos := range positions {
 		chunkPos := [2]int{pos[0] >> 4, pos[2] >> 4}
-		if _, ok := loadedChunks[chunkPos]; !ok {
+		flags := chunkFlags[chunkPos]
+		if flags&placeChunkLoaded == 0 {
 			if _, err := w.Chunk(chunkPos[0], chunkPos[1]); err != nil {
 				continue
 			}
-			loadedChunks[chunkPos] = struct{}{}
+			flags |= placeChunkLoaded
+			chunkFlags[chunkPos] = flags
 		}
 		state := final[pos]
 		old := w.BlockAt(pos[0], pos[1], pos[2])
@@ -253,15 +283,19 @@ func (s *Server) applyPlacementChangesWithMode(dim world.Dimension, w *world.Wor
 			_ = w.RemoveBlockEntity(pos[0], pos[1], pos[2])
 		}
 		s.broadcastBlockUpdateNoLightTo(players, dim, pos[0], pos[1], pos[2], int32(state))
-		lightChunks[chunkPos] = struct{}{}
+		if flags&placeChunkLight == 0 {
+			chunkFlags[chunkPos] = flags | placeChunkLight
+		}
 		changed++
 		if !strict {
 			s.updateRedstoneAround(dim, pos[0], pos[1], pos[2])
 			s.updateFluidsAround(dim, pos[0], pos[1], pos[2])
 		}
 	}
-	for chunk := range lightChunks {
-		s.broadcastLightUpdatesAroundTo(players, dim, chunk[0]<<4, chunk[1]<<4)
+	for chunk, flags := range chunkFlags {
+		if flags&placeChunkLight != 0 {
+			s.broadcastLightUpdatesAroundTo(players, dim, chunk[0]<<4, chunk[1]<<4)
+		}
 	}
 	return changed, nil
 }
@@ -276,7 +310,11 @@ func (s *Server) applyPlacementBlockEntities(dim world.Dimension, w *world.World
 	if len(changes) > placeMaxChanges {
 		return 0, fmt.Errorf("放置方块实体数 %d 超出上限 %d", len(changes), placeMaxChanges)
 	}
-	uniqueChunks := make(map[[2]int]struct{})
+	chunkInit := len(changes)/16 + 1
+	if chunkInit > placeMaxChunks {
+		chunkInit = placeMaxChunks
+	}
+	uniqueChunks := make(map[[2]int]struct{}, chunkInit)
 	for _, change := range changes {
 		if _, ok := world.SectionIndex(change.Y); !ok {
 			continue
@@ -358,27 +396,34 @@ func (s *Server) handlePlaceTemplateCommand(player *session, source commandSourc
 			index += 3
 		}
 	}
-	isRotation := func(text string) bool {
-		switch strings.ToLower(text) {
-		case "none", "clockwise_90", "180", "counterclockwise_90":
-			return true
+	if index < len(fields) {
+		switch toLowerASCIIFast(fields[index]) {
+		case "none":
+			rotation = "none"
+			index++
+		case "clockwise_90":
+			rotation = "clockwise_90"
+			index++
+		case "180":
+			rotation = "180"
+			index++
+		case "counterclockwise_90":
+			rotation = "counterclockwise_90"
+			index++
 		}
-		return false
 	}
-	isMirror := func(text string) bool {
-		switch strings.ToLower(text) {
-		case "none", "left_right", "front_back":
-			return true
+	if index < len(fields) {
+		switch toLowerASCIIFast(fields[index]) {
+		case "none":
+			mirror = "none"
+			index++
+		case "left_right":
+			mirror = "left_right"
+			index++
+		case "front_back":
+			mirror = "front_back"
+			index++
 		}
-		return false
-	}
-	if index < len(fields) && isRotation(fields[index]) {
-		rotation = strings.ToLower(fields[index])
-		index++
-	}
-	if index < len(fields) && isMirror(fields[index]) {
-		mirror = strings.ToLower(fields[index])
-		index++
 	}
 	if index < len(fields) {
 		if val, err := strconv.ParseFloat(fields[index], 64); err == nil {
@@ -399,7 +444,7 @@ func (s *Server) handlePlaceTemplateCommand(player *session, source commandSourc
 		}
 	}
 	for ; index < len(fields); index++ {
-		switch strings.ToLower(fields[index]) {
+		switch toLowerASCIIFast(fields[index]) {
 		case "strict":
 			strict = true
 		case "blocks":
@@ -431,8 +476,7 @@ func (s *Server) handlePlaceTemplateCommand(player *session, source commandSourc
 		}
 	}
 	if _, ok := world.SectionIndex(y); !ok {
-		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
-			"Y 坐标超出世界范围（%d..%d）", world.WorldMinY, world.WorldMinY+world.WorldHeight-1)))
+		player.tryWrite(protocol.EncodeSystemChat(placeYRangeErrMsg))
 		return
 	}
 	w := s.worldFor(source.dim)
@@ -477,11 +521,16 @@ func (s *Server) handlePlaceTemplateCommand(player *session, source commandSourc
 				}
 				rng := rand.New(rand.NewSource(useSeed))
 				filtered := make([]vanilla.BlockChange, 0, len(blockChanges))
-				keptPos := make(map[[3]int]struct{}, len(blockChanges))
+				var keptPos map[[3]int]struct{}
+				if len(blockEntityChanges) > 0 {
+					keptPos = make(map[[3]int]struct{}, len(blockChanges))
+				}
 				for _, ch := range blockChanges {
 					if rng.Float64() < integrity {
 						filtered = append(filtered, ch)
-						keptPos[[3]int{ch.X, ch.Y, ch.Z}] = struct{}{}
+						if keptPos != nil {
+							keptPos[[3]int{ch.X, ch.Y, ch.Z}] = struct{}{}
+						}
 					}
 				}
 				blockChanges = filtered
@@ -515,8 +564,15 @@ func (s *Server) handlePlaceTemplateCommand(player *session, source commandSourc
 		player.tryWrite(protocol.EncodeSystemChat("放置失败：没有方块或实体被修改。"))
 		return
 	}
-	player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
-		"已放置模板 %s，修改了 %d 个方块，生成了 %d 个实体。", name, changed, spawned)))
+	var buf [192]byte
+	b := append(buf[:0], "已放置模板 "...)
+	b = append(b, name...)
+	b = append(b, "，修改了 "...)
+	b = strconv.AppendInt(b, int64(changed), 10)
+	b = append(b, " 个方块，生成了 "...)
+	b = strconv.AppendInt(b, int64(spawned), 10)
+	b = append(b, " 个实体。"...)
+	player.tryWrite(protocol.EncodeSystemChat(string(b)))
 	return commandSuccess(changed + spawned)
 }
 
@@ -555,6 +611,8 @@ func (s *Server) spawnTemplateEntities(player *session, source commandSource, en
 	if player != nil {
 		silentName = player.name
 	}
+	silent := &session{server: s, name: silentName, writer: io.Discard, system: true}
+	var argBuf [192]byte
 	for _, entity := range entities {
 		if _, ok := world.SectionIndex(int(math.Floor(entity.Y))); !ok {
 			continue
@@ -575,15 +633,18 @@ func (s *Server) spawnTemplateEntities(player *session, source commandSource, en
 		}
 		// 其余模板实体统一构造 /summon 命令并走 summon 路径，从而完整应用
 		// 模板实体 NBT（CustomName/Equipment/Rotation/Motion 等）。
-		argument := entity.Type + " " +
-			strconv.FormatFloat(entity.X, 'f', -1, 64) + " " +
-			strconv.FormatFloat(entity.Y, 'f', -1, 64) + " " +
-			strconv.FormatFloat(entity.Z, 'f', -1, 64)
+		b := append(argBuf[:0], entity.Type...)
+		b = append(b, ' ')
+		b = strconv.AppendFloat(b, entity.X, 'f', -1, 64)
+		b = append(b, ' ')
+		b = strconv.AppendFloat(b, entity.Y, 'f', -1, 64)
+		b = append(b, ' ')
+		b = strconv.AppendFloat(b, entity.Z, 'f', -1, 64)
 		if strings.TrimSpace(entity.NBT) != "" {
-			argument += " " + entity.NBT
+			b = append(b, ' ')
+			b = append(b, entity.NBT...)
 		}
-		silent := &session{server: s, name: silentName, writer: io.Discard, system: true}
-		if result := s.handleSummonCommand(silent, source, argument); result.success {
+		if result := s.handleSummonCommand(silent, source, string(b)); result.success {
 			spawned++
 		}
 	}

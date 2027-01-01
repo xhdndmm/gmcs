@@ -6,6 +6,7 @@ package server
 
 import (
 	"math"
+	"sync"
 
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
@@ -24,31 +25,53 @@ import (
 // 随机数与伤害副作用遵守既有顺序；近战伤害按体型计算：
 // Slime=size，MagmaCube=2+size。
 
-func init() {
-	registerBrainMob(mobSlime, slimeBrainSpec())
-	registerBrainMob(mobMagmaCube, slimeBrainSpec())
+var (
+	slimeAssetCacheOnce  sync.Once
+	slimeJumpSoundID     int32
+	slimeJumpSoundOK     bool
+	magmaCubeJumpSoundID int32
+	magmaCubeJumpSoundOK bool
+	slimeJumpParticleID  int32
+	slimeJumpParticleOK  bool
+	magmaCubeParticleID  int32
+	magmaCubeParticleOK  bool
+)
+
+func initSlimeAssetCache() {
+	slimeAssetCacheOnce.Do(func() {
+		slimeJumpSoundID, slimeJumpSoundOK = registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.slime.jump")
+		magmaCubeJumpSoundID, magmaCubeJumpSoundOK = registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.magma_cube.jump")
+		slimeJumpParticleID, slimeJumpParticleOK = registry.StaticEntryID("minecraft:particle_type", "minecraft:item_slime")
+		magmaCubeParticleID, magmaCubeParticleOK = registry.StaticEntryID("minecraft:particle_type", "minecraft:flame")
+	})
 }
 
-func slimeBrainSpec() *brainSpec {
-	return &brainSpec{
-		activities: []brainActivitySpec{
-			{
-				activity:    brainActivityFight,
-				priority:    0,
-				canUse:      slimeFightCanUse,
-				canContinue: slimeFightCanUse,
-				tick:        func(ctx *aiContext) { slimeCoreTick(ctx, true) },
-			},
-			{
-				activity:    brainActivityIdle,
-				priority:    1,
-				canUse:      alwaysTrueBrain,
-				canContinue: alwaysTrueBrain,
-				tick:        func(ctx *aiContext) { slimeCoreTick(ctx, false) },
-			},
+var sharedSlimeBrainSpec = &brainSpec{
+	activities: []brainActivitySpec{
+		{
+			activity:    brainActivityFight,
+			priority:    0,
+			canUse:      slimeFightCanUse,
+			canContinue: slimeFightCanUse,
+			tick:        slimeFightTick,
 		},
-	}
+		{
+			activity:    brainActivityIdle,
+			priority:    1,
+			canUse:      alwaysTrueBrain,
+			canContinue: alwaysTrueBrain,
+			tick:        slimeIdleTick,
+		},
+	},
 }
+
+func init() {
+	registerBrainMob(mobSlime, sharedSlimeBrainSpec)
+	registerBrainMob(mobMagmaCube, sharedSlimeBrainSpec)
+}
+
+func slimeFightTick(ctx *aiContext) { slimeCoreTick(ctx, true) }
+func slimeIdleTick(ctx *aiContext)  { slimeCoreTick(ctx, false) }
 
 func slimeFightCanUse(ctx *aiContext) bool {
 	return ctx != nil && ctx.m != nil && ctx.senses.nearest != nil &&
@@ -125,11 +148,12 @@ func slimeCoreTick(ctx *aiContext, hasTarget bool) {
 		if ctx.s.tickMobHop(m) {
 			moved = true
 		}
-		sound := "minecraft:entity.magma_cube.jump"
+		initSlimeAssetCache()
+		soundID, ok := magmaCubeJumpSoundID, magmaCubeJumpSoundOK
 		if m.Kind == mobSlime {
-			sound = "minecraft:entity.slime.jump"
+			soundID, ok = slimeJumpSoundID, slimeJumpSoundOK
 		}
-		if soundID, ok := registry.StaticEntryID("minecraft:sound_event", sound); ok {
+		if ok {
 			ctx.queueEnv(mobEnvironment{
 				dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z,
 				packets: [][]byte{protocol.EncodeEntitySoundEffect(
@@ -143,13 +167,13 @@ func slimeCoreTick(ctx *aiContext, hasTarget bool) {
 
 func (s *Server) queueSlimeJumpParticles(ctx *aiContext) {
 	m := ctx.m
-	name := "minecraft:item_slime"
+	initSlimeAssetCache()
+	particleID, ok := slimeJumpParticleID, slimeJumpParticleOK
 	count := int32(8)
 	if m.Kind == mobMagmaCube {
-		name = "minecraft:flame"
+		particleID, ok = magmaCubeParticleID, magmaCubeParticleOK
 		count = int32(4)
 	}
-	particleID, ok := registry.StaticEntryID("minecraft:particle_type", name)
 	if !ok {
 		return
 	}

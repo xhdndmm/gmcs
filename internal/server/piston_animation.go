@@ -5,6 +5,8 @@
 package server
 
 import (
+	"sync"
+
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
@@ -26,19 +28,36 @@ type movingPistonBlock struct {
 
 const movingPistonTicks = 2
 
+var movingPistonStatesCached = sync.OnceValue(func() [2]map[string]uint16 {
+	facings := [6]string{"north", "south", "east", "west", "up", "down"}
+	kinds := [2]string{"normal", "sticky"}
+	var out [2]map[string]uint16
+	props := map[string]string{"facing": "", "type": ""}
+	for i, kind := range kinds {
+		m := make(map[string]uint16, len(facings))
+		props["type"] = kind
+		for _, facing := range facings {
+			props["facing"] = facing
+			if st, ok := registry.BlockStateWithProps("minecraft:moving_piston", props); ok {
+				m[facing] = st
+			}
+		}
+		out[i] = m
+	}
+	return out
+})
+
 // movingPistonBlockState 构造移动活塞方块状态。
 func (s *Server) movingPistonBlockState(facing string, sticky bool) uint16 {
-	kind := "normal"
+	idx := 0
 	if sticky {
-		kind = "sticky"
+		idx = 1
 	}
-	state, ok := registry.BlockStateWithProps("minecraft:moving_piston", map[string]string{
-		"facing": facing, "type": kind,
-	})
-	if !ok {
-		return world.AirBlock
+	states := movingPistonStatesCached()
+	if st, ok := states[idx][facing]; ok {
+		return st
 	}
-	return state
+	return world.AirBlock
 }
 
 // startMovingPiston 把目标格替换为 MOVING_PISTON 并登记 2 tick 后落地。
@@ -100,8 +119,14 @@ func (s *Server) finishMovingPistonAt(dim world.Dimension, pos [3]int) {
 // tickMovingPistons 推进动画；2 tick 后落地。由实际服务器 tick 调用。
 func (s *Server) tickMovingPistons() {
 	s.redstoneMu.Lock()
-	var finished []*movingPistonBlock
-	var advancing []*movingPistonBlock
+	if len(s.movingPistons) == 0 {
+		s.redstoneMu.Unlock()
+		return
+	}
+	var finishedBuf [16]*movingPistonBlock
+	var advancingBuf [16]*movingPistonBlock
+	finished := finishedBuf[:0]
+	advancing := advancingBuf[:0]
 	for key, entry := range s.movingPistons {
 		entry.ticks--
 		if entry.ticks <= 0 {

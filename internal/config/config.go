@@ -50,7 +50,7 @@ type StringList []string
 // UnmarshalJSON 接受字符串数组、单个字符串或 null。
 func (l *StringList) UnmarshalJSON(data []byte) error {
 	trimmed := bytes.TrimSpace(data)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+	if len(trimmed) == 0 || (len(trimmed) == 4 && string(trimmed) == "null") {
 		*l = nil
 		return nil
 	}
@@ -424,9 +424,13 @@ func (c Config) Validate() error {
 		}
 	}
 	if c.LogLevel != "" {
-		var level slog.Level
-		if err := level.UnmarshalText([]byte(c.LogLevel)); err != nil {
-			return fmt.Errorf("unknown log level %q", c.LogLevel)
+		switch c.LogLevel {
+		case "debug", "info", "warn", "error":
+		default:
+			var level slog.Level
+			if err := level.UnmarshalText([]byte(c.LogLevel)); err != nil {
+				return fmt.Errorf("unknown log level %q", c.LogLevel)
+			}
 		}
 	}
 	if c.LogMaxSizeMB < 0 {

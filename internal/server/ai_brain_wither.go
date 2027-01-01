@@ -84,8 +84,9 @@ func witherFightTick(ctx *aiContext) {
 	if phase >= 2 {
 		cooldown = 20
 	}
+	nearestDist := ctx.senses.nearestDistance
 	clear := attackPathClear(ctx.w, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
-	if clear && ctx.senses.nearestDistance >= 4 && ctx.senses.nearestDistance <= 30 {
+	if clear && nearestDist >= 4 && nearestDist <= 30 {
 		if m.ShootCooldown > 0 {
 			m.ShootCooldown--
 		}
@@ -103,8 +104,8 @@ func witherFightTick(ctx *aiContext) {
 		return
 	}
 	// 目标过近/视线受阻：地面接近并在近战距离攻击。
-	inAttack := ctx.senses.nearestDistance <= mobAttackRange && math.Abs(py-m.Y) < mobAttackVerticalRange
-	meleeClear := inAttack && attackPathClear(ctx.w, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
+	inAttack := nearestDist <= mobAttackRange && math.Abs(py-m.Y) < mobAttackVerticalRange
+	meleeClear := inAttack && clear
 	if !meleeClear {
 		if !m.WasInRange && m.AttackCooldown < mobAttackWindupTicks {
 			m.AttackCooldown = mobAttackWindupTicks

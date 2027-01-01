@@ -6,11 +6,13 @@ package server
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha1"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -476,8 +478,16 @@ func readWSFrame(r *bufio.Reader) (byte, []byte, error) {
 		return 0, nil, err
 	}
 	if masked {
-		for i := range payload {
-			payload[i] ^= maskKey[i%4]
+		n := len(payload)
+		i := 0
+		for ; i+4 <= n; i += 4 {
+			payload[i] ^= maskKey[0]
+			payload[i+1] ^= maskKey[1]
+			payload[i+2] ^= maskKey[2]
+			payload[i+3] ^= maskKey[3]
+		}
+		for ; i < n; i++ {
+			payload[i] ^= maskKey[i&3]
 		}
 	}
 	return opcode, payload, nil
@@ -515,13 +525,13 @@ func writeWSFrame(w io.Writer, opcode byte, payload []byte) error {
 
 // dispatchMSMPPayload 解析单个或批量 JSON-RPC 2.0 请求并返回序列化响应。
 func (s *Server) dispatchMSMPPayload(raw []byte) []byte {
-	trimmed := strings.TrimSpace(string(raw))
-	if trimmed == "" {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
 		return mustMarshalMSMP(msmpErrorResp(nil, msmpErrParse, "empty request"))
 	}
-	if strings.HasPrefix(trimmed, "[") {
+	if trimmed[0] == '[' {
 		var batch []json.RawMessage
-		if err := json.Unmarshal([]byte(trimmed), &batch); err != nil || len(batch) == 0 {
+		if err := json.Unmarshal(trimmed, &batch); err != nil || len(batch) == 0 {
 			return mustMarshalMSMP(msmpErrorResp(nil, msmpErrInvalidReq, "invalid batch request"))
 		}
 		if len(batch) > msmpMaxBatchSize {
@@ -544,7 +554,7 @@ func (s *Server) dispatchMSMPPayload(raw []byte) []byte {
 		}
 		return mustMarshalMSMP(responses)
 	}
-	if resp, hasResp := s.handleSingleMSMP([]byte(trimmed)); hasResp {
+	if resp, hasResp := s.handleSingleMSMP(trimmed); hasResp {
 		return mustMarshalMSMP(resp)
 	}
 	return nil
@@ -772,7 +782,17 @@ func (s *Server) msmpOnlinePlayers() []msmpPlayerDTO {
 }
 
 func formatUUIDDashed(u [16]byte) string {
-	return fmt.Sprintf("%x-%x-%x-%x-%x", u[0:4], u[4:6], u[6:8], u[8:10], u[10:16])
+	var buf [36]byte
+	hex.Encode(buf[0:8], u[0:4])
+	buf[8] = '-'
+	hex.Encode(buf[9:13], u[4:6])
+	buf[13] = '-'
+	hex.Encode(buf[14:18], u[6:8])
+	buf[18] = '-'
+	hex.Encode(buf[19:23], u[8:10])
+	buf[23] = '-'
+	hex.Encode(buf[24:36], u[10:16])
+	return string(buf[:])
 }
 
 func (s *Server) msmpSystemMessage(params json.RawMessage) (any, *msmpRPCError) {
@@ -1427,153 +1447,187 @@ func formatMSMPGameRuleValue(v any) (string, error) {
 // --- Parameter decoding helpers ---
 
 func decodeMSMPObjectOrFirstArray(params json.RawMessage, dst any) error {
-	if len(params) == 0 {
+	trimmed := bytes.TrimSpace(params)
+	if len(trimmed) == 0 {
 		return fmt.Errorf("missing params")
 	}
-	trimmed := strings.TrimSpace(string(params))
-	if strings.HasPrefix(trimmed, "[") {
+	if trimmed[0] == '[' {
 		var arr []json.RawMessage
-		if err := json.Unmarshal([]byte(trimmed), &arr); err != nil || len(arr) == 0 {
+		if err := json.Unmarshal(trimmed, &arr); err != nil || len(arr) == 0 {
 			return fmt.Errorf("invalid array params")
 		}
 		return json.Unmarshal(arr[0], dst)
 	}
-	return json.Unmarshal([]byte(trimmed), dst)
+	return json.Unmarshal(trimmed, dst)
 }
 
 func decodeMSMPPlayerList(params json.RawMessage, field string) ([]msmpPlayerDTO, error) {
-	var wrapper map[string][]msmpPlayerDTO
-	if err := json.Unmarshal(params, &wrapper); err == nil {
-		if list, ok := wrapper[field]; ok {
-			return list, nil
+	first := firstNonSpaceByte(params)
+	if first == '{' {
+		var wrapper map[string][]msmpPlayerDTO
+		if err := json.Unmarshal(params, &wrapper); err == nil {
+			if list, ok := wrapper[field]; ok {
+				return list, nil
+			}
+			if list, ok := wrapper["players"]; ok {
+				return list, nil
+			}
 		}
-		if list, ok := wrapper["players"]; ok {
-			return list, nil
-		}
-	}
-	var direct []msmpPlayerDTO
-	if err := json.Unmarshal(params, &direct); err == nil {
-		return direct, nil
-	}
-	var arr []json.RawMessage
-	if err := json.Unmarshal(params, &arr); err == nil && len(arr) > 0 {
-		if err2 := json.Unmarshal(arr[0], &direct); err2 == nil {
+	} else if first == '[' {
+		var direct []msmpPlayerDTO
+		if err := json.Unmarshal(params, &direct); err == nil {
 			return direct, nil
+		}
+		var arr []json.RawMessage
+		if err := json.Unmarshal(params, &arr); err == nil && len(arr) > 0 {
+			if err2 := json.Unmarshal(arr[0], &direct); err2 == nil {
+				return direct, nil
+			}
 		}
 	}
 	return nil, fmt.Errorf("invalid player list params")
 }
 
 func decodeMSMPBanList(params json.RawMessage, field string) ([]msmpBanDTO, error) {
-	var wrapper map[string][]msmpBanDTO
-	if err := json.Unmarshal(params, &wrapper); err == nil {
-		if list, ok := wrapper[field]; ok {
-			return list, nil
+	first := firstNonSpaceByte(params)
+	if first == '{' {
+		var wrapper map[string][]msmpBanDTO
+		if err := json.Unmarshal(params, &wrapper); err == nil {
+			if list, ok := wrapper[field]; ok {
+				return list, nil
+			}
 		}
-	}
-	var direct []msmpBanDTO
-	if err := json.Unmarshal(params, &direct); err == nil {
-		return direct, nil
-	}
-	var arr []json.RawMessage
-	if err := json.Unmarshal(params, &arr); err == nil && len(arr) > 0 {
-		if err2 := json.Unmarshal(arr[0], &direct); err2 == nil {
+	} else if first == '[' {
+		var direct []msmpBanDTO
+		if err := json.Unmarshal(params, &direct); err == nil {
 			return direct, nil
+		}
+		var arr []json.RawMessage
+		if err := json.Unmarshal(params, &arr); err == nil && len(arr) > 0 {
+			if err2 := json.Unmarshal(arr[0], &direct); err2 == nil {
+				return direct, nil
+			}
 		}
 	}
 	return nil, fmt.Errorf("invalid ban list params")
 }
 
 func decodeMSMPIPBanList(params json.RawMessage, field string) ([]msmpIPBanDTO, error) {
-	var wrapper map[string][]msmpIPBanDTO
-	if err := json.Unmarshal(params, &wrapper); err == nil {
-		if list, ok := wrapper[field]; ok {
-			return list, nil
+	first := firstNonSpaceByte(params)
+	if first == '{' {
+		var wrapper map[string][]msmpIPBanDTO
+		if err := json.Unmarshal(params, &wrapper); err == nil {
+			if list, ok := wrapper[field]; ok {
+				return list, nil
+			}
 		}
-	}
-	var direct []msmpIPBanDTO
-	if err := json.Unmarshal(params, &direct); err == nil {
-		return direct, nil
-	}
-	var arr []json.RawMessage
-	if err := json.Unmarshal(params, &arr); err == nil && len(arr) > 0 {
-		if err2 := json.Unmarshal(arr[0], &direct); err2 == nil {
+	} else if first == '[' {
+		var direct []msmpIPBanDTO
+		if err := json.Unmarshal(params, &direct); err == nil {
 			return direct, nil
+		}
+		var arr []json.RawMessage
+		if err := json.Unmarshal(params, &arr); err == nil && len(arr) > 0 {
+			if err2 := json.Unmarshal(arr[0], &direct); err2 == nil {
+				return direct, nil
+			}
 		}
 	}
 	return nil, fmt.Errorf("invalid ip ban list params")
 }
 
 func decodeMSMPOperatorList(params json.RawMessage, field string) ([]msmpOperatorDTO, error) {
-	var wrapper map[string][]msmpOperatorDTO
-	if err := json.Unmarshal(params, &wrapper); err == nil {
-		if list, ok := wrapper[field]; ok {
-			return list, nil
+	first := firstNonSpaceByte(params)
+	if first == '{' {
+		var wrapper map[string][]msmpOperatorDTO
+		if err := json.Unmarshal(params, &wrapper); err == nil {
+			if list, ok := wrapper[field]; ok {
+				return list, nil
+			}
 		}
-	}
-	var direct []msmpOperatorDTO
-	if err := json.Unmarshal(params, &direct); err == nil {
-		return direct, nil
-	}
-	var arr []json.RawMessage
-	if err := json.Unmarshal(params, &arr); err == nil && len(arr) > 0 {
-		if err2 := json.Unmarshal(arr[0], &direct); err2 == nil {
+	} else if first == '[' {
+		var direct []msmpOperatorDTO
+		if err := json.Unmarshal(params, &direct); err == nil {
 			return direct, nil
+		}
+		var arr []json.RawMessage
+		if err := json.Unmarshal(params, &arr); err == nil && len(arr) > 0 {
+			if err2 := json.Unmarshal(arr[0], &direct); err2 == nil {
+				return direct, nil
+			}
 		}
 	}
 	return nil, fmt.Errorf("invalid operators params")
 }
 
 func parseMSMPBoolParam(params json.RawMessage, field string) (bool, error) {
-	var obj map[string]bool
-	if err := json.Unmarshal(params, &obj); err == nil {
-		if v, ok := obj[field]; ok {
-			return v, nil
+	first := firstNonSpaceByte(params)
+	switch first {
+	case '{':
+		var obj map[string]bool
+		if err := json.Unmarshal(params, &obj); err == nil {
+			if v, ok := obj[field]; ok {
+				return v, nil
+			}
 		}
-	}
-	var arr []bool
-	if err := json.Unmarshal(params, &arr); err == nil && len(arr) > 0 {
-		return arr[0], nil
-	}
-	var b bool
-	if err := json.Unmarshal(params, &b); err == nil {
-		return b, nil
+	case '[':
+		var arr []bool
+		if err := json.Unmarshal(params, &arr); err == nil && len(arr) > 0 {
+			return arr[0], nil
+		}
+	default:
+		var b bool
+		if err := json.Unmarshal(params, &b); err == nil {
+			return b, nil
+		}
 	}
 	return false, fmt.Errorf("expected boolean parameter %q", field)
 }
 
 func parseMSMPIntParam(params json.RawMessage, field string) (int, error) {
-	var obj map[string]int
-	if err := json.Unmarshal(params, &obj); err == nil {
-		if v, ok := obj[field]; ok {
-			return v, nil
+	first := firstNonSpaceByte(params)
+	switch first {
+	case '{':
+		var obj map[string]int
+		if err := json.Unmarshal(params, &obj); err == nil {
+			if v, ok := obj[field]; ok {
+				return v, nil
+			}
 		}
-	}
-	var arr []int
-	if err := json.Unmarshal(params, &arr); err == nil && len(arr) > 0 {
-		return arr[0], nil
-	}
-	var n int
-	if err := json.Unmarshal(params, &n); err == nil {
-		return n, nil
+	case '[':
+		var arr []int
+		if err := json.Unmarshal(params, &arr); err == nil && len(arr) > 0 {
+			return arr[0], nil
+		}
+	default:
+		var n int
+		if err := json.Unmarshal(params, &n); err == nil {
+			return n, nil
+		}
 	}
 	return 0, fmt.Errorf("expected integer parameter %q", field)
 }
 
 func parseMSMPStringParam(params json.RawMessage, field string) (string, error) {
-	var obj map[string]string
-	if err := json.Unmarshal(params, &obj); err == nil {
-		if v, ok := obj[field]; ok {
-			return v, nil
+	first := firstNonSpaceByte(params)
+	switch first {
+	case '{':
+		var obj map[string]string
+		if err := json.Unmarshal(params, &obj); err == nil {
+			if v, ok := obj[field]; ok {
+				return v, nil
+			}
 		}
-	}
-	var arr []string
-	if err := json.Unmarshal(params, &arr); err == nil && len(arr) > 0 {
-		return arr[0], nil
-	}
-	var str string
-	if err := json.Unmarshal(params, &str); err == nil {
-		return str, nil
+	case '[':
+		var arr []string
+		if err := json.Unmarshal(params, &arr); err == nil && len(arr) > 0 {
+			return arr[0], nil
+		}
+	default:
+		var str string
+		if err := json.Unmarshal(params, &str); err == nil {
+			return str, nil
+		}
 	}
 	return "", fmt.Errorf("expected string parameter %q", field)
 }
@@ -1596,30 +1650,41 @@ func extractMSMPMessageText(v any) string {
 	return ""
 }
 
-func msmpOpenRPCSchema() map[string]any {
-	methods := []string{
-		"minecraft:allowlist", "minecraft:allowlist/set", "minecraft:allowlist/add", "minecraft:allowlist/remove", "minecraft:allowlist/clear",
-		"minecraft:bans", "minecraft:bans/set", "minecraft:bans/add", "minecraft:bans/remove", "minecraft:bans/clear",
-		"minecraft:ip_bans", "minecraft:ip_bans/set", "minecraft:ip_bans/add", "minecraft:ip_bans/remove", "minecraft:ip_bans/clear",
-		"minecraft:players", "minecraft:players/kick",
-		"minecraft:operators", "minecraft:operators/set", "minecraft:operators/add", "minecraft:operators/remove", "minecraft:operators/clear",
-		"minecraft:server/status", "minecraft:server/save", "minecraft:server/stop", "minecraft:server/system_message",
-		"minecraft:gamerules", "minecraft:gamerules/update",
-		"minecraft:serversettings/use_allowlist", "minecraft:serversettings/use_allowlist/set",
-		"minecraft:serversettings/max_players", "minecraft:serversettings/max_players/set",
-		"minecraft:serversettings/motd", "minecraft:serversettings/motd/set",
-		"minecraft:serversettings/difficulty", "minecraft:serversettings/difficulty/set",
-	}
-	methodEntries := make([]map[string]any, 0, len(methods))
-	for _, m := range methods {
-		methodEntries = append(methodEntries, map[string]any{"name": m})
-	}
-	return map[string]any{
-		"openrpc": msmpOpenRPCVersion,
-		"info": map[string]any{
-			"title":   "Minecraft Server Management Protocol",
-			"version": "1.21.11",
-		},
-		"methods": methodEntries,
-	}
+var (
+	cachedMSMPOpenRPCSchemaOnce sync.Once
+	cachedMSMPOpenRPCSchemaJSON json.RawMessage
+)
+
+func msmpOpenRPCSchema() json.RawMessage {
+	cachedMSMPOpenRPCSchemaOnce.Do(func() {
+		methods := []string{
+			"minecraft:allowlist", "minecraft:allowlist/set", "minecraft:allowlist/add", "minecraft:allowlist/remove", "minecraft:allowlist/clear",
+			"minecraft:bans", "minecraft:bans/set", "minecraft:bans/add", "minecraft:bans/remove", "minecraft:bans/clear",
+			"minecraft:ip_bans", "minecraft:ip_bans/set", "minecraft:ip_bans/add", "minecraft:ip_bans/remove", "minecraft:ip_bans/clear",
+			"minecraft:players", "minecraft:players/kick",
+			"minecraft:operators", "minecraft:operators/set", "minecraft:operators/add", "minecraft:operators/remove", "minecraft:operators/clear",
+			"minecraft:server/status", "minecraft:server/save", "minecraft:server/stop", "minecraft:server/system_message",
+			"minecraft:gamerules", "minecraft:gamerules/update",
+			"minecraft:serversettings/use_allowlist", "minecraft:serversettings/use_allowlist/set",
+			"minecraft:serversettings/max_players", "minecraft:serversettings/max_players/set",
+			"minecraft:serversettings/motd", "minecraft:serversettings/motd/set",
+			"minecraft:serversettings/difficulty", "minecraft:serversettings/difficulty/set",
+		}
+		methodEntries := make([]map[string]string, len(methods))
+		for i, m := range methods {
+			methodEntries[i] = map[string]string{"name": m}
+		}
+		raw, err := json.Marshal(map[string]any{
+			"openrpc": msmpOpenRPCVersion,
+			"info": map[string]string{
+				"title":   "Minecraft Server Management Protocol",
+				"version": "1.21.11",
+			},
+			"methods": methodEntries,
+		})
+		if err == nil {
+			cachedMSMPOpenRPCSchemaJSON = json.RawMessage(raw)
+		}
+	})
+	return cachedMSMPOpenRPCSchemaJSON
 }

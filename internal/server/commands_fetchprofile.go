@@ -101,8 +101,16 @@ func (s *Server) fetchProfileByName(name string) (string, [16]byte, error) {
 }
 
 func (s *Server) fetchProfileByUUID(uuid [16]byte) (string, error) {
-	endpoint := s.sessionServerBase() + "/session/minecraft/profile/" + hex.EncodeToString(uuid[:])
-	response, err := s.fetchProfileLookup(endpoint)
+	const path = "/session/minecraft/profile/"
+	base := s.sessionServerBase()
+	var hexBuf [32]byte
+	hex.Encode(hexBuf[:], uuid[:])
+	var b strings.Builder
+	b.Grow(len(base) + len(path) + len(hexBuf))
+	b.WriteString(base)
+	b.WriteString(path)
+	b.Write(hexBuf[:])
+	response, err := s.fetchProfileLookup(b.String())
 	if err != nil {
 		return "", err
 	}

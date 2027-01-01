@@ -46,9 +46,10 @@ func (s *Server) Hibernate() (int, error) {
 		return 0, fmt.Errorf("休眠前保存世界失败：%w", err)
 	}
 
+	var worldsBuf [tickDimensionBucketCount]*world.World
 	s.worldMu.RLock()
 	dims := make([]world.Dimension, 0, len(s.worlds))
-	worlds := make([]*world.World, 0, len(s.worlds))
+	worlds := worldsBuf[:0]
 	for dim, w := range s.worlds {
 		if w != nil {
 			dims = append(dims, dim)

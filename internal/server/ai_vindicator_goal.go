@@ -116,6 +116,9 @@ func (s *Server) johnnyPreyLocked(m *mob) *mob {
 			continue
 		}
 		dx, dz := other.X-m.X, other.Z-m.Z
+		if math.Abs(dx) > bestDistance || math.Abs(dz) > bestDistance {
+			continue
+		}
 		distance := math.Hypot(dx, dz)
 		if distance > bestDistance {
 			continue

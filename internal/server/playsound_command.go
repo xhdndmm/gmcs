@@ -62,7 +62,8 @@ func (s *Server) handlePlaySoundCommand(executor *session, source commandSource,
 		}
 	}
 
-	targets := []*session{executor}
+	var singleTarget [1]*session
+	var targets []*session
 	if index < len(fields) && !isNumericArgument(fields[index]) && !isCoordinateArgument(fields[index]) {
 		resolved, err := s.resolveCommandTargetsFrom(executor, source, fields[index])
 		if err != nil {
@@ -75,16 +76,21 @@ func (s *Server) handlePlaySoundCommand(executor *session, source commandSource,
 		}
 		targets = resolved
 		index++
+	} else {
+		singleTarget[0] = executor
+		targets = singleTarget[:]
 	}
 
-	var position *[3]float64
+	var posBuf [3]float64
+	hasPos := false
 	if len(fields)-index >= 3 {
 		x, y, z, err := parseCommandPositionFrom(source, fields[index], fields[index+1], fields[index+2])
 		if err != nil {
 			executor.tryWrite(protocol.EncodeSystemChat("坐标无效：" + err.Error()))
 			return
 		}
-		position = &[3]float64{x, y, z}
+		posBuf = [3]float64{x, y, z}
+		hasPos = true
 		index += 3
 	}
 
@@ -100,8 +106,8 @@ func (s *Server) handlePlaySoundCommand(executor *session, source commandSource,
 		}
 		px, py, pz, _, _ := target.playerPosition()
 		sx, sy, sz := px, py, pz
-		if position != nil {
-			sx, sy, sz = position[0], position[1], position[2]
+		if hasPos {
+			sx, sy, sz = posBuf[0], posBuf[1], posBuf[2]
 		}
 		playX, playY, playZ, playVolume, ok := resolvePlaySoundForTarget(px, py, pz, sx, sy, sz, volume, minVolume)
 		if !ok {
@@ -132,7 +138,7 @@ func parsePlaySoundLevels(fields []string) (float32, float32, float32, error) {
 	if len(fields) > 3 {
 		return 0, 0, 0, fmt.Errorf("用法：/playsound <声音> [source] [目标] [x y z] [音量] [音高] [最小音量]")
 	}
-	values := []float32{1, 1, 0}
+	values := [3]float32{1, 1, 0}
 	for i, text := range fields {
 		value, err := strconv.ParseFloat(text, 32)
 		if err != nil || !isFiniteFloat64(value) || value < 0 {

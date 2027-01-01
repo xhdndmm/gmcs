@@ -6,6 +6,7 @@ package server
 
 import (
 	"math"
+	"sync"
 
 	"gmcs/internal/registry"
 )
@@ -21,6 +22,18 @@ import (
 // 自饮药水状态机 `tickWitchDrinking` 仍在共享 pre-AI 运行，以保留 NoAI
 // 女巫也会饮用/结束饮用的既有行为与 24-bit nextFloat 消费顺序；Brain 只
 // 接管远程/后退/游荡与公共尾部。
+
+var (
+	witchSplashPotionOnce sync.Once
+	witchSplashPotionID   int32
+)
+
+func cachedSplashPotionItemID() int32 {
+	witchSplashPotionOnce.Do(func() {
+		witchSplashPotionID = splashPotionItemID()
+	})
+	return witchSplashPotionID
+}
 
 func init() {
 	registerBrainMob(mobWitch, &brainSpec{
@@ -58,9 +71,11 @@ func witchFightTick(ctx *aiContext) {
 	stats := ctx.stats
 	px, py, pz, _, _ := nearest.playerPosition()
 	walkSpeed := stats.walkSpeed * witchDrinkSpeedScale(m)
-	clear := attackPathClear(ctx.w, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
+	nearestDist := ctx.senses.nearestDistance
+	needClear := nearestDist <= 10 && (nearestDist >= 3 || walkSpeed > 0)
+	clear := needClear && attackPathClear(ctx.w, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
 	attempted, moved := false, false
-	if clear && ctx.senses.nearestDistance >= 3 && ctx.senses.nearestDistance <= 10 {
+	if clear && nearestDist >= 3 && nearestDist <= 10 {
 		m.Yaw = float32(math.Atan2(-(px-m.X), pz-m.Z) * 180 / math.Pi)
 		if m.ShootCooldown > 0 {
 			m.ShootCooldown--
@@ -75,7 +90,7 @@ func witchFightTick(ctx *aiContext) {
 				if distance > 1e-3 {
 					const speed = 0.5
 					target := aiWitchAttackTarget{
-						health: targetHealth, distance: ctx.senses.nearestDistance,
+						health: targetHealth, distance: nearestDist,
 						hasPoison:   nearest.hasEffect(registry.MobEffectPoison),
 						hasSlowness: nearest.hasEffect(registry.MobEffectSlowness),
 						hasWeakness: nearest.hasEffect(registry.MobEffectWeakness),
@@ -88,12 +103,12 @@ func witchFightTick(ctx *aiContext) {
 					ctx.q.potions = append(ctx.q.potions, pendingPotion{
 						dim: m.Dim, x: m.X + dx/distance, y: m.Y + mobEyeHeight, z: m.Z + dz/distance,
 						vx: dx / distance * speed, vy: dy / distance * speed, vz: dz / distance * speed,
-						potionID: aiWitchAttackPotion(target, weaknessRoll), itemID: splashPotionItemID(),
+						potionID: aiWitchAttackPotion(target, weaknessRoll), itemID: cachedSplashPotionItemID(),
 					})
 				}
 			}
 		}
-	} else if walkSpeed > 0 && clear && ctx.senses.nearestDistance < 3 {
+	} else if walkSpeed > 0 && clear && nearestDist < 3 {
 		attempted = true
 		moved = ctx.s.moveMobAway(ctx.w, m, px, pz, walkSpeed)
 	} else if walkSpeed > 0 {

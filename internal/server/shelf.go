@@ -103,18 +103,30 @@ func isShelfBlockName(name string) bool {
 
 // isShelfState 报告方块状态是否为架子。
 func isShelfState(state uint16) bool {
-	_, ok := shelfStateOf(state)
-	return ok
+	if state == world.AirBlock {
+		return false
+	}
+	t := shelfStateTable()
+	if !t.ok || state < t.minState || state > t.maxState {
+		return false
+	}
+	return t.valid[state-t.minState]
 }
 
 // shelfSideChainOrdinal 返回 side_chain 取值的序号；未知取值返回 false。
 func shelfSideChainOrdinal(chain string) (int, bool) {
-	for index, value := range shelfSideChains {
-		if value == chain {
-			return index, true
-		}
+	switch chain {
+	case "unconnected":
+		return 0, true
+	case "right":
+		return 1, true
+	case "center":
+		return 2, true
+	case "left":
+		return 3, true
+	default:
+		return 0, false
 	}
-	return 0, false
 }
 
 // shelfBlockEntity 返回架子方块实体类型 ID。注册表是全局静态数据，因此
@@ -139,12 +151,94 @@ type shelfStateInfo struct {
 	waterlogged bool
 }
 
+type shelfVariantRange struct {
+	base int
+	ok   bool
+}
+
+type shelfStateTableData struct {
+	minState uint16
+	maxState uint16
+	ok       bool
+	byState  []shelfStateInfo
+	valid    []bool
+	variants map[string]shelfVariantRange
+}
+
+var shelfStateTable = sync.OnceValue(func() shelfStateTableData {
+	var data shelfStateTableData
+	data.variants = make(map[string]shelfVariantRange, len(shelfBlockNames))
+	first := true
+	for _, name := range shelfBlockNames {
+		def, ok := registry.BlockStateIDs[name]
+		if !ok {
+			continue
+		}
+		base := int(def) - shelfDefaultOffset
+		if base < 0 {
+			continue
+		}
+		data.variants[name] = shelfVariantRange{base: base, ok: true}
+		minS := uint16(base)
+		maxS := uint16(base + shelfStateCount - 1)
+		if first {
+			data.minState, data.maxState = minS, maxS
+			first = false
+		} else {
+			if minS < data.minState {
+				data.minState = minS
+			}
+			if maxS > data.maxState {
+				data.maxState = maxS
+			}
+		}
+	}
+	if first {
+		return data
+	}
+	size := int(data.maxState-data.minState) + 1
+	data.byState = make([]shelfStateInfo, size)
+	data.valid = make([]bool, size)
+	for _, name := range shelfBlockNames {
+		vr, ok := data.variants[name]
+		if !ok {
+			continue
+		}
+		for offset := 0; offset < shelfStateCount; offset++ {
+			st := uint16(vr.base + offset)
+			resolved, ok := registry.BlockNameByState(st)
+			if !ok || resolved != name {
+				continue
+			}
+			rem := offset
+			facing := horizontalFacings[rem/shelfFacingStride]
+			rem %= shelfFacingStride
+			powered := rem/shelfPoweredStride == 0
+			rem %= shelfPoweredStride
+			sideChain := shelfSideChains[rem/shelfSideChainStride]
+			waterlogged := rem%shelfSideChainStride == 0
+			idx := int(st - data.minState)
+			data.byState[idx] = shelfStateInfo{
+				name:        name,
+				facing:      facing,
+				sideChain:   sideChain,
+				powered:     powered,
+				waterlogged: waterlogged,
+			}
+			data.valid[idx] = true
+		}
+	}
+	data.ok = true
+	return data
+})
+
 // shelfState 按属性返回架子方块状态。blockName 必须是 12 种木质变体之一。
 func shelfState(blockName, facing, sideChain string, powered, waterlogged bool) (uint16, bool) {
-	if !isShelfBlockName(blockName) {
+	t := shelfStateTable()
+	if !t.ok {
 		return 0, false
 	}
-	def, ok := registry.BlockStateIDs[blockName]
+	vr, ok := t.variants[blockName]
 	if !ok {
 		return 0, false
 	}
@@ -156,19 +250,18 @@ func shelfState(blockName, facing, sideChain string, powered, waterlogged bool) 
 	if !ok {
 		return 0, false
 	}
-	offset := int(def) - shelfDefaultOffset + facingOrdinal*shelfFacingStride + chainOrdinal*shelfSideChainStride
+	offset := vr.base + facingOrdinal*shelfFacingStride + chainOrdinal*shelfSideChainStride
 	if !powered {
 		offset += shelfPoweredStride
 	}
 	if !waterlogged {
 		offset++
 	}
-	if offset < 0 {
+	if offset < int(t.minState) || offset > int(t.maxState) {
 		return 0, false
 	}
 	state := uint16(offset)
-	// 校验仍在同一方块的状态范围内（防止注册表变化时越界到相邻方块）。
-	if name, ok := registry.BlockNameByState(state); !ok || name != blockName {
+	if !t.valid[state-t.minState] || t.byState[state-t.minState].name != blockName {
 		return 0, false
 	}
 	return state, true
@@ -176,26 +269,18 @@ func shelfState(blockName, facing, sideChain string, powered, waterlogged bool) 
 
 // shelfStateOf 解码架子方块状态；非架子方块返回 false。
 func shelfStateOf(state uint16) (shelfStateInfo, bool) {
-	name, ok := registry.BlockNameByState(state)
-	if !ok || !isShelfBlockName(name) {
+	if state == world.AirBlock {
 		return shelfStateInfo{}, false
 	}
-	def, ok := registry.BlockStateIDs[name]
-	if !ok {
+	t := shelfStateTable()
+	if !t.ok || state < t.minState || state > t.maxState {
 		return shelfStateInfo{}, false
 	}
-	offset := int(state) - (int(def) - shelfDefaultOffset)
-	if offset < 0 || offset >= shelfStateCount {
+	idx := state - t.minState
+	if !t.valid[idx] {
 		return shelfStateInfo{}, false
 	}
-	info := shelfStateInfo{name: name}
-	info.facing = horizontalFacings[offset/shelfFacingStride]
-	offset %= shelfFacingStride
-	info.powered = offset/shelfPoweredStride == 0
-	offset %= shelfPoweredStride
-	info.sideChain = shelfSideChains[offset/shelfSideChainStride]
-	info.waterlogged = offset%shelfSideChainStride == 0
-	return info, true
+	return t.byState[idx], true
 }
 
 // shelfContents 读取架子的 3 个槽位；方块实体读取失败时返回 false。
@@ -274,7 +359,8 @@ type shelfBlockEntityItemEntry struct {
 // count（TAG_Int）。1.20.2 起网络 NBT 的根 Compound 省略名称；components
 // 省略的含义是物品使用默认数据组件（见文件顶部关于组件近似的说明）。
 func encodeShelfBlockEntityData(typeID int32, pos [3]int, slots *[shelfSlots]item.Stack) []byte {
-	entries := make([]shelfBlockEntityItemEntry, 0, shelfSlots)
+	var entries [shelfSlots]shelfBlockEntityItemEntry
+	entryCount := 0
 	for index, stack := range slots {
 		if stack.IsEmpty() {
 			continue
@@ -283,25 +369,27 @@ func encodeShelfBlockEntityData(typeID int32, pos [3]int, slots *[shelfSlots]ite
 		if !ok {
 			continue
 		}
-		entries = append(entries, shelfBlockEntityItemEntry{slot: index, name: name, count: stack.Count})
+		entries[entryCount] = shelfBlockEntityItemEntry{slot: index, name: name, count: stack.Count}
+		entryCount++
 	}
-	nbt := []byte{nbtTagCompound}
-	nbt = appendNBTFieldString(nbt, "id", shelfBlockEntityName)
-	nbt = append(nbt, nbtTagList)
-	nbt = appendNBTName(nbt, "Items")
-	nbt = append(nbt, nbtTagCompound)
-	nbt = appendInt32(nbt, int32(len(entries)))
-	for _, entry := range entries {
-		nbt = appendNBTFieldByte(nbt, "Slot", byte(entry.slot))
-		nbt = appendNBTFieldString(nbt, "id", entry.name)
-		nbt = appendNBTFieldInt(nbt, "count", entry.count)
-		nbt = append(nbt, nbtTagEnd)
-	}
-	nbt = append(nbt, nbtTagEnd)
-	packet := protocol.AppendVarInt(nil, int32(protocol.PlayPacketIDBlockEntityData))
+	packet := make([]byte, 0, 64+entryCount*40)
+	packet = protocol.AppendVarInt(packet, int32(protocol.PlayPacketIDBlockEntityData))
 	packet = protocol.AppendInt64(packet, protocol.PackPosition(pos[0], pos[1], pos[2]))
 	packet = protocol.AppendVarInt(packet, typeID)
-	return append(packet, nbt...)
+	packet = append(packet, nbtTagCompound)
+	packet = appendNBTFieldString(packet, "id", shelfBlockEntityName)
+	packet = append(packet, nbtTagList)
+	packet = appendNBTName(packet, "Items")
+	packet = append(packet, nbtTagCompound)
+	packet = appendInt32(packet, int32(entryCount))
+	for i := 0; i < entryCount; i++ {
+		entry := entries[i]
+		packet = appendNBTFieldByte(packet, "Slot", byte(entry.slot))
+		packet = appendNBTFieldString(packet, "id", entry.name)
+		packet = appendNBTFieldInt(packet, "count", entry.count)
+		packet = append(packet, nbtTagEnd)
+	}
+	return append(packet, nbtTagEnd)
 }
 
 // shelfConnectsAt 报告某位置是否是与 facing 同朝向的架子。

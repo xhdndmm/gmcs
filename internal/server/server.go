@@ -436,6 +436,7 @@ type Server struct {
 	lightResendMu    sync.Mutex
 	lightResendQueue []lightResendEntry
 	lightResendSet   map[lightResendEntry]struct{}
+	lightResendCount atomic.Int32
 	// tickScratch 是 tick 热路径复用的临时切片（由单线程 tick 驱动填充，
 	// 见 tickScratch 的说明）。
 	tickScratch tickScratch
@@ -698,12 +699,23 @@ func (s *Server) autosaveLoop(ctx context.Context, interval time.Duration) {
 			if s.savesOff.Load() {
 				continue
 			}
-			s.worldMu.Lock()
-			worlds := make([]*world.World, 0, len(s.worlds))
-			for _, gameWorld := range s.worlds {
-				worlds = append(worlds, gameWorld)
+			var worldsBuf [tickDimensionBucketCount]*world.World
+			worlds := worldsBuf[:0]
+			if cache := s.worldsCache.Load(); cache != nil {
+				for _, gameWorld := range cache {
+					if gameWorld != nil {
+						worlds = append(worlds, gameWorld)
+					}
+				}
+			} else {
+				s.worldMu.RLock()
+				for _, gameWorld := range s.worlds {
+					if gameWorld != nil {
+						worlds = append(worlds, gameWorld)
+					}
+				}
+				s.worldMu.RUnlock()
 			}
-			s.worldMu.Unlock()
 			// 区块保存异步入队 + 写合并：不阻塞自动保存循环继续写
 			// level.dat/地图/命令状态，多次周期保存/短期修改由 World 的
 			// async worker 合并为同区域一次写盘；/save-all 与 Close 仍走

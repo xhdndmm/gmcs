@@ -6,6 +6,7 @@ package server
 
 import (
 	"strings"
+	"sync"
 
 	"gmcs/internal/config"
 	"gmcs/internal/item"
@@ -17,6 +18,34 @@ import (
 // 铜氧化/打蜡方块交互：蜜脾打蜡、斧头除蜡/刮氧化层。
 // 随机氧化见 copper_oxidation.go；这里处理玩家可主动控制的转换。
 
+var copperScrapePairs = [3][2]string{
+	{"minecraft:oxidized_", "minecraft:weathered_"},
+	{"minecraft:weathered_", "minecraft:exposed_"},
+	{"minecraft:exposed_", "minecraft:"},
+}
+
+var copperSoundIDs = sync.OnceValue(func() struct {
+	waxOnID  int32
+	waxOnOK  bool
+	waxOffID int32
+	waxOffOK bool
+	scrapeID int32
+	scrapeOK bool
+} {
+	var out struct {
+		waxOnID  int32
+		waxOnOK  bool
+		waxOffID int32
+		waxOffOK bool
+		scrapeID int32
+		scrapeOK bool
+	}
+	out.waxOnID, out.waxOnOK = registry.StaticEntryID("minecraft:sound_event", "minecraft:item.honeycomb.wax_on")
+	out.waxOffID, out.waxOffOK = registry.StaticEntryID("minecraft:sound_event", "minecraft:item.axe.wax_off")
+	out.scrapeID, out.scrapeOK = registry.StaticEntryID("minecraft:sound_event", "minecraft:item.axe.scrape")
+	return out
+})
+
 func copperNameWithoutWax(name string) string {
 	if strings.HasPrefix(name, "minecraft:waxed_") {
 		return "minecraft:" + strings.TrimPrefix(name, "minecraft:waxed_")
@@ -26,11 +55,7 @@ func copperNameWithoutWax(name string) string {
 
 func copperScrapeName(name string) (string, bool) {
 	base := copperNameWithoutWax(name)
-	for _, pair := range [][2]string{
-		{"minecraft:oxidized_", "minecraft:weathered_"},
-		{"minecraft:weathered_", "minecraft:exposed_"},
-		{"minecraft:exposed_", "minecraft:"},
-	} {
+	for _, pair := range copperScrapePairs {
 		if strings.HasPrefix(base, pair[0]) {
 			remainder := strings.TrimPrefix(base, pair[0])
 			if pair[1] == "minecraft:" && remainder == "copper" {
@@ -65,11 +90,13 @@ func (s *Server) setCopperState(w *world.World, dim world.Dimension, x, y, z int
 
 // tryUseCopper 处理铜方块上的蜜脾/斧头交互。返回 true 表示已消费交互。
 func (s *Server) tryUseCopper(player *session, w *world.World, dim world.Dimension, use protocol.UseItemOn, state uint16) bool {
+	if state == world.AirBlock {
+		return false
+	}
 	name, ok := s.blockNameOf(state)
 	if !ok || (!strings.Contains(name, "copper") && !strings.Contains(name, "lightning_rod")) {
 		return false
 	}
-	_, props, _ := registry.StateProps(state)
 	slot := player.selectedHotbarSlot()
 	held := player.inventory.Get(slot)
 	heldName, _ := registry.ItemName(held.ItemID)
@@ -78,6 +105,7 @@ func (s *Server) tryUseCopper(player *session, w *world.World, dim world.Dimensi
 		if strings.HasPrefix(name, "minecraft:waxed_") {
 			return false
 		}
+		_, props, _ := registry.StateProps(state)
 		target := "minecraft:waxed_" + strings.TrimPrefix(name, "minecraft:")
 		if !s.setCopperState(w, dim, use.X, use.Y, use.Z, target, props) {
 			return false
@@ -90,7 +118,10 @@ func (s *Server) tryUseCopper(player *session, w *world.World, dim world.Dimensi
 			player.inventory.Set(slot, held)
 			player.syncInventorySlot(slot)
 		}
-		s.playCopperSound(dim, use, "minecraft:item.honeycomb.wax_on")
+		sounds := copperSoundIDs()
+		if sounds.waxOnOK {
+			s.playSoundAt(dim, float64(use.X)+0.5, float64(use.Y)+0.5, float64(use.Z)+0.5, sounds.waxOnID)
+		}
 		return true
 	}
 	if heldName == "minecraft:wooden_axe" || heldName == "minecraft:stone_axe" ||
@@ -98,17 +129,20 @@ func (s *Server) tryUseCopper(player *session, w *world.World, dim world.Dimensi
 		heldName == "minecraft:diamond_axe" || heldName == "minecraft:netherite_axe" ||
 		heldName == "minecraft:copper_axe" {
 		target := ""
-		sound := ""
+		sounds := copperSoundIDs()
+		var soundID int32
+		var hasSound bool
 		if strings.HasPrefix(name, "minecraft:waxed_") {
 			target = copperNameWithoutWax(name)
-			sound = "minecraft:item.axe.wax_off"
+			soundID, hasSound = sounds.waxOffID, sounds.waxOffOK
 		} else if scraped, ok := copperScrapeName(name); ok {
 			target = scraped
-			sound = "minecraft:item.axe.scrape"
+			soundID, hasSound = sounds.scrapeID, sounds.scrapeOK
 		}
 		if target == "" {
 			return false
 		}
+		_, props, _ := registry.StateProps(state)
 		if !s.setCopperState(w, dim, use.X, use.Y, use.Z, target, props) {
 			return false
 		}
@@ -116,7 +150,9 @@ func (s *Server) tryUseCopper(player *session, w *world.World, dim world.Dimensi
 			player.damageInventoryItem(slot, 1)
 			player.syncInventorySlot(slot)
 		}
-		s.playCopperSound(dim, use, sound)
+		if hasSound {
+			s.playSoundAt(dim, float64(use.X)+0.5, float64(use.Y)+0.5, float64(use.Z)+0.5, soundID)
+		}
 		return true
 	}
 	return false
