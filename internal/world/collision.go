@@ -89,6 +89,9 @@ const collisionColumnMaxSpan = 32
 // 不在内存中时返回 false，调用方回退到 BlockAt 的逐格查询以保持原有
 // “按需加载区块”语义。
 func (w *World) collisionColumn(buf []uint16, x, y1, y2, z int) ([]uint16, bool) {
+	if w == nil {
+		return nil, false
+	}
 	span := y2 - y1 + 1
 	if span <= 0 || span > len(buf) {
 		return nil, false
@@ -147,7 +150,7 @@ func (w *World) Collides(b Box) bool {
 			chunk.mu.RLock()
 			for si := s1; si <= s2; si++ {
 				sec := chunk.sections[si]
-				if sec == nil || sec.storage.allAir() {
+				if sec == nil || sec.storage.allAir() || !sec.storage.validLayout() {
 					continue
 				}
 				st := &sec.storage
@@ -312,7 +315,7 @@ func (w *World) ClipMove(b Box, axis int, delta float64) float64 {
 			chunk.mu.RLock()
 			for si := s1; si <= s2; si++ {
 				sec := chunk.sections[si]
-				if sec == nil || sec.storage.allAir() {
+				if sec == nil || sec.storage.allAir() || !sec.storage.validLayout() {
 					continue
 				}
 				st := &sec.storage
@@ -654,6 +657,9 @@ func (w *World) CollectLoadedFluids(x0, y0, z0, x1, y1, z1 int, wantMask registr
 
 // sectionMayContainKind 报告段调色板中是否可能含有满足 wantMask 的方块状态。
 func sectionMayContainKind(st *sectionStorage, wantMask registry.StateKind) bool {
+	if !st.validLayout() {
+		return false
+	}
 	switch {
 	case st.bits == 0:
 		return st.uniform != AirBlock && registry.StateKindOf(st.uniform)&wantMask != 0
@@ -670,6 +676,9 @@ func sectionMayContainKind(st *sectionStorage, wantMask registry.StateKind) bool
 }
 
 func (st *sectionStorage) mayContainFluidKind(wantMask registry.StateKind) bool {
+	if !st.validLayout() {
+		return false
+	}
 	switch st.bits {
 	case 0:
 		return registry.StateKindOf(st.uniform)&wantMask != 0
@@ -734,7 +743,7 @@ func (w *World) HasLoadedFluid(minX, minY, minZ, maxX, maxY, maxZ int, wantMask 
 			found := false
 			for si := s1; si <= s2 && !found; si++ {
 				sec := chunk.sections[si]
-				if sec == nil || sec.storage.allAir() {
+				if sec == nil || sec.storage.allAir() || !sec.storage.validLayout() {
 					continue
 				}
 				st := &sec.storage

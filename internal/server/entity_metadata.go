@@ -41,6 +41,9 @@ const (
 // 并发约定：sneaking 只由会话读循环写入（与 refreshPlayerPose 读取潜行
 // 状态的既有约定一致），sprinting 通过 stateMu 读取，fireTicks 是原子值。
 func (s *session) playerSharedFlags() byte {
+	if s == nil {
+		return 0
+	}
 	flags := byte(0)
 	if s.fireTicks.Load() > 0 {
 		flags |= entitySharedFlagOnFire
@@ -59,16 +62,25 @@ func (s *session) playerSharedFlags() byte {
 
 // playerSharedFlagsPacket 编码玩家共享 flags 元数据（索引 0、Byte）。
 func playerSharedFlagsPacket(player *session) []byte {
+	if player == nil {
+		return nil
+	}
 	return protocol.EncodeEntityMetadataByte(player.entityID, entityMetadataSharedFlagsIndex, player.playerSharedFlags())
 }
 
 // playerLivingFlagsPacket 编码玩家 living flags 元数据（索引 8、Byte）。
 func playerLivingFlagsPacket(player *session) []byte {
+	if player == nil {
+		return nil
+	}
 	return protocol.EncodeEntityMetadataByte(player.entityID, entityMetadataLivingFlagsIndex, player.livingFlags())
 }
 
 // playerMainHandPacket 编码玩家主手 HumanoidArm 元数据（索引 15、类型 38）。
 func playerMainHandPacket(player *session) []byte {
+	if player == nil {
+		return nil
+	}
 	return protocol.EncodeEntityMetadataHumanoidArm(
 		player.entityID, protocol.EntityMetadataPlayerMainHandIndex, player.mainHandArm())
 }
@@ -77,6 +89,9 @@ func playerMainHandPacket(player *session) []byte {
 // 尚未广播过姿态（刚进入世界）时回退站立。睡眠姿态没有写入 poseState（睡眠
 // 路径直接广播），因此单独按 sleeping 状态覆盖，避免新观察者看到站立姿态。
 func playerCurrentPose(player *session) byte {
+	if player == nil {
+		return playerPoseStanding
+	}
 	if player.isSleeping() {
 		return playerPoseSleeping
 	}
@@ -94,6 +109,9 @@ func playerCurrentPose(player *session) byte {
 // playerSleepingPosPacket 在玩家处于睡眠状态且关联床头格时返回
 // DATA_SLEEPING_POS_ID（索引 14）元数据包；未睡觉时返回 nil。
 func playerSleepingPosPacket(player *session) []byte {
+	if player == nil {
+		return nil
+	}
 	player.stateMu.Lock()
 	asleep := player.sleeping
 	var headPos *[3]int
@@ -110,6 +128,9 @@ func playerSleepingPosPacket(player *session) []byte {
 }
 
 func (s *Server) playerEntityMetadataPackets(player *session) [][]byte {
+	if s == nil || player == nil {
+		return nil
+	}
 	packets := make([][]byte, 0, 6)
 	packets = append(packets,
 		s.playerSkinPacket(player),
@@ -128,6 +149,9 @@ func (s *Server) playerEntityMetadataPackets(player *session) [][]byte {
 // （姿态、共享 flags、living flags）。主手与吸收生命/分数仍由
 // playerBaseMetadataPackets 负责，皮肤层由客户端本地档案提供。
 func playerStateMetadataPackets(player *session) [][]byte {
+	if player == nil {
+		return nil
+	}
 	packets := make([][]byte, 0, 4)
 	packets = append(packets,
 		playerPoseMetadata(player.entityID, playerCurrentPose(player)),
@@ -164,6 +188,9 @@ func (s *Server) syncPlayerSharedFlags(player *session) {
 // 姿态与共享 flags。原版姿态与共享 flags 都由服务端按实体状态立即设置，
 // 不等下一次移动包；否则站定按潜行的玩家在观察者客户端会一直保持站立。
 func (s *Server) syncPlayerInputMetadata(player *session) {
+	if s == nil || player == nil {
+		return
+	}
 	s.refreshPlayerPose(player)
 	s.syncPlayerSharedFlags(player)
 }

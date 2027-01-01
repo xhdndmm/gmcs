@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"runtime/metrics"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -43,13 +44,42 @@ func appendPromCounter(buf []byte, name, help string, val float64) []byte {
 	return appendPromMetric(buf, "counter", name, help, val)
 }
 
+func escapePrometheusLabel(value string) string {
+	if !strings.ContainsAny(value, "\\\"\n\r") {
+		return value
+	}
+	var b strings.Builder
+	b.Grow(len(value) + 8)
+	for i := 0; i < len(value); i++ {
+		switch value[i] {
+		case '\\':
+			b.WriteString("\\\\")
+		case '"':
+			b.WriteString("\\\"")
+		case '\n':
+			b.WriteString("\\n")
+		case '\r':
+			b.WriteString("\\r")
+		default:
+			b.WriteByte(value[i])
+		}
+	}
+	return b.String()
+}
+
 // RenderPrometheusMetrics 将服务器运行时指标与 Go 内存/GC 统计渲染为
 // Prometheus Text Exposition 格式（零外部依赖）。
 func (s *Server) RenderPrometheusMetrics() string {
+	if s == nil {
+		return ""
+	}
 	return string(s.renderPrometheusMetricsBytes())
 }
 
 func (s *Server) renderPrometheusMetricsBytes() []byte {
+	if s == nil {
+		return nil
+	}
 	snap := s.MetricsSnapshot()
 	samples := [4]metrics.Sample{
 		{Name: "/memory/classes/heap/objects:bytes"},
@@ -163,6 +193,7 @@ func (s *Server) renderPrometheusMetricsBytes() []byte {
 func (s *Server) prometheusHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/metrics", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return

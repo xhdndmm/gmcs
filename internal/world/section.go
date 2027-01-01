@@ -74,6 +74,25 @@ type sectionStorage struct {
 	lastIdx uint8
 }
 
+// validLayout 报告存储的位宽、调色板与位流长度是否自洽；损坏的 section
+// 被视为全空气，避免热路径直接索引数据/调色板时越界。
+func (st *sectionStorage) validLayout() bool {
+	if st.bits == 0 {
+		return true
+	}
+	switch st.bits {
+	case 1, 2, 4, 8:
+		if len(st.palette) == 0 || len(st.palette) > 1<<uint(st.bits) {
+			return false
+		}
+		return len(st.data) >= (SectionVolume*int(st.bits)+63)/64
+	case 16:
+		return len(st.data) >= (SectionVolume*16+63)/64
+	default:
+		return false
+	}
+}
+
 // allAir 报告存储是否表示全空气。
 func (st *sectionStorage) allAir() bool {
 	return st.bits == 0 && st.uniform == AirBlock

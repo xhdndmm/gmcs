@@ -109,6 +109,12 @@ func (h *dragonPathHeap) downHeap(start int) {
 }
 
 func (h *dragonPathHeap) insert(node int) {
+	if h == nil || node < 0 || node >= dragonNodeCount || h.size >= dragonNodeCount {
+		return
+	}
+	if h.heapIndex[node] >= 0 {
+		return
+	}
 	h.heap[h.size] = int8(node)
 	h.size++
 	h.upHeap(h.size - 1)
@@ -130,9 +136,15 @@ func (h *dragonPathHeap) pop() int {
 }
 
 func (h *dragonPathHeap) changeCost(node int, cost float32) {
+	if h == nil || node < 0 || node >= dragonNodeCount || !isFiniteFloat32(cost) {
+		return
+	}
+	at := int(h.heapIndex[node])
+	if at < 0 || at >= h.size {
+		return
+	}
 	old := h.cost[node]
 	h.cost[node] = cost
-	at := int(h.heapIndex[node])
 	if cost < old {
 		h.upHeap(at)
 	} else {
@@ -152,7 +164,7 @@ func dragonNodeDistanceF(a, b dragonNode) float32 {
 // PathNode 终点行为）。返回的 Path.Valid 表示是否找到路径。
 func (d *dragonEntity) findDragonPathPoints(from, to int, last *dragonPathPoint, first int) dragonPathState {
 	var out dragonPathState
-	if from < 0 || from >= dragonNodeCount || to < 0 || to >= dragonNodeCount {
+	if d == nil || from < 0 || from >= dragonNodeCount || to < 0 || to >= dragonNodeCount {
 		return out
 	}
 	if first < 0 {

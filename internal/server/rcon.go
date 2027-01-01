@@ -71,7 +71,13 @@ func readRCONPacket(r io.Reader) (rconPacket, error) {
 }
 
 func writeRCONPacket(w io.Writer, pkt rconPacket) error {
+	if w == nil {
+		return fmt.Errorf("rcon writer is nil")
+	}
 	payloadLen := len(pkt.Payload)
+	if payloadLen > rconMaxResponsePayload {
+		return fmt.Errorf("rcon response payload length %d exceeds %d", payloadLen, rconMaxResponsePayload)
+	}
 	pktLen := int32(4 + 4 + payloadLen + 2)
 	totalLen := 4 + int(pktLen)
 	var stackBuf [256]byte

@@ -20,6 +20,12 @@ import (
 
 // playRedstoneSoundAt 在方块位置广播一个方块音效；音效缺失时静默返回。
 func (s *Server) playRedstoneSoundAt(dim world.Dimension, pos [3]int, name string, volume, pitch float32) bool {
+	if s == nil || !isFiniteFloat32(volume) || !isFiniteFloat32(pitch) {
+		return false
+	}
+	if _, ok := world.SectionIndex(pos[1]); !ok {
+		return false
+	}
 	soundID, ok := registry.StaticEntryID("minecraft:sound_event", name)
 	if !ok {
 		return false
@@ -56,7 +62,7 @@ func redstoneButtonSoundName(name string, pressed bool) string {
 // 自身的交互/切换音效。只处理由方块状态差异能明确识别的音效，避免在
 // tick 热路径产生无意义查询。
 func (s *Server) playRedstoneComponentSound(dim world.Dimension, pos [3]int, oldState, newState uint16) {
-	if oldState == newState || oldState == world.AirBlock || newState == world.AirBlock {
+	if s == nil || oldState == newState || oldState == world.AirBlock || newState == world.AirBlock {
 		return
 	}
 	oldName, oldProps, oldOK := registry.StateProps(oldState)
@@ -176,6 +182,9 @@ func bellStateWithPowered(state uint16, powered bool) (uint16, bool) {
 // powered（BellBlock.neighborChanged）。钟不在 BlockPropertyStates 中，
 // 因此直接按状态区间写回而不能复用 setRedstoneBlock。
 func (s *Server) refreshBell(w *world.World, dim world.Dimension, pos [3]int, state uint16) {
+	if s == nil || w == nil {
+		return
+	}
 	powered, ok := bellStatePoweredOf(state)
 	if !ok {
 		return
@@ -198,6 +207,9 @@ func (s *Server) refreshBell(w *world.World, dim world.Dimension, pos [3]int, st
 // ringBellAt 广播钟的摆动方块事件与敲击音效（不含袭击者发光/村庄袭击，
 // 那些由右键 tryUseBell 的玩家路径处理）。
 func (s *Server) ringBellAt(dim world.Dimension, pos [3]int, state uint16) {
+	if s == nil {
+		return
+	}
 	x := float64(pos[0]) + 0.5
 	z := float64(pos[2]) + 0.5
 	if soundID, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:block.bell.use"); ok {

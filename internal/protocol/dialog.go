@@ -111,6 +111,9 @@ func DecodeCustomClickAction(payload []byte) (CustomClickAction, error) {
 		ID:         id,
 		HasPayload: flag == 1,
 	}
+	if !act.HasPayload && offset != len(payload) {
+		return CustomClickAction{}, fmt.Errorf("custom_click_action has %d trailing bytes", len(payload)-offset)
+	}
 	if act.HasPayload {
 		const maxCustomClickPayloadBytes = 64 * 1024
 		rem := payload[offset:]

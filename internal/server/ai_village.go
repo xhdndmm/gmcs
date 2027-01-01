@@ -87,7 +87,7 @@ func (s *Server) tickVillagerGossipLocked(m *mob) (pendingVillageGolemSpawn, boo
 // villageGolemSpawnLocked 检查简化村庄条件并选择一个可站立的生成点。
 // 调用方必须持有 entityMu。
 func (s *Server) villageGolemSpawnLocked(v *mob) (pendingVillageGolemSpawn, bool) {
-	if v == nil || v.Dead || v.Kind != mobVillager {
+	if s == nil || v == nil || v.Dead || v.Kind != mobVillager {
 		return pendingVillageGolemSpawn{}, false
 	}
 	w := s.worldFor(v.Dim)
@@ -166,7 +166,7 @@ func (s *Server) villageGolemSpawnLocked(v *mob) (pendingVillageGolemSpawn, bool
 // villageHasBedAndWorkstationLocked 在村民周围 10 格 AABB 内查找床与工作站。
 // 调用方必须持有 entityMu。
 func (s *Server) villageHasBedAndWorkstationLocked(w *world.World, v *mob) bool {
-	if w == nil || v == nil {
+	if s == nil || w == nil || v == nil {
 		return false
 	}
 	flags := getAIStateFlags()
@@ -202,7 +202,9 @@ func (s *Server) villageHasBedAndWorkstationLocked(w *world.World, v *mob) bool 
 // mobWithinVillageBox 报告 a 是否位于 b 周围 range 格的立方 AABB 内
 // （原版 Village.spawnGolemIfNeeded 使用 inflate(10,10,10)）。
 func mobWithinVillageBox(a, b *mob, rangeBlocks float64) bool {
-	if a == nil || b == nil {
+	if a == nil || b == nil || rangeBlocks < 0 ||
+		!isFiniteFloat64(a.X) || !isFiniteFloat64(a.Y) || !isFiniteFloat64(a.Z) ||
+		!isFiniteFloat64(b.X) || !isFiniteFloat64(b.Y) || !isFiniteFloat64(b.Z) {
 		return false
 	}
 	return math.Abs(a.X-b.X) <= rangeBlocks &&
@@ -267,7 +269,7 @@ func villagerSchedulePhaseFor(dayTime int64) villagerSchedulePhase {
 
 // findVillagerBedLocked 在村民周围查找最近的床方块。调用方必须持有 entityMu。
 func (s *Server) findVillagerBedLocked(w *world.World, v *mob) ([3]int, bool) {
-	if w == nil || v == nil {
+	if s == nil || w == nil || v == nil {
 		return [3]int{}, false
 	}
 	flags := getAIStateFlags()
@@ -298,7 +300,7 @@ func (s *Server) findVillagerBedLocked(w *world.World, v *mob) ([3]int, bool) {
 
 // villagerBedAt 报告坐标处是否仍是床；用于目标失效后重新扫描。
 func (s *Server) villagerBedAt(w *world.World, pos [3]int) bool {
-	if w == nil {
+	if s == nil || w == nil {
 		return false
 	}
 	state := w.BlockAtNoLoad(pos[0], pos[1], pos[2])

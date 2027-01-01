@@ -106,6 +106,9 @@ type aiContext struct {
 // resetAIContext 复用 tickScratch 里的上下文。调用方必须持有 entityMu（或
 // 在单线程测试中独占服务器）。
 func (s *Server) resetAIContext(m *mob, w *world.World, targets []mobTargetPlayer, stats mobStats) *aiContext {
+	if s == nil {
+		return nil
+	}
 	ctx := &s.tickScratch.ai
 	*ctx = aiContext{s: s, m: m, w: w, stats: stats, targets: targets}
 	return ctx
@@ -167,7 +170,9 @@ func (c *aiContext) queueLookSync() {
 
 // lookAt 立即转向目标点（LookControl 的简化；后续迁移时再引入平滑/优先级）。
 func (c *aiContext) lookAt(x, y, z float64) {
-	if c == nil || c.m == nil {
+	if c == nil || c.m == nil ||
+		!isFiniteFloat64(x) || !isFiniteFloat64(y) || !isFiniteFloat64(z) ||
+		!isFiniteFloat64(c.m.X) || !isFiniteFloat64(c.m.Y) || !isFiniteFloat64(c.m.Z) {
 		return
 	}
 	dx := x - c.m.X
@@ -181,7 +186,7 @@ func (c *aiContext) lookAt(x, y, z float64) {
 
 // attackPlayer 排队一次近战攻击；实际伤害/击退在 entityMu 解锁后结算。
 func (c *aiContext) attackPlayer(player *session, damage float32) {
-	if c == nil || c.m == nil {
+	if c == nil || c.m == nil || player == nil || !isFiniteFloat32(damage) || damage <= 0 {
 		return
 	}
 	c.q.attacks = append(c.q.attacks, pendingAttack{
@@ -193,7 +198,8 @@ func (c *aiContext) attackPlayer(player *session, damage float32) {
 
 // shootArrow 排队一支箭/投射物；mobID 与维度由上下文自动填充。
 func (c *aiContext) shootArrow(arrow pendingArrow) {
-	if c == nil || c.m == nil {
+	if c == nil || c.m == nil || !isFiniteFloat32(arrow.damage) || arrow.damage <= 0 ||
+		!isFiniteFloat64(arrow.x) || !isFiniteFloat64(arrow.y) || !isFiniteFloat64(arrow.z) {
 		return
 	}
 	arrow.mobID = c.m.ID

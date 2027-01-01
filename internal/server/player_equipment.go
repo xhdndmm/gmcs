@@ -25,17 +25,34 @@ import (
 
 // playerEquipmentStacks 把玩家的 6 个装备槽写入 out（索引即 Set Equipment 槽位编号）。
 func playerEquipmentStacks(player *session, out *[protocol.EquipmentSlotCount]item.Stack) {
-	out[protocol.EquipmentMainHand] = player.inventory.Get(player.selectedHotbarSlot())
-	out[protocol.EquipmentOffHand] = player.inventory.Get(item.SlotOffhand)
-	out[protocol.EquipmentFeet] = player.inventory.Get(item.SlotFeet)
-	out[protocol.EquipmentLegs] = player.inventory.Get(item.SlotLegs)
-	out[protocol.EquipmentChest] = player.inventory.Get(item.SlotChest)
-	out[protocol.EquipmentHead] = player.inventory.Get(item.SlotHead)
+	if player == nil || out == nil {
+		return
+	}
+	sanitize := func(stack item.Stack) item.Stack {
+		if stack.Count <= 0 {
+			return item.Empty()
+		}
+		return stack
+	}
+	slot := player.selectedHotbarSlot()
+	if slot >= item.SlotHotbarStart && slot <= item.SlotHotbarEnd {
+		out[protocol.EquipmentMainHand] = sanitize(player.inventory.Get(slot))
+	} else {
+		out[protocol.EquipmentMainHand] = item.Empty()
+	}
+	out[protocol.EquipmentOffHand] = sanitize(player.inventory.Get(item.SlotOffhand))
+	out[protocol.EquipmentFeet] = sanitize(player.inventory.Get(item.SlotFeet))
+	out[protocol.EquipmentLegs] = sanitize(player.inventory.Get(item.SlotLegs))
+	out[protocol.EquipmentChest] = sanitize(player.inventory.Get(item.SlotChest))
+	out[protocol.EquipmentHead] = sanitize(player.inventory.Get(item.SlotHead))
 }
 
 // encodeEquipmentPacket 把 6 个装备槽编码为 Set Equipment 包（含空槽，
 // 空槽负载为单个 0x00，客户端会清空该槽位）。
 func encodeEquipmentPacket(entityID int32, stacks *[protocol.EquipmentSlotCount]item.Stack) []byte {
+	if stacks == nil {
+		return nil
+	}
 	var entries [protocol.EquipmentSlotCount]protocol.EquipmentSlotEntry
 	var rawBuf [protocol.EquipmentSlotCount * 16]byte
 	var starts, ends [protocol.EquipmentSlotCount]int
@@ -109,6 +126,9 @@ var equipmentSyncedAttributes = [...]attributeID{attrArmor, attrArmorToughness, 
 // 属性系统（gmcs 没有 attack_speed 属性），由 player_combat.go 直接按物品
 // 读取。每个槽位使用固定修饰符 ID，装备刷新时替换而不是累积。
 func equipmentAttributeModifiers(stacks *[protocol.EquipmentSlotCount]item.Stack) []equipmentAttributeModifier {
+	if stacks == nil {
+		return nil
+	}
 	armorMeta := playerArmorModifierMeta()
 	modifiers := make([]equipmentAttributeModifier, 0, len(armorMeta)*2+1)
 	if mainHand := stacks[protocol.EquipmentMainHand]; !mainHand.IsEmpty() {
@@ -163,6 +183,9 @@ func equipmentAttributeModifiers(stacks *[protocol.EquipmentSlotCount]item.Stack
 // refreshEquipmentSnapshot 重算装备快照并在有变化时标记待广播。
 // 必须在会话读循环（会话 goroutine）内调用：物品栏由会话串行访问。
 func (s *session) refreshEquipmentSnapshot() {
+	if s == nil {
+		return
+	}
 	var current [protocol.EquipmentSlotCount]item.Stack
 	playerEquipmentStacks(s, &current)
 	s.stateMu.Lock()
@@ -241,6 +264,9 @@ func (s *Server) tickPlayerEquipment(players []*session) {
 // playerEquipmentPacket 构造玩家当前装备的完整 Set Equipment 包
 // （用于玩家实体出现在其他玩家视野中：进入世界、维度切换、新玩家加入时）。
 func (s *Server) playerEquipmentPacket(player *session) []byte {
+	if s == nil || player == nil {
+		return nil
+	}
 	snapshot := player.equipmentSnapshot()
 	return encodeEquipmentPacket(player.entityID, &snapshot)
 }

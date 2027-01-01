@@ -108,6 +108,9 @@ func endermanCarriedCanSurvive(carried, below uint16) bool {
 // 要求目标位置不被实体占据；gmcs 用整格立方与生物/玩家碰撞盒的重叠判定
 // 近似该检查（跳过末影人自己）。调用方必须持有 entityMu。
 func (s *Server) endermanPlacementClear(m *mob, x, y, z int, players []*session) bool {
+	if s == nil || m == nil {
+		return false
+	}
 	dim := m.Dim
 	box := world.Box{
 		MinX: float64(x), MinY: float64(y), MinZ: float64(z),
@@ -137,7 +140,13 @@ func (s *Server) endermanPlacementClear(m *mob, x, y, z int, players []*session)
 // （含 cave_air/void_air）、下方有顶面满格的支撑、方块自身 canSurvive 成立，
 // 且目标格没有实体碰撞。水/岩浆既不是空气也不是可站立支撑，会被自然拒绝。
 func (s *Server) endermanCanPlaceCarried(w *world.World, m *mob, x, y, z int, players []*session) bool {
-	if w == nil || m == nil || m.CarriedBlock == world.AirBlock {
+	if s == nil || w == nil || m == nil || m.CarriedBlock == world.AirBlock {
+		return false
+	}
+	if _, ok := world.SectionIndex(y); !ok {
+		return false
+	}
+	if _, ok := world.SectionIndex(y - 1); !ok {
 		return false
 	}
 	if !s.isAirState(w.BlockAtNoLoad(x, y, z)) {
@@ -156,7 +165,7 @@ func (s *Server) endermanCanPlaceCarried(w *world.World, m *mob, x, y, z int, pl
 // endermanPlaceCarriedAt 尝试把末影人携带的方块放在指定位置；成功时清除
 // m.CarriedBlock 并返回 true。调用方必须持有 entityMu。
 func (s *Server) endermanPlaceCarriedAt(w *world.World, m *mob, x, y, z int, players []*session) bool {
-	if m == nil || m.Kind != mobEnderman || m.Dead || m.CarriedBlock == 0 {
+	if s == nil || m == nil || m.Kind != mobEnderman || m.Dead || m.CarriedBlock == 0 {
 		return false
 	}
 	if !s.endermanCanPlaceCarried(w, m, x, y, z, players) {
@@ -174,7 +183,8 @@ func (s *Server) endermanPlaceCarriedAt(w *world.World, m *mob, x, y, z int, pla
 // 成功时返回待广播的方块放置；世界已在本函数内更新。调用方必须持有
 // entityMu。
 func (s *Server) endermanLeaveBlockStep(w *world.World, m *mob, roll uint64, players []*session) (pendingEndermanBlockPlace, bool) {
-	if m == nil || m.Kind != mobEnderman || m.CarriedBlock == 0 || m.Dead || w == nil ||
+	if s == nil || m == nil || m.Kind != mobEnderman || m.CarriedBlock == 0 || m.Dead || w == nil ||
+		!isFiniteFloat64(m.X) || !isFiniteFloat64(m.Y) || !isFiniteFloat64(m.Z) ||
 		roll%endermanLeaveChance != 0 || !s.rules.mobGriefing.Load() {
 		return pendingEndermanBlockPlace{}, false
 	}
@@ -203,12 +213,18 @@ func (s *Server) endermanLeaveBlockStep(w *world.World, m *mob, roll uint64, pla
 // 携带方块（原版 EnderManLeaveBlockGoal，见 endermanLeaveBlockStep）。
 // 调用方必须持有 entityMu。
 func (s *Server) tickEndermanLeaveBlockLocked(w *world.World, m *mob, players []*session) (pendingEndermanBlockPlace, bool) {
+	if s == nil {
+		return pendingEndermanBlockPlace{}, false
+	}
 	return s.endermanLeaveBlockStep(w, m, s.nextRandom(), players)
 }
 
 // applyEndermanBlockPlace 在 entityMu 解锁后广播放置后的方块状态与
 // block_place 振动。
 func (s *Server) applyEndermanBlockPlace(place pendingEndermanBlockPlace) {
+	if s == nil {
+		return
+	}
 	w := s.worldFor(place.dim)
 	if w == nil || w.BlockAtNoLoad(place.x, place.y, place.z) != place.state {
 		return

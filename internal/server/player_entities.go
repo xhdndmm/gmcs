@@ -9,6 +9,7 @@ import (
 	"math"
 	"sync"
 
+	"gmcs/internal/config"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
@@ -27,6 +28,9 @@ var packetBufferPool = sync.Pool{New: func() any {
 
 // resolvePlayerEntityType 解析玩家实体类型 ID；失败时禁用玩家实体同步。
 func (s *Server) resolvePlayerEntityType() {
+	if s == nil {
+		return
+	}
 	id, ok := registry.StaticEntryID("minecraft:entity_type", "minecraft:player")
 	if !ok {
 		slog.Warn("缺少玩家实体类型注册表项，玩家实体同步已禁用")
@@ -38,13 +42,22 @@ func (s *Server) resolvePlayerEntityType() {
 
 // playerSpawnPacket 构造把玩家加入世界所需的 Add Entity 包。
 func (s *Server) playerSpawnPacket(player *session) []byte {
+	if s == nil || player == nil {
+		return nil
+	}
 	x, y, z, yaw, pitch := player.playerPosition()
+	if !finitePose(x, y, z, yaw, pitch) {
+		return nil
+	}
 	return protocol.EncodeAddEntity(player.entityID, player.uuid, s.playerTypeID, x, y, z, 0, 0, 0, yaw, pitch)
 }
 
 // playerSkinPacket 构造玩家皮肤层显示掩码的实体元数据
 // （Avatar 基类索引 16，值来自客户端 Client Information）。
 func (s *Server) playerSkinPacket(player *session) []byte {
+	if s == nil || player == nil {
+		return nil
+	}
 	return protocol.EncodeEntityMetadataSkinParts(player.entityID, player.skinParts())
 }
 
@@ -52,6 +65,9 @@ func (s *Server) playerSkinPacket(player *session) []byte {
 // playerMoveBroadcastRange）且已完成进入世界的玩家。
 // 压缩帧惰性构造：附近有多名玩家时才编码一次并共享同一份只读字节。
 func (s *Server) writeToNearbyPlayers(packet []byte, dim world.Dimension, x, z float64, except *session) {
+	if s == nil || !finiteFloat(x) || !finiteFloat(z) {
+		return
+	}
 	players := s.playerSnapshot()
 	if len(players) == 0 || (len(players) == 1 && players[0] == except) {
 		return
@@ -85,10 +101,13 @@ func (s *Server) writeToNearbyPlayers(packet []byte, dim world.Dimension, x, z f
 
 // broadcastPlayerMove 把玩家的位置与朝向同步给同维度附近玩家（会话读循环调用）。
 func (s *Server) broadcastPlayerMove(player *session) {
-	if !s.playerEntitiesEnabled || !player.isJoined() {
+	if s == nil || player == nil || !s.playerEntitiesEnabled || !player.isJoined() {
 		return
 	}
 	x, y, z, yaw, pitch := player.playerPosition()
+	if !finitePose(x, y, z, yaw, pitch) {
+		return
+	}
 	dim := player.dimensionID()
 	buf := packetBufferPool.Get().(*[]byte)
 	movePacket := protocol.AppendEntityPositionSync((*buf)[:0], player.entityID, x, y, z, 0, 0, 0, yaw, pitch, true)
@@ -110,7 +129,7 @@ func (s *Server) broadcastPlayerMove(player *session) {
 // hand 是 InteractionHand（0 主手、1 副手）：原版 Animate 包的动画编号
 // 0 = 挥主手、3 = 挥副手，副手必须发 3，否则其他客户端会看到主手动作。
 func (s *Server) broadcastSwing(player *session, hand int) {
-	if !s.playerEntitiesEnabled || !player.isJoined() {
+	if s == nil || player == nil || !s.playerEntitiesEnabled || !player.isJoined() || (hand != 0 && hand != 1) {
 		return
 	}
 	animation := uint8(0)
@@ -118,12 +137,15 @@ func (s *Server) broadcastSwing(player *session, hand int) {
 		animation = 3
 	}
 	x, _, z, _, _ := player.playerPosition()
+	if !finiteFloat(x) || !finiteFloat(z) {
+		return
+	}
 	s.writeToNearbyPlayers(protocol.EncodeAnimate(player.entityID, animation), player.dimensionID(), x, z, player)
 }
 
 // broadcastPlayerRemove 通知同维度的其他玩家移除该玩家实体。
 func (s *Server) broadcastPlayerRemove(player *session) {
-	if !s.playerEntitiesEnabled {
+	if s == nil || player == nil || !s.playerEntitiesEnabled {
 		return
 	}
 	s.broadcastPlayerRemoveFrom(player, player.dimensionID())
@@ -132,7 +154,7 @@ func (s *Server) broadcastPlayerRemove(player *session) {
 // broadcastPlayerRemoveFrom 通知指定维度中的其他玩家移除该玩家实体
 // （维度切换时用于从旧维度隐藏实体）。
 func (s *Server) broadcastPlayerRemoveFrom(player *session, dim world.Dimension) {
-	if !s.playerEntitiesEnabled {
+	if s == nil || player == nil || !s.playerEntitiesEnabled {
 		return
 	}
 	players := s.playerSnapshot()
@@ -152,7 +174,9 @@ func (s *Server) broadcastPlayerRemoveFrom(player *session, dim world.Dimension)
 
 // handlePlayerAttack 处理玩家攻击玩家：距离与视线校验后结算伤害。
 func (s *Server) handlePlayerAttack(attacker *session, targetID int32, px, py, pz float64) {
-	if !s.playerEntitiesEnabled {
+	if s == nil || attacker == nil || !s.playerEntitiesEnabled || !attacker.isJoined() ||
+		attacker.isDead() || attacker.gameModeID() == uint8(config.GameModeSpectator) ||
+		!finitePosition(px, py, pz) {
 		return
 	}
 	var target *session

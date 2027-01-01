@@ -7,6 +7,7 @@ package protocol
 import (
 	"crypto/cipher"
 	"crypto/sha1"
+	"crypto/subtle"
 	"encoding/hex"
 	"fmt"
 	"io"
@@ -25,6 +26,8 @@ func EncodeEncryptionRequest(serverID string, publicKey, verifyToken []byte, sho
 
 // ParseEncryptionResponse 解析 Encryption Response（官名 key）：
 // 共享密钥与验证令牌（均由客户端用服务器公钥加密）。
+const maxEncryptedFieldSize = 256
+
 func ParseEncryptionResponse(packet []byte) (sharedSecret, verifyToken []byte, err error) {
 	packetID, offset, err := DecodeVarInt(packet)
 	if err != nil || packetID != LoginServerboundPacketIDEncryptionResponse {
@@ -34,11 +37,28 @@ func ParseEncryptionResponse(packet []byte) (sharedSecret, verifyToken []byte, e
 	if err != nil {
 		return nil, nil, err
 	}
-	verifyToken, _, err = readByteArrayAt(packet, offset)
+	if len(sharedSecret) == 0 || len(sharedSecret) > maxEncryptedFieldSize {
+		return nil, nil, fmt.Errorf("encryption response shared secret length %d out of range", len(sharedSecret))
+	}
+	verifyToken, offset, err = readByteArrayAt(packet, offset)
 	if err != nil {
 		return nil, nil, err
 	}
+	if len(verifyToken) == 0 || len(verifyToken) > maxEncryptedFieldSize {
+		return nil, nil, fmt.Errorf("encryption response verify token length %d out of range", len(verifyToken))
+	}
+	if offset != len(packet) {
+		return nil, nil, fmt.Errorf("encryption response packet has %d trailing bytes", len(packet)-offset)
+	}
 	return sharedSecret, verifyToken, nil
+}
+
+// VerifyTokenEqual 以常量时间比较两个非空验证令牌。
+func VerifyTokenEqual(a, b []byte) bool {
+	if len(a) == 0 || len(a) != len(b) {
+		return false
+	}
+	return subtle.ConstantTimeCompare(a, b) == 1
 }
 
 // ServerHash 计算原版会话服务器使用的 serverId 哈希：
@@ -103,6 +123,9 @@ func NewCFB8Decrypter(block cipher.Block, iv []byte) cipher.Stream {
 }
 
 func newCFB8(block cipher.Block, iv []byte, decrypt bool) *cfb8 {
+	if block == nil {
+		panic("protocol: CFB8 block must not be nil")
+	}
 	if len(iv) != block.BlockSize() {
 		panic("protocol: CFB8 IV length must equal block size")
 	}
@@ -189,6 +212,9 @@ func NewStreamReader(r io.Reader, stream cipher.Stream) *StreamReader {
 }
 
 func (s *StreamReader) Read(p []byte) (int, error) {
+	if s == nil || s.r == nil || s.stream == nil {
+		return 0, fmt.Errorf("protocol: uninitialized StreamReader")
+	}
 	n, err := s.r.Read(p)
 	if n > 0 {
 		s.stream.XORKeyStream(p[:n], p[:n])
@@ -212,6 +238,9 @@ func NewStreamWriter(w io.Writer, stream cipher.Stream) *StreamWriter {
 }
 
 func (s *StreamWriter) Write(p []byte) (int, error) {
+	if s == nil || s.w == nil || s.stream == nil {
+		return 0, fmt.Errorf("protocol: uninitialized StreamWriter")
+	}
 	if len(p) == 0 {
 		return 0, nil
 	}
@@ -242,6 +271,9 @@ func appendByteArray(dst, value []byte) []byte {
 
 // readByteArrayAt 读取 VarInt 长度前缀的字节数组。
 func readByteArrayAt(data []byte, offset int) ([]byte, int, error) {
+	if offset < 0 || offset > len(data) {
+		return nil, offset, fmt.Errorf("byte array offset out of range")
+	}
 	length, size, err := DecodeVarInt(data[offset:])
 	if err != nil {
 		return nil, offset, err

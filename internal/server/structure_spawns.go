@@ -26,6 +26,7 @@ import (
 // 判定；测试平坦世界不支持结构查询时，要塞/神殿回退到特征方块识别。
 // 结构包围盒查询按区块内 4×4 采样点近似，缓存见 structureSpawnSiteAt。
 const (
+	maxStructureSpawnCount           = 64
 	structureSpawnSiteCacheLimit     = 4096
 	netherFortressBrickName          = "minecraft:nether_bricks"
 	netherFortressFenceName          = "minecraft:nether_brick_fence"
@@ -139,6 +140,9 @@ func structureSpawnSiteInChunk(w *world.World, dim world.Dimension, chunkX, chun
 // structureSpawnSiteInChunkFallback 是按特征方块识别（仅测试平坦世界/旧
 // 生成器回退路径）：下界要塞与海底神殿。
 func structureSpawnSiteInChunkFallback(w *world.World, dim world.Dimension, chunkX, chunkZ int) (structureSpawnSite, bool) {
+	if w == nil {
+		return structureSpawnSite{}, false
+	}
 	switch dim {
 	case world.DimensionNether:
 		if len(w.ChunkBlockStatePositions(chunkX, chunkZ, isNetherFortressSpawnBlock)) > 0 {
@@ -172,6 +176,9 @@ var (
 
 // structureSpawnSiteInChunkExact 按区块级结构片段包围盒查询官方结构。
 func structureSpawnSiteInChunkExact(w *world.World, dim world.Dimension, chunkX, chunkZ int) (structureSpawnSite, bool) {
+	if w == nil {
+		return structureSpawnSite{}, false
+	}
 	var queries []structureSpawnQuery
 	switch dim {
 	case world.DimensionOverworld:
@@ -251,6 +258,9 @@ func isOceanMonumentSpawnBlock(state uint16) bool {
 // structureSpawnSiteAt 返回区块 (chunkX, chunkZ) 的结构刷怪点（带缓存）。
 // 区块未加载时不缓存结果：加载后才会得到真实扫描结果。
 func (s *Server) structureSpawnSiteAt(dim world.Dimension, chunkX, chunkZ int) (structureSpawnSite, bool) {
+	if s == nil {
+		return structureSpawnSite{}, false
+	}
 	key := structureSpawnKey{dim: dim, x: chunkX, z: chunkZ}
 	s.structureSpawnMu.Lock()
 	if entry, ok := s.structureSpawnCache[key]; ok {
@@ -323,8 +333,17 @@ func (s *Server) pickStructureSpawnKind(site structureSpawnSite) (mobKind, bool)
 
 // rollStructureSpawnCount 返回条目的一次生成数量（原版 minCount..maxCount 闭区间）。
 func (s *Server) rollStructureSpawnCount(entry structureSpawnEntry) int {
+	if s == nil {
+		return 0
+	}
 	minCount := max(entry.minCount, 1)
+	if minCount > maxStructureSpawnCount {
+		minCount = maxStructureSpawnCount
+	}
 	maxCount := max(entry.maxCount, minCount)
+	if maxCount > maxStructureSpawnCount {
+		maxCount = maxStructureSpawnCount
+	}
 	if maxCount == minCount {
 		return minCount
 	}

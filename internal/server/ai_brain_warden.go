@@ -7,6 +7,7 @@ package server
 import (
 	"math"
 
+	"gmcs/internal/config"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 )
@@ -26,8 +27,11 @@ const (
 )
 
 func (s *Server) setWardenPose(ctx *aiContext, pose int32) {
+	if s == nil || ctx == nil || ctx.m == nil {
+		return
+	}
 	m := ctx.m
-	if m == nil || m.WardenPose == pose {
+	if m.WardenPose == pose {
 		return
 	}
 	m.WardenPose = pose
@@ -71,16 +75,23 @@ func wardenBrainTarget(ctx *aiContext) (*session, float64) {
 	if ctx == nil {
 		return nil, 0
 	}
-	if ctx.senses.nearest != nil && ctx.senses.nearestDistance <= ctx.stats.followRange {
+	candidate := func(player *session, distance float64) bool {
+		if player == nil || player.isDead() ||
+			player.gameModeID() == uint8(config.GameModeSpectator) {
+			return false
+		}
+		return isFiniteFloat64(distance) && distance >= 0
+	}
+	if candidate(ctx.senses.nearest, ctx.senses.nearestDistance) && ctx.senses.nearestDistance <= ctx.stats.followRange {
 		return ctx.senses.nearest, ctx.senses.nearestDistance
 	}
-	if ctx.senses.attackerPlayer != nil && ctx.senses.attackerDistance <= ctx.stats.followRange {
+	if candidate(ctx.senses.attackerPlayer, ctx.senses.attackerDistance) && ctx.senses.attackerDistance <= ctx.stats.followRange {
 		return ctx.senses.attackerPlayer, ctx.senses.attackerDistance
 	}
-	if ctx.senses.retained != nil && ctx.senses.retainedDistance <= ctx.stats.followRange {
+	if candidate(ctx.senses.retained, ctx.senses.retainedDistance) && ctx.senses.retainedDistance <= ctx.stats.followRange {
 		return ctx.senses.retained, ctx.senses.retainedDistance
 	}
-	if ctx.senses.nearest != nil {
+	if candidate(ctx.senses.nearest, ctx.senses.nearestDistance) {
 		return ctx.senses.nearest, ctx.senses.nearestDistance
 	}
 	return nil, 0

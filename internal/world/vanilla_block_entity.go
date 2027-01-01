@@ -5,6 +5,7 @@
 package world
 
 import (
+	"math"
 	"strings"
 	"sync"
 
@@ -51,6 +52,16 @@ func lookupBlockEntityTypeID(name string) (int32, bool) {
 	}
 }
 
+func clampGeneratedInt32(v int) int32 {
+	if v > math.MaxInt32 {
+		return math.MaxInt32
+	}
+	if v < math.MinInt32 {
+		return math.MinInt32
+	}
+	return int32(v)
+}
+
 // BlockEntityFromVanilla 把原版生成/模板结果中的方块实体转换为服务器
 // 世界存储格式。未知方块实体类型返回 false，由调用方决定忽略还是报错。
 func BlockEntityFromVanilla(entity vanilla.GeneratedBlockEntity) (BlockEntity, bool) {
@@ -62,9 +73,9 @@ func BlockEntityFromVanilla(entity vanilla.GeneratedBlockEntity) (BlockEntity, b
 		TypeID:            typeID,
 		LootTable:         entity.LootTable,
 		SpawnerEntity:     entity.SpawnerEntity,
-		SpawnerDelay:      int32(entity.SpawnerDelay),
-		SpawnerMinDelay:   int32(entity.SpawnerMinDelay),
-		SpawnerMaxDelay:   int32(entity.SpawnerMaxDelay),
+		SpawnerDelay:      clampGeneratedInt32(entity.SpawnerDelay),
+		SpawnerMinDelay:   clampGeneratedInt32(entity.SpawnerMinDelay),
+		SpawnerMaxDelay:   clampGeneratedInt32(entity.SpawnerMaxDelay),
 		FrontText:         entity.FrontText,
 		BackText:          entity.BackText,
 		SignFrontFiltered: entity.SignFrontFiltered,
@@ -84,28 +95,41 @@ func BlockEntityFromVanilla(entity vanilla.GeneratedBlockEntity) (BlockEntity, b
 			blockEntity.GatewayExact = exact
 		}
 		if exit, ok := generatedInts(entity.Data["exit_portal"]); ok && len(exit) == 3 {
-			blockEntity.GatewayExit = [3]int{exit[0], exit[1], exit[2]}
+			if _, valid := SectionIndex(exit[1]); valid {
+				blockEntity.GatewayExit = [3]int{exit[0], exit[1], exit[2]}
+			}
 		} else if exit, ok := generatedInts(entity.Data["exit"]); ok && len(exit) == 3 {
-			blockEntity.GatewayExit = [3]int{exit[0], exit[1], exit[2]}
+			if _, valid := SectionIndex(exit[1]); valid {
+				blockEntity.GatewayExit = [3]int{exit[0], exit[1], exit[2]}
+			}
 		}
 	}
 	if len(entity.Bees) > 0 {
-		blockEntity.Bees = make([]BeeEntry, len(entity.Bees))
-		for i, bee := range entity.Bees {
+		n := min(len(entity.Bees), maxBlockEntityBees)
+		blockEntity.Bees = make([]BeeEntry, n)
+		for i := 0; i < n; i++ {
+			bee := entity.Bees[i]
 			blockEntity.Bees[i] = BeeEntry{
-				TicksInHive:    int32(bee.TicksInHive),
-				MinTicksInHive: int32(bee.MinTicksInHive),
+				TicksInHive:    clampGeneratedInt32(bee.TicksInHive),
+				MinTicksInHive: clampGeneratedInt32(bee.MinTicksInHive),
 			}
 		}
 	}
 	if len(entity.Items) > 0 {
-		blockEntity.Items = make([]ContainerItem, 0, len(entity.Items))
+		capHint := min(len(entity.Items), maxBlockEntityItems)
+		blockEntity.Items = make([]ContainerItem, 0, capHint)
 		for _, generatedItem := range entity.Items {
+			if len(blockEntity.Items) >= maxBlockEntityItems {
+				break
+			}
+			if generatedItem.Count <= 0 {
+				continue
+			}
 			itemID, err := registry.ItemID(generatedItem.Name)
 			if err != nil {
 				continue
 			}
-			blockEntity.Items = append(blockEntity.Items, ContainerItem{ItemID: itemID, Count: int32(generatedItem.Count)})
+			blockEntity.Items = append(blockEntity.Items, ContainerItem{ItemID: itemID, Count: clampGeneratedInt32(generatedItem.Count)})
 		}
 	}
 	return blockEntity, true
@@ -137,7 +161,8 @@ func MergePlacedBlockEntity(existing, incoming BlockEntity) BlockEntity {
 	}
 	merged := existing
 	if len(incoming.Items) > 0 {
-		merged.Items = append([]ContainerItem(nil), incoming.Items...)
+		n := min(len(incoming.Items), maxBlockEntityItems)
+		merged.Items = append([]ContainerItem(nil), incoming.Items[:n]...)
 	}
 	if incoming.LootTable != "" {
 		merged.LootTable = incoming.LootTable
@@ -169,7 +194,8 @@ func MergePlacedBlockEntity(existing, incoming BlockEntity) BlockEntity {
 		merged.SignWaxed = incoming.SignWaxed
 	}
 	if len(incoming.Bees) > 0 {
-		merged.Bees = append([]BeeEntry(nil), incoming.Bees...)
+		n := min(len(incoming.Bees), maxBlockEntityBees)
+		merged.Bees = append([]BeeEntry(nil), incoming.Bees[:n]...)
 	}
 	if incoming.GatewayExit != ([3]int{}) || incoming.GatewayExact {
 		merged.GatewayExit = incoming.GatewayExit

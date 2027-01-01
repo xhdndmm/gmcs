@@ -70,9 +70,15 @@ func ParseTabCompleteRequest(packet []byte) (transactionID int32, text string, e
 	if err != nil {
 		return 0, "", err
 	}
-	text, _, err = readStringAt(packet, offset+n)
+	text, end, err := readStringAt(packet, offset+n)
 	if err != nil {
 		return 0, "", err
+	}
+	if end != len(packet) {
+		return 0, "", fmt.Errorf("tab complete packet has %d trailing bytes", len(packet)-end)
+	}
+	if len(text) > maxChatCommandLength {
+		return 0, "", fmt.Errorf("tab complete text length %d exceeds limit", len(text))
 	}
 	return transactionID, text, nil
 }
@@ -318,12 +324,15 @@ func ParseChatCommand(packet []byte) (string, error) {
 	if packetID != PlayServerboundPacketIDChatCommand && packetID != PlayServerboundPacketIDChatCommandSigned {
 		return "", fmt.Errorf("invalid chat command packet ID %#x", packetID)
 	}
-	command, _, err := readStringAt(packet, offset)
+	command, end, err := readStringAt(packet, offset)
 	if err != nil {
 		return "", err
 	}
 	if len(command) == 0 || len(command) > maxChatCommandLength {
 		return "", fmt.Errorf("chat command length %d out of range", len(command))
+	}
+	if packetID == PlayServerboundPacketIDChatCommand && end != len(packet) {
+		return "", fmt.Errorf("chat command packet has %d trailing bytes", len(packet)-end)
 	}
 	return command, nil
 }
@@ -338,9 +347,12 @@ func ParseChangeGameMode(packet []byte) (int32, error) {
 	if err != nil || packetID != PlayServerboundPacketIDChangeGameMode {
 		return 0, fmt.Errorf("invalid change game mode packet")
 	}
-	mode, _, err := DecodeVarInt(packet[offset:])
+	mode, size, err := DecodeVarInt(packet[offset:])
 	if err != nil {
 		return 0, err
+	}
+	if offset+size != len(packet) {
+		return 0, fmt.Errorf("change game mode packet has %d trailing bytes", len(packet)-offset-size)
 	}
 	if mode < 0 || mode > 3 {
 		return 0, fmt.Errorf("invalid game mode %d", mode)

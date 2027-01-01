@@ -5,6 +5,8 @@
 package server
 
 import (
+	"sync"
+
 	"gmcs/internal/config"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
@@ -12,6 +14,36 @@ import (
 )
 
 const respawnAnchorName = "minecraft:respawn_anchor"
+
+type respawnAnchorStateTable struct {
+	states [5]uint16
+}
+
+var respawnAnchorTableCache = sync.OnceValue(func() respawnAnchorStateTable {
+	var t respawnAnchorStateTable
+	for charges := 0; charges <= 4; charges++ {
+		state, ok := registry.BlockStateWithProps(respawnAnchorName, map[string]string{
+			"charges": string(rune('0' + charges)),
+		})
+		if ok {
+			t.states[charges] = state
+		}
+	}
+	return t
+})
+
+func respawnAnchorTable() respawnAnchorStateTable {
+	return respawnAnchorTableCache()
+}
+
+func r1308RespawnAnchorCharges(t respawnAnchorStateTable, state uint16) (int, bool) {
+	for charges, candidate := range t.states {
+		if candidate == state {
+			return charges, true
+		}
+	}
+	return 0, false
+}
 
 // tryUseRespawnAnchor 实现 RespawnAnchorBlock.useItemOn/useWithoutItem 的核心：
 // 荧石充能 0→4；下界中消耗 1 点充能设置重生点；其他维度有充能时爆炸。

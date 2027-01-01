@@ -88,11 +88,13 @@ func phantomFightCanUse(ctx *aiContext) bool {
 }
 
 func phantomFightStart(ctx *aiContext) {
-	m := ctx.m
-	if m == nil {
+	if ctx == nil || ctx.m == nil {
 		return
 	}
 	ps := phantomEnsureAnchor(ctx)
+	if ps == nil {
+		return
+	}
 	ps.NextSweepTicks = phantomInitialSweepTicks
 	ps.AttackPhase = phantomAttackPhaseCircle
 	if nearest := ctx.senses.nearest; nearest != nil {
@@ -101,8 +103,11 @@ func phantomFightStart(ctx *aiContext) {
 }
 
 func phantomFightStop(ctx *aiContext) {
+	if ctx == nil || ctx.m == nil {
+		return
+	}
 	m := ctx.m
-	if m == nil || m.phantom == nil {
+	if m.phantom == nil {
 		return
 	}
 	ps := m.phantom
@@ -123,6 +128,9 @@ func phantomFightStop(ctx *aiContext) {
 }
 
 func phantomFightTick(ctx *aiContext) {
+	if ctx == nil || ctx.m == nil {
+		return
+	}
 	m := ctx.m
 	nearest := ctx.senses.nearest
 	if nearest == nil {
@@ -150,6 +158,9 @@ func phantomFightTick(ctx *aiContext) {
 }
 
 func phantomSweepTick(ctx *aiContext, nearest *session) {
+	if ctx == nil || ctx.m == nil || nearest == nil {
+		return
+	}
 	m := ctx.m
 	ps := m.phantomState()
 	px, py, pz, _, _ := nearest.playerPosition()
@@ -179,10 +190,10 @@ func phantomIdleTick(ctx *aiContext) {
 }
 
 func phantomCircleTick(ctx *aiContext) {
-	m := ctx.m
-	if m == nil {
+	if ctx == nil || ctx.m == nil {
 		return
 	}
+	m := ctx.m
 	ps := m.phantomState()
 	if ps.Flags&phantomFlagOrbitActive == 0 {
 		phantomCircleStart(ctx)
@@ -225,6 +236,9 @@ func phantomCircleTick(ctx *aiContext) {
 }
 
 func phantomCircleStart(ctx *aiContext) {
+	if ctx == nil || ctx.m == nil {
+		return
+	}
 	m := ctx.m
 	ps := m.phantomState()
 	ps.Distance = phantomOrbitMinDistance + ctx.randomFloat()*(phantomOrbitMaxDistance-phantomOrbitMinDistance)
@@ -240,10 +254,10 @@ func phantomCircleStart(ctx *aiContext) {
 }
 
 func phantomEnsureAnchor(ctx *aiContext) *mobPhantomState {
-	m := ctx.m
-	if m == nil {
+	if ctx == nil || ctx.m == nil {
 		return nil
 	}
+	m := ctx.m
 	ps := m.phantomState()
 	if ps.Flags&phantomFlagAnchorSet != 0 {
 		return ps
@@ -256,8 +270,11 @@ func phantomEnsureAnchor(ctx *aiContext) *mobPhantomState {
 }
 
 func phantomSetAnchorAboveTarget(ctx *aiContext, nearest *session) {
+	if ctx == nil || ctx.m == nil {
+		return
+	}
 	m := ctx.m
-	if m == nil || nearest == nil || m.phantom == nil || m.phantom.Flags&phantomFlagAnchorSet == 0 {
+	if nearest == nil || m.phantom == nil || m.phantom.Flags&phantomFlagAnchorSet == 0 {
 		return
 	}
 	px, py, pz, _, _ := nearest.playerPosition()
@@ -271,11 +288,13 @@ func phantomSetAnchorAboveTarget(ctx *aiContext, nearest *session) {
 }
 
 func phantomSelectNext(ctx *aiContext) {
-	m := ctx.m
-	if m == nil {
+	if ctx == nil || ctx.m == nil {
 		return
 	}
 	ps := phantomEnsureAnchor(ctx)
+	if ps == nil {
+		return
+	}
 	ps.Angle += ps.Clockwise * phantomOrbitAngleStepDeg * float32(math.Pi/180.0)
 	ps.TargetX = float64(ps.AnchorX) + float64(ps.Distance)*float64(math.Cos(float64(ps.Angle)))
 	ps.TargetY = float64(ps.AnchorY) - 4 + float64(ps.Height)
@@ -283,7 +302,7 @@ func phantomSelectNext(ctx *aiContext) {
 }
 
 func phantomTouchingTarget(m *mob) bool {
-	if m.phantom == nil {
+	if m == nil || m.phantom == nil {
 		return false
 	}
 	ps := m.phantom
@@ -296,6 +315,9 @@ func phantomPanicCanUse(ctx *aiContext) bool {
 }
 
 func phantomPanicTick(ctx *aiContext) {
+	if ctx == nil || ctx.m == nil {
+		return
+	}
 	m := ctx.m
 	m.PanicTicks--
 	dx, dz := m.X-m.PanicX, m.Z-m.PanicZ

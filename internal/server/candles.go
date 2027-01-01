@@ -199,6 +199,27 @@ func candleCakeLitOf(state uint16) (bool, bool) {
 	return meta.lit, true
 }
 
+func r1308LookupCandleLit(state uint16) (bool, bool) {
+	if state == world.AirBlock {
+		return false, false
+	}
+	name, props, ok := registry.StateProps(state)
+	if !ok {
+		return false, false
+	}
+	if _, isCandle := candleBlockNames[name]; isCandle {
+		lit, hasLit := props["lit"]
+		if !hasLit {
+			return false, false
+		}
+		return lit == "true", true
+	}
+	if isCandleCakeBlockName(name) {
+		return candleCakeLitOf(state)
+	}
+	return false, false
+}
+
 // tryUseCandleCake 处理蜡烛蛋糕：打火石/火焰弹点燃；空手吃一片时蜡烛掉落，
 // 方块变回 bites=1 的普通蛋糕（原版 CandleCakeBlock.useWithoutItem）。
 func (s *Server) tryUseCandleCake(player *session, w *world.World, use protocol.UseItemOn, current uint16) bool {

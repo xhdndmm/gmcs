@@ -62,8 +62,11 @@ const (
 )
 
 func (s *Server) setBreezePose(ctx *aiContext, pose int32) {
+	if s == nil || ctx == nil || ctx.m == nil {
+		return
+	}
 	m := ctx.m
-	if m == nil || m.BreezePose == pose {
+	if m.BreezePose == pose {
 		return
 	}
 	m.BreezePose = pose
@@ -74,6 +77,9 @@ func (s *Server) setBreezePose(ctx *aiContext, pose int32) {
 }
 
 func breezeFightTick(ctx *aiContext) {
+	if ctx == nil || ctx.m == nil || ctx.s == nil {
+		return
+	}
 	m := ctx.m
 	nearest := ctx.senses.nearest
 	if nearest == nil {
@@ -234,7 +240,11 @@ var breezeHoneyBlockState = sync.OnceValues(func() (uint16, bool) {
 // breezeCanLongJump 对应 LongJump.canJumpFromCurrentPosition：脚下方块非
 // 蜂蜜块且头顶 1..4 格均为空气或水。
 func breezeCanLongJump(w *world.World, m *mob) bool {
-	if w == nil || m == nil {
+	if w == nil || m == nil ||
+		!isFiniteFloat64(m.X) || !isFiniteFloat64(m.Y) || !isFiniteFloat64(m.Z) {
+		return false
+	}
+	if _, ok := world.SectionIndex(int(math.Floor(m.Y))); !ok {
 		return false
 	}
 	bx, by, bz := int(math.Floor(m.X)), int(math.Floor(m.Y)), int(math.Floor(m.Z))

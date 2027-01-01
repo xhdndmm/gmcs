@@ -58,6 +58,9 @@ var mobArmorByType = [6][4]string{
 //   - 首件之后普通难度每槽 25%、困难 10% 继续补齐，避免满地满甲僵尸；
 //   - 主手武器仅 1%（困难 5%）触发。
 func (s *Server) rollMobEquipment(m *mob) {
+	if s == nil || m == nil {
+		return
+	}
 	switch m.Kind {
 	case mobZombie:
 		hard := s.difficultyID() == uint8(config.DifficultyHard)
@@ -146,6 +149,9 @@ func (s *Server) rollMobEquipment(m *mob) {
 
 // mobHasEquipment 报告生物是否有任意非空装备槽。
 func mobHasEquipment(m *mob) bool {
+	if m == nil {
+		return false
+	}
 	for _, stack := range m.Equipment {
 		if !stack.IsEmpty() {
 			return true
@@ -165,6 +171,9 @@ func mobEquipmentPacket(m *mob) []byte {
 // mobEquipmentPacketAlways 编码生物全部 7 个装备槽（即使全部为空也下发，
 // 用于清空客户端最后一格装备）。
 func mobEquipmentPacketAlways(m *mob) []byte {
+	if m == nil {
+		return nil
+	}
 	var entries [protocol.EquipmentSlotCount]protocol.EquipmentSlotEntry
 	for slot := byte(0); slot < protocol.EquipmentSlotCount; slot++ {
 		var data []byte
@@ -186,6 +195,9 @@ func mobEquipmentPacketAlways(m *mob) []byte {
 // 耐久归零则移除并广播装备槽。返回 true 表示头部装备挡住了阳光燃烧。
 // 调用方必须持有 entityMu。
 func (s *Server) damageMobHeadEquipmentLocked(m *mob, env *mobEnvironment) bool {
+	if s == nil || m == nil {
+		return false
+	}
 	stack := m.Equipment[protocol.EquipmentHead]
 	if stack.IsEmpty() {
 		return false
@@ -197,8 +209,10 @@ func (s *Server) damageMobHeadEquipmentLocked(m *mob, env *mobEnvironment) bool 
 				stack = item.Empty()
 			}
 			m.Equipment[protocol.EquipmentHead] = stack
-			if packet := mobEquipmentPacketAlways(m); packet != nil {
-				env.packets = append(env.packets, packet)
+			if env != nil {
+				if packet := mobEquipmentPacketAlways(m); packet != nil {
+					env.packets = append(env.packets, packet)
+				}
 			}
 		}
 	}
@@ -207,6 +221,9 @@ func (s *Server) damageMobHeadEquipmentLocked(m *mob, env *mobEnvironment) bool 
 
 // mobArmorValues 汇总生物盔甲（含 body 槽马铠/鹦鹉螺铠）的护甲值与韧性。
 func mobArmorValues(m *mob) (armor, toughness float32) {
+	if m == nil {
+		return 0, 0
+	}
 	for _, slot := range mobArmorAllSlots {
 		stack := m.Equipment[slot]
 		if stack.IsEmpty() {
@@ -223,6 +240,9 @@ func mobArmorValues(m *mob) (armor, toughness float32) {
 // applyMobBodyArmorReduction 按原版 CombatRules.getDamageAfterAbsorb 对穿戴
 // body 槽护甲（马铠/鹦鹉螺铠等，不含已单独走狼铠吸收的狼）的生物减免伤害。
 func applyMobBodyArmorReduction(m *mob, damage float32, damageTypeID int32) float32 {
+	if !isFiniteFloat32(damage) {
+		return 0
+	}
 	if m == nil || damage <= 0 || m.Kind == mobWolf {
 		return damage
 	}
@@ -251,6 +271,9 @@ func strayArrowPotion(kind mobKind) int32 {
 
 // mobHoldsTrident 报告生物主手是否持有三叉戟。
 func mobHoldsTrident(m *mob) bool {
+	if m == nil {
+		return false
+	}
 	return isItem(m.Equipment[protocol.EquipmentMainHand], "minecraft:trident")
 }
 

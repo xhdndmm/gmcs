@@ -159,8 +159,14 @@ func (s *Server) tryUseBed(player *session, w *world.World, dim world.Dimension,
 // bedStateWithOccupied 返回床在指定 facing/part 下的状态；occupied=true
 // 的状态在原版状态表中总是对应 false 状态的前两个 ID。
 func bedStateWithOccupied(table [4][2]uint16, facing, part int, occupied bool) uint16 {
+	if facing < 0 || facing >= len(table) || part < 0 || part > 1 {
+		return 0
+	}
 	state := table[facing][part]
 	if occupied {
+		if state < 2 {
+			return 0
+		}
 		return state - 2
 	}
 	return state

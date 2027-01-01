@@ -18,6 +18,11 @@ const (
 	maxEndCrystalsPerChunk = 16
 )
 
+func isEndCrystalBaseState(state uint16) bool {
+	name, ok := registry.BlockNameByState(state)
+	return ok && (name == "minecraft:obsidian" || name == "minecraft:bedrock")
+}
+
 // placeEndCrystal 处理末地水晶物品的 Use Item On：只能放在黑曜石/基岩上，
 // 在点击面外侧生成实体并消耗一个物品。水晶同时加入 dragonCrystals，
 // 因此原版末影龙会把它当作治疗水晶；在非末地维度只作为实体存在。
@@ -25,8 +30,7 @@ func (s *Server) placeEndCrystal(player *session, w *world.World, dim world.Dime
 	if s == nil || player == nil || w == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
 		return false
 	}
-	name, ok := s.blockNameOf(clicked)
-	if !ok || (name != "minecraft:obsidian" && name != "minecraft:bedrock") {
+	if !isEndCrystalBaseState(clicked) {
 		return false
 	}
 	if s.endCrystalTypeID == 0 {

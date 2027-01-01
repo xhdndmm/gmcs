@@ -59,6 +59,9 @@ func (s *Server) wanderingTraderCooldown() int64 {
 // tickWanderingTrader 推进流浪商人的生成与消失。没有活跃商人时只检查
 // 冷却与生成门槛；有活跃商人时检查寿命与离玩家距离。
 func (s *Server) tickWanderingTrader(players []*session) {
+	if s == nil {
+		return
+	}
 	if !s.mobsEnabled || !s.rules.spawnWanderingTradersEnabled() {
 		return
 	}
@@ -109,6 +112,9 @@ func (s *Server) tickWanderingTrader(players []*session) {
 // wanderingTraderDespawnDue 报告活跃商人是否应被移除：寿命到期、实体已被
 // 其他路径移除/死亡，或同维度所有已加入玩家都超过 128 格。
 func (s *Server) wanderingTraderDespawnDue(state *wanderingTraderSpawner, players []*session) bool {
+	if s == nil || state == nil {
+		return true
+	}
 	if s.worldAge.Load()-state.activeSince >= wanderingTraderLifetimeTicks {
 		return true
 	}
@@ -138,6 +144,9 @@ func (s *Server) wanderingTraderDespawnDue(state *wanderingTraderSpawner, player
 
 // wanderingTraderNearby 报告是否有流浪商人已经靠近任一已加入玩家。
 func (s *Server) wanderingTraderNearby(players []*session) bool {
+	if s == nil {
+		return false
+	}
 	const nearbySq = wanderingTraderNearbyRange * wanderingTraderNearbyRange
 	s.entityMu.Lock()
 	defer s.entityMu.Unlock()
@@ -162,6 +171,9 @@ func (s *Server) wanderingTraderNearby(players []*session) bool {
 // spawnWanderingTraderNearPlayer 在随机已加入玩家附近寻找安全地面并生成
 // 一只流浪商人，返回实体 ID；没有玩家或找不到地面时返回 0。
 func (s *Server) spawnWanderingTraderNearPlayer(players []*session) int32 {
+	if s == nil {
+		return 0
+	}
 	joinedCount := 0
 	for _, player := range players {
 		if player != nil && player.isJoined() {
@@ -224,6 +236,9 @@ func (s *Server) spawnWanderingTraderNearPlayer(players []*session) int32 {
 
 // despawnWanderingTrader 关闭该商人打开的交易窗口并移除实体，广播 Destroy。
 func (s *Server) despawnWanderingTrader(id int32, players []*session) {
+	if s == nil {
+		return
+	}
 	s.entityMu.Lock()
 	m := s.mobs[id]
 	if m == nil || m.Dead || m.Kind != mobWanderingTrader {
@@ -241,6 +256,9 @@ func (s *Server) despawnWanderingTrader(id int32, players []*session) {
 // closeWanderingTraderWindows 关闭该商人当前打开的交易窗口。复用
 // closeContainer 的 closeMerchant 分支，保证输入槽物品退回玩家背包。
 func (s *Server) closeWanderingTraderWindows(id int32, players []*session) {
+	if s == nil {
+		return
+	}
 	for _, player := range players {
 		if player == nil {
 			continue
@@ -258,6 +276,9 @@ func (s *Server) closeWanderingTraderWindows(id int32, players []*session) {
 
 // mobHexUUID 返回指定生物 ID 的 32 位十六进制 UUID（不存在时返回空串）。
 func (s *Server) mobHexUUID(id int32) string {
+	if s == nil {
+		return ""
+	}
 	s.entityMu.Lock()
 	defer s.entityMu.Unlock()
 	m := s.mobs[id]
@@ -269,7 +290,7 @@ func (s *Server) mobHexUUID(id int32) string {
 
 // findMobIDByHexUUID 按十六进制 UUID 查找已加载且未死亡的指定类型生物。
 func (s *Server) findMobIDByHexUUID(hexUUID string, kind mobKind) int32 {
-	if len(hexUUID) != 32 {
+	if s == nil || len(hexUUID) != 32 {
 		return 0
 	}
 	var target [16]byte

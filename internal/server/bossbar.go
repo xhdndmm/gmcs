@@ -94,6 +94,9 @@ func mobDamageMultiplier(m *mob) float32 {
 // bossBarSnapshot 返回当前所有存活 Wither/末影龙的血条快照。
 // 由 tickMobs 在 entityMu 解锁后调用。
 func (s *Server) bossBarSnapshot() []bossBarView {
+	if s == nil {
+		return nil
+	}
 	s.entityMu.Lock()
 	if len(s.mobs) == 0 && s.dragon == nil {
 		s.entityMu.Unlock()
@@ -139,7 +142,7 @@ func bossHealthFraction(health, maxHealth float32) float32 {
 
 // syncBossBars 把当前 Boss 血条同步给在线玩家。
 func (s *Server) syncBossBars(players []*session) {
-	if len(players) == 0 {
+	if s == nil || len(players) == 0 {
 		return
 	}
 	// tick 与 /bossbar 命令都会调用；整个快照+同步必须线性化，否则旧快照
@@ -148,7 +151,7 @@ func (s *Server) syncBossBars(players []*session) {
 	defer s.bossSyncMu.Unlock()
 	bars := s.bossBarSnapshot()
 	for _, player := range players {
-		if player.isJoined() {
+		if player != nil && player.isJoined() {
 			player.syncBossBars(bars)
 		}
 	}
@@ -157,6 +160,9 @@ func (s *Server) syncBossBars(players []*session) {
 // syncBossBars 同步单个玩家的血条集合：新增/更新/移除。
 // bossMu 只保护 bossBars 映射；网络写入在锁外完成。
 func (s *session) syncBossBars(bars []bossBarView) {
+	if s == nil {
+		return
+	}
 	if len(bars) == 0 {
 		s.bossMu.Lock()
 		if len(s.bossBars) == 0 {

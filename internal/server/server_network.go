@@ -156,6 +156,9 @@ func (s *Server) broadcastPacketExcluding(packet []byte, except *session) {
 //   - 收到消息的连接把消息签名记入自己的确认窗口（addPending），
 //     待确认数量超过上限时断开该连接。
 func (s *Server) broadcastChatMessage(sender *session, message playerChatMessage) {
+	if s == nil || sender == nil {
+		return
+	}
 	targets := s.playerSnapshot()
 	for _, player := range targets {
 		// 先登记确认窗口再入队发送：客户端可能在收到包后立刻回传

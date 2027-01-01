@@ -31,12 +31,12 @@ func (s *Server) handleFillBiomeCommand(player *session, source commandSource, a
 	}
 	x1, y1, z1, err := commandBlockPositionFrom(source, fields[0], fields[1], fields[2])
 	if err != nil {
-		player.tryWrite(protocol.EncodeSystemChat("坐标无效：" + err.Error()))
+		player.tryWrite(protocol.EncodeSystemChat("坐标无效或超出上限：" + err.Error()))
 		return
 	}
 	x2, y2, z2, err := commandBlockPositionFrom(source, fields[3], fields[4], fields[5])
 	if err != nil {
-		player.tryWrite(protocol.EncodeSystemChat("坐标无效：" + err.Error()))
+		player.tryWrite(protocol.EncodeSystemChat("坐标无效或超出上限：" + err.Error()))
 		return
 	}
 	if _, ok := world.SectionIndex(y1); !ok {

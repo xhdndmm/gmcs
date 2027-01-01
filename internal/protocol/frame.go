@@ -95,6 +95,9 @@ var readFrameScratchPool = sync.Pool{
 }
 
 func ReadPacketWithCompression(reader io.Reader, threshold int32) ([]byte, error) {
+	if reader == nil {
+		return nil, fmt.Errorf("read packet: nil reader")
+	}
 	if threshold < 0 {
 		return nil, fmt.Errorf("compression threshold must not be negative")
 	}
@@ -246,6 +249,9 @@ func acquirePacketDecompressor(data []byte) (*pooledDecompressor, error) {
 }
 
 func readFrame(reader io.Reader) ([]byte, error) {
+	if reader == nil {
+		return nil, fmt.Errorf("read packet: nil reader")
+	}
 	buffered, ok := reader.(io.ByteReader)
 	if !ok {
 		buffered = newByteReader(reader)
@@ -583,6 +589,9 @@ func newByteReader(reader io.Reader) *byteReader {
 }
 
 func (r *byteReader) ReadByte() (byte, error) {
+	if r == nil || r.reader == nil {
+		return 0, fmt.Errorf("byte reader: nil reader")
+	}
 	_, err := io.ReadFull(r.reader, r.buffer[:])
 	return r.buffer[0], err
 }

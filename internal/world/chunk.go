@@ -230,6 +230,21 @@ func (c *Chunk) SetDimension(dim Dimension) {
 	c.mu.Unlock()
 }
 
+// sectionIndexRange 返回闭区间 [y1, y2] 覆盖的 section 下标范围，并将端点
+// 钳制到世界高度内；范围倒置或与世界高度无交集时返回 ok=false。
+func sectionIndexRange(y1, y2 int) (int, int, bool) {
+	if y2 < y1 || y2 < WorldMinY || y1 >= WorldMinY+WorldHeight {
+		return 0, 0, false
+	}
+	if y1 < WorldMinY {
+		y1 = WorldMinY
+	}
+	if y2 >= WorldMinY+WorldHeight {
+		y2 = WorldMinY + WorldHeight - 1
+	}
+	return (y1 - WorldMinY) >> 4, (y2 - WorldMinY) >> 4, true
+}
+
 // SectionIndex 返回给定方块 Y 坐标所在的 section 下标；
 // Y 越界时第二个返回值为 false。
 func SectionIndex(blockY int) (int, bool) {

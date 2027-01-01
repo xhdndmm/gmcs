@@ -11,6 +11,8 @@ import "fmt"
 // Query Block NBT（0x01）与 Query Entity NBT（0x18）F3+I 调试查询。
 const PlayPacketIDTagQuery = 0x79
 
+const maxTagQueryPayloadBytes = 1 << 20
+
 // EncodeTagQueryResponse 编码 Tag Query Response（clientbound 0x79）：
 // VarInt transactionID + 网络格式 NBT（空/无结果时为单个 TAG_End 0x00）。
 func EncodeTagQueryResponse(transactionID int32, nbtPayload []byte) []byte {
@@ -40,6 +42,9 @@ func ParseTagQueryResponse(packet []byte) (transactionID int32, nbtPayload []byt
 	}
 	if offset >= len(packet) {
 		return 0, nil, fmt.Errorf("tag query response missing nbt payload")
+	}
+	if len(packet)-offset > maxTagQueryPayloadBytes {
+		return 0, nil, fmt.Errorf("tag query response payload too large")
 	}
 	nbtPayload = make([]byte, len(packet)-offset)
 	copy(nbtPayload, packet[offset:])

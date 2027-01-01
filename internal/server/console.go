@@ -94,7 +94,7 @@ func (s *Server) ExecuteConsoleCommand(line string) (output string, stop bool) {
 		if len(args) < 1 || len(args) > 2 {
 			return "用法：op <玩家> [等级 1-4]", false
 		}
-		if len(fields[0]) > maxSessionUsernameLen || hasControlChar(fields[0]) {
+		if len(args[0]) > maxSessionUsernameLen || hasControlChar(args[0]) {
 			return "玩家名无效", false
 		}
 		level := 4
@@ -123,7 +123,7 @@ func (s *Server) ExecuteConsoleCommand(line string) (output string, stop bool) {
 		if len(args) != 1 {
 			return "用法：deop <玩家>", false
 		}
-		if len(fields[0]) > maxSessionUsernameLen || hasControlChar(fields[0]) {
+		if len(args[0]) > maxSessionUsernameLen || hasControlChar(args[0]) {
 			return "玩家名无效", false
 		}
 		s.opsCommandMu.Lock()

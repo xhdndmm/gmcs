@@ -13,6 +13,12 @@ import (
 	"gmcs/internal/registry"
 )
 
+const (
+	maxMacroWithVariables  = 1024
+	maxMacroWithValueBytes = 64 * 1024
+	maxMacroWithPathBytes  = 1024
+)
+
 // resolveFunctionMacroCall 解析 /function 的目标与宏参数，同时支持：
 //   - /function <id>
 //   - /function <id> {JSON}
@@ -111,6 +117,9 @@ func (s *Server) resolveFunctionWithSource(player *session, source commandSource
 }
 
 func (s *Server) readStorageCompoundForMacro(id, path string) (map[string]any, error) {
+	if len(path) > maxMacroWithPathBytes {
+		return nil, fmt.Errorf("宏参数路径长度 %d 超过上限 %d", len(path), maxMacroWithPathBytes)
+	}
 	s.dataStorageMu.RLock()
 	root := s.dataStorage[id]
 	var val any
@@ -182,14 +191,24 @@ func (s *Server) readStorageMacroValues(id, path string) (map[string]string, err
 }
 
 func convertStorageMacroValues(values map[string]any) (map[string]string, error) {
+	if len(values) > maxMacroWithVariables {
+		return nil, fmt.Errorf("宏变量数量 %d 超过上限 %d", len(values), maxMacroWithVariables)
+	}
 	converted := make(map[string]string, len(values))
 	for name, value := range values {
+		for i := 0; i < len(name); i++ {
+			if name[i] < 0x20 || name[i] == 0x7f {
+				return nil, fmt.Errorf("宏变量名包含控制字符")
+			}
+		}
 		str, ok := formatStorageScalarForMacro(value)
 		if !ok {
 			// 与原版一致：嵌套复合/列表在作为宏源 Compound 时保留其 SNBT 表示，
 			// 供未引用该键的宏函数正常运行，或直接展开。
-			converted[name] = formatStorageSNBT(value)
-			continue
+			str = formatStorageSNBT(value)
+		}
+		if len(str) > maxMacroWithValueBytes {
+			return nil, fmt.Errorf("宏变量 %q 的值长度 %d 超过上限 %d", name, len(str), maxMacroWithValueBytes)
 		}
 		converted[name] = str
 	}
@@ -264,11 +283,26 @@ func normalizeSNBTValueForMacro(raw string) string {
 		}
 		return trimmed
 	}
+	if strings.EqualFold(trimmed, "NaN") || strings.EqualFold(trimmed, "Inf") ||
+		strings.EqualFold(trimmed, "+Inf") || strings.EqualFold(trimmed, "-Inf") ||
+		strings.EqualFold(trimmed, "Infinity") || strings.EqualFold(trimmed, "+Infinity") ||
+		strings.EqualFold(trimmed, "-Infinity") {
+		return "0"
+	}
+	last := trimmed[len(trimmed)-1]
+	if last == 'f' || last == 'F' || last == 'd' || last == 'D' {
+		body := trimmed[:len(trimmed)-1]
+		if strings.EqualFold(body, "NaN") || strings.EqualFold(body, "Inf") ||
+			strings.EqualFold(body, "+Inf") || strings.EqualFold(body, "-Inf") ||
+			strings.EqualFold(body, "Infinity") || strings.EqualFold(body, "+Infinity") ||
+			strings.EqualFold(body, "-Infinity") {
+			return "0"
+		}
+	}
 	first := trimmed[0]
 	if (first < '0' || first > '9') && first != '-' && first != '+' && first != '.' {
 		return trimmed
 	}
-	last := trimmed[len(trimmed)-1]
 	body := trimmed[:len(trimmed)-1]
 	switch last {
 	case 'b', 'B', 's', 'S', 'l', 'L':

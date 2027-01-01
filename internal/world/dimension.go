@@ -190,8 +190,11 @@ func (d Dimension) TypeID() int32 {
 // ParseDimension 解析维度名（接受 "overworld"、"minecraft:overworld" 等写法，
 // 大小写不敏感）；无法识别时返回 false。
 func ParseDimension(name string) (Dimension, bool) {
+	if len(name) > 64 {
+		return 0, false
+	}
 	normalized := name
-	if len(normalized) >= len("minecraft:") && normalized[:len("minecraft:")] == "minecraft:" {
+	if len(normalized) >= len("minecraft:") && equalFoldASCII(normalized[:len("minecraft:")], "minecraft:") {
 		normalized = normalized[len("minecraft:"):]
 	}
 	switch {

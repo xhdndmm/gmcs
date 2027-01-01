@@ -45,6 +45,9 @@ type ipBucketTable struct {
 }
 
 func newIPBucketTable(burst, perSec float64) *ipBucketTable {
+	if !isFiniteFloat64(burst) || !isFiniteFloat64(perSec) || burst < 0 || perSec < 0 {
+		burst, perSec = 0, 0
+	}
 	return &ipBucketTable{
 		burst:         burst,
 		perSec:        perSec,
@@ -54,6 +57,9 @@ func newIPBucketTable(burst, perSec float64) *ipBucketTable {
 }
 
 func (t *ipBucketTable) configure(burst, perSec float64) {
+	if t == nil || !isFiniteFloat64(burst) || !isFiniteFloat64(perSec) || burst < 0 || perSec < 0 {
+		return
+	}
 	t.mu.Lock()
 	t.burst = burst
 	t.perSec = perSec

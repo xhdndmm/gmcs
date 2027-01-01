@@ -719,7 +719,7 @@ func (w *World) BlockAt(x, y, z int) uint16 {
 // 返回 0。与逐格调用 BlockAt 相比，区块只解析/加锁一次，适合实体物理与
 // 实体进入方块扫描这类小范围连续读取；不触发区块加载或地形生成。
 func (w *World) LoadedColumn(x, y1, y2, z int, dst []uint16) int {
-	if y2 < y1 || len(dst) == 0 {
+	if w == nil || y2 < y1 || len(dst) == 0 {
 		return 0
 	}
 	w.mu.RLock()

@@ -213,7 +213,7 @@ func desiredRailShape(w *world.World, x, y, z int) string {
 
 // railCanSurvive 报告铁轨下方是否有可提供支撑的方块。
 func (s *Server) railCanSurvive(w *world.World, x, y, z int) bool {
-	if y <= world.WorldMinY {
+	if w == nil || y <= world.WorldMinY {
 		return false
 	}
 	below := w.BlockAtNoLoad(x, y-1, z)
@@ -267,6 +267,9 @@ func (s *Server) refreshRail(w *world.World, pos [3]int, state uint16) {
 // updateRailNeighbors 递归重算 (x,y,z) 附近铁轨的 shape，包括上下层
 // 坡道邻居；使用 visited 避免多段坡道/环路重复更新。
 func (s *Server) updateRailNeighbors(dim world.Dimension, w *world.World, x, y, z int) {
+	if s == nil || w == nil {
+		return
+	}
 	type railPos struct{ x, y, z int }
 	visited := make(map[railPos]bool)
 	queue := []railPos{{x, y, z}}

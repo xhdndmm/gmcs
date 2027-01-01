@@ -23,6 +23,11 @@ var commandBlockEntityTypeID = sync.OnceValue(func() int32 {
 	return id
 })
 
+const (
+	maxBlockEntityBees  = 64
+	maxBlockEntityItems = 256
+)
+
 // 方块实体（block entity）：目前仅支持容器类方块（箱子/陷阱箱/木桶等）的
 // 槽位内容。数据随区块负载持久化，并在 Chunk Data 包中发送给客户端。
 //

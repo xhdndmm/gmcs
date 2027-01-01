@@ -252,6 +252,33 @@ func (s *session) handleAdvancementTab(packet []byte) {
 	}
 }
 
+func buildR1310MobPickItemNames() []string {
+	names := make([]string, len(mobKinds))
+	for i := range mobKinds {
+		name := mobKinds[i].name
+		switch {
+		case name == "":
+			continue
+		case name == "minecraft:armor_stand":
+			names[i] = name
+		default:
+			names[i] = name + "_spawn_egg"
+		}
+	}
+	return names
+}
+
+var r1310MobPickItemNames = buildR1310MobPickItemNames()
+
+func r1310WithinPickReach(px, py, pz, ex, ey, ez float64) bool {
+	if !finiteFloat(px) || !finiteFloat(py) || !finiteFloat(pz) ||
+		!finiteFloat(ex) || !finiteFloat(ey) || !finiteFloat(ez) {
+		return false
+	}
+	dx, dy, dz := ex-px, ey-py, ez-pz
+	return dx*dx+dy*dy+dz*dz <= pickItemMaxReachSq
+}
+
 // pickItemForBlock 将方块名映射为中键选取的物品堆栈（数量 1）。
 func pickItemForBlock(blockName string) (item.Stack, bool) {
 	if mapped, found := blockToPickItemMap[blockName]; found {
@@ -269,8 +296,7 @@ func (s *Server) pickItemForEntity(player *session, entityID int32) (item.Stack,
 	px, py, pz, _, _ := player.playerPosition()
 	eyeY := py + 1.62
 	withinReach := func(ex, ey, ez float64) bool {
-		dx, dy, dz := ex-px, ey-eyeY, ez-pz
-		return dx*dx+dy*dy+dz*dz <= pickItemMaxReachSq
+		return r1310WithinPickReach(px, eyeY, pz, ex, ey, ez)
 	}
 
 	s.entityMu.Lock()
@@ -280,13 +306,9 @@ func (s *Server) pickItemForEntity(player *session, entityID int32) (item.Stack,
 		if !withinReach(m.X, m.Y, m.Z) {
 			return item.Empty(), false
 		}
-		if int(m.Kind) >= 0 && int(m.Kind) < len(mobKinds) {
-			mobName := mobKinds[m.Kind].name
-			if mobName == "minecraft:armor_stand" {
-				return pickStackByName("minecraft:armor_stand")
-			}
-			if mobName != "" {
-				return pickStackByName(mobName + "_spawn_egg")
+		if int(m.Kind) >= 0 && int(m.Kind) < len(r1310MobPickItemNames) {
+			if name := r1310MobPickItemNames[m.Kind]; name != "" {
+				return pickStackByName(name)
 			}
 		}
 		return item.Empty(), false

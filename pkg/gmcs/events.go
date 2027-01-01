@@ -18,10 +18,14 @@ type Cancellable struct {
 }
 
 // Cancel 取消当前事件。
-func (c *Cancellable) Cancel() { c.cancelled = true }
+func (c *Cancellable) Cancel() {
+	if c != nil {
+		c.cancelled = true
+	}
+}
 
 // Cancelled 返回事件是否已被监听器取消。
-func (c *Cancellable) Cancelled() bool { return c.cancelled }
+func (c *Cancellable) Cancelled() bool { return c != nil && c.cancelled }
 
 // PlayerJoinEvent 在玩家加入服务器时触发。
 type PlayerJoinEvent struct {
@@ -124,60 +128,90 @@ type EventBus struct {
 func NewEventBus() *EventBus { return &EventBus{} }
 
 func (b *EventBus) OnPlayerJoin(fn func(*PlayerJoinEvent)) {
+	if b == nil || fn == nil {
+		return
+	}
 	b.mu.Lock()
 	appendListenerCOW(&b.playerJoin, fn)
 	b.mu.Unlock()
 }
 
 func (b *EventBus) OnPlayerQuit(fn func(*PlayerQuitEvent)) {
+	if b == nil || fn == nil {
+		return
+	}
 	b.mu.Lock()
 	appendListenerCOW(&b.playerQuit, fn)
 	b.mu.Unlock()
 }
 
 func (b *EventBus) OnPlayerChat(fn func(*PlayerChatEvent)) {
+	if b == nil || fn == nil {
+		return
+	}
 	b.mu.Lock()
 	appendListenerCOW(&b.playerChat, fn)
 	b.mu.Unlock()
 }
 
 func (b *EventBus) OnPlayerMove(fn func(*PlayerMoveEvent)) {
+	if b == nil || fn == nil {
+		return
+	}
 	b.mu.Lock()
 	appendListenerCOW(&b.playerMove, fn)
 	b.mu.Unlock()
 }
 
 func (b *EventBus) OnBlockBreak(fn func(*BlockBreakEvent)) {
+	if b == nil || fn == nil {
+		return
+	}
 	b.mu.Lock()
 	appendListenerCOW(&b.blockBreak, fn)
 	b.mu.Unlock()
 }
 
 func (b *EventBus) OnBlockPlace(fn func(*BlockPlaceEvent)) {
+	if b == nil || fn == nil {
+		return
+	}
 	b.mu.Lock()
 	appendListenerCOW(&b.blockPlace, fn)
 	b.mu.Unlock()
 }
 
 func (b *EventBus) OnEntityDamage(fn func(*EntityDamageEvent)) {
+	if b == nil || fn == nil {
+		return
+	}
 	b.mu.Lock()
 	appendListenerCOW(&b.entityDamage, fn)
 	b.mu.Unlock()
 }
 
 func (b *EventBus) OnChunkLoad(fn func(*ChunkEvent)) {
+	if b == nil || fn == nil {
+		return
+	}
 	b.mu.Lock()
 	appendListenerCOW(&b.chunkLoad, fn)
 	b.mu.Unlock()
 }
 
 func (b *EventBus) OnChunkUnload(fn func(*ChunkEvent)) {
+	if b == nil || fn == nil {
+		return
+	}
 	b.mu.Lock()
 	appendListenerCOW(&b.chunkUnload, fn)
 	b.mu.Unlock()
 }
 
 func (b *EventBus) EmitPlayerJoin(e *PlayerJoinEvent) {
+	if b == nil || e == nil {
+		return
+	}
 	if ptr := b.playerJoin.Load(); ptr != nil {
 		for _, fn := range *ptr {
 			fn(e)
@@ -186,6 +220,9 @@ func (b *EventBus) EmitPlayerJoin(e *PlayerJoinEvent) {
 }
 
 func (b *EventBus) EmitPlayerQuit(e *PlayerQuitEvent) {
+	if b == nil || e == nil {
+		return
+	}
 	if ptr := b.playerQuit.Load(); ptr != nil {
 		for _, fn := range *ptr {
 			fn(e)
@@ -194,6 +231,9 @@ func (b *EventBus) EmitPlayerQuit(e *PlayerQuitEvent) {
 }
 
 func (b *EventBus) EmitPlayerChat(e *PlayerChatEvent) bool {
+	if b == nil || e == nil {
+		return false
+	}
 	if ptr := b.playerChat.Load(); ptr != nil {
 		for _, fn := range *ptr {
 			fn(e)
@@ -206,6 +246,9 @@ func (b *EventBus) EmitPlayerChat(e *PlayerChatEvent) bool {
 }
 
 func (b *EventBus) EmitPlayerMove(e *PlayerMoveEvent) bool {
+	if b == nil || e == nil {
+		return false
+	}
 	if ptr := b.playerMove.Load(); ptr != nil {
 		for _, fn := range *ptr {
 			fn(e)
@@ -218,6 +261,9 @@ func (b *EventBus) EmitPlayerMove(e *PlayerMoveEvent) bool {
 }
 
 func (b *EventBus) EmitBlockBreak(e *BlockBreakEvent) bool {
+	if b == nil || e == nil {
+		return false
+	}
 	if ptr := b.blockBreak.Load(); ptr != nil {
 		for _, fn := range *ptr {
 			fn(e)
@@ -230,6 +276,9 @@ func (b *EventBus) EmitBlockBreak(e *BlockBreakEvent) bool {
 }
 
 func (b *EventBus) EmitBlockPlace(e *BlockPlaceEvent) bool {
+	if b == nil || e == nil {
+		return false
+	}
 	if ptr := b.blockPlace.Load(); ptr != nil {
 		for _, fn := range *ptr {
 			fn(e)
@@ -242,6 +291,9 @@ func (b *EventBus) EmitBlockPlace(e *BlockPlaceEvent) bool {
 }
 
 func (b *EventBus) EmitEntityDamage(e *EntityDamageEvent) bool {
+	if b == nil || e == nil {
+		return false
+	}
 	if ptr := b.entityDamage.Load(); ptr != nil {
 		for _, fn := range *ptr {
 			fn(e)
@@ -254,6 +306,9 @@ func (b *EventBus) EmitEntityDamage(e *EntityDamageEvent) bool {
 }
 
 func (b *EventBus) EmitChunkLoad(e *ChunkEvent) {
+	if b == nil || e == nil {
+		return
+	}
 	if ptr := b.chunkLoad.Load(); ptr != nil {
 		for _, fn := range *ptr {
 			fn(e)
@@ -262,6 +317,9 @@ func (b *EventBus) EmitChunkLoad(e *ChunkEvent) {
 }
 
 func (b *EventBus) EmitChunkUnload(e *ChunkEvent) {
+	if b == nil || e == nil {
+		return
+	}
 	if ptr := b.chunkUnload.Load(); ptr != nil {
 		for _, fn := range *ptr {
 			fn(e)
@@ -319,6 +377,9 @@ func splitFirstCommandToken(s string) (token, rest string) {
 
 // Register 注册一个不区分大小写的自定义命令名（自动忽略前导 "/"）。
 func (r *CommandRegistry) Register(name string, fn CommandHandler) {
+	if r == nil {
+		return
+	}
 	key := asciiLower(strings.TrimPrefix(strings.TrimSpace(name), "/"))
 	if key == "" || fn == nil {
 		return
@@ -340,6 +401,9 @@ func (r *CommandRegistry) Register(name string, fn CommandHandler) {
 
 // Dispatch 尝试分发命令字符串，命中时返回输出文本与 true。
 func (r *CommandRegistry) Dispatch(sender, line string) (string, bool) {
+	if r == nil {
+		return "", false
+	}
 	ptr := r.handlers.Load()
 	if ptr == nil || len(*ptr) == 0 {
 		return "", false
@@ -377,7 +441,7 @@ func NewScheduler() *Scheduler { return &Scheduler{} }
 
 // AfterTicks 注册在 targetTick 触发一次的延时回调。
 func (s *Scheduler) AfterTicks(targetTick int64, fn func(tick int64)) {
-	if fn == nil {
+	if s == nil || fn == nil {
 		return
 	}
 	s.mu.Lock()
@@ -388,7 +452,7 @@ func (s *Scheduler) AfterTicks(targetTick int64, fn func(tick int64)) {
 
 // EveryTicks 注册每 period 刻重复触发的周期回调。
 func (s *Scheduler) EveryTicks(startTick, period int64, fn func(tick int64)) {
-	if fn == nil || period <= 0 {
+	if s == nil || fn == nil || period <= 0 {
 		return
 	}
 	s.mu.Lock()
@@ -399,7 +463,7 @@ func (s *Scheduler) EveryTicks(startTick, period int64, fn func(tick int64)) {
 
 // Tick 在给定游戏刻执行所有到期任务。
 func (s *Scheduler) Tick(currentTick int64) {
-	if !s.hasTasks.Load() {
+	if s == nil || !s.hasTasks.Load() {
 		return
 	}
 	s.mu.Lock()

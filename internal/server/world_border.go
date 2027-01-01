@@ -12,6 +12,9 @@ import (
 
 // worldBorderSnapshot 返回当前世界边界的中心与半边长。
 func (s *Server) worldBorderSnapshot() (centerX, centerZ, half float64) {
+	if s == nil {
+		return 0, 0, 0
+	}
 	s.borderMu.RLock()
 	centerX, centerZ, half = s.borderCenterX, s.borderCenterZ, s.borderHalfSize
 	s.borderMu.RUnlock()
@@ -57,6 +60,12 @@ func (s *Server) worldBorderStatePacket() []byte {
 // 客户端已通过 Initialize Border 获知中心/警告参数，单独改变尺寸时只需
 // 原版 WorldBorder.setSize 对应的增量包。
 func (s *Server) setWorldBorder(centerX, centerZ, size float64) []byte {
+	if s == nil {
+		return nil
+	}
+	if !isFiniteFloat64(centerX) || !isFiniteFloat64(centerZ) || !isFiniteFloat64(size) || size <= 0 {
+		return s.worldBorderStatePacket()
+	}
 	half := size / 2
 	s.borderMu.Lock()
 	s.borderCenterX, s.borderCenterZ, s.borderHalfSize = centerX, centerZ, half
@@ -69,6 +78,12 @@ func (s *Server) setWorldBorder(centerX, centerZ, size float64) []byte {
 // setWorldBorderCenter 只更新边界中心，保留正在进行的收缩/扩展，并返回
 // Set Border Center 包。
 func (s *Server) setWorldBorderCenter(centerX, centerZ float64) []byte {
+	if s == nil {
+		return nil
+	}
+	if !isFiniteFloat64(centerX) || !isFiniteFloat64(centerZ) {
+		return s.worldBorderStatePacket()
+	}
 	s.borderMu.Lock()
 	s.borderCenterX, s.borderCenterZ = centerX, centerZ
 	s.borderMu.Unlock()
@@ -80,7 +95,8 @@ func (s *Server) setWorldBorderCenter(centerX, centerZ float64) []byte {
 // 剩余 lerp 时长。ticks <= 0 或目标尺寸等于当前尺寸时不启动动画，调用方
 // 应改走立即切换路径。
 func (s *Server) startWorldBorderLerp(centerX, centerZ, targetSize float64, ticks int) (currentSize float64, lerpTicks int32, ok bool) {
-	if ticks <= 0 {
+	if s == nil || ticks <= 0 || !isFiniteFloat64(centerX) || !isFiniteFloat64(centerZ) ||
+		!isFiniteFloat64(targetSize) || targetSize <= 0 {
 		return 0, 0, false
 	}
 	if ticks > math.MaxInt32 {
@@ -155,6 +171,21 @@ func (s *Server) tickWorldBorder() {
 
 // setWorldBorderSettings 更新伤害/警告参数。
 func (s *Server) setWorldBorderSettings(damageAmount, damageBuffer float64, warningBlocks, warningTime int32) {
+	if s == nil {
+		return
+	}
+	if !isFiniteFloat64(damageAmount) || damageAmount < 0 {
+		damageAmount = 0
+	}
+	if !isFiniteFloat64(damageBuffer) || damageBuffer < 0 {
+		damageBuffer = 0
+	}
+	if warningBlocks < 0 {
+		warningBlocks = 0
+	}
+	if warningTime < 0 {
+		warningTime = 0
+	}
 	s.borderMu.Lock()
 	s.borderDamageAmount, s.borderDamageBuffer = damageAmount, damageBuffer
 	s.borderWarningBlocks, s.borderWarningTime = warningBlocks, warningTime
@@ -194,10 +225,18 @@ func (s *Server) worldBorderWarningConfig() (warningBlocks, warningTime int32) {
 // worldBorderDamageFor 计算越过伤害缓冲区后的单次伤害：与原版一致，按
 // ceil((距离 - 缓冲区) × 伤害系数) 取整；系数为 0 时边界伤害关闭。
 func worldBorderDamageFor(distance, buffer, amount float64) float32 {
-	if amount <= 0 || distance <= buffer {
+	if !isFiniteFloat64(distance) || !isFiniteFloat64(buffer) || !isFiniteFloat64(amount) ||
+		amount <= 0 || distance <= buffer {
 		return 0
 	}
-	return float32(math.Ceil((distance - buffer) * amount))
+	value := math.Ceil((distance - buffer) * amount)
+	if math.IsNaN(value) || value <= 0 {
+		return 0
+	}
+	if math.IsInf(value, 1) || value > math.MaxFloat32 {
+		return math.MaxFloat32
+	}
+	return float32(value)
 }
 
 // clampToWorldBorder 把水平坐标夹取到当前边界内（边界未启用时原样返回）。
@@ -209,11 +248,16 @@ func (s *Server) clampToWorldBorder(x, z float64) (float64, float64) {
 // clampToWorldBorderBox 把坐标夹取到以 (centerX, centerZ) 为中心、半边长
 // 为 half 的正方形边界内。
 func clampToWorldBorderBox(x, z, centerX, centerZ, half float64) (float64, float64) {
-	if half <= 0 {
+	if half <= 0 || !isFiniteFloat64(half) || !isFiniteFloat64(centerX) || !isFiniteFloat64(centerZ) {
 		return x, z
 	}
-	return math.Max(centerX-half, math.Min(centerX+half, x)),
-		math.Max(centerZ-half, math.Min(centerZ+half, z))
+	if isFiniteFloat64(x) {
+		x = math.Max(centerX-half, math.Min(centerX+half, x))
+	}
+	if isFiniteFloat64(z) {
+		z = math.Max(centerZ-half, math.Min(centerZ+half, z))
+	}
+	return x, z
 }
 
 // clampPlayersToWorldBorder 把已加入且位于边界外的玩家夹回最近的边界点，

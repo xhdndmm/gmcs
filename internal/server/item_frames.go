@@ -14,9 +14,13 @@ import (
 	"gmcs/internal/world"
 )
 
+const maxItemFramesGlobal = 4096
+
 // tryPlaceItemFrame 处理物品展示框物品右键墙面放置（空展示框）。
 func (s *Server) tryPlaceItemFrame(player *session, w *world.World, dim world.Dimension, use protocol.UseItemOn, clicked uint16) bool {
-	if s.itemFrameTypeID == 0 || use.Direction < 2 || use.Direction > 5 ||
+	if s == nil || player == nil || w == nil || player.isDead() ||
+		player.gameModeID() == uint8(config.GameModeSpectator) ||
+		s.itemFrameTypeID == 0 || use.Direction < 2 || use.Direction > 5 ||
 		!paintingSupportState(clicked) {
 		return false
 	}
@@ -39,6 +43,10 @@ func (s *Server) tryPlaceItemFrame(player *session, w *world.World, dim world.Di
 	if s.frames == nil {
 		s.frames = make(map[int32]*frameEntity)
 	}
+	if len(s.frames) >= maxItemFramesGlobal {
+		s.entityMu.Unlock()
+		return false
+	}
 	s.frames[frame.ID] = frame
 	targets := s.markTrackedNearbyLocked(dim, frame.X, frame.Z, player, frame.ID)
 	s.entityMu.Unlock()
@@ -56,7 +64,8 @@ func (s *Server) tryPlaceItemFrame(player *session, w *world.World, dim world.Di
 
 // tryUseItemFrame 处理空手旋转或放入物品。
 func (s *Server) tryUseItemFrame(player *session, targetID int32, hand int32) bool {
-	if player == nil || player.isDead() {
+	if s == nil || player == nil || player.isDead() ||
+		player.gameModeID() == uint8(config.GameModeSpectator) || (hand != 0 && hand != 1) {
 		return false
 	}
 	slot := player.selectedHotbarSlot()
@@ -64,6 +73,9 @@ func (s *Server) tryUseItemFrame(player *session, targetID int32, hand int32) bo
 		slot = item.SlotOffhand
 	}
 	px, py, pz, _, _ := player.playerPosition()
+	if !finiteFloat(px) || !finiteFloat(py) || !finiteFloat(pz) {
+		return false
+	}
 	s.entityMu.Lock()
 	frame := s.frames[targetID]
 	if frame == nil || frame.Dim != player.dimensionID() ||
@@ -104,7 +116,14 @@ func (s *Server) tryUseItemFrame(player *session, targetID int32, hand int32) bo
 
 // tryAttackItemFrame 处理攻击展示框：掉落框和内容物并移除实体。
 func (s *Server) tryAttackItemFrame(player *session, targetID int32) bool {
+	if s == nil || player == nil || player.isDead() ||
+		player.gameModeID() == uint8(config.GameModeSpectator) {
+		return false
+	}
 	px, py, pz, _, _ := player.playerPosition()
+	if !finiteFloat(px) || !finiteFloat(py) || !finiteFloat(pz) {
+		return false
+	}
 	s.entityMu.Lock()
 	frame := s.frames[targetID]
 	if frame == nil || frame.Dim != player.dimensionID() ||
@@ -137,6 +156,10 @@ func (s *Server) tryAttackItemFrame(player *session, targetID int32) bool {
 // frameSupportValid 对应 ItemFrame.survives 的支撑与占位判定：后方支撑方块
 // 必须是 solid 方块或红石二极管，且框体所在格无碰撞方块。
 func frameSupportValid(w *world.World, frame *frameEntity) bool {
+	if w == nil || frame == nil || int(frame.Direction) >= len(blockFaceOffsets) ||
+		!finitePosition(frame.X, frame.Y, frame.Z) {
+		return false
+	}
 	fx, fy, fz := int(math.Floor(frame.X)), int(math.Floor(frame.Y)), int(math.Floor(frame.Z))
 	if !w.ChunkLoaded(fx, fz) {
 		return true
@@ -155,6 +178,9 @@ func frameSupportValid(w *world.World, frame *frameEntity) bool {
 // refreshFramesAt 在方块变化后复核受影响物品展示框：支撑墙被移除/替换为
 // 非固体方块，或框体占位被方块侵入时移除展示框并掉落框与内容物。
 func (s *Server) refreshFramesAt(dim world.Dimension, x, y, z int) {
+	if s == nil {
+		return
+	}
 	w := s.worldFor(dim)
 	if w == nil {
 		return
@@ -188,6 +214,9 @@ func (s *Server) refreshFramesAt(dim world.Dimension, x, y, z int) {
 
 // finishFrameRemoval 广播删除并掉落展示框与其内容物（不依赖攻击者）。
 func (s *Server) finishFrameRemoval(frame *frameEntity) {
+	if s == nil || frame == nil {
+		return
+	}
 	dim, x, y, z := frame.Dim, frame.X, frame.Y, frame.Z
 	content := frameItemStack(frame)
 	var destroyIDs [1]int32

@@ -23,6 +23,9 @@ func ParsePlayerPosition(packet []byte) (x, y, z float64, onGround bool, err err
 	y, offset, _ = DecodeFloat64(packet, offset)
 	z, offset, _ = DecodeFloat64(packet, offset)
 	flags := packet[offset]
+	if offset+1 != len(packet) {
+		return 0, 0, 0, false, fmt.Errorf("player position packet has %d trailing bytes", len(packet)-offset-1)
+	}
 	if !isFinite(x) || !isFinite(y) || !isFinite(z) {
 		return 0, 0, 0, false, fmt.Errorf("non-finite coordinate")
 	}
@@ -44,6 +47,9 @@ func ParsePlayerPositionRotation(packet []byte) (x, y, z float64, yaw, pitch flo
 	yaw, offset, _ = DecodeFloat32(packet, offset)
 	pitch, offset, _ = DecodeFloat32(packet, offset)
 	flags := packet[offset]
+	if offset+1 != len(packet) {
+		return 0, 0, 0, 0, 0, false, fmt.Errorf("player position rotation packet has %d trailing bytes", len(packet)-offset-1)
+	}
 	if !isFinite(x) || !isFinite(y) || !isFinite(z) || !isFinite32(yaw) || !isFinite32(pitch) {
 		return 0, 0, 0, 0, 0, false, fmt.Errorf("non-finite coordinate")
 	}
@@ -65,6 +71,9 @@ func ParsePlayerRotation(packet []byte) (yaw, pitch float32, onGround bool, err 
 	yaw, offset, _ = DecodeFloat32(packet, offset)
 	pitch, offset, _ = DecodeFloat32(packet, offset)
 	flags := packet[offset]
+	if offset+1 != len(packet) {
+		return 0, 0, false, fmt.Errorf("player rotation packet has %d trailing bytes", len(packet)-offset-1)
+	}
 	if !isFinite32(yaw) || !isFinite32(pitch) {
 		return 0, 0, false, fmt.Errorf("non-finite coordinate")
 	}

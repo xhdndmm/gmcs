@@ -21,6 +21,12 @@ const (
 	maxActiveThrownProjectiles = 256
 )
 
+func r1308ThrowDirection(yaw, pitch float32) (float64, float64, float64) {
+	yawRad := float64(yaw) * math.Pi / 180
+	pitchRad := float64(pitch) * math.Pi / 180
+	return -math.Cos(pitchRad) * math.Sin(yawRad), -math.Sin(pitchRad), math.Cos(pitchRad) * math.Cos(yawRad)
+}
+
 func (s *Server) atThrownProjectileCap() bool {
 	s.entityMu.Lock()
 	defer s.entityMu.Unlock()
@@ -58,11 +64,7 @@ func (s *Server) throwThrownItem(player *session, slot int, stack item.Stack, eg
 	if !finitePose(x, y, z, yaw, pitch) {
 		return
 	}
-	yawRad := float64(yaw) * math.Pi / 180
-	pitchRad := float64(pitch) * math.Pi / 180
-	dirX := -math.Cos(pitchRad) * math.Sin(yawRad)
-	dirY := -math.Sin(pitchRad)
-	dirZ := math.Cos(pitchRad) * math.Cos(yawRad)
+	dirX, dirY, dirZ := r1308ThrowDirection(yaw, pitch)
 	spawnY := y + player.eyeHeight() - 0.1
 	vx, vy, vz := dirX*thrownItemSpeed, dirY*thrownItemSpeed, dirZ*thrownItemSpeed
 	if !finitePosition(x, spawnY, z) || !finitePosition(vx, vy, vz) {

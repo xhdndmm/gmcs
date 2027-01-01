@@ -87,6 +87,16 @@ func segmentDistance(ox, oy, oz, dx, dy, dz, length, x, y, z float64) float64 {
 	return math.Hypot(math.Hypot(x-cx, y-cy), z-cz)
 }
 
+// r1304SegmentDistanceSq 返回点 (x,y,z) 到线段 origin + t·dir（t∈[0,length]）
+// 的距离平方；调用方保证 dir 为单位向量。
+func r1304SegmentDistanceSq(ox, oy, oz, dx, dy, dz, length, x, y, z float64) float64 {
+	t := (x-ox)*dx + (y-oy)*dy + (z-oz)*dz
+	t = min(max(t, 0), length)
+	cx, cy, cz := ox+dx*t, oy+dy*t, oz+dz*t
+	ex, ey, ez := x-cx, y-cy, z-cz
+	return ex*ex + ey*ey + ez*ez
+}
+
 // riptideHit 记录一次激流碰撞的目标伤害结果，用于在 entityMu 之外广播。
 type riptideHit struct {
 	kind    mobKind

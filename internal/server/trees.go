@@ -196,6 +196,14 @@ func saplingTreeBlocks(kind saplingTreeKind, trunkHeight int, log, leaves uint16
 	return blocks
 }
 
+func r1306AppendSaplingTreeBlocks(dst []growthBlock, kind saplingTreeKind, trunkHeight int, log, leaves uint16) []growthBlock {
+	return append(dst, saplingTreeBlocks(kind, trunkHeight, log, leaves)...)
+}
+
+func r1306AppendSaplingMegaTreeBlocks(dst []growthBlock, kind saplingTreeKind, trunkHeight int, log, leaves uint16) []growthBlock {
+	return append(dst, saplingMegaTreeBlocks(kind, trunkHeight, log, leaves)...)
+}
+
 // growthReplaceable 报告生长体积内的方块是否可被覆盖：空气或
 // #minecraft:leaves 标签内的树叶（原版 TreeGrower/HugeMushroomFeature 会
 // 替换树叶）。

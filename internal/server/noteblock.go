@@ -38,6 +38,29 @@ func (s *Server) noteBlockInstrument(state uint16) string {
 	return "harp"
 }
 
+var noteBlockInstrumentIDs = map[string]uint8{
+	"harp": 0, "basedrum": 1, "snare": 2, "hat": 3, "bass": 4, "flute": 5,
+	"bell": 6, "guitar": 7, "chime": 8, "xylophone": 9, "iron_xylophone": 10,
+	"cow_bell": 11, "didgeridoo": 12, "bit": 13, "banjo": 14, "pling": 15,
+	"zombie": 16, "skeleton": 17, "creeper": 18, "dragon": 19,
+	"wither_skeleton": 20, "piglin": 21, "custom_head": 22,
+}
+
+func noteBlockInstrumentID(state uint16) uint8 {
+	name, ok := registry.BlockNameByState(state)
+	if !ok {
+		return 0
+	}
+	instrument, ok := noteBlockInstruments[name]
+	if !ok {
+		return 0
+	}
+	if id, ok := noteBlockInstrumentIDs[instrument]; ok {
+		return id
+	}
+	return 0
+}
+
 func nonTunableInstrument(instrument string) bool {
 	switch instrument {
 	case "zombie", "skeleton", "creeper", "dragon", "wither_skeleton", "piglin", "custom_head":

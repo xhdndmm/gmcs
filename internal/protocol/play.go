@@ -352,7 +352,7 @@ func ParseChunkBatchReceived(packet []byte) (float32, error) {
 	if err != nil {
 		return 0, err
 	}
-	if value < 0 || value != value {
+	if !isFinite32(value) || value < 0 {
 		return 0, fmt.Errorf("invalid chunks per tick %v", value)
 	}
 	return value, nil
@@ -888,7 +888,7 @@ func ParseSetCreativeSlot(packet []byte) (CreativeSlot, error) {
 // 只支持“无 customColor、无 customEffects、无 customName”的普通药水；
 // 包含这些字段时返回不支持，而不是静默丢弃。
 func decodePotionContents(packet []byte, offset int) (potionID int32, next int, err error) {
-	if offset >= len(packet) {
+	if offset < 0 || offset >= len(packet) {
 		return 0, offset, fmt.Errorf("truncated potion contents")
 	}
 	present := packet[offset]
@@ -900,6 +900,9 @@ func decodePotionContents(packet []byte, offset int) (potionID int32, next int, 
 		rawID, after, err := decodeVarIntAt(packet, offset)
 		if err != nil {
 			return 0, offset, err
+		}
+		if rawID < 0 || rawID == math.MaxInt32 {
+			return 0, offset, fmt.Errorf("potion id %d out of range", rawID)
 		}
 		offset = after
 		potionID = rawID + 1

@@ -21,6 +21,7 @@ import (
 const (
 	eyeOfEnderTypeName = "minecraft:eye_of_ender"
 	eyeOfEnderLifeMax  = 80
+	maxEyeOfEnders     = 256
 	// worldEventEyeOfEnderShatter 对应原版 LevelEvent.PARTICLES_EYE_OF_ENDER_DEATH (2003)。
 	worldEventEyeOfEnderShatter = 2003
 )
@@ -49,6 +50,9 @@ type eyeOfEnderFinish struct {
 }
 
 func (s *Server) resolveEyeOfEnderID() {
+	if s == nil {
+		return
+	}
 	typeID, ok := registry.StaticEntryID("minecraft:entity_type", eyeOfEnderTypeName)
 	if !ok {
 		slog.Warn("缺少末影之眼实体类型，末影之眼将回退到文本提示")
@@ -59,7 +63,8 @@ func (s *Server) resolveEyeOfEnderID() {
 
 // spawnEyeOfEnder 创建并广播一颗飞向 (targetX, targetY, targetZ) 的末影之眼实体。
 func (s *Server) spawnEyeOfEnder(dim world.Dimension, x, y, z, targetX, targetY, targetZ float64, survive bool) *eyeOfEnderEntity {
-	if s.eyeOfEnderTypeID == 0 {
+	if s == nil || s.eyeOfEnderTypeID == 0 ||
+		!finitePosition(x, y, z) || !finitePosition(targetX, targetY, targetZ) {
 		return nil
 	}
 	eye := &eyeOfEnderEntity{
@@ -86,6 +91,10 @@ func (s *Server) spawnEyeOfEnder(dim world.Dimension, x, y, z, targetX, targetY,
 	if s.eyeOfEnders == nil {
 		s.eyeOfEnders = make(map[int32]*eyeOfEnderEntity)
 	}
+	if len(s.eyeOfEnders) >= maxEyeOfEnders {
+		s.entityMu.Unlock()
+		return nil
+	}
 	s.eyeOfEnders[eye.ID] = eye
 	s.entityMu.Unlock()
 
@@ -99,6 +108,9 @@ func (s *Server) spawnEyeOfEnder(dim world.Dimension, x, y, z, targetX, targetY,
 
 // tickEyeOfEnders 推进所有飞行中的末影之眼实体（每 tick 调用）。
 func (s *Server) tickEyeOfEnders(players []*session) {
+	if s == nil {
+		return
+	}
 	s.entityMu.Lock()
 	if len(s.eyeOfEnders) == 0 {
 		s.entityMu.Unlock()
@@ -115,6 +127,11 @@ func (s *Server) tickEyeOfEnders(players []*session) {
 	}
 	var finished []eyeOfEnderFinish
 	for id, eye := range s.eyeOfEnders {
+		if eye == nil || !finitePosition(eye.X, eye.Y, eye.Z) ||
+			!finitePosition(eye.TargetX, eye.TargetY, eye.TargetZ) {
+			delete(s.eyeOfEnders, id)
+			continue
+		}
 		dx := eye.TargetX - eye.X
 		dz := eye.TargetZ - eye.Z
 		distSq := dx*dx + dz*dz
@@ -167,7 +184,7 @@ func (s *Server) tickEyeOfEnders(players []*session) {
 	const broadcastDistSq = 64 * 64
 	for _, mv := range moves {
 		for _, p := range players {
-			if p.dimensionID() != mv.dim {
+			if p == nil || p.dimensionID() != mv.dim {
 				continue
 			}
 			px, _, pz, _, _ := p.playerPosition()
@@ -180,6 +197,9 @@ func (s *Server) tickEyeOfEnders(players []*session) {
 	for _, fin := range finished {
 		rmPkt := protocol.EncodeRemoveEntities([]int32{fin.id})
 		for _, p := range players {
+			if p == nil {
+				continue
+			}
 			if p.dimensionID() == fin.dim {
 				p.tryWrite(rmPkt)
 			}
@@ -195,7 +215,7 @@ func (s *Server) tickEyeOfEnders(players []*session) {
 			evPkt := protocol.EncodeWorldEvent(worldEventEyeOfEnderShatter,
 				int(math.Floor(fin.x)), int(math.Floor(fin.y)), int(math.Floor(fin.z)), 0, false)
 			for _, p := range players {
-				if p.dimensionID() != fin.dim {
+				if p == nil || p.dimensionID() != fin.dim {
 					continue
 				}
 				px, _, pz, _, _ := p.playerPosition()
@@ -211,6 +231,10 @@ func (s *Server) tickEyeOfEnders(players []*session) {
 // useEnderEye 在主世界定位最近要塞并投掷真实 minecraft:eye_of_ender 飞行实体，
 // 同时向玩家反馈方向提示并按原版规则消耗一个末影之眼。
 func (s *Server) useEnderEye(player *session) {
+	if s == nil || player == nil || player.isDead() ||
+		player.gameModeID() == uint8(config.GameModeSpectator) {
+		return
+	}
 	if player.dimensionID() != world.DimensionOverworld {
 		player.tryWrite(protocol.EncodeSystemChat("末影之眼只在主世界指向要塞。"))
 		return

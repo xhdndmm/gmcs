@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"time"
 
+	"gmcs/internal/config"
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
@@ -24,6 +25,9 @@ import (
 // beginEating 开始一次进食；deadline 由物品的 consume_seconds 决定。
 // 字段受 useMu 保护。
 func (s *session) beginEating(slot int, itemID int32) {
+	if s == nil {
+		return
+	}
 	duration := foodUseDuration(itemID)
 	if duration <= 0 {
 		duration = eatDuration
@@ -33,6 +37,9 @@ func (s *session) beginEating(slot int, itemID int32) {
 
 // beginEatingAt 以指定完成时刻开始进食（测试可绕过等待）。
 func (s *session) beginEatingAt(slot int, itemID int32, deadline time.Time) {
+	if s == nil || s.isDead() || s.gameModeID() == uint8(config.GameModeSpectator) {
+		return
+	}
 	s.useMu.Lock()
 	s.eating = true
 	s.eatingSlot = slot
@@ -43,6 +50,9 @@ func (s *session) beginEatingAt(slot int, itemID int32, deadline time.Time) {
 
 // isEating 返回是否正在进行进食（并发安全）。
 func (s *session) isEating() bool {
+	if s == nil {
+		return false
+	}
 	s.useMu.Lock()
 	defer s.useMu.Unlock()
 	return s.eating
@@ -74,6 +84,9 @@ var (
 
 // completeEating 结算进食：消耗物品并应用饥饿/生命恢复，同步物品槽与状态。
 func (s *session) completeEating() {
+	if s == nil {
+		return
+	}
 	s.useMu.Lock()
 	if !s.eating {
 		s.useMu.Unlock()
@@ -221,6 +234,9 @@ func (s *session) emitConsumeVibration(itemName string) {
 
 // cancelEating 取消进行中的进食（释放动作/切换物品/死亡等）。
 func (s *session) cancelEating() {
+	if s == nil {
+		return
+	}
 	s.useMu.Lock()
 	s.eating = false
 	s.useMu.Unlock()

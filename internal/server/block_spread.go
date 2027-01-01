@@ -71,6 +71,9 @@ func spreadingDirtState(name string, snowy bool) (uint16, bool) {
 // spreadingSnowyAbove 对应原版 SnowyDirtBlock.isSnowySetting：
 // 上方是 1 层雪时，新长出的草方块/菌丝体带 snowy=true。
 func spreadingSnowyAbove(w *world.World, x, y, z int) bool {
+	if w == nil {
+		return false
+	}
 	if _, ok := world.SectionIndex(y); !ok {
 		return false
 	}
@@ -99,6 +102,9 @@ func spreadingDirtCanSurviveAbove(above uint16) bool {
 //     → false；
 //   - 否则要求上方方块没有完整遮挡光照（lightBlock < 15）。
 func spreadingDirtCanSurvive(w *world.World, x, y, z int) bool {
+	if w == nil {
+		return false
+	}
 	if _, ok := world.SectionIndex(y + 1); !ok {
 		return false
 	}
@@ -115,6 +121,9 @@ func spreadingDirtCanPropagate(w *world.World, x, y, z int) bool {
 // spreadingDirtPropagateAbove 在 canPropagate 成立时同时返回上方方块状态，
 // 避免调用方为判断 snowy 属性重复读取同一坐标。
 func spreadingDirtPropagateAbove(w *world.World, x, y, z int) (uint16, bool) {
+	if w == nil {
+		return 0, false
+	}
 	if _, ok := world.SectionIndex(y); !ok {
 		return 0, false
 	}
@@ -137,6 +146,9 @@ func spreadingDirtPropagateAbove(w *world.World, x, y, z int) (uint16, bool) {
 
 // spreadingDirtTick 执行一次原版 SpreadingSnowyDirtBlock.randomTick。
 func (s *Server) spreadingDirtTick(w *world.World, dim world.Dimension, x, y, z int, state uint16) {
+	if s == nil || w == nil {
+		return
+	}
 	name, ok := spreadingDirtName(state)
 	if !ok {
 		return
@@ -164,6 +176,9 @@ func (s *Server) spreadingDirtTick(w *world.World, dim world.Dimension, x, y, z 
 // spreadDirtTarget 尝试把单个泥土方块转化为草方块/菌丝体
 // （原版 canPropagate + setBlockAndUpdate）。返回是否发生转化。
 func (s *Server) spreadDirtTarget(w *world.World, dim world.Dimension, name string, x, y, z int) bool {
+	if s == nil || w == nil {
+		return false
+	}
 	if _, ok := world.SectionIndex(y); !ok || !w.ChunkLoaded(x, z) {
 		return false
 	}
@@ -186,6 +201,9 @@ func (s *Server) spreadDirtTarget(w *world.World, dim world.Dimension, name stri
 // nyliumRandomTick 执行一次原版 NyliumBlock.randomTick：上方方块完整遮挡
 // 光照时退化为下界岩。菌岩没有扩散逻辑，因此不修改相邻方块。
 func (s *Server) nyliumRandomTick(w *world.World, dim world.Dimension, x, y, z int) {
+	if s == nil || w == nil {
+		return
+	}
 	if _, ok := world.SectionIndex(y + 1); !ok {
 		return
 	}
