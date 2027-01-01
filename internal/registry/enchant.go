@@ -4,11 +4,40 @@
 
 package registry
 
-import "sync"
-
 // 附魔系统的运行时查询辅助；数据来自 enchants_generated.go（由 genregistries 生成）。
 //
 // 附魔注册表 ID 等于数据包文件路径的字典序下标（与客户端内置注册表一致）。
+
+var (
+	enchantmentIndexMap    map[string]int32
+	enchantmentCurseTable  []bool
+	inEnchantingTableTable []bool
+)
+
+func init() {
+	n := len(EnchantmentNames)
+	enchantmentIndexMap = make(map[string]int32, n)
+	for id, name := range EnchantmentNames {
+		enchantmentIndexMap[name] = int32(id)
+	}
+	enchantmentCurseTable = make([]bool, n)
+	for _, tag := range allTags["minecraft:enchantment"] {
+		if tag.name != "minecraft:curse" {
+			continue
+		}
+		for _, id := range tag.entries {
+			if id >= 0 && int(id) < len(enchantmentCurseTable) {
+				enchantmentCurseTable[id] = true
+			}
+		}
+	}
+	inEnchantingTableTable = make([]bool, n)
+	for _, id := range EnchantmentsInEnchantingTable {
+		if id >= 0 && int(id) < len(inEnchantingTableTable) {
+			inEnchantingTableTable[id] = true
+		}
+	}
+}
 
 // sortedContains 在升序 int32 列表中二分查找。
 func sortedContains(list []int32, value int32) bool {
@@ -35,18 +64,9 @@ func EnchantmentName(id int32) (string, bool) {
 	return EnchantmentNames[id], true
 }
 
-// enchantmentIndex 是附魔名 → 附魔 ID 的反向索引。
-var enchantmentIndex = sync.OnceValue(func() map[string]int32 {
-	index := make(map[string]int32, len(EnchantmentNames))
-	for id, name := range EnchantmentNames {
-		index[name] = int32(id)
-	}
-	return index
-})
-
 // EnchantmentID 返回附魔注册名对应的 ID。
 func EnchantmentID(name string) (int32, bool) {
-	id, ok := enchantmentIndex()[name]
+	id, ok := enchantmentIndexMap[name]
 	return id, ok
 }
 
@@ -91,34 +111,20 @@ func EnchantmentCompatible(a, b int32) bool {
 	return true
 }
 
-// curseEnchantments 是 #minecraft:curse 标签的附魔 ID 集合（诅咒无法被砂轮机移除）。
-var curseEnchantments = sync.OnceValue(func() map[int32]bool {
-	ids := make(map[int32]bool)
-	for _, tag := range allTags["minecraft:enchantment"] {
-		if tag.name != "minecraft:curse" {
-			continue
-		}
-		for _, id := range tag.entries {
-			ids[id] = true
-		}
-	}
-	return ids
-})
-
 // EnchantmentIsCurse 报告附魔是否属于 #minecraft:curse 标签（绑定诅咒/消失诅咒）。
 func EnchantmentIsCurse(enchantID int32) bool {
-	return curseEnchantments()[enchantID]
+	if enchantID < 0 || int(enchantID) >= len(enchantmentCurseTable) {
+		return false
+	}
+	return enchantmentCurseTable[enchantID]
 }
 
-// InEnchantingTable 报告附魔是否出现在附魔台的可选集合（in_enchanting_table
-// 标签；列表保持标签定义顺序，不适用于二分查找，规模很小直接线性扫描）。
+// InEnchantingTable 报告附魔是否出现在附魔台的可选集合（in_enchanting_table 标签）。
 func InEnchantingTable(enchantID int32) bool {
-	for _, id := range EnchantmentsInEnchantingTable {
-		if id == enchantID {
-			return true
-		}
+	if enchantID < 0 || int(enchantID) >= len(inEnchantingTableTable) {
+		return false
 	}
-	return false
+	return inEnchantingTableTable[enchantID]
 }
 
 // EnchantmentMaxLevel 返回附魔的最大等级。
@@ -160,12 +166,11 @@ func EnchantmentCostRange(id, level int32) (minCost, maxCost int32, ok bool) {
 // EnchantableValue 返回物品的附魔能力值（minecraft:enchantable 组件）；
 // 未列出的物品不可在附魔台附魔。
 func EnchantableValue(itemID int32) (int32, bool) {
-	name, ok := ItemName(itemID)
-	if !ok {
+	if itemID < 0 || int(itemID) >= len(enchantableByItemID) {
 		return 0, false
 	}
-	value, ok := EnchantableValues[name]
-	return value, ok
+	entry := enchantableByItemID[itemID]
+	return entry.value, entry.ok
 }
 
 // EnchantmentPowerProvider 报告方块是否提供附魔能量（书架）。

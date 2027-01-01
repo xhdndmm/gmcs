@@ -9,6 +9,7 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"fmt"
+	"math/bits"
 )
 
 // 聊天会话（chat_session_update）与带签名的聊天消息。
@@ -61,8 +62,9 @@ func ParseChatSessionUpdate(packet []byte) (ChatSession, error) {
 	if keyLength < 0 || keyLength > maxChatKeySize || len(packet)-offset < int(keyLength) {
 		return session, fmt.Errorf("invalid chat public key length")
 	}
-	session.PublicKey = append([]byte(nil), packet[offset:offset+int(keyLength)]...)
-	offset += int(keyLength)
+	keyLen := int(keyLength)
+	keyStart := offset
+	offset += keyLen
 	signatureLength, size, err := DecodeVarInt(packet[offset:])
 	if err != nil {
 		return session, err
@@ -71,7 +73,20 @@ func ParseChatSessionUpdate(packet []byte) (ChatSession, error) {
 	if signatureLength < 0 || signatureLength > maxChatKeySize || len(packet)-offset < int(signatureLength) {
 		return session, fmt.Errorf("invalid chat key signature length")
 	}
-	session.KeySignature = append([]byte(nil), packet[offset:offset+int(signatureLength)]...)
+	sigLen := int(signatureLength)
+	if total := keyLen + sigLen; total > 0 {
+		backing := make([]byte, total)
+		if keyLen > 0 {
+			key := backing[:keyLen:keyLen]
+			copy(key, packet[keyStart:keyStart+keyLen])
+			session.PublicKey = key
+		}
+		if sigLen > 0 {
+			sig := backing[keyLen:total:total]
+			copy(sig, packet[offset:offset+sigLen])
+			session.KeySignature = sig
+		}
+	}
 	return session, nil
 }
 
@@ -79,7 +94,11 @@ func ParseChatSessionUpdate(packet []byte) (ChatSession, error) {
 // 动作为 Initialize Chat（向其他客户端分发玩家的聊天会话公钥）。
 func EncodePlayerInfoChatSession(uuid [16]byte, session ChatSession) []byte {
 	const actionInitializeChat = 0x02
-	packet := AppendVarInt(nil, int32(PlayPacketIDPlayerInfoUpdate))
+	size := varIntSize(int32(PlayPacketIDPlayerInfoUpdate)) + 1 + 1 + 16 + 1 + 16 + 8 +
+		varIntSize(int32(len(session.PublicKey))) + len(session.PublicKey) +
+		varIntSize(int32(len(session.KeySignature))) + len(session.KeySignature)
+	packet := make([]byte, 0, size)
+	packet = AppendVarInt(packet, int32(PlayPacketIDPlayerInfoUpdate))
 	packet = append(packet, actionInitializeChat)
 	packet = AppendVarInt(packet, 1) // 玩家数量
 	packet = append(packet, uuid[:]...)
@@ -180,13 +199,16 @@ func (m SignedChatMessage) AcknowledgedBit(i int) bool {
 // AcknowledgedLength 返回确认位图的长度（最高置位 + 1），
 // 对应原版 BitSet.length()（0 表示没有任何位被置位）。
 func (m SignedChatMessage) AcknowledgedLength() int {
-	length := 0
-	for i := 0; i < ChatLastSeenWindow; i++ {
-		if m.AcknowledgedBit(i) {
-			length = i + 1
-		}
+	if b := m.Acknowledged[2] & 0x0F; b != 0 {
+		return 16 + bits.Len8(b)
 	}
-	return length
+	if b := m.Acknowledged[1]; b != 0 {
+		return 8 + bits.Len8(b)
+	}
+	if b := m.Acknowledged[0]; b != 0 {
+		return bits.Len8(b)
+	}
+	return 0
 }
 
 // ChatSignaturePayload 返回原版聊天签名的待签名字节序列。

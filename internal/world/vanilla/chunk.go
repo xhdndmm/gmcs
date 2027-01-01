@@ -64,6 +64,7 @@ func (g *denseGrid) cellCorners(cx, cy, cz int) (c000, c100, c010, c110, c001, c
 	base := cy*plane + cx*row + cz
 	if !g.lazy {
 		d := g.data
+		_ = d[base+plane+row+1]
 		return d[base], d[base+row], d[base+plane], d[base+plane+row],
 			d[base+1], d[base+row+1], d[base+plane+1], d[base+plane+row+1]
 	}
@@ -116,6 +117,7 @@ func (g *denseGrid) sample(ctx Context) (float64, bool) {
 	if base != g.lastBase {
 		if !g.lazy {
 			d := g.data
+			_ = d[base+plane+row+1]
 			g.lastC000 = d[base]
 			g.lastC100 = d[base+row]
 			g.lastC010 = d[base+plane]
@@ -275,9 +277,12 @@ func (s *ChunkSampler) buildGrid(node *Node, lazy bool) *denseGrid {
 	} else {
 		grid = s.evaluator.grids[node]
 	}
-	if grid == nil || len(grid.data) != size {
+	reused := grid != nil && len(grid.data) == size
+	if !reused {
 		grid = &denseGrid{data: make([]float64, size)}
 	}
+	prevCellWidth := grid.cellWidth
+	prevCellHeight := grid.cellHeight
 	grid.lastBase = -1
 	grid.originX = s.originX
 	grid.originY = s.setting.MinY
@@ -287,33 +292,37 @@ func (s *ChunkSampler) buildGrid(node *Node, lazy bool) *denseGrid {
 	grid.countZ = countZ
 	grid.cellWidth = cellWidth
 	grid.cellHeight = cellHeight
-	grid.cellWidthShift = powerOfTwoShift(cellWidth)
-	grid.cellHeightShift = powerOfTwoShift(cellHeight)
-	if grid.cellWidthShift >= 0 {
-		grid.cellWidthMask = cellWidth - 1
-	} else {
-		grid.cellWidthMask = 0
+	if !reused || prevCellWidth != cellWidth {
+		grid.cellWidthShift = powerOfTwoShift(cellWidth)
+		if grid.cellWidthShift >= 0 {
+			grid.cellWidthMask = cellWidth - 1
+		} else {
+			grid.cellWidthMask = 0
+		}
+		if cap(grid.deltaX) < cellWidth {
+			grid.deltaX = make([]float64, cellWidth)
+		} else {
+			grid.deltaX = grid.deltaX[:cellWidth]
+		}
+		for i := range grid.deltaX {
+			grid.deltaX[i] = float64(i) / float64(cellWidth)
+		}
 	}
-	if grid.cellHeightShift >= 0 {
-		grid.cellHeightMask = cellHeight - 1
-	} else {
-		grid.cellHeightMask = 0
-	}
-	if cap(grid.deltaX) < cellWidth {
-		grid.deltaX = make([]float64, cellWidth)
-	} else {
-		grid.deltaX = grid.deltaX[:cellWidth]
-	}
-	if cap(grid.deltaY) < cellHeight {
-		grid.deltaY = make([]float64, cellHeight)
-	} else {
-		grid.deltaY = grid.deltaY[:cellHeight]
-	}
-	for i := range grid.deltaX {
-		grid.deltaX[i] = float64(i) / float64(cellWidth)
-	}
-	for i := range grid.deltaY {
-		grid.deltaY[i] = float64(i) / float64(cellHeight)
+	if !reused || prevCellHeight != cellHeight {
+		grid.cellHeightShift = powerOfTwoShift(cellHeight)
+		if grid.cellHeightShift >= 0 {
+			grid.cellHeightMask = cellHeight - 1
+		} else {
+			grid.cellHeightMask = 0
+		}
+		if cap(grid.deltaY) < cellHeight {
+			grid.deltaY = make([]float64, cellHeight)
+		} else {
+			grid.deltaY = grid.deltaY[:cellHeight]
+		}
+		for i := range grid.deltaY {
+			grid.deltaY[i] = float64(i) / float64(cellHeight)
+		}
 	}
 	grid.lazy = lazy
 	if lazy {
@@ -331,16 +340,22 @@ func (s *ChunkSampler) buildGrid(node *Node, lazy bool) *denseGrid {
 		}
 		return grid
 	}
+	child := node.Children[0]
+	eval := s.evaluator
+	data := grid.data
+	originX, originZ := s.originX, s.originZ
+	minY := s.setting.MinY
 	for iy := 0; iy < countY; iy++ {
-		y := s.setting.MinY + iy*cellHeight
+		y := minY + iy*cellHeight
 		for ix := 0; ix < countX; ix++ {
-			x := s.originX + ix*cellWidth
+			x := originX + ix*cellWidth
 			row := (iy*countX + ix) * countZ
+			rowSlice := data[row : row+countZ]
 			for iz := 0; iz < countZ; iz++ {
-				grid.data[row+iz] = s.evaluator.Evaluate(node.Children[0], Context{
+				rowSlice[iz] = eval.Evaluate(child, Context{
 					X: x,
 					Y: y,
-					Z: s.originZ + iz*cellWidth,
+					Z: originZ + iz*cellWidth,
 				})
 			}
 		}

@@ -403,9 +403,11 @@ func (s *session) tickEffects() effectTickResult {
 			effect.nextTick--
 			if effect.nextTick <= 0 {
 				effect.nextTick = effectIntervalTicks(effectRegenerationInterval, effect.amplifier)
-				if s.health > 0 && s.health < s.maxHealthLocked() {
-					s.health = min(s.maxHealthLocked(), s.health+1)
-					result.changed = true
+				if s.health > 0 {
+					if maxHealth := s.maxHealthLocked(); s.health < maxHealth {
+						s.health = min(maxHealth, s.health+1)
+						result.changed = true
+					}
 				}
 			}
 		case registry.MobEffectPoison:
@@ -518,9 +520,39 @@ func buildEffectParticleColors(effects []effectSnapshot) (colors []int32, allAmb
 	return colors, allAmbient
 }
 
+// buildEffectParticleColorsFromArray 直接从固定效果数组汇总可见粒子颜色，
+// 避免经 activeEffects / effectSnapshot 中间切片产生的额外分配。
+func buildEffectParticleColorsFromArray(effects *[mobEffectCount]mobEffectInstance) (colors []int32, allAmbient bool) {
+	allAmbient = true
+	for id := range effects {
+		eff := effects[id]
+		if !eff.active || !eff.visible {
+			continue
+		}
+		rgb, ok := registry.MobEffectColors[int32(id)]
+		if !ok {
+			rgb = 0x385DC6 // 兜底水蓝色
+		}
+		alpha := uint32(0xFF)
+		if eff.ambient {
+			alpha = 0x26
+		} else {
+			allAmbient = false
+		}
+		argb := int32((alpha << 24) | (uint32(rgb) & 0x00FFFFFF))
+		colors = append(colors, argb)
+	}
+	if len(colors) == 0 {
+		return nil, false
+	}
+	return colors, allAmbient
+}
+
 // effectParticlesMetadataPacket 编码玩家当前可见状态效果的粒子元数据同步包。
 func (s *session) effectParticlesMetadataPacket() []byte {
-	colors, ambient := buildEffectParticleColors(s.activeEffects())
+	s.stateMu.Lock()
+	colors, ambient := buildEffectParticleColorsFromArray(&s.effects)
+	s.stateMu.Unlock()
 	return protocol.EncodeEntityMetadataEffectParticles(s.entityID, colors, ambient)
 }
 
@@ -529,21 +561,6 @@ func (m *mob) effectParticlesMetadataPacket() []byte {
 	if m == nil {
 		return nil
 	}
-	var snaps []effectSnapshot
-	for id := range m.Effects {
-		eff := m.Effects[id]
-		if !eff.active {
-			continue
-		}
-		snaps = append(snaps, effectSnapshot{
-			ID:        int32(id),
-			Duration:  eff.duration,
-			Amplifier: eff.amplifier,
-			Ambient:   eff.ambient,
-			Visible:   eff.visible,
-			ShowIcon:  eff.showIcon,
-		})
-	}
-	colors, ambient := buildEffectParticleColors(snaps)
+	colors, ambient := buildEffectParticleColorsFromArray(&m.Effects)
 	return protocol.EncodeEntityMetadataEffectParticles(m.ID, colors, ambient)
 }

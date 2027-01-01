@@ -20,24 +20,64 @@ func chorusConnects(name string, isDown bool) bool {
 	return name == "minecraft:chorus_plant" || name == "minecraft:chorus_flower" || (isDown && name == "minecraft:end_stone")
 }
 
-func chorusStateWithConnections(world *featureWorld, x, y, z int) SurfaceBlock {
+var chorusPlantStates = func() [64]SurfaceBlock {
 	boolStr := func(v bool) string {
 		if v {
 			return "true"
 		}
 		return "false"
 	}
-	return SurfaceBlock{
-		Name: "minecraft:chorus_plant",
-		Properties: map[string]string{
-			"down":  boolStr(chorusConnects(world.BlockAt(x, y-1, z).Name, true)),
-			"up":    boolStr(chorusConnects(world.BlockAt(x, y+1, z).Name, false)),
-			"north": boolStr(chorusConnects(world.BlockAt(x, y, z-1).Name, false)),
-			"east":  boolStr(chorusConnects(world.BlockAt(x+1, y, z).Name, false)),
-			"south": boolStr(chorusConnects(world.BlockAt(x, y, z+1).Name, false)),
-			"west":  boolStr(chorusConnects(world.BlockAt(x-1, y, z).Name, false)),
-		},
+	var table [64]SurfaceBlock
+	for mask := 0; mask < 64; mask++ {
+		table[mask] = SurfaceBlock{
+			Name: "minecraft:chorus_plant",
+			Properties: map[string]string{
+				"down":  boolStr(mask&(1<<0) != 0),
+				"up":    boolStr(mask&(1<<1) != 0),
+				"north": boolStr(mask&(1<<2) != 0),
+				"east":  boolStr(mask&(1<<3) != 0),
+				"south": boolStr(mask&(1<<4) != 0),
+				"west":  boolStr(mask&(1<<5) != 0),
+			},
+		}
 	}
+	return table
+}()
+
+var chorusFlowerAge5Block = SurfaceBlock{
+	Name:       "minecraft:chorus_flower",
+	Properties: map[string]string{"age": "5"},
+}
+
+func chorusConnectsAt(world *featureWorld, x, y, z int, isDown bool) bool {
+	id := world.BlockIDAt(x, y, z)
+	if id == blockIDAir {
+		return false
+	}
+	return chorusConnects(SurfaceBlockByID(id).Name, isDown)
+}
+
+func chorusStateWithConnections(world *featureWorld, x, y, z int) SurfaceBlock {
+	var mask int
+	if chorusConnectsAt(world, x, y-1, z, true) {
+		mask |= 1 << 0
+	}
+	if chorusConnectsAt(world, x, y+1, z, false) {
+		mask |= 1 << 1
+	}
+	if chorusConnectsAt(world, x, y, z-1, false) {
+		mask |= 1 << 2
+	}
+	if chorusConnectsAt(world, x+1, y, z, false) {
+		mask |= 1 << 3
+	}
+	if chorusConnectsAt(world, x, y, z+1, false) {
+		mask |= 1 << 4
+	}
+	if chorusConnectsAt(world, x-1, y, z, false) {
+		mask |= 1 << 5
+	}
+	return chorusPlantStates[mask]
 }
 
 func chorusAllNeighborsEmpty(world *featureWorld, x, y, z int, excludeDir int) bool {
@@ -88,10 +128,7 @@ func growChorusTreeRecursive(world *featureWorld, bx, by, bz int, random *legacy
 		}
 	}
 	if !branched {
-		world.SetBlock(bx, by+height, bz, SurfaceBlock{
-			Name:       "minecraft:chorus_flower",
-			Properties: map[string]string{"age": "5"},
-		})
+		world.SetBlock(bx, by+height, bz, chorusFlowerAge5Block)
 	}
 }
 
@@ -257,6 +294,10 @@ func (r *Router) placeIceberg(chunk *GeneratedChunk, random *legacyRandom, raw j
 	if big {
 		radius = radiusLimit
 	}
+	var sinA, cosA float64
+	if big {
+		sinA, cosA = math.Sin(angle), math.Cos(angle)
+	}
 	for dx := -radius; dx < radius; dx++ {
 		for dz := -radius; dz < radius; dz++ {
 			for dy := 0; dy < height; dy++ {
@@ -269,7 +310,7 @@ func (r *Router) placeIceberg(chunk *GeneratedChunk, random *legacyRandom, raw j
 				if !big && dx >= limit {
 					continue
 				}
-				icebergPlaceCell(chunk, random, state, x, y, z, dx, dy, dz, limit, radius, big, snow, angle)
+				icebergPlaceCell(chunk, random, state, x, y, z, dx, dy, dz, limit, radius, big, snow, sinA, cosA)
 			}
 		}
 	}
@@ -285,7 +326,7 @@ func (r *Router) placeIceberg(chunk *GeneratedChunk, random *legacyRandom, raw j
 				if dx >= layer {
 					continue
 				}
-				icebergPlaceCell(chunk, random, state, x, y, z, dx, dy, dz, limit, radius, big, snow, angle)
+				icebergPlaceCell(chunk, random, state, x, y, z, dx, dy, dz, limit, radius, big, snow, sinA, cosA)
 			}
 		}
 	}
@@ -325,7 +366,7 @@ func icebergLowerLimit(random *legacyRandom, layer, height, shape int) int {
 	return int(math.Ceil(float64(value / 2)))
 }
 
-func icebergPlaceCell(chunk *GeneratedChunk, random *legacyRandom, state SurfaceBlock, centerX, centerY, centerZ, dx, dy, dz, limit, radius int, big, snow bool, angle float64) {
+func icebergPlaceCell(chunk *GeneratedChunk, random *legacyRandom, state SurfaceBlock, centerX, centerY, centerZ, dx, dy, dz, limit, radius int, big, snow bool, sinA, cosA float64) {
 	x, y, z := centerX+dx, centerY+dy, centerZ+dz
 	if !chunk.InRange(x, y, z) {
 		return
@@ -335,10 +376,9 @@ func icebergPlaceCell(chunk *GeneratedChunk, random *legacyRandom, state Surface
 		if limit <= 0 {
 			return
 		}
-		sin, cos := math.Sin(angle), math.Cos(angle)
 		fx, fz := float64(dx), float64(dz)
-		a := (fx*cos - fz*sin) / float64(max(radius, 1))
-		b := (fx*sin + fz*cos) / float64(limit)
+		a := (fx*cosA - fz*sinA) / float64(max(radius, 1))
+		b := (fx*sinA + fz*cosA) / float64(limit)
 		distance = a*a + b*b - 1
 	} else {
 		// IcebergFeature.a(x,z,center,radius,random)
@@ -359,6 +399,20 @@ func icebergPlaceCell(chunk *GeneratedChunk, random *legacyRandom, state Surface
 	if snow && y > centerY && random.nextDouble() > 0.8 {
 		chunk.SetBlock(x, y+1, z, SurfaceBlock{Name: "minecraft:snow_block"})
 	}
+}
+
+var monsterRoomChestDirs = [4]struct{ dx, dy, dz int }{
+	{1, 0, 0},
+	{-1, 0, 0},
+	{0, 0, 1},
+	{0, 0, -1},
+}
+
+var monsterRoomChestBlocks = [4]SurfaceBlock{
+	{Name: "minecraft:chest", Properties: map[string]string{"facing": "west"}},
+	{Name: "minecraft:chest", Properties: map[string]string{"facing": "east"}},
+	{Name: "minecraft:chest", Properties: map[string]string{"facing": "north"}},
+	{Name: "minecraft:chest", Properties: map[string]string{"facing": "south"}},
 }
 
 func (r *Router) placeMonsterRoom(chunk *GeneratedChunk, random *legacyRandom, x, y, z int) {
@@ -439,23 +493,15 @@ func (r *Router) placeMonsterRoomInWorld(chunk *GeneratedChunk, world *featureWo
 				continue
 			}
 			solid := 0
-			facing := "north"
-			for _, d := range [][4]any{
-				{1, 0, 0, "west"},
-				{-1, 0, 0, "east"},
-				{0, 0, 1, "north"},
-				{0, 0, -1, "south"},
-			} {
-				if isSolidBlock(world.BlockAt(px+d[0].(int), py+d[1].(int), pz+d[2].(int))) {
+			facingIdx := 2
+			for i, d := range monsterRoomChestDirs {
+				if isSolidBlock(world.BlockAt(px+d.dx, py+d.dy, pz+d.dz)) {
 					solid++
-					facing = d[3].(string)
+					facingIdx = i
 				}
 			}
 			if solid == 1 {
-				world.SetBlock(px, py, pz, SurfaceBlock{
-					Name:       "minecraft:chest",
-					Properties: map[string]string{"facing": facing},
-				})
+				world.SetBlock(px, py, pz, monsterRoomChestBlocks[facingIdx])
 				// 原版 MonsterRoomFeature 在成功放置箱子后调用 RandomizableContainer.setBlockEntityLootTable，
 				// 以 random.nextLong() 生成 LootTableSeed。这个 nextLong 会推进后续 attempt 的随机流；
 				// 外层 attempt 仍继续，每个房间最多放置 2 个箱子（每次 attempt 一个）。

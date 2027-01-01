@@ -92,11 +92,10 @@ func (s *Server) applyContainerClickDeferred(player *session, backing slotBackin
 	limit = slotLimitAt(backing, slot, limit)
 	switch click.Mode {
 	case protocol.ClickModePickup:
-		canPlace := func(stack item.Stack) bool { return canPlaceInto(backing, slot, stack) }
 		if click.MouseButton == 0 {
-			return clickPickupLeft(working, slot, cursor, limit, canPlace), item.Empty()
+			return clickPickupLeft(backing, working, slot, cursor, limit), item.Empty()
 		}
-		return clickPickupRight(working, slot, cursor, limit, canPlace), item.Empty()
+		return clickPickupRight(backing, working, slot, cursor, limit), item.Empty()
 	case protocol.ClickModeQuickMove:
 		// 原版 AbstractContainerMenu#clicked 的快速移动：反复调用 quickMoveStack，
 		// 直到槽位清空或本次调用没有推进（每次调用至少移动 1 个物品，
@@ -216,14 +215,14 @@ func swapHotbarIndex(backing slotBacking, hotbar int) int {
 // canPlace 在“放入/交换”时校验目标槽位是否接受该物品（原版 Slot.mayPlace）。
 // limit 为目标槽位对该物品的堆叠上限（原版 Slot.getMaxStackSize；受限槽位如
 // 盔甲槽/药水槽为 1），空槽放入量与同类合并量都受其限制。
-func clickPickupLeft(working []item.Stack, slot int, cursor item.Stack, limit int32, canPlace func(item.Stack) bool) item.Stack {
+func clickPickupLeft(backing slotBacking, working []item.Stack, slot int, cursor item.Stack, limit int32) item.Stack {
 	current := working[slot]
 	switch {
 	case cursor.IsEmpty():
 		working[slot] = item.Empty()
 		return current
 	case current.IsEmpty():
-		if !canPlace(cursor) {
+		if !canPlaceInto(backing, slot, cursor) {
 			return cursor
 		}
 		// 原版 Slot.safeInsert：放入量受槽位上限限制，整栈点到受限槽位
@@ -254,7 +253,7 @@ func clickPickupLeft(working []item.Stack, slot int, cursor item.Stack, limit in
 		}
 		return cursor
 	default:
-		if !canPlace(cursor) {
+		if !canPlaceInto(backing, slot, cursor) {
 			return cursor
 		}
 		// 原版：槽位已有不同物品时必须整栈不超过槽位上限才允许交换。
@@ -269,7 +268,7 @@ func clickPickupLeft(working []item.Stack, slot int, cursor item.Stack, limit in
 // clickPickupRight 处理右键取放（mode 0、button 1）：取一半 / 放一个 / 交换。
 // 与原版 doClick 一致：不同物品时右键也会整栈交换（要求数量不超过槽位上限；
 // 官方服务端实测：1 个金锭右键点击泥土槽会与之交换）。
-func clickPickupRight(working []item.Stack, slot int, cursor item.Stack, limit int32, canPlace func(item.Stack) bool) item.Stack {
+func clickPickupRight(backing slotBacking, working []item.Stack, slot int, cursor item.Stack, limit int32) item.Stack {
 	current := working[slot]
 	switch {
 	case cursor.IsEmpty():
@@ -288,7 +287,7 @@ func clickPickupRight(working []item.Stack, slot int, cursor item.Stack, limit i
 	case current.IsEmpty():
 		placed := cursor
 		placed.Count = 1
-		if !canPlace(placed) {
+		if !canPlaceInto(backing, slot, placed) {
 			return cursor
 		}
 		cursor.Count--
@@ -309,7 +308,7 @@ func clickPickupRight(working []item.Stack, slot int, cursor item.Stack, limit i
 		}
 		return cursor
 	default:
-		if !canPlace(cursor) || cursor.Count > limit {
+		if !canPlaceInto(backing, slot, cursor) || cursor.Count > limit {
 			return cursor
 		}
 		working[slot] = cursor
@@ -331,11 +330,11 @@ func clickPickupAll(player *session, backing slotBacking, working []item.Stack, 
 		if cursor.Count >= limit {
 			break
 		}
-		if !backing.Supported(i) || !canPickupFrom(backing, i, player) {
-			continue
-		}
 		stack := working[i]
 		if stack.IsEmpty() || !stack.SameKind(cursor) {
+			continue
+		}
+		if !backing.Supported(i) || !canPickupFrom(backing, i, player) {
 			continue
 		}
 		moved := min(limit-cursor.Count, stack.Count)
@@ -355,8 +354,9 @@ func clickPickupAll(player *session, backing slotBacking, working []item.Stack, 
 // dragState 记录一次拖拽分发（mode 5）的中间状态，对应原版
 // AbstractContainerMenu 的 quickCrafting / quickCraftingButton / quickCraftSlots。
 type dragState struct {
-	kind  int   // 原版 quickCraftingButton：0 左键、1 右键、2 中键（仅创造模式）
-	slots []int // 原版 quickCraftSlots（Set → 去重）
+	kind      int     // 原版 quickCraftingButton：0 左键、1 右键、2 中键（仅创造模式）
+	slots     []int   // 原版 quickCraftSlots（Set → 去重）
+	inlineBuf [16]int // 小规模拖拽的栈内联缓冲，避免追加时反复扩容分配
 }
 
 // quickCraftKind / quickCraftStage 解码拖拽包的 button（与原版
@@ -425,7 +425,9 @@ func (s *Server) applyQuickCraft(player *session, backing slotBacking, working [
 			player.drag = nil
 			return cursor
 		}
-		player.drag = &dragState{kind: kind}
+		d := &dragState{kind: kind}
+		d.slots = d.inlineBuf[:0]
+		player.drag = d
 		return cursor
 	case 1: // 经过
 		drag := player.drag
@@ -531,7 +533,9 @@ func quickMove(player *session, backing slotBacking, working []item.Stack, slot 
 	if stack.IsEmpty() {
 		return
 	}
-	for _, step := range quickMoveSteps(backing, working, slot) {
+	steps, count := quickMoveStepsArray(backing, working, slot)
+	for i := 0; i < count; i++ {
+		step := steps[i]
 		if step.single {
 			if moveOneInto(backing, working, step.start, &stack) {
 				break
@@ -559,258 +563,271 @@ type quickMoveStep struct {
 // quickMoveSteps 返回 Shift 点击的尝试序列（对照各菜单的 quickMoveStack）：
 // 每次尝试移动了物品就结束，未移动则尝试下一步。
 func quickMoveSteps(backing slotBacking, working []item.Stack, slot int) []quickMoveStep {
+	steps, count := quickMoveStepsArray(backing, working, slot)
+	if count == 0 {
+		return nil
+	}
+	out := make([]quickMoveStep, count)
+	copy(out, steps[:count])
+	return out
+}
+
+// quickMoveStepsArray 与 quickMoveSteps 语义相同，但返回栈上固定数组避免热路径分配。
+func quickMoveStepsArray(backing slotBacking, working []item.Stack, slot int) ([2]quickMoveStep, int) {
 	stack := working[slot]
 	switch b := backing.(type) {
 	case containerSlotBacking:
 		// 原版 ChestMenu：容器 → 玩家（反向，先放快捷栏末尾）；玩家 → 容器（正向）。
 		n := len(b.container.slots)
 		if slot < n {
-			return []quickMoveStep{{n, n + 36, true, false}}
+			return [2]quickMoveStep{{n, n + 36, true, false}}, 1
 		}
 		if slot < n+36 {
-			return []quickMoveStep{{0, n, false, false}}
+			return [2]quickMoveStep{{0, n, false, false}}, 1
 		}
-		return nil
+		return [2]quickMoveStep{}, 0
 	case enderSlotBacking:
 		// 原版末影箱以 ChestMenu.threeRows 打开，语义与箱子一致。
 		if slot < enderChestSlots {
-			return []quickMoveStep{{enderChestSlots, enderChestSlots + 36, true, false}}
+			return [2]quickMoveStep{{enderChestSlots, enderChestSlots + 36, true, false}}, 1
 		}
 		if slot < enderChestSlots+36 {
-			return []quickMoveStep{{0, enderChestSlots, false, false}}
+			return [2]quickMoveStep{{0, enderChestSlots, false, false}}, 1
 		}
-		return nil
+		return [2]quickMoveStep{}, 0
 	case hopperSlotBacking:
 		// 原版 HopperMenu：容器 → 玩家（反向）；玩家 → 容器（正向）。
 		if slot < hopperSlots {
-			return []quickMoveStep{{hopperSlots, hopperSlots + 36, true, false}}
+			return [2]quickMoveStep{{hopperSlots, hopperSlots + 36, true, false}}, 1
 		}
 		if slot < hopperSlots+36 {
-			return []quickMoveStep{{0, hopperSlots, false, false}}
+			return [2]quickMoveStep{{0, hopperSlots, false, false}}, 1
 		}
-		return nil
+		return [2]quickMoveStep{}, 0
 	case furnaceSlotBacking:
 		// 原版 AbstractFurnaceMenu：原料/燃料 → 玩家（正向）；结果槽由专用路径处理。
 		if slot == 0 || slot == 1 {
-			return []quickMoveStep{{3, 39, false, false}}
+			return [2]quickMoveStep{{3, 39, false, false}}, 1
 		}
 		if slot >= 3 && slot <= 38 {
 			// 背包物品：烹饪原料 → 只试原料槽；否则是燃料 → 只试燃料槽；
 			// 都不匹配时主背包 ↔ 快捷栏（原版 b()/c() 判断，失败不回退）。
 			if _, ok := registry.CookingRecipeFor(b.state.kind, stack.ItemID); ok {
-				return []quickMoveStep{{0, 1, false, false}}
+				return [2]quickMoveStep{{0, 1, false, false}}, 1
 			}
 			if registry.FuelBurnTicks(stack.ItemID) > 0 {
-				return []quickMoveStep{{1, 2, false, false}}
+				return [2]quickMoveStep{{1, 2, false, false}}, 1
 			}
 			if slot <= 29 {
-				return []quickMoveStep{{30, 39, false, false}}
+				return [2]quickMoveStep{{30, 39, false, false}}, 1
 			}
-			return []quickMoveStep{{3, 30, false, false}}
+			return [2]quickMoveStep{{3, 30, false, false}}, 1
 		}
-		return nil
+		return [2]quickMoveStep{}, 0
 	case brewingSlotBacking:
 		// 原版 BrewingStandMenu：酿造槽 → 玩家（反向，先放快捷栏末尾）。
 		if slot >= 0 && slot < brewingSlots {
-			return []quickMoveStep{{brewingSlots, brewingSlots + 36, true, false}}
+			return [2]quickMoveStep{{brewingSlots, brewingSlots + 36, true, false}}, 1
 		}
 		if slot >= brewingSlots && slot < brewingSlots+36 {
 			// 玩家物品：燃料（brewing_fuel 标签，默认烈焰粉）→ 燃料槽，
 			// 失败且材料槽可接受时再试材料槽；其次材料 → 材料槽；
 			// 再其次瓶子 → 瓶子槽；都不匹配时主背包 ↔ 快捷栏。
 			if stack.ItemID == blazePowderItemID {
-				steps := []quickMoveStep{{4, 5, false, false}}
+				steps := [2]quickMoveStep{{4, 5, false, false}}
+				count := 1
 				if registry.BrewingIsIngredient(stack.ItemID) {
-					steps = append(steps, quickMoveStep{3, 4, false, false})
+					steps[1] = quickMoveStep{3, 4, false, false}
+					count = 2
 				}
-				return steps
+				return steps, count
 			}
 			if registry.BrewingIsIngredient(stack.ItemID) {
-				return []quickMoveStep{{3, 4, false, false}}
+				return [2]quickMoveStep{{3, 4, false, false}}, 1
 			}
 			if registry.BrewingIsContainerItem(stack.ItemID) || stack.ItemID == glassBottleItemID {
-				return []quickMoveStep{{0, 3, false, false}}
+				return [2]quickMoveStep{{0, 3, false, false}}, 1
 			}
 			if slot <= brewingSlots+26 {
-				return []quickMoveStep{{brewingSlots + 27, brewingSlots + 36, false, false}}
+				return [2]quickMoveStep{{brewingSlots + 27, brewingSlots + 36, false, false}}, 1
 			}
-			return []quickMoveStep{{brewingSlots, brewingSlots + 27, false, false}}
+			return [2]quickMoveStep{{brewingSlots, brewingSlots + 27, false, false}}, 1
 		}
-		return nil
+		return [2]quickMoveStep{}, 0
 	case craftSlotBacking:
 		if slot == 0 {
-			return nil // 结果槽由合成路径处理
+			return [2]quickMoveStep{}, 0 // 结果槽由合成路径处理
 		}
 		start, end := b.invRange()
 		if slot <= b.gridCount() {
-			return []quickMoveStep{{start, end, false, false}} // 合成格 → 玩家（正向）
+			return [2]quickMoveStep{{start, end, false, false}}, 1 // 合成格 → 玩家（正向）
 		}
 		if b.windowZero {
 			if slot >= 5 && slot <= 8 { // 盔甲 → 玩家
-				return []quickMoveStep{{9, 45, false, false}}
+				return [2]quickMoveStep{{9, 45, false, false}}, 1
 			}
 			// 原版 InventoryMenu 的装备分支（下标 9..45 均适用）：物品可由玩家装备到
 			// 对应空装备槽（盔甲/副手）时只尝试那一个槽位；失败即结束，
 			// 不回退到主背包 ↔ 快捷栏（目标容量为 1，实际不会失败）。
 			if target := equipQuickMoveTarget(working, stack); target != 0 {
-				return []quickMoveStep{{target, target + 1, false, false}}
+				return [2]quickMoveStep{{target, target + 1, false, false}}, 1
 			}
 			switch {
 			case slot == 45: // 副手 → 玩家
-				return []quickMoveStep{{9, 45, false, false}}
+				return [2]quickMoveStep{{9, 45, false, false}}, 1
 			case slot >= 9 && slot <= 35: // 主背包 → 快捷栏
-				return []quickMoveStep{{36, 45, false, false}}
+				return [2]quickMoveStep{{36, 45, false, false}}, 1
 			case slot >= 36 && slot <= 44: // 快捷栏 → 主背包
-				return []quickMoveStep{{9, 36, false, false}}
+				return [2]quickMoveStep{{9, 36, false, false}}, 1
 			}
-			return nil
+			return [2]quickMoveStep{}, 0
 		}
 		// 工作台：玩家槽位先尝试合成格，失败再退回主背包 ↔ 快捷栏。
 		if slot <= 36 {
-			return []quickMoveStep{{1, 10, false, false}, {37, 46, false, false}}
+			return [2]quickMoveStep{{1, 10, false, false}, {37, 46, false, false}}, 2
 		}
-		return []quickMoveStep{{1, 10, false, false}, {10, 37, false, false}}
+		return [2]quickMoveStep{{1, 10, false, false}, {10, 37, false, false}}, 2
 	case stonecutterSlotBacking:
 		if slot == stonecutterResultSlot {
-			return nil // 结果槽由专用路径处理
+			return [2]quickMoveStep{}, 0 // 结果槽由专用路径处理
 		}
 		if slot == stonecutterInputSlot {
-			return []quickMoveStep{{2, 38, false, false}}
+			return [2]quickMoveStep{{2, 38, false, false}}, 1
 		}
 		// 原版 StonecutterMenu：是切石配方原料 → 只试输入槽；否则主背包 ↔ 快捷栏。
 		if len(registry.StonecuttingRecipesFor(stack.ItemID)) > 0 {
-			return []quickMoveStep{{0, 1, false, false}}
+			return [2]quickMoveStep{{0, 1, false, false}}, 1
 		}
 		if slot >= 2 && slot <= 28 {
-			return []quickMoveStep{{29, 38, false, false}}
+			return [2]quickMoveStep{{29, 38, false, false}}, 1
 		}
 		if slot >= 29 && slot <= 37 {
-			return []quickMoveStep{{2, 29, false, false}}
+			return [2]quickMoveStep{{2, 29, false, false}}, 1
 		}
-		return nil
+		return [2]quickMoveStep{}, 0
 	case enchantingSlotBacking:
 		// 原版 EnchantmentMenu：输入/青金石 → 玩家（反向）。
 		if slot == enchantingInputSlot || slot == enchantingLapisSlot {
-			return []quickMoveStep{{2, 38, true, false}}
+			return [2]quickMoveStep{{2, 38, true, false}}, 1
 		}
 		if stack.ItemID == enchantingLapisItemID() {
-			return []quickMoveStep{{enchantingLapisSlot, enchantingLapisSlot + 1, true, false}}
+			return [2]quickMoveStep{{enchantingLapisSlot, enchantingLapisSlot + 1, true, false}}, 1
 		}
 		// 其余物品：输入槽为空且可接受时只放入 1 个（原版 split(1)），否则不动。
-		return []quickMoveStep{{enchantingInputSlot, enchantingInputSlot + 1, false, true}}
+		return [2]quickMoveStep{{enchantingInputSlot, enchantingInputSlot + 1, false, true}}, 1
 	case smithingSlotBacking:
 		if slot == smithingResultSlot {
-			return nil // 结果槽由专用路径处理
+			return [2]quickMoveStep{}, 0 // 结果槽由专用路径处理
 		}
 		if slot >= 0 && slot <= 2 {
-			return []quickMoveStep{{4, 40, false, false}}
+			return [2]quickMoveStep{{4, 40, false, false}}, 1
 		}
 		if slot >= 4 && slot <= 39 {
 			// 原版 SmithingMenu：模板/基底/添加物任一对应槽为空且可接受时
 			// 只尝试输入区；否则主背包 ↔ 快捷栏。
 			if smithingInputAccepts(b, working, stack) {
-				return []quickMoveStep{{0, 3, false, false}}
+				return [2]quickMoveStep{{0, 3, false, false}}, 1
 			}
 			if slot <= 30 {
-				return []quickMoveStep{{31, 40, false, false}}
+				return [2]quickMoveStep{{31, 40, false, false}}, 1
 			}
-			return []quickMoveStep{{4, 31, false, false}}
+			return [2]quickMoveStep{{4, 31, false, false}}, 1
 		}
-		return nil
+		return [2]quickMoveStep{}, 0
 	case loomSlotBacking:
 		// 原版 LoomMenu#quickMoveStack：
 		//   结果槽由专用路径处理；输入槽 → 玩家（正向）；
 		//   玩家槽位先按物品类型尝试对应输入槽（失败即结束），否则主背包 ↔ 快捷栏。
 		if slot == loomResultSlot {
-			return nil
+			return [2]quickMoveStep{}, 0
 		}
 		if slot >= loomBannerSlot && slot <= loomPatternSlot {
-			return []quickMoveStep{{loomResultSlot + 1, loomSlots, false, false}}
+			return [2]quickMoveStep{{loomResultSlot + 1, loomSlots, false, false}}, 1
 		}
 		if isBannerItem(stack) {
-			return []quickMoveStep{{loomBannerSlot, loomBannerSlot + 1, false, false}}
+			return [2]quickMoveStep{{loomBannerSlot, loomBannerSlot + 1, false, false}}, 1
 		}
 		if _, ok := dyeColorOf(stack); ok {
-			return []quickMoveStep{{loomDyeSlot, loomDyeSlot + 1, false, false}}
+			return [2]quickMoveStep{{loomDyeSlot, loomDyeSlot + 1, false, false}}, 1
 		}
 		if _, ok := isPatternItem(stack); ok {
-			return []quickMoveStep{{loomPatternSlot, loomPatternSlot + 1, false, false}}
+			return [2]quickMoveStep{{loomPatternSlot, loomPatternSlot + 1, false, false}}, 1
 		}
 		if slot >= 4 && slot < 31 {
-			return []quickMoveStep{{31, loomSlots, false, false}}
+			return [2]quickMoveStep{{31, loomSlots, false, false}}, 1
 		}
-		return []quickMoveStep{{4, 31, false, false}}
+		return [2]quickMoveStep{{4, 31, false, false}}, 1
 	case cartographySlotBacking:
 		// 原版 CartographyTableMenu#quickMoveStack。
 		if slot == cartographyResultSlot {
-			return nil
+			return [2]quickMoveStep{}, 0
 		}
 		if slot == cartographyMapSlot || slot == cartographyAdditionSlot {
-			return []quickMoveStep{{cartographyResultSlot + 1, cartographySlots, false, false}}
+			return [2]quickMoveStep{{cartographyResultSlot + 1, cartographySlots, false, false}}, 1
 		}
 		if _, ok := stack.MapID(); ok {
-			return []quickMoveStep{{cartographyMapSlot, cartographyMapSlot + 1, false, false}}
+			return [2]quickMoveStep{{cartographyMapSlot, cartographyMapSlot + 1, false, false}}, 1
 		}
 		if name, ok := specialItemName(stack); ok && (name == "minecraft:paper" || name == "minecraft:map" || name == "minecraft:glass_pane") {
-			return []quickMoveStep{{cartographyAdditionSlot, cartographyAdditionSlot + 1, false, false}}
+			return [2]quickMoveStep{{cartographyAdditionSlot, cartographyAdditionSlot + 1, false, false}}, 1
 		}
 		if slot >= 3 && slot < 30 {
-			return []quickMoveStep{{30, cartographySlots, false, false}}
+			return [2]quickMoveStep{{30, cartographySlots, false, false}}, 1
 		}
-		return []quickMoveStep{{3, 30, false, false}}
+		return [2]quickMoveStep{{3, 30, false, false}}, 1
 	case merchantSlotBacking:
 		// 原版 MerchantMenu#quickMoveStack：结果槽由专用路径处理；两个输入槽
 		// → 玩家物品栏（正向）；玩家主背包 ↔ 快捷栏。交易输入永远不会被
 		// Shift 点击从玩家物品栏自动填入（与原版一致）。
 		if slot == merchantResultSlot {
-			return nil
+			return [2]quickMoveStep{}, 0
 		}
 		if slot < merchantResultSlot {
-			return []quickMoveStep{{merchantSlotCount, merchantSlotCount + 36, false, false}}
+			return [2]quickMoveStep{{merchantSlotCount, merchantSlotCount + 36, false, false}}, 1
 		}
 		if slot < merchantSlotCount+36 {
 			if slot < merchantSlotCount+27 {
-				return []quickMoveStep{{merchantSlotCount + 27, merchantSlotCount + 36, false, false}}
+				return [2]quickMoveStep{{merchantSlotCount + 27, merchantSlotCount + 36, false, false}}, 1
 			}
-			return []quickMoveStep{{merchantSlotCount, merchantSlotCount + 27, false, false}}
+			return [2]quickMoveStep{{merchantSlotCount, merchantSlotCount + 27, false, false}}, 1
 		}
-		return nil
+		return [2]quickMoveStep{}, 0
 	case lecternSlotBacking:
-		return nil // 讲台只有书槽，且书槽不可放入
+		return [2]quickMoveStep{}, 0 // 讲台只有书槽，且书槽不可放入
 	case anvilSlotBacking:
 		if slot == anvilResultSlot {
-			return nil // 结果槽由专用路径处理
+			return [2]quickMoveStep{}, 0 // 结果槽由专用路径处理
 		}
 		if slot == anvilInputSlot || slot == anvilAdditionSlot {
-			return []quickMoveStep{{3, 39, false, false}}
+			return [2]quickMoveStep{{3, 39, false, false}}, 1
 		}
 		// 原版 ItemCombinerMenu 的 b() 对铁砧恒真：玩家槽位只尝试输入槽，
 		// 失败即结束（不会退回主背包 ↔ 快捷栏）。
 		if slot >= 3 && slot <= 38 {
-			return []quickMoveStep{{0, 2, false, false}}
+			return [2]quickMoveStep{{0, 2, false, false}}, 1
 		}
-		return nil
+		return [2]quickMoveStep{}, 0
 	case grindstoneSlotBacking:
 		if slot == grindstoneResultSlot {
-			return nil // 结果槽由专用路径处理
+			return [2]quickMoveStep{}, 0 // 结果槽由专用路径处理
 		}
 		if slot == grindstoneInputSlot || slot == grindstoneAdditionSlot {
-			return []quickMoveStep{{3, 39, false, false}}
+			return [2]quickMoveStep{{3, 39, false, false}}, 1
 		}
 		// 原版 GrindstoneMenu：两个输入槽都非空时主背包 ↔ 快捷栏；
 		// 否则只尝试输入槽（失败即结束）。
 		if working[grindstoneInputSlot].IsEmpty() || working[grindstoneAdditionSlot].IsEmpty() {
-			return []quickMoveStep{{0, 2, false, false}}
+			return [2]quickMoveStep{{0, 2, false, false}}, 1
 		}
 		if slot >= 3 && slot <= 29 {
-			return []quickMoveStep{{30, 39, false, false}}
+			return [2]quickMoveStep{{30, 39, false, false}}, 1
 		}
 		if slot >= 30 && slot <= 38 {
-			return []quickMoveStep{{3, 30, false, false}}
+			return [2]quickMoveStep{{3, 30, false, false}}, 1
 		}
-		return nil
+		return [2]quickMoveStep{}, 0
 	}
-	return nil
+	return [2]quickMoveStep{}, 0
 }
 
 // smithingInputAccepts 报告锻造台输入区是否接受该物品：三个输入槽中任一

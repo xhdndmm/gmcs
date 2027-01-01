@@ -157,7 +157,8 @@ func ParsePingRequest(packet []byte) (int64, error) {
 
 // EncodePongResponse 编码 Clientbound Pong Response：int64 原样回声。
 func EncodePongResponse(value int64) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDPongResponse))
+	packet := make([]byte, 0, 1+8)
+	packet = AppendVarInt(packet, int32(PlayPacketIDPongResponse))
 	return AppendInt64(packet, value)
 }
 
@@ -296,21 +297,28 @@ func ParseSignedChatCommand(packet []byte) (SignedChatCommand, error) {
 	if count < 0 || count > MaxSignedChatCommandArgumentSignatures {
 		return command, fmt.Errorf("signed chat command has %d argument signatures", count)
 	}
-	command.ArgumentSignatures = make([]SignedChatCommandArgument, 0, count)
-	for i := int32(0); i < count; i++ {
-		var argument SignedChatCommandArgument
-		if argument.Name, offset, err = readStringAt(packet, offset); err != nil {
-			return command, fmt.Errorf("signed chat command argument %d name: %w", i, err)
+	if count > 0 {
+		command.ArgumentSignatures = make([]SignedChatCommandArgument, 0, count)
+		sigBacking := make([]byte, int(count)*MaxChatSignatureLength)
+		sigOffset := 0
+		for i := int32(0); i < count; i++ {
+			var argument SignedChatCommandArgument
+			if argument.Name, offset, err = readStringAt(packet, offset); err != nil {
+				return command, fmt.Errorf("signed chat command argument %d name: %w", i, err)
+			}
+			if len(argument.Name) > signedChatCommandArgumentNameBytes {
+				return command, fmt.Errorf("signed chat command argument %d name too long", i)
+			}
+			if len(packet)-offset < MaxChatSignatureLength {
+				return command, fmt.Errorf("signed chat command argument %d signature truncated", i)
+			}
+			sig := sigBacking[sigOffset : sigOffset+MaxChatSignatureLength : sigOffset+MaxChatSignatureLength]
+			copy(sig, packet[offset:offset+MaxChatSignatureLength])
+			argument.Signature = sig
+			sigOffset += MaxChatSignatureLength
+			offset += MaxChatSignatureLength
+			command.ArgumentSignatures = append(command.ArgumentSignatures, argument)
 		}
-		if len(argument.Name) > signedChatCommandArgumentNameBytes {
-			return command, fmt.Errorf("signed chat command argument %d name too long", i)
-		}
-		if len(packet)-offset < MaxChatSignatureLength {
-			return command, fmt.Errorf("signed chat command argument %d signature truncated", i)
-		}
-		argument.Signature = append([]byte(nil), packet[offset:offset+MaxChatSignatureLength]...)
-		offset += MaxChatSignatureLength
-		command.ArgumentSignatures = append(command.ArgumentSignatures, argument)
 	}
 	if command.LastSeenOffset, offset, err = decodeVarIntAt(packet, offset); err != nil {
 		return command, fmt.Errorf("signed chat command last seen offset: %w", err)
@@ -335,11 +343,11 @@ func MarshalSignedChatCommand(command SignedChatCommand) ([]byte, error) {
 	if len(command.ArgumentSignatures) > MaxSignedChatCommandArgumentSignatures {
 		return nil, fmt.Errorf("signed chat command has %d argument signatures", len(command.ArgumentSignatures))
 	}
-	packet := AppendVarInt(nil, PlayServerboundPacketIDChatCommandSigned)
-	packet = AppendString(packet, command.Command)
-	packet = AppendInt64(packet, command.Timestamp)
-	packet = AppendInt64(packet, command.Salt)
-	packet = AppendVarInt(packet, int32(len(command.ArgumentSignatures)))
+	size := varIntSize(PlayServerboundPacketIDChatCommandSigned) +
+		varIntSize(int32(len(command.Command))) + len(command.Command) +
+		8 + 8 +
+		varIntSize(int32(len(command.ArgumentSignatures))) +
+		varIntSize(command.LastSeenOffset) + 3 + 1
 	for i, arg := range command.ArgumentSignatures {
 		if len(arg.Name) > signedChatCommandArgumentNameBytes {
 			return nil, fmt.Errorf("signed chat command argument %d name too long", i)
@@ -347,6 +355,15 @@ func MarshalSignedChatCommand(command SignedChatCommand) ([]byte, error) {
 		if len(arg.Signature) != MaxChatSignatureLength {
 			return nil, fmt.Errorf("signed chat command argument %d signature length %d", i, len(arg.Signature))
 		}
+		size += varIntSize(int32(len(arg.Name))) + len(arg.Name) + MaxChatSignatureLength
+	}
+	packet := make([]byte, 0, size)
+	packet = AppendVarInt(packet, PlayServerboundPacketIDChatCommandSigned)
+	packet = AppendString(packet, command.Command)
+	packet = AppendInt64(packet, command.Timestamp)
+	packet = AppendInt64(packet, command.Salt)
+	packet = AppendVarInt(packet, int32(len(command.ArgumentSignatures)))
+	for _, arg := range command.ArgumentSignatures {
 		packet = AppendString(packet, arg.Name)
 		packet = append(packet, arg.Signature...)
 	}

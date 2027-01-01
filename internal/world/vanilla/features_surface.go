@@ -298,14 +298,7 @@ func (r *Router) placeSimpleAt(chunk *GeneratedChunk, world *featureWorld, rando
 	}
 	// 原版 DoublePlantBlock 会同时放置上半部分；此前只放了下半部分，
 	// 留下“只有一格高”的悬空植物。这里补上 upper 状态。
-	if state.Name == "minecraft:tall_grass" || state.Name == "minecraft:large_fern" ||
-		state.Name == "minecraft:sunflower" || state.Name == "minecraft:lilac" ||
-		state.Name == "minecraft:rose_bush" || state.Name == "minecraft:peony" {
-		upper := SurfaceBlock{Name: state.Name, Properties: map[string]string{}}
-		for key, value := range state.Properties {
-			upper.Properties[key] = value
-		}
-		upper.Properties["half"] = "upper"
+	if upper, ok := doublePlantUpperBlock(state); ok {
 		if simpleBlockInRange(chunk, world, x, y+1, z) && treeViewBlockAt(chunk, world, x, y+1, z).IsAir() {
 			if world != nil {
 				world.SetBlock(x, y+1, z, upper)
@@ -314,6 +307,49 @@ func (r *Router) placeSimpleAt(chunk *GeneratedChunk, world *featureWorld, rando
 			}
 		}
 	}
+}
+
+var (
+	tallGrassUpperBlock = SurfaceBlock{Name: "minecraft:tall_grass", Properties: map[string]string{"half": "upper"}}
+	largeFernUpperBlock = SurfaceBlock{Name: "minecraft:large_fern", Properties: map[string]string{"half": "upper"}}
+	sunflowerUpperBlock = SurfaceBlock{Name: "minecraft:sunflower", Properties: map[string]string{"half": "upper"}}
+	lilacUpperBlock     = SurfaceBlock{Name: "minecraft:lilac", Properties: map[string]string{"half": "upper"}}
+	roseBushUpperBlock  = SurfaceBlock{Name: "minecraft:rose_bush", Properties: map[string]string{"half": "upper"}}
+	peonyUpperBlock     = SurfaceBlock{Name: "minecraft:peony", Properties: map[string]string{"half": "upper"}}
+)
+
+func doublePlantUpperBlock(state SurfaceBlock) (SurfaceBlock, bool) {
+	var preset SurfaceBlock
+	switch state.Name {
+	case "minecraft:tall_grass":
+		preset = tallGrassUpperBlock
+	case "minecraft:large_fern":
+		preset = largeFernUpperBlock
+	case "minecraft:sunflower":
+		preset = sunflowerUpperBlock
+	case "minecraft:lilac":
+		preset = lilacUpperBlock
+	case "minecraft:rose_bush":
+		preset = roseBushUpperBlock
+	case "minecraft:peony":
+		preset = peonyUpperBlock
+	default:
+		return SurfaceBlock{}, false
+	}
+	if len(state.Properties) == 0 {
+		return preset, true
+	}
+	if len(state.Properties) == 1 {
+		if _, ok := state.Properties["half"]; ok {
+			return preset, true
+		}
+	}
+	properties := make(map[string]string, len(state.Properties)+1)
+	for key, value := range state.Properties {
+		properties[key] = value
+	}
+	properties["half"] = "upper"
+	return SurfaceBlock{Name: state.Name, Properties: properties}, true
 }
 
 func simpleBlockInRange(chunk *GeneratedChunk, world *featureWorld, x, y, z int) bool {
@@ -596,7 +632,12 @@ func (r *Router) applyFeatureRef(chunk *GeneratedChunk, world *featureWorld, ran
 			// 该 placed_feature 的 placement 链，不能只保留 predicate/heightmap，
 			// 否则嵌套条目的 count/in_square/height_range 会让整棵树静默丢失。
 			combined := nested
-			combined.placements = append(append([]placementModifier{}, nested.placements...), ref.placements...)
+			if len(ref.placements) > 0 {
+				merged := make([]placementModifier, len(nested.placements)+len(ref.placements))
+				copy(merged, nested.placements)
+				copy(merged[len(nested.placements):], ref.placements)
+				combined.placements = merged
+			}
 			r.applyPlacedFeatureFrom(chunk, world, random, combined, nil, featurePosition{x: x, y: y, z: z})
 			return
 		}
@@ -796,7 +837,7 @@ func (r *Router) placeTreeBranches(chunk *GeneratedChunk, world *featureWorld, r
 		if length < 1 {
 			length = 1
 		}
-		directions := [][2]int{{1, 0}, {-1, 0}, {0, 1}, {0, -1}}
+		directions := [4][2]int{{1, 0}, {-1, 0}, {0, 1}, {0, -1}}
 		direction := directions[random.nextIntBounded(4)]
 		bx, bz := x, z
 		by := startY
@@ -822,7 +863,11 @@ func (r *Router) placeTreeBranches(chunk *GeneratedChunk, world *featureWorld, r
 func mushroomHasBrightBlockLight(chunk *GeneratedChunk, world *featureWorld, x, y, z int) bool {
 	dirs := [6][3]int{{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}}
 	blockLightAttrs := func(bx, by, bz int) (emission, lightBlock uint8) {
-		b := treeViewBlockAt(chunk, world, bx, by, bz)
+		id := treeViewBlockIDAt(chunk, world, bx, by, bz)
+		if id == blockIDAir {
+			return 0, 0
+		}
+		b := SurfaceBlockByID(id)
 		if b.IsAir() {
 			return 0, 0
 		}

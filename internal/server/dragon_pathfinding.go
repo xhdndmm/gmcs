@@ -45,10 +45,14 @@ type dragonPathHeap struct {
 	size      int
 }
 
+var dragonNeg1Nodes = [dragonNodeCount]int8{
+	-1, -1, -1, -1, -1, -1, -1, -1,
+	-1, -1, -1, -1, -1, -1, -1, -1,
+	-1, -1, -1, -1, -1, -1, -1, -1,
+}
+
 func (h *dragonPathHeap) init() {
-	for i := range h.heapIndex {
-		h.heapIndex[i] = -1
-	}
+	h.heapIndex = dragonNeg1Nodes
 	h.size = 0
 }
 
@@ -159,77 +163,81 @@ func (d *dragonEntity) findDragonPathPoints(from, to int, last *dragonPathPoint,
 	}
 	nodes := &d.Nodes
 	start, end := nodes[from], nodes[to]
-	var cameFrom [dragonNodeCount]int8
-	for i := range cameFrom {
-		cameFrom[i] = -1
-	}
+	cameFrom := dragonNeg1Nodes
 	var g [dragonNodeCount]float32
+	var h [dragonNodeCount]float32
 	var closedMask uint32
 	var open dragonPathHeap
 	open.init()
 	startDist := dragonNodeDistanceF(start, end)
+	h[from] = startDist
 	open.cost[from] = startDist
 	open.insert(from)
 	closest := from
 	closestDist := startDist
-	route := func(tail int) dragonPathState {
-		var rev [dragonNodeCount]int8
-		pos := dragonNodeCount
-		for at := tail; at >= 0; at = int(cameFrom[at]) {
-			pos--
-			rev[pos] = int8(at)
-		}
-		count := dragonNodeCount - pos
-		extra := 0
-		if last != nil {
-			extra = 1
-		}
-		points := make([]dragonPathPoint, count+extra)
-		for i := 0; i < count; i++ {
-			n := nodes[rev[pos+i]]
-			points[i] = dragonPathPoint{X: float64(n.X), Y: float64(n.Y), Z: float64(n.Z), YDraw: true}
-		}
-		if last != nil {
-			points[count] = *last
-		}
-		return dragonPathState{Points: points, Next: 0, Valid: true}
-	}
 	firstMask := ^uint32(0) << uint(first)
+	bestTail := -1
 	for open.size > 0 {
 		current := open.pop()
 		if current == to {
-			return route(current)
+			bestTail = current
+			break
 		}
 		node := nodes[current]
-		distToEnd := dragonNodeDistanceF(node, end)
+		distToEnd := h[current]
 		if distToEnd < closestDist {
 			closest = current
 			closestDist = distToEnd
 		}
 		closedMask |= 1 << uint(current)
 		adj := uint32(dragonNodeAdjacency[current]) & firstMask &^ closedMask
+		gCur := g[current]
 		for adj != 0 {
 			next := bits.TrailingZeros32(adj)
 			adj &= adj - 1
 			neighbor := nodes[next]
-			reached := g[current] + dragonNodeDistanceF(node, neighbor)
+			reached := gCur + dragonNodeDistanceF(node, neighbor)
 			inOpen := open.heapIndex[next] >= 0
 			if inOpen && !(reached < g[next]) {
 				continue
 			}
 			cameFrom[next] = int8(current)
 			g[next] = reached
-			estimate := reached + dragonNodeDistanceF(neighbor, end)
-			if inOpen {
-				open.changeCost(next, estimate)
-			} else {
-				open.cost[next] = estimate
+			hVal := h[next]
+			if !inOpen {
+				hVal = dragonNodeDistanceF(neighbor, end)
+				h[next] = hVal
+				open.cost[next] = reached + hVal
 				open.insert(next)
+			} else {
+				open.changeCost(next, reached+hVal)
 			}
 		}
 	}
-	if closest == from {
-		return out
+	if bestTail < 0 {
+		if closest == from {
+			return out
+		}
+		bestTail = closest
 	}
-	return route(closest)
+	var rev [dragonNodeCount]int8
+	pos := dragonNodeCount
+	for at := bestTail; at >= 0; at = int(cameFrom[at]) {
+		pos--
+		rev[pos] = int8(at)
+	}
+	count := dragonNodeCount - pos
+	extra := 0
+	if last != nil {
+		extra = 1
+	}
+	points := d.pathPointsBuf[:count+extra]
+	for i := 0; i < count; i++ {
+		n := nodes[rev[pos+i]]
+		points[i] = dragonPathPoint{X: float64(n.X), Y: float64(n.Y), Z: float64(n.Z), YDraw: true}
+	}
+	if last != nil {
+		points[count] = *last
+	}
+	return dragonPathState{Points: points, Next: 0, Valid: true}
 }

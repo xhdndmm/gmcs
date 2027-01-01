@@ -98,10 +98,24 @@ func (s *Server) acquireTransferTargetInternal(dim world.Dimension, pos [3]int, 
 		return s.acquireChiseledBookshelfTarget(dim, pos, locked)
 	default:
 		def, known := s.containerDefs[name]
-		if !known || def.IsFurnace {
+		if !known {
 			return nil
 		}
-		return s.acquireChestTarget(dim, pos, def, locked)
+		if def.IsFurnace {
+			furnace := s.registerFurnace(dim, pos[0], pos[1], pos[2])
+			if furnace == nil {
+				return nil
+			}
+			furnace.mu.Lock()
+			target := &transferTarget{
+				kind:  transferFurnace,
+				items: append([]item.Stack(nil), furnace.slots[:]...),
+				inner: &furnaceTransferCommit{server: s, state: furnace},
+			}
+			furnace.mu.Unlock()
+			return target
+		}
+		return s.acquireChestTargetNamed(dim, pos, name, def, locked)
 	}
 }
 
@@ -116,6 +130,10 @@ func (s *Server) furnaceKindOfName(name string) bool {
 // 否则读取方块实体副本并在提交时写回；locked 为 false 时用 containerTransferMu
 // 与“打开窗口时从方块实体载入”的过程串行化（locked 为 true 时调用方已持有）。
 func (s *Server) acquireChestTarget(dim world.Dimension, pos [3]int, def *containerDef, locked bool) *transferTarget {
+	return s.acquireChestTargetNamed(dim, pos, "", def, locked)
+}
+
+func (s *Server) acquireChestTargetNamed(dim world.Dimension, pos [3]int, name string, def *containerDef, locked bool) *transferTarget {
 	if !locked {
 		s.containerTransferMu.Lock()
 	}
@@ -151,7 +169,10 @@ func (s *Server) acquireChestTarget(dim world.Dimension, pos [3]int, def *contai
 	// ChestBlock.getContainer 的合并容器）。配对与槽位顺序与窗口路径一致。
 	primary, secondary := pos, [3]int{}
 	hasPartner := false
-	if name, ok := s.blockNameOf(w.BlockAtNoLoad(pos[0], pos[1], pos[2])); ok {
+	if name == "" {
+		name, _ = s.blockNameOf(w.BlockAtNoLoad(pos[0], pos[1], pos[2]))
+	}
+	if name != "" {
 		if partner, mergeable := s.f33ContDoubleChestPartner(dim, pos, name); mergeable {
 			secondary, hasPartner = partner, true
 			if f33ContContainerPosLess(secondary, primary) {
@@ -616,7 +637,7 @@ func (s *Server) refreshHopperWindow(state *hopperState) {
 		return
 	}
 	state.mu.Lock()
-	slots := append([]item.Stack(nil), state.slots[:]...)
+	slots := state.slots
 	state.mu.Unlock()
 	for index, stack := range slots {
 		s.broadcastContainerSlot(container, index, stack, nil)
@@ -633,7 +654,7 @@ func (s *Server) refreshFurnaceWindow(state *furnaceState) {
 		return
 	}
 	state.mu.Lock()
-	slots := append([]item.Stack(nil), state.slots[:]...)
+	slots := state.slots
 	state.mu.Unlock()
 	for index, stack := range slots {
 		s.broadcastContainerSlot(container, index, stack, nil)

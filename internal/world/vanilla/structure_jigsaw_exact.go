@@ -417,7 +417,16 @@ func (r *structureRuntime) shuffledPoolElements(name string, random *legacyRando
 	if err != nil || pool == nil || len(pool.Elements) == 0 {
 		return nil
 	}
-	result := make([]templatePoolElementDef, 0, 16)
+	totalWeight := 0
+	for _, entry := range pool.Elements {
+		if entry.Weight > 0 {
+			totalWeight += entry.Weight
+		}
+	}
+	if totalWeight == 0 {
+		return nil
+	}
+	result := make([]templatePoolElementDef, 0, totalWeight)
 	for _, entry := range pool.Elements {
 		if entry.Weight <= 0 {
 			continue

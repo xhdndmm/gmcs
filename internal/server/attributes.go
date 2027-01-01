@@ -5,9 +5,9 @@
 package server
 
 import (
+	"encoding/hex"
 	"fmt"
 	"math"
-	"sort"
 	"strings"
 
 	"gmcs/internal/protocol"
@@ -364,20 +364,17 @@ func (s *session) storedAttributesLocked() []storedAttribute {
 	if len(s.attributes) == 0 {
 		return nil
 	}
-	ids := make([]attributeID, 0, len(s.attributes))
-	for id := range s.attributes {
-		if attributeName(id) != "" {
-			ids = append(ids, id)
-		}
-	}
-	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
-	out := make([]storedAttribute, 0, len(ids))
-	for _, id := range ids {
+	out := make([]storedAttribute, 0, len(s.attributes))
+	for id := attrMaxHealth; id <= attrWaypointReceiveRange; id++ {
 		instance := s.attributes[id]
 		if instance == nil {
 			continue
 		}
-		stored := storedAttribute{ID: attributeName(id), Base: instance.Base}
+		name := attributeName(id)
+		if name == "" {
+			continue
+		}
+		stored := storedAttribute{ID: name, Base: instance.Base}
 		for _, modifier := range instance.Modifiers {
 			// 装备修饰符由装备快照重建，不进入玩家存档。
 			if isEquipmentAttributeModifier(modifier.ID) {
@@ -536,16 +533,19 @@ func (s *session) attributeUpdatePacketLocked(id attributeID) []byte {
 		if finiteFloat64(instance.Base) {
 			base = instance.Base
 		}
-		for _, modifier := range instance.Modifiers {
-			identifier, ok := attributeModifierProtocolID(modifier.ID)
-			if !ok {
-				continue
+		if len(instance.Modifiers) > 0 {
+			modifiers = make([]protocol.AttributeModifierSnapshot, 0, len(instance.Modifiers))
+			for _, modifier := range instance.Modifiers {
+				identifier, ok := attributeModifierProtocolID(modifier.ID)
+				if !ok {
+					continue
+				}
+				modifiers = append(modifiers, protocol.AttributeModifierSnapshot{
+					ID:        identifier,
+					Amount:    modifier.Amount,
+					Operation: int32(modifier.Operation),
+				})
 			}
-			modifiers = append(modifiers, protocol.AttributeModifierSnapshot{
-				ID:        identifier,
-				Amount:    modifier.Amount,
-				Operation: int32(modifier.Operation),
-			})
 		}
 	}
 	return protocol.EncodeUpdateAttributes(s.entityID, []protocol.AttributeSnapshot{{
@@ -579,7 +579,10 @@ func attributeModifierProtocolID(modifierID string) (string, bool) {
 		return "", false
 	}
 	if uuid, err := parseUndashedUUID(modifierID); err == nil {
-		return fmt.Sprintf("gmcs:%x", uuid), true
+		var buf [5 + 32]byte
+		copy(buf[:5], "gmcs:")
+		hex.Encode(buf[5:], uuid[:])
+		return string(buf[:]), true
 	}
 	identifier := "gmcs:" + modifierID
 	if protocol.ValidIdentifier(identifier) {

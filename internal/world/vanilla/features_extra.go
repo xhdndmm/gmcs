@@ -358,8 +358,17 @@ func (r *Router) placeBlockColumnInWorld(chunk *GeneratedChunk, world *featureWo
 		direction = [3]int{0, -1, 0}
 	}
 	total := 0
-	heights := make([]int, len(encoded.Layers))
-	states := make([]stateProvider, len(encoded.Layers))
+	var heightsBuf [8]int
+	var statesBuf [8]stateProvider
+	heights := heightsBuf[:0]
+	states := statesBuf[:0]
+	if len(encoded.Layers) > len(heightsBuf) {
+		heights = make([]int, len(encoded.Layers))
+		states = make([]stateProvider, len(encoded.Layers))
+	} else {
+		heights = heightsBuf[:len(encoded.Layers)]
+		states = statesBuf[:len(encoded.Layers)]
+	}
 	for i, layer := range encoded.Layers {
 		heightProvider, err := parseIntProvider(layer.Height)
 		if err != nil {
@@ -436,9 +445,6 @@ func (r *Router) placeSeaPickle(chunk *GeneratedChunk, random *legacyRandom, raw
 			}
 		}
 		if py < 0 || !strings.HasPrefix(chunk.BlockAt(px, py-1, pz).Name, "minecraft:") {
-			continue
-		}
-		if !chunk.BlockAt(px, py, pz).IsWater() {
 			continue
 		}
 		chunk.SetBlock(px, py, pz, seaPickleBlocks[random.nextIntBounded(4)])

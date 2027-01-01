@@ -59,17 +59,13 @@ func mobTargetsFingerprint(targets []mobTargetPlayer) uint64 {
 	const offset64 = 1469598103934665603
 	const prime64 = 1099511628211
 	h := uint64(offset64) ^ uint64(len(targets))
-	mix := func(v uint64) {
-		h ^= v
-		h *= prime64
-	}
 	for i := range targets {
 		t := &targets[i]
-		mix(uint64(t.dim))
-		mix(math.Float64bits(t.x))
-		mix(math.Float64bits(t.y))
-		mix(math.Float64bits(t.z))
-		mix(uint64(uintptr(unsafe.Pointer(t.player))))
+		h = (h ^ uint64(t.dim)) * prime64
+		h = (h ^ math.Float64bits(t.x)) * prime64
+		h = (h ^ math.Float64bits(t.y)) * prime64
+		h = (h ^ math.Float64bits(t.z)) * prime64
+		h = (h ^ uint64(uintptr(unsafe.Pointer(t.player)))) * prime64
 		var flags uint64
 		if t.attackable {
 			flags |= 1
@@ -77,7 +73,7 @@ func mobTargetsFingerprint(targets []mobTargetPlayer) uint64 {
 		if t.invisible {
 			flags |= 2
 		}
-		mix(flags)
+		h = (h ^ flags) * prime64
 	}
 	return h
 }

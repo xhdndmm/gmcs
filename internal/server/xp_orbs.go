@@ -260,15 +260,13 @@ func (s *Server) tickXPOrbs(players []*session) {
 	removals := scratch.orbRemovals[:0]
 	pickups := scratch.orbPickups[:0]
 	insides := scratch.orbInsides[:0]
-	defer func() {
-		scratch.orbMoves = moves
-		scratch.orbRemovals = removals
-		scratch.orbPickups = pickups
-		scratch.orbInsides = insides
-	}()
 	mergeIndexBuilt := false
 
 	s.entityMu.Lock()
+	if len(s.xpOrbs) == 0 {
+		s.entityMu.Unlock()
+		return
+	}
 	for id, orb := range s.xpOrbs {
 		orb.AgeTicks++
 		if orb.AgeTicks >= xpOrbLifetime {
@@ -309,9 +307,11 @@ func (s *Server) tickXPOrbs(players []*session) {
 			orb.VelZ = (vz1 - vz2) * 0.2
 		}
 
-		// 追踪最近的玩家，然后按追踪方向加速。
-		s.updateXPOrbFollow(orb, players)
-		applyXPOrbFollowVelocity(orb, players)
+		// 追踪最近的玩家，然后按追踪方向加速（复用目标与坐标，避免重复扫描与读锁）。
+		target, tx, ty, tz := s.updateXPOrbFollowTarget(orb, players)
+		if target != nil {
+			applyXPOrbFollowVelocityAt(orb, tx, ty, tz)
+		}
 
 		// 逐轴移动（Y → X → Z）。
 		deltaYBefore := orb.VelY
@@ -384,7 +384,9 @@ func (s *Server) tickXPOrbs(players []*session) {
 				if orb.Dim != dim || orb.PickupCooldown > 0 {
 					continue
 				}
-				if !boxesOverlap(box, xpOrbBoxAt(orb.X, orb.Y, orb.Z)) {
+				if orb.X+xpOrbHalfWidth <= box.MinX || orb.X-xpOrbHalfWidth >= box.MaxX ||
+					orb.Y+xpOrbHeight <= box.MinY || orb.Y >= box.MaxY ||
+					orb.Z+xpOrbHalfWidth <= box.MinZ || orb.Z-xpOrbHalfWidth >= box.MaxZ {
 					continue
 				}
 				orb.Count--
@@ -441,6 +443,10 @@ func (s *Server) tickXPOrbs(players []*session) {
 		bar, level, total := gain.player.addExperience(amount)
 		gain.player.tryWrite(protocol.EncodeSetExperience(bar, level, total))
 	}
+	scratch.orbMoves = moves
+	scratch.orbRemovals = removals
+	scratch.orbPickups = pickups
+	scratch.orbInsides = insides
 	scratch.orbGains = gains
 }
 
@@ -507,17 +513,23 @@ func (s *Server) rebuildXPOrbMergeIndex() {
 // updateXPOrbFollow 更新经验球追踪的玩家：目标失效（死亡/跨维度/离开 64
 // 平方格）时重新选择 8 格内最近的生存玩家（旁观者除外）。
 func (s *Server) updateXPOrbFollow(orb *xpOrb, players []*session) {
+	s.updateXPOrbFollowTarget(orb, players)
+}
+
+func (s *Server) updateXPOrbFollowTarget(orb *xpOrb, players []*session) (*session, float64, float64, float64) {
 	if orb.FollowPlayerID != 0 {
 		target := findSessionByEntityID(players, orb.FollowPlayerID)
 		if target != nil && target.dimensionID() == orb.Dim && !target.isDead() {
 			x, y, z, _, _ := target.playerPosition()
 			dx, dy, dz := x-orb.X, y-orb.Y, z-orb.Z
 			if dx*dx+dy*dy+dz*dz <= xpOrbFollowBreakSqr {
-				return
+				return target, x, y, z
 			}
 		}
 		orb.FollowPlayerID = 0
 	}
+	var best *session
+	var bestX, bestY, bestZ float64
 	bestID := int32(0)
 	bestSqr := xpOrbFollowRange * xpOrbFollowRange
 	for _, player := range players {
@@ -533,9 +545,12 @@ func (s *Server) updateXPOrbFollow(orb *xpOrb, players []*session) {
 		if sqr < bestSqr {
 			bestSqr = sqr
 			bestID = player.entityID
+			best = player
+			bestX, bestY, bestZ = x, y, z
 		}
 	}
 	orb.FollowPlayerID = bestID
+	return best, bestX, bestY, bestZ
 }
 
 // applyXPOrbFollowVelocity 让经验球向追踪目标加速（原版逻辑：
@@ -549,6 +564,10 @@ func applyXPOrbFollowVelocity(orb *xpOrb, players []*session) {
 		return
 	}
 	x, y, z, _, _ := target.playerPosition()
+	applyXPOrbFollowVelocityAt(orb, x, y, z)
+}
+
+func applyXPOrbFollowVelocityAt(orb *xpOrb, x, y, z float64) {
 	tx := x - orb.X
 	ty := y + 0.9 - orb.Y // 原版目标高度为玩家位置 + 身高/2
 	tz := z - orb.Z

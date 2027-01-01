@@ -239,7 +239,7 @@ func DoorState(name string, props map[string]string) (uint16, bool) {
 	}
 	switch {
 	case !open && !powered:
-		table = PlacementDoors[name]
+		// table is already PlacementDoors[name]
 	case open && !powered:
 		table = PlacementDoorsOpen[name]
 	case open && powered:
@@ -299,7 +299,7 @@ func TrapdoorState(name string, props map[string]string) (uint16, bool) {
 	}
 	switch {
 	case !open && !powered:
-		table = PlacementTrapdoors[name]
+		// table is already PlacementTrapdoors[name]
 	case open && !powered:
 		table = PlacementTrapdoorsOpen[name]
 	case open && powered:
@@ -356,7 +356,7 @@ func FenceGateState(name string, props map[string]string) (uint16, bool) {
 	}
 	switch {
 	case !open && !powered:
-		table = PlacementFenceGates[name]
+		// table is already PlacementFenceGates[name]
 	case open && !powered:
 		table = PlacementFenceGatesOpen[name]
 	case open && powered:
@@ -415,6 +415,20 @@ func LadderState(name string, props map[string]string) (uint16, bool) {
 	return state, true
 }
 
+func parseRotation16(value string) (int, bool) {
+	if len(value) == 1 && value[0] >= '0' && value[0] <= '9' {
+		return int(value[0] - '0'), true
+	}
+	if len(value) == 2 && value[0] == '1' && value[1] >= '0' && value[1] <= '5' {
+		return 10 + int(value[1]-'0'), true
+	}
+	parsed, err := strconv.Atoi(value)
+	if err != nil || parsed < 0 || parsed > 15 {
+		return 0, false
+	}
+	return parsed, true
+}
+
 // SignState 按 rotation/facing/waterlogged 查找告示牌状态。立式牌用
 // rotation（0–15），墙式牌用 facing；两者都支持 waterlogged。
 func SignState(name string, props map[string]string) (uint16, bool) {
@@ -424,8 +438,8 @@ func SignState(name string, props map[string]string) (uint16, bool) {
 		for key, value := range props {
 			switch key {
 			case "rotation":
-				parsed, err := strconv.Atoi(value)
-				if err != nil || parsed < 0 || parsed > 15 {
+				parsed, ok := parseRotation16(value)
+				if !ok {
 					return 0, false
 				}
 				rotation = parsed

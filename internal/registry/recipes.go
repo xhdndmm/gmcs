@@ -65,17 +65,143 @@ func MatchCraftingResult(grid []int32, width, height int32) (CraftedResult, bool
 	return CraftedResult{}, false
 }
 
+type shapedIndexed struct {
+	recipe    ShapedRecipe
+	nonZero   int
+	symmetric bool
+}
+
+var (
+	shapedByDims            [4][4][]shapedIndexed
+	shapedOther             []ShapedRecipe
+	shapelessByCount        [][]ShapelessRecipe
+	cookingByKindAndItem    map[CookingKind]map[int32]CookingRecipe
+	trimMaterialByItemTable []string
+)
+
+func init() {
+	for _, recipe := range ShapedRecipes {
+		nonZero := 0
+		for _, cell := range recipe.Cells {
+			if cell >= 0 {
+				nonZero++
+			}
+		}
+		symmetric := true
+		for y := int32(0); y < recipe.Height && symmetric; y++ {
+			for x := int32(0); x < recipe.Width/2; x++ {
+				a := recipe.Cells[y*recipe.Width+x]
+				b := recipe.Cells[y*recipe.Width+(recipe.Width-1-x)]
+				if a != b {
+					symmetric = false
+					break
+				}
+			}
+		}
+		if recipe.Width >= 1 && recipe.Width <= 3 && recipe.Height >= 1 && recipe.Height <= 3 {
+			shapedByDims[recipe.Height][recipe.Width] = append(shapedByDims[recipe.Height][recipe.Width], shapedIndexed{
+				recipe:    recipe,
+				nonZero:   nonZero,
+				symmetric: symmetric,
+			})
+		} else {
+			shapedOther = append(shapedOther, recipe)
+		}
+	}
+
+	maxIng := 0
+	for _, recipe := range ShapelessRecipes {
+		if len(recipe.Ingredients) > maxIng {
+			maxIng = len(recipe.Ingredients)
+		}
+	}
+	shapelessByCount = make([][]ShapelessRecipe, maxIng+1)
+	for _, recipe := range ShapelessRecipes {
+		n := len(recipe.Ingredients)
+		shapelessByCount[n] = append(shapelessByCount[n], recipe)
+	}
+
+	cookingByKindAndItem = make(map[CookingKind]map[int32]CookingRecipe)
+	for _, recipe := range CookingRecipes {
+		m := cookingByKindAndItem[recipe.Kind]
+		if m == nil {
+			m = make(map[int32]CookingRecipe)
+			cookingByKindAndItem[recipe.Kind] = m
+		}
+		for _, id := range recipe.Ingredient {
+			if id == 0 {
+				continue
+			}
+			if _, exists := m[id]; !exists {
+				m[id] = recipe
+			}
+		}
+	}
+
+	maxItemID := int32(-1)
+	for _, id := range ItemIDs {
+		if id > maxItemID {
+			maxItemID = id
+		}
+	}
+	if maxItemID >= 0 {
+		trimMaterialByItemTable = make([]string, int(maxItemID)+1)
+		for name, material := range TrimMaterialItems {
+			id, ok := ItemIDs[name]
+			if !ok || id < 0 || int(id) >= len(trimMaterialByItemTable) {
+				continue
+			}
+			trimMaterialByItemTable[id] = material
+		}
+	}
+}
+
+// gridBounds 计算合成格中非空物品数量及其最小包围盒。
+func gridBounds(grid []int32, width, height int32) (nonZero int, minX, minY, bw, bh int32) {
+	minX, minY = width, height
+	maxX, maxY := int32(-1), int32(-1)
+	for y := int32(0); y < height; y++ {
+		row := y * width
+		for x := int32(0); x < width; x++ {
+			if grid[row+x] != 0 {
+				nonZero++
+				if x < minX {
+					minX = x
+				}
+				if x > maxX {
+					maxX = x
+				}
+				if y < minY {
+					minY = y
+				}
+				if y > maxY {
+					maxY = y
+				}
+			}
+		}
+	}
+	if nonZero == 0 {
+		return 0, 0, 0, 0, 0
+	}
+	return nonZero, minX, minY, maxX - minX + 1, maxY - minY + 1
+}
+
 // matchTransmute 匹配 crafting_transmute：合成格恰好包含一个 Input 物品与
 // 一个 Material 物品（顺序不限）。当前数据全是“染色 bundle/潜影盒”。
 // 第二个返回值是匹配到的 Input 物品 ID（用于复制原料的数据组件）。
 func matchTransmute(grid []int32) (TransmuteRecipe, int32, bool) {
-	var items []int32
+	var items [2]int32
+	count := 0
 	for _, id := range grid {
 		if id != 0 {
-			items = append(items, id)
+			if count == 2 {
+				return TransmuteRecipe{}, 0, false
+			}
+			items[count] = id
+			count++
 		}
 	}
-	if len(items) != 2 {
+	if count != 2 {
 		return TransmuteRecipe{}, 0, false
 	}
 	for _, recipe := range TransmuteRecipes {
@@ -91,14 +217,16 @@ func matchTransmute(grid []int32) (TransmuteRecipe, int32, bool) {
 
 // MatchShapedSlice 在给定的有序配方列表中匹配合成格（含镜像与偏移放置）。
 func MatchShapedSlice(recipes []ShapedRecipe, grid []int32, width, height int32) (ShapedRecipe, bool) {
+	nonZero, minX, minY, bw, bh := gridBounds(grid, width, height)
+	if nonZero == 0 {
+		return ShapedRecipe{}, false
+	}
 	for _, recipe := range recipes {
-		if recipe.Width > width || recipe.Height > height {
+		if recipe.Width != bw || recipe.Height != bh {
 			continue
 		}
-		if matchShapedAt(recipe, grid, width, height, false) {
-			return recipe, true
-		}
-		if matchShapedAt(recipe, grid, width, height, true) {
+		if shapedFitsExact(recipe, grid, width, minX, minY, false) ||
+			shapedFitsExact(recipe, grid, width, minX, minY, true) {
 			return recipe, true
 		}
 	}
@@ -107,32 +235,49 @@ func MatchShapedSlice(recipes []ShapedRecipe, grid []int32, width, height int32)
 
 // matchShaped 尝试全部有序配方（含镜像与偏移放置）。
 func matchShaped(grid []int32, width, height int32) (ShapedRecipe, bool) {
-	return MatchShapedSlice(ShapedRecipes, grid, width, height)
-}
-
-// matchShapedAt 在给定偏移下匹配一次；mirror 表示水平镜像图案。
-func matchShapedAt(recipe ShapedRecipe, grid []int32, width, height int32, mirror bool) bool {
-	for oy := int32(0); oy+recipe.Height <= height; oy++ {
-		for ox := int32(0); ox+recipe.Width <= width; ox++ {
-			if shapedFitsAt(recipe, grid, width, height, ox, oy, mirror) {
-				return true
+	nonZero, minX, minY, bw, bh := gridBounds(grid, width, height)
+	if nonZero == 0 {
+		return ShapedRecipe{}, false
+	}
+	if bw >= 1 && bw <= 3 && bh >= 1 && bh <= 3 {
+		for _, entry := range shapedByDims[bh][bw] {
+			if entry.nonZero != nonZero {
+				continue
+			}
+			if shapedFitsExact(entry.recipe, grid, width, minX, minY, false) {
+				return entry.recipe, true
+			}
+			if !entry.symmetric && shapedFitsExact(entry.recipe, grid, width, minX, minY, true) {
+				return entry.recipe, true
 			}
 		}
+		return ShapedRecipe{}, false
 	}
-	return false
+	for _, recipe := range shapedOther {
+		if recipe.Width != bw || recipe.Height != bh {
+			continue
+		}
+		if shapedFitsExact(recipe, grid, width, minX, minY, false) ||
+			shapedFitsExact(recipe, grid, width, minX, minY, true) {
+			return recipe, true
+		}
+	}
+	return ShapedRecipe{}, false
 }
 
-// shapedFitsAt 检查图案（可镜像）能否放置在 (ox, oy) 且其余格为空。
-func shapedFitsAt(recipe ShapedRecipe, grid []int32, width, height, ox, oy int32, mirror bool) bool {
+// shapedFitsExact 在已知紧密包围盒起点 (ox, oy) 处校验图案匹配；
+// 调用方已保证 recipe.Width/Height 等于包围盒尺寸，因此包围盒外必然全为空。
+func shapedFitsExact(recipe ShapedRecipe, grid []int32, width, ox, oy int32, mirror bool) bool {
 	for y := int32(0); y < recipe.Height; y++ {
+		gridRow := (oy + y) * width
+		recipeRow := y * recipe.Width
 		for x := int32(0); x < recipe.Width; x++ {
-			// 镜像时图案列取反（原版只水平镜像）。
 			px := x
 			if mirror {
 				px = recipe.Width - 1 - x
 			}
-			cell := recipe.Cells[y*recipe.Width+px]
-			gridItem := grid[(oy+y)*width+(ox+x)]
+			cell := recipe.Cells[recipeRow+px]
+			gridItem := grid[gridRow+ox+x]
 			if cell < 0 {
 				if gridItem != 0 {
 					return false
@@ -144,32 +289,58 @@ func shapedFitsAt(recipe ShapedRecipe, grid []int32, width, height, ox, oy int32
 			}
 		}
 	}
-	// 图案外的格子必须为空（原版语义）。
-	for y := int32(0); y < height; y++ {
-		for x := int32(0); x < width; x++ {
-			if x >= ox && x < ox+recipe.Width && y >= oy && y < oy+recipe.Height {
-				continue
-			}
-			if grid[y*width+x] != 0 {
-				return false
-			}
-		}
-	}
 	return true
 }
 
 // matchShapeless 尝试全部无序配方（多重集匹配，忽略位置与顺序）。
 func matchShapeless(grid []int32, width, height int32) (ShapelessRecipe, bool) {
-	return MatchShapelessSlice(ShapelessRecipes, grid, width, height)
+	var itemsBuf [9]int32
+	var items []int32
+	if len(grid) <= len(itemsBuf) {
+		n := 0
+		for _, id := range grid {
+			if id != 0 {
+				itemsBuf[n] = id
+				n++
+			}
+		}
+		items = itemsBuf[:n]
+	} else {
+		for _, id := range grid {
+			if id != 0 {
+				items = append(items, id)
+			}
+		}
+	}
+	if len(items) == 0 || len(items) >= len(shapelessByCount) {
+		return ShapelessRecipe{}, false
+	}
+	for _, recipe := range shapelessByCount[len(items)] {
+		if shapelessMatches(recipe, items) {
+			return recipe, true
+		}
+	}
+	return ShapelessRecipe{}, false
 }
 
 // MatchShapelessSlice 在给定的无序配方列表中匹配合成格。
 func MatchShapelessSlice(recipes []ShapelessRecipe, grid []int32, width, height int32) (ShapelessRecipe, bool) {
-	// 统计网格中的非空物品。
+	var itemsBuf [9]int32
 	var items []int32
-	for _, id := range grid {
-		if id != 0 {
-			items = append(items, id)
+	if len(grid) <= len(itemsBuf) {
+		n := 0
+		for _, id := range grid {
+			if id != 0 {
+				itemsBuf[n] = id
+				n++
+			}
+		}
+		items = itemsBuf[:n]
+	} else {
+		for _, id := range grid {
+			if id != 0 {
+				items = append(items, id)
+			}
 		}
 	}
 	if len(items) == 0 {
@@ -188,25 +359,46 @@ func MatchShapelessSlice(recipes []ShapelessRecipe, grid []int32, width, height 
 
 // shapelessMatches 检查物品多重集能否与原料一一配对（回溯匹配）。
 func shapelessMatches(recipe ShapelessRecipe, items []int32) bool {
+	if len(items) <= 64 {
+		return shapelessAssignMask(recipe.Ingredients, items, 0, 0)
+	}
 	used := make([]bool, len(items))
-	var assign func(slot int) bool
-	assign = func(slot int) bool {
-		if slot == len(recipe.Ingredients) {
+	return shapelessAssignSlice(recipe.Ingredients, items, used, 0)
+}
+
+func shapelessAssignMask(ingredients []Ingredient, items []int32, used uint64, slot int) bool {
+	if slot == len(ingredients) {
+		return true
+	}
+	ing := ingredients[slot]
+	for i, id := range items {
+		bit := uint64(1) << uint(i)
+		if used&bit != 0 || !ingredientAccepts(ing, id) {
+			continue
+		}
+		if shapelessAssignMask(ingredients, items, used|bit, slot+1) {
 			return true
 		}
-		for i, id := range items {
-			if used[i] || !ingredientAccepts(recipe.Ingredients[slot], id) {
-				continue
-			}
-			used[i] = true
-			if assign(slot + 1) {
-				return true
-			}
-			used[i] = false
-		}
-		return false
 	}
-	return assign(0)
+	return false
+}
+
+func shapelessAssignSlice(ingredients []Ingredient, items []int32, used []bool, slot int) bool {
+	if slot == len(ingredients) {
+		return true
+	}
+	ing := ingredients[slot]
+	for i, id := range items {
+		if used[i] || !ingredientAccepts(ing, id) {
+			continue
+		}
+		used[i] = true
+		if shapelessAssignSlice(ingredients, items, used, slot+1) {
+			return true
+		}
+		used[i] = false
+	}
+	return false
 }
 
 // ingredientAccepts 报告物品 ID 是否属于原料集合。
@@ -234,15 +426,8 @@ func CookingRecipeFor(kind CookingKind, itemID int32) (CookingRecipe, bool) {
 	if itemID == 0 {
 		return CookingRecipe{}, false
 	}
-	for _, recipe := range CookingRecipes {
-		if recipe.Kind != kind {
-			continue
-		}
-		if ingredientAccepts(recipe.Ingredient, itemID) {
-			return recipe, true
-		}
-	}
-	return CookingRecipe{}, false
+	recipe, ok := cookingByKindAndItem[kind][itemID]
+	return recipe, ok
 }
 
 // stonecuttingIndex 是输入物品 ID → 切石机配方下标（生成顺序，稳定）。
@@ -303,26 +488,18 @@ func MatchSmithingTrim(template, base, addition int32) (SmithingTrimRecipe, bool
 	return SmithingTrimRecipe{}, false
 }
 
-// trimMaterialByItem 是物品 ID → 纹饰材质名的索引
-// （minecraft:provides_trim_material 组件，见 TrimMaterialItems）。
-var trimMaterialByItem = sync.OnceValue(func() map[int32]string {
-	index := make(map[int32]string, len(TrimMaterialItems))
-	for name, material := range TrimMaterialItems {
-		id, err := ItemID(name)
-		if err != nil {
-			continue
-		}
-		index[id] = material
-	}
-	return index
-})
-
 // TrimMaterialForItem 返回物品的纹饰材质名（如 minecraft:gold）。
 // 物品不携带 minecraft:provides_trim_material 组件时 ok 为 false
 // （原版 TrimMaterials.createFromIngredient）。
 func TrimMaterialForItem(itemID int32) (string, bool) {
-	material, ok := trimMaterialByItem()[itemID]
-	return material, ok
+	if itemID < 0 || int(itemID) >= len(trimMaterialByItemTable) {
+		return "", false
+	}
+	material := trimMaterialByItemTable[itemID]
+	if material == "" {
+		return "", false
+	}
+	return material, true
 }
 
 // TrimMaterialID 返回纹饰材质的同步注册表条目 ID（客户端按 Registry Data

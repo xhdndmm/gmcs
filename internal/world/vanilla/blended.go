@@ -132,12 +132,13 @@ func (b *BlendedNoise) Value(x, y, z int) float64 {
 	invFactor := 1.0
 	for octave := 0; octave < 8; octave++ {
 		if noise := b.mainOctaves[octave]; noise != nil {
+			my := mainY * octaveFactor
 			mainValue += noise.NoiseSmeared(
 				wrap(mainX*octaveFactor),
-				wrap(mainY*octaveFactor),
+				wrap(my),
 				wrap(mainZ*octaveFactor),
 				smearStep*octaveFactor,
-				mainY*octaveFactor,
+				my,
 			) * invFactor
 		}
 		octaveFactor *= 0.5
@@ -154,10 +155,10 @@ func (b *BlendedNoise) Value(x, y, z int) float64 {
 	if !atUpperLimit && !atLowerLimit {
 		for octave := 0; octave < 16; octave++ {
 			sampleX := wrap(scaledX * octaveFactor)
-			sampleY := wrap(scaledY * octaveFactor)
+			sampleYMax := scaledY * octaveFactor
+			sampleY := wrap(sampleYMax)
 			sampleZ := wrap(scaledZ * octaveFactor)
 			sampleSmear := smear * octaveFactor
-			sampleYMax := scaledY * octaveFactor
 			if noise := b.minOctaves[octave]; noise != nil {
 				minValue += noise.NoiseSmeared(sampleX, sampleY, sampleZ, sampleSmear, sampleYMax) * invFactor
 			}
@@ -170,12 +171,13 @@ func (b *BlendedNoise) Value(x, y, z int) float64 {
 	} else if !atUpperLimit {
 		for octave := 0; octave < 16; octave++ {
 			if noise := b.minOctaves[octave]; noise != nil {
+				sampleYMax := scaledY * octaveFactor
 				minValue += noise.NoiseSmeared(
 					wrap(scaledX*octaveFactor),
-					wrap(scaledY*octaveFactor),
+					wrap(sampleYMax),
 					wrap(scaledZ*octaveFactor),
 					smear*octaveFactor,
-					scaledY*octaveFactor,
+					sampleYMax,
 				) * invFactor
 			}
 			octaveFactor *= 0.5
@@ -184,12 +186,13 @@ func (b *BlendedNoise) Value(x, y, z int) float64 {
 	} else if !atLowerLimit {
 		for octave := 0; octave < 16; octave++ {
 			if noise := b.maxOctaves[octave]; noise != nil {
+				sampleYMax := scaledY * octaveFactor
 				maxValue += noise.NoiseSmeared(
 					wrap(scaledX*octaveFactor),
-					wrap(scaledY*octaveFactor),
+					wrap(sampleYMax),
 					wrap(scaledZ*octaveFactor),
 					smear*octaveFactor,
-					scaledY*octaveFactor,
+					sampleYMax,
 				) * invFactor
 			}
 			octaveFactor *= 0.5

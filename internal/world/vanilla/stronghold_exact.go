@@ -76,6 +76,7 @@ func (w *shWeight) isValid() bool {
 }
 
 type shGenerator struct {
+	weightsBuf   [11]shWeight
 	weights      []*shWeight
 	totalWeight  int
 	imposedPiece shPieceKind // 0 means none (shStart is never imposed)
@@ -87,20 +88,29 @@ type shGenerator struct {
 }
 
 func newShGenerator() *shGenerator {
-	weights := []*shWeight{
-		{kind: shStraight, weight: 40, maxPlaceCount: 0},
-		{kind: shPrisonHall, weight: 5, maxPlaceCount: 5},
-		{kind: shLeftTurn, weight: 20, maxPlaceCount: 0},
-		{kind: shRightTurn, weight: 20, maxPlaceCount: 0},
-		{kind: shRoomCrossing, weight: 10, maxPlaceCount: 6},
-		{kind: shStraightStairsDown, weight: 5, maxPlaceCount: 5},
-		{kind: shStairsDown, weight: 5, maxPlaceCount: 5},
-		{kind: shFiveCrossing, weight: 5, maxPlaceCount: 4},
-		{kind: shChestCorridor, weight: 5, maxPlaceCount: 4},
-		{kind: shLibrary, weight: 10, maxPlaceCount: 2, minGenDepth: 4},
-		{kind: shPortalRoom, weight: 20, maxPlaceCount: 1, minGenDepth: 5},
+	g := &shGenerator{
+		weightsBuf: [11]shWeight{
+			{kind: shStraight, weight: 40, maxPlaceCount: 0},
+			{kind: shPrisonHall, weight: 5, maxPlaceCount: 5},
+			{kind: shLeftTurn, weight: 20, maxPlaceCount: 0},
+			{kind: shRightTurn, weight: 20, maxPlaceCount: 0},
+			{kind: shRoomCrossing, weight: 10, maxPlaceCount: 6},
+			{kind: shStraightStairsDown, weight: 5, maxPlaceCount: 5},
+			{kind: shStairsDown, weight: 5, maxPlaceCount: 5},
+			{kind: shFiveCrossing, weight: 5, maxPlaceCount: 4},
+			{kind: shChestCorridor, weight: 5, maxPlaceCount: 4},
+			{kind: shLibrary, weight: 10, maxPlaceCount: 2, minGenDepth: 4},
+			{kind: shPortalRoom, weight: 20, maxPlaceCount: 1, minGenDepth: 5},
+		},
+		pieces:  make([]*strongholdPieceData, 0, 32),
+		pending: make([]*strongholdPieceData, 0, 32),
 	}
-	return &shGenerator{weights: weights}
+	weights := make([]*shWeight, len(g.weightsBuf))
+	for i := range g.weightsBuf {
+		weights[i] = &g.weightsBuf[i]
+	}
+	g.weights = weights
+	return g
 }
 
 func (g *shGenerator) updatePieceWeight() bool {
@@ -495,17 +505,16 @@ func (r *structureRuntime) buildStronghold(seed int64, originX, originZ int, rou
 
 	start := &structureStart{pieces: make([]structurePiece, 0, len(gen.pieces))}
 	for _, p := range gen.pieces {
-		data := *p
 		start.pieces = append(start.pieces, structurePiece{
 			name:              "minecraft:stronghold",
-			origin:            [3]int{data.box.minX, data.box.minY, data.box.minZ},
-			size:              [3]int{data.box.maxX - data.box.minX + 1, data.box.maxY - data.box.minY + 1, data.box.maxZ - data.box.minZ + 1},
+			origin:            [3]int{p.box.minX, p.box.minY, p.box.minZ},
+			size:              [3]int{p.box.maxX - p.box.minX + 1, p.box.maxY - p.box.minY + 1, p.box.maxZ - p.box.minZ + 1},
 			terrainAdaptation: "minecraft:bury",
 			beardBoxes: []beardBox{{
-				MinX: data.box.minX, MinY: data.box.minY, MinZ: data.box.minZ,
-				MaxX: data.box.maxX, MaxY: data.box.maxY, MaxZ: data.box.maxZ,
+				MinX: p.box.minX, MinY: p.box.minY, MinZ: p.box.minZ,
+				MaxX: p.box.maxX, MaxY: p.box.maxY, MaxZ: p.box.maxZ,
 			}},
-			stronghold: &data,
+			stronghold: p,
 		})
 	}
 	return start
@@ -523,6 +532,9 @@ func (e *shEmitter) worldPos(lx, ly, lz int) (int, int, int) {
 }
 
 func shTransformState(state SurfaceBlock, dir fortDir) SurfaceBlock {
+	if len(state.Properties) == 0 {
+		return state
+	}
 	switch dir {
 	case fortSouth:
 		return rotateMansionBlock(state, rotateNone, false, true)
@@ -655,7 +667,32 @@ func (e *shEmitter) createChest(random *legacyRandom, lx, ly, lz int, lootTable 
 	})
 }
 
+var (
+	shWallTorchNorth   = SurfaceBlock{Name: "minecraft:wall_torch", Properties: map[string]string{"facing": "north"}}
+	shWallTorchSouth   = SurfaceBlock{Name: "minecraft:wall_torch", Properties: map[string]string{"facing": "south"}}
+	shWallTorchEast    = SurfaceBlock{Name: "minecraft:wall_torch", Properties: map[string]string{"facing": "east"}}
+	shWallTorchWest    = SurfaceBlock{Name: "minecraft:wall_torch", Properties: map[string]string{"facing": "west"}}
+	shLadderNorth      = SurfaceBlock{Name: "minecraft:ladder", Properties: map[string]string{"facing": "north", "waterlogged": "false"}}
+	shLadderSouth      = SurfaceBlock{Name: "minecraft:ladder", Properties: map[string]string{"facing": "south", "waterlogged": "false"}}
+	shLadderEast       = SurfaceBlock{Name: "minecraft:ladder", Properties: map[string]string{"facing": "east", "waterlogged": "false"}}
+	shLadderWest       = SurfaceBlock{Name: "minecraft:ladder", Properties: map[string]string{"facing": "west", "waterlogged": "false"}}
+	shStoneButtonNorth = SurfaceBlock{Name: "minecraft:stone_button", Properties: map[string]string{"face": "wall", "facing": "north", "powered": "false"}}
+	shStoneButtonSouth = SurfaceBlock{Name: "minecraft:stone_button", Properties: map[string]string{"face": "wall", "facing": "south", "powered": "false"}}
+	shStoneButtonEast  = SurfaceBlock{Name: "minecraft:stone_button", Properties: map[string]string{"face": "wall", "facing": "east", "powered": "false"}}
+	shStoneButtonWest  = SurfaceBlock{Name: "minecraft:stone_button", Properties: map[string]string{"face": "wall", "facing": "west", "powered": "false"}}
+)
+
 func shWallTorch(facing string) SurfaceBlock {
+	switch facing {
+	case "north":
+		return shWallTorchNorth
+	case "south":
+		return shWallTorchSouth
+	case "east":
+		return shWallTorchEast
+	case "west":
+		return shWallTorchWest
+	}
 	return SurfaceBlock{Name: "minecraft:wall_torch", Properties: map[string]string{"facing": facing}}
 }
 
@@ -691,6 +728,16 @@ func shDoor(name, facing, half string) SurfaceBlock {
 }
 
 func shLadder(facing string) SurfaceBlock {
+	switch facing {
+	case "north":
+		return shLadderNorth
+	case "south":
+		return shLadderSouth
+	case "east":
+		return shLadderEast
+	case "west":
+		return shLadderWest
+	}
 	return SurfaceBlock{Name: "minecraft:ladder", Properties: map[string]string{"facing": facing, "waterlogged": "false"}}
 }
 
@@ -699,6 +746,16 @@ func shStairs(name, facing string) SurfaceBlock {
 }
 
 func shStoneButton(facing string) SurfaceBlock {
+	switch facing {
+	case "north":
+		return shStoneButtonNorth
+	case "south":
+		return shStoneButtonSouth
+	case "east":
+		return shStoneButtonEast
+	case "west":
+		return shStoneButtonWest
+	}
 	return SurfaceBlock{Name: "minecraft:stone_button", Properties: map[string]string{"face": "wall", "facing": facing, "powered": "false"}}
 }
 

@@ -97,13 +97,13 @@ func (s *Server) tickLightning(players []*session) {
 	if !s.isThundering() {
 		return
 	}
-	chunks := float64((2*lightningChunkRadius + 1) * (2*lightningChunkRadius + 1))
+	const lightningChunksPerPlayer = (2*lightningChunkRadius + 1) * (2*lightningChunkRadius + 1)
 	for _, player := range players {
 		if !player.isJoined() || player.dimensionID() != world.DimensionOverworld {
 			continue
 		}
 		// 单次掷骰，命中概率 = 视距内区块数 / 100000。
-		if float64(s.nextInt(lightningChancePerChunk)) >= chunks {
+		if s.nextInt(lightningChancePerChunk) >= lightningChunksPerPlayer {
 			continue
 		}
 		px, _, pz, _, _ := player.playerPosition()
@@ -440,9 +440,13 @@ func (s *Server) damageEntitiesInLightning(bolt *lightningBolt, ownerID int32) {
 		s.broadcastPacket(protocol.EncodeEntityDestroy([]int32{transform.id}))
 		s.addMob(transform.dim, transform.kind, transform.x, transform.y, transform.z)
 	}
+	var players []*session
+	if len(results) > 0 {
+		players = s.playerSnapshot()
+	}
 	for _, entry := range results {
 		for _, packet := range entry.packets {
-			s.broadcastToNearby(bolt.Dim, packet, bolt.X, bolt.Z, s.playerSnapshot())
+			s.broadcastToNearby(bolt.Dim, packet, bolt.X, bolt.Z, players)
 		}
 		if entry.drop {
 			s.dropMobLoot(entry.kind, bolt.Dim, bolt.X, bolt.Y, bolt.Z, 0, entry.baby, false)
@@ -450,7 +454,10 @@ func (s *Server) damageEntitiesInLightning(bolt *lightningBolt, ownerID int32) {
 	}
 	// 玩家：5 点伤害 + 8 秒着火（原版 LightningBolt.hitEntities）。
 	position := [3]float64{bolt.X, bolt.Y, bolt.Z}
-	for _, player := range s.playerSnapshot() {
+	if players == nil {
+		players = s.playerSnapshot()
+	}
+	for _, player := range players {
 		if !player.isJoined() || player.dimensionID() != bolt.Dim || player.isDead() {
 			continue
 		}

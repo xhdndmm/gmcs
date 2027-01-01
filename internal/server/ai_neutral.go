@@ -39,6 +39,10 @@ func init() {
 	registerGoalMob(mobLlama, []aiGoal{llamaCoreGoal}, []aiGoal{neutralTargetGoal})
 }
 
+func neutralAllowTargetSource(source aiTargetSource) bool {
+	return source != targetSourceOwnerAttacker && source != targetSourceOwnerTarget
+}
+
 // resolveNeutralTargets 按物种目标优先级表解析玩家目标；中立未激怒生物
 // 忽略自身攻击者/保留目标/最近玩家（仍允许驯服狼的主人目标与攻击者来源）。
 func resolveNeutralTargets(ctx *aiContext) (*session, float64) {
@@ -56,9 +60,7 @@ func resolveNeutralTargets(ctx *aiContext) (*session, float64) {
 	var nearest *session
 	var nearestDistance float64
 	if stats.passive || neutral {
-		nearest, nearestDistance = selectAITargetPlayer(ctx, func(source aiTargetSource) bool {
-			return source != targetSourceOwnerAttacker && source != targetSourceOwnerTarget
-		})
+		nearest, nearestDistance = selectAITargetPlayer(ctx, neutralAllowTargetSource)
 	} else {
 		nearest, nearestDistance = selectAITargetPlayer(ctx, nil)
 	}
@@ -546,9 +548,8 @@ func neutralRangedAttackGoalStep(ctx *aiContext, player *session, tx, ty, tz, di
 	// 原版 RangedAttackGoal 使用目标与自身的 3D distanceToSqr 判定射程
 	// （tx/ty/tz 为目标中心/脚部；与 m 的三轴距离），并要求视线畅通。
 	dx, dy, dz := tx-m.X, ty-m.Y, tz-m.Z
-	distance3D := math.Sqrt(dx*dx + dy*dy + dz*dz)
-	if clear && distance3D <= spec.maxRange {
-		m.Yaw = float32(math.Atan2(-(tx-m.X), tz-m.Z) * 180 / math.Pi)
+	if clear && dx*dx+dy*dy+dz*dz <= spec.maxRange*spec.maxRange {
+		m.Yaw = float32(math.Atan2(-dx, dz) * 180 / math.Pi)
 		if m.ShootCooldown <= 0 {
 			m.ShootCooldown = spec.interval
 			ctx.q.arrows = append(ctx.q.arrows, pendingArrow{

@@ -436,11 +436,17 @@ func applySortedTreeVineFaces(chunk *GeneratedChunk, world *featureWorld, faces 
 }
 
 func updateTreeVine(chunk *GeneratedChunk, world *featureWorld, x, y, z int) {
-	vine := treeViewBlockAt(chunk, world, x, y, z)
-	if vine.Name != "minecraft:vine" {
+	id := treeViewBlockIDAt(chunk, world, x, y, z)
+	if id == blockIDAir || !getBlockTreeMeta(id).isVine {
 		return
 	}
-	above := treeViewBlockAt(chunk, world, x, y+1, z)
+	vine := SurfaceBlockByID(id)
+	aboveID := treeViewBlockIDAt(chunk, world, x, y+1, z)
+	aboveIsVine := aboveID != blockIDAir && getBlockTreeMeta(aboveID).isVine
+	var above SurfaceBlock
+	if aboveIsVine {
+		above = SurfaceBlockByID(aboveID)
+	}
 	var properties map[string]string
 	faces := 0
 	for _, dir := range multifaceDirections[1:] {
@@ -448,7 +454,7 @@ func updateTreeVine(chunk *GeneratedChunk, world *featureWorld, x, y, z int) {
 			continue
 		}
 		support := treeViewBlockAt(chunk, world, x+dir.dx, y+dir.dy, z+dir.dz)
-		if vineSupport(support, dir) || dir.dy == 0 && above.Name == vine.Name && above.Properties[dir.name] == "true" {
+		if vineSupport(support, dir) || dir.dy == 0 && aboveIsVine && above.Properties[dir.name] == "true" {
 			faces++
 			continue
 		}
@@ -458,7 +464,7 @@ func updateTreeVine(chunk *GeneratedChunk, world *featureWorld, x, y, z int) {
 		properties[dir.name] = "false"
 	}
 	if faces == 0 {
-		setTreeBlock(chunk, world, x, y, z, SurfaceBlock{Name: "minecraft:air"})
+		setTreeBlockID(chunk, world, x, y, z, blockIDAir)
 		return
 	}
 	if properties != nil {

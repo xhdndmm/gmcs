@@ -626,25 +626,48 @@ func surfaceNodeHeader(where string, raw json.RawMessage) (string, map[string]js
 	return kind, body, nil
 }
 
+func surfaceSchemaAllowsField(schema surfaceNodeSchema, name string) bool {
+	if name == "type" {
+		return true
+	}
+	for _, n := range schema.nodes {
+		if n == name {
+			return true
+		}
+	}
+	for _, n := range schema.numbers {
+		if n == name {
+			return true
+		}
+	}
+	for _, n := range schema.bools {
+		if n == name {
+			return true
+		}
+	}
+	for _, n := range schema.strings {
+		if n == name {
+			return true
+		}
+	}
+	return false
+}
+
 // validateSurfaceFields 检查未知字段（多出来的字段说明数据格式与实现不匹配）。
 func validateSurfaceFields(where, kind string, body map[string]json.RawMessage, schema surfaceNodeSchema) []Problem {
-	allowed := map[string]bool{"type": true}
-	for _, name := range append(append(append([]string{}, schema.nodes...), schema.numbers...), schema.bools...) {
-		allowed[name] = true
-	}
-	for _, name := range schema.strings {
-		allowed[name] = true
-	}
-	names := make([]string, 0, len(body))
+	var names []string
 	for name := range body {
-		names = append(names, name)
+		if !surfaceSchemaAllowsField(schema, name) {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		return nil
 	}
 	sort.Strings(names)
-	var problems []Problem
-	for _, name := range names {
-		if !allowed[name] {
-			problems = append(problems, Problem{Where: where, Detail: kind + " 不支持字段 " + name})
-		}
+	problems := make([]Problem, len(names))
+	for i, name := range names {
+		problems[i] = Problem{Where: where, Detail: kind + " 不支持字段 " + name}
 	}
 	return problems
 }

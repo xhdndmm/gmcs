@@ -105,16 +105,24 @@ type lootEntry struct {
 	Conditions []lootCondition
 }
 
-// lootFunction 是尚未解释的战利品函数，Raw 保留原始 JSON 对象。
+// lootFunction 是解析后的战利品函数；Raw 保留原始 JSON 对象供扩展/回退使用。
 type lootFunction struct {
-	Type string
-	Raw  json.RawMessage
+	Type          string
+	Raw           json.RawMessage
+	preParsed     bool
+	hasConditions bool
+	provider      lootNumberProvider
+	add           bool
+	customName    string
+	setNameSkip   bool
 }
 
-// lootCondition 是尚未解释的战利品条件，Raw 保留原始 JSON 对象。
+// lootCondition 是解析后的战利品条件；Raw 保留原始 JSON 对象供扩展/回退使用。
 type lootCondition struct {
-	Type string
-	Raw  json.RawMessage
+	Type      string
+	Raw       json.RawMessage
+	hasChance bool
+	chance    float64
 }
 
 // lootNumberProvider 是抽取次数/数量的数值提供器。
@@ -328,7 +336,15 @@ func parseLootConditions(raws []json.RawMessage) ([]lootCondition, error) {
 		if err != nil {
 			return nil, fmt.Errorf("第 %d 个 condition：%w", i, err)
 		}
-		conditions = append(conditions, lootCondition{Type: name, Raw: preserved})
+		cond := lootCondition{Type: name, Raw: preserved}
+		if name == lootConditionRandomChance {
+			var wire lootConditionJSON
+			if json.Unmarshal(preserved, &wire) == nil {
+				cond.hasChance = true
+				cond.chance = wire.Chance
+			}
+		}
+		conditions = append(conditions, cond)
 	}
 	return conditions, nil
 }
@@ -343,7 +359,51 @@ func parseLootFunctions(raws []json.RawMessage) ([]lootFunction, error) {
 		if err != nil {
 			return nil, fmt.Errorf("第 %d 个 function：%w", i, err)
 		}
-		functions = append(functions, lootFunction{Type: name, Raw: preserved})
+		fn := lootFunction{
+			Type:          name,
+			Raw:           preserved,
+			hasConditions: bytes.Contains(preserved, []byte(`"conditions"`)),
+		}
+		switch name {
+		case lootFunctionSetCount:
+			var wire lootSetCountJSON
+			if json.Unmarshal(preserved, &wire) == nil && len(wire.Count) > 0 {
+				if provider, err := parseLootNumberProvider(wire.Count, "count"); err == nil {
+					fn.preParsed = true
+					fn.provider = provider
+					fn.add = wire.Add
+				}
+			}
+		case lootFunctionSetDamage:
+			var wire lootSetDamageJSON
+			if json.Unmarshal(preserved, &wire) == nil && len(wire.Damage) > 0 {
+				if provider, err := parseLootNumberProvider(wire.Damage, "damage"); err == nil {
+					fn.preParsed = true
+					fn.provider = provider
+					fn.add = wire.Add
+				}
+			}
+		case lootFunctionSetName:
+			var wire lootSetNameJSON
+			if json.Unmarshal(preserved, &wire) == nil {
+				fn.preParsed = true
+				if entity := bytes.TrimSpace(wire.Entity); len(entity) > 0 && !bytes.Equal(entity, []byte("null")) {
+					fn.setNameSkip = true
+				} else {
+					switch strings.TrimSpace(wire.Target) {
+					case "", "custom_name":
+						if text, ok := lootTextComponentText(wire.Name); ok && text != "" {
+							fn.customName = text
+						} else {
+							fn.setNameSkip = true
+						}
+					default:
+						fn.setNameSkip = true
+					}
+				}
+			}
+		}
+		functions = append(functions, fn)
 	}
 	return functions, nil
 }
@@ -403,6 +463,7 @@ func rollLootTable(server *Server, table lootTable, ctx lootRollContext) []item.
 	if len(table.Pools) > 0 {
 		drops = make([]item.Stack, 0, len(table.Pools))
 	}
+	var entryBuf [4]item.Stack
 	for i := range table.Pools {
 		pool := &table.Pools[i]
 		if !lootConditionsPass(server, pool.Conditions, ctx) {
@@ -421,7 +482,8 @@ func rollLootTable(server *Server, table lootTable, ctx lootRollContext) []item.
 			if !ok {
 				continue
 			}
-			for _, stack := range lootEntryStacks(server, entry, ctx) {
+			stacks := appendLootEntryStacks(entryBuf[:0], server, entry, ctx)
+			for _, stack := range stacks {
 				stack = applyLootFunctionsCtx(server, pool.Functions, stack, ctx)
 				drops = appendSplitLootStack(drops, stack)
 			}
@@ -586,17 +648,21 @@ func lootConditionPassDepth(server *Server, condition lootCondition, ctx lootRol
 	}
 	switch condition.Type {
 	case lootConditionRandomChance:
-		var wire lootConditionJSON
-		if err := json.Unmarshal(condition.Raw, &wire); err != nil {
+		chance := condition.chance
+		if !condition.hasChance {
+			var wire lootConditionJSON
+			if err := json.Unmarshal(condition.Raw, &wire); err != nil {
+				return false
+			}
+			chance = wire.Chance
+		}
+		if chance <= 0 {
 			return false
 		}
-		if wire.Chance <= 0 {
-			return false
-		}
-		if wire.Chance >= 1 {
+		if chance >= 1 {
 			return true
 		}
-		return server.nextRandomFloat24() < wire.Chance
+		return server.nextRandomFloat24() < chance
 	case lootConditionKilledByPlayer:
 		return ctx.KilledByPlayer
 	case lootConditionEntityProperties:
@@ -753,59 +819,63 @@ func lootEntityTypeSpecificMatch(raw json.RawMessage, entityType string) bool {
 
 // lootEntryStacks 生成一个条目的物品堆栈；先判定条目自身条件。
 func lootEntryStacks(server *Server, entry lootEntry, ctx lootRollContext) []item.Stack {
-	if !lootConditionsPass(server, entry.Conditions, ctx) {
-		return nil
-	}
-	return lootEntryStacksAfterConditions(server, entry, ctx)
+	return appendLootEntryStacks(nil, server, entry, ctx)
 }
 
-// lootEntryStacksAfterConditions 在条目自身条件已判定后展开条目。
+func appendLootEntryStacks(dst []item.Stack, server *Server, entry lootEntry, ctx lootRollContext) []item.Stack {
+	if !lootConditionsPass(server, entry.Conditions, ctx) {
+		return dst
+	}
+	return appendLootEntryStacksAfterConditions(dst, server, entry, ctx)
+}
+
+// appendLootEntryStacksAfterConditions 在条目自身条件已判定后展开条目并追加到 dst。
 // alternatives 取第一个条件满足的 child（child 条件只判定一次）；group 产出
 // 所有条件满足的 child。容器条目的函数会应用到其产出的每个堆栈。
-func lootEntryStacksAfterConditions(server *Server, entry lootEntry, ctx lootRollContext) []item.Stack {
-	var stacks []item.Stack
+func appendLootEntryStacksAfterConditions(dst []item.Stack, server *Server, entry lootEntry, ctx lootRollContext) []item.Stack {
+	start := len(dst)
 	switch entry.Type {
 	case lootEntryItem:
 		stack, err := item.FromName(entry.Name, 1)
 		if err != nil {
 			// 未知/不合法的物品名直接跳过，避免数据包错误导致 panic。
-			return nil
+			return dst
 		}
-		stacks = []item.Stack{stack}
+		dst = append(dst, stack)
 	case lootEntryEmpty:
-		return nil
+		return dst
 	case lootEntryTag:
 		stack, ok := randomLootTagStack(server, entry.Name)
 		if !ok {
-			return nil
+			return dst
 		}
-		stacks = []item.Stack{stack}
+		dst = append(dst, stack)
 	case lootEntryAlternatives:
 		for i := range entry.Children {
 			child := entry.Children[i]
 			if !lootConditionsPass(server, child.Conditions, ctx) {
 				continue
 			}
-			stacks = lootEntryStacksAfterConditions(server, child, ctx)
+			dst = appendLootEntryStacksAfterConditions(dst, server, child, ctx)
 			break
 		}
-		if len(stacks) == 0 {
-			return nil
+		if len(dst) == start {
+			return dst
 		}
 	case lootEntryGroup:
 		for i := range entry.Children {
-			stacks = append(stacks, lootEntryStacks(server, entry.Children[i], ctx)...)
+			dst = appendLootEntryStacks(dst, server, entry.Children[i], ctx)
 		}
-		if len(stacks) == 0 {
-			return nil
+		if len(dst) == start {
+			return dst
 		}
 	default:
-		return nil
+		return dst
 	}
-	for i := range stacks {
-		stacks[i] = applyLootFunctionsCtx(server, entry.Functions, stacks[i], ctx)
+	for i := start; i < len(dst); i++ {
+		dst[i] = applyLootFunctionsCtx(server, entry.Functions, dst[i], ctx)
 	}
-	return stacks
+	return dst
 }
 
 // normalizeLootItemTag 规范化物品标签名：去除首尾空白，缺少命名空间时补
@@ -873,10 +943,11 @@ type lootSetNameJSON struct {
 
 func applyLootFunctionsCtx(server *Server, functions []lootFunction, stack item.Stack, ctx lootRollContext) item.Stack {
 	for i := range functions {
-		if !lootFunctionConditionsPass(server, functions[i].Raw, ctx) {
+		fn := functions[i]
+		if (!fn.preParsed || fn.hasConditions) && !lootFunctionConditionsPass(server, fn.Raw, ctx) {
 			continue
 		}
-		stack = applyLootFunctionCtx(server, functions[i], stack, ctx)
+		stack = applyLootFunctionCtx(server, fn, stack, ctx)
 	}
 	return stack
 }
@@ -890,12 +961,25 @@ func applyLootFunctionsCtx(server *Server, functions []lootFunction, stack item.
 func applyLootFunctionCtx(server *Server, function lootFunction, stack item.Stack, ctx lootRollContext) item.Stack {
 	switch function.Type {
 	case lootFunctionSetCount:
+		if function.preParsed {
+			return applyLootSetCountProvider(server, function.provider, function.add, stack)
+		}
 		return applyLootSetCount(server, function.Raw, stack)
 	case lootFunctionSetDamage:
+		if function.preParsed {
+			return applyLootSetDamageProvider(server, function.provider, function.add, stack)
+		}
 		return applyLootSetDamage(server, function.Raw, stack)
 	case lootFunctionEnchantRandomly:
 		return applyLootEnchantRandomly(server, function.Raw, stack)
 	case lootFunctionSetName:
+		if function.preParsed {
+			if function.setNameSkip {
+				return stack
+			}
+			stack.CustomName = function.customName
+			return stack
+		}
 		return applyLootSetName(function.Raw, stack)
 	default:
 		return applyLootFunctionExtended(server, function, stack, ctx)
@@ -914,8 +998,12 @@ func applyLootSetCount(server *Server, raw json.RawMessage, stack item.Stack) it
 	if err != nil {
 		return stack
 	}
+	return applyLootSetCountProvider(server, provider, wire.Add, stack)
+}
+
+func applyLootSetCountProvider(server *Server, provider lootNumberProvider, add bool, stack item.Stack) item.Stack {
 	count := int64(rollLootNumber(server, provider))
-	if wire.Add {
+	if add {
 		count += int64(stack.Count)
 	}
 	if count <= 0 {
@@ -942,6 +1030,10 @@ func applyLootSetDamage(server *Server, raw json.RawMessage, stack item.Stack) i
 	if err != nil {
 		return stack
 	}
+	return applyLootSetDamageProvider(server, provider, wire.Add, stack)
+}
+
+func applyLootSetDamageProvider(server *Server, provider lootNumberProvider, add bool, stack item.Stack) item.Stack {
 	maxDamage, ok := registry.MaxDamage(stack.ItemID)
 	if !ok || maxDamage <= 0 {
 		return stack
@@ -954,7 +1046,7 @@ func applyLootSetDamage(server *Server, raw json.RawMessage, stack item.Stack) i
 		fraction = 1
 	}
 	damage := int64(math.Floor(fraction * float64(maxDamage-1)))
-	if wire.Add {
+	if add {
 		damage += int64(stack.Damage)
 	}
 	if damage < 0 {

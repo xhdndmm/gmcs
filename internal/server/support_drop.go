@@ -83,8 +83,9 @@ func (s *Server) dropUnsupportedAttachedBlocks(dim world.Dimension, x, y, z int)
 	if w == nil {
 		return
 	}
-	var toBreak [][3]int
-	for _, off := range [][3]int{{0, 1, 0}, {0, -1, 0}, {1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1}} {
+	var toBreak [6][3]int
+	nBreak := 0
+	for _, off := range neighborOffsets6 {
 		cx, cy, cz := x+off[0], y+off[1], z+off[2]
 		state := w.BlockAtNoLoad(cx, cy, cz)
 		name := blockNameOfState(state)
@@ -95,9 +96,10 @@ func (s *Server) dropUnsupportedAttachedBlocks(dim world.Dimension, x, y, z int)
 		if !ok || cx+dx != x || cy+dy != y || cz+dz != z {
 			continue
 		}
-		toBreak = append(toBreak, [3]int{cx, cy, cz})
+		toBreak[nBreak] = [3]int{cx, cy, cz}
+		nBreak++
 	}
-	for _, pos := range toBreak {
+	for _, pos := range toBreak[:nBreak] {
 		state := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
 		if state == world.AirBlock {
 			continue
@@ -268,26 +270,23 @@ func (s *Server) dropUnsupportedSugarCane(dim world.Dimension, x, y, z int) {
 	if w == nil {
 		return
 	}
-	candidates := [][3]int{{x, y + 1, z}}
-	for _, off := range [][2]int{{1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
-		candidates = append(candidates, [3]int{x + off[0], y + 1, z + off[1]})
+	candidates := [6][3]int{
+		{x, y + 1, z},
+		{x + 1, y + 1, z},
+		{x - 1, y + 1, z},
+		{x, y + 1, z + 1},
+		{x, y + 1, z - 1},
+		{x, y, z},
 	}
-	// 同一位置本身也可能是甘蔗（更新发生在甘蔗格同层邻格）。
-	candidates = append(candidates, [3]int{x, y, z})
-	seen := make(map[[3]int]bool, len(candidates))
 	for _, pos := range candidates {
 		cx, cy, cz := pos[0], pos[1], pos[2]
-		if seen[pos] {
-			continue
-		}
-		seen[pos] = true
-		if blockNameOfState(w.BlockAtNoLoad(cx, cy, cz)) != "minecraft:sugar_cane" {
+		state := w.BlockAtNoLoad(cx, cy, cz)
+		if blockNameOfState(state) != "minecraft:sugar_cane" {
 			continue
 		}
 		if sugarCaneCanSurvive(w, cx, cy, cz) {
 			continue
 		}
-		state := w.BlockAtNoLoad(cx, cy, cz)
 		if w.SetBlockLoaded(cx, cy, cz, world.AirBlock) {
 			s.unregisterCrop(dim, cx, cy, cz)
 			s.dropBlockItem(dim, state, cx, cy, cz, item.Empty())
@@ -318,6 +317,19 @@ func facingOffset(facing string, away bool) (int, int, int, bool) {
 	return dx, dy, dz, true
 }
 
+var vineSupportFaces = [5]struct {
+	bit int
+	dx  int
+	dy  int
+	dz  int
+}{
+	{1, -1, 0, 0}, // west
+	{2, 0, 1, 0},  // up
+	{4, 0, 0, 1},  // south
+	{8, 0, 0, -1}, // north
+	{16, 1, 0, 0}, // east
+}
+
 // updateVinesAround 在方块变化后更新相邻藤蔓的面：失去支撑的面被清除，
 // 全部面都失去支撑时藤蔓掉落。原版 VineBlock.getUpdatedState 的近似实现。
 // 藤蔓状态共 32 个，ID 顺序为 east/north/south/up/west 全 true 开始，
@@ -327,7 +339,7 @@ func (s *Server) updateVinesAround(dim world.Dimension, x, y, z int) {
 	if w == nil {
 		return
 	}
-	for _, off := range [][3]int{{0, 1, 0}, {0, -1, 0}, {1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1}} {
+	for _, off := range neighborOffsets6 {
 		cx, cy, cz := x+off[0], y+off[1], z+off[2]
 		state := w.BlockAtNoLoad(cx, cy, cz)
 		if blockNameOfState(state) != "minecraft:vine" {
@@ -339,19 +351,7 @@ func (s *Server) updateVinesAround(dim world.Dimension, x, y, z int) {
 		}
 		oldMask := 31 - int(state-r.Start)
 		newMask := 0
-		faces := []struct {
-			bit int
-			dx  int
-			dy  int
-			dz  int
-		}{
-			{1, -1, 0, 0}, // west
-			{2, 0, 1, 0},  // up
-			{4, 0, 0, 1},  // south
-			{8, 0, 0, -1}, // north
-			{16, 1, 0, 0}, // east
-		}
-		for _, face := range faces {
+		for _, face := range vineSupportFaces {
 			if oldMask&face.bit == 0 {
 				continue
 			}

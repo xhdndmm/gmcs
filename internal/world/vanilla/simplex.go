@@ -45,7 +45,7 @@ func newBiomeSimplexNoise(random *legacyRandom) *SimplexNoise {
 
 func (s *SimplexNoise) perm(index int) int { return s.p[index&0xFF] }
 
-func biomeSimplexDot(gradient [3]int, x, y, z float64) float64 {
+func biomeSimplexDot(gradient *[3]int, x, y, z float64) float64 {
 	return float64(gradient[0])*x + float64(gradient[1])*y + float64(gradient[2])*z
 }
 
@@ -55,7 +55,7 @@ func biomeSimplexCorner(permutation int, x, y, z, factor float64) float64 {
 		return 0
 	}
 	value *= value
-	return value * value * biomeSimplexDot(simplexGradient[permutation], x, y, z)
+	return value * value * biomeSimplexDot(&simplexGradient[permutation], x, y, z)
 }
 
 // Value2D 对应 SimplexNoise.getValue(double,double)。
@@ -77,9 +77,9 @@ func (s *SimplexNoise) Value2D(x, z float64) float64 {
 	x2 := x0 - 1 + 2*simplexG2
 	z2 := z0 - 1 + 2*simplexG2
 	ii, jj := i&0xFF, j&0xFF
-	p0 := s.perm(ii+s.perm(jj)) % 12
-	p1 := s.perm(ii+i1+s.perm(jj+j1)) % 12
-	p2 := s.perm(ii+1+s.perm(jj+1)) % 12
+	p0 := int(uint(s.perm(ii+s.perm(jj))) % 12)
+	p1 := int(uint(s.perm(ii+i1+s.perm(jj+j1))) % 12)
+	p2 := int(uint(s.perm(ii+1+s.perm(jj+1))) % 12)
 	return 70 * (biomeSimplexCorner(p0, x0, z0, 0, 0.5) +
 		biomeSimplexCorner(p1, x1, z1, 0, 0.5) +
 		biomeSimplexCorner(p2, x2, z2, 0, 0.5))
@@ -121,10 +121,10 @@ func (s *SimplexNoise) Value3D(x, y, z float64) float64 {
 	y3 := y0 - 1.0 + 0.5
 	z3 := z0 - 1.0 + 0.5
 	ii, jj, kk := i&0xFF, j&0xFF, k&0xFF
-	p0 := s.perm(ii+s.perm(jj+s.perm(kk))) % 12
-	p1 := s.perm(ii+i1+s.perm(jj+j1+s.perm(kk+k1))) % 12
-	p2 := s.perm(ii+i2+s.perm(jj+j2+s.perm(kk+k2))) % 12
-	p3 := s.perm(ii+1+s.perm(jj+1+s.perm(kk+1))) % 12
+	p0 := int(uint(s.perm(ii+s.perm(jj+s.perm(kk)))) % 12)
+	p1 := int(uint(s.perm(ii+i1+s.perm(jj+j1+s.perm(kk+k1)))) % 12)
+	p2 := int(uint(s.perm(ii+i2+s.perm(jj+j2+s.perm(kk+k2)))) % 12)
+	p3 := int(uint(s.perm(ii+1+s.perm(jj+1+s.perm(kk+1)))) % 12)
 	return 32 * (biomeSimplexCorner(p0, x0, y0, z0, 0.6) +
 		biomeSimplexCorner(p1, x1, y1, z1, 0.6) +
 		biomeSimplexCorner(p2, x2, y2, z2, 0.6) +

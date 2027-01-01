@@ -136,8 +136,9 @@ type dragonEntity struct {
 	// Brain 是独立于 mob 结构的末影龙 Brain 适配器状态（活动与路径点）。
 	Brain dragonBrainState
 	// Nodes 是 24 节点路径图坐标缓存（由末地高度图生成，见 dragon_nodes.go）。
-	Nodes      [dragonNodeCount]dragonNode
-	NodesReady bool
+	Nodes         [dragonNodeCount]dragonNode
+	NodesReady    bool
+	pathPointsBuf [dragonNodeCount + 1]dragonPathPoint
 }
 
 const (

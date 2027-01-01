@@ -8,6 +8,7 @@ import (
 	"crypto/md5"
 	"encoding/binary"
 	"math"
+	"math/bits"
 )
 
 // 随机源：NextLong 与原版 XoroshiroRandomSource 逐位一致（用 tools/vgoracle 从官方
@@ -255,6 +256,9 @@ func (r *Xoroshiro) NextInt(bound int) int {
 		panic("vanilla: NextInt 的 bound 必须为正")
 	}
 	limit := uint64(bound)
+	if limit <= 0x80000000 && limit&(limit-1) == 0 {
+		return int((uint64(r.NextLong()) & 0xFFFFFFFF) >> (32 - uint(bits.TrailingZeros64(limit))))
+	}
 	for {
 		value := uint64(r.NextLong()) & 0xFFFFFFFF
 		product := value * limit

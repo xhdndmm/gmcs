@@ -459,9 +459,13 @@ func (s *Server) tickFallingBlocks() {
 		s.broadcastBlockUpdate(update.dim, update.x, update.y, update.z, int32(update.state))
 		s.refreshPaintingsAt(update.dim, update.x, update.y, update.z)
 	}
+	var players []*session
+	if len(mobHits) > 0 {
+		players = s.playerSnapshot()
+	}
 	for _, hit := range mobHits {
 		for _, packet := range hit.packets {
-			s.broadcastToNearby(hit.dim, packet, hit.x, hit.z, s.playerSnapshot())
+			s.broadcastToNearby(hit.dim, packet, hit.x, hit.z, players)
 		}
 		if hit.drop {
 			s.dropMobLoot(hit.kind, hit.dim, hit.x, hit.y, hit.z, 0, hit.baby, false)

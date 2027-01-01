@@ -254,14 +254,26 @@ func (s *Server) ObserveAgent(id string, voxelRadius int) (AgentObservation, err
 		}
 	}
 
-	const entityRadiusSq = 16.0 * 16.0
+	const entityRadius = 16.0
+	const entityRadiusSq = entityRadius * entityRadius
 	var nearby []AgentEntityObs
 	s.entityMu.Lock()
 	for entID, m := range s.mobs {
 		if m == nil || m.Dim != agent.Dimension {
 			continue
 		}
-		ddx, ddy, ddz := m.X-agent.X, m.Y-agent.Y, m.Z-agent.Z
+		ddx := m.X - agent.X
+		if ddx < -entityRadius || ddx > entityRadius {
+			continue
+		}
+		ddy := m.Y - agent.Y
+		if ddy < -entityRadius || ddy > entityRadius {
+			continue
+		}
+		ddz := m.Z - agent.Z
+		if ddz < -entityRadius || ddz > entityRadius {
+			continue
+		}
 		distSq := ddx*ddx + ddy*ddy + ddz*ddz
 		if distSq <= entityRadiusSq {
 			mobName := "unknown"

@@ -118,22 +118,24 @@ func templateHeightmapMatches(block SurfaceBlock, heightmap string) bool {
 
 // templateNonMotionBlocking 列出不阻挡移动的常见植物/装饰方块；完整碰撞
 // 形状仍由客户端/物理层处理，这里只用于高度图查询。
+var templateNonMotionBlockingSuffixes = [...]string{
+	"_sapling", "_torch", "_wall_torch", "_sign", "_wall_sign", "_hanging_sign",
+	"_wall_hanging_sign", "_banner", "_wall_banner", "_carpet", "_pressure_plate",
+	"_button", "_rail", "_powered_rail", "_detector_rail", "_activator_rail",
+	"_flower", "_tulip", "_bush", "_grass", "_fern", "_vine", "_crop", "_stem",
+	"_wart", "_lily_pad", "_snow", "_sculk_vein", "_glow_lichen", "_hanging_roots",
+	"_cave_vines", "_kelp", "_seagrass", "_dead_bush", "_dandelion", "_poppy",
+	"_orchid", "_allium", "_bluet", "_daisy", "_cornflower", "_lilac", "_rose",
+	"_peony", "_sunflower", "short_grass", "tall_grass", "large_fern", "sweet_berry_bush",
+	"dead_bush", "brown_mushroom", "red_mushroom", "crimson_fungus", "warped_fungus",
+	"cobweb", "fire", "soul_fire", "lantern", "soul_lantern", "lever", "tripwire",
+	"tripwire_hook", "string", "redstone_wire", "repeater", "comparator", "sea_pickle",
+	"turtle_egg", "frogspawn", "pink_petals", "candle",
+}
+
 func templateNonMotionBlocking(name string) bool {
 	n := strings.TrimPrefix(name, "minecraft:")
-	for _, suffix := range []string{
-		"_sapling", "_torch", "_wall_torch", "_sign", "_wall_sign", "_hanging_sign",
-		"_wall_hanging_sign", "_banner", "_wall_banner", "_carpet", "_pressure_plate",
-		"_button", "_rail", "_powered_rail", "_detector_rail", "_activator_rail",
-		"_flower", "_tulip", "_bush", "_grass", "_fern", "_vine", "_crop", "_stem",
-		"_wart", "_lily_pad", "_snow", "_sculk_vein", "_glow_lichen", "_hanging_roots",
-		"_cave_vines", "_kelp", "_seagrass", "_dead_bush", "_dandelion", "_poppy",
-		"_orchid", "_allium", "_bluet", "_daisy", "_cornflower", "_lilac", "_rose",
-		"_peony", "_sunflower", "short_grass", "tall_grass", "large_fern", "sweet_berry_bush",
-		"dead_bush", "brown_mushroom", "red_mushroom", "crimson_fungus", "warped_fungus",
-		"cobweb", "fire", "soul_fire", "lantern", "soul_lantern", "lever", "tripwire",
-		"tripwire_hook", "string", "redstone_wire", "repeater", "comparator", "sea_pickle",
-		"turtle_egg", "frogspawn", "pink_petals", "candle",
-	} {
+	for _, suffix := range templateNonMotionBlockingSuffixes {
 		if n == suffix || strings.HasSuffix(n, suffix) {
 			return true
 		}
@@ -261,7 +263,7 @@ func placeTemplateWithSettingsMirror(chunk *GeneratedChunk, world templateWorld,
 			idx = random.nextIntBounded(len(template.Palettes))
 		}
 		copyTemplate := *template
-		copyTemplate.Palette = append([]SurfaceBlock(nil), template.Palettes[idx]...)
+		copyTemplate.Palette = template.Palettes[idx]
 		copyTemplate.Palettes = nil
 		template = &copyTemplate
 	} else if template != nil && template.paletteRoll > 0 && random != nil {
@@ -269,9 +271,14 @@ func placeTemplateWithSettingsMirror(chunk *GeneratedChunk, world templateWorld,
 		// 相同绑定的随机数，保持后续放置随机流与原版一致。
 		random.nextIntBounded(template.paletteRoll)
 	}
-	limits := make(map[int]int)
+	hasRules := len(template.rules) > 0
+	var limits map[int]int
+	if hasRules {
+		limits = make(map[int]int)
+	}
 	var written, pendingWater [][3]int
 	var placedSources map[[3]int]bool
+	needWorldCheck := len(template.protectedBlocks) > 0 || template.lavaSubmerged
 	transform := func(pos [3]int) [3]int {
 		if piece != nil && piece.mansionMirrorZ {
 			pos[2] = template.Size[2] - 1 - pos[2]
@@ -284,8 +291,9 @@ func placeTemplateWithSettingsMirror(chunk *GeneratedChunk, world templateWorld,
 		}
 		return transformTemplatePos(pos, template.Size, rotation, false)
 	}
-	gravityMinY := map[[2]int]int{}
+	var gravityMinY map[[2]int]int
 	if template.gravityHeightmap != "" {
+		gravityMinY = make(map[[2]int]int)
 		for _, block := range template.Blocks {
 			if block.State < 0 || block.State >= len(template.Palette) {
 				continue
@@ -310,13 +318,15 @@ func placeTemplateWithSettingsMirror(chunk *GeneratedChunk, world templateWorld,
 			}
 		}
 		var blockNBT = block.NBT
-		if existing := world.BlockAt(x, y, z); templateWorldBlockProtected(template, existing) {
-			// 原版 ProtectedBlockProcessor 返回 null：该模板方块整体跳过，
-			// 保留世界已有受保护方块，也不再运行后续 rule/NBT 修改器。
-			continue
-		} else if template.lavaSubmerged && existing.Name == "minecraft:lava" {
-			// LavaSubmergedBlockProcessor：目标位置世界方块为熔岩时改为黑曜石。
-			state = SurfaceBlock{Name: "minecraft:obsidian"}
+		if needWorldCheck {
+			if existing := world.BlockAt(x, y, z); templateWorldBlockProtected(template, existing) {
+				// 原版 ProtectedBlockProcessor 返回 null：该模板方块整体跳过，
+				// 保留世界已有受保护方块，也不再运行后续 rule/NBT 修改器。
+				continue
+			} else if template.lavaSubmerged && existing.Name == "minecraft:lava" {
+				// LavaSubmergedBlockProcessor：目标位置世界方块为熔岩时改为黑曜石。
+				state = SurfaceBlock{Name: "minecraft:obsidian"}
+			}
 		}
 		if state.Name == "minecraft:jigsaw" {
 			// 原版设置中 JigsawReplacementProcessor 在元素 processor（如
@@ -333,10 +343,12 @@ func placeTemplateWithSettingsMirror(chunk *GeneratedChunk, world templateWorld,
 				continue
 			}
 		}
-		var clearedBlockEntity bool
-		state, blockNBT, clearedBlockEntity = applyTemplateRulesWithNBTAtStatus(template, state, blockNBT, world.BlockAt, x, y, z, limits, anchor)
-		if clearedBlockEntity && chunk.captureClearedEntities != nil {
-			chunk.captureClearedEntities[[3]int{x, y, z}] = struct{}{}
+		if hasRules {
+			var clearedBlockEntity bool
+			state, blockNBT, clearedBlockEntity = applyTemplateRulesWithNBTAtStatus(template, state, blockNBT, world.BlockAt, x, y, z, limits, anchor)
+			if clearedBlockEntity && chunk.captureClearedEntities != nil {
+				chunk.captureClearedEntities[[3]int{x, y, z}] = struct{}{}
+			}
 		}
 		// SinglePoolElement 不忽略 air（只忽略 structure_block），需要按模板
 		// 写入空气清空结构空间；Legacy/化石/传送门等忽略模板 air。
@@ -522,13 +534,10 @@ func placeStructureMarker(chunk *GeneratedChunk, data nbtCompound, x, y, z int, 
 // rotateSurfaceBlock 旋转/镜像方块状态的朝向属性。结构模板只有 palette
 // 的方块名和属性；不旋转 stairs/fence/chest 等朝向会让建筑内部方向错乱。
 func rotateSurfaceBlock(state SurfaceBlock, rotation templateRotation, mirror bool) SurfaceBlock {
-	if len(state.Properties) == 0 {
+	if len(state.Properties) == 0 || (rotation == rotateNone && !mirror) {
 		return state
 	}
-	properties := make(map[string]string, len(state.Properties))
-	for key, value := range state.Properties {
-		properties[key] = value
-	}
+	properties := maps.Clone(state.Properties)
 	origFacing := state.Properties["facing"]
 	if facing, ok := properties["facing"]; ok {
 		facing = rotateDirection(facing, rotation, mirror)

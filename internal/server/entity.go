@@ -2068,11 +2068,14 @@ func (s *Server) tick() {
 const emptyWorldTickGrace = 300
 
 func (s *Server) hasForceLoadedChunks() bool {
-	for _, chunks := range s.forceLoadSnapshot() {
+	s.forceLoadMu.Lock()
+	for _, chunks := range s.forceLoaded {
 		if len(chunks) > 0 {
+			s.forceLoadMu.Unlock()
 			return true
 		}
 	}
+	s.forceLoadMu.Unlock()
 	return false
 }
 

@@ -7,6 +7,7 @@ package server
 import (
 	"math"
 	"strconv"
+	"sync"
 
 	"gmcs/internal/item"
 	"gmcs/internal/registry"
@@ -45,6 +46,45 @@ const (
 	iceMeltBlockLight = 11
 )
 
+type snowLayerCache struct {
+	states [snowMaxLayers]uint16
+	valid  [snowMaxLayers]bool
+	minID  uint16
+	maxID  uint16
+	hasAny bool
+	layer  []uint8
+}
+
+var cachedSnowLayers = sync.OnceValue(func() snowLayerCache {
+	var c snowLayerCache
+	for layers := 1; layers <= snowMaxLayers; layers++ {
+		id, ok := registry.BlockStateWithProps("minecraft:snow", map[string]string{
+			"layers": strconv.Itoa(layers),
+		})
+		if !ok {
+			continue
+		}
+		c.states[layers-1] = id
+		c.valid[layers-1] = true
+		if !c.hasAny || id < c.minID {
+			c.minID = id
+		}
+		if !c.hasAny || id > c.maxID {
+			c.maxID = id
+		}
+		c.hasAny = true
+	}
+	if c.hasAny {
+		c.layer = make([]uint8, int(c.maxID-c.minID)+1)
+		for layers := 1; layers <= snowMaxLayers; layers++ {
+			if c.valid[layers-1] {
+				c.layer[c.states[layers-1]-c.minID] = uint8(layers)
+			}
+		}
+	}
+	return c
+})
+
 // snowLayerState 返回雪层方块在给定层数下的状态 ID。
 func snowLayerState(layers int) (uint16, bool) {
 	if layers < 1 {
@@ -53,22 +93,21 @@ func snowLayerState(layers int) (uint16, bool) {
 	if layers > snowMaxLayers {
 		layers = snowMaxLayers
 	}
-	return registry.BlockStateWithProps("minecraft:snow", map[string]string{
-		"layers": strconv.Itoa(layers),
-	})
+	c := cachedSnowLayers()
+	return c.states[layers-1], c.valid[layers-1]
 }
 
 // snowLayerCount 返回雪层方块的层数（非雪层返回 false）。
 func snowLayerCount(state uint16) (int, bool) {
-	name, props, ok := registry.StateProps(state)
-	if !ok || name != "minecraft:snow" {
+	c := cachedSnowLayers()
+	if !c.hasAny || state < c.minID || state > c.maxID {
 		return 0, false
 	}
-	layers, err := strconv.Atoi(props["layers"])
-	if err != nil {
+	l := c.layer[state-c.minID]
+	if l == 0 {
 		return 0, false
 	}
-	return layers, true
+	return int(l), true
 }
 
 // tickPrecipitation 在视距范围内抽样方块列：先执行雪层/冰的融化（任何天气都生效），
@@ -156,7 +195,7 @@ func isMotionBlockingPrecipitationBlock(state uint16) bool {
 	if _, isSnow := snowLayerCount(state); isSnow {
 		return true
 	}
-	if _, props, ok := registry.StateProps(state); ok && props["waterlogged"] == "true" {
+	if registry.IsWaterloggedState(state) {
 		return true
 	}
 	return false
@@ -337,6 +376,10 @@ func (s *Server) fillCauldronFromRain(w *world.World, x, z int) bool {
 	if !ok || !column.HasTop {
 		return false
 	}
+	return s.fillCauldronFromRainColumn(w, x, z, column)
+}
+
+func (s *Server) fillCauldronFromRainColumn(w *world.World, x, z int, column world.Column) bool {
 	name, ok := registry.BlockNameByState(column.TopState)
 	if !ok {
 		return false
@@ -394,7 +437,7 @@ func cauldronWaterState(level int) (uint16, bool) {
 // 返回 true 表示方块发生了变化（已广播）。
 func (s *Server) tryPrecipitation(w *world.World, x, z int) bool {
 	biome, ok := w.BiomeAt(x, z)
-	if !ok {
+	if !ok || world.PrecipitationAt(biome) == world.PrecipitationNone {
 		return false
 	}
 	column, ok := motionBlockingColumnAt(w, x, z)
@@ -404,7 +447,7 @@ func (s *Server) tryPrecipitation(w *world.World, x, z int) bool {
 	// 原版 Biome.getPrecipitationAt(BlockPos) 按列顶上方坐标结合高度修正温度判定雨/雪。
 	precipitation := world.PrecipitationAtY(biome, column.TopY+1)
 	if precipitation == world.PrecipitationRain {
-		return s.fillCauldronFromRain(w, x, z)
+		return s.fillCauldronFromRainColumn(w, x, z, column)
 	}
 	if precipitation != world.PrecipitationSnow {
 		return false

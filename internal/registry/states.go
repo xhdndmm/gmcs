@@ -17,10 +17,53 @@ type PropertyState struct {
 	Props map[string]string
 }
 
-// blockStateRanges 是属性方块的最小/最大状态 ID（原版方块的状态 ID 连续，
-// 因此可用区间快速判断“某个状态是否属于该方块”）。
-var blockStateRanges = sync.OnceValue(func() map[string][2]uint16 {
-	ranges := make(map[string][2]uint16, len(BlockPropertyStates))
+var (
+	blockStateRangesMap     map[string][2]uint16
+	statePropertyTable      = buildStatePropertyTable()
+	blockStateRangeIndex    = buildBlockStateRangeIndex()
+	emptyPropsStateTable    map[string]stateCacheEntry
+	farmlandMoistureByState map[uint16]int
+	anvilDamageNextMap      map[uint16]uint16
+)
+
+func buildStatePropertyTable() []PropertyStateRef {
+	maxPropID := uint16(0)
+	for _, states := range BlockPropertyStates {
+		for _, state := range states {
+			if state.ID > maxPropID {
+				maxPropID = state.ID
+			}
+		}
+	}
+	table := make([]PropertyStateRef, int(maxPropID)+1)
+	for name, states := range BlockPropertyStates {
+		for _, state := range states {
+			table[state.ID] = PropertyStateRef{Name: name, Props: state.Props}
+		}
+	}
+	return table
+}
+
+func buildBlockStateRangeIndex() []int16 {
+	if len(blockStateNameRanges) == 0 {
+		return nil
+	}
+	maxState := blockStateNameRanges[len(blockStateNameRanges)-1].End
+	index := make([]int16, int(maxState)+1)
+	for i := range index {
+		index[i] = -1
+	}
+	for idx, r := range blockStateNameRanges {
+		for id := int(r.Start); id <= int(r.End) && id < len(index); id++ {
+			index[id] = int16(idx)
+		}
+	}
+	return index
+}
+
+func init() {
+	blockStateRangesMap = make(map[string][2]uint16, len(BlockPropertyStates))
+	emptyPropsStateTable = make(map[string]stateCacheEntry)
 	for name, states := range BlockPropertyStates {
 		minID, maxID := uint16(0xFFFF), uint16(0)
 		for _, state := range states {
@@ -30,11 +73,39 @@ var blockStateRanges = sync.OnceValue(func() map[string][2]uint16 {
 			if state.ID > maxID {
 				maxID = state.ID
 			}
+			if len(state.Props) == 0 {
+				if _, exists := emptyPropsStateTable[name]; !exists {
+					emptyPropsStateTable[name] = stateCacheEntry{id: state.ID, ok: true}
+				}
+			}
 		}
-		ranges[name] = [2]uint16{minID, maxID}
+		blockStateRangesMap[name] = [2]uint16{minID, maxID}
 	}
-	return ranges
-})
+
+	farmlandMoistureByState = make(map[uint16]int, 8)
+	for _, state := range BlockPropertyStates[farmLandBlockName] {
+		if m, err := strconv.Atoi(state.Props["moisture"]); err == nil && m >= 0 && m <= 7 {
+			farmlandMoistureByState[state.ID] = m
+		}
+	}
+
+	anvilDamageNextMap = make(map[uint16]uint16, 8)
+	for _, pair := range [2][2]string{
+		{"minecraft:anvil", "minecraft:chipped_anvil"},
+		{"minecraft:chipped_anvil", "minecraft:damaged_anvil"},
+	} {
+		src, dst := pair[0], pair[1]
+		for _, st := range BlockPropertyStates[src] {
+			facing := st.Props["facing"]
+			for _, dstSt := range BlockPropertyStates[dst] {
+				if dstSt.Props["facing"] == facing {
+					anvilDamageNextMap[st.ID] = dstSt.ID
+					break
+				}
+			}
+		}
+	}
+}
 
 // IsPropertyBlockState 报告状态 ID 是否属于指定的属性方块
 // （如 "minecraft:lever"）。利用状态 ID 连续的性质做区间判断。
@@ -42,7 +113,7 @@ var blockStateRanges = sync.OnceValue(func() map[string][2]uint16 {
 // 注意：若调用方处于每 tick 每方块高频路径（如实体环境扫描），
 // 优先使用 StateKindOf 的 O(1) 位表查询，避免字符串 map 查找。
 func IsPropertyBlockState(name string, id uint16) bool {
-	ranges, ok := blockStateRanges()[name]
+	ranges, ok := blockStateRangesMap[name]
 	if !ok {
 		return false
 	}
@@ -134,17 +205,6 @@ func IsFireState(id uint16) bool { return StateKindOf(id)&StateKindFire != 0 }
 // IsPowderSnowState 报告方块状态是否为细雪。
 func IsPowderSnowState(id uint16) bool { return StateKindOf(id)&StateKindPowderSnow != 0 }
 
-// statePropertyIndex 是状态 ID → 方块名与属性集合的反查表。
-var statePropertyIndex = sync.OnceValue(func() map[uint16]PropertyStateRef {
-	index := make(map[uint16]PropertyStateRef)
-	for name, states := range BlockPropertyStates {
-		for _, state := range states {
-			index[state.ID] = PropertyStateRef{Name: name, Props: state.Props}
-		}
-	}
-	return index
-})
-
 // PropertyStateRef 是一个属性状态的所属方块名与属性集合。
 type PropertyStateRef struct {
 	Name  string
@@ -200,8 +260,11 @@ func LightBlockLevel(id uint16) (int, bool) {
 
 // StateProps 返回属性状态的方块名与属性（非属性方块状态返回 false）。
 func StateProps(id uint16) (string, map[string]string, bool) {
-	ref, ok := statePropertyIndex()[id]
-	if !ok {
+	if int(id) >= len(statePropertyTable) {
+		return "", nil, false
+	}
+	ref := statePropertyTable[id]
+	if ref.Name == "" {
 		return "", nil, false
 	}
 	return ref.Name, ref.Props, true
@@ -211,20 +274,47 @@ func StateProps(id uint16) (string, map[string]string, bool) {
 // props 中的每一项都必须匹配；props 为空时匹配无属性的状态（只有一个时）。
 // 查询结果带缓存（红石热路径会高频调用）。
 func BlockStateWithProps(name string, props map[string]string) (uint16, bool) {
-	key := stateCacheKey(name, props)
-	if cached, ok := stateLookupCache.Load(key); ok {
-		entry := cached.(stateCacheEntry)
-		return entry.id, entry.ok
-	}
 	states, exists := BlockPropertyStates[name]
 	if !exists {
-		stateLookupCache.Store(key, stateCacheEntry{})
 		return 0, false
 	}
-	var (
-		found uint16
-		ok    bool
-	)
+	if len(props) == 0 {
+		entry, ok := emptyPropsStateTable[name]
+		return entry.id, ok && entry.ok
+	}
+
+	var keyBuf [256]byte
+	keyBytes, okStack := formatStateCacheKey(keyBuf[:], name, props)
+	if okStack {
+		stateLookupMu.RLock()
+		entry, cached := stateLookupMap[string(keyBytes)]
+		stateLookupMu.RUnlock()
+		if cached {
+			return entry.id, entry.ok
+		}
+		found, ok := findMatchingPropertyState(states, props)
+		keyStr := string(keyBytes)
+		stateLookupMu.Lock()
+		stateLookupMap[keyStr] = stateCacheEntry{id: found, ok: ok}
+		stateLookupMu.Unlock()
+		return found, ok
+	}
+
+	key := stateCacheKey(name, props)
+	stateLookupMu.RLock()
+	entry, cached := stateLookupMap[key]
+	stateLookupMu.RUnlock()
+	if cached {
+		return entry.id, entry.ok
+	}
+	found, ok := findMatchingPropertyState(states, props)
+	stateLookupMu.Lock()
+	stateLookupMap[key] = stateCacheEntry{id: found, ok: ok}
+	stateLookupMu.Unlock()
+	return found, ok
+}
+
+func findMatchingPropertyState(states []PropertyState, props map[string]string) (uint16, bool) {
 	for _, state := range states {
 		if len(state.Props) != len(props) {
 			continue
@@ -237,27 +327,52 @@ func BlockStateWithProps(name string, props map[string]string) (uint16, bool) {
 			}
 		}
 		if match {
-			found, ok = state.ID, true
-			break
+			return state.ID, true
 		}
 	}
-	stateLookupCache.Store(key, stateCacheEntry{id: found, ok: ok})
-	return found, ok
+	return 0, false
 }
 
 // StateWithProps 在通用属性表和楼梯/台阶/门等专用放置表中查找状态。
 // 专用表接受部分属性，并对未给出的属性使用默认值。
 func StateWithProps(name string, props map[string]string) (uint16, bool) {
-	if state, ok := BlockStateWithProps(name, props); ok {
-		return state, true
-	}
-	for _, lookup := range []func(string, map[string]string) (uint16, bool){
-		StairState, SlabState, DoorState, TrapdoorState, FenceGateState,
-		LadderState, SignState, FenceState, PaneState, WallState,
-	} {
-		if state, ok := lookup(name, props); ok {
+	if _, ok := BlockPropertyStates[name]; ok {
+		if state, found := BlockStateWithProps(name, props); found {
 			return state, true
 		}
+	}
+	if _, ok := PlacementStairsShape[name]; ok {
+		return StairState(name, props)
+	}
+	if _, ok := PlacementSlabs[name]; ok {
+		return SlabState(name, props)
+	}
+	if _, ok := PlacementDoors[name]; ok {
+		return DoorState(name, props)
+	}
+	if _, ok := PlacementTrapdoors[name]; ok {
+		return TrapdoorState(name, props)
+	}
+	if _, ok := PlacementFenceGates[name]; ok {
+		return FenceGateState(name, props)
+	}
+	if _, ok := PlacementLadders[name]; ok {
+		return LadderState(name, props)
+	}
+	if _, ok := PlacementStandingSigns[name]; ok {
+		return SignState(name, props)
+	}
+	if _, ok := PlacementWallSigns[name]; ok {
+		return SignState(name, props)
+	}
+	if _, ok := PlacementFences[name]; ok {
+		return FenceState(name, props)
+	}
+	if _, ok := PlacementPanes[name]; ok {
+		return PaneState(name, props)
+	}
+	if _, ok := PlacementWalls[name]; ok {
+		return WallState(name, props)
 	}
 	return 0, false
 }
@@ -302,20 +417,14 @@ func BlockStateRangeOf(state uint16) (BlockStateRange, bool) {
 
 // blockStateRangeOf 返回状态所属方块的连续状态 ID 区间。
 func blockStateRangeOf(state uint16) (BlockStateRange, bool) {
-	lo, hi := 0, len(blockStateNameRanges)-1
-	for lo <= hi {
-		mid := (lo + hi) / 2
-		r := blockStateNameRanges[mid]
-		switch {
-		case state < r.Start:
-			hi = mid - 1
-		case state > r.End:
-			lo = mid + 1
-		default:
-			return r, true
-		}
+	if int(state) >= len(blockStateRangeIndex) {
+		return BlockStateRange{}, false
 	}
-	return BlockStateRange{}, false
+	idx := blockStateRangeIndex[state]
+	if idx < 0 {
+		return BlockStateRange{}, false
+	}
+	return blockStateNameRanges[idx], true
 }
 
 // BlockStateAge 返回作物方块状态的成熟度（0..最大值）。
@@ -367,15 +476,8 @@ func BlockStateWithAge(state uint16, age int) (uint16, bool) {
 
 // FarmlandMoisture 返回耕地状态的含水量（0..7）；非耕地返回 false。
 func FarmlandMoisture(state uint16) (int, bool) {
-	name, props, ok := StateProps(state)
-	if !ok || name != farmLandBlockName {
-		return 0, false
-	}
-	moisture, err := strconv.Atoi(props["moisture"])
-	if err != nil || moisture < 0 || moisture > 7 {
-		return 0, false
-	}
-	return moisture, true
+	moisture, ok := farmlandMoistureByState[state]
+	return moisture, ok
 }
 
 var farmlandMoistureStates = sync.OnceValue(func() [8]struct {
@@ -443,7 +545,78 @@ func BlockStatePickleCount(state uint16) (int, bool) {
 	return int(state-r.Start)/2 + 1, true
 }
 
-var stateLookupCache sync.Map
+var (
+	stateLookupMu  sync.RWMutex
+	stateLookupMap = make(map[string]stateCacheEntry, 256)
+)
+
+// formatStateCacheKey 在调用方栈缓冲区中构造缓存键："name|k1=v1,k2=v2"。
+// 最多支持 8 个属性且总长度不超过 len(dst)；超出时返回 false 由调用方回退到堆分配版本。
+func formatStateCacheKey(dst []byte, name string, props map[string]string) ([]byte, bool) {
+	n := len(name)
+	if n+1 > len(dst) {
+		return nil, false
+	}
+	copy(dst, name)
+	dst[n] = '|'
+	pos := n + 1
+
+	count := len(props)
+	if count == 0 {
+		return dst[:pos], true
+	}
+	if count == 1 {
+		for k, v := range props {
+			if pos+len(k)+1+len(v) > len(dst) {
+				return nil, false
+			}
+			pos += copy(dst[pos:], k)
+			dst[pos] = '='
+			pos++
+			pos += copy(dst[pos:], v)
+		}
+		return dst[:pos], true
+	}
+	if count > 8 {
+		return nil, false
+	}
+	var keys [8]string
+	i := 0
+	for k := range props {
+		keys[i] = k
+		i++
+	}
+	// 对最多 8 个键做插入排序，避免切片分配。
+	for i = 1; i < count; i++ {
+		key := keys[i]
+		j := i - 1
+		for j >= 0 && keys[j] > key {
+			keys[j+1] = keys[j]
+			j--
+		}
+		keys[j+1] = key
+	}
+	for i = 0; i < count; i++ {
+		k := keys[i]
+		v := props[k]
+		need := len(k) + 1 + len(v)
+		if i > 0 {
+			need++
+		}
+		if pos+need > len(dst) {
+			return nil, false
+		}
+		if i > 0 {
+			dst[pos] = ','
+			pos++
+		}
+		pos += copy(dst[pos:], k)
+		dst[pos] = '='
+		pos++
+		pos += copy(dst[pos:], v)
+	}
+	return dst[:pos], true
+}
 
 // stateCacheKey 构造缓存键："name|k1=v1,k2=v2"（属性按名称排序，保证确定性）。
 func stateCacheKey(name string, props map[string]string) string {
@@ -477,26 +650,8 @@ func stateCacheKey(name string, props map[string]string) string {
 // AnvilDamageNext 返回铁砧受损后应替换的方块状态（原版 AnvilBlock.damage）：
 // anvil → chipped_anvil → damaged_anvil（保留 facing）；已损坏返回 false。
 func AnvilDamageNext(state uint16) (uint16, bool) {
-	name, props, ok := StateProps(state)
-	if !ok {
-		return 0, false
-	}
-	var next string
-	switch name {
-	case "minecraft:anvil":
-		next = "minecraft:chipped_anvil"
-	case "minecraft:chipped_anvil":
-		next = "minecraft:damaged_anvil"
-	default:
-		return 0, false
-	}
-	facing := props["facing"]
-	for _, state := range BlockPropertyStates[next] {
-		if state.Props["facing"] == facing {
-			return state.ID, true
-		}
-	}
-	return 0, false
+	next, ok := anvilDamageNextMap[state]
+	return next, ok
 }
 
 // 讲台状态布局（1.21.11）：facing(4) × has_book(2) × powered(2)，
