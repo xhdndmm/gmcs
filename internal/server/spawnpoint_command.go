@@ -6,7 +6,6 @@ package server
 
 import (
 	"math"
-	"strings"
 
 	"gmcs/internal/protocol"
 	"gmcs/internal/world"
@@ -21,7 +20,7 @@ func (s *Server) executeSpawnpointCommand(executor, player *session, source comm
 	target := player
 	if len(args) > 0 {
 		first := args[0]
-		if strings.HasPrefix(first, "@") || s.findJoinedPlayer(first) != nil {
+		if (len(first) > 0 && first[0] == '@') || s.findJoinedPlayer(first) != nil {
 			resolved, err := s.findCommandTarget(executor, first)
 			if err != nil {
 				player.tryWrite(protocol.EncodeSystemChat(err.Error()))
@@ -39,8 +38,8 @@ func (s *Server) executeSpawnpointCommand(executor, player *session, source comm
 		player.tryWrite(protocol.EncodeSystemChat("用法：/spawnpoint [玩家] [x y z]"))
 		return
 	}
-	x, y, z, _, _ := target.playerPosition()
-	dim := target.dimensionID()
+	var x, y, z float64
+	var dim world.Dimension
 	if len(args) == 3 {
 		var err error
 		x, y, z, err = parseCommandPositionFrom(source, args[0], args[1], args[2])
@@ -49,6 +48,9 @@ func (s *Server) executeSpawnpointCommand(executor, player *session, source comm
 			return
 		}
 		dim = source.dim
+	} else {
+		x, y, z, _, _ = target.playerPosition()
+		dim = target.dimensionID()
 	}
 	if !isFiniteFloat64(x) || !isFiniteFloat64(y) || !isFiniteFloat64(z) {
 		player.tryWrite(protocol.EncodeSystemChat("坐标无效。"))

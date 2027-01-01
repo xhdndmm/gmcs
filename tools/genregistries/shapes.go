@@ -5,6 +5,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"go/format"
@@ -66,11 +67,11 @@ func loadBlockShapeData(path string) (map[string]blockShapeData, error) {
 	}
 	result := make(map[string]blockShapeData, len(file))
 	for name, block := range file {
-		data := blockShapeData{defType: block.Definition.Type}
-		for _, state := range block.States {
-			data.states = append(data.states, stateShapeData{id: state.ID, props: state.Properties})
+		states := make([]stateShapeData, len(block.States))
+		for i, state := range block.States {
+			states[i] = stateShapeData{id: state.ID, props: state.Properties}
 		}
-		result[name] = data
+		result[name] = blockShapeData{defType: block.Definition.Type, states: states}
 	}
 	return result, nil
 }
@@ -396,44 +397,49 @@ func slabBoxes(props map[string]string) []shapeBox {
 	}
 }
 
+var r1009Cardinals = [4]string{"north", "east", "south", "west"}
+
 // stairBoxes 计算楼梯碰撞盒（朝向 = 上行方向；角落朝向为约定，见 docs/TODO.md）。
 func stairBoxes(props map[string]string) []shapeBox {
 	rot := dirRot(props["facing"])
-	var boxes []shapeBox
-	if props["half"] == "top" {
-		boxes = append(boxes, mirrorY(shapeBox{0, 0, 0, 16, 8, 16}))
+	isTop := props["half"] == "top"
+	boxes := make([]shapeBox, 1, 3)
+	if isTop {
+		boxes[0] = mirrorY(shapeBox{0, 0, 0, 16, 8, 16})
 	} else {
-		boxes = append(boxes, shapeBox{0, 0, 0, 16, 8, 16})
+		boxes[0] = shapeBox{0, 0, 0, 16, 8, 16}
 	}
 	// 顶部台阶（以 facing=north 为基准，沿 -z 上行）。
-	var tops []shapeBox
-	switch props["shape"] {
-	case "outer_left":
-		tops = []shapeBox{{0, 8, 0, 8, 16, 8}}
-	case "outer_right":
-		tops = []shapeBox{{8, 8, 0, 16, 16, 8}}
-	case "inner_left":
-		tops = []shapeBox{{0, 8, 0, 16, 16, 8}, {0, 8, 0, 8, 16, 16}}
-	case "inner_right":
-		tops = []shapeBox{{0, 8, 0, 16, 16, 8}, {8, 8, 0, 16, 16, 16}}
-	default: // straight
-		tops = []shapeBox{{0, 8, 0, 16, 16, 8}}
-	}
-	for _, t := range tops {
+	appendTop := func(t shapeBox) {
 		t = rotateY(t, rot)
-		if props["half"] == "top" {
+		if isTop {
 			t = mirrorY(t)
 		}
 		boxes = append(boxes, t)
+	}
+	switch props["shape"] {
+	case "outer_left":
+		appendTop(shapeBox{0, 8, 0, 8, 16, 8})
+	case "outer_right":
+		appendTop(shapeBox{8, 8, 0, 16, 16, 8})
+	case "inner_left":
+		appendTop(shapeBox{0, 8, 0, 16, 16, 8})
+		appendTop(shapeBox{0, 8, 0, 8, 16, 16})
+	case "inner_right":
+		appendTop(shapeBox{0, 8, 0, 16, 16, 8})
+		appendTop(shapeBox{8, 8, 0, 16, 16, 16})
+	default: // straight
+		appendTop(shapeBox{0, 8, 0, 16, 16, 8})
 	}
 	return boxes
 }
 
 // fenceBoxes 计算栅栏碰撞盒（柱 4×24×4 + 连接臂 4 厚 24 高）。
 func fenceBoxes(props map[string]string) []shapeBox {
-	boxes := []shapeBox{{6, 0, 6, 10, 24, 10}}
+	boxes := make([]shapeBox, 1, 5)
+	boxes[0] = shapeBox{6, 0, 6, 10, 24, 10}
 	arm := shapeBox{6, 0, 0, 10, 24, 8} // north
-	for i, side := range []string{"north", "east", "south", "west"} {
+	for i, side := range r1009Cardinals {
 		if props[side] == "true" {
 			boxes = append(boxes, rotateY(arm, i))
 		}
@@ -443,12 +449,12 @@ func fenceBoxes(props map[string]string) []shapeBox {
 
 // wallBoxes 计算墙碰撞盒（柱 8×24×8 + 连接臂 6 厚 24 高；low/tall 高度相同）。
 func wallBoxes(props map[string]string) []shapeBox {
-	var boxes []shapeBox
+	boxes := make([]shapeBox, 0, 5)
 	if props["up"] != "false" {
 		boxes = append(boxes, shapeBox{4, 0, 4, 12, 24, 12})
 	}
 	arm := shapeBox{5, 0, 0, 11, 24, 11} // north
-	for i, side := range []string{"north", "east", "south", "west"} {
+	for i, side := range r1009Cardinals {
 		if props[side] != "none" {
 			boxes = append(boxes, rotateY(arm, i))
 		}
@@ -483,13 +489,20 @@ func panelAt(facing string) shapeBox {
 
 // rotateFacing 把朝向旋转一次（dir=1 顺时针、-1 逆时针，俯视）。
 func rotateFacing(facing string, dir int) string {
-	order := []string{"north", "east", "south", "west"}
-	for i, f := range order {
-		if f == facing {
-			return order[(i+dir+4)%4]
-		}
+	var i int
+	switch facing {
+	case "north":
+		i = 0
+	case "east":
+		i = 1
+	case "south":
+		i = 2
+	case "west":
+		i = 3
+	default:
+		return facing
 	}
-	return facing
+	return r1009Cardinals[(i+dir+4)%4]
 }
 
 // oppositeFacing 返回水平朝向的反方向。
@@ -550,9 +563,10 @@ func bedBoxes(props map[string]string) []shapeBox {
 
 // paneBoxes 计算玻璃板/铁栏杆碰撞盒（柱 2×16×2 + 连接臂 2 厚）。
 func paneBoxes(props map[string]string) []shapeBox {
-	boxes := []shapeBox{{7, 0, 7, 9, 16, 9}}
+	boxes := make([]shapeBox, 1, 5)
+	boxes[0] = shapeBox{7, 0, 7, 9, 16, 9}
 	arm := shapeBox{7, 0, 0, 9, 16, 8} // north
-	for i, side := range []string{"north", "east", "south", "west"} {
+	for i, side := range r1009Cardinals {
 		if props[side] == "true" {
 			boxes = append(boxes, rotateY(arm, i))
 		}
@@ -716,9 +730,10 @@ func writeBlockShapes(outDir, version string, blocks map[string]blockShapeData) 
 
 	// 形状去重：key 为盒列表的序列化。
 	type span struct{ start, count int }
-	shapeIDs := map[string]uint16{"": 0}
-	spans := []span{{0, 0}}
-	boxes := []shapeBox{}
+	shapeIDs := make(map[string]uint16, 256)
+	shapeIDs[""] = 0
+	spans := make([]span, 1, 256)
+	boxes := make([]shapeBox, 0, 512)
 	stateShapes := make([]uint16, maxState+1)
 	unknown := map[string]string{}
 
@@ -753,43 +768,65 @@ func writeBlockShapes(outDir, version string, blocks map[string]blockShapeData) 
 		return fmt.Errorf("以下定义类型未分类：%s", strings.Join(types, "、"))
 	}
 
-	var b strings.Builder
-	b.WriteString(licenseHeader)
-	fmt.Fprintf(&b, "// Code generated by tools/genregistries from Minecraft %s reports/blocks.json; DO NOT EDIT.\n", version)
-	fmt.Fprintf(&b, "//\n")
-	fmt.Fprintf(&b, "// 方块状态 → 碰撞盒表（1/16 单位；坐标 0–16，栅栏/墙 y 可达 24）。\n")
-	fmt.Fprintf(&b, "// 形状常量取自原版方块类字节码（见 tools/genregistries/shapes.go 注释）；\n")
-	fmt.Fprintf(&b, "// 常见装饰性方块已按原版常量精确化（见 block_shapes_exact.go）。\n\n")
-	fmt.Fprintf(&b, "package registry\n\n")
+	var buf bytes.Buffer
+	buf.Grow(len(boxes)*24 + len(spans)*12 + len(stateShapes)*5 + 1024)
+	buf.WriteString(licenseHeader)
+	buf.WriteString("// Code generated by tools/genregistries from Minecraft ")
+	buf.WriteString(version)
+	buf.WriteString(" reports/blocks.json; DO NOT EDIT.\n")
+	buf.WriteString("//\n")
+	buf.WriteString("// 方块状态 → 碰撞盒表（1/16 单位；坐标 0–16，栅栏/墙 y 可达 24）。\n")
+	buf.WriteString("// 形状常量取自原版方块类字节码（见 tools/genregistries/shapes.go 注释）；\n")
+	buf.WriteString("// 常见装饰性方块已按原版常量精确化（见 block_shapes_exact.go）。\n\n")
+	buf.WriteString("package registry\n\n")
 
-	fmt.Fprintf(&b, "// ShapeBox 是 1/16 单位的碰撞盒。\ntype ShapeBox struct {\n\tX1, Y1, Z1, X2, Y2, Z2 uint8\n}\n\n")
-	fmt.Fprintf(&b, "// blockShapeBoxes 扁平保存全部形状的碰撞盒。\nvar blockShapeBoxes = []ShapeBox{\n")
+	buf.WriteString("// ShapeBox 是 1/16 单位的碰撞盒。\ntype ShapeBox struct {\n\tX1, Y1, Z1, X2, Y2, Z2 uint8\n}\n\n")
+	buf.WriteString("// blockShapeBoxes 扁平保存全部形状的碰撞盒。\nvar blockShapeBoxes = []ShapeBox{\n")
 	for _, box := range boxes {
-		fmt.Fprintf(&b, "\t{%d, %d, %d, %d, %d, %d},\n", box.x1, box.y1, box.z1, box.x2, box.y2, box.z2)
+		buf.WriteString("\t{")
+		r1009BufWriteUint16(&buf, uint16(box.x1))
+		buf.WriteString(", ")
+		r1009BufWriteUint16(&buf, uint16(box.y1))
+		buf.WriteString(", ")
+		r1009BufWriteUint16(&buf, uint16(box.z1))
+		buf.WriteString(", ")
+		r1009BufWriteUint16(&buf, uint16(box.x2))
+		buf.WriteString(", ")
+		r1009BufWriteUint16(&buf, uint16(box.y2))
+		buf.WriteString(", ")
+		r1009BufWriteUint16(&buf, uint16(box.z2))
+		buf.WriteString("},\n")
 	}
-	fmt.Fprintf(&b, "}\n\n")
+	buf.WriteString("}\n\n")
 
-	fmt.Fprintf(&b, "// blockShapeSpans[i] 是形状 i 在 blockShapeBoxes 中的 [start, end)。\nvar blockShapeSpans = [][2]uint16{\n")
+	buf.WriteString("// blockShapeSpans[i] 是形状 i 在 blockShapeBoxes 中的 [start, end)。\nvar blockShapeSpans = [][2]uint16{\n")
 	for _, s := range spans {
-		fmt.Fprintf(&b, "\t{%d, %d},\n", s.start, s.start+s.count)
+		buf.WriteString("\t{")
+		r1009BufWriteInt64(&buf, int64(s.start))
+		buf.WriteString(", ")
+		r1009BufWriteInt64(&buf, int64(s.start+s.count))
+		buf.WriteString("},\n")
 	}
-	fmt.Fprintf(&b, "}\n\n")
+	buf.WriteString("}\n\n")
 
-	fmt.Fprintf(&b, "// blockStateShapes 是方块状态 ID → 形状 ID（0 = 无碰撞）。\nvar blockStateShapes = [...]uint16{\n")
+	buf.WriteString("// blockStateShapes 是方块状态 ID → 形状 ID（0 = 无碰撞）。\nvar blockStateShapes = [...]uint16{\n")
 	for i := 0; i < len(stateShapes); i += 16 {
 		end := i + 16
 		if end > len(stateShapes) {
 			end = len(stateShapes)
 		}
-		parts := make([]string, 0, 16)
-		for _, v := range stateShapes[i:end] {
-			parts = append(parts, strconv.Itoa(int(v)))
+		buf.WriteByte('\t')
+		for j := i; j < end; j++ {
+			if j > i {
+				buf.WriteString(", ")
+			}
+			r1009BufWriteUint16(&buf, stateShapes[j])
 		}
-		fmt.Fprintf(&b, "\t%s,\n", strings.Join(parts, ", "))
+		buf.WriteString(",\n")
 	}
-	fmt.Fprintf(&b, "}\n\n")
+	buf.WriteString("}\n\n")
 
-	fmt.Fprintf(&b, `// BlockStateShape 返回方块状态的碰撞盒（1/16 单位）；无碰撞时返回空切片。
+	buf.WriteString(`// BlockStateShape 返回方块状态的碰撞盒（1/16 单位）；无碰撞时返回空切片。
 // 返回的切片引用全局表，调用方不得修改。
 func BlockStateShape(state uint16) []ShapeBox {
 	if int(state) >= len(blockStateShapes) {
@@ -806,7 +843,7 @@ func BlockStateCollides(state uint16) bool {
 }
 `)
 
-	formatted, err := format.Source([]byte(b.String()))
+	formatted, err := format.Source(buf.Bytes())
 	if err != nil {
 		return fmt.Errorf("格式化生成代码: %w", err)
 	}
@@ -818,11 +855,23 @@ func shapeKey(shape []shapeBox) string {
 	if len(shape) == 0 {
 		return ""
 	}
-	var b strings.Builder
+	var stack [192]byte
+	key := stack[:0]
 	for _, box := range shape {
-		fmt.Fprintf(&b, "%d,%d,%d,%d,%d,%d;", box.x1, box.y1, box.z1, box.x2, box.y2, box.z2)
+		key = strconv.AppendUint(key, uint64(box.x1), 10)
+		key = append(key, ',')
+		key = strconv.AppendUint(key, uint64(box.y1), 10)
+		key = append(key, ',')
+		key = strconv.AppendUint(key, uint64(box.z1), 10)
+		key = append(key, ',')
+		key = strconv.AppendUint(key, uint64(box.x2), 10)
+		key = append(key, ',')
+		key = strconv.AppendUint(key, uint64(box.y2), 10)
+		key = append(key, ',')
+		key = strconv.AppendUint(key, uint64(box.z2), 10)
+		key = append(key, ';')
 	}
-	return b.String()
+	return string(key)
 }
 
 // chainBoxes 计算锁链三轴碰撞盒（原版 ChainBlock 按 axis 取 3×16×3，1/16 整数网格取 6..10）。

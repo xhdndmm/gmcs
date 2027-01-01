@@ -9,6 +9,7 @@
 package main
 
 import (
+	"bufio"
 	"encoding/hex"
 	"flag"
 	"fmt"
@@ -41,7 +42,8 @@ func run(addr, name, outPath string, stopAfter int32) error {
 	defer conn.Close()
 
 	// 握手（协议 774，next state = 2）。
-	handshake := protocol.AppendVarInt(nil, 0)
+	handshake := make([]byte, 0, len(addr)+16)
+	handshake = protocol.AppendVarInt(handshake, 0)
 	handshake = protocol.AppendVarInt(handshake, 774)
 	handshake = appendString(handshake, addr)
 	handshake = append(handshake, 0x63, 0xDD)
@@ -51,7 +53,8 @@ func run(addr, name, outPath string, stopAfter int32) error {
 	}
 
 	// Login Start（离线模式）。
-	login := protocol.AppendVarInt(nil, 0)
+	login := make([]byte, 0, len(name)+24)
+	login = protocol.AppendVarInt(login, 0)
 	login = appendString(login, name)
 	uuid := protocol.OfflineUUID(name)
 	login = append(login, uuid[:]...)
@@ -95,7 +98,8 @@ func run(addr, name, outPath string, stopAfter int32) error {
 		}
 		switch packetID {
 		case protocol.ConfigPacketIDKnownPacks:
-			known := protocol.AppendVarInt(nil, protocol.ConfigServerboundPacketIDKnownPacks)
+			known := make([]byte, 0, 32)
+			known = protocol.AppendVarInt(known, protocol.ConfigServerboundPacketIDKnownPacks)
 			known = protocol.AppendVarInt(known, 1)
 			known = appendString(known, "minecraft")
 			known = appendString(known, "core")
@@ -118,40 +122,55 @@ func run(addr, name, outPath string, stopAfter int32) error {
 		return err
 	}
 	defer file.Close()
+	bw := bufio.NewWriterSize(file, 64*1024)
+	defer bw.Flush()
 	fmt.Println("已进入 Play 阶段，开始转储 ->", outPath)
 
+	var hexBuf []byte
+	var replyBuf []byte
 	for {
 		packet, err := protocol.ReadPacketWithCompression(conn, threshold)
 		if err != nil {
 			if err == io.EOF {
 				fmt.Println("服务器关闭连接")
-				return nil
+				return bw.Flush()
 			}
 			return err
 		}
-		packetID, _, err := protocol.DecodeVarInt(packet)
+		packetID, size, err := protocol.DecodeVarInt(packet)
 		if err != nil {
 			return err
 		}
-		if _, err := fmt.Fprintf(file, "%#04x %s\n", packetID, hex.EncodeToString(packet)); err != nil {
+		needHex := hex.EncodedLen(len(packet))
+		if cap(hexBuf) < needHex {
+			hexBuf = make([]byte, needHex)
+		} else {
+			hexBuf = hexBuf[:needHex]
+		}
+		hex.Encode(hexBuf, packet)
+		if _, err := fmt.Fprintf(bw, "%#04x ", packetID); err != nil {
+			return err
+		}
+		if _, err := bw.Write(hexBuf); err != nil {
+			return err
+		}
+		if err := bw.WriteByte('\n'); err != nil {
 			return err
 		}
 		switch packetID {
 		case protocol.PlayPacketIDKeepAlive:
 			// 原样回包以维持连接。
-			if _, size, err := protocol.DecodeVarInt(packet); err == nil {
-				reply := protocol.AppendVarInt(nil, protocol.PlayServerboundPacketIDKeepAlive)
-				reply = append(reply, packet[size:]...)
-				if err := protocol.WritePacketWithCompression(conn, reply, threshold); err != nil {
-					return err
-				}
+			replyBuf = protocol.AppendVarInt(replyBuf[:0], protocol.PlayServerboundPacketIDKeepAlive)
+			replyBuf = append(replyBuf, packet[size:]...)
+			if err := protocol.WritePacketWithCompression(conn, replyBuf, threshold); err != nil {
+				return err
 			}
 		case protocol.PlayPacketIDLogin:
 			fmt.Println("收到 Login（进入世界）")
 		}
 		if stopAfter >= 0 && packetID == stopAfter {
 			fmt.Printf("收到目标包 %#x，停止转储\n", packetID)
-			return nil
+			return bw.Flush()
 		}
 	}
 }

@@ -4,7 +4,12 @@
 
 package protocol
 
-import "fmt"
+import (
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"fmt"
+)
 
 // 本文件补 1.21.11（协议 774）serverbound 审计中缺失的 10 个 Play 包：
 //
@@ -56,14 +61,29 @@ const (
 	PlayServerboundPacketIDAdvancementTab = 0x31
 )
 
+var (
+	errInvalidQueryBlockNBT       = errors.New("invalid query block nbt packet")
+	errInvalidSetDifficulty       = errors.New("invalid set difficulty packet")
+	errInvalidConfigAck           = errors.New("invalid configuration acknowledged packet")
+	errInvalidSetSlotState        = errors.New("invalid set slot state packet")
+	errInvalidQueryEntityNBT      = errors.New("invalid query entity nbt packet")
+	errInvalidLockDifficulty      = errors.New("invalid lock difficulty packet")
+	errInvalidPickItemFromBlock   = errors.New("invalid pick item from block packet")
+	errInvalidPickItemFromEntity  = errors.New("invalid pick item from entity packet")
+	errInvalidAdvancementTab      = errors.New("invalid advancement tab packet")
+	errInvalidPlayPong            = errors.New("invalid play pong packet")
+	errUnexpectedEOFBool          = errors.New("unexpected EOF reading bool")
+	errAdvancementTabLenOutOfRang = errors.New("advancement tab id: string length out of range")
+)
+
 // ParseQueryBlockNBT 解析 Query Block NBT（0x01）。
 // 布局：VarInt transaction id + Position（打包 int64）。原版服务端把方块
 // 实体 NBT 写进 NBT Query Response（clientbound 0x79）回包。
 func ParseQueryBlockNBT(packet []byte) (transactionID int32, x, y, z int, err error) {
-	packetID, offset, err := DecodeVarInt(packet)
-	if err != nil || packetID != PlayServerboundPacketIDQueryBlockNBT {
-		return 0, 0, 0, 0, fmt.Errorf("invalid query block nbt packet")
+	if len(packet) == 0 || packet[0] != PlayServerboundPacketIDQueryBlockNBT {
+		return 0, 0, 0, 0, errInvalidQueryBlockNBT
 	}
+	offset := 1
 	if transactionID, offset, err = decodeVarIntAt(packet, offset); err != nil {
 		return 0, 0, 0, 0, fmt.Errorf("query block nbt transaction id: %w", err)
 	}
@@ -82,11 +102,10 @@ func ParseQueryBlockNBT(packet []byte) (transactionID int32, x, y, z int, err er
 // 原版 Difficulty 只有 Peaceful(0)/Easy(1)/Normal(2)/Hard(3)，越界值拒绝，
 // 避免把非法枚举带到上层。
 func ParseSetDifficulty(packet []byte) (int32, error) {
-	packetID, offset, err := DecodeVarInt(packet)
-	if err != nil || packetID != PlayServerboundPacketIDSetDifficulty {
-		return 0, fmt.Errorf("invalid set difficulty packet")
+	if len(packet) == 0 || packet[0] != PlayServerboundPacketIDSetDifficulty {
+		return 0, errInvalidSetDifficulty
 	}
-	difficulty, offset, err := decodeVarIntAt(packet, offset)
+	difficulty, offset, err := decodeVarIntAt(packet, 1)
 	if err != nil {
 		return 0, fmt.Errorf("set difficulty value: %w", err)
 	}
@@ -102,24 +121,23 @@ func ParseSetDifficulty(packet []byte) (int32, error) {
 // ParseConfigurationAcknowledged 解析 Configuration Acknowledged（0x0F）。
 // 该包没有字段；尾部出现任何字节都说明帧格式与协议不符。
 func ParseConfigurationAcknowledged(packet []byte) error {
-	packetID, offset, err := DecodeVarInt(packet)
-	if err != nil || packetID != PlayServerboundPacketIDConfigurationAcknowledged {
-		return fmt.Errorf("invalid configuration acknowledged packet")
+	if len(packet) == 1 && packet[0] == PlayServerboundPacketIDConfigurationAcknowledged {
+		return nil
 	}
-	if offset != len(packet) {
-		return fmt.Errorf("configuration acknowledged packet has %d trailing bytes", len(packet)-offset)
+	if len(packet) == 0 || packet[0] != PlayServerboundPacketIDConfigurationAcknowledged {
+		return errInvalidConfigAck
 	}
-	return nil
+	return fmt.Errorf("configuration acknowledged packet has %d trailing bytes", len(packet)-1)
 }
 
 // ParseSetSlotState 解析 Set Slot State（0x13）：slot id VarInt、
 // window id VarInt（原版 ContainerID）与状态布尔。slot/window 的合法性由
 // 具体菜单状态结算，协议层只校验字段完整性和尾部字节。
 func ParseSetSlotState(packet []byte) (slotID, windowID int32, state bool, err error) {
-	packetID, offset, err := DecodeVarInt(packet)
-	if err != nil || packetID != PlayServerboundPacketIDSetSlotState {
-		return 0, 0, false, fmt.Errorf("invalid set slot state packet")
+	if len(packet) == 0 || packet[0] != PlayServerboundPacketIDSetSlotState {
+		return 0, 0, false, errInvalidSetSlotState
 	}
+	offset := 1
 	if slotID, offset, err = decodeVarIntAt(packet, offset); err != nil {
 		return 0, 0, false, fmt.Errorf("set slot state slot id: %w", err)
 	}
@@ -139,10 +157,10 @@ func ParseSetSlotState(packet []byte) (slotID, windowID int32, state bool, err e
 // entity id 两个 VarInt。原版服务端用 NBT Query Response（clientbound 0x79）
 // 回送实体 NBT。
 func ParseQueryEntityNBT(packet []byte) (transactionID, entityID int32, err error) {
-	packetID, offset, err := DecodeVarInt(packet)
-	if err != nil || packetID != PlayServerboundPacketIDQueryEntityNBT {
-		return 0, 0, fmt.Errorf("invalid query entity nbt packet")
+	if len(packet) == 0 || packet[0] != PlayServerboundPacketIDQueryEntityNBT {
+		return 0, 0, errInvalidQueryEntityNBT
 	}
+	offset := 1
 	if transactionID, offset, err = decodeVarIntAt(packet, offset); err != nil {
 		return 0, 0, fmt.Errorf("query entity nbt transaction id: %w", err)
 	}
@@ -157,11 +175,19 @@ func ParseQueryEntityNBT(packet []byte) (transactionID, entityID int32, err erro
 
 // ParseLockDifficulty 解析 Lock Difficulty（0x1C）：单个布尔。
 func ParseLockDifficulty(packet []byte) (bool, error) {
-	packetID, offset, err := DecodeVarInt(packet)
-	if err != nil || packetID != PlayServerboundPacketIDLockDifficulty {
-		return false, fmt.Errorf("invalid lock difficulty packet")
+	if len(packet) == 2 && packet[0] == PlayServerboundPacketIDLockDifficulty {
+		if packet[1] == 0 {
+			return false, nil
+		}
+		if packet[1] == 1 {
+			return true, nil
+		}
+		return false, fmt.Errorf("lock difficulty value: invalid bool byte %#x", packet[1])
 	}
-	locked, offset, err := decodeStrictBoolAt(packet, offset)
+	if len(packet) == 0 || packet[0] != PlayServerboundPacketIDLockDifficulty {
+		return false, errInvalidLockDifficulty
+	}
+	locked, offset, err := decodeStrictBoolAt(packet, 1)
 	if err != nil {
 		return false, fmt.Errorf("lock difficulty value: %w", err)
 	}
@@ -174,12 +200,11 @@ func ParseLockDifficulty(packet []byte) (bool, error) {
 // ParsePickItemFromBlock 解析 Pick Item From Block（0x23）：
 // BlockPos + includeData 布尔。
 func ParsePickItemFromBlock(packet []byte) (x, y, z int, includeData bool, err error) {
-	packetID, offset, err := DecodeVarInt(packet)
-	if err != nil || packetID != PlayServerboundPacketIDPickItemFromBlock {
-		return 0, 0, 0, false, fmt.Errorf("invalid pick item from block packet")
+	if len(packet) == 0 || packet[0] != PlayServerboundPacketIDPickItemFromBlock {
+		return 0, 0, 0, false, errInvalidPickItemFromBlock
 	}
-	var position int64
-	if position, offset, err = DecodeInt64(packet, offset); err != nil {
+	position, offset, err := DecodeInt64(packet, 1)
+	if err != nil {
 		return 0, 0, 0, false, fmt.Errorf("pick item from block position: %w", err)
 	}
 	if includeData, offset, err = decodeStrictBoolAt(packet, offset); err != nil {
@@ -195,10 +220,10 @@ func ParsePickItemFromBlock(packet []byte) (x, y, z int, includeData bool, err e
 // ParsePickItemFromEntity 解析 Pick Item From Entity（0x24）：
 // entity id VarInt + includeData 布尔。
 func ParsePickItemFromEntity(packet []byte) (entityID int32, includeData bool, err error) {
-	packetID, offset, err := DecodeVarInt(packet)
-	if err != nil || packetID != PlayServerboundPacketIDPickItemFromEntity {
-		return 0, false, fmt.Errorf("invalid pick item from entity packet")
+	if len(packet) == 0 || packet[0] != PlayServerboundPacketIDPickItemFromEntity {
+		return 0, false, errInvalidPickItemFromEntity
 	}
+	offset := 1
 	if entityID, offset, err = decodeVarIntAt(packet, offset); err != nil {
 		return 0, false, fmt.Errorf("pick item from entity id: %w", err)
 	}
@@ -215,21 +240,33 @@ func ParsePickItemFromEntity(packet []byte) (entityID int32, includeData bool, e
 // action=0（OPENED_TAB）后跟页签 Identifier，action=1（CLOSED_SCREEN）没有
 // 后续字段。该包只影响客户端进度界面，不改变服务端进度数据。
 func ParseAdvancementTab(packet []byte) (action int32, tabID string, err error) {
-	packetID, offset, err := DecodeVarInt(packet)
-	if err != nil || packetID != PlayServerboundPacketIDAdvancementTab {
-		return 0, "", fmt.Errorf("invalid advancement tab packet")
+	if len(packet) == 0 || packet[0] != PlayServerboundPacketIDAdvancementTab {
+		return 0, "", errInvalidAdvancementTab
 	}
-	if action, offset, err = decodeVarIntAt(packet, offset); err != nil {
+	action, offset, err := decodeVarIntAt(packet, 1)
+	if err != nil {
 		return 0, "", fmt.Errorf("advancement tab action: %w", err)
 	}
 	switch action {
 	case 0:
-		if tabID, offset, err = readStringAt(packet, offset); err != nil {
+		length, nextOffset, err := decodeVarIntAt(packet, offset)
+		if err != nil {
 			return 0, "", fmt.Errorf("advancement tab id: %w", err)
 		}
-		if len(tabID) > MaxIdentifierLength || !ValidIdentifier(tabID) {
-			return 0, "", fmt.Errorf("invalid advancement tab id %q", tabID)
+		if length < 0 || int(length) > len(packet)-nextOffset {
+			return 0, "", errAdvancementTabLenOutOfRang
 		}
+		start := nextOffset
+		end := start + int(length)
+		raw := packet[start:end]
+		if !validIdentifierBytes(raw) {
+			return 0, "", fmt.Errorf("invalid advancement tab id %q", string(raw))
+		}
+		offset = end
+		if offset != len(packet) {
+			return 0, "", fmt.Errorf("advancement tab packet has %d trailing bytes", len(packet)-offset)
+		}
+		return action, string(raw), nil
 	case 1:
 		// CLOSED_SCREEN：没有 tab id 字段。
 	default:
@@ -238,27 +275,54 @@ func ParseAdvancementTab(packet []byte) (action int32, tabID string, err error) 
 	if offset != len(packet) {
 		return 0, "", fmt.Errorf("advancement tab packet has %d trailing bytes", len(packet)-offset)
 	}
-	return action, tabID, nil
+	return action, "", nil
+}
+
+// validIdentifierBytes reports whether value is a valid Minecraft Identifier
+// without allocating a string. Because every permitted byte is ASCII, returning
+// true also guarantees valid UTF-8.
+func validIdentifierBytes(value []byte) bool {
+	if len(value) == 0 || len(value) > MaxIdentifierLength {
+		return false
+	}
+	var namespace, path []byte
+	if index := bytes.IndexByte(value, ':'); index >= 0 {
+		namespace, path = value[:index], value[index+1:]
+		if len(namespace) == 0 || len(path) == 0 {
+			return false
+		}
+		for _, c := range namespace {
+			if !validIdentifierNamespaceByte(c) {
+				return false
+			}
+		}
+	} else {
+		path = value
+	}
+	for _, c := range path {
+		if !validIdentifierPathByte(c) {
+			return false
+		}
+	}
+	return true
 }
 
 // ParsePlayPong 解析 Pong（0x2C）：单个 int32。原版用它回应 Play 阶段的
 // Ping（clientbound 0x3B）；gmcs 不发送该 Ping，因此没有待匹配的请求。
 func ParsePlayPong(packet []byte) (int32, error) {
-	packetID, offset, err := DecodeVarInt(packet)
-	if err != nil || packetID != PlayServerboundPacketIDPong {
-		return 0, fmt.Errorf("invalid play pong packet")
+	if len(packet) == 5 && packet[0] == PlayServerboundPacketIDPong {
+		return int32(binary.BigEndian.Uint32(packet[1:5])), nil
 	}
-	if len(packet)-offset != 4 {
-		return 0, fmt.Errorf("play pong payload size %d, want 4", len(packet)-offset)
+	if len(packet) == 0 || packet[0] != PlayServerboundPacketIDPong {
+		return 0, errInvalidPlayPong
 	}
-	value, _, err := DecodeInt32(packet, offset)
-	return value, err
+	return 0, fmt.Errorf("play pong payload size %d, want 4", len(packet)-1)
 }
 
 // decodeStrictBoolAt 解码布尔字节并严格拒绝非 0/1 值（防止畸形输入混过协议校验）。
 func decodeStrictBoolAt(data []byte, offset int) (bool, int, error) {
-	if offset < 0 || offset >= len(data) {
-		return false, offset, fmt.Errorf("unexpected EOF reading bool")
+	if uint(offset) >= uint(len(data)) {
+		return false, offset, errUnexpectedEOFBool
 	}
 	switch data[offset] {
 	case 0:

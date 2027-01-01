@@ -6,10 +6,44 @@ package server
 
 import (
 	"strings"
+	"sync"
 
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
+
+type concreteTables struct {
+	nameByPowderName   map[string]string
+	stateByPowderState map[uint16]uint16
+}
+
+var cachedConcreteTables = sync.OnceValue(func() concreteTables {
+	nameMap := make(map[string]string, 16)
+	stateMap := make(map[uint16]uint16, 16)
+	const powderSuffix = "_concrete_powder"
+	for name, powderID := range registry.BlockStateIDs {
+		if !strings.HasSuffix(name, powderSuffix) {
+			continue
+		}
+		concreteName := strings.TrimSuffix(name, "_powder")
+		concreteID, ok := registry.BlockStateIDs[concreteName]
+		if !ok {
+			continue
+		}
+		nameMap[name] = concreteName
+		if r, ok := registry.BlockStateRangeOf(powderID); ok && r.Name == name {
+			for st := r.Start; st <= r.End; st++ {
+				stateMap[st] = concreteID
+			}
+		} else {
+			stateMap[powderID] = concreteID
+		}
+	}
+	return concreteTables{
+		nameByPowderName:   nameMap,
+		stateByPowderState: stateMap,
+	}
+})
 
 // 混凝土粉末遇水凝固（原版 ConcretePowderBlock）：
 //   - 方块放到水中时直接变成对应颜色的混凝土；
@@ -18,27 +52,16 @@ import (
 // 不处理“水流入粉末所在格”的扩散路径；gmcs 的流体 tick/方块更新尚未完整
 // 覆盖该场景（见 docs/TODO 的流体限制）。
 func concreteBlockName(powderName string) (string, bool) {
-	if !strings.HasSuffix(powderName, "_concrete_powder") {
-		return "", false
-	}
-	name := strings.TrimSuffix(powderName, "_powder")
-	if _, ok := registry.BlockStateIDs[name]; !ok {
-		return "", false
-	}
-	return name, true
+	name, ok := cachedConcreteTables().nameByPowderName[powderName]
+	return name, ok
 }
 
 // concreteStateForPowderState 把混凝土粉末方块状态转换成对应混凝土状态。
 func concreteStateForPowderState(state uint16) (uint16, bool) {
-	name, ok := registry.BlockNameByState(state)
-	if !ok {
+	if state == world.AirBlock {
 		return 0, false
 	}
-	concrete, ok := concreteBlockName(name)
-	if !ok {
-		return 0, false
-	}
-	next, ok := registry.BlockStateIDs[concrete]
+	next, ok := cachedConcreteTables().stateByPowderState[state]
 	return next, ok
 }
 
@@ -50,6 +73,9 @@ func concreteAdjacentWater(w *world.World, x, y, z int) bool {
 	}
 	for _, d := range neighborOffsets6 {
 		state := w.BlockAtNoLoad(x+d[0], y+d[1], z+d[2])
+		if state == world.AirBlock {
+			continue
+		}
 		if isWaterState(state) || registry.IsWaterloggedState(state) {
 			return true
 		}

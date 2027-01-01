@@ -51,6 +51,9 @@ func nautilusEnforceSaddleHome(ctx *aiContext) bool {
 	}
 	dx := m.SaddleHomeX - m.X
 	dz := m.SaddleHomeZ - m.Z
+	if math.Abs(dx)+math.Abs(dz) <= 15.9999 {
+		return false
+	}
 	dist := math.Hypot(dx, dz)
 	if dist <= 16 {
 		return false

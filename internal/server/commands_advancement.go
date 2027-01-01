@@ -5,11 +5,50 @@
 package server
 
 import (
-	"fmt"
 	"strings"
 
 	"gmcs/internal/protocol"
 )
+
+// r1005EqualFoldASCII checks whether s matches lower (an all-lowercase ASCII literal)
+// case-insensitively on ASCII bytes without allocating.
+func r1005EqualFoldASCII(s, lower string) bool {
+	if len(s) != len(lower) {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != lower[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// r1005LowerASCII lowercases ASCII bytes in s, returning s unmodified (zero alloc)
+// when no uppercase ASCII byte is present.
+func r1005LowerASCII(s string) string {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			b := make([]byte, len(s))
+			copy(b, s[:i])
+			b[i] = c + ('a' - 'A')
+			for j := i + 1; j < len(s); j++ {
+				cj := s[j]
+				if cj >= 'A' && cj <= 'Z' {
+					cj += 'a' - 'A'
+				}
+				b[j] = cj
+			}
+			return string(b)
+		}
+	}
+	return s
+}
 
 // handleAdvancementCommand 处理 /advancement grant|revoke：
 //
@@ -32,8 +71,8 @@ func (s *Server) handleAdvancementCommand(player *session, source commandSource,
 		player.tryWrite(protocol.EncodeSystemChat("用法：/advancement grant|revoke <目标> <进度> [only <条件>]"))
 		return
 	}
-	action := strings.ToLower(fields[0])
-	if action != "grant" && action != "revoke" {
+	isGrant := r1005EqualFoldASCII(fields[0], "grant")
+	if !isGrant && !r1005EqualFoldASCII(fields[0], "revoke") {
 		player.tryWrite(protocol.EncodeSystemChat("未知操作：" + fields[0] + "（可用：grant、revoke）"))
 		return
 	}
@@ -43,7 +82,7 @@ func (s *Server) handleAdvancementCommand(player *session, source commandSource,
 	}
 	only := ""
 	if len(fields) == 5 {
-		if strings.ToLower(fields[3]) != "only" {
+		if !r1005EqualFoldASCII(fields[3], "only") {
 			player.tryWrite(protocol.EncodeSystemChat("用法：/advancement grant|revoke <目标> <进度> [only <条件>]"))
 			return
 		}
@@ -74,26 +113,22 @@ func (s *Server) handleAdvancementCommand(player *session, source commandSource,
 			continue
 		}
 		switch {
-		case action == "grant" && only != "":
+		case isGrant && only != "":
 			if s.grantAdvancementCriterion(target, adv.ID, only) {
 				s.awardAdvancementRewards(target, adv)
 			}
-			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
-				"已授予 %s 进度 %s 的条件 %s", target.name, adv.ID, only)))
-		case action == "grant":
+			player.tryWrite(protocol.EncodeSystemChat("已授予 " + target.name + " 进度 " + adv.ID + " 的条件 " + only))
+		case isGrant:
 			if s.grantAdvancement(target, adv.ID) {
 				s.awardAdvancementRewards(target, adv)
 			}
-			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
-				"已授予 %s 进度 %s", target.name, adv.ID)))
+			player.tryWrite(protocol.EncodeSystemChat("已授予 " + target.name + " 进度 " + adv.ID))
 		case only != "":
 			s.revokeAdvancementCriterion(target, adv.ID, only)
-			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
-				"已撤销 %s 的进度 %s 的条件 %s", target.name, adv.ID, only)))
+			player.tryWrite(protocol.EncodeSystemChat("已撤销 " + target.name + " 的进度 " + adv.ID + " 的条件 " + only))
 		default:
 			s.revokeAdvancement(target, adv.ID)
-			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
-				"已撤销 %s 的进度 %s", target.name, adv.ID)))
+			player.tryWrite(protocol.EncodeSystemChat("已撤销 " + target.name + " 的进度 " + adv.ID))
 		}
 	}
 }

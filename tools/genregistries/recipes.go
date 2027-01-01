@@ -11,9 +11,9 @@ import (
 	"fmt"
 	"go/format"
 	"os"
-	"path"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -88,21 +88,25 @@ type parsedStewEffect struct {
 
 // collectRecipes 读取 jar 中 data/minecraft/recipe/*.json 并解析配方。
 func collectRecipes(reader *zip.Reader) ([]parsedRecipe, error) {
+	const prefix = "data/minecraft/recipe/"
 	var recipes []parsedRecipe
 	for _, file := range reader.File {
 		name := file.Name
 		if file.FileInfo().IsDir() || !strings.HasSuffix(name, ".json") {
 			continue
 		}
-		dir := path.Dir(name)
-		if dir != "data/minecraft/recipe" {
+		if !strings.HasPrefix(name, prefix) {
+			continue
+		}
+		rest := name[len(prefix):]
+		if len(rest) == 0 || strings.IndexByte(rest, '/') >= 0 {
 			continue
 		}
 		content, err := readZipFile(file)
 		if err != nil {
 			return nil, fmt.Errorf("读取 %s：%w", name, err)
 		}
-		recipe, ok, err := parseRecipeFile(content, strings.TrimSuffix(path.Base(name), ".json"))
+		recipe, ok, err := parseRecipeFile(content, strings.TrimSuffix(rest, ".json"))
 		if err != nil {
 			return nil, fmt.Errorf("解析 %s：%w", name, err)
 		}
@@ -175,7 +179,7 @@ func parseRecipeFile(content []byte, baseName string) (parsedRecipe, bool, error
 		}
 		// 结果组件：目前只支持可疑炖菜的 effects（配方 JSON 直接给出效果与
 		// 持续时间）。其他结果组件仍跳过，避免生成语义不完整的配方。
-		if len(raw.Result.Components) > 0 && string(raw.Result.Components) != "{}" {
+		if len(raw.Result.Components) > 0 && !bytes.Equal(raw.Result.Components, []byte("{}")) {
 			var components map[string]json.RawMessage
 			if err := json.Unmarshal(raw.Result.Components, &components); err != nil {
 				return parsedRecipe{}, false, fmt.Errorf("解析结果组件：%w", err)
@@ -261,6 +265,7 @@ func parseRecipeFile(content []byte, baseName string) (parsedRecipe, bool, error
 		if len(raw.Ingredients) > 9 {
 			return parsedRecipe{}, false, fmt.Errorf("原料数 %d 越界", len(raw.Ingredients))
 		}
+		recipe.ingredients = make([]recipeIngredientSpec, 0, len(raw.Ingredients))
 		for _, value := range raw.Ingredients {
 			spec, err := parseIngredientSpec(value)
 			if err != nil {
@@ -408,35 +413,56 @@ type resolvedSmithingTrimRecipe struct {
 // resolveRecipes 把配方原料展开为物品 ID 集合。
 func resolveRecipes(recipes []parsedRecipe, itemIDs map[string]int32, itemTags map[string][]int32, mobEffectIDs map[string]int32) (*recipeTables, error) {
 	tables := &recipeTables{}
+	var seen map[int32]struct{}
 	resolve := func(spec recipeIngredientSpec) (resolvedIngredient, error) {
-		seen := make(map[int32]bool)
-		var ids resolvedIngredient
-		add := func(id int32) {
-			if !seen[id] {
-				seen[id] = true
-				ids = append(ids, id)
-			}
-		}
-		for _, itemName := range spec.Items {
-			id, ok := itemIDs[itemName]
+		if len(spec.Items) == 1 && len(spec.Tags) == 0 {
+			id, ok := itemIDs[spec.Items[0]]
 			if !ok {
-				return nil, fmt.Errorf("未知物品 %s", itemName)
+				return nil, fmt.Errorf("未知物品 %s", spec.Items[0])
 			}
-			add(id)
+			return resolvedIngredient{id}, nil
 		}
+		capHint := len(spec.Items)
 		for _, tagName := range spec.Tags {
 			entries, ok := itemTags[tagName]
 			if !ok {
 				return nil, fmt.Errorf("未知物品标签 %s", tagName)
 			}
-			for _, id := range entries {
-				add(id)
+			capHint += len(entries)
+		}
+		if capHint == 0 {
+			return nil, fmt.Errorf("原料为空")
+		}
+		if seen == nil {
+			seen = make(map[int32]struct{}, capHint)
+		} else {
+			clear(seen)
+		}
+		ids := make(resolvedIngredient, 0, capHint)
+		for _, itemName := range spec.Items {
+			id, ok := itemIDs[itemName]
+			if !ok {
+				return nil, fmt.Errorf("未知物品 %s", itemName)
+			}
+			if _, exists := seen[id]; !exists {
+				seen[id] = struct{}{}
+				ids = append(ids, id)
+			}
+		}
+		for _, tagName := range spec.Tags {
+			for _, id := range itemTags[tagName] {
+				if _, exists := seen[id]; !exists {
+					seen[id] = struct{}{}
+					ids = append(ids, id)
+				}
 			}
 		}
 		if len(ids) == 0 {
 			return nil, fmt.Errorf("原料为空")
 		}
-		sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+		if len(ids) > 1 {
+			sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+		}
 		return ids, nil
 	}
 	resolveStew := func(recipe parsedRecipe) ([]resolvedStewEffect, error) {
@@ -512,10 +538,12 @@ func resolveRecipes(recipes []parsedRecipe, itemIDs map[string]int32, itemTags m
 			resolved := resolvedShapedRecipe{
 				name: recipe.name, group: recipe.group,
 				width: int32(recipe.width), height: int32(recipe.height),
-				result: result, resultCount: recipe.resultCount, stewEffects: stewEffects,
+				cells:       make([]int32, 0, recipe.width*recipe.height),
+				ingredients: make([]resolvedIngredient, 0, len(recipe.key)),
+				result:      result, resultCount: recipe.resultCount, stewEffects: stewEffects,
 			}
-			keyIndex := make(map[string]int32)
-			for y, row := range recipe.pattern {
+			keyIndex := make(map[byte]int32, len(recipe.key))
+			for _, row := range recipe.pattern {
 				for x := 0; x < recipe.width; x++ {
 					char := byte(' ')
 					if x < len(row) {
@@ -525,9 +553,9 @@ func resolveRecipes(recipes []parsedRecipe, itemIDs map[string]int32, itemTags m
 						resolved.cells = append(resolved.cells, -1)
 						continue
 					}
-					keyName := string(char)
-					index, ok := keyIndex[keyName]
+					index, ok := keyIndex[char]
 					if !ok {
+						keyName := string(char)
 						spec, ok := recipe.key[keyName]
 						if !ok {
 							return nil, fmt.Errorf("配方 %s 图案引用未定义的 key %q", recipe.name, keyName)
@@ -537,10 +565,9 @@ func resolveRecipes(recipes []parsedRecipe, itemIDs map[string]int32, itemTags m
 							return nil, fmt.Errorf("配方 %s key %q：%w", recipe.name, keyName, err)
 						}
 						index = int32(len(resolved.ingredients))
-						keyIndex[keyName] = index
+						keyIndex[char] = index
 						resolved.ingredients = append(resolved.ingredients, ids)
 					}
-					_ = y
 					resolved.cells = append(resolved.cells, index)
 				}
 			}
@@ -548,7 +575,8 @@ func resolveRecipes(recipes []parsedRecipe, itemIDs map[string]int32, itemTags m
 		case len(recipe.ingredients) > 1 || recipe.cookTime == 0:
 			resolved := resolvedShapelessRecipe{
 				name: recipe.name, group: recipe.group,
-				result: result, resultCount: recipe.resultCount, stewEffects: stewEffects,
+				ingredients: make([]resolvedIngredient, 0, len(recipe.ingredients)),
+				result:      result, resultCount: recipe.resultCount, stewEffects: stewEffects,
 			}
 			for _, spec := range recipe.ingredients {
 				ids, err := resolve(spec)
@@ -574,14 +602,39 @@ func resolveRecipes(recipes []parsedRecipe, itemIDs map[string]int32, itemTags m
 	return tables, nil
 }
 
+func r1010WriteInt32Slice(out *bytes.Buffer, num []byte, ids []int32) {
+	for i, id := range ids {
+		if i > 0 {
+			out.WriteString(", ")
+		}
+		out.Write(strconv.AppendInt(num[:0], int64(id), 10))
+	}
+}
+
+func r1010WriteIngredients(out *bytes.Buffer, num []byte, ingredients []resolvedIngredient) {
+	for _, ingredient := range ingredients {
+		out.WriteByte('{')
+		for _, id := range ingredient {
+			out.Write(strconv.AppendInt(num[:0], int64(id), 10))
+			out.WriteString(", ")
+		}
+		out.WriteString("}, ")
+	}
+}
+
 // writeStewEffects 追加配方字面量的 StewEffects 字段（无效果时不写）。
 func writeStewEffects(out *bytes.Buffer, effects []resolvedStewEffect) {
 	if len(effects) == 0 {
 		return
 	}
+	var num [24]byte
 	out.WriteString("StewEffects: []StewEffect{")
 	for _, effect := range effects {
-		fmt.Fprintf(out, "{Effect: %d, Duration: %d}, ", effect.effect, effect.duration)
+		out.WriteString("{Effect: ")
+		out.Write(strconv.AppendInt(num[:0], int64(effect.effect), 10))
+		out.WriteString(", Duration: ")
+		out.Write(strconv.AppendInt(num[:0], int64(effect.duration), 10))
+		out.WriteString("}, ")
 	}
 	out.WriteString("}, ")
 }
@@ -589,8 +642,20 @@ func writeStewEffects(out *bytes.Buffer, effects []resolvedStewEffect) {
 // writeRecipes 生成 recipes_generated.go。
 func writeRecipes(outDir, version string, tables *recipeTables) error {
 	var out bytes.Buffer
+	out.Grow(4096 +
+		len(tables.shaped)*256 +
+		len(tables.shapeless)*256 +
+		len(tables.cooking)*192 +
+		len(tables.stonecutting)*128 +
+		len(tables.smithing)*256 +
+		len(tables.smithingTrim)*256)
+	var num [64]byte
+	quoteScratch := make([]byte, 0, 128)
+
 	out.WriteString(licenseHeader)
-	fmt.Fprintf(&out, "// Code generated by tools/genregistries from Minecraft %s data/minecraft/recipe; DO NOT EDIT.\n", version)
+	out.WriteString("// Code generated by tools/genregistries from Minecraft ")
+	out.WriteString(version)
+	out.WriteString(" data/minecraft/recipe; DO NOT EDIT.\n")
 	out.WriteString("//\n")
 	out.WriteString("// 数据来源：官方客户端/服务端 jar 内置数据包的配方文件；原料标签在生成期展开为物品 ID。\n")
 	out.WriteString("// 支持 crafting_shaped / crafting_shapeless / 四类烹饪 / stonecutting /\n")
@@ -620,23 +685,24 @@ func writeRecipes(outDir, version string, tables *recipeTables) error {
 	out.WriteString("// ShapedRecipes 保存全部有序合成配方。\n")
 	out.WriteString("var ShapedRecipes = []ShapedRecipe{\n")
 	for _, recipe := range tables.shaped {
-		fmt.Fprintf(&out, "	{Name: %q, Group: %q, Width: %d, Height: %d, Result: %d, ResultCount: %d,\n",
-			recipe.name, recipe.group, recipe.width, recipe.height, recipe.result, recipe.resultCount)
-		out.WriteString("		Cells: []int32{")
-		for j, cell := range recipe.cells {
-			if j > 0 {
-				out.WriteString(", ")
-			}
-			fmt.Fprintf(&out, "%d", cell)
-		}
+		out.WriteString("\t{Name: ")
+		quoteScratch = strconv.AppendQuote(quoteScratch[:0], recipe.name)
+		out.Write(quoteScratch)
+		out.WriteString(", Group: ")
+		quoteScratch = strconv.AppendQuote(quoteScratch[:0], recipe.group)
+		out.Write(quoteScratch)
+		out.WriteString(", Width: ")
+		out.Write(strconv.AppendInt(num[:0], int64(recipe.width), 10))
+		out.WriteString(", Height: ")
+		out.Write(strconv.AppendInt(num[:0], int64(recipe.height), 10))
+		out.WriteString(", Result: ")
+		out.Write(strconv.AppendInt(num[:0], int64(recipe.result), 10))
+		out.WriteString(", ResultCount: ")
+		out.Write(strconv.AppendInt(num[:0], int64(recipe.resultCount), 10))
+		out.WriteString(",\n\t\tCells: []int32{")
+		r1010WriteInt32Slice(&out, num[:0], recipe.cells)
 		out.WriteString("}, Ingredients: []Ingredient{")
-		for _, ingredient := range recipe.ingredients {
-			out.WriteString("{")
-			for _, id := range ingredient {
-				fmt.Fprintf(&out, "%d, ", id)
-			}
-			out.WriteString("}, ")
-		}
+		r1010WriteIngredients(&out, num[:0], recipe.ingredients)
 		out.WriteString("}},\n")
 	}
 	out.WriteString("}\n\n")
@@ -648,15 +714,18 @@ func writeRecipes(outDir, version string, tables *recipeTables) error {
 	out.WriteString("// ShapelessRecipes 保存全部无序合成配方。\n")
 	out.WriteString("var ShapelessRecipes = []ShapelessRecipe{\n")
 	for _, recipe := range tables.shapeless {
-		fmt.Fprintf(&out, "	{Name: %q, Group: %q, Result: %d, ResultCount: %d, Ingredients: []Ingredient{",
-			recipe.name, recipe.group, recipe.result, recipe.resultCount)
-		for _, ingredient := range recipe.ingredients {
-			out.WriteString("{")
-			for _, id := range ingredient {
-				fmt.Fprintf(&out, "%d, ", id)
-			}
-			out.WriteString("}, ")
-		}
+		out.WriteString("\t{Name: ")
+		quoteScratch = strconv.AppendQuote(quoteScratch[:0], recipe.name)
+		out.Write(quoteScratch)
+		out.WriteString(", Group: ")
+		quoteScratch = strconv.AppendQuote(quoteScratch[:0], recipe.group)
+		out.Write(quoteScratch)
+		out.WriteString(", Result: ")
+		out.Write(strconv.AppendInt(num[:0], int64(recipe.result), 10))
+		out.WriteString(", ResultCount: ")
+		out.Write(strconv.AppendInt(num[:0], int64(recipe.resultCount), 10))
+		out.WriteString(", Ingredients: []Ingredient{")
+		r1010WriteIngredients(&out, num[:0], recipe.ingredients)
 		out.WriteString("}, ")
 		writeStewEffects(&out, recipe.stewEffects)
 		out.WriteString("},\n")
@@ -670,14 +739,24 @@ func writeRecipes(outDir, version string, tables *recipeTables) error {
 	out.WriteString("// CookingRecipes 保存全部烹饪配方。\n")
 	out.WriteString("var CookingRecipes = []CookingRecipe{\n")
 	for _, recipe := range tables.cooking {
-		fmt.Fprintf(&out, "	{Name: %q, Group: %q, Kind: %d, Result: %d, ResultCount: %d, Experience: %v, CookTime: %d, Ingredient: Ingredient{",
-			recipe.name, recipe.group, int32(recipe.kind), recipe.result, recipe.resultCount, recipe.experience, recipe.cookTime)
-		for i, id := range recipe.ingredient {
-			if i > 0 {
-				out.WriteString(", ")
-			}
-			fmt.Fprintf(&out, "%d", id)
-		}
+		out.WriteString("\t{Name: ")
+		quoteScratch = strconv.AppendQuote(quoteScratch[:0], recipe.name)
+		out.Write(quoteScratch)
+		out.WriteString(", Group: ")
+		quoteScratch = strconv.AppendQuote(quoteScratch[:0], recipe.group)
+		out.Write(quoteScratch)
+		out.WriteString(", Kind: ")
+		out.Write(strconv.AppendInt(num[:0], int64(recipe.kind), 10))
+		out.WriteString(", Result: ")
+		out.Write(strconv.AppendInt(num[:0], int64(recipe.result), 10))
+		out.WriteString(", ResultCount: ")
+		out.Write(strconv.AppendInt(num[:0], int64(recipe.resultCount), 10))
+		out.WriteString(", Experience: ")
+		out.Write(strconv.AppendFloat(num[:0], recipe.experience, 'g', -1, 64))
+		out.WriteString(", CookTime: ")
+		out.Write(strconv.AppendInt(num[:0], int64(recipe.cookTime), 10))
+		out.WriteString(", Ingredient: Ingredient{")
+		r1010WriteInt32Slice(&out, num[:0], recipe.ingredient)
 		out.WriteString("}, ")
 		writeStewEffects(&out, recipe.stewEffects)
 		out.WriteString("},\n")
@@ -690,13 +769,15 @@ func writeRecipes(outDir, version string, tables *recipeTables) error {
 	out.WriteString("// StonecuttingRecipes 保存全部切石机配方（按配方名排序）。\n")
 	out.WriteString("var StonecuttingRecipes = []StonecuttingRecipe{\n")
 	for _, recipe := range tables.stonecutting {
-		fmt.Fprintf(&out, "\t{Name: %q, Result: %d, ResultCount: %d, Ingredient: Ingredient{", recipe.name, recipe.result, recipe.resultCount)
-		for i, id := range recipe.ingredient {
-			if i > 0 {
-				out.WriteString(", ")
-			}
-			fmt.Fprintf(&out, "%d", id)
-		}
+		out.WriteString("\t{Name: ")
+		quoteScratch = strconv.AppendQuote(quoteScratch[:0], recipe.name)
+		out.Write(quoteScratch)
+		out.WriteString(", Result: ")
+		out.Write(strconv.AppendInt(num[:0], int64(recipe.result), 10))
+		out.WriteString(", ResultCount: ")
+		out.Write(strconv.AppendInt(num[:0], int64(recipe.resultCount), 10))
+		out.WriteString(", Ingredient: Ingredient{")
+		r1010WriteInt32Slice(&out, num[:0], recipe.ingredient)
 		out.WriteString("}},\n")
 	}
 	out.WriteString("}\n\n")
@@ -708,27 +789,19 @@ func writeRecipes(outDir, version string, tables *recipeTables) error {
 	out.WriteString("// SmithingTransformRecipes 保存全部锻造升级配方（按配方名排序）。\n")
 	out.WriteString("var SmithingTransformRecipes = []SmithingTransformRecipe{\n")
 	for _, recipe := range tables.smithing {
-		fmt.Fprintf(&out, "\t{Name: %q, Result: %d, ResultCount: %d, Template: Ingredient{", recipe.name, recipe.result, recipe.resultCount)
-		for i, id := range recipe.template {
-			if i > 0 {
-				out.WriteString(", ")
-			}
-			fmt.Fprintf(&out, "%d", id)
-		}
+		out.WriteString("\t{Name: ")
+		quoteScratch = strconv.AppendQuote(quoteScratch[:0], recipe.name)
+		out.Write(quoteScratch)
+		out.WriteString(", Result: ")
+		out.Write(strconv.AppendInt(num[:0], int64(recipe.result), 10))
+		out.WriteString(", ResultCount: ")
+		out.Write(strconv.AppendInt(num[:0], int64(recipe.resultCount), 10))
+		out.WriteString(", Template: Ingredient{")
+		r1010WriteInt32Slice(&out, num[:0], recipe.template)
 		out.WriteString("}, Base: Ingredient{")
-		for i, id := range recipe.base {
-			if i > 0 {
-				out.WriteString(", ")
-			}
-			fmt.Fprintf(&out, "%d", id)
-		}
+		r1010WriteInt32Slice(&out, num[:0], recipe.base)
 		out.WriteString("}, Addition: Ingredient{")
-		for i, id := range recipe.addition {
-			if i > 0 {
-				out.WriteString(", ")
-			}
-			fmt.Fprintf(&out, "%d", id)
-		}
+		r1010WriteInt32Slice(&out, num[:0], recipe.addition)
 		out.WriteString("}},\n")
 	}
 	out.WriteString("}\n\n")
@@ -742,27 +815,18 @@ func writeRecipes(outDir, version string, tables *recipeTables) error {
 	out.WriteString("// SmithingTrimRecipes 保存全部锻造纹饰配方（按配方名排序）。\n")
 	out.WriteString("var SmithingTrimRecipes = []SmithingTrimRecipe{\n")
 	for _, recipe := range tables.smithingTrim {
-		fmt.Fprintf(&out, "\t{Name: %q, Pattern: %q, Template: Ingredient{", recipe.name, recipe.pattern)
-		for i, id := range recipe.template {
-			if i > 0 {
-				out.WriteString(", ")
-			}
-			fmt.Fprintf(&out, "%d", id)
-		}
+		out.WriteString("\t{Name: ")
+		quoteScratch = strconv.AppendQuote(quoteScratch[:0], recipe.name)
+		out.Write(quoteScratch)
+		out.WriteString(", Pattern: ")
+		quoteScratch = strconv.AppendQuote(quoteScratch[:0], recipe.pattern)
+		out.Write(quoteScratch)
+		out.WriteString(", Template: Ingredient{")
+		r1010WriteInt32Slice(&out, num[:0], recipe.template)
 		out.WriteString("}, Base: Ingredient{")
-		for i, id := range recipe.base {
-			if i > 0 {
-				out.WriteString(", ")
-			}
-			fmt.Fprintf(&out, "%d", id)
-		}
+		r1010WriteInt32Slice(&out, num[:0], recipe.base)
 		out.WriteString("}, Addition: Ingredient{")
-		for i, id := range recipe.addition {
-			if i > 0 {
-				out.WriteString(", ")
-			}
-			fmt.Fprintf(&out, "%d", id)
-		}
+		r1010WriteInt32Slice(&out, num[:0], recipe.addition)
 		out.WriteString("}},\n")
 	}
 	out.WriteString("}\n")

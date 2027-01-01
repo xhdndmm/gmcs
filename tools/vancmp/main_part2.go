@@ -41,12 +41,140 @@ func (r *nbtReader) str() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := r.need(int(length)); err != nil {
+	n := int(length)
+	if n < 0 {
+		return "", fmt.Errorf("negative NBT string length %d", n)
+	}
+	if err := r.need(n); err != nil {
 		return "", err
 	}
-	value := string(r.data[r.pos : r.pos+int(length)])
-	r.pos += int(length)
-	return value, nil
+	raw := r.data[r.pos : r.pos+n]
+	r.pos += n
+	if n == 0 {
+		return "", nil
+	}
+	if r.intern != nil {
+		if cached, ok := r.intern[string(raw)]; ok {
+			return cached, nil
+		}
+		value := string(raw)
+		r.intern[value] = value
+		return value, nil
+	}
+	return string(raw), nil
+}
+
+func (r *nbtReader) skipStr() error {
+	length, err := r.i16()
+	if err != nil {
+		return err
+	}
+	n := int(length)
+	if n < 0 {
+		return fmt.Errorf("negative NBT string length %d", n)
+	}
+	if err := r.need(n); err != nil {
+		return err
+	}
+	r.pos += n
+	return nil
+}
+
+// skipPayload 跳过任意 NBT 负载，不分配标签树或字符串。
+func (r *nbtReader) skipPayload(kind byte) error {
+	switch kind {
+	case tagByte:
+		if err := r.need(1); err != nil {
+			return err
+		}
+		r.pos++
+		return nil
+	case tagShort:
+		if err := r.need(2); err != nil {
+			return err
+		}
+		r.pos += 2
+		return nil
+	case tagInt, tagFloat:
+		if err := r.need(4); err != nil {
+			return err
+		}
+		r.pos += 4
+		return nil
+	case tagLong, tagDouble:
+		if err := r.need(8); err != nil {
+			return err
+		}
+		r.pos += 8
+		return nil
+	case tagString:
+		return r.skipStr()
+	case tagByteArr:
+		length, err := r.i32()
+		if err != nil {
+			return err
+		}
+		if err := r.need(int(length)); err != nil {
+			return err
+		}
+		r.pos += int(length)
+		return nil
+	case tagIntArr:
+		length, err := r.i32()
+		if err != nil {
+			return err
+		}
+		n := int(length) * 4
+		if err := r.need(n); err != nil {
+			return err
+		}
+		r.pos += n
+		return nil
+	case tagLongArr:
+		length, err := r.i32()
+		if err != nil {
+			return err
+		}
+		n := int(length) * 8
+		if err := r.need(n); err != nil {
+			return err
+		}
+		r.pos += n
+		return nil
+	case tagList:
+		elementKind, err := r.u8()
+		if err != nil {
+			return err
+		}
+		length, err := r.i32()
+		if err != nil {
+			return err
+		}
+		for i := int32(0); i < length; i++ {
+			if err := r.skipPayload(elementKind); err != nil {
+				return err
+			}
+		}
+		return nil
+	case tagCompound:
+		for {
+			childKind, err := r.u8()
+			if err != nil {
+				return err
+			}
+			if childKind == tagEnd {
+				return nil
+			}
+			if err := r.skipStr(); err != nil {
+				return err
+			}
+			if err := r.skipPayload(childKind); err != nil {
+				return err
+			}
+		}
+	default:
+		return fmt.Errorf("未知 NBT 类型 %d", kind)
+	}
 }
 
 func (r *nbtReader) payload(kind byte) (tag, error) {
@@ -87,28 +215,34 @@ func (r *nbtReader) payload(kind byte) (tag, error) {
 		if err != nil {
 			return tag{}, err
 		}
-		if err := r.need(int(length) * 4); err != nil {
+		n := int(length)
+		if err := r.need(n * 4); err != nil {
 			return tag{}, err
 		}
-		values := make([]int64, length)
+		values := make([]int64, n)
+		src := r.data[r.pos : r.pos+n*4]
 		for i := range values {
-			values[i] = int64(int32(binary.BigEndian.Uint32(r.data[r.pos+i*4:])))
+			values[i] = int64(int32(binary.BigEndian.Uint32(src)))
+			src = src[4:]
 		}
-		r.pos += int(length) * 4
+		r.pos += n * 4
 		return tag{kind: kind, lngs: values}, nil
 	case tagLongArr:
 		length, err := r.i32()
 		if err != nil {
 			return tag{}, err
 		}
-		if err := r.need(int(length) * 8); err != nil {
+		n := int(length)
+		if err := r.need(n * 8); err != nil {
 			return tag{}, err
 		}
-		values := make([]int64, length)
+		values := make([]int64, n)
+		src := r.data[r.pos : r.pos+n*8]
 		for i := range values {
-			values[i] = int64(binary.BigEndian.Uint64(r.data[r.pos+i*8:]))
+			values[i] = int64(binary.BigEndian.Uint64(src))
+			src = src[8:]
 		}
-		r.pos += int(length) * 8
+		r.pos += n * 8
 		return tag{kind: kind, lngs: values}, nil
 	case tagList:
 		elementKind, err := r.u8()
@@ -119,17 +253,20 @@ func (r *nbtReader) payload(kind byte) (tag, error) {
 		if err != nil {
 			return tag{}, err
 		}
-		items := make([]tag, 0, length)
+		if length <= 0 {
+			return tag{kind: kind}, nil
+		}
+		items := make([]tag, length)
 		for i := int32(0); i < length; i++ {
 			item, err := r.payload(elementKind)
 			if err != nil {
 				return tag{}, err
 			}
-			items = append(items, item)
+			items[i] = item
 		}
 		return tag{kind: kind, list: items}, nil
 	case tagCompound:
-		compound := map[string]tag{}
+		compound := make(map[string]tag, 8)
 		for {
 			childKind, err := r.u8()
 			if err != nil {
@@ -156,7 +293,21 @@ func (r *nbtReader) payload(kind byte) (tag, error) {
 
 // decodeChunk 从区块 NBT 解出全部方块名（y 从 minY 到 minY+height，z、x 依次）。
 func decodeChunk(payload []byte, minY, height int, leafDistances []byte) ([]string, string, error) {
-	reader := &nbtReader{data: payload}
+	return decodeChunkWithIntern(payload, minY, height, leafDistances, make(map[string]string, 128))
+}
+
+func fillAir(names []string) {
+	if len(names) == 0 {
+		return
+	}
+	names[0] = "minecraft:air"
+	for filled := 1; filled < len(names); filled *= 2 {
+		copy(names[filled:], names[:filled])
+	}
+}
+
+func decodeChunkWithIntern(payload []byte, minY, height int, leafDistances []byte, intern map[string]string) ([]string, string, error) {
+	reader := nbtReader{data: payload, intern: intern}
 	kind, err := reader.u8()
 	if err != nil {
 		return nil, "", err
@@ -164,7 +315,7 @@ func decodeChunk(payload []byte, minY, height int, leafDistances []byte) ([]stri
 	if kind != tagCompound {
 		return nil, "", fmt.Errorf("根标签不是 compound")
 	}
-	if _, err := reader.str(); err != nil { // 根名
+	if err := reader.skipStr(); err != nil { // 根名
 		return nil, "", err
 	}
 	root, err := reader.payload(tagCompound)
@@ -217,9 +368,9 @@ func decodeChunk(payload []byte, minY, height int, leafDistances []byte) ([]stri
 	}
 	// minY/height 由维度决定：主世界 -64/384，下界 0/256，末地 0/256。
 	names := make([]string, height*256)
-	for i := range names {
-		names[i] = "minecraft:air"
-	}
+	fillAir(names)
+	var palette []string
+	var paletteDistances []byte
 	for _, section := range sections.list {
 		if section.kind != tagCompound {
 			continue
@@ -237,39 +388,58 @@ func decodeChunk(payload []byte, minY, height int, leafDistances []byte) ([]stri
 		if !ok || paletteTag.kind != tagList {
 			continue
 		}
-		palette := make([]string, 0, len(paletteTag.list))
-		var paletteDistances []byte
+		palLen := len(paletteTag.list)
+		if palLen == 0 {
+			continue
+		}
+		if cap(palette) < palLen {
+			palette = make([]string, palLen)
+		} else {
+			palette = palette[:palLen]
+		}
 		if leafDistances != nil {
-			paletteDistances = make([]byte, len(paletteTag.list))
+			if cap(paletteDistances) < palLen {
+				paletteDistances = make([]byte, palLen)
+			} else {
+				paletteDistances = paletteDistances[:palLen]
+				clear(paletteDistances)
+			}
 		}
 		for i, entry := range paletteTag.list {
 			name := "minecraft:air"
 			if value, ok := entry.comp["Name"]; ok {
 				name = value.str
 			}
-			palette = append(palette, name)
+			palette[i] = name
 			if leafDistances != nil && strings.HasSuffix(name, "_leaves") {
 				paletteDistances[i] = leafDistanceValue(entry.comp["Properties"].comp["distance"].str)
 			}
-		}
-		if len(palette) == 0 {
-			continue
 		}
 		base := (sectionY*16 - minY) * 256
 		if base < 0 || base+4096 > len(names) {
 			continue
 		}
-		if len(palette) == 1 {
-			for i := 0; i < 4096; i++ {
-				names[base+i] = palette[0]
-				if leafDistances != nil {
-					leafDistances[base+i] = paletteDistances[0]
+		dst := names[base : base+4096]
+		if palLen == 1 {
+			p0 := palette[0]
+			if leafDistances != nil {
+				d0 := paletteDistances[0]
+				dstDist := leafDistances[base : base+4096]
+				for i := range dst {
+					dst[i] = p0
+					dstDist[i] = d0
+				}
+			} else {
+				if p0 != "minecraft:air" {
+					for i := range dst {
+						dst[i] = p0
+					}
 				}
 			}
 			continue
 		}
 		bits := 4
-		for (1 << bits) < len(palette) {
+		for (1 << bits) < palLen {
 			bits++
 		}
 		dataTag, ok := states.comp["data"]
@@ -278,17 +448,39 @@ func decodeChunk(payload []byte, minY, height int, leafDistances []byte) ([]stri
 		}
 		perLong := 64 / bits
 		mask := uint64(1)<<bits - 1
-		for i := 0; i < 4096; i++ {
-			word := int(i / perLong)
-			if word >= len(dataTag.lngs) {
-				break
+		shiftBits := uint(bits)
+		lngs := dataTag.lngs
+		idx := 0
+		if leafDistances != nil {
+			dstDist := leafDistances[base : base+4096]
+			for _, w := range lngs {
+				v := uint64(w)
+				for j := 0; j < perLong && idx < 4096; j++ {
+					pi := int(v & mask)
+					v >>= shiftBits
+					if pi < palLen {
+						dst[idx] = palette[pi]
+						dstDist[idx] = paletteDistances[pi]
+					}
+					idx++
+				}
+				if idx >= 4096 {
+					break
+				}
 			}
-			shift := uint(i%perLong) * uint(bits)
-			value := (uint64(dataTag.lngs[word]) >> shift) & mask
-			if int(value) < len(palette) {
-				names[base+i] = palette[value]
-				if leafDistances != nil {
-					leafDistances[base+i] = paletteDistances[value]
+		} else {
+			for _, w := range lngs {
+				v := uint64(w)
+				for j := 0; j < perLong && idx < 4096; j++ {
+					pi := int(v & mask)
+					v >>= shiftBits
+					if pi < palLen {
+						dst[idx] = palette[pi]
+					}
+					idx++
+				}
+				if idx >= 4096 {
+					break
 				}
 			}
 		}

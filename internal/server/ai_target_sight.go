@@ -21,6 +21,10 @@ func aiTargetSightSegmentClear(w *world.World, fromX, fromY, fromZ, toX, toY, to
 	}
 	x, y, z := int(math.Floor(fromX)), int(math.Floor(fromY)), int(math.Floor(fromZ))
 	endX, endY, endZ := int(math.Floor(toX)), int(math.Floor(toY)), int(math.Floor(toZ))
+	if x == endX && y == endY && z == endZ &&
+		toX != float64(endX) && toY != float64(endY) && toZ != float64(endZ) {
+		return true
+	}
 	dirX, tMaxX, tDeltaX := aiTargetSightAxis(toX-fromX, fromX, x)
 	dirY, tMaxY, tDeltaY := aiTargetSightAxis(toY-fromY, fromY, y)
 	dirZ, tMaxZ, tDeltaZ := aiTargetSightAxis(toZ-fromZ, fromZ, z)

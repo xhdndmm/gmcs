@@ -88,11 +88,12 @@ func report(results []clientResult, elapsed time.Duration, requested int) {
 		attacks  int64
 		chats    int64
 		commands int64
-		joins    []time.Duration
-		byID     = make(map[int32]int64)
-		bytesID  = make(map[int32]int64)
+		joins    = make([]time.Duration, 0, len(results))
+		byID     = make(map[int32]int64, 16)
+		bytesID  = make(map[int32]int64, 16)
 	)
-	for _, r := range results {
+	for i := range results {
+		r := &results[i]
 		packets += r.packets
 		bytes += r.bytes
 		deaths += r.deaths
@@ -100,6 +101,12 @@ func report(results []clientResult, elapsed time.Duration, requested int) {
 		attacks += r.attacks
 		chats += r.chats
 		commands += r.commands
+		for id, count := range r.packetsByID {
+			if count > 0 {
+				byID[int32(id)] += count
+				bytesID[int32(id)] += r.bytesByIDFast[id]
+			}
+		}
 		for id, count := range r.byID {
 			byID[id] += count
 		}

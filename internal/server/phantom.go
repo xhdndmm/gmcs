@@ -18,6 +18,9 @@ func (s *Server) tickPhantomSpawns(players []*session) {
 	if !s.isNight() {
 		return
 	}
+	if len(players) == 0 {
+		return
+	}
 	if _, ok := s.mobTypeIDs[mobPhantom]; !ok {
 		return
 	}

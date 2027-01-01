@@ -7,10 +7,106 @@ package server
 import (
 	"fmt"
 	"net/url"
+	"sync"
 
 	"gmcs/internal/config"
 	"gmcs/internal/protocol"
 )
+
+const r1006ServerLinksCacheCap = 32
+
+type r1006ServerLinksCacheEntry struct {
+	hash   uint64
+	links  []protocol.ServerLink
+	packet []byte
+}
+
+var (
+	r1006ServerLinksCacheMu   sync.RWMutex
+	r1006ServerLinksCache     []r1006ServerLinksCacheEntry
+	r1006ServerLinksCacheNext int
+)
+
+func r1006HashServerLinks(links []protocol.ServerLink) uint64 {
+	const (
+		offset64 = 14695981039346656037
+		prime64  = 1099511628211
+	)
+	h := uint64(offset64)
+	mixByte := func(b byte) {
+		h ^= uint64(b)
+		h *= prime64
+	}
+	mixString := func(s string) {
+		for i := 0; i < len(s); i++ {
+			mixByte(s[i])
+		}
+		mixByte(0xff)
+	}
+	for i := range links {
+		t := uint32(links[i].KnownType)
+		mixByte(byte(t))
+		mixByte(byte(t >> 8))
+		mixByte(byte(t >> 16))
+		mixByte(byte(t >> 24))
+		mixString(links[i].Label)
+		mixString(links[i].URL)
+	}
+	return h
+}
+
+func r1006EqualServerLinks(a, b []protocol.ServerLink) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func r1006CachedServerLinksPacket(links []protocol.ServerLink) []byte {
+	h := r1006HashServerLinks(links)
+	r1006ServerLinksCacheMu.RLock()
+	for i := range r1006ServerLinksCache {
+		e := &r1006ServerLinksCache[i]
+		if e.hash == h && r1006EqualServerLinks(e.links, links) {
+			pkt := e.packet
+			r1006ServerLinksCacheMu.RUnlock()
+			return pkt
+		}
+	}
+	r1006ServerLinksCacheMu.RUnlock()
+
+	pkt := protocol.EncodeServerLinks(links)
+	linksCopy := make([]protocol.ServerLink, len(links))
+	copy(linksCopy, links)
+
+	r1006ServerLinksCacheMu.Lock()
+	for i := range r1006ServerLinksCache {
+		e := &r1006ServerLinksCache[i]
+		if e.hash == h && r1006EqualServerLinks(e.links, linksCopy) {
+			existing := e.packet
+			r1006ServerLinksCacheMu.Unlock()
+			return existing
+		}
+	}
+	entry := r1006ServerLinksCacheEntry{
+		hash:   h,
+		links:  linksCopy,
+		packet: pkt,
+	}
+	if len(r1006ServerLinksCache) < r1006ServerLinksCacheCap {
+		r1006ServerLinksCache = append(r1006ServerLinksCache, entry)
+	} else {
+		r1006ServerLinksCache[r1006ServerLinksCacheNext] = entry
+		r1006ServerLinksCacheNext = (r1006ServerLinksCacheNext + 1) % r1006ServerLinksCacheCap
+	}
+	r1006ServerLinksCacheMu.Unlock()
+	return pkt
+}
 
 // serverLinkTypeIDs 把配置名映射到原版 ServerLinks.KnownLinkType 的 id。
 // 名称与反编译枚举一致（小写）；客户端据此显示本地化名称。
@@ -81,7 +177,7 @@ func (s *Server) serverLinksPacket() []byte {
 	if s == nil || len(s.serverLinks) == 0 {
 		return nil
 	}
-	return protocol.EncodeServerLinks(s.serverLinks)
+	return r1006CachedServerLinksPacket(s.serverLinks)
 }
 
 // sendServerLinks 向玩家发送 Play 阶段的 Server Links 包。配置阶段由

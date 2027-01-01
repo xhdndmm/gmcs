@@ -32,7 +32,6 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"io"
 	"os"
 	"path"
 	"sort"
@@ -109,21 +108,21 @@ func main() {
 	result := bundle{
 		Version:            *version,
 		Source:             path.Base(*jarPath),
-		NoiseSettings:      map[string]json.RawMessage{},
-		Functions:          map[string]json.RawMessage{},
-		Noises:             map[string]json.RawMessage{},
-		BiomeSources:       map[string]json.RawMessage{},
-		ConfiguredCarvers:  map[string]json.RawMessage{},
-		BiomeCarvers:       map[string]json.RawMessage{},
-		ConfiguredFeatures: map[string]json.RawMessage{},
-		PlacedFeatures:     map[string]json.RawMessage{},
-		BiomeFeatures:      map[string]json.RawMessage{},
-		DimensionTypes:     map[string]json.RawMessage{},
-		Biomes:             map[string]json.RawMessage{},
+		NoiseSettings:      make(map[string]json.RawMessage, 4),
+		Functions:          make(map[string]json.RawMessage, 64),
+		Noises:             make(map[string]json.RawMessage, 64),
+		BiomeSources:       make(map[string]json.RawMessage, 4),
+		ConfiguredCarvers:  make(map[string]json.RawMessage, 8),
+		BiomeCarvers:       make(map[string]json.RawMessage, 64),
+		ConfiguredFeatures: make(map[string]json.RawMessage, 128),
+		PlacedFeatures:     make(map[string]json.RawMessage, 128),
+		BiomeFeatures:      make(map[string]json.RawMessage, 64),
+		DimensionTypes:     make(map[string]json.RawMessage, 4),
+		Biomes:             make(map[string]json.RawMessage, 64),
 	}
 	if result.Version == "" {
 		if file, ok := files[dataPrefix+"version.json"]; ok {
-			if raw, err := readFile(file); err == nil {
+			if raw, err := readFile(file, nil); err == nil {
 				var meta struct {
 					Name string `json:"name"`
 				}
@@ -134,21 +133,36 @@ func main() {
 		}
 	}
 
-	collect := func(dir string, keep func(key string) bool, dst map[string]json.RawMessage) error {
-		prefix := dataPrefix + "worldgen/" + dir + "/"
-		names := make([]string, 0, 32)
-		for name := range files {
-			if strings.HasPrefix(name, prefix) && strings.HasSuffix(name, ".json") {
-				names = append(names, name)
-			}
+	// Sort jar entry names once so collect() scans only matching prefixes without re-iterating the full map.
+	worldgenPrefix := dataPrefix + "worldgen/"
+	dimensionPrefix := dataPrefix + "dimension_type/"
+	dirFiles := make(map[string][]string, 16)
+	var dimensionEntries []string
+	for name := range files {
+		if !strings.HasSuffix(name, ".json") {
+			continue
 		}
+		if strings.HasPrefix(name, worldgenPrefix) {
+			rest := name[len(worldgenPrefix):]
+			if dir, _, ok := strings.Cut(rest, "/"); ok {
+				dirFiles[dir] = append(dirFiles[dir], name)
+			}
+		} else if strings.HasPrefix(name, dimensionPrefix) {
+			dimensionEntries = append(dimensionEntries, name)
+		}
+	}
+
+	var readBuf bytes.Buffer
+	collect := func(dir string, keep func(key string) bool, dst map[string]json.RawMessage) error {
+		prefix := worldgenPrefix + dir + "/"
+		names := dirFiles[dir]
 		sort.Strings(names)
 		for _, name := range names {
 			key := "minecraft:" + strings.TrimSuffix(strings.TrimPrefix(name, prefix), ".json")
 			if keep != nil && !keep(key) {
 				continue
 			}
-			raw, err := readFile(files[name])
+			raw, err := readFile(files[name], &readBuf)
 			if err != nil {
 				return fmt.Errorf("%s: %w", name, err)
 			}
@@ -195,16 +209,13 @@ func main() {
 	}
 	// dimension_type 不在 worldgen/ 目录下；只保留三个维度，供刷怪亮度与
 	// 维度光照属性使用。
-	dimensionPrefix := dataPrefix + "dimension_type/"
-	for name, file := range files {
-		if !strings.HasPrefix(name, dimensionPrefix) || !strings.HasSuffix(name, ".json") {
-			continue
-		}
+	sort.Strings(dimensionEntries)
+	for _, name := range dimensionEntries {
 		key := "minecraft:" + strings.TrimSuffix(strings.TrimPrefix(name, dimensionPrefix), ".json")
 		if key != "minecraft:overworld" && key != "minecraft:the_nether" && key != "minecraft:the_end" {
 			continue
 		}
-		raw, err := readFile(file)
+		raw, err := readFile(files[name], &readBuf)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "提取 dimension_type %s 失败: %v\n", key, err)
 			os.Exit(1)
@@ -240,19 +251,20 @@ func main() {
 		os.Exit(1)
 	}
 	// 群系只保留气候字段：完整群系 JSON 含特征列表/生成设置，体积大且与地形无关。
-	biomeData := map[string]json.RawMessage{}
+	biomeData := make(map[string]json.RawMessage, len(dirFiles["biome"]))
 	if err := collect("biome", nil, biomeData); err != nil {
 		fmt.Fprintf(os.Stderr, "提取群系失败: %v\n", err)
 		os.Exit(1)
 	}
 	climateKeys := []string{"temperature", "downfall", "has_precipitation", "temperature_modifier"}
+	trimmed := make(map[string]json.RawMessage, len(climateKeys))
 	for name, raw := range biomeData {
 		var full map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &full); err != nil {
 			fmt.Fprintf(os.Stderr, "解析群系 %s 失败: %v\n", name, err)
 			os.Exit(1)
 		}
-		trimmed := map[string]json.RawMessage{}
+		clear(trimmed)
 		for _, key := range climateKeys {
 			if value, ok := full[key]; ok {
 				trimmed[key] = value
@@ -284,6 +296,7 @@ func main() {
 		os.Exit(1)
 	}
 	var buf bytes.Buffer
+	buf.Grow(len(payload)/4 + 1024)
 	writer, err := gzip.NewWriterLevel(&buf, gzip.BestCompression)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "初始化 gzip 失败: %v\n", err)
@@ -306,21 +319,40 @@ func main() {
 		len(payload), buf.Len())
 }
 
-// readFile 读取 zip 条目内容。
-func readFile(file *zip.File) ([]byte, error) {
+// readFile 读取 zip 条目内容（可选复用 buf）。
+func readFile(file *zip.File, buf *bytes.Buffer) ([]byte, error) {
 	reader, err := file.Open()
 	if err != nil {
 		return nil, err
 	}
 	defer reader.Close()
-	return io.ReadAll(reader)
+	if buf == nil {
+		var tmp bytes.Buffer
+		if file.UncompressedSize64 > 0 && file.UncompressedSize64 <= 64<<20 {
+			tmp.Grow(int(file.UncompressedSize64))
+		}
+		if _, err := tmp.ReadFrom(reader); err != nil {
+			return nil, err
+		}
+		return tmp.Bytes(), nil
+	}
+	buf.Reset()
+	if file.UncompressedSize64 > 0 && file.UncompressedSize64 <= 64<<20 {
+		buf.Grow(int(file.UncompressedSize64))
+	}
+	if _, err := buf.ReadFrom(reader); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
 
 func extractCarverReplaceables(files map[string]*zip.File, dataPrefix string, rootTag string) ([]string, error) {
 	base := strings.TrimSuffix(dataPrefix, "minecraft/")
-	pending := []string{rootTag}
-	seenTags := make(map[string]bool)
-	blocks := make(map[string]bool)
+	pending := make([]string, 1, 8)
+	pending[0] = rootTag
+	seenTags := make(map[string]bool, 8)
+	blocks := make(map[string]bool, 64)
+	var readBuf bytes.Buffer
 	for len(pending) > 0 {
 		tagName := pending[len(pending)-1]
 		pending = pending[:len(pending)-1]
@@ -337,7 +369,7 @@ func extractCarverReplaceables(files map[string]*zip.File, dataPrefix string, ro
 		if !ok {
 			return nil, fmt.Errorf("缺少标签文件 %s", fileName)
 		}
-		payload, err := readFile(file)
+		payload, err := readFile(file, &readBuf)
 		if err != nil {
 			return nil, fmt.Errorf("读取 %s 失败：%w", fileName, err)
 		}

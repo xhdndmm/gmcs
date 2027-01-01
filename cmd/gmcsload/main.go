@@ -39,7 +39,6 @@ import (
 	"os"
 	"os/signal"
 	"strings"
-	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -121,7 +120,6 @@ func main() {
 	defer cancel()
 
 	results := make([]clientResult, *players)
-	var started int64
 	done := make(chan int, *players)
 	start := time.Now()
 
@@ -154,7 +152,6 @@ func main() {
 			verbose:         *verbose,
 		}
 		go func(index int, cfg clientConfig) {
-			atomic.AddInt64(&started, 1)
 			results[index] = runClient(ctx, cfg)
 			done <- index
 		}(i, cfg)
@@ -199,21 +196,43 @@ type clientConfig struct {
 	verbose         bool
 }
 
+// fastPacketIDLimit 是使用定长数组统计包计数与字节数的 ID 上限（覆盖常见 Play 包）。
+const fastPacketIDLimit = 256
+
 // clientResult 是单个压测客户端的观测结果。
 type clientResult struct {
-	name       string
-	joinTime   time.Duration // 从连接建立到收到首个 Play 包
-	packets    int64
-	bytes      int64
-	byID       map[int32]int64
-	bytesByID  map[int32]int64
-	disconnect string
-	err        error
-	deaths     int64
-	respawns   int64
-	attacks    int64
-	chats      int64
-	commands   int64
+	name          string
+	joinTime      time.Duration // 从连接建立到收到首个 Play 包
+	packets       int64
+	bytes         int64
+	packetsByID   [fastPacketIDLimit]int64
+	bytesByIDFast [fastPacketIDLimit]int64
+	byID          map[int32]int64
+	bytesByID     map[int32]int64
+	disconnect    string
+	err           error
+	deaths        int64
+	respawns      int64
+	attacks       int64
+	chats         int64
+	commands      int64
+}
+
+func (r *clientResult) recordPacket(id int32, size int) {
+	n := int64(size)
+	r.packets++
+	r.bytes += n
+	if uint32(id) < fastPacketIDLimit {
+		r.packetsByID[id]++
+		r.bytesByIDFast[id] += n
+		return
+	}
+	if r.byID == nil {
+		r.byID = make(map[int32]int64, 8)
+		r.bytesByID = make(map[int32]int64, 8)
+	}
+	r.byID[id]++
+	r.bytesByID[id] += n
 }
 
 // trackedEntity 是模拟客户端通过 Add Entity 包观察到的实体。
@@ -225,21 +244,25 @@ type trackedEntity struct {
 // clientRuntime 保存一次连接内需要跨数据包维护的状态。
 // 只由该客户端的 goroutine 访问。
 type clientRuntime struct {
-	entityID    int32
-	health      float32
-	dead        bool
-	respawned   bool
-	entities    map[int32]trackedEntity
-	lastInput   uint8
-	haveInput   bool
-	lastTick    time.Time
-	lastRotate  time.Time
-	lastJump    time.Time
-	lastSwing   time.Time
-	lastAttack  time.Time
-	lastChat    time.Time
-	lastCommand time.Time
-	result      *clientResult
+	entityID       int32
+	health         float32
+	dead           bool
+	respawned      bool
+	entities       map[int32]trackedEntity
+	lastInput      uint8
+	haveInput      bool
+	lastTick       time.Time
+	lastRotate     time.Time
+	lastJump       time.Time
+	lastSwing      time.Time
+	lastAttack     time.Time
+	lastChat       time.Time
+	lastCommand    time.Time
+	txBuf          []byte
+	removeIDs      []int32
+	trimmedCommand string
+	commandReady   bool
+	result         *clientResult
 }
 
 // readTimeout 是单次读取的限制（每次读取前重置）。
@@ -251,9 +274,7 @@ const corePackVersion = "1.21.11"
 // runClient 完整运行一个模拟客户端直到 ctx 结束（或被服务器断开）。
 func runClient(ctx context.Context, cfg clientConfig) clientResult {
 	result := clientResult{
-		name:      cfg.name,
-		byID:      make(map[int32]int64),
-		bytesByID: make(map[int32]int64),
+		name: cfg.name,
 	}
 	connectStart := time.Now()
 	phase := "连接"
@@ -271,22 +292,26 @@ func runClient(ctx context.Context, cfg clientConfig) clientResult {
 	}
 	defer conn.Close()
 
+	txBuf := make([]byte, 0, 128)
+
 	// 握手（next state = 2 登录）。
-	handshake := protocol.AppendVarInt(nil, 0)
+	handshake := protocol.AppendVarInt(txBuf[:0], 0)
 	handshake = protocol.AppendVarInt(handshake, cfg.protocolVersion)
 	handshake = appendString(handshake, "gmcsload")
 	handshake = append(handshake, 0x63, 0xDD)
 	handshake = protocol.AppendVarInt(handshake, 2)
+	txBuf = handshake
 	if err := protocol.WritePacket(conn, handshake); err != nil {
 		result.err = err
 		return result
 	}
 
 	// Login Start（离线模式：UUID 由用户名推导）。
-	login := protocol.AppendVarInt(nil, 0)
+	login := protocol.AppendVarInt(txBuf[:0], 0)
 	login = appendString(login, cfg.name)
 	uuid := protocol.OfflineUUID(cfg.name)
 	login = append(login, uuid[:]...)
+	txBuf = login
 	if err := protocol.WritePacket(conn, login); err != nil {
 		result.err = err
 		return result
@@ -316,8 +341,8 @@ func runClient(ctx context.Context, cfg clientConfig) clientResult {
 		result.err = err
 		return result
 	}
-	if err := protocol.WritePacketWithCompression(conn,
-		protocol.AppendVarInt(nil, 0x03), threshold); err != nil {
+	txBuf = protocol.AppendVarInt(txBuf[:0], 0x03)
+	if err := protocol.WritePacketWithCompression(conn, txBuf, threshold); err != nil {
 		result.err = err
 		return result
 	}
@@ -340,19 +365,20 @@ func runClient(ctx context.Context, cfg clientConfig) clientResult {
 		case protocol.ConfigPacketIDKnownPacks:
 			// 服务器询问客户端已有的数据包：回复原版 core 包（与真实客户端一致，
 			// 否则服务器不会下发注册表数据）。
-			known := protocol.AppendVarInt(nil, protocol.ConfigServerboundPacketIDKnownPacks)
+			known := protocol.AppendVarInt(txBuf[:0], protocol.ConfigServerboundPacketIDKnownPacks)
 			known = protocol.AppendVarInt(known, 1)
 			known = appendString(known, "minecraft")
 			known = appendString(known, "core")
 			known = appendString(known, corePackVersion)
+			txBuf = known
 			if err := protocol.WritePacketWithCompression(conn, known, threshold); err != nil {
 				result.err = err
 				return result
 			}
 		case protocol.ConfigPacketIDFinishConfiguration:
 			phase = "确认配置完成"
-			if err := protocol.WritePacketWithCompression(conn,
-				protocol.AppendVarInt(nil, protocol.ConfigPacketIDFinishConfiguration), threshold); err != nil {
+			txBuf = protocol.AppendVarInt(txBuf[:0], protocol.ConfigPacketIDFinishConfiguration)
+			if err := protocol.WritePacketWithCompression(conn, txBuf, threshold); err != nil {
 				result.err = err
 				return result
 			}
@@ -364,7 +390,13 @@ func runClient(ctx context.Context, cfg clientConfig) clientResult {
 	phase = "Play 阶段"
 	move := newMovementState(cfg.randomMove, cfg.moveRadius, cfg.randomTurn, cfg.moveSeed)
 	move.seedDirection(cfg.startAngle)
-	sim := &clientRuntime{entities: make(map[int32]trackedEntity), result: &result}
+	sim := &clientRuntime{
+		entities:       make(map[int32]trackedEntity, 32),
+		txBuf:          txBuf,
+		trimmedCommand: strings.TrimPrefix(strings.TrimSpace(cfg.commandText), "/"),
+		commandReady:   true,
+		result:         &result,
+	}
 	for {
 		if ctx.Err() != nil {
 			return result
@@ -404,20 +436,18 @@ func runClient(ctx context.Context, cfg clientConfig) clientResult {
 			result.err = err
 			return result
 		}
-		result.packets++
-		result.bytes += int64(len(packet))
 		packetID, offset, err := protocol.DecodeVarInt(packet)
 		if err != nil {
 			result.err = err
 			return result
 		}
-		result.byID[packetID]++
-		result.bytesByID[packetID] += int64(len(packet))
+		result.recordPacket(packetID, len(packet))
 		switch packetID {
 		case protocol.PlayPacketIDKeepAlive:
 			// 原样回复 Keep Alive。
-			reply := protocol.AppendVarInt(nil, protocol.PlayServerboundPacketIDKeepAlive)
+			reply := protocol.AppendVarInt(sim.txBuf[:0], protocol.PlayServerboundPacketIDKeepAlive)
 			reply = append(reply, packet[offset:]...)
+			sim.txBuf = reply
 			if err := protocol.WritePacketWithCompression(conn, reply, threshold); err != nil {
 				result.err = err
 				return result
@@ -448,16 +478,18 @@ func runClient(ctx context.Context, cfg clientConfig) clientResult {
 					move.yaw, move.pitch = yaw, pitch
 				}
 			}
-			confirm := protocol.AppendVarInt(nil, protocol.PlayServerboundPacketIDConfirmTeleportation)
+			confirm := protocol.AppendVarInt(sim.txBuf[:0], protocol.PlayServerboundPacketIDConfirmTeleportation)
 			confirm = protocol.AppendVarInt(confirm, teleportID)
+			sim.txBuf = confirm
 			if err := protocol.WritePacketWithCompression(conn, confirm, threshold); err != nil {
 				result.err = err
 				return result
 			}
 		case protocol.PlayPacketIDChunkBatchFinished:
 			// 回报期望的每 tick 区块数（原版客户端在每批结束后发送）。
-			received := protocol.AppendVarInt(nil, protocol.PlayServerboundPacketIDChunkBatchReceived)
+			received := protocol.AppendVarInt(sim.txBuf[:0], protocol.PlayServerboundPacketIDChunkBatchReceived)
 			received = protocol.AppendFloat32(received, 20)
+			sim.txBuf = received
 			if err := protocol.WritePacketWithCompression(conn, received, threshold); err != nil {
 				result.err = err
 				return result
@@ -488,7 +520,7 @@ func runClient(ctx context.Context, cfg clientConfig) clientResult {
 			sim.dead = false
 			sim.respawned = false
 			sim.health = 20
-			sim.entities = make(map[int32]trackedEntity)
+			clear(sim.entities)
 			// 重生后的位置由服务器随后下发的 Synchronize Player Pos 决定：
 			// 先暂停移动，避免用死亡地点坐标继续游走。
 			move.resetAfterRespawn()
@@ -504,7 +536,8 @@ func runClient(ctx context.Context, cfg clientConfig) clientResult {
 				}
 			}
 		case protocol.PlayPacketIDRemoveEntities:
-			for _, id := range parseRemoveEntities(packet, offset) {
+			sim.removeIDs = parseRemoveEntitiesInto(sim.removeIDs[:0], packet, offset)
+			for _, id := range sim.removeIDs {
 				delete(sim.entities, id)
 			}
 		case protocol.PlayPacketIDDisconnect:
@@ -530,8 +563,8 @@ func (r *clientRuntime) tick(conn net.Conn, threshold int32, cfg clientConfig, m
 	now := time.Now()
 	if cfg.tickEnd && (r.lastTick.IsZero() || now.Sub(r.lastTick) >= 50*time.Millisecond) {
 		r.lastTick = now
-		if err := protocol.WritePacketWithCompression(conn,
-			protocol.AppendVarInt(nil, protocol.PlayServerboundPacketIDClientTickEnd), threshold); err != nil {
+		r.txBuf = protocol.AppendVarInt(r.txBuf[:0], protocol.PlayServerboundPacketIDClientTickEnd)
+		if err := protocol.WritePacketWithCompression(conn, r.txBuf, threshold); err != nil {
 			return err
 		}
 	}
@@ -541,8 +574,9 @@ func (r *clientRuntime) tick(conn net.Conn, threshold int32, cfg clientConfig, m
 			return err
 		}
 		if cfg.autoRespawn && !r.respawned {
-			packet := protocol.AppendVarInt(nil, protocol.PlayServerboundPacketIDClientCommand)
+			packet := protocol.AppendVarInt(r.txBuf[:0], protocol.PlayServerboundPacketIDClientCommand)
 			packet = protocol.AppendVarInt(packet, 0) // 0 = 重生请求
+			r.txBuf = packet
 			if err := protocol.WritePacketWithCompression(conn, packet, threshold); err != nil {
 				return err
 			}
@@ -570,9 +604,10 @@ func (r *clientRuntime) tick(conn net.Conn, threshold int32, cfg clientConfig, m
 		}
 		move.pitch = float32(math.Max(-80, math.Min(80, float64(move.pitch)+(move.rng.Float64()-0.5)*20)))
 		move.refreshLook()
-		packet := protocol.AppendVarInt(nil, protocol.PlayServerboundPacketIDPlayerRotation)
+		packet := protocol.AppendVarInt(r.txBuf[:0], protocol.PlayServerboundPacketIDPlayerRotation)
 		packet = protocol.AppendFloat32(packet, move.yaw)
 		packet = protocol.AppendFloat32(packet, move.pitch)
+		r.txBuf = packet
 		if err := protocol.WritePacketWithCompression(conn, packet, threshold); err != nil {
 			return err
 		}
@@ -584,8 +619,9 @@ func (r *clientRuntime) tick(conn net.Conn, threshold int32, cfg clientConfig, m
 	}
 	if cfg.swingInterval > 0 && (r.lastSwing.IsZero() || now.Sub(r.lastSwing) >= cfg.swingInterval) {
 		r.lastSwing = now
-		packet := protocol.AppendVarInt(nil, protocol.PlayServerboundPacketIDSwingArm)
+		packet := protocol.AppendVarInt(r.txBuf[:0], protocol.PlayServerboundPacketIDSwingArm)
 		packet = protocol.AppendVarInt(packet, 0) // main hand
+		r.txBuf = packet
 		if err := protocol.WritePacketWithCompression(conn, packet, threshold); err != nil {
 			return err
 		}
@@ -594,14 +630,16 @@ func (r *clientRuntime) tick(conn net.Conn, threshold int32, cfg clientConfig, m
 		r.lastAttack = now
 		if target, ok := r.nearestEntity(move.x, move.y, move.z, 4.5); ok {
 			// 原版客户端攻击时先挥手再发送 Interact（PacketOrder 一致）。
-			swing := protocol.AppendVarInt(nil, protocol.PlayServerboundPacketIDSwingArm)
+			swing := protocol.AppendVarInt(r.txBuf[:0], protocol.PlayServerboundPacketIDSwingArm)
 			swing = protocol.AppendVarInt(swing, 0) // main hand
+			r.txBuf = swing
 			if err := protocol.WritePacketWithCompression(conn, swing, threshold); err != nil {
 				return err
 			}
-			packet := protocol.AppendVarInt(nil, protocol.PlayServerboundPacketIDInteract)
+			packet := protocol.AppendVarInt(r.txBuf[:0], protocol.PlayServerboundPacketIDInteract)
 			packet = protocol.AppendVarInt(packet, target)
 			packet = protocol.AppendVarInt(packet, protocol.InteractActionAttack)
+			r.txBuf = packet
 			if err := protocol.WritePacketWithCompression(conn, packet, threshold); err != nil {
 				return err
 			}
@@ -610,7 +648,8 @@ func (r *clientRuntime) tick(conn net.Conn, threshold int32, cfg clientConfig, m
 	}
 	if cfg.chatInterval > 0 && (r.lastChat.IsZero() || now.Sub(r.lastChat) >= cfg.chatInterval) {
 		r.lastChat = now
-		packet := encodeUnsignedChat(cfg.chatMessage, time.Now())
+		packet := appendUnsignedChat(r.txBuf[:0], cfg.chatMessage, now)
+		r.txBuf = packet
 		if err := protocol.WritePacketWithCompression(conn, packet, threshold); err != nil {
 			return err
 		}
@@ -618,9 +657,15 @@ func (r *clientRuntime) tick(conn net.Conn, threshold int32, cfg clientConfig, m
 	}
 	if cfg.commandInterval > 0 && (r.lastCommand.IsZero() || now.Sub(r.lastCommand) >= cfg.commandInterval) {
 		r.lastCommand = now
-		command := strings.TrimPrefix(strings.TrimSpace(cfg.commandText), "/")
-		packet := protocol.AppendVarInt(nil, protocol.PlayServerboundPacketIDChatCommand)
+		command := r.trimmedCommand
+		if !r.commandReady {
+			command = strings.TrimPrefix(strings.TrimSpace(cfg.commandText), "/")
+			r.trimmedCommand = command
+			r.commandReady = true
+		}
+		packet := protocol.AppendVarInt(r.txBuf[:0], protocol.PlayServerboundPacketIDChatCommand)
 		packet = appendString(packet, command)
+		r.txBuf = packet
 		if err := protocol.WritePacketWithCompression(conn, packet, threshold); err != nil {
 			return err
 		}
@@ -637,8 +682,9 @@ func (r *clientRuntime) sendInput(conn net.Conn, threshold int32, flags uint8) e
 	}
 	r.haveInput = true
 	r.lastInput = flags
-	packet := protocol.AppendVarInt(nil, protocol.PlayServerboundPacketIDPlayerInput)
+	packet := protocol.AppendVarInt(r.txBuf[:0], protocol.PlayServerboundPacketIDPlayerInput)
 	packet = append(packet, flags)
+	r.txBuf = packet
 	if err := protocol.WritePacketWithCompression(conn, packet, threshold); err != nil {
 		return err
 	}
@@ -667,11 +713,9 @@ func inputFlags(cfg clientConfig, move *movementState) uint8 {
 // playerInputForward 是 Player Input 位标志中的前进位。
 const playerInputForward = 0x01
 
-// encodeUnsignedChat 构造离线/未签名聊天消息（无签名 + 空确认窗口）。
-// 服务端在未建立聊天密钥链时按原版 Decoder.unsigned 分支接受该消息；
-// 空确认窗口的位图全 0、校验和为 0（服务端校验器允许 0）。
-func encodeUnsignedChat(message string, now time.Time) []byte {
-	packet := protocol.AppendVarInt(nil, protocol.PlayServerboundPacketIDChatMessage)
+// appendUnsignedChat 将离线/未签名聊天消息追加到 dst（无签名 + 空确认窗口）。
+func appendUnsignedChat(dst []byte, message string, now time.Time) []byte {
+	packet := protocol.AppendVarInt(dst, protocol.PlayServerboundPacketIDChatMessage)
 	packet = appendString(packet, message)
 	packet = protocol.AppendInt64(packet, now.UnixMilli())
 	packet = protocol.AppendInt64(packet, 0)  // salt
@@ -680,6 +724,14 @@ func encodeUnsignedChat(message string, now time.Time) []byte {
 	packet = append(packet, 0, 0, 0)          // acknowledged bitset（空）
 	packet = append(packet, 0)                // checksum
 	return packet
+}
+
+// encodeUnsignedChat 构造离线/未签名聊天消息（无签名 + 空确认窗口）。
+// 服务端在未建立聊天密钥链时按原版 Decoder.unsigned 分支接受该消息；
+// 空确认窗口的位图全 0、校验和为 0（服务端校验器允许 0）。
+func encodeUnsignedChat(message string, now time.Time) []byte {
+	buf := make([]byte, 0, 28+len(message))
+	return appendUnsignedChat(buf, message, now)
 }
 
 // nearestEntity 返回距离玩家最近且在 maxDistance 内的已追踪实体。
@@ -752,23 +804,32 @@ func parseEntityPosition(packet []byte, offset int) (id int32, x, y, z float64, 
 	return id, x, y, z, true
 }
 
-// parseRemoveEntities 解析 Remove Entities 的实体 ID 列表。
-func parseRemoveEntities(packet []byte, offset int) []int32 {
+// parseRemoveEntitiesInto 解析 Remove Entities 的实体 ID 列表到 dst 中以复用底层数组。
+func parseRemoveEntitiesInto(dst []int32, packet []byte, offset int) []int32 {
 	count, size, err := protocol.DecodeVarInt(packet[offset:])
 	if err != nil || count < 0 || count > 4096 {
-		return nil
+		return dst[:0]
 	}
 	offset += size
-	ids := make([]int32, 0, count)
+	if cap(dst) < int(count) {
+		dst = make([]int32, 0, count)
+	} else {
+		dst = dst[:0]
+	}
 	for i := int32(0); i < count; i++ {
 		id, size, err := protocol.DecodeVarInt(packet[offset:])
 		if err != nil {
-			return nil
+			return dst[:0]
 		}
 		offset += size
-		ids = append(ids, id)
+		dst = append(dst, id)
 	}
-	return ids
+	return dst
+}
+
+// parseRemoveEntities 解析 Remove Entities 的实体 ID 列表。
+func parseRemoveEntities(packet []byte, offset int) []int32 {
+	return parseRemoveEntitiesInto(nil, packet, offset)
 }
 
 // movementState 维护模拟客户端的本地位置、视线与随机漫游方向。
@@ -804,6 +865,7 @@ type movementState struct {
 	originX    float64
 	originZ    float64
 	originSet  bool
+	txBuf      [40]byte
 }
 
 // tickDuration 是原版客户端的 tick 间隔（20 tick/秒）。
@@ -910,8 +972,9 @@ func (m *movementState) randomDirection() (float64, float64) {
 func (m *movementState) turn(now time.Time) {
 	m.dirX, m.dirZ = m.randomDirection()
 	if m.radius > 0 && m.originSet {
-		dist := math.Hypot(m.x-m.originX, m.z-m.originZ)
-		if dist > m.radius*0.8 {
+		ox, oz := m.x-m.originX, m.z-m.originZ
+		limit := m.radius * 0.8
+		if ox*ox+oz*oz > limit*limit {
 			toOrigin := math.Atan2(m.originZ-m.z, m.originX-m.x)
 			angle := toOrigin + (m.rng.Float64()-0.5)*math.Pi/2
 			m.dirX, m.dirZ = math.Cos(angle), math.Sin(angle)
@@ -940,8 +1003,8 @@ func (m *movementState) step(now time.Time, delta float64) (float64, float64) {
 	}
 	dx, dz := m.dirX*delta, m.dirZ*delta
 	if m.radius > 0 && m.originSet {
-		nx, nz := m.x+dx, m.z+dz
-		if math.Hypot(nx-m.originX, nz-m.originZ) > m.radius {
+		ox, oz := m.x+dx-m.originX, m.z+dz-m.originZ
+		if ox*ox+oz*oz > m.radius*m.radius {
 			// 越过边界：直接朝出生点走，并重新安排换向。
 			toOrigin := math.Atan2(m.originZ-m.z, m.originX-m.x)
 			m.dirX, m.dirZ = math.Cos(toOrigin), math.Sin(toOrigin)
@@ -992,7 +1055,7 @@ func (m *movementState) sendPosition(conn net.Conn, threshold int32) error {
 	if !looked {
 		packetID = protocol.PlayServerboundPacketIDPlayerPositionRotation
 	}
-	packet := protocol.AppendVarInt(nil, packetID)
+	packet := protocol.AppendVarInt(m.txBuf[:0], packetID)
 	packet = protocol.AppendFloat64(packet, m.x)
 	packet = protocol.AppendFloat64(packet, m.y)
 	packet = protocol.AppendFloat64(packet, m.z)

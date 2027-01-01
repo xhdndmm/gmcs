@@ -50,9 +50,8 @@ func parchedFightTick(ctx *aiContext) {
 		return
 	}
 	px, py, pz, _, _ := nearest.playerPosition()
-	clear := attackPathClear(ctx.w, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
 	attempted, moved := false, false
-	if clear && ctx.senses.nearestDistance <= 15 {
+	if ctx.senses.nearestDistance <= 15 && attackPathClear(ctx.w, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz) {
 		m.Yaw = float32(math.Atan2(-(px-m.X), pz-m.Z) * 180 / math.Pi)
 		if m.ShootCooldown > 0 {
 			m.ShootCooldown--

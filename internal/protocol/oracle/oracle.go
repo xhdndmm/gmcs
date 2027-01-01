@@ -66,16 +66,27 @@ func CheckBatch(cases []Case) ([]Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	var input bytes.Buffer
+	totalBytes := 0
+	maxPacketLen := 0
 	for _, c := range cases {
 		switch c.Stage {
 		case "play", "configuration", "login":
 		default:
 			return nil, fmt.Errorf("unknown oracle stage %q", c.Stage)
 		}
+		totalBytes += len(c.Stage) + 2 + len(c.Packet)*2
+		if len(c.Packet) > maxPacketLen {
+			maxPacketLen = len(c.Packet)
+		}
+	}
+	var input bytes.Buffer
+	input.Grow(totalBytes)
+	hexScratch := make([]byte, maxPacketLen*2)
+	for _, c := range cases {
 		input.WriteString(c.Stage)
 		input.WriteByte(' ')
-		input.WriteString(hex.EncodeToString(c.Packet))
+		n := hex.Encode(hexScratch, c.Packet)
+		input.Write(hexScratch[:n])
 		input.WriteByte('\n')
 	}
 	cmd := exec.Command(runPath, runArgs...)
@@ -89,13 +100,13 @@ func CheckBatch(cases []Case) ([]Result, error) {
 	results := make([]Result, 0, len(cases))
 	scanner := bufio.NewScanner(&stdout)
 	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if !strings.HasPrefix(line, "{") {
+		line := bytes.TrimSpace(scanner.Bytes())
+		if len(line) == 0 || line[0] != '{' {
 			continue
 		}
 		var result Result
-		if err := json.Unmarshal([]byte(line), &result); err != nil {
-			return nil, fmt.Errorf("parse oracle output %q: %w", line, err)
+		if err := json.Unmarshal(line, &result); err != nil {
+			return nil, fmt.Errorf("parse oracle output %q: %w", string(line), err)
 		}
 		results = append(results, result)
 	}

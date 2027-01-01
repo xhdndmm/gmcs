@@ -5,7 +5,6 @@
 package server
 
 import (
-	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -25,7 +24,7 @@ func (s *Server) handleTickCommand(player *session, argument string) {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/tick freeze|unfreeze|step [次数]|rate <1-10000>|query"))
 		return
 	}
-	switch strings.ToLower(fields[0]) {
+	switch r1005LowerASCII(fields[0]) {
 	case "freeze":
 		if len(fields) != 1 {
 			player.tryWrite(protocol.EncodeSystemChat("用法：/tick freeze"))
@@ -65,7 +64,11 @@ func (s *Server) handleTickCommand(player *session, argument string) {
 		}
 		s.tickFrozen.Store(true)
 		s.tickSteps.Add(int32(steps))
-		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已排队 %d 帧；执行完毕后保持冻结", steps)))
+		var buf [64]byte
+		b := append(buf[:0], "已排队 "...)
+		b = strconv.AppendInt(b, steps, 10)
+		b = append(b, " 帧；执行完毕后保持冻结"...)
+		player.tryWrite(protocol.EncodeSystemChat(string(b)))
 	case "rate":
 		if len(fields) != 2 {
 			player.tryWrite(protocol.EncodeSystemChat("用法：/tick rate <1-10000>"))
@@ -77,7 +80,10 @@ func (s *Server) handleTickCommand(player *session, argument string) {
 			return
 		}
 		s.tickRateNanos.Store(int64(time.Second) / int64(rate))
-		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("Tick rate 已设置为 %d", rate)))
+		var buf [48]byte
+		b := append(buf[:0], "Tick rate 已设置为 "...)
+		b = strconv.AppendInt(b, int64(rate), 10)
+		player.tryWrite(protocol.EncodeSystemChat(string(b)))
 	case "query":
 		rate := int64(0)
 		interval := s.currentTickInterval()
@@ -88,9 +94,16 @@ func (s *Server) handleTickCommand(player *session, argument string) {
 		if s.tickFrozen.Load() {
 			state = "已冻结"
 		}
-		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
-			"Tick 状态：%s，rate=%d，已执行=%d，待步进=%d", state, rate,
-			s.metrics.ticks.Load(), s.tickSteps.Load())))
+		var buf [128]byte
+		b := append(buf[:0], "Tick 状态："...)
+		b = append(b, state...)
+		b = append(b, "，rate="...)
+		b = strconv.AppendInt(b, rate, 10)
+		b = append(b, "，已执行="...)
+		b = strconv.AppendInt(b, s.metrics.ticks.Load(), 10)
+		b = append(b, "，待步进="...)
+		b = strconv.AppendInt(b, int64(s.tickSteps.Load()), 10)
+		player.tryWrite(protocol.EncodeSystemChat(string(b)))
 	default:
 		player.tryWrite(protocol.EncodeSystemChat("用法：/tick freeze|unfreeze|step [次数]|rate <1-10000>|query"))
 	}

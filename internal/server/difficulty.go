@@ -9,6 +9,26 @@ import (
 	"gmcs/internal/protocol"
 )
 
+// r1006DifficultyPackets 预编码原版全部 8 种 Change Difficulty 包（4 难度 × 2 锁定状态）。
+var r1006DifficultyPackets [4][2][]byte
+
+func init() {
+	for d := uint8(0); d < 4; d++ {
+		r1006DifficultyPackets[d][0] = protocol.EncodeChangeDifficulty(d, false)
+		r1006DifficultyPackets[d][1] = protocol.EncodeChangeDifficulty(d, true)
+	}
+}
+
+func r1006DifficultyPacket(difficulty uint8, locked bool) []byte {
+	if difficulty < 4 {
+		if locked {
+			return r1006DifficultyPackets[difficulty][1]
+		}
+		return r1006DifficultyPackets[difficulty][0]
+	}
+	return protocol.EncodeChangeDifficulty(difficulty, locked)
+}
+
 // difficultyID 返回当前世界难度（原版 Difficulty 序号：0–3）。
 func (s *Server) difficultyID() uint8 {
 	return uint8(s.difficulty.Load())
@@ -21,7 +41,7 @@ func (s *Server) difficultyLocked() bool {
 
 // difficultyPacket 构造 Change Difficulty 包。
 func (s *Server) difficultyPacket() []byte {
-	return protocol.EncodeChangeDifficulty(s.difficultyID(), s.difficultyLocked())
+	return r1006DifficultyPacket(s.difficultyID(), s.difficultyLocked())
 }
 
 // setDifficulty 同时更新服务器难度与锁定标志并返回 Change Difficulty 包。
@@ -29,10 +49,11 @@ func (s *Server) difficultyPacket() []byte {
 // 包分别使用 trySetWorldDifficulty / setDifficultyLockFlag，避免改动另一项状态。
 func (s *Server) setDifficulty(difficulty config.Difficulty, locked bool) []byte {
 	s.difficultyMu.Lock()
-	defer s.difficultyMu.Unlock()
 	s.difficulty.Store(uint32(difficulty))
 	s.difficultyLockFlag.Store(locked)
-	return s.difficultyPacket()
+	pkt := r1006DifficultyPacket(uint8(difficulty), locked)
+	s.difficultyMu.Unlock()
+	return pkt
 }
 
 // trySetWorldDifficulty 在难度未锁定时更新世界难度并返回 Change Difficulty
@@ -41,21 +62,25 @@ func (s *Server) setDifficulty(difficulty config.Difficulty, locked bool) []byte
 // 其他玩家的 Lock Difficulty 被本次写入覆盖。
 func (s *Server) trySetWorldDifficulty(difficulty config.Difficulty) ([]byte, bool) {
 	s.difficultyMu.Lock()
-	defer s.difficultyMu.Unlock()
 	if s.difficultyLockFlag.Load() {
+		s.difficultyMu.Unlock()
 		return nil, false
 	}
 	s.difficulty.Store(uint32(difficulty))
-	return s.difficultyPacket(), true
+	pkt := r1006DifficultyPacket(uint8(difficulty), false)
+	s.difficultyMu.Unlock()
+	return pkt, true
 }
 
 // setDifficultyLockFlag 只更新难度锁定标志并返回 Change Difficulty 包
 // （原版 MinecraftServer.setDifficultyLocked）。
 func (s *Server) setDifficultyLockFlag(locked bool) []byte {
 	s.difficultyMu.Lock()
-	defer s.difficultyMu.Unlock()
 	s.difficultyLockFlag.Store(locked)
-	return s.difficultyPacket()
+	difficulty := uint8(s.difficulty.Load())
+	pkt := r1006DifficultyPacket(difficulty, locked)
+	s.difficultyMu.Unlock()
+	return pkt
 }
 
 // peaceful 报告当前是否为和平难度。

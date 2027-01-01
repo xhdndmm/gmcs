@@ -110,5 +110,8 @@ func (s *Server) shulkerUnsupported(w *world.World, m *mob) bool {
 		return true
 	}
 	support := w.BlockAtNoLoad(x, y-1, z)
+	if support == world.AirBlock {
+		return true
+	}
 	return s.isAirState(support) || isWaterState(support) || isLavaState(support)
 }

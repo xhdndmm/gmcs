@@ -8,10 +8,11 @@ package main
 import (
 	"archive/tar"
 	"archive/zip"
+	"bufio"
+	"bytes"
 	"compress/gzip"
 	"flag"
 	"fmt"
-	"io"
 	"os"
 	"path"
 	"sort"
@@ -32,7 +33,7 @@ func main() {
 		os.Exit(1)
 	}
 	defer reader.Close()
-	files := make(map[string]*zip.File)
+	files := make(map[string]*zip.File, len(reader.File))
 	for _, file := range reader.File {
 		files[file.Name] = file
 	}
@@ -41,14 +42,20 @@ func main() {
 		prefix = ""
 	}
 	base := prefix + "data/minecraft/"
-	entries := make([]string, 0)
+	pStructure := base + "worldgen/structure/"
+	pStructureSet := base + "worldgen/structure_set/"
+	pTemplatePool := base + "worldgen/template_pool/"
+	pProcessorList := base + "worldgen/processor_list/"
+	pStructNBT := base + "structure/"
+	pLootTable := base + "loot_table/"
+	entries := make([]string, 0, 256)
 	for name := range files {
-		if strings.HasPrefix(name, base+"worldgen/structure/") ||
-			strings.HasPrefix(name, base+"worldgen/structure_set/") ||
-			strings.HasPrefix(name, base+"worldgen/template_pool/") ||
-			strings.HasPrefix(name, base+"worldgen/processor_list/") ||
-			strings.HasPrefix(name, base+"structure/") ||
-			strings.HasPrefix(name, base+"loot_table/") {
+		if strings.HasPrefix(name, pStructure) ||
+			strings.HasPrefix(name, pStructureSet) ||
+			strings.HasPrefix(name, pTemplatePool) ||
+			strings.HasPrefix(name, pProcessorList) ||
+			strings.HasPrefix(name, pStructNBT) ||
+			strings.HasPrefix(name, pLootTable) {
 			entries = append(entries, name)
 		}
 	}
@@ -59,19 +66,21 @@ func main() {
 		os.Exit(1)
 	}
 	defer file.Close()
-	gzipWriter := gzip.NewWriter(file)
+	bufWriter := bufio.NewWriterSize(file, 64*1024)
+	gzipWriter := gzip.NewWriter(bufWriter)
 	tarWriter := tar.NewWriter(gzipWriter)
+	var readBuf bytes.Buffer
 	count := 0
 	for _, name := range entries {
 		key := strings.TrimPrefix(name, base)
 		info := files[name]
-		raw, err := readZipFile(info)
+		raw, err := readZipFileInto(info, &readBuf)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "读取 %s 失败: %v\n", name, err)
 			os.Exit(1)
 		}
-		header := &tar.Header{Name: path.Clean(key), Mode: 0o644, Size: int64(len(raw)), Typeflag: tar.TypeReg}
-		if err := tarWriter.WriteHeader(header); err != nil {
+		header := tar.Header{Name: path.Clean(key), Mode: 0o644, Size: int64(len(raw)), Typeflag: tar.TypeReg}
+		if err := tarWriter.WriteHeader(&header); err != nil {
 			fmt.Fprintf(os.Stderr, "写入 tar 头失败: %v\n", err)
 			os.Exit(1)
 		}
@@ -89,15 +98,26 @@ func main() {
 		fmt.Fprintf(os.Stderr, "关闭 gzip 失败: %v\n", err)
 		os.Exit(1)
 	}
+	if err := bufWriter.Flush(); err != nil {
+		fmt.Fprintf(os.Stderr, "刷新输出文件失败: %v\n", err)
+		os.Exit(1)
+	}
 	stat, _ := file.Stat()
 	fmt.Printf("完成：%s（%d 个文件，%d 字节）\n", *out, count, stat.Size())
 }
 
-func readZipFile(file *zip.File) ([]byte, error) {
+func readZipFileInto(file *zip.File, buf *bytes.Buffer) ([]byte, error) {
 	reader, err := file.Open()
 	if err != nil {
 		return nil, err
 	}
 	defer reader.Close()
-	return io.ReadAll(reader)
+	buf.Reset()
+	if file.UncompressedSize64 > 0 && file.UncompressedSize64 <= 64<<20 {
+		buf.Grow(int(file.UncompressedSize64))
+	}
+	if _, err := buf.ReadFrom(reader); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }

@@ -31,7 +31,11 @@ func (s *Server) tickFoxPounce(w *world.World, m *mob, moves *[]pendingMove, env
 			(other.Kind != mobChicken && other.Kind != mobRabbit) {
 			continue
 		}
-		dist := math.Hypot(other.X-m.X, other.Z-m.Z)
+		dx, dz := other.X-m.X, other.Z-m.Z
+		if math.Abs(dx) > best || math.Abs(dz) > best {
+			continue
+		}
+		dist := math.Hypot(dx, dz)
 		if dist <= best {
 			best, prey = dist, other
 		}

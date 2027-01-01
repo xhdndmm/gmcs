@@ -50,14 +50,20 @@ func (s *Server) tickMobLook(m *mob, nearestPlayer *session, playerDistance floa
 	}
 	target := m.LookTarget
 	px, py, pz, _, _ := target.playerPosition()
-	if target.dimensionID() != m.Dim || math.Hypot(px-m.X, pz-m.Z) > mobLookPlayerRange {
+	dx, dz := px-m.X, pz-m.Z
+	if target.dimensionID() != m.Dim || math.Abs(dx) > mobLookPlayerRange || math.Abs(dz) > mobLookPlayerRange {
+		m.LookTarget = nil
+		m.LookTicks = 0
+		return false
+	}
+	horizontal := math.Hypot(dx, dz)
+	if horizontal > mobLookPlayerRange {
 		m.LookTarget = nil
 		m.LookTicks = 0
 		return false
 	}
 	// 原版 LookControl：朝向目标的水平角与俯仰角，按步长截断后旋转。
-	desiredYaw := float32(math.Atan2(-(px-m.X), pz-m.Z) * 180 / math.Pi)
-	horizontal := math.Hypot(px-m.X, pz-m.Z)
+	desiredYaw := float32(math.Atan2(-dx, dz) * 180 / math.Pi)
 	desiredPitch := float32(-math.Atan2(py-m.Y, horizontal) * 180 / math.Pi)
 	changedYaw := rotateTowardAngle(&m.Yaw, desiredYaw, mobLookRotStep)
 	changedPitch := rotateTowardAngle(&m.Pitch, desiredPitch, mobLookRotStep)
@@ -82,6 +88,9 @@ func rotateTowardAngle(current *float32, target, maxDelta float32) bool {
 
 // wrapDegrees 把角度规范到 (-180, 180]（原版 Mth.wrapDegrees）。
 func wrapDegrees(degrees float32) float32 {
+	if degrees >= -180 && degrees < 180 {
+		return degrees
+	}
 	degrees = float32(math.Mod(float64(degrees), 360))
 	if degrees >= 180 {
 		degrees -= 360

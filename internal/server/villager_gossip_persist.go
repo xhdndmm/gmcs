@@ -4,7 +4,7 @@
 
 package server
 
-import "sort"
+import "slices"
 
 // mobGossipRecord 是 entities.json 中单条 gossip 的持久化形式，字段对应原版
 // Gossips NBT 的 Target/Type/Value。
@@ -36,15 +36,21 @@ func storedVillagerGossips(g *gossipContainer) []mobGossipRecord {
 	if g == nil || len(g.entries) == 0 {
 		return nil
 	}
-	targets := make([]string, 0, len(g.entries))
+	var targetsBuf [16]string
+	var targets []string
+	if len(g.entries) <= len(targetsBuf) {
+		targets = targetsBuf[:0]
+	} else {
+		targets = make([]string, 0, len(g.entries))
+	}
 	for target := range g.entries {
 		if target == "" || len(target) > maxVillagerGossipTargetID {
 			continue
 		}
 		targets = append(targets, target)
 	}
-	sort.Strings(targets)
-	records := make([]mobGossipRecord, 0)
+	slices.Sort(targets)
+	var records []mobGossipRecord
 	for _, target := range targets {
 		if len(records) >= maxVillagerGossipRecords {
 			break
@@ -65,11 +71,11 @@ func storedVillagerGossips(g *gossipContainer) []mobGossipRecord {
 			if value > info.max {
 				value = info.max
 			}
+			if records == nil {
+				records = make([]mobGossipRecord, 0, len(targets))
+			}
 			records = append(records, mobGossipRecord{Target: target, Type: info.id, Value: value})
 		}
-	}
-	if len(records) == 0 {
-		return nil
 	}
 	return records
 }

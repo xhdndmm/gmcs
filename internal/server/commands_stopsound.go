@@ -43,7 +43,7 @@ func (s *Server) handleStopSoundCommand(player *session, source commandSource, a
 	var sourceID *int32
 	var sound string
 	if len(fields) >= 2 {
-		value, ok := soundSourceByName[strings.ToLower(fields[1])]
+		value, ok := soundSourceByName[r1005LowerASCII(fields[1])]
 		if !ok {
 			player.tryWrite(protocol.EncodeSystemChat("未知声音类别：" + fields[1]))
 			return
@@ -51,12 +51,8 @@ func (s *Server) handleStopSoundCommand(player *session, source commandSource, a
 		sourceID = &value
 	}
 	if len(fields) == 3 {
-		sound = strings.ToLower(strings.TrimSpace(fields[2]))
-		if sound == "" {
-			player.tryWrite(protocol.EncodeSystemChat("声音名不能为空"))
-			return
-		}
-		if !strings.Contains(sound, ":") {
+		sound = r1005LowerASCII(fields[2])
+		if strings.IndexByte(sound, ':') < 0 {
 			sound = "minecraft:" + sound
 		}
 		if !protocol.ValidIdentifier(sound) {

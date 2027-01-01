@@ -5,8 +5,17 @@
 package protocol
 
 import (
+	"errors"
 	"fmt"
 	"unicode/utf8"
+)
+
+var (
+	errInvalidHandshakePacketID = errors.New("invalid handshake packet ID")
+	errInvalidHandshakeAddrLen  = errors.New("invalid handshake server address length")
+	errInvalidHandshakeAddrUTF8 = errors.New("handshake server address is not valid UTF-8")
+	errIncompleteHandshakeTail  = errors.New("incomplete handshake port or next state")
+	errInvalidHandshakeState    = errors.New("invalid handshake next state or trailing data")
 )
 
 type Handshake struct {
@@ -18,22 +27,23 @@ type Handshake struct {
 
 func ParseHandshake(packet []byte) (Handshake, error) {
 	var handshake Handshake
-	packetID, offset, err := DecodeVarInt(packet)
-	if err != nil || packetID != 0 {
-		return handshake, fmt.Errorf("invalid handshake packet ID")
+	if len(packet) == 0 || packet[0] != 0 {
+		return handshake, errInvalidHandshakePacketID
 	}
+	offset := 1
+	var err error
 	handshake.ProtocolVersion, offset, err = decodeVarIntAt(packet, offset)
 	if err != nil {
 		return handshake, fmt.Errorf("read handshake protocol version: %w", err)
 	}
 	addressLength, offset, err := decodeVarIntAt(packet, offset)
 	if err != nil || addressLength < 0 || addressLength > 255 || int(addressLength) > len(packet)-offset {
-		return handshake, fmt.Errorf("invalid handshake server address length")
+		return handshake, errInvalidHandshakeAddrLen
 	}
 	addressEnd := offset + int(addressLength)
 	address := packet[offset:addressEnd]
-	if !utf8.Valid(address) {
-		return handshake, fmt.Errorf("handshake server address is not valid UTF-8")
+	if !isASCIIOrValidUTF8(address) {
+		return handshake, errInvalidHandshakeAddrUTF8
 	}
 	for _, b := range address {
 		if b < 0x20 || b == 0x7f {
@@ -43,7 +53,7 @@ func ParseHandshake(packet []byte) (Handshake, error) {
 	handshake.ServerAddress = string(address)
 	offset = addressEnd
 	if len(packet)-offset < 3 {
-		return handshake, fmt.Errorf("incomplete handshake port or next state")
+		return handshake, errIncompleteHandshakeTail
 	}
 	handshake.ServerPort = uint16(packet[offset])<<8 | uint16(packet[offset+1])
 	offset += 2
@@ -52,14 +62,26 @@ func ParseHandshake(packet []byte) (Handshake, error) {
 		return handshake, fmt.Errorf("read handshake next state: %w", err)
 	}
 	if offset != len(packet) || (handshake.NextState != 1 && handshake.NextState != 2) {
-		return handshake, fmt.Errorf("invalid handshake next state or trailing data")
+		return handshake, errInvalidHandshakeState
 	}
 	return handshake, nil
 }
 
+func isASCIIOrValidUTF8(b []byte) bool {
+	for _, c := range b {
+		if c >= 0x80 {
+			return utf8.Valid(b)
+		}
+	}
+	return true
+}
+
 func decodeVarIntAt(data []byte, offset int) (int32, int, error) {
-	if offset < 0 || offset > len(data) {
+	if uint(offset) >= uint(len(data)) {
 		return 0, offset, ErrMalformedVarInt
+	}
+	if b := data[offset]; b < 0x80 {
+		return int32(b), offset + 1, nil
 	}
 	value, size, err := DecodeVarInt(data[offset:])
 	if err != nil {
