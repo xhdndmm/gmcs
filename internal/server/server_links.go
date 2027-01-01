@@ -27,30 +27,35 @@ var (
 	r1006ServerLinksCacheNext int
 )
 
+func r1201MixServerLinkString(h uint64, s string) uint64 {
+	const prime64 = 1099511628211
+	for i := 0; i < len(s); i++ {
+		h ^= uint64(s[i])
+		h *= prime64
+	}
+	h ^= 0xff
+	h *= prime64
+	return h
+}
+
 func r1006HashServerLinks(links []protocol.ServerLink) uint64 {
 	const (
 		offset64 = 14695981039346656037
 		prime64  = 1099511628211
 	)
 	h := uint64(offset64)
-	mixByte := func(b byte) {
-		h ^= uint64(b)
-		h *= prime64
-	}
-	mixString := func(s string) {
-		for i := 0; i < len(s); i++ {
-			mixByte(s[i])
-		}
-		mixByte(0xff)
-	}
 	for i := range links {
 		t := uint32(links[i].KnownType)
-		mixByte(byte(t))
-		mixByte(byte(t >> 8))
-		mixByte(byte(t >> 16))
-		mixByte(byte(t >> 24))
-		mixString(links[i].Label)
-		mixString(links[i].URL)
+		h ^= uint64(byte(t))
+		h *= prime64
+		h ^= uint64(byte(t >> 8))
+		h *= prime64
+		h ^= uint64(byte(t >> 16))
+		h *= prime64
+		h ^= uint64(byte(t >> 24))
+		h *= prime64
+		h = r1201MixServerLinkString(h, links[i].Label)
+		h = r1201MixServerLinkString(h, links[i].URL)
 	}
 	return h
 }
@@ -97,6 +102,9 @@ func r1006CachedServerLinksPacket(links []protocol.ServerLink) []byte {
 		hash:   h,
 		links:  linksCopy,
 		packet: pkt,
+	}
+	if r1006ServerLinksCache == nil {
+		r1006ServerLinksCache = make([]r1006ServerLinksCacheEntry, 0, r1006ServerLinksCacheCap)
 	}
 	if len(r1006ServerLinksCache) < r1006ServerLinksCacheCap {
 		r1006ServerLinksCache = append(r1006ServerLinksCache, entry)

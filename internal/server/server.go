@@ -598,7 +598,7 @@ func (s *Server) worldForLocked(dim world.Dimension) *world.World {
 		return nil // 未配置世界目录（仅命令/权限测试的轻量服务器）
 	}
 	if s.worlds == nil {
-		s.worlds = make(map[world.Dimension]*world.World)
+		s.worlds = make(map[world.Dimension]*world.World, 3)
 	}
 	dir := s.config.WorldDir
 	if sub := world.DimensionDir(dim); sub != "" {
@@ -638,7 +638,7 @@ func (s *Server) spawnPositionFor(dim world.Dimension) (x, y, z float64) {
 		return point.x, point.y, point.z
 	}
 	if s.spawns == nil {
-		s.spawns = make(map[world.Dimension]spawnPoint)
+		s.spawns = make(map[world.Dimension]spawnPoint, 3)
 	}
 	gameWorld := s.worldForLocked(dim)
 	s.worldMu.Unlock()
@@ -833,7 +833,7 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 		containers:             make(map[containerKey]*containerState),
 		permissionIndex:        buildPermissionIndex(cfg),
 		worlds:                 map[world.Dimension]*world.World{world.DimensionOverworld: gameWorld},
-		spawns:                 make(map[world.Dimension]spawnPoint),
+		spawns:                 make(map[world.Dimension]spawnPoint, 3),
 		weatherEnabled:         true,
 	}
 	if cfg.ConnectionRateLimit.Enabled {
@@ -980,7 +980,9 @@ func (s *Server) auditLog(event string, attrs ...any) {
 
 // uuidString 返回 UUID 的十六进制字符串形式（审计日志与持久化用）。
 func uuidString(uuid [16]byte) string {
-	return hex.EncodeToString(uuid[:])
+	var buf [32]byte
+	hex.Encode(buf[:], uuid[:])
+	return string(buf[:])
 }
 
 // spawnInfo 构造带出生点信息的世界状态（Login 与 Respawn 共用）。

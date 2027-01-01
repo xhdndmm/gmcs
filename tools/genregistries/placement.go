@@ -9,7 +9,7 @@ import (
 	"go/format"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -167,7 +167,7 @@ func writePlacementStates(outDir, version string, blocks map[string]blockShapeDa
 	for name := range blocks {
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 
 	props := make(map[string]string, 8)
 	for _, name := range names {
@@ -998,7 +998,7 @@ func sortedNames[T any](m map[string]T) []string {
 	for name := range m {
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	return names
 }
 

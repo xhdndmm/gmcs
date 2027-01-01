@@ -25,10 +25,11 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"os"
-	"sort"
+	"slices"
 	"time"
 
 	"gmcs/internal/protocol"
@@ -126,7 +127,7 @@ func report(results []clientResult, elapsed time.Duration, requested int) {
 			joins = append(joins, r.joinTime)
 		}
 	}
-	sort.Slice(joins, func(i, j int) bool { return joins[i] < joins[j] })
+	slices.Sort(joins)
 
 	fmt.Printf("压测完成：请求 %d 个客户端，成功进入世界 %d，失败 %d，运行 %s\n",
 		requested, joined, failed, elapsed.Round(time.Millisecond))
@@ -155,7 +156,7 @@ func report(results []clientResult, elapsed time.Duration, requested int) {
 	for id, count := range byID {
 		counts = append(counts, idCount{id, count})
 	}
-	sort.Slice(counts, func(i, j int) bool { return counts[i].count > counts[j].count })
+	slices.SortFunc(counts, func(a, b idCount) int { return cmp.Compare(b.count, a.count) })
 	if len(counts) > 0 {
 		fmt.Printf("包类型分布（前 5，按数量）：")
 		for i, entry := range counts {

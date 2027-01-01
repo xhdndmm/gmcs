@@ -12,7 +12,7 @@ import (
 	"go/format"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -301,7 +301,7 @@ func writeEnchants(outDir, version string, src *enchantSource) error {
 			return fmt.Errorf("展开 %s 的 exclusive_set：%w", ench.name, err)
 		}
 		if len(ids) > 1 {
-			sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+			slices.Sort(ids)
 		}
 		buf.WriteString("\t{")
 		writeInt32Items(ids)
@@ -321,16 +321,16 @@ func writeEnchants(outDir, version string, src *enchantSource) error {
 	if !ok {
 		return fmt.Errorf("方块标签 minecraft:enchantment_power_provider 不存在")
 	}
-	provider = append([]int32(nil), provider...)
-	sort.Slice(provider, func(i, j int) bool { return provider[i] < provider[j] })
+	provider = slices.Clone(provider)
+	slices.Sort(provider)
 	writeInt32List("EnchantmentPowerProviders", "EnchantmentPowerProviders 是提供附魔能量的方块 ID（书架，升序）。", provider)
 
 	transmitter, ok := src.blockTags["minecraft:enchantment_power_transmitter"]
 	if !ok {
 		return fmt.Errorf("方块标签 minecraft:enchantment_power_transmitter 不存在")
 	}
-	transmitter = append([]int32(nil), transmitter...)
-	sort.Slice(transmitter, func(i, j int) bool { return transmitter[i] < transmitter[j] })
+	transmitter = slices.Clone(transmitter)
+	slices.Sort(transmitter)
 	writeInt32List("EnchantmentPowerTransmitters", "EnchantmentPowerTransmitters 是传播附魔能量的方块 ID\n// （enchantment_power_transmitter = #replaceable 展开，升序）。", transmitter)
 
 	formatted, err := format.Source(buf.Bytes())

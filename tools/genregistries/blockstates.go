@@ -6,11 +6,12 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
 	"go/format"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -155,9 +156,8 @@ func writeBlockPropertyStates(outDir, version string, blocks map[string]blockSha
 	b.WriteString("// 需要新方块时修改 tools/genregistries/blockstates.go 的 propStateBlocks。\n")
 	b.WriteString("\npackage registry\n\n")
 
-	names := make([]string, len(propStateBlocks))
-	copy(names, propStateBlocks)
-	sort.Strings(names)
+	names := slices.Clone(propStateBlocks)
+	slices.Sort(names)
 	var missing []string
 	var states []stateShapeData
 	var keys []string
@@ -171,7 +171,7 @@ func writeBlockPropertyStates(outDir, version string, blocks map[string]blockSha
 			continue
 		}
 		states = append(states[:0], data.states...)
-		sort.Slice(states, func(i, j int) bool { return states[i].id < states[j].id })
+		slices.SortFunc(states, func(a, b stateShapeData) int { return cmp.Compare(a.id, b.id) })
 		b.WriteByte('\t')
 		quoteScratch = strconv.AppendQuote(quoteScratch[:0], name)
 		b.Write(quoteScratch)
@@ -181,7 +181,7 @@ func writeBlockPropertyStates(outDir, version string, blocks map[string]blockSha
 			for key := range state.props {
 				keys = append(keys, key)
 			}
-			sort.Strings(keys)
+			slices.Sort(keys)
 			b.WriteString("\t\t{ID: ")
 			b.Write(strconv.AppendUint(scratch[:0], uint64(state.id), 10))
 			b.WriteString(", Props: map[string]string{")
@@ -241,7 +241,7 @@ func writeBlockStateNames(outDir, version string, blocks map[string]blockShapeDa
 		}
 		ranges = append(ranges, stateRange{start: minID, end: maxID, name: name})
 	}
-	sort.Slice(ranges, func(i, j int) bool { return ranges[i].start < ranges[j].start })
+	slices.SortFunc(ranges, func(a, b stateRange) int { return cmp.Compare(a.start, b.start) })
 
 	var b bytes.Buffer
 	b.Grow(2048 + len(ranges)*48)

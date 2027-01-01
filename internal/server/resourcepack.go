@@ -6,11 +6,22 @@ package server
 
 import (
 	"crypto/md5"
+	"errors"
 	"fmt"
 	"net/url"
 	"sync"
 
 	"gmcs/internal/protocol"
+)
+
+var (
+	r1201ErrRPURLEmpty        = errors.New("resource pack URL must not be empty")
+	r1201ErrRPURLInvalid      = errors.New("resource pack URL must use http or https with a valid host")
+	r1201ErrRPHashLength      = errors.New("resource pack hash must be a 40-character hex SHA-1")
+	r1201ErrRPHashInvalid     = errors.New("resource pack hash must be valid hex")
+	r1201ErrRPInvalidPacket   = errors.New("invalid resource pack response packet")
+	r1201ErrRPTruncatedPacket = errors.New("truncated resource pack response")
+	r1201ErrRPTrailingData    = errors.New("trailing data in resource pack response")
 )
 
 // 1.21.11（协议 774）Configuration 阶段的资源包包 ID。
@@ -150,14 +161,14 @@ func (s *Server) SetResourcePack(pack *ResourcePack) error {
 		return nil
 	}
 	if pack.URL == "" {
-		return fmt.Errorf("resource pack URL must not be empty")
+		return r1201ErrRPURLEmpty
 	}
 	if len(pack.URL) > resourcePackMaxURLBytes {
 		return fmt.Errorf("resource pack URL exceeds %d bytes", resourcePackMaxURLBytes)
 	}
 	parsedURL, err := url.Parse(pack.URL)
 	if err != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") || parsedURL.Host == "" {
-		return fmt.Errorf("resource pack URL must use http or https with a valid host")
+		return r1201ErrRPURLInvalid
 	}
 	if parsedURL.User != nil {
 		return fmt.Errorf("resource pack URL must not contain credentials")
@@ -170,12 +181,12 @@ func (s *Server) SetResourcePack(pack *ResourcePack) error {
 	}
 	if pack.Hash != "" {
 		if len(pack.Hash) != 40 {
-			return fmt.Errorf("resource pack hash must be a 40-character hex SHA-1")
+			return r1201ErrRPHashLength
 		}
 		for i := 0; i < len(pack.Hash); i++ {
 			c := pack.Hash[i]
 			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
-				return fmt.Errorf("resource pack hash must be valid hex")
+				return r1201ErrRPHashInvalid
 			}
 		}
 	}
@@ -227,10 +238,10 @@ func parseResourcePackResponse(packet []byte) (resourcePackResponse, error) {
 	var response resourcePackResponse
 	packetID, offset, err := protocol.DecodeVarInt(packet)
 	if err != nil || packetID != configServerboundPacketIDResourcePackResponse {
-		return response, fmt.Errorf("invalid resource pack response packet")
+		return response, r1201ErrRPInvalidPacket
 	}
 	if len(packet)-offset < 17 {
-		return response, fmt.Errorf("truncated resource pack response")
+		return response, r1201ErrRPTruncatedPacket
 	}
 	copy(response.UUID[:], packet[offset:offset+16])
 	offset += 16
@@ -243,7 +254,7 @@ func parseResourcePackResponse(packet []byte) (resourcePackResponse, error) {
 		return response, fmt.Errorf("invalid resource pack status %d", status)
 	}
 	if offset != len(packet) {
-		return response, fmt.Errorf("trailing data in resource pack response")
+		return response, r1201ErrRPTrailingData
 	}
 	response.Status = resourcePackStatus(status)
 	return response, nil

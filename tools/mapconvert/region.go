@@ -6,6 +6,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"compress/zlib"
 	"encoding/binary"
@@ -14,7 +15,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -57,9 +58,21 @@ func readRegion(path string) (map[int][]byte, error) {
 	if _, err := io.ReadFull(file, header[:]); err != nil {
 		return nil, fmt.Errorf("读取区域头 %s: %w", path, err)
 	}
-	result := make(map[int][]byte)
+	chunkCount := 0
+	for slot := 0; slot < regionSize*regionSize; slot++ {
+		if binary.BigEndian.Uint32(header[slot*4:]) != 0 {
+			chunkCount++
+		}
+	}
+	result := make(map[int][]byte, chunkCount)
 	var totalDecompressed int64
-	var payloadBuf []byte
+	payloadPoolBuf := mapConvertBufferPool.Get().(*bytes.Buffer)
+	defer func() {
+		if payloadPoolBuf.Cap() <= maxPooledRegionBuffer {
+			mapConvertBufferPool.Put(payloadPoolBuf)
+		}
+	}()
+	payloadBuf := payloadPoolBuf.AvailableBuffer()
 	var rawReader bytes.Reader
 	decompBuf := mapConvertBufferPool.Get().(*bytes.Buffer)
 	defer func() {
@@ -203,7 +216,7 @@ func writeRegion(path string, payloads map[int][]byte) error {
 	for slot := range payloads {
 		slots = append(slots, slot)
 	}
-	sort.Ints(slots)
+	slices.Sort(slots)
 	compressBuf := mapConvertBufferPool.Get().(*bytes.Buffer)
 	defer func() {
 		if compressBuf.Cap() <= maxPooledRegionBuffer {
@@ -330,11 +343,11 @@ func listRegions(dir string) ([][2]int, error) {
 			result = append(result, [2]int{x, z})
 		}
 	}
-	sort.Slice(result, func(i, j int) bool {
-		if result[i][1] != result[j][1] {
-			return result[i][1] < result[j][1]
+	slices.SortFunc(result, func(a, b [2]int) int {
+		if c := cmp.Compare(a[1], b[1]); c != 0 {
+			return c
 		}
-		return result[i][0] < result[j][0]
+		return cmp.Compare(a[0], b[0])
 	})
 	return result, nil
 }

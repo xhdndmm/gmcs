@@ -6,11 +6,12 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
 	"go/format"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 )
 
@@ -53,7 +54,7 @@ func writeWaterloggedStates(outDir, version string, blocks map[string]blockShape
 				keys = append(keys, key)
 			}
 			if len(keys) > 1 {
-				sort.Strings(keys)
+				slices.Sort(keys)
 			}
 			keyBuf.Reset()
 			keyBuf.WriteString(name)
@@ -84,17 +85,17 @@ func writeWaterloggedStates(outDir, version string, blocks map[string]blockShape
 		}
 	}
 	// 双向映射，按状态 ID 排序，供 WaterloggedState 二分查找。
-	sort.Slice(pairs, func(i, j int) bool {
-		if pairs[i].dry != pairs[j].dry {
-			return pairs[i].dry < pairs[j].dry
+	slices.SortFunc(pairs, func(a, b pair) int {
+		if c := cmp.Compare(a.dry, b.dry); c != 0 {
+			return c
 		}
-		return pairs[i].wet < pairs[j].wet
+		return cmp.Compare(a.wet, b.wet)
 	})
 	encoded := make([]uint32, 0, len(pairs)*2)
 	for _, p := range pairs {
 		encoded = append(encoded, uint32(p.dry)<<16|uint32(p.wet), uint32(p.wet)<<16|uint32(p.dry))
 	}
-	sort.Slice(encoded, func(i, j int) bool { return encoded[i] < encoded[j] })
+	slices.Sort(encoded)
 
 	var b bytes.Buffer
 	b.Grow(2048 + len(words)*22 + len(encoded)*14)

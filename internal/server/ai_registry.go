@@ -5,9 +5,13 @@
 package server
 
 import (
+	"cmp"
+	"errors"
 	"fmt"
-	"sort"
+	"slices"
 )
+
+var r1201ErrNilGoal = errors.New("nil goal")
 
 // mobAIState 是每生物的新 Goal/Selector 运行状态。Phase 1 没有生产生物
 // 注册 goal，因此该字段保持 0；迁移后的生物使用位图记录运行中的 goal。
@@ -80,8 +84,8 @@ func buildGoalSpecs(goals []aiGoal) []goalSpec {
 			metaInit: metaInit,
 		}
 	}
-	sort.SliceStable(specs, func(i, j int) bool {
-		return specs[i].priority < specs[j].priority
+	slices.SortStableFunc(specs, func(a, b goalSpec) int {
+		return cmp.Compare(a.priority, b.priority)
 	})
 	return specs
 }
@@ -123,7 +127,7 @@ func validateGoalSpecs(specs []goalSpec) error {
 	seen := uint32(0)
 	for _, spec := range specs {
 		if spec.goal == nil {
-			return fmt.Errorf("nil goal")
+			return r1201ErrNilGoal
 		}
 		if spec.bit == 0 || spec.bit&(spec.bit-1) != 0 {
 			return fmt.Errorf("goal bit %#x is not a single bit", spec.bit)

@@ -152,27 +152,36 @@ func mobFoodTag(kind mobKind) string {
 // 羊驼的地毯来自 minecraft:wool_carpets 物品标签，因此苔藓地毯等非羊毛
 // 地毯物品不会被误当作羊驼地毯。僵尸鹦鹉螺的 body 槽接受
 // minecraft:can_wear_nautilus_armor 实体标签对应的五种鹦鹉螺铠甲。
+func r1201OutOfMobInteractRange(px, py, pz, mx, my, mz, maxHoriz, maxVert float64) bool {
+	if math.Abs(py-my) > maxVert {
+		return true
+	}
+	dx, dz := px-mx, pz-mz
+	if math.Abs(dx) > maxHoriz || math.Abs(dz) > maxHoriz {
+		return true
+	}
+	return math.Hypot(dx, dz) > maxHoriz
+}
+
 func mobBodyEquipmentAllowed(kind mobKind, stack item.Stack) bool {
 	if stack.IsEmpty() {
 		return false
 	}
-	name, ok := registry.ItemName(stack.ItemID)
-	if !ok {
-		return false
-	}
 	switch kind {
-	case mobHorse, mobZombieHorse:
-		return strings.HasSuffix(name, "_horse_armor")
 	case mobWolf:
 		return stack.ItemID == mobInteractIDs().wolfArmor
-	case mobNautilus, mobZombieNautilus:
-		return strings.HasSuffix(name, "_nautilus_armor")
 	case mobLlama, mobTraderLlama:
 		return registry.ItemInTag("minecraft:wool_carpets", stack.ItemID)
 	case mobHappyGhast:
 		// 1.21.11 HappyGhast.canUseSlot(BODY) 接受 #minecraft:harnesses
 		// 物品标签（16 种颜色的挽具），不是 SADDLE 槽。
 		return registry.ItemInTag("minecraft:harnesses", stack.ItemID)
+	case mobHorse, mobZombieHorse:
+		name, ok := registry.ItemName(stack.ItemID)
+		return ok && strings.HasSuffix(name, "_horse_armor")
+	case mobNautilus, mobZombieNautilus:
+		name, ok := registry.ItemName(stack.ItemID)
+		return ok && strings.HasSuffix(name, "_nautilus_armor")
 	}
 	return false
 }
@@ -210,7 +219,7 @@ func (s *Server) tryPigInteraction(player *session, targetID int32) bool {
 	s.entityMu.Lock()
 	m := s.mobs[targetID]
 	if m == nil || m.Dead || !isRideableMob(m.Kind) || m.Dim != player.dimensionID() ||
-		math.Hypot(px-m.X, pz-m.Z) > playerEntityInteractionRange(player) || math.Abs(py-m.Y) > 3 {
+		r1201OutOfMobInteractRange(px, py, pz, m.X, m.Y, m.Z, playerEntityInteractionRange(player), 3) {
 		s.entityMu.Unlock()
 		return false
 	}
@@ -403,7 +412,7 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	s.entityMu.Lock()
 	m := s.mobs[details.TargetID]
 	if m == nil || m.Dead || m.Dim != player.dimensionID() ||
-		math.Hypot(px-m.X, pz-m.Z) > playerEntityInteractionRange(player) || math.Abs(py-m.Y) > 4 {
+		r1201OutOfMobInteractRange(px, py, pz, m.X, m.Y, m.Z, playerEntityInteractionRange(player), 4) {
 		s.entityMu.Unlock()
 		return
 	}
@@ -834,7 +843,7 @@ func (s *Server) tryArmorStandInteraction(player *session, details protocol.Inte
 	s.entityMu.Lock()
 	m := s.mobs[details.TargetID]
 	if m == nil || m.Dead || m.Kind != mobArmorStand || m.Dim != player.dimensionID() ||
-		math.Hypot(px-m.X, pz-m.Z) > playerEntityInteractionRange(player) || math.Abs(py-m.Y) > 4 {
+		r1201OutOfMobInteractRange(px, py, pz, m.X, m.Y, m.Z, playerEntityInteractionRange(player), 4) {
 		s.entityMu.Unlock()
 		return false
 	}
@@ -981,7 +990,7 @@ func (s *Server) tryCureZombieVillager(player *session, details protocol.Interac
 	m := s.mobs[details.TargetID]
 	if m == nil || m.Dead || m.Dim != player.dimensionID() || m.Kind != mobZombieVillager ||
 		m.CureTicks > 0 || !m.Effects[registry.MobEffectWeakness].active ||
-		math.Hypot(px-m.X, pz-m.Z) > playerEntityInteractionRange(player) || math.Abs(py-m.Y) > 4 {
+		r1201OutOfMobInteractRange(px, py, pz, m.X, m.Y, m.Z, playerEntityInteractionRange(player), 4) {
 		s.entityMu.Unlock()
 		return false
 	}
@@ -1098,7 +1107,7 @@ func (s *Server) tryMountParrot(player *session, details protocol.InteractDetail
 	m := s.mobs[details.TargetID]
 	if m == nil || m.Dead || m.Kind != mobParrot || !m.Tamed || m.Owner != player.name ||
 		m.Dim != player.dimensionID() || m.Passenger != nil || m.LeashHolder != ([16]byte{}) ||
-		math.Hypot(px-m.X, pz-m.Z) > playerEntityInteractionRange(player) || math.Abs(py-m.Y) > 4 {
+		r1201OutOfMobInteractRange(px, py, pz, m.X, m.Y, m.Z, playerEntityInteractionRange(player), 4) {
 		s.entityMu.Unlock()
 		return false
 	}
@@ -1145,7 +1154,7 @@ func (s *Server) tryToggleTamedSitting(player *session, details protocol.Interac
 	m := s.mobs[details.TargetID]
 	if m == nil || m.Dead || m.Dim != player.dimensionID() || !m.Tamed || !isTamableMob(m.Kind) ||
 		m.Kind == mobZombieNautilus ||
-		math.Hypot(px-m.X, pz-m.Z) > playerEntityInteractionRange(player) || math.Abs(py-m.Y) > 4 {
+		r1201OutOfMobInteractRange(px, py, pz, m.X, m.Y, m.Z, playerEntityInteractionRange(player), 4) {
 		return false
 	}
 	m.Sitting = !m.Sitting
@@ -1182,7 +1191,7 @@ func (s *Server) tryShearWolfArmor(player *session, details protocol.InteractDet
 	if m == nil || m.Dead || m.Dim != player.dimensionID() || m.Kind != mobWolf ||
 		!m.Tamed || m.Owner != player.name ||
 		!isItemID(m.Equipment[protocol.EquipmentBody], ids.wolfArmor) ||
-		math.Hypot(px-m.X, pz-m.Z) > playerEntityInteractionRange(player) || math.Abs(py-m.Y) > 4 {
+		r1201OutOfMobInteractRange(px, py, pz, m.X, m.Y, m.Z, playerEntityInteractionRange(player), 4) {
 		s.entityMu.Unlock()
 		return false
 	}
@@ -1232,7 +1241,7 @@ func (s *Server) tryShearMobSaddle(player *session, details protocol.InteractDet
 	if m == nil || m.Dead || m.Dim != player.dimensionID() ||
 		(m.Kind != mobNautilus && m.Kind != mobZombieNautilus) ||
 		!m.Saddle || m.Passenger != nil || len(m.MobPassengers) > 0 ||
-		math.Hypot(px-m.X, pz-m.Z) > playerEntityInteractionRange(player) || math.Abs(py-m.Y) > 4 {
+		r1201OutOfMobInteractRange(px, py, pz, m.X, m.Y, m.Z, playerEntityInteractionRange(player), 4) {
 		s.entityMu.Unlock()
 		return false
 	}
@@ -1271,7 +1280,7 @@ func (s *Server) tryTransferLeashToMob(player *session, details protocol.Interac
 	target := s.mobs[details.TargetID]
 	if target == nil || target.Dead || target.Dim != player.dimensionID() ||
 		len(target.MobPassengers) > 0 ||
-		math.Hypot(px-target.X, pz-target.Z) > playerEntityInteractionRange(player) || math.Abs(py-target.Y) > 4 {
+		r1201OutOfMobInteractRange(px, py, pz, target.X, target.Y, target.Z, playerEntityInteractionRange(player), 4) {
 		s.entityMu.Unlock()
 		return false
 	}

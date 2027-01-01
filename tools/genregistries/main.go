@@ -31,6 +31,7 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -38,7 +39,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -360,7 +361,7 @@ func collect(reader *zip.Reader, reports *reportsData) (*generated, error) {
 		registryPaths = append(registryPaths, strings.TrimPrefix(item.Name, "minecraft:"))
 	}
 	// 按路径长度降序排列，便于 tags 的最长前缀匹配。
-	sort.Slice(registryPaths, func(i, j int) bool { return len(registryPaths[i]) > len(registryPaths[j]) })
+	slices.SortFunc(registryPaths, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
 
 	entries := make(map[string][]string, len(syncRegistryDirs))
 	tagFiles := make(map[string]map[string]rawTag) // 注册表 → tag 名 → 原始内容
@@ -411,7 +412,7 @@ func collect(reader *zip.Reader, reports *reportsData) (*generated, error) {
 		if len(list) == 0 {
 			return nil, fmt.Errorf("注册表 %s 在 jar 中没有数据（版本不匹配？预期目录 %s）", item.Name, item.Dir)
 		}
-		sort.Strings(list)
+		slices.Sort(list)
 		entries[item.Name] = list
 	}
 
@@ -467,7 +468,7 @@ func collect(reader *zip.Reader, reports *reportsData) (*generated, error) {
 		for tagName := range raw {
 			names = append(names, tagName)
 		}
-		sort.Strings(names)
+		slices.Sort(names)
 		for _, tagName := range names {
 			values, err := resolver.resolve(tagName)
 			if err != nil {

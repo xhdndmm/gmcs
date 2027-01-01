@@ -114,17 +114,25 @@ func (s *Server) framePackets(frame *frameEntity) [][]byte {
 // 这是区块生成器与服务器实体生命周期的桥；同一批实体只会被取走一次。
 func (s *Server) tickGeneratedEntities() {
 	var worldBuf [4]*world.World
-	s.worldMu.Lock()
-	var worlds []*world.World
-	if len(s.worlds) <= len(worldBuf) {
-		worlds = worldBuf[:0]
+	worlds := worldBuf[:0]
+	if cache := s.worldsCache.Load(); cache != nil {
+		for _, gameWorld := range cache {
+			if gameWorld != nil {
+				worlds = append(worlds, gameWorld)
+			}
+		}
 	} else {
-		worlds = make([]*world.World, 0, len(s.worlds))
+		s.worldMu.RLock()
+		if len(s.worlds) > len(worldBuf) {
+			worlds = make([]*world.World, 0, len(s.worlds))
+		}
+		for _, gameWorld := range s.worlds {
+			if gameWorld != nil {
+				worlds = append(worlds, gameWorld)
+			}
+		}
+		s.worldMu.RUnlock()
 	}
-	for _, gameWorld := range s.worlds {
-		worlds = append(worlds, gameWorld)
-	}
-	s.worldMu.Unlock()
 	for _, gameWorld := range worlds {
 		for _, entity := range gameWorld.TakeGeneratedEntities() {
 			s.processGeneratedEntity(entity)

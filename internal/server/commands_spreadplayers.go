@@ -5,10 +5,9 @@
 package server
 
 import (
-	"fmt"
+	"errors"
 	"math"
 	"strconv"
-	"strings"
 
 	"gmcs/internal/protocol"
 	"gmcs/internal/world"
@@ -27,6 +26,7 @@ const (
 var (
 	spreadplayersMaxRangeMsg  = "maxRange 不能超过 10000。"
 	spreadplayersMaxGroupsMsg = "分散目标组数超过上限 " + strconv.Itoa(spreadplayersMaxGroups) + "。"
+	errR1202NoLocalCoord      = errors.New("不支持 ^ 局部坐标")
 )
 
 // spreadEntityGroup 是 /spreadplayers 共享同一落点的一组实体（玩家或非玩家）。
@@ -43,7 +43,8 @@ type spreadPlayerPlacement struct {
 // <maxRange> <respectTeams> <targets>。支持玩家与非玩家实体；respectTeams 为 true
 // 时同队实体共享一个落点，未加入队伍的实体各自独立；每个落点运行完整 spawn_safety 校验。
 func (s *Server) handleSpreadPlayersCommand(player *session, source commandSource, argument string) {
-	fields := strings.Fields(argument)
+	var fieldBuf [8]string
+	fields := r1202FieldsASCII(argument, fieldBuf[:0])
 	if len(fields) != 6 {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/spreadplayers <x> <z> <spreadDistance> <maxRange> <respectTeams> <targets>"))
 		return
@@ -131,12 +132,12 @@ func (s *Server) handleSpreadPlayersCommand(player *session, source commandSourc
 
 // parseSpreadCoordinate 解析单个水平坐标：绝对坐标或 ~ 相对坐标。
 func parseSpreadCoordinate(base float64, text string) (float64, error) {
-	text = strings.TrimSpace(text)
+	text = r1202TrimSpaceASCII(text)
 	if text == "" {
-		return 0, fmt.Errorf("空坐标")
+		return 0, errR1202EmptyCoord
 	}
 	if text[0] == '^' {
-		return 0, fmt.Errorf("不支持 ^ 局部坐标")
+		return 0, errR1202NoLocalCoord
 	}
 	value := base
 	if text[0] == '~' {
@@ -153,7 +154,7 @@ func parseSpreadCoordinate(base float64, text string) (float64, error) {
 		value = parsed
 	}
 	if math.IsNaN(value) || math.IsInf(value, 0) {
-		return 0, fmt.Errorf("坐标必须是有限数")
+		return 0, errR1202NonFiniteCoord
 	}
 	if math.Abs(value) > spreadplayersMaxCoord {
 		return 0, fmt.Errorf("坐标超出世界边界 ±%.0f", spreadplayersMaxCoord)
@@ -171,13 +172,16 @@ func spreadEntityTeamKey(entity commandEntity) string {
 // spreadEntitiesGroups 把目标按落点分组：respectTeams 为 false 时每个实体独立；
 // 为 true 时同队实体共享一组，无队伍实体各自独立。
 func (s *Server) spreadEntitiesGroups(targets []commandEntity, respectTeams bool) []spreadEntityGroup {
-	groups := make([]spreadEntityGroup, 0, len(targets))
 	if !respectTeams {
-		for _, target := range targets {
-			groups = append(groups, spreadEntityGroup{entities: []commandEntity{target}})
+		groups := make([]spreadEntityGroup, len(targets))
+		backing := make([]commandEntity, len(targets))
+		copy(backing, targets)
+		for i := range targets {
+			groups[i].entities = backing[i : i+1 : i+1]
 		}
 		return groups
 	}
+	groups := make([]spreadEntityGroup, 0, len(targets))
 	teamIndex := make(map[string]int, len(targets))
 	for _, target := range targets {
 		team := s.commandEntityTeam(spreadEntityTeamKey(target))

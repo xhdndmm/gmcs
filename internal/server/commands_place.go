@@ -5,13 +5,13 @@
 package server
 
 import (
-	"fmt"
+	"cmp"
+	"errors"
 	"io"
 	"math"
 	"math/rand"
-	"sort"
+	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -35,9 +35,12 @@ type commandPlacementKey struct {
 var commandPlacements sync.Map // commandPlacementKey -> *vanilla.Placement
 
 var (
-	placeYRangeErrMsg = fmt.Sprintf(
-		"Y 坐标超出世界范围（%d..%d）", world.WorldMinY, world.WorldMinY+world.WorldHeight-1)
-	placeMaxChunksErrMsg = "放置涉及区块数超出上限 " + strconv.Itoa(placeMaxChunks)
+	placeYRangeErrMsg = "Y 坐标超出世界范围（" +
+		strconv.Itoa(world.WorldMinY) + ".." +
+		strconv.Itoa(world.WorldMinY+world.WorldHeight-1) + "）"
+	placeMaxChunksErrMsg         = "放置涉及区块数超出上限 " + strconv.Itoa(placeMaxChunks)
+	errR1202PlaceMaxChunks       = errors.New(placeMaxChunksErrMsg)
+	errR1202PlaceEntityMaxChunks = errors.New("放置方块实体涉及区块数超出上限 " + strconv.Itoa(placeMaxChunks))
 )
 
 // handlePlaceCommand 实现 /place feature、/place structure 与 /place jigsaw：
@@ -50,13 +53,14 @@ var (
 // /place structure 一致），起点高度由结构生成器按地形决定；jigsaw 在
 // 指定坐标放置起点，并用 target_pool 覆盖连接展开。
 func (s *Server) handlePlaceCommand(player *session, source commandSource, argument string) (out commandResult) {
-	fields := strings.Fields(argument)
+	var fieldBuf [12]string
+	fields := r1202FieldsASCII(argument, fieldBuf[:0])
 	if len(fields) == 0 {
 		player.tryWrite(protocol.EncodeSystemChat(
 			"用法：/place feature|structure <名称> [x y z] | /place jigsaw <起点池> <目标池> [x y z] | /place template <模板> [x y z] [rotation] [mirror] [blocks|entities]"))
 		return
 	}
-	kind := toLowerASCIIFast(fields[0])
+	kind := r1202ToLowerASCII(fields[0])
 	if kind == "template" {
 		return s.handlePlaceTemplateCommand(player, source, fields)
 	}
@@ -216,7 +220,12 @@ func (s *Server) applyPlacementChangesWithMode(dim world.Dimension, w *world.Wor
 		return 0, nil
 	}
 	if len(changes) > placeMaxChanges {
-		return 0, fmt.Errorf("放置方块数 %d 超出上限 %d", len(changes), placeMaxChanges)
+		var buf [96]byte
+		b := append(buf[:0], "放置方块数 "...)
+		b = strconv.AppendInt(b, int64(len(changes)), 10)
+		b = append(b, " 超出上限 "...)
+		b = strconv.AppendInt(b, placeMaxChanges, 10)
+		return 0, errors.New(string(b))
 	}
 	final := make(map[[3]int]uint16, len(changes))
 	for _, change := range changes {
@@ -233,15 +242,14 @@ func (s *Server) applyPlacementChangesWithMode(dim world.Dimension, w *world.Wor
 	for pos := range final {
 		positions = append(positions, pos)
 	}
-	sort.Slice(positions, func(i, j int) bool {
-		a, b := positions[i], positions[j]
-		if a[1] != b[1] {
-			return a[1] < b[1]
+	slices.SortFunc(positions, func(a, b [3]int) int {
+		if c := cmp.Compare(a[1], b[1]); c != 0 {
+			return c
 		}
-		if a[2] != b[2] {
-			return a[2] < b[2]
+		if c := cmp.Compare(a[2], b[2]); c != 0 {
+			return c
 		}
-		return a[0] < b[0]
+		return cmp.Compare(a[0], b[0])
 	})
 	const (
 		placeChunkLoaded uint8 = 1 << iota
@@ -256,7 +264,7 @@ func (s *Server) applyPlacementChangesWithMode(dim world.Dimension, w *world.Wor
 		chunkPos := [2]int{pos[0] >> 4, pos[2] >> 4}
 		chunkFlags[chunkPos] = 0
 		if len(chunkFlags) > placeMaxChunks {
-			return 0, fmt.Errorf("%s", placeMaxChunksErrMsg)
+			return 0, errR1202PlaceMaxChunks
 		}
 	}
 	players := s.playerSnapshot()
@@ -308,7 +316,12 @@ func (s *Server) applyPlacementBlockEntities(dim world.Dimension, w *world.World
 		return 0, nil
 	}
 	if len(changes) > placeMaxChanges {
-		return 0, fmt.Errorf("放置方块实体数 %d 超出上限 %d", len(changes), placeMaxChanges)
+		var buf [96]byte
+		b := append(buf[:0], "放置方块实体数 "...)
+		b = strconv.AppendInt(b, int64(len(changes)), 10)
+		b = append(b, " 超出上限 "...)
+		b = strconv.AppendInt(b, placeMaxChanges, 10)
+		return 0, errors.New(string(b))
 	}
 	chunkInit := len(changes)/16 + 1
 	if chunkInit > placeMaxChunks {
@@ -322,7 +335,7 @@ func (s *Server) applyPlacementBlockEntities(dim world.Dimension, w *world.World
 		chunkPos := [2]int{change.X >> 4, change.Z >> 4}
 		uniqueChunks[chunkPos] = struct{}{}
 		if len(uniqueChunks) > placeMaxChunks {
-			return 0, fmt.Errorf("放置方块实体涉及区块数超出上限 %d", placeMaxChunks)
+			return 0, errR1202PlaceEntityMaxChunks
 		}
 	}
 	changed := 0
@@ -397,7 +410,7 @@ func (s *Server) handlePlaceTemplateCommand(player *session, source commandSourc
 		}
 	}
 	if index < len(fields) {
-		switch toLowerASCIIFast(fields[index]) {
+		switch r1202ToLowerASCII(fields[index]) {
 		case "none":
 			rotation = "none"
 			index++
@@ -413,7 +426,7 @@ func (s *Server) handlePlaceTemplateCommand(player *session, source commandSourc
 		}
 	}
 	if index < len(fields) {
-		switch toLowerASCIIFast(fields[index]) {
+		switch r1202ToLowerASCII(fields[index]) {
 		case "none":
 			mirror = "none"
 			index++
@@ -444,7 +457,7 @@ func (s *Server) handlePlaceTemplateCommand(player *session, source commandSourc
 		}
 	}
 	for ; index < len(fields); index++ {
-		switch toLowerASCIIFast(fields[index]) {
+		switch r1202ToLowerASCII(fields[index]) {
 		case "strict":
 			strict = true
 		case "blocks":
@@ -640,7 +653,7 @@ func (s *Server) spawnTemplateEntities(player *session, source commandSource, en
 		b = strconv.AppendFloat(b, entity.Y, 'f', -1, 64)
 		b = append(b, ' ')
 		b = strconv.AppendFloat(b, entity.Z, 'f', -1, 64)
-		if strings.TrimSpace(entity.NBT) != "" {
+		if r1202TrimSpaceASCII(entity.NBT) != "" {
 			b = append(b, ' ')
 			b = append(b, entity.NBT...)
 		}

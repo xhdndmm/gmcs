@@ -14,7 +14,7 @@ package main
 import (
 	"encoding/binary"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -62,6 +62,23 @@ func (r *nbtReader) str() (string, error) {
 		return value, nil
 	}
 	return string(raw), nil
+}
+
+func (r *nbtReader) rawStr() ([]byte, error) {
+	length, err := r.i16()
+	if err != nil {
+		return nil, err
+	}
+	n := int(length)
+	if n < 0 {
+		return nil, fmt.Errorf("negative NBT string length %d", n)
+	}
+	if err := r.need(n); err != nil {
+		return nil, err
+	}
+	raw := r.data[r.pos : r.pos+n]
+	r.pos += n
+	return raw, nil
 }
 
 func (r *nbtReader) skipStr() error {
@@ -331,7 +348,7 @@ func decodeChunkWithIntern(payload []byte, minY, height int, leafDistances []byt
 		for key := range root.comp {
 			keys = append(keys, key)
 		}
-		sort.Strings(keys)
+		slices.Sort(keys)
 		fmt.Printf("[debug] root keys=%v sections=%d status=%q xPos=%d zPos=%d\n",
 			keys, len(sections.list), root.comp["Status"].str, root.comp["xPos"].num, root.comp["zPos"].num)
 		if hm, ok := root.comp["Heightmaps"]; ok {

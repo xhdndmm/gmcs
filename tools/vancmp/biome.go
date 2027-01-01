@@ -37,11 +37,11 @@ func decodeChunkBiomeAt(payload []byte, x, y, z int) (string, error) {
 		if childKind == tagEnd {
 			return "", fmt.Errorf("缺少 sections")
 		}
-		name, err := reader.str()
+		name, err := reader.rawStr()
 		if err != nil {
 			return "", err
 		}
-		if name != "sections" {
+		if string(name) != "sections" {
 			if err := reader.skipPayload(childKind); err != nil {
 				return "", err
 			}
@@ -78,11 +78,11 @@ func decodeChunkBiomeAt(payload []byte, x, y, z int) (string, error) {
 				if sk == tagEnd {
 					break
 				}
-				sname, err := reader.str()
+				sname, err := reader.rawStr()
 				if err != nil {
 					return "", err
 				}
-				switch sname {
+				switch string(sname) {
 				case "Y":
 					if sk == tagByte {
 						b, err := reader.u8()
@@ -170,11 +170,11 @@ func (r *nbtReader) readBiomesCompound() ([]string, []int64, error) {
 		if bk == tagEnd {
 			return palette, data, nil
 		}
-		bname, err := r.str()
+		bname, err := r.rawStr()
 		if err != nil {
 			return nil, nil, err
 		}
-		switch bname {
+		switch string(bname) {
 		case "palette":
 			if bk != tagList {
 				if err := r.skipPayload(bk); err != nil {
@@ -275,7 +275,11 @@ func readRegionBiomeAt(path string, x, y, z int) (string, error) {
 	if length <= 1 {
 		return "", io.ErrUnexpectedEOF
 	}
-	rawPayload := make([]byte, length-1)
+	rawBuf := decompBufPool.Get().(*bytes.Buffer)
+	defer decompBufPool.Put(rawBuf)
+	rawBuf.Reset()
+	rawBuf.Grow(length - 1)
+	rawPayload := rawBuf.AvailableBuffer()[:length-1]
 	if _, err := f.ReadAt(rawPayload, start+5); err != nil {
 		return "", err
 	}

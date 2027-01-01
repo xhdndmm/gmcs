@@ -7,12 +7,13 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"go/format"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -89,7 +90,7 @@ type parsedStewEffect struct {
 // collectRecipes 读取 jar 中 data/minecraft/recipe/*.json 并解析配方。
 func collectRecipes(reader *zip.Reader) ([]parsedRecipe, error) {
 	const prefix = "data/minecraft/recipe/"
-	var recipes []parsedRecipe
+	recipes := make([]parsedRecipe, 0, 256)
 	for _, file := range reader.File {
 		name := file.Name
 		if file.FileInfo().IsDir() || !strings.HasSuffix(name, ".json") {
@@ -114,7 +115,7 @@ func collectRecipes(reader *zip.Reader) ([]parsedRecipe, error) {
 			recipes = append(recipes, recipe)
 		}
 	}
-	sort.Slice(recipes, func(i, j int) bool { return recipes[i].name < recipes[j].name })
+	slices.SortFunc(recipes, func(a, b parsedRecipe) int { return cmp.Compare(a.name, b.name) })
 	return recipes, nil
 }
 
@@ -461,7 +462,7 @@ func resolveRecipes(recipes []parsedRecipe, itemIDs map[string]int32, itemTags m
 			return nil, fmt.Errorf("原料为空")
 		}
 		if len(ids) > 1 {
-			sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+			slices.Sort(ids)
 		}
 		return ids, nil
 	}
