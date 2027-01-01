@@ -332,6 +332,7 @@ SUITES: dict[str, dict[str, object]] = {
                     "f32_worldgen",
                     "worldgen_perf",
                     "b5_diagnostic",
+                    "opt_r6_",
                 ),
             ),
             (
