@@ -9,6 +9,7 @@ import (
 	"math"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gmcs/internal/registry"
@@ -426,7 +427,7 @@ type aiBatchJob struct {
 // 并行执行；所有状态写入均为每生物独占的 results[i]，无数据竞争。
 type aiWorkerPool struct {
 	mu            sync.Mutex
-	maxWorkers    int // <=0 表示使用默认 clamp(GOMAXPROCS, 1, maxAIParallelWorkers)
+	maxWorkers    atomic.Int64 // <=0 表示使用默认 clamp(GOMAXPROCS, 1, maxAIParallelWorkers)
 	running       int
 	closed        bool
 	active        bool
@@ -440,9 +441,7 @@ type aiWorkerPool struct {
 
 // workerCount 返回当前工作池允许使用的总并发度（含调用线程）。
 func (p *aiWorkerPool) workerCount() int {
-	p.mu.Lock()
-	configured := p.maxWorkers
-	p.mu.Unlock()
+	configured := int(p.maxWorkers.Load())
 	if configured > 0 {
 		if configured > maxAIParallelWorkers {
 			return maxAIParallelWorkers
@@ -461,9 +460,7 @@ func (p *aiWorkerPool) workerCount() int {
 
 // setMaxWorkers 仅用于测试控制并发度（例如单线程 vs 多线程等价性对照）。
 func (p *aiWorkerPool) setMaxWorkers(n int) {
-	p.mu.Lock()
-	p.maxWorkers = n
-	p.mu.Unlock()
+	p.maxWorkers.Store(int64(n))
 }
 
 // run 把 job 中的 batch 按分区在工作池与调用线程间并行执行，等待全部完成。
@@ -512,17 +509,21 @@ func (p *aiWorkerPool) run(job aiBatchJob) {
 
 	dispatched := 0
 	for part := 1; part < numParts; part++ {
-		start := part * chunkSize
-		if start >= n {
+		if part*chunkSize >= n {
 			break
 		}
-		end := start + chunkSize
-		if end > n {
-			end = n
-		}
-		p.wg.Add(1)
-		p.tasks <- aiPartitionRange{start: start, end: end}
 		dispatched++
+	}
+	if dispatched > 0 {
+		p.wg.Add(dispatched)
+		for part := 1; part <= dispatched; part++ {
+			start := part * chunkSize
+			end := start + chunkSize
+			if end > n {
+				end = n
+			}
+			p.tasks <- aiPartitionRange{start: start, end: end}
+		}
 	}
 	p.mu.Unlock()
 
@@ -738,7 +739,11 @@ func environmentAndCauldronsWithReader(r *aiChunkReader, box world.Box, mx, my, 
 					standSeen = true
 				}
 				for i := 0; i < n; i++ {
-					kind := registry.StateKindOf(buf[i])
+					state := buf[i]
+					if state == world.AirBlock {
+						continue
+					}
+					kind := registry.StateKindOf(state)
 					switch {
 					case kind&registry.StateKindFire != 0:
 						blocks.fire = true
@@ -754,9 +759,9 @@ func environmentAndCauldronsWithReader(r *aiChunkReader, box world.Box, mx, my, 
 						blocks.powderSnow = true
 						blocks.powderSnowBlocks++
 					}
-					if isSweetBerryBushState(buf[i]) {
+					if isSweetBerryBushState(state) {
 						blocks.sweetBerry = true
-						if age, ok := registry.BlockStateAge(buf[i]); ok && age > blocks.sweetBerryAge {
+						if age, ok := registry.BlockStateAge(state); ok && age > blocks.sweetBerryAge {
 							blocks.sweetBerryAge = age
 						}
 					}

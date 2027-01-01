@@ -915,9 +915,11 @@ func (s *session) handleMove(x, y, z float64, yaw, pitch float32, rotate bool, n
 		// 本次移动包落地：落在黏液块上时记下反弹允许的上升量。
 		s.noteSlimeBlockLanding(w, x, y, z)
 	}
-	s.addMovementExhaustion(math.Hypot(x-prevX, z-prevZ), y > prevY+0.5)
+	moveDX := x - prevX
+	moveDZ := z - prevZ
+	s.addMovementExhaustion(math.Sqrt(moveDX*moveDX+moveDZ*moveDZ), y > prevY+0.5)
 	// 灵魂疾行：在灵魂沙/灵魂土上移动时按位移消耗靴子耐久。
-	s.applySoulSpeedWear(w, x-prevX, z-prevZ, x, y, z)
+	s.applySoulSpeedWear(w, moveDX, moveDZ, x, y, z)
 	s.server.broadcastPlayerMove(s)
 	s.server.refreshPlayerPose(s)
 	s.updateChunks(x, z)

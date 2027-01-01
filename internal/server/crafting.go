@@ -223,9 +223,7 @@ func (b craftSlotBacking) gridWithWorking(working []item.Stack) []item.Stack {
 	if working != nil {
 		return working[1 : 1+b.gridCount()]
 	}
-	grid := make([]item.Stack, b.gridCount())
-	copy(grid, b.state.gridSnapshot())
-	return grid
+	return b.state.gridSnapshot()
 }
 
 // craftingResultOfGrid 按合成格内容（width×width，行主序）匹配配方并返回产物；

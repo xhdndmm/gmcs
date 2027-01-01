@@ -209,11 +209,19 @@ func (d *structureData) LootItems(name string, random *legacyRandom) []Generated
 	return d.evalLootTable(table, random, 0)
 }
 
+var r1404LootTagItemsCache sync.Map
+
 func (d *structureData) evalLootTable(table *lootTableConfig, random *legacyRandom, depth int) []GeneratedItem {
 	if depth > 8 {
 		return nil
 	}
-	var items []GeneratedItem
+	return r1404EvalLootTableInto(nil, d, table, random, depth)
+}
+
+func r1404EvalLootTableInto(items []GeneratedItem, d *structureData, table *lootTableConfig, random *legacyRandom, depth int) []GeneratedItem {
+	if depth > 8 {
+		return items
+	}
 	for i := range table.Pools {
 		pool := &table.Pools[i]
 		rolls := 1
@@ -232,20 +240,34 @@ func (d *structureData) evalLootTable(table *lootTableConfig, random *legacyRand
 		if rolls > maxLootRolls {
 			rolls = maxLootRolls
 		}
+		if rolls > 0 && cap(items)-len(items) < rolls {
+			grown := make([]GeneratedItem, len(items), len(items)+rolls)
+			copy(grown, items)
+			items = grown
+		}
 		for r := 0; r < rolls; r++ {
-			entry, ok := chooseLootEntry(d, pool.Entries, random)
+			entry, ok := r1404ChooseLootEntry(pool.Entries, random)
 			if !ok {
 				continue
 			}
-			items = append(items, d.evalLootEntry(entry, random, depth+1)...)
+			items = r1404EvalLootEntryInto(items, d, entry, random, depth+1)
 		}
 	}
 	return items
 }
 
 func chooseLootEntry(d *structureData, entries []lootEntryConfig, random *legacyRandom) (lootEntryConfig, bool) {
-	if len(entries) == 0 {
+	_ = d
+	entry, ok := r1404ChooseLootEntry(entries, random)
+	if !ok {
 		return lootEntryConfig{}, false
+	}
+	return *entry, true
+}
+
+func r1404ChooseLootEntry(entries []lootEntryConfig, random *legacyRandom) (*lootEntryConfig, bool) {
+	if len(entries) == 0 {
+		return nil, false
 	}
 	hasConds := false
 	for i := range entries {
@@ -264,7 +286,7 @@ func chooseLootEntry(d *structureData, entries []lootEntryConfig, random *legacy
 			total += weight
 		}
 		if total <= 0 {
-			return lootEntryConfig{}, false
+			return nil, false
 		}
 		roll := random.nextIntBounded(total)
 		for i := range entries {
@@ -273,11 +295,11 @@ func chooseLootEntry(d *structureData, entries []lootEntryConfig, random *legacy
 				weight = 1
 			}
 			if roll < weight {
-				return entries[i], true
+				return &entries[i], true
 			}
 			roll -= weight
 		}
-		return lootEntryConfig{}, false
+		return nil, false
 	}
 
 	var stackEligible [32]bool
@@ -300,7 +322,7 @@ func chooseLootEntry(d *structureData, entries []lootEntryConfig, random *legacy
 		total += weight
 	}
 	if total <= 0 {
-		return lootEntryConfig{}, false
+		return nil, false
 	}
 	roll := random.nextIntBounded(total)
 	for i := range entries {
@@ -312,16 +334,20 @@ func chooseLootEntry(d *structureData, entries []lootEntryConfig, random *legacy
 			weight = 1
 		}
 		if roll < weight {
-			return entries[i], true
+			return &entries[i], true
 		}
 		roll -= weight
 	}
-	return lootEntryConfig{}, false
+	return nil, false
 }
 
 func (d *structureData) evalLootEntry(entry lootEntryConfig, random *legacyRandom, depth int) []GeneratedItem {
-	if depth > 8 {
-		return nil
+	return r1404EvalLootEntryInto(nil, d, &entry, random, depth)
+}
+
+func r1404EvalLootEntryInto(dst []GeneratedItem, d *structureData, entry *lootEntryConfig, random *legacyRandom, depth int) []GeneratedItem {
+	if depth > 8 || entry == nil {
+		return dst
 	}
 	entryType := entry.shortType
 	if entryType == "" {
@@ -329,39 +355,41 @@ func (d *structureData) evalLootEntry(entry lootEntryConfig, random *legacyRando
 	}
 	switch entryType {
 	case "empty":
-		return nil
+		return dst
 	case "item":
-		items := []GeneratedItem{{Name: qualify(entry.Name), Count: 1}}
-		return applyLootFunctions(items, entry.Functions, random)
+		start := len(dst)
+		dst = append(dst, GeneratedItem{Name: qualify(entry.Name), Count: 1})
+		applyLootFunctions(dst[start:], entry.Functions, random)
+		return dst
 	case "tag":
 		names := lootTagItems(entry.Name)
 		if len(names) == 0 {
-			return nil
+			return dst
 		}
-		items := []GeneratedItem{{Name: names[random.nextIntBounded(len(names))], Count: 1}}
-		return applyLootFunctions(items, entry.Functions, random)
+		start := len(dst)
+		dst = append(dst, GeneratedItem{Name: names[random.nextIntBounded(len(names))], Count: 1})
+		applyLootFunctions(dst[start:], entry.Functions, random)
+		return dst
 	case "alternatives":
 		for i := range entry.Children {
 			if entryConditionsPass(&entry.Children[i], random) {
-				return d.evalLootEntry(entry.Children[i], random, depth+1)
+				return r1404EvalLootEntryInto(dst, d, &entry.Children[i], random, depth+1)
 			}
 		}
 		if len(entry.Entries) > 0 {
-			return d.evalLootEntry(entry.Entries[0], random, depth+1)
+			return r1404EvalLootEntryInto(dst, d, &entry.Entries[0], random, depth+1)
 		}
-		return nil
+		return dst
 	case "sequence":
-		var output []GeneratedItem
-		for _, child := range entry.Children {
-			output = append(output, d.evalLootEntry(child, random, depth+1)...)
+		for i := range entry.Children {
+			dst = r1404EvalLootEntryInto(dst, d, &entry.Children[i], random, depth+1)
 		}
-		return output
+		return dst
 	case "group":
-		var output []GeneratedItem
-		for _, child := range entry.Children {
-			output = append(output, d.evalLootEntry(child, random, depth+1)...)
+		for i := range entry.Children {
+			dst = r1404EvalLootEntryInto(dst, d, &entry.Children[i], random, depth+1)
 		}
-		return output
+		return dst
 	case "loot_table":
 		tableName := entry.Table
 		if tableName == "" {
@@ -369,11 +397,11 @@ func (d *structureData) evalLootEntry(entry lootEntryConfig, random *legacyRando
 		}
 		table := d.loadLootTable(tableName)
 		if table == nil {
-			return nil
+			return dst
 		}
-		return d.evalLootTable(table, random, depth+1)
+		return r1404EvalLootTableInto(dst, d, table, random, depth+1)
 	default:
-		return nil
+		return dst
 	}
 }
 
@@ -433,7 +461,8 @@ func applyLootFunctions(items []GeneratedItem, functions []lootFunctionConfig, r
 
 func entryConditionsPass(entry *lootEntryConfig, random *legacyRandom) bool {
 	if len(entry.parsedConditions) > 0 {
-		for _, condition := range entry.parsedConditions {
+		for i := range entry.parsedConditions {
+			condition := &entry.parsedConditions[i]
 			switch condition.kind {
 			case "random_chance", "random_chance_with_luck":
 				if random.nextDouble() >= condition.Chance {
@@ -467,6 +496,9 @@ func lootConditionsPass(conditions []json.RawMessage, random *legacyRandom) bool
 
 func lootTagItems(tag string) []string {
 	tag = strings.TrimPrefix(qualify(tag), "#")
+	if cached, ok := r1404LootTagItemsCache.Load(tag); ok {
+		return cached.([]string)
+	}
 	names := make([]string, 0)
 	for name, id := range registry.ItemIDs {
 		if registry.ItemInTag(tag, id) {
@@ -474,6 +506,7 @@ func lootTagItems(tag string) []string {
 		}
 	}
 	sort.Strings(names)
+	r1404LootTagItemsCache.Store(tag, names)
 	return names
 }
 

@@ -160,25 +160,21 @@ func (s *Server) tickMobEffects(m *mob) (mobEnvironment, bool) {
 	}
 	var env mobEnvironment
 	envReady := false
-	ensureEnv := func() *mobEnvironment {
-		if !envReady {
-			env = mobEnvironment{dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z}
-			envReady = true
-		}
-		return &env
-	}
 	for id := range m.Effects {
-		if !m.Effects[id].active {
+		effect := &m.Effects[id]
+		if !effect.active {
 			continue
 		}
-		effect := &m.Effects[id]
 		if effect.duration > 0 {
 			effect.duration--
 		}
 		if effect.duration <= 0 {
 			effect.active = false
-			e := ensureEnv()
-			e.packets = append(e.packets, protocol.EncodeRemoveMobEffect(m.ID, int32(id)))
+			if !envReady {
+				env = mobEnvironment{dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z}
+				envReady = true
+			}
+			env.packets = append(env.packets, protocol.EncodeRemoveMobEffect(m.ID, int32(id)))
 			if id == registry.MobEffectGlowing || id == registry.MobEffectInvisibility {
 				if id == registry.MobEffectGlowing {
 					m.Glowing = false
@@ -186,7 +182,7 @@ func (s *Server) tickMobEffects(m *mob) (mobEnvironment, bool) {
 					// 隐身效果到期时同步清除流浪商人的状态快照。
 					m.WanderingTraderInvisible = false
 				}
-				e.packets = append(e.packets, protocol.EncodeEntityMetadataByte(m.ID, entityMetadataSharedFlagsIndex, mobSharedFlags(m)))
+				env.packets = append(env.packets, protocol.EncodeEntityMetadataByte(m.ID, entityMetadataSharedFlagsIndex, mobSharedFlags(m)))
 			}
 			continue
 		}
@@ -201,7 +197,11 @@ func (s *Server) tickMobEffects(m *mob) (mobEnvironment, bool) {
 				effect.nextTick = nextEffectInterval(mobEffectInterval(int32(id)), effect.amplifier)
 				continue
 			}
-			s.damageMob(m, 1, s.magicDamageTypeID, ensureEnv())
+			if !envReady {
+				env = mobEnvironment{dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z}
+				envReady = true
+			}
+			s.damageMob(m, 1, s.magicDamageTypeID, &env)
 			if m.Dead {
 				return env, len(env.packets) > 0
 			}
@@ -212,8 +212,11 @@ func (s *Server) tickMobEffects(m *mob) (mobEnvironment, bool) {
 				m.Health = min(maxHealth, m.Health+1)
 				if m.Kind == mobWolf {
 					if packet := wolfHealthUpdateLocked(m); packet != nil {
-						e := ensureEnv()
-						e.packets = append(e.packets, packet)
+						if !envReady {
+							env = mobEnvironment{dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z}
+							envReady = true
+						}
+						env.packets = append(env.packets, packet)
 					}
 				}
 			}

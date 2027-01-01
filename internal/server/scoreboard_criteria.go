@@ -249,6 +249,38 @@ func (s *session) scoreboardCriteriaValues(objectives map[string][]string) map[s
 	return values
 }
 
+const (
+	r1410ScoreHealth uint8 = 1 << iota
+	r1410ScoreFood
+	r1410ScoreAir
+	r1410ScoreArmor
+	r1410ScoreXP
+	r1410ScoreLevel
+)
+
+func r1410ScoreboardCriteriaMask(objectives map[string][]string) uint8 {
+	var mask uint8
+	if _, ok := objectives["health"]; ok {
+		mask |= r1410ScoreHealth
+	}
+	if _, ok := objectives["food"]; ok {
+		mask |= r1410ScoreFood
+	}
+	if _, ok := objectives["air"]; ok {
+		mask |= r1410ScoreAir
+	}
+	if _, ok := objectives["armor"]; ok {
+		mask |= r1410ScoreArmor
+	}
+	if _, ok := objectives["xp"]; ok {
+		mask |= r1410ScoreXP
+	}
+	if _, ok := objectives["level"]; ok {
+		mask |= r1410ScoreLevel
+	}
+	return mask
+}
+
 // tickScoreboardCriteria 每 tick 为在线玩家更新只读 criteria。
 func (s *Server) tickScoreboardCriteria(players []*session) {
 	if s == nil {
@@ -258,12 +290,76 @@ func (s *Server) tickScoreboardCriteria(players []*session) {
 	if len(objectives) == 0 {
 		return
 	}
+	mask := r1410ScoreboardCriteriaMask(objectives)
 	for _, player := range players {
 		if player == nil || !player.isJoined() {
 			continue
 		}
-		values := player.scoreboardCriteriaValues(objectives)
-		s.applyScoreboardCriteriaSnapshot(player.name, values, objectives)
+		var vals [6]int32
+		if mask&(r1410ScoreHealth|r1410ScoreFood) != 0 {
+			health, food, _ := player.healthStatus()
+			if mask&r1410ScoreHealth != 0 {
+				vals[0] = int32(math.Ceil(float64(health + player.absorptionStatus())))
+			}
+			if mask&r1410ScoreFood != 0 {
+				vals[1] = int32(math.Ceil(float64(food)))
+			}
+		}
+		if mask&r1410ScoreAir != 0 {
+			vals[2] = ceilToInt32(float64(player.air.Load()))
+		}
+		if mask&r1410ScoreArmor != 0 {
+			armor, _ := player.armorValues()
+			vals[3] = ceilToInt32(float64(armor))
+		}
+		if mask&(r1410ScoreXP|r1410ScoreLevel) != 0 {
+			_, level, totalExperience := player.experienceStatus()
+			if mask&r1410ScoreXP != 0 {
+				vals[4] = int32(math.Ceil(float64(totalExperience)))
+			}
+			if mask&r1410ScoreLevel != 0 {
+				vals[5] = int32(math.Ceil(float64(level)))
+			}
+		}
+		s.r1410ApplyScoreboardCriteriaArray(player.name, mask, vals, objectives)
+	}
+}
+
+func (s *Server) r1410ApplyScoreboardCriteriaArray(owner string, mask uint8, vals [6]int32, objectives map[string][]string) {
+	if s == nil || owner == "" {
+		return
+	}
+	type update struct {
+		objective string
+		score     int32
+	}
+	names := [6]string{"health", "food", "air", "armor", "xp", "level"}
+	var updates []update
+	s.scoreboardMu.Lock()
+	if s.scores == nil {
+		s.scores = make(map[string]map[string]int32)
+	}
+	for i := 0; i < 6; i++ {
+		if mask&(1<<i) == 0 {
+			continue
+		}
+		value := vals[i]
+		for _, objective := range objectives[names[i]] {
+			objScores := s.scores[objective]
+			if objScores == nil {
+				objScores = make(map[string]int32)
+				s.scores[objective] = objScores
+			}
+			if current, ok := objScores[owner]; ok && current == value {
+				continue
+			}
+			objScores[owner] = value
+			updates = append(updates, update{objective: objective, score: value})
+		}
+	}
+	s.scoreboardMu.Unlock()
+	for _, entry := range updates {
+		s.broadcastScoreboard(protocol.EncodeSetScore(owner, entry.objective, entry.score))
 	}
 }
 
@@ -333,7 +429,7 @@ func (s *Server) incrementScoreboardCriteria(owner, criteria string, delta int32
 		s.scores = make(map[string]map[string]int32)
 	}
 	for name, objective := range s.objectives {
-		if objective == nil || normalizedScoreboardCriteria(objective.criteria) != target {
+		if objective == nil || (objective.criteria != target && normalizedScoreboardCriteria(objective.criteria) != target) {
 			continue
 		}
 		objScores := s.scores[name]

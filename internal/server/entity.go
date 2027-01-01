@@ -4685,19 +4685,19 @@ func (s *Server) tickMobs(players []*session) {
 	for _, link := range traderLlamaLinks {
 		s.broadcastToNearby(link.dim, link.packet, link.x, link.z, players)
 	}
+	// 池缓冲构造移动包：同一缓冲顺序复用，广播是同步写，完成即归还。
+	buf := packetBufferPool.Get().(*[]byte)
 	for _, rider := range camelRiders {
 		if rider.player == nil || !isFiniteFloat64(rider.x) || !isFiniteFloat64(rider.y) || !isFiniteFloat64(rider.z) {
 			continue
 		}
 		rider.player.setPlayerPosition(rider.x, rider.y, rider.z, rider.yaw, rider.pitch)
 		// 骑手实体也随座位同步给其他观测者；骑手自己的客户端已按座位预测。
-		s.writeToNearbyPlayers(
-			protocol.EncodeEntityPositionSync(rider.player.entityID, rider.x, rider.y, rider.z, 0, 0, 0, rider.yaw, rider.pitch, true),
-			rider.dim, rider.x, rider.z, rider.player)
+		packet := protocol.AppendEntityPositionSync((*buf)[:0],
+			rider.player.entityID, rider.x, rider.y, rider.z, 0, 0, 0, rider.yaw, rider.pitch, true)
+		*buf = packet
+		s.writeToNearbyPlayers(packet, rider.dim, rider.x, rider.z, rider.player)
 	}
-
-	// 池缓冲构造移动包：同一缓冲顺序复用，广播是同步写，完成即归还。
-	buf := packetBufferPool.Get().(*[]byte)
 	for _, move := range moves {
 		packet := protocol.AppendEntityPositionSync((*buf)[:0],
 			move.id, move.x, move.y, move.z, 0, 0, 0, move.yaw, move.pitch, true)

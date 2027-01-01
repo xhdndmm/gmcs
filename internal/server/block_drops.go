@@ -366,27 +366,30 @@ func (s *Server) cropDrops(name string, state uint16, fortune int32) ([]blockDro
 
 // wallVariantItem 返回墙式方块对应的物品名（原版战利品表的自映射）。
 func wallVariantItem(name string) string {
-	switch {
-	case strings.HasSuffix(name, "_wall_hanging_sign"):
-		return strings.TrimSuffix(name, "_wall_hanging_sign") + "_hanging_sign"
-	case strings.HasSuffix(name, "_wall_sign"):
-		return strings.TrimSuffix(name, "_wall_sign") + "_sign"
-	case strings.HasSuffix(name, "_wall_banner"):
-		return strings.TrimSuffix(name, "_wall_banner") + "_banner"
-	case name == copperWallTorchName:
+	if base, ok := strings.CutSuffix(name, "_wall_hanging_sign"); ok {
+		return base + "_hanging_sign"
+	}
+	if base, ok := strings.CutSuffix(name, "_wall_sign"); ok {
+		return base + "_sign"
+	}
+	if base, ok := strings.CutSuffix(name, "_wall_banner"); ok {
+		return base + "_banner"
+	}
+	switch name {
+	case copperWallTorchName:
 		return copperTorchName
-	case name == "minecraft:wall_torch":
+	case "minecraft:wall_torch":
 		return "minecraft:torch"
-	case name == "minecraft:soul_wall_torch":
+	case "minecraft:soul_wall_torch":
 		return "minecraft:soul_torch"
-	case name == "minecraft:redstone_wall_torch":
+	case "minecraft:redstone_wall_torch":
 		return "minecraft:redstone_torch"
 	}
-	if strings.HasSuffix(name, "_wall_head") {
-		return strings.TrimSuffix(name, "_wall_head") + "_head"
+	if base, ok := strings.CutSuffix(name, "_wall_head"); ok {
+		return base + "_head"
 	}
-	if strings.HasSuffix(name, "_wall_skull") {
-		return strings.TrimSuffix(name, "_wall_skull") + "_skull"
+	if base, ok := strings.CutSuffix(name, "_wall_skull"); ok {
+		return base + "_skull"
 	}
 	return ""
 }
@@ -543,8 +546,8 @@ func (s *Server) blockDrops(state uint16, held item.Stack) []blockDropSpec {
 	}
 	// 花盆：掉落花盆本身与盆内植物；potted_azalea_bush 的物品名与状态后缀
 	// 不同，需要单独映射。
-	if strings.HasPrefix(name, "minecraft:potted_") {
-		plant := "minecraft:" + strings.TrimPrefix(name, "minecraft:potted_")
+	if suffix, ok := strings.CutPrefix(name, "minecraft:potted_"); ok {
+		plant := "minecraft:" + suffix
 		switch plant {
 		case "minecraft:azalea_bush":
 			plant = "minecraft:azalea"

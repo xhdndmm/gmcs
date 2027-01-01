@@ -588,10 +588,10 @@ func (r *Router) generateBaseChunkWithBeard(chunkX, chunkZ int, beard *Beardifie
 		// 原版下界基岩顶位于噪声设置高度范围的最高一层（y=127）。
 		// 表面规则在部分列会留下净岩，这里按维度边界补齐；不改变 y<127 的洞穴。
 		roof := setting.MinY + setting.Height - 1
-		bedrock := SurfaceBlock{Name: "minecraft:bedrock"}
+		bedrockID := internBlock(SurfaceBlock{Name: "minecraft:bedrock"})
 		for x := chunk.MinX; x < chunk.MinX+16; x++ {
 			for z := chunk.MinZ; z < chunk.MinZ+16; z++ {
-				chunk.SetBlock(x, roof, z, bedrock)
+				chunk.SetBlockID(x, roof, z, bedrockID)
 			}
 		}
 	}
@@ -1068,21 +1068,39 @@ func (r *Router) fillBaseChunkCells(chunk *GeneratedChunk, sampler *ChunkSampler
 					m000 > 0 && m100 > 0 && m010 > 0 && m110 > 0 &&
 					m001 > 0 && m101 > 0 && m011 > 0 && m111 > 0 {
 					if !cellCheckOre {
-						for ly := 0; ly < ch; ly++ {
-							y := cellY0 + ly
-							yBase := (y - minY) * 256
-							for lz := 0; lz < cw; lz++ {
-								row := yBase + (localZ0+lz)*16 + localX0
-								for lx := 0; lx < cw; lx++ {
-									blocks[row+lx] = stoneID
+						if cw == 4 {
+							for ly := 0; ly < ch; ly++ {
+								yBase := (cellY0 + ly - minY) * 256
+								for lz := 0; lz < 4; lz++ {
+									row := yBase + (localZ0+lz)*16 + localX0
+									s := blocks[row : row+4]
+									s[0], s[1], s[2], s[3] = stoneID, stoneID, stoneID, stoneID
 								}
 							}
-						}
-						for lz := 0; lz < cw; lz++ {
-							colBase := (localZ0+lz)*16 + localX0
-							for lx := 0; lx < cw; lx++ {
-								chunk.heights[colBase+lx] = cellYMax
-								chunk.oceanHeights[colBase+lx] = cellYMax
+							for lz := 0; lz < 4; lz++ {
+								colBase := (localZ0+lz)*16 + localX0
+								h := chunk.heights[colBase : colBase+4]
+								h[0], h[1], h[2], h[3] = cellYMax, cellYMax, cellYMax, cellYMax
+								oh := chunk.oceanHeights[colBase : colBase+4]
+								oh[0], oh[1], oh[2], oh[3] = cellYMax, cellYMax, cellYMax, cellYMax
+							}
+						} else {
+							for ly := 0; ly < ch; ly++ {
+								y := cellY0 + ly
+								yBase := (y - minY) * 256
+								for lz := 0; lz < cw; lz++ {
+									row := yBase + (localZ0+lz)*16 + localX0
+									for lx := 0; lx < cw; lx++ {
+										blocks[row+lx] = stoneID
+									}
+								}
+							}
+							for lz := 0; lz < cw; lz++ {
+								colBase := (localZ0+lz)*16 + localX0
+								for lx := 0; lx < cw; lx++ {
+									chunk.heights[colBase+lx] = cellYMax
+									chunk.oceanHeights[colBase+lx] = cellYMax
+								}
 							}
 						}
 					} else {

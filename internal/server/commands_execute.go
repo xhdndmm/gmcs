@@ -418,7 +418,11 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 					actor.tryWrite(protocol.EncodeSystemChat("用法：/execute positioned as <实体> ..."))
 					return
 				}
-				next := make([]executeContext, 0, len(contexts))
+				var next []executeContext
+				singleCtx := len(contexts) == 1
+				if !singleCtx {
+					next = make([]executeContext, 0, len(contexts))
+				}
 				for _, ctx := range contexts {
 					sourceSession := ctx.actor
 					if sourceSession == nil {
@@ -428,6 +432,17 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 					if err != nil {
 						actor.tryWrite(protocol.EncodeSystemChat(err.Error()))
 						return
+					}
+					if singleCtx && len(entities) == 1 {
+						entity := entities[0]
+						ctx.source.x, ctx.source.y, ctx.source.z = entity.x, entity.y, entity.z
+						ctx.source.dim = entity.dim
+						contexts[0] = ctx
+						next = contexts
+						break
+					}
+					if next == nil && len(entities) > 0 {
+						next = make([]executeContext, 0, len(entities))
 					}
 					for _, entity := range entities {
 						child := ctx
@@ -496,7 +511,11 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 					actor.tryWrite(protocol.EncodeSystemChat("用法：/execute rotated as <实体> ..."))
 					return
 				}
-				next := make([]executeContext, 0, len(contexts))
+				var next []executeContext
+				singleCtx := len(contexts) == 1
+				if !singleCtx {
+					next = make([]executeContext, 0, len(contexts))
+				}
 				for _, ctx := range contexts {
 					sourceSession := ctx.actor
 					if sourceSession == nil {
@@ -506,6 +525,17 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 					if err != nil {
 						actor.tryWrite(protocol.EncodeSystemChat(err.Error()))
 						return
+					}
+					if singleCtx && len(entities) == 1 {
+						entity := entities[0]
+						ctx.source.yaw, ctx.source.pitch = entity.yaw, entity.pitch
+						ctx.source.dim = entity.dim
+						contexts[0] = ctx
+						next = contexts
+						break
+					}
+					if next == nil && len(entities) > 0 {
+						next = make([]executeContext, 0, len(entities))
 					}
 					for _, entity := range entities {
 						child := ctx

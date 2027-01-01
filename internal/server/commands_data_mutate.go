@@ -1712,9 +1712,13 @@ func parseSimpleSNBT(raw string) (map[string]string, error) {
 	if body == "" {
 		return make(map[string]string), nil
 	}
-	fields := splitTopLevel(body, ',')
-	result := make(map[string]string, len(fields))
-	for _, field := range fields {
+	capHint := 1
+	if strings.IndexByte(body, ',') >= 0 {
+		capHint = 4
+	}
+	result := make(map[string]string, capHint)
+	for pos := 0; pos <= len(body); {
+		field, next := r1410NextTopLevel(body, ',', pos)
 		colon := snbtKeyValueColon(field)
 		if colon < 0 {
 			return nil, fmt.Errorf("NBT 字段无效：%s", field)
@@ -1722,6 +1726,10 @@ func parseSimpleSNBT(raw string) (map[string]string, error) {
 		key := r1101TrimQuotesASCII(field[:colon])
 		value := r1101TrimSpaceASCII(field[colon+1:])
 		result[key] = value
+		if next < 0 {
+			break
+		}
+		pos = next
 	}
 	return result, nil
 }
@@ -1780,13 +1788,13 @@ func snbtFieldValue(fields map[string]string, key string) string {
 	return value
 }
 
-func splitTopLevel(body string, separator byte) []string {
-	parts := make([]string, 0, 4)
+// r1410NextTopLevel iterates top-level separator-delimited segments without allocating a slice.
+// It returns the trimmed segment and the next start offset, or next == -1 after the final segment.
+func r1410NextTopLevel(body string, separator byte, start int) (string, int) {
 	depth := 0
-	start := 0
 	var quote byte
 	escaped := false
-	for i := 0; i < len(body); i++ {
+	for i := start; i < len(body); i++ {
 		if escaped {
 			escaped = false
 			continue
@@ -1808,12 +1816,26 @@ func splitTopLevel(body string, separator byte) []string {
 			depth--
 		case separator:
 			if depth == 0 {
-				parts = append(parts, r1101TrimSpaceASCII(body[start:i]))
-				start = i + 1
+				return r1101TrimSpaceASCII(body[start:i]), i + 1
 			}
 		}
 	}
-	parts = append(parts, r1101TrimSpaceASCII(body[start:]))
+	return r1101TrimSpaceASCII(body[start:]), -1
+}
+
+func splitTopLevel(body string, separator byte) []string {
+	if strings.IndexByte(body, separator) < 0 {
+		return []string{r1101TrimSpaceASCII(body)}
+	}
+	parts := make([]string, 0, 4)
+	for pos := 0; pos <= len(body); {
+		part, next := r1410NextTopLevel(body, separator, pos)
+		parts = append(parts, part)
+		if next < 0 {
+			break
+		}
+		pos = next
+	}
 	return parts
 }
 

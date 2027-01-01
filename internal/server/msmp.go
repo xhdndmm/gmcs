@@ -554,22 +554,31 @@ func (s *Server) dispatchMSMPPayload(raw []byte) []byte {
 		if len(batch) > msmpMaxBatchSize {
 			return mustMarshalMSMP(msmpErrorResp(nil, msmpErrInvalidReq, fmt.Sprintf("batch size exceeds limit (%d)", msmpMaxBatchSize)))
 		}
-		responses := make([]msmpResponse, 0, len(batch))
-		approxBytes := 2 // "[]"
+		var buf bytes.Buffer
+		buf.WriteByte('[')
+		count := 0
 		for _, item := range batch {
 			if resp, hasResp := s.handleSingleMSMP(item); hasResp {
 				encoded := mustMarshalMSMP(resp)
-				approxBytes += len(encoded) + 1
-				if approxBytes > msmpMaxBatchResponseBytes {
+				nextLen := buf.Len() + len(encoded) + 1 // +1 for closing ']'
+				if count > 0 {
+					nextLen++ // +1 for ','
+				}
+				if nextLen > msmpMaxBatchResponseBytes {
 					return mustMarshalMSMP(msmpErrorResp(nil, msmpErrInternal, "batch response exceeds size limit"))
 				}
-				responses = append(responses, resp)
+				if count > 0 {
+					buf.WriteByte(',')
+				}
+				buf.Write(encoded)
+				count++
 			}
 		}
-		if len(responses) == 0 {
+		if count == 0 {
 			return nil
 		}
-		return mustMarshalMSMP(responses)
+		buf.WriteByte(']')
+		return buf.Bytes()
 	}
 	if resp, hasResp := s.handleSingleMSMP(trimmed); hasResp {
 		return mustMarshalMSMP(resp)

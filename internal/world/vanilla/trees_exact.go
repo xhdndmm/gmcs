@@ -675,6 +675,11 @@ func (r *Router) placeUpwardsTreeLog(chunk *GeneratedChunk, world *featureWorld,
 	return true
 }
 
+var (
+	r1404WaterloggedTrueProps  = map[string]string{"waterlogged": "true"}
+	r1404WaterloggedFalseProps = map[string]string{"waterlogged": "false"}
+)
+
 func withWaterloggedIfWater(existing, state SurfaceBlock) SurfaceBlock {
 	if _, hasProp := state.Properties["waterlogged"]; !hasProp {
 		return state
@@ -684,6 +689,14 @@ func withWaterloggedIfWater(existing, state SurfaceBlock) SurfaceBlock {
 		waterlogged = "true"
 	}
 	if state.Properties["waterlogged"] == waterlogged {
+		return state
+	}
+	if len(state.Properties) == 1 {
+		if waterlogged == "true" {
+			state.Properties = r1404WaterloggedTrueProps
+		} else {
+			state.Properties = r1404WaterloggedFalseProps
+		}
 		return state
 	}
 	props := make(map[string]string, len(state.Properties))

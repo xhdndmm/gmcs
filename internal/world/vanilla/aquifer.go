@@ -379,9 +379,7 @@ func newAquifer(s *ChunkSampler) *Aquifer {
 		aquifer.locations = aquifer.locations[:size]
 		clear(aquifer.statusKnown)
 	}
-	for i := range aquifer.locations {
-		aquifer.locations[i] = math.MaxInt64
-	}
+	r1403FillMaxInt64(aquifer.locations)
 
 	// 原版：preliminarySurfaceLevel 取格网格四角所在的最大地表高度，再加 8，
 	// 换算回格坐标得到 maxGridY。高于 maxGridY 的方块直接使用全局流体选择器。
@@ -779,4 +777,23 @@ func (a *Aquifer) calculatePressure(x, y, z int, first, second fluidStatus, cach
 		noiseValue = *cached
 	}
 	return 2 * (noiseValue + slope)
+}
+
+var r1403MaxInt64Table = func() [512]int64 {
+	var t [512]int64
+	for i := range t {
+		t[i] = math.MaxInt64
+	}
+	return t
+}()
+
+func r1403FillMaxInt64(dst []int64) {
+	n := len(dst)
+	if n == 0 {
+		return
+	}
+	copied := copy(dst, r1403MaxInt64Table[:])
+	for copied < n {
+		copied += copy(dst[copied:], dst[:copied])
+	}
 }

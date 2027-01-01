@@ -237,8 +237,7 @@ func (s *Server) tickCopperGolemPickup(w *world.World, m *mob,
 	}
 	if m.HasCopperContainer {
 		state := w.BlockAtNoLoad(m.CopperContainer[0], m.CopperContainer[1], m.CopperContainer[2])
-		name, ok := s.blockNameOf(state)
-		if !ok || !copperGolemCopperChestBlock(name) {
+		if state == world.AirBlock || !copperGolemBlockStates().copperChest[state] {
 			m.HasCopperContainer = false
 			m.CopperSearchCooldown = copperGolemSearchCooldownTicks
 		} else {
@@ -333,8 +332,7 @@ func (s *Server) tickCopperGolemDelivery(w *world.World, m *mob,
 	}
 	if m.HasCopperContainer {
 		state := w.BlockAtNoLoad(m.CopperContainer[0], m.CopperContainer[1], m.CopperContainer[2])
-		name, ok := s.blockNameOf(state)
-		if !ok || !copperGolemDeliveryContainerBlock(name) {
+		if state == world.AirBlock || !copperGolemBlockStates().deliveryChest[state] {
 			m.HasCopperContainer = false
 			m.CopperSearchCooldown = copperGolemSearchCooldownTicks
 			return true, false

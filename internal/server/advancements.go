@@ -618,11 +618,21 @@ func (s *Server) advancementCriteriaForTrigger(trigger string) []advancementCrit
 	if s == nil {
 		return nil
 	}
-	if err := s.ensureAdvancementsLoaded(); err != nil {
-		return nil
-	}
 	key := normalizeAdvancementID(trigger)
 	registryState := &s.advancements
+	registryState.mu.Lock()
+	if registryState.loaded {
+		var refs []advancementCriterionRef
+		if registryState.loadErr == nil {
+			refs = registryState.byTrigger[key]
+		}
+		registryState.mu.Unlock()
+		return refs
+	}
+	registryState.mu.Unlock()
+	if err := s.loadAdvancementDatapack(s.config.WorldDir); err != nil {
+		return nil
+	}
 	registryState.mu.Lock()
 	refs := registryState.byTrigger[key]
 	registryState.mu.Unlock()
@@ -1001,6 +1011,10 @@ func advancementEntityConditionsMatch(raw json.RawMessage, entityName string) bo
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return true
 	}
+	if len(trimmed) >= 2 && trimmed[0] == '{' && trimmed[len(trimmed)-1] == '}' &&
+		len(bytes.TrimSpace(trimmed[1:len(trimmed)-1])) == 0 {
+		return true
+	}
 	var conditions map[string]json.RawMessage
 	if err := json.Unmarshal(trimmed, &conditions); err != nil {
 		return false
@@ -1259,6 +1273,10 @@ func (s *Server) grantAdvancementTriggerCriterion(player *session, ref advanceme
 func advancementEnterBlockConditionsMatch(raw json.RawMessage, state uint16, stateKnown bool) bool {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return true
+	}
+	if len(trimmed) >= 2 && trimmed[0] == '{' && trimmed[len(trimmed)-1] == '}' &&
+		len(bytes.TrimSpace(trimmed[1:len(trimmed)-1])) == 0 {
 		return true
 	}
 	var conditions map[string]json.RawMessage

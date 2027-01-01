@@ -21,6 +21,7 @@ var (
 	blockStateRangesMap     map[string][2]uint16
 	statePropertyTable      = buildStatePropertyTable()
 	blockStateRangeIndex    = buildBlockStateRangeIndex()
+	r1405CropAgeByRangeIdx  = r1405BuildCropAgeByRangeIdx()
 	emptyPropsStateTable    map[string]stateCacheEntry
 	farmlandMoistureByState map[uint16]int
 	anvilDamageNextMap      map[uint16]uint16
@@ -286,31 +287,33 @@ func BlockStateWithProps(name string, props map[string]string) (uint16, bool) {
 	var keyBuf [256]byte
 	keyBytes, okStack := formatStateCacheKey(keyBuf[:], name, props)
 	if okStack {
-		stateLookupMu.RLock()
-		entry, cached := stateLookupMap[string(keyBytes)]
-		stateLookupMu.RUnlock()
+		shard := &r1405StateLookupShards[r1405HashBytes(keyBytes)&(r1405StateShardCount-1)]
+		shard.mu.RLock()
+		entry, cached := shard.m[string(keyBytes)]
+		shard.mu.RUnlock()
 		if cached {
 			return entry.id, entry.ok
 		}
 		found, ok := findMatchingPropertyState(states, props)
 		keyStr := string(keyBytes)
-		stateLookupMu.Lock()
-		stateLookupMap[keyStr] = stateCacheEntry{id: found, ok: ok}
-		stateLookupMu.Unlock()
+		shard.mu.Lock()
+		shard.m[keyStr] = stateCacheEntry{id: found, ok: ok}
+		shard.mu.Unlock()
 		return found, ok
 	}
 
 	key := stateCacheKey(name, props)
-	stateLookupMu.RLock()
-	entry, cached := stateLookupMap[key]
-	stateLookupMu.RUnlock()
+	shard := &r1405StateLookupShards[r1405HashString(key)&(r1405StateShardCount-1)]
+	shard.mu.RLock()
+	entry, cached := shard.m[key]
+	shard.mu.RUnlock()
 	if cached {
 		return entry.id, entry.ok
 	}
 	found, ok := findMatchingPropertyState(states, props)
-	stateLookupMu.Lock()
-	stateLookupMap[key] = stateCacheEntry{id: found, ok: ok}
-	stateLookupMu.Unlock()
+	shard.mu.Lock()
+	shard.m[key] = stateCacheEntry{id: found, ok: ok}
+	shard.mu.Unlock()
 	return found, ok
 }
 
@@ -427,17 +430,38 @@ func blockStateRangeOf(state uint16) (BlockStateRange, bool) {
 	return blockStateNameRanges[idx], true
 }
 
+func r1405BuildCropAgeByRangeIdx() []cropAgeInfo {
+	table := make([]cropAgeInfo, len(blockStateNameRanges))
+	for i, r := range blockStateNameRanges {
+		if info, ok := cropAges[r.Name]; ok && int(r.End-r.Start) == (info.maxAge+1)*info.stride-1 {
+			table[i] = info
+		}
+	}
+	return table
+}
+
+func r1405CropAgeInfoOf(state uint16) (BlockStateRange, cropAgeInfo, bool) {
+	if int(state) >= len(blockStateRangeIndex) {
+		return BlockStateRange{}, cropAgeInfo{}, false
+	}
+	idx := blockStateRangeIndex[state]
+	if idx < 0 || int(idx) >= len(r1405CropAgeByRangeIdx) {
+		return BlockStateRange{}, cropAgeInfo{}, false
+	}
+	info := r1405CropAgeByRangeIdx[idx]
+	if info.stride == 0 {
+		return BlockStateRange{}, cropAgeInfo{}, false
+	}
+	return blockStateNameRanges[idx], info, true
+}
+
 // BlockStateAge 返回作物方块状态的成熟度（0..最大值）。
 // 仅支持本文件 cropAges 中列出的作物；其他方块返回 false。
 // 实现前提：状态区间按 age 主序排列，区间长度必须等于 (最大 age+1)×stride，
 // 否则返回 false 而不猜测。
 func BlockStateAge(state uint16) (int, bool) {
-	r, ok := blockStateRangeOf(state)
+	r, info, ok := r1405CropAgeInfoOf(state)
 	if !ok {
-		return 0, false
-	}
-	info, ok := cropAges[r.Name]
-	if !ok || int(r.End-r.Start) != (info.maxAge+1)*info.stride-1 {
 		return 0, false
 	}
 	return int(state-r.Start) / info.stride, true
@@ -445,12 +469,8 @@ func BlockStateAge(state uint16) (int, bool) {
 
 // BlockStateMaxAge 返回作物方块的最高年龄；非 cropAges 中的方块返回 false。
 func BlockStateMaxAge(state uint16) (int, bool) {
-	r, ok := blockStateRangeOf(state)
+	_, info, ok := r1405CropAgeInfoOf(state)
 	if !ok {
-		return 0, false
-	}
-	info, ok := cropAges[r.Name]
-	if !ok || int(r.End-r.Start) != (info.maxAge+1)*info.stride-1 {
 		return 0, false
 	}
 	return info.maxAge, true
@@ -460,12 +480,8 @@ func BlockStateMaxAge(state uint16) (int, bool) {
 // 对于 stride > 1 的作物（如 pitcher_crop），返回该年龄组的第一个状态
 // （双格植物为上半格），调用方需自行确认适用的子状态。
 func BlockStateWithAge(state uint16, age int) (uint16, bool) {
-	r, ok := blockStateRangeOf(state)
+	r, info, ok := r1405CropAgeInfoOf(state)
 	if !ok {
-		return 0, false
-	}
-	info, ok := cropAges[r.Name]
-	if !ok || int(r.End-r.Start) != (info.maxAge+1)*info.stride-1 {
 		return 0, false
 	}
 	if age < 0 || age > info.maxAge {
@@ -524,11 +540,7 @@ func BlockStateHalfUpper(state uint16) (upper, ok bool) {
 // BlockStateCropUpperHalf 报告作物状态是否为上半格（仅 pitcher_crop：
 // age 主序、half 次序，upper 在偶数偏移）。ok=false 表示该方块无 half 次序。
 func BlockStateCropUpperHalf(state uint16) (upper, ok bool) {
-	r, ok := blockStateRangeOf(state)
-	if !ok {
-		return false, false
-	}
-	info, ok := cropAges[r.Name]
+	r, info, ok := r1405CropAgeInfoOf(state)
 	if !ok || info.stride != 2 {
 		return false, false
 	}
@@ -545,10 +557,39 @@ func BlockStatePickleCount(state uint16) (int, bool) {
 	return int(state-r.Start)/2 + 1, true
 }
 
-var (
-	stateLookupMu  sync.RWMutex
-	stateLookupMap = make(map[string]stateCacheEntry, 256)
-)
+const r1405StateShardCount = 16
+
+type r1405StateLookupShard struct {
+	mu sync.RWMutex
+	m  map[string]stateCacheEntry
+	_  [40]byte
+}
+
+var r1405StateLookupShards = func() [r1405StateShardCount]r1405StateLookupShard {
+	var shards [r1405StateShardCount]r1405StateLookupShard
+	for i := range shards {
+		shards[i].m = make(map[string]stateCacheEntry, 32)
+	}
+	return shards
+}()
+
+func r1405HashBytes(b []byte) uint32 {
+	var h uint32 = 2166136261
+	for _, c := range b {
+		h ^= uint32(c)
+		h *= 16777619
+	}
+	return h
+}
+
+func r1405HashString(s string) uint32 {
+	var h uint32 = 2166136261
+	for i := 0; i < len(s); i++ {
+		h ^= uint32(s[i])
+		h *= 16777619
+	}
+	return h
+}
 
 // formatStateCacheKey 在调用方栈缓冲区中构造缓存键："name|k1=v1,k2=v2"。
 // 最多支持 8 个属性且总长度不超过 len(dst)；超出时返回 false 由调用方回退到堆分配版本。

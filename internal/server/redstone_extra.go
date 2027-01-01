@@ -175,6 +175,10 @@ func (s *Server) checkDiodeUpdate(w *world.World, dim world.Dimension, pos [3]in
 		facing := props["facing"]
 		locked := s.repeaterLocked(w, pos, facing)
 		if locked != (props["locked"] == "true") {
+			if next, ok := r1408RepeaterToggleLocked(state); ok {
+				s.r1408SetRedstoneState(w, pos[0], pos[1], pos[2], next)
+				return
+			}
 			next := cloneProps(props)
 			next["locked"] = strconv.FormatBool(locked)
 			s.setRedstoneBlock(w, pos[0], pos[1], pos[2], repeaterName, next)
@@ -232,11 +236,18 @@ func (s *Server) diodeShouldPrioritize(w *world.World, pos [3]int, props map[str
 
 // repeaterDelay 解析中继器的 delay 属性（1–4，缺省 1）。
 func repeaterDelay(props map[string]string) int {
-	delay, err := strconv.Atoi(props["delay"])
-	if err != nil || delay < 1 || delay > 4 {
+	switch props["delay"] {
+	case "1":
+		return 1
+	case "2":
+		return 2
+	case "3":
+		return 3
+	case "4":
+		return 4
+	default:
 		return 1
 	}
-	return delay
 }
 
 // tickRepeater 处理中继器计划刻（原版 DiodeBlock.tick）。
@@ -249,13 +260,21 @@ func (s *Server) tickRepeater(w *world.World, dim world.Dimension, pos [3]int, s
 	want := s.diodeInputPower(w, pos, props["facing"]) > 0
 	switch {
 	case powered && !want:
+		if next, ok := r1408RepeaterTogglePowered(state); ok {
+			s.r1408SetRedstoneState(w, pos[0], pos[1], pos[2], next)
+			return
+		}
 		next := cloneProps(props)
 		next["powered"] = "false"
 		s.setRedstoneBlock(w, pos[0], pos[1], pos[2], repeaterName, next)
 	case !powered:
-		next := cloneProps(props)
-		next["powered"] = "true"
-		s.setRedstoneBlock(w, pos[0], pos[1], pos[2], repeaterName, next)
+		if next, ok := r1408RepeaterTogglePowered(state); ok {
+			s.r1408SetRedstoneState(w, pos[0], pos[1], pos[2], next)
+		} else {
+			next := cloneProps(props)
+			next["powered"] = "true"
+			s.setRedstoneBlock(w, pos[0], pos[1], pos[2], repeaterName, next)
+		}
 		if !want {
 			// 原版：导通后再次断电会在延迟后结算（脉冲拉伸）。
 			s.scheduleRedstoneTick(dim, pos, repeaterDelay(props)*repeaterTicksPerDelay)
@@ -573,13 +592,21 @@ func (s *Server) tickComparator(w *world.World, dim world.Dimension, pos [3]int,
 	want := s.comparatorShouldTurnOn(w, pos, state)
 	switch {
 	case powered && !want:
+		if next, ok := r1408ComparatorTogglePowered(state); ok {
+			s.r1408SetRedstoneState(w, pos[0], pos[1], pos[2], next)
+			return
+		}
 		next := cloneProps(props)
 		next["powered"] = "false"
 		s.setRedstoneBlock(w, pos[0], pos[1], pos[2], comparatorName, next)
 	case !powered:
-		next := cloneProps(props)
-		next["powered"] = "true"
-		s.setRedstoneBlock(w, pos[0], pos[1], pos[2], comparatorName, next)
+		if next, ok := r1408ComparatorTogglePowered(state); ok {
+			s.r1408SetRedstoneState(w, pos[0], pos[1], pos[2], next)
+		} else {
+			next := cloneProps(props)
+			next["powered"] = "true"
+			s.setRedstoneBlock(w, pos[0], pos[1], pos[2], comparatorName, next)
+		}
 		if !want {
 			s.scheduleRedstoneTick(dim, pos, comparatorDelayTicks)
 		}
@@ -596,6 +623,10 @@ func (s *Server) refreshComparatorOutput(w *world.World, pos [3]int) {
 	}
 	want := s.comparatorShouldTurnOn(w, pos, state)
 	if want != (props["powered"] == "true") {
+		if next, ok := r1408ComparatorTogglePowered(state); ok {
+			s.r1408SetRedstoneState(w, pos[0], pos[1], pos[2], next)
+			return
+		}
 		next := cloneProps(props)
 		next["powered"] = strconv.FormatBool(want)
 		s.setRedstoneBlock(w, pos[0], pos[1], pos[2], comparatorName, next)
@@ -789,9 +820,13 @@ func (s *Server) tickTorch(w *world.World, dim world.Dimension, pos [3]int, stat
 	signal := s.torchInputSignalProps(w, pos, name, props)
 	if lit {
 		if signal {
-			next := cloneProps(props)
-			next["lit"] = "false"
-			s.setRedstoneBlock(w, pos[0], pos[1], pos[2], name, next)
+			if next, ok := r1408TorchToggleLit(name, state); ok {
+				s.r1408SetRedstoneState(w, pos[0], pos[1], pos[2], next)
+			} else {
+				next := cloneProps(props)
+				next["lit"] = "false"
+				s.setRedstoneBlock(w, pos[0], pos[1], pos[2], name, next)
+			}
 			if s.torchToggledTooFrequently(dim, pos, true) {
 				// 熔断：熄灭 160 tick 后再尝试恢复。
 				s.scheduleRedstoneTick(dim, pos, torchBurnoutTicks)
@@ -800,6 +835,10 @@ func (s *Server) tickTorch(w *world.World, dim world.Dimension, pos [3]int, stat
 		return
 	}
 	if !signal && !s.torchToggledTooFrequently(dim, pos, false) {
+		if next, ok := r1408TorchToggleLit(name, state); ok {
+			s.r1408SetRedstoneState(w, pos[0], pos[1], pos[2], next)
+			return
+		}
 		next := cloneProps(props)
 		next["lit"] = "true"
 		s.setRedstoneBlock(w, pos[0], pos[1], pos[2], name, next)
@@ -901,13 +940,21 @@ func (s *Server) tickObserver(w *world.World, dim world.Dimension, pos [3]int, s
 		return
 	}
 	if props["powered"] == "true" {
+		if next, ok := r1408ObserverTogglePowered(state); ok {
+			s.r1408SetRedstoneState(w, pos[0], pos[1], pos[2], next)
+			return
+		}
 		next := cloneProps(props)
 		next["powered"] = "false"
 		s.setRedstoneBlock(w, pos[0], pos[1], pos[2], observerName, next)
 		return
 	}
-	next := cloneProps(props)
-	next["powered"] = "true"
-	s.setRedstoneBlock(w, pos[0], pos[1], pos[2], observerName, next)
+	if next, ok := r1408ObserverTogglePowered(state); ok {
+		s.r1408SetRedstoneState(w, pos[0], pos[1], pos[2], next)
+	} else {
+		next := cloneProps(props)
+		next["powered"] = "true"
+		s.setRedstoneBlock(w, pos[0], pos[1], pos[2], observerName, next)
+	}
 	s.scheduleRedstoneTick(dim, pos, observerPulseTicks)
 }

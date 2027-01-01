@@ -7,6 +7,7 @@ package server
 import (
 	"log/slog"
 	"math"
+	"sync"
 
 	"gmcs/internal/config"
 	"gmcs/internal/item"
@@ -416,7 +417,8 @@ func (s *Server) mergeItems(e *itemEntity, updates [][]byte, removals []int32) (
 					delete(s.items, other.ID)
 					removals = append(removals, other.ID)
 				} else {
-					updates = append(updates, protocol.EncodeEntityMetadataItem(other.ID, other.Stack.AppendSlot(nil)))
+					var slotBuf [64]byte
+					updates = append(updates, protocol.EncodeEntityMetadataItem(other.ID, other.Stack.AppendSlot(slotBuf[:0])))
 				}
 				if e.Stack.Count >= limit {
 					break
@@ -425,7 +427,8 @@ func (s *Server) mergeItems(e *itemEntity, updates [][]byte, removals []int32) (
 		}
 	}
 	if changed {
-		updates = append(updates, protocol.EncodeEntityMetadataItem(e.ID, e.Stack.AppendSlot(nil)))
+		var slotBuf [64]byte
+		updates = append(updates, protocol.EncodeEntityMetadataItem(e.ID, e.Stack.AppendSlot(slotBuf[:0])))
 	}
 	return updates, removals
 }
@@ -440,6 +443,18 @@ type itemPickup struct {
 	slots    []int
 }
 
+type r1406ItemMove struct {
+	id         int32
+	dim        world.Dimension
+	x, y, z    float64
+	vx, vy, vz float64
+}
+
+var r1406ItemMovesPool = sync.Pool{New: func() any {
+	s := make([]r1406ItemMove, 0, 64)
+	return &s
+}}
+
 // tickItems 推进全部掉落物：重力/滑动/漂浮、过期与虚空销毁、玩家拾取。
 // 由 tick() 每帧调用。
 func (s *Server) tickItems(players []*session) {
@@ -448,13 +463,15 @@ func (s *Server) tickItems(players []*session) {
 	}
 	// 复用临时切片：入口截断、退出时写回（容量保留供下一帧使用）。
 	scratch := &s.tickScratch
-	moves := scratch.itemMoves[:0]
+	movesPtr := r1406ItemMovesPool.Get().(*[]r1406ItemMove)
+	moves := (*movesPtr)[:0]
 	removals := scratch.itemRemovals[:0]
 	updates := scratch.itemUpdates[:0]
 	pickups := scratch.itemPickups[:0]
 	insides := scratch.itemInsides[:0]
 	defer func() {
-		scratch.itemMoves = moves
+		*movesPtr = moves
+		r1406ItemMovesPool.Put(movesPtr)
 		scratch.itemRemovals = removals
 		scratch.itemUpdates = updates
 		scratch.itemPickups = pickups
@@ -564,7 +581,7 @@ func (s *Server) tickItems(players []*session) {
 			e.VelY = math.Max(-itemBubbleSinkMax, e.VelY-itemBubbleSinkAccel)
 		case inWater:
 			// 水流推动（原版 Entity.updateFluidHeightAndDoFluidPushing + FlowingFluid.getFlow）。
-			flowX, flowY, flowZ := s.itemWaterFlowPush(w, itemBoxAt(e.X, e.Y, e.Z), e.VelX, e.VelZ)
+			flowX, flowY, flowZ := s.itemWaterFlowPush(w, box, e.VelX, e.VelZ)
 			e.VelX += flowX
 			e.VelY += flowY
 			e.VelZ += flowZ
@@ -580,7 +597,7 @@ func (s *Server) tickItems(players []*session) {
 		}
 		// 逐轴移动（Y → X → Z，与原版一致）：速度取碰撞裁剪后的实际位移
 		// （原版 Entity.move 之后 deltaMovement 即为裁剪结果）。
-		clippedY := w.ClipMove(itemBoxAt(e.X, e.Y, e.Z), 1, e.VelY)
+		clippedY := w.ClipMove(box, 1, e.VelY)
 		e.Y += clippedY
 		landed := e.VelY < 0 && clippedY != e.VelY
 		e.VelY = clippedY
@@ -643,11 +660,10 @@ func (s *Server) tickItems(players []*session) {
 			continue
 		}
 		if e.X != startX || e.Y != startY || e.Z != startZ {
-			moves = append(moves, pendingPacket{
-				dim:    e.Dim,
-				packet: protocol.EncodeEntityPositionSync(e.ID, e.X, e.Y, e.Z, e.VelX, e.VelY, e.VelZ, 0, 0, true),
-				x:      e.X,
-				z:      e.Z,
+			moves = append(moves, r1406ItemMove{
+				id: e.ID, dim: e.Dim,
+				x: e.X, y: e.Y, z: e.Z,
+				vx: e.VelX, vy: e.VelY, vz: e.VelZ,
 			})
 			// 移动到新位置：通知实体进入方块（压力板）。
 			insides = append(insides, insideCheck{dim: e.Dim, box: itemBoxAt(e.X, e.Y, e.Z), w: w})
@@ -718,8 +734,14 @@ func (s *Server) tickItems(players []*session) {
 		s.applyEntityNetherPortalTravel(travel)
 	}
 
-	for _, move := range moves {
-		s.broadcastToNearby(move.dim, move.packet, move.x, move.z, players)
+	if len(moves) > 0 {
+		buf := packetBufferPool.Get().(*[]byte)
+		for _, move := range moves {
+			packet := protocol.AppendEntityPositionSync((*buf)[:0], move.id, move.x, move.y, move.z, move.vx, move.vy, move.vz, 0, 0, true)
+			*buf = packet
+			s.broadcastToNearby(move.dim, packet, move.x, move.z, players)
+		}
+		packetBufferPool.Put(buf)
 	}
 	// 移动过的掉落物通知压力板（与原版 Entity.checkInsideBlocks 一致）。
 	for _, inside := range insides {
@@ -734,8 +756,8 @@ func (s *Server) tickItems(players []*session) {
 			pickup.player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), pickup.player.inventory.Get(slot).AppendSlot(nil)))
 		}
 		dim := pickup.player.dimensionID()
-		s.writeToNearbyPlayers(protocol.EncodeCollect(pickup.entityID, pickup.player.entityID, pickup.added), dim, pickup.x, pickup.z, nil)
-		s.writeToNearbyPlayers(protocol.EncodeSoundEffect(s.soundItemPickup, protocol.SoundCategoryPlayer, pickup.x, pickup.y, pickup.z, 0.2, 2.0, 0), dim, pickup.x, pickup.z, nil)
+		s.broadcastToNearby(dim, protocol.EncodeCollect(pickup.entityID, pickup.player.entityID, pickup.added), pickup.x, pickup.z, players)
+		s.broadcastToNearby(dim, protocol.EncodeSoundEffect(s.soundItemPickup, protocol.SoundCategoryPlayer, pickup.x, pickup.y, pickup.z, 0.2, 2.0, 0), pickup.x, pickup.z, players)
 		// 原版 ItemEntity.playerTouch 在拾取成功时发出 ENTITY_INTERACT 振动并
 		// 累加 picked_up 统计（按实际拾取数量）。
 		if name, ok := registry.ItemName(pickup.itemID); ok {

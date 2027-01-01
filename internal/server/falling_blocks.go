@@ -6,6 +6,7 @@ package server
 
 import (
 	"math"
+	"sync"
 
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
@@ -285,13 +286,19 @@ type fallingAnvilImpact struct {
 	deathMessage string
 }
 
+type r1406FallingMove struct {
+	id      int32
+	dim     world.Dimension
+	x, y, z float64
+}
+
+var r1406FallingMovesPool = sync.Pool{New: func() any {
+	s := make([]r1406FallingMove, 0, 32)
+	return &s
+}}
+
 // tickFallingBlocks 推进掉落物理；落地/落水/超时后结算。
 func (s *Server) tickFallingBlocks() {
-	type fallingMove struct {
-		dim    world.Dimension
-		packet []byte
-		x, z   float64
-	}
 	type fallingBlockUpdate struct {
 		dim     world.Dimension
 		x, y, z int
@@ -315,8 +322,13 @@ func (s *Server) tickFallingBlocks() {
 		drop    bool
 		baby    bool
 	}
+	movesPtr := r1406FallingMovesPool.Get().(*[]r1406FallingMove)
+	moves := (*movesPtr)[:0]
+	defer func() {
+		*movesPtr = moves
+		r1406FallingMovesPool.Put(movesPtr)
+	}()
 	var (
-		moves   []fallingMove
 		updates []fallingBlockUpdate
 		removes []fallingRemoval
 		drops   []fallingDrop
@@ -325,7 +337,16 @@ func (s *Server) tickFallingBlocks() {
 	)
 
 	const maxFallingBlocksPerTick = 256
+	var (
+		lastDim    world.Dimension
+		lastW      *world.World
+		hasLastDim bool
+	)
 	s.entityMu.Lock()
+	if len(s.fallingBlocks) == 0 {
+		s.entityMu.Unlock()
+		return
+	}
 	processed := 0
 	for id, f := range s.fallingBlocks {
 		if processed >= maxFallingBlocksPerTick {
@@ -339,7 +360,15 @@ func (s *Server) tickFallingBlocks() {
 			removes = append(removes, fallingRemoval{id: id})
 			continue
 		}
-		w := s.worldFor(f.Dim)
+		var w *world.World
+		if hasLastDim && f.Dim == lastDim {
+			w = lastW
+		} else {
+			w = s.worldFor(f.Dim)
+			lastDim = f.Dim
+			lastW = w
+			hasLastDim = true
+		}
 		if w == nil {
 			continue
 		}
@@ -450,8 +479,7 @@ func (s *Server) tickFallingBlocks() {
 			continue
 		}
 		f.Y = newY
-		packet := protocol.EncodeEntityPositionSync(f.ID, f.X, f.Y, f.Z, 0, 0, 0, 0, 0, true)
-		moves = append(moves, fallingMove{dim: f.Dim, packet: packet, x: f.X, z: f.Z})
+		moves = append(moves, r1406FallingMove{id: f.ID, dim: f.Dim, x: f.X, y: f.Y, z: f.Z})
 	}
 	// 铁砧落地伤害的生物部分需要在 entityMu 内结算（与闪电伤害一致），
 	// 受击/死亡包与掉落留到解锁后处理。
@@ -477,7 +505,7 @@ func (s *Server) tickFallingBlocks() {
 		s.refreshPaintingsAt(update.dim, update.x, update.y, update.z)
 	}
 	var players []*session
-	if len(mobHits) > 0 {
+	if len(mobHits) > 0 || len(removes) > 0 || len(moves) > 0 {
 		players = s.playerSnapshot()
 	}
 	for _, hit := range mobHits {
@@ -495,11 +523,19 @@ func (s *Server) tickFallingBlocks() {
 		s.dropFallingItem(fallingBlock{Dim: drop.dim, State: drop.state, X: drop.x, Y: drop.y, Z: drop.z})
 	}
 	for _, removal := range removes {
-		s.writeToNearbyPlayers(protocol.EncodeRemoveEntities([]int32{removal.id}),
-			removal.dim, removal.x, removal.z, nil)
+		var idBuf [1]int32
+		idBuf[0] = removal.id
+		s.broadcastToNearby(removal.dim, protocol.EncodeRemoveEntities(idBuf[:]),
+			removal.x, removal.z, players)
 	}
-	for _, move := range moves {
-		s.writeToNearbyPlayers(move.packet, move.dim, move.x, move.z, nil)
+	if len(moves) > 0 {
+		buf := packetBufferPool.Get().(*[]byte)
+		for _, move := range moves {
+			packet := protocol.AppendEntityPositionSync((*buf)[:0], move.id, move.x, move.y, move.z, 0, 0, 0, 0, 0, true)
+			*buf = packet
+			s.broadcastToNearby(move.dim, packet, move.x, move.z, players)
+		}
+		packetBufferPool.Put(buf)
 	}
 }
 

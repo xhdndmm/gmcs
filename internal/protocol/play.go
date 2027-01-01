@@ -843,6 +843,12 @@ func ParseSetCreativeSlot(packet []byte) (CreativeSlot, error) {
 	if removed != 0 {
 		return result, errUnsupportedComponents
 	}
+	type r1401Span struct {
+		id         int32
+		start, end int
+	}
+	var spanStack [16]r1401Span
+	var spans []r1401Span
 	if added > 0 {
 		capHint := int(added)
 		if rem := len(packet) - offset; capHint > rem {
@@ -851,10 +857,13 @@ func ParseSetCreativeSlot(packet []byte) (CreativeSlot, error) {
 		if capHint > 64 {
 			capHint = 64
 		}
-		if capHint > 0 {
-			result.Components = make([]RawComponent, 0, capHint)
+		if capHint <= len(spanStack) {
+			spans = spanStack[:0]
+		} else {
+			spans = make([]r1401Span, 0, capHint)
 		}
 	}
+	totalBytes := 0
 	for i := int32(0); i < added; i++ {
 		componentID, next, err := decodeVarIntAt(packet, offset)
 		if err != nil {
@@ -877,9 +886,28 @@ func ParseSetCreativeSlot(packet []byte) (CreativeSlot, error) {
 			}
 		}
 		offset = end
-		data := make([]byte, end-start)
-		copy(data, packet[start:end])
-		result.Components = append(result.Components, RawComponent{ID: componentID, Data: data})
+		totalBytes += end - start
+		spans = append(spans, r1401Span{id: componentID, start: start, end: end})
+	}
+	if len(spans) > 0 {
+		result.Components = make([]RawComponent, len(spans))
+		var backing []byte
+		if totalBytes > 0 {
+			backing = make([]byte, totalBytes)
+		}
+		pos := 0
+		for i, sp := range spans {
+			n := sp.end - sp.start
+			var data []byte
+			if n > 0 {
+				data = backing[pos : pos+n : pos+n]
+				copy(data, packet[sp.start:sp.end])
+				pos += n
+			} else {
+				data = []byte{}
+			}
+			result.Components[i] = RawComponent{ID: sp.id, Data: data}
+		}
 	}
 	return result, nil
 }

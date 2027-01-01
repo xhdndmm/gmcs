@@ -154,6 +154,13 @@ func (s *Server) initFurnaceKinds() {
 	add("minecraft:smoker", "minecraft:smoker", registry.CookingSmoking)
 }
 
+var r1409FurnaceStateSlicePool = sync.Pool{
+	New: func() any {
+		s := make([]*furnaceState, 0, 16)
+		return &s
+	},
+}
+
 // tickFurnaces 每 tick 推进全部已注册熔炉的燃烧与烹饪进度。
 // 每 20 tick 重新扫描加载区块，注册未跟踪的熔炉（含从磁盘恢复的）。
 func (s *Server) tickFurnaces() {
@@ -167,7 +174,8 @@ func (s *Server) tickFurnaces() {
 		s.furnaceMu.Unlock()
 		return
 	}
-	states := make([]*furnaceState, 0, len(s.furnaces))
+	statesPtr := r1409FurnaceStateSlicePool.Get().(*[]*furnaceState)
+	states := (*statesPtr)[:0]
 	for _, state := range s.furnaces {
 		states = append(states, state)
 	}
@@ -195,6 +203,9 @@ func (s *Server) tickFurnaces() {
 		// F45：燃烧中的熔炉类方块按节拍广播环境音。
 		s.playFurnaceAmbientSoundF45(state)
 	}
+	clear(states)
+	*statesPtr = states[:0]
+	r1409FurnaceStateSlicePool.Put(statesPtr)
 }
 
 // dropFurnaceState 从运行时表移除指定熔炉状态（仅当表项仍指向它）。
@@ -234,8 +245,58 @@ func (s *Server) applyFurnaceLit(state *furnaceState) {
 	}
 }
 
+type r1409FurnaceLitEntry struct {
+	lit        bool
+	litState   uint16
+	unlitState uint16
+	valid      bool
+}
+
+var r1409FurnaceLitTable = sync.OnceValue(func() map[uint16]r1409FurnaceLitEntry {
+	table := make(map[uint16]r1409FurnaceLitEntry, 24)
+	for _, blockName := range [3]string{"minecraft:furnace", "minecraft:blast_furnace", "minecraft:smoker"} {
+		base, ok := registry.BlockStateIDs[blockName]
+		if !ok {
+			continue
+		}
+		r, ok := registry.BlockStateRangeOf(base)
+		if !ok || r.End < r.Start {
+			continue
+		}
+		for st := r.Start; ; st++ {
+			name, props, ok := registry.StateProps(st)
+			if ok && name == blockName {
+				lit := props["lit"] == "true"
+				nextProps := make(map[string]string, len(props)+1)
+				for k, v := range props {
+					nextProps[k] = v
+				}
+				nextProps["lit"] = "true"
+				litSt, ok1 := registry.BlockStateWithProps(name, nextProps)
+				nextProps["lit"] = "false"
+				unlitSt, ok2 := registry.BlockStateWithProps(name, nextProps)
+				if ok1 && ok2 {
+					table[st] = r1409FurnaceLitEntry{
+						lit:        lit,
+						litState:   litSt,
+						unlitState: unlitSt,
+						valid:      true,
+					}
+				}
+			}
+			if st == r.End {
+				break
+			}
+		}
+	}
+	return table
+})
+
 // furnaceLitOf 报告熔炉方块状态是否为 lit=true。
 func furnaceLitOf(state uint16) bool {
+	if entry, ok := r1409FurnaceLitTable()[state]; ok && entry.valid {
+		return entry.lit
+	}
 	name, props, ok := registry.StateProps(state)
 	if !ok || !strings.HasPrefix(name, "minecraft:") {
 		return false
@@ -245,6 +306,12 @@ func furnaceLitOf(state uint16) bool {
 
 // furnaceStateWithLit 返回熔炉方块状态把 lit 设为指定值后的状态。
 func furnaceStateWithLit(state uint16, lit bool) (uint16, bool) {
+	if entry, ok := r1409FurnaceLitTable()[state]; ok && entry.valid {
+		if lit {
+			return entry.litState, true
+		}
+		return entry.unlitState, true
+	}
 	name, props, ok := registry.StateProps(state)
 	if !ok {
 		return 0, false
@@ -411,6 +478,13 @@ func initFurnaceItems() {
 	})
 }
 
+var r1409SessionSlicePool = sync.Pool{
+	New: func() any {
+		s := make([]*session, 0, 8)
+		return &s
+	},
+}
+
 // broadcastFurnaceUpdate 把熔炉进度与槽位变化同步给正在查看窗口的玩家
 // （Set Container Property 进度条 + Set Container Slot 槽位）。窗口属性只在
 // 值变化时下发（见 sendWindowProperties），避免每 tick 重发相同进度。
@@ -424,7 +498,8 @@ func (s *Server) broadcastFurnaceUpdate(container *containerState) {
 		container.mu.Unlock()
 		return
 	}
-	viewers := make([]*session, 0, len(container.viewers))
+	viewersPtr := r1409SessionSlicePool.Get().(*[]*session)
+	viewers := (*viewersPtr)[:0]
 	for viewer := range container.viewers {
 		viewers = append(viewers, viewer)
 	}
@@ -434,14 +509,18 @@ func (s *Server) broadcastFurnaceUpdate(container *containerState) {
 	state.mu.Unlock()
 	properties := furnaceWindowProperties(state)
 
+	var slotBuf [64]byte
 	for _, viewer := range viewers {
 		s.sendWindowProperties(container, viewer, properties[:])
 		windowID := viewer.windowID
 		stateID := viewer.windowState
 		for i, stack := range slots {
-			viewer.tryWrite(protocol.EncodeSetContainerSlot(windowID, stateID, int16(i), stack.AppendSlot(nil)))
+			viewer.tryWrite(protocol.EncodeSetContainerSlot(windowID, stateID, int16(i), stack.AppendSlot(slotBuf[:0])))
 		}
 	}
+	clear(viewers)
+	*viewersPtr = viewers[:0]
+	r1409SessionSlicePool.Put(viewersPtr)
 }
 
 // furnaceWindowProperties 返回熔炉窗口属性，下标与原版 AbstractFurnaceMenu 的

@@ -738,6 +738,8 @@ func (c *carvingContext) carveEllipsoid(centerX, centerY, centerZ, radiusX, radi
 	chunkMinY := c.chunk.MinY
 	chunkMinZ := c.chunk.MinZ
 	maxYBase := (maxY - chunkMinY) * 256
+	lastID := ^uint16(0)
+	lastReplaceable := false
 	for x := minX; x <= maxX; x++ {
 		nx := (float64(x) + 0.5 - centerX) / radiusX
 		nx2 := nx * nx
@@ -764,20 +766,22 @@ func (c *carvingContext) carveEllipsoid(centerX, centerY, centerZ, radiusX, radi
 				mask[index] = true
 				id := blocks[index]
 				index -= 256
-				if int(id) >= len(entries) {
-					snap = blockInternSnap.Load()
-					entries = snap.entries
+				if id != lastID {
+					lastID = id
+					if int(id) >= len(entries) {
+						snap = blockInternSnap.Load()
+						entries = snap.entries
+					}
+					blockName := entries[id].block.Name
+					if replaceables != nil {
+						_, lastReplaceable = replaceables[blockName]
+					} else {
+						state, err := registry.BlockStateID(blockName)
+						lastReplaceable = err == nil && registry.BlockTagContains(customTag, state)
+					}
 				}
-				blockName := entries[id].block.Name
-				if replaceables != nil {
-					if _, ok := replaceables[blockName]; !ok {
-						continue
-					}
-				} else {
-					state, err := registry.BlockStateID(blockName)
-					if err != nil || !registry.BlockTagContains(customTag, state) {
-						continue
-					}
+				if !lastReplaceable {
+					continue
 				}
 				if nether {
 					// 原版 NetherWorldCarver.carveBlock：y <= minY+31 放岩浆，否则放

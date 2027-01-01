@@ -1132,16 +1132,25 @@ const (
 
 // hoglinRepellentAt 报告 (x,y,z) 是否是疣猪兽排斥方块。原版
 // #minecraft:hoglin_repellents 包含诡异菌及其盆栽变体。
+var r1407HoglinRepellentStates = sync.OnceValue(func() [2]uint16 {
+	var out [2]uint16
+	if id, ok := registry.BlockStateIDs["minecraft:warped_fungus"]; ok {
+		out[0] = id
+	}
+	if id, ok := registry.BlockStateIDs["minecraft:potted_warped_fungus"]; ok {
+		out[1] = id
+	}
+	return out
+})
+
 func (s *Server) hoglinRepellentAt(w *world.World, x, y, z int) bool {
 	state := w.BlockAtNoLoad(x, y, z)
 	if state == world.AirBlock {
 		return false
 	}
-	name, ok := s.blockNameOf(state)
-	if !ok {
-		return false
-	}
-	return name == "minecraft:warped_fungus" || name == "minecraft:potted_warped_fungus"
+	repellents := r1407HoglinRepellentStates()
+	return (repellents[0] != 0 && state == repellents[0]) ||
+		(repellents[1] != 0 && state == repellents[1])
 }
 
 // tickHoglinRepellent 让疣猪兽远离附近的诡异菌（原版 Hoglin 对

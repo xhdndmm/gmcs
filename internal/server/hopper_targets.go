@@ -54,14 +54,7 @@ func (s *Server) acquireTransferTargetInternal(dim world.Dimension, pos [3]int, 
 		if hopper == nil {
 			return nil
 		}
-		hopper.mu.Lock()
-		target := &transferTarget{
-			kind:  transferHopper,
-			items: append([]item.Stack(nil), hopper.slots[:]...),
-			inner: &hopperTransferCommit{server: s, state: hopper},
-		}
-		hopper.mu.Unlock()
-		return target
+		return r1409AcquireHopperTarget(s, hopper)
 	case name == jukeboxBlockName:
 		return s.acquireJukeboxTarget(dim, pos, locked)
 	case name == lecternBlockName:
@@ -71,27 +64,13 @@ func (s *Server) acquireTransferTargetInternal(dim world.Dimension, pos [3]int, 
 		if furnace == nil {
 			return nil
 		}
-		furnace.mu.Lock()
-		target := &transferTarget{
-			kind:  transferFurnace,
-			items: append([]item.Stack(nil), furnace.slots[:]...),
-			inner: &furnaceTransferCommit{server: s, state: furnace},
-		}
-		furnace.mu.Unlock()
-		return target
+		return r1409AcquireFurnaceTarget(s, furnace)
 	case name == brewingStandBlockName:
 		brewing := s.registerBrewing(dim, pos[0], pos[1], pos[2])
 		if brewing == nil {
 			return nil
 		}
-		brewing.mu.Lock()
-		target := &transferTarget{
-			kind:  transferBrewing,
-			items: append([]item.Stack(nil), brewing.slots[:]...),
-			inner: &brewingTransferCommit{server: s, state: brewing},
-		}
-		brewing.mu.Unlock()
-		return target
+		return r1409AcquireBrewingTarget(s, brewing)
 	case name == composterBlockName:
 		return s.acquireComposterTarget(dim, pos, state)
 	case name == chiseledBookshelfName:
@@ -106,14 +85,7 @@ func (s *Server) acquireTransferTargetInternal(dim world.Dimension, pos [3]int, 
 			if furnace == nil {
 				return nil
 			}
-			furnace.mu.Lock()
-			target := &transferTarget{
-				kind:  transferFurnace,
-				items: append([]item.Stack(nil), furnace.slots[:]...),
-				inner: &furnaceTransferCommit{server: s, state: furnace},
-			}
-			furnace.mu.Unlock()
-			return target
+			return r1409AcquireFurnaceTarget(s, furnace)
 		}
 		return s.acquireChestTargetNamed(dim, pos, name, def, locked)
 	}
@@ -419,10 +391,35 @@ func (c *crafterTransferCommit) close() {
 	}
 }
 
+type r1409PooledHopperTarget struct {
+	target transferTarget
+	commit hopperTransferCommit
+	slots  [hopperSlots]item.Stack
+}
+
+var r1409HopperTargetPool = sync.Pool{
+	New: func() any { return new(r1409PooledHopperTarget) },
+}
+
+func r1409AcquireHopperTarget(s *Server, hopper *hopperState) *transferTarget {
+	p := r1409HopperTargetPool.Get().(*r1409PooledHopperTarget)
+	hopper.mu.Lock()
+	p.slots = hopper.slots
+	hopper.mu.Unlock()
+	p.commit = hopperTransferCommit{server: s, state: hopper, pooled: p}
+	p.target = transferTarget{
+		kind:  transferHopper,
+		items: p.slots[:],
+		inner: &p.commit,
+	}
+	return &p.target
+}
+
 // hopperTransferCommit 提交对漏斗目标的事务。
 type hopperTransferCommit struct {
 	server *Server
 	state  *hopperState
+	pooled *r1409PooledHopperTarget
 }
 
 func (c *hopperTransferCommit) apply(target *transferTarget) {
@@ -450,12 +447,44 @@ func (c *hopperTransferCommit) setHopperCooldown(sourceTick int64) {
 	}
 }
 
-func (c *hopperTransferCommit) close() {}
+func (c *hopperTransferCommit) close() {
+	if p := c.pooled; p != nil {
+		clear(p.slots[:])
+		p.target = transferTarget{}
+		p.commit = hopperTransferCommit{}
+		r1409HopperTargetPool.Put(p)
+	}
+}
+
+type r1409PooledFurnaceTarget struct {
+	target transferTarget
+	commit furnaceTransferCommit
+	slots  [3]item.Stack
+}
+
+var r1409FurnaceTargetPool = sync.Pool{
+	New: func() any { return new(r1409PooledFurnaceTarget) },
+}
+
+func r1409AcquireFurnaceTarget(s *Server, furnace *furnaceState) *transferTarget {
+	p := r1409FurnaceTargetPool.Get().(*r1409PooledFurnaceTarget)
+	furnace.mu.Lock()
+	p.slots = furnace.slots
+	furnace.mu.Unlock()
+	p.commit = furnaceTransferCommit{server: s, state: furnace, pooled: p}
+	p.target = transferTarget{
+		kind:  transferFurnace,
+		items: p.slots[:],
+		inner: &p.commit,
+	}
+	return &p.target
+}
 
 // furnaceTransferCommit 提交对熔炉目标的事务。
 type furnaceTransferCommit struct {
 	server *Server
 	state  *furnaceState
+	pooled *r1409PooledFurnaceTarget
 }
 
 func (c *furnaceTransferCommit) apply(target *transferTarget) {
@@ -472,12 +501,44 @@ func (c *furnaceTransferCommit) apply(target *transferTarget) {
 
 func (c *furnaceTransferCommit) setHopperCooldown(int64) {}
 
-func (c *furnaceTransferCommit) close() {}
+func (c *furnaceTransferCommit) close() {
+	if p := c.pooled; p != nil {
+		clear(p.slots[:])
+		p.target = transferTarget{}
+		p.commit = furnaceTransferCommit{}
+		r1409FurnaceTargetPool.Put(p)
+	}
+}
+
+type r1409PooledBrewingTarget struct {
+	target transferTarget
+	commit brewingTransferCommit
+	slots  [brewingSlots]item.Stack
+}
+
+var r1409BrewingTargetPool = sync.Pool{
+	New: func() any { return new(r1409PooledBrewingTarget) },
+}
+
+func r1409AcquireBrewingTarget(s *Server, brewing *brewingState) *transferTarget {
+	p := r1409BrewingTargetPool.Get().(*r1409PooledBrewingTarget)
+	brewing.mu.Lock()
+	p.slots = brewing.slots
+	brewing.mu.Unlock()
+	p.commit = brewingTransferCommit{server: s, state: brewing, pooled: p}
+	p.target = transferTarget{
+		kind:  transferBrewing,
+		items: p.slots[:],
+		inner: &p.commit,
+	}
+	return &p.target
+}
 
 // brewingTransferCommit 提交对酿造台目标的事务。
 type brewingTransferCommit struct {
 	server *Server
 	state  *brewingState
+	pooled *r1409PooledBrewingTarget
 }
 
 func (c *brewingTransferCommit) apply(target *transferTarget) {
@@ -495,7 +556,14 @@ func (c *brewingTransferCommit) apply(target *transferTarget) {
 
 func (c *brewingTransferCommit) setHopperCooldown(int64) {}
 
-func (c *brewingTransferCommit) close() {}
+func (c *brewingTransferCommit) close() {
+	if p := c.pooled; p != nil {
+		clear(p.slots[:])
+		p.target = transferTarget{}
+		p.commit = brewingTransferCommit{}
+		r1409BrewingTargetPool.Put(p)
+	}
+}
 
 // chestTransferCommit 提交对“已打开窗口”的箱子类容器事务。
 type chestTransferCommit struct {

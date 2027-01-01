@@ -322,8 +322,25 @@ func (c *Chunk) CopyColumn(x, y1, y2, z int, dst []uint16) int {
 			}
 		} else {
 			st := &s.storage
-			for i := 0; i < span; i++ {
-				dst[n+i] = st.at(((ly + i) << 8) | xzOff)
+			bits := int(st.bits)
+			data := st.data
+			palette := st.palette
+			mask := uint64(1)<<uint(bits) - 1
+			if bits == 16 && st.validLayout() {
+				for i := 0; i < span; i++ {
+					pos := (((ly + i) << 8) | xzOff) * 16
+					dst[n+i] = uint16((data[pos>>6] >> uint(pos&63)) & 0xFFFF)
+				}
+			} else if palette != nil && st.validLayout() {
+				for i := 0; i < span; i++ {
+					pos := (((ly + i) << 8) | xzOff) * bits
+					raw := int((data[pos>>6] >> uint(pos&63)) & mask)
+					dst[n+i] = palette[raw]
+				}
+			} else {
+				for i := 0; i < span; i++ {
+					dst[n+i] = st.at(((ly + i) << 8) | xzOff)
+				}
 			}
 		}
 		n += span
@@ -335,38 +352,36 @@ func (c *Chunk) CopyColumn(x, y1, y2, z int, dst []uint16) int {
 
 // getBlockStateLocked 是 GetBlockState 的无锁实现；调用方必须持有 c.mu。
 func (c *Chunk) getBlockStateLocked(x, y, z int) uint16 {
-	if x < 0 || x >= SectionSize || z < 0 || z >= SectionSize {
+	if uint(x) >= SectionSize || uint(z) >= SectionSize {
 		return AirBlock
 	}
-	sectionIndex, ok := SectionIndex(y)
-	if !ok {
+	dy := y - WorldMinY
+	if uint(dy) >= WorldHeight {
 		return AirBlock
 	}
-	s := c.sections[sectionIndex]
+	s := c.sections[dy>>4]
 	if s == nil {
 		return AirBlock
 	}
-	localY := y - (WorldMinY + sectionIndex*SectionSize)
-	return s.blockState(blockIndex(x, localY, z))
+	return s.storage.at(((dy & 15) << 8) | (z << 4) | x)
 }
 
 // BlockStateAt 返回区块内世界坐标 (x, y, z) 的方块状态（局部 x/z 0–15）。
 // 与 World.BlockAtLoaded 相比省去世界缓存查找，供随机刻等高频只读路径
 // 在已取得 *Chunk 后逐点采样；越界或未分配返回空气。
 func (c *Chunk) BlockStateAt(x, y, z int) uint16 {
-	if x < 0 || x >= SectionSize || z < 0 || z >= SectionSize {
+	if uint(x) >= SectionSize || uint(z) >= SectionSize {
 		return AirBlock
 	}
-	sectionIndex, ok := SectionIndex(y)
-	if !ok {
+	dy := y - WorldMinY
+	if uint(dy) >= WorldHeight {
 		return AirBlock
 	}
 	c.mu.RLock()
-	s := c.sections[sectionIndex]
+	s := c.sections[dy>>4]
 	var state uint16
 	if s != nil {
-		localY := y - (WorldMinY + sectionIndex*SectionSize)
-		state = s.blockState(blockIndex(x, localY, z))
+		state = s.storage.at(((dy & 15) << 8) | (z << 4) | x)
 	}
 	c.mu.RUnlock()
 	return state

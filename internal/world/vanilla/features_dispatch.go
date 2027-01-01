@@ -254,12 +254,17 @@ func (r *Router) chunkBiomeSet(chunkX, chunkZ, minY, height int, biomes *BiomeSo
 	lastQuartY := (minY + height - 1) >> 2
 	// 外层遍历 (quartX, quartZ)、内层遍历 quartY：同一列复用 2D 气候缓存与
 	// R-树 lastLeaf 提示，避免重复求值 2D 气候噪声。
+	var lastBiome string
 	for quartX := 0; quartX < 4; quartX++ {
 		qx := chunkX*4 + quartX
 		for quartZ := 0; quartZ < 4; quartZ++ {
 			qz := chunkZ*4 + quartZ
 			for quartY := firstQuartY; quartY <= lastQuartY; quartY++ {
-				set[biomes.BiomeAt(qx, quartY, qz)] = struct{}{}
+				b := biomes.BiomeAt(qx, quartY, qz)
+				if b != lastBiome {
+					lastBiome = b
+					set[b] = struct{}{}
+				}
 			}
 		}
 	}

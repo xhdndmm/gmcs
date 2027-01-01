@@ -1303,24 +1303,40 @@ func (s *Server) tryShearsCarvePumpkin(player *session, w *world.World, dim worl
 // TripWireBlock.useItemOn）：保留 attached/powered/四向连接属性，只翻转
 // disarmed，并播放 item.shears.snip。剪刀不损耗耐久（原版该路径没有
 // hurtAndBreak 调用）。
+var (
+	r1408TripwireDisarmOnce sync.Once
+	r1408TripwireDisarmTab  r1408StateTable
+)
+
+func r1408TripwireToggleDisarm(state uint16) (uint16, bool) {
+	r1408TripwireDisarmOnce.Do(func() {
+		r1408TripwireDisarmTab = r1408BuildToggleTable(tripwireName, "disarmed", "false", "true")
+	})
+	return r1408TripwireDisarmTab.lookup(state)
+}
+
 func (s *Server) tryShearsDisarmTripwire(dim world.Dimension, w *world.World, use protocol.UseItemOn, current uint16) bool {
-	name, cachedProps, ok := registry.StateProps(current)
-	if !ok || name != tripwireName {
-		return false
-	}
-	// StateProps 返回注册表缓存 map；就地修改会污染后续查询。
-	props := make(map[string]string, len(cachedProps))
-	for key, value := range cachedProps {
-		props[key] = value
-	}
-	if props["disarmed"] == "true" {
-		props["disarmed"] = "false"
-	} else {
-		props["disarmed"] = "true"
-	}
-	next, ok := registry.BlockStateWithProps(name, props)
-	if !ok {
-		return false
+	var next uint16
+	var ok bool
+	if next, ok = r1408TripwireToggleDisarm(current); !ok {
+		name, cachedProps, propsOK := registry.StateProps(current)
+		if !propsOK || name != tripwireName {
+			return false
+		}
+		// StateProps 返回注册表缓存 map；就地修改会污染后续查询。
+		props := make(map[string]string, len(cachedProps))
+		for key, value := range cachedProps {
+			props[key] = value
+		}
+		if props["disarmed"] == "true" {
+			props["disarmed"] = "false"
+		} else {
+			props["disarmed"] = "true"
+		}
+		next, ok = registry.BlockStateWithProps(name, props)
+		if !ok {
+			return false
+		}
 	}
 	if !w.SetBlockLoaded(use.X, use.Y, use.Z, next) {
 		return false
@@ -1377,23 +1393,39 @@ func (s *Server) tryAxeStripLog(player *session, w *world.World, dim world.Dimen
 // 1.21.11 的去皮表覆盖全部原木/木头/菌柄/菌核与竹块；这里用
 // “stripped_ + 原名”并按 PlacementAxis 是否存在校验，避免把已去皮方块
 // 或非木头方块（如泥巴）误判为可去皮。
+var (
+	r1408StrippedLogOnce  sync.Once
+	r1408StrippedLogCache map[string]string
+)
+
+func r1408InitStrippedLogCache() {
+	r1408StrippedLogOnce.Do(func() {
+		m := make(map[string]string, 24)
+		m["minecraft:bamboo_block"] = "minecraft:stripped_bamboo_block"
+		suffixes := [...]string{"_log", "_wood", "_stem", "_hyphae"}
+		for name := range registry.PlacementAxis {
+			rest, ok := strings.CutPrefix(name, "minecraft:")
+			if !ok {
+				continue
+			}
+			for _, suffix := range suffixes {
+				if strings.HasSuffix(rest, suffix) {
+					candidate := "minecraft:stripped_" + rest
+					if _, exists := registry.PlacementAxis[candidate]; exists {
+						m[name] = candidate
+					}
+					break
+				}
+			}
+		}
+		r1408StrippedLogCache = m
+	})
+}
+
 func strippedLogBlockName(name string) (string, bool) {
-	if !strings.HasPrefix(name, "minecraft:") {
-		return "", false
-	}
-	if name == "minecraft:bamboo_block" {
-		return "minecraft:stripped_bamboo_block", true
-	}
-	for _, suffix := range [...]string{"_log", "_wood", "_stem", "_hyphae"} {
-		if !strings.HasSuffix(name, suffix) {
-			continue
-		}
-		candidate := "minecraft:stripped_" + strings.TrimPrefix(name, "minecraft:")
-		if _, ok := registry.PlacementAxis[candidate]; ok {
-			return candidate, true
-		}
-	}
-	return "", false
+	r1408InitStrippedLogCache()
+	candidate, ok := r1408StrippedLogCache[name]
+	return candidate, ok
 }
 
 // tryShovelOnBlock 实现锹的两类右键交互（原版 ShovelItem.useOn）：
@@ -3245,7 +3277,17 @@ func stripPrivilegedCreativeComponents(components []item.RawComponent) []item.Ra
 	if len(components) == 0 {
 		return components
 	}
-	filtered := make([]item.RawComponent, 0, len(components))
+	hasPrivileged := false
+	for _, c := range components {
+		if c.ID == 56 || c.ID == 57 || c.ID == item.ComponentBlockEntityData {
+			hasPrivileged = true
+			break
+		}
+	}
+	if !hasPrivileged {
+		return components
+	}
+	filtered := make([]item.RawComponent, 0, len(components)-1)
 	for _, c := range components {
 		switch c.ID {
 		case 56, 57, item.ComponentBlockEntityData:

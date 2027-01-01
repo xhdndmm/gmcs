@@ -568,23 +568,36 @@ func writeAll(writer io.Writer, data []byte) error {
 	return nil
 }
 
+var r1401WriteFrameScratchPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 0, 4096)
+		return &b
+	},
+}
+
 func writeFrame(writer io.Writer, packet []byte) error {
 	if len(packet) > MaxPacketSize {
 		return fmt.Errorf("packet length %d exceeds the maximum %d", len(packet), MaxPacketSize)
 	}
-	frame := AppendVarInt(make([]byte, 0, 5+len(packet)), int32(len(packet)))
-	frame = append(frame, packet...)
-	for len(frame) > 0 {
-		written, err := writer.Write(frame)
-		if err != nil {
-			return err
+	total := 5 + len(packet)
+	if len(packet) <= maxPooledReadFrame {
+		scratch := r1401WriteFrameScratchPool.Get().(*[]byte)
+		buf := *scratch
+		if cap(buf) < total {
+			buf = make([]byte, 0, total)
+		} else {
+			buf = buf[:0]
 		}
-		if written == 0 {
-			return io.ErrShortWrite
-		}
-		frame = frame[written:]
+		buf = AppendVarInt(buf, int32(len(packet)))
+		buf = append(buf, packet...)
+		err := writeAll(writer, buf)
+		*scratch = buf
+		r1401WriteFrameScratchPool.Put(scratch)
+		return err
 	}
-	return nil
+	frame := AppendVarInt(make([]byte, 0, total), int32(len(packet)))
+	frame = append(frame, packet...)
+	return writeAll(writer, frame)
 }
 
 type byteReader struct {

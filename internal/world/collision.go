@@ -483,7 +483,6 @@ func (w *World) SurfaceBelow(b Box, gap float64) (float64, uint16, bool) {
 	best, bestState, found := 0.0, uint16(0), false
 	lastState := AirBlock
 	var lastShapes []registry.ShapeBox
-	var stackBuf [collisionColumnMaxSpan]uint16
 	check := func(bx, by, bz int, state uint16) {
 		if state == AirBlock {
 			return
@@ -513,18 +512,102 @@ func (w *World) SurfaceBelow(b Box, gap float64) (float64, uint16, bool) {
 			}
 		}
 	}
-	for bx := x1; bx <= x2; bx++ {
-		for bz := z1; bz <= z2; bz++ {
-			column, ok := w.collisionColumn(stackBuf[:], bx, y1, y2, bz)
-			if !ok {
-				for by := y1; by <= y2; by++ {
-					check(bx, by, bz, w.BlockAtNoLoad(bx, by, bz))
-				}
+	cx1, cx2 := x1>>4, x2>>4
+	cz1, cz2 := z1>>4, z2>>4
+	s1, s2 := (y1-WorldMinY)>>4, (y2-WorldMinY)>>4
+	for cx := cx1; cx <= cx2; cx++ {
+		baseX := cx << 4
+		lx1 := x1 - baseX
+		if lx1 < 0 {
+			lx1 = 0
+		}
+		lx2 := x2 - baseX
+		if lx2 >= SectionSize {
+			lx2 = SectionSize - 1
+		}
+		for cz := cz1; cz <= cz2; cz++ {
+			w.mu.RLock()
+			chunk := w.chunks[ChunkPos{X: cx, Z: cz}]
+			w.mu.RUnlock()
+			if chunk == nil {
 				continue
 			}
-			for i := 0; i < len(column); i++ {
-				check(bx, y1+i, bz, column[i])
+			baseZ := cz << 4
+			lz1 := z1 - baseZ
+			if lz1 < 0 {
+				lz1 = 0
 			}
+			lz2 := z2 - baseZ
+			if lz2 >= SectionSize {
+				lz2 = SectionSize - 1
+			}
+			chunk.mu.RLock()
+			for si := s1; si <= s2; si++ {
+				sec := chunk.sections[si]
+				if sec == nil || sec.storage.allAir() || !sec.storage.validLayout() {
+					continue
+				}
+				secBaseY := WorldMinY + si*SectionSize
+				ly1 := y1 - secBaseY
+				if ly1 < 0 {
+					ly1 = 0
+				}
+				ly2 := y2 - secBaseY
+				if ly2 >= SectionSize {
+					ly2 = SectionSize - 1
+				}
+				st := &sec.storage
+				bits := int(st.bits)
+				if bits == 0 {
+					state := st.uniform
+					if state == AirBlock {
+						continue
+					}
+					if state != lastState {
+						lastState = state
+						lastShapes = registry.BlockStateShape(state)
+					}
+					if len(lastShapes) == 0 {
+						continue
+					}
+					for ly := ly1; ly <= ly2; ly++ {
+						by := secBaseY + ly
+						for lz := lz1; lz <= lz2; lz++ {
+							bz := baseZ + lz
+							for lx := lx1; lx <= lx2; lx++ {
+								check(baseX+lx, by, bz, state)
+							}
+						}
+					}
+					continue
+				}
+				data := st.data
+				palette := st.palette
+				mask := uint64(1)<<uint(bits) - 1
+				for ly := ly1; ly <= ly2; ly++ {
+					by := secBaseY + ly
+					yOff := ly << 8
+					for lz := lz1; lz <= lz2; lz++ {
+						bz := baseZ + lz
+						yzOff := yOff | (lz << 4)
+						for lx := lx1; lx <= lx2; lx++ {
+							pos := (yzOff | lx) * bits
+							raw := int((data[pos>>6] >> uint(pos&63)) & mask)
+							var state uint16
+							if bits == 16 {
+								state = uint16(raw)
+							} else {
+								state = palette[raw]
+							}
+							if state == AirBlock {
+								continue
+							}
+							check(baseX+lx, by, bz, state)
+						}
+					}
+				}
+			}
+			chunk.mu.RUnlock()
 		}
 	}
 	return best, bestState, found
@@ -618,10 +701,29 @@ func (w *World) CollectLoadedFluids(x0, y0, z0, x1, y1, z1 int, wantMask registr
 							continue
 						}
 						sec := chunk.sections[si]
+						st := &sec.storage
+						if !st.validLayout() {
+							continue
+						}
 						secBaseY := WorldMinY + si*SectionSize
 						ly1, ly2 := secLY[si][0], secLY[si][1]
+						bits := int(st.bits)
+						data := st.data
+						palette := st.palette
+						mask := uint64(1)<<uint(bits) - 1
 						for ly := ly2; ly >= ly1; ly-- {
-							state := sec.blockState((ly << 8) | xzOff)
+							var state uint16
+							if bits == 0 {
+								state = st.uniform
+							} else {
+								pos := ((ly << 8) | xzOff) * bits
+								raw := int((data[pos>>6] >> uint(pos&63)) & mask)
+								if bits == 16 {
+									state = uint16(raw)
+								} else {
+									state = palette[raw]
+								}
+							}
 							if state == AirBlock {
 								continue
 							}
@@ -631,7 +733,17 @@ func (w *World) CollectLoadedFluids(x0, y0, z0, x1, y1, z1 int, wantMask registr
 							}
 							var above uint16
 							if ly < SectionSize-1 {
-								above = sec.blockState(((ly + 1) << 8) | xzOff)
+								if bits == 0 {
+									above = st.uniform
+								} else {
+									pos := (((ly + 1) << 8) | xzOff) * bits
+									raw := int((data[pos>>6] >> uint(pos&63)) & mask)
+									if bits == 16 {
+										above = uint16(raw)
+									} else {
+										above = palette[raw]
+									}
+								}
 							} else if si+1 < SectionCount {
 								if upSec := chunk.sections[si+1]; upSec != nil && !upSec.storage.allAir() {
 									above = upSec.blockState(xzOff)

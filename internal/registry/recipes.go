@@ -417,8 +417,16 @@ func ingredientAccepts(ingredient Ingredient, itemID int32) bool {
 // ContainsItem 报告升序物品 ID 列表是否包含指定物品（二分查找；
 // 用于属性集与配置驱动集合的成员检查）。
 func ContainsItem(items []int32, id int32) bool {
-	i := sort.Search(len(items), func(i int) bool { return items[i] >= id })
-	return i < len(items) && items[i] == id
+	lo, hi := 0, len(items)
+	for lo < hi {
+		mid := int(uint(lo+hi) >> 1)
+		if items[mid] < id {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	return lo < len(items) && items[lo] == id
 }
 
 // CookingRecipeFor 查询指定容器类型下可烹饪该物品的配方。
@@ -574,17 +582,23 @@ func SmithingBaseItems() []int32 { return smithingBaseItems() }
 // （原版属性集 minecraft:smithing_addition）。
 func SmithingAdditionItems() []int32 { return smithingAdditionItems() }
 
+var r1405CookingInputByKind = sync.OnceValue(func() map[CookingKind][]int32 {
+	groups := make(map[CookingKind][]Ingredient, 4)
+	for _, recipe := range CookingRecipes {
+		groups[recipe.Kind] = append(groups[recipe.Kind], recipe.Ingredient)
+	}
+	out := make(map[CookingKind][]int32, len(groups))
+	for kind, list := range groups {
+		out[kind] = unionItems(list...)
+	}
+	return out
+})
+
 // CookingInputItems 返回指定烹饪容器可接受的输入物品集合
 // （原版属性集 minecraft:furnace_input / blast_furnace_input /
 // smoker_input / campfire_input）。
 func CookingInputItems(kind CookingKind) []int32 {
-	groups := make([]Ingredient, 0, len(CookingRecipes))
-	for _, recipe := range CookingRecipes {
-		if recipe.Kind == kind {
-			groups = append(groups, recipe.Ingredient)
-		}
-	}
-	return unionItems(groups...)
+	return r1405CookingInputByKind()[kind]
 }
 
 var propertySets = sync.OnceValue(func() []PropertySet {

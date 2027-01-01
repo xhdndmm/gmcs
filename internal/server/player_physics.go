@@ -338,6 +338,9 @@ func (s *session) soulSpeedMovementMultiplierAt(w *world.World, x, y, z float64)
 // 创造/旁观不消耗（与弓、三叉戟等耐久路径一致）；不灭附魔按原版概率免除。
 // 仅由会话读循环调用。
 func (s *session) applySoulSpeedWear(w *world.World, dx, dz, x, y, z float64) {
+	if dx == 0 && dz == 0 {
+		return
+	}
 	switch s.gameModeID() {
 	case uint8(config.GameModeCreative), uint8(config.GameModeSpectator):
 		return
@@ -512,7 +515,7 @@ func elytraFallFlyingStep(v elytraVelocity, yaw, pitch float32, gravity float64)
 	lookX := -sinYaw * cosPitch
 	lookZ := cosYaw * cosPitch
 	cosSquared := cosPitch * cosPitch
-	horizLook := math.Hypot(lookX, lookZ)
+	horizLook := math.Sqrt(lookX*lookX + lookZ*lookZ)
 	horizSpeed := math.Hypot(v.x, v.z)
 	out := elytraVelocity{
 		x: v.x,

@@ -255,20 +255,23 @@ func (s *Server) handleFillCommand(player *session, source commandSource, argume
 	isDestroy := mode == "destroy"
 	doTileDrops := isDestroy && s.rules.doTileDrops.Load()
 	isStairTarget := !strict && s.isStairState(state)
+	lastLightCX, lastLightCZ := (x1>>4)-1, (z1>>4)-1
 	for y := y1; y <= y2; y++ {
+		yShell := y == y1 || y == y2
 		for x := x1; x <= x2; x++ {
+			xShell := x == x1 || x == x2
+			cx := x >> 4
 			for z := z1; z <= z2; z++ {
-				old := w.BlockAt(x, y, z)
 				target := state
 				if isHollow || isOutline {
-					shell := x == x1 || x == x2 || y == y1 || y == y2 || z == z1 || z == z2
-					if !shell {
+					if !yShell && !xShell && z != z1 && z != z2 {
 						if isOutline {
 							continue
 						}
 						target = world.AirBlock
 					}
 				}
+				old := w.BlockAt(x, y, z)
 				if filterSet && !filter.matches(old) {
 					continue
 				}
@@ -322,11 +325,14 @@ func (s *Server) handleFillCommand(player *session, source commandSource, argume
 					_ = w.RemoveBlockEntity(x, y, z)
 				}
 				s.broadcastBlockUpdateNoLightTo(players, dim, x, y, z, int32(target))
-				lightChunks[[2]int{x >> 4, z >> 4}] = struct{}{}
+				if cz := z >> 4; cx != lastLightCX || cz != lastLightCZ {
+					lightChunks[[2]int{cx, cz}] = struct{}{}
+					lastLightCX, lastLightCZ = cx, cz
+				}
 				changed++
 				if !strict {
 					changedPositions = append(changedPositions, [3]int{x, y, z})
-					if isStairTarget || s.isStairState(old) {
+					if isStairTarget || (!oldIsAir && s.isStairState(old)) {
 						if stairsCandidates == nil {
 							stairsCandidates = make(map[[3]int]struct{})
 						}

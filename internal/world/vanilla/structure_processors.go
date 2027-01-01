@@ -759,10 +759,12 @@ func applyTemplateRulesWithNBTAtStatus(template *structureTemplate, state Surfac
 			}
 		}
 		if rule.PositionType != "" && rule.PositionType != "minecraft:always_true" &&
-			!processorPositionPredicateMatches(*rule, x, y, z, anchor, random) {
+			!r1404ProcessorPositionPredicateMatches(rule, x, y, z, anchor, random) {
 			continue
 		}
-		limits[index]++
+		if rule.Limit > 0 && limits != nil {
+			limits[index]++
+		}
 		state = *rule.Output
 		var cleared bool
 		nbt, cleared = applyRuleBlockEntityModifier(rule, nbt, random)
@@ -779,6 +781,10 @@ func applyTemplateRulesWithNBTAtStatus(template *structureTemplate, state Surfac
 // 官方 fio 始终消费一次 nextFloat，并按 dist 在 [min_dist,max_dist] 上把
 // [min_chance,max_chance] 线性插值作为命中概率。
 func processorPositionPredicateMatches(rule processorRule, x, y, z int, anchor [3]int, random *legacyRandom) bool {
+	return r1404ProcessorPositionPredicateMatches(&rule, x, y, z, anchor, random)
+}
+
+func r1404ProcessorPositionPredicateMatches(rule *processorRule, x, y, z int, anchor [3]int, random *legacyRandom) bool {
 	switch rule.PositionType {
 	case "", "minecraft:always_true":
 		return true

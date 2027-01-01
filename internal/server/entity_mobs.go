@@ -27,6 +27,9 @@ func (s *Server) mobDoorAt(w *world.World, x, z int, fromY float64) ([3]int, uin
 	start := int(math.Floor(fromY)) + 2
 	for y := start; y >= start-4 && y >= world.WorldMinY; y-- {
 		state := w.BlockAtNoLoad(x, y, z)
+		if state == world.AirBlock || aiStateFlagOf(state)&aiStateFlagDoor == 0 {
+			continue
+		}
 		name, ok := s.blockNameOf(state)
 		if !ok || !isDoorState(state) {
 			continue
@@ -38,6 +41,9 @@ func (s *Server) mobDoorAt(w *world.World, x, z int, fromY float64) ([3]int, uin
 				return [3]int{}, 0, "", false
 			}
 			state = w.BlockAtNoLoad(x, y, z)
+			if state == world.AirBlock || aiStateFlagOf(state)&aiStateFlagDoor == 0 {
+				return [3]int{}, 0, "", false
+			}
 		}
 		if name, ok = s.blockNameOf(state); !ok || !isDoorState(state) {
 			return [3]int{}, 0, "", false
@@ -115,17 +121,15 @@ func (s *Server) advanceMobDoorClose(w *world.World, m *mob) {
 // 调用方必须持有 entityMu。
 func (s *Server) closeMobDoor(w *world.World, m *mob, pos [3]int) {
 	state := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
-	name, ok := s.blockNameOf(state)
-	if !ok {
+	f := aiStateFlagOf(state)
+	if f&(aiStateFlagDoor|aiStateFlagFenceGate) == 0 {
 		return
 	}
-	if _, door := registry.PlacementDoors[name]; door {
+	if f&aiStateFlagDoor != 0 {
 		s.setDoorOpen(w, m.Dim, pos, state, false)
 		return
 	}
-	if _, gate := registry.PlacementFenceGates[name]; gate {
-		s.setFenceGateOpen(w, m.Dim, pos, state, false)
-	}
+	s.setFenceGateOpen(w, m.Dim, pos, state, false)
 }
 
 // mobFenceGateAt 查找 (x,z) 列上脚部附近的栅栏门，返回门坐标、状态与方块名。
@@ -134,14 +138,11 @@ func (s *Server) mobFenceGateAt(w *world.World, x, z int, fromY float64) ([3]int
 	start := int(math.Floor(fromY)) + 1
 	for y := start; y >= start-2 && y >= world.WorldMinY; y-- {
 		state := w.BlockAtNoLoad(x, y, z)
-		if state == world.AirBlock {
+		if state == world.AirBlock || aiStateFlagOf(state)&aiStateFlagFenceGate == 0 {
 			continue
 		}
 		name, ok := s.blockNameOf(state)
 		if !ok {
-			continue
-		}
-		if _, gate := registry.PlacementFenceGates[name]; !gate {
 			continue
 		}
 		return [3]int{x, y, z}, state, name, true
@@ -180,14 +181,11 @@ func (s *Server) mobTrapdoorAt(w *world.World, x, z int, fromY float64, height i
 	}
 	for y := feet + height - 1; y >= feet && y >= world.WorldMinY; y-- {
 		state := w.BlockAtNoLoad(x, y, z)
-		if state == world.AirBlock {
+		if state == world.AirBlock || aiStateFlagOf(state)&aiStateFlagTrapdoor == 0 {
 			continue
 		}
 		name, ok := s.blockNameOf(state)
 		if !ok {
-			continue
-		}
-		if _, trapdoor := registry.PlacementTrapdoors[name]; !trapdoor {
 			continue
 		}
 		return [3]int{x, y, z}, state, name, true
@@ -419,8 +417,10 @@ func (s *Server) mobPathBodyPassable(state uint16, allowWater bool) bool {
 	if isLavaState(state) {
 		return false
 	}
-	if name, ok := s.blockNameOf(state); ok && s.mobOpenablePassable(name, state) {
-		return true
+	if aiStateFlagOf(state)&(aiStateFlagDoor|aiStateFlagFenceGate) != 0 {
+		if name, ok := s.blockNameOf(state); ok && s.mobOpenablePassable(name, state) {
+			return true
+		}
 	}
 	return len(registry.BlockStateShape(state)) == 0
 }
@@ -653,51 +653,51 @@ func (s *Server) mobGroundY(w *world.World, m *mob, x, z int, fromY float64) (fl
 			aboveAir, aboveKnown = state == world.AirBlock, true
 			continue
 		}
-		// 非空气/水/岩浆的方块才可能是门/栅栏门/活板门：只在候选上解析方块名（二分）。
-		if name, ok := s.blockNameOf(state); ok {
-			_, door := registry.PlacementDoors[name]
-			_, gate := registry.PlacementFenceGates[name]
-			if door || gate {
-				if s.mobOpenablePassable(name, state) {
-					// 打开的门/栅栏门没有碰撞：按“可穿过”处理（等价于其上方为空气）。
-					// 旧实现把 aboveAir 置为 false，门正下方就是地面时整列都会
-					// 找不到可站立面，生物因此无法穿过已打开的门。
-					aboveState = state
-					aboveAir, aboveKnown = true, true
-					continue
+		// 非空气/水/岩浆的方块才可能是门/栅栏门/活板门：先查状态位图，避免对普通方块做二分查表。
+		if f := aiStateFlagOf(state); f&aiStateFlagOpenableMask != 0 {
+			if name, ok := s.blockNameOf(state); ok {
+				if f&(aiStateFlagDoor|aiStateFlagFenceGate) != 0 {
+					if s.mobOpenablePassable(name, state) {
+						// 打开的门/栅栏门没有碰撞：按“可穿过”处理（等价于其上方为空气）。
+						// 旧实现把 aboveAir 置为 false，门正下方就是地面时整列都会
+						// 找不到可站立面，生物因此无法穿过已打开的门。
+						aboveState = state
+						aboveAir, aboveKnown = true, true
+						continue
+					}
+					if y >= feetBlock {
+						// 关闭的门（含铁门）/栅栏门碰撞形状满格：脚部及以上穿不过去，
+						// 也不能把门顶当成一格台阶踩上去。
+						return 0, false
+					}
 				}
-				if y >= feetBlock {
-					// 关闭的门（含铁门）/栅栏门碰撞形状满格：脚部及以上穿不过去，
-					// 也不能把门顶当成一格台阶踩上去。
-					return 0, false
-				}
-			}
-			if _, trapdoor := registry.PlacementTrapdoors[name]; trapdoor {
-				// 活板门按上下通行规则（原版 TrapDoorBlock.getShape 近似）：
-				//   - 打开：竖直薄板占满整格高度，脚部及以上完全阻挡；
-				//   - 关闭的下半格：厚 3/16 的底板，板顶不高于一个台阶时直接
-				//     踩上去（站立面 = 板顶）；高过台阶时仍是身体高度的障碍；
-				//   - 关闭的上半格（贴顶薄板）：头顶净空不足，交给下面的实心
-				//     方块逻辑（可以站在板上，不能从板下钻过去）。
-				switch {
-				case trapdoorIsOpenState(name, state):
-					if y >= feetBlock {
-						return 0, false
-					}
-				case trapdoorClosedBottom(name, state):
-					top := float64(y) + trapdoorSlabHeight
-					if top <= float64(feetBlock)+mobStepHeight {
-						return top, true
-					}
-					if y >= feetBlock {
-						return 0, false
-					}
-				default:
-					// 关闭的上半格：板贴在格子顶部，身体高度的净空不足，脚部
-					// 及以上直接阻挡；低于脚部时不在此处理（上方逻辑会把
-					// 板顶当成可站立面）。
-					if y >= feetBlock {
-						return 0, false
+				if f&aiStateFlagTrapdoor != 0 {
+					// 活板门按上下通行规则（原版 TrapDoorBlock.getShape 近似）：
+					//   - 打开：竖直薄板占满整格高度，脚部及以上完全阻挡；
+					//   - 关闭的下半格：厚 3/16 的底板，板顶不高于一个台阶时直接
+					//     踩上去（站立面 = 板顶）；高过台阶时仍是身体高度的障碍；
+					//   - 关闭的上半格（贴顶薄板）：头顶净空不足，交给下面的实心
+					//     方块逻辑（可以站在板上，不能从板下钻过去）。
+					switch {
+					case trapdoorIsOpenState(name, state):
+						if y >= feetBlock {
+							return 0, false
+						}
+					case trapdoorClosedBottom(name, state):
+						top := float64(y) + trapdoorSlabHeight
+						if top <= float64(feetBlock)+mobStepHeight {
+							return top, true
+						}
+						if y >= feetBlock {
+							return 0, false
+						}
+					default:
+						// 关闭的上半格：板贴在格子顶部，身体高度的净空不足，脚部
+						// 及以上直接阻挡；低于脚部时不在此处理（上方逻辑会把
+						// 板顶当成可站立面）。
+						if y >= feetBlock {
+							return 0, false
+						}
 					}
 				}
 			}

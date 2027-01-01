@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"sync"
 	"time"
 
 	"gmcs/internal/config"
@@ -2384,6 +2385,42 @@ func moveMinecartAlongCurve(v *vehicle, rail railInfo, speed float64) bool {
 // tickVehicles 推进载具基础物理并同步骑手/附近玩家。
 // 原版矿车铁轨、船桨动画和箱子库存需要独立的实体/轨道系统；这里的物理
 // 只保证浮力、重力、碰撞、轨道轴约束和座位同步。
+type r1406VehicleSync struct {
+	id         int32
+	dim        world.Dimension
+	x, y, z    float64
+	vx, vy, vz float64
+	yaw, pitch float32
+	onGround   bool
+}
+
+var (
+	r1406VehicleListPool = sync.Pool{New: func() any {
+		s := make([]*vehicle, 0, 16)
+		return &s
+	}}
+	r1406VehicleSyncPool = sync.Pool{New: func() any {
+		s := make([]r1406VehicleSync, 0, 16)
+		return &s
+	}}
+)
+
+func (s *Server) r1406JoinedPlayers(players []*session) []*session {
+	if players == nil {
+		return s.playerSnapshot()
+	}
+	if allJoinedSessions(players) {
+		return players
+	}
+	filtered := make([]*session, 0, len(players))
+	for _, p := range players {
+		if p != nil && p.isJoined() {
+			filtered = append(filtered, p)
+		}
+	}
+	return filtered
+}
+
 func (s *Server) tickVehicles(players []*session) {
 	s.entityMu.Lock()
 	if len(s.vehicles) == 0 {
@@ -2410,13 +2447,50 @@ func (s *Server) tickVehicles(players []*session) {
 	var hopperCarts []hopperMinecartTransfer
 	var destroyed []destroyedVehicle
 	var detectorRails []detectorRailPress
-	var mobPushes []pendingPacket
+	mobPushesPtr := r1406VehicleSyncPool.Get().(*[]r1406VehicleSync)
+	mobPushes := (*mobPushesPtr)[:0]
 	var playerPushes []pushedPlayer
-	var unmannedSyncs []pendingPacket
+	unmannedSyncsPtr := r1406VehicleSyncPool.Get().(*[]r1406VehicleSync)
+	unmannedSyncs := (*unmannedSyncsPtr)[:0]
+	var vehicleListPtr *[]*vehicle
+	var vehicleList []*vehicle
+	if len(s.vehicles) > 1 {
+		vehicleListPtr = r1406VehicleListPool.Get().(*[]*vehicle)
+		vehicleList = (*vehicleListPtr)[:0]
+		for _, vv := range s.vehicles {
+			if vv != nil {
+				vehicleList = append(vehicleList, vv)
+			}
+		}
+	}
 	gameTick := s.gameTicks.Load()
-	defer func() { s.tickScratch.vehicleUpdates = updates }()
+	defer func() {
+		s.tickScratch.vehicleUpdates = updates
+		*mobPushesPtr = mobPushes
+		r1406VehicleSyncPool.Put(mobPushesPtr)
+		*unmannedSyncsPtr = unmannedSyncs
+		r1406VehicleSyncPool.Put(unmannedSyncsPtr)
+		if vehicleListPtr != nil {
+			clear(vehicleList)
+			*vehicleListPtr = vehicleList[:0]
+			r1406VehicleListPool.Put(vehicleListPtr)
+		}
+	}()
+	var (
+		lastDim    world.Dimension
+		lastW      *world.World
+		hasLastDim bool
+	)
 	for _, v := range s.vehicles {
-		w := s.worldFor(v.Dim)
+		var w *world.World
+		if hasLastDim && v.Dim == lastDim {
+			w = lastW
+		} else {
+			w = s.worldFor(v.Dim)
+			lastDim = v.Dim
+			lastW = w
+			hasLastDim = true
+		}
 		if w == nil {
 			continue
 		}
@@ -2788,11 +2862,10 @@ func (s *Server) tickVehicles(players []*session) {
 				if d := w.ClipMove(mobBox(m.X, m.Y, m.Z), 2, dz); d != 0 {
 					m.Z += d
 				}
-				mobPushes = append(mobPushes, pendingPacket{
-					dim:    v.Dim,
-					packet: protocol.EncodeEntityPositionSync(m.ID, m.X, m.Y, m.Z, 0, 0, 0, m.Yaw, m.Pitch, true),
-					x:      m.X,
-					z:      m.Z,
+				mobPushes = append(mobPushes, r1406VehicleSync{
+					id: m.ID, dim: v.Dim,
+					x: m.X, y: m.Y, z: m.Z,
+					yaw: m.Yaw, pitch: m.Pitch, onGround: true,
 				})
 			}
 			for _, p := range players {
@@ -2818,25 +2891,27 @@ func (s *Server) tickVehicles(players []*session) {
 			}
 		}
 		// 载具间碰撞与动量传递（按 ID 顺序每对只结算一次，保证确定性）。
-		box := vehicleBox(v)
-		for _, other := range s.vehicles {
-			if other == nil || other.ID <= v.ID || other.Dim != v.Dim {
-				continue
+		if len(vehicleList) > 1 {
+			box := vehicleBox(v)
+			for _, other := range vehicleList {
+				if other.ID <= v.ID || other.Dim != v.Dim {
+					continue
+				}
+				if math.Abs(other.X-v.X) > 2.5 || math.Abs(other.Z-v.Z) > 2.5 || math.Abs(other.Y-v.Y) > 2.5 {
+					continue
+				}
+				if !f26VehicleBoxesOverlap(box, vehicleBox(other)) {
+					continue
+				}
+				dx, dz := f26VehiclePushOffset(v.X, v.Z, other.X, other.Z)
+				if dx == 0 && dz == 0 {
+					continue
+				}
+				v.VelX -= dx
+				v.VelZ -= dz
+				other.VelX += dx
+				other.VelZ += dz
 			}
-			if math.Abs(other.X-v.X) > 2.5 || math.Abs(other.Z-v.Z) > 2.5 || math.Abs(other.Y-v.Y) > 2.5 {
-				continue
-			}
-			if !f26VehicleBoxesOverlap(box, vehicleBox(other)) {
-				continue
-			}
-			dx, dz := f26VehiclePushOffset(v.X, v.Z, other.X, other.Z)
-			if dx == 0 && dz == 0 {
-				continue
-			}
-			v.VelX -= dx
-			v.VelZ -= dz
-			other.VelX += dx
-			other.VelZ += dz
 		}
 		hasPassenger := false
 		for seat, passenger := range f26VehiclePassengers(v) {
@@ -2866,31 +2941,27 @@ func (s *Server) tickVehicles(players []*session) {
 			moved := math.Abs(v.X-prevX) > 1e-6 || math.Abs(v.Y-prevY) > 1e-6 || math.Abs(v.Z-prevZ) > 1e-6 ||
 				math.Abs(float64(v.Yaw-prevYaw)) > 1e-3 || math.Abs(float64(v.Pitch-prevPitch)) > 1e-3
 			if moved {
-				unmannedSyncs = append(unmannedSyncs, pendingPacket{
-					dim:    v.Dim,
-					packet: protocol.EncodeEntityPositionSync(v.ID, v.X, v.Y, v.Z, v.VelX, v.VelY, v.VelZ, v.Yaw, v.Pitch, v.OnGround),
-					x:      v.X,
-					z:      v.Z,
+				unmannedSyncs = append(unmannedSyncs, r1406VehicleSync{
+					id: v.ID, dim: v.Dim,
+					x: v.X, y: v.Y, z: v.Z,
+					vx: v.VelX, vy: v.VelY, vz: v.VelZ,
+					yaw: v.Yaw, pitch: v.Pitch, onGround: v.OnGround,
 				})
 			}
 		}
 	}
 	s.entityMu.Unlock()
+	var buf *[]byte
+	if len(mobPushes) > 0 || len(updates) > 0 || len(unmannedSyncs) > 0 {
+		buf = packetBufferPool.Get().(*[]byte)
+		defer packetBufferPool.Put(buf)
+	}
 	if len(mobPushes) > 0 {
-		broadcastPlayers := players
-		if broadcastPlayers == nil {
-			broadcastPlayers = s.playerSnapshot()
-		} else if !allJoinedSessions(broadcastPlayers) {
-			filtered := make([]*session, 0, len(broadcastPlayers))
-			for _, p := range broadcastPlayers {
-				if p != nil && p.isJoined() {
-					filtered = append(filtered, p)
-				}
-			}
-			broadcastPlayers = filtered
-		}
+		broadcastPlayers := s.r1406JoinedPlayers(players)
 		for _, push := range mobPushes {
-			s.broadcastToNearby(push.dim, push.packet, push.x, push.z, broadcastPlayers)
+			packet := protocol.AppendEntityPositionSync((*buf)[:0], push.id, push.x, push.y, push.z, 0, 0, 0, push.yaw, push.pitch, push.onGround)
+			*buf = packet
+			s.broadcastToNearby(push.dim, packet, push.x, push.z, broadcastPlayers)
 		}
 	}
 	for _, push := range playerPushes {
@@ -2903,18 +2974,7 @@ func (s *Server) tickVehicles(players []*session) {
 		}
 	}
 	if len(destroyed) > 0 {
-		broadcastPlayers := players
-		if broadcastPlayers == nil {
-			broadcastPlayers = s.playerSnapshot()
-		} else if !allJoinedSessions(broadcastPlayers) {
-			filtered := make([]*session, 0, len(broadcastPlayers))
-			for _, p := range broadcastPlayers {
-				if p != nil && p.isJoined() {
-					filtered = append(filtered, p)
-				}
-			}
-			broadcastPlayers = filtered
-		}
+		broadcastPlayers := s.r1406JoinedPlayers(players)
 		for _, gone := range destroyed {
 			s.closeEntityContainer(gone.dim, gone.id)
 			if gone.passenger != nil {
@@ -2923,7 +2983,9 @@ func (s *Server) tickVehicles(players []*session) {
 				gone.passenger.resyncPosition()
 				s.broadcastToNearby(gone.dim, protocol.EncodeSetPassengers(gone.id, nil), gone.x, gone.z, broadcastPlayers)
 			}
-			s.broadcastToNearby(gone.dim, protocol.EncodeRemoveEntities([]int32{gone.id}), gone.x, gone.z, broadcastPlayers)
+			var idBuf [1]int32
+			idBuf[0] = gone.id
+			s.broadcastToNearby(gone.dim, protocol.EncodeRemoveEntities(idBuf[:]), gone.x, gone.z, broadcastPlayers)
 		}
 	}
 	for _, prime := range tntPrimes {
@@ -2939,10 +3001,14 @@ func (s *Server) tickVehicles(players []*session) {
 	}
 	for _, u := range updates {
 		u.player.setPlayerPosition(u.seatX, u.seatY, u.seatZ, u.yaw, u.pitch)
-		s.broadcastToNearby(u.dim, protocol.EncodeEntityPositionSync(u.id, u.x, u.y, u.z, u.velX, u.velY, u.velZ, u.yaw, u.pitch, u.onGround), u.x, u.z, players)
+		packet := protocol.AppendEntityPositionSync((*buf)[:0], u.id, u.x, u.y, u.z, u.velX, u.velY, u.velZ, u.yaw, u.pitch, u.onGround)
+		*buf = packet
+		s.broadcastToNearby(u.dim, packet, u.x, u.z, players)
 	}
 	for _, syncPkt := range unmannedSyncs {
-		s.broadcastToNearby(syncPkt.dim, syncPkt.packet, syncPkt.x, syncPkt.z, players)
+		packet := protocol.AppendEntityPositionSync((*buf)[:0], syncPkt.id, syncPkt.x, syncPkt.y, syncPkt.z, syncPkt.vx, syncPkt.vy, syncPkt.vz, syncPkt.yaw, syncPkt.pitch, syncPkt.onGround)
+		*buf = packet
+		s.broadcastToNearby(syncPkt.dim, packet, syncPkt.x, syncPkt.z, players)
 	}
 }
 

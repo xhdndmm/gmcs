@@ -184,17 +184,20 @@ func (s *Server) duplicateAllay(source *mob) *mob {
 	}
 	s.entityMu.Lock()
 	duplicate.DuplicationCooldown = allayDuplicationCooldownTicks
-	var canDuplicatePackets []pendingPacket
+	var canDuplicatePackets [2]pendingPacket
+	packetCount := 0
 	for _, target := range [2]*mob{source, duplicate} {
 		if packet := s.allayCanDuplicateUpdate(target); packet != nil {
-			canDuplicatePackets = append(canDuplicatePackets, pendingPacket{
+			canDuplicatePackets[packetCount] = pendingPacket{
 				dim: dim, x: target.X, z: target.Z, packet: packet,
-			})
+			}
+			packetCount++
 		}
 	}
 	s.entityMu.Unlock()
 	players := s.playerSnapshot()
-	for _, pending := range canDuplicatePackets {
+	for i := 0; i < packetCount; i++ {
+		pending := canDuplicatePackets[i]
 		s.broadcastToNearby(pending.dim, pending.packet, pending.x, pending.z, players)
 	}
 	if particleID, ok := registry.StaticEntryID("minecraft:particle_type", "minecraft:heart"); ok {
@@ -222,9 +225,10 @@ func allayHeldEquipmentMetadata(m *mob) []byte {
 	if m == nil {
 		return nil
 	}
-	return protocol.EncodeSetEquipment(m.ID, []protocol.EquipmentSlotEntry{
+	entries := [1]protocol.EquipmentSlotEntry{
 		{Slot: protocol.EquipmentMainHand, Data: m.AllayHeld.AppendSlot(nil)},
-	})
+	}
+	return protocol.EncodeSetEquipment(m.ID, entries[:])
 }
 
 // tickAllayDuplicationCooldown 递减 Allay 的复制冷却（由 tickMobs 每 tick 调用，

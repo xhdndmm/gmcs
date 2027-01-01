@@ -1742,7 +1742,9 @@ func (s *Server) tickArrows(players []*session) {
 		s.broadcastToNearby(move.dim, move.packet, move.x, move.z, players)
 	}
 	for _, removal := range removals {
-		destroy := protocol.EncodeEntityDestroy([]int32{removal.id})
+		var idBuf [1]int32
+		idBuf[0] = removal.id
+		destroy := protocol.EncodeEntityDestroy(idBuf[:])
 		for _, player := range players {
 			if player != nil && player.dimensionID() == removal.dim {
 				player.tryWrite(destroy)

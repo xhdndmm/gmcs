@@ -203,9 +203,9 @@ func (s *Server) resolveCommandEntitiesFrom(sourceSession *session, source comma
 		if target == nil {
 			return nil, fmt.Errorf("玩家不在线：%s", text)
 		}
-		entity := snapshotPlayerEntity(target)
-		s.attachCommandEntityTags([]commandEntity{entity})
-		return []commandEntity{entity}, nil
+		out := []commandEntity{snapshotPlayerEntity(target)}
+		s.attachCommandEntityTags(out)
+		return out, nil
 	}
 	if len(text) < 2 {
 		return nil, fmt.Errorf("目标选择器无效")
@@ -264,15 +264,15 @@ func (s *Server) resolveCommandEntitiesFrom(sourceSession *session, source comma
 	)
 	var spatial selectorSpatial
 	spatial.init(source.x, source.y, source.z)
-	if strings.TrimSpace(options) != "" {
-		for _, option := range splitTopLevel(options, ',') {
-			option = strings.TrimSpace(option)
+	if r1101TrimSpaceASCII(options) != "" {
+		for pos := 0; pos <= len(options); {
+			option, next := r1410NextTopLevel(options, ',', pos)
 			key, value, ok := strings.Cut(option, "=")
 			if !ok {
 				return nil, fmt.Errorf("目标选择器选项无效：%s", option)
 			}
-			key = strings.ToLower(strings.TrimSpace(key))
-			value = strings.TrimSpace(value)
+			key = r1101LowerASCII(r1101TrimSpaceASCII(key))
+			value = r1101TrimSpaceASCII(value)
 			switch key {
 			case "limit":
 				parsed, err := strconv.Atoi(value)
@@ -281,9 +281,10 @@ func (s *Server) resolveCommandEntitiesFrom(sourceSession *session, source comma
 				}
 				limit = parsed
 			case "sort":
-				switch strings.ToLower(value) {
+				lowerVal := r1101LowerASCII(value)
+				switch lowerVal {
 				case "nearest", "furthest", "random", "arbitrary":
-					sortMode = strings.ToLower(value)
+					sortMode = lowerVal
 				default:
 					return nil, fmt.Errorf("sort 只能是 nearest/furthest/random")
 				}
@@ -294,7 +295,7 @@ func (s *Server) resolveCommandEntitiesFrom(sourceSession *session, source comma
 				}
 				minDist, maxDist = lower, upper
 			case "type":
-				typeName = strings.ToLower(strings.TrimSpace(value))
+				typeName = r1101LowerASCII(r1101TrimSpaceASCII(value))
 			case "name":
 				nameOnly = strings.Trim(value, `"'`)
 			case "tag":
@@ -344,6 +345,10 @@ func (s *Server) resolveCommandEntitiesFrom(sourceSession *session, source comma
 			default:
 				return nil, fmt.Errorf("暂不支持目标选择器选项：%s", key)
 			}
+			if next < 0 {
+				break
+			}
+			pos = next
 		}
 	}
 	if scoresOnly != "" {
@@ -363,7 +368,21 @@ func (s *Server) resolveCommandEntitiesFrom(sourceSession *session, source comma
 		nbtEnabled = true
 	}
 	entities := s.snapshotCommandEntities()
-	filtered := make([]commandEntity, 0, len(entities))
+	wantDistSort := sortMode == "nearest" || sortMode == "furthest"
+	type distEntity struct {
+		entity commandEntity
+		distSq float64
+	}
+	var (
+		filtered     []commandEntity
+		distFiltered []distEntity
+	)
+	if wantDistSort {
+		distFiltered = make([]distEntity, 0, len(entities))
+	} else {
+		filtered = make([]commandEntity, 0, len(entities))
+	}
+	sx, sy, sz := source.x, source.y, source.z
 	minDistSq := minDist * minDist
 	maxDistSq := maxDist * maxDist
 	nbtEvaluations := 0
@@ -418,7 +437,6 @@ func (s *Server) resolveCommandEntitiesFrom(sourceSession *session, source comma
 		if !spatial.contains(entity.x, entity.y, entity.z) {
 			continue
 		}
-		sx, sy, sz := source.x, source.y, source.z
 		dx, dy, dz := entity.x-sx, entity.y-sy, entity.z-sz
 		distanceSq := dx*dx + dy*dy + dz*dz
 		if math.IsNaN(distanceSq) || math.IsInf(distanceSq, 0) || math.IsNaN(minDistSq) || math.IsNaN(maxDistSq) || distanceSq < minDistSq || distanceSq > maxDistSq {
@@ -433,20 +451,52 @@ func (s *Server) resolveCommandEntitiesFrom(sourceSession *session, source comma
 				continue
 			}
 		}
-		filtered = append(filtered, entity)
+		if wantDistSort {
+			distFiltered = append(distFiltered, distEntity{entity: entity, distSq: distanceSq})
+		} else {
+			filtered = append(filtered, entity)
+		}
+	}
+	if wantDistSort {
+		if len(distFiltered) == 0 {
+			return nil, fmt.Errorf("没有匹配的目标")
+		}
+		if limit == 1 && len(distFiltered) > 1 {
+			best := distFiltered[0]
+			if sortMode == "nearest" {
+				for _, de := range distFiltered[1:] {
+					if de.distSq < best.distSq {
+						best = de
+					}
+				}
+			} else {
+				for _, de := range distFiltered[1:] {
+					if de.distSq > best.distSq {
+						best = de
+					}
+				}
+			}
+			return []commandEntity{best.entity}, nil
+		}
+		if len(distFiltered) > 1 {
+			if sortMode == "nearest" {
+				sort.SliceStable(distFiltered, func(i, j int) bool { return distFiltered[i].distSq < distFiltered[j].distSq })
+			} else {
+				sort.SliceStable(distFiltered, func(i, j int) bool { return distFiltered[i].distSq > distFiltered[j].distSq })
+			}
+		}
+		outLen := len(distFiltered)
+		if limit >= 0 && outLen > limit {
+			outLen = limit
+		}
+		out := make([]commandEntity, outLen)
+		for i := 0; i < outLen; i++ {
+			out[i] = distFiltered[i].entity
+		}
+		return out, nil
 	}
 	entities = filtered
-	sx, sy, sz := source.x, source.y, source.z
-	distanceSq := func(entity commandEntity) float64 {
-		dx, dy, dz := entity.x-sx, entity.y-sy, entity.z-sz
-		return dx*dx + dy*dy + dz*dz
-	}
-	switch sortMode {
-	case "nearest":
-		sort.SliceStable(entities, func(i, j int) bool { return distanceSq(entities[i]) < distanceSq(entities[j]) })
-	case "furthest":
-		sort.SliceStable(entities, func(i, j int) bool { return distanceSq(entities[i]) > distanceSq(entities[j]) })
-	case "random":
+	if sortMode == "random" {
 		s.shuffleCommandEntities(entities)
 	}
 	if limit >= 0 && len(entities) > limit {
@@ -651,25 +701,29 @@ func (s *Server) resolveActorEntitySelectorWithSource(entity commandEntity, sour
 }
 
 func validateActorSelectorDistance(entity commandEntity, source commandSource, options string) error {
-	if strings.TrimSpace(options) == "" {
+	if r1101TrimSpaceASCII(options) == "" {
 		return nil
 	}
-	for _, option := range splitTopLevel(options, ',') {
-		key, value, ok := strings.Cut(strings.TrimSpace(option), "=")
-		if !ok || !strings.EqualFold(strings.TrimSpace(key), "distance") {
-			continue
+	for pos := 0; pos <= len(options); {
+		option, next := r1410NextTopLevel(options, ',', pos)
+		key, value, ok := strings.Cut(option, "=")
+		if ok && strings.EqualFold(r1101TrimSpaceASCII(key), "distance") {
+			lower, upper, err := parseSelectorDistance(r1101TrimSpaceASCII(value))
+			if err != nil {
+				return err
+			}
+			dx, dy, dz := entity.x-source.x, entity.y-source.y, entity.z-source.z
+			distanceSq := dx*dx + dy*dy + dz*dz
+			minDistSq := lower * lower
+			maxDistSq := upper * upper
+			if math.IsNaN(distanceSq) || math.IsInf(distanceSq, 0) || math.IsNaN(minDistSq) || math.IsNaN(maxDistSq) || distanceSq < minDistSq || distanceSq > maxDistSq {
+				return fmt.Errorf("没有匹配的目标")
+			}
 		}
-		lower, upper, err := parseSelectorDistance(strings.TrimSpace(value))
-		if err != nil {
-			return err
+		if next < 0 {
+			break
 		}
-		dx, dy, dz := entity.x-source.x, entity.y-source.y, entity.z-source.z
-		distanceSq := dx*dx + dy*dy + dz*dz
-		minDistSq := lower * lower
-		maxDistSq := upper * upper
-		if math.IsNaN(distanceSq) || math.IsInf(distanceSq, 0) || math.IsNaN(minDistSq) || math.IsNaN(maxDistSq) || distanceSq < minDistSq || distanceSq > maxDistSq {
-			return fmt.Errorf("没有匹配的目标")
-		}
+		pos = next
 	}
 	return nil
 }

@@ -1133,6 +1133,15 @@ func (s *Server) dropBlockTicksInChunks(dim world.Dimension, unloaded []world.Ch
 	if len(unloaded) == 0 {
 		return
 	}
+	s.redstoneMu.Lock()
+	redstoneEmpty := len(s.redstoneTicks) == 0 && len(s.torchToggles) == 0
+	s.redstoneMu.Unlock()
+	s.fluidMu.Lock()
+	fluidEmpty := len(s.fluidTicks) == 0
+	s.fluidMu.Unlock()
+	if redstoneEmpty && fluidEmpty {
+		return
+	}
 	chunks := unloadedChunkSet(unloaded)
 	inChunk := func(key containerKey) bool {
 		if key.dim != dim {
@@ -1141,29 +1150,33 @@ func (s *Server) dropBlockTicksInChunks(dim world.Dimension, unloaded []world.Ch
 		_, ok := chunks[[2]int{key.x >> 4, key.z >> 4}]
 		return ok
 	}
-	s.redstoneMu.Lock()
-	for key := range s.redstoneTicks {
-		if inChunk(key.containerKey) {
-			s.deleteRedstoneTickLocked(key)
+	if !redstoneEmpty {
+		s.redstoneMu.Lock()
+		for key := range s.redstoneTicks {
+			if inChunk(key.containerKey) {
+				s.deleteRedstoneTickLocked(key)
+			}
 		}
-	}
-	for key := range s.torchToggles {
-		if inChunk(key) {
-			delete(s.torchToggles, key)
+		for key := range s.torchToggles {
+			if inChunk(key) {
+				delete(s.torchToggles, key)
+			}
 		}
+		s.redstoneMu.Unlock()
 	}
-	s.redstoneMu.Unlock()
-	s.fluidMu.Lock()
-	for key := range s.fluidTicks {
-		if inChunk(key.containerKey) {
-			delete(s.fluidTicks, key)
-			delete(s.fluidOrder, key)
+	if !fluidEmpty {
+		s.fluidMu.Lock()
+		for key := range s.fluidTicks {
+			if inChunk(key.containerKey) {
+				delete(s.fluidTicks, key)
+				delete(s.fluidOrder, key)
+			}
 		}
+		if len(s.fluidTicks) == 0 {
+			clear(s.fluidBuckets)
+		}
+		s.fluidMu.Unlock()
 	}
-	if len(s.fluidTicks) == 0 {
-		clear(s.fluidBuckets)
-	}
-	s.fluidMu.Unlock()
 }
 
 // releaseIdleDimensions 释放"当前没有任何已加入玩家的已打开维度"的

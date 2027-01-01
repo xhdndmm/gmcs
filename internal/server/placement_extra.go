@@ -501,16 +501,66 @@ func scaffoldingPlacementState(w *world.World, x, y, z int) (uint16, bool) {
 	return state, state != 0
 }
 
+type r1408ScaffoldingScratch struct {
+	seen    map[[3]int]bool
+	queue   [][3]int
+	network [][3]int
+}
+
+var r1408ScaffoldingScratchPool = sync.Pool{
+	New: func() any {
+		return &r1408ScaffoldingScratch{
+			seen:    make(map[[3]int]bool, 32),
+			queue:   make([][3]int, 0, 32),
+			network: make([][3]int, 0, 32),
+		}
+	},
+}
+
+func r1408PutScaffoldingScratch(sc *r1408ScaffoldingScratch) {
+	if cap(sc.queue) > 1024 || cap(sc.network) > 1024 || len(sc.seen) > 1024 {
+		return
+	}
+	clear(sc.seen)
+	sc.queue = sc.queue[:0]
+	sc.network = sc.network[:0]
+	r1408ScaffoldingScratchPool.Put(sc)
+}
+
+type r1408ScaffoldingRemovalScratch struct {
+	visited map[[3]int]bool
+	queue   [][3]int
+}
+
+var r1408ScaffoldingRemovalPool = sync.Pool{
+	New: func() any {
+		return &r1408ScaffoldingRemovalScratch{
+			visited: make(map[[3]int]bool, 16),
+			queue:   make([][3]int, 0, 16),
+		}
+	},
+}
+
+func r1408PutScaffoldingRemoval(sc *r1408ScaffoldingRemovalScratch) {
+	if cap(sc.queue) > 4096 || len(sc.visited) > 4096 {
+		return
+	}
+	clear(sc.visited)
+	sc.queue = sc.queue[:0]
+	r1408ScaffoldingRemovalPool.Put(sc)
+}
+
 // propagateScaffoldingDistances 在放置脚手架后更新连通网络的 distance。
 // 原版通过 neighborChanged/updateShape 逐格传播；这里对最多 512 个连通
 // 脚手架做广度收集，再迭代 8 轮（distance 上限 7），只广播真正变化的格。
 func (s *Server) propagateScaffoldingDistances(dim world.Dimension, w *world.World, start [3]int) {
 	cache := scaffoldingCache()
-	seen := make(map[[3]int]bool, 32)
+	sc := r1408ScaffoldingScratchPool.Get().(*r1408ScaffoldingScratch)
+	seen := sc.seen
+	clear(seen)
 	seen[start] = true
-	queue := make([][3]int, 1, 32)
-	queue[0] = start
-	network := make([][3]int, 0, 32)
+	queue := append(sc.queue[:0], start)
+	network := sc.network[:0]
 	dirs := [6][3]int{{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}}
 	for head := 0; head < len(queue) && len(network) < 512; head++ {
 		pos := queue[head]
@@ -549,6 +599,9 @@ func (s *Server) propagateScaffoldingDistances(dim world.Dimension, w *world.Wor
 			break
 		}
 	}
+	sc.queue = queue
+	sc.network = network
+	r1408PutScaffoldingScratch(sc)
 }
 
 const maxScaffoldingCascade = 4096
@@ -558,8 +611,10 @@ const maxScaffoldingCascade = 4096
 // 再以有界 BFS 队列检查它支撑的其他脚手架。visited 防止环状网络重复处理。
 func (s *Server) updateScaffoldingAfterRemoval(dim world.Dimension, w *world.World, x, y, z int) {
 	cache := scaffoldingCache()
-	visited := make(map[[3]int]bool, 16)
-	queue := [][3]int{{x, y, z}}
+	sc := r1408ScaffoldingRemovalPool.Get().(*r1408ScaffoldingRemovalScratch)
+	visited := sc.visited
+	clear(visited)
+	queue := append(sc.queue[:0], [3]int{x, y, z})
 	dirs := [6][3]int{{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}}
 	dropItems := s.rules.doTileDrops.Load()
 	processed := 0
@@ -593,6 +648,9 @@ func (s *Server) updateScaffoldingAfterRemoval(dim world.Dimension, w *world.Wor
 			}
 		}
 	}
+	sc.queue = queue
+	sc.visited = visited
+	r1408PutScaffoldingRemoval(sc)
 }
 
 // blockNameOfState 是 registry.BlockNameByState 的轻量包装，供支撑判断使用。

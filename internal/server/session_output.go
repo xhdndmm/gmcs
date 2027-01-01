@@ -257,9 +257,6 @@ func (o *sessionOutput) loop() {
 			totalBytes := 0
 			for _, item := range batch {
 				totalBytes += len(item.frame)
-				if item.closeAfter {
-					closeAfter = true
-				}
 			}
 			// 同步路径（测试/登录阶段）可能与 writer goroutine 并发替换或
 			// 写入 writer；整批写入期间持有 writeMu，保证 writer 读写无竞态。
