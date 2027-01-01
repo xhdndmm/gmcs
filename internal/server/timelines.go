@@ -443,7 +443,7 @@ func sampleTimelineTrack(period int64, track timelineTrack, worldTime int64) (ti
 }
 
 func applyTimelineEaseKind(ease timelineEaseKind, progress float64) float64 {
-	if progress <= 0 {
+	if math.IsNaN(progress) || progress <= 0 {
 		return 0
 	}
 	if progress >= 1 {
@@ -464,6 +464,9 @@ func applyTimelineEase(ease string, progress float64) float64 {
 }
 
 func (s *Server) lookupTimelineTrack(timelineID, attr string) (timelineDefinition, timelineTrack, bool) {
+	if s == nil {
+		return timelineDefinition{}, timelineTrack{}, false
+	}
 	s.ensureTimelinesLoaded()
 	s.timelinesMu.RLock()
 	def, ok := s.timelines[timelineID]

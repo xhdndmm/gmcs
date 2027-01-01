@@ -377,6 +377,9 @@ func (s *Server) setTripwireState(w *world.World, x, y, z int, oldState, newStat
 
 // applyTripwirePower 把通电状态写入线路上所有绊线与钩子（仅变化时写方块）。
 func (s *Server) applyTripwirePower(w *world.World, dim world.Dimension, line *tripwireLine, powered bool) {
+	if w == nil || line == nil {
+		return
+	}
 	tb := tripwireTables()
 	var poweredU8 uint8
 	if powered {

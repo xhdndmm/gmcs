@@ -8,6 +8,7 @@ import (
 	"math"
 	"sync"
 
+	"gmcs/internal/config"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
@@ -170,7 +171,8 @@ func (s *Server) patrolTargetPlayer(players []*session) *session {
 	var chosen *session
 	var seen uint64
 	for _, player := range players {
-		if player == nil || !player.isJoined() || player.isDead() {
+		if player == nil || !player.isJoined() || player.isDead() ||
+			player.gameModeID() == uint8(config.GameModeSpectator) {
 			continue
 		}
 		seen++

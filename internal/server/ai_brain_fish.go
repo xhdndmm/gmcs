@@ -297,7 +297,7 @@ func sensePufferfish(ctx *aiContext) {
 		if distSq >= bestSq {
 			continue
 		}
-		if t.player.isDead() || t.player.dimensionID() != m.Dim ||
+		if !t.player.isJoined() || t.player.isDead() || t.player.dimensionID() != m.Dim ||
 			t.player.gameModeID() == uint8(config.GameModeSpectator) {
 			continue
 		}

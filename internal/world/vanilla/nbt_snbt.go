@@ -17,8 +17,13 @@ func templateEntityNBTString(raw nbtCompound) string {
 		return ""
 	}
 	var b strings.Builder
-	b.Grow(len(raw) * 24)
-	if !appendSNBTCompound(&b, raw, 1, true) {
+	if n := len(raw) * 24; n < maxSNBTOutputBytes {
+		b.Grow(n)
+	} else {
+		b.Grow(maxSNBTOutputBytes)
+	}
+	budget := maxSNBTOutputBytes
+	if !appendSNBTCompoundBudget(&b, raw, 1, true, &budget) {
 		return ""
 	}
 	return b.String()
@@ -60,7 +65,13 @@ func appendSNBTKey(b *strings.Builder, key string) {
 	b.Write(strconv.AppendQuote(scratch[:0], key))
 }
 
-func appendSNBTCompound(b *strings.Builder, raw nbtCompound, depth int, skipEntityRootKeys bool) bool {
+func snbtTruncate(b *strings.Builder, n int) {
+	s := b.String()[:n]
+	b.Reset()
+	b.WriteString(s)
+}
+
+func appendSNBTCompoundBudget(b *strings.Builder, raw nbtCompound, depth int, skipEntityRootKeys bool, budget *int) bool {
 	keys := make([]string, 0, len(raw))
 	for key := range raw {
 		if skipEntityRootKeys && (key == "id" || key == "pos") {
@@ -72,36 +83,66 @@ func appendSNBTCompound(b *strings.Builder, raw nbtCompound, depth int, skipEnti
 		if skipEntityRootKeys {
 			return false
 		}
+		if *budget < 2 {
+			return false
+		}
 		b.WriteString("{}")
+		*budget -= 2
 		return true
+	}
+	if *budget < 2 {
+		return false
 	}
 	sort.Strings(keys)
 	start := b.Len()
+	startBudget := *budget
 	b.WriteByte('{')
+	*budget--
 	wrote := false
 	for _, key := range keys {
 		prevLen := b.Len()
+		prevBudget := *budget
+		prefix := formatSNBTKey(key)
+		reserve := len(prefix) + 1 + 1 // key + ':' + closing '}'
+		if wrote {
+			reserve++ // ','
+		}
+		if *budget < reserve {
+			break
+		}
 		if wrote {
 			b.WriteByte(',')
+			*budget--
 		}
-		appendSNBTKey(b, key)
+		b.WriteString(prefix)
 		b.WriteByte(':')
-		if !appendSNBTValue(b, raw[key], depth) {
-			// Roll back separator and key if value encoding failed / exceeded max depth.
-			s := b.String()[:prevLen]
-			b.Reset()
-			b.WriteString(s)
-			continue
+		*budget -= len(prefix) + 1
+		if *budget <= 1 {
+			snbtTruncate(b, prevLen)
+			*budget = prevBudget
+			break
 		}
+		childBudget := *budget - 1 // reserve closing '}'
+		if !appendSNBTValueBudget(b, raw[key], depth, &childBudget) {
+			snbtTruncate(b, prevLen)
+			*budget = prevBudget
+			break
+		}
+		*budget = childBudget
 		wrote = true
 	}
 	if !wrote && skipEntityRootKeys {
-		s := b.String()[:start]
-		b.Reset()
-		b.WriteString(s)
+		snbtTruncate(b, start)
+		*budget = startBudget
+		return false
+	}
+	if *budget < 1 {
+		snbtTruncate(b, start)
+		*budget = startBudget
 		return false
 	}
 	b.WriteByte('}')
+	*budget--
 	return true
 }
 
@@ -111,105 +152,197 @@ func nbtValueToSNBT(value any) (string, bool) {
 
 func nbtValueToSNBTDepth(value any, depth int) (string, bool) {
 	var b strings.Builder
-	if !appendSNBTValue(&b, value, depth) || b.Len() > maxSNBTOutputBytes {
+	budget := maxSNBTOutputBytes
+	if !appendSNBTValueBudget(&b, value, depth, &budget) {
 		return "", false
 	}
 	return b.String(), true
 }
 
-func appendSNBTValue(b *strings.Builder, value any, depth int) bool {
-	if depth > maxSNBTDepth {
+func appendSNBTIntToken(b *strings.Builder, scratch []byte, value int64, suffix byte, budget *int) bool {
+	token := strconv.AppendInt(scratch[:0], value, 10)
+	need := len(token)
+	if suffix != 0 {
+		need++
+	}
+	if need > *budget {
+		return false
+	}
+	b.Write(token)
+	if suffix != 0 {
+		b.WriteByte(suffix)
+	}
+	*budget -= need
+	return true
+}
+
+func appendSNBTFloatToken(b *strings.Builder, scratch []byte, value float64, bits int, suffix byte, budget *int) bool {
+	token := strconv.AppendFloat(scratch[:0], value, 'g', -1, bits)
+	need := len(token) + 1
+	if need > *budget {
+		return false
+	}
+	b.Write(token)
+	b.WriteByte(suffix)
+	*budget -= need
+	return true
+}
+
+func appendSNBTValueBudget(b *strings.Builder, value any, depth int, budget *int) bool {
+	if depth > maxSNBTDepth || *budget <= 0 {
 		return false
 	}
 	var scratch [64]byte
 	switch typed := value.(type) {
 	case string:
-		b.Write(strconv.AppendQuote(scratch[:0], typed))
+		if len(typed)+2 > *budget {
+			return false
+		}
+		quoted := strconv.AppendQuote(scratch[:0], typed)
+		if len(quoted) > *budget {
+			return false
+		}
+		b.Write(quoted)
+		*budget -= len(quoted)
 		return true
 	case int8:
-		b.Write(strconv.AppendInt(scratch[:0], int64(typed), 10))
-		b.WriteByte('b')
-		return true
+		return appendSNBTIntToken(b, scratch[:0], int64(typed), 'b', budget)
 	case int16:
-		b.Write(strconv.AppendInt(scratch[:0], int64(typed), 10))
-		b.WriteByte('s')
-		return true
+		return appendSNBTIntToken(b, scratch[:0], int64(typed), 's', budget)
 	case int32:
-		b.Write(strconv.AppendInt(scratch[:0], int64(typed), 10))
-		return true
+		return appendSNBTIntToken(b, scratch[:0], int64(typed), 0, budget)
 	case int64:
-		b.Write(strconv.AppendInt(scratch[:0], typed, 10))
-		b.WriteByte('L')
-		return true
+		return appendSNBTIntToken(b, scratch[:0], typed, 'L', budget)
 	case float32:
-		b.Write(strconv.AppendFloat(scratch[:0], float64(typed), 'g', -1, 32))
-		b.WriteByte('f')
-		return true
+		return appendSNBTFloatToken(b, scratch[:0], float64(typed), 32, 'f', budget)
 	case float64:
-		b.Write(strconv.AppendFloat(scratch[:0], typed, 'g', -1, 64))
-		b.WriteByte('d')
-		return true
+		return appendSNBTFloatToken(b, scratch[:0], typed, 64, 'd', budget)
 	case bool:
+		if *budget < 2 {
+			return false
+		}
 		if typed {
 			b.WriteString("1b")
 		} else {
 			b.WriteString("0b")
 		}
+		*budget -= 2
 		return true
 	case []byte:
+		if *budget < 4 {
+			return false
+		}
 		b.WriteString("[B;")
+		*budget -= 3
 		for i, item := range typed {
+			token := strconv.AppendInt(scratch[:0], int64(int8(item)), 10)
+			need := len(token) + 1
+			if i > 0 {
+				need++
+			}
+			if need > *budget-1 {
+				break
+			}
 			if i > 0 {
 				b.WriteByte(',')
+				*budget--
 			}
-			b.Write(strconv.AppendInt(scratch[:0], int64(int8(item)), 10))
+			b.Write(token)
 			b.WriteByte('b')
+			*budget -= len(token) + 1
 		}
 		b.WriteByte(']')
+		*budget--
 		return true
 	case []int32:
+		if *budget < 4 {
+			return false
+		}
 		b.WriteString("[I;")
+		*budget -= 3
 		for i, item := range typed {
+			token := strconv.AppendInt(scratch[:0], int64(item), 10)
+			need := len(token)
+			if i > 0 {
+				need++
+			}
+			if need > *budget-1 {
+				break
+			}
 			if i > 0 {
 				b.WriteByte(',')
+				*budget--
 			}
-			b.Write(strconv.AppendInt(scratch[:0], int64(item), 10))
+			b.Write(token)
+			*budget -= len(token)
 		}
 		b.WriteByte(']')
+		*budget--
 		return true
 	case []int64:
+		if *budget < 4 {
+			return false
+		}
 		b.WriteString("[L;")
+		*budget -= 3
 		for i, item := range typed {
+			token := strconv.AppendInt(scratch[:0], item, 10)
+			need := len(token) + 1
+			if i > 0 {
+				need++
+			}
+			if need > *budget-1 {
+				break
+			}
 			if i > 0 {
 				b.WriteByte(',')
+				*budget--
 			}
-			b.Write(strconv.AppendInt(scratch[:0], item, 10))
+			b.Write(token)
 			b.WriteByte('L')
+			*budget -= len(token) + 1
 		}
 		b.WriteByte(']')
+		*budget--
 		return true
 	case []any:
+		if *budget < 2 {
+			return false
+		}
 		b.WriteByte('[')
+		*budget--
 		wrote := false
 		for _, item := range typed {
 			prevLen := b.Len()
+			prevBudget := *budget
 			if wrote {
+				if *budget < 2 {
+					break
+				}
 				b.WriteByte(',')
+				*budget--
 			}
-			if !appendSNBTValue(b, item, depth+1) {
-				s := b.String()[:prevLen]
-				b.Reset()
-				b.WriteString(s)
-				continue
+			if *budget <= 1 {
+				snbtTruncate(b, prevLen)
+				*budget = prevBudget
+				break
 			}
+			childBudget := *budget - 1 // reserve closing ']'
+			if !appendSNBTValueBudget(b, item, depth+1, &childBudget) {
+				snbtTruncate(b, prevLen)
+				*budget = prevBudget
+				break
+			}
+			*budget = childBudget
 			wrote = true
 		}
 		b.WriteByte(']')
+		*budget--
 		return true
 	case nbtCompound:
-		return appendSNBTCompound(b, typed, depth+1, false)
+		return appendSNBTCompoundBudget(b, typed, depth+1, false, budget)
 	case map[string]any:
-		return appendSNBTCompound(b, nbtCompound(typed), depth+1, false)
+		return appendSNBTCompoundBudget(b, nbtCompound(typed), depth+1, false, budget)
 	}
 	return false
 }

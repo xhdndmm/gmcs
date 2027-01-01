@@ -302,6 +302,16 @@ func (s *Server) applyScoreboardCriteriaSnapshot(owner string, values map[string
 	}
 }
 
+func saturatingAddInt32(a, b int32) int32 {
+	if b > 0 && a > math.MaxInt32-b {
+		return math.MaxInt32
+	}
+	if b < 0 && a < math.MinInt32-b {
+		return math.MinInt32
+	}
+	return a + b
+}
+
 // incrementScoreboardCriteria 累加 criteria（deathCount/playerKillCount/
 // totalKillCount 与事件驱动的统计准则），并广播变化。
 func (s *Server) incrementScoreboardCriteria(owner, criteria string, delta int32) {
@@ -331,7 +341,7 @@ func (s *Server) incrementScoreboardCriteria(owner, criteria string, delta int32
 			objScores = make(map[string]int32)
 			s.scores[name] = objScores
 		}
-		value := objScores[owner] + delta
+		value := saturatingAddInt32(objScores[owner], delta)
 		objScores[owner] = value
 		updates = append(updates, update{objective: name, score: value})
 	}
