@@ -146,7 +146,7 @@ func (s *session) canFreeze() bool {
 // 盒内细雪方块数量决定本 tick 的累加量：环境扫描与 tickMobEnvironment 相同，
 // 这里独立扫描一次以免改动燃烧结算的状态结构。
 func (s *Server) tickMobFreeze(w *world.World, m *mob) (mobEnvironment, bool) {
-	if w == nil || m.Dead {
+	if w == nil || m == nil || m.Dead {
 		return mobEnvironment{}, false
 	}
 	blocks := environmentInBox(w, mobBox(m.X, m.Y, m.Z))
@@ -226,7 +226,7 @@ func magmaTopAt(w *world.World, x, y, z float64) bool {
 // 生物没有潜行/冰霜行者状态，仓库也没有对应的岩浆块豁免机制。
 // 调用方必须持有 entityMu。
 func (s *Server) tickMobMagma(w *world.World, m *mob) (mobEnvironment, bool) {
-	if w == nil || m.Dead || m.Effects[registry.MobEffectFireResistance].active {
+	if w == nil || m == nil || m.Dead || m.Effects[registry.MobEffectFireResistance].active {
 		return mobEnvironment{}, false
 	}
 	if !magmaTopAt(w, m.X, m.Y, m.Z) {
@@ -298,11 +298,17 @@ func (s *Server) tickPlayerEnvironment(players []*session) {
 // tickEnvironment 推进单个玩家一帧的环境效果。
 // 仅由服务器 Tick goroutine 调用。
 func (s *session) tickEnvironment(server *Server, players []*session) {
+	if s.isDead() {
+		return
+	}
 	w := s.playerWorld()
 	if w == nil {
 		return
 	}
 	x, y, z, _, _ := s.playerPosition()
+	if !isFiniteFloat64(x) || !isFiniteFloat64(y) || !isFiniteFloat64(z) {
+		return
+	}
 	s.tickWorldBorderDamage(server, x, z)
 	// 火/水/岩浆/仙人掌判定：扫描玩家碰撞盒覆盖的方块（收缩 1e-7，与原版
 	// Entity.checkInsideBlocks 的“与方块立方体严格重叠”一致），
@@ -497,11 +503,15 @@ type environmentBlocks struct {
 // （玩家/生物盒最多覆盖 2×2 列、每列 1–3 层）。
 func environmentInBox(w *world.World, box world.Box) environmentBlocks {
 	var blocks environmentBlocks
-	if w == nil {
+	if w == nil || !isFiniteFloat64(box.MinX) || !isFiniteFloat64(box.MinY) || !isFiniteFloat64(box.MinZ) ||
+		!isFiniteFloat64(box.MaxX) || !isFiniteFloat64(box.MaxY) || !isFiniteFloat64(box.MaxZ) {
 		return blocks
 	}
 	waterSeen := false
 	x0, y0, z0, x1, y1, z1 := entityBlockSpan(box)
+	if x1 < x0 || y1 < y0 || z1 < z0 || x1-x0 > 8 || y1-y0 > 8 || z1-z0 > 8 {
+		return blocks
+	}
 	var buf [8]uint16
 	for x := x0; x <= x1; x++ {
 		for z := z0; z <= z1; z++ {

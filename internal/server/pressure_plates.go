@@ -246,7 +246,7 @@ func (s *Server) countEntitiesInPlateBoxLimit(dim world.Dimension, box world.Box
 	}
 	count := 0
 	for _, player := range s.playerSnapshot() {
-		if !player.isJoined() || player.dimensionID() != dim {
+		if player == nil || !player.isJoined() || player.dimensionID() != dim {
 			continue
 		}
 		if player.gameModeID() == uint8(config.GameModeSpectator) {
@@ -266,7 +266,7 @@ func (s *Server) countEntitiesInPlateBoxLimit(dim world.Dimension, box world.Box
 	s.entityMu.Lock()
 	defer s.entityMu.Unlock()
 	for _, m := range s.mobs {
-		if m.Dim != dim {
+		if m == nil || m.Dim != dim {
 			continue
 		}
 		if m.X+0.3 <= box.MinX || m.X-0.3 >= box.MaxX ||
@@ -283,7 +283,7 @@ func (s *Server) countEntitiesInPlateBoxLimit(dim world.Dimension, box world.Box
 		return count
 	}
 	for _, e := range s.items {
-		if e.Dim != dim {
+		if e == nil || e.Dim != dim {
 			continue
 		}
 		if e.X+itemHalfWidth <= box.MinX || e.X-itemHalfWidth >= box.MaxX ||
@@ -297,7 +297,7 @@ func (s *Server) countEntitiesInPlateBoxLimit(dim world.Dimension, box world.Box
 		}
 	}
 	for _, orb := range s.xpOrbs {
-		if orb.Dim != dim {
+		if orb == nil || orb.Dim != dim {
 			continue
 		}
 		if orb.X+xpOrbHalfWidth <= box.MinX || orb.X-xpOrbHalfWidth >= box.MaxX ||
@@ -312,7 +312,7 @@ func (s *Server) countEntitiesInPlateBoxLimit(dim world.Dimension, box world.Box
 	}
 	// 箭矢与经验球同为 0.5×0.5×0.5 碰撞盒。
 	for _, arrow := range s.arrows {
-		if arrow.Dim != dim {
+		if arrow == nil || arrow.Dim != dim {
 			continue
 		}
 		if arrow.X+xpOrbHalfWidth <= box.MinX || arrow.X-xpOrbHalfWidth >= box.MaxX ||
@@ -339,6 +339,9 @@ var platePowerStrings = [16]string{
 }
 
 func (s *Server) updatePressurePlate(w *world.World, dim world.Dimension, pos [3]int) {
+	if w == nil {
+		return
+	}
 	state := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
 	entry, known := plateStateTable[state]
 	if !known {
@@ -453,7 +456,10 @@ func init() {
 }
 
 func (s *Server) entityInsideBlocks(w *world.World, dim world.Dimension, box world.Box) {
-	if w == nil {
+	if w == nil ||
+		!isFiniteFloat64(box.MinX) || !isFiniteFloat64(box.MaxX) ||
+		!isFiniteFloat64(box.MinY) || !isFiniteFloat64(box.MaxY) ||
+		!isFiniteFloat64(box.MinZ) || !isFiniteFloat64(box.MaxZ) {
 		return
 	}
 	const eps = 1e-7
@@ -466,8 +472,9 @@ func (s *Server) entityInsideBlocks(w *world.World, dim world.Dimension, box wor
 	if x2 < x1 || y2 < y1 || z2 < z1 {
 		return
 	}
-	// 限制扫描范围（异常坐标防护：实体的包围盒不会超过 2×3×2 个单元格）。
-	if (x2-x1+1)*(y2-y1+1)*(z2-z1+1) > 64 {
+	// 限制扫描范围（异常坐标防护：实体的包围盒不会超过 2×3×2 个单元格；
+	// 逐轴校验避免 (x2-x1+1)*(y2-y1+1)*(z2-z1+1) 整型溢出绕过）。
+	if x2-x1 > 8 || y2-y1 > 8 || z2-z1 > 8 || (x2-x1+1)*(y2-y1+1)*(z2-z1+1) > 64 {
 		return
 	}
 	var stackBuf [16]world.MatchedBlock

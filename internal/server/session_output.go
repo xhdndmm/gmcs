@@ -244,7 +244,9 @@ func (o *sessionOutput) loop() {
 			}
 			if err := o.refreshWriteDeadline(); err != nil {
 				releaseOutboundBatch(batch)
-				_ = o.session.conn.Close()
+				if o.session.conn != nil {
+					_ = o.session.conn.Close()
+				}
 				return
 			}
 			totalBytes := 0
@@ -282,6 +284,10 @@ func (o *sessionOutput) loop() {
 			} else {
 				for _, item := range batch {
 					if len(item.frame) > 0 {
+						if o.session.writer == nil {
+							writeErr = net.ErrClosed
+							break
+						}
 						// 直接写入会话已有的 writer（可能包裹加密流和 bufio）：
 						// 不能在这里再套一层 bufio，否则外层 Flush 只会写进内层
 						// 缓冲区，数据不会到达连接。
@@ -297,7 +303,9 @@ func (o *sessionOutput) loop() {
 			o.session.writeMu.Unlock()
 			releaseOutboundBatch(batch)
 			if writeErr != nil {
-				_ = o.session.conn.Close()
+				if o.session.conn != nil {
+					_ = o.session.conn.Close()
+				}
 				return
 			}
 			if closeAfter {
@@ -559,15 +567,24 @@ func compressForOutput(packet []byte) ([]byte, error) {
 // kickWithMessage 发送普通文本断连包。Play 阶段必须走 closeAfter 队列，
 // 否则先入队的断连帧会被立即 conn.Close 丢弃。
 func (s *session) kickWithMessage(message string) {
+	if s == nil {
+		return
+	}
 	packet := protocol.EncodePlayDisconnect(message)
 	if s.output == nil {
-		_ = s.writePacket(packet)
-		_ = s.conn.Close()
+		if s.writer != nil {
+			_ = s.writePacket(packet)
+		}
+		if s.conn != nil {
+			_ = s.conn.Close()
+		}
 		return
 	}
 	frame, err := compressForOutput(packet)
 	if err != nil {
-		_ = s.conn.Close()
+		if s.conn != nil {
+			_ = s.conn.Close()
+		}
 		return
 	}
 	s.kickOutput(frame)

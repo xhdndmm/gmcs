@@ -136,6 +136,9 @@ var playerShoulderParrots = struct {
 // 只拿肩部 side table 锁，因此与 dismountShoulderParrots 的加锁顺序
 // （先 entityMu 后 side table）不会形成环。
 func storeShoulderParrot(player *session, snapshot shoulderParrotSnapshot) bool {
+	if player == nil {
+		return false
+	}
 	playerShoulderParrots.Lock()
 	defer playerShoulderParrots.Unlock()
 	slots := playerShoulderParrots.players[player.uuid]
@@ -157,6 +160,9 @@ func storeShoulderParrot(player *session, snapshot shoulderParrotSnapshot) bool 
 // takeShoulderParrots 取出并清空玩家的两个肩槽。返回的指针在取出后
 // 只由调用方持有。
 func takeShoulderParrots(player *session) (left, right *shoulderParrotSnapshot) {
+	if player == nil {
+		return nil, nil
+	}
 	playerShoulderParrots.Lock()
 	if slots := playerShoulderParrots.players[player.uuid]; slots != nil {
 		left, right = slots.left, slots.right
@@ -168,6 +174,9 @@ func takeShoulderParrots(player *session) (left, right *shoulderParrotSnapshot) 
 
 // shoulderParrotVariants 返回左右肩是否有鹦鹉（当前变体固定为默认值）。
 func shoulderParrotVariants(player *session) (left, right uint8, hasLeft, hasRight bool) {
+	if player == nil {
+		return 0, 0, false, false
+	}
 	playerShoulderParrots.Lock()
 	if slots := playerShoulderParrots.players[player.uuid]; slots != nil {
 		hasLeft, hasRight = slots.left != nil, slots.right != nil
@@ -376,6 +385,9 @@ func (s *Server) mountParrotOnShoulder(player *session, mobID int32) bool {
 }
 
 func (s *Server) broadcastShoulderParrotAmbient(player *session) {
+	if s == nil || player == nil {
+		return
+	}
 	soundID, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.parrot.ambient")
 	if !ok {
 		return
@@ -450,8 +462,14 @@ func decodeShoulderParrotRecord(rec *shoulderParrotRecord) *shoulderParrotSnapsh
 	if raw, err := hex.DecodeString(rec.UUID); err == nil && len(raw) == 16 {
 		copy(snap.uuid[:], raw)
 	}
-	if snap.health <= 0 {
+	if math.IsNaN(float64(snap.health)) || math.IsInf(float64(snap.health), 0) || snap.health <= 0 {
 		snap.health = 6
+	}
+	if math.IsNaN(float64(snap.yaw)) || math.IsInf(float64(snap.yaw), 0) {
+		snap.yaw = 0
+	}
+	if math.IsNaN(float64(snap.pitch)) || math.IsInf(float64(snap.pitch), 0) {
+		snap.pitch = 0
 	}
 	for _, entry := range rec.Equipment {
 		if entry.Slot < 0 || entry.Slot >= protocol.EquipmentSlotCount {

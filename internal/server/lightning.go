@@ -9,6 +9,7 @@ import (
 	"math"
 	"sync"
 
+	"gmcs/internal/config"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
@@ -40,6 +41,8 @@ const (
 	// lightningRodPoweredTicks 是避雷针被雷击后 powered=true 的持续 tick 数
 	// （原版 LightningRodBlock.onLightningStrike 的 scheduleTick(pos, this, 8)）。
 	lightningRodPoweredTicks = 8
+	// maxGlobalLightningBolts 限制同时存在的闪电实体数量，防止 /summon 刷屏导致 OOM。
+	maxGlobalLightningBolts = 256
 )
 
 // lightningBolt 是一个正在显示的闪电实体（受 entityMu 保护）。
@@ -99,7 +102,7 @@ func (s *Server) tickLightning(players []*session) {
 	}
 	const lightningChunksPerPlayer = (2*lightningChunkRadius + 1) * (2*lightningChunkRadius + 1)
 	for _, player := range players {
-		if !player.isJoined() || player.dimensionID() != world.DimensionOverworld {
+		if player == nil || !player.isJoined() || player.dimensionID() != world.DimensionOverworld {
 			continue
 		}
 		// 单次掷骰，命中概率 = 视距内区块数 / 100000。
@@ -107,6 +110,9 @@ func (s *Server) tickLightning(players []*session) {
 			continue
 		}
 		px, _, pz, _, _ := player.playerPosition()
+		if !isFiniteFloat64(px) || !isFiniteFloat64(pz) {
+			continue
+		}
 		centerX := int(math.Floor(px)) >> 4
 		centerZ := int(math.Floor(pz)) >> 4
 		cx := centerX + s.nextInt(2*lightningChunkRadius+1) - lightningChunkRadius
@@ -122,6 +128,10 @@ func (s *Server) expireLightningBolts(players []*session) {
 	var removed []int32
 	s.entityMu.Lock()
 	for id, bolt := range s.lightningBolts {
+		if bolt == nil {
+			removed = append(removed, id)
+			continue
+		}
 		bolt.Ticks--
 		if bolt.Ticks <= 0 {
 			removed = append(removed, id)
@@ -136,7 +146,9 @@ func (s *Server) expireLightningBolts(players []*session) {
 	}
 	packet := protocol.EncodeRemoveEntities(removed)
 	for _, player := range players {
-		player.tryWrite(packet)
+		if player != nil {
+			player.tryWrite(packet)
+		}
 	}
 }
 
@@ -181,6 +193,13 @@ func (s *Server) strikeLightning(x, z int) {
 	}
 	add := protocol.EncodeAddEntity(bolt.ID, bolt.UUID, s.lightningTypeID, bolt.X, bolt.Y, bolt.Z, 0, 0, 0, 0, 0)
 	s.entityMu.Lock()
+	if len(s.lightningBolts) >= maxGlobalLightningBolts {
+		s.entityMu.Unlock()
+		return
+	}
+	if s.lightningBolts == nil {
+		s.lightningBolts = make(map[int32]*lightningBolt)
+	}
 	s.lightningBolts[bolt.ID] = bolt
 	s.entityMu.Unlock()
 	// 闪电实体只对 64 格内的玩家广播（原版实体跟踪范围一致）。
@@ -208,6 +227,9 @@ func (s *Server) strikeLightning(x, z int) {
 // 落雷生成的火永远不会推进/熄灭；灵魂火没有 tick，不排程。
 // 返回 true 表示已放置火焰方块。
 func (s *Server) igniteLightningFire(w *world.World, dim world.Dimension, x, y, z int) bool {
+	if w == nil {
+		return false
+	}
 	if _, ok := world.SectionIndex(y); !ok {
 		return false
 	}
@@ -278,6 +300,9 @@ func isLightningRodState(state uint16) bool {
 // waterlogged），通知周边红石，并安排 8 tick 后的计划刻复位。
 // 已处于 powered 的避雷针再次被雷击时只刷新计时，方块状态不变。
 func (s *Server) powerLightningRod(w *world.World, pos [3]int) {
+	if w == nil {
+		return
+	}
 	name, props, ok := registry.StateProps(w.BlockAtNoLoad(pos[0], pos[1], pos[2]))
 	if !ok || !isLightningRodName(name) {
 		return
@@ -399,7 +424,7 @@ func (s *Server) damageEntitiesInLightning(bolt *lightningBolt, ownerID int32) {
 	var transforms []lightningTransform
 	s.entityMu.Lock()
 	for _, m := range s.mobs {
-		if m.Dead || m.Dim != bolt.Dim {
+		if m == nil || m.Dead || m.Dim != bolt.Dim {
 			continue
 		}
 		if math.Abs(m.X-bolt.X) > lightningHorizontalRadius+0.5 ||
@@ -458,10 +483,17 @@ func (s *Server) damageEntitiesInLightning(bolt *lightningBolt, ownerID int32) {
 		players = s.playerSnapshot()
 	}
 	for _, player := range players {
-		if !player.isJoined() || player.dimensionID() != bolt.Dim || player.isDead() {
+		if player == nil || !player.isJoined() || player.dimensionID() != bolt.Dim || player.isDead() {
+			continue
+		}
+		mode := player.gameModeID()
+		if mode == uint8(config.GameModeCreative) || mode == uint8(config.GameModeSpectator) {
 			continue
 		}
 		px, py, pz, _, _ := player.playerPosition()
+		if !isFiniteFloat64(px) || !isFiniteFloat64(py) || !isFiniteFloat64(pz) {
+			continue
+		}
 		if math.Abs(px-bolt.X) > lightningHorizontalRadius ||
 			math.Abs(pz-bolt.Z) > lightningHorizontalRadius ||
 			py < bolt.Y-lightningVerticalRadius || py > bolt.Y+lightningVerticalRadius {
@@ -507,6 +539,9 @@ func (s *Server) strikeLightningAtPointForced(dim world.Dimension, x, y, z float
 }
 
 func (s *Server) spawnLightningBoltAt(dim world.Dimension, x, y, z float64, ownerID int32) {
+	if !isFiniteFloat64(x) || !isFiniteFloat64(y) || !isFiniteFloat64(z) {
+		return
+	}
 	w := s.worldFor(dim)
 	if w == nil {
 		return
@@ -522,6 +557,13 @@ func (s *Server) spawnLightningBoltAt(dim world.Dimension, x, y, z float64, owne
 	}
 	add := protocol.EncodeAddEntity(bolt.ID, bolt.UUID, s.lightningTypeID, x, y, z, 0, 0, 0, 0, 0)
 	s.entityMu.Lock()
+	if s.lightningBolts == nil {
+		s.lightningBolts = make(map[int32]*lightningBolt)
+	}
+	if len(s.lightningBolts) >= maxGlobalLightningBolts {
+		s.entityMu.Unlock()
+		return
+	}
 	s.lightningBolts[bolt.ID] = bolt
 	s.entityMu.Unlock()
 	s.writeToNearbyPlayers(add, bolt.Dim, bolt.X, bolt.Z, nil)
@@ -530,7 +572,9 @@ func (s *Server) spawnLightningBoltAt(dim world.Dimension, x, y, z float64, owne
 			lightningThunderVolume, 0.8+float32(s.nextInt(5))/10, 0),
 		bolt.Dim, bolt.X, bolt.Z, nil)
 	bx, by, bz := int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))
-	s.igniteLightningFire(w, dim, bx, by, bz)
+	if s.insideBorder(x, z) {
+		s.igniteLightningFire(w, dim, bx, by, bz)
+	}
 	s.damageEntitiesInLightning(bolt, ownerID)
 	s.writeToNearbyPlayers(
 		protocol.EncodeSoundEffect(s.soundLightningImpact, protocol.SoundCategoryWeather, bolt.X, bolt.Y, bolt.Z, 1, 1, 0),

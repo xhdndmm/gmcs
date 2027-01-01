@@ -322,6 +322,9 @@ func (c *Chunk) RemoveBlockEntity(x, y, z int) {
 	if x < 0 || x >= SectionSize || z < 0 || z >= SectionSize {
 		return
 	}
+	if _, ok := SectionIndex(y); !ok {
+		return
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	delete(c.blockEntities, blockEntityIndex(x, y, z))

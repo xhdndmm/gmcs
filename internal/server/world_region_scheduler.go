@@ -198,9 +198,13 @@ type RegionScheduler struct {
 // NewRegionScheduler 创建区域调度器。
 // mergeRadius 为区块连通合并半径（切比雪夫距离，<=0 默认 1）；
 // maxWorkers <= 0 时默认使用 runtime.GOMAXPROCS(0)。
+const maxRegionMergeRadius = 16
+
 func NewRegionScheduler(mergeRadius, maxWorkers int) *RegionScheduler {
 	if mergeRadius < 0 {
 		mergeRadius = 0
+	} else if mergeRadius > maxRegionMergeRadius {
+		mergeRadius = maxRegionMergeRadius
 	}
 	if maxWorkers <= 0 {
 		maxWorkers = runtime.GOMAXPROCS(0)
@@ -719,6 +723,10 @@ func (s *Server) collectActiveRegionChunks(players []*session) map[world.Dimensi
 			continue
 		}
 		x, _, z, _, _ := p.playerPosition()
+		if math.IsNaN(x) || math.IsInf(x, 0) || math.IsNaN(z) || math.IsInf(z, 0) ||
+			math.Abs(x) > 3e7+1024 || math.Abs(z) > 3e7+1024 {
+			continue
+		}
 		cx := int(math.Floor(x)) >> 4
 		cz := int(math.Floor(z)) >> 4
 		addChunk(p.dimensionID(), world.ChunkPos{X: cx, Z: cz})

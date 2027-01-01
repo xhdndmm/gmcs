@@ -19,12 +19,15 @@ import (
 // v8 起槽位含纹饰图案/材质名，v9 起含漏斗传送冷却，
 // v10 起含末地折跃门 ExitPortal/exact）。
 func decodeBlockEntities(payload []byte, offset int, chunk *Chunk, version uint16) (int, error) {
+	if offset < 0 || offset >= len(payload) {
+		return 0, fmt.Errorf("方块实体数据截断")
+	}
 	count, size := binary.Uvarint(payload[offset:])
 	if size <= 0 {
 		return 0, fmt.Errorf("方块实体数量前缀无效")
 	}
 	offset += size
-	if count > uint64(len(payload)) {
+	if count > uint64(len(payload)-offset)/3 {
 		return 0, fmt.Errorf("方块实体数量 %d 越界", count)
 	}
 	for i := uint64(0); i < count; i++ {
@@ -530,7 +533,11 @@ func decodeBlockEntities(payload []byte, offset int, chunk *Chunk, version uint1
 			}
 		}
 		if chunk.blockEntities == nil {
-			chunk.blockEntities = make(map[int]BlockEntity, count)
+			initCap := int(count)
+			if initCap > 64 {
+				initCap = 64
+			}
+			chunk.blockEntities = make(map[int]BlockEntity, initCap)
 		}
 		if !entity.Empty() {
 			chunk.blockEntities[index] = entity
@@ -617,6 +624,9 @@ var storageZlibReaderPool sync.Pool
 // zlibDecompressInto 解压数据到 dst（复用其容量）；limit 限制解压后的大小
 // （防压缩炸弹）。返回的切片可能复用 dst 的底层数组。
 func zlibDecompressInto(data []byte, dst []byte, limit int) ([]byte, error) {
+	if limit <= 0 {
+		return nil, fmt.Errorf("解压大小上限无效：%d", limit)
+	}
 	var pr *pooledZlibReader
 	if v := storageZlibReaderPool.Get(); v != nil {
 		pr = v.(*pooledZlibReader)
@@ -648,11 +658,13 @@ func zlibDecompressInto(data []byte, dst []byte, limit int) ([]byte, error) {
 				return nil, fmt.Errorf("解压后的区块负载超过大小上限 %d", limit)
 			}
 			capacity := cap(dst) * 2
-			if capacity == 0 {
+			if capacity <= 0 {
 				capacity = 64 << 10
 			}
-			if capacity > limit+1 {
-				capacity = limit + 1
+			if maxCap := limit; maxCap < 1<<30 && capacity > maxCap+1 {
+				capacity = maxCap + 1
+			} else if capacity > maxCap {
+				capacity = maxCap
 			}
 			if capacity <= len(dst) {
 				return nil, fmt.Errorf("解压后的区块负载超过大小上限 %d", limit)

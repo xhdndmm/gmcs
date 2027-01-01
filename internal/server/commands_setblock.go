@@ -161,7 +161,8 @@ func commandBlockPositionFrom(source commandSource, xText, yText, zText string) 
 	if err != nil {
 		return 0, 0, 0, err
 	}
-	if x < -2147483648 || x > 2147483647 || y < -2147483648 || y > 2147483647 || z < -2147483648 || z > 2147483647 {
+	if !finiteFloat(x) || !finiteFloat(y) || !finiteFloat(z) ||
+		x < -2147483648 || x > 2147483647 || y < -2147483648 || y > 2147483647 || z < -2147483648 || z > 2147483647 {
 		return 0, 0, 0, fmt.Errorf("坐标超出范围")
 	}
 	return int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z)), nil
@@ -471,8 +472,12 @@ func parseBlockStateProps(raw string) (map[string]string, error) {
 	if strings.TrimSpace(raw) == "" {
 		return nil, fmt.Errorf("属性列表为空")
 	}
-	props := make(map[string]string)
-	for _, pair := range strings.Split(raw, ",") {
+	pairs := strings.Split(raw, ",")
+	if len(pairs) > 64 {
+		return nil, fmt.Errorf("属性数量过多")
+	}
+	props := make(map[string]string, len(pairs))
+	for _, pair := range pairs {
 		key, value, ok := strings.Cut(strings.TrimSpace(pair), "=")
 		if !ok {
 			return nil, fmt.Errorf("属性 %q 缺少 =", pair)

@@ -203,7 +203,9 @@ func (s *Server) deliverAllayGive(give pendingAllayGive) {
 	})
 	for _, candidate := range give.candidates {
 		player := candidate.player
-		if player == nil || player.isDead() {
+		if player == nil || !player.isJoined() || player.isDead() ||
+			player.gameModeID() == uint8(config.GameModeSpectator) ||
+			player.dimensionID() != give.dim {
 			continue
 		}
 		remaining, changed := player.inventory.Add(stack)
@@ -594,15 +596,28 @@ func (s *Server) moveAllayFlightStep(w *world.World, m *mob, x, y, z, speed floa
 // （对应原版 InventoryCarrier.pickUpItem 的 addItem 语义，既不复制物品，
 // 也不会给客户端留下数量错误的 Item 元数据）。
 func (s *Server) allayCollect(m *mob, target *itemEntity, pickups *[]pendingAllayPickup, equipment *[]pendingPacket) {
+	if m == nil || target == nil || target.Stack.Count <= 0 {
+		return
+	}
 	taken := target.Stack.Count
 	if m.AllayHeld.IsEmpty() {
+		maxStack := target.Stack.MaxStack()
+		if maxStack <= 0 {
+			m.AllayTargetID = 0
+			return
+		}
 		m.AllayHeld = target.Stack
-		if maxStack := m.AllayHeld.MaxStack(); taken > maxStack {
+		if taken > maxStack {
 			taken = maxStack
 			m.AllayHeld.Count = taken
 		}
 	} else {
-		room := m.AllayHeld.MaxStack() - m.AllayHeld.Count
+		maxStack := m.AllayHeld.MaxStack()
+		if maxStack <= 0 {
+			m.AllayTargetID = 0
+			return
+		}
+		room := maxStack - m.AllayHeld.Count
 		if room <= 0 {
 			m.AllayTargetID = 0
 			return

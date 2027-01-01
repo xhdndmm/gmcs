@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"sync"
 
+	"gmcs/internal/config"
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
@@ -424,12 +425,16 @@ func shelfHitSlotForFacing(front string, use protocol.UseItemOn) (int, bool) {
 // 物品放上去；非潜行时搬运整组，潜行时只搬运 1 件。返回 true 表示交互已被
 // 处理（不再放置方块）。
 func (s *Server) tryUseShelf(player *session, use protocol.UseItemOn, current uint16) bool {
+	if s == nil || player == nil || player.isDead() ||
+		player.gameModeID() == uint8(config.GameModeSpectator) {
+		return false
+	}
 	info, ok := shelfStateOf(current)
 	if !ok {
 		return false
 	}
 	slot, ok := shelfHitSlotForFacing(info.facing, use)
-	if !ok {
+	if !ok || slot < 0 || slot >= shelfSlots {
 		return false
 	}
 	pos := [3]int{use.X, use.Y, use.Z}
@@ -437,8 +442,9 @@ func (s *Server) tryUseShelf(player *session, use protocol.UseItemOn, current ui
 	held := player.inventory.Get(heldSlot)
 	single := player.sneaking
 	var (
-		taken    item.Stack
-		inserted bool
+		taken     item.Stack
+		inserted  bool
+		afterHeld item.Stack
 	)
 	if !s.mutateShelf(player.dimensionID(), pos, func(slots *[shelfSlots]item.Stack) bool {
 		if stack := slots[slot]; !stack.IsEmpty() {
@@ -461,14 +467,18 @@ func (s *Server) tryUseShelf(player *session, use protocol.UseItemOn, current ui
 		if held.IsEmpty() {
 			return false
 		}
+		toPlace := held.Count
 		if single {
-			// 潜行放入 1 件，其余数量留在手持槽位。
-			one := held
-			one.Count = 1
-			slots[slot] = one
-		} else {
-			slots[slot] = held
+			toPlace = 1
 		}
+		after, consumed := player.inventory.ConsumeMatching(heldSlot, held.ItemID, toPlace)
+		if !consumed {
+			return false
+		}
+		afterHeld = after
+		placed := held
+		placed.Count = toPlace
+		slots[slot] = placed
 		inserted = true
 		return true
 	}) {
@@ -478,16 +488,7 @@ func (s *Server) tryUseShelf(player *session, use protocol.UseItemOn, current ui
 	case !taken.IsEmpty():
 		s.givePlayerItem(player, taken)
 	case inserted:
-		remaining := item.Empty()
-		if single {
-			remaining = held
-			remaining.Count--
-			if remaining.Count <= 0 {
-				remaining = item.Empty()
-			}
-		}
-		player.inventory.Set(heldSlot, remaining)
-		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(heldSlot), remaining.AppendSlot(nil)))
+		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(heldSlot), afterHeld.AppendSlot(nil)))
 		player.cancelUseItem()
 	}
 	return true

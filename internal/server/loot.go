@@ -1009,8 +1009,8 @@ func applyLootSetCountProvider(server *Server, provider lootNumberProvider, add 
 	if count <= 0 {
 		return item.Empty()
 	}
-	if count > int64(lootMaxInt32) {
-		count = int64(lootMaxInt32)
+	if count > int64(maxLootStackCount) {
+		count = int64(maxLootStackCount)
 	}
 	stack.Count = int32(count)
 	return stack
@@ -1289,8 +1289,13 @@ func appendSplitLootStack(dst []item.Stack, stack item.Stack) []item.Stack {
 	if stack.Count <= maxStack {
 		return append(dst, stack)
 	}
+	const maxLootSplitStacks = 1024
 	remaining := stack.Count
-	for remaining > 0 {
+	if remaining > int32(maxLootStackCount) {
+		remaining = int32(maxLootStackCount)
+	}
+	splits := 0
+	for remaining > 0 && splits < maxLootSplitStacks {
 		part := stack
 		part.Count = remaining
 		if part.Count > maxStack {
@@ -1298,6 +1303,7 @@ func appendSplitLootStack(dst []item.Stack, stack item.Stack) []item.Stack {
 		}
 		dst = append(dst, part)
 		remaining -= part.Count
+		splits++
 	}
 	return dst
 }
@@ -1484,6 +1490,7 @@ func (s *Server) readLootTablePack(packDir string) error {
 // 名称排序，因此字典序靠后的数据包优先。
 func (s *Server) readLootTableNamespace(namespaceDir, namespace string) error {
 	lootDir := filepath.Join(namespaceDir, "loot_table")
+	var budget datapackReadBudget
 	return filepath.WalkDir(lootDir, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			if path == lootDir && errors.Is(err, fs.ErrNotExist) {
@@ -1491,10 +1498,10 @@ func (s *Server) readLootTableNamespace(namespaceDir, namespace string) error {
 			}
 			return err
 		}
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+		if entry.IsDir() || entry.Type()&fs.ModeSymlink != 0 || !strings.HasSuffix(entry.Name(), ".json") {
 			return nil
 		}
-		data, err := os.ReadFile(path)
+		data, err := readDatapackFileLimited(path, &budget)
 		if err != nil {
 			return err
 		}

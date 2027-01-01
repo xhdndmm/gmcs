@@ -5,9 +5,11 @@
 package server
 
 import (
+	"math"
 	"slices"
 	"sync"
 
+	"gmcs/internal/config"
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
@@ -69,6 +71,9 @@ type grindstoneState struct {
 func (st *grindstoneState) inputStack(index int) item.Stack {
 	st.mu.Lock()
 	defer st.mu.Unlock()
+	if index < 0 || index >= len(st.inputs) {
+		return item.Empty()
+	}
 	return st.inputs[index]
 }
 
@@ -181,9 +186,11 @@ func grindstoneMergeItems(input, additional item.Stack) item.Stack {
 	inputMaxDamage, inputDamageable := registry.MaxDamage(input.ItemID)
 	additionalMaxDamage, _ := registry.MaxDamage(additional.ItemID)
 	maxDamage := max(inputMaxDamage, additionalMaxDamage)
-	// 合并剩余耐久并附加 5% 上限奖励。
-	combined := (inputMaxDamage - input.Damage) + (additionalMaxDamage - additional.Damage) +
-		maxDamage*grindstoneDurabilityBonusPercent/100
+	inDamage := max(input.Damage, 0)
+	addDamage := max(additional.Damage, 0)
+	// 合并剩余耐久并附加 5% 上限奖励（使用 int64 防止极端数值溢出）。
+	combined := (int64(inputMaxDamage) - int64(inDamage)) + (int64(additionalMaxDamage) - int64(addDamage)) +
+		int64(maxDamage)*grindstoneDurabilityBonusPercent/100
 	count := int32(1)
 	if !inputDamageable {
 		// 不可损坏物品：要求堆叠上限 >= 2 且组件完全一致（原版
@@ -201,7 +208,13 @@ func grindstoneMergeItems(input, additional item.Stack) item.Stack {
 	if inputDamageable {
 		// 原版把 MAX_DAMAGE 组件显式设为两者较大值（同物品时相同，无额外效果）；
 		// 随后按合并耐久设置 damage。
-		result.Damage = max(maxDamage-combined, 0)
+		rem := int64(maxDamage) - combined
+		if rem < 0 {
+			rem = 0
+		} else if rem > int64(maxDamage) {
+			rem = int64(maxDamage)
+		}
+		result.Damage = int32(rem)
 	}
 	// 把添加物的附魔并入结果（非诅咒写入后会被 removeNonCurses 清掉；
 	// 净效果是双方的诅咒取并集，结果已有的同名诅咒保留原等级）。
@@ -246,32 +259,42 @@ func grindstoneMergeEnchantments(base, extra []item.EnchantmentEntry) []item.Enc
 // grindstoneExperienceValue 复刻原版 GrindstoneMenu 结果槽的经验价值
 // （ij$4.g(dlt)）：全部非诅咒附魔的 getMinCost(等级) 之和。
 func grindstoneExperienceValue(stack item.Stack) int32 {
-	total := int32(0)
+	total := int64(0)
 	for _, entry := range stack.Enchantments {
 		if registry.EnchantmentIsCurse(entry.ID) {
 			continue
 		}
-		if minCost, _, ok := registry.EnchantmentCostRange(entry.ID, entry.Level); ok {
-			total += minCost
+		if minCost, _, ok := registry.EnchantmentCostRange(entry.ID, entry.Level); ok && minCost > 0 {
+			total += int64(minCost)
+			if total >= math.MaxInt32 {
+				return math.MaxInt32
+			}
 		}
 	}
-	return total
+	return int32(total)
 }
 
 // grindstoneExperienceAmount 复刻原版 getExperienceAmount（ij$4.a(dwo)）：
 // 两输入价值之和；大于 0 时为 ceil(total/2) + 随机 [0, ceil(total/2))。
 func (s *Server) grindstoneExperienceAmount(first, second item.Stack) int32 {
-	total := grindstoneExperienceValue(first) + grindstoneExperienceValue(second)
+	total := int64(grindstoneExperienceValue(first)) + int64(grindstoneExperienceValue(second))
 	if total <= 0 {
 		return 0
 	}
+	if total > math.MaxInt32 {
+		total = math.MaxInt32
+	}
 	half := (total + 1) / 2 // ceil(total/2)，total > 0
-	return half + int32(s.nextRandom()%uint64(half))
+	return int32(half + int64(s.nextRandom()%uint64(half)))
 }
 
 // openGrindstone 打开砂轮机窗口（右键砂轮机方块）。
 // 由会话 goroutine 调用。
 func (s *Server) openGrindstone(player *session, x, y, z int) {
+	if s == nil || player == nil || !player.isJoined() || player.isDead() ||
+		player.gameModeID() == uint8(config.GameModeSpectator) {
+		return
+	}
 	// 关闭上一个窗口（原版同一时间只允许一个活动窗口）。
 	if player.connContainer() != nil {
 		s.closeContainer(player, false)
@@ -357,6 +380,10 @@ func (s *Server) closeGrindstone(player *session, sendClose bool) {
 // grindstoneStillValid 报告砂轮机窗口是否仍有效（原版 ItemCombinerMenu.stillValid）：
 // 方块仍是砂轮机且在交互距离内。
 func (s *Server) grindstoneStillValid(player *session, state *grindstoneState) bool {
+	if s == nil || player == nil || state == nil || !player.isJoined() || player.isDead() ||
+		player.gameModeID() == uint8(config.GameModeSpectator) {
+		return false
+	}
 	state.mu.Lock()
 	dim, pos := state.dim, state.pos
 	state.mu.Unlock()
@@ -374,11 +401,17 @@ func (s *Server) grindstoneStillValid(player *session, state *grindstoneState) b
 	return player.withinContainerReach(pos[0], pos[1], pos[2])
 }
 
-// grindstoneTake 执行取走结果的副作用（对照原版 ij$4.onTake）：
+// grindstoneTake 原子消费当前结果并执行取走副作用（对照原版 ij$4.onTake）：
 // 按两输入的经验价值生成经验球、播放世界事件 1042、清空两个输入槽。
+// 若结果已为空则返回空堆栈和 false，防止并发取走造成物品/经验复制。
 // 由会话 goroutine 调用。
-func (s *Server) grindstoneTake(player *session, state *grindstoneState) {
+func (s *Server) grindstoneTake(player *session, state *grindstoneState) (item.Stack, bool) {
 	state.mu.Lock()
+	result := state.result
+	if result.IsEmpty() {
+		state.mu.Unlock()
+		return item.Empty(), false
+	}
 	first := state.inputs[0]
 	second := state.inputs[1]
 	dim, pos := state.dim, state.pos
@@ -392,6 +425,7 @@ func (s *Server) grindstoneTake(player *session, state *grindstoneState) {
 		s.spawnXPOrbs(dim, float64(pos[0])+0.5, float64(pos[1])+0.5, float64(pos[2])+0.5, amount)
 	}
 	s.broadcastWorldEvent(dim, pos, grindstoneUseEvent, 0)
+	return result, true
 }
 
 // grindstoneSlotBacking 是砂轮机窗口的槽位访问层。
@@ -449,9 +483,7 @@ func (b grindstoneSlotBacking) CanPlace(slot int, stack item.Stack) bool {
 // 返回新的光标物品（working 由调用方在尾部写回与同步）。
 func (s *Server) grindstoneResultClick(player *session, b grindstoneSlotBacking, working []item.Stack, cursor item.Stack, click protocol.ContainerClick) item.Stack {
 	state := b.state
-	// 取走一次结果并同步输入/结果工作副本。
-	takeOnce := func() {
-		s.grindstoneTake(player, state)
+	syncWorking := func() {
 		inputs := state.snapshotInputs()
 		working[grindstoneInputSlot] = inputs[0]
 		working[grindstoneAdditionSlot] = inputs[1]
@@ -463,15 +495,20 @@ func (s *Server) grindstoneResultClick(player *session, b grindstoneSlotBacking,
 		if result.IsEmpty() {
 			return cursor
 		}
-		switch {
-		case cursor.IsEmpty():
-			cursor = result
-		case cursor.SameKind(result) && cursor.Count+result.Count <= cursor.MaxStack():
-			cursor.Count += result.Count
-		default:
+		canStack := cursor.IsEmpty() ||
+			(cursor.SameKind(result) && int64(cursor.Count)+int64(result.Count) <= int64(cursor.MaxStack()))
+		if !canStack {
 			return cursor
 		}
-		takeOnce()
+		taken, ok := s.grindstoneTake(player, state)
+		if !ok {
+			return cursor
+		}
+		syncWorking()
+		if cursor.IsEmpty() {
+			return taken
+		}
+		cursor.Count += taken.Count
 		return cursor
 	case protocol.ClickModeQuickMove:
 		// 结果移入背包（原版 move(3, 39, true)，反向）；放不下时整体失败。
@@ -485,16 +522,19 @@ func (s *Server) grindstoneResultClick(player *session, b grindstoneSlotBacking,
 			if !quickMoveAreaWhole(b, working, result, 3, 39, true) {
 				break
 			}
-			takeOnce()
+			if _, ok := s.grindstoneTake(player, state); !ok {
+				break
+			}
+			syncWorking()
 		}
 		return cursor
 	case protocol.ClickModeThrow:
-		result := state.currentResult()
-		if result.IsEmpty() {
+		taken, ok := s.grindstoneTake(player, state)
+		if !ok {
 			return cursor
 		}
-		takeOnce()
-		s.dropFromContainer(player, result)
+		syncWorking()
+		s.dropFromContainer(player, taken)
 		return cursor
 	}
 	return cursor

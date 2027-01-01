@@ -7,6 +7,7 @@ package server
 import (
 	"math"
 
+	"gmcs/internal/config"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 )
@@ -308,6 +309,9 @@ func (s *session) activeEffects() []effectSnapshot {
 // applyEffectList 应用药水的效果列表：瞬间治疗/伤害立即结算，其余作为持续效果。
 // 返回需要发送的 Update/Remove 包与瞬时生命变化后的最大生命值。
 func (s *Server) applyPotionEffects(player *session, effects []registry.PotionEffect) [][]byte {
+	if s == nil || player == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
+		return nil
+	}
 	packets := make([][]byte, 0, len(effects))
 	for _, effect := range effects {
 		amp := clampEffectAmplifier(effect.Amplifier)
@@ -351,8 +355,12 @@ func (s *session) healImmediate(amount float32) {
 // foodLevelModifier × 1.0F × 2 恢复饱和度（上限为结算后的饥饿值）。
 // level 是效果等级（amplifier+1）。
 func (s *session) addSaturation(level float32) {
+	if level <= 0 || math.IsNaN(float64(level)) || math.IsInf(float64(level), 0) {
+		return
+	}
+	foodGain := int32(min(float32(maxPlayerFood), level))
 	s.stateMu.Lock()
-	s.food = min(maxPlayerFood, s.food+int32(level))
+	s.food = min(maxPlayerFood, s.food+foodGain)
 	s.saturation = min(float32(s.food), s.saturation+2*level)
 	s.stateMu.Unlock()
 }

@@ -123,7 +123,14 @@ func (g *gossipContainer) add(target string, typ gossipType, amount int) {
 		return
 	}
 	oldValue := entry.values[typ]
-	newValue := oldValue + amount
+	var newValue int
+	if amount > 0 && oldValue > math.MaxInt-amount {
+		newValue = info.max
+	} else if amount < 0 && oldValue < math.MinInt-amount {
+		newValue = 0
+	} else {
+		newValue = oldValue + amount
+	}
 	if newValue > info.max {
 		if info.max > oldValue {
 			newValue = info.max

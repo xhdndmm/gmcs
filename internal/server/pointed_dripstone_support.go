@@ -36,6 +36,9 @@ func sturdyTopFace(state uint16) bool {
 
 // pointedDripstoneCanSurvive 对应 PointedDripstoneBlock.canSurvive。
 func pointedDripstoneCanSurvive(w *world.World, x, y, z int, state uint16) bool {
+	if w == nil {
+		return false
+	}
 	p, ok := pointedDripstonePropertiesOf(state)
 	if !ok {
 		return false
@@ -134,7 +137,7 @@ func (s *Server) tickPointedDripstoneScheduled(w *world.World, dim world.Dimensi
 // 从起点向下逐格把同朝向石钟乳转为 falling_block；遇到 tip/tip_merge 时
 // 给该实体打开 hurtEntities 并结束。
 func (s *Server) spawnFallingStalactite(w *world.World, dim world.Dimension, x, startY, z int, state uint16) {
-	if s.fallingTypeID == 0 {
+	if w == nil || s.fallingTypeID == 0 {
 		return
 	}
 	var (
@@ -150,6 +153,12 @@ func (s *Server) spawnFallingStalactite(w *world.World, dim world.Dimension, x, 
 		}
 		dryState, ok := pointedDripstoneDryState(curState)
 		if !ok {
+			break
+		}
+		s.entityMu.Lock()
+		atCap := len(s.fallingBlocks) >= maxGlobalFallingBlocks
+		s.entityMu.Unlock()
+		if atCap {
 			break
 		}
 		next := uint16(world.AirBlock)

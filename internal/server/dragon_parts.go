@@ -144,8 +144,14 @@ func dragonPartDamage(part string, amount float32) float32 {
 func dragonWingKnockback(x, z float64, body dragonPartBox) (vx, vy, vz float64) {
 	middleX := (body.MinX + body.MaxX) / 2
 	middleZ := (body.MinZ + body.MaxZ) / 2
+	if !isFiniteFloat64(x) || !isFiniteFloat64(z) || !isFiniteFloat64(middleX) || !isFiniteFloat64(middleZ) {
+		return 0, 0, 0
+	}
 	dx, dz := x-middleX, z-middleZ
 	away := dx*dx + dz*dz
+	if !isFiniteFloat64(away) {
+		return 0, 0, 0
+	}
 	if away < 0.1 {
 		away = 0.1
 	}
@@ -369,11 +375,21 @@ func (s *Server) dragonCheckWallsLocked(d *dragonEntity, actions *dragonTickActi
 	inWall := false
 	removed := false
 	for i, box := range boxes {
+		if !isFiniteFloat64(box.MinX) || !isFiniteFloat64(box.MinY) || !isFiniteFloat64(box.MinZ) ||
+			!isFiniteFloat64(box.MaxX) || !isFiniteFloat64(box.MaxY) || !isFiniteFloat64(box.MaxZ) {
+			continue
+		}
 		x0, y0, z0 := int(math.Floor(box.MinX)), int(math.Floor(box.MinY)), int(math.Floor(box.MinZ))
 		x1, y1, z1 := int(math.Floor(box.MaxX)), int(math.Floor(box.MaxY)), int(math.Floor(box.MaxZ))
+		if x1-x0 > 16 || y1-y0 > 16 || z1-z0 > 16 || x1 < x0 || y1 < y0 || z1 < z0 {
+			continue
+		}
 		bounds[i] = [6]int{x0, y0, z0, x1, y1, z1}
 		for x := x0; x <= x1; x++ {
 			for y := y0; y <= y1; y++ {
+				if _, ok := world.SectionIndex(y); !ok {
+					continue
+				}
 				for z := z0; z <= z1; z++ {
 					seen := false
 					for j := 0; j < i; j++ {

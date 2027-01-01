@@ -122,7 +122,11 @@ func (s *Server) resolveCommandTargetsFrom(sourceSession *session, source comman
 		}
 		options := rest[1 : len(rest)-1]
 		if strings.TrimSpace(options) != "" {
-			for _, option := range splitTopLevel(options, ',') {
+			optionList := splitTopLevel(options, ',')
+			if len(optionList) > 64 {
+				return nil, fmt.Errorf("目标选择器选项过多")
+			}
+			for _, option := range optionList {
 				option = strings.TrimSpace(option)
 				key, value, ok := strings.Cut(option, "=")
 				if !ok {
@@ -453,7 +457,11 @@ func parseSelectorCoordinate(value string, base float64) (float64, error) {
 		if err != nil || !finiteFloat(number) {
 			return 0, err
 		}
-		return base + number, nil
+		result := base + number
+		if !finiteFloat(result) {
+			return 0, fmt.Errorf("坐标超出范围：%s", value)
+		}
+		return result, nil
 	}
 	number, err := strconv.ParseFloat(value, 64)
 	if err != nil || !finiteFloat(number) {

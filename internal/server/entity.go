@@ -2249,7 +2249,7 @@ func (s *Server) tickFrame(players []*session, simulateEntities bool) {
 // 并推进站立/移动中的传送门进入计时与传送结算。
 func (s *Server) tickPortals(players []*session) {
 	for _, player := range players {
-		if !player.isJoined() {
+		if player == nil || !player.isJoined() {
 			continue
 		}
 		if cooldown := player.portalCooldown.Load(); cooldown > 0 {
@@ -2273,7 +2273,7 @@ func (s *Server) tickPortals(players []*session) {
 // 只返回“本 tick 应受伤”，在释放 stateMu 后结算。
 func (s *Server) tickHunger(players []*session) {
 	for _, player := range players {
-		if !player.isJoined() {
+		if player == nil || !player.isJoined() {
 			continue
 		}
 		status := player.applyHungerTick()
@@ -4839,7 +4839,7 @@ func (s *Server) broadcastToNearby(dim world.Dimension, packet []byte, x, z floa
 		}
 	}()
 	for _, player := range players {
-		if player.dimensionID() != dim {
+		if player == nil || player.dimensionID() != dim {
 			continue
 		}
 		px, _, pz, _, _ := player.playerPosition()
@@ -4855,7 +4855,7 @@ func (s *Server) broadcastToNearby(dim world.Dimension, packet []byte, x, z floa
 				return
 			}
 		}
-		if err := player.writePooledFrameCoalesced(pf.Retain()); err != nil {
+		if err := player.writePooledFrameCoalesced(pf.Retain()); err != nil && player.conn != nil {
 			_ = player.conn.Close()
 		}
 	}
@@ -4865,6 +4865,9 @@ func (s *Server) broadcastToNearby(dim world.Dimension, packet []byte, x, z floa
 // 使玩家能看到攻击动作而不是“凭空掉血”。位置取攻击判定时的快照，
 // 不在锁外修改生物状态（避免与读循环的攻击处理并发）。
 func (s *Server) performMobAttack(attack pendingAttack) {
+	if attack.player == nil || attack.player.isDead() || attack.player.gameModeID() == uint8(config.GameModeSpectator) {
+		return
+	}
 	if !attack.roar {
 		// 咆哮没有近战挥击动画（原版 Ravager 的咆哮由 roarTick 驱动）。
 		s.broadcastToNearby(attack.dim, protocol.EncodeAnimate(attack.mobID, 0), attack.x, attack.z, s.playerSnapshot())
@@ -4880,12 +4883,11 @@ func (s *Server) performMobAttack(attack pendingAttack) {
 		// 蜇刺固定造成 1 点伤害（见 beeStingDamage）。
 		damage = beeStingDamage
 	}
-	if attack.disablesShield && attack.player != nil &&
-		attack.player.canBlockDamage(damage, s.mobAttackDamageTypeID, &position) {
+	if attack.disablesShield && attack.player.canBlockDamage(damage, s.mobAttackDamageTypeID, &position) {
 		// 原版 Vindicator 持斧命中格挡中的玩家会禁用盾牌 5 秒。
 		attack.player.disableShield()
 	}
-	if attack.kind == mobRavager && !attack.roar && attack.source != nil && attack.player != nil &&
+	if attack.kind == mobRavager && !attack.roar && attack.source != nil &&
 		attack.player.canBlockDamage(damage, s.mobAttackDamageTypeID, &position) {
 		// 原版 Ravager.blockedByItem：盾牌格挡近战时不掉血，50% 进入
 		// 40 tick 眩晕（之后触发咆哮），否则对格挡者施加强击退。
@@ -4894,43 +4896,58 @@ func (s *Server) performMobAttack(attack pendingAttack) {
 		return
 	}
 	s.damagePlayer(attack.player, damage, attack.name, attack.mobID, s.mobAttackDamageTypeID, &position)
+	if attack.player.isDead() {
+		return
+	}
 	if effect, ok := mobAttackEffectFor(attack.kind, s.difficultyID()); ok {
 		if packet := attack.player.applyEffect(effect.id, effect.duration, effect.amplifier, false); packet != nil {
 			attack.player.tryWrite(packet)
 		}
 	}
+	if math.IsNaN(attack.x) || math.IsInf(attack.x, 0) || math.IsNaN(attack.z) || math.IsInf(attack.z, 0) {
+		return
+	}
 	if attack.f23ZNautilusCharge {
 		// 原版 ChargeAttack.dealKnockBack 用攻击者速度与移动速度计算
 		// 击退；这里按同等水平强度 1.1、垂直 0.4 同步给玩家。
 		px, _, pz, _, _ := attack.player.playerPosition()
-		dx, dz := px-attack.x, pz-attack.z
-		if distance := math.Hypot(dx, dz); distance > 1e-3 {
-			attack.player.tryWrite(protocol.EncodeEntityVelocity(attack.player.entityID,
-				dx/distance*f23ZNautilusKnockback, f23ZNautilusKnockbackRise,
-				dz/distance*f23ZNautilusKnockback))
+		if !math.IsNaN(px) && !math.IsInf(px, 0) && !math.IsNaN(pz) && !math.IsInf(pz, 0) {
+			dx, dz := px-attack.x, pz-attack.z
+			if distance := math.Hypot(dx, dz); distance > 1e-3 && !math.IsNaN(distance) && !math.IsInf(distance, 0) {
+				attack.player.tryWrite(protocol.EncodeEntityVelocity(attack.player.entityID,
+					dx/distance*f23ZNautilusKnockback, f23ZNautilusKnockbackRise,
+					dz/distance*f23ZNautilusKnockback))
+			}
 		}
 	}
 	if attack.roar {
 		// 原版 Ravager.roar 的击退：push(dx/d²*4, 0.2, dz/d²*4)，
 		// d² = max(dx²+dz², 0.001)，因此近处目标被推得更远。
 		px, _, pz, _, _ := attack.player.playerPosition()
-		dx, dz := px-attack.x, pz-attack.z
-		d2 := math.Max(dx*dx+dz*dz, 0.001)
-		attack.player.tryWrite(protocol.EncodeEntityVelocity(attack.player.entityID,
-			dx/d2*ravagerRoarKnockback, ravagerRoarKnockbackRise, dz/d2*ravagerRoarKnockback))
+		if !math.IsNaN(px) && !math.IsInf(px, 0) && !math.IsNaN(pz) && !math.IsInf(pz, 0) {
+			dx, dz := px-attack.x, pz-attack.z
+			d2 := dx*dx + dz*dz
+			if !math.IsNaN(d2) && !math.IsInf(d2, 0) {
+				d2 = math.Max(d2, 0.001)
+				attack.player.tryWrite(protocol.EncodeEntityVelocity(attack.player.entityID,
+					dx/d2*ravagerRoarKnockback, ravagerRoarKnockbackRise, dz/d2*ravagerRoarKnockback))
+			}
+		}
 	} else if attack.kind == mobHoglin || attack.kind == mobRavager || attack.kind == mobIronGolem || attack.kind == mobGoat {
 		px, _, pz, _, _ := attack.player.playerPosition()
-		dx, dz := px-attack.x, pz-attack.z
-		if distance := math.Hypot(dx, dz); distance > 1e-3 {
-			randomHorizontal := float64(s.nextInt(101)) / 100
-			randomVertical := float64(s.nextInt(101)) / 100
-			horizontal, vertical := hoglinKnockback(randomHorizontal, randomVertical)
-			if attack.ram {
-				// 山羊冲撞把目标推得比普通近战（以及疣猪兽/劫掠兽）明显更远。
-				horizontal, vertical = goatRamKnockback(randomHorizontal, randomVertical)
+		if !math.IsNaN(px) && !math.IsInf(px, 0) && !math.IsNaN(pz) && !math.IsInf(pz, 0) {
+			dx, dz := px-attack.x, pz-attack.z
+			if distance := math.Hypot(dx, dz); distance > 1e-3 && !math.IsNaN(distance) && !math.IsInf(distance, 0) {
+				randomHorizontal := float64(s.nextInt(101)) / 100
+				randomVertical := float64(s.nextInt(101)) / 100
+				horizontal, vertical := hoglinKnockback(randomHorizontal, randomVertical)
+				if attack.ram {
+					// 山羊冲撞把目标推得比普通近战（以及疣猪兽/劫掠兽）明显更远。
+					horizontal, vertical = goatRamKnockback(randomHorizontal, randomVertical)
+				}
+				attack.player.tryWrite(protocol.EncodeEntityVelocity(attack.player.entityID,
+					dx/distance*horizontal, vertical, dz/distance*horizontal))
 			}
-			attack.player.tryWrite(protocol.EncodeEntityVelocity(attack.player.entityID,
-				dx/distance*horizontal, vertical, dz/distance*horizontal))
 		}
 	}
 }
@@ -5020,10 +5037,17 @@ func (s *Server) findBreedPartnerLocked(m *mob) *mob {
 // moveMobToward 让生物朝目标水平移动一步；路径被水或高低差挡住时返回 false。
 // 会同步更新朝向。调用方必须持有 entityMu。
 func (s *Server) moveMobToward(w *world.World, m *mob, targetX, targetZ, speed float64) bool {
+	if w == nil || m == nil || math.IsNaN(targetX) || math.IsInf(targetX, 0) ||
+		math.IsNaN(targetZ) || math.IsInf(targetZ, 0) ||
+		math.IsNaN(speed) || math.IsInf(speed, 0) ||
+		math.IsNaN(m.X) || math.IsInf(m.X, 0) ||
+		math.IsNaN(m.Z) || math.IsInf(m.Z, 0) {
+		return false
+	}
 	speed *= mobMovementMultiplier(m)
 	dx, dz := targetX-m.X, targetZ-m.Z
 	distance := math.Hypot(dx, dz)
-	if distance < 0.05 {
+	if distance < 0.05 || math.IsNaN(distance) || math.IsInf(distance, 0) {
 		return false
 	}
 	stepX := dx / distance * speed

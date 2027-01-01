@@ -7,6 +7,7 @@ package server
 import (
 	"math"
 
+	"gmcs/internal/config"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
@@ -36,6 +37,8 @@ const (
 	dragonBreathCloudReapplyTicks  = 20
 	dragonBreathCloudDamage        = 6.0
 	dragonBreathCloudRadiusPerTick = (dragonBreathCloudMaxRadius - dragonBreathCloudRadius) / dragonBreathCloudDuration
+	// maxDragonBreathClouds 限制单条末影龙同时存在的龙息云数量，防止无界增长。
+	maxDragonBreathClouds = 64
 )
 
 // dragonBreathCloud 是一片龙息区域云；字段由 Server.entityMu 保护。
@@ -139,7 +142,7 @@ func dragonBreathCloudRadiusPacket(cloud *dragonBreathCloud) []byte {
 		return nil
 	}
 	radius := float32(cloud.radius)
-	if radius < 0 {
+	if !isFiniteFloat32(radius) || radius < 0 {
 		radius = 0
 	}
 	return protocol.EncodeEntityMetadataFloat(cloud.ID, dragonBreathCloudRadiusMetadataIndex, radius)
@@ -247,6 +250,9 @@ func (s *Server) tickDragonBreath(players []*session) {
 	advanceClouds := func(clouds []*dragonBreathCloud) []*dragonBreathCloud {
 		active := clouds[:0]
 		for _, cloud := range clouds {
+			if cloud == nil || !isFiniteFloat64(cloud.x) || !isFiniteFloat64(cloud.y) || !isFiniteFloat64(cloud.z) {
+				continue
+			}
 			cloud.age++
 			cloud.remaining--
 			if cloud.remaining <= 0 {
@@ -260,11 +266,18 @@ func (s *Server) tickDragonBreath(players []*session) {
 			if cloud.age < wait {
 				continue
 			}
-			cloud.radius += cloud.radiusPerTickValue()
-			if maxRadius := cloud.maxRadiusValue(); maxRadius > 0 && cloud.radius > maxRadius {
+			step := cloud.radiusPerTickValue()
+			if !isFiniteFloat64(step) {
+				step = 0
+			}
+			if !isFiniteFloat64(cloud.radius) {
+				cloud.radius = 0
+			}
+			cloud.radius += step
+			if maxRadius := cloud.maxRadiusValue(); isFiniteFloat64(maxRadius) && maxRadius > 0 && cloud.radius > maxRadius {
 				cloud.radius = maxRadius
 			}
-			if cloud.radius < 0 {
+			if !isFiniteFloat64(cloud.radius) || cloud.radius < 0 {
 				cloud.radius = 0
 			}
 			if (cloud.age-wait)%cloud.reapplyValue() == 0 {
@@ -353,7 +366,12 @@ func (s *Server) tickDragonBreath(players []*session) {
 		})
 	}
 	dragon.Fireballs = activeFireballs
-	dragon.BreathClouds = append(dragon.BreathClouds, newClouds...)
+	for _, cloud := range newClouds {
+		if len(dragon.BreathClouds) >= maxDragonBreathClouds {
+			break
+		}
+		dragon.BreathClouds = append(dragon.BreathClouds, cloud)
+	}
 	s.entityMu.Unlock()
 	broadcastWaitEnds()
 	for _, cloud := range steps {
@@ -369,21 +387,27 @@ func (s *Server) tickDragonBreath(players []*session) {
 // applyDragonBreathCloud 对云内玩家结算一次龙息伤害。范围取“以云心为球心、
 // 当前半径为半径”的球体（原版用方形碰撞盒，属近似），并随半径扩张而增大。
 func (s *Server) applyDragonBreathCloud(cloud dragonBreathCloud, players []*session) {
-	if cloud.radius <= 0 {
+	if !isFiniteFloat64(cloud.radius) || cloud.radius <= 0 ||
+		!isFiniteFloat64(cloud.x) || !isFiniteFloat64(cloud.y) || !isFiniteFloat64(cloud.z) {
 		return
 	}
 	if !cloud.harmless {
+		damage := cloud.damageValue()
+		if !isFiniteFloat64(damage) || damage < 0 {
+			damage = dragonBreathCloudDamage
+		}
 		for _, player := range players {
-			if !player.isJoined() || player.dimensionID() != cloud.dim || player.isDead() {
+			if player == nil || !player.isJoined() || player.dimensionID() != cloud.dim || player.isDead() {
 				continue
 			}
 			px, py, pz, _, _ := player.playerPosition()
 			dx, dy, dz := px-cloud.x, py-cloud.y, pz-cloud.z
-			if math.Sqrt(dx*dx+dy*dy+dz*dz) > cloud.radius {
+			dist := math.Sqrt(dx*dx + dy*dy + dz*dz)
+			if !isFiniteFloat64(dist) || dist > cloud.radius {
 				continue
 			}
 			position := [3]float64{cloud.x, cloud.y, cloud.z}
-			s.damagePlayer(player, float32(cloud.damageValue()), "dragon breath", cloud.ownerID, s.magicDamageTypeID, &position)
+			s.damagePlayer(player, float32(damage), "dragon breath", cloud.ownerID, s.magicDamageTypeID, &position)
 		}
 		// AreaEffectCloud 的 HARMING 药水内容同样作用于非玩家实体：每 20 tick
 		// 对云内 LivingEntity 施加 Instant Damage（6 点；亡灵按原版反转规则治疗）。
@@ -394,7 +418,8 @@ func (s *Server) applyDragonBreathCloud(cloud dragonBreathCloud, players []*sess
 				continue
 			}
 			dx, dy, dz := m.X-cloud.x, m.Y+mobEyeHeight/2-cloud.y, m.Z-cloud.z
-			if math.Sqrt(dx*dx+dy*dy+dz*dz) > cloud.radius {
+			dist := math.Sqrt(dx*dx + dy*dy + dz*dz)
+			if !isFiniteFloat64(dist) || dist > cloud.radius {
 				continue
 			}
 			env := mobEnvironment{dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z}
@@ -417,12 +442,14 @@ func (s *Server) applyDragonBreathCloud(cloud dragonBreathCloud, players []*sess
 	}
 	if len(cloud.effects) > 0 {
 		for _, player := range players {
-			if !player.isJoined() || player.dimensionID() != cloud.dim || player.isDead() {
+			if player == nil || !player.isJoined() || player.dimensionID() != cloud.dim || player.isDead() ||
+				player.gameModeID() == uint8(config.GameModeSpectator) {
 				continue
 			}
 			px, py, pz, _, _ := player.playerPosition()
 			dx, dy, dz := px-cloud.x, py-cloud.y, pz-cloud.z
-			if math.Sqrt(dx*dx+dy*dy+dz*dz) > cloud.radius {
+			dist := math.Sqrt(dx*dx + dy*dy + dz*dz)
+			if !isFiniteFloat64(dist) || dist > cloud.radius {
 				continue
 			}
 			for _, packet := range s.applyPotionEffects(player, cloud.effects) {
@@ -442,10 +469,13 @@ const dragonBreathBottleShrink = 1.0
 // 玻璃瓶替换为龙之吐息。云半径每次减少 1，缩到 <= 0 时从世界的云列表移除
 // （原版 AreaEffectCloud 的玻璃瓶采集行为；任意存活区域云都可采集）。
 func (s *Server) collectDragonBreath(player *session) bool {
-	if player == nil {
+	if player == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
 		return false
 	}
 	x, y, z, _, _ := player.playerPosition()
+	if !isFiniteFloat64(x) || !isFiniteFloat64(y) || !isFiniteFloat64(z) {
+		return false
+	}
 	dim := player.dimensionID()
 	s.entityMu.Lock()
 	collected := false
@@ -453,12 +483,16 @@ func (s *Server) collectDragonBreath(player *session) bool {
 	if dragon := s.dragon; dragon != nil && !dragon.Dead {
 		active := dragon.BreathClouds[:0]
 		for _, cloud := range dragon.BreathClouds {
-			if collected || cloud.dim != dim {
+			if cloud == nil {
+				continue
+			}
+			if collected || cloud.dim != dim || !isFiniteFloat64(cloud.radius) || cloud.radius <= 0 {
 				active = append(active, cloud)
 				continue
 			}
 			dx, dy, dz := x-cloud.x, y-cloud.y, z-cloud.z
-			if math.Sqrt(dx*dx+dy*dy+dz*dz) > cloud.radius {
+			dist := math.Sqrt(dx*dx + dy*dy + dz*dz)
+			if !isFiniteFloat64(dist) || dist > cloud.radius {
 				active = append(active, cloud)
 				continue
 			}
@@ -477,12 +511,13 @@ func (s *Server) collectDragonBreath(player *session) bool {
 			if cloud == nil {
 				continue
 			}
-			if collected || cloud.dim != dim {
+			if collected || cloud.dim != dim || !isFiniteFloat64(cloud.radius) || cloud.radius <= 0 {
 				active = append(active, cloud)
 				continue
 			}
 			dx, dy, dz := x-cloud.x, y-cloud.y, z-cloud.z
-			if math.Sqrt(dx*dx+dy*dy+dz*dz) > cloud.radius {
+			dist := math.Sqrt(dx*dx + dy*dy + dz*dz)
+			if !isFiniteFloat64(dist) || dist > cloud.radius {
 				active = append(active, cloud)
 				continue
 			}

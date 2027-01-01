@@ -1053,7 +1053,10 @@ func releaseLightUpdater(u *lightUpdater) {
 // prepareLightUpdate 为一次方块变化构造增量 updater；没有光照影响或所在
 // 区块未加载时返回 nil。updater 尚未执行任何 BFS，由 step 按预算推进。
 func (w *World) prepareLightUpdate(x, y, z int, oldState, newState uint16) *lightUpdater {
-	if oldState == newState {
+	if w == nil || oldState == newState {
+		return nil
+	}
+	if _, valid := SectionIndex(y); !valid {
 		return nil
 	}
 	oldProps := lightPropertyOf(oldState)
@@ -1585,6 +1588,19 @@ func (w *World) seedChunkBoundaryLight(chunk *Chunk) {
 		if nbLight != nil && nbLight.ready {
 			nbSky = nbLight.sky
 			nbBlk = nbLight.block
+		}
+		const fullLightLen = lightSectionsStored * lightSectionValues
+		if len(ownSky) < fullLightLen {
+			ownSky = nil
+		}
+		if len(nbSky) < fullLightLen {
+			nbSky = nil
+		}
+		if len(ownBlk) < fullLightLen {
+			ownBlk = nil
+		}
+		if len(nbBlk) < fullLightLen {
+			nbBlk = nil
 		}
 		hasSky := len(ownSky) > 0 || len(nbSky) > 0
 		hasBlk := len(ownBlk) > 0 || len(nbBlk) > 0

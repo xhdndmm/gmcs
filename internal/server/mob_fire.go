@@ -82,7 +82,7 @@ func snowGolemMeltsAt(w *world.World, m *mob) bool {
 // tickMobEnvironment 结算单个生物一帧的环境燃烧。调用方必须持有 entityMu；
 // ok 为 false 时无需广播（不分配结果结构）。
 func (s *Server) tickMobEnvironment(w *world.World, m *mob) (env mobEnvironment, ok bool) {
-	if w == nil || m.Dead {
+	if w == nil || m == nil || m.Dead {
 		return mobEnvironment{}, false
 	}
 	// 扫描碰撞盒覆盖的方块（按列批量读取；盒最多 2×2 列、每列 1–3 层）。
@@ -227,8 +227,11 @@ func (s *Server) damageMob(m *mob, damage float32, damageTypeID int32, env *mobE
 func (s *Server) damageMobFrom(source, m *mob, damage float32, damageTypeID int32, env *mobEnvironment) bool {
 	// Mannequin 继承 Avatar → LivingEntity，没有覆写 hurtServer/isInvulnerable；
 	// 火、岩浆、溺水、摔落、箭矢与 /damage 等来源都必须走普通伤害路径。
-	if m == nil || m.Invulnerable || m.HurtCooldown > 0 || m.Dead {
+	if m == nil || m.Invulnerable || m.HurtCooldown > 0 || m.Dead || !isFiniteFloat32(damage) || damage < 0 {
 		return false
+	}
+	if env == nil {
+		env = &mobEnvironment{}
 	}
 	// 睡觉中的狐狸被伤害唤醒（原版 Fox 受击后结束睡觉姿态）。
 	if m.Kind == mobFox && m.FoxSleeping {

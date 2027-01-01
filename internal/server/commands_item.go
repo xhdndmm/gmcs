@@ -162,8 +162,10 @@ func (s *Server) handleItemReplaceBlockCommand(player *session, source commandSo
 			"槽位超出容器范围：%d（有效范围 0–%d）", slot, def.Slots-1)))
 		return
 	}
+	s.containerTransferMu.Lock()
 	entity, err := w.BlockEntityAt(x, y, z)
 	if err != nil {
+		s.containerTransferMu.Unlock()
 		player.tryWrite(protocol.EncodeSystemChat("读取容器失败：" + err.Error()))
 		return
 	}
@@ -177,9 +179,11 @@ func (s *Server) handleItemReplaceBlockCommand(player *session, source commandSo
 	}
 	entity.Items[slot] = containerItemFromStack(stack)
 	if err := w.SetBlockEntity(x, y, z, entity); err != nil {
+		s.containerTransferMu.Unlock()
 		player.tryWrite(protocol.EncodeSystemChat("写入容器失败：" + err.Error()))
 		return
 	}
+	s.containerTransferMu.Unlock()
 	// 原版 Level.updateNeighbourForOutputSignal：容器内容变化后必须通知
 	// 周围的红石比较器重新读取填充度，否则比较器输出会停留在旧值。
 	s.updateRedstoneAround(source.dim, x, y, z)
@@ -291,8 +295,10 @@ func (s *Server) handleItemModifyBlockCommand(player *session, source commandSou
 			"槽位超出容器范围：%d（有效范围 0–%d）", slot, def.Slots-1)))
 		return
 	}
+	s.containerTransferMu.Lock()
 	entity, err := w.BlockEntityAt(x, y, z)
 	if err != nil {
+		s.containerTransferMu.Unlock()
 		player.tryWrite(protocol.EncodeSystemChat("读取容器失败：" + err.Error()))
 		return
 	}
@@ -306,19 +312,23 @@ func (s *Server) handleItemModifyBlockCommand(player *session, source commandSou
 	}
 	stack := stackFromContainer(entity.Items[slot])
 	if stack.IsEmpty() {
+		s.containerTransferMu.Unlock()
 		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("容器槽位 %d 没有物品", slot)))
 		return
 	}
 	modified, err := modifier(stack)
 	if err != nil {
+		s.containerTransferMu.Unlock()
 		player.tryWrite(protocol.EncodeSystemChat(err.Error()))
 		return
 	}
 	entity.Items[slot] = containerItemFromStack(modified)
 	if err := w.SetBlockEntity(x, y, z, entity); err != nil {
+		s.containerTransferMu.Unlock()
 		player.tryWrite(protocol.EncodeSystemChat("写入容器失败：" + err.Error()))
 		return
 	}
+	s.containerTransferMu.Unlock()
 	// 与 /item replace block 一致：内容变化后通知比较器重新读取填充度。
 	s.updateRedstoneAround(source.dim, x, y, z)
 	player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
@@ -343,7 +353,11 @@ func parseItemModifier(fields []string) (itemModifier, error) {
 		}
 		return func(stack item.Stack) (item.Stack, error) {
 			stack.Count = int32(count)
-			if limit := stack.MaxStack(); limit > 0 && stack.Count > limit {
+			limit := stack.MaxStack()
+			if limit <= 0 {
+				limit = 64
+			}
+			if stack.Count > limit {
 				stack.Count = limit
 			}
 			return stack, nil
@@ -413,7 +427,11 @@ func parseItemReplaceStack(player *session, itemArg string, count int32) (item.S
 		player.tryWrite(protocol.EncodeSystemChat("无法创建物品：" + err.Error()))
 		return item.Stack{}, "", false
 	}
-	if limit := stack.MaxStack(); limit > 0 && stack.Count > limit {
+	limit := stack.MaxStack()
+	if limit <= 0 {
+		limit = 64
+	}
+	if stack.Count > limit {
 		stack.Count = limit
 	}
 	return stack, name, true

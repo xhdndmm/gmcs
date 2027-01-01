@@ -155,6 +155,13 @@ func parseDialogJSON(id string, raw []byte) (dialogDefinition, error) {
 	if def.AfterAction == "" {
 		def.AfterAction = "close"
 	}
+	const (
+		maxDialogInputs     = 64
+		maxDialogTextLength = 1024
+	)
+	if len(def.Inputs) > maxDialogInputs {
+		return dialogDefinition{}, fmt.Errorf("dialog %q: too many inputs (%d > %d)", def.ID, len(def.Inputs), maxDialogInputs)
+	}
 	seenKeys := make(map[string]struct{}, len(def.Inputs))
 	for i := range def.Inputs {
 		in := &def.Inputs[i]
@@ -169,14 +176,26 @@ func parseDialogJSON(id string, raw []byte) (dialogDefinition, error) {
 			return dialogDefinition{}, fmt.Errorf("dialog %q: duplicate input key %q", def.ID, in.Key)
 		}
 		seenKeys[in.Key] = struct{}{}
-		if in.Type == dialogInputNumberRange && in.Start > in.End {
-			return dialogDefinition{}, fmt.Errorf("dialog %q: number_range %q start(%v) > end(%v)", def.ID, in.Key, in.Start, in.End)
+		if in.Type == dialogInputNumberRange {
+			if !finiteFloat(in.Start) || !finiteFloat(in.End) || in.Start > in.End {
+				return dialogDefinition{}, fmt.Errorf("dialog %q: number_range %q invalid range [%v, %v]", def.ID, in.Key, in.Start, in.End)
+			}
+			if in.Step != nil && (!finiteFloat(*in.Step) || *in.Step < 0) {
+				return dialogDefinition{}, fmt.Errorf("dialog %q: number_range %q invalid step %v", def.ID, in.Key, *in.Step)
+			}
 		}
 		if in.Type == dialogInputSingleOption && len(in.Options) == 0 {
 			return dialogDefinition{}, fmt.Errorf("dialog %q: single_option %q has no options", def.ID, in.Key)
 		}
-		if in.Type == dialogInputText && in.MaxLength == 0 {
-			in.MaxLength = 32
+		if in.Type == dialogInputText {
+			if in.MaxLength < 0 {
+				return dialogDefinition{}, fmt.Errorf("dialog %q: text %q negative max_length %d", def.ID, in.Key, in.MaxLength)
+			}
+			if in.MaxLength == 0 {
+				in.MaxLength = 32
+			} else if in.MaxLength > maxDialogTextLength {
+				in.MaxLength = maxDialogTextLength
+			}
 		}
 		if in.Type == dialogInputBoolean && len(in.Initial) > 0 {
 			var b bool
@@ -243,7 +262,7 @@ func validateDialogSubmission(def dialogDefinition, values map[string]any) (map[
 			}
 			if in.Step != nil && *in.Step > 0 {
 				steps := (num - in.Start) / *in.Step
-				if math.Abs(steps-math.Round(steps)) > 1e-4 {
+				if !finiteFloat(steps) || math.Abs(steps-math.Round(steps)) > 1e-4 {
 					return nil, fmt.Errorf("input %q value %v does not align with step %v", in.Key, num, *in.Step)
 				}
 			}
@@ -512,7 +531,7 @@ func (s *Server) quickActionDialogs() []string {
 
 // showDialogToPlayer 向玩家发送 ShowDialog 包（若对话框在注册表中则内联编码下发）。
 func (s *Server) showDialogToPlayer(player *session, dialogID string) bool {
-	if s == nil || player == nil {
+	if s == nil || player == nil || !player.isJoined() {
 		return false
 	}
 	def, ok := s.dialogByID(dialogID)
@@ -526,7 +545,7 @@ func (s *Server) showDialogToPlayer(player *session, dialogID string) bool {
 
 // handleCustomClickAction 处理客户端通过对话框按钮提交的 custom_click_action。
 func (s *Server) handleCustomClickAction(player *session, act protocol.CustomClickAction) {
-	if s == nil || player == nil || act.ID == "" {
+	if s == nil || player == nil || !player.isJoined() || player.isDead() || act.ID == "" {
 		return
 	}
 	// 如果目标是已注册的对话框 ID，直接打开对应对话框；否则按自定义动作保留扩展钩子。
