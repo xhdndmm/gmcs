@@ -414,6 +414,8 @@ func (g *goalCatCore) step(ctx *aiContext) {
 	m.TargetName = ""
 	attemptedMove, moved := false, false
 	if m.Tamed && !m.Sitting && ctx.senses.ownerPlayer != nil &&
+		ctx.senses.ownerPlayer.isJoined() && !ctx.senses.ownerPlayer.isDead() &&
+		ctx.senses.ownerPlayer.dimensionID() == m.Dim &&
 		isTamableMob(m.Kind) && m.Kind != mobZombieNautilus {
 		ox, _, oz, _, _ := ctx.senses.ownerPlayer.playerPosition()
 		dx, dz := ox-m.X, oz-m.Z
@@ -449,6 +451,8 @@ func (g *goalOcelotCore) step(ctx *aiContext) {
 	m.TargetName = ""
 	attemptedMove, moved := false, false
 	if m.Tamed && !m.Sitting && ctx.senses.ownerPlayer != nil &&
+		ctx.senses.ownerPlayer.isJoined() && !ctx.senses.ownerPlayer.isDead() &&
+		ctx.senses.ownerPlayer.dimensionID() == m.Dim &&
 		isTamableMob(m.Kind) && m.Kind != mobZombieNautilus {
 		ox, _, oz, _, _ := ctx.senses.ownerPlayer.playerPosition()
 		dx, dz := ox-m.X, oz-m.Z
@@ -499,6 +503,8 @@ func (g *goalParrotCore) step(ctx *aiContext) {
 	}
 	attemptedMove, moved := false, false
 	if m.Tamed && !m.Sitting && ctx.senses.ownerPlayer != nil &&
+		ctx.senses.ownerPlayer.isJoined() && !ctx.senses.ownerPlayer.isDead() &&
+		ctx.senses.ownerPlayer.dimensionID() == m.Dim &&
 		isTamableMob(m.Kind) && m.Kind != mobZombieNautilus {
 		owner := ctx.senses.ownerPlayer
 		ox, oy, oz, _, _ := owner.playerPosition()

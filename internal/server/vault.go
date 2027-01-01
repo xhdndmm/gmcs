@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"sync"
 
+	"gmcs/internal/config"
 	"gmcs/internal/item"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
@@ -45,6 +46,9 @@ const (
 	vaultTrialKeyName    = "minecraft:trial_key"
 	vaultOminousKeyName  = "minecraft:ominous_trial_key"
 	vaultOminousLootName = "minecraft:heavy_core"
+	// maxVaultRewardedPlayers caps per-vault rewarded player tracking to prevent
+	// unbounded memory and block-entity growth.
+	maxVaultRewardedPlayers = 4096
 )
 
 // vaultLootEntry 是普通宝库战利品表的一项。
@@ -93,15 +97,28 @@ func vaultRuntimeFromEntity(entity world.BlockEntity) *vaultRuntime {
 		entity.VaultPlayerUUID == [16]byte{} && len(entity.VaultRewarded) == 0 {
 		return nil
 	}
+	unlockTicks := int(entity.VaultUnlockTicks)
+	if unlockTicks < 0 {
+		unlockTicks = 0
+	} else if unlockTicks > vaultUnlockTicks {
+		unlockTicks = vaultUnlockTicks
+	}
 	runtime := &vaultRuntime{
 		Ominous:        entity.VaultOminous,
-		UnlockTicks:    int(entity.VaultUnlockTicks),
+		UnlockTicks:    unlockTicks,
 		PlayerUUID:     entity.VaultPlayerUUID,
 		NeedsStateSync: true,
 	}
 	if len(entity.VaultRewarded) > 0 {
-		runtime.Rewarded = make(map[[16]byte]struct{}, len(entity.VaultRewarded))
+		limit := len(entity.VaultRewarded)
+		if limit > maxVaultRewardedPlayers {
+			limit = maxVaultRewardedPlayers
+		}
+		runtime.Rewarded = make(map[[16]byte]struct{}, limit)
 		for _, id := range entity.VaultRewarded {
+			if len(runtime.Rewarded) >= maxVaultRewardedPlayers {
+				break
+			}
 			runtime.Rewarded[id] = struct{}{}
 		}
 	}
@@ -255,7 +272,7 @@ func (s *Server) tryUseVault(player *session, w *world.World, dim world.Dimensio
 	if !ok || name != vaultBlockName {
 		return false
 	}
-	if w == nil {
+	if s == nil || player == nil || w == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
 		return true
 	}
 	s.ensureVaultRuntime(w, dim, x, y, z)
@@ -273,6 +290,10 @@ func (s *Server) tryUseVault(player *session, w *world.World, dim world.Dimensio
 		if _, rewarded := runtime.Rewarded[player.uuid]; rewarded {
 			s.vaultMu.Unlock()
 			return true // 已领取：不消耗钥匙，也不重新开启
+		}
+		if len(runtime.Rewarded) >= maxVaultRewardedPlayers {
+			s.vaultMu.Unlock()
+			return true // 已达到单宝库玩家记录上限：不消耗钥匙
 		}
 		if runtime.UnlockTicks > 0 {
 			s.vaultMu.Unlock()
@@ -362,7 +383,9 @@ func (s *Server) tickVaults() {
 			if runtime.Rewarded == nil {
 				runtime.Rewarded = make(map[[16]byte]struct{})
 			}
-			runtime.Rewarded[runtime.PlayerUUID] = struct{}{}
+			if len(runtime.Rewarded) < maxVaultRewardedPlayers {
+				runtime.Rewarded[runtime.PlayerUUID] = struct{}{}
+			}
 			stateChanges = append(stateChanges, vaultStateChange{key: key, ominous: ominous, phase: 3}) // ejecting
 			s.persistVault(key, runtime)
 			ejects = append(ejects, vaultEject{key: key, ominous: ominous})
@@ -401,7 +424,14 @@ func (s *Server) tickVaults() {
 
 // rollVaultLoot 从普通宝库战利品池抽取一份掉落物。
 func (s *Server) rollVaultLoot() (item.Stack, bool) {
-	entry := vaultNormalLoot[s.nextInt(len(vaultNormalLoot))]
+	if len(vaultNormalLoot) == 0 {
+		return item.Empty(), false
+	}
+	idx := s.nextInt(len(vaultNormalLoot))
+	if idx < 0 || idx >= len(vaultNormalLoot) {
+		idx = 0
+	}
+	entry := vaultNormalLoot[idx]
 	count := entry.min
 	if entry.max > entry.min {
 		count += int32(s.nextInt(int(entry.max - entry.min + 1)))

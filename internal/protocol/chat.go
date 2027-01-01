@@ -87,6 +87,10 @@ func ParseChatSessionUpdate(packet []byte) (ChatSession, error) {
 			session.KeySignature = sig
 		}
 	}
+	offset += sigLen
+	if offset != len(packet) {
+		return session, fmt.Errorf("chat session update has %d trailing bytes", len(packet)-offset)
+	}
 	return session, nil
 }
 
@@ -164,7 +168,10 @@ func ParseSignedChatMessage(packet []byte) (SignedChatMessage, error) {
 	if message.Signature = nil; len(packet) <= offset {
 		return message, fmt.Errorf("chat message packet truncated at signature")
 	}
-	hasSignature := packet[offset] != 0
+	if packet[offset] > 1 {
+		return message, fmt.Errorf("invalid chat message signature flag %#x", packet[offset])
+	}
+	hasSignature := packet[offset] == 1
 	offset++
 	if hasSignature {
 		if len(packet)-offset < MaxChatSignatureLength {
@@ -183,6 +190,10 @@ func ParseSignedChatMessage(packet []byte) (SignedChatMessage, error) {
 	}
 	copy(message.Acknowledged[:], packet[offset:offset+3])
 	message.Checksum = packet[offset+3]
+	offset += 4
+	if offset != len(packet) {
+		return message, fmt.Errorf("chat message packet has %d trailing bytes", len(packet)-offset)
+	}
 	return message, nil
 }
 

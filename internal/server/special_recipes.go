@@ -150,7 +150,11 @@ func armorDyeRecipe(grid []item.Stack) (specialCraftRecipe, bool) {
 		count++
 	}
 	for _, index := range dyes {
-		color := armorDyeColors[dyeColorIndex(grid[index])]
+		colorIdx := dyeColorIndex(grid[index])
+		if colorIdx < 0 || int(colorIdx) >= len(armorDyeColors) {
+			return specialCraftRecipe{}, false
+		}
+		color := armorDyeColors[colorIdx]
 		cr, cg, cb := (color>>16)&0xFF, (color>>8)&0xFF, color&0xFF
 		r, g, b = r+cr, g+cg, b+cb
 		brightest += max(cr, max(cg, cb))
@@ -458,6 +462,9 @@ func fireworkStarRecipe(grid []item.Stack) (specialCraftRecipe, bool) {
 			continue
 		}
 		if color, ok := dyeColorOf(stack); ok {
+			if color < 0 || int(color) >= len(armorDyeColors) || len(colors) >= maxFireworkStarColors {
+				return specialCraftRecipe{}, false
+			}
 			colors = append(colors, armorDyeColors[color])
 			continue
 		}
@@ -498,7 +505,10 @@ func fireworkStarRecipe(grid []item.Stack) (specialCraftRecipe, bool) {
 	return specialCraftRecipe{result: result, consume: consumedPerSlot(grid)}, true
 }
 
-const maxFireworkFadeColors = 64
+const (
+	maxFireworkStarColors = 64
+	maxFireworkFadeColors = 64
+)
 
 // fireworkStarFadeRecipe 实现 crafting_special_firework_star_fade：
 // 烟花之星 + 染料 → 追加淡出颜色。
@@ -510,7 +520,12 @@ func fireworkStarFadeRecipe(grid []item.Stack) (specialCraftRecipe, bool) {
 			continue
 		}
 		if color, ok := dyeColorOf(stack); ok {
-			fades = append(fades, armorDyeColors[color])
+			if color < 0 || int(color) >= len(armorDyeColors) {
+				return specialCraftRecipe{}, false
+			}
+			if len(fades) < maxFireworkFadeColors {
+				fades = append(fades, armorDyeColors[color])
+			}
 			continue
 		}
 		if _, ok := stack.FireworkExplosionComponent(); ok {
@@ -564,10 +579,10 @@ func fireworkRocketRecipe(grid []item.Stack) (specialCraftRecipe, bool) {
 			}
 			paper = true
 		case name == "minecraft:gunpowder":
-			gunpowder += stack.Count
-			if gunpowder > 3 {
+			if stack.Count <= 0 || stack.Count > 3-gunpowder {
 				return specialCraftRecipe{}, false
 			}
+			gunpowder += stack.Count
 		default:
 			explosion, ok := stack.FireworkExplosionComponent()
 			if !ok || len(explosions) >= 7 {

@@ -262,7 +262,9 @@ func (g *goalWolfCore) step(ctx *aiContext) {
 	}
 	ensureNeutralTargets(ctx)
 	m := ctx.m
-	if m.Tamed && ctx.senses.ownerPlayer != nil {
+	validOwner := ctx.senses.ownerPlayer != nil && ctx.senses.ownerPlayer.isJoined() &&
+		!ctx.senses.ownerPlayer.isDead() && ctx.senses.ownerPlayer.dimensionID() == m.Dim
+	if m.Tamed && validOwner {
 		if handled, wolfMoved := ctx.s.tickWolfDefense(ctx.w, m, ctx.senses.ownerPlayer, ctx.stats, &ctx.q.envs); handled {
 			if wolfMoved {
 				ctx.queueMove()
@@ -275,7 +277,7 @@ func (g *goalWolfCore) step(ctx *aiContext) {
 	}
 	neutralSetTargetName(ctx)
 	attemptedMove, moved := false, false
-	if m.Tamed && !m.Sitting && ctx.senses.ownerPlayer != nil &&
+	if m.Tamed && !m.Sitting && validOwner &&
 		isTamableMob(m.Kind) && m.Kind != mobZombieNautilus {
 		ox, _, oz, _, _ := ctx.senses.ownerPlayer.playerPosition()
 		if math.Hypot(ox-m.X, oz-m.Z) > 3 {
@@ -540,6 +542,12 @@ type neutralRangedAttackSpec struct {
 // 分支，导致羊驼/雪傀儡错误累积监守者愤怒、放声波甚至飞行移动。
 func neutralRangedAttackGoalStep(ctx *aiContext, player *session, tx, ty, tz, distance float64,
 	spec *neutralRangedAttackSpec) (attemptedMove, moved bool) {
+	if ctx == nil || ctx.m == nil || ctx.w == nil || spec == nil {
+		return false, false
+	}
+	if math.IsNaN(tx) || math.IsInf(tx, 0) || math.IsNaN(ty) || math.IsInf(ty, 0) || math.IsNaN(tz) || math.IsInf(tz, 0) {
+		return false, false
+	}
 	m := ctx.m
 	if m.ShootCooldown > 0 {
 		m.ShootCooldown--
@@ -548,7 +556,11 @@ func neutralRangedAttackGoalStep(ctx *aiContext, player *session, tx, ty, tz, di
 	// 原版 RangedAttackGoal 使用目标与自身的 3D distanceToSqr 判定射程
 	// （tx/ty/tz 为目标中心/脚部；与 m 的三轴距离），并要求视线畅通。
 	dx, dy, dz := tx-m.X, ty-m.Y, tz-m.Z
-	if clear && dx*dx+dy*dy+dz*dz <= spec.maxRange*spec.maxRange {
+	distSq := dx*dx + dy*dy + dz*dz
+	if math.IsNaN(distSq) || math.IsInf(distSq, 0) {
+		return false, false
+	}
+	if clear && distSq <= spec.maxRange*spec.maxRange {
 		m.Yaw = float32(math.Atan2(-dx, dz) * 180 / math.Pi)
 		if m.ShootCooldown <= 0 {
 			m.ShootCooldown = spec.interval

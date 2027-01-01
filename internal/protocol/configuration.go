@@ -222,9 +222,12 @@ func ParseConfigurationKeepAlive(packet []byte) (int64, error) {
 	if err != nil || packetID != ConfigPacketIDKeepAlive {
 		return 0, fmt.Errorf("invalid keep alive packet")
 	}
-	value, _, err := DecodeInt64(packet, offset)
+	value, offset, err := DecodeInt64(packet, offset)
 	if err != nil {
 		return 0, err
+	}
+	if offset != len(packet) {
+		return 0, fmt.Errorf("keep alive packet has %d trailing bytes", len(packet)-offset)
 	}
 	return value, nil
 }
@@ -235,7 +238,7 @@ func ParseConfigurationPong(packet []byte) (int32, error) {
 	if err != nil || packetID != ConfigPacketIDPong {
 		return 0, fmt.Errorf("invalid pong packet")
 	}
-	if len(packet)-offset < 4 {
+	if len(packet)-offset != 4 {
 		return 0, fmt.Errorf("invalid pong payload")
 	}
 	value, _, err := DecodeInt32(packet, offset)

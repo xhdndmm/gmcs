@@ -197,7 +197,7 @@ func (s *Server) blockOwnSignal(w *world.World, pos [3]int, state uint16, dir st
 	// 比较器读的是另一个通道（最近一次振动频率，见 comparatorInputSignal /
 	// sculkSensorAnalogSignal），不在这里。
 	if isSculkSensorKind(sculkBlockKindOf(state)) {
-		if calibratedSculkSensorBlocksOutput(state, dir) {
+		if w == nil || calibratedSculkSensorBlocksOutput(state, dir) {
 			return 0
 		}
 		return s.sculkSensorSignal(w.Dimension(), pos)
@@ -208,11 +208,19 @@ func (s *Server) blockOwnSignal(w *world.World, pos [3]int, state uint16, dir st
 	if power, ok := targetBlockPowerOfState(state); ok {
 		return power
 	}
+	// 陷阱箱只有 waterlogged 属性，不在 StateProps 表中；先按状态名处理
+	// 打开供电，再进入属性表的通用路径。
+	if name, ok := registry.BlockNameByState(state); ok && name == "minecraft:trapped_chest" {
+		if w != nil && s.trappedChestOpen(w.Dimension(), pos) {
+			return 15
+		}
+		return 0
+	}
 	name, props, ok := registry.StateProps(state)
 	if !ok {
 		// 陷阱箱只有 waterlogged 属性，不在 StateProps 表中。
 		if bname, bOK := registry.BlockNameByState(state); bOK && bname == "minecraft:trapped_chest" {
-			if s.trappedChestOpen(w.Dimension(), pos) {
+			if w != nil && s.trappedChestOpen(w.Dimension(), pos) {
 				return 15
 			}
 			return 0
@@ -369,6 +377,9 @@ var neighborDirOffsets6 = [6]struct {
 // directSignalTo 返回“位置 pos 作为导体方块被强充能”的强度：取六个相邻方块
 // direct signal 的最大值（原版 SignalGetter.getDirectSignalTo）。
 func (s *Server) directSignalTo(w *world.World, pos [3]int) int {
+	if w == nil {
+		return 0
+	}
 	best := 0
 	for _, offset := range neighborDirOffsets6 {
 		neighbor := [3]int{pos[0] + offset.dx, pos[1] + offset.dy, pos[2] + offset.dz}
@@ -392,6 +403,9 @@ func (s *Server) directSignalTo(w *world.World, pos [3]int) int {
 // emittedSignal 对应原版 SignalGetter.getSignal(pos, direction)：
 // 方块自身发射值与（仅导体方块的）强充能重定向取最大值。
 func (s *Server) emittedSignal(w *world.World, pos [3]int, dir string) int {
+	if w == nil {
+		return 0
+	}
 	if _, ok := world.SectionIndex(pos[1]); !ok {
 		return 0
 	}
@@ -411,6 +425,9 @@ func (s *Server) emittedSignal(w *world.World, pos [3]int, dir string) int {
 // bestNeighborSignal 对应原版 Level.getBestNeighborSignal：
 // 六个相邻方块向本位置发射的信号最大值。
 func (s *Server) bestNeighborSignal(w *world.World, pos [3]int) int {
+	if w == nil {
+		return 0
+	}
 	best := 0
 	for _, offset := range neighborDirOffsets6 {
 		neighbor := [3]int{pos[0] + offset.dx, pos[1] + offset.dy, pos[2] + offset.dz}
@@ -432,6 +449,9 @@ func (s *Server) bestNeighborSignal(w *world.World, pos [3]int) int {
 // comparatorInputSignal（redstone_extra.go）中完成（hasAnalogOutputSignal /
 // containerAnalogSignal），包括蛋糕与堆肥桶这类不发射红石信号的方块。
 func (s *Server) diodeInputPower(w *world.World, pos [3]int, facing string) int {
+	if w == nil {
+		return 0
+	}
 	inputPos := offsetDir(pos, facing)
 	signal := s.emittedSignal(w, inputPos, facing)
 	if state := s.blockIfLoaded(w, inputPos); isWireState(state) {
@@ -455,6 +475,9 @@ func cakeAnalogSignal(state uint16) int {
 
 // blockIfLoaded 读取方块状态；坐标所在 section 未加载时返回空气。
 func (s *Server) blockIfLoaded(w *world.World, pos [3]int) uint16 {
+	if w == nil {
+		return world.AirBlock
+	}
 	if _, ok := world.SectionIndex(pos[1]); !ok {
 		return world.AirBlock
 	}

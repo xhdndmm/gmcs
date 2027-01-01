@@ -282,12 +282,18 @@ func ParseSlotItem(data []byte) (itemID, count int32, err error) {
 	if err != nil {
 		return 0, 0, err
 	}
-	if count <= 0 {
+	if count < 0 {
+		return 0, 0, fmt.Errorf("invalid negative slot item count %d", count)
+	}
+	if count == 0 {
 		return 0, 0, nil
 	}
 	itemID, offset, err = decodeVarIntAt(data, offset)
 	if err != nil {
 		return 0, 0, err
+	}
+	if itemID < 0 {
+		return 0, 0, fmt.Errorf("invalid negative slot item id %d", itemID)
 	}
 	added, offset, err := decodeVarIntAt(data, offset)
 	if err != nil {

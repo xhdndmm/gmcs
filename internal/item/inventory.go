@@ -52,6 +52,9 @@ func (inv *Inventory) Add(stack Stack) (remaining int32, changed []int) {
 	}
 	remaining = stack.Count
 	limit := stack.MaxStack()
+	if limit <= 0 {
+		return stack.Count, nil
+	}
 	inv.mu.Lock()
 	defer inv.mu.Unlock()
 	// 先并入同类未满堆栈，同时记录首个空槽位避免第二轮重扫前缀。
@@ -101,6 +104,9 @@ func (inv *Inventory) Get(slot int) Stack {
 
 // Set 设置槽位中的物品；越界时忽略。空堆栈表示清空槽位。
 func (inv *Inventory) Set(slot int, stack Stack) {
+	if stack.IsEmpty() {
+		stack = Empty()
+	}
 	inv.mu.Lock()
 	defer inv.mu.Unlock()
 	if slot < 0 || slot >= InventorySlots {
@@ -111,6 +117,9 @@ func (inv *Inventory) Set(slot int, stack Stack) {
 
 // SetIfEmpty 在持锁状态下仅当槽位为空时写入 stack，返回是否成功写入。
 func (inv *Inventory) SetIfEmpty(slot int, stack Stack) bool {
+	if stack.IsEmpty() {
+		stack = Empty()
+	}
 	inv.mu.Lock()
 	defer inv.mu.Unlock()
 	if slot < 0 || slot >= InventorySlots || !inv.slots[slot].IsEmpty() {

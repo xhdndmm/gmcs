@@ -135,24 +135,40 @@ func (h *path3DHeap) pop() path3DItem {
 	return top
 }
 
-func path3DAbs(v int) int {
-	if v < 0 {
-		return -v
+const (
+	maxPath3DNodes = 1 << 16
+	maxPath3DRange = 1024
+	maxPath3DStep  = 64
+)
+
+func path3DAbsDiff(a, b int) uint64 {
+	if a >= b {
+		return uint64(a) - uint64(b)
 	}
-	return v
+	return uint64(b) - uint64(a)
 }
 
-func path3DChebyshev(a, b PathNode) int {
-	dx, dy, dz := path3DAbs(a.X-b.X), path3DAbs(a.Y-b.Y), path3DAbs(a.Z-b.Z)
+func path3DInInt32Range(x, y, z int) bool {
+	return x >= math.MinInt32 && x <= math.MaxInt32 &&
+		y >= math.MinInt32 && y <= math.MaxInt32 &&
+		z >= math.MinInt32 && z <= math.MaxInt32
+}
+
+func path3DChebyshev(a, b PathNode) uint64 {
+	dx := path3DAbsDiff(a.X, b.X)
+	dy := path3DAbsDiff(a.Y, b.Y)
+	dz := path3DAbsDiff(a.Z, b.Z)
 	return max(dx, max(dy, dz))
 }
 
 func path3DArrived(ax, ay, az int, b PathNode) bool {
-	return path3DAbs(ax-b.X) <= 1 && path3DAbs(ay-b.Y) <= 1 && path3DAbs(az-b.Z) <= 1
+	return path3DAbsDiff(ax, b.X) <= 1 && path3DAbsDiff(ay, b.Y) <= 1 && path3DAbsDiff(az, b.Z) <= 1
 }
 
 func path3DHeuristic(nx, ny, nz int, goal PathNode) float64 {
-	dx, dy, dz := float64(nx-goal.X), float64(ny-goal.Y), float64(nz-goal.Z)
+	dx := float64(nx) - float64(goal.X)
+	dy := float64(ny) - float64(goal.Y)
+	dz := float64(nz) - float64(goal.Z)
 	// 欧氏距离在 26 邻接（每步最多 √3）下可采纳。
 	return math.Sqrt(dx*dx + dy*dy + dz*dz)
 }
@@ -256,6 +272,9 @@ func FindPath3D(grid Path3DGrid, from, goal PathNode, limits Path3DLimits) []Pat
 // 的复用容量中，并把 A* 的开放表/堆放入进程级 sync.Pool 复用，用于 AI
 // 每 tick 寻路热路径（避免每次寻路分配 map/堆/路径切片）。
 func FindPath3DInto(grid Path3DGrid, from, goal PathNode, limits Path3DLimits, dst []PathNode) []PathNode {
+	if grid == nil {
+		return nil
+	}
 	return findPath3DInto(path3DCheckerFunc(grid), from, goal, limits, dst, nil)
 }
 
@@ -273,6 +292,9 @@ func FindPath3DWithCosts(grid Path3DGrid, cost *Path3DCost, from, goal PathNode,
 
 // FindPath3DWithCostsInto 与 FindPath3DWithCosts 相同，但复用 dst 容量。
 func FindPath3DWithCostsInto(grid Path3DGrid, cost *Path3DCost, from, goal PathNode, limits Path3DLimits, dst []PathNode) []PathNode {
+	if grid == nil {
+		return nil
+	}
 	return findPath3DInto(path3DCheckerFunc(grid), from, goal, limits, dst, cost)
 }
 
@@ -283,19 +305,33 @@ func FindPath3DCheckerWithCostsInto(grid Path3DChecker, cost *Path3DCost, from, 
 }
 
 func findPath3DInto(grid Path3DChecker, from, goal PathNode, limits Path3DLimits, dst []PathNode, cost *Path3DCost) []PathNode {
+	if grid == nil {
+		return nil
+	}
+	if !path3DInInt32Range(from.X, from.Y, from.Z) || !path3DInInt32Range(goal.X, goal.Y, goal.Z) {
+		return nil
+	}
 	if limits.MaxNodes <= 0 {
 		limits.MaxNodes = 768
+	} else if limits.MaxNodes > maxPath3DNodes {
+		limits.MaxNodes = maxPath3DNodes
 	}
 	if limits.MaxRange <= 0 {
 		limits.MaxRange = 48
+	} else if limits.MaxRange > maxPath3DRange {
+		limits.MaxRange = maxPath3DRange
 	}
 	if limits.MaxStepUp <= 0 {
 		limits.MaxStepUp = 1
+	} else if limits.MaxStepUp > maxPath3DStep {
+		limits.MaxStepUp = maxPath3DStep
 	}
 	if limits.MaxFall <= 0 {
 		limits.MaxFall = 3
+	} else if limits.MaxFall > maxPath3DStep {
+		limits.MaxFall = maxPath3DStep
 	}
-	if path3DChebyshev(from, goal) > limits.MaxRange {
+	if path3DChebyshev(from, goal) > uint64(limits.MaxRange) {
 		return nil
 	}
 	if !grid.Passable(from.X, from.Y, from.Z) || !grid.Passable(goal.X, goal.Y, goal.Z) {
@@ -316,12 +352,12 @@ func findPath3DInto(grid Path3DChecker, from, goal PathNode, limits Path3DLimits
 		openableCost float64
 	)
 	if cost != nil {
-		if cost.JumpCost > 0 {
+		if cost.JumpCost > 0 && !math.IsNaN(cost.JumpCost) && !math.IsInf(cost.JumpCost, 0) {
 			hasJumpCost = true
 			jumpBaseCost = cost.JumpCost
 		}
 		terrainFn = cost.Terrain
-		if cost.Openable != nil && cost.OpenableCost > 0 {
+		if cost.Openable != nil && cost.OpenableCost > 0 && !math.IsNaN(cost.OpenableCost) && !math.IsInf(cost.OpenableCost, 0) {
 			openableFn = cost.Openable
 			openableCost = cost.OpenableCost
 		}
@@ -459,7 +495,7 @@ search:
 					}
 					step += dyExtraCost
 					if terrainFn != nil {
-						if extra := terrainFn(nx, ny, nz); extra > 0 {
+						if extra := terrainFn(nx, ny, nz); extra > 0 && !math.IsNaN(extra) && !math.IsInf(extra, 0) {
 							step += extra
 						}
 					}
@@ -467,6 +503,9 @@ search:
 						step += openableCost
 					}
 					g := curG + step
+					if math.IsNaN(g) || math.IsInf(g, 0) {
+						continue
+					}
 					nextIdx, seen := scratch.findOrInsert(int32(nx), int32(ny), int32(nz), item.idx, g)
 					if seen {
 						existing := &scratch.nodes[nextIdx]

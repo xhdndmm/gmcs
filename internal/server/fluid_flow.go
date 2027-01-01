@@ -51,6 +51,9 @@ var fluidHorizontalDirs = [4]struct {
 // fluidFlowVector 返回 (x, y, z) 处流体的流向（原版 FlowingFluid.getFlow）。
 // 非流体位置返回零向量；静态平地水面的流向为零。
 func (s *Server) fluidFlowVector(w *world.World, pos [3]int) (float64, float64, float64) {
+	if w == nil {
+		return 0, 0, 0
+	}
 	// 一次加锁预读 3x2x3 邻域（y-1..y），避免每个水平方向与下方格子重复加锁查区块。
 	var box [3 * 2 * 3]uint16
 	w.BlockBoxNoLoad(pos[0]-1, pos[1]-1, pos[2]-1, 3, 2, 3, box[:])
@@ -103,7 +106,7 @@ func (s *Server) fluidFlowVector(w *world.World, pos [3]int) (float64, float64, 
 			colIdx := ((dir.dx+1)*3 + (dir.dz + 1)) * 2
 			if (nyValid && s.fluidSolidFaceState(box[colIdx+1], dir.dir)) || (byValid && s.fluidSolidFaceState(box[colIdx], dir.dir)) {
 				// 原版先归一化水平分量，再叠加 -6 的垂直分量。
-				if length := math.Hypot(sumX, sumZ); length > 0 {
+				if length := math.Hypot(sumX, sumZ); length > 0 && !math.IsNaN(length) && !math.IsInf(length, 0) {
 					sumX /= length
 					sumZ /= length
 				}
@@ -113,7 +116,7 @@ func (s *Server) fluidFlowVector(w *world.World, pos [3]int) (float64, float64, 
 		}
 	}
 	length := math.Sqrt(sumX*sumX + sumZ*sumZ + vy*vy)
-	if length == 0 {
+	if length == 0 || math.IsNaN(length) || math.IsInf(length, 0) {
 		return 0, 0, 0
 	}
 	return sumX / length, vy / length, sumZ / length
@@ -137,6 +140,9 @@ func (s *Server) fluidSolidFaceState(state uint16, dir string) bool {
 // FlowingFluid.isSolidFace 的近似）。流体（含含水方块持有的水源）本身
 // 不构成实心面；其余用碰撞形状的完整面近似 isFaceSturdy。
 func (s *Server) fluidSolidFace(w *world.World, x, y, z int, dir string) bool {
+	if w == nil {
+		return false
+	}
 	if _, ok := world.SectionIndex(y); !ok {
 		return false
 	}
@@ -149,6 +155,9 @@ func (s *Server) fluidSolidFace(w *world.World, x, y, z int, dir string) bool {
 // Shapes.mergedFaceOccludes 的结果只取决于目标方块朝向来源一侧的面：
 // 楼梯/半砖等含水实体按其实体方块碰撞形状遮挡共享面。
 func (s *Server) fluidCanPassThroughWall(w *world.World, from, to [3]int, dir string) bool {
+	if w == nil {
+		return false
+	}
 	if _, ok := world.SectionIndex(to[1]); !ok {
 		return false
 	}
@@ -160,6 +169,12 @@ func (s *Server) fluidCanPassThroughWall(w *world.World, from, to [3]int, dir st
 // （amount/9）。含水方块按水-源（amount 8）参与，因此其水面高度与水源一致
 // （8/9，上方同种流体时为 1.0）。用于实体碰撞盒与流体顶面的相交判定。
 func fluidSurfaceHeight(w *world.World, x, y, z int) float64 {
+	if w == nil {
+		return 0
+	}
+	if _, ok := world.SectionIndex(y); !ok {
+		return 0
+	}
 	info, ok := fluidInfoForFlow(w.BlockAtNoLoad(x, y, z))
 	if !ok {
 		return 0
@@ -170,9 +185,11 @@ func fluidSurfaceHeight(w *world.World, x, y, z int) float64 {
 // fluidSurfaceHeightWithInfo 使用调用方已解析的当前方块流体信息，避免重复
 // 读取当前方块。
 func fluidSurfaceHeightWithInfo(w *world.World, x, y, z int, info fluidInfo) float64 {
-	if _, ok := world.SectionIndex(y + 1); ok {
-		if above, aboveOK := fluidInfoForFlow(w.BlockAtNoLoad(x, y+1, z)); aboveOK && above.name == info.name {
-			return 1.0
+	if w != nil {
+		if _, ok := world.SectionIndex(y + 1); ok {
+			if above, aboveOK := fluidInfoForFlow(w.BlockAtNoLoad(x, y+1, z)); aboveOK && above.name == info.name {
+				return 1.0
+			}
 		}
 	}
 	return float64(info.amount) / 9.0
@@ -187,6 +204,12 @@ func fluidSurfaceHeightWithInfo(w *world.World, x, y, z int, info fluidInfo) flo
 // getFluidState/getHeight 一致（与方块形状无关：半砖/楼梯的水面同样取
 // amount/9，不按碰撞形状裁剪）。
 func fluidTopAboveBox(w *world.World, bx, by, bz int, minY float64, name string) (float64, bool) {
+	if w == nil {
+		return 0, false
+	}
+	if _, ok := world.SectionIndex(by); !ok {
+		return 0, false
+	}
 	info, ok := fluidInfoForFlow(w.BlockAtNoLoad(bx, by, bz))
 	if !ok || info.name != name {
 		return 0, false
@@ -240,6 +263,9 @@ func fluidBoxBounds(box world.Box) (x0, y0, z0, x1, y1, z1 int, ok bool) {
 }
 
 func fluidHeightForBox(w *world.World, box world.Box, name string) float64 {
+	if w == nil {
+		return 0
+	}
 	x0, y0, z0, x1, y1, z1, ok := fluidBoxBounds(box)
 	if !ok {
 		return 0
@@ -322,7 +348,7 @@ const (
 // upward 无意义。柱底无法识别（空气/未知方块）时按下拽处理，与原版
 // drag=false 的默认语义一致。
 func bubbleColumnAt(w *world.World, x, y, z float64) (inColumn, upward bool) {
-	if w == nil {
+	if w == nil || math.IsNaN(x) || math.IsInf(x, 0) || math.IsNaN(y) || math.IsInf(y, 0) || math.IsNaN(z) || math.IsInf(z, 0) {
 		return false, false
 	}
 	bx := int(math.Floor(x))
@@ -363,6 +389,9 @@ func bubbleColumnAt(w *world.World, x, y, z float64) (inColumn, upward bool) {
 // 遍历碰撞盒覆盖的方块，取水中流向的平均值（流体高度低于 0.4 时按高度缩放），
 // 非玩家实体按原版归一化并乘 0.014；水平速度与流向都很小时把流向抬到 0.0045。
 func (s *Server) itemWaterFlowPush(w *world.World, box world.Box, velX, velZ float64) (float64, float64, float64) {
+	if w == nil {
+		return 0, 0, 0
+	}
 	x0, y0, z0, x1, y1, z1, ok := fluidBoxBounds(box)
 	if !ok {
 		return 0, 0, 0

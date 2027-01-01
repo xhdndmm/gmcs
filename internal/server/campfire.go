@@ -429,6 +429,9 @@ func (s *Server) flushCampfire(state *campfireState) {
 // placeCampfireFood 把一个食物放入第一个空槽位（原版 placeFood）：
 // 记录该槽位的烹饪总时长并清零进度。槽位已满时返回 false。
 func (s *Server) placeCampfireFood(state *campfireState, stack item.Stack, cookTicks int32) bool {
+	if state == nil || stack.IsEmpty() {
+		return false
+	}
 	state.mu.Lock()
 	placed := false
 	for slot := range state.slots {
@@ -587,6 +590,9 @@ func (s *Server) destroyCampfire(dim world.Dimension, x, y, z int) {
 // 扩展的空手取出与水/铲熄灭）。返回 true 表示交互已被处理。
 // 仅由会话读循环调用（手持非食物物品时返回 false，继续走放置/物品使用流程）。
 func (s *Server) tryCampfireUse(player *session, w *world.World, use protocol.UseItemOn, current uint16) bool {
+	if s == nil || player == nil || w == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
+		return false
+	}
 	if !isCampfireState(current) {
 		return false
 	}
@@ -619,7 +625,21 @@ func (s *Server) tryCampfireUse(player *session, w *world.World, use protocol.Us
 			if state == nil {
 				return false
 			}
+			// Only transition and consume if the campfire is still lit to avoid
+			// double-consuming tools/buckets on concurrent extinguish attempts.
+			state.mu.Lock()
+			wasLit := state.lit
+			if wasLit {
+				state.lit = false
+			}
+			state.mu.Unlock()
+			if !wasLit {
+				return false
+			}
 			if !s.setCampfireLit(dim, state.pos, false) {
+				state.mu.Lock()
+				state.lit = true
+				state.mu.Unlock()
 				return false
 			}
 			if player.gameModeID() != uint8(config.GameModeCreative) {

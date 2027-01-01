@@ -22,6 +22,36 @@ func (s *Server) applyPotionToMobLocked(m *mob, potionID int32, env *mobEnvironm
 
 // applyPotionEffectsToMobLocked 与 applyPotionToMobLocked 相同，但直接接收
 // 效果列表（喷溅/滞留药水按距离缩放持续时间后复用）。调用方持有 entityMu。
+const (
+	maxMobEffectAmplifier     int32 = 255
+	maxMobEffectInstantShift  uint  = 27
+	maxMobEffectIntervalShift uint  = 30
+)
+
+func clampMobEffectAmplifier(amp int32) int32 {
+	if amp < 0 {
+		return 0
+	}
+	if amp > maxMobEffectAmplifier {
+		return maxMobEffectAmplifier
+	}
+	return amp
+}
+
+func instantEffectAmount(base, amplifier int32) float32 {
+	shift := uint(min(clampMobEffectAmplifier(amplifier), int32(maxMobEffectInstantShift)))
+	return float32(base << shift)
+}
+
+func nextEffectInterval(baseInterval, amplifier int32) int32 {
+	shift := uint(min(clampMobEffectAmplifier(amplifier), int32(maxMobEffectIntervalShift)))
+	interval := baseInterval >> shift
+	if interval < 1 {
+		return 1
+	}
+	return interval
+}
+
 func (s *Server) applyPotionEffectsToMobLocked(m *mob, effects []registry.PotionEffect, env *mobEnvironment) {
 	if m == nil || m.Dead {
 		return
@@ -32,7 +62,7 @@ func (s *Server) applyPotionEffectsToMobLocked(m *mob, effects []registry.Potion
 	for _, effect := range effects {
 		switch effect.ID {
 		case registry.MobEffectInstantHealth:
-			amount := float32(int32(4) << uint(max(effect.Amplifier, 0)))
+			amount := instantEffectAmount(4, effect.Amplifier)
 			if inverted {
 				if env != nil {
 					s.damageMob(m, amount, s.magicDamageTypeID, env)
@@ -42,7 +72,7 @@ func (s *Server) applyPotionEffectsToMobLocked(m *mob, effects []registry.Potion
 			m.Health = min(mobMaxHealth(m), m.Health+amount)
 			appendWolfHealthPacketsLocked(m, env)
 		case registry.MobEffectInstantDamage:
-			amount := float32(int32(6) << uint(max(effect.Amplifier, 0)))
+			amount := instantEffectAmount(6, effect.Amplifier)
 			if inverted {
 				m.Health = min(mobMaxHealth(m), m.Health+amount)
 				appendWolfHealthPacketsLocked(m, env)
@@ -97,9 +127,10 @@ func appendWolfHealthPacketsLocked(m *mob, env *mobEnvironment) {
 }
 
 func applyMobEffectInstance(effects *[mobEffectCount]mobEffectInstance, id, duration, amplifier int32) {
-	if id < 0 || id >= mobEffectCount || duration <= 0 {
+	if effects == nil || id < 0 || id >= mobEffectCount || duration <= 0 {
 		return
 	}
+	amplifier = clampMobEffectAmplifier(amplifier)
 	effect := &effects[id]
 	if effect.active {
 		if amplifier > effect.amplifier {
@@ -113,11 +144,11 @@ func applyMobEffectInstance(effects *[mobEffectCount]mobEffectInstance, id, dura
 	}
 	switch id {
 	case registry.MobEffectPoison:
-		effect.nextTick = effectPoisonInterval >> uint(max(effect.amplifier, 0))
+		effect.nextTick = nextEffectInterval(effectPoisonInterval, effect.amplifier)
 	case registry.MobEffectWither:
-		effect.nextTick = effectWitherInterval >> uint(max(effect.amplifier, 0))
+		effect.nextTick = nextEffectInterval(effectWitherInterval, effect.amplifier)
 	case registry.MobEffectRegeneration:
-		effect.nextTick = effectRegenerationInterval >> uint(max(effect.amplifier, 0))
+		effect.nextTick = nextEffectInterval(effectRegenerationInterval, effect.amplifier)
 	}
 }
 
@@ -158,14 +189,14 @@ func (s *Server) tickMobEffects(m *mob) (mobEnvironment, bool) {
 		case registry.MobEffectPoison, registry.MobEffectWither:
 			// 原版中毒不会把生物生命降到 1 以下；凋零可以致死。
 			if id == registry.MobEffectPoison && m.Health <= 1 {
-				effect.nextTick = mobEffectInterval(int32(id)) >> uint(max(effect.amplifier, 0))
+				effect.nextTick = nextEffectInterval(mobEffectInterval(int32(id)), effect.amplifier)
 				continue
 			}
 			s.damageMob(m, 1, s.magicDamageTypeID, &env)
 			if m.Dead {
 				return env, len(env.packets) > 0
 			}
-			effect.nextTick = mobEffectInterval(int32(id)) >> uint(max(effect.amplifier, 0))
+			effect.nextTick = nextEffectInterval(mobEffectInterval(int32(id)), effect.amplifier)
 		case registry.MobEffectRegeneration:
 			maxHealth := mobMaxHealth(m)
 			if m.Health < maxHealth {
@@ -176,7 +207,7 @@ func (s *Server) tickMobEffects(m *mob) (mobEnvironment, bool) {
 					}
 				}
 			}
-			effect.nextTick = effectRegenerationInterval >> uint(max(effect.amplifier, 0))
+			effect.nextTick = nextEffectInterval(effectRegenerationInterval, effect.amplifier)
 		}
 	}
 	return env, len(env.packets) > 0
@@ -247,10 +278,10 @@ func mobMovementMultiplier(m *mob) float64 {
 		}
 	}
 	if effect := m.Effects[registry.MobEffectSpeed]; effect.active {
-		multiplier += 0.2 * float64(max(effect.amplifier, 0)+1)
+		multiplier += 0.2 * float64(clampMobEffectAmplifier(effect.amplifier)+1)
 	}
 	if effect := m.Effects[registry.MobEffectSlowness]; effect.active {
-		multiplier -= 0.15 * float64(max(effect.amplifier, 0)+1)
+		multiplier -= 0.15 * float64(clampMobEffectAmplifier(effect.amplifier)+1)
 	}
 	if multiplier < 0.1 {
 		multiplier = 0.1
@@ -267,7 +298,7 @@ func mobJumpBoostLevel(m *mob) int {
 	if !effect.active {
 		return 0
 	}
-	return int(max(effect.amplifier, 0)) + 1
+	return int(clampMobEffectAmplifier(effect.amplifier)) + 1
 }
 
 // mobAttackDamage 应用力量/虚弱对生物近战伤害的修正（原版每级力量
@@ -277,10 +308,10 @@ func mobAttackDamage(m *mob, base float32) float32 {
 		return base
 	}
 	if effect := m.Effects[registry.MobEffectStrength]; effect.active {
-		base += 3 * float32(max(effect.amplifier, 0)+1)
+		base += 3 * float32(clampMobEffectAmplifier(effect.amplifier)+1)
 	}
 	if effect := m.Effects[registry.MobEffectWeakness]; effect.active {
-		base -= 4 * float32(max(effect.amplifier, 0)+1)
+		base -= 4 * float32(clampMobEffectAmplifier(effect.amplifier)+1)
 	}
 	if m.Kind == mobPanda && m.PandaVariant == 5 { // weak 主基因
 		base *= 0.5
@@ -299,10 +330,10 @@ func mobAttackCooldownFor(m *mob, base int) int {
 	}
 	scale := 1.0
 	if effect := m.Effects[registry.MobEffectHaste]; effect.active {
-		scale -= 0.10 * float64(max(effect.amplifier, 0)+1)
+		scale -= 0.10 * float64(clampMobEffectAmplifier(effect.amplifier)+1)
 	}
 	if effect := m.Effects[registry.MobEffectMiningFatigue]; effect.active {
-		scale += 0.25 * float64(max(effect.amplifier, 0)+1)
+		scale += 0.25 * float64(clampMobEffectAmplifier(effect.amplifier)+1)
 	}
 	if scale < 0.5 {
 		scale = 0.5

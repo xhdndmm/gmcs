@@ -7,6 +7,7 @@ package server
 import (
 	"sync"
 
+	"gmcs/internal/config"
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
@@ -127,11 +128,25 @@ func (st *stonecutterState) resultStack() item.Stack {
 	return item.Empty()
 }
 
-// consumeInput 消耗 1 个输入物品（产物被取走时调用）。输入耗尽时清空选择
-// （原版 onTake：输入变空触发 slotsChanged → 重建列表并清空选择）。
-func (st *stonecutterState) consumeInput() {
-	st.mu.Lock()
-	defer st.mu.Unlock()
+// resultStackLocked computes the current result stack; caller must hold st.mu.
+func (st *stonecutterState) resultStackLocked() item.Stack {
+	if st.selected < 0 || st.input.IsEmpty() {
+		return item.Empty()
+	}
+	recipe, ok := registry.StonecuttingRecipeAt(st.selected)
+	if !ok {
+		return item.Empty()
+	}
+	for _, id := range recipe.Ingredient {
+		if id == st.input.ItemID {
+			return item.Stack{ItemID: recipe.Result, Count: recipe.ResultCount}
+		}
+	}
+	return item.Empty()
+}
+
+// consumeInputLocked consumes 1 input item; caller must hold st.mu.
+func (st *stonecutterState) consumeInputLocked() {
 	if st.input.IsEmpty() {
 		return
 	}
@@ -140,6 +155,43 @@ func (st *stonecutterState) consumeInput() {
 		st.input = item.Empty()
 		st.selected = -1
 	}
+}
+
+// consumeMatchingResult atomically verifies the current result matches expected
+// and consumes 1 input item under st.mu.
+func (st *stonecutterState) consumeMatchingResult(expected item.Stack) (item.Stack, bool) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if expected.IsEmpty() {
+		return st.input, false
+	}
+	current := st.resultStackLocked()
+	if current.IsEmpty() || !current.SameKind(expected) || current.Count != expected.Count {
+		return st.input, false
+	}
+	st.consumeInputLocked()
+	return st.input, true
+}
+
+// takeResult atomically returns the current result and updated input after
+// consuming 1 input item under st.mu.
+func (st *stonecutterState) takeResult() (item.Stack, item.Stack, bool) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	result := st.resultStackLocked()
+	if result.IsEmpty() {
+		return item.Empty(), st.input, false
+	}
+	st.consumeInputLocked()
+	return result, st.input, true
+}
+
+// consumeInput 消耗 1 个输入物品（产物被取走时调用）。输入耗尽时清空选择
+// （原版 onTake：输入变空触发 slotsChanged → 重建列表并清空选择）。
+func (st *stonecutterState) consumeInput() {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.consumeInputLocked()
 }
 
 // 切石机窗口的槽位布局。
@@ -160,6 +212,9 @@ func (b stonecutterSlotBacking) SlotCount() int { return stonecutterSlots }
 
 // Get 返回槽位内容（结果槽按配方实时计算）。
 func (b stonecutterSlotBacking) Get(index int) item.Stack {
+	if index < 0 || index >= stonecutterSlots {
+		return item.Empty()
+	}
 	switch index {
 	case stonecutterInputSlot:
 		return b.state.inputStack()
@@ -172,6 +227,9 @@ func (b stonecutterSlotBacking) Get(index int) item.Stack {
 
 // Set 设置槽位内容（结果槽忽略）。
 func (b stonecutterSlotBacking) Set(index int, stack item.Stack) {
+	if index < 0 || index >= stonecutterSlots {
+		return
+	}
 	switch index {
 	case stonecutterInputSlot:
 		b.state.setInput(stack)
@@ -183,12 +241,15 @@ func (b stonecutterSlotBacking) Set(index int, stack item.Stack) {
 
 // Supported 报告槽位是否可交互（结果槽只取不放）。
 func (b stonecutterSlotBacking) Supported(index int) bool {
-	return index != stonecutterResultSlot
+	return index >= 0 && index < stonecutterSlots && index != stonecutterResultSlot
 }
 
 // openStonecutter 打开切石机窗口（右键切石机方块）。
 // 由会话 goroutine 调用。
 func (s *Server) openStonecutter(player *session, x, y, z int) {
+	if s == nil || player == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
+		return
+	}
 	if player.connContainer() != nil {
 		s.closeContainer(player, false)
 	}
@@ -222,6 +283,7 @@ func (s *Server) openStonecutter(player *session, x, y, z int) {
 	player.windowID = player.nextWindowID()
 	player.windowState = 0
 	if err := player.writePacket(protocol.EncodeOpenScreen(player.windowID, menuType, "Stonecutter")); err != nil {
+		player.setStonecutter(nil)
 		return
 	}
 	s.sendStonecutterContent(player)
@@ -273,6 +335,9 @@ func (s *Server) closeStonecutter(player *session, sendClose bool) {
 // handleStonecutterButton 处理切石机的 Container Button Click（选择配方）。
 // 由会话读循环调用。
 func (s *Server) handleStonecutterButton(player *session, buttonID int32) {
+	if s == nil || player == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
+		return
+	}
 	state := player.getStonecutter()
 	if state == nil {
 		return
@@ -312,6 +377,9 @@ func (s *Server) broadcastStonecutterResult(player *session) {
 // stonecutterResultClick 处理结果槽点击（取走产物），返回新的光标物品。
 // 与合成结果一致：取走 1 次消耗 1 个输入；Shift 尽可能多次。
 func (s *Server) stonecutterResultClick(player *session, b stonecutterSlotBacking, working []item.Stack, cursor item.Stack, click protocol.ContainerClick) item.Stack {
+	if b.state == nil || len(working) <= stonecutterInputSlot {
+		return cursor
+	}
 	quickMoveOnce := func() bool {
 		result := b.state.resultStack()
 		if result.IsEmpty() {
@@ -322,8 +390,11 @@ func (s *Server) stonecutterResultClick(player *session, b stonecutterSlotBackin
 		if !quickMoveAreaWhole(b, working, result, 2, 38, true) {
 			return false // 背包放不下（整体回滚，防止半放入刷物品）
 		}
-		b.state.consumeInput()
-		working[stonecutterInputSlot] = b.state.inputStack()
+		input, ok := b.state.consumeMatchingResult(result)
+		if !ok {
+			return false
+		}
+		working[stonecutterInputSlot] = input
 		return true
 	}
 	switch click.Mode {
@@ -332,17 +403,22 @@ func (s *Server) stonecutterResultClick(player *session, b stonecutterSlotBackin
 		if result.IsEmpty() {
 			return cursor
 		}
+		var nextCursor item.Stack
 		switch {
 		case cursor.IsEmpty():
-			cursor = result
-		case cursor.SameKind(result) && cursor.Count+result.Count <= cursor.MaxStack():
-			cursor.Count += result.Count
+			nextCursor = result
+		case cursor.SameKind(result) && cursor.Count >= 0 && result.Count > 0 && result.Count <= cursor.MaxStack()-cursor.Count:
+			nextCursor = cursor
+			nextCursor.Count += result.Count
 		default:
 			return cursor
 		}
-		b.state.consumeInput()
-		working[stonecutterInputSlot] = b.state.inputStack()
-		return cursor
+		input, ok := b.state.consumeMatchingResult(result)
+		if !ok {
+			return cursor
+		}
+		working[stonecutterInputSlot] = input
+		return nextCursor
 	case protocol.ClickModeQuickMove:
 		for i := 0; i < 64; i++ {
 			if !quickMoveOnce() {
@@ -351,10 +427,9 @@ func (s *Server) stonecutterResultClick(player *session, b stonecutterSlotBackin
 		}
 		return cursor
 	case protocol.ClickModeThrow:
-		result := b.state.resultStack()
-		if !result.IsEmpty() {
-			b.state.consumeInput()
-			working[stonecutterInputSlot] = b.state.inputStack()
+		result, input, ok := b.state.takeResult()
+		if ok {
+			working[stonecutterInputSlot] = input
 			s.dropFromContainer(player, result)
 		}
 		return cursor

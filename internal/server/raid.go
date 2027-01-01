@@ -114,9 +114,14 @@ func (s *Server) tryStartRaidFromBell(player *session, dim world.Dimension, x, y
 	}
 	level := player.effectLevel(registry.MobEffectBadOmen)
 	cx, cz, cy := float64(x)+0.5, float64(z)+0.5, float64(y)
+	const maxActiveRaids = 64
 	s.raidMu.Lock()
+	if len(s.raids) >= maxActiveRaids {
+		s.raidMu.Unlock()
+		return false
+	}
 	for _, existing := range s.raids {
-		if existing.Dim != dim {
+		if existing == nil || existing.Dim != dim {
 			continue
 		}
 		dx, dz := existing.CenterX-cx, existing.CenterZ-cz
@@ -155,7 +160,7 @@ func (s *Server) tryStartRaidFromBell(player *session, dim world.Dimension, x, y
 // spawnRaidWave 生成指定波次的袭击者并记录实体 ID。生成在 raidMu 之外
 // 完成；记录前通过 Spawning 标记阻止 tick 把空 MobIDs 误判为“全部死亡”。
 func (s *Server) spawnRaidWave(raid *raidState, wave int) {
-	if wave < 0 || wave >= len(raidWaves) {
+	if raid == nil || wave < 0 || wave >= len(raidWaves) {
 		return
 	}
 	kinds := raidWaves[wave]
@@ -293,6 +298,9 @@ func (s *Server) tickRaids(players []*session) {
 // raidWaveAliveLocked 报告当前波次是否仍有存活袭击者。调用方必须持有
 // entityMu 与 raidMu。
 func raidWaveAliveLocked(s *Server, raid *raidState) bool {
+	if s == nil || raid == nil {
+		return false
+	}
 	for id := range raid.MobIDs {
 		if m := s.mobs[id]; m != nil && !m.Dead {
 			return true
@@ -303,6 +311,9 @@ func raidWaveAliveLocked(s *Server, raid *raidState) bool {
 
 // raidNearbyPlayers 统计袭击现场内已加入且存活的玩家数量。
 func raidNearbyPlayers(players []*session, raid *raidState) int {
+	if raid == nil {
+		return 0
+	}
 	count := 0
 	for _, player := range players {
 		if player == nil || !player.isJoined() || player.isDead() || player.dimensionID() != raid.Dim {
@@ -322,6 +333,9 @@ func raidNearbyPlayers(players []*session, raid *raidState) int {
 // 剩余袭击者，并向附近玩家发送标题与系统消息。
 func (s *Server) finishRaid(ending raidEnding) {
 	raid := ending.raid
+	if raid == nil {
+		return
+	}
 	players := s.playerSnapshot()
 	if ending.victory {
 		amplifier := max(ending.raid.BadOmenLevel-1, 0)

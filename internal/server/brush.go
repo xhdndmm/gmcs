@@ -173,7 +173,7 @@ func (s *session) brushingAt(dim world.Dimension, pos [3]int, slot int, itemID i
 // tryStartBrushing 处理“手持刷子右键可刷方块”。返回 true 表示交互已被处理
 // （抑制随后的方块放置）。
 func (s *Server) tryStartBrushing(player *session, w *world.World, dim world.Dimension, use protocol.UseItemOn, current uint16) bool {
-	if w == nil {
+	if s == nil || player == nil || w == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
 		return false
 	}
 	name, ok := s.blockNameOf(current)
@@ -285,8 +285,11 @@ func (s *Server) cancelBrushing(player *session) {
 // completeBrushing 结算一次完成的刷拭：按方块实体的战利品表弹出物品、把方块
 // 变为 turns_into、清除方块实体并消耗刷子耐久。
 func (s *Server) completeBrushing(player *session, dim world.Dimension, pos [3]int, slot int, itemID int32) {
+	if s == nil || player == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
+		return
+	}
 	player.useMu.Lock()
-	if !player.brushing || player.brushPos != pos || player.brushItemID != itemID {
+	if !player.brushing || player.brushDim != dim || player.brushPos != pos || player.brushSlot != slot || player.brushItemID != itemID {
 		player.useMu.Unlock()
 		return
 	}

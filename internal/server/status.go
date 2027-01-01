@@ -102,14 +102,26 @@ func (s *Server) buildStatusResponse() statusResponse {
 	}
 }
 
+const maxStatusPlayerSample = 64
+
 // statusPlayerSample 返回在线玩家样本与在线人数。样本用于客户端服务器列表
 // 的悬浮提示；map 遍历顺序不稳定，按名称（再按 UUID）排序以保证相同在线
 // 集合产生稳定的 JSON。
 func (s *Server) statusPlayerSample() ([]statusPlayer, int) {
 	s.mu.Lock()
 	online := len(s.players)
-	sample := make([]statusPlayer, 0, online)
+	capSample := online
+	if capSample > maxStatusPlayerSample {
+		capSample = maxStatusPlayerSample
+	}
+	sample := make([]statusPlayer, 0, capSample)
 	for _, player := range s.players {
+		if player == nil {
+			continue
+		}
+		if len(sample) >= maxStatusPlayerSample {
+			break
+		}
 		sample = append(sample, statusPlayer{Name: player.name, ID: statusPlayerID(player.uuid)})
 	}
 	s.mu.Unlock()
@@ -147,7 +159,15 @@ func loadServerFavicon(worldDir string) string {
 		return ""
 	}
 	path := filepath.Join(worldDir, serverIconFileName)
-	info, err := os.Stat(path)
+	f, err := os.Open(path)
+	if err != nil {
+		faviconCacheMu.Lock()
+		delete(faviconCache, path)
+		faviconCacheMu.Unlock()
+		return ""
+	}
+	defer f.Close()
+	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > maxServerIconBytes {
 		faviconCacheMu.Lock()
 		delete(faviconCache, path)
@@ -161,8 +181,8 @@ func loadServerFavicon(worldDir string) string {
 	}
 	faviconCacheMu.Unlock()
 
-	data, err := os.ReadFile(path)
-	if err != nil || len(data) > maxServerIconBytes {
+	data, err := io.ReadAll(io.LimitReader(f, maxServerIconBytes+1))
+	if err != nil || len(data) == 0 || len(data) > maxServerIconBytes {
 		return ""
 	}
 	// 先只读 IHDR 校验尺寸，避免为超大尺寸 PNG 分配图像内存；再完整解码
@@ -334,6 +354,9 @@ func DecodeStatusResponse(packet []byte) (string, error) {
 }
 
 func decodeLength(packet []byte, offset int) (int32, int, error) {
+	if offset < 0 || offset > len(packet) {
+		return 0, offset, fmt.Errorf("invalid status response offset")
+	}
 	length, size, err := protocol.DecodeVarInt(packet[offset:])
 	if err != nil {
 		return 0, offset, err

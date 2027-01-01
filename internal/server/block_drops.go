@@ -193,20 +193,37 @@ func isShearsItem(itemID int32) bool {
 	return id >= 0 && itemID == id
 }
 
+const maxFortuneLevel int32 = 255
+
+func clampFortuneLevel(fortune int32) int32 {
+	if fortune <= 0 {
+		return 0
+	}
+	if fortune > maxFortuneLevel {
+		return maxFortuneLevel
+	}
+	return fortune
+}
+
 // randIntBetween 返回 [min, max] 的均匀随机整数（调用方保证 max >= min）。
 func (s *Server) randIntBetween(minValue, maxValue int32) int32 {
 	if maxValue <= minValue {
 		return minValue
 	}
-	return minValue + int32(s.nextRandom()%uint64(maxValue-minValue+1))
+	span := uint64(int64(maxValue) - int64(minValue) + 1)
+	if span == 0 {
+		return minValue
+	}
+	return minValue + int32(s.nextRandom()%span)
 }
 
 // oreDropsMultiplier 复刻原版 OreDrops：nextInt(等级+2)-1 后取 max(0)，再 +1。
 func (s *Server) oreDropsMultiplier(fortune int32) int32 {
+	fortune = clampFortuneLevel(fortune)
 	if fortune <= 0 {
 		return 1
 	}
-	value := int32(s.nextRandom()%uint64(fortune+2)) - 1
+	value := int32(s.nextRandom()%uint64(int64(fortune)+2)) - 1
 	if value < 0 {
 		value = 0
 	}
@@ -220,19 +237,27 @@ func (s *Server) uniformBonus(fortune int32) int32 {
 
 // uniformBonusMultiplier 复刻原版 UniformBonusCount 的 bonusMultiplier 参数。
 func (s *Server) uniformBonusMultiplier(fortune, multiplier int32) int32 {
-	if fortune <= 0 {
+	fortune = clampFortuneLevel(fortune)
+	if fortune <= 0 || multiplier <= 0 {
 		return 0
 	}
-	return int32(s.nextRandom()%uint64(fortune+1)) * multiplier
+	return int32(s.nextRandom()%uint64(int64(fortune)+1)) * multiplier
 }
 
 // binomialBonus 复刻原版 BinomialWithBonusCount：在 base 上追加
 // Binomial(extra+时运等级, probability) 次成功（每次成功 +1）。
 func (s *Server) binomialBonus(base, extra, fortune int32, probability float64) int32 {
+	fortune = clampFortuneLevel(fortune)
+	if extra < 0 {
+		extra = 0
+	}
 	count := base
 	threshold := uint64(probability * 1_000_000)
-	trials := extra + fortune
-	for i := int32(0); i < trials; i++ {
+	trials := int64(extra) + int64(fortune)
+	if trials > int64(extra)+int64(maxFortuneLevel) {
+		trials = int64(extra) + int64(maxFortuneLevel)
+	}
+	for i := int64(0); i < trials; i++ {
 		if s.nextRandom()%1_000_000 < threshold {
 			count++
 		}
@@ -425,6 +450,9 @@ func isDoublePlant(name string) bool {
 // 原版由 DoublePlantBlock 的邻居更新完成；gmcs 的方块更新模型不处理
 // “另一半缺失导致本格消失”，因此显式移除，避免留下悬空的半格。
 func (s *Server) removeDoublePlantPair(w *world.World, dim world.Dimension, x, y, z int, state uint16) {
+	if w == nil {
+		return
+	}
 	name, ok := s.blockNameOf(state)
 	if !ok {
 		return
@@ -444,6 +472,9 @@ func (s *Server) removeDoublePlantPair(w *world.World, dim world.Dimension, x, y
 		dy = -1
 	}
 	ny := y + dy
+	if _, ok := world.SectionIndex(ny); !ok {
+		return
+	}
 	other := w.BlockAtNoLoad(x, ny, z)
 	if otherName, ok := s.blockNameOf(other); !ok || otherName != name {
 		return
@@ -491,7 +522,7 @@ func (s *Server) blockDrops(state uint16, held item.Stack) []blockDropSpec {
 		return sugarCaneDropSpec[:]
 	}
 	silk := hasSilkTouch(held) > 0
-	fortune := fortuneLevel(held)
+	fortune := clampFortuneLevel(fortuneLevel(held))
 	shears := isShearsItem(held.ItemID)
 
 	// 蜡烛：掉落数量等于 candles 属性（1–4）。状态属性是可信的离散值，
