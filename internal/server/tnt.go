@@ -81,7 +81,7 @@ func (s *Server) primeTnt(dim world.Dimension, pos [3]int, facing string) bool {
 // primeTntBlock 把方块位置的 TNT 变成点燃的实体并移除方块
 // （原版 TntBlock.prime）。成功返回 true。
 func (s *Server) primeTntBlock(dim world.Dimension, w *world.World, x, y, z int) bool {
-	if !s.tntsEnabled || !s.rules.tntExplodesEnabled() {
+	if !s.tntsEnabled || w == nil || !s.rules.tntExplodesEnabled() {
 		return false
 	}
 	if !w.SetBlock(x, y, z, world.AirBlock) {
@@ -102,6 +102,9 @@ func (s *Server) spawnPrimedTnt(dim world.Dimension, x, y, z float64, randomize 
 // spawnPrimedTntWithFuse 与 spawnPrimedTnt 相同，但使用指定引信长度
 // （被爆炸波及的 TNT 使用 10 + random(20) tick 的短引信）。
 func (s *Server) spawnPrimedTntWithFuse(dim world.Dimension, x, y, z float64, randomize bool, fuse int) *primedTnt {
+	if !finiteFloat(x) || !finiteFloat(y) || !finiteFloat(z) {
+		return nil
+	}
 	if fuse <= 0 {
 		fuse = tntFuseTicks
 	}
@@ -124,6 +127,9 @@ func (s *Server) spawnPrimedTntWithFuse(dim world.Dimension, x, y, z float64, ra
 	metaBlock := protocol.EncodeEntityMetadataBlockState(t.ID, 9, int32(tntBlockState()))
 	const maxPrimedTnts = 512
 	s.entityMu.Lock()
+	if s.tnts == nil {
+		s.tnts = make(map[int32]*primedTnt)
+	}
 	if len(s.tnts) >= maxPrimedTnts {
 		s.entityMu.Unlock()
 		return nil
@@ -172,6 +178,12 @@ func (s *Server) tickTnts(players []*session) {
 	s.entityMu.Lock()
 	const maxExplosionsPerTick = 16
 	for id, t := range s.tnts {
+		if t == nil ||
+			!finiteFloat(t.X) || !finiteFloat(t.Y) || !finiteFloat(t.Z) ||
+			!finiteFloat(t.VelX) || !finiteFloat(t.VelY) || !finiteFloat(t.VelZ) {
+			delete(s.tnts, id)
+			continue
+		}
 		t.Fuse--
 		if t.Fuse <= 0 {
 			if len(blasts) >= maxExplosionsPerTick {
@@ -183,6 +195,9 @@ func (s *Server) tickTnts(players []*session) {
 			continue
 		}
 		w := s.worldFor(t.Dim)
+		if w == nil {
+			continue
+		}
 		// 物理：重力 + 阻力 + 碰撞移动（Y→X→Z，与掉落物一致的逐轴扫描）。
 		t.VelY -= 0.04
 		t.VelX *= 0.98

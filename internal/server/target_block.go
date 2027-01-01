@@ -110,6 +110,9 @@ func targetBlockPowerOfState(state uint16) (int, bool) {
 // （方块角，0.5*sqrt2）→ 1。此处是按“命中点越接近面中心信号越强”的几何
 // 规则实现，未与原版 TargetBlock.getRedstoneStrength 的归一化公式核对。
 func targetSignalStrength(hitX, hitY, hitZ float64, pos [3]int) int {
+	if !isFiniteFloat(hitX) || !isFiniteFloat(hitY) || !isFiniteFloat(hitZ) {
+		return 1
+	}
 	dx := hitX - (float64(pos[0]) + 0.5)
 	dy := hitY - (float64(pos[1]) + 0.5)
 	dz := hitZ - (float64(pos[2]) + 0.5)
@@ -311,6 +314,12 @@ func segmentBoxEntry(x0, y0, z0, x1, y1, z1 float64, box world.Box) (float64, bo
 // setTargetPower 把标靶方块状态写为指定 power，并通知周边红石。
 // 映射自校验失败（fail-closed）或状态未变化时返回 false。
 func (s *Server) setTargetPower(w *world.World, dim world.Dimension, pos [3]int, power int) bool {
+	if w == nil {
+		return false
+	}
+	if _, ok := world.SectionIndex(pos[1]); !ok {
+		return false
+	}
 	state, ok := targetBlockStateForPower(power)
 	if !ok {
 		return false
@@ -343,6 +352,9 @@ func (s *Server) applyTargetHit(hit targetBlockHit) {
 
 // tickTargetBlock 处理标靶复位计划刻：power>0 时把输出清零。
 func (s *Server) tickTargetBlock(w *world.World, dim world.Dimension, pos [3]int, state uint16) {
+	if w == nil {
+		return
+	}
 	power, ok := targetBlockPowerOfState(state)
 	if !ok || power == 0 {
 		return

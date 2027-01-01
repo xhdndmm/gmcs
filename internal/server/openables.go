@@ -5,6 +5,7 @@
 package server
 
 import (
+	"gmcs/internal/config"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
@@ -45,6 +46,12 @@ func fenceGateFacingByIndex(index int) string {
 // getStateForPlacement 与 updateShape 都按 facing 轴判定。
 // ok=false 表示两个邻居所在区块未全部加载，无法判定（调用方应保留现有值）。
 func fenceGateInWallIndex(w *world.World, x, y, z, facingIndex int) (index int, ok bool) {
+	if w == nil {
+		return 0, false
+	}
+	if _, ok := world.SectionIndex(y); !ok {
+		return 0, false
+	}
 	pos := [3]int{x, y, z}
 	dir := fenceGateFacingByIndex(facingIndex)
 	front := offsetDir(pos, dir)
@@ -97,6 +104,12 @@ func isTrapdoorState(state uint16) bool {
 // placeFenceGate 放置栅栏门（单格）。
 func (s *Server) placeFenceGate(player *session, w *world.World, dim world.Dimension,
 	x, y, z int, name string, yaw float32) bool {
+	if player == nil || w == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
+		return false
+	}
+	if _, ok := world.SectionIndex(y); !ok {
+		return false
+	}
 	closed, ok := registry.PlacementFenceGates[name]
 	if !ok {
 		return false
@@ -123,6 +136,12 @@ func (s *Server) placeFenceGate(player *session, w *world.World, dim world.Dimen
 
 // toggleFenceGate 处理右键开合栅栏门。
 func (s *Server) toggleFenceGate(player *session, w *world.World, use protocol.UseItemOn, current uint16) bool {
+	if player == nil || w == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
+		return false
+	}
+	if _, ok := world.SectionIndex(use.Y); !ok {
+		return false
+	}
 	name, ok := s.blockNameOf(current)
 	if !ok {
 		return false
@@ -166,6 +185,9 @@ func (s *Server) toggleFenceGate(player *session, w *world.World, use protocol.U
 // refreshOpenable 按邻居信号更新门/活板门/栅栏门的 open/powered，
 // 对应原版 xxxBlock.neighborChanged（powered 变化时同步 open）。
 func (s *Server) refreshOpenable(w *world.World, dim world.Dimension, pos [3]int, state uint16) {
+	if w == nil {
+		return
+	}
 	name, ok := s.blockNameOf(state)
 	if !ok {
 		return
@@ -314,6 +336,12 @@ func (s *Server) refreshDoor(w *world.World, dim world.Dimension, pos [3]int,
 			baseY := pos[1]
 			if half == 1 {
 				baseY = pos[1] - 1
+			}
+			if _, okLower := world.SectionIndex(baseY); !okLower {
+				return
+			}
+			if _, okUpper := world.SectionIndex(baseY + 1); !okUpper {
+				return
 			}
 			lower, upper := table[0][facing][hinge], table[1][facing][hinge]
 			if w.SetBlock(pos[0], baseY, pos[2], lower) {

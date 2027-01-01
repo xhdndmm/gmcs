@@ -165,16 +165,27 @@ func readVanillaPlayerAdvancements(worldDir string, uuid [16]byte) ([]advancemen
 	if err := json.Unmarshal(content, &file); err != nil {
 		return nil, fmt.Errorf("解析 %s：%w", path, err)
 	}
-	out := make([]advancementProgressRecord, 0, len(file.Data))
+	const (
+		maxVanillaAdvancements        = 4096
+		maxVanillaAdvancementCriteria = 1024
+		maxVanillaAdvancementKeyLen   = 256
+	)
+	out := make([]advancementProgressRecord, 0, min(len(file.Data), maxVanillaAdvancements))
 	for rawID, progress := range file.Data {
+		if len(out) >= maxVanillaAdvancements {
+			break
+		}
 		id := normalizeAdvancementID(rawID)
-		if id == "" || len(progress.Criteria) == 0 {
+		if id == "" || len(id) > maxVanillaAdvancementKeyLen || len(progress.Criteria) == 0 {
 			continue
 		}
-		criteria := make([]string, 0, len(progress.Criteria))
+		criteria := make([]string, 0, min(len(progress.Criteria), maxVanillaAdvancementCriteria))
 		for name, raw := range progress.Criteria {
+			if len(criteria) >= maxVanillaAdvancementCriteria {
+				break
+			}
 			name = strings.TrimSpace(name)
-			if name == "" || !vanillaCriterionCompleted(raw) {
+			if name == "" || len(name) > maxVanillaAdvancementKeyLen || !vanillaCriterionCompleted(raw) {
 				continue
 			}
 			criteria = append(criteria, name)

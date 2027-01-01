@@ -155,6 +155,9 @@ func (s *Server) saveCommandState() error {
 	s.entityDataMu.Unlock()
 	s.customBossMu.Lock()
 	for _, bar := range s.customBossBars {
+		if bar == nil {
+			continue
+		}
 		players := make(map[string]string, len(bar.players))
 		for uuid, name := range bar.players {
 			players[hex.EncodeToString(uuid[:])] = name
@@ -207,9 +210,14 @@ func (s *Server) saveCommandState() error {
 	return s.saveVanillaScoreboardDat()
 }
 
+const (
+	maxCommandStateFileSize   int64 = 64 << 20
+	maxCommandBossBarTitleLen       = 64 << 10
+)
+
 // loadCommandState 恢复标签、记分板、队伍与 Boss 条；文件不存在/损坏时忽略并保留空状态。
 func (s *Server) loadCommandState() error {
-	raw, err := os.ReadFile(s.commandStatePath())
+	raw, err := readRegularFileBounded(s.commandStatePath(), maxCommandStateFileSize)
 	if err != nil {
 		if os.IsNotExist(err) {
 			// 兼容原版存档：没有 command_state.json 时读取 scoreboard.dat 与 level.dat 的 CustomBossEvents。
@@ -244,10 +252,16 @@ func (s *Server) loadCommandState() error {
 		}
 	}
 	for objective, scores := range disk.Scores {
+		if objective == "" {
+			continue
+		}
 		if s.scores[objective] == nil {
 			s.scores[objective] = make(map[string]int32)
 		}
 		for owner, score := range scores {
+			if owner == "" {
+				continue
+			}
 			s.scores[objective][owner] = score
 		}
 	}
@@ -321,7 +335,7 @@ func (s *Server) loadCommandState() error {
 			id := normalizeBossBarID(saved.ID)
 			title, titleErr := base64.StdEncoding.DecodeString(saved.Title)
 			uuidBytes, uuidErr := hex.DecodeString(saved.UUID)
-			if id == "" || saved.Title == "" || titleErr != nil || uuidErr != nil || len(uuidBytes) != 16 ||
+			if id == "" || saved.Title == "" || titleErr != nil || len(title) > maxCommandBossBarTitleLen || uuidErr != nil || len(uuidBytes) != 16 ||
 				saved.Color < 0 || saved.Color > 6 || saved.Overlay < 0 || saved.Overlay > 4 {
 				continue
 			}
@@ -344,6 +358,8 @@ func (s *Server) loadCommandState() error {
 			value := saved.Value
 			if value < 0 {
 				value = 0
+			} else if value > maxValue {
+				value = maxValue
 			}
 			s.customBossBars[id] = &customBossBar{
 				id: id, protoID: s.customBossSeq.Add(-1), uuid: uuid,

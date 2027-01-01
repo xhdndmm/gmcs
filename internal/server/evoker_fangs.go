@@ -55,8 +55,9 @@ const (
 // （getEntitiesOfClass(Vex.class, getBoundingBox().inflate(16.0))）不再施放召唤
 // 法术。
 const (
-	evokerVexCap       = 8
-	evokerVexCapRadius = 16.0
+	evokerVexCap         = 8
+	evokerVexCapRadius   = 16.0
+	maxActiveEvokerFangs = 256
 )
 
 // evokerFangPlacement 是单颗尖牙相对唤魔者的布局：angle 为弧度方向、radius
@@ -153,21 +154,37 @@ func (s *Server) spawnEvokerFangPattern(p pendingEvokerFang) {
 	if p.target == nil || !p.target.isJoined() || p.target.dimensionID() != p.dim {
 		return
 	}
+	if !finiteFloat(p.x) || !finiteFloat(p.y) || !finiteFloat(p.z) {
+		return
+	}
 	tx, ty, tz, _, _ := p.target.playerPosition()
+	if !finiteFloat(tx) || !finiteFloat(ty) || !finiteFloat(tz) {
+		return
+	}
 	if s.evokerFangTypeID == 0 {
 		// 注册表缺少尖牙实体：退回即时伤害，避免唤魔者完全失效。
+		if !p.target.canBeAttacked() {
+			return
+		}
 		position := [3]float64{tx, ty, tz}
 		s.damagePlayer(p.target, evokerFangDamage, "Evoker Fangs", p.ownerID, s.magicDamageTypeID, &position)
 		return
 	}
 	dx, dy, dz := tx-p.x, ty-p.y, tz-p.z
+	distSq := dx*dx + dy*dy + dz*dz
+	if !finiteFloat(distSq) {
+		return
+	}
 	w := s.worldFor(p.dim)
-	for _, placement := range evokerFangLayout(math.Atan2(dz, dx), dx*dx+dy*dy+dz*dz) {
+	for _, placement := range evokerFangLayout(math.Atan2(dz, dx), distSq) {
 		x := p.x + math.Cos(placement.angle)*placement.radius
 		z := p.z + math.Sin(placement.angle)*placement.radius
 		y := ty
+		if !finiteFloat(x) || !finiteFloat(z) || !finiteFloat(y) {
+			continue
+		}
 		if w != nil {
-			if ground, ok := w.GroundYLoaded(int(math.Floor(x)), int(math.Floor(z))); ok {
+			if ground, ok := w.GroundYLoaded(int(math.Floor(x)), int(math.Floor(z))); ok && finiteFloat(ground) {
 				y = ground
 			}
 		}
@@ -190,6 +207,10 @@ func (s *Server) spawnEvokerFangPattern(p pendingEvokerFang) {
 		if s.evokerFangs == nil {
 			s.evokerFangs = make(map[int32]*evokerFang)
 		}
+		if len(s.evokerFangs) >= maxActiveEvokerFangs {
+			s.entityMu.Unlock()
+			return
+		}
 		s.evokerFangs[fang.ID] = fang
 		s.entityMu.Unlock()
 		s.broadcastToNearby(p.dim, packet, x, z, s.playerSnapshot())
@@ -206,6 +227,15 @@ func (s *Server) tickEvokerFangs(players []*session) {
 	var removed []*evokerFang
 	s.entityMu.Lock()
 	for id, fang := range s.evokerFangs {
+		if fang == nil {
+			delete(s.evokerFangs, id)
+			continue
+		}
+		if !finiteFloat(fang.X) || !finiteFloat(fang.Y) || !finiteFloat(fang.Z) {
+			removed = append(removed, fang)
+			delete(s.evokerFangs, id)
+			continue
+		}
 		fang.Warmup--
 		if fang.Warmup >= 0 {
 			continue

@@ -111,9 +111,16 @@ func vineStateWithMask(mask uint16) (uint16, bool) {
 // vinePlacementMask 返回 (x,y,z) 上一格新藤蔓可依附的全部面：每个面都要求
 // 对应方向的方块能支撑藤蔓（见 vineSupport）。
 func vinePlacementMask(w *world.World, x, y, z int) uint16 {
+	if w == nil {
+		return 0
+	}
 	var mask uint16
 	for _, face := range vinePlacementFaces {
-		if vineSupport(w.BlockAtNoLoad(x+face.dx, y+face.dy, z+face.dz)) {
+		ny := y + face.dy
+		if _, ok := world.SectionIndex(ny); !ok {
+			continue
+		}
+		if vineSupport(w.BlockAtNoLoad(x+face.dx, ny, z+face.dz)) {
 			mask |= face.bit
 		}
 	}
@@ -164,10 +171,13 @@ func (s *Server) tickVineAt(w *world.World, key containerKey, state uint16) {
 
 // spreadVineHorizontal 处理 VineBlock.randomTick 的一个水平方向。
 func (s *Server) spreadVineHorizontal(w *world.World, key containerKey, mask uint16, dir vineHorizontalDirection) {
-	if mask&dir.bit != 0 {
+	if w == nil || mask&dir.bit != 0 {
 		return // 该面已经存在，原版不会在同一方向重复扩散。
 	}
 	tx, ty, tz := key.x+dir.dx, key.y, key.z+dir.dz
+	if _, ok := world.SectionIndex(ty); !ok {
+		return
+	}
 	target := w.BlockAtNoLoad(tx, ty, tz)
 	if target != world.AirBlock {
 		if !vineSupport(target) {
@@ -208,7 +218,7 @@ func (s *Server) spreadVineHorizontal(w *world.World, key containerKey, mask uin
 		}
 	}
 	// 原版兜底：5% 概率在目标格长出贴在顶面的藤蔓。
-	if s.nextInt(100) < 5 && vineSupport(w.BlockAtNoLoad(tx, ty+1, tz)) {
+	if _, ok := world.SectionIndex(ty + 1); ok && s.nextInt(100) < 5 && vineSupport(w.BlockAtNoLoad(tx, ty+1, tz)) {
 		s.placeVine(w, key.dim, tx, ty, tz, vineFaceUp)
 	}
 }

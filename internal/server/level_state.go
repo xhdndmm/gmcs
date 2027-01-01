@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -17,6 +18,35 @@ import (
 	"gmcs/internal/config"
 	"gmcs/internal/world"
 )
+
+const maxLevelStateFileBytes = 16 << 20
+
+// readRegularFileLimited refuses symlinks/non-regular files and caps reads to maxBytes.
+func readRegularFileLimited(path string, maxBytes int64) ([]byte, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("拒绝读取非常规文件或符号链接：%s", path)
+	}
+	if info.Size() > maxBytes {
+		return nil, fmt.Errorf("文件过大（%d > %d 字节）：%s", info.Size(), maxBytes, path)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("文件过大（超过 %d 字节）：%s", maxBytes, path)
+	}
+	return data, nil
+}
 
 // 主世界级别状态持久化（gmcs 自定义 level.json，不是原版 level.dat）。
 //
@@ -118,7 +148,7 @@ func handleWorldSeedChange(worldDir string, seed int64, policy string) (bool, er
 	var sourceLabel string
 	var state levelState
 
-	content, err := os.ReadFile(path)
+	content, err := readRegularFileLimited(path, maxLevelStateFileBytes)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			seedInDat, ok, readErr := readVanillaWorldSeed(worldDir)
@@ -206,7 +236,7 @@ func writeLevelStateSeed(path string, state levelState) error {
 // 文件损坏时返回错误，由调用方记录日志后继续运行。
 func (s *Server) loadLevelState() error {
 	path := filepath.Join(s.config.WorldDir, levelFileName)
-	content, err := os.ReadFile(path)
+	content, err := readRegularFileLimited(path, maxLevelStateFileBytes)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			// 兼容原版存档：没有 level.json 时尝试读取同目录的 level.dat。
@@ -262,9 +292,9 @@ func (s *Server) loadLevelState() error {
 	if state.DifficultyLocked != nil && !s.config.DifficultyLocked {
 		s.difficultyLockFlag.Store(*state.DifficultyLocked)
 	}
-	hasBorderSize := state.BorderSize != nil && *state.BorderSize >= 0
-	hasBorderDmg := state.BorderDamageAmount != nil && *state.BorderDamageAmount >= 0
-	hasBorderBuf := state.BorderDamageBuffer != nil && *state.BorderDamageBuffer >= 0
+	hasBorderSize := state.BorderSize != nil && finiteFloat(*state.BorderSize) && *state.BorderSize >= 0
+	hasBorderDmg := state.BorderDamageAmount != nil && finiteFloat(*state.BorderDamageAmount) && *state.BorderDamageAmount >= 0
+	hasBorderBuf := state.BorderDamageBuffer != nil && finiteFloat(*state.BorderDamageBuffer) && *state.BorderDamageBuffer >= 0
 	hasBorderWarnBlocks := state.BorderWarnBlocks != nil && *state.BorderWarnBlocks >= 0
 	hasBorderWarnTime := state.BorderWarnTime != nil && *state.BorderWarnTime >= 0
 	if hasBorderSize || hasBorderDmg || hasBorderBuf || hasBorderWarnBlocks || hasBorderWarnTime {
@@ -370,10 +400,28 @@ func (s *Server) saveLevelState() error {
 	borderWarnBlocks, borderWarnTime := s.borderWarningBlocks, s.borderWarningTime
 	s.borderMu.RUnlock()
 	borderSize := borderHalf * 2
+	if !finiteFloat(borderX) {
+		borderX = 0
+	}
+	if !finiteFloat(borderZ) {
+		borderZ = 0
+	}
+	if !finiteFloat(borderSize) || borderSize < 0 {
+		borderSize = 0
+	}
+	if !finiteFloat(borderAmount) || borderAmount < 0 {
+		borderAmount = 0
+	}
+	if !finiteFloat(borderBuffer) || borderBuffer < 0 {
+		borderBuffer = 0
+	}
 	s.spawnMu.Lock()
 	s.worldMu.Lock()
 	spawns := make([]levelSpawn, 0, len(s.spawns))
 	for dim, point := range s.spawns {
+		if !finiteFloat(point.x) || !finiteFloat(point.y) || !finiteFloat(point.z) {
+			continue
+		}
 		spawns = append(spawns, levelSpawn{Dimension: dim.Name(), X: point.x, Y: point.y, Z: point.z})
 	}
 	s.worldMu.Unlock()
@@ -428,13 +476,8 @@ func (s *Server) saveLevelState() error {
 	path := filepath.Join(s.config.WorldDir, levelFileName)
 	levelSaveMu.Lock()
 	defer levelSaveMu.Unlock()
-	temp := path + ".tmp"
-	if err := os.WriteFile(temp, content, 0o644); err != nil {
-		return fmt.Errorf("写入 %s：%w", temp, err)
-	}
-	if err := os.Rename(temp, path); err != nil {
-		_ = os.Remove(temp)
-		return fmt.Errorf("重命名 %s：%w", path, err)
+	if err := writeAtomicFile(path, content, 0o644); err != nil {
+		return fmt.Errorf("写入 %s：%w", path, err)
 	}
 	return s.mirrorVanillaLevelDat(state)
 }

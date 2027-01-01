@@ -7,6 +7,7 @@ package server
 import (
 	"math"
 
+	"gmcs/internal/config"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
@@ -98,6 +99,12 @@ func (s *Server) tickPatrols(players []*session) {
 	}
 	dim := player.dimensionID()
 	px, _, pz, _, _ := player.playerPosition()
+	if !finiteFloat(px) || !finiteFloat(pz) {
+		return
+	}
+	if s.countMobsForSpawn(dim).total >= s.config.MaxMobs {
+		return
+	}
 	x, y, z, ok := s.patrolSpawnPosition(dim, px, pz)
 	if !ok || s.patrolAreaBlocked(dim, x, z) {
 		return
@@ -154,7 +161,8 @@ func (s *Server) tickPatrols(players []*session) {
 func (s *Server) patrolTargetPlayer(players []*session) *session {
 	eligible := make([]*session, 0, len(players))
 	for _, player := range players {
-		if player != nil && player.isJoined() && !player.isDead() {
+		if player != nil && player.isJoined() && !player.isDead() &&
+			player.gameModeID() != uint8(config.GameModeSpectator) {
 			eligible = append(eligible, player)
 		}
 	}
@@ -267,6 +275,10 @@ func (s *Server) prunePatrols() {
 	// 持有 entityMu 再获取 patrolMu 的路径。
 	s.entityMu.Lock()
 	for id, patrol := range s.patrols {
+		if patrol == nil {
+			delete(s.patrols, id)
+			continue
+		}
 		alive := false
 		for mobID := range patrol.MobIDs {
 			if m := s.mobs[mobID]; m != nil && !m.Dead {

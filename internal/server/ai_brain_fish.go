@@ -278,12 +278,18 @@ func sensePufferfish(ctx *aiContext) {
 	bestSq := math.MaxFloat64
 	for i := range ctx.targets {
 		t := &ctx.targets[i]
-		if t.player == nil || t.player.isDead() || t.player.dimensionID() != m.Dim ||
+		if t.player == nil || !t.player.isJoined() || t.player.isDead() || t.player.dimensionID() != m.Dim ||
 			t.player.gameModeID() == uint8(config.GameModeSpectator) {
+			continue
+		}
+		if !finiteFloat(t.x) || !finiteFloat(t.z) || !finiteFloat(m.X) || !finiteFloat(m.Z) {
 			continue
 		}
 		dx, dz := t.x-m.X, t.z-m.Z
 		distSq := dx*dx + dz*dz
+		if !finiteFloat(distSq) {
+			continue
+		}
 		if distSq < bestSq {
 			bestSq = distSq
 			nearest = t.player

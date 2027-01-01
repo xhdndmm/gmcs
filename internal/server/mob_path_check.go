@@ -235,6 +235,9 @@ type mobPathCheck struct {
 }
 
 func (c *mobPathCheck) Passable(x, y, z int) bool {
+	if c == nil || c.s == nil || c.w == nil {
+		return false
+	}
 	switch c.mode {
 	case mobPathModeGround3D:
 		return c.s.mobGround3DPassable(c.w, c.kind, x, y, z)

@@ -19,6 +19,10 @@ const (
 	ComponentCanBreak        = 15
 	ComponentBlockEntityData = 58
 	ComponentBlockState      = 74
+
+	maxAdventureStringLen  = 256
+	maxAdventureNBTDepth   = 32
+	maxAdventureNBTEntries = 256
 )
 
 // propertyMatcher 对应原版 StatePropertiesPredicate 的单个属性匹配：
@@ -66,7 +70,7 @@ func parseHolderSet(payload []byte, offset int) (blocks map[string]bool, tags ma
 	}
 	if countPlus == 0 {
 		tag, off2, err := readString(payload, off)
-		if err != nil {
+		if err != nil || len(tag) > maxAdventureStringLen {
 			return nil, nil, false, 0, false
 		}
 		return nil, map[string]bool{tag: true}, false, off2, true
@@ -110,7 +114,7 @@ func parseStateProperties(payload []byte, offset int) (map[string]propertyMatche
 	props := make(map[string]propertyMatcher, count)
 	for i := int32(0); i < count; i++ {
 		name, off2, err := readString(payload, off)
-		if err != nil {
+		if err != nil || len(name) > maxAdventureStringLen {
 			return nil, 0, false
 		}
 		if off2 >= len(payload) {
@@ -123,7 +127,7 @@ func parseStateProperties(payload []byte, offset int) (map[string]propertyMatche
 		switch mode {
 		case 1: // Either.left：精确字符串
 			value, next, err := readString(payload, off)
-			if err != nil {
+			if err != nil || len(value) > maxAdventureStringLen {
 				return nil, 0, false
 			}
 			m.exact = value
@@ -137,7 +141,7 @@ func parseStateProperties(payload []byte, offset int) (map[string]propertyMatche
 			if payload[off] != 0 {
 				off++
 				value, next, err := readString(payload, off)
-				if err != nil {
+				if err != nil || len(value) > maxAdventureStringLen {
 					return nil, 0, false
 				}
 				m.min = value
@@ -151,7 +155,7 @@ func parseStateProperties(payload []byte, offset int) (map[string]propertyMatche
 			if payload[off] != 0 {
 				off++
 				value, next, err := readString(payload, off)
-				if err != nil {
+				if err != nil || len(value) > maxAdventureStringLen {
 					return nil, 0, false
 				}
 				m.max = value
@@ -238,7 +242,7 @@ func parseAdventurePredicates(payload []byte) ([]adventurePredicate, bool) {
 			if err != nil {
 				// 非 NBT 编码的精确组件按长度前缀字节回退读取；失败则拒绝。
 				byteLen, lenOff, lenErr := readVarInt(payload, off)
-				if lenErr != nil || byteLen < 0 || lenOff+int(byteLen) > len(payload) {
+				if lenErr != nil || byteLen < 0 || int(byteLen) > len(payload)-lenOff {
 					return nil, false
 				}
 				pred.exactComponents = append(pred.exactComponents, adventureExactComponent{
@@ -411,12 +415,18 @@ func parseNetworkNBTFlat(raw []byte) map[string]string {
 	if len(raw) < 2 || raw[0] != 0x0A {
 		return out
 	}
-	parseNBTCompoundBody(raw, 1, "", out)
+	parseNBTCompoundBody(raw, 1, "", out, 0)
 	return out
 }
 
-func parseNBTCompoundBody(raw []byte, off int, prefix string, out map[string]string) int {
+func parseNBTCompoundBody(raw []byte, off int, prefix string, out map[string]string, depth int) int {
+	if depth > maxAdventureNBTDepth {
+		return len(raw)
+	}
 	for off < len(raw) {
+		if len(out) >= maxAdventureNBTEntries {
+			return len(raw)
+		}
 		tag := raw[off]
 		off++
 		if tag == 0x00 {
@@ -427,7 +437,7 @@ func parseNBTCompoundBody(raw []byte, off int, prefix string, out map[string]str
 		}
 		nameLen := int(binary.BigEndian.Uint16(raw[off : off+2]))
 		off += 2
-		if off+nameLen > len(raw) {
+		if nameLen > maxAdventureStringLen || off+nameLen > len(raw) {
 			return len(raw)
 		}
 		name := string(raw[off : off+nameLen])
@@ -467,13 +477,13 @@ func parseNBTCompoundBody(raw []byte, off int, prefix string, out map[string]str
 			}
 			sLen := int(binary.BigEndian.Uint16(raw[off : off+2]))
 			off += 2
-			if off+sLen > len(raw) {
+			if sLen > maxAdventureStringLen || off+sLen > len(raw) {
 				return len(raw)
 			}
 			out[fullKey] = string(raw[off : off+sLen])
 			off += sLen
 		case 10: // Nested Compound
-			off = parseNBTCompoundBody(raw, off, fullKey, out)
+			off = parseNBTCompoundBody(raw, off, fullKey, out, depth+1)
 		default:
 			// 其他标签安全跳过
 			return len(raw)
@@ -535,11 +545,11 @@ func parseBlockStatePropertiesPayload(payload []byte) (map[string]string, bool) 
 	props := make(map[string]string, count)
 	for i := int32(0); i < count; i++ {
 		key, next, err := readString(payload, off)
-		if err != nil || key == "" {
+		if err != nil || key == "" || len(key) > maxAdventureStringLen {
 			return nil, false
 		}
 		value, next2, err := readString(payload, next)
-		if err != nil {
+		if err != nil || len(value) > maxAdventureStringLen {
 			return nil, false
 		}
 		props[key] = value

@@ -172,6 +172,9 @@ func (s *Server) MetricsSnapshot() MetricsSnapshot {
 	}
 	s.worldMu.RLock()
 	for _, gameWorld := range s.worlds {
+		if gameWorld == nil {
+			continue
+		}
 		snapshot.PendingChunks += gameWorld.PendingCount()
 		snapshot.LoadedChunks += gameWorld.ChunkCount()
 		stats := gameWorld.Stats()
@@ -239,12 +242,12 @@ func (s *Server) MetricsSnapshot() MetricsSnapshot {
 
 // ringPercentiles 返回环形原子样本最近窗口的 P50/P95/P99（纳秒）。
 func ringPercentiles(samples *[tickDurationSamples]atomic.Int64, total uint64) (p50, p95, p99 int64) {
-	if total == 0 {
+	if samples == nil || total == 0 {
 		return 0, 0, 0
 	}
-	count := int(total)
-	if count > tickDurationSamples {
-		count = tickDurationSamples
+	count := tickDurationSamples
+	if total < tickDurationSamples {
+		count = int(total)
 	}
 	values := make([]int64, 0, count)
 	for i := 0; i < count; i++ {
@@ -296,6 +299,9 @@ func (m *serverMetrics) observeCompression(nanos, inputBytes, outputBytes int64)
 
 // observeChunkFill 记录一次“进入世界铺满中心窗口”的耗时样本（纳秒）。
 func (m *serverMetrics) observeChunkFill(nanos int64) {
+	if nanos < 0 {
+		nanos = 0
+	}
 	m.chunkFillSamples.Add(1)
 	m.chunkFillLastNanos.Store(nanos)
 	raiseAtomicMax(&m.chunkFillMaxNanos, nanos)
@@ -303,6 +309,9 @@ func (m *serverMetrics) observeChunkFill(nanos int64) {
 
 // observeChunkStreamCatchUp 记录一次“中心变化后补满窗口”的耗时样本（纳秒）。
 func (m *serverMetrics) observeChunkStreamCatchUp(nanos int64) {
+	if nanos < 0 {
+		nanos = 0
+	}
 	m.chunkStreamCatchUpSamples.Add(1)
 	m.chunkStreamCatchUpLastNanos.Store(nanos)
 	raiseAtomicMax(&m.chunkStreamCatchUpMaxNanos, nanos)
@@ -310,6 +319,9 @@ func (m *serverMetrics) observeChunkStreamCatchUp(nanos int64) {
 
 // observeChunkStreamHoles 记录一次中心变化时的窗口空洞数与历史最大值。
 func (m *serverMetrics) observeChunkStreamHoles(holes int) {
+	if holes < 0 {
+		holes = 0
+	}
 	value := int64(holes)
 	m.chunkStreamHolesLast.Store(value)
 	raiseAtomicMax(&m.chunkStreamHolesMax, value)
@@ -317,6 +329,9 @@ func (m *serverMetrics) observeChunkStreamHoles(holes int) {
 
 // observeChunkStreamQueue 记录一次中心变化后的待发送队列长度与历史最大值。
 func (m *serverMetrics) observeChunkStreamQueue(length int) {
+	if length < 0 {
+		length = 0
+	}
 	value := int64(length)
 	m.chunkStreamQueueLast.Store(value)
 	raiseAtomicMax(&m.chunkStreamQueueMax, value)

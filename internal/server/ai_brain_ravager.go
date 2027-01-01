@@ -158,10 +158,13 @@ func ravagerIdleTick(ctx *aiContext) {
 // ravagerBreakLeaves 对应原版 Ravager.aiStep：mobGriefing 开启时，破坏
 // 劫掠兽碰撞盒水平外扩 0.2 格范围内的 #minecraft:leaves 方块并广播破坏事件。
 func ravagerBreakLeaves(ctx *aiContext) {
-	if ctx == nil || ctx.w == nil || ctx.m == nil || ctx.m.Dead || !ctx.s.rules.mobGriefing.Load() {
+	if ctx == nil || ctx.s == nil || ctx.w == nil || ctx.m == nil || ctx.m.Dead || !ctx.s.rules.mobGriefing.Load() {
 		return
 	}
 	m := ctx.m
+	if !finiteFloat(m.X) || !finiteFloat(m.Y) || !finiteFloat(m.Z) {
+		return
+	}
 	// 原版 Ravager 碰撞盒 1.95×2.2，水平 inflate(0.2) 后半宽 1.175。
 	minX := int(math.Floor(m.X - 1.175))
 	maxX := int(math.Floor(m.X + 1.175))
@@ -169,6 +172,9 @@ func ravagerBreakLeaves(ctx *aiContext) {
 	maxY := int(math.Floor(m.Y + 2.2))
 	minZ := int(math.Floor(m.Z - 1.175))
 	maxZ := int(math.Floor(m.Z + 1.175))
+	if maxX < minX || maxZ < minZ || maxX-minX > 4 || maxZ-minZ > 4 {
+		return
+	}
 	var packets [][]byte
 	for x := minX; x <= maxX; x++ {
 		for y := minY; y <= maxY; y++ {
@@ -258,7 +264,7 @@ func ravagerChargeTick(ctx *aiContext) bool {
 // 50% 进入 40 tick 眩晕（随后 20 tick 咆哮状态），否则对格挡者施加强击退。
 // 调用方不得持有 entityMu（performMobAttack 在锁外结算）。
 func (s *Server) ravagerBlockedByItem(m *mob, player *session, x, y, z float64) {
-	if m == nil || m.Kind != mobRavager || m.Dead {
+	if s == nil || m == nil || m.Kind != mobRavager || m.Dead {
 		return
 	}
 	var (
@@ -272,13 +278,23 @@ func (s *Server) ravagerBlockedByItem(m *mob, player *session, x, y, z float64) 
 		m.ravagerState().AttackTick = ravagerAttackDurationTicks
 		if s.nextRandomFloat24() < 0.5 {
 			m.ravagerState().StunTick = ravagerStunDurationTicks
-		} else if player != nil {
+		} else if player != nil && finiteFloat(x) && finiteFloat(z) {
 			px, _, pz, _, _ := player.playerPosition()
-			dx, dz := px-x, pz-z
-			d2 := math.Max(dx*dx+dz*dz, 0.001)
-			knock = true
-			knockVX, knockVZ = dx/d2*ravagerRoarKnockback, dz/d2*ravagerRoarKnockback
-			playerID = player.entityID
+			if finiteFloat(px) && finiteFloat(pz) {
+				dx, dz := px-x, pz-z
+				d2 := dx*dx + dz*dz
+				if finiteFloat(d2) {
+					if d2 < 0.001 {
+						d2 = 0.001
+					}
+					vx, vz := dx/d2*ravagerRoarKnockback, dz/d2*ravagerRoarKnockback
+					if finiteFloat(vx) && finiteFloat(vz) {
+						knock = true
+						knockVX, knockVZ = vx, vz
+						playerID = player.entityID
+					}
+				}
+			}
 		}
 	}
 	s.entityMu.Unlock()

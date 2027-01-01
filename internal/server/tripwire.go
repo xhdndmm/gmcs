@@ -80,6 +80,12 @@ func tripwireBox(x, y, z int) world.Box {
 // 若方块在交叉点同时属于两条有效线路，会合并两条线路的方块与钩子；
 // 任一条有效线路即可通电。没有完整钩子对时返回 nil。
 func (s *Server) tripwireLineAt(w *world.World, pos [3]int) *tripwireLine {
+	if w == nil {
+		return nil
+	}
+	if _, ok := world.SectionIndex(pos[1]); !ok {
+		return nil
+	}
 	state := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
 	name, props, ok := registry.StateProps(state)
 	if !ok || name != tripwireName {
@@ -194,6 +200,9 @@ func (s *Server) tripwireHookFacing(w *world.World, pos [3]int, facing string) (
 
 // updateTripwireAt 重算一条线路的通电状态；由实体进入与计划刻调用。
 func (s *Server) updateTripwireAt(w *world.World, dim world.Dimension, pos [3]int) {
+	if w == nil {
+		return
+	}
 	line := s.tripwireLineAt(w, pos)
 	if line == nil {
 		return
@@ -213,6 +222,9 @@ func (s *Server) updateTripwireAt(w *world.World, dim world.Dimension, pos [3]in
 
 // applyTripwirePower 把通电状态写入线路上所有绊线与钩子（仅变化时写方块）。
 func (s *Server) applyTripwirePower(w *world.World, dim world.Dimension, line *tripwireLine, powered bool) {
+	if w == nil || line == nil {
+		return
+	}
 	value := boolString(powered)
 	for _, cell := range line.wires {
 		state := w.BlockAtNoLoad(cell[0], cell[1], cell[2])
@@ -244,6 +256,9 @@ func (s *Server) applyTripwirePower(w *world.World, dim world.Dimension, line *t
 // 绊线只连接绊线或朝向本格的钩子；钩子在相邻绊线存在时标记 attached。
 func (s *Server) updateTripwireConnections(w *world.World, dim world.Dimension, pos [3]int) {
 	if w == nil {
+		return
+	}
+	if _, ok := world.SectionIndex(pos[1]); !ok {
 		return
 	}
 	curState := w.BlockAtNoLoad(pos[0], pos[1], pos[2])

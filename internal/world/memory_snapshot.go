@@ -131,6 +131,9 @@ func cloneBlockEntities(src map[int]BlockEntity) map[int]BlockEntity {
 }
 
 func snapshotChunk(c *Chunk) *chunkSnapshot {
+	if c == nil {
+		return nil
+	}
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	snap := &chunkSnapshot{
@@ -149,6 +152,9 @@ func snapshotChunk(c *Chunk) *chunkSnapshot {
 }
 
 func restoreChunkFromSnapshot(c *Chunk, snap *chunkSnapshot) bool {
+	if c == nil || snap == nil {
+		return false
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.revision == snap.revision {
@@ -171,6 +177,9 @@ func restoreChunkFromSnapshot(c *Chunk, snap *chunkSnapshot) bool {
 
 // CaptureMemorySnapshot 捕获当前世界所有已加载区块的紧凑内存快照（不触碰磁盘）。
 func (w *World) CaptureMemorySnapshot() *WorldMemorySnapshot {
+	if w == nil {
+		return nil
+	}
 	w.mu.RLock()
 	snap := &WorldMemorySnapshot{
 		Dimension: w.dimension,
@@ -189,6 +198,9 @@ func (w *World) CaptureMemorySnapshot() *WorldMemorySnapshot {
 // 仅重建 revision 发生变化的区块与缺失区块，未改动的区块 O(1) 原地复用。
 // 返回实际恢复的区块数量。
 func (w *World) RestoreMemorySnapshot(snap *WorldMemorySnapshot) (int, error) {
+	if w == nil {
+		return 0, fmt.Errorf("世界实例不能为空")
+	}
 	if snap == nil {
 		return 0, fmt.Errorf("内存快照不能为空")
 	}
@@ -201,7 +213,7 @@ func (w *World) RestoreMemorySnapshot(snap *WorldMemorySnapshot) (int, error) {
 	restored := 0
 	// 移除快照之后新加载的区块，保持加载集合一致
 	for pos := range w.chunks {
-		if _, ok := snap.Chunks[pos]; !ok {
+		if cs, ok := snap.Chunks[pos]; !ok || cs == nil {
 			delete(w.chunks, pos)
 			delete(w.dirty, pos)
 			restored++
@@ -209,6 +221,9 @@ func (w *World) RestoreMemorySnapshot(snap *WorldMemorySnapshot) (int, error) {
 	}
 	// 恢复已修改或缺失的快照区块
 	for pos, cs := range snap.Chunks {
+		if cs == nil {
+			continue
+		}
 		existing := w.chunks[pos]
 		if existing != nil {
 			if restoreChunkFromSnapshot(existing, cs) {
@@ -229,6 +244,9 @@ func (w *World) RestoreMemorySnapshot(snap *WorldMemorySnapshot) (int, error) {
 
 // LoadedChunkPositions 返回当前内存中所有已加载区块的坐标列表（用于可观测性与热力图）。
 func (w *World) LoadedChunkPositions() []ChunkPos {
+	if w == nil {
+		return nil
+	}
 	w.mu.RLock()
 	out := make([]ChunkPos, 0, len(w.chunks))
 	for pos := range w.chunks {

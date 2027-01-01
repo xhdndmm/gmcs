@@ -222,6 +222,9 @@ func (s *Server) refreshBarsAt(dim world.Dimension, w *world.World, pos [3]int) 
 	if w == nil || !w.ChunkLoaded(pos[0], pos[2]) {
 		return
 	}
+	if _, ok := world.SectionIndex(pos[1]); !ok {
+		return
+	}
 	state := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
 	if info, ok := copperBarsStateOf(state); ok {
 		link := s.copperBarsLinkAt(w, pos)

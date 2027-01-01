@@ -135,7 +135,7 @@ func blockEntityToNBT(x, y, z int, entity world.BlockEntity) mcnbt.Compound {
 	if len(entity.Items) > 0 {
 		items := make([]any, 0, len(entity.Items))
 		for slot, stack := range entity.Items {
-			if stack.IsEmpty() {
+			if slot < 0 || slot > 127 || stack.IsEmpty() {
 				continue
 			}
 			itemName, ok := registry.ItemName(stack.ItemID)
@@ -158,6 +158,9 @@ func blockEntityToNBT(x, y, z int, entity world.BlockEntity) mcnbt.Compound {
 // queryBlockNBTAt 在已加载区块中查询方块实体 NBT；区块未加载或无方块实体
 // 时返回 nil（不触发磁盘加载或区块生成）。
 func (s *Server) queryBlockNBTAt(dim world.Dimension, x, y, z int) mcnbt.Compound {
+	if _, ok := world.SectionIndex(y); !ok {
+		return nil
+	}
 	w := s.worldFor(dim)
 	if w == nil {
 		return nil

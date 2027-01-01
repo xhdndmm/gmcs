@@ -193,14 +193,16 @@ func ParseProfilePayload(payload []byte) (PlayerProfile, bool) {
 	}
 	profile.Properties = properties
 	// PlayerSkin.Patch：四个 optional<ResourceLocation>；只接受缺省（false）
-	// 或合法字符串，避免损坏负载导致后续解析错位。
+	// 或合法且长度受限的字符串，避免损坏负载导致后续解析错位或内存放大。
+	const maxSkinPatchResourceLen = 256
 	for i := 0; i < 4; i++ {
 		present, ok := readBool()
 		if !ok {
 			return profile, false
 		}
 		if present {
-			if _, ok := readString(); !ok {
+			res, ok := readString()
+			if !ok || len(res) > maxSkinPatchResourceLen {
 				return profile, false
 			}
 		}

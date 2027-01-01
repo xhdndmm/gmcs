@@ -87,6 +87,9 @@ func (s *Server) dropUnsupportedAttachedBlocks(dim world.Dimension, x, y, z int)
 	nBreak := 0
 	for _, off := range neighborOffsets6 {
 		cx, cy, cz := x+off[0], y+off[1], z+off[2]
+		if _, ok := world.SectionIndex(cy); !ok {
+			continue
+		}
 		state := w.BlockAtNoLoad(cx, cy, cz)
 		name := blockNameOfState(state)
 		if name == "" {
@@ -278,8 +281,16 @@ func (s *Server) dropUnsupportedSugarCane(dim world.Dimension, x, y, z int) {
 		{x, y + 1, z - 1},
 		{x, y, z},
 	}
+	seen := make(map[[3]int]bool, len(candidates))
 	for _, pos := range candidates {
 		cx, cy, cz := pos[0], pos[1], pos[2]
+		if seen[pos] {
+			continue
+		}
+		seen[pos] = true
+		if _, ok := world.SectionIndex(cy); !ok {
+			continue
+		}
 		state := w.BlockAtNoLoad(cx, cy, cz)
 		if blockNameOfState(state) != "minecraft:sugar_cane" {
 			continue
@@ -341,6 +352,9 @@ func (s *Server) updateVinesAround(dim world.Dimension, x, y, z int) {
 	}
 	for _, off := range neighborOffsets6 {
 		cx, cy, cz := x+off[0], y+off[1], z+off[2]
+		if _, ok := world.SectionIndex(cy); !ok {
+			continue
+		}
 		state := w.BlockAtNoLoad(cx, cy, cz)
 		if blockNameOfState(state) != "minecraft:vine" {
 			continue
