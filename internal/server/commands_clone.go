@@ -6,6 +6,7 @@ package server
 
 import (
 	"fmt"
+	"math"
 	"strings"
 
 	"gmcs/internal/protocol"
@@ -94,7 +95,6 @@ func (s *Server) handleCloneCommand(player *session, source commandSource, argum
 	if z1 > z2 {
 		z1, z2 = z2, z1
 	}
-	sizeX, sizeY, sizeZ := x2-x1+1, y2-y1+1, z2-z1+1
 	// 原版要求源区域位于世界高度内；越界坐标不能被当成空气静默复制。
 	if _, ok := world.SectionIndex(y1); !ok {
 		player.tryWrite(protocol.EncodeSystemChat("源区域 Y 超出世界范围"))
@@ -104,13 +104,22 @@ func (s *Server) handleCloneCommand(player *session, source commandSource, argum
 		player.tryWrite(protocol.EncodeSystemChat("源区域 Y 超出世界范围"))
 		return
 	}
-	if sizeX > fillMaxVolume || sizeY > fillMaxVolume || sizeZ > fillMaxVolume {
+	// 无符号差值避免 x2-x1+1 在极值坐标下发生 int64 溢出回绕。
+	spanX := uint64(x2) - uint64(x1)
+	spanY := uint64(y2) - uint64(y1)
+	spanZ := uint64(z2) - uint64(z1)
+	if spanX >= uint64(fillMaxVolume) || spanY >= uint64(fillMaxVolume) || spanZ >= uint64(fillMaxVolume) {
 		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("区域方块数超出上限 %d", fillMaxVolume)))
 		return
 	}
+	sizeX, sizeY, sizeZ := int(spanX)+1, int(spanY)+1, int(spanZ)+1
 	volume := int64(sizeX) * int64(sizeY) * int64(sizeZ)
 	if volume <= 0 || volume > fillMaxVolume {
 		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("区域方块数 %d 超出上限 %d", volume, fillMaxVolume)))
+		return
+	}
+	if dx > math.MaxInt-(sizeX-1) || dz > math.MaxInt-(sizeZ-1) {
+		player.tryWrite(protocol.EncodeSystemChat("目标坐标超出整数范围"))
 		return
 	}
 	if _, ok := world.SectionIndex(dy); !ok {

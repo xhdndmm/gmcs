@@ -14,7 +14,11 @@ import (
 	"gmcs/internal/protocol"
 )
 
-const randomCommandUsage = "用法：/random <value|roll> <范围> [序列] | /random reset <序列|*> [种子] [includeWorldSeed] [includeSequenceId]"
+const (
+	randomCommandUsage     = "用法：/random <value|roll> <范围> [序列] | /random reset <序列|*> [种子] [includeWorldSeed] [includeSequenceId]"
+	maxRandomSequences     = 256
+	maxRandomSequenceIDLen = 128
+)
 
 // randomSequenceState 保存一个命名随机序列的确定性 PRNG 状态（SplitMix64 步进）。
 type randomSequenceState struct {
@@ -48,7 +52,10 @@ func (r *randomSequenceState) nextUint64() uint64 {
 }
 
 func (s *Server) nextRandomForSequence(seqID string) uint64 {
-	if seqID == "" {
+	if s == nil {
+		return 0
+	}
+	if seqID == "" || len(seqID) > maxRandomSequenceIDLen {
 		return s.nextRandom()
 	}
 	s.randomSeqMu.Lock()
@@ -58,6 +65,9 @@ func (s *Server) nextRandomForSequence(seqID string) uint64 {
 	}
 	seq, ok := s.randomSeqs[seqID]
 	if !ok {
+		if len(s.randomSeqs) >= maxRandomSequences {
+			return s.nextRandom()
+		}
 		includeWorld := !s.randomSeqCustomDefaults || s.randomSeqIncludeWorldSeed
 		includeID := !s.randomSeqCustomDefaults || s.randomSeqIncludeSeqID
 		seq = newRandomSequenceState(s.config.WorldSeed, s.randomSeqSalt, seqID, includeWorld, includeID)
@@ -88,6 +98,9 @@ func parseRandomRange(token string) (int64, int64, bool) {
 // handleRandomCommand 实现 /random value|roll|reset，支持原版命名随机序列与 min..max 语法，
 // 同时兼容 gmcs 旧版 /random value <min> <max> 与 /random roll <max>。
 func (s *Server) handleRandomCommand(player *session, argument string) commandResult {
+	if s == nil || player == nil {
+		return commandFailure()
+	}
 	fields := strings.Fields(argument)
 	if len(fields) < 2 {
 		player.tryWrite(protocol.EncodeSystemChat(randomCommandUsage))
@@ -106,6 +119,9 @@ func (s *Server) handleRandomCommand(player *session, argument string) commandRe
 }
 
 func (s *Server) handleRandomDraw(player *session, broadcast bool, args []string) commandResult {
+	if s == nil || player == nil {
+		return commandFailure()
+	}
 	var minVal, maxVal int64
 	var seqRaw string
 
@@ -158,15 +174,22 @@ func (s *Server) handleRandomDraw(player *session, broadcast bool, args []string
 	seqID := ""
 	if seqRaw != "" {
 		normalized, ok := normalizeStopwatchID(seqRaw)
-		if !ok {
+		if !ok || len(normalized) > maxRandomSequenceIDLen {
 			player.tryWrite(protocol.EncodeSystemChat("无效的随机序列 ID：" + seqRaw))
 			return commandFailure()
 		}
 		seqID = normalized
 	}
 
-	span := uint64(maxVal-minVal) + 1
-	value := minVal + int64(s.nextRandomForSequence(seqID)%span)
+	rnd := s.nextRandomForSequence(seqID)
+	span := uint64(maxVal) - uint64(minVal) + 1
+	var offset uint64
+	if span == 0 {
+		offset = rnd
+	} else {
+		offset = rnd % span
+	}
+	value := minVal + int64(offset)
 	msg := fmt.Sprintf("随机结果：%d", value)
 	if broadcast {
 		pkt := protocol.EncodeSystemChat(fmt.Sprintf("%s 掷出了 %d（范围 %d–%d）", player.name, value, minVal, maxVal))
@@ -184,6 +207,9 @@ func (s *Server) handleRandomDraw(player *session, broadcast bool, args []string
 }
 
 func (s *Server) handleRandomReset(player *session, args []string) commandResult {
+	if s == nil || player == nil {
+		return commandFailure()
+	}
 	if len(args) < 1 || len(args) > 4 {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/random reset <序列|*> [种子] [includeWorldSeed] [includeSequenceId]"))
 		return commandFailure()
@@ -233,9 +259,14 @@ func (s *Server) handleRandomReset(player *session, args []string) commandResult
 		return commandSuccess(count)
 	}
 	seqID, ok := normalizeStopwatchID(target)
-	if !ok {
+	if !ok || len(seqID) > maxRandomSequenceIDLen {
 		s.randomSeqMu.Unlock()
 		player.tryWrite(protocol.EncodeSystemChat("无效的随机序列 ID：" + target))
+		return commandFailure()
+	}
+	if _, exists := s.randomSeqs[seqID]; !exists && len(s.randomSeqs) >= maxRandomSequences {
+		s.randomSeqMu.Unlock()
+		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("随机序列数量已达上限（%d）", maxRandomSequences)))
 		return commandFailure()
 	}
 	s.randomSeqs[seqID] = newRandomSequenceState(s.config.WorldSeed, salt, seqID, includeWorldSeed, includeSeqID)

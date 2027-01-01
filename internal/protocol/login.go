@@ -43,6 +43,15 @@ func ParseLoginStart(packet []byte) (LoginStart, error) {
 	if err != nil {
 		return login, fmt.Errorf("read login username: %w", err)
 	}
+	const maxLoginUsernameBytes = 16 * 4
+	if len(name) == 0 || len(name) > maxLoginUsernameBytes {
+		return login, fmt.Errorf("login username length %d out of range", len(name))
+	}
+	for i := 0; i < len(name); i++ {
+		if name[i] < 0x20 || name[i] == 0x7f {
+			return login, fmt.Errorf("login username contains control character")
+		}
+	}
 	if len(packet)-offset != len(login.UUID) {
 		return login, fmt.Errorf("invalid login start UUID length %d", len(packet)-offset)
 	}

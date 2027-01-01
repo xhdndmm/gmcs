@@ -26,7 +26,15 @@ import (
 // give/take 的显式解锁/加锁覆盖写入 players.json（session.recipeOverrides），
 // 重连时在默认全量配方之后重放：take 过的配方下发 Remove，give 过的配方
 // 再显式下发 Add。
+const (
+	maxRecipeOverrides = 4096
+	maxRecipeNameLen   = 128
+)
+
 func (s *Server) handleRecipeCommand(player *session, source commandSource, argument string) {
+	if s == nil || player == nil {
+		return
+	}
 	fields := strings.Fields(argument)
 	if len(fields) != 3 {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/recipe give|take <目标> <配方>"))
@@ -53,12 +61,20 @@ func (s *Server) handleRecipeCommand(player *session, source commandSource, argu
 		return
 	}
 	for _, target := range targets {
+		if target == nil {
+			continue
+		}
 		if action == "give" {
 			entries := make([]protocol.RecipeBookAddItem, 0, len(displayIDs))
 			for _, displayID := range displayIDs {
+				if displayID < 0 || int(displayID) >= len(book.addItems) {
+					continue
+				}
 				entries = append(entries, book.addItems[displayID])
 			}
-			target.tryWrite(protocol.EncodeRecipeBookAdd(entries, false))
+			if len(entries) > 0 {
+				target.tryWrite(protocol.EncodeRecipeBookAdd(entries, false))
+			}
 			if recipeName == "*" {
 				player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已为 %s 解锁全部配方", target.name)))
 			} else {
@@ -105,12 +121,16 @@ func (player *session) setRecipeOverride(name string, unlocked bool) {
 		return
 	}
 	name = strings.ToLower(strings.TrimSpace(name))
-	if name == "" {
+	if name == "" || len(name) > maxRecipeNameLen {
 		return
 	}
 	player.recipeMu.Lock()
 	if player.recipeOverrides == nil {
 		player.recipeOverrides = make(map[string]bool)
+	}
+	if _, exists := player.recipeOverrides[name]; !exists && len(player.recipeOverrides) >= maxRecipeOverrides {
+		player.recipeMu.Unlock()
+		return
 	}
 	player.recipeOverrides[name] = unlocked
 	player.recipeMu.Unlock()
@@ -154,19 +174,28 @@ func storedRecipeOverrides(player *session) []recipeOverrideRecord {
 // restoreRecipeOverrides 把 players.json 的配方覆盖恢复到会话；数据包中已不
 // 存在的配方名被丢弃（与 /recipe 的名字校验一致）。
 func (s *Server) restoreRecipeOverrides(player *session, records []recipeOverrideRecord) {
+	if s == nil || player == nil || len(records) == 0 {
+		return
+	}
 	book := s.currentRecipeBook()
-	if player == nil || book == nil || len(records) == 0 {
+	if book == nil {
 		return
 	}
 	player.recipeMu.Lock()
 	defer player.recipeMu.Unlock()
 	for _, record := range records {
+		if len(record.Name) > maxRecipeNameLen {
+			continue
+		}
 		name, displayIDs := book.lookupRecipe(record.Name)
 		if len(displayIDs) == 0 {
 			continue
 		}
 		if player.recipeOverrides == nil {
 			player.recipeOverrides = make(map[string]bool)
+		}
+		if _, exists := player.recipeOverrides[name]; !exists && len(player.recipeOverrides) >= maxRecipeOverrides {
+			break
 		}
 		player.recipeOverrides[name] = record.Unlocked
 	}
@@ -176,11 +205,17 @@ func (s *Server) restoreRecipeOverrides(player *session, records []recipeOverrid
 // 再显式解锁已 give 的配方（默认 addPacket 已包含全部配方，因此这里只负责
 // 让显式状态在重连后仍然可见）。
 func (s *Server) playerRecipeRestorePackets(player *session) [][]byte {
+	if s == nil || player == nil {
+		return nil
+	}
 	overrides := player.recipeOverrideSnapshot()
-	if s.recipeBook == nil || len(overrides) == 0 {
+	if len(overrides) == 0 {
 		return nil
 	}
 	book := s.currentRecipeBook()
+	if book == nil {
+		return nil
+	}
 	names := make([]string, 0, len(overrides))
 	for name := range overrides {
 		names = append(names, name)

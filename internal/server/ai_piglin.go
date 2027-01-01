@@ -7,6 +7,7 @@ package server
 import (
 	"math"
 
+	"gmcs/internal/config"
 	"gmcs/internal/world"
 )
 
@@ -38,7 +39,8 @@ func piglinHunts(kind mobKind) bool {
 // 开始狩猎时向 8 格内成年猪灵广播同一目标并写入狩猎冷却。
 // 调用方必须持有 entityMu。
 func (s *Server) nearestPiglinHuntPreyLocked(source *mob) *mob {
-	if source == nil || source.Dead || source.Baby || !piglinHunts(source.Kind) || source.Angry {
+	if s == nil || source == nil || source.Dead || source.Baby || !piglinHunts(source.Kind) || source.Angry ||
+		!isFiniteFloat64(source.X) || !isFiniteFloat64(source.Z) {
 		return nil
 	}
 	if source.PiglinHuntTargetID != 0 {
@@ -145,7 +147,7 @@ func (s *Server) nearestPiglinHuntPreyLocked(source *mob) *mob {
 // 并保持 10–30 秒 RIDE_TARGET。这里用追随/贴附近似座位；骑乘中位置随
 // 疣猪兽移动，返回 handled=true 表示本 tick 不再执行普通游荡。
 func (s *Server) tickPiglinBabyRide(w *world.World, m *mob) (handled, moved bool) {
-	if m == nil || m.Kind != mobPiglin || !m.Baby || m.Dead {
+	if s == nil || m == nil || m.Kind != mobPiglin || !m.Baby || m.Dead {
 		return false, false
 	}
 	if m.PiglinRideCooldown > 0 {
@@ -153,7 +155,8 @@ func (s *Server) tickPiglinBabyRide(w *world.World, m *mob) (handled, moved bool
 	}
 	if m.PiglinRideTicks > 0 {
 		hoglin := s.mobs[m.PiglinRideHoglinID]
-		if hoglin == nil || hoglin.Dead || hoglin.Kind != mobHoglin || hoglin.Dim != m.Dim {
+		if hoglin == nil || hoglin.Dead || hoglin.Kind != mobHoglin || hoglin.Dim != m.Dim ||
+			!isFiniteFloat64(hoglin.X) || !isFiniteFloat64(hoglin.Y) || !isFiniteFloat64(hoglin.Z) {
 			m.PiglinRideTicks = 0
 			m.PiglinRideHoglinID = 0
 			return false, false
@@ -171,7 +174,7 @@ func (s *Server) tickPiglinBabyRide(w *world.World, m *mob) (handled, moved bool
 		}
 		return true, changed
 	}
-	if m.PiglinRideCooldown > 0 || w == nil {
+	if m.PiglinRideCooldown > 0 || w == nil || !isFiniteFloat64(m.X) || !isFiniteFloat64(m.Z) {
 		return false, false
 	}
 	idx := s.ensureMobQueryIndexLocked()
@@ -189,6 +192,7 @@ func (s *Server) tickPiglinBabyRide(w *world.World, m *mob) (handled, moved bool
 	bestSq := 8.0 * 8.0
 	for _, candidate := range candidates {
 		if candidate == nil || candidate.Dead || !candidate.Baby || candidate.Dim != m.Dim ||
+			!isFiniteFloat64(candidate.X) || !isFiniteFloat64(candidate.Y) || !isFiniteFloat64(candidate.Z) ||
 			!s.mobQueryStillPresentLocked(candidate) {
 			continue
 		}
@@ -214,14 +218,18 @@ func (s *Server) tickPiglinBabyRide(w *world.World, m *mob) (handled, moved bool
 // 已消费该生物；moved 表示产生了位移。调用方必须持有 entityMu。
 func (s *Server) tickPiglinHunt(w *world.World, m *mob, stats mobStats,
 	targets []mobTargetPlayer, envs *[]mobEnvironment) (handled, moved bool) {
+	if s == nil {
+		return false, false
+	}
 	if m != nil && m.Kind == mobPiglin && m.PiglinHuntCooldown > 0 {
 		m.PiglinHuntCooldown--
 	}
-	if w == nil || m == nil || m.Dead || m.Baby || !piglinHunts(m.Kind) {
+	if w == nil || m == nil || m.Dead || m.Baby || !piglinHunts(m.Kind) ||
+		!isFiniteFloat64(m.X) || !isFiniteFloat64(m.Y) || !isFiniteFloat64(m.Z) {
 		return false, false
 	}
 	prey := s.nearestPiglinHuntPreyLocked(m)
-	if prey == nil {
+	if prey == nil || !isFiniteFloat64(prey.X) || !isFiniteFloat64(prey.Y) || !isFiniteFloat64(prey.Z) {
 		return false, false
 	}
 	preyDistance := math.Hypot(prey.X-m.X, prey.Z-m.Z)
@@ -230,6 +238,8 @@ func (s *Server) tickPiglinHunt(w *world.World, m *mob, stats mobStats,
 	for i := range targets {
 		target := &targets[i]
 		if !target.attackable || target.dim != m.Dim || target.player == nil ||
+			target.player.gameModeID() == uint8(config.GameModeSpectator) ||
+			!isFiniteFloat64(target.x) || !isFiniteFloat64(target.z) ||
 			mobIgnoresPlayer(m, target.player) {
 			continue
 		}
@@ -248,7 +258,9 @@ func (s *Server) tickPiglinHunt(w *world.World, m *mob, stats mobStats,
 			m.Yaw = float32(math.Atan2(-(tx-m.X), tz-m.Z) * 180 / math.Pi)
 			var env mobEnvironment
 			s.damageMobFrom(m, prey, stats.damage, s.mobAttackDamageTypeID, &env)
-			*envs = append(*envs, env)
+			if envs != nil {
+				*envs = append(*envs, env)
+			}
 		}
 		return true, false
 	}
@@ -267,7 +279,8 @@ func piglinRepellentBlock(name string) bool {
 
 // nearestPiglinRepellent 扫描猪灵周围 8×4×8 格内最近的灵魂火系排斥方块。
 func (s *Server) nearestPiglinRepellent(w *world.World, m *mob) (float64, float64, bool) {
-	if w == nil || m == nil {
+	if s == nil || w == nil || m == nil ||
+		!isFiniteFloat64(m.X) || !isFiniteFloat64(m.Y) || !isFiniteFloat64(m.Z) {
 		return 0, 0, false
 	}
 	flags := getAIStateFlags()

@@ -65,16 +65,26 @@ func piglinBarterEntryForRoll(roll int) (piglinBarterEntry, bool) {
 
 // rollPiglinBarter 掷一次以物易物结果。
 func (s *Server) rollPiglinBarter() (item.Stack, bool) {
+	if s == nil {
+		return item.Stack{}, false
+	}
+	const maxPiglinBarterDropCount = 64
 	entry, ok := piglinBarterEntryForRoll(s.nextInt(piglinBarterTotalWeight))
-	if !ok {
+	if !ok || entry.min <= 0 || entry.max < entry.min {
 		return item.Stack{}, false
 	}
 	count := entry.min
 	if entry.max > entry.min {
 		count += s.nextInt(entry.max - entry.min + 1)
 	}
+	if count <= 0 {
+		return item.Stack{}, false
+	}
+	if count > maxPiglinBarterDropCount {
+		count = maxPiglinBarterDropCount
+	}
 	stack, err := item.FromName(entry.name, int32(count))
-	if err != nil {
+	if err != nil || stack.IsEmpty() {
 		return item.Stack{}, false
 	}
 	if entry.potion != "" {

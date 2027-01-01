@@ -47,6 +47,9 @@ func (r commandResult) storeSuccessValue() int {
 // 既有处理函数（结果按成功 1 计），数值型命令（data get、clear、seed、
 // function、execute 等）返回真实数值结果。
 func (s *Server) executeCommandWithResult(executor, player *session, source commandSource, commandLine string) commandResult {
+	if s == nil || executor == nil || player == nil {
+		return commandFailure()
+	}
 	fields, err := splitCommandTokens(commandLine)
 	if err != nil {
 		player.tryWrite(protocol.EncodeSystemChat("命令语法错误：" + err.Error()))
@@ -95,6 +98,9 @@ func (s *Server) executeCommandWithResult(executor, player *session, source comm
 }
 
 func (s *Server) writeUnknownCommand(executor, player *session, name string) {
+	if s == nil || player == nil {
+		return
+	}
 	if hint := s.suggestCommand(executor, name); hint != "" {
 		player.tryWrite(protocol.EncodeSystemChat("未知命令：" + name + "（你是不是想输入 /" + hint + "？）"))
 	} else {
@@ -103,6 +109,9 @@ func (s *Server) writeUnknownCommand(executor, player *session, name string) {
 }
 
 func (s *Server) executeSeedCommandResult(player *session, fields []string) commandResult {
+	if s == nil || player == nil {
+		return commandFailure()
+	}
 	if len(fields) > 1 {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/seed"))
 		return commandFailure()
@@ -117,6 +126,9 @@ func (s *Server) executeSeedCommandResult(player *session, fields []string) comm
 // executeDataCommandResult 是 /data 的结果感知路径：get 返回数值标签
 // （含可选 scale）或 1；写操作成功时返回 1。
 func (s *Server) executeDataCommandResult(player *session, source commandSource, argument string) commandResult {
+	if s == nil || player == nil {
+		return commandFailure()
+	}
 	fields, parseErr := splitSummonFields(argument)
 	if parseErr != nil {
 		player.tryWrite(protocol.EncodeSystemChat("命令语法错误：" + parseErr.Error()))
@@ -222,7 +234,17 @@ func commandDataResultValue(value, path string, scale int) int {
 	if !ok {
 		return 1
 	}
-	result := math.Floor(number * float64(scale))
+	product := number * float64(scale)
+	if !isFiniteFloat64(product) {
+		if math.IsInf(product, 1) {
+			return math.MaxInt32
+		}
+		if math.IsInf(product, -1) {
+			return math.MinInt32
+		}
+		return 0
+	}
+	result := math.Floor(product)
 	if result > math.MaxInt32 {
 		return math.MaxInt32
 	}

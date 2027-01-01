@@ -18,7 +18,7 @@ const datapackUsage = "用法：/datapack create <id> <name> | /datapack list [a
 
 // isValidDatapackID 校验数据包目录名（防路径穿越与非法文件名）。
 func isValidDatapackID(id string) bool {
-	if id == "" || id == "." || id == ".." || len(id) > 128 {
+	if id == "" || id == "." || id == ".." || len(id) > 128 || strings.HasPrefix(id, ".") {
 		return false
 	}
 	if strings.Contains(id, "..") || strings.ContainsAny(id, `/\:*?"<>|`) {
@@ -28,6 +28,18 @@ func isValidDatapackID(id string) bool {
 		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' || r == '.' {
 			continue
 		}
+		return false
+	}
+	return true
+}
+
+func isValidDatapackToggleName(rawName string) bool {
+	name := strings.TrimSpace(rawName)
+	if name == "" || len(name) > 160 || strings.ContainsRune(name, '\x00') {
+		return false
+	}
+	name = strings.TrimPrefix(name, "file/")
+	if name == "" || name == "." || name == ".." || strings.Contains(name, "..") || strings.ContainsAny(name, `/\`) {
 		return false
 	}
 	return true
@@ -55,6 +67,9 @@ func parseDatapackCreateName(raw string) string {
 
 // handleDatapackCommand 处理 /datapack create 与 /datapack list。
 func (s *Server) handleDatapackCommand(player *session, rawArg string) commandResult {
+	if s == nil || player == nil {
+		return commandFailure()
+	}
 	trimmed := strings.TrimSpace(rawArg)
 	if trimmed == "" {
 		player.tryWrite(protocol.EncodeSystemChat(datapackUsage))
@@ -83,6 +98,9 @@ func (s *Server) handleDatapackCommand(player *session, rawArg string) commandRe
 }
 
 func (s *Server) handleDatapackCreate(player *session, rest string) commandResult {
+	if s == nil || player == nil {
+		return commandFailure()
+	}
 	if rest == "" {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/datapack create <id> <name>"))
 		return commandFailure()
@@ -99,8 +117,8 @@ func (s *Server) handleDatapackCreate(player *session, rest string) commandResul
 		player.tryWrite(protocol.EncodeSystemChat("无效的数据包 ID：" + id))
 		return commandFailure()
 	}
-	if name == "" {
-		player.tryWrite(protocol.EncodeSystemChat("数据包名称不能为空"))
+	if name == "" || len(name) > 256 || strings.ContainsAny(name, "\x00\r\n") {
+		player.tryWrite(protocol.EncodeSystemChat("数据包名称无效或过长"))
 		return commandFailure()
 	}
 	if s.config.WorldDir == "" {
@@ -109,12 +127,26 @@ func (s *Server) handleDatapackCreate(player *session, rest string) commandResul
 	}
 
 	datapacksDir := filepath.Join(s.config.WorldDir, "datapacks")
-	packDir := filepath.Join(datapacksDir, id)
-	if _, err := os.Stat(packDir); err == nil {
+	absBase, err := filepath.Abs(datapacksDir)
+	if err != nil {
+		player.tryWrite(protocol.EncodeSystemChat("数据包目录路径无效：" + err.Error()))
+		return commandFailure()
+	}
+	packDir := filepath.Join(absBase, id)
+	rel, err := filepath.Rel(absBase, packDir)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		player.tryWrite(protocol.EncodeSystemChat("无效的数据包 ID：" + id))
+		return commandFailure()
+	}
+	if info, err := os.Lstat(absBase); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		player.tryWrite(protocol.EncodeSystemChat("拒绝写入符号链接数据包目录"))
+		return commandFailure()
+	}
+	if _, err := os.Lstat(packDir); err == nil {
 		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("数据包 %s 已存在", id)))
 		return commandFailure()
 	}
-	if _, err := os.Stat(packDir + ".zip"); err == nil {
+	if _, err := os.Lstat(packDir + ".zip"); err == nil {
 		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("同名压缩数据包 %s.zip 已存在", id)))
 		return commandFailure()
 	}
@@ -139,6 +171,9 @@ func (s *Server) handleDatapackCreate(player *session, rest string) commandResul
 }
 
 func (s *Server) handleDatapackList(player *session, filter string) commandResult {
+	if s == nil || player == nil {
+		return commandFailure()
+	}
 	mode := strings.ToLower(strings.TrimSpace(filter))
 	if mode != "" && mode != "available" && mode != "enabled" {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/datapack list [available|enabled]"))
@@ -158,6 +193,9 @@ func (s *Server) handleDatapackList(player *session, filter string) commandResul
 }
 
 func (s *Server) handleDatapackToggle(player *session, rawName string, enable bool) commandResult {
+	if s == nil || player == nil {
+		return commandFailure()
+	}
 	name := strings.TrimSpace(rawName)
 	if name == "" {
 		if enable {
@@ -165,6 +203,10 @@ func (s *Server) handleDatapackToggle(player *session, rawName string, enable bo
 		} else {
 			player.tryWrite(protocol.EncodeSystemChat("用法：/datapack disable <name>"))
 		}
+		return commandFailure()
+	}
+	if !isValidDatapackToggleName(name) {
+		player.tryWrite(protocol.EncodeSystemChat("无效的数据包名称：" + name))
 		return commandFailure()
 	}
 	packName, err := s.setDatapackEnabled(name, enable)

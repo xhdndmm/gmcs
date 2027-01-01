@@ -24,7 +24,16 @@ import (
 // 原版 PlaySoundCommand 在服务端按听觉半径 max(1, volume)*16 判定：
 // 超出半径且 min_volume <= 0 时跳过；min_volume > 0 时在玩家朝向声源 2 格处
 // 以 min_volume 音量播放。
+const (
+	maxSoundIdentifierLen = 128
+	maxPlaySoundVolume    = 1000.0
+	maxPlaySoundPitch     = 2.0
+)
+
 func (s *Server) handlePlaySoundCommand(executor *session, source commandSource, argument string) {
+	if s == nil || executor == nil {
+		return
+	}
 	fields := strings.Fields(argument)
 	if len(fields) == 0 {
 		executor.tryWrite(protocol.EncodeSystemChat("用法：/playsound <声音> [source] [目标] [x y z] [音量] [音高] [最小音量]"))
@@ -34,9 +43,13 @@ func (s *Server) handlePlaySoundCommand(executor *session, source commandSource,
 	if !strings.Contains(soundName, ":") {
 		soundName = "minecraft:" + soundName
 	}
+	if len(soundName) > maxSoundIdentifierLen || !protocol.ValidIdentifier(soundName) {
+		executor.tryWrite(protocol.EncodeSystemChat("无效声音标识"))
+		return
+	}
 	soundID, ok := registry.StaticEntryID("minecraft:sound_event", soundName)
 	if !ok {
-		executor.tryWrite(protocol.EncodeSystemChat("未知声音：" + fields[0]))
+		executor.tryWrite(protocol.EncodeSystemChat("未知声音：" + soundName))
 		return
 	}
 
@@ -106,8 +119,8 @@ func (s *Server) handlePlaySoundCommand(executor *session, source commandSource,
 }
 
 func isNumericArgument(text string) bool {
-	_, err := strconv.ParseFloat(strings.TrimSpace(text), 64)
-	return err == nil
+	v, err := strconv.ParseFloat(strings.TrimSpace(text), 64)
+	return err == nil && isFiniteFloat64(v)
 }
 
 func isCoordinateArgument(text string) bool {
@@ -122,8 +135,14 @@ func parsePlaySoundLevels(fields []string) (float32, float32, float32, error) {
 	values := []float32{1, 1, 0}
 	for i, text := range fields {
 		value, err := strconv.ParseFloat(text, 32)
-		if err != nil || value < 0 {
-			return 0, 0, 0, fmt.Errorf("音量/音高/最小音量必须是非负数")
+		if err != nil || !isFiniteFloat64(value) || value < 0 {
+			return 0, 0, 0, fmt.Errorf("音量/音高/最小音量必须是有限非负数")
+		}
+		if (i == 0 || i == 2) && value > maxPlaySoundVolume {
+			return 0, 0, 0, fmt.Errorf("音量/最小音量不能超过 %.0f", maxPlaySoundVolume)
+		}
+		if i == 1 && value > maxPlaySoundPitch {
+			return 0, 0, 0, fmt.Errorf("音高不能超过 %.1f", maxPlaySoundPitch)
 		}
 		values[i] = float32(value)
 	}
@@ -138,17 +157,34 @@ func parsePlaySoundLevels(fields []string) (float32, float32, float32, error) {
 // 超出听觉半径且 minVolume <= 0 时不播放；minVolume > 0 时将声源重定位至玩家朝向
 // 原声源方向 2 格处，并以 minVolume 播放。
 func resolvePlaySoundForTarget(px, py, pz, sx, sy, sz float64, volume, minVolume float32) (x, y, z float64, outVolume float32, ok bool) {
+	if !isFiniteFloat64(px) || !isFiniteFloat64(py) || !isFiniteFloat64(pz) ||
+		!isFiniteFloat64(sx) || !isFiniteFloat64(sy) || !isFiniteFloat64(sz) ||
+		!isFiniteFloat32(volume) || !isFiniteFloat32(minVolume) || volume < 0 || minVolume < 0 {
+		return 0, 0, 0, 0, false
+	}
+	if volume > maxPlaySoundVolume {
+		volume = maxPlaySoundVolume
+	}
+	if minVolume > maxPlaySoundVolume {
+		minVolume = maxPlaySoundVolume
+	}
 	maxRange := 16.0
 	if volume > 1 {
 		maxRange = 16.0 * float64(volume)
 	}
 	dx, dy, dz := sx-px, sy-py, sz-pz
 	distSq := dx*dx + dy*dy + dz*dz
+	if !isFiniteFloat64(distSq) {
+		return 0, 0, 0, 0, false
+	}
 	if distSq > maxRange*maxRange {
 		if minVolume <= 0 {
 			return 0, 0, 0, 0, false
 		}
 		dist := math.Sqrt(distSq)
+		if dist == 0 || !isFiniteFloat64(dist) {
+			return 0, 0, 0, 0, false
+		}
 		return px + (dx/dist)*2, py + (dy/dist)*2, pz + (dz/dist)*2, minVolume, true
 	}
 	return sx, sy, sz, volume, true

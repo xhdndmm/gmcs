@@ -9,13 +9,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 
 	"gmcs/internal/world"
 )
 
-const raidsFileName = "raids.json"
+const (
+	raidsFileName          = "raids.json"
+	maxRaidsFileBytes      = 8 << 20 // 8 MiB
+	maxRaidRecords         = 1024
+	maxRaidMobUUIDsPerRaid = 1024
+)
 
 type raidRecord struct {
 	ID           int32    `json:"id"`
@@ -34,7 +40,7 @@ type raidRecord struct {
 
 // saveRaids 原子持久化进行中的袭击到 raids.json；无进行中袭击时清理旧文件。
 func (s *Server) saveRaids() error {
-	if s.config.WorldDir == "" {
+	if s == nil || s.config.WorldDir == "" {
 		return nil
 	}
 	s.raidMu.Lock()
@@ -66,6 +72,9 @@ func (s *Server) saveRaids() error {
 	records := make([]raidRecord, 0, len(snaps))
 	s.entityMu.Lock()
 	for _, snap := range snaps {
+		if !isFiniteFloat64(snap.r.CenterX) || !isFiniteFloat64(snap.r.CenterY) || !isFiniteFloat64(snap.r.CenterZ) {
+			continue
+		}
 		uuids := make([]string, 0, len(snap.mobIDs))
 		for _, id := range snap.mobIDs {
 			if m := s.mobs[id]; m != nil && !m.Dead {
@@ -99,11 +108,11 @@ func (s *Server) saveRaids() error {
 
 // loadRaids 从 raids.json 恢复进行中的袭击，并按生物 UUID 重新绑定已加载的袭击者。
 func (s *Server) loadRaids() error {
-	if s.config.WorldDir == "" {
+	if s == nil || s.config.WorldDir == "" {
 		return nil
 	}
 	path := filepath.Join(s.config.WorldDir, raidsFileName)
-	content, err := os.ReadFile(path)
+	content, err := readRegularFileLimited(path, maxRaidsFileBytes)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
@@ -117,9 +126,15 @@ func (s *Server) loadRaids() error {
 	if len(records) == 0 {
 		return nil
 	}
+	if len(records) > maxRaidRecords {
+		return fmt.Errorf("袭击记录数超过上限（%d > %d）：%s", len(records), maxRaidRecords, path)
+	}
 
 	// 确保涉及维度的实体已加载，以便按 UUID 重新绑定袭击者。
 	for _, rec := range records {
+		if !isFiniteFloat64(rec.CenterX) || !isFiniteFloat64(rec.CenterY) || !isFiniteFloat64(rec.CenterZ) {
+			continue
+		}
 		dim, ok := world.ParseDimension(rec.Dimension)
 		if !ok {
 			dim = world.DimensionOverworld
@@ -142,6 +157,9 @@ func (s *Server) loadRaids() error {
 	}
 	var maxID int32
 	for _, rec := range records {
+		if !isFiniteFloat64(rec.CenterX) || !isFiniteFloat64(rec.CenterY) || !isFiniteFloat64(rec.CenterZ) {
+			continue
+		}
 		dim, ok := world.ParseDimension(rec.Dimension)
 		if !ok {
 			dim = world.DimensionOverworld
@@ -152,20 +170,36 @@ func (s *Server) loadRaids() error {
 		} else {
 			u = newEntityUUID()
 		}
-		mobIDs := make(map[int32]struct{}, len(rec.MobUUIDs))
-		for _, mu := range rec.MobUUIDs {
+		mobLimit := len(rec.MobUUIDs)
+		if mobLimit > maxRaidMobUUIDsPerRaid {
+			mobLimit = maxRaidMobUUIDsPerRaid
+		}
+		mobIDs := make(map[int32]struct{}, mobLimit)
+		for _, mu := range rec.MobUUIDs[:mobLimit] {
 			if id, found := byUUID[mu]; found {
 				mobIDs[id] = struct{}{}
 			}
 		}
 		id := rec.ID
 		if id <= 0 {
-			s.raidSeq++
-			id = s.raidSeq
+			for {
+				s.raidSeq++
+				if s.raidSeq <= 0 {
+					s.raidSeq = 1
+				}
+				if _, exists := s.raids[s.raidSeq]; !exists {
+					id = s.raidSeq
+					break
+				}
+			}
 		}
 		if id > maxID {
 			maxID = id
 		}
+		badOmen := min(max(rec.BadOmenLevel, 0), 5)
+		wave := max(rec.Wave, 0)
+		delay := max(rec.Delay, 0)
+		emptyTicks := max(rec.EmptyTicks, 0)
 		s.raids[id] = &raidState{
 			ID:           id,
 			UUID:         u,
@@ -173,15 +207,15 @@ func (s *Server) loadRaids() error {
 			CenterX:      rec.CenterX,
 			CenterY:      rec.CenterY,
 			CenterZ:      rec.CenterZ,
-			BadOmenLevel: rec.BadOmenLevel,
-			Wave:         rec.Wave,
+			BadOmenLevel: badOmen,
+			Wave:         wave,
 			MobIDs:       mobIDs,
-			Delay:        rec.Delay,
+			Delay:        delay,
 			SpawnPending: rec.SpawnPending,
-			EmptyTicks:   rec.EmptyTicks,
+			EmptyTicks:   emptyTicks,
 		}
 	}
-	if maxID >= s.raidSeq {
+	if maxID < math.MaxInt32 && maxID >= s.raidSeq {
 		s.raidSeq = maxID + 1
 	}
 	s.raidMu.Unlock()

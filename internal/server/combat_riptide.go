@@ -7,6 +7,7 @@ package server
 import (
 	"math"
 
+	"gmcs/internal/config"
 	"gmcs/internal/protocol"
 )
 
@@ -42,6 +43,9 @@ const (
 	// riptideKnockbackLift 是被激流撞到的实体获得的竖直击退（原版
 	// LivingEntity.knockback 着地时取 min(0.4, ...)）。
 	riptideKnockbackLift = 0.4
+	maxRiptideLevel      = 255
+	maxRiptideReach      = 32.0
+	maxRiptideDamage     = 1000.0
 )
 
 // riptideCollisionDamage 返回激流等级对应的碰撞伤害（0 表示不结算）。
@@ -49,7 +53,14 @@ func riptideCollisionDamage(level int32) float32 {
 	if level <= 0 {
 		return 0
 	}
-	return float32(riptideBaseDamage + riptideDamagePerLevel*float64(level-1))
+	if level > maxRiptideLevel {
+		level = maxRiptideLevel
+	}
+	damage := riptideBaseDamage + riptideDamagePerLevel*float64(level-1)
+	if damage > maxRiptideDamage {
+		damage = maxRiptideDamage
+	}
+	return float32(damage)
 }
 
 // riptideCollisionReach 返回激流等级对应的碰撞胶囊长度（格）。
@@ -57,7 +68,14 @@ func riptideCollisionReach(level int32) float64 {
 	if level <= 0 {
 		return 0
 	}
-	return riptideBaseReach + riptideReachPerLevel*float64(level)
+	if level > maxRiptideLevel {
+		level = maxRiptideLevel
+	}
+	reach := riptideBaseReach + riptideReachPerLevel*float64(level)
+	if reach > maxRiptideReach {
+		reach = maxRiptideReach
+	}
+	return reach
 }
 
 // segmentDistance 返回点 (x, y, z) 到“由 (ox, oy, oz) 沿单位方向
@@ -89,12 +107,29 @@ type riptideHit struct {
 func (s *Server) applyRiptideCollision(player *session, level int32, dirX, dirY, dirZ float64) {
 	damage := riptideCollisionDamage(level)
 	reach := riptideCollisionReach(level)
-	if player == nil || damage <= 0 || reach <= 0 {
+	if s == nil || player == nil || damage <= 0 || reach <= 0 {
 		return
 	}
+	if !player.isJoined() || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
+		return
+	}
+	if !isFiniteFloat64(dirX) || !isFiniteFloat64(dirY) || !isFiniteFloat64(dirZ) {
+		return
+	}
+	dirLen := math.Hypot(math.Hypot(dirX, dirY), dirZ)
+	if !isFiniteFloat64(dirLen) || dirLen < 1e-6 {
+		return
+	}
+	dirX, dirY, dirZ = dirX/dirLen, dirY/dirLen, dirZ/dirLen
 	px, py, pz, _, _ := player.playerPosition()
+	if !isFiniteFloat64(px) || !isFiniteFloat64(py) || !isFiniteFloat64(pz) {
+		return
+	}
 	dim := player.dimensionID()
 	originY := py + player.eyeHeight()
+	if !isFiniteFloat64(originY) {
+		return
+	}
 	// hit 报告实体中心 (cx, cy, cz) 与 halfWidth 半径是否与胶囊相交。
 	hit := func(cx, cy, cz, halfWidth float64) bool {
 		return segmentDistance(px, originY, pz, dirX, dirY, dirZ, reach, cx, cy, cz) <=
@@ -148,11 +183,15 @@ func (s *Server) applyRiptideCollision(player *session, level int32, dirX, dirY,
 	// 其他玩家：同一胶囊内每人结算一次伤害 + 一次击退，发射者自己跳过。
 	position := [3]float64{px, originY, pz}
 	for _, target := range players {
-		if target == player || !target.isJoined() || !target.canBeAttacked() ||
-			target.dimensionID() != dim {
+		if target == nil || target == player || !target.isJoined() || target.isDead() ||
+			target.gameModeID() == uint8(config.GameModeSpectator) ||
+			!target.canBeAttacked() || target.dimensionID() != dim {
 			continue
 		}
 		tx, ty, tz, _, _ := target.playerPosition()
+		if !isFiniteFloat64(tx) || !isFiniteFloat64(ty) || !isFiniteFloat64(tz) {
+			continue
+		}
 		box := playerBox(tx, ty, tz)
 		if !hit((box.MinX+box.MaxX)/2, (box.MinY+box.MaxY)/2, (box.MinZ+box.MaxZ)/2, (box.MaxX-box.MinX)/2) {
 			continue
@@ -163,7 +202,7 @@ func (s *Server) applyRiptideCollision(player *session, level int32, dirX, dirY,
 		}
 		dx, dz := tx-px, tz-pz
 		length := math.Hypot(dx, dz)
-		if length < 1e-3 {
+		if !isFiniteFloat64(length) || length < 1e-3 {
 			continue
 		}
 		target.tryWrite(protocol.EncodeEntityVelocity(target.entityID,

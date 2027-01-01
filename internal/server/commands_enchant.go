@@ -17,6 +17,9 @@ import (
 // handleEnchantCommand 实现 /enchant [<目标>] <附魔> [等级]。
 // 省略目标时作用于执行者主手；目标支持玩家名与 @p/@a/@r/@s。
 func (s *Server) handleEnchantCommand(player *session, source commandSource, argument string) {
+	if s == nil || player == nil {
+		return
+	}
 	fields := strings.Fields(strings.ToLower(argument))
 	if len(fields) < 1 || len(fields) > 3 {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/enchant [<目标>] <附魔> [等级]"))
@@ -53,6 +56,9 @@ func (s *Server) handleEnchantCommand(player *session, source commandSource, arg
 		level = int32(parsed)
 	}
 	for _, target := range targets {
+		if target == nil || target.isDead() || (target != player && !target.isJoined()) {
+			continue
+		}
 		slot := target.selectedHotbarSlot()
 		stack := target.inventory.Get(slot)
 		if stack.IsEmpty() {

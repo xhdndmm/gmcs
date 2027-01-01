@@ -117,12 +117,12 @@ func skipNBT(data []byte, offset, depth int, budget *int) (int, error) {
 		return offset, nil
 	case 1, 2, 3, 4, 5, 6: // byte/short/int/long/float/double
 		size := nbtPrimitiveSize[tag]
-		if offset+size > len(data) {
+		if len(data)-offset < size {
 			return offset, errNBTTruncated
 		}
 		return offset + size, nil
 	case 7: // byte array
-		if offset+4 > len(data) {
+		if len(data)-offset < 4 {
 			return offset, errNBTTruncated
 		}
 		length := int(int32(uint32(data[offset])<<24 | uint32(data[offset+1])<<16 | uint32(data[offset+2])<<8 | uint32(data[offset+3])))
@@ -132,7 +132,7 @@ func skipNBT(data []byte, offset, depth int, budget *int) (int, error) {
 		}
 		return offset + length, nil
 	case nbtTagString:
-		if offset+2 > len(data) {
+		if len(data)-offset < 2 {
 			return offset, errNBTTruncated
 		}
 		length := int(data[offset])<<8 | int(data[offset+1])
@@ -142,12 +142,15 @@ func skipNBT(data []byte, offset, depth int, budget *int) (int, error) {
 		}
 		return offset + length, nil
 	case 9: // list
-		if offset+5 > len(data) {
+		if len(data)-offset < 5 {
 			return offset, errNBTTruncated
 		}
 		element := data[offset]
 		length := int(int32(uint32(data[offset+1])<<24 | uint32(data[offset+2])<<16 | uint32(data[offset+3])<<8 | uint32(data[offset+4])))
 		offset += 5
+		if element > 12 {
+			return offset, fmt.Errorf("unknown NBT list element tag type %d", element)
+		}
 		if length < 0 {
 			return offset, errNBTTruncated
 		}
@@ -174,7 +177,7 @@ func skipNBT(data []byte, offset, depth int, budget *int) (int, error) {
 				return offset + 1, nil
 			}
 			// 标签类型 + 名称 + 负载
-			if offset+3 > len(data) {
+			if len(data)-offset < 3 {
 				return offset, errNBTTruncated
 			}
 			child := data[offset]
@@ -191,7 +194,7 @@ func skipNBT(data []byte, offset, depth int, budget *int) (int, error) {
 			}
 		}
 	case 11: // int array
-		if offset+4 > len(data) {
+		if len(data)-offset < 4 {
 			return offset, errNBTTruncated
 		}
 		length := int(int32(uint32(data[offset])<<24 | uint32(data[offset+1])<<16 | uint32(data[offset+2])<<8 | uint32(data[offset+3])))
@@ -201,7 +204,7 @@ func skipNBT(data []byte, offset, depth int, budget *int) (int, error) {
 		}
 		return offset + length*4, nil
 	case 12: // long array
-		if offset+4 > len(data) {
+		if len(data)-offset < 4 {
 			return offset, errNBTTruncated
 		}
 		length := int(int32(uint32(data[offset])<<24 | uint32(data[offset+1])<<16 | uint32(data[offset+2])<<8 | uint32(data[offset+3])))
@@ -223,18 +226,21 @@ func skipNBTValue(data []byte, offset int, tag byte, depth int, budget *int) (in
 	if depth > maxNBTDepth {
 		return offset, errNBTTooDeep
 	}
+	if offset < 0 || offset > len(data) {
+		return offset, errNBTTruncated
+	}
 	// 复用 SkipNBT：先人工塞回类型字节不可行，这里按标签类型直接分派。
 	switch tag {
 	case nbtTagEnd:
 		return offset, nil
 	case 1, 2, 3, 4, 5, 6:
 		size := nbtPrimitiveSize[tag]
-		if offset+size > len(data) {
+		if len(data)-offset < size {
 			return offset, errNBTTruncated
 		}
 		return offset + size, nil
 	case 7:
-		if offset+4 > len(data) {
+		if len(data)-offset < 4 {
 			return offset, errNBTTruncated
 		}
 		length := int(int32(uint32(data[offset])<<24 | uint32(data[offset+1])<<16 | uint32(data[offset+2])<<8 | uint32(data[offset+3])))
@@ -244,7 +250,7 @@ func skipNBTValue(data []byte, offset int, tag byte, depth int, budget *int) (in
 		}
 		return offset + length, nil
 	case nbtTagString:
-		if offset+2 > len(data) {
+		if len(data)-offset < 2 {
 			return offset, errNBTTruncated
 		}
 		length := int(data[offset])<<8 | int(data[offset+1])
@@ -254,12 +260,15 @@ func skipNBTValue(data []byte, offset int, tag byte, depth int, budget *int) (in
 		}
 		return offset + length, nil
 	case 9:
-		if offset+5 > len(data) {
+		if len(data)-offset < 5 {
 			return offset, errNBTTruncated
 		}
 		element := data[offset]
 		length := int(int32(uint32(data[offset+1])<<24 | uint32(data[offset+2])<<16 | uint32(data[offset+3])<<8 | uint32(data[offset+4])))
 		offset += 5
+		if element > 12 {
+			return offset, fmt.Errorf("unknown NBT list element tag type %d", element)
+		}
 		if length < 0 {
 			return offset, errNBTTruncated
 		}
@@ -285,7 +294,7 @@ func skipNBTValue(data []byte, offset int, tag byte, depth int, budget *int) (in
 			if data[offset] == nbtTagEnd {
 				return offset + 1, nil
 			}
-			if offset+3 > len(data) {
+			if len(data)-offset < 3 {
 				return offset, errNBTTruncated
 			}
 			child := data[offset]
@@ -302,7 +311,7 @@ func skipNBTValue(data []byte, offset int, tag byte, depth int, budget *int) (in
 			}
 		}
 	case 11:
-		if offset+4 > len(data) {
+		if len(data)-offset < 4 {
 			return offset, errNBTTruncated
 		}
 		length := int(int32(uint32(data[offset])<<24 | uint32(data[offset+1])<<16 | uint32(data[offset+2])<<8 | uint32(data[offset+3])))
@@ -312,7 +321,7 @@ func skipNBTValue(data []byte, offset int, tag byte, depth int, budget *int) (in
 		}
 		return offset + length*4, nil
 	case 12:
-		if offset+4 > len(data) {
+		if len(data)-offset < 4 {
 			return offset, errNBTTruncated
 		}
 		length := int(int32(uint32(data[offset])<<24 | uint32(data[offset+1])<<16 | uint32(data[offset+2])<<8 | uint32(data[offset+3])))

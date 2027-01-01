@@ -27,6 +27,12 @@ const (
 // 成功返回 true；尝试次数用尽仍没有可站立位置时保持原地。
 // 调用方必须持有 entityMu。
 func (s *Server) shulkerTeleportSomewhere(m *mob) bool {
+	if s == nil || m == nil || m.Dead {
+		return false
+	}
+	if !isFiniteFloat64(m.X) || !isFiniteFloat64(m.Y) || !isFiniteFloat64(m.Z) {
+		return false
+	}
 	w := s.worldFor(m.Dim)
 	if w == nil {
 		return false
@@ -41,7 +47,10 @@ func (s *Server) shulkerTeleportSomewhere(m *mob) bool {
 			continue
 		}
 		groundY, ok := s.mobGroundY(w, m, x, z, m.Y)
-		if !ok || math.Abs(groundY-m.Y) > float64(shulkerTeleportRadius) {
+		if !ok || !isFiniteFloat64(groundY) || math.Abs(groundY-m.Y) > float64(shulkerTeleportRadius) {
+			continue
+		}
+		if _, validY := world.SectionIndex(int(math.Floor(groundY))); !validY {
 			continue
 		}
 		// 传送到原地不算传送：保留真正的位置变化语义。
@@ -59,7 +68,7 @@ func (s *Server) shulkerTeleportSomewhere(m *mob) bool {
 // 周期路径走本 tick 的移动同步列表）。
 // 调用方必须持有 entityMu。
 func (s *Server) tryShulkerTeleport(m *mob) bool {
-	if m == nil || m.Dead || m.ShulkerTeleportCooldown > 0 {
+	if s == nil || m == nil || m.Dead || m.ShulkerTeleportCooldown > 0 {
 		return false
 	}
 	// 失败也进入冷却：避免受击/周期检查在同一位置反复做随机搜索。
@@ -72,6 +81,9 @@ func (s *Server) tryShulkerTeleport(m *mob) bool {
 // 传送成功。
 // 调用方必须持有 entityMu。
 func (s *Server) tickShulkerTeleport(w *world.World, m *mob) bool {
+	if s == nil || m == nil || m.Dead {
+		return false
+	}
 	if m.ShulkerTeleportCooldown > 0 {
 		m.ShulkerTeleportCooldown--
 		return false
@@ -86,7 +98,10 @@ func (s *Server) tickShulkerTeleport(w *world.World, m *mob) bool {
 // （附着方块被破坏）或脚下方块已超出世界高度。原版的附着面本实现不建模，
 // 统一用脚下支撑方块近似。
 func (s *Server) shulkerUnsupported(w *world.World, m *mob) bool {
-	if w == nil {
+	if s == nil || w == nil || m == nil {
+		return false
+	}
+	if !isFiniteFloat64(m.X) || !isFiniteFloat64(m.Y) || !isFiniteFloat64(m.Z) {
 		return false
 	}
 	x, z := int(math.Floor(m.X)), int(math.Floor(m.Z))

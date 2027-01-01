@@ -14,7 +14,10 @@ import (
 // changeGameMode 是 /gamemode 与 F3+F4 Change Game Mode 包共用的结算路径。
 // announce 为 false 时只发 Game Event（F3+F4 原版不在聊天栏提示）。
 func (s *Server) changeGameMode(actor, target *session, mode config.GameMode, announce bool) {
-	if target == nil {
+	if s == nil || actor == nil || target == nil {
+		return
+	}
+	if mode > config.GameModeSpectator {
 		return
 	}
 	target.setGameMode(uint8(mode))
@@ -55,6 +58,9 @@ func gameModeAbilityFlags(mode config.GameMode) uint8 {
 // handleChangeGameModePacket 处理客户端 F3+F4 游戏模式切换器发来的包。
 // 与原版一致，只有拥有 /gamemode 权限（等级 2 或对应节点）的玩家可以使用。
 func (s *Server) handleChangeGameModePacket(player *session, mode int32) {
+	if s == nil || player == nil {
+		return
+	}
 	command, ok := commandByName("gamemode")
 	if !ok || !s.canUseCommand(player, command) {
 		player.tryWrite(protocol.EncodeSystemChat(permissionDeniedMessage(command)))

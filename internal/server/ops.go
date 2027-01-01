@@ -21,7 +21,11 @@ import (
 
 // ops.json 是 /op 运行时的管理员名单。存在时优先于 gmcs.json 的 ops，
 // 避免 /deop 后重启又从未修改的配置文件恢复权限。
-const opsFileName = "ops.json"
+const (
+	opsFileName     = "ops.json"
+	maxOpsFileBytes = 1 << 20 // 1 MiB
+	maxOpsEntries   = 4096
+)
 
 var (
 	opsSaveMu    sync.Mutex
@@ -32,12 +36,27 @@ type diskOps struct {
 	Ops []string `json:"ops,omitempty"`
 }
 
+func isValidOpName(name string) bool {
+	if name == "" || len(name) > 64 {
+		return false
+	}
+	for _, r := range name {
+		if r == ':' || r <= ' ' || r == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Server) opsPath() string {
 	return filepath.Join(s.config.WorldDir, opsFileName)
 }
 
 func (s *Server) loadOps() error {
-	raw, err := os.ReadFile(s.opsPath())
+	if s == nil || s.config.WorldDir == "" {
+		return nil
+	}
+	raw, err := readRegularFileLimited(s.opsPath(), maxOpsFileBytes)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil
@@ -48,11 +67,30 @@ func (s *Server) loadOps() error {
 	if err := json.Unmarshal(raw, &disk); err != nil {
 		return fmt.Errorf("解析 %s：%w", opsFileName, err)
 	}
-	ops := make([]string, 0, len(disk.Ops))
+	ops := make([]string, 0, min(len(disk.Ops), maxOpsEntries))
+	seen := make(map[string]struct{}, min(len(disk.Ops), maxOpsEntries))
 	for _, entry := range disk.Ops {
+		if len(ops) >= maxOpsEntries {
+			break
+		}
 		entry = strings.TrimSpace(entry)
-		if entry != "" {
-			ops = append(ops, entry)
+		if entry == "" {
+			continue
+		}
+		entryName, level := splitOpEntry(entry)
+		if !isValidOpName(entryName) {
+			continue
+		}
+		key := strings.ToLower(entryName)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		level = min(max(level, 1), 4)
+		if level == 4 {
+			ops = append(ops, entryName)
+		} else {
+			ops = append(ops, entryName+":"+strconv.Itoa(level))
 		}
 	}
 	s.opsMu.Lock()
@@ -62,6 +100,9 @@ func (s *Server) loadOps() error {
 }
 
 func (s *Server) saveOps() error {
+	if s == nil || s.config.WorldDir == "" {
+		return nil
+	}
 	s.opsSaveMu.Lock()
 	defer s.opsSaveMu.Unlock()
 	s.opsMu.Lock()
@@ -79,11 +120,21 @@ func (s *Server) saveOps() error {
 		return err
 	}
 	raw = append(raw, '\n')
-	return writeAtomicFile(s.opsPath(), raw, 0o644)
+	return writeAtomicFile(s.opsPath(), raw, 0o600)
 }
 
 // setOpLevel 替换同名项并写入 ops.json；调用方应持有 opsCommandMu。
 func (s *Server) setOpLevel(name string, level int) error {
+	if s == nil {
+		return fmt.Errorf("server is nil")
+	}
+	name = strings.TrimSpace(name)
+	if !isValidOpName(name) {
+		return fmt.Errorf("无效的管理员名称")
+	}
+	if level < 1 || level > 4 {
+		return fmt.Errorf("管理员等级必须是 1–4")
+	}
 	s.opsMu.Lock()
 	filtered := make(config.StringList, 0, len(s.config.Ops)+1)
 	for _, entry := range s.config.Ops {
@@ -91,6 +142,10 @@ func (s *Server) setOpLevel(name string, level int) error {
 		if entryName == "" || !strings.EqualFold(entryName, name) {
 			filtered = append(filtered, entry)
 		}
+	}
+	if len(filtered) >= maxOpsEntries {
+		s.opsMu.Unlock()
+		return fmt.Errorf("管理员名单已达上限（%d）", maxOpsEntries)
 	}
 	if level == 4 {
 		filtered = append(filtered, name)
@@ -104,6 +159,9 @@ func (s *Server) setOpLevel(name string, level int) error {
 
 // removeOpLevel 移除同名项并写入 ops.json；调用方应持有 opsCommandMu。
 func (s *Server) removeOpLevel(name string) error {
+	if s == nil {
+		return fmt.Errorf("server is nil")
+	}
 	s.opsMu.Lock()
 	filtered := make(config.StringList, 0, len(s.config.Ops))
 	for _, entry := range s.config.Ops {
@@ -129,8 +187,11 @@ func playerPermissionLevelEvent(level int) uint8 {
 // 游戏模式与命令树显示）；未进入世界的玩家不必发送——其登录流程会按当时
 // 的名单下发。
 func (s *Server) sendPlayerPermissionLevel(name string, level int) {
+	if s == nil {
+		return
+	}
 	for _, player := range s.playerSnapshot() {
-		if !player.isJoined() || !strings.EqualFold(player.name, name) {
+		if player == nil || !player.isJoined() || !strings.EqualFold(player.name, name) {
 			continue
 		}
 		player.tryWrite(protocol.EncodeEntityEvent(player.entityID, playerPermissionLevelEvent(level)))
@@ -139,12 +200,12 @@ func (s *Server) sendPlayerPermissionLevel(name string, level int) {
 
 // callerOpLevel 返回命令执行者的权限等级（控制台/systemLevel==0 返回 4）。
 func (s *Server) callerOpLevel(player *session) int {
-	if player == nil {
+	if s == nil || player == nil {
 		return 0
 	}
 	if player.system {
 		if player.systemLevel > 0 {
-			return player.systemLevel
+			return min(player.systemLevel, 4)
 		}
 		return 4
 	}
@@ -153,6 +214,9 @@ func (s *Server) callerOpLevel(player *session) int {
 
 // handleOpCommand 实现 /op <玩家> [等级] 与 /deop <玩家>。
 func (s *Server) handleOpCommand(player *session, action, argument string) {
+	if s == nil || player == nil {
+		return
+	}
 	s.opsCommandMu.Lock()
 	defer s.opsCommandMu.Unlock()
 	fields := strings.Fields(argument)
@@ -161,8 +225,8 @@ func (s *Server) handleOpCommand(player *session, action, argument string) {
 		return
 	}
 	name := strings.TrimSpace(fields[0])
-	if name == "" {
-		player.tryWrite(protocol.EncodeSystemChat("玩家名不能为空"))
+	if !isValidOpName(name) {
+		player.tryWrite(protocol.EncodeSystemChat("玩家名无效"))
 		return
 	}
 	callerLevel := s.callerOpLevel(player)

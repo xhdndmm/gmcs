@@ -35,6 +35,11 @@ func ParseHandshake(packet []byte) (Handshake, error) {
 	if !utf8.Valid(address) {
 		return handshake, fmt.Errorf("handshake server address is not valid UTF-8")
 	}
+	for _, b := range address {
+		if b < 0x20 || b == 0x7f {
+			return handshake, fmt.Errorf("handshake server address contains control character")
+		}
+	}
 	handshake.ServerAddress = string(address)
 	offset = addressEnd
 	if len(packet)-offset < 3 {

@@ -64,11 +64,21 @@ func mobAttackEffectFor(kind mobKind, difficulty uint8) (mobAttackEffect, bool) 
 	}
 }
 
+func clampUnitRandom(v float64) float64 {
+	if !isFiniteFloat64(v) || v < 0 {
+		return 0
+	}
+	if v > 1 {
+		return 1
+	}
+	return v
+}
+
 // hoglinKnockback 返回疣猪兽命中时的水平/垂直击退强度。
 // 对照 HoglinBase.hurt：水平为 (攻击击退 - 目标抗性) × (random×0.5+0.2)，
 // 垂直为 (攻击击退 - 目标抗性) × random×0.5；玩家基础抗性为 0。
 func hoglinKnockback(randomHorizontal, randomVertical float64) (horizontal, vertical float64) {
-	return randomHorizontal*0.5 + 0.2, randomVertical * 0.5
+	return clampUnitRandom(randomHorizontal)*0.5 + 0.2, clampUnitRandom(randomVertical) * 0.5
 }
 
 // goatRamKnockback 返回山羊冲撞命中时的水平/垂直击退强度。
@@ -76,7 +86,7 @@ func hoglinKnockback(randomHorizontal, randomVertical float64) (horizontal, vert
 // （hoglinKnockback：水平 0.2–0.7、垂直 0–0.5）的两倍以上：水平 1.2–1.7、
 // 垂直 0.4–0.6，与旋风人风弹击退（1.2/0.5）同量级，属近似值。
 func goatRamKnockback(randomHorizontal, randomVertical float64) (horizontal, vertical float64) {
-	return 1.2 + randomHorizontal*0.5, 0.4 + randomVertical*0.2
+	return 1.2 + clampUnitRandom(randomHorizontal)*0.5, 0.4 + clampUnitRandom(randomVertical)*0.2
 }
 
 // mobNeutralUntilProvoked 报告生物是否在被激怒前保持中立。
@@ -103,6 +113,9 @@ func mobNeutralUntilProvoked(kind mobKind) bool {
 
 // playerWearsGoldArmor 报告玩家四个盔甲槽中是否有金质装备。
 func playerWearsGoldArmor(player *session) bool {
+	if player == nil {
+		return false
+	}
 	for _, slot := range [...]int{item.SlotFeet, item.SlotLegs, item.SlotChest, item.SlotHead} {
 		stack := player.inventory.Get(slot)
 		name, ok := registry.ItemName(stack.ItemID)
@@ -116,12 +129,18 @@ func playerWearsGoldArmor(player *session) bool {
 // mobIgnoresPlayer 报告生物是否因玩家装备而不主动索敌。
 // 原版猪灵不会攻击至少穿戴一件金质盔甲的玩家（未激怒时）。
 func mobIgnoresPlayer(m *mob, player *session) bool {
+	if m == nil || player == nil {
+		return false
+	}
 	return m.Kind == mobPiglin && !m.Angry && playerWearsGoldArmor(player)
 }
 
 // mobMissesInvisiblePlayer 近似原版 Invisibility 的索敌规则：隐身玩家
 // 在 2 格内仍会被发现，距离更远时不会成为新的 AI 目标。
 func mobMissesInvisiblePlayer(player *session, distance float64) bool {
+	if player == nil || !isFiniteFloat64(distance) {
+		return false
+	}
 	return distance > 2 && player.hasEffect(registry.MobEffectInvisibility)
 }
 
@@ -134,9 +153,18 @@ func (s *Server) alertPiglinGroupLocked(source *mob, kind mobKind) {
 // alertPiglinGroupToAttackerLocked 在群体激怒时同时记录攻击者，保证
 // 8 格内的同类不会因为附近有更近的玩家而丢失真正攻击者。
 func (s *Server) alertPiglinGroupToAttackerLocked(source *mob, kind mobKind, attacker string) {
+	if s == nil || source == nil || source.Dead {
+		return
+	}
+	if !isFiniteFloat64(source.X) || !isFiniteFloat64(source.Z) {
+		return
+	}
 	for _, other := range s.mobs {
-		if other == source || other.Dead || other.Kind != kind ||
+		if other == nil || other == source || other.Dead || other.Kind != kind ||
 			other.Dim != source.Dim {
+			continue
+		}
+		if !isFiniteFloat64(other.X) || !isFiniteFloat64(other.Z) {
 			continue
 		}
 		if math.Hypot(other.X-source.X, other.Z-source.Z) <= 8 {

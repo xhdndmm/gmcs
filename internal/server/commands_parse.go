@@ -36,9 +36,17 @@ func splitCommandTokens(line string) ([]string, error) {
 	return tokens, nil
 }
 
+const (
+	maxCommandLineLen = 32768
+	maxCommandTokens  = 512
+)
+
 // splitCommandTokensWithOffsets 与 splitCommandTokens 相同，但保留每个 token
 // 在原始行中的区间，供 /execute run 保留 tellraw JSON 的原始引号。
 func splitCommandTokensWithOffsets(line string) ([]commandTokenSpan, error) {
+	if len(line) > maxCommandLineLen {
+		return nil, fmt.Errorf("命令过长（最大 %d 字节）", maxCommandLineLen)
+	}
 	line = strings.TrimSpace(line)
 	line = strings.TrimPrefix(line, "/")
 	var (
@@ -54,12 +62,16 @@ func splitCommandTokensWithOffsets(line string) ([]commandTokenSpan, error) {
 			started = true
 		}
 	}
-	flush := func(end int) {
+	flush := func(end int) error {
 		if started {
+			if len(tokens) >= maxCommandTokens {
+				return fmt.Errorf("命令参数过多（最大 %d）", maxCommandTokens)
+			}
 			tokens = append(tokens, commandTokenSpan{text: current.String(), start: tokenStart, end: end})
 			current.Reset()
 			started = false
 		}
+		return nil
 	}
 	for i := 0; i < len(line); i++ {
 		ch := line[i]
@@ -83,7 +95,9 @@ func splitCommandTokensWithOffsets(line string) ([]commandTokenSpan, error) {
 		}
 		switch ch {
 		case ' ', '\t', '\r', '\n':
-			flush(i)
+			if err := flush(i); err != nil {
+				return nil, err
+			}
 		case '\'', '"':
 			startToken(i)
 			quote = ch
@@ -102,6 +116,8 @@ func splitCommandTokensWithOffsets(line string) ([]commandTokenSpan, error) {
 	if quote != 0 {
 		return nil, fmt.Errorf("命令引号未闭合")
 	}
-	flush(len(line))
+	if err := flush(len(line)); err != nil {
+		return nil, err
+	}
 	return tokens, nil
 }

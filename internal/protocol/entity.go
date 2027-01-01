@@ -170,6 +170,9 @@ func sanitizeLpVec3(value float64) float64 {
 
 // angleByte 把角度（度）转换为 1/256 圈的字节角度。
 func angleByte(degrees float32) byte {
+	if math.IsNaN(float64(degrees)) || math.IsInf(float64(degrees), 0) {
+		return 0
+	}
 	return byte(int8(math.Round(float64(degrees) * 256 / 360)))
 }
 
@@ -670,15 +673,29 @@ func EncodeEntitySoundEffect(soundID, category, entityID int32, volume, pitch fl
 	return AppendInt64(packet, seed)
 }
 
+func clampSoundCoord(value float64) int32 {
+	if math.IsNaN(value) || math.IsInf(value, 0) {
+		return 0
+	}
+	scaled := math.Round(value * 8)
+	if scaled > math.MaxInt32 {
+		return math.MaxInt32
+	}
+	if scaled < math.MinInt32 {
+		return math.MinInt32
+	}
+	return int32(scaled)
+}
+
 // EncodeSoundEffect 编码 Sound Effect 包（以坐标为中心播放，坐标精度 1/8 方块）。
 // soundID 使用与 EncodeEntitySoundEffect 相同的 Holder 编码（ID+1）。
 func EncodeSoundEffect(soundID, category int32, x, y, z float64, volume, pitch float32, seed int64) []byte {
 	packet := AppendVarInt(make([]byte, 0, 40), int32(PlayPacketIDSoundEffect))
 	packet = AppendVarInt(packet, soundID+1)
 	packet = AppendVarInt(packet, category)
-	packet = AppendInt32(packet, int32(math.Round(x*8)))
-	packet = AppendInt32(packet, int32(math.Round(y*8)))
-	packet = AppendInt32(packet, int32(math.Round(z*8)))
+	packet = AppendInt32(packet, clampSoundCoord(x))
+	packet = AppendInt32(packet, clampSoundCoord(y))
+	packet = AppendInt32(packet, clampSoundCoord(z))
 	packet = AppendFloat32(packet, volume)
 	packet = AppendFloat32(packet, pitch)
 	return AppendInt64(packet, seed)

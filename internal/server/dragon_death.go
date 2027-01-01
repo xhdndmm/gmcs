@@ -46,10 +46,14 @@ type dragonDeathActions struct {
 // tickDragonDeathLocked 推进死亡动画或出口传送门构建阶段；调用方持有 entityMu。
 func (s *Server) tickDragonDeathLocked(d *dragonEntity, players []*session) dragonDeathActions {
 	var actions dragonDeathActions
-	if d == nil {
+	if s == nil || d == nil {
 		return actions
 	}
 	if !d.DeathFinished {
+		if !isFiniteFloat64(d.X) || !isFiniteFloat64(d.Y) || !isFiniteFloat64(d.Z) {
+			d.DeathFinished = true
+			return actions
+		}
 		d.DeathTicks++
 		d.Y += 0.1
 		// 身体上升时同步移动各部位中心，保持死亡动画期间的 AABB 一致。
@@ -73,7 +77,8 @@ func (s *Server) tickDragonDeathLocked(d *dragonEntity, players []*session) drag
 			actions.packets = append(actions.packets, protocol.EncodeLevelParticles(
 				d.X+fx, d.Y+2+fy, d.Z+fz, 0, 0, 0, 0, 1, particleID, false))
 		}
-		if d.DeathTicks >= dragonDeathXPAwardStartTick && d.DeathTicks < dragonDeathAnimationTicks &&
+		if d.DeathXP > 0 &&
+			d.DeathTicks >= dragonDeathXPAwardStartTick && d.DeathTicks < dragonDeathAnimationTicks &&
 			d.DeathTicks%dragonDeathXPAwardStep == 0 {
 			amount := int32(math.Floor(float64(d.DeathXP) * 0.08))
 			if amount > 0 {
@@ -83,7 +88,7 @@ func (s *Server) tickDragonDeathLocked(d *dragonEntity, players []*session) drag
 		}
 		if d.DeathTicks >= dragonDeathAnimationTicks {
 			remaining := d.DeathXP - d.DeathXPAwarded
-			if remaining < 0 {
+			if d.DeathXP <= 0 || remaining < 0 {
 				remaining = 0
 			}
 			if remaining > 0 {
@@ -131,6 +136,9 @@ func (s *Server) tickDragonDeathLocked(d *dragonEntity, players []*session) drag
 }
 
 func (s *Server) broadcastDragonDeathActions(actions dragonDeathActions, x, y, z float64, id int32, players []*session) {
+	if s == nil || !isFiniteFloat64(x) || !isFiniteFloat64(y) || !isFiniteFloat64(z) {
+		return
+	}
 	if len(actions.globalEvent) > 0 {
 		for _, player := range players {
 			if player != nil && player.isJoined() {
@@ -160,6 +168,9 @@ func buildDragonExitPortalStage(w *world.World, stage, centerY int, firstKill bo
 	}
 	updates := make([]dragonBlockUpdate, 0, 64)
 	set := func(x, y, z int, state uint16) {
+		if _, ok := world.SectionIndex(y); !ok {
+			return
+		}
 		if w.SetBlock(x, y, z, state) {
 			updates = append(updates, dragonBlockUpdate{x: x, y: y, z: z, state: state})
 		}
@@ -194,6 +205,9 @@ func buildDragonExitPortalStage(w *world.World, stage, centerY int, firstKill bo
 		if !ok {
 			return nil
 		}
+		if _, ok := world.SectionIndex(centerY + 1); !ok {
+			return nil
+		}
 		if w.BlockAtNoLoad(0, centerY+1, 0) != eggState {
 			set(0, centerY+1, 0, eggState)
 		}
@@ -210,6 +224,9 @@ func buildDragonExitPortalStage(w *world.World, stage, centerY int, firstKill bo
 			gy := w.SurfaceY(gx, gz) + 2
 			if gy < 64 {
 				gy = 64
+			}
+			if _, ok := world.SectionIndex(gy); !ok {
+				continue
 			}
 			set(gx, gy, gz, gatewayState)
 			if hasGatewayType {

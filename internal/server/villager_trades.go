@@ -251,7 +251,7 @@ var villagerProfessionLevelTrades = map[uint8][6][]villagerTrade{
 func buildVillagerOffer(trade villagerTrade) (merchantOffer, bool) {
 	trade = trade.normalized()
 	makeStack := func(name string, count int32) item.Stack {
-		if name == "" || count <= 0 {
+		if name == "" || count <= 0 || count > 64 {
 			return item.Empty()
 		}
 		id, ok := cachedItemIDByName(name)
@@ -265,9 +265,13 @@ func buildVillagerOffer(trade villagerTrade) (merchantOffer, bool) {
 	if buy.IsEmpty() || sell.IsEmpty() {
 		return merchantOffer{}, false
 	}
+	priceMultiplier := trade.priceMultiplier
+	if !isFiniteFloat32(priceMultiplier) || priceMultiplier < 0 {
+		priceMultiplier = 0.05
+	}
 	offer := merchantOffer{
 		Buy: buy, Sell: sell, MaxUses: trade.maxUses, XP: trade.xp,
-		PriceMultiplier: trade.priceMultiplier,
+		PriceMultiplier: priceMultiplier,
 	}
 	if trade.buyB != "" {
 		buyB := makeStack(trade.buyB, trade.buyBCount)

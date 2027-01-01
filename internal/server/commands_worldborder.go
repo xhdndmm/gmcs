@@ -13,10 +13,19 @@ import (
 	"gmcs/internal/protocol"
 )
 
+const (
+	maxWorldBorderCenterCoord = 29999984.0
+	maxWorldBorderDamageAmt   = 1e6
+	maxWorldBorderBuffer      = 1e7
+)
+
 // handleWorldBorderCommand 实现 /worldborder get|set|add|center|damage|warning。
 // 尺寸变化广播 Initialize World Border 并写入 level.json；只修改中心或伤害/
 // 警告参数时保留正在进行的收缩/扩展动画。
 func (s *Server) handleWorldBorderCommand(player *session, argument string) {
+	if s == nil || player == nil {
+		return
+	}
 	fields := strings.Fields(strings.ToLower(argument))
 	centerX, centerZ, half := s.worldBorderSnapshot()
 	if len(fields) == 0 || fields[0] == "get" {
@@ -35,13 +44,17 @@ func (s *Server) handleWorldBorderCommand(player *session, argument string) {
 			return
 		}
 		value, err := strconv.ParseFloat(fields[1], 64)
-		if err != nil || math.IsNaN(value) || math.IsInf(value, 0) {
+		if err != nil || !isFiniteFloat64(value) {
 			player.tryWrite(protocol.EncodeSystemChat("尺寸无效。"))
 			return
 		}
 		size := value
 		if fields[0] == "add" {
 			size = half*2 + value
+		}
+		if !isFiniteFloat64(size) {
+			player.tryWrite(protocol.EncodeSystemChat("尺寸无效。"))
+			return
 		}
 		if size < 1 {
 			size = 1
@@ -67,14 +80,22 @@ func (s *Server) handleWorldBorderCommand(player *session, argument string) {
 			return
 		}
 		value, err := strconv.ParseFloat(fields[2], 64)
-		if err != nil || value < 0 || math.IsNaN(value) || math.IsInf(value, 0) {
+		if err != nil || value < 0 || !isFiniteFloat64(value) {
 			player.tryWrite(protocol.EncodeSystemChat("数值无效。"))
 			return
 		}
 		amount, buffer := s.worldBorderDamageConfig()
 		if fields[1] == "amount" {
+			if value > maxWorldBorderDamageAmt {
+				player.tryWrite(protocol.EncodeSystemChat("数值超出上限。"))
+				return
+			}
 			amount = value
 		} else {
+			if value > maxWorldBorderBuffer {
+				player.tryWrite(protocol.EncodeSystemChat("数值超出上限。"))
+				return
+			}
 			buffer = value
 		}
 		warnBlocks, warnTime := s.worldBorderWarningConfig()
@@ -114,7 +135,8 @@ func (s *Server) handleWorldBorderCommand(player *session, argument string) {
 		}
 		x, errX := strconv.ParseFloat(fields[1], 64)
 		z, errZ := strconv.ParseFloat(fields[2], 64)
-		if errX != nil || errZ != nil || !finitePose(x, 0, z, 0, 0) {
+		if errX != nil || errZ != nil || !finitePose(x, 0, z, 0, 0) ||
+			math.Abs(x) > maxWorldBorderCenterCoord || math.Abs(z) > maxWorldBorderCenterCoord {
 			player.tryWrite(protocol.EncodeSystemChat("中心坐标无效。"))
 			return
 		}
@@ -129,17 +151,23 @@ func (s *Server) handleWorldBorderCommand(player *session, argument string) {
 // broadcastWorldBorderState 用当前权威状态广播边界包并持久化。
 // 正在进行的收缩/扩展由 worldBorderStatePacket 保留剩余动画时长。
 func (s *Server) broadcastWorldBorderState(player *session) {
+	if s == nil {
+		return
+	}
 	s.broadcastWorldBorderPacket(player, s.worldBorderStatePacket())
 }
 
 // broadcastWorldBorderPacket 广播已构造的边界包并持久化当前状态。
 func (s *Server) broadcastWorldBorderPacket(player *session, packet []byte) {
+	if s == nil {
+		return
+	}
 	for _, target := range s.playerSnapshot() {
 		if target != nil && target.isJoined() {
 			target.tryWrite(packet)
 		}
 	}
-	if err := s.saveLevelState(); err != nil {
+	if err := s.saveLevelState(); err != nil && player != nil {
 		player.tryWrite(protocol.EncodeSystemChat("边界已切换，但保存失败：" + err.Error()))
 	}
 }
@@ -169,11 +197,14 @@ func parseWorldBorderTimeTicks(raw string) (int, bool) {
 		return 0, false
 	}
 	val, err := strconv.ParseFloat(numStr, 64)
-	if err != nil || val < 0 || math.IsNaN(val) || math.IsInf(val, 0) {
+	if err != nil || val < 0 || !isFiniteFloat64(val) {
 		return 0, false
 	}
 	ticksFloat := math.Round(val * multiplier)
-	if ticksFloat > float64(math.MaxInt32) {
+	if math.IsNaN(ticksFloat) || ticksFloat < 0 {
+		return 0, false
+	}
+	if math.IsInf(ticksFloat, 1) || ticksFloat >= float64(math.MaxInt32) {
 		return math.MaxInt32, true
 	}
 	return int(ticksFloat), true

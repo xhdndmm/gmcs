@@ -19,6 +19,7 @@ import (
 const (
 	spreadplayersMaxAttempts   = 1000
 	spreadplayersMaxRange      = 10000.0
+	spreadplayersMaxCoord      = 30_000_000.0
 	spreadplayersMaxGroups     = 256
 	spreadplayersMaxChunkLoads = 128
 )
@@ -143,6 +144,9 @@ func parseSpreadCoordinate(base float64, text string) (float64, error) {
 	if math.IsNaN(value) || math.IsInf(value, 0) {
 		return 0, fmt.Errorf("坐标必须是有限数")
 	}
+	if math.Abs(value) > spreadplayersMaxCoord {
+		return 0, fmt.Errorf("坐标超出世界边界 ±%.0f", spreadplayersMaxCoord)
+	}
 	return value, nil
 }
 
@@ -209,6 +213,12 @@ func (s *Server) isSpreadSurfaceSafe(w *world.World, x, y, z float64) bool {
 // 落点水平距离均不小于 spreadDistance 且通过完整 spawn_safety（无卡方块、
 // 非液体/火焰地面）的落点。找不到时返回 false。
 func (s *Server) findSpreadPlacement(dim world.Dimension, centerX, centerZ, maxRange, spreadDistance float64, placed []spreadPlayerPlacement, probedChunks map[world.ChunkPos]struct{}) (spreadPlayerPlacement, bool) {
+	if !isFiniteFloat64(centerX) || !isFiniteFloat64(centerZ) || !isFiniteFloat64(maxRange) || !isFiniteFloat64(spreadDistance) || maxRange < 0 || spreadDistance < 0 {
+		return spreadPlayerPlacement{}, false
+	}
+	if math.Abs(centerX) > spreadplayersMaxCoord || math.Abs(centerZ) > spreadplayersMaxCoord {
+		return spreadPlayerPlacement{}, false
+	}
 	gameWorld := s.worldFor(dim)
 	if gameWorld == nil {
 		return spreadPlayerPlacement{}, false

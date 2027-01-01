@@ -6,6 +6,7 @@ package server
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -27,7 +28,10 @@ import (
 // 下发时映射成 gmcs:<32 位 hex> 的 Identifier（1.21+ 的
 // AttributeModifier.STREAM_CODEC 是 ResourceLocation，不再是 16 字节 UUID）。
 
-const attributeCommandUsage = "用法：/attribute <目标> <属性> get | base get|set <值> | modifier add <uuid> <名称> <值> <add_value|add_multiplied_base|add_multiplied_total> | modifier remove <uuid> | modifier value get <uuid>"
+const (
+	attributeCommandUsage    = "用法：/attribute <目标> <属性> get | base get|set <值> | modifier add <uuid> <名称> <值> <add_value|add_multiplied_base|add_multiplied_total> | modifier remove <uuid> | modifier value get <uuid>"
+	maxAttributeCommandValue = 1e6
+)
 
 // attributeCommandNames 返回 /attribute 支持的属性名（不带命名空间）。
 // 属性 ID 在 attributes.go 中连续编号，补全候选按 ID 顺序给出。
@@ -42,6 +46,9 @@ func attributeCommandNames() []string {
 // handleAttributeCommand 实现 /attribute：目标可以是玩家名或玩家选择器，
 // 属性名可带或不带 "minecraft:" 命名空间。
 func (s *Server) handleAttributeCommand(player *session, source commandSource, argument string) {
+	if s == nil || player == nil {
+		return
+	}
 	fields := strings.Fields(argument)
 	if len(fields) < 3 {
 		player.tryWrite(protocol.EncodeSystemChat(attributeCommandUsage))
@@ -65,6 +72,9 @@ func (s *Server) handleAttributeCommand(player *session, source commandSource, a
 			return
 		}
 		for _, target := range targets {
+			if target == nil {
+				continue
+			}
 			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("%s 的 %s 当前值为 %s（基础值 %s）",
 				target.name, attributeCommandDisplayName(id),
 				formatAttributeCommandValue(target.attributeValue(id)),
@@ -81,6 +91,9 @@ func (s *Server) handleAttributeCommand(player *session, source commandSource, a
 
 // handleAttributeBaseCommand 处理 /attribute ... base get|set <值>。
 func (s *Server) handleAttributeBaseCommand(player *session, targets []*session, id attributeID, fields []string) {
+	if player == nil {
+		return
+	}
 	if len(fields) == 0 {
 		player.tryWrite(protocol.EncodeSystemChat(attributeCommandUsage))
 		return
@@ -92,6 +105,9 @@ func (s *Server) handleAttributeBaseCommand(player *session, targets []*session,
 			return
 		}
 		for _, target := range targets {
+			if target == nil {
+				continue
+			}
 			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("%s 的 %s 基础值为 %s",
 				target.name, attributeCommandDisplayName(id),
 				formatAttributeCommandValue(target.attributeBase(id)))))
@@ -107,6 +123,9 @@ func (s *Server) handleAttributeBaseCommand(player *session, targets []*session,
 			return
 		}
 		for _, target := range targets {
+			if target == nil {
+				continue
+			}
 			target.setAttributeBase(id, value)
 			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已将 %s 的 %s 基础值设为 %s",
 				target.name, attributeCommandDisplayName(id), formatAttributeCommandValue(value))))
@@ -118,6 +137,9 @@ func (s *Server) handleAttributeBaseCommand(player *session, targets []*session,
 
 // handleAttributeModifierCommand 处理 /attribute ... modifier add|remove|value。
 func (s *Server) handleAttributeModifierCommand(player *session, targets []*session, id attributeID, fields []string) {
+	if player == nil {
+		return
+	}
 	if len(fields) == 0 {
 		player.tryWrite(protocol.EncodeSystemChat(attributeCommandUsage))
 		return
@@ -138,6 +160,10 @@ func (s *Server) handleAttributeModifierCommand(player *session, targets []*sess
 			player.tryWrite(protocol.EncodeSystemChat("属性修饰符名称不能为空"))
 			return
 		}
+		if len(name) > maxAttributeModifierNameLen {
+			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("属性修饰符名称长度不能超过 %d 字节", maxAttributeModifierNameLen)))
+			return
+		}
 		amount, err := parseAttributeCommandValue(fields[3])
 		if err != nil {
 			player.tryWrite(protocol.EncodeSystemChat(err.Error()))
@@ -151,6 +177,9 @@ func (s *Server) handleAttributeModifierCommand(player *session, targets []*sess
 		}
 		modifier := attributeModifier{ID: modifierID, Name: name, Amount: amount, Operation: operation}
 		for _, target := range targets {
+			if target == nil {
+				continue
+			}
 			// 原版 AttributeCommand.addModifier 在目标属性已存在同 UUID
 			// 修饰符时抛 ERROR_MODIFIER_DUPLICATE；gmcs 底层
 			// addAttributeModifier 为了刷新装备会替换同 ID 条目，因此
@@ -180,6 +209,9 @@ func (s *Server) handleAttributeModifierCommand(player *session, targets []*sess
 			return
 		}
 		for _, target := range targets {
+			if target == nil {
+				continue
+			}
 			if target.removeAttributeModifier(id, modifierID) {
 				player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已移除 %s 的 %s 的修饰符 %s",
 					target.name, attributeCommandDisplayName(id), modifierID)))
@@ -199,6 +231,9 @@ func (s *Server) handleAttributeModifierCommand(player *session, targets []*sess
 			return
 		}
 		for _, target := range targets {
+			if target == nil {
+				continue
+			}
 			value, found := target.attributeModifierValue(id, modifierID)
 			if !found {
 				player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("未找到 %s 的 %s 的修饰符 %s",
@@ -238,10 +273,10 @@ func parseAttributeCommandName(text string) (attributeID, bool) {
 	return attributeIDFromName(name)
 }
 
-// parseAttributeCommandValue 解析有限的 float64 属性数值。
+// parseAttributeCommandValue 解析有限且在安全范围内的 float64 属性数值。
 func parseAttributeCommandValue(text string) (float64, error) {
 	value, err := strconv.ParseFloat(text, 64)
-	if err != nil || !finiteFloat64(value) {
+	if err != nil || !finiteFloat64(value) || math.Abs(value) > maxAttributeCommandValue {
 		return 0, fmt.Errorf("无效的属性数值：%s", text)
 	}
 	return value, nil

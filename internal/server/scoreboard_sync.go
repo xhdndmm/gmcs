@@ -34,6 +34,9 @@ func scoreboardSlotID(slot string) (int32, bool) {
 }
 
 func (s *Server) broadcastScoreboard(packet []byte) {
+	if s == nil {
+		return
+	}
 	for _, player := range s.playerSnapshot() {
 		if player != nil {
 			player.tryWrite(packet)
@@ -43,7 +46,7 @@ func (s *Server) broadcastScoreboard(packet []byte) {
 
 // syncScoreboard 在玩家加入时发送现有记分项、分数与显示槽。
 func (s *Server) syncScoreboard(player *session) {
-	if player == nil {
+	if s == nil || player == nil {
 		return
 	}
 	type scoreEntry struct {
@@ -75,6 +78,9 @@ func (s *Server) syncScoreboard(player *session) {
 	}
 	teams := make([]teamSnapshot, 0, len(s.teams))
 	for _, team := range s.teams {
+		if team == nil {
+			continue
+		}
 		teams = append(teams, teamSnapshot{
 			name:       team.name,
 			parameters: team.parameters(),
@@ -110,7 +116,10 @@ func scoreboardDisplaySlotKey(id int32) string {
 		return "below_name"
 	default:
 		if id >= protocol.ScoreboardSlotTeamBlack && id <= protocol.ScoreboardSlotTeamWhite {
-			return "sidebar.team." + teamColorNames[id-protocol.ScoreboardSlotTeamBlack]
+			idx := int(id - protocol.ScoreboardSlotTeamBlack)
+			if idx >= 0 && idx < len(teamColorNames) {
+				return "sidebar.team." + teamColorNames[idx]
+			}
 		}
 		return strconv.Itoa(int(id))
 	}
@@ -119,6 +128,9 @@ func scoreboardDisplaySlotKey(id int32) string {
 // scoreboardDisplayComponent 把记分项显示名编码为文本组件（网络 NBT）。
 // 以 "{" 或 "[" 开头的显示名按 JSON 文本组件解析；其他按纯文本编码。
 func scoreboardDisplayComponent(display string) []byte {
+	if len(display) > maxScoreboardDisplayLen {
+		display = display[:maxScoreboardDisplayLen]
+	}
 	trimmed := strings.TrimSpace(display)
 	if strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
 		if component, err := encodeTellrawComponent(trimmed); err == nil {

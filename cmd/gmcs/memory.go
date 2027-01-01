@@ -45,40 +45,37 @@ const (
 // 上限取可用内存的一半左右：Go 的软上限只是 GC 目标，超过物理内存会
 // 触发 swap/抖动，因此不把上限设成“全部可用内存”。
 func chooseMemoryMode(freeBytes uint64, detected bool) (mode string, limitMiB int) {
+	halfMiB := (freeBytes >> 20) / 2
 	if !detected || freeBytes < memoryLowThreshold {
 		// 低档按可用内存的一半自适应（192–400 MiB）：0.5 GiB 容器上把软上限
 		// 压到约 200 MiB，留出运行时/OS 余量；1–2 GiB 机器封顶 400 MiB。
-		limitMiB = int((freeBytes >> 20) / 2)
 		if detected {
-			if limitMiB < memoryLowFloorMiB {
-				limitMiB = memoryLowFloorMiB
+			if halfMiB < uint64(memoryLowFloorMiB) {
+				return memoryModeLow, memoryLowFloorMiB
 			}
-			if limitMiB > memoryLowLimitMiB {
-				limitMiB = memoryLowLimitMiB
+			if halfMiB > uint64(memoryLowLimitMiB) {
+				return memoryModeLow, memoryLowLimitMiB
 			}
-			return memoryModeLow, limitMiB
+			return memoryModeLow, int(halfMiB)
 		}
 		return memoryModeLow, memoryLowLimitMiB
 	}
-	half := int((freeBytes >> 20) / 2)
 	if freeBytes < memoryHighThreshold {
-		limitMiB = half
-		if limitMiB < memoryMidLimitMiB {
-			limitMiB = memoryMidLimitMiB
+		if halfMiB < uint64(memoryMidLimitMiB) {
+			return memoryModeMid, memoryMidLimitMiB
 		}
-		if limitMiB > memoryMidMaxMiB {
-			limitMiB = memoryMidMaxMiB
+		if halfMiB > uint64(memoryMidMaxMiB) {
+			return memoryModeMid, memoryMidMaxMiB
 		}
-		return memoryModeMid, limitMiB
+		return memoryModeMid, int(halfMiB)
 	}
-	limitMiB = half
-	if limitMiB < memoryHighLimitMiB {
-		limitMiB = memoryHighLimitMiB
+	if halfMiB < uint64(memoryHighLimitMiB) {
+		return memoryModeHigh, memoryHighLimitMiB
 	}
-	if limitMiB > memoryHighMaxMiB {
-		limitMiB = memoryHighMaxMiB
+	if halfMiB > uint64(memoryHighMaxMiB) {
+		return memoryModeHigh, memoryHighMaxMiB
 	}
-	return memoryModeHigh, limitMiB
+	return memoryModeHigh, int(halfMiB)
 }
 
 // resolveMemoryMode 合并配置与自动检测结果：
@@ -107,6 +104,9 @@ func resolveMemoryMode(cfg config.Config, freeBytes uint64, detected bool) (mode
 	}
 	if cfg.MemoryLimitMiB > 0 {
 		limitMiB = cfg.MemoryLimitMiB
+	}
+	if limitMiB < 0 {
+		limitMiB = 0
 	}
 	return mode, limitMiB
 }

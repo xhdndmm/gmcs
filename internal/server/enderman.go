@@ -55,7 +55,7 @@ type pendingEndermanCarriedDrop struct {
 // teleportEnderman 把末影人随机传送到附近的安全位置；附近没有可用落点时
 // 保持原位并返回 false。调用方必须持有 entityMu。
 func (s *Server) teleportEnderman(m *mob) bool {
-	if m == nil {
+	if s == nil || m == nil || !isFiniteFloat64(m.X) || !isFiniteFloat64(m.Y) || !isFiniteFloat64(m.Z) {
 		return false
 	}
 	w := s.worldFor(m.Dim)
@@ -67,7 +67,7 @@ func (s *Server) teleportEnderman(m *mob) bool {
 		dx := int(s.nextRandom()%offsets) - endermanTeleportRange
 		dz := int(s.nextRandom()%offsets) - endermanTeleportRange
 		newX, newZ := m.X+float64(dx), m.Z+float64(dz)
-		if !s.insideBorder(newX, newZ) {
+		if !isFiniteFloat64(newX) || !isFiniteFloat64(newZ) || !s.insideBorder(newX, newZ) {
 			continue
 		}
 		floorX, floorZ := int(math.Floor(newX)), int(math.Floor(newZ))
@@ -78,7 +78,7 @@ func (s *Server) teleportEnderman(m *mob) bool {
 		}
 		groundY, ok := s.mobGroundY(w, m, floorX, floorZ,
 			m.Y+endermanTeleportRange)
-		if !ok || math.Abs(groundY-m.Y) > endermanTeleportRange {
+		if !ok || !isFiniteFloat64(groundY) || math.Abs(groundY-m.Y) > endermanTeleportRange {
 			continue
 		}
 		m.X, m.Y, m.Z = newX, groundY, newZ
@@ -128,6 +128,9 @@ var endermanPickupSampleTs = [2]float64{0.35, 0.7}
 // 的中心到目标方块中心，忽略目标方块本身；水不阻挡，其他非空气方块
 // 阻挡。
 func endermanPickupPathClear(w *world.World, m *mob, x, y, z int) bool {
+	if w == nil || m == nil || !isFiniteFloat64(m.X) || !isFiniteFloat64(m.Z) {
+		return false
+	}
 	startX := math.Floor(m.X) + 0.5
 	startY := float64(y) + 0.5
 	startZ := math.Floor(m.Z) + 0.5
@@ -164,7 +167,10 @@ func endermanCarriedMetadata(id int32, state uint16) []byte {
 // 完整方块放置模型，因此这里不实现自动放置；携带方块只在死亡时按原版
 // 战利品表掉落（见 dropEndermanCarriedBlock）。调用方必须持有 entityMu。
 func (s *Server) tickEndermanCarry(w *world.World, m *mob, changes *[]pendingEndermanBlockChange) (mobEnvironment, bool) {
-	if m == nil || m.Kind != mobEnderman || m.Dead || w == nil || m.CarriedBlock != 0 {
+	if s == nil || m == nil || m.Kind != mobEnderman || m.Dead || w == nil || m.CarriedBlock != 0 || changes == nil {
+		return mobEnvironment{}, false
+	}
+	if !isFiniteFloat64(m.X) || !isFiniteFloat64(m.Y) || !isFiniteFloat64(m.Z) {
 		return mobEnvironment{}, false
 	}
 	if !s.rules.mobGriefing.Load() {
@@ -198,6 +204,9 @@ func (s *Server) tickEndermanCarry(w *world.World, m *mob, changes *[]pendingEnd
 // 方块的战利品表生成掉落（例如草方块掉泥土、黏土掉黏土球）；调用方负责
 // 在锁外执行，并先按 doMobLoot 规则过滤。
 func (s *Server) dropEndermanCarriedBlock(drop pendingEndermanCarriedDrop) {
+	if s == nil || drop.state == 0 || !isFiniteFloat64(drop.x) || !isFiniteFloat64(drop.y) || !isFiniteFloat64(drop.z) {
+		return
+	}
 	for _, spec := range s.blockDrops(drop.state, item.Empty()) {
 		if spec.Item == "" || spec.Count <= 0 {
 			continue
@@ -216,7 +225,8 @@ func (s *Server) dropEndermanCarriedBlock(drop pendingEndermanCarriedDrop) {
 // PrevHealth，不会在这里重复触发。传送不改写 HurtByName/HurtByTicks 与
 // TargetName，仇恨得以保留。
 func (s *Server) tickEndermanTeleport(m *mob) (env mobEnvironment, teleported bool) {
-	if m == nil || m.Kind != mobEnderman || m.Dead {
+	if s == nil || m == nil || m.Kind != mobEnderman || m.Dead ||
+		!isFiniteFloat64(m.X) || !isFiniteFloat64(m.Y) || !isFiniteFloat64(m.Z) {
 		return mobEnvironment{}, false
 	}
 	hurt := m.Health < m.PrevHealth && (m.HurtByName != "" || m.HurtByMobID != 0)

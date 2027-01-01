@@ -19,6 +19,12 @@ const (
 )
 
 func readRegularFileBounded(path string, maxBytes int64) ([]byte, error) {
+	if path == "" {
+		return nil, fmt.Errorf("文件路径不能为空")
+	}
+	if maxBytes < 0 {
+		return nil, fmt.Errorf("文件大小上限无效 (%d): %s", maxBytes, path)
+	}
 	f, err := openReadNoFollow(path)
 	if err != nil {
 		return nil, err
@@ -48,6 +54,9 @@ func readRegularFileBounded(path string, maxBytes int64) ([]byte, error) {
 // 文件损坏（例如外部截断/位翻转或未走原子路径的旧版本遗留）时，加载会
 // 回退到最近一次成功保存的备份并修复正式文件；没有备份时保持原错误。
 func writeAtomicFileWithBackup(path string, data []byte, perm os.FileMode) error {
+	if path == "" {
+		return fmt.Errorf("文件路径不能为空")
+	}
 	if err := writeAtomicFile(path, data, perm); err != nil {
 		return err
 	}
@@ -58,6 +67,12 @@ func writeAtomicFileWithBackup(path string, data []byte, perm os.FileMode) error
 // 有效则把备份内容原子写回正式文件并记录警告，返回 usedBackup=true。
 // 备份不存在或同样损坏时返回正式文件的原始错误，不修改磁盘。
 func loadJSONWithBackup(path string, target any) (bool, error) {
+	if path == "" {
+		return false, fmt.Errorf("文件路径不能为空")
+	}
+	if target == nil {
+		return false, fmt.Errorf("读取 %s：目标对象不能为空", path)
+	}
 	content, err := readRegularFileBounded(path, maxJSONBackupFileSize)
 	if err == nil {
 		if parseErr := json.Unmarshal(content, target); parseErr == nil {
@@ -78,8 +93,14 @@ func loadJSONWithBackup(path string, target any) (bool, error) {
 	if backupParseErr := json.Unmarshal(backupContent, target); backupParseErr != nil {
 		return false, err
 	}
+	restorePerm := os.FileMode(0o644)
+	if info, statErr := os.Lstat(backupPath); statErr == nil && info.Mode().IsRegular() {
+		if perm := info.Mode().Perm() & 0o666; perm != 0 {
+			restorePerm = perm
+		}
+	}
 	slog.Warn("正式存档损坏，已从备份恢复", "path", path, "backup", backupPath)
-	if restoreErr := writeAtomicFile(path, backupContent, 0o644); restoreErr != nil {
+	if restoreErr := writeAtomicFile(path, backupContent, restorePerm); restoreErr != nil {
 		slog.Warn("从备份恢复正式存档失败", "path", path, "error", restoreErr)
 	}
 	return true, nil

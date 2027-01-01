@@ -27,6 +27,7 @@ import (
 	"crypto/x509"
 	"fmt"
 	"log/slog"
+	"math"
 	"strings"
 	"time"
 
@@ -323,6 +324,11 @@ func (s *session) resolveChatMessage(msg protocol.SignedChatMessage, lastSeen []
 		s.chatMu.Unlock()
 		return playerChatMessage{}, "chat.disabled.out_of_order_chat"
 	}
+	if index < 0 || index == math.MaxInt32 {
+		chain.broken = true
+		s.chatMu.Unlock()
+		return playerChatMessage{}, "chat.disabled.chain_broken"
+	}
 	chain.lastMillis = msg.Timestamp
 	chain.nextIndex = index + 1
 	s.chatMu.Unlock()
@@ -564,6 +570,10 @@ func (s *session) verifySignedChatCommand(command protocol.SignedChatCommand, la
 		if !protocol.VerifyChatSignature(publicKey, payload, argSig.Signature) {
 			s.breakChatChain(chain)
 			return "chat.disabled.invalid_signature"
+		}
+		if curIndex < 0 || curIndex == math.MaxInt32 {
+			s.breakChatChain(chain)
+			return "chat.disabled.chain_broken"
 		}
 		matched[specIdx] = true
 		curIndex++

@@ -105,6 +105,9 @@ func wardenDecayAnger(anger int) int {
 	if anger <= 0 {
 		return 0
 	}
+	if anger > wardenMaxAnger {
+		return wardenMaxAnger - 1
+	}
 	return anger - 1
 }
 
@@ -113,6 +116,9 @@ func wardenDecayAnger(anger int) int {
 // （目标 Y - 监守者 Y）。原版 closerThan 按逐轴 |dx|、|dz| <= 15 判定，
 // gmcs 只有水平直线距离，因此用水平欧氏距离近似该 XZ 判定。
 func wardenSonicBoomInRange(horizontalDistance, verticalDistance float64) bool {
+	if !isFiniteFloat64(horizontalDistance) || !isFiniteFloat64(verticalDistance) || horizontalDistance < 0 {
+		return false
+	}
 	return horizontalDistance > wardenSonicBoomMinRange &&
 		horizontalDistance <= wardenSonicBoomRangeXZ &&
 		math.Abs(verticalDistance) <= wardenSonicBoomRangeY

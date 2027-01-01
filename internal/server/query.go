@@ -188,6 +188,9 @@ func (s *Server) handleQueryDatagram(challenges *queryChallengeStore, host strin
 }
 
 func (s *Server) queryWorldMapName() string {
+	if s == nil {
+		return "world"
+	}
 	name := filepath.Base(s.config.WorldDir)
 	if name == "" || name == "." || name == "/" {
 		return "world"
@@ -207,6 +210,20 @@ func (s *Server) queryOnlinePlayerNames() []string {
 	return names
 }
 
+func truncateQueryString(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && (s[cut]&0xC0) == 0x80 {
+		cut--
+	}
+	return s[:cut]
+}
+
 func (s *Server) encodeQueryBasicStat(sessionID []byte) []byte {
 	hostIP, hostPort := queryListenHostPort(s.config.ListenAddress)
 	players := s.queryOnlinePlayerNames()
@@ -214,15 +231,18 @@ func (s *Server) encodeQueryBasicStat(sessionID []byte) []byte {
 	var out bytes.Buffer
 	out.WriteByte(queryTypeStat)
 	out.Write(sessionID)
-	writeQueryCString(&out, s.serverMOTD())
+	writeQueryCString(&out, truncateQueryString(s.serverMOTD(), 512))
 	writeQueryCString(&out, "SMP")
-	writeQueryCString(&out, s.queryWorldMapName())
+	writeQueryCString(&out, truncateQueryString(s.queryWorldMapName(), 128))
 	writeQueryCString(&out, strconv.Itoa(len(players)))
 	writeQueryCString(&out, strconv.Itoa(s.serverMaxPlayers()))
 	var portBuf [2]byte
 	binary.LittleEndian.PutUint16(portBuf[:], hostPort)
 	out.Write(portBuf[:])
-	writeQueryCString(&out, hostIP)
+	writeQueryCString(&out, truncateQueryString(hostIP, 128))
+	if out.Len() > queryMaxResponseBytes {
+		return out.Bytes()[:queryMaxResponseBytes]
+	}
 	return out.Bytes()
 }
 
@@ -236,16 +256,16 @@ func (s *Server) encodeQueryFullStat(sessionID []byte) []byte {
 	out.Write([]byte{'s', 'p', 'l', 'i', 't', 'n', 'u', 'm', 0x00, 0x80, 0x00})
 
 	kv := [][2]string{
-		{"hostname", s.serverMOTD()},
+		{"hostname", truncateQueryString(s.serverMOTD(), 512)},
 		{"gametype", "SMP"},
 		{"game_id", "MINECRAFT"},
-		{"version", s.config.VersionName},
+		{"version", truncateQueryString(s.config.VersionName, 64)},
 		{"plugins", ""},
-		{"map", s.queryWorldMapName()},
+		{"map", truncateQueryString(s.queryWorldMapName(), 128)},
 		{"numplayers", strconv.Itoa(len(players))},
 		{"maxplayers", strconv.Itoa(s.serverMaxPlayers())},
 		{"hostport", strconv.Itoa(int(hostPort))},
-		{"hostip", hostIP},
+		{"hostip", truncateQueryString(hostIP, 128)},
 	}
 	for _, pair := range kv {
 		writeQueryCString(&out, pair[0])
