@@ -135,11 +135,19 @@ func (s *session) eatFoodAllowFull(itemID int32, allowFull bool) bool {
 	return true
 }
 
+const maxSafeExperienceLevel int64 = 21862
+
 // addExperience 增加经验值并返回新的经验条状态（原版等级公式）。
 func (s *session) addExperience(points int32) (bar float32, level, total int32) {
 	s.stateMu.Lock()
 	defer s.stateMu.Unlock()
-	s.experience += points
+	next := int64(s.experience) + int64(points)
+	if next < 0 {
+		next = 0
+	} else if next > math.MaxInt32 {
+		next = math.MaxInt32
+	}
+	s.experience = int32(next)
 	level, progress := experienceLevel(s.experience)
 	s.experienceBar = progress
 	return s.experienceBar, level, s.experience
@@ -153,18 +161,27 @@ func (s *session) giveExperienceLevels(amount int32) (bar float32, level, total 
 	s.stateMu.Lock()
 	defer s.stateMu.Unlock()
 	currentLevel, progress := experienceLevel(s.experience)
-	newLevel := currentLevel + amount
+	newLevel := int64(currentLevel) + int64(amount)
 	if newLevel < 0 {
 		s.experience = 0
 		s.experienceBar = 0
 		return 0, 0, 0
 	}
-	cost := experienceCost(newLevel)
-	extra := int32(float64(progress)*float64(cost) + 0.5)
-	if cost > 0 && extra >= cost {
-		extra = cost - 1
+	if newLevel > maxSafeExperienceLevel {
+		newLevel = maxSafeExperienceLevel
 	}
-	s.experience = experienceForLevel(newLevel) + extra
+	cost := experienceCost(int32(newLevel))
+	extra := int64(float64(progress)*float64(cost) + 0.5)
+	if cost > 0 && extra >= int64(cost) {
+		extra = int64(cost) - 1
+	}
+	nextTotal := int64(experienceForLevel(int32(newLevel))) + extra
+	if nextTotal < 0 {
+		nextTotal = 0
+	} else if nextTotal > math.MaxInt32 {
+		nextTotal = math.MaxInt32
+	}
+	s.experience = int32(nextTotal)
 	finalLevel, finalProgress := experienceLevel(s.experience)
 	s.experienceBar = finalProgress
 	return finalProgress, finalLevel, s.experience
@@ -711,7 +728,8 @@ func (s *session) runVelocityForwarding() bool {
 // 然后通过会话服务器验证玩家身份。成功后用会话服务器的权威数据
 // 覆盖 s.uuid、s.name 与 s.profileProperties。
 func (s *session) runOnlineAuthentication() bool {
-	verifyToken := make([]byte, 4)
+	var verifyTokenBuf [4]byte
+	verifyToken := verifyTokenBuf[:]
 	if _, err := rand.Read(verifyToken); err != nil {
 		slog.Error("failed to generate verify token", "error", err)
 		return false
@@ -781,13 +799,14 @@ func (s *session) runOnlineAuthentication() bool {
 func (s *session) runConfiguration() bool {
 	s.configurationDeadline = time.Now().Add(configurationStageTimeout)
 	s.configurationPackets = 0
-	initial := [][]byte{
-		protocol.EncodeBrand(s.server.config.VersionName),
-		protocol.EncodeFeatureFlags([]string{"minecraft:vanilla"}),
-		protocol.EncodeKnownPacks([]protocol.KnownPack{corePack}),
-	}
+	var initialBuf [4][]byte
+	initial := initialBuf[:3]
+	initial[0] = protocol.EncodeBrand(s.server.config.VersionName)
+	initial[1] = protocol.EncodeFeatureFlags([]string{"minecraft:vanilla"})
+	initial[2] = protocol.EncodeKnownPacks([]protocol.KnownPack{corePack})
 	if len(s.server.serverLinks) > 0 {
-		initial = append(initial, protocol.EncodeConfigurationServerLinks(s.server.serverLinks))
+		initial = initialBuf[:4]
+		initial[3] = protocol.EncodeConfigurationServerLinks(s.server.serverLinks)
 	}
 	if err := s.writePackets(initial...); err != nil {
 		return false
@@ -887,7 +906,9 @@ func (s *session) sendRegistries() error {
 // buildRegistryPackets 预编码配置阶段的注册表与标签数据包（内容与会话无关）。
 // 返回压缩后的完整帧：所有玩家共享同一份只读字节，加入风暴免去重复编码/压缩。
 func buildRegistryPackets() (registryPackets [][]byte, tagsPacket []byte, err error) {
-	for _, reg := range registry.Synchronized() {
+	synced := registry.Synchronized()
+	registryPackets = make([][]byte, 0, len(synced))
+	for _, reg := range synced {
 		entries := make([]protocol.RegistryEntry, 0, len(reg.Entries))
 		for _, name := range reg.Entries {
 			entries = append(entries, protocol.RegistryEntry{Name: name})
@@ -994,9 +1015,8 @@ func (s *session) teleportTo(dim world.Dimension, x, y, z float64, yaw, pitch fl
 		s.resetChunkTracking()
 	}
 
-	packets := make([][]byte, 0, 3)
 	if previous != dim {
-		packets = append(packets,
+		packets := [7][]byte{
 			protocol.EncodeRespawn(s.server.spawnInfo(dim, s.gameModeID()), 0),
 			// Respawn 会重建客户端玩家实体并清空 permissionLevel；跨维度后重发
 			// op 权限事件，保持 F3+F4 等管理员能力。
@@ -1008,11 +1028,15 @@ func (s *session) teleportTo(dim world.Dimension, x, y, z float64, yaw, pitch fl
 			// 选中槽位与物品栏内容，否则跨维度切换后客户端物品会显示为空。
 			protocol.EncodeSetHeldSlot(int32(s.selectedHotbarSlot())),
 			s.inventoryContentPacket(),
-		)
-	}
-	packets = append(packets, protocol.EncodeSetCenterChunk(int32(centerX), int32(centerZ)))
-	if err := s.writePackets(packets...); err != nil {
-		return err
+			protocol.EncodeSetCenterChunk(int32(centerX), int32(centerZ)),
+		}
+		if err := s.writePackets(packets[:]...); err != nil {
+			return err
+		}
+	} else {
+		if err := s.writePacket(protocol.EncodeSetCenterChunk(int32(centerX), int32(centerZ))); err != nil {
+			return err
+		}
 	}
 	if err := s.syncChunks(centerX, centerZ); err != nil {
 		return err

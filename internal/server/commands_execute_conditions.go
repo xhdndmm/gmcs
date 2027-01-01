@@ -549,6 +549,8 @@ func (s *Server) scoreboardScore(target, objective string) int32 {
 	return 0
 }
 
+const maxCommandScoreFilterEntries = 64
+
 func parseCommandScoresFilter(expression string) (map[string]string, bool) {
 	expression = strings.TrimSpace(expression)
 	if len(expression) < 2 || expression[0] != '{' || expression[len(expression)-1] != '}' {
@@ -557,7 +559,11 @@ func parseCommandScoresFilter(expression string) (map[string]string, bool) {
 	fields := make(map[string]string)
 	body := strings.TrimSpace(expression[1 : len(expression)-1])
 	if body != "" {
-		for _, field := range splitTopLevel(body, ',') {
+		parts := splitTopLevel(body, ',')
+		if len(parts) > maxCommandScoreFilterEntries {
+			return nil, false
+		}
+		for _, field := range parts {
 			objective, rawRange, ok := strings.Cut(field, "=")
 			if !ok || strings.TrimSpace(objective) == "" {
 				return nil, false

@@ -33,7 +33,7 @@ func (s *Server) alertZombieGroupLocked(source *mob, attacker string) {
 		return
 	}
 	for _, other := range s.mobs {
-		if other == source || other.Dead || other.Dim != source.Dim || !zombieFamily(other.Kind) {
+		if other == nil || other == source || other.Dead || other.Dim != source.Dim || !zombieFamily(other.Kind) {
 			continue
 		}
 		dx, dz := other.X-source.X, other.Z-source.Z
@@ -155,6 +155,12 @@ func (s *Server) zombieReinforcementNearbyLocked(source *mob) int {
 // 7 格内玩家、并能找到可站立地面（gmcs 用 mobGroundY 向下吸附近似原版的
 // spawn position 检查）。调用方必须持有 entityMu。
 func (s *Server) zombieReinforcementSpawnPointLocked(source *mob, w *world.World) (float64, float64, float64, bool) {
+	if source == nil || w == nil ||
+		math.IsNaN(source.X) || math.IsInf(source.X, 0) ||
+		math.IsNaN(source.Y) || math.IsInf(source.Y, 0) ||
+		math.IsNaN(source.Z) || math.IsInf(source.Z, 0) {
+		return 0, 0, 0, false
+	}
 	baseX := int(math.Floor(source.X))
 	baseY := int(math.Floor(source.Y))
 	baseZ := int(math.Floor(source.Z))
@@ -188,7 +194,7 @@ func (s *Server) zombieReinforcementSpawnPointLocked(source *mob, w *world.World
 // ServerLevel.isCloseToPlayer(pos, 7.0)。调用方必须持有 entityMu。
 func (s *Server) zombieReinforcementNearPlayerLocked(dim world.Dimension, x, y, z float64) bool {
 	for _, player := range s.playerSnapshot() {
-		if player.dimensionID() != dim {
+		if player == nil || !player.isJoined() || player.isDead() || player.dimensionID() != dim {
 			continue
 		}
 		px, py, pz, _, _ := player.playerPosition()
@@ -301,9 +307,12 @@ func (s *Server) resetZombieDoorBreakLocked(m *mob) []pendingPacket {
 // 2.25（平方）的关闭木门；铁门与已打开的门不参与。
 // 调用方必须持有 entityMu。
 func (s *Server) zombieDoorToBreakLocked(w *world.World, m *mob, targetX, targetZ float64) ([3]int, uint16, string, bool) {
+	if w == nil || m == nil {
+		return [3]int{}, 0, "", false
+	}
 	vx, vz := targetX-m.X, targetZ-m.Z
 	lenSq := vx*vx + vz*vz
-	if lenSq < 1e-6 {
+	if math.IsNaN(lenSq) || math.IsInf(lenSq, 0) || lenSq < 1e-6 {
 		return [3]int{}, 0, "", false
 	}
 	length := math.Sqrt(lenSq)
@@ -385,6 +394,9 @@ func (s *Server) nearestHostileMobNearLocked(source *mob, cx, cz, radius float64
 // tickWolfDefense 处理驯服狼的主人保护。返回 true 表示本 tick 已处理目标，
 // 调用方跳过普通玩家索敌。调用方必须持有 entityMu。
 func (s *Server) tickWolfDefense(w *world.World, m *mob, owner *session, stats mobStats, envs *[]mobEnvironment) (bool, bool) {
+	if w == nil || m == nil || owner == nil || !owner.isJoined() || owner.isDead() || owner.dimensionID() != m.Dim {
+		return false, false
+	}
 	ox, _, oz, _, _ := owner.playerPosition()
 	var target *mob
 	followSq := stats.followRange * stats.followRange
@@ -458,6 +470,9 @@ type goatRamTransition struct {
 // tickMobs 的山羊分支），命中后由调用方写入冷却。条件失效时退出冲撞，
 // 下次重新从 3–8 格开始。
 func goatRamStep(w *world.World, m *mob, distance, targetY float64, clear bool) goatRamTransition {
+	if m == nil || math.IsNaN(distance) || math.IsInf(distance, 0) || math.IsNaN(targetY) || math.IsInf(targetY, 0) {
+		return goatRamTransition{}
+	}
 	var transition goatRamTransition
 	if m.RamCooldown > 0 || !clear || distance > goatRamMaxRange ||
 		math.Abs(targetY-m.Y) >= mobAttackVerticalRange || !mobOnStandableGround(w, m) ||
@@ -715,13 +730,16 @@ const mobOcelotAvoidRange = 8.0
 // 由喂食建立（见 handleInteract），信任后返回 handled=false，回到普通游荡。
 // 调用方必须持有 entityMu。
 func (s *Server) tickOcelotAvoid(w *world.World, m *mob, targets []mobTargetPlayer, stats mobStats) (moved, handled bool) {
-	if m == nil || m.Kind != mobOcelot || m.Tamed || m.Trusting || m.Sitting {
+	if w == nil || m == nil || m.Kind != mobOcelot || m.Tamed || m.Trusting || m.Sitting {
 		return false, false
 	}
 	bestDistSq := mobOcelotAvoidRange * mobOcelotAvoidRange
 	var threat *mobTargetPlayer
 	for i := range targets {
 		target := &targets[i]
+		if target.player == nil || target.dim != m.Dim {
+			continue
+		}
 		dx, dz := target.x-m.X, target.z-m.Z
 		distSq := dx*dx + dz*dz
 		if distSq <= bestDistSq {
@@ -879,7 +897,7 @@ func (s *Server) alertPolarBearParentsLocked(baby *mob, attacker string) {
 		return
 	}
 	for _, other := range s.mobs {
-		if other == baby || other.Dead || other.Kind != mobPolarBear || other.Dim != baby.Dim || other.Baby {
+		if other == nil || other == baby || other.Dead || other.Kind != mobPolarBear || other.Dim != baby.Dim || other.Baby {
 			continue
 		}
 		dx, dz := other.X-baby.X, other.Z-baby.Z
@@ -1022,12 +1040,12 @@ func (s *Server) f23ZNautilusHostileTargetLocked(m *mob, targets []mobTargetPlay
 // MOVEMENT_SPEED；gmcs 在水体内直接做 0.5 格/tick 的三维位移，离开水体
 // 时退回普通地表寻路。
 func (s *Server) f23ZNautilusChargeStep(w *world.World, m *mob, tx, ty, tz float64) bool {
-	if w == nil {
+	if w == nil || m == nil {
 		return false
 	}
 	dx, dy, dz := tx-m.X, ty-m.Y, tz-m.Z
 	distSq := dx*dx + dy*dy + dz*dz
-	if distSq < 1e-6 {
+	if math.IsNaN(distSq) || math.IsInf(distSq, 0) || distSq < 1e-6 {
 		return false
 	}
 	distance := math.Sqrt(distSq)
@@ -1274,11 +1292,17 @@ func mobBodyWidth(kind mobKind) int {
 
 // mobNodeClear 检查以 (x,y,z) 为中心的碰撞盒是否全部为空气。
 func (s *Server) mobNodeClear(w *world.World, x, y, z int, kind mobKind) bool {
+	if w == nil {
+		return false
+	}
 	width := mobBodyWidth(kind)
 	half := width / 2
 	for dx := -half; dx <= half; dx++ {
 		for dz := -half; dz <= half; dz++ {
 			for dy := 0; dy < mobBodyHeight(kind); dy++ {
+				if _, ok := world.SectionIndex(y + dy); !ok {
+					return false
+				}
 				if !s.isAirState(w.BlockAtNoLoad(x+dx, y+dy, z+dz)) {
 					return false
 				}
@@ -1628,8 +1652,12 @@ func witchEyeInWater(w *world.World, m *mob) bool {
 	if w == nil || m == nil {
 		return false
 	}
+	eyeY := int(math.Floor(m.Y + mobEyeHeight))
+	if _, ok := world.SectionIndex(eyeY); !ok {
+		return false
+	}
 	return isWaterState(w.BlockAtNoLoad(
-		int(math.Floor(m.X)), int(math.Floor(m.Y+mobEyeHeight)), int(math.Floor(m.Z))))
+		int(math.Floor(m.X)), eyeY, int(math.Floor(m.Z))))
 }
 
 // witchSelfPotionChoiceLocked 按原版 daj.d_() 的分支顺序选择要自饮的药水；
@@ -1808,7 +1836,11 @@ const rabbitHopChance = 10
 // 重力/阻力）。熊猫的喷嚏惊吓跳跃与兔子跳跃共用。返回 true 表示 Y 已变化。
 // 调用方必须持有 entityMu。
 func (s *Server) tickMobHop(m *mob) bool {
-	if m.PandaHopVelocity == 0 {
+	if m == nil || m.PandaHopVelocity == 0 {
+		return false
+	}
+	if math.IsNaN(m.PandaHopVelocity) || math.IsInf(m.PandaHopVelocity, 0) || math.IsNaN(m.Y) || math.IsInf(m.Y, 0) {
+		m.PandaHopVelocity = 0
 		return false
 	}
 	m.Y += m.PandaHopVelocity

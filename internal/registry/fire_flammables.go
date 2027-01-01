@@ -238,10 +238,12 @@ var fireFlammables = map[string]fireFlammableValues{
 //
 // 偏差：原版对水方块状态（waterlogged=true）返回 0，0；gmcs 不建模该属性
 // （也不生成这类状态，见 block_states_generated.go 收录的方块），因此此处不特殊处理。
-var (
-	fireEncouragementByState [65536]uint8
-	fireFlammabilityByState  [65536]uint8
-)
+type fireFlammableEntry struct {
+	encouragement uint8
+	flammability  uint8
+}
+
+var fireFlammabilityByState [65536]fireFlammableEntry
 
 func init() {
 	for s := 0; s < 65536; s++ {
@@ -250,12 +252,15 @@ func init() {
 			continue
 		}
 		if values, ok := fireFlammables[name]; ok {
-			fireEncouragementByState[s] = uint8(values.encouragement)
-			fireFlammabilityByState[s] = uint8(values.flammability)
+			fireFlammabilityByState[s] = fireFlammableEntry{
+				encouragement: uint8(values.encouragement),
+				flammability:  uint8(values.flammability),
+			}
 		}
 	}
 }
 
 func FireFlammability(state uint16) (encouragement, flammability int) {
-	return int(fireEncouragementByState[state]), int(fireFlammabilityByState[state])
+	entry := fireFlammabilityByState[state]
+	return int(entry.encouragement), int(entry.flammability)
 }

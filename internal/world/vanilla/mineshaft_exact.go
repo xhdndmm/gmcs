@@ -425,15 +425,11 @@ func (r *structureRuntime) buildMineshaft(seed int64, originX, originZ int, def 
 	}
 	start := &structureStart{pieces: make([]structurePiece, 0, len(gen.pieces))}
 	for _, p := range gen.pieces {
-		data := *p
-		if len(p.entrances) > 0 {
-			data.entrances = append([]fortBox(nil), p.entrances...)
-		}
 		start.pieces = append(start.pieces, structurePiece{
 			name:      name,
-			origin:    [3]int{data.box.minX, data.box.minY, data.box.minZ},
-			size:      [3]int{data.box.maxX - data.box.minX + 1, data.box.maxY - data.box.minY + 1, data.box.maxZ - data.box.minZ + 1},
-			mineshaft: &data,
+			origin:    [3]int{p.box.minX, p.box.minY, p.box.minZ},
+			size:      [3]int{p.box.maxX - p.box.minX + 1, p.box.maxY - p.box.minY + 1, p.box.maxZ - p.box.minZ + 1},
+			mineshaft: p,
 		})
 	}
 	return start
@@ -447,21 +443,58 @@ type msEmitter struct {
 	data   *mineshaftPieceData
 }
 
+var (
+	msOakLogState        = SurfaceBlock{Name: "minecraft:oak_log", Properties: map[string]string{"axis": "y"}}
+	msDarkOakLogState    = SurfaceBlock{Name: "minecraft:dark_oak_log", Properties: map[string]string{"axis": "y"}}
+	msOakPlanksState     = SurfaceBlock{Name: "minecraft:oak_planks"}
+	msDarkOakPlanksState = SurfaceBlock{Name: "minecraft:dark_oak_planks"}
+	msIronChainState     = SurfaceBlock{Name: "minecraft:iron_chain", Properties: map[string]string{"axis": "y", "waterlogged": "false"}}
+	msRailNSState        = SurfaceBlock{Name: "minecraft:rail", Properties: map[string]string{"shape": "north_south", "waterlogged": "false"}}
+	msRailEWState        = SurfaceBlock{Name: "minecraft:rail", Properties: map[string]string{"shape": "east_west", "waterlogged": "false"}}
+	msOakFenceNone       = SurfaceBlock{Name: "minecraft:oak_fence", Properties: map[string]string{"north": "false", "east": "false", "south": "false", "west": "false", "waterlogged": "false"}}
+	msOakFenceW          = SurfaceBlock{Name: "minecraft:oak_fence", Properties: map[string]string{"north": "false", "east": "false", "south": "false", "west": "true", "waterlogged": "false"}}
+	msOakFenceE          = SurfaceBlock{Name: "minecraft:oak_fence", Properties: map[string]string{"north": "false", "east": "true", "south": "false", "west": "false", "waterlogged": "false"}}
+	msDarkOakFenceNone   = SurfaceBlock{Name: "minecraft:dark_oak_fence", Properties: map[string]string{"north": "false", "east": "false", "south": "false", "west": "false", "waterlogged": "false"}}
+	msDarkOakFenceW      = SurfaceBlock{Name: "minecraft:dark_oak_fence", Properties: map[string]string{"north": "false", "east": "false", "south": "false", "west": "true", "waterlogged": "false"}}
+	msDarkOakFenceE      = SurfaceBlock{Name: "minecraft:dark_oak_fence", Properties: map[string]string{"north": "false", "east": "true", "south": "false", "west": "false", "waterlogged": "false"}}
+	msNeighborOffsets    = [6][3]int{{0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}, {-1, 0, 0}, {1, 0, 0}}
+)
+
 func (e *msEmitter) woodState() SurfaceBlock {
 	if e.data.mesa {
-		return SurfaceBlock{Name: "minecraft:dark_oak_log", Properties: map[string]string{"axis": "y"}}
+		return msDarkOakLogState
 	}
-	return SurfaceBlock{Name: "minecraft:oak_log", Properties: map[string]string{"axis": "y"}}
+	return msOakLogState
 }
 
 func (e *msEmitter) planksState() SurfaceBlock {
 	if e.data.mesa {
-		return SurfaceBlock{Name: "minecraft:dark_oak_planks"}
+		return msDarkOakPlanksState
 	}
-	return SurfaceBlock{Name: "minecraft:oak_planks"}
+	return msOakPlanksState
 }
 
 func (e *msEmitter) fenceState(n, ea, s, w bool) SurfaceBlock {
+	if !n && !s {
+		if !ea && !w {
+			if e.data.mesa {
+				return msDarkOakFenceNone
+			}
+			return msOakFenceNone
+		}
+		if w && !ea {
+			if e.data.mesa {
+				return msDarkOakFenceW
+			}
+			return msOakFenceW
+		}
+		if ea && !w {
+			if e.data.mesa {
+				return msDarkOakFenceE
+			}
+			return msOakFenceE
+		}
+	}
 	name := "minecraft:oak_fence"
 	if e.data.mesa {
 		name = "minecraft:dark_oak_fence"
@@ -475,8 +508,6 @@ func (e *msEmitter) fenceState(n, ea, s, w bool) SurfaceBlock {
 		},
 	}
 }
-
-var msIronChainState = SurfaceBlock{Name: "minecraft:iron_chain", Properties: map[string]string{"axis": "y", "waterlogged": "false"}}
 
 func (e *msEmitter) worldPos(lx, ly, lz int) (int, int, int) {
 	if !e.data.hasDir {
@@ -493,16 +524,18 @@ func (e *msEmitter) getBlock(lx, ly, lz int) SurfaceBlock {
 	return e.chunk.BlockAt(wx, wy, wz)
 }
 
-func (e *msEmitter) canBeReplaced(lx, ly, lz int) bool {
-	b := e.getBlock(lx, ly, lz)
-	if b.Name == e.planksState().Name || b.Name == e.woodState().Name || b.Name == "minecraft:iron_chain" {
+func (e *msEmitter) canBeReplacedBlock(b SurfaceBlock) bool {
+	if b.Name == "minecraft:iron_chain" {
 		return false
 	}
-	fenceName := "minecraft:oak_fence"
 	if e.data.mesa {
-		fenceName = "minecraft:dark_oak_fence"
+		return b.Name != "minecraft:dark_oak_planks" && b.Name != "minecraft:dark_oak_log" && b.Name != "minecraft:dark_oak_fence"
 	}
-	return b.Name != fenceName
+	return b.Name != "minecraft:oak_planks" && b.Name != "minecraft:oak_log" && b.Name != "minecraft:oak_fence"
+}
+
+func (e *msEmitter) canBeReplaced(lx, ly, lz int) bool {
+	return e.canBeReplacedBlock(e.getBlock(lx, ly, lz))
 }
 
 func (e *msEmitter) placeBlock(lx, ly, lz int, state SurfaceBlock) {
@@ -510,7 +543,7 @@ func (e *msEmitter) placeBlock(lx, ly, lz int, state SurfaceBlock) {
 	if !e.chunk.InRange(wx, wy, wz) {
 		return
 	}
-	if !e.canBeReplaced(lx, ly, lz) {
+	if !e.canBeReplacedBlock(e.chunk.BlockAt(wx, wy, wz)) {
 		return
 	}
 	if e.data.hasDir {
@@ -768,8 +801,7 @@ func (e *msEmitter) placeSupport(x1, y1, z, y2, x2 int, random *legacyRandom) {
 func (e *msEmitter) hasSurroundingWalls(lx, ly, lz, minNeighbors int) bool {
 	wx, wy, wz := e.worldPos(lx, ly, lz)
 	count := 0
-	offsets := [6][3]int{{0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}, {-1, 0, 0}, {1, 0, 0}}
-	for _, o := range offsets {
+	for _, o := range msNeighborOffsets {
 		nx, ny, nz := wx+o[0], wy+o[1], wz+o[2]
 		if e.chunk.InRange(nx, ny, nz) && msFaceSturdy(e.chunk.BlockAt(nx, ny, nz)) {
 			count++
@@ -798,14 +830,11 @@ func (e *msEmitter) createChestMinecart(random *legacyRandom, lx, ly, lz int) {
 	if wy-1 < e.chunk.MinY || e.chunk.BlockAt(wx, wy-1, wz).IsAir() {
 		return
 	}
-	shape := "east_west"
+	rail := msRailEWState
 	if random.nextBoolean() {
-		shape = "north_south"
+		rail = msRailNSState
 	}
-	e.placeBlock(lx, ly, lz, SurfaceBlock{
-		Name:       "minecraft:rail",
-		Properties: map[string]string{"shape": shape, "waterlogged": "false"},
-	})
+	e.placeBlock(lx, ly, lz, rail)
 	// Consume LootTableSeed on chest minecart entity to keep shared random aligned.
 	_ = random.nextLong()
 }
@@ -921,7 +950,7 @@ func placeMineshaftPiece(chunk *GeneratedChunk, piece structurePiece, biomes *Bi
 			e.placeDoubleSupport(0, -1, maxZ-2)
 		}
 		if d.hasRails {
-			rail := SurfaceBlock{Name: "minecraft:rail", Properties: map[string]string{"shape": "north_south", "waterlogged": "false"}}
+			rail := msRailNSState
 			for z := 0; z <= maxZ; z++ {
 				below := e.getBlock(1, -1, z)
 				if !msFaceSturdy(below) {

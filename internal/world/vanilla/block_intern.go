@@ -99,12 +99,13 @@ func makeInternedBlock(b SurfaceBlock) internedBlock {
 		}
 	}
 	cloned := SurfaceBlock{Name: b.Name, Properties: props}
+	isAir := cloned.IsAir()
 	isWater := cloned.Name == "minecraft:water"
 	isLava := cloned.Name == "minecraft:lava"
 	// OCEAN_FLOOR_WG 使用官方 BlockStateBase::blocksMotion 谓词（不是简单
 	// 的“非空气非流体”）；在方块 intern 时缓存，供 SetBlock/高度图更新复用。
 	oceanFloor := false
-	if !cloned.IsAir() && !isWater && !isLava {
+	if !isAir && !isWater && !isLava {
 		if state, ok := blockStateIDForPredicate(cloned); ok {
 			oceanFloor = registry.BlockStateBlocksMotion(state)
 		} else {
@@ -113,7 +114,7 @@ func makeInternedBlock(b SurfaceBlock) internedBlock {
 	}
 	return internedBlock{
 		block:      cloned,
-		isAir:      cloned.IsAir(),
+		isAir:      isAir,
 		isWater:    isWater,
 		isLava:     isLava,
 		hasFluid:   isWater || isLava,
@@ -177,6 +178,26 @@ func internBlock(b SurfaceBlock) uint16 {
 	return internBlockSlowExact(b, h)
 }
 
+func appendInternedEntry(old []internedBlock, entry internedBlock) ([]internedBlock, uint16) {
+	id := uint16(len(old))
+	if cap(old) > len(old) {
+		entries := old[:len(old)+1]
+		entries[id] = entry
+		return entries, id
+	}
+	newCap := len(old) * 2
+	if newCap < 256 {
+		newCap = 256
+	}
+	if newCap > 1<<16 {
+		newCap = 1 << 16
+	}
+	entries := make([]internedBlock, len(old)+1, newCap)
+	copy(entries, old)
+	entries[id] = entry
+	return entries, id
+}
+
 func internBlockSlow(b SurfaceBlock) uint16 {
 	blockInternMu.Lock()
 	defer blockInternMu.Unlock()
@@ -187,10 +208,7 @@ func internBlockSlow(b SurfaceBlock) uint16 {
 	if len(old.entries) >= 1<<16 {
 		return blockIDAir
 	}
-	id := uint16(len(old.entries))
-	entries := make([]internedBlock, len(old.entries)+1)
-	copy(entries, old.entries)
-	entries[id] = makeInternedBlock(b)
+	entries, id := appendInternedEntry(old.entries, makeInternedBlock(b))
 	byName := make(map[string]uint16, len(old.byName)+1)
 	for k, v := range old.byName {
 		byName[k] = v
@@ -219,10 +237,7 @@ func internBlockSlowExact(b SurfaceBlock, h uint64) uint16 {
 		}
 		return blockIDAir
 	}
-	id := uint16(len(old.entries))
-	entries := make([]internedBlock, len(old.entries)+1)
-	copy(entries, old.entries)
-	entries[id] = makeInternedBlock(b)
+	entries, id := appendInternedEntry(old.entries, makeInternedBlock(b))
 	byHash := make(map[uint64][]uint16, len(old.byHash)+1)
 	for k, v := range old.byHash {
 		byHash[k] = v

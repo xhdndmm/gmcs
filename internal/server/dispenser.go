@@ -160,6 +160,9 @@ func (s *Server) tickDispenser(w *world.World, dim world.Dimension, pos [3]int, 
 // dispenseFrom 执行一次发射（原版 DispenserBlock.dispenseFrom / DropperBlock.dispenseFrom）：
 // 取随机非空槽位，应用对应行为，把结果写回槽位。
 func (s *Server) dispenseFrom(w *world.World, dim world.Dimension, pos [3]int, blockName, facing string) {
+	if w == nil {
+		return
+	}
 	target := s.acquireTransferTarget(dim, pos)
 	if target == nil {
 		return
@@ -321,8 +324,11 @@ func (s *Server) dropperDispense(dim world.Dimension, pos [3]int, facing string,
 
 // dispenserBehavior 按物品分派发射行为；返回（消耗后的槽位内容, 副产物）。
 func (s *Server) dispenserBehavior(w *world.World, dim world.Dimension, pos [3]int, facing string, stack item.Stack) (item.Stack, item.Stack) {
+	if stack.IsEmpty() {
+		return stack, item.Empty()
+	}
 	name, ok := registry.ItemName(stack.ItemID)
-	if !ok || stack.IsEmpty() {
+	if !ok {
 		return stack, item.Empty()
 	}
 	succeedWithEvent := func(eventID int32) (item.Stack, item.Stack) {
@@ -432,25 +438,24 @@ func (s *Server) dispenseArmor(dim world.Dimension, pos [3]int, facing string, s
 		MinX: float64(pos[0] + offset[0]), MinY: float64(pos[1] + offset[1]), MinZ: float64(pos[2] + offset[2]),
 		MaxX: float64(pos[0]+offset[0]) + 1, MaxY: float64(pos[1]+offset[1]) + 1, MaxZ: float64(pos[2]+offset[2]) + 1,
 	}
-	for _, player := range s.playerSnapshot() {
-		if !armorSlot {
-			break
+	if armorSlot {
+		for _, player := range s.playerSnapshot() {
+			if player == nil || !player.isJoined() || player.isDead() || player.dimensionID() != dim ||
+				player.gameModeID() == uint8(config.GameModeSpectator) {
+				continue
+			}
+			x, y, z, _, _ := player.playerPosition()
+			if !boxesOverlap(box, playerBox(x, y, z)) {
+				continue
+			}
+			armor := stack
+			armor.Count = 1
+			if !player.inventory.SetIfEmpty(inventorySlot, armor) {
+				continue
+			}
+			player.syncInventorySlot(inventorySlot)
+			return true
 		}
-		if !player.isJoined() || player.isDead() || player.dimensionID() != dim ||
-			player.gameModeID() == uint8(config.GameModeSpectator) {
-			continue
-		}
-		x, y, z, _, _ := player.playerPosition()
-		if !boxesOverlap(box, playerBox(x, y, z)) {
-			continue
-		}
-		armor := stack
-		armor.Count = 1
-		if !player.inventory.SetIfEmpty(inventorySlot, armor) {
-			continue
-		}
-		player.syncInventorySlot(inventorySlot)
-		return true
 	}
 	s.entityMu.Lock()
 	for _, m := range s.mobs {
@@ -871,6 +876,13 @@ func (s *Server) dispenserIgnite(dim world.Dimension, pos [3]int, facing string)
 	if _, ok := world.SectionIndex(target[1]); !ok {
 		return false
 	}
+	if !s.insideBorder(float64(pos[0])+0.5, float64(pos[2])+0.5) ||
+		!s.insideBorder(float64(target[0])+0.5, float64(target[2])+0.5) {
+		return false
+	}
+	if s.isInSpawnProtection(dim, target[0], target[2]) && !s.isInSpawnProtection(dim, pos[0], pos[2]) {
+		return false
+	}
 	state := w.BlockAtNoLoad(target[0], target[1], target[2])
 	if name, ok := s.blockNameOf(state); ok && name == "minecraft:tnt" {
 		if s.primeTntBlock(dim, w, target[0], target[1], target[2]) {
@@ -925,17 +937,24 @@ func (s *Server) dispenserBoneMeal(w *world.World, dim world.Dimension, pos [3]i
 	if _, ok := world.SectionIndex(ty); !ok {
 		return false
 	}
+	if !s.insideBorder(float64(pos[0])+0.5, float64(pos[2])+0.5) ||
+		!s.insideBorder(float64(tx)+0.5, float64(tz)+0.5) {
+		return false
+	}
+	if s.isInSpawnProtection(dim, tx, tz) && !s.isInSpawnProtection(dim, pos[0], pos[2]) {
+		return false
+	}
 	state := w.BlockAtNoLoad(tx, ty, tz)
 	if name, ok := s.blockNameOf(state); !ok || name != "minecraft:grass_block" {
+		return false
+	}
+	if _, ok := world.SectionIndex(ty + 1); !ok {
 		return false
 	}
 	changed := false
 	for dx := -1; dx <= 1; dx++ {
 		for dz := -1; dz <= 1; dz++ {
 			x, z := tx+dx, tz+dz
-			if _, ok := world.SectionIndex(ty + 1); !ok {
-				continue
-			}
 			ground := w.BlockAtNoLoad(x, ty, z)
 			if name, ok := s.blockNameOf(ground); !ok || name != "minecraft:grass_block" {
 				continue

@@ -137,7 +137,7 @@ func decodeComponentPayloadDepth(packet []byte, offset int, id int32, depth int,
 			offset = next
 			// Holder<BannerPattern> 为 inline holder：0 表示内联值，服务器不支持
 			// 内联注册表（客户端不会在内联模式发送已知图案），拒绝而不是误解析。
-			if holder == 0 {
+			if holder <= 0 {
 				return offset, errUnsupportedComponents
 			}
 			if _, next, err := decodeVarIntAt(packet, offset); err != nil {
@@ -620,7 +620,10 @@ func skipItemStackPayloadDepth(packet []byte, offset int, depth int, nodes *int,
 	if err != nil {
 		return offset, err
 	}
-	if count <= 0 {
+	if count < 0 {
+		return offset, fmt.Errorf("invalid negative nested item count %d", count)
+	}
+	if count == 0 {
 		return offset, nil
 	}
 	if _, offset, err = decodeVarIntAt(packet, offset); err != nil {

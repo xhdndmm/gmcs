@@ -65,8 +65,9 @@ func (r *Router) placeHugeMushroom(chunk *GeneratedChunk, world *featureWorld, r
 	default:
 		return
 	}
+	isRed := strings.Contains(kind, "red")
 	height := 4 + random.nextIntBounded(3)
-	if strings.Contains(kind, "red") {
+	if isRed {
 		height = 3 + random.nextIntBounded(3)
 	}
 	// HugeMushroomFeature.isValidPosition 要求整个树干列都是空气；
@@ -81,7 +82,7 @@ func (r *Router) placeHugeMushroom(chunk *GeneratedChunk, world *featureWorld, r
 	}
 	capY := y + height - 1
 	radius := config.foliageRadius
-	if strings.Contains(kind, "red") {
+	if isRed {
 		radius = 2
 	}
 	// 原版蘑菇帽是下宽上窄的圆顶；brown 的最下一层更大，red 更接近半球。
@@ -114,6 +115,34 @@ func (r *Router) placeHugeMushroom(chunk *GeneratedChunk, world *featureWorld, r
 	}
 }
 
+type coralVariant struct {
+	block SurfaceBlock
+	fan   SurfaceBlock
+}
+
+var coralVariants = [5]coralVariant{
+	{
+		block: SurfaceBlock{Name: "minecraft:tube_coral_block"},
+		fan:   SurfaceBlock{Name: "minecraft:tube_coral_fan", Properties: map[string]string{"waterlogged": "true"}},
+	},
+	{
+		block: SurfaceBlock{Name: "minecraft:brain_coral_block"},
+		fan:   SurfaceBlock{Name: "minecraft:brain_coral_fan", Properties: map[string]string{"waterlogged": "true"}},
+	},
+	{
+		block: SurfaceBlock{Name: "minecraft:bubble_coral_block"},
+		fan:   SurfaceBlock{Name: "minecraft:bubble_coral_fan", Properties: map[string]string{"waterlogged": "true"}},
+	},
+	{
+		block: SurfaceBlock{Name: "minecraft:fire_coral_block"},
+		fan:   SurfaceBlock{Name: "minecraft:fire_coral_fan", Properties: map[string]string{"waterlogged": "true"}},
+	},
+	{
+		block: SurfaceBlock{Name: "minecraft:horn_coral_block"},
+		fan:   SurfaceBlock{Name: "minecraft:horn_coral_fan", Properties: map[string]string{"waterlogged": "true"}},
+	},
+}
+
 func (r *Router) placeCoral(chunk *GeneratedChunk, random *legacyRandom, kind string, x, y, z int) {
 	if !chunk.InRange(x, y, z) || chunk.BlockAt(x, y, z).Name != "minecraft:water" {
 		return
@@ -122,22 +151,18 @@ func (r *Router) placeCoral(chunk *GeneratedChunk, random *legacyRandom, kind st
 	if below.IsAir() || below.HasFluid() {
 		return
 	}
-	colors := []string{"tube", "brain", "bubble", "fire", "horn"}
-	color := colors[random.nextIntBounded(len(colors))]
-	block := "minecraft:" + color + "_coral_block"
-	fan := "minecraft:" + color + "_coral_fan"
-	wallFan := "minecraft:" + color + "_coral_wall_fan"
+	variant := coralVariants[random.nextIntBounded(len(coralVariants))]
 
 	placeFan := func(px, py, pz int) {
 		if chunk.InRange(px, py, pz) && chunk.BlockAt(px, py, pz).Name == "minecraft:water" {
-			chunk.SetBlock(px, py, pz, SurfaceBlock{Name: fan, Properties: map[string]string{"waterlogged": "true"}})
+			chunk.SetBlock(px, py, pz, variant.fan)
 		}
 	}
 	placeBlock := func(px, py, pz int) bool {
 		// CoralFeature.setBlock 只在目标格仍是水时写入；珊瑚不能长到
 		// 水面以上的空气里，否则浅海珊瑚树会留下悬空方块。
 		if chunk.InRange(px, py, pz) && chunk.BlockAt(px, py, pz).Name == "minecraft:water" {
-			chunk.SetBlock(px, py, pz, SurfaceBlock{Name: block})
+			chunk.SetBlock(px, py, pz, variant.block)
 			return true
 		}
 		return false
@@ -188,6 +213,5 @@ func (r *Router) placeCoral(chunk *GeneratedChunk, random *legacyRandom, kind st
 		}
 		placeFan(x+radius, y+2, z)
 		placeFan(x-radius, y+2, z)
-		_ = wallFan
 	}
 }

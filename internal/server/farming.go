@@ -965,6 +965,9 @@ func (s *Server) loadedBlockAt(w *world.World, x, y, z int) uint16 {
 // 返回 true 表示交互已被处理（与原版“物品 useOn 先于方块交互”一致）。
 // 仅由会话读循环调用。
 func (s *Server) tryFarmUse(player *session, w *world.World, use protocol.UseItemOn, current uint16) bool {
+	if player == nil || w == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
+		return false
+	}
 	held := player.inventory.Get(player.selectedHotbarSlot())
 	if held.IsEmpty() {
 		return false
@@ -1016,8 +1019,9 @@ func (s *Server) tryTillSoil(player *session, w *world.World, use protocol.UseIt
 	}
 	dim := player.dimensionID()
 	var (
-		nextState uint16
-		dropRoots bool
+		nextState     uint16
+		dropRoots     bool
+		isNewFarmland bool
 	)
 	switch name {
 	case "minecraft:grass_block", "minecraft:dirt", "minecraft:dirt_path":
@@ -1026,7 +1030,7 @@ func (s *Server) tryTillSoil(player *session, w *world.World, use protocol.UseIt
 		if !ok {
 			return false
 		}
-		s.registerFarmland(dim, use.X, use.Y, use.Z)
+		isNewFarmland = true
 	case "minecraft:coarse_dirt":
 		var ok bool
 		nextState, ok = registry.BlockStateIDs["minecraft:dirt"]
@@ -1046,6 +1050,9 @@ func (s *Server) tryTillSoil(player *session, w *world.World, use protocol.UseIt
 	if !w.SetBlockLoaded(use.X, use.Y, use.Z, nextState) {
 		return false
 	}
+	if isNewFarmland {
+		s.registerFarmland(dim, use.X, use.Y, use.Z)
+	}
 	s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(nextState))
 	s.updateRedstoneAround(dim, use.X, use.Y, use.Z)
 	s.updateFluidsAround(dim, use.X, use.Y, use.Z)
@@ -1064,6 +1071,13 @@ func (s *Server) tryTillSoil(player *session, w *world.World, use protocol.UseIt
 // tryTrampleFarmland 实现原版 FarmBlock.fallOn：落到耕地上时，若
 // fallDistance 满足随机判定则退化为泥土。玩家和生物路径共用该规则。
 func (s *Server) tryTrampleFarmland(dim world.Dimension, w *world.World, surface uint16, topY, x, z, fall float64) {
+	if w == nil ||
+		math.IsNaN(topY) || math.IsInf(topY, 0) ||
+		math.IsNaN(x) || math.IsInf(x, 0) ||
+		math.IsNaN(z) || math.IsInf(z, 0) ||
+		math.IsNaN(fall) || math.IsInf(fall, 0) {
+		return
+	}
 	if _, ok := registry.FarmlandMoisture(surface); !ok {
 		return
 	}

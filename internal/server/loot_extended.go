@@ -85,6 +85,7 @@ func (s *Server) loadDatapackTags(root string) error {
 	}
 	sort.Strings(packNames)
 
+	var budget datapackReadBudget
 	for _, pack := range packNames {
 		dataDir := filepath.Join(datapacksDir, pack, "data")
 		namespaces, err := os.ReadDir(dataDir)
@@ -97,12 +98,12 @@ func (s *Server) loadDatapackTags(root string) error {
 			}
 			for _, cat := range datapackTagCategories {
 				tagRoot := filepath.Join(dataDir, ns.Name(), "tags", cat.dir)
-				info, statErr := os.Stat(tagRoot)
+				info, statErr := os.Lstat(tagRoot)
 				if statErr != nil || !info.IsDir() {
 					continue
 				}
 				walkErr := filepath.WalkDir(tagRoot, func(path string, d fs.DirEntry, wErr error) error {
-					if wErr != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".json") {
+					if wErr != nil || d.IsDir() || d.Type()&fs.ModeSymlink != 0 || !strings.HasSuffix(d.Name(), ".json") {
 						return nil
 					}
 					rel, relErr := filepath.Rel(tagRoot, path)
@@ -110,7 +111,7 @@ func (s *Server) loadDatapackTags(root string) error {
 						return nil
 					}
 					tagID := ns.Name() + ":" + strings.TrimSuffix(filepath.ToSlash(rel), ".json")
-					raw, readErr := os.ReadFile(path)
+					raw, readErr := readDatapackFileLimited(path, &budget)
 					if readErr != nil {
 						slog.Warn("读取数据包标签失败", "path", path, "error", readErr)
 						return nil
@@ -666,6 +667,9 @@ func lootConditionPassExtended(server *Server, condition lootCondition, ctx loot
 		return true
 
 	case lootConditionWeatherCheck:
+		if server == nil {
+			return false
+		}
 		var wire struct {
 			Raining    *bool `json:"raining"`
 			Thundering *bool `json:"thundering"`
@@ -685,6 +689,9 @@ func lootConditionPassExtended(server *Server, condition lootCondition, ctx loot
 		return true
 
 	case lootConditionTimeCheck:
+		if server == nil {
+			return false
+		}
 		var wire struct {
 			Value  json.RawMessage `json:"value"`
 			Period int64           `json:"period"`
@@ -790,15 +797,29 @@ func applyLootFunctionExtended(server *Server, function lootFunction, stack item
 			return stack
 		}
 		perLvl := rollLootFloat(server, provider)
-		extra := int32(math.Round(perLvl * float64(ctx.Luck)))
-		next := stack.Count + extra
-		if wire.Limit > 0 && next > wire.Limit {
-			next = wire.Limit
+		if !finiteFloat(perLvl) {
+			return stack
+		}
+		extraF := math.Round(perLvl * float64(ctx.Luck))
+		if !finiteFloat(extraF) {
+			return stack
+		}
+		if extraF > float64(maxLootStackCount) {
+			extraF = float64(maxLootStackCount)
+		} else if extraF < -float64(maxLootStackCount) {
+			extraF = -float64(maxLootStackCount)
+		}
+		next := int64(stack.Count) + int64(extraF)
+		if wire.Limit > 0 && next > int64(wire.Limit) {
+			next = int64(wire.Limit)
+		}
+		if next > int64(maxLootStackCount) {
+			next = int64(maxLootStackCount)
 		}
 		if next <= 0 {
 			return item.Stack{}
 		}
-		stack.Count = next
+		stack.Count = int32(next)
 		return stack
 
 	case lootFunctionApplyBonus:
@@ -819,11 +840,19 @@ func applyLootFunctionExtended(server *Server, function lootFunction, stack item
 		}
 		switch wire.Formula {
 		case "minecraft:ore_drops":
-			i := server.nextInt(int(lvl)+2) - 1
+			bound := int64(lvl) + 2
+			if bound > maxLootBonusTrials {
+				bound = maxLootBonusTrials
+			}
+			i := server.nextInt(int(bound)) - 1
 			if i < 0 {
 				i = 0
 			}
-			stack.Count *= int32(i + 1)
+			next := int64(stack.Count) * int64(i+1)
+			if next > maxLootStackCount {
+				next = maxLootStackCount
+			}
+			stack.Count = int32(next)
 		case "minecraft:binomial_with_bonus_count":
 			trials := int64(lvl) + int64(wire.Parameters.Extra)
 			if trials < 0 {
@@ -871,6 +900,9 @@ func applyLootFunctionExtended(server *Server, function lootFunction, stack item
 		}
 		if wire.Limit.Max != nil && stack.Count > *wire.Limit.Max {
 			stack.Count = *wire.Limit.Max
+		}
+		if stack.Count > maxLootStackCount {
+			stack.Count = maxLootStackCount
 		}
 		if stack.Count <= 0 {
 			return item.Stack{}

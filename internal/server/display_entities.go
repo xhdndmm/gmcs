@@ -61,9 +61,12 @@ const (
 	displayMetadataVector3Type    = 35
 	displayMetadataQuaternionType = 36
 
-	maxDisplayTextJSONSize  = 32 << 10
-	maxDisplayEntities      = 4096
-	maxInteractionDimension = 64.0
+	maxDisplayTextJSONSize   = 32 << 10
+	maxDisplayEntities       = 4096
+	maxInteractionDimension  = 64.0
+	maxDisplayViewRange      = 1024.0
+	maxDisplayShadowRadius   = 64.0
+	maxDisplayShadowStrength = 64.0
 )
 
 // displayEntity 是服务端只读状态实体；客户端负责实际插值和渲染。
@@ -199,6 +202,9 @@ func (s *Server) displayTypeID(kind displayKind) int32 {
 }
 
 func (s *Server) spawnDisplay(dim world.Dimension, kind displayKind, x, y, z float64) *displayEntity {
+	if !finiteFloat(x) || !finiteFloat(y) || !finiteFloat(z) {
+		return nil
+	}
 	typeID := s.displayTypeID(kind)
 	if typeID == 0 {
 		return nil
@@ -526,20 +532,33 @@ func (s *Server) setDisplayCommandField(entity commandEntity, key, value, action
 		var values []float64
 		values, err = parseCommandFloatList(value, 3)
 		if err == nil {
-			d.Translation = [3]float32{float32(values[0]), float32(values[1]), float32(values[2])}
+			v := [3]float32{float32(values[0]), float32(values[1]), float32(values[2])}
+			if !finiteFloat(float64(v[0])) || !finiteFloat(float64(v[1])) || !finiteFloat(float64(v[2])) {
+				err = fmt.Errorf("translation 数值溢出：%s", value)
+			} else {
+				d.Translation = v
+			}
 		}
 	case "scale":
 		var values []float64
 		values, err = parseCommandFloatList(value, 3)
 		if err == nil {
-			d.Scale = [3]float32{float32(values[0]), float32(values[1]), float32(values[2])}
+			v := [3]float32{float32(values[0]), float32(values[1]), float32(values[2])}
+			if !finiteFloat(float64(v[0])) || !finiteFloat(float64(v[1])) || !finiteFloat(float64(v[2])) {
+				err = fmt.Errorf("scale 数值溢出：%s", value)
+			} else {
+				d.Scale = v
+			}
 		}
 	case "left_rotation", "right_rotation":
 		var values []float64
 		values, err = parseCommandFloatList(value, 4)
 		if err == nil {
 			rotation := [4]float32{float32(values[0]), float32(values[1]), float32(values[2]), float32(values[3])}
-			if key == "left_rotation" {
+			if !finiteFloat(float64(rotation[0])) || !finiteFloat(float64(rotation[1])) ||
+				!finiteFloat(float64(rotation[2])) || !finiteFloat(float64(rotation[3])) {
+				err = fmt.Errorf("%s 数值溢出：%s", key, value)
+			} else if key == "left_rotation" {
 				d.LeftRotation = rotation
 			} else {
 				d.RightRotation = rotation
@@ -556,18 +575,18 @@ func (s *Server) setDisplayCommandField(entity commandEntity, key, value, action
 		err = setInt(&d.Brightness, -1, 1<<30)
 	case "view_range":
 		err = setFloat(&d.ViewRange)
-		if err == nil && d.ViewRange <= 0 {
-			err = fmt.Errorf("view_range 必须大于 0")
+		if err == nil && (d.ViewRange <= 0 || float64(d.ViewRange) > maxDisplayViewRange) {
+			err = fmt.Errorf("view_range 必须在 (0, %.0f] 之间", maxDisplayViewRange)
 		}
 	case "shadow_radius":
 		err = setFloat(&d.ShadowRadius)
-		if err == nil && d.ShadowRadius < 0 {
-			err = fmt.Errorf("shadow_radius 不能为负")
+		if err == nil && (d.ShadowRadius < 0 || float64(d.ShadowRadius) > maxDisplayShadowRadius) {
+			err = fmt.Errorf("shadow_radius 必须在 [0, %.0f] 之间", maxDisplayShadowRadius)
 		}
 	case "shadow_strength":
 		err = setFloat(&d.ShadowStrength)
-		if err == nil && d.ShadowStrength < 0 {
-			err = fmt.Errorf("shadow_strength 不能为负")
+		if err == nil && (d.ShadowStrength < 0 || float64(d.ShadowStrength) > maxDisplayShadowStrength) {
+			err = fmt.Errorf("shadow_strength 必须在 [0, %.0f] 之间", maxDisplayShadowStrength)
 		}
 	case "width":
 		err = setFloat(&d.Width)

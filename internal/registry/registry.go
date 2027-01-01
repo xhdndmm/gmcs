@@ -53,29 +53,135 @@ func Synchronized() []Registry {
 	return synchronized()
 }
 
-var itemNamesByID = sync.OnceValue(func() map[int32]string {
-	names := make(map[int32]string, len(ItemIDs))
-	for name, id := range ItemIDs {
-		names[id] = name
+type foodItemEntry struct {
+	value FoodValue
+	ok    bool
+}
+
+type toolItemEntry struct {
+	value ToolComponent
+	ok    bool
+}
+
+type maxDamageItemEntry struct {
+	value int32
+	ok    bool
+}
+
+type armorStatItemEntry struct {
+	value ArmorStat
+	ok    bool
+}
+
+type displayNameItemEntry struct {
+	value string
+	ok    bool
+}
+
+type enchantableItemEntry struct {
+	value int32
+	ok    bool
+}
+
+var (
+	itemNamesTable        []string
+	maxStackSizeTableData []int32
+	foodByItemID          []foodItemEntry
+	equippableByItemID    []string
+	toolByItemID          []toolItemEntry
+	maxDamageByItemID     []maxDamageItemEntry
+	armorStatsByItemID    []armorStatItemEntry
+	repairItemsByItemID   [][]int32
+	displayNameByItemID   []displayNameItemEntry
+	storedEnchantByItemID []bool
+	enchantableByItemID   []enchantableItemEntry
+)
+
+func init() {
+	maxID := int32(-1)
+	for _, id := range ItemIDs {
+		if id > maxID {
+			maxID = id
+		}
 	}
-	return names
-})
+	if maxID < 0 {
+		return
+	}
+	n := int(maxID) + 1
+	itemNamesTable = make([]string, n)
+	maxStackSizeTableData = make([]int32, n)
+	for i := range maxStackSizeTableData {
+		maxStackSizeTableData[i] = 64
+	}
+	foodByItemID = make([]foodItemEntry, n)
+	equippableByItemID = make([]string, n)
+	toolByItemID = make([]toolItemEntry, n)
+	maxDamageByItemID = make([]maxDamageItemEntry, n)
+	armorStatsByItemID = make([]armorStatItemEntry, n)
+	repairItemsByItemID = make([][]int32, n)
+	displayNameByItemID = make([]displayNameItemEntry, n)
+	storedEnchantByItemID = make([]bool, n)
+	enchantableByItemID = make([]enchantableItemEntry, n)
+
+	for name, id := range ItemIDs {
+		if id < 0 {
+			continue
+		}
+		idx := int(id)
+		itemNamesTable[idx] = name
+		if size, ok := MaxStackSizes[name]; ok && size > 0 {
+			maxStackSizeTableData[idx] = size
+		}
+		if v, ok := FoodValues[name]; ok {
+			foodByItemID[idx] = foodItemEntry{value: v, ok: true}
+		}
+		if slot, ok := PlayerEquippableSlots[name]; ok {
+			equippableByItemID[idx] = slot
+		}
+		if v, ok := ToolComponents[name]; ok {
+			toolByItemID[idx] = toolItemEntry{value: v, ok: true}
+		}
+		if v, ok := MaxDamages[name]; ok {
+			maxDamageByItemID[idx] = maxDamageItemEntry{value: v, ok: true}
+		}
+		if v, ok := ArmorStatsByItem[name]; ok {
+			armorStatsByItemID[idx] = armorStatItemEntry{value: v, ok: true}
+		}
+		if v, ok := RepairItems[name]; ok {
+			repairItemsByItemID[idx] = v
+		}
+		if v, ok := ItemDisplayNames[name]; ok {
+			displayNameByItemID[idx] = displayNameItemEntry{value: v, ok: true}
+		}
+		if StoredEnchantmentItems[name] {
+			storedEnchantByItemID[idx] = true
+		}
+		if v, ok := EnchantableValues[name]; ok {
+			enchantableByItemID[idx] = enchantableItemEntry{value: v, ok: true}
+		}
+	}
+}
 
 // ItemName 返回物品注册表 ID 对应的命名空间 ID（ItemID 的反向映射）。
 // 用于需要与 Minecraft 版本无关标识的场景（如玩家数据持久化）。
 func ItemName(id int32) (string, bool) {
-	name, ok := itemNamesByID()[id]
-	return name, ok
+	if id < 0 || int(id) >= len(itemNamesTable) {
+		return "", false
+	}
+	name := itemNamesTable[id]
+	if name == "" {
+		return "", false
+	}
+	return name, true
 }
 
 // Food 返回物品的食物数值（营养与饱和度）；不是食物时返回 false。
 func Food(itemID int32) (FoodValue, bool) {
-	name, ok := ItemName(itemID)
-	if !ok {
+	if itemID < 0 || int(itemID) >= len(foodByItemID) {
 		return FoodValue{}, false
 	}
-	value, ok := FoodValues[name]
-	return value, ok
+	entry := foodByItemID[itemID]
+	return entry.value, entry.ok
 }
 
 // PlayerEquippableSlot 返回物品在玩家装备槽中的部位名（head/chest/legs/feet/offhand）；
@@ -83,22 +189,20 @@ func Food(itemID int32) (FoodValue, bool) {
 // （minecraft:equippable 组件的 slot，且玩家 canUseSlot 支持该槽位）。
 // 用于玩家物品栏窗口的盔甲槽 Slot.mayPlace、Shift 点击自动装备与副手槽判定。
 func PlayerEquippableSlot(itemID int32) string {
-	name, ok := ItemName(itemID)
-	if !ok {
+	if itemID < 0 || int(itemID) >= len(equippableByItemID) {
 		return ""
 	}
-	return PlayerEquippableSlots[name]
+	return equippableByItemID[itemID]
 }
 
 // ItemTool 返回工具物品的挖掘数据（原版 ItemStack 的 minecraft:tool 组件）；
 // 非工具物品返回 false（此时挖掘速度按 1.0 处理、且不算“正确工具”）。
 func ItemTool(itemID int32) (ToolComponent, bool) {
-	name, ok := ItemName(itemID)
-	if !ok {
+	if itemID < 0 || int(itemID) >= len(toolByItemID) {
 		return ToolComponent{}, false
 	}
-	component, ok := ToolComponents[name]
-	return component, ok
+	entry := toolByItemID[itemID]
+	return entry.value, entry.ok
 }
 
 // MiningSpeed 返回该工具对方块状态的挖掘速度倍率（原版 Tool.getMiningSpeed：
@@ -143,69 +247,40 @@ func (r ToolRule) Matches(state uint16) bool {
 	return false
 }
 
-var maxStackSizeTable = sync.OnceValue(func() []int32 {
-	byID := itemNamesByID()
-	maxID := int32(-1)
-	for id := range byID {
-		if id > maxID {
-			maxID = id
-		}
-	}
-	if maxID < 0 {
-		return nil
-	}
-	table := make([]int32, maxID+1)
-	for i := range table {
-		table[i] = 64
-	}
-	for id, name := range byID {
-		if id >= 0 {
-			if size, ok := MaxStackSizes[name]; ok && size > 0 {
-				table[id] = size
-			}
-		}
-	}
-	return table
-})
-
 // MaxStackSize 返回物品的堆叠上限（未收录的物品按 64 处理）。
 func MaxStackSize(itemID int32) int32 {
-	table := maxStackSizeTable()
-	if itemID < 0 || int(itemID) >= len(table) {
+	if itemID < 0 || int(itemID) >= len(maxStackSizeTableData) {
 		return 64
 	}
-	return table[itemID]
+	return maxStackSizeTableData[itemID]
 }
 
 // MaxDamage 返回物品的耐久上限；不可损坏物品返回 false。
 func MaxDamage(itemID int32) (int32, bool) {
-	name, ok := ItemName(itemID)
-	if !ok {
+	if itemID < 0 || int(itemID) >= len(maxDamageByItemID) {
 		return 0, false
 	}
-	value, ok := MaxDamages[name]
-	return value, ok
+	entry := maxDamageByItemID[itemID]
+	return entry.value, entry.ok
 }
 
 // ArmorStats 返回物品提供的护甲值与韧性（官方 attribute_modifiers 的
 // minecraft:armor / minecraft:armor_toughness）；不提供护甲值时 ok 为 false。
 func ArmorStats(itemID int32) (ArmorStat, bool) {
-	name, ok := ItemName(itemID)
-	if !ok {
+	if itemID < 0 || int(itemID) >= len(armorStatsByItemID) {
 		return ArmorStat{}, false
 	}
-	value, ok := ArmorStatsByItem[name]
-	return value, ok
+	entry := armorStatsByItemID[itemID]
+	return entry.value, entry.ok
 }
 
 // IsRepairMaterial 报告 material 是否为 item 在铁砧中接受的修复材料
 // （minecraft:repairable 组件；其中的标签引用已在生成时展开）。
 func IsRepairMaterial(itemID, materialID int32) bool {
-	name, ok := ItemName(itemID)
-	if !ok {
+	if itemID < 0 || int(itemID) >= len(repairItemsByItemID) {
 		return false
 	}
-	for _, id := range RepairItems[name] {
+	for _, id := range repairItemsByItemID[itemID] {
 		if id == materialID {
 			return true
 		}
@@ -216,22 +291,20 @@ func IsRepairMaterial(itemID, materialID int32) bool {
 // ItemDisplayName 返回物品在服务端语言文件中的悬停名
 // （原版 ItemStack.getHoverName().getString()；缺翻译时为翻译键）。
 func ItemDisplayName(itemID int32) (string, bool) {
-	name, ok := ItemName(itemID)
-	if !ok {
+	if itemID < 0 || int(itemID) >= len(displayNameByItemID) {
 		return "", false
 	}
-	display, ok := ItemDisplayNames[name]
-	return display, ok
+	entry := displayNameByItemID[itemID]
+	return entry.value, entry.ok
 }
 
 // HasStoredEnchantments 报告物品是否携带 stored_enchantments 组件
 // （1.21.11 为附魔书；铁砧的 rightIsBook 判定）。
 func HasStoredEnchantments(itemID int32) bool {
-	name, ok := ItemName(itemID)
-	if !ok {
+	if itemID < 0 || int(itemID) >= len(storedEnchantByItemID) {
 		return false
 	}
-	return StoredEnchantmentItems[name]
+	return storedEnchantByItemID[itemID]
 }
 
 var cachedTags = sync.OnceValue(func() []RegistryTags {
@@ -266,15 +339,10 @@ func ChatTypeID(name string) (int32, bool) {
 	return SyncEntryID("minecraft:chat_type", name)
 }
 
-// staticIndex 是 StaticEntryIDs 的查询副本（注册表名 → 条目 → ID）。
-var staticIndex = sync.OnceValue(func() map[string]map[string]int32 {
-	return StaticEntryIDs
-})
-
 // StaticEntryID 查询静态注册表（条目 ID 由客户端内置注册表决定，如实体类型、
 // 音效事件）中条目的 protocol_id。
 func StaticEntryID(registryName, entry string) (int32, bool) {
-	id, ok := staticIndex()[registryName][entry]
+	id, ok := StaticEntryIDs[registryName][entry]
 	return id, ok
 }
 

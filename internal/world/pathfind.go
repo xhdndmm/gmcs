@@ -312,29 +312,28 @@ func (ps *pathSearch) reconstruct(end, start int32) []PathNode {
 	return path
 }
 
+func absDiffUint64(a, b int) uint64 {
+	if a >= b {
+		return uint64(a) - uint64(b)
+	}
+	return uint64(b) - uint64(a)
+}
+
 // manhattanDistance 返回水平曼哈顿距离。
 func manhattanDistance(ax, az, bx, bz int) int {
-	dx, dz := ax-bx, az-bz
-	if dx < 0 {
-		dx = -dx
+	dx := absDiffUint64(ax, bx)
+	dz := absDiffUint64(az, bz)
+	if dx > uint64(math.MaxInt)-dz {
+		return math.MaxInt
 	}
-	if dz < 0 {
-		dz = -dz
-	}
-	return dx + dz
+	return int(dx + dz)
 }
 
 // pathHeuristic 是八邻接网格的 octile 距离启发式（目标允许“相邻即到达”，
 // 因此减去 1 仍然可采纳）。
 func pathHeuristic(n, goal PathNode) float64 {
-	dx := n.X - goal.X
-	if dx < 0 {
-		dx = -dx
-	}
-	dz := n.Z - goal.Z
-	if dz < 0 {
-		dz = -dz
-	}
+	dx := absDiffUint64(n.X, goal.X)
+	dz := absDiffUint64(n.Z, goal.Z)
 	if dx < dz {
 		dx, dz = dz, dx
 	}
@@ -409,12 +408,24 @@ func FindPathWithOpenables(grid PathGrid, openable PathOpenable, from, goal Path
 // FindPathWithCosts 在 FindPathWithOpenables 基础上追加目标列的 PathCostFunc
 // 地形代价（原版 WalkNodeEvaluator 的 PathType malus）。额外代价只抬高 g，
 // 不影响可采纳启发式。
+const (
+	maxAllowedPathNodes = 16384
+	maxAllowedPathRange = 256
+)
+
 func FindPathWithCosts(grid PathGrid, openable PathOpenable, terrainCost PathCostFunc, from, goal PathNode, limits PathLimits) []PathNode {
+	if grid == nil {
+		return nil
+	}
 	if limits.MaxNodes <= 0 {
 		limits.MaxNodes = 512
+	} else if limits.MaxNodes > maxAllowedPathNodes {
+		limits.MaxNodes = maxAllowedPathNodes
 	}
 	if limits.MaxRange <= 0 {
 		limits.MaxRange = 48
+	} else if limits.MaxRange > maxAllowedPathRange {
+		limits.MaxRange = maxAllowedPathRange
 	}
 	if limits.MaxStepUp <= 0 {
 		limits.MaxStepUp = 1
@@ -520,14 +531,14 @@ func FindPathWithCosts(grid PathGrid, openable PathOpenable, terrainCost PathCos
 				continue
 			}
 			if terrainCost != nil {
-				if extra := terrainCost(nx, nz); extra > 0 {
+				if extra := terrainCost(nx, nz); extra > 0 && !math.IsNaN(extra) && !math.IsInf(extra, 0) {
 					g += extra
 					if nextState.g <= g {
 						continue
 					}
 				}
 			}
-			if openable != nil && limits.OpenableCost > 0 && openable(nx, nz) {
+			if openable != nil && limits.OpenableCost > 0 && !math.IsNaN(limits.OpenableCost) && !math.IsInf(limits.OpenableCost, 0) && openable(nx, nz) {
 				g += limits.OpenableCost
 				if nextState.g <= g {
 					continue

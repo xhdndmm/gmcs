@@ -78,16 +78,8 @@ func spreadingSnowyAbove(w *world.World, x, y, z int) bool {
 	return ok && layers == 1
 }
 
-// spreadingDirtCanSurvive 对应原版 SpreadingSnowyDirtBlock.canBeGrass：
-//   - 上方是 1 层雪 → true；
-//   - 上方是满流体（getFluidState().getAmount() == 8，含水源/含水方块）
-//     → false；
-//   - 否则要求上方方块没有完整遮挡光照（lightBlock < 15）。
-func spreadingDirtCanSurvive(w *world.World, x, y, z int) bool {
-	if _, ok := world.SectionIndex(y + 1); !ok {
-		return false
-	}
-	above := w.BlockAtNoLoad(x, y+1, z)
+// spreadingDirtCanSurviveAbove 判定已知上方方块状态时草方块/菌丝体能否存活。
+func spreadingDirtCanSurviveAbove(above uint16) bool {
 	if layers, ok := snowLayerCount(above); ok && layers == 1 {
 		return true
 	}
@@ -101,21 +93,46 @@ func spreadingDirtCanSurvive(w *world.World, x, y, z int) bool {
 	return lightBlock < 15
 }
 
+// spreadingDirtCanSurvive 对应原版 SpreadingSnowyDirtBlock.canBeGrass：
+//   - 上方是 1 层雪 → true；
+//   - 上方是满流体（getFluidState().getAmount() == 8，含水源/含水方块）
+//     → false；
+//   - 否则要求上方方块没有完整遮挡光照（lightBlock < 15）。
+func spreadingDirtCanSurvive(w *world.World, x, y, z int) bool {
+	if _, ok := world.SectionIndex(y + 1); !ok {
+		return false
+	}
+	return spreadingDirtCanSurviveAbove(w.BlockAtNoLoad(x, y+1, z))
+}
+
 // spreadingDirtCanPropagate 对应原版 canPropagate：
 // 目标是泥土、目标自身能存活，且目标上方没有水。
 func spreadingDirtCanPropagate(w *world.World, x, y, z int) bool {
+	_, ok := spreadingDirtPropagateAbove(w, x, y, z)
+	return ok
+}
+
+// spreadingDirtPropagateAbove 在 canPropagate 成立时同时返回上方方块状态，
+// 避免调用方为判断 snowy 属性重复读取同一坐标。
+func spreadingDirtPropagateAbove(w *world.World, x, y, z int) (uint16, bool) {
 	if _, ok := world.SectionIndex(y); !ok {
-		return false
+		return 0, false
 	}
 	name, ok := registry.BlockNameByState(w.BlockAtNoLoad(x, y, z))
 	if !ok || name != dirtBlockName {
-		return false
+		return 0, false
 	}
-	if !spreadingDirtCanSurvive(w, x, y, z) {
-		return false
+	if _, ok := world.SectionIndex(y + 1); !ok {
+		return 0, false
 	}
 	above := w.BlockAtNoLoad(x, y+1, z)
-	return !registry.IsWaterState(above) && !registry.IsWaterloggedState(above)
+	if !spreadingDirtCanSurviveAbove(above) {
+		return 0, false
+	}
+	if registry.IsWaterState(above) || registry.IsWaterloggedState(above) {
+		return 0, false
+	}
+	return above, true
 }
 
 // spreadingDirtTick 执行一次原版 SpreadingSnowyDirtBlock.randomTick。
@@ -150,10 +167,12 @@ func (s *Server) spreadDirtTarget(w *world.World, dim world.Dimension, name stri
 	if _, ok := world.SectionIndex(y); !ok || !w.ChunkLoaded(x, z) {
 		return false
 	}
-	if !spreadingDirtCanPropagate(w, x, y, z) {
+	above, ok := spreadingDirtPropagateAbove(w, x, y, z)
+	if !ok {
 		return false
 	}
-	next, ok := spreadingDirtState(name, spreadingSnowyAbove(w, x, y+1, z))
+	layers, isSnow := snowLayerCount(above)
+	next, ok := spreadingDirtState(name, isSnow && layers == 1)
 	if !ok || !w.SetBlockLoaded(x, y, z, next) {
 		return false
 	}

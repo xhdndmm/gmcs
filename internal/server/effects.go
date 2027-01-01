@@ -7,6 +7,7 @@ package server
 import (
 	"math"
 
+	"gmcs/internal/config"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 )
@@ -308,6 +309,9 @@ func (s *session) activeEffects() []effectSnapshot {
 // applyEffectList 应用药水的效果列表：瞬间治疗/伤害立即结算，其余作为持续效果。
 // 返回需要发送的 Update/Remove 包与瞬时生命变化后的最大生命值。
 func (s *Server) applyPotionEffects(player *session, effects []registry.PotionEffect) [][]byte {
+	if s == nil || player == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
+		return nil
+	}
 	packets := make([][]byte, 0, len(effects))
 	for _, effect := range effects {
 		amp := clampEffectAmplifier(effect.Amplifier)
@@ -351,8 +355,12 @@ func (s *session) healImmediate(amount float32) {
 // foodLevelModifier × 1.0F × 2 恢复饱和度（上限为结算后的饥饿值）。
 // level 是效果等级（amplifier+1）。
 func (s *session) addSaturation(level float32) {
+	if level <= 0 || math.IsNaN(float64(level)) || math.IsInf(float64(level), 0) {
+		return
+	}
+	foodGain := int32(min(float32(maxPlayerFood), level))
 	s.stateMu.Lock()
-	s.food = min(maxPlayerFood, s.food+int32(level))
+	s.food = min(maxPlayerFood, s.food+foodGain)
 	s.saturation = min(float32(s.food), s.saturation+2*level)
 	s.stateMu.Unlock()
 }
@@ -403,9 +411,11 @@ func (s *session) tickEffects() effectTickResult {
 			effect.nextTick--
 			if effect.nextTick <= 0 {
 				effect.nextTick = effectIntervalTicks(effectRegenerationInterval, effect.amplifier)
-				if s.health > 0 && s.health < s.maxHealthLocked() {
-					s.health = min(s.maxHealthLocked(), s.health+1)
-					result.changed = true
+				if s.health > 0 {
+					if maxHealth := s.maxHealthLocked(); s.health < maxHealth {
+						s.health = min(maxHealth, s.health+1)
+						result.changed = true
+					}
 				}
 			}
 		case registry.MobEffectPoison:
@@ -518,9 +528,39 @@ func buildEffectParticleColors(effects []effectSnapshot) (colors []int32, allAmb
 	return colors, allAmbient
 }
 
+// buildEffectParticleColorsFromArray 直接从固定效果数组汇总可见粒子颜色，
+// 避免经 activeEffects / effectSnapshot 中间切片产生的额外分配。
+func buildEffectParticleColorsFromArray(effects *[mobEffectCount]mobEffectInstance) (colors []int32, allAmbient bool) {
+	allAmbient = true
+	for id := range effects {
+		eff := effects[id]
+		if !eff.active || !eff.visible {
+			continue
+		}
+		rgb, ok := registry.MobEffectColors[int32(id)]
+		if !ok {
+			rgb = 0x385DC6 // 兜底水蓝色
+		}
+		alpha := uint32(0xFF)
+		if eff.ambient {
+			alpha = 0x26
+		} else {
+			allAmbient = false
+		}
+		argb := int32((alpha << 24) | (uint32(rgb) & 0x00FFFFFF))
+		colors = append(colors, argb)
+	}
+	if len(colors) == 0 {
+		return nil, false
+	}
+	return colors, allAmbient
+}
+
 // effectParticlesMetadataPacket 编码玩家当前可见状态效果的粒子元数据同步包。
 func (s *session) effectParticlesMetadataPacket() []byte {
-	colors, ambient := buildEffectParticleColors(s.activeEffects())
+	s.stateMu.Lock()
+	colors, ambient := buildEffectParticleColorsFromArray(&s.effects)
+	s.stateMu.Unlock()
 	return protocol.EncodeEntityMetadataEffectParticles(s.entityID, colors, ambient)
 }
 
@@ -529,21 +569,6 @@ func (m *mob) effectParticlesMetadataPacket() []byte {
 	if m == nil {
 		return nil
 	}
-	var snaps []effectSnapshot
-	for id := range m.Effects {
-		eff := m.Effects[id]
-		if !eff.active {
-			continue
-		}
-		snaps = append(snaps, effectSnapshot{
-			ID:        int32(id),
-			Duration:  eff.duration,
-			Amplifier: eff.amplifier,
-			Ambient:   eff.ambient,
-			Visible:   eff.visible,
-			ShowIcon:  eff.showIcon,
-		})
-	}
-	colors, ambient := buildEffectParticleColors(snaps)
+	colors, ambient := buildEffectParticleColorsFromArray(&m.Effects)
 	return protocol.EncodeEntityMetadataEffectParticles(m.ID, colors, ambient)
 }

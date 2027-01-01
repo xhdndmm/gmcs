@@ -347,38 +347,48 @@ func (s *Server) tickDolphinBreath(ctx *aiContext) {
 // 游动回退。
 func (s *Server) tickDolphinGuideMove(ctx *aiContext, speed float64) bool {
 	m := ctx.m
-	if m == nil || m.dolphinState().GuideTicks <= 0 || ctx.w == nil {
+	if m == nil || ctx.w == nil {
 		return false
 	}
-	m.dolphinState().GuideTicks--
+	ds := m.dolphinState()
+	if ds.GuideTicks <= 0 {
+		return false
+	}
+	ds.GuideTicks--
 	if m.Passenger != nil || m.Dim != world.DimensionOverworld {
-		m.dolphinState().GuideTicks = 0
+		ds.GuideTicks = 0
 		return false
 	}
-	if m.dolphinState().GuidePlayer != "" {
+	if ds.GuidePlayer != "" {
+		players := ctx.players
+		if players == nil {
+			players = s.playerSnapshot()
+		}
 		var owner *session
-		for _, p := range s.playerSnapshot() {
-			if p != nil && p.name == m.dolphinState().GuidePlayer {
+		for _, p := range players {
+			if p != nil && p.name == ds.GuidePlayer {
 				owner = p
 				break
 			}
 		}
 		if owner == nil || owner.isDead() || owner.dimensionID() != m.Dim {
-			m.dolphinState().GuideTicks = 0
+			ds.GuideTicks = 0
 			return false
 		}
 		ox, _, oz, _, _ := owner.playerPosition()
-		if math.Hypot(ox-m.X, oz-m.Z) > 64 {
-			m.dolphinState().GuideTicks = 0
+		dx, dz := ox-m.X, oz-m.Z
+		if dx*dx+dz*dz > 64*64 {
+			ds.GuideTicks = 0
 			return false
 		}
 	}
-	dx, dz := m.dolphinState().GuideX-m.X, m.dolphinState().GuideZ-m.Z
-	distance := math.Hypot(dx, dz)
-	if distance < 3 {
-		m.dolphinState().GuideTicks = 0
+	dx, dz := ds.GuideX-m.X, ds.GuideZ-m.Z
+	distSq := dx*dx + dz*dz
+	if distSq < 9 {
+		ds.GuideTicks = 0
 		return false
 	}
+	distance := math.Sqrt(distSq)
 	step := min(speed, distance)
 	nx, nz := m.X+dx/distance*step, m.Z+dz/distance*step
 	if !s.waterBodyAt(ctx.w, nx, m.Y, nz) {

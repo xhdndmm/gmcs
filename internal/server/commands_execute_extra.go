@@ -239,19 +239,32 @@ type executeStoreTarget struct {
 	bossbarField string // value | max
 }
 
+func clampFloatToInt64(v float64) int64 {
+	if v <= float64(math.MinInt64) {
+		return math.MinInt64
+	}
+	if v >= float64(math.MaxInt64) {
+		return math.MaxInt64
+	}
+	return int64(v)
+}
+
 func parseExecuteStoreDataValue(value float64, dataType string) (string, error) {
+	if math.IsNaN(value) || math.IsInf(value, 0) {
+		return "", fmt.Errorf("execute store 数值无效（非有限数）")
+	}
 	switch strings.ToLower(dataType) {
 	case "byte":
-		v := int8(int64(math.Floor(value)))
+		v := int8(clampFloatToInt64(math.Floor(value)))
 		return strconv.Itoa(int(v)) + "b", nil
 	case "short":
-		v := int16(int64(math.Floor(value)))
+		v := int16(clampFloatToInt64(math.Floor(value)))
 		return strconv.Itoa(int(v)) + "s", nil
 	case "int":
-		v := int32(int64(math.Floor(value)))
+		v := int32(clampFloatToInt64(math.Floor(value)))
 		return strconv.Itoa(int(v)), nil
 	case "long":
-		v := int64(math.Floor(value))
+		v := clampFloatToInt64(math.Floor(value))
 		return strconv.FormatInt(v, 10) + "L", nil
 	case "float":
 		v := float32(value)
@@ -278,6 +291,9 @@ func (s *Server) applyExecuteStore(executor *session, ctx executeContext, store 
 		if bar != nil {
 			value := int32(result)
 			if store.bossbarField == "max" {
+				if value < 1 {
+					value = 1
+				}
 				bar.max = value
 			} else {
 				if value < 0 {

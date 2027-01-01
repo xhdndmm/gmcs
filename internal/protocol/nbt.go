@@ -38,24 +38,46 @@ const maxNBTDepth = 512
 
 // AppendNBTString 追加一个只含文本的 NBT String Tag（可用作 Text Component）。
 func AppendNBTString(dst []byte, value string) []byte {
-	dst = append(dst, nbtTagString)
-	return appendNBTStringPayload(dst, value)
+	if len(value) > 0xFFFF {
+		value = truncateUTF8(value, 0xFFFF)
+	}
+	dst = growBytes(dst, 3+len(value))
+	dst = append(dst, nbtTagString, byte(len(value)>>8), byte(len(value)))
+	return append(dst, value...)
 }
 
 // AppendNBTTranslatable 追加一个可翻译文本组件（Compound{"translate": key}）。
 // 原版踢出消息（如 chat.disabled.chain_broken）即使用该形式。
 func AppendNBTTranslatable(dst []byte, key string) []byte {
-	dst = append(dst, nbtTagCompound)
-	dst = append(dst, nbtTagString)
-	dst = appendNBTStringPayload(dst, "translate")
-	dst = appendNBTStringPayload(dst, key)
+	if len(key) > 0xFFFF {
+		key = truncateUTF8(key, 0xFFFF)
+	}
+	const translateKey = "translate"
+	dst = growBytes(dst, 1+1+2+len(translateKey)+2+len(key)+1)
+	dst = append(dst, nbtTagCompound, nbtTagString, 0, byte(len(translateKey)))
+	dst = append(dst, translateKey...)
+	dst = append(dst, byte(len(key)>>8), byte(len(key)))
+	dst = append(dst, key...)
 	return append(dst, nbtTagEnd)
+}
+
+func growBytes(dst []byte, need int) []byte {
+	if cap(dst)-len(dst) >= need {
+		return dst
+	}
+	if len(dst) == 0 {
+		return make([]byte, 0, need)
+	}
+	grown := make([]byte, len(dst), len(dst)+need)
+	copy(grown, dst)
+	return grown
 }
 
 func appendNBTStringPayload(dst []byte, value string) []byte {
 	if len(value) > 0xFFFF {
 		value = truncateUTF8(value, 0xFFFF)
 	}
+	dst = growBytes(dst, 2+len(value))
 	dst = append(dst, byte(len(value)>>8), byte(len(value)))
 	return append(dst, value...)
 }

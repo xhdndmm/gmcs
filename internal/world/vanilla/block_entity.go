@@ -5,6 +5,7 @@
 package vanilla
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 )
@@ -70,10 +71,7 @@ func blockEntityBlock(name string) bool {
 		return true
 	}
 	// 模板中的告示牌使用具体木材变体（oak_sign / spruce_hanging_sign 等）。
-	if strings.HasSuffix(name, "_sign") || strings.HasSuffix(name, "_hanging_sign") {
-		return true
-	}
-	return false
+	return strings.HasSuffix(name, "_sign")
 }
 
 // generatedBlockEntityFromNBT 从结构模板方块 NBT 中解析方块实体初始数据。
@@ -85,7 +83,8 @@ func generatedBlockEntityFromNBT(name string, data nbtCompound) (GeneratedBlockE
 	if table, ok := nbtStringValue(data["LootTable"]); ok && table != "" {
 		entity.LootTable = qualify(table)
 	}
-	if rawItems, ok := data["Items"].([]any); ok {
+	if rawItems, ok := data["Items"].([]any); ok && len(rawItems) > 0 {
+		entity.Items = make([]GeneratedItem, 0, len(rawItems))
 		for _, raw := range rawItems {
 			item, ok := nbtCompoundValue(raw)
 			if !ok {
@@ -126,8 +125,7 @@ func generatedBlockEntityFromNBT(name string, data nbtCompound) (GeneratedBlockE
 		name == "minecraft:chain_command_block" {
 		entity.Command, _ = nbtStringValue(data["Command"])
 	}
-	if strings.HasSuffix(name, "_sign") || strings.HasSuffix(name, "_hanging_sign") ||
-		name == "minecraft:sign" || name == "minecraft:hanging_sign" {
+	if strings.HasSuffix(name, "_sign") || name == "minecraft:sign" || name == "minecraft:hanging_sign" {
 		entity.FrontText = signMessages(data, "front_text")
 		entity.BackText = signMessages(data, "back_text")
 		entity.SignFrontFiltered = signMessagesField(data, "front_text", "filtered_messages")
@@ -174,11 +172,21 @@ func signTextStyle(data nbtCompound, side string) (color uint8, glowing, hasColo
 	}
 	if raw, ok := nbtStringValue(text["color"]); ok {
 		hasColor = true
-		name := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(raw)), "minecraft:")
+		matched := false
 		for id, candidate := range signColorNames {
-			if name == candidate {
+			if raw == candidate {
 				color = uint8(id)
+				matched = true
 				break
+			}
+		}
+		if !matched {
+			name := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(raw)), "minecraft:")
+			for id, candidate := range signColorNames {
+				if name == candidate {
+					color = uint8(id)
+					break
+				}
 			}
 		}
 	}
@@ -228,10 +236,13 @@ func plainTextComponentDepth(component nbtCompound, depth int) string {
 	if depth > 8 {
 		return ""
 	}
-	var builder strings.Builder
 	text, _ := nbtStringValue(component["text"])
-	builder.WriteString(text)
 	extra, _ := component["extra"].([]any)
+	if len(extra) == 0 {
+		return text
+	}
+	var builder strings.Builder
+	builder.WriteString(text)
 	for _, raw := range extra {
 		child, ok := nbtCompoundValue(raw)
 		if !ok {
@@ -281,15 +292,26 @@ func blockEntityTypeName(name string) string {
 // decodeTextComponent 把告示牌 JSON 文本组件压缩为可展示文本；支持常见的
 // {"text":"..."} 与纯字符串。原版完整组件保留在模板 Data 中。
 func decodeTextComponent(raw string) string {
-	var text string
-	if json.Unmarshal([]byte(raw), &text) == nil {
-		return text
+	if len(raw) == 0 {
+		return ""
 	}
-	var component struct {
-		Text string `json:"text"`
+	trimmed := bytes.TrimSpace([]byte(raw))
+	if len(trimmed) == 0 {
+		return raw
 	}
-	if json.Unmarshal([]byte(raw), &component) == nil {
-		return component.Text
+	switch trimmed[0] {
+	case '"':
+		var text string
+		if json.Unmarshal(trimmed, &text) == nil {
+			return text
+		}
+	case '{':
+		var component struct {
+			Text string `json:"text"`
+		}
+		if json.Unmarshal(trimmed, &component) == nil {
+			return component.Text
+		}
 	}
 	return raw
 }

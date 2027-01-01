@@ -300,6 +300,9 @@ func paintingSupportState(state uint16) bool {
 // 时未加载区块视为不满足（放置路径）；false 时跳过未加载格（实体维护路径
 // 不应仅因区块不在内存就误删画）。
 func paintingFootprintValid(w *world.World, footprint paintingFootprint, direction byte, strict bool) bool {
+	if w == nil || direction < 2 || direction > 5 || int(direction) >= len(blockFaceOffsets) {
+		return false
+	}
 	normal := blockFaceOffsets[direction]
 	for y := footprint.y1; y <= footprint.y2; y++ {
 		for x := footprint.x1; x <= footprint.x2; x++ {

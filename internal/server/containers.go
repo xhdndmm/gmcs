@@ -1188,7 +1188,7 @@ func (s *Server) clickBundleContainer(player *session, working []item.Stack, cur
 		working[slot] = rest
 		s.playBundleSound(player, bundleSoundInsert)
 		return bundle, true
-	case working[slot].IsBundle() && !cursor.IsEmpty():
+	case working[slot].IsBundle() && working[slot].Count == 1 && !cursor.IsEmpty():
 		bundle, rest, moved, ok := working[slot].BundleInsert(cursor)
 		if !ok {
 			return cursor, false
@@ -1458,6 +1458,10 @@ func (s *Server) flushContainer(container *containerState) {
 		if equipment != nil {
 			s.broadcastToNearby(dim, equipment, x, z, s.playerSnapshot())
 		}
+		return
+	}
+	if container.def == nil {
+		container.mu.Unlock()
 		return
 	}
 	dim := container.dim
@@ -1770,6 +1774,9 @@ func loomResultSlotClick(backing slotBacking, click protocol.ContainerClick) boo
 // handleContainerClick 处理窗口点击（Container Click 包）。
 // 由会话读循环调用。
 func (s *Server) handleContainerClick(player *session, click protocol.ContainerClick) {
+	if player.dead.Load() {
+		return
+	}
 	var (
 		backing       slotBacking
 		windowID      int32
@@ -1853,6 +1860,10 @@ func (s *Server) handleContainerClick(player *session, click protocol.ContainerC
 			s.closeContainer(player, true)
 			return
 		}
+		if (container.vehicle != nil || container.mob != nil) && !s.entityContainerStillValid(player, container) {
+			s.closeContainer(player, true)
+			return
+		}
 		// 箱子船/箱子矿车/箱子驴没有方块；窗口只要求实体仍存在。方块容器
 		// 继续做距离校验。
 		if container.vehicle == nil && container.mob == nil && container.merchant == nil &&
@@ -1912,6 +1923,7 @@ func (s *Server) handleContainerClick(player *session, click protocol.ContainerC
 		furnaceAwardXP    bool
 		furnaceXPState    *furnaceState
 		furnaceDropResult item.Stack
+		pendingThrowDrop  item.Stack
 	)
 
 	// 原版 doClick：拖拽进行中收到其他模式的点击时，只重置拖拽状态并丢弃该次点击。
@@ -1926,7 +1938,7 @@ func (s *Server) handleContainerClick(player *session, click protocol.ContainerC
 			cursor = s.craftResultClick(player, craft, working, cursor, click)
 			break
 		}
-		cursor = s.applyContainerClick(player, backing, working, cursor, click)
+		cursor, pendingThrowDrop = s.applyContainerClickDeferred(player, backing, working, cursor, click)
 	case click.Slot == furnaceResultSlot: // 2：熔炉/铁砧/砂轮/商人的结果槽
 		if merchant, ok := backing.(merchantSlotBacking); ok {
 			cursor = s.merchantResultClick(player, merchant, working, cursor, click)
@@ -1945,13 +1957,13 @@ func (s *Server) handleContainerClick(player *session, click protocol.ContainerC
 			cursor = s.grindstoneResultClick(player, grindstone, working, cursor, click)
 			break
 		}
-		cursor = s.applyContainerClick(player, backing, working, cursor, click)
+		cursor, pendingThrowDrop = s.applyContainerClickDeferred(player, backing, working, cursor, click)
 	case click.Slot == stonecutterResultSlot:
 		if stonecutter, ok := backing.(stonecutterSlotBacking); ok {
 			cursor = s.stonecutterResultClick(player, stonecutter, working, cursor, click)
 			break
 		}
-		cursor = s.applyContainerClick(player, backing, working, cursor, click)
+		cursor, pendingThrowDrop = s.applyContainerClickDeferred(player, backing, working, cursor, click)
 	// 织布机结果槽与锻造台结果槽下标相同（3）：该分支必须同时判定窗口类型
 	// 并排在锻造台分支之前，否则锻造台分支会先匹配，把织布机的结果槽点击落到
 	// 通用路径（结果槽不可放入，点击被整体丢弃）。
@@ -1962,15 +1974,15 @@ func (s *Server) handleContainerClick(player *session, click protocol.ContainerC
 			cursor = s.smithingResultClick(player, smithing, working, cursor, click)
 			break
 		}
-		cursor = s.applyContainerClick(player, backing, working, cursor, click)
+		cursor, pendingThrowDrop = s.applyContainerClickDeferred(player, backing, working, cursor, click)
 	case click.Slot == cartographyResultSlot:
 		if cartography, ok := backing.(cartographySlotBacking); ok {
 			cursor = s.cartographyResultClick(player, cartography, working, cursor, click)
 			break
 		}
-		cursor = s.applyContainerClick(player, backing, working, cursor, click)
+		cursor, pendingThrowDrop = s.applyContainerClickDeferred(player, backing, working, cursor, click)
 	default:
-		cursor = s.applyContainerClick(player, backing, working, cursor, click)
+		cursor, pendingThrowDrop = s.applyContainerClickDeferred(player, backing, working, cursor, click)
 	}
 	if craft, ok := backing.(craftSlotBacking); ok {
 		working[0] = craft.resultOf(working) // 结果槽随合成格刷新
@@ -2041,6 +2053,9 @@ func (s *Server) handleContainerClick(player *session, click protocol.ContainerC
 	}
 	if !furnaceDropResult.IsEmpty() {
 		s.dropFromContainer(player, furnaceDropResult)
+	}
+	if !pendingThrowDrop.IsEmpty() {
+		s.dropFromContainer(player, pendingThrowDrop)
 	}
 
 	// 只有真正下发槽位更新时才推进状态号：windowState 必须等于最后发给

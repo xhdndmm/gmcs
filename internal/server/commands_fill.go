@@ -187,15 +187,37 @@ func (s *Server) handleFillCommand(player *session, source commandSource, argume
 	}
 
 	maxVolume := s.rules.commandModificationBlockLimitValue()
-	sizeX := int64(x2 - x1 + 1)
-	sizeY := int64(y2 - y1 + 1)
-	sizeZ := int64(z2 - z1 + 1)
-	// 先逐轴检查，避免三个 32 位坐标差相乘时 int64 溢出后绕过上限。
-	if sizeX > maxVolume || sizeY > maxVolume || sizeZ > maxVolume {
+	if maxVolume <= 0 {
 		sendFillFeedback(player, fmt.Sprintf("区域方块数超出上限 %d", maxVolume))
 		return commandFailure()
 	}
-	volume := sizeX * sizeY * sizeZ
+	axisSpan := func(a, b int) (int64, bool) {
+		if b < a {
+			return 0, false
+		}
+		diff := int64(b) - int64(a)
+		if diff < 0 || diff >= maxVolume {
+			return 0, false
+		}
+		return diff + 1, true
+	}
+	sizeX, okX := axisSpan(x1, x2)
+	sizeY, okY := axisSpan(y1, y2)
+	sizeZ, okZ := axisSpan(z1, z2)
+	if !okX || !okY || !okZ {
+		sendFillFeedback(player, fmt.Sprintf("区域方块数超出上限 %d", maxVolume))
+		return commandFailure()
+	}
+	if sizeX > maxVolume/sizeY {
+		sendFillFeedback(player, fmt.Sprintf("区域方块数超出上限 %d", maxVolume))
+		return commandFailure()
+	}
+	xy := sizeX * sizeY
+	if xy > maxVolume/sizeZ {
+		sendFillFeedback(player, fmt.Sprintf("区域方块数超出上限 %d", maxVolume))
+		return commandFailure()
+	}
+	volume := xy * sizeZ
 	if volume <= 0 || volume > maxVolume {
 		sendFillFeedback(player, fmt.Sprintf("区域方块数 %d 超出上限 %d", volume, maxVolume))
 		return commandFailure()

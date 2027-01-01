@@ -360,6 +360,9 @@ func (s *Server) refreshEnchantingOptions(state *enchantingState) {
 // 中点（偏移/2）是传播方块（#replaceable 等）才算数。
 func (s *Server) countBookshelves(dim world.Dimension, pos [3]int) int32 {
 	w := s.worldFor(dim)
+	if w == nil {
+		return 0
+	}
 	count := int32(0)
 	for dx := -2; dx <= 2; dx++ {
 		for dz := -2; dz <= 2; dz++ {
@@ -548,8 +551,15 @@ func removeIncompatible(list []enchantmentInstance, inst enchantmentInstance) []
 // handleEnchantingButton 处理附魔台的选项按钮（原版 EnchantmentMenu#clickMenuButton）。
 // 由会话读循环调用。
 func (s *Server) handleEnchantingButton(player *session, buttonID int32) {
+	if player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
+		return
+	}
 	state := player.getEnchanting()
 	if state == nil || buttonID < 0 || buttonID >= enchantingOptionCount {
+		return
+	}
+	if !s.enchantingStillValid(player, state) {
+		s.closeEnchanting(player, true)
 		return
 	}
 	state.mu.Lock()

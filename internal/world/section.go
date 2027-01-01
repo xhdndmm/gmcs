@@ -121,25 +121,42 @@ func (st *sectionStorage) paletteFlags(flags []uint16) uint16 {
 
 // at 返回第 i 个方块状态。
 func (st *sectionStorage) at(i int) uint16 {
+	if i < 0 || i >= SectionVolume {
+		return AirBlock
+	}
 	switch st.bits {
 	case 0:
 		return st.uniform
 	case 16:
 		return uint16(st.wordAt(i))
 	default:
-		return st.palette[st.wordAt(i)]
+		idx := st.wordAt(i)
+		if idx < 0 || idx >= len(st.palette) {
+			return AirBlock
+		}
+		return st.palette[idx]
 	}
 }
 
 // wordAt 提取第 i 个打包条目（调色板索引或直接状态）。
 func (st *sectionStorage) wordAt(i int) int {
+	if i < 0 || i >= SectionVolume || st.bits == 0 {
+		return 0
+	}
 	bits := int(st.bits)
 	position := i * bits
-	return int(st.data[position>>6]>>uint(position&63)) & (1<<uint(bits) - 1)
+	wordIdx := position >> 6
+	if wordIdx < 0 || wordIdx >= len(st.data) {
+		return 0
+	}
+	return int(st.data[wordIdx]>>uint(position&63)) & (1<<uint(bits) - 1)
 }
 
 // set 写入第 i 个方块状态；调用方保证 value 是有效状态且与 at(i) 不同。
 func (st *sectionStorage) set(i int, value uint16) {
+	if i < 0 || i >= SectionVolume {
+		return
+	}
 	switch st.bits {
 	case 0:
 		// uniform 升级为两位调色板（1 位/方块 = 512 字节）。
@@ -177,11 +194,18 @@ func (st *sectionStorage) set(i int, value uint16) {
 
 // setWord 覆盖第 i 个打包条目。
 func (st *sectionStorage) setWord(i, value int) {
+	if i < 0 || i >= SectionVolume || st.bits == 0 {
+		return
+	}
 	bits := int(st.bits)
 	position := i * bits
+	wordIdx := position >> 6
+	if wordIdx < 0 || wordIdx >= len(st.data) {
+		return
+	}
 	shift := uint(position & 63)
 	mask := uint64(1<<uint(bits)-1) << shift
-	st.data[position>>6] = st.data[position>>6]&^mask | uint64(value)<<shift
+	st.data[wordIdx] = st.data[wordIdx]&^mask | uint64(value)<<shift
 }
 
 // uniformState 报告所有打包条目是否相同，相同时返回对应的方块状态。
@@ -190,6 +214,9 @@ func (st *sectionStorage) setWord(i, value int) {
 func (st *sectionStorage) uniformState() (uint16, bool) {
 	if st.bits == 0 {
 		return st.uniform, true
+	}
+	if len(st.data) == 0 {
+		return AirBlock, true
 	}
 	bits := int(st.bits)
 	mask := uint64(1)<<uint(bits) - 1
@@ -206,6 +233,9 @@ func (st *sectionStorage) uniformState() (uint16, bool) {
 	}
 	if bits == 16 {
 		return uint16(value), true
+	}
+	if int(value) >= len(st.palette) {
+		return 0, false
 	}
 	return st.palette[value], true
 }

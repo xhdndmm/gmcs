@@ -73,6 +73,7 @@ var fallingAnvilNames = map[string]bool{
 const (
 	fallingAnvilDamagePerBlock = 2.0
 	fallingAnvilDamageMax      = 40.0
+	maxGlobalFallingBlocks     = 512
 )
 
 // fallingAnvilDamage 按原版 FallingBlockEntity 的落地结算计算铁砧对单个
@@ -89,6 +90,10 @@ func fallingAnvilDamage(fallDistance float64) float32 {
 // fallingBlockHurtDamage 实现原版 FallingBlockEntity.causeFallDamage 的
 // 伤害公式：i = ceil(fallDistance - 1)，damage = min(floor(i×perBlock), max)。
 func fallingBlockHurtDamage(fallDistance, perBlock, maxDamage float64) float32 {
+	if !isFiniteFloat64(fallDistance) || !isFiniteFloat64(perBlock) || !isFiniteFloat64(maxDamage) ||
+		perBlock <= 0 || maxDamage <= 0 {
+		return 0
+	}
 	steps := math.Ceil(fallDistance - 1)
 	if steps <= 0 {
 		return 0
@@ -127,6 +132,9 @@ func fallingBlockHitsBox(box world.Box, bx, by, bz int) bool {
 // anvilFallDegradeChance 对应原版 FallingBlockEntity.causeFallDamage 中
 // 铁砧概率损坏公式：chance = 0.05 + steps × 0.05，steps = ceil(fallDistance - 1)。
 func anvilFallDegradeChance(fallDistance float64) float64 {
+	if !isFiniteFloat64(fallDistance) {
+		return 0
+	}
 	steps := math.Ceil(fallDistance - 1)
 	if steps <= 0 {
 		return 0
@@ -189,6 +197,9 @@ func (s *Server) fallingAnvilDamageTypeID() int32 {
 // tryStartFallingAt 在方块失去支撑或放置到空中时，把该位置的落方块
 // 转成 falling_block 实体。返回 true 表示已消费该方块。
 func (s *Server) tryStartFallingAt(w *world.World, dim world.Dimension, x, y, z int) bool {
+	if w == nil {
+		return false
+	}
 	state := w.BlockAtNoLoad(x, y, z)
 	name, ok := s.blockNameOf(state)
 	if !ok || !fallingBlockNames[name] {
@@ -200,7 +211,6 @@ func (s *Server) tryStartFallingAt(w *world.World, dim world.Dimension, x, y, z 
 	if s.fallingTypeID == 0 {
 		return false
 	}
-	const maxGlobalFallingBlocks = 512
 	s.entityMu.Lock()
 	atCap := len(s.fallingBlocks) >= maxGlobalFallingBlocks
 	s.entityMu.Unlock()
@@ -322,6 +332,13 @@ func (s *Server) tickFallingBlocks() {
 			break
 		}
 		processed++
+		if f == nil ||
+			!isFiniteFloat64(f.X) || !isFiniteFloat64(f.Y) || !isFiniteFloat64(f.Z) ||
+			!isFiniteFloat64(f.VelY) || !isFiniteFloat64(f.FallDistance) {
+			delete(s.fallingBlocks, id)
+			removes = append(removes, fallingRemoval{id: id})
+			continue
+		}
 		w := s.worldFor(f.Dim)
 		if w == nil {
 			continue
@@ -459,9 +476,13 @@ func (s *Server) tickFallingBlocks() {
 		s.broadcastBlockUpdate(update.dim, update.x, update.y, update.z, int32(update.state))
 		s.refreshPaintingsAt(update.dim, update.x, update.y, update.z)
 	}
+	var players []*session
+	if len(mobHits) > 0 {
+		players = s.playerSnapshot()
+	}
 	for _, hit := range mobHits {
 		for _, packet := range hit.packets {
-			s.broadcastToNearby(hit.dim, packet, hit.x, hit.z, s.playerSnapshot())
+			s.broadcastToNearby(hit.dim, packet, hit.x, hit.z, players)
 		}
 		if hit.drop {
 			s.dropMobLoot(hit.kind, hit.dim, hit.x, hit.y, hit.z, 0, hit.baby, false)

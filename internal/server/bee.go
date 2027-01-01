@@ -64,9 +64,15 @@ func beePollinates(name string) bool {
 
 // pollinateNearbyCrops 把蜜蜂周围 2 格内的作物年龄 +1（受 maxAge 限制）。
 func (s *Server) pollinateNearbyCrops(w *world.World, dim world.Dimension, x, y, z float64) {
+	if w == nil || math.IsNaN(x) || math.IsInf(x, 0) || math.IsNaN(y) || math.IsInf(y, 0) || math.IsNaN(z) || math.IsInf(z, 0) {
+		return
+	}
 	bx, by, bz := int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))
 	for dx := -2; dx <= 2; dx++ {
 		for dy := -1; dy <= 1; dy++ {
+			if _, ok := world.SectionIndex(by + dy); !ok {
+				continue
+			}
 			for dz := -2; dz <= 2; dz++ {
 				state := w.BlockAtNoLoad(bx+dx, by+dy, bz+dz)
 				name, ok := registry.BlockNameByState(state)
@@ -89,11 +95,17 @@ func (s *Server) pollinateNearbyCrops(w *world.World, dim world.Dimension, x, y,
 
 // findBeeFlower 在 8 格范围内寻找最近的花朵。
 func (s *Server) findBeeFlower(w *world.World, x, y, z float64) (float64, float64, float64, bool) {
+	if w == nil || math.IsNaN(x) || math.IsInf(x, 0) || math.IsNaN(y) || math.IsInf(y, 0) || math.IsNaN(z) || math.IsInf(z, 0) {
+		return 0, 0, 0, false
+	}
 	bx, by, bz := int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))
 	bestX, bestY, bestZ, best := 0, 0, 0, math.MaxFloat64
 	for dx := -8; dx <= 8; dx++ {
 		for dz := -8; dz <= 8; dz++ {
 			for dy := -3; dy <= 3; dy++ {
+				if _, ok := world.SectionIndex(by + dy); !ok {
+					continue
+				}
 				name, ok := registry.BlockNameByState(w.BlockAtNoLoad(bx+dx, by+dy, bz+dz))
 				if !ok || !beeFlowerBlocks[name] {
 					continue
@@ -114,11 +126,17 @@ func (s *Server) findBeeFlower(w *world.World, x, y, z float64) (float64, float6
 
 // findBeeHive 在 16 格范围内寻找最近的蜂箱/蜂巢。
 func (s *Server) findBeeHive(w *world.World, x, y, z float64) (float64, float64, float64, bool) {
+	if w == nil || math.IsNaN(x) || math.IsInf(x, 0) || math.IsNaN(y) || math.IsInf(y, 0) || math.IsNaN(z) || math.IsInf(z, 0) {
+		return 0, 0, 0, false
+	}
 	bx, by, bz := int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))
 	bestX, bestY, bestZ, best := 0, 0, 0, math.MaxFloat64
 	for dx := -16; dx <= 16; dx++ {
 		for dz := -16; dz <= 16; dz++ {
 			for dy := -6; dy <= 6; dy++ {
+				if _, ok := world.SectionIndex(by + dy); !ok {
+					continue
+				}
 				name, ok := registry.BlockNameByState(w.BlockAtNoLoad(bx+dx, by+dy, bz+dz))
 				if !ok || !beeHiveBlockName(name) {
 					continue
@@ -169,6 +187,12 @@ func (s *Server) beeShouldReturnToHive(m *mob) bool {
 // tickBee 推进一帧蜜蜂授粉/归巢。返回 true 表示本 tick 已经移动或停留。
 // 调用方必须持有 entityMu。
 func (s *Server) tickBee(w *world.World, m *mob) bool {
+	if m == nil {
+		return false
+	}
+	if math.IsNaN(m.X) || math.IsInf(m.X, 0) || math.IsNaN(m.Y) || math.IsInf(m.Y, 0) || math.IsNaN(m.Z) || math.IsInf(m.Z, 0) {
+		return false
+	}
 	if m.beeState().Stay > 0 {
 		m.beeState().Stay--
 		return true
@@ -275,7 +299,13 @@ func (s *Server) tickBeeStinger(m *mob) (env mobEnvironment, ok bool) {
 
 // fillBeeHive 把蜂箱/蜂巢的 honey_level 设为 5，保留 facing；供蜜蜂归巢。
 func (s *Server) fillBeeHive(w *world.World, dim world.Dimension, x, y, z float64) {
+	if w == nil || math.IsNaN(x) || math.IsInf(x, 0) || math.IsNaN(y) || math.IsInf(y, 0) || math.IsNaN(z) || math.IsInf(z, 0) {
+		return
+	}
 	bx, by, bz := int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))
+	if _, ok := world.SectionIndex(by); !ok {
+		return
+	}
 	state := w.BlockAtNoLoad(bx, by, bz)
 	name, props, ok := registry.StateProps(state)
 	if !ok || !beeHiveBlockName(name) {
@@ -292,7 +322,10 @@ func (s *Server) fillBeeHive(w *world.World, dim world.Dimension, x, y, z float6
 	}
 	if w.SetBlock(bx, by, bz, next) {
 		s.broadcastBlockUpdate(dim, bx, by, bz, int32(next))
-		s.pendingBeeHiveUpdates = append(s.pendingBeeHiveUpdates, containerKey{dim: dim, x: bx, y: by, z: bz})
+		const maxPendingBeeHiveUpdates = 4096
+		if len(s.pendingBeeHiveUpdates) < maxPendingBeeHiveUpdates {
+			s.pendingBeeHiveUpdates = append(s.pendingBeeHiveUpdates, containerKey{dim: dim, x: bx, y: by, z: bz})
+		}
 	}
 }
 
@@ -302,6 +335,9 @@ func (s *Server) fillBeeHive(w *world.World, dim world.Dimension, x, y, z float6
 // 继续其它交互。采集本身不建模蜜蜂出巢/被激怒（已知限制）；蜜蜂激怒只建模在
 // 蜂箱/蜂巢被破坏时（见 releaseBeehiveBees）。
 func (s *Server) tryUseBeeHive(player *session, w *world.World, dim world.Dimension, x, y, z int, current uint16) bool {
+	if player == nil || w == nil {
+		return false
+	}
 	name, props, ok := registry.StateProps(current)
 	if !ok || !beeHiveBlockName(name) || props["honey_level"] != "5" {
 		return false
@@ -371,6 +407,8 @@ func (s *Server) playBeeHiveSound(dim world.Dimension, x, y, z int, soundName st
 // 已知近似：生成的蜜蜂统一位于方块中心（原版带随机水平偏移），且没有建模
 // 营火安抚与 stay_out_of_hive 计时；只有玩家破坏（destroyBlockByPlayer）会释放
 // 蜜蜂，爆炸/活塞等其它方块移除路径不释放（未建模）。
+const maxBeesPerHive = 3
+
 func (s *Server) releaseBeehiveBees(dim world.Dimension, x, y, z int, player *session, silkTouch bool) {
 	w := s.worldFor(dim)
 	if w == nil {
@@ -390,7 +428,8 @@ func (s *Server) releaseBeehiveBees(dim world.Dimension, x, y, z int, player *se
 	if silkTouch {
 		return
 	}
-	for range entity.Bees {
+	releaseCount := min(len(entity.Bees), maxBeesPerHive)
+	for i := 0; i < releaseCount; i++ {
 		spawned := s.addMobSpawnConfigured(dim, mobBee,
 			float64(x)+0.5, float64(y)+0.5, float64(z)+0.5, 0, false,
 			func(bee *mob) {

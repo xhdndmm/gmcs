@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 //go:embed webadmin/index.html
@@ -97,6 +98,7 @@ func (s *Server) webAdminAuthorized(r *http.Request) bool {
 
 const (
 	webAdminMaxIdleHibernateSeconds = 86400 * 30
+	webAdminMaxCommandBytes         = 4096
 	webAdminCSP                     = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'"
 )
 
@@ -105,6 +107,20 @@ func setWebAdminSecurityHeaders(w http.ResponseWriter) {
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("Content-Security-Policy", webAdminCSP)
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("Cache-Control", "no-store")
+}
+
+func isValidWebAdminMOTD(motd string) bool {
+	if !utf8.ValidString(motd) {
+		return false
+	}
+	for _, r := range motd {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
 }
 
 func writeWebAdminJSON(w http.ResponseWriter, status int, payload any) {
@@ -267,6 +283,10 @@ func (s *Server) webAdminHandler() http.Handler {
 			s.msmpSettingsMu.RUnlock()
 			writeWebAdminJSON(w, http.StatusOK, dto)
 		case http.MethodPost:
+			if r.Body == nil {
+				http.Error(w, "invalid json", http.StatusBadRequest)
+				return
+			}
 			var patch webAdminConfigDTO
 			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024)).Decode(&patch); err != nil {
 				http.Error(w, "invalid json", http.StatusBadRequest)
@@ -278,6 +298,10 @@ func (s *Server) webAdminHandler() http.Handler {
 			}
 			if len(patch.MOTD) > msmpMaxMOTDBytes {
 				http.Error(w, fmt.Sprintf("motd exceeds maximum length (%d bytes)", msmpMaxMOTDBytes), http.StatusBadRequest)
+				return
+			}
+			if !isValidWebAdminMOTD(patch.MOTD) {
+				http.Error(w, "motd contains invalid characters", http.StatusBadRequest)
 				return
 			}
 			if patch.IdleHibernateSeconds < 0 || patch.IdleHibernateSeconds > webAdminMaxIdleHibernateSeconds {
@@ -313,6 +337,10 @@ func (s *Server) webAdminHandler() http.Handler {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
+		if r.Body == nil {
+			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
 		var req webAdminActionRequest
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024)).Decode(&req); err != nil {
 			http.Error(w, "invalid json", http.StatusBadRequest)
@@ -320,6 +348,10 @@ func (s *Server) webAdminHandler() http.Handler {
 		}
 		switch req.Action {
 		case "command":
+			if len(req.Command) > webAdminMaxCommandBytes {
+				http.Error(w, "command exceeds maximum length", http.StatusBadRequest)
+				return
+			}
 			s.auditLog("webadmin_command", "remote", r.RemoteAddr, "command", req.Command)
 			out, stop := s.ExecuteConsoleCommand(req.Command)
 			writeWebAdminJSON(w, http.StatusOK, map[string]any{"output": out, "stop": stop})
@@ -329,28 +361,32 @@ func (s *Server) webAdminHandler() http.Handler {
 		case "snapshot_create":
 			info, err := s.CreateWorldSnapshot()
 			if err != nil {
-				http.Error(w, fmt.Sprintf("snapshot failed: %v", err), http.StatusInternalServerError)
+				slog.Error("webadmin snapshot create failed", "remote", r.RemoteAddr, "error", err)
+				http.Error(w, "snapshot failed", http.StatusInternalServerError)
 				return
 			}
 			writeWebAdminJSON(w, http.StatusOK, info)
 		case "snapshot_list":
 			list, err := s.ListWorldSnapshots()
 			if err != nil {
-				http.Error(w, fmt.Sprintf("list snapshots failed: %v", err), http.StatusInternalServerError)
+				slog.Error("webadmin snapshot list failed", "remote", r.RemoteAddr, "error", err)
+				http.Error(w, "list snapshots failed", http.StatusInternalServerError)
 				return
 			}
 			writeWebAdminJSON(w, http.StatusOK, map[string]any{"snapshots": list})
 		case "hibernate":
 			unloaded, err := s.Hibernate()
 			if err != nil {
-				http.Error(w, err.Error(), http.StatusConflict)
+				slog.Error("webadmin hibernate failed", "remote", r.RemoteAddr, "error", err)
+				http.Error(w, "hibernate failed", http.StatusConflict)
 				return
 			}
 			writeWebAdminJSON(w, http.StatusOK, map[string]any{"hibernating": true, "unloaded_chunks": unloaded})
 		case "wake":
 			woke, elapsed, err := s.Wake()
 			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
+				slog.Error("webadmin wake failed", "remote", r.RemoteAddr, "error", err)
+				http.Error(w, "wake failed", http.StatusInternalServerError)
 				return
 			}
 			writeWebAdminJSON(w, http.StatusOK, map[string]any{"woke": woke, "elapsed_ms": elapsed.Milliseconds()})
@@ -377,6 +413,7 @@ func (s *Server) webAdminLoop(ctx context.Context) {
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    64 * 1024,
 	}
 	go func() {
 		<-ctx.Done()

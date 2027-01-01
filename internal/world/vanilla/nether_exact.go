@@ -41,14 +41,49 @@ func nfInRange(chunk *GeneratedChunk, world *featureWorld, x, y, z int) bool {
 	return chunk.InRange(x, y, z)
 }
 
+var (
+	nfReplaceableCache        sync.Map
+	nfDirtTagCache            sync.Map
+	nfGlowstoneBlock          = SurfaceBlock{Name: "minecraft:glowstone"}
+	nfAirBlock                = SurfaceBlock{Name: "minecraft:air"}
+	nfNetherWartBlock         = SurfaceBlock{Name: "minecraft:nether_wart_block"}
+	nfTwistingVinesPlantBlock = SurfaceBlock{Name: "minecraft:twisting_vines_plant"}
+	nfWeepingVinesPlantBlock  = SurfaceBlock{Name: "minecraft:weeping_vines_plant"}
+	nfTwistingVinesAge        [26]SurfaceBlock
+	nfWeepingVinesAge         [26]SurfaceBlock
+	nfHorizDirs               = [4][2]int{{0, -1}, {0, 1}, {-1, 0}, {1, 0}}
+)
+
+func init() {
+	for age := 0; age < len(nfTwistingVinesAge); age++ {
+		s := strconv.Itoa(age)
+		nfTwistingVinesAge[age] = SurfaceBlock{Name: "minecraft:twisting_vines", Properties: map[string]string{"age": s}}
+		nfWeepingVinesAge[age] = SurfaceBlock{Name: "minecraft:weeping_vines", Properties: map[string]string{"age": s}}
+	}
+}
+
 func nfReplaceableState(block SurfaceBlock) bool {
 	if block.IsAir() {
 		return true
 	}
-	if state, err := registry.BlockStateID(block.Name); err == nil {
-		return registry.BlockTagContains("minecraft:replaceable", state)
+	switch block.Name {
+	case "minecraft:netherrack", "minecraft:basalt", "minecraft:blackstone",
+		"minecraft:soul_sand", "minecraft:soul_soil", "minecraft:nether_wart_block",
+		"minecraft:warped_wart_block", "minecraft:crimson_nylium", "minecraft:warped_nylium",
+		"minecraft:glowstone", "minecraft:bedrock", "minecraft:gravel",
+		"minecraft:magma_block", "minecraft:nether_bricks", "minecraft:crimson_stem",
+		"minecraft:warped_stem", "minecraft:shroomlight":
+		return false
 	}
-	return false
+	if v, ok := nfReplaceableCache.Load(block.Name); ok {
+		return v.(bool)
+	}
+	res := false
+	if state, err := registry.BlockStateID(block.Name); err == nil {
+		res = registry.BlockTagContains("minecraft:replaceable", state)
+	}
+	nfReplaceableCache.Store(block.Name, res)
+	return res
 }
 
 var basaltAxisYBlock = SurfaceBlock{Name: "minecraft:basalt", Properties: map[string]string{"axis": "y"}}
@@ -218,7 +253,7 @@ func (r *Router) placeNetherrackBlobsInWorld(chunk *GeneratedChunk, world *featu
 	}
 }
 
-var glowstoneNeighborDirs = [][3]int{
+var glowstoneNeighborDirs = [6][3]int{
 	{0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}, {-1, 0, 0}, {1, 0, 0},
 }
 
@@ -234,7 +269,7 @@ func (r *Router) placeGlowstoneBlobInWorld(chunk *GeneratedChunk, world *feature
 	if above.Name != "minecraft:netherrack" && above.Name != "minecraft:basalt" && above.Name != "minecraft:blackstone" {
 		return
 	}
-	nfSetBlock(chunk, world, x, y, z, SurfaceBlock{Name: "minecraft:glowstone"})
+	nfSetBlock(chunk, world, x, y, z, nfGlowstoneBlock)
 	for attempt := 0; attempt < 1500; attempt++ {
 		px := x + random.nextIntBounded(8) - random.nextIntBounded(8)
 		py := y - random.nextIntBounded(12)
@@ -254,7 +289,7 @@ func (r *Router) placeGlowstoneBlobInWorld(chunk *GeneratedChunk, world *feature
 		if neighbors != 1 {
 			continue
 		}
-		nfSetBlock(chunk, world, px, py, pz, SurfaceBlock{Name: "minecraft:glowstone"})
+		nfSetBlock(chunk, world, px, py, pz, nfGlowstoneBlock)
 	}
 }
 
@@ -408,7 +443,7 @@ func (r *Router) placeBasaltPillarInWorld(chunk *GeneratedChunk, world *featureW
 	for i := range flags {
 		flags[i] = true
 	}
-	dirs := [4][2]int{{0, -1}, {0, 1}, {-1, 0}, {1, 0}}
+	dirs := nfHorizDirs
 	for nfBlockAt(chunk, world, x, cursorY, z).IsAir() {
 		if cursorY < minY || cursorY > maxY {
 			return
@@ -431,7 +466,7 @@ func (r *Router) placeBasaltPillarInWorld(chunk *GeneratedChunk, world *featureW
 		return
 	}
 	cursorY++
-	for _, dir := range [4][2]int{{0, -1}, {0, 1}, {-1, 0}, {1, 0}} {
+	for _, dir := range nfHorizDirs {
 		if random.nextBoolean() {
 			nfSetBlock(chunk, world, x+dir[0], cursorY, z+dir[1], basalt)
 		}
@@ -488,22 +523,27 @@ func (r *Router) placeDeltaInWorld(chunk *GeneratedChunk, world *featureWorld,
 			if zoff > sizeZ {
 				continue
 			}
-			emit := func(px, pz int) {
-				if !nfInRange(chunk, world, px, y, pz) || !deltaCanPlaceInWorld(chunk, world, px, y, pz, contents.Name) {
-					return
-				}
+			px, pz := x+l, z+zoff
+			if nfInRange(chunk, world, px, y, pz) && deltaCanPlaceInWorld(chunk, world, px, y, pz, contents.Name) {
 				if hasRim {
 					nfSetBlock(chunk, world, px, y, pz, rim)
 				}
 				cx, cz := px+rimX, pz+rimZ
-				if !nfInRange(chunk, world, cx, y, cz) || !deltaCanPlaceInWorld(chunk, world, cx, y, cz, contents.Name) {
-					return
+				if nfInRange(chunk, world, cx, y, cz) && deltaCanPlaceInWorld(chunk, world, cx, y, cz, contents.Name) {
+					nfSetBlock(chunk, world, cx, y, cz, contents)
 				}
-				nfSetBlock(chunk, world, cx, y, cz, contents)
 			}
-			emit(x+l, z+zoff)
 			if zoff != 0 {
-				emit(x+l, z-zoff)
+				px2, pz2 := x+l, z-zoff
+				if nfInRange(chunk, world, px2, y, pz2) && deltaCanPlaceInWorld(chunk, world, px2, y, pz2, contents.Name) {
+					if hasRim {
+						nfSetBlock(chunk, world, px2, y, pz2, rim)
+					}
+					cx, cz := px2+rimX, pz2+rimZ
+					if nfInRange(chunk, world, cx, y, cz) && deltaCanPlaceInWorld(chunk, world, cx, y, cz, contents.Name) {
+						nfSetBlock(chunk, world, cx, y, cz, contents)
+					}
+				}
 			}
 		}
 	}
@@ -525,15 +565,12 @@ func deltaCanPlaceInWorld(chunk *GeneratedChunk, world *featureWorld, x, y, z in
 		"minecraft:chest", "minecraft:spawner":
 		return false
 	}
-	neighborAir := func(nx, ny, nz int) bool {
-		return nfBlockAt(chunk, world, nx, ny, nz).IsAir()
-	}
-	if !neighborAir(x, y+1, z) {
+	if !nfBlockAt(chunk, world, x, y+1, z).IsAir() {
 		return false
 	}
-	if neighborAir(x, y-1, z) ||
-		neighborAir(x+1, y, z) || neighborAir(x-1, y, z) ||
-		neighborAir(x, y, z+1) || neighborAir(x, y, z-1) {
+	if nfBlockAt(chunk, world, x, y-1, z).IsAir() ||
+		nfBlockAt(chunk, world, x+1, y, z).IsAir() || nfBlockAt(chunk, world, x-1, y, z).IsAir() ||
+		nfBlockAt(chunk, world, x, y, z+1).IsAir() || nfBlockAt(chunk, world, x, y, z-1).IsAir() {
 		return false
 	}
 	return true
@@ -545,26 +582,128 @@ func netherPlantCanSurvive(below SurfaceBlock) bool {
 	switch below.Name {
 	case "minecraft:crimson_nylium", "minecraft:warped_nylium", "minecraft:soul_soil":
 		return true
+	case "minecraft:air", "minecraft:cave_air", "minecraft:netherrack", "minecraft:basalt",
+		"minecraft:blackstone", "minecraft:lava", "minecraft:gravel", "minecraft:soul_sand",
+		"minecraft:bedrock":
+		return false
 	}
+	if v, ok := nfDirtTagCache.Load(below.Name); ok {
+		return v.(bool)
+	}
+	res := false
 	if state, err := registry.BlockStateID(below.Name); err == nil {
-		return registry.BlockTagContains("minecraft:dirt", state)
+		res = registry.BlockTagContains("minecraft:dirt", state)
 	}
-	return false
+	nfDirtTagCache.Store(below.Name, res)
+	return res
 }
 
-// placeNetherForestVegetationInWorld 复刻 NetherForestVegetationFeature（eyq）。
-func (r *Router) placeNetherForestVegetationInWorld(chunk *GeneratedChunk, world *featureWorld,
-	random *legacyRandom, raw json.RawMessage, x, y, z int) {
+type parsedNetherForestVegCfg struct {
+	spreadWidth  int
+	spreadHeight int
+	provider     stateProvider
+	ok           bool
+}
+
+type parsedTwistingVinesCfg struct {
+	spreadWidth  int
+	spreadHeight int
+	maxHeight    int
+	ok           bool
+}
+
+var (
+	netherForestVegCfgMu    sync.RWMutex
+	netherForestVegCfgCache = make(map[string]parsedNetherForestVegCfg)
+
+	twistingVinesCfgMu    sync.RWMutex
+	twistingVinesCfgCache = make(map[string]parsedTwistingVinesCfg)
+
+	hugeFungusCfgMu    sync.RWMutex
+	hugeFungusCfgCache = make(map[string]cachedHugeFungusCfg)
+)
+
+type cachedHugeFungusCfg struct {
+	cfg hugeFungusConfiguration
+	ok  bool
+}
+
+func getParsedNetherForestVegCfg(raw json.RawMessage) parsedNetherForestVegCfg {
+	key := string(raw)
+	netherForestVegCfgMu.RLock()
+	cfg, ok := netherForestVegCfgCache[key]
+	netherForestVegCfgMu.RUnlock()
+	if ok {
+		return cfg
+	}
 	var encoded struct {
 		SpreadWidth  int             `json:"spread_width"`
 		SpreadHeight int             `json:"spread_height"`
 		Provider     json.RawMessage `json:"state_provider"`
 	}
-	if json.Unmarshal(raw, &encoded) != nil {
-		return
+	if json.Unmarshal(raw, &encoded) == nil {
+		if provider, err := parseStateProvider(encoded.Provider); err == nil {
+			cfg = parsedNetherForestVegCfg{
+				spreadWidth:  encoded.SpreadWidth,
+				spreadHeight: encoded.SpreadHeight,
+				provider:     provider,
+				ok:           true,
+			}
+		}
 	}
-	provider, err := parseStateProvider(encoded.Provider)
-	if err != nil {
+	netherForestVegCfgMu.Lock()
+	netherForestVegCfgCache[key] = cfg
+	netherForestVegCfgMu.Unlock()
+	return cfg
+}
+
+func getParsedTwistingVinesCfg(raw json.RawMessage) parsedTwistingVinesCfg {
+	key := string(raw)
+	twistingVinesCfgMu.RLock()
+	cfg, ok := twistingVinesCfgCache[key]
+	twistingVinesCfgMu.RUnlock()
+	if ok {
+		return cfg
+	}
+	var encoded struct {
+		SpreadWidth  int `json:"spread_width"`
+		SpreadHeight int `json:"spread_height"`
+		MaxHeight    int `json:"max_height"`
+	}
+	if json.Unmarshal(raw, &encoded) == nil {
+		cfg = parsedTwistingVinesCfg{
+			spreadWidth:  encoded.SpreadWidth,
+			spreadHeight: encoded.SpreadHeight,
+			maxHeight:    encoded.MaxHeight,
+			ok:           true,
+		}
+	}
+	twistingVinesCfgMu.Lock()
+	twistingVinesCfgCache[key] = cfg
+	twistingVinesCfgMu.Unlock()
+	return cfg
+}
+
+func getParsedHugeFungusCfg(raw json.RawMessage) (hugeFungusConfiguration, bool) {
+	key := string(raw)
+	hugeFungusCfgMu.RLock()
+	entry, ok := hugeFungusCfgCache[key]
+	hugeFungusCfgMu.RUnlock()
+	if ok {
+		return entry.cfg, entry.ok
+	}
+	cfg, parsed := parseHugeFungusConfiguration(raw)
+	hugeFungusCfgMu.Lock()
+	hugeFungusCfgCache[key] = cachedHugeFungusCfg{cfg: cfg, ok: parsed}
+	hugeFungusCfgMu.Unlock()
+	return cfg, parsed
+}
+
+// placeNetherForestVegetationInWorld 复刻 NetherForestVegetationFeature（eyq）。
+func (r *Router) placeNetherForestVegetationInWorld(chunk *GeneratedChunk, world *featureWorld,
+	random *legacyRandom, raw json.RawMessage, x, y, z int) {
+	cfg := getParsedNetherForestVegCfg(raw)
+	if !cfg.ok {
 		return
 	}
 	// NetherForestVegetationFeature 要求起点下方是 NYLIUM 标签方块
@@ -579,12 +718,13 @@ func (r *Router) placeNetherForestVegetationInWorld(chunk *GeneratedChunk, world
 	if y < minY+1 || y+1 > maxY {
 		return
 	}
+	sw, sh, provider := cfg.spreadWidth, cfg.spreadHeight, cfg.provider
 	// 官方循环上限是 spread_width * spread_width（不是 width * height）；
 	// 每个位置先采样 state_provider，再检查目标为空气且 state.canSurvive。
-	for attempt := 0; attempt < encoded.SpreadWidth*encoded.SpreadWidth; attempt++ {
-		px := x + random.nextIntBounded(encoded.SpreadWidth) - random.nextIntBounded(encoded.SpreadWidth)
-		py := y + random.nextIntBounded(encoded.SpreadHeight) - random.nextIntBounded(encoded.SpreadHeight)
-		pz := z + random.nextIntBounded(encoded.SpreadWidth) - random.nextIntBounded(encoded.SpreadWidth)
+	for attempt := 0; attempt < sw*sw; attempt++ {
+		px := x + random.nextIntBounded(sw) - random.nextIntBounded(sw)
+		py := y + random.nextIntBounded(sh) - random.nextIntBounded(sh)
+		pz := z + random.nextIntBounded(sw) - random.nextIntBounded(sw)
 		state := provider.sampleAt(random, px, py, pz)
 		if !nfInRange(chunk, world, px, py, pz) || py <= minY {
 			continue
@@ -601,12 +741,8 @@ func (r *Router) placeNetherForestVegetationInWorld(chunk *GeneratedChunk, world
 
 func (r *Router) placeTwistingVinesInWorld(chunk *GeneratedChunk, world *featureWorld,
 	random *legacyRandom, raw json.RawMessage, x, y, z int) {
-	var encoded struct {
-		SpreadWidth  int `json:"spread_width"`
-		SpreadHeight int `json:"spread_height"`
-		MaxHeight    int `json:"max_height"`
-	}
-	if json.Unmarshal(raw, &encoded) != nil {
+	cfg := getParsedTwistingVinesCfg(raw)
+	if !cfg.ok {
 		return
 	}
 	// 起点必须是空气且下方为下界岩/诡异菌岩/诡异疣块。
@@ -619,8 +755,10 @@ func (r *Router) placeTwistingVinesInWorld(chunk *GeneratedChunk, world *feature
 		below.Name != "minecraft:warped_wart_block" {
 		return
 	}
-	spreadWidth := encoded.SpreadWidth
-	spreadHeight := encoded.SpreadHeight
+	spreadWidth := cfg.spreadWidth
+	spreadHeight := cfg.spreadHeight
+	minY := chunk.MinY
+	maxY := chunk.MinY + chunk.Height - 1
 	for attempt := 0; attempt < spreadWidth*spreadWidth; attempt++ {
 		cx := x + random.nextIntBounded(spreadWidth*2+1) - spreadWidth
 		cy := y + random.nextIntBounded(spreadHeight*2+1) - spreadHeight
@@ -631,7 +769,7 @@ func (r *Router) placeTwistingVinesInWorld(chunk *GeneratedChunk, world *feature
 			cy--
 			if !nfInRange(chunk, world, cx, cy, cz) {
 				// 原版 y() 只检查垂直范围；水平越界时方块仍按外部空气处理。
-				if cy < chunk.MinY || cy > chunk.MinY+chunk.Height-1 {
+				if cy < minY || cy > maxY {
 					break
 				}
 			}
@@ -652,7 +790,7 @@ func (r *Router) placeTwistingVinesInWorld(chunk *GeneratedChunk, world *feature
 			ground.Name != "minecraft:warped_wart_block" {
 			continue
 		}
-		height := 1 + random.nextIntBounded(encoded.MaxHeight)
+		height := 1 + random.nextIntBounded(cfg.maxHeight)
 		if random.nextIntBounded(6) == 0 {
 			height *= 2
 		}
@@ -670,12 +808,16 @@ func placeTwistingVinesColumn(chunk *GeneratedChunk, world *featureWorld, random
 		if nfBlockAt(chunk, world, x, cursorY, z).IsAir() {
 			if i == height || !nfBlockAt(chunk, world, x, cursorY+1, z).IsAir() {
 				age := minAge + random.nextIntBounded(maxAge-minAge+1)
-				nfSetBlock(chunk, world, x, cursorY, z, SurfaceBlock{
-					Name: "minecraft:twisting_vines", Properties: map[string]string{"age": strconv.Itoa(age)},
-				})
+				var state SurfaceBlock
+				if age >= 0 && age < len(nfTwistingVinesAge) {
+					state = nfTwistingVinesAge[age]
+				} else {
+					state = SurfaceBlock{Name: "minecraft:twisting_vines", Properties: map[string]string{"age": strconv.Itoa(age)}}
+				}
+				nfSetBlock(chunk, world, x, cursorY, z, state)
 				break
 			}
-			nfSetBlock(chunk, world, x, cursorY, z, SurfaceBlock{Name: "minecraft:twisting_vines_plant"})
+			nfSetBlock(chunk, world, x, cursorY, z, nfTwistingVinesPlantBlock)
 		}
 		cursorY++
 	}
@@ -692,7 +834,7 @@ func (r *Router) placeWeepingVinesInWorld(chunk *GeneratedChunk, world *featureW
 	if above.Name != "minecraft:netherrack" && above.Name != "minecraft:nether_wart_block" {
 		return
 	}
-	wart := SurfaceBlock{Name: "minecraft:nether_wart_block"}
+	wart := nfNetherWartBlock
 	// 官方 a()：先把起点替换为下界疣块，再在 200 次随机采样中给恰好
 	// 拥有一个下界岩/疣块邻居的空气位置补下界疣块（不是藤蔓方块）。
 	nfSetBlock(chunk, world, x, y, z, wart)
@@ -704,7 +846,7 @@ func (r *Router) placeWeepingVinesInWorld(chunk *GeneratedChunk, world *featureW
 			continue
 		}
 		neighbors := 0
-		for _, d := range [6][3]int{{0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}, {-1, 0, 0}, {1, 0, 0}} {
+		for _, d := range glowstoneNeighborDirs {
 			name := nfBlockAt(chunk, world, px+d[0], py+d[1], pz+d[2]).Name
 			if name == "minecraft:netherrack" || name == "minecraft:nether_wart_block" {
 				neighbors++
@@ -749,12 +891,16 @@ func placeWeepingVinesColumn(chunk *GeneratedChunk, world *featureWorld, random 
 		if nfBlockAt(chunk, world, x, cursorY, z).IsAir() {
 			if i == height || !nfBlockAt(chunk, world, x, cursorY-1, z).IsAir() {
 				age := minAge + random.nextIntBounded(maxAge-minAge+1)
-				nfSetBlock(chunk, world, x, cursorY, z, SurfaceBlock{
-					Name: "minecraft:weeping_vines", Properties: map[string]string{"age": strconv.Itoa(age)},
-				})
+				var state SurfaceBlock
+				if age >= 0 && age < len(nfWeepingVinesAge) {
+					state = nfWeepingVinesAge[age]
+				} else {
+					state = SurfaceBlock{Name: "minecraft:weeping_vines", Properties: map[string]string{"age": strconv.Itoa(age)}}
+				}
+				nfSetBlock(chunk, world, x, cursorY, z, state)
 				break
 			}
-			nfSetBlock(chunk, world, x, cursorY, z, SurfaceBlock{Name: "minecraft:weeping_vines_plant"})
+			nfSetBlock(chunk, world, x, cursorY, z, nfWeepingVinesPlantBlock)
 		}
 		cursorY--
 	}
@@ -821,7 +967,7 @@ func hugeFungusReplaceable(chunk *GeneratedChunk, world *featureWorld,
 // placeHugeFungusInWorld 复刻 HugeFungusFeature（eyh）。
 func (r *Router) placeHugeFungusInWorld(chunk *GeneratedChunk, world *featureWorld,
 	random *legacyRandom, raw json.RawMessage, x, y, z int) {
-	config, ok := parseHugeFungusConfiguration(raw)
+	config, ok := getParsedHugeFungusCfg(raw)
 	if !ok {
 		return
 	}
@@ -845,7 +991,7 @@ func (r *Router) placeHugeFungusInWorld(chunk *GeneratedChunk, world *featureWor
 		}
 	}
 	thick := !config.planted && random.nextFloat() < 0.06
-	nfSetBlock(chunk, world, x, y, z, SurfaceBlock{Name: "minecraft:air"})
+	nfSetBlock(chunk, world, x, y, z, nfAirBlock)
 	r.placeHugeFungusStem(chunk, world, random, config, x, y, z, height, thick)
 	r.placeHugeFungusHat(chunk, world, random, config, x, y, z, height, thick)
 }
@@ -866,7 +1012,7 @@ func (r *Router) placeHugeFungusStem(chunk *GeneratedChunk, world *featureWorld,
 				}
 				if config.planted {
 					if !nfBlockAt(chunk, world, cx, cy-1, cz).IsAir() {
-						nfSetBlock(chunk, world, cx, cy, cz, SurfaceBlock{Name: "minecraft:air"})
+						nfSetBlock(chunk, world, cx, cy, cz, nfAirBlock)
 					}
 					nfSetBlock(chunk, world, cx, cy, cz, config.stemState)
 					continue
@@ -915,7 +1061,7 @@ func (r *Router) placeHugeFungusHat(chunk *GeneratedChunk, world *featureWorld,
 					continue
 				}
 				if config.planted && !nfBlockAt(chunk, world, cx, cy-1, cz).IsAir() {
-					nfSetBlock(chunk, world, cx, cy, cz, SurfaceBlock{Name: "minecraft:air"})
+					nfSetBlock(chunk, world, cx, cy, cz, nfAirBlock)
 				}
 				if low {
 					if inner {

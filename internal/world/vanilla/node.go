@@ -5,9 +5,10 @@
 package vanilla
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -267,43 +268,49 @@ func parseNode(data *Data, where string, raw json.RawMessage) (*Node, []Problem)
 // parseNodeMemo 与 parseNode 相同，但通过 memo 复用到同一命名密度函数的引用，
 // 使 DAG 中多次引用的 flat_cache / cache_2d / interpolated / cache_once 共享
 // 同一个 *Node（与原版 Registry<DensityFunction> 语义一致），消除重复建格与重复求值。
+func trimLeftJSON(raw []byte) []byte {
+	return bytes.TrimLeft(raw, " \t\r\n")
+}
+
 func parseNodeMemo(data *Data, where string, raw json.RawMessage, memo map[string]*Node) (*Node, []Problem) {
+	raw = trimLeftJSON(raw)
 	if len(raw) == 0 {
 		return nil, []Problem{{Where: where, Detail: "空节点"}}
 	}
 	// 字符串形式：对密度函数的引用。
-	var ref string
-	if err := json.Unmarshal(raw, &ref); err == nil {
-		name := qualify(ref)
-		if memo != nil {
-			if cached, ok := memo[name]; ok {
-				return cached, nil
+	if raw[0] == '"' {
+		var ref string
+		if err := json.Unmarshal(raw, &ref); err == nil {
+			name := qualify(ref)
+			if memo != nil {
+				if cached, ok := memo[name]; ok {
+					return cached, nil
+				}
 			}
-		}
-		payload, ok := data.Functions[name]
-		if !ok {
-			// 原版内置的坐标密度函数没有 JSON 文件，直接按名字识别
-			// （DensityFunctions.Y/X/Z）。
-			if builtinCoordinateNode(name) {
-				node := &Node{Type: "coordinate", Kind: nodeCoordinate, RefName: name}
-				if memo != nil {
+			payload, ok := data.Functions[name]
+			if !ok {
+				// 原版内置的坐标密度函数没有 JSON 文件，直接按名字识别
+				// （DensityFunctions.Y/X/Z）。
+				if builtinCoordinateNode(name) {
+					node := &Node{Type: "coordinate", Kind: nodeCoordinate, RefName: name}
+					if memo != nil {
+						memo[name] = node
+					}
+					return node, nil
+				}
+				return nil, []Problem{{Where: where, Detail: "缺少密度函数 " + name}}
+			}
+			node, problems := parseNodeMemo(data, name, payload, memo)
+			if node != nil {
+				node.RefName = name
+				if memo != nil && len(problems) == 0 {
 					memo[name] = node
 				}
-				return node, nil
 			}
-			return nil, []Problem{{Where: where, Detail: "缺少密度函数 " + name}}
+			return node, problems
 		}
-		node, problems := parseNodeMemo(data, name, payload, memo)
-		if node != nil {
-			node.RefName = name
-			if memo != nil && len(problems) == 0 {
-				memo[name] = node
-			}
-		}
-		return node, problems
 	}
-	var object map[string]any
-	if err := json.Unmarshal(raw, &object); err != nil {
+	if raw[0] != '{' {
 		// 数据文件也可以是纯数字（如 minecraft:zero = 0），等价于 constant。
 		var number float64
 		if numberErr := json.Unmarshal(raw, &number); numberErr == nil {
@@ -311,8 +318,16 @@ func parseNodeMemo(data *Data, where string, raw json.RawMessage, memo map[strin
 		}
 		return nil, []Problem{{Where: where, Detail: "节点不是 JSON 对象"}}
 	}
-	typeName, _ := object["type"].(string)
-	if typeName == "" {
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &object); err != nil {
+		return nil, []Problem{{Where: where, Detail: "节点不是 JSON 对象"}}
+	}
+	rawType, ok := object["type"]
+	if !ok {
+		return nil, []Problem{{Where: where, Detail: "节点缺少 type 字段"}}
+	}
+	var typeName string
+	if err := json.Unmarshal(rawType, &typeName); err != nil || typeName == "" {
 		return nil, []Problem{{Where: where, Detail: "节点缺少 type 字段"}}
 	}
 	short := strings.TrimPrefix(typeName, "minecraft:")
@@ -321,38 +336,31 @@ func parseNodeMemo(data *Data, where string, raw json.RawMessage, memo map[strin
 		return nil, []Problem{{Where: where, Detail: "不支持的节点类型 " + typeName}}
 	}
 	node := &Node{Type: short, Kind: nodeKindOf(short)}
+	if len(schema.nodes) > 0 {
+		node.Children = make([]*Node, 0, len(schema.nodes))
+	}
 	var problems []Problem
 
 	for _, key := range schema.nodes {
-		value, ok := object[key]
+		childRaw, ok := object[key]
 		if !ok {
 			problems = append(problems, Problem{Where: where, Detail: "缺少字段 " + key})
 			continue
 		}
-		// 算术节点的参数可以是常数也可以是密度函数（原版 JSON 两种都出现，
-		// 例如 mul 的 argument1 = 0.64、shifted_noise 的 shift_x = 0.0）。
-		if number, ok := value.(float64); ok {
-			node.Children = append(node.Children, &Node{Type: "constant", Kind: nodeConstant, Value: number})
-			continue
-		}
-		payload, err := json.Marshal(value)
-		if err != nil {
-			problems = append(problems, Problem{Where: where, Detail: "字段 " + key + " 无法重新序列化"})
-			continue
-		}
-		child, childProblems := parseNodeMemo(data, where+"/"+key, payload, memo)
+		child, childProblems := parseNodeMemo(data, where+"/"+key, childRaw, memo)
 		problems = append(problems, childProblems...)
 		if child != nil {
 			node.Children = append(node.Children, child)
 		}
 	}
-	for _, key := range schema.numbers {
-		if _, present := object[key]; !present {
+	for i, key := range schema.numbers {
+		numRaw, present := object[key]
+		if !present {
 			problems = append(problems, Problem{Where: where, Detail: "缺少字段 " + key})
 			continue
 		}
-		value, ok := object[key].(float64)
-		if !ok {
+		var value float64
+		if err := json.Unmarshal(numRaw, &value); err != nil {
 			problems = append(problems, Problem{Where: where, Detail: "字段 " + key + " 不是数字"})
 			continue
 		}
@@ -372,7 +380,7 @@ func parseNodeMemo(data *Data, where string, raw json.RawMessage, memo map[strin
 		case key == "y_scale":
 			node.YScale = value
 		case short == "old_blended_noise":
-			node.Legacy[indexOf(schema.numbers, key)] = value
+			node.Legacy[i] = value
 		case short == "find_top_surface" && key == "cell_height":
 			node.CellHeight = int(value)
 		case short == "find_top_surface" && key == "lower_bound":
@@ -388,13 +396,13 @@ func parseNodeMemo(data *Data, where string, raw json.RawMessage, memo map[strin
 		}
 	}
 	for _, key := range schema.refs {
-		value, ok := object[key]
+		refRaw, ok := object[key]
 		if !ok {
 			problems = append(problems, Problem{Where: where, Detail: "缺少字段 " + key})
 			continue
 		}
-		name, ok := value.(string)
-		if !ok {
+		var name string
+		if err := json.Unmarshal(refRaw, &name); err != nil {
 			problems = append(problems, Problem{Where: where, Detail: "字段 " + key + " 不是字符串"})
 			continue
 		}
@@ -406,19 +414,24 @@ func parseNodeMemo(data *Data, where string, raw json.RawMessage, memo map[strin
 		node.Noise = noise
 	}
 	for _, key := range schema.enums {
-		value, ok := object[key].(string)
+		enumRaw, ok := object[key]
 		if !ok {
+			problems = append(problems, Problem{Where: where, Detail: "缺少字段 " + key})
+			continue
+		}
+		var value string
+		if err := json.Unmarshal(enumRaw, &value); err != nil {
 			problems = append(problems, Problem{Where: where, Detail: "缺少字段 " + key})
 			continue
 		}
 		node.RarityMapper = value
 	}
 	if schema.spline {
-		value, ok := object["spline"]
+		splineRaw, ok := object["spline"]
 		if !ok {
 			problems = append(problems, Problem{Where: where, Detail: "缺少字段 spline"})
 		} else {
-			spline, splineProblems := parseSplineMemo(data, where+"/spline", value, memo)
+			spline, splineProblems := parseSplineMemo(data, where+"/spline", splineRaw, memo)
 			problems = append(problems, splineProblems...)
 			node.Spline = spline
 		}
@@ -426,61 +439,83 @@ func parseNodeMemo(data *Data, where string, raw json.RawMessage, memo map[strin
 	return node, problems
 }
 
-func parseSplineMemo(data *Data, where string, value any, memo map[string]*Node) (*Spline, []Problem) {
-	object, ok := value.(map[string]any)
-	if !ok {
+func parseSplineMemo(data *Data, where string, raw json.RawMessage, memo map[string]*Node) (*Spline, []Problem) {
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &object); err != nil {
 		return nil, []Problem{{Where: where, Detail: "spline 不是对象"}}
 	}
-	coordinate, ok := object["coordinate"]
+	coordRaw, ok := object["coordinate"]
 	if !ok {
 		return nil, []Problem{{Where: where, Detail: "spline 缺少 coordinate"}}
 	}
-	payload, err := json.Marshal(coordinate)
-	if err != nil {
-		return nil, []Problem{{Where: where, Detail: "coordinate 无法序列化"}}
-	}
-	coordNode, problems := parseNodeMemo(data, where+"/coordinate", payload, memo)
+	coordNode, problems := parseNodeMemo(data, where+"/coordinate", coordRaw, memo)
 	if coordNode == nil {
 		return nil, problems
 	}
 	spline := &Spline{Coordinate: coordNode}
-	points, ok := object["points"].([]any)
-	if !ok || len(points) == 0 {
+	pointsRaw, ok := object["points"]
+	if !ok {
 		return spline, append(problems, Problem{Where: where, Detail: "spline 缺少 points"})
 	}
-	for i, entry := range points {
-		point, ok := entry.(map[string]any)
-		if !ok {
+	var points []map[string]json.RawMessage
+	if err := json.Unmarshal(pointsRaw, &points); err != nil || len(points) == 0 {
+		return spline, append(problems, Problem{Where: where, Detail: "spline 缺少 points"})
+	}
+	spline.Points = make([]SplinePoint, 0, len(points))
+	for i, point := range points {
+		if point == nil {
 			problems = append(problems, Problem{Where: where, Detail: fmt.Sprintf("第 %d 个控制点不是对象", i)})
 			continue
 		}
-		location, ok := point["location"].(float64)
+		locRaw, ok := point["location"]
 		if !ok {
 			problems = append(problems, Problem{Where: where, Detail: fmt.Sprintf("第 %d 个控制点缺少 location", i)})
 			continue
 		}
+		var location float64
+		if err := json.Unmarshal(locRaw, &location); err != nil {
+			problems = append(problems, Problem{Where: where, Detail: fmt.Sprintf("第 %d 个控制点缺少 location", i)})
+			continue
+		}
 		out := SplinePoint{Location: location}
-		derivative, ok := point["derivative"].(float64)
+		derivRaw, ok := point["derivative"]
 		if !ok {
 			problems = append(problems, Problem{Where: where, Detail: fmt.Sprintf("第 %d 个控制点缺少 derivative（本包未实现缺省导数补全）", i)})
 			continue
 		}
+		var derivative float64
+		if err := json.Unmarshal(derivRaw, &derivative); err != nil {
+			problems = append(problems, Problem{Where: where, Detail: fmt.Sprintf("第 %d 个控制点缺少 derivative（本包未实现缺省导数补全）", i)})
+			continue
+		}
 		out.Derivative = derivative
-		switch typed := point["value"].(type) {
-		case float64:
-			out.Value = typed
-		case map[string]any:
-			sub, subProblems := parseSplineMemo(data, where, typed, memo)
-			problems = append(problems, subProblems...)
-			out.Sub = sub
-		default:
+		valRaw := trimLeftJSON(point["value"])
+		if len(valRaw) == 0 {
 			problems = append(problems, Problem{Where: where, Detail: fmt.Sprintf("第 %d 个控制点 value 非法", i)})
 			continue
 		}
+		if valRaw[0] == '{' {
+			sub, subProblems := parseSplineMemo(data, where, valRaw, memo)
+			problems = append(problems, subProblems...)
+			out.Sub = sub
+		} else {
+			var typed float64
+			if err := json.Unmarshal(valRaw, &typed); err != nil {
+				problems = append(problems, Problem{Where: where, Detail: fmt.Sprintf("第 %d 个控制点 value 非法", i)})
+				continue
+			}
+			out.Value = typed
+		}
 		spline.Points = append(spline.Points, out)
 	}
-	sort.SliceStable(spline.Points, func(i, j int) bool {
-		return spline.Points[i].Location < spline.Points[j].Location
+	slices.SortStableFunc(spline.Points, func(a, b SplinePoint) int {
+		if a.Location < b.Location {
+			return -1
+		}
+		if a.Location > b.Location {
+			return 1
+		}
+		return 0
 	})
 	return spline, problems
 }

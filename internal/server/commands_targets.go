@@ -122,7 +122,11 @@ func (s *Server) resolveCommandTargetsFrom(sourceSession *session, source comman
 		}
 		options := rest[1 : len(rest)-1]
 		if strings.TrimSpace(options) != "" {
-			for _, option := range splitTopLevel(options, ',') {
+			optionList := splitTopLevel(options, ',')
+			if len(optionList) > 64 {
+				return nil, fmt.Errorf("目标选择器选项过多")
+			}
+			for _, option := range optionList {
 				option = strings.TrimSpace(option)
 				key, value, ok := strings.Cut(option, "=")
 				if !ok {
@@ -204,29 +208,40 @@ func (s *Server) resolveCommandTargetsFrom(sourceSession *session, source comman
 	}
 
 	candidates := s.playerSnapshot()
-	joined := make([]*session, 0, len(candidates))
-	for _, candidate := range candidates {
-		if candidate != nil && candidate.isJoined() && !candidate.isDead() {
-			joined = append(joined, candidate)
-		}
-	}
-	filtered := joined[:0]
+	sx, sy, sz := source.x, source.y, source.z
+	needDim := kind == 'p' || kind == 'r' || !math.IsInf(maxDist, 1) || minDist > 0
 	minDistSq := minDist * minDist
 	maxDistSq := maxDist * maxDist
-	for _, candidate := range joined {
+	if sortMode == "" {
+		switch kind {
+		case 'p':
+			sortMode = "nearest"
+		case 'r':
+			sortMode = "random"
+		}
+	}
+	wantDistSort := sortMode == "nearest" || sortMode == "furthest"
+	type distCandidate struct {
+		player *session
+		distSq float64
+	}
+	var (
+		joined     []*session
+		distJoined []distCandidate
+	)
+	if wantDistSort {
+		distJoined = make([]distCandidate, 0, len(candidates))
+	} else {
+		joined = make([]*session, 0, len(candidates))
+	}
+	for _, candidate := range candidates {
+		if candidate == nil || !candidate.isJoined() || candidate.isDead() {
+			continue
+		}
 		if nameOnly != "" && !commandNameMatches(candidate.name, nameOnly) {
 			continue
 		}
-		if tagOnly != "" && !commandTagMatches(s.entityTagsOf(candidate.uuid), tagOnly) {
-			continue
-		}
-		if teamOnly != "" && !commandTeamMatches(s.commandEntityTeam(candidate.name), teamOnly) {
-			continue
-		}
-		if scoresEnabled && !s.commandScoresMatchParsed(candidate.name, scoresFilter) {
-			continue
-		}
-		if nbtEnabled && !commandNBTMatches(s.commandEntityData(snapshotPlayerEntity(candidate)), nbtFilter) {
+		if needDim && candidate.dimensionID() != source.dim {
 			continue
 		}
 		if gameModeSet && !commandGameModeMatches(candidate.gameModeID(), gameModeValue, gameModeNeg) {
@@ -238,67 +253,58 @@ func (s *Server) resolveCommandTargetsFrom(sourceSession *session, source comman
 				continue
 			}
 		}
-		sx, sy, sz := source.x, source.y, source.z
+		if tagOnly != "" && !commandTagMatches(s.entityTagsOf(candidate.uuid), tagOnly) {
+			continue
+		}
+		if teamOnly != "" && !commandTeamMatches(s.commandEntityTeam(candidate.name), teamOnly) {
+			continue
+		}
 		cx, cy, cz, _, _ := candidate.playerPosition()
 		if !spatial.contains(cx, cy, cz) {
 			continue
 		}
 		dx, dy, dz := cx-sx, cy-sy, cz-sz
 		distanceSq := dx*dx + dy*dy + dz*dz
-		if kind == 'p' || kind == 'r' || !math.IsInf(maxDist, 1) || minDist > 0 {
-			if candidate.dimensionID() != source.dim {
-				continue
-			}
-		}
 		if distanceSq < minDistSq || distanceSq > maxDistSq {
 			continue
 		}
-		filtered = append(filtered, candidate)
-	}
-	joined = filtered
-
-	nearest := func(a, b *session) bool {
-		ax, ay, az, _, _ := a.playerPosition()
-		bx, by, bz, _, _ := b.playerPosition()
-		adx, ady, adz := ax-source.x, ay-source.y, az-source.z
-		bdx, bdy, bdz := bx-source.x, by-source.y, bz-source.z
-		return adx*adx+ady*ady+adz*adz < bdx*bdx+bdy*bdy+bdz*bdz
-	}
-	if sortMode == "" {
-		switch kind {
-		case 'p':
-			sortMode = "nearest"
-		case 'r':
-			sortMode = "random"
+		if scoresEnabled && !s.commandScoresMatchParsed(candidate.name, scoresFilter) {
+			continue
+		}
+		if nbtEnabled && !commandNBTMatches(s.commandEntityData(snapshotPlayerEntity(candidate)), nbtFilter) {
+			continue
+		}
+		if wantDistSort {
+			distJoined = append(distJoined, distCandidate{player: candidate, distSq: distanceSq})
+		} else {
+			joined = append(joined, candidate)
 		}
 	}
-	sort.SliceStable(joined, func(i, j int) bool {
-		switch sortMode {
-		case "nearest":
-			return nearest(joined[i], joined[j])
-		case "furthest":
-			return nearest(joined[j], joined[i])
-		case "random":
-			return false
-		default:
-			return strings.ToLower(joined[i].name) < strings.ToLower(joined[j].name)
-		}
-	})
 
-	switch kind {
-	case 's':
-		found := false
-		for _, candidate := range joined {
-			if candidate == sourceSession {
-				joined = []*session{candidate}
-				found = true
-				break
+	if kind == 's' {
+		var matched *session
+		if wantDistSort {
+			for _, dc := range distJoined {
+				if dc.player == sourceSession {
+					matched = dc.player
+					break
+				}
+			}
+		} else {
+			for _, candidate := range joined {
+				if candidate == sourceSession {
+					matched = candidate
+					break
+				}
 			}
 		}
-		if !found {
+		if matched == nil {
 			return nil, fmt.Errorf("命令执行者不在目标集合中")
 		}
-		limit = 1
+		return []*session{matched}, nil
+	}
+
+	switch kind {
 	case 'p':
 		if limit < 0 {
 			limit = 1
@@ -311,16 +317,107 @@ func (s *Server) resolveCommandTargetsFrom(sourceSession *session, source comman
 	default:
 		return nil, fmt.Errorf("未知目标选择器：@%c", kind)
 	}
-	if sortMode == "random" && len(joined) > 1 {
-		rand.Shuffle(len(joined), func(i, j int) { joined[i], joined[j] = joined[j], joined[i] })
+
+	if wantDistSort {
+		if len(distJoined) == 0 {
+			return nil, fmt.Errorf("没有匹配的目标")
+		}
+		if limit == 1 && len(distJoined) > 1 {
+			best := distJoined[0]
+			if sortMode == "nearest" {
+				for _, dc := range distJoined[1:] {
+					if dc.distSq < best.distSq {
+						best = dc
+					}
+				}
+			} else {
+				for _, dc := range distJoined[1:] {
+					if dc.distSq > best.distSq {
+						best = dc
+					}
+				}
+			}
+			return []*session{best.player}, nil
+		}
+		if len(distJoined) > 1 {
+			if sortMode == "nearest" {
+				sort.SliceStable(distJoined, func(i, j int) bool {
+					return distJoined[i].distSq < distJoined[j].distSq
+				})
+			} else {
+				sort.SliceStable(distJoined, func(i, j int) bool {
+					return distJoined[i].distSq > distJoined[j].distSq
+				})
+			}
+		}
+		outLen := len(distJoined)
+		if limit >= 0 && outLen > limit {
+			outLen = limit
+		}
+		joined = make([]*session, outLen)
+		for i := 0; i < outLen; i++ {
+			joined[i] = distJoined[i].player
+		}
+		return joined, nil
+	}
+
+	if len(joined) == 0 {
+		return nil, fmt.Errorf("没有匹配的目标")
+	}
+	if sortMode == "random" {
+		if len(joined) > 1 {
+			rand.Shuffle(len(joined), func(i, j int) { joined[i], joined[j] = joined[j], joined[i] })
+		}
+	} else if len(joined) > 1 {
+		sort.SliceStable(joined, func(i, j int) bool {
+			return compareNamesCaseInsensitive(joined[i].name, joined[j].name) < 0
+		})
 	}
 	if limit >= 0 && len(joined) > limit {
 		joined = joined[:limit]
 	}
-	if len(joined) == 0 {
-		return nil, fmt.Errorf("没有匹配的目标")
-	}
 	return joined, nil
+}
+
+// compareNamesCaseInsensitive compares two player names case-insensitively.
+// Fast zero-alloc path for pure ASCII names; falls back to strings.ToLower for non-ASCII.
+func compareNamesCaseInsensitive(a, b string) int {
+	n := len(a)
+	if len(b) < n {
+		n = len(b)
+	}
+	for i := 0; i < n; i++ {
+		ca, cb := a[i], b[i]
+		if ca >= 0x80 || cb >= 0x80 {
+			la, lb := strings.ToLower(a), strings.ToLower(b)
+			if la < lb {
+				return -1
+			}
+			if la > lb {
+				return 1
+			}
+			return 0
+		}
+		if ca >= 'A' && ca <= 'Z' {
+			ca += 'a' - 'A'
+		}
+		if cb >= 'A' && cb <= 'Z' {
+			cb += 'a' - 'A'
+		}
+		if ca != cb {
+			if ca < cb {
+				return -1
+			}
+			return 1
+		}
+	}
+	if len(a) < len(b) {
+		return -1
+	}
+	if len(a) > len(b) {
+		return 1
+	}
+	return 0
 }
 
 // parseSelectorDistance 解析 distance=..N、N..M、N.. 或 N。
@@ -347,15 +444,14 @@ func parseSelectorDistance(text string) (float64, float64, error) {
 		}
 		return 0, upper, nil
 	}
-	if strings.Contains(text, "..") {
-		parts := strings.SplitN(text, "..", 2)
-		lower, err := parse(parts[0])
+	if idx := strings.Index(text, ".."); idx >= 0 {
+		lower, err := parse(text[:idx])
 		if err != nil {
 			return 0, 0, err
 		}
 		upper := math.Inf(1)
-		if parts[1] != "" {
-			upper, err = parse(parts[1])
+		if rest := text[idx+2:]; rest != "" {
+			upper, err = parse(rest)
 			if err != nil {
 				return 0, 0, err
 			}
@@ -453,7 +549,11 @@ func parseSelectorCoordinate(value string, base float64) (float64, error) {
 		if err != nil || !finiteFloat(number) {
 			return 0, err
 		}
-		return base + number, nil
+		result := base + number
+		if !finiteFloat(result) {
+			return 0, fmt.Errorf("坐标超出范围：%s", value)
+		}
+		return result, nil
 	}
 	number, err := strconv.ParseFloat(value, 64)
 	if err != nil || !finiteFloat(number) {

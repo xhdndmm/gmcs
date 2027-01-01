@@ -76,6 +76,8 @@ const (
 	xpOrbMinVelocity = 1e-6
 	// xpOrbMaxCount 是单个经验球合并时的最大可拾取次数上限，防止 int32 溢出。
 	xpOrbMaxCount int32 = 32767
+	// maxGlobalXPOrbs 是全局经验球实体数量上限，防止异常大量 XP 生成导致 OOM。
+	maxGlobalXPOrbs = 4096
 )
 
 // xpOrb 是一个经验球。字段由 Server.entityMu 保护。
@@ -144,7 +146,7 @@ func xpOrbSplitValue(amount int32) int32 {
 // spawnXPOrbs 在指定位置生成经验球（原版 ExperienceOrb.award）：把 amount
 // 按拆分表分成多个经验球；每个经验球先尝试并入附近同值的已存在经验球。
 func (s *Server) spawnXPOrbs(dim world.Dimension, x, y, z float64, amount int32) {
-	if !s.xpOrbsEnabled || amount <= 0 {
+	if !s.xpOrbsEnabled || amount <= 0 || !isFiniteFloat64(x) || !isFiniteFloat64(y) || !isFiniteFloat64(z) {
 		return
 	}
 	for amount > 0 {
@@ -153,7 +155,9 @@ func (s *Server) spawnXPOrbs(dim world.Dimension, x, y, z float64, amount int32)
 		if s.mergeXPOrbIntoExisting(dim, x, y, z, value) {
 			continue
 		}
-		s.spawnXPOrb(dim, x, y, z, value)
+		if s.spawnXPOrb(dim, x, y, z, value) == nil {
+			break
+		}
 	}
 }
 
@@ -161,11 +165,17 @@ func (s *Server) spawnXPOrbs(dim world.Dimension, x, y, z float64, amount int32)
 // （实体 ID % 40 与随机组相同、值相同、1 格内）：并入时计数 +1、年龄归零。
 // 返回是否已并入。
 func (s *Server) mergeXPOrbIntoExisting(dim world.Dimension, x, y, z float64, value int32) bool {
+	if value <= 0 || !isFiniteFloat64(x) || !isFiniteFloat64(y) || !isFiniteFloat64(z) {
+		return false
+	}
 	group := int32(s.nextRandom() % xpOrbGroupsPerArea)
 	s.entityMu.Lock()
 	defer s.entityMu.Unlock()
 	for _, orb := range s.xpOrbs {
-		if orb.Dim != dim || orb.Value != value || orb.ID%xpOrbGroupsPerArea != group {
+		if orb == nil || orb.Dim != dim || orb.Value != value || orb.ID%xpOrbGroupsPerArea != group {
+			continue
+		}
+		if orb.Count <= 0 || orb.Count >= xpOrbMaxCount {
 			continue
 		}
 		if math.Abs(orb.X-x) > xpOrbSpawnMergeRange || math.Abs(orb.Y-y) > xpOrbSpawnMergeRange ||
@@ -181,6 +191,9 @@ func (s *Server) mergeXPOrbIntoExisting(dim world.Dimension, x, y, z float64, va
 
 // spawnXPOrb 生成一个经验球实体并广播生成包与数据值。
 func (s *Server) spawnXPOrb(dim world.Dimension, x, y, z float64, value int32) *xpOrb {
+	if value <= 0 || !isFiniteFloat64(x) || !isFiniteFloat64(y) || !isFiniteFloat64(z) {
+		return nil
+	}
 	// 初始速度沿用原版构造：x/z 为 (random×0.2 - 0.1)×2、y 为 random×0.4。
 	vx := (randUnit(s)*0.2 - 0.1) * 2
 	vy := randUnit(s) * 0.2 * 2
@@ -201,6 +214,13 @@ func (s *Server) spawnXPOrb(dim world.Dimension, x, y, z float64, value int32) *
 	add := protocol.EncodeAddEntity(orb.ID, orb.UUID, s.xpOrbTypeID, x, y, z, vx, vy, vz, 0, 0)
 	meta := protocol.EncodeEntityMetadataVarInt(orb.ID, protocol.EntityMetadataXPValueIndex, value)
 	s.entityMu.Lock()
+	if len(s.xpOrbs) >= maxGlobalXPOrbs {
+		s.entityMu.Unlock()
+		return nil
+	}
+	if s.xpOrbs == nil {
+		s.xpOrbs = make(map[int32]*xpOrb)
+	}
 	s.xpOrbs[orb.ID] = orb
 	targets := s.markTrackedNearbyLocked(dim, x, z, nil, orb.ID)
 	s.entityMu.Unlock()
@@ -260,16 +280,21 @@ func (s *Server) tickXPOrbs(players []*session) {
 	removals := scratch.orbRemovals[:0]
 	pickups := scratch.orbPickups[:0]
 	insides := scratch.orbInsides[:0]
-	defer func() {
-		scratch.orbMoves = moves
-		scratch.orbRemovals = removals
-		scratch.orbPickups = pickups
-		scratch.orbInsides = insides
-	}()
 	mergeIndexBuilt := false
 
 	s.entityMu.Lock()
+	if len(s.xpOrbs) == 0 {
+		s.entityMu.Unlock()
+		return
+	}
 	for id, orb := range s.xpOrbs {
+		if orb == nil ||
+			!isFiniteFloat64(orb.X) || !isFiniteFloat64(orb.Y) || !isFiniteFloat64(orb.Z) ||
+			!isFiniteFloat64(orb.VelX) || !isFiniteFloat64(orb.VelY) || !isFiniteFloat64(orb.VelZ) {
+			delete(s.xpOrbs, id)
+			removals = append(removals, id)
+			continue
+		}
 		orb.AgeTicks++
 		if orb.AgeTicks >= xpOrbLifetime {
 			delete(s.xpOrbs, id)
@@ -280,7 +305,7 @@ func (s *Server) tickXPOrbs(players []*session) {
 			orb.PickupCooldown--
 		}
 		w := s.worldFor(orb.Dim)
-		if !w.ChunkLoaded(int(math.Floor(orb.X)), int(math.Floor(orb.Z))) {
+		if w == nil || !w.ChunkLoaded(int(math.Floor(orb.X)), int(math.Floor(orb.Z))) {
 			continue // 区块未加载时冻结
 		}
 		if orb.AgeTicks%xpOrbMergeInterval == 1 {
@@ -309,9 +334,11 @@ func (s *Server) tickXPOrbs(players []*session) {
 			orb.VelZ = (vz1 - vz2) * 0.2
 		}
 
-		// 追踪最近的玩家，然后按追踪方向加速。
-		s.updateXPOrbFollow(orb, players)
-		applyXPOrbFollowVelocity(orb, players)
+		// 追踪最近的玩家，然后按追踪方向加速（复用目标与坐标，避免重复扫描与读锁）。
+		target, tx, ty, tz := s.updateXPOrbFollowTarget(orb, players)
+		if target != nil {
+			applyXPOrbFollowVelocityAt(orb, tx, ty, tz)
+		}
 
 		// 逐轴移动（Y → X → Z）。
 		deltaYBefore := orb.VelY
@@ -384,7 +411,9 @@ func (s *Server) tickXPOrbs(players []*session) {
 				if orb.Dim != dim || orb.PickupCooldown > 0 {
 					continue
 				}
-				if !boxesOverlap(box, xpOrbBoxAt(orb.X, orb.Y, orb.Z)) {
+				if orb.X+xpOrbHalfWidth <= box.MinX || orb.X-xpOrbHalfWidth >= box.MaxX ||
+					orb.Y+xpOrbHeight <= box.MinY || orb.Y >= box.MaxY ||
+					orb.Z+xpOrbHalfWidth <= box.MinZ || orb.Z-xpOrbHalfWidth >= box.MaxZ {
 					continue
 				}
 				orb.Count--
@@ -419,10 +448,17 @@ func (s *Server) tickXPOrbs(players []*session) {
 	// 拾取结算：发放经验并同步经验条（同一玩家的多次拾取先合并）。
 	gains := scratch.orbGains[:0]
 	for _, pickup := range pickups {
+		if pickup.value <= 0 {
+			continue
+		}
 		merged := false
 		for i := range gains {
 			if gains[i].player == pickup.player {
-				gains[i].amount += pickup.value
+				if pickup.value > math.MaxInt32-gains[i].amount {
+					gains[i].amount = math.MaxInt32
+				} else {
+					gains[i].amount += pickup.value
+				}
 				merged = true
 				break
 			}
@@ -441,6 +477,10 @@ func (s *Server) tickXPOrbs(players []*session) {
 		bar, level, total := gain.player.addExperience(amount)
 		gain.player.tryWrite(protocol.EncodeSetExperience(bar, level, total))
 	}
+	scratch.orbMoves = moves
+	scratch.orbRemovals = removals
+	scratch.orbPickups = pickups
+	scratch.orbInsides = insides
 	scratch.orbGains = gains
 }
 
@@ -507,21 +547,29 @@ func (s *Server) rebuildXPOrbMergeIndex() {
 // updateXPOrbFollow 更新经验球追踪的玩家：目标失效（死亡/跨维度/离开 64
 // 平方格）时重新选择 8 格内最近的生存玩家（旁观者除外）。
 func (s *Server) updateXPOrbFollow(orb *xpOrb, players []*session) {
+	s.updateXPOrbFollowTarget(orb, players)
+}
+
+func (s *Server) updateXPOrbFollowTarget(orb *xpOrb, players []*session) (*session, float64, float64, float64) {
 	if orb.FollowPlayerID != 0 {
 		target := findSessionByEntityID(players, orb.FollowPlayerID)
-		if target != nil && target.dimensionID() == orb.Dim && !target.isDead() {
+		if target != nil && target.isJoined() && target.dimensionID() == orb.Dim && !target.isDead() &&
+			target.gameModeID() != uint8(config.GameModeSpectator) {
 			x, y, z, _, _ := target.playerPosition()
 			dx, dy, dz := x-orb.X, y-orb.Y, z-orb.Z
-			if dx*dx+dy*dy+dz*dz <= xpOrbFollowBreakSqr {
-				return
+			sqr := dx*dx + dy*dy + dz*dz
+			if isFiniteFloat64(sqr) && sqr <= xpOrbFollowBreakSqr {
+				return target, x, y, z
 			}
 		}
 		orb.FollowPlayerID = 0
 	}
+	var best *session
+	var bestX, bestY, bestZ float64
 	bestID := int32(0)
 	bestSqr := xpOrbFollowRange * xpOrbFollowRange
 	for _, player := range players {
-		if !player.isJoined() || player.isDead() || player.dimensionID() != orb.Dim {
+		if player == nil || !player.isJoined() || player.isDead() || player.dimensionID() != orb.Dim {
 			continue
 		}
 		if player.gameModeID() == uint8(config.GameModeSpectator) {
@@ -530,12 +578,15 @@ func (s *Server) updateXPOrbFollow(orb *xpOrb, players []*session) {
 		x, y, z, _, _ := player.playerPosition()
 		dx, dy, dz := x-orb.X, y-orb.Y, z-orb.Z
 		sqr := dx*dx + dy*dy + dz*dz
-		if sqr < bestSqr {
+		if isFiniteFloat64(sqr) && sqr < bestSqr {
 			bestSqr = sqr
 			bestID = player.entityID
+			best = player
+			bestX, bestY, bestZ = x, y, z
 		}
 	}
 	orb.FollowPlayerID = bestID
+	return best, bestX, bestY, bestZ
 }
 
 // applyXPOrbFollowVelocity 让经验球向追踪目标加速（原版逻辑：
@@ -549,15 +600,22 @@ func applyXPOrbFollowVelocity(orb *xpOrb, players []*session) {
 		return
 	}
 	x, y, z, _, _ := target.playerPosition()
+	applyXPOrbFollowVelocityAt(orb, x, y, z)
+}
+
+func applyXPOrbFollowVelocityAt(orb *xpOrb, x, y, z float64) {
 	tx := x - orb.X
 	ty := y + 0.9 - orb.Y // 原版目标高度为玩家位置 + 身高/2
 	tz := z - orb.Z
 	dist := math.Sqrt(tx*tx + ty*ty + tz*tz)
-	if dist < 1e-4 {
+	if !isFiniteFloat64(dist) || dist < 1e-4 {
 		return
 	}
 	scale := 1 - math.Sqrt(dist)/xpOrbFollowRange
 	factor := scale * scale * 0.1
+	if !isFiniteFloat64(factor) {
+		return
+	}
 	orb.VelX += tx / dist * factor
 	orb.VelY += ty / dist * factor
 	orb.VelZ += tz / dist * factor

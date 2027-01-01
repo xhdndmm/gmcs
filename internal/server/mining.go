@@ -289,7 +289,11 @@ func (s *Server) awardMiningToolUseStat(player *session, held item.Stack) {
 // sendBlockCorrection 向玩家回发某位置的当前方块状态（原版破坏被拒绝时
 // 发送 ClientboundBlockUpdatePacket 纠正客户端预测）。
 func (s *session) sendBlockCorrection(x, y, z int) {
-	state := s.playerWorld().BlockAt(x, y, z)
+	w := s.playerWorld()
+	if w == nil {
+		return
+	}
+	state := w.BlockAtNoLoad(x, y, z)
 	s.tryWrite(protocol.EncodeBlockUpdate(x, y, z, int32(state)))
 }
 
@@ -556,6 +560,9 @@ func (s *session) applyDeferredMiningEffects() {
 // handleBlockBreakAction 处理方块破坏动作（原版
 // ServerPlayerGameMode.handleBlockBreakAction 的外层：距离与高度校验）。
 func (s *Server) handleBlockBreakAction(player *session, action protocol.PlayerAction) {
+	if player == nil || !player.isJoined() || player.isDead() {
+		return
+	}
 	if !player.withinBlockReach(action.X, action.Y, action.Z) {
 		return // "too far"：与原版一致，不发送纠正
 	}
@@ -577,6 +584,9 @@ func (s *Server) handleBlockBreakAction(player *session, action protocol.PlayerA
 func (s *Server) startDestroyBlock(player *session, action protocol.PlayerAction) {
 	dim := player.dimensionID()
 	w := s.worldFor(dim)
+	if w == nil {
+		return
+	}
 	state := w.BlockAtNoLoad(action.X, action.Y, action.Z)
 	held := player.inventory.Get(player.selectedHotbarSlot()) // 读循环：可直接访问物品栏
 	if player.gameModeID() == uint8(config.GameModeSpectator) ||
@@ -628,6 +638,11 @@ func (s *Server) stopDestroyBlock(player *session, action protocol.PlayerAction)
 	}
 	dim := player.dimensionID()
 	w := s.worldFor(dim)
+	if player.gameModeID() == uint8(config.GameModeSpectator) || w == nil {
+		player.clearMiningTrack()
+		s.broadcastBlockDestruction(dim, player.entityID, action.X, action.Y, action.Z, -1)
+		return
+	}
 	state := w.BlockAtNoLoad(action.X, action.Y, action.Z)
 	if state != world.AirBlock {
 		held := player.inventory.Get(player.selectedHotbarSlot())

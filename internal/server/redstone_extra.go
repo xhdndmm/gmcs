@@ -155,7 +155,7 @@ func orientPlacementState(state uint16, yaw, pitch float32) uint16 {
 // repeaterLocked 报告中继器是否被侧向的二极管锁定（原版 isLocked：
 // 左右两侧的二极管 direct signal > 0）。
 func (s *Server) repeaterLocked(w *world.World, pos [3]int, facing string) bool {
-	for _, dir := range []string{clockwiseDir(facing), counterClockwiseDir(facing)} {
+	for _, dir := range [2]string{clockwiseDir(facing), counterClockwiseDir(facing)} {
 		side := offsetDir(pos, dir)
 		if s.controlInputSignal(w, side, dir, true) > 0 {
 			return true
@@ -351,6 +351,9 @@ func daylightDetectorStateWithPower(inverted bool, power int) (uint16, bool) {
 // getBrightness(LightLayer.SKY, pos)）线性衰减。天空光为 0（被方块完全遮挡）
 // 时输出 0；晴天露天位置保持原曲线。反相状态由调用方取 15-power。
 func (s *Server) daylightDetectorPower(w *world.World, pos [3]int) int {
+	if w == nil {
+		return 0
+	}
 	skyLight := int(w.LightAt(pos[0], pos[1], pos[2], true))
 	if skyLight <= 0 {
 		return 0
@@ -412,10 +415,18 @@ func (s *Server) comparatorInputSignal(w *world.World, pos [3]int, state uint16)
 	if !ok {
 		return 0
 	}
-	facing := props["facing"]
-	signal := s.diodeInputPower(w, pos, facing)
+	return s.comparatorInputSignalFacing(w, pos, props["facing"])
+}
+
+func (s *Server) comparatorInputSignalFacing(w *world.World, pos [3]int, facing string) int {
 	back := offsetDir(pos, facing)
 	backState := s.blockIfLoaded(w, back)
+	signal := s.emittedSignal(w, back, facing)
+	if isWireState(backState) {
+		if power := wirePowerOf(backState); power > signal {
+			signal = power
+		}
+	}
 	if isSculkSensorKind(sculkBlockKindOf(backState)) {
 		return s.sculkSensorAnalogSignal(w.Dimension(), back)
 	}
@@ -427,16 +438,15 @@ func (s *Server) comparatorInputSignal(w *world.World, pos [3]int, state uint16)
 			signal = frame
 		}
 	}
-	if s.hasAnalogOutputSignal(backState) {
-		signal = s.containerAnalogSignal(w, back)
-		return signal
+	if backName, ok := s.hasAnalogOutputSignalName(backState); ok {
+		return s.containerAnalogSignalWithState(w, back, backState, backName)
 	}
 	if signal < 15 && s.conductorState(backState) {
 		further := offsetDir(back, facing)
 		furtherState := s.blockIfLoaded(w, further)
 		// facing 侧展示框信号已在上面读取；后一格导体后方继续检查容器/炼药锅。
-		if s.hasAnalogOutputSignal(furtherState) {
-			signal = s.containerAnalogSignal(w, further)
+		if furtherName, ok := s.hasAnalogOutputSignalName(furtherState); ok {
+			signal = s.containerAnalogSignalWithState(w, further, furtherState, furtherName)
 		}
 		if cauldronSignal, ok := cauldronAnalogSignal(furtherState); ok {
 			signal = cauldronSignal
@@ -504,7 +514,7 @@ func beehiveAnalogSignal(state uint16) (int, bool) {
 // （原版 getAlternateSignal，非仅二极管）。
 func (s *Server) comparatorSideSignal(w *world.World, pos [3]int, facing string) int {
 	best := 0
-	for _, dir := range []string{clockwiseDir(facing), counterClockwiseDir(facing)} {
+	for _, dir := range [2]string{clockwiseDir(facing), counterClockwiseDir(facing)} {
 		side := offsetDir(pos, dir)
 		if signal := s.controlInputSignal(w, side, dir, false); signal > best {
 			best = signal
@@ -519,11 +529,12 @@ func (s *Server) comparatorOutputSignal(w *world.World, pos [3]int, state uint16
 	if !ok {
 		return 0
 	}
-	input := s.comparatorInputSignal(w, pos, state)
+	facing := props["facing"]
+	input := s.comparatorInputSignalFacing(w, pos, facing)
 	if input == 0 {
 		return 0
 	}
-	side := s.comparatorSideSignal(w, pos, props["facing"])
+	side := s.comparatorSideSignal(w, pos, facing)
 	if side > input {
 		return 0
 	}
@@ -540,11 +551,12 @@ func (s *Server) comparatorShouldTurnOn(w *world.World, pos [3]int, state uint16
 	if !ok {
 		return false
 	}
-	input := s.comparatorInputSignal(w, pos, state)
+	facing := props["facing"]
+	input := s.comparatorInputSignalFacing(w, pos, facing)
 	if input == 0 {
 		return false
 	}
-	side := s.comparatorSideSignal(w, pos, props["facing"])
+	side := s.comparatorSideSignal(w, pos, facing)
 	if input > side {
 		return true
 	}
@@ -594,34 +606,24 @@ func (s *Server) refreshComparatorOutput(w *world.World, pos [3]int) {
 // （对应原版 hasAnalogOutputSignal：容器、讲台、蛋糕、堆肥桶等；
 // 末影箱等无模拟输出）。
 func (s *Server) hasAnalogOutputSignal(state uint16) bool {
+	_, ok := s.hasAnalogOutputSignalName(state)
+	return ok
+}
+
+func (s *Server) hasAnalogOutputSignalName(state uint16) (string, bool) {
 	name, ok := s.blockNameOf(state)
 	if !ok {
-		return false
+		return "", false
 	}
-	if name == "minecraft:lectern" || name == chiseledBookshelfName {
-		return true
+	switch name {
+	case "minecraft:lectern", chiseledBookshelfName, beehiveBlockName, beeNestBlockName,
+		jukeboxBlockName, composterBlockName, cakeBlockName:
+		return name, true
 	}
-	if name == beehiveBlockName || name == beeNestBlockName {
-		// 蜂箱/蜂巢的模拟输出来自 honey_level 方块状态，而非容器填充度
-		// （原版 BeehiveBlock.hasAnalogOutputSignal / getAnalogOutputSignal）。
-		return true
+	if _, ok := s.containerDefs[name]; ok {
+		return name, true
 	}
-	if name == jukeboxBlockName {
-		// 唱片机向比较器提供模拟输出（原版 JukeboxBlock.getAnalogOutputSignal）。
-		return true
-	}
-	if name == composterBlockName {
-		// 原版 ComposterBlock.hasAnalogOutputSignal 恒为 true，
-		// getAnalogOutputSignal 直接返回 level 属性（0–8）。
-		return true
-	}
-	if name == cakeBlockName {
-		// 原版 CakeBlock.hasAnalogOutputSignal 为 true，输出 (7 − bites) × 2；
-		// 因此蛋糕隔着导体方块也能被比较器读取。
-		return true
-	}
-	_, ok = s.containerDefs[name]
-	return ok
+	return "", false
 }
 
 // containerAnalogSignal 返回容器/模拟输出方块的比较器输出强度（原版
@@ -629,10 +631,30 @@ func (s *Server) hasAnalogOutputSignal(state uint16) bool {
 // 信号 = floor(fill×14) + (非空 ? 1 : 0)）。例外：雕纹书架读最后交互槽位
 // + 1（bookshelfAnalogSignal）；堆肥桶读 level（0–8）；蛋糕读 (7−bites)×2。
 func (s *Server) containerAnalogSignal(w *world.World, pos [3]int) int {
-	name, ok := s.blockNameOf(s.blockIfLoaded(w, pos))
+	if w == nil {
+		return 0
+	}
+	state := s.blockIfLoaded(w, pos)
+	name, ok := s.blockNameOf(state)
 	if !ok {
 		return 0
 	}
+	return s.containerAnalogSignalWithState(w, pos, state, name)
+}
+
+func accumulateAnalogFill(stack item.Stack, fill *float64, nonEmpty *int) {
+	if stack.IsEmpty() || stack.Count <= 0 {
+		return
+	}
+	maxStack := stack.MaxStack()
+	if maxStack <= 0 {
+		maxStack = 64
+	}
+	*fill += float64(stack.Count) / float64(maxStack)
+	*nonEmpty++
+}
+
+func (s *Server) containerAnalogSignalWithState(w *world.World, pos [3]int, state uint16, name string) int {
 	if name == "minecraft:lectern" {
 		if signal, ok := s.lecternAnalogSignal(w, pos); ok {
 			return signal
@@ -645,7 +667,7 @@ func (s *Server) containerAnalogSignal(w *world.World, pos [3]int) int {
 		return s.jukeboxAnalogSignal(w, pos)
 	}
 	if name == beehiveBlockName || name == beeNestBlockName {
-		if signal, ok := beehiveAnalogSignal(s.blockIfLoaded(w, pos)); ok {
+		if signal, ok := beehiveAnalogSignal(state); ok {
 			return signal
 		}
 		return 0
@@ -656,7 +678,7 @@ func (s *Server) containerAnalogSignal(w *world.World, pos [3]int) int {
 	if name == composterBlockName {
 		// 堆肥桶不按填充度计算：原版 ComposterBlock.getAnalogOutputSignal
 		// 直接返回 level 属性（0–8，8 表示已可采集）。
-		if level := composterLevelOf(s.blockIfLoaded(w, pos)); level >= 0 {
+		if level := composterLevelOf(state); level >= 0 {
 			return level
 		}
 		return 0
@@ -664,14 +686,15 @@ func (s *Server) containerAnalogSignal(w *world.World, pos [3]int) int {
 	if name == cakeBlockName {
 		// 蛋糕不在容器表中：原版 CakeBlock.getAnalogOutputSignal
 		// 返回 (7 − bites) × 2（完整蛋糕 14，只剩一片 2）。
-		return cakeAnalogSignal(s.blockIfLoaded(w, pos))
+		return cakeAnalogSignal(state)
 	}
 	def := s.containerDefs[name]
-	if def == nil {
+	if def == nil || def.Slots <= 0 {
 		return 0
 	}
-	slots := make([]item.Stack, def.Slots)
 
+	fill := 0.0
+	nonEmpty := 0
 	key := containerKey{dim: w.Dimension(), x: pos[0], y: pos[1], z: pos[2]}
 	s.containerMu.Lock()
 	opened := s.containers[key]
@@ -680,20 +703,20 @@ func (s *Server) containerAnalogSignal(w *world.World, pos [3]int) int {
 	case opened != nil && opened.furnace != nil:
 		opened.furnace.mu.Lock()
 		for i := 0; i < def.Slots && i < len(opened.furnace.slots); i++ {
-			slots[i] = opened.furnace.slots[i]
+			accumulateAnalogFill(opened.furnace.slots[i], &fill, &nonEmpty)
 		}
 		opened.furnace.mu.Unlock()
 	case opened != nil && opened.hopper != nil:
 		// 漏斗槽位由 hopperState 权威持有（与传输 Tick 共用），在其锁内读取。
 		opened.hopper.mu.Lock()
 		for i := 0; i < def.Slots && i < len(opened.hopper.slots); i++ {
-			slots[i] = opened.hopper.slots[i]
+			accumulateAnalogFill(opened.hopper.slots[i], &fill, &nonEmpty)
 		}
 		opened.hopper.mu.Unlock()
 	case opened != nil:
 		opened.mu.Lock()
 		for i := 0; i < def.Slots && i < len(opened.slots); i++ {
-			slots[i] = opened.slots[i]
+			accumulateAnalogFill(opened.slots[i], &fill, &nonEmpty)
 		}
 		opened.mu.Unlock()
 	default:
@@ -702,23 +725,10 @@ func (s *Server) containerAnalogSignal(w *world.World, pos [3]int) int {
 			return 0
 		}
 		for i := 0; i < def.Slots && i < len(entity.Items); i++ {
-			slots[i] = stackFromContainer(entity.Items[i])
+			accumulateAnalogFill(stackFromContainer(entity.Items[i]), &fill, &nonEmpty)
 		}
 	}
 
-	fill := 0.0
-	nonEmpty := 0
-	for _, stack := range slots {
-		if stack.IsEmpty() || stack.Count <= 0 {
-			continue
-		}
-		maxStack := stack.MaxStack()
-		if maxStack <= 0 {
-			maxStack = 64
-		}
-		fill += float64(stack.Count) / float64(maxStack)
-		nonEmpty++
-	}
 	fill /= float64(def.Slots)
 	signal := int(fill * 14)
 	if nonEmpty > 0 {
@@ -741,6 +751,10 @@ func (s *Server) torchInputSignal(w *world.World, pos [3]int, state uint16) bool
 	if !ok {
 		return false
 	}
+	return s.torchInputSignalProps(w, pos, name, props)
+}
+
+func (s *Server) torchInputSignalProps(w *world.World, pos [3]int, name string, props map[string]string) bool {
 	if name == redstoneTorchName {
 		below := [3]int{pos[0], pos[1] - 1, pos[2]}
 		return s.emittedSignal(w, below, "down") > 0
@@ -754,12 +768,12 @@ func (s *Server) torchInputSignal(w *world.World, pos [3]int, state uint16) bool
 // checkTorchUpdate 在方块更新后重算火把：当前亮灭与应然状态不一致时安排
 // 2 tick 计划刻（原版 neighborChanged）。
 func (s *Server) checkTorchUpdate(w *world.World, dim world.Dimension, pos [3]int, state uint16) {
-	_, props, ok := registry.StateProps(state)
+	name, props, ok := registry.StateProps(state)
 	if !ok {
 		return
 	}
 	lit := props["lit"] == "true"
-	signal := s.torchInputSignal(w, pos, state)
+	signal := s.torchInputSignalProps(w, pos, name, props)
 	if lit == signal && !s.hasRedstoneTick(dim, pos) {
 		s.scheduleRedstoneTick(dim, pos, 2)
 	}
@@ -772,7 +786,7 @@ func (s *Server) tickTorch(w *world.World, dim world.Dimension, pos [3]int, stat
 		return
 	}
 	lit := props["lit"] == "true"
-	signal := s.torchInputSignal(w, pos, state)
+	signal := s.torchInputSignalProps(w, pos, name, props)
 	if lit {
 		if signal {
 			next := cloneProps(props)

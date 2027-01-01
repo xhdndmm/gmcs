@@ -33,6 +33,13 @@ type baseChunk struct {
 // 主世界通常高于 Y≈120 均为空气（占 384 高度的 55%–65%），末地空区块可裁剪至 0。
 func trimmedBlockLen(blocks []uint16) int {
 	last := len(blocks) - 1
+	for last >= 7 {
+		w := blocks[last-7 : last+1]
+		if w[0]|w[1]|w[2]|w[3]|w[4]|w[5]|w[6]|w[7] != blockIDAir {
+			break
+		}
+		last -= 8
+	}
 	for last >= 0 && blocks[last] == blockIDAir {
 		last--
 	}
@@ -65,14 +72,23 @@ func newBaseChunk(c *GeneratedChunk) *baseChunk {
 // 带属性方块按属性名排序拼接。只在 baseChunk 调色板哈希碰撞时使用，正常路径
 // 不分配字符串。
 func compactBlockKey(block SurfaceBlock) string {
-	if len(block.Properties) == 0 {
+	n := len(block.Properties)
+	if n == 0 {
 		return block.Name
 	}
-	keys := make([]string, 0, len(block.Properties))
+	var stackKeys [4]string
+	var keys []string
+	if n <= len(stackKeys) {
+		keys = stackKeys[:0]
+	} else {
+		keys = make([]string, 0, n)
+	}
 	for key := range block.Properties {
 		keys = append(keys, key)
 	}
-	sort.Strings(keys)
+	if len(keys) > 1 {
+		sort.Strings(keys)
+	}
 	var builder strings.Builder
 	builder.Grow(len(block.Name) + len(keys)*8)
 	builder.WriteString(block.Name)
@@ -145,7 +161,7 @@ func (b *baseChunk) BlockAt(x, y, z int) SurfaceBlock {
 		return SurfaceBlock{Name: "minecraft:air"}
 	}
 	index := ((y-b.minY)*16+(z-b.minZ))*16 + (x - b.minX)
-	if index >= len(b.blocks) {
+	if uint(index) >= uint(len(b.blocks)) {
 		return SurfaceBlock{Name: "minecraft:air"}
 	}
 	return SurfaceBlockByID(b.blocks[index])
@@ -156,7 +172,7 @@ func (b *baseChunk) BlockIDAt(x, y, z int) uint16 {
 		return blockIDAir
 	}
 	index := ((y-b.minY)*16+(z-b.minZ))*16 + (x - b.minX)
-	if index >= len(b.blocks) {
+	if uint(index) >= uint(len(b.blocks)) {
 		return blockIDAir
 	}
 	return b.blocks[index]

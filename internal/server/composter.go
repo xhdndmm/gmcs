@@ -278,6 +278,9 @@ func (s *Server) composterAddItem(dim world.Dimension, w *world.World, x, y, z i
 // 返回 true 表示交互已被处理（不再进入放置/物品使用流程）。
 // 仅由会话读循环调用。
 func (s *Server) tryComposterUse(player *session, w *world.World, x, y, z int, state uint16) bool {
+	if s == nil || player == nil || w == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
+		return false
+	}
 	level := composterLevelOf(state)
 	if level < 0 {
 		return false
@@ -317,13 +320,16 @@ func (s *Server) tryComposterUse(player *session, w *world.World, x, y, z int, s
 // 附加 (nextFloat-0.5)*0.7 的水平随机偏移；随后播放 emptied 音效）。
 // 仅由会话读循环与漏斗提交路径调用。
 func (s *Server) composterExtractProduce(dim world.Dimension, w *world.World, x, y, z int) {
+	if s == nil || w == nil || composterLevelOf(w.BlockAtNoLoad(x, y, z)) != 8 {
+		return
+	}
+	s.composterEmpty(dim, w, x, y, z)
 	px := float64(x) + 0.5 + (randUnit(s)-0.5)*0.7
 	py := float64(y) + 1.01
 	pz := float64(z) + 0.5 + (randUnit(s)-0.5)*0.7
 	vx := randUnit(s)*0.2 - 0.1
 	vz := randUnit(s)*0.2 - 0.1
 	s.spawnItem(dim, item.Stack{ItemID: boneMealItemID(), Count: 1}, px, py, pz, vx, 0.2, vz, itemPickupDelayMining)
-	s.composterEmpty(dim, w, x, y, z)
 	s.playComposterSound(dim, x, y, z, "minecraft:block.composter.empty")
 }
 

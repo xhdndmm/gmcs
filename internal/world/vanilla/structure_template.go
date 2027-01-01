@@ -100,8 +100,9 @@ func parseStructureTemplate(raw []byte) (*structureTemplate, error) {
 				return nil, fmt.Errorf("palette[%d] 不是 compound", index)
 			}
 			name, _ := nbtStringValue(compound["Name"])
-			properties := map[string]string{}
-			if props, ok := nbtCompoundValue(compound["Properties"]); ok {
+			var properties map[string]string
+			if props, ok := nbtCompoundValue(compound["Properties"]); ok && len(props) > 0 {
+				properties = make(map[string]string, len(props))
 				for key, value := range props {
 					if text, ok := nbtStringValue(value); ok {
 						properties[key] = text
@@ -119,6 +120,7 @@ func parseStructureTemplate(raw []byte) (*structureTemplate, error) {
 		}
 		template.Palette = parsed
 	} else if palettes, ok := root["palettes"].([]any); ok && len(palettes) > 0 {
+		template.Palettes = make([][]SurfaceBlock, 0, len(palettes))
 		for _, rawPalette := range palettes {
 			raw, ok := rawPalette.([]any)
 			if !ok {
@@ -130,9 +132,10 @@ func parseStructureTemplate(raw []byte) (*structureTemplate, error) {
 			}
 			template.Palettes = append(template.Palettes, parsed)
 		}
-		template.Palette = append([]SurfaceBlock(nil), template.Palettes[0]...)
+		template.Palette = template.Palettes[0]
 	}
 	if blocks, ok := root["blocks"].([]any); ok {
+		template.Blocks = make([]templateBlock, 0, len(blocks))
 		for index, entry := range blocks {
 			compound, ok := nbtCompoundValue(entry)
 			if !ok {
@@ -151,6 +154,7 @@ func parseStructureTemplate(raw []byte) (*structureTemplate, error) {
 		}
 	}
 	if entities, ok := root["entities"].([]any); ok {
+		template.Entities = make([]nbtCompound, 0, len(entities))
 		for _, entry := range entities {
 			if compound, ok := nbtCompoundValue(entry); ok {
 				template.Entities = append(template.Entities, compound)
@@ -185,7 +189,7 @@ func (t *structureTemplate) jigsawBlocks() []jigsawBlock {
 }
 
 func (t *structureTemplate) computeJigsawBlocks() []jigsawBlock {
-	result := make([]jigsawBlock, 0)
+	var result []jigsawBlock
 	for _, block := range t.Blocks {
 		if block.NBT == nil {
 			continue
@@ -273,6 +277,9 @@ func parseTemplatePool(raw []byte) (*templatePool, error) {
 		return nil, err
 	}
 	pool := &templatePool{Fallback: qualify(encoded.Fallback)}
+	if len(encoded.Elements) > 0 {
+		pool.Elements = make([]templatePoolElement, 0, len(encoded.Elements))
+	}
 	for index, entry := range encoded.Elements {
 		element, err := parsePoolElement(entry.Element)
 		if err != nil {
@@ -326,6 +333,9 @@ func parsePoolElementDepth(raw json.RawMessage, depth int) (templatePoolElementD
 		if err := json.Unmarshal(encoded.Processors, &processor); err == nil {
 			def.Processors = qualify(processor)
 		}
+	}
+	if len(encoded.Elements) > 0 {
+		def.Elements = make([]templatePoolElement, 0, len(encoded.Elements))
 	}
 	for _, rawEntry := range encoded.Elements {
 		var wrapped struct {

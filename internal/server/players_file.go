@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -568,6 +567,19 @@ func sanitizeStoredItemSlots(entries []playerItem, slots int) ([]playerItem, boo
 	if len(entries) == 0 {
 		return nil, false
 	}
+	// Fast path: already sorted by strictly increasing valid slot, positive count, and trimmed name.
+	prevSlot := -1
+	clean := true
+	for _, entry := range entries {
+		if entry.Slot <= prevSlot || entry.Slot >= slots || entry.Count <= 0 || entry.Item == "" || strings.TrimSpace(entry.Item) != entry.Item {
+			clean = false
+			break
+		}
+		prevSlot = entry.Slot
+	}
+	if clean {
+		return entries, false
+	}
 	bySlot := make([]int, slots)
 	for i := range bySlot {
 		bySlot[i] = -1
@@ -609,6 +621,19 @@ func sanitizeStoredEffects(entries []effectRecord) ([]effectRecord, bool) {
 	if len(entries) == 0 {
 		return nil, false
 	}
+	prevID := int32(-1)
+	clean := true
+	for _, entry := range entries {
+		if entry.ID <= prevID || entry.ID >= mobEffectCount || entry.Duration == 0 || entry.Duration < -1 ||
+			potionInstantEffect(entry.ID) || entry.Amplifier < 0 || entry.Amplifier > maxStoredEffectAmplifier {
+			clean = false
+			break
+		}
+		prevID = entry.ID
+	}
+	if clean {
+		return entries, false
+	}
 	byID := make(map[int32]effectRecord, min(len(entries), mobEffectCount))
 	changed := false
 	for _, entry := range entries {
@@ -645,6 +670,25 @@ func sanitizeStoredEffects(entries []effectRecord) ([]effectRecord, bool) {
 func sanitizeStoredRecipeOverrides(entries []recipeOverrideRecord) ([]recipeOverrideRecord, bool) {
 	if len(entries) == 0 {
 		return nil, false
+	}
+	clean := true
+	for i, entry := range entries {
+		name := entry.Name
+		if name == "" || (name == "*" && entry.Unlocked) {
+			clean = false
+			break
+		}
+		if strings.ToLower(strings.TrimSpace(name)) != name || (name != "*" && !strings.Contains(name, ":")) {
+			clean = false
+			break
+		}
+		if i > 0 && name <= entries[i-1].Name {
+			clean = false
+			break
+		}
+	}
+	if clean {
+		return entries, false
 	}
 	byName := make(map[string]bool, len(entries))
 	changed := false
@@ -693,7 +737,30 @@ func sanitizeStoredAdvancementProgress(entries []advancementProgressRecord) ([]a
 	if len(entries) == 0 {
 		return nil, false
 	}
-	byID := make(map[string]map[string]bool, len(entries))
+	clean := true
+	for i, entry := range entries {
+		if entry.ID == "" || normalizeAdvancementID(entry.ID) != entry.ID || len(entry.Criteria) == 0 {
+			clean = false
+			break
+		}
+		if i > 0 && entry.ID <= entries[i-1].ID {
+			clean = false
+			break
+		}
+		for j, raw := range entry.Criteria {
+			if raw == "" || strings.TrimSpace(raw) != raw || (j > 0 && raw <= entry.Criteria[j-1]) {
+				clean = false
+				break
+			}
+		}
+		if !clean {
+			break
+		}
+	}
+	if clean {
+		return entries, false
+	}
+	byID := make(map[string]map[string]struct{}, len(entries))
 	changed := false
 	for _, entry := range entries {
 		id := normalizeAdvancementID(entry.ID)
@@ -706,7 +773,7 @@ func sanitizeStoredAdvancementProgress(entries []advancementProgressRecord) ([]a
 		}
 		criteria := byID[id]
 		if criteria == nil {
-			criteria = make(map[string]bool, len(entry.Criteria))
+			criteria = make(map[string]struct{}, len(entry.Criteria))
 			byID[id] = criteria
 		} else {
 			changed = true
@@ -720,10 +787,10 @@ func sanitizeStoredAdvancementProgress(entries []advancementProgressRecord) ([]a
 				changed = true
 				continue
 			}
-			if name != raw || criteria[name] {
+			if _, exists := criteria[name]; exists || name != raw {
 				changed = true
 			}
-			criteria[name] = true
+			criteria[name] = struct{}{}
 		}
 	}
 	if len(byID) == 0 {
@@ -761,6 +828,28 @@ func sanitizeStoredAdvancementProgress(entries []advancementProgressRecord) ([]a
 func sanitizeStoredStats(entries []storedStat) ([]storedStat, bool) {
 	if len(entries) == 0 {
 		return nil, false
+	}
+	clean := true
+	for i, entry := range entries {
+		if entry.Category == "" || entry.Stat == "" || entry.Value <= 0 {
+			clean = false
+			break
+		}
+		if strings.ToLower(strings.TrimSpace(entry.Category)) != entry.Category ||
+			strings.ToLower(strings.TrimSpace(entry.Stat)) != entry.Stat {
+			clean = false
+			break
+		}
+		if i > 0 {
+			prev := entries[i-1]
+			if entry.Category < prev.Category || (entry.Category == prev.Category && entry.Stat <= prev.Stat) {
+				clean = false
+				break
+			}
+		}
+	}
+	if clean {
+		return entries, false
 	}
 	type storedStatKey struct {
 		category string
@@ -924,6 +1013,9 @@ func enderItemsOf(player *session) []playerItem {
 		if !ok {
 			continue
 		}
+		if items == nil {
+			items = make([]playerItem, 0, enderChestSlots-slot)
+		}
 		items = append(items, playerItem{
 			Slot: slot, Item: name, Count: stack.Count, Potion: stack.PotionID,
 			Damage: stack.Damage, RepairCost: stack.RepairCost, CustomName: stack.CustomName,
@@ -991,7 +1083,7 @@ func (s *session) applyPlayerRecord(record playerRecord) {
 	}
 	s.food = food
 	saturation := record.Saturation
-	if saturation < 0 || math.IsNaN(float64(saturation)) {
+	if !finiteFloat(float64(saturation)) || saturation < 0 {
 		saturation = 0
 	} else if saturation > float32(maxPlayerFood) {
 		saturation = float32(maxPlayerFood)
@@ -1000,7 +1092,7 @@ func (s *session) applyPlayerRecord(record playerRecord) {
 	absorption := float32(0)
 	if record.Absorption != nil {
 		absorption = *record.Absorption
-		if math.IsNaN(float64(absorption)) || absorption < 0 {
+		if !finiteFloat(float64(absorption)) || absorption < 0 {
 			absorption = 0
 		} else if absorption > maxPlayerHealth {
 			absorption = maxPlayerHealth
@@ -1015,7 +1107,7 @@ func (s *session) applyPlayerRecord(record playerRecord) {
 	}
 	// 疲劳度与饥饿计时（原版 foodExhaustionLevel / foodTickTimer）。
 	exhaustion := record.Exhaustion
-	if math.IsNaN(float64(exhaustion)) || exhaustion < 0 {
+	if !finiteFloat(float64(exhaustion)) || exhaustion < 0 {
 		exhaustion = 0
 	} else if exhaustion > maxStoredExhaustion {
 		exhaustion = maxStoredExhaustion

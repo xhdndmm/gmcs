@@ -769,6 +769,15 @@ func (s *Server) notePlayerItemUse(sess *session) {
 // VibrationSystem.Listener.isOccluded / BlockGetter.traverseBlocks）检查
 // 振动起点到监听方块之间是否穿过任意 #occludes_vibration_signals 方块。
 func (s *Server) sculkVibrationOccluded(w *world.World, fromX, fromY, fromZ, toX, toY, toZ float64) bool {
+	if w == nil ||
+		math.IsNaN(fromX) || math.IsInf(fromX, 0) ||
+		math.IsNaN(fromY) || math.IsInf(fromY, 0) ||
+		math.IsNaN(fromZ) || math.IsInf(fromZ, 0) ||
+		math.IsNaN(toX) || math.IsInf(toX, 0) ||
+		math.IsNaN(toY) || math.IsInf(toY, 0) ||
+		math.IsNaN(toZ) || math.IsInf(toZ, 0) {
+		return false
+	}
 	dx, dy, dz := toX-fromX, toY-fromY, toZ-fromZ
 	if dx == 0 && dy == 0 && dz == 0 {
 		return false
@@ -846,6 +855,11 @@ func (s *Server) scanSculkBlocks(dim world.Dimension, x, y, z float64, radius in
 		return
 	}
 	if radius <= 0 || radius > sculkMaxListenerRadius {
+		return
+	}
+	if math.IsNaN(x) || math.IsInf(x, 0) ||
+		math.IsNaN(y) || math.IsInf(y, 0) ||
+		math.IsNaN(z) || math.IsInf(z, 0) {
 		return
 	}
 	w := s.worldFor(dim)
@@ -974,6 +988,9 @@ func (s *Server) sculkSensorSignal(dim world.Dimension, pos [3]int) int {
 func sculkSensorSignalStrengthFor(distance float64, detectionRange int) int {
 	if detectionRange <= 0 {
 		return sculkSensorSignalStrength
+	}
+	if math.IsNaN(distance) || math.IsInf(distance, 0) {
+		return 1
 	}
 	strength := sculkSensorSignalStrength - int(math.Floor(float64(sculkSensorSignalStrength)/float64(detectionRange)*distance))
 	if strength < 1 {
@@ -1165,7 +1182,7 @@ func (s *Server) applySculkShriekerDarkness(dim world.Dimension, pos [3]int) {
 // summonWarden 在尖啸者方块上方生成监守者（原版由尖啸者召唤）。位置被占用时
 // 仍按原版“站上方块顶面”的近似处理，不做安全落点搜索。
 func (s *Server) summonWarden(dim world.Dimension, pos [3]int) {
-	if !s.rules.spawnWardensEnabled() {
+	if !s.rules.spawnWardensEnabled() || s.worldFor(dim) == nil {
 		return
 	}
 	x, y, z := float64(pos[0])+0.5, float64(pos[1])+1, float64(pos[2])+0.5

@@ -5,6 +5,7 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -87,17 +88,39 @@ type envAttributeEntry struct {
 	Modifier string          `json:"modifier,omitempty"`
 	Argument json.RawMessage `json:"argument,omitempty"`
 	Raw      json.RawMessage `json:"-"`
+
+	hasBool  bool
+	boolVal  bool
+	hasFloat bool
+	floatVal float64
+}
+
+func (e *envAttributeEntry) cacheScalars() {
+	if len(e.Raw) == 0 {
+		return
+	}
+	var b bool
+	if err := json.Unmarshal(e.Raw, &b); err == nil {
+		e.hasBool = true
+		e.boolVal = b
+		return
+	}
+	var f float64
+	if err := json.Unmarshal(e.Raw, &f); err == nil {
+		e.hasFloat = true
+		e.floatVal = f
+	}
 }
 
 // parseEnvAttributeEntry 将 JSON 原始值解析为 envAttributeEntry。
 // 1.21.11 允许简写为直接标量/对象值，也允许显式写 {"argument": ..., "modifier": "override"|"add"|"multiply"}。
 func parseEnvAttributeEntry(raw json.RawMessage) envAttributeEntry {
-	trimmed := strings.TrimSpace(string(raw))
+	trimmed := bytes.TrimSpace(raw)
 	entry := envAttributeEntry{
 		Modifier: "override",
 		Raw:      append(json.RawMessage(nil), trimmed...),
 	}
-	if strings.HasPrefix(trimmed, "{") {
+	if len(trimmed) > 0 && trimmed[0] == '{' {
 		var wrapped struct {
 			Modifier string          `json:"modifier"`
 			Argument json.RawMessage `json:"argument"`
@@ -110,15 +133,18 @@ func parseEnvAttributeEntry(raw json.RawMessage) envAttributeEntry {
 			entry.Raw = wrapped.Argument
 		}
 	}
+	entry.cacheScalars()
 	return entry
 }
 
 func rawEnvJSON(v any) envAttributeEntry {
 	b, _ := json.Marshal(v)
-	return envAttributeEntry{
+	entry := envAttributeEntry{
 		Modifier: "override",
 		Raw:      b,
 	}
+	entry.cacheScalars()
+	return entry
 }
 
 // dimensionTypeEnvConfig 表示单个维度的 1.21.11 环境属性与已迁移结构字段。
@@ -717,6 +743,16 @@ func (s *Server) dimensionEnvConfig(dim world.Dimension) dimensionTypeEnvConfig 
 	if s == nil {
 		return defaultDimensionTypeEnvConfigs()[id]
 	}
+	s.envAttrsMu.RLock()
+	if s.envAttrsLoaded {
+		cfg, ok := s.envDims[id]
+		s.envAttrsMu.RUnlock()
+		if ok {
+			return cfg
+		}
+		return defaultDimensionTypeEnvConfigs()[id]
+	}
+	s.envAttrsMu.RUnlock()
 	s.ensureEnvironmentAttributesLoaded()
 	s.envAttrsMu.RLock()
 	cfg, ok := s.envDims[id]
@@ -736,6 +772,13 @@ func (s *Server) biomeEnvConfig(biomeID string) (biomeEnvConfig, bool) {
 		cfg, ok := defaultBiomeEnvConfigs()[norm]
 		return cfg, ok
 	}
+	s.envAttrsMu.RLock()
+	if s.envAttrsLoaded {
+		cfg, ok := s.envBiomes[norm]
+		s.envAttrsMu.RUnlock()
+		return cfg, ok
+	}
+	s.envAttrsMu.RUnlock()
 	s.ensureEnvironmentAttributesLoaded()
 	s.envAttrsMu.RLock()
 	cfg, ok := s.envBiomes[norm]
@@ -774,7 +817,68 @@ func parseEnvString(raw json.RawMessage) (string, error) {
 	return str, err
 }
 
+func envEntryBool(entry envAttributeEntry) (bool, bool) {
+	if entry.hasBool {
+		return entry.boolVal, true
+	}
+	if b, err := parseEnvBool(entry.Raw); err == nil {
+		return b, true
+	}
+	return false, false
+}
+
+func envEntryFloat(entry envAttributeEntry) (float64, bool) {
+	if entry.hasFloat {
+		return entry.floatVal, true
+	}
+	if f, err := parseEnvFloat(entry.Raw); err == nil {
+		return f, true
+	}
+	return 0, false
+}
+
+var (
+	defaultOverworldTimelines = [4]string{"minecraft:early_game", "minecraft:day", "minecraft:moon", "minecraft:villager_schedule"}
+	defaultOtherTimelines     = [1]string{"minecraft:villager_schedule"}
+)
+
+func (s *Server) forEachActiveTimelineID(dim world.Dimension, fn func(tlID string)) {
+	s.ensureTimelinesLoaded()
+	if dim == world.DimensionOverworld {
+		for _, id := range defaultOverworldTimelines {
+			fn(id)
+		}
+	} else {
+		for _, id := range defaultOtherTimelines {
+			fn(id)
+		}
+	}
+	s.timelinesMu.RLock()
+	var custom []string
+	for id := range s.timelines {
+		if id != "minecraft:day" && id != "minecraft:early_game" && id != "minecraft:moon" && id != "minecraft:villager_schedule" {
+			custom = append(custom, id)
+		}
+	}
+	s.timelinesMu.RUnlock()
+	if len(custom) == 0 {
+		return
+	}
+	sort.Strings(custom)
+	for _, id := range custom {
+		fn(id)
+	}
+}
+
 func applyEnvFloatModifier(base, arg float64, modifier string) float64 {
+	switch modifier {
+	case "add":
+		return base + arg
+	case "multiply":
+		return base * arg
+	case "override":
+		return arg
+	}
 	switch strings.ToLower(strings.TrimSpace(modifier)) {
 	case "add":
 		return base + arg
@@ -793,20 +897,20 @@ func (s *Server) envBoolAt(dim world.Dimension, biomeID, attrID string, dayTime 
 
 	dimCfg := s.dimensionEnvConfig(dim)
 	if entry, ok := dimCfg.Attributes[normAttr]; ok {
-		if b, err := parseEnvBool(entry.Raw); err == nil {
+		if b, ok := envEntryBool(entry); ok {
 			val, found = b, true
 		}
 	}
 	if s != nil {
-		for _, tlID := range s.timelineActiveIDsForDimension(dim) {
+		s.forEachActiveTimelineID(dim, func(tlID string) {
 			if tv, ok := s.timelineBoolAt(tlID, normAttr, dayTime, val); ok {
 				val, found = tv, true
 			}
-		}
+		})
 	}
 	if bCfg, ok := s.biomeEnvConfig(biomeID); ok {
 		if entry, ok := bCfg.Attributes[normAttr]; ok {
-			if b, err := parseEnvBool(entry.Raw); err == nil {
+			if b, ok := envEntryBool(entry); ok {
 				val, found = b, true
 			}
 		}
@@ -821,8 +925,8 @@ func (s *Server) envFloatAt(dim world.Dimension, biomeID, attrID string, dayTime
 	var found bool
 
 	applyEntry := func(entry envAttributeEntry) {
-		v, err := parseEnvFloat(entry.Raw)
-		if err != nil {
+		v, ok := envEntryFloat(entry)
+		if !ok {
 			return
 		}
 		if !found {
@@ -837,11 +941,11 @@ func (s *Server) envFloatAt(dim world.Dimension, biomeID, attrID string, dayTime
 		applyEntry(entry)
 	}
 	if s != nil {
-		for _, tlID := range s.timelineActiveIDsForDimension(dim) {
+		s.forEachActiveTimelineID(dim, func(tlID string) {
 			if tv, ok := s.timelineFloatAt(tlID, normAttr, dayTime, val); ok {
 				val, found = tv, true
 			}
-		}
+		})
 	}
 	if bCfg, ok := s.biomeEnvConfig(biomeID); ok {
 		if entry, ok := bCfg.Attributes[normAttr]; ok {

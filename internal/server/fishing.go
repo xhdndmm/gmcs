@@ -267,6 +267,10 @@ func (s *Server) tickFishingBobberLocked(a *arrowEntity, players []*session,
 	a.VelY *= fishingBobberDrag
 	a.VelZ *= fishingBobberDrag
 	w := s.worldFor(a.Dim)
+	if w == nil || !finitePose(a.X, a.Y, a.Z, 0, 0) || !finitePose(a.VelX, a.VelY, a.VelZ, 0, 0) {
+		s.removeFishingBobberLocked(a, owner, removals)
+		return
+	}
 	hitBlock := false
 	hitGround := false
 	box := world.Box{MinX: a.X - 0.15, MinY: a.Y - 0.15, MinZ: a.Z - 0.15,
@@ -481,6 +485,9 @@ func (s *Server) castFishingBobber(player *session, slot int, stack item.Stack) 
 		return
 	}
 	x, y, z, yaw, pitch := player.playerPosition()
+	if !finitePose(x, y, z, yaw, pitch) {
+		return
+	}
 	yawRad := float64(yaw) * math.Pi / 180
 	pitchRad := float64(pitch) * math.Pi / 180
 	dirX := -math.Cos(pitchRad) * math.Sin(yawRad)
@@ -559,7 +566,7 @@ func (s *Server) retrieveFishingBobber(player *session, id int32, slot int, stac
 			}
 		}
 	case bobber.FishingHookedPlayer != 0:
-		if hooked := s.playerByEntityID(bobber.FishingHookedPlayer); hooked != nil {
+		if hooked := s.playerByEntityID(bobber.FishingHookedPlayer); hooked != nil && hooked.dimensionID() == dim {
 			hx, hy, hz, _, _ := hooked.playerPosition()
 			vx, vy, vz := pull(hx, hy, hz)
 			hooked.tryWrite(protocol.EncodeEntityVelocity(hooked.entityID, vx, vy, vz))
@@ -724,6 +731,14 @@ func fishingCategoryWeights(luck int32, openWater bool) (fish, junk, treasure in
 // fishingCategoryWeightsFloat 按原版 LootPoolSingletonContainer.getWeight 的
 // floor(weight + quality*luck) 计算三类权重（每项下限 0），支持非整数 luck。
 func fishingCategoryWeightsFloat(luck float64, openWater bool) (fish, junk, treasure int) {
+	if math.IsNaN(luck) || math.IsInf(luck, 0) {
+		luck = 0
+	}
+	if luck < -1e6 {
+		luck = -1e6
+	} else if luck > 1e6 {
+		luck = 1e6
+	}
 	fish = max(0, int(math.Floor(85-luck)))
 	junk = max(0, int(math.Floor(10-2*luck)))
 	if openWater {

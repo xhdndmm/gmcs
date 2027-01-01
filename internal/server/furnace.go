@@ -52,8 +52,7 @@ type furnaceState struct {
 	dirty bool // 有未写回方块实体的变更
 }
 
-// furnaceTypeIDs 返回熔炉类方块实体类型 ID 集合（扫描注册用）。
-func (s *Server) furnaceTypeIDs() map[int32]bool {
+var cachedFurnaceTypeIDs = sync.OnceValue(func() map[int32]bool {
 	ids := make(map[int32]bool, 3)
 	for _, name := range []string{"minecraft:furnace", "minecraft:blast_furnace", "minecraft:smoker"} {
 		if id, ok := registry.StaticEntryID("minecraft:block_entity_type", name); ok {
@@ -61,6 +60,11 @@ func (s *Server) furnaceTypeIDs() map[int32]bool {
 		}
 	}
 	return ids
+})
+
+// furnaceTypeIDs 返回熔炉类方块实体类型 ID 集合（扫描注册用）。
+func (s *Server) furnaceTypeIDs() map[int32]bool {
+	return cachedFurnaceTypeIDs()
 }
 
 // registerFurnace 注册（或返回已有的）熔炉运行时状态。
@@ -75,6 +79,9 @@ func (s *Server) registerFurnace(dim world.Dimension, x, y, z int) *furnaceState
 	s.furnaceMu.Unlock()
 
 	w := s.worldFor(dim)
+	if w == nil {
+		return nil
+	}
 	entity, err := w.BlockEntityAt(x, y, z)
 	if err != nil {
 		return nil
@@ -156,6 +163,10 @@ func (s *Server) tickFurnaces() {
 		s.scanFurnaces()
 	}
 	s.furnaceMu.Lock()
+	if len(s.furnaces) == 0 {
+		s.furnaceMu.Unlock()
+		return
+	}
 	states := make([]*furnaceState, 0, len(s.furnaces))
 	for _, state := range s.furnaces {
 		states = append(states, state)
@@ -243,34 +254,27 @@ func furnaceStateWithLit(state uint16, lit bool) (uint16, bool) {
 	default:
 		return 0, false
 	}
+	litStr := "false"
+	if lit {
+		litStr = "true"
+	}
+	if props["lit"] == litStr {
+		return state, true
+	}
 	next := make(map[string]string, len(props)+1)
 	for key, value := range props {
 		next[key] = value
 	}
-	if lit {
-		next["lit"] = "true"
-	} else {
-		next["lit"] = "false"
-	}
+	next["lit"] = litStr
 	return registry.BlockStateWithProps(name, next)
 }
 
 // scanFurnaces 把已加载区块中的熔炉类方块实体注册到运行时表（全部已加载维度）。
 func (s *Server) scanFurnaces() {
 	typeIDs := s.furnaceTypeIDs()
-	s.worldMu.Lock()
-	type loadedWorld struct {
-		dim   world.Dimension
-		world *world.World
-	}
-	worlds := make([]loadedWorld, 0, len(s.worlds))
-	for dim, w := range s.worlds {
-		worlds = append(worlds, loadedWorld{dim: dim, world: w})
-	}
-	s.worldMu.Unlock()
-	for _, item := range worlds {
-		for _, pos := range item.world.FurnaceBlockPositions(typeIDs) {
-			s.registerFurnace(item.dim, pos[0], pos[1], pos[2])
+	for _, loaded := range s.knownWorlds() {
+		for _, pos := range loaded.world.FurnaceBlockPositions(typeIDs) {
+			s.registerFurnace(loaded.dim, pos[0], pos[1], pos[2])
 		}
 	}
 }
@@ -285,8 +289,15 @@ func (s *Server) tickFurnace(state *furnaceState) bool {
 		state.burnRemaining--
 		changed = true
 	}
-	recipe, ok := registry.CookingRecipeFor(state.kind, state.slots[0].ItemID)
-	canOutput := ok && recipeOutputFits(state.slots[2], recipe.Result, recipe.ResultCount)
+	var (
+		recipe    registry.CookingRecipe
+		ok        bool
+		canOutput bool
+	)
+	if !state.slots[0].IsEmpty() {
+		recipe, ok = registry.CookingRecipeFor(state.kind, state.slots[0].ItemID)
+		canOutput = ok && recipeOutputFits(state.slots[2], recipe.Result, recipe.ResultCount)
+	}
 
 	// 未点燃时尝试点燃（消耗燃料）。
 	if state.burnRemaining == 0 && canOutput {
@@ -409,17 +420,17 @@ func (s *Server) broadcastFurnaceUpdate(container *containerState) {
 		return
 	}
 	container.mu.Lock()
+	if len(container.viewers) == 0 {
+		container.mu.Unlock()
+		return
+	}
 	viewers := make([]*session, 0, len(container.viewers))
 	for viewer := range container.viewers {
 		viewers = append(viewers, viewer)
 	}
 	container.mu.Unlock()
-	if len(viewers) == 0 {
-		return
-	}
 	state.mu.Lock()
-	slots := make([]item.Stack, 3)
-	copy(slots, state.slots[:])
+	slots := state.slots
 	state.mu.Unlock()
 	properties := furnaceWindowProperties(state)
 
@@ -484,7 +495,11 @@ func (s *Server) flushFurnace(state *furnaceState) {
 	state.dirty = false
 	state.mu.Unlock()
 
-	if err := s.worldFor(state.dim).SetBlockEntity(state.pos[0], state.pos[1], state.pos[2], entity); err != nil {
+	w := s.worldFor(state.dim)
+	if w == nil {
+		return
+	}
+	if err := w.SetBlockEntity(state.pos[0], state.pos[1], state.pos[2], entity); err != nil {
 		slog.Error("写回熔炉状态失败", "x", state.pos[0], "y", state.pos[1], "z", state.pos[2], "error", err)
 	}
 }

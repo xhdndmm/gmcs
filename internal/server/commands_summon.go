@@ -161,6 +161,18 @@ func summonProjectileItem(wanted string) string {
 	}
 }
 
+const (
+	maxSummonAreaEffectClouds     = 256
+	maxSummonDragonCrystals       = 256
+	maxSummonFrames               = 1024
+	maxSummonFallingBlocks        = 1024
+	maxSummonAreaEffectRadius     = 32.0
+	maxSummonAreaEffectRadiusTick = 1.0
+	maxSummonParticleMagnitude    = 64.0
+	maxSummonFireworkLife         = 1200
+	maxSummonTNTFuse              = 1200
+)
+
 // summonAreaEffectCloud 处理 /summon minecraft:area_effect_cloud：解析
 // Radius/Duration/WaitTime/ReapplicationDelay/RadiusPerTick 并创建无药水
 // 效果的通用区域云（harmless=true，只推进寿命/半径与客户端跟踪）。
@@ -193,7 +205,7 @@ func (s *Server) summonAreaEffectCloud(player *session, dim world.Dimension,
 		return int(parsed), true
 	}
 	radius, ok := parseFloat("Radius", 3.0)
-	if !ok || radius < 0 {
+	if !ok || radius < 0 || radius > maxSummonAreaEffectRadius {
 		player.tryWrite(protocol.EncodeSystemChat("Radius 无效。"))
 		return false, true
 	}
@@ -213,7 +225,7 @@ func (s *Server) summonAreaEffectCloud(player *session, dim world.Dimension,
 		return false, true
 	}
 	radiusPerTick, ok := parseFloat("RadiusPerTick", -0.005)
-	if !ok {
+	if !ok || radiusPerTick < -maxSummonAreaEffectRadiusTick || radiusPerTick > maxSummonAreaEffectRadiusTick {
 		player.tryWrite(protocol.EncodeSystemChat("RadiusPerTick 无效。"))
 		return false, true
 	}
@@ -241,6 +253,11 @@ func (s *Server) summonAreaEffectCloud(player *session, dim world.Dimension,
 		return false, true
 	}
 	s.entityMu.Lock()
+	if len(s.areaEffectClouds) >= maxSummonAreaEffectClouds {
+		s.entityMu.Unlock()
+		player.tryWrite(protocol.EncodeSystemChat("区域云数量已达上限。"))
+		return false, true
+	}
 	s.areaEffectClouds = append(s.areaEffectClouds, cloud)
 	targets := s.markTrackedNearbyLocked(dim, x, z, nil, cloud.ID)
 	s.entityMu.Unlock()
@@ -284,12 +301,12 @@ func parseSummonAreaEffectCloudParticle(values map[string]string) (string, int32
 			}
 		}
 		if pRaw, has := snbtField(sub, "power"); has {
-			if pVal, pErr := strconv.ParseFloat(strings.TrimRight(strings.TrimSpace(pRaw), "fFdD"), 32); pErr == nil && !math.IsNaN(pVal) && !math.IsInf(pVal, 0) && pVal > 0 {
+			if pVal, pErr := strconv.ParseFloat(strings.TrimRight(strings.TrimSpace(pRaw), "fFdD"), 32); pErr == nil && !math.IsNaN(pVal) && !math.IsInf(pVal, 0) && pVal > 0 && pVal <= maxSummonParticleMagnitude {
 				power = float32(pVal)
 			}
 		}
 		if sRaw, has := snbtField(sub, "scale"); has {
-			if sVal, sErr := strconv.ParseFloat(strings.TrimRight(strings.TrimSpace(sRaw), "fFdD"), 32); sErr == nil && !math.IsNaN(sVal) && !math.IsInf(sVal, 0) && sVal > 0 {
+			if sVal, sErr := strconv.ParseFloat(strings.TrimRight(strings.TrimSpace(sRaw), "fFdD"), 32); sErr == nil && !math.IsNaN(sVal) && !math.IsInf(sVal, 0) && sVal > 0 && sVal <= maxSummonParticleMagnitude {
 				scale = float32(sVal)
 			}
 		}
@@ -477,6 +494,11 @@ func (s *Server) summonSimpleEntity(player *session, dim world.Dimension, wanted
 			return false, true
 		}
 		s.entityMu.Lock()
+		if len(s.frames) >= maxSummonFrames {
+			s.entityMu.Unlock()
+			player.tryWrite(protocol.EncodeSystemChat("物品展示框数量已达上限。"))
+			return false, true
+		}
 		if s.frames == nil {
 			s.frames = make(map[int32]*frameEntity)
 		}
@@ -500,6 +522,11 @@ func (s *Server) summonSimpleEntity(player *session, dim world.Dimension, wanted
 		}
 		packet := protocol.EncodeAddEntity(crystal.ID, crystal.UUID, s.endCrystalTypeID, x, y, z, 0, 0, 0, 0, 0)
 		s.entityMu.Lock()
+		if len(s.dragonCrystals) >= maxSummonDragonCrystals {
+			s.entityMu.Unlock()
+			player.tryWrite(protocol.EncodeSystemChat("末地水晶数量已达上限。"))
+			return false, true
+		}
 		s.dragonCrystals = append(s.dragonCrystals, crystal)
 		resetDragon := dim == world.DimensionEnd && s.shouldRespawnDragonFightLocked()
 		s.entityMu.Unlock()
@@ -600,14 +627,14 @@ func (s *Server) summonSimpleEntity(player *session, dim world.Dimension, wanted
 		life := 20
 		if raw, exists := snbtField(values, "LifeTime"); exists {
 			parsed, err := parseCommandInt32(raw)
-			if err != nil || parsed <= 0 {
+			if err != nil || parsed <= 0 || parsed > maxSummonFireworkLife {
 				player.tryWrite(protocol.EncodeSystemChat("LifeTime 无效。"))
 				return false, true
 			}
 			life = int(parsed)
 		} else if raw, exists := snbtField(values, "Life"); exists {
 			parsed, err := parseCommandInt32(raw)
-			if err != nil || parsed <= 0 {
+			if err != nil || parsed <= 0 || parsed > maxSummonFireworkLife {
 				player.tryWrite(protocol.EncodeSystemChat("Life 无效。"))
 				return false, true
 			}
@@ -708,7 +735,7 @@ func (s *Server) summonSimpleEntity(player *session, dim world.Dimension, wanted
 		fuse := tntFuseTicks
 		if raw, exists := values["Fuse"]; exists {
 			parsed, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 32)
-			if err != nil || parsed < 0 {
+			if err != nil || parsed < 0 || parsed > maxSummonTNTFuse {
 				player.tryWrite(protocol.EncodeSystemChat("Fuse 无效。"))
 				return false, true
 			}
@@ -819,6 +846,11 @@ func (s *Server) summonSimpleEntity(player *session, dim world.Dimension, wanted
 		}
 		snapshot := *f
 		s.entityMu.Lock()
+		if len(s.fallingBlocks) >= maxSummonFallingBlocks {
+			s.entityMu.Unlock()
+			player.tryWrite(protocol.EncodeSystemChat("下落实体数量已达上限。"))
+			return false, true
+		}
 		if s.fallingBlocks == nil {
 			s.fallingBlocks = make(map[int32]*fallingBlock)
 		}

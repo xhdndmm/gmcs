@@ -25,17 +25,23 @@ func (r *Router) beardifierForCoords(chunkX, chunkZ int, biomes *BiomeSource) *B
 	if r.structureCacheDir != "" {
 		runtime.SetStructureCacheDir(r.structureCacheDir)
 	}
-	rigids := make([]beardRigid, 0, 8)
-	pieces := make([]beardBox, 0, 8)
+	var rigids []beardRigid
+	var pieces []beardBox
+	minChunkX := chunkX*16 - beardKernelRadius
+	maxChunkX := chunkX*16 + 15 + beardKernelRadius
+	minChunkZ := chunkZ*16 - beardKernelRadius
+	maxChunkZ := chunkZ*16 + 15 + beardKernelRadius
 	addStart := func(start *structureStart) {
-		if start == nil || len(start.pieces) == 0 ||
-			!beardTerrainAdaptation(start.pieces[0].terrainAdaptation) {
+		if start == nil || len(start.pieces) == 0 {
 			return
 		}
-		minChunkX := chunkX*16 - beardKernelRadius
-		maxChunkX := chunkX*16 + 15 + beardKernelRadius
-		minChunkZ := chunkZ*16 - beardKernelRadius
-		maxChunkZ := chunkZ*16 + 15 + beardKernelRadius
+		// 原版 eud.a 以 structure 的 terrain_adaptation 作为该 start 所有
+		// rigid 的调整类型；jigsaw 池片段仅在 projection=rigid 时加入，
+		// 专用生成器片段（无 pool element）ground_level_delta 固定为 0。
+		startAdaptation := start.pieces[0].terrainAdaptation
+		if !beardTerrainAdaptation(startAdaptation) {
+			return
+		}
 		for _, junction := range start.junctions {
 			if junction.owner.MaxX < minChunkX || junction.owner.MinX > maxChunkX ||
 				junction.owner.MaxZ < minChunkZ || junction.owner.MinZ > maxChunkZ {
@@ -47,13 +53,6 @@ func (r *Router) beardifierForCoords(chunkX, chunkZ int, biomes *BiomeSource) *B
 				junction.point.MinZ > minChunkZ && junction.point.MinZ < maxChunkZ {
 				pieces = append(pieces, junction.point)
 			}
-		}
-		// 原版 eud.a 以 structure 的 terrain_adaptation 作为该 start 所有
-		// rigid 的调整类型；jigsaw 池片段仅在 projection=rigid 时加入，
-		// 专用生成器片段（无 pool element）ground_level_delta 固定为 0。
-		startAdaptation := start.pieces[0].terrainAdaptation
-		if !beardTerrainAdaptation(startAdaptation) {
-			return
 		}
 		for _, piece := range start.pieces {
 			poolPiece := piece.element.Type != "" || len(piece.children) > 0
@@ -67,8 +66,16 @@ func (r *Router) beardifierForCoords(chunkX, chunkZ int, biomes *BiomeSource) *B
 			boxes := piece.beardBoxes
 			if len(boxes) == 0 {
 				if box, ok := beardBoxForPiece(piece); ok {
-					boxes = []beardBox{box}
+					if box.MaxX >= minChunkX && box.MinX <= maxChunkX &&
+						box.MaxZ >= minChunkZ && box.MinZ <= maxChunkZ {
+						rigids = append(rigids, beardRigid{
+							box:               box,
+							terrainAdjustment: startAdaptation,
+							groundLevelDelta:  groundLevelDelta,
+						})
+					}
 				}
+				continue
 			}
 			for _, box := range boxes {
 				if box.MaxX < minChunkX || box.MinX > maxChunkX ||

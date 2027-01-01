@@ -77,6 +77,10 @@ func spearCooldownTicks(stack item.Stack) int {
 		return 20
 	}
 	if sa, present, ok := stack.SwingAnimation(); present && ok && sa.Duration > 0 {
+		const maxSpearCooldownTicks = 1200
+		if sa.Duration > maxSpearCooldownTicks {
+			return maxSpearCooldownTicks
+		}
 		return int(sa.Duration)
 	}
 	if profile, ok := registry.DefaultSpearWeaponProfile(stack.ItemID); ok && profile.SwingDuration > 0 {
@@ -261,8 +265,12 @@ func horizontalForwardVector(yaw float32) (float64, float64) {
 
 // syncSpearForwardMotion 向客户端同步长矛前冲水平位移（SetEntityMotion）。
 func (s *Server) syncSpearForwardMotion(player *session, forwardMovement float32) bool {
-	if player == nil || forwardMovement <= 0 {
+	if player == nil || !finiteFloat(float64(forwardMovement)) || forwardMovement <= 0 {
 		return false
+	}
+	const maxSpearForwardMovement = 4.0
+	if forwardMovement > maxSpearForwardMovement {
+		forwardMovement = maxSpearForwardMovement
 	}
 	_, _, _, yaw, _ := player.playerPosition()
 	hx, hz := horizontalForwardVector(yaw)
@@ -405,7 +413,8 @@ type spearHitCandidate struct {
 // 按材料分档冷却，沿攻击距离（AttackRange）与前方锥形命中多个目标，
 // 施加伤害、可选击退/击落，并按 Lunge 附魔执行前冲推进。返回命中目标数。
 func (s *Server) performSpearJab(player *session) int {
-	if player == nil || s == nil {
+	if player == nil || s == nil || player.isDead() ||
+		player.gameModeID() == uint8(config.GameModeSpectator) {
 		return 0
 	}
 	slot := player.selectedHotbarSlot()
@@ -424,6 +433,9 @@ func (s *Server) performSpearJab(player *session) int {
 	if player.gameModeID() == uint8(config.GameModeCreative) {
 		minReach = float64(ar.MinCreativeRange)
 		maxReach = float64(ar.MaxCreativeRange + ar.HitboxMargin)
+	}
+	if !finiteFloat(minReach) || !finiteFloat(maxReach) || minReach < 0 || maxReach < minReach {
+		return 0
 	}
 
 	px, py, pz, yaw, pitch := player.playerPosition()
@@ -461,7 +473,7 @@ func (s *Server) performSpearJab(player *session) int {
 		}
 		hitCount++
 		lastHitID = c.mob.ID
-		if pw.DealsKnockback {
+		if pw.DealsKnockback && w != nil {
 			hx, hz := horizontalForwardVector(yaw)
 			c.mob.X += w.ClipMove(mobBox(c.mob.X, c.mob.Y, c.mob.Z), 0, hx*mobKnockback)
 			c.mob.Z += w.ClipMove(mobBox(c.mob.X, c.mob.Y, c.mob.Z), 2, hz*mobKnockback)
@@ -514,7 +526,8 @@ func (s *Server) performSpearJab(player *session) int {
 //
 // vx/vy/vz 为玩家当前每 tick 位移速度（格/tick）。返回本 tick 命中目标数。
 func (s *Server) tickPlayerSpearCharge(player *session, vx, vy, vz float64) int {
-	if player == nil || s == nil || !player.spearCharging {
+	if player == nil || s == nil || !player.spearCharging || player.isDead() ||
+		player.gameModeID() == uint8(config.GameModeSpectator) {
 		return 0
 	}
 	stack := player.inventory.Get(player.spearSlot)
@@ -534,6 +547,9 @@ func (s *Server) tickPlayerSpearCharge(player *session, vx, vy, vz float64) int 
 	if player.gameModeID() == uint8(config.GameModeCreative) {
 		minReach = float64(ar.MinCreativeRange)
 		maxReach = float64(ar.MaxCreativeRange + ar.HitboxMargin)
+	}
+	if !finiteFloat(minReach) || !finiteFloat(maxReach) || minReach < 0 || maxReach < minReach {
+		return 0
 	}
 
 	px, py, pz, yaw, pitch := player.playerPosition()
@@ -613,7 +629,7 @@ func (s *Server) tickPlayerSpearCharge(player *session, vx, vy, vz float64) int 
 				acted = true
 			}
 		}
-		if canKnockback {
+		if canKnockback && w != nil {
 			hx, hz := horizontalForwardVector(yaw)
 			m.X += w.ClipMove(mobBox(m.X, m.Y, m.Z), 0, hx*0.6)
 			m.Z += w.ClipMove(mobBox(m.X, m.Y, m.Z), 2, hz*0.6)
@@ -718,7 +734,8 @@ func spearGoalTickForTarget(ctx *aiContext, nearest *session) {
 // 并在共享锥形/距离/视线判定中命中前方目标；受物品攻击速度冷却限制。支持步行与
 // 骑乘状态（骑乘期间不要求下坐骑）。
 func (s *Server) firePlayerSpear(player *session) {
-	if player == nil || !player.spearCharging || s == nil {
+	if player == nil || !player.spearCharging || s == nil || player.isDead() ||
+		player.gameModeID() == uint8(config.GameModeSpectator) {
 		return
 	}
 	stack := player.inventory.Get(player.spearSlot)

@@ -185,6 +185,9 @@ func wireConnectionConnected(props map[string]string, dir string) bool {
 // blockOwnSignal 返回方块自身沿 direction 发射的信号强度
 // （原版 getSignal 中“方块行为”的部分，不含导体强充能重定向）。
 func (s *Server) blockOwnSignal(w *world.World, pos [3]int, state uint16, dir string) int {
+	if state == world.AirBlock {
+		return 0
+	}
 	// 幽匿传感器（sculk_sensor / calibrated_sculk_sensor）：激活期向所有方向
 	// 发射 1–15（按振动源到传感器的距离衰减，见 sculkSensorSignalStrengthFor），
 	// 但校准传感器不在校准输入面（facing 侧）输出，见
@@ -194,7 +197,7 @@ func (s *Server) blockOwnSignal(w *world.World, pos [3]int, state uint16, dir st
 	// 比较器读的是另一个通道（最近一次振动频率，见 comparatorInputSignal /
 	// sculkSensorAnalogSignal），不在这里。
 	if isSculkSensorKind(sculkBlockKindOf(state)) {
-		if calibratedSculkSensorBlocksOutput(state, dir) {
+		if w == nil || calibratedSculkSensorBlocksOutput(state, dir) {
 			return 0
 		}
 		return s.sculkSensorSignal(w.Dimension(), pos)
@@ -208,13 +211,20 @@ func (s *Server) blockOwnSignal(w *world.World, pos [3]int, state uint16, dir st
 	// 陷阱箱只有 waterlogged 属性，不在 StateProps 表中；先按状态名处理
 	// 打开供电，再进入属性表的通用路径。
 	if name, ok := registry.BlockNameByState(state); ok && name == "minecraft:trapped_chest" {
-		if s.trappedChestOpen(w.Dimension(), pos) {
+		if w != nil && s.trappedChestOpen(w.Dimension(), pos) {
 			return 15
 		}
 		return 0
 	}
 	name, props, ok := registry.StateProps(state)
 	if !ok {
+		// 陷阱箱只有 waterlogged 属性，不在 StateProps 表中。
+		if bname, bOK := registry.BlockNameByState(state); bOK && bname == "minecraft:trapped_chest" {
+			if w != nil && s.trappedChestOpen(w.Dimension(), pos) {
+				return 15
+			}
+			return 0
+		}
 		// 光照传感器不在 BlockPropertyStates 中，power 由连续状态区间反解；
 		// 向所有方向发射相同强度（原版 DaylightDetectorBlock.getSignal）。
 		if isDaylightDetectorState(state) {
@@ -224,6 +234,10 @@ func (s *Server) blockOwnSignal(w *world.World, pos [3]int, state uint16, dir st
 		}
 		return 0
 	}
+	return s.blockOwnSignalProps(w, pos, state, name, props, dir)
+}
+
+func (s *Server) blockOwnSignalProps(w *world.World, pos [3]int, state uint16, name string, props map[string]string, dir string) int {
 	switch {
 	case name == wireName:
 		power, _ := parseIntProp(props, "power")
@@ -301,15 +315,22 @@ func (s *Server) blockOwnSignal(w *world.World, pos [3]int, state uint16, dir st
 // blockDirectSignal 返回方块沿 direction 提供的 direct signal
 // （原版 getDirectSignal；用于导体方块的强充能重定向）。
 func (s *Server) blockDirectSignal(w *world.World, pos [3]int, state uint16, dir string) int {
+	if state == world.AirBlock {
+		return 0
+	}
 	name, props, ok := registry.StateProps(state)
 	if !ok {
 		return 0
 	}
+	return s.blockDirectSignalProps(w, pos, state, name, props, dir)
+}
+
+func (s *Server) blockDirectSignalProps(w *world.World, pos [3]int, state uint16, name string, props map[string]string, dir string) int {
 	switch {
 	case name == redstoneTorchName || name == redstoneWallTorchName:
 		// 两种火把的默认行为：direct signal 仅指向下方（点亮时）。
 		if dir == "down" {
-			return s.blockOwnSignal(w, pos, state, dir)
+			return s.blockOwnSignalProps(w, pos, state, name, props, dir)
 		}
 		return 0
 	case name == leverName || buttonNames[name]:
@@ -319,7 +340,7 @@ func (s *Server) blockDirectSignal(w *world.World, pos [3]int, state uint16, dir
 		return 0
 	case name == repeaterName || name == comparatorName || name == observerName:
 		// 原版二极管/侦测器的 getDirectSignal 委托 getSignal。
-		return s.blockOwnSignal(w, pos, state, dir)
+		return s.blockOwnSignalProps(w, pos, state, name, props, dir)
 	case name == tripwireHookName:
 		// 原版 TripWireHookBlock.getDirectSignal：仅向 facing 方向强充能。
 		if props["powered"] == "true" && dir == props["facing"] {
@@ -341,22 +362,39 @@ func (s *Server) blockDirectSignal(w *world.World, pos [3]int, state uint16, dir
 	return 0
 }
 
+var neighborDirOffsets6 = [6]struct {
+	dx, dy, dz int
+	dir        string
+}{
+	{1, 0, 0, "east"},
+	{-1, 0, 0, "west"},
+	{0, 1, 0, "up"},
+	{0, -1, 0, "down"},
+	{0, 0, 1, "south"},
+	{0, 0, -1, "north"},
+}
+
 // directSignalTo 返回“位置 pos 作为导体方块被强充能”的强度：取六个相邻方块
 // direct signal 的最大值（原版 SignalGetter.getDirectSignalTo）。
 func (s *Server) directSignalTo(w *world.World, pos [3]int) int {
+	if w == nil {
+		return 0
+	}
 	best := 0
-	for _, offset := range neighborOffsets6 {
-		neighbor := [3]int{pos[0] + offset[0], pos[1] + offset[1], pos[2] + offset[2]}
+	for _, offset := range neighborDirOffsets6 {
+		neighbor := [3]int{pos[0] + offset.dx, pos[1] + offset.dy, pos[2] + offset.dz}
 		if _, ok := world.SectionIndex(neighbor[1]); !ok {
 			continue
 		}
-		dir, ok := dirBetween(pos, neighbor)
-		if !ok {
+		state := w.BlockAtNoLoad(neighbor[0], neighbor[1], neighbor[2])
+		if state == world.AirBlock {
 			continue
 		}
-		state := w.BlockAtNoLoad(neighbor[0], neighbor[1], neighbor[2])
-		if signal := s.blockDirectSignal(w, neighbor, state, dir); signal > best {
+		if signal := s.blockDirectSignal(w, neighbor, state, offset.dir); signal > best {
 			best = signal
+			if best >= 15 {
+				return 15
+			}
 		}
 	}
 	return best
@@ -365,10 +403,16 @@ func (s *Server) directSignalTo(w *world.World, pos [3]int) int {
 // emittedSignal 对应原版 SignalGetter.getSignal(pos, direction)：
 // 方块自身发射值与（仅导体方块的）强充能重定向取最大值。
 func (s *Server) emittedSignal(w *world.World, pos [3]int, dir string) int {
+	if w == nil {
+		return 0
+	}
 	if _, ok := world.SectionIndex(pos[1]); !ok {
 		return 0
 	}
 	state := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
+	if state == world.AirBlock {
+		return 0
+	}
 	own := s.blockOwnSignal(w, pos, state, dir)
 	if s.conductorState(state) {
 		if redirect := s.directSignalTo(w, pos); redirect > own {
@@ -381,14 +425,13 @@ func (s *Server) emittedSignal(w *world.World, pos [3]int, dir string) int {
 // bestNeighborSignal 对应原版 Level.getBestNeighborSignal：
 // 六个相邻方块向本位置发射的信号最大值。
 func (s *Server) bestNeighborSignal(w *world.World, pos [3]int) int {
+	if w == nil {
+		return 0
+	}
 	best := 0
-	for _, offset := range neighborOffsets6 {
-		neighbor := [3]int{pos[0] + offset[0], pos[1] + offset[1], pos[2] + offset[2]}
-		dir, ok := dirBetween(pos, neighbor)
-		if !ok {
-			continue
-		}
-		if signal := s.emittedSignal(w, neighbor, dir); signal > best {
+	for _, offset := range neighborDirOffsets6 {
+		neighbor := [3]int{pos[0] + offset.dx, pos[1] + offset.dy, pos[2] + offset.dz}
+		if signal := s.emittedSignal(w, neighbor, offset.dir); signal > best {
 			best = signal
 			if best >= 15 {
 				return 15
@@ -406,6 +449,9 @@ func (s *Server) bestNeighborSignal(w *world.World, pos [3]int) int {
 // comparatorInputSignal（redstone_extra.go）中完成（hasAnalogOutputSignal /
 // containerAnalogSignal），包括蛋糕与堆肥桶这类不发射红石信号的方块。
 func (s *Server) diodeInputPower(w *world.World, pos [3]int, facing string) int {
+	if w == nil {
+		return 0
+	}
 	inputPos := offsetDir(pos, facing)
 	signal := s.emittedSignal(w, inputPos, facing)
 	if state := s.blockIfLoaded(w, inputPos); isWireState(state) {
@@ -429,6 +475,9 @@ func cakeAnalogSignal(state uint16) int {
 
 // blockIfLoaded 读取方块状态；坐标所在 section 未加载时返回空气。
 func (s *Server) blockIfLoaded(w *world.World, pos [3]int) uint16 {
+	if w == nil {
+		return world.AirBlock
+	}
 	if _, ok := world.SectionIndex(pos[1]); !ok {
 		return world.AirBlock
 	}
@@ -439,13 +488,16 @@ func (s *Server) blockIfLoaded(w *world.World, pos [3]int) uint16 {
 // 比较器侧面输入（diodesOnly=true 时仅二极管）使用的信号。
 func (s *Server) controlInputSignal(w *world.World, pos [3]int, dir string, diodesOnly bool) int {
 	state := s.blockIfLoaded(w, pos)
+	if state == world.AirBlock {
+		return 0
+	}
 	name, props, ok := registry.StateProps(state)
 	if !ok {
-		name, _ = s.blockNameOf(state)
+		return 0
 	}
 	if diodesOnly {
-		if isDiodeState(state) {
-			return s.blockDirectSignal(w, pos, state, dir)
+		if name == repeaterName || name == comparatorName {
+			return s.blockDirectSignalProps(w, pos, state, name, props, dir)
 		}
 		return 0
 	}
@@ -460,7 +512,7 @@ func (s *Server) controlInputSignal(w *world.World, pos [3]int, dir string, diod
 		return power
 	}
 	if isSignalSourceName(name) {
-		return s.blockDirectSignal(w, pos, state, dir)
+		return s.blockDirectSignalProps(w, pos, state, name, props, dir)
 	}
 	return 0
 }

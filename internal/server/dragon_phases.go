@@ -270,8 +270,13 @@ func dragonJavaCosF(radians float32) float32 {
 }
 
 func dragonNormalizeF(x, y, z float32) (float32, float32, float32) {
+	if math.IsNaN(float64(x)) || math.IsInf(float64(x), 0) ||
+		math.IsNaN(float64(y)) || math.IsInf(float64(y), 0) ||
+		math.IsNaN(float64(z)) || math.IsInf(float64(z), 0) {
+		return 0, 0, 0
+	}
 	length := float32(math.Sqrt(float64(x*x + y*y + z*z)))
-	if length < dragonNormalizeEpsilon {
+	if math.IsNaN(float64(length)) || math.IsInf(float64(length), 0) || length < dragonNormalizeEpsilon {
 		return 0, 0, 0
 	}
 	return x / length, y / length, z / length
@@ -466,10 +471,21 @@ func (d *dragonEntity) dragonFly(phase dragonPhase, target dragonPathPoint, targ
 	if !targetValid {
 		return
 	}
+	if math.IsNaN(here.X) || math.IsInf(here.X, 0) ||
+		math.IsNaN(here.Y) || math.IsInf(here.Y, 0) ||
+		math.IsNaN(here.Z) || math.IsInf(here.Z, 0) ||
+		math.IsNaN(target.X) || math.IsInf(target.X, 0) ||
+		math.IsNaN(target.Y) || math.IsInf(target.Y, 0) ||
+		math.IsNaN(target.Z) || math.IsInf(target.Z, 0) {
+		return
+	}
 	dx := target.X - here.X
 	dy := target.Y - here.Y
 	dz := target.Z - here.Z
 	awaySq := dx*dx + dy*dy + dz*dz
+	if math.IsNaN(awaySq) || math.IsInf(awaySq, 0) {
+		return
+	}
 	rise := d.dragonFlySpeed(phase)
 	across := math.Sqrt(dx*dx + dz*dz)
 	if across > 0 {
@@ -511,7 +527,7 @@ func (d *dragonEntity) dragonFly(phase dragonPhase, target dragonPathPoint, targ
 	d.VelocityY *= 0.91
 	d.VelocityZ *= float64(slide)
 	d.X, d.Y, d.Z = movedX, movedY, movedZ
-	horizontal := math.Hypot(d.VelocityX, d.VelocityZ)
+	horizontal := math.Sqrt(d.VelocityX*d.VelocityX + d.VelocityZ*d.VelocityZ)
 	if horizontal > 1e-4 {
 		d.Pitch = float32(-math.Atan2(d.VelocityY, horizontal) * 180 / math.Pi)
 	} else {
@@ -581,9 +597,10 @@ func (s *Server) dragonCircleOnLocked(d *dragonEntity, outer bool, turn dragonPh
 }
 
 func (s *Server) dragonHoldingPatternTargetLocked(d *dragonEntity, players []*session) {
+	crystals := -1
 	if d.Path.Valid && d.Path.done() {
 		portal := dragonPortalPoint(d)
-		crystals := s.dragonAliveCrystalCountLocked()
+		crystals = s.dragonAliveCrystalCountLocked()
 		if s.nextInt(crystals+3) == 0 {
 			s.setDragonPhaseLocked(d, dragonPhaseLandingApproach)
 			return
@@ -592,9 +609,21 @@ func (s *Server) dragonHoldingPatternTargetLocked(d *dragonEntity, players []*se
 		away := 64.0
 		if player != nil {
 			px, py, pz, _, _ := player.playerPosition()
-			away = dragonDistanceToCenterSquared(portal, dragonPathPoint{X: px, Y: py, Z: pz}) / 512
+			if !math.IsNaN(px) && !math.IsInf(px, 0) &&
+				!math.IsNaN(py) && !math.IsInf(py, 0) &&
+				!math.IsNaN(pz) && !math.IsInf(pz, 0) {
+				away = dragonDistanceToCenterSquared(portal, dragonPathPoint{X: px, Y: py, Z: pz}) / 512
+			}
 		}
-		if player != nil && (s.nextInt(int(away+2)) == 0 || s.nextInt(crystals+2) == 0) {
+		awayBound := 2
+		if !math.IsNaN(away) && !math.IsInf(away, 0) && away >= 0 {
+			const maxAway = 1 << 20
+			if away > maxAway {
+				away = maxAway
+			}
+			awayBound = int(away + 2)
+		}
+		if player != nil && (s.nextInt(awayBound) == 0 || s.nextInt(crystals+2) == 0) {
 			d.TargetPlayer = player
 			s.setDragonPhaseLocked(d, dragonPhaseStrafePlayer)
 			return
@@ -602,7 +631,13 @@ func (s *Server) dragonHoldingPatternTargetLocked(d *dragonEntity, players []*se
 	}
 	// 原版 DragonHoldingPatternPhase.findNewTarget：dragonFight 存在且仍有
 	// 存活水晶时外圈（0..11）盘旋，水晶全部死亡后改走中圈（12..19）。
-	outer := s != nil && s.dragonCrystals != nil && s.dragonAliveCrystalCountLocked() > 0
+	outer := false
+	if s != nil && s.dragonCrystals != nil {
+		if crystals < 0 {
+			crystals = s.dragonAliveCrystalCountLocked()
+		}
+		outer = crystals > 0
+	}
 	s.dragonCircleOnLocked(d, outer, dragonPhaseHoldingPattern)
 }
 
@@ -847,7 +882,8 @@ func (s *Server) dragonFlameTickLocked(d *dragonEntity) bool {
 }
 
 func (s *Server) dragonTakeoffTargetLocked(d *dragonEntity) {
-	first := dragonPhaseMinNode(s.dragonAliveCrystalCountLocked())
+	crystals := s.dragonAliveCrystalCountLocked()
+	first := dragonPhaseMinNode(crystals)
 	from := s.dragonClosestNodeLocked(d, d.X, d.Y, d.Z)
 	portal := dragonPortalPoint(d)
 	lift := math.Sqrt(dragonDistanceToCenterSquared(portal, dragonPathPoint{X: d.X, Y: d.Y, Z: d.Z})) / 4
@@ -858,7 +894,6 @@ func (s *Server) dragonTakeoffTargetLocked(d *dragonEntity) {
 	lookX, _, lookZ := dragonViewVectorF(pitch, d.HeadYaw)
 	toPoint := dragonPathPoint{X: float64(-lookX) * 40, Y: 105, Z: float64(-lookZ) * 40}
 	to := s.dragonClosestNodeToLocked(d, toPoint)
-	crystals := s.dragonAliveCrystalCountLocked()
 	if crystals > 0 {
 		to = ((to % 12) + 12) % 12
 	} else {

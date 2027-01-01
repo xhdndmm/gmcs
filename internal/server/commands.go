@@ -2175,6 +2175,9 @@ func (s *session) teleportToPosition(x, y, z float64) {
 
 // suggestCommand 返回与输入最接近且有权限使用的命令名（用于未知命令提示）。
 func (s *Server) suggestCommand(player *session, name string) string {
+	if len(name) > 64 {
+		return ""
+	}
 	best := ""
 	bestDistance := 3 // 只提示距离 1–2 的拼写错误
 	for _, command := range commands {

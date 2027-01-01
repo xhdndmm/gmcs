@@ -5,16 +5,18 @@
 package vanilla
 
 import (
-	"container/list"
 	"sync"
 )
 
 // baseChunkEntry 是一次基础地形生成；并发请求同一区块时只生成一次。
 type baseChunkEntry struct {
+	key      chunkCoord
 	once     sync.Once
 	chunk    *baseChunk
 	expanded *GeneratedChunk // 仅供 get/getOrGenerate 兼容测试调用，生产不填充
-	elem     *list.Element
+	prev     *baseChunkEntry
+	next     *baseChunkEntry
+	inList   bool
 }
 
 // baseChunkCache 缓存“只含基础地形（密度/含水层/表面/雕刻器）”的区块，
@@ -27,7 +29,9 @@ type baseChunkEntry struct {
 type baseChunkCache struct {
 	mu      sync.Mutex
 	entries map[chunkCoord]*baseChunkEntry
-	order   *list.List // 前端最新
+	head    *baseChunkEntry // 最新
+	tail    *baseChunkEntry // 最旧
+	orderN  int
 	limit   int
 	// baseChunkCacheLimit 是基础地形缓存上限。5×5 邻域在 3 个预生成
 	// worker 下会同时活跃约 75 块；160 留出足够复用余量，同时保持缓存
@@ -40,9 +44,59 @@ const baseChunkCacheLimit = 160
 func newBaseChunkCache(limit int) *baseChunkCache {
 	return &baseChunkCache{
 		entries: make(map[chunkCoord]*baseChunkEntry, limit),
-		order:   list.New(),
 		limit:   limit,
 	}
+}
+
+func (c *baseChunkCache) pushFrontLocked(entry *baseChunkEntry) {
+	entry.prev = nil
+	entry.next = c.head
+	if c.head != nil {
+		c.head.prev = entry
+	} else {
+		c.tail = entry
+	}
+	c.head = entry
+	entry.inList = true
+	c.orderN++
+}
+
+func (c *baseChunkCache) removeLocked(entry *baseChunkEntry) {
+	if !entry.inList {
+		return
+	}
+	if entry.prev != nil {
+		entry.prev.next = entry.next
+	} else {
+		c.head = entry.next
+	}
+	if entry.next != nil {
+		entry.next.prev = entry.prev
+	} else {
+		c.tail = entry.prev
+	}
+	entry.prev = nil
+	entry.next = nil
+	entry.inList = false
+	c.orderN--
+}
+
+func (c *baseChunkCache) moveToFrontLocked(entry *baseChunkEntry) {
+	if !entry.inList || c.head == entry {
+		return
+	}
+	if entry.prev != nil {
+		entry.prev.next = entry.next
+	}
+	if entry.next != nil {
+		entry.next.prev = entry.prev
+	} else {
+		c.tail = entry.prev
+	}
+	entry.prev = nil
+	entry.next = c.head
+	c.head.prev = entry
+	c.head = entry
 }
 
 // getCompact 返回已经生成完成的紧凑快照；生成中的条目返回 nil。
@@ -83,9 +137,9 @@ func (c *baseChunkCache) getOrGenerateCompact(key chunkCoord, generate func() *G
 	c.mu.Lock()
 	entry, ok := c.entries[key]
 	if !ok {
-		entry = &baseChunkEntry{}
+		entry = &baseChunkEntry{key: key}
 		c.entries[key] = entry
-		entry.elem = c.order.PushFront(key)
+		c.pushFrontLocked(entry)
 		c.evictLocked()
 	} else if entry.chunk != nil {
 		c.touchLocked(entry)
@@ -101,8 +155,8 @@ func (c *baseChunkCache) getOrGenerateCompact(key chunkCoord, generate func() *G
 			generated.blocks = nil
 		}
 		entry.expanded = nil
-		if current, exists := c.entries[key]; exists && current == entry && entry.elem != nil {
-			c.order.MoveToFront(entry.elem)
+		if current, exists := c.entries[key]; exists && current == entry && entry.inList {
+			c.moveToFrontLocked(entry)
 		}
 		c.mu.Unlock()
 	})
@@ -152,16 +206,16 @@ func (c *baseChunkCache) put(key chunkCoord, chunk *GeneratedChunk) {
 		c.mu.Unlock()
 		return
 	}
-	entry := &baseChunkEntry{chunk: newBaseChunk(chunk)}
+	entry := &baseChunkEntry{key: key, chunk: newBaseChunk(chunk)}
 	c.entries[key] = entry
-	entry.elem = c.order.PushFront(key)
+	c.pushFrontLocked(entry)
 	c.evictLocked()
 	c.mu.Unlock()
 }
 
 func (c *baseChunkCache) touchLocked(entry *baseChunkEntry) {
-	if entry.elem != nil {
-		c.order.MoveToFront(entry.elem)
+	if entry.inList {
+		c.moveToFrontLocked(entry)
 	}
 }
 
@@ -171,34 +225,25 @@ func (c *baseChunkCache) evictLocked() {
 	if c.limit <= 0 {
 		return
 	}
-	for c.order.Len() > c.limit {
-		elem := c.order.Back()
-		if elem == nil {
+	checked := 0
+	for c.orderN > c.limit {
+		entry := c.tail
+		if entry == nil {
 			return
 		}
-		key := elem.Value.(chunkCoord)
-		entry, ok := c.entries[key]
-		if ok && entry.chunk == nil {
+		if entry.chunk == nil {
 			// 生成中的条目不能删；移到前端，避免阻塞淘汰循环。
-			c.order.MoveToFront(elem)
-			// 如果所有条目都在生成中，停止本轮扫描。
-			if c.allInFlightLocked() {
+			c.moveToFrontLocked(entry)
+			checked++
+			if checked >= c.orderN {
 				return
 			}
 			continue
 		}
-		c.order.Remove(elem)
-		delete(c.entries, key)
+		c.removeLocked(entry)
+		delete(c.entries, entry.key)
+		checked = 0
 	}
-}
-
-func (c *baseChunkCache) allInFlightLocked() bool {
-	for _, entry := range c.entries {
-		if entry.chunk != nil {
-			return false
-		}
-	}
-	return true
 }
 
 func (c *baseChunkCache) clear() {
@@ -213,6 +258,8 @@ func (c *baseChunkCache) clear() {
 		}
 	}
 	c.entries = make(map[chunkCoord]*baseChunkEntry)
-	c.order = list.New()
+	c.head = nil
+	c.tail = nil
+	c.orderN = 0
 	c.mu.Unlock()
 }

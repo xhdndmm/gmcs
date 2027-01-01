@@ -33,7 +33,8 @@ type MoveVehicle struct {
 // （各 float32）：着地标志只存在于 Serverbound Move Vehicle，多写一个字节
 // 会让客户端把尾部字节当成下一个包，导致解码失败。
 func EncodeMoveVehicle(x, y, z float64, yaw, pitch float32) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDMoveVehicle))
+	packet := make([]byte, 0, 33)
+	packet = AppendVarInt(packet, int32(PlayPacketIDMoveVehicle))
 	packet = AppendFloat64(packet, x)
 	packet = AppendFloat64(packet, y)
 	packet = AppendFloat64(packet, z)
@@ -82,7 +83,12 @@ func ParseMoveVehicle(packet []byte) (MoveVehicle, error) {
 // EncodeSetPassengers 编码 Set Passengers：vehicleID 为载具实体 ID，
 // passengers 的先后顺序即乘客座位顺序。
 func EncodeSetPassengers(vehicleID int32, passengers []int32) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDSetPassengers))
+	size := 1 + varIntLen(vehicleID) + varIntLen(int32(len(passengers)))
+	for _, passenger := range passengers {
+		size += varIntLen(passenger)
+	}
+	packet := make([]byte, 0, size)
+	packet = AppendVarInt(packet, int32(PlayPacketIDSetPassengers))
 	packet = AppendVarInt(packet, vehicleID)
 	packet = AppendVarInt(packet, int32(len(passengers)))
 	for _, passenger := range passengers {

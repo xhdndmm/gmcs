@@ -18,7 +18,7 @@ import (
 
 // respawnPlayer 处理玩家的重生请求：重置状态、发送 Respawn 包并传送回出生点。
 func (s *Server) respawnPlayer(player *session) {
-	if !player.markRespawned() {
+	if s == nil || player == nil || !player.markRespawned() {
 		return // 未死亡或已在重生中。
 	}
 	// 原版重生会重建玩家对象与挖掘状态：清除进行中的挖掘/延迟破坏/使用状态。
@@ -204,10 +204,17 @@ func advanceTickDeadline(now, next time.Time, interval, maxLag time.Duration) ti
 // moveMobAway 让生物朝远离目标的方向移动一步（骷髅保持射程）。
 // 会同步更新朝向。调用方必须持有 entityMu。
 func (s *Server) moveMobAway(w *world.World, m *mob, fromX, fromZ, speed float64) bool {
+	if w == nil || m == nil || math.IsNaN(fromX) || math.IsInf(fromX, 0) ||
+		math.IsNaN(fromZ) || math.IsInf(fromZ, 0) ||
+		math.IsNaN(speed) || math.IsInf(speed, 0) ||
+		math.IsNaN(m.X) || math.IsInf(m.X, 0) ||
+		math.IsNaN(m.Z) || math.IsInf(m.Z, 0) {
+		return false
+	}
 	speed *= mobMovementMultiplier(m)
 	dx, dz := m.X-fromX, m.Z-fromZ
 	distance := math.Hypot(dx, dz)
-	if distance < 1e-3 {
+	if distance < 1e-3 || math.IsNaN(distance) || math.IsInf(distance, 0) {
 		return false
 	}
 	stepX := dx / distance * speed
@@ -470,10 +477,19 @@ func (s *Server) resolveMobRegistryIDs() {
 // 供幻翼/恼鬼等可穿行于空中的生物使用。需要一个世界中转（碰撞盒校验）的
 // 调用方使用 moveFlyingMobTowardWorld。
 func (s *Server) moveFlyingMobToward(m *mob, x, y, z, speed float64) bool {
+	if m == nil || math.IsNaN(x) || math.IsInf(x, 0) ||
+		math.IsNaN(y) || math.IsInf(y, 0) ||
+		math.IsNaN(z) || math.IsInf(z, 0) ||
+		math.IsNaN(speed) || math.IsInf(speed, 0) ||
+		math.IsNaN(m.X) || math.IsInf(m.X, 0) ||
+		math.IsNaN(m.Y) || math.IsInf(m.Y, 0) ||
+		math.IsNaN(m.Z) || math.IsInf(m.Z, 0) {
+		return false
+	}
 	speed *= mobMovementMultiplier(m)
 	dx, dy, dz := x-m.X, y-m.Y, z-m.Z
 	distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
-	if distance < 0.05 {
+	if distance < 0.05 || math.IsNaN(distance) || math.IsInf(distance, 0) {
 		return false
 	}
 	m.X += dx / distance * speed
@@ -566,6 +582,16 @@ func (s *Server) followFlyingPath(w *world.World, m *mob, speed float64) bool {
 // moveFlyingMobTowardWorld 让飞行生物通过三维空气 A* 绕开方块；找不到
 // 路径时回退到直线飞行（原版 Phantom/Ghast 的移动近似）。
 func (s *Server) moveFlyingMobTowardWorld(w *world.World, m *mob, x, y, z, speed float64) bool {
+	if s == nil || w == nil || m == nil ||
+		math.IsNaN(x) || math.IsInf(x, 0) ||
+		math.IsNaN(y) || math.IsInf(y, 0) ||
+		math.IsNaN(z) || math.IsInf(z, 0) ||
+		math.IsNaN(speed) || math.IsInf(speed, 0) ||
+		math.IsNaN(m.X) || math.IsInf(m.X, 0) ||
+		math.IsNaN(m.Y) || math.IsInf(m.Y, 0) ||
+		math.IsNaN(m.Z) || math.IsInf(m.Z, 0) {
+		return false
+	}
 	if m.Path3D && len(m.Path) > 0 {
 		if s.followFlyingPath(w, m, speed) {
 			return true

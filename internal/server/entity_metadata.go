@@ -110,13 +110,14 @@ func playerSleepingPosPacket(player *session) []byte {
 }
 
 func (s *Server) playerEntityMetadataPackets(player *session) [][]byte {
-	packets := [][]byte{
+	packets := make([][]byte, 0, 6)
+	packets = append(packets,
 		s.playerSkinPacket(player),
 		playerMainHandPacket(player),
 		playerPoseMetadata(player.entityID, playerCurrentPose(player)),
 		playerSharedFlagsPacket(player),
 		playerLivingFlagsPacket(player),
-	}
+	)
 	if sleepPos := playerSleepingPosPacket(player); sleepPos != nil {
 		packets = append(packets, sleepPos)
 	}
@@ -127,11 +128,12 @@ func (s *Server) playerEntityMetadataPackets(player *session) [][]byte {
 // （姿态、共享 flags、living flags）。主手与吸收生命/分数仍由
 // playerBaseMetadataPackets 负责，皮肤层由客户端本地档案提供。
 func playerStateMetadataPackets(player *session) [][]byte {
-	packets := [][]byte{
+	packets := make([][]byte, 0, 4)
+	packets = append(packets,
 		playerPoseMetadata(player.entityID, playerCurrentPose(player)),
 		playerSharedFlagsPacket(player),
 		playerLivingFlagsPacket(player),
-	}
+	)
 	if sleepPos := playerSleepingPosPacket(player); sleepPos != nil {
 		packets = append(packets, sleepPos)
 	}

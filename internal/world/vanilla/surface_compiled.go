@@ -208,6 +208,11 @@ func (p *compiledSurfaceProgram) applyID(c *surfaceContext, _, y, _ int) (uint16
 	}
 	code := p.code
 	n := len(code)
+	bx, by, bz := c.blockX, c.blockY, c.blockZ
+	stoneAbove := c.stoneDepthAbove
+	minSurf := c.minSurfaceLevel
+	var biome string
+	var biomeLoaded bool
 	for pc := 0; pc < n; {
 		ins := code[pc]
 		var res bool
@@ -217,21 +222,32 @@ func (p *compiledSurfaceProgram) applyID(c *surfaceContext, _, y, _ int) (uint16
 		case opBandlands:
 			return c.bandIDAtY(y), true
 		case opAbovePrelim:
-			res = c.blockY >= c.preliminarySurfaceLevel
+			res = by >= c.preliminarySurfaceLevel
 		case opBiomeSingle:
-			res = c.biome() == p.biomeSingles[ins.auxIdx]
+			if !biomeLoaded {
+				biome = c.biome()
+				biomeLoaded = true
+			}
+			res = biome == p.biomeSingles[ins.auxIdx]
 		case opBiomeList:
-			b := c.biome()
+			if !biomeLoaded {
+				biome = c.biome()
+				biomeLoaded = true
+			}
 			for _, name := range p.biomeLists[ins.auxIdx] {
-				if b == name {
+				if biome == name {
 					res = true
 					break
 				}
 			}
 		case opBiomeMap:
-			_, res = p.biomeMaps[ins.auxIdx][c.biome()]
+			if !biomeLoaded {
+				biome = c.biome()
+				biomeLoaded = true
+			}
+			_, res = p.biomeMaps[ins.auxIdx][biome]
 		case opHole:
-			res = c.minSurfaceLevel <= 0
+			res = minSurf <= 0
 		case opSteep:
 			res = c.steep()
 		case opTemperature:
@@ -243,7 +259,7 @@ func (p *compiledSurfaceProgram) applyID(c *surfaceContext, _, y, _ int) (uint16
 					res = c.noiseResultMask&bit != 0
 				} else {
 					nc := &p.noises[ins.auxIdx]
-					val := nc.noise.Value(float64(c.blockX), 0, float64(c.blockZ))
+					val := nc.noise.Value(float64(bx), 0, float64(bz))
 					res = val >= nc.minimum && val <= nc.maximum
 					c.noiseValidMask |= bit
 					if res {
@@ -254,17 +270,17 @@ func (p *compiledSurfaceProgram) applyID(c *surfaceContext, _, y, _ int) (uint16
 				}
 			} else {
 				nc := &p.noises[ins.auxIdx]
-				val := nc.noise.Value(float64(c.blockX), 0, float64(c.blockZ))
+				val := nc.noise.Value(float64(bx), 0, float64(bz))
 				res = val >= nc.minimum && val <= nc.maximum
 			}
 		case opStoneDepth:
-			depth := c.stoneDepthAbove
+			depth := stoneAbove
 			if ins.flags&sfCeiling != 0 {
 				depth = c.surfaceDepth
 			}
 			add := 0
 			if ins.flags&sfAddDepth != 0 {
-				add = c.minSurfaceLevel
+				add = minSurf
 			}
 			secondary := 0
 			if ins.arg1 != 0 {
@@ -276,20 +292,19 @@ func (p *compiledSurfaceProgram) applyID(c *surfaceContext, _, y, _ int) (uint16
 			if c.stoneDepthBelow == noStoneDepth {
 				res = true
 			} else {
-				by := c.blockY
+				wy := by
 				if ins.flags&sfAddDepth != 0 {
-					by += c.stoneDepthAbove
+					wy += stoneAbove
 				}
-				res = by >= c.stoneDepthBelow+int(ins.arg0)+c.minSurfaceLevel*int(ins.arg1)
+				res = wy >= c.stoneDepthBelow+int(ins.arg0)+minSurf*int(ins.arg1)
 			}
 		case opYAbove:
-			by := c.blockY
+			yy := by
 			if ins.flags&sfAddDepth != 0 {
-				by += c.stoneDepthAbove
+				yy += stoneAbove
 			}
-			res = by >= int(ins.arg0)+c.minSurfaceLevel*int(ins.arg1)
+			res = yy >= int(ins.arg0)+minSurf*int(ins.arg1)
 		case opVerticalGradient:
-			by := c.blockY
 			trueY := int(ins.arg0)
 			falseY := int(ins.arg1)
 			if by <= trueY {
@@ -301,9 +316,9 @@ func (p *compiledSurfaceProgram) applyID(c *surfaceContext, _, y, _ int) (uint16
 				gc := &p.grads[ins.auxIdx]
 				var rnd float32
 				if gc.legacy {
-					rnd = gc.legacyFactory.AtFloat(c.blockX, by, c.blockZ)
+					rnd = gc.legacyFactory.AtFloat(bx, by, bz)
 				} else {
-					rnd = gc.xoroshiro.AtFloat(c.blockX, by, c.blockZ)
+					rnd = gc.xoroshiro.AtFloat(bx, by, bz)
 				}
 				res = float64(rnd) < chance
 			}

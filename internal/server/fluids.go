@@ -406,12 +406,18 @@ func (s *Server) fluidCanBeReplacedWith(targetState uint16, incoming string, dir
 var worldgenLavaExposeDirs = [5][3]int{{0, -1, 0}, {1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1}}
 
 func (s *Server) scheduleWorldgenLavaTicks(w *world.World, dim world.Dimension, pos world.ChunkPos) {
+	if w == nil {
+		return
+	}
 	for _, block := range w.ChunkBlockStatePositions(pos.X, pos.Z, func(state uint16) bool {
 		return state == world.LavaBlock
 	}) {
 		x, y, z := block[0], block[1], block[2]
 		exposed := false
 		for _, dir := range worldgenLavaExposeDirs {
+			if _, ok := world.SectionIndex(y + dir[1]); !ok {
+				continue
+			}
 			next := w.BlockAtNoLoad(x+dir[0], y+dir[1], z+dir[2])
 			if next == world.AirBlock || next == world.WaterBlock {
 				exposed = true
@@ -443,8 +449,15 @@ func (s *Server) scheduledFluidKindAt(dim world.Dimension, pos [3]int) string {
 // scheduleFluidTick 安排位置的流体计划刻；同位置同类型已有计划刻时取更早
 // 延迟（原版 LevelTicks.schedule 语义），不同类型可共存。
 func (s *Server) scheduleFluidTick(dim world.Dimension, pos [3]int, ticks int) {
+	if _, ok := world.SectionIndex(pos[1]); !ok {
+		return
+	}
 	if ticks < 1 {
 		ticks = 1
+	}
+	const maxFluidTickDelay = 20 * 60 * 60 // 1 hour cap to prevent due overflow
+	if ticks > maxFluidTickDelay {
+		ticks = maxFluidTickDelay
 	}
 	key := scheduledTickKey{
 		containerKey: containerKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]},
@@ -462,6 +475,10 @@ func (s *Server) scheduleFluidTick(dim world.Dimension, pos [3]int, ticks int) {
 	}
 	const maxScheduledFluidTicks = 262144
 	due := s.fluidTickNow + ticks
+	if due <= s.fluidTickNow {
+		s.fluidMu.Unlock()
+		return
+	}
 	if existing, ok := s.fluidTicks[key]; !ok || due < existing {
 		if !ok && len(s.fluidTicks) >= maxScheduledFluidTicks {
 			s.fluidMu.Unlock()
@@ -681,6 +698,9 @@ func (s *Server) setFluidBlock(w *world.World, dim world.Dimension, pos [3]int, 
 
 // tickFluid 推进单个流体方块（原版 FlowingFluid.tick + LiquidBlock.tick）。
 func (s *Server) tickFluid(w *world.World, dim world.Dimension, pos [3]int, state uint16) {
+	if w == nil {
+		return
+	}
 	info, ok := fluidInfoOf(state)
 	if !ok {
 		return
@@ -1082,6 +1102,12 @@ func releaseFluidSpreadContext(ctx *fluidSpreadContext) {
 
 // blockState 返回位置状态（带缓存）。
 func (c *fluidSpreadContext) blockState(pos [3]int) uint16 {
+	if c == nil || c.w == nil {
+		return world.AirBlock
+	}
+	if _, ok := world.SectionIndex(pos[1]); !ok {
+		return world.AirBlock
+	}
 	if state, ok := c.states[pos]; ok {
 		return state
 	}
@@ -1140,6 +1166,9 @@ func (s *Server) dropFluidReplacedBlock(dim world.Dimension, pos [3]int, targetS
 }
 
 func (s *Server) fluidSpreadTo(w *world.World, dim world.Dimension, pos [3]int, targetState uint16, newState uint16) {
+	if w == nil {
+		return
+	}
 	if _, ok := world.SectionIndex(pos[1]); !ok {
 		return
 	}

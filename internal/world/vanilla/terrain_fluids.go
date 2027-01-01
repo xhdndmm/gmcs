@@ -18,15 +18,34 @@ func (c *GeneratedChunk) markTerrainFluid(x, y, z int) {
 // The official sweep sorts by section first, then traverses noise cells in
 // x/z order, layers from top to bottom, and x/z within each layer.
 func (c *GeneratedChunk) orderTerrainFluids(cellWidth int) {
+	if len(c.terrainFluids) <= 1 {
+		return
+	}
 	if cellWidth <= 0 {
 		cellWidth = 4
 	}
-	rank := func(index int) int {
-		x, z, y := index&15, (index>>4)&15, index>>8
-		return (y>>4)*4096 + ((x/cellWidth)*(16/cellWidth)+z/cellWidth)*16*cellWidth*cellWidth +
-			(15-y%16)*cellWidth*cellWidth + (x%cellWidth)*cellWidth + z%cellWidth
+	if cellWidth == 4 {
+		slices.SortFunc(c.terrainFluids, func(a, b uint32) int {
+			ax, az, ay := int(a&15), int((a>>4)&15), int(a>>8)
+			bx, bz, by := int(b&15), int((b>>4)&15), int(b>>8)
+			ar := (ay>>4)<<12 | ((ax>>2)<<2|az>>2)<<8 | (15-(ay&15))<<4 | (ax&3)<<2 | (az & 3)
+			br := (by>>4)<<12 | ((bx>>2)<<2|bz>>2)<<8 | (15-(by&15))<<4 | (bx&3)<<2 | (bz & 3)
+			return ar - br
+		})
+		return
 	}
-	slices.SortFunc(c.terrainFluids, func(a, b uint32) int { return rank(int(a)) - rank(int(b)) })
+	cellsPerSide := 16 / cellWidth
+	cellArea := cellWidth * cellWidth
+	stripStride := 16 * cellArea
+	slices.SortFunc(c.terrainFluids, func(a, b uint32) int {
+		ax, az, ay := int(a&15), int((a>>4)&15), int(a>>8)
+		bx, bz, by := int(b&15), int((b>>4)&15), int(b>>8)
+		ar := (ay>>4)*4096 + ((ax/cellWidth)*cellsPerSide+az/cellWidth)*stripStride +
+			(15-ay%16)*cellArea + (ax%cellWidth)*cellWidth + az%cellWidth
+		br := (by>>4)*4096 + ((bx/cellWidth)*cellsPerSide+bz/cellWidth)*stripStride +
+			(15-by%16)*cellArea + (bx%cellWidth)*cellWidth + bz%cellWidth
+		return ar - br
+	})
 }
 
 var terrainFluidSides = [...][2]int{{0, -1}, {1, 0}, {0, 1}, {-1, 0}}
@@ -88,10 +107,35 @@ func (r *Router) postProcessTerrainFluids(chunk *GeneratedChunk) {
 	chunk.terrainFluids = nil
 }
 
+var terrainFluidLevelStrings = [16]string{
+	"0", "1", "2", "3", "4", "5", "6", "7",
+	"8", "9", "10", "11", "12", "13", "14", "15",
+}
+
+func parseFluidLevel(s string) int {
+	if len(s) == 1 && s[0] >= '0' && s[0] <= '9' {
+		return int(s[0] - '0')
+	}
+	if len(s) == 2 && s[0] >= '1' && s[0] <= '9' && s[1] >= '0' && s[1] <= '9' {
+		return int(s[0]-'0')*10 + int(s[1]-'0')
+	}
+	if len(s) == 0 {
+		return 0
+	}
+	level, _ := strconv.Atoi(s)
+	return level
+}
+
+func fluidLevelString(level int) string {
+	if level >= 0 && level < len(terrainFluidLevelStrings) {
+		return terrainFluidLevelStrings[level]
+	}
+	return strconv.Itoa(level)
+}
+
 func (f terrainFluid) level(state SurfaceBlock) (int, bool) {
 	if state.Name == f.name {
-		level, _ := strconv.Atoi(state.Properties["level"])
-		return level, true
+		return parseFluidLevel(state.Properties["level"]), true
 	}
 	return 0, f.name == "minecraft:water" && state.Properties["waterlogged"] == "true"
 }
@@ -137,7 +181,7 @@ func (f terrainFluid) slope(c *featureWorld, x, y, z, depth, back int) int {
 }
 
 func (f terrainFluid) place(c *featureWorld, x, y, z, level int) {
-	c.SetBlock(x, y, z, SurfaceBlock{Name: f.name, Properties: map[string]string{"level": strconv.Itoa(level)}})
+	c.SetBlock(x, y, z, SurfaceBlock{Name: f.name, Properties: map[string]string{"level": fluidLevelString(level)}})
 }
 
 func (f terrainFluid) neighbors(c *featureWorld, x, y, z int) (sources, amount int) {

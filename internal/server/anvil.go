@@ -301,7 +301,9 @@ func anvilMergeEnchantments(input, additional item.Stack, additionIsBook, creati
 		level := entry.Level
 		switch {
 		case current == level: // 同名同级：提升一级
-			level++
+			if level < math.MaxInt32 {
+				level++
+			}
 		case current > level: // 已有更高等级：保留
 			level = current
 		}
@@ -599,7 +601,7 @@ func (s *Server) refreshAnvil(player *session, state *anvilState) anvilResult {
 
 	// 成本通过窗口属性 0 同步（原版 DataSlot）。
 	if !sentValid || sentCost != res.cost {
-		player.tryWrite(protocol.EncodeSetContainerProperty(player.windowID, 0, int16(res.cost)))
+		player.tryWrite(protocol.EncodeSetContainerProperty(player.windowID, 0, int16(clampI32(res.cost, math.MaxInt16))))
 	}
 	return res
 }
@@ -781,6 +783,9 @@ func anvilDamageRollHits(roll float64) bool {
 // 使用音效（世界事件 1030）。
 func (s *Server) anvilDamageChance(player *session, dim world.Dimension, pos [3]int) {
 	w := s.worldFor(dim)
+	if w == nil {
+		return
+	}
 	current := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
 	creative := player.gameModeID() == uint8(config.GameModeCreative)
 	if !creative && isAnvilState(current) && anvilDamageRollHits(s.nextRandomFloat24()) {

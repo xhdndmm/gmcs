@@ -200,7 +200,7 @@ func (g *VanillaGenerator) GenerateChunk(x, z int) *Chunk {
 		}
 		chunk.SetBlockEntity(blockX&15, blockY, blockZ&15, blockEntity)
 	})
-	pending := make([]PendingEntity, 0)
+	var pending []PendingEntity
 	generated.ForEachEntity(func(entity vanilla.GeneratedEntity) {
 		pending = append(pending, PendingEntity{
 			Type:   entity.Type,
@@ -212,7 +212,9 @@ func (g *VanillaGenerator) GenerateChunk(x, z int) *Chunk {
 			NBT:    entity.NBT,
 		})
 	})
-	chunk.SetGeneratedEntities(pending)
+	if len(pending) > 0 {
+		chunk.SetGeneratedEntities(pending)
+	}
 	chunk.SetBiomeGrid(g.biomeGrid(session, minX, minZ))
 	// 生成结果已完整复制进世界区块；把 GenerateChunk 独占的方块数组归还
 	// 复用池。每个区块的 SurfaceBlock 数组约 2.36 MiB，不归还时每人跑图都
@@ -235,14 +237,26 @@ func (g *VanillaGenerator) biomeGrid(session *vanilla.Router, minX, minZ int) [1
 		return grid
 	}
 	source.ResetCache()
+	var (
+		lastName string
+		lastID   uint16
+		hasLast  bool
+	)
 	for gridZ := 0; gridZ < 4; gridZ++ {
 		for gridX := 0; gridX < 4; gridX++ {
 			name := source.BiomeAtBlock(minX+gridX*4+2, 64, minZ+gridZ*4+2)
-			if id, ok := registry.SyncEntryID("minecraft:worldgen/biome", name); ok {
-				grid[gridZ*4+gridX] = uint16(id)
-			} else {
-				grid[gridZ*4+gridX] = BiomePlains
+			if hasLast && name == lastName {
+				grid[gridZ*4+gridX] = lastID
+				continue
 			}
+			id := uint16(BiomePlains)
+			if resolved, ok := registry.SyncEntryID("minecraft:worldgen/biome", name); ok {
+				id = uint16(resolved)
+			}
+			lastName = name
+			lastID = id
+			hasLast = true
+			grid[gridZ*4+gridX] = id
 		}
 	}
 	return grid
@@ -311,13 +325,15 @@ func (g *VanillaGenerator) SurfaceY(x, z int) int {
 			heights[i] = g.dimension.MinY() - 1
 		}
 		chunk := g.GenerateChunk(pos.X, pos.Z)
+		chunk.mu.Lock()
 		for localZ := 0; localZ < SectionSize; localZ++ {
 			for localX := 0; localX < SectionSize; localX++ {
-				if column := chunk.Column(localX, localZ); column.HasSolid {
+				if column := chunk.columnLocked(localX, localZ); column.HasSolid {
 					heights[localZ*SectionSize+localX] = column.SolidY
 				}
 			}
 		}
+		chunk.mu.Unlock()
 		value, _ = g.heights.LoadOrStore(pos, heights)
 	}
 	heights := value.(*[256]int)

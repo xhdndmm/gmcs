@@ -203,6 +203,8 @@ func init() {
 	}
 
 	// 海龟蛋：1 颗 3..12×7，多颗 1..15×7；HATCH×EGGS 状态按区间顺序。
+	turtleEggSingle := []ShapeBox{{3, 0, 3, 12, 7, 12}}
+	turtleEggMulti := []ShapeBox{{1, 0, 1, 15, 7, 15}}
 	for _, r := range blockStateNameRanges {
 		if r.Name != "minecraft:turtle_egg" {
 			continue
@@ -210,9 +212,9 @@ func init() {
 		for id := int(r.Start); id <= int(r.End); id++ {
 			eggs := (id-int(r.Start))%4 + 1
 			if eggs > 1 {
-				setStateExactShape(uint16(id), []ShapeBox{{1, 0, 1, 15, 7, 15}})
+				setStateExactShape(uint16(id), turtleEggMulti)
 			} else {
-				setStateExactShape(uint16(id), []ShapeBox{{3, 0, 3, 12, 7, 12}})
+				setStateExactShape(uint16(id), turtleEggSingle)
 			}
 		}
 	}
@@ -232,11 +234,13 @@ func init() {
 	}
 
 	// 末地传送门框架：eye=true 在底座 13/16 上叠加 8×3×8 末影之眼顶块。
+	endPortalBase := []ShapeBox{{0, 0, 0, 16, 13, 16}}
+	endPortalEye := []ShapeBox{{0, 0, 0, 16, 13, 16}, {4, 13, 4, 12, 16, 12}}
 	overrideProps("minecraft:end_portal_frame", func(props map[string]string) []ShapeBox {
 		if props["eye"] == "true" {
-			return []ShapeBox{{0, 0, 0, 16, 13, 16}, {4, 13, 4, 12, 16, 12}}
+			return endPortalEye
 		}
-		return []ShapeBox{{0, 0, 0, 16, 13, 16}}
+		return endPortalBase
 	})
 
 	// 其余装饰方块精确碰撞盒（与 tools/genregistries/shapes.go 保持一致）：
@@ -244,27 +248,39 @@ func init() {
 	// 嗅探兽蛋、重生锚、灵魂沙、避雷针家族、钟、紫水晶簇及三档紫水晶芽。
 	bellAttachments := [4]string{"floor", "ceiling", "single_wall", "double_wall"}
 	rodFacings := [6]string{"north", "east", "south", "west", "up", "down"}
+	rodX := []ShapeBox{{0, 6, 6, 16, 10, 10}}
+	rodY := []ShapeBox{{6, 0, 6, 10, 16, 10}}
+	rodZ := []ShapeBox{{6, 6, 0, 10, 10, 16}}
+	lanternHanging := []ShapeBox{{5, 1, 5, 11, 8, 11}, {6, 8, 6, 10, 10, 10}}
+	lanternStanding := []ShapeBox{{5, 0, 5, 11, 7, 11}, {6, 7, 6, 10, 9, 10}}
+	skullBox := []ShapeBox{{4, 0, 4, 12, 8, 12}}
+	piglinSkullBox := []ShapeBox{{3, 0, 3, 13, 8, 13}}
 	for _, r := range blockStateNameRanges {
 		switch {
 		case r.Name == "minecraft:soul_sand":
+			soulSand := []ShapeBox{{0, 0, 0, 16, 14, 16}}
 			for id := int(r.Start); id <= int(r.End); id++ {
-				setStateExactShape(uint16(id), []ShapeBox{{0, 0, 0, 16, 14, 16}})
+				setStateExactShape(uint16(id), soulSand)
 			}
 		case r.Name == "minecraft:heavy_core":
+			heavyCore := []ShapeBox{{4, 0, 4, 12, 8, 12}}
 			for id := int(r.Start); id <= int(r.End); id++ {
-				setStateExactShape(uint16(id), []ShapeBox{{4, 0, 4, 12, 8, 12}})
+				setStateExactShape(uint16(id), heavyCore)
 			}
 		case r.Name == "minecraft:conduit":
+			conduit := []ShapeBox{{5, 5, 5, 11, 11, 11}}
 			for id := int(r.Start); id <= int(r.End); id++ {
-				setStateExactShape(uint16(id), []ShapeBox{{5, 5, 5, 11, 11, 11}})
+				setStateExactShape(uint16(id), conduit)
 			}
 		case r.Name == "minecraft:sniffer_egg":
+			snifferEgg := []ShapeBox{{1, 0, 2, 15, 16, 14}}
 			for id := int(r.Start); id <= int(r.End); id++ {
-				setStateExactShape(uint16(id), []ShapeBox{{1, 0, 2, 15, 16, 14}})
+				setStateExactShape(uint16(id), snifferEgg)
 			}
 		case r.Name == "minecraft:respawn_anchor":
+			respawnAnchor := []ShapeBox{{0, 0, 0, 16, 16, 16}}
 			for id := int(r.Start); id <= int(r.End); id++ {
-				setStateExactShape(uint16(id), []ShapeBox{{0, 0, 0, 16, 16, 16}})
+				setStateExactShape(uint16(id), respawnAnchor)
 			}
 		case r.Name == "minecraft:bell" && int(r.End-r.Start)+1 == 32:
 			for i := 0; i < 32; i++ {
@@ -274,11 +290,11 @@ func init() {
 			for i := 0; i < 6; i++ {
 				switch i / 2 {
 				case 0: // x
-					setStateExactShape(r.Start+uint16(i), []ShapeBox{{0, 6, 6, 16, 10, 10}})
+					setStateExactShape(r.Start+uint16(i), rodX)
 				case 2: // z
-					setStateExactShape(r.Start+uint16(i), []ShapeBox{{6, 6, 0, 10, 10, 16}})
+					setStateExactShape(r.Start+uint16(i), rodZ)
 				default: // y
-					setStateExactShape(r.Start+uint16(i), []ShapeBox{{6, 0, 6, 10, 16, 10}})
+					setStateExactShape(r.Start+uint16(i), rodY)
 				}
 			}
 		case (r.Name == "minecraft:lantern" || strings.HasSuffix(r.Name, "_lantern")) &&
@@ -286,9 +302,9 @@ func init() {
 			int(r.End-r.Start)+1 == 4:
 			for i := 0; i < 4; i++ {
 				if i/2 == 0 { // hanging=true
-					setStateExactShape(r.Start+uint16(i), []ShapeBox{{5, 1, 5, 11, 8, 11}, {6, 8, 6, 10, 10, 10}})
+					setStateExactShape(r.Start+uint16(i), lanternHanging)
 				} else { // hanging=false
-					setStateExactShape(r.Start+uint16(i), []ShapeBox{{5, 0, 5, 11, 7, 11}, {6, 7, 6, 10, 9, 10}})
+					setStateExactShape(r.Start+uint16(i), lanternStanding)
 				}
 			}
 		case (r.Name == "minecraft:lightning_rod" || strings.HasSuffix(r.Name, "_lightning_rod")) &&
@@ -296,11 +312,11 @@ func init() {
 			for i := 0; i < 24; i++ {
 				switch rodFacings[i/4] {
 				case "north", "south":
-					setStateExactShape(r.Start+uint16(i), []ShapeBox{{6, 6, 0, 10, 10, 16}})
+					setStateExactShape(r.Start+uint16(i), rodZ)
 				case "east", "west":
-					setStateExactShape(r.Start+uint16(i), []ShapeBox{{0, 6, 6, 16, 10, 10}})
+					setStateExactShape(r.Start+uint16(i), rodX)
 				default:
-					setStateExactShape(r.Start+uint16(i), []ShapeBox{{6, 0, 6, 10, 16, 10}})
+					setStateExactShape(r.Start+uint16(i), rodY)
 				}
 			}
 		case (r.Name == "minecraft:amethyst_cluster" ||
@@ -321,11 +337,11 @@ func init() {
 			r.Name == "minecraft:creeper_head" ||
 			r.Name == "minecraft:dragon_head":
 			for st := r.Start; st <= r.End; st++ {
-				setStateExactShape(st, []ShapeBox{{4, 0, 4, 12, 8, 12}})
+				setStateExactShape(st, skullBox)
 			}
 		case r.Name == "minecraft:piglin_head":
 			for st := r.Start; st <= r.End; st++ {
-				setStateExactShape(st, []ShapeBox{{3, 0, 3, 13, 8, 13}})
+				setStateExactShape(st, piglinSkullBox)
 			}
 		case (r.Name == "minecraft:skeleton_wall_skull" ||
 			r.Name == "minecraft:wither_skeleton_wall_skull" ||
@@ -343,6 +359,10 @@ func init() {
 	}
 
 	// 1.21.9+ 展示架（*_shelf）：贴墙 5 像素深碰撞盒（原版 ShelfBlock.SHAPES）。
+	shelfNorth := []ShapeBox{{0, 0, 11, 16, 16, 16}}
+	shelfSouth := []ShapeBox{{0, 0, 0, 16, 16, 5}}
+	shelfWest := []ShapeBox{{11, 0, 0, 16, 16, 16}}
+	shelfEast := []ShapeBox{{0, 0, 0, 5, 16, 16}}
 	for _, r := range blockStateNameRanges {
 		if !strings.HasSuffix(r.Name, "_shelf") {
 			continue
@@ -355,13 +375,13 @@ func init() {
 			}
 			switch facing {
 			case "south":
-				setStateExactShape(st, []ShapeBox{{0, 0, 0, 16, 16, 5}})
+				setStateExactShape(st, shelfSouth)
 			case "west":
-				setStateExactShape(st, []ShapeBox{{11, 0, 0, 16, 16, 16}})
+				setStateExactShape(st, shelfWest)
 			case "east":
-				setStateExactShape(st, []ShapeBox{{0, 0, 0, 5, 16, 16}})
+				setStateExactShape(st, shelfEast)
 			default: // north
-				setStateExactShape(st, []ShapeBox{{0, 0, 11, 16, 16, 16}})
+				setStateExactShape(st, shelfNorth)
 			}
 		}
 	}
@@ -370,6 +390,9 @@ func init() {
 	overrideProps("minecraft:piston", exactPistonBaseBoxes)
 	overrideProps("minecraft:sticky_piston", exactPistonBaseBoxes)
 	overrideProps("minecraft:piston_head", exactPistonHeadBoxes)
+
+	// 初始化完成后释放去重索引，避免常驻内存占用。
+	exactShapeIDs = nil
 }
 
 // exactPointedDripstoneBoxes 返回原版 PointedDripstoneBlock 的碰撞形状

@@ -561,7 +561,7 @@ func (s *Server) worldFor(dim world.Dimension) *world.World {
 func (s *Server) publishWorldsCacheLocked() {
 	var cache [3]*world.World
 	for dim, gameWorld := range s.worlds {
-		if int(dim) < len(cache) {
+		if int(dim) >= 0 && int(dim) < len(cache) {
 			cache[dim] = gameWorld
 		}
 	}

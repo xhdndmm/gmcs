@@ -78,7 +78,7 @@ const (
 // 状态（0 uprooted、1 dormant、2 awake）。reports/blocks.json 的 18 个状态
 // 按 axis 外层、state 中层、natural 内层排列。
 func creakingHeartStateWith(state uint16, target int) (uint16, bool) {
-	if target < 0 || target > 2 {
+	if state == world.AirBlock || target < 0 || target > 2 {
 		return 0, false
 	}
 	base, ok := registry.BlockStateIDs[creakingHeartBlockName]
@@ -104,6 +104,9 @@ func creakingHeartStateWith(state uint16, target int) (uint16, bool) {
 
 // creakingHeartStateOf 返回 creaking_heart_state（0 uprooted、1 dormant、2 awake）。
 func creakingHeartStateOf(state uint16) (int, bool) {
+	if state == world.AirBlock {
+		return 0, false
+	}
 	base, ok := registry.BlockStateIDs[creakingHeartBlockName]
 	if !ok {
 		return 0, false
@@ -120,6 +123,9 @@ func creakingHeartStateOf(state uint16) (int, bool) {
 
 // isCreakingHeartState 报告方块状态是否属于 minecraft:creaking_heart。
 func isCreakingHeartState(state uint16) bool {
+	if state == world.AirBlock {
+		return false
+	}
 	name, ok := registry.BlockNameByState(state)
 	return ok && name == creakingHeartBlockName
 }
@@ -127,6 +133,9 @@ func isCreakingHeartState(state uint16) bool {
 // creakingHeartAxisOf 返回心脏方块状态的 axis（x/y/z）。心脏不在
 // registry.BlockPropertyStates 中，因此按 18 状态区间的前 6 个一组解析。
 func creakingHeartAxisOf(state uint16) (string, bool) {
+	if state == world.AirBlock {
+		return "", false
+	}
 	base, ok := registry.BlockStateIDs[creakingHeartBlockName]
 	if !ok {
 		return "", false
@@ -148,10 +157,15 @@ func creakingHeartAxisOf(state uint16) (string, bool) {
 	}
 }
 
+var creakingHeartNeighborOffsets = [6][3]int{{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}}
+
 // creakingHeartNeighborsLoaded 报告心脏六个方向所在区块是否都在内存中；
 // 未加载时 BlockAtNoLoad 会返回空气，不能据此把心脏误判为 uprooted。
 func creakingHeartNeighborsLoaded(w *world.World, x, y, z int) bool {
-	for _, offset := range [6][3]int{{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}} {
+	if w == nil {
+		return false
+	}
+	for _, offset := range creakingHeartNeighborOffsets {
 		if !w.ChunkLoaded(x+offset[0], z+offset[2]) {
 			return false
 		}
@@ -162,12 +176,19 @@ func creakingHeartNeighborsLoaded(w *world.World, x, y, z int) bool {
 // creakingHeartSurroundedByLogs 复刻 CreakingHeartBlockEntity.isSurroundedByLogs：
 // 六个方向都必须是 minecraft:logs 标签方块，且每个原木的 axis 与心脏一致。
 func creakingHeartSurroundedByLogs(w *world.World, x, y, z int, state uint16) bool {
+	if w == nil {
+		return false
+	}
 	axis, ok := creakingHeartAxisOf(state)
 	if !ok {
 		return false
 	}
-	for _, offset := range [6][3]int{{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}} {
-		neighbor := w.BlockAtNoLoad(x+offset[0], y+offset[1], z+offset[2])
+	for _, offset := range creakingHeartNeighborOffsets {
+		ny := y + offset[1]
+		if _, ok := world.SectionIndex(ny); !ok {
+			return false
+		}
+		neighbor := w.BlockAtNoLoad(x+offset[0], ny, z+offset[2])
 		if !registry.BlockTagContains("minecraft:logs", neighbor) {
 			return false
 		}
@@ -307,6 +328,9 @@ func (s *Server) bindCreakingHeartAt(m *mob, key containerKey) bool {
 // nearestCreakingHeart 返回距离鸣骇者 34 格内、状态非 uprooted 且尚未绑定
 // 其他存活鸣骇者的最近心脏。只扫描已加载区块。
 func (s *Server) nearestCreakingHeart(m *mob) (containerKey, bool) {
+	if m == nil || math.IsNaN(m.X) || math.IsInf(m.X, 0) || math.IsNaN(m.Y) || math.IsInf(m.Y, 0) || math.IsNaN(m.Z) || math.IsInf(m.Z, 0) {
+		return containerKey{}, false
+	}
 	w := s.worldFor(m.Dim)
 	if w == nil {
 		return containerKey{}, false
@@ -663,18 +687,26 @@ func playerWearsCarvedPumpkin(player *session) bool {
 // 12 格内被注视会激活并冻结；已激活时任何未戴雕刻南瓜的注视都会冻结；没有
 // 可攻击玩家时解除激活。返回本 tick 是否可以移动/攻击。
 func (s *Server) tickCreakingGazeLocked(m *mob, targets []mobTargetPlayer) bool {
+	if m == nil {
+		return false
+	}
 	hasTarget := false
 	freeze := false
+	followRange := mobKinds[mobCreaking].followRange
+	followRangeSq := followRange * followRange
 	for i := range targets {
 		target := &targets[i]
-		if target.player == nil || !target.attackable {
+		if target.player == nil || !target.attackable || target.dim != m.Dim {
 			continue
 		}
 		dx := target.x - m.X
 		dy := target.y - m.Y
 		dz := target.z - m.Z
 		distanceSq := dx*dx + dy*dy + dz*dz
-		if distanceSq > mobKinds[mobCreaking].followRange*mobKinds[mobCreaking].followRange {
+		if math.IsNaN(distanceSq) || math.IsInf(distanceSq, 0) {
+			continue
+		}
+		if distanceSq > followRangeSq {
 			continue
 		}
 		hasTarget = true
@@ -744,10 +776,11 @@ func (s *Server) releaseCreakingHeart(dim world.Dimension, pos [3]int) {
 	creaking.DeadTicks = mobDeathTicks
 	x, z := creaking.X, creaking.Z
 	s.entityMu.Unlock()
-	s.broadcastToNearby(dim, protocol.EncodeEntityEvent(creakingID, protocol.EntityEventDeath), x, z, s.playerSnapshot())
+	players := s.playerSnapshot()
+	s.broadcastToNearby(dim, protocol.EncodeEntityEvent(creakingID, protocol.EntityEventDeath), x, z, players)
 	s.broadcastToNearby(dim,
 		protocol.EncodeEntitySoundEffect(s.mobDeathSound(mobCreaking), protocol.SoundCategoryHostile, creakingID, 1, 1, 0),
-		x, z, s.playerSnapshot())
+		x, z, players)
 }
 
 // absorbCreakingHeartDamageLocked 把鸣骇者本体的一次伤害转换为心脏裂纹计时：
@@ -814,7 +847,12 @@ func (s *Server) breakCreakingHeart(key containerKey) {
 // queueCreakingHeartBreak 在持有 entityMu 时登记一次延迟的心脏破坏，避免在
 // entityMu 内走会再次加锁的方块破坏/掉落路径。调用方必须持有 entityMu。
 // 原版受击不会走到这里；保留给旧调用点/兼容路径。
+const maxPendingCreakingHeartBreaks = 1024
+
 func (s *Server) queueCreakingHeartBreak(key containerKey) {
+	if len(s.pendingCreakingHeartBreaks) >= maxPendingCreakingHeartBreaks {
+		return
+	}
 	for _, pending := range s.pendingCreakingHeartBreaks {
 		if pending == key {
 			return

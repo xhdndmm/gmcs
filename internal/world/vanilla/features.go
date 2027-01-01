@@ -246,6 +246,12 @@ type weightedState struct {
 	weight int
 }
 
+var (
+	rotatedAxisXProps = map[string]string{"axis": "x"}
+	rotatedAxisZProps = map[string]string{"axis": "z"}
+	smallIntStrings   = [16]string{"0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15"}
+)
+
 func (p stateProvider) sample(random *legacyRandom) SurfaceBlock {
 	if p.kind == "minecraft:noise_threshold_provider" {
 		// 原版 NoiseThresholdProvider.sample：位置噪声只决定走哪个阈值分支；
@@ -263,16 +269,25 @@ func (p stateProvider) sample(random *legacyRandom) SurfaceBlock {
 	case "minecraft:rotated_block_provider":
 		// RotatedBlockProvider 随机选择水平轴；Direction.Axis.pickRandomAxis
 		// 对 {X,Z} 使用 nextInt(2)。
-		properties := make(map[string]string, len(state.Properties)+1)
-		for key, value := range state.Properties {
-			properties[key] = value
-		}
-		if random.nextIntBounded(2) == 0 {
-			properties["axis"] = "x"
+		axis := random.nextIntBounded(2)
+		if len(state.Properties) == 0 {
+			if axis == 0 {
+				state.Properties = rotatedAxisXProps
+			} else {
+				state.Properties = rotatedAxisZProps
+			}
 		} else {
-			properties["axis"] = "z"
+			properties := make(map[string]string, len(state.Properties)+1)
+			for key, value := range state.Properties {
+				properties[key] = value
+			}
+			if axis == 0 {
+				properties["axis"] = "x"
+			} else {
+				properties["axis"] = "z"
+			}
+			state.Properties = properties
 		}
-		state.Properties = properties
 	default:
 		total := 0
 		for _, entry := range p.entries {
@@ -296,7 +311,12 @@ func (p stateProvider) sample(random *legacyRandom) SurfaceBlock {
 		for key, value := range state.Properties {
 			properties[key] = value
 		}
-		properties[p.randomizedProperty] = strconv.Itoa(p.randomizedValues.sample(random))
+		v := p.randomizedValues.sample(random)
+		if v >= 0 && v < len(smallIntStrings) {
+			properties[p.randomizedProperty] = smallIntStrings[v]
+		} else {
+			properties[p.randomizedProperty] = strconv.Itoa(v)
+		}
 		state.Properties = properties
 	}
 	return state

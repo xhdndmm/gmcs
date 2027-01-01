@@ -268,10 +268,12 @@ func (c *Chunk) CopyColumn(x, y1, y2, z int, dst []uint16) int {
 	if y2 < y1 || len(dst) == 0 {
 		return 0
 	}
-	count := y2 - y1 + 1
-	if count > len(dst) {
+	var count int
+	if span := uint64(y2) - uint64(y1); span >= uint64(len(dst)) {
 		count = len(dst)
 		y2 = y1 + count - 1
+	} else {
+		count = int(span) + 1
 	}
 	if x < 0 || x >= SectionSize || z < 0 || z >= SectionSize {
 		clear(dst[:count])
@@ -360,14 +362,18 @@ func (c *Chunk) BlockStateAt(x, y, z int) uint16 {
 // {x, y, z}（y 为 0–15）。section 不存在时对应结果保持空气。
 func (c *Chunk) SampleSectionStates(sectionIndex int, coords *[3][3]int) [3]uint16 {
 	var states [3]uint16
-	if sectionIndex < 0 || sectionIndex >= SectionCount {
+	if coords == nil || sectionIndex < 0 || sectionIndex >= SectionCount {
 		return states
 	}
 	c.mu.RLock()
 	s := c.sections[sectionIndex]
 	if s != nil {
 		for i := range coords {
-			states[i] = s.blockState(blockIndex(coords[i][0], coords[i][1], coords[i][2]))
+			cx, cy, cz := coords[i][0], coords[i][1], coords[i][2]
+			if uint(cx) >= SectionSize || uint(cy) >= SectionSize || uint(cz) >= SectionSize {
+				continue
+			}
+			states[i] = s.blockState(blockIndex(cx, cy, cz))
 		}
 	}
 	c.mu.RUnlock()
@@ -617,6 +623,9 @@ func (c *Chunk) Revision() uint64 {
 
 // ColumnBiome 返回区块内方块列 (x, z)（0–15）处的群系 ID。
 func (c *Chunk) ColumnBiome(x, z int) uint16 {
+	if x < 0 || x >= SectionSize || z < 0 || z >= SectionSize {
+		return BiomePlains
+	}
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.biomes[biomeCellIndex(x>>2, z>>2)]

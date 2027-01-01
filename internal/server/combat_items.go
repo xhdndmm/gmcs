@@ -333,7 +333,7 @@ func (s *Server) firePlayerTrident(player *session) {
 // 与 ID_FOIL(12, Boolean)。仅编码非默认值（与原版
 // SynchedEntityData.getNonDefaultValues 的首同步行为一致）。
 func tridentEnchantmentMetadata(id int32, loyalty int32, foil bool) [][]byte {
-	var packets [][]byte
+	packets := make([][]byte, 0, 2)
 	if loyalty > 0 {
 		packets = append(packets, protocol.EncodeEntityMetadataByte(
 			id, protocol.EntityMetadataTridentLoyaltyIndex, byte(loyalty)))
@@ -790,16 +790,21 @@ func (s *session) applyWindBurst() {
 	// 攻击者自身：中心在脚部，push 方向取眼睛位置，得到纯竖直冲量。
 	s.tryWrite(protocol.EncodeEntityVelocity(s.entityID, 0, multiplier, 0))
 
-	for _, other := range server.playerSnapshot() {
+	players := server.playerSnapshot()
+	for _, other := range players {
 		if other == nil || other == s || other.entityID == s.entityID || !other.isJoined() || other.isDead() ||
 			other.gameModeID() == uint8(config.GameModeSpectator) || other.dimensionID() != dim {
 			continue
 		}
 		ox, oy, oz, _, _ := other.playerPosition()
 		dx, dy, dz := ox-x, oy+other.eyeHeight()-y, oz-z
-		distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
+		distSqr := dx*dx + dy*dy + dz*dz
+		if distSqr > windBurstRange*windBurstRange || distSqr < 1e-12 {
+			continue
+		}
+		distance := math.Sqrt(distSqr)
 		impact := windBurstImpact(distance, multiplier, 0)
-		if impact <= 0 || distance < 1e-6 {
+		if impact <= 0 {
 			continue
 		}
 		other.tryWrite(protocol.EncodeEntityVelocity(other.entityID,
@@ -813,10 +818,14 @@ func (s *session) applyWindBurst() {
 			continue
 		}
 		dx, dy, dz := m.X-x, m.Y+mobEyeHeight-y, m.Z-z
-		distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
+		distSqr := dx*dx + dy*dy + dz*dz
+		if distSqr > windBurstRange*windBurstRange || distSqr < 1e-12 {
+			continue
+		}
+		distance := math.Sqrt(distSqr)
 		resistance := mobKinds[m.Kind].knockbackResistance
 		impact := windBurstImpact(distance, multiplier, resistance)
-		if impact <= 0 || distance < 1e-6 {
+		if impact <= 0 {
 			continue
 		}
 		horizontal := impact * math.Hypot(dx, dz) / distance
@@ -827,13 +836,12 @@ func (s *session) applyWindBurst() {
 	server.entityMu.Unlock()
 
 	for _, packet := range packets {
-		server.broadcastToNearby(dim, packet, x, z, server.playerSnapshot())
+		server.broadcastToNearby(dim, packet, x, z, players)
 	}
 	if id, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.wind_charge.wind_burst"); ok {
 		server.writeToNearbyPlayers(protocol.EncodeSoundEffect(id, protocol.SoundCategoryBlock,
 			x, y, z, 1, 1, 0), dim, x, z, nil)
 	}
-	players := server.playerSnapshot()
 	if id, ok := registry.StaticEntryID("minecraft:particle_type", "minecraft:gust_emitter_large"); ok {
 		server.broadcastToNearby(dim, protocol.EncodeLevelParticles(x, y, z, 0, 0, 0, 0, 1, id, false),
 			x, z, players)
@@ -932,13 +940,18 @@ func (s *Server) playMaceSmashEffects(player *session, fall float64) {
 // 调用方必须持有 entityMu。
 func (s *Server) maceSmashKnockbackNearby(target *mob, centerX, centerZ, fall float64) [][]byte {
 	distance := maceSmashKnockbackDistance(fall)
+	const radiusSqr = maceSmashRadius * maceSmashRadius
 	var packets [][]byte
 	for _, other := range s.mobs {
 		if other == target || other.Dead || other.Dim != target.Dim {
 			continue
 		}
-		if math.Hypot(other.X-centerX, other.Z-centerZ) > maceSmashRadius ||
-			math.Abs(other.Y-target.Y) > maceSmashRadius {
+		if math.Abs(other.Y-target.Y) > maceSmashRadius {
+			continue
+		}
+		dx := other.X - centerX
+		dz := other.Z - centerZ
+		if dx*dx+dz*dz > radiusSqr {
 			continue
 		}
 		if packet := s.knockbackMob(other, centerX, centerZ, distance); packet != nil {

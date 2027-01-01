@@ -1243,14 +1243,14 @@ func parseSelectorFloatRange(raw string) (float64, float64, error) {
 		upper := math.Inf(1)
 		if strings.TrimSpace(parts[0]) != "" {
 			v, err := strconv.ParseFloat(strings.TrimSpace(parts[0]), 64)
-			if err != nil {
+			if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
 				return 0, 0, fmt.Errorf("无效下界：%s", parts[0])
 			}
 			lower = v
 		}
 		if strings.TrimSpace(parts[1]) != "" {
 			v, err := strconv.ParseFloat(strings.TrimSpace(parts[1]), 64)
-			if err != nil {
+			if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
 				return 0, 0, fmt.Errorf("无效上界：%s", parts[1])
 			}
 			upper = v
@@ -1261,7 +1261,7 @@ func parseSelectorFloatRange(raw string) (float64, float64, error) {
 		return lower, upper, nil
 	}
 	v, err := strconv.ParseFloat(raw, 64)
-	if err != nil {
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
 		return 0, 0, fmt.Errorf("无效数值：%s", raw)
 	}
 	return v, v, nil
@@ -1276,6 +1276,8 @@ func matchSelectorAngle(angle float32, lower, upper float64) bool {
 	a -= 180
 	return a >= lower && a <= upper
 }
+
+const maxSelectorAdvancementEntries = 64
 
 // parseSelectorAdvancements 解析 advancements={id=true/false,...} 条件。
 func parseSelectorAdvancements(raw string) (map[string]bool, error) {
@@ -1292,6 +1294,9 @@ func parseSelectorAdvancements(raw string) (map[string]bool, error) {
 		entry = strings.TrimSpace(entry)
 		if entry == "" {
 			continue
+		}
+		if len(out) >= maxSelectorAdvancementEntries {
+			return nil, fmt.Errorf("advancements 条件数量超出上限 %d", maxSelectorAdvancementEntries)
 		}
 		kv := strings.SplitN(entry, "=", 2)
 		if len(kv) != 2 {

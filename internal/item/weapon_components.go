@@ -329,7 +329,8 @@ func (s Stack) WithKineticWeapon(kw KineticWeapon) Stack {
 		return s
 	}
 	var ok bool
-	buf := protocol.AppendVarInt(nil, kw.ContactCooldownTicks)
+	buf := make([]byte, 0, 5+5+10+10+10+4+4+6+6)
+	buf = protocol.AppendVarInt(buf, kw.ContactCooldownTicks)
 	buf = protocol.AppendVarInt(buf, kw.DelayTicks)
 	if buf, ok = appendOptionalKineticCondition(buf, kw.DismountConditions); !ok {
 		return s
@@ -380,7 +381,14 @@ func (s Stack) PiercingWeapon() (PiercingWeapon, bool, bool) {
 
 // WithPiercingWeapon 写入 minecraft:piercing_weapon 组件。
 func (s Stack) WithPiercingWeapon(pw PiercingWeapon) Stack {
-	var buf []byte
+	capHint := 4
+	if pw.Sound != "" {
+		capHint += 5
+	}
+	if pw.HitSound != "" {
+		capHint += 5
+	}
+	buf := make([]byte, 0, capHint)
 	if pw.DealsKnockback {
 		buf = append(buf, 1)
 	} else {
@@ -441,7 +449,9 @@ func (s Stack) WithDamageType(damageTypeName string) Stack {
 	if !ok {
 		return s
 	}
-	buf := append([]byte{1}, protocol.AppendVarInt(nil, id+1)...)
+	buf := make([]byte, 0, 1+5)
+	buf = append(buf, 1)
+	buf = protocol.AppendVarInt(buf, id+1)
 	return s.WithComponent(ComponentDamageType, buf)
 }
 
@@ -466,7 +476,9 @@ func (s Stack) WithMinimumAttackCharge(charge float32) Stack {
 	if !validFloatRange(charge, 0, 1) {
 		return s
 	}
-	return s.WithComponent(ComponentMinimumAttackCharge, appendFloat32BE(nil, charge))
+	buf := make([]byte, 4)
+	binary.BigEndian.PutUint32(buf, math.Float32bits(charge))
+	return s.WithComponent(ComponentMinimumAttackCharge, buf)
 }
 
 // SwingAnimation 解析 minecraft:swing_animation 组件。
@@ -491,7 +503,8 @@ func (s Stack) WithSwingAnimation(sa SwingAnimation) Stack {
 	if sa.Type < SwingAnimationNone || sa.Type > SwingAnimationStab || sa.Duration <= 0 {
 		return s
 	}
-	buf := protocol.AppendVarInt(nil, int32(sa.Type))
+	buf := make([]byte, 0, 1+5)
+	buf = protocol.AppendVarInt(buf, int32(sa.Type))
 	buf = protocol.AppendVarInt(buf, sa.Duration)
 	return s.WithComponent(ComponentSwingAnimation, buf)
 }

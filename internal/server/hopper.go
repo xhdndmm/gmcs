@@ -791,7 +791,15 @@ func (s *Server) collectItemEntities(state *hopperState, w *world.World) bool {
 		candidates = append(candidates, itemCandidate{id: id, x: entity.X, y: entity.Y, z: entity.Z})
 	}
 	if len(candidates) > 1 {
-		slices.SortStableFunc(candidates, func(a, b itemCandidate) int { return int(a.id - b.id) })
+		slices.SortStableFunc(candidates, func(a, b itemCandidate) int {
+			if a.id < b.id {
+				return -1
+			}
+			if a.id > b.id {
+				return 1
+			}
+			return 0
+		})
 	}
 	// 按顺序尝试：吸收能装下的第一个实体（原版逐个尝试直到成功）。
 	var (

@@ -51,12 +51,20 @@ func dripstoneIsNeitherEmptyNorWater(block SurfaceBlock) bool {
 	return !block.IsAir() && block.Name != "minecraft:water"
 }
 
+var (
+	dripstoneBlock             = SurfaceBlock{Name: "minecraft:dripstone_block"}
+	dripstoneWaterSourceBlock  = SurfaceBlock{Name: "minecraft:water", Properties: map[string]string{"level": "0"}}
+	dripstoneHorizontalOffsets = [4][2]int{{0, -1}, {1, 0}, {0, 1}, {-1, 0}}
+)
+
 func dripstoneIsBase(block SurfaceBlock) bool {
 	if block.Name == "minecraft:dripstone_block" {
 		return true
 	}
-	state, err := registry.BlockStateID(block.Name)
-	return err == nil && registry.BlockTagContains("minecraft:dripstone_replaceable_blocks", state)
+	if block.IsAir() {
+		return false
+	}
+	return registry.BlockNameInTag("minecraft:dripstone_replaceable_blocks", block.Name)
 }
 
 func dripstoneIsBaseOrLava(block SurfaceBlock) bool {
@@ -64,8 +72,10 @@ func dripstoneIsBaseOrLava(block SurfaceBlock) bool {
 }
 
 func dripstoneIsBaseStoneOverworld(block SurfaceBlock) bool {
-	state, err := registry.BlockStateID(block.Name)
-	return err == nil && registry.BlockTagContains("minecraft:base_stone_overworld", state)
+	if block.IsAir() {
+		return false
+	}
+	return registry.BlockNameInTag("minecraft:base_stone_overworld", block.Name)
 }
 
 func dripstoneIsLava(block SurfaceBlock) bool {
@@ -77,29 +87,32 @@ func dripstoneColumnScan(view dripstoneBlockAccess, x, y, z, searchRange int, pr
 	if !pred1(view.BlockAt(x, y, z)) {
 		return dripstoneColumn{}, false
 	}
-	scan := func(dy int) (int, bool, bool) {
-		cy := y
-		for i := 1; i < searchRange && pred1(view.BlockAt(x, cy, z)); i++ {
-			cy += dy
-		}
-		if pred2(view.BlockAt(x, cy, z)) {
-			return cy, true, true
-		}
-		return 0, false, true
+	ceiling := y
+	for i := 1; i < searchRange && pred1(view.BlockAt(x, ceiling, z)); i++ {
+		ceiling++
 	}
-	ceiling, hasCeiling, _ := scan(1) // UP
-	floor, hasFloor, _ := scan(-1)    // DOWN
+	hasCeiling := pred2(view.BlockAt(x, ceiling, z))
+	if !hasCeiling {
+		ceiling = 0
+	}
+	floor := y
+	for i := 1; i < searchRange && pred1(view.BlockAt(x, floor, z)); i++ {
+		floor--
+	}
+	hasFloor := pred2(view.BlockAt(x, floor, z))
+	if !hasFloor {
+		floor = 0
+	}
 	return dripstoneColumn{hasCeiling: hasCeiling, ceiling: ceiling, hasFloor: hasFloor, floor: floor}, true
 }
 
 // dripstoneReplaceIfPossible 对应 DripstoneUtils.replaceBlockIfPossible。
 func dripstoneReplaceIfPossible(view dripstoneBlockAccess, x, y, z int) bool {
 	block := view.BlockAt(x, y, z)
-	state, err := registry.BlockStateID(block.Name)
-	if err != nil || !registry.BlockTagContains("minecraft:dripstone_replaceable_blocks", state) {
+	if block.IsAir() || !registry.BlockNameInTag("minecraft:dripstone_replaceable_blocks", block.Name) {
 		return false
 	}
-	view.SetBlock(x, y, z, SurfaceBlock{Name: "minecraft:dripstone_block"})
+	view.SetBlock(x, y, z, dripstoneBlock)
 	return true
 }
 
@@ -434,7 +447,7 @@ columns:
 				block := view.BlockAt(wx, wy, wz)
 				if dripstoneIsAirOrWater(block) {
 					placed = true
-					view.SetBlock(wx, wy, wz, SurfaceBlock{Name: "minecraft:dripstone_block"})
+					view.SetBlock(wx, wy, wz, dripstoneBlock)
 				} else if placed && dripstoneIsBaseStoneOverworld(block) {
 					// 原版 continue block1 跳到外层 dx 循环，跳过当前 dx 的
 					// 其余 dz 列；旧实现只 break 当前列，导致同一行后续列
@@ -481,17 +494,17 @@ func (r *Router) placeLargeDripstoneWithConfig(view dripstoneBlockAccess, chunk 
 		maxRadius = ratio
 	}
 	radius := minRadius + random.nextIntBounded(maxRadius-minRadius+1)
-	stalactite := &largeDripstoneColumn{
+	stalactite := largeDripstoneColumn{
 		x: x, y: column.ceiling - 1, z: z, isUp: false, radius: radius,
 		bluntness:   float64(cfg.stalactiteBluntness.sampleFeature(random)),
 		heightScale: float64(cfg.heightScale.sampleFeature(random)),
 	}
-	stalagmite := &largeDripstoneColumn{
+	stalagmite := largeDripstoneColumn{
 		x: x, y: column.floor + 1, z: z, isUp: true, radius: radius,
 		bluntness:   float64(cfg.stalagmiteBluntness.sampleFeature(random)),
 		heightScale: float64(cfg.heightScale.sampleFeature(random)),
 	}
-	wind := &largeDripstoneWind{originY: y}
+	wind := largeDripstoneWind{originY: y}
 	if stalactite.hasWind(cfg) && stalagmite.hasWind(cfg) {
 		speed := cfg.windSpeed.sampleFeature(random)
 		angle := random.nextFloat() * float32(math.Pi)
@@ -499,13 +512,13 @@ func (r *Router) placeLargeDripstoneWithConfig(view dripstoneBlockAccess, chunk 
 		wind.dx = float64(mthCos(float64(angle)) * speed)
 		wind.dz = float64(mthSin(float64(angle)) * speed)
 	}
-	canStalactite := stalactite.scanAnchor(view, wind)
-	canStalagmite := stalagmite.scanAnchor(view, wind)
+	canStalactite := stalactite.scanAnchor(view, &wind)
+	canStalagmite := stalagmite.scanAnchor(view, &wind)
 	if canStalactite {
-		stalactite.place(view, chunk, world, random, wind)
+		stalactite.place(view, chunk, world, random, &wind)
 	}
 	if canStalagmite {
-		stalagmite.place(view, chunk, world, random, wind)
+		stalagmite.place(view, chunk, world, random, &wind)
 	}
 }
 
@@ -658,7 +671,7 @@ func dripstoneCanPlacePool(view dripstoneBlockAccess, x, y, z int) bool {
 	if hasWaterFluid(view.BlockAt(x, y+1, z)) {
 		return false
 	}
-	for _, dir := range [][2]int{{0, -1}, {1, 0}, {0, 1}, {-1, 0}} {
+	for _, dir := range dripstoneHorizontalOffsets {
 		nx, nz := x+dir[0], z+dir[1]
 		nb := view.BlockAt(nx, y, nz)
 		if !dripstoneIsBaseStoneOverworld(nb) && !hasWaterFluid(nb) {
@@ -681,7 +694,7 @@ func (r *Router) placeDripstoneClusterColumn(view dripstoneBlockAccess, random *
 	if wet && column.hasFloor && dripstoneCanPlacePool(view, x, column.floor, z) {
 		fl := column.floor
 		column = column.withFloor(fl - 1)
-		view.SetBlock(x, fl, z, SurfaceBlock{Name: "minecraft:water", Properties: map[string]string{"level": "0"}})
+		view.SetBlock(x, fl, z, dripstoneWaterSourceBlock)
 	}
 	ceiling := column.ceiling
 	floor := column.floor

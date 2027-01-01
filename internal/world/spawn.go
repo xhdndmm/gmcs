@@ -113,22 +113,25 @@ func spawnGroundY(chunk *Chunk, x, z int, dimension Dimension) (int, bool) {
 	}
 	groundY := -1
 	var groundState uint16
+	chunk.mu.RLock()
+	defer chunk.mu.RUnlock()
 	if dimension == DimensionNether {
 		// 下界顶部是基岩天花板，很多列从 120 往下全是净岩；不能把“第一块
 		// 非空气”当出生地面。这里找最高的“实心块 + 上方两格空气”的落脚点。
 		for y := top; y >= 5; y-- {
-			state := chunk.GetBlockState(x, y, z)
+			state := chunk.getBlockStateLocked(x, y, z)
 			if state == AirBlock || state == LavaBlock || state == WaterBlock {
 				continue
 			}
-			if chunk.GetBlockState(x, y+1, z) == AirBlock && chunk.GetBlockState(x, y+2, z) == AirBlock {
+			if chunk.getBlockStateLocked(x, y+1, z) == AirBlock && chunk.getBlockStateLocked(x, y+2, z) == AirBlock {
 				groundY, groundState = y, state
 				break
 			}
 		}
 	} else {
-		for y := top; y > dimension.MinY()+1; y-- {
-			state := chunk.GetBlockState(x, y, z)
+		minY := dimension.MinY() + 1
+		for y := top; y > minY; y-- {
+			state := chunk.getBlockStateLocked(x, y, z)
 			if state == AirBlock {
 				continue
 			}
@@ -157,10 +160,10 @@ func spawnGroundY(chunk *Chunk, x, z int, dimension Dimension) (int, bool) {
 		return 0, false
 	}
 	// 上方两格必须是可站立空间（空气；允许花/草等非碰撞装饰）。
-	if state := chunk.GetBlockState(x, groundY+1, z); state != AirBlock && state != ShortGrassBlock && state != DandelionBlock && state != PoppyBlock && state != CornflowerBlock {
+	if state := chunk.getBlockStateLocked(x, groundY+1, z); state != AirBlock && state != ShortGrassBlock && state != DandelionBlock && state != PoppyBlock && state != CornflowerBlock {
 		return 0, false
 	}
-	if state := chunk.GetBlockState(x, groundY+2, z); state != AirBlock && !IsDecorationState(state) {
+	if state := chunk.getBlockStateLocked(x, groundY+2, z); state != AirBlock && !IsDecorationState(state) {
 		return 0, false
 	}
 	return groundY, true

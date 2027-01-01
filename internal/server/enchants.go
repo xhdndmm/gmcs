@@ -92,7 +92,9 @@ type enchantIDs struct {
 	luckOfTheSea         int32
 	lure                 int32
 	soulSpeed            int32
+	soulSpeedMaxLevel    int32
 	swiftSneak           int32
+	swiftSneakMaxLevel   int32
 	windBurst            int32
 }
 
@@ -105,6 +107,17 @@ var enchants = sync.OnceValue(func() enchantIDs {
 		}
 		return id
 	}
+	maxLevel := func(id int32) int32 {
+		if id < 0 {
+			return -1
+		}
+		if limit, ok := registry.EnchantmentMaxLevel(id); ok {
+			return limit
+		}
+		return -1
+	}
+	soulSpeedID := lookup("minecraft:soul_speed")
+	swiftSneakID := lookup("minecraft:swift_sneak")
 	return enchantIDs{
 		sharpness:            lookup("minecraft:sharpness"),
 		smite:                lookup("minecraft:smite"),
@@ -144,8 +157,10 @@ var enchants = sync.OnceValue(func() enchantIDs {
 		lunge:                lookup("minecraft:lunge"),
 		luckOfTheSea:         lookup("minecraft:luck_of_the_sea"),
 		lure:                 lookup("minecraft:lure"),
-		soulSpeed:            lookup("minecraft:soul_speed"),
-		swiftSneak:           lookup("minecraft:swift_sneak"),
+		soulSpeed:            soulSpeedID,
+		soulSpeedMaxLevel:    maxLevel(soulSpeedID),
+		swiftSneak:           swiftSneakID,
+		swiftSneakMaxLevel:   maxLevel(swiftSneakID),
 		windBurst:            lookup("minecraft:wind_burst"),
 	}
 })
@@ -168,6 +183,9 @@ func depthStriderLevel(stack item.Stack) int32 {
 func linearEnchantValue(base, perLevel float32, level int32) float32 {
 	if level <= 0 {
 		return 0
+	}
+	if level > maxEnchantCalcLevel {
+		level = maxEnchantCalcLevel
 	}
 	return base + perLevel*float32(level-1)
 }
@@ -248,6 +266,10 @@ func (s *session) protectionEPF(damageTypeID int32) float32 {
 		return 0
 	}
 	ids := enchants()
+	isFall := registry.DamageTypeInTag("minecraft:is_fall", damageTypeID)
+	isFire := registry.DamageTypeInTag("minecraft:is_fire", damageTypeID)
+	isExplosion := registry.DamageTypeInTag("minecraft:is_explosion", damageTypeID)
+	isProjectile := registry.DamageTypeInTag("minecraft:is_projectile", damageTypeID)
 	epf := float32(0)
 	for _, slot := range [...]int{item.SlotFeet, item.SlotLegs, item.SlotChest, item.SlotHead} {
 		stack := s.inventory.Get(slot)
@@ -255,20 +277,23 @@ func (s *session) protectionEPF(damageTypeID int32) float32 {
 			continue
 		}
 		epf += float32(enchantLevel(stack, ids.protection))
-		if registry.DamageTypeInTag("minecraft:is_fall", damageTypeID) {
+		if isFall {
 			epf += 3 * float32(enchantLevel(stack, ids.featherFalling))
 		}
-		if registry.DamageTypeInTag("minecraft:is_fire", damageTypeID) {
+		if isFire {
 			epf += 2 * float32(enchantLevel(stack, ids.fireProtection))
 		}
-		if registry.DamageTypeInTag("minecraft:is_explosion", damageTypeID) {
+		if isExplosion {
 			epf += 2 * float32(enchantLevel(stack, ids.blastProtection))
 		}
-		if registry.DamageTypeInTag("minecraft:is_projectile", damageTypeID) {
+		if isProjectile {
 			epf += 2 * float32(enchantLevel(stack, ids.projectileProtection))
 		}
+		if epf >= 20 {
+			return 20
+		}
 	}
-	return min(epf, 20)
+	return epf
 }
 
 // damageAfterEnchantments 复刻原版 CombatRules.getDamageAfterMagicAbsorb：
@@ -571,18 +596,18 @@ func (s *session) damageInventoryItemMatching(slot int, amount int32, match func
 // 并按附魔数据的最大等级（III）截断。
 // 仅由会话读循环调用（与 handleMove 同 goroutine）。
 func (s *session) swiftSneakLevel() int32 {
-	id := enchants().swiftSneak
-	if id < 0 {
+	ids := enchants()
+	if ids.swiftSneak < 0 {
 		return 0
 	}
 	best := int32(0)
 	for _, slot := range [...]int{item.SlotFeet, item.SlotLegs, item.SlotChest, item.SlotHead} {
-		if level := enchantLevel(s.inventory.Get(slot), id); level > best {
+		if level := enchantLevel(s.inventory.Get(slot), ids.swiftSneak); level > best {
 			best = level
 		}
 	}
-	if limit, ok := registry.EnchantmentMaxLevel(id); ok && best > limit {
-		best = limit
+	if ids.swiftSneakMaxLevel >= 0 && best > ids.swiftSneakMaxLevel {
+		best = ids.swiftSneakMaxLevel
 	}
 	return best
 }
@@ -593,6 +618,9 @@ func airCapacityForHelmet(helmet item.Stack) int {
 	level := enchantLevel(helmet, enchants().respiration)
 	if level <= 0 {
 		return maxPlayerAir
+	}
+	if level > maxEnchantCalcLevel {
+		level = maxEnchantCalcLevel
 	}
 	return maxPlayerAir + int(level)*20
 }
@@ -640,10 +668,10 @@ const (
 // soulSpeedLevel 返回靴子上生效的灵魂疾行等级：按原版 max_level
 // （注册表 max_level，1.21.11 为 3）钳制，异常组件无法把速度抬到上限以上。
 func soulSpeedLevel(boots item.Stack) int32 {
-	id := enchants().soulSpeed
-	level := enchantLevel(boots, id)
-	if maxLevel, ok := registry.EnchantmentMaxLevel(id); ok && level > maxLevel {
-		return maxLevel
+	ids := enchants()
+	level := enchantLevel(boots, ids.soulSpeed)
+	if ids.soulSpeedMaxLevel >= 0 && level > ids.soulSpeedMaxLevel {
+		return ids.soulSpeedMaxLevel
 	}
 	return level
 }
@@ -694,8 +722,11 @@ func lootingLevel(held item.Stack) int32 {
 // 按固定槽位顺序遍历（原版随机选择；gmcs 使用确定顺序以便测试）。
 // 一次加锁取整栏快照，避免在 Tick 线程反复加锁。
 func (s *session) mendingItems() []int {
-	var slots []int
 	mending := enchants().mending
+	if mending < 0 {
+		return nil
+	}
+	var slots []int
 	all := s.inventory.Slots() // 一次加锁取快照
 	for slot, stack := range all {
 		if stack.IsEmpty() || enchantLevel(stack, mending) <= 0 {

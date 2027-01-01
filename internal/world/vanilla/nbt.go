@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"sync"
 )
 
 // NBT 标签类型（与原版 NbtIo 一致）。
@@ -39,25 +40,52 @@ const (
 // nbtCompound 是 NBT 复合标签的通用表示。
 type nbtCompound map[string]any
 
+var nbtGzipReaderPool sync.Pool
+
 // decodeNBT 解码未压缩或 gzip 压缩的 NBT 根复合标签。
 // 结构模板文件是 gzip 压缩的 NBT；这里同时接受裸 NBT 便于测试。
 func decodeNBT(raw []byte) (nbtCompound, error) {
 	if len(raw) >= 2 && raw[0] == 0x1f && raw[1] == 0x8b {
-		reader, err := gzip.NewReader(bytes.NewReader(raw))
-		if err != nil {
-			return nil, fmt.Errorf("解压 NBT 失败：%w", err)
+		br := bytes.NewReader(raw)
+		var reader *gzip.Reader
+		if pooled := nbtGzipReaderPool.Get(); pooled != nil {
+			reader = pooled.(*gzip.Reader)
+			if err := reader.Reset(br); err != nil {
+				nbtGzipReaderPool.Put(reader)
+				return nil, fmt.Errorf("解压 NBT 失败：%w", err)
+			}
+		} else {
+			var err error
+			reader, err = gzip.NewReader(br)
+			if err != nil {
+				return nil, fmt.Errorf("解压 NBT 失败：%w", err)
+			}
 		}
-		defer reader.Close()
-		payload, err := io.ReadAll(io.LimitReader(reader, nbtMaxDecompressedBytes+1))
+		var out bytes.Buffer
+		initCap := len(raw) * 2
+		if initCap < 1024 {
+			initCap = 1024
+		}
+		if initCap > nbtMaxDecompressedBytes+1 {
+			initCap = nbtMaxDecompressedBytes + 1
+		}
+		out.Grow(initCap)
+		_, err := io.Copy(&out, io.LimitReader(reader, nbtMaxDecompressedBytes+1))
+		closeErr := reader.Close()
+		nbtGzipReaderPool.Put(reader)
 		if err != nil {
 			return nil, fmt.Errorf("读取 NBT 失败：%w", err)
 		}
+		if closeErr != nil {
+			return nil, fmt.Errorf("读取 NBT 失败：%w", closeErr)
+		}
+		payload := out.Bytes()
 		if len(payload) > nbtMaxDecompressedBytes {
 			return nil, fmt.Errorf("NBT 解压后体积超过上限 %d 字节", nbtMaxDecompressedBytes)
 		}
 		raw = payload
 	}
-	decoder := &nbtDecoder{data: raw}
+	decoder := nbtDecoder{data: raw}
 	tag, err := decoder.byte()
 	if err != nil {
 		return nil, err
@@ -84,7 +112,7 @@ type nbtDecoder struct {
 func (d *nbtDecoder) remaining() int { return len(d.data) - d.offset }
 
 func (d *nbtDecoder) read(n int) ([]byte, error) {
-	if n < 0 || d.remaining() < n {
+	if n < 0 || len(d.data)-d.offset < n {
 		return nil, fmt.Errorf("NBT 截断：需要 %d 字节，剩余 %d", n, d.remaining())
 	}
 	value := d.data[d.offset : d.offset+n]
@@ -93,56 +121,62 @@ func (d *nbtDecoder) read(n int) ([]byte, error) {
 }
 
 func (d *nbtDecoder) byte() (byte, error) {
-	value, err := d.read(1)
-	if err != nil {
-		return 0, err
+	if d.offset >= len(d.data) {
+		return 0, fmt.Errorf("NBT 截断：需要 %d 字节，剩余 %d", 1, d.remaining())
 	}
-	return value[0], nil
+	v := d.data[d.offset]
+	d.offset++
+	return v, nil
 }
 
 func (d *nbtDecoder) int32() (int32, error) {
-	value, err := d.read(4)
-	if err != nil {
-		return 0, err
+	if len(d.data)-d.offset < 4 {
+		return 0, fmt.Errorf("NBT 截断：需要 %d 字节，剩余 %d", 4, d.remaining())
 	}
-	return int32(binary.BigEndian.Uint32(value)), nil
+	v := int32(binary.BigEndian.Uint32(d.data[d.offset:]))
+	d.offset += 4
+	return v, nil
 }
 
 func (d *nbtDecoder) int64() (int64, error) {
-	value, err := d.read(8)
-	if err != nil {
-		return 0, err
+	if len(d.data)-d.offset < 8 {
+		return 0, fmt.Errorf("NBT 截断：需要 %d 字节，剩余 %d", 8, d.remaining())
 	}
-	return int64(binary.BigEndian.Uint64(value)), nil
+	v := int64(binary.BigEndian.Uint64(d.data[d.offset:]))
+	d.offset += 8
+	return v, nil
 }
 
 func (d *nbtDecoder) float64() (float64, error) {
-	value, err := d.read(8)
-	if err != nil {
-		return 0, err
+	if len(d.data)-d.offset < 8 {
+		return 0, fmt.Errorf("NBT 截断：需要 %d 字节，剩余 %d", 8, d.remaining())
 	}
-	return math.Float64frombits(binary.BigEndian.Uint64(value)), nil
+	v := math.Float64frombits(binary.BigEndian.Uint64(d.data[d.offset:]))
+	d.offset += 8
+	return v, nil
 }
 
 func (d *nbtDecoder) float32() (float32, error) {
-	value, err := d.read(4)
-	if err != nil {
-		return 0, err
+	if len(d.data)-d.offset < 4 {
+		return 0, fmt.Errorf("NBT 截断：需要 %d 字节，剩余 %d", 4, d.remaining())
 	}
-	return math.Float32frombits(binary.BigEndian.Uint32(value)), nil
+	v := math.Float32frombits(binary.BigEndian.Uint32(d.data[d.offset:]))
+	d.offset += 4
+	return v, nil
 }
 
 func (d *nbtDecoder) string() (string, error) {
-	length, err := d.read(2)
-	if err != nil {
-		return "", err
+	if len(d.data)-d.offset < 2 {
+		return "", fmt.Errorf("NBT 截断：需要 %d 字节，剩余 %d", 2, d.remaining())
 	}
-	size := int(binary.BigEndian.Uint16(length))
-	value, err := d.read(size)
-	if err != nil {
-		return "", err
+	size := int(binary.BigEndian.Uint16(d.data[d.offset:]))
+	d.offset += 2
+	if len(d.data)-d.offset < size {
+		return "", fmt.Errorf("NBT 截断：需要 %d 字节，剩余 %d", size, d.remaining())
 	}
-	return string(value), nil
+	s := string(d.data[d.offset : d.offset+size])
+	d.offset += size
+	return s, nil
 }
 
 func (d *nbtDecoder) compound(depth int) (nbtCompound, error) {
@@ -216,11 +250,12 @@ func (d *nbtDecoder) value(tag byte, depth int) (any, error) {
 		value, err := d.byte()
 		return int8(value), err
 	case nbtTagShort:
-		value, err := d.read(2)
-		if err != nil {
-			return nil, err
+		if d.offset+2 > len(d.data) {
+			return nil, fmt.Errorf("NBT 截断：需要 %d 字节，剩余 %d", 2, d.remaining())
 		}
-		return int16(binary.BigEndian.Uint16(value)), nil
+		v := int16(binary.BigEndian.Uint16(d.data[d.offset:]))
+		d.offset += 2
+		return v, nil
 	case nbtTagInt:
 		return d.int32()
 	case nbtTagLong:
@@ -252,12 +287,12 @@ func (d *nbtDecoder) value(tag byte, depth int) (any, error) {
 		if length < 0 || int(length) > d.remaining()/4 {
 			return nil, fmt.Errorf("NBT int array 长度非法：%d", length)
 		}
-		values := make([]int32, length)
-		for i := range values {
-			values[i], err = d.int32()
-			if err != nil {
-				return nil, err
-			}
+		n := int(length)
+		buf := d.data[d.offset : d.offset+n*4]
+		d.offset += n * 4
+		values := make([]int32, n)
+		for i := 0; i < n; i++ {
+			values[i] = int32(binary.BigEndian.Uint32(buf[i*4:]))
 		}
 		return values, nil
 	case nbtTagLongArray:
@@ -268,12 +303,12 @@ func (d *nbtDecoder) value(tag byte, depth int) (any, error) {
 		if length < 0 || int(length) > d.remaining()/8 {
 			return nil, fmt.Errorf("NBT long array 长度非法：%d", length)
 		}
-		values := make([]int64, length)
-		for i := range values {
-			values[i], err = d.int64()
-			if err != nil {
-				return nil, err
-			}
+		n := int(length)
+		buf := d.data[d.offset : d.offset+n*8]
+		d.offset += n * 8
+		values := make([]int64, n)
+		for i := 0; i < n; i++ {
+			values[i] = int64(binary.BigEndian.Uint64(buf[i*8:]))
 		}
 		return values, nil
 	default:

@@ -69,35 +69,35 @@ func (b dragonPartBox) intersectsMob(m *mob) bool {
 // rayBoxIntersect 返回射线与 AABB 的进入距离 t（起点在盒内为 0）。
 func dragonRayBoxIntersect(ox, oy, oz, dx, dy, dz float64, b dragonPartBox) (float64, bool) {
 	tmin, tmax := 0.0, math.Inf(1)
-	axes := [3][5]float64{
-		{ox, dx, b.MinX, b.MaxX, 0},
-		{oy, dy, b.MinY, b.MaxY, 0},
-		{oz, dz, b.MinZ, b.MaxZ, 0},
+	if !dragonRayAxisSlab(ox, dx, b.MinX, b.MaxX, &tmin, &tmax) {
+		return 0, false
 	}
-	for _, a := range axes {
-		o, d, minV, maxV := a[0], a[1], a[2], a[3]
-		if math.Abs(d) < 1e-9 {
-			if o < minV || o > maxV {
-				return 0, false
-			}
-			continue
-		}
-		t1 := (minV - o) / d
-		t2 := (maxV - o) / d
-		if t1 > t2 {
-			t1, t2 = t2, t1
-		}
-		if t1 > tmin {
-			tmin = t1
-		}
-		if t2 < tmax {
-			tmax = t2
-		}
-		if tmin > tmax {
-			return 0, false
-		}
+	if !dragonRayAxisSlab(oy, dy, b.MinY, b.MaxY, &tmin, &tmax) {
+		return 0, false
+	}
+	if !dragonRayAxisSlab(oz, dz, b.MinZ, b.MaxZ, &tmin, &tmax) {
+		return 0, false
 	}
 	return tmin, true
+}
+
+func dragonRayAxisSlab(o, d, minV, maxV float64, tmin, tmax *float64) bool {
+	if math.Abs(d) < 1e-9 {
+		return o >= minV && o <= maxV
+	}
+	inv := 1.0 / d
+	t1 := (minV - o) * inv
+	t2 := (maxV - o) * inv
+	if t1 > t2 {
+		t1, t2 = t2, t1
+	}
+	if t1 > *tmin {
+		*tmin = t1
+	}
+	if t2 < *tmax {
+		*tmax = t2
+	}
+	return *tmin <= *tmax
 }
 
 // dragonAttackPart 使用玩家眼睛位置与视线方向选择射线命中的最近部位；
@@ -144,8 +144,14 @@ func dragonPartDamage(part string, amount float32) float32 {
 func dragonWingKnockback(x, z float64, body dragonPartBox) (vx, vy, vz float64) {
 	middleX := (body.MinX + body.MaxX) / 2
 	middleZ := (body.MinZ + body.MaxZ) / 2
+	if !isFiniteFloat64(x) || !isFiniteFloat64(z) || !isFiniteFloat64(middleX) || !isFiniteFloat64(middleZ) {
+		return 0, 0, 0
+	}
 	dx, dz := x-middleX, z-middleZ
 	away := dx*dx + dz*dz
+	if !isFiniteFloat64(away) {
+		return 0, 0, 0
+	}
 	if away < 0.1 {
 		away = 0.1
 	}
@@ -198,21 +204,13 @@ func (d *dragonEntity) dragonPartBoxes() [8]struct {
 // dragonHeightAgo 返回 DragonFlightHistory 中 ticks 个 tick 前的高度；
 // recordFlightHistory 写入后索引后移，所以最新值位于 index-1。
 func (d *dragonEntity) dragonHeightAgo(ticks int) float64 {
-	index := d.FlightHistoryIndex - 1 - ticks
-	index %= dragonHistoryLength
-	if index < 0 {
-		index += dragonHistoryLength
-	}
+	index := (d.FlightHistoryIndex - 1 - ticks) & (dragonHistoryLength - 1)
 	return d.FlightHistory[index]
 }
 
 // dragonHistoryPosAgo 返回 ticks 个 tick 前的 X/Y/Z 历史位置。
 func (d *dragonEntity) dragonHistoryPosAgo(ticks int) dragonVec3 {
-	index := d.FlightHistoryIndex - 1 - ticks
-	index %= dragonHistoryLength
-	if index < 0 {
-		index += dragonHistoryLength
-	}
+	index := (d.FlightHistoryIndex - 1 - ticks) & (dragonHistoryLength - 1)
 	return dragonVec3{X: d.FlightHistoryX[index], Y: d.FlightHistory[index], Z: d.FlightHistoryZ[index]}
 }
 
@@ -222,19 +220,16 @@ func (s *Server) updateDragonPartsLocked(d *dragonEntity, players []*session, ac
 	if d == nil {
 		return
 	}
-	here := dragonVec3{X: d.X, Y: d.Y, Z: d.Z}
+	hereX, hereY, hereZ := d.X, d.Y, d.Z
 	tilt := float32(float32(float32(d.dragonHeightAgo(5)-d.dragonHeightAgo(10))*10) * dragonDegreesToRadians)
-	tiltCos := dragonJavaCosF(tilt)
-	tiltSin := dragonJavaSinF(tilt)
+	tiltSin64, tiltCos64 := math.Sincos(float64(tilt))
+	tiltSin, tiltCos := float32(tiltSin64), float32(tiltCos64)
 	yaw := float32(d.Yaw * dragonDegreesToRadians)
-	sin := dragonJavaSinF(yaw)
-	cos := dragonJavaCosF(yaw)
-	at := func(x, y, z float64) dragonVec3 {
-		return dragonVec3{X: here.X + x, Y: here.Y + y, Z: here.Z + z}
-	}
-	d.Parts.Body = at(float64(float32(sin*0.5)), 0, float64(float32(-cos*0.5)))
-	d.Parts.WingL = at(float64(float32(cos*4.5)), 2, float64(float32(sin*4.5)))
-	d.Parts.WingR = at(float64(float32(cos*-4.5)), 2, float64(float32(sin*-4.5)))
+	sin64, cos64 := math.Sincos(float64(yaw))
+	sin, cos := float32(sin64), float32(cos64)
+	d.Parts.Body = dragonVec3{X: hereX + float64(float32(sin*0.5)), Y: hereY, Z: hereZ + float64(float32(-cos*0.5))}
+	d.Parts.WingL = dragonVec3{X: hereX + float64(float32(cos*4.5)), Y: hereY + 2, Z: hereZ + float64(float32(sin*4.5))}
+	d.Parts.WingR = dragonVec3{X: hereX + float64(float32(cos*-4.5)), Y: hereY + 2, Z: hereZ + float64(float32(sin*-4.5))}
 	// 尾段取原版延迟位置（latency position）：有位置历史时使用
 	// 6/8/10 tick 前的位置，否则回退到身体朝向的外推位置（轻量单元测试）。
 	if d.FlightHistoryPosInit {
@@ -242,34 +237,36 @@ func (s *Server) updateDragonPartsLocked(d *dragonEntity, players []*session, ac
 		d.Parts.Tail2 = d.dragonHistoryPosAgo(8)
 		d.Parts.Tail3 = d.dragonHistoryPosAgo(10)
 	} else {
-		d.Parts.Tail1 = at(float64(float32(-sin*8)), 1.0, float64(float32(cos*8)))
-		d.Parts.Tail2 = at(float64(float32(-sin*12)), 1.0, float64(float32(cos*12)))
-		d.Parts.Tail3 = at(float64(float32(-sin*16)), 1.0, float64(float32(cos*16)))
+		d.Parts.Tail1 = dragonVec3{X: hereX + float64(float32(-sin*8)), Y: hereY + 1.0, Z: hereZ + float64(float32(cos*8))}
+		d.Parts.Tail2 = dragonVec3{X: hereX + float64(float32(-sin*12)), Y: hereY + 1.0, Z: hereZ + float64(float32(cos*12))}
+		d.Parts.Tail3 = dragonVec3{X: hereX + float64(float32(-sin*16)), Y: hereY + 1.0, Z: hereZ + float64(float32(cos*16))}
 	}
 	s.dragonTouchLocked(d, players, actions)
 	headYaw := float32(yaw - float32(d.YawA*float32(0.01)))
-	headSin := dragonJavaSinF(headYaw)
-	headCos := dragonJavaCosF(headYaw)
+	headSin64, headCos64 := math.Sincos(float64(headYaw))
+	headSin, headCos := float32(headSin64), float32(headCos64)
 	drop := float32(d.dragonHeightAgo(5) - d.dragonHeightAgo(0))
 	if isSittingDragonPhase(d.Phase) {
 		drop = -1
 	}
-	reach := func(length float32) dragonVec3 {
-		return at(
-			float64(float32(float32(headSin*length)*tiltCos)),
-			float64(float32(drop+float32(tiltSin*length))),
-			float64(float32(float32(-headCos*length)*tiltCos)),
-		)
+	const headLen, neckLen = float32(6.5), float32(5.5)
+	d.Parts.Head = dragonVec3{
+		X: hereX + float64(float32(float32(headSin*headLen)*tiltCos)),
+		Y: hereY + float64(float32(drop+float32(tiltSin*headLen))),
+		Z: hereZ + float64(float32(float32(-headCos*headLen)*tiltCos)),
 	}
-	d.Parts.Head = reach(6.5)
-	d.Parts.Neck = reach(5.5)
+	d.Parts.Neck = dragonVec3{
+		X: hereX + float64(float32(float32(headSin*neckLen)*tiltCos)),
+		Y: hereY + float64(float32(drop+float32(tiltSin*neckLen))),
+		Z: hereZ + float64(float32(float32(-headCos*neckLen)*tiltCos)),
+	}
 	s.dragonCheckWallsLocked(d, actions)
 }
 
 // dragonTouchLocked 实现 EnderDragon.aiStep 的 part 攻击判定：受击后 10 tick
 // 内不攻击；双翼击退并造成 5 点伤害（栖息时不造成伤害），头/颈各造成 10 点。
 func (s *Server) dragonTouchLocked(d *dragonEntity, players []*session, actions *dragonTickActions) {
-	if d.HurtTime > 0 {
+	if d.HurtTime > 0 || (len(players) == 0 && len(s.mobs) == 0) {
 		return
 	}
 	sitting := isSittingDragonPhase(d.Phase)
@@ -378,11 +375,21 @@ func (s *Server) dragonCheckWallsLocked(d *dragonEntity, actions *dragonTickActi
 	inWall := false
 	removed := false
 	for i, box := range boxes {
+		if !isFiniteFloat64(box.MinX) || !isFiniteFloat64(box.MinY) || !isFiniteFloat64(box.MinZ) ||
+			!isFiniteFloat64(box.MaxX) || !isFiniteFloat64(box.MaxY) || !isFiniteFloat64(box.MaxZ) {
+			continue
+		}
 		x0, y0, z0 := int(math.Floor(box.MinX)), int(math.Floor(box.MinY)), int(math.Floor(box.MinZ))
 		x1, y1, z1 := int(math.Floor(box.MaxX)), int(math.Floor(box.MaxY)), int(math.Floor(box.MaxZ))
+		if x1-x0 > 16 || y1-y0 > 16 || z1-z0 > 16 || x1 < x0 || y1 < y0 || z1 < z0 {
+			continue
+		}
 		bounds[i] = [6]int{x0, y0, z0, x1, y1, z1}
 		for x := x0; x <= x1; x++ {
 			for y := y0; y <= y1; y++ {
+				if _, ok := world.SectionIndex(y); !ok {
+					continue
+				}
 				for z := z0; z <= z1; z++ {
 					seen := false
 					for j := 0; j < i; j++ {

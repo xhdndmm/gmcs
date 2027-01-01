@@ -161,11 +161,18 @@ func isCampfireState(state uint16) bool {
 // 0.5 秒受击无敌帧限制。脚部高度取 floor(y)，与玩家/生物站在营火顶面
 // （约 y+0.4375）时的方块坐标一致。
 func standingCampfireDamageState(state uint16) (float32, bool) {
-	if state == world.AirBlock || !campfireLitOf(state) {
+	if state == world.AirBlock {
 		return 0, false
 	}
 	name, ok := registry.BlockNameByState(state)
 	if !ok || !isCampfireBlockName(name) {
+		return 0, false
+	}
+	r, ok := registry.BlockStateRangeOf(state)
+	if !ok || int(r.End-r.Start)+1 != campfireStatesPerBlock {
+		return 0, false
+	}
+	if (state-r.Start)%campfireFacingStates >= campfireLitStates {
 		return 0, false
 	}
 	if name == soulCampfireBlockName {
@@ -283,6 +290,10 @@ func (s *Server) tickCampfires() {
 		s.scanCampfires()
 	}
 	s.campfireMu.Lock()
+	if len(s.campfires) == 0 {
+		s.campfireMu.Unlock()
+		return
+	}
 	states := make([]*campfireState, 0, len(s.campfires))
 	for _, state := range s.campfires {
 		states = append(states, state)
@@ -313,11 +324,22 @@ func (s *Server) tickCampfires() {
 	}
 }
 
+var cachedCampfireTypeIDs = sync.OnceValue(func() map[int32]bool {
+	id := campfireBlockEntityTypeID()
+	if id == 0 {
+		return nil
+	}
+	return map[int32]bool{id: true}
+})
+
 // scanCampfires 把已加载区块中的营火（含灵魂营火，两者共用方块实体类型）
 // 注册到运行时表。
 // 只扫描存在方块实体记录的营火：空营火没有可烹饪内容，交互时会即时注册。
 func (s *Server) scanCampfires() {
-	typeIDs := map[int32]bool{campfireBlockEntityTypeID(): true}
+	typeIDs := cachedCampfireTypeIDs()
+	if len(typeIDs) == 0 {
+		return
+	}
 	for _, loaded := range s.knownWorlds() {
 		for _, pos := range loaded.world.FurnaceBlockPositions(typeIDs) {
 			s.registerCampfire(loaded.dim, pos[0], pos[1], pos[2])
@@ -407,6 +429,9 @@ func (s *Server) flushCampfire(state *campfireState) {
 // placeCampfireFood 把一个食物放入第一个空槽位（原版 placeFood）：
 // 记录该槽位的烹饪总时长并清零进度。槽位已满时返回 false。
 func (s *Server) placeCampfireFood(state *campfireState, stack item.Stack, cookTicks int32) bool {
+	if state == nil || stack.IsEmpty() {
+		return false
+	}
 	state.mu.Lock()
 	placed := false
 	for slot := range state.slots {
@@ -565,6 +590,9 @@ func (s *Server) destroyCampfire(dim world.Dimension, x, y, z int) {
 // 扩展的空手取出与水/铲熄灭）。返回 true 表示交互已被处理。
 // 仅由会话读循环调用（手持非食物物品时返回 false，继续走放置/物品使用流程）。
 func (s *Server) tryCampfireUse(player *session, w *world.World, use protocol.UseItemOn, current uint16) bool {
+	if s == nil || player == nil || w == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
+		return false
+	}
 	if !isCampfireState(current) {
 		return false
 	}
@@ -597,7 +625,21 @@ func (s *Server) tryCampfireUse(player *session, w *world.World, use protocol.Us
 			if state == nil {
 				return false
 			}
+			// Only transition and consume if the campfire is still lit to avoid
+			// double-consuming tools/buckets on concurrent extinguish attempts.
+			state.mu.Lock()
+			wasLit := state.lit
+			if wasLit {
+				state.lit = false
+			}
+			state.mu.Unlock()
+			if !wasLit {
+				return false
+			}
 			if !s.setCampfireLit(dim, state.pos, false) {
+				state.mu.Lock()
+				state.lit = true
+				state.mu.Unlock()
 				return false
 			}
 			if player.gameModeID() != uint8(config.GameModeCreative) {

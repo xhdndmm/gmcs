@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"math"
+	"slices"
 	"sync"
 	"unicode/utf8"
 
@@ -321,6 +322,9 @@ func (c *Chunk) RemoveBlockEntity(x, y, z int) {
 	if x < 0 || x >= SectionSize || z < 0 || z >= SectionSize {
 		return
 	}
+	if _, ok := SectionIndex(y); !ok {
+		return
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	delete(c.blockEntities, blockEntityIndex(x, y, z))
@@ -388,16 +392,38 @@ func (c *Chunk) ForEachBlockEntity(fn func(x, y, z int, entity BlockEntity)) {
 // 每个条目为：packed XZ（u8：x<<4|z）、y（i16）、type（VarInt 方块实体类型 ID）、
 // NBT（匿名 NBT，此处为含 Items 的空 compound）。
 func (c *Chunk) appendBlockEntityPacketData(dst []byte) []byte {
-	dst = protocol.AppendVarInt(dst, int32(len(c.blockEntities)))
-	if len(c.blockEntities) == 0 {
+	count := len(c.blockEntities)
+	dst = protocol.AppendVarInt(dst, int32(count))
+	if count == 0 {
 		return dst
 	}
+	if count == 1 {
+		for index, entity := range c.blockEntities {
+			x := index & 0xF
+			z := (index >> 4) & 0xF
+			y := (index >> 8) + WorldMinY
+			dst = append(dst, byte((x<<4)|z))
+			dst = protocol.AppendInt16(dst, int16(y))
+			dst = protocol.AppendVarInt(dst, entity.TypeID)
+			return appendBlockEntityNBT(dst, entity)
+		}
+	}
 	// 按索引排序输出，保证结果确定（map 遍历顺序随机）。
-	indices := make([]int, 0, len(c.blockEntities))
+	var stackIndices [32]int
+	var indices []int
+	if count <= len(stackIndices) {
+		indices = stackIndices[:0]
+	} else {
+		indices = make([]int, 0, count)
+	}
 	for index := range c.blockEntities {
 		indices = append(indices, index)
 	}
-	sortInts(indices)
+	if len(indices) <= len(stackIndices) {
+		sortInts(indices)
+	} else {
+		slices.Sort(indices)
+	}
 	for _, index := range indices {
 		entity := c.blockEntities[index]
 		x := index & 0xF
@@ -507,13 +533,7 @@ func appendProfileNBT(dst []byte, entity BlockEntity) []byte {
 		dst = append(dst, 0x0B)
 		dst = appendNBTName(dst, "id")
 		dst = binary.BigEndian.AppendUint32(dst, 4)
-		for i := 0; i < 4; i++ {
-			var value int32
-			for j := 0; j < 4; j++ {
-				value = value<<8 | int32(entity.ProfileUUID[i*4+j])
-			}
-			dst = binary.BigEndian.AppendUint32(dst, uint32(value))
-		}
+		dst = append(dst, entity.ProfileUUID[:]...)
 	}
 	if len(entity.ProfileProperties) > 0 {
 		dst = append(dst, 0x09)
@@ -537,24 +557,53 @@ var signColorNames = [16]string{
 	"light_gray", "cyan", "purple", "blue", "brown", "green", "red", "black",
 }
 
+const (
+	signTextJSONPrefix = `{"text":"`
+	signTextJSONSuffix = `"}`
+)
+
+func isPlainJSONASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if b < 0x20 || b >= 0x80 || b == '"' || b == '\\' || b == '<' || b == '>' || b == '&' {
+			return false
+		}
+	}
+	return true
+}
+
+func appendSignJSONTextPayload(dst []byte, line string) []byte {
+	const overhead = len(signTextJSONPrefix) + len(signTextJSONSuffix)
+	if len(line)+overhead <= math.MaxUint16 && isPlainJSONASCII(line) {
+		n := len(line) + overhead
+		dst = binary.BigEndian.AppendUint16(dst, uint16(n))
+		dst = append(dst, signTextJSONPrefix...)
+		dst = append(dst, line...)
+		return append(dst, signTextJSONSuffix...)
+	}
+	component, _ := json.Marshal(struct {
+		Text string `json:"text"`
+	}{Text: line})
+	return appendNBTStringPayload(dst, string(component))
+}
+
+func appendSignTextLines(dst []byte, field string, values [4]string) []byte {
+	dst = append(dst, 0x09) // TAG_List
+	dst = appendNBTName(dst, field)
+	dst = append(dst, 0x08) // TAG_String element
+	dst = binary.BigEndian.AppendUint32(dst, 4)
+	for _, line := range values {
+		dst = appendSignJSONTextPayload(dst, line)
+	}
+	return dst
+}
+
 func appendSignText(dst []byte, name string, lines, filtered [4]string, color uint8, glowing bool) []byte {
 	dst = append(dst, 0x0A)
 	dst = appendNBTName(dst, name)
-	appendLines := func(field string, values [4]string) {
-		dst = append(dst, 0x09) // TAG_List
-		dst = appendNBTName(dst, field)
-		dst = append(dst, 0x08) // TAG_String element
-		dst = binary.BigEndian.AppendUint32(dst, 4)
-		for _, line := range values {
-			component, _ := json.Marshal(struct {
-				Text string `json:"text"`
-			}{Text: line})
-			dst = appendNBTStringPayload(dst, string(component))
-		}
-	}
-	appendLines("messages", lines)
+	dst = appendSignTextLines(dst, "messages", lines)
 	if filtered != ([4]string{}) {
-		appendLines("filtered_messages", filtered)
+		dst = appendSignTextLines(dst, "filtered_messages", filtered)
 	}
 	colorName := "black"
 	if int(color) < len(signColorNames) {

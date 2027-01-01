@@ -79,19 +79,40 @@ func (s *Server) spawnableMobChunkCount(dim world.Dimension, players []*session)
 	if radius < 1 {
 		radius = 1
 	}
-	seen := spawnableChunkSeenPool.Get().(map[world.ChunkPos]struct{})
-	clear(seen)
+	var firstX, firstZ int
+	matchCount := 0
+	var seen map[world.ChunkPos]struct{}
 	for _, player := range players {
 		if player == nil || !player.isJoined() || player.dimensionID() != dim {
 			continue
 		}
 		px, _, pz, _, _ := player.playerPosition()
 		centerX, centerZ := int(math.Floor(px))>>4, int(math.Floor(pz))>>4
+		matchCount++
+		if matchCount == 1 {
+			firstX, firstZ = centerX, centerZ
+			continue
+		}
+		if matchCount == 2 {
+			seen = spawnableChunkSeenPool.Get().(map[world.ChunkPos]struct{})
+			for dx := -radius; dx <= radius; dx++ {
+				for dz := -radius; dz <= radius; dz++ {
+					seen[world.ChunkPos{X: firstX + dx, Z: firstZ + dz}] = struct{}{}
+				}
+			}
+		}
 		for dx := -radius; dx <= radius; dx++ {
 			for dz := -radius; dz <= radius; dz++ {
 				seen[world.ChunkPos{X: centerX + dx, Z: centerZ + dz}] = struct{}{}
 			}
 		}
+	}
+	if matchCount == 0 {
+		return 0
+	}
+	if matchCount == 1 {
+		side := 2*radius + 1
+		return side * side
 	}
 	count := len(seen)
 	if count <= 8192 {
@@ -228,8 +249,11 @@ func (s *Server) vanillaMobChunkDensityExceededLocked(dim world.Dimension, x, z 
 			continue
 		}
 		count++
+		if count >= limit {
+			return true
+		}
 	}
-	return count >= limit
+	return false
 }
 
 func (s *Server) vanillaMobChunkDensityExceeded(dim world.Dimension, x, z int, category vanillaMobCategory) bool {
@@ -252,8 +276,11 @@ func (s *Server) mobChunkDensityExceededLocked(dim world.Dimension, x, z int, ca
 			continue
 		}
 		count++
+		if count >= limit {
+			return true
+		}
 	}
-	return count >= limit
+	return false
 }
 
 // mobChunkDensityExceeded 报告 (x, z) 所在区块内同类生物是否已达密度上限。
@@ -296,14 +323,18 @@ func (s *Server) naturalMobChunkDensityExceededLocked(dim world.Dimension, x, z 
 	return false
 }
 
+func (s *Server) naturalMobChunkDensityExceeded(dim world.Dimension, x, z int, kind mobKind) bool {
+	s.entityMu.Lock()
+	exceeded := s.naturalMobChunkDensityExceededLocked(dim, x, z, kind)
+	s.entityMu.Unlock()
+	return exceeded
+}
+
 // spawnNaturalMob 是自然刷怪路径的 addMob：先应用粗分桶与原版 MobCategory 的
 // per-chunk 密度上限。返回 nil 表示被密度上限拒绝，或该种类未注册。
 func (s *Server) spawnNaturalMob(dim world.Dimension, kind mobKind, x, y, z float64) *mob {
 	bx, bz := int(math.Floor(x)), int(math.Floor(z))
-	if s.mobChunkDensityExceeded(dim, bx, bz, mobCategoryOf(kind)) {
-		return nil
-	}
-	if s.vanillaMobChunkDensityExceeded(dim, bx, bz, mobVanillaCategoryOf(kind)) {
+	if s.naturalMobChunkDensityExceeded(dim, bx, bz, kind) {
 		return nil
 	}
 	if kind == mobZombieHorse {
@@ -339,20 +370,22 @@ func (s *Server) spawnNaturalMob(dim world.Dimension, kind mobKind, x, y, z floa
 // mobSimulationDistance()（由视距换算）作为上界，24 格作为下界，与最近玩家的
 // 水平距离比较；同一维度内没有玩家时返回 false。
 func (s *Server) withinMobSpawnDistance(dim world.Dimension, x, z float64, players []*session) bool {
-	nearest := math.Inf(1)
+	nearestSq := math.Inf(1)
 	for _, player := range players {
 		if player == nil || !player.isJoined() || player.dimensionID() != dim {
 			continue
 		}
 		px, _, pz, _, _ := player.playerPosition()
-		if distance := math.Hypot(px-x, pz-z); distance < nearest {
-			nearest = distance
+		dx, dz := px-x, pz-z
+		if distSq := dx*dx + dz*dz; distSq < nearestSq {
+			nearestSq = distSq
 		}
 	}
-	if math.IsInf(nearest, 1) {
+	if math.IsInf(nearestSq, 1) {
 		return false
 	}
-	return nearest >= mobMinSpawnDistance && nearest <= s.mobSimulationDistance()
+	simDist := s.mobSimulationDistance()
+	return nearestSq >= mobMinSpawnDistance*mobMinSpawnDistance && nearestSq <= simDist*simDist
 }
 
 // mobCategorySpawnInterval 返回各类别的刷怪尝试间隔（tick）。

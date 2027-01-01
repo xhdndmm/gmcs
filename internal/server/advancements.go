@@ -208,6 +208,12 @@ func normalizeAdvancementID(id string) string {
 	return "minecraft:" + id
 }
 
+const (
+	maxAdvancementCriteria  = 256
+	maxAdvancements         = 4096
+	maxAdvancementFileBytes = 4 << 20
+)
+
 // parseAdvancement 解析单个进度文件。criteria 必填；display 存在时要求
 // title/description/icon.item 齐全；requirements 引用的条件必须存在。
 func parseAdvancement(id string, data []byte) (*advancement, error) {
@@ -217,6 +223,9 @@ func parseAdvancement(id string, data []byte) (*advancement, error) {
 	}
 	if len(wire.Criteria) == 0 {
 		return nil, fmt.Errorf("缺少 criteria")
+	}
+	if len(wire.Criteria) > maxAdvancementCriteria {
+		return nil, fmt.Errorf("criteria 数量超过上限 %d", maxAdvancementCriteria)
 	}
 	adv := &advancement{
 		ID:     id,
@@ -310,9 +319,17 @@ func parseAdvancementDisplay(wire *advancementDisplayJSON) (*advancementDisplay,
 		display.AnnounceToChat = *wire.AnnounceToChat
 	}
 	if wire.X != nil {
+		x := float64(*wire.X)
+		if math.IsNaN(x) || math.IsInf(x, 0) {
+			return nil, fmt.Errorf("display.x 必须是有限数值")
+		}
 		display.X = *wire.X
 	}
 	if wire.Y != nil {
+		y := float64(*wire.Y)
+		if math.IsNaN(y) || math.IsInf(y, 0) {
+			return nil, fmt.Errorf("display.y 必须是有限数值")
+		}
 		display.Y = *wire.Y
 	}
 	return display, nil
@@ -478,8 +495,21 @@ func readAdvancementNamespace(namespaceDir, namespace string, advancements map[s
 			}
 			return err
 		}
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+		if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 || !strings.HasSuffix(entry.Name(), ".json") {
 			return nil
+		}
+		if len(advancements) >= maxAdvancements {
+			return fmt.Errorf("进度数量超过上限 %d", maxAdvancements)
+		}
+		info, statErr := os.Lstat(path)
+		if statErr != nil {
+			return statErr
+		}
+		if !info.Mode().IsRegular() {
+			return nil
+		}
+		if info.Size() > maxAdvancementFileBytes {
+			return fmt.Errorf("进度文件 %s 超过大小上限 %d 字节", path, maxAdvancementFileBytes)
 		}
 		data, err := os.ReadFile(path)
 		if err != nil {
@@ -583,7 +613,7 @@ func indexAdvancementCriteria(entries map[string]*advancement) map[string][]adva
 }
 
 // advancementCriteriaForTrigger 返回预索引的某个触发器的条件。注册表加载
-// 失败时返回 nil；返回的切片是副本，元素指向加载后不再修改的进度。
+// 失败时返回 nil；返回只读切片，元素指向加载后不再修改的进度。
 func (s *Server) advancementCriteriaForTrigger(trigger string) []advancementCriterionRef {
 	if s == nil {
 		return nil
@@ -591,9 +621,10 @@ func (s *Server) advancementCriteriaForTrigger(trigger string) []advancementCrit
 	if err := s.ensureAdvancementsLoaded(); err != nil {
 		return nil
 	}
+	key := normalizeAdvancementID(trigger)
 	registryState := &s.advancements
 	registryState.mu.Lock()
-	refs := append([]advancementCriterionRef(nil), registryState.byTrigger[normalizeAdvancementID(trigger)]...)
+	refs := registryState.byTrigger[key]
 	registryState.mu.Unlock()
 	return refs
 }
@@ -917,42 +948,37 @@ func advancementTriggerKillEntity(server *Server, player *session, entityName st
 	if entityName == "" {
 		return
 	}
-	if err := server.ensureAdvancementsLoaded(); err != nil {
+	primaryRefs := server.advancementCriteriaForTrigger(advancementTriggerPlayerKilledEntityName)
+	aliasRefs := server.advancementCriteriaForTrigger(advancementTriggerKillEntityName)
+	if len(primaryRefs) == 0 && len(aliasRefs) == 0 {
 		return
 	}
-	type killCriterion struct {
-		advancement *advancement
-		name        string
-	}
-	var matches []killCriterion
-	registryState := &server.advancements
-	registryState.mu.Lock()
-	entries := make([]*advancement, 0, len(registryState.entries))
-	for _, adv := range registryState.entries {
-		entries = append(entries, adv)
-	}
-	registryState.mu.Unlock()
-	sort.Slice(entries, func(i, j int) bool { return entries[i].ID < entries[j].ID })
-	for _, adv := range entries {
-		names := make([]string, 0, len(adv.Criteria))
-		for name := range adv.Criteria {
-			names = append(names, name)
+	// Merge-iterate both pre-sorted slices by (advancement.ID, name) to preserve
+	// the exact deterministic granting/reward order of the previous full scan.
+	i, j := 0, 0
+	for i < len(primaryRefs) || j < len(aliasRefs) {
+		var ref advancementCriterionRef
+		switch {
+		case j >= len(aliasRefs):
+			ref = primaryRefs[i]
+			i++
+		case i >= len(primaryRefs):
+			ref = aliasRefs[j]
+			j++
+		case primaryRefs[i].advancement.ID < aliasRefs[j].advancement.ID ||
+			(primaryRefs[i].advancement.ID == aliasRefs[j].advancement.ID && primaryRefs[i].name <= aliasRefs[j].name):
+			ref = primaryRefs[i]
+			i++
+		default:
+			ref = aliasRefs[j]
+			j++
 		}
-		sort.Strings(names)
-		for _, name := range names {
-			criterion := adv.Criteria[name]
-			if !advancementIsKillTrigger(criterion.Trigger) {
-				continue
-			}
-			if !advancementKillConditionsMatchEntity(criterion.Conditions, entityName) {
-				continue
-			}
-			matches = append(matches, killCriterion{advancement: adv, name: name})
+		criterion, ok := ref.advancement.Criteria[ref.name]
+		if !ok || !advancementKillConditionsMatchEntity(criterion.Conditions, entityName) {
+			continue
 		}
-	}
-	for _, match := range matches {
-		if server.grantAdvancementCriterion(player, match.advancement.ID, match.name) {
-			server.awardAdvancementRewards(player, match.advancement)
+		if server.grantAdvancementCriterion(player, ref.advancement.ID, ref.name) {
+			server.awardAdvancementRewards(player, ref.advancement)
 		}
 	}
 }
@@ -1498,17 +1524,17 @@ func advancementPositionPredicateMatches(raw json.RawMessage, x, y, z float64) b
 	if len(object) == 0 {
 		return true
 	}
-	for key := range object {
+	for key, valueRaw := range object {
+		var actual float64
 		switch key {
-		case "x", "y", "z":
+		case "x":
+			actual = x
+		case "y":
+			actual = y
+		case "z":
+			actual = z
 		default:
 			return false
-		}
-	}
-	for axis, actual := range map[string]float64{"x": x, "y": y, "z": z} {
-		valueRaw, ok := object[axis]
-		if !ok {
-			continue
 		}
 		if !advancementPositionAxisMatches(valueRaw, actual) {
 			return false

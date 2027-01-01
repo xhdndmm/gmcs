@@ -61,6 +61,9 @@ const statDidNotMoveEpsilon = 1.0e-5
 // 避开浮点误差落在方块边界上的情况。
 const statEyeProbeHalfWidth = 0.01
 
+// maxPlayerStatEntries 限制单个玩家统计表中的最大条目数，防止异常键导致内存无界增长。
+const maxPlayerStatEntries = 16384
+
 // awardStat 累加一条统计并标记为待下发。delta 必须为正（原版
 // ServerStatsCounter 的增量只有正值）。
 func (s *session) awardStat(category, stat int32, delta int32) {
@@ -75,7 +78,11 @@ func (s *session) awardStat(category, stat int32, delta int32) {
 		s.statsDirty = make(map[statKey]struct{}, 16)
 	}
 	key := statKey{category: category, stat: stat}
-	current := s.stats[key]
+	current, exists := s.stats[key]
+	if !exists && len(s.stats) >= maxPlayerStatEntries {
+		s.statsMu.Unlock()
+		return
+	}
 	if current > math.MaxInt32-delta {
 		s.stats[key] = math.MaxInt32
 	} else {
@@ -162,7 +169,7 @@ func (s *session) sendStats() bool {
 // （例如 minecraft:stone / minecraft:zombie / minecraft:walk_one_cm）。
 func (s *Server) awardPlayerStat(player *session, category, object string, delta int32) {
 	if s == nil || player == nil || player.name == "" || strings.TrimSpace(object) == "" ||
-		delta == 0 || !isScoreboardStatCategory(category) {
+		delta <= 0 || !isScoreboardStatCategory(category) {
 		return
 	}
 	if categoryID, ok := statCategoryID(category); ok {

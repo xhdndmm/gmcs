@@ -8,6 +8,7 @@ import (
 	"math"
 	"sync"
 
+	"gmcs/internal/config"
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
@@ -112,7 +113,9 @@ var leashItemID = sync.OnceValue(func() int32 {
 // 绳结；无论是否创建，都消费这次方块交互（原版返回 SUCCESS，不消耗物品）。
 func (s *Server) tryUseLeashOnFence(player *session, w *world.World, dim world.Dimension,
 	use protocol.UseItemOn, state uint16) bool {
-	if player == nil || w == nil {
+	if player == nil || w == nil || player.isDead() ||
+		player.gameModeID() == uint8(config.GameModeSpectator) ||
+		player.dimensionID() != dim {
 		return false
 	}
 	if !isItem(player.inventory.Get(player.selectedHotbarSlot()), "minecraft:lead") {
@@ -259,7 +262,7 @@ func (s *Server) tickLeashes(players []*session) {
 			continue
 		}
 		if holder := byUUID[m.LeashHolder]; holder != nil {
-			if holder.isDead() || holder.dimensionID() != m.Dim {
+			if holder.isDead() || holder.dimensionID() != m.Dim || holder.gameModeID() == uint8(config.GameModeSpectator) {
 				m.LeashHolder = [16]byte{}
 				m.LeashHolderID = 0
 				links = append(links, pendingPacket{dim: m.Dim, packet: protocol.EncodeSetEntityLink(m.ID, 0), x: m.X, z: m.Z})
@@ -273,7 +276,7 @@ func (s *Server) tickLeashes(players []*session) {
 			px, py, pz, _, _ := holder.playerPosition()
 			dx, dz := px-m.X, pz-m.Z
 			distance := math.Hypot(dx, dz)
-			if distance <= 6 || distance < 1e-6 {
+			if !isFiniteFloat64(distance) || distance <= 6 || distance < 1e-6 {
 				continue
 			}
 			step := math.Min(distance-6, leashKnotMoveStep)
@@ -294,6 +297,9 @@ func (s *Server) tickLeashes(players []*session) {
 			}
 			dx, dz := holderMob.X-m.X, holderMob.Z-m.Z
 			distance := math.Hypot(dx, dz)
+			if !isFiniteFloat64(distance) {
+				continue
+			}
 			if distance > 10 && nowTick > m.LeashAttachTick {
 				m.LeashHolder = [16]byte{}
 				m.LeashHolderID = 0
@@ -330,7 +336,7 @@ func (s *Server) tickLeashes(players []*session) {
 		}
 		dx, dz := knot.X-m.X, knot.Z-m.Z
 		distance := math.Hypot(dx, dz)
-		if distance <= leashKnotMaxDistance || distance < 1e-6 {
+		if !isFiniteFloat64(distance) || distance <= leashKnotMaxDistance || distance < 1e-6 {
 			continue
 		}
 		step := math.Min(distance-leashKnotMaxDistance, leashKnotMoveStep)

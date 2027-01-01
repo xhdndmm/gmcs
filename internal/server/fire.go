@@ -115,6 +115,9 @@ func fireStateForAge(name string, age int) (uint16, bool) {
 // SoulFireBlock.canSurvive）：普通火要求下方顶面完整或六邻域内有可燃方块；
 // 灵魂火要求下方属于 minecraft:soul_fire_base_blocks。
 func (s *Server) fireCanSurvive(w *world.World, name string, pos [3]int) bool {
+	if w == nil {
+		return false
+	}
 	if _, ok := world.SectionIndex(pos[1] - 1); !ok {
 		return false
 	}
@@ -129,6 +132,9 @@ func (s *Server) fireCanSurvive(w *world.World, name string, pos [3]int) bool {
 // 目标必须是空气，且放置的火焰状态必须能存活（原版 BaseFireBlock.canBePlacedAt）；
 // 下方为灵魂沙/灵魂土时放置灵魂火。成功返回 true。
 func (s *Server) placeFireAt(w *world.World, dim world.Dimension, x, y, z int) bool {
+	if w == nil {
+		return false
+	}
 	if _, ok := world.SectionIndex(y); !ok {
 		return false
 	}
@@ -160,6 +166,9 @@ func fireTickDelay(s *Server) int {
 // 的非营火分支）：点击 TNT 时点燃 TNT，否则在被点击面外侧尝试放置火。
 // 返回 true 表示已处理（调用方跳过后续流程）。
 func (s *Server) tryUseFlintAndSteelFire(player *session, w *world.World, use protocol.UseItemOn, current uint16) bool {
+	if w == nil || (player != nil && (player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator))) {
+		return false
+	}
 	dim := w.Dimension()
 	if name, ok := s.blockNameOf(current); ok && isCampfireBlockName(name) && !campfireLitOf(current) {
 		next, ok := campfireLitState(current, true)
@@ -268,7 +277,7 @@ func (s *Server) fireSpreadAllowed(dim world.Dimension, pos [3]int) bool {
 	}
 	radiusSquared := radius * radius
 	for _, player := range s.playerSnapshot() {
-		if player.dimensionID() != dim || player.gameModeID() == uint8(config.GameModeSpectator) {
+		if player == nil || player.dimensionID() != dim || player.gameModeID() == uint8(config.GameModeSpectator) {
 			continue
 		}
 		x, y, z, _, _ := player.playerPosition()
@@ -305,6 +314,9 @@ var fireIncreasedBurnoutBiomes = sync.OnceValue(func() map[uint16]bool {
 // fireIncreasedBurnout 报告位置所在群系是否设置了原版环境属性
 // minecraft:gameplay/increased_fire_burnout（区块未加载时按 false 处理）。
 func (s *Server) fireIncreasedBurnout(w *world.World, pos [3]int) bool {
+	if w == nil {
+		return false
+	}
 	biome, ok := w.BiomeAt(pos[0], pos[2])
 	if !ok {
 		return false
@@ -316,6 +328,9 @@ func (s *Server) fireIncreasedBurnout(w *world.World, pos [3]int) bool {
 // chance 是判定基数（水平 300、垂直 250，群系属性开启时整体再减 50），
 // age 是当前火焰的 age。
 func (s *Server) fireCheckBurnOut(w *world.World, dim world.Dimension, pos [3]int, chance, age int) {
+	if w == nil {
+		return
+	}
 	if _, ok := world.SectionIndex(pos[1]); !ok {
 		return
 	}

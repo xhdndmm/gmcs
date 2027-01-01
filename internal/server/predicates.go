@@ -40,6 +40,11 @@ func (s *Server) ensurePredicatesLoaded() error {
 	return err
 }
 
+const (
+	maxPredicateEvalDepth = 32
+	maxPredicateEvalNodes = 1024
+)
+
 func readPredicateDatapack(root string) (map[string]json.RawMessage, error) {
 	preds := make(map[string]json.RawMessage)
 	datapacksDir := filepath.Join(root, "datapacks")
@@ -50,8 +55,9 @@ func readPredicateDatapack(root string) (map[string]json.RawMessage, error) {
 		}
 		return nil, err
 	}
+	var budget datapackReadBudget
 	for _, pack := range packs {
-		if !pack.IsDir() {
+		if !pack.IsDir() || pack.Type()&fs.ModeSymlink != 0 {
 			continue
 		}
 		dataDir := filepath.Join(datapacksDir, pack.Name(), "data")
@@ -63,7 +69,7 @@ func readPredicateDatapack(root string) (map[string]json.RawMessage, error) {
 			return nil, err
 		}
 		for _, namespace := range namespaces {
-			if !namespace.IsDir() {
+			if !namespace.IsDir() || namespace.Type()&fs.ModeSymlink != 0 {
 				continue
 			}
 			predicateDir := filepath.Join(dataDir, namespace.Name(), "predicate")
@@ -74,10 +80,13 @@ func readPredicateDatapack(root string) (map[string]json.RawMessage, error) {
 					}
 					return walkErr
 				}
+				if entry.Type()&fs.ModeSymlink != 0 {
+					return nil
+				}
 				if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
 					return nil
 				}
-				data, err := os.ReadFile(path)
+				data, err := readDatapackFileLimited(path, &budget)
 				if err != nil {
 					return err
 				}
@@ -111,7 +120,7 @@ func (s *Server) predicateJSON(id string) (json.RawMessage, bool) {
 	if !ok {
 		return nil, false
 	}
-	return append(json.RawMessage(nil), raw...), true
+	return raw, true
 }
 
 // evaluateExecutePredicate 在命令来源上求值一个数据包谓词。
@@ -124,6 +133,20 @@ func (s *Server) evaluateExecutePredicate(actor *session, source commandSource, 
 }
 
 func (s *Server) evaluatePredicateJSON(raw json.RawMessage, actor *session, source commandSource) (bool, error) {
+	budget := maxPredicateEvalNodes
+	return s.evaluatePredicateJSONDepth(raw, actor, source, 0, &budget)
+}
+
+func (s *Server) evaluatePredicateJSONDepth(raw json.RawMessage, actor *session, source commandSource, depth int, budget *int) (bool, error) {
+	if depth > maxPredicateEvalDepth {
+		return false, fmt.Errorf("谓词嵌套深度超过限制（%d）", maxPredicateEvalDepth)
+	}
+	if budget != nil {
+		*budget--
+		if *budget < 0 {
+			return false, fmt.Errorf("谓词求值节点超过限制（%d）", maxPredicateEvalNodes)
+		}
+	}
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return true, nil
@@ -158,7 +181,7 @@ func (s *Server) evaluatePredicateJSON(raw json.RawMessage, actor *session, sour
 			if !ok {
 				return false, nil
 			}
-			matched, err := s.evaluatePredicateJSON(term, actor, source)
+			matched, err := s.evaluatePredicateJSONDepth(term, actor, source, depth+1, budget)
 			return !matched, err
 		case "minecraft:any_of":
 			terms, err := predicateTerms(object)
@@ -166,7 +189,7 @@ func (s *Server) evaluatePredicateJSON(raw json.RawMessage, actor *session, sour
 				return false, err
 			}
 			for _, term := range terms {
-				matched, err := s.evaluatePredicateJSON(term, actor, source)
+				matched, err := s.evaluatePredicateJSONDepth(term, actor, source, depth+1, budget)
 				if err != nil {
 					return false, err
 				}
@@ -181,7 +204,7 @@ func (s *Server) evaluatePredicateJSON(raw json.RawMessage, actor *session, sour
 				return false, err
 			}
 			for _, term := range terms {
-				matched, err := s.evaluatePredicateJSON(term, actor, source)
+				matched, err := s.evaluatePredicateJSONDepth(term, actor, source, depth+1, budget)
 				if err != nil {
 					return false, err
 				}
@@ -195,7 +218,7 @@ func (s *Server) evaluatePredicateJSON(raw json.RawMessage, actor *session, sour
 			if v, ok := object["chance"]; !ok || json.Unmarshal(v, &chance) != nil {
 				return false, nil
 			}
-			if chance <= 0 {
+			if !finiteFloat64(chance) || chance <= 0 {
 				return false, nil
 			}
 			if chance >= 1 {
@@ -338,7 +361,6 @@ func (s *Server) predicateLocationMatches(raw json.RawMessage, source commandSou
 				return false
 			}
 		case "biome":
-			w := s.worldFor(source.dim)
 			if w == nil {
 				return false
 			}
@@ -459,33 +481,75 @@ func predicateNumberRangeContains(raw json.RawMessage, value float64) bool {
 }
 
 func predicateJSONNumber(raw json.RawMessage) (float64, bool) {
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	var value any
-	if err := decoder.Decode(&value); err != nil {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
 		return 0, false
 	}
-	switch number := value.(type) {
-	case json.Number:
-		parsed, err := number.Float64()
-		if err != nil || math.IsNaN(parsed) || math.IsInf(parsed, 0) {
-			return 0, false
-		}
-		return parsed, true
-	case float64:
-		if math.IsNaN(number) || math.IsInf(number, 0) {
-			return 0, false
-		}
-		return number, true
-	case int:
-		return float64(number), true
-	case bool:
-		if number {
+	switch trimmed[0] {
+	case 't':
+		if bytes.Equal(trimmed, []byte("true")) {
 			return 1, true
 		}
-		return 0, true
+		return 0, false
+	case 'f':
+		if bytes.Equal(trimmed, []byte("false")) {
+			return 0, true
+		}
+		return 0, false
+	case '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
+		if isStrictJSONNumber(trimmed) {
+			parsed, err := strconv.ParseFloat(string(trimmed), 64)
+			if err != nil || math.IsNaN(parsed) || math.IsInf(parsed, 0) {
+				return 0, false
+			}
+			return parsed, true
+		}
+		return 0, false
+	default:
+		return 0, false
 	}
-	return 0, false
+}
+
+func isStrictJSONNumber(b []byte) bool {
+	i := 0
+	if i < len(b) && b[i] == '-' {
+		i++
+	}
+	if i >= len(b) {
+		return false
+	}
+	if b[i] == '0' {
+		i++
+	} else if b[i] >= '1' && b[i] <= '9' {
+		i++
+		for i < len(b) && b[i] >= '0' && b[i] <= '9' {
+			i++
+		}
+	} else {
+		return false
+	}
+	if i < len(b) && b[i] == '.' {
+		i++
+		if i >= len(b) || b[i] < '0' || b[i] > '9' {
+			return false
+		}
+		for i < len(b) && b[i] >= '0' && b[i] <= '9' {
+			i++
+		}
+	}
+	if i < len(b) && (b[i] == 'e' || b[i] == 'E') {
+		i++
+		if i < len(b) && (b[i] == '+' || b[i] == '-') {
+			i++
+		}
+		if i >= len(b) || b[i] < '0' || b[i] > '9' {
+			return false
+		}
+		for i < len(b) && b[i] >= '0' && b[i] <= '9' {
+			i++
+		}
+	}
+	return i == len(b)
 }
 
 // predicateNumberProvider 求值原版 NumberProvider：常数、uniform、binomial。
@@ -506,25 +570,33 @@ func (s *Server) predicateNumberProvider(raw json.RawMessage) (float64, bool) {
 	}
 	switch normalizeFunctionID(provider.Type) {
 	case "minecraft:constant":
-		if provider.Value == nil {
+		if provider.Value == nil || !finiteFloat64(*provider.Value) {
 			return 0, false
 		}
 		return *provider.Value, true
 	case "minecraft:uniform":
-		if provider.Min == nil || provider.Max == nil || *provider.Max < *provider.Min {
+		if provider.Min == nil || provider.Max == nil || !finiteFloat64(*provider.Min) || !finiteFloat64(*provider.Max) || *provider.Max < *provider.Min {
 			return 0, false
 		}
 		if *provider.Max == *provider.Min {
 			return *provider.Min, true
 		}
+		span := *provider.Max - *provider.Min
+		if !finiteFloat64(span) {
+			return 0, false
+		}
 		ratio := float64(s.nextRandom()%1_000_000) / 1_000_000
-		return *provider.Min + ratio*(*provider.Max-*provider.Min), true
+		val := *provider.Min + ratio*span
+		if !finiteFloat64(val) {
+			return 0, false
+		}
+		return val, true
 	case "minecraft:binomial":
-		if provider.N == nil || provider.P == nil || *provider.N < 0 || *provider.P < 0 || *provider.P > 1 {
+		if provider.N == nil || provider.P == nil || !finiteFloat64(*provider.N) || !finiteFloat64(*provider.P) || *provider.N < 0 || *provider.P < 0 || *provider.P > 1 {
 			return 0, false
 		}
 		n := int(math.Floor(*provider.N + 0.5))
-		if n > 100000 {
+		if n < 0 || n > 100000 {
 			return 0, false
 		}
 		total := 0

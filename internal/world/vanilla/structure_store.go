@@ -235,8 +235,22 @@ func (s *structureStartStore) load(key structureStartKey, runtime *structureRunt
 	if err != nil || !info.Mode().IsRegular() || info.Size() > maxStructureStartFileBytes {
 		return nil, false
 	}
-	raw, err := io.ReadAll(io.LimitReader(f, maxStructureStartFileBytes+1))
-	if err != nil || len(raw) > maxStructureStartFileBytes {
+	var raw []byte
+	if size := info.Size(); size > 0 {
+		buf := make([]byte, size+1)
+		n, err := io.ReadFull(f, buf)
+		if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+			return nil, false
+		}
+		raw = buf[:n]
+	} else {
+		var err error
+		raw, err = io.ReadAll(io.LimitReader(f, maxStructureStartFileBytes+1))
+		if err != nil {
+			return nil, false
+		}
+	}
+	if len(raw) > maxStructureStartFileBytes {
 		return nil, false
 	}
 	var disk diskStructureStart
@@ -358,11 +372,14 @@ func (s *structureStartStore) load(key structureStartKey, runtime *structureRunt
 				return nil, false
 			}
 			var entrances []fortBox
-			for _, e := range ms.Entrances {
-				if !validDiskBox(e[0], e[1], e[2], e[3], e[4], e[5]) {
-					return nil, false
+			if len(ms.Entrances) > 0 {
+				entrances = make([]fortBox, 0, len(ms.Entrances))
+				for _, e := range ms.Entrances {
+					if !validDiskBox(e[0], e[1], e[2], e[3], e[4], e[5]) {
+						return nil, false
+					}
+					entrances = append(entrances, fortBox{minX: e[0], minY: e[1], minZ: e[2], maxX: e[3], maxY: e[4], maxZ: e[5]})
 				}
-				entrances = append(entrances, fortBox{minX: e[0], minY: e[1], minZ: e[2], maxX: e[3], maxY: e[4], maxZ: e[5]})
 			}
 			piece.mineshaft = &mineshaftPieceData{
 				kind: msPieceKind(ms.Kind), mesa: ms.Mesa, hasDir: ms.HasDir, dir: fortDir(ms.Dir),
@@ -503,8 +520,11 @@ func (s *structureStartStore) save(key structureStartKey, start *structureStart)
 		if piece.mineshaft != nil {
 			ms := piece.mineshaft
 			var entrances [][6]int
-			for _, e := range ms.entrances {
-				entrances = append(entrances, [6]int{e.minX, e.minY, e.minZ, e.maxX, e.maxY, e.maxZ})
+			if len(ms.entrances) > 0 {
+				entrances = make([][6]int, 0, len(ms.entrances))
+				for _, e := range ms.entrances {
+					entrances = append(entrances, [6]int{e.minX, e.minY, e.minZ, e.maxX, e.maxY, e.maxZ})
+				}
 			}
 			item.Mineshaft = &diskMineshaftPiece{
 				Kind: uint8(ms.kind), Mesa: ms.mesa, HasDir: ms.hasDir, Dir: uint8(ms.dir),
@@ -565,13 +585,16 @@ func (s *structureStartStore) save(key structureStartKey, start *structureStart)
 			item.Materialized = true
 			blocks = materializeTemplatePiece(piece)
 		}
-		for _, block := range blocks {
-			var entity *GeneratedBlockEntity
-			if block.entity != nil {
-				copy := *block.entity
-				entity = &copy
+		if len(blocks) > 0 {
+			item.Blocks = make([]diskStructureBlock, 0, len(blocks))
+			for _, block := range blocks {
+				var entity *GeneratedBlockEntity
+				if block.entity != nil {
+					copy := *block.entity
+					entity = &copy
+				}
+				item.Blocks = append(item.Blocks, diskStructureBlock{Pos: block.pos, State: block.state, Entity: entity})
 			}
-			item.Blocks = append(item.Blocks, diskStructureBlock{Pos: block.pos, State: block.state, Entity: entity})
 		}
 		disk.Pieces = append(disk.Pieces, item)
 	}

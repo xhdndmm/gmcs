@@ -6,6 +6,7 @@ package server
 
 import (
 	"log/slog"
+	"math"
 	"sync"
 
 	"gmcs/internal/item"
@@ -97,10 +98,24 @@ func (s *Server) acquireTransferTargetInternal(dim world.Dimension, pos [3]int, 
 		return s.acquireChiseledBookshelfTarget(dim, pos, locked)
 	default:
 		def, known := s.containerDefs[name]
-		if !known || def.IsFurnace {
+		if !known {
 			return nil
 		}
-		return s.acquireChestTarget(dim, pos, def, locked)
+		if def.IsFurnace {
+			furnace := s.registerFurnace(dim, pos[0], pos[1], pos[2])
+			if furnace == nil {
+				return nil
+			}
+			furnace.mu.Lock()
+			target := &transferTarget{
+				kind:  transferFurnace,
+				items: append([]item.Stack(nil), furnace.slots[:]...),
+				inner: &furnaceTransferCommit{server: s, state: furnace},
+			}
+			furnace.mu.Unlock()
+			return target
+		}
+		return s.acquireChestTargetNamed(dim, pos, name, def, locked)
 	}
 }
 
@@ -115,6 +130,10 @@ func (s *Server) furnaceKindOfName(name string) bool {
 // 否则读取方块实体副本并在提交时写回；locked 为 false 时用 containerTransferMu
 // 与“打开窗口时从方块实体载入”的过程串行化（locked 为 true 时调用方已持有）。
 func (s *Server) acquireChestTarget(dim world.Dimension, pos [3]int, def *containerDef, locked bool) *transferTarget {
+	return s.acquireChestTargetNamed(dim, pos, "", def, locked)
+}
+
+func (s *Server) acquireChestTargetNamed(dim world.Dimension, pos [3]int, name string, def *containerDef, locked bool) *transferTarget {
 	if !locked {
 		s.containerTransferMu.Lock()
 	}
@@ -126,22 +145,17 @@ func (s *Server) acquireChestTarget(dim world.Dimension, pos [3]int, def *contai
 		// 已关闭的副本（方块被破坏/爆炸）不能作为搬运目标：它的槽位已被
 		// 清空，写回会把内容复活到已移除的方块位置。回退到方块实体路径。
 		container.mu.Lock()
-		closed := container.closed
-		container.mu.Unlock()
-		if closed {
-			container = nil
-		}
-	}
-	if container != nil {
-		container.mu.Lock()
-		target := &transferTarget{
-			kind:         transferChest,
-			items:        append([]item.Stack(nil), container.slots...),
-			isShulkerBox: def.IsShulkerBox,
-			inner:        &chestTransferCommit{server: s, container: container, pos: pos, def: def, locked: locked},
+		if !container.closed {
+			target := &transferTarget{
+				kind:         transferChest,
+				items:        append([]item.Stack(nil), container.slots...),
+				isShulkerBox: def.IsShulkerBox,
+				inner:        &chestTransferCommit{server: s, container: container, pos: pos, def: def, locked: locked},
+			}
+			container.mu.Unlock()
+			return target
 		}
 		container.mu.Unlock()
-		return target
 	}
 	w := s.worldFor(dim)
 	if w == nil {
@@ -155,7 +169,10 @@ func (s *Server) acquireChestTarget(dim world.Dimension, pos [3]int, def *contai
 	// ChestBlock.getContainer 的合并容器）。配对与槽位顺序与窗口路径一致。
 	primary, secondary := pos, [3]int{}
 	hasPartner := false
-	if name, ok := s.blockNameOf(w.BlockAtNoLoad(pos[0], pos[1], pos[2])); ok {
+	if name == "" {
+		name, _ = s.blockNameOf(w.BlockAtNoLoad(pos[0], pos[1], pos[2]))
+	}
+	if name != "" {
 		if partner, mergeable := s.f33ContDoubleChestPartner(dim, pos, name); mergeable {
 			secondary, hasPartner = partner, true
 			if f33ContContainerPosLess(secondary, primary) {
@@ -492,8 +509,12 @@ type chestTransferCommit struct {
 
 func (c *chestTransferCommit) apply(target *transferTarget) {
 	c.container.mu.Lock()
+	if c.container.closed {
+		c.container.mu.Unlock()
+		return
+	}
 	for _, index := range target.touched {
-		if index < len(c.container.slots) {
+		if index >= 0 && index < len(c.container.slots) && index < len(target.items) {
 			c.container.slots[index] = target.items[index]
 		}
 	}
@@ -502,8 +523,12 @@ func (c *chestTransferCommit) apply(target *transferTarget) {
 	// 广播改动槽位（观察者需要看到漏斗搬运的结果）。
 	for _, index := range target.touched {
 		c.container.mu.Lock()
+		if c.container.closed {
+			c.container.mu.Unlock()
+			return
+		}
 		stack := item.Empty()
-		if index < len(c.container.slots) {
+		if index >= 0 && index < len(c.container.slots) {
 			stack = c.container.slots[index]
 		}
 		c.container.mu.Unlock()
@@ -612,7 +637,7 @@ func (s *Server) refreshHopperWindow(state *hopperState) {
 		return
 	}
 	state.mu.Lock()
-	slots := append([]item.Stack(nil), state.slots[:]...)
+	slots := state.slots
 	state.mu.Unlock()
 	for index, stack := range slots {
 		s.broadcastContainerSlot(container, index, stack, nil)
@@ -629,7 +654,7 @@ func (s *Server) refreshFurnaceWindow(state *furnaceState) {
 		return
 	}
 	state.mu.Lock()
-	slots := append([]item.Stack(nil), state.slots[:]...)
+	slots := state.slots
 	state.mu.Unlock()
 	for index, stack := range slots {
 		s.broadcastContainerSlot(container, index, stack, nil)
@@ -870,7 +895,7 @@ func (s *Server) acquireVehicleTransfer(dim world.Dimension, pos [3]int) *transf
 	)
 	s.entityMu.Lock()
 	for _, v := range s.vehicles {
-		if v == nil || v.Dim != dim || int(v.X) != pos[0] || int(v.Y) != pos[1] || int(v.Z) != pos[2] {
+		if v == nil || v.Dim != dim || int(math.Floor(v.X)) != pos[0] || int(math.Floor(v.Y)) != pos[1] || int(math.Floor(v.Z)) != pos[2] {
 			continue
 		}
 		slots = vehicleTransferSlots(v.ItemName)

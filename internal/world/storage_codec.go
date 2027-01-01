@@ -19,12 +19,15 @@ import (
 // v8 起槽位含纹饰图案/材质名，v9 起含漏斗传送冷却，
 // v10 起含末地折跃门 ExitPortal/exact）。
 func decodeBlockEntities(payload []byte, offset int, chunk *Chunk, version uint16) (int, error) {
+	if offset < 0 || offset >= len(payload) {
+		return 0, fmt.Errorf("方块实体数据截断")
+	}
 	count, size := binary.Uvarint(payload[offset:])
 	if size <= 0 {
 		return 0, fmt.Errorf("方块实体数量前缀无效")
 	}
 	offset += size
-	if count > uint64(len(payload)) {
+	if count > uint64(len(payload)-offset)/3 {
 		return 0, fmt.Errorf("方块实体数量 %d 越界", count)
 	}
 	for i := uint64(0); i < count; i++ {
@@ -107,7 +110,9 @@ func decodeBlockEntities(payload []byte, offset int, chunk *Chunk, version uint1
 					if nameLen > maxStoredNameLength || uint64(len(payload)-offset) < nameLen {
 						return 0, fmt.Errorf("容器槽位名称越界")
 					}
-					customName = string(payload[offset : offset+int(nameLen)])
+					if nameLen > 0 {
+						customName = string(payload[offset : offset+int(nameLen)])
+					}
 					offset += int(nameLen)
 				}
 				var enchantments []EnchantedItem
@@ -174,8 +179,11 @@ func decodeBlockEntities(payload []byte, offset int, chunk *Chunk, version uint1
 						if length > maxChunkPayload || uint64(len(payload)-offset) < length {
 							return 0, fmt.Errorf("容器槽位组件负载越界")
 						}
-						data := make([]byte, int(length))
-						copy(data, payload[offset:offset+int(length)])
+						var data []byte
+						if length > 0 {
+							data = make([]byte, int(length))
+							copy(data, payload[offset:offset+int(length)])
+						}
 						offset += int(length)
 						components = append(components, StoredComponent{ID: int32(componentID), Data: data})
 					}
@@ -243,14 +251,24 @@ func decodeBlockEntities(payload []byte, offset int, chunk *Chunk, version uint1
 			if entity.SpawnerEntity, offset, err = readStoredName(payload, offset, "刷怪笼实体"); err != nil {
 				return 0, err
 			}
-			for _, target := range []*int32{&entity.SpawnerDelay, &entity.SpawnerMinDelay, &entity.SpawnerMaxDelay} {
-				value, size := binary.Uvarint(payload[offset:])
-				if size <= 0 {
-					return 0, fmt.Errorf("刷怪笼延迟字段无效")
-				}
-				offset += size
-				*target = int32(uint32(value))
+			value, size := binary.Uvarint(payload[offset:])
+			if size <= 0 {
+				return 0, fmt.Errorf("刷怪笼延迟字段无效")
 			}
+			offset += size
+			entity.SpawnerDelay = int32(uint32(value))
+			value, size = binary.Uvarint(payload[offset:])
+			if size <= 0 {
+				return 0, fmt.Errorf("刷怪笼延迟字段无效")
+			}
+			offset += size
+			entity.SpawnerMinDelay = int32(uint32(value))
+			value, size = binary.Uvarint(payload[offset:])
+			if size <= 0 {
+				return 0, fmt.Errorf("刷怪笼延迟字段无效")
+			}
+			offset += size
+			entity.SpawnerMaxDelay = int32(uint32(value))
 			for index := range entity.FrontText {
 				if entity.FrontText[index], offset, err = readStoredName(payload, offset, "告示牌正面文本"); err != nil {
 					return 0, err
@@ -346,14 +364,24 @@ func decodeBlockEntities(payload []byte, offset int, chunk *Chunk, version uint1
 			entity.TrialSpawnerActive = flags&2 != 0
 			entity.TrialSpawnerOminous = flags&4 != 0
 			entity.TrialSpawnerOminousReward = flags&8 != 0
-			for _, target := range []*int32{&entity.TrialSpawnerCooldown, &entity.TrialSpawnerRewardTicks, &entity.TrialSpawnerEjectTicks} {
-				value, size := binary.Uvarint(payload[offset:])
-				if size <= 0 {
-					return 0, fmt.Errorf("试炼刷怪笼计时字段无效")
-				}
-				offset += size
-				*target = int32(uint32(value))
+			value, size := binary.Uvarint(payload[offset:])
+			if size <= 0 {
+				return 0, fmt.Errorf("试炼刷怪笼计时字段无效")
 			}
+			offset += size
+			entity.TrialSpawnerCooldown = int32(uint32(value))
+			value, size = binary.Uvarint(payload[offset:])
+			if size <= 0 {
+				return 0, fmt.Errorf("试炼刷怪笼计时字段无效")
+			}
+			offset += size
+			entity.TrialSpawnerRewardTicks = int32(uint32(value))
+			value, size = binary.Uvarint(payload[offset:])
+			if size <= 0 {
+				return 0, fmt.Errorf("试炼刷怪笼计时字段无效")
+			}
+			offset += size
+			entity.TrialSpawnerEjectTicks = int32(uint32(value))
 			count, size := binary.Uvarint(payload[offset:])
 			if size <= 0 {
 				return 0, fmt.Errorf("试炼刷怪笼生物数量字段无效")
@@ -379,7 +407,7 @@ func decodeBlockEntities(payload []byte, offset int, chunk *Chunk, version uint1
 			}
 			offset += size
 			entity.VaultOminous = vaultFlags&1 != 0
-			value, size := binary.Uvarint(payload[offset:])
+			value, size = binary.Uvarint(payload[offset:])
 			if size <= 0 {
 				return 0, fmt.Errorf("宝库解锁倒计时字段无效")
 			}
@@ -505,7 +533,11 @@ func decodeBlockEntities(payload []byte, offset int, chunk *Chunk, version uint1
 			}
 		}
 		if chunk.blockEntities == nil {
-			chunk.blockEntities = make(map[int]BlockEntity, count)
+			initCap := int(count)
+			if initCap > 64 {
+				initCap = 64
+			}
+			chunk.blockEntities = make(map[int]BlockEntity, initCap)
 		}
 		if !entity.Empty() {
 			chunk.blockEntities[index] = entity
@@ -592,6 +624,9 @@ var storageZlibReaderPool sync.Pool
 // zlibDecompressInto 解压数据到 dst（复用其容量）；limit 限制解压后的大小
 // （防压缩炸弹）。返回的切片可能复用 dst 的底层数组。
 func zlibDecompressInto(data []byte, dst []byte, limit int) ([]byte, error) {
+	if limit <= 0 {
+		return nil, fmt.Errorf("解压大小上限无效：%d", limit)
+	}
 	var pr *pooledZlibReader
 	if v := storageZlibReaderPool.Get(); v != nil {
 		pr = v.(*pooledZlibReader)
@@ -623,11 +658,13 @@ func zlibDecompressInto(data []byte, dst []byte, limit int) ([]byte, error) {
 				return nil, fmt.Errorf("解压后的区块负载超过大小上限 %d", limit)
 			}
 			capacity := cap(dst) * 2
-			if capacity == 0 {
+			if capacity <= 0 {
 				capacity = 64 << 10
 			}
-			if capacity > limit+1 {
-				capacity = limit + 1
+			if maxCap := limit; maxCap < 1<<30 && capacity > maxCap+1 {
+				capacity = maxCap + 1
+			} else if capacity > maxCap {
+				capacity = maxCap
 			}
 			if capacity <= len(dst) {
 				return nil, fmt.Errorf("解压后的区块负载超过大小上限 %d", limit)
@@ -652,5 +689,18 @@ func zlibDecompressInto(data []byte, dst []byte, limit int) ([]byte, error) {
 
 // zlibDecompress 解压数据；limit 限制解压后的大小（防压缩炸弹）。
 func zlibDecompress(data []byte, limit int) ([]byte, error) {
-	return zlibDecompressInto(data, nil, limit)
+	bufPtr := chunkDecodeBufferPool.Get().(*[]byte)
+	decoded, err := zlibDecompressInto(data, (*bufPtr)[:0], limit)
+	var out []byte
+	if err == nil && len(decoded) > 0 {
+		out = make([]byte, len(decoded))
+		copy(out, decoded)
+	}
+	if cap(decoded) <= maxChunkPayload {
+		*bufPtr = decoded[:0]
+	} else {
+		*bufPtr = (*bufPtr)[:0]
+	}
+	chunkDecodeBufferPool.Put(bufPtr)
+	return out, err
 }

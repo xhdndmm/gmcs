@@ -1590,6 +1590,24 @@ func (w *World) BlockBoxNoLoad(minX, minY, minZ, sizeX, sizeY, sizeZ int, dst []
 	}
 }
 
+const maxDenseChunkScan = 1024
+
+func denseChunkScanCount(minCX, maxCX, minCZ, maxCZ int) (int, bool) {
+	if maxCX < minCX || maxCZ < minCZ {
+		return 0, true
+	}
+	width := int64(maxCX) - int64(minCX) + 1
+	height := int64(maxCZ) - int64(minCZ) + 1
+	if width <= 0 || height <= 0 || width > maxDenseChunkScan || height > maxDenseChunkScan {
+		return 0, false
+	}
+	total := width * height
+	if total > maxDenseChunkScan {
+		return 0, false
+	}
+	return int(total), true
+}
+
 func (w *World) CollectLoadedByTable(minX, minY, minZ, maxX, maxY, maxZ int, table *[65536]uint8, dst []MatchedBlock) (n int, extra []MatchedBlock) {
 	if w == nil || table == nil || maxX < minX || maxY < minY || maxZ < minZ {
 		return 0, nil
@@ -1606,26 +1624,36 @@ func (w *World) CollectLoadedByTable(minX, minY, minZ, maxX, maxY, maxZ int, tab
 	minCX, maxCX := minX>>4, maxX>>4
 	minCZ, maxCZ := minZ>>4, maxZ>>4
 	s1, s2 := (minY-WorldMinY)>>4, (maxY-WorldMinY)>>4
-	numChunks := (maxCX - minCX + 1) * (maxCZ - minCZ + 1)
-	var chunkStack [4]*Chunk
-	var chunks []*Chunk
-	if numChunks <= len(chunkStack) {
-		chunks = chunkStack[:numChunks]
-	} else {
-		chunks = make([]*Chunk, numChunks)
+	type loadedEntry struct {
+		pos   ChunkPos
+		chunk *Chunk
 	}
+	var loadedStack [4]loadedEntry
+	loaded := loadedStack[:0]
 	w.mu.RLock()
-	idx := 0
-	for cx := minCX; cx <= maxCX; cx++ {
-		for cz := minCZ; cz <= maxCZ; cz++ {
-			chunks[idx] = w.chunks[ChunkPos{X: cx, Z: cz}]
-			idx++
+	if numChunks, ok := denseChunkScanCount(minCX, maxCX, minCZ, maxCZ); ok {
+		if numChunks > len(loadedStack) {
+			loaded = make([]loadedEntry, 0, numChunks)
+		}
+		for cx := minCX; cx <= maxCX; cx++ {
+			for cz := minCZ; cz <= maxCZ; cz++ {
+				pos := ChunkPos{X: cx, Z: cz}
+				if chunk := w.chunks[pos]; chunk != nil {
+					loaded = append(loaded, loadedEntry{pos: pos, chunk: chunk})
+				}
+			}
+		}
+	} else {
+		for pos, chunk := range w.chunks {
+			if chunk == nil || pos.X < minCX || pos.X > maxCX || pos.Z < minCZ || pos.Z > maxCZ {
+				continue
+			}
+			loaded = append(loaded, loadedEntry{pos: pos, chunk: chunk})
 		}
 	}
 	w.mu.RUnlock()
-	idx = 0
-	for cx := minCX; cx <= maxCX; cx++ {
-		baseX := cx << 4
+	for _, entry := range loaded {
+		baseX := entry.pos.X << 4
 		lx1 := minX - baseX
 		if lx1 < 0 {
 			lx1 = 0
@@ -1634,60 +1662,54 @@ func (w *World) CollectLoadedByTable(minX, minY, minZ, maxX, maxY, maxZ int, tab
 		if lx2 >= SectionSize {
 			lx2 = SectionSize - 1
 		}
-		for cz := minCZ; cz <= maxCZ; cz++ {
-			chunk := chunks[idx]
-			idx++
-			if chunk == nil {
+		baseZ := entry.pos.Z << 4
+		lz1 := minZ - baseZ
+		if lz1 < 0 {
+			lz1 = 0
+		}
+		lz2 := maxZ - baseZ
+		if lz2 >= SectionSize {
+			lz2 = SectionSize - 1
+		}
+		chunk := entry.chunk
+		chunk.mu.RLock()
+		for si := s1; si <= s2; si++ {
+			sec := chunk.sections[si]
+			if sec == nil || sec.storage.allAir() || !sec.storage.mayContainTable(table) {
 				continue
 			}
-			baseZ := cz << 4
-			lz1 := minZ - baseZ
-			if lz1 < 0 {
-				lz1 = 0
+			secBaseY := WorldMinY + si*SectionSize
+			ly1 := minY - secBaseY
+			if ly1 < 0 {
+				ly1 = 0
 			}
-			lz2 := maxZ - baseZ
-			if lz2 >= SectionSize {
-				lz2 = SectionSize - 1
+			ly2 := maxY - secBaseY
+			if ly2 >= SectionSize {
+				ly2 = SectionSize - 1
 			}
-			chunk.mu.RLock()
-			for si := s1; si <= s2; si++ {
-				sec := chunk.sections[si]
-				if sec == nil || sec.storage.allAir() || !sec.storage.mayContainTable(table) {
-					continue
-				}
-				secBaseY := WorldMinY + si*SectionSize
-				ly1 := minY - secBaseY
-				if ly1 < 0 {
-					ly1 = 0
-				}
-				ly2 := maxY - secBaseY
-				if ly2 >= SectionSize {
-					ly2 = SectionSize - 1
-				}
-				for ly := ly1; ly <= ly2; ly++ {
-					yOff := ly << 8
-					wy := secBaseY + ly
-					for lz := lz1; lz <= lz2; lz++ {
-						yzOff := yOff | (lz << 4)
-						wz := baseZ + lz
-						for lx := lx1; lx <= lx2; lx++ {
-							state := sec.storage.at(yzOff | lx)
-							if state == AirBlock || table[state] == 0 {
-								continue
-							}
-							m := MatchedBlock{X: baseX + lx, Y: wy, Z: wz, State: state}
-							if n < len(dst) {
-								dst[n] = m
-								n++
-							} else {
-								extra = append(extra, m)
-							}
+			for ly := ly1; ly <= ly2; ly++ {
+				yOff := ly << 8
+				wy := secBaseY + ly
+				for lz := lz1; lz <= lz2; lz++ {
+					yzOff := yOff | (lz << 4)
+					wz := baseZ + lz
+					for lx := lx1; lx <= lx2; lx++ {
+						state := sec.storage.at(yzOff | lx)
+						if state == AirBlock || table[state] == 0 {
+							continue
+						}
+						m := MatchedBlock{X: baseX + lx, Y: wy, Z: wz, State: state}
+						if n < len(dst) {
+							dst[n] = m
+							n++
+						} else {
+							extra = append(extra, m)
 						}
 					}
 				}
 			}
-			chunk.mu.RUnlock()
 		}
+		chunk.mu.RUnlock()
 	}
 	return n, extra
 }
@@ -1717,27 +1739,37 @@ func (w *World) ScanLoadedBox(minX, minY, minZ, maxX, maxY, maxZ int, match func
 		state   uint16
 	}
 	var stackBuf [64]matchedBlock
-	numChunks := (maxCX - minCX + 1) * (maxCZ - minCZ + 1)
-	var chunkStack [4]*Chunk
-	var chunks []*Chunk
-	if numChunks <= len(chunkStack) {
-		chunks = chunkStack[:numChunks]
-	} else {
-		chunks = make([]*Chunk, numChunks)
+	type loadedEntry struct {
+		pos   ChunkPos
+		chunk *Chunk
 	}
+	var loadedStack [4]loadedEntry
+	loaded := loadedStack[:0]
 	w.mu.RLock()
-	idx := 0
-	for cx := minCX; cx <= maxCX; cx++ {
-		for cz := minCZ; cz <= maxCZ; cz++ {
-			chunks[idx] = w.chunks[ChunkPos{X: cx, Z: cz}]
-			idx++
+	if numChunks, ok := denseChunkScanCount(minCX, maxCX, minCZ, maxCZ); ok {
+		if numChunks > len(loadedStack) {
+			loaded = make([]loadedEntry, 0, numChunks)
+		}
+		for cx := minCX; cx <= maxCX; cx++ {
+			for cz := minCZ; cz <= maxCZ; cz++ {
+				pos := ChunkPos{X: cx, Z: cz}
+				if chunk := w.chunks[pos]; chunk != nil {
+					loaded = append(loaded, loadedEntry{pos: pos, chunk: chunk})
+				}
+			}
+		}
+	} else {
+		for pos, chunk := range w.chunks {
+			if chunk == nil || pos.X < minCX || pos.X > maxCX || pos.Z < minCZ || pos.Z > maxCZ {
+				continue
+			}
+			loaded = append(loaded, loadedEntry{pos: pos, chunk: chunk})
 		}
 	}
 	w.mu.RUnlock()
-	idx = 0
 
-	for cx := minCX; cx <= maxCX; cx++ {
-		baseX := cx << 4
+	for _, entry := range loaded {
+		baseX := entry.pos.X << 4
 		lx1 := minX - baseX
 		if lx1 < 0 {
 			lx1 = 0
@@ -1746,68 +1778,62 @@ func (w *World) ScanLoadedBox(minX, minY, minZ, maxX, maxY, maxZ int, match func
 		if lx2 >= SectionSize {
 			lx2 = SectionSize - 1
 		}
-		for cz := minCZ; cz <= maxCZ; cz++ {
-			chunk := chunks[idx]
-			idx++
-			if chunk == nil {
+		baseZ := entry.pos.Z << 4
+		lz1 := minZ - baseZ
+		if lz1 < 0 {
+			lz1 = 0
+		}
+		lz2 := maxZ - baseZ
+		if lz2 >= SectionSize {
+			lz2 = SectionSize - 1
+		}
+		n := 0
+		var extra []matchedBlock
+		chunk := entry.chunk
+		chunk.mu.RLock()
+		for si := s1; si <= s2; si++ {
+			sec := chunk.sections[si]
+			if sec == nil || sec.storage.allAir() || !sec.storage.mayContainState(match) {
 				continue
 			}
-			baseZ := cz << 4
-			lz1 := minZ - baseZ
-			if lz1 < 0 {
-				lz1 = 0
+			secBaseY := WorldMinY + si*SectionSize
+			ly1 := minY - secBaseY
+			if ly1 < 0 {
+				ly1 = 0
 			}
-			lz2 := maxZ - baseZ
-			if lz2 >= SectionSize {
-				lz2 = SectionSize - 1
+			ly2 := maxY - secBaseY
+			if ly2 >= SectionSize {
+				ly2 = SectionSize - 1
 			}
-			n := 0
-			var extra []matchedBlock
-			chunk.mu.RLock()
-			for si := s1; si <= s2; si++ {
-				sec := chunk.sections[si]
-				if sec == nil || sec.storage.allAir() || !sec.storage.mayContainState(match) {
-					continue
-				}
-				secBaseY := WorldMinY + si*SectionSize
-				ly1 := minY - secBaseY
-				if ly1 < 0 {
-					ly1 = 0
-				}
-				ly2 := maxY - secBaseY
-				if ly2 >= SectionSize {
-					ly2 = SectionSize - 1
-				}
-				for ly := ly1; ly <= ly2; ly++ {
-					yOff := ly << 8
-					wy := secBaseY + ly
-					for lz := lz1; lz <= lz2; lz++ {
-						yzOff := yOff | (lz << 4)
-						wz := baseZ + lz
-						for lx := lx1; lx <= lx2; lx++ {
-							state := sec.storage.at(yzOff | lx)
-							if state == AirBlock || !match(state) {
-								continue
-							}
-							m := matchedBlock{x: baseX + lx, y: wy, z: wz, state: state}
-							if n < len(stackBuf) {
-								stackBuf[n] = m
-								n++
-							} else {
-								extra = append(extra, m)
-							}
+			for ly := ly1; ly <= ly2; ly++ {
+				yOff := ly << 8
+				wy := secBaseY + ly
+				for lz := lz1; lz <= lz2; lz++ {
+					yzOff := yOff | (lz << 4)
+					wz := baseZ + lz
+					for lx := lx1; lx <= lx2; lx++ {
+						state := sec.storage.at(yzOff | lx)
+						if state == AirBlock || !match(state) {
+							continue
+						}
+						m := matchedBlock{x: baseX + lx, y: wy, z: wz, state: state}
+						if n < len(stackBuf) {
+							stackBuf[n] = m
+							n++
+						} else {
+							extra = append(extra, m)
 						}
 					}
 				}
 			}
-			chunk.mu.RUnlock()
-			for i := 0; i < n; i++ {
-				m := stackBuf[i]
-				visit(m.x, m.y, m.z, m.state)
-			}
-			for _, m := range extra {
-				visit(m.x, m.y, m.z, m.state)
-			}
+		}
+		chunk.mu.RUnlock()
+		for i := 0; i < n; i++ {
+			m := stackBuf[i]
+			visit(m.x, m.y, m.z, m.state)
+		}
+		for _, m := range extra {
+			visit(m.x, m.y, m.z, m.state)
 		}
 	}
 }

@@ -174,6 +174,29 @@ func walkPathTypeIsDangerOther(state uint16) bool {
 	return false
 }
 
+// walkPathTypeDanger 在一次注册表查询中同时判定邻居方块是否触发 DANGER_FIRE 或 DANGER_OTHER。
+func walkPathTypeDanger(state uint16) pathType {
+	if state == world.AirBlock {
+		return pathTypeOpen
+	}
+	if registry.IsLavaState(state) {
+		return pathTypeDangerFire
+	}
+	name, ok := registry.BlockNameByState(state)
+	if !ok {
+		return pathTypeOpen
+	}
+	switch name {
+	case "minecraft:fire", "minecraft:soul_fire", "minecraft:campfire",
+		"minecraft:soul_campfire", "minecraft:magma_block":
+		return pathTypeDangerFire
+	case "minecraft:cactus", "minecraft:sweet_berry_bush",
+		"minecraft:wither_rose", "minecraft:pointed_dripstone":
+		return pathTypeDangerOther
+	}
+	return pathTypeOpen
+}
+
 // walkNeighborDangerMalus 对应原版 WalkNodeEvaluator.checkNeighbourBlocks：
 // 检查水平 8 邻域的火/岩浆（DANGER_FIRE=8）、仙人掌/浆果丛/凋零玫瑰（DANGER_OTHER=8）
 // 以及干地紧邻水体（WATER_BORDER=8）。
@@ -191,7 +214,7 @@ func walkNeighborDangerMalus(w *world.World, x, y, z int, selfIsWater bool) floa
 			if st == world.AirBlock {
 				continue
 			}
-			if walkPathTypeIsDangerFire(st) || walkPathTypeIsDangerOther(st) {
+			if danger := walkPathTypeDanger(st); danger == pathTypeDangerFire || danger == pathTypeDangerOther {
 				return 8
 			}
 			if !selfIsWater && registry.IsWaterState(st) {
@@ -368,11 +391,8 @@ func flyPathTypeAt(w *world.World, x, y, z int) pathType {
 		if nst == world.AirBlock {
 			continue
 		}
-		if walkPathTypeIsDangerFire(nst) {
-			return pathTypeDangerFire
-		}
-		if walkPathTypeIsDangerOther(nst) {
-			return pathTypeDangerOther
+		if danger := walkPathTypeDanger(nst); danger != pathTypeOpen {
+			return danger
 		}
 	}
 	return pathTypeOpen

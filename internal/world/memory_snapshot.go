@@ -25,73 +25,109 @@ type chunkSnapshot struct {
 	blockEntities map[int]BlockEntity
 }
 
-func cloneSection(src *section) *section {
+func cloneSectionInto(dst, src *section) *section {
 	if src == nil {
 		return nil
 	}
-	dst := &section{
-		nonAir: src.nonAir,
-		storage: sectionStorage{
-			uniform: src.storage.uniform,
-			bits:    src.storage.bits,
-		},
+	if dst == nil {
+		dst = &section{}
 	}
+	dst.nonAir = src.nonAir
+	dst.storage.uniform = src.storage.uniform
+	dst.storage.bits = src.storage.bits
 	if len(src.storage.palette) > 0 {
-		dst.storage.palette = make([]uint16, len(src.storage.palette))
+		if cap(dst.storage.palette) >= len(src.storage.palette) {
+			dst.storage.palette = dst.storage.palette[:len(src.storage.palette)]
+		} else {
+			dst.storage.palette = make([]uint16, len(src.storage.palette))
+		}
 		copy(dst.storage.palette, src.storage.palette)
+	} else {
+		dst.storage.palette = nil
 	}
 	if len(src.storage.data) > 0 {
-		dst.storage.data = make([]uint64, len(src.storage.data))
+		if cap(dst.storage.data) >= len(src.storage.data) {
+			dst.storage.data = dst.storage.data[:len(src.storage.data)]
+		} else {
+			dst.storage.data = make([]uint64, len(src.storage.data))
+		}
 		copy(dst.storage.data, src.storage.data)
+	} else {
+		dst.storage.data = nil
 	}
 	return dst
+}
+
+func cloneSection(src *section) *section {
+	return cloneSectionInto(nil, src)
 }
 
 func cloneBlockEntity(v BlockEntity) BlockEntity {
 	if len(v.Items) > 0 {
 		items := make([]ContainerItem, len(v.Items))
-		for i, it := range v.Items {
+		copy(items, v.Items)
+		for i := range items {
+			it := &items[i]
 			if len(it.Enchantments) > 0 {
-				it.Enchantments = append([]EnchantedItem(nil), it.Enchantments...)
+				ench := make([]EnchantedItem, len(it.Enchantments))
+				copy(ench, it.Enchantments)
+				it.Enchantments = ench
 			}
 			if len(it.Components) > 0 {
 				comps := make([]StoredComponent, len(it.Components))
-				for j, c := range it.Components {
-					if len(c.Data) > 0 {
-						c.Data = append([]byte(nil), c.Data...)
+				copy(comps, it.Components)
+				for j := range comps {
+					if len(comps[j].Data) > 0 {
+						data := make([]byte, len(comps[j].Data))
+						copy(data, comps[j].Data)
+						comps[j].Data = data
 					}
-					comps[j] = c
 				}
 				it.Components = comps
 			}
-			items[i] = it
 		}
 		v.Items = items
 	}
 	if len(v.Bees) > 0 {
-		v.Bees = append([]BeeEntry(nil), v.Bees...)
+		bees := make([]BeeEntry, len(v.Bees))
+		copy(bees, v.Bees)
+		v.Bees = bees
 	}
 	if len(v.TrialSpawnerMobIDs) > 0 {
-		v.TrialSpawnerMobIDs = append([]int32(nil), v.TrialSpawnerMobIDs...)
+		mobs := make([]int32, len(v.TrialSpawnerMobIDs))
+		copy(mobs, v.TrialSpawnerMobIDs)
+		v.TrialSpawnerMobIDs = mobs
 	}
 	if len(v.VaultRewarded) > 0 {
-		v.VaultRewarded = append([][16]byte(nil), v.VaultRewarded...)
+		rewarded := make([][16]byte, len(v.VaultRewarded))
+		copy(rewarded, v.VaultRewarded)
+		v.VaultRewarded = rewarded
 	}
 	if len(v.ProfileProperties) > 0 {
-		v.ProfileProperties = append([]BlockEntityProfileProperty(nil), v.ProfileProperties...)
+		props := make([]BlockEntityProfileProperty, len(v.ProfileProperties))
+		copy(props, v.ProfileProperties)
+		v.ProfileProperties = props
 	}
 	return v
 }
 
-func cloneBlockEntities(src map[int]BlockEntity) map[int]BlockEntity {
+func cloneBlockEntitiesInto(dst, src map[int]BlockEntity) map[int]BlockEntity {
 	if len(src) == 0 {
 		return nil
 	}
-	dst := make(map[int]BlockEntity, len(src))
+	if dst == nil {
+		dst = make(map[int]BlockEntity, len(src))
+	} else {
+		clear(dst)
+	}
 	for k, v := range src {
 		dst[k] = cloneBlockEntity(v)
 	}
 	return dst
+}
+
+func cloneBlockEntities(src map[int]BlockEntity) map[int]BlockEntity {
+	return cloneBlockEntitiesInto(nil, src)
 }
 
 func snapshotChunk(c *Chunk) *chunkSnapshot {
@@ -119,10 +155,10 @@ func restoreChunkFromSnapshot(c *Chunk, snap *chunkSnapshot) bool {
 		return false
 	}
 	for i := 0; i < SectionCount; i++ {
-		c.sections[i] = cloneSection(snap.sections[i])
+		c.sections[i] = cloneSectionInto(c.sections[i], snap.sections[i])
 	}
 	c.biomes = snap.biomes
-	c.blockEntities = cloneBlockEntities(snap.blockEntities)
+	c.blockEntities = cloneBlockEntitiesInto(c.blockEntities, snap.blockEntities)
 	c.blockEntityCount.Store(int32(len(c.blockEntities)))
 	c.heights = nil
 	c.revision = snap.revision

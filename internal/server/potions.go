@@ -41,6 +41,10 @@ const potionMinEffectDurationTicks = 20
 
 // throwPotion 从玩家手中投出喷溅/滞留药水。
 func (s *Server) throwPotion(player *session, slot int, stack item.Stack, lingering bool) {
+	if s == nil || player == nil || !player.isJoined() || player.isDead() ||
+		player.gameModeID() == uint8(config.GameModeSpectator) {
+		return
+	}
 	typeID := s.splashPotionTypeID
 	if lingering {
 		typeID = s.lingeringPotionTypeID
@@ -49,6 +53,10 @@ func (s *Server) throwPotion(player *session, slot int, stack item.Stack, linger
 		return
 	}
 	x, y, z, yaw, pitch := player.playerPosition()
+	if !finiteFloat(x) || !finiteFloat(y) || !finiteFloat(z) ||
+		!finiteFloat(float64(yaw)) || !finiteFloat(float64(pitch)) {
+		return
+	}
 	yawRad := float64(yaw) * math.Pi / 180
 	pitchRad := float64(pitch) * math.Pi / 180
 	const speed = 0.5
@@ -72,6 +80,10 @@ func (s *Server) throwPotion(player *session, slot int, stack item.Stack, linger
 // spawnPotionProjectile 创建药水投射物并广播 Add Entity 与物品元数据。
 func (s *Server) spawnPotionProjectile(dim world.Dimension, x, y, z, vx, vy, vz float64,
 	potionID, itemID, ownerID int32, lingering bool) bool {
+	if !finiteFloat(x) || !finiteFloat(y) || !finiteFloat(z) ||
+		!finiteFloat(vx) || !finiteFloat(vy) || !finiteFloat(vz) {
+		return false
+	}
 	typeID := s.splashPotionTypeID
 	if lingering {
 		typeID = s.lingeringPotionTypeID
@@ -146,7 +158,8 @@ type potionCloud struct {
 // addPotionCloud 在药水碎裂位置创建滞留效果云。原版水瓶走
 // AbstractThrownPotion 的灭火分支，不生成 AreaEffectCloud。
 func (s *Server) addPotionCloud(shatter potionShatter) {
-	if shatter.potionID == registry.PotionWater+1 {
+	if shatter.potionID == registry.PotionWater+1 ||
+		!finiteFloat(shatter.x) || !finiteFloat(shatter.y) || !finiteFloat(shatter.z) {
 		return
 	}
 	s.entityMu.Lock()
@@ -235,7 +248,7 @@ func potionDistanceSqToBox(x, y, z float64, box world.Box) float64 {
 // 对照 1.21.6+（含 1.21.11）语义：喷溅药水在有效半径内统一施加完整效果强度，
 // 不再按到爆点的距离衰减持续时间；超出半径则不施加任何效果。
 func potionEffectsAt(effects []registry.PotionEffect, distanceSq, radius float64) []registry.PotionEffect {
-	if radius <= 0 || distanceSq > radius*radius {
+	if !finiteFloat(radius) || radius <= 0 || !finiteFloat(distanceSq) || distanceSq < 0 || distanceSq > radius*radius {
 		return nil
 	}
 	uniform := make([]registry.PotionEffect, len(effects))
@@ -255,7 +268,8 @@ func (s *Server) applyPotionAoe(dim world.Dimension, x, y, z float64, potionID i
 // applyPotionCloudAoe 结算一次滞留药水云：范围内实体获得完整持续时间，
 // 不按距离缩放（原版 AreaEffectCloud 直接复制 MobEffectInstance）。
 func (s *Server) applyPotionCloudAoe(dim world.Dimension, x, y, z float64, potionID int32, radius float64, players []*session) {
-	if potionID <= 0 || radius <= 0 {
+	if potionID <= 0 || !finiteFloat(radius) || radius <= 0 ||
+		!finiteFloat(x) || !finiteFloat(y) || !finiteFloat(z) {
 		return
 	}
 	if potionID == registry.PotionWater+1 {
@@ -268,10 +282,14 @@ func (s *Server) applyPotionCloudAoe(dim world.Dimension, x, y, z float64, potio
 	}
 	radiusSq := radius * radius
 	for _, player := range players {
-		if !player.isJoined() || player.dimensionID() != dim || player.isDead() {
+		if player == nil || !player.isJoined() || player.dimensionID() != dim || player.isDead() ||
+			player.gameModeID() == uint8(config.GameModeSpectator) {
 			continue
 		}
 		px, py, pz, _, _ := player.playerPosition()
+		if !finiteFloat(px) || !finiteFloat(py) || !finiteFloat(pz) {
+			continue
+		}
 		if potionDistanceSqToBox(x, y, z, playerBox(px, py, pz)) > radiusSq {
 			continue
 		}
@@ -285,7 +303,8 @@ func (s *Server) applyPotionCloudAoe(dim world.Dimension, x, y, z float64, potio
 // applyPotionAoeScaled 是喷溅药水的范围结算：距离越远持续时间越短，
 // 生物效果包在 entityMu 解锁后广播。
 func (s *Server) applyPotionAoeScaled(dim world.Dimension, x, y, z float64, potionID int32, radius float64, players []*session) {
-	if potionID <= 0 || radius <= 0 {
+	if potionID <= 0 || !finiteFloat(radius) || radius <= 0 ||
+		!finiteFloat(x) || !finiteFloat(y) || !finiteFloat(z) {
 		return
 	}
 	if potionID == registry.PotionWater+1 {
@@ -298,12 +317,16 @@ func (s *Server) applyPotionAoeScaled(dim world.Dimension, x, y, z float64, poti
 	}
 	radiusSq := radius * radius
 	for _, player := range players {
-		if !player.isJoined() || player.dimensionID() != dim || player.isDead() {
+		if player == nil || !player.isJoined() || player.dimensionID() != dim || player.isDead() ||
+			player.gameModeID() == uint8(config.GameModeSpectator) {
 			continue
 		}
 		px, py, pz, _, _ := player.playerPosition()
+		if !finiteFloat(px) || !finiteFloat(py) || !finiteFloat(pz) {
+			continue
+		}
 		distanceSq := potionDistanceSqToBox(x, y, z, playerBox(px, py, pz))
-		if distanceSq > radiusSq {
+		if !finiteFloat(distanceSq) || distanceSq > radiusSq {
 			continue
 		}
 		scaled := potionEffectsAt(effects, distanceSq, radius)
@@ -328,7 +351,8 @@ func (s *Server) applyPotionMobAoe(dim world.Dimension, x, y, z, radius float64,
 // 调用方不得持有 entityMu，效果包在锁外广播。
 func (s *Server) applyPotionMobAoeWithScale(dim world.Dimension, x, y, z, radius float64,
 	effects []registry.PotionEffect, players []*session, scale bool) {
-	if len(effects) == 0 {
+	if len(effects) == 0 || !finiteFloat(radius) || radius <= 0 ||
+		!finiteFloat(x) || !finiteFloat(y) || !finiteFloat(z) {
 		return
 	}
 	type mobPotionResult struct {
@@ -342,8 +366,11 @@ func (s *Server) applyPotionMobAoeWithScale(dim world.Dimension, x, y, z, radius
 		if m == nil || m.Dead || m.Dim != dim {
 			continue
 		}
+		if !finiteFloat(m.X) || !finiteFloat(m.Y) || !finiteFloat(m.Z) {
+			continue
+		}
 		distanceSq := potionDistanceSqToBox(x, y, z, mobBox(m.X, m.Y, m.Z))
-		if distanceSq > radiusSq {
+		if !finiteFloat(distanceSq) || distanceSq > radiusSq {
 			continue
 		}
 		applied := effects
@@ -368,12 +395,19 @@ func (s *Server) applyPotionMobAoeWithScale(dim world.Dimension, x, y, z, radius
 // 分支，范围内的水敏感生物受到 1 点间接魔法伤害，着火实体会被熄灭。
 // 范围用 4 格球半径近似原版 inflate(4,2,4) 的 AABB 选取。
 func (s *Server) extinguishPotionAoe(dim world.Dimension, x, y, z float64, players []*session) {
+	if !finiteFloat(x) || !finiteFloat(y) || !finiteFloat(z) {
+		return
+	}
 	const waterSplashRadiusSq = splashPotionRadius * splashPotionRadius
 	for _, player := range players {
-		if !player.isJoined() || player.dimensionID() != dim || player.isDead() {
+		if player == nil || !player.isJoined() || player.dimensionID() != dim || player.isDead() ||
+			player.gameModeID() == uint8(config.GameModeSpectator) {
 			continue
 		}
 		px, py, pz, _, _ := player.playerPosition()
+		if !finiteFloat(px) || !finiteFloat(py) || !finiteFloat(pz) {
+			continue
+		}
 		if potionDistanceSqToBox(x, y, z, playerBox(px, py, pz)) > waterSplashRadiusSq {
 			continue
 		}
@@ -389,6 +423,9 @@ func (s *Server) extinguishPotionAoe(dim world.Dimension, x, y, z float64, playe
 	s.entityMu.Lock()
 	for _, m := range s.mobs {
 		if m == nil || m.Dim != dim || m.Dead {
+			continue
+		}
+		if !finiteFloat(m.X) || !finiteFloat(m.Y) || !finiteFloat(m.Z) {
 			continue
 		}
 		if potionDistanceSqToBox(x, y, z, mobBox(m.X, m.Y, m.Z)) > waterSplashRadiusSq {
@@ -428,6 +465,10 @@ func splashPotionItemID() int32 {
 
 // throwEnderPearl 投掷末影珍珠；命中后由 tickArrows 结算传送。
 func (s *Server) throwEnderPearl(player *session, slot int, stack item.Stack) {
+	if s == nil || player == nil || !player.isJoined() || player.isDead() ||
+		player.gameModeID() == uint8(config.GameModeSpectator) {
+		return
+	}
 	if !s.arrowsEnabled || s.enderPearlTypeID == 0 {
 		return
 	}
@@ -435,6 +476,10 @@ func (s *Server) throwEnderPearl(player *session, slot int, stack item.Stack) {
 		return
 	}
 	x, y, z, yaw, pitch := player.playerPosition()
+	if !finiteFloat(x) || !finiteFloat(y) || !finiteFloat(z) ||
+		!finiteFloat(float64(yaw)) || !finiteFloat(float64(pitch)) {
+		return
+	}
 	yawRad := float64(yaw) * math.Pi / 180
 	pitchRad := float64(pitch) * math.Pi / 180
 	const speed = 0.5

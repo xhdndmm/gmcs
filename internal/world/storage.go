@@ -384,10 +384,14 @@ func scanRegionUsedInto(header []byte, fileSize int64, dst []bool) ([]bool, uint
 	if fileSize < 0 {
 		return nil, 0, fmt.Errorf("区域文件大小 %d 无效", fileSize)
 	}
-	fileSectors := uint32((fileSize + sectorSize - 1) / sectorSize)
-	if fileSectors > maxRegionSectors {
-		return nil, 0, fmt.Errorf("区域文件扇区数 %d 过大", fileSectors)
+	fileSectors64 := fileSize / sectorSize
+	if fileSize%sectorSize != 0 {
+		fileSectors64++
 	}
+	if fileSectors64 > maxRegionSectors {
+		return nil, 0, fmt.Errorf("区域文件扇区数 %d 过大", fileSectors64)
+	}
+	fileSectors := uint32(fileSectors64)
 	if fileSize > 0 && fileSize < int64(regionHeaderSize) {
 		return nil, 0, fmt.Errorf("区域文件长度 %d 小于头部", fileSize)
 	}
@@ -1255,6 +1259,9 @@ func writeCompactSectionNonUniform(dst []byte, offset int, st *sectionStorage) i
 // readStoredName 读取一个长度前缀的存储字符串（uvarint 长度 + 字节），
 // 返回读到的字符串与新偏移；长度越界或截断时返回错误。
 func readStoredName(payload []byte, offset int, what string) (string, int, error) {
+	if offset < 0 || offset > len(payload) {
+		return "", 0, fmt.Errorf("%s 偏移越界", what)
+	}
 	length, size := binary.Uvarint(payload[offset:])
 	if size <= 0 {
 		return "", 0, fmt.Errorf("%s 长度无效", what)

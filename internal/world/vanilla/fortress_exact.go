@@ -157,6 +157,8 @@ type fortStart struct {
 	previous      *fortWeight
 	bridgeWeights []*fortWeight
 	castleWeights []*fortWeight
+	bridgeBuf     [6]fortWeight
+	castleBuf     [7]fortWeight
 	pending       []*fortNode
 }
 
@@ -392,34 +394,37 @@ func (r *structureRuntime) buildFortress(seed int64, originX, originZ int, _ str
 		},
 		depth: 0,
 	}
-	start := &fortStart{root: startNode}
-	bridgeSpecs := []fortWeight{
-		{kind: fortBridgeStraight, weight: 30, maxPlaceCount: 0, allowInRow: true},
-		{kind: fortBridgeCrossing, weight: 10, maxPlaceCount: 4},
-		{kind: fortRoomCrossing, weight: 10, maxPlaceCount: 4},
-		{kind: fortStairsRoom, weight: 10, maxPlaceCount: 3},
-		{kind: fortMonsterThrone, weight: 5, maxPlaceCount: 2},
-		{kind: fortCastleEntrance, weight: 5, maxPlaceCount: 1},
+	start := &fortStart{
+		root: startNode,
+		bridgeBuf: [6]fortWeight{
+			{kind: fortBridgeStraight, weight: 30, maxPlaceCount: 0, allowInRow: true},
+			{kind: fortBridgeCrossing, weight: 10, maxPlaceCount: 4},
+			{kind: fortRoomCrossing, weight: 10, maxPlaceCount: 4},
+			{kind: fortStairsRoom, weight: 10, maxPlaceCount: 3},
+			{kind: fortMonsterThrone, weight: 5, maxPlaceCount: 2},
+			{kind: fortCastleEntrance, weight: 5, maxPlaceCount: 1},
+		},
+		castleBuf: [7]fortWeight{
+			{kind: fortCastleSmallCorridor, weight: 25, maxPlaceCount: 0, allowInRow: true},
+			{kind: fortCastleSmallCorridorCrossing, weight: 15, maxPlaceCount: 5},
+			{kind: fortCastleSmallCorridorRightTurn, weight: 5, maxPlaceCount: 10},
+			{kind: fortCastleSmallCorridorLeftTurn, weight: 5, maxPlaceCount: 10},
+			{kind: fortCastleCorridorStairs, weight: 10, maxPlaceCount: 3, allowInRow: true},
+			{kind: fortCastleCorridorTBalcony, weight: 7, maxPlaceCount: 2},
+			{kind: fortCastleStalkRoom, weight: 5, maxPlaceCount: 2},
+		},
+		bridgeWeights: make([]*fortWeight, 6),
+		castleWeights: make([]*fortWeight, 7),
+		pending:       make([]*fortNode, 0, 32),
 	}
-	castleSpecs := []fortWeight{
-		{kind: fortCastleSmallCorridor, weight: 25, maxPlaceCount: 0, allowInRow: true},
-		{kind: fortCastleSmallCorridorCrossing, weight: 15, maxPlaceCount: 5},
-		{kind: fortCastleSmallCorridorRightTurn, weight: 5, maxPlaceCount: 10},
-		{kind: fortCastleSmallCorridorLeftTurn, weight: 5, maxPlaceCount: 10},
-		{kind: fortCastleCorridorStairs, weight: 10, maxPlaceCount: 3, allowInRow: true},
-		{kind: fortCastleCorridorTBalcony, weight: 7, maxPlaceCount: 2},
-		{kind: fortCastleStalkRoom, weight: 5, maxPlaceCount: 2},
+	for i := range start.bridgeBuf {
+		start.bridgeWeights[i] = &start.bridgeBuf[i]
 	}
-	for i := range bridgeSpecs {
-		w := bridgeSpecs[i]
-		start.bridgeWeights = append(start.bridgeWeights, &w)
-	}
-	for i := range castleSpecs {
-		w := castleSpecs[i]
-		start.castleWeights = append(start.castleWeights, &w)
+	for i := range start.castleBuf {
+		start.castleWeights[i] = &start.castleBuf[i]
 	}
 
-	gen := &fortGenerator{runtime: r, random: random}
+	gen := &fortGenerator{runtime: r, random: random, pieces: make([]*fortNode, 0, 64)}
 	gen.addPiece(startNode)
 	startNode.addChildren(gen, start, random)
 	for len(start.pending) > 0 {

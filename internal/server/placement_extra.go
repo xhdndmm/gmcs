@@ -177,6 +177,9 @@ func (s *Server) updateStairsAround(dim world.Dimension, w *world.World, x, y, z
 // BedBlock.getStateForPlacement + BedBlock.canSurvive 的两格校验）。
 // 返回 true 表示已放置（调用方负责消耗物品）。
 func (s *Server) placeBed(player *session, w *world.World, dim world.Dimension, x, y, z int, name string, yaw float32) bool {
+	if player == nil || w == nil || !isFiniteFloat32(yaw) {
+		return false
+	}
 	table, ok := registry.PlacementBeds[name]
 	if !ok {
 		return false
@@ -216,6 +219,9 @@ func (s *Server) placeBed(player *session, w *world.World, dim world.Dimension, 
 // removeBedPair 在破坏床的一格时同步移除另一格（原版 BedBlock.updateShape 的
 // 掉落/移除语义；掉落由被破坏格的战利品表结算）。
 func (s *Server) removeBedPair(w *world.World, dim world.Dimension, x, y, z int, state uint16) {
+	if w == nil {
+		return
+	}
 	name, ok := s.blockNameOf(state)
 	if !ok {
 		return
@@ -263,11 +269,17 @@ func bedPartsOf(table [4][2]uint16, state uint16) (facing, part int, ok bool) {
 // signPlacement 返回告示牌的放置结果：贴墙时改用墙式变体（facing = 点击面），
 // 否则用立式变体（rotation 由玩家 yaw 决定）。
 func signPlacement(name string, yaw float32, use protocol.UseItemOn) (uint16, string, bool) {
+	if !isFiniteFloat32(yaw) {
+		return 0, name, false
+	}
 	table, ok := registry.PlacementStandingSigns[name]
 	if !ok {
 		return 0, name, false
 	}
 	if use.Direction >= 2 {
+		if int(use.Direction) >= len(faceNames) {
+			return 0, name, false
+		}
 		wallName, ok := wallSignVariant(name)
 		if !ok {
 			return 0, name, false
@@ -340,7 +352,7 @@ func snowLayerStackingItem(name string) bool {
 // layers+1、广播方块更新并消耗 1 个手持物品。返回 true 表示已处理。
 // 雪层达到 8 层或手持非雪物品时返回 false，交回通用放置流程。
 func (s *Server) tryStackSnowLayer(player *session, w *world.World, dim world.Dimension, use protocol.UseItemOn, current uint16, heldName string) bool {
-	if player.sneaking || !snowLayerStackingItem(heldName) {
+	if player == nil || w == nil || player.sneaking || !snowLayerStackingItem(heldName) {
 		return false
 	}
 	layers, ok := snowLayerCount(current)

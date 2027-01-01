@@ -200,6 +200,9 @@ func (s *Server) loadMaps() error {
 		if state == nil || state.ID < 0 {
 			continue
 		}
+		if _, exists := s.maps[state.ID]; !exists && len(s.maps) >= maxGlobalMaps {
+			break
+		}
 		state.Scale = clampMapScale(state.Scale)
 		if len(state.Colors) != mapFilePixels*mapFilePixels {
 			colors := make([]byte, mapFilePixels*mapFilePixels)
@@ -207,7 +210,7 @@ func (s *Server) loadMaps() error {
 			state.Colors = colors
 		}
 		s.maps[state.ID] = state
-		if state.ID >= next {
+		if state.ID >= next && state.ID < math.MaxInt32 {
 			next = state.ID + 1
 		}
 	}
@@ -350,14 +353,26 @@ func mapNBTPos(value any) ([3]int32, bool) {
 	return out, false
 }
 
+const (
+	maxVanillaMapDecorations = 256
+	maxVanillaMapDatBytes    = 16 << 20
+)
+
 // parseVanillaMapBanners 解析原版 banners 列表；字段名大小写均兼容。
 func parseVanillaMapBanners(value any) []mapBanner {
 	entries, ok := value.([]any)
 	if !ok {
 		return nil
 	}
-	out := make([]mapBanner, 0, len(entries))
+	capLen := len(entries)
+	if capLen > maxVanillaMapDecorations {
+		capLen = maxVanillaMapDecorations
+	}
+	out := make([]mapBanner, 0, capLen)
 	for _, raw := range entries {
+		if len(out) >= maxVanillaMapDecorations {
+			break
+		}
 		entry, ok := raw.(mcnbt.Compound)
 		if !ok {
 			continue
@@ -388,8 +403,15 @@ func parseVanillaMapFrames(value any) []mapFrame {
 	if !ok {
 		return nil
 	}
-	out := make([]mapFrame, 0, len(entries))
+	capLen := len(entries)
+	if capLen > maxVanillaMapDecorations {
+		capLen = maxVanillaMapDecorations
+	}
+	out := make([]mapFrame, 0, capLen)
 	for _, raw := range entries {
+		if len(out) >= maxVanillaMapDecorations {
+			break
+		}
 		entry, ok := raw.(mcnbt.Compound)
 		if !ok {
 			continue
@@ -476,13 +498,8 @@ func writeVanillaMapDat(worldDir string, state *mapState) error {
 		return fmt.Errorf("创建地图数据目录：%w", err)
 	}
 	path := filepath.Join(dir, fmt.Sprintf("map_%d.dat", state.ID))
-	temp := path + ".tmp"
-	if err := os.WriteFile(temp, raw, 0o644); err != nil {
-		return fmt.Errorf("写入 %s：%w", temp, err)
-	}
-	if err := os.Rename(temp, path); err != nil {
-		_ = os.Remove(temp)
-		return fmt.Errorf("重命名 %s：%w", path, err)
+	if err := writeAtomicFile(path, raw, 0o644); err != nil {
+		return fmt.Errorf("写入 %s：%w", path, err)
 	}
 	return nil
 }
@@ -509,8 +526,11 @@ func (s *Server) loadMapsFromVanillaData() error {
 		s.maps = make(map[int32]*mapState)
 	}
 	for _, entry := range entries {
+		if len(s.maps) >= maxGlobalMaps {
+			break
+		}
 		name := entry.Name()
-		if entry.IsDir() || !strings.HasPrefix(name, "map_") || !strings.HasSuffix(name, ".dat") {
+		if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 || !strings.HasPrefix(name, "map_") || !strings.HasSuffix(name, ".dat") {
 			continue
 		}
 		idText := strings.TrimSuffix(strings.TrimPrefix(name, "map_"), ".dat")
@@ -518,7 +538,12 @@ func (s *Server) loadMapsFromVanillaData() error {
 		if parseErr != nil || parsed < 0 {
 			continue
 		}
-		raw, readErr := os.ReadFile(filepath.Join(dir, name))
+		fullPath := filepath.Join(dir, name)
+		info, statErr := os.Lstat(fullPath)
+		if statErr != nil || !info.Mode().IsRegular() || info.Size() > maxVanillaMapDatBytes {
+			continue
+		}
+		raw, readErr := os.ReadFile(fullPath)
 		if readErr != nil {
 			continue
 		}
@@ -576,7 +601,7 @@ func (s *Server) loadMapsFromVanillaData() error {
 		}
 		s.maps[state.ID] = state
 		loaded++
-		if state.ID >= nextID {
+		if state.ID >= nextID && state.ID < math.MaxInt32 {
 			nextID = state.ID + 1
 		}
 	}
@@ -613,7 +638,7 @@ func (s *Server) ensureMapLocked(id int32, dim world.Dimension, centerX, centerZ
 	if len(s.maps) >= maxGlobalMaps {
 		return nil
 	}
-	if id >= s.nextMapID {
+	if id >= s.nextMapID && id < math.MaxInt32 {
 		s.nextMapID = id + 1
 	}
 	state := &mapState{
@@ -644,7 +669,7 @@ func (s *Server) createMap(dim world.Dimension, centerX, centerZ int) *mapState 
 	if state == nil {
 		return nil
 	}
-	if id >= s.nextMapID {
+	if id >= s.nextMapID && id < math.MaxInt32 {
 		s.nextMapID = id + 1
 	}
 	return state
