@@ -1150,3 +1150,64 @@ var noteBlockInstruments = map[string]string{
 	"minecraft:zombie_head":                         "zombie",
 	"minecraft:zombie_wall_head":                    "harp",
 }
+
+const (
+	noteInstrumentHarp uint8 = iota
+	noteInstrumentBanjo
+	noteInstrumentBasedrum
+	noteInstrumentBass
+	noteInstrumentBell
+	noteInstrumentBit
+	noteInstrumentChime
+	noteInstrumentCowBell
+	noteInstrumentCreeper
+	noteInstrumentCustomHead
+	noteInstrumentDidgeridoo
+	noteInstrumentDragon
+	noteInstrumentFlute
+	noteInstrumentGuitar
+	noteInstrumentHat
+	noteInstrumentIronXylophone
+	noteInstrumentPiglin
+	noteInstrumentPling
+	noteInstrumentSkeleton
+	noteInstrumentSnare
+	noteInstrumentWitherSkeleton
+	noteInstrumentXylophone
+	noteInstrumentZombie
+	noteInstrumentCount
+)
+
+var noteInstrumentNames = [noteInstrumentCount]string{
+	noteInstrumentHarp:           "harp",
+	noteInstrumentBanjo:          "banjo",
+	noteInstrumentBasedrum:       "basedrum",
+	noteInstrumentBass:           "bass",
+	noteInstrumentBell:           "bell",
+	noteInstrumentBit:            "bit",
+	noteInstrumentChime:          "chime",
+	noteInstrumentCowBell:        "cow_bell",
+	noteInstrumentCreeper:        "creeper",
+	noteInstrumentCustomHead:     "custom_head",
+	noteInstrumentDidgeridoo:     "didgeridoo",
+	noteInstrumentDragon:         "dragon",
+	noteInstrumentFlute:          "flute",
+	noteInstrumentGuitar:         "guitar",
+	noteInstrumentHat:            "hat",
+	noteInstrumentIronXylophone:  "iron_xylophone",
+	noteInstrumentPiglin:         "piglin",
+	noteInstrumentPling:          "pling",
+	noteInstrumentSkeleton:       "skeleton",
+	noteInstrumentSnare:          "snare",
+	noteInstrumentWitherSkeleton: "wither_skeleton",
+	noteInstrumentXylophone:      "xylophone",
+	noteInstrumentZombie:         "zombie",
+}
+
+var noteInstrumentIDByName = func() map[string]uint8 {
+	m := make(map[string]uint8, noteInstrumentCount)
+	for id, name := range noteInstrumentNames {
+		m[name] = uint8(id)
+	}
+	return m
+}()

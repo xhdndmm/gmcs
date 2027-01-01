@@ -25,10 +25,11 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"os"
-	"sort"
+	"slices"
 	"time"
 
 	"gmcs/internal/protocol"
@@ -88,11 +89,12 @@ func report(results []clientResult, elapsed time.Duration, requested int) {
 		attacks  int64
 		chats    int64
 		commands int64
-		joins    []time.Duration
-		byID     = make(map[int32]int64)
-		bytesID  = make(map[int32]int64)
+		joins    = make([]time.Duration, 0, len(results))
+		byID     = make(map[int32]int64, 16)
+		bytesID  = make(map[int32]int64, 16)
 	)
-	for _, r := range results {
+	for i := range results {
+		r := &results[i]
 		packets += r.packets
 		bytes += r.bytes
 		deaths += r.deaths
@@ -100,6 +102,12 @@ func report(results []clientResult, elapsed time.Duration, requested int) {
 		attacks += r.attacks
 		chats += r.chats
 		commands += r.commands
+		for id, count := range r.packetsByID {
+			if count > 0 {
+				byID[int32(id)] += count
+				bytesID[int32(id)] += r.bytesByIDFast[id]
+			}
+		}
 		for id, count := range r.byID {
 			byID[id] += count
 		}
@@ -119,7 +127,7 @@ func report(results []clientResult, elapsed time.Duration, requested int) {
 			joins = append(joins, r.joinTime)
 		}
 	}
-	sort.Slice(joins, func(i, j int) bool { return joins[i] < joins[j] })
+	slices.Sort(joins)
 
 	fmt.Printf("压测完成：请求 %d 个客户端，成功进入世界 %d，失败 %d，运行 %s\n",
 		requested, joined, failed, elapsed.Round(time.Millisecond))
@@ -148,7 +156,7 @@ func report(results []clientResult, elapsed time.Duration, requested int) {
 	for id, count := range byID {
 		counts = append(counts, idCount{id, count})
 	}
-	sort.Slice(counts, func(i, j int) bool { return counts[i].count > counts[j].count })
+	slices.SortFunc(counts, func(a, b idCount) int { return cmp.Compare(b.count, a.count) })
 	if len(counts) > 0 {
 		fmt.Printf("包类型分布（前 5，按数量）：")
 		for i, entry := range counts {

@@ -99,7 +99,8 @@ func (s *Server) framePackets(frame *frameEntity) [][]byte {
 	if frame.Glow && s.glowItemFrameTypeID != 0 {
 		entityType = s.glowItemFrameTypeID
 	}
-	itemData := frameItemStack(frame).AppendSlot(nil)
+	var slotBuf [64]byte
+	itemData := frameItemStack(frame).AppendSlot(slotBuf[:0])
 	return [][]byte{
 		protocol.EncodeAddEntity(frame.ID, frame.UUID, entityType,
 			frame.X, frame.Y, frame.Z, 0, 0, 0, 0, 0),
@@ -112,12 +113,26 @@ func (s *Server) framePackets(frame *frameEntity) [][]byte {
 // tickGeneratedEntities 把各维度生成器产生的实体交给服务器实体系统。
 // 这是区块生成器与服务器实体生命周期的桥；同一批实体只会被取走一次。
 func (s *Server) tickGeneratedEntities() {
-	s.worldMu.Lock()
-	worlds := make([]*world.World, 0, len(s.worlds))
-	for _, gameWorld := range s.worlds {
-		worlds = append(worlds, gameWorld)
+	var worldBuf [4]*world.World
+	worlds := worldBuf[:0]
+	if cache := s.worldsCache.Load(); cache != nil {
+		for _, gameWorld := range cache {
+			if gameWorld != nil {
+				worlds = append(worlds, gameWorld)
+			}
+		}
+	} else {
+		s.worldMu.RLock()
+		if len(s.worlds) > len(worldBuf) {
+			worlds = make([]*world.World, 0, len(s.worlds))
+		}
+		for _, gameWorld := range s.worlds {
+			if gameWorld != nil {
+				worlds = append(worlds, gameWorld)
+			}
+		}
+		s.worldMu.RUnlock()
 	}
-	s.worldMu.Unlock()
 	for _, gameWorld := range worlds {
 		for _, entity := range gameWorld.TakeGeneratedEntities() {
 			s.processGeneratedEntity(entity)

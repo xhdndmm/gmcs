@@ -68,11 +68,13 @@ func striderInWarmBlock(w *world.World, m *mob) bool {
 	x := int(math.Floor(m.X))
 	y := int(math.Floor(m.Y))
 	z := int(math.Floor(m.Z))
-	if isLavaState(w.BlockAtNoLoad(x, y, z)) {
+	if state := w.BlockAtNoLoad(x, y, z); state != world.AirBlock && isLavaState(state) {
 		return true
 	}
-	if y > world.WorldMinY && isLavaState(w.BlockAtNoLoad(x, y-1, z)) {
-		return true
+	if y > world.WorldMinY {
+		if state := w.BlockAtNoLoad(x, y-1, z); state != world.AirBlock && isLavaState(state) {
+			return true
+		}
 	}
 	return false
 }

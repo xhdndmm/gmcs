@@ -6,7 +6,6 @@ package server
 
 import (
 	"io"
-	"strings"
 
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
@@ -153,7 +152,10 @@ func (s *Server) executeCommandBlockChain(dim world.Dimension, pos [3]int, state
 	if w == nil {
 		return
 	}
-	commandText := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(entity.Command), "/"))
+	commandText := r1202TrimSpaceASCII(entity.Command)
+	if len(commandText) > 0 && commandText[0] == '/' {
+		commandText = r1202TrimSpaceASCII(commandText[1:])
+	}
 	success := int32(0)
 	if commandText != "" && len(commandText) <= maxCommandBlockCommandLen {
 		executor := &session{server: s, name: "CommandBlock", writer: io.Discard, system: true, systemLevel: 2}

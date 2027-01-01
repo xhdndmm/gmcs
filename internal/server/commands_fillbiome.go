@@ -6,12 +6,15 @@ package server
 
 import (
 	"fmt"
-	"strings"
+
+	"strconv"
 
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
+
+var r1005FillBiomeYRangeMsg = "Y 坐标超出世界范围（" + strconv.Itoa(world.WorldMinY) + ".." + strconv.Itoa(world.WorldMinY+world.WorldHeight-1) + "）"
 
 // handleFillBiomeCommand 实现 /fillbiome <from> <to> <biome>。
 //
@@ -19,7 +22,8 @@ import (
 // x/z 矩形批量设置群系单元；from/to 的 Y 坐标只做世界范围校验，不参与
 // 群系选择。修改会标记区块待保存，并立即反映在 World.BiomeAt 上。
 func (s *Server) handleFillBiomeCommand(player *session, source commandSource, argument string) {
-	fields := strings.Fields(argument)
+	var fieldBuf [8]string
+	fields := r1202FieldsASCII(argument, fieldBuf[:])
 	if len(fields) != 7 {
 		player.tryWrite(protocol.EncodeSystemChat(
 			"用法：/fillbiome <x1> <y1> <z1> <x2> <y2> <z2> <群系>"))
@@ -36,16 +40,14 @@ func (s *Server) handleFillBiomeCommand(player *session, source commandSource, a
 		return
 	}
 	if _, ok := world.SectionIndex(y1); !ok {
-		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
-			"Y 坐标超出世界范围（%d..%d）", world.WorldMinY, world.WorldMinY+world.WorldHeight-1)))
+		player.tryWrite(protocol.EncodeSystemChat(r1005FillBiomeYRangeMsg))
 		return
 	}
 	if _, ok := world.SectionIndex(y2); !ok {
-		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
-			"Y 坐标超出世界范围（%d..%d）", world.WorldMinY, world.WorldMinY+world.WorldHeight-1)))
+		player.tryWrite(protocol.EncodeSystemChat(r1005FillBiomeYRangeMsg))
 		return
 	}
-	biomeName := qualifyEntityName(strings.TrimSpace(fields[6]))
+	biomeName := qualifyEntityName(fields[6])
 	biomeID, ok := registry.SyncEntryID("minecraft:worldgen/biome", biomeName)
 	if !ok {
 		player.tryWrite(protocol.EncodeSystemChat("未知群系：" + fields[6]))
@@ -65,7 +67,12 @@ func (s *Server) handleFillBiomeCommand(player *session, source commandSource, a
 	}
 	area := sizeX * sizeZ
 	if area <= 0 || area > fillMaxVolume {
-		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("区域方块数 %d 超出上限 %d", area, fillMaxVolume)))
+		var buf [96]byte
+		b := append(buf[:0], "区域方块数 "...)
+		b = strconv.AppendInt(b, area, 10)
+		b = append(b, " 超出上限 "...)
+		b = strconv.AppendInt(b, int64(fillMaxVolume), 10)
+		player.tryWrite(protocol.EncodeSystemChat(string(b)))
 		return
 	}
 	const maxFillBiomeChunks = 256
@@ -85,6 +92,11 @@ func (s *Server) handleFillBiomeCommand(player *session, source commandSource, a
 		player.tryWrite(protocol.EncodeSystemChat("设置群系失败：" + err.Error()))
 		return
 	}
-	player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
-		"已将 %d 个群系单元设置为 %s。", changed, biomeName)))
+	var buf [128]byte
+	b := append(buf[:0], "已将 "...)
+	b = strconv.AppendInt(b, int64(changed), 10)
+	b = append(b, " 个群系单元设置为 "...)
+	b = append(b, biomeName...)
+	b = append(b, "。"...)
+	player.tryWrite(protocol.EncodeSystemChat(string(b)))
 }

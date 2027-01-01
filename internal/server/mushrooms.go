@@ -5,6 +5,8 @@
 package server
 
 import (
+	"sync"
+
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
@@ -44,21 +46,37 @@ type megaMushroomSpec struct {
 	// stemHeight 是菌柄层数（小蘑菇所在层为 dy=0）。
 	stemHeight int
 	// capRadii 是自下而上的菌盖层半径（格）；0 表示没有该层，整层跳过。
-	capRadii [megaMushroomCapLayers]int
+	capRadii      [megaMushroomCapLayers]int
+	plantRange    registry.BlockStateRange
+	hasPlantRange bool
 }
+
+var megaMushroomSpecsCached = sync.OnceValue(func() [2]struct {
+	spec megaMushroomSpec
+	ok   bool
+} {
+	var out [2]struct {
+		spec megaMushroomSpec
+		ok   bool
+	}
+	out[0].spec, out[0].ok = megaMushroomSpecWithState(
+		megaMushroomSpec{plant: mushroomBrownBlockName, stemHeight: 4, capRadii: [megaMushroomCapLayers]int{3, 2, 1}},
+		"minecraft:mushroom_stem", "minecraft:brown_mushroom_block")
+	out[1].spec, out[1].ok = megaMushroomSpecWithState(
+		megaMushroomSpec{plant: mushroomRedBlockName, stemHeight: 6, capRadii: [megaMushroomCapLayers]int{3, 2, 2, 1}},
+		"minecraft:mushroom_stem", "minecraft:red_mushroom_block")
+	return out
+})
 
 // megaMushroomSpecFor 返回小蘑菇方块名对应的巨型蘑菇模板；未支持的小蘑菇
 // 返回 false。
 func megaMushroomSpecFor(name string) (megaMushroomSpec, bool) {
+	specs := megaMushroomSpecsCached()
 	switch name {
 	case mushroomBrownBlockName:
-		return megaMushroomSpecWithState(
-			megaMushroomSpec{plant: name, stemHeight: 4, capRadii: [megaMushroomCapLayers]int{3, 2, 1}},
-			"minecraft:mushroom_stem", "minecraft:brown_mushroom_block")
+		return specs[0].spec, specs[0].ok
 	case mushroomRedBlockName:
-		return megaMushroomSpecWithState(
-			megaMushroomSpec{plant: name, stemHeight: 6, capRadii: [megaMushroomCapLayers]int{3, 2, 2, 1}},
-			"minecraft:mushroom_stem", "minecraft:red_mushroom_block")
+		return specs[1].spec, specs[1].ok
 	}
 	return megaMushroomSpec{}, false
 }
@@ -74,6 +92,12 @@ func megaMushroomSpecWithState(spec megaMushroomSpec, stemName, capName string) 
 		return megaMushroomSpec{}, false
 	}
 	spec.stem, spec.cap = stem, capState
+	if plantState, ok := registry.BlockStateIDs[spec.plant]; ok {
+		if r, ok := registry.BlockStateRangeOf(plantState); ok && r.Name == spec.plant {
+			spec.plantRange = r
+			spec.hasPlantRange = true
+		}
+	}
 	return spec, true
 }
 
@@ -81,18 +105,13 @@ func megaMushroomSpecWithState(spec megaMushroomSpec, stemName, capName string) 
 // #minecraft:dirt 标签（泥土/草方块/砂土/灰化土/菌丝体等）与
 // #minecraft:mushroom_grow_block 标签（灰化土/菌丝体/菌岩）都允许生长。
 func megaMushroomSoil(state uint16) bool {
-	if registry.BlockTagContains("minecraft:dirt", state) {
-		return true
-	}
-	return registry.BlockTagContains("minecraft:mushroom_grow_block", state)
+	return leafStateFlags(state)&(r1306LeafFlagIsDirt|r1306LeafFlagIsMushroomGrow) != 0
 }
 
-// megaMushroomBlocks 生成巨型蘑菇的固定模板：1×1 菌柄（stemHeight 层）加
-// 逐层收窄的圆形菌盖（去掉四角）。
-func megaMushroomBlocks(spec megaMushroomSpec) []growthBlock {
-	blocks := make([]growthBlock, 0, spec.stemHeight+64)
+// appendMegaMushroomBlocks appends the fixed mega mushroom template blocks to dst.
+func appendMegaMushroomBlocks(dst []growthBlock, spec megaMushroomSpec) []growthBlock {
 	for dy := 0; dy < spec.stemHeight; dy++ {
-		blocks = append(blocks, growthBlock{dy: dy, state: spec.stem})
+		dst = append(dst, growthBlock{dy: dy, state: spec.stem})
 	}
 	for i, radius := range spec.capRadii {
 		if radius <= 0 {
@@ -104,11 +123,17 @@ func megaMushroomBlocks(spec megaMushroomSpec) []growthBlock {
 				if dx*dx+dz*dz > limit {
 					continue // 圆形菌盖外的四角
 				}
-				blocks = append(blocks, growthBlock{dx: dx, dy: spec.stemHeight + i, dz: dz, state: spec.cap})
+				dst = append(dst, growthBlock{dx: dx, dy: spec.stemHeight + i, dz: dz, state: spec.cap})
 			}
 		}
 	}
-	return blocks
+	return dst
+}
+
+// megaMushroomBlocks 生成巨型蘑菇的固定模板：1×1 菌柄（stemHeight 层）加
+// 逐层收窄的圆形菌盖（去掉四角）。
+func megaMushroomBlocks(spec megaMushroomSpec) []growthBlock {
+	return appendMegaMushroomBlocks(make([]growthBlock, 0, spec.stemHeight+80), spec)
 }
 
 // growMegaMushroom 把 pos 处的小蘑菇长成巨型蘑菇；返回是否成功。体积内只
@@ -118,17 +143,21 @@ func (s *Server) growMegaMushroom(w *world.World, dim world.Dimension, pos [3]in
 	if !w.ChunkLoaded(x, z) {
 		return false
 	}
-	if blockNameOfState(w.BlockAtNoLoad(x, y, z)) != spec.plant {
+	current := w.BlockAtNoLoad(x, y, z)
+	if spec.hasPlantRange {
+		if current < spec.plantRange.Start || current > spec.plantRange.End {
+			return false
+		}
+	} else if blockNameOfState(current) != spec.plant {
 		return false
 	}
-	blocks := megaMushroomBlocks(spec)
+	var buf [128]growthBlock
+	blocks := appendMegaMushroomBlocks(buf[:0], spec)
 	minDX, maxDX, minDZ, maxDZ := growthBlocksExtent(blocks)
 	if !growthRectLoaded(w, x+minDX, x+maxDX, z+minDZ, z+maxDZ) {
 		return false
 	}
-	if !growthBlocksReplaceable(w, x, y, z, blocks, func(block growthBlock) bool {
-		return block.dx == 0 && block.dy == 0 && block.dz == 0 // 小蘑菇本身
-	}) {
+	if !r1306GrowthBlocksReplaceable(w, x, y, z, blocks, r1306SkipOrigin) {
 		return false
 	}
 	s.growthBlocksWrite(w, dim, x, y, z, blocks)

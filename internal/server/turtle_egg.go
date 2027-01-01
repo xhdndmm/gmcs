@@ -6,6 +6,7 @@ package server
 
 import (
 	"math"
+	"sync"
 
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
@@ -25,6 +26,18 @@ const (
 	// turtleEggMaxClusterEggs 是单个蛋块的最大蛋数（原版 1 + nextInt(4)）。
 	turtleEggMaxClusterEggs = 4
 )
+
+var turtleEggRangeCached = sync.OnceValues(func() (registry.BlockStateRange, bool) {
+	base, ok := registry.BlockStateIDs[turtleEggBlockName]
+	if !ok {
+		return registry.BlockStateRange{}, false
+	}
+	r, ok := registry.BlockStateRangeOf(base)
+	if !ok || r.Name != turtleEggBlockName || r.End-r.Start != 11 || base != r.Start {
+		return registry.BlockStateRange{}, false
+	}
+	return r, true
+})
 
 // pendingTurtleEggLay 是一次海龟产卵。锁内只记录坐标与方块状态，解锁后
 // 写方块、广播并登记随机刻（避免持 entityMu 广播方块更新/获取 farmMu）。
@@ -48,7 +61,7 @@ func (s *Server) turtleEggLayFor(w *world.World, m *mob) (pendingTurtleEggLay, b
 	if w.BlockAtNoLoad(bx, by, bz) != world.AirBlock {
 		return pendingTurtleEggLay{}, false
 	}
-	if !registry.BlockTagContains(turtleEggSandTag, w.BlockAtNoLoad(bx, by-1, bz)) {
+	if leafStateFlags(w.BlockAtNoLoad(bx, by-1, bz))&r1306LeafFlagIsSand == 0 {
 		return pendingTurtleEggLay{}, false
 	}
 	state, ok := turtleEggState(1+s.nextInt(turtleEggMaxClusterEggs), 0)
@@ -75,18 +88,14 @@ func (s *Server) applyTurtleEggLay(lay pendingTurtleEggLay) bool {
 
 // turtleEggStateInfo 返回 eggs（1–4）与 hatch（0–2）。
 func turtleEggStateInfo(state uint16) (eggs, hatch int, ok bool) {
-	base, ok := registry.BlockStateIDs[turtleEggBlockName]
-	if !ok {
+	if state == world.AirBlock {
 		return 0, 0, false
 	}
-	r, ok := registry.BlockStateRangeOf(base)
-	if !ok || r.Name != turtleEggBlockName || r.End-r.Start != 11 || base != r.Start {
+	r, ok := turtleEggRangeCached()
+	if !ok || state < r.Start || state > r.End {
 		return 0, 0, false
 	}
 	offset := int(state - r.Start)
-	if offset < 0 || offset > 11 {
-		return 0, 0, false
-	}
 	return offset/3 + 1, offset % 3, true
 }
 
@@ -95,12 +104,8 @@ func turtleEggState(eggs, hatch int) (uint16, bool) {
 	if eggs < 1 || eggs > 4 || hatch < 0 || hatch > 2 {
 		return 0, false
 	}
-	base, ok := registry.BlockStateIDs[turtleEggBlockName]
+	r, ok := turtleEggRangeCached()
 	if !ok {
-		return 0, false
-	}
-	r, ok := registry.BlockStateRangeOf(base)
-	if !ok || r.Name != turtleEggBlockName || r.End-r.Start != 11 || base != r.Start {
 		return 0, false
 	}
 	return r.Start + uint16((eggs-1)*3+hatch), true
@@ -108,13 +113,18 @@ func turtleEggState(eggs, hatch int) (uint16, bool) {
 
 // turtleEggRandomTick 推进一次海龟蛋随机刻。返回是否发生了状态变化。
 func (s *Server) turtleEggRandomTick(w *world.World, dim world.Dimension, x, y, z int, state uint16) bool {
-	eggs, hatch, ok := turtleEggStateInfo(state)
-	if !ok {
+	if state == world.AirBlock {
 		return false
 	}
+	r, ok := turtleEggRangeCached()
+	if !ok || state < r.Start || state > r.End {
+		return false
+	}
+	offset := int(state - r.Start)
+	eggs, hatch := offset/3+1, offset%3
 	if hatch < 2 {
-		next, ok := turtleEggState(eggs, hatch+1)
-		if !ok || !w.SetBlock(x, y, z, next) {
+		next := state + 1
+		if !w.SetBlock(x, y, z, next) {
 			return false
 		}
 		s.broadcastBlockUpdate(dim, x, y, z, int32(next))
@@ -125,8 +135,8 @@ func (s *Server) turtleEggRandomTick(w *world.World, dim world.Dimension, x, y, 
 		s.addBabyMob(dim, mobTurtle, float64(x)+0.5, float64(y), float64(z)+0.5)
 	}
 	if eggs > 1 {
-		next, ok := turtleEggState(eggs-1, 0)
-		if !ok || !w.SetBlock(x, y, z, next) {
+		next := r.Start + uint16((eggs-2)*3)
+		if !w.SetBlock(x, y, z, next) {
 			return false
 		}
 		s.broadcastBlockUpdate(dim, x, y, z, int32(next))

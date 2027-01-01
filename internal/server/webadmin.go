@@ -16,7 +16,9 @@ import (
 	"net/http"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 )
@@ -123,10 +125,29 @@ func isValidWebAdminMOTD(motd string) bool {
 	return true
 }
 
+var (
+	webAdminIndexOnce sync.Once
+	webAdminIndexHTML []byte
+	webAdminIndexErr  error
+)
+
+func loadWebAdminIndexHTML() ([]byte, error) {
+	webAdminIndexOnce.Do(func() {
+		webAdminIndexHTML, webAdminIndexErr = webAdminFS.ReadFile("webadmin/index.html")
+	})
+	return webAdminIndexHTML, webAdminIndexErr
+}
+
 func writeWebAdminJSON(w http.ResponseWriter, status int, payload any) {
+	data, err := json.Marshal(payload)
+	if err != nil {
+		http.Error(w, "marshal error", http.StatusInternalServerError)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(payload)
+	_, _ = w.Write(data)
 }
 
 func (s *Server) webAdminHandler() http.Handler {
@@ -136,12 +157,13 @@ func (s *Server) webAdminHandler() http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		data, err := webAdminFS.ReadFile("webadmin/index.html")
+		data, err := loadWebAdminIndexHTML()
 		if err != nil {
 			http.Error(w, "dashboard unavailable", http.StatusInternalServerError)
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(data)
 	})
@@ -215,11 +237,16 @@ func (s *Server) webAdminHandler() http.Handler {
 				Z:         z,
 			})
 		}
-		writeWebAdminJSON(w, http.StatusOK, map[string]any{
-			"online":    online,
-			"allowlist": s.msmpGetAllowlist(),
-			"operators": s.msmpGetOperators(),
-			"bans":      s.msmpGetBans(),
+		writeWebAdminJSON(w, http.StatusOK, struct {
+			Online    []webAdminOnlinePlayerDTO `json:"online"`
+			Allowlist []msmpPlayerDTO           `json:"allowlist"`
+			Operators []msmpOperatorDTO         `json:"operators"`
+			Bans      []msmpBanDTO              `json:"bans"`
+		}{
+			Online:    online,
+			Allowlist: s.msmpGetAllowlist(),
+			Operators: s.msmpGetOperators(),
+			Bans:      s.msmpGetBans(),
 		})
 	}))
 
@@ -244,7 +271,9 @@ func (s *Server) webAdminHandler() http.Handler {
 			dims[dim.String()] = coords
 		}
 		s.worldMu.RUnlock()
-		writeWebAdminJSON(w, http.StatusOK, map[string]any{"dimensions": dims})
+		writeWebAdminJSON(w, http.StatusOK, struct {
+			Dimensions map[string][]webAdminChunkCoordDTO `json:"dimensions"`
+		}{Dimensions: dims})
 	}))
 
 	mux.HandleFunc("/api/regions", requireAuth(func(w http.ResponseWriter, _ *http.Request) {
@@ -261,12 +290,18 @@ func (s *Server) webAdminHandler() http.Handler {
 				DroppedTasks: r.DroppedTasks,
 			})
 		}
-		writeWebAdminJSON(w, http.StatusOK, map[string]any{
-			"regions":       items,
-			"reconciles":    snap.RegionReconciles,
-			"splits":        snap.RegionSplits,
-			"merges":        snap.RegionMerges,
-			"tasks_drained": snap.RegionTasksDrained,
+		writeWebAdminJSON(w, http.StatusOK, struct {
+			Regions      []webAdminRegionDTO `json:"regions"`
+			Reconciles   uint64              `json:"reconciles"`
+			Splits       uint64              `json:"splits"`
+			Merges       uint64              `json:"merges"`
+			TasksDrained uint64              `json:"tasks_drained"`
+		}{
+			Regions:      items,
+			Reconciles:   snap.RegionReconciles,
+			Splits:       snap.RegionSplits,
+			Merges:       snap.RegionMerges,
+			TasksDrained: snap.RegionTasksDrained,
 		})
 	}))
 

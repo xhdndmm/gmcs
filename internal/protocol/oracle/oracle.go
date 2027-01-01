@@ -66,16 +66,27 @@ func CheckBatch(cases []Case) ([]Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	var input bytes.Buffer
+	totalBytes := 0
+	maxPacketLen := 0
 	for _, c := range cases {
 		switch c.Stage {
 		case "play", "configuration", "login":
 		default:
 			return nil, fmt.Errorf("unknown oracle stage %q", c.Stage)
 		}
+		totalBytes += len(c.Stage) + 2 + len(c.Packet)*2
+		if len(c.Packet) > maxPacketLen {
+			maxPacketLen = len(c.Packet)
+		}
+	}
+	var input bytes.Buffer
+	input.Grow(totalBytes)
+	hexScratch := make([]byte, maxPacketLen*2)
+	for _, c := range cases {
 		input.WriteString(c.Stage)
 		input.WriteByte(' ')
-		input.WriteString(hex.EncodeToString(c.Packet))
+		n := hex.Encode(hexScratch, c.Packet)
+		input.Write(hexScratch[:n])
 		input.WriteByte('\n')
 	}
 	cmd := exec.Command(runPath, runArgs...)
@@ -84,17 +95,17 @@ func CheckBatch(cases []Case) ([]Result, error) {
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("packet oracle failed: %w (stderr: %s)", err, strings.TrimSpace(stderr.String()))
+		return nil, fmt.Errorf("packet oracle failed: %w (stderr: %s)", err, bytes.TrimSpace(stderr.Bytes()))
 	}
 	results := make([]Result, 0, len(cases))
 	scanner := bufio.NewScanner(&stdout)
 	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if !strings.HasPrefix(line, "{") {
+		line := bytes.TrimSpace(scanner.Bytes())
+		if len(line) == 0 || line[0] != '{' {
 			continue
 		}
 		var result Result
-		if err := json.Unmarshal([]byte(line), &result); err != nil {
+		if err := json.Unmarshal(line, &result); err != nil {
 			return nil, fmt.Errorf("parse oracle output %q: %w", line, err)
 		}
 		results = append(results, result)
@@ -104,7 +115,7 @@ func CheckBatch(cases []Case) ([]Result, error) {
 	}
 	if len(results) != len(cases) {
 		return nil, fmt.Errorf("oracle returned %d results for %d cases (stderr: %s)",
-			len(results), len(cases), strings.TrimSpace(stderr.String()))
+			len(results), len(cases), bytes.TrimSpace(stderr.Bytes()))
 	}
 	return results, nil
 }
@@ -155,15 +166,17 @@ func prepare() (string, []string, error) {
 			defaultRunner.err = fmt.Errorf("%w: source %s: %v", ErrUnavailable, source, err)
 			return
 		}
-		classpath := strings.Join(append([]string{clientJar}, libJars...), string(os.PathListSeparator))
+		sep := string(os.PathListSeparator)
+		libClasspath := strings.Join(libJars, sep)
+		classpath := clientJar + sep + libClasspath
 		compile := exec.Command(javac, "-proc:none", "-cp", classpath, "-d", outDir, source)
 		var compileErr bytes.Buffer
 		compile.Stderr = &compileErr
 		if err := compile.Run(); err != nil {
-			defaultRunner.err = fmt.Errorf("compile packet oracle: %w (stderr: %s)", err, strings.TrimSpace(compileErr.String()))
+			defaultRunner.err = fmt.Errorf("compile packet oracle: %w (stderr: %s)", err, bytes.TrimSpace(compileErr.Bytes()))
 			return
 		}
-		runClasspath := strings.Join(append([]string{outDir, clientJar}, libJars...), string(os.PathListSeparator))
+		runClasspath := outDir + sep + classpath
 		defaultRunner.runPath = java
 		defaultRunner.runArgs = []string{"-cp", runClasspath, "oracle.ClientOracle"}
 	})

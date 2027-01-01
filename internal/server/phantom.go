@@ -18,6 +18,9 @@ func (s *Server) tickPhantomSpawns(players []*session) {
 	if !s.isNight() {
 		return
 	}
+	if len(players) == 0 {
+		return
+	}
 	if _, ok := s.mobTypeIDs[mobPhantom]; !ok {
 		return
 	}
@@ -46,8 +49,9 @@ func (s *Server) tickPhantomSpawns(players []*session) {
 			continue
 		}
 		n := 1 + int(s.nextRandom()%2)
+		r1305Dim := player.dimensionID()
 		for i := 0; i < n; i++ {
-			s.addMob(player.dimensionID(), mobPhantom, x+float64(i), py+6, z)
+			s.addMob(r1305Dim, mobPhantom, x+float64(i), py+6, z)
 		}
 		player.stateMu.Lock()
 		player.restTicks = 0

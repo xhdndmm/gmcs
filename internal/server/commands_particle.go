@@ -9,6 +9,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"sync"
 
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
@@ -79,6 +80,25 @@ var simpleParticleNames = map[string]struct{}{
 	"minecraft:witch":                 {},
 }
 
+var (
+	simpleParticleIDsOnce sync.Once
+	simpleParticleIDs     map[string]int32
+)
+
+func simpleParticleRegistryID(name string) (int32, bool) {
+	simpleParticleIDsOnce.Do(func() {
+		ids := make(map[string]int32, len(simpleParticleNames))
+		for n := range simpleParticleNames {
+			if id, ok := registry.StaticEntryID("minecraft:particle_type", n); ok {
+				ids[n] = id
+			}
+		}
+		simpleParticleIDs = ids
+	})
+	id, ok := simpleParticleIDs[name]
+	return id, ok
+}
+
 // handleParticleCommand 实现 /particle 的常用无参数粒子形式：
 //
 //	/particle <name> <speed> <count> [force|normal] [viewers]
@@ -93,7 +113,7 @@ func (s *Server) handleParticleCommand(player *session, source commandSource, ar
 		player.tryWrite(protocol.EncodeSystemChat("用法：/particle <粒子> [x y z [dx dy dz]] <speed> <count> [force|normal] [viewers]"))
 		return
 	}
-	name := strings.ToLower(strings.TrimSpace(fields[0]))
+	name := r1102ToLowerASCII(strings.TrimSpace(fields[0]))
 	if !strings.Contains(name, ":") {
 		name = "minecraft:" + name
 	}
@@ -101,7 +121,7 @@ func (s *Server) handleParticleCommand(player *session, source commandSource, ar
 		player.tryWrite(protocol.EncodeSystemChat("不支持的粒子（仅支持无参数粒子）：" + name))
 		return
 	}
-	particleID, ok := registry.StaticEntryID("minecraft:particle_type", name)
+	particleID, ok := simpleParticleRegistryID(name)
 	if !ok {
 		player.tryWrite(protocol.EncodeSystemChat("未知粒子注册表项：" + name))
 		return
@@ -166,7 +186,7 @@ func (s *Server) handleParticleCommand(player *session, source commandSource, ar
 
 	force := false
 	if modeIndex < len(fields) {
-		switch strings.ToLower(fields[modeIndex]) {
+		switch r1102ToLowerASCII(fields[modeIndex]) {
 		case "force":
 			force = true
 		case "normal":
@@ -183,7 +203,9 @@ func (s *Server) handleParticleCommand(player *session, source commandSource, ar
 			return
 		}
 	} else {
-		for _, candidate := range s.playerSnapshot() {
+		snapshot := s.playerSnapshot()
+		targets = make([]*session, 0, len(snapshot))
+		for _, candidate := range snapshot {
 			if candidate.isJoined() && candidate.dimensionID() == source.dim {
 				targets = append(targets, candidate)
 			}
@@ -197,7 +219,15 @@ func (s *Server) handleParticleCommand(player *session, source commandSource, ar
 	for _, target := range targets {
 		target.tryWrite(packet)
 	}
-	player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已发送 %d 个 %s 粒子给 %d 名玩家", count64, name, len(targets))))
+	var buf [160]byte
+	b := append(buf[:0], "已发送 "...)
+	b = strconv.AppendInt(b, count64, 10)
+	b = append(b, " 个 "...)
+	b = append(b, name...)
+	b = append(b, " 粒子给 "...)
+	b = strconv.AppendInt(b, int64(len(targets)), 10)
+	b = append(b, " 名玩家"...)
+	player.tryWrite(protocol.EncodeSystemChat(string(b)))
 }
 
 func parseParticleFloat(text string) (float32, error) {

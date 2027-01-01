@@ -47,20 +47,22 @@ func senseShulker(ctx *aiContext) {
 		return
 	}
 	m := ctx.m
+	mx, eyeY, mz := m.X, m.Y+mobEyeHeight, m.Z
+	dim := m.Dim
 	best := math.MaxFloat64
 	var target *session
 	for i := range ctx.targets {
 		t := &ctx.targets[i]
 		if t.player == nil || !t.attackable || t.player.isDead() ||
-			t.player.dimensionID() != m.Dim {
+			t.player.dimensionID() != dim {
 			continue
 		}
-		dx, dz := t.x-m.X, t.z-m.Z
+		dx, dz := t.x-mx, t.z-mz
 		distSq := dx*dx + dz*dz
 		if distSq > 16*16 || distSq >= best {
 			continue
 		}
-		if !attackPathClear(ctx.w, m.X, m.Y+mobEyeHeight, m.Z,
+		if !attackPathClear(ctx.w, mx, eyeY, mz,
 			t.x, t.y+mobEyeHeight, t.z) {
 			continue
 		}
@@ -99,14 +101,21 @@ func shulkerSetPeek(ctx *aiContext, peek byte) {
 
 func shulkerFightTick(ctx *aiContext) {
 	m := ctx.m
-	shulkerSetPeek(ctx, m.ShulkerPeek+1)
-	if ctx.s.tickShulkerTeleport(ctx.w, m) {
+	if m.ShulkerPeek < 100 {
+		shulkerSetPeek(ctx, m.ShulkerPeek+1)
+	}
+	teleported := ctx.s.tickShulkerTeleport(ctx.w, m)
+	if teleported {
 		ctx.queueMove()
 	}
 	nearest := ctx.senses.nearest
 	if nearest != nil {
 		px, py, pz, _, _ := nearest.playerPosition()
-		if attackPathClear(ctx.w, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz) {
+		clear := !teleported && ctx.senses.nearestDistance <= 16
+		if !clear {
+			clear = attackPathClear(ctx.w, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
+		}
+		if clear {
 			m.Yaw = float32(math.Atan2(-(px-m.X), pz-m.Z) * 180 / math.Pi)
 			if m.ShootCooldown > 0 {
 				m.ShootCooldown--

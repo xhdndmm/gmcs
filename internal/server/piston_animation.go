@@ -5,6 +5,8 @@
 package server
 
 import (
+	"sync"
+
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
@@ -26,19 +28,55 @@ type movingPistonBlock struct {
 
 const movingPistonTicks = 2
 
+func r1308PistonFacingIndex(facing string) int {
+	switch facing {
+	case "north":
+		return 0
+	case "south":
+		return 1
+	case "east":
+		return 2
+	case "west":
+		return 3
+	case "up":
+		return 4
+	case "down":
+		return 5
+	default:
+		return -1
+	}
+}
+
+var movingPistonStatesCached = sync.OnceValue(func() [2][6]uint16 {
+	facings := [6]string{"north", "south", "east", "west", "up", "down"}
+	kinds := [2]string{"normal", "sticky"}
+	var out [2][6]uint16
+	props := map[string]string{"facing": "", "type": ""}
+	for i, kind := range kinds {
+		props["type"] = kind
+		for j, facing := range facings {
+			props["facing"] = facing
+			if st, ok := registry.BlockStateWithProps("minecraft:moving_piston", props); ok {
+				out[i][j] = st
+			} else {
+				out[i][j] = world.AirBlock
+			}
+		}
+	}
+	return out
+})
+
 // movingPistonBlockState 构造移动活塞方块状态。
 func (s *Server) movingPistonBlockState(facing string, sticky bool) uint16 {
-	kind := "normal"
-	if sticky {
-		kind = "sticky"
-	}
-	state, ok := registry.BlockStateWithProps("minecraft:moving_piston", map[string]string{
-		"facing": facing, "type": kind,
-	})
-	if !ok {
+	fidx := r1308PistonFacingIndex(facing)
+	if fidx < 0 {
 		return world.AirBlock
 	}
-	return state
+	idx := 0
+	if sticky {
+		idx = 1
+	}
+	return movingPistonStatesCached()[idx][fidx]
 }
 
 // startMovingPiston 把目标格替换为 MOVING_PISTON 并登记 2 tick 后落地。
@@ -100,8 +138,14 @@ func (s *Server) finishMovingPistonAt(dim world.Dimension, pos [3]int) {
 // tickMovingPistons 推进动画；2 tick 后落地。由实际服务器 tick 调用。
 func (s *Server) tickMovingPistons() {
 	s.redstoneMu.Lock()
-	var finished []*movingPistonBlock
-	var advancing []*movingPistonBlock
+	if len(s.movingPistons) == 0 {
+		s.redstoneMu.Unlock()
+		return
+	}
+	var finishedBuf [16]*movingPistonBlock
+	var advancingBuf [16]*movingPistonBlock
+	finished := finishedBuf[:0]
+	advancing := advancingBuf[:0]
 	for key, entry := range s.movingPistons {
 		entry.ticks--
 		if entry.ticks <= 0 {
@@ -127,8 +171,9 @@ func (s *Server) finishMovingPistons(force bool) {
 		s.tickMovingPistons()
 		return
 	}
+	var entriesBuf [16]*movingPistonBlock
+	entries := entriesBuf[:0]
 	s.redstoneMu.Lock()
-	entries := make([]*movingPistonBlock, 0, len(s.movingPistons))
 	for key, entry := range s.movingPistons {
 		entries = append(entries, entry)
 		delete(s.movingPistons, key)

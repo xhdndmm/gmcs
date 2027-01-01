@@ -77,7 +77,10 @@ func convertGMCS2Vanilla(opts convertOptions) error {
 		if err != nil {
 			return err
 		}
-		out := make(map[int][]byte)
+		if len(payloads) == 0 {
+			continue
+		}
+		out := make(map[int][]byte, len(payloads))
 		for slot, payload := range payloads {
 			chunk, err := world.DecodeChunkPayload(payload)
 			if err != nil {
@@ -97,12 +100,13 @@ func convertGMCS2Vanilla(opts convertOptions) error {
 		if len(out) == 0 {
 			continue
 		}
+		dstPath := regionFile(dstRegionDir, region[0], region[1])
 		if !opts.Overwrite {
-			if _, err := os.Stat(regionFile(dstRegionDir, region[0], region[1])); err == nil {
-				return fmt.Errorf("目标区域文件已存在（使用 -overwrite 覆盖）: %s", regionFile(dstRegionDir, region[0], region[1]))
+			if _, err := os.Stat(dstPath); err == nil {
+				return fmt.Errorf("目标区域文件已存在（使用 -overwrite 覆盖）: %s", dstPath)
 			}
 		}
-		if err := writeRegion(regionFile(dstRegionDir, region[0], region[1]), out); err != nil {
+		if err := writeRegion(dstPath, out); err != nil {
 			return err
 		}
 	}
@@ -129,6 +133,7 @@ func convertVanilla2GMCS(opts convertOptions) error {
 	}
 	dim := dimensionValue(opts.Dimension)
 	converted := 0
+	dstCreated := false
 	for _, region := range regions {
 		path := regionFile(srcRegionDir, region[0], region[1])
 		payloads, err := readRegion(path)
@@ -138,7 +143,7 @@ func convertVanilla2GMCS(opts convertOptions) error {
 		if len(payloads) == 0 {
 			continue
 		}
-		out := make(map[world.ChunkPos][]byte)
+		out := make(map[world.ChunkPos][]byte, len(payloads))
 		for slot, payload := range payloads {
 			root, err := decodeNBT(payload)
 			if err != nil {
@@ -158,8 +163,11 @@ func convertVanilla2GMCS(opts convertOptions) error {
 			converted++
 		}
 		if len(out) > 0 {
-			if err := os.MkdirAll(dstDim, 0o755); err != nil {
-				return err
+			if !dstCreated {
+				if err := os.MkdirAll(dstDim, 0o755); err != nil {
+					return err
+				}
+				dstCreated = true
 			}
 			if err := world.SavePayloads(dstDim, out); err != nil {
 				return fmt.Errorf("写入 gmcs 区域 %s: %w", dstDim, err)

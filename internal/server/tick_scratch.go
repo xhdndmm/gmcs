@@ -102,6 +102,9 @@ type tickScratch struct {
 	// 玩家互相可见性”，且之后没有玩家移动或跟踪集变化：本帧可跳过
 	// O(玩家²) 的玩家实体加入扫描（见 tickEntityTracking）。
 	trackPlayerJoinsSettled bool
+
+	// lightResendBatch 是 tickDeferredLight 复用的延迟光照重发批次缓冲。
+	lightResendBatch []lightResendEntry
 }
 
 // pendingMove 是一次实体位置/朝向同步（生物移动与头部转向）。

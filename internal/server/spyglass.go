@@ -5,6 +5,8 @@
 package server
 
 import (
+	"sync"
+
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
@@ -35,6 +37,26 @@ const (
 	spyglassStopSound = "minecraft:item.spyglass.stop_using"
 )
 
+type spyglassSoundTable struct {
+	useID  int32
+	useOK  bool
+	stopID int32
+	stopOK bool
+}
+
+var spyglassSounds = sync.OnceValue(func() spyglassSoundTable {
+	var t spyglassSoundTable
+	if id, ok := registry.StaticEntryID("minecraft:sound_event", spyglassUseSound); ok {
+		t.useID = id
+		t.useOK = true
+	}
+	if id, ok := registry.StaticEntryID("minecraft:sound_event", spyglassStopSound); ok {
+		t.stopID = id
+		t.stopOK = true
+	}
+	return t
+})
+
 // useSpyglass 开始（或保持）使用望远镜。重复的 Use Item 包不会重复广播。
 func (s *Server) useSpyglass(player *session, slot int, stack item.Stack) {
 	player.useMu.Lock()
@@ -49,7 +71,9 @@ func (s *Server) useSpyglass(player *session, slot int, stack item.Stack) {
 		return
 	}
 	s.syncLivingFlags(player)
-	s.playPlayerSound(player, spyglassUseSound)
+	if st := spyglassSounds(); st.useOK {
+		s.playPlayerSoundID(player, st.useID)
+	}
 }
 
 // stopSpyglass 结束使用望远镜（松开使用键/切换物品/换手/死亡）。
@@ -64,22 +88,26 @@ func (s *Server) stopSpyglass(player *session) bool {
 		return false
 	}
 	s.syncLivingFlags(player)
-	s.playPlayerSound(player, spyglassStopSound)
+	if st := spyglassSounds(); st.stopOK {
+		s.playPlayerSoundID(player, st.stopID)
+	}
 	return true
 }
 
 // isScoping 返回是否正在使用望远镜（并发安全）。
 func (s *session) isScoping() bool {
 	s.useMu.Lock()
-	defer s.useMu.Unlock()
-	return s.scoping
+	active := s.scoping
+	s.useMu.Unlock()
+	return active
 }
 
 // scopingState 返回进行中的望远镜使用状态：槽位、物品 ID 与是否进行中。
 func (s *session) scopingState() (slot int, itemID int32, active bool) {
 	s.useMu.Lock()
-	defer s.useMu.Unlock()
-	return s.scopingSlot, s.scopingItemID, s.scoping
+	slot, itemID, active = s.scopingSlot, s.scopingItemID, s.scoping
+	s.useMu.Unlock()
+	return slot, itemID, active
 }
 
 // livingFlagForSlot 把使用中的手映射为 living flags 的使用中位。
@@ -143,6 +171,14 @@ func (s *Server) syncLivingFlags(player *session) {
 	s.broadcastLivingFlags(player, flags)
 }
 
+// playPlayerSoundID 在玩家位置播放一次性音效（原版 SoundSource.PLAYERS）。
+// 不发给玩家自己：使用中的音效由本地客户端播放，重复下发会叠音。
+func (s *Server) playPlayerSoundID(player *session, soundID int32) {
+	x, y, z, _, _ := player.playerPosition()
+	packet := protocol.EncodeSoundEffect(soundID, protocol.SoundCategoryPlayer, x, y, z, 1, 1, 0)
+	s.writeToNearbyPlayers(packet, player.dimensionID(), x, z, player)
+}
+
 // playPlayerSound 在玩家位置播放一次性音效（原版 SoundSource.PLAYERS）。
 // 不发给玩家自己：使用中的音效由本地客户端播放，重复下发会叠音。
 func (s *Server) playPlayerSound(player *session, sound string) {
@@ -150,7 +186,5 @@ func (s *Server) playPlayerSound(player *session, sound string) {
 	if !ok {
 		return
 	}
-	x, y, z, _, _ := player.playerPosition()
-	packet := protocol.EncodeSoundEffect(soundID, protocol.SoundCategoryPlayer, x, y, z, 1, 1, 0)
-	s.writeToNearbyPlayers(packet, player.dimensionID(), x, z, player)
+	s.playPlayerSoundID(player, soundID)
 }

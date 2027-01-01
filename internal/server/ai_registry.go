@@ -5,9 +5,13 @@
 package server
 
 import (
+	"cmp"
+	"errors"
 	"fmt"
-	"sort"
+	"slices"
 )
+
+var r1201ErrNilGoal = errors.New("nil goal")
 
 // mobAIState 是每生物的新 Goal/Selector 运行状态。Phase 1 没有生产生物
 // 注册 goal，因此该字段保持 0；迁移后的生物使用位图记录运行中的 goal。
@@ -64,10 +68,24 @@ func buildGoalSpecs(goals []aiGoal) []goalSpec {
 	}
 	specs := make([]goalSpec, len(goals))
 	for i, goal := range goals {
-		specs[i] = goalSpec{goal: goal, bit: 1 << uint(i)}
+		var priority int
+		var flags goalFlags
+		var metaInit bool
+		if goal != nil {
+			priority = goal.Priority()
+			flags = goal.Flags()
+			metaInit = true
+		}
+		specs[i] = goalSpec{
+			goal:     goal,
+			bit:      1 << uint(i),
+			priority: priority,
+			flags:    flags,
+			metaInit: metaInit,
+		}
 	}
-	sort.SliceStable(specs, func(i, j int) bool {
-		return specs[i].goal.Priority() < specs[j].goal.Priority()
+	slices.SortStableFunc(specs, func(a, b goalSpec) int {
+		return cmp.Compare(a.priority, b.priority)
 	})
 	return specs
 }
@@ -77,8 +95,12 @@ func buildGoalSpecs(goals []aiGoal) []goalSpec {
 func tickGoalMob(ctx *aiContext) {
 	spec := &mobAISpecs[ctx.m.Kind]
 	ctx.s.senseMob(ctx)
-	tickGoalSelector(ctx, spec.targetGoals, &ctx.m.AI.targetRunning, true)
-	tickGoalSelector(ctx, spec.goals, &ctx.m.AI.goalRunning, false)
+	if len(spec.targetGoals) > 0 {
+		tickGoalSelector(ctx, spec.targetGoals, &ctx.m.AI.targetRunning, true)
+	}
+	if len(spec.goals) > 0 {
+		tickGoalSelector(ctx, spec.goals, &ctx.m.AI.goalRunning, false)
+	}
 }
 
 // validateMobAISpecs 在 init 时校验注册表，避免位重复/越界。
@@ -105,7 +127,7 @@ func validateGoalSpecs(specs []goalSpec) error {
 	seen := uint32(0)
 	for _, spec := range specs {
 		if spec.goal == nil {
-			return fmt.Errorf("nil goal")
+			return r1201ErrNilGoal
 		}
 		if spec.bit == 0 || spec.bit&(spec.bit-1) != 0 {
 			return fmt.Errorf("goal bit %#x is not a single bit", spec.bit)

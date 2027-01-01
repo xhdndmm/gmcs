@@ -32,15 +32,20 @@ const (
 // 获得“海豚的恩惠”的玩家（同一玩家可能被多只海豚同时返回，重复施加等价）。
 // 调用方必须持有 entityMu；applyEffect/tryWrite 由调用方在锁外执行。
 func (s *Server) dolphinGracePlayersLocked(m *mob, targets []mobTargetPlayer) []*session {
-	if m.dolphinState().GraceCooldown > 0 {
-		m.dolphinState().GraceCooldown--
+	if state := m.dolphin; state != nil && state.GraceCooldown > 0 {
+		state.GraceCooldown--
+		return nil
+	}
+	if len(targets) == 0 {
 		return nil
 	}
 	w := s.worldFor(m.Dim)
 	if w == nil {
 		return nil
 	}
+	var r1305GrantedBuf [8]*session
 	var granted []*session
+	n := 0
 	for i := range targets {
 		target := &targets[i]
 		if target.player == nil || !target.player.isJoined() || target.player.isDead() {
@@ -54,10 +59,24 @@ func (s *Server) dolphinGracePlayersLocked(m *mob, targets []mobTargetPlayer) []
 		if !feetInWater(w, target.x, target.y, target.z) {
 			continue
 		}
+		if granted == nil {
+			if n < len(r1305GrantedBuf) {
+				r1305GrantedBuf[n] = target.player
+				n++
+				continue
+			}
+			granted = make([]*session, n, n*2)
+			copy(granted, r1305GrantedBuf[:n])
+		}
 		granted = append(granted, target.player)
 	}
-	if len(granted) > 0 {
-		m.dolphinState().GraceCooldown = dolphinGraceRefreshTicks
+	if granted == nil {
+		if n == 0 {
+			return nil
+		}
+		granted = make([]*session, n)
+		copy(granted, r1305GrantedBuf[:n])
 	}
+	m.dolphinState().GraceCooldown = dolphinGraceRefreshTicks
 	return granted
 }

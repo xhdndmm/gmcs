@@ -5,9 +5,7 @@
 package server
 
 import (
-	"fmt"
 	"strconv"
-	"strings"
 
 	"gmcs/internal/protocol"
 )
@@ -18,16 +16,13 @@ const transferDefaultPort = 25565
 // handleTransferCommand 实现 /transfer <host> [port]：向执行命令的玩家发送
 // Transfer 包，要求客户端断开当前服务器并连接目标地址。
 func (s *Server) handleTransferCommand(player *session, argument string) {
-	fields := strings.Fields(argument)
+	var fieldBuf [4]string
+	fields := r1202FieldsASCII(argument, fieldBuf[:])
 	if len(fields) < 1 || len(fields) > 2 {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/transfer <主机> [端口]"))
 		return
 	}
-	host := strings.TrimSpace(fields[0])
-	if host == "" {
-		player.tryWrite(protocol.EncodeSystemChat("主机地址不能为空。"))
-		return
-	}
+	host := fields[0]
 	if len(host) > 255 {
 		player.tryWrite(protocol.EncodeSystemChat("主机地址过长（最多 255 字节）。"))
 		return
@@ -42,7 +37,7 @@ func (s *Server) handleTransferCommand(player *session, argument string) {
 	if len(fields) == 2 {
 		parsed, err := strconv.Atoi(fields[1])
 		if err != nil || parsed < 1 || parsed > 65535 {
-			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("端口无效：%s（应为 1–65535）", fields[1])))
+			player.tryWrite(protocol.EncodeSystemChat("端口无效：" + fields[1] + "（应为 1–65535）"))
 			return
 		}
 		port = parsed

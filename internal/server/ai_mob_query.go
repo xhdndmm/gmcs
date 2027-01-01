@@ -34,14 +34,22 @@ func (idx *mobQueryIndex) reset() {
 			idx.kindBuckets[i] = idx.kindBuckets[i][:0]
 		}
 	}
-	clear(idx.frogPrey)
-	idx.frogPrey = idx.frogPrey[:0]
-	clear(idx.zombiePrey)
-	idx.zombiePrey = idx.zombiePrey[:0]
-	clear(idx.hostile)
-	idx.hostile = idx.hostile[:0]
-	clear(idx.raiderPrey)
-	idx.raiderPrey = idx.raiderPrey[:0]
+	if len(idx.frogPrey) > 0 {
+		clear(idx.frogPrey)
+		idx.frogPrey = idx.frogPrey[:0]
+	}
+	if len(idx.zombiePrey) > 0 {
+		clear(idx.zombiePrey)
+		idx.zombiePrey = idx.zombiePrey[:0]
+	}
+	if len(idx.hostile) > 0 {
+		clear(idx.hostile)
+		idx.hostile = idx.hostile[:0]
+	}
+	if len(idx.raiderPrey) > 0 {
+		clear(idx.raiderPrey)
+		idx.raiderPrey = idx.raiderPrey[:0]
+	}
 	idx.active = true
 	idx.ready = false
 }

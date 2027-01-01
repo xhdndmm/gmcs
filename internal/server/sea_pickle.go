@@ -5,6 +5,8 @@
 package server
 
 import (
+	"sync"
+
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
@@ -14,20 +16,34 @@ import (
 // 海泡菜，要求方块自身处于含水状态。
 const seaPickleBlockName = "minecraft:sea_pickle"
 
-// seaPickleInfo 返回 pickles（1–4）与是否含水。
-func seaPickleInfo(state uint16) (pickles int, waterlogged, ok bool) {
+type seaPickleStateRange struct {
+	start uint16
+	end   uint16
+	valid bool
+}
+
+var cachedSeaPickleRange = sync.OnceValue(func() seaPickleStateRange {
 	base, found := registry.BlockStateIDs[seaPickleBlockName]
 	if !found {
-		return 0, false, false
+		return seaPickleStateRange{}
 	}
 	r, found := registry.BlockStateRangeOf(base)
 	if !found || r.Name != seaPickleBlockName || r.End-r.Start != 7 || base != r.Start {
+		return seaPickleStateRange{}
+	}
+	return seaPickleStateRange{start: r.Start, end: r.End, valid: true}
+})
+
+// seaPickleInfo 返回 pickles（1–4）与是否含水。
+func seaPickleInfo(state uint16) (pickles int, waterlogged, ok bool) {
+	if state == world.AirBlock {
 		return 0, false, false
 	}
-	if state < r.Start || state > r.End {
+	r := cachedSeaPickleRange()
+	if !r.valid || state < r.start || state > r.end {
 		return 0, false, false
 	}
-	offset := int(state - r.Start)
+	offset := int(state - r.start)
 	return offset/2 + 1, offset%2 == 0, true
 }
 
@@ -36,19 +52,15 @@ func seaPickleState(pickles int, waterlogged bool) (uint16, bool) {
 	if pickles < 1 || pickles > 4 {
 		return 0, false
 	}
-	base, ok := registry.BlockStateIDs[seaPickleBlockName]
-	if !ok {
-		return 0, false
-	}
-	r, ok := registry.BlockStateRangeOf(base)
-	if !ok || r.Name != seaPickleBlockName || r.End-r.Start != 7 || base != r.Start {
+	r := cachedSeaPickleRange()
+	if !r.valid {
 		return 0, false
 	}
 	offset := (pickles - 1) * 2
 	if !waterlogged {
 		offset++
 	}
-	return r.Start + uint16(offset), true
+	return r.start + uint16(offset), true
 }
 
 // applySeaPickleBoneMeal 对海泡菜使用骨粉，成功增加一枚时返回 true。
@@ -57,8 +69,8 @@ func (s *Server) applySeaPickleBoneMeal(w *world.World, dim world.Dimension, pos
 	if !ok || !waterlogged || pickles >= 4 {
 		return false
 	}
-	next, ok := seaPickleState(pickles+1, true)
-	if !ok || !w.SetBlock(pos[0], pos[1], pos[2], next) {
+	next := state + 2
+	if !w.SetBlock(pos[0], pos[1], pos[2], next) {
 		return false
 	}
 	s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))

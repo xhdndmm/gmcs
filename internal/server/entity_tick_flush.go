@@ -6,15 +6,37 @@ package server
 
 import (
 	"math"
+	"sync"
 
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 )
 
+var (
+	r1310EggOnce  sync.Once
+	r1310EggCache item.Stack
+	r1310EggOK    bool
+)
+
+func r1310EggStack() (item.Stack, bool) {
+	r1310EggOnce.Do(func() {
+		stack, err := item.FromName("minecraft:egg", 1)
+		if err == nil && !stack.IsEmpty() && len(stack.Enchantments) == 0 && len(stack.Components) == 0 {
+			r1310EggCache = stack
+			r1310EggOK = true
+		}
+	})
+	return r1310EggCache, r1310EggOK
+}
+
 // flushMobSonicBooms 在实体锁外结算监守者/远古守卫者/潜影贝的穿透音波伤害、击退与状态效果。
 func (s *Server) flushMobSonicBooms(sonicBooms []pendingSonicBoom) {
-	for _, boom := range sonicBooms {
+	if len(sonicBooms) == 0 {
+		return
+	}
+	for i := range sonicBooms {
+		boom := &sonicBooms[i]
 		position := [3]float64{boom.x, boom.y + 1, boom.z}
 		if s.damagePlayer(boom.player, boom.damage, boom.name, boom.mobID, boom.damageTypeID, &position) &&
 			boom.knockback {
@@ -52,7 +74,11 @@ func (s *Server) flushMobSonicBooms(sonicBooms []pendingSonicBoom) {
 
 // flushMobBirthsAndEggs 在实体锁外生成繁殖幼崽（含变体/熊猫基因继承）、掉落鸡蛋与繁殖经验球。
 func (s *Server) flushMobBirthsAndEggs(players []*session, births []pendingBirth, pandaBirths []pendingPandaBirth, eggs []pendingEgg) {
-	for _, birth := range births {
+	if len(births) == 0 && len(pandaBirths) == 0 && len(eggs) == 0 {
+		return
+	}
+	for i := range births {
+		birth := &births[i]
 		var configure func(*mob)
 		switch birth.kind {
 		case mobAxolotl:
@@ -113,17 +139,20 @@ func (s *Server) flushMobBirthsAndEggs(players []*session, births []pendingBirth
 		}
 		s.spawnXPOrbs(birth.dim, birth.x, birth.y+0.5, birth.z, 1+int32(s.nextInt(7)))
 	}
-	for _, birth := range pandaBirths {
+	for i := range pandaBirths {
+		birth := &pandaBirths[i]
 		// addPandaOffspringMob 直接以幼年形态生成，基因在 Add Entity
 		// 元数据包发出前已确定，不会出现随机基因的中间态。
 		if child := s.addPandaOffspringMob(birth.dim, birth.x, birth.y, birth.z, birth.main, birth.hidden); child != nil {
 			s.spawnXPOrbs(birth.dim, birth.x, birth.y+0.5, birth.z, 1+int32(s.nextInt(7)))
 		}
 	}
-	for _, egg := range eggs {
-		stack, err := item.FromName("minecraft:egg", 1)
-		if err == nil {
-			s.spawnItem(egg.dim, stack, egg.x, egg.y+0.3, egg.z, 0, 0.05, 0, mobDropPickupDelay)
+	if len(eggs) > 0 {
+		if stack, ok := r1310EggStack(); ok {
+			for i := range eggs {
+				egg := &eggs[i]
+				s.spawnItem(egg.dim, stack, egg.x, egg.y+0.3, egg.z, 0, 0.05, 0, mobDropPickupDelay)
+			}
 		}
 	}
 }
@@ -138,25 +167,36 @@ func (s *Server) flushMobTrailingPackets(
 	envs []mobEnvironment,
 	mobVibrations []vibrationEvent,
 ) {
-	for _, packet := range ageUps {
+	if len(ageUps) == 0 && len(doorBreakPackets) == 0 &&
+		len(zombieDoorBreaks) == 0 && len(zombieEggBreaks) == 0 &&
+		len(dancePackets) == 0 && len(allayEquipmentPackets) == 0 &&
+		len(envs) == 0 && len(mobVibrations) == 0 {
+		return
+	}
+	for i := range ageUps {
+		packet := &ageUps[i]
 		s.broadcastToNearby(packet.dim, packet.packet, packet.x, packet.z, players)
 	}
-	for _, packet := range doorBreakPackets {
+	for i := range doorBreakPackets {
+		packet := &doorBreakPackets[i]
 		s.broadcastToNearby(packet.dim, packet.packet, packet.x, packet.z, players)
 	}
-	for _, broken := range zombieDoorBreaks {
-		s.applyZombieDoorBreak(broken)
+	for i := range zombieDoorBreaks {
+		s.applyZombieDoorBreak(zombieDoorBreaks[i])
 	}
-	for _, broken := range zombieEggBreaks {
-		s.applyZombieTurtleEggBreak(broken)
+	for i := range zombieEggBreaks {
+		s.applyZombieTurtleEggBreak(zombieEggBreaks[i])
 	}
-	for _, dance := range dancePackets {
+	for i := range dancePackets {
+		dance := &dancePackets[i]
 		s.broadcastToNearby(dance.dim, dance.packet, dance.x, dance.z, players)
 	}
-	for _, equipment := range allayEquipmentPackets {
+	for i := range allayEquipmentPackets {
+		equipment := &allayEquipmentPackets[i]
 		s.broadcastToNearby(equipment.dim, equipment.packet, equipment.x, equipment.z, players)
 	}
-	for _, env := range envs {
+	for i := range envs {
+		env := &envs[i]
 		for _, packet := range env.packets {
 			s.broadcastToNearby(env.dim, packet, env.x, env.z, players)
 		}
@@ -164,7 +204,8 @@ func (s *Server) flushMobTrailingPackets(
 			s.dropMobLoot(env.kind, env.dim, env.lootX, env.lootY, env.lootZ, 0, env.baby, false)
 		}
 	}
-	for _, vibration := range mobVibrations {
+	for i := range mobVibrations {
+		vibration := &mobVibrations[i]
 		s.emitVibration(vibration.dim, vibration.x, vibration.y, vibration.z, vibration.kind)
 	}
 }

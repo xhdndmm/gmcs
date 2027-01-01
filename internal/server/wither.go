@@ -6,10 +6,25 @@ package server
 
 import (
 	"math"
+	"sync"
 
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
+
+var r1305WitherBreakableStates = sync.OnceValue(func() *[65536]bool {
+	var table [65536]bool
+	for i := 0; i < len(table); i++ {
+		if i == int(world.AirBlock) {
+			continue
+		}
+		name, ok := registry.BlockNameByState(uint16(i))
+		if ok && !explosionResistantBlocks[name] {
+			table[i] = true
+		}
+	}
+	return &table
+})
 
 // witherImmuneToDrowning 报告凋灵是否免疫溺水伤害。原版 1.21.11 的
 // #minecraft:wither_immune_to 伤害类型标签只包含 minecraft:drown
@@ -45,7 +60,9 @@ func (s *Server) witherBreakTargets(w *world.World, m *mob) []pendingWitherBreak
 	if !isFiniteFloat64(m.X) || !isFiniteFloat64(m.Y) || !isFiniteFloat64(m.Z) {
 		return nil
 	}
-	var breaks []pendingWitherBreak
+	breakable := r1305WitherBreakableStates()
+	var buf [35]pendingWitherBreak
+	n := 0
 	bx, by, bz := int(math.Floor(m.X)), int(math.Floor(m.Y)), int(math.Floor(m.Z))
 	for dx := -1; dx <= 1; dx++ {
 		for dy := -1; dy <= 2; dy++ {
@@ -58,16 +75,18 @@ func (s *Server) witherBreakTargets(w *world.World, m *mob) []pendingWitherBreak
 					continue
 				}
 				state := w.BlockAtNoLoad(x, y, z)
-				if state == world.AirBlock {
+				if state == world.AirBlock || !breakable[state] {
 					continue
 				}
-				name, ok := registry.BlockNameByState(state)
-				if !ok || explosionResistantBlocks[name] {
-					continue
-				}
-				breaks = append(breaks, pendingWitherBreak{dim: m.Dim, x: x, y: y, z: z})
+				buf[n] = pendingWitherBreak{dim: m.Dim, x: x, y: y, z: z}
+				n++
 			}
 		}
 	}
+	if n == 0 {
+		return nil
+	}
+	breaks := make([]pendingWitherBreak, n)
+	copy(breaks, buf[:n])
 	return breaks
 }

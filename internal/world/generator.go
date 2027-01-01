@@ -34,14 +34,23 @@ type FlatGenerator struct{}
 // 因此生成过程使用无锁写入。
 func (FlatGenerator) GenerateChunk(x, z int) *Chunk {
 	chunk := NewChunkDim(x, z, DimensionOverworld)
-	for blockX := 0; blockX < SectionSize; blockX++ {
-		for blockZ := 0; blockZ < SectionSize; blockZ++ {
-			chunk.setBlockStateDirect(blockX, WorldMinY, blockZ, BedrockBlock)
-			chunk.setBlockStateDirect(blockX, WorldMinY+1, blockZ, DirtBlock)
-			chunk.setBlockStateDirect(blockX, WorldMinY+2, blockZ, DirtBlock)
-			chunk.setBlockStateDirect(blockX, FlatGroundLevel, blockZ, GrassBlock)
-		}
+	s := &section{
+		storage: sectionStorage{
+			palette: []uint16{AirBlock, BedrockBlock, DirtBlock, GrassBlock},
+			data:    make([]uint64, SectionVolume*2/64),
+			bits:    2,
+		},
+		nonAir: 4 * SectionSize * SectionSize,
 	}
+	data := s.storage.data
+	// blockIndex(x, y, z) = (y<<8)|(z<<4)|x, so each layer occupies 8 uint64 words at 2 bits/block.
+	for i := 0; i < 8; i++ {
+		data[i] = 0x5555555555555555    // y=0: BedrockBlock (palette index 1)
+		data[8+i] = 0xAAAAAAAAAAAAAAAA  // y=1: DirtBlock (palette index 2)
+		data[16+i] = 0xAAAAAAAAAAAAAAAA // y=2: DirtBlock (palette index 2)
+		data[24+i] = 0xFFFFFFFFFFFFFFFF // y=3: GrassBlock (palette index 3)
+	}
+	chunk.sections[0] = s
 	return chunk
 }
 

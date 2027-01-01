@@ -4,7 +4,12 @@
 
 package server
 
-import "math"
+import (
+	"math"
+
+	"gmcs/internal/registry"
+	"gmcs/internal/world"
+)
 
 // Phase 4.2.3：Wither Brain/Activity 迁移。
 //
@@ -48,6 +53,36 @@ func witherFightCanUse(ctx *aiContext) bool {
 	return ctx.senses.nearestDistance <= ctx.stats.followRange
 }
 
+func r1303AppendWitherBreakTargets(dst []pendingWitherBreak, w *world.World, m *mob) []pendingWitherBreak {
+	if w == nil || m == nil || m.Dead {
+		return dst
+	}
+	bx, by, bz := int(math.Floor(m.X)), int(math.Floor(m.Y)), int(math.Floor(m.Z))
+	for dx := -1; dx <= 1; dx++ {
+		for dy := -1; dy <= 2; dy++ {
+			for dz := -1; dz <= 1; dz++ {
+				if dx == 0 && dy == 0 && dz == 0 {
+					continue
+				}
+				x, y, z := bx+dx, by+dy, bz+dz
+				if y <= world.WorldMinY || y >= world.WorldMinY+world.WorldHeight {
+					continue
+				}
+				state := w.BlockAtNoLoad(x, y, z)
+				if state == world.AirBlock {
+					continue
+				}
+				name, ok := registry.BlockNameByState(state)
+				if !ok || explosionResistantBlocks[name] {
+					continue
+				}
+				dst = append(dst, pendingWitherBreak{dim: m.Dim, x: x, y: y, z: z})
+			}
+		}
+	}
+	return dst
+}
+
 func witherFightTick(ctx *aiContext) {
 	if ctx == nil || ctx.s == nil || ctx.w == nil || ctx.m == nil || ctx.m.Dead || ctx.senses.nearest == nil {
 		return
@@ -62,7 +97,7 @@ func witherFightTick(ctx *aiContext) {
 		return
 	}
 	if m.WitherBreakTicks <= 0 {
-		ctx.q.witherBreaks = append(ctx.q.witherBreaks, ctx.s.witherBreakTargets(ctx.w, m)...)
+		ctx.q.witherBreaks = r1303AppendWitherBreakTargets(ctx.q.witherBreaks, ctx.w, m)
 		m.WitherBreakTicks = 20
 	} else {
 		m.WitherBreakTicks--
@@ -84,8 +119,11 @@ func witherFightTick(ctx *aiContext) {
 	if phase >= 2 {
 		cooldown = 20
 	}
-	clear := attackPathClear(ctx.w, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
-	if clear && ctx.senses.nearestDistance >= 4 && ctx.senses.nearestDistance <= 30 {
+	nearestDist := ctx.senses.nearestDistance
+	inAttack := nearestDist <= mobAttackRange && math.Abs(py-m.Y) < mobAttackVerticalRange
+	inRanged := nearestDist >= 4 && nearestDist <= 30
+	clear := (inRanged || inAttack) && attackPathClear(ctx.w, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
+	if clear && inRanged {
 		if m.ShootCooldown > 0 {
 			m.ShootCooldown--
 		}
@@ -103,8 +141,7 @@ func witherFightTick(ctx *aiContext) {
 		return
 	}
 	// 目标过近/视线受阻：地面接近并在近战距离攻击。
-	inAttack := ctx.senses.nearestDistance <= mobAttackRange && math.Abs(py-m.Y) < mobAttackVerticalRange
-	meleeClear := inAttack && attackPathClear(ctx.w, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
+	meleeClear := inAttack && clear
 	if !meleeClear {
 		if !m.WasInRange && m.AttackCooldown < mobAttackWindupTicks {
 			m.AttackCooldown = mobAttackWindupTicks

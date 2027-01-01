@@ -6,6 +6,7 @@ package server
 
 import (
 	"math"
+	"sync"
 
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
@@ -94,6 +95,22 @@ func froglightForVariant(variant uint8) string {
 	}
 }
 
+type froglightStateTable struct {
+	states [3]uint16
+	ok     [3]bool
+}
+
+var froglightStates = sync.OnceValue(func() froglightStateTable {
+	var t froglightStateTable
+	for v := uint8(0); v < 3; v++ {
+		if st, ok := registry.BlockStateIDs[froglightForVariant(v)]; ok {
+			t.states[v] = st
+			t.ok[v] = true
+		}
+	}
+	return t
+})
+
 func (s *Server) tickFrogEat(frog *mob, drops *[]pendingFroglight, removals *[]int32) {
 	if frog.FrogEatCooldown > 0 {
 		frog.FrogEatCooldown--
@@ -129,15 +146,19 @@ func (s *Server) tickFrogEat(frog *mob, drops *[]pendingFroglight, removals *[]i
 	if target == nil {
 		return
 	}
-	state, ok := registry.BlockStateIDs[froglightForVariant(frog.FrogVariant)]
-	if !ok {
+	variant := frog.FrogVariant
+	if variant > frogVariantCold {
+		variant = frogVariantTemperate
+	}
+	ft := froglightStates()
+	if !ft.ok[variant] {
 		return
 	}
 	delete(s.mobs, target.ID)
 	*removals = append(*removals, target.ID)
 	*drops = append(*drops, pendingFroglight{
 		dim: frog.Dim, x: int(math.Floor(target.X)), y: int(math.Floor(target.Y)), z: int(math.Floor(target.Z)),
-		state: state,
+		state: ft.states[variant],
 	})
 	frog.FrogEatCooldown = 100
 }

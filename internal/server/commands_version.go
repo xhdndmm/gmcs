@@ -5,7 +5,7 @@
 package server
 
 import (
-	"fmt"
+	"strconv"
 
 	"gmcs/internal/protocol"
 )
@@ -24,6 +24,12 @@ func (s *Server) handleVersionCommand(player *session) {
 	if protocolVersion == 0 {
 		protocolVersion = supportedProtocolVersion
 	}
-	player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
-		"服务端：%s\nMinecraft 版本：%s\n协议号：%d", name, minecraftVersion, protocolVersion)))
+	var buf [128]byte
+	b := append(buf[:0], "服务端："...)
+	b = append(b, name...)
+	b = append(b, "\nMinecraft 版本："...)
+	b = append(b, minecraftVersion...)
+	b = append(b, "\n协议号："...)
+	b = strconv.AppendInt(b, int64(protocolVersion), 10)
+	player.tryWrite(protocol.EncodeSystemChat(string(b)))
 }

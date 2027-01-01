@@ -6,10 +6,85 @@ package server
 
 import (
 	"strings"
+	"sync"
 
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
+
+type concreteTables struct {
+	nameByPowderName map[string]string
+	minPowderState   uint16
+	maxPowderState   uint16
+	hasPowderRange   bool
+	stateByOffset    []uint16
+	validByOffset    []bool
+}
+
+var cachedConcreteTables = sync.OnceValue(func() concreteTables {
+	nameMap := make(map[string]string, 16)
+	stateMap := make(map[uint16]uint16, 16)
+	const powderSuffix = "_concrete_powder"
+	var minSt, maxSt uint16
+	first := true
+	for name, powderID := range registry.BlockStateIDs {
+		if !strings.HasSuffix(name, powderSuffix) {
+			continue
+		}
+		concreteName := strings.TrimSuffix(name, "_powder")
+		concreteID, ok := registry.BlockStateIDs[concreteName]
+		if !ok {
+			continue
+		}
+		nameMap[name] = concreteName
+		if r, ok := registry.BlockStateRangeOf(powderID); ok && r.Name == name {
+			for st := r.Start; st <= r.End; st++ {
+				stateMap[st] = concreteID
+				if first {
+					minSt, maxSt = st, st
+					first = false
+				} else {
+					if st < minSt {
+						minSt = st
+					}
+					if st > maxSt {
+						maxSt = st
+					}
+				}
+			}
+		} else {
+			stateMap[powderID] = concreteID
+			if first {
+				minSt, maxSt = powderID, powderID
+				first = false
+			} else {
+				if powderID < minSt {
+					minSt = powderID
+				}
+				if powderID > maxSt {
+					maxSt = powderID
+				}
+			}
+		}
+	}
+	out := concreteTables{
+		nameByPowderName: nameMap,
+	}
+	if !first {
+		size := int(maxSt-minSt) + 1
+		out.minPowderState = minSt
+		out.maxPowderState = maxSt
+		out.hasPowderRange = true
+		out.stateByOffset = make([]uint16, size)
+		out.validByOffset = make([]bool, size)
+		for st, cid := range stateMap {
+			idx := int(st - minSt)
+			out.stateByOffset[idx] = cid
+			out.validByOffset[idx] = true
+		}
+	}
+	return out
+})
 
 // 混凝土粉末遇水凝固（原版 ConcretePowderBlock）：
 //   - 方块放到水中时直接变成对应颜色的混凝土；
@@ -18,28 +93,24 @@ import (
 // 不处理“水流入粉末所在格”的扩散路径；gmcs 的流体 tick/方块更新尚未完整
 // 覆盖该场景（见 docs/TODO 的流体限制）。
 func concreteBlockName(powderName string) (string, bool) {
-	if !strings.HasSuffix(powderName, "_concrete_powder") {
-		return "", false
-	}
-	name := strings.TrimSuffix(powderName, "_powder")
-	if _, ok := registry.BlockStateIDs[name]; !ok {
-		return "", false
-	}
-	return name, true
+	name, ok := cachedConcreteTables().nameByPowderName[powderName]
+	return name, ok
 }
 
 // concreteStateForPowderState 把混凝土粉末方块状态转换成对应混凝土状态。
 func concreteStateForPowderState(state uint16) (uint16, bool) {
-	name, ok := registry.BlockNameByState(state)
-	if !ok {
+	if state == world.AirBlock {
 		return 0, false
 	}
-	concrete, ok := concreteBlockName(name)
-	if !ok {
+	t := cachedConcreteTables()
+	if !t.hasPowderRange || state < t.minPowderState || state > t.maxPowderState {
 		return 0, false
 	}
-	next, ok := registry.BlockStateIDs[concrete]
-	return next, ok
+	idx := state - t.minPowderState
+	if !t.validByOffset[idx] {
+		return 0, false
+	}
+	return t.stateByOffset[idx], true
 }
 
 // concreteAdjacentWater 报告 6 邻接是否有水/waterlogged 方块。原版混凝土
@@ -50,6 +121,9 @@ func concreteAdjacentWater(w *world.World, x, y, z int) bool {
 	}
 	for _, d := range neighborOffsets6 {
 		state := w.BlockAtNoLoad(x+d[0], y+d[1], z+d[2])
+		if state == world.AirBlock {
+			continue
+		}
 		if isWaterState(state) || registry.IsWaterloggedState(state) {
 			return true
 		}

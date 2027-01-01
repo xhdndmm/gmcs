@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"sync"
 )
 
 // NBT 标签类型；与 Minecraft NbtIo 一致。
@@ -32,12 +33,17 @@ const (
 	maxNBTDepth    = 512
 	maxNBTElements = 1 << 20
 	maxNBTPayload  = 64 << 20
+	maxPooledNBT   = 1 << 20
 )
+
+var nbtEncodeBufferPool = sync.Pool{New: func() any {
+	return bytes.NewBuffer(make([]byte, 0, 8192))
+}}
 
 type compound map[string]any
 
 func decodeNBT(raw []byte) (compound, error) {
-	decoder := &nbtDecoder{data: raw}
+	decoder := nbtDecoder{data: raw}
 	if err := decoder.countNode(); err != nil {
 		return nil, err
 	}
@@ -131,11 +137,91 @@ func (d *nbtDecoder) string() (string, error) {
 	return string(value), nil
 }
 
+func internNBTKey(value []byte) string {
+	switch string(value) {
+	case "Name":
+		return "Name"
+	case "Properties":
+		return "Properties"
+	case "Y":
+		return "Y"
+	case "palette":
+		return "palette"
+	case "data":
+		return "data"
+	case "block_states":
+		return "block_states"
+	case "biomes":
+		return "biomes"
+	case "sections":
+		return "sections"
+	case "DataVersion":
+		return "DataVersion"
+	case "xPos":
+		return "xPos"
+	case "yPos":
+		return "yPos"
+	case "zPos":
+		return "zPos"
+	case "Status":
+		return "Status"
+	case "LastUpdate":
+		return "LastUpdate"
+	case "InhabitedTime":
+		return "InhabitedTime"
+	case "block_entities":
+		return "block_entities"
+	case "entities":
+		return "entities"
+	case "Heightmaps":
+		return "Heightmaps"
+	case "MOTION_BLOCKING":
+		return "MOTION_BLOCKING"
+	case "WORLD_SURFACE":
+		return "WORLD_SURFACE"
+	case "isLightOn":
+		return "isLightOn"
+	case "structures":
+		return "structures"
+	case "starts":
+		return "starts"
+	case "id":
+		return "id"
+	case "x":
+		return "x"
+	case "y":
+		return "y"
+	case "z":
+		return "z"
+	case "Items":
+		return "Items"
+	case "Slot":
+		return "Slot"
+	case "count":
+		return "count"
+	case "Count":
+		return "Count"
+	}
+	return string(value)
+}
+
+func (d *nbtDecoder) keyString() (string, error) {
+	length, err := d.read(2)
+	if err != nil {
+		return "", err
+	}
+	value, err := d.read(int(binary.BigEndian.Uint16(length)))
+	if err != nil {
+		return "", err
+	}
+	return internNBTKey(value), nil
+}
+
 func (d *nbtDecoder) compound(depth int) (compound, error) {
 	if depth > maxNBTDepth {
 		return nil, fmt.Errorf("NBT 嵌套过深")
 	}
-	result := compound{}
+	result := make(compound, 8)
 	for {
 		tag, err := d.byte()
 		if err != nil {
@@ -144,7 +230,7 @@ func (d *nbtDecoder) compound(depth int) (compound, error) {
 		if tag == tagEnd {
 			return result, nil
 		}
-		name, err := d.string()
+		name, err := d.keyString()
 		if err != nil {
 			return nil, err
 		}
@@ -235,12 +321,15 @@ func (d *nbtDecoder) value(tag byte, depth int) (any, error) {
 		if length < 0 || int(length) > d.remaining()/4 {
 			return nil, fmt.Errorf("int array 长度非法：%d", length)
 		}
-		values := make([]int32, length)
-		for i := range values {
-			values[i], err = d.int32()
-			if err != nil {
-				return nil, err
-			}
+		n := int(length)
+		raw, err := d.read(n * 4)
+		if err != nil {
+			return nil, err
+		}
+		values := make([]int32, n)
+		for i := 0; i < n; i++ {
+			off := i * 4
+			values[i] = int32(binary.BigEndian.Uint32(raw[off : off+4]))
 		}
 		return values, nil
 	case tagLongArray:
@@ -251,12 +340,15 @@ func (d *nbtDecoder) value(tag byte, depth int) (any, error) {
 		if length < 0 || int(length) > d.remaining()/8 {
 			return nil, fmt.Errorf("long array 长度非法：%d", length)
 		}
-		values := make([]int64, length)
-		for i := range values {
-			values[i], err = d.int64()
-			if err != nil {
-				return nil, err
-			}
+		n := int(length)
+		raw, err := d.read(n * 8)
+		if err != nil {
+			return nil, err
+		}
+		values := make([]int64, n)
+		for i := 0; i < n; i++ {
+			off := i * 8
+			values[i] = int64(binary.BigEndian.Uint64(raw[off : off+8]))
 		}
 		return values, nil
 	default:
@@ -266,15 +358,22 @@ func (d *nbtDecoder) value(tag byte, depth int) (any, error) {
 
 // encodeNBT 写出未压缩的根 compound（空名称）。
 func encodeNBT(root compound) ([]byte, error) {
-	var buffer bytes.Buffer
+	buffer := nbtEncodeBufferPool.Get().(*bytes.Buffer)
+	buffer.Reset()
 	buffer.WriteByte(tagCompound)
-	if err := writeNBTString(&buffer, ""); err != nil {
-		return nil, err
+	var err error
+	if err = writeNBTString(buffer, ""); err == nil {
+		err = writeCompound(buffer, root, 0)
 	}
-	if err := writeCompound(&buffer, root, 0); err != nil {
-		return nil, err
+	var out []byte
+	if err == nil {
+		out = make([]byte, buffer.Len())
+		copy(out, buffer.Bytes())
 	}
-	return buffer.Bytes(), nil
+	if buffer.Cap() <= maxPooledNBT {
+		nbtEncodeBufferPool.Put(buffer)
+	}
+	return out, err
 }
 
 func writeCompound(buffer *bytes.Buffer, value compound, depth int) error {
@@ -369,21 +468,36 @@ func writeNBTValue(buffer *bytes.Buffer, value any, depth int) error {
 	case compound:
 		return writeCompound(buffer, field, depth)
 	case []int32:
-		var raw [4]byte
-		binary.BigEndian.PutUint32(raw[:], uint32(len(field)))
-		buffer.Write(raw[:])
-		for _, item := range field {
-			binary.BigEndian.PutUint32(raw[:], uint32(item))
-			buffer.Write(raw[:])
+		buffer.Grow(4 + len(field)*4)
+		var scratch [1024]byte
+		binary.BigEndian.PutUint32(scratch[:4], uint32(len(field)))
+		buffer.Write(scratch[:4])
+		for i := 0; i < len(field); {
+			n := len(field) - i
+			if n > 256 {
+				n = 256
+			}
+			for j := 0; j < n; j++ {
+				binary.BigEndian.PutUint32(scratch[j*4:j*4+4], uint32(field[i+j]))
+			}
+			buffer.Write(scratch[:n*4])
+			i += n
 		}
 	case []int64:
-		var count [4]byte
-		binary.BigEndian.PutUint32(count[:], uint32(len(field)))
-		buffer.Write(count[:])
-		var raw [8]byte
-		for _, item := range field {
-			binary.BigEndian.PutUint64(raw[:], uint64(item))
-			buffer.Write(raw[:])
+		buffer.Grow(4 + len(field)*8)
+		var scratch [1024]byte
+		binary.BigEndian.PutUint32(scratch[:4], uint32(len(field)))
+		buffer.Write(scratch[:4])
+		for i := 0; i < len(field); {
+			n := len(field) - i
+			if n > 128 {
+				n = 128
+			}
+			for j := 0; j < n; j++ {
+				binary.BigEndian.PutUint64(scratch[j*8:j*8+8], uint64(field[i+j]))
+			}
+			buffer.Write(scratch[:n*8])
+			i += n
 		}
 	default:
 		return fmt.Errorf("无法编码 NBT 类型 %T", value)

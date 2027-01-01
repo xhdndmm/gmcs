@@ -39,6 +39,10 @@ func skeletonStrafeStep(m *mob, px, pz, speed float64) (dx, dz float64) {
 		return 0, 0
 	}
 	vx, vz := px-m.X, pz-m.Z
+	ax, az := math.Abs(vx), math.Abs(vz)
+	if ax > skeletonMaxRange || az > skeletonMaxRange || ax+az < skeletonMinRange {
+		return 0, 0
+	}
 	distance := math.Hypot(vx, vz)
 	if distance < skeletonMinRange || distance > skeletonMaxRange || distance < 1e-6 {
 		return 0, 0

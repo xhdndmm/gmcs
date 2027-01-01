@@ -5,6 +5,8 @@
 package server
 
 import (
+	"sync"
+
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
@@ -15,20 +17,35 @@ import (
 //   - 不模拟 leaves/stage 的随机外观变化与 16 格原版上限（取常见的 12 格）。
 const bambooBlockName = "minecraft:bamboo"
 
-// bambooAge 返回竹子 age（0/1）。状态区间 12 个，按 age×6 分组。
-func bambooAge(state uint16) (int, bool) {
+type bambooStateRange struct {
+	base  uint16
+	start uint16
+	end   uint16
+	valid bool
+}
+
+var cachedBambooStateRange = sync.OnceValue(func() bambooStateRange {
 	base, ok := registry.BlockStateIDs[bambooBlockName]
 	if !ok {
-		return 0, false
+		return bambooStateRange{}
 	}
 	r, ok := registry.BlockStateRangeOf(base)
 	if !ok || r.Name != bambooBlockName || r.End-r.Start != 11 || base != r.Start {
+		return bambooStateRange{}
+	}
+	return bambooStateRange{base: base, start: r.Start, end: r.End, valid: true}
+})
+
+// bambooAge 返回竹子 age（0/1）。状态区间 12 个，按 age×6 分组。
+func bambooAge(state uint16) (int, bool) {
+	if state == world.AirBlock {
 		return 0, false
 	}
-	if state < r.Start || state > r.End {
+	r := cachedBambooStateRange()
+	if !r.valid || state < r.start || state > r.end {
 		return 0, false
 	}
-	return int(state-r.Start) / 6, true
+	return int(state-r.start) / 6, true
 }
 
 // bambooStateWithAge 返回保留 leaves/stage、只改 age 的状态。
@@ -40,46 +57,65 @@ func bambooStateWithAge(state uint16, age int) (uint16, bool) {
 	return state + uint16((age-current)*6), true
 }
 
-// bambooColumnHeight 返回竹子列总高度。
-func bambooColumnHeight(w *world.World, x, y, z int) int {
+func r1306BambooColumnHeightAtMost(w *world.World, x, y, z int, r bambooStateRange, limit int) int {
 	height := 0
 	for yy := y; yy >= world.WorldMinY; yy-- {
-		if name, ok := registry.BlockNameByState(w.BlockAtNoLoad(x, yy, z)); !ok || name != bambooBlockName {
+		st := w.BlockAtNoLoad(x, yy, z)
+		if st < r.start || st > r.end {
 			break
 		}
 		height++
+		if height >= limit {
+			return height
+		}
 	}
 	for yy := y + 1; yy < world.WorldMinY+world.WorldHeight; yy++ {
-		if name, ok := registry.BlockNameByState(w.BlockAtNoLoad(x, yy, z)); !ok || name != bambooBlockName {
+		st := w.BlockAtNoLoad(x, yy, z)
+		if st < r.start || st > r.end {
 			break
 		}
 		height++
+		if height >= limit {
+			return height
+		}
 	}
 	return height
 }
 
+// bambooColumnHeight 返回竹子列总高度。
+func bambooColumnHeight(w *world.World, x, y, z int) int {
+	r := cachedBambooStateRange()
+	if !r.valid {
+		return 0
+	}
+	return r1306BambooColumnHeightAtMost(w, x, y, z, r, world.WorldHeight)
+}
+
 // bambooRandomTick 推进一次竹子随机刻。
 func (s *Server) bambooRandomTick(w *world.World, dim world.Dimension, x, y, z int, state uint16) bool {
-	age, ok := bambooAge(state)
-	if !ok {
+	if state == world.AirBlock {
 		return false
 	}
+	r := cachedBambooStateRange()
+	if !r.valid || state < r.start || state > r.end {
+		return false
+	}
+	age := int(state-r.start) / 6
 	if age == 0 {
-		next, ok := bambooStateWithAge(state, 1)
-		if !ok || !w.SetBlockLoaded(x, y, z, next) {
+		next := state + 6
+		if !w.SetBlockLoaded(x, y, z, next) {
 			return false
 		}
 		s.broadcastBlockUpdate(dim, x, y, z, int32(next))
 		return true
 	}
-	if bambooColumnHeight(w, x, y, z) >= 12 {
+	if r1306BambooColumnHeightAtMost(w, x, y, z, r, 12) >= 12 {
 		return false
 	}
-	base, ok := registry.BlockStateIDs[bambooBlockName]
-	if !ok || w.BlockAtNoLoad(x, y+1, z) != world.AirBlock || !w.SetBlockLoaded(x, y+1, z, base) {
+	if w.BlockAtNoLoad(x, y+1, z) != world.AirBlock || !w.SetBlockLoaded(x, y+1, z, r.base) {
 		return false
 	}
-	s.broadcastBlockUpdate(dim, x, y+1, z, int32(base))
+	s.broadcastBlockUpdate(dim, x, y+1, z, int32(r.base))
 	s.registerCrop(dim, x, y+1, z)
 	return true
 }

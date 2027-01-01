@@ -35,19 +35,20 @@ const (
 
 // openableSoundGroupOf 按方块名返回音效集合（原版 BlockSetType 分组）。
 func openableSoundGroupOf(name string) int {
-	switch {
-	case name == "minecraft:iron_door" || name == "minecraft:iron_trapdoor":
+	switch name {
+	case "minecraft:iron_door", "minecraft:iron_trapdoor":
 		return openableSoundIron
-	case strings.Contains(name, "copper_door") || strings.Contains(name, "copper_trapdoor"):
+	case "minecraft:bamboo_door", "minecraft:bamboo_trapdoor":
+		return openableSoundBamboo
+	case "minecraft:cherry_door", "minecraft:cherry_trapdoor":
+		return openableSoundCherry
+	case "minecraft:crimson_door", "minecraft:crimson_trapdoor",
+		"minecraft:warped_door", "minecraft:warped_trapdoor":
+		return openableSoundNether
+	}
+	if len(name) >= 21 && (strings.Contains(name, "copper_door") || strings.Contains(name, "copper_trapdoor")) {
 		// 铜门/铜活板门的所有氧化与打蜡变体共用同一套音效。
 		return openableSoundCopper
-	case name == "minecraft:bamboo_door" || name == "minecraft:bamboo_trapdoor":
-		return openableSoundBamboo
-	case name == "minecraft:cherry_door" || name == "minecraft:cherry_trapdoor":
-		return openableSoundCherry
-	case name == "minecraft:crimson_door" || name == "minecraft:crimson_trapdoor" ||
-		name == "minecraft:warped_door" || name == "minecraft:warped_trapdoor":
-		return openableSoundNether
 	}
 	return openableSoundWooden
 }

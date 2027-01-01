@@ -31,16 +31,22 @@ func unstickPlayerPosition(w *world.World, x, y, z float64) (float64, float64, f
 	// 再在原位置附近逐圈搜索可站立且有支撑面的列。
 	for radius := 0; radius <= 4; radius++ {
 		for dx := -radius; dx <= radius; dx++ {
-			for dz := -radius; dz <= radius; dz++ {
-				if radius > 0 && dx != -radius && dx != radius && dz != -radius && dz != radius {
-					continue
-				}
+			step := 1
+			if radius > 0 && dx != -radius && dx != radius {
+				step = 2 * radius
+			}
+			for dz := -radius; dz <= radius; dz += step {
 				nx, nz := x+float64(dx), z+float64(dz)
 				top, _, supported := w.SurfaceBelow(playerBox(nx, y+2, nz), 6)
 				if !supported {
 					continue
 				}
 				ny := math.Ceil(top)
+				if radius == 0 {
+					if dy := ny - y; dy >= 1 && dy <= 4 && math.Floor(dy) == dy {
+						continue
+					}
+				}
 				if positionClear(w, nx, ny, nz) {
 					return nx, ny, nz, true
 				}

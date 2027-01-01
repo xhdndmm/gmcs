@@ -6,6 +6,7 @@ package server
 
 import (
 	"math"
+	"sync"
 
 	"gmcs/internal/registry"
 )
@@ -124,12 +125,16 @@ func wardenSonicBoomInRange(horizontalDistance, verticalDistance float64) bool {
 		math.Abs(verticalDistance) <= wardenSonicBoomRangeY
 }
 
+var sonicBoomDamageTypeEntry = sync.OnceValues(func() (int32, bool) {
+	return registry.SyncEntryID("minecraft:damage_type", "minecraft:sonic_boom")
+})
+
 // wardenSonicBoomDamageTypeID 返回 minecraft:sonic_boom 的同步注册表 ID：
 // 该伤害类型带 bypasses_armor / bypasses_enchantments / bypasses_shield
 // 标签，因此护甲、保护附魔与盾牌都无法减免声波伤害（原版行为）。
 // 同步注册表缺项时返回 fallback，保证伤害仍然结算，只是失去穿甲特性。
 func wardenSonicBoomDamageTypeID(fallback int32) int32 {
-	if id, ok := registry.SyncEntryID("minecraft:damage_type", "minecraft:sonic_boom"); ok {
+	if id, ok := sonicBoomDamageTypeEntry(); ok {
 		return id
 	}
 	return fallback

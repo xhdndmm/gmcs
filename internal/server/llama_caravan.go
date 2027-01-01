@@ -45,14 +45,29 @@ func (s *Server) tickTraderLlamaFollow(w *world.World, m *mob, moves *[]pendingM
 		if m.LeashHolder != ([16]byte{}) || m.Passenger != nil {
 			return
 		}
-		best := llamaCaravanRange
-		for _, other := range s.mobs {
+		bestSq := llamaCaravanRange * llamaCaravanRange
+		checkTrader := func(other *mob) {
 			if other == nil || other.Dead || other.Dim != m.Dim || other.Kind != mobWanderingTrader {
-				continue
+				return
 			}
-			dist := math.Hypot(other.X-m.X, other.Z-m.Z)
-			if dist <= best {
-				best, trader = dist, other
+			dx, dz := other.X-m.X, other.Z-m.Z
+			if dx*dx > bestSq || dz*dz > bestSq {
+				return
+			}
+			distSq := dx*dx + dz*dz
+			if distSq <= bestSq {
+				bestSq, trader = distSq, other
+			}
+		}
+		if idx := s.ensureMobQueryIndexLocked(); idx != nil {
+			for _, other := range idx.kindBuckets[mobWanderingTrader] {
+				if s.mobQueryStillPresentLocked(other) {
+					checkTrader(other)
+				}
+			}
+		} else {
+			for _, other := range s.mobs {
+				checkTrader(other)
 			}
 		}
 		if trader == nil {
@@ -68,10 +83,11 @@ func (s *Server) tickTraderLlamaFollow(w *world.World, m *mob, moves *[]pendingM
 		}
 	}
 	dx, dz := trader.X-m.X, trader.Z-m.Z
-	length := math.Hypot(dx, dz)
-	if length <= llamaCaravanLeashDistance || length < 1e-9 {
+	r1305LenSq := dx*dx + dz*dz
+	if r1305LenSq <= llamaCaravanLeashDistance*llamaCaravanLeashDistance || r1305LenSq < 1e-18 {
 		return
 	}
+	length := math.Sqrt(r1305LenSq)
 	step := math.Min(0.35, length-llamaCaravanLeashDistance)
 	if step <= 0 {
 		return

@@ -436,6 +436,7 @@ type Server struct {
 	lightResendMu    sync.Mutex
 	lightResendQueue []lightResendEntry
 	lightResendSet   map[lightResendEntry]struct{}
+	lightResendCount atomic.Int32
 	// tickScratch 是 tick 热路径复用的临时切片（由单线程 tick 驱动填充，
 	// 见 tickScratch 的说明）。
 	tickScratch tickScratch
@@ -597,7 +598,7 @@ func (s *Server) worldForLocked(dim world.Dimension) *world.World {
 		return nil // 未配置世界目录（仅命令/权限测试的轻量服务器）
 	}
 	if s.worlds == nil {
-		s.worlds = make(map[world.Dimension]*world.World)
+		s.worlds = make(map[world.Dimension]*world.World, 3)
 	}
 	dir := s.config.WorldDir
 	if sub := world.DimensionDir(dim); sub != "" {
@@ -637,7 +638,7 @@ func (s *Server) spawnPositionFor(dim world.Dimension) (x, y, z float64) {
 		return point.x, point.y, point.z
 	}
 	if s.spawns == nil {
-		s.spawns = make(map[world.Dimension]spawnPoint)
+		s.spawns = make(map[world.Dimension]spawnPoint, 3)
 	}
 	gameWorld := s.worldForLocked(dim)
 	s.worldMu.Unlock()
@@ -698,12 +699,23 @@ func (s *Server) autosaveLoop(ctx context.Context, interval time.Duration) {
 			if s.savesOff.Load() {
 				continue
 			}
-			s.worldMu.Lock()
-			worlds := make([]*world.World, 0, len(s.worlds))
-			for _, gameWorld := range s.worlds {
-				worlds = append(worlds, gameWorld)
+			var worldsBuf [tickDimensionBucketCount]*world.World
+			worlds := worldsBuf[:0]
+			if cache := s.worldsCache.Load(); cache != nil {
+				for _, gameWorld := range cache {
+					if gameWorld != nil {
+						worlds = append(worlds, gameWorld)
+					}
+				}
+			} else {
+				s.worldMu.RLock()
+				for _, gameWorld := range s.worlds {
+					if gameWorld != nil {
+						worlds = append(worlds, gameWorld)
+					}
+				}
+				s.worldMu.RUnlock()
 			}
-			s.worldMu.Unlock()
 			// 区块保存异步入队 + 写合并：不阻塞自动保存循环继续写
 			// level.dat/地图/命令状态，多次周期保存/短期修改由 World 的
 			// async worker 合并为同区域一次写盘；/save-all 与 Close 仍走
@@ -821,7 +833,7 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 		containers:             make(map[containerKey]*containerState),
 		permissionIndex:        buildPermissionIndex(cfg),
 		worlds:                 map[world.Dimension]*world.World{world.DimensionOverworld: gameWorld},
-		spawns:                 make(map[world.Dimension]spawnPoint),
+		spawns:                 make(map[world.Dimension]spawnPoint, 3),
 		weatherEnabled:         true,
 	}
 	if cfg.ConnectionRateLimit.Enabled {
@@ -968,7 +980,9 @@ func (s *Server) auditLog(event string, attrs ...any) {
 
 // uuidString 返回 UUID 的十六进制字符串形式（审计日志与持久化用）。
 func uuidString(uuid [16]byte) string {
-	return hex.EncodeToString(uuid[:])
+	var buf [32]byte
+	hex.Encode(buf[:], uuid[:])
+	return string(buf[:])
 }
 
 // spawnInfo 构造带出生点信息的世界状态（Login 与 Respawn 共用）。

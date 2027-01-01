@@ -5,13 +5,14 @@
 package server
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -306,18 +307,20 @@ func (s *Server) mirrorVanillaLevelDat(state levelState) error {
 	data["thunderTime"] = state.ThunderTicks
 	data["clearWeatherTime"] = state.ClearTicks
 
-	gameRules := mcnbt.Compound{}
-	for name, raw := range state.GameRules {
-		text := strings.TrimSpace(string(raw))
-		if len(text) >= 2 && text[0] == '"' && text[len(text)-1] == '"' {
-			var decoded string
-			if json.Unmarshal(raw, &decoded) == nil {
-				text = decoded
+	var gameRules mcnbt.Compound
+	if len(state.GameRules) > 0 {
+		gameRules = make(mcnbt.Compound, len(state.GameRules))
+		for name, raw := range state.GameRules {
+			trimmed := bytes.TrimSpace(raw)
+			if len(trimmed) >= 2 && trimmed[0] == '"' && trimmed[len(trimmed)-1] == '"' {
+				var decoded string
+				if json.Unmarshal(trimmed, &decoded) == nil {
+					gameRules[name] = decoded
+					continue
+				}
 			}
+			gameRules[name] = string(trimmed)
 		}
-		gameRules[name] = text
-	}
-	if len(gameRules) > 0 {
 		data["GameRules"] = gameRules
 	}
 
@@ -331,22 +334,21 @@ func (s *Server) mirrorVanillaLevelDat(state levelState) error {
 	if borderTargetHalf > 0 {
 		borderLerpTarget = borderTargetHalf * 2
 	}
-	border := mcnbt.Compound{
-		"CenterX":        borderCenterX,
-		"CenterZ":        borderCenterZ,
-		"Size":           borderHalf * 2,
-		"DamagePerBlock": borderDamageAmount,
-		"SafeZone":       borderDamageBuffer,
-		"WarningBlocks":  borderWarningBlocks,
-		"WarningTime":    borderWarningTime,
-		"SizeLerpTarget": borderLerpTarget,
-		"SizeLerpTime":   int64(borderTicksLeft),
-	}
+	border := make(mcnbt.Compound, 9)
+	border["CenterX"] = borderCenterX
+	border["CenterZ"] = borderCenterZ
+	border["Size"] = borderHalf * 2
+	border["DamagePerBlock"] = borderDamageAmount
+	border["SafeZone"] = borderDamageBuffer
+	border["WarningBlocks"] = borderWarningBlocks
+	border["WarningTime"] = borderWarningTime
+	border["SizeLerpTarget"] = borderLerpTarget
+	border["SizeLerpTime"] = int64(borderTicksLeft)
 	data["WorldBorder"] = border
 	if state.DragonFight != nil {
 		dragonFight, ok := nbtCompound(data["DragonFight"])
 		if !ok {
-			dragonFight = mcnbt.Compound{}
+			dragonFight = make(mcnbt.Compound, 3)
 		}
 		dragonFight["DragonKilled"] = int8(boolToNBTByte(state.DragonFight.DragonKilled))
 		dragonFight["PreviouslyKilled"] = int8(boolToNBTByte(state.DragonFight.PreviouslyKilled))
@@ -381,11 +383,30 @@ func (s *Server) mirrorVanillaLevelDat(state levelState) error {
 	return nil
 }
 
+type vanillaWorldGenDimDefault struct {
+	key       string
+	dimType   string
+	settings  string
+	biomeType string
+	preset    string
+}
+
+var vanillaWorldGenDefaults = [...]vanillaWorldGenDimDefault{
+	{"minecraft:overworld", "minecraft:overworld", "minecraft:overworld", "minecraft:multi_noise", "minecraft:overworld"},
+	{"minecraft:the_nether", "minecraft:the_nether", "minecraft:nether", "minecraft:multi_noise", "minecraft:nether"},
+	{"minecraft:the_end", "minecraft:the_end", "minecraft:end", "minecraft:the_end", ""},
+}
+
 // mergeVanillaWorldGenSettings 生成完整的原版 WorldGenSettings 复合标签：
 // 保留已有 Data 中未识别字段，补齐三个维度及 noise generator 的必填字段。
 func mergeVanillaWorldGenSettings(existing any, seed int64) mcnbt.Compound {
-	out := mcnbt.Compound{}
-	if old, ok := nbtCompound(existing); ok {
+	old, hasOld := nbtCompound(existing)
+	outCap := 4
+	if hasOld {
+		outCap = len(old) + 4
+	}
+	out := make(mcnbt.Compound, outCap)
+	if hasOld {
 		for key, value := range old {
 			out[key] = value
 		}
@@ -398,34 +419,25 @@ func mergeVanillaWorldGenSettings(existing any, seed int64) mcnbt.Compound {
 		out["generate_features"] = int8(1)
 	}
 	existingDims, _ := nbtCompound(out["dimensions"])
-	dims := mcnbt.Compound{}
+	dims := make(mcnbt.Compound, len(existingDims)+len(vanillaWorldGenDefaults))
 	for key, value := range existingDims {
 		dims[key] = value
 	}
-	defaults := []struct {
-		key       string
-		dimType   string
-		settings  string
-		biomeType string
-		preset    string
-	}{
-		{"minecraft:overworld", "minecraft:overworld", "minecraft:overworld", "minecraft:multi_noise", "minecraft:overworld"},
-		{"minecraft:the_nether", "minecraft:the_nether", "minecraft:nether", "minecraft:multi_noise", "minecraft:nether"},
-		{"minecraft:the_end", "minecraft:the_end", "minecraft:end", "minecraft:the_end", ""},
-	}
-	for _, def := range defaults {
-		dim := mcnbt.Compound{}
-		if old, ok := nbtCompound(dims[def.key]); ok {
-			for key, value := range old {
+	for _, def := range vanillaWorldGenDefaults {
+		oldDim, hasOldDim := nbtCompound(dims[def.key])
+		dim := make(mcnbt.Compound, max(2, len(oldDim)+2))
+		if hasOldDim {
+			for key, value := range oldDim {
 				dim[key] = value
 			}
 		}
 		if _, ok := dim["type"]; !ok {
 			dim["type"] = def.dimType
 		}
-		gen := mcnbt.Compound{}
-		if old, ok := nbtCompound(dim["generator"]); ok {
-			for key, value := range old {
+		oldGen, hasOldGen := nbtCompound(dim["generator"])
+		gen := make(mcnbt.Compound, max(4, len(oldGen)+4))
+		if hasOldGen {
+			for key, value := range oldGen {
 				gen[key] = value
 			}
 		}
@@ -438,9 +450,10 @@ func mergeVanillaWorldGenSettings(existing any, seed int64) mcnbt.Compound {
 		if _, ok := gen["seed"]; !ok {
 			gen["seed"] = seed
 		}
-		bio := mcnbt.Compound{}
-		if old, ok := nbtCompound(gen["biome_source"]); ok {
-			for key, value := range old {
+		oldBio, hasOldBio := nbtCompound(gen["biome_source"])
+		bio := make(mcnbt.Compound, max(2, len(oldBio)+2))
+		if hasOldBio {
+			for key, value := range oldBio {
 				bio[key] = value
 			}
 		}
@@ -487,23 +500,47 @@ func readVanillaWorldSeed(worldDir string) (int64, bool, error) {
 
 // scoreboard.dat 兼容层 ----------------------------------------------------
 
+type scoreboardTextComponent struct {
+	Text string `json:"text"`
+}
+
 // scoreboardDisplayJSON 把 gmcs 的显示名转成原版组件 JSON 字符串。
 func scoreboardDisplayJSON(text string) string {
 	trimmed := strings.TrimSpace(text)
-	if strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
+	if len(trimmed) > 0 && (trimmed[0] == '{' || trimmed[0] == '[') {
 		if json.Valid([]byte(trimmed)) {
 			return trimmed
 		}
 	}
-	raw, _ := json.Marshal(map[string]string{"text": text})
+	raw, _ := json.Marshal(scoreboardTextComponent{Text: text})
 	return string(raw)
 }
 
 // scoreboardDisplayFromJSON 尝试把单 text 文本组件降回纯文本；带样式或
 // 多段组件保留 JSON 字符串，供网络编码继续按 JSON 解析。
 func scoreboardDisplayFromJSON(text string) string {
+	trimmed := strings.TrimSpace(text)
+	if len(trimmed) == 0 || trimmed[0] != '{' || !strings.Contains(trimmed, `"text"`) {
+		return text
+	}
+	// Fast path for the common {"text":"..."} form without allocating a map.
+	if trimmed[len(trimmed)-1] == '}' {
+		inner := strings.TrimSpace(trimmed[1 : len(trimmed)-1])
+		if strings.HasPrefix(inner, `"text"`) {
+			afterKey := strings.TrimSpace(inner[len(`"text"`):])
+			if strings.HasPrefix(afterKey, ":") {
+				valRaw := strings.TrimSpace(afterKey[1:])
+				if len(valRaw) >= 2 && valRaw[0] == '"' && valRaw[len(valRaw)-1] == '"' {
+					var plain string
+					if err := json.Unmarshal([]byte(valRaw), &plain); err == nil {
+						return plain
+					}
+				}
+			}
+		}
+	}
 	var object map[string]any
-	if err := json.Unmarshal([]byte(text), &object); err != nil {
+	if err := json.Unmarshal([]byte(trimmed), &object); err != nil {
 		return text
 	}
 	if len(object) == 1 {
@@ -544,15 +581,15 @@ func teamCollisionName(value byte) string {
 // buildVanillaScoreboardData 从当前内存状态构造 scoreboard.dat 的 Data。
 func (s *Server) buildVanillaScoreboardData() mcnbt.Compound {
 	data := mcnbt.Compound{"DataVersion": vanillaDataVersion}
-	objectives := make([]any, 0)
-	playersList := make([]any, 0)
-	totalScores := 0
 	s.scoreboardMu.Lock()
+	objectives := make([]any, 0, len(s.objectives))
+	playersList := make([]any, 0, len(s.scores))
+	totalScores := 0
 	names := make([]string, 0, len(s.objectives))
 	for name := range s.objectives {
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	for _, name := range names {
 		objective := s.objectives[name]
 		if objective == nil {
@@ -573,14 +610,14 @@ func (s *Server) buildVanillaScoreboardData() mcnbt.Compound {
 	for objective := range s.scores {
 		scoreOwners = append(scoreOwners, objective)
 	}
-	sort.Strings(scoreOwners)
+	slices.Sort(scoreOwners)
 	for _, objective := range scoreOwners {
 		entries := s.scores[objective]
 		owners := make([]string, 0, len(entries))
 		for owner := range entries {
 			owners = append(owners, owner)
 		}
-		sort.Strings(owners)
+		slices.Sort(owners)
 		for _, owner := range owners {
 			playersList = append(playersList, mcnbt.Compound{
 				"Name":      owner,
@@ -595,7 +632,7 @@ func (s *Server) buildVanillaScoreboardData() mcnbt.Compound {
 	for name := range s.teams {
 		teamNames = append(teamNames, name)
 	}
-	sort.Strings(teamNames)
+	slices.Sort(teamNames)
 	for _, name := range teamNames {
 		team := s.teams[name]
 		if team == nil {
@@ -605,7 +642,7 @@ func (s *Server) buildVanillaScoreboardData() mcnbt.Compound {
 		for member := range team.members {
 			players = append(players, member)
 		}
-		sort.Strings(players)
+		slices.Sort(players)
 		teams = append(teams, mcnbt.Compound{
 			"Name":                   team.name,
 			"DisplayName":            scoreboardDisplayJSON(team.display),
@@ -620,7 +657,8 @@ func (s *Server) buildVanillaScoreboardData() mcnbt.Compound {
 			"Players":                players,
 		})
 	}
-	displaySlots := mcnbt.Compound{}
+	displaySlots := make(mcnbt.Compound, len(s.scoreboardDisplay))
+	var slotBuf [16]byte
 	for slot, objective := range s.scoreboardDisplay {
 		if objective == "" {
 			continue
@@ -629,7 +667,9 @@ func (s *Server) buildVanillaScoreboardData() mcnbt.Compound {
 		if !ok {
 			continue
 		}
-		displaySlots["slot_"+strconv.Itoa(int(id))] = objective
+		k := append(slotBuf[:0], "slot_"...)
+		k = strconv.AppendInt(k, int64(id), 10)
+		displaySlots[string(k)] = objective
 	}
 	s.scoreboardMu.Unlock()
 	if len(objectives) > 0 {
@@ -727,7 +767,7 @@ func (s *Server) loadVanillaScoreboardDat() error {
 			renderType := int32(0)
 			switch value := compound["RenderType"].(type) {
 			case string:
-				if strings.EqualFold(value, "hearts") {
+				if r1102EqualFoldASCII(value, "hearts") {
 					renderType = 1
 				}
 			case int32:
@@ -918,7 +958,7 @@ func (s *Server) buildVanillaCustomBossEvents() mcnbt.Compound {
 	for id := range s.customBossBars {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	events := make(mcnbt.Compound, len(ids))
 	for _, id := range ids {
 		bar := s.customBossBars[id]
@@ -941,8 +981,8 @@ func (s *Server) buildVanillaCustomBossEvents() mcnbt.Compound {
 			for u := range bar.players {
 				uuids = append(uuids, u)
 			}
-			sort.Slice(uuids, func(i, j int) bool {
-				return vanillaPlayerDatUUIDString(uuids[i]) < vanillaPlayerDatUUIDString(uuids[j])
+			slices.SortFunc(uuids, func(a, b [16]byte) int {
+				return bytes.Compare(a[:], b[:])
 			})
 			players := make([]any, 0, len(uuids))
 			for _, u := range uuids {
@@ -965,7 +1005,7 @@ func (s *Server) applyVanillaCustomBossEvents(data mcnbt.Compound) {
 	for id := range events {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 
 	s.customBossMu.Lock()
 	defer s.customBossMu.Unlock()
@@ -1019,8 +1059,8 @@ func (s *Server) applyVanillaCustomBossEvents(data mcnbt.Compound) {
 					}
 				case []any:
 					if ints, ok := nbtIntSlice(v); ok && len(ints) == 4 {
-						arr := []int32{int32(ints[0]), int32(ints[1]), int32(ints[2]), int32(ints[3])}
-						if u, ok := int32ArrayToUUID(arr); ok {
+						arr := [4]int32{int32(ints[0]), int32(ints[1]), int32(ints[2]), int32(ints[3])}
+						if u, ok := int32ArrayToUUID(arr[:]); ok {
 							players[u] = vanillaPlayerDatUUIDString(u)
 						}
 					}
@@ -1064,4 +1104,72 @@ func (s *Server) loadVanillaCustomBossEventsFromLevelDat() error {
 	}
 	s.applyVanillaCustomBossEvents(data)
 	return nil
+}
+
+// r1102EqualFoldASCII compares s against a known lowercase ASCII literal
+// case-insensitively without allocating or invoking Unicode case tables.
+func r1102EqualFoldASCII(s, lower string) bool {
+	if len(s) != len(lower) {
+		return false
+	}
+	for i := 0; i < len(lower); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != lower[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// r1102HasSuffixFoldASCII reports whether s ends with a known lowercase ASCII
+// suffix, comparing case-insensitively without allocating.
+func r1102HasSuffixFoldASCII(s, lowerSuffix string) bool {
+	if len(s) < len(lowerSuffix) {
+		return false
+	}
+	return r1102EqualFoldASCII(s[len(s)-len(lowerSuffix):], lowerSuffix)
+}
+
+// r1102ToLowerASCII returns s unchanged if already lowercase ASCII, lowercases
+// pure-ASCII strings with a single allocation, and falls back to strings.ToLower
+// only if a non-ASCII byte is present.
+func r1102ToLowerASCII(s string) string {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 0x80 {
+			return strings.ToLower(s)
+		}
+		if c >= 'A' && c <= 'Z' {
+			b := []byte(s)
+			b[i] = c + ('a' - 'A')
+			for j := i + 1; j < len(b); j++ {
+				cj := b[j]
+				if cj >= 0x80 {
+					return strings.ToLower(s)
+				}
+				if cj >= 'A' && cj <= 'Z' {
+					b[j] = cj + ('a' - 'A')
+				}
+			}
+			return string(b)
+		}
+	}
+	return s
+}
+
+// r1102AppendHex6Upper appends v (masked to 24-bit RGB) as 6 uppercase hex digits.
+func r1102AppendHex6Upper(dst []byte, v int32) []byte {
+	const hexDigits = "0123456789ABCDEF"
+	u := uint32(v)
+	return append(dst,
+		hexDigits[(u>>20)&0xF],
+		hexDigits[(u>>16)&0xF],
+		hexDigits[(u>>12)&0xF],
+		hexDigits[(u>>8)&0xF],
+		hexDigits[(u>>4)&0xF],
+		hexDigits[u&0xF],
+	)
 }

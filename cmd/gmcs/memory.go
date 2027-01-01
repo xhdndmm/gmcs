@@ -84,7 +84,24 @@ func chooseMemoryMode(freeBytes uint64, detected bool) (mode string, limitMiB in
 //
 // 返回值 limitMiB=0 表示用户显式关闭上限（当前配置校验不允许负数）。
 func resolveMemoryMode(cfg config.Config, freeBytes uint64, detected bool) (mode string, limitMiB int) {
-	mode = strings.ToLower(strings.TrimSpace(cfg.MemoryMode))
+	switch cfg.MemoryMode {
+	case "", memoryModeAuto, memoryModeLow, memoryModeMid, memoryModeHigh:
+		mode = cfg.MemoryMode
+	default:
+		trimmed := strings.TrimSpace(cfg.MemoryMode)
+		switch {
+		case trimmed == "" || strings.EqualFold(trimmed, memoryModeAuto):
+			mode = memoryModeAuto
+		case strings.EqualFold(trimmed, memoryModeLow):
+			mode = memoryModeLow
+		case strings.EqualFold(trimmed, memoryModeMid):
+			mode = memoryModeMid
+		case strings.EqualFold(trimmed, memoryModeHigh):
+			mode = memoryModeHigh
+		default:
+			mode = strings.ToLower(trimmed)
+		}
+	}
 	if mode == "" || mode == memoryModeAuto {
 		// 显式的小堆上限意味着用户主动选择紧凑内存策略；即使机器空闲很
 		// 多，也不应自动启用高并发生成，避免在 400 MiB 级上限下同时放大

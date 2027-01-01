@@ -5,6 +5,8 @@
 package server
 
 import (
+	"bytes"
+	"cmp"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -12,7 +14,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 )
@@ -58,8 +60,10 @@ type vanillaAdvancementProgress struct {
 
 // vanillaPlayerFilePath 返回某个玩家原版 JSON 的路径。
 func vanillaPlayerFilePath(worldDir, subdir string, uuid [16]byte) string {
-	name := hex.EncodeToString(uuid[:]) + ".json"
-	return filepath.Join(worldDir, subdir, name)
+	var name [37]byte
+	hex.Encode(name[:32], uuid[:])
+	copy(name[32:], ".json")
+	return filepath.Join(worldDir, subdir, string(name[:]))
 }
 
 // vanillaNamespaced 给缺少命名空间的注册名补上 minecraft:。
@@ -88,9 +92,13 @@ func readVanillaPlayerStats(worldDir string, uuid [16]byte) ([]storedStat, error
 	if err := json.Unmarshal(content, &file); err != nil {
 		return nil, fmt.Errorf("解析 %s：%w", path, err)
 	}
-	out := make([]storedStat, 0)
+	total := 0
+	for _, entries := range file.Stats {
+		total += len(entries)
+	}
+	out := make([]storedStat, 0, total)
 	for rawCategory, entries := range file.Stats {
-		categoryName := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(rawCategory)), "minecraft:")
+		categoryName := strings.TrimPrefix(r1102ToLowerASCII(strings.TrimSpace(rawCategory)), "minecraft:")
 		category, ok := statCategoryID(categoryName)
 		if !ok {
 			continue
@@ -99,7 +107,7 @@ func readVanillaPlayerStats(worldDir string, uuid [16]byte) ([]storedStat, error
 			if value <= 0 {
 				continue
 			}
-			name := vanillaNamespaced(strings.ToLower(strings.TrimSpace(rawName)))
+			name := vanillaNamespaced(r1102ToLowerASCII(strings.TrimSpace(rawName)))
 			if _, ok := statRegistryID(category, name); !ok {
 				continue
 			}
@@ -119,17 +127,17 @@ func readVanillaPlayerStats(worldDir string, uuid [16]byte) ([]storedStat, error
 func writeVanillaPlayerStats(worldDir string, uuid [16]byte, records []storedStat) error {
 	file := vanillaStatsFile{
 		DataVersion: vanillaDataVersion,
-		Stats:       make(map[string]map[string]int32),
+		Stats:       make(map[string]map[string]int32, min(len(records), 8)),
 	}
 	for _, record := range records {
 		if record.Value <= 0 {
 			continue
 		}
-		categoryName := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(record.Category)), "minecraft:")
+		categoryName := strings.TrimPrefix(r1102ToLowerASCII(strings.TrimSpace(record.Category)), "minecraft:")
 		if _, ok := statCategoryID(categoryName); !ok {
 			continue
 		}
-		name := vanillaNamespaced(strings.ToLower(strings.TrimSpace(record.Stat)))
+		name := vanillaNamespaced(r1102ToLowerASCII(strings.TrimSpace(record.Stat)))
 		if name == "" {
 			continue
 		}
@@ -193,10 +201,10 @@ func readVanillaPlayerAdvancements(worldDir string, uuid [16]byte) ([]advancemen
 		if len(criteria) == 0 {
 			continue
 		}
-		sort.Strings(criteria)
+		slices.Sort(criteria)
 		out = append(out, advancementProgressRecord{ID: id, Criteria: criteria})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	slices.SortFunc(out, func(a, b advancementProgressRecord) int { return cmp.Compare(a.ID, b.ID) })
 	return out, nil
 }
 
@@ -204,26 +212,27 @@ func readVanillaPlayerAdvancements(worldDir string, uuid [16]byte) ([]advancemen
 // 原版写出的是非空时间戳字符串；也接受 {"achieved": ...} 形式的对象，
 // null/空字符串视为未完成。
 func vanillaCriterionCompleted(raw json.RawMessage) bool {
-	trimmed := strings.TrimSpace(string(raw))
-	if trimmed == "" || trimmed == "null" {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || string(trimmed) == "null" {
 		return false
 	}
 	if trimmed[0] == '"' {
 		var text string
-		if err := json.Unmarshal(raw, &text); err != nil {
+		if err := json.Unmarshal(trimmed, &text); err != nil {
 			return false
 		}
 		return strings.TrimSpace(text) != ""
 	}
 	var object map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &object); err != nil {
+	if err := json.Unmarshal(trimmed, &object); err != nil {
 		return false
 	}
 	if len(object) == 0 {
 		return true
 	}
 	for _, value := range object {
-		if strings.TrimSpace(string(value)) != "" && strings.TrimSpace(string(value)) != "null" {
+		val := bytes.TrimSpace(value)
+		if len(val) != 0 && string(val) != "null" {
 			return true
 		}
 	}
@@ -235,12 +244,14 @@ func vanillaCriterionCompleted(raw json.RawMessage) bool {
 func writeVanillaPlayerAdvancements(worldDir string, uuid [16]byte, records []advancementProgressRecord) error {
 	file := vanillaAdvancementsFile{
 		DataVersion: vanillaDataVersion,
-		Data:        make(map[string]vanillaAdvancementProgress),
+		Data:        make(map[string]vanillaAdvancementProgress, len(records)),
 	}
-	timestamp, err := json.Marshal(time.Now().UTC().Format("2006-01-02 15:04:05 +0000"))
-	if err != nil {
-		return err
-	}
+	var tsBuf [29]byte // `"2006-01-02 15:04:05 +0000"` = 27 bytes
+	ts := tsBuf[:0]
+	ts = append(ts, '"')
+	ts = time.Now().UTC().AppendFormat(ts, "2006-01-02 15:04:05 +0000")
+	ts = append(ts, '"')
+	timestamp := json.RawMessage(ts)
 	for _, record := range records {
 		id := normalizeAdvancementID(record.ID)
 		if id == "" || len(record.Criteria) == 0 {
@@ -290,11 +301,11 @@ func (s *Server) loadVanillaPlayerExtras(uuid [16]byte) ([]storedStat, []advance
 
 // sortStoredStats 按类别、统计名排序，保证输出确定。
 func sortStoredStats(records []storedStat) {
-	sort.Slice(records, func(i, j int) bool {
-		if records[i].Category != records[j].Category {
-			return records[i].Category < records[j].Category
+	slices.SortFunc(records, func(a, b storedStat) int {
+		if c := cmp.Compare(a.Category, b.Category); c != 0 {
+			return c
 		}
-		return records[i].Stat < records[j].Stat
+		return cmp.Compare(a.Stat, b.Stat)
 	})
 }
 
@@ -303,7 +314,10 @@ func sortStoredStats(records []storedStat) {
 func writeVanillaPlayerExtras(worldDir string, record playerRecord) error {
 	// players.json 的 UUID 通常是 32 位十六进制，旧测试/外部写入也可能使用
 	// 带连字符的 36 位标准形式；两种都接受。
-	uuidText := strings.ReplaceAll(record.UUID, "-", "")
+	uuidText := record.UUID
+	if strings.ContainsRune(uuidText, '-') {
+		uuidText = strings.ReplaceAll(uuidText, "-", "")
+	}
 	uuid, err := parseMobUUID(uuidText)
 	if err != nil {
 		return fmt.Errorf("无效的玩家 UUID %q：%w", record.UUID, err)

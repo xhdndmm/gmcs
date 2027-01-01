@@ -50,8 +50,13 @@ func (s *Server) handleFetchProfileCommand(player *session, argument string) {
 			player.tryWrite(protocol.EncodeSystemChat(err.Error()))
 			return
 		}
-		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
-			"档案：%s（UUID %s）", name, uuidString(uuid))))
+		var buf [128]byte
+		b := append(buf[:0], "档案："...)
+		b = append(b, name...)
+		b = append(b, "（UUID "...)
+		b = append(b, uuidString(uuid)...)
+		b = append(b, "）"...)
+		player.tryWrite(protocol.EncodeSystemChat(string(b)))
 		return
 	}
 	if !isValidMinecraftProfileName(query) {
@@ -63,8 +68,13 @@ func (s *Server) handleFetchProfileCommand(player *session, argument string) {
 		player.tryWrite(protocol.EncodeSystemChat(err.Error()))
 		return
 	}
-	player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
-		"档案：%s（UUID %s）", name, uuidString(uuid))))
+	var buf [128]byte
+	b := append(buf[:0], "档案："...)
+	b = append(b, name...)
+	b = append(b, "（UUID "...)
+	b = append(b, uuidString(uuid)...)
+	b = append(b, "）"...)
+	player.tryWrite(protocol.EncodeSystemChat(string(b)))
 }
 
 func isValidMinecraftProfileName(name string) bool {
@@ -101,8 +111,16 @@ func (s *Server) fetchProfileByName(name string) (string, [16]byte, error) {
 }
 
 func (s *Server) fetchProfileByUUID(uuid [16]byte) (string, error) {
-	endpoint := s.sessionServerBase() + "/session/minecraft/profile/" + hex.EncodeToString(uuid[:])
-	response, err := s.fetchProfileLookup(endpoint)
+	const path = "/session/minecraft/profile/"
+	base := s.sessionServerBase()
+	var hexBuf [32]byte
+	hex.Encode(hexBuf[:], uuid[:])
+	var b strings.Builder
+	b.Grow(len(base) + len(path) + len(hexBuf))
+	b.WriteString(base)
+	b.WriteString(path)
+	b.Write(hexBuf[:])
+	response, err := s.fetchProfileLookup(b.String())
 	if err != nil {
 		return "", err
 	}

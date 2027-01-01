@@ -111,6 +111,13 @@ func (b enderSlotBacking) Supported(index int) bool {
 	return index >= 0 && index < b.SlotCount()
 }
 
+var enderChestMenuType = sync.OnceValue(func() int32 {
+	if menuType, ok := registry.StaticEntryID("minecraft:menu", "minecraft:generic_9x3"); ok {
+		return menuType
+	}
+	return protocol.MenuTypeGeneric9x3
+})
+
 // openEnderChest 打开玩家自己的末影箱窗口。
 // 由会话 goroutine 调用。
 func (s *Server) openEnderChest(player *session) {
@@ -118,10 +125,7 @@ func (s *Server) openEnderChest(player *session) {
 		return
 	}
 	s.closeAllWindows(player)
-	menuType, ok := registry.StaticEntryID("minecraft:menu", "minecraft:generic_9x3")
-	if !ok {
-		menuType = protocol.MenuTypeGeneric9x3
-	}
+	menuType := enderChestMenuType()
 	player.setOpenEnder(true)
 	player.windowID = player.nextWindowID()
 	player.windowState = 0
@@ -130,13 +134,33 @@ func (s *Server) openEnderChest(player *session) {
 		player.setOpenEnder(false)
 		return
 	}
+	var enderSnapshot [enderChestSlots]item.Stack
+	player.enderChest.r1307Snapshot(&enderSnapshot)
 	backing := enderSlotBacking{player: player}
-	slots := make([][]byte, 0, backing.SlotCount())
-	for i := 0; i < backing.SlotCount(); i++ {
-		slots = append(slots, backing.Get(i).AppendSlot(nil))
+	count := backing.SlotCount()
+	var slotHeaders [enderChestSlots + 36][]byte
+	buf := make([]byte, 0, count*8)
+	for i := 0; i < count; i++ {
+		start := len(buf)
+		var stack item.Stack
+		if i < enderChestSlots {
+			stack = enderSnapshot[i]
+		} else if slot, ok := backing.invSlot(i); ok {
+			stack = player.inventory.Get(slot)
+		}
+		buf = stack.AppendSlot(buf)
+		slotHeaders[i] = buf[start:len(buf):len(buf)]
 	}
+	var cursorBuf [64]byte
 	_ = player.writePacket(protocol.EncodeContainerSetContent(
-		player.windowID, player.windowState, slots, player.getCursor().AppendSlot(nil)))
+		player.windowID, player.windowState, slotHeaders[:count], player.getCursor().AppendSlot(cursorBuf[:0])))
+}
+
+// r1307Snapshot 在单次加锁下复制全部末影箱槽位。
+func (e *enderChestStorage) r1307Snapshot(dst *[enderChestSlots]item.Stack) {
+	e.mu.Lock()
+	*dst = e.slots
+	e.mu.Unlock()
 }
 
 // closeEnderChest 关闭末影箱窗口（内容已实时保存在会话状态，随玩家数据持久化）。

@@ -57,6 +57,8 @@ func (s *Server) handleRideCommand(player *session, source commandSource, argume
 	}
 	vehicle := vehicles[0]
 	count := 0
+	var players []*session
+	var passengerBuf [1]int32
 	for _, target := range targets {
 		if target == nil || !target.isJoined() || target.isDead() || target.gameModeID() == uint8(config.GameModeSpectator) {
 			continue
@@ -94,9 +96,13 @@ func (s *Server) handleRideCommand(player *session, source commandSource, argume
 			id, dim, x, y, z, yaw := m.ID, m.Dim, m.X, m.Y, m.Z, m.Yaw
 			s.entityMu.Unlock()
 			target.setPlayerPosition(x, y+mountedMobSeatHeightFor(m.Kind), z, yaw, target.pitchOrZero())
-			packet := protocol.EncodeSetPassengers(id, []int32{target.entityID})
+			passengerBuf[0] = target.entityID
+			packet := protocol.EncodeSetPassengers(id, passengerBuf[:])
 			target.tryWrite(packet)
-			s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+			if players == nil {
+				players = s.playerSnapshot()
+			}
+			s.broadcastToNearby(dim, packet, x, z, players)
 			count++
 		case commandEntityVehicle:
 			s.entityMu.Lock()
@@ -118,9 +124,13 @@ func (s *Server) handleRideCommand(player *session, source commandSource, argume
 			id, dim, x, y, z, yaw := v.ID, v.Dim, v.X, v.Y, v.Z, v.Yaw
 			s.entityMu.Unlock()
 			target.setPlayerPosition(x, y+vehicleSeatHeight, z, yaw, target.pitchOrZero())
-			packet := protocol.EncodeSetPassengers(id, []int32{target.entityID})
+			passengerBuf[0] = target.entityID
+			packet := protocol.EncodeSetPassengers(id, passengerBuf[:])
 			target.tryWrite(packet)
-			s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+			if players == nil {
+				players = s.playerSnapshot()
+			}
+			s.broadcastToNearby(dim, packet, x, z, players)
 			count++
 		default:
 			player.tryWrite(protocol.EncodeSystemChat("目标实体不是可骑乘生物或载具"))

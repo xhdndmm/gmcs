@@ -6,6 +6,7 @@ package server
 
 import (
 	"math"
+	"sync"
 
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
@@ -29,6 +30,36 @@ const (
 	dragonDeathPortalStageCore  = 2
 	dragonDeathPortalStageEgg   = 3
 	dragonDeathPortalStageGates = 4
+)
+
+var (
+	dragonExplosionParticleID = sync.OnceValues(func() (int32, bool) {
+		return registry.StaticEntryID("minecraft:particle_type", "minecraft:explosion")
+	})
+	dragonEndGatewayTypeID = sync.OnceValues(func() (int32, bool) {
+		return registry.StaticEntryID("minecraft:block_entity_type", "minecraft:end_gateway")
+	})
+	dragonGatewayOffsets = sync.OnceValue(func() [20][2]int {
+		var offsets [20][2]int
+		for i := range offsets {
+			angle := 2 * math.Pi * float64(i) / 20
+			offsets[i][0] = int(math.Round(math.Cos(angle) * 96))
+			offsets[i][1] = int(math.Round(math.Sin(angle) * 96))
+		}
+		return offsets
+	})
+	r1305EndPortalStateID = sync.OnceValues(func() (uint16, bool) {
+		st, ok := registry.BlockStateIDs["minecraft:end_portal"]
+		return st, ok
+	})
+	r1305DragonEggStateID = sync.OnceValues(func() (uint16, bool) {
+		st, ok := registry.BlockStateIDs["minecraft:dragon_egg"]
+		return st, ok
+	})
+	r1305EndGatewayStateID = sync.OnceValues(func() (uint16, bool) {
+		st, ok := registry.BlockStateIDs["minecraft:end_gateway"]
+		return st, ok
+	})
 )
 
 type dragonBlockUpdate struct {
@@ -57,20 +88,21 @@ func (s *Server) tickDragonDeathLocked(d *dragonEntity, players []*session) drag
 		d.DeathTicks++
 		d.Y += 0.1
 		// 身体上升时同步移动各部位中心，保持死亡动画期间的 AABB 一致。
-		for _, part := range []*dragonVec3{
-			&d.Parts.Head, &d.Parts.Neck, &d.Parts.Body,
-			&d.Parts.WingL, &d.Parts.WingR,
-			&d.Parts.Tail1, &d.Parts.Tail2, &d.Parts.Tail3,
-		} {
-			part.Y += 0.1
-		}
+		d.Parts.Head.Y += 0.1
+		d.Parts.Neck.Y += 0.1
+		d.Parts.Body.Y += 0.1
+		d.Parts.WingL.Y += 0.1
+		d.Parts.WingR.Y += 0.1
+		d.Parts.Tail1.Y += 0.1
+		d.Parts.Tail2.Y += 0.1
+		d.Parts.Tail3.Y += 0.1
 		if d.DeathTicks == 1 {
 			actions.packets = append(actions.packets, protocol.EncodeEntityEvent(d.ID, protocol.EntityEventDeath))
 			actions.globalEvent = protocol.EncodeWorldEvent(1028,
 				int(math.Floor(d.X)), int(math.Floor(d.Y)), int(math.Floor(d.Z)), 0, true)
 		}
 		// 原版每 tick 在龙身附近生成一个 EXPLOSION 粒子（随机偏移）。
-		if particleID, ok := registry.StaticEntryID("minecraft:particle_type", "minecraft:explosion"); ok {
+		if particleID, ok := dragonExplosionParticleID(); ok {
 			fx := float64(s.nextInt(9)-4) * 0.5
 			fy := float64(s.nextInt(7)-3) * 0.5
 			fz := float64(s.nextInt(9)-4) * 0.5
@@ -166,7 +198,18 @@ func buildDragonExitPortalStage(w *world.World, stage, centerY int, firstKill bo
 	if w == nil {
 		return nil
 	}
-	updates := make([]dragonBlockUpdate, 0, 64)
+	capHint := 0
+	switch stage {
+	case dragonDeathPortalStageBase:
+		capHint = 125
+	case dragonDeathPortalStageCore:
+		capHint = 9
+	case dragonDeathPortalStageEgg:
+		capHint = 1
+	case dragonDeathPortalStageGates:
+		capHint = 20
+	}
+	updates := make([]dragonBlockUpdate, 0, capHint)
 	set := func(x, y, z int, state uint16) {
 		if _, ok := world.SectionIndex(y); !ok {
 			return
@@ -188,7 +231,7 @@ func buildDragonExitPortalStage(w *world.World, stage, centerY int, firstKill bo
 			}
 		}
 	case dragonDeathPortalStageCore:
-		portalState, ok := registry.BlockStateIDs["minecraft:end_portal"]
+		portalState, ok := r1305EndPortalStateID()
 		if !ok {
 			return nil
 		}
@@ -201,7 +244,7 @@ func buildDragonExitPortalStage(w *world.World, stage, centerY int, firstKill bo
 		if !firstKill {
 			return nil
 		}
-		eggState, ok := registry.BlockStateIDs["minecraft:dragon_egg"]
+		eggState, ok := r1305DragonEggStateID()
 		if !ok {
 			return nil
 		}
@@ -212,15 +255,14 @@ func buildDragonExitPortalStage(w *world.World, stage, centerY int, firstKill bo
 			set(0, centerY+1, 0, eggState)
 		}
 	case dragonDeathPortalStageGates:
-		gatewayState, ok := registry.BlockStateIDs["minecraft:end_gateway"]
+		gatewayState, ok := r1305EndGatewayStateID()
 		if !ok {
 			return nil
 		}
-		gatewayTypeID, hasGatewayType := registry.StaticEntryID("minecraft:block_entity_type", "minecraft:end_gateway")
-		for i := 0; i < 20; i++ {
-			angle := 2 * math.Pi * float64(i) / 20
-			gx := int(math.Round(math.Cos(angle) * 96))
-			gz := int(math.Round(math.Sin(angle) * 96))
+		gatewayTypeID, hasGatewayType := dragonEndGatewayTypeID()
+		offsets := dragonGatewayOffsets()
+		for i := range offsets {
+			gx, gz := offsets[i][0], offsets[i][1]
 			gy := w.SurfaceY(gx, gz) + 2
 			if gy < 64 {
 				gy = 64

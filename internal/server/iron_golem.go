@@ -5,6 +5,8 @@
 package server
 
 import (
+	"sync"
+
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 )
@@ -28,6 +30,14 @@ const (
 	ironGolemRepairSound = "minecraft:entity.iron_golem.repair"
 )
 
+var ironGolemRepairSoundID = sync.OnceValue(func() int32 {
+	id, ok := registry.StaticEntryID("minecraft:sound_event", ironGolemRepairSound)
+	if !ok {
+		return -1
+	}
+	return id
+})
+
 // repairIronGolem 给受伤的铁傀儡恢复生命并返回待广播的修复音效包。
 // 返回 consumed=false 表示生命已满、本次交互不应消耗铁锭。调用方必须持有
 // entityMu（读写 m.Health）。
@@ -36,7 +46,7 @@ func repairIronGolem(m *mob, maxHealth float32) (packets [][]byte, consumed bool
 		return nil, false
 	}
 	m.Health = min(maxHealth, m.Health+ironGolemRepairHealth)
-	if sound, ok := registry.StaticEntryID("minecraft:sound_event", ironGolemRepairSound); ok {
+	if sound := ironGolemRepairSoundID(); sound >= 0 {
 		packets = append(packets, protocol.EncodeEntitySoundEffect(
 			sound, protocol.SoundCategoryNeutral, m.ID, 1, 1, 0))
 	}

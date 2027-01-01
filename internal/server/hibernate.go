@@ -6,6 +6,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"runtime"
@@ -14,6 +15,8 @@ import (
 
 	"gmcs/internal/world"
 )
+
+var r1310ErrHibernatePlayersOnline = errors.New("仍有在线玩家，无法进入休眠态")
 
 // IsHibernating 返回服务器当前是否处于 Scale-to-Zero 无人休眠态。
 func (s *Server) IsHibernating() bool {
@@ -30,7 +33,7 @@ func (s *Server) Hibernate() (int, error) {
 	defer s.hibernateMu.Unlock()
 
 	if len(s.playerSnapshot()) > 0 {
-		return 0, fmt.Errorf("仍有在线玩家，无法进入休眠态")
+		return 0, r1310ErrHibernatePlayersOnline
 	}
 	if s.hibernating.Load() {
 		return 0, nil
@@ -46,9 +49,11 @@ func (s *Server) Hibernate() (int, error) {
 		return 0, fmt.Errorf("休眠前保存世界失败：%w", err)
 	}
 
+	var dimsBuf [tickDimensionBucketCount]world.Dimension
+	var worldsBuf [tickDimensionBucketCount]*world.World
 	s.worldMu.RLock()
-	dims := make([]world.Dimension, 0, len(s.worlds))
-	worlds := make([]*world.World, 0, len(s.worlds))
+	dims := dimsBuf[:0]
+	worlds := worldsBuf[:0]
 	for dim, w := range s.worlds {
 		if w != nil {
 			dims = append(dims, dim)
@@ -72,7 +77,7 @@ func (s *Server) Hibernate() (int, error) {
 	clear(s.items)
 	s.entityMu.Unlock()
 
-	s.hibernatedDims = dims
+	s.hibernatedDims = append(s.hibernatedDims[:0], dims...)
 	s.hibernating.Store(true)
 	s.hibernateSince.Store(time.Now().Unix())
 	s.hibernateCount.Add(1)
@@ -102,7 +107,7 @@ func (s *Server) Wake() (bool, time.Duration, error) {
 			slog.Warn("唤醒恢复实体失败", "dimension", dim, "error", err)
 		}
 	}
-	s.hibernatedDims = nil
+	s.hibernatedDims = s.hibernatedDims[:0]
 	s.hibernating.Store(false)
 	s.hibernateSince.Store(0)
 	s.wakeCount.Add(1)

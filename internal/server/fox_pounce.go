@@ -25,21 +25,41 @@ func (s *Server) tickFoxPounce(w *world.World, m *mob, moves *[]pendingMove, env
 		return
 	}
 	var prey *mob
-	best := foxPounceRange
-	for _, other := range s.mobs {
+	bestSq := foxPounceRange * foxPounceRange
+	r1305CheckPrey := func(other *mob) {
 		if other == nil || other == m || other.Dead || other.Dim != m.Dim ||
 			(other.Kind != mobChicken && other.Kind != mobRabbit) {
-			continue
+			return
 		}
-		dist := math.Hypot(other.X-m.X, other.Z-m.Z)
-		if dist <= best {
-			best, prey = dist, other
+		dx, dz := other.X-m.X, other.Z-m.Z
+		if dx*dx > bestSq || dz*dz > bestSq {
+			return
+		}
+		distSq := dx*dx + dz*dz
+		if distSq <= bestSq {
+			bestSq, prey = distSq, other
+		}
+	}
+	if idx := s.ensureMobQueryIndexLocked(); idx != nil {
+		for _, other := range idx.kindBuckets[mobChicken] {
+			if s.mobQueryStillPresentLocked(other) {
+				r1305CheckPrey(other)
+			}
+		}
+		for _, other := range idx.kindBuckets[mobRabbit] {
+			if s.mobQueryStillPresentLocked(other) {
+				r1305CheckPrey(other)
+			}
+		}
+	} else {
+		for _, other := range s.mobs {
+			r1305CheckPrey(other)
 		}
 	}
 	if prey == nil {
 		return
 	}
-	if best <= 1.8 {
+	if bestSq <= 1.8*1.8 {
 		env := mobEnvironment{dim: prey.Dim, kind: prey.Kind, x: prey.X, z: prey.Z}
 		if s.damageMob(prey, foxPounceDamage, s.mobAttackDamageTypeID, &env) && len(env.packets) > 0 {
 			*envs = append(*envs, env)
@@ -47,7 +67,7 @@ func (s *Server) tickFoxPounce(w *world.World, m *mob, moves *[]pendingMove, env
 		return
 	}
 	dx, dz := prey.X-m.X, prey.Z-m.Z
-	length := math.Hypot(dx, dz)
+	length := math.Sqrt(bestSq)
 	if length < 1e-9 {
 		return
 	}

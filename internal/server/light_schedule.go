@@ -5,8 +5,6 @@
 package server
 
 import (
-	"math"
-
 	"gmcs/internal/world"
 )
 
@@ -49,6 +47,7 @@ func (s *Server) enqueueLightResendChunks(dim world.Dimension, chunks []world.Ch
 		s.lightResendSet[entry] = struct{}{}
 		s.lightResendQueue = append(s.lightResendQueue, entry)
 	}
+	s.lightResendCount.Store(int32(len(s.lightResendQueue)))
 	s.lightResendMu.Unlock()
 }
 
@@ -57,33 +56,55 @@ func (s *Server) pendingLightResendCount() int {
 	if s == nil {
 		return 0
 	}
-	s.lightResendMu.Lock()
-	n := len(s.lightResendQueue)
-	s.lightResendMu.Unlock()
-	return n
+	return int(s.lightResendCount.Load())
 }
 
-// drainLightResendBatch 从重发队列头部取出最多 limit 个区块。
-func (s *Server) drainLightResendBatch(limit int) []lightResendEntry {
-	if s == nil || limit <= 0 {
-		return nil
+// drainLightResendBatchInto 从重发队列头部取出最多 limit 个区块写入 dst 复用缓冲。
+// 队列为空时直接走无锁原子快路径，零锁零分配。
+func (s *Server) drainLightResendBatchInto(dst []lightResendEntry, limit int) []lightResendEntry {
+	if s == nil || limit <= 0 || s.lightResendCount.Load() == 0 {
+		return dst[:0]
 	}
 	s.lightResendMu.Lock()
 	defer s.lightResendMu.Unlock()
 	if len(s.lightResendQueue) == 0 {
-		return nil
+		s.lightResendCount.Store(0)
+		return dst[:0]
 	}
 	n := len(s.lightResendQueue)
 	if n > limit {
 		n = limit
 	}
-	batch := make([]lightResendEntry, n)
-	copy(batch, s.lightResendQueue[:n])
-	for _, entry := range batch {
+	if cap(dst) < n {
+		dst = make([]lightResendEntry, n)
+	} else {
+		dst = dst[:n]
+	}
+	copy(dst, s.lightResendQueue[:n])
+	if n == len(s.lightResendQueue) {
+		clear(s.lightResendSet)
+		s.lightResendQueue = s.lightResendQueue[:0]
+		s.lightResendCount.Store(0)
+		return dst
+	}
+	for _, entry := range dst {
 		delete(s.lightResendSet, entry)
 	}
 	rem := copy(s.lightResendQueue, s.lightResendQueue[n:])
 	s.lightResendQueue = s.lightResendQueue[:rem]
+	s.lightResendCount.Store(int32(rem))
+	return dst
+}
+
+// drainLightResendBatch 从重发队列头部取出最多 limit 个区块。
+func (s *Server) drainLightResendBatch(limit int) []lightResendEntry {
+	if s == nil || limit <= 0 || s.lightResendCount.Load() == 0 {
+		return nil
+	}
+	batch := s.drainLightResendBatchInto(nil, limit)
+	if len(batch) == 0 {
+		return nil
+	}
 	return batch
 }
 
@@ -94,33 +115,50 @@ func (s *Server) tickDeferredLight(players []*session) int {
 	if s == nil {
 		return 0
 	}
-	s.worldMu.RLock()
-	worlds := make([]struct {
-		dim   world.Dimension
-		world *world.World
-	}, 0, len(s.worlds))
-	for dim, gameWorld := range s.worlds {
-		if gameWorld != nil {
-			worlds = append(worlds, struct {
-				dim   world.Dimension
-				world *world.World
-			}{dim: dim, world: gameWorld})
-		}
-	}
-	s.worldMu.RUnlock()
-
 	budget := lightUpdatesPerTickBudget
-	for _, entry := range worlds {
-		if budget <= 0 {
-			break
+	if cache := s.worldsCache.Load(); cache != nil {
+		for dimIdx, gameWorld := range cache {
+			if budget <= 0 {
+				break
+			}
+			if gameWorld == nil {
+				continue
+			}
+			if dirty := gameWorld.ProcessLightUpdates(budget); len(dirty) > 0 {
+				s.enqueueLightResendChunks(world.Dimension(dimIdx), dirty)
+			}
+			budget /= 2
 		}
-		if dirty := entry.world.ProcessLightUpdates(budget); len(dirty) > 0 {
-			s.enqueueLightResendChunks(entry.dim, dirty)
+	} else {
+		type lightWorldEntry struct {
+			dim   world.Dimension
+			world *world.World
 		}
-		budget /= 2
+		var stackBuf [tickDimensionBucketCount]lightWorldEntry
+		worlds := stackBuf[:0]
+		s.worldMu.RLock()
+		for dim, gameWorld := range s.worlds {
+			if gameWorld != nil {
+				worlds = append(worlds, lightWorldEntry{dim: dim, world: gameWorld})
+			}
+		}
+		s.worldMu.RUnlock()
+		for _, entry := range worlds {
+			if budget <= 0 {
+				break
+			}
+			if dirty := entry.world.ProcessLightUpdates(budget); len(dirty) > 0 {
+				s.enqueueLightResendChunks(entry.dim, dirty)
+			}
+			budget /= 2
+		}
 	}
 
-	batch := s.drainLightResendBatch(lightDirtyChunksPerTick)
+	batch := s.drainLightResendBatchInto(s.tickScratch.lightResendBatch[:0], lightDirtyChunksPerTick)
+	s.tickScratch.lightResendBatch = batch
+	if len(batch) == 0 {
+		return 0
+	}
 	for _, item := range batch {
 		s.broadcastLightUpdatesAroundTo(players, item.dim, item.pos.X<<4, item.pos.Z<<4)
 		s.resendLightDirtyChunk(players, item.dim, item.pos)
@@ -152,12 +190,15 @@ func (s *Server) resendLightDirtyChunk(players []*session, dim world.Dimension, 
 	defer pf.Release()
 	centerX := float64(pos.X<<4) + 8
 	centerZ := float64(pos.Z<<4) + 8
+	const maxDistSq = mobMoveBroadcastRange * mobMoveBroadcastRange
 	for _, player := range players {
 		if player == nil || !player.isJoined() || player.dimensionID() != dim {
 			continue
 		}
 		px, _, pz, _, _ := player.playerPosition()
-		if math.Hypot(px-centerX, pz-centerZ) > mobMoveBroadcastRange {
+		dx := px - centerX
+		dz := pz - centerZ
+		if dx*dx+dz*dz > maxDistSq {
 			continue
 		}
 		if !player.chunkSent(pos) {

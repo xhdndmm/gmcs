@@ -6,6 +6,7 @@ package server
 
 import (
 	"math"
+	"sync"
 
 	"gmcs/internal/config"
 	"gmcs/internal/item"
@@ -14,18 +15,29 @@ import (
 	"gmcs/internal/world"
 )
 
-// applyPlacedBlockEntityData 在方块放置后合并物品的 minecraft:block_entity_data
-// 组件（原版 BlockItem.updateBlockEntityTag）：仅当组件类型与放置出的方块实体
-// 类型一致（或该方块尚未建立方块实体记录）时应用，字段按 NBT 原样覆盖已有值。
-func isOperatorBlockEntityType(typeID int32) bool {
-	for _, name := range []string{
+var operatorBlockEntityTypeIDs = sync.OnceValue(func() []int32 {
+	names := [...]string{
 		"minecraft:command_block",
 		"minecraft:structure_block",
 		"minecraft:jigsaw",
 		"minecraft:mob_spawner",
 		"minecraft:trial_spawner",
-	} {
-		if id, ok := registry.StaticEntryID("minecraft:block_entity_type", name); ok && id == typeID {
+	}
+	ids := make([]int32, 0, len(names))
+	for _, name := range names {
+		if id, ok := registry.StaticEntryID("minecraft:block_entity_type", name); ok {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+})
+
+// applyPlacedBlockEntityData 在方块放置后合并物品的 minecraft:block_entity_data
+// 组件（原版 BlockItem.updateBlockEntityTag）：仅当组件类型与放置出的方块实体
+// 类型一致（或该方块尚未建立方块实体记录）时应用，字段按 NBT 原样覆盖已有值。
+func isOperatorBlockEntityType(typeID int32) bool {
+	for _, id := range operatorBlockEntityTypeIDs() {
+		if id == typeID {
 			return true
 		}
 	}
@@ -53,9 +65,17 @@ func (s *Server) applyPlacedBlockEntityData(player *session, w *world.World, dim
 	if nbtPayload[0] != mcnbt.TagCompound {
 		return
 	}
-	named := make([]byte, 0, len(nbtPayload)+2)
-	named = append(named, nbtPayload[0], 0, 0)
-	named = append(named, nbtPayload[1:]...)
+	var stackBuf [256]byte
+	var named []byte
+	if need := len(nbtPayload) + 2; need <= len(stackBuf) {
+		named = stackBuf[:need]
+	} else {
+		named = make([]byte, need)
+	}
+	named[0] = nbtPayload[0]
+	named[1] = 0
+	named[2] = 0
+	copy(named[3:], nbtPayload[1:])
 	root, err := mcnbt.DecodeLimited(named, 64*1024, 4096)
 	if err != nil {
 		return
@@ -412,18 +432,18 @@ func applyBlockEntityNBTFields(entity *world.BlockEntity, root mcnbt.Compound) {
 			entity.PotDecorations = target
 		}
 	}
-	for key, target := range map[string]*[4]string{"front_text": &entity.FrontText, "back_text": &entity.BackText} {
+	applySignText := func(key string, target *[4]string) {
 		raw, ok := root[key]
 		if !ok {
-			continue
+			return
 		}
 		compound, ok := nbtCompoundValue(raw)
 		if !ok {
-			continue
+			return
 		}
 		messages, ok := nbtListValue(compound["messages"])
 		if !ok {
-			continue
+			return
 		}
 		var lines [4]string
 		for i := 0; i < len(messages) && i < len(lines); i++ {
@@ -433,4 +453,6 @@ func applyBlockEntityNBTFields(entity *world.BlockEntity, root mcnbt.Compound) {
 		}
 		*target = lines
 	}
+	applySignText("front_text", &entity.FrontText)
+	applySignText("back_text", &entity.BackText)
 }

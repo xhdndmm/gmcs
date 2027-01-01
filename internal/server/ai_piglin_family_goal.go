@@ -6,8 +6,10 @@ package server
 
 import (
 	"math"
+	"sync"
 
 	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
 )
 
 const (
@@ -17,6 +19,11 @@ const (
 	piglinCrossbowSpeed    = 1.6
 	piglinCrossbowDamage   = 4.0
 )
+
+var piglinCrossbowItemID = sync.OnceValue(func() int32 {
+	id, _ := registry.ItemID("minecraft:crossbow")
+	return id
+})
 
 // Phase 4.2.1：Piglin 家族 Goal/Selector 迁移。
 //
@@ -90,13 +97,14 @@ func (g *goalPiglinCore) step(ctx *aiContext) {
 	if ctx.playerTarget != nil && ctx.playerTargetDistance <= ctx.stats.followRange {
 		px, py, pz, _, _ := ctx.playerTarget.playerPosition()
 		// 3. 持长矛猪灵/僵尸猪灵按长矛冲锋 AI 靠近并按长矛攻击距离与冷却攻击。
+		mainHand := m.Equipment[protocol.EquipmentMainHand]
 		if (m.Kind == mobPiglin || m.Kind == mobZombifiedPiglin) && !m.Baby &&
-			isSpearStack(m.Equipment[protocol.EquipmentMainHand]) {
+			isSpearStack(mainHand) {
 			spearGoalTickForTarget(ctx, ctx.playerTarget)
 			return
 		}
 		// 4. 持弩猪灵远程射击与近身撤退（不退化为纯近战）。
-		if m.Kind == mobPiglin && !m.Baby && isItem(m.Equipment[protocol.EquipmentMainHand], "minecraft:crossbow") &&
+		if m.Kind == mobPiglin && !m.Baby && !mainHand.IsEmpty() && mainHand.ItemID == piglinCrossbowItemID() &&
 			ctx.playerTargetDistance <= piglinCrossbowRange &&
 			attackPathClear(ctx.w, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz) {
 			m.Yaw = float32(math.Atan2(-(px-m.X), pz-m.Z) * 180 / math.Pi)

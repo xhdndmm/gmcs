@@ -6,6 +6,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"compress/zlib"
 	"encoding/binary"
@@ -14,7 +15,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -46,7 +47,7 @@ func writeZeroPadding(file *os.File, count int) error {
 	return nil
 }
 
-// readRegion 返回区域文件中的全部非空区块（未解压）。
+// readRegion 返回区域文件中的全部非空区块（解压后）。
 func readRegion(path string) (map[int][]byte, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -57,8 +58,28 @@ func readRegion(path string) (map[int][]byte, error) {
 	if _, err := io.ReadFull(file, header[:]); err != nil {
 		return nil, fmt.Errorf("读取区域头 %s: %w", path, err)
 	}
-	result := make(map[int][]byte)
+	chunkCount := 0
+	for slot := 0; slot < regionSize*regionSize; slot++ {
+		if binary.BigEndian.Uint32(header[slot*4:]) != 0 {
+			chunkCount++
+		}
+	}
+	result := make(map[int][]byte, chunkCount)
 	var totalDecompressed int64
+	payloadPoolBuf := mapConvertBufferPool.Get().(*bytes.Buffer)
+	defer func() {
+		if payloadPoolBuf.Cap() <= maxPooledRegionBuffer {
+			mapConvertBufferPool.Put(payloadPoolBuf)
+		}
+	}()
+	payloadBuf := payloadPoolBuf.AvailableBuffer()
+	var rawReader bytes.Reader
+	decompBuf := mapConvertBufferPool.Get().(*bytes.Buffer)
+	defer func() {
+		if decompBuf.Cap() <= maxPooledRegionBuffer {
+			mapConvertBufferPool.Put(decompBuf)
+		}
+	}()
 	for slot := 0; slot < regionSize*regionSize; slot++ {
 		entry := binary.BigEndian.Uint32(header[slot*4:])
 		if entry == 0 {
@@ -77,12 +98,16 @@ func readRegion(path string) (map[int][]byte, error) {
 		if total < 2 || total > count*sectorSize-4 {
 			return nil, fmt.Errorf("区域 %s 槽位 %d 长度越界", path, slot)
 		}
-		payload := make([]byte, total)
-		if _, err := file.ReadAt(payload, sector+4); err != nil {
+		if int64(cap(payloadBuf)) < total {
+			payloadBuf = make([]byte, total)
+		} else {
+			payloadBuf = payloadBuf[:total]
+		}
+		if _, err := file.ReadAt(payloadBuf, sector+4); err != nil {
 			return nil, err
 		}
-		compression := payload[0]
-		raw := payload[1:]
+		compression := payloadBuf[0]
+		raw := payloadBuf[1:]
 		limit := int64(maxRegionChunkPayload)
 		if remaining := int64(maxRegionTotalPayload) - totalDecompressed; remaining < limit {
 			limit = remaining
@@ -90,25 +115,53 @@ func readRegion(path string) (map[int][]byte, error) {
 		var data []byte
 		switch compression {
 		case 1:
-			reader, err := gzip.NewReader(bytes.NewReader(raw))
+			rawReader.Reset(raw)
+			var reader *gzip.Reader
+			if pooled := mapConvertGzipReaderPool.Get(); pooled != nil {
+				reader = pooled.(*gzip.Reader)
+				err = reader.Reset(&rawReader)
+			} else {
+				reader, err = gzip.NewReader(&rawReader)
+			}
 			if err != nil {
 				return nil, err
 			}
-			data, err = io.ReadAll(io.LimitReader(reader, limit+1))
-			_ = reader.Close()
+			decompBuf.Reset()
+			_, err = decompBuf.ReadFrom(io.LimitReader(reader, limit+1))
+			closeErr := reader.Close()
+			if err == nil {
+				mapConvertGzipReaderPool.Put(reader)
+				err = closeErr
+			}
 			if err != nil {
 				return nil, err
 			}
+			data = make([]byte, decompBuf.Len())
+			copy(data, decompBuf.Bytes())
 		case 2:
-			reader, err := zlib.NewReader(bytes.NewReader(raw))
+			rawReader.Reset(raw)
+			var reader io.ReadCloser
+			if pooled := mapConvertZlibReaderPool.Get(); pooled != nil {
+				reader = pooled.(io.ReadCloser)
+				err = reader.(zlib.Resetter).Reset(&rawReader, nil)
+			} else {
+				reader, err = zlib.NewReader(&rawReader)
+			}
 			if err != nil {
 				return nil, err
 			}
-			data, err = io.ReadAll(io.LimitReader(reader, limit+1))
-			_ = reader.Close()
+			decompBuf.Reset()
+			_, err = decompBuf.ReadFrom(io.LimitReader(reader, limit+1))
+			closeErr := reader.Close()
+			if err == nil {
+				mapConvertZlibReaderPool.Put(reader)
+				err = closeErr
+			}
 			if err != nil {
 				return nil, err
 			}
+			data = make([]byte, decompBuf.Len())
+			copy(data, decompBuf.Bytes())
 		case 3:
 			if int64(len(raw)) > maxRegionChunkPayload {
 				return nil, fmt.Errorf("区域 %s 槽位 %d 解压后超过上限 %d 字节", path, slot, maxRegionChunkPayload)
@@ -116,7 +169,8 @@ func readRegion(path string) (map[int][]byte, error) {
 			if totalDecompressed+int64(len(raw)) > maxRegionTotalPayload {
 				return nil, fmt.Errorf("区域 %s 解压总大小超过上限 %d 字节", path, maxRegionTotalPayload)
 			}
-			data = append([]byte(nil), raw...)
+			data = make([]byte, len(raw))
+			copy(data, raw)
 		default:
 			return nil, fmt.Errorf("区域 %s 槽位 %d 压缩类型 %d 不受支持", path, slot, compression)
 		}
@@ -153,7 +207,7 @@ func writeRegion(path string, payloads map[int][]byte) error {
 		_ = os.Remove(temp)
 		return err
 	}
-	if _, err := file.Write(make([]byte, headerSectors*sectorSize)); err != nil {
+	if err := writeZeroPadding(file, headerSectors*sectorSize); err != nil {
 		return fail(err)
 	}
 	var locations [regionSize * regionSize]uint32
@@ -162,23 +216,28 @@ func writeRegion(path string, payloads map[int][]byte) error {
 	for slot := range payloads {
 		slots = append(slots, slot)
 	}
-	sort.Ints(slots)
+	slices.Sort(slots)
+	compressBuf := mapConvertBufferPool.Get().(*bytes.Buffer)
+	defer func() {
+		if compressBuf.Cap() <= maxPooledRegionBuffer {
+			mapConvertBufferPool.Put(compressBuf)
+		}
+	}()
+	var chunkHeader [5]byte
+	chunkHeader[4] = 2
 	for _, slot := range slots {
-		compressed, err := zlibCompress(payloads[slot])
-		if err != nil {
+		compressBuf.Reset()
+		if err := zlibCompressInto(compressBuf, payloads[slot]); err != nil {
 			return fail(err)
 		}
+		compressed := compressBuf.Bytes()
 		total := 1 + len(compressed)
 		sectorCount := (4 + total + sectorSize - 1) / sectorSize
 		if sectorCount > 255 {
 			return fail(fmt.Errorf("区域槽位 %d 负载过大", slot))
 		}
-		var length [4]byte
-		binary.BigEndian.PutUint32(length[:], uint32(total))
-		if _, err := file.Write(length[:]); err != nil {
-			return fail(err)
-		}
-		if _, err := file.Write([]byte{2}); err != nil {
+		binary.BigEndian.PutUint32(chunkHeader[:4], uint32(total))
+		if _, err := file.Write(chunkHeader[:]); err != nil {
 			return fail(err)
 		}
 		if _, err := file.Write(compressed); err != nil {
@@ -196,12 +255,12 @@ func writeRegion(path string, payloads map[int][]byte) error {
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return fail(err)
 	}
-	for _, location := range locations {
-		var raw [4]byte
-		binary.BigEndian.PutUint32(raw[:], location)
-		if _, err := file.Write(raw[:]); err != nil {
-			return fail(err)
-		}
+	var locBytes [regionSize * regionSize * 4]byte
+	for i, location := range locations {
+		binary.BigEndian.PutUint32(locBytes[i*4:i*4+4], location)
+	}
+	if _, err := file.Write(locBytes[:]); err != nil {
+		return fail(err)
 	}
 	var timestamps [regionSize * regionSize]byte
 	if _, err := file.Write(timestamps[:]); err != nil {
@@ -224,16 +283,16 @@ func writeRegion(path string, payloads map[int][]byte) error {
 	return nil
 }
 
+const maxPooledRegionBuffer = 1 << 20
+
 var (
-	mapConvertBufferPool = sync.Pool{New: func() any { return new(bytes.Buffer) }}
-	mapConvertWriterPool = sync.Pool{New: func() any { return zlib.NewWriter(io.Discard) }}
+	mapConvertBufferPool     = sync.Pool{New: func() any { return bytes.NewBuffer(make([]byte, 0, 8192)) }}
+	mapConvertWriterPool     = sync.Pool{New: func() any { return zlib.NewWriter(io.Discard) }}
+	mapConvertZlibReaderPool sync.Pool
+	mapConvertGzipReaderPool sync.Pool
 )
 
-// zlibCompress 复用压缩器与输出缓冲，批量转换时避免每个区块分配
-// zlib.Writer 的窗口/哈希表。
-func zlibCompress(data []byte) ([]byte, error) {
-	buffer := mapConvertBufferPool.Get().(*bytes.Buffer)
-	buffer.Reset()
+func zlibCompressInto(buffer *bytes.Buffer, data []byte) error {
 	writer := mapConvertWriterPool.Get().(*zlib.Writer)
 	writer.Reset(buffer)
 	_, err := writer.Write(data)
@@ -241,14 +300,23 @@ func zlibCompress(data []byte) ([]byte, error) {
 		err = writer.Close()
 	}
 	mapConvertWriterPool.Put(writer)
+	return err
+}
+
+// zlibCompress 复用压缩器与输出缓冲，批量转换时避免每个区块分配
+// zlib.Writer 的窗口/哈希表。
+func zlibCompress(data []byte) ([]byte, error) {
+	buffer := mapConvertBufferPool.Get().(*bytes.Buffer)
+	buffer.Reset()
+	err := zlibCompressInto(buffer, data)
 	var compressed []byte
 	if err == nil {
-		compressed = append([]byte(nil), buffer.Bytes()...)
+		compressed = make([]byte, buffer.Len())
+		copy(compressed, buffer.Bytes())
 	}
-	if buffer.Cap() > maxRegionChunkPayload {
-		buffer = new(bytes.Buffer)
+	if buffer.Cap() <= maxPooledRegionBuffer {
+		mapConvertBufferPool.Put(buffer)
 	}
-	mapConvertBufferPool.Put(buffer)
 	return compressed, err
 }
 
@@ -258,27 +326,28 @@ func listRegions(dir string) ([][2]int, error) {
 	if err != nil {
 		return nil, err
 	}
-	result := make([][2]int, 0)
+	result := make([][2]int, 0, len(entries))
 	for _, entry := range entries {
 		name := entry.Name()
 		if entry.IsDir() || !strings.HasPrefix(name, "r.") || !strings.HasSuffix(name, ".mca") {
 			continue
 		}
-		parts := strings.Split(strings.TrimSuffix(strings.TrimPrefix(name, "r."), ".mca"), ".")
-		if len(parts) != 2 {
+		coords := name[2 : len(name)-4]
+		xs, zs, ok := strings.Cut(coords, ".")
+		if !ok || strings.ContainsRune(zs, '.') {
 			continue
 		}
-		x, errX := strconv.Atoi(parts[0])
-		z, errZ := strconv.Atoi(parts[1])
+		x, errX := strconv.Atoi(xs)
+		z, errZ := strconv.Atoi(zs)
 		if errX == nil && errZ == nil {
 			result = append(result, [2]int{x, z})
 		}
 	}
-	sort.Slice(result, func(i, j int) bool {
-		if result[i][1] != result[j][1] {
-			return result[i][1] < result[j][1]
+	slices.SortFunc(result, func(a, b [2]int) int {
+		if c := cmp.Compare(a[1], b[1]); c != 0 {
+			return c
 		}
-		return result[i][0] < result[j][0]
+		return cmp.Compare(a[0], b[0])
 	})
 	return result, nil
 }
@@ -288,7 +357,7 @@ func chunkCoords(regionX, regionZ, slot int) (int, int) {
 }
 
 func regionFile(dir string, x, z int) string {
-	return filepath.Join(dir, fmt.Sprintf("r.%d.%d.mca", x, z))
+	return filepath.Join(dir, "r."+strconv.Itoa(x)+"."+strconv.Itoa(z)+".mca")
 }
 
 var errNoRegion = errors.New("区域目录不存在")

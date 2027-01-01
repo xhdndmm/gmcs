@@ -6,6 +6,7 @@ package server
 
 import (
 	"strconv"
+	"sync"
 
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
@@ -16,9 +17,84 @@ const (
 	chorusPlantName  = "minecraft:chorus_plant"
 )
 
+type chorusStateMeta struct {
+	flowerRange   registry.BlockStateRange
+	plantRange    registry.BlockStateRange
+	hasFlower     bool
+	hasPlant      bool
+	endStoneState uint16
+	hasEndStone   bool
+	flowerAges    [6]uint16
+	flowerAgeOK   [6]bool
+	plantStates   [64]uint16
+	plantOK       [64]bool
+}
+
+var chorusMetaCached = sync.OnceValue(func() chorusStateMeta {
+	var m chorusStateMeta
+	if def, ok := registry.BlockStateIDs[chorusFlowerName]; ok {
+		if r, ok := registry.BlockStateRangeOf(def); ok {
+			m.flowerRange = r
+			m.hasFlower = true
+		}
+	}
+	if def, ok := registry.BlockStateIDs[chorusPlantName]; ok {
+		if r, ok := registry.BlockStateRangeOf(def); ok {
+			m.plantRange = r
+			m.hasPlant = true
+		}
+	}
+	if endStone, ok := registry.BlockStateIDs["minecraft:end_stone"]; ok {
+		m.endStoneState = endStone
+		m.hasEndStone = true
+	}
+	props := map[string]string{"age": "0"}
+	for age := 0; age <= 5; age++ {
+		props["age"] = strconv.Itoa(age)
+		if st, ok := registry.BlockStateWithProps(chorusFlowerName, props); ok {
+			m.flowerAges[age] = st
+			m.flowerAgeOK[age] = true
+		}
+	}
+	pprops := map[string]string{"up": "false", "down": "false", "north": "false", "east": "false", "south": "false", "west": "false"}
+	boolStr := [2]string{"false", "true"}
+	for mask := 0; mask < 64; mask++ {
+		pprops["up"] = boolStr[mask&1]
+		pprops["down"] = boolStr[(mask>>1)&1]
+		pprops["north"] = boolStr[(mask>>2)&1]
+		pprops["east"] = boolStr[(mask>>3)&1]
+		pprops["south"] = boolStr[(mask>>4)&1]
+		pprops["west"] = boolStr[(mask>>5)&1]
+		if st, ok := registry.BlockStateWithProps(chorusPlantName, pprops); ok {
+			m.plantStates[mask] = st
+			m.plantOK[mask] = true
+		}
+	}
+	return m
+})
+
+var chorusNeighborOffsets = [6][3]int{
+	{0, 1, 0}, {0, -1, 0}, {0, 0, -1},
+	{1, 0, 0}, {0, 0, 1}, {-1, 0, 0},
+}
+
+var chorusHorizOffsets = [4][3]int{
+	{0, 0, -1}, {1, 0, 0}, {0, 0, 1}, {-1, 0, 0},
+}
+
+func r1306IsChorusState(m chorusStateMeta, state uint16) bool {
+	if state == world.AirBlock {
+		return false
+	}
+	return (m.hasFlower && state >= m.flowerRange.Start && state <= m.flowerRange.End) ||
+		(m.hasPlant && state >= m.plantRange.Start && state <= m.plantRange.End)
+}
+
 func isChorusState(state uint16) bool {
-	name, _, ok := registry.StateProps(state)
-	return ok && (name == chorusFlowerName || name == chorusPlantName)
+	if state == world.AirBlock {
+		return false
+	}
+	return r1306IsChorusState(chorusMetaCached(), state)
 }
 
 func (s *Server) setChorusBlock(w *world.World, dim world.Dimension, pos [3]int, state uint16) bool {
@@ -29,26 +105,20 @@ func (s *Server) setChorusBlock(w *world.World, dim world.Dimension, pos [3]int,
 	return true
 }
 
-// chorusPlantState 计算紫颂植物的连接属性。
-func (s *Server) chorusPlantState(w *world.World, pos [3]int) (uint16, bool) {
-	props := map[string]string{"up": "false", "down": "false", "north": "false", "east": "false", "south": "false", "west": "false"}
-	for _, entry := range []struct {
-		key string
-		dx  int
-		dy  int
-		dz  int
-	}{
-		{"up", 0, 1, 0}, {"down", 0, -1, 0}, {"north", 0, 0, -1},
-		{"east", 1, 0, 0}, {"south", 0, 0, 1}, {"west", -1, 0, 0},
-	} {
-		neighbor := [3]int{pos[0] + entry.dx, pos[1] + entry.dy, pos[2] + entry.dz}
-		state := w.BlockAtNoLoad(neighbor[0], neighbor[1], neighbor[2])
-		name, _, ok := registry.StateProps(state)
-		if ok && (name == chorusPlantName || name == chorusFlowerName) {
-			props[entry.key] = "true"
+func (s *Server) r1306ChorusPlantState(w *world.World, m chorusStateMeta, pos [3]int) (uint16, bool) {
+	mask := 0
+	for i, off := range chorusNeighborOffsets {
+		state := w.BlockAtNoLoad(pos[0]+off[0], pos[1]+off[1], pos[2]+off[2])
+		if r1306IsChorusState(m, state) {
+			mask |= 1 << i
 		}
 	}
-	return registry.BlockStateWithProps(chorusPlantName, props)
+	return m.plantStates[mask], m.plantOK[mask]
+}
+
+// chorusPlantState 计算紫颂植物的连接属性。
+func (s *Server) chorusPlantState(w *world.World, pos [3]int) (uint16, bool) {
+	return s.r1306ChorusPlantState(w, chorusMetaCached(), pos)
 }
 
 // tickChorusAt 是 ChorusFlowerBlock.randomTick 的简化但可玩实现：
@@ -58,49 +128,65 @@ func (s *Server) tickChorusAt(w *world.World, key containerKey, state uint16) {
 	if s.nextRandom()%5 != 0 {
 		return
 	}
-	age, ok := registry.BlockStateAge(state)
-	if !ok || age >= 5 {
+	m := chorusMetaCached()
+	var age int
+	if m.hasFlower && m.flowerRange.End-m.flowerRange.Start == 5 {
+		if state < m.flowerRange.Start || state > m.flowerRange.End {
+			return
+		}
+		age = int(state - m.flowerRange.Start)
+	} else {
+		var ok bool
+		age, ok = registry.BlockStateAge(state)
+		if !ok {
+			return
+		}
+	}
+	if age >= 5 {
 		return
 	}
 	above := [3]int{key.x, key.y + 1, key.z}
-	above2 := [3]int{key.x, key.y + 2, key.z}
 	if age < 4 && w.BlockAtNoLoad(above[0], above[1], above[2]) == world.AirBlock &&
-		w.BlockAtNoLoad(above2[0], above2[1], above2[2]) == world.AirBlock {
+		w.BlockAtNoLoad(key.x, key.y+2, key.z) == world.AirBlock {
 		s.growChorusFlower(w, key.dim, above, age+1)
 	}
 	if age < 4 {
-		dirs := [][3]int{{0, 0, -1}, {1, 0, 0}, {0, 0, 1}, {-1, 0, 0}}
-		for _, dir := range dirs {
-			target := [3]int{key.x + dir[0], key.y, key.z + dir[2]}
-			up := [3]int{target[0], target[1] + 1, target[2]}
-			below := w.BlockAtNoLoad(target[0], target[1]-1, target[2])
-			belowName, _, _ := registry.StateProps(below)
-			if w.BlockAtNoLoad(target[0], target[1], target[2]) != world.AirBlock ||
-				w.BlockAtNoLoad(up[0], up[1], up[2]) != world.AirBlock ||
-				(belowName != "minecraft:end_stone" && !isChorusState(below)) {
+		for _, dir := range chorusHorizOffsets {
+			tx, ty, tz := key.x+dir[0], key.y, key.z+dir[2]
+			if w.BlockAtNoLoad(tx, ty, tz) != world.AirBlock ||
+				w.BlockAtNoLoad(tx, ty+1, tz) != world.AirBlock {
 				continue
 			}
-			s.growChorusFlower(w, key.dim, target, age+1)
+			below := w.BlockAtNoLoad(tx, ty-1, tz)
+			if below == world.AirBlock {
+				continue
+			}
+			if !r1306IsChorusState(m, below) && (!m.hasEndStone || below != m.endStoneState) {
+				continue
+			}
+			s.growChorusFlower(w, key.dim, [3]int{tx, ty, tz}, age+1)
 			break
 		}
 	}
 	// 当前花在尝试生长后变为植物；没有可生长方向时保留花并进入成熟态。
-	if plant, ok := s.chorusPlantState(w, [3]int{key.x, key.y, key.z}); ok {
-		s.setChorusBlock(w, key.dim, [3]int{key.x, key.y, key.z}, plant)
+	pos := [3]int{key.x, key.y, key.z}
+	if plant, ok := s.r1306ChorusPlantState(w, m, pos); ok {
+		s.setChorusBlock(w, key.dim, pos, plant)
 	}
-	if age >= 4 {
-		if mature, ok := registry.BlockStateWithProps(chorusFlowerName, map[string]string{"age": "5"}); ok {
-			s.setChorusBlock(w, key.dim, [3]int{key.x, key.y, key.z}, mature)
-		}
+	if age >= 4 && m.flowerAgeOK[5] {
+		s.setChorusBlock(w, key.dim, pos, m.flowerAges[5])
 	}
 }
 
 func (s *Server) growChorusFlower(w *world.World, dim world.Dimension, pos [3]int, age int) {
-	flower, ok := registry.BlockStateWithProps(chorusFlowerName, map[string]string{"age": strconv.Itoa(age)})
-	if !ok {
+	if age < 0 || age > 5 {
 		return
 	}
-	s.setChorusBlock(w, dim, pos, flower)
+	m := chorusMetaCached()
+	if !m.flowerAgeOK[age] {
+		return
+	}
+	s.setChorusBlock(w, dim, pos, m.flowerAges[age])
 	s.registerCrop(dim, pos[0], pos[1], pos[2])
 }
 
@@ -109,22 +195,44 @@ func (s *Server) growChorusFlower(w *world.World, dim world.Dimension, pos [3]in
 // 避免留下悬浮的紫颂方块。
 func (s *Server) removeChorusConnected(w *world.World, dim world.Dimension, x, y, z int) {
 	type pos [3]int
-	seen := map[pos]struct{}{{x, y, z}: {}}
-	queue := []pos{{x, y, z}}
-	dirs := [][3]int{{0, 1, 0}, {0, -1, 0}, {0, 0, -1}, {1, 0, 0}, {0, 0, 1}, {-1, 0, 0}}
-	for len(queue) > 0 {
-		current := queue[0]
-		queue = queue[1:]
-		for _, dir := range dirs {
+	m := chorusMetaCached()
+	var queueBuf [32]pos
+	queueBuf[0] = pos{x, y, z}
+	queue := queueBuf[:1]
+	var seen map[pos]struct{}
+	for head := 0; head < len(queue); head++ {
+		current := queue[head]
+		for _, dir := range chorusNeighborOffsets {
 			next := pos{current[0] + dir[0], current[1] + dir[1], current[2] + dir[2]}
-			if _, ok := seen[next]; ok {
-				continue
+			if seen != nil {
+				if _, ok := seen[next]; ok {
+					continue
+				}
+			} else {
+				dup := false
+				for _, prev := range queue {
+					if prev == next {
+						dup = true
+						break
+					}
+				}
+				if dup {
+					continue
+				}
 			}
 			state := w.BlockAtNoLoad(next[0], next[1], next[2])
-			if !isChorusState(state) {
+			if !r1306IsChorusState(m, state) {
 				continue
 			}
-			seen[next] = struct{}{}
+			if seen == nil && len(queue) >= len(queueBuf) {
+				seen = make(map[pos]struct{}, len(queue)*2)
+				for _, prev := range queue {
+					seen[prev] = struct{}{}
+				}
+			}
+			if seen != nil {
+				seen[next] = struct{}{}
+			}
 			queue = append(queue, next)
 			if w.SetBlockLoaded(next[0], next[1], next[2], world.AirBlock) {
 				s.unregisterFarm(dim, next[0], next[1], next[2])

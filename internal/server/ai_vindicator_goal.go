@@ -100,7 +100,7 @@ func (g *goalVindicatorCore) step(ctx *aiContext) {
 }
 
 func isJohnnyVindicator(m *mob) bool {
-	return m != nil && m.Kind == mobVindicator && strings.EqualFold(m.CustomName, "Johnny")
+	return m != nil && m.Kind == mobVindicator && len(m.CustomName) == 6 && strings.EqualFold(m.CustomName, "Johnny")
 }
 
 // johnnyPreyLocked 返回 Johnny 卫道士 followRange 内最近的非灾厄活体生物。
@@ -111,17 +111,22 @@ func (s *Server) johnnyPreyLocked(m *mob) *mob {
 	}
 	var best *mob
 	bestDistance := ctxFollowRange(m)
+	bestDistSq := bestDistance * bestDistance
 	for _, other := range s.mobs {
 		if other == nil || other == m || other.Dead || other.Dim != m.Dim || mobRaiderKind(other.Kind) {
 			continue
 		}
 		dx, dz := other.X-m.X, other.Z-m.Z
-		distance := math.Hypot(dx, dz)
-		if distance > bestDistance {
+		if math.Abs(dx) > bestDistance || math.Abs(dz) > bestDistance {
 			continue
 		}
-		if best == nil || distance < bestDistance || (distance == bestDistance && other.ID < best.ID) {
-			best, bestDistance = other, distance
+		distSq := dx*dx + dz*dz
+		if distSq > bestDistSq {
+			continue
+		}
+		if best == nil || distSq < bestDistSq || (distSq == bestDistSq && other.ID < best.ID) {
+			best, bestDistSq = other, distSq
+			bestDistance = math.Sqrt(distSq)
 		}
 	}
 	return best

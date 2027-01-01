@@ -47,13 +47,16 @@ func (s *Server) nearestCreeperFelineLocked(source *mob) *mob {
 			}
 			for _, candidate := range idx.kindBuckets[kind] {
 				if candidate == nil || candidate == source || candidate.Dead ||
-					candidate.Dim != source.Dim || candidate.Kind != kind ||
-					!s.mobQueryStillPresentLocked(candidate) {
+					candidate.Dim != source.Dim || candidate.Kind != kind {
 					continue
 				}
 				dx, dz := candidate.X-source.X, candidate.Z-source.Z
+				if dx > mobCreeperAvoidCatRange || dx < -mobCreeperAvoidCatRange ||
+					dz > mobCreeperAvoidCatRange || dz < -mobCreeperAvoidCatRange {
+					continue
+				}
 				distSq := dx*dx + dz*dz
-				if distSq <= bestDistSq {
+				if distSq <= bestDistSq && s.mobQueryStillPresentLocked(candidate) {
 					bestDistSq = distSq
 					nearest = candidate
 				}
@@ -69,6 +72,10 @@ func (s *Server) nearestCreeperFelineLocked(source *mob) *mob {
 			continue
 		}
 		dx, dz := candidate.X-source.X, candidate.Z-source.Z
+		if dx > mobCreeperAvoidCatRange || dx < -mobCreeperAvoidCatRange ||
+			dz > mobCreeperAvoidCatRange || dz < -mobCreeperAvoidCatRange {
+			continue
+		}
 		distSq := dx*dx + dz*dz
 		if distSq <= bestDistSq {
 			bestDistSq = distSq

@@ -12,7 +12,9 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"compress/zlib"
 	"encoding/binary"
@@ -22,8 +24,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
 
 	"gmcs/internal/world/vanilla"
 )
@@ -106,7 +110,7 @@ func main() {
 			for name := range data.Functions {
 				names = append(names, name)
 			}
-			sort.Strings(names)
+			slices.Sort(names)
 			for _, name := range names {
 				fmt.Println(name)
 			}
@@ -143,17 +147,19 @@ func main() {
 			os.Exit(1)
 		}
 		fmt.Printf("节点 %s 在 y=%d 的取值网格：\n", *gridNode, *gridY)
+		var line strings.Builder
+		line.Grow(16 * 9)
 		for z := *gridZ; z < *gridZ+16; z++ {
-			line := ""
+			line.Reset()
 			for x := *gridX; x < *gridX+16; x++ {
 				value, err := router.EvaluateNamed(*gridNode, vanilla.Context{X: x, Y: *gridY, Z: z})
 				if err != nil {
 					fmt.Fprintf(os.Stderr, "%v\n", err)
 					os.Exit(1)
 				}
-				line += fmt.Sprintf("%9.4f", value)
+				fmt.Fprintf(&line, "%9.4f", value)
 			}
-			fmt.Println(line)
+			fmt.Println(line.String())
 		}
 		return
 	}
@@ -187,11 +193,11 @@ func main() {
 		}
 		positions = append(positions, pos)
 	}
-	sort.Slice(positions, func(i, j int) bool {
-		if positions[i].z != positions[j].z {
-			return positions[i].z < positions[j].z
+	slices.SortFunc(positions, func(a, b chunkPos) int {
+		if c := cmp.Compare(a.z, b.z); c != 0 {
+			return c
 		}
-		return positions[i].x < positions[j].x
+		return cmp.Compare(a.x, b.x)
 	})
 
 	if *names {
@@ -207,7 +213,7 @@ func main() {
 			for name := range counts {
 				keys = append(keys, name)
 			}
-			sort.Slice(keys, func(i, j int) bool { return counts[keys[i]] > counts[keys[j]] })
+			slices.SortFunc(keys, func(a, b string) int { return cmp.Compare(counts[b], counts[a]) })
 			fmt.Printf("chunk (%d,%d) blocks=%d\n", pos.x, pos.z, len(region[pos]))
 			for i, name := range keys {
 				if i >= *nameLimit {
@@ -440,45 +446,55 @@ func main() {
 				official := region[pos]
 				sampler := router.NewChunkSampler(pos.x, pos.z)
 				fmt.Printf("y=%d 官方(+ = 石头) / gmcs(+ = 密度>0)：\n", *pairY)
+				pairBase := (*pairY - setting.MinY) * 256
+				worldXBase, worldZBase := pos.x*16, pos.z*16
+				var wantLine, gotLine [16]byte
 				for z := 0; z < 16; z++ {
-					wantLine, gotLine := "", ""
+					rowBase := pairBase + (z << 4)
 					for x := 0; x < 16; x++ {
-						index := ((*pairY - setting.MinY) * 256) + (z * 16) + x
-						if official[index] == "minecraft:stone" {
-							wantLine += "+"
+						if official[rowBase+x] == "minecraft:stone" {
+							wantLine[x] = '+'
 						} else {
-							wantLine += "."
+							wantLine[x] = '.'
 						}
-						if sampler.Density(pos.x*16+x, *pairY, pos.z*16+z) > 0 {
-							gotLine += "+"
+						if sampler.Density(worldXBase+x, *pairY, worldZBase+z) > 0 {
+							gotLine[x] = '+'
 						} else {
-							gotLine += "."
+							gotLine[x] = '.'
 						}
 					}
-					fmt.Printf("  %s   %s\n", wantLine, gotLine)
+					fmt.Printf("  %s   %s\n", wantLine[:], gotLine[:])
 				}
 			}
 			if compared == 1 {
 				fmt.Println("每列最高的石头高度差 (官方 - gmcs)：")
+				worldXBase, worldZBase := pos.x*16, pos.z*16
+				lineBuf := make([]byte, 0, 16*4)
+				var numBuf [20]byte
 				for z := 0; z < 16; z++ {
-					line := ""
+					lineBuf = lineBuf[:0]
 					for x := 0; x < 16; x++ {
 						wantTop, gotTop := -999, -999
+						colOffset := (z << 4) + x
 						for y := setting.MinY + setting.Height - 1; y >= setting.MinY; y-- {
-							index := ((y - setting.MinY) * 256) + (z * 16) + x
+							index := ((y - setting.MinY) << 8) + colOffset
 							if wantTop == -999 && official[index] == "minecraft:stone" {
 								wantTop = y
 							}
-							if gotTop == -999 && sampler.Density(pos.x*16+x, y, pos.z*16+z) > 0 {
+							if gotTop == -999 && sampler.Density(worldXBase+x, y, worldZBase+z) > 0 {
 								gotTop = y
 							}
 							if wantTop != -999 && gotTop != -999 {
 								break
 							}
 						}
-						line += fmt.Sprintf("%4d", wantTop-gotTop)
+						num := strconv.AppendInt(numBuf[:0], int64(wantTop-gotTop), 10)
+						for pad := 4 - len(num); pad > 0; pad-- {
+							lineBuf = append(lineBuf, ' ')
+						}
+						lineBuf = append(lineBuf, num...)
 					}
-					fmt.Println(line)
+					fmt.Println(string(lineBuf))
 				}
 			}
 		}
@@ -535,37 +551,41 @@ func main() {
 		return
 	}
 
-	var diffFile *os.File
+	var diffFile *bufio.Writer
 	if *diffOut != "" {
-		var err error
-		diffFile, err = os.Create(*diffOut)
+		f, err := os.Create(*diffOut)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "创建差异文件失败: %v\n", err)
 			os.Exit(1)
 		}
-		defer diffFile.Close()
+		defer f.Close()
+		diffFile = bufio.NewWriterSize(f, 64*1024)
+		defer diffFile.Flush()
 	}
-	var leafDistanceFile *os.File
+	var leafDistanceFile *bufio.Writer
 	if *leafDistanceOut != "" {
-		var err error
-		leafDistanceFile, err = os.Create(*leafDistanceOut)
+		f, err := os.Create(*leafDistanceOut)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "创建树叶 distance 差异文件失败: %v\n", err)
 			os.Exit(1)
 		}
-		defer leafDistanceFile.Close()
+		defer f.Close()
+		leafDistanceFile = bufio.NewWriterSize(f, 64*1024)
+		defer leafDistanceFile.Flush()
 	}
-	var blockFile *os.File
+	var blockFile *bufio.Writer
 	if *blockOut != "" {
-		var err error
-		blockFile, err = os.Create(*blockOut)
+		f, err := os.Create(*blockOut)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "创建方块坐标文件失败: %v\n", err)
 			os.Exit(1)
 		}
-		defer blockFile.Close()
+		defer f.Close()
+		blockFile = bufio.NewWriterSize(f, 64*1024)
+		defer blockFile.Flush()
 	}
 	var onlyBlocks map[string]struct{}
+	var missingLabel, extraLabel string
 	if *onlyBlock != "" {
 		onlyBlocks = make(map[string]struct{})
 		for _, part := range strings.Split(*onlyBlock, ",") {
@@ -574,6 +594,8 @@ func main() {
 				onlyBlocks[qualifyBlock(name)] = struct{}{}
 			}
 		}
+		missingLabel = "缺少 " + *onlyBlock
+		extraLabel = "多出 " + *onlyBlock
 	}
 	totalBlocks, totalMismatch, baseSkips := 0, 0, 0
 	compared := 0
@@ -637,18 +659,30 @@ func main() {
 				}
 			}
 		}
+		worldXBase, worldZBase := pos.x*16, pos.z*16
+		var rowBuf []byte
+		if blockFile != nil || leafDistanceFile != nil || diffFile != nil {
+			rowBuf = make([]byte, 0, 128)
+		}
 		if blockFile != nil && len(onlyBlocks) != 0 {
 			for y := officialMinY; y < officialMinY+officialHeight; y++ {
+				yBase := (y - officialMinY) << 8
 				for z := 0; z < 16; z++ {
+					rowBase := yBase + (z << 4)
+					wz := worldZBase + z
 					for x := 0; x < 16; x++ {
-						index := ((y - officialMinY) * 256) + (z * 16) + x
+						index := rowBase + x
+						wx := worldXBase + x
 						if index < len(official) {
 							if _, ok := onlyBlocks[official[index]]; ok {
-								fmt.Fprintf(blockFile, "official %d %d %d %s\n", pos.x*16+x, y, pos.z*16+z, official[index])
+								rowBuf = appendBlockLine(rowBuf[:0], "official ", wx, y, wz, official[index])
+								_, _ = blockFile.Write(rowBuf)
 							}
 						}
-						if block := chunk.BlockAt(pos.x*16+x, y, pos.z*16+z).Name; func() bool { _, ok := onlyBlocks[block]; return ok }() {
-							fmt.Fprintf(blockFile, "gmcs %d %d %d %s\n", pos.x*16+x, y, pos.z*16+z, block)
+						block := chunk.BlockAt(wx, y, wz).Name
+						if _, ok := onlyBlocks[block]; ok {
+							rowBuf = appendBlockLine(rowBuf[:0], "gmcs ", wx, y, wz, block)
+							_, _ = blockFile.Write(rowBuf)
 						}
 					}
 				}
@@ -656,17 +690,22 @@ func main() {
 		}
 		mismatches := 0
 		examples := 0
-		perName := map[string]int{}
-		perY := map[int]int{}
+		perName := make(map[string]int, 16)
+		perY := make(map[int]int, 64)
+		officialLen := len(official)
 		for y := officialMinY; y < officialMinY+officialHeight; y++ {
+			yBase := (y - officialMinY) << 8
 			for z := 0; z < 16; z++ {
+				rowBase := yBase + (z << 4)
+				wz := worldZBase + z
 				for x := 0; x < 16; x++ {
-					index := ((y - officialMinY) * 256) + (z * 16) + x
-					if index < 0 || index >= len(official) {
+					index := rowBase + x
+					if index < 0 || index >= officialLen {
 						continue
 					}
+					wx := worldXBase + x
 					want := official[index]
-					block := chunk.BlockAt(pos.x*16+x, y, pos.z*16+z)
+					block := chunk.BlockAt(wx, y, wz)
 					got := block.Name
 					if distances != nil && want == got && distances[index] != 0 {
 						leafDistanceTotal++
@@ -674,15 +713,15 @@ func main() {
 						if gotDistance != distances[index] {
 							leafDistanceMismatch++
 							if leafDistanceFile != nil {
-								fmt.Fprintf(leafDistanceFile, "%d %d %d %d %d\n", pos.x*16+x, y, pos.z*16+z,
-									distances[index], gotDistance)
+								rowBuf = appendLeafDistanceLine(rowBuf[:0], wx, y, wz, distances[index], gotDistance)
+								_, _ = leafDistanceFile.Write(rowBuf)
 							}
 						}
 					}
 					if len(onlyBlocks) != 0 {
 						if baseChunk != nil {
 							officialBase := baseRegion[pos][index]
-							gmcsBase := baseChunk.BlockAt(pos.x*16+x, y, pos.z*16+z).Name
+							gmcsBase := baseChunk.BlockAt(wx, y, wz).Name
 							if officialBase != gmcsBase {
 								baseSkips++
 								totalBlocks++
@@ -696,12 +735,13 @@ func main() {
 							mismatches++
 							perY[y]++
 							if wantSelected {
-								perName["缺少 "+*onlyBlock]++
+								perName[missingLabel]++
 							} else {
-								perName["多出 "+*onlyBlock]++
+								perName[extraLabel]++
 							}
 							if diffFile != nil {
-								fmt.Fprintf(diffFile, "%d %d %d %s %s\n", pos.x*16+x, y, pos.z*16+z, want, got)
+								rowBuf = appendDiffLine(rowBuf[:0], wx, y, wz, want, got)
+								_, _ = diffFile.Write(rowBuf)
 							}
 						}
 						continue
@@ -712,11 +752,12 @@ func main() {
 						perY[y]++
 						perName[want+" -> "+got]++
 						if diffFile != nil {
-							fmt.Fprintf(diffFile, "%d %d %d %s %s\n", pos.x*16+x, y, pos.z*16+z, want, got)
+							rowBuf = appendDiffLine(rowBuf[:0], wx, y, wz, want, got)
+							_, _ = diffFile.Write(rowBuf)
 						}
 						if examples < 5 {
 							fmt.Printf("   (%d,%d,%d) 官方=%s gmcs=%s\n",
-								pos.x*16+x, y, pos.z*16+z, want, got)
+								wx, y, wz, want, got)
 							examples++
 						}
 					}
@@ -737,7 +778,7 @@ func main() {
 		for key := range perName {
 			keys = append(keys, key)
 		}
-		sort.Slice(keys, func(i, j int) bool { return perName[keys[i]] > perName[keys[j]] })
+		slices.SortFunc(keys, func(a, b string) int { return cmp.Compare(perName[b], perName[a]) })
 		for i, key := range keys {
 			if i >= 6 {
 				fmt.Printf("   ... 共 %d 种差异\n", len(keys))
@@ -752,6 +793,15 @@ func main() {
 	fmt.Printf("合计：%d / %d 个方块不一致\n", totalMismatch, totalBlocks)
 	if referenceLeafDistances != nil {
 		fmt.Printf("leaf distance mismatch: %d / %d\n", leafDistanceMismatch, leafDistanceTotal)
+	}
+	if diffFile != nil {
+		_ = diffFile.Flush()
+	}
+	if leafDistanceFile != nil {
+		_ = leafDistanceFile.Flush()
+	}
+	if blockFile != nil {
+		_ = blockFile.Flush()
 	}
 	if totalMismatch != 0 || leafDistanceMismatch != 0 {
 		os.Exit(1)
@@ -919,14 +969,26 @@ func readRegion(path string, minY, height int, cxMin, cxMax, czMin, czMax int, l
 	if len(raw) < 8192 {
 		return nil, nil, fmt.Errorf("文件太小，不是区域文件")
 	}
-	base := strings.TrimSuffix(strings.TrimSuffix(filepath.Base(path), ".mca"), ".r")
-	_ = base
 	regionX, regionZ, err := regionCoords(filepath.Base(path))
 	if err != nil {
 		return nil, nil, err
 	}
-	result := make(map[chunkPos][]string)
-	statuses := make(map[chunkPos]string)
+	// Pre-count matching chunks to size result maps once.
+	expected := 0
+	for i := 0; i < 1024; i++ {
+		location := binary.BigEndian.Uint32(raw[i*4 : i*4+4])
+		if location == 0 || location&0xFF == 0 {
+			continue
+		}
+		cx, cz := regionX*32+i%32, regionZ*32+i/32
+		if cx >= cxMin && cx <= cxMax && cz >= czMin && cz <= czMax {
+			expected++
+		}
+	}
+	result := make(map[chunkPos][]string, expected)
+	statuses := make(map[chunkPos]string, expected)
+	var decompBuf bytes.Buffer
+	intern := make(map[string]string, 128)
 	for i := 0; i < 1024; i++ {
 		location := binary.BigEndian.Uint32(raw[i*4 : i*4+4])
 		sectorOffset := int(location >> 8)
@@ -950,7 +1012,7 @@ func readRegion(path string, minY, height int, cxMin, cxMax, czMin, czMax int, l
 		}
 		compression := raw[start+4]
 		payload := raw[start+5 : start+4+length]
-		decoded, err := decompress(compression, payload)
+		decoded, err := decompressInto(compression, payload, &decompBuf)
 		if err != nil {
 			continue
 		}
@@ -958,7 +1020,7 @@ func readRegion(path string, minY, height int, cxMin, cxMax, czMin, czMax int, l
 		if leafDistances != nil {
 			distances = make([]byte, height*256)
 		}
-		names, status, err := decodeChunk(decoded, minY, height, distances)
+		names, status, err := decodeChunkWithIntern(decoded, minY, height, distances, intern)
 		if err != nil {
 			continue
 		}
@@ -973,35 +1035,158 @@ func readRegion(path string, minY, height int, cxMin, cxMax, czMin, czMax int, l
 
 // regionCoords 从 r.X.Z.mca 解析区域坐标。
 func regionCoords(name string) (int, int, error) {
-	var x, z int
-	if _, err := fmt.Sscanf(name, "r.%d.%d.mca", &x, &z); err != nil {
+	rest, ok := strings.CutPrefix(name, "r.")
+	if !ok {
+		return 0, 0, fmt.Errorf("invalid region filename %q", name)
+	}
+	rest, ok = strings.CutSuffix(rest, ".mca")
+	if !ok {
+		return 0, 0, fmt.Errorf("invalid region filename %q", name)
+	}
+	xs, zs, ok := strings.Cut(rest, ".")
+	if !ok {
+		return 0, 0, fmt.Errorf("invalid region filename %q", name)
+	}
+	x, err := strconv.Atoi(xs)
+	if err != nil {
+		return 0, 0, err
+	}
+	z, err := strconv.Atoi(zs)
+	if err != nil {
 		return 0, 0, err
 	}
 	return x, z, nil
 }
 
-// decompress 解压区块负载（1=gzip，2=zlib，3=未压缩）。
-func decompress(kind byte, payload []byte) ([]byte, error) {
+func appendBlockLine(buf []byte, prefix string, x, y, z int, block string) []byte {
+	buf = append(buf, prefix...)
+	buf = strconv.AppendInt(buf, int64(x), 10)
+	buf = append(buf, ' ')
+	buf = strconv.AppendInt(buf, int64(y), 10)
+	buf = append(buf, ' ')
+	buf = strconv.AppendInt(buf, int64(z), 10)
+	buf = append(buf, ' ')
+	buf = append(buf, block...)
+	buf = append(buf, '\n')
+	return buf
+}
+
+func appendLeafDistanceLine(buf []byte, x, y, z int, wantDist, gotDist byte) []byte {
+	buf = strconv.AppendInt(buf, int64(x), 10)
+	buf = append(buf, ' ')
+	buf = strconv.AppendInt(buf, int64(y), 10)
+	buf = append(buf, ' ')
+	buf = strconv.AppendInt(buf, int64(z), 10)
+	buf = append(buf, ' ')
+	buf = strconv.AppendUint(buf, uint64(wantDist), 10)
+	buf = append(buf, ' ')
+	buf = strconv.AppendUint(buf, uint64(gotDist), 10)
+	buf = append(buf, '\n')
+	return buf
+}
+
+func appendDiffLine(buf []byte, x, y, z int, want, got string) []byte {
+	buf = strconv.AppendInt(buf, int64(x), 10)
+	buf = append(buf, ' ')
+	buf = strconv.AppendInt(buf, int64(y), 10)
+	buf = append(buf, ' ')
+	buf = strconv.AppendInt(buf, int64(z), 10)
+	buf = append(buf, ' ')
+	buf = append(buf, want...)
+	buf = append(buf, ' ')
+	buf = append(buf, got...)
+	buf = append(buf, '\n')
+	return buf
+}
+
+var (
+	bytesReaderPool = sync.Pool{New: func() any { return new(bytes.Reader) }}
+	gzipReaderPool  sync.Pool
+	zlibReaderPool  sync.Pool
+	decompBufPool   = sync.Pool{New: func() any { return new(bytes.Buffer) }}
+)
+
+// decompressInto 解压区块负载到 dst 并返回结果切片（未压缩时直接返回 payload）。
+func decompressInto(kind byte, payload []byte, dst *bytes.Buffer) ([]byte, error) {
+	if kind == 3 {
+		return payload, nil
+	}
+	br := bytesReaderPool.Get().(*bytes.Reader)
+	br.Reset(payload)
+	defer bytesReaderPool.Put(br)
+
+	dst.Reset()
+	if minCap := len(payload) * 4; minCap < 4096 {
+		dst.Grow(4096)
+	} else {
+		dst.Grow(minCap)
+	}
+
 	switch kind {
 	case 1:
-		reader, err := gzip.NewReader(bytes.NewReader(payload))
+		var gr *gzip.Reader
+		var err error
+		if v := gzipReaderPool.Get(); v != nil {
+			gr = v.(*gzip.Reader)
+			err = gr.Reset(br)
+		} else {
+			gr, err = gzip.NewReader(br)
+		}
+		if err != nil {
+			if gr != nil {
+				gzipReaderPool.Put(gr)
+			}
+			return nil, err
+		}
+		_, err = dst.ReadFrom(gr)
+		_ = gr.Close()
+		gzipReaderPool.Put(gr)
 		if err != nil {
 			return nil, err
 		}
-		defer reader.Close()
-		return io.ReadAll(reader)
+		return dst.Bytes(), nil
 	case 2:
-		reader, err := zlib.NewReader(bytes.NewReader(payload))
+		var zr io.ReadCloser
+		var err error
+		if v := zlibReaderPool.Get(); v != nil {
+			zr = v.(io.ReadCloser)
+			err = zr.(zlib.Resetter).Reset(br, nil)
+		} else {
+			zr, err = zlib.NewReader(br)
+		}
+		if err != nil {
+			if zr != nil {
+				zlibReaderPool.Put(zr)
+			}
+			return nil, err
+		}
+		_, err = dst.ReadFrom(zr)
+		_ = zr.Close()
+		zlibReaderPool.Put(zr)
 		if err != nil {
 			return nil, err
 		}
-		defer reader.Close()
-		return io.ReadAll(reader)
-	case 3:
-		return payload, nil
+		return dst.Bytes(), nil
 	default:
 		return nil, fmt.Errorf("未知压缩类型 %d", kind)
 	}
+}
+
+// decompress 解压区块负载（1=gzip，2=zlib，3=未压缩）。
+func decompress(kind byte, payload []byte) ([]byte, error) {
+	if kind == 3 {
+		return payload, nil
+	}
+	buf := decompBufPool.Get().(*bytes.Buffer)
+	decoded, err := decompressInto(kind, payload, buf)
+	if err != nil {
+		decompBufPool.Put(buf)
+		return nil, err
+	}
+	out := make([]byte, len(decoded))
+	copy(out, decoded)
+	decompBufPool.Put(buf)
+	return out, nil
 }
 
 // ---- NBT ----
@@ -1034,8 +1219,9 @@ const (
 
 // nbtReader 是顺序 NBT 读取器。
 type nbtReader struct {
-	data []byte
-	pos  int
+	data   []byte
+	pos    int
+	intern map[string]string
 }
 
 func (r *nbtReader) need(n int) error {

@@ -7,6 +7,7 @@ package server
 import (
 	"math"
 	"strings"
+	"sync"
 
 	"gmcs/internal/config"
 	"gmcs/internal/item"
@@ -15,6 +16,81 @@ import (
 	"gmcs/internal/world"
 	"gmcs/internal/world/vanilla"
 )
+
+type mobInteractIDCache struct {
+	saddle            int32
+	lead              int32
+	nameTag           int32
+	shears            int32
+	bowl              int32
+	cod               int32
+	salmon            int32
+	amethystShard     int32
+	bucket            int32
+	goldIngot         int32
+	pandaSpawnEgg     int32
+	redMushroom       int32
+	goldenApple       int32
+	wolfArmor         int32
+	ironGolemRepair   int32
+	bucketFillSound   int32
+	bucketFillOK      bool
+	shearsSnipSound   int32
+	shearsSnipOK      bool
+	mooshroomShear    int32
+	mooshroomShearOK  bool
+	zvCureSound       int32
+	zvCureOK          bool
+	zvConvertedSound  int32
+	zvConvertedOK     bool
+	happyVillagerPart int32
+	happyVillagerOK   bool
+	eatSounds         [mobKindCount]int32
+	eatSoundOK        [mobKindCount]bool
+}
+
+var mobInteractIDs = sync.OnceValue(func() mobInteractIDCache {
+	var c mobInteractIDCache
+	c.saddle = registry.ItemIDs["minecraft:saddle"]
+	c.lead = registry.ItemIDs["minecraft:lead"]
+	c.nameTag = registry.ItemIDs["minecraft:name_tag"]
+	c.shears = registry.ItemIDs["minecraft:shears"]
+	c.bowl = registry.ItemIDs["minecraft:bowl"]
+	c.cod = registry.ItemIDs["minecraft:cod"]
+	c.salmon = registry.ItemIDs["minecraft:salmon"]
+	c.amethystShard = registry.ItemIDs["minecraft:amethyst_shard"]
+	c.bucket = registry.ItemIDs["minecraft:bucket"]
+	c.goldIngot = registry.ItemIDs["minecraft:gold_ingot"]
+	c.pandaSpawnEgg = registry.ItemIDs["minecraft:panda_spawn_egg"]
+	c.redMushroom = registry.ItemIDs["minecraft:red_mushroom"]
+	c.goldenApple = registry.ItemIDs["minecraft:golden_apple"]
+	c.wolfArmor = registry.ItemIDs[wolfArmorItemName]
+	c.ironGolemRepair = registry.ItemIDs[ironGolemRepairItem]
+	c.bucketFillSound, c.bucketFillOK = registry.StaticEntryID("minecraft:sound_event", "minecraft:item.bucket.fill")
+	c.shearsSnipSound, c.shearsSnipOK = registry.StaticEntryID("minecraft:sound_event", "minecraft:item.shears.snip")
+	c.mooshroomShear, c.mooshroomShearOK = registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.mooshroom.shear")
+	c.zvCureSound, c.zvCureOK = registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.zombie_villager.cure")
+	c.zvConvertedSound, c.zvConvertedOK = registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.zombie_villager.converted")
+	c.happyVillagerPart, c.happyVillagerOK = registry.StaticEntryID("minecraft:particle_type", "minecraft:happy_villager")
+	genericEat, genericEatOK := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.generic.eat")
+	for i := range mobKinds {
+		name := mobKinds[i].name
+		if name == "" {
+			continue
+		}
+		id, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity."+name+".eat")
+		if !ok {
+			id, ok = genericEat, genericEatOK
+		}
+		c.eatSounds[i] = id
+		c.eatSoundOK[i] = ok
+	}
+	return c
+})
+
+func isItemID(stack item.Stack, id int32) bool {
+	return id != 0 && !stack.IsEmpty() && stack.ItemID == id
+}
 
 // 生物交互：喂食、求偶、繁殖与挤奶。
 //
@@ -76,24 +152,36 @@ func mobFoodTag(kind mobKind) string {
 // 羊驼的地毯来自 minecraft:wool_carpets 物品标签，因此苔藓地毯等非羊毛
 // 地毯物品不会被误当作羊驼地毯。僵尸鹦鹉螺的 body 槽接受
 // minecraft:can_wear_nautilus_armor 实体标签对应的五种鹦鹉螺铠甲。
+func r1201OutOfMobInteractRange(px, py, pz, mx, my, mz, maxHoriz, maxVert float64) bool {
+	if math.Abs(py-my) > maxVert {
+		return true
+	}
+	dx, dz := px-mx, pz-mz
+	if math.Abs(dx) > maxHoriz || math.Abs(dz) > maxHoriz {
+		return true
+	}
+	return math.Hypot(dx, dz) > maxHoriz
+}
+
 func mobBodyEquipmentAllowed(kind mobKind, stack item.Stack) bool {
-	name, ok := registry.ItemName(stack.ItemID)
-	if !ok {
+	if stack.IsEmpty() {
 		return false
 	}
 	switch kind {
-	case mobHorse, mobZombieHorse:
-		return strings.HasSuffix(name, "_horse_armor")
 	case mobWolf:
-		return name == wolfArmorItemName
-	case mobNautilus, mobZombieNautilus:
-		return strings.HasSuffix(name, "_nautilus_armor")
+		return stack.ItemID == mobInteractIDs().wolfArmor
 	case mobLlama, mobTraderLlama:
 		return registry.ItemInTag("minecraft:wool_carpets", stack.ItemID)
 	case mobHappyGhast:
 		// 1.21.11 HappyGhast.canUseSlot(BODY) 接受 #minecraft:harnesses
 		// 物品标签（16 种颜色的挽具），不是 SADDLE 槽。
 		return registry.ItemInTag("minecraft:harnesses", stack.ItemID)
+	case mobHorse, mobZombieHorse:
+		name, ok := registry.ItemName(stack.ItemID)
+		return ok && strings.HasSuffix(name, "_horse_armor")
+	case mobNautilus, mobZombieNautilus:
+		name, ok := registry.ItemName(stack.ItemID)
+		return ok && strings.HasSuffix(name, "_nautilus_armor")
 	}
 	return false
 }
@@ -127,10 +215,11 @@ func (s *Server) tryPigInteraction(player *session, targetID int32) bool {
 	}
 	px, py, pz, _, _ := player.playerPosition()
 	slot := player.selectedHotbarSlot()
+	held := player.inventory.Get(slot)
 	s.entityMu.Lock()
 	m := s.mobs[targetID]
 	if m == nil || m.Dead || !isRideableMob(m.Kind) || m.Dim != player.dimensionID() ||
-		math.Hypot(px-m.X, pz-m.Z) > playerEntityInteractionRange(player) || math.Abs(py-m.Y) > 3 {
+		r1201OutOfMobInteractRange(px, py, pz, m.X, m.Y, m.Z, playerEntityInteractionRange(player), 3) {
 		s.entityMu.Unlock()
 		return false
 	}
@@ -145,13 +234,13 @@ func (s *Server) tryPigInteraction(player *session, targetID int32) bool {
 	}
 	// 食物优先于骑乘（原版 Animal/AbstractHorse.mobInteract 先处理喂食）；
 	// 返回 false 交给 handleInteract 的食物/繁殖分支。
-	if mobAcceptsFood(m.Kind, player.inventory.Get(slot)) {
+	if mobAcceptsFood(m.Kind, held) {
 		s.entityMu.Unlock()
 		return false
 	}
 	// body 装备（马铠/羊驼地毯/狼铠/快乐恶魂挽具）优先于骑乘：否则已上鞍
 	// 的马或羊驼会直接骑上去，装备永远无法通过右键穿上。
-	if mobBodyEquipmentAllowed(m.Kind, player.inventory.Get(slot)) && mobAcceptsBodyEquipment(m, player) {
+	if mobBodyEquipmentAllowed(m.Kind, held) && mobAcceptsBodyEquipment(m, player) {
 		s.entityMu.Unlock()
 		return false
 	}
@@ -169,8 +258,7 @@ func (s *Server) tryPigInteraction(player *session, targetID int32) bool {
 			return false
 		}
 	} else if !m.Saddle && mobRequiresSaddle(m.Kind) {
-		held := player.inventory.Get(slot)
-		if !isItem(held, "minecraft:saddle") {
+		if !isItemID(held, mobInteractIDs().saddle) {
 			s.entityMu.Unlock()
 			return false
 		}
@@ -324,7 +412,7 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	s.entityMu.Lock()
 	m := s.mobs[details.TargetID]
 	if m == nil || m.Dead || m.Dim != player.dimensionID() ||
-		math.Hypot(px-m.X, pz-m.Z) > playerEntityInteractionRange(player) || math.Abs(py-m.Y) > 4 {
+		r1201OutOfMobInteractRange(px, py, pz, m.X, m.Y, m.Z, playerEntityInteractionRange(player), 4) {
 		s.entityMu.Unlock()
 		return
 	}
@@ -372,8 +460,9 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 		}
 	}
 
+	ids := mobInteractIDs()
 	// 牵引绳：再次使用解除；否则绑定到玩家。物品消耗由下方统一处理。
-	if isItem(held, "minecraft:lead") {
+	if isItemID(held, ids.lead) {
 		if m.LeashHolder == player.uuid {
 			m.LeashHolder = [16]byte{}
 			m.LeashHolderID = 0
@@ -389,7 +478,7 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 			packets = append(packets, protocol.EncodeSetEntityLink(m.ID, player.entityID))
 			consumed = true
 		}
-	} else if isItem(held, "minecraft:name_tag") && held.CustomName != "" {
+	} else if isItemID(held, ids.nameTag) && held.CustomName != "" {
 		m.CustomName = held.CustomName
 		m.CustomNameVisible = true
 		packets = append(packets,
@@ -397,7 +486,7 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 				protocol.AppendNBTString(nil, m.CustomName)),
 			protocol.EncodeEntityMetadataBool(m.ID, protocol.EntityMetadataCustomNameVisibleIndex, true))
 		consumed = true
-	} else if m.Kind == mobIronGolem && isItem(held, ironGolemRepairItem) {
+	} else if m.Kind == mobIronGolem && isItemID(held, ids.ironGolemRepair) {
 		// 铁傀儡治疗（原版 IronGolem.mobInteract）：恢复 25 点生命、播放修复
 		// 音效，生存模式消耗 1 个铁锭；生命已满时不消耗（见 iron_golem.go）。
 		var repairPackets [][]byte
@@ -485,12 +574,12 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 		consumed = true
 	}
 	// 剪刀剪羊毛：第一次剪下 1–3 个羊毛；羊进入 sheared 状态。
-	if !m.Baby && m.Kind == mobSheep && !m.Sheared && isItem(held, "minecraft:shears") {
+	if !m.Baby && m.Kind == mobSheep && !m.Sheared && isItemID(held, ids.shears) {
 		m.Sheared = true
 		woolDrop = 1 + int32(s.nextRandom()%3)
 		woolColor = m.SheepColor
 		sheared = true
-	} else if m.Kind == mobSnowGolem && isItem(held, "minecraft:shears") &&
+	} else if m.Kind == mobSnowGolem && isItemID(held, ids.shears) &&
 		!m.Equipment[protocol.EquipmentHead].IsEmpty() {
 		// 雪傀儡剪南瓜：取下头部装备并掉出雕刻南瓜，剪刀损耗 1 点。
 		m.Equipment[protocol.EquipmentHead] = item.Empty()
@@ -498,7 +587,7 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 		snowPumpkinDrop = true
 		shearDamaged = true
 		sheared = true
-	} else if !m.Baby && m.Kind == mobMooshroom && isItem(held, "minecraft:shears") {
+	} else if !m.Baby && m.Kind == mobMooshroom && isItemID(held, ids.shears) {
 		// 哞菇剪取（原版 Mooshroom.shear）：掉落 5 个红蘑菇、播放剪取音效，
 		// 并在原位置转换成牛。原版 convertTo 无法原地改实体类型，因此新建
 		// 一只牛并移除哞菇；自定义名沿用（与发射器剪取路径一致）。
@@ -511,13 +600,13 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 		mooshroomYaw, mooshroomPitch = m.Yaw, m.Pitch
 		shearDamaged = true
 		sheared = true
-	} else if !m.Baby && m.Kind == mobMooshroom && isItem(held, "minecraft:bowl") {
+	} else if !m.Baby && m.Kind == mobMooshroom && isItemID(held, ids.bowl) {
 		// 对哞菇使用碗获得蘑菇煲；碗被替换而不是消耗。
 		if stewStack, err := item.FromName("minecraft:mushroom_stew", 1); err == nil {
 			replaceHeldWithItem(stewStack)
 		}
 	} else if m.Kind == mobDolphin && !m.Baby && m.Dim == world.DimensionOverworld &&
-		(isItem(held, "minecraft:cod") || isItem(held, "minecraft:salmon")) {
+		(isItemID(held, ids.cod) || isItemID(held, ids.salmon)) {
 		// 海豚引路：喂食生鳕鱼/生鲑鱼后记录最近 buried_treasure 中心作为
 		// 引路目标（原版海豚会把玩家带向最近宝藏；结构查询使用 worldgen
 		// 官方 random_spread 定位）。
@@ -534,7 +623,7 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	} else if consumed || sheared {
 
 		// 驯服食物/剪毛已处理，跳过后续食物/繁殖分支。
-	} else if m.Kind == mobAllay && isItem(held, "minecraft:amethyst_shard") &&
+	} else if m.Kind == mobAllay && isItemID(held, ids.amethystShard) &&
 		m.DuplicationCooldown == 0 && s.allayDancing(m) {
 		// Allay 复制（原版 Allay.mobInteract 的紫水晶碎片分支）：跳舞中且
 		// 未在冷却时消耗 1 个碎片，解锁后生成新的 Allay（见 allay.go）。
@@ -564,16 +653,16 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 		}
 		packets = append(packets, mobEquipmentPacket(m))
 		consumed = true
-	} else if (m.Kind == mobCow || m.Kind == mobMooshroom) && !m.Baby && isItem(held, "minecraft:bucket") {
+	} else if (m.Kind == mobCow || m.Kind == mobMooshroom) && !m.Baby && isItemID(held, ids.bucket) {
 		milk, err := item.FromName("minecraft:milk_bucket", 1)
 		if err == nil {
 			replaceHeldWithItem(milk)
-			if sound, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:item.bucket.fill"); ok {
+			if ids.bucketFillOK {
 				packets = append(packets, protocol.EncodeEntitySoundEffect(
-					sound, protocol.SoundCategoryNeutral, m.ID, 1, 1, 0))
+					ids.bucketFillSound, protocol.SoundCategoryNeutral, m.ID, 1, 1, 0))
 			}
 		}
-	} else if m.Kind == mobPiglin && !m.Baby && isItem(held, "minecraft:gold_ingot") {
+	} else if m.Kind == mobPiglin && !m.Baby && isItemID(held, ids.goldIngot) {
 		// 猪灵以物易物：消耗 1 个金锭并进入 120 tick 欣赏阶段，由 tickMobs
 		// 的 tickPiglinBarterPickupLocked 在倒计时后抛出战利品。
 		if stack, ok := s.rollPiglinBarter(); ok {
@@ -581,14 +670,14 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 			m.PiglinBarterResult = stack
 			consumed = true
 		}
-	} else if m.Kind == mobPanda && !m.Baby && isItem(held, "minecraft:panda_spawn_egg") {
+	} else if m.Kind == mobPanda && !m.Baby && isItemID(held, ids.pandaSpawnEgg) {
 		// 熊猫单亲繁殖路径（原版 SpawnEggItem 对成年熊猫右键调用 setGenesFromParents(mother, null)）。
 		main, hidden := s.pandaOffspringGenes(m, nil)
 		singlePandaBirth = &pendingPandaBirth{
 			dim: m.Dim, x: m.X, y: m.Y, z: m.Z, main: main, hidden: hidden,
 		}
 		consumed = true
-	} else if m.Kind == mobZombieHorse && !m.Baby && isItem(held, "minecraft:red_mushroom") {
+	} else if m.Kind == mobZombieHorse && !m.Baby && isItemID(held, ids.redMushroom) {
 		// 1.21.11 僵尸马：红蘑菇治疗（+3 HP）并将僵尸马转为持久化。
 		m.PersistenceRequired = true
 		if m.Health < stats.health {
@@ -626,19 +715,15 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 			consumed = true
 		}
 		if fedForGrowth {
-			if particleID, ok := registry.StaticEntryID("minecraft:particle_type", "minecraft:happy_villager"); ok {
+			if ids.happyVillagerOK {
 				packets = append(packets, protocol.EncodeLevelParticles(
-					m.X, m.Y+float64(mobBodyHeight(m.Kind))*0.5, m.Z, 0.3, 0.3, 0.3, 0, 7, particleID, false))
+					m.X, m.Y+float64(mobBodyHeight(m.Kind))*0.5, m.Z, 0.3, 0.3, 0.3, 0, 7, ids.happyVillagerPart, false))
 			}
 		}
 		if consumed {
-			eatSound, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity."+stats.name+".eat")
-			if !ok {
-				eatSound, ok = registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.generic.eat")
-			}
-			if ok {
+			if ids.eatSoundOK[m.Kind] {
 				packets = append(packets, protocol.EncodeEntitySoundEffect(
-					eatSound, protocol.SoundCategoryNeutral, m.ID, 1, 1, 0))
+					ids.eatSounds[m.Kind], protocol.SoundCategoryNeutral, m.ID, 1, 1, 0))
 			}
 		}
 		if consumed && m.Kind == mobNautilus &&
@@ -691,9 +776,9 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	}
 	if mooshroomSheared {
 		// 音效先于移除包发出，客户端才能把音效定位到哞菇实体。
-		if sound, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.mooshroom.shear"); ok {
+		if ids.mooshroomShearOK {
 			s.broadcastToNearby(dim, protocol.EncodeEntitySoundEffect(
-				sound, protocol.SoundCategoryNeutral, mooshroomID, 1, 1, 0), x, z, s.playerSnapshot())
+				ids.mooshroomShear, protocol.SoundCategoryNeutral, mooshroomID, 1, 1, 0), x, z, s.playerSnapshot())
 		}
 		s.broadcastToNearby(dim, protocol.EncodeRemoveEntities([]int32{mooshroomID}), x, z, s.playerSnapshot())
 		s.untrackEntityEverywhere(mooshroomID)
@@ -750,14 +835,15 @@ func (s *Server) tryArmorStandInteraction(player *session, details protocol.Inte
 	held := player.inventory.Get(handSlot)
 	// 命名牌与牵引绳由 handleInteract 的通用路径处理，ArmorStand.interactAt
 	// 对命名牌返回 PASS。
-	if isItem(held, "minecraft:name_tag") || isItem(held, "minecraft:lead") {
+	ids := mobInteractIDs()
+	if isItemID(held, ids.nameTag) || isItemID(held, ids.lead) {
 		return false
 	}
 	px, py, pz, _, _ := player.playerPosition()
 	s.entityMu.Lock()
 	m := s.mobs[details.TargetID]
 	if m == nil || m.Dead || m.Kind != mobArmorStand || m.Dim != player.dimensionID() ||
-		math.Hypot(px-m.X, pz-m.Z) > playerEntityInteractionRange(player) || math.Abs(py-m.Y) > 4 {
+		r1201OutOfMobInteractRange(px, py, pz, m.X, m.Y, m.Z, playerEntityInteractionRange(player), 4) {
 		s.entityMu.Unlock()
 		return false
 	}
@@ -837,8 +923,11 @@ func armorStandSwapItem(player *session, m *mob, slot int, held item.Stack, hand
 
 // mobAcceptsFood 报告物品是否属于该生物的食用标签。
 func mobAcceptsFood(kind mobKind, stack item.Stack) bool {
+	if stack.IsEmpty() {
+		return false
+	}
 	if kind == mobZombieHorse {
-		return isItem(stack, "minecraft:red_mushroom")
+		return isItemID(stack, mobInteractIDs().redMushroom)
 	}
 	tag := mobFoodTag(kind)
 	return tag != "" && registry.ItemInTag(tag, stack.ItemID)
@@ -848,7 +937,7 @@ func mobAcceptsFood(kind mobKind, stack item.Stack) bool {
 // 个体接受完整 minecraft:nautilus_food；未驯服成年人只接受
 // minecraft:nautilus_taming_items（pufferfish / pufferfish_bucket）。
 func nautilusAcceptsFood(m *mob, stack item.Stack) bool {
-	if m == nil {
+	if m == nil || stack.IsEmpty() {
 		return false
 	}
 	tag := mobTameFoodTag(mobNautilus)
@@ -892,7 +981,8 @@ func (s *Server) tryCureZombieVillager(player *session, details protocol.Interac
 	if details.Hand == 1 {
 		handSlot = item.SlotOffhand
 	}
-	if !isItem(player.inventory.Get(handSlot), "minecraft:golden_apple") {
+	ids := mobInteractIDs()
+	if !isItemID(player.inventory.Get(handSlot), ids.goldenApple) {
 		return false
 	}
 	px, py, pz, _, _ := player.playerPosition()
@@ -900,7 +990,7 @@ func (s *Server) tryCureZombieVillager(player *session, details protocol.Interac
 	m := s.mobs[details.TargetID]
 	if m == nil || m.Dead || m.Dim != player.dimensionID() || m.Kind != mobZombieVillager ||
 		m.CureTicks > 0 || !m.Effects[registry.MobEffectWeakness].active ||
-		math.Hypot(px-m.X, pz-m.Z) > playerEntityInteractionRange(player) || math.Abs(py-m.Y) > 4 {
+		r1201OutOfMobInteractRange(px, py, pz, m.X, m.Y, m.Z, playerEntityInteractionRange(player), 4) {
 		s.entityMu.Unlock()
 		return false
 	}
@@ -922,11 +1012,11 @@ func (s *Server) tryCureZombieVillager(player *session, details protocol.Interac
 	}
 	// 治愈开始播放 entity.zombie_villager.cure（原版由实体事件 16 在客户端
 	// 播放）：音量 1–2、音高 0.3–1.0，与客户端取随机范围的近似一致。
-	if sound, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.zombie_villager.cure"); ok {
+	if ids.zvCureOK {
 		volume := 1 + float32(s.nextRandom()%1000)/1000
 		pitch := 0.3 + float32(s.nextRandom()%1000)/1000*0.7
 		s.broadcastToNearby(dim, protocol.EncodeEntitySoundEffect(
-			sound, protocol.SoundCategoryHostile, id, volume, pitch, 0), x, z, s.playerSnapshot())
+			ids.zvCureSound, protocol.SoundCategoryHostile, id, volume, pitch, 0), x, z, s.playerSnapshot())
 	}
 	return true
 }
@@ -963,16 +1053,20 @@ func (s *Server) finishZombieVillagerCure(cure pendingZombieVillagerCure) {
 		s.broadcastToNearby(dim, protocol.EncodeEntityMetadataBool(
 			id, protocol.EntityMetadataAgeableBabyIndex, true), x, z, s.playerSnapshot())
 	}
-	if sound, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.zombie_villager.converted"); ok {
+	ids := mobInteractIDs()
+	if ids.zvConvertedOK {
 		s.broadcastToNearby(dim, protocol.EncodeEntitySoundEffect(
-			sound, protocol.SoundCategoryHostile, id, 1, 1, 0), x, z, s.playerSnapshot())
+			ids.zvConvertedSound, protocol.SoundCategoryHostile, id, 1, 1, 0), x, z, s.playerSnapshot())
 	}
 }
 
 // isItem 报告堆栈是否为指定物品。
 func isItem(stack item.Stack, name string) bool {
-	id, err := registry.ItemID(name)
-	return err == nil && stack.ItemID == id
+	if stack.IsEmpty() {
+		return false
+	}
+	id, ok := registry.ItemIDs[name]
+	return ok && stack.ItemID == id
 }
 
 // syncInventorySlot 在玩家物品栏窗口（窗口 0）打开时同步单个槽位。
@@ -1013,7 +1107,7 @@ func (s *Server) tryMountParrot(player *session, details protocol.InteractDetail
 	m := s.mobs[details.TargetID]
 	if m == nil || m.Dead || m.Kind != mobParrot || !m.Tamed || m.Owner != player.name ||
 		m.Dim != player.dimensionID() || m.Passenger != nil || m.LeashHolder != ([16]byte{}) ||
-		math.Hypot(px-m.X, pz-m.Z) > playerEntityInteractionRange(player) || math.Abs(py-m.Y) > 4 {
+		r1201OutOfMobInteractRange(px, py, pz, m.X, m.Y, m.Z, playerEntityInteractionRange(player), 4) {
 		s.entityMu.Unlock()
 		return false
 	}
@@ -1060,7 +1154,7 @@ func (s *Server) tryToggleTamedSitting(player *session, details protocol.Interac
 	m := s.mobs[details.TargetID]
 	if m == nil || m.Dead || m.Dim != player.dimensionID() || !m.Tamed || !isTamableMob(m.Kind) ||
 		m.Kind == mobZombieNautilus ||
-		math.Hypot(px-m.X, pz-m.Z) > playerEntityInteractionRange(player) || math.Abs(py-m.Y) > 4 {
+		r1201OutOfMobInteractRange(px, py, pz, m.X, m.Y, m.Z, playerEntityInteractionRange(player), 4) {
 		return false
 	}
 	m.Sitting = !m.Sitting
@@ -1087,7 +1181,8 @@ func (s *Server) tryShearWolfArmor(player *session, details protocol.InteractDet
 	if details.Hand == 1 {
 		handSlot = item.SlotOffhand
 	}
-	if !isItem(player.inventory.Get(handSlot), "minecraft:shears") {
+	ids := mobInteractIDs()
+	if !isItemID(player.inventory.Get(handSlot), ids.shears) {
 		return false
 	}
 	px, py, pz, _, _ := player.playerPosition()
@@ -1095,8 +1190,8 @@ func (s *Server) tryShearWolfArmor(player *session, details protocol.InteractDet
 	m := s.mobs[details.TargetID]
 	if m == nil || m.Dead || m.Dim != player.dimensionID() || m.Kind != mobWolf ||
 		!m.Tamed || m.Owner != player.name ||
-		!isItem(m.Equipment[protocol.EquipmentBody], wolfArmorItemName) ||
-		math.Hypot(px-m.X, pz-m.Z) > playerEntityInteractionRange(player) || math.Abs(py-m.Y) > 4 {
+		!isItemID(m.Equipment[protocol.EquipmentBody], ids.wolfArmor) ||
+		r1201OutOfMobInteractRange(px, py, pz, m.X, m.Y, m.Z, playerEntityInteractionRange(player), 4) {
 		s.entityMu.Unlock()
 		return false
 	}
@@ -1118,9 +1213,9 @@ func (s *Server) tryShearWolfArmor(player *session, details protocol.InteractDet
 	}
 	// 取下的铠甲掉落在狼脚下（原版 spawnAtLocation）。
 	s.spawnItem(dim, armor, x, y+0.5, z, 0, 0.1, 0, itemPickupDelayPlayer)
-	if sound, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:item.shears.snip"); ok {
+	if ids.shearsSnipOK {
 		s.broadcastToNearby(dim, protocol.EncodeEntitySoundEffect(
-			sound, protocol.SoundCategoryNeutral, id, 1, 1, 0), x, z, s.playerSnapshot())
+			ids.shearsSnipSound, protocol.SoundCategoryNeutral, id, 1, 1, 0), x, z, s.playerSnapshot())
 	}
 	s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
 	return true
@@ -1136,7 +1231,8 @@ func (s *Server) tryShearMobSaddle(player *session, details protocol.InteractDet
 	if details.Hand == 1 {
 		handSlot = item.SlotOffhand
 	}
-	if !isItem(player.inventory.Get(handSlot), "minecraft:shears") {
+	ids := mobInteractIDs()
+	if !isItemID(player.inventory.Get(handSlot), ids.shears) {
 		return false
 	}
 	px, py, pz, _, _ := player.playerPosition()
@@ -1145,7 +1241,7 @@ func (s *Server) tryShearMobSaddle(player *session, details protocol.InteractDet
 	if m == nil || m.Dead || m.Dim != player.dimensionID() ||
 		(m.Kind != mobNautilus && m.Kind != mobZombieNautilus) ||
 		!m.Saddle || m.Passenger != nil || len(m.MobPassengers) > 0 ||
-		math.Hypot(px-m.X, pz-m.Z) > playerEntityInteractionRange(player) || math.Abs(py-m.Y) > 4 {
+		r1201OutOfMobInteractRange(px, py, pz, m.X, m.Y, m.Z, playerEntityInteractionRange(player), 4) {
 		s.entityMu.Unlock()
 		return false
 	}
@@ -1159,12 +1255,12 @@ func (s *Server) tryShearMobSaddle(player *session, details protocol.InteractDet
 	if !creative {
 		player.damageInventoryItem(handSlot, 1)
 	}
-	if saddleID, err := registry.ItemID("minecraft:saddle"); err == nil {
-		s.spawnItem(dim, item.Stack{ItemID: saddleID, Count: 1}, x, y+0.5, z, 0, 0.1, 0, itemPickupDelayPlayer)
+	if ids.saddle != 0 {
+		s.spawnItem(dim, item.Stack{ItemID: ids.saddle, Count: 1}, x, y+0.5, z, 0, 0.1, 0, itemPickupDelayPlayer)
 	}
-	if sound, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:item.shears.snip"); ok {
+	if ids.shearsSnipOK {
 		s.broadcastToNearby(dim, protocol.EncodeEntitySoundEffect(
-			sound, protocol.SoundCategoryNeutral, id, 1, 1, 0), x, z, s.playerSnapshot())
+			ids.shearsSnipSound, protocol.SoundCategoryNeutral, id, 1, 1, 0), x, z, s.playerSnapshot())
 	}
 	if packet != nil {
 		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
@@ -1184,11 +1280,12 @@ func (s *Server) tryTransferLeashToMob(player *session, details protocol.Interac
 	target := s.mobs[details.TargetID]
 	if target == nil || target.Dead || target.Dim != player.dimensionID() ||
 		len(target.MobPassengers) > 0 ||
-		math.Hypot(px-target.X, pz-target.Z) > playerEntityInteractionRange(player) || math.Abs(py-target.Y) > 4 {
+		r1201OutOfMobInteractRange(px, py, pz, target.X, target.Y, target.Z, playerEntityInteractionRange(player), 4) {
 		s.entityMu.Unlock()
 		return false
 	}
-	var links []pendingPacket
+	var linksBuf [8]pendingPacket
+	links := linksBuf[:0]
 	for _, other := range s.mobs {
 		if other == nil || other == target || other.Dead || other.Dim != target.Dim {
 			continue
@@ -1196,7 +1293,8 @@ func (s *Server) tryTransferLeashToMob(player *session, details protocol.Interac
 		if other.LeashHolder != player.uuid {
 			continue
 		}
-		if math.Hypot(other.X-target.X, other.Z-target.Z) > 10 {
+		dx, dz := other.X-target.X, other.Z-target.Z
+		if math.Abs(dx) > 10 || math.Abs(dz) > 10 || math.Hypot(dx, dz) > 10 {
 			continue
 		}
 		other.LeashHolder = target.UUID

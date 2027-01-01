@@ -5,6 +5,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,10 +15,12 @@ import (
 	"net"
 	"net/http"
 	"net/http/pprof"
+	"net/netip"
 	"os"
 	"os/signal"
 	"runtime"
 	"runtime/debug"
+	"sync"
 	"syscall"
 	"time"
 
@@ -143,17 +146,28 @@ func run() error {
 // 处理，避免把无法确认的地址误判为安全。
 func isLoopbackAddress(addr string) bool {
 	host, _, err := net.SplitHostPort(addr)
+	if err != nil || host == "" {
+		return false
+	}
+	ip, err := netip.ParseAddr(host)
 	if err != nil {
-		return false
-	}
-	if host == "" {
-		return false
-	}
-	ip := net.ParseIP(host)
-	if ip == nil {
 		return host == "localhost"
 	}
-	return ip.IsLoopback()
+	return ip.Unmap().IsLoopback()
+}
+
+type metricsWriter struct {
+	buf bytes.Buffer
+	enc *json.Encoder
+}
+
+var metricsWriterPool = sync.Pool{
+	New: func() any {
+		w := &metricsWriter{}
+		w.buf.Grow(512)
+		w.enc = json.NewEncoder(&w.buf)
+		return w
+	},
 }
 
 // diagnosticMux 构造 pprof + 指标快照的只读诊断路由；metrics 为 nil 时
@@ -167,9 +181,16 @@ func diagnosticMux(metrics func() server.MetricsSnapshot) *http.ServeMux {
 	mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
 	if metrics != nil {
 		mux.HandleFunc("/debug/metrics", func(writer http.ResponseWriter, request *http.Request) {
+			mw := metricsWriterPool.Get().(*metricsWriter)
+			mw.buf.Reset()
+			defer metricsWriterPool.Put(mw)
+			if err := mw.enc.Encode(metrics()); err != nil {
+				slog.Warn("metrics response", "error", err)
+				return
+			}
 			writer.Header().Set("Content-Type", "application/json")
 			writer.Header().Set("Cache-Control", "no-store")
-			if err := json.NewEncoder(writer).Encode(metrics()); err != nil {
+			if _, err := writer.Write(mw.buf.Bytes()); err != nil {
 				slog.Warn("metrics response", "error", err)
 			}
 		})

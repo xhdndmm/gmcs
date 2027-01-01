@@ -6,6 +6,7 @@ package server
 
 import (
 	"strings"
+	"sync"
 
 	"gmcs/internal/item"
 	"gmcs/internal/registry"
@@ -26,9 +27,103 @@ import (
 // leafDecayRadius 是树叶判定半径（原版 distance ≤ 6 依附原木、到 7 即衰减）。
 const leafDecayRadius = 6
 
+// leafStateFlagsTable caches per-state classification flags to avoid repeated
+// registry string lookups and prefix/suffix checks in decayLeavesAround and flora/tree checks.
+const (
+	leafFlagIsLeaf              uint8 = 1 << iota
+	leafFlagIsNatural           uint8 = 1 << iota
+	leafFlagIsLitter            uint8 = 1 << iota
+	r1306LeafFlagIsLog          uint8 = 1 << iota
+	r1306LeafFlagIsTagLeaf      uint8 = 1 << iota
+	r1306LeafFlagIsDirt         uint8 = 1 << iota
+	r1306LeafFlagIsSand         uint8 = 1 << iota
+	r1306LeafFlagIsMushroomGrow uint8 = 1 << iota
+)
+
+var leafStateFlagsTable = sync.OnceValue(func() []uint8 {
+	maxState := uint16(0)
+	type rangeFlag struct {
+		r          registry.BlockStateRange
+		flags      uint8
+		persistent uint16
+		hasPersist bool
+	}
+	var entries []rangeFlag
+
+	for name, state := range registry.BlockStateIDs {
+		var flags uint8
+		var persistent uint16
+		hasPersist := false
+
+		if name == "minecraft:leaf_litter" {
+			flags |= leafFlagIsLitter
+		}
+		if isLeafName(name) {
+			flags |= leafFlagIsLeaf
+			persistent, hasPersist = registry.LeafPersistentStates[name]
+		}
+		if registry.BlockNameInTag("minecraft:logs", name) {
+			flags |= r1306LeafFlagIsLog
+		}
+		if registry.BlockNameInTag("minecraft:leaves", name) {
+			flags |= r1306LeafFlagIsTagLeaf
+		}
+		if registry.BlockNameInTag("minecraft:dirt", name) {
+			flags |= r1306LeafFlagIsDirt
+		}
+		if registry.BlockNameInTag("minecraft:sand", name) {
+			flags |= r1306LeafFlagIsSand
+		}
+		if registry.BlockNameInTag("minecraft:mushroom_grow_block", name) {
+			flags |= r1306LeafFlagIsMushroomGrow
+		}
+		if flags == 0 {
+			continue
+		}
+		r, ok := registry.BlockStateRangeOf(state)
+		if !ok {
+			continue
+		}
+		entries = append(entries, rangeFlag{r: r, flags: flags, persistent: persistent, hasPersist: hasPersist})
+		if r.End > maxState {
+			maxState = r.End
+		}
+	}
+	table := make([]uint8, int(maxState)+1)
+	for _, e := range entries {
+		isLeaf := e.flags&leafFlagIsLeaf != 0
+		for s := int(e.r.Start); s <= int(e.r.End); s++ {
+			f := e.flags
+			if isLeaf && (!e.hasPersist || uint16(s) != e.persistent) {
+				f |= leafFlagIsNatural
+			}
+			table[s] |= f
+		}
+	}
+	return table
+})
+
+func r1306FlagsOf(table []uint8, state uint16) uint8 {
+	if state == world.AirBlock || int(state) >= len(table) {
+		return 0
+	}
+	return table[state]
+}
+
+func leafStateFlags(state uint16) uint8 {
+	if state == world.AirBlock {
+		return 0
+	}
+	table := leafStateFlagsTable()
+	if int(state) >= len(table) {
+		return 0
+	}
+	return table[state]
+}
+
 // isLogState 报告方块状态是否属于 minecraft:logs 标签（含去皮原木/菌柄）。
 func isLogState(state uint16) bool {
-	return registry.BlockTagContains("minecraft:logs", state)
+	return leafStateFlags(state)&r1306LeafFlagIsLog != 0
 }
 
 // isLeafName 报告方块名是否为树叶。
@@ -45,49 +140,80 @@ func leafPersistentState(name string) (uint16, bool) {
 
 // isLeafState 报告方块状态是否为树叶（含玩家放置的 persistent 变体）。
 func isLeafState(state uint16) bool {
-	name, ok := registry.BlockNameByState(state)
-	return ok && isLeafName(name)
+	return leafStateFlags(state)&leafFlagIsLeaf != 0
 }
 
 // isNaturalLeafState 报告该状态是否为自然生成（非 persistent）的树叶。
 func isNaturalLeafState(state uint16) bool {
-	name, ok := registry.BlockNameByState(state)
-	if !ok || !isLeafName(name) {
-		return false
-	}
-	if persistent, ok := leafPersistentState(name); ok && state == persistent {
-		return false
-	}
-	return true
+	return leafStateFlags(state)&leafFlagIsNatural != 0
 }
 
 // decayLeavesAround 处理方块被移除后的树叶衰减：只有被移除的方块是原木或
 // 树叶时才扫描周围；6 格内没有原木的自然树叶立即衰减。
 func (s *Server) decayLeavesAround(dim world.Dimension, w *world.World, x, y, z int, removed uint16) {
-	if w == nil || (!isLogState(removed) && !isLeafState(removed)) {
+	if w == nil || removed == world.AirBlock {
+		return
+	}
+	table := leafStateFlagsTable()
+	if r1306FlagsOf(table, removed)&(r1306LeafFlagIsLog|leafFlagIsLeaf) == 0 {
 		return
 	}
 	r := leafDecayRadius
-	var leaves, logs [][3]int
+	minBY := y - r
+	if minBY < world.WorldMinY {
+		minBY = world.WorldMinY
+	}
+	maxBY := y + r
+	maxWorldY := world.WorldMinY + world.WorldHeight - 1
+	if maxBY > maxWorldY {
+		maxBY = maxWorldY
+	}
+	if minBY > maxBY {
+		return
+	}
+	var leavesBuf [128][3]int
+	var logsBuf [64][3]int
+	leaves := leavesBuf[:0]
+	logs := logsBuf[:0]
+	hasLastChunk := false
+	lastCX, lastCZ := 0, 0
+	lastLoaded := false
 	for dx := -r; dx <= r; dx++ {
-		for dy := -r; dy <= r; dy++ {
-			for dz := -r; dz <= r; dz++ {
-				bx, by, bz := x+dx, y+dy, z+dz
-				if _, ok := world.SectionIndex(by); !ok {
-					continue
-				}
-				if !w.ChunkLoaded(bx, bz) {
-					continue
-				}
+		bx := x + dx
+		cx := bx >> 4
+		for dz := -r; dz <= r; dz++ {
+			bz := z + dz
+			cz := bz >> 4
+			if !hasLastChunk || cx != lastCX || cz != lastCZ {
+				lastCX, lastCZ = cx, cz
+				lastLoaded = w.ChunkLoaded(bx, bz)
+				hasLastChunk = true
+			}
+			if !lastLoaded {
+				continue
+			}
+			for by := minBY; by <= maxBY; by++ {
 				state := w.BlockAtNoLoad(bx, by, bz)
-				switch {
-				case isLogState(state):
+				if state == world.AirBlock {
+					continue
+				}
+				flags := r1306FlagsOf(table, state)
+				if flags&r1306LeafFlagIsLog != 0 {
 					logs = append(logs, [3]int{bx, by, bz})
-				case isNaturalLeafState(state):
+				} else if flags&leafFlagIsNatural != 0 {
 					leaves = append(leaves, [3]int{bx, by, bz})
 				}
 			}
 		}
+	}
+	if len(leaves) == 0 {
+		return
+	}
+	if len(logs) == 0 {
+		for _, pos := range leaves {
+			s.decayLeafAt(dim, w, pos[0], pos[1], pos[2])
+		}
+		return
 	}
 	for _, pos := range leaves {
 		supported := false
@@ -105,8 +231,7 @@ func (s *Server) decayLeavesAround(dim world.Dimension, w *world.World, x, y, z 
 
 // isLeafLitterState 报告状态是否为 1.21.11 的 leaf_litter 方块。
 func isLeafLitterState(state uint16) bool {
-	name, ok := registry.BlockNameByState(state)
-	return ok && name == "minecraft:leaf_litter"
+	return leafStateFlags(state)&leafFlagIsLitter != 0
 }
 
 // leafLitterSupportName 报告方块名能否作为 leaf_litter 的支撑面。
@@ -139,9 +264,10 @@ func (s *Server) updateLeafLitterAbove(dim world.Dimension, w *world.World, x, y
 		return
 	}
 	below := w.BlockAtNoLoad(x, y, z)
-	belowName, ok := registry.BlockNameByState(below)
-	if ok && leafLitterSupportName(belowName) {
-		return
+	if below != world.AirBlock {
+		if belowName, ok := registry.BlockNameByState(below); ok && leafLitterSupportName(belowName) {
+			return
+		}
 	}
 	if !w.SetBlock(x, aboveY, z, world.AirBlock) {
 		return

@@ -6,6 +6,7 @@ package server
 
 import (
 	"fmt"
+
 	"log/slog"
 	"strconv"
 	"strings"
@@ -44,21 +45,36 @@ func (s *Server) ExecuteConsoleCommand(line string) (output string, stop bool) {
 	if len(fields) == 0 {
 		return "", false
 	}
-	name := strings.ToLower(strings.TrimPrefix(fields[0], "/"))
-	argument := strings.Join(fields[1:], " ")
+	name := lowerASCII(strings.TrimPrefix(fields[0], "/"))
+	args := fields[1:]
 	switch name {
 	case "help", "?":
 		return consoleHelpText, false
 	case "list":
 		names := s.onlineNames()
-		return fmt.Sprintf("当前有 %d/%d 名玩家在线：%s", len(names), s.serverMaxPlayers(), strings.Join(names, ", ")), false
+		var buf [128]byte
+		b := append(buf[:0], "当前有 "...)
+		b = strconv.AppendInt(b, int64(len(names)), 10)
+		b = append(b, '/')
+		b = strconv.AppendInt(b, int64(s.serverMaxPlayers()), 10)
+		b = append(b, " 名玩家在线："...)
+		for i, n := range names {
+			if i > 0 {
+				b = append(b, ", "...)
+			}
+			b = append(b, n...)
+		}
+		return string(b), false
 	case "seed":
-		if len(fields) > 1 {
+		if len(args) > 0 {
 			return "用法：seed", false
 		}
-		return fmt.Sprintf("世界种子：%d", s.config.WorldSeed), false
+		var buf [64]byte
+		b := append(buf[:0], "世界种子："...)
+		b = strconv.AppendInt(b, s.config.WorldSeed, 10)
+		return string(b), false
 	case "say":
-		message := strings.TrimSpace(argument)
+		message := strings.TrimSpace(strings.Join(args, " "))
 		if message == "" {
 			return "用法：say <消息>", false
 		}
@@ -66,7 +82,7 @@ func (s *Server) ExecuteConsoleCommand(line string) (output string, stop bool) {
 		slog.Info("console say", "message", message)
 		return "已广播：" + message, false
 	case "save-all", "save":
-		if strings.TrimSpace(argument) != "" && !strings.EqualFold(strings.TrimSpace(argument), "flush") {
+		if len(args) > 1 || (len(args) == 1 && !r1102EqualFoldASCII(args[0], "flush")) {
 			return "用法：save-all [flush]", false
 		}
 		if err := s.saveAllWorlds(); err != nil {
@@ -75,45 +91,49 @@ func (s *Server) ExecuteConsoleCommand(line string) (output string, stop bool) {
 		slog.Info("console save-all")
 		return "已保存全部世界。", false
 	case "op":
-		fields := strings.Fields(argument)
-		if len(fields) < 1 || len(fields) > 2 {
+		if len(args) < 1 || len(args) > 2 {
 			return "用法：op <玩家> [等级 1-4]", false
 		}
 		if len(fields[0]) > maxSessionUsernameLen || hasControlChar(fields[0]) {
 			return "玩家名无效", false
 		}
 		level := 4
-		if len(fields) == 2 {
-			parsed, err := strconv.Atoi(fields[1])
+		if len(args) == 2 {
+			parsed, err := strconv.Atoi(args[1])
 			if err != nil || parsed < 1 || parsed > 4 {
 				return "等级必须是 1–4", false
 			}
 			level = parsed
 		}
 		s.opsCommandMu.Lock()
-		err := s.setOpLevel(fields[0], level)
+		err := s.setOpLevel(args[0], level)
 		s.opsCommandMu.Unlock()
 		if err != nil {
 			return "保存管理员名单失败：" + err.Error(), false
 		}
-		s.sendPlayerPermissionLevel(fields[0], level)
-		return fmt.Sprintf("已将 %s 设为管理员（等级 %d）", fields[0], level), false
+		s.sendPlayerPermissionLevel(args[0], level)
+		var buf [96]byte
+		b := append(buf[:0], "已将 "...)
+		b = append(b, args[0]...)
+		b = append(b, " 设为管理员（等级 "...)
+		b = strconv.AppendInt(b, int64(level), 10)
+		b = append(b, "）"...)
+		return string(b), false
 	case "deop":
-		fields := strings.Fields(argument)
-		if len(fields) != 1 {
+		if len(args) != 1 {
 			return "用法：deop <玩家>", false
 		}
 		if len(fields[0]) > maxSessionUsernameLen || hasControlChar(fields[0]) {
 			return "玩家名无效", false
 		}
 		s.opsCommandMu.Lock()
-		err := s.removeOpLevel(fields[0])
+		err := s.removeOpLevel(args[0])
 		s.opsCommandMu.Unlock()
 		if err != nil {
 			return "保存管理员名单失败：" + err.Error(), false
 		}
-		s.sendPlayerPermissionLevel(fields[0], 0)
-		return "已移除管理员 " + fields[0], false
+		s.sendPlayerPermissionLevel(args[0], 0)
+		return "已移除管理员 " + args[0], false
 	case "stop", "end":
 		slog.Info("console stop")
 		return "正在停止服务器...", true

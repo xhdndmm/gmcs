@@ -58,37 +58,29 @@ type datapackManager struct {
 	datapackTags map[string]map[string][]string
 
 	// 1.21.11 Timelines（data/<ns>/timeline/<id>.json）。
-	timelinesMu     sync.RWMutex
-	timelines       map[string]timelineDefinition
-	timelinesLoaded bool
+	timelinesMu sync.RWMutex
+	timelines   map[string]timelineDefinition
 	// 1.21.11 Environment Attributes（dimension_type / worldgen/biome）。
-	envAttrsMu     sync.RWMutex
-	envDims        map[string]dimensionTypeEnvConfig
-	envBiomes      map[string]biomeEnvConfig
-	envAttrsLoaded bool
+	envAttrsMu sync.RWMutex
+	envDims    map[string]dimensionTypeEnvConfig
+	envBiomes  map[string]biomeEnvConfig
 	// 1.21.11 Dialogs 对话框注册表与暂停菜单快捷操作列表。
 	dialogsMu          sync.RWMutex
 	dialogs            map[string]dialogDefinition
 	dialogQuickActions []string
-	dialogsLoaded      bool
 
 	// /function 的数据包函数与函数标签，首次执行 /function 时从
 	// WorldDir/datapacks 惰性加载；受 functionMu 保护。
 	functionMu      sync.Mutex
 	functions       map[string][]string
 	functionTags    map[string][]string
-	functionsLoaded bool
 	functionLoadErr error
 	// predicates 是数据包谓词注册表（见 predicates.go），首次使用惰性加载。
 	predicateMu      sync.Mutex
 	predicates       map[string]json.RawMessage
-	predicatesLoaded bool
 	predicateLoadErr error
 	// advancements 是进度定义的惰性注册表（见 advancements.go）。
 	advancements advancementRegistry
-	// functionLoadTagDone 表示 #minecraft:load 已在本生命周期执行；
-	// 受 functionMu 保护。
-	functionLoadTagDone bool
 	// scheduledMu 保护 /schedule 注册的计划函数（见 functions.go）。
 	scheduledMu        sync.Mutex
 	scheduledFunctions []scheduledFunction
@@ -101,6 +93,14 @@ type datapackManager struct {
 	customShapelessRecipes []registry.ShapelessRecipe
 	customCookingRecipes   []registry.CookingRecipe
 	recipeBookMu           sync.RWMutex
+
+	// 集中排列布尔标志，减少结构体对齐填充。
+	timelinesLoaded     bool
+	envAttrsLoaded      bool
+	dialogsLoaded       bool
+	functionsLoaded     bool
+	predicatesLoaded    bool
+	functionLoadTagDone bool // 表示 #minecraft:load 已在本生命周期执行；受 functionMu 保护。
 }
 
 // msmpManager 封装 MSMP 协议客户端与自定义 Boss 条状态。
@@ -203,7 +203,6 @@ type redstoneManager struct {
 	// movingPistons 是进行中的活塞移动动画（目标格 → 最终方块）；受 redstoneMu 保护。
 	movingPistons        map[containerKey]*movingPistonBlock
 	redstoneUpdateMu     sync.Mutex
-	redstoneUpdateActive bool
 	redstoneUpdateQueue  []containerKey
 	redstoneUpdateQueued map[containerKey]struct{}
 
@@ -226,13 +225,14 @@ type redstoneManager struct {
 
 	// 漏斗传输：hoppers 是已注册的漏斗运行时状态（受 hopperMu 保护）；
 	// containerTransferMu 串行化“从方块实体载入容器内容”与漏斗搬运事务。
-	hopperMu            sync.Mutex
-	hoppers             map[containerKey]*hopperState
-	hopperTickBuf       []*hopperState
-	hopperTypeID        int32
-	hoppersEnabled      bool
-	hopperScanCounter   int
-	containerTransferMu sync.Mutex
+	hopperMu             sync.Mutex
+	hoppers              map[containerKey]*hopperState
+	hopperTickBuf        []*hopperState
+	hopperTypeID         int32
+	hoppersEnabled       bool
+	redstoneUpdateActive bool
+	hopperScanCounter    int
+	containerTransferMu  sync.Mutex
 
 	// 堆肥桶定时转换：composterDue 是待转换堆肥桶的到期表（受 composterMu
 	// 保护）；composterScanCounter 是 level-7 兜底扫描计数。

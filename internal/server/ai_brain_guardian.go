@@ -44,9 +44,8 @@ func guardianFightTick(ctx *aiContext) {
 	m := ctx.m
 	nearest := ctx.senses.nearest
 	px, py, pz, _, _ := nearest.playerPosition()
-	clear := attackPathClear(ctx.w, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
 	moved := false
-	if clear && ctx.senses.nearestDistance <= 20 {
+	if ctx.senses.nearestDistance <= 20 && attackPathClear(ctx.w, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz) {
 		if m.ShootCooldown > 0 {
 			m.ShootCooldown--
 		}

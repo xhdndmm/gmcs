@@ -87,8 +87,9 @@ func (b hopperSlotBacking) Get(index int) item.Stack {
 			return item.Empty()
 		}
 		b.state.mu.Lock()
-		defer b.state.mu.Unlock()
-		return b.state.slots[index]
+		stack := b.state.slots[index]
+		b.state.mu.Unlock()
+		return stack
 	}
 	if b.player == nil {
 		return item.Empty()
