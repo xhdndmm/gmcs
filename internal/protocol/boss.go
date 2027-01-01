@@ -60,9 +60,11 @@ func appendBossBarUUID(packet []byte, uuid [16]byte) []byte {
 // titleNBT 必须是完整编码的网络 NBT 文本组件（例如 AppendNBTString/
 // AppendNBTTranslatable 的返回值）。
 func EncodeBossBarAdd(uuid [16]byte, titleNBT []byte, health float32, color, overlay int32, flags uint8) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDBossEvent))
+	size := 23 + len(titleNBT) + varIntLen(color) + varIntLen(overlay)
+	packet := make([]byte, 0, size)
+	packet = append(packet, PlayPacketIDBossEvent)
 	packet = appendBossBarUUID(packet, uuid)
-	packet = AppendVarInt(packet, BossBarActionAdd)
+	packet = append(packet, BossBarActionAdd)
 	packet = append(packet, titleNBT...)
 	packet = AppendFloat32(packet, clampBossBarHealth(health))
 	packet = AppendVarInt(packet, color)
@@ -72,51 +74,80 @@ func EncodeBossBarAdd(uuid [16]byte, titleNBT []byte, health float32, color, ove
 
 // EncodeBossBarAddString 编码添加条目，标题使用纯文本 NBT String。
 func EncodeBossBarAddString(uuid [16]byte, title string, health float32, color, overlay int32, flags uint8) []byte {
-	return EncodeBossBarAdd(uuid, AppendNBTString(nil, title), health, color, overlay, flags)
+	if len(title) > 0xFFFF {
+		title = truncateUTF8(title, 0xFFFF)
+	}
+	size := 23 + 3 + len(title) + varIntLen(color) + varIntLen(overlay)
+	packet := make([]byte, 0, size)
+	packet = append(packet, PlayPacketIDBossEvent)
+	packet = appendBossBarUUID(packet, uuid)
+	packet = append(packet, BossBarActionAdd)
+	packet = AppendNBTString(packet, title)
+	packet = AppendFloat32(packet, clampBossBarHealth(health))
+	packet = AppendVarInt(packet, color)
+	packet = AppendVarInt(packet, overlay)
+	return append(packet, flags)
 }
 
 // EncodeBossBarAddTranslatable 编码添加条目，标题使用 translate 组件。
 func EncodeBossBarAddTranslatable(uuid [16]byte, key string, health float32, color, overlay int32, flags uint8) []byte {
-	return EncodeBossBarAdd(uuid, AppendNBTTranslatable(nil, key), health, color, overlay, flags)
+	if len(key) > 0xFFFF {
+		key = truncateUTF8(key, 0xFFFF)
+	}
+	size := 23 + 16 + len(key) + varIntLen(color) + varIntLen(overlay)
+	packet := make([]byte, 0, size)
+	packet = append(packet, PlayPacketIDBossEvent)
+	packet = appendBossBarUUID(packet, uuid)
+	packet = append(packet, BossBarActionAdd)
+	packet = AppendNBTTranslatable(packet, key)
+	packet = AppendFloat32(packet, clampBossBarHealth(health))
+	packet = AppendVarInt(packet, color)
+	packet = AppendVarInt(packet, overlay)
+	return append(packet, flags)
 }
 
 // EncodeBossBarRemove 编码移除条目。
 func EncodeBossBarRemove(uuid [16]byte) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDBossEvent))
+	packet := make([]byte, 0, 18)
+	packet = append(packet, PlayPacketIDBossEvent)
 	packet = appendBossBarUUID(packet, uuid)
-	return AppendVarInt(packet, BossBarActionRemove)
+	return append(packet, BossBarActionRemove)
 }
 
 // EncodeBossBarHealth 编码更新生命值（0..1）。
 func EncodeBossBarHealth(uuid [16]byte, health float32) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDBossEvent))
+	packet := make([]byte, 0, 22)
+	packet = append(packet, PlayPacketIDBossEvent)
 	packet = appendBossBarUUID(packet, uuid)
-	packet = AppendVarInt(packet, BossBarActionHealth)
+	packet = append(packet, BossBarActionHealth)
 	return AppendFloat32(packet, clampBossBarHealth(health))
 }
 
 // EncodeBossBarTitle 编码更新标题（titleNBT 为完整网络 NBT 组件）。
 func EncodeBossBarTitle(uuid [16]byte, titleNBT []byte) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDBossEvent))
+	packet := make([]byte, 0, 18+len(titleNBT))
+	packet = append(packet, PlayPacketIDBossEvent)
 	packet = appendBossBarUUID(packet, uuid)
-	packet = AppendVarInt(packet, BossBarActionTitle)
+	packet = append(packet, BossBarActionTitle)
 	return append(packet, titleNBT...)
 }
 
 // EncodeBossBarStyle 编码更新颜色与分段样式。
 func EncodeBossBarStyle(uuid [16]byte, color, overlay int32) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDBossEvent))
+	packet := make([]byte, 0, 18+varIntLen(color)+varIntLen(overlay))
+	packet = append(packet, PlayPacketIDBossEvent)
 	packet = appendBossBarUUID(packet, uuid)
-	packet = AppendVarInt(packet, BossBarActionStyle)
+	packet = append(packet, BossBarActionStyle)
 	packet = AppendVarInt(packet, color)
 	return AppendVarInt(packet, overlay)
 }
 
 // EncodeBossBarProperties 编码更新 flags。
 func EncodeBossBarProperties(uuid [16]byte, flags uint8) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDBossEvent))
+	packet := make([]byte, 0, 19)
+	packet = append(packet, PlayPacketIDBossEvent)
 	packet = appendBossBarUUID(packet, uuid)
-	packet = AppendVarInt(packet, BossBarActionProperties)
+	packet = append(packet, BossBarActionProperties)
 	return append(packet, flags)
 }
 

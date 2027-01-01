@@ -57,6 +57,13 @@ var (
 		id, _ := registry.ItemID(enchantingBookName)
 		return id
 	})
+	enchantingEnchantedBookItemID = sync.OnceValue(func() int32 {
+		id, err := registry.ItemID("minecraft:enchanted_book")
+		if err != nil {
+			return -1
+		}
+		return id
+	})
 )
 
 // enchantingCanPayLapis 复刻原版 EnchantmentMenu.clickMenuButton 的青金石校验
@@ -85,8 +92,8 @@ func enchantingConsumeLapis(lapis item.Stack, costID int32, creative bool) item.
 // 只替换物品类型，数量与其余数据组件（自定义名、累积惩罚、原始组件等）按
 // 组件补丁保留。
 func enchantingTransmuteBook(stack item.Stack) item.Stack {
-	id, err := registry.ItemID("minecraft:enchanted_book")
-	if err != nil {
+	id := enchantingEnchantedBookItemID()
+	if id < 0 {
 		return stack
 	}
 	// 物品类型是唯一需要替换的字段；数量与全部组件随 Stack 值复制保留。
@@ -321,38 +328,39 @@ func (s *Server) refreshEnchantingOptions(state *enchantingState) {
 	}
 
 	bookshelves := s.countBookshelves(state.dim, state.pos)
-	rng := &javaRandom{}
+	var rng javaRandom
 	rng.setSeed(int64(seed))
-	state.mu.Lock()
+	var costs [enchantingOptionCount]int32
 	for slot := int32(0); slot < enchantingOptionCount; slot++ {
-		cost := enchantmentCost(rng, slot, bookshelves, value)
+		cost := enchantmentCost(&rng, slot, bookshelves, value)
 		if cost < slot+1 {
 			cost = 0
 		}
-		state.costs[slot] = cost
-		state.enchantClue[slot] = -1
-		state.levelClue[slot] = -1
+		costs[slot] = cost
 	}
-	state.mu.Unlock()
-
+	var enchantClue [enchantingOptionCount]int32
+	var levelClue [enchantingOptionCount]int32
 	for slot := int32(0); slot < enchantingOptionCount; slot++ {
-		state.mu.Lock()
-		cost := state.costs[slot]
-		state.mu.Unlock()
+		enchantClue[slot] = -1
+		levelClue[slot] = -1
+		cost := costs[slot]
 		if cost <= 0 {
 			continue
 		}
 		// 与原版一致：每个选项先以 seed+slot 重播随机源再取候选。
-		list := enchantingResults(rng, int64(seed), input, slot, cost)
+		list := enchantingResults(&rng, int64(seed), input, slot, cost)
 		if len(list) == 0 {
 			continue
 		}
 		inst := list[rng.nextInt(int32(len(list)))]
-		state.mu.Lock()
-		state.enchantClue[slot] = inst.id
-		state.levelClue[slot] = inst.level
-		state.mu.Unlock()
+		enchantClue[slot] = inst.id
+		levelClue[slot] = inst.level
 	}
+	state.mu.Lock()
+	state.costs = costs
+	state.enchantClue = enchantClue
+	state.levelClue = levelClue
+	state.mu.Unlock()
 }
 
 // countBookshelves 统计附魔台周围的有效书架数量（原版 EnchantmentTableBlock）：
@@ -488,7 +496,7 @@ func bookEnchantmentTrim(rng *javaRandom, stack item.Stack, result []enchantment
 // 普通书（isBook）不受 supported_items 限制。
 func availableEnchantmentsByLevel(level int32, stack item.Stack) []enchantmentInstance {
 	isBook := stack.ItemID == enchantingBookItemID()
-	var out []enchantmentInstance
+	out := make([]enchantmentInstance, 0, min(16, len(registry.EnchantmentsInEnchantingTable)))
 	// 保持 in_enchanting_table 的标签定义顺序（影响加权随机的序列）。
 	for _, id := range registry.EnchantmentsInEnchantingTable {
 		// 原版筛选：supported_items 含物品且（primary_items 缺省或命中）；
@@ -516,9 +524,17 @@ func availableEnchantmentsByLevel(level int32, stack item.Stack) []enchantmentIn
 
 // weightedPick 复刻 WeightedRandom.getRandomItem（权重 = 附魔 weight）。
 func weightedPick(rng *javaRandom, list []enchantmentInstance) (enchantmentInstance, bool) {
+	var weightsBuf [32]int32
+	var weights []int32
+	if len(list) <= len(weightsBuf) {
+		weights = weightsBuf[:len(list)]
+	} else {
+		weights = make([]int32, len(list))
+	}
 	total := int32(0)
-	for _, inst := range list {
+	for i, inst := range list {
 		if weight, ok := registry.EnchantmentWeight(inst.id); ok {
+			weights[i] = weight
 			total += weight
 		}
 	}
@@ -526,11 +542,10 @@ func weightedPick(rng *javaRandom, list []enchantmentInstance) (enchantmentInsta
 		return enchantmentInstance{}, false
 	}
 	roll := rng.nextInt(total)
-	for _, inst := range list {
-		weight, _ := registry.EnchantmentWeight(inst.id)
+	for i, weight := range weights {
 		roll -= weight
 		if roll < 0 {
-			return inst, true
+			return list[i], true
 		}
 	}
 	return enchantmentInstance{}, false
@@ -596,8 +611,8 @@ func (s *Server) applyEnchantment(player *session, state *enchantingState, slot,
 	seed := state.seed
 	state.mu.Unlock()
 
-	rng := &javaRandom{}
-	list := enchantingResults(rng, int64(seed), input, slot, cost)
+	var rng javaRandom
+	list := enchantingResults(&rng, int64(seed), input, slot, cost)
 	if len(list) == 0 {
 		return
 	}

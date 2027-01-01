@@ -61,7 +61,8 @@ func ParseLoginAcknowledged(packet []byte) error {
 }
 
 func EncodeSetCompression(threshold int32) []byte {
-	packet := AppendVarInt(nil, int32(LoginPacketIDSetCompression))
+	packet := make([]byte, 0, varIntLen(LoginPacketIDSetCompression)+varIntLen(threshold))
+	packet = AppendVarInt(packet, int32(LoginPacketIDSetCompression))
 	packet = AppendVarInt(packet, threshold)
 	return packet
 }
@@ -84,7 +85,18 @@ func EncodeLoginSuccess(uuid [16]byte, username string) []byte {
 // 结构：UUID（16 字节二进制）、用户名（String）、属性列表
 // （每项：名称、值、可选签名）。
 func EncodeLoginSuccessWithProperties(uuid [16]byte, username string, properties []GameProfileProperty) []byte {
-	packet := AppendVarInt(nil, int32(LoginPacketIDSuccess))
+	size := varIntLen(LoginPacketIDSuccess) + len(uuid) +
+		varIntLen(int32(len(username))) + len(username) +
+		varIntLen(int32(len(properties)))
+	for _, property := range properties {
+		size += varIntLen(int32(len(property.Name))) + len(property.Name) +
+			varIntLen(int32(len(property.Value))) + len(property.Value) + 1
+		if property.Signed {
+			size += varIntLen(int32(len(property.Signature))) + len(property.Signature)
+		}
+	}
+	packet := make([]byte, 0, size)
+	packet = AppendVarInt(packet, int32(LoginPacketIDSuccess))
 	packet = append(packet, uuid[:]...)
 	packet = appendString(packet, username)
 	packet = AppendVarInt(packet, int32(len(properties)))
@@ -103,13 +115,30 @@ func EncodeLoginSuccessWithProperties(uuid [16]byte, username string, properties
 
 // EncodeLoginDisconnect 编码 Login Disconnect 包（登录阶段的踢出消息）。
 func EncodeLoginDisconnect(reason string) []byte {
-	packet := AppendVarInt(nil, int32(LoginPacketIDDisconnect))
+	reasonLen := len(reason)
+	if reasonLen > 0xFFFF {
+		reasonLen = 0xFFFF
+	}
+	packet := make([]byte, 0, varIntLen(LoginPacketIDDisconnect)+1+2+reasonLen)
+	packet = AppendVarInt(packet, int32(LoginPacketIDDisconnect))
 	return AppendNBTString(packet, reason)
 }
 
 // OfflineUUID 按原版离线模式规则生成 UUID：MD5("OfflinePlayer:"+username)，并设置 v3 变体位。
 func OfflineUUID(username string) [16]byte {
-	sum := md5.Sum([]byte("OfflinePlayer:" + username))
+	const prefix = "OfflinePlayer:"
+	var buf [64]byte
+	var sum [16]byte
+	if len(prefix)+len(username) <= len(buf) {
+		n := copy(buf[:], prefix)
+		n += copy(buf[n:], username)
+		sum = md5.Sum(buf[:n])
+	} else {
+		b := make([]byte, len(prefix)+len(username))
+		copy(b, prefix)
+		copy(b[len(prefix):], username)
+		sum = md5.Sum(b)
+	}
 	sum[6] = (sum[6] & 0x0f) | 0x30
 	sum[8] = (sum[8] & 0x3f) | 0x80
 	return sum

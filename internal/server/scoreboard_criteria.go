@@ -51,18 +51,43 @@ func isScoreboardStatCategory(category string) bool {
 	}
 }
 
+func normalizeScoreboardLowerTrim(s string) string {
+	start, end := 0, len(s)
+	for start < end && (s[start] == ' ' || s[start] == '\t' || s[start] == '\n' || s[start] == '\r') {
+		start++
+	}
+	for end > start && (s[end-1] == ' ' || s[end-1] == '\t' || s[end-1] == '\n' || s[end-1] == '\r') {
+		end--
+	}
+	s = s[start:end]
+	hasUpper := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			hasUpper = true
+			break
+		}
+		if c >= 0x80 {
+			return strings.ToLower(strings.TrimSpace(s))
+		}
+	}
+	if !hasUpper {
+		return s
+	}
+	return strings.ToLower(s)
+}
+
 func normalizedScoreboardCriteria(criteria string) string {
-	criteria = strings.ToLower(strings.TrimSpace(criteria))
+	criteria = normalizeScoreboardLowerTrim(criteria)
 	criteria = strings.TrimPrefix(criteria, "minecraft:")
 	// 统计准则内层是资源位置；原版资源位置缺省命名空间为 minecraft，
 	// 因此 minecraft:mined.stone 与 minecraft:mined.minecraft:stone 等价。
 	if dot := strings.IndexByte(criteria, '.'); dot > 0 && dot+1 < len(criteria) &&
 		isScoreboardStatCategory(criteria[:dot]) {
 		object := criteria[dot+1:]
-		if !strings.Contains(object, ":") {
-			object = "minecraft:" + object
+		if strings.IndexByte(object, ':') < 0 {
+			criteria = criteria[:dot+1] + "minecraft:" + object
 		}
-		criteria = criteria[:dot+1] + object
 	}
 	return criteria
 }
@@ -70,12 +95,15 @@ func normalizedScoreboardCriteria(criteria string) string {
 // scoreboardStatCriterion 返回统计准则的规范化键（不含外层 minecraft:）。
 // object 是注册表名；缺少命名空间时按原版默认命名空间补全。
 func scoreboardStatCriterion(category, object string) string {
-	object = strings.ToLower(strings.TrimSpace(object))
+	return scoreboardStatCriterionNormalized(category, normalizeScoreboardLowerTrim(object))
+}
+
+func scoreboardStatCriterionNormalized(category, object string) string {
 	if object == "" {
 		return category
 	}
-	if !strings.Contains(object, ":") {
-		object = "minecraft:" + object
+	if strings.IndexByte(object, ':') < 0 {
+		return category + ".minecraft:" + object
 	}
 	return category + "." + object
 }
@@ -140,6 +168,9 @@ func (s *Server) scoreboardEntityTypeName(entityID int32) (string, bool) {
 	}
 	s.entityMu.Unlock()
 	if m != nil {
+		if m.Kind < 0 || int(m.Kind) >= len(mobKinds) {
+			return "", false
+		}
 		return mobKinds[m.Kind].name, true
 	}
 	if dragonID == entityID {
@@ -166,38 +197,63 @@ func (s *Server) scoreboardAutoObjectives() map[string][]string {
 	return objectives
 }
 
+// ceilToInt32 converts a float64 to int32 with ceiling semantics, mapping NaN to 0
+// and clamping out-of-range or infinite values to [math.MinInt32, math.MaxInt32].
+func ceilToInt32(v float64) int32 {
+	if math.IsNaN(v) {
+		return 0
+	}
+	c := math.Ceil(v)
+	if c >= math.MaxInt32 {
+		return math.MaxInt32
+	}
+	if c <= math.MinInt32 {
+		return math.MinInt32
+	}
+	return int32(c)
+}
+
 // scoreboardCriteriaValues 读取玩家当前 criteria 数值（与原版 ceil 语义一致）。
 // 只计算确实存在对应记分项的 criteria，避免无谓的物品栏/经验锁开销。
 func (s *session) scoreboardCriteriaValues(objectives map[string][]string) map[string]int32 {
 	values := make(map[string]int32, len(objectives))
-	if _, ok := objectives["health"]; ok {
-		health, _, _ := s.healthStatus()
-		values["health"] = int32(math.Ceil(float64(health + s.absorptionStatus())))
-	}
-	if _, ok := objectives["food"]; ok {
-		_, food, _ := s.healthStatus()
-		values["food"] = int32(math.Ceil(float64(food)))
+	_, needHealth := objectives["health"]
+	_, needFood := objectives["food"]
+	if needHealth || needFood {
+		health, food, _ := s.healthStatus()
+		if needHealth {
+			values["health"] = int32(math.Ceil(float64(health + s.absorptionStatus())))
+		}
+		if needFood {
+			values["food"] = int32(math.Ceil(float64(food)))
+		}
 	}
 	if _, ok := objectives["air"]; ok {
-		values["air"] = int32(math.Ceil(float64(s.air.Load())))
+		values["air"] = ceilToInt32(float64(s.air.Load()))
 	}
 	if _, ok := objectives["armor"]; ok {
 		armor, _ := s.armorValues()
-		values["armor"] = int32(math.Ceil(float64(armor)))
+		values["armor"] = ceilToInt32(float64(armor))
 	}
-	if _, ok := objectives["xp"]; ok {
-		_, _, totalExperience := s.experienceStatus()
-		values["xp"] = int32(math.Ceil(float64(totalExperience)))
-	}
-	if _, ok := objectives["level"]; ok {
-		_, level, _ := s.experienceStatus()
-		values["level"] = int32(math.Ceil(float64(level)))
+	_, needXP := objectives["xp"]
+	_, needLevel := objectives["level"]
+	if needXP || needLevel {
+		_, level, totalExperience := s.experienceStatus()
+		if needXP {
+			values["xp"] = int32(math.Ceil(float64(totalExperience)))
+		}
+		if needLevel {
+			values["level"] = int32(math.Ceil(float64(level)))
+		}
 	}
 	return values
 }
 
 // tickScoreboardCriteria 每 tick 为在线玩家更新只读 criteria。
 func (s *Server) tickScoreboardCriteria(players []*session) {
+	if s == nil {
+		return
+	}
 	objectives := s.scoreboardAutoObjectives()
 	if len(objectives) == 0 {
 		return
@@ -214,24 +270,29 @@ func (s *Server) tickScoreboardCriteria(players []*session) {
 // applyScoreboardCriteriaSnapshot 把一组 criteria 数值写入对应记分项；只有
 // 分数变化时才广播 Set Score。
 func (s *Server) applyScoreboardCriteriaSnapshot(owner string, values map[string]int32, objectives map[string][]string) {
+	if s == nil || owner == "" {
+		return
+	}
 	type update struct {
 		objective string
 		score     int32
 	}
-	updates := make([]update, 0, 4)
+	var updates []update
 	s.scoreboardMu.Lock()
 	if s.scores == nil {
 		s.scores = make(map[string]map[string]int32)
 	}
 	for criteria, value := range values {
 		for _, objective := range objectives[criteria] {
-			if s.scores[objective] == nil {
-				s.scores[objective] = make(map[string]int32)
+			objScores := s.scores[objective]
+			if objScores == nil {
+				objScores = make(map[string]int32)
+				s.scores[objective] = objScores
 			}
-			if current, ok := s.scores[objective][owner]; ok && current == value {
+			if current, ok := objScores[owner]; ok && current == value {
 				continue
 			}
-			s.scores[objective][owner] = value
+			objScores[owner] = value
 			updates = append(updates, update{objective: objective, score: value})
 		}
 	}
@@ -244,10 +305,9 @@ func (s *Server) applyScoreboardCriteriaSnapshot(owner string, values map[string
 // incrementScoreboardCriteria 累加 criteria（deathCount/playerKillCount/
 // totalKillCount 与事件驱动的统计准则），并广播变化。
 func (s *Server) incrementScoreboardCriteria(owner, criteria string, delta int32) {
-	if owner == "" || delta == 0 {
+	if s == nil || owner == "" || delta == 0 {
 		return
 	}
-	target := normalizedScoreboardCriteria(criteria)
 	type update struct {
 		objective string
 		score     int32
@@ -258,6 +318,7 @@ func (s *Server) incrementScoreboardCriteria(owner, criteria string, delta int32
 		s.scoreboardMu.Unlock()
 		return
 	}
+	target := normalizedScoreboardCriteria(criteria)
 	if s.scores == nil {
 		s.scores = make(map[string]map[string]int32)
 	}
@@ -265,11 +326,13 @@ func (s *Server) incrementScoreboardCriteria(owner, criteria string, delta int32
 		if objective == nil || normalizedScoreboardCriteria(objective.criteria) != target {
 			continue
 		}
-		if s.scores[name] == nil {
-			s.scores[name] = make(map[string]int32)
+		objScores := s.scores[name]
+		if objScores == nil {
+			objScores = make(map[string]int32)
+			s.scores[name] = objScores
 		}
-		value := s.scores[name][owner] + delta
-		s.scores[name][owner] = value
+		value := objScores[owner] + delta
+		objScores[owner] = value
 		updates = append(updates, update{objective: name, score: value})
 	}
 	s.scoreboardMu.Unlock()

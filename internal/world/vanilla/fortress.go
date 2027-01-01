@@ -4,7 +4,22 @@
 
 package vanilla
 
-import "fmt"
+var netherFossilTemplates = [14]string{
+	"minecraft:nether_fossils/fossil_1",
+	"minecraft:nether_fossils/fossil_2",
+	"minecraft:nether_fossils/fossil_3",
+	"minecraft:nether_fossils/fossil_4",
+	"minecraft:nether_fossils/fossil_5",
+	"minecraft:nether_fossils/fossil_6",
+	"minecraft:nether_fossils/fossil_7",
+	"minecraft:nether_fossils/fossil_8",
+	"minecraft:nether_fossils/fossil_9",
+	"minecraft:nether_fossils/fossil_10",
+	"minecraft:nether_fossils/fossil_11",
+	"minecraft:nether_fossils/fossil_12",
+	"minecraft:nether_fossils/fossil_13",
+	"minecraft:nether_fossils/fossil_14",
+}
 
 // buildNetherFossil 复刻 NetherFossilStructure.findGenerationPoint 与
 // fhw.a 的起点流程：随机 x/z、uniform height、向下扫描第一个“上方空气且
@@ -84,7 +99,7 @@ func (r *structureRuntime) buildNetherFossil(seed int64, originX, originZ int,
 	// fhw.a 先执行 egm rotation = egm.a(random)（nextInt(4)），
 	// 再在构造器实参中 bhs.a(FOSSILS, random) 选模板（nextInt(14)）。
 	rotation := templateRotation(random.nextIntBounded(4))
-	name := fmt.Sprintf("minecraft:nether_fossils/fossil_%d", 1+random.nextIntBounded(14))
+	name := netherFossilTemplates[random.nextIntBounded(len(netherFossilTemplates))]
 	template, err := r.data.ParsedTemplate(name)
 	if err != nil || template == nil {
 		return nil

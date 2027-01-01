@@ -35,8 +35,11 @@ func spawnHint(generator Generator, dimension Dimension, x, z int) bool {
 // FindSpawn 在原点附近搜索安全的出生点（脚部世界坐标）。
 // 返回 false 表示在搜索范围内没有找到（调用方回退到原点）。
 func (w *World) FindSpawn(halfSize float64) (x, y, z float64, ok bool) {
+	if w == nil || w.generator == nil {
+		return 0, 0, 0, false
+	}
 	inside := func(blockX, blockZ int) bool {
-		if halfSize <= 0 {
+		if halfSize <= 0 || math.IsNaN(halfSize) || math.IsInf(halfSize, 1) {
 			return true
 		}
 		return math.Abs(float64(blockX)+0.5) <= halfSize && math.Abs(float64(blockZ)+0.5) <= halfSize
@@ -56,7 +59,7 @@ func (w *World) FindSpawn(halfSize float64) (x, y, z float64, ok bool) {
 			return 0, 0, 0, false
 		}
 		chunk, err := w.Chunk(floorDiv(blockX, SectionSize), floorDiv(blockZ, SectionSize))
-		if err != nil {
+		if err != nil || chunk == nil {
 			return 0, 0, 0, false
 		}
 		groundY, found := spawnGroundY(chunk, floorMod(blockX, SectionSize), floorMod(blockZ, SectionSize), w.dimension)
@@ -104,6 +107,9 @@ func (w *World) FindSpawn(halfSize float64) (x, y, z float64, ok bool) {
 // 判定：自上而下找到第一个非空气方块；它必须是安全地面（非水/岩浆/
 // 树叶/原木/仙人掌），且上方至少两格空气或非固体装饰。
 func spawnGroundY(chunk *Chunk, x, z int, dimension Dimension) (int, bool) {
+	if chunk == nil {
+		return 0, false
+	}
 	top := WorldMinY + WorldHeight - 1
 	switch dimension {
 	case DimensionNether:

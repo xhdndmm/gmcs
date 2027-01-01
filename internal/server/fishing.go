@@ -6,6 +6,7 @@ package server
 
 import (
 	"math"
+	"sync"
 
 	"gmcs/internal/config"
 	"gmcs/internal/item"
@@ -13,6 +14,40 @@ import (
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
+
+type fishingCachedIDs struct {
+	rodItemID        int32
+	bobberEntityID   int32
+	bobberEntityOK   bool
+	splashSoundID    int32
+	splashSoundOK    bool
+	throwSoundID     int32
+	throwSoundOK     bool
+	retrieveSoundID  int32
+	retrieveSoundOK  bool
+	bubbleParticleID int32
+	bubbleParticleOK bool
+	fishParticleID   int32
+	fishParticleOK   bool
+}
+
+var (
+	fishingIDsOnce  sync.Once
+	fishingIDsCache fishingCachedIDs
+)
+
+func fishingIDs() fishingCachedIDs {
+	fishingIDsOnce.Do(func() {
+		fishingIDsCache.rodItemID = registry.ItemIDs["minecraft:fishing_rod"]
+		fishingIDsCache.bobberEntityID, fishingIDsCache.bobberEntityOK = registry.StaticEntryID("minecraft:entity_type", "minecraft:fishing_bobber")
+		fishingIDsCache.splashSoundID, fishingIDsCache.splashSoundOK = registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.fishing_bobber.splash")
+		fishingIDsCache.throwSoundID, fishingIDsCache.throwSoundOK = registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.fishing_bobber.throw")
+		fishingIDsCache.retrieveSoundID, fishingIDsCache.retrieveSoundOK = registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.fishing_bobber.retrieve")
+		fishingIDsCache.bubbleParticleID, fishingIDsCache.bubbleParticleOK = registry.StaticEntryID("minecraft:particle_type", "minecraft:bubble")
+		fishingIDsCache.fishParticleID, fishingIDsCache.fishParticleOK = registry.StaticEntryID("minecraft:particle_type", "minecraft:fishing")
+	})
+	return fishingIDsCache
+}
 
 // 钓鱼：鱼竿抛出后生成服务器控制的 fishing_bobber 投射物，浮标落入水体后
 // 等待 100–599 tick（鱼饵每级减少 100 tick），再经过 20–80 tick 靠近与
@@ -46,7 +81,8 @@ const (
 	fishingBiteMin   = 20
 	fishingBiteRange = 21
 	// fishingMaxDistance 是浮标与玩家的最大有效距离（原版约 32 格）。
-	fishingMaxDistance = 32.0
+	fishingMaxDistance   = 32.0
+	fishingMaxDistanceSq = fishingMaxDistance * fishingMaxDistance
 )
 
 // fishingSound 是一次待广播的浮标音效（tick 锁外发送）。
@@ -85,7 +121,8 @@ func (s *Server) tickFishingBobberLocked(a *arrowEntity, players []*session,
 		return
 	}
 	ox, _, oz, _, _ := owner.playerPosition()
-	if math.Hypot(ox-a.X, oz-a.Z) > fishingMaxDistance {
+	dxOwner, dzOwner := ox-a.X, oz-a.Z
+	if dxOwner*dxOwner+dzOwner*dzOwner > fishingMaxDistanceSq {
 		s.removeFishingBobberLocked(a, owner, removals)
 		return
 	}
@@ -168,9 +205,10 @@ func (s *Server) tickFishingBobberLocked(a *arrowEntity, players []*session,
 		return
 	}
 
+	w := s.worldFor(a.Dim)
 	if a.FishingInWater {
 		// 水体被移除/替换后浮标重新下落；否则保持在水面并推进等待/咬钩计时。
-		if !fishingWaterAt(s.worldFor(a.Dim), a.X, a.Y-0.1, a.Z) {
+		if !fishingWaterAt(w, a.X, a.Y-0.1, a.Z) {
 			a.FishingInWater = false
 			a.FishingWait = 0
 			a.FishingApproach = 0
@@ -178,7 +216,6 @@ func (s *Server) tickFishingBobberLocked(a *arrowEntity, players []*session,
 		} else {
 			a.FishingOnGround = false
 			// 漂浮阶段仍受水流与气泡柱推动：原版钓鱼浮标不是静止锚点。
-			w := s.worldFor(a.Dim)
 			oldX, oldY, oldZ := a.X, a.Y, a.Z
 			if w != nil {
 				if inBubble, upward := bubbleColumnAt(w, a.X, a.Y-0.1, a.Z); inBubble {
@@ -220,7 +257,7 @@ func (s *Server) tickFishingBobberLocked(a *arrowEntity, players []*session,
 					step++
 				}
 				if s.fxNextFloat() < 0.5 {
-					if w := s.worldFor(a.Dim); w != nil && !skyExposedAt(w, int(math.Floor(a.X)), int(math.Floor(a.Y+1)), int(math.Floor(a.Z))) {
+					if w != nil && !skyExposedAt(w, int(math.Floor(a.X)), int(math.Floor(a.Y+1)), int(math.Floor(a.Z))) {
 						step--
 					}
 				}
@@ -232,8 +269,8 @@ func (s *Server) tickFishingBobberLocked(a *arrowEntity, players []*session,
 					s.fishingApproachParticlesLocked(a, particles)
 				} else {
 					a.FishingBite = fishingBiteMin + s.nextInt(fishingBiteRange)
-					if sound, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.fishing_bobber.splash"); ok {
-						*sounds = append(*sounds, fishingSound{dim: a.Dim, x: a.X, y: a.Y, z: a.Z, id: sound, volume: 1, pitch: 1})
+					if ids := fishingIDs(); ids.splashSoundOK {
+						*sounds = append(*sounds, fishingSound{dim: a.Dim, x: a.X, y: a.Y, z: a.Z, id: ids.splashSoundID, volume: 1, pitch: 1})
 					}
 				}
 			} else if a.FishingWait > 0 {
@@ -266,11 +303,6 @@ func (s *Server) tickFishingBobberLocked(a *arrowEntity, players []*session,
 	a.VelX *= fishingBobberDrag
 	a.VelY *= fishingBobberDrag
 	a.VelZ *= fishingBobberDrag
-	w := s.worldFor(a.Dim)
-	if w == nil || !finitePose(a.X, a.Y, a.Z, 0, 0) || !finitePose(a.VelX, a.VelY, a.VelZ, 0, 0) {
-		s.removeFishingBobberLocked(a, owner, removals)
-		return
-	}
 	hitBlock := false
 	hitGround := false
 	box := world.Box{MinX: a.X - 0.15, MinY: a.Y - 0.15, MinZ: a.Z - 0.15,
@@ -314,8 +346,8 @@ func (s *Server) tickFishingBobberLocked(a *arrowEntity, players []*session,
 		a.Y = math.Floor(a.Y) + 0.8
 		// 入水后取消飞行阶段残留下落速度，后续由漂浮分支处理水流/气泡。
 		a.FishingWait = s.fishingWaitTicks(a.FishingLure)
-		if sound, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.fishing_bobber.splash"); ok {
-			*sounds = append(*sounds, fishingSound{dim: a.Dim, x: a.X, y: a.Y, z: a.Z, id: sound, volume: 1, pitch: 1})
+		if ids := fishingIDs(); ids.splashSoundOK {
+			*sounds = append(*sounds, fishingSound{dim: a.Dim, x: a.X, y: a.Y, z: a.Z, id: ids.splashSoundID, volume: 1, pitch: 1})
 		}
 		// F45：入水同一帧补水花粒子（只新增广播）。
 		if particle, ok := fishingWaterEntryParticleF45(a.Dim, a.X, a.Y, a.Z); ok {
@@ -356,20 +388,21 @@ func (s *Server) fishingApproachParticlesLocked(a *arrowEntity, particles *[]fis
 	if !isWaterState(below) {
 		return
 	}
+	ids := fishingIDs()
 	if s.fxNextFloat() < 0.15 {
-		if bubbleID, ok := registry.StaticEntryID("minecraft:particle_type", "minecraft:bubble"); ok {
+		if ids.bubbleParticleOK {
 			*particles = append(*particles, fishingParticle{
 				dim: a.Dim, x: fishX, y: fishY - 0.1, z: fishZ,
 				distX: float32(sin), distY: 0.1, distZ: float32(cos),
-				count: 1, id: bubbleID,
+				count: 1, id: ids.bubbleParticleID,
 			})
 		}
 	}
-	if fishingID, ok := registry.StaticEntryID("minecraft:particle_type", "minecraft:fishing"); ok {
+	if ids.fishParticleOK {
 		*particles = append(*particles, fishingParticle{
 			dim: a.Dim, x: fishX, y: fishY, z: fishZ,
 			distX: float32(cos * 0.04), distY: 0.01, distZ: float32(-sin * 0.04),
-			speed: 1, id: fishingID,
+			speed: 1, id: ids.fishParticleID,
 		})
 	}
 }
@@ -392,12 +425,16 @@ func fishingRodHeld(player *session) bool {
 	if player == nil {
 		return false
 	}
-	for _, slot := range [2]int{player.selectedHotbarSlot(), item.SlotOffhand} {
-		if isItem(player.inventory.Get(slot), "minecraft:fishing_rod") {
-			return true
-		}
+	rodID := fishingIDs().rodItemID
+	if rodID <= 0 {
+		return false
 	}
-	return false
+	main := player.inventory.Get(player.selectedHotbarSlot())
+	if !main.IsEmpty() && main.ItemID == rodID {
+		return true
+	}
+	off := player.inventory.Get(item.SlotOffhand)
+	return !off.IsEmpty() && off.ItemID == rodID
 }
 
 // pauseFishingForHookLocked 清空浮标的钓鱼计时（钩住实体后不再咬钩）。
@@ -480,10 +517,11 @@ func (s *Server) useFishingRod(player *session, slot int, stack item.Stack) {
 
 // castFishingBobber 沿玩家视线抛出浮标并广播 Add Entity。
 func (s *Server) castFishingBobber(player *session, slot int, stack item.Stack) {
-	typeID, ok := registry.StaticEntryID("minecraft:entity_type", "minecraft:fishing_bobber")
-	if !ok {
+	idsCache := fishingIDs()
+	if !idsCache.bobberEntityOK {
 		return
 	}
+	typeID := idsCache.bobberEntityID
 	x, y, z, yaw, pitch := player.playerPosition()
 	if !finitePose(x, y, z, yaw, pitch) {
 		return
@@ -516,9 +554,9 @@ func (s *Server) castFishingBobber(player *session, slot int, stack item.Stack) 
 	soundX, soundY, soundZ := bobber.X, bobber.Y, bobber.Z
 	s.entityMu.Unlock()
 	player.fishingBobberID.Store(bobber.ID)
-	if sound, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.fishing_bobber.throw"); ok {
+	if idsCache.throwSoundOK {
 		s.broadcastToNearby(player.dimensionID(),
-			protocol.EncodeSoundEffect(sound, protocol.SoundCategoryPlayer, soundX, soundY, soundZ, 0.5, 0.4, 0),
+			protocol.EncodeSoundEffect(idsCache.throwSoundID, protocol.SoundCategoryPlayer, soundX, soundY, soundZ, 0.5, 0.4, 0),
 			soundX, soundZ, s.playerSnapshot())
 	}
 }
@@ -578,9 +616,9 @@ func (s *Server) retrieveFishingBobber(player *session, id int32, slot int, stac
 
 	players := s.playerSnapshot()
 	s.broadcastToNearby(dim, protocol.EncodeEntityDestroy([]int32{id}), x, z, players)
-	if sound, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.fishing_bobber.retrieve"); ok {
+	if ids := fishingIDs(); ids.retrieveSoundOK {
 		s.broadcastToNearby(dim,
-			protocol.EncodeSoundEffect(sound, protocol.SoundCategoryPlayer, x, y, z, 1, 1, 0),
+			protocol.EncodeSoundEffect(ids.retrieveSoundID, protocol.SoundCategoryPlayer, x, y, z, 1, 1, 0),
 			x, z, players)
 	}
 	if caught {
@@ -767,6 +805,12 @@ func (s *Server) rollFishingLoot(luck int32, openWater bool) item.Stack {
 	return s.rollFishingLootLuck(float64(luck), openWater)
 }
 
+const (
+	fishingFishWeightTotal     = 100
+	fishingJunkWeightTotal     = 100
+	fishingTreasureWeightTotal = 6
+)
+
 // rollFishingLootLuck 使用浮点幸运值抽取钓鱼战利品（见 fishingCategoryWeightsFloat）。
 func (s *Server) rollFishingLootLuck(luck float64, openWater bool) item.Stack {
 	fishWeight, junkWeight, treasureWeight := fishingCategoryWeightsFloat(luck, openWater)
@@ -775,19 +819,19 @@ func (s *Server) rollFishingLootLuck(luck float64, openWater bool) item.Stack {
 	}
 	roll := s.nextInt(fishWeight + junkWeight + treasureWeight)
 	var table []fishingLootEntry
+	var total int
 	junkCategory := false
 	switch {
 	case roll < fishWeight:
 		table = fishingFishLoot
+		total = fishingFishWeightTotal
 	case roll < fishWeight+junkWeight:
 		table = fishingJunkLoot
+		total = fishingJunkWeightTotal
 		junkCategory = true
 	default:
 		table = fishingTreasureLoot
-	}
-	total := 0
-	for _, entry := range table {
-		total += entry.weight
+		total = fishingTreasureWeightTotal
 	}
 	pick := s.nextInt(total)
 	name := table[0].name

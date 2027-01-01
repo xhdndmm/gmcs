@@ -191,10 +191,25 @@ func remoteIP(conn net.Conn) string {
 	if conn == nil {
 		return ""
 	}
-	if host, _, err := net.SplitHostPort(conn.RemoteAddr().String()); err == nil {
+	addr := conn.RemoteAddr()
+	if addr == nil {
+		return ""
+	}
+	switch a := addr.(type) {
+	case *net.TCPAddr:
+		if a != nil && a.IP != nil && a.Zone == "" {
+			return a.IP.String()
+		}
+	case *net.UDPAddr:
+		if a != nil && a.IP != nil && a.Zone == "" {
+			return a.IP.String()
+		}
+	}
+	raw := addr.String()
+	if host, _, err := net.SplitHostPort(raw); err == nil {
 		return host
 	}
-	return conn.RemoteAddr().String()
+	return raw
 }
 
 // acquirePreAuth 为连接申请每 IP 预认证配额；超过上限时返回 nil。

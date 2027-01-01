@@ -6,11 +6,38 @@ package server
 
 import (
 	"math"
+	"sync"
 
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
+
+type bedStateInfo struct {
+	name     string
+	table    [4][2]uint16
+	facing   int
+	part     int
+	occupied bool
+}
+
+var bedStateTable = sync.OnceValue(func() map[uint16]bedStateInfo {
+	m := make(map[uint16]bedStateInfo, len(registry.PlacementBeds)*16)
+	for name, table := range registry.PlacementBeds {
+		for facing := 0; facing < 4; facing++ {
+			for part := 0; part < 2; part++ {
+				falseState := table[facing][part]
+				m[falseState] = bedStateInfo{
+					name: name, table: table, facing: facing, part: part, occupied: false,
+				}
+				m[falseState-2] = bedStateInfo{
+					name: name, table: table, facing: facing, part: part, occupied: true,
+				}
+			}
+		}
+	}
+	return m
+})
 
 // bedSpawnPoint 是玩家通过床设置的重生点（脚格坐标 + 站立高度）。
 // 由 stateMu 保护；只允许主世界。
@@ -80,15 +107,8 @@ func (s *session) clearBedSpawn() {
 
 // tryUseBed 处理右键床：主世界设置重生点、夜间入睡，并同步 occupied 状态。
 func (s *Server) tryUseBed(player *session, w *world.World, dim world.Dimension, use protocol.UseItemOn, state uint16) bool {
-	name, ok := s.blockNameOf(state)
-	if !ok {
-		return false
-	}
-	table, ok := registry.PlacementBeds[name]
-	if !ok {
-		return false
-	}
-	facing, part, ok := bedPartsOf(table, state)
+	beds := bedStateTable()
+	info, ok := beds[state]
 	if !ok {
 		return false
 	}
@@ -99,21 +119,21 @@ func (s *Server) tryUseBed(player *session, w *world.World, dim world.Dimension,
 		s.explode(dim, centerX, float64(use.Y)+0.5, centerZ, 5, 5, "Bed", false)
 		return true
 	}
-	if bedIsOccupied(table, state) {
+	if info.occupied {
 		player.tryWrite(protocol.EncodeSystemChat("这张床已被占用。"))
 		return true
 	}
-	offset := stairsFacingOffsets[facing]
+	offset := stairsFacingOffsets[info.facing]
 	footX, footZ := use.X, use.Z
-	if part == bedPartHead {
+	if info.part == bedPartHead {
 		footX -= offset[0]
 		footZ -= offset[2]
 	}
 	// 头格必须仍是同一张床，避免只破坏一半时留下失效重生点。
 	headX, headZ := footX+offset[0], footZ+offset[2]
 	head := w.BlockAtNoLoad(headX, use.Y, headZ)
-	headName, headOK := s.blockNameOf(head)
-	if !headOK || headName != name {
+	headInfo, headOK := beds[head]
+	if !headOK || headInfo.name != info.name {
 		return false
 	}
 	point := bedSpawnPoint{
@@ -128,7 +148,7 @@ func (s *Server) tryUseBed(player *session, w *world.World, dim world.Dimension,
 		if !s.setBedOccupied(point, true) {
 			return false
 		}
-		player.startSleeping(point, [3]int{headX, use.Y, headZ}, facing)
+		player.startSleeping(point, [3]int{headX, use.Y, headZ}, info.facing)
 		player.tryWrite(protocol.EncodeSystemChat("你已入睡。"))
 	} else {
 		player.tryWrite(protocol.EncodeSystemChat("只能在夜晚睡觉。"))
@@ -165,27 +185,20 @@ func (s *Server) setBedOccupied(point bedSpawnPoint, occupied bool) bool {
 	footX, footZ := int(math.Floor(point.X)), int(math.Floor(point.Z))
 	y := int(math.Floor(point.Y)) - 1
 	foot := w.BlockAtNoLoad(footX, y, footZ)
-	name, ok := s.blockNameOf(foot)
-	if !ok {
+	beds := bedStateTable()
+	info, ok := beds[foot]
+	if !ok || info.part != bedPartFoot {
 		return false
 	}
-	table, ok := registry.PlacementBeds[name]
-	if !ok {
-		return false
-	}
-	facing, part, ok := bedPartsOf(table, foot)
-	if !ok || part != bedPartFoot {
-		return false
-	}
-	offset := stairsFacingOffsets[facing]
+	offset := stairsFacingOffsets[info.facing]
 	headX, headZ := footX+offset[0], footZ+offset[2]
 	head := w.BlockAtNoLoad(headX, y, headZ)
-	headName, ok := s.blockNameOf(head)
-	if !ok || headName != name {
+	headInfo, ok := beds[head]
+	if !ok || headInfo.name != info.name {
 		return false
 	}
-	desiredFoot := bedStateWithOccupied(table, facing, bedPartFoot, occupied)
-	desiredHead := bedStateWithOccupied(table, facing, bedPartHead, occupied)
+	desiredFoot := bedStateWithOccupied(info.table, info.facing, bedPartFoot, occupied)
+	desiredHead := bedStateWithOccupied(info.table, info.facing, bedPartHead, occupied)
 	if foot != desiredFoot {
 		if !w.SetBlock(footX, y, footZ, desiredFoot) {
 			return false
@@ -256,21 +269,12 @@ func (s *Server) validBedSpawn(point bedSpawnPoint) bool {
 	}
 	x, z := int(math.Floor(point.X)), int(math.Floor(point.Z))
 	y := int(math.Floor(point.Y)) - 1
-	state := w.BlockAtNoLoad(x, y, z)
-	name, ok := s.blockNameOf(state)
-	if !ok {
+	beds := bedStateTable()
+	info, ok := beds[w.BlockAtNoLoad(x, y, z)]
+	if !ok || info.part != bedPartFoot {
 		return false
 	}
-	table, ok := registry.PlacementBeds[name]
-	if !ok {
-		return false
-	}
-	facing, part, ok := bedPartsOf(table, state)
-	if !ok || part != bedPartFoot {
-		return false
-	}
-	offset := stairsFacingOffsets[facing]
-	head := w.BlockAtNoLoad(x+offset[0], y, z+offset[2])
-	headName, headOK := s.blockNameOf(head)
-	return headOK && headName == name
+	offset := stairsFacingOffsets[info.facing]
+	headInfo, headOK := beds[w.BlockAtNoLoad(x+offset[0], y, z+offset[2])]
+	return headOK && headInfo.name == info.name
 }

@@ -115,7 +115,7 @@ func mutateSNBTValueDepth(raw string, index int, rest, value, action string, ins
 	}
 	found := -1
 	for i, field := range fields {
-		if strings.EqualFold(field.key, key) {
+		if field.key == key || strings.EqualFold(field.key, key) {
 			found = i
 			break
 		}
@@ -189,7 +189,7 @@ func applySNBTLeafAction(raw, value, action string, insertIndex int) (string, er
 		for _, field := range incoming {
 			replaced := false
 			for i := range target {
-				if strings.EqualFold(target[i].key, field.key) {
+				if target[i].key == field.key || strings.EqualFold(target[i].key, field.key) {
 					target[i].value = field.value
 					replaced = true
 					break
@@ -275,11 +275,26 @@ func parseSNBTCompoundFields(raw string) ([]commandDataField, bool) {
 }
 
 func formatSNBTCompound(fields []commandDataField) string {
-	parts := make([]string, 0, len(fields))
-	for _, field := range fields {
-		parts = append(parts, field.key+":"+field.value)
+	if len(fields) == 0 {
+		return "{}"
 	}
-	return "{" + strings.Join(parts, ",") + "}"
+	n := 2 + len(fields) - 1
+	for _, field := range fields {
+		n += len(field.key) + 1 + len(field.value)
+	}
+	var b strings.Builder
+	b.Grow(n)
+	b.WriteByte('{')
+	for i, field := range fields {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(field.key)
+		b.WriteByte(':')
+		b.WriteString(field.value)
+	}
+	b.WriteByte('}')
+	return b.String()
 }
 
 // parseSNBTList 解析简化 SNBT 列表（含 [I;]/[B;]/[L;] 类型前缀），返回
@@ -290,12 +305,9 @@ func parseSNBTList(raw string) (prefix string, elements []string, ok bool) {
 		return "", nil, false
 	}
 	body := strings.TrimSpace(raw[1 : len(raw)-1])
-	for _, candidate := range []string{"B;", "I;", "L;"} {
-		if strings.HasPrefix(body, candidate) {
-			prefix = candidate
-			body = strings.TrimSpace(body[len(candidate):])
-			break
-		}
+	if len(body) >= 2 && body[1] == ';' && (body[0] == 'B' || body[0] == 'I' || body[0] == 'L') {
+		prefix = body[:2]
+		body = strings.TrimSpace(body[2:])
 	}
 	if body == "" {
 		return prefix, []string{}, true
@@ -304,5 +316,23 @@ func parseSNBTList(raw string) (prefix string, elements []string, ok bool) {
 }
 
 func formatSNBTList(prefix string, elements []string) string {
-	return "[" + prefix + strings.Join(elements, ",") + "]"
+	if len(elements) == 0 {
+		return "[" + prefix + "]"
+	}
+	n := 2 + len(prefix) + len(elements) - 1
+	for _, elem := range elements {
+		n += len(elem)
+	}
+	var b strings.Builder
+	b.Grow(n)
+	b.WriteByte('[')
+	b.WriteString(prefix)
+	for i, elem := range elements {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(elem)
+	}
+	b.WriteByte(']')
+	return b.String()
 }

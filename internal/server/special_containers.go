@@ -39,18 +39,24 @@ func playerInventorySlot(index int) int {
 	return containerPlayerInvSlot(index)
 }
 
-// dyeColorOf 返回染料物品对应的 DyeColor ID（0–15）。
-func dyeColorOf(stack item.Stack) (int32, bool) {
-	name, ok := specialItemName(stack)
-	if !ok {
-		return 0, false
-	}
-	for id, color := range dyeColorNames {
-		if name == color {
-			return int32(id), true
+// dyeColorByItemID caches itemID -> DyeColor ID (0..15).
+var dyeColorByItemID = sync.OnceValue(func() map[int32]int32 {
+	m := make(map[int32]int32, len(dyeColorNames))
+	for id, name := range dyeColorNames {
+		if itemID, err := registry.ItemID(name); err == nil {
+			m[itemID] = int32(id)
 		}
 	}
-	return 0, false
+	return m
+})
+
+// dyeColorOf 返回染料物品对应的 DyeColor ID（0–15）。
+func dyeColorOf(stack item.Stack) (int32, bool) {
+	if stack.IsEmpty() {
+		return 0, false
+	}
+	color, ok := dyeColorByItemID()[stack.ItemID]
+	return color, ok
 }
 
 // dyeColorNames 是 DyeColor ID → 染料物品名（顺序即注册表顺序）。
@@ -63,8 +69,21 @@ var dyeColorNames = [16]string{
 
 // isBannerItem 报告物品是否属于 minecraft:banners 标签。
 func isBannerItem(stack item.Stack) bool {
-	return registry.ItemInTag("minecraft:banners", stack.ItemID)
+	if stack.IsEmpty() {
+		return false
+	}
+	_, ok := bannerItemIDSet()[stack.ItemID]
+	return ok
 }
+
+var bannerItemIDSet = sync.OnceValue(func() map[int32]struct{} {
+	entries := registry.SyncTagEntries("minecraft:item", "minecraft:banners")
+	m := make(map[int32]struct{}, len(entries))
+	for _, id := range entries {
+		m[id] = struct{}{}
+	}
+	return m
+})
 
 // isPatternItem 返回旗帜图案物品提供的图案标签名。
 func isPatternItem(stack item.Stack) (string, bool) {
@@ -78,8 +97,21 @@ func isPatternItem(stack item.Stack) (string, bool) {
 
 // isLecternBook 报告物品是否属于 minecraft:lectern_books 标签。
 func isLecternBook(stack item.Stack) bool {
-	return registry.ItemInTag("minecraft:lectern_books", stack.ItemID)
+	if stack.IsEmpty() {
+		return false
+	}
+	_, ok := lecternBookItemIDSet()[stack.ItemID]
+	return ok
 }
+
+var lecternBookItemIDSet = sync.OnceValue(func() map[int32]struct{} {
+	entries := registry.SyncTagEntries("minecraft:item", "minecraft:lectern_books")
+	m := make(map[int32]struct{}, len(entries))
+	for _, id := range entries {
+		m[id] = struct{}{}
+	}
+	return m
+})
 
 // lecternBookPages 返回讲台书籍的页数：成书取 written_book_content，书与笔取
 // writable_book_content（原版 LecternBlockEntity.getPageCount 依次检查两种组件）。
@@ -1074,11 +1106,8 @@ func (s *Server) cartographyResultClick(player *session, b cartographySlotBackin
 			return false
 		}
 		cleaned, flag, hasFlag := stripMapPostProcessing(result)
-		// 统一使用剥离组件后的副本试排与实放，成功后再提交地图缩放/锁定与广播。
-		trial := append([]item.Stack(nil), working...)
-		if !quickMoveAreaWhole(b, trial, cleaned, cartographyResultSlot+1, cartographySlots, true) {
-			return false
-		}
+		// 统一使用剥离组件后的副本实放（quickMoveAreaWhole 仅整栈成功时写回），
+		// 成功后再提交地图缩放/锁定与广播。
 		if !quickMoveAreaWhole(b, working, cleaned, cartographyResultSlot+1, cartographySlots, true) {
 			return false
 		}
@@ -1852,18 +1881,17 @@ func (s *Server) applySignApplicator(player *session, w *world.World, dim world.
 // 旧式格式码。原版在 ServerGamePacketListenerImpl.handleSignUpdate 中先对四行
 // 文本做该过滤，再交给 SignBlockEntity.updateSignText。
 func signStripFormatting(line string) string {
-	if !strings.ContainsRune(line, '§') {
+	if !strings.Contains(line, "§") {
 		return line
 	}
 	var builder strings.Builder
 	builder.Grow(len(line))
-	runes := []rune(line)
-	for index := 0; index < len(runes); index++ {
-		if runes[index] == '§' && index+1 < len(runes) && signFormattingCode(runes[index+1]) {
-			index++
+	for i := 0; i < len(line); i++ {
+		if line[i] == 0xC2 && i+2 < len(line) && line[i+1] == 0xA7 && signFormattingCode(rune(line[i+2])) {
+			i += 2
 			continue
 		}
-		builder.WriteRune(runes[index])
+		builder.WriteByte(line[i])
 	}
 	return builder.String()
 }

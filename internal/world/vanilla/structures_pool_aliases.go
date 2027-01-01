@@ -74,27 +74,36 @@ func convertPoolAliasBinding(encoded encodedPoolAliasBinding) poolAliasBinding {
 		Alias:  qualify(encoded.Alias),
 		Target: qualify(encoded.Target),
 	}
-	for _, target := range encoded.Targets {
-		weight := target.Weight
-		if weight == 0 {
-			// WeightedList 的权重缺省为 1（与 parseTemplatePool 一致）。
-			weight = 1
+	if len(encoded.Targets) > 0 {
+		binding.Targets = make([]poolAliasTarget, 0, len(encoded.Targets))
+		for _, target := range encoded.Targets {
+			weight := target.Weight
+			if weight == 0 {
+				// WeightedList 的权重缺省为 1（与 parseTemplatePool 一致）。
+				weight = 1
+			}
+			binding.Targets = append(binding.Targets, poolAliasTarget{
+				Data:   qualify(target.Data),
+				Weight: weight,
+			})
 		}
-		binding.Targets = append(binding.Targets, poolAliasTarget{
-			Data:   qualify(target.Data),
-			Weight: weight,
-		})
 	}
-	for _, group := range encoded.Groups {
-		weight := group.Weight
-		if weight == 0 {
-			weight = 1
+	if len(encoded.Groups) > 0 {
+		binding.Groups = make([]poolAliasGroup, 0, len(encoded.Groups))
+		for _, group := range encoded.Groups {
+			weight := group.Weight
+			if weight == 0 {
+				weight = 1
+			}
+			converted := poolAliasGroup{Weight: weight}
+			if len(group.Data) > 0 {
+				converted.Bindings = make([]poolAliasBinding, 0, len(group.Data))
+				for _, nested := range group.Data {
+					converted.Bindings = append(converted.Bindings, convertPoolAliasBinding(nested))
+				}
+			}
+			binding.Groups = append(binding.Groups, converted)
 		}
-		converted := poolAliasGroup{Weight: weight}
-		for _, nested := range group.Data {
-			converted.Bindings = append(converted.Bindings, convertPoolAliasBinding(nested))
-		}
-		binding.Groups = append(binding.Groups, converted)
 	}
 	if binding.Type == "" {
 		binding.Type = "minecraft:direct"
@@ -133,11 +142,7 @@ func applyPoolAliasBindings(bindings []poolAliasBinding, aliases map[string]stri
 			if binding.Alias == "" || len(binding.Targets) == 0 {
 				continue
 			}
-			weights := make([]int, len(binding.Targets))
-			for index, target := range binding.Targets {
-				weights[index] = target.Weight
-			}
-			index := poolAliasWeightedIndex(random, weights)
+			index := poolAliasTargetWeightedIndex(random, binding.Targets)
 			if index >= 0 {
 				aliases[binding.Alias] = binding.Targets[index].Data
 			}
@@ -145,11 +150,7 @@ func applyPoolAliasBindings(bindings []poolAliasBinding, aliases map[string]stri
 			if len(binding.Groups) == 0 {
 				continue
 			}
-			weights := make([]int, len(binding.Groups))
-			for index, group := range binding.Groups {
-				weights[index] = group.Weight
-			}
-			index := poolAliasWeightedIndex(random, weights)
+			index := poolAliasGroupWeightedIndex(random, binding.Groups)
 			if index >= 0 {
 				// random_group 的整组别名同时生效；trial_chambers 用它保证
 				// ranged 与 slow_ranged 选中同一种骷髅变体。
@@ -157,6 +158,52 @@ func applyPoolAliasBindings(bindings []poolAliasBinding, aliases map[string]stri
 			}
 		}
 	}
+}
+
+func poolAliasTargetWeightedIndex(random *legacyRandom, targets []poolAliasTarget) int {
+	total := 0
+	for _, target := range targets {
+		if target.Weight > 0 {
+			total += target.Weight
+		}
+	}
+	if total <= 0 {
+		return -1
+	}
+	roll := random.nextIntBounded(total)
+	for index, target := range targets {
+		if target.Weight <= 0 {
+			continue
+		}
+		roll -= target.Weight
+		if roll < 0 {
+			return index
+		}
+	}
+	return len(targets) - 1
+}
+
+func poolAliasGroupWeightedIndex(random *legacyRandom, groups []poolAliasGroup) int {
+	total := 0
+	for _, group := range groups {
+		if group.Weight > 0 {
+			total += group.Weight
+		}
+	}
+	if total <= 0 {
+		return -1
+	}
+	roll := random.nextIntBounded(total)
+	for index, group := range groups {
+		if group.Weight <= 0 {
+			continue
+		}
+		roll -= group.Weight
+		if roll < 0 {
+			return index
+		}
+	}
+	return len(groups) - 1
 }
 
 // poolAliasWeightedIndex 对应原版 WeightedList.getRandom：

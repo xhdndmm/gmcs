@@ -28,6 +28,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"sort"
 	"strings"
 	"sync"
@@ -78,6 +79,12 @@ type Data struct {
 	// Biomes 是群系气候数据（只保留 temperature/downfall/has_precipitation/
 	// temperature_modifier，原始 JSON）。
 	Biomes map[string]json.RawMessage
+
+	cacheMu          sync.RWMutex
+	noiseSettings    map[string]NoiseSetting
+	dimensionTypes   map[string]DimensionSettings
+	biomeClimates    map[string]biomeClimate
+	biomeClimatesSet bool
 }
 
 // Problem 描述一条数据一致性问题。
@@ -289,7 +296,7 @@ func qualify(ref string) string {
 	if ref == "" {
 		return ""
 	}
-	if strings.Contains(ref, ":") {
+	if strings.IndexByte(ref, ':') >= 0 {
 		return ref
 	}
 	return "minecraft:" + ref
@@ -343,6 +350,13 @@ func blockStateName(raw json.RawMessage) string {
 
 // NoiseSetting 返回指定名称的噪声设置。
 func (d *Data) NoiseSetting(name string) (NoiseSetting, error) {
+	d.cacheMu.RLock()
+	if cached, ok := d.noiseSettings[name]; ok {
+		d.cacheMu.RUnlock()
+		return cached, nil
+	}
+	d.cacheMu.RUnlock()
+
 	raw, ok := d.NoiseSettings[name]
 	if !ok {
 		return NoiseSetting{}, fmt.Errorf("缺少噪声设置 %s", name)
@@ -379,7 +393,7 @@ func (d *Data) NoiseSetting(name string) (NoiseSetting, error) {
 	if sizeVertical <= 0 {
 		sizeVertical = 1
 	}
-	return NoiseSetting{
+	setting := NoiseSetting{
 		Name:               name,
 		SeaLevel:           parsed.SeaLevel,
 		MinY:               parsed.Noise.MinY,
@@ -393,7 +407,14 @@ func (d *Data) NoiseSetting(name string) (NoiseSetting, error) {
 		LegacyRandomSource: parsed.LegacyRandomSource,
 		Router:             parsed.Router,
 		Raw:                raw,
-	}, nil
+	}
+	d.cacheMu.Lock()
+	if d.noiseSettings == nil {
+		d.noiseSettings = make(map[string]NoiseSetting, len(d.NoiseSettings))
+	}
+	d.noiseSettings[name] = setting
+	d.cacheMu.Unlock()
+	return setting, nil
 }
 
 // DimensionSettings 是 dimension_type 中与服务器刷怪/光照相关的字段。
@@ -425,6 +446,13 @@ func (d DimensionSettings) MonsterSpawnLightMax() int {
 
 // DimensionType 返回指定维度的 dimension_type 设置。
 func (d *Data) DimensionType(name string) (DimensionSettings, error) {
+	d.cacheMu.RLock()
+	if cached, ok := d.dimensionTypes[name]; ok {
+		d.cacheMu.RUnlock()
+		return cached, nil
+	}
+	d.cacheMu.RUnlock()
+
 	raw, ok := d.DimensionTypes[name]
 	if !ok {
 		return DimensionSettings{}, fmt.Errorf("缺少 dimension_type %s", name)
@@ -447,7 +475,7 @@ func (d *Data) DimensionType(name string) (DimensionSettings, error) {
 	if limit := parsed.MonsterSpawnBlockLightLimit; limit < 0 || limit > 15 {
 		return DimensionSettings{}, fmt.Errorf("dimension_type %s 的 monster_spawn_block_light_limit=%d 越界", name, limit)
 	}
-	return DimensionSettings{
+	settings := DimensionSettings{
 		Name:                        name,
 		MinY:                        parsed.MinY,
 		Height:                      parsed.Height,
@@ -455,7 +483,14 @@ func (d *Data) DimensionType(name string) (DimensionSettings, error) {
 		HasSkyLight:                 parsed.HasSkyLight,
 		MonsterSpawnBlockLightLimit: parsed.MonsterSpawnBlockLightLimit,
 		monsterSpawnLight:           spawnLight,
-	}, nil
+	}
+	d.cacheMu.Lock()
+	if d.dimensionTypes == nil {
+		d.dimensionTypes = make(map[string]DimensionSettings, len(d.DimensionTypes))
+	}
+	d.dimensionTypes[name] = settings
+	d.cacheMu.Unlock()
+	return settings, nil
 }
 
 // Function 返回指定名称的密度函数原始 JSON。
@@ -466,6 +501,14 @@ func (d *Data) Function(name string) (json.RawMessage, bool) {
 
 // BiomeClimates 解析群系气候数据（温度、降水量、降水标记、温度修正器）。
 func (d *Data) BiomeClimates() map[string]biomeClimate {
+	d.cacheMu.RLock()
+	if d.biomeClimatesSet {
+		cloned := maps.Clone(d.biomeClimates)
+		d.cacheMu.RUnlock()
+		return cloned
+	}
+	d.cacheMu.RUnlock()
+
 	climates := make(map[string]biomeClimate, len(d.Biomes))
 	for name, raw := range d.Biomes {
 		var parsed struct {
@@ -487,5 +530,12 @@ func (d *Data) BiomeClimates() map[string]biomeClimate {
 		}
 		climates[name] = climate
 	}
-	return climates
+	d.cacheMu.Lock()
+	if !d.biomeClimatesSet {
+		d.biomeClimates = climates
+		d.biomeClimatesSet = true
+	}
+	cloned := maps.Clone(d.biomeClimates)
+	d.cacheMu.Unlock()
+	return cloned
 }

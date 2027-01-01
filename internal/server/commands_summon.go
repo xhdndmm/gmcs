@@ -349,10 +349,14 @@ func parseSummonAreaEffectCloudEffects(values map[string]string, defaultDuration
 	if body == "" {
 		return effects, nil
 	}
-	if len(splitTopLevel(body, ',')) > 64 {
+	parts := splitTopLevel(body, ',')
+	if len(parts) > 64 {
 		return nil, fmt.Errorf("effects 最多 64 项")
 	}
-	for _, part := range splitTopLevel(body, ',') {
+	if effects == nil {
+		effects = make([]registry.PotionEffect, 0, len(parts))
+	}
+	for _, part := range parts {
 		fields, err := parseSimpleSNBT(strings.TrimSpace(part))
 		if err != nil {
 			return nil, fmt.Errorf("effects 条目无效：%w", err)
@@ -1016,7 +1020,7 @@ func splitSummonFields(line string) ([]string, error) {
 	if line == "" {
 		return nil, nil
 	}
-	var fields []string
+	fields := make([]string, 0, 5)
 	start := -1
 	var quote byte
 	depth := 0
@@ -1095,12 +1099,12 @@ func (e *summonParseError) Error() string { return e.message }
 
 // qualifyEntityName 补全默认命名空间并转小写。
 func qualifyEntityName(name string) string {
-	name = strings.ToLower(strings.TrimSpace(name))
+	name = toLowerIfNeeded(strings.TrimSpace(name))
 	if name == "" {
 		return ""
 	}
-	if !strings.Contains(name, ":") {
-		name = "minecraft:" + name
+	if strings.IndexByte(name, ':') < 0 {
+		return "minecraft:" + name
 	}
 	return name
 }

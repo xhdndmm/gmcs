@@ -134,6 +134,8 @@ func appendOptionalSoundEvent(dst []byte, soundName string) ([]byte, bool) {
 	return dst, true
 }
 
+const maxSoundEventNameLen = 256
+
 func readOptionalSoundEvent(buf []byte, offset int) (string, int, bool) {
 	present, next, ok := readBoolByte(buf, offset)
 	if !ok {
@@ -151,7 +153,7 @@ func readOptionalSoundEvent(buf []byte, offset int) (string, int, bool) {
 	if holder == 0 {
 		// 内联 SoundEvent：identifier + optional fixed_range float32
 		name, next, strErr := readString(buf, offset)
-		if strErr != nil || name == "" {
+		if strErr != nil || name == "" || len(name) > maxSoundEventNameLen {
 			return "", offset, false
 		}
 		offset = next
@@ -161,7 +163,8 @@ func readOptionalSoundEvent(buf []byte, offset int) (string, int, bool) {
 		}
 		offset = next
 		if hasRange {
-			if _, next, ok = readFloat32BE(buf, offset); !ok {
+			fixedRange, next, ok := readFloat32BE(buf, offset)
+			if !ok || fixedRange < 0 {
 				return "", offset, false
 			}
 			offset = next
@@ -209,6 +212,9 @@ func (s Stack) AttackRange() (AttackRange, bool, bool) {
 	if out.MobFactor, off, ok = readFloat32BE(payload, off); !ok || !validFloatRange(out.MobFactor, 0, 2) {
 		return AttackRange{}, true, false
 	}
+	if out.MinRange > out.MaxRange || out.MinCreativeRange > out.MaxCreativeRange {
+		return AttackRange{}, true, false
+	}
 	return out, true, true
 }
 
@@ -219,7 +225,9 @@ func (s Stack) WithAttackRange(ar AttackRange) Stack {
 		!validFloatRange(ar.MinCreativeRange, 0, 64) ||
 		!validFloatRange(ar.MaxCreativeRange, 0, 64) ||
 		!validFloatRange(ar.HitboxMargin, 0, 1) ||
-		!validFloatRange(ar.MobFactor, 0, 2) {
+		!validFloatRange(ar.MobFactor, 0, 2) ||
+		ar.MinRange > ar.MaxRange ||
+		ar.MinCreativeRange > ar.MaxCreativeRange {
 		return s
 	}
 	buf := make([]byte, 0, 24)

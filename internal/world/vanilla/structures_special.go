@@ -478,13 +478,20 @@ func (b *specialBlockBuilder) set(x, y, z int, state SurfaceBlock) {
 	if len(b.blocks) == 0 {
 		b.min, b.max = pos, pos
 	} else {
-		for i := 0; i < 3; i++ {
-			if pos[i] < b.min[i] {
-				b.min[i] = pos[i]
-			}
-			if pos[i] > b.max[i] {
-				b.max[i] = pos[i]
-			}
+		if x < b.min[0] {
+			b.min[0] = x
+		} else if x > b.max[0] {
+			b.max[0] = x
+		}
+		if y < b.min[1] {
+			b.min[1] = y
+		} else if y > b.max[1] {
+			b.max[1] = y
+		}
+		if z < b.min[2] {
+			b.min[2] = z
+		} else if z > b.max[2] {
+			b.max[2] = z
 		}
 	}
 	b.blocks[pos] = structureBlockPlacement{pos: pos, state: state}
@@ -500,6 +507,14 @@ func (b *specialBlockBuilder) fill(x0, y0, z0, x1, y1, z1 int, state SurfaceBloc
 	if z0 > z1 {
 		z0, z1 = z1, z0
 	}
+	if b.blocks == nil {
+		vol := (x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1)
+		if vol > 0 && vol <= 16384 {
+			b.blocks = make(map[[3]int]structureBlockPlacement, vol)
+		} else {
+			b.blocks = make(map[[3]int]structureBlockPlacement)
+		}
+	}
 	b.boxes = append(b.boxes, beardBox{MinX: x0, MinY: y0, MinZ: z0, MaxX: x1, MaxY: y1, MaxZ: z1})
 	for y := y0; y <= y1; y++ {
 		for z := z0; z <= z1; z++ {
@@ -512,26 +527,29 @@ func (b *specialBlockBuilder) fill(x0, y0, z0, x1, y1, z1 int, state SurfaceBloc
 
 func (b *specialBlockBuilder) piece(name string, _ [3]int) structurePiece {
 	blocks := make([]structureBlockPlacement, 0, len(b.blocks))
-	keys := make([][3]int, 0, len(b.blocks))
-	for pos := range b.blocks {
-		keys = append(keys, pos)
+	for _, placement := range b.blocks {
+		blocks = append(blocks, placement)
 	}
-	sort.Slice(keys, func(i, j int) bool {
-		for axis := 0; axis < 3; axis++ {
-			if keys[i][axis] != keys[j][axis] {
-				return keys[i][axis] < keys[j][axis]
-			}
+	sort.Slice(blocks, func(i, j int) bool {
+		a, c := blocks[i].pos, blocks[j].pos
+		if a[0] != c[0] {
+			return a[0] < c[0]
 		}
-		return false
+		if a[1] != c[1] {
+			return a[1] < c[1]
+		}
+		return a[2] < c[2]
 	})
-	for _, pos := range keys {
-		blocks = append(blocks, b.blocks[pos])
+	size := [3]int{
+		b.max[0] - b.min[0] + 1,
+		b.max[1] - b.min[1] + 1,
+		b.max[2] - b.min[2] + 1,
 	}
-	size := [3]int{0, 0, 0}
-	for axis := 0; axis < 3; axis++ {
-		size[axis] = b.max[axis] - b.min[axis] + 1
+	var boxes []beardBox
+	if len(b.boxes) > 0 {
+		boxes = make([]beardBox, len(b.boxes))
+		copy(boxes, b.boxes)
 	}
-	boxes := append([]beardBox(nil), b.boxes...)
 	return structurePiece{name: name, origin: b.min, size: size, blocks: blocks, beardBoxes: boxes}
 }
 

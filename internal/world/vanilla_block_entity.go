@@ -6,15 +6,55 @@ package world
 
 import (
 	"strings"
+	"sync"
 
 	"gmcs/internal/registry"
 	"gmcs/internal/world/vanilla"
 )
 
+type cachedBlockEntityIDs struct {
+	hangingSign int32
+	sign        int32
+	mobSpawner  int32
+	beehive     int32
+	hasHanging  bool
+	hasSign     bool
+	hasSpawner  bool
+	hasBeehive  bool
+}
+
+var blockEntityTypeIDs = sync.OnceValue(func() cachedBlockEntityIDs {
+	var ids cachedBlockEntityIDs
+	ids.hangingSign, ids.hasHanging = registry.StaticEntryID("minecraft:block_entity_type", "minecraft:hanging_sign")
+	ids.sign, ids.hasSign = registry.StaticEntryID("minecraft:block_entity_type", "minecraft:sign")
+	ids.mobSpawner, ids.hasSpawner = registry.StaticEntryID("minecraft:block_entity_type", "minecraft:mob_spawner")
+	ids.beehive, ids.hasBeehive = registry.StaticEntryID("minecraft:block_entity_type", "minecraft:beehive")
+	return ids
+})
+
+func lookupBlockEntityTypeID(name string) (int32, bool) {
+	switch {
+	case name == "minecraft:hanging_sign" || strings.HasSuffix(name, "_hanging_sign"):
+		ids := blockEntityTypeIDs()
+		return ids.hangingSign, ids.hasHanging
+	case name == "minecraft:sign" || strings.HasSuffix(name, "_sign"):
+		ids := blockEntityTypeIDs()
+		return ids.sign, ids.hasSign
+	case name == "minecraft:spawner":
+		ids := blockEntityTypeIDs()
+		return ids.mobSpawner, ids.hasSpawner
+	case name == "minecraft:bee_nest":
+		ids := blockEntityTypeIDs()
+		return ids.beehive, ids.hasBeehive
+	default:
+		return registry.StaticEntryID("minecraft:block_entity_type", name)
+	}
+}
+
 // BlockEntityFromVanilla 把原版生成/模板结果中的方块实体转换为服务器
 // 世界存储格式。未知方块实体类型返回 false，由调用方决定忽略还是报错。
 func BlockEntityFromVanilla(entity vanilla.GeneratedBlockEntity) (BlockEntity, bool) {
-	typeID, ok := registry.StaticEntryID("minecraft:block_entity_type", canonicalBlockEntityType(entity.Type))
+	typeID, ok := lookupBlockEntityTypeID(entity.Type)
 	if !ok {
 		return BlockEntity{}, false
 	}
@@ -49,18 +89,24 @@ func BlockEntityFromVanilla(entity vanilla.GeneratedBlockEntity) (BlockEntity, b
 			blockEntity.GatewayExit = [3]int{exit[0], exit[1], exit[2]}
 		}
 	}
-	for _, bee := range entity.Bees {
-		blockEntity.Bees = append(blockEntity.Bees, BeeEntry{
-			TicksInHive:    int32(bee.TicksInHive),
-			MinTicksInHive: int32(bee.MinTicksInHive),
-		})
-	}
-	for _, generatedItem := range entity.Items {
-		itemID, err := registry.ItemID(generatedItem.Name)
-		if err != nil {
-			continue
+	if len(entity.Bees) > 0 {
+		blockEntity.Bees = make([]BeeEntry, len(entity.Bees))
+		for i, bee := range entity.Bees {
+			blockEntity.Bees[i] = BeeEntry{
+				TicksInHive:    int32(bee.TicksInHive),
+				MinTicksInHive: int32(bee.MinTicksInHive),
+			}
 		}
-		blockEntity.Items = append(blockEntity.Items, ContainerItem{ItemID: itemID, Count: int32(generatedItem.Count)})
+	}
+	if len(entity.Items) > 0 {
+		blockEntity.Items = make([]ContainerItem, 0, len(entity.Items))
+		for _, generatedItem := range entity.Items {
+			itemID, err := registry.ItemID(generatedItem.Name)
+			if err != nil {
+				continue
+			}
+			blockEntity.Items = append(blockEntity.Items, ContainerItem{ItemID: itemID, Count: int32(generatedItem.Count)})
+		}
 	}
 	return blockEntity, true
 }

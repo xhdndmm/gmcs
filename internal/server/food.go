@@ -5,6 +5,7 @@
 package server
 
 import (
+	"sync"
 	"time"
 
 	"gmcs/internal/item"
@@ -131,18 +132,26 @@ var foodConsumeProfiles = map[string]foodConsumeProfile{
 	},
 }
 
+var foodConsumeProfilesByID = sync.OnceValue(func() map[int32]foodConsumeProfile {
+	table := make(map[int32]foodConsumeProfile, len(foodConsumeProfiles))
+	for name, profile := range foodConsumeProfiles {
+		id, err := registry.ItemID(name)
+		if err != nil {
+			continue
+		}
+		if profile.Duration <= 0 {
+			profile.Duration = eatDuration
+		}
+		table[id] = profile
+	}
+	return table
+})
+
 // foodConsumeProfileFor 返回物品的使用参数。所有带 minecraft:food 组件的
 // 物品默认使用 1.6 秒进食动画；非食物但可饮用的药水/牛奶/不祥之瓶由表
 // 显式覆盖。
 func foodConsumeProfileFor(itemID int32) (foodConsumeProfile, bool) {
-	name, ok := registry.ItemName(itemID)
-	if !ok {
-		return foodConsumeProfile{}, false
-	}
-	if profile, ok := foodConsumeProfiles[name]; ok {
-		if profile.Duration <= 0 {
-			profile.Duration = eatDuration
-		}
+	if profile, ok := foodConsumeProfilesByID()[itemID]; ok {
 		return profile, true
 	}
 	if _, ok := registry.Food(itemID); ok {

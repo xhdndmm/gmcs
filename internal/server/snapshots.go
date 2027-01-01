@@ -5,6 +5,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -13,7 +14,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 )
@@ -91,13 +92,16 @@ func (s *Server) CreateWorldSnapshot() (WorldSnapshotInfo, error) {
 		CreatedAt: now,
 	}
 	absRoot, _ := filepath.Abs(root)
+	var copyBuf [64 * 1024]byte
+	lastDir := tmpDir
 	err := filepath.WalkDir(s.config.WorldDir, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
-		absPath, _ := filepath.Abs(path)
-		if absPath == absRoot {
-			return filepath.SkipDir
+		if d.IsDir() {
+			if absPath, absErr := filepath.Abs(path); absErr == nil && absPath == absRoot {
+				return filepath.SkipDir
+			}
 		}
 		rel, err := filepath.Rel(s.config.WorldDir, path)
 		if err != nil || rel == "." {
@@ -105,7 +109,11 @@ func (s *Server) CreateWorldSnapshot() (WorldSnapshotInfo, error) {
 		}
 		dstPath := filepath.Join(tmpDir, rel)
 		if d.IsDir() {
-			return os.MkdirAll(dstPath, 0o755)
+			if err := os.MkdirAll(dstPath, 0o755); err != nil {
+				return err
+			}
+			lastDir = dstPath
+			return nil
 		}
 		if !d.Type().IsRegular() {
 			return nil
@@ -114,8 +122,12 @@ func (s *Server) CreateWorldSnapshot() (WorldSnapshotInfo, error) {
 		if err != nil {
 			return err
 		}
-		if err := os.MkdirAll(filepath.Dir(dstPath), 0o755); err != nil {
-			return err
+		dstDir := filepath.Dir(dstPath)
+		if dstDir != lastDir {
+			if err := os.MkdirAll(dstDir, 0o755); err != nil {
+				return err
+			}
+			lastDir = dstDir
 		}
 		linked := false
 		if prevDir != "" {
@@ -129,7 +141,7 @@ func (s *Server) CreateWorldSnapshot() (WorldSnapshotInfo, error) {
 			}
 		}
 		if !linked {
-			if err := copyFilePreserveModTime(path, dstPath, fi.ModTime()); err != nil {
+			if err := copyFilePreserveModTimeBuf(path, dstPath, fi.ModTime(), copyBuf[:]); err != nil {
 				return err
 			}
 			info.CopiedFiles++
@@ -172,27 +184,28 @@ func (s *Server) ListWorldSnapshots() ([]WorldSnapshotInfo, error) {
 	}
 	out := make([]WorldSnapshotInfo, 0, len(entries))
 	for _, entry := range entries {
-		if !entry.IsDir() || strings.HasSuffix(entry.Name(), ".tmp") {
+		name := entry.Name()
+		if !entry.IsDir() || strings.HasSuffix(name, ".tmp") || !isSafeSnapshotID(name) {
 			continue
 		}
-		raw, err := os.ReadFile(filepath.Join(root, entry.Name(), snapshotManifestName))
+		raw, err := os.ReadFile(filepath.Join(root, name, snapshotManifestName))
 		if err != nil {
 			continue
 		}
-		if !isSafeSnapshotID(entry.Name()) {
-			continue
-		}
 		var info WorldSnapshotInfo
-		if json.Unmarshal(raw, &info) != nil || !isSafeSnapshotID(info.ID) || info.ID != entry.Name() {
+		if json.Unmarshal(raw, &info) != nil || !isSafeSnapshotID(info.ID) || info.ID != name {
 			continue
 		}
 		out = append(out, info)
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
-			return out[i].CreatedAt.After(out[j].CreatedAt)
+	slices.SortFunc(out, func(a, b WorldSnapshotInfo) int {
+		if !a.CreatedAt.Equal(b.CreatedAt) {
+			if a.CreatedAt.After(b.CreatedAt) {
+				return -1
+			}
+			return 1
 		}
-		return out[i].ID > out[j].ID
+		return cmp.Compare(b.ID, a.ID)
 	})
 	return out, nil
 }
@@ -215,6 +228,8 @@ func (s *Server) RestoreWorldSnapshot(id string) error {
 	if mfi, err := os.Lstat(filepath.Join(snapDir, snapshotManifestName)); err != nil || !mfi.Mode().IsRegular() {
 		return fmt.Errorf("快照 %q 清单缺失或不是常规文件", id)
 	}
+	var copyBuf [64 * 1024]byte
+	lastDir := ""
 	return filepath.WalkDir(snapDir, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -225,7 +240,11 @@ func (s *Server) RestoreWorldSnapshot(id string) error {
 		}
 		dst := filepath.Join(s.config.WorldDir, rel)
 		if d.IsDir() {
-			return os.MkdirAll(dst, 0o755)
+			if err := os.MkdirAll(dst, 0o755); err != nil {
+				return err
+			}
+			lastDir = dst
+			return nil
 		}
 		if !d.Type().IsRegular() {
 			return nil
@@ -234,11 +253,15 @@ func (s *Server) RestoreWorldSnapshot(id string) error {
 		if err != nil {
 			return err
 		}
-		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-			return err
+		dstDir := filepath.Dir(dst)
+		if dstDir != lastDir {
+			if err := os.MkdirAll(dstDir, 0o755); err != nil {
+				return err
+			}
+			lastDir = dstDir
 		}
 		tmp := dst + ".restore.tmp"
-		if err := copyFilePreserveModTime(path, tmp, fi.ModTime()); err != nil {
+		if err := copyFilePreserveModTimeBuf(path, tmp, fi.ModTime(), copyBuf[:]); err != nil {
 			_ = os.Remove(tmp)
 			return err
 		}
@@ -281,6 +304,11 @@ func (s *Server) pruneOldSnapshots(root string, keep int) {
 }
 
 func copyFilePreserveModTime(src, dst string, modTime time.Time) error {
+	var buf [64 * 1024]byte
+	return copyFilePreserveModTimeBuf(src, dst, modTime, buf[:])
+}
+
+func copyFilePreserveModTimeBuf(src, dst string, modTime time.Time, buf []byte) error {
 	in, err := os.Open(src)
 	if err != nil {
 		return err
@@ -290,7 +318,7 @@ func copyFilePreserveModTime(src, dst string, modTime time.Time) error {
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(out, in); err != nil {
+	if _, err := io.CopyBuffer(out, in, buf); err != nil {
 		_ = out.Close()
 		return err
 	}

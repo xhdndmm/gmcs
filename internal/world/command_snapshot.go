@@ -25,6 +25,13 @@ func (w *World) VanillaChunkSnapshot(chunkX, chunkZ int) (*vanilla.GeneratedChun
 	dim := chunk.dim
 	snapshot := vanilla.NewGeneratedChunk(chunkX, chunkZ, dim.MinY(), dim.Height())
 	minY, maxY := dim.MinY(), dim.MinY()+dim.Height()
+	type stateNameEntry struct {
+		state uint16
+		name  string
+		ok    bool
+		valid bool
+	}
+	var cache [128]stateNameEntry
 	for sectionIndex, section := range chunk.sections {
 		if section == nil || section.storage.allAir() {
 			continue
@@ -38,7 +45,15 @@ func (w *World) VanillaChunkSnapshot(chunkX, chunkZ int) (*vanilla.GeneratedChun
 			if state == AirBlock {
 				continue
 			}
-			name, ok := registry.BlockNameByState(state)
+			slot := &cache[state&127]
+			var name string
+			var ok bool
+			if slot.valid && slot.state == state {
+				name, ok = slot.name, slot.ok
+			} else {
+				name, ok = registry.BlockNameByState(state)
+				*slot = stateNameEntry{state: state, name: name, ok: ok, valid: true}
+			}
 			if !ok {
 				continue
 			}

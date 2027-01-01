@@ -6,6 +6,7 @@ package server
 
 import (
 	"math"
+	"sync"
 
 	"gmcs/internal/config"
 	"gmcs/internal/item"
@@ -117,6 +118,48 @@ func copperGolemCopperChestBlock(name string) bool {
 	_, ok := copperChestNameSet[name]
 	return ok
 }
+
+type copperGolemBlockStateSet struct {
+	copperChest   [65536]bool
+	deliveryChest [65536]bool
+	anyContainer  [65536]bool
+	air           [65536]bool
+}
+
+var copperGolemBlockStates = sync.OnceValue(func() *copperGolemBlockStateSet {
+	set := &copperGolemBlockStateSet{}
+	mark := func(dst *[65536]bool, name string) {
+		if base, ok := registry.BlockStateIDs[name]; ok {
+			if r, ok := registry.BlockStateRangeOf(base); ok {
+				for st := int(r.Start); st <= int(r.End); st++ {
+					dst[st] = true
+				}
+			} else {
+				dst[base] = true
+			}
+		}
+	}
+	for _, name := range copperChestBlockNames {
+		mark(&set.copperChest, name)
+		mark(&set.anyContainer, name)
+	}
+	for _, name := range [2]string{"minecraft:chest", "minecraft:trapped_chest"} {
+		mark(&set.deliveryChest, name)
+		mark(&set.anyContainer, name)
+	}
+	for _, name := range [3]string{"minecraft:air", "minecraft:cave_air", "minecraft:void_air"} {
+		mark(&set.air, name)
+	}
+	return set
+})
+
+var cachedCopperStatueRange = sync.OnceValues(func() (r registry.BlockStateRange, ok bool) {
+	base, exists := registry.BlockStateIDs[copperGolemOxidizedStatueBlock]
+	if !exists {
+		return r, false
+	}
+	return registry.BlockStateRangeOf(base)
+})
 
 // copperGolemContainerDef 返回可访问容器（铜箱子源/箱子目标）的定义。
 // 铜箱子已在 resolveContainerDefs 注册为 27 格容器（8 个变体共用一个定义，
@@ -391,17 +434,26 @@ func (s *Server) copperGolemCollectLocked(m *mob, target *itemEntity,
 // 投递目标选择使用 nearestCopperGolemDestinationLocked。
 // 调用方必须持有 entityMu；扫描成本由 CopperSearchCooldown 限流。
 func (s *Server) nearestCopperGolemContainerLocked(w *world.World, m *mob) ([3]int, bool) {
-	return s.nearestCopperGolemBlockLocked(w, m, copperGolemContainerBlock)
+	if m == nil {
+		return [3]int{}, false
+	}
+	return s.nearestCopperGolemBlockBySet(w, m.X, m.Y, m.Z, &copperGolemBlockStates().anyContainer)
 }
 
 // nearestCopperGolemSourceLocked 寻找最近的铜箱子源（含所有氧化/打蜡变体）。
 func (s *Server) nearestCopperGolemSourceLocked(w *world.World, m *mob) ([3]int, bool) {
-	return s.nearestCopperGolemBlockLocked(w, m, copperGolemCopperChestBlock)
+	if m == nil {
+		return [3]int{}, false
+	}
+	return s.nearestCopperGolemBlockBySet(w, m.X, m.Y, m.Z, &copperGolemBlockStates().copperChest)
 }
 
 // nearestCopperGolemDestinationLocked 寻找最近的箱子/陷阱箱投递目标。
 func (s *Server) nearestCopperGolemDestinationLocked(w *world.World, m *mob) ([3]int, bool) {
-	return s.nearestCopperGolemBlockLocked(w, m, copperGolemDeliveryContainerBlock)
+	if m == nil {
+		return [3]int{}, false
+	}
+	return s.nearestCopperGolemBlockBySet(w, m.X, m.Y, m.Z, &copperGolemBlockStates().deliveryChest)
 }
 
 // nearestCopperGolemBlockLocked 扫描铜傀儡周围的方块并返回匹配 match 的
@@ -414,6 +466,54 @@ func (s *Server) nearestCopperGolemBlockLocked(w *world.World, m *mob,
 	return s.nearestCopperGolemBlock(w, m.X, m.Y, m.Z, match)
 }
 
+// nearestCopperGolemBlockBySet 使用缓存的 uint16 状态位图和 LoadedColumn 扫描最近容器方块。
+func (s *Server) nearestCopperGolemBlockBySet(w *world.World, x, y, z float64,
+	set *[65536]bool) ([3]int, bool) {
+	if w == nil || set == nil {
+		return [3]int{}, false
+	}
+	centerX := int(math.Floor(x))
+	centerY := int(math.Floor(y))
+	centerZ := int(math.Floor(z))
+	bestDistSq := copperGolemContainerRadius*copperGolemContainerRadius + copperGolemContainerHeight*copperGolemContainerHeight
+	var best [3]int
+	found := false
+
+	var col [copperGolemContainerHeight*2 + 1]uint16
+	yMin := centerY - copperGolemContainerHeight
+	yMax := centerY + copperGolemContainerHeight
+	for dx := -copperGolemContainerRadius; dx <= copperGolemContainerRadius; dx++ {
+		dx2 := dx * dx
+		if dx2 > bestDistSq {
+			continue
+		}
+		bx := centerX + dx
+		for dz := -copperGolemContainerRadius; dz <= copperGolemContainerRadius; dz++ {
+			dxz2 := dx2 + dz*dz
+			if dxz2 > bestDistSq {
+				continue
+			}
+			bz := centerZ + dz
+			n := w.LoadedColumn(bx, yMin, yMax, bz, col[:])
+			for i := 0; i < n; i++ {
+				state := col[i]
+				if state == world.AirBlock || !set[state] {
+					continue
+				}
+				dy := i - copperGolemContainerHeight
+				distSq := dxz2 + dy*dy
+				if distSq > bestDistSq {
+					continue
+				}
+				bestDistSq = distSq
+				best = [3]int{bx, yMin + i, bz}
+				found = true
+			}
+		}
+	}
+	return best, found
+}
+
 // nearestCopperGolemBlock 在不依赖 entityMu 的前提下扫描 (x,y,z) 周围匹配 match 的最近方块。
 func (s *Server) nearestCopperGolemBlock(w *world.World, x, y, z float64,
 	match func(string) bool) ([3]int, bool) {
@@ -423,14 +523,28 @@ func (s *Server) nearestCopperGolemBlock(w *world.World, x, y, z float64,
 	centerX := int(math.Floor(x))
 	centerY := int(math.Floor(y))
 	centerZ := int(math.Floor(z))
-	bestDistance := float64(copperGolemContainerRadius*copperGolemContainerRadius + copperGolemContainerHeight*copperGolemContainerHeight)
+	bestDistSq := copperGolemContainerRadius*copperGolemContainerRadius + copperGolemContainerHeight*copperGolemContainerHeight
 	var best [3]int
 	found := false
+
+	var col [copperGolemContainerHeight*2 + 1]uint16
+	yMin := centerY - copperGolemContainerHeight
+	yMax := centerY + copperGolemContainerHeight
 	for dx := -copperGolemContainerRadius; dx <= copperGolemContainerRadius; dx++ {
-		for dy := -copperGolemContainerHeight; dy <= copperGolemContainerHeight; dy++ {
-			for dz := -copperGolemContainerRadius; dz <= copperGolemContainerRadius; dz++ {
-				bx, by, bz := centerX+dx, centerY+dy, centerZ+dz
-				state := w.BlockAtNoLoad(bx, by, bz)
+		dx2 := dx * dx
+		if dx2 > bestDistSq {
+			continue
+		}
+		bx := centerX + dx
+		for dz := -copperGolemContainerRadius; dz <= copperGolemContainerRadius; dz++ {
+			dxz2 := dx2 + dz*dz
+			if dxz2 > bestDistSq {
+				continue
+			}
+			bz := centerZ + dz
+			n := w.LoadedColumn(bx, yMin, yMax, bz, col[:])
+			for i := 0; i < n; i++ {
+				state := col[i]
 				if state == world.AirBlock {
 					continue
 				}
@@ -438,12 +552,13 @@ func (s *Server) nearestCopperGolemBlock(w *world.World, x, y, z float64,
 				if !ok || !match(name) {
 					continue
 				}
-				distance := float64(dx*dx + dy*dy + dz*dz)
-				if distance > bestDistance {
+				dy := i - copperGolemContainerHeight
+				distSq := dxz2 + dy*dy
+				if distSq > bestDistSq {
 					continue
 				}
-				bestDistance = distance
-				best = [3]int{bx, by, bz}
+				bestDistSq = distSq
+				best = [3]int{bx, yMin + i, bz}
 				found = true
 			}
 		}
@@ -457,11 +572,11 @@ func (s *Server) resolveCopperScan(scan pendingCopperScan) {
 	if w == nil {
 		return
 	}
-	match := copperGolemCopperChestBlock
+	set := &copperGolemBlockStates().copperChest
 	if scan.forDelivery {
-		match = copperGolemDeliveryContainerBlock
+		set = &copperGolemBlockStates().deliveryChest
 	}
-	pos, ok := s.nearestCopperGolemBlock(w, scan.x, scan.y, scan.z, match)
+	pos, ok := s.nearestCopperGolemBlockBySet(w, scan.x, scan.y, scan.z, set)
 	if !ok {
 		return
 	}
@@ -749,6 +864,9 @@ func (s *Server) tickCopperGolemWeathering(w *world.World, m *mob, now int64,
 // damageEntitiesInLightning 中结算；这里只复刻 CopperGolem.thunderHit 的
 // 额外计时器重置部分。调用方必须持有 entityMu。
 func (s *Server) copperGolemStruckByLightningLocked(m *mob) bool {
+	if len(s.lightningBolts) == 0 {
+		return false
+	}
 	for id, bolt := range s.lightningBolts {
 		if bolt == nil || id == m.CopperLightningBoltID || bolt.Dim != m.Dim {
 			continue
@@ -769,15 +887,10 @@ func (s *Server) copperGolemStruckByLightningLocked(m *mob) bool {
 // copperGolemBlockIsAir 对应 BlockState.isAir()：普通空气、洞穴空气与
 // 虚空空气都算空气；水/其它方块不算。
 func copperGolemBlockIsAir(state uint16) bool {
-	name, ok := registry.BlockNameByState(state)
-	if !ok {
-		return false
-	}
-	switch name {
-	case "minecraft:air", "minecraft:cave_air", "minecraft:void_air":
+	if state == world.AirBlock {
 		return true
 	}
-	return false
+	return copperGolemBlockStates().air[state]
 }
 
 // copperGolemStatueCanPlaceAt 报告 turnToStatue 是否能在该脚部位置放置雕像。
@@ -819,11 +932,7 @@ func (s *Server) tryCopperGolemStatue(w *world.World, m *mob,
 // 因此状态 = 方块区间起点 + facing*8 + pose*2 + (waterlogged ? 0 : 1)。
 // BlockStateIDs 保存的是默认状态（north/standing/false），不能直接当起点。
 func copperGolemStatueState(yaw float32, pose copperGolemStatuePose, waterlogged bool) (uint16, bool) {
-	base, ok := registry.BlockStateIDs[copperGolemOxidizedStatueBlock]
-	if !ok {
-		return 0, false
-	}
-	rangeOf, ok := registry.BlockStateRangeOf(base)
+	rangeOf, ok := cachedCopperStatueRange()
 	if !ok {
 		return 0, false
 	}

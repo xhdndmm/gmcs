@@ -129,10 +129,13 @@ func (s *Server) tickPrecipitation(players []*session) {
 	s.precipitationCursor++
 	for i := 0; i < budget; i++ {
 		player := players[(s.precipitationCursor+i)%len(players)]
-		if !player.isJoined() || player.dimensionID() != world.DimensionOverworld {
+		if player == nil || !player.isJoined() || player.dimensionID() != world.DimensionOverworld {
 			continue
 		}
 		px, _, pz, _, _ := player.playerPosition()
+		if !finiteFloat(px) || !finiteFloat(pz) {
+			continue
+		}
 		centerX := int(math.Floor(px)) >> 4
 		centerZ := int(math.Floor(pz)) >> 4
 		cx := centerX + s.nextInt(2*radius+1) - radius
@@ -167,8 +170,14 @@ func precipitationSamplesForTick(playerCount, radius int) int {
 	if radius < 1 {
 		radius = 1
 	}
+	if radius > 16 {
+		radius = 16
+	}
 	side := 2*radius + 1
 	perPlayer := (side*side + 15) / 16
+	if playerCount > precipitationMaxSampleBudget/perPlayer {
+		return precipitationMaxSampleBudget
+	}
 	total := playerCount * perPlayer
 	if total < precipitationMinSampleBudget {
 		total = precipitationMinSampleBudget
@@ -204,6 +213,9 @@ func isMotionBlockingPrecipitationBlock(state uint16) bool {
 // motionBlockingColumnAt 从已加载列顶向下查找 MOTION_BLOCKING 最高表面，
 // 跳过上方的空气、花草、火把、线等非运动阻挡方块。
 func motionBlockingColumnAt(w *world.World, x, z int) (world.Column, bool) {
+	if w == nil {
+		return world.Column{}, false
+	}
 	column, ok := w.ColumnAtLoaded(x, z)
 	if !ok || !column.HasTop {
 		return world.Column{}, false
@@ -242,7 +254,7 @@ func (s *Server) tickMeltSampling(players []*session) {
 	s.precipitationCursor++
 	for i := 0; i < snowMeltSampleBudget; i++ {
 		player := players[(s.precipitationCursor+i)%len(players)]
-		if !player.isJoined() {
+		if player == nil || !player.isJoined() {
 			continue
 		}
 		dim := player.dimensionID()
@@ -251,6 +263,9 @@ func (s *Server) tickMeltSampling(players []*session) {
 			continue
 		}
 		px, _, pz, _, _ := player.playerPosition()
+		if !finiteFloat(px) || !finiteFloat(pz) {
+			continue
+		}
 		centerX := int(math.Floor(px)) >> 4
 		centerZ := int(math.Floor(pz)) >> 4
 		cx := centerX + s.nextInt(2*precipitationRadiusChunks+1) - precipitationRadiusChunks
@@ -436,6 +451,9 @@ func cauldronWaterState(level int) (uint16, bool) {
 //
 // 返回 true 表示方块发生了变化（已广播）。
 func (s *Server) tryPrecipitation(w *world.World, x, z int) bool {
+	if w == nil {
+		return false
+	}
 	biome, ok := w.BiomeAt(x, z)
 	if !ok || world.PrecipitationAt(biome) == world.PrecipitationNone {
 		return false

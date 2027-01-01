@@ -19,7 +19,13 @@ import (
 	"gmcs/internal/world"
 )
 
-const forceloadFileName = "forceload.json"
+const (
+	forceloadFileName     = "forceload.json"
+	maxForceloadFileBytes = 1 << 20
+	maxForceloadArea      = 256
+	maxForceloadPerDim    = 256
+	maxForceloadGlobal    = 512
+)
 
 type diskForceloadChunk struct {
 	Dimension string `json:"dimension"`
@@ -36,7 +42,7 @@ func (s *Server) forceloadPath() string {
 }
 
 func (s *Server) loadForceload() error {
-	raw, err := os.ReadFile(s.forceloadPath())
+	raw, err := readRegularFileLimited(s.forceloadPath(), maxForceloadFileBytes)
 	if err != nil {
 		if os.IsNotExist(err) {
 			s.forceLoadMu.Lock()
@@ -51,6 +57,7 @@ func (s *Server) loadForceload() error {
 		return fmt.Errorf("解析 %s：%w", forceloadFileName, err)
 	}
 	loaded := make(map[world.Dimension]map[world.ChunkPos]struct{})
+	total := 0
 	for _, entry := range disk.Chunks {
 		dim, ok := parseDimensionName(entry.Dimension)
 		if !ok {
@@ -59,7 +66,16 @@ func (s *Server) loadForceload() error {
 		if loaded[dim] == nil {
 			loaded[dim] = make(map[world.ChunkPos]struct{})
 		}
-		loaded[dim][world.ChunkPos{X: entry.X, Z: entry.Z}] = struct{}{}
+		pos := world.ChunkPos{X: entry.X, Z: entry.Z}
+		if _, exists := loaded[dim][pos]; exists {
+			continue
+		}
+		if len(loaded[dim]) >= maxForceloadPerDim || total >= maxForceloadGlobal {
+			slog.Warn("forceload.json 超过上限，已截断剩余条目", "perDim", maxForceloadPerDim, "global", maxForceloadGlobal)
+			break
+		}
+		loaded[dim][pos] = struct{}{}
+		total++
 	}
 	s.forceLoadMu.Lock()
 	s.forceLoaded = loaded
@@ -71,10 +87,15 @@ func (s *Server) saveForceload() error {
 	s.forceLoadSaveMu.Lock()
 	defer s.forceLoadSaveMu.Unlock()
 	s.forceLoadMu.Lock()
-	entries := make([]diskForceloadChunk, 0)
+	total := 0
+	for _, chunks := range s.forceLoaded {
+		total += len(chunks)
+	}
+	entries := make([]diskForceloadChunk, 0, total)
 	for dim, chunks := range s.forceLoaded {
+		name := dimensionName(dim)
 		for pos := range chunks {
-			entries = append(entries, diskForceloadChunk{Dimension: dimensionName(dim), X: pos.X, Z: pos.Z})
+			entries = append(entries, diskForceloadChunk{Dimension: name, X: pos.X, Z: pos.Z})
 		}
 	}
 	s.forceLoadMu.Unlock()
@@ -102,6 +123,14 @@ func (s *Server) saveForceload() error {
 }
 
 func parseDimensionName(name string) (world.Dimension, bool) {
+	switch name {
+	case "minecraft:overworld", "overworld":
+		return world.DimensionOverworld, true
+	case "minecraft:the_nether", "the_nether":
+		return world.DimensionNether, true
+	case "minecraft:the_end", "the_end":
+		return world.DimensionEnd, true
+	}
 	name = strings.ToLower(strings.TrimSpace(name))
 	if !strings.Contains(name, ":") {
 		name = "minecraft:" + name
@@ -121,6 +150,9 @@ func parseDimensionName(name string) (world.Dimension, bool) {
 func (s *Server) forceLoadSnapshot() map[world.Dimension]map[world.ChunkPos]struct{} {
 	s.forceLoadMu.Lock()
 	defer s.forceLoadMu.Unlock()
+	if len(s.forceLoaded) == 0 {
+		return nil
+	}
 	out := make(map[world.Dimension]map[world.ChunkPos]struct{}, len(s.forceLoaded))
 	for dim, chunks := range s.forceLoaded {
 		set := make(map[world.ChunkPos]struct{}, len(chunks))
@@ -171,6 +203,9 @@ func (s *Server) forceloadLoop(ctx context.Context) {
 
 // handleForceloadCommand 实现 /forceload add|remove|query。
 func (s *Server) handleForceloadCommand(player *session, source commandSource, argument string) {
+	if player == nil {
+		return
+	}
 	fields := strings.Fields(argument)
 	if len(fields) == 0 {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/forceload add|remove <起点> [终点] | query [位置]"))
@@ -203,7 +238,9 @@ func (s *Server) handleForceloadCommand(player *session, source commandSource, a
 			z1, z2 = z2, z1
 		}
 		cx1, cx2, cz1, cz2 := x1>>4, x2>>4, z1>>4, z2>>4
-		if int64(cx2-cx1+1)*int64(cz2-cz1+1) > 256 {
+		ux := uint64(cx2) - uint64(cx1)
+		uz := uint64(cz2) - uint64(cz1)
+		if ux >= maxForceloadArea || uz >= maxForceloadArea || (ux+1)*(uz+1) > maxForceloadArea {
 			player.tryWrite(protocol.EncodeSystemChat("forceload 区域最多 256 个区块"))
 			return
 		}
@@ -218,10 +255,6 @@ func (s *Server) handleForceloadCommand(player *session, source commandSource, a
 			set = make(map[world.ChunkPos]struct{})
 			s.forceLoaded[source.dim] = set
 		}
-		const (
-			maxForceloadPerDim = 256
-			maxForceloadGlobal = 512
-		)
 		if action == "add" {
 			newCount := 0
 			for cx := cx1; cx <= cx2; cx++ {
@@ -292,10 +325,15 @@ func (s *Server) handleForceloadCommand(player *session, source commandSource, a
 			return
 		}
 		forced := s.forceLoadSnapshot()
-		lines := make([]string, 0)
+		total := 0
+		for _, chunks := range forced {
+			total += len(chunks)
+		}
+		lines := make([]string, 0, total)
 		for dim, chunks := range forced {
+			name := dimensionName(dim)
 			for pos := range chunks {
-				lines = append(lines, fmt.Sprintf("%s:%d,%d", dimensionName(dim), pos.X, pos.Z))
+				lines = append(lines, fmt.Sprintf("%s:%d,%d", name, pos.X, pos.Z))
 			}
 		}
 		sort.Strings(lines)

@@ -59,6 +59,9 @@ func vanillaMobCategoryCap(maxInstances, spawnableChunks, maxMobs int) int {
 	if maxInstances <= 0 || spawnableChunks <= 0 || maxMobs <= 0 {
 		return 0
 	}
+	if spawnableChunks > math.MaxInt/maxInstances {
+		return maxMobs
+	}
 	cap := maxInstances * spawnableChunks / vanillaMobCapDivisor
 	if cap < 1 {
 		cap = 1
@@ -75,9 +78,13 @@ var spawnableChunkSeenPool = sync.Pool{
 }
 
 func (s *Server) spawnableMobChunkCount(dim world.Dimension, players []*session) int {
+	const maxSpawnableChunkRadius = 32
 	radius := int(math.Ceil(s.mobSimulationDistance() / 16))
 	if radius < 1 {
 		radius = 1
+	}
+	if radius > maxSpawnableChunkRadius {
+		radius = maxSpawnableChunkRadius
 	}
 	var firstX, firstZ int
 	matchCount := 0
@@ -87,6 +94,9 @@ func (s *Server) spawnableMobChunkCount(dim world.Dimension, players []*session)
 			continue
 		}
 		px, _, pz, _, _ := player.playerPosition()
+		if !finiteFloat(px) || !finiteFloat(pz) {
+			continue
+		}
 		centerX, centerZ := int(math.Floor(px))>>4, int(math.Floor(pz))>>4
 		matchCount++
 		if matchCount == 1 {

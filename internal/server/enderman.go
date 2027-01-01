@@ -70,12 +70,13 @@ func (s *Server) teleportEnderman(m *mob) bool {
 		if !s.insideBorder(newX, newZ) {
 			continue
 		}
+		floorX, floorZ := int(math.Floor(newX)), int(math.Floor(newZ))
 		// 末影人传送是低频事件，目标区块按原版语义加载；mobGroundY 本身
 		// 使用只读查询，不会在随后的地面搜索里反复触发加载。
-		if _, err := w.Chunk(int(math.Floor(newX))>>4, int(math.Floor(newZ))>>4); err != nil {
+		if _, err := w.Chunk(floorX>>4, floorZ>>4); err != nil {
 			continue
 		}
-		groundY, ok := s.mobGroundY(w, m, int(math.Floor(newX)), int(math.Floor(newZ)),
+		groundY, ok := s.mobGroundY(w, m, floorX, floorZ,
 			m.Y+endermanTeleportRange)
 		if !ok || math.Abs(groundY-m.Y) > endermanTeleportRange {
 			continue
@@ -121,6 +122,8 @@ func endermanCarriedBlockName(state uint16) string {
 	return name
 }
 
+var endermanPickupSampleTs = [2]float64{0.35, 0.7}
+
 // endermanPickupPathClear 近似原版拾取前的视线判定：从末影人所在方块列
 // 的中心到目标方块中心，忽略目标方块本身；水不阻挡，其他非空气方块
 // 阻挡。
@@ -129,7 +132,7 @@ func endermanPickupPathClear(w *world.World, m *mob, x, y, z int) bool {
 	startY := float64(y) + 0.5
 	startZ := math.Floor(m.Z) + 0.5
 	endX, endY, endZ := float64(x)+0.5, float64(y)+0.5, float64(z)+0.5
-	for _, t := range []float64{0.35, 0.7} {
+	for _, t := range endermanPickupSampleTs {
 		sx := int(math.Floor(startX + (endX-startX)*t))
 		sy := int(math.Floor(startY + (endY-startY)*t))
 		sz := int(math.Floor(startZ + (endZ-startZ)*t))
@@ -170,12 +173,9 @@ func (s *Server) tickEndermanCarry(w *world.World, m *mob, changes *[]pendingEnd
 	if s.nextRandom()%endermanPickupChance != 0 {
 		return mobEnvironment{}, false
 	}
-	random := func() float64 {
-		return float64(s.nextRandom()%1_000_000) / 1_000_000
-	}
-	x := int(math.Floor(m.X - 2 + random()*4))
-	y := int(math.Floor(m.Y + random()*3))
-	z := int(math.Floor(m.Z - 2 + random()*4))
+	x := int(math.Floor(m.X - 2 + (float64(s.nextRandom()%1_000_000)/1_000_000)*4))
+	y := int(math.Floor(m.Y + (float64(s.nextRandom()%1_000_000)/1_000_000)*3))
+	z := int(math.Floor(m.Z - 2 + (float64(s.nextRandom()%1_000_000)/1_000_000)*4))
 	state := w.BlockAt(x, y, z)
 	if !endermanHoldableState(state) || !endermanPickupPathClear(w, m, x, y, z) {
 		return mobEnvironment{}, false

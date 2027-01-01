@@ -7,15 +7,30 @@ package server
 import (
 	"encoding/binary"
 	"math"
+	"sync"
 
 	"gmcs/internal/protocol"
 )
+
+var commandArgumentsCache = sync.OnceValue(func() map[string][]protocol.CommandArg {
+	cache := make(map[string][]protocol.CommandArg, len(commands))
+	for _, cmd := range commands {
+		if args := buildCommandArguments(cmd.Name); len(args) > 0 {
+			cache[cmd.Name] = args
+		}
+	}
+	return cache
+})
 
 // commandArguments 返回命令的参数/子命令树（用于 Declare Commands 提示）。
 // 结构尽量贴近原版 Brigadier 树；literal 子命令保持 literal 类型。
 // 已知范围的整数使用 BrigadierIntegerParser；资源/标签等仍用 string parser，
 // 由服务端执行时给出具体错误。
 func commandArguments(name string) []protocol.CommandArg {
+	return commandArgumentsCache()[name]
+}
+
+func buildCommandArguments(name string) []protocol.CommandArg {
 	str := func(name string, executable bool, children ...protocol.CommandArg) protocol.CommandArg {
 		return protocol.CommandArg{Name: name, Parser: protocol.BrigadierStringParser, Executable: executable, Children: children}
 	}

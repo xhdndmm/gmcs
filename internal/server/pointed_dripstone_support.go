@@ -5,6 +5,8 @@
 package server
 
 import (
+	"sync"
+
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
@@ -24,8 +26,35 @@ import (
 
 const pointedDripstoneThicknessTipMerge = 0
 
+var pointedDripstoneRangeCache = sync.OnceValue(func() struct {
+	start uint16
+	ok    bool
+} {
+	base, ok := registry.BlockStateIDs[pointedDripstoneBlockName]
+	if !ok {
+		return struct {
+			start uint16
+			ok    bool
+		}{}
+	}
+	r, ok := registry.BlockStateRangeOf(base)
+	if !ok || r.Name != pointedDripstoneBlockName || int(r.End-r.Start) != pointedDripstoneStateCount-1 {
+		return struct {
+			start uint16
+			ok    bool
+		}{}
+	}
+	return struct {
+		start uint16
+		ok    bool
+	}{start: r.Start, ok: true}
+})
+
 // sturdyTopFace 近似原版 BlockState.isFaceSturdy(level, pos, UP)。
 func sturdyTopFace(state uint16) bool {
+	if state == world.AirBlock {
+		return false
+	}
 	for _, box := range registry.BlockStateShape(state) {
 		if box.X1 == 0 && box.X2 == 16 && box.Z1 == 0 && box.Z2 == 16 && box.Y2 == 16 {
 			return true
@@ -36,7 +65,7 @@ func sturdyTopFace(state uint16) bool {
 
 // pointedDripstoneCanSurvive 对应 PointedDripstoneBlock.canSurvive。
 func pointedDripstoneCanSurvive(w *world.World, x, y, z int, state uint16) bool {
-	if w == nil {
+	if state == world.AirBlock {
 		return false
 	}
 	p, ok := pointedDripstonePropertiesOf(state)
@@ -51,6 +80,9 @@ func pointedDripstoneCanSurvive(w *world.World, x, y, z int, state uint16) bool 
 		return false
 	}
 	support := w.BlockAtNoLoad(x, supportY, z)
+	if support == world.AirBlock {
+		return false
+	}
 	if sp, ok := pointedDripstonePropertiesOf(support); ok {
 		return sp.stalactite == p.stalactite
 	}
@@ -63,12 +95,15 @@ func pointedDripstoneCanSurvive(w *world.World, x, y, z int, state uint16) bool 
 // pointedDripstoneDryState 返回去掉 waterlogged 的同厚度/同朝向状态。
 // 原版 FallingBlockEntity.fall 创建实体时会把 WATERLOGGED 置为 false。
 func pointedDripstoneDryState(state uint16) (uint16, bool) {
+	if state == world.AirBlock {
+		return 0, false
+	}
 	p, ok := pointedDripstonePropertiesOf(state)
 	if !ok {
 		return 0, false
 	}
-	r, ok := registry.BlockStateRangeOf(state)
-	if !ok {
+	rc := pointedDripstoneRangeCache()
+	if !rc.ok {
 		return 0, false
 	}
 	offset := p.thickness * pointedDripstoneStateStride
@@ -77,7 +112,7 @@ func pointedDripstoneDryState(state uint16) (uint16, bool) {
 	}
 	// waterlogged=true 在每组 4 个状态的前两位，false 在后两位。
 	offset++
-	return r.Start + uint16(offset), true
+	return rc.start + uint16(offset), true
 }
 
 // pointedDripstoneThicknessIsTip 对应 PointedDripstoneBlock.isTip(includeMerged)。
@@ -98,6 +133,9 @@ func (s *Server) updatePointedDripstoneSupportAround(dim world.Dimension, x, y, 
 			return
 		}
 		state := w.BlockAtNoLoad(x, cy, z)
+		if state == world.AirBlock {
+			return
+		}
 		p, ok := pointedDripstonePropertiesOf(state)
 		if !ok {
 			return
@@ -227,8 +265,8 @@ func (s *Server) fallingStalactiteDamageTypeID() int32 {
 
 // pointedDripstoneStateFor 构造指定 thickness/朝向/含水的滴水石锥状态。
 func pointedDripstoneStateFor(base uint16, thickness int, stalactite, waterlogged bool) (uint16, bool) {
-	r, ok := registry.BlockStateRangeOf(base)
-	if !ok || r.Name != pointedDripstoneBlockName || int(r.End-r.Start) != pointedDripstoneStateCount-1 {
+	rc := pointedDripstoneRangeCache()
+	if !rc.ok || base < rc.start || base >= rc.start+pointedDripstoneStateCount {
 		return 0, false
 	}
 	if thickness < 0 || thickness > 4 {
@@ -241,12 +279,15 @@ func pointedDripstoneStateFor(base uint16, thickness int, stalactite, waterlogge
 	if !waterlogged {
 		offset++
 	}
-	return r.Start + uint16(offset), true
+	return rc.start + uint16(offset), true
 }
 
 // pointedDripstoneFluidEmpty 对应 BlockState.getFluidState().isEmpty()：
 // 水/岩浆以及 waterlogged 方块都视为非空。
 func pointedDripstoneFluidEmpty(state uint16) bool {
+	if state == world.AirBlock {
+		return true
+	}
 	_, hasFluid := fluidInfoForFlow(state)
 	return !hasFluid
 }
@@ -261,6 +302,9 @@ func pointedDripstoneSupportValid(w *world.World, x, y, z int, stalactite bool) 
 		return false
 	}
 	support := w.BlockAtNoLoad(x, supportY, z)
+	if support == world.AirBlock {
+		return false
+	}
 	if sp, ok := pointedDripstonePropertiesOf(support); ok {
 		return sp.stalactite == stalactite
 	}
@@ -280,23 +324,27 @@ func pointedDripstoneThickness(w *world.World, x, y, z int, stalactite bool, mer
 	}
 	if _, ok := world.SectionIndex(frontY); ok {
 		front := w.BlockAtNoLoad(x, frontY, z)
-		if fp, ok := pointedDripstonePropertiesOf(front); ok && fp.stalactite != stalactite {
-			if merged || fp.thickness == pointedDripstoneThicknessTipMerge {
-				return pointedDripstoneThicknessTipMerge
-			}
-			return pointedDripstoneThicknessTip
-		}
-		if fp, ok := pointedDripstonePropertiesOf(front); ok && fp.stalactite == stalactite {
-			if fp.thickness == pointedDripstoneThicknessTip || fp.thickness == pointedDripstoneThicknessTipMerge {
-				return 2 // frustum
-			}
-			if _, ok := world.SectionIndex(backY); ok {
-				back := w.BlockAtNoLoad(x, backY, z)
-				if bp, ok := pointedDripstonePropertiesOf(back); ok && bp.stalactite == stalactite {
-					return 3 // middle
+		if front != world.AirBlock {
+			if fp, ok := pointedDripstonePropertiesOf(front); ok {
+				if fp.stalactite != stalactite {
+					if merged || fp.thickness == pointedDripstoneThicknessTipMerge {
+						return pointedDripstoneThicknessTipMerge
+					}
+					return pointedDripstoneThicknessTip
 				}
+				if fp.thickness == pointedDripstoneThicknessTip || fp.thickness == pointedDripstoneThicknessTipMerge {
+					return 2 // frustum
+				}
+				if _, ok := world.SectionIndex(backY); ok {
+					back := w.BlockAtNoLoad(x, backY, z)
+					if back != world.AirBlock {
+						if bp, ok := pointedDripstonePropertiesOf(back); ok && bp.stalactite == stalactite {
+							return 3 // middle
+						}
+					}
+				}
+				return 4 // base
 			}
-			return 4 // base
 		}
 	}
 	return pointedDripstoneThicknessTip
@@ -322,6 +370,9 @@ func (s *Server) updatePointedDripstoneThicknessAt(w *world.World, dim world.Dim
 
 // pointedDripstoneFindTip 返回沿 tip 方向最多 maxSteps 内的 tip。
 func pointedDripstoneFindTip(w *world.World, x, y, z int, state uint16, maxSteps int) ([3]int, bool) {
+	if state == world.AirBlock {
+		return [3]int{}, false
+	}
 	p, ok := pointedDripstonePropertiesOf(state)
 	if !ok || !p.stalactite {
 		return [3]int{}, false
@@ -339,6 +390,9 @@ func pointedDripstoneFindTip(w *world.World, x, y, z int, state uint16, maxSteps
 			return [3]int{}, false
 		}
 		next := w.BlockAtNoLoad(x, ty, z)
+		if next == world.AirBlock {
+			return [3]int{}, false
+		}
 		np, ok := pointedDripstonePropertiesOf(next)
 		if !ok || np.stalactite != p.stalactite {
 			return [3]int{}, false
@@ -353,6 +407,9 @@ func pointedDripstoneFindTip(w *world.World, x, y, z int, state uint16, maxSteps
 // pointedDripstoneCanTipGrow 对应 PointedDripstoneBlock.canTipGrow：
 // 尖端前方必须无流体，且为空气或朝相反方向的未合并 tip。
 func pointedDripstoneCanTipGrow(w *world.World, x, y, z int, state uint16) bool {
+	if state == world.AirBlock {
+		return false
+	}
 	p, ok := pointedDripstonePropertiesOf(state)
 	if !ok || p.thickness != pointedDripstoneThicknessTip {
 		return false
@@ -365,11 +422,11 @@ func pointedDripstoneCanTipGrow(w *world.World, x, y, z int, state uint16) bool 
 		return false
 	}
 	next := w.BlockAtNoLoad(x, ny, z)
-	if !pointedDripstoneFluidEmpty(next) {
-		return false
-	}
 	if next == world.AirBlock {
 		return true
+	}
+	if !pointedDripstoneFluidEmpty(next) {
+		return false
 	}
 	np, ok := pointedDripstonePropertiesOf(next)
 	return ok && np.thickness == pointedDripstoneThicknessTip && np.stalactite != p.stalactite
@@ -379,6 +436,9 @@ func pointedDripstoneCanTipGrow(w *world.World, x, y, z int, state uint16) bool 
 // 若前方是反向 tip 则两侧合并为 tip_merge；否则在前方空气/水中生成新 tip。
 func (s *Server) growPointedDripstone(w *world.World, dim world.Dimension, x, y, z int, stalactite bool) bool {
 	state := w.BlockAtNoLoad(x, y, z)
+	if state == world.AirBlock {
+		return false
+	}
 	p, ok := pointedDripstonePropertiesOf(state)
 	if !ok || p.stalactite != stalactite || p.thickness != pointedDripstoneThicknessTip {
 		return false
@@ -391,24 +451,29 @@ func (s *Server) growPointedDripstone(w *world.World, dim world.Dimension, x, y,
 		return false
 	}
 	next := w.BlockAtNoLoad(x, ny, z)
-	if np, ok := pointedDripstonePropertiesOf(next); ok &&
-		np.thickness == pointedDripstoneThicknessTip && np.stalactite != stalactite {
-		mergedCurrent, ok1 := pointedDripstoneStateFor(state, pointedDripstoneThicknessTipMerge, stalactite, p.waterlogged)
-		mergedNext, ok2 := pointedDripstoneStateFor(next, pointedDripstoneThicknessTipMerge, np.stalactite, np.waterlogged)
-		if !ok1 || !ok2 {
+	if next != world.AirBlock {
+		if np, ok := pointedDripstonePropertiesOf(next); ok &&
+			np.thickness == pointedDripstoneThicknessTip && np.stalactite != stalactite {
+			mergedCurrent, ok1 := pointedDripstoneStateFor(state, pointedDripstoneThicknessTipMerge, stalactite, p.waterlogged)
+			mergedNext, ok2 := pointedDripstoneStateFor(next, pointedDripstoneThicknessTipMerge, np.stalactite, np.waterlogged)
+			if !ok1 || !ok2 {
+				return false
+			}
+			if !w.SetBlockLoaded(x, ny, z, mergedNext) || !w.SetBlockLoaded(x, y, z, mergedCurrent) {
+				return false
+			}
+			s.broadcastBlockUpdate(dim, x, ny, z, int32(mergedNext))
+			s.broadcastBlockUpdate(dim, x, y, z, int32(mergedCurrent))
+			return true
+		}
+	}
+	waterlogged := false
+	if next != world.AirBlock {
+		if !isWaterState(next) {
 			return false
 		}
-		if !w.SetBlockLoaded(x, ny, z, mergedNext) || !w.SetBlockLoaded(x, y, z, mergedCurrent) {
-			return false
-		}
-		s.broadcastBlockUpdate(dim, x, ny, z, int32(mergedNext))
-		s.broadcastBlockUpdate(dim, x, y, z, int32(mergedCurrent))
-		return true
+		waterlogged = true
 	}
-	if next != world.AirBlock && !isWaterState(next) {
-		return false
-	}
-	waterlogged := isWaterState(next)
 	newState, ok := pointedDripstoneStateFor(state, pointedDripstoneThicknessTip, stalactite, waterlogged)
 	if !ok || !w.SetBlockLoaded(x, ny, z, newState) {
 		return false
@@ -427,6 +492,21 @@ func (s *Server) growStalagmiteBelow(w *world.World, dim world.Dimension, start 
 			return false
 		}
 		state := w.BlockAtNoLoad(start[0], y, start[2])
+		if state == world.AirBlock {
+			if pointedDripstoneSupportValid(w, start[0], y, start[2], false) {
+				rc := pointedDripstoneRangeCache()
+				if !rc.ok {
+					return false
+				}
+				newState, ok := pointedDripstoneStateFor(rc.start, pointedDripstoneThicknessTip, false, false)
+				if !ok || !w.SetBlockLoaded(start[0], y, start[2], newState) {
+					return false
+				}
+				s.broadcastBlockUpdate(dim, start[0], y, start[2], int32(newState))
+				return true
+			}
+			continue
+		}
 		if !pointedDripstoneFluidEmpty(state) {
 			return false
 		}
@@ -434,18 +514,6 @@ func (s *Server) growStalagmiteBelow(w *world.World, dim world.Dimension, start 
 			p.thickness == pointedDripstoneThicknessTip &&
 			pointedDripstoneCanTipGrow(w, start[0], y, start[2], state) {
 			return s.growPointedDripstone(w, dim, start[0], y, start[2], false)
-		}
-		if state == world.AirBlock && pointedDripstoneSupportValid(w, start[0], y, start[2], false) {
-			base, ok := registry.BlockStateIDs[pointedDripstoneBlockName]
-			if !ok {
-				return false
-			}
-			newState, ok := pointedDripstoneStateFor(base, pointedDripstoneThicknessTip, false, false)
-			if !ok || !w.SetBlockLoaded(start[0], y, start[2], newState) {
-				return false
-			}
-			s.broadcastBlockUpdate(dim, start[0], y, start[2], int32(newState))
-			return true
 		}
 		if !canDripThroughState(state) {
 			return false
@@ -456,19 +524,25 @@ func (s *Server) growStalagmiteBelow(w *world.World, dim world.Dimension, start 
 
 // growPointedDripstoneIfPossible 对应 PointedDripstoneBlock.growStalactiteOrStalagmiteIfPossible。
 func (s *Server) growPointedDripstoneIfPossible(w *world.World, dim world.Dimension, x, y, z int, state uint16) bool {
+	if state == world.AirBlock {
+		return false
+	}
 	if _, ok := world.SectionIndex(y + 2); !ok {
 		return false
 	}
 	above1 := w.BlockAtNoLoad(x, y+1, z)
+	if above1 == world.AirBlock {
+		return false
+	}
 	if name, ok := registry.BlockNameByState(above1); !ok || name != "minecraft:dripstone_block" {
 		return false
 	}
 	above2 := w.BlockAtNoLoad(x, y+2, z)
-	if name, ok := registry.BlockNameByState(above2); !ok || name != waterBlockName {
+	if above2 == world.AirBlock {
 		return false
 	}
 	info, ok := fluidInfoOf(above2)
-	if !ok || !info.source {
+	if !ok || !info.source || info.name != waterBlockName {
 		return false
 	}
 	tip, ok := pointedDripstoneFindTip(w, x, y, z, state, 7)

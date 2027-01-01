@@ -120,22 +120,25 @@ func (s *Server) wanderingTraderDespawnDue(state *wanderingTraderSpawner, player
 	}
 	dim, x, z := m.Dim, m.X, m.Z
 	s.entityMu.Unlock()
-	nearest := math.Inf(1)
+	nearestSq := math.Inf(1)
 	for _, player := range players {
 		if player == nil || !player.isJoined() || player.dimensionID() != dim {
 			continue
 		}
 		px, _, pz, _, _ := player.playerPosition()
-		if distance := math.Hypot(px-x, pz-z); distance < nearest {
-			nearest = distance
+		dx, dz := px-x, pz-z
+		if distSq := dx*dx + dz*dz; distSq < nearestSq {
+			nearestSq = distSq
 		}
 	}
 	// 没有同维度玩家时不按距离移除（实体模拟本身也依赖玩家所在区块）。
-	return !math.IsInf(nearest, 1) && nearest > wanderingTraderDespawnRange
+	const maxDistSq = wanderingTraderDespawnRange * wanderingTraderDespawnRange
+	return !math.IsInf(nearestSq, 1) && nearestSq > maxDistSq
 }
 
 // wanderingTraderNearby 报告是否有流浪商人已经靠近任一已加入玩家。
 func (s *Server) wanderingTraderNearby(players []*session) bool {
+	const nearbySq = wanderingTraderNearbyRange * wanderingTraderNearbyRange
 	s.entityMu.Lock()
 	defer s.entityMu.Unlock()
 	for _, m := range s.mobs {
@@ -147,7 +150,8 @@ func (s *Server) wanderingTraderNearby(players []*session) bool {
 				continue
 			}
 			px, _, pz, _, _ := player.playerPosition()
-			if math.Hypot(px-m.X, pz-m.Z) <= wanderingTraderNearbyRange {
+			dx, dz := px-m.X, pz-m.Z
+			if dx*dx+dz*dz <= nearbySq {
 				return true
 			}
 		}
@@ -158,16 +162,30 @@ func (s *Server) wanderingTraderNearby(players []*session) bool {
 // spawnWanderingTraderNearPlayer 在随机已加入玩家附近寻找安全地面并生成
 // 一只流浪商人，返回实体 ID；没有玩家或找不到地面时返回 0。
 func (s *Server) spawnWanderingTraderNearPlayer(players []*session) int32 {
-	joined := make([]*session, 0, len(players))
+	joinedCount := 0
 	for _, player := range players {
 		if player != nil && player.isJoined() {
-			joined = append(joined, player)
+			joinedCount++
 		}
 	}
-	if len(joined) == 0 {
+	if joinedCount == 0 {
 		return 0
 	}
-	player := joined[s.nextRandom()%uint64(len(joined))]
+	pick := int(s.nextRandom() % uint64(joinedCount))
+	var player *session
+	for _, candidate := range players {
+		if candidate == nil || !candidate.isJoined() {
+			continue
+		}
+		if pick == 0 {
+			player = candidate
+			break
+		}
+		pick--
+	}
+	if player == nil {
+		return 0
+	}
 	dim := player.dimensionID()
 	px, _, pz, _, _ := player.playerPosition()
 	w := s.worldFor(dim)
@@ -251,12 +269,13 @@ func (s *Server) mobHexUUID(id int32) string {
 
 // findMobIDByHexUUID 按十六进制 UUID 查找已加载且未死亡的指定类型生物。
 func (s *Server) findMobIDByHexUUID(hexUUID string, kind mobKind) int32 {
-	raw, err := hex.DecodeString(hexUUID)
-	if err != nil || len(raw) != 16 {
+	if len(hexUUID) != 32 {
 		return 0
 	}
 	var target [16]byte
-	copy(target[:], raw)
+	if _, err := hex.Decode(target[:], []byte(hexUUID)); err != nil {
+		return 0
+	}
 	s.entityMu.Lock()
 	defer s.entityMu.Unlock()
 	for id, m := range s.mobs {

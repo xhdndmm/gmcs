@@ -86,13 +86,15 @@ func (s *Server) tickComposters() {
 	}
 	var due []dueEntry
 	s.composterMu.Lock()
-	for key, at := range s.composterDue {
-		if at <= now {
-			due = append(due, dueEntry{key: key, due: at})
+	if len(s.composterDue) > 0 {
+		for key, at := range s.composterDue {
+			if at <= now {
+				due = append(due, dueEntry{key: key, due: at})
+			}
 		}
-	}
-	for _, entry := range due {
-		delete(s.composterDue, entry.key)
+		for _, entry := range due {
+			delete(s.composterDue, entry.key)
+		}
 	}
 	s.composterMu.Unlock()
 	for _, entry := range due {
@@ -136,13 +138,72 @@ func (s *Server) convertReadyComposter(key composterKey) {
 	s.playComposterSound(key.dim, key.x, key.y, key.z, "minecraft:block.composter.ready")
 }
 
+type composterStateLayout struct {
+	start         uint16
+	end           uint16
+	byLevel       [9]uint16
+	hasLevel      [9]bool
+	levelByOffset [9]int8
+	ok            bool
+}
+
+var composterLayout = sync.OnceValue(func() composterStateLayout {
+	var out composterStateLayout
+	for i := range out.levelByOffset {
+		out.levelByOffset[i] = -1
+	}
+	base, ok := registry.BlockStateIDs[composterBlockName]
+	if !ok {
+		return out
+	}
+	r, ok := registry.BlockStateRangeOf(base)
+	if !ok || r.End-r.Start != 8 {
+		return out
+	}
+	out.start = r.Start
+	out.end = r.End
+	for off := uint16(0); off <= 8; off++ {
+		st := r.Start + off
+		name, props, propOK := registry.StateProps(st)
+		if !propOK || name != composterBlockName {
+			return composterStateLayout{}
+		}
+		level, err := strconv.Atoi(props["level"])
+		if err != nil || level < 0 || level > 8 {
+			return composterStateLayout{}
+		}
+		out.levelByOffset[off] = int8(level)
+		out.byLevel[level] = st
+		out.hasLevel[level] = true
+	}
+	out.ok = true
+	return out
+})
+
 // isComposterState 报告方块状态是否为堆肥桶。
 func isComposterState(state uint16) bool {
-	return registry.IsPropertyBlockState(composterBlockName, state)
+	if state == world.AirBlock {
+		return false
+	}
+	l := composterLayout()
+	if !l.ok {
+		return registry.IsPropertyBlockState(composterBlockName, state)
+	}
+	return state >= l.start && state <= l.end
 }
 
 // composterLevelOf 返回堆肥桶状态的 level（非堆肥桶返回 -1）。
 func composterLevelOf(state uint16) int {
+	if state == world.AirBlock {
+		return -1
+	}
+	l := composterLayout()
+	if l.ok {
+		if state < l.start || state > l.end {
+			return -1
+		}
+		return int(l.levelByOffset[state-l.start])
+	}
 	name, props, ok := registry.StateProps(state)
 	if !ok || name != composterBlockName {
 		return -1
@@ -156,6 +217,13 @@ func composterLevelOf(state uint16) int {
 
 // composterStateWithLevel 返回指定 level 的堆肥桶方块状态。
 func composterStateWithLevel(level int) (uint16, bool) {
+	if level < 0 || level > 8 {
+		return 0, false
+	}
+	l := composterLayout()
+	if l.ok {
+		return l.byLevel[level], l.hasLevel[level]
+	}
 	return registry.BlockStateWithProps(composterBlockName, map[string]string{"level": strconv.Itoa(level)})
 }
 

@@ -94,7 +94,7 @@ func (d *dragonEntity) advanceOrbitWaypoint() {
 		if path := d.dragonFindPath(current, target, 0); len(path) > 1 {
 			d.Brain.Path = append(d.Brain.Path[:0], path[1:]...)
 		} else {
-			d.Brain.Path = []int{target}
+			d.Brain.Path = append(d.Brain.Path[:0], target)
 		}
 		d.Brain.Waypoint = d.Brain.Path[0]
 	}
@@ -106,9 +106,13 @@ func (d *dragonEntity) advanceAlongDragonPath() {
 	if d == nil || len(d.Brain.Path) == 0 {
 		return
 	}
+	popPath := func() {
+		n := copy(d.Brain.Path, d.Brain.Path[1:])
+		d.Brain.Path = d.Brain.Path[:n]
+	}
 	targetIdx := d.Brain.Path[0]
 	if targetIdx < 0 || targetIdx >= dragonNodeCount {
-		d.Brain.Path = d.Brain.Path[1:]
+		popPath()
 		return
 	}
 	d.Brain.Waypoint = targetIdx
@@ -117,7 +121,7 @@ func (d *dragonEntity) advanceAlongDragonPath() {
 	dx, dy, dz := wx-d.X, wy-d.Y, wz-d.Z
 	distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
 	if distance <= dragonOrbitWaypointReach {
-		d.Brain.Path = d.Brain.Path[1:]
+		popPath()
 		if len(d.Brain.Path) > 0 {
 			d.Brain.Waypoint = d.Brain.Path[0]
 			targetIdx = d.Brain.Path[0]
@@ -151,16 +155,17 @@ func (s *Server) advanceDragonOrbitLocked(d *dragonEntity) {
 		w = s.worldFor(d.Dim)
 	}
 	d.ensureDragonNodes(w)
-	crystalsAlive := 0
-	if s != nil {
-		for _, crystal := range s.dragonCrystals {
-			if crystal != nil && !crystal.Dead && crystal.Dim == world.DimensionEnd {
-				crystalsAlive++
+	if len(d.Brain.Path) == 0 {
+		hasAliveCrystal := false
+		if s != nil {
+			for _, crystal := range s.dragonCrystals {
+				if crystal != nil && !crystal.Dead && crystal.Dim == world.DimensionEnd {
+					hasAliveCrystal = true
+					break
+				}
 			}
 		}
-	}
-	innerOnly := crystalsAlive == 0
-	if len(d.Brain.Path) == 0 {
+		innerOnly := !hasAliveCrystal
 		minIndex := 0
 		if innerOnly {
 			minIndex = 12

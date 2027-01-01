@@ -62,15 +62,25 @@ type TagRegistry struct {
 
 // EncodeBrand 编码 Brand 插件消息（minecraft:brand 通道）。
 func EncodeBrand(brand string) []byte {
-	packet := AppendVarInt(nil, int32(ConfigPacketIDPluginMessage))
-	packet = appendString(packet, "minecraft:brand")
+	const channel = "minecraft:brand"
+	size := varIntLen(ConfigPacketIDPluginMessage) +
+		varIntLen(int32(len(channel))) + len(channel) +
+		varIntLen(int32(len(brand))) + len(brand)
+	packet := make([]byte, 0, size)
+	packet = AppendVarInt(packet, int32(ConfigPacketIDPluginMessage))
+	packet = appendString(packet, channel)
 	packet = appendString(packet, brand)
 	return packet
 }
 
 // EncodeFeatureFlags 编码启用的功能开关列表。
 func EncodeFeatureFlags(flags []string) []byte {
-	packet := AppendVarInt(nil, int32(ConfigPacketIDFeatureFlags))
+	size := varIntLen(ConfigPacketIDFeatureFlags) + varIntLen(int32(len(flags)))
+	for _, flag := range flags {
+		size += varIntLen(int32(len(flag))) + len(flag)
+	}
+	packet := make([]byte, 0, size)
+	packet = AppendVarInt(packet, int32(ConfigPacketIDFeatureFlags))
 	packet = AppendVarInt(packet, int32(len(flags)))
 	for _, flag := range flags {
 		packet = appendString(packet, flag)
@@ -80,7 +90,14 @@ func EncodeFeatureFlags(flags []string) []byte {
 
 // EncodeKnownPacks 编码服务端已知的数据包列表。
 func EncodeKnownPacks(packs []KnownPack) []byte {
-	packet := AppendVarInt(nil, int32(ConfigPacketIDKnownPacks))
+	size := varIntLen(ConfigPacketIDKnownPacks) + varIntLen(int32(len(packs)))
+	for _, pack := range packs {
+		size += varIntLen(int32(len(pack.Namespace))) + len(pack.Namespace) +
+			varIntLen(int32(len(pack.ID))) + len(pack.ID) +
+			varIntLen(int32(len(pack.Version))) + len(pack.Version)
+	}
+	packet := make([]byte, 0, size)
+	packet = AppendVarInt(packet, int32(ConfigPacketIDKnownPacks))
 	packet = AppendVarInt(packet, int32(len(packs)))
 	for _, pack := range packs {
 		packet = appendString(packet, pack.Namespace)
@@ -123,7 +140,14 @@ func ParseKnownPacksResponse(packet []byte) ([]KnownPack, error) {
 // EncodeRegistryData 编码 Registry Data 包。
 // 当条目 Data 为 nil 时省略 NBT 内容，客户端将从协商过的 Known Packs 中读取。
 func EncodeRegistryData(registry string, entries []RegistryEntry) []byte {
-	packet := AppendVarInt(nil, int32(ConfigPacketIDRegistryData))
+	size := varIntLen(ConfigPacketIDRegistryData) +
+		varIntLen(int32(len(registry))) + len(registry) +
+		varIntLen(int32(len(entries)))
+	for _, entry := range entries {
+		size += varIntLen(int32(len(entry.Name))) + len(entry.Name) + 1 + len(entry.Data)
+	}
+	packet := make([]byte, 0, size)
+	packet = AppendVarInt(packet, int32(ConfigPacketIDRegistryData))
 	packet = appendString(packet, registry)
 	packet = AppendVarInt(packet, int32(len(entries)))
 	for _, entry := range entries {
@@ -141,13 +165,26 @@ func EncodeRegistryData(registry string, entries []RegistryEntry) []byte {
 // EncodeFinishConfiguration 编码 Finish Configuration 包。
 // 该包发送后连接切换到 Play 阶段。
 func EncodeFinishConfiguration() []byte {
-	return AppendVarInt(nil, int32(ConfigPacketIDFinishConfiguration))
+	return []byte{ConfigPacketIDFinishConfiguration}
 }
 
 // EncodeUpdateTags 编码 Update Tags 包。
 // 标签数据不能从 Known Packs 获取，配置阶段必须完整发送同步注册表的标签。
 func EncodeUpdateTags(registries []TagRegistry) []byte {
-	packet := AppendVarInt(nil, int32(ConfigPacketIDTags))
+	size := varIntLen(ConfigPacketIDTags) + varIntLen(int32(len(registries)))
+	for _, registry := range registries {
+		size += varIntLen(int32(len(registry.Registry))) + len(registry.Registry) +
+			varIntLen(int32(len(registry.Tags)))
+		for _, tag := range registry.Tags {
+			size += varIntLen(int32(len(tag.Name))) + len(tag.Name) +
+				varIntLen(int32(len(tag.Entries)))
+			for _, id := range tag.Entries {
+				size += varIntLen(id)
+			}
+		}
+	}
+	packet := make([]byte, 0, size)
+	packet = AppendVarInt(packet, int32(ConfigPacketIDTags))
 	packet = AppendVarInt(packet, int32(len(registries)))
 	for _, registry := range registries {
 		packet = appendString(packet, registry.Registry)
@@ -247,7 +284,9 @@ func ParseConfigurationPong(packet []byte) (int32, error) {
 
 // EncodeCodeOfConduct 编码配置阶段 clientbound minecraft:code_of_conduct (0x13)。
 func EncodeCodeOfConduct(text string) []byte {
-	packet := AppendVarInt(nil, int32(ConfigPacketIDCodeOfConduct))
+	size := varIntLen(ConfigPacketIDCodeOfConduct) + varIntLen(int32(len(text))) + len(text)
+	packet := make([]byte, 0, size)
+	packet = AppendVarInt(packet, int32(ConfigPacketIDCodeOfConduct))
 	return AppendString(packet, text)
 }
 

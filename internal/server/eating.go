@@ -59,6 +59,19 @@ func (s *session) updateEating() {
 	s.completeEating()
 }
 
+var (
+	goldenAppleEffects = []registry.PotionEffect{
+		{ID: registry.MobEffectAbsorption, Duration: 2400, Amplifier: 0},
+		{ID: registry.MobEffectRegeneration, Duration: 100, Amplifier: 1},
+	}
+	enchantedGoldenAppleEffects = []registry.PotionEffect{
+		{ID: registry.MobEffectAbsorption, Duration: 2400, Amplifier: 3},
+		{ID: registry.MobEffectRegeneration, Duration: 400, Amplifier: 1},
+		{ID: registry.MobEffectResistance, Duration: 6000, Amplifier: 0},
+		{ID: registry.MobEffectFireResistance, Duration: 6000, Amplifier: 0},
+	}
+)
+
 // completeEating 结算进食：消耗物品并应用饥饿/生命恢复，同步物品槽与状态。
 func (s *session) completeEating() {
 	s.useMu.Lock()
@@ -156,19 +169,11 @@ func (s *session) completeEating() {
 		// 饥饿、中毒、反胃；普通食物没有条目。
 		s.applyFoodConsumeEffects(stack)
 		if name == "minecraft:golden_apple" {
-			for _, packet := range s.server.applyPotionEffects(s, []registry.PotionEffect{
-				{ID: registry.MobEffectAbsorption, Duration: 2400, Amplifier: 0},
-				{ID: registry.MobEffectRegeneration, Duration: 100, Amplifier: 1},
-			}) {
+			for _, packet := range s.server.applyPotionEffects(s, goldenAppleEffects) {
 				s.tryWrite(packet)
 			}
 		} else if name == "minecraft:enchanted_golden_apple" {
-			for _, packet := range s.server.applyPotionEffects(s, []registry.PotionEffect{
-				{ID: registry.MobEffectAbsorption, Duration: 2400, Amplifier: 3},
-				{ID: registry.MobEffectRegeneration, Duration: 400, Amplifier: 1},
-				{ID: registry.MobEffectResistance, Duration: 6000, Amplifier: 0},
-				{ID: registry.MobEffectFireResistance, Duration: 6000, Amplifier: 0},
-			}) {
+			for _, packet := range s.server.applyPotionEffects(s, enchantedGoldenAppleEffects) {
 				s.tryWrite(packet)
 			}
 		}

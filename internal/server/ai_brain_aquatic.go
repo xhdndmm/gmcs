@@ -7,6 +7,7 @@ package server
 import (
 	"math"
 
+	"gmcs/internal/config"
 	"gmcs/internal/world"
 )
 
@@ -105,9 +106,13 @@ func senseAxolotl(ctx *aiContext) {
 		if other == nil || other == m || other.Dead || other.Dim != m.Dim || !axolotlHuntsKind(other.Kind) {
 			continue
 		}
+		if !finiteFloat(m.X) || !finiteFloat(m.Y) || !finiteFloat(m.Z) ||
+			!finiteFloat(other.X) || !finiteFloat(other.Y) || !finiteFloat(other.Z) {
+			continue
+		}
 		dx, dy, dz := other.X-m.X, other.Y-m.Y, other.Z-m.Z
 		distSq := dx*dx + dy*dy + dz*dz
-		if distSq > bestDistSq || (distSq == bestDistSq && best != nil && other.ID >= bestID) {
+		if !finiteFloat(distSq) || distSq > bestDistSq || (distSq == bestDistSq && best != nil && other.ID >= bestID) {
 			continue
 		}
 		best = other
@@ -184,20 +189,27 @@ func axolotlHuntTick(ctx *aiContext) {
 // axolotlSwimToward 朝目标点游动一步；目标点在水中时保持在水体内，离水时
 // 回退到水平地面移动（美西螈可短暂离水爬行）。
 func axolotlSwimToward(ctx *aiContext, tx, ty, tz, speed float64) bool {
+	if ctx == nil || ctx.s == nil || ctx.m == nil || ctx.w == nil {
+		return false
+	}
 	m := ctx.m
 	w := ctx.w
-	if w == nil {
+	if !finiteFloat(tx) || !finiteFloat(ty) || !finiteFloat(tz) || !finiteFloat(speed) ||
+		!finiteFloat(m.X) || !finiteFloat(m.Y) || !finiteFloat(m.Z) || speed <= 0 {
 		return false
 	}
 	dx, dy, dz := tx-m.X, ty-m.Y, tz-m.Z
 	distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
-	if distance < 0.1 {
+	if !finiteFloat(distance) || distance < 0.1 {
 		return false
 	}
 	step := min(speed, distance)
 	nx := m.X + dx/distance*step
 	ny := m.Y + dy/distance*step
 	nz := m.Z + dz/distance*step
+	if !finiteFloat(nx) || !finiteFloat(ny) || !finiteFloat(nz) {
+		return false
+	}
 	if ctx.s.waterBodyAt(w, nx, ny, nz) {
 		m.X, m.Y, m.Z = nx, ny, nz
 		m.Yaw = float32(math.Atan2(-dx, dz) * 180 / math.Pi)
@@ -371,27 +383,35 @@ func (s *Server) tickDolphinGuideMove(ctx *aiContext, speed float64) bool {
 				break
 			}
 		}
-		if owner == nil || owner.isDead() || owner.dimensionID() != m.Dim {
+		if owner == nil || !owner.isJoined() || owner.isDead() || owner.dimensionID() != m.Dim ||
+			owner.gameModeID() == uint8(config.GameModeSpectator) {
 			ds.GuideTicks = 0
 			return false
 		}
 		ox, _, oz, _, _ := owner.playerPosition()
 		dx, dz := ox-m.X, oz-m.Z
-		if dx*dx+dz*dz > 64*64 {
+		distSq := dx*dx + dz*dz
+		if !finiteFloat(ox) || !finiteFloat(oz) || !finiteFloat(m.X) || !finiteFloat(m.Z) ||
+			!finiteFloat(distSq) || distSq > 64*64 {
 			ds.GuideTicks = 0
 			return false
 		}
 	}
+	if !finiteFloat(ds.GuideX) || !finiteFloat(ds.GuideZ) || !finiteFloat(m.X) || !finiteFloat(m.Z) ||
+		!finiteFloat(speed) || speed <= 0 {
+		ds.GuideTicks = 0
+		return false
+	}
 	dx, dz := ds.GuideX-m.X, ds.GuideZ-m.Z
 	distSq := dx*dx + dz*dz
-	if distSq < 9 {
+	if !finiteFloat(distSq) || distSq < 9 {
 		ds.GuideTicks = 0
 		return false
 	}
 	distance := math.Sqrt(distSq)
 	step := min(speed, distance)
 	nx, nz := m.X+dx/distance*step, m.Z+dz/distance*step
-	if !s.waterBodyAt(ctx.w, nx, m.Y, nz) {
+	if !finiteFloat(nx) || !finiteFloat(nz) || !s.waterBodyAt(ctx.w, nx, m.Y, nz) {
 		return false
 	}
 	m.X, m.Z = nx, nz

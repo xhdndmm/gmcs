@@ -5,6 +5,8 @@
 package server
 
 import (
+	"sync"
+
 	"gmcs/internal/item"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
@@ -31,6 +33,66 @@ const (
 	bigDripleafPlaceableTag  = "minecraft:big_dripleaf_placeable"
 )
 
+var specialSupportRanges = sync.OnceValue(func() struct {
+	caveVines [2]registry.BlockStateRange
+	dripleaf  registry.BlockStateRange
+	stem      registry.BlockStateRange
+} {
+	var out struct {
+		caveVines [2]registry.BlockStateRange
+		dripleaf  registry.BlockStateRange
+		stem      registry.BlockStateRange
+	}
+	if def, ok := registry.BlockStateIDs[caveVinesBlockName]; ok {
+		if r, ok := registry.BlockStateRangeOf(def); ok {
+			out.caveVines[0] = r
+		}
+	}
+	if def, ok := registry.BlockStateIDs[caveVinesPlantBlockName]; ok {
+		if r, ok := registry.BlockStateRangeOf(def); ok {
+			out.caveVines[1] = r
+		}
+	}
+	if def, ok := registry.BlockStateIDs[bigDripleafBlockName]; ok {
+		if r, ok := registry.BlockStateRangeOf(def); ok {
+			out.dripleaf = r
+		}
+	}
+	if def, ok := registry.BlockStateIDs[bigDripleafStemBlockName]; ok {
+		if r, ok := registry.BlockStateRangeOf(def); ok {
+			out.stem = r
+		}
+	}
+	return out
+})
+
+func isCaveVinesState(state uint16) bool {
+	if state == world.AirBlock {
+		return false
+	}
+	ranges := specialSupportRanges().caveVines
+	for _, r := range ranges {
+		if r.Name != "" && state >= r.Start && state <= r.End {
+			return true
+		}
+	}
+	return false
+}
+
+func bigDripleafNameOfState(state uint16) (string, bool) {
+	if state == world.AirBlock {
+		return "", false
+	}
+	ranges := specialSupportRanges()
+	if ranges.dripleaf.Name != "" && state >= ranges.dripleaf.Start && state <= ranges.dripleaf.End {
+		return bigDripleafBlockName, true
+	}
+	if ranges.stem.Name != "" && state >= ranges.stem.Start && state <= ranges.stem.End {
+		return bigDripleafStemBlockName, true
+	}
+	return "", false
+}
+
 // updateSpecialSupportAround 在任意方块变更后检查洞穴藤蔓与大滴水叶的支撑。
 func (s *Server) updateSpecialSupportAround(dim world.Dimension, x, y, z int) {
 	w := s.worldFor(dim)
@@ -56,6 +118,9 @@ func (s *Server) updateSpecialSupportAround(dim world.Dimension, x, y, z int) {
 			continue
 		}
 		state := w.BlockAtNoLoad(nx, ny, nz)
+		if state == world.AirBlock {
+			continue
+		}
 		if _, ok := bigDripleafTiltOf(state); !ok {
 			continue
 		}
@@ -71,6 +136,9 @@ func (s *Server) updateSpecialSupportAround(dim world.Dimension, x, y, z int) {
 // sturdyBottomFace 近似原版 BlockState.isFaceSturdy(level, pos, DOWN)：
 // 方块碰撞形状的底面完整覆盖 16×16。常见完整方块、底半砖等返回 true。
 func sturdyBottomFace(state uint16) bool {
+	if state == world.AirBlock {
+		return false
+	}
 	for _, box := range registry.BlockStateShape(state) {
 		if box.X1 == 0 && box.X2 == 16 && box.Z1 == 0 && box.Z2 == 16 && box.Y1 == 0 {
 			return true
@@ -83,8 +151,10 @@ func sturdyBottomFace(state uint16) bool {
 // 是同族洞穴藤蔓或具有完整底面支撑。
 func caveVinesCanSurvive(w *world.World, x, y, z int) bool {
 	above := w.BlockAtNoLoad(x, y+1, z)
-	name, _ := registry.BlockNameByState(above)
-	if name == caveVinesBlockName || name == caveVinesPlantBlockName {
+	if above == world.AirBlock {
+		return false
+	}
+	if isCaveVinesState(above) {
 		return true
 	}
 	return sturdyBottomFace(above)
@@ -113,8 +183,7 @@ func (s *Server) removeUnsupportedBlock(w *world.World, dim world.Dimension, x, 
 func (s *Server) updateCaveVinesBelow(w *world.World, dim world.Dimension, x, startY, z int) {
 	for y := startY; y >= world.WorldMinY; y-- {
 		state := w.BlockAtNoLoad(x, y, z)
-		name, ok := registry.BlockNameByState(state)
-		if !ok || (name != caveVinesBlockName && name != caveVinesPlantBlockName) {
+		if !isCaveVinesState(state) {
 			return
 		}
 		if caveVinesCanSurvive(w, x, y, z) {
@@ -130,7 +199,10 @@ func (s *Server) updateCaveVinesBelow(w *world.World, dim world.Dimension, x, st
 // canSurvive（dzn/dzo）。
 func bigDripleafCanSurvive(w *world.World, x, y, z int, name string) bool {
 	below := w.BlockAtNoLoad(x, y-1, z)
-	belowName, _ := registry.BlockNameByState(below)
+	if below == world.AirBlock {
+		return false
+	}
+	belowName, _ := bigDripleafNameOfState(below)
 	if name == bigDripleafBlockName {
 		return belowName == bigDripleafBlockName ||
 			belowName == bigDripleafStemBlockName ||
@@ -142,8 +214,8 @@ func bigDripleafCanSurvive(w *world.World, x, y, z int, name string) bool {
 		return false
 	}
 	above := w.BlockAtNoLoad(x, y+1, z)
-	aboveName, _ := registry.BlockNameByState(above)
-	return aboveName == bigDripleafStemBlockName || aboveName == bigDripleafBlockName
+	aboveName, ok := bigDripleafNameOfState(above)
+	return ok && (aboveName == bigDripleafStemBlockName || aboveName == bigDripleafBlockName)
 }
 
 // updateBigDripleafChain 从 (x, seedY, z) 找出同列连续的大滴水叶/茎链，
@@ -154,8 +226,8 @@ func (s *Server) updateBigDripleafChain(w *world.World, dim world.Dimension, x, 
 			return "", 0, false
 		}
 		state := w.BlockAtNoLoad(x, y, z)
-		name, ok := registry.BlockNameByState(state)
-		if !ok || (name != bigDripleafBlockName && name != bigDripleafStemBlockName) {
+		name, ok := bigDripleafNameOfState(state)
+		if !ok {
 			return "", state, false
 		}
 		return name, state, true

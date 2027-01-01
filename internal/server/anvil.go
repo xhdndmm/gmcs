@@ -10,7 +10,6 @@ import (
 	"strings"
 	"sync"
 	"unicode"
-	"unicode/utf16"
 
 	"gmcs/internal/config"
 	"gmcs/internal/item"
@@ -138,8 +137,8 @@ func computeAnvilResult(input, additional item.Stack, name string, nameSet, crea
 
 	// 原版用 input.copy() 作为结果（全部修复操作只改副本）。
 	result := input
-	inputMaxDamage, _ := registry.MaxDamage(input.ItemID)
-	resultMaxDamage, resultDamageable := registry.MaxDamage(result.ItemID)
+	inputMaxDamage, resultDamageable := registry.MaxDamage(input.ItemID)
+	resultMaxDamage := inputMaxDamage
 	// baseCost 是两个输入的累积惩罚之和（原版用 long 累加）。
 	baseCost := int64(input.RepairCost) + int64(additional.RepairCost)
 	var cost int64 // 原版 var2（int）：一次操作的累计成本
@@ -172,7 +171,7 @@ func computeAnvilResult(input, additional item.Stack, name string, nameSet, crea
 			if resultDamageable && !rightIsBook {
 				// 同物品合并：剩余耐久相加，附加 12% 最大耐久奖励（原版奖励基于
 				// 结果的 max_damage；同物品时与添加物的 max_damage 相同）。
-				additionalMaxDamage, _ := registry.MaxDamage(additional.ItemID)
+				additionalMaxDamage := inputMaxDamage
 				remainLeft := inputMaxDamage - input.Damage
 				remainRight := additionalMaxDamage - additional.Damage
 				bonus := remainRight + resultMaxDamage*12/100
@@ -285,10 +284,20 @@ type anvilEnchantMerge struct {
 func anvilMergeEnchantments(input, additional item.Stack, additionIsBook, creative bool) anvilEnchantMerge {
 	// 输入为附魔书时全部附魔可用（书可以承载任意附魔组合）。
 	inputIsBook := registry.HasStoredEnchantments(input.ItemID)
-	merged := make(map[int32]int32, len(input.Enchantments)+len(additional.Enchantments))
+	entries := make([]item.EnchantmentEntry, 0, len(input.Enchantments)+len(additional.Enchantments))
 	for _, entry := range input.Enchantments {
-		if existing, ok := merged[entry.ID]; !ok || entry.Level > existing {
-			merged[entry.ID] = entry.Level
+		found := false
+		for i := range entries {
+			if entries[i].ID == entry.ID {
+				if entry.Level > entries[i].Level {
+					entries[i].Level = entry.Level
+				}
+				found = true
+				break
+			}
+		}
+		if !found {
+			entries = append(entries, entry)
 		}
 	}
 	var (
@@ -297,7 +306,15 @@ func anvilMergeEnchantments(input, additional item.Stack, additionIsBook, creati
 		conflict bool
 	)
 	for _, entry := range additional.Enchantments {
-		current := merged[entry.ID]
+		existingIdx := -1
+		current := int32(0)
+		for i := range entries {
+			if entries[i].ID == entry.ID {
+				existingIdx = i
+				current = entries[i].Level
+				break
+			}
+		}
 		level := entry.Level
 		switch {
 		case current == level: // 同名同级：提升一级
@@ -311,7 +328,8 @@ func anvilMergeEnchantments(input, additional item.Stack, additionIsBook, creati
 		if creative || inputIsBook {
 			applicable = true
 		}
-		for existingID := range merged {
+		for i := range entries {
+			existingID := entries[i].ID
 			if existingID == entry.ID {
 				continue
 			}
@@ -328,7 +346,11 @@ func anvilMergeEnchantments(input, additional item.Stack, additionIsBook, creati
 		if maxLevel, ok := registry.EnchantmentMaxLevel(entry.ID); ok && level > maxLevel {
 			level = maxLevel
 		}
-		merged[entry.ID] = level
+		if existingIdx >= 0 {
+			entries[existingIdx].Level = level
+		} else {
+			entries = append(entries, item.EnchantmentEntry{ID: entry.ID, Level: level})
+		}
 		anvilCost, _ := registry.EnchantmentAnvilCost(entry.ID)
 		if additionIsBook {
 			anvilCost = max(1, anvilCost/2) // 附魔书减半（至少 1）
@@ -342,16 +364,18 @@ func anvilMergeEnchantments(input, additional item.Stack, additionIsBook, creati
 		return anvilEnchantMerge{conflictOnly: true}
 	}
 	// item.Stack 约定：附魔按 ID 升序。
-	ids := make([]int32, 0, len(merged))
-	for id := range merged {
-		ids = append(ids, id)
+	if len(entries) > 1 {
+		slices.SortFunc(entries, func(a, b item.EnchantmentEntry) int {
+			if a.ID < b.ID {
+				return -1
+			}
+			if a.ID > b.ID {
+				return 1
+			}
+			return 0
+		})
 	}
-	slices.Sort(ids)
-	enchantments := make([]item.EnchantmentEntry, 0, len(ids))
-	for _, id := range ids {
-		enchantments = append(enchantments, item.EnchantmentEntry{ID: id, Level: merged[id]})
-	}
-	return anvilEnchantMerge{enchantments: enchantments, costDelta: cost}
+	return anvilEnchantMerge{enchantments: entries, costDelta: cost}
 }
 
 // increasedRepairCost 返回铁砧累积惩罚的下一级
@@ -379,34 +403,63 @@ func anvilHasCustomName(stack item.Stack) bool {
 // 过滤不允许的字符（§ 格式码、控制字符与 DEL；对照 StringUtil 的
 // isAllowedChatCharacter），再检查长度上限。ok=false 表示输入无效（原版忽略）。
 func anvilFilterName(name string) (string, bool) {
+	// Zero-alloc fast path when all bytes are allowed printable ASCII.
+	allASCII := true
+	for i := 0; i < len(name); i++ {
+		b := name[i]
+		if b < 32 || b >= 127 {
+			allASCII = false
+			break
+		}
+	}
+	if allASCII {
+		if len(name) > anvilMaxNameLength {
+			return "", false
+		}
+		return name, true
+	}
 	var builder strings.Builder
 	builder.Grow(len(name))
+	utf16Len := 0
 	for _, r := range name {
 		if r == '§' || r < 32 || r == 127 {
 			continue
 		}
+		if r >= 0x10000 {
+			utf16Len += 2
+		} else {
+			utf16Len++
+		}
+		if utf16Len > anvilMaxNameLength {
+			return "", false
+		}
 		builder.WriteRune(r)
 	}
-	filtered := builder.String()
-	// 原版 String.length() 按 UTF-16 码元计数。
-	if len(utf16.Encode([]rune(filtered))) > anvilMaxNameLength {
-		return "", false
-	}
-	return filtered, true
+	return builder.String(), true
 }
 
 // anvilNameIsBlank 复刻原版 StringUtil.isBlank 的空白判定
 // （Character.isWhitespace 与 Character.isSpaceChar 的并集：
 // Go 的 unicode.IsSpace 去除 U+0085 并加入 U+001C–U+001F 后与之一致）。
 func anvilNameIsBlank(name string) bool {
-	for _, r := range name {
-		if r >= 0x1C && r <= 0x1F {
-			continue
+	for i := 0; i < len(name); i++ {
+		b := name[i]
+		if b < 0x80 {
+			if b == ' ' || (b >= '\t' && b <= '\r') || (b >= 0x1C && b <= 0x1F) {
+				continue
+			}
+			return false
 		}
-		if r != 0x85 && unicode.IsSpace(r) {
-			continue
+		for _, r := range name[i:] {
+			if r >= 0x1C && r <= 0x1F {
+				continue
+			}
+			if r != 0x85 && unicode.IsSpace(r) {
+				continue
+			}
+			return false
 		}
-		return false
+		return true
 	}
 	return true
 }
@@ -713,7 +766,14 @@ func quickMoveAreaWhole(backing slotBacking, working []item.Stack, stack item.St
 	if stack.IsEmpty() {
 		return true
 	}
-	scratch := slices.Clone(working)
+	var scratchBuf [40]item.Stack
+	var scratch []item.Stack
+	if len(working) <= len(scratchBuf) {
+		scratch = scratchBuf[:len(working)]
+		copy(scratch, working)
+	} else {
+		scratch = slices.Clone(working)
+	}
 	remaining, _ := quickMoveArea(backing, scratch, stack, start, end, reverse)
 	if !remaining.IsEmpty() {
 		return false

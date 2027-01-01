@@ -46,7 +46,7 @@ func advancementTriggerRideEntityInLava(server *Server, player *session, startX,
 
 func advancementDistanceTriggerConditionsMatch(raw json.RawMessage, startX, startY, startZ, endX, endY, endZ float64) bool {
 	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("{}")) {
+	if isEmptyAdvancementJSON(trimmed) {
 		return true
 	}
 	var cond struct {
@@ -84,8 +84,6 @@ func advancementDistanceTriggerConditionsMatch(raw json.RawMessage, startX, star
 		dx := math.Abs(endX - startX)
 		dy := math.Abs(startY - endY)
 		dz := math.Abs(endZ - startZ)
-		horiz := math.Hypot(dx, dz)
-		abs := math.Sqrt(dx*dx + dy*dy + dz*dz)
 		if len(cond.Distance.X) > 0 && !advancementPositionAxisMatches(cond.Distance.X, dx) {
 			return false
 		}
@@ -95,10 +93,10 @@ func advancementDistanceTriggerConditionsMatch(raw json.RawMessage, startX, star
 		if len(cond.Distance.Z) > 0 && !advancementPositionAxisMatches(cond.Distance.Z, dz) {
 			return false
 		}
-		if len(cond.Distance.Horizontal) > 0 && !advancementPositionAxisMatches(cond.Distance.Horizontal, horiz) {
+		if len(cond.Distance.Horizontal) > 0 && !advancementPositionAxisMatches(cond.Distance.Horizontal, math.Hypot(dx, dz)) {
 			return false
 		}
-		if len(cond.Distance.Absolute) > 0 && !advancementPositionAxisMatches(cond.Distance.Absolute, abs) {
+		if len(cond.Distance.Absolute) > 0 && !advancementPositionAxisMatches(cond.Distance.Absolute, math.Sqrt(dx*dx+dy*dy+dz*dz)) {
 			return false
 		}
 	}
@@ -119,22 +117,26 @@ func advancementTriggerAllayDropItemOnBlock(server *Server, player *session, dim
 
 func advancementAllayDropConditionsMatch(raw json.RawMessage, blockName string, dropped item.Stack) bool {
 	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("{}")) {
+	if isEmptyAdvancementJSON(trimmed) {
 		return true
 	}
-	var cond map[string]json.RawMessage
+	var cond struct {
+		Location json.RawMessage `json:"location"`
+		Block    json.RawMessage `json:"block"`
+		Item     json.RawMessage `json:"item"`
+	}
 	if err := json.Unmarshal(trimmed, &cond); err != nil {
 		return false
 	}
-	if locRaw, ok := cond["location"]; ok {
-		if !advancementAllayLocationListMatch(locRaw, blockName, dropped) {
+	if len(cond.Location) > 0 {
+		if !advancementAllayLocationListMatch(cond.Location, blockName, dropped) {
 			return false
 		}
 	}
-	if blockRaw, ok := cond["block"]; ok && !advancementBlockPredicateMatches(blockRaw, blockName) {
+	if len(cond.Block) > 0 && !advancementBlockPredicateMatches(cond.Block, blockName) {
 		return false
 	}
-	if itemRaw, ok := cond["item"]; ok && !advancementItemPredicateMatches(itemRaw, dropped) {
+	if len(cond.Item) > 0 && !advancementItemPredicateMatches(cond.Item, dropped) {
 		return false
 	}
 	return true
@@ -142,7 +144,7 @@ func advancementAllayDropConditionsMatch(raw json.RawMessage, blockName string, 
 
 func advancementAllayLocationListMatch(raw json.RawMessage, blockName string, dropped item.Stack) bool {
 	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+	if len(trimmed) == 0 || (len(trimmed) == 4 && string(trimmed) == "null") {
 		return true
 	}
 	if trimmed[0] != '[' {

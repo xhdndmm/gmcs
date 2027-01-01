@@ -108,7 +108,11 @@ func (s *Server) weatherUniform(min, max int) int {
 	if max <= min {
 		return min
 	}
-	return min + int(s.fxRandom()%uint64(max-min+1))
+	span := uint64(max) - uint64(min) + 1
+	if span == 0 {
+		return min
+	}
+	return min + int(s.fxRandom()%span)
 }
 
 // weatherSnapshot 返回当前天气状态的副本。
@@ -136,6 +140,12 @@ func (s *Server) isThundering() bool {
 // setWeatherParameters 设置天气（原版 ServerLevel.setWeatherParameters）：
 // clearTicks 是强制放晴时长，weatherTicks 同时写入 rainTime 与 thunderTime。
 func (s *Server) setWeatherParameters(clearTicks, weatherTicks int32, raining, thundering bool) {
+	if clearTicks < 0 {
+		clearTicks = 0
+	}
+	if weatherTicks < 0 {
+		weatherTicks = 0
+	}
 	s.weatherMu.Lock()
 	s.weather.clearTicks = clearTicks
 	s.weather.rainTicks = weatherTicks
@@ -269,7 +279,7 @@ func advanceWeatherLevel(level float32, rising bool) float32 {
 // broadcastToOverworld 把天气包发给主世界已加入的玩家（原版天气只影响主世界）。
 func (s *Server) broadcastToOverworld(packet []byte, players []*session) {
 	for _, player := range players {
-		if player.isJoined() && player.dimensionID() == world.DimensionOverworld {
+		if player != nil && player.isJoined() && player.dimensionID() == world.DimensionOverworld {
 			player.tryWrite(packet)
 		}
 	}
@@ -332,6 +342,9 @@ func (s *Server) entityInRain(dim world.Dimension, x, y, z, maxY float64) bool {
 // 原版用 Heightmap.MOTION_BLOCKING 与 BlockState.blocksMotion()；
 // gmcs 用“该状态有碰撞形状”近似（水/火/草/花等不阻挡降水）。
 func skyExposedAt(w *world.World, x, y, z int) bool {
+	if w == nil {
+		return false
+	}
 	column, ok := w.ColumnAtLoaded(x, z)
 	if !ok {
 		return false
@@ -339,6 +352,9 @@ func skyExposedAt(w *world.World, x, y, z int) bool {
 	if !column.HasTop || column.TopY < y {
 		// 该位置及以上没有任何方块。
 		return true
+	}
+	if y < world.WorldMinY {
+		y = world.WorldMinY
 	}
 	var buf [16]uint16
 	for start := y; start <= column.TopY; start += len(buf) {

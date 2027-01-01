@@ -55,8 +55,9 @@ const (
 // （getEntitiesOfClass(Vex.class, getBoundingBox().inflate(16.0))）不再施放召唤
 // 法术。
 const (
-	evokerVexCap       = 8
-	evokerVexCapRadius = 16.0
+	evokerVexCap         = 8
+	evokerVexCapRadius   = 16.0
+	maxActiveEvokerFangs = 256
 )
 
 // evokerFangPlacement 是单颗尖牙相对唤魔者的布局：angle 为弧度方向、radius
@@ -69,32 +70,39 @@ type evokerFangPlacement struct {
 
 // evokerFangLayout 返回一次尖牙法术的完整布局（原版依据见上方常量注释）。
 func evokerFangLayout(baseAngle, distanceSq float64) []evokerFangPlacement {
+	var buf [evokerFangLineCount]evokerFangPlacement
+	out := evokerFangLayoutBuf(baseAngle, distanceSq, &buf)
+	res := make([]evokerFangPlacement, len(out))
+	copy(res, out)
+	return res
+}
+
+// evokerFangLayoutBuf 把尖牙布局写入调用方提供的栈数组，避免堆分配。
+func evokerFangLayoutBuf(baseAngle, distanceSq float64, buf *[evokerFangLineCount]evokerFangPlacement) []evokerFangPlacement {
 	if distanceSq < evokerFangNearRangeSq {
-		placements := make([]evokerFangPlacement, 0, evokerFangRingCount+evokerFangOuterCount)
 		for i := 0; i < evokerFangRingCount; i++ {
-			placements = append(placements, evokerFangPlacement{
+			buf[i] = evokerFangPlacement{
 				angle:  baseAngle + float64(i)*evokerFangRingAngleStep,
 				radius: evokerFangRingRadius,
-			})
+			}
 		}
 		for k := 0; k < evokerFangOuterCount; k++ {
-			placements = append(placements, evokerFangPlacement{
+			buf[evokerFangRingCount+k] = evokerFangPlacement{
 				angle:  baseAngle + float64(k)*evokerFangOuterAngleStep + evokerFangOuterAngleOffset,
 				radius: evokerFangOuterRadius,
 				delay:  evokerFangOuterDelay,
-			})
+			}
 		}
-		return placements
+		return buf[:evokerFangRingCount+evokerFangOuterCount]
 	}
-	placements := make([]evokerFangPlacement, 0, evokerFangLineCount)
 	for l := 0; l < evokerFangLineCount; l++ {
-		placements = append(placements, evokerFangPlacement{
+		buf[l] = evokerFangPlacement{
 			angle:  baseAngle,
 			radius: evokerFangLineSpacing * float64(l+1),
 			delay:  l,
-		})
+		}
 	}
-	return placements
+	return buf[:evokerFangLineCount]
 }
 
 // evokerCanSummonVexLocked 报告唤魔者能否召唤恼鬼（见 evokerVexCap）。gmcs 用
@@ -153,21 +161,40 @@ func (s *Server) spawnEvokerFangPattern(p pendingEvokerFang) {
 	if p.target == nil || !p.target.isJoined() || p.target.dimensionID() != p.dim {
 		return
 	}
+	if !finiteFloat(p.x) || !finiteFloat(p.y) || !finiteFloat(p.z) {
+		return
+	}
 	tx, ty, tz, _, _ := p.target.playerPosition()
+	if !finiteFloat(tx) || !finiteFloat(ty) || !finiteFloat(tz) {
+		return
+	}
 	if s.evokerFangTypeID == 0 {
 		// 注册表缺少尖牙实体：退回即时伤害，避免唤魔者完全失效。
+		if !p.target.canBeAttacked() {
+			return
+		}
 		position := [3]float64{tx, ty, tz}
 		s.damagePlayer(p.target, evokerFangDamage, "Evoker Fangs", p.ownerID, s.magicDamageTypeID, &position)
 		return
 	}
 	dx, dy, dz := tx-p.x, ty-p.y, tz-p.z
+	distSq := dx*dx + dy*dy + dz*dz
+	if !finiteFloat(distSq) {
+		return
+	}
 	w := s.worldFor(p.dim)
-	for _, placement := range evokerFangLayout(math.Atan2(dz, dx), dx*dx+dy*dy+dz*dz) {
+	playersSnapshot := s.playerSnapshot()
+	var buf [evokerFangLineCount]evokerFangPlacement
+	placements := evokerFangLayoutBuf(math.Atan2(dz, dx), dx*dx+dy*dy+dz*dz, &buf)
+	for _, placement := range placements {
 		x := p.x + math.Cos(placement.angle)*placement.radius
 		z := p.z + math.Sin(placement.angle)*placement.radius
 		y := ty
+		if !finiteFloat(x) || !finiteFloat(z) || !finiteFloat(y) {
+			continue
+		}
 		if w != nil {
-			if ground, ok := w.GroundYLoaded(int(math.Floor(x)), int(math.Floor(z))); ok {
+			if ground, ok := w.GroundYLoaded(int(math.Floor(x)), int(math.Floor(z))); ok && finiteFloat(ground) {
 				y = ground
 			}
 		}
@@ -190,9 +217,13 @@ func (s *Server) spawnEvokerFangPattern(p pendingEvokerFang) {
 		if s.evokerFangs == nil {
 			s.evokerFangs = make(map[int32]*evokerFang)
 		}
+		if len(s.evokerFangs) >= maxActiveEvokerFangs {
+			s.entityMu.Unlock()
+			return
+		}
 		s.evokerFangs[fang.ID] = fang
 		s.entityMu.Unlock()
-		s.broadcastToNearby(p.dim, packet, x, z, s.playerSnapshot())
+		s.broadcastToNearby(p.dim, packet, x, z, playersSnapshot)
 	}
 }
 
@@ -201,11 +232,24 @@ func (s *Server) spawnEvokerFangPattern(p pendingEvokerFang) {
 //   - Warmup == -8 时对尖牙周围受击盒内玩家/生物结算 6 点伤害；
 //   - 激活后 Life--，<0 时移除实体。
 func (s *Server) tickEvokerFangs(players []*session) {
+	s.entityMu.Lock()
+	if len(s.evokerFangs) == 0 {
+		s.entityMu.Unlock()
+		return
+	}
 	var activated []*evokerFang
 	var due []*evokerFang
 	var removed []*evokerFang
-	s.entityMu.Lock()
 	for id, fang := range s.evokerFangs {
+		if fang == nil {
+			delete(s.evokerFangs, id)
+			continue
+		}
+		if !finiteFloat(fang.X) || !finiteFloat(fang.Y) || !finiteFloat(fang.Z) {
+			removed = append(removed, fang)
+			delete(s.evokerFangs, id)
+			continue
+		}
 		fang.Warmup--
 		if fang.Warmup >= 0 {
 			continue
@@ -235,6 +279,7 @@ func (s *Server) tickEvokerFangs(players []*session) {
 	if len(due) == 0 {
 		return
 	}
+	const playerHitPad = evokerFangHitHalfWidth + 0.3
 	for _, fang := range due {
 		position := [3]float64{fang.X, fang.Y, fang.Z}
 		for _, player := range players {
@@ -243,8 +288,8 @@ func (s *Server) tickEvokerFangs(players []*session) {
 				continue
 			}
 			px, py, pz, _, _ := player.playerPosition()
-			if math.Abs(px-fang.X) > evokerFangHitHalfWidth+0.3 ||
-				math.Abs(pz-fang.Z) > evokerFangHitHalfWidth+0.3 {
+			if math.Abs(px-fang.X) > playerHitPad ||
+				math.Abs(pz-fang.Z) > playerHitPad {
 				continue
 			}
 			// 玩家碰撞盒宽 0.6、高 1.8（脚部 py）；与尖牙受击盒相交才命中。
@@ -253,36 +298,43 @@ func (s *Server) tickEvokerFangs(players []*session) {
 			}
 			s.damagePlayer(player, evokerFangDamage, "Evoker Fangs", fang.OwnerMobID, s.mobAttackDamageTypeID, &position)
 		}
-		// 尖牙也伤害周围生物（跳过召唤者）。damageMob 要求持有 entityMu。
-		s.entityMu.Lock()
-		var envs []mobEnvironment
-		var owner *mob
-		if fang.OwnerMobID != 0 {
-			owner = s.mobs[fang.OwnerMobID]
+	}
+	// 尖牙也伤害周围生物（跳过召唤者）。damageMob 要求持有 entityMu。
+	s.entityMu.Lock()
+	var envs []mobEnvironment
+	if len(s.mobs) > 0 {
+		for _, fang := range due {
+			var owner *mob
+			if fang.OwnerMobID != 0 {
+				owner = s.mobs[fang.OwnerMobID]
+			}
+			minX, maxX := fang.X-evokerFangHitHalfWidth, fang.X+evokerFangHitHalfWidth
+			minZ, maxZ := fang.Z-evokerFangHitHalfWidth, fang.Z+evokerFangHitHalfWidth
+			minY, maxY := fang.Y, fang.Y+evokerFangHitHeight
+			for _, mob := range s.mobs {
+				if mob == nil || mob.Dead || mob.Dim != fang.Dim || mob.ID == fang.OwnerMobID {
+					continue
+				}
+				box := mobBox(mob.X, mob.Y, mob.Z)
+				if box.MaxX < minX || box.MinX > maxX ||
+					box.MaxZ < minZ || box.MinZ > maxZ ||
+					box.MinY >= maxY || box.MaxY <= minY {
+					continue
+				}
+				env := mobEnvironment{dim: fang.Dim, kind: mob.Kind, x: mob.X, z: mob.Z}
+				if s.damageMobFrom(owner, mob, evokerFangDamage, s.mobAttackDamageTypeID, &env) {
+					envs = append(envs, env)
+				}
+			}
 		}
-		for _, mob := range s.mobs {
-			if mob == nil || mob.Dead || mob.Dim != fang.Dim || mob.ID == fang.OwnerMobID {
-				continue
-			}
-			box := mobBox(mob.X, mob.Y, mob.Z)
-			if box.MaxX < fang.X-evokerFangHitHalfWidth || box.MinX > fang.X+evokerFangHitHalfWidth ||
-				box.MaxZ < fang.Z-evokerFangHitHalfWidth || box.MinZ > fang.Z+evokerFangHitHalfWidth ||
-				box.MinY >= fang.Y+evokerFangHitHeight || box.MaxY <= fang.Y {
-				continue
-			}
-			env := mobEnvironment{dim: fang.Dim, kind: mob.Kind, x: mob.X, z: mob.Z}
-			if s.damageMobFrom(owner, mob, evokerFangDamage, s.mobAttackDamageTypeID, &env) {
-				envs = append(envs, env)
-			}
+	}
+	s.entityMu.Unlock()
+	for _, env := range envs {
+		for _, packet := range env.packets {
+			s.broadcastToNearby(env.dim, packet, env.x, env.z, players)
 		}
-		s.entityMu.Unlock()
-		for _, env := range envs {
-			for _, packet := range env.packets {
-				s.broadcastToNearby(env.dim, packet, env.x, env.z, players)
-			}
-			if env.drop {
-				s.dropMobLoot(env.kind, env.dim, env.lootX, env.lootY, env.lootZ, 0, env.baby, false)
-			}
+		if env.drop {
+			s.dropMobLoot(env.kind, env.dim, env.lootX, env.lootY, env.lootZ, 0, env.baby, false)
 		}
 	}
 }

@@ -158,18 +158,27 @@ func (s *Server) tickMobEffects(m *mob) (mobEnvironment, bool) {
 	if m == nil || m.Dead {
 		return mobEnvironment{}, false
 	}
-	env := mobEnvironment{dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z}
+	var env mobEnvironment
+	envReady := false
+	ensureEnv := func() *mobEnvironment {
+		if !envReady {
+			env = mobEnvironment{dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z}
+			envReady = true
+		}
+		return &env
+	}
 	for id := range m.Effects {
-		effect := &m.Effects[id]
-		if !effect.active {
+		if !m.Effects[id].active {
 			continue
 		}
+		effect := &m.Effects[id]
 		if effect.duration > 0 {
 			effect.duration--
 		}
 		if effect.duration <= 0 {
 			effect.active = false
-			env.packets = append(env.packets, protocol.EncodeRemoveMobEffect(m.ID, int32(id)))
+			e := ensureEnv()
+			e.packets = append(e.packets, protocol.EncodeRemoveMobEffect(m.ID, int32(id)))
 			if id == registry.MobEffectGlowing || id == registry.MobEffectInvisibility {
 				if id == registry.MobEffectGlowing {
 					m.Glowing = false
@@ -177,7 +186,7 @@ func (s *Server) tickMobEffects(m *mob) (mobEnvironment, bool) {
 					// 隐身效果到期时同步清除流浪商人的状态快照。
 					m.WanderingTraderInvisible = false
 				}
-				env.packets = append(env.packets, protocol.EncodeEntityMetadataByte(m.ID, entityMetadataSharedFlagsIndex, mobSharedFlags(m)))
+				e.packets = append(e.packets, protocol.EncodeEntityMetadataByte(m.ID, entityMetadataSharedFlagsIndex, mobSharedFlags(m)))
 			}
 			continue
 		}
@@ -192,7 +201,7 @@ func (s *Server) tickMobEffects(m *mob) (mobEnvironment, bool) {
 				effect.nextTick = nextEffectInterval(mobEffectInterval(int32(id)), effect.amplifier)
 				continue
 			}
-			s.damageMob(m, 1, s.magicDamageTypeID, &env)
+			s.damageMob(m, 1, s.magicDamageTypeID, ensureEnv())
 			if m.Dead {
 				return env, len(env.packets) > 0
 			}
@@ -203,14 +212,15 @@ func (s *Server) tickMobEffects(m *mob) (mobEnvironment, bool) {
 				m.Health = min(maxHealth, m.Health+1)
 				if m.Kind == mobWolf {
 					if packet := wolfHealthUpdateLocked(m); packet != nil {
-						env.packets = append(env.packets, packet)
+						e := ensureEnv()
+						e.packets = append(e.packets, packet)
 					}
 				}
 			}
 			effect.nextTick = nextEffectInterval(effectRegenerationInterval, effect.amplifier)
 		}
 	}
-	return env, len(env.packets) > 0
+	return env, envReady && len(env.packets) > 0
 }
 
 // mobSharedFlags 返回生物 Entity.DATA_SHARED_FLAGS_ID 的完整掩码：着火、

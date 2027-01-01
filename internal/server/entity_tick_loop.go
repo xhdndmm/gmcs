@@ -518,6 +518,9 @@ func mobFlyingNodeSize(kind mobKind) (width, height int) {
 // 与 mobNodeClear 的区别：按 mobFlyingNodeSize 取生物实际尺寸，而不是统一
 // 按 2 格高（小体型飞行生物可以从 1 格高的缝隙飞过）。
 func (s *Server) mobFlyingNodeClear(w *world.World, x, y, z int, kind mobKind) bool {
+	if kind != mobGhast && kind != mobHappyGhast {
+		return s.isAirState(w.BlockAtNoLoad(x, y, z))
+	}
 	width, height := mobFlyingNodeSize(kind)
 	half := width / 2
 	for dx := -half; dx <= half; dx++ {
@@ -529,6 +532,15 @@ func (s *Server) mobFlyingNodeClear(w *world.World, x, y, z int, kind mobKind) b
 			}
 		}
 	}
+	return true
+}
+
+func (s *Server) tryMoveFlyingNode(w *world.World, m *mob, nx, ny, nz float64) bool {
+	bx, by, bz := int(math.Floor(nx)), int(math.Floor(ny)), int(math.Floor(nz))
+	if !s.mobFlyingNodeClear(w, bx, by, bz, m.Kind) {
+		return false
+	}
+	m.X, m.Y, m.Z = nx, ny, nz
 	return true
 }
 
@@ -546,24 +558,16 @@ func (s *Server) followFlyingPath(w *world.World, m *mob, speed float64) bool {
 		}
 		step := min(speed, distance)
 		ux, uy, uz := dx/distance, dy/distance, dz/distance
-		tryMove := func(nx, ny, nz float64) bool {
-			bx, by, bz := int(math.Floor(nx)), int(math.Floor(ny)), int(math.Floor(nz))
-			if !s.mobFlyingNodeClear(w, bx, by, bz, m.Kind) {
-				return false
-			}
-			m.X, m.Y, m.Z = nx, ny, nz
-			return true
-		}
-		moved := tryMove(m.X+ux*step, m.Y+uy*step, m.Z+uz*step)
+		moved := s.tryMoveFlyingNode(w, m, m.X+ux*step, m.Y+uy*step, m.Z+uz*step)
 		if !moved {
 			// A* 对角节点在相邻墙角的格子边界可能擦到实心方块：退化为
 			// 单轴滑动（先 X/Z 水平，再 Y），避免飞行生物在墙角卡死。
 			xs, ys, zs := math.Copysign(step, ux), math.Copysign(step, uy), math.Copysign(step, uz)
-			if ux != 0 && tryMove(m.X+xs, m.Y, m.Z) {
+			if ux != 0 && s.tryMoveFlyingNode(w, m, m.X+xs, m.Y, m.Z) {
 				moved = true
-			} else if uz != 0 && tryMove(m.X, m.Y, m.Z+zs) {
+			} else if uz != 0 && s.tryMoveFlyingNode(w, m, m.X, m.Y, m.Z+zs) {
 				moved = true
-			} else if uy != 0 && tryMove(m.X, m.Y+ys, m.Z) {
+			} else if uy != 0 && s.tryMoveFlyingNode(w, m, m.X, m.Y+ys, m.Z) {
 				moved = true
 			}
 		}

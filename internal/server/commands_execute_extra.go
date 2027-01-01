@@ -5,6 +5,7 @@
 package server
 
 import (
+	"encoding/hex"
 	"fmt"
 	"math"
 	"strconv"
@@ -397,7 +398,17 @@ func (s *Server) applyExecuteStore(executor *session, ctx executeContext, store 
 
 // formatScoreboardEntityUUID 返回原版 Entity.getScoreboardName() 使用的连字符 UUID 字符串。
 func formatScoreboardEntityUUID(u [16]byte) string {
-	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", u[0:4], u[4:6], u[6:8], u[8:10], u[10:16])
+	var buf [36]byte
+	hex.Encode(buf[0:8], u[0:4])
+	buf[8] = '-'
+	hex.Encode(buf[9:13], u[4:6])
+	buf[13] = '-'
+	hex.Encode(buf[14:18], u[6:8])
+	buf[18] = '-'
+	hex.Encode(buf[19:23], u[8:10])
+	buf[23] = '-'
+	hex.Encode(buf[24:36], u[10:16])
+	return string(buf[:])
 }
 
 // resolveExecuteStoreScoreHolders 解析 /execute store score 的持有者：

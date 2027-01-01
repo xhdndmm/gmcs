@@ -7,7 +7,6 @@ package server
 import (
 	"math"
 	"sort"
-	"strings"
 
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
@@ -168,23 +167,26 @@ func (s *session) sendStats() bool {
 // 统计计数器，再把增量加到所有匹配的统计准则记分项上。object 使用注册表名
 // （例如 minecraft:stone / minecraft:zombie / minecraft:walk_one_cm）。
 func (s *Server) awardPlayerStat(player *session, category, object string, delta int32) {
-	if s == nil || player == nil || player.name == "" || strings.TrimSpace(object) == "" ||
-		delta <= 0 || !isScoreboardStatCategory(category) {
+	if s == nil || player == nil || player.name == "" || delta == 0 || !isScoreboardStatCategory(category) {
+		return
+	}
+	normObject := normalizeScoreboardLowerTrim(object)
+	if normObject == "" {
 		return
 	}
 	if categoryID, ok := statCategoryID(category); ok {
-		if stat, ok := statRegistryID(categoryID, object); ok {
+		if stat, ok := statRegistryIDNormalized(categoryID, normObject); ok {
 			player.awardStat(categoryID, stat, delta)
 		}
 	}
 	if category == scoreboardStatKilled {
-		if object == "minecraft:player" {
+		if normObject == "minecraft:player" {
 			player.awardCustomStat(protocol.CustomStatPlayerKills, delta)
 		} else {
 			player.awardCustomStat(protocol.CustomStatMobKills, delta)
 		}
 	}
-	s.incrementScoreboardCriteria(player.name, scoreboardStatCriterion(category, object), delta)
+	s.incrementScoreboardCriteria(player.name, scoreboardStatCriterionNormalized(category, normObject), delta)
 }
 
 // awardMovementStatistics 按原版 ServerPlayer.checkMovementStatistics 的分类
@@ -209,22 +211,21 @@ func (s *session) awardMovementStatistics(w *world.World, prevX, prevY, prevZ, x
 		math.Abs(dz) < statDidNotMoveEpsilon {
 		return
 	}
-	horizontal := math.Hypot(dx, dz)
-	threeDimensional := math.Sqrt(dx*dx + dy*dy + dz*dz)
 	inWater := feetInWater(w, x, y, z)
 	sprinting := s.sprintingStatus()
 	switch {
 	case inWater && sprinting:
-		s.awardDistanceStat(protocol.CustomStatSwimOneCm, threeDimensional)
+		s.awardDistanceStat(protocol.CustomStatSwimOneCm, math.Sqrt(dx*dx+dy*dy+dz*dz))
 	case statEyesInWater(w, x, y, z):
-		s.awardDistanceStat(protocol.CustomStatWalkUnderWaterOneCm, threeDimensional)
+		s.awardDistanceStat(protocol.CustomStatWalkUnderWaterOneCm, math.Sqrt(dx*dx+dy*dy+dz*dz))
 	case inWater:
-		s.awardDistanceStat(protocol.CustomStatWalkOnWaterOneCm, horizontal)
+		s.awardDistanceStat(protocol.CustomStatWalkOnWaterOneCm, math.Sqrt(dx*dx+dz*dz))
 	case feetOnClimbable(w, x, y, z):
 		if dy > 0 {
 			s.awardDistanceStat(protocol.CustomStatClimbOneCm, dy)
 		}
 	case s.playerOnGround():
+		horizontal := math.Sqrt(dx*dx + dz*dz)
 		switch {
 		case sprinting:
 			s.awardDistanceStat(protocol.CustomStatSprintOneCm, horizontal)
@@ -234,9 +235,9 @@ func (s *session) awardMovementStatistics(w *world.World, prevX, prevY, prevZ, x
 			s.awardDistanceStat(protocol.CustomStatWalkOneCm, horizontal)
 		}
 	case s.elytraGliding.Load():
-		s.awardDistanceStat(protocol.CustomStatAviateOneCm, threeDimensional)
+		s.awardDistanceStat(protocol.CustomStatAviateOneCm, math.Sqrt(dx*dx+dy*dy+dz*dz))
 	case s.flying.Load():
-		s.awardDistanceStat(protocol.CustomStatFlyOneCm, threeDimensional)
+		s.awardDistanceStat(protocol.CustomStatFlyOneCm, math.Sqrt(dx*dx+dy*dy+dz*dz))
 	}
 }
 
@@ -339,7 +340,10 @@ func statCategoryRegistryName(category int32) (string, bool) {
 
 // statRegistryID 把注册名解析成该统计类别下的注册表 ID。
 func statRegistryID(category int32, name string) (int32, bool) {
-	name = strings.ToLower(strings.TrimSpace(name))
+	return statRegistryIDNormalized(category, normalizeScoreboardLowerTrim(name))
+}
+
+func statRegistryIDNormalized(category int32, name string) (int32, bool) {
 	if name == "" {
 		return 0, false
 	}

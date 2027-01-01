@@ -14,15 +14,17 @@ const PlayPacketIDTagQuery = 0x79
 // EncodeTagQueryResponse 编码 Tag Query Response（clientbound 0x79）：
 // VarInt transactionID + 网络格式 NBT（空/无结果时为单个 TAG_End 0x00）。
 func EncodeTagQueryResponse(transactionID int32, nbtPayload []byte) []byte {
-	payload := nbtPayload
-	if len(payload) == 0 {
-		payload = []byte{0x00}
+	payloadLen := len(nbtPayload)
+	if payloadLen == 0 {
+		payloadLen = 1
 	}
-	out := make([]byte, 0, 10+len(payload))
+	out := make([]byte, 0, varIntLen(PlayPacketIDTagQuery)+varIntLen(transactionID)+payloadLen)
 	out = AppendVarInt(out, PlayPacketIDTagQuery)
 	out = AppendVarInt(out, transactionID)
-	out = append(out, payload...)
-	return out
+	if len(nbtPayload) == 0 {
+		return append(out, 0x00)
+	}
+	return append(out, nbtPayload...)
 }
 
 // ParseTagQueryResponse 解析 Tag Query Response（clientbound 0x79），返回
@@ -39,6 +41,7 @@ func ParseTagQueryResponse(packet []byte) (transactionID int32, nbtPayload []byt
 	if offset >= len(packet) {
 		return 0, nil, fmt.Errorf("tag query response missing nbt payload")
 	}
-	nbtPayload = append([]byte(nil), packet[offset:]...)
+	nbtPayload = make([]byte, len(packet)-offset)
+	copy(nbtPayload, packet[offset:])
 	return transactionID, nbtPayload, nil
 }

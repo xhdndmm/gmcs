@@ -502,16 +502,19 @@ func placeOceanRuinPiece(chunk *GeneratedChunk, piece structurePiece, random *le
 		state      SurfaceBlock
 		nbt        nbtCompound
 	}
-	var processed []pendingBlock
+	processed := make([]pendingBlock, 0, len(piece.template.Blocks)/4)
 	var dataMarkers []struct {
 		wx, wy, wz int
 		meta       string
 	}
+	var rotRand legacyRandom
+	palette := piece.template.Palette
+	paletteLen := len(palette)
 	for _, blk := range piece.template.Blocks {
-		if blk.State < 0 || blk.State >= len(piece.template.Palette) {
+		if blk.State < 0 || blk.State >= paletteLen {
 			continue
 		}
-		state := piece.template.Palette[blk.State]
+		state := palette[blk.State]
 		rel := transformPosWithPivot(blk.Pos, data.rotation, [3]int{})
 		wx, wy, wz := data.pos[0]+rel[0], data.pos[1]+rel[1], data.pos[2]+rel[2]
 		// DATA marker 由 TemplateStructurePiece.postProcess -> filterBlocks(STRUCTURE_BLOCK)
@@ -535,7 +538,7 @@ func placeOceanRuinPiece(chunk *GeneratedChunk, piece structurePiece, random *le
 		// BlockRotProcessor(integrity): 使用 Mth.getSeed(worldPos)，在全模板上运行，
 		// 保证后续 CappedProcessor(5) 的 processed 列表与官方完全一致。
 		if data.integrity < 1 {
-			rotRand := newLegacyRandom(mthGetSeed(wx, wy, wz))
+			rotRand.setSeed(mthGetSeed(wx, wy, wz))
 			if rotRand.nextFloat() > data.integrity {
 				continue
 			}

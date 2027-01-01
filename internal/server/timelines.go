@@ -24,21 +24,67 @@ import (
 // （tracks）定义按 tick 排序的关键帧列表（keyframes），支持 constant / linear /
 // in_out_sine 插值与 override / add / multiply 修饰方式。
 
+type timelineEaseKind uint8
+
+const (
+	timelineEaseLinear timelineEaseKind = iota
+	timelineEaseInOutSine
+	timelineEaseConstant
+)
+
+type timelineModifierKind uint8
+
+const (
+	timelineModifierOverride timelineModifierKind = iota
+	timelineModifierAdd
+	timelineModifierMultiply
+)
+
 type timelineKeyframe struct {
-	Ticks int64           `json:"ticks"`
-	Value json.RawMessage `json:"value"`
+	Ticks    int64           `json:"ticks"`
+	Value    json.RawMessage `json:"value"`
+	hasFloat bool
+	floatVal float64
+	hasBool  bool
+	boolVal  bool
+	hasStr   bool
+	strVal   string
 }
 
 type timelineTrack struct {
-	Ease      string             `json:"ease,omitempty"`
-	Modifier  string             `json:"modifier,omitempty"`
-	Keyframes []timelineKeyframe `json:"keyframes"`
+	Ease         string             `json:"ease,omitempty"`
+	Modifier     string             `json:"modifier,omitempty"`
+	Keyframes    []timelineKeyframe `json:"keyframes"`
+	easeKind     timelineEaseKind
+	modifierKind timelineModifierKind
 }
 
 type timelineDefinition struct {
 	ID          string                   `json:"-"`
 	PeriodTicks int64                    `json:"period_ticks,omitempty"`
 	Tracks      map[string]timelineTrack `json:"tracks"`
+}
+
+func parseTimelineEaseKind(ease string) timelineEaseKind {
+	switch strings.ToLower(strings.TrimSpace(ease)) {
+	case "in_out_sine":
+		return timelineEaseInOutSine
+	case "constant":
+		return timelineEaseConstant
+	default:
+		return timelineEaseLinear
+	}
+}
+
+func parseTimelineModifierKind(mod string) timelineModifierKind {
+	switch strings.ToLower(strings.TrimSpace(mod)) {
+	case "add":
+		return timelineModifierAdd
+	case "multiply":
+		return timelineModifierMultiply
+	default:
+		return timelineModifierOverride
+	}
 }
 
 // parseTimelineJSON 解析单个 data/<ns>/timeline/<id>.json 并校验与排序关键帧。
@@ -58,7 +104,27 @@ func parseTimelineJSON(id string, raw []byte) (timelineDefinition, error) {
 		sort.SliceStable(sorted, func(i, j int) bool {
 			return sorted[i].Ticks < sorted[j].Ticks
 		})
+		for i := range sorted {
+			rawVal := sorted[i].Value
+			var f float64
+			if err := json.Unmarshal(rawVal, &f); err == nil {
+				sorted[i].hasFloat = true
+				sorted[i].floatVal = f
+			}
+			var b bool
+			if err := json.Unmarshal(rawVal, &b); err == nil {
+				sorted[i].hasBool = true
+				sorted[i].boolVal = b
+			}
+			var s string
+			if err := json.Unmarshal(rawVal, &s); err == nil {
+				sorted[i].hasStr = true
+				sorted[i].strVal = s
+			}
+		}
 		track.Keyframes = sorted
+		track.easeKind = parseTimelineEaseKind(track.Ease)
+		track.modifierKind = parseTimelineModifierKind(track.Modifier)
 		normalizedTracks[normAttr] = track
 	}
 	def.Tracks = normalizedTracks
@@ -187,6 +253,9 @@ func defaultVanillaTimelines() map[string]timelineDefinition {
 
 // ensureTimelinesLoaded 惰性加载内置时间轴并合并世界目录下的数据包时间轴。
 func (s *Server) ensureTimelinesLoaded() {
+	if s == nil {
+		return
+	}
 	s.timelinesMu.RLock()
 	loaded := s.timelinesLoaded
 	s.timelinesMu.RUnlock()
@@ -206,6 +275,8 @@ func (s *Server) ensureTimelinesLoaded() {
 	}
 	s.timelinesMu.Unlock()
 }
+
+const maxDatapackJSONSize int64 = 4 << 20
 
 // loadTimelinesFromDatapacks 扫描 root/datapacks/<pack>/data/<ns>/timeline/*.json。
 func loadTimelinesFromDatapacks(root string, dst map[string]timelineDefinition) error {
@@ -249,7 +320,7 @@ func loadTimelinesFromDatapacks(root string, dst map[string]timelineDefinition) 
 					return nil
 				}
 				id := ns.Name() + ":" + strings.TrimSuffix(filepath.ToSlash(rel), ".json")
-				raw, readErr := os.ReadFile(path)
+				raw, readErr := readRegularFileBounded(path, maxDatapackJSONSize)
 				if readErr != nil {
 					slog.Warn("读取时间轴文件失败", "path", path, "error", readErr)
 					return nil
@@ -269,6 +340,9 @@ func loadTimelinesFromDatapacks(root string, dst map[string]timelineDefinition) 
 
 // timelineActiveIDsForDimension 返回维度激活的时间轴列表（对应 #minecraft:in_overworld / in_nether / in_end + 自定义时间轴）。
 func (s *Server) timelineActiveIDsForDimension(dim world.Dimension) []string {
+	if s == nil {
+		return nil
+	}
 	s.ensureTimelinesLoaded()
 	var ids []string
 	switch dim {
@@ -279,14 +353,31 @@ func (s *Server) timelineActiveIDsForDimension(dim world.Dimension) []string {
 	}
 	s.timelinesMu.RLock()
 	var custom []string
-	for id := range s.timelines {
-		if id != "minecraft:day" && id != "minecraft:early_game" && id != "minecraft:moon" && id != "minecraft:villager_schedule" {
-			custom = append(custom, id)
+	if len(s.timelines) > 4 {
+		for id := range s.timelines {
+			if id != "minecraft:day" && id != "minecraft:early_game" && id != "minecraft:moon" && id != "minecraft:villager_schedule" {
+				custom = append(custom, id)
+			}
 		}
 	}
 	s.timelinesMu.RUnlock()
-	sort.Strings(custom)
+	if len(custom) == 0 {
+		return ids
+	}
+	if len(custom) > 1 {
+		sort.Strings(custom)
+	}
 	return append(ids, custom...)
+}
+
+func clampProgress01(p float64) float64 {
+	if math.IsNaN(p) || p <= 0 {
+		return 0
+	}
+	if p >= 1 {
+		return 1
+	}
+	return p
 }
 
 // sampleTimelineTrack 在给定 worldTime 处采样轨道关键帧（返回前后关键帧与归一化进度 t∈[0,1]）。
@@ -302,18 +393,30 @@ func sampleTimelineTrack(period int64, track timelineTrack, worldTime int64) (ti
 	if n == 1 {
 		return track.Keyframes[0], track.Keyframes[0], 0, true
 	}
-	// 寻找最后一个 ticks <= t 的关键帧
-	idx := sort.Search(n, func(i int) bool { return track.Keyframes[i].Ticks > t }) - 1
+	// 寻找最后一个 ticks <= t 的关键帧；小轨道线性扫描避免 sort.Search 闭包开销。
+	var idx int
+	if n <= 16 {
+		idx = n - 1
+		for i := 0; i < n; i++ {
+			if track.Keyframes[i].Ticks > t {
+				idx = i - 1
+				break
+			}
+		}
+	} else {
+		idx = sort.Search(n, func(i int) bool { return track.Keyframes[i].Ticks > t }) - 1
+	}
 	if idx < 0 {
 		if period > 0 {
 			prev := track.Keyframes[n-1]
 			next := track.Keyframes[0]
-			span := float64((period - prev.Ticks) + next.Ticks)
-			if span <= 0 {
+			pF := float64(period)
+			span := (pF - float64(prev.Ticks)) + float64(next.Ticks)
+			if !isFiniteFloat64(span) || span <= 0 {
 				return prev, next, 0, true
 			}
-			prog := float64((period-prev.Ticks)+t) / span
-			return prev, next, prog, true
+			prog := ((pF - float64(prev.Ticks)) + float64(t)) / span
+			return prev, next, clampProgress01(prog), true
 		}
 		return track.Keyframes[0], track.Keyframes[0], 0, true
 	}
@@ -321,51 +424,69 @@ func sampleTimelineTrack(period int64, track timelineTrack, worldTime int64) (ti
 		prev := track.Keyframes[n-1]
 		if period > 0 {
 			next := track.Keyframes[0]
-			span := float64((period - prev.Ticks) + next.Ticks)
-			if span <= 0 {
+			span := (float64(period) - float64(prev.Ticks)) + float64(next.Ticks)
+			if !isFiniteFloat64(span) || span <= 0 {
 				return prev, next, 0, true
 			}
-			prog := float64(t-prev.Ticks) / span
-			return prev, next, prog, true
+			prog := (float64(t) - float64(prev.Ticks)) / span
+			return prev, next, clampProgress01(prog), true
 		}
 		return prev, prev, 0, true
 	}
 	prev := track.Keyframes[idx]
 	next := track.Keyframes[idx+1]
-	span := float64(next.Ticks - prev.Ticks)
-	if span <= 0 {
+	span := float64(next.Ticks) - float64(prev.Ticks)
+	if !isFiniteFloat64(span) || span <= 0 {
 		return prev, next, 0, true
 	}
-	return prev, next, float64(t-prev.Ticks) / span, true
+	return prev, next, clampProgress01((float64(t) - float64(prev.Ticks)) / span), true
 }
 
-func applyTimelineEase(ease string, progress float64) float64 {
+func applyTimelineEaseKind(ease timelineEaseKind, progress float64) float64 {
 	if progress <= 0 {
 		return 0
 	}
 	if progress >= 1 {
 		return 1
 	}
-	switch strings.ToLower(strings.TrimSpace(ease)) {
-	case "in_out_sine":
+	switch ease {
+	case timelineEaseInOutSine:
 		return -(math.Cos(math.Pi*progress) - 1) / 2
-	case "constant":
+	case timelineEaseConstant:
 		return 0
 	default: // linear
 		return progress
 	}
 }
 
-// timelineFloatAt 按指定时间轴求值浮点属性（支持 linear/in_out_sine/constant 与 override/add/multiply）。
-func (s *Server) timelineFloatAt(timelineID, attr string, worldTime int64, fallback float64) (float64, bool) {
+func applyTimelineEase(ease string, progress float64) float64 {
+	return applyTimelineEaseKind(parseTimelineEaseKind(ease), progress)
+}
+
+func (s *Server) lookupTimelineTrack(timelineID, attr string) (timelineDefinition, timelineTrack, bool) {
 	s.ensureTimelinesLoaded()
 	s.timelinesMu.RLock()
-	def, ok := s.timelines[normalizeNamespacedID(timelineID)]
+	def, ok := s.timelines[timelineID]
+	if !ok {
+		def, ok = s.timelines[normalizeNamespacedID(timelineID)]
+	}
 	s.timelinesMu.RUnlock()
 	if !ok {
-		return fallback, false
+		return timelineDefinition{}, timelineTrack{}, false
 	}
-	track, ok := def.Tracks[normalizeNamespacedID(attr)]
+	track, ok := def.Tracks[attr]
+	if !ok {
+		track, ok = def.Tracks[normalizeNamespacedID(attr)]
+	}
+	if !ok {
+		return timelineDefinition{}, timelineTrack{}, false
+	}
+	return def, track, true
+}
+
+// timelineFloatAt 按指定时间轴求值浮点属性（支持 linear/in_out_sine/constant 与 override/add/multiply）。
+func (s *Server) timelineFloatAt(timelineID, attr string, worldTime int64, fallback float64) (float64, bool) {
+	def, track, ok := s.lookupTimelineTrack(timelineID, attr)
 	if !ok {
 		return fallback, false
 	}
@@ -374,40 +495,45 @@ func (s *Server) timelineFloatAt(timelineID, attr string, worldTime int64, fallb
 		return fallback, false
 	}
 	var v1, v2 float64
-	if err := json.Unmarshal(prev.Value, &v1); err != nil {
+	if prev.hasFloat {
+		v1 = prev.floatVal
+	} else if err := json.Unmarshal(prev.Value, &v1); err != nil {
 		return fallback, false
 	}
-	if err := json.Unmarshal(next.Value, &v2); err != nil {
+	if next.hasFloat {
+		v2 = next.floatVal
+	} else if err := json.Unmarshal(next.Value, &v2); err != nil {
 		v2 = v1
 	}
-	eased := applyTimelineEase(track.Ease, prog)
+	eased := applyTimelineEaseKind(track.easeKind, prog)
 	val := v1 + (v2-v1)*eased
-	switch strings.ToLower(strings.TrimSpace(track.Modifier)) {
-	case "add":
-		return fallback + val, true
-	case "multiply":
-		return fallback * val, true
+	var out float64
+	switch track.modifierKind {
+	case timelineModifierAdd:
+		out = fallback + val
+	case timelineModifierMultiply:
+		out = fallback * val
 	default:
-		return val, true
+		out = val
 	}
+	if !isFiniteFloat64(out) {
+		return fallback, false
+	}
+	return out, true
 }
 
 // timelineBoolAt 按指定时间轴求值布尔属性。
 func (s *Server) timelineBoolAt(timelineID, attr string, worldTime int64, fallback bool) (bool, bool) {
-	s.ensureTimelinesLoaded()
-	s.timelinesMu.RLock()
-	def, ok := s.timelines[normalizeNamespacedID(timelineID)]
-	s.timelinesMu.RUnlock()
-	if !ok {
-		return fallback, false
-	}
-	track, ok := def.Tracks[normalizeNamespacedID(attr)]
+	def, track, ok := s.lookupTimelineTrack(timelineID, attr)
 	if !ok {
 		return fallback, false
 	}
 	prev, _, _, ok := sampleTimelineTrack(def.PeriodTicks, track, worldTime)
 	if !ok {
 		return fallback, false
+	}
+	if prev.hasBool {
+		return prev.boolVal, true
 	}
 	var b bool
 	if err := json.Unmarshal(prev.Value, &b); err != nil {
@@ -418,20 +544,16 @@ func (s *Server) timelineBoolAt(timelineID, attr string, worldTime int64, fallba
 
 // timelineStringAt 按指定时间轴求值字符串属性（如月相、村民日程活动）。
 func (s *Server) timelineStringAt(timelineID, attr string, worldTime int64, fallback string) (string, bool) {
-	s.ensureTimelinesLoaded()
-	s.timelinesMu.RLock()
-	def, ok := s.timelines[normalizeNamespacedID(timelineID)]
-	s.timelinesMu.RUnlock()
-	if !ok {
-		return fallback, false
-	}
-	track, ok := def.Tracks[normalizeNamespacedID(attr)]
+	def, track, ok := s.lookupTimelineTrack(timelineID, attr)
 	if !ok {
 		return fallback, false
 	}
 	prev, _, _, ok := sampleTimelineTrack(def.PeriodTicks, track, worldTime)
 	if !ok {
 		return fallback, false
+	}
+	if prev.hasStr {
+		return prev.strVal, true
 	}
 	var str string
 	if err := json.Unmarshal(prev.Value, &str); err != nil {

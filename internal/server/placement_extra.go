@@ -8,6 +8,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"sync"
 
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
@@ -56,41 +57,55 @@ func facingAxisOf(facing int) int {
 	return 0
 }
 
-// stairsStateParts 反查台阶状态对应的 (half, facing, shape, waterlogged)。
-func stairsStateParts(name string, state uint16) (half, facing, shape int, wet bool, ok bool) {
-	for _, candidate := range []struct {
-		table map[string][2][4][5]uint16
-		wet   bool
-	}{
-		{registry.PlacementStairsShape, false},
-		{registry.PlacementStairsShapeWaterlogged, true},
-	} {
-		table, exists := candidate.table[name]
-		if !exists {
-			continue
-		}
+var stairsStateCache = sync.OnceValue(func() *[65536]uint8 {
+	cache := new([65536]uint8)
+	for name, table := range registry.PlacementStairsShape {
 		for h := 0; h < 2; h++ {
 			for f := 0; f < 4; f++ {
 				for s := 0; s < 5; s++ {
-					if table[h][f][s] == state {
-						return h, f, s, candidate.wet, true
+					cache[table[h][f][s]] = 0x80 | uint8(h<<5) | uint8(f<<3) | uint8(s)
+				}
+			}
+		}
+		if wetTable, ok := registry.PlacementStairsShapeWaterlogged[name]; ok {
+			for h := 0; h < 2; h++ {
+				for f := 0; f < 4; f++ {
+					for s := 0; s < 5; s++ {
+						cache[wetTable[h][f][s]] = 0xC0 | uint8(h<<5) | uint8(f<<3) | uint8(s)
 					}
 				}
 			}
 		}
 	}
-	return 0, 0, 0, false, false
+	return cache
+})
+
+// stairsStateParts 反查台阶状态对应的 (half, facing, shape, waterlogged)。
+func stairsStateParts(name string, state uint16) (half, facing, shape int, wet bool, ok bool) {
+	if state == world.AirBlock {
+		return 0, 0, 0, false, false
+	}
+	entry := stairsStateCache()[state]
+	if entry == 0 {
+		return 0, 0, 0, false, false
+	}
+	if _, exists := registry.PlacementStairsShape[name]; !exists {
+		return 0, 0, 0, false, false
+	}
+	return int((entry >> 5) & 1), int((entry >> 3) & 3), int(entry & 7), entry&0x40 != 0, true
 }
 
 // stairsPartsAt 返回该位置台阶的 (half, facing)，非台阶返回 ok=false。
 func (s *Server) stairsPartsAt(w *world.World, x, y, z int) (half, facing int, ok bool) {
 	state := w.BlockAtNoLoad(x, y, z)
-	name, hasName := s.blockNameOf(state)
-	if !hasName {
+	if state == world.AirBlock {
 		return 0, 0, false
 	}
-	half, facing, _, _, ok = stairsStateParts(name, state)
-	return half, facing, ok
+	entry := stairsStateCache()[state]
+	if entry == 0 {
+		return 0, 0, false
+	}
+	return int((entry >> 5) & 1), int((entry >> 3) & 3), true
 }
 
 // canTakeStairsShape 等价原版 StairsBlock.canTakeShape：
@@ -135,24 +150,33 @@ func (s *Server) stairsShapeFor(w *world.World, x, y, z, half, facing int) int {
 // refreshStairsShape 重算某格台阶的 shape 并广播结果（非台阶方块直接返回）。
 func (s *Server) refreshStairsShape(dim world.Dimension, w *world.World, x, y, z int) {
 	state := w.BlockAtNoLoad(x, y, z)
-	name, ok := s.blockNameOf(state)
-	if !ok {
+	if state == world.AirBlock {
 		return
 	}
-	table, ok := registry.PlacementStairsShape[name]
-	if !ok {
+	entry := stairsStateCache()[state]
+	if entry == 0 {
 		return
 	}
-	half, facing, shape, wet, ok := stairsStateParts(name, state)
-	if !ok {
-		return
-	}
+	half := int((entry >> 5) & 1)
+	facing := int((entry >> 3) & 3)
+	shape := int(entry & 7)
+	wet := entry&0x40 != 0
 	next := s.stairsShapeFor(w, x, y, z, half, facing)
 	if next == shape {
 		return
 	}
+	name, ok := s.blockNameOf(state)
+	if !ok {
+		return
+	}
+	var table [2][4][5]uint16
 	if wet {
-		table = registry.PlacementStairsShapeWaterlogged[name]
+		table, ok = registry.PlacementStairsShapeWaterlogged[name]
+	} else {
+		table, ok = registry.PlacementStairsShape[name]
+	}
+	if !ok {
+		return
 	}
 	newState := table[half][facing][next]
 	if w.SetBlock(x, y, z, newState) {
@@ -380,28 +404,64 @@ func supportedBelow(w *world.World, x, y, z int) bool {
 	return len(registry.BlockStateShape(below)) > 0
 }
 
+type scaffoldingCacheData struct {
+	dist    [65536]int8
+	wet     [65536]uint8
+	byProps [2][8][2]uint16 // [bottom][distance][waterlogged]
+	ok      bool
+}
+
+var scaffoldingCache = sync.OnceValue(func() *scaffoldingCacheData {
+	data := &scaffoldingCacheData{}
+	for i := range data.dist {
+		data.dist[i] = -1
+	}
+	states, exists := registry.BlockPropertyStates["minecraft:scaffolding"]
+	if !exists {
+		return data
+	}
+	for _, st := range states {
+		d, err := strconv.Atoi(st.Props["distance"])
+		if err != nil || d < 0 || d > 7 {
+			continue
+		}
+		bottom := 0
+		if st.Props["bottom"] == "true" {
+			bottom = 1
+		}
+		wet := 0
+		if st.Props["waterlogged"] == "true" {
+			wet = 1
+		}
+		data.dist[st.ID] = int8(d)
+		data.wet[st.ID] = uint8(wet)
+		data.byProps[bottom][d][wet] = st.ID
+	}
+	data.ok = true
+	return data
+})
+
 // scaffoldingDistance 返回脚手架到最近支撑的距离（0..7，7 表示无支撑）。
 // 对应 ScaffoldingBlock.getDistance：下方完整方块为 0；下方脚手架沿用其
 // distance；水平邻居脚手架取 distance+1 的最小值。
 func scaffoldingDistance(w *world.World, x, y, z int) int {
+	cache := scaffoldingCache()
 	distance := 7
 	below := w.BlockAtNoLoad(x, y-1, z)
-	if blockNameOfState(below) == "minecraft:scaffolding" {
-		if _, props, ok := registry.StateProps(below); ok {
-			if d, err := strconv.Atoi(props["distance"]); err == nil && d >= 0 && d <= 7 {
-				distance = d
-			}
+	if below != world.AirBlock {
+		if d := cache.dist[below]; d >= 0 {
+			distance = int(d)
+		} else if sturdyTopFace(below) {
+			return 0
 		}
-	} else if sturdyTopFace(below) {
-		return 0
 	}
 	for _, d := range [4][2]int{{1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
-		if neighbor := w.BlockAtNoLoad(x+d[0], y, z+d[1]); blockNameOfState(neighbor) == "minecraft:scaffolding" {
-			if _, props, ok := registry.StateProps(neighbor); ok {
-				if nd, err := strconv.Atoi(props["distance"]); err == nil && nd+1 < distance {
-					distance = nd + 1
-				}
-			}
+		neighbor := w.BlockAtNoLoad(x+d[0], y, z+d[1])
+		if neighbor == world.AirBlock {
+			continue
+		}
+		if nd := cache.dist[neighbor]; nd >= 0 && int(nd)+1 < distance {
+			distance = int(nd) + 1
 		}
 	}
 	return distance
@@ -417,39 +477,51 @@ func scaffoldingCanSurvive(w *world.World, x, y, z int) bool {
 // 对应 ScaffoldingBlock.getStateForPlacement：distance 由 getDistance 得到；
 // bottom = distance>0 且下方不是脚手架；目标格本身是水源时 waterlogged=true。
 func scaffoldingPlacementState(w *world.World, x, y, z int) (uint16, bool) {
+	cache := scaffoldingCache()
+	if !cache.ok {
+		return 0, false
+	}
 	distance := scaffoldingDistance(w, x, y, z)
 	below := w.BlockAtNoLoad(x, y-1, z)
-	bottom := distance > 0 && blockNameOfState(below) != "minecraft:scaffolding"
+	bottom := 0
+	if distance > 0 && (below == world.AirBlock || cache.dist[below] < 0) {
+		bottom = 1
+	}
 	targetState := w.BlockAtNoLoad(x, y, z)
-	targetInfo, targetFluid := fluidInfoOf(targetState)
-	waterlogged := targetFluid && targetInfo.name == waterBlockName && targetInfo.source
-	// 传播时目标位置已经是脚手架：保留其 waterlogged，不能被“当前方块
-	// 不是水”误清掉；放置时目标格为水才设置 waterlogged=true。
-	if current := w.BlockAtNoLoad(x, y, z); blockNameOfState(current) == "minecraft:scaffolding" {
-		if _, props, ok := registry.StateProps(current); ok {
-			waterlogged = props["waterlogged"] == "true"
+	wet := 0
+	if targetState != world.AirBlock {
+		if cache.dist[targetState] >= 0 {
+			// 传播时目标位置已经是脚手架：保留其 waterlogged。
+			wet = int(cache.wet[targetState])
+		} else if targetInfo, targetFluid := fluidInfoOf(targetState); targetFluid && targetInfo.name == waterBlockName && targetInfo.source {
+			wet = 1
 		}
 	}
-	return registry.BlockStateWithProps("minecraft:scaffolding", map[string]string{
-		"distance":    strconv.Itoa(distance),
-		"bottom":      strconv.FormatBool(bottom),
-		"waterlogged": strconv.FormatBool(waterlogged),
-	})
+	state := cache.byProps[bottom][distance][wet]
+	return state, state != 0
 }
 
 // propagateScaffoldingDistances 在放置脚手架后更新连通网络的 distance。
 // 原版通过 neighborChanged/updateShape 逐格传播；这里对最多 512 个连通
 // 脚手架做广度收集，再迭代 8 轮（distance 上限 7），只广播真正变化的格。
 func (s *Server) propagateScaffoldingDistances(dim world.Dimension, w *world.World, start [3]int) {
-	seen := map[[3]int]bool{start: true}
-	queue := [][3]int{start}
+	cache := scaffoldingCache()
+	seen := make(map[[3]int]bool, 32)
+	seen[start] = true
+	queue := make([][3]int, 1, 32)
+	queue[0] = start
 	network := make([][3]int, 0, 32)
+	dirs := [6][3]int{{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}}
 	for head := 0; head < len(queue) && len(network) < 512; head++ {
 		pos := queue[head]
 		network = append(network, pos)
-		for _, d := range [6][3]int{{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}} {
+		for _, d := range dirs {
 			next := [3]int{pos[0] + d[0], pos[1] + d[1], pos[2] + d[2]}
-			if seen[next] || blockNameOfState(w.BlockAtNoLoad(next[0], next[1], next[2])) != "minecraft:scaffolding" {
+			if seen[next] {
+				continue
+			}
+			st := w.BlockAtNoLoad(next[0], next[1], next[2])
+			if st == world.AirBlock || cache.dist[st] < 0 {
 				continue
 			}
 			seen[next] = true
@@ -460,7 +532,7 @@ func (s *Server) propagateScaffoldingDistances(dim world.Dimension, w *world.Wor
 		changed := false
 		for _, pos := range network {
 			current := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
-			if blockNameOfState(current) != "minecraft:scaffolding" {
+			if current == world.AirBlock || cache.dist[current] < 0 {
 				continue
 			}
 			next, ok := scaffoldingPlacementState(w, pos[0], pos[1], pos[2])
@@ -485,17 +557,21 @@ const maxScaffoldingCascade = 4096
 // 仍可支撑的连通网络重算 distance；失去支撑的脚手架移除并掉落自身，
 // 再以有界 BFS 队列检查它支撑的其他脚手架。visited 防止环状网络重复处理。
 func (s *Server) updateScaffoldingAfterRemoval(dim world.Dimension, w *world.World, x, y, z int) {
-	visited := make(map[[3]int]bool)
+	cache := scaffoldingCache()
+	visited := make(map[[3]int]bool, 16)
 	queue := [][3]int{{x, y, z}}
 	dirs := [6][3]int{{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}}
 	dropItems := s.rules.doTileDrops.Load()
 	processed := 0
-	for len(queue) > 0 && processed < maxScaffoldingCascade {
-		pos := queue[0]
-		queue = queue[1:]
+	for head := 0; head < len(queue) && processed < maxScaffoldingCascade; head++ {
+		pos := queue[head]
 		for _, d := range dirs {
 			next := [3]int{pos[0] + d[0], pos[1] + d[1], pos[2] + d[2]}
-			if visited[next] || blockNameOfState(w.BlockAtNoLoad(next[0], next[1], next[2])) != "minecraft:scaffolding" {
+			if visited[next] {
+				continue
+			}
+			state := w.BlockAtNoLoad(next[0], next[1], next[2])
+			if state == world.AirBlock || cache.dist[state] < 0 {
 				continue
 			}
 			visited[next] = true
@@ -503,7 +579,6 @@ func (s *Server) updateScaffoldingAfterRemoval(dim world.Dimension, w *world.Wor
 				s.propagateScaffoldingDistances(dim, w, next)
 				continue
 			}
-			state := w.BlockAtNoLoad(next[0], next[1], next[2])
 			if !w.SetBlock(next[0], next[1], next[2], world.AirBlock) {
 				continue
 			}

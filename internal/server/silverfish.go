@@ -7,10 +7,75 @@ package server
 import (
 	"math"
 	"strings"
+	"sync"
 
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
+
+var (
+	silverfishInfestedOnce sync.Once
+	silverfishInfestedMin  uint16
+	silverfishInfestedMax  uint16
+	silverfishInfestedHost map[uint16]uint16
+)
+
+func initSilverfishInfestedCache() {
+	silverfishInfestedOnce.Do(func() {
+		m := make(map[uint16]uint16, 16)
+		minState := ^uint16(0)
+		var maxState uint16
+		for name, def := range registry.BlockStateIDs {
+			if !isInfestedBlockName(name) {
+				continue
+			}
+			r, ok := registry.BlockStateRangeOf(def)
+			if !ok {
+				if host, ok := infestedHostState(def, name); ok {
+					m[def] = host
+					if def < minState {
+						minState = def
+					}
+					if def > maxState {
+						maxState = def
+					}
+				}
+				continue
+			}
+			for state := r.Start; state <= r.End; state++ {
+				if host, ok := infestedHostState(state, name); ok {
+					m[state] = host
+					if state < minState {
+						minState = state
+					}
+					if state > maxState {
+						maxState = state
+					}
+				}
+				if state == r.End {
+					break
+				}
+			}
+		}
+		if len(m) > 0 {
+			silverfishInfestedMin = minState
+			silverfishInfestedMax = maxState
+			silverfishInfestedHost = m
+		}
+	})
+}
+
+func silverfishInfestedHostOf(state uint16) (uint16, bool) {
+	if state == world.AirBlock {
+		return 0, false
+	}
+	initSilverfishInfestedCache()
+	if state < silverfishInfestedMin || state > silverfishInfestedMax {
+		return 0, false
+	}
+	host, ok := silverfishInfestedHost[state]
+	return host, ok
+}
 
 // isInfestedBlockName 报告方块是否为蠹虫藏身的 infested_* 方块。
 func isInfestedBlockName(name string) bool {
@@ -20,15 +85,25 @@ func isInfestedBlockName(name string) bool {
 // silverfishCanHide 在蠹虫附近搜索可藏身的 infested 方块。
 // 范围对照原版 Silverfish.SilverfishMergeWithStoneGoal：y ±5、x/z ±10。
 func (s *Server) silverfishCanHide(w *world.World, m *mob) bool {
+	initSilverfishInfestedCache()
+	if len(silverfishInfestedHost) == 0 {
+		return false
+	}
+	minS, maxS := silverfishInfestedMin, silverfishInfestedMax
 	x, y, z := int(math.Floor(m.X)), int(math.Floor(m.Y)), int(math.Floor(m.Z))
 	for dy := -5; dy <= 5; dy++ {
+		if _, ok := world.SectionIndex(y + dy); !ok {
+			continue
+		}
+		by := y + dy
 		for dx := -10; dx <= 10; dx++ {
+			bx := x + dx
 			for dz := -10; dz <= 10; dz++ {
-				if _, ok := world.SectionIndex(y + dy); !ok {
+				state := w.BlockAtNoLoad(bx, by, z+dz)
+				if state == world.AirBlock || state < minS || state > maxS {
 					continue
 				}
-				state := w.BlockAtNoLoad(x+dx, y+dy, z+dz)
-				if name, ok := s.blockNameOf(state); ok && isInfestedBlockName(name) {
+				if _, ok := silverfishInfestedHost[state]; ok {
 					return true
 				}
 			}
@@ -133,25 +208,31 @@ func (s *Server) tickSilverfishWake(w *world.World, m *mob, wakes *[]pendingSilv
 // 有界（期望 ≈2，上限为体积 11×21×21）。
 // 调用方必须持有 entityMu。
 func (s *Server) silverfishWakeScan(m *mob, w *world.World, wakes *[]pendingSilverfishWake) {
+	initSilverfishInfestedCache()
+	if len(silverfishInfestedHost) == 0 {
+		return
+	}
+	minS, maxS := silverfishInfestedMin, silverfishInfestedMax
 	x, y, z := int(math.Floor(m.X)), int(math.Floor(m.Y)), int(math.Floor(m.Z))
 	griefing := s.rules.mobGriefing.Load()
 	for _, dy := range silverfishWakeOrderY {
 		if _, ok := world.SectionIndex(y + dy); !ok {
 			continue
 		}
+		by := y + dy
 		for _, dx := range silverfishWakeOrderXZ {
+			bx := x + dx
 			for _, dz := range silverfishWakeOrderXZ {
-				state := w.BlockAtNoLoad(x+dx, y+dy, z+dz)
-				name, ok := s.blockNameOf(state)
-				if !ok || !isInfestedBlockName(name) {
+				state := w.BlockAtNoLoad(bx, by, z+dz)
+				if state == world.AirBlock || state < minS || state > maxS {
 					continue
 				}
-				host, ok := infestedHostState(state, name)
+				host, ok := silverfishInfestedHost[state]
 				if !ok {
 					continue
 				}
 				*wakes = append(*wakes, pendingSilverfishWake{
-					dim: m.Dim, x: x + dx, y: y + dy, z: z + dz,
+					dim: m.Dim, x: bx, y: by, z: z + dz,
 					current: state, host: host, griefing: griefing,
 				})
 				if s.nextInt(2) != 0 {

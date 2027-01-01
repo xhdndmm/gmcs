@@ -42,7 +42,9 @@ type VelocityPlayerInfo struct {
 
 // EncodeLoginPluginRequest 编码 Login Plugin Request（0x04）数据包。
 func EncodeLoginPluginRequest(messageID int32, channel string, data []byte) []byte {
-	packet := AppendVarInt(nil, LoginPacketIDCustomQuery)
+	size := 1 + varIntLen(messageID) + varIntLen(int32(len(channel))) + len(channel) + len(data)
+	packet := make([]byte, 0, size)
+	packet = append(packet, LoginPacketIDCustomQuery)
 	packet = AppendVarInt(packet, messageID)
 	packet = appendString(packet, channel)
 	return append(packet, data...)
@@ -85,27 +87,39 @@ func MarshalVelocityPlayerInfo(info VelocityPlayerInfo, secret string) []byte {
 	if version == 0 {
 		version = VelocityForwardingMinVersion
 	}
-	body := AppendVarInt(nil, version)
-	body = appendString(body, info.Address)
-	body = append(body, info.UUID[:]...)
-	body = appendString(body, info.Name)
-	body = AppendVarInt(body, int32(len(info.Properties)))
+	bodyLen := varIntLen(version) +
+		varIntLen(int32(len(info.Address))) + len(info.Address) +
+		len(info.UUID) +
+		varIntLen(int32(len(info.Name))) + len(info.Name) +
+		varIntLen(int32(len(info.Properties)))
 	for _, prop := range info.Properties {
-		body = appendString(body, prop.Name)
-		body = appendString(body, prop.Value)
+		bodyLen += varIntLen(int32(len(prop.Name))) + len(prop.Name)
+		bodyLen += varIntLen(int32(len(prop.Value))) + len(prop.Value)
+		bodyLen++
 		if prop.Signed {
-			body = append(body, 0x01)
-			body = appendString(body, prop.Signature)
+			bodyLen += varIntLen(int32(len(prop.Signature))) + len(prop.Signature)
+		}
+	}
+	out := make([]byte, sha256.Size, sha256.Size+bodyLen)
+	out = AppendVarInt(out, version)
+	out = appendString(out, info.Address)
+	out = append(out, info.UUID[:]...)
+	out = appendString(out, info.Name)
+	out = AppendVarInt(out, int32(len(info.Properties)))
+	for _, prop := range info.Properties {
+		out = appendString(out, prop.Name)
+		out = appendString(out, prop.Value)
+		if prop.Signed {
+			out = append(out, 0x01)
+			out = appendString(out, prop.Signature)
 		} else {
-			body = append(body, 0x00)
+			out = append(out, 0x00)
 		}
 	}
 	mac := hmac.New(sha256.New, []byte(secret))
-	_, _ = mac.Write(body)
-	sig := mac.Sum(nil)
-	out := make([]byte, 0, len(sig)+len(body))
-	out = append(out, sig...)
-	out = append(out, body...)
+	_, _ = mac.Write(out[sha256.Size:])
+	var sigBuf [sha256.Size]byte
+	copy(out[:sha256.Size], mac.Sum(sigBuf[:0]))
 	return out
 }
 
@@ -123,7 +137,8 @@ func ParseVelocityPlayerInfo(payload []byte, secret string) (VelocityPlayerInfo,
 	body := payload[sha256.Size:]
 	mac := hmac.New(sha256.New, []byte(secret))
 	_, _ = mac.Write(body)
-	if !hmac.Equal(gotSig, mac.Sum(nil)) {
+	var expected [sha256.Size]byte
+	if !hmac.Equal(gotSig, mac.Sum(expected[:0])) {
 		return info, fmt.Errorf("velocity forwarding HMAC-SHA256 verification failed")
 	}
 

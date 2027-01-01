@@ -6,10 +6,53 @@ package server
 
 import (
 	"strings"
+	"sync"
 
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
+
+type copperStateMeta struct {
+	name       string
+	family     string
+	next       string
+	ordinal    int
+	oxidizable bool
+	valid      bool
+}
+
+var copperStateTable = sync.OnceValue(func() map[uint16]copperStateMeta {
+	table := make(map[uint16]copperStateMeta, 512)
+	for name, def := range registry.BlockStateIDs {
+		ordinal, notWaxed := copperOxidationOrdinal(name)
+		if !notWaxed {
+			continue
+		}
+		if !strings.Contains(name, "copper") && !strings.Contains(name, "lightning_rod") {
+			continue
+		}
+		r, ok := registry.BlockStateRangeOf(def)
+		if !ok {
+			continue
+		}
+		next, oxidizable := copperNextOxidation(name)
+		meta := copperStateMeta{
+			name:       name,
+			family:     copperFamily(name),
+			next:       next,
+			ordinal:    ordinal,
+			oxidizable: oxidizable,
+			valid:      true,
+		}
+		for state := r.Start; ; state++ {
+			table[state] = meta
+			if state == r.End {
+				break
+			}
+		}
+	}
+	return table
+})
 
 // 铜的随机氧化：1.21.11 WeatheringCopper/ChangeOverTimeBlock。
 // 每随机刻以 3/4096 选中登记位置，再按 ChangeOverTimeBlock.changeOverTime
@@ -85,12 +128,11 @@ func copperNextOxidation(name string) (string, bool) {
 }
 
 func isOxidizableCopperState(state uint16) bool {
-	name, _, ok := registry.StateProps(state)
-	if !ok {
+	if state == world.AirBlock {
 		return false
 	}
-	_, ok = copperNextOxidation(name)
-	return ok
+	meta, ok := copperStateTable()[state]
+	return ok && meta.oxidizable
 }
 
 func (s *Server) registerCopperAt(dim world.Dimension, x, y, z int) {
@@ -121,18 +163,18 @@ func (s *Server) tickCopperAt(key containerKey) {
 		return
 	}
 	state, loaded := w.BlockAtLoaded(key.x, key.y, key.z)
-	if !loaded {
+	if !loaded || state == world.AirBlock {
 		s.unregisterCopperAt(key.dim, key.x, key.y, key.z)
 		return
 	}
-	if !isOxidizableCopperState(state) {
+	meta, ok := copperStateTable()[state]
+	if !ok || !meta.oxidizable {
 		s.unregisterCopperAt(key.dim, key.x, key.y, key.z)
 		return
 	}
 	// 3/4096 的随机刻选中判定已由 tickCrops 的统一筛选完成（与作物相同；
 	// 常量保持一致，避免重复消费随机数改变氧化速率）。
-	name, _, _ := registry.StateProps(state)
-	next, ok := s.copperOxidationTarget(w, key, name)
+	next, ok := s.copperOxidationTarget(w, key, meta.name)
 	if !ok {
 		return
 	}
@@ -173,6 +215,7 @@ func (s *Server) copperOxidationTarget(w *world.World, key containerKey, name st
 	}
 	current, _ := copperOxidationOrdinal(name)
 	family := copperFamily(name)
+	table := copperStateTable()
 	older, same, newer := 0, 0, 0
 	for dx := -4; dx <= 4; dx++ {
 		for dy := -4; dy <= 4; dy++ {
@@ -181,17 +224,16 @@ func (s *Server) copperOxidationTarget(w *world.World, key containerKey, name st
 					continue
 				}
 				other := w.BlockAtNoLoad(key.x+dx, key.y+dy, key.z+dz)
-				otherName, _, ok := registry.StateProps(other)
-				if !ok || copperFamily(otherName) != family {
+				if other == world.AirBlock {
 					continue
 				}
-				ordinal, ok := copperOxidationOrdinal(otherName)
-				if !ok {
+				meta, ok := table[other]
+				if !ok || meta.family != family {
 					continue
 				}
-				if ordinal < current {
+				if meta.ordinal < current {
 					older++
-				} else if ordinal == current {
+				} else if meta.ordinal == current {
 					same++
 				} else {
 					newer++

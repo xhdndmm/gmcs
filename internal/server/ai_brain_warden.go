@@ -68,7 +68,10 @@ func init() {
 }
 
 func wardenBrainTarget(ctx *aiContext) (*session, float64) {
-	if ctx == nil || ctx.senses.nearest != nil && ctx.senses.nearestDistance <= ctx.stats.followRange {
+	if ctx == nil {
+		return nil, 0
+	}
+	if ctx.senses.nearest != nil && ctx.senses.nearestDistance <= ctx.stats.followRange {
 		return ctx.senses.nearest, ctx.senses.nearestDistance
 	}
 	if ctx.senses.attackerPlayer != nil && ctx.senses.attackerDistance <= ctx.stats.followRange {
@@ -91,10 +94,13 @@ func wardenFightCanUse(ctx *aiContext) bool {
 // wardenIdleTick 处理出土（134 tick）、嗅探（84 tick）、振动调查与
 // 普通游荡。出土/嗅探/调查期间停止移动，对应原版 EMERGE/SNIFF/INVESTIGATE。
 func wardenIdleTick(ctx *aiContext) {
-	m := ctx.m
+	if ctx == nil || ctx.m == nil {
+		return
+	}
+	m, s := ctx.m, ctx.s
 	if m.WardenDigTicks > 0 {
 		m.WardenDigTicks--
-		ctx.s.setWardenPose(ctx, wardenPoseDigging)
+		s.setWardenPose(ctx, wardenPoseDigging)
 		if m.WardenDigTicks == 0 {
 			m.Dead = true
 		}
@@ -104,26 +110,27 @@ func wardenIdleTick(ctx *aiContext) {
 	if m.WardenEmergeTicks > 0 {
 		m.WardenIdleTicks = 0
 		m.WardenEmergeTicks--
-		ctx.s.setWardenPose(ctx, wardenPoseEmerging)
+		s.setWardenPose(ctx, wardenPoseEmerging)
 		finishBrainAction(ctx, false, false)
 		return
 	}
 	if m.WardenSniffTicks > 0 {
 		m.WardenSniffTicks--
-		ctx.s.setWardenPose(ctx, wardenPoseSniffing)
+		s.setWardenPose(ctx, wardenPoseSniffing)
 		if m.WardenSniffTicks == 0 {
 			// 原版 Sniffing 结束时检测 6x20x6 范围内最近的可攻击目标：增加 35 愤怒并记录扰动点。
 			var best *mobTargetPlayer
 			bestDistSq := wardenSniffRangeXZ * wardenSniffRangeXZ
+			mDim, mx, my, mz := m.Dim, m.X, m.Y, m.Z
 			for i := range ctx.targets {
 				t := &ctx.targets[i]
-				if !t.attackable || t.dim != m.Dim || t.player == nil {
+				if !t.attackable || t.dim != mDim || t.player == nil {
 					continue
 				}
-				if math.Abs(t.y-m.Y) > wardenSniffRangeY {
+				if math.Abs(t.y-my) > wardenSniffRangeY {
 					continue
 				}
-				dx, dz := t.x-m.X, t.z-m.Z
+				dx, dz := t.x-mx, t.z-mz
 				if dSq := dx*dx + dz*dz; dSq <= bestDistSq {
 					bestDistSq = dSq
 					best = t
@@ -141,7 +148,7 @@ func wardenIdleTick(ctx *aiContext) {
 	}
 	if m.WardenDisturbanceTicks > 0 {
 		m.WardenIdleTicks = 0
-		ctx.s.setWardenPose(ctx, wardenPoseStanding)
+		s.setWardenPose(ctx, wardenPoseStanding)
 		m.WardenDisturbanceTicks--
 		dx, dz := m.WardenDisturbanceX-m.X, m.WardenDisturbanceZ-m.Z
 		if dx*dx+dz*dz <= 4 {
@@ -150,7 +157,7 @@ func wardenIdleTick(ctx *aiContext) {
 			return
 		}
 		attempted := true
-		moved := ctx.s.navigateMob(ctx.w, m, m.WardenDisturbanceX, m.WardenDisturbanceY, m.WardenDisturbanceZ, ctx.stats.walkSpeed*0.7)
+		moved := s.navigateMob(ctx.w, m, m.WardenDisturbanceX, m.WardenDisturbanceY, m.WardenDisturbanceZ, ctx.stats.walkSpeed*0.7)
 		finishBrainAction(ctx, attempted, moved)
 		return
 	}
@@ -158,7 +165,7 @@ func wardenIdleTick(ctx *aiContext) {
 		m.WardenIdleTicks++
 		if m.WardenIdleTicks >= wardenDigCooldownTicks {
 			m.WardenDigTicks = wardenDigDurationTicks
-			ctx.s.setWardenPose(ctx, wardenPoseDigging)
+			s.setWardenPose(ctx, wardenPoseDigging)
 			finishBrainAction(ctx, false, false)
 			return
 		}
@@ -171,24 +178,27 @@ func wardenIdleTick(ctx *aiContext) {
 	if m.WardenSniffCooldown <= 0 {
 		m.WardenSniffTicks = 84 // ceil(83.2)
 		m.WardenSniffCooldown = 120
-		ctx.s.setWardenPose(ctx, wardenPoseSniffing)
+		s.setWardenPose(ctx, wardenPoseSniffing)
 		finishBrainAction(ctx, false, false)
 		return
 	}
-	ctx.s.setWardenPose(ctx, wardenPoseStanding)
-	if m.WardenAnger > 0 && ctx.s.worldAge.Load()%wardenAngerDecayInterval == 0 {
+	s.setWardenPose(ctx, wardenPoseStanding)
+	if m.WardenAnger > 0 && s.worldAge.Load()%wardenAngerDecayInterval == 0 {
 		m.WardenAnger = wardenDecayAnger(m.WardenAnger)
 	}
 	brainWanderTick(ctx)
 }
 
 func wardenFightTick(ctx *aiContext) {
-	m := ctx.m
+	if ctx == nil || ctx.m == nil {
+		return
+	}
+	m, s := ctx.m, ctx.s
 	m.WardenIdleTicks = 0
 	m.WardenDigTicks = 0
 	if m.WardenEmergeTicks > 0 {
 		m.WardenEmergeTicks--
-		ctx.s.setWardenPose(ctx, wardenPoseEmerging)
+		s.setWardenPose(ctx, wardenPoseEmerging)
 	}
 	nearest, nearestDistance := wardenBrainTarget(ctx)
 	if nearest == nil {

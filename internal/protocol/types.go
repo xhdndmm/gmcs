@@ -13,22 +13,16 @@ import (
 // 本文件提供网络协议中固定长度标量的大端编解码辅助函数。
 
 func AppendInt32(dst []byte, value int32) []byte {
-	var buf [4]byte
-	binary.BigEndian.PutUint32(buf[:], uint32(value))
-	return append(dst, buf[:]...)
+	return binary.BigEndian.AppendUint32(dst, uint32(value))
 }
 
 func AppendInt64(dst []byte, value int64) []byte {
-	var buf [8]byte
-	binary.BigEndian.PutUint64(buf[:], uint64(value))
-	return append(dst, buf[:]...)
+	return binary.BigEndian.AppendUint64(dst, uint64(value))
 }
 
 // AppendInt16 追加一个大端 int16。
 func AppendInt16(dst []byte, value int16) []byte {
-	var buf [2]byte
-	binary.BigEndian.PutUint16(buf[:], uint16(value))
-	return append(dst, buf[:]...)
+	return binary.BigEndian.AppendUint16(dst, uint16(value))
 }
 
 func AppendBool(dst []byte, value bool) []byte {

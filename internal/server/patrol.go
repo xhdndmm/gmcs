@@ -6,11 +6,20 @@ package server
 
 import (
 	"math"
+	"sync"
 
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
+
+var mushroomFieldsBiomeID = sync.OnceValue(func() int32 {
+	id, ok := registry.StaticEntryID("minecraft:worldgen/biome", "minecraft:mushroom_fields")
+	if !ok {
+		return -1
+	}
+	return id
+})
 
 // 巡逻队（原版 PillagerPatrolSpawner 的最小实现）。
 //
@@ -98,6 +107,12 @@ func (s *Server) tickPatrols(players []*session) {
 	}
 	dim := player.dimensionID()
 	px, _, pz, _, _ := player.playerPosition()
+	if !finiteFloat(px) || !finiteFloat(pz) {
+		return
+	}
+	if s.countMobsForSpawn(dim).total >= s.config.MaxMobs {
+		return
+	}
 	x, y, z, ok := s.patrolSpawnPosition(dim, px, pz)
 	if !ok || s.patrolAreaBlocked(dim, x, z) {
 		return
@@ -150,18 +165,20 @@ func (s *Server) tickPatrols(players []*session) {
 	s.patrolMu.Unlock()
 }
 
-// patrolTargetPlayer 从在线玩家中均匀随机选择一名巡逻目标。
+// patrolTargetPlayer 从在线玩家中均匀随机选择一名巡逻目标（蓄水池抽样，零分配）。
 func (s *Server) patrolTargetPlayer(players []*session) *session {
-	eligible := make([]*session, 0, len(players))
+	var chosen *session
+	var seen uint64
 	for _, player := range players {
-		if player != nil && player.isJoined() && !player.isDead() {
-			eligible = append(eligible, player)
+		if player == nil || !player.isJoined() || player.isDead() {
+			continue
+		}
+		seen++
+		if seen == 1 || s.nextRandom()%seen == 0 {
+			chosen = player
 		}
 	}
-	if len(eligible) == 0 {
-		return nil
-	}
-	return eligible[s.nextRandom()%uint64(len(eligible))]
+	return chosen
 }
 
 // patrolSpawnPosition 在玩家周围取一个可站立的位置：脚下有地面，脚部与
@@ -171,6 +188,8 @@ func (s *Server) patrolSpawnPosition(dim world.Dimension, px, pz float64) (float
 	if gameWorld == nil {
 		return 0, 0, 0, false
 	}
+	mushroomID := mushroomFieldsBiomeID()
+	var col [2]uint16
 	for attempt := 0; attempt < patrolGroundAttempts; attempt++ {
 		angle := 2 * math.Pi * float64(s.nextRandom()%1000000) / 1000000
 		distance := patrolMinDistance +
@@ -187,18 +206,15 @@ func (s *Server) patrolSpawnPosition(dim world.Dimension, px, pz float64) (float
 			continue
 		}
 		// 原版蘑菇岛（mushroom_fields）禁止敌对自然生成，巡逻队也不能进入。
-		if dim == world.DimensionOverworld {
-			if biomeID, biomeOK := gameWorld.BiomeAt(blockX, blockZ); biomeOK {
-				if biome, nameOK := registry.StaticEntryName("minecraft:worldgen/biome", int32(biomeID)); nameOK &&
-					biome == "minecraft:mushroom_fields" {
-					continue
-				}
+		if dim == world.DimensionOverworld && mushroomID >= 0 {
+			if biomeID, biomeOK := gameWorld.BiomeAt(blockX, blockZ); biomeOK && int32(biomeID) == mushroomID {
+				continue
 			}
 		}
 		feetY := int(math.Floor(ground))
 		// GroundY 已保证下方存在非空气地面，这里再要求脚部与头部净空。
-		if gameWorld.BlockAtNoLoad(blockX, feetY, blockZ) != world.AirBlock ||
-			gameWorld.BlockAtNoLoad(blockX, feetY+1, blockZ) != world.AirBlock {
+		if gameWorld.LoadedColumn(blockX, feetY, feetY+1, blockZ, col[:]) != 2 ||
+			col[0] != world.AirBlock || col[1] != world.AirBlock {
 			continue
 		}
 		return x, ground, z, true
@@ -209,11 +225,12 @@ func (s *Server) patrolSpawnPosition(dim world.Dimension, px, pz float64) (float
 // patrolAreaBlocked 报告生成点附近（patrolDuplicateRadius 内）是否已有
 // 进行中的袭击或活动巡逻队。
 func (s *Server) patrolAreaBlocked(dim world.Dimension, x, z float64) bool {
+	const limitSq = patrolDuplicateRadius * patrolDuplicateRadius
 	s.raidMu.Lock()
 	blocked := false
 	for _, raid := range s.raids {
 		dx, dz := raid.CenterX-x, raid.CenterZ-z
-		if raid.Dim == dim && dx*dx+dz*dz <= patrolDuplicateRadius*patrolDuplicateRadius {
+		if raid.Dim == dim && dx*dx+dz*dz <= limitSq {
 			blocked = true
 			break
 		}
@@ -223,12 +240,16 @@ func (s *Server) patrolAreaBlocked(dim world.Dimension, x, z float64) bool {
 		return true
 	}
 	s.patrolMu.Lock()
-	defer s.patrolMu.Unlock()
 	for _, patrol := range s.patrols {
 		dx, dz := patrol.X-x, patrol.Z-z
-		if patrol.Dim == dim && dx*dx+dz*dz <= patrolDuplicateRadius*patrolDuplicateRadius {
-			return true
+		if patrol.Dim == dim && dx*dx+dz*dz <= limitSq {
+			blocked = true
+			break
 		}
+	}
+	s.patrolMu.Unlock()
+	if blocked {
+		return true
 	}
 	return s.isNearVillagePOI(dim, x, z, patrolVillageAvoidRadius)
 }
@@ -267,6 +288,10 @@ func (s *Server) prunePatrols() {
 	// 持有 entityMu 再获取 patrolMu 的路径。
 	s.entityMu.Lock()
 	for id, patrol := range s.patrols {
+		if patrol == nil {
+			delete(s.patrols, id)
+			continue
+		}
 		alive := false
 		for mobID := range patrol.MobIDs {
 			if m := s.mobs[mobID]; m != nil && !m.Dead {

@@ -33,15 +33,14 @@ func resolveSpiderTarget(ctx *aiContext) (*session, float64) {
 		return nil, 0
 	}
 	m, stats := ctx.m, ctx.stats
-	nearest, nearestDistance := selectAITargetPlayer(ctx, func(source aiTargetSource) bool {
-		return stats.passive || (mobNeutralUntilProvoked(m.Kind) && !m.Angry)
-	})
+	if stats.passive || (mobNeutralUntilProvoked(m.Kind) && !m.Angry) {
+		return nil, 0
+	}
 	// 普通蜘蛛白天（非夜晚）且未被激怒时保持中立；洞穴蜘蛛不适用。
 	if m.Kind == mobSpider && !m.Angry && ctx.s != nil && !ctx.s.isNight() {
-		nearest = nil
-		nearestDistance = 0
+		return nil, 0
 	}
-	return nearest, nearestDistance
+	return selectAITargetPlayer(ctx, nil)
 }
 
 func (g *goalSpiderTarget) apply(ctx *aiContext) {

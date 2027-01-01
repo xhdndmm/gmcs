@@ -7,7 +7,7 @@ package protocol
 import (
 	"encoding/binary"
 	"math"
-	"sort"
+	"slices"
 
 	"gmcs/internal/registry"
 )
@@ -57,34 +57,45 @@ func directionData3d(facing string) byte {
 // （Name/Properties）、facing（byte）、progress、extending、source。
 // progress=0 表示动画起点；客户端根据服务端后续方块更新完成落地。
 func EncodeMovingPistonBlockEntity(x, y, z int, facing, blockName string, props map[string]string, progress float32, extending, source bool) []byte {
-	nbt := []byte{0x0A} // 网络 NBT 根 Compound（无名）
-
-	nbt = appendNamedCompound(nbt, "blockState")
-	nbt = appendNamedString(nbt, "Name", blockName)
+	blockEntityType := movingPistonBlockEntityType()
+	size := 1 + 8 + varIntLen(blockEntityType) + 73 + len(blockName)
+	var stackKeys [8]string
+	var keys []string
 	if len(props) > 0 {
-		keys := make([]string, 0, len(props))
-		for key := range props {
+		if len(props) <= len(stackKeys) {
+			keys = stackKeys[:0]
+		} else {
+			keys = make([]string, 0, len(props))
+		}
+		size += 14 // Properties compound header (13) + end (1)
+		for key, val := range props {
 			keys = append(keys, key)
+			size += 5 + len(key) + len(val)
 		}
-		sort.Strings(keys)
-		nbt = appendNamedCompound(nbt, "Properties")
-		for _, key := range keys {
-			nbt = appendNamedString(nbt, key, props[key])
-		}
-		nbt = append(nbt, 0x00) // Properties End
+		slices.Sort(keys)
 	}
-	nbt = append(nbt, 0x00) // blockState End
-	nbt = appendNamedByte(nbt, "facing", directionData3d(facing))
-	nbt = appendNamedFloat(nbt, "progress", progress)
-	nbt = appendNamedByte(nbt, "extending", boolByte(extending))
-	nbt = appendNamedByte(nbt, "source", boolByte(source))
-	nbt = append(nbt, 0x00) // 根 End
 
-	packet := AppendVarInt(nil, int32(PlayPacketIDBlockEntityData))
+	packet := make([]byte, 0, size)
+	packet = append(packet, PlayPacketIDBlockEntityData)
 	packet = AppendInt64(packet, PackPosition(x, y, z))
-	packet = AppendVarInt(packet, movingPistonBlockEntityType())
-	packet = append(packet, nbt...)
-	return packet
+	packet = AppendVarInt(packet, blockEntityType)
+
+	packet = append(packet, 0x0A) // 网络 NBT 根 Compound（无名）
+	packet = appendNamedCompound(packet, "blockState")
+	packet = appendNamedString(packet, "Name", blockName)
+	if len(keys) > 0 {
+		packet = appendNamedCompound(packet, "Properties")
+		for _, key := range keys {
+			packet = appendNamedString(packet, key, props[key])
+		}
+		packet = append(packet, 0x00) // Properties End
+	}
+	packet = append(packet, 0x00) // blockState End
+	packet = appendNamedByte(packet, "facing", directionData3d(facing))
+	packet = appendNamedFloat(packet, "progress", progress)
+	packet = appendNamedByte(packet, "extending", boolByte(extending))
+	packet = appendNamedByte(packet, "source", boolByte(source))
+	return append(packet, 0x00) // 根 End
 }
 
 func boolByte(value bool) byte {

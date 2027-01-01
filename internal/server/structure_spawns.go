@@ -5,6 +5,8 @@
 package server
 
 import (
+	"sync"
+
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
@@ -150,26 +152,33 @@ func structureSpawnSiteInChunkFallback(w *world.World, dim world.Dimension, chun
 	return structureSpawnSite{}, false
 }
 
+type structureSpawnQuery struct {
+	name string
+	site structureSpawnSite
+}
+
+var (
+	overworldStructureSpawnQueries = []structureSpawnQuery{
+		{"minecraft:ancient_city", ancientCitySpawnSite},
+		{"minecraft:trial_chambers", trialChambersSpawnSite},
+		{"minecraft:swamp_hut", swampHutSpawnSite},
+		{"minecraft:pillager_outpost", pillagerOutpostSpawnSite},
+		{"minecraft:monument", oceanMonumentSpawnSite},
+	}
+	netherStructureSpawnQueries = []structureSpawnQuery{
+		{"minecraft:fortress", netherFortressSpawnSite},
+	}
+)
+
 // structureSpawnSiteInChunkExact 按区块级结构片段包围盒查询官方结构。
 func structureSpawnSiteInChunkExact(w *world.World, dim world.Dimension, chunkX, chunkZ int) (structureSpawnSite, bool) {
-	type query struct {
-		name string
-		site structureSpawnSite
-	}
-	var queries []query
+	var queries []structureSpawnQuery
 	switch dim {
 	case world.DimensionOverworld:
-		queries = []query{
-			{"minecraft:ancient_city", ancientCitySpawnSite},
-			{"minecraft:trial_chambers", trialChambersSpawnSite},
-			{"minecraft:swamp_hut", swampHutSpawnSite},
-			{"minecraft:pillager_outpost", pillagerOutpostSpawnSite},
-			{"minecraft:monument", oceanMonumentSpawnSite},
-		}
+		queries = overworldStructureSpawnQueries
 	case world.DimensionNether:
-		queries = []query{{"minecraft:fortress", netherFortressSpawnSite}}
-	}
-	if len(queries) == 0 {
+		queries = netherStructureSpawnQueries
+	default:
 		return structureSpawnSite{}, false
 	}
 	for _, q := range queries {
@@ -180,24 +189,63 @@ func structureSpawnSiteInChunkExact(w *world.World, dim world.Dimension, chunkX,
 	return structureSpawnSite{}, false
 }
 
+type blockStateRange struct {
+	start, end uint16
+	ok         bool
+}
+
+var (
+	structureSpawnRangesOnce  sync.Once
+	netherFortressBlockRanges [3]blockStateRange
+	oceanMonumentBlockRanges  [3]blockStateRange
+)
+
+func initStructureSpawnRanges() {
+	structureSpawnRangesOnce.Do(func() {
+		lookup := func(name string) blockStateRange {
+			id, ok := registry.BlockStateIDs[name]
+			if !ok {
+				return blockStateRange{}
+			}
+			r, ok := registry.BlockStateRangeOf(id)
+			if !ok {
+				return blockStateRange{}
+			}
+			return blockStateRange{start: r.Start, end: r.End, ok: true}
+		}
+		netherFortressBlockRanges = [3]blockStateRange{
+			lookup(netherFortressBrickName),
+			lookup(netherFortressFenceName),
+			lookup(netherFortressStairName),
+		}
+		oceanMonumentBlockRanges = [3]blockStateRange{
+			lookup(oceanMonumentDarkPrismarineName),
+			lookup(oceanMonumentPrismarineBrickName),
+			lookup(oceanMonumentSeaLanternName),
+		}
+	})
+}
+
+func stateInAnyRange(state uint16, ranges [3]blockStateRange) bool {
+	for i := range ranges {
+		r := ranges[i]
+		if r.ok && state >= r.start && state <= r.end {
+			return true
+		}
+	}
+	return false
+}
+
 // isNetherFortressSpawnBlock 报告方块状态是否为下界要塞特征方块。
 func isNetherFortressSpawnBlock(state uint16) bool {
-	name, ok := registry.BlockNameByState(state)
-	if !ok {
-		return false
-	}
-	return name == netherFortressBrickName || name == netherFortressFenceName ||
-		name == netherFortressStairName
+	initStructureSpawnRanges()
+	return stateInAnyRange(state, netherFortressBlockRanges)
 }
 
 // isOceanMonumentSpawnBlock 报告方块状态是否为海底神殿特征方块。
 func isOceanMonumentSpawnBlock(state uint16) bool {
-	name, ok := registry.BlockNameByState(state)
-	if !ok {
-		return false
-	}
-	return name == oceanMonumentDarkPrismarineName || name == oceanMonumentPrismarineBrickName ||
-		name == oceanMonumentSeaLanternName
+	initStructureSpawnRanges()
+	return stateInAnyRange(state, oceanMonumentBlockRanges)
 }
 
 // structureSpawnSiteAt 返回区块 (chunkX, chunkZ) 的结构刷怪点（带缓存）。
@@ -225,7 +273,7 @@ func (s *Server) structureSpawnSiteAt(dim world.Dimension, chunkX, chunkZ int) (
 		s.structureSpawnCache = make(map[structureSpawnKey]structureSpawnCacheEntry)
 	}
 	if len(s.structureSpawnCache) >= structureSpawnSiteCacheLimit {
-		s.structureSpawnCache = make(map[structureSpawnKey]structureSpawnCacheEntry)
+		clear(s.structureSpawnCache)
 	}
 	s.structureSpawnCache[key] = structureSpawnCacheEntry{site: site, found: found}
 	s.structureSpawnMu.Unlock()

@@ -249,7 +249,9 @@ func (s *Server) tryBucketAxolotl(player *session, details protocol.InteractDeta
 		s.broadcastToNearby(dim, protocol.EncodeEntitySoundEffect(soundID, protocol.SoundCategoryNeutral,
 			id, 1, 1, 0), x, z, s.playerSnapshot())
 	}
-	s.broadcastToNearby(dim, protocol.EncodeRemoveEntities([]int32{id}), x, z, s.playerSnapshot())
+	var removeIDs [1]int32
+	removeIDs[0] = id
+	s.broadcastToNearby(dim, protocol.EncodeRemoveEntities(removeIDs[:]), x, z, s.playerSnapshot())
 	if player.gameModeID() == 1 { // 创造模式保留水桶
 		return true
 	}
@@ -352,9 +354,17 @@ func axolotlBucketStack(m *mob) (item.Stack, bool) {
 // axolotlBucketEntityData 构造 bucket_entity_data 组件负载：无名根 Compound
 // （1.20.2 起的网络 NBT），只含原版 Axolotl.saveToBucketTag 写入的 Age。
 func axolotlBucketEntityData(age int32) []byte {
-	data := []byte{nbtTagCompound, nbtTagInt, 0, 3, 'A', 'g', 'e'}
-	data = binary.BigEndian.AppendUint32(data, uint32(age))
-	return append(data, nbtTagEnd)
+	data := make([]byte, 12)
+	data[0] = nbtTagCompound
+	data[1] = nbtTagInt
+	data[2] = 0
+	data[3] = 3
+	data[4] = 'A'
+	data[5] = 'g'
+	data[6] = 'e'
+	binary.BigEndian.PutUint32(data[7:11], uint32(age))
+	data[11] = nbtTagEnd
+	return data
 }
 
 // axolotlBucketAge 从 bucket_entity_data 组件读取 Age；组件缺失或负载不是
@@ -362,7 +372,7 @@ func axolotlBucketEntityData(age int32) []byte {
 func axolotlBucketAge(stack item.Stack) int32 {
 	payload, ok := stack.Component(bucketEntityDataComponentID)
 	if !ok || len(payload) != 12 || payload[0] != nbtTagCompound || payload[1] != nbtTagInt ||
-		payload[2] != 0 || payload[3] != 3 || string(payload[4:7]) != "Age" || payload[11] != nbtTagEnd {
+		payload[2] != 0 || payload[3] != 3 || payload[4] != 'A' || payload[5] != 'g' || payload[6] != 'e' || payload[11] != nbtTagEnd {
 		return 0
 	}
 	return int32(binary.BigEndian.Uint32(payload[7:11]))
@@ -631,10 +641,6 @@ func (s *Server) tryUseCauldronBucket(player *session, w *world.World, use proto
 
 // powderSnowCauldronLevel 返回细雪锅的层数（1–3）；非细雪锅返回 false。
 func powderSnowCauldronLevel(state uint16) (int, bool) {
-	name, ok := registry.BlockNameByState(state)
-	if !ok || name != "minecraft:powder_snow_cauldron" {
-		return 0, false
-	}
 	r, ok := registry.BlockStateRangeOf(state)
 	if !ok || r.Name != "minecraft:powder_snow_cauldron" {
 		return 0, false

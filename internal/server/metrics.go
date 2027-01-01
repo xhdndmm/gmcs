@@ -5,7 +5,7 @@
 package server
 
 import (
-	"sort"
+	"slices"
 	"sync/atomic"
 )
 
@@ -172,6 +172,9 @@ func (s *Server) MetricsSnapshot() MetricsSnapshot {
 	}
 	s.worldMu.RLock()
 	for _, gameWorld := range s.worlds {
+		if gameWorld == nil {
+			continue
+		}
 		snapshot.PendingChunks += gameWorld.PendingCount()
 		snapshot.LoadedChunks += gameWorld.ChunkCount()
 		stats := gameWorld.Stats()
@@ -239,16 +242,18 @@ func (s *Server) MetricsSnapshot() MetricsSnapshot {
 
 // ringPercentiles 返回环形原子样本最近窗口的 P50/P95/P99（纳秒）。
 func ringPercentiles(samples *[tickDurationSamples]atomic.Int64, total uint64) (p50, p95, p99 int64) {
-	if total == 0 {
+	if samples == nil || total == 0 {
 		return 0, 0, 0
 	}
-	count := int(total)
-	if count > tickDurationSamples {
-		count = tickDurationSamples
+	count := tickDurationSamples
+	if total < tickDurationSamples {
+		count = int(total)
 	}
-	values := make([]int64, 0, count)
+	var buf [tickDurationSamples]int64
+	values := buf[:0]
+	const mask = tickDurationSamples - 1
 	for i := 0; i < count; i++ {
-		index := int((total - 1 - uint64(i)) % tickDurationSamples)
+		index := int((total - 1 - uint64(i)) & mask)
 		if value := samples[index].Load(); value > 0 {
 			values = append(values, value)
 		}
@@ -256,12 +261,9 @@ func ringPercentiles(samples *[tickDurationSamples]atomic.Int64, total uint64) (
 	if len(values) == 0 {
 		return 0, 0, 0
 	}
-	sort.Slice(values, func(i, j int) bool { return values[i] < values[j] })
-	at := func(percent int) int64 {
-		index := (len(values) - 1) * percent / 100
-		return values[index]
-	}
-	return at(50), at(95), at(99)
+	slices.Sort(values)
+	last := len(values) - 1
+	return values[last*50/100], values[last*95/100], values[last*99/100]
 }
 
 // tickPercentiles 返回最近 tick 样本的 P50/P95/P99（纳秒）。样本不足时
@@ -291,11 +293,14 @@ func (m *serverMetrics) observeCompression(nanos, inputBytes, outputBytes int64)
 		m.compressOutputBytes.Add(outputBytes)
 	}
 	index := m.compressSampleCount.Add(1) - 1
-	m.compressSamples[index%tickDurationSamples].Store(nanos)
+	m.compressSamples[index&(tickDurationSamples-1)].Store(nanos)
 }
 
 // observeChunkFill 记录一次“进入世界铺满中心窗口”的耗时样本（纳秒）。
 func (m *serverMetrics) observeChunkFill(nanos int64) {
+	if nanos < 0 {
+		nanos = 0
+	}
 	m.chunkFillSamples.Add(1)
 	m.chunkFillLastNanos.Store(nanos)
 	raiseAtomicMax(&m.chunkFillMaxNanos, nanos)
@@ -303,6 +308,9 @@ func (m *serverMetrics) observeChunkFill(nanos int64) {
 
 // observeChunkStreamCatchUp 记录一次“中心变化后补满窗口”的耗时样本（纳秒）。
 func (m *serverMetrics) observeChunkStreamCatchUp(nanos int64) {
+	if nanos < 0 {
+		nanos = 0
+	}
 	m.chunkStreamCatchUpSamples.Add(1)
 	m.chunkStreamCatchUpLastNanos.Store(nanos)
 	raiseAtomicMax(&m.chunkStreamCatchUpMaxNanos, nanos)
@@ -310,6 +318,9 @@ func (m *serverMetrics) observeChunkStreamCatchUp(nanos int64) {
 
 // observeChunkStreamHoles 记录一次中心变化时的窗口空洞数与历史最大值。
 func (m *serverMetrics) observeChunkStreamHoles(holes int) {
+	if holes < 0 {
+		holes = 0
+	}
 	value := int64(holes)
 	m.chunkStreamHolesLast.Store(value)
 	raiseAtomicMax(&m.chunkStreamHolesMax, value)
@@ -317,6 +328,9 @@ func (m *serverMetrics) observeChunkStreamHoles(holes int) {
 
 // observeChunkStreamQueue 记录一次中心变化后的待发送队列长度与历史最大值。
 func (m *serverMetrics) observeChunkStreamQueue(length int) {
+	if length < 0 {
+		length = 0
+	}
 	value := int64(length)
 	m.chunkStreamQueueLast.Store(value)
 	raiseAtomicMax(&m.chunkStreamQueueMax, value)

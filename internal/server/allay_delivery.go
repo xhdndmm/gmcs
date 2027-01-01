@@ -149,17 +149,34 @@ func (s *Server) tickAllayDelivery(m *mob, players []mobTargetPlayer, gives *[]p
 	if m.AllayHeldTicks > 0 {
 		return
 	}
+	if len(players) == 0 {
+		*gives = append(*gives, pendingAllayGive{
+			allayID: m.ID, dim: m.Dim, x: m.X, y: m.Y, z: m.Z,
+			stack: m.AllayHeld,
+		})
+		m.AllayHeld = item.Empty()
+		m.AllayHeldTicks = 0
+		m.AllayPickupCooldown = allayPickupCooldownTicks
+		if equipment != nil {
+			*equipment = append(*equipment, pendingPacket{
+				dim: m.Dim, x: m.X, z: m.Z, packet: allayHeldEquipmentMetadata(m),
+			})
+		}
+		return
+	}
+	const giveRadiusSq = allayGivePlayerRadius * allayGivePlayerRadius
+	dim, mx, my, mz := m.Dim, m.X, m.Y, m.Z
 	var candidates []allayGiveCandidate
 	for i := range players {
 		player := players[i].player
 		if player == nil || !player.isJoined() || player.isDead() ||
 			player.gameModeID() == uint8(config.GameModeSpectator) ||
-			player.dimensionID() != m.Dim {
+			player.dimensionID() != dim {
 			continue
 		}
-		dx, dy, dz := players[i].x-m.X, players[i].y-m.Y, players[i].z-m.Z
+		dx, dy, dz := players[i].x-mx, players[i].y-my, players[i].z-mz
 		distanceSq := dx*dx + dy*dy + dz*dz
-		if distanceSq > allayGivePlayerRadius*allayGivePlayerRadius {
+		if distanceSq > giveRadiusSq {
 			continue
 		}
 		candidates = append(candidates, allayGiveCandidate{
@@ -396,13 +413,22 @@ func (s *Server) tickAllayTarget(m *mob) {
 	if m.AllaySearchCooldown > 0 {
 		return
 	}
+	if len(s.items) == 0 {
+		m.AllaySearchCooldown = allaySearchCooldownTicks
+		return
+	}
 	var nearest *itemEntity
 	nearestDistanceSq := radius * radius
+	heldEmpty := m.AllayHeld.IsEmpty()
+	dim, mx, my, mz := m.Dim, m.X, m.Y, m.Z
 	for _, e := range s.items {
-		if !allayWantsItem(m, e) {
+		if e == nil || e.Dim != dim || e.Stack.IsEmpty() || e.PickupDelayTicks > 0 {
 			continue
 		}
-		dx, dy, dz := e.X-m.X, e.Y-m.Y, e.Z-m.Z
+		if !heldEmpty && !allayConsidersItemEqual(m.AllayHeld, e.Stack) {
+			continue
+		}
+		dx, dy, dz := e.X-mx, e.Y-my, e.Z-mz
 		distanceSq := dx*dx + dy*dy + dz*dz
 		if distanceSq > nearestDistanceSq {
 			continue
@@ -475,23 +501,24 @@ func (s *Server) followAllayPath(w *world.World, m *mob, speed float64) bool {
 			continue
 		}
 		step := min(speed, distance)
+		invDistStep := step / distance
+		stepX := dx * invDistStep
+		stepZ := dz * invDistStep
+		stepY := dy * invDistStep
 		// 首选完整三维步进；被门框/墙角挡住时退化为单轴步进。
-		options := [][2]float64{
-			{dx / distance * step, dz / distance * step},
-			{dx / distance * step, 0},
-			{0, dz / distance * step},
+		options := [3][2]float64{
+			{stepX, stepZ},
+			{stepX, 0},
+			{0, stepZ},
 		}
-		for _, option := range options {
+		for i, option := range options {
 			if option[0] == 0 && option[1] == 0 {
 				continue
 			}
 			nx, nz := m.X+option[0], m.Z+option[1]
-			ny := m.Y + dy/distance*step
-			if option[1] == 0 && option[0] != 0 {
-				ny = m.Y
-			}
-			if option[0] == 0 && option[1] != 0 {
-				ny = m.Y
+			ny := m.Y
+			if i == 0 {
+				ny = m.Y + stepY
 			}
 			if s.mobNodeClear(w, int(math.Floor(nx)), int(math.Floor(ny)), int(math.Floor(nz)), m.Kind) {
 				m.X, m.Y, m.Z = nx, ny, nz
@@ -582,7 +609,8 @@ func (s *Server) moveAllayFlightStep(w *world.World, m *mob, x, y, z, speed floa
 		return false
 	}
 	step := min(speed, distance)
-	nx, ny, nz := m.X+dx/distance*step, m.Y+dy/distance*step, m.Z+dz/distance*step
+	invDistStep := step / distance
+	nx, ny, nz := m.X+dx*invDistStep, m.Y+dy*invDistStep, m.Z+dz*invDistStep
 	if !s.mobNodeClear(w, int(math.Floor(nx)), int(math.Floor(ny)), int(math.Floor(nz)), m.Kind) {
 		return false
 	}

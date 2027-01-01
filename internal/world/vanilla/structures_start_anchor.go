@@ -19,12 +19,15 @@ func jigsawStartAnchorOffset(template *structureTemplate, rotation templateRotat
 }
 
 func findJigsawStartAnchor(jigsaws []jigsawBlock, rotation templateRotation, name string) ([3]int, bool) {
+	if len(jigsaws) == 0 || name == "" {
+		return [3]int{}, false
+	}
 	wanted := qualify(name)
-	for _, jigsaw := range jigsaws {
-		if jigsaw.Name != wanted {
+	for i := range jigsaws {
+		if jigsaws[i].Name != wanted {
 			continue
 		}
-		return transformJigsawPos(jigsaw.Pos, rotation), true
+		return transformJigsawPos(jigsaws[i].Pos, rotation), true
 	}
 	return [3]int{}, false
 }

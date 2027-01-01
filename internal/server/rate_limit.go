@@ -5,8 +5,9 @@
 package server
 
 import (
+	"cmp"
 	"net"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -36,17 +37,19 @@ type ipTokenBucket struct {
 }
 
 type ipBucketTable struct {
-	mu      sync.Mutex
-	burst   float64
-	perSec  float64
-	buckets map[string]*ipTokenBucket
+	mu            sync.Mutex
+	burst         float64
+	perSec        float64
+	perSecPerNano float64
+	buckets       map[string]*ipTokenBucket
 }
 
 func newIPBucketTable(burst, perSec float64) *ipBucketTable {
 	return &ipBucketTable{
-		burst:   burst,
-		perSec:  perSec,
-		buckets: make(map[string]*ipTokenBucket, 64),
+		burst:         burst,
+		perSec:        perSec,
+		perSecPerNano: perSec * 1e-9,
+		buckets:       make(map[string]*ipTokenBucket, 64),
 	}
 }
 
@@ -54,6 +57,7 @@ func (t *ipBucketTable) configure(burst, perSec float64) {
 	t.mu.Lock()
 	t.burst = burst
 	t.perSec = perSec
+	t.perSecPerNano = perSec * 1e-9
 	clear(t.buckets)
 	t.mu.Unlock()
 }
@@ -63,8 +67,8 @@ func (t *ipBucketTable) allow(ip string, now time.Time) bool {
 		return true
 	}
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	if t.burst <= 0 || t.perSec <= 0 {
+		t.mu.Unlock()
 		return true
 	}
 	b, ok := t.buckets[ip]
@@ -76,19 +80,22 @@ func (t *ipBucketTable) allow(ip string, now time.Time) bool {
 			tokens:   t.burst - 1,
 			lastTime: now,
 		}
+		t.mu.Unlock()
 		return true
 	}
-	if elapsed := now.Sub(b.lastTime).Seconds(); elapsed > 0 {
-		b.tokens += elapsed * t.perSec
+	if elapsed := now.Sub(b.lastTime); elapsed > 0 {
+		b.tokens += float64(elapsed) * t.perSecPerNano
 		if b.tokens > t.burst {
 			b.tokens = t.burst
 		}
 		b.lastTime = now
 	}
 	if b.tokens < 1.0 {
+		t.mu.Unlock()
 		return false
 	}
 	b.tokens -= 1.0
+	t.mu.Unlock()
 	return true
 }
 
@@ -114,11 +121,14 @@ func (t *ipBucketTable) evictLocked(now time.Time) {
 	for k, v := range t.buckets {
 		cands = append(cands, cand{ip: k, healthy: v.tokens >= 1.0, lastTime: v.lastTime})
 	}
-	sort.Slice(cands, func(i, j int) bool {
-		if cands[i].healthy != cands[j].healthy {
-			return cands[i].healthy
+	slices.SortFunc(cands, func(a, b cand) int {
+		if a.healthy != b.healthy {
+			if a.healthy {
+				return -1
+			}
+			return 1
 		}
-		return cands[i].lastTime.Before(cands[j].lastTime)
+		return cmp.Compare(a.lastTime.UnixNano(), b.lastTime.UnixNano())
 	})
 	for _, c := range cands {
 		delete(t.buckets, c.ip)
@@ -141,22 +151,25 @@ func (t *ipBucketTable) isDepleted(ip string, now time.Time) bool {
 		return false
 	}
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	if t.burst <= 0 || t.perSec <= 0 {
+		t.mu.Unlock()
 		return false
 	}
 	b, ok := t.buckets[ip]
 	if !ok {
+		t.mu.Unlock()
 		return false
 	}
-	if elapsed := now.Sub(b.lastTime).Seconds(); elapsed > 0 {
-		b.tokens += elapsed * t.perSec
+	if elapsed := now.Sub(b.lastTime); elapsed > 0 {
+		b.tokens += float64(elapsed) * t.perSecPerNano
 		if b.tokens > t.burst {
 			b.tokens = t.burst
 		}
 		b.lastTime = now
 	}
-	return b.tokens < 1.0
+	depleted := b.tokens < 1.0
+	t.mu.Unlock()
+	return depleted
 }
 
 // stagedRateLimiter 管理握手、登录与管理接口鉴权失败三类 IP 令牌桶及拒绝计数。
@@ -209,14 +222,23 @@ func (s *Server) SetConnectionRateLimit(handshakeBurst, handshakePerSec, loginBu
 }
 
 func remoteIPKey(remoteAddr string) string {
-	addr := strings.TrimSpace(remoteAddr)
+	addr := remoteAddr
+	if addr != "" && (addr[0] <= ' ' || addr[len(addr)-1] <= ' ') {
+		addr = strings.TrimSpace(addr)
+	}
 	if addr == "" {
 		return ""
 	}
 	if host, _, err := net.SplitHostPort(addr); err == nil {
-		return strings.Trim(host, "[]")
+		if len(host) >= 2 && host[0] == '[' && host[len(host)-1] == ']' {
+			return host[1 : len(host)-1]
+		}
+		return host
 	}
-	return strings.Trim(addr, "[]")
+	if len(addr) >= 2 && addr[0] == '[' && addr[len(addr)-1] == ']' {
+		return addr[1 : len(addr)-1]
+	}
+	return addr
 }
 
 // mgmtAuthAllowed 检查来源 IP 是否因连续管理接口鉴权失败而处于限流状态。

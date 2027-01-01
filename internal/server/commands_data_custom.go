@@ -40,15 +40,13 @@ func (s *Server) customEntityDataFields(uuid [16]byte) []commandDataField {
 	if len(fields) == 0 {
 		return nil
 	}
-	keys := make([]string, 0, len(fields))
-	for key := range fields {
-		keys = append(keys, key)
+	out := make([]commandDataField, 0, len(fields))
+	for key, value := range fields {
+		out = append(out, commandDataField{key: key, value: value})
 	}
-	sort.Strings(keys)
-	out := make([]commandDataField, 0, len(keys))
-	for _, key := range keys {
-		out = append(out, commandDataField{key: key, value: fields[key]})
-	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].key < out[j].key
+	})
 	return out
 }
 
@@ -229,7 +227,7 @@ func removeSNBTValueDepth(raw string, index int, rest string, depth int) (string
 	}
 	found := -1
 	for i, field := range fields {
-		if strings.EqualFold(field.key, key) {
+		if field.key == key || strings.EqualFold(field.key, key) {
 			found = i
 			break
 		}
@@ -237,7 +235,7 @@ func removeSNBTValueDepth(raw string, index int, rest string, depth int) (string
 	if found < 0 {
 		return raw, false, fmt.Errorf("路径不存在：%s", rest)
 	}
-	if nextIndex < 0 && strings.TrimSpace(nextRest) == "" {
+	if nextIndex < 0 && nextRest == "" {
 		fields = append(fields[:found], fields[found+1:]...)
 		return formatSNBTCompound(fields), true, nil
 	}

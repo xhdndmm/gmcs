@@ -369,6 +369,15 @@ func sapling2x2Origin(w *world.World, x, y, z int, name string) (ox, oz int, ok 
 // 必须同种、同一 y、所在区块已加载且下方都是可生长土壤（原版
 // SaplingGenerator 的 2×2 大树判定只检查树苗排布，空间另行检查）。
 func sapling2x2Patch(w *world.World, x, y, z int, name string) bool {
+	if w == nil {
+		return false
+	}
+	if _, ok := world.SectionIndex(y); !ok {
+		return false
+	}
+	if _, ok := world.SectionIndex(y - 1); !ok {
+		return false
+	}
 	for dx := 0; dx < sapling2x2Side; dx++ {
 		for dz := 0; dz < sapling2x2Side; dz++ {
 			px, pz := x+dx, z+dz
@@ -389,6 +398,9 @@ func sapling2x2Patch(w *world.World, x, y, z int, name string) bool {
 // growthRectLoaded 报告 x ∈ [x1,x2]、z ∈ [z1,z2] 矩形内所有区块是否都已加载。
 // 生长体积跨未加载区块时拒绝生长，避免只写入半棵树/半个菌盖。
 func growthRectLoaded(w *world.World, x1, x2, z1, z2 int) bool {
+	if w == nil {
+		return false
+	}
 	for x := x1; x <= x2; x++ {
 		for z := z1; z <= z2; z++ {
 			if !w.ChunkLoaded(x, z) {
@@ -524,6 +536,9 @@ func (s *Server) growMegaSaplingTree(w *world.World, dim world.Dimension, x, y, 
 const saplingBoneMealSuccessPercent = 45
 
 func (s *Server) applySaplingBoneMeal(w *world.World, dim world.Dimension, pos [3]int, name string) bool {
+	if w == nil {
+		return false
+	}
 	if _, ok := saplingTreeSpecFor(name); !ok {
 		return false
 	}

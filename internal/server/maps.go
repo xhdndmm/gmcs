@@ -223,12 +223,15 @@ func (s *Server) loadMaps() error {
 func (s *Server) saveMaps() error {
 	s.mapMu.Lock()
 	file := mapFile{NextID: s.nextMapID, Maps: make([]*mapState, 0, len(s.maps))}
-	dirtyIDs := make(map[int32]bool, len(s.maps))
+	var dirtyIDs map[int32]bool
 	for _, state := range s.maps {
 		copyState := *state
 		copyState.Colors = append([]byte(nil), state.Colors...)
 		file.Maps = append(file.Maps, &copyState)
 		if state.dirty {
+			if dirtyIDs == nil {
+				dirtyIDs = make(map[int32]bool)
+			}
 			dirtyIDs[state.ID] = true
 			state.dirty = false
 		}
@@ -689,12 +692,16 @@ func (s *Server) renderMapLocked(state *mapState) {
 	}
 	baseX := int(state.CenterX) - mapFilePixels/2*step
 	baseZ := int(state.CenterZ) - mapFilePixels/2*step
+	colorsByState := mapBaseColorByState()
+	colorsLen := len(colorsByState)
 	var rowCols [world.SectionSize]world.Column
 	for z := 0; z < mapFilePixels; z++ {
 		wz := baseZ + z*step + step/2
 		cz := wz >> 4
 		localZ := wz & 15
 		rowOffset := z * mapFilePixels
+		dst := state.Colors[rowOffset : rowOffset+mapFilePixels]
+		_ = dst[mapFilePixels-1]
 		lastCX := 0
 		haveChunk := false
 		var lastChunk *world.Chunk
@@ -710,15 +717,29 @@ func (s *Server) renderMapLocked(state *mapState) {
 				}
 			}
 			if lastChunk == nil {
-				state.Colors[rowOffset+x] = 0
+				dst[x] = 0
 				continue
 			}
 			col := rowCols[wx&15]
-			if !col.HasTop {
-				state.Colors[rowOffset+x] = 0
+			if !col.HasTop || int(col.TopState) >= colorsLen {
+				dst[x] = 0
 				continue
 			}
-			state.Colors[rowOffset+x] = mapPixelColor(col.TopState, col.TopY)
+			base := colorsByState[col.TopState]
+			if base == 0 {
+				dst[x] = 0
+				continue
+			}
+			shade := byte(1)
+			if col.TopY >= 100 {
+				shade = 2
+			} else if col.TopY < 40 {
+				shade = 0
+			}
+			if base == 12 || base == 8 || base == 5 {
+				shade = 0 // 水面/雪/冰使用最亮色
+			}
+			dst[x] = base<<2 | shade
 		}
 	}
 }
@@ -733,6 +754,7 @@ func (s *Server) renderMapLocked(state *mapState) {
 // 客户端清除旧的玩家标记（原版 decorations 是可选列表，空列表表示无标记）。
 func (s *Server) mapIconsLocked(state *mapState) []protocol.MapIcon {
 	step := 1 << clampMapScale(state.Scale)
+	invStep := 1.0 / float64(step)
 	baseX := int(state.CenterX) - mapFilePixels/2*step
 	baseZ := int(state.CenterZ) - mapFilePixels/2*step
 	icons := make([]protocol.MapIcon, 0, 4)
@@ -744,8 +766,8 @@ func (s *Server) mapIconsLocked(state *mapState) []protocol.MapIcon {
 			continue
 		}
 		px, _, pz, yaw, _ := player.playerPosition()
-		x := int((px - float64(baseX)) / float64(step))
-		z := int((pz - float64(baseZ)) / float64(step))
+		x := int((px - float64(baseX)) * invStep)
+		z := int((pz - float64(baseZ)) * invStep)
 		if x < 0 || x >= mapFilePixels || z < 0 || z >= mapFilePixels {
 			continue
 		}
@@ -894,7 +916,7 @@ func (s *Server) tickMaps(players []*session) {
 		if !player.isJoined() {
 			continue
 		}
-		for _, slot := range []int{player.selectedHotbarSlot(), item.SlotOffhand} {
+		for _, slot := range [2]int{player.selectedHotbarSlot(), item.SlotOffhand} {
 			stack := player.inventory.Get(slot)
 			if stack.IsEmpty() {
 				continue

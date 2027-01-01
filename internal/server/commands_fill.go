@@ -28,24 +28,16 @@ func sendFillFeedback(player *session, message string) {
 
 // splitFillArgs 按空白拆分 /fill 参数，保留 [...]、{...} 及引号内的空格。
 func splitFillArgs(raw string) ([]string, error) {
-	var tokens []string
-	var buf strings.Builder
+	tokens := make([]string, 0, 10)
+	start := -1
 	bracketDepth := 0
 	braceDepth := 0
 	var quote byte
 	escaped := false
 
-	flush := func() {
-		if buf.Len() > 0 {
-			tokens = append(tokens, buf.String())
-			buf.Reset()
-		}
-	}
-
 	for i := 0; i < len(raw); i++ {
 		ch := raw[i]
 		if quote != 0 {
-			buf.WriteByte(ch)
 			if escaped {
 				escaped = false
 				continue
@@ -60,43 +52,52 @@ func splitFillArgs(raw string) ([]string, error) {
 			continue
 		}
 		if ch == '"' || ch == '\'' {
+			if start < 0 {
+				start = i
+			}
 			quote = ch
-			buf.WriteByte(ch)
 			continue
 		}
 		switch ch {
 		case '[':
+			if start < 0 {
+				start = i
+			}
 			bracketDepth++
-			buf.WriteByte(ch)
 		case ']':
 			if bracketDepth == 0 {
 				return nil, fmt.Errorf("多余的 ]")
 			}
 			bracketDepth--
-			buf.WriteByte(ch)
 		case '{':
+			if start < 0 {
+				start = i
+			}
 			braceDepth++
-			buf.WriteByte(ch)
 		case '}':
 			if braceDepth == 0 {
 				return nil, fmt.Errorf("多余的 }")
 			}
 			braceDepth--
-			buf.WriteByte(ch)
 		case ' ', '\t', '\r', '\n':
 			if bracketDepth == 0 && braceDepth == 0 {
-				flush()
-			} else {
-				buf.WriteByte(ch)
+				if start >= 0 {
+					tokens = append(tokens, raw[start:i])
+					start = -1
+				}
 			}
 		default:
-			buf.WriteByte(ch)
+			if start < 0 {
+				start = i
+			}
 		}
 	}
 	if quote != 0 || bracketDepth != 0 || braceDepth != 0 {
 		return nil, fmt.Errorf("参数括号或引号未闭合")
 	}
-	flush()
+	if start >= 0 {
+		tokens = append(tokens, raw[start:])
+	}
 	return tokens, nil
 }
 
@@ -233,24 +234,36 @@ func (s *Server) handleFillCommand(player *session, source commandSource, argume
 	noTool := item.Empty()
 	changed := 0
 	players := s.playerSnapshot()
-	lightChunks := make(map[[2]int]struct{})
+	chunkSpan := ((x2 >> 4) - (x1 >> 4) + 1) * ((z2 >> 4) - (z1 >> 4) + 1)
+	if chunkSpan < 1 {
+		chunkSpan = 1
+	} else if chunkSpan > 1024 {
+		chunkSpan = 1024
+	}
+	lightChunks := make(map[[2]int]struct{}, chunkSpan)
 	// 台阶 shape 取决于水平邻居；批量 fill 时先把可能受影响的台阶位置
 	// 收集起来，全部写入完成后统一重算并广播（strict 模式跳过邻域更新）。
-	stairsCandidates := make(map[[3]int]struct{})
+	var stairsCandidates map[[3]int]struct{}
 	// 红石/流体邻域在全部写入完成后统一更新，避免中间状态触发额外调度。
-	changedPositions := make([][3]int, 0, min(int(volume), 4096))
+	var changedPositions [][3]int
+	if !strict {
+		changedPositions = make([][3]int, 0, min(int(volume), 4096))
+	}
+	isHollow := mode == "hollow"
+	isOutline := mode == "outline"
+	isKeep := mode == "keep"
+	isDestroy := mode == "destroy"
+	doTileDrops := isDestroy && s.rules.doTileDrops.Load()
+	isStairTarget := !strict && s.isStairState(state)
 	for y := y1; y <= y2; y++ {
-		if _, ok := world.SectionIndex(y); !ok {
-			continue
-		}
 		for x := x1; x <= x2; x++ {
 			for z := z1; z <= z2; z++ {
 				old := w.BlockAt(x, y, z)
 				target := state
-				if mode == "hollow" || mode == "outline" {
+				if isHollow || isOutline {
 					shell := x == x1 || x == x2 || y == y1 || y == y2 || z == z1 || z == z2
 					if !shell {
-						if mode == "outline" {
+						if isOutline {
 							continue
 						}
 						target = world.AirBlock
@@ -259,44 +272,43 @@ func (s *Server) handleFillCommand(player *session, source commandSource, argume
 				if filterSet && !filter.matches(old) {
 					continue
 				}
+				oldIsAir := s.isAirState(old)
 				// 原版 keep 使用 blockInWorld.getState().isAir()，同时匹配 air / cave_air / void_air。
-				if mode == "keep" && !s.isAirState(old) {
+				if isKeep && !oldIsAir {
 					continue
 				}
 				// 原版 destroy 即使 old == target 也会先破坏旧方块并产生掉落（非空气时）。
-				if mode != "destroy" && old == target {
+				if !isDestroy && old == target {
 					continue
 				}
-				if mode == "destroy" && !s.isAirState(old) {
-					if s.rules.doTileDrops.Load() {
-						// destroy 模式等同破坏：容器内容物也要掉落到世界。
-						var shulkerDef *containerDef
-						if def, _, ok := s.containerForState(old); ok {
-							switch {
-							case def.IsFurnace:
-								s.destroyFurnace(dim, player, x, y, z, def)
-							case def.IsHopper:
-								s.destroyHopper(dim, player, x, y, z, def)
-							case def.IsBrewing:
-								s.destroyBrewing(dim, player, x, y, z, def)
-							case def.IsShulkerBox:
-								// 潜影盒：内容写进掉落物品的 container 组件（与玩家破坏一致），
-								// 不散落到世界。
-								shulkerDef = def
-							default:
-								s.destroyContainer(dim, player, x, y, z, def)
-							}
+				if isDestroy && !oldIsAir && doTileDrops {
+					// destroy 模式等同破坏：容器内容物也要掉落到世界。
+					var shulkerDef *containerDef
+					if def, _, ok := s.containerForState(old); ok {
+						switch {
+						case def.IsFurnace:
+							s.destroyFurnace(dim, player, x, y, z, def)
+						case def.IsHopper:
+							s.destroyHopper(dim, player, x, y, z, def)
+						case def.IsBrewing:
+							s.destroyBrewing(dim, player, x, y, z, def)
+						case def.IsShulkerBox:
+							// 潜影盒：内容写进掉落物品的 container 组件（与玩家破坏一致），
+							// 不散落到世界。
+							shulkerDef = def
+						default:
+							s.destroyContainer(dim, player, x, y, z, def)
 						}
-						if shulkerDef != nil {
-							// 先读方块实体生成带内容的掉落，再关闭窗口（destroyContainer
-							// 会按破坏者模式清理已取走内容的方块实体）。
-							s.dropBlockItem(dim, old, x, y, z, noTool)
-							s.destroyContainer(dim, player, x, y, z, shulkerDef)
-						} else {
-							for _, drop := range s.blockDrops(old, noTool) {
-								if stack, dropErr := item.FromName(drop.Item, drop.Count); dropErr == nil {
-									s.spawnItem(dim, stack, float64(x)+0.5, float64(y)+0.5, float64(z)+0.5, 0, 0.2, 0, itemPickupDelayPlayer)
-								}
+					}
+					if shulkerDef != nil {
+						// 先读方块实体生成带内容的掉落，再关闭窗口（destroyContainer
+						// 会按破坏者模式清理已取走内容的方块实体）。
+						s.dropBlockItem(dim, old, x, y, z, noTool)
+						s.destroyContainer(dim, player, x, y, z, shulkerDef)
+					} else {
+						for _, drop := range s.blockDrops(old, noTool) {
+							if stack, dropErr := item.FromName(drop.Item, drop.Count); dropErr == nil {
+								s.spawnItem(dim, stack, float64(x)+0.5, float64(y)+0.5, float64(z)+0.5, 0, 0.2, 0, itemPickupDelayPlayer)
 							}
 						}
 					}
@@ -306,7 +318,7 @@ func (s *Server) handleFillCommand(player *session, source commandSource, argume
 				}
 				// 批量替换方块时清理旧方块实体，避免箱子/熔炉等内容留在
 				// 已被覆盖的坐标（原版 replace/hollow/outline/destroy 不保留旧数据）。
-				if !s.isAirState(old) {
+				if !oldIsAir {
 					_ = w.RemoveBlockEntity(x, y, z)
 				}
 				s.broadcastBlockUpdateNoLightTo(players, dim, x, y, z, int32(target))
@@ -314,7 +326,10 @@ func (s *Server) handleFillCommand(player *session, source commandSource, argume
 				changed++
 				if !strict {
 					changedPositions = append(changedPositions, [3]int{x, y, z})
-					if s.isStairState(old) || s.isStairState(target) {
+					if isStairTarget || s.isStairState(old) {
+						if stairsCandidates == nil {
+							stairsCandidates = make(map[[3]int]struct{})
+						}
 						for dz := -1; dz <= 1; dz++ {
 							for dx := -1; dx <= 1; dx++ {
 								stairsCandidates[[3]int{x + dx, y, z + dz}] = struct{}{}

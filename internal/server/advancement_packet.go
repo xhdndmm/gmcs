@@ -6,6 +6,7 @@ package server
 
 import (
 	"encoding/json"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -167,18 +168,24 @@ func (s *Server) sendAdvancementProgressUpdate(player *session, adv *advancement
 // 传 nil（revoke 只清空条件，不删除客户端进度定义）。added 中每个进度
 // 都会写入一份完整条件状态；未完成条件不写 Instant。
 func encodeAdvancementUpdatePacket(reset bool, entries []advancementPacketEntry, removed []string, showAdvancements bool, nowMillis int64) []byte {
+	valid := make([]advancementPacketEntry, 0, len(entries))
+	for _, entry := range entries {
+		if entry.advancement != nil {
+			valid = append(valid, entry)
+		}
+	}
 	packet := protocol.AppendVarInt(nil, advancementPacketIDUpdateAdvancements)
 	packet = protocol.AppendBool(packet, reset)
-	packet = protocol.AppendVarInt(packet, int32(len(entries)))
-	for _, entry := range entries {
+	packet = protocol.AppendVarInt(packet, int32(len(valid)))
+	for _, entry := range valid {
 		packet = appendAdvancementHolder(packet, entry.advancement)
 	}
 	packet = protocol.AppendVarInt(packet, int32(len(removed)))
 	for _, id := range removed {
 		packet = protocol.AppendString(packet, id)
 	}
-	packet = protocol.AppendVarInt(packet, int32(len(entries)))
-	for _, entry := range entries {
+	packet = protocol.AppendVarInt(packet, int32(len(valid)))
+	for _, entry := range valid {
 		packet = appendAdvancementProgress(packet, entry.advancement, entry.progress, nowMillis)
 	}
 	return protocol.AppendBool(packet, showAdvancements)
@@ -212,12 +219,23 @@ func appendAdvancementHolder(dst []byte, adv *advancement) []byte {
 	return protocol.AppendBool(dst, false)
 }
 
+func finiteFloat32OrZero(v float32) float32 {
+	if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+		return 0
+	}
+	return v
+}
+
 // appendAdvancementDisplay 追加 DisplayInfo：标题/描述组件、图标 ItemStack、
 // 类型、标志位、可选背景与布局坐标。图标是普通 ItemStack，不携带组件补丁。
 func appendAdvancementDisplay(dst []byte, display *advancementDisplay) []byte {
 	dst = append(dst, advancementComponentNBT(display.Title)...)
 	dst = append(dst, advancementComponentNBT(display.Description)...)
-	dst = protocol.AppendVarInt(dst, display.Icon.Count)
+	iconCount := display.Icon.Count
+	if iconCount <= 0 {
+		iconCount = 1
+	}
+	dst = protocol.AppendVarInt(dst, iconCount)
 	dst = protocol.AppendVarInt(dst, advancementIconItemID(display.Icon.Item))
 	dst = protocol.AppendVarInt(dst, 0) // 新增数据组件数
 	dst = protocol.AppendVarInt(dst, 0) // 移除数据组件数
@@ -236,13 +254,16 @@ func appendAdvancementDisplay(dst []byte, display *advancementDisplay) []byte {
 	if display.Background != "" {
 		dst = protocol.AppendString(dst, display.Background)
 	}
-	dst = protocol.AppendFloat32(dst, display.X)
-	return protocol.AppendFloat32(dst, display.Y)
+	dst = protocol.AppendFloat32(dst, finiteFloat32OrZero(display.X))
+	return protocol.AppendFloat32(dst, finiteFloat32OrZero(display.Y))
 }
 
 // appendAdvancementProgress 追加 AdvancementProgress：条件名按字典序，
 // 已完成的 Optional<Instant> 写入本次下发时刻。
 func appendAdvancementProgress(dst []byte, adv *advancement, progress map[string]bool, nowMillis int64) []byte {
+	if adv == nil {
+		return dst
+	}
 	dst = protocol.AppendString(dst, adv.ID)
 	names := sortedAdvancementCriteria(adv)
 	dst = protocol.AppendVarInt(dst, int32(len(names)))

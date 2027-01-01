@@ -7,6 +7,9 @@ package gmcs
 import (
 	"strings"
 	"sync"
+	"sync/atomic"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Cancellable 为可取消事件提供零分配的状态标记。
@@ -89,18 +92,32 @@ type ChunkGenerator interface {
 	GenerateChunk(cx, cz int, setBlock func(x, y, z int, state BlockState))
 }
 
+func appendListenerCOW[T any](ptr *atomic.Pointer[[]func(*T)], fn func(*T)) {
+	var next []func(*T)
+	if cur := ptr.Load(); cur != nil {
+		old := *cur
+		next = make([]func(*T), len(old)+1)
+		copy(next, old)
+		next[len(old)] = fn
+	} else {
+		next = []func(*T){fn}
+	}
+	ptr.Store(&next)
+}
+
 // EventBus 提供零反射、强类型的同步事件分发总线。
+// 监听器列表使用写时复制（atomic.Pointer 快照），分发路径无锁且零分配。
 type EventBus struct {
-	mu           sync.RWMutex
-	playerJoin   []func(*PlayerJoinEvent)
-	playerQuit   []func(*PlayerQuitEvent)
-	playerChat   []func(*PlayerChatEvent)
-	playerMove   []func(*PlayerMoveEvent)
-	blockBreak   []func(*BlockBreakEvent)
-	blockPlace   []func(*BlockPlaceEvent)
-	entityDamage []func(*EntityDamageEvent)
-	chunkLoad    []func(*ChunkEvent)
-	chunkUnload  []func(*ChunkEvent)
+	mu           sync.Mutex
+	playerJoin   atomic.Pointer[[]func(*PlayerJoinEvent)]
+	playerQuit   atomic.Pointer[[]func(*PlayerQuitEvent)]
+	playerChat   atomic.Pointer[[]func(*PlayerChatEvent)]
+	playerMove   atomic.Pointer[[]func(*PlayerMoveEvent)]
+	blockBreak   atomic.Pointer[[]func(*BlockBreakEvent)]
+	blockPlace   atomic.Pointer[[]func(*BlockPlaceEvent)]
+	entityDamage atomic.Pointer[[]func(*EntityDamageEvent)]
+	chunkLoad    atomic.Pointer[[]func(*ChunkEvent)]
+	chunkUnload  atomic.Pointer[[]func(*ChunkEvent)]
 }
 
 // NewEventBus 创建一个空的强类型事件总线。
@@ -108,148 +125,148 @@ func NewEventBus() *EventBus { return &EventBus{} }
 
 func (b *EventBus) OnPlayerJoin(fn func(*PlayerJoinEvent)) {
 	b.mu.Lock()
-	b.playerJoin = append(b.playerJoin, fn)
+	appendListenerCOW(&b.playerJoin, fn)
 	b.mu.Unlock()
 }
 
 func (b *EventBus) OnPlayerQuit(fn func(*PlayerQuitEvent)) {
 	b.mu.Lock()
-	b.playerQuit = append(b.playerQuit, fn)
+	appendListenerCOW(&b.playerQuit, fn)
 	b.mu.Unlock()
 }
 
 func (b *EventBus) OnPlayerChat(fn func(*PlayerChatEvent)) {
 	b.mu.Lock()
-	b.playerChat = append(b.playerChat, fn)
+	appendListenerCOW(&b.playerChat, fn)
 	b.mu.Unlock()
 }
 
 func (b *EventBus) OnPlayerMove(fn func(*PlayerMoveEvent)) {
 	b.mu.Lock()
-	b.playerMove = append(b.playerMove, fn)
+	appendListenerCOW(&b.playerMove, fn)
 	b.mu.Unlock()
 }
 
 func (b *EventBus) OnBlockBreak(fn func(*BlockBreakEvent)) {
 	b.mu.Lock()
-	b.blockBreak = append(b.blockBreak, fn)
+	appendListenerCOW(&b.blockBreak, fn)
 	b.mu.Unlock()
 }
 
 func (b *EventBus) OnBlockPlace(fn func(*BlockPlaceEvent)) {
 	b.mu.Lock()
-	b.blockPlace = append(b.blockPlace, fn)
+	appendListenerCOW(&b.blockPlace, fn)
 	b.mu.Unlock()
 }
 
 func (b *EventBus) OnEntityDamage(fn func(*EntityDamageEvent)) {
 	b.mu.Lock()
-	b.entityDamage = append(b.entityDamage, fn)
+	appendListenerCOW(&b.entityDamage, fn)
 	b.mu.Unlock()
 }
 
 func (b *EventBus) OnChunkLoad(fn func(*ChunkEvent)) {
 	b.mu.Lock()
-	b.chunkLoad = append(b.chunkLoad, fn)
+	appendListenerCOW(&b.chunkLoad, fn)
 	b.mu.Unlock()
 }
 
 func (b *EventBus) OnChunkUnload(fn func(*ChunkEvent)) {
 	b.mu.Lock()
-	b.chunkUnload = append(b.chunkUnload, fn)
+	appendListenerCOW(&b.chunkUnload, fn)
 	b.mu.Unlock()
 }
 
 func (b *EventBus) EmitPlayerJoin(e *PlayerJoinEvent) {
-	b.mu.RLock()
-	for _, fn := range b.playerJoin {
-		fn(e)
+	if ptr := b.playerJoin.Load(); ptr != nil {
+		for _, fn := range *ptr {
+			fn(e)
+		}
 	}
-	b.mu.RUnlock()
 }
 
 func (b *EventBus) EmitPlayerQuit(e *PlayerQuitEvent) {
-	b.mu.RLock()
-	for _, fn := range b.playerQuit {
-		fn(e)
+	if ptr := b.playerQuit.Load(); ptr != nil {
+		for _, fn := range *ptr {
+			fn(e)
+		}
 	}
-	b.mu.RUnlock()
 }
 
 func (b *EventBus) EmitPlayerChat(e *PlayerChatEvent) bool {
-	b.mu.RLock()
-	for _, fn := range b.playerChat {
-		fn(e)
-		if e.Cancelled() {
-			break
+	if ptr := b.playerChat.Load(); ptr != nil {
+		for _, fn := range *ptr {
+			fn(e)
+			if e.Cancelled() {
+				break
+			}
 		}
 	}
-	b.mu.RUnlock()
 	return !e.Cancelled()
 }
 
 func (b *EventBus) EmitPlayerMove(e *PlayerMoveEvent) bool {
-	b.mu.RLock()
-	for _, fn := range b.playerMove {
-		fn(e)
-		if e.Cancelled() {
-			break
+	if ptr := b.playerMove.Load(); ptr != nil {
+		for _, fn := range *ptr {
+			fn(e)
+			if e.Cancelled() {
+				break
+			}
 		}
 	}
-	b.mu.RUnlock()
 	return !e.Cancelled()
 }
 
 func (b *EventBus) EmitBlockBreak(e *BlockBreakEvent) bool {
-	b.mu.RLock()
-	for _, fn := range b.blockBreak {
-		fn(e)
-		if e.Cancelled() {
-			break
+	if ptr := b.blockBreak.Load(); ptr != nil {
+		for _, fn := range *ptr {
+			fn(e)
+			if e.Cancelled() {
+				break
+			}
 		}
 	}
-	b.mu.RUnlock()
 	return !e.Cancelled()
 }
 
 func (b *EventBus) EmitBlockPlace(e *BlockPlaceEvent) bool {
-	b.mu.RLock()
-	for _, fn := range b.blockPlace {
-		fn(e)
-		if e.Cancelled() {
-			break
+	if ptr := b.blockPlace.Load(); ptr != nil {
+		for _, fn := range *ptr {
+			fn(e)
+			if e.Cancelled() {
+				break
+			}
 		}
 	}
-	b.mu.RUnlock()
 	return !e.Cancelled()
 }
 
 func (b *EventBus) EmitEntityDamage(e *EntityDamageEvent) bool {
-	b.mu.RLock()
-	for _, fn := range b.entityDamage {
-		fn(e)
-		if e.Cancelled() {
-			break
+	if ptr := b.entityDamage.Load(); ptr != nil {
+		for _, fn := range *ptr {
+			fn(e)
+			if e.Cancelled() {
+				break
+			}
 		}
 	}
-	b.mu.RUnlock()
 	return !e.Cancelled()
 }
 
 func (b *EventBus) EmitChunkLoad(e *ChunkEvent) {
-	b.mu.RLock()
-	for _, fn := range b.chunkLoad {
-		fn(e)
+	if ptr := b.chunkLoad.Load(); ptr != nil {
+		for _, fn := range *ptr {
+			fn(e)
+		}
 	}
-	b.mu.RUnlock()
 }
 
 func (b *EventBus) EmitChunkUnload(e *ChunkEvent) {
-	b.mu.RLock()
-	for _, fn := range b.chunkUnload {
-		fn(e)
+	if ptr := b.chunkUnload.Load(); ptr != nil {
+		for _, fn := range *ptr {
+			fn(e)
+		}
 	}
-	b.mu.RUnlock()
 }
 
 // CommandHandler 是 SDK 自定义命令的处理签名。
@@ -257,40 +274,89 @@ type CommandHandler func(sender string, args []string) string
 
 // CommandRegistry 管理 SDK 注册的自定义命令。
 type CommandRegistry struct {
-	mu       sync.RWMutex
-	handlers map[string]CommandHandler
+	mu       sync.Mutex
+	handlers atomic.Pointer[map[string]CommandHandler]
 }
 
 // NewCommandRegistry 创建一个自定义命令注册表。
 func NewCommandRegistry() *CommandRegistry {
-	return &CommandRegistry{handlers: make(map[string]CommandHandler)}
+	r := &CommandRegistry{}
+	empty := make(map[string]CommandHandler)
+	r.handlers.Store(&empty)
+	return r
+}
+
+func asciiLower(s string) string {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= utf8.RuneSelf {
+			return strings.ToLower(s)
+		}
+		if c >= 'A' && c <= 'Z' {
+			return strings.ToLower(s)
+		}
+	}
+	return s
+}
+
+func splitFirstCommandToken(s string) (token, rest string) {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= utf8.RuneSelf {
+			idx := strings.IndexFunc(s[i:], unicode.IsSpace)
+			if idx < 0 {
+				return s, ""
+			}
+			split := i + idx
+			return s[:split], strings.TrimSpace(s[split:])
+		}
+		if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f' {
+			return s[:i], strings.TrimSpace(s[i+1:])
+		}
+	}
+	return s, ""
 }
 
 // Register 注册一个不区分大小写的自定义命令名（自动忽略前导 "/"）。
 func (r *CommandRegistry) Register(name string, fn CommandHandler) {
-	key := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(name), "/"))
+	key := asciiLower(strings.TrimPrefix(strings.TrimSpace(name), "/"))
 	if key == "" || fn == nil {
 		return
 	}
 	r.mu.Lock()
-	r.handlers[key] = fn
+	var next map[string]CommandHandler
+	if cur := r.handlers.Load(); cur != nil {
+		next = make(map[string]CommandHandler, len(*cur)+1)
+		for k, v := range *cur {
+			next[k] = v
+		}
+	} else {
+		next = make(map[string]CommandHandler, 1)
+	}
+	next[key] = fn
+	r.handlers.Store(&next)
 	r.mu.Unlock()
 }
 
 // Dispatch 尝试分发命令字符串，命中时返回输出文本与 true。
 func (r *CommandRegistry) Dispatch(sender, line string) (string, bool) {
-	fields := strings.Fields(strings.TrimPrefix(strings.TrimSpace(line), "/"))
-	if len(fields) == 0 {
+	ptr := r.handlers.Load()
+	if ptr == nil || len(*ptr) == 0 {
 		return "", false
 	}
-	key := strings.ToLower(fields[0])
-	r.mu.RLock()
-	fn, ok := r.handlers[key]
-	r.mu.RUnlock()
+	trimmed := strings.TrimPrefix(strings.TrimSpace(line), "/")
+	if trimmed == "" {
+		return "", false
+	}
+	cmd, rest := splitFirstCommandToken(trimmed)
+	fn, ok := (*ptr)[asciiLower(cmd)]
 	if !ok {
 		return "", false
 	}
-	return fn(sender, fields[1:]), true
+	if rest == "" {
+		return fn(sender, nil), true
+	}
+	return fn(sender, strings.Fields(rest)), true
 }
 
 type scheduledTask struct {
@@ -301,8 +367,9 @@ type scheduledTask struct {
 
 // Scheduler 提供基于游戏刻的延时与周期任务调度器。
 type Scheduler struct {
-	mu    sync.Mutex
-	tasks []scheduledTask
+	hasTasks atomic.Bool
+	mu       sync.Mutex
+	tasks    []scheduledTask
 }
 
 // NewScheduler 创建一个空的刻调度器。
@@ -315,6 +382,7 @@ func (s *Scheduler) AfterTicks(targetTick int64, fn func(tick int64)) {
 	}
 	s.mu.Lock()
 	s.tasks = append(s.tasks, scheduledTask{nextTick: targetTick, fn: fn})
+	s.hasTasks.Store(true)
 	s.mu.Unlock()
 }
 
@@ -325,21 +393,35 @@ func (s *Scheduler) EveryTicks(startTick, period int64, fn func(tick int64)) {
 	}
 	s.mu.Lock()
 	s.tasks = append(s.tasks, scheduledTask{nextTick: startTick, period: period, fn: fn})
+	s.hasTasks.Store(true)
 	s.mu.Unlock()
 }
 
 // Tick 在给定游戏刻执行所有到期任务。
 func (s *Scheduler) Tick(currentTick int64) {
+	if !s.hasTasks.Load() {
+		return
+	}
 	s.mu.Lock()
 	if len(s.tasks) == 0 {
+		s.hasTasks.Store(false)
 		s.mu.Unlock()
 		return
 	}
+	var first func(int64)
 	var due []func(int64)
 	kept := s.tasks[:0]
 	for _, task := range s.tasks {
 		if currentTick >= task.nextTick {
-			due = append(due, task.fn)
+			if first == nil {
+				first = task.fn
+			} else {
+				if due == nil {
+					due = []func(int64){first, task.fn}
+				} else {
+					due = append(due, task.fn)
+				}
+			}
 			if task.period > 0 {
 				task.nextTick = currentTick + task.period
 				kept = append(kept, task)
@@ -349,9 +431,18 @@ func (s *Scheduler) Tick(currentTick int64) {
 		}
 	}
 	s.tasks = kept
+	if len(kept) == 0 {
+		s.hasTasks.Store(false)
+	}
 	s.mu.Unlock()
 
-	for _, fn := range due {
-		fn(currentTick)
+	if due != nil {
+		for _, fn := range due {
+			fn(currentTick)
+		}
+		return
+	}
+	if first != nil {
+		first(currentTick)
 	}
 }

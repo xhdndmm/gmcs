@@ -192,7 +192,7 @@ func (s *Server) hasNode(name, node string) bool {
 	if node == "" {
 		return false
 	}
-	for _, granted := range s.permissionIndex[strings.ToLower(name)] {
+	for _, granted := range s.permissionIndex[toLowerIfNeeded(name)] {
 		if nodeMatches(granted, node) {
 			return true
 		}
@@ -293,11 +293,16 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 	if len(fields) == 0 {
 		return
 	}
-	name := strings.ToLower(strings.TrimPrefix(fields[0], "/"))
+	name := toLowerIfNeeded(strings.TrimPrefix(fields[0], "/"))
 	if name == "" {
 		return
 	}
-	argument := strings.Join(fields[1:], " ")
+	var argument string
+	if len(fields) == 2 {
+		argument = fields[1]
+	} else if len(fields) > 2 {
+		argument = strings.Join(fields[1:], " ")
+	}
 	command, ok := commandByName(name)
 	if !ok {
 		if hint := s.suggestCommand(executor, name); hint != "" {
@@ -1627,6 +1632,29 @@ func (s *Server) handleTabComplete(player *session, transactionID int32, text st
 // gameModeNames 是 /gamemode 参数的补全候选（与 config.GameModeID 一致）。
 var gameModeNames = []string{"survival", "creative", "adventure", "spectator"}
 
+func hasPrefixFoldASCII(s, lowerPrefix string) bool {
+	if len(lowerPrefix) == 0 {
+		return true
+	}
+	if len(s) < len(lowerPrefix) {
+		return false
+	}
+	for i := 0; i < len(lowerPrefix); i++ {
+		sc := s[i]
+		pc := lowerPrefix[i]
+		if sc >= 'A' && sc <= 'Z' {
+			sc += 'a' - 'A'
+		}
+		if sc != pc {
+			if sc >= 0x80 || pc >= 0x80 {
+				return strings.HasPrefix(strings.ToLower(s), lowerPrefix)
+			}
+			return false
+		}
+	}
+	return true
+}
+
 // commandSuggestions 为补全请求生成候选，并返回替换区间 [start, start+length)。
 // 以 "/" 开头的文本按命令补全（命令名与当前参数）；其他文本按聊天补全。
 func (s *Server) commandSuggestions(player *session, text string) (matches []string, start, length int) {
@@ -1635,14 +1663,16 @@ func (s *Server) commandSuggestions(player *session, text string) (matches []str
 	}
 	body := text[1:]
 	if body == "" {
-		for _, command := range s.serverCommands(player) {
+		serverCmds := s.serverCommands(player)
+		matches = make([]string, 0, len(serverCmds))
+		for _, command := range serverCmds {
 			matches = append(matches, "/"+command.Name)
 		}
 		return matches, 0, 1
 	}
 	space := strings.IndexByte(body, ' ')
 	if space < 0 {
-		prefix := strings.ToLower(body)
+		prefix := toLowerIfNeeded(body)
 		for _, command := range s.serverCommands(player) {
 			if strings.HasPrefix(command.Name, prefix) {
 				matches = append(matches, "/"+command.Name)
@@ -1650,7 +1680,7 @@ func (s *Server) commandSuggestions(player *session, text string) (matches []str
 		}
 		return matches, 0, len(text)
 	}
-	commandName := strings.ToLower(body[:space])
+	commandName := toLowerIfNeeded(body[:space])
 	command, ok := commandByName(commandName)
 	if !ok || !s.canUseCommand(player, command) {
 		return nil, 0, 0
@@ -1661,11 +1691,16 @@ func (s *Server) commandSuggestions(player *session, text string) (matches []str
 	// "<cmd> <word> " 的 current 会多进一位，所有按参数下标区分的补全
 	// 分支（如 /loot replace <TAB>、/execute ...）都会错过候选。
 	current := len(args) - 1
-	prefix := strings.ToLower(args[current])
+	prefix := toLowerIfNeeded(args[current])
 	candidates := s.argumentSuggestions(player, commandName, args, current)
-	for _, candidate := range candidates {
-		if strings.HasPrefix(strings.ToLower(candidate), prefix) {
-			matches = append(matches, candidate)
+	if prefix == "" {
+		matches = make([]string, len(candidates))
+		copy(matches, candidates)
+	} else {
+		for _, candidate := range candidates {
+			if hasPrefixFoldASCII(candidate, prefix) {
+				matches = append(matches, candidate)
+			}
 		}
 	}
 	sort.Strings(matches)
@@ -2130,12 +2165,12 @@ func blockNames() []string { return blockNamesCache() }
 // 原版在聊天栏提及玩家时补全在线玩家名（取最后一个词作为前缀）。
 func (s *Server) chatSuggestions(text string) (matches []string, start, length int) {
 	wordStart := strings.LastIndexByte(text, ' ') + 1
-	prefix := strings.ToLower(text[wordStart:])
+	prefix := toLowerIfNeeded(text[wordStart:])
 	if prefix == "" {
 		return nil, 0, 0
 	}
 	for _, name := range s.onlineNames() {
-		if strings.HasPrefix(strings.ToLower(name), prefix) {
+		if hasPrefixFoldASCII(name, prefix) {
 			matches = append(matches, name)
 		}
 	}
@@ -2198,8 +2233,16 @@ func commandEditDistance(a, b string) int {
 	if a == b {
 		return 0
 	}
-	prev := make([]int, len(b)+1)
-	curr := make([]int, len(b)+1)
+	n := len(b) + 1
+	var prev, curr []int
+	var stackBuf [64]int
+	if n <= 32 {
+		prev = stackBuf[:n]
+		curr = stackBuf[32 : 32+n]
+	} else {
+		prev = make([]int, n)
+		curr = make([]int, n)
+	}
 	for j := range prev {
 		prev[j] = j
 	}

@@ -5,6 +5,8 @@
 package server
 
 import (
+	"sync"
+
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
@@ -81,9 +83,52 @@ var mossVegetationTable = [...]mossVegetationEntry{
 	{name: "minecraft:tall_grass", weight: 10, double: true},
 }
 
+type resolvedMossVegetation struct {
+	state  uint16
+	upper  uint16
+	weight int
+	double bool
+	ok     bool
+}
+
+var mossCachedStates = sync.OnceValue(func() struct {
+	moss   uint16
+	mossOK bool
+	veg    [len(mossVegetationTable)]resolvedMossVegetation
+} {
+	var out struct {
+		moss   uint16
+		mossOK bool
+		veg    [len(mossVegetationTable)]resolvedMossVegetation
+	}
+	out.moss, out.mossOK = registry.BlockStateIDs["minecraft:moss_block"]
+	for i, entry := range mossVegetationTable {
+		state, ok := registry.BlockStateIDs[entry.name]
+		item := resolvedMossVegetation{
+			state:  state,
+			weight: entry.weight,
+			double: entry.double,
+			ok:     ok,
+		}
+		if ok && entry.double {
+			if lower, upper, doubleOK := mossTallGrassStates(state); doubleOK {
+				item.state = lower
+				item.upper = upper
+			} else {
+				item.ok = false
+			}
+		}
+		out.veg[i] = item
+	}
+	return out
+})
+
 // isMossReplaceable 报告方块状态是否属于 #minecraft:moss_replaceable
 // （moss_patch_bonemeal 的 replaceable 标签）。
 func isMossReplaceable(state uint16) bool {
+	if state == world.AirBlock {
+		return false
+	}
 	return registry.BlockTagContains("minecraft:moss_replaceable", state)
 }
 
@@ -93,10 +138,11 @@ func (s *Server) applyMossBoneMeal(w *world.World, dim world.Dimension, pos [3]i
 	if w == nil {
 		return false
 	}
-	moss, ok := registry.BlockStateIDs["minecraft:moss_block"]
-	if !ok {
+	cached := mossCachedStates()
+	if !cached.mossOK {
 		return false
 	}
+	moss := cached.moss
 	originY := pos[1] + 1
 	if _, ok := world.SectionIndex(originY); !ok {
 		return false
@@ -104,9 +150,9 @@ func (s *Server) applyMossBoneMeal(w *world.World, dim world.Dimension, pos [3]i
 	radiusX := mossPatchRadiusMin + s.nextInt(mossPatchRadiusMax-mossPatchRadiusMin+1) + 1
 	radiusZ := mossPatchRadiusMin + s.nextInt(mossPatchRadiusMax-mossPatchRadiusMin+1) + 1
 	changed := false
-	// vegetationY 是每列地表的空气格；原版在一轮地面替换完成后再逐个放置
-	// 植被（VegetationPatchFeature.distributeVegetation）。
-	vegetation := make([][3]int, 0, (2*radiusX+1)*(2*radiusZ+1))
+	// 最大半径为 3，(2*3+1)^2 = 49 列，使用栈上缓冲区避免每调用堆分配。
+	var vegBuf [49][3]int
+	vegetation := vegBuf[:0]
 	for dx := -radiusX; dx <= radiusX; dx++ {
 		edgeX := dx == -radiusX || dx == radiusX
 		for dz := -radiusZ; dz <= radiusZ; dz++ {
@@ -188,10 +234,10 @@ func mossPatchSurfaceY(w *world.World, x, originY, z int) (int, bool) {
 // mossVegetationState 按 minecraft:moss_vegetation 的权重抽取一种植被。
 func (s *Server) mossVegetationState() (state uint16, double bool, ok bool) {
 	roll := s.nextInt(mossVegetationTotalWeight)
-	for _, entry := range mossVegetationTable {
+	cached := mossCachedStates()
+	for _, entry := range cached.veg {
 		if roll < entry.weight {
-			state, ok = registry.BlockStateIDs[entry.name]
-			return state, entry.double, ok
+			return entry.state, entry.double, entry.ok
 		}
 		roll -= entry.weight
 	}

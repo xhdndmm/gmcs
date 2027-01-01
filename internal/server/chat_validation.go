@@ -141,7 +141,7 @@ func (v *chatLastSeenValidator) applyUpdate(msg protocol.SignedChatMessage) ([][
 			v.tracked[i] = nil
 		}
 	}
-	if checksum := protocol.ChatLastSeenChecksum(entries); msg.Checksum != 0 && msg.Checksum != checksum {
+	if msg.Checksum != 0 && msg.Checksum != protocol.ChatLastSeenChecksum(entries) {
 		return nil, fmt.Errorf("checksum mismatch on last seen update: the client and server must have desynced")
 	}
 	return entries, nil
@@ -413,6 +413,21 @@ type signedCommandArgSpec struct {
 	value string
 }
 
+var (
+	signedArgMessageOnly      = []string{"message"}
+	signedArgActionAndMessage = []string{"action", "message"}
+)
+
+func toLowerASCIIIfNeeded(s string) string {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' || c >= 0x80 {
+			return strings.ToLower(s)
+		}
+	}
+	return s
+}
+
 // extractSignedCommandArguments 从命令文本中提取需要签名的消息参数。
 // 对照原版 minecraft:message 参数（say、me、msg/tell/w、teammsg/tm）。
 func extractSignedCommandArguments(rawCommand string) []signedCommandArgSpec {
@@ -420,32 +435,32 @@ func extractSignedCommandArguments(rawCommand string) []signedCommandArgSpec {
 	if trimmed == "" {
 		return nil
 	}
-	verbEnd := strings.IndexAny(trimmed, " 	")
+	verbEnd := strings.IndexAny(trimmed, " \t")
 	if verbEnd < 0 {
 		return nil
 	}
-	verb := strings.ToLower(trimmed[:verbEnd])
+	verb := toLowerASCIIIfNeeded(trimmed[:verbEnd])
 	verb = strings.TrimPrefix(verb, "minecraft:")
-	rest := strings.TrimLeft(trimmed[verbEnd+1:], " 	")
+	rest := strings.TrimLeft(trimmed[verbEnd+1:], " \t")
 	if rest == "" {
 		return nil
 	}
 	switch verb {
 	case "say", "teammsg", "tm":
-		return []signedCommandArgSpec{{names: []string{"message"}, value: rest}}
+		return []signedCommandArgSpec{{names: signedArgMessageOnly, value: rest}}
 	case "me":
 		// 原版 me 命令参数名为 "action"，gmcs 命令树对外声明为 "message"，两者均接受。
-		return []signedCommandArgSpec{{names: []string{"action", "message"}, value: rest}}
+		return []signedCommandArgSpec{{names: signedArgActionAndMessage, value: rest}}
 	case "msg", "tell", "w":
-		targetEnd := strings.IndexAny(rest, " 	")
+		targetEnd := strings.IndexAny(rest, " \t")
 		if targetEnd < 0 {
 			return nil
 		}
-		msg := strings.TrimLeft(rest[targetEnd+1:], " 	")
+		msg := strings.TrimLeft(rest[targetEnd+1:], " \t")
 		if msg == "" {
 			return nil
 		}
-		return []signedCommandArgSpec{{names: []string{"message"}, value: msg}}
+		return []signedCommandArgSpec{{names: signedArgMessageOnly, value: msg}}
 	default:
 		return nil
 	}
@@ -514,7 +529,13 @@ func (s *session) verifySignedChatCommand(command protocol.SignedChatCommand, la
 	origLastMillis := chain.lastMillis
 	s.chatMu.Unlock()
 
-	matched := make([]bool, len(signableArgs))
+	var matchedBuf [4]bool
+	var matched []bool
+	if len(signableArgs) <= len(matchedBuf) {
+		matched = matchedBuf[:len(signableArgs)]
+	} else {
+		matched = make([]bool, len(signableArgs))
+	}
 	for _, argSig := range command.ArgumentSignatures {
 		if len(argSig.Signature) != protocol.MaxChatSignatureLength {
 			s.breakChatChain(chain)

@@ -13,8 +13,9 @@ import (
 // worldBorderSnapshot 返回当前世界边界的中心与半边长。
 func (s *Server) worldBorderSnapshot() (centerX, centerZ, half float64) {
 	s.borderMu.RLock()
-	defer s.borderMu.RUnlock()
-	return s.borderCenterX, s.borderCenterZ, s.borderHalfSize
+	centerX, centerZ, half = s.borderCenterX, s.borderCenterZ, s.borderHalfSize
+	s.borderMu.RUnlock()
+	return centerX, centerZ, half
 }
 
 // worldBorderLerpTicks 把剩余 tick 数限制到协议 VarInt 可表示范围。
@@ -177,15 +178,17 @@ func (s *Server) worldBorderWarningDelayPacket() []byte {
 // worldBorderDamageConfig 返回边界伤害参数。
 func (s *Server) worldBorderDamageConfig() (amount, buffer float64) {
 	s.borderMu.RLock()
-	defer s.borderMu.RUnlock()
-	return s.borderDamageAmount, s.borderDamageBuffer
+	amount, buffer = s.borderDamageAmount, s.borderDamageBuffer
+	s.borderMu.RUnlock()
+	return amount, buffer
 }
 
 // worldBorderWarningConfig 返回客户端警告距离与警告时间（tick）。
 func (s *Server) worldBorderWarningConfig() (warningBlocks, warningTime int32) {
 	s.borderMu.RLock()
-	defer s.borderMu.RUnlock()
-	return s.borderWarningBlocks, s.borderWarningTime
+	warningBlocks, warningTime = s.borderWarningBlocks, s.borderWarningTime
+	s.borderMu.RUnlock()
+	return warningBlocks, warningTime
 }
 
 // worldBorderDamageFor 计算越过伤害缓冲区后的单次伤害：与原版一致，按
@@ -251,12 +254,17 @@ func (s *session) syncWorldBorderClamp(x, y, z float64, yaw, pitch float32) {
 
 // tickWorldBorderDamage 每秒对越过伤害缓冲区的玩家结算一次边界伤害。
 func (s *session) tickWorldBorderDamage(server *Server, x, z float64) {
-	centerX, centerZ, half := server.worldBorderSnapshot()
-	if half <= 0 || server.worldAge.Load()%20 != 0 {
+	if server.worldAge.Load()%20 != 0 {
+		return
+	}
+	server.borderMu.RLock()
+	centerX, centerZ, half := server.borderCenterX, server.borderCenterZ, server.borderHalfSize
+	amount, buffer := server.borderDamageAmount, server.borderDamageBuffer
+	server.borderMu.RUnlock()
+	if half <= 0 || amount <= 0 {
 		return
 	}
 	distance := math.Max(math.Abs(x-centerX)-half, math.Abs(z-centerZ)-half)
-	amount, buffer := server.worldBorderDamageConfig()
 	damage := worldBorderDamageFor(distance, buffer, amount)
 	if damage <= 0 {
 		return

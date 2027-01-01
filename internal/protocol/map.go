@@ -42,7 +42,25 @@ type MapPatch struct {
 // EncodeMapItemData 编码地图更新。icons 为 nil 时不发送图标数组；
 // patch 为 nil 时不发送颜色补丁。
 func EncodeMapItemData(mapID int32, scale int8, locked bool, icons []MapIcon, patch *MapPatch) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDMapItemData))
+	size := varIntLen(PlayPacketIDMapItemData) + varIntLen(mapID) + 2
+	if icons == nil {
+		size++
+	} else {
+		size += 1 + varIntLen(int32(len(icons)))
+		for _, icon := range icons {
+			size += varIntLen(icon.Type) + 4
+			if icon.DisplayName != nil {
+				size += len(icon.DisplayName)
+			}
+		}
+	}
+	if patch == nil {
+		size++
+	} else {
+		size += 4 + varIntLen(int32(len(patch.Colors))) + len(patch.Colors)
+	}
+	packet := make([]byte, 0, size)
+	packet = AppendVarInt(packet, int32(PlayPacketIDMapItemData))
 	packet = AppendVarInt(packet, mapID)
 	packet = append(packet, byte(scale))
 	packet = AppendBool(packet, locked)

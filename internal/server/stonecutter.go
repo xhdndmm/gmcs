@@ -296,9 +296,9 @@ func (s *Server) sendStonecutterContent(player *session) {
 		return
 	}
 	backing := stonecutterSlotBacking{player: player, state: state}
-	slots := make([][]byte, 0, stonecutterSlots)
+	slots := make([][]byte, stonecutterSlots)
 	for i := 0; i < stonecutterSlots; i++ {
-		slots = append(slots, backing.Get(i).AppendSlot(nil))
+		slots[i] = backing.Get(i).AppendSlot(nil)
 	}
 	_ = player.writePacket(protocol.EncodeContainerSetContent(
 		player.windowID, player.windowState, slots, player.getCursor().AppendSlot(nil)))

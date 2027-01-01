@@ -52,6 +52,9 @@ func (s *Server) waypointIconFor(uuid [16]byte) (waypointIconConfig, bool) {
 
 // handleWaypointCommand 处理 /waypoint list 与 /waypoint modify <目标> color|style。
 func (s *Server) handleWaypointCommand(player *session, source commandSource, argument string) commandResult {
+	if player == nil {
+		return commandFailure()
+	}
 	fields := strings.Fields(argument)
 	if len(fields) == 0 {
 		player.tryWrite(protocol.EncodeSystemChat(waypointUsage))
@@ -226,9 +229,14 @@ func (s *Server) handleWaypointModify(player *session, source commandSource, arg
 	}
 }
 
+const maxWaypointIcons = 4096
+
 func (s *Server) saveWaypointConfigLocked(id [16]byte, cfg waypointIconConfig) {
 	if !cfg.HasColor && cfg.Style == "" {
 		delete(s.waypointIcons, id)
+		return
+	}
+	if _, exists := s.waypointIcons[id]; !exists && len(s.waypointIcons) >= maxWaypointIcons {
 		return
 	}
 	s.waypointIcons[id] = cfg
@@ -274,14 +282,20 @@ func (s *Server) waypointPacketForObserver(observer, target *session, op protoco
 	}
 	txRange := target.attributeValue(attrWaypointTransmitRange)
 	rxRange := observer.attributeValue(attrWaypointReceiveRange)
+	if !finiteFloat(txRange) || !finiteFloat(rxRange) {
+		return nil
+	}
 	maxRange := txRange
 	if rxRange < maxRange {
 		maxRange = rxRange
 	}
 	ox, _, oz, _, _ := observer.playerPosition()
 	tx, ty, tz, _, _ := target.playerPosition()
+	if !finiteFloat(ox) || !finiteFloat(oz) || !finiteFloat(tx) || !finiteFloat(ty) || !finiteFloat(tz) {
+		return nil
+	}
 	dist := math.Hypot(tx-ox, tz-oz)
-	if maxRange <= 0 || dist > maxRange {
+	if !finiteFloat(dist) || maxRange <= 0 || dist > maxRange {
 		return nil
 	}
 	wp := protocol.TrackedWaypoint{

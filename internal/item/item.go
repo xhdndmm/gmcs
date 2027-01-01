@@ -337,9 +337,14 @@ func (s Stack) EnchantmentLevel(id int32) int32 {
 	return 0
 }
 
+const maxEnchantments = 64
+
 // WithEnchantment 返回把指定附魔设为给定等级的堆栈副本（含并发安全考量，
 // 总是新建切片）。等级 <= 0 表示移除该附魔。
 func (s Stack) WithEnchantment(id, level int32) Stack {
+	if id < 0 {
+		return s
+	}
 	idx := -1
 	for i, entry := range s.Enchantments {
 		if entry.ID == id {
@@ -371,6 +376,9 @@ func (s Stack) WithEnchantment(id, level int32) Stack {
 		clone := s
 		clone.Enchantments = entries
 		return clone
+	}
+	if len(s.Enchantments) >= maxEnchantments {
+		return s
 	}
 	insertAt := len(s.Enchantments)
 	for i, entry := range s.Enchantments {

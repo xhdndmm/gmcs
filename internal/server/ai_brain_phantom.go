@@ -92,9 +92,9 @@ func phantomFightStart(ctx *aiContext) {
 	if m == nil {
 		return
 	}
-	phantomEnsureAnchor(ctx)
-	m.phantomState().NextSweepTicks = phantomInitialSweepTicks
-	m.phantomState().AttackPhase = phantomAttackPhaseCircle
+	ps := phantomEnsureAnchor(ctx)
+	ps.NextSweepTicks = phantomInitialSweepTicks
+	ps.AttackPhase = phantomAttackPhaseCircle
 	if nearest := ctx.senses.nearest; nearest != nil {
 		phantomSetAnchorAboveTarget(ctx, nearest)
 	}
@@ -102,22 +102,23 @@ func phantomFightStart(ctx *aiContext) {
 
 func phantomFightStop(ctx *aiContext) {
 	m := ctx.m
-	if m == nil {
+	if m == nil || m.phantom == nil {
 		return
 	}
-	if m.phantomState().AttackPhase == phantomAttackPhaseSwoop {
-		m.phantomState().AttackPhase = phantomAttackPhaseCircle
-		m.phantomState().Flags &^= phantomFlagOrbitActive
+	ps := m.phantom
+	if ps.AttackPhase == phantomAttackPhaseSwoop {
+		ps.AttackPhase = phantomAttackPhaseCircle
+		ps.Flags &^= phantomFlagOrbitActive
 	}
-	if m.phantomState().Flags&phantomFlagAnchorSet == 0 {
+	if ps.Flags&phantomFlagAnchorSet == 0 {
 		return
 	}
 	roll := ctx.nextInt(phantomAnchorStopRand)
 	if ctx.w == nil {
 		return
 	}
-	if gy, ok := ctx.w.GroundYLoaded(int(m.phantomState().AnchorX), int(m.phantomState().AnchorZ)); ok {
-		m.phantomState().AnchorY = int32(int(gy) + phantomAnchorStopMin + roll)
+	if gy, ok := ctx.w.GroundYLoaded(int(ps.AnchorX), int(ps.AnchorZ)); ok {
+		ps.AnchorY = int32(int(gy) + phantomAnchorStopMin + roll)
 	}
 }
 
@@ -128,21 +129,20 @@ func phantomFightTick(ctx *aiContext) {
 		finishBrainAction(ctx, false, false)
 		return
 	}
-	if m.phantomState().AttackPhase == phantomAttackPhaseSwoop {
+	ps := m.phantomState()
+	if ps.AttackPhase == phantomAttackPhaseSwoop {
 		phantomSweepTick(ctx, nearest)
 		return
 	}
-	if m.phantomState().NextSweepTicks > 0 {
-		m.phantomState().NextSweepTicks--
+	if ps.NextSweepTicks > 0 {
+		ps.NextSweepTicks--
 	}
-	if m.phantomState().NextSweepTicks <= 0 {
-		m.phantomState().AttackPhase = phantomAttackPhaseSwoop
+	if ps.NextSweepTicks <= 0 {
+		ps.AttackPhase = phantomAttackPhaseSwoop
 		phantomSetAnchorAboveTarget(ctx, nearest)
-		m.phantomState().NextSweepTicks = int32((phantomSweepTicksBase + ctx.nextInt(phantomSweepTicksRand)) * phantomSweepTicksScale)
-		m.phantomState().Flags &^= phantomFlagOrbitActive
+		ps.NextSweepTicks = int32((phantomSweepTicksBase + ctx.nextInt(phantomSweepTicksRand)) * phantomSweepTicksScale)
+		ps.Flags &^= phantomFlagOrbitActive
 		m.WasInRange = false
-	}
-	if m.phantomState().AttackPhase == phantomAttackPhaseSwoop {
 		phantomSweepTick(ctx, nearest)
 		return
 	}
@@ -151,8 +151,9 @@ func phantomFightTick(ctx *aiContext) {
 
 func phantomSweepTick(ctx *aiContext, nearest *session) {
 	m := ctx.m
+	ps := m.phantomState()
 	px, py, pz, _, _ := nearest.playerPosition()
-	m.phantomState().TargetX, m.phantomState().TargetY, m.phantomState().TargetZ = px, py+1, pz
+	ps.TargetX, ps.TargetY, ps.TargetZ = px, py+1, pz
 	inRange := ctx.senses.nearestDistance <= 2.2 && math.Abs(py-m.Y) <= 2
 	if inRange {
 		if !m.WasInRange && m.AttackCooldown < mobAttackWindupTicks {
@@ -162,8 +163,8 @@ func phantomSweepTick(ctx *aiContext, nearest *session) {
 		if m.AttackCooldown <= 0 {
 			m.AttackCooldown = mobAttackCooldownFor(m, mobAttackCooldown)
 			ctx.attackPlayer(nearest, ctx.stats.damage)
-			m.phantomState().AttackPhase = phantomAttackPhaseCircle
-			m.phantomState().Flags &^= phantomFlagOrbitActive
+			ps.AttackPhase = phantomAttackPhaseCircle
+			ps.Flags &^= phantomFlagOrbitActive
 		}
 		finishBrainAction(ctx, false, false)
 		return
@@ -182,21 +183,22 @@ func phantomCircleTick(ctx *aiContext) {
 	if m == nil {
 		return
 	}
-	if m.phantomState().Flags&phantomFlagOrbitActive == 0 {
+	ps := m.phantomState()
+	if ps.Flags&phantomFlagOrbitActive == 0 {
 		phantomCircleStart(ctx)
 	}
 	if ctx.nextInt(phantomOrbitHeightDelay) == 0 {
-		m.phantomState().Height = phantomOrbitMinHeight + ctx.randomFloat()*phantomOrbitHeightRange
+		ps.Height = phantomOrbitMinHeight + ctx.randomFloat()*phantomOrbitHeightRange
 	}
 	if ctx.nextInt(phantomOrbitDistanceDelay) == 0 {
-		m.phantomState().Distance++
-		if m.phantomState().Distance > phantomOrbitMaxDistance {
-			m.phantomState().Distance = phantomOrbitMinDistance
-			m.phantomState().Clockwise = -m.phantomState().Clockwise
+		ps.Distance++
+		if ps.Distance > phantomOrbitMaxDistance {
+			ps.Distance = phantomOrbitMinDistance
+			ps.Clockwise = -ps.Clockwise
 		}
 	}
 	if ctx.nextInt(phantomOrbitAngleDelay) == 0 {
-		m.phantomState().Angle = ctx.randomFloat() * 2 * math.Pi
+		ps.Angle = ctx.randomFloat() * 2 * math.Pi
 		phantomSelectNext(ctx)
 	}
 	if phantomTouchingTarget(m) {
@@ -204,52 +206,58 @@ func phantomCircleTick(ctx *aiContext) {
 	}
 	if ctx.w != nil {
 		bx, by, bz := int(math.Floor(m.X)), int(math.Floor(m.Y)), int(math.Floor(m.Z))
-		if m.phantomState().TargetY < m.Y && !ctx.s.isAirState(ctx.w.BlockAtNoLoad(bx, by-1, bz)) {
-			if m.phantomState().Height < 1 {
-				m.phantomState().Height = 1
+		if ps.TargetY < m.Y && !ctx.s.isAirState(ctx.w.BlockAtNoLoad(bx, by-1, bz)) {
+			if ps.Height < 1 {
+				ps.Height = 1
 			}
 			phantomSelectNext(ctx)
 		}
-		if m.phantomState().TargetY > m.Y && !ctx.s.isAirState(ctx.w.BlockAtNoLoad(bx, by+1, bz)) {
-			if m.phantomState().Height > -1 {
-				m.phantomState().Height = -1
+		if ps.TargetY > m.Y && !ctx.s.isAirState(ctx.w.BlockAtNoLoad(bx, by+1, bz)) {
+			if ps.Height > -1 {
+				ps.Height = -1
 			}
 			phantomSelectNext(ctx)
 		}
 	}
 	moved := ctx.s.moveFlyingMobTowardWorld(ctx.w, m,
-		m.phantomState().TargetX, m.phantomState().TargetY, m.phantomState().TargetZ, ctx.stats.walkSpeed)
+		ps.TargetX, ps.TargetY, ps.TargetZ, ctx.stats.walkSpeed)
 	finishBrainAction(ctx, true, moved)
 }
 
 func phantomCircleStart(ctx *aiContext) {
 	m := ctx.m
-	m.phantomState().Distance = phantomOrbitMinDistance + ctx.randomFloat()*(phantomOrbitMaxDistance-phantomOrbitMinDistance)
-	m.phantomState().Height = phantomOrbitMinHeight + ctx.randomFloat()*phantomOrbitHeightRange
+	ps := m.phantomState()
+	ps.Distance = phantomOrbitMinDistance + ctx.randomFloat()*(phantomOrbitMaxDistance-phantomOrbitMinDistance)
+	ps.Height = phantomOrbitMinHeight + ctx.randomFloat()*phantomOrbitHeightRange
 	if ctx.random()&1 != 0 {
-		m.phantomState().Clockwise = 1
+		ps.Clockwise = 1
 	} else {
-		m.phantomState().Clockwise = -1
+		ps.Clockwise = -1
 	}
 	phantomEnsureAnchor(ctx)
-	m.phantomState().Flags |= phantomFlagOrbitActive
+	ps.Flags |= phantomFlagOrbitActive
 	phantomSelectNext(ctx)
 }
 
-func phantomEnsureAnchor(ctx *aiContext) {
+func phantomEnsureAnchor(ctx *aiContext) *mobPhantomState {
 	m := ctx.m
-	if m == nil || m.phantomState().Flags&phantomFlagAnchorSet != 0 {
-		return
+	if m == nil {
+		return nil
 	}
-	m.phantomState().AnchorX = int32(math.Floor(m.X))
-	m.phantomState().AnchorY = int32(math.Floor(m.Y)) + 5
-	m.phantomState().AnchorZ = int32(math.Floor(m.Z))
-	m.phantomState().Flags |= phantomFlagAnchorSet
+	ps := m.phantomState()
+	if ps.Flags&phantomFlagAnchorSet != 0 {
+		return ps
+	}
+	ps.AnchorX = int32(math.Floor(m.X))
+	ps.AnchorY = int32(math.Floor(m.Y)) + 5
+	ps.AnchorZ = int32(math.Floor(m.Z))
+	ps.Flags |= phantomFlagAnchorSet
+	return ps
 }
 
 func phantomSetAnchorAboveTarget(ctx *aiContext, nearest *session) {
 	m := ctx.m
-	if m == nil || nearest == nil || m.phantomState().Flags&phantomFlagAnchorSet == 0 {
+	if m == nil || nearest == nil || m.phantom == nil || m.phantom.Flags&phantomFlagAnchorSet == 0 {
 		return
 	}
 	px, py, pz, _, _ := nearest.playerPosition()
@@ -259,7 +267,7 @@ func phantomSetAnchorAboveTarget(ctx *aiContext, nearest *session) {
 	if ay < world.SeaLevel {
 		ay = world.SeaLevel + 1
 	}
-	m.phantomState().AnchorX, m.phantomState().AnchorY, m.phantomState().AnchorZ = ax, int32(ay), az
+	m.phantom.AnchorX, m.phantom.AnchorY, m.phantom.AnchorZ = ax, int32(ay), az
 }
 
 func phantomSelectNext(ctx *aiContext) {
@@ -267,15 +275,19 @@ func phantomSelectNext(ctx *aiContext) {
 	if m == nil {
 		return
 	}
-	phantomEnsureAnchor(ctx)
-	m.phantomState().Angle += m.phantomState().Clockwise * phantomOrbitAngleStepDeg * float32(math.Pi/180.0)
-	m.phantomState().TargetX = float64(m.phantomState().AnchorX) + float64(m.phantomState().Distance)*float64(math.Cos(float64(m.phantomState().Angle)))
-	m.phantomState().TargetY = float64(m.phantomState().AnchorY) - 4 + float64(m.phantomState().Height)
-	m.phantomState().TargetZ = float64(m.phantomState().AnchorZ) + float64(m.phantomState().Distance)*float64(math.Sin(float64(m.phantomState().Angle)))
+	ps := phantomEnsureAnchor(ctx)
+	ps.Angle += ps.Clockwise * phantomOrbitAngleStepDeg * float32(math.Pi/180.0)
+	ps.TargetX = float64(ps.AnchorX) + float64(ps.Distance)*float64(math.Cos(float64(ps.Angle)))
+	ps.TargetY = float64(ps.AnchorY) - 4 + float64(ps.Height)
+	ps.TargetZ = float64(ps.AnchorZ) + float64(ps.Distance)*float64(math.Sin(float64(ps.Angle)))
 }
 
 func phantomTouchingTarget(m *mob) bool {
-	dx, dy, dz := m.phantomState().TargetX-m.X, m.phantomState().TargetY-m.Y, m.phantomState().TargetZ-m.Z
+	if m.phantom == nil {
+		return false
+	}
+	ps := m.phantom
+	dx, dy, dz := ps.TargetX-m.X, ps.TargetY-m.Y, ps.TargetZ-m.Z
 	return dx*dx+dy*dy+dz*dz < 4
 }
 

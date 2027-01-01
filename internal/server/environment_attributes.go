@@ -636,7 +636,7 @@ func loadDatapackEnvironmentAttributes(worldDir string) (map[string]dimensionTyp
 					return nil
 				}
 				id := nsName + ":" + strings.TrimSuffix(filepath.ToSlash(rel), ".json")
-				raw, err := os.ReadFile(path)
+				raw, err := readRegularFileBounded(path, maxDatapackJSONSize)
 				if err != nil {
 					return nil
 				}
@@ -675,7 +675,7 @@ func loadDatapackEnvironmentAttributes(worldDir string) (map[string]dimensionTyp
 					return nil
 				}
 				id := nsName + ":" + strings.TrimSuffix(filepath.ToSlash(rel), ".json")
-				raw, err := os.ReadFile(path)
+				raw, err := readRegularFileBounded(path, maxDatapackJSONSize)
 				if err != nil {
 					return nil
 				}
@@ -871,22 +871,22 @@ func (s *Server) forEachActiveTimelineID(dim world.Dimension, fn func(tlID strin
 }
 
 func applyEnvFloatModifier(base, arg float64, modifier string) float64 {
-	switch modifier {
-	case "add":
-		return base + arg
-	case "multiply":
-		return base * arg
-	case "override":
-		return arg
+	if !isFiniteFloat64(arg) {
+		return base
 	}
+	var out float64
 	switch strings.ToLower(strings.TrimSpace(modifier)) {
 	case "add":
-		return base + arg
+		out = base + arg
 	case "multiply":
-		return base * arg
+		out = base * arg
 	default:
-		return arg
+		out = arg
 	}
+	if !isFiniteFloat64(out) {
+		return base
+	}
+	return out
 }
 
 // envBoolAt 按“维度基础属性 -> 激活 Timelines -> 群系属性”顺序求值布尔环境属性。
@@ -926,7 +926,7 @@ func (s *Server) envFloatAt(dim world.Dimension, biomeID, attrID string, dayTime
 
 	applyEntry := func(entry envAttributeEntry) {
 		v, ok := envEntryFloat(entry)
-		if !ok {
+		if !ok || !isFiniteFloat64(v) {
 			return
 		}
 		if !found {
@@ -942,7 +942,7 @@ func (s *Server) envFloatAt(dim world.Dimension, biomeID, attrID string, dayTime
 	}
 	if s != nil {
 		s.forEachActiveTimelineID(dim, func(tlID string) {
-			if tv, ok := s.timelineFloatAt(tlID, normAttr, dayTime, val); ok {
+			if tv, ok := s.timelineFloatAt(tlID, normAttr, dayTime, val); ok && isFiniteFloat64(tv) {
 				val, found = tv, true
 			}
 		})
@@ -951,6 +951,9 @@ func (s *Server) envFloatAt(dim world.Dimension, biomeID, attrID string, dayTime
 		if entry, ok := bCfg.Attributes[normAttr]; ok {
 			applyEntry(entry)
 		}
+	}
+	if found && !isFiniteFloat64(val) {
+		return 0, false
 	}
 	return val, found
 }

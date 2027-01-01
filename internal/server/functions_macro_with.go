@@ -45,11 +45,7 @@ func (s *Server) resolveFunctionWithSource(player *session, source commandSource
 		if len(args) == 3 {
 			path = args[2]
 		}
-		val, err := s.readStorageCompoundForMacro(id, path)
-		if err != nil {
-			return "", nil, false, err
-		}
-		converted, err := convertStorageMacroValues(val)
+		converted, err := s.readStorageMacroValues(id, path)
 		if err != nil {
 			return "", nil, false, err
 		}
@@ -148,6 +144,43 @@ func (s *Server) readStorageCompoundForMacro(id, path string) (map[string]any, e
 	return compound, nil
 }
 
+// readStorageMacroValues 在读锁内直接将目标复合标签转换为字符串映射，
+// 避免为仅读取一次的宏参数深拷贝整个 storage 子树。
+func (s *Server) readStorageMacroValues(id, path string) (map[string]string, error) {
+	s.dataStorageMu.RLock()
+	root := s.dataStorage[id]
+	var val any
+	var exists bool
+	var err error
+	if path == "" {
+		if root != nil {
+			val = root
+			exists = true
+		}
+	} else if root != nil {
+		val, exists, err = storageGetPath(root, path)
+	}
+	if err != nil {
+		s.dataStorageMu.RUnlock()
+		return nil, err
+	}
+	if !exists {
+		s.dataStorageMu.RUnlock()
+		if path == "" {
+			return nil, fmt.Errorf("Storage %s 不存在", id)
+		}
+		return nil, fmt.Errorf("Storage %s 中未找到路径 %s", id, path)
+	}
+	compound, ok := val.(map[string]any)
+	if !ok {
+		s.dataStorageMu.RUnlock()
+		return nil, fmt.Errorf("宏参数来源必须是复合标签（Compound）")
+	}
+	converted, err := convertStorageMacroValues(compound)
+	s.dataStorageMu.RUnlock()
+	return converted, err
+}
+
 func convertStorageMacroValues(values map[string]any) (map[string]string, error) {
 	converted := make(map[string]string, len(values))
 	for name, value := range values {
@@ -222,21 +255,29 @@ func extractCommandDataMacroValues(data commandData, path string) (map[string]st
 // 去掉字符串引号以及整数/浮点数的 NBT 类型后缀（b/s/L/f/d）。
 func normalizeSNBTValueForMacro(raw string) string {
 	trimmed := strings.TrimSpace(raw)
-	if unquoted, ok := parseSNBTQuotedString(trimmed); ok {
-		return unquoted
+	if len(trimmed) < 2 {
+		return trimmed
 	}
-	if len(trimmed) >= 2 {
-		last := trimmed[len(trimmed)-1]
-		body := trimmed[:len(trimmed)-1]
-		switch last {
-		case 'b', 'B', 's', 'S', 'l', 'L':
-			if _, err := strconv.ParseInt(body, 10, 64); err == nil {
-				return body
-			}
-		case 'f', 'F', 'd', 'D':
-			if _, err := strconv.ParseFloat(body, 64); err == nil {
-				return body
-			}
+	if trimmed[0] == '"' && trimmed[len(trimmed)-1] == '"' {
+		if unquoted, err := strconv.Unquote(trimmed); err == nil {
+			return unquoted
+		}
+		return trimmed
+	}
+	first := trimmed[0]
+	if (first < '0' || first > '9') && first != '-' && first != '+' && first != '.' {
+		return trimmed
+	}
+	last := trimmed[len(trimmed)-1]
+	body := trimmed[:len(trimmed)-1]
+	switch last {
+	case 'b', 'B', 's', 'S', 'l', 'L':
+		if _, err := strconv.ParseInt(body, 10, 64); err == nil {
+			return body
+		}
+	case 'f', 'F', 'd', 'D':
+		if _, err := strconv.ParseFloat(body, 64); err == nil {
+			return body
 		}
 	}
 	return trimmed
