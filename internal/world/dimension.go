@@ -6,6 +6,7 @@ package world
 
 import (
 	"fmt"
+	"sync"
 
 	"gmcs/internal/registry"
 	"gmcs/internal/world/vanilla"
@@ -30,6 +31,29 @@ const (
 	DimensionNether
 	DimensionEnd
 )
+
+const dimensionCount = 3
+
+var (
+	seaLevelOnce  sync.Once
+	seaLevelCache [dimensionCount]int
+
+	dimSettingsOnce  sync.Once
+	dimSettingsCache [dimensionCount]vanilla.DimensionSettings
+
+	dimTypeIDOnce  sync.Once
+	dimTypeIDCache [dimensionCount]int32
+)
+
+func (d Dimension) cacheIndex() int {
+	if d == DimensionNether {
+		return int(DimensionNether)
+	}
+	if d == DimensionEnd {
+		return int(DimensionEnd)
+	}
+	return int(DimensionOverworld)
+}
 
 // AllDimensions 返回全部维度（固定顺序，便于确定性遍历）。
 func AllDimensions() []Dimension {
@@ -95,28 +119,38 @@ func (d Dimension) dimensionTypeName() string {
 // NoiseGeneratorSettings.seaLevel / ServerLevel.getSeaLevel()）。
 // 主世界为 63（最高水方块位于 62），下界为 32，末地为 0。
 func (d Dimension) SeaLevel() int {
-	data, err := vanilla.Load()
-	if err != nil {
-		panic("world: 加载世界生成数据失败：" + err.Error())
-	}
-	setting, err := data.NoiseSetting(d.noiseSettingName())
-	if err != nil {
-		panic("world: 读取海平面失败：" + err.Error())
-	}
-	return setting.SeaLevel
+	seaLevelOnce.Do(func() {
+		data, err := vanilla.Load()
+		if err != nil {
+			panic("world: 加载世界生成数据失败：" + err.Error())
+		}
+		for _, dim := range [...]Dimension{DimensionOverworld, DimensionNether, DimensionEnd} {
+			setting, err := data.NoiseSetting(dim.noiseSettingName())
+			if err != nil {
+				panic("world: 读取海平面失败：" + err.Error())
+			}
+			seaLevelCache[dim] = setting.SeaLevel
+		}
+	})
+	return seaLevelCache[d.cacheIndex()]
 }
 
 // DimensionSettings 返回该维度的原版 dimension_type 设置（刷怪亮度等）。
 func (d Dimension) DimensionSettings() vanilla.DimensionSettings {
-	data, err := vanilla.Load()
-	if err != nil {
-		panic("world: 加载世界生成数据失败：" + err.Error())
-	}
-	setting, err := data.DimensionType(d.dimensionTypeName())
-	if err != nil {
-		panic("world: 读取维度设置失败：" + err.Error())
-	}
-	return setting
+	dimSettingsOnce.Do(func() {
+		data, err := vanilla.Load()
+		if err != nil {
+			panic("world: 加载世界生成数据失败：" + err.Error())
+		}
+		for _, dim := range [...]Dimension{DimensionOverworld, DimensionNether, DimensionEnd} {
+			setting, err := data.DimensionType(dim.dimensionTypeName())
+			if err != nil {
+				panic("world: 读取维度设置失败：" + err.Error())
+			}
+			dimSettingsCache[dim] = setting
+		}
+	})
+	return dimSettingsCache[d.cacheIndex()]
 }
 
 // SectionRange 返回该维度对应的全局 section 索引区间 [low, high)。
@@ -141,11 +175,16 @@ func (d Dimension) Name() string {
 // TypeID 返回同步注册表 minecraft:dimension_type 中该维度的条目 ID
 // （Login/Respawn 包的 dimension type）。缺失属于部署错误。
 func (d Dimension) TypeID() int32 {
-	id, ok := registry.SyncEntryID("minecraft:dimension_type", d.Name())
-	if !ok {
-		panic("world: 同步注册表缺少维度类型 " + d.Name())
-	}
-	return id
+	dimTypeIDOnce.Do(func() {
+		for _, dim := range [...]Dimension{DimensionOverworld, DimensionNether, DimensionEnd} {
+			id, ok := registry.SyncEntryID("minecraft:dimension_type", dim.Name())
+			if !ok {
+				panic("world: 同步注册表缺少维度类型 " + dim.Name())
+			}
+			dimTypeIDCache[dim] = id
+		}
+	})
+	return dimTypeIDCache[d.cacheIndex()]
 }
 
 // ParseDimension 解析维度名（接受 "overworld"、"minecraft:overworld" 等写法，
@@ -155,12 +194,12 @@ func ParseDimension(name string) (Dimension, bool) {
 	if len(normalized) >= len("minecraft:") && normalized[:len("minecraft:")] == "minecraft:" {
 		normalized = normalized[len("minecraft:"):]
 	}
-	switch lower(normalized) {
-	case "overworld":
+	switch {
+	case equalFoldASCII(normalized, "overworld"):
 		return DimensionOverworld, true
-	case "the_nether", "nether":
+	case equalFoldASCII(normalized, "the_nether"), equalFoldASCII(normalized, "nether"):
 		return DimensionNether, true
-	case "the_end", "end":
+	case equalFoldASCII(normalized, "the_end"), equalFoldASCII(normalized, "end"):
 		return DimensionEnd, true
 	}
 	return 0, false
@@ -171,15 +210,21 @@ func (d Dimension) String() string {
 	return d.Name()
 }
 
-// lower 是 ASCII 小写化（避免为解析维度引入 strings 依赖的额外分配）。
-func lower(s string) string {
-	buffer := []byte(s)
-	for i, c := range buffer {
+// equalFoldASCII 判断 s 与全小写 ASCII 常量 target 是否大小写不敏感相等（零分配）。
+func equalFoldASCII(s, target string) bool {
+	if len(s) != len(target) {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
 		if c >= 'A' && c <= 'Z' {
-			buffer[i] = c + ('a' - 'A')
+			c += 'a' - 'A'
+		}
+		if c != target[i] {
+			return false
 		}
 	}
-	return string(buffer)
+	return true
 }
 
 // NewGenerator 按维度创建地形生成器。主世界只使用原版算法生成器；

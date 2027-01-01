@@ -109,11 +109,13 @@ var freezeDamageType = sync.OnceValue(func() int32 {
 // equipmentPreventsFreeze 报告穿戴的护甲是否命中原版 freeze_immune_wearables
 // 标签（皮革头盔/胸甲/护腿/靴子等，任一件即免疫）。
 // LivingEntity.canFreeze 对穿戴物品的检查只有这一项，生物与玩家共用。
+var freezeImmuneSlots = [5]byte{
+	protocol.EquipmentHead, protocol.EquipmentChest, protocol.EquipmentLegs,
+	protocol.EquipmentFeet, protocol.EquipmentBody,
+}
+
 func equipmentPreventsFreeze(stacks *[protocol.EquipmentSlotCount]item.Stack) bool {
-	for _, slot := range []byte{
-		protocol.EquipmentHead, protocol.EquipmentChest, protocol.EquipmentLegs,
-		protocol.EquipmentFeet, protocol.EquipmentBody,
-	} {
+	for _, slot := range freezeImmuneSlots {
 		stack := stacks[slot]
 		if stack.ItemID != 0 && registry.ItemInTag("minecraft:freeze_immune_wearables", stack.ItemID) {
 			return true
@@ -249,7 +251,8 @@ func (s *Server) tickMobMagma(w *world.World, m *mob) (mobEnvironment, bool) {
 func (s *session) tickPlayerFreeze(server *Server, blocks environmentBlocks, waterCauldron bool) {
 	// 常见情况：既不在火/岩浆/细雪/水炼药锅里，也没有待衰减的冻结 tick。
 	// 直接返回，避免每 tick 为每个玩家取装备快照（canFreeze 会拿 stateMu）。
-	if !blocks.fire && !blocks.lava && !blocks.powderSnow && !waterCauldron && s.ticksFrozen.Load() == 0 {
+	frozen := s.ticksFrozen.Load()
+	if !blocks.fire && !blocks.lava && !blocks.powderSnow && !waterCauldron && frozen == 0 {
 		return
 	}
 	canFreeze := s.canFreeze()
@@ -257,13 +260,16 @@ func (s *session) tickPlayerFreeze(server *Server, blocks environmentBlocks, wat
 	// 火方块/岩浆/水炼药锅的 CLEAR_FREEZE 优先于进雪累加（原版这些效果
 	// 都是方块内效果）。
 	case blocks.fire || blocks.lava || waterCauldron:
+		frozen = 0
 		s.ticksFrozen.Store(0)
 	case blocks.powderSnow && canFreeze:
-		s.ticksFrozen.Store(min(s.ticksFrozen.Load()+int32(blocks.powderSnowBlocks), mobFreezeTicksRequired))
+		frozen = min(frozen+int32(blocks.powderSnowBlocks), mobFreezeTicksRequired)
+		s.ticksFrozen.Store(frozen)
 	default:
-		s.ticksFrozen.Store(max(s.ticksFrozen.Load()-mobFreezeDecayPerTick, 0))
+		frozen = max(frozen-mobFreezeDecayPerTick, 0)
+		s.ticksFrozen.Store(frozen)
 	}
-	if s.ticksFrozen.Load() < mobFreezeTicksRequired || !canFreeze {
+	if frozen < mobFreezeTicksRequired || !canFreeze {
 		s.freezeHurtCooldown = 0
 		return
 	}
@@ -313,7 +319,8 @@ func (s *session) tickEnvironment(server *Server, players []*session) {
 	// 火/水/岩浆/仙人掌判定：扫描玩家碰撞盒覆盖的方块（收缩 1e-7，与原版
 	// Entity.checkInsideBlocks 的“与方块立方体严格重叠”一致），
 	// 而不是只看脚部与上方一格。
-	blocks := environmentInBox(w, playerBox(x, y, z))
+	box := playerBox(x, y, z)
+	blocks := environmentInBox(w, box)
 	inFire, inWater, inLava := blocks.fire, blocks.water, blocks.lava
 	fx, fy, fz := int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))
 	var envCol [2]uint16
@@ -357,7 +364,7 @@ func (s *session) tickEnvironment(server *Server, players []*session) {
 	// 流体推动：原版玩家在水中同样受水流/岩浆流推动。客户端负责位移，
 	// 服务端发送实体速度包；骑乘载具时由载具物理处理，避免双重推动。
 	if (inWater || inLava) && s.mountedVehicle.Load() == 0 {
-		pushX, _, pushZ := server.itemWaterFlowPush(w, playerBox(x, y, z), 0, 0)
+		pushX, _, pushZ := server.itemWaterFlowPush(w, box, 0, 0)
 		if math.Hypot(pushX, pushZ) > 1e-8 {
 			s.tryWrite(protocol.EncodeEntityVelocity(s.entityID, pushX, 0, pushZ))
 		}
@@ -366,7 +373,7 @@ func (s *session) tickEnvironment(server *Server, players []*session) {
 	// 气泡柱时 clearFire；水炼药锅的方块内效果同样熄灭着火。雨中判定为脚部
 	// 方块与包围盒顶部方块各一次，见 entityInRain）。
 	if inWater || inWaterCauldron || blocks.powderSnow ||
-		server.entityInRain(s.dimensionID(), x, y, z, playerBox(x, y, z).MaxY) {
+		server.entityInRain(s.dimensionID(), x, y, z, box.MaxY) {
 		s.fireTicks.Store(0)
 	}
 	// 着火：每秒 1 点火焰伤害并递减；岩浆中由岩浆伤害取代。

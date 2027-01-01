@@ -9,9 +9,46 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"sync"
 
 	"gmcs/internal/registry"
 )
+
+var (
+	geodeDirections  = [6][3]int{{0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}, {-1, 0, 0}, {1, 0, 0}}
+	geodeFacingNames = [6]string{"down", "up", "north", "south", "west", "east"}
+	geodeAirBlock    = SurfaceBlock{Name: "minecraft:air"}
+
+	geodeNoiseMu    sync.RWMutex
+	geodeNoiseCache = make(map[int64]*NormalNoise, 8)
+)
+
+const geodeNoiseCacheMax = 64
+
+func geodeNoiseForSeed(seed int64) *NormalNoise {
+	geodeNoiseMu.RLock()
+	if n, ok := geodeNoiseCache[seed]; ok {
+		geodeNoiseMu.RUnlock()
+		return n
+	}
+	geodeNoiseMu.RUnlock()
+
+	noise := NewNormalNoiseLegacySource(newLegacyRandom(seed), -4, []float64{1})
+	geodeNoiseMu.Lock()
+	if existing, ok := geodeNoiseCache[seed]; ok {
+		geodeNoiseMu.Unlock()
+		return existing
+	}
+	if len(geodeNoiseCache) >= geodeNoiseCacheMax {
+		for k := range geodeNoiseCache {
+			delete(geodeNoiseCache, k)
+			break
+		}
+	}
+	geodeNoiseCache[seed] = noise
+	geodeNoiseMu.Unlock()
+	return noise
+}
 
 type geodeConfiguration struct {
 	filling          stateProvider
@@ -127,11 +164,10 @@ func parseGeodeConfiguration(raw json.RawMessage) (*geodeConfiguration, error) {
 
 func geodeTagMatches(tag string, block SurfaceBlock) bool {
 	tag = strings.TrimPrefix(tag, "#")
-	if tag == "" {
+	if tag == "" || block.IsAir() {
 		return false
 	}
-	state, err := registry.BlockStateID(block.Name)
-	return err == nil && registry.BlockTagContains(tag, state)
+	return registry.BlockNameInTag(tag, block.Name)
 }
 
 type geodePoint struct {
@@ -169,8 +205,7 @@ func (r *Router) placeGeodeExactInWorld(world *featureWorld, chunk *GeneratedChu
 
 func (r *Router) placeGeodeExactWithView(chunk *GeneratedChunk, view geodeBlockAccess, random *legacyRandom, cfg geodeConfiguration, x, y, z int) {
 	// 原版 GeodeFeature 使用独立的 LegacyRandomSource 构造 -4..0 的 NormalNoise。
-	noiseRandom := newLegacyRandom(r.seed)
-	noise := NewNormalNoiseLegacySource(noiseRandom, -4, []float64{1})
+	noise := geodeNoiseForSeed(r.seed)
 	size := cfg.distribution.sample(random)
 	if size <= 0 {
 		return
@@ -188,15 +223,24 @@ func (r *Router) placeGeodeExactWithView(chunk *GeneratedChunk, view geodeBlockA
 	outerThreshold := 1 / math.Sqrt(cfg.layers[3]+scaled)
 	// 裂纹阈值每座晶洞固定采样一次，与裂纹是否生成无关。
 	crackThreshold := 1 / math.Sqrt(cfg.crackSize+random.nextDouble()/2+boolFloat(size > 3, scaled))
-	crack := random.nextFloat() < float32(cfg.crackChance)
-	points := make([]geodePoint, 0, size)
+	crackChance := float32(cfg.crackChance)
+	alternateChance := float32(cfg.alternateChance)
+	placementChance := float32(cfg.placementChance)
+	crack := random.nextFloat() < crackChance
+	cannotReplaceTag := strings.TrimPrefix(cfg.cannotReplace, "#")
+	invalidTag := strings.TrimPrefix(cfg.invalid, "#")
+	var pointsBuf [8]geodePoint
+	points := pointsBuf[:0]
+	if size > len(pointsBuf) {
+		points = make([]geodePoint, 0, size)
+	}
 	invalid := 0
 	for i := 0; i < size; i++ {
 		px := x + cfg.outerDistance.sample(random)
 		py := y + cfg.outerDistance.sample(random)
 		pz := z + cfg.outerDistance.sample(random)
 		block := view.BlockAt(px, py, pz)
-		if block.IsAir() || geodeTagMatches(cfg.invalid, block) {
+		if block.IsAir() || (invalidTag != "" && registry.BlockNameInTag(invalidTag, block.Name)) {
 			invalid++
 			if invalid > cfg.invalidLimit {
 				return
@@ -204,11 +248,12 @@ func (r *Router) placeGeodeExactWithView(chunk *GeneratedChunk, view geodeBlockA
 		}
 		points = append(points, geodePoint{x: px, y: py, z: pz, offset: cfg.pointOffset.sample(random)})
 	}
-	crackPoints := make([]geodePoint, 0)
+	var crackPointsBuf [3]geodePoint
+	crackPoints := crackPointsBuf[:0]
 	if crack {
 		side := random.nextIntBounded(4)
 		span := size*2 + 1
-		for _, dy := range []int{7, 5, 1} {
+		for _, dy := range [3]int{7, 5, 1} {
 			switch side {
 			case 0:
 				crackPoints = append(crackPoints, geodePoint{x: x + span, y: y + dy, z: z})
@@ -221,55 +266,95 @@ func (r *Router) placeGeodeExactWithView(chunk *GeneratedChunk, view geodeBlockA
 			}
 		}
 	}
-	placementCandidates := make([]geodePoint, 0)
+	var placementBuf [32]geodePoint
+	placementCandidates := placementBuf[:0]
+	noiseScale := cfg.noiseScale
+	crackOffset := float64(cfg.crackOffset)
+	minZ, maxZ := z+cfg.minOffset, z+cfg.maxOffset
+	minY, maxY := y+cfg.minOffset, y+cfg.maxOffset
+	minX, maxX := x+cfg.minOffset, x+cfg.maxOffset
 	// 原版 BlockPos.betweenClosed 的迭代顺序是 x 最快、y 次之、z 最慢；
 	// 内层的 nextFloat/状态 provider 随机数按这个顺序消费。
-	for pz := z + cfg.minOffset; pz <= z+cfg.maxOffset; pz++ {
-		for py := y + cfg.minOffset; py <= y+cfg.maxOffset; py++ {
-			for px := x + cfg.minOffset; px <= x+cfg.maxOffset; px++ {
-				noiseValue := noise.Value(float64(px), float64(py), float64(pz)) * cfg.noiseScale
-				distance, crackDistance := 0.0, 0.0
-				for _, point := range points {
-					distance += 1/math.Sqrt(sq(px-point.x)+sq(py-point.y)+sq(pz-point.z)+float64(point.offset)) + noiseValue
+	var pointDZ2 [8]float64
+	var pointDY2DZ2 [8]float64
+	var crackDZ2 [3]float64
+	var crackDY2DZ2 [3]float64
+	useFastPoints := len(points) <= len(pointDZ2)
+	for pz := minZ; pz <= maxZ; pz++ {
+		if useFastPoints {
+			for i := range points {
+				pointDZ2[i] = sq(pz - points[i].z)
+			}
+		}
+		if crack {
+			for i := range crackPoints {
+				crackDZ2[i] = sq(pz - crackPoints[i].z)
+			}
+		}
+		for py := minY; py <= maxY; py++ {
+			if useFastPoints {
+				for i := range points {
+					pointDY2DZ2[i] = sq(py-points[i].y) + pointDZ2[i]
 				}
-				for _, point := range crackPoints {
-					crackDistance += 1/math.Sqrt(sq(px-point.x)+sq(py-point.y)+sq(pz-point.z)+float64(cfg.crackOffset)) + noiseValue
+			}
+			if crack {
+				for i := range crackPoints {
+					crackDY2DZ2[i] = sq(py-crackPoints[i].y) + crackDZ2[i]
+				}
+			}
+			for px := minX; px <= maxX; px++ {
+				noiseValue := noise.Value(float64(px), float64(py), float64(pz)) * noiseScale
+				distance := 0.0
+				if useFastPoints {
+					for i := range points {
+						distance += 1/math.Sqrt(sq(px-points[i].x)+pointDY2DZ2[i]+float64(points[i].offset)) + noiseValue
+					}
+				} else {
+					for _, point := range points {
+						distance += 1/math.Sqrt(sq(px-point.x)+sq(py-point.y)+sq(pz-point.z)+float64(point.offset)) + noiseValue
+					}
 				}
 				if distance < outerThreshold {
 					continue
 				}
-				if crack && crackDistance >= crackThreshold && distance < fillingThreshold {
-					// 原版裂纹先把中心格清成空气（仍受 features_cannot_replace 限制），
-					// 再把六个相邻液体格重置成自身流体方块，避免裂纹边缘留下流动液面。
-					r.geodeSetBlock(view, cfg, px, py, pz, SurfaceBlock{Name: "minecraft:air"})
-					for _, direction := range [][3]int{{0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}, {-1, 0, 0}, {1, 0, 0}} {
-						nx, ny, nz := px+direction[0], py+direction[1], pz+direction[2]
-						block := view.BlockAt(nx, ny, nz)
-						if block.Name == "minecraft:water" || block.Name == "minecraft:lava" {
-							view.SetBlock(nx, ny, nz, block)
-						}
+				crackDistance := 0.0
+				if crack {
+					for i := range crackPoints {
+						crackDistance += 1/math.Sqrt(sq(px-crackPoints[i].x)+crackDY2DZ2[i]+crackOffset) + noiseValue
 					}
-					continue
+					if crackDistance >= crackThreshold && distance < fillingThreshold {
+						// 原版裂纹先把中心格清成空气（仍受 features_cannot_replace 限制），
+						// 再把六个相邻液体格重置成自身流体方块，避免裂纹边缘留下流动液面。
+						geodeSetBlockTag(view, cannotReplaceTag, px, py, pz, geodeAirBlock)
+						for _, direction := range geodeDirections {
+							nx, ny, nz := px+direction[0], py+direction[1], pz+direction[2]
+							block := view.BlockAt(nx, ny, nz)
+							if block.Name == "minecraft:water" || block.Name == "minecraft:lava" {
+								view.SetBlock(nx, ny, nz, block)
+							}
+						}
+						continue
+					}
 				}
 				switch {
 				case distance >= fillingThreshold:
-					r.geodeSetBlock(view, cfg, px, py, pz, cfg.filling.sample(random))
+					geodeSetBlockTag(view, cannotReplaceTag, px, py, pz, cfg.filling.sample(random))
 				case distance >= innerThreshold:
 					// 原版内层用 nextFloat() 比较两个概率；nextDouble 会多消费一次
 					// nextInt 并把后续状态 provider/摆放的随机流整体错位。
-					alternate := random.nextFloat() < float32(cfg.alternateChance)
+					alternate := random.nextFloat() < alternateChance
 					state := cfg.inner
 					if alternate {
 						state = cfg.alternate
 					}
-					r.geodeSetBlock(view, cfg, px, py, pz, state.sample(random))
-					if (!cfg.requireAlternate || alternate) && random.nextFloat() < float32(cfg.placementChance) {
+					geodeSetBlockTag(view, cannotReplaceTag, px, py, pz, state.sample(random))
+					if (!cfg.requireAlternate || alternate) && random.nextFloat() < placementChance {
 						placementCandidates = append(placementCandidates, geodePoint{x: px, y: py, z: pz})
 					}
 				case distance >= middleThreshold:
-					r.geodeSetBlock(view, cfg, px, py, pz, cfg.middle.sample(random))
+					geodeSetBlockTag(view, cannotReplaceTag, px, py, pz, cfg.middle.sample(random))
 				default:
-					r.geodeSetBlock(view, cfg, px, py, pz, cfg.outer.sample(random))
+					geodeSetBlockTag(view, cannotReplaceTag, px, py, pz, cfg.outer.sample(random))
 				}
 			}
 		}
@@ -277,38 +362,24 @@ func (r *Router) placeGeodeExactWithView(chunk *GeneratedChunk, view geodeBlockA
 	// 原版 inner_placements 放在内层方块的相邻空气/水源格上，朝向为
 	// 该相邻方向；此处按 Direction.values() 的 DOWN/UP/NORTH/SOUTH/WEST/EAST
 	// 顺序选择第一个可生长方向。
-	directions := [][3]int{{0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}, {-1, 0, 0}, {1, 0, 0}}
 	for _, point := range placementCandidates {
 		if len(cfg.placements) == 0 {
 			break
 		}
 		state := cfg.placements[random.nextIntBounded(len(cfg.placements))]
-		for _, direction := range directions {
+		for dirIdx, direction := range geodeDirections {
 			nx, ny, nz := point.x+direction[0], point.y+direction[1], point.z+direction[2]
 			neighbor := view.BlockAt(nx, ny, nz)
-			properties := copyProperties(state.Properties)
-			if properties == nil {
-				properties = map[string]string{}
-			}
-			switch {
-			case direction[1] == 1:
-				properties["facing"] = "up"
-			case direction[1] == -1:
-				properties["facing"] = "down"
-			case direction[2] == -1:
-				properties["facing"] = "north"
-			case direction[2] == 1:
-				properties["facing"] = "south"
-			case direction[0] == -1:
-				properties["facing"] = "west"
-			default:
-				properties["facing"] = "east"
-			}
-			if _, hasWaterlogged := state.Properties["waterlogged"]; hasWaterlogged {
-				properties["waterlogged"] = strconv.FormatBool(geodeWaterSource(neighbor))
-			}
 			if !geodeCanClusterGrow(neighbor) {
 				continue
+			}
+			properties := copyProperties(state.Properties)
+			if properties == nil {
+				properties = make(map[string]string, 2)
+			}
+			properties["facing"] = geodeFacingNames[dirIdx]
+			if _, hasWaterlogged := state.Properties["waterlogged"]; hasWaterlogged {
+				properties["waterlogged"] = strconv.FormatBool(geodeWaterSource(neighbor))
 			}
 			state.Properties = properties
 			view.SetBlock(nx, ny, nz, state)
@@ -317,15 +388,22 @@ func (r *Router) placeGeodeExactWithView(chunk *GeneratedChunk, view geodeBlockA
 	}
 }
 
+func geodeSetBlockTag(view geodeBlockAccess, cannotReplaceTag string, x, y, z int, state SurfaceBlock) bool {
+	if cannotReplaceTag != "" {
+		existing := view.BlockAt(x, y, z)
+		if !existing.IsAir() && registry.BlockNameInTag(cannotReplaceTag, existing.Name) {
+			return false
+		}
+	}
+	view.SetBlock(x, y, z, state)
+	return true
+}
+
 // geodeSetBlock 等价 Feature.setBlock(level, pos, state, predicate)：只有当前
 // 方块不在 features_cannot_replace 标签内时才写入；状态 provider 的采样在
 // 调用前完成，和原版一样会消费随机数。
 func (r *Router) geodeSetBlock(view geodeBlockAccess, cfg geodeConfiguration, x, y, z int, state SurfaceBlock) bool {
-	if geodeTagMatches(cfg.cannotReplace, view.BlockAt(x, y, z)) {
-		return false
-	}
-	view.SetBlock(x, y, z, state)
-	return true
+	return geodeSetBlockTag(view, strings.TrimPrefix(cfg.cannotReplace, "#"), x, y, z, state)
 }
 
 // geodeWaterSource 近似原版 FluidState.isSource()：含水层/地形里的水源方块

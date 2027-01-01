@@ -27,14 +27,88 @@ func (e *fortressEmitter) setLocal(lx, ly, lz int, state SurfaceBlock) {
 }
 
 func (e *fortressEmitter) fillBox(x1, y1, z1, x2, y2, z2 int, boundary, inside SurfaceBlock) {
-	for y := y1; y <= y2; y++ {
-		for x := x1; x <= x2; x++ {
-			for z := z1; z <= z2; z++ {
-				state := inside
-				if y == y1 || y == y2 || x == x1 || x == x2 || z == z1 || z == z2 {
-					state = boundary
+	b := e.data.box
+	dir := e.data.dir
+	wy1 := b.minY + y1
+	wy2 := b.minY + y2
+	var wx1, wx2, wz1, wz2 int
+	switch dir {
+	case fortNorth:
+		wx1, wx2 = b.minX+x1, b.minX+x2
+		wz1, wz2 = b.maxZ-z2, b.maxZ-z1
+	case fortSouth:
+		wx1, wx2 = b.minX+x1, b.minX+x2
+		wz1, wz2 = b.minZ+z1, b.minZ+z2
+	case fortWest:
+		wx1, wx2 = b.maxX-z2, b.maxX-z1
+		wz1, wz2 = b.minZ+x1, b.minZ+x2
+	default: // fortEast
+		wx1, wx2 = b.minX+z1, b.minX+z2
+		wz1, wz2 = b.minZ+x1, b.minZ+x2
+	}
+	c := e.chunk
+	cMinX := c.ChunkX * 16
+	cMaxX := cMinX + 15
+	cMinZ := c.ChunkZ * 16
+	cMaxZ := cMinZ + 15
+	cMinY := c.MinY
+	cMaxY := c.MinY + c.Height - 1
+	ox1, oy1, oz1, ox2, oy2, oz2 := wx1, wy1, wz1, wx2, wy2, wz2
+	if wx1 < cMinX {
+		wx1 = cMinX
+	}
+	if wx2 > cMaxX {
+		wx2 = cMaxX
+	}
+	if wy1 < cMinY {
+		wy1 = cMinY
+	}
+	if wy2 > cMaxY {
+		wy2 = cMaxY
+	}
+	if wz1 < cMinZ {
+		wz1 = cMinZ
+	}
+	if wz2 > cMaxZ {
+		wz2 = cMaxZ
+	}
+	if wx1 > wx2 || wy1 > wy2 || wz1 > wz2 {
+		return
+	}
+	bState := shTransformState(boundary, dir)
+	same := boundary.Name == inside.Name && boundary.Properties == nil && inside.Properties == nil
+	w := e.world
+	if same {
+		if w == nil {
+			for y := wy1; y <= wy2; y++ {
+				for x := wx1; x <= wx2; x++ {
+					for z := wz1; z <= wz2; z++ {
+						c.SetBlock(x, y, z, bState)
+					}
 				}
-				e.setLocal(x, y, z, state)
+			}
+		} else {
+			for y := wy1; y <= wy2; y++ {
+				for x := wx1; x <= wx2; x++ {
+					for z := wz1; z <= wz2; z++ {
+						w.SetBlock(x, y, z, bState)
+					}
+				}
+			}
+		}
+		return
+	}
+	iState := shTransformState(inside, dir)
+	for y := wy1; y <= wy2; y++ {
+		yEdge := y == oy1 || y == oy2
+		for x := wx1; x <= wx2; x++ {
+			xyEdge := yEdge || x == ox1 || x == ox2
+			for z := wz1; z <= wz2; z++ {
+				state := iState
+				if xyEdge || z == oz1 || z == oz2 {
+					state = bState
+				}
+				nfSetBlock(c, w, x, y, z, state)
 			}
 		}
 	}
@@ -56,8 +130,11 @@ func (e *fortressEmitter) down(lx, ly, lz int, state SurfaceBlock) {
 	if !e.chunk.InRange(wx, wy, wz) {
 		return
 	}
-	for wy > e.chunk.MinY+1 && fortReplaceableForFoundation(nfBlockAt(e.chunk, e.world, wx, wy, wz)) {
-		nfSetBlock(e.chunk, e.world, wx, wy, wz, state)
+	c := e.chunk
+	w := e.world
+	minY := c.MinY + 1
+	for wy > minY && fortReplaceableForFoundation(nfBlockAt(c, w, wx, wy, wz)) {
+		nfSetBlock(c, w, wx, wy, wz, state)
 		wy--
 	}
 }
@@ -80,7 +157,7 @@ func (e *fortressEmitter) spawner(lx, ly, lz int) {
 	if !e.chunk.InRange(wx, wy, wz) {
 		return
 	}
-	nfSetBlock(e.chunk, e.world, wx, wy, wz, SurfaceBlock{Name: "minecraft:spawner"})
+	nfSetBlock(e.chunk, e.world, wx, wy, wz, fortSpawnerBlock)
 	e.chunk.SetBlockEntity(wx, wy, wz, GeneratedBlockEntity{
 		Type: "minecraft:spawner", SpawnerEntity: "minecraft:blaze",
 		SpawnerDelay: 20, SpawnerMinDelay: 200, SpawnerMaxDelay: 800,
@@ -94,42 +171,63 @@ func (e *fortressEmitter) spawner(lx, ly, lz int) {
 	})
 }
 
-var fortAirState = SurfaceBlock{Name: "minecraft:air"}
+var (
+	fortAirState        = SurfaceBlock{Name: "minecraft:air"}
+	fortBricksBlock     = SurfaceBlock{Name: "minecraft:nether_bricks"}
+	fortSoulSandBlock   = SurfaceBlock{Name: "minecraft:soul_sand"}
+	fortNetherWartBlock = SurfaceBlock{Name: "minecraft:nether_wart", Properties: map[string]string{"age": "0"}}
+	fortLavaBlock       = SurfaceBlock{Name: "minecraft:lava"}
+	fortSpawnerBlock    = SurfaceBlock{Name: "minecraft:spawner"}
+	fortFenceStates     [16]SurfaceBlock
+	fortStairsStates    = [4]SurfaceBlock{
+		fortNorth: {Name: "minecraft:nether_brick_stairs", Properties: map[string]string{"facing": "north", "half": "bottom", "shape": "straight", "waterlogged": "false"}},
+		fortEast:  {Name: "minecraft:nether_brick_stairs", Properties: map[string]string{"facing": "east", "half": "bottom", "shape": "straight", "waterlogged": "false"}},
+		fortSouth: {Name: "minecraft:nether_brick_stairs", Properties: map[string]string{"facing": "south", "half": "bottom", "shape": "straight", "waterlogged": "false"}},
+		fortWest:  {Name: "minecraft:nether_brick_stairs", Properties: map[string]string{"facing": "west", "half": "bottom", "shape": "straight", "waterlogged": "false"}},
+	}
+	fortChestFacingStates = [4]SurfaceBlock{
+		fortNorth: {Name: "minecraft:chest", Properties: map[string]string{"facing": "north", "type": "single", "waterlogged": "false"}},
+		fortEast:  {Name: "minecraft:chest", Properties: map[string]string{"facing": "east", "type": "single", "waterlogged": "false"}},
+		fortSouth: {Name: "minecraft:chest", Properties: map[string]string{"facing": "south", "type": "single", "waterlogged": "false"}},
+		fortWest:  {Name: "minecraft:chest", Properties: map[string]string{"facing": "west", "type": "single", "waterlogged": "false"}},
+	}
+)
+
+func init() {
+	for mask := 0; mask < 16; mask++ {
+		fortFenceStates[mask] = SurfaceBlock{
+			Name: "minecraft:nether_brick_fence",
+			Properties: map[string]string{
+				"north": fortBoolString(mask&1 != 0), "east": fortBoolString(mask&2 != 0),
+				"south": fortBoolString(mask&4 != 0), "west": fortBoolString(mask&8 != 0),
+				"waterlogged": "false",
+			},
+		}
+	}
+}
 
 func fortBricksState() SurfaceBlock {
-	return SurfaceBlock{Name: "minecraft:nether_bricks"}
+	return fortBricksBlock
 }
 
 func fortFenceState(mask int) SurfaceBlock {
-	return SurfaceBlock{
-		Name: "minecraft:nether_brick_fence",
-		Properties: map[string]string{
-			"north": fortBoolString(mask&1 != 0), "east": fortBoolString(mask&2 != 0),
-			"south": fortBoolString(mask&4 != 0), "west": fortBoolString(mask&8 != 0),
-			"waterlogged": "false",
-		},
-	}
+	return fortFenceStates[mask&15]
 }
 
 func fortStairsState(facing fortDir) SurfaceBlock {
-	return SurfaceBlock{
-		Name: "minecraft:nether_brick_stairs",
-		Properties: map[string]string{
-			"facing": facing.name(), "half": "bottom", "shape": "straight", "waterlogged": "false",
-		},
-	}
+	return fortStairsStates[facing&3]
 }
 
 func fortSoulSandState() SurfaceBlock {
-	return SurfaceBlock{Name: "minecraft:soul_sand"}
+	return fortSoulSandBlock
 }
 
 func fortNetherWartState() SurfaceBlock {
-	return SurfaceBlock{Name: "minecraft:nether_wart", Properties: map[string]string{"age": "0"}}
+	return fortNetherWartBlock
 }
 
 func fortLavaState() SurfaceBlock {
-	return SurfaceBlock{Name: "minecraft:lava"}
+	return fortLavaBlock
 }
 
 func fortSolidRender(state SurfaceBlock) bool {
@@ -150,21 +248,15 @@ func fortChestState(chunk *GeneratedChunk, x, y, z int) SurfaceBlock {
 }
 
 func fortChestStateInWorld(chunk *GeneratedChunk, world *featureWorld, x, y, z int) SurfaceBlock {
-	state := SurfaceBlock{
-		Name: "minecraft:chest",
-		Properties: map[string]string{
-			"facing": "north", "type": "single", "waterlogged": "false",
-		},
-	}
 	// ffs.a(dvt, BlockPos, BlockState)：先按四个水平方向寻找唯一实心邻居，
 	// 否则根据默认朝向北及其后三个试探方向决定最终朝向。
 	dirs := [4]fortDir{fortNorth, fortEast, fortSouth, fortWest}
 	step := [4][3]int{{0, 0, -1}, {1, 0, 0}, {0, 0, 1}, {-1, 0, 0}}
-	var solidDir = -1
+	solidDir := -1
 	for i, d := range dirs {
 		s := nfBlockAt(chunk, world, x+step[i][0], y, z+step[i][2])
 		if s.Name == "minecraft:chest" {
-			return state
+			return fortChestFacingStates[fortNorth]
 		}
 		if !fortSolidRender(s) {
 			continue
@@ -177,32 +269,24 @@ func fortChestStateInWorld(chunk *GeneratedChunk, world *featureWorld, x, y, z i
 		break
 	}
 	if solidDir != -1 {
-		state.Properties["facing"] = fortDir(solidDir).opposite().name()
-		return state
+		return fortChestFacingStates[fortDir(solidDir).opposite()&3]
 	}
 	facing := fortNorth
 	px, pz := x, z
-	check := func(f fortDir) bool {
-		idx := int(f) // order north,east,south,west matches step
-		return fortSolidRender(nfBlockAt(chunk, world, px+step[idx][0], y, pz+step[idx][2]))
-	}
-	if check(facing) {
+	if fortSolidRender(nfBlockAt(chunk, world, px+step[facing][0], y, pz+step[facing][2])) {
 		facing = facing.opposite()
-		idx := int(facing)
-		px += step[idx][0]
-		pz += step[idx][2]
+		px += step[facing][0]
+		pz += step[facing][2]
 	}
-	if check(facing) {
+	if fortSolidRender(nfBlockAt(chunk, world, px+step[facing][0], y, pz+step[facing][2])) {
 		facing = facing.clockwise()
-		idx := int(facing)
-		px += step[idx][0]
-		pz += step[idx][2]
+		px += step[facing][0]
+		pz += step[facing][2]
 	}
-	if check(facing) {
+	if fortSolidRender(nfBlockAt(chunk, world, px+step[facing][0], y, pz+step[facing][2])) {
 		facing = facing.opposite()
 	}
-	state.Properties["facing"] = facing.name()
-	return state
+	return fortChestFacingStates[facing&3]
 }
 
 func fortBoolString(b bool) string {
@@ -667,10 +751,10 @@ func placeFortressPiece(chunk *GeneratedChunk, world *featureWorld, piece struct
 		e.fillBox(10, 5, 4, 10, 5, 8, bricks, bricks)
 		stairsE := fortStairsState(fortEast)
 		stairsW := fortStairsState(fortWest)
-		for _, pos := range [][2]int{{4, 2}, {4, 3}, {4, 9}, {4, 10}} {
+		for _, pos := range [4][2]int{{4, 2}, {4, 3}, {4, 9}, {4, 10}} {
 			e.setLocal(pos[0], 5, pos[1], stairsW)
 		}
-		for _, pos := range [][2]int{{8, 2}, {8, 3}, {8, 9}, {8, 10}} {
+		for _, pos := range [4][2]int{{8, 2}, {8, 3}, {8, 9}, {8, 10}} {
 			e.setLocal(pos[0], 5, pos[1], stairsE)
 		}
 		soul := fortSoulSandState()

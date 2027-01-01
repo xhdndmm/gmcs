@@ -340,7 +340,7 @@ func (s *Server) finishRaid(ending raidEnding) {
 				player.tryWrite(packet)
 			}
 		}
-		s.broadcastRaidTitle(raid.Dim, raid.CenterX, raid.CenterZ, "Raid Victory!")
+		s.broadcastRaidTitleTo(raid.Dim, raid.CenterX, raid.CenterZ, "Raid Victory!", players)
 		return
 	}
 	// 失败：移除剩余袭击者（原版袭击失败时袭击者退场）。
@@ -358,12 +358,15 @@ func (s *Server) finishRaid(ending raidEnding) {
 		s.broadcastToNearby(raid.Dim, protocol.EncodeRemoveEntities(removals),
 			raid.CenterX, raid.CenterZ, players)
 	}
-	s.broadcastRaidTitle(raid.Dim, raid.CenterX, raid.CenterZ, "Raid failed.")
+	s.broadcastRaidTitleTo(raid.Dim, raid.CenterX, raid.CenterZ, "Raid failed.", players)
 }
 
 // broadcastRaidTitle 向袭击中心附近的玩家发送标题与系统消息。
 func (s *Server) broadcastRaidTitle(dim world.Dimension, x, z float64, text string) {
-	players := s.playerSnapshot()
+	s.broadcastRaidTitleTo(dim, x, z, text, s.playerSnapshot())
+}
+
+func (s *Server) broadcastRaidTitleTo(dim world.Dimension, x, z float64, text string, players []*session) {
 	s.broadcastToNearby(dim, protocol.EncodeSetTitleText(protocol.AppendNBTString(nil, text)), x, z, players)
 	s.broadcastToNearby(dim, protocol.EncodeSystemChat(text), x, z, players)
 }

@@ -43,20 +43,23 @@ const (
 // EncodeOpenBook 编码 Open Book 包：hand 是 InteractionHand 的枚举序号
 // （0 主手、1 副手），使用 VarInt 编码。
 func EncodeOpenBook(hand int32) []byte {
-	packet := AppendVarInt(nil, PlayPacketIDOpenBook)
+	packet := make([]byte, 0, 1+varIntLen(hand))
+	packet = AppendVarInt(packet, PlayPacketIDOpenBook)
 	return AppendVarInt(packet, hand)
 }
 
 // EncodePing 编码 Play 阶段的 Ping 包：id 为定长 int32（不是 VarInt），
 // 客户端收到后以 serverbound pong（int32 原样回声）响应。
 func EncodePing(id int32) []byte {
-	packet := AppendVarInt(nil, PlayPacketIDPing)
+	packet := make([]byte, 0, 5)
+	packet = AppendVarInt(packet, PlayPacketIDPing)
 	return AppendInt32(packet, id)
 }
 
 // EncodeSetBorderCenter 编码 Set Border Center 包：x、z 均为定长 double。
 func EncodeSetBorderCenter(x, z float64) []byte {
-	packet := AppendVarInt(nil, PlayPacketIDSetBorderCenter)
+	packet := make([]byte, 0, 17)
+	packet = AppendVarInt(packet, PlayPacketIDSetBorderCenter)
 	packet = AppendFloat64(packet, x)
 	return AppendFloat64(packet, z)
 }
@@ -64,7 +67,8 @@ func EncodeSetBorderCenter(x, z float64) []byte {
 // EncodeSetBorderLerpSize 编码 Set Border Lerp Size 包：oldSize/newSize 为
 // 定长 double，lerpTime 是 VarLong（毫秒，0 表示立即生效）。
 func EncodeSetBorderLerpSize(oldSize, newSize float64, lerpTime int64) []byte {
-	packet := AppendVarInt(nil, PlayPacketIDSetBorderLerpSize)
+	packet := make([]byte, 0, 17+varLongLen(lerpTime))
+	packet = AppendVarInt(packet, PlayPacketIDSetBorderLerpSize)
 	packet = AppendFloat64(packet, oldSize)
 	packet = AppendFloat64(packet, newSize)
 	return appendF39S2CVarLong(packet, lerpTime)
@@ -72,43 +76,60 @@ func EncodeSetBorderLerpSize(oldSize, newSize float64, lerpTime int64) []byte {
 
 // EncodeSetBorderSize 编码 Set Border Size 包：单个定长 double。
 func EncodeSetBorderSize(size float64) []byte {
-	packet := AppendVarInt(nil, PlayPacketIDSetBorderSize)
+	packet := make([]byte, 0, 9)
+	packet = AppendVarInt(packet, PlayPacketIDSetBorderSize)
 	return AppendFloat64(packet, size)
 }
 
 // EncodeSetBorderWarningDelay 编码 Set Border Warning Delay 包：
 // 警告开始的剩余时间（tick），使用 VarInt。
 func EncodeSetBorderWarningDelay(delay int32) []byte {
-	packet := AppendVarInt(nil, PlayPacketIDSetBorderWarningDelay)
+	packet := make([]byte, 0, 1+varIntLen(delay))
+	packet = AppendVarInt(packet, PlayPacketIDSetBorderWarningDelay)
 	return AppendVarInt(packet, delay)
 }
 
 // EncodeSetBorderWarningDistance 编码 Set Border Warning Distance 包：
 // 距离边界多少方块开始出现警告染色，使用 VarInt。
 func EncodeSetBorderWarningDistance(distance int32) []byte {
-	packet := AppendVarInt(nil, PlayPacketIDSetBorderWarningDistance)
+	packet := make([]byte, 0, 1+varIntLen(distance))
+	packet = AppendVarInt(packet, PlayPacketIDSetBorderWarningDistance)
 	return AppendVarInt(packet, distance)
 }
 
 // EncodeSetCamera 编码 Set Camera 包：entityID 是客户端视角跟随的实体，
 // 使用 VarInt；传玩家自身实体 ID 可恢复第一人称视角。
 func EncodeSetCamera(entityID int32) []byte {
-	packet := AppendVarInt(nil, PlayPacketIDSetCamera)
+	packet := make([]byte, 0, 1+varIntLen(entityID))
+	packet = AppendVarInt(packet, PlayPacketIDSetCamera)
 	return AppendVarInt(packet, entityID)
 }
 
 // EncodeSetChunkCacheRadius 编码 Set Chunk Cache Radius 包：客户端区块缓存
 // 半径（区块数），使用 VarInt。
 func EncodeSetChunkCacheRadius(radius int32) []byte {
-	packet := AppendVarInt(nil, PlayPacketIDSetChunkCacheRadius)
+	packet := make([]byte, 0, 1+varIntLen(radius))
+	packet = AppendVarInt(packet, PlayPacketIDSetChunkCacheRadius)
 	return AppendVarInt(packet, radius)
 }
 
 // EncodeSetSimulationDistance 编码 Set Simulation Distance 包：客户端本地
 // 实体/方块刻模拟距离（区块数），使用 VarInt。
 func EncodeSetSimulationDistance(distance int32) []byte {
-	packet := AppendVarInt(nil, PlayPacketIDSetSimulationDistance)
+	packet := make([]byte, 0, 1+varIntLen(distance))
+	packet = AppendVarInt(packet, PlayPacketIDSetSimulationDistance)
 	return AppendVarInt(packet, distance)
+}
+
+// varLongLen 返回 int64 的 VarLong 编码字节数（负数固定为 10 字节）。
+func varLongLen(value int64) int {
+	encoded := uint64(value)
+	n := 1
+	for encoded > 0x7f {
+		n++
+		encoded >>= 7
+	}
+	return n
 }
 
 // appendF39S2CVarLong 追加 VarLong 编码：与 VarInt 相同的 7 位分组，但按 uint64

@@ -80,11 +80,14 @@ func (s *Server) buildRecipeBook() {
 	smithingTable := itemID("minecraft:smithing_table")
 	stonecutterItem := itemID("minecraft:stonecutter")
 
-	var (
-		addList   []protocol.RecipeBookAddItem
-		entries   []bookRecipe
-		recipeIDs = make(map[string][]int32, len(registry.ShapedRecipes)+len(registry.ShapelessRecipes))
-	)
+	customShaped, customShapeless, customCooking := s.customRecipeSnapshots()
+	estimated := len(registry.ShapedRecipes) + len(registry.ShapelessRecipes) +
+		len(registry.CookingRecipes) + len(registry.SmithingTransformRecipes) +
+		len(registry.StonecuttingRecipes) + len(registry.SmithingTrimRecipes) +
+		len(customShaped) + len(customShapeless) + len(customCooking) + 64
+	addList := make([]protocol.RecipeBookAddItem, 0, estimated)
+	entries := make([]bookRecipe, 0, estimated)
+	recipeIDs := make(map[string][]int32, estimated)
 	// appendAdd 追加一条显示条目；name 是配方注册名（空表示没有注册名）。
 	appendAdd := func(display protocol.RecipeDisplay, category int32, ref bookRecipe, requirements [][]int32, name string) {
 		displayID := int32(len(entries))
@@ -232,7 +235,6 @@ func (s *Server) buildRecipeBook() {
 	}
 
 	// 追加数据包自定义配方（data/<ns>/recipe/*.json），使其同步至客户端配方书与 /recipe。
-	customShaped, customShapeless, customCooking := s.customRecipeSnapshots()
 	for i, recipe := range customShaped {
 		appendAdd(protocol.RecipeDisplay{
 			Type:            protocol.RecipeDisplayCraftingShaped,
@@ -836,6 +838,16 @@ func clearCraftGrid(working []item.Stack, gridCount, invStart, invEnd int) bool 
 // recipeMaxCrafts 返回用背包（[invStart, invEnd)）与合成格现有物品最多能
 // 完成多少次该配方。targets 为空（无原料格）时返回 0。
 func recipeMaxCrafts(working []item.Stack, invStart, invEnd, gridCount int, targets [][]int32) int {
+	hasTarget := false
+	for _, candidates := range targets {
+		if len(candidates) > 0 {
+			hasTarget = true
+			break
+		}
+	}
+	if !hasTarget {
+		return 0
+	}
 	counts := make(map[int32]int, 16)
 	add := func(stack item.Stack) {
 		if !stack.IsEmpty() {

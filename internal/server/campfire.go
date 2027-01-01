@@ -161,11 +161,18 @@ func isCampfireState(state uint16) bool {
 // 0.5 秒受击无敌帧限制。脚部高度取 floor(y)，与玩家/生物站在营火顶面
 // （约 y+0.4375）时的方块坐标一致。
 func standingCampfireDamageState(state uint16) (float32, bool) {
-	if state == world.AirBlock || !campfireLitOf(state) {
+	if state == world.AirBlock {
 		return 0, false
 	}
 	name, ok := registry.BlockNameByState(state)
 	if !ok || !isCampfireBlockName(name) {
+		return 0, false
+	}
+	r, ok := registry.BlockStateRangeOf(state)
+	if !ok || int(r.End-r.Start)+1 != campfireStatesPerBlock {
+		return 0, false
+	}
+	if (state-r.Start)%campfireFacingStates >= campfireLitStates {
 		return 0, false
 	}
 	if name == soulCampfireBlockName {
@@ -283,6 +290,10 @@ func (s *Server) tickCampfires() {
 		s.scanCampfires()
 	}
 	s.campfireMu.Lock()
+	if len(s.campfires) == 0 {
+		s.campfireMu.Unlock()
+		return
+	}
 	states := make([]*campfireState, 0, len(s.campfires))
 	for _, state := range s.campfires {
 		states = append(states, state)
@@ -313,11 +324,22 @@ func (s *Server) tickCampfires() {
 	}
 }
 
+var cachedCampfireTypeIDs = sync.OnceValue(func() map[int32]bool {
+	id := campfireBlockEntityTypeID()
+	if id == 0 {
+		return nil
+	}
+	return map[int32]bool{id: true}
+})
+
 // scanCampfires 把已加载区块中的营火（含灵魂营火，两者共用方块实体类型）
 // 注册到运行时表。
 // 只扫描存在方块实体记录的营火：空营火没有可烹饪内容，交互时会即时注册。
 func (s *Server) scanCampfires() {
-	typeIDs := map[int32]bool{campfireBlockEntityTypeID(): true}
+	typeIDs := cachedCampfireTypeIDs()
+	if len(typeIDs) == 0 {
+		return
+	}
 	for _, loaded := range s.knownWorlds() {
 		for _, pos := range loaded.world.FurnaceBlockPositions(typeIDs) {
 			s.registerCampfire(loaded.dim, pos[0], pos[1], pos[2])

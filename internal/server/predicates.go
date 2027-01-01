@@ -120,7 +120,7 @@ func (s *Server) predicateJSON(id string) (json.RawMessage, bool) {
 	if !ok {
 		return nil, false
 	}
-	return append(json.RawMessage(nil), raw...), true
+	return raw, true
 }
 
 // evaluateExecutePredicate 在命令来源上求值一个数据包谓词。
@@ -361,7 +361,6 @@ func (s *Server) predicateLocationMatches(raw json.RawMessage, source commandSou
 				return false
 			}
 		case "biome":
-			w := s.worldFor(source.dim)
 			if w == nil {
 				return false
 			}
@@ -482,33 +481,75 @@ func predicateNumberRangeContains(raw json.RawMessage, value float64) bool {
 }
 
 func predicateJSONNumber(raw json.RawMessage) (float64, bool) {
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	var value any
-	if err := decoder.Decode(&value); err != nil {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
 		return 0, false
 	}
-	switch number := value.(type) {
-	case json.Number:
-		parsed, err := number.Float64()
-		if err != nil || math.IsNaN(parsed) || math.IsInf(parsed, 0) {
-			return 0, false
-		}
-		return parsed, true
-	case float64:
-		if math.IsNaN(number) || math.IsInf(number, 0) {
-			return 0, false
-		}
-		return number, true
-	case int:
-		return float64(number), true
-	case bool:
-		if number {
+	switch trimmed[0] {
+	case 't':
+		if bytes.Equal(trimmed, []byte("true")) {
 			return 1, true
 		}
-		return 0, true
+		return 0, false
+	case 'f':
+		if bytes.Equal(trimmed, []byte("false")) {
+			return 0, true
+		}
+		return 0, false
+	case '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
+		if isStrictJSONNumber(trimmed) {
+			parsed, err := strconv.ParseFloat(string(trimmed), 64)
+			if err != nil || math.IsNaN(parsed) || math.IsInf(parsed, 0) {
+				return 0, false
+			}
+			return parsed, true
+		}
+		return 0, false
+	default:
+		return 0, false
 	}
-	return 0, false
+}
+
+func isStrictJSONNumber(b []byte) bool {
+	i := 0
+	if i < len(b) && b[i] == '-' {
+		i++
+	}
+	if i >= len(b) {
+		return false
+	}
+	if b[i] == '0' {
+		i++
+	} else if b[i] >= '1' && b[i] <= '9' {
+		i++
+		for i < len(b) && b[i] >= '0' && b[i] <= '9' {
+			i++
+		}
+	} else {
+		return false
+	}
+	if i < len(b) && b[i] == '.' {
+		i++
+		if i >= len(b) || b[i] < '0' || b[i] > '9' {
+			return false
+		}
+		for i < len(b) && b[i] >= '0' && b[i] <= '9' {
+			i++
+		}
+	}
+	if i < len(b) && (b[i] == 'e' || b[i] == 'E') {
+		i++
+		if i < len(b) && (b[i] == '+' || b[i] == '-') {
+			i++
+		}
+		if i >= len(b) || b[i] < '0' || b[i] > '9' {
+			return false
+		}
+		for i < len(b) && b[i] >= '0' && b[i] <= '9' {
+			i++
+		}
+	}
+	return i == len(b)
 }
 
 // predicateNumberProvider 求值原版 NumberProvider：常数、uniform、binomial。

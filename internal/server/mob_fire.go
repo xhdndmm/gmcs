@@ -109,13 +109,21 @@ func (s *Server) tickMobEnvironmentWithBlocksState(w *world.World, m *mob, box w
 		return mobEnvironment{}, false
 	}
 	inFire, inWater, inLava := blocks.fire, blocks.water, blocks.lava
-	inRain := s.entityInRain(m.Dim, m.X, m.Y, m.Z, box.MaxY)
+	rainChecked := false
+	inRain := false
+	checkInRain := func() bool {
+		if !rainChecked {
+			rainChecked = true
+			inRain = s.entityInRain(m.Dim, m.X, m.Y, m.Z, box.MaxY)
+		}
+		return inRain
+	}
 
 	env = mobEnvironment{dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z}
 
 	// 入水/水炼药锅/细雪/降雨熄灭（原版 Entity.baseTick：入水、细雪、雨中或
 	// 气泡柱时 clearFire；水炼药锅的方块内效果同样熄灭着火）。
-	if inWater || inWaterCauldron || blocks.powderSnow || inRain {
+	if m.FireTicks > 0 && (inWater || inWaterCauldron || blocks.powderSnow || checkInRain()) {
 		m.FireTicks = 0
 	}
 	// 岩浆：结算岩浆伤害（原版 Entity.lavaHurt；点燃在下方，只有伤害生效才
@@ -160,7 +168,7 @@ func (s *Server) tickMobEnvironmentWithBlocksState(w *world.World, m *mob, box w
 	// 水敏感生物（原版 Entity.baseTick 的 isSensitiveToWater 分支）：在水中、
 	// 雨中或气泡柱中受到 1 点溺水伤害；受击无敌帧内不重复结算。
 	if mobSensitiveToWater(m.Kind) {
-		wet := inWater || inRain || feetInBubbleColumn(w, m.X, m.Y, m.Z)
+		wet := inWater || checkInRain() || feetInBubbleColumn(w, m.X, m.Y, m.Z)
 		if wet && s.damageMob(m, mobDrownDamage, s.drownDamageTypeID, &env) &&
 			m.Kind == mobEnderman && !m.Dead {
 			// 环境伤害不写伤害来源；同步 PrevHealth，避免本帧稍后的
@@ -194,7 +202,7 @@ func (s *Server) tickMobEnvironmentWithBlocksState(w *world.World, m *mob, box w
 	// igniteForSeconds(8)）：只有僵尸与骷髅属于 burn_in_daylight 的亡灵；
 	// 需要主世界、白天、头顶可见天空，且不在水/雨中。
 	if !m.Dead && burnsInDaylight(m.Kind) && m.Dim == world.DimensionOverworld &&
-		!inWater && !s.isNight() && !inRain &&
+		!inWater && !s.isNight() && !checkInRain() &&
 		canSeeSky(w, int(math.Floor(m.X)), int(math.Floor(m.Y)), int(math.Floor(m.Z))) {
 		// 穿戴马铠的僵尸马或穿戴鹦鹉螺铠的僵尸鹦鹉螺免于阳光燃烧。
 		protectedByBodyArmor := (m.Kind == mobZombieHorse || m.Kind == mobZombieNautilus) &&

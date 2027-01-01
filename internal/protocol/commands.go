@@ -80,7 +80,12 @@ func ParseTabCompleteRequest(packet []byte) (transactionID int32, text string, e
 // EncodeTabCompleteResponse 编码 Command Suggestions Response（0x0F）包。
 // start 与 length 描述用候选替换请求文本中的哪一段（按字符计）。
 func EncodeTabCompleteResponse(transactionID, start, length int32, matches []string) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDTabComplete))
+	size := 1 + varIntLen(transactionID) + varIntLen(start) + varIntLen(length) + varIntLen(int32(len(matches)))
+	for _, match := range matches {
+		size += varIntLen(int32(len(match))) + len(match) + 1
+	}
+	packet := make([]byte, 0, size)
+	packet = AppendVarInt(packet, int32(PlayPacketIDTabComplete))
 	packet = AppendVarInt(packet, transactionID)
 	packet = AppendVarInt(packet, start)
 	packet = AppendVarInt(packet, length)
@@ -128,44 +133,82 @@ type CommandArg struct {
 // 命令可带单参数（ArgName）或递归参数/子命令树（Args）。
 // 节点编号从 0 开始，0 号固定为 root。
 func EncodeDeclareCommands(commands []CommandDef) []byte {
-	nodes := []*commandTreeNode{{}} // 0 = root
+	nodeCount, childCount := countCommandTree(commands)
+	nodes := make([]commandTreeNode, 1, nodeCount)
+	allChildIDs := make([]int32, len(commands), childCount)
+	nodes[0].childStart = 0
+	nodes[0].childCount = len(commands)
 
-	var appendNode func(*commandTreeNode) int32
-	appendNode = func(node *commandTreeNode) int32 {
-		id := int32(len(nodes))
-		nodes = append(nodes, node)
-		for _, child := range node.children {
-			node.childIDs = append(node.childIDs, appendNode(child))
-		}
-		return id
-	}
-
-	for _, command := range commands {
-		literal := &commandTreeNode{flags: commandNodeTypeLiteral, name: command.Name}
+	for i, command := range commands {
+		flags := byte(commandNodeTypeLiteral)
 		if command.Executable {
-			literal.flags |= commandNodeHasCommand
+			flags |= commandNodeHasCommand
 		}
+		var id int32
 		switch {
 		case len(command.Args) > 0:
-			for _, arg := range command.Args {
-				literal.children = append(literal.children, commandArgNode(arg))
+			id = int32(len(nodes))
+			nodes = append(nodes, commandTreeNode{flags: flags, name: command.Name})
+			childStart := len(allChildIDs)
+			allChildIDs = append(allChildIDs, make([]int32, len(command.Args))...)
+			nodes[id].childStart = childStart
+			nodes[id].childCount = len(command.Args)
+			for j, arg := range command.Args {
+				var childID int32
+				childID, nodes, allChildIDs = appendCommandArgNode(nodes, allChildIDs, arg)
+				allChildIDs[childStart+j] = childID
 			}
 		case command.ArgName != "":
-			literal.children = append(literal.children, commandArgNode(CommandArg{
+			id = int32(len(nodes))
+			nodes = append(nodes, commandTreeNode{flags: flags, name: command.Name})
+			childStart := len(allChildIDs)
+			allChildIDs = append(allChildIDs, 0)
+			nodes[id].childStart = childStart
+			nodes[id].childCount = 1
+			var childID int32
+			childID, nodes, allChildIDs = appendCommandArgNode(nodes, allChildIDs, CommandArg{
 				Name: command.ArgName, Parser: command.ArgParser, Executable: true, Greedy: true,
-			}))
+			})
+			allChildIDs[childStart] = childID
 		default:
-			literal.flags |= commandNodeHasCommand
+			id = int32(len(nodes))
+			nodes = append(nodes, commandTreeNode{flags: flags | commandNodeHasCommand, name: command.Name})
 		}
-		nodes[0].childIDs = append(nodes[0].childIDs, appendNode(literal))
+		allChildIDs[i] = id
 	}
 
-	packet := AppendVarInt(nil, int32(PlayPacketIDDeclareCommands))
+	size := 1 + varIntLen(int32(len(nodes))) + 1
+	for i := range nodes {
+		node := &nodes[i]
+		size += 1 + varIntLen(int32(node.childCount))
+		for _, child := range allChildIDs[node.childStart : node.childStart+node.childCount] {
+			size += varIntLen(child)
+		}
+		if node.flags&commandNodeTypeLiteral != 0 || node.flags&commandNodeTypeArgument != 0 {
+			size += varIntLen(int32(len(node.name))) + len(node.name)
+		}
+		if node.flags&commandNodeTypeArgument != 0 {
+			parser := node.parser
+			if parser == 0 {
+				parser = BrigadierStringParser
+			}
+			size += varIntLen(parser)
+			if parser == BrigadierStringParser {
+				size++ // 0 or StringGreedyPhrase (2) are both 1-byte VarInts
+			} else {
+				size += len(node.properties)
+			}
+		}
+	}
+
+	packet := make([]byte, 0, size)
+	packet = AppendVarInt(packet, int32(PlayPacketIDDeclareCommands))
 	packet = AppendVarInt(packet, int32(len(nodes)))
-	for _, node := range nodes {
+	for i := range nodes {
+		node := &nodes[i]
 		packet = append(packet, node.flags)
-		packet = AppendVarInt(packet, int32(len(node.childIDs)))
-		for _, child := range node.childIDs {
+		packet = AppendVarInt(packet, int32(node.childCount))
+		for _, child := range allChildIDs[node.childStart : node.childStart+node.childCount] {
 			packet = AppendVarInt(packet, child)
 		}
 		if node.flags&commandNodeTypeLiteral != 0 || node.flags&commandNodeTypeArgument != 0 {
@@ -191,31 +234,78 @@ func EncodeDeclareCommands(commands []CommandDef) []byte {
 	return AppendVarInt(packet, 0)
 }
 
-// commandTreeNode 是编码时使用的内部树节点。
+// commandTreeNode 是编码时使用的内部扁平树节点。
 type commandTreeNode struct {
 	flags      byte
+	greedy     bool
 	name       string
 	parser     int32
-	greedy     bool
 	properties []byte
-	children   []*commandTreeNode
-	childIDs   []int32
+	childStart int
+	childCount int
 }
 
-func commandArgNode(arg CommandArg) *commandTreeNode {
-	node := &commandTreeNode{name: arg.Name, parser: arg.Parser, greedy: arg.Greedy, properties: arg.Properties}
+func countCommandTree(commands []CommandDef) (nodes, children int) {
+	nodes = 1 + len(commands)
+	children = len(commands)
+	for i := range commands {
+		cmd := &commands[i]
+		switch {
+		case len(cmd.Args) > 0:
+			children += len(cmd.Args)
+			for j := range cmd.Args {
+				n, c := countCommandArg(&cmd.Args[j])
+				nodes += n
+				children += c
+			}
+		case cmd.ArgName != "":
+			nodes++
+			children++
+		}
+	}
+	return nodes, children
+}
+
+func countCommandArg(arg *CommandArg) (nodes, children int) {
+	nodes = 1
+	children = len(arg.Children)
+	for i := range arg.Children {
+		n, c := countCommandArg(&arg.Children[i])
+		nodes += n
+		children += c
+	}
+	return nodes, children
+}
+
+func appendCommandArgNode(nodes []commandTreeNode, allChildIDs []int32, arg CommandArg) (int32, []commandTreeNode, []int32) {
+	flags := byte(commandNodeTypeArgument)
 	if arg.Literal {
-		node.flags = commandNodeTypeLiteral
-	} else {
-		node.flags = commandNodeTypeArgument
+		flags = commandNodeTypeLiteral
 	}
 	if arg.Executable {
-		node.flags |= commandNodeHasCommand
+		flags |= commandNodeHasCommand
 	}
-	for _, child := range arg.Children {
-		node.children = append(node.children, commandArgNode(child))
+	id := int32(len(nodes))
+	childStart := len(allChildIDs)
+	childCount := len(arg.Children)
+	nodes = append(nodes, commandTreeNode{
+		flags:      flags,
+		greedy:     arg.Greedy,
+		name:       arg.Name,
+		parser:     arg.Parser,
+		properties: arg.Properties,
+		childStart: childStart,
+		childCount: childCount,
+	})
+	if childCount > 0 {
+		allChildIDs = append(allChildIDs, make([]int32, childCount)...)
+		for i := range arg.Children {
+			var childID int32
+			childID, nodes, allChildIDs = appendCommandArgNode(nodes, allChildIDs, arg.Children[i])
+			allChildIDs[childStart+i] = childID
+		}
 	}
-	return node
+	return id, nodes, allChildIDs
 }
 
 // ParseChatCommand 解析 Chat Command（0x06 无签名与 0x07 带签名）包的

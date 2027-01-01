@@ -80,12 +80,19 @@ var fuelItemBurnTicks = map[string]int32{
 	"minecraft:scaffolding":              50,
 }
 
-// fuelBurnTicks 是展开后的燃料表（物品 ID → 燃烧时长）。
-var fuelBurnTicks = func() map[int32]int32 {
-	table := make(map[int32]int32, len(fuelItemBurnTicks)+256)
+// fuelBurnTicks 是展开后的燃料密集切片表（物品 ID → 燃烧时长）。
+var fuelBurnTicks = func() []int32 {
+	temp := make(map[int32]int32, len(fuelItemBurnTicks)+256)
+	var maxID int32 = -1
+	set := func(id, ticks int32) {
+		temp[id] = ticks
+		if id > maxID {
+			maxID = id
+		}
+	}
 	for name, ticks := range fuelItemBurnTicks {
 		if id, ok := ItemIDs[name]; ok {
-			table[id] = ticks
+			set(id, ticks)
 		}
 	}
 	tagIndex := make(map[string][]int32)
@@ -99,8 +106,8 @@ var fuelBurnTicks = func() map[int32]int32 {
 	}
 	for name, ticks := range fuelTagBurnTicks {
 		for _, id := range tagIndex[name] {
-			if _, ok := table[id]; !ok {
-				table[id] = ticks
+			if _, ok := temp[id]; !ok {
+				set(id, ticks)
 			}
 		}
 	}
@@ -108,8 +115,17 @@ var fuelBurnTicks = func() map[int32]int32 {
 	for _, prefix := range []string{"minecraft:wooden_"} {
 		for _, tool := range []string{"pickaxe", "shovel", "axe", "hoe", "sword", "spear"} {
 			if id, ok := ItemIDs[prefix+tool]; ok {
-				table[id] = 200
+				set(id, 200)
 			}
+		}
+	}
+	if maxID < 0 {
+		return nil
+	}
+	table := make([]int32, int(maxID)+1)
+	for id, ticks := range temp {
+		if id >= 0 {
+			table[id] = ticks
 		}
 	}
 	return table
@@ -117,5 +133,8 @@ var fuelBurnTicks = func() map[int32]int32 {
 
 // FuelBurnTicks 返回物品作为熔炉燃料的燃烧时长（tick）；不是燃料时返回 0。
 func FuelBurnTicks(itemID int32) int32 {
+	if itemID < 0 || int(itemID) >= len(fuelBurnTicks) {
+		return 0
+	}
 	return fuelBurnTicks[itemID]
 }

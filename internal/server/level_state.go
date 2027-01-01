@@ -262,44 +262,45 @@ func (s *Server) loadLevelState() error {
 	if state.DifficultyLocked != nil && !s.config.DifficultyLocked {
 		s.difficultyLockFlag.Store(*state.DifficultyLocked)
 	}
-	if state.BorderSize != nil && *state.BorderSize >= 0 {
-		cx, cz := 0.0, 0.0
-		if state.BorderCenterX != nil && finiteFloat(*state.BorderCenterX) {
-			cx = *state.BorderCenterX
+	hasBorderSize := state.BorderSize != nil && *state.BorderSize >= 0
+	hasBorderDmg := state.BorderDamageAmount != nil && *state.BorderDamageAmount >= 0
+	hasBorderBuf := state.BorderDamageBuffer != nil && *state.BorderDamageBuffer >= 0
+	hasBorderWarnBlocks := state.BorderWarnBlocks != nil && *state.BorderWarnBlocks >= 0
+	hasBorderWarnTime := state.BorderWarnTime != nil && *state.BorderWarnTime >= 0
+	if hasBorderSize || hasBorderDmg || hasBorderBuf || hasBorderWarnBlocks || hasBorderWarnTime {
+		s.borderMu.Lock()
+		if hasBorderSize {
+			cx, cz := 0.0, 0.0
+			if state.BorderCenterX != nil && finiteFloat(*state.BorderCenterX) {
+				cx = *state.BorderCenterX
+			}
+			if state.BorderCenterZ != nil && finiteFloat(*state.BorderCenterZ) {
+				cz = *state.BorderCenterZ
+			}
+			s.borderCenterX, s.borderCenterZ, s.borderHalfSize = cx, cz, *state.BorderSize/2
 		}
-		if state.BorderCenterZ != nil && finiteFloat(*state.BorderCenterZ) {
-			cz = *state.BorderCenterZ
+		if hasBorderDmg {
+			s.borderDamageAmount = *state.BorderDamageAmount
 		}
-		s.borderMu.Lock()
-		s.borderCenterX, s.borderCenterZ, s.borderHalfSize = cx, cz, *state.BorderSize/2
-		s.borderMu.Unlock()
-		// 世界边界没有 server.properties 对应项：运行时 /worldborder 的修改
-		// 会被持久化并优先于 gmcs.json 的初始值，这里明确提示，避免
-		// “改了配置却没生效”的困惑。
-		if configured := float64(s.config.WorldBorderSize); configured > 0 && configured != *state.BorderSize {
-			slog.Info("存档中的世界边界覆盖了配置的初始值",
-				"configured", configured, "saved", *state.BorderSize)
+		if hasBorderBuf {
+			s.borderDamageBuffer = *state.BorderDamageBuffer
 		}
-	}
-	if state.BorderDamageAmount != nil && *state.BorderDamageAmount >= 0 {
-		s.borderMu.Lock()
-		s.borderDamageAmount = *state.BorderDamageAmount
+		if hasBorderWarnBlocks {
+			s.borderWarningBlocks = *state.BorderWarnBlocks
+		}
+		if hasBorderWarnTime {
+			s.borderWarningTime = *state.BorderWarnTime
+		}
 		s.borderMu.Unlock()
-	}
-	if state.BorderDamageBuffer != nil && *state.BorderDamageBuffer >= 0 {
-		s.borderMu.Lock()
-		s.borderDamageBuffer = *state.BorderDamageBuffer
-		s.borderMu.Unlock()
-	}
-	if state.BorderWarnBlocks != nil && *state.BorderWarnBlocks >= 0 {
-		s.borderMu.Lock()
-		s.borderWarningBlocks = *state.BorderWarnBlocks
-		s.borderMu.Unlock()
-	}
-	if state.BorderWarnTime != nil && *state.BorderWarnTime >= 0 {
-		s.borderMu.Lock()
-		s.borderWarningTime = *state.BorderWarnTime
-		s.borderMu.Unlock()
+		if hasBorderSize {
+			// 世界边界没有 server.properties 对应项：运行时 /worldborder 的修改
+			// 会被持久化并优先于 gmcs.json 的初始值，这里明确提示，避免
+			// “改了配置却没生效”的困惑。
+			if configured := float64(s.config.WorldBorderSize); configured > 0 && configured != *state.BorderSize {
+				slog.Info("存档中的世界边界覆盖了配置的初始值",
+					"configured", configured, "saved", *state.BorderSize)
+			}
+		}
 	}
 	if state.DragonFight != nil {
 		s.dragonFightMu.Lock()
@@ -363,12 +364,12 @@ func boolLevel(value bool) float32 {
 // saveLevelState 原子写入主世界级别状态（世界时间与天气）。
 func (s *Server) saveLevelState() error {
 	difficulty := int(s.difficultyID())
-	borderX, borderZ, borderHalf := s.worldBorderSnapshot()
-	borderSize := borderHalf * 2
-	borderAmount, borderBuffer := s.worldBorderDamageConfig()
 	s.borderMu.RLock()
+	borderX, borderZ, borderHalf := s.borderCenterX, s.borderCenterZ, s.borderHalfSize
+	borderAmount, borderBuffer := s.borderDamageAmount, s.borderDamageBuffer
 	borderWarnBlocks, borderWarnTime := s.borderWarningBlocks, s.borderWarningTime
 	s.borderMu.RUnlock()
+	borderSize := borderHalf * 2
 	s.spawnMu.Lock()
 	s.worldMu.Lock()
 	spawns := make([]levelSpawn, 0, len(s.spawns))

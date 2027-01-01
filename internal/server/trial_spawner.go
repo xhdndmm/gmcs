@@ -383,15 +383,16 @@ func (s *Server) tryUseTrialSpawner(player *session, w *world.World, dim world.D
 	return true
 }
 
+var trialSpawnerSpawnOffsets = [8][2]float64{
+	{1.5, 0}, {-1.5, 0}, {0, 1.5}, {0, -1.5},
+	{1.5, 1.5}, {-1.5, -1.5}, {1.5, -1.5}, {-1.5, 1.5},
+}
+
 // trialSpawnerSpawnOffset 返回第 i 只生物相对刷怪笼中心的水平偏移。
 // 原版在 spawn_range 内随机取点；这里用固定的环形偏移保证可测试且不会
 // 生成在方块内部。
 func trialSpawnerSpawnOffset(i int) [2]float64 {
-	offsets := [8][2]float64{
-		{1.5, 0}, {-1.5, 0}, {0, 1.5}, {0, -1.5},
-		{1.5, 1.5}, {-1.5, -1.5}, {1.5, -1.5}, {-1.5, 1.5},
-	}
-	return offsets[i%len(offsets)]
+	return trialSpawnerSpawnOffsets[i%len(trialSpawnerSpawnOffsets)]
 }
 
 // trialSpawnerPlayerCount 返回以刷怪笼为中心、水平半径
@@ -418,10 +419,7 @@ func (s *Server) trialSpawnerPlayerCount(player *session, dim world.Dimension, x
 	return count
 }
 
-// scanTrialChambers 从已加载区块的方块实体恢复试炼刷怪笼/宝库运行时状态。
-// 由 tickTrialSpawners 每 trialChamberScanInterval tick 调用一次，使服务器
-// 重启后加载的区块能继续推进冷却/解锁倒计时。
-func (s *Server) scanTrialChambers() {
+var cachedTrialChamberTypeIDs = sync.OnceValue(func() map[int32]bool {
 	trialType, vaultType := trialSpawnerBlockEntityTypeID(), vaultBlockEntityTypeID()
 	typeIDs := make(map[int32]bool, 2)
 	if trialType != 0 {
@@ -430,6 +428,15 @@ func (s *Server) scanTrialChambers() {
 	if vaultType != 0 {
 		typeIDs[vaultType] = true
 	}
+	return typeIDs
+})
+
+// scanTrialChambers 从已加载区块的方块实体恢复试炼刷怪笼/宝库运行时状态。
+// 由 tickTrialSpawners 每 trialChamberScanInterval tick 调用一次，使服务器
+// 重启后加载的区块能继续推进冷却/解锁倒计时。
+func (s *Server) scanTrialChambers() {
+	trialType, vaultType := trialSpawnerBlockEntityTypeID(), vaultBlockEntityTypeID()
+	typeIDs := cachedTrialChamberTypeIDs()
 	if len(typeIDs) == 0 {
 		return
 	}
@@ -522,9 +529,13 @@ func (s *Server) tickTrialSpawners() {
 		s.trialChamberScanCounter = 0
 		s.scanTrialChambers()
 	}
+	s.trialMu.Lock()
+	if len(s.trialSpawners) == 0 {
+		s.trialMu.Unlock()
+		return
+	}
 	var rewards []trialSpawnerReward
 	var stateChanges []trialSpawnerStateChange
-	s.trialMu.Lock()
 	s.entityMu.Lock()
 	for key, runtime := range s.trialSpawners {
 		w := s.worldFor(key.dim)

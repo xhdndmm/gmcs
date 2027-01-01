@@ -6,7 +6,6 @@ package server
 
 import (
 	"log/slog"
-	"math"
 	"sync"
 
 	"gmcs/internal/item"
@@ -157,6 +156,10 @@ func (s *Server) tickBrewingStands() {
 		s.scanBrewingStands()
 	}
 	s.brewingMu.Lock()
+	if len(s.brewings) == 0 {
+		s.brewingMu.Unlock()
+		return
+	}
 	states := make([]*brewingState, 0, len(s.brewings))
 	for _, state := range s.brewings {
 		states = append(states, state)
@@ -185,25 +188,25 @@ func (s *Server) tickBrewingStands() {
 	}
 }
 
+var cachedBrewingStandTypeIDs = sync.OnceValue(func() map[int32]bool {
+	if brewingStandTypeID == 0 {
+		return nil
+	}
+	return map[int32]bool{brewingStandTypeID: true}
+})
+
 // scanBrewingStands 把已加载区块中的酿造台方块实体注册到运行时表（全部已加载维度）。
 func (s *Server) scanBrewingStands() {
 	if brewingStandTypeID == 0 {
 		return
 	}
-	typeIDs := map[int32]bool{brewingStandTypeID: true}
-	s.worldMu.Lock()
-	type loadedWorld struct {
-		dim   world.Dimension
-		world *world.World
+	typeIDs := cachedBrewingStandTypeIDs()
+	if len(typeIDs) == 0 {
+		return
 	}
-	worlds := make([]loadedWorld, 0, len(s.worlds))
-	for dim, w := range s.worlds {
-		worlds = append(worlds, loadedWorld{dim: dim, world: w})
-	}
-	s.worldMu.Unlock()
-	for _, item := range worlds {
-		for _, pos := range item.world.FurnaceBlockPositions(typeIDs) {
-			s.registerBrewing(item.dim, pos[0], pos[1], pos[2])
+	for _, loaded := range s.knownWorlds() {
+		for _, pos := range loaded.world.FurnaceBlockPositions(typeIDs) {
+			s.registerBrewing(loaded.dim, pos[0], pos[1], pos[2])
 		}
 	}
 }
@@ -236,9 +239,9 @@ func (s *Server) tickBrewing(state *brewingState) bool {
 		changed = true
 	}
 
-	brewable := brewingBrewable(&state.slots)
 	ingredientStack := &state.slots[3]
 	if state.brewTime > 0 {
+		brewable := brewingBrewable(&state.slots)
 		// 酿造中：推进进度；完成且有配方时产出，否则（材料被换走）取消。
 		state.brewTime--
 		changed = true
@@ -247,7 +250,7 @@ func (s *Server) tickBrewing(state *brewingState) bool {
 		} else if !brewable || ingredientStack.IsEmpty() || ingredientStack.ItemID != state.ingredient {
 			state.brewTime = 0
 		}
-	} else if brewable && state.fuel > 0 {
+	} else if state.fuel > 0 && brewingBrewable(&state.slots) {
 		// 开始酿造：消耗 1 次燃料，记录材料物品。
 		state.fuel--
 		state.brewTime = brewingTimeTicks
@@ -366,15 +369,21 @@ func (s *Server) dropBrewingRemainders(state *brewingState) {
 
 // broadcastWorldEvent 把一个世界事件发给同维度附近的玩家（距离与方块更新一致）。
 func (s *Server) broadcastWorldEvent(dim world.Dimension, pos [3]int, eventID int32, data int32) {
+	players := s.playerSnapshot()
+	if len(players) == 0 {
+		return
+	}
 	packet := protocol.EncodeWorldEvent(eventID, pos[0], pos[1], pos[2], data, false)
 	cx := float64(pos[0]) + 0.5
 	cz := float64(pos[2]) + 0.5
-	for _, other := range s.playerSnapshot() {
+	const rangeSq = mobMoveBroadcastRange * mobMoveBroadcastRange
+	for _, other := range players {
 		if !other.isJoined() || other.dimensionID() != dim {
 			continue
 		}
 		px, _, pz, _, _ := other.playerPosition()
-		if math.Hypot(px-cx, pz-cz) > mobMoveBroadcastRange {
+		dx, dz := px-cx, pz-cz
+		if dx*dx+dz*dz > rangeSq {
 			continue
 		}
 		other.tryWrite(packet)
@@ -489,7 +498,7 @@ func (s *Server) refreshBrewingWindow(state *brewingState) {
 		return
 	}
 	state.mu.Lock()
-	slots := append([]item.Stack(nil), state.slots[:]...)
+	slots := state.slots
 	properties := [2]int16{
 		int16(clampI32(state.brewTime, 32767)),
 		int16(clampI32(state.fuel, 32767)),

@@ -116,12 +116,18 @@ func templateDirectionalNeighbor(world templateWorld, x, y, z, dir int) SurfaceB
 }
 
 func templateFacing(facing string) int {
-	for i, name := range templateHorizontalDirections {
-		if name == facing {
-			return i
-		}
+	switch facing {
+	case "north":
+		return 0
+	case "east":
+		return 1
+	case "south":
+		return 2
+	case "west":
+		return 3
+	default:
+		return -1
 	}
-	return -1
 }
 
 func templateConnects(state, neighbor SurfaceBlock, dir int) bool {
@@ -177,37 +183,80 @@ func refreshTemplateShape(chunk *GeneratedChunk, world templateWorld, x, y, z in
 		return
 	}
 	state := chunk.BlockAt(x, y, z)
-	var props map[string]string
 	switch {
 	case strings.HasSuffix(state.Name, "_wall"):
-		props = maps.Clone(state.Properties)
 		above := world.BlockAt(x, y+1, z)
 		connected, tall := [4]bool{}, [4]bool{}
 		arms := [4][4]int{{7, 0, 9, 9}, {7, 7, 16, 9}, {7, 7, 9, 16}, {0, 7, 9, 9}}
+		var desired [4]string
+		changed := false
 		for dir, name := range templateHorizontalDirections {
 			connected[dir] = templateConnects(state, templateDirectionalNeighbor(world, x, y, z, dir), dir)
 			arm := arms[dir]
 			tall[dir] = connected[dir] && templateFaceCovers(above, 4, arm[0], arm[1], arm[2], arm[3])
-			props[name] = "none"
+			val := "none"
 			if tall[dir] {
-				props[name] = "tall"
+				val = "tall"
 			} else if connected[dir] {
-				props[name] = "low"
+				val = "low"
+			}
+			desired[dir] = val
+			if cur, ok := state.Properties[name]; !ok || cur != val {
+				changed = true
 			}
 		}
 		up := above.Properties["up"] == "true" && strings.HasSuffix(above.Name, "_wall") || !connected[0] && !connected[1] && !connected[2] && !connected[3] || connected[0] != connected[2] || connected[1] != connected[3]
 		if !up && !(tall[0] && tall[2] || tall[1] && tall[3]) {
 			up = templateBlockHasTag(above, "minecraft:wall_post_override") || templateFaceCovers(above, 4, 7, 7, 9, 9)
 		}
-		props["up"] = strconv.FormatBool(up)
-	case strings.HasSuffix(state.Name, "_fence"), strings.HasSuffix(state.Name, "_pane"), state.Name == "minecraft:iron_bars":
-		props = maps.Clone(state.Properties)
-		for dir, name := range templateHorizontalDirections {
-			props[name] = strconv.FormatBool(templateConnects(state, templateDirectionalNeighbor(world, x, y, z, dir), dir))
+		upStr := strconv.FormatBool(up)
+		if cur, ok := state.Properties["up"]; !ok || cur != upStr {
+			changed = true
 		}
+		if !changed {
+			return
+		}
+		props := maps.Clone(state.Properties)
+		if props == nil {
+			props = make(map[string]string, 5)
+		}
+		for dir, name := range templateHorizontalDirections {
+			props[name] = desired[dir]
+		}
+		props["up"] = upStr
+		chunk.SetBlock(x, y, z, SurfaceBlock{Name: state.Name, Properties: props})
+	case strings.HasSuffix(state.Name, "_fence"), strings.HasSuffix(state.Name, "_pane"), state.Name == "minecraft:iron_bars":
+		var desired [4]string
+		changed := false
+		for dir, name := range templateHorizontalDirections {
+			val := strconv.FormatBool(templateConnects(state, templateDirectionalNeighbor(world, x, y, z, dir), dir))
+			desired[dir] = val
+			if cur, ok := state.Properties[name]; !ok || cur != val {
+				changed = true
+			}
+		}
+		if !changed {
+			return
+		}
+		props := maps.Clone(state.Properties)
+		if props == nil {
+			props = make(map[string]string, 4)
+		}
+		for dir, name := range templateHorizontalDirections {
+			props[name] = desired[dir]
+		}
+		chunk.SetBlock(x, y, z, SurfaceBlock{Name: state.Name, Properties: props})
 	case strings.HasSuffix(state.Name, "_stairs"):
-		props = maps.Clone(state.Properties)
-		props["shape"] = templateStairShape(state, world, x, y, z)
+		shape := templateStairShape(state, world, x, y, z)
+		if cur, ok := state.Properties["shape"]; ok && cur == shape {
+			return
+		}
+		props := maps.Clone(state.Properties)
+		if props == nil {
+			props = make(map[string]string, 1)
+		}
+		props["shape"] = shape
+		chunk.SetBlock(x, y, z, SurfaceBlock{Name: state.Name, Properties: props})
 	case state.Name == "minecraft:chest" && state.Properties["type"] != "single":
 		dir := templateFacing(state.Properties["facing"])
 		if dir < 0 {
@@ -219,18 +268,13 @@ func refreshTemplateShape(chunk *GeneratedChunk, world templateWorld, x, y, z in
 			dir = (dir + 3) & 3
 		}
 		if templateDirectionalNeighbor(world, x, y, z, dir).Name != state.Name {
-			props = maps.Clone(state.Properties)
+			props := maps.Clone(state.Properties)
 			props["type"] = "single"
+			chunk.SetBlock(x, y, z, SurfaceBlock{Name: state.Name, Properties: props})
 		}
 	case state.Name == "minecraft:wheat" || state.Name == "minecraft:carrots" || state.Name == "minecraft:potatoes" || state.Name == "minecraft:beetroots":
 		if world.BlockAt(x, y-1, z).Name != "minecraft:farmland" {
 			chunk.SetBlock(x, y, z, airState)
-		}
-	}
-	if props != nil {
-		next := SurfaceBlock{Name: state.Name, Properties: props}
-		if !state.Equal(next) {
-			chunk.SetBlock(x, y, z, next)
 		}
 	}
 }

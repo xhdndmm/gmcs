@@ -49,7 +49,25 @@ func EncodeSetObjective(name, display string, method byte) []byte {
 // EncodeSetObjectiveWithRenderType 编码 Set Objective。renderType 0=integer、
 // 1=hearts；可选 number format 为首选格式，客户端在缺失时使用默认格式。
 func EncodeSetObjectiveWithRenderType(name, display string, method byte, renderType int32) []byte {
-	return EncodeSetObjectiveWithRenderTypeComponent(name, AppendNBTString(nil, display), method, renderType)
+	size := 1 + varIntLen(int32(len(name))) + len(name) + 1
+	includeDisplay := method == ObjectiveMethodAdd || method == ObjectiveMethodChange
+	if includeDisplay {
+		if len(display) > 0xFFFF {
+			display = truncateUTF8(display, 0xFFFF)
+		}
+		size += 3 + len(display) + varIntLen(renderType) + 1
+	}
+	packet := make([]byte, 0, size)
+	packet = AppendVarInt(packet, int32(PlayPacketIDSetObjective))
+	packet = AppendString(packet, name)
+	packet = append(packet, method)
+	if includeDisplay {
+		packet = append(packet, nbtTagString, byte(len(display)>>8), byte(len(display)))
+		packet = append(packet, display...)
+		packet = AppendVarInt(packet, renderType)
+		packet = AppendBool(packet, false) // Optional number format
+	}
+	return packet
 }
 
 // EncodeSetObjectiveWithRenderTypeComponent 与
@@ -57,10 +75,16 @@ func EncodeSetObjectiveWithRenderType(name, display string, method byte, renderT
 // （网络 NBT），用于 /scoreboard objectives add ... {"text":"Test Score"}
 // 这类 JSON 文本组件显示名。
 func EncodeSetObjectiveWithRenderTypeComponent(name string, display []byte, method byte, renderType int32) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDSetObjective))
+	size := 1 + varIntLen(int32(len(name))) + len(name) + 1
+	includeDisplay := method == ObjectiveMethodAdd || method == ObjectiveMethodChange
+	if includeDisplay {
+		size += len(display) + varIntLen(renderType) + 1
+	}
+	packet := make([]byte, 0, size)
+	packet = AppendVarInt(packet, int32(PlayPacketIDSetObjective))
 	packet = AppendString(packet, name)
 	packet = append(packet, method)
-	if method == ObjectiveMethodAdd || method == ObjectiveMethodChange {
+	if includeDisplay {
 		packet = append(packet, display...)
 		packet = AppendVarInt(packet, renderType)
 		packet = AppendBool(packet, false) // Optional number format
@@ -70,14 +94,20 @@ func EncodeSetObjectiveWithRenderTypeComponent(name string, display []byte, meth
 
 // EncodeSetDisplayObjective 编码 Set Display Objective。
 func EncodeSetDisplayObjective(slot int32, objective string) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDSetDisplayObjective))
+	size := 1 + varIntLen(slot) + varIntLen(int32(len(objective))) + len(objective)
+	packet := make([]byte, 0, size)
+	packet = AppendVarInt(packet, int32(PlayPacketIDSetDisplayObjective))
 	packet = AppendVarInt(packet, slot)
 	return AppendString(packet, objective)
 }
 
 // EncodeSetScore 编码 Set Score；不发送可选显示名与数字格式。
 func EncodeSetScore(owner, objective string, score int32) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDSetScore))
+	size := 1 + varIntLen(int32(len(owner))) + len(owner) +
+		varIntLen(int32(len(objective))) + len(objective) +
+		varIntLen(score) + 2
+	packet := make([]byte, 0, size)
+	packet = AppendVarInt(packet, int32(PlayPacketIDSetScore))
 	packet = AppendString(packet, owner)
 	packet = AppendString(packet, objective)
 	packet = AppendVarInt(packet, score)
@@ -89,7 +119,12 @@ func EncodeSetScore(owner, objective string, score int32) []byte {
 // EncodeResetScore 编码 Reset Score；hasObjective=false 表示清除该目标的
 // 所有记分项。
 func EncodeResetScore(owner, objective string, hasObjective bool) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDResetScore))
+	size := 1 + varIntLen(int32(len(owner))) + len(owner) + 1
+	if hasObjective {
+		size += varIntLen(int32(len(objective))) + len(objective)
+	}
+	packet := make([]byte, 0, size)
+	packet = AppendVarInt(packet, int32(PlayPacketIDResetScore))
 	packet = AppendString(packet, owner)
 	packet = AppendBool(packet, hasObjective)
 	if hasObjective {

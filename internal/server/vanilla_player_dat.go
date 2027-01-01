@@ -38,8 +38,19 @@ const (
 )
 
 func vanillaPlayerDatUUIDString(uuid [16]byte) string {
-	raw := hex.EncodeToString(uuid[:])
-	return raw[0:8] + "-" + raw[8:12] + "-" + raw[12:16] + "-" + raw[16:20] + "-" + raw[20:32]
+	var raw [32]byte
+	hex.Encode(raw[:], uuid[:])
+	var buf [36]byte
+	copy(buf[0:8], raw[0:8])
+	buf[8] = '-'
+	copy(buf[9:13], raw[8:12])
+	buf[13] = '-'
+	copy(buf[14:18], raw[12:16])
+	buf[18] = '-'
+	copy(buf[19:23], raw[16:20])
+	buf[23] = '-'
+	copy(buf[24:36], raw[20:32])
+	return string(buf[:])
 }
 
 func vanillaPlayerDatPath(worldDir string, uuid [16]byte) string {
@@ -112,19 +123,25 @@ func vanillaPlayerDatItemToNBT(stored playerItem) mcnbt.Compound {
 		"id":    stored.Item,
 		"count": max(int32(1), stored.Count),
 	}
-	components := mcnbt.Compound{}
+	var components mcnbt.Compound
+	setComponent := func(key string, val any) {
+		if components == nil {
+			components = mcnbt.Compound{}
+		}
+		components[key] = val
+	}
 	if stored.Damage > 0 {
-		components["minecraft:damage"] = stored.Damage
+		setComponent("minecraft:damage", stored.Damage)
 	}
 	if stored.RepairCost > 0 {
-		components["minecraft:repair_cost"] = stored.RepairCost
+		setComponent("minecraft:repair_cost", stored.RepairCost)
 	}
 	if stored.CustomName != "" {
-		components["minecraft:custom_name"] = stored.CustomName
+		setComponent("minecraft:custom_name", stored.CustomName)
 	}
 	if stored.Potion > 0 {
 		if name := vanillaPotionComponentName(stored.Potion - 1); name != "" {
-			components["minecraft:potion_contents"] = mcnbt.Compound{"potion": name}
+			setComponent("minecraft:potion_contents", mcnbt.Compound{"potion": name})
 		}
 	}
 	if len(stored.Enchantments) > 0 {
@@ -132,32 +149,41 @@ func vanillaPlayerDatItemToNBT(stored playerItem) mcnbt.Compound {
 		if itemID, err := registry.ItemID(stored.Item); err == nil && registry.HasStoredEnchantments(itemID) {
 			enchantName = "minecraft:stored_enchantments"
 		}
-		enchantCompound := mcnbt.Compound{}
+		var enchantCompound mcnbt.Compound
 		for _, enchant := range stored.Enchantments {
 			if name, ok := registry.EnchantmentName(enchant.ID); ok {
+				if enchantCompound == nil {
+					enchantCompound = make(mcnbt.Compound, len(stored.Enchantments))
+				}
 				enchantCompound[name] = enchant.Level
 			}
 		}
 		if len(enchantCompound) > 0 {
-			components[enchantName] = enchantCompound
+			setComponent(enchantName, enchantCompound)
 		}
 	}
 	if len(components) > 0 {
 		out["components"] = components
 	}
 	// gmcs 私有组件：完整保留原始数据组件、纹饰等扩展字段，保证自身往返无损。
-	private := mcnbt.Compound{}
+	var private mcnbt.Compound
+	setPrivate := func(key string, val any) {
+		if private == nil {
+			private = mcnbt.Compound{}
+		}
+		private[key] = val
+	}
 	if stored.Potion > 0 {
-		private["potion"] = stored.Potion
+		setPrivate("potion", stored.Potion)
 	}
 	if stored.RepairCost > 0 {
-		private["repair_cost"] = stored.RepairCost
+		setPrivate("repair_cost", stored.RepairCost)
 	}
 	if stored.TrimPattern != "" {
-		private["trim_pattern"] = stored.TrimPattern
+		setPrivate("trim_pattern", stored.TrimPattern)
 	}
 	if stored.TrimMaterial != "" {
-		private["trim_material"] = stored.TrimMaterial
+		setPrivate("trim_material", stored.TrimMaterial)
 	}
 	if len(stored.Components) > 0 {
 		rawComponents := make([]any, 0, len(stored.Components))
@@ -166,7 +192,7 @@ func vanillaPlayerDatItemToNBT(stored playerItem) mcnbt.Compound {
 				"id": component.ID, "data": component.Data,
 			})
 		}
-		private["components"] = rawComponents
+		setPrivate("components", rawComponents)
 	}
 	if len(private) > 0 {
 		out["gmcs_components"] = private
@@ -295,24 +321,31 @@ func vanillaPlayerDatItemsFromNBT(compound mcnbt.Compound, key string) []playerI
 	return out
 }
 
+var vanillaPotionComponentNames = [...]string{
+	"minecraft:water", "minecraft:mundane", "minecraft:thick", "minecraft:awkward",
+	"minecraft:night_vision", "minecraft:long_night_vision", "minecraft:invisibility",
+	"minecraft:long_invisibility", "minecraft:leaping", "minecraft:long_leaping",
+	"minecraft:strong_leaping", "minecraft:fire_resistance", "minecraft:long_fire_resistance",
+	"minecraft:swiftness", "minecraft:long_swiftness", "minecraft:strong_swiftness",
+	"minecraft:slowness", "minecraft:long_slowness", "minecraft:strong_slowness",
+	"minecraft:turtle_master", "minecraft:long_turtle_master", "minecraft:strong_turtle_master",
+	"minecraft:water_breathing", "minecraft:long_water_breathing", "minecraft:healing",
+	"minecraft:strong_healing", "minecraft:harming", "minecraft:strong_harming",
+	"minecraft:poison", "minecraft:long_poison", "minecraft:strong_poison",
+	"minecraft:regeneration", "minecraft:long_regeneration", "minecraft:strong_regeneration",
+	"minecraft:strength", "minecraft:long_strength", "minecraft:strong_strength",
+	"minecraft:weakness", "minecraft:long_weakness", "minecraft:luck",
+	"minecraft:slow_falling", "minecraft:long_slow_falling", "minecraft:wind_charged",
+	"minecraft:weaving", "minecraft:oozing", "minecraft:infested",
+}
+
 // vanillaPotionComponentName 把 0 基药水注册表 ID 映射回注册名，用于原版
 // potion_contents 的 NBT 表示。
 func vanillaPotionComponentName(id int32) string {
-	names := []string{
-		"water", "mundane", "thick", "awkward", "night_vision", "long_night_vision",
-		"invisibility", "long_invisibility", "leaping", "long_leaping", "strong_leaping",
-		"fire_resistance", "long_fire_resistance", "swiftness", "long_swiftness", "strong_swiftness",
-		"slowness", "long_slowness", "strong_slowness", "turtle_master", "long_turtle_master",
-		"strong_turtle_master", "water_breathing", "long_water_breathing", "healing", "strong_healing",
-		"harming", "strong_harming", "poison", "long_poison", "strong_poison", "regeneration",
-		"long_regeneration", "strong_regeneration", "strength", "long_strength", "strong_strength",
-		"weakness", "long_weakness", "luck", "slow_falling", "long_slow_falling", "wind_charged",
-		"weaving", "oozing", "infested",
-	}
-	if id < 0 || int(id) >= len(names) {
+	if id < 0 || int(id) >= len(vanillaPotionComponentNames) {
 		return ""
 	}
-	return "minecraft:" + names[id]
+	return vanillaPotionComponentNames[id]
 }
 
 // writeVanillaPlayerDat 把一条玩家记录写入 playerdata/<uuid>.dat；保留已有文件
@@ -463,9 +496,26 @@ func readVanillaPlayerDatCompound(path string) (mcnbt.Compound, error) {
 	if info.Size() > maxVanillaPlayerDatSize {
 		return nil, fmt.Errorf("playerdata 文件过大 (%d > %d): %s", info.Size(), maxVanillaPlayerDatSize, path)
 	}
-	raw, err := io.ReadAll(io.LimitReader(f, maxVanillaPlayerDatSize+1))
-	if err != nil {
-		return nil, err
+	sizeHint := info.Size() + 1
+	if sizeHint < 1 {
+		sizeHint = 1
+	} else if sizeHint > maxVanillaPlayerDatSize+1 {
+		sizeHint = maxVanillaPlayerDatSize + 1
+	}
+	raw := make([]byte, 0, sizeHint)
+	limited := io.LimitReader(f, maxVanillaPlayerDatSize+1)
+	for {
+		if len(raw) == cap(raw) {
+			raw = append(raw, 0)[:len(raw)]
+		}
+		n, readErr := limited.Read(raw[len(raw):cap(raw)])
+		raw = raw[:len(raw)+n]
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				break
+			}
+			return nil, readErr
+		}
 	}
 	if int64(len(raw)) > maxVanillaPlayerDatSize {
 		return nil, fmt.Errorf("playerdata 文件过大 (> %d): %s", maxVanillaPlayerDatSize, path)
@@ -540,6 +590,7 @@ func readVanillaPlayerDat(worldDir string, uuid [16]byte) (playerRecord, error) 
 		record.Absorption = &value
 	}
 	if rawAttributes, ok := data["Attributes"].([]any); ok {
+		record.Attributes = make([]storedAttribute, 0, len(rawAttributes))
 		for _, entry := range rawAttributes {
 			if len(record.Attributes) >= maxVanillaPlayerDatAttributes {
 				break
@@ -556,6 +607,7 @@ func readVanillaPlayerDat(worldDir string, uuid [16]byte) (playerRecord, error) 
 			}
 			attribute := storedAttribute{ID: name, Base: base}
 			if rawModifiers, ok := attrCompound["Modifiers"].([]any); ok {
+				attribute.Modifiers = make([]storedAttributeModifier, 0, len(rawModifiers))
 				for _, rawModifier := range rawModifiers {
 					if len(attribute.Modifiers) >= maxAttributeModifiersPerAttr {
 						break
@@ -622,6 +674,7 @@ func readVanillaPlayerDat(worldDir string, uuid [16]byte) (playerRecord, error) 
 	record.Inventory = vanillaPlayerDatItemsFromNBT(data, "Inventory")
 	record.EnderItems = vanillaPlayerDatItemsFromNBT(data, "EnderItems")
 	if raw, ok := data["ActiveEffects"].([]any); ok {
+		record.Effects = make([]effectRecord, 0, len(raw))
 		for _, entry := range raw {
 			if len(record.Effects) >= maxVanillaPlayerDatEffects {
 				break
@@ -689,11 +742,24 @@ func readAllVanillaPlayerData(worldDir string) ([]playerRecord, error) {
 }
 
 func parseVanillaPlayerDatUUID(text string) ([16]byte, error) {
-	clean := strings.ReplaceAll(strings.TrimSpace(text), "-", "")
-	if len(clean) != 32 {
+	trimmed := strings.TrimSpace(text)
+	var clean [32]byte
+	n := 0
+	for i := 0; i < len(trimmed); i++ {
+		c := trimmed[i]
+		if c == '-' {
+			continue
+		}
+		if n >= 32 {
+			return [16]byte{}, fmt.Errorf("invalid UUID %q", text)
+		}
+		clean[n] = c
+		n++
+	}
+	if n != 32 {
 		return [16]byte{}, fmt.Errorf("invalid UUID %q", text)
 	}
 	var uuid [16]byte
-	_, err := hex.Decode(uuid[:], []byte(clean))
+	_, err := hex.Decode(uuid[:], clean[:])
 	return uuid, err
 }

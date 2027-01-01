@@ -701,6 +701,9 @@ func storedMobEquipment(m *mob) []playerItem {
 		if !ok {
 			continue
 		}
+		if items == nil {
+			items = make([]playerItem, 0, len(m.Equipment)-slot)
+		}
 		items = append(items, playerItem{
 			Slot: slot, Item: name, Count: 1, Potion: stack.PotionID,
 			Damage: stack.Damage, RepairCost: stack.RepairCost, CustomName: stack.CustomName,
@@ -966,6 +969,9 @@ func storedStackSlots(stacks []item.Stack) []playerItem {
 		name, ok := registry.ItemName(stack.ItemID)
 		if !ok {
 			continue
+		}
+		if items == nil {
+			items = make([]playerItem, 0, len(stacks)-slot)
 		}
 		items = append(items, playerItem{
 			Slot: slot, Item: name, Count: stack.Count, Potion: stack.PotionID,
@@ -1364,11 +1370,14 @@ func (s *Server) saveEntities() error {
 			Passengers: storedMobPassengers(s.entityPassengers[crystal.ID]),
 		})
 	}
+	var variantNames []string
+	if len(s.paintings) > 0 {
+		variantNames = registry.SyncEntryNames("minecraft:painting_variant")
+	}
 	for _, p := range s.paintings {
 		if p == nil {
 			continue
 		}
-		variantNames := registry.SyncEntryNames("minecraft:painting_variant")
 		variant := ""
 		if p.Variant >= 0 && int(p.Variant) < len(variantNames) {
 			variant = variantNames[p.Variant]
@@ -2349,7 +2358,9 @@ func parseMobUUID(value string) ([16]byte, error) {
 	if len(value) != 32 {
 		return uuid, fmt.Errorf("invalid UUID length %d", len(value))
 	}
-	if _, err := hex.Decode(uuid[:], []byte(value)); err != nil {
+	var raw [32]byte
+	copy(raw[:], value)
+	if _, err := hex.Decode(uuid[:], raw[:]); err != nil {
 		return uuid, err
 	}
 	return uuid, nil

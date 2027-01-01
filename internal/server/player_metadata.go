@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"math"
 	"sync"
+	"sync/atomic"
 
 	"gmcs/internal/config"
 	"gmcs/internal/item"
@@ -129,6 +130,7 @@ const shoulderParrotVariantRedBlue uint8 = 0
 var playerShoulderParrots = struct {
 	sync.Mutex
 	players map[[16]byte]*shoulderParrotSlots
+	count   atomic.Int64
 }{players: make(map[[16]byte]*shoulderParrotSlots)}
 
 // storeShoulderParrot 把鹦鹉快照放进左肩（优先）或右肩；两个肩都满时
@@ -145,6 +147,7 @@ func storeShoulderParrot(player *session, snapshot shoulderParrotSnapshot) bool 
 	if slots == nil {
 		slots = &shoulderParrotSlots{}
 		playerShoulderParrots.players[player.uuid] = slots
+		playerShoulderParrots.count.Add(1)
 	}
 	if slots.left == nil {
 		slots.left = &snapshot
@@ -160,13 +163,14 @@ func storeShoulderParrot(player *session, snapshot shoulderParrotSnapshot) bool 
 // takeShoulderParrots 取出并清空玩家的两个肩槽。返回的指针在取出后
 // 只由调用方持有。
 func takeShoulderParrots(player *session) (left, right *shoulderParrotSnapshot) {
-	if player == nil {
+	if player == nil || playerShoulderParrots.count.Load() == 0 {
 		return nil, nil
 	}
 	playerShoulderParrots.Lock()
 	if slots := playerShoulderParrots.players[player.uuid]; slots != nil {
 		left, right = slots.left, slots.right
 		delete(playerShoulderParrots.players, player.uuid)
+		playerShoulderParrots.count.Store(int64(len(playerShoulderParrots.players)))
 	}
 	playerShoulderParrots.Unlock()
 	return left, right
@@ -174,7 +178,7 @@ func takeShoulderParrots(player *session) (left, right *shoulderParrotSnapshot) 
 
 // shoulderParrotVariants 返回左右肩是否有鹦鹉（当前变体固定为默认值）。
 func shoulderParrotVariants(player *session) (left, right uint8, hasLeft, hasRight bool) {
-	if player == nil {
+	if player == nil || playerShoulderParrots.count.Load() == 0 {
 		return 0, 0, false, false
 	}
 	playerShoulderParrots.Lock()
@@ -193,7 +197,7 @@ func shoulderParrotVariants(player *session) (left, right uint8, hasLeft, hasRig
 
 // shoulderMetadataPackets 编码玩家左右肩的 OptionalInt 元数据。缺席写 0，
 // 存在写变体序号 + 1（见 protocol.EncodeEntityMetadataOptionalInt）。
-func shoulderMetadataPackets(id int32, slots *shoulderParrotSlots) [][]byte {
+func shoulderMetadataPackets(id int32, slots *shoulderParrotSlots) [2][]byte {
 	var left, right uint8
 	var hasLeft, hasRight bool
 	if slots != nil {
@@ -205,7 +209,7 @@ func shoulderMetadataPackets(id int32, slots *shoulderParrotSlots) [][]byte {
 	if hasRight {
 		right = shoulderParrotVariantRedBlue
 	}
-	return [][]byte{
+	return [2][]byte{
 		shoulderParrotMetadataPacket(id, protocol.EntityMetadataPlayerShoulderParrotLeftIndex, left, hasLeft),
 		shoulderParrotMetadataPacket(id, protocol.EntityMetadataPlayerShoulderParrotRightIndex, right, hasRight),
 	}
@@ -285,7 +289,7 @@ func (s *Server) respawnShoulderParrot(player *session, snapshot *shoulderParrot
 //   - 每 20 tick 重发一次玩家肩部元数据，补偿新进入视野的观察者（gmcs
 //     的玩家实体首次下发路径不经过 playerBaseMetadataPackets）。
 func (s *Server) tickPlayerShoulders(players []*session) {
-	if s == nil {
+	if s == nil || len(players) == 0 || playerShoulderParrots.count.Load() == 0 {
 		return
 	}
 	for _, player := range players {
@@ -323,6 +327,9 @@ type pendingShoulderMount struct {
 func hasFreeShoulderSlot(player *session) bool {
 	if player == nil {
 		return false
+	}
+	if playerShoulderParrots.count.Load() == 0 {
+		return true
 	}
 	playerShoulderParrots.Lock()
 	slots := playerShoulderParrots.players[player.uuid]
@@ -440,6 +447,9 @@ func encodeShoulderParrotRecord(snap *shoulderParrotSnapshot) *shoulderParrotRec
 			continue
 		}
 		if encoded := storedMobHeldItem(stack); encoded != nil {
+			if rec.Equipment == nil {
+				rec.Equipment = make([]playerItem, 0, len(snap.equipment)-slot)
+			}
 			encoded.Slot = slot
 			rec.Equipment = append(rec.Equipment, *encoded)
 		}
@@ -485,6 +495,9 @@ func decodeShoulderParrotRecord(rec *shoulderParrotRecord) *shoulderParrotSnapsh
 
 // snapshotShoulderParrots 导出玩家当前左右肩的持久化记录。
 func snapshotShoulderParrots(uuid [16]byte) (left, right *shoulderParrotRecord) {
+	if playerShoulderParrots.count.Load() == 0 {
+		return nil, nil
+	}
 	playerShoulderParrots.Lock()
 	defer playerShoulderParrots.Unlock()
 	slots := playerShoulderParrots.players[uuid]
@@ -502,7 +515,9 @@ func restoreShoulderParrots(uuid [16]byte, left, right *shoulderParrotRecord) {
 	defer playerShoulderParrots.Unlock()
 	if l == nil && r == nil {
 		delete(playerShoulderParrots.players, uuid)
+		playerShoulderParrots.count.Store(int64(len(playerShoulderParrots.players)))
 		return
 	}
 	playerShoulderParrots.players[uuid] = &shoulderParrotSlots{left: l, right: r}
+	playerShoulderParrots.count.Store(int64(len(playerShoulderParrots.players)))
 }

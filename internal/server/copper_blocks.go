@@ -156,6 +156,9 @@ func copperBarsState(name string, link copperBarsLink, waterlogged bool) (uint16
 
 // copperBarsStateOf 解码铜栏杆方块状态；其它方块返回 false。
 func copperBarsStateOf(state uint16) (copperBarsStateInfo, bool) {
+	if state == world.AirBlock {
+		return copperBarsStateInfo{}, false
+	}
 	name, ok := registry.BlockNameByState(state)
 	if !ok || !isCopperBarsName(name) {
 		return copperBarsStateInfo{}, false
@@ -363,6 +366,9 @@ func copperLanternState(name string, hanging, waterlogged bool) (uint16, bool) {
 
 // copperLanternStateOf 解码铜灯笼方块状态；其它方块返回 false。
 func copperLanternStateOf(state uint16) (copperLanternStateInfo, bool) {
+	if state == world.AirBlock {
+		return copperLanternStateInfo{}, false
+	}
 	name, ok := registry.BlockNameByState(state)
 	if !ok || !isCopperLanternName(name) {
 		return copperLanternStateInfo{}, false
@@ -443,6 +449,9 @@ func copperWallTorchStateForFacing(facing string) (uint16, bool) {
 
 // copperWallTorchFacingOf 解码墙式铜火把的 facing。
 func copperWallTorchFacingOf(state uint16) (string, bool) {
+	if state == world.AirBlock {
+		return "", false
+	}
 	r, ok := copperBlockStateRange(copperWallTorchName, 4)
 	if !ok || state < r.Start || state > r.End {
 		return "", false

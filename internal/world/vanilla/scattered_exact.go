@@ -230,7 +230,83 @@ func (e *scatteredEmitter) placeBlock(lx, ly, lz int, state SurfaceBlock) {
 }
 
 func (e *scatteredEmitter) fillBox(x1, y1, z1, x2, y2, z2 int, boundary, inside SurfaceBlock, skipAir bool) {
-	fillPieceBox(x1, y1, z1, x2, y2, z2, boundary, inside, skipAir, e.getBlock, e.placeBlock)
+	b := e.box
+	dir := e.dir
+	wy1 := b.minY + y1
+	wy2 := b.minY + y2
+	var wx1, wx2, wz1, wz2 int
+	switch dir {
+	case fortNorth:
+		wx1, wx2 = b.minX+x1, b.minX+x2
+		wz1, wz2 = b.maxZ-z2, b.maxZ-z1
+	case fortSouth:
+		wx1, wx2 = b.minX+x1, b.minX+x2
+		wz1, wz2 = b.minZ+z1, b.minZ+z2
+	case fortWest:
+		wx1, wx2 = b.maxX-z2, b.maxX-z1
+		wz1, wz2 = b.minZ+x1, b.minZ+x2
+	default: // fortEast
+		wx1, wx2 = b.minX+z1, b.minX+z2
+		wz1, wz2 = b.minZ+x1, b.minZ+x2
+	}
+	ox1, oy1, oz1, ox2, oy2, oz2 := wx1, wy1, wz1, wx2, wy2, wz2
+	c := e.chunk
+	cMinX := c.ChunkX * 16
+	cMaxX := cMinX + 15
+	cMinZ := c.ChunkZ * 16
+	cMaxZ := cMinZ + 15
+	cMinY := c.MinY
+	cMaxY := c.MinY + c.Height - 1
+	if wx1 < cMinX {
+		wx1 = cMinX
+	}
+	if wx2 > cMaxX {
+		wx2 = cMaxX
+	}
+	if wy1 < cMinY {
+		wy1 = cMinY
+	}
+	if wy2 > cMaxY {
+		wy2 = cMaxY
+	}
+	if wz1 < cMinZ {
+		wz1 = cMinZ
+	}
+	if wz2 > cMaxZ {
+		wz2 = cMaxZ
+	}
+	if wx1 > wx2 || wy1 > wy2 || wz1 > wz2 {
+		return
+	}
+	bState := shTransformState(boundary, dir)
+	same := boundary.Name == inside.Name && boundary.Properties == nil && inside.Properties == nil
+	if !skipAir && same {
+		for y := wy1; y <= wy2; y++ {
+			for x := wx1; x <= wx2; x++ {
+				for z := wz1; z <= wz2; z++ {
+					c.SetBlock(x, y, z, bState)
+				}
+			}
+		}
+		return
+	}
+	iState := shTransformState(inside, dir)
+	for y := wy1; y <= wy2; y++ {
+		yEdge := y == oy1 || y == oy2
+		for x := wx1; x <= wx2; x++ {
+			xyEdge := yEdge || x == ox1 || x == ox2
+			for z := wz1; z <= wz2; z++ {
+				if skipAir && c.BlockAt(x, y, z).IsAir() {
+					continue
+				}
+				if xyEdge || z == oz1 || z == oz2 {
+					c.SetBlock(x, y, z, bState)
+				} else {
+					c.SetBlock(x, y, z, iState)
+				}
+			}
+		}
+	}
 }
 
 func (e *scatteredEmitter) generateAirBox(x1, y1, z1, x2, y2, z2 int) {
@@ -238,14 +314,41 @@ func (e *scatteredEmitter) generateAirBox(x1, y1, z1, x2, y2, z2 int) {
 }
 
 func (e *scatteredEmitter) generateBoxRandom(x1, y1, z1, x2, y2, z2 int, skipAir bool, random *legacyRandom, sel func(*legacyRandom, int, int, int, bool) SurfaceBlock) {
+	c := e.chunk
+	b := e.box
+	dir := e.dir
+	cMinX := c.ChunkX * 16
+	cMaxX := cMinX + 15
+	cMinZ := c.ChunkZ * 16
+	cMaxZ := cMinZ + 15
+	cMinY := c.MinY
+	cMaxY := c.MinY + c.Height - 1
 	for y := y1; y <= y2; y++ {
+		wy := b.minY + y
+		yIn := wy >= cMinY && wy <= cMaxY
+		yEdge := y == y1 || y == y2
 		for x := x1; x <= x2; x++ {
+			xyEdge := yEdge || x == x1 || x == x2
 			for z := z1; z <= z2; z++ {
-				if skipAir && e.getBlock(x, y, z).IsAir() {
+				var wx, wz int
+				switch dir {
+				case fortNorth:
+					wx, wz = b.minX+x, b.maxZ-z
+				case fortSouth:
+					wx, wz = b.minX+x, b.minZ+z
+				case fortWest:
+					wx, wz = b.maxX-z, b.minZ+x
+				default: // fortEast
+					wx, wz = b.minX+z, b.minZ+x
+				}
+				in := yIn && wx >= cMinX && wx <= cMaxX && wz >= cMinZ && wz <= cMaxZ
+				if skipAir && (!in || c.BlockAt(wx, wy, wz).IsAir()) {
 					continue
 				}
-				boundary := y == y1 || y == y2 || x == x1 || x == x2 || z == z1 || z == z2
-				e.placeBlock(x, y, z, sel(random, x, y, z, boundary))
+				state := sel(random, x, y, z, xyEdge || z == z1 || z == z2)
+				if in {
+					c.SetBlock(wx, wy, wz, shTransformState(state, dir))
+				}
 			}
 		}
 	}
@@ -272,52 +375,62 @@ func (e *scatteredEmitter) fillColumnDown(lx, ly, lz int, state SurfaceBlock) {
 		return
 	}
 	transformed := shTransformState(state, e.dir)
-	for y := wy; y > e.chunk.MinY+1; y-- {
-		if y >= e.chunk.MinY+e.chunk.Height {
+	c := e.chunk
+	minY := c.MinY + 1
+	maxY := c.MinY + c.Height
+	for y := wy; y > minY; y-- {
+		if y >= maxY {
 			continue
 		}
-		if !scatteredIsReplaceable(e.chunk.BlockAt(wx, y, wz)) {
+		if !scatteredIsReplaceable(c.BlockAt(wx, y, wz)) {
 			break
 		}
-		e.chunk.SetBlock(wx, y, wz, transformed)
+		c.SetBlock(wx, y, wz, transformed)
 	}
 }
+
+var (
+	scatteredChestDirs = [4]struct {
+		dx, dz   int
+		opposite fortDir
+	}{
+		{0, -1, fortSouth},
+		{1, 0, fortWest},
+		{0, 1, fortNorth},
+		{-1, 0, fortEast},
+	}
+	scatteredChestFacingStates = [4]SurfaceBlock{
+		fortNorth: {Name: "minecraft:chest", Properties: map[string]string{"facing": "north", "type": "single", "waterlogged": "false"}},
+		fortEast:  {Name: "minecraft:chest", Properties: map[string]string{"facing": "east", "type": "single", "waterlogged": "false"}},
+		fortSouth: {Name: "minecraft:chest", Properties: map[string]string{"facing": "south", "type": "single", "waterlogged": "false"}},
+		fortWest:  {Name: "minecraft:chest", Properties: map[string]string{"facing": "west", "type": "single", "waterlogged": "false"}},
+	}
+	scatteredDispenserNorth = SurfaceBlock{Name: "minecraft:dispenser", Properties: map[string]string{"facing": "north", "triggered": "false"}}
+	scatteredDispenserWest  = SurfaceBlock{Name: "minecraft:dispenser", Properties: map[string]string{"facing": "west", "triggered": "false"}}
+)
 
 // reorientChest 对应 StructurePiece.reorient(level, pos, CHEST)：
 // 按 NORTH/SOUTH/WEST/EAST 顺序检查相邻实心方块（遇到相邻箱子立即保持默认）。
 func scatteredReorientChest(chunk *GeneratedChunk, wx, wy, wz int) SurfaceBlock {
 	// Direction.Plane.HORIZONTAL 顺序：NORTH(0,-1), EAST(+1,0), SOUTH(0,+1), WEST(-1,0)
-	dirs := [4]struct {
-		dx, dz   int
-		opposite string
-	}{
-		{0, -1, "south"},
-		{1, 0, "west"},
-		{0, 1, "north"},
-		{-1, 0, "east"},
-	}
-	chosen := ""
-	for _, d := range dirs {
+	chosen := -1
+	for _, d := range scatteredChestDirs {
 		nx, nz := wx+d.dx, wz+d.dz
 		if !chunk.InRange(nx, wy, nz) {
 			continue
 		}
 		nb := chunk.BlockAt(nx, wy, nz)
 		if nb.Name == "minecraft:chest" {
-			return SurfaceBlock{Name: "minecraft:chest", Properties: map[string]string{
-				"facing": "north", "type": "single", "waterlogged": "false",
-			}}
+			return scatteredChestFacingStates[fortNorth]
 		}
-		if chosen == "" && !nb.IsAir() && nb.Name != "minecraft:water" && nb.Name != "minecraft:lava" && !strings.HasSuffix(nb.Name, "_leaves") {
-			chosen = d.opposite
+		if chosen < 0 && !nb.IsAir() && nb.Name != "minecraft:water" && nb.Name != "minecraft:lava" && !strings.HasSuffix(nb.Name, "_leaves") {
+			chosen = int(d.opposite)
 		}
 	}
-	if chosen == "" {
-		chosen = "north"
+	if chosen < 0 {
+		chosen = int(fortNorth)
 	}
-	return SurfaceBlock{Name: "minecraft:chest", Properties: map[string]string{
-		"facing": chosen, "type": "single", "waterlogged": "false",
-	}}
+	return scatteredChestFacingStates[chosen]
 }
 
 func (e *scatteredEmitter) createChest(lx, ly, lz int, random *legacyRandom, lootTable string) bool {
@@ -346,9 +459,17 @@ func (e *scatteredEmitter) createDispenser(lx, ly, lz int, facing string, random
 	if e.chunk.BlockAt(wx, wy, wz).Name == "minecraft:dispenser" {
 		return false
 	}
-	state := SurfaceBlock{Name: "minecraft:dispenser", Properties: map[string]string{
-		"facing": facing, "triggered": "false",
-	}}
+	var state SurfaceBlock
+	switch facing {
+	case "north":
+		state = scatteredDispenserNorth
+	case "west":
+		state = scatteredDispenserWest
+	default:
+		state = SurfaceBlock{Name: "minecraft:dispenser", Properties: map[string]string{
+			"facing": facing, "triggered": "false",
+		}}
+	}
 	e.chunk.SetBlock(wx, wy, wz, shTransformState(state, e.dir))
 	e.chunk.SetBlockEntity(wx, wy, wz, GeneratedBlockEntity{
 		Type:      "minecraft:dispenser",
@@ -404,6 +525,62 @@ func scatteredStairs(name, facing, shape string) SurfaceBlock {
 	}}
 }
 
+var (
+	scatteredSprucePlanks      = SurfaceBlock{Name: "minecraft:spruce_planks"}
+	scatteredOakLogY           = SurfaceBlock{Name: "minecraft:oak_log", Properties: map[string]string{"axis": "y"}}
+	scatteredOakFence          = SurfaceBlock{Name: "minecraft:oak_fence", Properties: map[string]string{"east": "false", "north": "false", "south": "false", "west": "false", "waterlogged": "false"}}
+	scatteredPottedRedMushroom = SurfaceBlock{Name: "minecraft:potted_red_mushroom"}
+	scatteredCraftingTable     = SurfaceBlock{Name: "minecraft:crafting_table"}
+	scatteredCauldron          = SurfaceBlock{Name: "minecraft:cauldron"}
+	scatteredSpruceStairsN     = scatteredStairs("minecraft:spruce_stairs", "north", "straight")
+	scatteredSpruceStairsE     = scatteredStairs("minecraft:spruce_stairs", "east", "straight")
+	scatteredSpruceStairsW     = scatteredStairs("minecraft:spruce_stairs", "west", "straight")
+	scatteredSpruceStairsS     = scatteredStairs("minecraft:spruce_stairs", "south", "straight")
+	scatteredSpruceStairsNOR   = scatteredStairs("minecraft:spruce_stairs", "north", "outer_right")
+	scatteredSpruceStairsNOL   = scatteredStairs("minecraft:spruce_stairs", "north", "outer_left")
+	scatteredSpruceStairsSOL   = scatteredStairs("minecraft:spruce_stairs", "south", "outer_left")
+	scatteredSpruceStairsSOR   = scatteredStairs("minecraft:spruce_stairs", "south", "outer_right")
+	scatteredSandstone         = SurfaceBlock{Name: "minecraft:sandstone"}
+	scatteredChiseledSandstone = SurfaceBlock{Name: "minecraft:chiseled_sandstone"}
+	scatteredCutSandstone      = SurfaceBlock{Name: "minecraft:cut_sandstone"}
+	scatteredSandstoneSlabBot  = SurfaceBlock{Name: "minecraft:sandstone_slab", Properties: map[string]string{"type": "bottom", "waterlogged": "false"}}
+	scatteredOrangeTerra       = SurfaceBlock{Name: "minecraft:orange_terracotta"}
+	scatteredBlueTerra         = SurfaceBlock{Name: "minecraft:blue_terracotta"}
+	scatteredPressurePlate     = SurfaceBlock{Name: "minecraft:stone_pressure_plate", Properties: map[string]string{"powered": "false"}}
+	scatteredTNT               = SurfaceBlock{Name: "minecraft:tnt", Properties: map[string]string{"unstable": "false"}}
+	scatteredSand              = SurfaceBlock{Name: "minecraft:sand"}
+	scatteredSuspiciousSand    = SurfaceBlock{Name: "minecraft:suspicious_sand", Properties: map[string]string{"dusted": "0"}}
+	scatteredSandstoneStairsN  = scatteredStairs("minecraft:sandstone_stairs", "north", "straight")
+	scatteredSandstoneStairsS  = scatteredStairs("minecraft:sandstone_stairs", "south", "straight")
+	scatteredSandstoneStairsE  = scatteredStairs("minecraft:sandstone_stairs", "east", "straight")
+	scatteredSandstoneStairsW  = scatteredStairs("minecraft:sandstone_stairs", "west", "straight")
+	scatteredCobble            = SurfaceBlock{Name: "minecraft:cobblestone"}
+	scatteredMossyCobble       = SurfaceBlock{Name: "minecraft:mossy_cobblestone"}
+	scatteredChiseledBrick     = SurfaceBlock{Name: "minecraft:chiseled_stone_bricks"}
+	scatteredCobbleStairsE     = scatteredStairs("minecraft:cobblestone_stairs", "east", "straight")
+	scatteredCobbleStairsW     = scatteredStairs("minecraft:cobblestone_stairs", "west", "straight")
+	scatteredCobbleStairsS     = scatteredStairs("minecraft:cobblestone_stairs", "south", "straight")
+	scatteredCobbleStairsN     = scatteredStairs("minecraft:cobblestone_stairs", "north", "straight")
+	scatteredHookN             = SurfaceBlock{Name: "minecraft:tripwire_hook", Properties: map[string]string{"facing": "north", "attached": "true", "powered": "false"}}
+	scatteredHookS             = SurfaceBlock{Name: "minecraft:tripwire_hook", Properties: map[string]string{"facing": "south", "attached": "true", "powered": "false"}}
+	scatteredHookE             = SurfaceBlock{Name: "minecraft:tripwire_hook", Properties: map[string]string{"facing": "east", "attached": "true", "powered": "false"}}
+	scatteredHookW             = SurfaceBlock{Name: "minecraft:tripwire_hook", Properties: map[string]string{"facing": "west", "attached": "true", "powered": "false"}}
+	scatteredTripwireEW        = jungleTripwire(false, true, false, true)
+	scatteredTripwireNS        = jungleTripwire(true, false, true, false)
+	scatteredRedstoneWireNS    = jungleRedstoneWire("side", "none", "side", "none")
+	scatteredRedstoneWireNW    = jungleRedstoneWire("side", "none", "none", "side")
+	scatteredRedstoneWireEW    = jungleRedstoneWire("none", "side", "none", "side")
+	scatteredRedstoneWireSW    = jungleRedstoneWire("none", "none", "side", "side")
+	scatteredRedstoneWireNUp   = jungleRedstoneWire("side", "none", "up", "none")
+	scatteredRedstoneWireAll   = jungleRedstoneWire("side", "side", "side", "side")
+	scatteredVineS             = jungleVine(false, false, true, false)
+	scatteredVineE             = jungleVine(false, true, false, false)
+	scatteredLeverWallNorth    = SurfaceBlock{Name: "minecraft:lever", Properties: map[string]string{"face": "wall", "facing": "north", "powered": "false"}}
+	scatteredStickyPistonUp    = SurfaceBlock{Name: "minecraft:sticky_piston", Properties: map[string]string{"facing": "up", "extended": "false"}}
+	scatteredStickyPistonWest  = SurfaceBlock{Name: "minecraft:sticky_piston", Properties: map[string]string{"facing": "west", "extended": "false"}}
+	scatteredRepeaterDelay1N   = SurfaceBlock{Name: "minecraft:repeater", Properties: map[string]string{"delay": "1", "facing": "north", "locked": "false", "powered": "false"}}
+)
+
 func placeSwampHutExact(chunk *GeneratedChunk, data *scatteredPieceData) {
 	box := data.box
 	if data.hPos >= 0 {
@@ -418,14 +595,12 @@ func placeSwampHutExact(chunk *GeneratedChunk, data *scatteredPieceData) {
 		box.maxY = h + data.height - 1
 	}
 	e := &scatteredEmitter{chunk: chunk, dir: data.dir, box: box}
-	sprucePlanks := SurfaceBlock{Name: "minecraft:spruce_planks"}
-	oakLog := SurfaceBlock{Name: "minecraft:oak_log", Properties: map[string]string{"axis": "y"}}
-	oakFence := SurfaceBlock{Name: "minecraft:oak_fence", Properties: map[string]string{
-		"east": "false", "north": "false", "south": "false", "west": "false", "waterlogged": "false",
-	}}
-	pottedMushroom := SurfaceBlock{Name: "minecraft:potted_red_mushroom"}
-	craftingTable := SurfaceBlock{Name: "minecraft:crafting_table"}
-	cauldron := SurfaceBlock{Name: "minecraft:cauldron"}
+	sprucePlanks := scatteredSprucePlanks
+	oakLog := scatteredOakLogY
+	oakFence := scatteredOakFence
+	pottedMushroom := scatteredPottedRedMushroom
+	craftingTable := scatteredCraftingTable
+	cauldron := scatteredCauldron
 
 	e.fillBox(1, 1, 1, 5, 1, 7, sprucePlanks, sprucePlanks, false)
 	e.fillBox(1, 4, 2, 5, 4, 7, sprucePlanks, sprucePlanks, false)
@@ -449,18 +624,14 @@ func placeSwampHutExact(chunk *GeneratedChunk, data *scatteredPieceData) {
 	e.placeBlock(1, 2, 1, oakFence)
 	e.placeBlock(5, 2, 1, oakFence)
 
-	northStairs := scatteredStairs("minecraft:spruce_stairs", "north", "straight")
-	eastStairs := scatteredStairs("minecraft:spruce_stairs", "east", "straight")
-	westStairs := scatteredStairs("minecraft:spruce_stairs", "west", "straight")
-	southStairs := scatteredStairs("minecraft:spruce_stairs", "south", "straight")
-	e.fillBox(0, 4, 1, 6, 4, 1, northStairs, northStairs, false)
-	e.fillBox(0, 4, 2, 0, 4, 7, eastStairs, eastStairs, false)
-	e.fillBox(6, 4, 2, 6, 4, 7, westStairs, westStairs, false)
-	e.fillBox(0, 4, 8, 6, 4, 8, southStairs, southStairs, false)
-	e.placeBlock(0, 4, 1, scatteredStairs("minecraft:spruce_stairs", "north", "outer_right"))
-	e.placeBlock(6, 4, 1, scatteredStairs("minecraft:spruce_stairs", "north", "outer_left"))
-	e.placeBlock(0, 4, 8, scatteredStairs("minecraft:spruce_stairs", "south", "outer_left"))
-	e.placeBlock(6, 4, 8, scatteredStairs("minecraft:spruce_stairs", "south", "outer_right"))
+	e.fillBox(0, 4, 1, 6, 4, 1, scatteredSpruceStairsN, scatteredSpruceStairsN, false)
+	e.fillBox(0, 4, 2, 0, 4, 7, scatteredSpruceStairsE, scatteredSpruceStairsE, false)
+	e.fillBox(6, 4, 2, 6, 4, 7, scatteredSpruceStairsW, scatteredSpruceStairsW, false)
+	e.fillBox(0, 4, 8, 6, 4, 8, scatteredSpruceStairsS, scatteredSpruceStairsS, false)
+	e.placeBlock(0, 4, 1, scatteredSpruceStairsNOR)
+	e.placeBlock(6, 4, 1, scatteredSpruceStairsNOL)
+	e.placeBlock(0, 4, 8, scatteredSpruceStairsSOL)
+	e.placeBlock(6, 4, 8, scatteredSpruceStairsSOR)
 
 	for z := 2; z <= 7; z += 5 {
 		for x := 1; x <= 5; x += 4 {
@@ -506,16 +677,16 @@ func placeDesertPyramidExact(chunk *GeneratedChunk, data *scatteredPieceData, ra
 
 	e := &scatteredEmitter{chunk: chunk, dir: data.dir, box: box}
 	w, d := data.width, data.depth
-	sandstone := SurfaceBlock{Name: "minecraft:sandstone"}
-	chiseled := SurfaceBlock{Name: "minecraft:chiseled_sandstone"}
-	cut := SurfaceBlock{Name: "minecraft:cut_sandstone"}
-	sandstoneSlab := SurfaceBlock{Name: "minecraft:sandstone_slab", Properties: map[string]string{"type": "bottom", "waterlogged": "false"}}
-	orangeTerra := SurfaceBlock{Name: "minecraft:orange_terracotta"}
-	blueTerra := SurfaceBlock{Name: "minecraft:blue_terracotta"}
-	pressurePlate := SurfaceBlock{Name: "minecraft:stone_pressure_plate", Properties: map[string]string{"powered": "false"}}
-	tnt := SurfaceBlock{Name: "minecraft:tnt", Properties: map[string]string{"unstable": "false"}}
-	sand := SurfaceBlock{Name: "minecraft:sand"}
-	suspiciousSand := SurfaceBlock{Name: "minecraft:suspicious_sand", Properties: map[string]string{"dusted": "0"}}
+	sandstone := scatteredSandstone
+	chiseled := scatteredChiseledSandstone
+	cut := scatteredCutSandstone
+	sandstoneSlab := scatteredSandstoneSlabBot
+	orangeTerra := scatteredOrangeTerra
+	blueTerra := scatteredBlueTerra
+	pressurePlate := scatteredPressurePlate
+	tnt := scatteredTNT
+	sand := scatteredSand
+	suspiciousSand := scatteredSuspiciousSand
 
 	e.fillBox(0, -4, 0, w-1, 0, d-1, sandstone, sandstone, false)
 	for i := 1; i <= 9; i++ {
@@ -528,10 +699,10 @@ func placeDesertPyramidExact(chunk *GeneratedChunk, data *scatteredPieceData, ra
 		}
 	}
 
-	stN := scatteredStairs("minecraft:sandstone_stairs", "north", "straight")
-	stS := scatteredStairs("minecraft:sandstone_stairs", "south", "straight")
-	stE := scatteredStairs("minecraft:sandstone_stairs", "east", "straight")
-	stW := scatteredStairs("minecraft:sandstone_stairs", "west", "straight")
+	stN := scatteredSandstoneStairsN
+	stS := scatteredSandstoneStairsS
+	stE := scatteredSandstoneStairsE
+	stW := scatteredSandstoneStairsW
 
 	e.fillBox(0, 0, 0, 4, 9, 4, sandstone, airState, false)
 	e.fillBox(1, 10, 1, 3, 10, 3, sandstone, sandstone, false)
@@ -744,7 +915,7 @@ func placeDesertPyramidExact(chunk *GeneratedChunk, data *scatteredPieceData, ra
 	e.fillBox(cx-3, -1, cz-3, cx+3, -1, cz-2, cut, cut, true)
 	e.fillBox(cx-3, -1, cz+3, cx+3, -1, cz+3, cut, cut, true)
 
-	var potentialSuspicious [][3]int
+	potentialSuspicious := make([][3]int, 0, 83)
 	addSusp := func(lx, ly, lz int) {
 		wx, wy, wz := e.worldPos(lx, ly, lz)
 		potentialSuspicious = append(potentialSuspicious, [3]int{wx, wy, wz})
@@ -902,9 +1073,9 @@ func placeJungleTempleExact(chunk *GeneratedChunk, data *scatteredPieceData, ran
 	}
 	e := &scatteredEmitter{chunk: chunk, dir: data.dir, box: box}
 	w, d := data.width, data.depth
-	cobble := SurfaceBlock{Name: "minecraft:cobblestone"}
-	mossy := SurfaceBlock{Name: "minecraft:mossy_cobblestone"}
-	chiseledBrick := SurfaceBlock{Name: "minecraft:chiseled_stone_bricks"}
+	cobble := scatteredCobble
+	mossy := scatteredMossyCobble
+	chiseledBrick := scatteredChiseledBrick
 	mossSel := func(rng *legacyRandom, _, _, _ int, _ bool) SurfaceBlock {
 		if rng.nextFloat() < 0.4 {
 			return cobble
@@ -966,10 +1137,10 @@ func placeJungleTempleExact(chunk *GeneratedChunk, data *scatteredPieceData, ran
 	e.generateBoxRandom(7, 9, 10, 7, 9, 10, false, random, mossSel)
 	e.generateBoxRandom(5, 9, 7, 6, 9, 7, false, random, mossSel)
 
-	stE := scatteredStairs("minecraft:cobblestone_stairs", "east", "straight")
-	stW := scatteredStairs("minecraft:cobblestone_stairs", "west", "straight")
-	stS := scatteredStairs("minecraft:cobblestone_stairs", "south", "straight")
-	stN := scatteredStairs("minecraft:cobblestone_stairs", "north", "straight")
+	stE := scatteredCobbleStairsE
+	stW := scatteredCobbleStairsW
+	stS := scatteredCobbleStairsS
+	stN := scatteredCobbleStairsN
 	e.placeBlock(5, 9, 6, stN)
 	e.placeBlock(6, 9, 6, stN)
 	e.placeBlock(5, 9, 8, stS)
@@ -1010,42 +1181,37 @@ func placeJungleTempleExact(chunk *GeneratedChunk, data *scatteredPieceData, ran
 	e.generateBoxRandom(6, -3, 1, 6, -3, 1, false, random, mossSel)
 	e.generateBoxRandom(6, -1, 1, 6, -1, 1, false, random, mossSel)
 
-	hook := func(facing string) SurfaceBlock {
-		return SurfaceBlock{Name: "minecraft:tripwire_hook", Properties: map[string]string{
-			"facing": facing, "attached": "true", "powered": "false",
-		}}
-	}
-	e.placeBlock(1, -3, 8, hook("east"))
-	e.placeBlock(4, -3, 8, hook("west"))
-	e.placeBlock(2, -3, 8, jungleTripwire(false, true, false, true))
-	e.placeBlock(3, -3, 8, jungleTripwire(false, true, false, true))
+	e.placeBlock(1, -3, 8, scatteredHookE)
+	e.placeBlock(4, -3, 8, scatteredHookW)
+	e.placeBlock(2, -3, 8, scatteredTripwireEW)
+	e.placeBlock(3, -3, 8, scatteredTripwireEW)
 
-	wireNS := jungleRedstoneWire("side", "none", "side", "none")
+	wireNS := scatteredRedstoneWireNS
 	e.placeBlock(5, -3, 7, wireNS)
 	e.placeBlock(5, -3, 6, wireNS)
 	e.placeBlock(5, -3, 5, wireNS)
 	e.placeBlock(5, -3, 4, wireNS)
 	e.placeBlock(5, -3, 3, wireNS)
 	e.placeBlock(5, -3, 2, wireNS)
-	e.placeBlock(5, -3, 1, jungleRedstoneWire("side", "none", "none", "side"))
-	e.placeBlock(4, -3, 1, jungleRedstoneWire("none", "side", "none", "side"))
+	e.placeBlock(5, -3, 1, scatteredRedstoneWireNW)
+	e.placeBlock(4, -3, 1, scatteredRedstoneWireEW)
 	e.placeBlock(3, -3, 1, mossy)
 	e.createDispenser(3, -2, 1, "north", random, "minecraft:chests/jungle_temple_dispenser")
-	e.placeBlock(3, -2, 2, jungleVine(false, false, true, false))
+	e.placeBlock(3, -2, 2, scatteredVineS)
 
-	e.placeBlock(7, -3, 1, hook("north"))
-	e.placeBlock(7, -3, 5, hook("south"))
-	e.placeBlock(7, -3, 2, jungleTripwire(true, false, true, false))
-	e.placeBlock(7, -3, 3, jungleTripwire(true, false, true, false))
-	e.placeBlock(7, -3, 4, jungleTripwire(true, false, true, false))
-	e.placeBlock(8, -3, 6, jungleRedstoneWire("none", "side", "none", "side"))
-	e.placeBlock(9, -3, 6, jungleRedstoneWire("none", "none", "side", "side"))
-	e.placeBlock(9, -3, 5, jungleRedstoneWire("side", "none", "up", "none"))
+	e.placeBlock(7, -3, 1, scatteredHookN)
+	e.placeBlock(7, -3, 5, scatteredHookS)
+	e.placeBlock(7, -3, 2, scatteredTripwireNS)
+	e.placeBlock(7, -3, 3, scatteredTripwireNS)
+	e.placeBlock(7, -3, 4, scatteredTripwireNS)
+	e.placeBlock(8, -3, 6, scatteredRedstoneWireEW)
+	e.placeBlock(9, -3, 6, scatteredRedstoneWireSW)
+	e.placeBlock(9, -3, 5, scatteredRedstoneWireNUp)
 	e.placeBlock(9, -3, 4, mossy)
 	e.placeBlock(9, -2, 4, wireNS)
 	e.createDispenser(9, -2, 3, "west", random, "minecraft:chests/jungle_temple_dispenser")
-	e.placeBlock(8, -1, 3, jungleVine(false, true, false, false))
-	e.placeBlock(8, -2, 3, jungleVine(false, true, false, false))
+	e.placeBlock(8, -1, 3, scatteredVineE)
+	e.placeBlock(8, -2, 3, scatteredVineE)
 	e.createChest(8, -3, 3, random, "minecraft:chests/jungle_temple")
 
 	e.placeBlock(9, -3, 2, mossy)
@@ -1063,9 +1229,7 @@ func placeJungleTempleExact(chunk *GeneratedChunk, data *scatteredPieceData, ran
 	e.placeBlock(8, -2, 11, chiseledBrick)
 	e.placeBlock(9, -2, 11, chiseledBrick)
 	e.placeBlock(10, -2, 11, chiseledBrick)
-	lever := SurfaceBlock{Name: "minecraft:lever", Properties: map[string]string{
-		"face": "wall", "facing": "north", "powered": "false",
-	}}
+	lever := scatteredLeverWallNorth
 	e.placeBlock(8, -2, 12, lever)
 	e.placeBlock(9, -2, 12, lever)
 	e.placeBlock(10, -2, 12, lever)
@@ -1074,10 +1238,10 @@ func placeJungleTempleExact(chunk *GeneratedChunk, data *scatteredPieceData, ran
 	e.placeBlock(10, -2, 9, mossy)
 	e.placeBlock(8, -2, 9, wireNS)
 	e.placeBlock(8, -2, 10, wireNS)
-	e.placeBlock(10, -1, 9, jungleRedstoneWire("side", "side", "side", "side"))
-	e.placeBlock(9, -2, 8, SurfaceBlock{Name: "minecraft:sticky_piston", Properties: map[string]string{"facing": "up", "extended": "false"}})
-	e.placeBlock(10, -2, 8, SurfaceBlock{Name: "minecraft:sticky_piston", Properties: map[string]string{"facing": "west", "extended": "false"}})
-	e.placeBlock(10, -1, 8, SurfaceBlock{Name: "minecraft:sticky_piston", Properties: map[string]string{"facing": "west", "extended": "false"}})
-	e.placeBlock(10, -2, 10, SurfaceBlock{Name: "minecraft:repeater", Properties: map[string]string{"delay": "1", "facing": "north", "locked": "false", "powered": "false"}})
+	e.placeBlock(10, -1, 9, scatteredRedstoneWireAll)
+	e.placeBlock(9, -2, 8, scatteredStickyPistonUp)
+	e.placeBlock(10, -2, 8, scatteredStickyPistonWest)
+	e.placeBlock(10, -1, 8, scatteredStickyPistonWest)
+	e.placeBlock(10, -2, 10, scatteredRepeaterDelay1N)
 	e.createChest(9, -3, 10, random, "minecraft:chests/jungle_temple")
 }

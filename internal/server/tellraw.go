@@ -1069,6 +1069,10 @@ func appendJSONNBTDepth(dst []byte, value any, depth int, budget *jsonNBTBudget)
 			keys = append(keys, key)
 		}
 		sort.Strings(keys)
+		var childBuf []byte
+		if len(keys) > 0 {
+			childBuf = make([]byte, 0, 32)
+		}
 		for _, key := range keys {
 			keyLen := len(key)
 			if keyLen > 0xFFFF {
@@ -1077,10 +1081,11 @@ func appendJSONNBTDepth(dst []byte, value any, depth int, budget *jsonNBTBudget)
 			if err := budget.consumeBytes(2 + keyLen); err != nil {
 				return nil, err
 			}
-			child, err := appendJSONNBTDepth(nil, typed[key], depth+1, budget)
+			child, err := appendJSONNBTDepth(childBuf[:0], typed[key], depth+1, budget)
 			if err != nil {
 				return nil, err
 			}
+			childBuf = child
 			dst = append(dst, child[0])
 			dst = appendNBTName(dst, key)
 			dst = append(dst, child[1:]...)

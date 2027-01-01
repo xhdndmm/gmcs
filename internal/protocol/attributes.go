@@ -86,14 +86,26 @@ type AttributeSnapshot struct {
 
 // EncodeUpdateAttributes 编码 Update Attributes 包。
 func EncodeUpdateAttributes(entityID int32, attributes []AttributeSnapshot) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDUpdateAttributes))
+	size := varIntLen(int32(PlayPacketIDUpdateAttributes)) + varIntLen(entityID) + varIntLen(int32(len(attributes)))
+	for i := range attributes {
+		attribute := &attributes[i]
+		size += varIntLen(attribute.AttributeID) + 8 + varIntLen(int32(len(attribute.Modifiers)))
+		for j := range attribute.Modifiers {
+			modifier := &attribute.Modifiers[j]
+			size += varIntLen(int32(len(modifier.ID))) + len(modifier.ID) + 8 + varIntLen(modifier.Operation)
+		}
+	}
+	packet := make([]byte, 0, size)
+	packet = AppendVarInt(packet, int32(PlayPacketIDUpdateAttributes))
 	packet = AppendVarInt(packet, entityID)
 	packet = AppendVarInt(packet, int32(len(attributes)))
-	for _, attribute := range attributes {
+	for i := range attributes {
+		attribute := &attributes[i]
 		packet = AppendVarInt(packet, attribute.AttributeID)
 		packet = AppendFloat64(packet, attribute.Base)
 		packet = AppendVarInt(packet, int32(len(attribute.Modifiers)))
-		for _, modifier := range attribute.Modifiers {
+		for j := range attribute.Modifiers {
+			modifier := &attribute.Modifiers[j]
 			packet = AppendString(packet, modifier.ID)
 			packet = AppendFloat64(packet, modifier.Amount)
 			packet = AppendVarInt(packet, modifier.Operation)

@@ -5,6 +5,7 @@
 package registry
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -60,7 +61,7 @@ func normalizeComponentKey(name string) string {
 	if name == "" {
 		return ""
 	}
-	if !strings.Contains(name, ":") {
+	if strings.IndexByte(name, ':') < 0 {
 		return "minecraft:" + name
 	}
 	return name
@@ -69,8 +70,8 @@ func normalizeComponentKey(name string) string {
 // ParseRecipeResultComponents 解析 1.21.11 配方 JSON 中的 result.components 对象。
 // 空输入或 "{}" 返回 (nil, nil)；遇到不支持的组件键或非法值时返回明确错误。
 func ParseRecipeResultComponents(raw json.RawMessage) (*ResultComponents, error) {
-	trimmed := strings.TrimSpace(string(raw))
-	if trimmed == "" || trimmed == "null" || trimmed == "{}" {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || (len(trimmed) == 2 && trimmed[0] == '{' && trimmed[1] == '}') || bytes.Equal(trimmed, []byte("null")) {
 		return nil, nil
 	}
 	var rawMap map[string]json.RawMessage

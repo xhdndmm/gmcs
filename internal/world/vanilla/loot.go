@@ -5,6 +5,7 @@
 package vanilla
 
 import (
+	"bytes"
 	"encoding/json"
 	"math"
 	"sort"
@@ -25,27 +26,97 @@ type lootTableConfig struct {
 }
 
 type lootPoolConfig struct {
-	Rolls      json.RawMessage   `json:"rolls"`
-	BonusRolls json.RawMessage   `json:"bonus_rolls"`
-	Entries    []lootEntryConfig `json:"entries"`
+	Rolls       json.RawMessage   `json:"rolls"`
+	BonusRolls  json.RawMessage   `json:"bonus_rolls"`
+	Entries     []lootEntryConfig `json:"entries"`
+	parsedRolls lootNumber
+	hasRolls    bool
+}
+
+type lootConditionConfig struct {
+	Condition string  `json:"condition"`
+	Chance    float64 `json:"chance"`
+	kind      string
+}
+
+type lootLimitConfig struct {
+	Min int `json:"min"`
+	Max int `json:"max"`
 }
 
 type lootEntryConfig struct {
-	Type       string               `json:"type"`
-	Name       string               `json:"name"`
-	Table      string               `json:"value"`
-	Weight     int                  `json:"weight"`
-	Quality    int                  `json:"quality"`
-	Children   []lootEntryConfig    `json:"children"`
-	Entries    []lootEntryConfig    `json:"entries"`
-	Functions  []lootFunctionConfig `json:"functions"`
-	Conditions []json.RawMessage    `json:"conditions"`
+	Type             string               `json:"type"`
+	Name             string               `json:"name"`
+	Table            string               `json:"value"`
+	Weight           int                  `json:"weight"`
+	Quality          int                  `json:"quality"`
+	Children         []lootEntryConfig    `json:"children"`
+	Entries          []lootEntryConfig    `json:"entries"`
+	Functions        []lootFunctionConfig `json:"functions"`
+	Conditions       []json.RawMessage    `json:"conditions"`
+	shortType        string
+	parsedConditions []lootConditionConfig
 }
 
 type lootFunctionConfig struct {
-	Function string          `json:"function"`
-	Count    json.RawMessage `json:"count"`
-	Add      bool            `json:"add"`
+	Function    string          `json:"function"`
+	Count       json.RawMessage `json:"count"`
+	Add         bool            `json:"add"`
+	shortFunc   string
+	parsedCount lootNumber
+	hasCount    bool
+	parsedLimit lootLimitConfig
+	hasLimit    bool
+}
+
+func (t *lootTableConfig) prepare() {
+	for i := range t.Pools {
+		p := &t.Pools[i]
+		if len(p.Rolls) != 0 {
+			if json.Unmarshal(p.Rolls, &p.parsedRolls) == nil {
+				p.hasRolls = true
+			}
+		}
+		for j := range p.Entries {
+			p.Entries[j].prepare()
+		}
+	}
+}
+
+func (e *lootEntryConfig) prepare() {
+	e.shortType = strings.TrimPrefix(e.Type, "minecraft:")
+	if len(e.Conditions) > 0 {
+		parsed := make([]lootConditionConfig, 0, len(e.Conditions))
+		for _, raw := range e.Conditions {
+			var cond lootConditionConfig
+			if json.Unmarshal(raw, &cond) != nil {
+				continue
+			}
+			cond.kind = strings.TrimPrefix(cond.Condition, "minecraft:")
+			parsed = append(parsed, cond)
+		}
+		e.parsedConditions = parsed
+	}
+	for i := range e.Functions {
+		f := &e.Functions[i]
+		f.shortFunc = strings.TrimPrefix(f.Function, "minecraft:")
+		switch f.shortFunc {
+		case "set_count":
+			if json.Unmarshal(f.Count, &f.parsedCount) == nil {
+				f.hasCount = true
+			}
+		case "limit_count":
+			if json.Unmarshal(f.Count, &f.parsedLimit) == nil {
+				f.hasLimit = true
+			}
+		}
+	}
+	for i := range e.Children {
+		e.Children[i].prepare()
+	}
+	for i := range e.Entries {
+		e.Entries[i].prepare()
+	}
 }
 
 type lootNumber struct {
@@ -55,9 +126,11 @@ type lootNumber struct {
 	Max      float64 `json:"max"`
 }
 
+var lootNullBytes = []byte("null")
+
 func (n *lootNumber) UnmarshalJSON(raw []byte) error {
-	raw = json.RawMessage(strings.TrimSpace(string(raw)))
-	if len(raw) == 0 || string(raw) == "null" {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || bytes.Equal(raw, lootNullBytes) {
 		n.Kind = "minecraft:constant"
 		n.Constant = 1
 		return nil
@@ -110,22 +183,28 @@ func (n lootNumber) sampleInt(random *legacyRandom) int {
 
 var lootTablesCache sync.Map // string -> *lootTableConfig
 
-func (d *structureData) LootItems(name string, random *legacyRandom) []GeneratedItem {
+func (d *structureData) loadLootTable(name string) *lootTableConfig {
 	name = qualify(name)
+	if cached, ok := lootTablesCache.Load(name); ok {
+		return cached.(*lootTableConfig)
+	}
 	raw, ok := d.LootTables[name]
 	if !ok {
 		return nil
 	}
-	var table *lootTableConfig
-	if cached, ok := lootTablesCache.Load(name); ok {
-		table = cached.(*lootTableConfig)
-	} else {
-		parsed := &lootTableConfig{}
-		if err := json.Unmarshal(raw, parsed); err != nil {
-			return nil
-		}
-		lootTablesCache.Store(name, parsed)
-		table = parsed
+	parsed := &lootTableConfig{}
+	if err := json.Unmarshal(raw, parsed); err != nil {
+		return nil
+	}
+	parsed.prepare()
+	lootTablesCache.Store(name, parsed)
+	return parsed
+}
+
+func (d *structureData) LootItems(name string, random *legacyRandom) []GeneratedItem {
+	table := d.loadLootTable(name)
+	if table == nil {
+		return nil
 	}
 	return d.evalLootTable(table, random, 0)
 }
@@ -135,9 +214,12 @@ func (d *structureData) evalLootTable(table *lootTableConfig, random *legacyRand
 		return nil
 	}
 	var items []GeneratedItem
-	for _, pool := range table.Pools {
+	for i := range table.Pools {
+		pool := &table.Pools[i]
 		rolls := 1
-		if len(pool.Rolls) != 0 {
+		if pool.hasRolls {
+			rolls = pool.parsedRolls.sampleInt(random)
+		} else if len(pool.Rolls) != 0 {
 			var number lootNumber
 			if json.Unmarshal(pool.Rolls, &number) == nil {
 				rolls = number.sampleInt(random)
@@ -150,7 +232,7 @@ func (d *structureData) evalLootTable(table *lootTableConfig, random *legacyRand
 		if rolls > maxLootRolls {
 			rolls = maxLootRolls
 		}
-		for i := 0; i < rolls; i++ {
+		for r := 0; r < rolls; r++ {
 			entry, ok := chooseLootEntry(d, pool.Entries, random)
 			if !ok {
 				continue
@@ -162,30 +244,75 @@ func (d *structureData) evalLootTable(table *lootTableConfig, random *legacyRand
 }
 
 func chooseLootEntry(d *structureData, entries []lootEntryConfig, random *legacyRandom) (lootEntryConfig, bool) {
-	var eligible []lootEntryConfig
+	if len(entries) == 0 {
+		return lootEntryConfig{}, false
+	}
+	hasConds := false
+	for i := range entries {
+		if len(entries[i].Conditions) > 0 {
+			hasConds = true
+			break
+		}
+	}
+	if !hasConds {
+		total := 0
+		for i := range entries {
+			weight := entries[i].Weight
+			if weight <= 0 {
+				weight = 1
+			}
+			total += weight
+		}
+		if total <= 0 {
+			return lootEntryConfig{}, false
+		}
+		roll := random.nextIntBounded(total)
+		for i := range entries {
+			weight := entries[i].Weight
+			if weight <= 0 {
+				weight = 1
+			}
+			if roll < weight {
+				return entries[i], true
+			}
+			roll -= weight
+		}
+		return lootEntryConfig{}, false
+	}
+
+	var stackEligible [32]bool
+	var eligible []bool
+	if len(entries) <= len(stackEligible) {
+		eligible = stackEligible[:len(entries)]
+	} else {
+		eligible = make([]bool, len(entries))
+	}
 	total := 0
-	for _, entry := range entries {
-		if !lootConditionsPass(entry.Conditions, random) {
+	for i := range entries {
+		if !entryConditionsPass(&entries[i], random) {
 			continue
 		}
-		weight := entry.Weight
+		weight := entries[i].Weight
 		if weight <= 0 {
 			weight = 1
 		}
-		eligible = append(eligible, entry)
+		eligible[i] = true
 		total += weight
 	}
 	if total <= 0 {
 		return lootEntryConfig{}, false
 	}
 	roll := random.nextIntBounded(total)
-	for _, entry := range eligible {
-		weight := entry.Weight
+	for i := range entries {
+		if !eligible[i] {
+			continue
+		}
+		weight := entries[i].Weight
 		if weight <= 0 {
 			weight = 1
 		}
 		if roll < weight {
-			return entry, true
+			return entries[i], true
 		}
 		roll -= weight
 	}
@@ -196,7 +323,11 @@ func (d *structureData) evalLootEntry(entry lootEntryConfig, random *legacyRando
 	if depth > 8 {
 		return nil
 	}
-	switch strings.TrimPrefix(entry.Type, "minecraft:") {
+	entryType := entry.shortType
+	if entryType == "" {
+		entryType = strings.TrimPrefix(entry.Type, "minecraft:")
+	}
+	switch entryType {
 	case "empty":
 		return nil
 	case "item":
@@ -210,9 +341,9 @@ func (d *structureData) evalLootEntry(entry lootEntryConfig, random *legacyRando
 		items := []GeneratedItem{{Name: names[random.nextIntBounded(len(names))], Count: 1}}
 		return applyLootFunctions(items, entry.Functions, random)
 	case "alternatives":
-		for _, child := range entry.Children {
-			if lootConditionsPass(child.Conditions, random) {
-				return d.evalLootEntry(child, random, depth+1)
+		for i := range entry.Children {
+			if entryConditionsPass(&entry.Children[i], random) {
+				return d.evalLootEntry(entry.Children[i], random, depth+1)
 			}
 		}
 		if len(entry.Entries) > 0 {
@@ -236,12 +367,8 @@ func (d *structureData) evalLootEntry(entry lootEntryConfig, random *legacyRando
 		if tableName == "" {
 			tableName = entry.Name
 		}
-		raw, ok := d.LootTables[qualify(tableName)]
-		if !ok {
-			return nil
-		}
-		table := &lootTableConfig{}
-		if json.Unmarshal(raw, table) != nil {
+		table := d.loadLootTable(tableName)
+		if table == nil {
 			return nil
 		}
 		return d.evalLootTable(table, random, depth+1)
@@ -251,32 +378,46 @@ func (d *structureData) evalLootEntry(entry lootEntryConfig, random *legacyRando
 }
 
 func applyLootFunctions(items []GeneratedItem, functions []lootFunctionConfig, random *legacyRandom) []GeneratedItem {
-	for _, function := range functions {
-		switch strings.TrimPrefix(function.Function, "minecraft:") {
+	for i := range functions {
+		function := &functions[i]
+		fnName := function.shortFunc
+		if fnName == "" {
+			fnName = strings.TrimPrefix(function.Function, "minecraft:")
+		}
+		switch fnName {
 		case "set_count":
 			var number lootNumber
-			if json.Unmarshal(function.Count, &number) == nil {
+			ok := function.hasCount
+			if ok {
+				number = function.parsedCount
+			} else if json.Unmarshal(function.Count, &number) == nil {
+				ok = true
+			}
+			if ok {
 				count := number.sampleInt(random)
-				for i := range items {
+				for j := range items {
 					if function.Add {
-						items[i].Count += count
+						items[j].Count += count
 					} else {
-						items[i].Count = count
+						items[j].Count = count
 					}
 				}
 			}
 		case "limit_count":
-			var limit struct {
-				Min int `json:"min"`
-				Max int `json:"max"`
+			var limit lootLimitConfig
+			ok := function.hasLimit
+			if ok {
+				limit = function.parsedLimit
+			} else if json.Unmarshal(function.Count, &limit) == nil {
+				ok = true
 			}
-			if json.Unmarshal(function.Count, &limit) == nil {
-				for i := range items {
-					if limit.Max > 0 && items[i].Count > limit.Max {
-						items[i].Count = limit.Max
+			if ok {
+				for j := range items {
+					if limit.Max > 0 && items[j].Count > limit.Max {
+						items[j].Count = limit.Max
 					}
-					if items[i].Count < limit.Min {
-						items[i].Count = limit.Min
+					if items[j].Count < limit.Min {
+						items[j].Count = limit.Min
 					}
 				}
 			}
@@ -288,6 +429,21 @@ func applyLootFunctions(items []GeneratedItem, functions []lootFunctionConfig, r
 		}
 	}
 	return items
+}
+
+func entryConditionsPass(entry *lootEntryConfig, random *legacyRandom) bool {
+	if len(entry.parsedConditions) > 0 {
+		for _, condition := range entry.parsedConditions {
+			switch condition.kind {
+			case "random_chance", "random_chance_with_luck":
+				if random.nextDouble() >= condition.Chance {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	return lootConditionsPass(entry.Conditions, random)
 }
 
 func lootConditionsPass(conditions []json.RawMessage, random *legacyRandom) bool {
@@ -336,7 +492,7 @@ func initLootBlockEntity(entity *GeneratedBlockEntity, random *legacyRandom) {
 		return
 	}
 	// 原版战利品会装入随机槽位；这里同样打乱，最多 27 个槽位。
-	slots := make([]int, 27)
+	var slots [27]int
 	for i := range slots {
 		slots[i] = i
 	}
@@ -344,13 +500,9 @@ func initLootBlockEntity(entity *GeneratedBlockEntity, random *legacyRandom) {
 		j := random.nextIntBounded(i + 1)
 		slots[i], slots[j] = slots[j], slots[i]
 	}
-	placed := make([]GeneratedItem, 0, len(items))
-	for i, item := range items {
-		if i >= len(slots) {
-			break
-		}
-		placed = append(placed, item)
+	if len(items) > len(slots) {
+		items = items[:len(slots)]
 	}
-	entity.Items = placed
+	entity.Items = items
 	entity.Data = nil
 }

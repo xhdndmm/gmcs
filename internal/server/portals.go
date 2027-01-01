@@ -7,6 +7,7 @@ package server
 import (
 	"log/slog"
 	"math"
+	"sync"
 
 	"gmcs/internal/config"
 	"gmcs/internal/item"
@@ -73,27 +74,55 @@ var (
 	enderEyeName      = "minecraft:ender_eye"
 )
 
+var (
+	portalStatesOnce   sync.Once
+	netherPortalStateX uint16
+	netherPortalStateZ uint16
+	hasNetherPortalX   bool
+	hasNetherPortalZ   bool
+	endPortalStateID   uint16
+	hasEndPortalState  bool
+	endGatewayStateID  uint16
+	hasEndGatewayState bool
+)
+
+func initPortalStates() {
+	portalStatesOnce.Do(func() {
+		netherPortalStateX, hasNetherPortalX = registry.BlockStateWithProps("minecraft:nether_portal", map[string]string{"axis": "x"})
+		netherPortalStateZ, hasNetherPortalZ = registry.BlockStateWithProps("minecraft:nether_portal", map[string]string{"axis": "z"})
+		endPortalStateID, hasEndPortalState = registry.BlockStateIDs["minecraft:end_portal"]
+		endGatewayStateID, hasEndGatewayState = registry.BlockStateIDs["minecraft:end_gateway"]
+	})
+}
+
 // isNetherPortalState 报告方块状态是否为下界传送门方块。
 func isNetherPortalState(state uint16) bool {
-	name, _, ok := registry.StateProps(state)
-	return ok && name == "minecraft:nether_portal"
+	initPortalStates()
+	return (hasNetherPortalX && state == netherPortalStateX) || (hasNetherPortalZ && state == netherPortalStateZ)
 }
 
 // isEndPortalState 报告方块状态是否为末地传送门方块（无属性，按状态 ID 比较）。
 func isEndPortalState(state uint16) bool {
-	id, ok := registry.BlockStateIDs["minecraft:end_portal"]
-	return ok && state == id
+	initPortalStates()
+	return hasEndPortalState && state == endPortalStateID
 }
 
 // isEndGatewayState 报告方块状态是否为末地折跃门。
 func isEndGatewayState(state uint16) bool {
-	id, ok := registry.BlockStateIDs["minecraft:end_gateway"]
-	return ok && state == id
+	initPortalStates()
+	return hasEndGatewayState && state == endGatewayStateID
 }
 
 // portalBlockState 构造指定朝向的下界传送门方块状态。
 // axis "x" 表示门面沿 X 轴展开（宽度沿 X）；"z" 表示沿 Z 轴展开。
 func portalBlockState(axis string) (uint16, bool) {
+	initPortalStates()
+	if axis == "x" {
+		return netherPortalStateX, hasNetherPortalX
+	}
+	if axis == "z" {
+		return netherPortalStateZ, hasNetherPortalZ
+	}
 	return registry.BlockStateWithProps("minecraft:nether_portal", map[string]string{"axis": axis})
 }
 
@@ -145,58 +174,108 @@ func findPortalInterior(w *world.World, alongX bool, hClick, yClick, fixed int) 
 		}
 		return portalInterior{alongX: alongX, h1: h1, h2: h2, y1: y1, y2: y2, fixedCoord: fixed}, true
 	}
+	// Precompute contiguous obsidian spans around the clicked block to prune
+	// impossible frame candidates without repeating beam/pillar scans.
+	minH := hClick
+	for h := hClick - 1; h >= hClick-portalMaxWidth; h-- {
+		if block(h, yClick) != world.ObsidianBlock {
+			break
+		}
+		minH = h
+	}
+	maxH := hClick
+	for h := hClick + 1; h <= hClick+portalMaxWidth; h++ {
+		if block(h, yClick) != world.ObsidianBlock {
+			break
+		}
+		maxH = h
+	}
 	// 情况 1：点击在底部横梁（内部从上一格开始）。
-	for h1 := hClick - portalMaxWidth + 1; h1 <= hClick+1; h1++ {
-		for h2 := hClick; h2 <= h1+portalMaxWidth-1; h2++ {
-			if h2-h1+1 < portalMinWidth || h1-1 > hClick || hClick > h2+1 {
-				continue
-			}
-			y1 := yClick + 1
-			for height := portalMinHeight; height <= portalMaxHeight; height++ {
-				if interior, ok := try(h1, y1, h2, y1+height-1); ok {
-					return interior, true
+	if maxH-minH-1 >= portalMinWidth {
+		h1Start := max(hClick-portalMaxWidth+1, minH+1)
+		h1End := min(hClick+1, maxH-portalMinWidth)
+		for h1 := h1Start; h1 <= h1End; h1++ {
+			h2End := min(h1+portalMaxWidth-1, maxH-1)
+			for h2 := max(hClick, h1+portalMinWidth-1); h2 <= h2End; h2++ {
+				y1 := yClick + 1
+				if block(h1-1, y1) != world.ObsidianBlock || block(h2+1, y1) != world.ObsidianBlock {
+					continue
+				}
+				for height := portalMinHeight; height <= portalMaxHeight; height++ {
+					if interior, ok := try(h1, y1, h2, y1+height-1); ok {
+						return interior, true
+					}
 				}
 			}
 		}
 	}
 	// 情况 2：点击在顶部横梁（内部到下一格结束）。
-	for h1 := hClick - portalMaxWidth + 1; h1 <= hClick+1; h1++ {
-		for h2 := hClick; h2 <= h1+portalMaxWidth-1; h2++ {
-			if h2-h1+1 < portalMinWidth || h1-1 > hClick || hClick > h2+1 {
-				continue
-			}
-			y2 := yClick - 1
-			for height := portalMinHeight; height <= portalMaxHeight; height++ {
-				if interior, ok := try(h1, y2-height+1, h2, y2); ok {
-					return interior, true
+	if maxH-minH-1 >= portalMinWidth {
+		h1Start := max(hClick-portalMaxWidth+1, minH+1)
+		h1End := min(hClick+1, maxH-portalMinWidth)
+		for h1 := h1Start; h1 <= h1End; h1++ {
+			h2End := min(h1+portalMaxWidth-1, maxH-1)
+			for h2 := max(hClick, h1+portalMinWidth-1); h2 <= h2End; h2++ {
+				y2 := yClick - 1
+				if block(h1-1, y2) != world.ObsidianBlock || block(h2+1, y2) != world.ObsidianBlock {
+					continue
+				}
+				for height := portalMinHeight; height <= portalMaxHeight; height++ {
+					if interior, ok := try(h1, y2-height+1, h2, y2); ok {
+						return interior, true
+					}
 				}
 			}
 		}
 	}
+	minY := yClick
+	for y := yClick - 1; y >= yClick-portalMaxHeight-1; y-- {
+		if block(hClick, y) != world.ObsidianBlock {
+			break
+		}
+		minY = y
+	}
+	maxY := yClick
+	for y := yClick + 1; y <= yClick+portalMaxHeight+1; y++ {
+		if block(hClick, y) != world.ObsidianBlock {
+			break
+		}
+		maxY = y
+	}
 	// 情况 3：点击在低坐标侧柱（内部从坐标 +1 开始）。
-	for y1 := yClick - portalMaxHeight; y1 <= yClick+1; y1++ {
-		for y2 := yClick; y2 <= y1+portalMaxHeight-1; y2++ {
-			if y2-y1+1 < portalMinHeight || y1-1 > yClick || yClick > y2+1 {
-				continue
-			}
-			h1 := hClick + 1
-			for width := portalMinWidth; width <= portalMaxWidth; width++ {
-				if interior, ok := try(h1, y1, h1+width-1, y2); ok {
-					return interior, true
+	if maxY-minY-1 >= portalMinHeight {
+		y1Start := max(yClick-portalMaxHeight, minY+1)
+		y1End := min(yClick+1, maxY-portalMinHeight)
+		for y1 := y1Start; y1 <= y1End; y1++ {
+			y2End := min(y1+portalMaxHeight-1, maxY-1)
+			for y2 := max(yClick, y1+portalMinHeight-1); y2 <= y2End; y2++ {
+				h1 := hClick + 1
+				if block(h1, y1-1) != world.ObsidianBlock || block(h1, y2+1) != world.ObsidianBlock {
+					continue
+				}
+				for width := portalMinWidth; width <= portalMaxWidth; width++ {
+					if interior, ok := try(h1, y1, h1+width-1, y2); ok {
+						return interior, true
+					}
 				}
 			}
 		}
 	}
 	// 情况 4：点击在高坐标侧柱（内部到坐标 −1 结束）。
-	for y1 := yClick - portalMaxHeight; y1 <= yClick+1; y1++ {
-		for y2 := yClick; y2 <= y1+portalMaxHeight-1; y2++ {
-			if y2-y1+1 < portalMinHeight || y1-1 > yClick || yClick > y2+1 {
-				continue
-			}
-			h2 := hClick - 1
-			for width := portalMinWidth; width <= portalMaxWidth; width++ {
-				if interior, ok := try(h2-width+1, y1, h2, y2); ok {
-					return interior, true
+	if maxY-minY-1 >= portalMinHeight {
+		y1Start := max(yClick-portalMaxHeight, minY+1)
+		y1End := min(yClick+1, maxY-portalMinHeight)
+		for y1 := y1Start; y1 <= y1End; y1++ {
+			y2End := min(y1+portalMaxHeight-1, maxY-1)
+			for y2 := max(yClick, y1+portalMinHeight-1); y2 <= y2End; y2++ {
+				h2 := hClick - 1
+				if block(h2, y1-1) != world.ObsidianBlock || block(h2, y2+1) != world.ObsidianBlock {
+					continue
+				}
+				for width := portalMinWidth; width <= portalMaxWidth; width++ {
+					if interior, ok := try(h2-width+1, y1, h2, y2); ok {
+						return interior, true
+					}
 				}
 			}
 		}
@@ -1074,31 +1153,47 @@ func (s *Server) clearPortalsNear(dim world.Dimension, x, y, z int) {
 		return
 	}
 	type point struct{ x, y, z int }
-	var queue []point
-	visited := make(map[point]bool)
+	hasAdjacent := false
+	for _, offset := range neighborOffsets6 {
+		ny := y + offset[1]
+		if _, ok := world.SectionIndex(ny); !ok {
+			continue
+		}
+		if isNetherPortalState(w.BlockAtNoLoad(x+offset[0], ny, z+offset[2])) {
+			hasAdjacent = true
+			break
+		}
+	}
+	if !hasAdjacent {
+		return
+	}
+	queue := make([]point, 0, 16)
+	visited := make(map[point]struct{}, 16)
 	for _, offset := range neighborOffsets6 {
 		queue = append(queue, point{x + offset[0], y + offset[1], z + offset[2]})
 	}
-	cleared := make(map[point]bool)
-	for len(queue) > 0 && len(visited) < 1024 {
-		pos := queue[0]
-		queue = queue[1:]
-		if visited[pos] {
+	cleared := make([]point, 0, 16)
+	for head := 0; head < len(queue) && len(visited) < 1024; head++ {
+		pos := queue[head]
+		if _, seen := visited[pos]; seen {
 			continue
 		}
-		visited[pos] = true
+		visited[pos] = struct{}{}
 		if _, ok := world.SectionIndex(pos.y); !ok {
 			continue
 		}
 		if !isNetherPortalState(w.BlockAtNoLoad(pos.x, pos.y, pos.z)) {
 			continue
 		}
-		cleared[pos] = true
+		cleared = append(cleared, pos)
 		for _, offset := range neighborOffsets6 {
-			queue = append(queue, point{pos.x + offset[0], pos.y + offset[1], pos.z + offset[2]})
+			next := point{pos.x + offset[0], pos.y + offset[1], pos.z + offset[2]}
+			if _, seen := visited[next]; !seen {
+				queue = append(queue, next)
+			}
 		}
 	}
-	for pos := range cleared {
+	for _, pos := range cleared {
 		if w.SetBlock(pos.x, pos.y, pos.z, world.AirBlock) {
 			s.broadcastBlockUpdate(dim, pos.x, pos.y, pos.z, int32(world.AirBlock))
 		}

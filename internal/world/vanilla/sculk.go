@@ -69,12 +69,21 @@ func parseSculkPatchConfiguration(raw json.RawMessage) (*sculkPatchConfiguration
 	return config, nil
 }
 
+var (
+	sculkBlock         = SurfaceBlock{Name: "minecraft:sculk"}
+	sculkCatalystBlock = SurfaceBlock{Name: "minecraft:sculk_catalyst"}
+	sculkShriekerBlock = SurfaceBlock{
+		Name:       "minecraft:sculk_shrieker",
+		Properties: map[string]string{"can_summon": "true", "waterlogged": "false"},
+	}
+	sculkDirections = [6][3]int{{0, 0, -1}, {0, 0, 1}, {-1, 0, 0}, {1, 0, 0}, {0, -1, 0}, {0, 1, 0}}
+)
+
 func sculkReplaceable(block SurfaceBlock) bool {
 	if block.IsAir() {
 		return false
 	}
-	state, err := registry.BlockStateID(block.Name)
-	return err == nil && registry.BlockTagContains("minecraft:sculk_replaceable_world_gen", state)
+	return registry.BlockNameInTag("minecraft:sculk_replaceable_world_gen", block.Name)
 }
 
 // surfaceBlockFullCollision 近似原版 BlockState.isCollisionShapeFullBlock：
@@ -122,7 +131,7 @@ func (r *Router) sculkCanSpreadFromAt(chunk *GeneratedChunk, world *featureWorld
 	if !block.IsAir() && !waterSource {
 		return false
 	}
-	for _, direction := range [][3]int{{0, 0, -1}, {0, 0, 1}, {-1, 0, 0}, {1, 0, 0}, {0, -1, 0}, {0, 1, 0}} {
+	for _, direction := range sculkDirections {
 		if surfaceBlockFullCollision(treeViewBlockAt(chunk, world, x+direction[0], y+direction[1], z+direction[2])) {
 			return true
 		}
@@ -132,6 +141,14 @@ func (r *Router) sculkCanSpreadFromAt(chunk *GeneratedChunk, world *featureWorld
 
 func (r *Router) sculkCanSpreadFrom(chunk *GeneratedChunk, x, y, z int) bool {
 	return r.sculkCanSpreadFromAt(chunk, nil, x, y, z)
+}
+
+func sculkSetBlock(chunk *GeneratedChunk, world *featureWorld, px, py, pz int, state SurfaceBlock) {
+	if world != nil {
+		world.SetBlock(px, py, pz, state)
+	} else {
+		chunk.SetBlock(px, py, pz, state)
+	}
 }
 
 func (r *Router) placeSculkPatch(chunk *GeneratedChunk, random *legacyRandom, raw json.RawMessage, x, y, z int) {
@@ -153,20 +170,17 @@ func (r *Router) placeSculkPatchWithConfig(chunk *GeneratedChunk, world *feature
 	if !r.sculkCanSpreadFromAt(chunk, world, x, y, z) {
 		return
 	}
-	setBlock := func(px, py, pz int, state SurfaceBlock) {
-		if world != nil {
-			world.SetBlock(px, py, pz, state)
-		} else {
-			chunk.SetBlock(px, py, pz, state)
-		}
-	}
 	type sculkCursor struct{ x, y, z int }
-	cursors := make([]sculkCursor, 0, config.chargeCount)
+	var cursorBuf [16]sculkCursor
+	cursors := cursorBuf[:0]
+	if config.chargeCount > len(cursorBuf) {
+		cursors = make([]sculkCursor, 0, config.chargeCount)
+	}
 	for charge := 0; charge < config.chargeCount; charge++ {
 		cursor := sculkCursor{x: x, y: y, z: z}
 		for step := 0; step < config.amountPerCharge; step++ {
 			if treeViewInRange(chunk, world, cursor.x, cursor.y, cursor.z) && sculkReplaceable(treeViewBlockAt(chunk, world, cursor.x, cursor.y, cursor.z)) {
-				setBlock(cursor.x, cursor.y, cursor.z, SurfaceBlock{Name: "minecraft:sculk"})
+				sculkSetBlock(chunk, world, cursor.x, cursor.y, cursor.z, sculkBlock)
 			}
 			switch random.nextIntBounded(6) {
 			case 0:
@@ -185,20 +199,21 @@ func (r *Router) placeSculkPatchWithConfig(chunk *GeneratedChunk, world *feature
 		}
 		cursors = append(cursors, cursor)
 	}
+	numCursors := len(cursors)
 	for round := 0; round < config.spreadRounds; round++ {
 		for attempt := 0; attempt < config.spreadAttempts; attempt++ {
-			base := cursors[random.nextIntBounded(len(cursors))]
+			base := cursors[random.nextIntBounded(numCursors)]
 			px := base.x + random.nextIntBounded(9) - 4
 			py := base.y + random.nextIntBounded(9) - 4
 			pz := base.z + random.nextIntBounded(9) - 4
 			if treeViewInRange(chunk, world, px, py, pz) && sculkReplaceable(treeViewBlockAt(chunk, world, px, py, pz)) {
-				setBlock(px, py, pz, SurfaceBlock{Name: "minecraft:sculk"})
+				sculkSetBlock(chunk, world, px, py, pz, sculkBlock)
 			}
 		}
 	}
 	if random.nextFloat() <= float32(config.catalystChance) &&
 		surfaceBlockFullCollision(treeViewBlockAt(chunk, world, x, y+1, z)) {
-		setBlock(x, y, z, SurfaceBlock{Name: "minecraft:sculk_catalyst"})
+		sculkSetBlock(chunk, world, x, y, z, sculkCatalystBlock)
 	}
 	extraRareGrowths := config.extraRareGrowths.sample(random)
 	for growth := 0; growth < extraRareGrowths; growth++ {
@@ -210,7 +225,6 @@ func (r *Router) placeSculkPatchWithConfig(chunk *GeneratedChunk, world *feature
 		if !treeViewBlockAt(chunk, world, px, y, pz).IsAir() || !surfaceBlockFullCollision(treeViewBlockAt(chunk, world, px, y-1, pz)) {
 			continue
 		}
-		setBlock(px, y, pz, SurfaceBlock{Name: "minecraft:sculk_shrieker",
-			Properties: map[string]string{"can_summon": "true", "waterlogged": "false"}})
+		sculkSetBlock(chunk, world, px, y, pz, sculkShriekerBlock)
 	}
 }

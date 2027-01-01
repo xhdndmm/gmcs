@@ -165,35 +165,42 @@ var legacyGameRuleMigrations = map[string]legacyGameRuleMigration{
 	"minecartMaxSpeed":                 {canonical: "minecraft:max_minecart_speed"},
 }
 
-var gameRuleSpecIndex = func() map[string]gameRuleSpec {
-	index := make(map[string]gameRuleSpec, len(gameRuleSpecs))
-	for _, spec := range gameRuleSpecs {
-		index[spec.name] = spec
-	}
-	return index
-}()
+var (
+	gameRuleSpecIndex = func() map[string]gameRuleSpec {
+		index := make(map[string]gameRuleSpec, len(gameRuleSpecs))
+		for _, spec := range gameRuleSpecs {
+			index[spec.name] = spec
+		}
+		return index
+	}()
+	// gameRuleAllIndex 同时索引规范名与省略 minecraft: 前缀的短名，
+	// 避免 normalizeGameRuleName 对短名每次分配 "minecraft:" + name。
+	gameRuleAllIndex = func() map[string]gameRuleSpec {
+		index := make(map[string]gameRuleSpec, len(gameRuleSpecs)*2)
+		for _, spec := range gameRuleSpecs {
+			index[spec.name] = spec
+			if short, ok := strings.CutPrefix(spec.name, "minecraft:"); ok {
+				index[short] = spec
+			}
+		}
+		return index
+	}()
+	gameRuleRawTrue  = json.RawMessage("true")
+	gameRuleRawFalse = json.RawMessage("false")
+)
 
 // normalizeGameRuleName 把合法的 1.21.11 规则名规整为 minecraft:<snake_case>。
 // 不接受旧 camelCase 名称（例如 doDaylightCycle 会返回 ok=false）。
 func normalizeGameRuleName(name string) (string, bool) {
-	if _, ok := gameRuleSpecIndex[name]; ok {
-		return name, true
-	}
-	if !strings.Contains(name, ":") {
-		candidate := "minecraft:" + name
-		if _, ok := gameRuleSpecIndex[candidate]; ok {
-			return candidate, true
-		}
+	if spec, ok := gameRuleAllIndex[name]; ok {
+		return spec.name, true
 	}
 	return "", false
 }
 
 func gameRuleSpecByName(name string) (gameRuleSpec, bool) {
-	canonical, ok := normalizeGameRuleName(name)
-	if !ok {
-		return gameRuleSpec{}, false
-	}
-	return gameRuleSpecIndex[canonical], true
+	spec, ok := gameRuleAllIndex[name]
+	return spec, ok
 }
 
 // resolvePersistedGameRuleName 解析持久化层（level.json / level.dat）中的规则名，
@@ -704,8 +711,19 @@ func (r *gameRuleState) spawnMonstersEnabled() bool { return !r.spawnMonstersDis
 func (r *gameRuleState) raw() map[string]json.RawMessage {
 	values := make(map[string]json.RawMessage, len(gameRuleSpecs))
 	for _, spec := range gameRuleSpecs {
-		value, _ := r.get(spec.name)
-		values[spec.name] = json.RawMessage(value)
+		if spec.kind == gameRuleBool {
+			if value, ok := r.loadBool(spec.name); ok {
+				if value {
+					values[spec.name] = gameRuleRawTrue
+				} else {
+					values[spec.name] = gameRuleRawFalse
+				}
+			}
+			continue
+		}
+		if value, ok := r.loadInt(spec.name); ok {
+			values[spec.name] = json.RawMessage(strconv.FormatInt(int64(value), 10))
+		}
 	}
 	return values
 }

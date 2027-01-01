@@ -132,11 +132,20 @@ var compostChances = map[string]float32{
 	"minecraft:pumpkin_pie":             1.00,
 }
 
-// compostIndex 是物品 ID → 堆肥成功率的查询副本。
-var compostIndex = sync.OnceValue(func() map[int32]float32 {
-	index := make(map[int32]float32, len(compostChances))
+// compostIndex 是物品 ID → 堆肥成功率的密集切片查询表。
+var compostIndex = sync.OnceValue(func() []float32 {
+	var maxID int32 = -1
+	for name := range compostChances {
+		if id, err := ItemID(name); err == nil && id > maxID {
+			maxID = id
+		}
+	}
+	if maxID < 0 {
+		return nil
+	}
+	index := make([]float32, int(maxID)+1)
 	for name, chance := range compostChances {
-		if id, err := ItemID(name); err == nil {
+		if id, err := ItemID(name); err == nil && id >= 0 {
 			index[id] = chance
 		}
 	}
@@ -145,5 +154,9 @@ var compostIndex = sync.OnceValue(func() map[int32]float32 {
 
 // CompostChance 返回物品的堆肥成功率（0 表示不是可堆肥物品）。
 func CompostChance(itemID int32) float32 {
-	return compostIndex()[itemID]
+	table := compostIndex()
+	if itemID < 0 || int(itemID) >= len(table) {
+		return 0
+	}
+	return table[itemID]
 }

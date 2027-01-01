@@ -527,7 +527,7 @@ func (d *dragonEntity) dragonFly(phase dragonPhase, target dragonPathPoint, targ
 	d.VelocityY *= 0.91
 	d.VelocityZ *= float64(slide)
 	d.X, d.Y, d.Z = movedX, movedY, movedZ
-	horizontal := math.Hypot(d.VelocityX, d.VelocityZ)
+	horizontal := math.Sqrt(d.VelocityX*d.VelocityX + d.VelocityZ*d.VelocityZ)
 	if horizontal > 1e-4 {
 		d.Pitch = float32(-math.Atan2(d.VelocityY, horizontal) * 180 / math.Pi)
 	} else {
@@ -597,9 +597,10 @@ func (s *Server) dragonCircleOnLocked(d *dragonEntity, outer bool, turn dragonPh
 }
 
 func (s *Server) dragonHoldingPatternTargetLocked(d *dragonEntity, players []*session) {
+	crystals := -1
 	if d.Path.Valid && d.Path.done() {
 		portal := dragonPortalPoint(d)
-		crystals := s.dragonAliveCrystalCountLocked()
+		crystals = s.dragonAliveCrystalCountLocked()
 		if s.nextInt(crystals+3) == 0 {
 			s.setDragonPhaseLocked(d, dragonPhaseLandingApproach)
 			return
@@ -630,7 +631,13 @@ func (s *Server) dragonHoldingPatternTargetLocked(d *dragonEntity, players []*se
 	}
 	// 原版 DragonHoldingPatternPhase.findNewTarget：dragonFight 存在且仍有
 	// 存活水晶时外圈（0..11）盘旋，水晶全部死亡后改走中圈（12..19）。
-	outer := s != nil && s.dragonCrystals != nil && s.dragonAliveCrystalCountLocked() > 0
+	outer := false
+	if s != nil && s.dragonCrystals != nil {
+		if crystals < 0 {
+			crystals = s.dragonAliveCrystalCountLocked()
+		}
+		outer = crystals > 0
+	}
 	s.dragonCircleOnLocked(d, outer, dragonPhaseHoldingPattern)
 }
 
@@ -875,7 +882,8 @@ func (s *Server) dragonFlameTickLocked(d *dragonEntity) bool {
 }
 
 func (s *Server) dragonTakeoffTargetLocked(d *dragonEntity) {
-	first := dragonPhaseMinNode(s.dragonAliveCrystalCountLocked())
+	crystals := s.dragonAliveCrystalCountLocked()
+	first := dragonPhaseMinNode(crystals)
 	from := s.dragonClosestNodeLocked(d, d.X, d.Y, d.Z)
 	portal := dragonPortalPoint(d)
 	lift := math.Sqrt(dragonDistanceToCenterSquared(portal, dragonPathPoint{X: d.X, Y: d.Y, Z: d.Z})) / 4
@@ -886,7 +894,6 @@ func (s *Server) dragonTakeoffTargetLocked(d *dragonEntity) {
 	lookX, _, lookZ := dragonViewVectorF(pitch, d.HeadYaw)
 	toPoint := dragonPathPoint{X: float64(-lookX) * 40, Y: 105, Z: float64(-lookZ) * 40}
 	to := s.dragonClosestNodeToLocked(d, toPoint)
-	crystals := s.dragonAliveCrystalCountLocked()
 	if crystals > 0 {
 		to = ((to % 12) + 12) % 12
 	} else {

@@ -5,8 +5,6 @@
 package server
 
 import (
-	"math"
-
 	"gmcs/internal/config"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
@@ -239,70 +237,70 @@ func dragonBreathCloudAddPackets(cloud *dragonBreathCloud) [][]byte {
 	return packets
 }
 
+var dragonBreathInstantDamageEffects = []registry.PotionEffect{{
+	ID: registry.MobEffectInstantDamage, Duration: 1, Amplifier: 0,
+}}
+
+func advanceDragonBreathClouds(clouds []*dragonBreathCloud, steps, waitEnds *[]dragonBreathCloud) []*dragonBreathCloud {
+	active := clouds[:0]
+	for _, cloud := range clouds {
+		cloud.age++
+		cloud.remaining--
+		if cloud.remaining <= 0 {
+			continue
+		}
+		active = append(active, cloud)
+		wait := cloud.waitValue()
+		if cloud.age == wait && wait > 0 {
+			*waitEnds = append(*waitEnds, *cloud)
+		}
+		if cloud.age < wait {
+			continue
+		}
+		cloud.radius += cloud.radiusPerTickValue()
+		if maxRadius := cloud.maxRadiusValue(); maxRadius > 0 && cloud.radius > maxRadius {
+			cloud.radius = maxRadius
+		}
+		if cloud.radius < 0 {
+			cloud.radius = 0
+		}
+		if (cloud.age-wait)%cloud.reapplyValue() == 0 {
+			*steps = append(*steps, *cloud)
+		}
+	}
+	return active
+}
+
+func (s *Server) broadcastDragonBreathWaitEnds(waitEnds []dragonBreathCloud, players []*session) {
+	for i := range waitEnds {
+		if packet := dragonBreathCloudWaitingPacket(&waitEnds[i]); packet != nil {
+			s.broadcastToNearby(waitEnds[i].dim, packet, waitEnds[i].x, waitEnds[i].z, players)
+		}
+	}
+}
+
 // tickDragonBreath 推进末影龙的龙息云：先收缩/结算已有云，再把本 tick 命中
 // 的火球转成新的云（未能确认命中的火球只丢弃跟踪）。由 tick() 在 tickArrows
 // 之后调用。
 func (s *Server) tickDragonBreath(players []*session) {
 	s.entityMu.Lock()
 	dragon := s.dragon
-	steps := make([]dragonBreathCloud, 0, len(s.areaEffectClouds))
-	waitEnds := make([]dragonBreathCloud, 0, 4)
-	advanceClouds := func(clouds []*dragonBreathCloud) []*dragonBreathCloud {
-		active := clouds[:0]
-		for _, cloud := range clouds {
-			if cloud == nil || !isFiniteFloat64(cloud.x) || !isFiniteFloat64(cloud.y) || !isFiniteFloat64(cloud.z) {
-				continue
-			}
-			cloud.age++
-			cloud.remaining--
-			if cloud.remaining <= 0 {
-				continue
-			}
-			active = append(active, cloud)
-			wait := cloud.waitValue()
-			if cloud.age == wait && wait > 0 {
-				waitEnds = append(waitEnds, *cloud)
-			}
-			if cloud.age < wait {
-				continue
-			}
-			step := cloud.radiusPerTickValue()
-			if !isFiniteFloat64(step) {
-				step = 0
-			}
-			if !isFiniteFloat64(cloud.radius) {
-				cloud.radius = 0
-			}
-			cloud.radius += step
-			if maxRadius := cloud.maxRadiusValue(); isFiniteFloat64(maxRadius) && maxRadius > 0 && cloud.radius > maxRadius {
-				cloud.radius = maxRadius
-			}
-			if !isFiniteFloat64(cloud.radius) || cloud.radius < 0 {
-				cloud.radius = 0
-			}
-			if (cloud.age-wait)%cloud.reapplyValue() == 0 {
-				steps = append(steps, *cloud)
-			}
-		}
-		return active
+	if dragon == nil && len(s.areaEffectClouds) == 0 {
+		s.entityMu.Unlock()
+		return
 	}
-	broadcastWaitEnds := func() {
-		for _, cloud := range waitEnds {
-			if packet := dragonBreathCloudWaitingPacket(&cloud); packet != nil {
-				s.broadcastToNearby(cloud.dim, packet, cloud.x, cloud.z, players)
-			}
-		}
-	}
+	var steps []dragonBreathCloud
+	var waitEnds []dragonBreathCloud
 	if len(s.areaEffectClouds) > 0 {
-		s.areaEffectClouds = advanceClouds(s.areaEffectClouds)
+		s.areaEffectClouds = advanceDragonBreathClouds(s.areaEffectClouds, &steps, &waitEnds)
 	}
 	if dragon == nil {
 		s.entityMu.Unlock()
-		broadcastWaitEnds()
-		for _, cloud := range steps {
-			s.applyDragonBreathCloud(cloud, players)
-			if packet := dragonBreathCloudRadiusPacket(&cloud); packet != nil {
-				s.broadcastToNearby(cloud.dim, packet, cloud.x, cloud.z, players)
+		s.broadcastDragonBreathWaitEnds(waitEnds, players)
+		for i := range steps {
+			s.applyDragonBreathCloud(steps[i], players)
+			if packet := dragonBreathCloudRadiusPacket(&steps[i]); packet != nil {
+				s.broadcastToNearby(steps[i].dim, packet, steps[i].x, steps[i].z, players)
 			}
 		}
 		return
@@ -310,20 +308,20 @@ func (s *Server) tickDragonBreath(players []*session) {
 	if dragon.Dead {
 		// 龙死亡后不再推进龙息云，也不应继续保留客户端 AreaEffectCloud；清空
 		// 后由 tickEntityTracking 给观察者补发 Remove Entities。独立 /summon
-		// 区域云仍在 steps/advanceClouds 中按自身寿命推进。
+		// 区域云仍在 steps/advanceDragonBreathClouds 中按自身寿命推进。
 		dragon.Fireballs = nil
 		dragon.BreathClouds = nil
 		s.entityMu.Unlock()
-		broadcastWaitEnds()
-		for _, cloud := range steps {
-			s.applyDragonBreathCloud(cloud, players)
-			if packet := dragonBreathCloudRadiusPacket(&cloud); packet != nil {
-				s.broadcastToNearby(cloud.dim, packet, cloud.x, cloud.z, players)
+		s.broadcastDragonBreathWaitEnds(waitEnds, players)
+		for i := range steps {
+			s.applyDragonBreathCloud(steps[i], players)
+			if packet := dragonBreathCloudRadiusPacket(&steps[i]); packet != nil {
+				s.broadcastToNearby(steps[i].dim, packet, steps[i].x, steps[i].z, players)
 			}
 		}
 		return
 	}
-	if len(dragon.Fireballs) == 0 && len(dragon.BreathClouds) == 0 && len(steps) == 0 {
+	if len(dragon.Fireballs) == 0 && len(dragon.BreathClouds) == 0 && len(steps) == 0 && len(waitEnds) == 0 {
 		s.entityMu.Unlock()
 		return
 	}
@@ -331,41 +329,43 @@ func (s *Server) tickDragonBreath(players []*session) {
 	// 从 age=20 起每 reapplyDelay=20 tick 结算一次伤害。本 tick 新建的云
 	// 从下一 tick 开始计时，避免刚命中就掉血。
 	if len(dragon.BreathClouds) > 0 {
-		dragon.BreathClouds = advanceClouds(dragon.BreathClouds)
+		dragon.BreathClouds = advanceDragonBreathClouds(dragon.BreathClouds, &steps, &waitEnds)
 	}
 
 	// 2. 结算龙火球：箭矢已从投射物表移除、上一 tick 仍在飞、且未达寿命上限
 	// 才视为命中；寿命到期中途消散与投射物表被清空都不生成云。
-	now := s.gameTicks.Load()
-	activeFireballs := dragon.Fireballs[:0]
 	var newClouds []*dragonBreathCloud
-	for _, track := range dragon.Fireballs {
-		if _, flying := s.arrows[track.id]; flying {
-			track.lastSeen = now
-			activeFireballs = append(activeFireballs, track)
-			continue
+	if len(dragon.Fireballs) > 0 {
+		now := s.gameTicks.Load()
+		activeFireballs := dragon.Fireballs[:0]
+		for _, track := range dragon.Fireballs {
+			if _, flying := s.arrows[track.id]; flying {
+				track.lastSeen = now
+				activeFireballs = append(activeFireballs, track)
+				continue
+			}
+			if now-track.lastSeen > 1 || track.arrow.AgeTicks > arrowLifetimeTicks {
+				continue
+			}
+			// 箭矢对象在从投射物表移除后仍保留命中位置（tickArrows 命中时已把
+			// 坐标裁剪到碰撞点）。
+			newClouds = append(newClouds, &dragonBreathCloud{
+				ID: s.entityIDs.Add(1), UUID: newEntityUUID(),
+				dim: track.arrow.Dim, x: track.arrow.X, y: track.arrow.Y, z: track.arrow.Z,
+				radius:        dragonBreathCloudRadius,
+				remaining:     dragonBreathCloudWaitTicks + dragonBreathCloudDuration,
+				ownerID:       dragon.ID,
+				configured:    true,
+				maxRadius:     dragonBreathCloudMaxRadius,
+				radiusPerTick: dragonBreathCloudRadiusPerTick,
+				waitTicks:     dragonBreathCloudWaitTicks,
+				reapplyTicks:  dragonBreathCloudReapplyTicks,
+				damage:        dragonBreathCloudDamage,
+				spawnParticle: "minecraft:dragon_breath",
+			})
 		}
-		if now-track.lastSeen > 1 || track.arrow.AgeTicks > arrowLifetimeTicks {
-			continue
-		}
-		// 箭矢对象在从投射物表移除后仍保留命中位置（tickArrows 命中时已把
-		// 坐标裁剪到碰撞点）。
-		newClouds = append(newClouds, &dragonBreathCloud{
-			ID: s.entityIDs.Add(1), UUID: newEntityUUID(),
-			dim: track.arrow.Dim, x: track.arrow.X, y: track.arrow.Y, z: track.arrow.Z,
-			radius:        dragonBreathCloudRadius,
-			remaining:     dragonBreathCloudWaitTicks + dragonBreathCloudDuration,
-			ownerID:       dragon.ID,
-			configured:    true,
-			maxRadius:     dragonBreathCloudMaxRadius,
-			radiusPerTick: dragonBreathCloudRadiusPerTick,
-			waitTicks:     dragonBreathCloudWaitTicks,
-			reapplyTicks:  dragonBreathCloudReapplyTicks,
-			damage:        dragonBreathCloudDamage,
-			spawnParticle: "minecraft:dragon_breath",
-		})
+		dragon.Fireballs = activeFireballs
 	}
-	dragon.Fireballs = activeFireballs
 	for _, cloud := range newClouds {
 		if len(dragon.BreathClouds) >= maxDragonBreathClouds {
 			break
@@ -373,13 +373,13 @@ func (s *Server) tickDragonBreath(players []*session) {
 		dragon.BreathClouds = append(dragon.BreathClouds, cloud)
 	}
 	s.entityMu.Unlock()
-	broadcastWaitEnds()
-	for _, cloud := range steps {
-		s.applyDragonBreathCloud(cloud, players)
+	s.broadcastDragonBreathWaitEnds(waitEnds, players)
+	for i := range steps {
+		s.applyDragonBreathCloud(steps[i], players)
 		// 半径每 20 tick 同步一次，客户端 AreaEffectCloud 的粒子范围随
 		// 服务端扩张；新建云的初始半径由实体跟踪的 Add 元数据下发。
-		if packet := dragonBreathCloudRadiusPacket(&cloud); packet != nil {
-			s.broadcastToNearby(cloud.dim, packet, cloud.x, cloud.z, players)
+		if packet := dragonBreathCloudRadiusPacket(&steps[i]); packet != nil {
+			s.broadcastToNearby(steps[i].dim, packet, steps[i].x, steps[i].z, players)
 		}
 	}
 }
@@ -391,22 +391,23 @@ func (s *Server) applyDragonBreathCloud(cloud dragonBreathCloud, players []*sess
 		!isFiniteFloat64(cloud.x) || !isFiniteFloat64(cloud.y) || !isFiniteFloat64(cloud.z) {
 		return
 	}
+	radiusSq := cloud.radius * cloud.radius
 	if !cloud.harmless {
 		damage := cloud.damageValue()
 		if !isFiniteFloat64(damage) || damage < 0 {
 			damage = dragonBreathCloudDamage
 		}
+		position := [3]float64{cloud.x, cloud.y, cloud.z}
 		for _, player := range players {
 			if player == nil || !player.isJoined() || player.dimensionID() != cloud.dim || player.isDead() {
 				continue
 			}
 			px, py, pz, _, _ := player.playerPosition()
 			dx, dy, dz := px-cloud.x, py-cloud.y, pz-cloud.z
-			dist := math.Sqrt(dx*dx + dy*dy + dz*dz)
-			if !isFiniteFloat64(dist) || dist > cloud.radius {
+			sqr := dx*dx + dy*dy + dz*dz
+			if !isFiniteFloat64(sqr) || sqr > radiusSq {
 				continue
 			}
-			position := [3]float64{cloud.x, cloud.y, cloud.z}
 			s.damagePlayer(player, float32(damage), "dragon breath", cloud.ownerID, s.magicDamageTypeID, &position)
 		}
 		// AreaEffectCloud 的 HARMING 药水内容同样作用于非玩家实体：每 20 tick
@@ -418,14 +419,12 @@ func (s *Server) applyDragonBreathCloud(cloud dragonBreathCloud, players []*sess
 				continue
 			}
 			dx, dy, dz := m.X-cloud.x, m.Y+mobEyeHeight/2-cloud.y, m.Z-cloud.z
-			dist := math.Sqrt(dx*dx + dy*dy + dz*dz)
-			if !isFiniteFloat64(dist) || dist > cloud.radius {
+			sqr := dx*dx + dy*dy + dz*dz
+			if !isFiniteFloat64(sqr) || sqr > radiusSq {
 				continue
 			}
 			env := mobEnvironment{dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z}
-			s.applyPotionEffectsToMobLocked(m, []registry.PotionEffect{{
-				ID: registry.MobEffectInstantDamage, Duration: 1, Amplifier: 0,
-			}}, &env)
+			s.applyPotionEffectsToMobLocked(m, dragonBreathInstantDamageEffects, &env)
 			if len(env.packets) > 0 || env.drop {
 				envs = append(envs, env)
 			}
@@ -448,8 +447,8 @@ func (s *Server) applyDragonBreathCloud(cloud dragonBreathCloud, players []*sess
 			}
 			px, py, pz, _, _ := player.playerPosition()
 			dx, dy, dz := px-cloud.x, py-cloud.y, pz-cloud.z
-			dist := math.Sqrt(dx*dx + dy*dy + dz*dz)
-			if !isFiniteFloat64(dist) || dist > cloud.radius {
+			sqr := dx*dx + dy*dy + dz*dz
+			if !isFiniteFloat64(sqr) || sqr > radiusSq {
 				continue
 			}
 			for _, packet := range s.applyPotionEffects(player, cloud.effects) {
@@ -491,8 +490,8 @@ func (s *Server) collectDragonBreath(player *session) bool {
 				continue
 			}
 			dx, dy, dz := x-cloud.x, y-cloud.y, z-cloud.z
-			dist := math.Sqrt(dx*dx + dy*dy + dz*dz)
-			if !isFiniteFloat64(dist) || dist > cloud.radius {
+			sqr := dx*dx + dy*dy + dz*dz
+			if !isFiniteFloat64(sqr) || sqr > cloud.radius*cloud.radius {
 				active = append(active, cloud)
 				continue
 			}
@@ -516,8 +515,8 @@ func (s *Server) collectDragonBreath(player *session) bool {
 				continue
 			}
 			dx, dy, dz := x-cloud.x, y-cloud.y, z-cloud.z
-			dist := math.Sqrt(dx*dx + dy*dy + dz*dz)
-			if !isFiniteFloat64(dist) || dist > cloud.radius {
+			sqr := dx*dx + dy*dy + dz*dz
+			if !isFiniteFloat64(sqr) || sqr > cloud.radius*cloud.radius {
 				active = append(active, cloud)
 				continue
 			}
@@ -531,9 +530,12 @@ func (s *Server) collectDragonBreath(player *session) bool {
 		s.areaEffectClouds = active
 	}
 	s.entityMu.Unlock()
-	for _, cloud := range updates {
-		if packet := dragonBreathCloudRadiusPacket(&cloud); packet != nil {
-			s.broadcastToNearby(cloud.dim, packet, cloud.x, cloud.z, s.playerSnapshot())
+	if len(updates) > 0 {
+		players := s.playerSnapshot()
+		for i := range updates {
+			if packet := dragonBreathCloudRadiusPacket(&updates[i]); packet != nil {
+				s.broadcastToNearby(updates[i].dim, packet, updates[i].x, updates[i].z, players)
+			}
 		}
 	}
 	return collected

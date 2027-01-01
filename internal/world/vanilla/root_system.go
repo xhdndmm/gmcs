@@ -116,18 +116,16 @@ func (r *Router) placeRootSystem(chunk *GeneratedChunk, random *legacyRandom, ra
 			}
 		}
 	}
-	replaceable := func(block SurfaceBlock) bool {
-		if configuration.rootReplaceable == "" {
-			return block.IsAir()
-		}
-		state, err := registry.BlockStateID(block.Name)
-		return err == nil && registry.BlockTagContains(trimTag(configuration.rootReplaceable), state)
-	}
+	replaceableTag := trimTag(configuration.rootReplaceable)
+	rootRadius := configuration.rootRadius
+	rootRadiusSq := rootRadius * rootRadius
+	rootDiameter := rootRadius*2 + 1
+	maxRootHeightBound := configuration.rootColumnHeight/8 + 1
 	// 根系在树周围铺一圈可替换方块。
 	for i := 0; i < configuration.rootAttempts; i++ {
-		dx := random.nextIntBounded(configuration.rootRadius*2+1) - configuration.rootRadius
-		dz := random.nextIntBounded(configuration.rootRadius*2+1) - configuration.rootRadius
-		if dx*dx+dz*dz > configuration.rootRadius*configuration.rootRadius {
+		dx := random.nextIntBounded(rootDiameter) - rootRadius
+		dz := random.nextIntBounded(rootDiameter) - rootRadius
+		if dx*dx+dz*dz > rootRadiusSq {
 			continue
 		}
 		px, pz := x+dx, z+dz
@@ -138,41 +136,51 @@ func (r *Router) placeRootSystem(chunk *GeneratedChunk, random *legacyRandom, ra
 		if chunk.BlockAt(px, startY, pz).IsAir() {
 			startY--
 		}
-		if chunk.InRange(px, startY, pz) && replaceable(chunk.BlockAt(px, startY, pz)) {
+		if chunk.InRange(px, startY, pz) && rootBlockReplaceable(replaceableTag, chunk.BlockAt(px, startY, pz)) {
 			chunk.SetBlock(px, startY, pz, configuration.rootState)
 		}
 		// 根系向下的柱状根须：只在可替换方块中延伸。
-		height := random.nextIntBounded(configuration.rootColumnHeight/8+1) + 1
+		height := random.nextIntBounded(maxRootHeightBound) + 1
 		for step := 1; step <= height; step++ {
 			py := startY - step
-			if !chunk.InRange(px, py, pz) || !replaceable(chunk.BlockAt(px, py, pz)) {
+			if !chunk.InRange(px, py, pz) || !rootBlockReplaceable(replaceableTag, chunk.BlockAt(px, py, pz)) {
 				break
 			}
 			chunk.SetBlock(px, py, pz, configuration.rootState)
 		}
 	}
+	hangingRadius := configuration.hangingRadius
+	hangingDiameter := hangingRadius*2 + 1
+	hangingSpan := configuration.hangingSpan
 	// 悬挂根：在半径内随机寻找空气柱，向下生成 hanging_roots。
 	for i := 0; i < configuration.hangingAttempts; i++ {
-		dx := random.nextIntBounded(configuration.hangingRadius*2+1) - configuration.hangingRadius
-		dz := random.nextIntBounded(configuration.hangingRadius*2+1) - configuration.hangingRadius
+		dx := random.nextIntBounded(hangingDiameter) - hangingRadius
+		dz := random.nextIntBounded(hangingDiameter) - hangingRadius
 		px, pz := x+dx, z+dz
 		if !chunk.InRange(px, y, pz) {
 			continue
 		}
 		top := y
-		for py := y; py > y-configuration.hangingSpan && py > chunk.MinY; py-- {
+		for py := y; py > y-hangingSpan && py > chunk.MinY; py-- {
 			if chunk.BlockAt(px, py, pz).IsAir() {
 				top = py
 				break
 			}
 		}
-		for py := top; py > top-configuration.hangingSpan && py > chunk.MinY; py-- {
+		for py := top; py > top-hangingSpan && py > chunk.MinY; py-- {
 			if !chunk.BlockAt(px, py, pz).IsAir() {
 				break
 			}
 			chunk.SetBlock(px, py, pz, configuration.hangingState)
 		}
 	}
+}
+
+func rootBlockReplaceable(tag string, block SurfaceBlock) bool {
+	if tag == "" {
+		return block.IsAir()
+	}
+	return registry.BlockNameInTag(tag, block.Name)
 }
 
 func trimTag(tag string) string {
