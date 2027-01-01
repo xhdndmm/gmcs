@@ -4161,7 +4161,7 @@ func (s *Server) damagePlayer(player *session, amount float32, sourceName string
 // 默认死亡消息（“<玩家> was slain by <来源>”）。deathTemplate 使用 fmt 的
 // 单个 %s 占位玩家名，如 "%s tried to swim in lava"。
 func (s *Server) damagePlayerWithMessage(player *session, amount float32, sourceName string, sourceMobID, damageTypeID int32, sourcePosition *[3]float64, deathTemplate string) bool {
-	if player == nil || !finiteFloat(float64(amount)) || amount <= 0 {
+	if player == nil || !finiteFloat(float64(amount)) || amount < 0 {
 		return false
 	}
 	if damageTypeID != 0 {
