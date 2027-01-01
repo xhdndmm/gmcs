@@ -38,20 +38,35 @@ func init() {
 }
 
 func witherFightCanUse(ctx *aiContext) bool {
-	return ctx != nil && ctx.m != nil && ctx.senses.nearest != nil &&
-		ctx.senses.nearestDistance <= ctx.stats.followRange
+	if ctx == nil || ctx.s == nil || ctx.w == nil || ctx.m == nil || ctx.m.Dead || ctx.senses.nearest == nil {
+		return false
+	}
+	if !isFiniteFloat64(ctx.senses.nearestDistance) || !isFiniteFloat64(ctx.stats.followRange) ||
+		!isFiniteFloat64(ctx.m.X) || !isFiniteFloat64(ctx.m.Y) || !isFiniteFloat64(ctx.m.Z) {
+		return false
+	}
+	return ctx.senses.nearestDistance <= ctx.stats.followRange
 }
 
 func witherFightTick(ctx *aiContext) {
+	if ctx == nil || ctx.s == nil || ctx.w == nil || ctx.m == nil || ctx.m.Dead || ctx.senses.nearest == nil {
+		return
+	}
 	m := ctx.m
+	nearest := ctx.senses.nearest
+	px, py, pz, _, _ := nearest.playerPosition()
+	if !isFiniteFloat64(m.X) || !isFiniteFloat64(m.Y) || !isFiniteFloat64(m.Z) ||
+		!isFiniteFloat64(px) || !isFiniteFloat64(py) || !isFiniteFloat64(pz) ||
+		!isFiniteFloat64(ctx.senses.nearestDistance) {
+		witherFinishFight(ctx, false)
+		return
+	}
 	if m.WitherBreakTicks <= 0 {
 		ctx.q.witherBreaks = append(ctx.q.witherBreaks, ctx.s.witherBreakTargets(ctx.w, m)...)
 		m.WitherBreakTicks = 20
 	} else {
 		m.WitherBreakTicks--
 	}
-	nearest := ctx.senses.nearest
-	px, py, pz, _, _ := nearest.playerPosition()
 	phase := witherPhase(m.Health)
 	if phase >= 1 && !m.WitherSummoned {
 		m.WitherSummoned = true
@@ -112,6 +127,9 @@ func witherFightTick(ctx *aiContext) {
 }
 
 func witherFinishFight(ctx *aiContext, moved bool) {
+	if ctx == nil || ctx.s == nil || ctx.m == nil || ctx.m.Dead {
+		return
+	}
 	m := ctx.m
 	if moved || ctx.fluidMoved {
 		m.StuckTicks = 0
@@ -141,12 +159,18 @@ func witherFinishFight(ctx *aiContext, moved bool) {
 }
 
 func witherIdleTick(ctx *aiContext) {
+	if ctx == nil || ctx.s == nil || ctx.w == nil || ctx.m == nil || ctx.m.Dead {
+		return
+	}
 	m := ctx.m
+	if !isFiniteFloat64(m.X) || !isFiniteFloat64(m.Y) || !isFiniteFloat64(m.Z) {
+		return
+	}
 	if m.WitherBreakTicks > 0 {
 		m.WitherBreakTicks--
 	}
 	m.WanderTicks--
-	if m.WanderTicks <= 0 {
+	if m.WanderTicks <= 0 || !isFiniteFloat64(m.WanderX) || !isFiniteFloat64(m.WanderZ) {
 		m.WanderTicks = 40 + int(ctx.random()%80)
 		angle := float64(ctx.random()%6283185) / 1000000
 		m.WanderX = m.X + math.Cos(angle)*6

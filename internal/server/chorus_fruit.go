@@ -7,6 +7,7 @@ package server
 import (
 	"math"
 
+	"gmcs/internal/config"
 	"gmcs/internal/world"
 )
 
@@ -29,7 +30,7 @@ const (
 // teleportChorusFruit 尝试把玩家随机传送到 16 格内的安全位置。返回 false
 // 表示 16 次尝试都失败（原版此时不传送，但物品仍会被消耗）。
 func (s *Server) teleportChorusFruit(player *session) bool {
-	if player == nil || player.isDead() || s == nil {
+	if player == nil || player.isDead() || s == nil || player.gameModeID() == uint8(config.GameModeSpectator) {
 		return false
 	}
 	w := player.playerWorld()
@@ -38,6 +39,9 @@ func (s *Server) teleportChorusFruit(player *session) bool {
 	}
 	dim := player.dimensionID()
 	x, y, z, yaw, pitch := player.playerPosition()
+	if !finitePose(x, y, z, yaw, pitch) {
+		return false
+	}
 	nextDelta := func() int {
 		a := int(s.nextInt(chorusFruitTeleportRange))
 		b := int(s.nextInt(chorusFruitTeleportRange))
@@ -48,7 +52,7 @@ func (s *Server) teleportChorusFruit(player *session) bool {
 		dy := nextDelta()
 		dz := nextDelta()
 		tx, ty, tz := x+float64(dx), y+float64(dy), z+float64(dz)
-		if !s.insideBorder(tx, tz) {
+		if !finitePosition(tx, ty, tz) || !s.insideBorder(tx, tz) {
 			continue
 		}
 		if _, ok := world.SectionIndex(int(math.Floor(ty))); !ok {

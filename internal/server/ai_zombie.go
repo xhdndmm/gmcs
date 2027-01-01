@@ -4,7 +4,11 @@
 
 package server
 
-import "math"
+import (
+	"math"
+
+	"gmcs/internal/config"
+)
 
 // Phase 2.3：僵尸家族（mobZombie / mobHusk / mobDrowned / mobZombieVillager）
 // 的 Goal/Selector 迁移。行为与 legacy tickMobs 分支保持等价，迁移前录制的
@@ -36,7 +40,8 @@ func (*goalZombieTarget) Flags() goalFlags { return goalTarget }
 //   - 中立生物未激怒时清空玩家目标；
 //   - 僵尸家族成年个体选择更近的村民/傀儡猎物（玩家更近则保留玩家目标）。
 func resolveZombieTargets(ctx *aiContext) (*session, float64, *mob) {
-	if ctx == nil || ctx.m == nil {
+	if ctx == nil || ctx.m == nil ||
+		!isFiniteFloat64(ctx.m.X) || !isFiniteFloat64(ctx.m.Y) || !isFiniteFloat64(ctx.m.Z) {
 		return nil, 0, nil
 	}
 	m, stats := ctx.m, ctx.stats
@@ -48,14 +53,16 @@ func resolveZombieTargets(ctx *aiContext) (*session, float64, *mob) {
 	case ctx.s == nil:
 		// 单元测试可只构造上下文验证目标规则。
 	case zombieFamily(m.Kind) && !m.Baby:
-		if candidate := ctx.s.nearestZombiePreyLocked(m); candidate != nil {
+		if candidate := ctx.s.nearestZombiePreyLocked(m); candidate != nil &&
+			isFiniteFloat64(candidate.X) && isFiniteFloat64(candidate.Y) && isFiniteFloat64(candidate.Z) {
 			preyDistance := math.Hypot(candidate.X-m.X, candidate.Z-m.Z)
 			closerPlayer := false
 			// 与 legacy tickZombiePrey 一致：任意可攻击且同维度的玩家比猎物更近时，
 			// 让位给玩家目标分支。
 			for i := range ctx.targets {
 				target := &ctx.targets[i]
-				if !target.attackable || target.dim != m.Dim {
+				if !target.attackable || target.dim != m.Dim ||
+					!isFiniteFloat64(target.x) || !isFiniteFloat64(target.z) {
 					continue
 				}
 				dx, dz := target.x-m.X, target.z-m.Z
@@ -128,15 +135,21 @@ func (g *goalZombieCore) Start(ctx *aiContext) { g.step(ctx) }
 func (g *goalZombieCore) Tick(ctx *aiContext)  { g.step(ctx) }
 
 func (g *goalZombieCore) step(ctx *aiContext) {
-	if ctx == nil || ctx.m == nil || ctx.w == nil || ctx.m.Dead || ctx.m.NoAI {
+	if ctx == nil || ctx.s == nil || ctx.m == nil || ctx.w == nil || ctx.m.Dead || ctx.m.NoAI {
 		return
 	}
 	m := ctx.m
+	if !isFiniteFloat64(m.X) || !isFiniteFloat64(m.Y) || !isFiniteFloat64(m.Z) {
+		return
+	}
 	// legacy 在目标覆盖后按当前玩家目标写入 TargetName；僵尸猎物分支也保留
 	// 玩家目标名（若存在）。
-	if ctx.playerTarget != nil {
+	if ctx.playerTarget != nil && ctx.playerTarget.isJoined() &&
+		!ctx.playerTarget.isDead() &&
+		ctx.playerTarget.gameModeID() != uint8(config.GameModeSpectator) {
 		m.TargetName = ctx.playerTarget.name
 	} else {
+		ctx.playerTarget = nil
 		m.TargetName = ""
 	}
 	// 1) 僵尸猎物（村民/流浪商人/傀儡）：legacy tickZombiePrey 会在命中后
@@ -172,9 +185,12 @@ func (g *goalZombieCore) step(ctx *aiContext) {
 	attemptedMove := false
 	moved := false
 	// 2) 玩家目标：僵尸家族只有 Drowned 持三叉戟时走远程分支；其余近战。
-	if ctx.playerTarget != nil && ctx.playerTargetDistance <= ctx.stats.followRange {
+	if ctx.playerTarget != nil && isFiniteFloat64(ctx.playerTargetDistance) &&
+		ctx.playerTargetDistance <= ctx.stats.followRange {
 		px, py, pz, _, _ := ctx.playerTarget.playerPosition()
-		if m.Kind == mobDrowned && mobHoldsTrident(m) && ctx.s.tridentTypeID != 0 {
+		if !isFiniteFloat64(px) || !isFiniteFloat64(py) || !isFiniteFloat64(pz) {
+			ctx.playerTarget = nil
+		} else if m.Kind == mobDrowned && mobHoldsTrident(m) && ctx.s.tridentTypeID != 0 {
 			clear := attackPathClear(ctx.w, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
 			switch {
 			case clear && ctx.playerTargetDistance >= 3 && ctx.playerTargetDistance <= 10:
@@ -235,7 +251,8 @@ func (g *goalZombieCore) step(ctx *aiContext) {
 		} else {
 			followingParent := false
 			if m.Baby {
-				if parent := ctx.s.findParentLocked(m); parent != nil {
+				if parent := ctx.s.findParentLocked(m); parent != nil &&
+					isFiniteFloat64(parent.X) && isFiniteFloat64(parent.Y) && isFiniteFloat64(parent.Z) {
 					if distance := math.Hypot(parent.X-m.X, parent.Z-m.Z); distance > 3 {
 						attemptedMove = true
 						moved = ctx.navigateCore(parent.X, parent.Y, parent.Z, ctx.stats.walkSpeed)
@@ -290,11 +307,15 @@ func (g *goalZombieCore) step(ctx *aiContext) {
 // 完成后只递减 HurtCooldown 并提前返回。
 // 调用方已经持有 entityMu。
 func (c *aiContext) tickZombiePreyTarget() {
-	if c == nil || c.m == nil || c.w == nil || c.mobPrey == nil {
+	if c == nil || c.s == nil || c.m == nil || c.w == nil || c.mobPrey == nil || c.mobPrey.Dead {
 		return
 	}
 	m, prey := c.m, c.mobPrey
 	tx, ty, tz := prey.X, prey.Y, prey.Z
+	if !isFiniteFloat64(m.X) || !isFiniteFloat64(m.Y) || !isFiniteFloat64(m.Z) ||
+		!isFiniteFloat64(tx) || !isFiniteFloat64(ty) || !isFiniteFloat64(tz) {
+		return
+	}
 	distance := math.Hypot(tx-m.X, tz-m.Z)
 	if distance <= mobAttackRange && math.Abs(ty-m.Y) < mobAttackVerticalRange &&
 		attackPathClear(c.w, m.X, m.Y+mobEyeHeight, m.Z, tx, ty+mobEyeHeight, tz) {

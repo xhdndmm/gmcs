@@ -97,6 +97,9 @@ func ParseClientBrand(data []byte) (string, error) {
 	if offset != len(data) {
 		return "", fmt.Errorf("client brand has %d trailing bytes", len(data)-offset)
 	}
+	if len(brand) > MaxCustomPayloadSize {
+		return "", fmt.Errorf("client brand too long: %d bytes", len(brand))
+	}
 	return brand, nil
 }
 

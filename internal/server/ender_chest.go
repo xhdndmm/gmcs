@@ -7,6 +7,7 @@ package server
 import (
 	"sync"
 
+	"gmcs/internal/config"
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
@@ -30,6 +31,9 @@ type enderChestStorage struct {
 
 // Get 返回槽位内容。
 func (e *enderChestStorage) Get(slot int) item.Stack {
+	if e == nil {
+		return item.Empty()
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if slot < 0 || slot >= enderChestSlots {
@@ -40,10 +44,16 @@ func (e *enderChestStorage) Get(slot int) item.Stack {
 
 // Set 设置槽位内容。
 func (e *enderChestStorage) Set(slot int, stack item.Stack) {
+	if e == nil {
+		return
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if slot < 0 || slot >= enderChestSlots {
 		return
+	}
+	if stack.Count <= 0 {
+		stack = item.Empty()
 	}
 	e.slots[slot] = stack
 }
@@ -70,6 +80,9 @@ func (b enderSlotBacking) invSlot(index int) (int, bool) {
 
 // Get 返回槽位内容。
 func (b enderSlotBacking) Get(index int) item.Stack {
+	if b.player == nil || index < 0 || index >= b.SlotCount() {
+		return item.Empty()
+	}
 	if index < enderChestSlots {
 		return b.player.enderChest.Get(index)
 	}
@@ -81,6 +94,9 @@ func (b enderSlotBacking) Get(index int) item.Stack {
 
 // Set 设置槽位内容。
 func (b enderSlotBacking) Set(index int, stack item.Stack) {
+	if b.player == nil || index < 0 || index >= b.SlotCount() {
+		return
+	}
 	if index < enderChestSlots {
 		b.player.enderChest.Set(index, stack)
 		return
@@ -91,11 +107,16 @@ func (b enderSlotBacking) Set(index int, stack item.Stack) {
 }
 
 // Supported 报告槽位是否可交互。
-func (b enderSlotBacking) Supported(int) bool { return true }
+func (b enderSlotBacking) Supported(index int) bool {
+	return index >= 0 && index < b.SlotCount()
+}
 
 // openEnderChest 打开玩家自己的末影箱窗口。
 // 由会话 goroutine 调用。
 func (s *Server) openEnderChest(player *session) {
+	if s == nil || player == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
+		return
+	}
 	s.closeAllWindows(player)
 	menuType, ok := registry.StaticEntryID("minecraft:menu", "minecraft:generic_9x3")
 	if !ok {
@@ -106,6 +127,7 @@ func (s *Server) openEnderChest(player *session) {
 	player.windowState = 0
 
 	if err := player.writePacket(protocol.EncodeOpenScreen(player.windowID, menuType, "Ender Chest")); err != nil {
+		player.setOpenEnder(false)
 		return
 	}
 	backing := enderSlotBacking{player: player}
@@ -121,6 +143,9 @@ func (s *Server) openEnderChest(player *session) {
 // sendClose 表示是否向客户端发送 Close Container。
 // 由会话 goroutine 调用。
 func (s *Server) closeEnderChest(player *session, sendClose bool) {
+	if s == nil || player == nil {
+		return
+	}
 	if !player.getOpenEnder() {
 		return
 	}

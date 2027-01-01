@@ -27,6 +27,9 @@ var soundSourceByName = map[string]int32{
 
 // handleStopSoundCommand 实现 /stopsound <targets> [source] [sound]。
 func (s *Server) handleStopSoundCommand(player *session, source commandSource, argument string) {
+	if s == nil || player == nil {
+		return
+	}
 	fields := strings.Fields(argument)
 	if len(fields) < 1 || len(fields) > 3 {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/stopsound <目标> [source] [sound]"))
@@ -56,9 +59,16 @@ func (s *Server) handleStopSoundCommand(player *session, source commandSource, a
 		if !strings.Contains(sound, ":") {
 			sound = "minecraft:" + sound
 		}
+		if !protocol.ValidIdentifier(sound) {
+			player.tryWrite(protocol.EncodeSystemChat("声音名无效"))
+			return
+		}
 	}
 	packet := protocol.EncodeStopSound(sourceID, sound)
 	for _, target := range targets {
+		if target == nil || (target != player && !target.isJoined()) {
+			continue
+		}
 		target.tryWrite(packet)
 	}
 }

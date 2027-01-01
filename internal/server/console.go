@@ -25,10 +25,18 @@ const consoleHelpText = `控制台命令：
   stop                 优雅停止服务器
 `
 
+const maxConsoleCommandLen = 4096
+
 // ExecuteConsoleCommand 执行一条服务器控制台命令（不经过玩家权限校验）。
 // 控制台与游戏内命令一样接受可选的前导 "/"。返回应打印的文本，以及是否
 // 请求停止服务器；停止由启动器负责取消 Serve context。
 func (s *Server) ExecuteConsoleCommand(line string) (output string, stop bool) {
+	if s == nil {
+		return "服务器未初始化", false
+	}
+	if len(line) > maxConsoleCommandLen {
+		return fmt.Sprintf("命令过长（最大 %d 字节）", maxConsoleCommandLen), false
+	}
 	fields, err := splitCommandTokens(line)
 	if err != nil {
 		return "命令语法错误：" + err.Error(), false
@@ -71,6 +79,9 @@ func (s *Server) ExecuteConsoleCommand(line string) (output string, stop bool) {
 		if len(fields) < 1 || len(fields) > 2 {
 			return "用法：op <玩家> [等级 1-4]", false
 		}
+		if len(fields[0]) > maxSessionUsernameLen || hasControlChar(fields[0]) {
+			return "玩家名无效", false
+		}
 		level := 4
 		if len(fields) == 2 {
 			parsed, err := strconv.Atoi(fields[1])
@@ -91,6 +102,9 @@ func (s *Server) ExecuteConsoleCommand(line string) (output string, stop bool) {
 		fields := strings.Fields(argument)
 		if len(fields) != 1 {
 			return "用法：deop <玩家>", false
+		}
+		if len(fields[0]) > maxSessionUsernameLen || hasControlChar(fields[0]) {
+			return "玩家名无效", false
 		}
 		s.opsCommandMu.Lock()
 		err := s.removeOpLevel(fields[0])

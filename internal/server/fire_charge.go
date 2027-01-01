@@ -5,15 +5,42 @@
 package server
 
 import (
+	"gmcs/internal/config"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
 
 // 火焰弹（minecraft:fire_charge）的方块交互：点燃 TNT、未点燃的营火/灵魂营火、
-// 蜡烛与蜡烛蛋糕。原版火焰弹是消耗品；创造模式由 consumeItemAt 处理。
+// 蜡烛与蜡烛蛋糕。原版火焰弹是消耗品；创造模式由 consumeItemMatching 处理。
 // 火焰弹也可作为发射器弹药，发射器路径独立实现。
 func (s *Server) tryUseFireCharge(player *session, w *world.World, dim world.Dimension, use protocol.UseItemOn, current uint16) bool {
+	if s == nil || player == nil || w == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
+		return false
+	}
+	if _, ok := world.SectionIndex(use.Y); !ok {
+		return false
+	}
+	if use.Direction < 0 || int(use.Direction) >= len(blockFaceOffsets) {
+		return false
+	}
+	if !finitePosition(float64(use.X)+0.5, float64(use.Y)+0.5, float64(use.Z)+0.5) {
+		return false
+	}
+	slot := player.selectedHotbarSlot()
+	creative := player.gameModeID() == uint8(config.GameModeCreative)
+	var fireChargeID int32
+	if !creative {
+		id, err := registry.ItemID("minecraft:fire_charge")
+		if err != nil {
+			return false
+		}
+		fireChargeID = id
+		held := player.inventory.Get(slot)
+		if held.IsEmpty() || held.ItemID != fireChargeID || held.Count <= 0 {
+			return false
+		}
+	}
 	name, ok := registry.BlockNameByState(current)
 	if !ok {
 		return false
@@ -58,7 +85,11 @@ func (s *Server) tryUseFireCharge(player *session, w *world.World, dim world.Dim
 	default:
 		return false
 	}
-	s.consumeItemAt(player, player.selectedHotbarSlot())
+	if !creative {
+		if after, ok := player.inventory.ConsumeMatching(slot, fireChargeID, 1); ok {
+			player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), after.AppendSlot(nil)))
+		}
+	}
 	if soundID, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:item.firecharge.use"); ok {
 		s.writeToNearbyPlayers(protocol.EncodeSoundEffect(soundID, protocol.SoundCategoryBlock,
 			float64(use.X)+0.5, float64(use.Y)+0.5, float64(use.Z)+0.5, 1, 1, 0),

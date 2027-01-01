@@ -11,9 +11,22 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
+	"time"
 
 	"gmcs/internal/protocol"
+)
+
+const (
+	maxSessionResponseBytes = 1 << 20
+	maxSessionTimeout       = 10 * time.Second
+	maxSessionProperties    = 16
+	maxSessionPropNameLen   = 64
+	maxSessionPropValueLen  = 16384
+	maxSessionPropSigLen    = 4096
+	maxSessionUsernameLen   = 64
+	maxSessionServerHashLen = 128
 )
 
 // errSessionRejected 表示会话服务器确认该玩家未通过正版认证。
@@ -29,8 +42,21 @@ type playerProfile struct {
 // verifySession 调用会话服务器（hasJoined）验证玩家已通过 Mojang 认证。
 // serverHash 是由 protocol.ServerHash 计算的 serverId。
 func (s *Server) verifySession(username, serverHash string) (*playerProfile, error) {
-	endpoint := strings.TrimSuffix(s.config.SessionServerURL, "/") + "/session/minecraft/hasJoined"
-	request, err := http.NewRequest(http.MethodGet, endpoint, nil)
+	if s == nil {
+		return nil, errors.New("nil server")
+	}
+	if username == "" || len(username) > maxSessionUsernameLen || hasControlChar(username) {
+		return nil, fmt.Errorf("无效的用户名：%q", username)
+	}
+	if serverHash == "" || len(serverHash) > maxSessionServerHashLen || hasControlChar(serverHash) {
+		return nil, errors.New("无效的会话哈希")
+	}
+	endpoint := strings.TrimSuffix(strings.TrimSpace(s.config.SessionServerURL), "/") + "/session/minecraft/hasJoined"
+	parsedURL, err := url.Parse(endpoint)
+	if err != nil || (parsedURL.Scheme != "https" && parsedURL.Scheme != "http") || parsedURL.Host == "" {
+		return nil, fmt.Errorf("无效的会话服务器地址：%q", s.config.SessionServerURL)
+	}
+	request, err := http.NewRequest(http.MethodGet, parsedURL.String(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -39,7 +65,18 @@ func (s *Server) verifySession(username, serverHash string) (*playerProfile, err
 	query.Set("serverId", serverHash)
 	request.URL.RawQuery = query.Encode()
 
-	response, err := s.httpClient.Do(request)
+	client := http.Client{Timeout: maxSessionTimeout}
+	if s.httpClient != nil {
+		client = *s.httpClient
+		if client.Timeout <= 0 || client.Timeout > maxSessionTimeout {
+			client.Timeout = maxSessionTimeout
+		}
+	}
+	client.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+
+	response, err := client.Do(request)
 	if err != nil {
 		return nil, fmt.Errorf("请求会话服务器：%w", err)
 	}
@@ -64,8 +101,14 @@ func (s *Server) verifySession(username, serverHash string) (*playerProfile, err
 			Signature string `json:"signature"`
 		} `json:"properties"`
 	}
-	if err := json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&payload); err != nil {
+	if err := json.NewDecoder(io.LimitReader(response.Body, maxSessionResponseBytes)).Decode(&payload); err != nil {
 		return nil, fmt.Errorf("解析会话服务器响应：%w", err)
+	}
+	if payload.Name == "" || len(payload.Name) > maxSessionUsernameLen || hasControlChar(payload.Name) {
+		return nil, fmt.Errorf("会话服务器返回无效玩家名：%q", payload.Name)
+	}
+	if len(payload.Properties) > maxSessionProperties {
+		return nil, fmt.Errorf("会话服务器返回过多属性：%d", len(payload.Properties))
 	}
 	uuid, err := parseUndashedUUID(payload.ID)
 	if err != nil {
@@ -73,6 +116,9 @@ func (s *Server) verifySession(username, serverHash string) (*playerProfile, err
 	}
 	profile := &playerProfile{UUID: uuid, Name: payload.Name}
 	for _, property := range payload.Properties {
+		if len(property.Name) > maxSessionPropNameLen || len(property.Value) > maxSessionPropValueLen || len(property.Signature) > maxSessionPropSigLen {
+			return nil, fmt.Errorf("会话服务器返回超长属性：%q", property.Name)
+		}
 		profile.Properties = append(profile.Properties, protocol.GameProfileProperty{
 			Name:      property.Name,
 			Value:     property.Value,
@@ -83,11 +129,22 @@ func (s *Server) verifySession(username, serverHash string) (*playerProfile, err
 	return profile, nil
 }
 
-// parseUndashedUUID 解析十六进制 UUID 字符串（可带连字符）。
+// parseUndashedUUID 解析 32 位十六进制 UUID 或标准 36 位带连字符 UUID（8-4-4-4-12）。
 func parseUndashedUUID(value string) ([16]byte, error) {
 	var uuid [16]byte
-	compact := strings.ReplaceAll(value, "-", "")
-	if len(compact) != 32 {
+	var compact string
+	switch len(value) {
+	case 32:
+		if strings.ContainsRune(value, '-') {
+			return uuid, fmt.Errorf("无效的 UUID：%q", value)
+		}
+		compact = value
+	case 36:
+		if value[8] != '-' || value[13] != '-' || value[18] != '-' || value[23] != '-' {
+			return uuid, fmt.Errorf("无效的 UUID：%q", value)
+		}
+		compact = value[:8] + value[9:13] + value[14:18] + value[19:23] + value[24:]
+	default:
 		return uuid, fmt.Errorf("无效的 UUID：%q", value)
 	}
 	if _, err := hex.Decode(uuid[:], []byte(compact)); err != nil {

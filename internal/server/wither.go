@@ -17,7 +17,7 @@ import (
 // tickMobAir 只负责氧气推进与溺水伤害，因此对凋灵直接跳过整个函数；
 // 凋灵的 AirTicks 不再推进，也不会受到周期性溺水伤害。
 func (s *Server) witherImmuneToDrowning(m *mob) bool {
-	if m == nil || m.Kind != mobWither {
+	if s == nil || m == nil || m.Kind != mobWither {
 		return false
 	}
 	if s.drownDamageTypeID == 0 {
@@ -39,7 +39,10 @@ type pendingWitherBreak struct {
 // witherBreakTargets 收集凋灵阶段可破坏的方块位置；实际 SetBlock 与广播在
 // tickMobs 解锁后执行，避免在 entityMu 持锁期间写世界/网络。
 func (s *Server) witherBreakTargets(w *world.World, m *mob) []pendingWitherBreak {
-	if w == nil || m == nil || m.Dead {
+	if s == nil || w == nil || m == nil || m.Dead {
+		return nil
+	}
+	if !isFiniteFloat64(m.X) || !isFiniteFloat64(m.Y) || !isFiniteFloat64(m.Z) {
 		return nil
 	}
 	var breaks []pendingWitherBreak

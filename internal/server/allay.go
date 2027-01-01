@@ -54,6 +54,8 @@ const (
 	// mobDanceMusicRadius 是 Allay 与鹦鹉检测唱片机音乐的水平/垂直半径（原版
 	// JukeboxSongPlayer 通知 3 格内的 Allay/Parrot，两者共用同一距离）。
 	mobDanceMusicRadius = 3
+	// maxJukeboxScanRadius 限制 jukeboxPlayingNear 的扫描半径，避免超大半径导致 DoS。
+	maxJukeboxScanRadius = 16
 	// allayDuplicationCooldownTicks 是复制后的冷却 tick；原版
 	// Allay.DUPLICATION_COOLDOWN_TICKS = 6000（5 分钟）。
 	allayDuplicationCooldownTicks = 6000
@@ -65,6 +67,12 @@ const (
 // jukeboxPlayingNear 报告 (x, y, z) 周围 radius 格（三个轴）内是否有正在
 // 播放的唱片机（has_record=true）。Allay 与鹦鹉的跳舞判定共用该扫描。
 func (s *Server) jukeboxPlayingNear(dim world.Dimension, x, y, z float64, radius int) bool {
+	if s == nil || radius < 0 || !isFiniteFloat64(x) || !isFiniteFloat64(y) || !isFiniteFloat64(z) {
+		return false
+	}
+	if radius > maxJukeboxScanRadius {
+		radius = maxJukeboxScanRadius
+	}
 	w := s.worldFor(dim)
 	if w == nil || radius < 0 {
 		return false
@@ -107,6 +115,9 @@ func (s *Server) jukeboxPlayingNear(dim world.Dimension, x, y, z float64, radius
 // allayDancing 报告 Allay 是否正在跳舞：周围 mobDanceMusicRadius 格内有正在播放
 // 的唱片机（has_record=true）。
 func (s *Server) allayDancing(m *mob) bool {
+	if s == nil || m == nil {
+		return false
+	}
 	return s.jukeboxPlayingNear(m.Dim, m.X, m.Y, m.Z, mobDanceMusicRadius)
 }
 
@@ -123,7 +134,7 @@ func allayCanDuplicateMetadata(id int32, canDuplicate bool) []byte {
 // allayCanDuplicateUpdate 在复制冷却状态变化时返回 DATA_CAN_DUPLICATE 包。
 // 调用方必须持有 entityMu。
 func (s *Server) allayCanDuplicateUpdate(m *mob) []byte {
-	if m == nil || m.Kind != mobAllay {
+	if s == nil || m == nil || m.Kind != mobAllay {
 		return nil
 	}
 	canDuplicate := m.DuplicationCooldown <= 0
@@ -138,7 +149,7 @@ func (s *Server) allayCanDuplicateUpdate(m *mob) []byte {
 // 变化时更新 m.AllayDancing 并返回待广播的元数据包，否则返回 nil。
 // 调用方必须持有 entityMu。
 func (s *Server) allayDancingUpdate(m *mob) []byte {
-	if m == nil || m.Kind != mobAllay {
+	if s == nil || m == nil || m.Kind != mobAllay {
 		return nil
 	}
 	dancing := s.allayDancing(m)
@@ -152,11 +163,12 @@ func (s *Server) allayDancingUpdate(m *mob) []byte {
 // duplicateAllay 在源 Allay 旁生成一只新的 Allay，并给两只都设置复制冷却。
 // 返回新生成的 Allay；生成失败时返回 nil（调用方不应消耗紫水晶碎片）。
 func (s *Server) duplicateAllay(source *mob) *mob {
-	if source == nil {
+	if s == nil || source == nil {
 		return nil
 	}
 	s.entityMu.Lock()
-	if source.Dead || source.DuplicationCooldown != 0 {
+	if source.Kind != mobAllay || source.Dead || source.DuplicationCooldown > 0 ||
+		!isFiniteFloat64(source.X) || !isFiniteFloat64(source.Y) || !isFiniteFloat64(source.Z) {
 		s.entityMu.Unlock()
 		return nil
 	}
@@ -207,6 +219,9 @@ func allayIsLikedPlayer(m *mob, player *session) bool {
 // 放进 EquipmentSlot.MAINHAND，客户端据此渲染手持物品；gmcs 的 AllayHeld 与
 // 通用 Equipment 分离，因此携带变化时单独补发主手槽（空堆栈即清除）。
 func allayHeldEquipmentMetadata(m *mob) []byte {
+	if m == nil {
+		return nil
+	}
 	return protocol.EncodeSetEquipment(m.ID, []protocol.EquipmentSlotEntry{
 		{Slot: protocol.EquipmentMainHand, Data: m.AllayHeld.AppendSlot(nil)},
 	})
@@ -215,7 +230,7 @@ func allayHeldEquipmentMetadata(m *mob) []byte {
 // tickAllayDuplicationCooldown 递减 Allay 的复制冷却（由 tickMobs 每 tick 调用，
 // 调用方必须持有 entityMu）。
 func (m *mob) tickAllayDuplicationCooldown() {
-	if m.Kind == mobAllay && m.DuplicationCooldown > 0 {
+	if m != nil && m.Kind == mobAllay && m.DuplicationCooldown > 0 {
 		m.DuplicationCooldown--
 	}
 }

@@ -95,6 +95,9 @@ func headPlacementState(name string, yaw float32, use protocol.UseItemOn) (uint1
 	if !ok {
 		return 0, "", false
 	}
+	if use.Direction < 0 || int(use.Direction) >= len(faceNames) {
+		return 0, "", false
+	}
 	if use.Direction >= 2 {
 		facing := faceNames[use.Direction]
 		state, ok := headBlockState(standing, 0, facing, false)
@@ -102,6 +105,9 @@ func headPlacementState(name string, yaw float32, use protocol.UseItemOn) (uint1
 			return 0, "", false
 		}
 		return state, standing, true
+	}
+	if !isFiniteFloat32(yaw) {
+		yaw = 0
 	}
 	rotation := int(math.Floor(float64((180.0+yaw)*16.0/360.0+0.5))) & 15
 	state, ok := headBlockState(name, rotation, "north", false)
@@ -200,14 +206,30 @@ func wallHeadFacingOf(state uint16) (string, bool) {
 	return horizontalFacings[index], true
 }
 
+const (
+	maxHeadProfileNameLen          = 16
+	maxHeadProfileProperties       = 16
+	maxHeadProfilePropertyNameLen  = 64
+	maxHeadProfilePropertyValueLen = 4096
+	maxHeadProfilePropertySigLen   = 2048
+)
+
 // worldProfileFromStack 把物品 minecraft:profile 组件转换为方块实体资料。
 func worldProfileFromStack(stack item.Stack) (name string, uuid [16]byte, properties []world.BlockEntityProfileProperty, ok bool) {
 	profile, present, valid := stack.PlayerProfile()
 	if !present || !valid || (profile.Name == "" && profile.UUID == ([16]byte{}) && len(profile.Properties) == 0) {
 		return "", uuid, nil, false
 	}
+	if len(profile.Name) > maxHeadProfileNameLen || len(profile.Properties) > maxHeadProfileProperties {
+		return "", uuid, nil, false
+	}
 	properties = make([]world.BlockEntityProfileProperty, 0, len(profile.Properties))
 	for _, property := range profile.Properties {
+		if len(property.Name) > maxHeadProfilePropertyNameLen ||
+			len(property.Value) > maxHeadProfilePropertyValueLen ||
+			len(property.Signature) > maxHeadProfilePropertySigLen {
+			return "", uuid, nil, false
+		}
 		properties = append(properties, world.BlockEntityProfileProperty{
 			Name: property.Name, Value: property.Value, Signature: property.Signature,
 		})
@@ -220,8 +242,16 @@ func attachBlockEntityPlayerProfile(stack item.Stack, entity world.BlockEntity) 
 	if entity.ProfileName == "" && entity.ProfileUUID == ([16]byte{}) && len(entity.ProfileProperties) == 0 {
 		return stack
 	}
+	if len(entity.ProfileName) > maxHeadProfileNameLen || len(entity.ProfileProperties) > maxHeadProfileProperties {
+		return stack
+	}
 	properties := make([]item.ProfileProperty, 0, len(entity.ProfileProperties))
 	for _, property := range entity.ProfileProperties {
+		if len(property.Name) > maxHeadProfilePropertyNameLen ||
+			len(property.Value) > maxHeadProfilePropertyValueLen ||
+			len(property.Signature) > maxHeadProfilePropertySigLen {
+			return stack
+		}
 		properties = append(properties, item.ProfileProperty{
 			Name: property.Name, Value: property.Value, Signature: property.Signature,
 		})
@@ -233,6 +263,12 @@ func attachBlockEntityPlayerProfile(stack item.Stack, entity world.BlockEntity) 
 
 // placePlayerHeadBlockEntity 在玩家头方块放置后写入 profile 方块实体。
 func (s *Server) placePlayerHeadBlockEntity(w *world.World, x, y, z int, stack item.Stack) {
+	if s == nil || w == nil {
+		return
+	}
+	if _, valid := world.SectionIndex(y); !valid {
+		return
+	}
 	name, uuid, properties, ok := worldProfileFromStack(stack)
 	if !ok {
 		return

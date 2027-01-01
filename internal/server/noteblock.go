@@ -49,17 +49,27 @@ func nonTunableInstrument(instrument string) bool {
 // noteBlockPlacementState 复刻 NoteBlock.getStateForPlacement：优先使用
 // 下方方块乐器；下方为 harp 时使用上方方块乐器，头部/不可调音乐器回退 harp。
 func (s *Server) noteBlockPlacementState(w *world.World, x, y, z int) (uint16, bool) {
-	below := s.noteBlockInstrument(w.BlockAtNoLoad(x, y-1, z))
-	if below != "harp" {
-		return registry.BlockStateWithProps(noteBlockName, map[string]string{
-			"instrument": below, "note": "0", "powered": "false",
-		})
+	if s == nil || w == nil {
+		return 0, false
 	}
-	above := s.noteBlockInstrument(w.BlockAtNoLoad(x, y+1, z))
-	if above != "harp" && !nonTunableInstrument(above) {
-		return registry.BlockStateWithProps(noteBlockName, map[string]string{
-			"instrument": above, "note": "0", "powered": "false",
-		})
+	if _, ok := world.SectionIndex(y); !ok {
+		return 0, false
+	}
+	if _, ok := world.SectionIndex(y - 1); ok {
+		below := s.noteBlockInstrument(w.BlockAtNoLoad(x, y-1, z))
+		if below != "harp" {
+			return registry.BlockStateWithProps(noteBlockName, map[string]string{
+				"instrument": below, "note": "0", "powered": "false",
+			})
+		}
+	}
+	if _, ok := world.SectionIndex(y + 1); ok {
+		above := s.noteBlockInstrument(w.BlockAtNoLoad(x, y+1, z))
+		if above != "harp" && !nonTunableInstrument(above) {
+			return registry.BlockStateWithProps(noteBlockName, map[string]string{
+				"instrument": above, "note": "0", "powered": "false",
+			})
+		}
 	}
 	return registry.BlockStateWithProps(noteBlockName, map[string]string{
 		"instrument": "harp", "note": "0", "powered": "false",
@@ -69,6 +79,12 @@ func (s *Server) noteBlockPlacementState(w *world.World, x, y, z int) (uint16, b
 // tryUseNoteBlock 处理音符盒右键：note 0..24 循环，使用方块当前
 // instrument 播放 block.note_block.<instrument>，音高 2^((note-12)/12)。
 func (s *Server) tryUseNoteBlock(w *world.World, dim world.Dimension, use protocol.UseItemOn, state uint16) bool {
+	if s == nil || w == nil {
+		return false
+	}
+	if _, ok := world.SectionIndex(use.Y); !ok {
+		return false
+	}
 	name, props, ok := registry.StateProps(state)
 	if !ok || name != noteBlockName {
 		return false
@@ -97,8 +113,19 @@ func (s *Server) tryUseNoteBlock(w *world.World, dim world.Dimension, use protoc
 
 // playNoteBlockSound 播放音符盒音色；note 为 0–24。
 func (s *Server) playNoteBlockSound(dim world.Dimension, x, y, z int, props map[string]string, note int) {
+	if s == nil {
+		return
+	}
+	if _, ok := world.SectionIndex(y); !ok {
+		return
+	}
+	if note < 0 {
+		note = 0
+	} else if note > 24 {
+		note = 24
+	}
 	instrument := props["instrument"]
-	if instrument == "" {
+	if instrument == "" || len(instrument) > 32 {
 		instrument = "harp"
 	}
 	sound, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:block.note_block."+instrument)
@@ -120,6 +147,12 @@ func (s *Server) playNoteBlockSound(dim world.Dimension, x, y, z int, props map[
 // 同一位置已有计划刻时 scheduleRedstoneTick 忽略新调度，因此同一 tick 内的
 // 重复邻居更新只会播放一次。
 func (s *Server) refreshNoteBlock(w *world.World, pos [3]int, state uint16) {
+	if s == nil || w == nil {
+		return
+	}
+	if _, ok := world.SectionIndex(pos[1]); !ok {
+		return
+	}
 	name, props, ok := registry.StateProps(state)
 	if !ok || name != noteBlockName {
 		return
@@ -144,6 +177,12 @@ func (s *Server) refreshNoteBlock(w *world.World, pos [3]int, state uint16) {
 // tickNoteBlock 实现 NoteBlock.tick：计划刻到点时若仍通电则按当前 note/
 // instrument 播放一次（断电后到点不播放）。
 func (s *Server) tickNoteBlock(w *world.World, dim world.Dimension, pos [3]int, state uint16) {
+	if s == nil {
+		return
+	}
+	if _, ok := world.SectionIndex(pos[1]); !ok {
+		return
+	}
 	name, props, ok := registry.StateProps(state)
 	if !ok || name != noteBlockName || props["powered"] != "true" {
 		return

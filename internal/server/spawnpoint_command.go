@@ -9,11 +9,15 @@ import (
 	"strings"
 
 	"gmcs/internal/protocol"
+	"gmcs/internal/world"
 )
 
 // executeSpawnpointCommand 处理 /spawnpoint [player] [x y z]：
 // 设置强制重生点（不依赖床/重生锚），坐标缺省使用执行者当前位置。
 func (s *Server) executeSpawnpointCommand(executor, player *session, source commandSource, args []string) {
+	if s == nil || player == nil {
+		return
+	}
 	target := player
 	if len(args) > 0 {
 		first := args[0]
@@ -21,6 +25,10 @@ func (s *Server) executeSpawnpointCommand(executor, player *session, source comm
 			resolved, err := s.findCommandTarget(executor, first)
 			if err != nil {
 				player.tryWrite(protocol.EncodeSystemChat(err.Error()))
+				return
+			}
+			if resolved == nil || (resolved != player && !resolved.isJoined()) {
+				player.tryWrite(protocol.EncodeSystemChat("目标玩家不在线。"))
 				return
 			}
 			target = resolved
@@ -42,10 +50,22 @@ func (s *Server) executeSpawnpointCommand(executor, player *session, source comm
 		}
 		dim = source.dim
 	}
+	if !isFiniteFloat64(x) || !isFiniteFloat64(y) || !isFiniteFloat64(z) {
+		player.tryWrite(protocol.EncodeSystemChat("坐标无效。"))
+		return
+	}
+	if math.Abs(x) > maxCommandCoordAbs || math.Abs(z) > maxCommandCoordAbs {
+		player.tryWrite(protocol.EncodeSystemChat("坐标超出允许范围。"))
+		return
+	}
 	// 原版把命令坐标转换为方块底部中心（Vec3.atBottomCenterOf）。
 	x = math.Floor(x) + 0.5
 	y = math.Floor(y)
 	z = math.Floor(z) + 0.5
+	if _, ok := world.SectionIndex(int(y)); !ok {
+		player.tryWrite(protocol.EncodeSystemChat("Y 坐标超出允许范围。"))
+		return
+	}
 	target.setForcedSpawn(bedSpawnPoint{Dim: dim, X: x, Y: y, Z: z})
 	player.tryWrite(protocol.EncodeSystemChat("已设置 " + target.name + " 的重生点。"))
 }

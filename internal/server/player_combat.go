@@ -7,6 +7,7 @@ package server
 import (
 	"math"
 
+	"gmcs/internal/config"
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
@@ -32,35 +33,46 @@ const (
 	attackChargeMaxTicks = 10000
 	// attackChargeCritThreshold 是暴击/横扫要求的蓄力比例（原版 0.9）。
 	attackChargeCritThreshold = 0.9
+	maxPlayerArrowCount       = 1000
+	maxKnockbackStrength      = 10.0
 )
 
 // attackStrengthDelay 返回持物时的攻击冷却时长（tick，原版
 // getCurrentItemAttackStrengthDelay = 20 / attack_speed）。
 func attackStrengthDelay(held item.Stack) float32 {
 	speed := registry.ItemAttackSpeed(held.ItemID)
-	if speed <= 0 {
-		// 攻速属性被压到 0 时原版也会得到无穷大的冷却；这里退化为 20 tick，
-		// 避免除零产生 NaN 伤害。
+	if !isFiniteFloat32(speed) || speed <= 0 {
+		// 攻速属性被压到 0 或异常非有限值时退化为 20 tick，避免除零产生 NaN 伤害。
 		return 20
 	}
-	return 20 / speed
+	delay := 20 / speed
+	if !isFiniteFloat32(delay) || delay <= 0 {
+		return 20
+	}
+	return delay
 }
 
 // attackStrengthScale 返回持物时的蓄力比例 h ∈ [0,1]（原版
 // getAttackStrengthScale(0.5)，即在当前 tick 的 0.5 tick 处采样）。
 func (s *session) attackStrengthScale(held item.Stack) float32 {
+	if s == nil {
+		return 0
+	}
 	if !s.hasAttacked.Load() {
 		// 尚未进行过任何攻击（刚登录的玩家或测试构造的会话）按满蓄力处理，
 		// 与客户端进入世界时攻击指示条为满一致。
 		return 1
 	}
 	delay := attackStrengthDelay(held)
-	if delay <= 0 {
+	if !isFiniteFloat32(delay) || delay <= 0 {
 		return 1
 	}
 	ticker := float32(s.attackChargeTicks.Load())
+	if ticker < 0 {
+		ticker = 0
+	}
 	scale := (ticker + 0.5) / delay
-	if scale < 0 {
+	if !isFiniteFloat32(scale) || scale < 0 {
 		return 0
 	}
 	if scale > 1 {
@@ -72,12 +84,18 @@ func (s *session) attackStrengthScale(held item.Stack) float32 {
 // resetAttackCharge 在攻击结算后清零蓄力计数（原版
 // Player.resetAttackStrengthTicker）。
 func (s *session) resetAttackCharge() {
+	if s == nil {
+		return
+	}
 	s.hasAttacked.Store(true)
 	s.attackChargeTicks.Store(0)
 }
 
 // tickPlayerAttackCharge 推进全部在线玩家的攻击蓄力计数（每 tick 一次）。
 func (s *Server) tickPlayerAttackCharge(players []*session) {
+	if s == nil {
+		return
+	}
 	for _, player := range players {
 		if player == nil || !player.isJoined() {
 			continue
@@ -96,6 +114,9 @@ const playerCorpseTicks = 20
 // tickPlayerCorpses 推进死亡玩家的尸体倒计时：到点后通知同维度玩家移除
 // 该实体并从跟踪集里清理，避免“死亡玩家模型永久直立”或一直占着跟踪集。
 func (s *Server) tickPlayerCorpses(players []*session) {
+	if s == nil {
+		return
+	}
 	for _, player := range players {
 		if player == nil {
 			continue
@@ -117,7 +138,7 @@ func (s *Server) tickPlayerCorpses(players []*session) {
 // tickPlayerArrowCount 每 20 tick 递减插在玩家身上的箭数量并同步元数据
 // （原版 LivingEntity.tick：arrowCount > 0 && tickCount % 20 == 0）。
 func (s *Server) tickPlayerArrowCount(players []*session) {
-	if s.worldAge.Load()%20 != 0 {
+	if s == nil || s.worldAge.Load()%20 != 0 {
 		return
 	}
 	for _, player := range players {
@@ -140,15 +161,33 @@ func (s *Server) tickPlayerArrowCount(players []*session) {
 // addPlayerArrowCount 递增玩家的插箭数量并广播元数据（原版
 // AbstractArrow.onHitEntity → LivingEntity.setArrowCount）。
 func (s *Server) addPlayerArrowCount(player *session) {
-	if player == nil {
+	if s == nil || player == nil {
 		return
 	}
-	count := player.arrowCount.Add(1)
-	s.broadcastPlayerArrowCount(player, count)
+	for {
+		current := player.arrowCount.Load()
+		if current >= maxPlayerArrowCount {
+			return
+		}
+		next := current + 1
+		if next < 1 {
+			next = 1
+		}
+		if player.arrowCount.CompareAndSwap(current, next) {
+			s.broadcastPlayerArrowCount(player, next)
+			return
+		}
+	}
 }
 
 // broadcastPlayerArrowCount 把插箭数量同步给同维度附近玩家（含自己）。
 func (s *Server) broadcastPlayerArrowCount(player *session, count int32) {
+	if s == nil || player == nil {
+		return
+	}
+	if count < 0 {
+		count = 0
+	}
 	packet := protocol.EncodeEntityMetadataVarInt(player.entityID, protocol.EntityMetadataArrowCountIndex, count)
 	x, _, z, _, _ := player.playerPosition()
 	s.writeToNearbyPlayers(packet, player.dimensionID(), x, z, nil)
@@ -159,11 +198,17 @@ func (s *Server) broadcastPlayerArrowCount(player *session, count int32) {
 // 水平强度 = strength，竖直 0.4 格/tick）。方向向量长度过小时按原版
 // 不施加击退。
 func (s *Server) applyPlayerKnockback(target *session, dx, dz, strength float64) {
-	if target == nil || strength <= 0 {
+	if s == nil || target == nil || target.isDead() || target.gameModeID() == uint8(config.GameModeSpectator) {
 		return
 	}
+	if !isFiniteFloat64(dx) || !isFiniteFloat64(dz) || !isFiniteFloat64(strength) || strength <= 0 {
+		return
+	}
+	if strength > maxKnockbackStrength {
+		strength = maxKnockbackStrength
+	}
 	length := math.Hypot(dx, dz)
-	if length < 1e-3 {
+	if !isFiniteFloat64(length) || length < 1e-3 {
 		return
 	}
 	// 击退抗性属性：玩家默认 0（gmcs 尚未提供 knockback_resistance 属性，

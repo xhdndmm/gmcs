@@ -23,6 +23,13 @@ func gossipTypeByID(id string) (gossipType, bool) {
 	return 0, false
 }
 
+const (
+	maxVillagerGossipTargets  = 256
+	maxVillagerGossipRecords  = maxVillagerGossipTargets * int(gossipTypeCount)
+	maxVillagerGossipScan     = 4096
+	maxVillagerGossipTargetID = 64
+)
+
 // storedVillagerGossips 把容器编码为稳定的有序记录切片，便于 JSON 对比与
 // 跨重启恢复。低于丢弃阈值或目标为空的条目不会写入。
 func storedVillagerGossips(g *gossipContainer) []mobGossipRecord {
@@ -31,16 +38,25 @@ func storedVillagerGossips(g *gossipContainer) []mobGossipRecord {
 	}
 	targets := make([]string, 0, len(g.entries))
 	for target := range g.entries {
+		if target == "" || len(target) > maxVillagerGossipTargetID {
+			continue
+		}
 		targets = append(targets, target)
 	}
 	sort.Strings(targets)
 	records := make([]mobGossipRecord, 0)
 	for _, target := range targets {
+		if len(records) >= maxVillagerGossipRecords {
+			break
+		}
 		entry := g.entries[target]
 		if entry == nil {
 			continue
 		}
 		for typ := gossipType(0); typ < gossipTypeCount; typ++ {
+			if len(records) >= maxVillagerGossipRecords {
+				break
+			}
 			value := entry.values[typ]
 			if value < gossipDiscardThreshold {
 				continue
@@ -59,11 +75,15 @@ func storedVillagerGossips(g *gossipContainer) []mobGossipRecord {
 }
 
 // loadVillagerGossips 从 entities.json 记录恢复 gossip 容器，跳过未知类型、
-// 空目标与无效数值，并把数值钳制到对应类型上限。
+// 空目标与无效数值，限制最大扫描条数与目标数，并把数值钳制到对应类型上限。
 func loadVillagerGossips(records []mobGossipRecord) gossipContainer {
 	var g gossipContainer
-	for _, record := range records {
-		if record.Target == "" || record.Value < gossipDiscardThreshold {
+	limit := len(records)
+	if limit > maxVillagerGossipScan {
+		limit = maxVillagerGossipScan
+	}
+	for _, record := range records[:limit] {
+		if record.Target == "" || len(record.Target) > maxVillagerGossipTargetID || record.Value < gossipDiscardThreshold {
 			continue
 		}
 		typ, ok := gossipTypeByID(record.Type)
@@ -77,7 +97,13 @@ func loadVillagerGossips(records []mobGossipRecord) gossipContainer {
 		if value < gossipDiscardThreshold {
 			continue
 		}
+		if _, exists := g.entries[record.Target]; !exists && len(g.entries) >= maxVillagerGossipTargets {
+			continue
+		}
 		entry := g.getOrCreate(record.Target)
+		if entry == nil {
+			continue
+		}
 		if value > entry.values[typ] {
 			entry.values[typ] = value
 		}

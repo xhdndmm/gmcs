@@ -6,6 +6,7 @@ package server
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -51,7 +52,15 @@ func (s *Server) handleLootCommand(player *session, source commandSource, argume
 			player.tryWrite(protocol.EncodeSystemChat("坐标无效：" + err.Error()))
 			return
 		}
-		if _, ok := world.SectionIndex(int(y)); !ok {
+		if !isFiniteFloat64(x) || !isFiniteFloat64(y) || !isFiniteFloat64(z) {
+			player.tryWrite(protocol.EncodeSystemChat("坐标必须是有限数。"))
+			return
+		}
+		if y < float64(world.WorldMinY) || y >= float64(world.WorldMinY+world.WorldHeight) {
+			player.tryWrite(protocol.EncodeSystemChat("Y 坐标超出世界范围。"))
+			return
+		}
+		if _, ok := world.SectionIndex(int(math.Floor(y))); !ok {
 			player.tryWrite(protocol.EncodeSystemChat("Y 坐标超出世界范围。"))
 			return
 		}
@@ -119,26 +128,44 @@ func (s *Server) executeLootGive(executor *session, source commandSource, target
 		executor.tryWrite(protocol.EncodeSystemChat(err.Error()))
 		return
 	}
+	if len(targets) == 0 {
+		executor.tryWrite(protocol.EncodeSystemChat("没有匹配的玩家。"))
+		return
+	}
 	table, err := s.lootCommandTable(tableID)
 	if err != nil {
 		executor.tryWrite(protocol.EncodeSystemChat(err.Error()))
 		return
 	}
 	total := int64(0)
+	given := 0
+	var lastTarget *session
 	for _, target := range targets {
+		if target == nil {
+			continue
+		}
+		lastTarget = target
+		given++
 		ctx := lootRollContextForCommand(target)
 		for _, stack := range rollLootTable(s, table, ctx) {
+			if stack.IsEmpty() || stack.Count <= 0 {
+				continue
+			}
 			total += int64(stack.Count)
 			s.givePlayerItem(target, stack)
 		}
 	}
-	if len(targets) == 1 {
+	if given == 0 {
+		executor.tryWrite(protocol.EncodeSystemChat("没有匹配的玩家。"))
+		return
+	}
+	if given == 1 {
 		executor.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
-			"已给予 %s %d 个物品", targets[0].name, total)))
+			"已给予 %s %d 个物品", lastTarget.name, total)))
 		return
 	}
 	executor.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
-		"已给予 %d 名玩家共 %d 个物品", len(targets), total)))
+		"已给予 %d 名玩家共 %d 个物品", given, total)))
 }
 
 // executeLootSpawn 在指定位置抽取一次战利品表并生成带拾取延迟的掉落实体。
@@ -151,6 +178,9 @@ func (s *Server) executeLootSpawn(player *session, dim world.Dimension, x, y, z 
 	total := int64(0)
 	ctx := lootRollContextForCommand(player)
 	for _, stack := range rollLootTable(s, table, ctx) {
+		if stack.IsEmpty() || stack.Count <= 0 {
+			continue
+		}
 		total += int64(stack.Count)
 		s.spawnItem(dim, stack, x, y, z, 0, 0.1, 0, itemPickupDelayPlayer)
 	}
@@ -176,6 +206,9 @@ func (s *Server) executeLootInsert(player *session, dim world.Dimension, x, y, z
 	overflow := int64(0)
 	ctx := lootRollContextForCommand(player)
 	for _, stack := range rollLootTable(s, table, ctx) {
+		if stack.IsEmpty() || stack.Count <= 0 {
+			continue
+		}
 		remaining := target.insert(stack, "")
 		inserted += int64(stack.Count - remaining.Count)
 		if !remaining.IsEmpty() {

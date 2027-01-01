@@ -126,6 +126,8 @@ func DecodeCustomClickAction(payload []byte) (CustomClickAction, error) {
 		rest := make([]byte, len(rem))
 		copy(rest, rem)
 		act.PayloadNBT = rest
+	} else if r.Len() != 0 {
+		return CustomClickAction{}, fmt.Errorf("custom_click_action has %d trailing bytes", r.Len())
 	}
 	return act, nil
 }

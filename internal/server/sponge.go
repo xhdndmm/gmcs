@@ -25,7 +25,10 @@ const (
 // absorbSpongeWater 从海绵位置吸收周围的水，返回吸收的方块数。调用方负责
 // 在实际放置海绵后调用，并在返回值 > 0 时把海绵替换为湿海绵。
 func (s *Server) absorbSpongeWater(dim world.Dimension, w *world.World, x, y, z int) int {
-	if w == nil {
+	if s == nil || w == nil {
+		return 0
+	}
+	if _, ok := world.SectionIndex(y); !ok {
 		return 0
 	}
 	absorbed := 0

@@ -195,11 +195,17 @@ func foodChanceApplies(roll, chancePercent int) bool {
 // applyFoodConsumeEffects 结算食物的 on_consume_effects。只由 completeEating
 // 在 eatFood 成功之后调用：饥饿值已满导致的提前返回不应施加效果。
 func (s *session) applyFoodConsumeEffects(stack item.Stack) {
+	if s == nil {
+		return
+	}
 	profile, ok := foodConsumeProfileFor(stack.ItemID)
 	if !ok {
 		return
 	}
 	for _, effect := range profile.Effects {
+		if effect.Duration <= 0 || effect.Amplifier < 0 {
+			continue
+		}
 		if effect.ChancePercent < 100 {
 			// 测试中的裸 session 没有 Server 随机源；概率效果无法判定时
 			// 按原版“未命中”处理，保证确定性与并发安全。

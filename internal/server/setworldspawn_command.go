@@ -14,6 +14,9 @@ import (
 // executeSetWorldSpawnCommand 处理 /setworldspawn [x y z]：设置当前命令
 // 来源维度的出生点（不指定坐标时使用来源位置），并广播 Set Default Spawn。
 func (s *Server) executeSetWorldSpawnCommand(player *session, source commandSource, args []string) {
+	if s == nil || player == nil {
+		return
+	}
 	if len(args) != 0 && len(args) != 3 {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/setworldspawn [x y z]"))
 		return
@@ -27,11 +30,23 @@ func (s *Server) executeSetWorldSpawnCommand(player *session, source commandSour
 			return
 		}
 	}
+	if !isFiniteFloat64(x) || !isFiniteFloat64(y) || !isFiniteFloat64(z) {
+		player.tryWrite(protocol.EncodeSystemChat("坐标无效。"))
+		return
+	}
+	if math.Abs(x) > maxCommandCoordAbs || math.Abs(z) > maxCommandCoordAbs {
+		player.tryWrite(protocol.EncodeSystemChat("坐标超出允许范围。"))
+		return
+	}
 	x = math.Floor(x) + 0.5
 	y = math.Floor(y)
 	z = math.Floor(z) + 0.5
 	if !finitePose(x, y, z, 0, 0) {
 		player.tryWrite(protocol.EncodeSystemChat("坐标无效。"))
+		return
+	}
+	if _, ok := world.SectionIndex(int(y)); !ok {
+		player.tryWrite(protocol.EncodeSystemChat("Y 坐标超出允许范围。"))
 		return
 	}
 	s.spawnMu.Lock()

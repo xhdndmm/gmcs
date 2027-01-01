@@ -6,7 +6,6 @@ package server
 
 import (
 	"fmt"
-	"math"
 	"strconv"
 	"strings"
 
@@ -21,7 +20,12 @@ import (
 // 目标支持玩家名与 @e 选择器；amount 使用 float。默认伤害类型为
 // minecraft:generic。by 实体只负责来源/仇恨/击杀归属；不额外绕过目标的
 // 无敌帧（与原版 hurt 流程保持一致的保守实现）。
+const maxCommandDamage = 1e6
+
 func (s *Server) handleDamageCommand(player *session, source commandSource, argument string) {
+	if s == nil || player == nil {
+		return
+	}
 	fields := strings.Fields(argument)
 	if len(fields) < 2 {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/damage <目标> <伤害> [伤害类型] [at <x y z>|by <实体> [from <原因>]]"))
@@ -29,8 +33,8 @@ func (s *Server) handleDamageCommand(player *session, source commandSource, argu
 	}
 	targetText, amountText := fields[0], fields[1]
 	amount, err := strconv.ParseFloat(amountText, 32)
-	if err != nil || math.IsNaN(amount) || math.IsInf(amount, 0) || amount < 0 {
-		player.tryWrite(protocol.EncodeSystemChat("伤害必须是有限的非负数"))
+	if err != nil || !isFiniteFloat64(amount) || amount < 0 || amount > maxCommandDamage {
+		player.tryWrite(protocol.EncodeSystemChat("伤害必须是有限的非负数（上限 1000000）"))
 		return
 	}
 	damage := float32(amount)
@@ -61,8 +65,8 @@ func (s *Server) handleDamageCommand(player *session, source commandSource, argu
 				return
 			}
 			x, y, z, parseErr := parseCommandPositionFrom(source, fields[index+1], fields[index+2], fields[index+3])
-			if parseErr != nil {
-				player.tryWrite(protocol.EncodeSystemChat("坐标无效：" + parseErr.Error()))
+			if parseErr != nil || !isFiniteFloat64(x) || !isFiniteFloat64(y) || !isFiniteFloat64(z) {
+				player.tryWrite(protocol.EncodeSystemChat("坐标无效"))
 				return
 			}
 			sourcePosition = &[3]float64{x, y, z}
@@ -112,7 +116,7 @@ func (s *Server) handleDamageCommand(player *session, source commandSource, argu
 		sourceMobID := int32(0)
 		if attacker != nil {
 			ax, ay, az, _, _ := attacker.position()
-			if position == nil {
+			if position == nil && isFiniteFloat64(ax) && isFiniteFloat64(ay) && isFiniteFloat64(az) {
 				position = &[3]float64{ax, ay, az}
 			}
 			sourceMobID = attacker.id
@@ -145,7 +149,7 @@ func (s *Server) handleDamageCommand(player *session, source commandSource, argu
 			continue
 		}
 		var attackerMob *mob
-		if attacker != nil && attacker.kind == commandEntityMob {
+		if attacker != nil && attacker.kind == commandEntityMob && attacker.mob != nil {
 			attackerMob = attacker.mob
 		}
 		env := mobEnvironment{dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z}
@@ -173,6 +177,9 @@ func (s *Server) handleDamageCommand(player *session, source commandSource, argu
 // formatDamageAmount 按原版 /damage 反馈的浮点写法格式化伤害值
 // （4 → "4.0"，2.5 → "2.5"）。
 func formatDamageAmount(amount float32) string {
+	if !isFiniteFloat32(amount) {
+		return "0.0"
+	}
 	return strconv.FormatFloat(float64(amount), 'f', 1, 32)
 }
 

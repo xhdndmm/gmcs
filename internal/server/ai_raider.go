@@ -68,7 +68,10 @@ func raiderPreyKind(kind mobKind) bool {
 // nearestRaiderPreyLocked 返回灾厄村民 followRange 内最近的村民/商人/铁傀儡。
 // 调用方必须持有 entityMu。
 func (s *Server) nearestRaiderPreyLocked(source *mob) *mob {
-	if source == nil || source.Dead || !mobRaiderKind(source.Kind) || source.Kind == mobWitch {
+	if s == nil || source == nil || source.Dead || !mobRaiderKind(source.Kind) || source.Kind == mobWitch {
+		return nil
+	}
+	if !isFiniteFloat64(source.X) || !isFiniteFloat64(source.Z) {
 		return nil
 	}
 	idx := s.ensureMobQueryIndexLocked()
@@ -83,16 +86,22 @@ func (s *Server) nearestRaiderPreyLocked(source *mob) *mob {
 		}
 	}
 	follow := sourceFollowRange(source)
+	if !isFiniteFloat64(follow) || follow < 0 {
+		return nil
+	}
 	bestDistanceSq := follow * follow
 	var best *mob
 	for _, candidate := range candidates {
-		if candidate == source || candidate.Dead || candidate.Dim != source.Dim ||
+		if candidate == nil || candidate == source || candidate.Dead || candidate.Dim != source.Dim ||
 			!raiderPreyKind(candidate.Kind) || !s.mobQueryStillPresentLocked(candidate) {
+			continue
+		}
+		if !isFiniteFloat64(candidate.X) || !isFiniteFloat64(candidate.Z) {
 			continue
 		}
 		dx, dz := candidate.X-source.X, candidate.Z-source.Z
 		distanceSq := dx*dx + dz*dz
-		if distanceSq <= bestDistanceSq {
+		if isFiniteFloat64(distanceSq) && distanceSq <= bestDistanceSq {
 			best, bestDistanceSq = candidate, distanceSq
 		}
 	}
@@ -104,26 +113,38 @@ func (s *Server) nearestRaiderPreyLocked(source *mob) *mob {
 // moved 表示产生了位移。调用方必须持有 entityMu。
 func (s *Server) tickRaiderPrey(w *world.World, m *mob, stats mobStats,
 	targets []mobTargetPlayer, envs *[]mobEnvironment) (handled, moved bool) {
-	if w == nil || m == nil || m.Dead || m.Baby || !mobRaiderKind(m.Kind) || m.Kind == mobWitch {
+	if s == nil || w == nil || m == nil || m.Dead || m.Baby || !mobRaiderKind(m.Kind) || m.Kind == mobWitch {
+		return false, false
+	}
+	if !isFiniteFloat64(m.X) || !isFiniteFloat64(m.Y) || !isFiniteFloat64(m.Z) {
 		return false, false
 	}
 	prey := s.nearestRaiderPreyLocked(m)
 	if prey == nil {
 		return false, false
 	}
+	tx, ty, tz := prey.X, prey.Y, prey.Z
+	if !isFiniteFloat64(tx) || !isFiniteFloat64(ty) || !isFiniteFloat64(tz) {
+		return false, false
+	}
 	// 玩家更近时保留原有玩家索敌优先级（与原版多目标 Goal 的优先级近似）；
 	// 猪灵的金装例外不适用于 Raider，这里只需比较可攻击玩家距离。
-	preyDistance := math.Hypot(prey.X-m.X, prey.Z-m.Z)
+	preyDistance := math.Hypot(tx-m.X, tz-m.Z)
+	if !isFiniteFloat64(preyDistance) {
+		return false, false
+	}
 	for i := range targets {
 		target := &targets[i]
 		if !target.attackable || target.dim != m.Dim {
+			continue
+		}
+		if !isFiniteFloat64(target.x) || !isFiniteFloat64(target.z) {
 			continue
 		}
 		if math.Hypot(target.x-m.X, target.z-m.Z) < preyDistance {
 			return false, false
 		}
 	}
-	tx, ty, tz := prey.X, prey.Y, prey.Z
 	if preyDistance <= mobAttackRange && math.Abs(ty-m.Y) < mobAttackVerticalRange &&
 		attackPathClear(w, m.X, m.Y+mobEyeHeight, m.Z, tx, ty+mobEyeHeight, tz) {
 		if m.AttackCooldown > 0 {
@@ -134,7 +155,9 @@ func (s *Server) tickRaiderPrey(w *world.World, m *mob, stats mobStats,
 			m.Yaw = float32(math.Atan2(-(tx-m.X), tz-m.Z) * 180 / math.Pi)
 			var env mobEnvironment
 			s.damageMobFrom(m, prey, stats.damage, s.mobAttackDamageTypeID, &env)
-			*envs = append(*envs, env)
+			if envs != nil {
+				*envs = append(*envs, env)
+			}
 		}
 		return true, false
 	}

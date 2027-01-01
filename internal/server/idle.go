@@ -29,6 +29,9 @@ import (
 
 // resetIdleRelease 在玩家加入时调用，取消当前的空闲释放进度。
 func (s *Server) resetIdleRelease() {
+	if s == nil {
+		return
+	}
 	s.idleMu.Lock()
 	s.idleSince = time.Time{}
 	s.idleStage = 0
@@ -38,6 +41,9 @@ func (s *Server) resetIdleRelease() {
 // advanceIdleRelease 推进空闲释放阶段。调用方应在“当前没有已加入玩家”时
 // 调用；now 可注入测试时间。
 func (s *Server) advanceIdleRelease(now time.Time) {
+	if s == nil {
+		return
+	}
 	s.idleReleaseMu.Lock()
 	s.idleMu.Lock()
 	if s.idleSince.IsZero() {
@@ -104,8 +110,11 @@ func (s *Server) advanceIdleRelease(now time.Time) {
 
 // hasJoinedIdlePlayers 报告当前是否已有完成加入流程的玩家。
 func (s *Server) hasJoinedIdlePlayers() bool {
+	if s == nil {
+		return false
+	}
 	for _, player := range s.playerSnapshot() {
-		if player.isJoined() {
+		if player != nil && player.isJoined() {
 			return true
 		}
 	}
@@ -115,6 +124,9 @@ func (s *Server) hasJoinedIdlePlayers() bool {
 // releaseIdleRuntimeCaches 清除只对在线交互有意义的运行时索引。区块本身已经
 // 在 unloadAllChunks 中释放；这里避免这些索引继续持有已卸载区块的坐标/状态。
 func (s *Server) releaseIdleRuntimeCaches() {
+	if s == nil {
+		return
+	}
 	s.hopperMu.Lock()
 	clear(s.hoppers)
 	s.hopperMu.Unlock()
@@ -176,14 +188,19 @@ func (s *Server) releaseIdleRuntimeCaches() {
 	s.chunkPackets.entries = nil
 	s.chunkPackets.mu.Unlock()
 	for _, elem := range oldEntries {
-		elem.Value.(*chunkPacketEntry).pooled.Release()
+		if elem == nil {
+			continue
+		}
+		if entry, ok := elem.Value.(*chunkPacketEntry); ok && entry != nil && entry.pooled != nil {
+			entry.pooled.Release()
+		}
 	}
 }
 
 // releaseIdleEntities 先保存可持久化实体，再清空内存实体表。保存失败时
 // 保留实体，避免空闲释放造成数据丢失。
 func (s *Server) releaseIdleEntities() error {
-	if s.hasJoinedIdlePlayers() {
+	if s == nil || s.hasJoinedIdlePlayers() {
 		return nil
 	}
 	if s.mobsEnabled || s.itemsEnabled {
@@ -237,7 +254,7 @@ func (s *Server) releaseIdleEntities() error {
 // 时保留主世界；为 true 时连主世界也关闭（阶段 4）。维度会在下次访问时
 // 通过 worldFor 重新创建并加载实体。
 func (s *Server) releaseIdleWorldDimensions(includeOverworld bool) {
-	if s.hasJoinedIdlePlayers() {
+	if s == nil || s.hasJoinedIdlePlayers() {
 		return
 	}
 	type target struct {
@@ -250,11 +267,17 @@ func (s *Server) releaseIdleWorldDimensions(includeOverworld bool) {
 		if dim == world.DimensionOverworld && !includeOverworld {
 			continue
 		}
+		if gameWorld == nil {
+			continue
+		}
 		targets = append(targets, target{dim: dim, world: gameWorld})
 	}
 	s.worldMu.Unlock()
 
 	for _, item := range targets {
+		if item.world == nil {
+			continue
+		}
 		if err := item.world.Close(); err != nil {
 			slog.Error("关闭空闲维度失败", "dimension", item.dim, "error", err)
 			continue

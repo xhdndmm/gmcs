@@ -6,11 +6,28 @@ package server
 
 import (
 	"log/slog"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 )
+
+const maxChatCommandLength = 256
+
+// sanitizeChatCommandText 移除 ASCII 控制字符（0x00–0x1F、0x7F），避免日志注入与客户端异常渲染。
+func sanitizeChatCommandText(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
 
 // resolveChatTypeIDs 查询命令聊天使用的 chat_type 注册表 ID。缺失时回退到
 // 普通 chat 类型，命令仍可发送，但客户端显示样式可能不同。
@@ -31,7 +48,11 @@ func (s *Server) resolveChatTypeIDs() {
 // sendCommandChat 向单个接收者发送一条服务器生成的未签名玩家聊天。
 // chatTypeID 选择 emote/msg 样式，targetName 仅 msg outgoing 使用。
 func (s *Server) sendCommandChat(recipient, sender *session, content string, chatTypeID int32, targetName string) {
-	if recipient == nil || sender == nil || !recipient.isJoined() {
+	if s == nil || recipient == nil || sender == nil || !recipient.isJoined() {
+		return
+	}
+	content = sanitizeChatCommandText(content)
+	if utf8.RuneCountInString(content) > maxChatCommandLength {
 		return
 	}
 	data := protocol.PlayerChatData{
@@ -48,8 +69,16 @@ func (s *Server) sendCommandChat(recipient, sender *session, content string, cha
 
 // executeMeCommand 对应 /me：向所有在线玩家广播 emote 聊天。
 func (s *Server) executeMeCommand(sender *session, action string) {
+	if s == nil || sender == nil || !sender.isJoined() {
+		return
+	}
+	action = strings.TrimSpace(sanitizeChatCommandText(action))
 	if action == "" {
 		sender.tryWrite(protocol.EncodeSystemChat("用法：/me <动作>"))
+		return
+	}
+	if utf8.RuneCountInString(action) > maxChatCommandLength {
+		sender.tryWrite(protocol.EncodeSystemChat("消息过长（最多 256 个字符）"))
 		return
 	}
 	for _, recipient := range s.playerSnapshot() {
@@ -61,8 +90,17 @@ func (s *Server) executeMeCommand(sender *session, action string) {
 // executeMsgCommand 对应 /msg、/tell、/w：向目标发送 incoming，向发送者
 // 发送 outgoing；目标可以大小写不敏感匹配。
 func (s *Server) executeMsgCommand(sender *session, targetName, message string) {
+	if s == nil || sender == nil || !sender.isJoined() {
+		return
+	}
+	targetName = strings.TrimSpace(sanitizeChatCommandText(targetName))
+	message = strings.TrimSpace(sanitizeChatCommandText(message))
 	if targetName == "" || message == "" {
 		sender.tryWrite(protocol.EncodeSystemChat("用法：/msg <玩家> <消息>"))
+		return
+	}
+	if utf8.RuneCountInString(message) > maxChatCommandLength {
+		sender.tryWrite(protocol.EncodeSystemChat("消息过长（最多 256 个字符）"))
 		return
 	}
 	target := s.findJoinedPlayer(targetName)

@@ -18,17 +18,28 @@ import (
 // 待返回的 key 才会被接收，未请求或未知 key 的响应直接丢弃（与原版服务器
 // 对非预期查询响应的防御意图一致，但不主动断线）。
 
+const (
+	maxCookieKeyLength = 256
+	maxPendingCookies  = 64
+	maxStoredCookies   = 64
+)
+
 // RequestCookie 向已进入世界的玩家发送 Cookie Request 并登记待返回 key。
-// 返回错误表示玩家不在线或 key 不是合法 Identifier。
+// 返回错误表示玩家不在线、key 不是合法 Identifier 或待处理 key 已满。
 func (s *Server) RequestCookie(name, key string) error {
-	if !protocol.ValidIdentifier(key) {
+	if s == nil {
+		return fmt.Errorf("server is nil")
+	}
+	if len(key) > maxCookieKeyLength || !protocol.ValidIdentifier(key) {
 		return fmt.Errorf("invalid cookie key %q", key)
 	}
 	player := s.findJoinedPlayer(name)
-	if player == nil {
+	if player == nil || !player.isJoined() {
 		return fmt.Errorf("player %q is not online", name)
 	}
-	player.registerPendingCookie(key)
+	if !player.registerPendingCookie(key) {
+		return fmt.Errorf("too many pending cookies for player %q", name)
+	}
 	player.tryWrite(protocol.EncodeCookieRequest(key))
 	return nil
 }
@@ -36,6 +47,9 @@ func (s *Server) RequestCookie(name, key string) error {
 // Cookie 返回指定玩家已保存的 cookie 负载。ok=false 表示玩家不在线或没有
 // 该 cookie；ok=true 且 len(payload)==0 表示客户端返回了空字节数组。
 func (s *Server) Cookie(name, key string) ([]byte, bool) {
+	if s == nil || len(key) > maxCookieKeyLength {
+		return nil, false
+	}
 	player := s.findJoinedPlayer(name)
 	if player == nil {
 		return nil, false
@@ -44,20 +58,33 @@ func (s *Server) Cookie(name, key string) ([]byte, bool) {
 }
 
 // registerPendingCookie 登记一个已发送、等待客户端返回的 cookie key。
-func (s *session) registerPendingCookie(key string) {
+func (s *session) registerPendingCookie(key string) bool {
+	if s == nil || len(key) > maxCookieKeyLength || !protocol.ValidIdentifier(key) {
+		return false
+	}
 	s.cookieMu.Lock()
+	defer s.cookieMu.Unlock()
 	if s.pendingCookies == nil {
 		s.pendingCookies = make(map[string]struct{})
 	}
+	if _, exists := s.pendingCookies[key]; !exists && len(s.pendingCookies) >= maxPendingCookies {
+		return false
+	}
 	s.pendingCookies[key] = struct{}{}
-	s.cookieMu.Unlock()
+	return true
 }
 
 // handleCookieResponse 解析并保存 Cookie Response。未知/未请求 key、非法
 // 负载与超长 payload 都只丢弃，不断线；只有登记过的 key 会覆盖会话 cookie。
 func (s *session) handleCookieResponse(packet []byte) {
+	if s == nil {
+		return
+	}
 	response, err := protocol.ParseCookieResponse(packet)
 	if err != nil {
+		return
+	}
+	if len(response.Key) > maxCookieKeyLength || len(response.Payload) > protocol.MaxCookiePayloadSize {
 		return
 	}
 	s.cookieMu.Lock()
@@ -77,11 +104,17 @@ func (s *session) handleCookieResponse(packet []byte) {
 	if s.cookies == nil {
 		s.cookies = make(map[string][]byte)
 	}
-	s.cookies[response.Key] = response.Payload
+	if _, exists := s.cookies[response.Key]; !exists && len(s.cookies) >= maxStoredCookies {
+		return
+	}
+	s.cookies[response.Key] = append([]byte(nil), response.Payload...)
 }
 
 // cookie 返回会话保存的 cookie 负载。
 func (s *session) cookie(key string) ([]byte, bool) {
+	if s == nil {
+		return nil, false
+	}
 	s.cookieMu.Lock()
 	defer s.cookieMu.Unlock()
 	payload, ok := s.cookies[key]

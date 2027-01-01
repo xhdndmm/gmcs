@@ -5,15 +5,19 @@
 package server
 
 import (
+	"bytes"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 )
 
-const maxCodeOfConductFileBytes = 256 << 10 // 单语言行为准则上限 256 KiB
+const (
+	maxCodeOfConductFileBytes = 256 << 10 // 单语言行为准则上限 256 KiB
+	maxCodeOfConductFiles     = 128
+	maxCodeOfConductLocaleLen = 64
+)
 
 // codeOfConductStore 保存从 <WorldDir>/codeofconduct/*.txt 加载的多语言行为准则。
 type codeOfConductStore struct {
@@ -34,6 +38,7 @@ func loadCodeOfConductDir(root string) (codeOfConductStore, error) {
 		}
 		return store, fmt.Errorf("读取 codeofconduct 目录失败：%w", err)
 	}
+	loaded := 0
 	for _, entry := range entries {
 		if !entry.Type().IsRegular() {
 			continue
@@ -43,29 +48,21 @@ func loadCodeOfConductDir(root string) (codeOfConductStore, error) {
 			continue
 		}
 		locale := normalizeCodeOfConductLocale(strings.TrimSuffix(name, filepath.Ext(name)))
-		if locale == "" {
+		if locale == "" || len(locale) > maxCodeOfConductLocaleLen || hasControlChar(locale) {
 			continue
 		}
-		info, err := entry.Info()
-		if err != nil {
-			return store, err
+		if loaded >= maxCodeOfConductFiles {
+			return store, fmt.Errorf("行为准则文件数量超过 %d 上限", maxCodeOfConductFiles)
 		}
-		if info.Size() > maxCodeOfConductFileBytes {
-			return store, fmt.Errorf("行为准则文件 %s 超过 %d 字节上限", name, maxCodeOfConductFileBytes)
-		}
-		f, err := os.Open(filepath.Join(dir, name))
+		data, err := readRegularFileLimited(filepath.Join(dir, name), maxCodeOfConductFileBytes)
 		if err != nil {
 			return store, fmt.Errorf("读取行为准则文件 %s 失败：%w", name, err)
 		}
-		data, err := io.ReadAll(io.LimitReader(f, maxCodeOfConductFileBytes+1))
-		_ = f.Close()
-		if err != nil {
-			return store, fmt.Errorf("读取行为准则文件 %s 失败：%w", name, err)
-		}
-		if len(data) > maxCodeOfConductFileBytes {
-			return store, fmt.Errorf("行为准则文件 %s 超过 %d 字节上限", name, maxCodeOfConductFileBytes)
+		if bytes.IndexByte(data, 0) >= 0 {
+			return store, fmt.Errorf("行为准则文件 %s 包含非法 NUL 字节", name)
 		}
 		store.byLocale[locale] = string(data)
+		loaded++
 	}
 	return store, nil
 }
@@ -98,6 +95,9 @@ func (c codeOfConductStore) Select(locale string) (string, bool) {
 
 // codeOfConductForLocale 从世界目录加载并选择对应语言的行为准则文本。
 func (s *Server) codeOfConductForLocale(locale string) (string, bool, error) {
+	if s == nil {
+		return "", false, nil
+	}
 	store, err := loadCodeOfConductDir(s.config.WorldDir)
 	if err != nil {
 		return "", false, err

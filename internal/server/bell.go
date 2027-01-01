@@ -7,6 +7,7 @@ package server
 import (
 	"math"
 
+	"gmcs/internal/config"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
@@ -26,6 +27,7 @@ const (
 	bellGlowingTicks   = 60
 	bellRingEventID    = 1
 	bellRingEventParam = 0
+	maxBellGlowTargets = 64
 )
 
 // bellGlowTarget 是一个待广播发光的袭击者。
@@ -39,6 +41,15 @@ type bellGlowTarget struct {
 // 与原版一致：只有 32 格内存在袭击者时才触发共鸣，随后给 48 格内的全部
 // 袭击者施加 3 秒发光。
 func (s *Server) tryUseBell(player *session, w *world.World, dim world.Dimension, x, y, z int, current uint16) bool {
+	if s == nil {
+		return false
+	}
+	if _, ok := world.SectionIndex(y); !ok {
+		return false
+	}
+	if player != nil && (player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator)) {
+		return false
+	}
 	name, ok := registry.BlockNameByState(current)
 	if !ok || name != "minecraft:bell" {
 		return false
@@ -66,19 +77,24 @@ func (s *Server) tryUseBell(player *session, w *world.World, dim world.Dimension
 		if m == nil || m.Dead || m.Dim != dim {
 			continue
 		}
+		if !isFiniteFloat64(m.X) || !isFiniteFloat64(m.Y) || !isFiniteFloat64(m.Z) {
+			continue
+		}
 		typeID, ok := s.mobTypeIDs[m.Kind]
 		if !ok || !registry.EntityTypeInTag("minecraft:raiders", typeID) {
 			continue
 		}
 		dx, dy, dz := m.X-(float64(x)+0.5), m.Y-(float64(y)+0.5), m.Z-(float64(z)+0.5)
 		distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
-		if distance > bellRingRadius {
+		if !isFiniteFloat64(distance) || distance > bellRingRadius {
 			continue
 		}
 		if distance <= bellResonateRadius {
 			resonated = true
 		}
-		candidates = append(candidates, bellCandidate{mob: m, distance: distance})
+		if len(candidates) < maxBellGlowTargets {
+			candidates = append(candidates, bellCandidate{mob: m, distance: distance})
+		}
 	}
 	var targets []bellGlowTarget
 	if resonated {

@@ -14,7 +14,11 @@ import (
 	"gmcs/internal/protocol"
 )
 
-const stopwatchUsage = "用法：/stopwatch <create|query|restart|remove> <id> [scale]"
+const (
+	stopwatchUsage    = "用法：/stopwatch <create|query|restart|remove> <id> [scale]"
+	maxStopwatches    = 256
+	maxStopwatchIDLen = 128
+)
 
 // stopwatchNowTime 返回当前秒表时钟；测试可通过 s.stopwatchNow 注入确定性时钟。
 func (s *Server) stopwatchNowTime() time.Time {
@@ -27,11 +31,14 @@ func (s *Server) stopwatchNowTime() time.Time {
 // normalizeStopwatchID 规范化秒表资源定位符（缺省命名空间补 minecraft:）。
 func normalizeStopwatchID(raw string) (string, bool) {
 	id := strings.TrimSpace(raw)
-	if id == "" || strings.ContainsAny(id, " \t\r\n") {
+	if id == "" || strings.ContainsAny(id, " \t\r\n\x00") {
 		return "", false
 	}
 	if !strings.Contains(id, ":") {
 		id = "minecraft:" + id
+	}
+	if len(id) > maxStopwatchIDLen {
+		return "", false
 	}
 	parts := strings.SplitN(id, ":", 2)
 	if parts[0] == "" || parts[1] == "" {
@@ -42,6 +49,9 @@ func normalizeStopwatchID(raw string) (string, bool) {
 
 // handleStopwatchCommand 处理 /stopwatch create|query|restart|remove。
 func (s *Server) handleStopwatchCommand(player *session, argument string) commandResult {
+	if s == nil || player == nil {
+		return commandFailure()
+	}
 	fields := strings.Fields(argument)
 	if len(fields) < 2 {
 		player.tryWrite(protocol.EncodeSystemChat(stopwatchUsage))
@@ -61,18 +71,9 @@ func (s *Server) handleStopwatchCommand(player *session, argument string) comman
 	}
 	switch action {
 	case "create":
-		const (
-			maxStopwatches    = 256
-			maxStopwatchIDLen = 128
-		)
 		if len(fields) != 2 {
 			s.stopwatchMu.Unlock()
 			player.tryWrite(protocol.EncodeSystemChat("用法：/stopwatch create <id>"))
-			return commandFailure()
-		}
-		if len(id) > maxStopwatchIDLen {
-			s.stopwatchMu.Unlock()
-			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("秒表 ID 长度不能超过 %d 字节", maxStopwatchIDLen)))
 			return commandFailure()
 		}
 		if _, exists := s.stopwatches[id]; exists {
@@ -113,12 +114,22 @@ func (s *Server) handleStopwatchCommand(player *session, argument string) comman
 			return commandFailure()
 		}
 		elapsed := now.Sub(started).Seconds()
-		if elapsed < 0 {
+		if !isFiniteFloat64(elapsed) || elapsed < 0 {
 			elapsed = 0
 		}
 		scaled := elapsed * scale
+		if !isFiniteFloat64(scaled) {
+			player.tryWrite(protocol.EncodeSystemChat("秒表缩放结果溢出"))
+			return commandFailure()
+		}
+		floored := math.Floor(scaled)
+		if floored > math.MaxInt32 {
+			floored = math.MaxInt32
+		} else if floored < math.MinInt32 {
+			floored = math.MinInt32
+		}
 		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("秒表 %s 已计时 %.3f 秒（缩放后 %.3f）", id, elapsed, scaled)))
-		return commandSuccess(int(math.Floor(scaled)))
+		return commandSuccess(int(floored))
 
 	case "restart":
 		if len(fields) != 2 {
@@ -223,6 +234,9 @@ func (r stopwatchFloatRange) matches(v float64) bool {
 // evaluateExecuteStopwatch 评估 execute if|unless stopwatch <id> <range>。
 // 秒表不存在时视为未命中（if 返回 false，unless 返回 true）。
 func (s *Server) evaluateExecuteStopwatch(rawID, rawRange string) (bool, error) {
+	if s == nil {
+		return false, nil
+	}
 	id, ok := normalizeStopwatchID(rawID)
 	if !ok {
 		return false, fmt.Errorf("无效的秒表 ID：%s", rawID)

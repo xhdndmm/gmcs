@@ -28,7 +28,12 @@ type commandSource struct {
 	executeDepth int
 }
 
+const maxCommandCoordAbs = 30_000_000.0
+
 func commandSourceForSession(player *session) commandSource {
+	if player == nil {
+		return commandSource{}
+	}
 	x, y, z, yaw, pitch := player.playerPosition()
 	return commandSource{x: x, y: y, z: z, yaw: yaw, pitch: pitch, dim: player.dimensionID()}
 }
@@ -43,6 +48,9 @@ func parseCommandPosition(player *session, xText, yText, zText string) (float64,
 func parseCommandPositionFrom(source commandSource, xText, yText, zText string) (float64, float64, float64, error) {
 	px, py, pz := source.x, source.y, source.z
 	yaw, pitch := source.yaw, source.pitch
+	if !isFiniteFloat64(px) || !isFiniteFloat64(py) || !isFiniteFloat64(pz) || !isFiniteFloat32(yaw) || !isFiniteFloat32(pitch) {
+		return 0, 0, 0, fmt.Errorf("命令来源坐标无效")
+	}
 	yawRad := float64(yaw) * math.Pi / 180
 	pitchRad := float64(pitch) * math.Pi / 180
 	forward := [3]float64{
@@ -88,8 +96,11 @@ func parseCommandPositionFrom(source commandSource, xText, yText, zText string) 
 		}
 	}
 	for _, value := range result {
-		if math.IsNaN(value) || math.IsInf(value, 0) {
+		if !isFiniteFloat64(value) {
 			return 0, 0, 0, fmt.Errorf("坐标必须是有限数")
+		}
+		if math.Abs(value) > maxCommandCoordAbs {
+			return 0, 0, 0, fmt.Errorf("坐标超出有效范围（±%.0f）", maxCommandCoordAbs)
 		}
 	}
 	return result[0], result[1], result[2], nil
@@ -102,7 +113,7 @@ func parseCoordinateNumber(text string) (float64, error) {
 		return 0, nil
 	}
 	value, err := strconv.ParseFloat(text, 64)
-	if err != nil || math.IsNaN(value) || math.IsInf(value, 0) {
+	if err != nil || !isFiniteFloat64(value) || math.Abs(value) > maxCommandCoordAbs*2 {
 		return 0, fmt.Errorf("无法解析坐标 %q", text)
 	}
 	return value, nil

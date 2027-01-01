@@ -72,6 +72,9 @@ func ParseLoginPluginResponse(packet []byte) (LoginPluginResponse, error) {
 			return resp, fmt.Errorf("unexpected trailing bytes in unsuccessful login plugin response")
 		}
 	case 0x01:
+		if len(packet)-(offset+1) > 1<<20 {
+			return resp, fmt.Errorf("login plugin response payload too large")
+		}
 		resp.Successful = true
 		resp.Data = append([]byte(nil), packet[offset+1:]...)
 	default:

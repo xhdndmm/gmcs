@@ -158,6 +158,12 @@ func (s *Server) SetResourcePack(pack *ResourcePack) error {
 	if err != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") || parsedURL.Host == "" {
 		return fmt.Errorf("resource pack URL must use http or https with a valid host")
 	}
+	if parsedURL.User != nil {
+		return fmt.Errorf("resource pack URL must not contain credentials")
+	}
+	if hasControlChar(pack.URL) {
+		return fmt.Errorf("resource pack URL must not contain control characters")
+	}
 	if len(pack.Hash) > resourcePackMaxHashLength {
 		return fmt.Errorf("resource pack hash exceeds %d characters", resourcePackMaxHashLength)
 	}
@@ -174,6 +180,9 @@ func (s *Server) SetResourcePack(pack *ResourcePack) error {
 	}
 	if len(pack.Prompt) > resourcePackMaxPromptBytes {
 		return fmt.Errorf("resource pack prompt exceeds %d bytes", resourcePackMaxPromptBytes)
+	}
+	if hasControlChar(pack.Prompt) {
+		return fmt.Errorf("resource pack prompt must not contain control characters")
 	}
 	if len(pack.PackMetaJSON) > 0 {
 		if _, err := ValidateResourcePackMeta(pack.PackMetaJSON); err != nil {
@@ -239,4 +248,13 @@ func parseResourcePackResponse(packet []byte) (resourcePackResponse, error) {
 func encodeConfigurationDisconnectTranslatable(key string) []byte {
 	packet := protocol.AppendVarInt(nil, configPacketIDDisconnect)
 	return protocol.AppendNBTTranslatable(packet, key)
+}
+
+func hasControlChar(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return true
+		}
+	}
+	return false
 }

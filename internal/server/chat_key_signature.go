@@ -17,6 +17,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -69,7 +70,7 @@ func mojangPlayerKeySignatureDigest(profileUUID [16]byte, expireMillis int64, en
 
 // verifyMojangPlayerKeySignature 用单个服务公钥验证会话公钥签名。
 func verifyMojangPlayerKeySignature(serviceKey *rsa.PublicKey, profileUUID [16]byte, expireMillis int64, encodedKey, signature []byte) error {
-	if serviceKey == nil {
+	if serviceKey == nil || serviceKey.N == nil {
 		return fmt.Errorf("Mojang 服务公钥为空")
 	}
 	if len(signature) == 0 {
@@ -108,8 +109,14 @@ func parseMojangPlayerCertificateKeys(body []byte) ([]*rsa.PublicKey, error) {
 			return nil, fmt.Errorf("解析 playerCertificateKey DER：%w", err)
 		}
 		key, ok := parsed.(*rsa.PublicKey)
-		if !ok {
+		if !ok || key.N == nil {
 			return nil, fmt.Errorf("playerCertificateKey 不是 RSA 公钥")
+		}
+		if bits := key.N.BitLen(); bits < 2048 || bits > 4096 {
+			return nil, fmt.Errorf("playerCertificateKey RSA key size %d out of range [2048, 4096]", bits)
+		}
+		if key.E < 3 || key.E > (1<<24) || key.E%2 == 0 {
+			return nil, fmt.Errorf("playerCertificateKey RSA public exponent %d invalid", key.E)
 		}
 		keys = append(keys, key)
 	}
@@ -117,11 +124,19 @@ func parseMojangPlayerCertificateKeys(body []byte) ([]*rsa.PublicKey, error) {
 }
 
 // fetchMojangPlayerCertificateKeys 从指定 URL 拉取 Mojang 玩家证书公钥。
-func fetchMojangPlayerCertificateKeys(client *http.Client, url string) ([]*rsa.PublicKey, error) {
+func fetchMojangPlayerCertificateKeys(client *http.Client, rawURL string) ([]*rsa.PublicKey, error) {
+	parsedURL, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || (parsedURL.Scheme != "https" && parsedURL.Scheme != "http") || parsedURL.Host == "" {
+		return nil, fmt.Errorf("Mojang publickeys URL 无效")
+	}
 	if client == nil {
 		client = &http.Client{Timeout: 10 * time.Second}
+	} else if client.Timeout <= 0 {
+		copied := *client
+		copied.Timeout = 10 * time.Second
+		client = &copied
 	}
-	response, err := client.Get(url)
+	response, err := client.Get(parsedURL.String())
 	if err != nil {
 		return nil, err
 	}

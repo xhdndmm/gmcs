@@ -138,11 +138,13 @@ func (s *Server) giveCommandEntityEffect(requester *session, target commandEntit
 		}
 		switch effectID {
 		case registry.MobEffectInstantHealth:
-			p.healImmediate(float32(int32(4) << uint(max(amplifier, 0))))
+			amp := uint(min(max(amplifier, 0), 28))
+			p.healImmediate(float32(int64(4) << amp))
 		case registry.MobEffectInstantDamage:
-			s.damagePlayer(p, float32(int32(6)<<uint(max(amplifier, 0))), "magic", 0, s.magicDamageTypeID, nil)
+			amp := uint(min(max(amplifier, 0), 28))
+			s.damagePlayer(p, float32(int64(6)<<amp), "magic", 0, s.magicDamageTypeID, nil)
 		case registry.MobEffectSaturation:
-			p.addSaturation(float32(amplifier + 1))
+			p.addSaturation(float32(int64(max(amplifier, 0)) + 1))
 		default:
 			if packet := p.applyEffectWithVisibility(effectID, duration, amplifier, false, !hideParticles); packet != nil {
 				p.tryWrite(packet)
@@ -170,6 +172,11 @@ func (s *Server) giveCommandEntityEffect(requester *session, target commandEntit
 		case registry.MobEffectSaturation:
 			// 生物没有饥饿值。
 		default:
+			if effectID < 0 || effectID >= mobEffectCount {
+				s.entityMu.Unlock()
+				requester.tryWrite(protocol.EncodeSystemChat("未知效果 ID。"))
+				return false
+			}
 			applyMobEffectInstance(&m.Effects, effectID, duration, amplifier)
 			if effectID == registry.MobEffectGlowing {
 				m.Glowing = true

@@ -39,8 +39,10 @@ const (
 	// ominousItemSpawnerDelayMin/Max 是“生成后到掉落物品”的 tick 区间。
 	// 原版 OminousItemSpawner 在 60–120 tick（3–6 秒）之间取随机值，此处沿用
 	// 该区间；区间本身尚未与 jar 常量逐字段核对。
-	ominousItemSpawnerDelayMin = 60
-	ominousItemSpawnerDelayMax = 120
+	ominousItemSpawnerDelayMin   = 60
+	ominousItemSpawnerDelayMax   = 120
+	ominousItemSpawnerMaxDelay   = 600
+	maxActiveOminousItemSpawners = 128
 )
 
 // ominousItemSpawner 是一台不祥物品生成器；字段由 Server.entityMu 保护。
@@ -70,6 +72,9 @@ type ominousItemSpawnerDrop struct {
 // resolveOminousItemSpawnerID 解析生成器需要的实体类型 ID；缺项时保持 0，
 // 生成请求被忽略（与其它可选实体一致：宁可不生成也不发送错误的注册表 ID）。
 func (s *Server) resolveOminousItemSpawnerID() {
+	if s == nil {
+		return
+	}
 	typeID, ok := registry.StaticEntryID("minecraft:entity_type", ominousItemSpawnerTypeName)
 	if !ok {
 		slog.Warn("缺少不祥物品生成器实体类型，不祥物品生成器已禁用")
@@ -82,12 +87,22 @@ func (s *Server) resolveOminousItemSpawnerID() {
 // 广播 Add Entity。delay 是距离掉落物品的 tick 数；<= 0 时按原版区间取随机值。
 // 返回 nil 表示注册表缺少实体类型或坐标无效（调用方无需处理错误）。
 func (s *Server) spawnOminousItemSpawner(dim world.Dimension, stack item.Stack, x, y, z float64, delay int) *ominousItemSpawner {
-	if s.ominousItemSpawnerTypeID == 0 || !finitePosition(x, y, z) {
+	if s == nil || s.ominousItemSpawnerTypeID == 0 || !finitePosition(x, y, z) {
+		return nil
+	}
+	if _, ok := world.SectionIndex(int(math.Floor(y))); !ok {
 		return nil
 	}
 	if delay <= 0 {
 		delay = ominousItemSpawnerDelayMin +
 			s.nextInt(ominousItemSpawnerDelayMax-ominousItemSpawnerDelayMin+1)
+	} else if delay > ominousItemSpawnerMaxDelay {
+		delay = ominousItemSpawnerMaxDelay
+	}
+	if stack.Count <= 0 {
+		stack = item.Empty()
+	} else if stack.Count > 64 {
+		stack.Count = 64
 	}
 	spawner := &ominousItemSpawner{
 		ID:        s.entityIDs.Add(1),
@@ -105,6 +120,10 @@ func (s *Server) spawnOminousItemSpawner(dim world.Dimension, stack item.Stack, 
 	if s.ominousItemSpawners == nil {
 		s.ominousItemSpawners = make(map[int32]*ominousItemSpawner)
 	}
+	if len(s.ominousItemSpawners) >= maxActiveOminousItemSpawners {
+		s.entityMu.Unlock()
+		return nil
+	}
 	s.ominousItemSpawners[spawner.ID] = spawner
 	s.entityMu.Unlock()
 	s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
@@ -115,6 +134,9 @@ func (s *Server) spawnOminousItemSpawner(dim world.Dimension, stack item.Stack, 
 // 已创建世界的映射（不触发维度创建/实体加载）；世界未注册时返回 true
 // （保持旧行为，避免生成器永久悬挂）。
 func (s *Server) ominousItemSpawnerChunkLoaded(spawner *ominousItemSpawner) bool {
+	if s == nil || spawner == nil || !finitePosition(spawner.X, spawner.Y, spawner.Z) {
+		return false
+	}
 	s.worldMu.RLock()
 	defer s.worldMu.RUnlock()
 	w := s.worlds[spawner.Dim]
@@ -131,9 +153,16 @@ func (s *Server) ominousItemSpawnerChunkLoaded(spawner *ominousItemSpawner) bool
 // 原版该实体与其他实体一样只在所在区块加载时 tick；未加载时这里暂停倒计时，
 // 避免玩家离开后奖励在不可见的区块里提前消失。
 func (s *Server) tickOminousItemSpawners(players []*session) {
+	if s == nil {
+		return
+	}
 	var drops []ominousItemSpawnerDrop
 	s.entityMu.Lock()
 	for id, spawner := range s.ominousItemSpawners {
+		if spawner == nil || !finitePosition(spawner.X, spawner.Y, spawner.Z) {
+			delete(s.ominousItemSpawners, id)
+			continue
+		}
 		if !s.ominousItemSpawnerChunkLoaded(spawner) {
 			continue
 		}

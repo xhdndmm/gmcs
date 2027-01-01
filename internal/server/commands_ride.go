@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 
+	"gmcs/internal/config"
 	"gmcs/internal/protocol"
 )
 
@@ -15,6 +16,9 @@ import (
 // 当前目标限定为玩家；mount 不要求鞍/距离，允许直接骑乘可骑乘生物或载具，
 // 但目标或载具已有乘客时拒绝。
 func (s *Server) handleRideCommand(player *session, source commandSource, argument string) {
+	if s == nil || player == nil {
+		return
+	}
 	fields := strings.Fields(argument)
 	if len(fields) < 2 {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/ride <目标> mount <载具> | /ride <目标> dismount"))
@@ -33,7 +37,7 @@ func (s *Server) handleRideCommand(player *session, source commandSource, argume
 		}
 		count := 0
 		for _, target := range targets {
-			if target.mountedVehicle.Load() == 0 {
+			if target == nil || target.mountedVehicle.Load() == 0 {
 				continue
 			}
 			s.dismountVehicle(target)
@@ -54,6 +58,13 @@ func (s *Server) handleRideCommand(player *session, source commandSource, argume
 	vehicle := vehicles[0]
 	count := 0
 	for _, target := range targets {
+		if target == nil || !target.isJoined() || target.isDead() || target.gameModeID() == uint8(config.GameModeSpectator) {
+			continue
+		}
+		if target.entityID == vehicle.id {
+			player.tryWrite(protocol.EncodeSystemChat("实体不能骑乘自身"))
+			continue
+		}
 		if target.mountedVehicle.Load() != 0 {
 			player.tryWrite(protocol.EncodeSystemChat(target.name + " 已经在骑乘"))
 			continue
@@ -66,9 +77,14 @@ func (s *Server) handleRideCommand(player *session, source commandSource, argume
 		case commandEntityMob:
 			s.entityMu.Lock()
 			m := s.mobs[vehicle.id]
-			if m == nil || m != vehicle.mob || m.Dead || m.Passenger != nil || !isRideableMob(m.Kind) {
+			if m == nil || m != vehicle.mob || m.Dead || m.Passenger != nil || !isRideableMob(m.Kind) || m.ID == target.entityID || m.Dim != target.dimensionID() {
 				s.entityMu.Unlock()
 				player.tryWrite(protocol.EncodeSystemChat("载具不可骑乘或已有乘客"))
+				continue
+			}
+			if !isFiniteFloat64(m.X) || !isFiniteFloat64(m.Y) || !isFiniteFloat64(m.Z) || !isFiniteFloat32(m.Yaw) {
+				s.entityMu.Unlock()
+				player.tryWrite(protocol.EncodeSystemChat("载具坐标无效"))
 				continue
 			}
 			m.Passenger = target
@@ -85,9 +101,14 @@ func (s *Server) handleRideCommand(player *session, source commandSource, argume
 		case commandEntityVehicle:
 			s.entityMu.Lock()
 			v := s.vehicles[vehicle.id]
-			if v == nil || v != vehicle.vehicle || v.Passenger != nil {
+			if v == nil || v != vehicle.vehicle || v.Passenger != nil || v.ID == target.entityID || v.Dim != target.dimensionID() {
 				s.entityMu.Unlock()
 				player.tryWrite(protocol.EncodeSystemChat("载具不可骑乘或已有乘客"))
+				continue
+			}
+			if !isFiniteFloat64(v.X) || !isFiniteFloat64(v.Y) || !isFiniteFloat64(v.Z) || !isFiniteFloat32(v.Yaw) {
+				s.entityMu.Unlock()
+				player.tryWrite(protocol.EncodeSystemChat("载具坐标无效"))
 				continue
 			}
 			v.Passenger = target

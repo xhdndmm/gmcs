@@ -13,8 +13,13 @@ import (
 	"gmcs/internal/protocol"
 )
 
+const maxQueuedTickSteps = 1000000
+
 // handleTickCommand 实现 /tick freeze|unfreeze|step|rate|query。
 func (s *Server) handleTickCommand(player *session, argument string) {
+	if s == nil || player == nil {
+		return
+	}
 	fields := strings.Fields(argument)
 	if len(fields) == 0 {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/tick freeze|unfreeze|step [次数]|rate <1-10000>|query"))
@@ -44,11 +49,19 @@ func (s *Server) handleTickCommand(player *session, argument string) {
 		steps := int64(1)
 		if len(fields) == 2 {
 			parsed, err := strconv.ParseInt(fields[1], 10, 32)
-			if err != nil || parsed < 1 || parsed > 1000000 {
+			if err != nil || parsed < 1 || parsed > maxQueuedTickSteps {
 				player.tryWrite(protocol.EncodeSystemChat("步数必须是 1–1000000"))
 				return
 			}
 			steps = parsed
+		}
+		cur := s.tickSteps.Load()
+		if cur < 0 {
+			cur = 0
+		}
+		if cur >= maxQueuedTickSteps || steps > int64(maxQueuedTickSteps-cur) {
+			player.tryWrite(protocol.EncodeSystemChat("待步进帧数超过上限（1000000）"))
+			return
 		}
 		s.tickFrozen.Store(true)
 		s.tickSteps.Add(int32(steps))

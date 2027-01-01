@@ -89,7 +89,7 @@ var simpleParticleNames = map[string]struct{}{
 // 的全部已加入玩家。
 func (s *Server) handleParticleCommand(player *session, source commandSource, argument string) {
 	fields := strings.Fields(argument)
-	if len(fields) < 3 {
+	if len(fields) < 3 || len(fields) > 11 {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/particle <粒子> [x y z [dx dy dz]] <speed> <count> [force|normal] [viewers]"))
 		return
 	}
@@ -134,6 +134,10 @@ func (s *Server) handleParticleCommand(player *session, source commandSource, ar
 			return
 		}
 	}
+	if !isFiniteFloat64(x) || !isFiniteFloat64(y) || !isFiniteFloat64(z) {
+		player.tryWrite(protocol.EncodeSystemChat("坐标必须是有限数"))
+		return
+	}
 	var dx, dy, dz float32
 	if deltaText[0] != "" {
 		if dx, err = parseParticleOffset(deltaText[0]); err != nil {
@@ -150,7 +154,7 @@ func (s *Server) handleParticleCommand(player *session, source commandSource, ar
 		}
 	}
 	speed, err := parseParticleFloat(speedText)
-	if err != nil || math.IsNaN(float64(speed)) || math.IsInf(float64(speed), 0) || speed < 0 {
+	if err != nil || !isFiniteFloat32(speed) || speed < 0 {
 		player.tryWrite(protocol.EncodeSystemChat("speed 必须是有限的非负数"))
 		return
 	}
@@ -201,7 +205,11 @@ func parseParticleFloat(text string) (float32, error) {
 	if err != nil || math.IsNaN(value) || math.IsInf(value, 0) {
 		return 0, fmt.Errorf("无效数值 %q", text)
 	}
-	return float32(value), nil
+	f := float32(value)
+	if !isFiniteFloat32(f) {
+		return 0, fmt.Errorf("数值溢出 float32：%q", text)
+	}
+	return f, nil
 }
 
 func parseParticleOffset(text string) (float32, error) {

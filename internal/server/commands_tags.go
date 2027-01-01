@@ -12,8 +12,23 @@ import (
 	"gmcs/internal/protocol"
 )
 
+const (
+	maxCommandTagLen = 128
+	maxEntityTags    = 128
+)
+
+func isValidCommandTag(tag string) bool {
+	if tag == "" || len(tag) > maxCommandTagLen || strings.HasPrefix(tag, "!") || hasControlChar(tag) {
+		return false
+	}
+	return true
+}
+
 // entityTagsOf 返回实体标签副本；标签随 command_state.json 持久化。
 func (s *Server) entityTagsOf(uuid [16]byte) []string {
+	if s == nil {
+		return nil
+	}
 	s.tagMu.Lock()
 	defer s.tagMu.Unlock()
 	tags := s.entityTags[uuid]
@@ -21,6 +36,9 @@ func (s *Server) entityTagsOf(uuid [16]byte) []string {
 }
 
 func (s *Server) setEntityTags(uuid [16]byte, tags []string) {
+	if s == nil {
+		return
+	}
 	s.tagMu.Lock()
 	defer s.tagMu.Unlock()
 	if s.entityTags == nil {
@@ -29,6 +47,9 @@ func (s *Server) setEntityTags(uuid [16]byte, tags []string) {
 	if len(tags) == 0 {
 		delete(s.entityTags, uuid)
 		return
+	}
+	if len(tags) > maxEntityTags {
+		tags = tags[:maxEntityTags]
 	}
 	s.entityTags[uuid] = append([]string(nil), tags...)
 }
@@ -58,6 +79,9 @@ func commandTagMatches(tags []string, wanted string) bool {
 
 // handleTagCommand 实现 /tag <目标> add|remove|list [标签]。
 func (s *Server) handleTagCommand(player *session, source commandSource, argument string) {
+	if s == nil || player == nil {
+		return
+	}
 	fields := strings.Fields(argument)
 	if len(fields) < 2 || len(fields) > 3 {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/tag <目标> add|remove <标签> | /tag <目标> list"))
@@ -94,11 +118,15 @@ func (s *Server) handleTagCommand(player *session, source commandSource, argumen
 			player.tryWrite(protocol.EncodeSystemChat("标签不能为空。"))
 			return
 		}
+		if action == "add" && !isValidCommandTag(tag) {
+			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("标签无效（最长 %d 字节，且不能包含控制字符或以 ! 开头）。", maxCommandTagLen)))
+			return
+		}
 		changed := 0
 		for _, entity := range entities {
 			tags := append([]string(nil), entity.tags...)
 			if action == "add" {
-				if !containsCommandTag(tags, tag) {
+				if !containsCommandTag(tags, tag) && len(tags) < maxEntityTags {
 					tags = append(tags, tag)
 					s.setEntityTags(entity.uuid, tags)
 					changed++

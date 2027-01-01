@@ -65,6 +65,11 @@ func ParseSignUpdate(packet []byte) (SignUpdate, error) {
 		if signTextLineLength(line) > SignTextLineMaxLength {
 			return update, fmt.Errorf("sign line %d exceeds %d characters", index, SignTextLineMaxLength)
 		}
+		for _, r := range line {
+			if r < 0x20 || r == 0x7f {
+				return update, fmt.Errorf("sign line %d contains control character", index)
+			}
+		}
 		update.Lines[index] = line
 	}
 	if offset != len(packet) {

@@ -8,6 +8,7 @@ import (
 	"math"
 	"sync"
 
+	"gmcs/internal/config"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
@@ -65,7 +66,7 @@ type ironGolemBuildChunk struct {
 // 没有方块变化的区块不会重复遍历 section。生成时机最迟晚 1 tick，属于近似
 // 实现。
 func (s *Server) tickIronGolemBuilds(players []*session) {
-	if !s.mobsEnabled {
+	if s == nil || !s.mobsEnabled {
 		return
 	}
 	// 相邻玩家的扫描范围高度重叠。去重信息保存在 rare_scan 缓存条目的
@@ -76,6 +77,9 @@ func (s *Server) tickIronGolemBuilds(players []*session) {
 			continue
 		}
 		px, _, pz, _, _ := player.playerPosition()
+		if !isFiniteFloat64(px) || !isFiniteFloat64(pz) {
+			continue
+		}
 		dim := player.dimensionID()
 		w := s.worldFor(dim)
 		if w == nil {
@@ -152,7 +156,7 @@ func isIronGolemBuildBodyState(state uint16) bool {
 // 铁傀儡生成在结构最底层铁块的位置（脚底 y-2、中心 x+0.5/z+0.5）：原版在原
 // 结构处生成铁傀儡，gmcs 采用同一位置以便复用玩家可见的空间。
 func (s *Server) tryBuildIronGolem(dim world.Dimension, w *world.World, x, y, z int) bool {
-	if w == nil || !isIronGolemBuildPumpkinState(w.BlockAtNoLoad(x, y, z)) {
+	if s == nil || w == nil || !isIronGolemBuildPumpkinState(w.BlockAtNoLoad(x, y, z)) {
 		return false
 	}
 	// 中央立柱：南瓜下方的手臂行中心与腿。
@@ -191,7 +195,7 @@ const (
 
 // canSpawnerSpawn 检查全局生物上限与刷怪笼附近的同类生物数量上限。
 func (s *Server) canSpawnerSpawn(dim world.Dimension, x, y, z int, kind mobKind) bool {
-	if s.config.MaxMobs <= 0 {
+	if s == nil || s.config.MaxMobs <= 0 {
 		return false
 	}
 	cx, cy, cz := float64(x)+0.5, float64(y)+0.5, float64(z)+0.5
@@ -234,13 +238,15 @@ func currentSpawnerEntity(gameWorld *world.World, entry spawnerEntry) (world.Blo
 // tickSpawners 每 20 tick 推进结构刷怪笼。原版刷怪笼有玩家半径、光照与
 // 生成数量限制；gmcs 实现玩家半径、延迟与局部/全局数量上限。
 func (s *Server) tickSpawners(players []*session) {
-	if !s.mobsEnabled || !s.rules.spawnerBlocksWorkEnabled() {
+	if s == nil || !s.mobsEnabled || !s.rules.spawnerBlocksWorkEnabled() {
 		return
 	}
 	s.worldMu.Lock()
 	worlds := make([]*world.World, 0, len(s.worlds))
 	for _, gameWorld := range s.worlds {
-		worlds = append(worlds, gameWorld)
+		if gameWorld != nil {
+			worlds = append(worlds, gameWorld)
+		}
 	}
 	s.worldMu.Unlock()
 	var entries []spawnerEntry
@@ -273,16 +279,21 @@ func (s *Server) tickSpawners(players []*session) {
 		}
 		near := false
 		for _, player := range players {
-			if !player.isJoined() || player.dimensionID() != entry.dim {
+			if player == nil || !player.isJoined() || player.dimensionID() != entry.dim ||
+				player.gameModeID() == uint8(config.GameModeSpectator) {
 				continue
 			}
 			px, _, pz, _, _ := player.playerPosition()
+			if !isFiniteFloat64(px) || !isFiniteFloat64(pz) {
+				continue
+			}
 			if math.Hypot(px-(float64(entry.x)+0.5), pz-(float64(entry.z)+0.5)) <= 16 {
 				near = true
 				break
 			}
 		}
-		if near && s.spawnLightAllowed(gameWorld, entry.dim, entry.x, entry.y+1, entry.z, false) &&
+		if near && entry.y >= world.WorldMinY && entry.y+1 < world.WorldMinY+world.WorldHeight &&
+			s.spawnLightAllowed(gameWorld, entry.dim, entry.x, entry.y+1, entry.z, false) &&
 			s.canSpawnerSpawn(entry.dim, entry.x, entry.y, entry.z, kind) {
 			s.addMob(entry.dim, kind, float64(entry.x)+0.5, float64(entry.y), float64(entry.z)+0.5)
 		}

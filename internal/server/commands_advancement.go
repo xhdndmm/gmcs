@@ -24,6 +24,9 @@ import (
 // 本阶段只修改服务端会话进度与奖励：不下发进度数据包、不触发事件，也不
 // 持久化玩家进度。
 func (s *Server) handleAdvancementCommand(player *session, source commandSource, argument string) {
+	if s == nil || player == nil {
+		return
+	}
 	fields := strings.Fields(argument)
 	if len(fields) != 3 && len(fields) != 5 {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/advancement grant|revoke <目标> <进度> [only <条件>]"))
@@ -34,10 +37,18 @@ func (s *Server) handleAdvancementCommand(player *session, source commandSource,
 		player.tryWrite(protocol.EncodeSystemChat("未知操作：" + fields[0] + "（可用：grant、revoke）"))
 		return
 	}
+	if len(fields[2]) > protocol.MaxIdentifierLength || hasControlChar(fields[2]) {
+		player.tryWrite(protocol.EncodeSystemChat("进度名无效"))
+		return
+	}
 	only := ""
 	if len(fields) == 5 {
 		if strings.ToLower(fields[3]) != "only" {
 			player.tryWrite(protocol.EncodeSystemChat("用法：/advancement grant|revoke <目标> <进度> [only <条件>]"))
+			return
+		}
+		if len(fields[4]) > protocol.MaxIdentifierLength || hasControlChar(fields[4]) {
+			player.tryWrite(protocol.EncodeSystemChat("进度条件无效"))
 			return
 		}
 		only = fields[4]
@@ -59,6 +70,9 @@ func (s *Server) handleAdvancementCommand(player *session, source commandSource,
 		return
 	}
 	for _, target := range targets {
+		if target == nil || (target != player && !target.isJoined()) {
+			continue
+		}
 		switch {
 		case action == "grant" && only != "":
 			if s.grantAdvancementCriterion(target, adv.ID, only) {

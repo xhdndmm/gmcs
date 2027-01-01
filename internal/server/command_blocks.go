@@ -37,10 +37,19 @@ func isCommandBlockState(state uint16) bool {
 	return commandBlockKind(state) != ""
 }
 
+const (
+	maxCommandBlockCommandLen     = 32500
+	maxCommandBlockChainCap       = 65536
+	maxCommandBlockRecursionDepth = 512
+)
+
 // refreshCommandBlock 在红石邻居变化时更新 powered 标志；脉冲型在上升沿
 // 立即执行，重复型由 tickCommandBlocks 在通电/自动状态持续执行。
 func (s *Server) refreshCommandBlock(w *world.World, dim world.Dimension, pos [3]int, state uint16) {
-	if w == nil || !isCommandBlockState(state) {
+	if s == nil || w == nil || !isCommandBlockState(state) {
+		return
+	}
+	if _, ok := world.SectionIndex(pos[1]); !ok {
 		return
 	}
 	entity, err := w.BlockEntityAt(pos[0], pos[1], pos[2])
@@ -60,17 +69,25 @@ func (s *Server) refreshCommandBlock(w *world.World, dim world.Dimension, pos [3
 	}
 	if powered && changed && commandBlockKind(state) == "impulse" {
 		budget := s.rules.maxCommandChainLengthLimit()
+		if budget > maxCommandBlockChainCap {
+			budget = maxCommandBlockChainCap
+		}
 		s.executeCommandBlockChain(dim, pos, state, entity, map[[3]int]struct{}{}, &budget)
 	}
 }
 
 // tickCommandBlocks 每 tick 推进重复型命令方块并保持传送门/红石兼容。
 func (s *Server) tickCommandBlocks() {
+	if s == nil {
+		return
+	}
 	var worldBuf [4]*world.World
 	s.worldMu.RLock()
 	worlds := worldBuf[:0]
 	for _, gameWorld := range s.worlds {
-		worlds = append(worlds, gameWorld)
+		if gameWorld != nil {
+			worlds = append(worlds, gameWorld)
+		}
 	}
 	s.worldMu.RUnlock()
 	type entry struct {
@@ -82,6 +99,9 @@ func (s *Server) tickCommandBlocks() {
 	var entries []entry
 	for _, gameWorld := range worlds {
 		gameWorld.ForEachBlockEntity(func(dim world.Dimension, x, y, z int, entity world.BlockEntity) {
+			if _, ok := world.SectionIndex(y); !ok {
+				return
+			}
 			state := gameWorld.BlockAtNoLoad(x, y, z)
 			if !isCommandBlockState(state) {
 				return
@@ -103,6 +123,9 @@ func (s *Server) tickCommandBlocks() {
 			}
 			if e.entity.CommandBlockAuto || powered {
 				budget := s.rules.maxCommandChainLengthLimit()
+				if budget > maxCommandBlockChainCap {
+					budget = maxCommandBlockChainCap
+				}
 				s.executeCommandBlockChain(e.dim, e.pos, e.state, e.entity, map[[3]int]struct{}{}, &budget)
 			}
 		}
@@ -110,7 +133,16 @@ func (s *Server) tickCommandBlocks() {
 }
 
 func (s *Server) executeCommandBlockChain(dim world.Dimension, pos [3]int, state uint16, entity world.BlockEntity, visited map[[3]int]struct{}, budget *int) {
-	if budget == nil || *budget <= 0 || !s.rules.commandBlocksWorkEnabled() {
+	if s == nil || budget == nil || *budget <= 0 || !s.rules.commandBlocksWorkEnabled() {
+		return
+	}
+	if _, ok := world.SectionIndex(pos[1]); !ok {
+		return
+	}
+	if visited == nil {
+		visited = make(map[[3]int]struct{})
+	}
+	if len(visited) >= maxCommandBlockRecursionDepth {
 		return
 	}
 	if _, seen := visited[pos]; seen {
@@ -123,7 +155,7 @@ func (s *Server) executeCommandBlockChain(dim world.Dimension, pos [3]int, state
 	}
 	commandText := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(entity.Command), "/"))
 	success := int32(0)
-	if commandText != "" {
+	if commandText != "" && len(commandText) <= maxCommandBlockCommandLen {
 		executor := &session{server: s, name: "CommandBlock", writer: io.Discard, system: true, systemLevel: 2}
 		source := commandSource{
 			x: float64(pos[0]) + 0.5, y: float64(pos[1]), z: float64(pos[2]) + 0.5, dim: dim,
@@ -142,6 +174,9 @@ func (s *Server) executeCommandBlockChain(dim world.Dimension, pos [3]int, state
 	// 沿当前命令方块朝向触发相邻的连锁命令方块。
 	for _, offset := range neighborOffsets6 {
 		nextPos := [3]int{pos[0] + offset[0], pos[1] + offset[1], pos[2] + offset[2]}
+		if _, ok := world.SectionIndex(nextPos[1]); !ok {
+			continue
+		}
 		nextState := w.BlockAtNoLoad(nextPos[0], nextPos[1], nextPos[2])
 		if commandBlockKind(nextState) != "chain" {
 			continue
@@ -156,7 +191,7 @@ func (s *Server) executeCommandBlockChain(dim world.Dimension, pos [3]int, state
 			}
 		}
 		s.executeCommandBlockChain(dim, nextPos, nextState, nextEntity, visited, budget)
-		if *budget <= 0 {
+		if *budget <= 0 || len(visited) >= maxCommandBlockRecursionDepth {
 			return
 		}
 	}

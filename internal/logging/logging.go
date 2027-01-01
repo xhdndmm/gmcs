@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 )
 
@@ -39,9 +40,14 @@ const DefaultMaxBytes int64 = 16 << 20
 
 // NewRotatingWriter 打开（或创建）日志文件；maxBytes <= 0 时使用默认值。
 func NewRotatingWriter(path string, maxBytes int64) (*RotatingWriter, error) {
-	if path == "" {
-		return nil, fmt.Errorf("日志文件路径不能为空")
+	if path == "" || strings.ContainsRune(path, 0) || strings.HasSuffix(path, string(os.PathSeparator)) {
+		return nil, fmt.Errorf("日志文件路径无效：%q", path)
 	}
+	clean := filepath.Clean(path)
+	if clean == "." || clean == ".." {
+		return nil, fmt.Errorf("日志文件路径无效：%q", path)
+	}
+	path = clean
 	if maxBytes <= 0 {
 		maxBytes = DefaultMaxBytes
 	}
@@ -161,16 +167,22 @@ func NewTeeHandler(console, file slog.Handler) *TeeHandler {
 
 // Enabled 报告任一处理器是否启用该级别。
 func (h *TeeHandler) Enabled(ctx context.Context, level slog.Level) bool {
-	return h.console.Enabled(ctx, level) || h.file.Enabled(ctx, level)
+	if h == nil {
+		return false
+	}
+	return (h.console != nil && h.console.Enabled(ctx, level)) || (h.file != nil && h.file.Enabled(ctx, level))
 }
 
 // Handle 依次写入两个处理器；返回合并的错误。
 func (h *TeeHandler) Handle(ctx context.Context, record slog.Record) error {
+	if h == nil {
+		return nil
+	}
 	var errs []error
-	if h.console.Enabled(ctx, record.Level) {
+	if h.console != nil && h.console.Enabled(ctx, record.Level) {
 		errs = append(errs, h.console.Handle(ctx, record.Clone()))
 	}
-	if h.file.Enabled(ctx, record.Level) {
+	if h.file != nil && h.file.Enabled(ctx, record.Level) {
 		errs = append(errs, h.file.Handle(ctx, record.Clone()))
 	}
 	return errors.Join(errs...)
@@ -178,12 +190,135 @@ func (h *TeeHandler) Handle(ctx context.Context, record slog.Record) error {
 
 // WithAttrs 返回携带附加属性的 TeeHandler。
 func (h *TeeHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
-	return &TeeHandler{console: h.console.WithAttrs(attrs), file: h.file.WithAttrs(attrs)}
+	if h == nil {
+		return nil
+	}
+	var c, f slog.Handler
+	if h.console != nil {
+		c = h.console.WithAttrs(attrs)
+	}
+	if h.file != nil {
+		f = h.file.WithAttrs(attrs)
+	}
+	return &TeeHandler{console: c, file: f}
 }
 
 // WithGroup 返回携带分组名的 TeeHandler。
 func (h *TeeHandler) WithGroup(name string) slog.Handler {
-	return &TeeHandler{console: h.console.WithGroup(name), file: h.file.WithGroup(name)}
+	if h == nil {
+		return nil
+	}
+	var c, f slog.Handler
+	if h.console != nil {
+		c = h.console.WithGroup(name)
+	}
+	if h.file != nil {
+		f = h.file.WithGroup(name)
+	}
+	return &TeeHandler{console: c, file: f}
+}
+
+// sanitizeLogString strips ASCII control characters (0x00–0x1F, 0x7F) and ANSI CSI/OSC escape sequences
+// to prevent CRLF log injection and terminal escape injection.
+func sanitizeLogString(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		c := s[i]
+		if c == 0x1b {
+			if i+1 < len(s) && s[i+1] == '[' {
+				i += 2
+				for i < len(s) && (s[i] < 0x40 || s[i] > 0x7e) {
+					i++
+				}
+				if i < len(s) {
+					i++
+				}
+				continue
+			}
+			if i+1 < len(s) && s[i+1] == ']' {
+				i += 2
+				for i < len(s) {
+					if s[i] == 0x07 {
+						i++
+						break
+					}
+					if s[i] == 0x1b && i+1 < len(s) && s[i+1] == '\\' {
+						i += 2
+						break
+					}
+					i++
+				}
+				continue
+			}
+			i++
+			continue
+		}
+		if c < 0x20 || c == 0x7f {
+			if c == '\r' || c == '\n' || c == '\t' {
+				b.WriteByte(' ')
+			}
+			i++
+			continue
+		}
+		b.WriteByte(c)
+		i++
+	}
+	return b.String()
+}
+
+func sanitizeLogAttr(a slog.Attr) slog.Attr {
+	a.Key = sanitizeLogString(a.Key)
+	switch a.Value.Kind() {
+	case slog.KindString:
+		a.Value = slog.StringValue(sanitizeLogString(a.Value.String()))
+	case slog.KindGroup:
+		attrs := a.Value.Group()
+		cleaned := make([]slog.Attr, len(attrs))
+		for i, sub := range attrs {
+			cleaned[i] = sanitizeLogAttr(sub)
+		}
+		a.Value = slog.GroupValue(cleaned...)
+	}
+	return a
+}
+
+type sanitizingHandler struct {
+	next slog.Handler
+}
+
+func (h sanitizingHandler) Enabled(ctx context.Context, level slog.Level) bool {
+	return h.next != nil && h.next.Enabled(ctx, level)
+}
+
+func (h sanitizingHandler) Handle(ctx context.Context, record slog.Record) error {
+	if h.next == nil {
+		return nil
+	}
+	clean := slog.NewRecord(record.Time, record.Level, sanitizeLogString(record.Message), record.PC)
+	record.Attrs(func(a slog.Attr) bool {
+		clean.AddAttrs(sanitizeLogAttr(a))
+		return true
+	})
+	return h.next.Handle(ctx, clean)
+}
+
+func (h sanitizingHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	if h.next == nil {
+		return h
+	}
+	cleaned := make([]slog.Attr, len(attrs))
+	for i, a := range attrs {
+		cleaned[i] = sanitizeLogAttr(a)
+	}
+	return sanitizingHandler{next: h.next.WithAttrs(cleaned)}
+}
+
+func (h sanitizingHandler) WithGroup(name string) slog.Handler {
+	if h.next == nil {
+		return h
+	}
+	return sanitizingHandler{next: h.next.WithGroup(sanitizeLogString(name))}
 }
 
 // Setup 按参数构建全局日志处理器：
@@ -199,7 +334,7 @@ func Setup(level string, filePath string, maxBytes int64) (*slog.Logger, io.Clos
 		}
 	}
 	options := &slog.HandlerOptions{Level: slogLevel}
-	console := slog.NewTextHandler(os.Stderr, options)
+	console := sanitizingHandler{next: slog.NewTextHandler(os.Stderr, options)}
 	if filePath == "" {
 		return slog.New(console), io.NopCloser(nil), nil
 	}
@@ -207,7 +342,7 @@ func Setup(level string, filePath string, maxBytes int64) (*slog.Logger, io.Clos
 	if err != nil {
 		return nil, nil, err
 	}
-	file := slog.NewTextHandler(writer, options)
+	file := sanitizingHandler{next: slog.NewTextHandler(writer, options)}
 	return slog.New(NewTeeHandler(console, file)), writer, nil
 }
 
@@ -221,6 +356,6 @@ func NewAuditLogger(filePath string, maxBytes int64) (*slog.Logger, io.Closer, e
 	if err != nil {
 		return nil, nil, err
 	}
-	handler := slog.NewJSONHandler(writer, &slog.HandlerOptions{Level: slog.LevelInfo})
+	handler := sanitizingHandler{next: slog.NewJSONHandler(writer, &slog.HandlerOptions{Level: slog.LevelInfo})}
 	return slog.New(handler), writer, nil
 }

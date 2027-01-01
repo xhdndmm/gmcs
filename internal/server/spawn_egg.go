@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"gmcs/internal/config"
-	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
@@ -20,7 +19,10 @@ import (
 // trader_llama、tropical_fish 等特殊名也自动包含），不再维护硬编码清单。
 
 // spawnEggItemSuffix 是生成蛋物品名的后缀。
-const spawnEggItemSuffix = "_spawn_egg"
+const (
+	spawnEggItemSuffix = "_spawn_egg"
+	spawnEggMaxMobs    = 512
+)
 
 // spawnEggMobKinds 是生成蛋物品名 → 生物种类的反查表。
 var spawnEggMobKinds = buildSpawnEggMobKinds()
@@ -62,6 +64,9 @@ func spawnEggMobKind(itemName string) (mobKind, bool) {
 // 生成成功后消耗 1 个刷怪蛋并同步槽位；创造模式不消耗（与其它放置路径一致）。
 // 成功返回 true，调用方不再继续方块放置流程。
 func (s *Server) tryUseSpawnEgg(player *session, w *world.World, dim world.Dimension, use protocol.UseItemOn, current uint16, name string) bool {
+	if s == nil || player == nil || w == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
+		return false
+	}
 	kind, ok := spawnEggMobKind(name)
 	if !ok {
 		return false
@@ -71,28 +76,48 @@ func (s *Server) tryUseSpawnEgg(player *session, w *world.World, dim world.Dimen
 	}
 	x, y, z := use.X, use.Y, use.Z
 	if registry.BlockStateCollides(current) {
+		if use.Direction < 0 || int(use.Direction) >= len(blockFaceOffsets) {
+			return false
+		}
 		offset := blockFaceOffsets[use.Direction]
 		x, y, z = use.X+offset[0], use.Y+offset[1], use.Z+offset[2]
 	}
 	if _, ok := world.SectionIndex(y); !ok {
 		return false
 	}
+	sx, sy, sz := float64(x)+0.5, float64(y), float64(z)+0.5
+	if !finitePosition(sx, sy, sz) || !s.insideBorder(sx, sz) {
+		return false
+	}
 	if registry.BlockStateCollides(w.BlockAtNoLoad(x, y, z)) {
 		return false
 	}
-	if s.addMob(dim, kind, float64(x)+0.5, float64(y), float64(z)+0.5) == nil {
+	s.entityMu.Lock()
+	atCap := len(s.mobs) >= spawnEggMaxMobs
+	s.entityMu.Unlock()
+	if atCap {
 		return false
 	}
-	if player.gameModeID() != uint8(config.GameModeCreative) {
-		slot := player.selectedHotbarSlot()
-		stack := player.inventory.Get(slot)
-		if !stack.IsEmpty() {
-			stack.Count--
-			if stack.Count <= 0 {
-				stack = item.Empty()
-			}
-			player.inventory.Set(slot, stack)
-			player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), stack.AppendSlot(nil)))
+	creative := player.gameModeID() == uint8(config.GameModeCreative)
+	slot := player.selectedHotbarSlot()
+	var eggItemID int32
+	if !creative {
+		id, err := registry.ItemID(name)
+		if err != nil {
+			return false
+		}
+		eggItemID = id
+		held := player.inventory.Get(slot)
+		if held.IsEmpty() || held.ItemID != eggItemID || held.Count <= 0 {
+			return false
+		}
+	}
+	if s.addMob(dim, kind, sx, sy, sz) == nil {
+		return false
+	}
+	if !creative {
+		if after, ok := player.inventory.ConsumeMatching(slot, eggItemID, 1); ok {
+			player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), after.AppendSlot(nil)))
 		}
 	}
 	return true

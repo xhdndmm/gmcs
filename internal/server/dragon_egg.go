@@ -17,6 +17,12 @@ var dragonEggMu sync.Mutex
 // 在 15×7×15 范围内寻找空气方块，把龙蛋移动过去并广播两端方块更新。
 // 找不到合法位置时保持原方块不变。
 func (s *Server) teleportDragonEgg(w *world.World, dim world.Dimension, x, y, z int) bool {
+	if s == nil || w == nil {
+		return false
+	}
+	if _, valid := world.SectionIndex(y); !valid {
+		return false
+	}
 	egg, ok := registry.BlockStateIDs["minecraft:dragon_egg"]
 	if !ok {
 		return false
