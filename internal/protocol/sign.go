@@ -77,21 +77,27 @@ func ParseSignUpdate(packet []byte) (SignUpdate, error) {
 // FriendlyByteBuf.readUtf(maxLength) 的 Java String.length() 上限。
 // 补充平面字符（如 emoji）在 Java 中占 2 个 code unit。
 func signTextLineLength(value string) int {
-	length := 0
-	for _, r := range value {
-		if r > 0xFFFF {
-			length += 2
-		} else {
-			length++
+	for i := 0; i < len(value); i++ {
+		if value[i] >= 0x80 {
+			length := i
+			for _, r := range value[i:] {
+				if r > 0xFFFF {
+					length += 2
+				} else {
+					length++
+				}
+			}
+			return length
 		}
 	}
-	return length
+	return len(value)
 }
 
 // EncodeOpenSignEditor 编码 Open Sign Editor（clientbound 0x3A）：
 // 打包 BlockPos + isFrontText（boolean）。
 func EncodeOpenSignEditor(x, y, z int, front bool) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDOpenSignEditor))
+	packet := make([]byte, 0, 10)
+	packet = append(packet, PlayPacketIDOpenSignEditor)
 	packet = AppendInt64(packet, PackPosition(x, y, z))
 	return AppendBool(packet, front)
 }

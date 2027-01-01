@@ -7,6 +7,7 @@ package server
 import (
 	"log/slog"
 	"math"
+	"sync"
 
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
@@ -148,12 +149,21 @@ func (s *Server) spawnPrimedTntWithFuse(dim world.Dimension, x, y, z float64, ra
 	return t
 }
 
+var cachedTntState = sync.OnceValue(func() uint16 {
+	state, _ := registry.BlockStateIDs["minecraft:tnt"]
+	return state
+})
+
+var cachedTntStateRange = sync.OnceValue(func() (r registry.BlockStateRange) {
+	if base, ok := registry.BlockStateIDs["minecraft:tnt"]; ok {
+		r, _ = registry.BlockStateRangeOf(base)
+	}
+	return r
+})
+
 // tntBlockState 返回 TNT 方块的默认状态 ID（客户端渲染用；缺失时返回 0）。
 func tntBlockState() uint16 {
-	if state, ok := registry.BlockStateIDs["minecraft:tnt"]; ok {
-		return state
-	}
-	return 0
+	return cachedTntState()
 }
 
 // tickTnts 推进全部点燃的 TNT：物理与引信，引信耗尽时爆炸。
@@ -171,11 +181,19 @@ func (s *Server) tickTnts(players []*session) {
 		x, y, z float64
 		id      int32
 	}
-	var (
-		moves  []tntMove
-		blasts []tntBlast
-	)
 	s.entityMu.Lock()
+	if len(s.tnts) == 0 {
+		s.entityMu.Unlock()
+		return
+	}
+	var (
+		moves     []tntMove
+		blasts    []tntBlast
+		lastDim   world.Dimension
+		lastWorld *world.World
+		haveWorld bool
+	)
+	hasPlayers := len(players) > 0
 	const maxExplosionsPerTick = 16
 	for id, t := range s.tnts {
 		if t == nil ||
@@ -194,10 +212,12 @@ func (s *Server) tickTnts(players []*session) {
 			blasts = append(blasts, tntBlast{dim: t.Dim, x: t.X, y: t.Y, z: t.Z, id: id})
 			continue
 		}
-		w := s.worldFor(t.Dim)
-		if w == nil {
-			continue
+		if !haveWorld || t.Dim != lastDim {
+			lastDim = t.Dim
+			lastWorld = s.worldFor(t.Dim)
+			haveWorld = true
 		}
+		w := lastWorld
 		// 物理：重力 + 阻力 + 碰撞移动（Y→X→Z，与掉落物一致的逐轴扫描）。
 		t.VelY -= 0.04
 		t.VelX *= 0.98
@@ -219,10 +239,7 @@ func (s *Server) tickTnts(players []*session) {
 			t.Y += t.VelY
 			moved = t.VelY != 0
 		}
-		box = world.Box{
-			MinX: t.X - 0.49, MinY: t.Y, MinZ: t.Z - 0.49,
-			MaxX: t.X + 0.49, MaxY: t.Y + 0.98, MaxZ: t.Z + 0.49,
-		}
+		box.MinY, box.MaxY = t.Y, t.Y+0.98
 		if clipped := w.ClipMove(box, 0, t.VelX); clipped != t.VelX {
 			t.X += clipped
 			t.VelX = 0
@@ -231,10 +248,7 @@ func (s *Server) tickTnts(players []*session) {
 			t.X += t.VelX
 			moved = moved || t.VelX != 0
 		}
-		box = world.Box{
-			MinX: t.X - 0.49, MinY: t.Y, MinZ: t.Z - 0.49,
-			MaxX: t.X + 0.49, MaxY: t.Y + 0.98, MaxZ: t.Z + 0.49,
-		}
+		box.MinX, box.MaxX = t.X-0.49, t.X+0.49
 		if clipped := w.ClipMove(box, 2, t.VelZ); clipped != t.VelZ {
 			t.Z += clipped
 			t.VelZ = 0
@@ -243,14 +257,12 @@ func (s *Server) tickTnts(players []*session) {
 			t.Z += t.VelZ
 			moved = moved || t.VelZ != 0
 		}
-		if moved {
-			fuse := int32(t.Fuse)
+		if moved && hasPlayers {
 			moves = append(moves, tntMove{
 				dim:    t.Dim,
 				packet: protocol.EncodeEntityPositionSync(t.ID, t.X, t.Y, t.Z, t.VelX, t.VelY, t.VelZ, 0, 0, false),
 				x:      t.X, z: t.Z,
 			})
-			_ = fuse
 		}
 	}
 	s.entityMu.Unlock()
@@ -268,6 +280,9 @@ const tntBlockName = "minecraft:tnt"
 
 // isTntBlockState 报告方块状态是否为 minecraft:tnt。
 func isTntBlockState(state uint16) bool {
+	if r := cachedTntStateRange(); r.End >= r.Start && r.End != 0 {
+		return state >= r.Start && state <= r.End
+	}
 	name, ok := registry.BlockNameByState(state)
 	return ok && name == tntBlockName
 }

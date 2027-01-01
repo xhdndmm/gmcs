@@ -6,7 +6,7 @@ package server
 
 import (
 	"math"
-	"sort"
+	"slices"
 
 	"gmcs/internal/config"
 	"gmcs/internal/protocol"
@@ -128,6 +128,9 @@ func fishSchoolLeaderCleanup(ctx *aiContext) {
 		}
 		if math.Abs(other.X-m.X) <= 8 && math.Abs(other.Y-m.Y) <= 8 && math.Abs(other.Z-m.Z) <= 8 {
 			count++
+			if count > 1 {
+				return
+			}
 		}
 	}
 	if count <= 1 {
@@ -158,22 +161,27 @@ func fishSchoolTryJoin(ctx *aiContext) {
 	}
 	next := (200 + ctx.nextInt(200)%20 + 1) / 2 // reducedTickDelay(200 + rand(200)%20)
 	m.FishSchoolNextJoinTicks = next
-	ids := make([]int32, 0, len(ctx.s.mobs))
-	for id := range ctx.s.mobs {
-		ids = append(ids, id)
-	}
-	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
-	inRange := func(other *mob) bool {
+	var ids []int32
+	for id, other := range ctx.s.mobs {
 		if other == nil || other == m || other.Dead || other.Kind != m.Kind || other.Dim != m.Dim {
-			return false
+			continue
 		}
-		return math.Abs(other.X-m.X) <= 8 && math.Abs(other.Y-m.Y) <= 8 && math.Abs(other.Z-m.Z) <= 8
+		if math.Abs(other.X-m.X) <= 8 && math.Abs(other.Y-m.Y) <= 8 && math.Abs(other.Z-m.Z) <= 8 {
+			ids = append(ids, id)
+		}
 	}
+	if len(ids) == 0 {
+		if m.FishSchoolSize < 1 {
+			m.FishSchoolSize = 1
+		}
+		return
+	}
+	slices.Sort(ids)
 	leader := m
 	leaderID := m.ID
 	for _, id := range ids {
 		other := ctx.s.mobs[id]
-		if inRange(other) && other.FishSchoolSize > 1 && other.FishSchoolSize < fishSchoolMaxSize(other.Kind) {
+		if other.FishSchoolSize > 1 && other.FishSchoolSize < fishSchoolMaxSize(other.Kind) {
 			leader, leaderID = other, other.ID
 			break
 		}
@@ -195,7 +203,7 @@ func fishSchoolTryJoin(ctx *aiContext) {
 			break
 		}
 		other := ctx.s.mobs[id]
-		if other == leader || !inRange(other) || other.FishSchoolLeaderID != 0 {
+		if other == leader || other.FishSchoolLeaderID != 0 {
 			continue
 		}
 		other.FishSchoolLeaderID = leaderID
@@ -278,8 +286,7 @@ func sensePufferfish(ctx *aiContext) {
 	bestSq := math.MaxFloat64
 	for i := range ctx.targets {
 		t := &ctx.targets[i]
-		if t.player == nil || !t.player.isJoined() || t.player.isDead() || t.player.dimensionID() != m.Dim ||
-			t.player.gameModeID() == uint8(config.GameModeSpectator) {
+		if t.player == nil {
 			continue
 		}
 		if !finiteFloat(t.x) || !finiteFloat(t.z) || !finiteFloat(m.X) || !finiteFloat(m.Z) {
@@ -287,13 +294,15 @@ func sensePufferfish(ctx *aiContext) {
 		}
 		dx, dz := t.x-m.X, t.z-m.Z
 		distSq := dx*dx + dz*dz
-		if !finiteFloat(distSq) {
+		if distSq >= bestSq {
 			continue
 		}
-		if distSq < bestSq {
-			bestSq = distSq
-			nearest = t.player
+		if t.player.isDead() || t.player.dimensionID() != m.Dim ||
+			t.player.gameModeID() == uint8(config.GameModeSpectator) {
+			continue
 		}
+		bestSq = distSq
+		nearest = t.player
 	}
 	if nearest != nil {
 		ctx.playerTarget = nearest

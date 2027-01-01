@@ -26,7 +26,13 @@ const (
 // ServerPlayer.die → ClientboundPlayerCombatKillPacket），
 // 仅广播 System Chat 死亡消息不会触发该界面。
 func EncodePlayerCombatKill(playerID int32, message string) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDPlayerCombatKill))
+	msgLen := len(message)
+	if msgLen > 0xFFFF {
+		msgLen = 0xFFFF
+	}
+	size := 1 + varIntLen(playerID) + 3 + msgLen
+	packet := make([]byte, 0, size)
+	packet = append(packet, PlayPacketIDPlayerCombatKill)
 	packet = AppendVarInt(packet, playerID)
 	return AppendNBTString(packet, message)
 }
@@ -54,7 +60,9 @@ const soundEntityGenericExplode = 668
 //
 // 字段布局来自 1.21.11 官方协议（packet_explosion）。
 func EncodeExplosion(x, y, z float64, radius float32, blockCount int32, particleID int32) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDExplosion))
+	size := 37 + varIntLen(particleID)
+	packet := make([]byte, 0, size)
+	packet = append(packet, PlayPacketIDExplosion)
 	packet = AppendFloat64(packet, x)
 	packet = AppendFloat64(packet, y)
 	packet = AppendFloat64(packet, z)
@@ -63,13 +71,15 @@ func EncodeExplosion(x, y, z float64, radius float32, blockCount int32, particle
 	packet = append(packet, 0x00) // playerKnockback: 无
 	packet = AppendVarInt(packet, particleID)
 	packet = AppendVarInt(packet, soundEntityGenericExplode+1)
-	packet = AppendVarInt(packet, 0) // blockParticles: 空数组
+	packet = append(packet, 0x00) // blockParticles: 空数组
 	return packet
 }
 
 // EncodeEntityVelocity 编码 Set Entity Motion 包（entityId + LpVec3 速度）。
 func EncodeEntityVelocity(entityID int32, vx, vy, vz float64) []byte {
-	packet := AppendVarInt(make([]byte, 0, 16), int32(PlayPacketIDEntityVelocity))
+	size := 1 + varIntLen(entityID) + 6
+	packet := make([]byte, 0, size)
+	packet = append(packet, PlayPacketIDEntityVelocity)
 	packet = AppendVarInt(packet, entityID)
 	return appendLpVec3(packet, vx, vy, vz)
 }

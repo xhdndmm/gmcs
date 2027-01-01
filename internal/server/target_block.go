@@ -59,6 +59,7 @@ var targetBlockStateTable = sync.OnceValue(func() targetBlockStateMapping {
 	if name, ok := registry.BlockNameByState(base + targetBlockPowerValues); ok && name == targetBlockName {
 		return mapping
 	}
+	mapping.base = base
 	mapping.ok = true
 	return mapping
 })
@@ -66,6 +67,7 @@ var targetBlockStateTable = sync.OnceValue(func() targetBlockStateMapping {
 // targetBlockStateMapping 是 targetBlockStateTable 的自校验结果。
 type targetBlockStateMapping struct {
 	table [targetBlockPowerValues]uint16
+	base  uint16
 	ok    bool
 }
 
@@ -91,16 +93,14 @@ func targetBlockStateForPower(power int) (uint16, bool) {
 // targetBlockPowerOfState 是 targetBlockStateForPower 的反解：返回状态 ID
 // 对应的 power；不是标靶状态或映射自校验失败时返回 false。
 func targetBlockPowerOfState(state uint16) (int, bool) {
-	mapping, ok := targetBlockStates()
-	if !ok {
+	if state == world.AirBlock {
 		return 0, false
 	}
-	for power, candidate := range mapping.table {
-		if candidate == state {
-			return power, true
-		}
+	mapping, ok := targetBlockStates()
+	if !ok || state < mapping.base || state >= mapping.base+targetBlockPowerValues {
+		return 0, false
 	}
-	return 0, false
+	return int(state - mapping.base), true
 }
 
 // targetSignalStrength 返回命中点对应的红石强度（1–15）。
@@ -250,20 +250,24 @@ func projectileFirstBlockHit(w *world.World, x0, y0, z0, x1, y1, z1 float64) (pr
 		bestState uint16
 		found     bool
 	)
+	const inv16 = 1.0 / 16.0
 	for steps := 0; steps < maxProjectileRaycastSteps; steps++ {
 		if _, ok := world.SectionIndex(y); ok {
 			state := w.BlockAtNoLoad(x, y, z)
-			for _, shape := range registry.BlockStateShape(state) {
-				box := world.Box{
-					MinX: float64(x) + float64(shape.X1)/16, MinY: float64(y) + float64(shape.Y1)/16,
-					MinZ: float64(z) + float64(shape.Z1)/16, MaxX: float64(x) + float64(shape.X2)/16,
-					MaxY: float64(y) + float64(shape.Y2)/16, MaxZ: float64(z) + float64(shape.Z2)/16,
+			if state != world.AirBlock {
+				fx, fy, fz := float64(x), float64(y), float64(z)
+				for _, shape := range registry.BlockStateShape(state) {
+					box := world.Box{
+						MinX: fx + float64(shape.X1)*inv16, MinY: fy + float64(shape.Y1)*inv16,
+						MinZ: fz + float64(shape.Z1)*inv16, MaxX: fx + float64(shape.X2)*inv16,
+						MaxY: fy + float64(shape.Y2)*inv16, MaxZ: fz + float64(shape.Z2)*inv16,
+					}
+					t, ok := segmentBoxEntryDelta(x0, y0, z0, dx, dy, dz, box)
+					if !ok || t >= bestT {
+						continue
+					}
+					bestT, bestPos, bestState, found = t, [3]int{x, y, z}, state, true
 				}
-				t, ok := segmentBoxEntry(x0, y0, z0, x1, y1, z1, box)
-				if !ok || t >= bestT {
-					continue
-				}
-				bestT, bestPos, bestState, found = t, [3]int{x, y, z}, state, true
 			}
 		}
 		nextT := math.Min(tMaxX, math.Min(tMaxY, tMaxZ))
@@ -298,14 +302,18 @@ func projectileFirstBlockHit(w *world.World, x0, y0, z0, x1, y1, z1 float64) (pr
 
 // segmentBoxEntry 返回线段进入轴对齐盒的参数 t（0–1）；不相交时返回 false。
 func segmentBoxEntry(x0, y0, z0, x1, y1, z1 float64, box world.Box) (float64, bool) {
+	return segmentBoxEntryDelta(x0, y0, z0, x1-x0, y1-y0, z1-z0, box)
+}
+
+func segmentBoxEntryDelta(x0, y0, z0, dx, dy, dz float64, box world.Box) (float64, bool) {
 	tmin, tmax := 0.0, 1.0
-	if !clipSlab(x1-x0, x0, box.MinX, box.MaxX, &tmin, &tmax) {
+	if !clipSlab(dx, x0, box.MinX, box.MaxX, &tmin, &tmax) {
 		return 0, false
 	}
-	if !clipSlab(y1-y0, y0, box.MinY, box.MaxY, &tmin, &tmax) {
+	if !clipSlab(dy, y0, box.MinY, box.MaxY, &tmin, &tmax) {
 		return 0, false
 	}
-	if !clipSlab(z1-z0, z0, box.MinZ, box.MaxZ, &tmin, &tmax) {
+	if !clipSlab(dz, z0, box.MinZ, box.MaxZ, &tmin, &tmax) {
 		return 0, false
 	}
 	return tmin, true

@@ -55,7 +55,31 @@ type TrackedWaypoint struct {
 
 // EncodeTrackedWaypoint 编码 1.21.11 ClientboundTrackedWaypointPacket（0x88）。
 func EncodeTrackedWaypoint(op WaypointOperation, wp TrackedWaypoint) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDTrackedWaypoint))
+	style := wp.Icon.Style
+	if style == "" {
+		style = "minecraft:default"
+	}
+	size := 2 + varIntLen(int32(op)) + 1
+	if wp.UseName {
+		size += varIntLen(int32(len(wp.Name))) + len(wp.Name)
+	} else {
+		size += len(wp.UUID)
+	}
+	size += varIntLen(int32(len(style))) + len(style) + 1
+	if wp.Icon.HasColor {
+		size += 3
+	}
+	size += varIntLen(int32(wp.Type))
+	switch wp.Type {
+	case WaypointTypeVec3i:
+		size += varIntLen(wp.X) + varIntLen(wp.Y) + varIntLen(wp.Z)
+	case WaypointTypeChunk:
+		size += varIntLen(wp.ChunkX) + varIntLen(wp.ChunkZ)
+	case WaypointTypeAzimuth:
+		size += 4
+	}
+
+	packet := AppendVarInt(make([]byte, 0, size), int32(PlayPacketIDTrackedWaypoint))
 	packet = AppendVarInt(packet, int32(op))
 	// Either<UUID, String>: true = left(UUID), false = right(String)
 	if wp.UseName {
@@ -64,10 +88,6 @@ func EncodeTrackedWaypoint(op WaypointOperation, wp TrackedWaypoint) []byte {
 	} else {
 		packet = AppendBool(packet, true)
 		packet = append(packet, wp.UUID[:]...)
-	}
-	style := wp.Icon.Style
-	if style == "" {
-		style = "minecraft:default"
 	}
 	packet = AppendString(packet, style)
 	packet = AppendBool(packet, wp.Icon.HasColor)
@@ -88,9 +108,7 @@ func EncodeTrackedWaypoint(op WaypointOperation, wp TrackedWaypoint) []byte {
 		packet = AppendVarInt(packet, wp.ChunkX)
 		packet = AppendVarInt(packet, wp.ChunkZ)
 	case WaypointTypeAzimuth:
-		var buf [4]byte
-		binary.BigEndian.PutUint32(buf[:], math.Float32bits(wp.Azimuth))
-		packet = append(packet, buf[:]...)
+		packet = binary.BigEndian.AppendUint32(packet, math.Float32bits(wp.Azimuth))
 	}
 	return packet
 }
@@ -99,50 +117,25 @@ func EncodeTrackedWaypoint(op WaypointOperation, wp TrackedWaypoint) []byte {
 func DecodeTrackedWaypoint(packet []byte) (WaypointOperation, TrackedWaypoint, error) {
 	var wp TrackedWaypoint
 	pos := 0
-	readVarInt := func() (int32, error) {
-		v, n, err := DecodeVarInt(packet[pos:])
-		if err != nil {
-			return 0, err
-		}
-		pos += n
-		return v, nil
-	}
-	readBool := func() (bool, error) {
-		if pos >= len(packet) {
-			return false, fmt.Errorf("waypoint packet truncated at bool")
-		}
-		b := packet[pos] != 0
-		pos++
-		return b, nil
-	}
-	readStr := func() (string, error) {
-		l, err := readVarInt()
-		if err != nil {
-			return "", err
-		}
-		if l < 0 || pos+int(l) > len(packet) {
-			return "", fmt.Errorf("waypoint string length %d out of range", l)
-		}
-		s := string(packet[pos : pos+int(l)])
-		pos += int(l)
-		return s, nil
-	}
 
-	id, err := readVarInt()
+	id, n, err := DecodeVarInt(packet[pos:])
 	if err != nil {
 		return 0, wp, err
 	}
+	pos += n
 	if id != int32(PlayPacketIDTrackedWaypoint) {
 		return 0, wp, fmt.Errorf("unexpected packet id 0x%02x", id)
 	}
-	opRaw, err := readVarInt()
+	opRaw, n, err := DecodeVarInt(packet[pos:])
 	if err != nil {
 		return 0, wp, err
 	}
-	isUUID, err := readBool()
-	if err != nil {
-		return 0, wp, err
+	pos += n
+	if pos >= len(packet) {
+		return 0, wp, fmt.Errorf("waypoint packet truncated at bool")
 	}
+	isUUID := packet[pos] != 0
+	pos++
 	if isUUID {
 		if pos+16 > len(packet) {
 			return 0, wp, fmt.Errorf("waypoint uuid truncated")
@@ -151,19 +144,32 @@ func DecodeTrackedWaypoint(packet []byte) (WaypointOperation, TrackedWaypoint, e
 		pos += 16
 	} else {
 		wp.UseName = true
-		wp.Name, err = readStr()
+		l, n, err := DecodeVarInt(packet[pos:])
 		if err != nil {
 			return 0, wp, err
 		}
+		pos += n
+		if l < 0 || pos+int(l) > len(packet) {
+			return 0, wp, fmt.Errorf("waypoint string length %d out of range", l)
+		}
+		wp.Name = string(packet[pos : pos+int(l)])
+		pos += int(l)
 	}
-	wp.Icon.Style, err = readStr()
+	styleLen, n, err := DecodeVarInt(packet[pos:])
 	if err != nil {
 		return 0, wp, err
 	}
-	wp.Icon.HasColor, err = readBool()
-	if err != nil {
-		return 0, wp, err
+	pos += n
+	if styleLen < 0 || pos+int(styleLen) > len(packet) {
+		return 0, wp, fmt.Errorf("waypoint string length %d out of range", styleLen)
 	}
+	wp.Icon.Style = string(packet[pos : pos+int(styleLen)])
+	pos += int(styleLen)
+	if pos >= len(packet) {
+		return 0, wp, fmt.Errorf("waypoint packet truncated at bool")
+	}
+	wp.Icon.HasColor = packet[pos] != 0
+	pos++
 	if wp.Icon.HasColor {
 		if pos+3 > len(packet) {
 			return 0, wp, fmt.Errorf("waypoint color truncated")
@@ -171,28 +177,32 @@ func DecodeTrackedWaypoint(packet []byte) (WaypointOperation, TrackedWaypoint, e
 		wp.Icon.Color = int32(packet[pos])<<16 | int32(packet[pos+1])<<8 | int32(packet[pos+2])
 		pos += 3
 	}
-	typeRaw, err := readVarInt()
+	typeRaw, n, err := DecodeVarInt(packet[pos:])
 	if err != nil {
 		return 0, wp, err
 	}
+	pos += n
 	wp.Type = WaypointType(typeRaw)
 	switch wp.Type {
 	case WaypointTypeEmpty:
 	case WaypointTypeVec3i:
-		if wp.X, err = readVarInt(); err != nil {
+		if wp.X, n, err = DecodeVarInt(packet[pos:]); err != nil {
 			return 0, wp, err
 		}
-		if wp.Y, err = readVarInt(); err != nil {
+		pos += n
+		if wp.Y, n, err = DecodeVarInt(packet[pos:]); err != nil {
 			return 0, wp, err
 		}
-		if wp.Z, err = readVarInt(); err != nil {
+		pos += n
+		if wp.Z, n, err = DecodeVarInt(packet[pos:]); err != nil {
 			return 0, wp, err
 		}
 	case WaypointTypeChunk:
-		if wp.ChunkX, err = readVarInt(); err != nil {
+		if wp.ChunkX, n, err = DecodeVarInt(packet[pos:]); err != nil {
 			return 0, wp, err
 		}
-		if wp.ChunkZ, err = readVarInt(); err != nil {
+		pos += n
+		if wp.ChunkZ, n, err = DecodeVarInt(packet[pos:]); err != nil {
 			return 0, wp, err
 		}
 	case WaypointTypeAzimuth:
@@ -200,7 +210,6 @@ func DecodeTrackedWaypoint(packet []byte) (WaypointOperation, TrackedWaypoint, e
 			return 0, wp, fmt.Errorf("waypoint azimuth truncated")
 		}
 		wp.Azimuth = math.Float32frombits(binary.BigEndian.Uint32(packet[pos : pos+4]))
-		pos += 4
 	default:
 		return 0, wp, fmt.Errorf("unknown waypoint type %d", typeRaw)
 	}

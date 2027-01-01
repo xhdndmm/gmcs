@@ -18,8 +18,15 @@ type endSpike struct {
 	guarded bool
 }
 
+var (
+	endSpikeObsidian = SurfaceBlock{Name: "minecraft:obsidian"}
+	endSpikeBedrock  = SurfaceBlock{Name: "minecraft:bedrock"}
+	endSpikeFire     = SurfaceBlock{Name: "minecraft:fire"}
+	endSpikeIronBars = SurfaceBlock{Name: "minecraft:iron_bars"}
+)
+
 var endSpikeCache struct {
-	mu    sync.Mutex
+	mu    sync.RWMutex
 	byKey map[int64][]endSpike
 }
 
@@ -33,16 +40,22 @@ var endSpikeCache struct {
 // radius（2 + j/3）、height（76 + j*3）与 guarded（j==1/2）。
 func endSpikesForSeed(seed int64) []endSpike {
 	key := newLegacyRandom(seed).nextLong() & 0xFFFF
+	endSpikeCache.mu.RLock()
+	spikes, ok := endSpikeCache.byKey[key]
+	endSpikeCache.mu.RUnlock()
+	if ok {
+		return spikes
+	}
 	endSpikeCache.mu.Lock()
 	defer endSpikeCache.mu.Unlock()
 	if endSpikeCache.byKey == nil {
 		endSpikeCache.byKey = make(map[int64][]endSpike)
 	}
-	if spikes, ok := endSpikeCache.byKey[key]; ok {
+	if spikes, ok = endSpikeCache.byKey[key]; ok {
 		return spikes
 	}
 	random := newLegacyRandom(key)
-	order := make([]int, 10)
+	var order [10]int
 	for i := range order {
 		order[i] = i
 	}
@@ -51,7 +64,7 @@ func endSpikesForSeed(seed int64) []endSpike {
 		j := random.nextIntBounded(i)
 		order[i-1], order[j] = order[j], order[i-1]
 	}
-	spikes := make([]endSpike, 10)
+	spikes = make([]endSpike, 10)
 	for i := 0; i < 10; i++ {
 		angle := 2 * (-math.Pi + 0.3141592653589793*float64(i))
 		centerX := int(math.Floor(42 * math.Cos(angle)))
@@ -75,23 +88,46 @@ func (r *Router) placeEndSpikeInChunk(chunk *GeneratedChunk, spike endSpike) {
 	if maxX < chunk.MinX || minX >= chunk.MinX+16 || maxZ < chunk.MinZ || minZ >= chunk.MinZ+16 {
 		return
 	}
-	minY := r.setting.MinY
-	maxY := minY + r.setting.Height - 1
+	startX := max(minX, chunk.MinX)
+	endX := min(maxX, chunk.MinX+15)
+	startZ := max(minZ, chunk.MinZ)
+	endZ := min(maxZ, chunk.MinZ+15)
+
+	minY := max(r.setting.MinY, chunk.MinY)
+	maxY := min(r.setting.MinY+r.setting.Height-1, chunk.MinY+chunk.Height-1)
 	top := spike.height + 10
 	if top > maxY {
 		top = maxY
 	}
-	for x := minX; x <= maxX; x++ {
-		for z := minZ; z <= maxZ; z++ {
-			for y := minY; y <= top; y++ {
-				if !chunk.InRange(x, y, z) {
-					continue
+	radiusSqPlus1 := spike.radius*spike.radius + 1
+	obsidianTop := spike.height - 1
+	if obsidianTop > top {
+		obsidianTop = top
+	}
+	airStart := 66
+	if airStart < minY {
+		airStart = minY
+	}
+	obsidianAirStart := spike.height
+	if obsidianAirStart < airStart {
+		obsidianAirStart = airStart
+	}
+
+	for x := startX; x <= endX; x++ {
+		dx := x - spike.centerX
+		dx2 := dx * dx
+		for z := startZ; z <= endZ; z++ {
+			dz := z - spike.centerZ
+			if dx2+dz*dz <= radiusSqPlus1 {
+				for y := minY; y <= obsidianTop; y++ {
+					chunk.SetBlock(x, y, z, endSpikeObsidian)
 				}
-				dx, dz := x-spike.centerX, z-spike.centerZ
-				if dx*dx+dz*dz <= spike.radius*spike.radius+1 && y < spike.height {
-					chunk.SetBlock(x, y, z, SurfaceBlock{Name: "minecraft:obsidian"})
-				} else if y > 65 {
-					chunk.SetBlock(x, y, z, SurfaceBlock{Name: "minecraft:air"})
+				for y := obsidianAirStart; y <= top; y++ {
+					chunk.SetBlock(x, y, z, airState)
+				}
+			} else {
+				for y := airStart; y <= top; y++ {
+					chunk.SetBlock(x, y, z, airState)
 				}
 			}
 		}
@@ -99,26 +135,33 @@ func (r *Router) placeEndSpikeInChunk(chunk *GeneratedChunk, spike endSpike) {
 	// 柱顶基岩与火：原版在 (centerX, height, centerZ) 放基岩，
 	// height+1 放火，水晶实体随后生成。
 	if chunk.InRange(spike.centerX, spike.height, spike.centerZ) {
-		chunk.SetBlock(spike.centerX, spike.height, spike.centerZ, SurfaceBlock{Name: "minecraft:bedrock"})
+		chunk.SetBlock(spike.centerX, spike.height, spike.centerZ, endSpikeBedrock)
 	}
 	if chunk.InRange(spike.centerX, spike.height+1, spike.centerZ) {
-		chunk.SetBlock(spike.centerX, spike.height+1, spike.centerZ, SurfaceBlock{Name: "minecraft:fire"})
+		chunk.SetBlock(spike.centerX, spike.height+1, spike.centerZ, endSpikeFire)
 	}
 	if !spike.guarded {
 		return
 	}
 	// 原版在柱顶 (height..height+3) 造 5×5 铁栏；这里只关心方块名与位置，
 	// 连接方向属性对客户端渲染有影响，但缺省状态仍会在客户端重新计算。
-	for dx := -2; dx <= 2; dx++ {
-		for dz := -2; dz <= 2; dz++ {
-			for dy := 0; dy <= 3; dy++ {
-				if absInt(dx) != 2 && absInt(dz) != 2 && dy != 3 {
+	cMinX := max(-2, chunk.MinX-spike.centerX)
+	cMaxX := min(2, chunk.MinX+15-spike.centerX)
+	cMinZ := max(-2, chunk.MinZ-spike.centerZ)
+	cMaxZ := min(2, chunk.MinZ+15-spike.centerZ)
+	cMinY := max(0, chunk.MinY-spike.height)
+	cMaxY := min(3, chunk.MinY+chunk.Height-1-spike.height)
+	for dx := cMinX; dx <= cMaxX; dx++ {
+		edgeX := dx == -2 || dx == 2
+		x := spike.centerX + dx
+		for dz := cMinZ; dz <= cMaxZ; dz++ {
+			edgeXZ := edgeX || dz == -2 || dz == 2
+			z := spike.centerZ + dz
+			for dy := cMinY; dy <= cMaxY; dy++ {
+				if !edgeXZ && dy != 3 {
 					continue
 				}
-				x, y, z := spike.centerX+dx, spike.height+dy, spike.centerZ+dz
-				if chunk.InRange(x, y, z) {
-					chunk.SetBlock(x, y, z, SurfaceBlock{Name: "minecraft:iron_bars"})
-				}
+				chunk.SetBlock(x, spike.height+dy, z, endSpikeIronBars)
 			}
 		}
 	}

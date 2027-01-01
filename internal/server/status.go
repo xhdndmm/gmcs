@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"sync"
 	"time"
 
@@ -125,18 +126,34 @@ func (s *Server) statusPlayerSample() ([]statusPlayer, int) {
 		sample = append(sample, statusPlayer{Name: player.name, ID: statusPlayerID(player.uuid)})
 	}
 	s.mu.Unlock()
-	sort.Slice(sample, func(i, j int) bool {
-		if sample[i].Name != sample[j].Name {
-			return sample[i].Name < sample[j].Name
-		}
-		return sample[i].ID < sample[j].ID
-	})
+	if len(sample) > 1 {
+		sort.Slice(sample, func(i, j int) bool {
+			if sample[i].Name != sample[j].Name {
+				return sample[i].Name < sample[j].Name
+			}
+			return sample[i].ID < sample[j].ID
+		})
+	}
 	return sample, online
 }
 
+const statusHexDigits = "0123456789abcdef"
+
 // statusPlayerID 返回带连字符的 UUID 字符串，格式与原版 Player Info 一致。
 func statusPlayerID(uuid [16]byte) string {
-	return fmt.Sprintf("%x-%x-%x-%x-%x", uuid[0:4], uuid[4:6], uuid[6:8], uuid[8:10], uuid[10:16])
+	var buf [36]byte
+	j := 0
+	for i := range 16 {
+		if i == 4 || i == 6 || i == 8 || i == 10 {
+			buf[j] = '-'
+			j++
+		}
+		b := uuid[i]
+		buf[j] = statusHexDigits[b>>4]
+		buf[j+1] = statusHexDigits[b&0x0f]
+		j += 2
+	}
+	return string(buf[:])
 }
 
 // loadServerFavicon 读取并校验 WorldDir/server-icon.png，返回状态响应使用的
@@ -216,11 +233,88 @@ func (s *Server) statusJSON() ([]byte, error) {
 	return encodeStatusJSON(s.buildStatusResponse())
 }
 
+func appendJSONString(dst []byte, s string) ([]byte, error) {
+	safe := true
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < 0x20 || c >= 0x80 || c == '"' || c == '\\' || c == '<' || c == '>' || c == '&' {
+			safe = false
+			break
+		}
+	}
+	if safe {
+		dst = append(dst, '"')
+		dst = append(dst, s...)
+		return append(dst, '"'), nil
+	}
+	encoded, err := json.Marshal(s)
+	if err != nil {
+		return nil, err
+	}
+	return append(dst, encoded...), nil
+}
+
+func marshalStatusJSON(status statusResponse) ([]byte, error) {
+	est := 160 + len(status.Version.Name) + len(status.Description.Text) + len(status.Favicon) + len(status.Players.Sample)*80
+	out := make([]byte, 0, est)
+	out = append(out, `{"version":{"name":`...)
+	var err error
+	if out, err = appendJSONString(out, status.Version.Name); err != nil {
+		return nil, err
+	}
+	out = append(out, `,"protocol":`...)
+	out = strconv.AppendInt(out, int64(status.Version.Protocol), 10)
+	out = append(out, `},"players":{"max":`...)
+	out = strconv.AppendInt(out, int64(status.Players.Max), 10)
+	out = append(out, `,"online":`...)
+	out = strconv.AppendInt(out, int64(status.Players.Online), 10)
+	if len(status.Players.Sample) > 0 {
+		out = append(out, `,"sample":[`...)
+		for i, p := range status.Players.Sample {
+			if i > 0 {
+				out = append(out, ',')
+			}
+			out = append(out, `{"name":`...)
+			if out, err = appendJSONString(out, p.Name); err != nil {
+				return nil, err
+			}
+			out = append(out, `,"id":`...)
+			if out, err = appendJSONString(out, p.ID); err != nil {
+				return nil, err
+			}
+			out = append(out, '}')
+		}
+		out = append(out, ']')
+	}
+	out = append(out, `},"description":{"text":`...)
+	if out, err = appendJSONString(out, status.Description.Text); err != nil {
+		return nil, err
+	}
+	out = append(out, '}')
+	if status.Favicon != "" {
+		out = append(out, `,"favicon":`...)
+		if out, err = appendJSONString(out, status.Favicon); err != nil {
+			return nil, err
+		}
+	}
+	if status.EnforcesSecureChat {
+		out = append(out, `,"enforcesSecureChat":true,"previewsChat":`...)
+	} else {
+		out = append(out, `,"enforcesSecureChat":false,"previewsChat":`...)
+	}
+	if status.PreviewsChat {
+		out = append(out, "true}"...)
+	} else {
+		out = append(out, "false}"...)
+	}
+	return out, nil
+}
+
 // encodeStatusJSON 编码状态 JSON，并在超过协议帧上限时按“玩家样本 →
 // favicon”的顺序丢弃可选信息。版本、人数与 MOTD 必须保留；仅它们就超限时
 // 返回错误（调用方放弃本次响应），而不是写出非法长度的数据包。
 func encodeStatusJSON(status statusResponse) ([]byte, error) {
-	encoded, err := json.Marshal(status)
+	encoded, err := marshalStatusJSON(status)
 	if err != nil {
 		return nil, fmt.Errorf("编码状态响应：%w", err)
 	}
@@ -228,7 +322,7 @@ func encodeStatusJSON(status statusResponse) ([]byte, error) {
 		return encoded, nil
 	}
 	status.Players.Sample = nil
-	encoded, err = json.Marshal(status)
+	encoded, err = marshalStatusJSON(status)
 	if err != nil {
 		return nil, fmt.Errorf("编码状态响应：%w", err)
 	}
@@ -236,7 +330,7 @@ func encodeStatusJSON(status statusResponse) ([]byte, error) {
 		return encoded, nil
 	}
 	status.Favicon = ""
-	encoded, err = json.Marshal(status)
+	encoded, err = marshalStatusJSON(status)
 	if err != nil {
 		return nil, fmt.Errorf("编码状态响应：%w", err)
 	}
@@ -251,7 +345,8 @@ func encodeStatusResponse(status []byte) ([]byte, error) {
 	if len(status) > statusMaxJSONBytes {
 		return nil, fmt.Errorf("状态响应长度 %d 超过上限 %d", len(status), statusMaxJSONBytes)
 	}
-	packet := protocol.AppendVarInt(nil, 0)
+	packet := make([]byte, 0, 4+len(status))
+	packet = protocol.AppendVarInt(packet, 0)
 	packet = protocol.AppendVarInt(packet, int32(len(status)))
 	return append(packet, status...), nil
 }
@@ -318,10 +413,11 @@ func (s *Server) handleStatus(conn net.Conn) {
 	if err != nil || pingID != 1 || len(ping)-pingIDSize != 8 {
 		return
 	}
-	pong := protocol.AppendVarInt(nil, 1)
-	pong = append(pong, ping[pingIDSize:]...)
+	var pong [9]byte
+	pong[0] = 1
+	copy(pong[1:], ping[pingIDSize:])
 	_ = conn.SetWriteDeadline(time.Now().Add(sessionWriteTimeout))
-	_ = protocol.WritePacket(conn, pong)
+	_ = protocol.WritePacket(conn, pong[:])
 }
 
 // rejectUnsupportedProtocol 在登录阶段向协议不匹配的客户端发送原版风格的

@@ -18,74 +18,71 @@ func (p *mansionPlacer) roofs(pos [3]int, rotation templateRotation, floor, uppe
 					continue
 				}
 				base := mansionOffset(pos, rotation, (x-8)*8, 0, 8+(z-5)*8)
-				add := func(name string, x, y, z int, local templateRotation) {
-					p.add(name, mansionOffset(base, rotation, x, y, z), (rotation+local)&3, 0)
-				}
 				east, west := !floor.house(x+1, z), !floor.house(x-1, z)
 				north, south := !floor.house(x, z-1), !floor.house(x, z+1)
 				switch pass {
 				case 0:
-					add("roof", 0, 3, 0, rotateNone)
+					p.add("roof", mansionOffset(base, rotation, 0, 3, 0), rotation, 0)
 					if east {
-						add("roof_front", 6, 0, 0, rotateNone)
+						p.add("roof_front", mansionOffset(base, rotation, 6, 0, 0), rotation, 0)
 					}
 					if west {
-						add("roof_front", 0, 0, 7, rotate180)
+						p.add("roof_front", mansionOffset(base, rotation, 0, 0, 7), (rotation+rotate180)&3, 0)
 					}
 					if north {
-						add("roof_front", -1, 0, 0, rotateCounterClockwise90)
+						p.add("roof_front", mansionOffset(base, rotation, -1, 0, 0), (rotation+rotateCounterClockwise90)&3, 0)
 					}
 					if south {
-						add("roof_front", 6, 0, 6, rotateClockwise90)
+						p.add("roof_front", mansionOffset(base, rotation, 6, 0, 6), (rotation+rotateClockwise90)&3, 0)
 					}
 				case 1:
 					if east {
-						add("small_wall", 7, 0, 0, rotateNone)
+						p.add("small_wall", mansionOffset(base, rotation, 7, 0, 0), rotation, 0)
 					}
 					if west {
-						add("small_wall", -1, 0, 6, rotate180)
+						p.add("small_wall", mansionOffset(base, rotation, -1, 0, 6), (rotation+rotate180)&3, 0)
 					}
 					if north {
-						add("small_wall", 0, 0, -1, rotateCounterClockwise90)
+						p.add("small_wall", mansionOffset(base, rotation, 0, 0, -1), (rotation+rotateCounterClockwise90)&3, 0)
 					}
 					if south {
-						add("small_wall", 6, 0, 7, rotateClockwise90)
+						p.add("small_wall", mansionOffset(base, rotation, 6, 0, 7), (rotation+rotateClockwise90)&3, 0)
 					}
 					if east && north {
-						add("small_wall_corner", 7, 0, -2, rotateNone)
+						p.add("small_wall_corner", mansionOffset(base, rotation, 7, 0, -2), rotation, 0)
 					}
 					if east && south {
-						add("small_wall_corner", 8, 0, 7, rotateClockwise90)
+						p.add("small_wall_corner", mansionOffset(base, rotation, 8, 0, 7), (rotation+rotateClockwise90)&3, 0)
 					}
 					if west && north {
-						add("small_wall_corner", -2, 0, -1, rotateCounterClockwise90)
+						p.add("small_wall_corner", mansionOffset(base, rotation, -2, 0, -1), (rotation+rotateCounterClockwise90)&3, 0)
 					}
 					if west && south {
-						add("small_wall_corner", -1, 0, 8, rotate180)
+						p.add("small_wall_corner", mansionOffset(base, rotation, -1, 0, 8), (rotation+rotate180)&3, 0)
 					}
 				case 2:
 					if east {
 						if south {
-							add("roof_corner", 6, 0, 6, rotateNone)
+							p.add("roof_corner", mansionOffset(base, rotation, 6, 0, 6), rotation, 0)
 						} else if floor.house(x+1, z+1) {
-							add("roof_inner_corner", 6, 0, 5, rotateNone)
+							p.add("roof_inner_corner", mansionOffset(base, rotation, 6, 0, 5), rotation, 0)
 						}
 						if north {
-							add("roof_corner", 6, 0, 0, rotateCounterClockwise90)
+							p.add("roof_corner", mansionOffset(base, rotation, 6, 0, 0), (rotation+rotateCounterClockwise90)&3, 0)
 						} else if floor.house(x+1, z-1) {
-							add("roof_inner_corner", 9, 0, -2, rotateClockwise90)
+							p.add("roof_inner_corner", mansionOffset(base, rotation, 9, 0, -2), (rotation+rotateClockwise90)&3, 0)
 						}
 					}
 					if west {
 						if south {
-							add("roof_corner", 0, 0, 6, rotateClockwise90)
+							p.add("roof_corner", mansionOffset(base, rotation, 0, 0, 6), (rotation+rotateClockwise90)&3, 0)
 						} else if floor.house(x-1, z+1) {
-							add("roof_inner_corner", -3, 0, 8, rotateCounterClockwise90)
+							p.add("roof_inner_corner", mansionOffset(base, rotation, -3, 0, 8), (rotation+rotateCounterClockwise90)&3, 0)
 						}
 						if north {
-							add("roof_corner", 0, 0, 0, rotate180)
+							p.add("roof_corner", mansionOffset(base, rotation, 0, 0, 0), (rotation+rotate180)&3, 0)
 						} else if floor.house(x-1, z-1) {
-							add("roof_inner_corner", 0, 0, 1, rotate180)
+							p.add("roof_inner_corner", mansionOffset(base, rotation, 0, 0, 1), (rotation+rotate180)&3, 0)
 						}
 					}
 				}

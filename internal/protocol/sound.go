@@ -11,14 +11,17 @@ const PlayPacketIDStopSound = 0x75
 // source 为 SoundSource 序号（0=master…10=ui），sound 为空表示全部声音。
 func EncodeStopSound(source *int32, sound string) []byte {
 	flags := byte(0)
+	size := 2
 	if source != nil {
 		flags |= 1
+		size += varIntLen(*source)
 	}
 	if sound != "" {
 		flags |= 2
+		size += varIntLen(int32(len(sound))) + len(sound)
 	}
-	packet := AppendVarInt(nil, int32(PlayPacketIDStopSound))
-	packet = append(packet, flags)
+	packet := make([]byte, 0, size)
+	packet = append(packet, PlayPacketIDStopSound, flags)
 	if source != nil {
 		packet = AppendVarInt(packet, *source)
 	}

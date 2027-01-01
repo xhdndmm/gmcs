@@ -69,7 +69,13 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 		actor.tryWrite(protocol.EncodeSystemChat("命令语法错误：" + err.Error()))
 		return
 	}
-	tokens := make([]string, len(spans))
+	var tokenBuf [16]string
+	var tokens []string
+	if len(spans) <= len(tokenBuf) {
+		tokens = tokenBuf[:len(spans)]
+	} else {
+		tokens = make([]string, len(spans))
+	}
 	for i, span := range spans {
 		tokens[i] = span.text
 	}
@@ -77,7 +83,9 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 		actor.tryWrite(protocol.EncodeSystemChat("用法：/execute <as|at|positioned|rotated|align|anchored|facing|in|store> ... run <命令>"))
 		return
 	}
-	contexts := []executeContext{{source: source, actor: actor}}
+	var ctxBuf [1]executeContext
+	ctxBuf[0] = executeContext{source: source, actor: actor}
+	contexts := ctxBuf[:1]
 	var store *executeStoreTarget
 	lastWasCondition := false
 	clauses := 0
@@ -91,7 +99,7 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 		lastWasCondition = false
 		switch clause {
 		case "run":
-			command := strings.Join(tokens[i+1:], " ")
+			var command string
 			// tellraw/function 的 JSON 与 summon/data 的 NBT 在引号内会被通用
 			// 词法去掉引号；这里用 run 之后的原始子串重建命令，让
 			// handleCommandWithSource 看到原始 JSON/NBT。
@@ -101,6 +109,10 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 					strings.EqualFold(tokens[i+1], "data") ||
 					strings.EqualFold(tokens[i+1], "function")) {
 				command = strings.TrimSpace(argument[spans[i].end:])
+			} else if i+2 == len(tokens) {
+				command = tokens[i+1]
+			} else if i+1 < len(tokens) {
+				command = strings.Join(tokens[i+1:], " ")
 			}
 			if command == "" {
 				actor.tryWrite(protocol.EncodeSystemChat("用法：/execute ... run <命令>"))
@@ -127,7 +139,11 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 			return
 		case "if", "unless":
 			negate := clause == "unless"
-			next := make([]executeContext, 0, len(contexts))
+			var next []executeContext
+			singleCtx := len(contexts) == 1
+			if !singleCtx {
+				next = make([]executeContext, 0, len(contexts))
+			}
 			consumed := 0
 			for idx, ctx := range contexts {
 				conditionTokens := tokens[i:]
@@ -150,7 +166,12 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 				}
 				if matched {
 					ctx.conditionResult = conditionResult
-					next = append(next, ctx)
+					if singleCtx {
+						contexts[0] = ctx
+						next = contexts
+					} else {
+						next = append(next, ctx)
+					}
 				} else if store != nil {
 					// 条件失败的上下文也属于这次 execute 的结果，
 					// 写入 0 让 store success 能观察到失败。
@@ -282,7 +303,11 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 				actor.tryWrite(protocol.EncodeSystemChat("用法：/execute as <目标> ..."))
 				return
 			}
-			next := make([]executeContext, 0, len(contexts))
+			var next []executeContext
+			singleCtx := len(contexts) == 1
+			if !singleCtx {
+				next = make([]executeContext, 0, len(contexts))
+			}
 			for _, ctx := range contexts {
 				sourceSession := ctx.actor
 				if sourceSession == nil {
@@ -292,6 +317,24 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 				if err != nil {
 					actor.tryWrite(protocol.EncodeSystemChat(err.Error()))
 					return
+				}
+				if singleCtx && len(entities) == 1 {
+					entity := entities[0]
+					child := ctx
+					if entity.kind == commandEntityPlayer && entity.player != nil {
+						child.actor = entity.player
+						child.source.actorEntity = nil
+					} else {
+						entityCopy := entity
+						child.source.actorEntity = &entityCopy
+					}
+					child.source.dim = entity.dim
+					contexts[0] = child
+					next = contexts
+					break
+				}
+				if next == nil && len(entities) > 0 {
+					next = make([]executeContext, 0, len(entities))
 				}
 				for _, entity := range entities {
 					child := ctx
@@ -321,7 +364,11 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 				actor.tryWrite(protocol.EncodeSystemChat("用法：/execute at <实体> ..."))
 				return
 			}
-			next := make([]executeContext, 0, len(contexts))
+			var next []executeContext
+			singleCtx := len(contexts) == 1
+			if !singleCtx {
+				next = make([]executeContext, 0, len(contexts))
+			}
 			for _, ctx := range contexts {
 				sourceSession := ctx.actor
 				if sourceSession == nil {
@@ -331,6 +378,19 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 				if err != nil {
 					actor.tryWrite(protocol.EncodeSystemChat(err.Error()))
 					return
+				}
+				if singleCtx && len(entities) == 1 {
+					entity := entities[0]
+					child := ctx
+					child.source.x, child.source.y, child.source.z = entity.x, entity.y, entity.z
+					child.source.yaw, child.source.pitch = entity.yaw, entity.pitch
+					child.source.dim = entity.dim
+					contexts[0] = child
+					next = contexts
+					break
+				}
+				if next == nil && len(entities) > 0 {
+					next = make([]executeContext, 0, len(entities))
 				}
 				for _, entity := range entities {
 					child := ctx

@@ -35,20 +35,30 @@ func monumentBoxFromArray(box [6]int) fortBox {
 }
 
 func snapshotMonument(layout *monumentLayout) *diskMonument {
-	disk := &diskMonument{Direction: layout.dir, Box: monumentBoxArray(layout.box)}
-	rooms := make(map[int]*monumentRoom)
-	var visit func(*monumentRoom)
-	visit = func(room *monumentRoom) {
-		if room == nil || rooms[room.id] != nil {
-			return
-		}
-		rooms[room.id] = room
-		for _, other := range room.neighbors {
-			visit(other)
-		}
+	disk := &diskMonument{
+		Direction: layout.dir,
+		Box:       monumentBoxArray(layout.box),
+		Children:  make([]diskMonumentChild, 0, len(layout.children)),
 	}
+	rooms := make(map[int]*monumentRoom, 52)
+	stack := make([]*monumentRoom, 0, 52)
 	for _, child := range layout.children {
-		visit(child.room)
+		if child.room != nil {
+			if rooms[child.room.id] == nil {
+				rooms[child.room.id] = child.room
+				stack = append(stack, child.room)
+			}
+			for len(stack) > 0 {
+				cur := stack[len(stack)-1]
+				stack = stack[:len(stack)-1]
+				for _, other := range cur.neighbors {
+					if other != nil && rooms[other.id] == nil {
+						rooms[other.id] = other
+						stack = append(stack, other)
+					}
+				}
+			}
+		}
 		id := -1
 		if child.room != nil {
 			id = child.room.id
@@ -60,6 +70,7 @@ func snapshotMonument(layout *monumentLayout) *diskMonument {
 		ids = append(ids, id)
 	}
 	sort.Ints(ids)
+	disk.Rooms = make([]diskMonumentRoom, 0, len(ids))
 	for _, id := range ids {
 		room := rooms[id]
 		entry := diskMonumentRoom{ID: id, Open: room.open}
@@ -116,7 +127,11 @@ func restoreMonument(disk diskMonument) (*monumentLayout, bool) {
 	if disk.Direction > fortWest || !validMonumentBox(layoutBox) || len(disk.Rooms) == 0 || len(disk.Children) < 5 {
 		return nil, false
 	}
-	layout := &monumentLayout{dir: disk.Direction, box: layoutBox}
+	layout := &monumentLayout{
+		dir:      disk.Direction,
+		box:      layoutBox,
+		children: make([]monumentChild, 0, len(disk.Children)),
+	}
 	rooms := make(map[int]*monumentRoom, len(disk.Rooms))
 	for _, entry := range disk.Rooms {
 		if entry.ID < 0 || rooms[entry.ID] != nil {

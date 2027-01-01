@@ -44,7 +44,12 @@ type EquipmentSlotEntry struct {
 // EncodeSetEquipment 编码 Set Equipment 包。entries 顺序即槽位顺序，
 // 除最后一条外槽位字节会置高位 0x80。
 func EncodeSetEquipment(entityID int32, entries []EquipmentSlotEntry) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDSetEquipment))
+	size := 1 + varIntLen(entityID) + len(entries)
+	for _, entry := range entries {
+		size += len(entry.Data)
+	}
+	packet := make([]byte, 0, size)
+	packet = append(packet, PlayPacketIDSetEquipment)
 	packet = AppendVarInt(packet, entityID)
 	for i, entry := range entries {
 		slot := entry.Slot

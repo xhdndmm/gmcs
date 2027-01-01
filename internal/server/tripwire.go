@@ -5,6 +5,8 @@
 package server
 
 import (
+	"sync"
+
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
@@ -62,6 +64,130 @@ func buildTripwireStateFast() [65536]uint8 {
 	return table
 }
 
+const (
+	twBitNorth uint8 = 1 << iota
+	twBitSouth
+	twBitWest
+	twBitEast
+	twBitPowered
+	twBitAttached
+	twBitDisarmed
+)
+
+type tripwireTablesData struct {
+	wireBits  [128]uint8
+	wireByBit [128]uint16
+	wireStart uint16
+	wireOK    bool
+
+	hookBits  [16]uint8
+	hookByBit [4][2][2]uint16 // [facing][attached][powered]
+	hookStart uint16
+	hookOK    bool
+}
+
+var tripwireTables = sync.OnceValue(func() *tripwireTablesData {
+	d := &tripwireTablesData{}
+	if states, ok := registry.BlockPropertyStates[tripwireName]; ok && len(states) > 0 {
+		minID, maxID := states[0].ID, states[0].ID
+		for _, st := range states {
+			if st.ID < minID {
+				minID = st.ID
+			}
+			if st.ID > maxID {
+				maxID = st.ID
+			}
+		}
+		if maxID-minID < 128 {
+			d.wireStart = minID
+			for _, st := range states {
+				var bits uint8
+				if st.Props["north"] == "true" {
+					bits |= twBitNorth
+				}
+				if st.Props["south"] == "true" {
+					bits |= twBitSouth
+				}
+				if st.Props["west"] == "true" {
+					bits |= twBitWest
+				}
+				if st.Props["east"] == "true" {
+					bits |= twBitEast
+				}
+				if st.Props["powered"] == "true" {
+					bits |= twBitPowered
+				}
+				if st.Props["attached"] == "true" {
+					bits |= twBitAttached
+				}
+				if st.Props["disarmed"] == "true" {
+					bits |= twBitDisarmed
+				}
+				d.wireBits[st.ID-minID] = bits
+				d.wireByBit[bits] = st.ID
+			}
+			d.wireOK = true
+		}
+	}
+	if states, ok := registry.BlockPropertyStates[tripwireHookName]; ok && len(states) > 0 {
+		minID, maxID := states[0].ID, states[0].ID
+		for _, st := range states {
+			if st.ID < minID {
+				minID = st.ID
+			}
+			if st.ID > maxID {
+				maxID = st.ID
+			}
+		}
+		if maxID-minID < 16 {
+			d.hookStart = minID
+			for _, st := range states {
+				f := uint8(horizontalFacingIndex(st.Props["facing"]))
+				var attached, powered uint8
+				if st.Props["attached"] == "true" {
+					attached = 1
+				}
+				if st.Props["powered"] == "true" {
+					powered = 1
+				}
+				d.hookBits[st.ID-minID] = f | (attached << 2) | (powered << 3)
+				d.hookByBit[f][attached][powered] = st.ID
+			}
+			d.hookOK = true
+		}
+	}
+	return d
+})
+
+func (d *tripwireTablesData) wireBitsOf(state uint16) (uint8, bool) {
+	if !d.wireOK || state == world.AirBlock || state < d.wireStart || state >= d.wireStart+128 {
+		return 0, false
+	}
+	return d.wireBits[state-d.wireStart], true
+}
+
+func (d *tripwireTablesData) hookInfoOf(state uint16) (facing uint8, attached bool, powered bool, ok bool) {
+	if !d.hookOK || state == world.AirBlock || state < d.hookStart || state >= d.hookStart+16 {
+		return 0, false, false, false
+	}
+	bits := d.hookBits[state-d.hookStart]
+	return bits & 3, (bits & 4) != 0, (bits & 8) != 0, true
+}
+
+func dirBitOf(dir string) uint8 {
+	switch dir {
+	case "north":
+		return twBitNorth
+	case "south":
+		return twBitSouth
+	case "west":
+		return twBitWest
+	case "east":
+		return twBitEast
+	}
+	return 0
+}
+
 // tripwireConnected 报告绊线状态是否在 dir 方向连接。
 func tripwireConnected(props map[string]string, dir string) bool {
 	return props != nil && props[dir] == "true"
@@ -87,20 +213,27 @@ func (s *Server) tripwireLineAt(w *world.World, pos [3]int) *tripwireLine {
 		return nil
 	}
 	state := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
-	name, props, ok := registry.StateProps(state)
-	if !ok || name != tripwireName {
+	tb := tripwireTables()
+	bits, ok := tb.wireBitsOf(state)
+	if !ok {
 		return nil
 	}
 	var line tripwireLine
-	seenWire := make(map[[3]int]bool)
-	seenHook := make(map[[3]int]bool)
+	var seenWire map[[3]int]bool
+	var seenHook map[[3]int]bool
 	addWire := func(cell [3]int) {
+		if seenWire == nil {
+			seenWire = make(map[[3]int]bool, 16)
+		}
 		if !seenWire[cell] {
 			seenWire[cell] = true
 			line.wires = append(line.wires, cell)
 		}
 	}
 	addHook := func(cell [3]int) {
+		if seenHook == nil {
+			seenHook = make(map[[3]int]bool, 4)
+		}
 		if !seenHook[cell] {
 			seenHook[cell] = true
 			line.hooks = append(line.hooks, cell)
@@ -108,10 +241,12 @@ func (s *Server) tripwireLineAt(w *world.World, pos [3]int) *tripwireLine {
 	}
 	valid := false
 	for _, axis := range tripwireAxes {
-		if !tripwireConnected(props, axis.negative) && !tripwireConnected(props, axis.positive) {
+		negBit := dirBitOf(axis.negative)
+		posBit := dirBitOf(axis.positive)
+		if (bits&negBit) == 0 && (bits&posBit) == 0 {
 			continue
 		}
-		wires, hooks, ok := s.tripwireAxisAt(w, pos, axis)
+		wires, hooks, ok := s.tripwireAxisAtBits(w, tb, pos, bits, axis, negBit, posBit)
 		if !ok {
 			continue
 		}
@@ -129,44 +264,51 @@ func (s *Server) tripwireLineAt(w *world.World, pos [3]int) *tripwireLine {
 	return &line
 }
 
-// tripwireAxisAt 沿一条轴展开线路。返回的线路索引按 negative→positive 顺序。
-func (s *Server) tripwireAxisAt(w *world.World, pos [3]int, axis tripwireAxis) ([][3]int, [][3]int, bool) {
+// tripwireAxisAtBits 沿一条轴展开线路。返回的线路索引按 negative→positive 顺序。
+func (s *Server) tripwireAxisAtBits(w *world.World, tb *tripwireTablesData, pos [3]int, startBits uint8, axis tripwireAxis, negBit, posBit uint8) ([][3]int, [][3]int, bool) {
 	// 向 negative 方向扩展。每一步要求当前格与下一格都在对应方向相连。
-	negative := make([][3]int, 0, tripwireMaxLength)
+	var negative [tripwireMaxLength][3]int
+	negLen := 0
 	cur := pos
-	curState := w.BlockAtNoLoad(cur[0], cur[1], cur[2])
-	_, curProps, _ := registry.StateProps(curState)
+	curBits := startBits
 	for i := 0; i < tripwireMaxLength; i++ {
-		next := offsetDir(cur, axis.negative)
-		nextState := w.BlockAtNoLoad(next[0], next[1], next[2])
-		name, props, ok := registry.StateProps(nextState)
-		if !ok || name != tripwireName || !tripwireConnected(curProps, axis.negative) ||
-			!tripwireConnected(props, axis.positive) {
+		if (curBits & negBit) == 0 {
 			break
 		}
-		negative = append(negative, next)
+		next := offsetDir(cur, axis.negative)
+		nextState := w.BlockAtNoLoad(next[0], next[1], next[2])
+		bits, ok := tb.wireBitsOf(nextState)
+		if !ok || (bits&posBit) == 0 {
+			break
+		}
+		negative[negLen] = next
+		negLen++
 		cur = next
-		curProps = props
+		curBits = bits
 	}
 	negativeEnd := cur
 	// 向 positive 方向扩展。
-	positive := make([][3]int, 0, tripwireMaxLength)
+	var positive [tripwireMaxLength][3]int
+	posLen := 0
 	cur = pos
-	_, curProps, _ = registry.StateProps(w.BlockAtNoLoad(cur[0], cur[1], cur[2]))
+	curBits = startBits
 	for i := 0; i < tripwireMaxLength; i++ {
-		next := offsetDir(cur, axis.positive)
-		nextState := w.BlockAtNoLoad(next[0], next[1], next[2])
-		name, props, ok := registry.StateProps(nextState)
-		if !ok || name != tripwireName || !tripwireConnected(curProps, axis.positive) ||
-			!tripwireConnected(props, axis.negative) {
+		if (curBits & posBit) == 0 {
 			break
 		}
-		positive = append(positive, next)
+		next := offsetDir(cur, axis.positive)
+		nextState := w.BlockAtNoLoad(next[0], next[1], next[2])
+		bits, ok := tb.wireBitsOf(nextState)
+		if !ok || (bits&negBit) == 0 {
+			break
+		}
+		positive[posLen] = next
+		posLen++
 		cur = next
-		curProps = props
+		curBits = bits
 	}
 	positiveEnd := cur
-	if len(negative)+len(positive)+1 < 2 {
+	if negLen+posLen+1 < 2 {
 		return nil, nil, false
 	}
 	// 两端方块必须分别连接到朝向线内的绊线钩。
@@ -177,12 +319,12 @@ func (s *Server) tripwireAxisAt(w *world.World, pos [3]int, axis tripwireAxis) (
 	if !negativeOK || !positiveOK {
 		return nil, nil, false
 	}
-	wires := make([][3]int, 0, len(negative)+len(positive)+1)
-	for i := len(negative) - 1; i >= 0; i-- {
+	wires := make([][3]int, 0, negLen+posLen+1)
+	for i := negLen - 1; i >= 0; i-- {
 		wires = append(wires, negative[i])
 	}
 	wires = append(wires, pos)
-	wires = append(wires, positive...)
+	wires = append(wires, positive[:posLen]...)
 	return wires, [][3]int{negativeHook, positiveHook}, true
 }
 
@@ -191,8 +333,9 @@ func (s *Server) tripwireHookFacing(w *world.World, pos [3]int, facing string) (
 	if _, ok := world.SectionIndex(pos[1]); !ok {
 		return pos, false
 	}
-	name, props, ok := registry.StateProps(w.BlockAtNoLoad(pos[0], pos[1], pos[2]))
-	if !ok || name != tripwireHookName || props["facing"] != facing {
+	state := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
+	f, _, _, ok := tripwireTables().hookInfoOf(state)
+	if !ok || int(f) != horizontalFacingIndex(facing) {
 		return pos, false
 	}
 	return pos, true
@@ -220,35 +363,51 @@ func (s *Server) updateTripwireAt(w *world.World, dim world.Dimension, pos [3]in
 	}
 }
 
+// setTripwireState 写入已查表的绊线/钩子状态，语义与 setRedstoneBlock 一致但避免属性 map 分配。
+func (s *Server) setTripwireState(w *world.World, x, y, z int, oldState, newState uint16) bool {
+	if !w.SetBlockLoaded(x, y, z, newState) {
+		return false
+	}
+	dim := w.Dimension()
+	s.playRedstoneComponentSound(dim, [3]int{x, y, z}, oldState, newState)
+	s.broadcastBlockUpdate(dim, x, y, z, int32(newState))
+	s.updateRedstoneAround(dim, x, y, z)
+	return true
+}
+
 // applyTripwirePower 把通电状态写入线路上所有绊线与钩子（仅变化时写方块）。
 func (s *Server) applyTripwirePower(w *world.World, dim world.Dimension, line *tripwireLine, powered bool) {
-	if w == nil || line == nil {
-		return
+	tb := tripwireTables()
+	var poweredU8 uint8
+	if powered {
+		poweredU8 = 1
 	}
-	value := boolString(powered)
 	for _, cell := range line.wires {
 		state := w.BlockAtNoLoad(cell[0], cell[1], cell[2])
-		name, props, ok := registry.StateProps(state)
-		if !ok || name != tripwireName || props["powered"] == value {
+		bits, ok := tb.wireBitsOf(state)
+		if !ok {
 			continue
 		}
-		next := cloneProps(props)
-		next["powered"] = value
-		s.setRedstoneBlock(w, cell[0], cell[1], cell[2], name, next)
+		isPowered := (bits & twBitPowered) != 0
+		if isPowered == powered {
+			continue
+		}
+		nextBits := bits &^ twBitPowered
+		if powered {
+			nextBits |= twBitPowered
+		}
+		s.setTripwireState(w, cell[0], cell[1], cell[2], state, tb.wireByBit[nextBits])
 	}
 	for _, cell := range line.hooks {
 		state := w.BlockAtNoLoad(cell[0], cell[1], cell[2])
-		name, props, ok := registry.StateProps(state)
-		if !ok || name != tripwireHookName {
+		f, attached, isPowered, ok := tb.hookInfoOf(state)
+		if !ok {
 			continue
 		}
-		if props["powered"] == value && props["attached"] == "true" {
+		if isPowered == powered && attached {
 			continue
 		}
-		next := cloneProps(props)
-		next["powered"] = value
-		next["attached"] = "true"
-		s.setRedstoneBlock(w, cell[0], cell[1], cell[2], name, next)
+		s.setTripwireState(w, cell[0], cell[1], cell[2], state, tb.hookByBit[f][1][poweredU8])
 	}
 }
 
@@ -258,77 +417,86 @@ func (s *Server) updateTripwireConnections(w *world.World, dim world.Dimension, 
 	if w == nil {
 		return
 	}
-	if _, ok := world.SectionIndex(pos[1]); !ok {
-		return
-	}
+	tb := tripwireTables()
 	curState := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
-	curName, curProps, curOK := registry.StateProps(curState)
-	if !curOK {
-		return
-	}
-	neighborInfo := func(dir string) (string, map[string]string, bool, [3]int) {
-		cell := offsetDir(pos, dir)
-		name, props, ok := registry.StateProps(w.BlockAtNoLoad(cell[0], cell[1], cell[2]))
-		return name, props, ok, cell
+	curWireBits, isCurWire := tb.wireBitsOf(curState)
+	curHookFacing, curHookAttached, curHookPowered, isCurHook := uint8(0), false, false, false
+	if !isCurWire {
+		curHookFacing, curHookAttached, curHookPowered, isCurHook = tb.hookInfoOf(curState)
+		if !isCurHook {
+			return
+		}
 	}
 	// 先更新本格：绊线按邻居决定连接；钩子按 facing 前方的绊线决定 attached。
-	if curName == tripwireName {
-		next := cloneProps(curProps)
-		changed := false
-		for _, axis := range tripwireAxes {
-			for _, dir := range []string{axis.negative, axis.positive} {
-				name, props, ok, _ := neighborInfo(dir)
-				connect := ok && name == tripwireName
-				if ok && name == tripwireHookName && props["facing"] == oppositeDir(dir) {
+	dirs := [4]string{"north", "south", "west", "east"}
+	if isCurWire {
+		nextBits := curWireBits
+		for _, dir := range dirs {
+			cell := offsetDir(pos, dir)
+			nState := w.BlockAtNoLoad(cell[0], cell[1], cell[2])
+			_, connect := tb.wireBitsOf(nState)
+			if !connect {
+				if nf, _, _, ok := tb.hookInfoOf(nState); ok && int(nf) == horizontalFacingIndex(oppositeDir(dir)) {
 					connect = true
 				}
-				if next[dir] != boolString(connect) {
-					next[dir] = boolString(connect)
-					changed = true
-				}
+			}
+			bit := dirBitOf(dir)
+			if connect {
+				nextBits |= bit
+			} else {
+				nextBits &^= bit
 			}
 		}
-		if changed {
-			s.setRedstoneBlock(w, pos[0], pos[1], pos[2], curName, next)
-			curProps = next
+		if nextBits != curWireBits {
+			s.setTripwireState(w, pos[0], pos[1], pos[2], curState, tb.wireByBit[nextBits])
 		}
-	} else if curName == tripwireHookName {
-		facing := curProps["facing"]
-		name, _, ok, _ := neighborInfo(facing)
-		attached := ok && name == tripwireName
-		if curProps["attached"] != boolString(attached) {
-			next := cloneProps(curProps)
-			next["attached"] = boolString(attached)
-			s.setRedstoneBlock(w, pos[0], pos[1], pos[2], curName, next)
-			curProps = next
+	} else if isCurHook {
+		facingDir := horizontalFacings[curHookFacing]
+		cell := offsetDir(pos, facingDir)
+		nState := w.BlockAtNoLoad(cell[0], cell[1], cell[2])
+		_, attached := tb.wireBitsOf(nState)
+		if attached != curHookAttached {
+			var attU8, powU8 uint8
+			if attached {
+				attU8 = 1
+			}
+			if curHookPowered {
+				powU8 = 1
+			}
+			s.setTripwireState(w, pos[0], pos[1], pos[2], curState, tb.hookByBit[curHookFacing][attU8][powU8])
 		}
 	}
 	// 再更新邻居：让已有绊线/钩子连接到新方块。
-	for _, axis := range tripwireAxes {
-		for _, dir := range []string{axis.negative, axis.positive} {
-			name, props, ok, cell := neighborInfo(dir)
-			if !ok {
-				continue
+	for _, dir := range dirs {
+		cell := offsetDir(pos, dir)
+		nState := w.BlockAtNoLoad(cell[0], cell[1], cell[2])
+		if nState == world.AirBlock {
+			continue
+		}
+		if nBits, ok := tb.wireBitsOf(nState); ok {
+			connect := isCurWire
+			if isCurHook && int(curHookFacing) == horizontalFacingIndex(dir) {
+				connect = true
 			}
-			switch name {
-			case tripwireName:
-				connect := curName == tripwireName
-				if curName == tripwireHookName && curProps["facing"] == dir {
-					connect = true
+			propBit := dirBitOf(oppositeDir(dir))
+			nextBits := nBits
+			if connect {
+				nextBits |= propBit
+			} else {
+				nextBits &^= propBit
+			}
+			if nextBits != nBits {
+				s.setTripwireState(w, cell[0], cell[1], cell[2], nState, tb.wireByBit[nextBits])
+			}
+			continue
+		}
+		if nf, nAttached, nPowered, ok := tb.hookInfoOf(nState); ok {
+			if isCurWire && !nAttached {
+				var powU8 uint8
+				if nPowered {
+					powU8 = 1
 				}
-				property := oppositeDir(dir)
-				if props[property] != boolString(connect) {
-					next := cloneProps(props)
-					next[property] = boolString(connect)
-					s.setRedstoneBlock(w, cell[0], cell[1], cell[2], name, next)
-				}
-			case tripwireHookName:
-				attached := curName == tripwireName
-				if attached && props["attached"] != "true" {
-					next := cloneProps(props)
-					next["attached"] = "true"
-					s.setRedstoneBlock(w, cell[0], cell[1], cell[2], name, next)
-				}
+				s.setTripwireState(w, cell[0], cell[1], cell[2], nState, tb.hookByBit[nf][1][powU8])
 			}
 		}
 	}

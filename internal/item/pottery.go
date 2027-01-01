@@ -46,18 +46,44 @@ func (s *Stack) SetPotDecorations(decorations []int32) {
 			break
 		}
 	}
-	components := make([]RawComponent, 0, len(s.Components)+1)
+	if !allEmpty {
+		var buf [potDecorationsLimit*5 + 1]byte
+		payload := protocol.AppendVarInt(buf[:0], potDecorationsLimit)
+		for _, value := range values {
+			payload = protocol.AppendVarInt(payload, value)
+		}
+		*s = s.WithComponent(potDecorationsComponentID, payload)
+		return
+	}
+	if componentsNormalized(s.Components) {
+		idx := -1
+		for i, component := range s.Components {
+			if component.ID == potDecorationsComponentID {
+				idx = i
+				break
+			}
+			if component.ID > potDecorationsComponentID {
+				break
+			}
+		}
+		if idx < 0 {
+			return
+		}
+		if len(s.Components) == 1 {
+			s.Components = nil
+			return
+		}
+		out := make([]RawComponent, len(s.Components)-1)
+		copy(out, s.Components[:idx])
+		copy(out[idx:], s.Components[idx+1:])
+		s.Components = out
+		return
+	}
+	components := make([]RawComponent, 0, len(s.Components))
 	for _, component := range s.Components {
 		if component.ID != potDecorationsComponentID {
 			components = append(components, component)
 		}
-	}
-	if !allEmpty {
-		payload := protocol.AppendVarInt(nil, potDecorationsLimit)
-		for _, value := range values {
-			payload = protocol.AppendVarInt(payload, value)
-		}
-		components = append(components, RawComponent{ID: potDecorationsComponentID, Data: payload})
 	}
 	s.Components = normalizeComponents(components)
 }

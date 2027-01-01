@@ -5,6 +5,8 @@
 package item
 
 import (
+	"slices"
+
 	"gmcs/internal/protocol"
 )
 
@@ -36,22 +38,19 @@ func profilePropertyValid(property ProfileProperty) bool {
 		len(property.Signature) <= 1024
 }
 
-func sanitizeProfileProperties(properties []ProfileProperty) []ProfileProperty {
-	if len(properties) == 0 {
-		return nil
+func varIntSize(v int) int {
+	switch {
+	case v < 1<<7:
+		return 1
+	case v < 1<<14:
+		return 2
+	case v < 1<<21:
+		return 3
+	case v < 1<<28:
+		return 4
+	default:
+		return 5
 	}
-	limit := len(properties)
-	if limit > maxProfileProperties {
-		limit = maxProfileProperties
-	}
-	out := make([]ProfileProperty, 0, limit)
-	for _, property := range properties[:limit] {
-		if !profilePropertyValid(property) {
-			continue
-		}
-		out = append(out, property)
-	}
-	return out
 }
 
 // AppendProfilePayload 按 ResolvableProfile.STREAM_CODEC 编码档案组件负载。
@@ -62,8 +61,40 @@ func AppendProfilePayload(dst []byte, profile PlayerProfile) []byte {
 	if len(name) > 16 {
 		name = name[:16]
 	}
-	properties := sanitizeProfileProperties(profile.Properties)
+	var validIdx [maxProfileProperties]uint8
+	validCount := 0
+	limit := len(profile.Properties)
+	if limit > maxProfileProperties {
+		limit = maxProfileProperties
+	}
+	// Estimate payload bytes to avoid repeated buffer growth.
+	size := 1 + 4 + varIntSize(limit)
 	full := name != "" && profile.UUID != ([16]byte{})
+	if full {
+		size += 16 + 1 + len(name)
+	} else {
+		size += 2
+		if name != "" {
+			size += 1 + len(name)
+		}
+		if profile.UUID != ([16]byte{}) {
+			size += 16
+		}
+	}
+	for i := 0; i < limit; i++ {
+		property := profile.Properties[i]
+		if !profilePropertyValid(property) {
+			continue
+		}
+		validIdx[validCount] = uint8(i)
+		validCount++
+		size += varIntSize(len(property.Name)) + len(property.Name) +
+			varIntSize(len(property.Value)) + len(property.Value) + 1
+		if property.Signature != "" {
+			size += varIntSize(len(property.Signature)) + len(property.Signature)
+		}
+	}
+	dst = slices.Grow(dst, size)
 	dst = protocol.AppendBool(dst, full)
 	if full {
 		dst = append(dst, profile.UUID[:]...)
@@ -79,8 +110,9 @@ func AppendProfilePayload(dst []byte, profile PlayerProfile) []byte {
 			dst = append(dst, profile.UUID[:]...)
 		}
 	}
-	dst = protocol.AppendVarInt(dst, int32(len(properties)))
-	for _, property := range properties {
+	dst = protocol.AppendVarInt(dst, int32(validCount))
+	for i := 0; i < validCount; i++ {
+		property := profile.Properties[validIdx[i]]
 		dst = protocol.AppendString(dst, property.Name)
 		dst = protocol.AppendString(dst, property.Value)
 		signed := property.Signature != ""

@@ -137,7 +137,7 @@ func (m *mansionLayout) carve(grid *mansionGrid, x, z int, direction mansionDire
 	}
 	rightX, rightZ := direction.clockwise().step()
 	leftX, leftZ := direction.counterClockwise().step()
-	for _, p := range [][2]int{
+	for _, p := range [7][2]int{
 		{x + rightX, z + rightZ}, {x + leftX, z + leftZ},
 		{x + dx + rightX, z + dz + rightZ}, {x + dx + leftX, z + dz + leftZ},
 		{x + 2*dx, z + 2*dz}, {x + 2*rightX, z + 2*rightZ}, {x + 2*leftX, z + 2*leftZ},
@@ -150,28 +150,41 @@ func (m *mansionLayout) cleanEdges(grid *mansionGrid) bool {
 	changed := false
 	for z := 0; z < 11; z++ {
 		for x := 0; x < 11; x++ {
-			if grid.get(x, z) != 0 {
+			if grid[x][z] != 0 {
 				continue
 			}
 			neighbors := 0
-			for _, d := range []mansionDirection{mansionNorth, mansionEast, mansionSouth, mansionWest} {
-				dx, dz := d.step()
-				if grid.house(x+dx, z+dz) {
-					neighbors++
-				}
+			if grid.house(x, z-1) {
+				neighbors++
+			}
+			if grid.house(x+1, z) {
+				neighbors++
+			}
+			if grid.house(x, z+1) {
+				neighbors++
+			}
+			if grid.house(x-1, z) {
+				neighbors++
 			}
 			if neighbors >= 3 {
-				grid.set(x, z, 2)
+				grid[x][z] = 2
 				changed = true
 			} else if neighbors == 2 {
 				diagonals := 0
-				for _, p := range [][2]int{{1, 1}, {-1, 1}, {1, -1}, {-1, -1}} {
-					if grid.house(x+p[0], z+p[1]) {
-						diagonals++
-					}
+				if grid.house(x+1, z+1) {
+					diagonals++
+				}
+				if grid.house(x-1, z+1) {
+					diagonals++
+				}
+				if grid.house(x+1, z-1) {
+					diagonals++
+				}
+				if grid.house(x-1, z-1) {
+					diagonals++
 				}
 				if diagonals <= 1 {
-					grid.set(x, z, 2)
+					grid[x][z] = 2
 					changed = true
 				}
 			}
@@ -185,7 +198,8 @@ func (m *mansionLayout) sameRoom(x, z, floor, id int) bool {
 }
 
 func (m *mansionLayout) roomDirection(x, z, floor, id int) mansionDirection {
-	for _, d := range []mansionDirection{mansionNorth, mansionEast, mansionSouth, mansionWest} {
+	dirs := [4]mansionDirection{mansionNorth, mansionEast, mansionSouth, mansionWest}
+	for _, d := range dirs {
 		dx, dz := d.step()
 		if m.sameRoom(x+dx, z+dz, floor, id) {
 			return d
@@ -195,11 +209,12 @@ func (m *mansionLayout) roomDirection(x, z, floor, id int) mansionDirection {
 }
 
 func (m *mansionLayout) setupThirdFloor() {
-	var candidates [][2]int
+	var candidatesBuf [121][2]int
+	candidates := candidatesBuf[:0]
 	second := &m.rooms[1]
 	for z := 0; z < 11; z++ {
 		for x := 0; x < 11; x++ {
-			value := second.get(x, z)
+			value := second[x][z]
 			if value&0xf0000 == mansionRoom1x2 && value&mansionRoomEntrance != 0 {
 				candidates = append(candidates, [2]int{x, z})
 			}
@@ -218,17 +233,19 @@ func (m *mansionLayout) setupThirdFloor() {
 	for pz := 0; pz < 11; pz++ {
 		for px := 0; px < 11; px++ {
 			if !m.base.house(px, pz) {
-				m.third.set(px, pz, 5)
+				m.third[px][pz] = 5
 			} else if px == x && pz == z {
-				m.third.set(px, pz, 3)
+				m.third[px][pz] = 3
 			} else if px == endX && pz == endZ {
-				m.third.set(px, pz, 3)
-				m.rooms[2].set(px, pz, mansionCorridor)
+				m.third[px][pz] = 3
+				m.rooms[2][px][pz] = mansionCorridor
 			}
 		}
 	}
-	var directions []mansionDirection
-	for _, d := range []mansionDirection{mansionNorth, mansionEast, mansionSouth, mansionWest} {
+	var dirBuf [4]mansionDirection
+	directions := dirBuf[:0]
+	dirs := [4]mansionDirection{mansionNorth, mansionEast, mansionSouth, mansionWest}
+	for _, d := range dirs {
 		dx, dz := d.step()
 		if m.third.get(endX+dx, endZ+dz) == 0 {
 			directions = append(directions, d)
@@ -247,10 +264,11 @@ func (m *mansionLayout) setupThirdFloor() {
 }
 
 func (m *mansionLayout) identifyRooms(grid, rooms *mansionGrid) {
-	var cells [][2]int
+	var cellsBuf [121][2]int
+	cells := cellsBuf[:0]
 	for z := 0; z < 11; z++ {
 		for x := 0; x < 11; x++ {
-			if grid.get(x, z) == 2 {
+			if grid[x][z] == 2 {
 				cells = append(cells, [2]int{x, z})
 			}
 		}

@@ -87,10 +87,15 @@ func (s *Server) saveForceload() error {
 	s.forceLoadSaveMu.Lock()
 	defer s.forceLoadSaveMu.Unlock()
 	s.forceLoadMu.Lock()
-	entries := make([]diskForceloadChunk, 0)
+	total := 0
+	for _, chunks := range s.forceLoaded {
+		total += len(chunks)
+	}
+	entries := make([]diskForceloadChunk, 0, total)
 	for dim, chunks := range s.forceLoaded {
+		name := dimensionName(dim)
 		for pos := range chunks {
-			entries = append(entries, diskForceloadChunk{Dimension: dimensionName(dim), X: pos.X, Z: pos.Z})
+			entries = append(entries, diskForceloadChunk{Dimension: name, X: pos.X, Z: pos.Z})
 		}
 	}
 	s.forceLoadMu.Unlock()
@@ -118,6 +123,14 @@ func (s *Server) saveForceload() error {
 }
 
 func parseDimensionName(name string) (world.Dimension, bool) {
+	switch name {
+	case "minecraft:overworld", "overworld":
+		return world.DimensionOverworld, true
+	case "minecraft:the_nether", "the_nether":
+		return world.DimensionNether, true
+	case "minecraft:the_end", "the_end":
+		return world.DimensionEnd, true
+	}
 	name = strings.ToLower(strings.TrimSpace(name))
 	if !strings.Contains(name, ":") {
 		name = "minecraft:" + name
@@ -137,6 +150,9 @@ func parseDimensionName(name string) (world.Dimension, bool) {
 func (s *Server) forceLoadSnapshot() map[world.Dimension]map[world.ChunkPos]struct{} {
 	s.forceLoadMu.Lock()
 	defer s.forceLoadMu.Unlock()
+	if len(s.forceLoaded) == 0 {
+		return nil
+	}
 	out := make(map[world.Dimension]map[world.ChunkPos]struct{}, len(s.forceLoaded))
 	for dim, chunks := range s.forceLoaded {
 		set := make(map[world.ChunkPos]struct{}, len(chunks))
@@ -309,10 +325,15 @@ func (s *Server) handleForceloadCommand(player *session, source commandSource, a
 			return
 		}
 		forced := s.forceLoadSnapshot()
-		lines := make([]string, 0)
+		total := 0
+		for _, chunks := range forced {
+			total += len(chunks)
+		}
+		lines := make([]string, 0, total)
 		for dim, chunks := range forced {
+			name := dimensionName(dim)
 			for pos := range chunks {
-				lines = append(lines, fmt.Sprintf("%s:%d,%d", dimensionName(dim), pos.X, pos.Z))
+				lines = append(lines, fmt.Sprintf("%s:%d,%d", name, pos.X, pos.Z))
 			}
 		}
 		sort.Strings(lines)

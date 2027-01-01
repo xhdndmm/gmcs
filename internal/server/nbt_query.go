@@ -284,11 +284,15 @@ func (s *Server) queryEntityNBTByID(dim world.Dimension, entityID int32) mcnbt.C
 		return nil
 	}
 	if tags := s.entityTagsOf(entityUUID); len(tags) > 0 {
-		sorted := append([]string(nil), tags...)
-		sort.Strings(sorted)
-		tagList := make([]any, len(sorted))
-		for i, tag := range sorted {
-			tagList[i] = tag
+		tagList := make([]any, len(tags))
+		if len(tags) == 1 {
+			tagList[0] = tags[0]
+		} else {
+			sorted := append([]string(nil), tags...)
+			sort.Strings(sorted)
+			for i, tag := range sorted {
+				tagList[i] = tag
+			}
 		}
 		root["Tags"] = tagList
 	}

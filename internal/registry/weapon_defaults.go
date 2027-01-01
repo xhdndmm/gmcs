@@ -4,6 +4,8 @@
 
 package registry
 
+import "sync"
+
 // SpearWeaponProfile 保存 1.21.11 七种材料长矛的默认武器数据组件参数，
 // 供长矛刺击（Jab）、冲锋（Charge）、攻击距离、伤害类型与幽匿振动抑制共用。
 type SpearWeaponProfile struct {
@@ -122,12 +124,57 @@ var spearWeaponProfilesByItem = map[string]SpearWeaponProfile{
 	},
 }
 
+type spearWeaponTable struct {
+	minID   int32
+	entries []spearWeaponEntry
+}
+
+type spearWeaponEntry struct {
+	profile SpearWeaponProfile
+	ok      bool
+}
+
+var spearWeaponByID = sync.OnceValue(func() spearWeaponTable {
+	var minID, maxID int32
+	first := true
+	for name := range spearWeaponProfilesByItem {
+		id, ok := ItemIDs[name]
+		if !ok {
+			continue
+		}
+		if first {
+			minID, maxID = id, id
+			first = false
+			continue
+		}
+		if id < minID {
+			minID = id
+		}
+		if id > maxID {
+			maxID = id
+		}
+	}
+	if first {
+		return spearWeaponTable{}
+	}
+	entries := make([]spearWeaponEntry, maxID-minID+1)
+	for name, profile := range spearWeaponProfilesByItem {
+		id, ok := ItemIDs[name]
+		if !ok {
+			continue
+		}
+		entries[id-minID] = spearWeaponEntry{profile: profile, ok: true}
+	}
+	return spearWeaponTable{minID: minID, entries: entries}
+})
+
 // DefaultSpearWeaponProfile 返回长矛物品的默认武器数据组件配置。
 func DefaultSpearWeaponProfile(itemID int32) (SpearWeaponProfile, bool) {
-	name, ok := ItemName(itemID)
-	if !ok {
+	tbl := spearWeaponByID()
+	idx := int(itemID - tbl.minID)
+	if idx < 0 || idx >= len(tbl.entries) {
 		return SpearWeaponProfile{}, false
 	}
-	p, ok := spearWeaponProfilesByItem[name]
-	return p, ok
+	entry := tbl.entries[idx]
+	return entry.profile, entry.ok
 }

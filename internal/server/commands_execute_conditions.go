@@ -19,8 +19,9 @@ import (
 // commandBlockStateMatchesSpec 判定当前方块状态是否匹配命令方块谓词
 // `<方块>[属性=值,...]`（属性是子集匹配；不带属性时只比较方块名）。
 func commandBlockStateMatchesSpec(state uint16, spec string) (bool, error) {
-	name, _, ok := registry.StateProps(state)
-	if !ok {
+	name, actual, hasProps := registry.StateProps(state)
+	if !hasProps {
+		var ok bool
 		name, ok = registry.BlockNameByState(state)
 		if !ok {
 			return false, nil
@@ -58,7 +59,7 @@ func commandBlockStateMatchesSpec(state uint16, spec string) (bool, error) {
 	if len(props) == 0 {
 		return true, nil
 	}
-	if _, actual, ok := registry.StateProps(state); ok {
+	if hasProps {
 		for key, value := range props {
 			if actual[key] != value {
 				return false, nil
@@ -316,7 +317,7 @@ func (s *Server) executeCondition(actor *session, source commandSource, tokens [
 			return false, false, fmt.Errorf("用法：/execute if|unless dimension <维度>")
 		}
 		want := strings.ToLower(strings.TrimSpace(tokens[2]))
-		if !strings.Contains(want, ":") {
+		if strings.IndexByte(want, ':') < 0 {
 			want = "minecraft:" + want
 		}
 		return (dimensionName(source.dim) == want) != negate, true, nil

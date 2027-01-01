@@ -319,22 +319,84 @@ func (e *monumentEmitter) block(x, y, z int) SurfaceBlock {
 	return e.chunk.BlockAt(pos[0], pos[1], pos[2])
 }
 
+func (e *monumentEmitter) clippedWorldBox(x1, y1, z1, x2, y2, z2 int) (wx0, wy0, wz0, wx1, wy1, wz1 int, ok bool) {
+	ax, ay, az := pieceWorldPos(e.box, e.dir, x1, y1, z1)
+	bx, by, bz := pieceWorldPos(e.box, e.dir, x2, y2, z2)
+	if ax <= bx {
+		wx0, wx1 = ax, bx
+	} else {
+		wx0, wx1 = bx, ax
+	}
+	if ay <= by {
+		wy0, wy1 = ay, by
+	} else {
+		wy0, wy1 = by, ay
+	}
+	if az <= bz {
+		wz0, wz1 = az, bz
+	} else {
+		wz0, wz1 = bz, az
+	}
+	cMinX := e.chunk.MinX
+	cMaxX := cMinX + 15
+	if wx1 < cMinX || wx0 > cMaxX {
+		return 0, 0, 0, 0, 0, 0, false
+	}
+	cMinZ := e.chunk.MinZ
+	cMaxZ := cMinZ + 15
+	if wz1 < cMinZ || wz0 > cMaxZ {
+		return 0, 0, 0, 0, 0, 0, false
+	}
+	cMinY := e.chunk.MinY
+	cMaxY := e.chunk.MinY + e.chunk.Height - 1
+	if wy1 < cMinY || wy0 > cMaxY {
+		return 0, 0, 0, 0, 0, 0, false
+	}
+	if wx0 < cMinX {
+		wx0 = cMinX
+	}
+	if wx1 > cMaxX {
+		wx1 = cMaxX
+	}
+	if wy0 < cMinY {
+		wy0 = cMinY
+	}
+	if wy1 > cMaxY {
+		wy1 = cMaxY
+	}
+	if wz0 < cMinZ {
+		wz0 = cMinZ
+	}
+	if wz1 > cMaxZ {
+		wz1 = cMaxZ
+	}
+	return wx0, wy0, wz0, wx1, wy1, wz1, true
+}
+
 func (e *monumentEmitter) fill(x1, y1, z1, x2, y2, z2 int, state SurfaceBlock) {
-	for y := y1; y <= y2; y++ {
-		for x := x1; x <= x2; x++ {
-			for z := z1; z <= z2; z++ {
-				e.set(x, y, z, state)
+	wx0, wy0, wz0, wx1, wy1, wz1, ok := e.clippedWorldBox(x1, y1, z1, x2, y2, z2)
+	if !ok {
+		return
+	}
+	for wy := wy0; wy <= wy1; wy++ {
+		for wx := wx0; wx <= wx1; wx++ {
+			for wz := wz0; wz <= wz1; wz++ {
+				e.chunk.SetBlock(wx, wy, wz, state)
 			}
 		}
 	}
 }
 
 func (e *monumentEmitter) fillWaterOnly(x1, y1, z1, x2, y2, z2 int, state SurfaceBlock) {
-	for y := y1; y <= y2; y++ {
-		for x := x1; x <= x2; x++ {
-			for z := z1; z <= z2; z++ {
-				if e.block(x, y, z).IsWater() {
-					e.set(x, y, z, state)
+	wx0, wy0, wz0, wx1, wy1, wz1, ok := e.clippedWorldBox(x1, y1, z1, x2, y2, z2)
+	if !ok {
+		return
+	}
+	for wy := wy0; wy <= wy1; wy++ {
+		for wx := wx0; wx <= wx1; wx++ {
+			for wz := wz0; wz <= wz1; wz++ {
+				if e.chunk.BlockAt(wx, wy, wz).IsWater() {
+					e.chunk.SetBlock(wx, wy, wz, state)
 				}
 			}
 		}
@@ -342,19 +404,23 @@ func (e *monumentEmitter) fillWaterOnly(x1, y1, z1, x2, y2, z2 int, state Surfac
 }
 
 func (e *monumentEmitter) flood(x1, y1, z1, x2, y2, z2 int) {
-	for y := y1; y <= y2; y++ {
-		for x := x1; x <= x2; x++ {
-			for z := z1; z <= z2; z++ {
-				state := e.block(x, y, z)
+	wx0, wy0, wz0, wx1, wy1, wz1, ok := e.clippedWorldBox(x1, y1, z1, x2, y2, z2)
+	if !ok {
+		return
+	}
+	for wy := wy0; wy <= wy1; wy++ {
+		target := monumentWater
+		if wy >= e.seaLevel {
+			target = airState
+		}
+		for wx := wx0; wx <= wx1; wx++ {
+			for wz := wz0; wz <= wz1; wz++ {
+				state := e.chunk.BlockAt(wx, wy, wz)
 				switch state.Name {
 				case "minecraft:water", "minecraft:ice", "minecraft:packed_ice", "minecraft:blue_ice":
 					continue
 				}
-				if e.box.minY+y >= e.seaLevel {
-					e.set(x, y, z, airState)
-				} else {
-					e.set(x, y, z, monumentWater)
-				}
+				e.chunk.SetBlock(wx, wy, wz, target)
 			}
 		}
 	}

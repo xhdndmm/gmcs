@@ -5,6 +5,8 @@
 package server
 
 import (
+	"sync"
+
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
@@ -83,13 +85,75 @@ var vineHorizontalDirections = [...]vineHorizontalDirection{
 	{-1, 0, vineFaceWest, 0, 2},
 }
 
+type vineRangeInfo struct {
+	start uint16
+	ok    bool
+}
+
+var (
+	vineRangeOnce     sync.Once
+	vineRangeCached   vineRangeInfo
+	weepingRangeOnce  sync.Once
+	weepingRangeInfo  vineRangeInfo
+	weepingPlantID    uint16
+	weepingPlantOK    bool
+	twistingRangeOnce sync.Once
+	twistingRangeInfo vineRangeInfo
+	twistingPlantID   uint16
+	twistingPlantOK   bool
+)
+
+func loadVineRange() vineRangeInfo {
+	vineRangeOnce.Do(func() {
+		defaultState, ok := registry.BlockStateIDs[vineBlockName]
+		if !ok {
+			return
+		}
+		r, ok := registry.BlockStateRangeOf(defaultState)
+		if !ok || r.Name != vineBlockName || r.End-r.Start != 31 {
+			return
+		}
+		vineRangeCached = vineRangeInfo{start: r.Start, ok: true}
+	})
+	return vineRangeCached
+}
+
+func loadGrowingVineInfo(headName string) (vineRangeInfo, uint16, bool) {
+	switch headName {
+	case weepingVinesBlockName:
+		weepingRangeOnce.Do(func() {
+			if defaultState, ok := registry.BlockStateIDs[weepingVinesBlockName]; ok {
+				if r, ok := registry.BlockStateRangeOf(defaultState); ok && r.Name == weepingVinesBlockName && int(r.End-r.Start) == growingVinesMaxAge {
+					weepingRangeInfo = vineRangeInfo{start: r.Start, ok: true}
+				}
+			}
+			weepingPlantID, weepingPlantOK = registry.BlockStateIDs[weepingVinesPlantBlockName]
+		})
+		return weepingRangeInfo, weepingPlantID, weepingPlantOK
+	case twistingVinesBlockName:
+		twistingRangeOnce.Do(func() {
+			if defaultState, ok := registry.BlockStateIDs[twistingVinesBlockName]; ok {
+				if r, ok := registry.BlockStateRangeOf(defaultState); ok && r.Name == twistingVinesBlockName && int(r.End-r.Start) == growingVinesMaxAge {
+					twistingRangeInfo = vineRangeInfo{start: r.Start, ok: true}
+				}
+			}
+			twistingPlantID, twistingPlantOK = registry.BlockStateIDs[twistingVinesPlantBlockName]
+		})
+		return twistingRangeInfo, twistingPlantID, twistingPlantOK
+	}
+	return vineRangeInfo{}, 0, false
+}
+
 // vineStateMask 返回 minecraft:vine 状态的 5 个面掩码。
 func vineStateMask(state uint16) (uint16, bool) {
-	r, ok := registry.BlockStateRangeOf(state)
-	if !ok || r.Name != vineBlockName || r.End-r.Start != 31 {
+	if state == world.AirBlock {
 		return 0, false
 	}
-	return uint16(31) - (state - r.Start), true
+	info := loadVineRange()
+	if !info.ok || state < info.start || state > info.start+31 {
+		return 0, false
+	}
+	return uint16(31) - (state - info.start), true
 }
 
 // vineStateWithMask 返回 minecraft:vine 指定面掩码的状态。
@@ -97,15 +161,11 @@ func vineStateWithMask(mask uint16) (uint16, bool) {
 	if mask == 0 || mask&^uint16(vineFaceAll) != 0 {
 		return 0, false
 	}
-	defaultState, ok := registry.BlockStateIDs[vineBlockName]
-	if !ok {
+	info := loadVineRange()
+	if !info.ok {
 		return 0, false
 	}
-	r, ok := registry.BlockStateRangeOf(defaultState)
-	if !ok || r.Name != vineBlockName || r.End-r.Start != 31 {
-		return 0, false
-	}
-	return r.Start + (uint16(vineFaceAll) - mask), true
+	return info.start + (uint16(vineFaceAll) - mask), true
 }
 
 // vinePlacementMask 返回 (x,y,z) 上一格新藤蔓可依附的全部面：每个面都要求
@@ -242,25 +302,26 @@ func (s *Server) growVineUpward(w *world.World, key containerKey) {
 
 // growingVinesAgeOf 返回 weeping_vines/twisting_vines 尖端的 age。
 func growingVinesAgeOf(state uint16, headName string) (int, bool) {
-	r, ok := registry.BlockStateRangeOf(state)
-	if !ok || r.Name != headName || int(r.End-r.Start) != growingVinesMaxAge {
+	if state == world.AirBlock {
 		return 0, false
 	}
-	return int(state - r.Start), true
+	info, _, _ := loadGrowingVineInfo(headName)
+	if !info.ok || state < info.start || state > info.start+growingVinesMaxAge {
+		return 0, false
+	}
+	return int(state - info.start), true
 }
 
 // growingVinesStateWithAge 返回 weeping_vines/twisting_vines 指定 age 的状态。
 func growingVinesStateWithAge(headName string, age int) (uint16, bool) {
-	defaultState, ok := registry.BlockStateIDs[headName]
-	if !ok {
+	if age < 0 || age > growingVinesMaxAge {
 		return 0, false
 	}
-	r, ok := registry.BlockStateRangeOf(defaultState)
-	if !ok || r.Name != headName || int(r.End-r.Start) != growingVinesMaxAge ||
-		age < 0 || age > growingVinesMaxAge {
+	info, _, _ := loadGrowingVineInfo(headName)
+	if !info.ok {
 		return 0, false
 	}
-	return r.Start + uint16(age), true
+	return info.start + uint16(age), true
 }
 
 // tickWeepingVinesAt 对垂泪藤尖端执行一次随机刻（向下生长）。
@@ -289,14 +350,11 @@ func (s *Server) tickGrowingVinesAt(w *world.World, key containerKey, state uint
 	if w.BlockAtNoLoad(key.x, ny, key.z) != world.AirBlock {
 		return
 	}
-	head, ok := growingVinesStateWithAge(headName, age+1)
-	if !ok {
+	info, body, bodyOK := loadGrowingVineInfo(headName)
+	if !info.ok || !bodyOK {
 		return
 	}
-	body, ok := registry.BlockStateIDs[bodyName]
-	if !ok {
-		return
-	}
+	head := info.start + uint16(age+1)
 	if !w.SetBlockLoaded(key.x, ny, key.z, head) {
 		return
 	}

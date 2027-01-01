@@ -79,6 +79,18 @@ func (s *Server) commandEntityTeam(name string) string {
 
 // commandTeamMatches 支持 team=red 与 team=!red。
 func commandTeamMatches(actual, wanted string) bool {
+	if len(wanted) > 0 && wanted[0] != ' ' && wanted[0] != '\t' && wanted[len(wanted)-1] != ' ' && wanted[len(wanted)-1] != '\t' {
+		if wanted[0] != '!' {
+			if actual == wanted {
+				return true
+			}
+			return strings.EqualFold(actual, wanted)
+		}
+		if actual == wanted[1:] {
+			return false
+		}
+		return !strings.EqualFold(actual, wanted[1:])
+	}
 	wanted = strings.TrimSpace(wanted)
 	negate := strings.HasPrefix(wanted, "!")
 	if negate {
@@ -489,16 +501,17 @@ var teamColorNames = [...]string{
 	"red", "light_purple", "yellow", "white",
 }
 
+var teamColorIDs = map[string]int32{
+	"black": 0, "dark_blue": 1, "dark_green": 2, "dark_aqua": 3,
+	"dark_red": 4, "dark_purple": 5, "gold": 6, "gray": 7,
+	"dark_gray": 8, "blue": 9, "green": 10, "aqua": 11,
+	"red": 12, "light_purple": 13, "yellow": 14, "white": 15,
+	"reset": -1,
+}
+
 func teamColorID(value string) (int32, bool) {
-	value = strings.ToLower(strings.TrimPrefix(value, "minecraft:"))
-	colors := map[string]int32{
-		"black": 0, "dark_blue": 1, "dark_green": 2, "dark_aqua": 3,
-		"dark_red": 4, "dark_purple": 5, "gold": 6, "gray": 7,
-		"dark_gray": 8, "blue": 9, "green": 10, "aqua": 11,
-		"red": 12, "light_purple": 13, "yellow": 14, "white": 15,
-		"reset": -1,
-	}
-	color, ok := colors[value]
+	value = normalizeScoreboardLowerTrim(strings.TrimPrefix(value, "minecraft:"))
+	color, ok := teamColorIDs[value]
 	return color, ok
 }
 

@@ -6,6 +6,7 @@ package server
 
 import (
 	"strings"
+	"sync"
 
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
@@ -78,22 +79,52 @@ func horizontalFacingIndex(dir string) int {
 // horizontalFacings 是 facing 类属性的取值顺序（原版 Direction 枚举的水平四向）。
 var horizontalFacings = [4]string{"north", "south", "west", "east"}
 
+// torchWallVariant 是地面火把 → 墙式火把的零分配查询。
+func torchWallVariant(name string) (string, bool) {
+	switch name {
+	case "minecraft:copper_torch":
+		return copperWallTorchName, true
+	case "minecraft:torch":
+		return "minecraft:wall_torch", true
+	case "minecraft:soul_torch":
+		return "minecraft:soul_wall_torch", true
+	case "minecraft:redstone_torch":
+		return "minecraft:redstone_wall_torch", true
+	}
+	return "", false
+}
+
 // horizontalFacingOrdinal 校验并返回水平朝向的枚举序号（north=0、south=1、
 // west=2、east=3）；其它取值返回 false。
 func horizontalFacingOrdinal(dir string) (int, bool) {
-	index := horizontalFacingIndex(dir)
-	if horizontalFacings[index] != dir {
-		return 0, false
+	switch dir {
+	case "north":
+		return 0, true
+	case "south":
+		return 1, true
+	case "west":
+		return 2, true
+	case "east":
+		return 3, true
 	}
-	return index, true
+	return 0, false
 }
 
 // directionIndex 返回六向朝向在放置表里的索引（0=down…5=east）。
 func directionIndex(dir string) int {
-	for i, name := range faceNames {
-		if name == dir {
-			return i
-		}
+	switch dir {
+	case "down":
+		return 0
+	case "up":
+		return 1
+	case "north":
+		return 2
+	case "south":
+		return 3
+	case "west":
+		return 4
+	case "east":
+		return 5
 	}
 	return 0
 }
@@ -134,7 +165,7 @@ func orientPlacement(name string, state uint16, yaw, pitch float32, use protocol
 		return headPlacementState(name, yaw, use)
 	}
 	// 火把：按点击面选择地面/墙式变体。
-	if wallName, ok := torchWallVariants[name]; ok {
+	if wallName, ok := torchWallVariant(name); ok {
 		switch {
 		case use.Direction == 0: // 底面
 			return 0, "", false
@@ -216,26 +247,55 @@ func orientPlacement(name string, state uint16, yaw, pitch float32, use protocol
 	return state, name, true
 }
 
+type trapdoorLookupEntry struct {
+	name    string
+	half    uint8
+	facing  uint8
+	variant uint8 // 0=closed, 1=open, 2=powered
+}
+
+var trapdoorStateCache = sync.OnceValue(func() map[uint16]trapdoorLookupEntry {
+	cache := make(map[uint16]trapdoorLookupEntry, len(registry.PlacementTrapdoors)*24)
+	for name, table := range registry.PlacementTrapdoors {
+		for half := 0; half < 2; half++ {
+			for facing := 0; facing < 4; facing++ {
+				cache[table[half][facing]] = trapdoorLookupEntry{name: name, half: uint8(half), facing: uint8(facing), variant: 0}
+			}
+		}
+	}
+	for name, table := range registry.PlacementTrapdoorsOpen {
+		for half := 0; half < 2; half++ {
+			for facing := 0; facing < 4; facing++ {
+				cache[table[half][facing]] = trapdoorLookupEntry{name: name, half: uint8(half), facing: uint8(facing), variant: 1}
+			}
+		}
+	}
+	for name, table := range registry.PlacementTrapdoorsPowered {
+		for half := 0; half < 2; half++ {
+			for facing := 0; facing < 4; facing++ {
+				cache[table[half][facing]] = trapdoorLookupEntry{name: name, half: uint8(half), facing: uint8(facing), variant: 2}
+			}
+		}
+	}
+	return cache
+})
+
 // poweredTrapdoorState 把关闭活板门状态映射为 open=true、powered=true 的
 // 放置状态。原版 TrapDoorBlock.getStateForPlacement 在目标位置有红石信号
 // 时直接使用该状态；half 与 facing 由普通放置规则决定。
 func poweredTrapdoorState(name string, closed uint16) (uint16, bool) {
-	closedTable, ok := registry.PlacementTrapdoors[name]
-	if !ok {
+	if closed == world.AirBlock {
+		return 0, false
+	}
+	entry, ok := trapdoorStateCache()[closed]
+	if !ok || entry.name != name || entry.variant != 0 {
 		return 0, false
 	}
 	openTable, ok := registry.PlacementTrapdoorsPowered[name]
 	if !ok {
 		return 0, false
 	}
-	for half := 0; half < 2; half++ {
-		for facing := 0; facing < 4; facing++ {
-			if closedTable[half][facing] == closed {
-				return openTable[half][facing], true
-			}
-		}
-	}
-	return 0, false
+	return openTable[entry.half][entry.facing], true
 }
 
 // tryMergeSlab 处理“点击单半砖时叠成双半砖”（原版 SlabBlock.canBeReplaced：
@@ -268,45 +328,37 @@ func (s *Server) tryMergeSlab(player *session, w *world.World, dim world.Dimensi
 // toggleTrapdoor 处理右键开合活板门（原版 TrapDoorBlock.useWithoutItem：
 // 切换 open，保留 facing/half/powered）。返回 true 表示已处理。
 func (s *Server) toggleTrapdoor(player *session, w *world.World, use protocol.UseItemOn, current uint16) bool {
+	if current == world.AirBlock {
+		return false
+	}
 	if s.spawnProtected(player, use.X, use.Z) {
 		return false
 	}
-	name, ok := s.blockNameOf(current)
-	if !ok || !strings.HasSuffix(name, "_trapdoor") || name == "minecraft:iron_trapdoor" {
-		return false
-	}
-	closed, ok := registry.PlacementTrapdoors[name]
-	if !ok {
-		return false
-	}
-	open, ok := registry.PlacementTrapdoorsOpen[name]
-	if !ok {
+	entry, ok := trapdoorStateCache()[current]
+	if !ok || entry.variant > 1 || entry.name == "minecraft:iron_trapdoor" {
 		return false
 	}
 	var next uint16
-	found, opening := false, false
-	for half := 0; half < 2 && !found; half++ {
-		for facing := 0; facing < 4; facing++ {
-			switch current {
-			case closed[half][facing]:
-				next, found, opening = open[half][facing], true, true
-			case open[half][facing]:
-				next, found, opening = closed[half][facing], true, false
-			}
-			if found {
-				break
-			}
+	var opening bool
+	if entry.variant == 0 {
+		open, exists := registry.PlacementTrapdoorsOpen[entry.name]
+		if !exists {
+			return false
 		}
-	}
-	if !found {
-		return false
+		next, opening = open[entry.half][entry.facing], true
+	} else {
+		closed, exists := registry.PlacementTrapdoors[entry.name]
+		if !exists {
+			return false
+		}
+		next, opening = closed[entry.half][entry.facing], false
 	}
 	if !w.SetBlockLoaded(use.X, use.Y, use.Z, next) {
 		return false
 	}
 	s.broadcastBlockUpdate(player.dimensionID(), use.X, use.Y, use.Z, int32(next))
 	// 开合音效（原版 TrapDoorBlock.useWithoutItem 的 playSound）。
-	s.playTrapdoorSound(player.dimensionID(), [3]int{use.X, use.Y, use.Z}, name, opening)
+	s.playTrapdoorSound(player.dimensionID(), [3]int{use.X, use.Y, use.Z}, entry.name, opening)
 	return true
 }
 
@@ -316,16 +368,61 @@ func (s *Server) toggleTrapdoor(player *session, w *world.World, use protocol.Us
 // hinge 由 DoorBlock.getHinge 决定（邻居坚固面/相邻门 + 点击位置回退），
 // open/powered = 位置（含上方一格）是否有红石信号。
 
+type doorLookupEntry struct {
+	name    string
+	half    uint8
+	facing  uint8
+	hinge   uint8
+	variant uint8 // 0=closed, 1=open, 2=powered
+}
+
+var doorStateCache = sync.OnceValue(func() map[uint16]doorLookupEntry {
+	cache := make(map[uint16]doorLookupEntry, len(registry.PlacementDoors)*48)
+	for name, table := range registry.PlacementDoors {
+		for half := 0; half < 2; half++ {
+			for facing := 0; facing < 4; facing++ {
+				for hinge := 0; hinge < 2; hinge++ {
+					cache[table[half][facing][hinge]] = doorLookupEntry{
+						name: name, half: uint8(half), facing: uint8(facing), hinge: uint8(hinge), variant: 0,
+					}
+				}
+			}
+		}
+	}
+	for name, table := range registry.PlacementDoorsOpen {
+		for half := 0; half < 2; half++ {
+			for facing := 0; facing < 4; facing++ {
+				for hinge := 0; hinge < 2; hinge++ {
+					cache[table[half][facing][hinge]] = doorLookupEntry{
+						name: name, half: uint8(half), facing: uint8(facing), hinge: uint8(hinge), variant: 1,
+					}
+				}
+			}
+		}
+	}
+	for name, table := range registry.PlacementDoorsPowered {
+		for half := 0; half < 2; half++ {
+			for facing := 0; facing < 4; facing++ {
+				for hinge := 0; hinge < 2; hinge++ {
+					cache[table[half][facing][hinge]] = doorLookupEntry{
+						name: name, half: uint8(half), facing: uint8(facing), hinge: uint8(hinge), variant: 2,
+					}
+				}
+			}
+		}
+	}
+	return cache
+})
+
 // doorLowerAt 报告该位置是否为门的下半格（原版 DoorBlock.getHinge 中的
 // `state.getBlock() instanceof DoorBlock && HALF == LOWER`）。
 func (s *Server) doorLowerAt(w *world.World, pos [3]int) bool {
 	state := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
-	name, ok := s.blockNameOf(state)
-	if !ok {
+	if state == world.AirBlock {
 		return false
 	}
-	half, ok := doorHalfOf(name, state)
-	return ok && half == 0
+	entry, ok := doorStateCache()[state]
+	return ok && entry.variant <= 1 && entry.half == 0
 }
 
 // doorHingeIndex 返回门的铰链索引（0=left、1=right），移植原版
@@ -399,24 +496,14 @@ func doorHingeFallback(use protocol.UseItemOn, face string) int {
 
 // doorHalfOf 返回门状态所处的半格（0=lower、1=upper）。
 func doorHalfOf(name string, state uint16) (int, bool) {
-	for _, tables := range []map[string][2][4][2]uint16{
-		registry.PlacementDoors, registry.PlacementDoorsOpen,
-	} {
-		table, ok := tables[name]
-		if !ok {
-			continue
-		}
-		for half := 0; half < 2; half++ {
-			for facing := 0; facing < 4; facing++ {
-				for hinge := 0; hinge < 2; hinge++ {
-					if table[half][facing][hinge] == state {
-						return half, true
-					}
-				}
-			}
-		}
+	if state == world.AirBlock {
+		return 0, false
 	}
-	return 0, false
+	entry, ok := doorStateCache()[state]
+	if !ok || entry.name != name || entry.variant > 1 {
+		return 0, false
+	}
+	return int(entry.half), true
 }
 
 // isIronDoorName 报告方块名是否为铁门（只能用红石开合）。
@@ -483,70 +570,55 @@ func (s *Server) placeDoor(player *session, w *world.World, dim world.Dimension,
 
 // doorIsOpenState 报告门状态是否为打开状态。
 func doorIsOpenState(name string, state uint16) bool {
-	table, ok := registry.PlacementDoorsOpen[name]
-	if !ok {
+	if state == world.AirBlock {
 		return false
 	}
-	for half := 0; half < 2; half++ {
-		for facing := 0; facing < 4; facing++ {
-			for hinge := 0; hinge < 2; hinge++ {
-				if table[half][facing][hinge] == state {
-					return true
-				}
-			}
-		}
-	}
-	return false
+	entry, ok := doorStateCache()[state]
+	return ok && entry.name == name && entry.variant == 1
 }
 
 // setDoorOpen 直接设置门的开合状态（上下两格）。opening 为 true 时打开；
 // 返回是否成功。供玩家右键与村民 AI 共用。
 func (s *Server) setDoorOpen(w *world.World, dim world.Dimension, pos [3]int, current uint16, opening bool) bool {
-	name, ok := s.blockNameOf(current)
-	if !ok || isIronDoorName(name) {
+	if current == world.AirBlock {
 		return false
 	}
-	closed, ok := registry.PlacementDoors[name]
-	if !ok {
+	entry, ok := doorStateCache()[current]
+	if !ok || entry.variant > 1 || isIronDoorName(entry.name) {
 		return false
 	}
-	open, ok := registry.PlacementDoorsOpen[name]
-	if !ok {
+	if (entry.variant == 0) != opening {
 		return false
 	}
-	half, ok := doorHalfOf(name, current)
-	if !ok {
-		return false
-	}
-	next, sibling := uint16(0), uint16(0)
-	found := false
-	for facing := 0; facing < 4 && !found; facing++ {
-		for hinge := 0; hinge < 2; hinge++ {
-			switch {
-			case opening && current == closed[half][facing][hinge]:
-				next, sibling, found = open[half][facing][hinge], open[1-half][facing][hinge], true
-			case !opening && current == open[half][facing][hinge]:
-				next, sibling, found = closed[half][facing][hinge], closed[1-half][facing][hinge], true
-			}
-			if found {
-				break
-			}
+	var next, sibling uint16
+	if opening {
+		open, exists := registry.PlacementDoorsOpen[entry.name]
+		if !exists {
+			return false
 		}
-	}
-	if !found {
-		return false
+		next = open[entry.half][entry.facing][entry.hinge]
+		sibling = open[1-entry.half][entry.facing][entry.hinge]
+	} else {
+		closed, exists := registry.PlacementDoors[entry.name]
+		if !exists {
+			return false
+		}
+		next = closed[entry.half][entry.facing][entry.hinge]
+		sibling = closed[1-entry.half][entry.facing][entry.hinge]
 	}
 	if !w.SetBlockLoaded(pos[0], pos[1], pos[2], next) {
 		return false
 	}
 	s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))
 	siblingY := pos[1] + 1
-	if half == 1 {
+	if entry.half == 1 {
 		siblingY = pos[1] - 1
 	}
-	if siblingName, ok := s.blockNameOf(w.BlockAtNoLoad(pos[0], siblingY, pos[2])); ok && siblingName == name {
-		if w.SetBlockLoaded(pos[0], siblingY, pos[2], sibling) {
-			s.broadcastBlockUpdate(dim, pos[0], siblingY, pos[2], int32(sibling))
+	if siblingState := w.BlockAtNoLoad(pos[0], siblingY, pos[2]); siblingState != world.AirBlock {
+		if siblingEntry, exists := doorStateCache()[siblingState]; exists && siblingEntry.name == entry.name {
+			if w.SetBlockLoaded(pos[0], siblingY, pos[2], sibling) {
+				s.broadcastBlockUpdate(dim, pos[0], siblingY, pos[2], int32(sibling))
+			}
 		}
 	}
 	return true
@@ -567,46 +639,34 @@ func mobOpensDoors(kind mobKind) bool {
 // toggleDoor 处理右键开合门（原版 DoorBlock.useWithoutItem：切换 open，
 // 通过邻居更新把同样的 open 值同步到另一半；铁门只能由红石打开）。
 func (s *Server) toggleDoor(player *session, w *world.World, use protocol.UseItemOn, current uint16) bool {
+	if current == world.AirBlock {
+		return false
+	}
 	if s.spawnProtected(player, use.X, use.Z) {
 		return false
 	}
-	name, ok := s.blockNameOf(current)
-	if !ok || isIronDoorName(name) {
+	entry, ok := doorStateCache()[current]
+	if !ok || entry.variant > 1 || isIronDoorName(entry.name) {
 		return false
 	}
-	closed, ok := registry.PlacementDoors[name]
-	if !ok {
-		return false
-	}
-	open, ok := registry.PlacementDoorsOpen[name]
-	if !ok {
-		return false
-	}
-	half, ok := doorHalfOf(name, current)
-	if !ok {
-		return false
-	}
-	next, sibling := uint16(0), uint16(0)
-	found, opening := false, false
-	for facing := 0; facing < 4 && !found; facing++ {
-		for hinge := 0; hinge < 2; hinge++ {
-			switch current {
-			case closed[half][facing][hinge]:
-				next = open[half][facing][hinge]
-				sibling = open[1-half][facing][hinge]
-				found, opening = true, true
-			case open[half][facing][hinge]:
-				next = closed[half][facing][hinge]
-				sibling = closed[1-half][facing][hinge]
-				found, opening = true, false
-			}
-			if found {
-				break
-			}
+	var next, sibling uint16
+	var opening bool
+	if entry.variant == 0 {
+		open, exists := registry.PlacementDoorsOpen[entry.name]
+		if !exists {
+			return false
 		}
-	}
-	if !found {
-		return false
+		next = open[entry.half][entry.facing][entry.hinge]
+		sibling = open[1-entry.half][entry.facing][entry.hinge]
+		opening = true
+	} else {
+		closed, exists := registry.PlacementDoors[entry.name]
+		if !exists {
+			return false
+		}
+		next = closed[entry.half][entry.facing][entry.hinge]
+		sibling = closed[1-entry.half][entry.facing][entry.hinge]
+		opening = false
 	}
 	dim := player.dimensionID()
 	if w.SetBlockLoaded(use.X, use.Y, use.Z, next) {
@@ -614,44 +674,46 @@ func (s *Server) toggleDoor(player *session, w *world.World, use protocol.UseIte
 	}
 	// 另一半（半格索引相反的 y 方向）。
 	siblingY := use.Y + 1
-	if half == 1 {
+	if entry.half == 1 {
 		siblingY = use.Y - 1
 	}
-	if siblingName, ok := s.blockNameOf(w.BlockAtNoLoad(use.X, siblingY, use.Z)); ok && siblingName == name {
-		if w.SetBlockLoaded(use.X, siblingY, use.Z, sibling) {
-			s.broadcastBlockUpdate(dim, use.X, siblingY, use.Z, int32(sibling))
+	if siblingState := w.BlockAtNoLoad(use.X, siblingY, use.Z); siblingState != world.AirBlock {
+		if siblingEntry, exists := doorStateCache()[siblingState]; exists && siblingEntry.name == entry.name {
+			if w.SetBlockLoaded(use.X, siblingY, use.Z, sibling) {
+				s.broadcastBlockUpdate(dim, use.X, siblingY, use.Z, int32(sibling))
+			}
 		}
 	}
 	// 开合音效以门的下半格为中心（原版 DoorBlock.setOpen 用当前格，
 	// 客户端表现为同一位置；gmcs 统一取下半格便于两半一致）。
 	baseY := use.Y
-	if half == 1 {
+	if entry.half == 1 {
 		baseY = use.Y - 1
 	}
-	s.playDoorSound(dim, [3]int{use.X, baseY, use.Z}, name, opening)
+	s.playDoorSound(dim, [3]int{use.X, baseY, use.Z}, entry.name, opening)
 	return true
 }
 
 // removeDoorPair 在门的一格被移除后移除另一格（不掉落，掉落由被破坏格的
 // 战利品表结算：只有下半格掉落门）。
 func (s *Server) removeDoorPair(w *world.World, dim world.Dimension, x, y, z int, state uint16) {
-	name, ok := s.blockNameOf(state)
-	if !ok {
+	if state == world.AirBlock {
 		return
 	}
-	half, ok := doorHalfOf(name, state)
-	if !ok {
+	entry, ok := doorStateCache()[state]
+	if !ok || entry.variant > 1 {
 		return
 	}
 	siblingY := y + 1
-	if half == 1 {
+	if entry.half == 1 {
 		siblingY = y - 1
 	}
 	other := w.BlockAtNoLoad(x, siblingY, z)
-	if otherName, ok := s.blockNameOf(other); !ok || otherName != name {
+	if other == world.AirBlock {
 		return
 	}
-	if otherHalf, ok := doorHalfOf(name, other); !ok || otherHalf == half {
+	otherEntry, ok := doorStateCache()[other]
+	if !ok || otherEntry.variant > 1 || otherEntry.name != entry.name || otherEntry.half == entry.half {
 		return
 	}
 	if w.SetBlockLoaded(x, siblingY, z, world.AirBlock) {

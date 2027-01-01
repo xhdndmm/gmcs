@@ -7,6 +7,7 @@ package server
 import (
 	"log/slog"
 	"math"
+	"sync"
 
 	"gmcs/internal/config"
 	"gmcs/internal/item"
@@ -51,6 +52,54 @@ var beeFlowerBlocks = map[string]bool{
 	"minecraft:torchflower":        true,
 }
 
+type beeBlockStateSet struct {
+	flower [65536]bool
+	hive   [65536]bool
+	crop   [65536]bool
+}
+
+var beeBlockStates = sync.OnceValue(func() *beeBlockStateSet {
+	set := &beeBlockStateSet{}
+	for name := range beeFlowerBlocks {
+		if base, ok := registry.BlockStateIDs[name]; ok {
+			if r, ok := registry.BlockStateRangeOf(base); ok {
+				for st := int(r.Start); st <= int(r.End); st++ {
+					set.flower[st] = true
+				}
+			} else {
+				set.flower[base] = true
+			}
+		}
+	}
+	for _, name := range [2]string{"minecraft:bee_nest", "minecraft:beehive"} {
+		if base, ok := registry.BlockStateIDs[name]; ok {
+			if r, ok := registry.BlockStateRangeOf(base); ok {
+				for st := int(r.Start); st <= int(r.End); st++ {
+					set.hive[st] = true
+				}
+			} else {
+				set.hive[base] = true
+			}
+		}
+	}
+	for _, name := range [8]string{
+		"minecraft:wheat", "minecraft:carrots", "minecraft:potatoes",
+		"minecraft:beetroots", "minecraft:melon_stem", "minecraft:pumpkin_stem",
+		"minecraft:sweet_berry_bush", "minecraft:torchflower_crop",
+	} {
+		if base, ok := registry.BlockStateIDs[name]; ok {
+			if r, ok := registry.BlockStateRangeOf(base); ok {
+				for st := int(r.Start); st <= int(r.End); st++ {
+					set.crop[st] = true
+				}
+			} else {
+				set.crop[base] = true
+			}
+		}
+	}
+	return set
+})
+
 // beePollinates 报告该方块是否可被蜜蜂授粉催熟（作物类）。
 func beePollinates(name string) bool {
 	switch name {
@@ -68,15 +117,16 @@ func (s *Server) pollinateNearbyCrops(w *world.World, dim world.Dimension, x, y,
 		return
 	}
 	bx, by, bz := int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))
+	states := beeBlockStates()
+	var col [3]uint16
 	for dx := -2; dx <= 2; dx++ {
-		for dy := -1; dy <= 1; dy++ {
-			if _, ok := world.SectionIndex(by + dy); !ok {
-				continue
-			}
-			for dz := -2; dz <= 2; dz++ {
-				state := w.BlockAtNoLoad(bx+dx, by+dy, bz+dz)
-				name, ok := registry.BlockNameByState(state)
-				if !ok || !beePollinates(name) {
+		cx := bx + dx
+		for dz := -2; dz <= 2; dz++ {
+			cz := bz + dz
+			n := w.LoadedColumn(cx, by-1, by+1, cz, col[:])
+			for i := 0; i < n; i++ {
+				state := col[i]
+				if state == world.AirBlock || !states.crop[state] {
 					continue
 				}
 				age, ok := registry.BlockStateAge(state)
@@ -85,8 +135,9 @@ func (s *Server) pollinateNearbyCrops(w *world.World, dim world.Dimension, x, y,
 					continue
 				}
 				next, ok := registry.BlockStateWithAge(state, age+1)
-				if ok && w.SetBlock(bx+dx, by+dy, bz+dz, next) {
-					s.broadcastBlockUpdate(dim, bx+dx, by+dy, bz+dz, int32(next))
+				cy := by - 1 + i
+				if ok && w.SetBlock(cx, cy, cz, next) {
+					s.broadcastBlockUpdate(dim, cx, cy, cz, int32(next))
 				}
 			}
 		}
@@ -99,26 +150,38 @@ func (s *Server) findBeeFlower(w *world.World, x, y, z float64) (float64, float6
 		return 0, 0, 0, false
 	}
 	bx, by, bz := int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))
-	bestX, bestY, bestZ, best := 0, 0, 0, math.MaxFloat64
+	states := beeBlockStates()
+	bestX, bestY, bestZ := 0, 0, 0
+	best := math.MaxInt
+	var col [7]uint16
 	for dx := -8; dx <= 8; dx++ {
+		dx2 := dx * dx
+		if dx2 >= best {
+			continue
+		}
+		cx := bx + dx
 		for dz := -8; dz <= 8; dz++ {
-			for dy := -3; dy <= 3; dy++ {
-				if _, ok := world.SectionIndex(by + dy); !ok {
+			dxz2 := dx2 + dz*dz
+			if dxz2 >= best {
+				continue
+			}
+			cz := bz + dz
+			n := w.LoadedColumn(cx, by-3, by+3, cz, col[:])
+			for i := 0; i < n; i++ {
+				state := col[i]
+				if state == world.AirBlock || !states.flower[state] {
 					continue
 				}
-				name, ok := registry.BlockNameByState(w.BlockAtNoLoad(bx+dx, by+dy, bz+dz))
-				if !ok || !beeFlowerBlocks[name] {
-					continue
-				}
-				dist := float64(dx*dx + dz*dz + dy*dy)
+				dy := i - 3
+				dist := dxz2 + dy*dy
 				if dist < best {
 					best = dist
-					bestX, bestY, bestZ = bx+dx, by+dy, bz+dz
+					bestX, bestY, bestZ = cx, by+dy, cz
 				}
 			}
 		}
 	}
-	if best == math.MaxFloat64 {
+	if best == math.MaxInt {
 		return 0, 0, 0, false
 	}
 	return float64(bestX) + 0.5, float64(bestY) + 0.5, float64(bestZ) + 0.5, true
@@ -130,26 +193,38 @@ func (s *Server) findBeeHive(w *world.World, x, y, z float64) (float64, float64,
 		return 0, 0, 0, false
 	}
 	bx, by, bz := int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))
-	bestX, bestY, bestZ, best := 0, 0, 0, math.MaxFloat64
+	states := beeBlockStates()
+	bestX, bestY, bestZ := 0, 0, 0
+	best := math.MaxInt
+	var col [13]uint16
 	for dx := -16; dx <= 16; dx++ {
+		dx2 := dx * dx
+		if dx2 >= best {
+			continue
+		}
+		cx := bx + dx
 		for dz := -16; dz <= 16; dz++ {
-			for dy := -6; dy <= 6; dy++ {
-				if _, ok := world.SectionIndex(by + dy); !ok {
+			dxz2 := dx2 + dz*dz
+			if dxz2 >= best {
+				continue
+			}
+			cz := bz + dz
+			n := w.LoadedColumn(cx, by-6, by+6, cz, col[:])
+			for i := 0; i < n; i++ {
+				state := col[i]
+				if state == world.AirBlock || !states.hive[state] {
 					continue
 				}
-				name, ok := registry.BlockNameByState(w.BlockAtNoLoad(bx+dx, by+dy, bz+dz))
-				if !ok || !beeHiveBlockName(name) {
-					continue
-				}
-				dist := float64(dx*dx + dz*dz + dy*dy)
+				dy := i - 6
+				dist := dxz2 + dy*dy
 				if dist < best {
 					best = dist
-					bestX, bestY, bestZ = bx+dx, by+dy, bz+dz
+					bestX, bestY, bestZ = cx, by+dy, cz
 				}
 			}
 		}
 	}
-	if best == math.MaxFloat64 {
+	if best == math.MaxInt {
 		return 0, 0, 0, false
 	}
 	return float64(bestX) + 0.5, float64(bestY) + 0.5, float64(bestZ) + 0.5, true
@@ -165,9 +240,8 @@ func (s *Server) beeTargetIsHive(w *world.World, x, y, z float64) bool {
 	if w == nil || (x == 0 && y == 0 && z == 0) {
 		return false
 	}
-	name, ok := registry.BlockNameByState(w.BlockAtNoLoad(
-		int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))))
-	return ok && beeHiveBlockName(name)
+	state := w.BlockAtNoLoad(int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z)))
+	return state != world.AirBlock && beeBlockStates().hive[state]
 }
 
 // beeShouldReturnToHive 近似原版 Bee.isNightOrRaining 分支：夜晚或降雨时，

@@ -180,11 +180,18 @@ func (s *Server) registerDatapackTagJSON(category, tagID string, raw []byte) err
 }
 
 func normalizeNamespacedID(id string) string {
-	id = strings.TrimSpace(id)
+	start, end := 0, len(id)
+	for start < end && (id[start] == ' ' || id[start] == '\t' || id[start] == '\n' || id[start] == '\r') {
+		start++
+	}
+	for end > start && (id[end-1] == ' ' || id[end-1] == '\t' || id[end-1] == '\n' || id[end-1] == '\r') {
+		end--
+	}
+	id = id[start:end]
 	if id == "" {
 		return ""
 	}
-	if !strings.Contains(id, ":") {
+	if strings.IndexByte(id, ':') < 0 {
 		return "minecraft:" + id
 	}
 	return id
@@ -233,16 +240,48 @@ func (s *Server) resolveDatapackTagMembers(category, tagName string) []string {
 	if tagID == "" {
 		return nil
 	}
-	visited := make(map[string]bool)
-	seen := make(map[string]bool)
-	var result []string
-
 	var byCat map[string][]string
 	if s != nil {
 		s.lootMu.Lock()
 		byCat = s.datapackTags[category]
 		defer s.lootMu.Unlock()
 	}
+
+	// 快速路径：扁平非嵌套标签不需要分配 visited/seen map 或递归闭包。
+	var initial []string
+	if byCat != nil {
+		if list, ok := byCat[tagID]; ok {
+			initial = list
+		}
+	}
+	if initial == nil {
+		initial = staticTagMemberNames(category, tagID)
+	}
+	nested := false
+	for _, member := range initial {
+		if strings.HasPrefix(member, "#") {
+			nested = true
+			break
+		}
+	}
+	if !nested {
+		if len(initial) <= 1 {
+			return initial
+		}
+		seen := make(map[string]bool, len(initial))
+		result := make([]string, 0, len(initial))
+		for _, member := range initial {
+			if !seen[member] {
+				seen[member] = true
+				result = append(result, member)
+			}
+		}
+		return result
+	}
+
+	visited := make(map[string]bool)
+	seen := make(map[string]bool)
+	var result []string
 
 	var walk func(cur string)
 	walk = func(cur string) {
@@ -272,6 +311,77 @@ func (s *Server) resolveDatapackTagMembers(category, tagName string) []string {
 	}
 	walk(tagID)
 	return result
+}
+
+func (s *Server) datapackTagContains(category, tagName, actualID string) bool {
+	tagID := normalizeNamespacedID(strings.TrimPrefix(strings.TrimSpace(tagName), "#"))
+	if tagID == "" {
+		return false
+	}
+	var byCat map[string][]string
+	if s != nil {
+		s.lootMu.Lock()
+		byCat = s.datapackTags[category]
+		defer s.lootMu.Unlock()
+	}
+	var rawMembers []string
+	if byCat != nil {
+		if list, ok := byCat[tagID]; ok {
+			rawMembers = list
+		}
+	}
+	if rawMembers == nil {
+		rawMembers = staticTagMemberNames(category, tagID)
+	}
+	hasNested := false
+	for _, m := range rawMembers {
+		if strings.HasPrefix(m, "#") {
+			hasNested = true
+			continue
+		}
+		if m == actualID {
+			return true
+		}
+	}
+	if !hasNested {
+		return false
+	}
+	visited := make(map[string]bool)
+	visited[tagID] = true
+	var walk func(cur string) bool
+	walk = func(cur string) bool {
+		if visited[cur] {
+			return false
+		}
+		visited[cur] = true
+		var members []string
+		if byCat != nil {
+			if list, ok := byCat[cur]; ok {
+				members = list
+			}
+		}
+		if members == nil {
+			members = staticTagMemberNames(category, cur)
+		}
+		for _, m := range members {
+			if strings.HasPrefix(m, "#") {
+				if walk(normalizeNamespacedID(strings.TrimPrefix(m, "#"))) {
+					return true
+				}
+				continue
+			}
+			if m == actualID {
+				return true
+			}
+		}
+		return false
+	}
+	for _, m := range rawMembers {
+		if strings.HasPrefix(m, "#") && walk(normalizeNamespacedID(strings.TrimPrefix(m, "#"))) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) resolveDatapackItemTagIDs(tagName string) []int32 {
@@ -313,6 +423,13 @@ func lootMatchesNamedOrTag(server *Server, category string, raw json.RawMessage,
 		return false
 	}
 	if trimmed[0] == '"' {
+		if len(trimmed) >= 2 && trimmed[len(trimmed)-1] == '"' && bytes.IndexByte(trimmed[1:len(trimmed)-1], '\\') < 0 {
+			want := string(trimmed[1 : len(trimmed)-1])
+			if want == "" {
+				return false
+			}
+			return lootSingleNameOrTagMatch(server, category, want, actualID)
+		}
 		var want string
 		if err := json.Unmarshal(trimmed, &want); err != nil || want == "" {
 			return false
@@ -339,12 +456,7 @@ func lootSingleNameOrTagMatch(server *Server, category, want, actualID string) b
 		return false
 	}
 	if strings.HasPrefix(want, "#") {
-		for _, m := range server.resolveDatapackTagMembers(category, want) {
-			if m == actualID {
-				return true
-			}
-		}
-		return false
+		return server.datapackTagContains(category, want, actualID)
 	}
 	return normalizeNamespacedID(want) == actualID
 }

@@ -4,6 +4,8 @@
 
 package registry
 
+import "sync"
+
 // 物品攻击属性查询（minecraft:attribute_modifiers 的 attack_damage /
 // attack_speed，见 item_components_generated.go 的 ItemCombatStats）。
 //
@@ -22,14 +24,41 @@ const (
 	PlayerBaseAttackSpeed = 4.0
 )
 
+type itemCombatEntry struct {
+	stat CombatStat
+	ok   bool
+}
+
+var itemCombatByID = sync.OnceValue(func() []itemCombatEntry {
+	var maxID int32 = -1
+	for name := range ItemCombatStats {
+		id, ok := ItemIDs[name]
+		if ok && id > maxID {
+			maxID = id
+		}
+	}
+	if maxID < 0 {
+		return nil
+	}
+	table := make([]itemCombatEntry, maxID+1)
+	for name, stat := range ItemCombatStats {
+		id, ok := ItemIDs[name]
+		if !ok || id < 0 {
+			continue
+		}
+		table[id] = itemCombatEntry{stat: stat, ok: true}
+	}
+	return table
+})
+
 // ItemCombatStat 返回物品在主手提供的攻击属性修饰符数值；未收录时返回 false。
 func ItemCombatStat(itemID int32) (CombatStat, bool) {
-	name, ok := ItemName(itemID)
-	if !ok {
+	table := itemCombatByID()
+	if itemID < 0 || int(itemID) >= len(table) {
 		return CombatStat{}, false
 	}
-	stat, ok := ItemCombatStats[name]
-	return stat, ok
+	entry := table[itemID]
+	return entry.stat, entry.ok
 }
 
 // ItemAttackDamage 返回手持该物品时的 attack_damage 属性最终值

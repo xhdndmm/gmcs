@@ -241,8 +241,8 @@ func (s *Server) handleUseItemRotation(player *session, hand int32, yaw, pitch f
 		s.syncLivingFlags(player)
 		if spearTriggersSculkVibration(stack) {
 			s.notePlayerItemUseWithScoreboard(player, stack.ItemID)
-		} else if itemName, ok := registry.ItemName(stack.ItemID); ok {
-			s.awardPlayerStat(player, scoreboardStatUsed, itemName, 1)
+		} else {
+			s.awardPlayerStat(player, scoreboardStatUsed, name, 1)
 		}
 		return
 	}
@@ -547,7 +547,10 @@ func parseEditBookPacket(packet []byte) (editBookPacket, error) {
 		return editBookPacket{}, fmt.Errorf("invalid edit book page count")
 	}
 	offset += next
-	pages := make([]string, 0, count)
+	var pages []string
+	if count > 0 {
+		pages = make([]string, 0, count)
+	}
 	for i := int32(0); i < count; i++ {
 		page, next, err := readEditBookString(packet, offset, item.MaxBookPageLength)
 		if err != nil {

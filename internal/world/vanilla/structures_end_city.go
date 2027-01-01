@@ -33,7 +33,8 @@ func (r *structureRuntime) buildEndCity(seed int64, originX, originZ int, router
 	if !ok {
 		return nil
 	}
-	pieces := []endCityPiece{{piece: first}}
+	pieces := make([]endCityPiece, 0, 32)
+	pieces = append(pieces, endCityPiece{piece: first})
 	top := layout.add(&pieces, pieces[0], "second_floor_1", [3]int{-1, 0, -1}, rotation, false)
 	top = layout.add(&pieces, top, "third_floor_1", [3]int{-1, 4, -1}, rotation, false)
 	top = layout.add(&pieces, top, "third_roof", [3]int{-1, 8, -1}, rotation, true)
@@ -101,19 +102,31 @@ func (g *endCityLayout) recursive(pieces *[]endCityPiece, parent endCityPiece, d
 	if depth > 8 || g.failed {
 		return false
 	}
-	var next []endCityPiece
+	var nextBuf [8]endCityPiece
+	next := nextBuf[:0]
 	if !build(&next, parent, depth, offset) {
 		return false
 	}
 	group := g.random.nextInt()
+	existingSlice := *pieces
+	var boxBuf [64]jigsawRect
+	var existingBoxes []jigsawRect
+	if len(existingSlice) <= len(boxBuf) {
+		existingBoxes = boxBuf[:len(existingSlice)]
+	} else {
+		existingBoxes = make([]jigsawRect, len(existingSlice))
+	}
+	for j := range existingSlice {
+		existingBoxes[j] = jigsawPieceBox(existingSlice[j].piece)
+	}
 	for i := range next {
 		next[i].group = group
 		box := jigsawPieceBox(next[i].piece)
-		for _, existing := range *pieces {
-			if !structureBoxesOverlap(box, jigsawPieceBox(existing.piece)) {
+		for j := range existingBoxes {
+			if !structureBoxesOverlap(box, existingBoxes[j]) {
 				continue
 			}
-			if existing.group != parent.group {
+			if existingSlice[j].group != parent.group {
 				return false
 			}
 			break

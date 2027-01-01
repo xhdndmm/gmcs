@@ -6,7 +6,6 @@ package vanilla
 
 import (
 	"maps"
-	"strconv"
 	"strings"
 )
 
@@ -101,53 +100,79 @@ func (r *structureRuntime) pivotTemplatePiece(name string, pos [3]int, rotation 
 	return piece, true
 }
 
+var mansionCobblestoneState = SurfaceBlock{Name: "minecraft:cobblestone"}
+
 // WoodlandMansionStructure.afterPlace fills down from the base where any
 // piece covers a non-air block, stopping at the first dry solid block.
 func placeMansionFoundation(chunk *GeneratedChunk, pieces []structurePiece, floorY int) {
+	cMinX, cMinZ := chunk.MinX, chunk.MinZ
+	cMaxX, cMaxZ := cMinX+15, cMinZ+15
 	var footprint [256]bool
+	anyCovered := false
 	for _, piece := range pieces {
 		box := jigsawPieceBox(piece)
 		if floorY < box.minY || floorY > box.maxY {
 			continue
 		}
-		for z := max(chunk.MinZ, box.minZ); z <= min(chunk.MinZ+15, box.maxZ); z++ {
-			for x := max(chunk.MinX, box.minX); x <= min(chunk.MinX+15, box.maxX); x++ {
-				footprint[(z-chunk.MinZ)*16+x-chunk.MinX] = true
+		startZ, endZ := max(cMinZ, box.minZ), min(cMaxZ, box.maxZ)
+		startX, endX := max(cMinX, box.minX), min(cMaxX, box.maxX)
+		if startZ > endZ || startX > endX {
+			continue
+		}
+		anyCovered = true
+		for z := startZ; z <= endZ; z++ {
+			row := (z - cMinZ) * 16
+			for x := startX; x <= endX; x++ {
+				footprint[row+x-cMinX] = true
 			}
 		}
 	}
-	for i, covered := range footprint {
-		x, z := chunk.MinX+i%16, chunk.MinZ+i/16
-		if !covered || chunk.BlockAt(x, floorY, z).IsAir() {
-			continue
-		}
-		for y := floorY - 1; y > chunk.MinY; y-- {
-			state := chunk.BlockAt(x, y, z)
-			if !state.IsAir() && state.Name != "minecraft:water" && state.Name != "minecraft:lava" {
-				break
+	if !anyCovered {
+		return
+	}
+	minY := chunk.MinY
+	for lz := 0; lz < 16; lz++ {
+		z := cMinZ + lz
+		row := lz * 16
+		for lx := 0; lx < 16; lx++ {
+			if !footprint[row+lx] {
+				continue
 			}
-			chunk.SetBlock(x, y, z, SurfaceBlock{Name: "minecraft:cobblestone"})
+			x := cMinX + lx
+			if chunk.BlockAt(x, floorY, z).IsAir() {
+				continue
+			}
+			for y := floorY - 1; y > minY; y-- {
+				state := chunk.BlockAt(x, y, z)
+				if !state.IsAir() && state.Name != "minecraft:water" && state.Name != "minecraft:lava" {
+					break
+				}
+				chunk.SetBlock(x, y, z, mansionCobblestoneState)
+			}
 		}
 	}
 }
+
+func mansionRotateDirection(name string, rotation templateRotation, mirrorX, mirrorZ bool) string {
+	if mirrorZ && (name == "north" || name == "south") {
+		name = oppositeDirection(name)
+	}
+	return rotateDirection(name, rotation, mirrorX)
+}
+
+var mansionHorizontalDirs = [4]string{"north", "east", "south", "west"}
 
 func rotateMansionBlock(state SurfaceBlock, rotation templateRotation, mirrorX, mirrorZ bool) SurfaceBlock {
 	if len(state.Properties) == 0 || rotation == rotateNone && !mirrorX && !mirrorZ {
 		return state
 	}
 	props := maps.Clone(state.Properties)
-	direction := func(name string) string {
-		if mirrorZ && (name == "north" || name == "south") {
-			name = oppositeDirection(name)
-		}
-		return rotateDirection(name, rotation, mirrorX)
-	}
 	if facing := props["facing"]; facing != "" {
-		props["facing"] = direction(facing)
+		props["facing"] = mansionRotateDirection(facing, rotation, mirrorX, mirrorZ)
 	}
-	for _, name := range [...]string{"north", "east", "south", "west"} {
+	for _, name := range mansionHorizontalDirs {
 		if value, ok := state.Properties[name]; ok {
-			props[direction(name)] = value
+			props[mansionRotateDirection(name, rotation, mirrorX, mirrorZ)] = value
 		}
 	}
 	if rotation == rotateClockwise90 || rotation == rotateCounterClockwise90 {
@@ -287,6 +312,7 @@ func (p *mansionPlacer) traverseWalls(w *mansionWall, grid *mansionGrid, directi
 func (r *structureRuntime) assembleMansion(pos [3]int, rotation templateRotation, random *legacyRandom) *structureStart {
 	layout := newMansionLayout(random)
 	p := mansionPlacer{runtime: r, random: random}
+	p.start.pieces = make([]structurePiece, 0, 256)
 	ground := mansionWall{pos: pos, rotation: rotation, name: "wall_flat"}
 	p.add("entrance", mansionOffset(ground.pos, ground.rotation, -9, 0, 0), ground.rotation, 0)
 	ground.pos = mansionOffset(ground.pos, ground.rotation, 0, 0, 16)
@@ -308,6 +334,7 @@ func (r *structureRuntime) assembleMansion(pos [3]int, rotation templateRotation
 	}
 	p.roofs(mansionOffset(pos, rotation, 0, 16, 0), rotation, &layout.base, &layout.third)
 	p.roofs(mansionOffset(pos, rotation, 0, 27, 0), rotation, &layout.third, nil)
+	cardinalDirs := [4]mansionDirection{mansionNorth, mansionEast, mansionSouth, mansionWest}
 	for floor := 0; floor < 3; floor++ {
 		floorY := 8 * floor
 		if floor == 2 {
@@ -355,9 +382,10 @@ func (r *structureRuntime) assembleMansion(pos [3]int, rotation templateRotation
 				value := rooms.get(x, z)
 				shape, id := value&0xf0000, value&0xffff
 				stairLanding = stairLanding && value&mansionCorridor != 0
-				var exits []mansionDirection
+				var exitsBuf [4]mansionDirection
+				exits := exitsBuf[:0]
 				if value&mansionRoomEntrance != 0 {
-					for _, d := range []mansionDirection{mansionNorth, mansionEast, mansionSouth, mansionWest} {
+					for _, d := range cardinalDirs {
 						dx, dz := d.step()
 						if grid.get(x+dx, z+dz) == 1 {
 							exits = append(exits, d)
@@ -371,24 +399,33 @@ func (r *structureRuntime) assembleMansion(pos [3]int, rotation templateRotation
 					entrance = mansionUp
 				}
 				at := mansionOffset(floorPos, rotation, -1+(x-8)*8, 0, 8+(z-5)*8)
-				addWall := func(name string, offset [3]int, rot templateRotation) { p.add(name, offset, rot, 0) }
-				wallName := func(direction mansionDirection) string {
-					if direction == entrance {
-						return door
-					}
-					return wall
-				}
 				if grid.house(x-1, z) && !layout.sameRoom(x-1, z, floor, id) {
-					addWall(wallName(mansionWest), at, rotation)
+					name := wall
+					if entrance == mansionWest {
+						name = door
+					}
+					p.add(name, at, rotation, 0)
 				}
 				if grid.get(x+1, z) == 1 && !stairLanding {
-					addWall(wallName(mansionEast), mansionOffset(at, rotation, 8, 0, 0), rotation)
+					name := wall
+					if entrance == mansionEast {
+						name = door
+					}
+					p.add(name, mansionOffset(at, rotation, 8, 0, 0), rotation, 0)
 				}
 				if grid.house(x, z+1) && !layout.sameRoom(x, z+1, floor, id) {
-					addWall(wallName(mansionSouth), mansionOffset(at, rotation, 7, 0, 7), (rotation+1)&3)
+					name := wall
+					if entrance == mansionSouth {
+						name = door
+					}
+					p.add(name, mansionOffset(at, rotation, 7, 0, 7), (rotation+1)&3, 0)
 				}
 				if grid.get(x, z-1) == 1 && !stairLanding {
-					addWall(wallName(mansionNorth), mansionOffset(at, rotation, 7, 0, -1), (rotation+1)&3)
+					name := wall
+					if entrance == mansionNorth {
+						name = door
+					}
+					p.add(name, mansionOffset(at, rotation, 7, 0, -1), (rotation+1)&3, 0)
 				}
 				switch {
 				case shape == mansionRoom1x1:
@@ -414,49 +451,62 @@ func (r *structureRuntime) assembleMansion(pos [3]int, rotation templateRotation
 	return &p.start
 }
 
+var (
+	mansionRoom1x1A  = [5]string{"1x1_a1", "1x1_a2", "1x1_a3", "1x1_a4", "1x1_a5"}
+	mansionRoom1x1AS = [4]string{"1x1_as1", "1x1_as2", "1x1_as3", "1x1_as4"}
+	mansionRoom1x2A  = [9]string{"1x2_a1", "1x2_a2", "1x2_a3", "1x2_a4", "1x2_a5", "1x2_a6", "1x2_a7", "1x2_a8", "1x2_a9"}
+	mansionRoom1x2B  = [5]string{"1x2_b1", "1x2_b2", "1x2_b3", "1x2_b4", "1x2_b5"}
+	mansionRoom1x2S  = [2]string{"1x2_s1", "1x2_s2"}
+	mansionRoom2x2A  = [4]string{"2x2_a1", "2x2_a2", "2x2_a3", "2x2_a4"}
+	mansionRoom1x1B  = [5]string{"1x1_b1", "1x1_b2", "1x1_b3", "1x1_b4", "1x1_b5"}
+	mansionRoom1x2C  = [4]string{"1x2_c1", "1x2_c2", "1x2_c3", "1x2_c4"}
+	mansionRoom1x2D  = [5]string{"1x2_d1", "1x2_d2", "1x2_d3", "1x2_d4", "1x2_d5"}
+	mansionRoom1x2SE = [1]string{"1x2_se1"}
+	mansionRoom2x2B  = [5]string{"2x2_b1", "2x2_b2", "2x2_b3", "2x2_b4", "2x2_b5"}
+)
+
 func (p *mansionPlacer) roomName(floor, kind int, stairs bool) string {
 	// Calls with a single alternative still consume nextInt(1), as in the
 	// official SecondFloorRoomCollection.get1x2Secret.
-	prefix := ""
-	count := 0
+	var choices []string
 	if floor == 0 {
 		switch kind {
 		case 0:
-			prefix, count = "1x1_a", 5
+			choices = mansionRoom1x1A[:]
 		case 1:
-			prefix, count = "1x1_as", 4
+			choices = mansionRoom1x1AS[:]
 		case 2:
-			prefix, count = "1x2_a", 9
+			choices = mansionRoom1x2A[:]
 		case 3:
-			prefix, count = "1x2_b", 5
+			choices = mansionRoom1x2B[:]
 		case 4:
-			prefix, count = "1x2_s", 2
+			choices = mansionRoom1x2S[:]
 		case 5:
-			prefix, count = "2x2_a", 4
+			choices = mansionRoom2x2A[:]
 		}
 	} else {
 		switch kind {
 		case 0:
-			prefix, count = "1x1_b", 5
+			choices = mansionRoom1x1B[:]
 		case 1:
-			prefix, count = "1x1_as", 4
+			choices = mansionRoom1x1AS[:]
 		case 2:
 			if stairs {
 				return "1x2_c_stairs"
 			}
-			prefix, count = "1x2_c", 4
+			choices = mansionRoom1x2C[:]
 		case 3:
 			if stairs {
 				return "1x2_d_stairs"
 			}
-			prefix, count = "1x2_d", 5
+			choices = mansionRoom1x2D[:]
 		case 4:
-			prefix, count = "1x2_se", 1
+			choices = mansionRoom1x2SE[:]
 		case 5:
-			prefix, count = "2x2_b", 5
+			choices = mansionRoom2x2B[:]
 		}
 	}
-	return prefix + strconv.Itoa(p.random.nextIntBounded(count)+1)
+	return choices[p.random.nextIntBounded(len(choices))]
 }
 
 func (p *mansionPlacer) room1x1(at [3]int, rotation templateRotation, entrance mansionDirection, floor int) {

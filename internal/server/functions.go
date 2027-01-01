@@ -78,17 +78,38 @@ func parseFunctionFile(data []byte) ([]string, error) {
 	if !utf8.Valid(data) {
 		return nil, fmt.Errorf("不是有效的 UTF-8 文本")
 	}
+	rest := string(data)
 	lines := make([]string, 0, 8)
-	for _, line := range strings.Split(string(data), "\n") {
+	for {
+		var line string
+		nl := strings.IndexByte(rest, '\n')
+		if nl < 0 {
+			line = rest
+			rest = ""
+		} else {
+			line = rest[:nl]
+			rest = rest[nl+1:]
+		}
 		line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
-		if line == "" || strings.HasPrefix(line, "#") {
+		if line == "" || line[0] == '#' {
+			if nl < 0 {
+				break
+			}
 			continue
 		}
-		line = strings.TrimSpace(strings.TrimPrefix(line, "/"))
-		if line == "" {
-			continue
+		if line[0] == '/' {
+			line = strings.TrimSpace(line[1:])
+			if line == "" {
+				if nl < 0 {
+					break
+				}
+				continue
+			}
 		}
 		lines = append(lines, line)
+		if nl < 0 {
+			break
+		}
 	}
 	return lines, nil
 }
@@ -96,8 +117,17 @@ func parseFunctionFile(data []byte) ([]string, error) {
 // normalizeFunctionID 规范化函数/标签 ID：去除空白、转小写；
 // 缺少命名空间时按原版补 minecraft:。
 func normalizeFunctionID(id string) string {
-	id = strings.ToLower(strings.TrimSpace(id))
-	if id == "" || strings.Contains(id, ":") {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return ""
+	}
+	for i := 0; i < len(id); i++ {
+		if id[i] >= 'A' && id[i] <= 'Z' || id[i] >= 0x80 {
+			id = strings.ToLower(id)
+			break
+		}
+	}
+	if strings.IndexByte(id, ':') >= 0 {
 		return id
 	}
 	return "minecraft:" + id
@@ -544,6 +574,9 @@ func convertFunctionMacroValues(values map[string]any) (map[string]string, error
 // 整个函数就是宏函数。
 func isMacroFunction(lines []string) bool {
 	for _, line := range lines {
+		if line != "" && line[0] == '$' {
+			return true
+		}
 		if strings.HasPrefix(strings.TrimSpace(line), "$") {
 			return true
 		}
@@ -554,10 +587,20 @@ func isMacroFunction(lines []string) bool {
 // expandFunctionMacroLine 去掉宏行的 '$' 并把 $(name) 占位符替换为参数值。
 // 缺少参数或占位符语法不完整时返回错误。
 func expandFunctionMacroLine(line string, args map[string]string) (string, error) {
-	line = strings.TrimPrefix(strings.TrimSpace(line), "$")
+	line = strings.TrimSpace(line)
+	if len(line) > 0 && line[0] == '$' {
+		line = line[1:]
+	}
+	start := strings.Index(line, "$(")
+	if start < 0 {
+		if len(line) > maxFunctionMacroLineBytes {
+			return "", fmt.Errorf("宏展开单行长度超过上限（%d 字节）", maxFunctionMacroLineBytes)
+		}
+		return line, nil
+	}
 	var expanded strings.Builder
+	expanded.Grow(len(line))
 	for {
-		start := strings.Index(line, "$(")
 		if start < 0 {
 			if expanded.Len()+len(line) > maxFunctionMacroLineBytes {
 				return "", fmt.Errorf("宏展开单行长度超过上限（%d 字节）", maxFunctionMacroLineBytes)
@@ -590,6 +633,7 @@ func expandFunctionMacroLine(line string, args map[string]string) (string, error
 		}
 		expanded.WriteString(value)
 		line = rest[end+1:]
+		start = strings.Index(line, "$(")
 	}
 	return expanded.String(), nil
 }
@@ -631,6 +675,10 @@ func (s *Server) functionTagLines(tag string) ([]string, bool) {
 func (s *Server) executeFunctionLine(executor, player *session, source commandSource, line string, depth int, execution *functionExecution) {
 	line = strings.TrimSpace(line)
 	if line == "" {
+		return
+	}
+	if c := line[0]; c != 'f' && c != 'F' && c != '/' {
+		s.handleCommandWithSource(executor, player, source, line)
 		return
 	}
 	name := line
@@ -880,7 +928,11 @@ func (s *Server) runFunctionTag(tag string) {
 func (s *Server) runDueScheduledFunctions() {
 	now := s.worldAge.Load()
 	s.scheduledMu.Lock()
-	due := make([]scheduledFunction, 0, 4)
+	if len(s.scheduledFunctions) == 0 {
+		s.scheduledMu.Unlock()
+		return
+	}
+	var due []scheduledFunction
 	kept := s.scheduledFunctions[:0]
 	for _, scheduled := range s.scheduledFunctions {
 		if scheduled.dueTick <= now {

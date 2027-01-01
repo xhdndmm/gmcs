@@ -6,6 +6,7 @@ package server
 
 import (
 	"math"
+	"math/bits"
 
 	"gmcs/internal/world"
 )
@@ -206,53 +207,60 @@ func (d *dragonEntity) dragonFindPath(startIndex, endIndex, minIndex int) []int 
 	if minIndex < 0 {
 		minIndex = 0
 	}
-	var closed [dragonNodeCount]bool
-	var inOpen [dragonNodeCount]bool
+	if minIndex >= dragonNodeCount {
+		if startIndex == endIndex {
+			return []int{startIndex}
+		}
+		return nil
+	}
+	var closedMask, openMask uint32
 	var g, h, f [dragonNodeCount]float64
 	var cameFrom [dragonNodeCount]int
-	for i := range cameFrom {
-		cameFrom[i] = -1
-	}
+	cameFrom[startIndex] = -1
 	from := d.Nodes[startIndex]
 	to := d.Nodes[endIndex]
 	g[startIndex] = 0
-	h[startIndex] = dragonNodeDistance(from, to)
-	f[startIndex] = h[startIndex]
-	inOpen[startIndex] = true
+	startH := dragonNodeDistance(from, to)
+	h[startIndex] = startH
+	f[startIndex] = startH
+	openMask = 1 << uint(startIndex)
 	closest := startIndex
-	for {
+	closestDist := startH
+	minNodeMask := ^((uint32(1) << uint(minIndex)) - 1)
+	for openMask != 0 {
 		openIndex := -1
-		for i := 0; i < dragonNodeCount; i++ {
-			if inOpen[i] && !closed[i] && (openIndex < 0 || f[i] < f[openIndex]) {
+		var bestF float64
+		for m := openMask; m != 0; m &= m - 1 {
+			i := bits.TrailingZeros32(m)
+			if openIndex < 0 || f[i] < bestF {
 				openIndex = i
+				bestF = f[i]
 			}
 		}
-		if openIndex < 0 {
-			break
-		}
 		openNode := openIndex
-		inOpen[openNode] = false
+		openBit := uint32(1) << uint(openNode)
+		openMask &^= openBit
 		if openNode == endIndex {
 			return dragonReconstructNodePath(cameFrom, startIndex, endIndex)
 		}
-		if dragonNodeDistance(d.Nodes[openNode], to) < dragonNodeDistance(d.Nodes[closest], to) {
+		if h[openNode] < closestDist {
 			closest = openNode
+			closestDist = h[openNode]
 		}
-		closed[openNode] = true
-		for i := minIndex; i < dragonNodeCount; i++ {
-			if dragonNodeAdjacency[openNode]&(1<<uint(i)) == 0 {
-				continue
-			}
-			if closed[i] {
-				continue
-			}
+		closedMask |= openBit
+		adj := uint32(dragonNodeAdjacency[openNode]) & minNodeMask &^ closedMask
+		for adj != 0 {
+			i := bits.TrailingZeros32(adj)
+			bit := uint32(1) << uint(i)
+			adj &^= bit
 			tentativeG := g[openNode] + dragonNodeAdaptiveDistance(d.Nodes[openNode], d.Nodes[i])
-			if !inOpen[i] || tentativeG < g[i] {
+			if openMask&bit == 0 || tentativeG < g[i] {
 				cameFrom[i] = openNode
 				g[i] = tentativeG
-				h[i] = dragonNodeDistance(d.Nodes[i], to)
-				f[i] = g[i] + h[i]
-				inOpen[i] = true
+				hi := dragonNodeDistance(d.Nodes[i], to)
+				h[i] = hi
+				f[i] = tentativeG + hi
+				openMask |= bit
 			}
 		}
 	}
@@ -266,17 +274,20 @@ func (d *dragonEntity) dragonFindPath(startIndex, endIndex, minIndex int) []int 
 }
 
 func dragonReconstructNodePath(cameFrom [dragonNodeCount]int, start, end int) []int {
-	path := []int{end}
+	var buf [dragonNodeCount]int
+	pos := dragonNodeCount - 1
+	buf[pos] = end
 	for node := end; node != start; {
 		parent := cameFrom[node]
-		if parent < 0 {
+		if parent < 0 || pos == 0 {
 			break
 		}
 		node = parent
-		path = append(path, node)
+		pos--
+		buf[pos] = node
 	}
-	for i, j := 0, len(path)-1; i < j; i, j = i+1, j-1 {
-		path[i], path[j] = path[j], path[i]
-	}
+	length := dragonNodeCount - pos
+	path := make([]int, length)
+	copy(path, buf[pos:])
 	return path
 }

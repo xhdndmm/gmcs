@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"gmcs/internal/protocol"
 )
@@ -31,7 +32,7 @@ func normalizeDataStorageID(raw string) string {
 	if id == "" {
 		return ""
 	}
-	if !strings.Contains(id, ":") {
+	if strings.IndexByte(id, ':') < 0 {
 		return "minecraft:" + id
 	}
 	return id
@@ -416,14 +417,37 @@ type storagePathSeg struct {
 	index    int
 }
 
+const maxStoragePathCacheEntries = 512
+
+var (
+	storagePathCacheMu sync.RWMutex
+	storagePathCache   = make(map[string][]storagePathSeg, 64)
+)
+
 func parseStoragePath(path string) ([]storagePathSeg, error) {
 	path = strings.TrimSpace(path)
 	if path == "" {
 		return nil, errors.New("路径不能为空")
 	}
-	var segs []storagePathSeg
-	parts := strings.Split(path, ".")
-	for _, part := range parts {
+	storagePathCacheMu.RLock()
+	if cached, ok := storagePathCache[path]; ok {
+		storagePathCacheMu.RUnlock()
+		return cached, nil
+	}
+	storagePathCacheMu.RUnlock()
+
+	segs := make([]storagePathSeg, 0, strings.Count(path, ".")+strings.Count(path, "[")+1)
+	rest := path
+	for {
+		dot := strings.IndexByte(rest, '.')
+		var part string
+		if dot < 0 {
+			part = rest
+			rest = ""
+		} else {
+			part = rest[:dot]
+			rest = rest[dot+1:]
+		}
 		if part == "" {
 			return nil, fmt.Errorf("无效路径：%s", path)
 		}
@@ -449,7 +473,17 @@ func parseStoragePath(path string) ([]storagePathSeg, error) {
 			segs = append(segs, storagePathSeg{hasIndex: true, index: idx})
 			rem = rem[lb+rb+1:]
 		}
+		if dot < 0 {
+			break
+		}
 	}
+
+	storagePathCacheMu.Lock()
+	if len(storagePathCache) >= maxStoragePathCacheEntries {
+		clear(storagePathCache)
+	}
+	storagePathCache[path] = segs
+	storagePathCacheMu.Unlock()
 	return segs, nil
 }
 
@@ -560,7 +594,10 @@ func storageModifyPath(root map[string]any, path, op string, insertIdx int, val 
 			case "append":
 				return append(list, item), nil
 			case "prepend":
-				return append([]any{item}, list...), nil
+				out := make([]any, len(list)+1)
+				out[0] = item
+				copy(out[1:], list)
+				return out, nil
 			case "insert":
 				pos := insertIdx
 				if pos < 0 {
@@ -569,10 +606,10 @@ func storageModifyPath(root map[string]any, path, op string, insertIdx int, val 
 				if pos < 0 || pos > len(list) {
 					return nil, fmt.Errorf("insert 下标越界：%d", insertIdx)
 				}
-				out := make([]any, 0, len(list)+1)
-				out = append(out, list[:pos]...)
-				out = append(out, item)
-				out = append(out, list[pos:]...)
+				out := make([]any, len(list)+1)
+				copy(out, list[:pos])
+				out[pos] = item
+				copy(out[pos+1:], list[pos:])
 				return out, nil
 			}
 		}
@@ -798,10 +835,15 @@ func parseStorageSNBTValueDepth(raw string, depth int) (any, error) {
 		if len(raw) < 2 || raw[len(raw)-1] != quote {
 			return nil, errors.New("字符串引号未闭合")
 		}
+		inner := raw[1 : len(raw)-1]
+		if strings.IndexByte(inner, '\\') < 0 {
+			return inner, nil
+		}
 		var b strings.Builder
+		b.Grow(len(inner))
 		escaped := false
-		for i := 1; i < len(raw)-1; i++ {
-			ch := raw[i]
+		for i := 0; i < len(inner); i++ {
+			ch := inner[i]
 			if escaped {
 				b.WriteByte(ch)
 				escaped = false
@@ -823,8 +865,11 @@ func parseStorageSNBTValueDepth(raw string, depth int) (any, error) {
 		}
 		// 去掉常见 SNBT 数值后缀（b/s/l/f/d）
 		numStr := raw
-		if last := numStr[len(numStr)-1]; strings.ContainsRune("bBsSlLfFdD", rune(last)) && len(numStr) > 1 {
-			numStr = numStr[:len(numStr)-1]
+		if len(numStr) > 1 {
+			switch numStr[len(numStr)-1] {
+			case 'b', 'B', 's', 'S', 'l', 'L', 'f', 'F', 'd', 'D':
+				numStr = numStr[:len(numStr)-1]
+			}
 		}
 		if f, err := strconv.ParseFloat(numStr, 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
 			return f, nil
@@ -873,56 +918,76 @@ func unquoteSNBTKey(key string) string {
 }
 
 func formatStorageSNBT(v any) string {
-	return formatStorageSNBTDepth(v, 0)
+	var b strings.Builder
+	writeStorageSNBTDepth(&b, v, 0)
+	return b.String()
 }
 
-func formatStorageSNBTDepth(v any, depth int) string {
+func writeStorageSNBTDepth(b *strings.Builder, v any, depth int) {
 	if depth > maxDataStorageDepth {
-		return "{...}"
+		b.WriteString("{...}")
+		return
 	}
 	switch typed := v.(type) {
 	case map[string]any:
 		if len(typed) == 0 {
-			return "{}"
+			b.WriteString("{}")
+			return
 		}
 		keys := make([]string, 0, len(typed))
 		for k := range typed {
 			keys = append(keys, k)
 		}
 		sort.Strings(keys)
-		parts := make([]string, 0, len(keys))
-		for _, k := range keys {
-			parts = append(parts, k+": "+formatStorageSNBTDepth(typed[k], depth+1))
+		b.WriteByte('{')
+		for i, k := range keys {
+			if i > 0 {
+				b.WriteString(", ")
+			}
+			b.WriteString(k)
+			b.WriteString(": ")
+			writeStorageSNBTDepth(b, typed[k], depth+1)
 		}
-		return "{" + strings.Join(parts, ", ") + "}"
+		b.WriteByte('}')
 	case []any:
 		if len(typed) == 0 {
-			return "[]"
+			b.WriteString("[]")
+			return
 		}
-		parts := make([]string, len(typed))
+		b.WriteByte('[')
 		for i, elem := range typed {
-			parts[i] = formatStorageSNBTDepth(elem, depth+1)
+			if i > 0 {
+				b.WriteString(", ")
+			}
+			writeStorageSNBTDepth(b, elem, depth+1)
 		}
-		return "[" + strings.Join(parts, ", ") + "]"
+		b.WriteByte(']')
 	case string:
-		return strconv.Quote(typed)
+		b.WriteString(strconv.Quote(typed))
 	case bool:
 		if typed {
-			return "1b"
+			b.WriteString("1b")
+		} else {
+			b.WriteString("0b")
 		}
-		return "0b"
 	case float64:
+		var numBuf [32]byte
 		if typed == math.Trunc(typed) && typed >= math.MinInt64 && typed <= math.MaxInt64 {
-			return strconv.FormatInt(int64(typed), 10)
+			b.Write(strconv.AppendInt(numBuf[:0], int64(typed), 10))
+			return
 		}
-		return strconv.FormatFloat(typed, 'g', -1, 64) + "d"
+		b.Write(strconv.AppendFloat(numBuf[:0], typed, 'g', -1, 64))
+		b.WriteByte('d')
 	case int:
-		return strconv.Itoa(typed)
+		var numBuf [24]byte
+		b.Write(strconv.AppendInt(numBuf[:0], int64(typed), 10))
 	case int64:
-		return strconv.FormatInt(typed, 10)
+		var numBuf [24]byte
+		b.Write(strconv.AppendInt(numBuf[:0], typed, 10))
 	case int32:
-		return strconv.FormatInt(int64(typed), 10)
+		var numBuf [16]byte
+		b.Write(strconv.AppendInt(numBuf[:0], int64(typed), 10))
 	default:
-		return fmt.Sprint(typed)
+		b.WriteString(fmt.Sprint(typed))
 	}
 }

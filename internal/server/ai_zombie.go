@@ -58,7 +58,11 @@ func resolveZombieTargets(ctx *aiContext) (*session, float64, *mob) {
 				if !target.attackable || target.dim != m.Dim {
 					continue
 				}
-				if math.Hypot(target.x-m.X, target.z-m.Z) < preyDistance {
+				dx, dz := target.x-m.X, target.z-m.Z
+				if math.Abs(dx) >= preyDistance || math.Abs(dz) >= preyDistance {
+					continue
+				}
+				if math.Hypot(dx, dz) < preyDistance {
 					closerPlayer = true
 					break
 				}
@@ -139,7 +143,8 @@ func (g *goalZombieCore) step(ctx *aiContext) {
 	// 提前 continue，只递减 HurtCooldown，不执行普通尾部的冷却/看向/卡住逻辑。
 	// 海龟蛋破坏（Phase 2.3 遗留 helper）：靠近蛋块时推进 240 tick 破坏进度；
 	// 进度期间原地作业，不执行普通目标行为。
-	if zombieFamily(m.Kind) && !m.Baby {
+	isAdultZombie := zombieFamily(m.Kind) && !m.Baby
+	if isAdultZombie {
 		preEgg := ctx.eggReady && m.X == ctx.eggX && m.Y == ctx.eggY && m.Z == ctx.eggZ
 		packets, broken := ctx.s.zombieTurtleEggBreakStepWithPrecomputed(ctx.w, m, &m.ZombieEggBreak,
 			preEgg, ctx.eggPos, ctx.eggState, ctx.eggFound)
@@ -160,7 +165,7 @@ func (g *goalZombieCore) step(ctx *aiContext) {
 			return
 		}
 	}
-	if zombieFamily(m.Kind) && !m.Baby && ctx.mobPrey != nil {
+	if isAdultZombie && ctx.mobPrey != nil {
 		ctx.tickZombiePreyTarget()
 		return
 	}

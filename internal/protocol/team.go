@@ -37,7 +37,30 @@ type TeamParameters struct {
 // EncodeSetPlayerTeam 编码 Set Player Team。players 只在 method 为
 // add/join/leave 时写出。
 func EncodeSetPlayerTeam(name string, method byte, parameters TeamParameters, players []string) []byte {
-	packet := AppendVarInt(nil, int32(PlayPacketIDSetPlayerTeam))
+	size := 1 + varIntLen(int32(len(name))) + len(name) + 1
+	if method == TeamMethodAdd || method == TeamMethodChange {
+		displayLen := len(parameters.DisplayName)
+		if displayLen > 0xFFFF {
+			displayLen = 0xFFFF
+		}
+		prefixLen := len(parameters.Prefix)
+		if prefixLen > 0xFFFF {
+			prefixLen = 0xFFFF
+		}
+		suffixLen := len(parameters.Suffix)
+		if suffixLen > 0xFFFF {
+			suffixLen = 0xFFFF
+		}
+		size += (3 + displayLen) + 3 + varIntLen(parameters.Color) + (3 + prefixLen) + (3 + suffixLen)
+	}
+	if method == TeamMethodAdd || method == TeamMethodJoin || method == TeamMethodLeave {
+		size += varIntLen(int32(len(players)))
+		for _, player := range players {
+			size += varIntLen(int32(len(player))) + len(player)
+		}
+	}
+	packet := make([]byte, 0, size)
+	packet = append(packet, PlayPacketIDSetPlayerTeam)
 	packet = AppendString(packet, name)
 	packet = append(packet, method)
 	if method == TeamMethodAdd || method == TeamMethodChange {

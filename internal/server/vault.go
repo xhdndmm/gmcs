@@ -171,7 +171,7 @@ func (s *Server) persistVault(key trialChamberBlockKey, runtime *vaultRuntime) {
 	if w == nil || !w.ChunkLoaded(key.x, key.z) {
 		return
 	}
-	if name, ok := s.blockNameOf(w.BlockAtNoLoad(key.x, key.y, key.z)); !ok || name != vaultBlockName {
+	if _, _, isVault := vaultStateOf(w.BlockAtNoLoad(key.x, key.y, key.z)); !isVault {
 		return
 	}
 	entity, err := w.BlockEntityAt(key.x, key.y, key.z)
@@ -215,23 +215,43 @@ func (s *Server) flushVault(key trialChamberBlockKey) {
 	s.persistVault(key, s.vaults[key])
 }
 
+var (
+	vaultStateRangeOnce  sync.Once
+	vaultStateRangeStart uint16
+	vaultStateRangeEnd   uint16
+	vaultStateRangeOK    bool
+)
+
+func vaultStateRange() (uint16, uint16, bool) {
+	vaultStateRangeOnce.Do(func() {
+		base, ok := registry.BlockStateIDs[vaultBlockName]
+		if !ok {
+			return
+		}
+		r, ok := registry.BlockStateRangeOf(base)
+		if !ok || r.Name != vaultBlockName || r.End-r.Start != 31 {
+			return
+		}
+		vaultStateRangeStart = r.Start
+		vaultStateRangeEnd = r.End
+		vaultStateRangeOK = true
+	})
+	return vaultStateRangeStart, vaultStateRangeEnd, vaultStateRangeOK
+}
+
 // vaultStateWith 返回保留 facing 并设置 ominous/vault_state 的方块状态。
 // reports/blocks.json：facing(4) × ominous(2) × vault_state(4)。
 func vaultStateWith(state uint16, ominous bool, phase int) (uint16, bool) {
 	if phase < 0 || phase > 3 {
 		return 0, false
 	}
-	base, ok := registry.BlockStateIDs[vaultBlockName]
-	if !ok {
+	start, end, ok := vaultStateRange()
+	if !ok || state < start || state > end {
 		return 0, false
 	}
-	r, ok := registry.BlockStateRangeOf(base)
-	if !ok || r.Name != vaultBlockName || r.End-r.Start != 31 || state < r.Start || state > r.End {
-		return 0, false
-	}
-	offset := int(state - r.Start)
+	offset := int(state - start)
 	facing := offset / 8
-	next := r.Start + uint16(facing*8+phase)
+	next := start + uint16(facing*8+phase)
 	if !ominous {
 		next += 4
 	}
@@ -240,15 +260,11 @@ func vaultStateWith(state uint16, ominous bool, phase int) (uint16, bool) {
 
 // vaultStateOf 返回 (ominous, phase)。
 func vaultStateOf(state uint16) (bool, int, bool) {
-	base, ok := registry.BlockStateIDs[vaultBlockName]
-	if !ok {
+	start, end, ok := vaultStateRange()
+	if !ok || state < start || state > end {
 		return false, 0, false
 	}
-	r, ok := registry.BlockStateRangeOf(base)
-	if !ok || r.Name != vaultBlockName || r.End-r.Start != 31 || state < r.Start || state > r.End {
-		return false, 0, false
-	}
-	offset := int(state-r.Start) % 8
+	offset := int(state-start) % 8
 	return offset < 4, offset % 4, true
 }
 
