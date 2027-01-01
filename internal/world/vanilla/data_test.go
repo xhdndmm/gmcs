@@ -207,7 +207,22 @@ func TestValidateRejectsMissingPlacedFeatureTarget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	clone := *data
+	clone := &Data{
+		Version:                  data.Version,
+		NoiseSettings:            data.NoiseSettings,
+		Functions:                data.Functions,
+		Noises:                   data.Noises,
+		BiomeSources:             data.BiomeSources,
+		ConfiguredCarvers:        data.ConfiguredCarvers,
+		BiomeCarvers:             data.BiomeCarvers,
+		ConfiguredFeatures:       data.ConfiguredFeatures,
+		PlacedFeatures:           data.PlacedFeatures,
+		BiomeFeatures:            data.BiomeFeatures,
+		DimensionTypes:           data.DimensionTypes,
+		CarverReplaceables:       data.CarverReplaceables,
+		NetherCarverReplaceables: data.NetherCarverReplaceables,
+		Biomes:                   data.Biomes,
+	}
 	var steps [][]string
 	if err := json.Unmarshal(data.BiomeFeatures["minecraft:plains"], &steps); err != nil {
 		t.Fatal(err)

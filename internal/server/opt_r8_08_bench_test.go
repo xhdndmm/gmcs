@@ -5,6 +5,7 @@
 package server
 
 import (
+	"encoding/hex"
 	"testing"
 )
 
@@ -83,9 +84,9 @@ func BenchmarkOptR808_UUIDHexRoundTrip(b *testing.B) {
 	uuid := [16]byte{0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32, 0x10}
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
-		encoded := encodeUUIDHex(uuid)
-		decoded, ok := decodeUUIDHex(encoded)
-		if !ok || decoded != uuid {
+		encoded := hex.EncodeToString(uuid[:])
+		raw, err := hex.DecodeString(encoded)
+		if err != nil || len(raw) != len(uuid) || string(raw) != string(uuid[:]) {
 			b.Fatal("round trip mismatch")
 		}
 	}
