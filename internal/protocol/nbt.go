@@ -62,13 +62,21 @@ func AppendNBTTranslatable(dst []byte, key string) []byte {
 }
 
 func growBytes(dst []byte, need int) []byte {
+	if need <= 0 {
+		return dst
+	}
 	if cap(dst)-len(dst) >= need {
 		return dst
 	}
-	if len(dst) == 0 {
-		return make([]byte, 0, need)
+	maxInt := int(^uint(0) >> 1)
+	if need > maxInt-len(dst) {
+		panic("growBytes: size overflow")
 	}
-	grown := make([]byte, len(dst), len(dst)+need)
+	required := len(dst) + need
+	if len(dst) == 0 {
+		return make([]byte, 0, required)
+	}
+	grown := make([]byte, len(dst), required)
 	copy(grown, dst)
 	return grown
 }
