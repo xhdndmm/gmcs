@@ -314,6 +314,9 @@ func anvilMergeEnchantments(input, additional item.Stack, additionIsBook, creati
 		conflict bool
 	)
 	for _, entry := range additional.Enchantments {
+		if entry.Level <= 0 {
+			continue
+		}
 		existingIdx := -1
 		current := int32(0)
 		for i := range entries {

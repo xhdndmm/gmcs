@@ -297,7 +297,7 @@ func buildVillagerOffer(trade villagerTrade) (merchantOffer, bool) {
 		return merchantOffer{}, false
 	}
 	priceMultiplier := trade.priceMultiplier
-	if !isFiniteFloat32(priceMultiplier) || priceMultiplier < 0 {
+	if !isFiniteFloat32(priceMultiplier) || priceMultiplier < 0 || priceMultiplier > 0.05 {
 		priceMultiplier = 0.05
 	}
 	offer := merchantOffer{

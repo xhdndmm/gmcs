@@ -538,6 +538,9 @@ type spawnPoint struct {
 // 避免不进入这些维度的服务器/测试承担启动成本）。无法创建时回退主世界。
 // 首次创建维度时加载该维度的实体数据。
 func (s *Server) worldFor(dim world.Dimension) *world.World {
+	if s == nil {
+		return nil
+	}
 	// 快路径：已创建的维度直接返回（tick 热路径每个实体每帧调用一次）。
 	// 走无锁快照，避免每实体一次 RWMutex；快照在创建/替换维度时重建。
 	if cache := s.worldsCache.Load(); cache != nil && int(dim) < len(cache) {

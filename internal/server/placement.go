@@ -5,6 +5,7 @@
 package server
 
 import (
+	"gmcs/internal/config"
 	"strings"
 	"sync"
 
@@ -429,6 +430,13 @@ var r1607SlabDoubleTable = sync.OnceValue(func() []r1607SlabDoubleEntry {
 // tryMergeSlab 处理“点击单半砖时叠成双半砖”（原版 SlabBlock.canBeReplaced：
 // 单半砖可被替换，放置位置即被点击的半砖）。返回 true 表示已处理。
 func (s *Server) tryMergeSlab(player *session, w *world.World, dim world.Dimension, use protocol.UseItemOn, current uint16, itemName string) bool {
+	if s == nil || player == nil || w == nil || player.isDead() {
+		return false
+	}
+	mode := player.gameModeID()
+	if mode == uint8(config.GameModeAdventure) || mode == uint8(config.GameModeSpectator) {
+		return false
+	}
 	if s.spawnProtected(player, use.X, use.Z) || !s.insideBorder(float64(use.X)+0.5, float64(use.Z)+0.5) {
 		return false
 	}
@@ -453,6 +461,10 @@ func (s *Server) tryMergeSlab(player *session, w *world.World, dim world.Dimensi
 // toggleTrapdoor 处理右键开合活板门（原版 TrapDoorBlock.useWithoutItem：
 // 切换 open，保留 facing/half/powered）。返回 true 表示已处理。
 func (s *Server) toggleTrapdoor(player *session, w *world.World, use protocol.UseItemOn, current uint16) bool {
+	if s == nil || player == nil || w == nil || player.isDead() ||
+		player.gameModeID() == uint8(config.GameModeSpectator) {
+		return false
+	}
 	if current == world.AirBlock {
 		return false
 	}
@@ -679,6 +691,9 @@ func (s *Server) doorLowerAt(w *world.World, pos [3]int) bool {
 //  3. 顺时针侧是门的下半格且逆时针侧不是，或 i < 0 → left；
 //  4. 否则按点击位置相对门坐标的水平偏移回退（点击顶面/底面时恒为 left）。
 func (s *Server) doorHingeIndex(w *world.World, use protocol.UseItemOn, x, y, z int) int {
+	if s == nil || w == nil || use.Direction < 0 || int(use.Direction) >= len(faceNames) {
+		return 0
+	}
 	return s.doorHingeForFacing(w, use, faceNames[use.Direction], x, y, z)
 }
 
@@ -758,6 +773,13 @@ func isIronDoorName(name string) bool {
 
 // placeDoor 放置门（上下两格）；返回 false 表示空间不足或无法放置。
 func (s *Server) placeDoor(player *session, w *world.World, dim world.Dimension, use protocol.UseItemOn, name string) bool {
+	if s == nil || player == nil || w == nil || use.Direction < 0 || int(use.Direction) >= len(blockFaceOffsets) {
+		return false
+	}
+	mode := player.gameModeID()
+	if player.isDead() || mode == uint8(config.GameModeAdventure) || mode == uint8(config.GameModeSpectator) {
+		return false
+	}
 	table, ok := registry.PlacementDoors[name]
 	if !ok {
 		return false
@@ -872,6 +894,10 @@ func mobOpensDoors(kind mobKind) bool {
 // toggleDoor 处理右键开合门（原版 DoorBlock.useWithoutItem：切换 open，
 // 通过邻居更新把同样的 open 值同步到另一半；铁门只能由红石打开）。
 func (s *Server) toggleDoor(player *session, w *world.World, use protocol.UseItemOn, current uint16) bool {
+	if s == nil || player == nil || w == nil || player.isDead() ||
+		player.gameModeID() == uint8(config.GameModeSpectator) {
+		return false
+	}
 	if current == world.AirBlock {
 		return false
 	}
@@ -913,7 +939,10 @@ func (s *Server) toggleDoor(player *session, w *world.World, use protocol.UseIte
 // removeDoorPair 在门的一格被移除后移除另一格（不掉落，掉落由被破坏格的
 // 战利品表结算：只有下半格掉落门）。
 func (s *Server) removeDoorPair(w *world.World, dim world.Dimension, x, y, z int, state uint16) {
-	if state == world.AirBlock {
+	if s == nil || w == nil || state == world.AirBlock {
+		return
+	}
+	if _, ok := world.SectionIndex(y); !ok {
 		return
 	}
 	entry, ok := r1607LookupDoor(state)
@@ -923,6 +952,9 @@ func (s *Server) removeDoorPair(w *world.World, dim world.Dimension, x, y, z int
 	siblingY := y + 1
 	if entry.half == 1 {
 		siblingY = y - 1
+	}
+	if _, ok := world.SectionIndex(siblingY); !ok {
+		return
 	}
 	other := w.BlockAtNoLoad(x, siblingY, z)
 	if other == world.AirBlock {

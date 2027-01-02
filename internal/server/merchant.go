@@ -5,6 +5,7 @@
 package server
 
 import (
+	"gmcs/internal/config"
 	"math"
 	"sync"
 
@@ -98,7 +99,7 @@ func (m *merchantState) selectedOfferLocked() *merchantOffer {
 		return nil
 	}
 	offer := &m.offers[m.selected]
-	if offer.Uses >= offer.MaxUses {
+	if offer.MaxUses <= 0 || offer.Uses >= offer.MaxUses {
 		return nil
 	}
 	return offer
@@ -1167,6 +1168,23 @@ func (s *Server) merchantResultClick(player *session, backing merchantSlotBackin
 		state.mu.Unlock()
 		return cursor
 	}
+	liveTradeXP := int32(-1)
+	if state.kind != mobWanderingTrader && state.mobID != 0 {
+		s.entityMu.Lock()
+		if m := s.mobs[state.mobID]; m != nil {
+			liveTradeXP = m.TradeXP
+			if int(state.selected) < len(m.TradeOffers) {
+				live := &m.TradeOffers[state.selected]
+				if live.MaxUses <= 0 || live.Uses >= live.MaxUses {
+					s.entityMu.Unlock()
+					state.mu.Unlock()
+					return cursor
+				}
+				live.Uses++
+			}
+		}
+		s.entityMu.Unlock()
+	}
 	result := offer.Sell
 	if click.Mode == protocol.ClickModePickup {
 		if !cursor.IsEmpty() && (!cursor.SameKind(result) || int64(cursor.Count)+int64(result.Count) > int64(cursor.MaxStack())) {
@@ -1197,7 +1215,17 @@ func (s *Server) merchantResultClick(player *session, backing merchantSlotBackin
 	offer.updateDemand()
 	xpReward := s.merchantTradeXP(*offer)
 	if state.kind != mobWanderingTrader {
-		state.xp += xpReward
+		if liveTradeXP > state.xp {
+			state.xp = liveTradeXP
+		}
+		if state.xp > math.MaxInt32-xpReward {
+			state.xp = math.MaxInt32
+		} else {
+			state.xp += xpReward
+		}
+		if state.xp < 0 {
+			state.xp = 0
+		}
 		if level := merchantLevelForXP(state.xp); level > state.level {
 			oldLevel := state.level
 			state.level = level
@@ -1269,20 +1297,30 @@ func (s *Server) merchantResultClick(player *session, backing merchantSlotBackin
 
 // merchantStillValid 检查窗口对应的商人仍存在、存活且在交互距离内。
 func (s *Server) merchantStillValid(player *session, state *merchantState) bool {
-	mobID, dim, x, y, z := state.target()
-	px, py, pz, _, _ := player.playerPosition()
-	if math.Hypot(px-x, pz-z) > 8 || math.Abs(py-y) > 5 {
+	if s == nil || player == nil || state == nil || player.isDead() ||
+		player.gameModeID() == uint8(config.GameModeSpectator) {
+		return false
+	}
+	mobID, dim, _, _, _ := state.target()
+	px, _, pz, _, _ := player.playerPosition()
+	if !isFiniteFloat64(px) || !isFiniteFloat64(pz) {
 		return false
 	}
 	s.entityMu.Lock()
 	m := s.mobs[mobID]
-	valid := m != nil && !m.Dead && m.Dim == dim && m.Dim == player.dimensionID()
+	var mx, mz float64
+	valid := m != nil && !m.Dead && m.Dim == dim && m.Dim == player.dimensionID() &&
+		isFiniteFloat64(m.X) && isFiniteFloat64(m.Z)
+	if valid {
+		mx, mz = m.X, m.Z
+	}
 	s.entityMu.Unlock()
 	if !valid {
 		return false
 	}
-	// 村庄英雄效果可能在窗口打开期间获得或失效：等级变化时重发报价包，
-	// 让客户端显示的购买数量与结算一致。
+	if math.Hypot(px-mx, pz-mz) > 8 {
+		return false
+	}
 	s.merchantSyncPrices(player, state)
 	return true
 }
@@ -1299,6 +1337,11 @@ func (s *Server) storeMerchantState(state *merchantState) {
 	state.mu.Unlock()
 	s.entityMu.Lock()
 	if m := s.mobs[mobID]; m != nil {
+		for i := range offers {
+			if i < len(m.TradeOffers) && m.TradeOffers[i].Uses > offers[i].Uses {
+				offers[i].Uses = m.TradeOffers[i].Uses
+			}
+		}
 		m.TradeOffers = offers
 		m.TradeLevel = level
 		m.TradeXP = xp

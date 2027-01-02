@@ -242,6 +242,9 @@ func r1706BiomeVariantAtID(biomeID int32, ok bool) (r1706BiomeVariantInfo, bool)
 // （温暖/寒冷农场动物标签）选择权重表；每个群的最后一个条目是
 // “主色 499/500 或粉色的 1/500”，外层权重 82。
 func (s *Server) sheepSpawnColorAt(dim world.Dimension, x, z float64) uint8 {
+	if s == nil {
+		return sheepColorWhite
+	}
 	biomeID, ok := s.biomeAtForVariant(dim, x, z)
 	info, valid := r1706BiomeVariantAtID(biomeID, ok)
 	warm := valid && info.flags&r1706BiomeWarmFarm != 0
@@ -332,6 +335,9 @@ func dyeMixResult(a, b uint8) (uint8, bool) {
 // DyeColor.getMixedColor：先查询染料混合配方（命中直接返回、不消耗随机数）；
 // 没有配方时回退为 50% 随机取双亲之一（同色时随机结果仍是自身，仍消耗一次）。
 func (s *Server) sheepOffspringColor(mother, father *mob) uint8 {
+	if s == nil || mother == nil || father == nil {
+		return sheepColorWhite
+	}
 	a, b := mother.SheepColor, father.SheepColor
 	if mixed, ok := dyeMixResult(a, b); ok {
 		return mixed
@@ -383,6 +389,9 @@ func (s *Server) wolfVariantAt(dim world.Dimension, x, z float64) uint8 {
 // rabbitVariantAt 复刻 Rabbit.getRandomRabbitVariant：白兔群系 80% 白 /
 // 20% 白斑，金兔群系固定金，其余 50% 棕 / 40% 盐 / 10% 黑。
 func (s *Server) rabbitVariantAt(dim world.Dimension, x, z float64) uint8 {
+	if s == nil {
+		return rabbitVariantBrown
+	}
 	roll := s.nextInt(100)
 	biomeID, ok := s.biomeAtForVariant(dim, x, z)
 	info, valid := r1706BiomeVariantAtID(biomeID, ok)
@@ -415,9 +424,16 @@ func rabbitDefaultVariantFromRoll(roll int) uint8 {
 // moonBrightness 复刻原版 DimensionType.moonPhase 的亮度表：按世界天数
 // 取 8 个相位，满月（相位 0）亮度 1.0。
 func (s *Server) moonBrightness() float32 {
+	if s == nil {
+		return 0
+	}
 	age := s.worldAge.Load()
 	if age < 0 {
-		age = -age
+		if age == math.MinInt64 {
+			age = 0
+		} else {
+			age = -age
+		}
 	}
 	return moonBrightnessTable[(age/worldDayLength)%int64(len(moonBrightnessTable))]
 }
@@ -427,6 +443,9 @@ func (s *Server) moonBrightness() float32 {
 //   - 月亮亮度 >= 0.9（满月）→ all_black；
 //   - 其余在 10 个默认猫变体中均匀随机。
 func (s *Server) catSpawnVariantAt(dim world.Dimension, x, z float64) uint8 {
+	if s == nil {
+		return catVariantAllBlack
+	}
 	if dim == world.DimensionOverworld {
 		if w := s.worldFor(dim); w != nil &&
 			w.StructureContainsAt("minecraft:swamp_hut", int(math.Floor(x)), int(math.Floor(z))) {
