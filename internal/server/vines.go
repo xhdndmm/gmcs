@@ -90,56 +90,49 @@ type vineRangeInfo struct {
 	ok    bool
 }
 
-var (
-	vineRangeOnce     sync.Once
-	vineRangeCached   vineRangeInfo
-	weepingRangeOnce  sync.Once
-	weepingRangeInfo  vineRangeInfo
-	weepingPlantID    uint16
-	weepingPlantOK    bool
-	twistingRangeOnce sync.Once
-	twistingRangeInfo vineRangeInfo
-	twistingPlantID   uint16
-	twistingPlantOK   bool
-)
+type r1705VineTableData struct {
+	vine            vineRangeInfo
+	weeping         vineRangeInfo
+	weepingPlantID  uint16
+	weepingPlantOK  bool
+	twisting        vineRangeInfo
+	twistingPlantID uint16
+	twistingPlantOK bool
+}
+
+var r1705VineTables = sync.OnceValue(func() r1705VineTableData {
+	var d r1705VineTableData
+	if defaultState, ok := registry.BlockStateIDs[vineBlockName]; ok {
+		if r, ok := registry.BlockStateRangeOf(defaultState); ok && r.Name == vineBlockName && r.End-r.Start == 31 {
+			d.vine = vineRangeInfo{start: r.Start, ok: true}
+		}
+	}
+	if defaultState, ok := registry.BlockStateIDs[weepingVinesBlockName]; ok {
+		if r, ok := registry.BlockStateRangeOf(defaultState); ok && r.Name == weepingVinesBlockName && int(r.End-r.Start) == growingVinesMaxAge {
+			d.weeping = vineRangeInfo{start: r.Start, ok: true}
+		}
+	}
+	d.weepingPlantID, d.weepingPlantOK = registry.BlockStateIDs[weepingVinesPlantBlockName]
+	if defaultState, ok := registry.BlockStateIDs[twistingVinesBlockName]; ok {
+		if r, ok := registry.BlockStateRangeOf(defaultState); ok && r.Name == twistingVinesBlockName && int(r.End-r.Start) == growingVinesMaxAge {
+			d.twisting = vineRangeInfo{start: r.Start, ok: true}
+		}
+	}
+	d.twistingPlantID, d.twistingPlantOK = registry.BlockStateIDs[twistingVinesPlantBlockName]
+	return d
+})
 
 func loadVineRange() vineRangeInfo {
-	vineRangeOnce.Do(func() {
-		defaultState, ok := registry.BlockStateIDs[vineBlockName]
-		if !ok {
-			return
-		}
-		r, ok := registry.BlockStateRangeOf(defaultState)
-		if !ok || r.Name != vineBlockName || r.End-r.Start != 31 {
-			return
-		}
-		vineRangeCached = vineRangeInfo{start: r.Start, ok: true}
-	})
-	return vineRangeCached
+	return r1705VineTables().vine
 }
 
 func loadGrowingVineInfo(headName string) (vineRangeInfo, uint16, bool) {
+	t := r1705VineTables()
 	switch headName {
 	case weepingVinesBlockName:
-		weepingRangeOnce.Do(func() {
-			if defaultState, ok := registry.BlockStateIDs[weepingVinesBlockName]; ok {
-				if r, ok := registry.BlockStateRangeOf(defaultState); ok && r.Name == weepingVinesBlockName && int(r.End-r.Start) == growingVinesMaxAge {
-					weepingRangeInfo = vineRangeInfo{start: r.Start, ok: true}
-				}
-			}
-			weepingPlantID, weepingPlantOK = registry.BlockStateIDs[weepingVinesPlantBlockName]
-		})
-		return weepingRangeInfo, weepingPlantID, weepingPlantOK
+		return t.weeping, t.weepingPlantID, t.weepingPlantOK
 	case twistingVinesBlockName:
-		twistingRangeOnce.Do(func() {
-			if defaultState, ok := registry.BlockStateIDs[twistingVinesBlockName]; ok {
-				if r, ok := registry.BlockStateRangeOf(defaultState); ok && r.Name == twistingVinesBlockName && int(r.End-r.Start) == growingVinesMaxAge {
-					twistingRangeInfo = vineRangeInfo{start: r.Start, ok: true}
-				}
-			}
-			twistingPlantID, twistingPlantOK = registry.BlockStateIDs[twistingVinesPlantBlockName]
-		})
-		return twistingRangeInfo, twistingPlantID, twistingPlantOK
+		return t.twisting, t.twistingPlantID, t.twistingPlantOK
 	}
 	return vineRangeInfo{}, 0, false
 }
@@ -149,7 +142,7 @@ func vineStateMask(state uint16) (uint16, bool) {
 	if state == world.AirBlock {
 		return 0, false
 	}
-	info := loadVineRange()
+	info := r1705VineTables().vine
 	if !info.ok || state < info.start || state > info.start+31 {
 		return 0, false
 	}
@@ -161,7 +154,7 @@ func vineStateWithMask(mask uint16) (uint16, bool) {
 	if mask == 0 || mask&^uint16(vineFaceAll) != 0 {
 		return 0, false
 	}
-	info := loadVineRange()
+	info := r1705VineTables().vine
 	if !info.ok {
 		return 0, false
 	}

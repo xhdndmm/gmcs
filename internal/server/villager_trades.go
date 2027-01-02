@@ -4,7 +4,11 @@
 
 package server
 
-import "gmcs/internal/item"
+import (
+	"sync"
+
+	"gmcs/internal/item"
+)
 
 // villagerProfessionLevelTrades 是 2–5 级逐级解锁的报价池（每个职业每级
 // 2 条）。物品名沿用 1.21.11 村民交易表的常见条目；需要动态数据组件
@@ -247,21 +251,48 @@ var villagerProfessionLevelTrades = map[uint8][6][]villagerTrade{
 	},
 }
 
+// r1708VillagerTradeItemIDs caches resolved item IDs for all villager level trades.
+var r1708VillagerTradeItemIDs = sync.OnceValue(func() map[string]int32 {
+	out := make(map[string]int32, 64)
+	for _, levels := range villagerProfessionLevelTrades {
+		for _, pool := range levels {
+			for _, trade := range pool {
+				for _, name := range [3]string{trade.buy, trade.buyB, trade.sell} {
+					if name == "" {
+						continue
+					}
+					if _, exists := out[name]; exists {
+						continue
+					}
+					if id, ok := cachedItemIDByName(name); ok {
+						out[name] = id
+					}
+				}
+			}
+		}
+	}
+	return out
+})
+
+func r1708VillagerItemStack(name string, count int32) item.Stack {
+	if name == "" || count <= 0 || count > 64 {
+		return item.Empty()
+	}
+	if id, ok := r1708VillagerTradeItemIDs()[name]; ok {
+		return item.Stack{ItemID: id, Count: count}
+	}
+	id, ok := cachedItemIDByName(name)
+	if !ok {
+		return item.Empty()
+	}
+	return item.Stack{ItemID: id, Count: count}
+}
+
 // buildVillagerOffer 把一条模板转成报价；物品缺失时返回 false。
 func buildVillagerOffer(trade villagerTrade) (merchantOffer, bool) {
 	trade = trade.normalized()
-	makeStack := func(name string, count int32) item.Stack {
-		if name == "" || count <= 0 || count > 64 {
-			return item.Empty()
-		}
-		id, ok := cachedItemIDByName(name)
-		if !ok {
-			return item.Empty()
-		}
-		return item.Stack{ItemID: id, Count: count}
-	}
-	buy := makeStack(trade.buy, trade.buyCount)
-	sell := makeStack(trade.sell, trade.sellCount)
+	buy := r1708VillagerItemStack(trade.buy, trade.buyCount)
+	sell := r1708VillagerItemStack(trade.sell, trade.sellCount)
 	if buy.IsEmpty() || sell.IsEmpty() {
 		return merchantOffer{}, false
 	}
@@ -274,7 +305,7 @@ func buildVillagerOffer(trade villagerTrade) (merchantOffer, bool) {
 		PriceMultiplier: priceMultiplier,
 	}
 	if trade.buyB != "" {
-		buyB := makeStack(trade.buyB, trade.buyBCount)
+		buyB := r1708VillagerItemStack(trade.buyB, trade.buyBCount)
 		if buyB.IsEmpty() {
 			return merchantOffer{}, false
 		}
@@ -309,6 +340,20 @@ func selectVillagerTrades(pool []villagerTrade, count int, random func(int) int)
 	if random == nil {
 		return pool[:count]
 	}
+	picked := make([]villagerTrade, 0, count)
+	return r1708SelectVillagerTradesInto(picked, pool, count, random)
+}
+
+func r1708SelectVillagerTradesInto(dst, pool []villagerTrade, count int, random func(int) int) []villagerTrade {
+	if count <= 0 || len(pool) == 0 {
+		return dst
+	}
+	if count > len(pool) {
+		count = len(pool)
+	}
+	if random == nil {
+		return append(dst, pool[:count]...)
+	}
 	var candBuf [16]villagerTrade
 	var candidates []villagerTrade
 	if len(pool) <= len(candBuf) {
@@ -317,16 +362,16 @@ func selectVillagerTrades(pool []villagerTrade, count int, random func(int) int)
 	} else {
 		candidates = append([]villagerTrade(nil), pool...)
 	}
-	picked := make([]villagerTrade, 0, count)
-	for len(picked) < count && len(candidates) > 0 {
+	startLen := len(dst)
+	for len(dst)-startLen < count && len(candidates) > 0 {
 		index := random(len(candidates))
 		if index < 0 || index >= len(candidates) {
 			index = 0
 		}
-		picked = append(picked, candidates[index])
+		dst = append(dst, candidates[index])
 		candidates = append(candidates[:index], candidates[index+1:]...)
 	}
-	return picked
+	return dst
 }
 
 func appendVillagerOffersForLevelWithServer(dst []merchantOffer, profession uint8, level int32, random func(int) int, server *Server) []merchantOffer {
@@ -335,7 +380,9 @@ func appendVillagerOffersForLevelWithServer(dst []merchantOffer, profession uint
 	if level <= 1 {
 		count = len(pool)
 	}
-	for _, trade := range selectVillagerTrades(pool, count, random) {
+	var pickBuf [16]villagerTrade
+	picked := r1708SelectVillagerTradesInto(pickBuf[:0], pool, count, random)
+	for _, trade := range picked {
 		if offer, ok := buildVillagerOfferWithServer(trade, random, server); ok {
 			dst = append(dst, offer)
 		}

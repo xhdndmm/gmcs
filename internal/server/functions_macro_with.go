@@ -26,7 +26,7 @@ const (
 //   - /function <id> with block <x> <y> <z> [<path>]
 //   - /function <id> with entity <target> [<path>]
 func (s *Server) resolveFunctionMacroCall(player *session, source commandSource, raw string) (string, map[string]string, bool, error) {
-	trimmed := strings.TrimSpace(raw)
+	trimmed := r1710TrimSpaceASCII(raw)
 	if trimmed == "" {
 		return "", nil, false, nil
 	}
@@ -41,7 +41,7 @@ func (s *Server) resolveFunctionWithSource(player *session, source commandSource
 	if len(args) < 2 {
 		return "", nil, false, fmt.Errorf("用法：/function <id> with storage|block|entity <来源> [路径]")
 	}
-	switch strings.ToLower(args[0]) {
+	switch toLowerIfNeeded(args[0]) {
 	case "storage":
 		if len(args) > 3 {
 			return "", nil, false, fmt.Errorf("用法：/function <id> with storage <id> [路径]")
@@ -80,7 +80,9 @@ func (s *Server) resolveFunctionWithSource(player *session, source commandSource
 			data = signCommandData(entity, blockName, state)
 		}
 		path := ""
-		if len(args) >= 5 {
+		if len(args) == 5 {
+			path = args[4]
+		} else if len(args) > 5 {
 			path = strings.Join(args[4:], " ")
 		}
 		converted, err := extractCommandDataMacroValues(data, path)
@@ -270,32 +272,47 @@ func extractCommandDataMacroValues(data commandData, path string) (map[string]st
 	return out, nil
 }
 
+func r1710IsNonFiniteSNBT(s string) bool {
+	switch len(s) {
+	case 3:
+		return (s[0]|0x20) == 'n' && (s[1]|0x20) == 'a' && (s[2]|0x20) == 'n' ||
+			(s[0]|0x20) == 'i' && (s[1]|0x20) == 'n' && (s[2]|0x20) == 'f'
+	case 4:
+		return (s[0] == '+' || s[0] == '-') &&
+			(s[1]|0x20) == 'i' && (s[2]|0x20) == 'n' && (s[3]|0x20) == 'f'
+	case 8:
+		return strings.EqualFold(s, "Infinity")
+	case 9:
+		return (s[0] == '+' || s[0] == '-') && strings.EqualFold(s[1:], "Infinity")
+	default:
+		return false
+	}
+}
+
 // normalizeSNBTValueForMacro 将简化 SNBT 字段值转换为宏替换文本：
 // 去掉字符串引号以及整数/浮点数的 NBT 类型后缀（b/s/L/f/d）。
 func normalizeSNBTValueForMacro(raw string) string {
-	trimmed := strings.TrimSpace(raw)
+	trimmed := r1710TrimSpaceASCII(raw)
 	if len(trimmed) < 2 {
 		return trimmed
 	}
 	if trimmed[0] == '"' && trimmed[len(trimmed)-1] == '"' {
+		inner := trimmed[1 : len(trimmed)-1]
+		if strings.IndexByte(inner, '\\') < 0 && strings.IndexByte(inner, '"') < 0 {
+			return inner
+		}
 		if unquoted, err := strconv.Unquote(trimmed); err == nil {
 			return unquoted
 		}
 		return trimmed
 	}
-	if strings.EqualFold(trimmed, "NaN") || strings.EqualFold(trimmed, "Inf") ||
-		strings.EqualFold(trimmed, "+Inf") || strings.EqualFold(trimmed, "-Inf") ||
-		strings.EqualFold(trimmed, "Infinity") || strings.EqualFold(trimmed, "+Infinity") ||
-		strings.EqualFold(trimmed, "-Infinity") {
+	if r1710IsNonFiniteSNBT(trimmed) {
 		return "0"
 	}
 	last := trimmed[len(trimmed)-1]
+	body := trimmed[:len(trimmed)-1]
 	if last == 'f' || last == 'F' || last == 'd' || last == 'D' {
-		body := trimmed[:len(trimmed)-1]
-		if strings.EqualFold(body, "NaN") || strings.EqualFold(body, "Inf") ||
-			strings.EqualFold(body, "+Inf") || strings.EqualFold(body, "-Inf") ||
-			strings.EqualFold(body, "Infinity") || strings.EqualFold(body, "+Infinity") ||
-			strings.EqualFold(body, "-Infinity") {
+		if r1710IsNonFiniteSNBT(body) {
 			return "0"
 		}
 	}
@@ -303,7 +320,6 @@ func normalizeSNBTValueForMacro(raw string) string {
 	if (first < '0' || first > '9') && first != '-' && first != '+' && first != '.' {
 		return trimmed
 	}
-	body := trimmed[:len(trimmed)-1]
 	switch last {
 	case 'b', 'B', 's', 'S', 'l', 'L':
 		if _, err := strconv.ParseInt(body, 10, 64); err == nil {

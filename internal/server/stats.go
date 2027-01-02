@@ -5,8 +5,9 @@
 package server
 
 import (
+	"cmp"
 	"math"
-	"sort"
+	"slices"
 
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
@@ -141,11 +142,11 @@ func (s *session) drainDirtyStats() []protocol.StatisticEntry {
 		})
 	}
 	clear(s.statsDirty)
-	sort.Slice(entries, func(i, j int) bool {
-		if entries[i].Category != entries[j].Category {
-			return entries[i].Category < entries[j].Category
+	slices.SortFunc(entries, func(a, b protocol.StatisticEntry) int {
+		if c := cmp.Compare(a.Category, b.Category); c != 0 {
+			return c
 		}
-		return entries[i].Stat < entries[j].Stat
+		return cmp.Compare(a.Stat, b.Stat)
 	})
 	return entries
 }
@@ -426,11 +427,11 @@ func storedPlayerStats(player *session) []storedStat {
 		}
 		out = append(out, storedStat{Category: category, Stat: name, Value: value})
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Category != out[j].Category {
-			return out[i].Category < out[j].Category
+	slices.SortFunc(out, func(a, b storedStat) int {
+		if c := cmp.Compare(a.Category, b.Category); c != 0 {
+			return c
 		}
-		return out[i].Stat < out[j].Stat
+		return cmp.Compare(a.Stat, b.Stat)
 	})
 	return out
 }

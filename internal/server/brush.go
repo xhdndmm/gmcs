@@ -6,6 +6,7 @@ package server
 
 import (
 	"log/slog"
+	"sync"
 	"time"
 
 	"gmcs/internal/config"
@@ -71,6 +72,92 @@ var brushableBlocks = map[string]brushableBlock{
 	},
 }
 
+type r1708BrushableInfo struct {
+	name             string
+	baseState        uint16
+	turnsIntoState   uint16
+	hasTurnsInto     bool
+	brushSound       string
+	brushSoundID     int32
+	hasBrushSound    bool
+	completedSound   string
+	completedSoundID int32
+	hasCompletedSnd  bool
+	ok               bool
+}
+
+type r1708BrushTable struct {
+	brushItemID  int32
+	hasBrushItem bool
+	sand         r1708BrushableInfo
+	gravel       r1708BrushableInfo
+	ok           bool
+}
+
+var r1708BrushData = sync.OnceValue(func() r1708BrushTable {
+	var t r1708BrushTable
+	if id, err := registry.ItemID(brushItemName); err == nil {
+		t.brushItemID, t.hasBrushItem = id, true
+	}
+	initEntry := func(name string) r1708BrushableInfo {
+		cfg, ok := brushableBlocks[name]
+		if !ok {
+			return r1708BrushableInfo{}
+		}
+		base, ok := registry.BlockStateIDs[name]
+		if !ok {
+			return r1708BrushableInfo{}
+		}
+		info := r1708BrushableInfo{
+			name:           name,
+			baseState:      base,
+			brushSound:     cfg.brushSound,
+			completedSound: cfg.completedSound,
+			ok:             true,
+		}
+		if turns, ok := registry.BlockStateIDs[cfg.turnsInto]; ok {
+			info.turnsIntoState, info.hasTurnsInto = turns, true
+		}
+		if id, ok := registry.StaticEntryID("minecraft:sound_event", cfg.brushSound); ok {
+			info.brushSoundID, info.hasBrushSound = id, true
+		}
+		if id, ok := registry.StaticEntryID("minecraft:sound_event", cfg.completedSound); ok {
+			info.completedSoundID, info.hasCompletedSnd = id, true
+		}
+		return info
+	}
+	t.sand = initEntry("minecraft:suspicious_sand")
+	t.gravel = initEntry("minecraft:suspicious_gravel")
+	t.ok = t.sand.ok || t.gravel.ok
+	return t
+})
+
+func r1708BrushableByState(state uint16) (r1708BrushableInfo, int, bool) {
+	t := r1708BrushData()
+	if !t.ok {
+		return r1708BrushableInfo{}, 0, false
+	}
+	if t.sand.ok && state >= t.sand.baseState && int(state-t.sand.baseState) < brushDustedStages {
+		return t.sand, int(state - t.sand.baseState), true
+	}
+	if t.gravel.ok && state >= t.gravel.baseState && int(state-t.gravel.baseState) < brushDustedStages {
+		return t.gravel, int(state - t.gravel.baseState), true
+	}
+	return r1708BrushableInfo{}, 0, false
+}
+
+func r1708BrushableByName(name string) (r1708BrushableInfo, bool) {
+	t := r1708BrushData()
+	switch name {
+	case "minecraft:suspicious_sand":
+		return t.sand, t.sand.ok
+	case "minecraft:suspicious_gravel":
+		return t.gravel, t.gravel.ok
+	default:
+		return r1708BrushableInfo{}, false
+	}
+}
+
 // brushDustedState 返回 dusted 阶段（0–3）对应的方块状态。
 //
 // blocks.json 里两者都只有一个 dusted 属性，状态按 0→3 连续编号，默认状态
@@ -79,6 +166,10 @@ var brushableBlocks = map[string]brushableBlock{
 func brushDustedState(blockName string, dusted int) (uint16, bool) {
 	if dusted < 0 || dusted >= brushDustedStages {
 		return 0, false
+	}
+	if info, ok := r1708BrushableByName(blockName); ok {
+		state := info.baseState + uint16(dusted)
+		return state, true
 	}
 	base, ok := registry.BlockStateIDs[blockName]
 	if !ok {
@@ -93,18 +184,8 @@ func brushDustedState(blockName string, dusted int) (uint16, bool) {
 
 // brushDustedOf 返回可刷方块状态的 dusted 阶段；非可刷方块返回 false。
 func brushDustedOf(state uint16) (int, bool) {
-	name, ok := registry.BlockNameByState(state)
-	if !ok {
-		return 0, false
-	}
-	if _, brushable := brushableBlocks[name]; !brushable {
-		return 0, false
-	}
-	base, ok := registry.BlockStateIDs[name]
-	if !ok || state < base || int(state-base) >= brushDustedStages {
-		return 0, false
-	}
-	return int(state - base), true
+	_, dusted, ok := r1708BrushableByState(state)
+	return dusted, ok
 }
 
 // brushDustedStage 把已经过的 tick 数换算为 dusted 阶段（0–3）。
@@ -176,11 +257,7 @@ func (s *Server) tryStartBrushing(player *session, w *world.World, dim world.Dim
 	if s == nil || player == nil || w == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
 		return false
 	}
-	name, ok := s.blockNameOf(current)
-	if !ok {
-		return false
-	}
-	target, brushable := brushableBlocks[name]
+	target, dusted, brushable := r1708BrushableByState(current)
 	if !brushable {
 		return false
 	}
@@ -189,7 +266,8 @@ func (s *Server) tryStartBrushing(player *session, w *world.World, dim world.Dim
 	if held.IsEmpty() {
 		return false
 	}
-	if heldName, ok := registry.ItemName(held.ItemID); !ok || heldName != brushItemName {
+	t := r1708BrushData()
+	if !t.hasBrushItem || held.ItemID != t.brushItemID {
 		return false
 	}
 	pos := [3]int{use.X, use.Y, use.Z}
@@ -198,30 +276,34 @@ func (s *Server) tryStartBrushing(player *session, w *world.World, dim world.Dim
 	}
 	player.beginBrushing(dim, pos, slot, held.ItemID)
 	// 上次中断遗留的 dusted 阶段复位（原版进度不跨使用保留）。
-	if dusted, ok := brushDustedOf(current); ok && dusted != 0 {
+	if dusted != 0 {
 		s.setBrushDusted(dim, pos, 0)
 	}
-	s.playBrushSound(dim, pos, target.brushSound)
+	if target.hasBrushSound {
+		s.r1708PlayBrushSoundID(dim, pos, target.brushSoundID)
+	} else {
+		s.playBrushSound(dim, pos, target.brushSound)
+	}
 	return true
 }
 
 // setBrushDusted 把方块 dusted 阶段设为 stage 并广播方块更新。
 // 方块已不是可刷方块（被替换/区块未加载）时什么都不做。
 func (s *Server) setBrushDusted(dim world.Dimension, pos [3]int, stage int) {
+	if stage < 0 || stage >= brushDustedStages {
+		return
+	}
 	w := s.worldFor(dim)
 	if w == nil {
 		return
 	}
 	current := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
-	name, ok := s.blockNameOf(current)
-	if !ok {
+	target, _, brushable := r1708BrushableByState(current)
+	if !brushable {
 		return
 	}
-	if _, brushable := brushableBlocks[name]; !brushable {
-		return
-	}
-	next, ok := brushDustedState(name, stage)
-	if !ok || next == current {
+	next := target.baseState + uint16(stage)
+	if next == current {
 		return
 	}
 	if !w.SetBlock(pos[0], pos[1], pos[2], next) {
@@ -303,12 +385,7 @@ func (s *Server) completeBrushing(player *session, dim world.Dimension, pos [3]i
 	// 以下任一校验失败都视为刷拭被中断：复位已广播的 dusted 阶段。
 	abort := func() { s.setBrushDusted(dim, pos, 0) }
 	current := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
-	name, ok := s.blockNameOf(current)
-	if !ok {
-		abort()
-		return
-	}
-	target, brushable := brushableBlocks[name]
+	target, _, brushable := r1708BrushableByState(current)
 	if !brushable {
 		abort()
 		return
@@ -322,11 +399,11 @@ func (s *Server) completeBrushing(player *session, dim world.Dimension, pos [3]i
 		abort()
 		return
 	}
-	next, ok := registry.BlockStateIDs[target.turnsInto]
-	if !ok {
+	if !target.hasTurnsInto {
 		abort()
 		return
 	}
+	next := target.turnsIntoState
 	stacks := s.brushLootStacks(w, pos)
 	if !w.SetBlock(pos[0], pos[1], pos[2], next) {
 		abort()
@@ -348,7 +425,11 @@ func (s *Server) completeBrushing(player *session, dim world.Dimension, pos [3]i
 	if player.gameModeID() != uint8(config.GameModeCreative) {
 		s.damageBrush(player, slot)
 	}
-	s.playBrushSound(dim, pos, target.completedSound)
+	if target.hasCompletedSnd {
+		s.r1708PlayBrushSoundID(dim, pos, target.completedSoundID)
+	} else {
+		s.playBrushSound(dim, pos, target.completedSound)
+	}
 }
 
 // brushLootStacks 抽取可刷方块实体携带的战利品表（原版 BrushableBlockEntity
@@ -376,7 +457,8 @@ func (s *Server) damageBrush(player *session, slot int) {
 	if stack.IsEmpty() {
 		return
 	}
-	if stackName, ok := registry.ItemName(stack.ItemID); !ok || stackName != brushItemName {
+	t := r1708BrushData()
+	if !t.hasBrushItem || stack.ItemID != t.brushItemID {
 		return
 	}
 	if unbreakingSavesDurability(s, stack, false) {
@@ -395,13 +477,17 @@ func (s *Server) damageBrush(player *session, slot int) {
 	player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), updated.AppendSlot(nil)))
 }
 
+func (s *Server) r1708PlayBrushSoundID(dim world.Dimension, pos [3]int, soundID int32) {
+	packet := protocol.EncodeSoundEffect(soundID, protocol.SoundCategoryBlock,
+		float64(pos[0])+0.5, float64(pos[1])+0.5, float64(pos[2])+0.5, 1, 1, 0)
+	s.writeToNearbyPlayers(packet, dim, float64(pos[0]), float64(pos[2]), nil)
+}
+
 // playBrushSound 在方块位置播放一次刷拭音效（原版 SoundSource.BLOCKS）。
 func (s *Server) playBrushSound(dim world.Dimension, pos [3]int, sound string) {
 	soundID, ok := registry.StaticEntryID("minecraft:sound_event", sound)
 	if !ok {
 		return
 	}
-	packet := protocol.EncodeSoundEffect(soundID, protocol.SoundCategoryBlock,
-		float64(pos[0])+0.5, float64(pos[1])+0.5, float64(pos[2])+0.5, 1, 1, 0)
-	s.writeToNearbyPlayers(packet, dim, float64(pos[0]), float64(pos[2]), nil)
+	s.r1708PlayBrushSoundID(dim, pos, soundID)
 }

@@ -43,6 +43,14 @@ func fenceGateFacingByIndex(index int) string {
 	return "north"
 }
 
+// 0=north, 1=south, 2=west, 3=east
+var r1704FacingOffsets = [4][2]int{
+	{0, -1},
+	{0, 1},
+	{-1, 0},
+	{1, 0},
+}
+
 // fenceGateInWallIndex 返回栅栏门的 in_wall 索引（0/1）：沿 facing 轴的前后两个
 // 邻居任一属于 `minecraft:walls` 标签即为 1。原版 FenceGateBlock 的
 // getStateForPlacement 与 updateShape 都按 facing 轴判定。
@@ -54,19 +62,211 @@ func fenceGateInWallIndex(w *world.World, x, y, z, facingIndex int) (index int, 
 	if _, ok := world.SectionIndex(y); !ok {
 		return 0, false
 	}
-	pos := [3]int{x, y, z}
-	dir := fenceGateFacingByIndex(facingIndex)
-	front := offsetDir(pos, dir)
-	back := offsetDir(pos, oppositeDir(dir))
-	if !w.ChunkLoaded(front[0], front[2]) || !w.ChunkLoaded(back[0], back[2]) {
+	if facingIndex < 0 || facingIndex > 3 {
+		facingIndex = 0
+	}
+	off := r1704FacingOffsets[facingIndex]
+	fx, fz := x+off[0], z+off[1]
+	bx, bz := x-off[0], z-off[1]
+	if !w.ChunkLoaded(fx, fz) || !w.ChunkLoaded(bx, bz) {
 		return 0, false
 	}
-	if isWallState(w.BlockAtNoLoad(front[0], front[1], front[2])) ||
-		isWallState(w.BlockAtNoLoad(back[0], back[1], back[2])) {
+	if isWallState(w.BlockAtNoLoad(fx, y, fz)) ||
+		isWallState(w.BlockAtNoLoad(bx, y, bz)) {
 		return 1, true
 	}
 	return 0, true
 }
+
+const (
+	r1704OpenableNone uint16 = iota
+	r1704OpenableFenceGate
+	r1704OpenableTrapdoor
+	r1704OpenableDoor
+)
+
+type r1704FenceGateEntry struct {
+	name       string
+	inWall     uint8
+	facing     uint8
+	variant    uint8 // 0=closed, 1=open, 2=powered
+	toggle     uint16
+	hasToggle  bool
+	byVarWall  [3][2]uint16
+	hasVarWall [3][2]bool
+}
+
+type r1704TrapdoorEntry struct {
+	name       string
+	half       uint8
+	facing     uint8
+	variant    uint8 // 0=closed, 1=open, 2=powered
+	closed     uint16
+	powered    uint16
+	hasClosed  bool
+	hasPowered bool
+}
+
+type r1704DoorEntry struct {
+	name         string
+	half         uint8
+	facing       uint8
+	hinge        uint8
+	variant      uint8 // 0=closed, 1=open, 2=powered
+	lowerClosed  uint16
+	upperClosed  uint16
+	lowerPowered uint16
+	upperPowered uint16
+	hasClosed    bool
+	hasPowered   bool
+}
+
+type r1704OpenableData struct {
+	tag   [65536]uint16 // high 2 bits = kind, low 14 bits = 0-based slice index
+	gates []r1704FenceGateEntry
+	traps []r1704TrapdoorEntry
+	doors []r1704DoorEntry
+}
+
+var r1704OpenableTable = sync.OnceValue(func() *r1704OpenableData {
+	d := &r1704OpenableData{
+		gates: make([]r1704FenceGateEntry, 0, len(registry.PlacementFenceGates)*24),
+		traps: make([]r1704TrapdoorEntry, 0, len(registry.PlacementTrapdoors)*24),
+		doors: make([]r1704DoorEntry, 0, len(registry.PlacementDoors)*48),
+	}
+	for name, closed := range registry.PlacementFenceGates {
+		open, hasOpen := registry.PlacementFenceGatesOpen[name]
+		powered, hasPowered := registry.PlacementFenceGatesPowered[name]
+		for inWall := 0; inWall < 2; inWall++ {
+			for facing := 0; facing < 4; facing++ {
+				var byVarWall [3][2]uint16
+				var hasVarWall [3][2]bool
+				for wIdx := 0; wIdx < 2; wIdx++ {
+					byVarWall[0][wIdx] = closed[wIdx][facing]
+					hasVarWall[0][wIdx] = true
+					if hasOpen {
+						byVarWall[1][wIdx] = open[wIdx][facing]
+						hasVarWall[1][wIdx] = true
+					}
+					if hasPowered {
+						byVarWall[2][wIdx] = powered[wIdx][facing]
+						hasVarWall[2][wIdx] = true
+					}
+				}
+				// closed (variant 0)
+				if len(d.gates) < 16384 {
+					idx := uint16(len(d.gates))
+					d.gates = append(d.gates, r1704FenceGateEntry{
+						name: name, inWall: uint8(inWall), facing: uint8(facing), variant: 0,
+						toggle: open[inWall][facing], hasToggle: hasOpen,
+						byVarWall: byVarWall, hasVarWall: hasVarWall,
+					})
+					d.tag[closed[inWall][facing]] = (r1704OpenableFenceGate << 14) | idx
+				}
+				// open (variant 1)
+				if hasOpen && len(d.gates) < 16384 {
+					idx := uint16(len(d.gates))
+					d.gates = append(d.gates, r1704FenceGateEntry{
+						name: name, inWall: uint8(inWall), facing: uint8(facing), variant: 1,
+						toggle: closed[inWall][facing], hasToggle: true,
+						byVarWall: byVarWall, hasVarWall: hasVarWall,
+					})
+					d.tag[open[inWall][facing]] = (r1704OpenableFenceGate << 14) | idx
+				}
+				// powered (variant 2)
+				if hasPowered && len(d.gates) < 16384 {
+					idx := uint16(len(d.gates))
+					d.gates = append(d.gates, r1704FenceGateEntry{
+						name: name, inWall: uint8(inWall), facing: uint8(facing), variant: 2,
+						toggle: closed[inWall][facing], hasToggle: true,
+						byVarWall: byVarWall, hasVarWall: hasVarWall,
+					})
+					d.tag[powered[inWall][facing]] = (r1704OpenableFenceGate << 14) | idx
+				}
+			}
+		}
+	}
+	for name, closed := range registry.PlacementTrapdoors {
+		open, hasOpen := registry.PlacementTrapdoorsOpen[name]
+		powered, hasPowered := registry.PlacementTrapdoorsPowered[name]
+		for half := 0; half < 2; half++ {
+			for facing := 0; facing < 4; facing++ {
+				cl := closed[half][facing]
+				var pw uint16
+				if hasPowered {
+					pw = powered[half][facing]
+				}
+				if len(d.traps) < 16384 {
+					idx := uint16(len(d.traps))
+					d.traps = append(d.traps, r1704TrapdoorEntry{
+						name: name, half: uint8(half), facing: uint8(facing), variant: 0,
+						closed: cl, powered: pw, hasClosed: true, hasPowered: hasPowered,
+					})
+					d.tag[cl] = (r1704OpenableTrapdoor << 14) | idx
+				}
+				if hasOpen && len(d.traps) < 16384 {
+					idx := uint16(len(d.traps))
+					d.traps = append(d.traps, r1704TrapdoorEntry{
+						name: name, half: uint8(half), facing: uint8(facing), variant: 1,
+						closed: cl, powered: pw, hasClosed: true, hasPowered: hasPowered,
+					})
+					d.tag[open[half][facing]] = (r1704OpenableTrapdoor << 14) | idx
+				}
+				if hasPowered && len(d.traps) < 16384 {
+					idx := uint16(len(d.traps))
+					d.traps = append(d.traps, r1704TrapdoorEntry{
+						name: name, half: uint8(half), facing: uint8(facing), variant: 2,
+						closed: cl, powered: pw, hasClosed: true, hasPowered: true,
+					})
+					d.tag[pw] = (r1704OpenableTrapdoor << 14) | idx
+				}
+			}
+		}
+	}
+	for name, closed := range registry.PlacementDoors {
+		open, hasOpen := registry.PlacementDoorsOpen[name]
+		powered, hasPowered := registry.PlacementDoorsPowered[name]
+		for half := 0; half < 2; half++ {
+			for facing := 0; facing < 4; facing++ {
+				for hinge := 0; hinge < 2; hinge++ {
+					lc, uc := closed[0][facing][hinge], closed[1][facing][hinge]
+					var lp, up uint16
+					if hasPowered {
+						lp, up = powered[0][facing][hinge], powered[1][facing][hinge]
+					}
+					if len(d.doors) < 16384 {
+						idx := uint16(len(d.doors))
+						d.doors = append(d.doors, r1704DoorEntry{
+							name: name, half: uint8(half), facing: uint8(facing), hinge: uint8(hinge), variant: 0,
+							lowerClosed: lc, upperClosed: uc, lowerPowered: lp, upperPowered: up,
+							hasClosed: true, hasPowered: hasPowered,
+						})
+						d.tag[closed[half][facing][hinge]] = (r1704OpenableDoor << 14) | idx
+					}
+					if hasOpen && len(d.doors) < 16384 {
+						idx := uint16(len(d.doors))
+						d.doors = append(d.doors, r1704DoorEntry{
+							name: name, half: uint8(half), facing: uint8(facing), hinge: uint8(hinge), variant: 1,
+							lowerClosed: lc, upperClosed: uc, lowerPowered: lp, upperPowered: up,
+							hasClosed: true, hasPowered: hasPowered,
+						})
+						d.tag[open[half][facing][hinge]] = (r1704OpenableDoor << 14) | idx
+					}
+					if hasPowered && len(d.doors) < 16384 {
+						idx := uint16(len(d.doors))
+						d.doors = append(d.doors, r1704DoorEntry{
+							name: name, half: uint8(half), facing: uint8(facing), hinge: uint8(hinge), variant: 2,
+							lowerClosed: lc, upperClosed: uc, lowerPowered: lp, upperPowered: up,
+							hasClosed: true, hasPowered: true,
+						})
+						d.tag[powered[half][facing][hinge]] = (r1704OpenableDoor << 14) | idx
+					}
+				}
+			}
+		}
+	}
+	return d
+})
 
 type fenceGateLookupEntry struct {
 	name    string
@@ -114,8 +314,7 @@ func isFenceGateState(state uint16) bool {
 	if state == world.AirBlock {
 		return false
 	}
-	_, ok := fenceGateStateCache()[state]
-	return ok
+	return (r1704OpenableTable().tag[state] >> 14) == r1704OpenableFenceGate
 }
 
 // isDoorState 报告方块状态是否为门。
@@ -123,8 +322,7 @@ func isDoorState(state uint16) bool {
 	if state == world.AirBlock {
 		return false
 	}
-	_, ok := doorStateCache()[state]
-	return ok
+	return (r1704OpenableTable().tag[state] >> 14) == r1704OpenableDoor
 }
 
 // isTrapdoorState 报告方块状态是否为活板门。
@@ -132,8 +330,7 @@ func isTrapdoorState(state uint16) bool {
 	if state == world.AirBlock {
 		return false
 	}
-	_, ok := trapdoorStateCache()[state]
-	return ok
+	return (r1704OpenableTable().tag[state] >> 14) == r1704OpenableTrapdoor
 }
 
 // placeFenceGate 放置栅栏门（单格）。
@@ -174,25 +371,17 @@ func (s *Server) toggleFenceGate(player *session, w *world.World, use protocol.U
 	if current == world.AirBlock {
 		return false
 	}
-	entry, ok := fenceGateStateCache()[current]
-	if !ok {
+	tbl := r1704OpenableTable()
+	tag := tbl.tag[current]
+	if (tag >> 14) != r1704OpenableFenceGate {
 		return false
 	}
-	var next uint16
-	var opening bool
-	if entry.variant == 0 {
-		open, exists := registry.PlacementFenceGatesOpen[entry.name]
-		if !exists {
-			return false
-		}
-		next, opening = open[entry.inWall][entry.facing], true
-	} else {
-		closed, exists := registry.PlacementFenceGates[entry.name]
-		if !exists {
-			return false
-		}
-		next, opening = closed[entry.inWall][entry.facing], false
+	entry := &tbl.gates[tag&0x3fff]
+	if !entry.hasToggle {
+		return false
 	}
+	next := entry.toggle
+	opening := entry.variant == 0
 	if !w.SetBlock(use.X, use.Y, use.Z, next) {
 		return false
 	}
@@ -207,20 +396,105 @@ func (s *Server) refreshOpenable(w *world.World, dim world.Dimension, pos [3]int
 	if state == world.AirBlock {
 		return
 	}
-	if entry, ok := fenceGateStateCache()[state]; ok {
+	tbl := r1704OpenableTable()
+	tag := tbl.tag[state]
+	switch tag >> 14 {
+	case r1704OpenableFenceGate:
 		signal := s.bestNeighborSignal(w, pos) > 0
-		s.refreshFenceGateEntry(w, dim, pos, state, signal, entry)
+		s.r1704RefreshFenceGate(w, dim, pos, state, signal, &tbl.gates[tag&0x3fff])
+	case r1704OpenableTrapdoor:
+		signal := s.bestNeighborSignal(w, pos) > 0
+		s.r1704RefreshTrapdoor(w, dim, pos, signal, &tbl.traps[tag&0x3fff])
+	case r1704OpenableDoor:
+		entry := &tbl.doors[tag&0x3fff]
+		if entry.variant <= 1 {
+			signal := s.bestNeighborSignal(w, pos) > 0
+			s.r1704RefreshDoor(w, dim, pos, signal, entry)
+		}
+	}
+}
+
+func (s *Server) r1704RefreshFenceGate(w *world.World, dim world.Dimension, pos [3]int,
+	state uint16, signal bool, entry *r1704FenceGateEntry) {
+	variant := int(entry.variant)
+	target := variant
+	switch {
+	case signal && variant != 2:
+		target = 2
+	case !signal && variant == 2:
+		target = 0
+	}
+	wantInWall := int(entry.inWall)
+	if index, known := fenceGateInWallIndex(w, pos[0], pos[1], pos[2], int(entry.facing)); known {
+		wantInWall = index
+	}
+	if !entry.hasVarWall[target][wantInWall] {
 		return
 	}
-	if entry, ok := trapdoorStateCache()[state]; ok {
-		signal := s.bestNeighborSignal(w, pos) > 0
-		s.refreshTrapdoorEntry(w, dim, pos, signal, entry)
+	next := entry.byVarWall[target][wantInWall]
+	if next == state {
 		return
 	}
-	if entry, ok := doorStateCache()[state]; ok && entry.variant <= 1 {
-		signal := s.bestNeighborSignal(w, pos) > 0
-		s.refreshDoorEntry(w, dim, pos, signal, entry)
+	if !w.SetBlock(pos[0], pos[1], pos[2], next) {
+		return
 	}
+	s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))
+	if target != variant {
+		s.playFenceGateSound(dim, pos, target != 0)
+	}
+}
+
+func (s *Server) r1704RefreshTrapdoor(w *world.World, dim world.Dimension, pos [3]int,
+	signal bool, entry *r1704TrapdoorEntry) {
+	if (entry.variant == 2) == signal {
+		return
+	}
+	var next uint16
+	if signal {
+		if !entry.hasPowered {
+			return
+		}
+		next = entry.powered
+	} else {
+		if !entry.hasClosed {
+			return
+		}
+		next = entry.closed
+	}
+	if w.SetBlock(pos[0], pos[1], pos[2], next) {
+		s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))
+		s.playTrapdoorSound(dim, pos, entry.name, signal)
+	}
+}
+
+func (s *Server) r1704RefreshDoor(w *world.World, dim world.Dimension, pos [3]int,
+	signal bool, entry *r1704DoorEntry) {
+	if (entry.variant == 2) == signal {
+		return
+	}
+	var lower, upper uint16
+	if signal {
+		if !entry.hasPowered {
+			return
+		}
+		lower, upper = entry.lowerPowered, entry.upperPowered
+	} else {
+		if !entry.hasClosed {
+			return
+		}
+		lower, upper = entry.lowerClosed, entry.upperClosed
+	}
+	baseY := pos[1]
+	if entry.half == 1 {
+		baseY = pos[1] - 1
+	}
+	if w.SetBlock(pos[0], baseY, pos[2], lower) {
+		s.broadcastBlockUpdate(dim, pos[0], baseY, pos[2], int32(lower))
+	}
+	if w.SetBlock(pos[0], baseY+1, pos[2], upper) {
+		s.broadcastBlockUpdate(dim, pos[0], baseY+1, pos[2], int32(upper))
+	}
+	s.playDoorSound(dim, [3]int{pos[0], baseY, pos[2]}, entry.name, signal)
 }
 
 // variantOf 返回状态在关闭/打开/通电三种变体中的下标；-1 表示未识别。

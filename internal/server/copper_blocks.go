@@ -5,6 +5,8 @@
 package server
 
 import (
+	"sync"
+
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
@@ -73,6 +75,111 @@ var copperLanternBlockNames = [...]string{
 var copperBarsNameSet = buildNameSet(copperBarsBlockNames[:])
 var copperLanternNameSet = buildNameSet(copperLanternBlockNames[:])
 
+type r1705BarsPaneEntry struct {
+	mask        int
+	waterlogged bool
+	dryStates   [16]uint16
+	wlStates    [16]uint16
+	hasWL       bool
+}
+
+type r1705CopperTableData struct {
+	barsByName    map[string]registry.BlockStateRange
+	barsRanges    []registry.BlockStateRange
+	barsMin       uint16
+	barsMax       uint16
+	lanternByName map[string]registry.BlockStateRange
+	lanternRanges []registry.BlockStateRange
+	lanternMin    uint16
+	lanternMax    uint16
+	wallTorch     registry.BlockStateRange
+	wallTorchOK   bool
+	barsPanes     map[uint16]r1705BarsPaneEntry
+}
+
+var r1705CopperTables = sync.OnceValue(func() r1705CopperTableData {
+	d := r1705CopperTableData{
+		barsByName:    make(map[string]registry.BlockStateRange, len(copperBarsBlockNames)),
+		barsRanges:    make([]registry.BlockStateRange, 0, len(copperBarsBlockNames)),
+		barsMin:       ^uint16(0),
+		lanternByName: make(map[string]registry.BlockStateRange, len(copperLanternBlockNames)),
+		lanternRanges: make([]registry.BlockStateRange, 0, len(copperLanternBlockNames)),
+		lanternMin:    ^uint16(0),
+		barsPanes:     make(map[uint16]r1705BarsPaneEntry),
+	}
+	for _, name := range copperBarsBlockNames {
+		if r, ok := copperBlockStateRange(name, copperBarsStateCount); ok {
+			d.barsByName[name] = r
+			d.barsRanges = append(d.barsRanges, r)
+			if r.Start < d.barsMin {
+				d.barsMin = r.Start
+			}
+			if r.End > d.barsMax {
+				d.barsMax = r.End
+			}
+		}
+	}
+	for _, name := range copperLanternBlockNames {
+		if r, ok := copperBlockStateRange(name, copperLanternStateCount); ok {
+			d.lanternByName[name] = r
+			d.lanternRanges = append(d.lanternRanges, r)
+			if r.Start < d.lanternMin {
+				d.lanternMin = r.Start
+			}
+			if r.End > d.lanternMax {
+				d.lanternMax = r.End
+			}
+		}
+	}
+	if r, ok := copperBlockStateRange(copperWallTorchName, 4); ok {
+		d.wallTorch = r
+		d.wallTorchOK = true
+	}
+	for _, table := range registry.PlacementPanes {
+		if len(table) < 16 {
+			continue
+		}
+		var dryStates, wlStates [16]uint16
+		isBars := false
+		for mask := 0; mask < 16; mask++ {
+			st := table[mask]
+			dryStates[mask] = st
+			if registry.BlockTagContains("minecraft:bars", st) {
+				isBars = true
+			}
+			if wl, ok := registry.WaterloggedState(st, true); ok {
+				wlStates[mask] = wl
+			}
+		}
+		if !isBars {
+			continue
+		}
+		for mask := 0; mask < 16; mask++ {
+			st := dryStates[mask]
+			if st != 0 {
+				d.barsPanes[st] = r1705BarsPaneEntry{
+					mask:        mask,
+					waterlogged: false,
+					dryStates:   dryStates,
+					wlStates:    wlStates,
+					hasWL:       wlStates[mask] != 0,
+				}
+			}
+			wl := wlStates[mask]
+			if wl != 0 && wl != st {
+				d.barsPanes[wl] = r1705BarsPaneEntry{
+					mask:        mask,
+					waterlogged: true,
+					dryStates:   dryStates,
+					wlStates:    wlStates,
+					hasWL:       true,
+				}
+			}
+		}
+	}
+	return d
+})
+
 // buildNameSet 把方块名列表转成交互热路径使用的集合。
 func buildNameSet(names []string) map[string]struct{} {
 	set := make(map[string]struct{}, len(names))
@@ -124,10 +231,7 @@ type copperBarsStateInfo struct {
 
 // copperBarsState 按连接状态与含水状态构造铜栏杆方块状态。
 func copperBarsState(name string, link copperBarsLink, waterlogged bool) (uint16, bool) {
-	if !isCopperBarsName(name) {
-		return 0, false
-	}
-	r, ok := copperBlockStateRange(name, copperBarsStateCount)
+	r, ok := r1705CopperTables().barsByName[name]
 	if !ok {
 		return 0, false
 	}
@@ -147,11 +251,7 @@ func copperBarsState(name string, link copperBarsLink, waterlogged bool) (uint16
 	if !link.west {
 		index |= 1
 	}
-	state := r.Start + uint16(index)
-	if got, ok := registry.BlockNameByState(state); !ok || got != name {
-		return 0, false
-	}
-	return state, true
+	return r.Start + uint16(index), true
 }
 
 // copperBarsStateOf 解码铜栏杆方块状态；其它方块返回 false。
@@ -159,25 +259,26 @@ func copperBarsStateOf(state uint16) (copperBarsStateInfo, bool) {
 	if state == world.AirBlock {
 		return copperBarsStateInfo{}, false
 	}
-	name, ok := registry.BlockNameByState(state)
-	if !ok || !isCopperBarsName(name) {
+	t := r1705CopperTables()
+	if state < t.barsMin || state > t.barsMax {
 		return copperBarsStateInfo{}, false
 	}
-	r, ok := copperBlockStateRange(name, copperBarsStateCount)
-	if !ok || state < r.Start || state > r.End {
-		return copperBarsStateInfo{}, false
+	for _, r := range t.barsRanges {
+		if state >= r.Start && state <= r.End {
+			offset := int(state - r.Start)
+			return copperBarsStateInfo{
+				name: r.Name,
+				link: copperBarsLink{
+					east:  offset&16 == 0,
+					north: offset&8 == 0,
+					south: offset&4 == 0,
+					west:  offset&1 == 0,
+				},
+				waterlogged: offset&2 == 0,
+			}, true
+		}
 	}
-	offset := int(state - r.Start)
-	return copperBarsStateInfo{
-		name: name,
-		link: copperBarsLink{
-			east:  offset&16 == 0,
-			north: offset&8 == 0,
-			south: offset&4 == 0,
-			west:  offset&1 == 0,
-		},
-		waterlogged: offset&2 == 0,
-	}, true
+	return copperBarsStateInfo{}, false
 }
 
 // barsConnectsTo 报告栏杆在 dir 方向是否连接：相邻栏杆（minecraft:bars
@@ -240,31 +341,20 @@ func (s *Server) refreshBarsAt(dim world.Dimension, w *world.World, pos [3]int) 
 		}
 		return
 	}
-	name, ok := s.blockNameOf(state)
-	if !ok || !registry.IsPaneName(name) || !registry.BlockTagContains("minecraft:bars", state) {
+	entry, ok := r1705CopperTables().barsPanes[state]
+	if !ok {
 		return
 	}
 	link := s.copperBarsLinkAt(w, pos)
-	mask, waterlogged, ok := paneBarsMask(name, state)
-	if !ok || mask == barsLinkMask(link) {
+	mask := barsLinkMask(link)
+	if entry.mask == mask {
 		return
 	}
-	props := make(map[string]string, 5)
-	if link.north {
-		props["north"] = "true"
+	next := entry.dryStates[mask]
+	if entry.waterlogged {
+		next = entry.wlStates[mask]
 	}
-	if link.east {
-		props["east"] = "true"
-	}
-	if link.south {
-		props["south"] = "true"
-	}
-	if link.west {
-		props["west"] = "true"
-	}
-	props["waterlogged"] = paneBoolText(waterlogged)
-	next, ok := registry.PaneState(name, props)
-	if !ok {
+	if next == 0 {
 		return
 	}
 	if w.SetBlockLoaded(pos[0], pos[1], pos[2], next) {
@@ -346,10 +436,7 @@ type copperLanternStateInfo struct {
 
 // copperLanternState 按悬挂与含水状态构造铜灯笼方块状态。
 func copperLanternState(name string, hanging, waterlogged bool) (uint16, bool) {
-	if !isCopperLanternName(name) {
-		return 0, false
-	}
-	r, ok := copperBlockStateRange(name, copperLanternStateCount)
+	r, ok := r1705CopperTables().lanternByName[name]
 	if !ok {
 		return 0, false
 	}
@@ -360,11 +447,7 @@ func copperLanternState(name string, hanging, waterlogged bool) (uint16, bool) {
 	if !waterlogged {
 		index |= 1
 	}
-	state := r.Start + uint16(index)
-	if got, ok := registry.BlockNameByState(state); !ok || got != name {
-		return 0, false
-	}
-	return state, true
+	return r.Start + uint16(index), true
 }
 
 // copperLanternStateOf 解码铜灯笼方块状态；其它方块返回 false。
@@ -372,20 +455,21 @@ func copperLanternStateOf(state uint16) (copperLanternStateInfo, bool) {
 	if state == world.AirBlock {
 		return copperLanternStateInfo{}, false
 	}
-	name, ok := registry.BlockNameByState(state)
-	if !ok || !isCopperLanternName(name) {
+	t := r1705CopperTables()
+	if state < t.lanternMin || state > t.lanternMax {
 		return copperLanternStateInfo{}, false
 	}
-	r, ok := copperBlockStateRange(name, copperLanternStateCount)
-	if !ok || state < r.Start || state > r.End {
-		return copperLanternStateInfo{}, false
+	for _, r := range t.lanternRanges {
+		if state >= r.Start && state <= r.End {
+			offset := int(state - r.Start)
+			return copperLanternStateInfo{
+				name:        r.Name,
+				hanging:     offset&2 == 0,
+				waterlogged: offset&1 == 0,
+			}, true
+		}
 	}
-	offset := int(state - r.Start)
-	return copperLanternStateInfo{
-		name:        name,
-		hanging:     offset&2 == 0,
-		waterlogged: offset&1 == 0,
-	}, true
+	return copperLanternStateInfo{}, false
 }
 
 // copperLanternSupported 报告铜灯笼在指定悬挂状态下是否有支撑：悬挂时要求
@@ -435,19 +519,15 @@ func (s *Server) copperLanternPlacementState(w *world.World, name string, pos [3
 
 // copperWallTorchStateForFacing 构造墙式铜火把状态（facing 指向支撑方块）。
 func copperWallTorchStateForFacing(facing string) (uint16, bool) {
-	r, ok := copperBlockStateRange(copperWallTorchName, 4)
-	if !ok {
+	t := r1705CopperTables()
+	if !t.wallTorchOK {
 		return 0, false
 	}
 	index := horizontalFacingIndex(facing)
 	if horizontalFacings[index] != facing {
 		return 0, false
 	}
-	state := r.Start + uint16(index)
-	if got, ok := registry.BlockNameByState(state); !ok || got != copperWallTorchName {
-		return 0, false
-	}
-	return state, true
+	return t.wallTorch.Start + uint16(index), true
 }
 
 // copperWallTorchFacingOf 解码墙式铜火把的 facing。
@@ -455,9 +535,9 @@ func copperWallTorchFacingOf(state uint16) (string, bool) {
 	if state == world.AirBlock {
 		return "", false
 	}
-	r, ok := copperBlockStateRange(copperWallTorchName, 4)
-	if !ok || state < r.Start || state > r.End {
+	t := r1705CopperTables()
+	if !t.wallTorchOK || state < t.wallTorch.Start || state > t.wallTorch.End {
 		return "", false
 	}
-	return horizontalFacings[state-r.Start], true
+	return horizontalFacings[state-t.wallTorch.Start], true
 }

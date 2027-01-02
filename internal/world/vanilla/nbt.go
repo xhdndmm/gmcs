@@ -40,11 +40,129 @@ const (
 // nbtCompound 是 NBT 复合标签的通用表示。
 type nbtCompound map[string]any
 
-var nbtGzipReaderPool sync.Pool
+var (
+	nbtGzipReaderPool  sync.Pool
+	r1703NBTBufferPool sync.Pool
+)
+
+func r1703InternNBTString(b []byte) string {
+	switch len(b) {
+	case 2:
+		switch string(b) {
+		case "id":
+			return "id"
+		case "up":
+			return "up"
+		}
+	case 3:
+		switch string(b) {
+		case "pos":
+			return "pos"
+		case "nbt":
+			return "nbt"
+		case "Age":
+			return "Age"
+		}
+	case 4:
+		switch string(b) {
+		case "Name":
+			return "Name"
+		case "size":
+			return "size"
+		case "mode":
+			return "mode"
+		case "half":
+			return "half"
+		case "type":
+			return "type"
+		case "true":
+			return "true"
+		case "east":
+			return "east"
+		case "west":
+			return "west"
+		case "down":
+			return "down"
+		}
+	case 5:
+		switch string(b) {
+		case "state":
+			return "state"
+		case "false":
+			return "false"
+		case "north":
+			return "north"
+		case "south":
+			return "south"
+		case "shape":
+			return "shape"
+		case "Items":
+			return "Items"
+		}
+	case 6:
+		switch string(b) {
+		case "blocks":
+			return "blocks"
+		case "facing":
+			return "facing"
+		}
+	case 7:
+		switch string(b) {
+		case "palette":
+			return "palette"
+		}
+	case 8:
+		switch string(b) {
+		case "entities":
+			return "entities"
+		case "metadata":
+			return "metadata"
+		}
+	case 9:
+		switch string(b) {
+		case "LootTable":
+			return "LootTable"
+		}
+	case 10:
+		switch string(b) {
+		case "Properties":
+			return "Properties"
+		}
+	case 11:
+		switch string(b) {
+		case "DataVersion":
+			return "DataVersion"
+		case "waterlogged":
+			return "waterlogged"
+		}
+	case 13:
+		switch string(b) {
+		case "LootTableSeed":
+			return "LootTableSeed"
+		}
+	case 15:
+		switch string(b) {
+		case "minecraft:chest":
+			return "minecraft:chest"
+		}
+	case 18:
+		switch string(b) {
+		case "minecraft:villager":
+			return "minecraft:villager"
+		}
+	case 22:
+		switch string(b) {
+		case "minecraft:stone_bricks":
+			return "minecraft:stone_bricks"
+		}
+	}
+	return string(b)
+}
 
 // decodeNBT 解码未压缩或 gzip 压缩的 NBT 根复合标签。
 // 结构模板文件是 gzip 压缩的 NBT；这里同时接受裸 NBT 便于测试。
 func decodeNBT(raw []byte) (nbtCompound, error) {
+	var pooledBuf *bytes.Buffer
 	if len(raw) >= 2 && raw[0] == 0x1f && raw[1] == 0x8b {
 		br := bytes.NewReader(raw)
 		var reader *gzip.Reader
@@ -61,7 +179,12 @@ func decodeNBT(raw []byte) (nbtCompound, error) {
 				return nil, fmt.Errorf("解压 NBT 失败：%w", err)
 			}
 		}
-		var out bytes.Buffer
+		if p := r1703NBTBufferPool.Get(); p != nil {
+			pooledBuf = p.(*bytes.Buffer)
+			pooledBuf.Reset()
+		} else {
+			pooledBuf = &bytes.Buffer{}
+		}
 		initCap := len(raw) * 2
 		if initCap < 1024 {
 			initCap = 1024
@@ -69,23 +192,39 @@ func decodeNBT(raw []byte) (nbtCompound, error) {
 		if initCap > nbtMaxDecompressedBytes+1 {
 			initCap = nbtMaxDecompressedBytes + 1
 		}
-		out.Grow(initCap)
-		_, err := io.Copy(&out, io.LimitReader(reader, nbtMaxDecompressedBytes+1))
+		if pooledBuf.Cap() < initCap {
+			pooledBuf.Grow(initCap)
+		}
+		_, err := io.Copy(pooledBuf, io.LimitReader(reader, nbtMaxDecompressedBytes+1))
 		closeErr := reader.Close()
 		nbtGzipReaderPool.Put(reader)
 		if err != nil {
+			if pooledBuf.Cap() <= 256<<10 {
+				r1703NBTBufferPool.Put(pooledBuf)
+			}
 			return nil, fmt.Errorf("读取 NBT 失败：%w", err)
 		}
 		if closeErr != nil {
+			if pooledBuf.Cap() <= 256<<10 {
+				r1703NBTBufferPool.Put(pooledBuf)
+			}
 			return nil, fmt.Errorf("读取 NBT 失败：%w", closeErr)
 		}
-		payload := out.Bytes()
+		payload := pooledBuf.Bytes()
 		if len(payload) > nbtMaxDecompressedBytes {
+			if pooledBuf.Cap() <= 256<<10 {
+				r1703NBTBufferPool.Put(pooledBuf)
+			}
 			return nil, fmt.Errorf("NBT 解压后体积超过上限 %d 字节", nbtMaxDecompressedBytes)
 		}
 		raw = payload
+		defer func() {
+			if pooledBuf.Cap() <= 256<<10 {
+				r1703NBTBufferPool.Put(pooledBuf)
+			}
+		}()
 	}
-	decoder := nbtDecoder{data: raw}
+	decoder := nbtDecoder{data: raw, fromPool: pooledBuf != nil}
 	tag, err := decoder.byte()
 	if err != nil {
 		return nil, err
@@ -107,6 +246,7 @@ type nbtDecoder struct {
 	data     []byte
 	offset   int
 	elements int
+	fromPool bool
 }
 
 func (d *nbtDecoder) remaining() int { return len(d.data) - d.offset }
@@ -174,7 +314,7 @@ func (d *nbtDecoder) string() (string, error) {
 	if len(d.data)-d.offset < size {
 		return "", fmt.Errorf("NBT 截断：需要 %d 字节，剩余 %d", size, d.remaining())
 	}
-	s := string(d.data[d.offset : d.offset+size])
+	s := r1703InternNBTString(d.data[d.offset : d.offset+size])
 	d.offset += size
 	return s, nil
 }
@@ -183,7 +323,7 @@ func (d *nbtDecoder) compound(depth int) (nbtCompound, error) {
 	if depth > nbtMaxDepth {
 		return nil, fmt.Errorf("NBT 嵌套过深")
 	}
-	result := nbtCompound{}
+	result := make(nbtCompound, 4)
 	for {
 		tag, err := d.byte()
 		if err != nil {
@@ -223,12 +363,21 @@ func (d *nbtDecoder) list(depth int) ([]any, error) {
 	if tag == nbtTagEnd && length > 0 {
 		return nil, fmt.Errorf("NBT 列表包含非法 TAG_End 元素，长度 %d", length)
 	}
-	if int64(length) > int64(d.remaining()) {
+	var minElemSize int64 = 1
+	switch tag {
+	case nbtTagShort, nbtTagString:
+		minElemSize = 2
+	case nbtTagInt, nbtTagFloat:
+		minElemSize = 4
+	case nbtTagLong, nbtTagDouble:
+		minElemSize = 8
+	}
+	if int64(length)*minElemSize > int64(d.remaining()) {
 		return nil, fmt.Errorf("NBT 列表长度 %d 超过剩余字节 %d", length, d.remaining())
 	}
 	initCap := int(length)
-	if initCap > 64 {
-		initCap = 64
+	if initCap > 1024 {
+		initCap = 1024
 	}
 	values := make([]any, 0, initCap)
 	for i := int32(0); i < length; i++ {
@@ -272,7 +421,16 @@ func (d *nbtDecoder) value(tag byte, depth int) (any, error) {
 		if length < 0 || int(length) > d.remaining() {
 			return nil, fmt.Errorf("NBT byte array 长度非法：%d", length)
 		}
-		return d.read(int(length))
+		raw, err := d.read(int(length))
+		if err != nil {
+			return nil, err
+		}
+		if d.fromPool {
+			cp := make([]byte, len(raw))
+			copy(cp, raw)
+			return cp, nil
+		}
+		return raw, nil
 	case nbtTagString:
 		return d.string()
 	case nbtTagList:

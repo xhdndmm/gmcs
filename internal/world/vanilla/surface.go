@@ -62,26 +62,39 @@ func (b SurfaceBlock) HasFluid() bool { return b.IsWater() || b.IsLava() }
 
 // String 返回可读形式（属性按键排序，便于测试与日志）。
 func (b SurfaceBlock) String() string {
-	if len(b.Properties) == 0 {
+	n := len(b.Properties)
+	if n == 0 {
 		return b.Name
 	}
-	keys := make([]string, 0, len(b.Properties))
+	if n == 1 {
+		for key, value := range b.Properties {
+			return b.Name + "[" + key + "=" + value + "]"
+		}
+	}
+	var keyBuf [8]string
+	var keys []string
+	if n <= len(keyBuf) {
+		keys = keyBuf[:0]
+	} else {
+		keys = make([]string, 0, n)
+	}
 	for key := range b.Properties {
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
 	var builder strings.Builder
+	builder.Grow(len(b.Name) + 2 + n*16)
 	builder.WriteString(b.Name)
-	builder.WriteString("[")
+	builder.WriteByte('[')
 	for i, key := range keys {
 		if i > 0 {
-			builder.WriteString(",")
+			builder.WriteByte(',')
 		}
 		builder.WriteString(key)
-		builder.WriteString("=")
+		builder.WriteByte('=')
 		builder.WriteString(b.Properties[key])
 	}
-	builder.WriteString("]")
+	builder.WriteByte(']')
 	return builder.String()
 }
 
@@ -526,7 +539,7 @@ func parseSurfaceConditionDepth(noises *NoiseRegistry, biomes map[string]struct{
 				return biomeCondition{single: k}, nil
 			}
 		}
-		if len(set) <= 4 {
+		if len(set) <= 8 {
 			list := make([]string, 0, len(set))
 			for k := range set {
 				list = append(list, k)

@@ -7,6 +7,7 @@ package server
 import (
 	"math"
 	"strconv"
+	"sync"
 
 	"gmcs/internal/config"
 	"gmcs/internal/protocol"
@@ -338,33 +339,82 @@ var platePowerStrings = [16]string{
 	"8", "9", "10", "11", "12", "13", "14", "15",
 }
 
+type r1704PlateEntry struct {
+	info           plateInfo
+	signal         uint8
+	valid          bool
+	hasState       uint16
+	stateForSignal [16]uint16
+}
+
+var r1704PlateTable = sync.OnceValue(func() *[65536]r1704PlateEntry {
+	table := new([65536]r1704PlateEntry)
+	for name, info := range plateInfos {
+		states, ok := registry.BlockPropertyStates[name]
+		if !ok {
+			continue
+		}
+		var bySignal [16]uint16
+		var mask uint16
+		for _, state := range states {
+			sig := plateSignalOfProps(info, state.Props)
+			if sig >= 0 && sig < 16 {
+				bySignal[sig] = state.ID
+				mask |= uint16(1) << sig
+			}
+		}
+		for _, state := range states {
+			sig := plateSignalOfProps(info, state.Props)
+			if sig < 0 {
+				sig = 0
+			} else if sig > 15 {
+				sig = 15
+			}
+			table[state.ID] = r1704PlateEntry{
+				info:           info,
+				signal:         uint8(sig),
+				valid:          true,
+				hasState:       mask,
+				stateForSignal: bySignal,
+			}
+		}
+	}
+	return table
+})
+
 func (s *Server) updatePressurePlate(w *world.World, dim world.Dimension, pos [3]int) {
 	if w == nil {
 		return
 	}
 	state := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
-	entry, known := plateStateTable[state]
-	if !known {
+	entry := r1704PlateTable()[state]
+	if !entry.valid {
 		return // 方块已被替换为非压力板
 	}
 	info := entry.info
-	oldSignal := entry.signal
+	oldSignal := int(entry.signal)
 	newSignal := s.plateSignalStrength(dim, pos, info)
 	if oldSignal != newSignal {
-		name, props, ok := registry.StateProps(state)
-		if !ok {
-			return
-		}
-		next := cloneProps(props)
-		if info.kind == plateWeighted {
-			next[platePowerProperty] = platePowerStrings[newSignal]
-		} else if newSignal > 0 {
-			next[platePoweredProperty] = "true"
+		if entry.hasState&(uint16(1)<<newSignal) != 0 {
+			if s.r1408SetRedstoneState(w, pos[0], pos[1], pos[2], entry.stateForSignal[newSignal]) {
+				s.playPlateSound(dim, pos, info, newSignal > 0)
+			}
 		} else {
-			next[platePoweredProperty] = "false"
-		}
-		if s.setRedstoneBlock(w, pos[0], pos[1], pos[2], name, next) {
-			s.playPlateSound(dim, pos, info, newSignal > 0)
+			name, props, ok := registry.StateProps(state)
+			if !ok {
+				return
+			}
+			next := cloneProps(props)
+			if info.kind == plateWeighted {
+				next[platePowerProperty] = platePowerStrings[newSignal]
+			} else if newSignal > 0 {
+				next[platePoweredProperty] = "true"
+			} else {
+				next[platePoweredProperty] = "false"
+			}
+			if s.setRedstoneBlock(w, pos[0], pos[1], pos[2], name, next) {
+				s.playPlateSound(dim, pos, info, newSignal > 0)
+			}
 		}
 	}
 	if newSignal > 0 {
@@ -379,8 +429,8 @@ func (s *Server) updatePressurePlate(w *world.World, dim world.Dimension, pos [3
 // tickPressurePlate 处理压力板到期的计划刻：仍在按下状态时重算
 // （原版 tick：仅当当前信号 > 0 时重算；重算后仍有实体则自动续期）。
 func (s *Server) tickPressurePlate(w *world.World, dim world.Dimension, pos [3]int, state uint16) {
-	entry, ok := plateStateTable[state]
-	if !ok || entry.signal <= 0 {
+	entry := r1704PlateTable()[state]
+	if !entry.valid || entry.signal == 0 {
 		return
 	}
 	s.updatePressurePlate(w, dim, pos)

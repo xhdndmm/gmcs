@@ -6,7 +6,7 @@ package server
 
 import (
 	"encoding/binary"
-	"sort"
+	"slices"
 
 	"gmcs/internal/mcnbt"
 	"gmcs/internal/registry"
@@ -24,12 +24,11 @@ func blockEntityToNBT(x, y, z int, entity world.BlockEntity) mcnbt.Compound {
 	if name, ok := registry.StaticEntryName("minecraft:block_entity_type", entity.TypeID); ok {
 		typeName = name
 	}
-	root := mcnbt.Compound{
-		"id": typeName,
-		"x":  int32(x),
-		"y":  int32(y),
-		"z":  int32(z),
-	}
+	root := make(mcnbt.Compound, 10)
+	root["id"] = typeName
+	root["x"] = int32(x)
+	root["y"] = int32(y)
+	root["z"] = int32(z)
 	if entity.LootTable != "" {
 		root["LootTable"] = entity.LootTable
 	}
@@ -50,28 +49,32 @@ func blockEntityToNBT(x, y, z int, entity world.BlockEntity) mcnbt.Compound {
 	}
 	if entity.CampfireCookProgress != [4]int32{} || entity.CampfireCookTotal != [4]int32{} ||
 		typeName == "minecraft:campfire" || typeName == "minecraft:soul_campfire" {
-		root["CookingTimes"] = append([]int32(nil), entity.CampfireCookProgress[:]...)
-		root["CookingTotalTimes"] = append([]int32(nil), entity.CampfireCookTotal[:]...)
+		cookProgress := make([]int32, 4)
+		copy(cookProgress, entity.CampfireCookProgress[:])
+		cookTotal := make([]int32, 4)
+		copy(cookTotal, entity.CampfireCookTotal[:])
+		root["CookingTimes"] = cookProgress
+		root["CookingTotalTimes"] = cookTotal
 	}
 	if entity.ChiseledBookshelfLastSlot != 0 || typeName == "minecraft:chiseled_bookshelf" {
 		root["last_interacted_slot"] = entity.ChiseledBookshelfLastSlot
 	}
 	if len(entity.Bees) > 0 {
-		bees := make([]any, 0, len(entity.Bees))
-		for _, bee := range entity.Bees {
-			bees = append(bees, mcnbt.Compound{
+		bees := make([]any, len(entity.Bees))
+		for i, bee := range entity.Bees {
+			bees[i] = mcnbt.Compound{
 				"entity_data":       mcnbt.Compound{"id": "minecraft:bee"},
 				"ticks_in_hive":     bee.TicksInHive,
 				"min_ticks_in_hive": bee.MinTicksInHive,
-			})
+			}
 		}
 		root["bees"] = bees
 	}
 	if entity.PotDecorations != [4]int32{} {
-		decos := make([]any, 0, 4)
-		for _, id := range entity.PotDecorations {
+		decos := make([]any, 4)
+		for i, id := range entity.PotDecorations {
 			name, _ := registry.ItemName(id)
-			decos = append(decos, name)
+			decos[i] = name
 		}
 		root["pot_decorations"] = decos
 	}
@@ -291,11 +294,19 @@ func (s *Server) queryEntityNBTByID(dim world.Dimension, entityID int32) mcnbt.C
 	}
 	if tags := s.entityTagsOf(entityUUID); len(tags) > 0 {
 		tagList := make([]any, len(tags))
-		if len(tags) == 1 {
+		switch len(tags) {
+		case 1:
 			tagList[0] = tags[0]
-		} else {
-			sorted := append([]string(nil), tags...)
-			sort.Strings(sorted)
+		case 2:
+			if tags[0] <= tags[1] {
+				tagList[0], tagList[1] = tags[0], tags[1]
+			} else {
+				tagList[0], tagList[1] = tags[1], tags[0]
+			}
+		default:
+			sorted := make([]string, len(tags))
+			copy(sorted, tags)
+			slices.Sort(sorted)
 			for i, tag := range sorted {
 				tagList[i] = tag
 			}

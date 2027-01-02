@@ -5,6 +5,8 @@
 package server
 
 import (
+	"sync"
+
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
@@ -74,36 +76,86 @@ type saplingTreeSpec struct {
 	mega   bool
 }
 
+type r1705TreeTableData struct {
+	specs       [5]saplingTreeSpec
+	specOK      [5]bool
+	saplingRng  [5]registry.BlockStateRange
+	saplingOK   [5]bool
+	replaceable [1024]uint64
+	dirtSoil    [1024]uint64
+}
+
+var r1705TreeTables = sync.OnceValue(func() r1705TreeTableData {
+	var d r1705TreeTableData
+	entries := [5]struct {
+		kind     saplingTreeKind
+		name     string
+		logName  string
+		leafName string
+		small    bool
+		mega     bool
+	}{
+		{saplingOak, saplingOakBlockName, "minecraft:oak_log", "minecraft:oak_leaves", true, true},
+		{saplingBirch, saplingBirchBlockName, "minecraft:birch_log", "minecraft:birch_leaves", true, false},
+		{saplingSpruce, saplingSpruceBlockName, "minecraft:spruce_log", "minecraft:spruce_leaves", true, true},
+		{saplingJungle, saplingJungleBlockName, "minecraft:jungle_log", "minecraft:jungle_leaves", true, true},
+		{saplingDarkOak, saplingDarkOakBlockName, "minecraft:dark_oak_log", "minecraft:dark_oak_leaves", false, true},
+	}
+	for _, e := range entries {
+		logState, logOK := registry.BlockStateIDs[e.logName]
+		leafState, leafOK := registry.BlockStateIDs[e.leafName]
+		if logOK && leafOK {
+			d.specs[e.kind] = saplingTreeSpec{kind: e.kind, log: logState, leaves: leafState, small: e.small, mega: e.mega}
+			d.specOK[e.kind] = true
+		}
+		if def, ok := registry.BlockStateIDs[e.name]; ok {
+			if r, ok := registry.BlockStateRangeOf(def); ok {
+				d.saplingRng[e.kind] = r
+				d.saplingOK[e.kind] = true
+			}
+		}
+	}
+	d.replaceable[world.AirBlock>>6] |= 1 << (world.AirBlock & 63)
+	for _, def := range registry.BlockStateIDs {
+		r, ok := registry.BlockStateRangeOf(def)
+		if !ok {
+			continue
+		}
+		for s := int(r.Start); s <= int(r.End); s++ {
+			st := uint16(s)
+			if registry.BlockTagContains("minecraft:leaves", st) {
+				d.replaceable[st>>6] |= 1 << (st & 63)
+			}
+			if registry.BlockTagContains("minecraft:dirt", st) {
+				d.dirtSoil[st>>6] |= 1 << (st & 63)
+			}
+		}
+	}
+	return d
+})
+
 // saplingTreeSpecFor 返回树苗方块名对应的树种；未实现的树苗返回 false。
 func saplingTreeSpecFor(name string) (saplingTreeSpec, bool) {
-	var (
-		kind              saplingTreeKind
-		logName, leafName string
-		small, mega       bool
-	)
+	var kind saplingTreeKind
 	switch name {
 	case saplingOakBlockName:
-		kind, logName, leafName, small, mega = saplingOak, "minecraft:oak_log", "minecraft:oak_leaves", true, true
+		kind = saplingOak
 	case saplingBirchBlockName:
-		kind, logName, leafName, small, mega = saplingBirch, "minecraft:birch_log", "minecraft:birch_leaves", true, false
+		kind = saplingBirch
 	case saplingSpruceBlockName:
-		kind, logName, leafName, small, mega = saplingSpruce, "minecraft:spruce_log", "minecraft:spruce_leaves", true, true
+		kind = saplingSpruce
 	case saplingJungleBlockName:
-		kind, logName, leafName, small, mega = saplingJungle, "minecraft:jungle_log", "minecraft:jungle_leaves", true, true
+		kind = saplingJungle
 	case saplingDarkOakBlockName:
-		kind, logName, leafName, small, mega = saplingDarkOak, "minecraft:dark_oak_log", "minecraft:dark_oak_leaves", false, true
+		kind = saplingDarkOak
 	default:
 		return saplingTreeSpec{}, false
 	}
-	logState, ok := registry.BlockStateIDs[logName]
-	if !ok {
+	t := r1705TreeTables()
+	if !t.specOK[kind] {
 		return saplingTreeSpec{}, false
 	}
-	leafState, ok := registry.BlockStateIDs[leafName]
-	if !ok {
-		return saplingTreeSpec{}, false
-	}
-	return saplingTreeSpec{kind: kind, log: logState, leaves: leafState, small: small, mega: mega}, true
+	return t.specs[kind], true
 }
 
 // isSaplingBlockName 报告方块名是否为已实现长树的树苗。
@@ -196,8 +248,66 @@ func saplingTreeBlocks(kind saplingTreeKind, trunkHeight int, log, leaves uint16
 	return blocks
 }
 
+func r1705AppendSmallTreeBlocks(dst []growthBlock, kind saplingTreeKind, trunkHeight int, log, leaves uint16) []growthBlock {
+	blocks := dst
+	for dy := 0; dy < trunkHeight; dy++ {
+		blocks = append(blocks, growthBlock{dy: dy, state: log})
+	}
+	top := trunkHeight - 1
+	if kind == saplingSpruce {
+		// 锥形树冠：自树顶向下逐层加宽，最宽处 5×5（去掉四角），
+		// 树干顶端一层为 3×3，树顶再补一格树叶。
+		for dy := 1; dy <= top; dy++ {
+			radius := 1
+			if top-dy >= 3 {
+				radius = 2
+			}
+			for dx := -radius; dx <= radius; dx++ {
+				for dz := -radius; dz <= radius; dz++ {
+					if dx == 0 && dz == 0 {
+						continue // 树干占位
+					}
+					if radius == 2 && (dx == 2 || dx == -2) && (dz == 2 || dz == -2) {
+						continue // 去掉 5×5 层四角
+					}
+					blocks = append(blocks, growthBlock{dx: dx, dy: dy, dz: dz, state: leaves})
+				}
+			}
+		}
+		// 云杉树顶再补一格树叶，保持锥形收尖。
+		blocks = append(blocks, growthBlock{dy: top + 1, state: leaves})
+	} else {
+		// 团块树冠：树顶下两层 5×5（去掉四角），树干顶端一层十字，
+		// 树顶上方再补一层十字树叶。
+		for dy := top - 2; dy <= top; dy++ {
+			radius := 2
+			if dy >= top {
+				radius = 1
+			}
+			for dx := -radius; dx <= radius; dx++ {
+				for dz := -radius; dz <= radius; dz++ {
+					if dx == 0 && dz == 0 {
+						continue // 树干占位
+					}
+					if radius == 2 && (dx == 2 || dx == -2) && (dz == 2 || dz == -2) {
+						continue // 去掉 5×5 层四角
+					}
+					if radius == 1 && dx != 0 && dz != 0 {
+						continue // 窄层只保留十字
+					}
+					blocks = append(blocks, growthBlock{dx: dx, dy: dy, dz: dz, state: leaves})
+				}
+			}
+		}
+		for _, offset := range [5][2]int{{0, 0}, {1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
+			blocks = append(blocks, growthBlock{dx: offset[0], dy: top + 1, dz: offset[1], state: leaves})
+		}
+	}
+	return blocks
+}
+
 func r1306AppendSaplingTreeBlocks(dst []growthBlock, kind saplingTreeKind, trunkHeight int, log, leaves uint16) []growthBlock {
-	return append(dst, saplingTreeBlocks(kind, trunkHeight, log, leaves)...)
+	return r1705AppendSmallTreeBlocks(dst, kind, trunkHeight, log, leaves)
 }
 
 func r1306AppendSaplingMegaTreeBlocks(dst []growthBlock, kind saplingTreeKind, trunkHeight int, log, leaves uint16) []growthBlock {
@@ -211,13 +321,18 @@ func growthReplaceable(state uint16) bool {
 	if state == world.AirBlock {
 		return true
 	}
-	return registry.BlockTagContains("minecraft:leaves", state)
+	t := r1705TreeTables()
+	return t.replaceable[state>>6]&(1<<(state&63)) != 0
 }
 
 // saplingSoil 报告方块是否为树苗可生长的土壤（原版 SaplingBlock.canSurvive
 // 要求下方方块属于 #minecraft:dirt 标签：泥土/草方块/砂土/灰化土等）。
 func saplingSoil(state uint16) bool {
-	return registry.BlockTagContains("minecraft:dirt", state)
+	if state == world.AirBlock {
+		return false
+	}
+	t := r1705TreeTables()
+	return t.dirtSoil[state>>6]&(1<<(state&63)) != 0
 }
 
 // saplingMegaTrunkHeight 返回 2×2 巨型树的树干层数（含树苗所在层）：
@@ -386,13 +501,23 @@ func sapling2x2Patch(w *world.World, x, y, z int, name string) bool {
 	if _, ok := world.SectionIndex(y - 1); !ok {
 		return false
 	}
+	spec, ok := saplingTreeSpecFor(name)
+	if !ok {
+		return false
+	}
+	t := r1705TreeTables()
+	if !t.saplingOK[spec.kind] {
+		return false
+	}
+	rng := t.saplingRng[spec.kind]
 	for dx := 0; dx < sapling2x2Side; dx++ {
 		for dz := 0; dz < sapling2x2Side; dz++ {
 			px, pz := x+dx, z+dz
 			if !w.ChunkLoaded(px, pz) {
 				return false
 			}
-			if blockNameOfState(w.BlockAtNoLoad(px, y, pz)) != name {
+			st := w.BlockAtNoLoad(px, y, pz)
+			if st < rng.Start || st > rng.End {
 				return false
 			}
 			if !saplingSoil(w.BlockAtNoLoad(px, y-1, pz)) {
@@ -484,8 +609,13 @@ func (s *Server) growSaplingTree(w *world.World, dim world.Dimension, x, y, z in
 	if !w.ChunkLoaded(x, z) {
 		return false
 	}
-	current, ok := s.blockNameOf(w.BlockAtNoLoad(x, y, z))
-	if !ok || current != name {
+	t := r1705TreeTables()
+	if !t.saplingOK[spec.kind] {
+		return false
+	}
+	rng := t.saplingRng[spec.kind]
+	st := w.BlockAtNoLoad(x, y, z)
+	if st < rng.Start || st > rng.End {
 		return false
 	}
 	if !saplingSoil(w.BlockAtNoLoad(x, y-1, z)) {
@@ -502,7 +632,8 @@ func (s *Server) growSaplingTree(w *world.World, dim world.Dimension, x, y, z in
 		return false
 	}
 	trunkHeight := s.saplingTrunkHeight(spec.kind)
-	blocks := saplingTreeBlocks(spec.kind, trunkHeight, spec.log, spec.leaves)
+	var stackBuf [128]growthBlock
+	blocks := r1705AppendSmallTreeBlocks(stackBuf[:0], spec.kind, trunkHeight, spec.log, spec.leaves)
 	if !growthRectLoaded(w, x-saplingCanopyRadius, x+saplingCanopyRadius, z-saplingCanopyRadius, z+saplingCanopyRadius) {
 		return false
 	}

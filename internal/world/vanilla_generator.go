@@ -133,7 +133,10 @@ func resolveVanillaBlockID(id uint16, warned *sync.Map) (uint16, []int32) {
 	}
 	newLen := len(old)
 	if idx >= newLen {
-		newLen = idx + 64
+		newLen = len(old) * 2
+		if newLen <= idx {
+			newLen = idx + 64
+		}
 	}
 	grown := make([]int32, newLen)
 	copy(grown, old)
@@ -238,24 +241,36 @@ func (g *VanillaGenerator) biomeGrid(session *vanilla.Router, minX, minZ int) [1
 	}
 	source.ResetCache()
 	var (
-		lastName string
-		lastID   uint16
-		hasLast  bool
+		cacheNames [4]string
+		cacheIDs   [4]uint16
+		cacheLen   int
 	)
 	for gridZ := 0; gridZ < 4; gridZ++ {
 		for gridX := 0; gridX < 4; gridX++ {
 			name := source.BiomeAtBlock(minX+gridX*4+2, 64, minZ+gridZ*4+2)
-			if hasLast && name == lastName {
-				grid[gridZ*4+gridX] = lastID
+			found := false
+			for i := 0; i < cacheLen; i++ {
+				if cacheNames[i] == name {
+					grid[gridZ*4+gridX] = cacheIDs[i]
+					found = true
+					break
+				}
+			}
+			if found {
 				continue
 			}
 			id := uint16(BiomePlains)
 			if resolved, ok := registry.SyncEntryID("minecraft:worldgen/biome", name); ok {
 				id = uint16(resolved)
 			}
-			lastName = name
-			lastID = id
-			hasLast = true
+			if cacheLen < len(cacheNames) {
+				cacheNames[cacheLen] = name
+				cacheIDs[cacheLen] = id
+				cacheLen++
+			} else {
+				cacheNames[0] = name
+				cacheIDs[0] = id
+			}
 			grid[gridZ*4+gridX] = id
 		}
 	}

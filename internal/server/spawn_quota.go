@@ -206,40 +206,38 @@ func (s *Server) naturalSpawnAllowed(dim world.Dimension, kind mobKind, counts n
 // 生成。gmcs 的 mobcap 是按在线区块数算的整数近似、落点又按玩家半径随机，
 // 同一区块可能被反复命中，所以再叠加一层单区块硬上限；取值约为原版“一次成群
 // 生成”的量级。这是 gmcs 的近似值，不是原版数值。
+var r1706MobPerChunkDensityCap = [mobCategoryCount]int{
+	mobCategoryMonster:  8,
+	mobCategoryCreature: 6,
+	mobCategoryWater:    8,
+	mobCategoryFlying:   4,
+}
+
 func mobPerChunkDensityCap(category mobCategoryClass) int {
-	switch category {
-	case mobCategoryMonster:
-		return 8
-	case mobCategoryCreature:
-		return 6
-	case mobCategoryWater:
-		return 8
-	default:
-		return 4
+	if category < mobCategoryCount {
+		return r1706MobPerChunkDensityCap[category]
 	}
+	return 4
 }
 
 // vanillaMobPerChunkDensityCap 返回各原版 MobCategory 的单区块密度上限。
 // MISC（0）表示不施加单区块自然生成密度限制。
+var r1706VanillaMobPerChunkDensityCap = [vanillaMobCategoryTotal]int{
+	vanillaMobMonster:                  8,
+	vanillaMobCreature:                 6,
+	vanillaMobAmbient:                  4,
+	vanillaMobAxolotls:                 4,
+	vanillaMobUndergroundWaterCreature: 4,
+	vanillaMobWaterCreature:            4,
+	vanillaMobWaterAmbient:             8,
+	vanillaMobMisc:                     0,
+}
+
 func vanillaMobPerChunkDensityCap(category vanillaMobCategory) int {
-	switch category {
-	case vanillaMobMonster:
-		return 8
-	case vanillaMobCreature:
-		return 6
-	case vanillaMobAmbient:
-		return 4
-	case vanillaMobAxolotls:
-		return 4
-	case vanillaMobUndergroundWaterCreature:
-		return 4
-	case vanillaMobWaterCreature:
-		return 4
-	case vanillaMobWaterAmbient:
-		return 8
-	default:
-		return 0
+	if category < vanillaMobCategoryTotal {
+		return r1706VanillaMobPerChunkDensityCap[category]
 	}
+	return 0
 }
 
 // vanillaMobChunkDensityExceeded 报告 (x, z) 所在区块内指定原版 MobCategory 的
@@ -250,12 +248,14 @@ func (s *Server) vanillaMobChunkDensityExceededLocked(dim world.Dimension, x, z 
 		return false
 	}
 	chunkX, chunkZ := x>>4, z>>4
+	minX, maxX := float64(chunkX<<4), float64((chunkX+1)<<4)
+	minZ, maxZ := float64(chunkZ<<4), float64((chunkZ+1)<<4)
 	count := 0
 	for _, m := range s.mobs {
 		if !mobCountsTowardCap(m) || m.Dim != dim || mobVanillaCategoryOf(m.Kind) != category {
 			continue
 		}
-		if int(math.Floor(m.X))>>4 != chunkX || int(math.Floor(m.Z))>>4 != chunkZ {
+		if !(m.X >= minX && m.X < maxX && m.Z >= minZ && m.Z < maxZ) {
 			continue
 		}
 		count++
@@ -276,13 +276,15 @@ func (s *Server) vanillaMobChunkDensityExceeded(dim world.Dimension, x, z int, c
 // mobChunkDensityExceededLocked 报告 (x, z) 所在区块内同类生物是否已达密度上限（调用方需持有 entityMu）。
 func (s *Server) mobChunkDensityExceededLocked(dim world.Dimension, x, z int, category mobCategoryClass) bool {
 	chunkX, chunkZ := x>>4, z>>4
+	minX, maxX := float64(chunkX<<4), float64((chunkX+1)<<4)
+	minZ, maxZ := float64(chunkZ<<4), float64((chunkZ+1)<<4)
 	limit := mobPerChunkDensityCap(category)
 	count := 0
 	for _, m := range s.mobs {
 		if !mobCountsTowardCap(m) || m.Dim != dim || mobCategoryOf(m.Kind) != category {
 			continue
 		}
-		if int(math.Floor(m.X))>>4 != chunkX || int(math.Floor(m.Z))>>4 != chunkZ {
+		if !(m.X >= minX && m.X < maxX && m.Z >= minZ && m.Z < maxZ) {
 			continue
 		}
 		count++
@@ -304,6 +306,8 @@ func (s *Server) mobChunkDensityExceeded(dim world.Dimension, x, z int, category
 
 func (s *Server) naturalMobChunkDensityExceededLocked(dim world.Dimension, x, z int, kind mobKind) bool {
 	chunkX, chunkZ := x>>4, z>>4
+	minX, maxX := float64(chunkX<<4), float64((chunkX+1)<<4)
+	minZ, maxZ := float64(chunkZ<<4), float64((chunkZ+1)<<4)
 	cat := mobCategoryOf(kind)
 	catLimit := mobPerChunkDensityCap(cat)
 	vanillaCat := mobVanillaCategoryOf(kind)
@@ -314,7 +318,7 @@ func (s *Server) naturalMobChunkDensityExceededLocked(dim world.Dimension, x, z 
 		if !mobCountsTowardCap(m) || m.Dim != dim {
 			continue
 		}
-		if int(math.Floor(m.X))>>4 != chunkX || int(math.Floor(m.Z))>>4 != chunkZ {
+		if !(m.X >= minX && m.X < maxX && m.Z >= minZ && m.Z < maxZ) {
 			continue
 		}
 		if mobCategoryOf(m.Kind) == cat {
@@ -398,6 +402,34 @@ func (s *Server) withinMobSpawnDistance(dim world.Dimension, x, z float64, playe
 	return nearestSq >= mobMinSpawnDistance*mobMinSpawnDistance && nearestSq <= simDist*simDist
 }
 
+var r1706DueMobCategories = func() [1 << mobCategoryCount][]mobCategoryClass {
+	var table [1 << mobCategoryCount][]mobCategoryClass
+	for mask := 1; mask < len(table); mask++ {
+		var list []mobCategoryClass
+		for category := mobCategoryMonster; category < mobCategoryCount; category++ {
+			if mask&(1<<category) != 0 {
+				list = append(list, category)
+			}
+		}
+		table[mask] = list
+	}
+	return table
+}()
+
+var r1706DueVanillaCategories = func() [1 << vanillaMobMisc][]vanillaMobCategory {
+	var table [1 << vanillaMobMisc][]vanillaMobCategory
+	for mask := 1; mask < len(table); mask++ {
+		var list []vanillaMobCategory
+		for category := vanillaMobMonster; category < vanillaMobMisc; category++ {
+			if mask&(1<<category) != 0 {
+				list = append(list, category)
+			}
+		}
+		table[mask] = list
+	}
+	return table
+}()
+
 // mobCategorySpawnInterval 返回各类别的刷怪尝试间隔（tick）。
 //
 // 原版 ServerChunkCache.tickChunks 每个 tick 都尝试 MONSTER/AMBIENT/水生类别，
@@ -416,41 +448,45 @@ func mobCategorySpawnInterval(category mobCategoryClass) int {
 
 // mobSpawnDueCategories 推进各类别的计时器，返回本 tick 应该尝试的类别。
 func (s *Server) mobSpawnDueCategories() []mobCategoryClass {
-	var due []mobCategoryClass
+	var mask int
 	for category := mobCategoryMonster; category < mobCategoryCount; category++ {
 		s.mobSpawnTicks[category]++
 		if s.mobSpawnTicks[category] < mobCategorySpawnInterval(category) {
 			continue
 		}
 		s.mobSpawnTicks[category] = 0
-		due = append(due, category)
+		mask |= 1 << category
 	}
-	return due
+	return r1706DueMobCategories[mask]
 }
 
 // vanillaMobCategorySpawnInterval 返回各原版 MobCategory 的独立刷怪尝试周期（tick）。
 // 对照原版 ServerChunkCache.tickChunks：CREATURE 为 400 tick，MONSTER 每 tick，
 // 其余水生/环境类别按 spawnCheckInterval，MISC 为 0（不参与自然刷怪）。
+var r1706VanillaMobCategorySpawnInterval = [vanillaMobCategoryTotal]int{
+	vanillaMobMonster:                  1,
+	vanillaMobCreature:                 mobCreatureSpawnInterval,
+	vanillaMobAmbient:                  spawnCheckInterval,
+	vanillaMobAxolotls:                 spawnCheckInterval,
+	vanillaMobUndergroundWaterCreature: spawnCheckInterval,
+	vanillaMobWaterCreature:            spawnCheckInterval,
+	vanillaMobWaterAmbient:             spawnCheckInterval,
+	vanillaMobMisc:                     0,
+}
+
 func vanillaMobCategorySpawnInterval(category vanillaMobCategory) int {
-	switch category {
-	case vanillaMobMonster:
-		return 1
-	case vanillaMobCreature:
-		return mobCreatureSpawnInterval
-	case vanillaMobAmbient, vanillaMobAxolotls, vanillaMobUndergroundWaterCreature,
-		vanillaMobWaterCreature, vanillaMobWaterAmbient:
-		return spawnCheckInterval
-	default:
-		return 0
+	if category < vanillaMobCategoryTotal {
+		return r1706VanillaMobCategorySpawnInterval[category]
 	}
+	return 0
 }
 
 // vanillaMobSpawnDueCategories 推进各原版 MobCategory 的独立计时器，返回本 tick
 // 到期的类别列表（确定性枚举顺序）。
 func (s *Server) vanillaMobSpawnDueCategories() []vanillaMobCategory {
-	var due []vanillaMobCategory
+	var mask int
 	for category := vanillaMobMonster; category < vanillaMobMisc; category++ {
-		interval := vanillaMobCategorySpawnInterval(category)
+		interval := r1706VanillaMobCategorySpawnInterval[category]
 		if interval <= 0 {
 			continue
 		}
@@ -459,9 +495,9 @@ func (s *Server) vanillaMobSpawnDueCategories() []vanillaMobCategory {
 			continue
 		}
 		s.mobVanillaSpawnTicks[category] = 0
-		due = append(due, category)
+		mask |= 1 << category
 	}
-	return due
+	return r1706DueVanillaCategories[mask]
 }
 
 // tickMobSpawning 按类别独立计时推进自然刷怪：每个到期的类别各尝试一次。

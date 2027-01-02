@@ -5,7 +5,9 @@
 package server
 
 import (
+	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -59,6 +61,13 @@ const (
 	maxCommandDataValueBytes     = 65536
 )
 
+var (
+	errR1710DataMaxDepth          = errors.New("路径嵌套过深（最大 " + strconv.Itoa(maxCommandDataLookupDepth) + " 层）")
+	errR1710DataMaxValueBytes     = errors.New("数据大小超出上限（" + strconv.Itoa(maxCommandDataValueBytes) + " 字节）")
+	errR1710DataMaxCompoundFields = errors.New("复合值字段数超出上限（" + strconv.Itoa(maxCommandDataCompoundFields) + "）")
+	errR1710DataMaxListElements   = errors.New("列表元素数量超出上限（" + strconv.Itoa(maxCommandDataListElements) + "）")
+)
+
 // mutateSNBTValue 修改 raw 表示的一个 NBT 值：index >= 0 时先选择列表元素，
 // 再按 rest 路径继续；rest 为空时在当前值上执行 action（set/append/
 // prepend/insert/merge）。不修改输入字符串。
@@ -68,9 +77,9 @@ func mutateSNBTValue(raw string, index int, rest, value, action string, insertIn
 
 func mutateSNBTValueDepth(raw string, index int, rest, value, action string, insertIndex, depth int) (string, error) {
 	if depth > maxCommandDataLookupDepth {
-		return "", fmt.Errorf("路径嵌套过深（最大 %d 层）", maxCommandDataLookupDepth)
+		return "", errR1710DataMaxDepth
 	}
-	rest = strings.TrimSpace(rest)
+	rest = r1710TrimSpaceASCII(rest)
 	if index >= 0 {
 		prefix, elements, ok := parseSNBTList(raw)
 		if !ok {
@@ -87,7 +96,7 @@ func mutateSNBTValueDepth(raw string, index int, rest, value, action string, ins
 			elements[index] = updated
 			out := formatSNBTList(prefix, elements)
 			if len(out) > maxCommandDataValueBytes {
-				return "", fmt.Errorf("数据大小超出上限（%d 字节）", maxCommandDataValueBytes)
+				return "", errR1710DataMaxValueBytes
 			}
 			return out, nil
 		}
@@ -98,7 +107,7 @@ func mutateSNBTValueDepth(raw string, index int, rest, value, action string, ins
 		elements[index] = updated
 		out := formatSNBTList(prefix, elements)
 		if len(out) > maxCommandDataValueBytes {
-			return "", fmt.Errorf("数据大小超出上限（%d 字节）", maxCommandDataValueBytes)
+			return "", errR1710DataMaxValueBytes
 		}
 		return out, nil
 	}
@@ -123,17 +132,17 @@ func mutateSNBTValueDepth(raw string, index int, rest, value, action string, ins
 	if found < 0 {
 		if action == "set" {
 			if len(fields) >= maxCommandDataCompoundFields {
-				return "", fmt.Errorf("复合值字段数超出上限（%d）", maxCommandDataCompoundFields)
+				return "", errR1710DataMaxCompoundFields
 			}
 			if nextIndex < 0 && nextRest == "" {
-				trimmed := strings.TrimSpace(value)
+				trimmed := r1710TrimSpaceASCII(value)
 				if len(trimmed) > maxCommandDataValueBytes {
-					return "", fmt.Errorf("数据大小超出上限（%d 字节）", maxCommandDataValueBytes)
+					return "", errR1710DataMaxValueBytes
 				}
 				fields = append(fields, commandDataField{key: key, value: trimmed})
 				out := formatSNBTCompound(fields)
 				if len(out) > maxCommandDataValueBytes {
-					return "", fmt.Errorf("数据大小超出上限（%d 字节）", maxCommandDataValueBytes)
+					return "", errR1710DataMaxValueBytes
 				}
 				return out, nil
 			}
@@ -147,7 +156,7 @@ func mutateSNBTValueDepth(raw string, index int, rest, value, action string, ins
 				fields = append(fields, commandDataField{key: key, value: created})
 				out := formatSNBTCompound(fields)
 				if len(out) > maxCommandDataValueBytes {
-					return "", fmt.Errorf("数据大小超出上限（%d 字节）", maxCommandDataValueBytes)
+					return "", errR1710DataMaxValueBytes
 				}
 				return out, nil
 			}
@@ -161,7 +170,7 @@ func mutateSNBTValueDepth(raw string, index int, rest, value, action string, ins
 	fields[found].value = updated
 	out := formatSNBTCompound(fields)
 	if len(out) > maxCommandDataValueBytes {
-		return "", fmt.Errorf("数据大小超出上限（%d 字节）", maxCommandDataValueBytes)
+		return "", errR1710DataMaxValueBytes
 	}
 	return out, nil
 }
@@ -169,10 +178,10 @@ func mutateSNBTValueDepth(raw string, index int, rest, value, action string, ins
 // applySNBTLeafAction 在不存在的路径末端执行操作；append/prepend/insert
 // 要求当前值是列表，merge 要求当前值与新值都是复合值。
 func applySNBTLeafAction(raw, value, action string, insertIndex int) (string, error) {
-	raw = strings.TrimSpace(raw)
-	value = strings.TrimSpace(value)
+	raw = r1710TrimSpaceASCII(raw)
+	value = r1710TrimSpaceASCII(value)
 	if len(value) > maxCommandDataValueBytes {
-		return "", fmt.Errorf("数据大小超出上限（%d 字节）", maxCommandDataValueBytes)
+		return "", errR1710DataMaxValueBytes
 	}
 	switch action {
 	case "set":
@@ -197,14 +206,14 @@ func applySNBTLeafAction(raw, value, action string, insertIndex int) (string, er
 			}
 			if !replaced {
 				if len(target) >= maxCommandDataCompoundFields {
-					return "", fmt.Errorf("复合值字段数超出上限（%d）", maxCommandDataCompoundFields)
+					return "", errR1710DataMaxCompoundFields
 				}
 				target = append(target, field)
 			}
 		}
 		out := formatSNBTCompound(target)
 		if len(out) > maxCommandDataValueBytes {
-			return "", fmt.Errorf("数据大小超出上限（%d 字节）", maxCommandDataValueBytes)
+			return "", errR1710DataMaxValueBytes
 		}
 		return out, nil
 	case "append", "prepend", "insert":
@@ -214,7 +223,7 @@ func applySNBTLeafAction(raw, value, action string, insertIndex int) (string, er
 		}
 		newElements := snbtListValues(value)
 		if len(elements)+len(newElements) > maxCommandDataListElements {
-			return "", fmt.Errorf("列表元素数量超出上限（%d）", maxCommandDataListElements)
+			return "", errR1710DataMaxListElements
 		}
 		position := len(elements)
 		switch action {
@@ -226,13 +235,13 @@ func applySNBTLeafAction(raw, value, action string, insertIndex int) (string, er
 			}
 			position = insertIndex
 		}
-		next := make([]string, 0, len(elements)+len(newElements))
-		next = append(next, elements[:position]...)
-		next = append(next, newElements...)
-		next = append(next, elements[position:]...)
+		next := make([]string, len(elements)+len(newElements))
+		copy(next, elements[:position])
+		copy(next[position:], newElements)
+		copy(next[position+len(newElements):], elements[position:])
 		out := formatSNBTList(prefix, next)
 		if len(out) > maxCommandDataValueBytes {
-			return "", fmt.Errorf("数据大小超出上限（%d 字节）", maxCommandDataValueBytes)
+			return "", errR1710DataMaxValueBytes
 		}
 		return out, nil
 	default:
@@ -246,16 +255,16 @@ func snbtListValues(value string) []string {
 	if _, elements, ok := parseSNBTList(value); ok {
 		return elements
 	}
-	return []string{strings.TrimSpace(value)}
+	return []string{r1710TrimSpaceASCII(value)}
 }
 
 // parseSNBTCompoundFields 解析简化 SNBT 复合值并保留字段顺序/原始值文本。
 func parseSNBTCompoundFields(raw string) ([]commandDataField, bool) {
-	raw = strings.TrimSpace(raw)
+	raw = r1710TrimSpaceASCII(raw)
 	if len(raw) < 2 || raw[0] != '{' || raw[len(raw)-1] != '}' {
 		return nil, false
 	}
-	body := strings.TrimSpace(raw[1 : len(raw)-1])
+	body := r1710TrimSpaceASCII(raw[1 : len(raw)-1])
 	if body == "" {
 		return nil, true
 	}
@@ -267,8 +276,8 @@ func parseSNBTCompoundFields(raw string) ([]commandDataField, bool) {
 			return nil, false
 		}
 		fields = append(fields, commandDataField{
-			key:   strings.Trim(strings.TrimSpace(key), `"'`),
-			value: strings.TrimSpace(value),
+			key:   r1710TrimQuotesASCII(key),
+			value: r1710TrimSpaceASCII(value),
 		})
 	}
 	return fields, true
@@ -300,14 +309,14 @@ func formatSNBTCompound(fields []commandDataField) string {
 // parseSNBTList 解析简化 SNBT 列表（含 [I;]/[B;]/[L;] 类型前缀），返回
 // 列表类型前缀与元素原始文本。
 func parseSNBTList(raw string) (prefix string, elements []string, ok bool) {
-	raw = strings.TrimSpace(raw)
+	raw = r1710TrimSpaceASCII(raw)
 	if len(raw) < 2 || raw[0] != '[' || raw[len(raw)-1] != ']' {
 		return "", nil, false
 	}
-	body := strings.TrimSpace(raw[1 : len(raw)-1])
+	body := r1710TrimSpaceASCII(raw[1 : len(raw)-1])
 	if len(body) >= 2 && body[1] == ';' && (body[0] == 'B' || body[0] == 'I' || body[0] == 'L') {
 		prefix = body[:2]
-		body = strings.TrimSpace(body[2:])
+		body = r1710TrimSpaceASCII(body[2:])
 	}
 	if body == "" {
 		return prefix, []string{}, true

@@ -5,6 +5,8 @@
 package server
 
 import (
+	"sync"
+
 	"gmcs/internal/config"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
@@ -157,6 +159,14 @@ func dragonBreathCloudWaitingPacket(cloud *dragonBreathCloud) []byte {
 		cloud.age < cloud.waitValue())
 }
 
+var r1707DragonBreathParticleID = sync.OnceValues(func() (int32, bool) {
+	return registry.StaticEntryID("minecraft:particle_type", "minecraft:dragon_breath")
+})
+
+var r1707AreaEffectCloudTypeID = sync.OnceValues(func() (int32, bool) {
+	return registry.StaticEntryID("minecraft:entity_type", "minecraft:area_effect_cloud")
+})
+
 // dragonBreathCloudParticlePacket 编码 DRAGON_BREATH 粒子元数据。
 // 原版 AreaEffectCloud 的 DATA_PARTICLE 类型是 ParticleOptions；
 // minecraft:dragon_breath 使用 PowerParticleOption，负载是“粒子注册表 ID
@@ -170,15 +180,22 @@ func dragonBreathCloudParticlePacket(cloud *dragonBreathCloud) []byte {
 	if name == "" {
 		name = "minecraft:dragon_breath"
 	}
-	particleID, ok := registry.StaticEntryID("minecraft:particle_type", name)
+	var particleID int32
+	var ok bool
+	if name == "minecraft:dragon_breath" {
+		particleID, ok = r1707DragonBreathParticleID()
+	} else {
+		particleID, ok = registry.StaticEntryID("minecraft:particle_type", name)
+	}
 	if !ok {
 		name = "minecraft:dragon_breath"
-		particleID, ok = registry.StaticEntryID("minecraft:particle_type", name)
+		particleID, ok = r1707DragonBreathParticleID()
 		if !ok {
 			return nil
 		}
 	}
-	packet := protocol.AppendVarInt(nil, int32(protocol.PlayPacketIDEntityMetadata))
+	packet := make([]byte, 0, 24)
+	packet = protocol.AppendVarInt(packet, int32(protocol.PlayPacketIDEntityMetadata))
 	packet = protocol.AppendVarInt(packet, cloud.ID)
 	packet = append(packet, dragonBreathCloudParticleMetadataIndex)
 	packet = protocol.AppendVarInt(packet, dragonBreathCloudParticleMetadataType)
@@ -219,12 +236,13 @@ func dragonBreathCloudAddPackets(cloud *dragonBreathCloud) [][]byte {
 	if cloud == nil || cloud.ID == 0 {
 		return nil
 	}
-	typeID, ok := registry.StaticEntryID("minecraft:entity_type", "minecraft:area_effect_cloud")
+	typeID, ok := r1707AreaEffectCloudTypeID()
 	if !ok {
 		return nil
 	}
-	packets := [][]byte{protocol.EncodeAddEntity(
-		cloud.ID, cloud.UUID, typeID, cloud.x, cloud.y, cloud.z, 0, 0, 0, 0, 0)}
+	packets := make([][]byte, 1, 4)
+	packets[0] = protocol.EncodeAddEntity(
+		cloud.ID, cloud.UUID, typeID, cloud.x, cloud.y, cloud.z, 0, 0, 0, 0, 0)
 	if packet := dragonBreathCloudRadiusPacket(cloud); packet != nil {
 		packets = append(packets, packet)
 	}
@@ -289,8 +307,10 @@ func (s *Server) tickDragonBreath(players []*session) {
 		s.entityMu.Unlock()
 		return
 	}
-	var steps []dragonBreathCloud
-	var waitEnds []dragonBreathCloud
+	var stepsBuf [4]dragonBreathCloud
+	var waitEndsBuf [4]dragonBreathCloud
+	steps := stepsBuf[:0]
+	waitEnds := waitEndsBuf[:0]
 	if len(s.areaEffectClouds) > 0 {
 		s.areaEffectClouds = advanceDragonBreathClouds(s.areaEffectClouds, &steps, &waitEnds)
 	}
@@ -334,7 +354,8 @@ func (s *Server) tickDragonBreath(players []*session) {
 
 	// 2. 结算龙火球：箭矢已从投射物表移除、上一 tick 仍在飞、且未达寿命上限
 	// 才视为命中；寿命到期中途消散与投射物表被清空都不生成云。
-	var newClouds []*dragonBreathCloud
+	var newCloudsBuf [4]*dragonBreathCloud
+	newClouds := newCloudsBuf[:0]
 	if len(dragon.Fireballs) > 0 {
 		now := s.gameTicks.Load()
 		activeFireballs := dragon.Fireballs[:0]
@@ -412,7 +433,8 @@ func (s *Server) applyDragonBreathCloud(cloud dragonBreathCloud, players []*sess
 		}
 		// AreaEffectCloud 的 HARMING 药水内容同样作用于非玩家实体：每 20 tick
 		// 对云内 LivingEntity 施加 Instant Damage（6 点；亡灵按原版反转规则治疗）。
-		var envs []mobEnvironment
+		var envsBuf [4]mobEnvironment
+		envs := envsBuf[:0]
 		s.entityMu.Lock()
 		for _, m := range s.mobs {
 			if m == nil || m.Dead || m.Dim != cloud.dim {
@@ -478,7 +500,8 @@ func (s *Server) collectDragonBreath(player *session) bool {
 	dim := player.dimensionID()
 	s.entityMu.Lock()
 	collected := false
-	var updates []dragonBreathCloud
+	var updatesBuf [1]dragonBreathCloud
+	updates := updatesBuf[:0]
 	if dragon := s.dragon; dragon != nil && !dragon.Dead {
 		active := dragon.BreathClouds[:0]
 		for _, cloud := range dragon.BreathClouds {

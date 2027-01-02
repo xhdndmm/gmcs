@@ -169,7 +169,11 @@ func (s *session) syncBossBars(bars []bossBarView) {
 			s.bossMu.Unlock()
 			return
 		}
-		packets := make([][]byte, 0, len(s.bossBars))
+		var removeBuf [4][]byte
+		packets := removeBuf[:0]
+		if len(s.bossBars) > len(removeBuf) {
+			packets = make([][]byte, 0, len(s.bossBars))
+		}
 		for id, seen := range s.bossBars {
 			packets = append(packets, protocol.EncodeBossBarRemove(seen.uuid))
 			delete(s.bossBars, id)
@@ -235,13 +239,15 @@ func (s *session) syncBossBars(bars []bossBarView) {
 		}
 		s.bossBars = make(map[int32]bossBarSeen)
 	}
-	var packets [][]byte
+	var packetsBuf [4][]byte
+	packets := packetsBuf[:0]
 	for id, seen := range s.bossBars {
 		if !hasWant(id) {
 			packets = append(packets, protocol.EncodeBossBarRemove(seen.uuid))
 			delete(s.bossBars, id)
 		}
 	}
+	var titleNBTBuf [64]byte
 	applyBar := func(bar bossBarView) {
 		id := bar.id
 		seen, ok := s.bossBars[id]
@@ -264,7 +270,7 @@ func (s *session) syncBossBars(bars []bossBarView) {
 			if bar.titleNBT != nil {
 				packets = append(packets, protocol.EncodeBossBarTitle(bar.uuid, bar.titleNBT))
 			} else {
-				packets = append(packets, protocol.EncodeBossBarTitle(bar.uuid, protocol.AppendNBTTranslatable(nil, bar.titleKey)))
+				packets = append(packets, protocol.EncodeBossBarTitle(bar.uuid, protocol.AppendNBTTranslatable(titleNBTBuf[:0], bar.titleKey)))
 			}
 			seen.title = title
 		}

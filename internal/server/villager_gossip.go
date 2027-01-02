@@ -159,6 +159,17 @@ func (e *gossipTargetEntries) isEmpty() bool {
 	return true
 }
 
+func (e *gossipTargetEntries) reputation() int {
+	total := 0
+	for typ := gossipType(0); typ < gossipTypeCount; typ++ {
+		value := e.values[typ]
+		if value >= gossipDiscardThreshold {
+			total += value * gossipTypes[typ].weight
+		}
+	}
+	return total
+}
+
 // reputation 返回指定目标的加权声望总和；空容器或未知目标返回 0。
 func (g *gossipContainer) reputation(target string) int {
 	if g == nil || target == "" {
@@ -168,14 +179,7 @@ func (g *gossipContainer) reputation(target string) int {
 	if entry == nil {
 		return 0
 	}
-	total := 0
-	for typ := gossipType(0); typ < gossipTypeCount; typ++ {
-		value := entry.values[typ]
-		if value >= gossipDiscardThreshold {
-			total += value * gossipTypes[typ].weight
-		}
-	}
-	return total
+	return entry.reputation()
 }
 
 // totalReputation 返回容器内所有目标声望之和，仅用于旧字段兼容汇总。
@@ -184,8 +188,10 @@ func (g *gossipContainer) totalReputation() int {
 		return 0
 	}
 	total := 0
-	for target := range g.entries {
-		total += g.reputation(target)
+	for _, entry := range g.entries {
+		if entry != nil {
+			total += entry.reputation()
+		}
 	}
 	return total
 }
@@ -402,7 +408,11 @@ func gossipKeyFromUUID(uuid [16]byte) string {
 	if uuid == [16]byte{} {
 		return ""
 	}
-	return "u:" + hex.EncodeToString(uuid[:])
+	var buf [34]byte
+	buf[0] = 'u'
+	buf[1] = ':'
+	hex.Encode(buf[2:], uuid[:])
+	return string(buf[:])
 }
 
 func playerGossipKey(player *session) string {

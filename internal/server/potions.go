@@ -6,6 +6,7 @@ package server
 
 import (
 	"math"
+	"sync"
 
 	"gmcs/internal/config"
 	"gmcs/internal/item"
@@ -184,7 +185,8 @@ func (s *Server) tickPotionClouds(players []*session) {
 		return
 	}
 	active := s.potionClouds[:0]
-	steps := make([]potionCloud, 0, len(active))
+	var stepsBuf [4]potionCloud
+	steps := stepsBuf[:0]
 	for _, cloud := range s.potionClouds {
 		cloud.age++
 		// 原版 serverTick：age - waitTime >= duration 时消散。
@@ -230,25 +232,36 @@ func potionInstantEffect(id int32) bool {
 
 // potionDistanceSqToBox 返回点到轴对齐碰撞盒的最近距离平方。
 func potionDistanceSqToBox(x, y, z float64, box world.Box) float64 {
-	axis := func(origin, minValue, maxValue float64) float64 {
-		switch {
-		case origin < minValue:
-			delta := minValue - origin
-			return delta * delta
-		case origin > maxValue:
-			delta := origin - maxValue
-			return delta * delta
-		}
-		return 0
+	var dx, dy, dz float64
+	if x < box.MinX {
+		d := box.MinX - x
+		dx = d * d
+	} else if x > box.MaxX {
+		d := x - box.MaxX
+		dx = d * d
 	}
-	return axis(x, box.MinX, box.MaxX) + axis(y, box.MinY, box.MaxY) + axis(z, box.MinZ, box.MaxZ)
+	if y < box.MinY {
+		d := box.MinY - y
+		dy = d * d
+	} else if y > box.MaxY {
+		d := y - box.MaxY
+		dy = d * d
+	}
+	if z < box.MinZ {
+		d := box.MinZ - z
+		dz = d * d
+	} else if z > box.MaxZ {
+		d := z - box.MaxZ
+		dz = d * d
+	}
+	return dx + dy + dz
 }
 
 // potionEffectsAt 返回喷溅药水在爆点半径内的效果副本。
 // 对照 1.21.6+（含 1.21.11）语义：喷溅药水在有效半径内统一施加完整效果强度，
 // 不再按到爆点的距离衰减持续时间；超出半径则不施加任何效果。
 func potionEffectsAt(effects []registry.PotionEffect, distanceSq, radius float64) []registry.PotionEffect {
-	if !finiteFloat(radius) || radius <= 0 || !finiteFloat(distanceSq) || distanceSq < 0 || distanceSq > radius*radius {
+	if len(effects) == 0 || !finiteFloat(radius) || radius <= 0 || !finiteFloat(distanceSq) || distanceSq < 0 || distanceSq > radius*radius {
 		return nil
 	}
 	uniform := make([]registry.PotionEffect, len(effects))
@@ -359,9 +372,14 @@ func (s *Server) applyPotionMobAoeWithScale(dim world.Dimension, x, y, z, radius
 		x, z    float64
 		packets [][]byte
 	}
-	results := make([]mobPotionResult, 0, 4)
+	var resultsBuf [4]mobPotionResult
+	results := resultsBuf[:0]
 	radiusSq := radius * radius
 	s.entityMu.Lock()
+	if len(s.mobs) == 0 {
+		s.entityMu.Unlock()
+		return
+	}
 	for _, m := range s.mobs {
 		if m == nil || m.Dead || m.Dim != dim {
 			continue
@@ -419,8 +437,13 @@ func (s *Server) extinguishPotionAoe(dim world.Dimension, x, y, z float64, playe
 		x, z    float64
 		packets [][]byte
 	}
-	results := make([]mobWaterResult, 0, 4)
+	var resultsBuf [4]mobWaterResult
+	results := resultsBuf[:0]
 	s.entityMu.Lock()
+	if len(s.mobs) == 0 {
+		s.entityMu.Unlock()
+		return
+	}
 	for _, m := range s.mobs {
 		if m == nil || m.Dim != dim || m.Dead {
 			continue
@@ -457,10 +480,19 @@ func (s *Server) extinguishPotionAoe(dim world.Dimension, x, y, z float64, playe
 // registryPotionHarming 是喷溅伤害药水的 potion_contents 编码（1-based）。
 const registryPotionHarming = registry.PotionHarming + 1
 
-// splashPotionItemID 返回喷溅药水物品 ID（注册表缺失时为 0）。
-func splashPotionItemID() int32 {
+var r1707SplashPotionItemID = sync.OnceValue(func() int32 {
 	id, _ := registry.ItemID("minecraft:splash_potion")
 	return id
+})
+
+var r1707EnderPearlItemID = sync.OnceValue(func() int32 {
+	id, _ := registry.ItemID("minecraft:ender_pearl")
+	return id
+})
+
+// splashPotionItemID 返回喷溅药水物品 ID（注册表缺失时为 0）。
+func splashPotionItemID() int32 {
+	return r1707SplashPotionItemID()
 }
 
 // throwEnderPearl 投掷末影珍珠；命中后由 tickArrows 结算传送。
@@ -486,7 +518,7 @@ func (s *Server) throwEnderPearl(player *session, slot int, stack item.Stack) {
 	dirX := -math.Cos(pitchRad) * math.Sin(yawRad)
 	dirY := -math.Sin(pitchRad)
 	dirZ := math.Cos(pitchRad) * math.Cos(yawRad)
-	itemID, _ := registry.ItemID("minecraft:ender_pearl")
+	itemID := r1707EnderPearlItemID()
 	if !s.consumeItemMatching(player, slot, itemID) {
 		return
 	}

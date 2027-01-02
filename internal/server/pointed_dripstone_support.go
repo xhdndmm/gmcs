@@ -50,17 +50,53 @@ var pointedDripstoneRangeCache = sync.OnceValue(func() struct {
 	}{start: r.Start, ok: true}
 })
 
+type r1705DripstoneTableData struct {
+	sturdyTop           [1024]uint64
+	waterState          uint16
+	waterOK             bool
+	dripstoneBlockStart uint16
+	dripstoneBlockEnd   uint16
+	dripstoneBlockOK    bool
+}
+
+var r1705DripstoneTables = sync.OnceValue(func() r1705DripstoneTableData {
+	var d r1705DripstoneTableData
+	if water, ok := registry.BlockStateIDs[waterBlockName]; ok {
+		d.waterState, d.waterOK = water, true
+	}
+	if def, ok := registry.BlockStateIDs["minecraft:dripstone_block"]; ok {
+		if r, ok := registry.BlockStateRangeOf(def); ok {
+			d.dripstoneBlockStart, d.dripstoneBlockEnd, d.dripstoneBlockOK = r.Start, r.End, true
+		}
+	}
+	for _, def := range registry.BlockStateIDs {
+		r, ok := registry.BlockStateRangeOf(def)
+		if !ok {
+			continue
+		}
+		for s := int(r.Start); s <= int(r.End); s++ {
+			st := uint16(s)
+			if st == world.AirBlock {
+				continue
+			}
+			for _, box := range registry.BlockStateShape(st) {
+				if box.X1 == 0 && box.X2 == 16 && box.Z1 == 0 && box.Z2 == 16 && box.Y2 == 16 {
+					d.sturdyTop[st>>6] |= 1 << (st & 63)
+					break
+				}
+			}
+		}
+	}
+	return d
+})
+
 // sturdyTopFace 近似原版 BlockState.isFaceSturdy(level, pos, UP)。
 func sturdyTopFace(state uint16) bool {
 	if state == world.AirBlock {
 		return false
 	}
-	for _, box := range registry.BlockStateShape(state) {
-		if box.X1 == 0 && box.X2 == 16 && box.Z1 == 0 && box.Z2 == 16 && box.Y2 == 16 {
-			return true
-		}
-	}
-	return false
+	t := r1705DripstoneTables()
+	return t.sturdyTop[state>>6]&(1<<(state&63)) != 0
 }
 
 // pointedDripstoneCanSurvive 对应 PointedDripstoneBlock.canSurvive。
@@ -178,9 +214,12 @@ func (s *Server) spawnFallingStalactite(w *world.World, dim world.Dimension, x, 
 	if w == nil || s.fallingTypeID == 0 {
 		return
 	}
+	dt := r1705DripstoneTables()
 	var (
-		spawned []fallingBlock
-		updates [][3]int
+		spawnedBuf [8]fallingBlock
+		spawned    = spawnedBuf[:0]
+		updatesBuf [8][3]int
+		updates    = updatesBuf[:0]
 	)
 	curY := startY
 	curState := state
@@ -200,10 +239,8 @@ func (s *Server) spawnFallingStalactite(w *world.World, dim world.Dimension, x, 
 			break
 		}
 		next := uint16(world.AirBlock)
-		if registry.IsWaterloggedState(curState) {
-			if water, ok := registry.BlockStateIDs[waterBlockName]; ok {
-				next = water
-			}
+		if registry.IsWaterloggedState(curState) && dt.waterOK {
+			next = dt.waterState
 		}
 		if !w.SetBlockLoaded(x, curY, z, next) {
 			break
@@ -534,7 +571,8 @@ func (s *Server) growPointedDripstoneIfPossible(w *world.World, dim world.Dimens
 	if above1 == world.AirBlock {
 		return false
 	}
-	if name, ok := registry.BlockNameByState(above1); !ok || name != "minecraft:dripstone_block" {
+	dt := r1705DripstoneTables()
+	if !dt.dripstoneBlockOK || above1 < dt.dripstoneBlockStart || above1 > dt.dripstoneBlockEnd {
 		return false
 	}
 	above2 := w.BlockAtNoLoad(x, y+2, z)

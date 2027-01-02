@@ -252,15 +252,17 @@ func (s *Server) tickDragon(players []*session) {
 	// 保证只跟踪水晶、不在龙附近的玩家也能收到光束目标。锁内只收集
 	// 水晶快照，编码与广播在解锁后完成。
 	dragon.BeamTicks++
+	var beamTargetsBuf [dragonCrystalCount]dragonCrystalBeamTarget
 	var beamTargets []dragonCrystalBeamTarget
 	if dragon.BeamTicks%5 == 0 {
-		beamTargets = dragonCrystalBeamTargetsNear(s.dragonCrystals, x, y, z)
+		beamTargets = r1707DragonCrystalBeamTargetsNearBuf(s.dragonCrystals, x, y, z, beamTargetsBuf[:0])
 	}
 	s.entityMu.Unlock()
+	var beamBroadcastsBuf [dragonCrystalCount]dragonCrystalBeamBroadcast
 	var beamBroadcasts []dragonCrystalBeamBroadcast
 	if len(beamTargets) > 0 {
 		target := dragonBeamTarget(x, y, z)
-		beamBroadcasts = dragonCrystalBeamBroadcasts(beamTargets, &target)
+		beamBroadcasts = r1707DragonCrystalBeamBroadcastsBuf(beamTargets, &target, beamBroadcastsBuf[:0])
 	}
 	if fireball {
 		s.spawnDragonFireball(id, x, y, z, fireballX, fireballY, fireballZ)
@@ -365,10 +367,9 @@ func (s *Server) resetDragonFight() {
 		s.entityMu.Unlock()
 		return
 	}
-	old := append([]*endCrystal(nil), s.dragonCrystals...)
-	removed := make([]*endCrystal, 0, len(old))
-	kept := make([]*endCrystal, 0, len(old))
-	for _, crystal := range old {
+	removed := make([]*endCrystal, 0, len(s.dragonCrystals))
+	kept := make([]*endCrystal, 0, len(s.dragonCrystals))
+	for _, crystal := range s.dragonCrystals {
 		if crystal == nil {
 			continue
 		}
@@ -396,7 +397,8 @@ func (s *Server) resetDragonFight() {
 	x, y, z, id := dragon.X, dragon.Y, dragon.Z, dragon.ID
 	s.entityMu.Unlock()
 	players := s.playerSnapshot()
-	ids := make([]int32, 0, len(removed))
+	var idsBuf [dragonCrystalCount]int32
+	ids := idsBuf[:0]
 	for _, crystal := range removed {
 		ids = append(ids, crystal.ID)
 	}
@@ -595,6 +597,29 @@ type dragonCrystalBeamTarget struct {
 	x, z float64
 }
 
+// r1707DragonCrystalBeamTargetsNearBuf collects live End crystals within 32 blocks into dst.
+func r1707DragonCrystalBeamTargetsNearBuf(crystals []*endCrystal, x, y, z float64, dst []dragonCrystalBeamTarget) []dragonCrystalBeamTarget {
+	const healRangeSq = dragonCrystalHealRange * dragonCrystalHealRange
+	targets := dst[:0]
+	for _, crystal := range crystals {
+		if crystal == nil || crystal.Dead || crystal.Dim != world.DimensionEnd {
+			continue
+		}
+		dy := crystal.Y - y
+		if dy > dragonCrystalHealRange || dy < -dragonCrystalHealRange {
+			continue
+		}
+		dx, dz := crystal.X-x, crystal.Z-z
+		if dx*dx+dz*dz > healRangeSq {
+			continue
+		}
+		targets = append(targets, dragonCrystalBeamTarget{
+			id: crystal.ID, x: crystal.X, z: crystal.Z,
+		})
+	}
+	return targets
+}
+
 // dragonCrystalBeamTargetsNear 只收集距离龙 32 格内的存活末地水晶；原版
 // 只有处于治疗范围内的水晶才会向龙发射治疗光束（范围外水晶不应绘制光束）。
 // 调用方必须持有 entityMu。
@@ -645,10 +670,9 @@ type dragonCrystalBeamBroadcast struct {
 	packet []byte
 }
 
-// dragonCrystalBeamBroadcasts 在锁外把水晶快照编码为 BeamTarget 元数据包。
-// target 为 nil 时编码“无目标”，用于龙死亡后清除残留光束。
-func dragonCrystalBeamBroadcasts(targets []dragonCrystalBeamTarget, target *[3]int) []dragonCrystalBeamBroadcast {
-	broadcasts := make([]dragonCrystalBeamBroadcast, 0, len(targets))
+// r1707DragonCrystalBeamBroadcastsBuf encodes crystal beam targets into dst.
+func r1707DragonCrystalBeamBroadcastsBuf(targets []dragonCrystalBeamTarget, target *[3]int, dst []dragonCrystalBeamBroadcast) []dragonCrystalBeamBroadcast {
+	broadcasts := dst[:0]
 	for _, crystal := range targets {
 		broadcasts = append(broadcasts, dragonCrystalBeamBroadcast{
 			x: crystal.x, z: crystal.z,
@@ -657,6 +681,12 @@ func dragonCrystalBeamBroadcasts(targets []dragonCrystalBeamTarget, target *[3]i
 		})
 	}
 	return broadcasts
+}
+
+// dragonCrystalBeamBroadcasts 在锁外把水晶快照编码为 BeamTarget 元数据包。
+// target 为 nil 时编码“无目标”，用于龙死亡后清除残留光束。
+func dragonCrystalBeamBroadcasts(targets []dragonCrystalBeamTarget, target *[3]int) []dragonCrystalBeamBroadcast {
+	return r1707DragonCrystalBeamBroadcastsBuf(targets, target, make([]dragonCrystalBeamBroadcast, 0, len(targets)))
 }
 
 // dragonBreath 对栖息龙周围 12 格内的玩家造成一次龙息伤害。
@@ -726,7 +756,9 @@ func (s *Server) destroyDragonCrystalBy(crystal *endCrystal, attacker *session) 
 	}
 
 	players := s.playerSnapshot()
-	s.broadcastToNearby(world.DimensionEnd, protocol.EncodeEntityDestroy([]int32{id}), x, z, players)
+	var destroyID [1]int32
+	destroyID[0] = id
+	s.broadcastToNearby(world.DimensionEnd, protocol.EncodeEntityDestroy(destroyID[:]), x, z, players)
 	s.broadcastToNearby(world.DimensionEnd, protocol.EncodeExplosion(x, y, z, 6, 0, protocol.ParticleExplosionEmitter), x, z, players)
 	for _, player := range players {
 		if !player.isJoined() || player.dimensionID() != world.DimensionEnd || player.isDead() {

@@ -5,9 +5,11 @@
 package server
 
 import (
+	"cmp"
 	"encoding/json"
+	"maps"
 	"math"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -57,11 +59,7 @@ func cloneAdvancementProgress(progress map[string]bool) map[string]bool {
 	if len(progress) == 0 {
 		return nil
 	}
-	out := make(map[string]bool, len(progress))
-	for name, done := range progress {
-		out[name] = done
-	}
-	return out
+	return maps.Clone(progress)
 }
 
 // sendAdvancementPacket 尽力下发进度包；没有写通道的轻量会话（纯逻辑
@@ -109,12 +107,15 @@ func (s *Server) encodeAdvancementSnapshot(player *session) []byte {
 		return nil
 	}
 	player.stateMu.Lock()
-	progress := make(map[string]map[string]bool)
-	for id, completed := range player.advancementProgress {
-		if len(completed) == 0 {
-			continue
+	var progress map[string]map[string]bool
+	if len(player.advancementProgress) > 0 {
+		progress = make(map[string]map[string]bool, len(player.advancementProgress))
+		for id, completed := range player.advancementProgress {
+			if len(completed) == 0 {
+				continue
+			}
+			progress[id] = cloneAdvancementProgress(completed)
 		}
-		progress[id] = cloneAdvancementProgress(completed)
 	}
 	player.stateMu.Unlock()
 	packetEntries := make([]advancementPacketEntry, 0, len(entries))
@@ -147,7 +148,7 @@ func (s *Server) advancementSnapshotEntries() []*advancement {
 		entries = append(entries, adv)
 	}
 	registryState.mu.Unlock()
-	sort.Slice(entries, func(i, j int) bool { return entries[i].ID < entries[j].ID })
+	slices.SortFunc(entries, func(a, b *advancement) int { return cmp.Compare(a.ID, b.ID) })
 	return entries
 }
 
@@ -168,13 +169,27 @@ func (s *Server) sendAdvancementProgressUpdate(player *session, adv *advancement
 // 传 nil（revoke 只清空条件，不删除客户端进度定义）。added 中每个进度
 // 都会写入一份完整条件状态；未完成条件不写 Instant。
 func encodeAdvancementUpdatePacket(reset bool, entries []advancementPacketEntry, removed []string, showAdvancements bool, nowMillis int64) []byte {
-	valid := make([]advancementPacketEntry, 0, len(entries))
+	allValid := true
 	for _, entry := range entries {
-		if entry.advancement != nil {
-			valid = append(valid, entry)
+		if entry.advancement == nil {
+			allValid = false
+			break
 		}
 	}
-	packet := protocol.AppendVarInt(nil, advancementPacketIDUpdateAdvancements)
+	valid := entries
+	if !allValid {
+		valid = make([]advancementPacketEntry, 0, len(entries))
+		for _, entry := range entries {
+			if entry.advancement != nil {
+				valid = append(valid, entry)
+			}
+		}
+	}
+	estCap := 64 + len(valid)*192 + len(removed)*32
+	if estCap > 256<<10 {
+		estCap = 256 << 10
+	}
+	packet := protocol.AppendVarInt(make([]byte, 0, estCap), advancementPacketIDUpdateAdvancements)
 	packet = protocol.AppendBool(packet, reset)
 	packet = protocol.AppendVarInt(packet, int32(len(valid)))
 	for _, entry := range valid {
@@ -280,11 +295,16 @@ func appendAdvancementProgress(dst []byte, adv *advancement, progress map[string
 
 // sortedAdvancementCriteria 返回按名称排序的条件名，保证编码确定。
 func sortedAdvancementCriteria(adv *advancement) []string {
+	if len(adv.Criteria) == 0 {
+		return nil
+	}
 	names := make([]string, 0, len(adv.Criteria))
 	for name := range adv.Criteria {
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	if len(names) > 1 {
+		slices.Sort(names)
+	}
 	return names
 }
 
@@ -318,7 +338,14 @@ func advancementFramePacketID(frame string) int32 {
 // advancementComponentNBT 把进度 JSON 文本组件编码为网络 NBT。无法编码
 // 的形状退化为空文本，保证进度包仍可解析（原版进度数据只使用常见形状）。
 func advancementComponentNBT(raw json.RawMessage) []byte {
-	component, err := encodeTellrawComponent(string(raw))
+	if len(raw) == 0 {
+		return protocol.AppendNBTString(nil, "")
+	}
+	var value any
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return protocol.AppendNBTString(nil, "")
+	}
+	component, err := appendTellrawValue(nil, value, true)
 	if err != nil {
 		return protocol.AppendNBTString(nil, "")
 	}

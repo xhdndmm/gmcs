@@ -378,12 +378,25 @@ func (p *Placement) PlaceTemplateWithProcessors(name string, x, y, z int, rotati
 	result := &TemplatePlacementResult{}
 	if blocks {
 		var writes []featureWrite
-		beCaptured := make(map[[3]int]GeneratedBlockEntity)
-		beCleared := make(map[[3]int]struct{})
+		var beCaptured map[[3]int]GeneratedBlockEntity
+		var beCleared map[[3]int]struct{}
+		needBE := processorName != ""
+		if !needBE {
+			for i := range template.Blocks {
+				if template.Blocks[i].NBT != nil {
+					needBE = true
+					break
+				}
+			}
+		}
+		if needBE {
+			beCaptured = make(map[[3]int]GeneratedBlockEntity)
+			beCleared = make(map[[3]int]struct{})
+			center.captureEntities = beCaptured
+			center.captureClearedEntities = beCleared
+		}
 		center.capture = &writes
 		center.captureOutside = false
-		center.captureEntities = beCaptured
-		center.captureClearedEntities = beCleared
 		random := newFeatureRandom(seed)
 		placeTemplateWithSettingsMirror(center, center, template, x, y, z, rotation, mirrorX, mirrorZ,
 			random, nil, "rigid", [3]int{}, true, nil)

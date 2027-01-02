@@ -80,14 +80,16 @@ func (r *structureRuntime) buildNetherFossil(seed int64, originX, originZ int,
 			return nil
 		}
 		defer chunk.Release()
+		entries := blockInternSnap.Load().entries
 		for y > minY {
-			above := chunk.BlockAt(x, y, z)
+			aboveID := chunk.BlockIDAt(x, y, z)
 			y--
-			below := chunk.BlockAt(x, y, z)
-			if !above.IsAir() {
+			belowID := chunk.BlockIDAt(x, y, z)
+			if !entries[aboveID].isAir {
 				continue
 			}
-			if below.Name != "minecraft:soul_sand" && (below.IsAir() || below.HasFluid()) {
+			belowEntry := entries[belowID]
+			if belowEntry.block.Name != "minecraft:soul_sand" && (belowEntry.isAir || belowEntry.hasFluid) {
 				continue
 			}
 			break
@@ -147,7 +149,7 @@ func postProcessNetherFossil(chunk *GeneratedChunk, piece structurePiece, seed i
 	x := box.minX + random.nextIntBounded(box.maxX-box.minX+1)
 	z := box.minZ + random.nextIntBounded(box.maxZ-box.minZ+1)
 	y := box.minY
-	if !chunk.InRange(x, y, z) || !chunk.BlockAt(x, y, z).IsAir() {
+	if !chunk.InRange(x, y, z) || !blockEntryByID(chunk.BlockIDAt(x, y, z)).isAir {
 		return
 	}
 	rotation := templateRotation(random.nextIntBounded(4))

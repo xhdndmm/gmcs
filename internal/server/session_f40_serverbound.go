@@ -5,8 +5,6 @@
 package server
 
 import (
-	"math"
-
 	"gmcs/internal/config"
 	"gmcs/internal/item"
 	"gmcs/internal/mcnbt"
@@ -192,7 +190,7 @@ func (s *session) handlePickItemFromBlock(packet []byte) {
 	dx := (float64(x) + 0.5) - px
 	dy := (float64(y) + 0.5) - (py + 1.62)
 	dz := (float64(z) + 0.5) - pz
-	if dx*dx+dy*dy+dz*dz > pickItemMaxReachSq || math.IsNaN(dx) {
+	if !(dx*dx+dy*dy+dz*dz <= pickItemMaxReachSq) {
 		return
 	}
 	w := s.server.worldFor(s.dimensionID())
@@ -295,15 +293,12 @@ func (s *Server) pickItemForEntity(player *session, entityID int32) (item.Stack,
 	dim := player.dimensionID()
 	px, py, pz, _, _ := player.playerPosition()
 	eyeY := py + 1.62
-	withinReach := func(ex, ey, ez float64) bool {
-		return r1310WithinPickReach(px, eyeY, pz, ex, ey, ez)
-	}
 
 	s.entityMu.Lock()
 	defer s.entityMu.Unlock()
 
 	if m, ok := s.mobs[entityID]; ok && m != nil && m.Dim == dim && !m.Dead {
-		if !withinReach(m.X, m.Y, m.Z) {
+		if !r1310WithinPickReach(px, eyeY, pz, m.X, m.Y, m.Z) {
 			return item.Empty(), false
 		}
 		if int(m.Kind) >= 0 && int(m.Kind) < len(r1310MobPickItemNames) {
@@ -314,7 +309,7 @@ func (s *Server) pickItemForEntity(player *session, entityID int32) (item.Stack,
 		return item.Empty(), false
 	}
 	if v, ok := s.vehicles[entityID]; ok && v != nil && v.Dim == dim {
-		if !withinReach(v.X, v.Y, v.Z) {
+		if !r1310WithinPickReach(px, eyeY, pz, v.X, v.Y, v.Z) {
 			return item.Empty(), false
 		}
 		if v.ItemName != "" {
@@ -323,7 +318,7 @@ func (s *Server) pickItemForEntity(player *session, entityID int32) (item.Stack,
 		return item.Empty(), false
 	}
 	if f, ok := s.frames[entityID]; ok && f != nil && f.Dim == dim {
-		if !withinReach(f.X, f.Y, f.Z) {
+		if !r1310WithinPickReach(px, eyeY, pz, f.X, f.Y, f.Z) {
 			return item.Empty(), false
 		}
 		if !f.Item.IsEmpty() {
@@ -337,7 +332,7 @@ func (s *Server) pickItemForEntity(player *session, entityID int32) (item.Stack,
 		return pickStackByName("minecraft:item_frame")
 	}
 	if p, ok := s.paintings[entityID]; ok && p != nil && p.Dim == dim {
-		if !withinReach(p.X, p.Y, p.Z) {
+		if !r1310WithinPickReach(px, eyeY, pz, p.X, p.Y, p.Z) {
 			return item.Empty(), false
 		}
 		return pickStackByName("minecraft:painting")
@@ -418,10 +413,17 @@ func (s *session) applyPickedItem(stack item.Stack) {
 
 // pickTargetHotbarSlot 优先返回快捷栏首个空槽位，否则返回当前选中槽位。
 func (s *session) pickTargetHotbarSlot() int {
-	for slot := 0; slot < 9; slot++ {
-		if s.inventory.Get(slot).IsEmpty() {
-			return slot
+	target := -1
+	s.inventory.WithLock(func(invSlots *[item.InventorySlots]item.Stack) {
+		for slot := 0; slot < 9; slot++ {
+			if invSlots[slot].IsEmpty() {
+				target = slot
+				return
+			}
 		}
+	})
+	if target >= 0 {
+		return target
 	}
 	return s.selectedHotbarSlot()
 }

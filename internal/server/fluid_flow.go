@@ -6,6 +6,7 @@ package server
 
 import (
 	"math"
+	"sync"
 
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
@@ -343,6 +344,44 @@ const (
 	bubbleColumnUpSourceName = "minecraft:soul_sand"
 )
 
+type r1704BubbleRangeData struct {
+	bubbleStart, bubbleEnd uint16
+	bubbleOK               bool
+	magmaStart, magmaEnd   uint16
+	magmaOK                bool
+}
+
+var r1704BubbleRanges = sync.OnceValue(func() r1704BubbleRangeData {
+	var d r1704BubbleRangeData
+	if base, ok := registry.BlockStateIDs[bubbleColumnBlockName]; ok {
+		if r, ok := registry.BlockStateRangeOf(base); ok && r.End >= r.Start && r.End != 0 {
+			d.bubbleStart, d.bubbleEnd, d.bubbleOK = r.Start, r.End, true
+		}
+	}
+	if base, ok := registry.BlockStateIDs["minecraft:magma_block"]; ok {
+		if r, ok := registry.BlockStateRangeOf(base); ok && r.End >= r.Start && r.End != 0 {
+			d.magmaStart, d.magmaEnd, d.magmaOK = r.Start, r.End, true
+		}
+	}
+	return d
+})
+
+func r1704IsBubbleColumnState(d r1704BubbleRangeData, state uint16) bool {
+	if d.bubbleOK {
+		return state >= d.bubbleStart && state <= d.bubbleEnd
+	}
+	name, ok := registry.BlockNameByState(state)
+	return ok && name == bubbleColumnBlockName
+}
+
+func r1704IsMagmaBlockState(d r1704BubbleRangeData, state uint16) bool {
+	if d.magmaOK {
+		return state >= d.magmaStart && state <= d.magmaEnd
+	}
+	name, ok := registry.BlockNameByState(state)
+	return ok && name == "minecraft:magma_block"
+}
+
 // bubbleColumnAt 报告脚部位置 (x, y+0.1, z) 是否位于气泡柱内，并返回推动
 // 方向：upward=true 表示灵魂沙柱上推，false 表示岩浆柱下拽。不在柱内时
 // upward 无意义。柱底无法识别（空气/未知方块）时按下拽处理，与原版
@@ -361,8 +400,8 @@ func bubbleColumnAt(w *world.World, x, y, z float64) (inColumn, upward bool) {
 	if state == world.AirBlock {
 		return false, false
 	}
-	name, ok := registry.BlockNameByState(state)
-	if !ok || name != bubbleColumnBlockName {
+	ranges := r1704BubbleRanges()
+	if !r1704IsBubbleColumnState(ranges, state) {
 		return false, false
 	}
 	for depth := 1; depth <= bubbleColumnMaxDepth; depth++ {
@@ -370,15 +409,22 @@ func bubbleColumnAt(w *world.World, x, y, z float64) (inColumn, upward bool) {
 		if _, ok := world.SectionIndex(base); !ok {
 			break
 		}
-		baseName, ok := registry.BlockNameByState(w.BlockAtNoLoad(bx, base, bz))
+		baseState := w.BlockAtNoLoad(bx, base, bz)
+		if r1704IsBubbleColumnState(ranges, baseState) {
+			continue
+		}
+		if baseState == world.AirBlock {
+			return true, true
+		}
+		if ranges.bubbleOK && ranges.magmaOK {
+			// 只有岩浆块是向下柱源；其余柱底（灵魂沙或测试中直接放置的柱体）
+			// 按向上处理，保持气泡柱默认上推的语义。
+			return true, !r1704IsMagmaBlockState(ranges, baseState)
+		}
+		baseName, ok := registry.BlockNameByState(baseState)
 		if !ok {
 			break
 		}
-		if baseName == bubbleColumnBlockName {
-			continue
-		}
-		// 只有岩浆块是向下柱源；其余柱底（灵魂沙或测试中直接放置的柱体）
-		// 按向上处理，保持气泡柱默认上推的语义。
 		return true, baseName != "minecraft:magma_block"
 	}
 	return true, false

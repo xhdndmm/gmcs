@@ -1018,10 +1018,28 @@ func parseOreConfiguration(raw json.RawMessage) (*oreConfiguration, error) {
 	return configuration, nil
 }
 
+func r1701ProviderSimpleID(p stateProvider) (uint16, bool) {
+	if p.kind == "minecraft:simple_state_provider" && len(p.entries) > 0 && p.randomizedProperty == "" {
+		return internBlock(p.entries[0].state), true
+	}
+	return 0, false
+}
+
+func r1701FirstNonSpaceByte(raw []byte) byte {
+	for _, b := range raw {
+		if b != ' ' && b != '\t' && b != '\n' && b != '\r' {
+			return b
+		}
+	}
+	return 0
+}
+
 func parseFeatureSurfaceBlock(raw json.RawMessage) (SurfaceBlock, error) {
-	var name string
-	if err := json.Unmarshal(raw, &name); err == nil {
-		return SurfaceBlock{Name: qualify(name)}, nil
+	if r1701FirstNonSpaceByte(raw) == '"' {
+		var name string
+		if err := json.Unmarshal(raw, &name); err == nil {
+			return SurfaceBlock{Name: qualify(name)}, nil
+		}
 	}
 	var block SurfaceBlock
 	if err := json.Unmarshal(raw, &block); err != nil {

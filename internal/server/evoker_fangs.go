@@ -237,9 +237,12 @@ func (s *Server) tickEvokerFangs(players []*session) {
 		s.entityMu.Unlock()
 		return
 	}
-	var activated []*evokerFang
-	var due []*evokerFang
-	var removed []*evokerFang
+	var activatedBuf [evokerFangLineCount]*evokerFang
+	var dueBuf [evokerFangLineCount]*evokerFang
+	var removedBuf [evokerFangLineCount]*evokerFang
+	activated := activatedBuf[:0]
+	due := dueBuf[:0]
+	removed := removedBuf[:0]
 	for id, fang := range s.evokerFangs {
 		if fang == nil {
 			delete(s.evokerFangs, id)
@@ -272,8 +275,10 @@ func (s *Server) tickEvokerFangs(players []*session) {
 		s.broadcastToNearby(fang.Dim, protocol.EncodeEntityEvent(fang.ID, 4),
 			fang.X, fang.Z, players)
 	}
+	var rmID [1]int32
 	for _, fang := range removed {
-		s.broadcastToNearby(fang.Dim, protocol.EncodeRemoveEntities([]int32{fang.ID}),
+		rmID[0] = fang.ID
+		s.broadcastToNearby(fang.Dim, protocol.EncodeRemoveEntities(rmID[:]),
 			fang.X, fang.Z, players)
 	}
 	if len(due) == 0 {
@@ -301,7 +306,8 @@ func (s *Server) tickEvokerFangs(players []*session) {
 	}
 	// 尖牙也伤害周围生物（跳过召唤者）。damageMob 要求持有 entityMu。
 	s.entityMu.Lock()
-	var envs []mobEnvironment
+	var envsBuf [8]mobEnvironment
+	envs := envsBuf[:0]
 	if len(s.mobs) > 0 {
 		for _, fang := range due {
 			var owner *mob

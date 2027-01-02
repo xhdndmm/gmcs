@@ -91,6 +91,39 @@ var vaultBlockEntityTypeID = sync.OnceValue(func() int32 {
 	return id
 })
 
+type r1708VaultIDTable struct {
+	trialKeyID      int32
+	hasTrialKey     bool
+	ominousKeyID    int32
+	hasOminousKey   bool
+	ominousLootID   int32
+	hasOminousLoot  bool
+	normalLootIDs   []int32
+	hasNormalLootID []bool
+}
+
+var r1708VaultIDs = sync.OnceValue(func() r1708VaultIDTable {
+	var t r1708VaultIDTable
+	if id, err := registry.ItemID(vaultTrialKeyName); err == nil {
+		t.trialKeyID, t.hasTrialKey = id, true
+	}
+	if id, err := registry.ItemID(vaultOminousKeyName); err == nil {
+		t.ominousKeyID, t.hasOminousKey = id, true
+	}
+	if id, err := registry.ItemID(vaultOminousLootName); err == nil {
+		t.ominousLootID, t.hasOminousLoot = id, true
+	}
+	t.normalLootIDs = make([]int32, len(vaultNormalLoot))
+	t.hasNormalLootID = make([]bool, len(vaultNormalLoot))
+	for i, entry := range vaultNormalLoot {
+		if id, err := registry.ItemID(entry.name); err == nil {
+			t.normalLootIDs[i] = id
+			t.hasNormalLootID[i] = true
+		}
+	}
+	return t
+})
+
 // vaultRuntimeFromEntity 从方块实体构建运行时状态；没有持久化状态时返回 nil。
 func vaultRuntimeFromEntity(entity world.BlockEntity) *vaultRuntime {
 	if !entity.VaultOminous && entity.VaultUnlockTicks == 0 &&
@@ -284,21 +317,20 @@ func (s *Server) setVaultBlockState(dim world.Dimension, pos [3]int, ominous boo
 // tryUseVault 处理右键宝库：校验并消耗钥匙、开始解锁。不是宝库时返回
 // false；是宝库时总是返回 true。调用方必须位于会话读循环（会访问物品栏）。
 func (s *Server) tryUseVault(player *session, w *world.World, dim world.Dimension, x, y, z int, current uint16) bool {
-	name, ok := s.blockNameOf(current)
-	if !ok || name != vaultBlockName {
-		return false
+	if _, _, isVault := vaultStateOf(current); !isVault {
+		name, ok := s.blockNameOf(current)
+		if !ok || name != vaultBlockName {
+			return false
+		}
 	}
 	if s == nil || player == nil || w == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
 		return true
 	}
 	s.ensureVaultRuntime(w, dim, x, y, z)
 	held := player.inventory.Get(player.selectedHotbarSlot())
-	heldName := ""
-	if !held.IsEmpty() {
-		heldName, _ = registry.ItemName(held.ItemID)
-	}
-	trialKey := heldName == vaultTrialKeyName
-	ominousKey := heldName == vaultOminousKeyName
+	ids := r1708VaultIDs()
+	trialKey := !held.IsEmpty() && ids.hasTrialKey && held.ItemID == ids.trialKeyID
+	ominousKey := !held.IsEmpty() && ids.hasOminousKey && held.ItemID == ids.ominousKeyID
 	key := trialChamberBlockKey{dim: dim, x: x, y: y, z: z}
 	s.vaultMu.Lock()
 	runtime := s.vaults[key]
@@ -359,8 +391,10 @@ type vaultStateChange struct {
 // ejecting 保留 20 tick 后回到 inactive（原版 VaultState.EJECTING 每 20 tick
 // 结算一次，结算完再按附近玩家回到 active/inactive）。
 func (s *Server) tickVaults() {
-	var ejects []vaultEject
-	var stateChanges []vaultStateChange
+	var ejectsBuf [8]vaultEject
+	var stateChangesBuf [8]vaultStateChange
+	ejects := ejectsBuf[:0]
+	stateChanges := stateChangesBuf[:0]
 	s.vaultMu.Lock()
 	for key, runtime := range s.vaults {
 		w := s.worldFor(key.dim)
@@ -425,7 +459,14 @@ func (s *Server) tickVaults() {
 		key := eject.key
 		if eject.ominous {
 			// 不祥宝库：通过不祥物品生成器延迟弹出沉重核心。
-			s.spawnOminousItemSpawner(key.dim, trialChamberItem(vaultOminousLootName, 1),
+			ids := r1708VaultIDs()
+			var loot item.Stack
+			if ids.hasOminousLoot {
+				loot = item.Stack{ItemID: ids.ominousLootID, Count: 1}
+			} else {
+				loot = trialChamberItem(vaultOminousLootName, 1)
+			}
+			s.spawnOminousItemSpawner(key.dim, loot,
 				float64(key.x)+0.5, float64(key.y)+1.2, float64(key.z)+0.5, 0)
 			continue
 		}
@@ -451,6 +492,10 @@ func (s *Server) rollVaultLoot() (item.Stack, bool) {
 	count := entry.min
 	if entry.max > entry.min {
 		count += int32(s.nextInt(int(entry.max - entry.min + 1)))
+	}
+	ids := r1708VaultIDs()
+	if idx < len(ids.normalLootIDs) && ids.hasNormalLootID[idx] && count > 0 {
+		return item.Stack{ItemID: ids.normalLootIDs[idx], Count: count}, true
 	}
 	stack := trialChamberItem(entry.name, count)
 	return stack, !stack.IsEmpty()

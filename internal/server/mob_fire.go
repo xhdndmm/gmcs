@@ -6,6 +6,7 @@ package server
 
 import (
 	"math"
+	"sync"
 
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
@@ -37,6 +38,75 @@ const (
 	mobDrownDamage = 1
 )
 
+const (
+	r1706MobFlagBurnsInDaylight  uint8 = 1 << 0
+	r1706MobFlagSensitiveToWater uint8 = 1 << 1
+	r1706MobFlagBodyArmorSunSafe uint8 = 1 << 2
+)
+
+var r1706MobFireFlags = [mobKindCount]uint8{
+	mobZombie:         r1706MobFlagBurnsInDaylight,
+	mobSkeleton:       r1706MobFlagBurnsInDaylight,
+	mobStray:          r1706MobFlagBurnsInDaylight,
+	mobDrowned:        r1706MobFlagBurnsInDaylight,
+	mobPhantom:        r1706MobFlagBurnsInDaylight,
+	mobZombieHorse:    r1706MobFlagBurnsInDaylight | r1706MobFlagBodyArmorSunSafe,
+	mobZombieNautilus: r1706MobFlagBurnsInDaylight | r1706MobFlagBodyArmorSunSafe,
+	mobEnderman:       r1706MobFlagSensitiveToWater,
+	mobBlaze:          r1706MobFlagSensitiveToWater,
+	mobSnowGolem:      r1706MobFlagSensitiveToWater,
+}
+
+const (
+	r1706DmgFlagIsFire   uint8 = 1 << 0
+	r1706DmgFlagPanicEnv uint8 = 1 << 1
+)
+
+var (
+	r1706FireCacheOnce          sync.Once
+	r1706DamageTypeFlags        []uint8
+	r1706EntityBreatheWater     []bool
+	r1706SquidInkParticleID     int32
+	r1706SquidInkParticleOK     bool
+	r1706GlowSquidInkParticleID int32
+	r1706GlowSquidInkParticleOK bool
+	r1706SquidSquirtSoundID     int32
+	r1706SquidSquirtSoundOK     bool
+	r1706GlowSquidSquirtSoundID int32
+	r1706GlowSquidSquirtSoundOK bool
+)
+
+func r1706InitFireCaches() {
+	r1706FireCacheOnce.Do(func() {
+		dmgNames := registry.SyncEntryNames("minecraft:damage_type")
+		dmgFlags := make([]uint8, len(dmgNames))
+		for i := range dmgNames {
+			id := int32(i)
+			var f uint8
+			if registry.DamageTypeInTag("minecraft:is_fire", id) {
+				f |= r1706DmgFlagIsFire
+			}
+			if registry.DamageTypeInTag("minecraft:panic_environmental_causes", id) {
+				f |= r1706DmgFlagPanicEnv
+			}
+			dmgFlags[i] = f
+		}
+		r1706DamageTypeFlags = dmgFlags
+
+		entNames := registry.SyncEntryNames("minecraft:entity_type")
+		breathe := make([]bool, len(entNames))
+		for i := range entNames {
+			breathe[i] = registry.EntityTypeInTag("minecraft:can_breathe_under_water", int32(i))
+		}
+		r1706EntityBreatheWater = breathe
+
+		r1706SquidInkParticleID, r1706SquidInkParticleOK = registry.StaticEntryID("minecraft:particle_type", "minecraft:squid_ink")
+		r1706GlowSquidInkParticleID, r1706GlowSquidInkParticleOK = registry.StaticEntryID("minecraft:particle_type", "minecraft:glow_squid_ink")
+		r1706SquidSquirtSoundID, r1706SquidSquirtSoundOK = registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.squid.squirt")
+		r1706GlowSquidSquirtSoundID, r1706GlowSquidSquirtSoundOK = registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.glow_squid.squirt")
+	})
+}
+
 // mobEnvironment 是一次生物环境燃烧结算产生的广播与掉落（持锁时收集，解锁后处理）。
 type mobEnvironment struct {
 	dim     world.Dimension
@@ -53,16 +123,14 @@ type mobEnvironment struct {
 // burnsInDaylight 报告该生物是否会在阳光下燃烧（原版 #burn_in_daylight
 // 实体标签：僵尸/骷髅/尸壳/溺尸等亡灵；苦力怕/蜘蛛/末影人不会）。
 func burnsInDaylight(kind mobKind) bool {
-	return kind == mobZombie || kind == mobSkeleton || kind == mobStray ||
-		kind == mobDrowned || kind == mobPhantom ||
-		kind == mobZombieHorse || kind == mobZombieNautilus
+	return kind < mobKindCount && r1706MobFireFlags[kind]&r1706MobFlagBurnsInDaylight != 0
 }
 
 // mobSensitiveToWater 报告该生物是否水敏感（原版 Entity.isSensitiveToWater：
 // 末影人、烈焰人、雪傀儡）。水敏感生物在水中、雨中或气泡柱中受到溺水伤害，
 // 雪傀儡还会在无降水群系中融化。
 func mobSensitiveToWater(kind mobKind) bool {
-	return kind == mobEnderman || kind == mobBlaze || kind == mobSnowGolem
+	return kind < mobKindCount && r1706MobFireFlags[kind]&r1706MobFlagSensitiveToWater != 0
 }
 
 // snowGolemMeltsAt 报告雪傀儡所在位置是否属于无降水群系（原版
@@ -205,7 +273,8 @@ func (s *Server) tickMobEnvironmentWithBlocksState(w *world.World, m *mob, box w
 		!inWater && !s.isNight() && !checkInRain() &&
 		canSeeSky(w, int(math.Floor(m.X)), int(math.Floor(m.Y)), int(math.Floor(m.Z))) {
 		// 穿戴马铠的僵尸马或穿戴鹦鹉螺铠的僵尸鹦鹉螺免于阳光燃烧。
-		protectedByBodyArmor := (m.Kind == mobZombieHorse || m.Kind == mobZombieNautilus) &&
+		protectedByBodyArmor := m.Kind < mobKindCount &&
+			r1706MobFireFlags[m.Kind]&r1706MobFlagBodyArmorSunSafe != 0 &&
 			!m.Equipment[protocol.EquipmentBody].IsEmpty()
 		// 原版头盔会挡住阳光点燃，并改为消耗头部装备耐久（下一次 RNG 由
 		// 耐久损耗分支消费），因此有头盔时不设置 FireTicks。
@@ -290,7 +359,9 @@ func (s *Server) damageMobFrom(source, m *mob, damage float32, damageTypeID int3
 	// （minecraft:is_fire）在 40 tick 内保持为真。
 	if m.Kind == mobWitch {
 		m.WitchFireHurtTicks = 0
-		if registry.DamageTypeInTag("minecraft:is_fire", damageTypeID) {
+		r1706InitFireCaches()
+		if damageTypeID >= 0 && int(damageTypeID) < len(r1706DamageTypeFlags) &&
+			r1706DamageTypeFlags[damageTypeID]&r1706DmgFlagIsFire != 0 {
 			m.WitchFireHurtTicks = witchFireDamageMemoryTicks
 		}
 	}
@@ -327,24 +398,31 @@ func (s *Server) damageMobFrom(source, m *mob, damage float32, damageTypeID int3
 			if packet := s.armadilloAlarmLocked(m); packet != nil {
 				env.packets = append(env.packets, packet)
 			}
-		} else if registry.DamageTypeInTag("minecraft:panic_environmental_causes", damageTypeID) {
-			if packet := s.armadilloCalmLocked(m); packet != nil {
-				env.packets = append(env.packets, packet)
+		} else {
+			r1706InitFireCaches()
+			if damageTypeID >= 0 && int(damageTypeID) < len(r1706DamageTypeFlags) &&
+				r1706DamageTypeFlags[damageTypeID]&r1706DmgFlagPanicEnv != 0 {
+				if packet := s.armadilloCalmLocked(m); packet != nil {
+					env.packets = append(env.packets, packet)
+				}
 			}
 		}
 	}
 	if damage > 0 && (m.Kind == mobSquid || m.Kind == mobGlowSquid) {
 		// 鱿鱼/发光鱿鱼受击喷墨：普通鱿鱼使用 squid_ink 粒子与 squirt 音效，
 		// 发光鱿鱼使用 glow_squid_ink 粒子与 glow_squid.squirt 音效。
-		particleName, soundName := "minecraft:squid_ink", "minecraft:entity.squid.squirt"
+		r1706InitFireCaches()
+		particleID, particleOK := r1706SquidInkParticleID, r1706SquidInkParticleOK
+		soundID, soundOK := r1706SquidSquirtSoundID, r1706SquidSquirtSoundOK
 		if m.Kind == mobGlowSquid {
-			particleName, soundName = "minecraft:glow_squid_ink", "minecraft:entity.glow_squid.squirt"
+			particleID, particleOK = r1706GlowSquidInkParticleID, r1706GlowSquidInkParticleOK
+			soundID, soundOK = r1706GlowSquidSquirtSoundID, r1706GlowSquidSquirtSoundOK
 		}
-		if particleID, ok := registry.StaticEntryID("minecraft:particle_type", particleName); ok {
+		if particleOK {
 			env.packets = append(env.packets, protocol.EncodeLevelParticles(
 				m.X, m.Y+0.5, m.Z, 0.3, 0.3, 0.3, 0.0, 30, particleID, false))
 		}
-		if soundID, ok := registry.StaticEntryID("minecraft:sound_event", soundName); ok {
+		if soundOK {
 			env.packets = append(env.packets, protocol.EncodeEntitySoundEffect(
 				soundID, protocol.SoundCategoryNeutral, m.ID, 1, 1, 0))
 		}
@@ -402,7 +480,11 @@ func mobCanBreatheUnderwater(m *mob) bool {
 	if mobKinds[m.Kind].aquatic {
 		return true
 	}
-	return m.TypeID > 0 && registry.EntityTypeInTag("minecraft:can_breathe_under_water", m.TypeID)
+	if m.TypeID <= 0 {
+		return false
+	}
+	r1706InitFireCaches()
+	return int(m.TypeID) < len(r1706EntityBreatheWater) && r1706EntityBreatheWater[m.TypeID]
 }
 
 // mobMaxAirSupply 返回生物的氧气上限（复用玩家头盔水下呼吸附魔公式：300 + level*20）。
