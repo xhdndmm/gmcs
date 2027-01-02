@@ -184,7 +184,7 @@ func (s *Server) spawnContainerDrop(dim world.Dimension, stack item.Stack, x, y,
 // dropItemFromPlayer 处理 Q 键丢弃：dropStack 为 true 时丢出整组（Ctrl+Q），
 // 否则只丢 1 个；掉落实体沿视线方向抛出。
 func (s *Server) dropItemFromPlayer(player *session, dropStack bool) {
-	if player.isDead() {
+	if s == nil || player == nil || player.isDead() {
 		return
 	}
 	player.cancelUseItem()
@@ -192,25 +192,46 @@ func (s *Server) dropItemFromPlayer(player *session, dropStack bool) {
 		return
 	}
 	slot := player.selectedHotbarSlot()
-	stack := player.inventory.Get(slot)
-	if stack.IsEmpty() {
+	var (
+		dropped   item.Stack
+		remaining item.Stack
+		ok        bool
+	)
+	player.inventory.WithLock(func(slots *[item.InventorySlots]item.Stack) {
+		if slot < 0 || slot >= item.InventorySlots {
+			return
+		}
+		cur := slots[slot]
+		if cur.IsEmpty() {
+			return
+		}
+		dropped = cur
+		if !dropStack {
+			dropped.Count = 1
+		}
+		cur.Count -= dropped.Count
+		if cur.Count <= 0 {
+			cur = item.Empty()
+		}
+		slots[slot] = cur
+		remaining = cur
+		ok = true
+	})
+	if !ok {
 		return
-	}
-	dropped := stack
-	if !dropStack {
-		dropped.Count = 1
 	}
 	if name, ok := registry.ItemName(dropped.ItemID); ok {
 		s.awardPlayerStat(player, statCategoryDropped, name, dropped.Count)
 	}
 	player.awardCustomStat(protocol.CustomStatDrop, dropped.Count)
-	stack.Count -= dropped.Count
-	player.inventory.Set(slot, stack)
-	player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), stack.AppendSlot(nil)))
+	player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), remaining.AppendSlot(nil)))
 
 	// 沿视线方向抛出（wiki：单位向量 x = -cos(pitch)·sin(yaw)，y = -sin(pitch)，
 	// z = cos(pitch)·cos(yaw)）。
 	x, y, z, yaw, pitch := player.playerPosition()
+	if !finitePose(x, y, z, yaw, pitch) {
+		return
+	}
 	yawRad := float64(yaw) * math.Pi / 180
 	pitchRad := float64(pitch) * math.Pi / 180
 	dirX := -math.Cos(pitchRad) * math.Sin(yawRad)
@@ -418,8 +439,11 @@ func (s *Server) rebuildItemMergeIndex() {
 // updates/removals（通常指向 tickItems 的复用缓冲，避免每次合并的切片分配）。
 // 调用方必须持有 entityMu。
 func (s *Server) mergeItems(e *itemEntity, updates [][]byte, removals []int32) ([][]byte, []int32) {
+	if e == nil {
+		return updates, removals
+	}
 	limit := e.Stack.MaxStack()
-	if e.Stack.Count >= limit {
+	if limit <= 0 || e.Stack.Count <= 0 || e.Stack.Count >= limit {
 		return updates, removals
 	}
 	// 世界只解析一次：候选循环里不再逐次调用 worldFor。
@@ -534,6 +558,10 @@ func (s *Server) tickItems(players []*session) {
 	)
 	s.entityMu.Lock()
 	for id, e := range s.items {
+		if e == nil {
+			delete(s.items, id)
+			continue
+		}
 		e.AgeTicks++
 		if e.AgeTicks >= itemDespawnTicks {
 			delete(s.items, id)
@@ -723,7 +751,7 @@ func (s *Server) tickItems(players []*session) {
 		}
 		itemBuckets := s.tickScratch.itemBuckets
 		for _, player := range players {
-			if !player.isJoined() || player.isDead() {
+			if player == nil || !player.isJoined() || player.isDead() {
 				continue
 			}
 			switch player.gameModeID() {
@@ -733,12 +761,15 @@ func (s *Server) tickItems(players []*session) {
 			}
 			playerDim := player.dimensionID()
 			px, py, pz, _, _ := player.playerPosition()
+			if !finiteFloat(px) || !finiteFloat(py) || !finiteFloat(pz) {
+				continue
+			}
 			bcx, bcz := entityBucketCoord(px), entityBucketCoord(pz)
 			for dx := -1; dx <= 1; dx++ {
 				for dz := -1; dz <= 1; dz++ {
 					bucket := itemBuckets[entityBucketKey(playerDim, bcx+dx, bcz+dz)]
 					for _, e := range bucket {
-						if e.PickupDelayTicks > 0 || e.Dim != playerDim {
+						if e == nil || e.Stack.IsEmpty() || e.PickupDelayTicks > 0 || e.Dim != playerDim {
 							continue
 						}
 						if math.Abs(e.X-px) > itemPickupRange || math.Abs(e.Z-pz) > itemPickupRange {

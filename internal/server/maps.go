@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"gmcs/internal/config"
 	"gmcs/internal/item"
 	"gmcs/internal/mcnbt"
 	"gmcs/internal/protocol"
@@ -179,7 +180,7 @@ func mapPixelColor(state uint16, y int) byte {
 // loadMaps 读取 maps.json；文件不存在时保持空表。
 func (s *Server) loadMaps() error {
 	path := filepath.Join(s.config.WorldDir, mapFileName)
-	content, err := os.ReadFile(path)
+	content, err := readRegularFileBounded(path, maxJSONBackupFileSize)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return s.loadMapsFromVanillaData()
@@ -196,6 +197,9 @@ func (s *Server) loadMaps() error {
 		s.maps = make(map[int32]*mapState)
 	}
 	next := file.NextID
+	if next < 0 {
+		next = 0
+	}
 	for _, state := range file.Maps {
 		if state == nil || state.ID < 0 {
 			continue
@@ -208,6 +212,12 @@ func (s *Server) loadMaps() error {
 			colors := make([]byte, mapFilePixels*mapFilePixels)
 			copy(colors, state.Colors)
 			state.Colors = colors
+		}
+		if len(state.Banners) > maxVanillaMapDecorations {
+			state.Banners = state.Banners[:maxVanillaMapDecorations]
+		}
+		if len(state.Frames) > maxVanillaMapDecorations {
+			state.Frames = state.Frames[:maxVanillaMapDecorations]
 		}
 		s.maps[state.ID] = state
 		if state.ID >= next && state.ID < math.MaxInt32 {
@@ -432,7 +442,7 @@ func parseVanillaMapFrames(value any) []mapFrame {
 		}
 		entityID, _ := mapNBTInt(entry["EntityId"])
 		if entityID == 0 {
-			entityID, _ = mapNBTInt(entry["EntityId"])
+			entityID, _ = mapNBTInt(entry["entityId"])
 		}
 		out = append(out, mapFrame{Pos: pos, Rotation: rotation, EntityID: entityID})
 	}
@@ -542,11 +552,7 @@ func (s *Server) loadMapsFromVanillaData() error {
 			continue
 		}
 		fullPath := filepath.Join(dir, name)
-		info, statErr := os.Lstat(fullPath)
-		if statErr != nil || !info.Mode().IsRegular() || info.Size() > maxVanillaMapDatBytes {
-			continue
-		}
-		raw, readErr := os.ReadFile(fullPath)
+		raw, readErr := readRegularFileBounded(fullPath, maxVanillaMapDatBytes)
 		if readErr != nil {
 			continue
 		}
@@ -668,6 +674,9 @@ func (s *Server) createMap(dim world.Dimension, centerX, centerZ int) *mapState 
 	if id < 0 {
 		id = 0
 	}
+	if s.maps[id] != nil {
+		return nil
+	}
 	state := s.ensureMapLocked(id, dim, centerX, centerZ)
 	if state == nil {
 		return nil
@@ -681,6 +690,9 @@ func (s *Server) createMap(dim world.Dimension, centerX, centerZ int) *mapState 
 // renderMapLocked 从世界最高方块填充 128×128 颜色数组。
 // 调用方必须持有 mapMu。
 func (s *Server) renderMapLocked(state *mapState) {
+	if state == nil {
+		return
+	}
 	dim := world.Dimension(state.Dimension)
 	w := s.worldFor(dim)
 	if w == nil {
@@ -758,6 +770,9 @@ var r1507FilledMapItemID = sync.OnceValues(func() (int32, bool) {
 })
 
 func r1507MapYawDirection(yaw float32) int8 {
+	if !finiteFloat(float64(yaw)) {
+		return 0
+	}
 	angle := float64(yaw) + 180.0
 	if angle < 0 || angle >= 360.0 {
 		angle = math.Mod(angle+360.0, 360.0)
@@ -765,7 +780,13 @@ func r1507MapYawDirection(yaw float32) int8 {
 			angle += 360.0
 		}
 	}
-	return int8(int(angle / 22.5))
+	dir := int(angle / 22.5)
+	if dir < 0 {
+		dir = 0
+	} else if dir > 15 {
+		dir = 15
+	}
+	return int8(dir)
 }
 
 func (s *Server) mapIconsLocked(state *mapState) []protocol.MapIcon {
@@ -776,13 +797,16 @@ func (s *Server) mapIconsLocked(state *mapState) []protocol.MapIcon {
 	var stackIcons [4]protocol.MapIcon
 	icons := stackIcons[:0]
 	for _, player := range s.playerSnapshot() {
-		if !player.isJoined() || int(player.dimensionID()) != state.Dimension {
+		if player == nil || !player.isJoined() || int(player.dimensionID()) != state.Dimension {
 			continue
 		}
 		if !playerCarriesMap(player, state.ID) {
 			continue
 		}
 		px, _, pz, yaw, _ := player.playerPosition()
+		if !finiteFloat(px) || !finiteFloat(pz) {
+			continue
+		}
 		x := int((px - float64(baseX)) * invStep)
 		z := int((pz - float64(baseZ)) * invStep)
 		if x < 0 || x >= mapFilePixels || z < 0 || z >= mapFilePixels {
@@ -846,6 +870,9 @@ func (s *Server) playersCarryingMap(id int32) []*session {
 
 // sendMapUpdate 重新采样并发送一张持有中的地图。
 func (s *Server) sendMapUpdate(player *session, stack item.Stack) {
+	if s == nil || player == nil {
+		return
+	}
 	id, ok := stack.MapID()
 	if !ok {
 		return
@@ -880,6 +907,12 @@ func (s *Server) sendMapUpdate(player *session, stack item.Stack) {
 
 // useMapItem 处理空地图与已填充地图的使用。返回 true 表示已消费该物品栏操作。
 func (s *Server) useMapItem(player *session, slot int, stack item.Stack) bool {
+	if s == nil || player == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
+		return false
+	}
+	if slot < 0 || slot >= item.InventorySlots {
+		return false
+	}
 	name, ok := registry.ItemName(stack.ItemID)
 	if !ok {
 		return false
@@ -887,28 +920,49 @@ func (s *Server) useMapItem(player *session, slot int, stack item.Stack) bool {
 	switch name {
 	case "minecraft:map":
 		px, _, pz, _, _ := player.playerPosition()
-		state := s.createMap(player.dimensionID(), int(px), int(pz))
-		if state == nil {
+		if !finiteFloat(px) || !finiteFloat(pz) {
 			return false
 		}
 		template, err := item.FromName("minecraft:filled_map", 1)
 		if err != nil {
 			return false
 		}
+		state := s.createMap(player.dimensionID(), int(px), int(pz))
+		if state == nil {
+			return false
+		}
 		// 原版 MapItem.use 用 transmuteCopy(Items.FILLED_MAP, 1) 生成结果：
 		// 空地图的数据组件（custom_name 等）随堆栈保留，只替换物品 ID、
 		// 数量与新分配的 map_id。gmcs 之前新建空白堆栈，会丢失这些组件。
-		filled := stack
-		filled.ItemID = template.ItemID
-		filled.Count = 1
-		filled = filled.WithMapID(state.ID)
-		if stack.Count <= 1 {
-			player.inventory.Set(slot, filled)
-			player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), filled.AppendSlot(nil)))
-		} else {
-			stack.Count--
-			player.inventory.Set(slot, stack)
-			player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), stack.AppendSlot(nil)))
+		var filled item.Stack
+		var updatedSlot item.Stack
+		consumed := false
+		placedInSlot := false
+		player.inventory.WithLock(func(slots *[item.InventorySlots]item.Stack) {
+			current := slots[slot]
+			if current.IsEmpty() || current.ItemID != stack.ItemID || current.Count <= 0 {
+				return
+			}
+			filled = current
+			filled.ItemID = template.ItemID
+			filled.Count = 1
+			filled = filled.WithMapID(state.ID)
+			if current.Count <= 1 {
+				slots[slot] = filled
+				updatedSlot = filled
+				placedInSlot = true
+			} else {
+				current.Count--
+				slots[slot] = current
+				updatedSlot = current
+			}
+			consumed = true
+		})
+		if !consumed {
+			return false
+		}
+		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), updatedSlot.AppendSlot(nil)))
+		if !placedInSlot {
 			remaining, changed := player.inventory.Add(filled)
 			for _, index := range changed {
 				player.tryWrite(protocol.EncodeSetPlayerInventory(int32(index), player.inventory.Get(index).AppendSlot(nil)))
@@ -942,7 +996,7 @@ func (s *Server) tickMaps(players []*session) {
 		return
 	}
 	for _, player := range players {
-		if !player.isJoined() {
+		if player == nil || !player.isJoined() || player.isDead() {
 			continue
 		}
 		for _, slot := range [2]int{player.selectedHotbarSlot(), item.SlotOffhand} {
@@ -969,6 +1023,9 @@ func stripMapPostProcessing(stack item.Stack) (cleaned item.Stack, flag int32, h
 // commitMapPostProcessing 将已剥离的 map_post_processing 操作应用到全局地图并广播更新。
 // 调用方应在确认物品放置并消耗输入后再调用，避免放置失败时仍永久修改地图。
 func (s *Server) commitMapPostProcessing(player *session, id, flag int32, cleaned item.Stack) {
+	if s == nil {
+		return
+	}
 	s.mapMu.Lock()
 	state := s.maps[id]
 	changed := false
@@ -977,11 +1034,13 @@ func (s *Server) commitMapPostProcessing(player *session, id, flag int32, cleane
 		case 1: // SCALE
 			if state.Scale < mapMaxScale {
 				state.Scale++
+				state.dirty = true
 				changed = true
 			}
 		case 0: // LOCK
 			if !state.Locked {
 				state.Locked = true
+				state.dirty = true
 				changed = true
 			}
 		}

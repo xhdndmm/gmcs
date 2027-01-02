@@ -169,6 +169,12 @@ type detectorRailPress struct {
 // tick 刷新卸压计划刻：矿车持续在轨时保持 15，矿车离开后由
 // tickDetectorRail 在最后的计划刻到点（20 tick）时清零。
 func (s *Server) updateDetectorRail(w *world.World, press detectorRailPress) {
+	if s == nil || w == nil {
+		return
+	}
+	if _, ok := world.SectionIndex(press.pos[1]); !ok {
+		return
+	}
 	state := w.BlockAtNoLoad(press.pos[0], press.pos[1], press.pos[2])
 	e := r1704RailTable()[state]
 	if e.kind != r1704RailDetector {
@@ -336,6 +342,9 @@ func (s *Server) railCanSurvive(w *world.World, x, y, z int) bool {
 
 // railPlacementState 返回玩家放置铁轨时应使用的状态。
 func (s *Server) railPlacementState(w *world.World, x, y, z int, name string, current uint16) uint16 {
+	if s == nil || w == nil {
+		return current
+	}
 	state := railStateWithShape(name, current, desiredRailShape(w, x, y, z))
 	if name == "minecraft:powered_rail" || name == "minecraft:activator_rail" {
 		if s.bestNeighborSignal(w, [3]int{x, y, z}) > 0 ||
@@ -358,6 +367,12 @@ func (s *Server) railPlacementState(w *world.World, x, y, z int, name string, cu
 // refreshRail 按红石信号更新动力/激活铁轨的 powered；探测铁轨由矿车脉冲
 // 控制，不使用普通红石输入。
 func (s *Server) refreshRail(w *world.World, pos [3]int, state uint16) {
+	if s == nil || w == nil {
+		return
+	}
+	if _, ok := world.SectionIndex(pos[1]); !ok {
+		return
+	}
 	e := r1704RailTable()[state]
 	if e.kind != r1704RailPowered && e.kind != r1704RailActivator {
 		return
@@ -382,18 +397,20 @@ func (s *Server) updateRailNeighbors(dim world.Dimension, w *world.World, x, y, 
 	if s == nil || w == nil {
 		return
 	}
+	if _, ok := world.SectionIndex(y); !ok {
+		return
+	}
 	type railPos struct{ x, y, z int }
+	const maxVisitedRails = 512
 	visited := make(map[railPos]bool, 32)
 	var stackQueue [64]railPos
-	stackQueue[0] = railPos{x, y, z}
+	start := railPos{x, y, z}
+	visited[start] = true
+	stackQueue[0] = start
 	queue := stackQueue[:1]
 	table := r1704RailTable()
 	for head := 0; head < len(queue); head++ {
 		current := queue[head]
-		if visited[current] || len(visited) > 512 {
-			continue
-		}
-		visited[current] = true
 		for _, dx := range [3]int{-1, 0, 1} {
 			for _, dy := range [3]int{-1, 0, 1} {
 				for _, dz := range [3]int{-1, 0, 1} {
@@ -401,6 +418,9 @@ func (s *Server) updateRailNeighbors(dim world.Dimension, w *world.World, x, y, 
 						continue
 					}
 					nx, ny, nz := current.x+dx, current.y+dy, current.z+dz
+					if _, ok := world.SectionIndex(ny); !ok {
+						continue
+					}
 					state := w.BlockAtNoLoad(nx, ny, nz)
 					e := table[state]
 					if !e.valid {
@@ -411,12 +431,16 @@ func (s *Server) updateRailNeighbors(dim world.Dimension, w *world.World, x, y, 
 					sh := r1704RailShapeIndex(shape)
 					if sh < 10 && e.shape != sh && e.hasShape&(uint16(1)<<sh) != 0 {
 						next := e.byShape[sh]
-						if next != state && w.SetBlock(nx, ny, nz, next) {
+						if next != state && w.SetBlockLoaded(nx, ny, nz, next) {
 							s.broadcastBlockUpdate(dim, nx, ny, nz, int32(next))
 							updatedState = next
 						}
 					}
-					queue = append(queue, railPos{nx, ny, nz})
+					npos := railPos{nx, ny, nz}
+					if !visited[npos] && len(visited) < maxVisitedRails {
+						visited[npos] = true
+						queue = append(queue, npos)
+					}
 					s.refreshRail(w, [3]int{nx, ny, nz}, updatedState)
 				}
 			}

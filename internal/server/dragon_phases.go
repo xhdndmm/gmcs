@@ -172,10 +172,10 @@ func dragonDistanceToCenterSquared(point dragonPathPoint, at dragonPathPoint) fl
 
 // dragonNearbyPlayers 返回同维度、可攻击且距离不超过 range 的玩家。
 func dragonNearbyPlayers(s *Server, d *dragonEntity, players []*session, rangeLimit float64) []*session {
-	if len(players) == 0 {
+	if d == nil || len(players) == 0 || !isFiniteFloat64(d.X) || !isFiniteFloat64(d.Y) || !isFiniteFloat64(d.Z) {
 		return nil
 	}
-	checkRange := rangeLimit > 0
+	checkRange := rangeLimit > 0 && isFiniteFloat64(rangeLimit)
 	var rangeLimitSq float64
 	if checkRange {
 		rangeLimitSq = rangeLimit * rangeLimit
@@ -192,8 +192,12 @@ func dragonNearbyPlayers(s *Server, d *dragonEntity, players []*session, rangeLi
 			continue
 		}
 		px, py, pz, _, _ := player.playerPosition()
+		if !isFiniteFloat64(px) || !isFiniteFloat64(py) || !isFiniteFloat64(pz) {
+			continue
+		}
 		dx, dy, dz := px-d.X, py-d.Y, pz-d.Z
-		if checkRange && dx*dx+dy*dy+dz*dz > rangeLimitSq {
+		distSq := dx*dx + dy*dy + dz*dz
+		if !isFiniteFloat64(distSq) || (checkRange && distSq > rangeLimitSq) {
 			continue
 		}
 		out = append(out, player)
@@ -202,7 +206,8 @@ func dragonNearbyPlayers(s *Server, d *dragonEntity, players []*session, rangeLi
 }
 
 func dragonNearestPlayerTo(s *Server, d *dragonEntity, players []*session, at dragonPathPoint) *session {
-	if len(players) == 0 {
+	if d == nil || len(players) == 0 || !isFiniteFloat64(d.X) || !isFiniteFloat64(d.Y) || !isFiniteFloat64(d.Z) ||
+		!isFiniteFloat64(at.X) || !isFiniteFloat64(at.Y) || !isFiniteFloat64(at.Z) {
 		return nil
 	}
 	const maxRangeSq = 512.0 * 512.0
@@ -216,12 +221,16 @@ func dragonNearestPlayerTo(s *Server, d *dragonEntity, players []*session, at dr
 			continue
 		}
 		px, py, pz, _, _ := player.playerPosition()
+		if !isFiniteFloat64(px) || !isFiniteFloat64(py) || !isFiniteFloat64(pz) {
+			continue
+		}
 		dx, dy, dz := px-d.X, py-d.Y, pz-d.Z
-		if dx*dx+dy*dy+dz*dz > maxRangeSq {
+		distSq := dx*dx + dy*dy + dz*dz
+		if !isFiniteFloat64(distSq) || distSq > maxRangeSq {
 			continue
 		}
 		away := (px-at.X)*(px-at.X) + (py-at.Y)*(py-at.Y) + (pz-at.Z)*(pz-at.Z)
-		if away < bestAway {
+		if isFiniteFloat64(away) && away < bestAway {
 			best = player
 			bestAway = away
 		}
@@ -231,7 +240,10 @@ func dragonNearestPlayerTo(s *Server, d *dragonEntity, players []*session, at dr
 
 // dragonSenses 对照原版 Sensing.hasLineOfSight：同一 tick 内缓存结果。
 func (s *Server) dragonSenses(d *dragonEntity, player *session) bool {
-	if player == nil {
+	if s == nil || d == nil || player == nil {
+		return false
+	}
+	if !isFiniteFloat64(d.X) || !isFiniteFloat64(d.Y) || !isFiniteFloat64(d.Z) {
 		return false
 	}
 	if d.Sensed == nil {
@@ -242,6 +254,10 @@ func (s *Server) dragonSenses(d *dragonEntity, player *session) bool {
 	}
 	w := s.worldFor(world.DimensionEnd)
 	px, py, pz, _, _ := player.playerPosition()
+	if !isFiniteFloat64(px) || !isFiniteFloat64(py) || !isFiniteFloat64(pz) {
+		d.Sensed[player] = false
+		return false
+	}
 	sees := true
 	if w != nil {
 		sees = aiTargetSightSegmentClear(w, d.X, d.Y+dragonEyeHeight, d.Z,
@@ -332,7 +348,7 @@ func (s *Server) setDragonPhaseLocked(d *dragonEntity, next dragonPhase) {
 	if d == nil || d.Phase == next {
 		return
 	}
-	if d.Phase != dragonPhaseNone {
+	if d.Phase != dragonPhaseNone && int(d.Phase) >= 0 && int(d.Phase) < len(d.LeftTargets) {
 		d.LeftTargets[d.Phase] = dragonPhaseTarget{point: d.PhaseTarget, valid: d.PhaseTargetValid}
 	}
 	old := d.Phase
@@ -362,7 +378,7 @@ func dragonActivityForPhase(p dragonPhase) dragonBrainActivity {
 func (d *dragonEntity) endDragonPhaseLocked(phase dragonPhase) {
 	if phase == dragonPhaseSittingFlaming && d.FlameCloudID != 0 {
 		for i, cloud := range d.BreathClouds {
-			if cloud.ID == d.FlameCloudID {
+			if cloud != nil && cloud.ID == d.FlameCloudID {
 				d.BreathClouds = append(d.BreathClouds[:i], d.BreathClouds[i+1:]...)
 				break
 			}
@@ -497,6 +513,21 @@ func (d *dragonEntity) dragonFly(phase dragonPhase, target dragonPathPoint, targ
 	if math.IsNaN(awaySq) || math.IsInf(awaySq, 0) {
 		return
 	}
+	if !isFiniteFloat64(d.VelocityX) {
+		d.VelocityX = 0
+	}
+	if !isFiniteFloat64(d.VelocityY) {
+		d.VelocityY = 0
+	}
+	if !isFiniteFloat64(d.VelocityZ) {
+		d.VelocityZ = 0
+	}
+	if !isFiniteFloat32(d.Yaw) {
+		d.Yaw = 0
+	}
+	if !isFiniteFloat32(d.YawA) {
+		d.YawA = 0
+	}
 	rise := d.dragonFlySpeed(phase)
 	across := math.Sqrt(dx*dx + dz*dz)
 	if across > 0 {
@@ -537,9 +568,11 @@ func (d *dragonEntity) dragonFly(phase dragonPhase, target dragonPathPoint, targ
 	d.VelocityX *= float64(slide)
 	d.VelocityY *= 0.91
 	d.VelocityZ *= float64(slide)
-	d.X, d.Y, d.Z = movedX, movedY, movedZ
+	if isFiniteFloat64(movedX) && isFiniteFloat64(movedY) && isFiniteFloat64(movedZ) {
+		d.X, d.Y, d.Z = movedX, movedY, movedZ
+	}
 	horizontal := math.Sqrt(d.VelocityX*d.VelocityX + d.VelocityZ*d.VelocityZ)
-	if horizontal > 1e-4 {
+	if isFiniteFloat64(horizontal) && horizontal > 1e-4 {
 		d.Pitch = float32(-math.Atan2(d.VelocityY, horizontal) * 180 / math.Pi)
 	} else {
 		d.Pitch = 0
@@ -554,7 +587,7 @@ func (d *dragonEntity) dragonOffCourse() bool {
 		dz := d.PhaseTarget.Z - d.Z
 		away = dx*dx + dy*dy + dz*dz
 	}
-	return away < 100 || away > 22500
+	return !isFiniteFloat64(away) || away < 100 || away > 22500
 }
 
 func (s *Server) dragonToNextNodeLocked(d *dragonEntity) {
@@ -691,6 +724,11 @@ func (s *Server) dragonStrafeTickLocked(d *dragonEntity, actions *dragonTickActi
 	}
 	here := dragonPathPoint{X: d.X, Y: d.Y, Z: d.Z}
 	px, py, pz, _, _ := target.playerPosition()
+	if !isFiniteFloat64(px) || !isFiniteFloat64(py) || !isFiniteFloat64(pz) ||
+		!isFiniteFloat64(here.X) || !isFiniteFloat64(here.Y) || !isFiniteFloat64(here.Z) {
+		s.setDragonPhaseLocked(d, dragonPhaseHoldingPattern)
+		return
+	}
 	there := dragonPathPoint{X: px, Y: py, Z: pz}
 	if d.Path.Valid && d.Path.done() {
 		up := s.dragonStrafeLift(there.X-here.X, there.Z-here.Z)
@@ -702,7 +740,7 @@ func (s *Server) dragonStrafeTickLocked(d *dragonEntity, actions *dragonTickActi
 		s.dragonCircleOnLocked(d, crystals > 0, dragonPhaseStrafePlayer)
 	}
 	distSq := (here.X-there.X)*(here.X-there.X) + (here.Y-there.Y)*(here.Y-there.Y) + (here.Z-there.Z)*(here.Z-there.Z)
-	if distSq >= 4096 || !s.dragonSenses(d, target) {
+	if !isFiniteFloat64(distSq) || distSq >= 4096 || !s.dragonSenses(d, target) {
 		if d.StrafeFireballCharge > 0 {
 			d.StrafeFireballCharge--
 		}
@@ -740,10 +778,13 @@ func (s *Server) dragonChargeTickLocked(d *dragonEntity, actions *dragonTickActi
 	}
 	if d.DivePlayer != nil && !d.DivePlayer.isDead() {
 		px, py, pz, _, _ := d.DivePlayer.playerPosition()
-		dx, dy, dz := px-d.X, py-d.Y, pz-d.Z
-		if dx*dx+dy*dy+dz*dz <= 2.5*2.5 {
-			actions.diveHit = true
-			actions.divePlayer = d.DivePlayer
+		if isFiniteFloat64(px) && isFiniteFloat64(py) && isFiniteFloat64(pz) &&
+			isFiniteFloat64(d.X) && isFiniteFloat64(d.Y) && isFiniteFloat64(d.Z) {
+			dx, dy, dz := px-d.X, py-d.Y, pz-d.Z
+			if distSq := dx*dx + dy*dy + dz*dz; isFiniteFloat64(distSq) && distSq <= 2.5*2.5 {
+				actions.diveHit = true
+				actions.divePlayer = d.DivePlayer
+			}
 		}
 	}
 }
@@ -786,8 +827,12 @@ func (s *Server) dragonScanTickLocked(d *dragonEntity, players []*session) {
 			continue
 		}
 		px, py, pz, _, _ := player.playerPosition()
+		if !isFiniteFloat64(px) || !isFiniteFloat64(py) || !isFiniteFloat64(pz) {
+			continue
+		}
 		dx, dy, dz := px-here.X, py-here.Y, pz-here.Z
-		if dx*dx+dy*dy+dz*dz > 20*20 || dy > 10 || dy < -10 || !s.dragonSenses(d, player) {
+		distSq := dx*dx + dy*dy + dz*dz
+		if !isFiniteFloat64(distSq) || distSq > 20*20 || dy > 10 || dy < -10 || !s.dragonSenses(d, player) {
 			continue
 		}
 		target = player
@@ -825,8 +870,11 @@ func (s *Server) dragonScanTickLocked(d *dragonEntity, players []*session) {
 				continue
 			}
 			px, py, pz, _, _ := player.playerPosition()
+			if !isFiniteFloat64(px) || !isFiniteFloat64(py) || !isFiniteFloat64(pz) {
+				continue
+			}
 			dx, dy, dz := px-here.X, py-here.Y, pz-here.Z
-			if dx*dx+dy*dy+dz*dz > 150*150 {
+			if distSq := dx*dx + dy*dy + dz*dz; !isFiniteFloat64(distSq) || distSq > 150*150 {
 				continue
 			}
 			if s.dragonSenses(d, player) {
@@ -859,8 +907,15 @@ func (s *Server) dragonFlameTickLocked(d *dragonEntity) bool {
 	if d.FlameTicks != dragonFlameWarmup {
 		return false
 	}
+	if len(d.BreathClouds) >= maxDragonBreathClouds {
+		return false
+	}
 	here := dragonPathPoint{X: d.X, Y: d.Y, Z: d.Z}
 	head := d.dragonHeadPoint()
+	if !isFiniteFloat64(here.X) || !isFiniteFloat64(here.Y) || !isFiniteFloat64(here.Z) ||
+		!isFiniteFloat64(head.X) || !isFiniteFloat64(head.Y) || !isFiniteFloat64(head.Z) {
+		return false
+	}
 	outX, _, outZ := dragonNormalizeF(float32(head.X-here.X), 0, float32(head.Z-here.Z))
 	x := head.X + float64(outX)*2.5
 	z := head.Z + float64(outZ)*2.5

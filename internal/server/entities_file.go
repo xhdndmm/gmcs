@@ -804,6 +804,11 @@ func loadMobPassengerEquipment(entries []playerItem) [protocol.EquipmentSlotCoun
 	return equipment
 }
 
+const (
+	maxLoadedPassengersPerEntity = 32
+	maxLoadedPassengersPerRoot   = 128
+)
+
 func (s *Server) restoreAttachedPassengersLocked(records []mobPassengerRecord, dim world.Dimension, parentID int32, kindByName map[string]mobKind) {
 	if len(records) == 0 {
 		return
@@ -811,8 +816,15 @@ func (s *Server) restoreAttachedPassengersLocked(records []mobPassengerRecord, d
 	if s.entityPassengers == nil {
 		s.entityPassengers = make(map[int32][]*mob)
 	}
+	if len(records) > maxLoadedPassengersPerEntity {
+		records = records[:maxLoadedPassengersPerEntity]
+	}
+	budget := maxLoadedPassengersPerRoot
 	for i := range records {
-		child := s.restoreMobPassengerLocked(&records[i], dim, kindByName)
+		if budget <= 0 {
+			break
+		}
+		child := s.restoreMobPassengerDepthLocked(&records[i], dim, kindByName, 0, &budget)
 		if child == nil {
 			continue
 		}
@@ -831,11 +843,12 @@ func (s *Server) detachAttachedPassengersLocked(parentID int32) {
 }
 
 func (s *Server) restoreMobPassengerLocked(record *mobPassengerRecord, dim world.Dimension, kindByName map[string]mobKind) *mob {
-	return s.restoreMobPassengerDepthLocked(record, dim, kindByName, 0)
+	budget := maxLoadedPassengersPerRoot
+	return s.restoreMobPassengerDepthLocked(record, dim, kindByName, 0, &budget)
 }
 
-func (s *Server) restoreMobPassengerDepthLocked(record *mobPassengerRecord, dim world.Dimension, kindByName map[string]mobKind, depth int) *mob {
-	if record == nil || depth >= maxPassengerDepth {
+func (s *Server) restoreMobPassengerDepthLocked(record *mobPassengerRecord, dim world.Dimension, kindByName map[string]mobKind, depth int, budget *int) *mob {
+	if record == nil || depth >= maxPassengerDepth || (budget != nil && *budget <= 0) {
 		return nil
 	}
 	kind, ok := kindByName[record.Type]
@@ -845,6 +858,9 @@ func (s *Server) restoreMobPassengerDepthLocked(record *mobPassengerRecord, dim 
 	typeID, ok := s.mobTypeIDs[kind]
 	if !ok || !validStoredPosition(record.X, record.Y, record.Z) {
 		return nil
+	}
+	if budget != nil {
+		*budget--
 	}
 	uuid, err := parseMobUUID(record.UUID)
 	if err != nil {
@@ -871,8 +887,15 @@ func (s *Server) restoreMobPassengerDepthLocked(record *mobPassengerRecord, dim 
 		Equipment: loadMobPassengerEquipment(record.Equipment),
 	}
 	s.mobs[m.ID] = m
-	for i := range record.Passengers {
-		if child := s.restoreMobPassengerDepthLocked(&record.Passengers[i], dim, kindByName, depth+1); child != nil {
+	limit := len(record.Passengers)
+	if limit > maxLoadedPassengersPerEntity {
+		limit = maxLoadedPassengersPerEntity
+	}
+	for i := 0; i < limit; i++ {
+		if budget != nil && *budget <= 0 {
+			break
+		}
+		if child := s.restoreMobPassengerDepthLocked(&record.Passengers[i], dim, kindByName, depth+1, budget); child != nil {
 			child.PassengerParentID = m.ID
 			m.MobPassengers = append(m.MobPassengers, child)
 		}
@@ -949,6 +972,10 @@ func storedMerchantOffers(offers []merchantOffer) []merchantOfferRecord {
 
 // loadMerchantOffers 恢复报价；非法/未知物品记录跳过。
 func loadMerchantOffers(records []merchantOfferRecord) []merchantOffer {
+	const maxLoadedMerchantOffers = 64
+	if len(records) > maxLoadedMerchantOffers {
+		records = records[:maxLoadedMerchantOffers]
+	}
 	result := make([]merchantOffer, 0, len(records))
 	for _, record := range records {
 		buy, err := item.FromName(record.Buy, max(1, record.BuyCount))
@@ -1488,8 +1515,25 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 	restoredFrames := 0
 	restoredDisplays := 0
 	restoredAEClouds := 0
+	const (
+		maxLoadedMobs          = 16384
+		maxLoadedItems         = 16384
+		maxLoadedArrows        = 8192
+		maxLoadedXPOrbs        = 8192
+		maxLoadedVehicles      = 4096
+		maxLoadedFallingBlocks = 4096
+		maxLoadedPaintings     = 4096
+		maxLoadedCrystals      = 1024
+		maxLoadedFrames        = 8192
+		maxLoadedDisplays      = 8192
+		maxLoadedAEClouds      = 2048
+		maxLoadedCloudEffects  = 64
+	)
 	s.entityMu.Lock()
 	for _, record := range file.Mobs {
+		if restored >= maxLoadedMobs {
+			break
+		}
 		kind, ok := kindByName[record.Type]
 		if !ok {
 			slog.Warn("跳过不支持的生物类型", "type", record.Type)
@@ -1894,6 +1938,9 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		restored++
 	}
 	for _, record := range file.Items {
+		if restoredItems >= maxLoadedItems {
+			break
+		}
 		if !validStoredPosition(record.X, record.Y, record.Z) {
 			slog.Warn("跳过坐标无效的掉落物记录", "item", record.Item)
 			continue
@@ -1937,7 +1984,7 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		restoredItems++
 	}
 	for _, record := range file.Arrows {
-		if !s.arrowsEnabled {
+		if !s.arrowsEnabled || restoredArrows >= maxLoadedArrows {
 			break
 		}
 		if !validStoredPosition(record.X, record.Y, record.Z) {
@@ -1967,6 +2014,9 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		restoredArrows++
 	}
 	for _, record := range file.Vehicles {
+		if restoredVehicles >= maxLoadedVehicles {
+			break
+		}
 		kind, ok := vehicleSpec(record.Item)
 		if !ok {
 			slog.Warn("跳过不支持的载具记录", "item", record.Item)
@@ -2031,6 +2081,9 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		restoredVehicles++
 	}
 	for _, record := range file.AEClouds {
+		if restoredAEClouds >= maxLoadedAEClouds {
+			break
+		}
 		if !validStoredPosition(record.X, record.Y, record.Z) || record.Radius < 0 ||
 			!finiteFloat(record.Radius) || !finiteFloat(record.RadiusPerTick) ||
 			!finiteFloat(record.MaxRadius) || record.MaxRadius < 0 ||
@@ -2060,6 +2113,9 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 			cloud.UUID = uuid
 		}
 		for _, effect := range record.Effects {
+			if len(cloud.effects) >= maxLoadedCloudEffects {
+				break
+			}
 			if effect.ID < 0 || effect.ID >= mobEffectCount {
 				continue
 			}
@@ -2077,6 +2133,9 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		restoredAEClouds++
 	}
 	for _, record := range file.Crystals {
+		if restoredCrystals >= maxLoadedCrystals {
+			break
+		}
 		if s.endCrystalTypeID == 0 || !validStoredPosition(record.X, record.Y, record.Z) {
 			continue
 		}
@@ -2100,6 +2159,9 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		restoredCrystals++
 	}
 	for _, record := range file.Paintings {
+		if restoredPaintings >= maxLoadedPaintings {
+			break
+		}
 		if s.paintingTypeID == 0 || !validStoredPosition(record.X, record.Y, record.Z) {
 			continue
 		}
@@ -2125,6 +2187,9 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		restoredPaintings++
 	}
 	for _, record := range file.Frames {
+		if restoredFrames >= maxLoadedFrames {
+			break
+		}
 		if s.itemFrameTypeID == 0 || !validStoredPosition(record.X, record.Y, record.Z) ||
 			record.Direction < 0 || record.Direction > 5 || record.Rotation < 0 || record.Rotation > 7 {
 			continue
@@ -2161,6 +2226,9 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		restoredFrames++
 	}
 	for _, record := range file.Displays {
+		if restoredDisplays >= maxLoadedDisplays {
+			break
+		}
 		if !validStoredPosition(record.X, record.Y, record.Z) {
 			continue
 		}
@@ -2296,6 +2364,9 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		restoredDisplays++
 	}
 	for _, record := range file.Falling {
+		if restoredFalling >= maxLoadedFallingBlocks {
+			break
+		}
 		if s.fallingTypeID == 0 || (!fallingBlockNames[record.Block] && record.Block != pointedDripstoneBlockName) {
 			slog.Warn("跳过不支持的下落方块", "block", record.Block)
 			continue
@@ -2328,6 +2399,9 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 	}
 	if s.xpOrbsEnabled {
 		for _, record := range file.XPOrbs {
+			if restoredOrbs >= maxLoadedXPOrbs {
+				break
+			}
 			if !validStoredPosition(record.X, record.Y, record.Z) {
 				slog.Warn("跳过坐标无效的经验球记录")
 				continue

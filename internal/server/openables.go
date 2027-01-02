@@ -336,10 +336,19 @@ func isTrapdoorState(state uint16) bool {
 // placeFenceGate 放置栅栏门（单格）。
 func (s *Server) placeFenceGate(player *session, w *world.World, dim world.Dimension,
 	x, y, z int, name string, yaw float32) bool {
-	if player == nil || w == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
+	if s == nil || player == nil || w == nil || player.isDead() {
+		return false
+	}
+	if mode := player.gameModeID(); mode == uint8(config.GameModeSpectator) || mode == uint8(config.GameModeAdventure) {
+		return false
+	}
+	if w.Dimension() != dim || player.dimensionID() != dim {
 		return false
 	}
 	if _, ok := world.SectionIndex(y); !ok {
+		return false
+	}
+	if !s.insideBorder(float64(x)+0.5, float64(z)+0.5) {
 		return false
 	}
 	closed, ok := registry.PlacementFenceGates[name]
@@ -356,7 +365,7 @@ func (s *Server) placeFenceGate(player *session, w *world.World, dim world.Dimen
 			state = powered[inWall][facingIndex]
 		}
 	}
-	if !w.SetBlock(x, y, z, state) {
+	if !w.SetBlockLoaded(x, y, z, state) {
 		return false
 	}
 	s.broadcastBlockUpdate(dim, x, y, z, int32(state))
@@ -368,6 +377,18 @@ func (s *Server) placeFenceGate(player *session, w *world.World, dim world.Dimen
 
 // toggleFenceGate 处理右键开合栅栏门。
 func (s *Server) toggleFenceGate(player *session, w *world.World, use protocol.UseItemOn, current uint16) bool {
+	if s == nil || player == nil || w == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
+		return false
+	}
+	if w.Dimension() != player.dimensionID() {
+		return false
+	}
+	if _, ok := world.SectionIndex(use.Y); !ok {
+		return false
+	}
+	if !s.insideBorder(float64(use.X)+0.5, float64(use.Z)+0.5) {
+		return false
+	}
 	if current == world.AirBlock {
 		return false
 	}
@@ -382,18 +403,21 @@ func (s *Server) toggleFenceGate(player *session, w *world.World, use protocol.U
 	}
 	next := entry.toggle
 	opening := entry.variant == 0
-	if !w.SetBlock(use.X, use.Y, use.Z, next) {
+	if !w.SetBlockLoaded(use.X, use.Y, use.Z, next) {
 		return false
 	}
-	s.broadcastBlockUpdate(player.dimensionID(), use.X, use.Y, use.Z, int32(next))
-	s.playFenceGateSound(player.dimensionID(), [3]int{use.X, use.Y, use.Z}, opening)
+	s.broadcastBlockUpdate(w.Dimension(), use.X, use.Y, use.Z, int32(next))
+	s.playFenceGateSound(w.Dimension(), [3]int{use.X, use.Y, use.Z}, opening)
 	return true
 }
 
 // refreshOpenable 按邻居信号更新门/活板门/栅栏门的 open/powered，
 // 对应原版 xxxBlock.neighborChanged（powered 变化时同步 open）。
 func (s *Server) refreshOpenable(w *world.World, dim world.Dimension, pos [3]int, state uint16) {
-	if state == world.AirBlock {
+	if s == nil || w == nil || state == world.AirBlock {
+		return
+	}
+	if _, ok := world.SectionIndex(pos[1]); !ok {
 		return
 	}
 	tbl := r1704OpenableTable()
@@ -435,7 +459,7 @@ func (s *Server) r1704RefreshFenceGate(w *world.World, dim world.Dimension, pos 
 	if next == state {
 		return
 	}
-	if !w.SetBlock(pos[0], pos[1], pos[2], next) {
+	if !w.SetBlockLoaded(pos[0], pos[1], pos[2], next) {
 		return
 	}
 	s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))
@@ -461,7 +485,7 @@ func (s *Server) r1704RefreshTrapdoor(w *world.World, dim world.Dimension, pos [
 		}
 		next = entry.closed
 	}
-	if w.SetBlock(pos[0], pos[1], pos[2], next) {
+	if w.SetBlockLoaded(pos[0], pos[1], pos[2], next) {
 		s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))
 		s.playTrapdoorSound(dim, pos, entry.name, signal)
 	}
@@ -488,10 +512,16 @@ func (s *Server) r1704RefreshDoor(w *world.World, dim world.Dimension, pos [3]in
 	if entry.half == 1 {
 		baseY = pos[1] - 1
 	}
-	if w.SetBlock(pos[0], baseY, pos[2], lower) {
+	if _, ok := world.SectionIndex(baseY); !ok {
+		return
+	}
+	if _, ok := world.SectionIndex(baseY + 1); !ok {
+		return
+	}
+	if w.SetBlockLoaded(pos[0], baseY, pos[2], lower) {
 		s.broadcastBlockUpdate(dim, pos[0], baseY, pos[2], int32(lower))
 	}
-	if w.SetBlock(pos[0], baseY+1, pos[2], upper) {
+	if w.SetBlockLoaded(pos[0], baseY+1, pos[2], upper) {
 		s.broadcastBlockUpdate(dim, pos[0], baseY+1, pos[2], int32(upper))
 	}
 	s.playDoorSound(dim, [3]int{pos[0], baseY, pos[2]}, entry.name, signal)
@@ -514,6 +544,12 @@ func variantOf(state uint16, closed, open, powered uint16) int {
 // 的墙体邻居维护 in_wall（原版 FenceGateBlock.neighborChanged + updateShape）。
 func (s *Server) refreshFenceGateEntry(w *world.World, dim world.Dimension, pos [3]int,
 	state uint16, signal bool, entry fenceGateLookupEntry) {
+	if s == nil || w == nil {
+		return
+	}
+	if _, ok := world.SectionIndex(pos[1]); !ok {
+		return
+	}
 	variant := int(entry.variant)
 	target := variant
 	switch {
@@ -553,7 +589,7 @@ func (s *Server) refreshFenceGateEntry(w *world.World, dim world.Dimension, pos 
 	if !ok || next == state {
 		return
 	}
-	if !w.SetBlock(pos[0], pos[1], pos[2], next) {
+	if !w.SetBlockLoaded(pos[0], pos[1], pos[2], next) {
 		return
 	}
 	s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))
@@ -566,6 +602,12 @@ func (s *Server) refreshFenceGateEntry(w *world.World, dim world.Dimension, pos 
 // refreshTrapdoorEntry 更新活板门。
 func (s *Server) refreshTrapdoorEntry(w *world.World, dim world.Dimension, pos [3]int,
 	signal bool, entry trapdoorLookupEntry) {
+	if s == nil || w == nil {
+		return
+	}
+	if _, ok := world.SectionIndex(pos[1]); !ok {
+		return
+	}
 	if (entry.variant == 2) == signal {
 		return
 	}
@@ -587,7 +629,7 @@ func (s *Server) refreshTrapdoorEntry(w *world.World, dim world.Dimension, pos [
 	if !ok {
 		return
 	}
-	if w.SetBlock(pos[0], pos[1], pos[2], next) {
+	if w.SetBlockLoaded(pos[0], pos[1], pos[2], next) {
 		s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))
 		s.playTrapdoorSound(dim, pos, entry.name, signal)
 	}
@@ -596,6 +638,9 @@ func (s *Server) refreshTrapdoorEntry(w *world.World, dim world.Dimension, pos [
 // refreshDoorEntry 更新门的上下两格。
 func (s *Server) refreshDoorEntry(w *world.World, dim world.Dimension, pos [3]int,
 	signal bool, entry doorLookupEntry) {
+	if s == nil || w == nil {
+		return
+	}
 	if (entry.variant == 2) == signal {
 		return
 	}
@@ -613,11 +658,17 @@ func (s *Server) refreshDoorEntry(w *world.World, dim world.Dimension, pos [3]in
 	if entry.half == 1 {
 		baseY = pos[1] - 1
 	}
+	if _, ok := world.SectionIndex(baseY); !ok {
+		return
+	}
+	if _, ok := world.SectionIndex(baseY + 1); !ok {
+		return
+	}
 	lower, upper := table[0][entry.facing][entry.hinge], table[1][entry.facing][entry.hinge]
-	if w.SetBlock(pos[0], baseY, pos[2], lower) {
+	if w.SetBlockLoaded(pos[0], baseY, pos[2], lower) {
 		s.broadcastBlockUpdate(dim, pos[0], baseY, pos[2], int32(lower))
 	}
-	if w.SetBlock(pos[0], baseY+1, pos[2], upper) {
+	if w.SetBlockLoaded(pos[0], baseY+1, pos[2], upper) {
 		s.broadcastBlockUpdate(dim, pos[0], baseY+1, pos[2], int32(upper))
 	}
 	s.playDoorSound(dim, [3]int{pos[0], baseY, pos[2]}, entry.name, signal)

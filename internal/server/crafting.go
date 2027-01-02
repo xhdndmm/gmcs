@@ -97,6 +97,9 @@ func (b craftSlotBacking) invSlot(index int) (int, bool) {
 
 // Get 返回槽位内容；结果槽返回按合成格计算的产物。
 func (b craftSlotBacking) Get(index int) item.Stack {
+	if index < 0 {
+		return item.Empty()
+	}
 	switch {
 	case index == 0:
 		return b.resultOf(nil)
@@ -115,6 +118,9 @@ func (b craftSlotBacking) Get(index int) item.Stack {
 
 // Set 设置槽位内容；结果槽忽略（由合成格计算）。
 func (b craftSlotBacking) Set(index int, stack item.Stack) {
+	if index < 0 {
+		return
+	}
 	switch {
 	case index == 0:
 		return
@@ -538,13 +544,16 @@ func (b craftSlotBacking) invRanges() [2][2]int {
 
 // fitsInArea 报告堆栈能否完整放入 [start, end) 区间（有空槽或同类有空间）。
 func fitsInArea(working []item.Stack, start, end int, stack item.Stack) bool {
-	limit := stack.MaxStack()
+	if stack.IsEmpty() || start < 0 || end > len(working) || start >= end {
+		return false
+	}
+	limit := int64(stack.MaxStack())
 	for i := start; i < end; i++ {
 		current := working[i]
 		if current.IsEmpty() {
 			return true
 		}
-		if current.SameKind(stack) && current.Count+stack.Count <= limit {
+		if current.SameKind(stack) && int64(current.Count)+int64(stack.Count) <= limit {
 			return true
 		}
 	}
@@ -575,7 +584,7 @@ func (s *Server) craftResultClick(player *session, b craftSlotBacking, working [
 			b.consumeGrid(working)
 			s.awardCraftScoreboardStats(player, result)
 			return result
-		case cursor.ItemID == result.ItemID && cursor.SameKind(result) && cursor.Count+result.Count <= cursor.MaxStack():
+		case cursor.ItemID == result.ItemID && cursor.SameKind(result) && int64(cursor.Count)+int64(result.Count) <= int64(cursor.MaxStack()):
 			b.consumeGrid(working)
 			s.awardCraftScoreboardStats(player, result)
 			cursor.Count += result.Count
@@ -670,20 +679,37 @@ func (s *Server) returnInventoryCraft(player *session) {
 
 // returnCraftGrid 把合成格内容归还到背包，放不下的部分掉落。
 func (s *Server) returnCraftGrid(player *session, state *craftingState) {
+	if player == nil || state == nil {
+		return
+	}
+	var snapshotBuf [9]item.Stack
 	state.mu.Lock()
-	defer state.mu.Unlock()
+	n := len(state.grid)
+	var snapshot []item.Stack
+	if n <= len(snapshotBuf) {
+		snapshot = snapshotBuf[:n]
+	} else {
+		snapshot = make([]item.Stack, n)
+	}
+	copy(snapshot, state.grid)
 	for i := range state.grid {
-		stack := state.grid[i]
+		state.grid[i] = item.Empty()
+	}
+	state.mu.Unlock()
+	var slotBuf [64]byte
+	for _, stack := range snapshot {
 		if stack.IsEmpty() {
 			continue
 		}
-		remaining, _ := player.inventory.Add(stack)
+		remaining, changed := player.inventory.Add(stack)
+		for _, slot := range changed {
+			player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), player.inventory.Get(slot).AppendSlot(slotBuf[:0])))
+		}
 		if remaining > 0 {
 			left := stack
 			left.Count = remaining
 			s.dropFromContainer(player, left)
 		}
-		state.grid[i] = item.Empty()
 	}
 }
 
@@ -805,7 +831,7 @@ func crafterOutputWith(output, result item.Stack) (item.Stack, bool) {
 	if output.IsEmpty() {
 		return result, true
 	}
-	if !output.SameKind(result) || output.Count+result.Count > output.MaxStack() {
+	if !output.SameKind(result) || int64(output.Count)+int64(result.Count) > int64(output.MaxStack()) {
 		return item.Stack{}, false
 	}
 	output.Count += result.Count
@@ -1150,7 +1176,7 @@ func (s *Server) flushCrafterState(container *containerState, clearSlots bool) {
 		container.def = nil
 	}
 	container.mu.Unlock()
-	if w == nil {
+	if w == nil || !w.ChunkLoaded(pos[0], pos[2]) {
 		return
 	}
 	entity, err := w.BlockEntityAt(pos[0], pos[1], pos[2])

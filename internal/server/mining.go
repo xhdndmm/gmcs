@@ -354,13 +354,16 @@ func (s *Server) blockBreakDenied(player *session, held item.Stack, state uint16
 // removeBlockAndBroadcast 把方块置为空气并把变化广播给附近玩家、红石与流体系统。
 // 返回是否实际移除了方块。不包含破坏前的会话级钩子（见 playerBreakHooks）。
 func (s *Server) removeBlockAndBroadcast(dim world.Dimension, w *world.World, x, y, z int, current uint16) bool {
+	if w == nil {
+		return false
+	}
 	next := world.AirBlock
 	if registry.IsWaterloggedState(current) {
 		// 破坏含水方块后保留水源（原版 waterlogged 方块移除时流体状态
 		// 仍在方块位置；这里用水源状态代替）。
 		next = r1508WaterStateID()
 	}
-	if !w.SetBlock(x, y, z, next) {
+	if !w.SetBlockLoaded(x, y, z, next) {
 		return false
 	}
 	s.unregisterFarm(dim, x, y, z)
@@ -408,6 +411,9 @@ func (s *Server) finishBreakBlock(player *session, held item.Stack, dim world.Di
 		return false, false
 	}
 	w := s.worldFor(dim)
+	if w == nil {
+		return false, false
+	}
 	if s.playerBreakHooks(player, dim, w, x, y, z, state) {
 		return true, false
 	}
@@ -536,15 +542,20 @@ func (s *session) applyToolDamage(amount int32) {
 	if unbreakingSavesDurability(s.server, stack, false) {
 		return // 不灭附魔免除了本次损耗
 	}
-	// Damage 在锁内完成读-改-写：读循环可能同时修改选中槽位（容器/丢弃）。
-	stack, maxDamage, ok := s.inventory.Damage(slot, amount)
+	// DamageMatching 在锁内校验物品未变化并完成读-改-写：读循环可能同时修改选中槽位（容器/丢弃）。
+	expectedID := stack.ItemID
+	stack, maxDamage, ok := s.inventory.DamageMatching(slot, amount, func(cur item.Stack) bool {
+		return cur.ItemID == expectedID
+	})
 	if !ok {
-		return // 槽位在判定后被清空
+		return // 槽位在判定后被清空或替换
 	}
 	if stack.Damage >= maxDamage {
 		s.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), item.Empty().AppendSlot(nil)))
-		x, _, z, _, _ := s.playerPosition()
-		s.server.writeToNearbyPlayers(protocol.EncodeEntityEvent(s.entityID, 0), s.dimensionID(), x, z, nil)
+		if s.server != nil {
+			x, _, z, _, _ := s.playerPosition()
+			s.server.writeToNearbyPlayers(protocol.EncodeEntityEvent(s.entityID, 0), s.dimensionID(), x, z, nil)
+		}
 		return
 	}
 	s.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), stack.AppendSlot(nil)))
@@ -578,6 +589,9 @@ func (s *session) applyDeferredMiningEffects() {
 		return
 	}
 	w := s.playerWorld()
+	if w == nil {
+		return
+	}
 	state := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
 	if state == world.AirBlock {
 		return
@@ -595,8 +609,8 @@ func (s *Server) handleBlockBreakAction(player *session, action protocol.PlayerA
 	if !player.withinBlockReach(action.X, action.Y, action.Z) {
 		return // "too far"：与原版一致，不发送纠正
 	}
-	if action.Y > maxBuildHeight {
-		player.sendBlockCorrection(action.X, action.Y, action.Z) // "too high"
+	if action.Y > maxBuildHeight || action.Y < world.WorldMinY {
+		player.sendBlockCorrection(action.X, action.Y, action.Z) // "too high" / out of bounds
 		return
 	}
 	switch action.Status {
@@ -806,6 +820,9 @@ func (s *Server) advanceMining(player *session) {
 	}
 	dim := player.dimensionID()
 	w := s.worldFor(dim)
+	if w == nil {
+		return
+	}
 	held := player.equipmentSnapshot()[protocol.EquipmentMainHand]
 	tick := s.gameTicks.Load()
 	if delayed {
@@ -892,6 +909,9 @@ func (s *Server) completeDelayedDestroy(player *session, held item.Stack, dim wo
 		return
 	}
 	w := s.worldFor(dim)
+	if w == nil {
+		return
+	}
 	s.broadcastWorldEvent(dim, pos, worldEventBlockBreak, int32(state))
 	if !s.removeBlockAndBroadcast(dim, w, pos[0], pos[1], pos[2], state) {
 		return

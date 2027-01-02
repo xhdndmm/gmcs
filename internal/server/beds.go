@@ -8,6 +8,7 @@ import (
 	"math"
 	"sync"
 
+	"gmcs/internal/config"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
@@ -157,6 +158,18 @@ func (s *session) clearBedSpawn() {
 
 // tryUseBed 处理右键床：主世界设置重生点、夜间入睡，并同步 occupied 状态。
 func (s *Server) tryUseBed(player *session, w *world.World, dim world.Dimension, use protocol.UseItemOn, state uint16) bool {
+	if s == nil || player == nil || w == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
+		return false
+	}
+	if w.Dimension() != dim {
+		return false
+	}
+	if _, ok := world.SectionIndex(use.Y); !ok {
+		return false
+	}
+	if !s.insideBorder(float64(use.X)+0.5, float64(use.Z)+0.5) {
+		return false
+	}
 	beds := r1807BedStateTable()
 	info, ok := r1807LookupBed(beds, state)
 	if !ok {
@@ -165,8 +178,12 @@ func (s *Server) tryUseBed(player *session, w *world.World, dim world.Dimension,
 	if s.envBedRule(dim).Explodes {
 		// 原版 1.21.11 按 minecraft:gameplay/bed_rule 决定是否爆炸；爆炸源为床中心，power 5。
 		centerX := float64(use.X) + 0.5
+		centerY := float64(use.Y) + 0.5
 		centerZ := float64(use.Z) + 0.5
-		s.explode(dim, centerX, float64(use.Y)+0.5, centerZ, 5, 5, "Bed", false)
+		if !finitePosition(centerX, centerY, centerZ) {
+			return false
+		}
+		s.explode(dim, centerX, centerY, centerZ, 5, 5, "Bed", false)
 		return true
 	}
 	if info.occupied {
@@ -234,12 +251,18 @@ func bedIsOccupied(table [4][2]uint16, state uint16) bool {
 // setBedOccupied 把床的上下两格同步为 occupied 状态。返回 false 表示床
 // 已不是完整的同种床（被破坏/替换），调用方不应进入睡眠。
 func (s *Server) setBedOccupied(point bedSpawnPoint, occupied bool) bool {
+	if s == nil || !finitePose(point.X, point.Y, point.Z, 0, 0) {
+		return false
+	}
 	w := s.worldFor(point.Dim)
 	if w == nil {
 		return false
 	}
 	footX, footZ := int(math.Floor(point.X)), int(math.Floor(point.Z))
 	y := int(math.Floor(point.Y)) - 1
+	if _, ok := world.SectionIndex(y); !ok {
+		return false
+	}
 	foot := w.BlockAtNoLoad(footX, y, footZ)
 	beds := r1807BedStateTable()
 	info, ok := r1807LookupBed(beds, foot)
@@ -256,13 +279,13 @@ func (s *Server) setBedOccupied(point bedSpawnPoint, occupied bool) bool {
 	desiredFoot := bedStateWithOccupied(info.table, int(info.facing), bedPartFoot, occupied)
 	desiredHead := bedStateWithOccupied(info.table, int(info.facing), bedPartHead, occupied)
 	if foot != desiredFoot {
-		if !w.SetBlock(footX, y, footZ, desiredFoot) {
+		if !w.SetBlockLoaded(footX, y, footZ, desiredFoot) {
 			return false
 		}
 		s.broadcastBlockUpdate(point.Dim, footX, y, footZ, int32(desiredFoot))
 	}
 	if head != desiredHead {
-		if !w.SetBlock(headX, y, headZ, desiredHead) {
+		if !w.SetBlockLoaded(headX, y, headZ, desiredHead) {
 			return false
 		}
 		s.broadcastBlockUpdate(point.Dim, headX, y, headZ, int32(desiredHead))
@@ -304,8 +327,11 @@ func (s *session) startSleeping(point bedSpawnPoint, headPos [3]int, facing int)
 
 // validBedSpawn 报告记录的重生点是否仍对应一张完整的床。
 func (s *Server) validBedSpawn(point bedSpawnPoint) bool {
+	if s == nil || !finitePose(point.X, point.Y, point.Z, 0, 0) {
+		return false
+	}
 	if point.Forced {
-		return finitePose(point.X, point.Y, point.Z, 0, 0)
+		return true
 	}
 	w := s.worldFor(point.Dim)
 	if w == nil {

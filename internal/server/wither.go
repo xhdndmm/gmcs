@@ -60,6 +60,9 @@ func (s *Server) witherBreakTargets(w *world.World, m *mob) []pendingWitherBreak
 	if !isFiniteFloat64(m.X) || !isFiniteFloat64(m.Y) || !isFiniteFloat64(m.Z) {
 		return nil
 	}
+	if math.Abs(m.X) > 3e7 || math.Abs(m.Z) > 3e7 || math.Abs(m.Y) > 1e6 {
+		return nil
+	}
 	breakable := r1305WitherBreakableStates()
 	var buf [35]pendingWitherBreak
 	n := 0

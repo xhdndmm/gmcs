@@ -87,7 +87,13 @@ func (s *Server) tryUseRespawnAnchor(player *session, w *world.World, dim world.
 	if s == nil || player == nil || w == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
 		return false
 	}
+	if w.Dimension() != dim {
+		return false
+	}
 	if _, ok := world.SectionIndex(use.Y); !ok {
+		return false
+	}
+	if !s.insideBorder(float64(use.X)+0.5, float64(use.Z)+0.5) {
 		return false
 	}
 	meta := r1908RespawnAnchorMetaCache()
@@ -105,20 +111,29 @@ func (s *Server) tryUseRespawnAnchor(player *session, w *world.World, dim world.
 	held := player.inventory.Get(slot)
 	if charges < 4 && meta.hasGlowstone && held.ItemID == meta.glowstoneID && held.Count > 0 {
 		creative := player.gameModeID() == uint8(config.GameModeCreative)
-		if !meta.valid[charges+1] {
+		if !meta.valid[charges+1] || !w.ChunkLoaded(use.X, use.Z) {
 			return false
 		}
 		next := meta.states[charges+1]
-		if !w.SetBlock(use.X, use.Y, use.Z, next) {
+		if !creative {
+			after, ok := player.inventory.ConsumeMatching(slot, meta.glowstoneID, 1)
+			if !ok {
+				return false
+			}
+			if !w.SetBlockLoaded(use.X, use.Y, use.Z, next) {
+				refund := held
+				refund.Count = 1
+				if !player.inventory.SetIfEmpty(slot, refund) {
+					player.inventory.Add(refund)
+				}
+				return false
+			}
+			var slotBuf [64]byte
+			player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), after.AppendSlot(slotBuf[:0])))
+		} else if !w.SetBlockLoaded(use.X, use.Y, use.Z, next) {
 			return false
 		}
 		s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(next))
-		if !creative {
-			if after, ok := player.inventory.ConsumeMatching(slot, meta.glowstoneID, 1); ok {
-				var slotBuf [64]byte
-				player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), after.AppendSlot(slotBuf[:0])))
-			}
-		}
 		if meta.hasChargeSound {
 			s.playSoundAt(dim, float64(use.X)+0.5, float64(use.Y)+0.5, float64(use.Z)+0.5, meta.chargeSound)
 		}
@@ -134,23 +149,26 @@ func (s *Server) tryUseRespawnAnchor(player *session, w *world.World, dim world.
 		}
 		// 原版 1.21.11 按 minecraft:gameplay/respawn_anchor_works 判定是否爆炸；重生锚自身
 		// 爆炸抗性很高（在 explosionResistantBlocks 中），不先移除会残留。
-		if w.SetBlock(use.X, use.Y, use.Z, world.AirBlock) {
-			s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(world.AirBlock))
+		if !w.SetBlockLoaded(use.X, use.Y, use.Z, world.AirBlock) {
+			return false
 		}
+		s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(world.AirBlock))
 		s.explode(dim, ex, ey, ez, 5, 5, "Respawn Anchor", false)
 		return true
 	}
+	if !meta.valid[charges-1] {
+		return false
+	}
+	next := meta.states[charges-1]
+	if !w.SetBlockLoaded(use.X, use.Y, use.Z, next) {
+		return false
+	}
+	s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(next))
 	point := bedSpawnPoint{Dim: dim, X: float64(use.X) + 0.5, Y: float64(use.Y) + 1, Z: float64(use.Z) + 0.5, Anchor: true}
 	player.setAnchorSpawn(point)
 	// F45：消耗最后一点充能时广播耗尽音效（原版 deplete）。
 	if charges == 1 {
 		s.playRespawnAnchorDepleteSoundF45(dim, [3]int{use.X, use.Y, use.Z})
-	}
-	if meta.valid[charges-1] {
-		next := meta.states[charges-1]
-		if w.SetBlock(use.X, use.Y, use.Z, next) {
-			s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(next))
-		}
 	}
 	player.tryWrite(protocol.EncodeSystemChat("已设置重生点。"))
 	if meta.hasSetSpawn {

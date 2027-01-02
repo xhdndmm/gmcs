@@ -265,6 +265,12 @@ func r2106ComparatorInfo(state uint16) (r2106ComparatorStateInfo, bool) {
 // checkDiodeUpdate 在方块更新后重算中继器/比较器：
 // 中继器补充 locked 状态与延迟切换调度；比较器调度输出刷新。
 func (s *Server) checkDiodeUpdate(w *world.World, dim world.Dimension, pos [3]int, state uint16) {
+	if s == nil || w == nil {
+		return
+	}
+	if _, ok := world.SectionIndex(pos[1]); !ok {
+		return
+	}
 	if info, ok := r2106RepeaterInfo(state); ok {
 		locked := s.repeaterLocked(w, pos, info.facing)
 		if locked != info.locked {
@@ -379,6 +385,12 @@ func repeaterDelay(props map[string]string) int {
 
 // tickRepeater 处理中继器计划刻（原版 DiodeBlock.tick）。
 func (s *Server) tickRepeater(w *world.World, dim world.Dimension, pos [3]int, state uint16) {
+	if s == nil || w == nil {
+		return
+	}
+	if _, ok := world.SectionIndex(pos[1]); !ok {
+		return
+	}
 	if info, ok := r2106RepeaterInfo(state); ok {
 		if info.locked {
 			return
@@ -551,6 +563,12 @@ func (s *Server) daylightDetectorPower(w *world.World, pos [3]int) int {
 // 原版 DaylightDetectorBlock.updateSignal 只在有天空光的维度生效
 // （dimensionType().hasSkyLight()），下界/末地保持当前状态。
 func (s *Server) tickDaylightDetector(w *world.World, dim world.Dimension, pos [3]int, state uint16) {
+	if s == nil || w == nil {
+		return
+	}
+	if _, ok := world.SectionIndex(pos[1]); !ok {
+		return
+	}
 	power, inverted, ok := daylightDetectorStateOf(state)
 	if !ok {
 		return
@@ -574,7 +592,10 @@ func (s *Server) tickDaylightDetector(w *world.World, dim world.Dimension, pos [
 // daylight_detector 不在 BlockPropertyStates 中，不能复用 setRedstoneBlock
 // （后者按属性名查询状态）。
 func (s *Server) setDaylightDetectorState(w *world.World, pos [3]int, state uint16) bool {
-	if !w.SetBlock(pos[0], pos[1], pos[2], state) {
+	if s == nil || w == nil {
+		return false
+	}
+	if !w.SetBlockLoaded(pos[0], pos[1], pos[2], state) {
 		return false
 	}
 	s.broadcastBlockUpdate(w.Dimension(), pos[0], pos[1], pos[2], int32(state))
@@ -599,6 +620,9 @@ func (s *Server) comparatorInputSignal(w *world.World, pos [3]int, state uint16)
 }
 
 func (s *Server) comparatorInputSignalFacing(w *world.World, pos [3]int, facing string) int {
+	if s == nil || w == nil {
+		return 0
+	}
 	back := offsetDir(pos, facing)
 	backState := s.blockIfLoaded(w, back)
 	signal := s.emittedSignal(w, back, facing)
@@ -833,6 +857,12 @@ func (s *Server) comparatorShouldTurnOn(w *world.World, pos [3]int, state uint16
 
 // tickComparator 处理比较器计划刻（原版 DiodeBlock.tick）。
 func (s *Server) tickComparator(w *world.World, dim world.Dimension, pos [3]int, state uint16) {
+	if s == nil || w == nil {
+		return
+	}
+	if _, ok := world.SectionIndex(pos[1]); !ok {
+		return
+	}
 	if info, ok := r2106ComparatorInfo(state); ok {
 		want := s.comparatorShouldTurnOn(w, pos, state)
 		switch {
@@ -892,6 +922,12 @@ func (s *Server) tickComparator(w *world.World, dim world.Dimension, pos [3]int,
 // refreshComparatorOutput 立即刷新比较器的 powered 状态
 // （原版 ComparatorBlock.refreshOutputState，用于右键切换模式后）。
 func (s *Server) refreshComparatorOutput(w *world.World, pos [3]int) {
+	if s == nil || w == nil {
+		return
+	}
+	if _, ok := world.SectionIndex(pos[1]); !ok {
+		return
+	}
 	state := s.blockIfLoaded(w, pos)
 	if info, ok := r2106ComparatorInfo(state); ok {
 		want := s.comparatorShouldTurnOn(w, pos, state)
@@ -977,6 +1013,12 @@ func accumulateAnalogFill(stack item.Stack, fill *float64, nonEmpty *int) {
 }
 
 func (s *Server) containerAnalogSignalWithState(w *world.World, pos [3]int, state uint16, name string) int {
+	if s == nil || w == nil {
+		return 0
+	}
+	if _, ok := world.SectionIndex(pos[1]); !ok {
+		return 0
+	}
 	if name == "minecraft:lectern" {
 		if signal, ok := s.lecternAnalogSignal(w, pos); ok {
 			return signal
@@ -1042,6 +1084,9 @@ func (s *Server) containerAnalogSignalWithState(w *world.World, pos [3]int, stat
 		}
 		opened.mu.Unlock()
 	default:
+		if !w.ChunkLoaded(pos[0], pos[2]) {
+			return 0
+		}
 		entity, err := w.BlockEntityAt(pos[0], pos[1], pos[2])
 		if err != nil {
 			return 0
@@ -1103,6 +1148,12 @@ func (s *Server) checkTorchUpdate(w *world.World, dim world.Dimension, pos [3]in
 
 // tickTorch 处理火把计划刻（原版 RedstoneTorchBlock.tick，含熔断）。
 func (s *Server) tickTorch(w *world.World, dim world.Dimension, pos [3]int, state uint16) {
+	if s == nil || w == nil {
+		return
+	}
+	if _, ok := world.SectionIndex(pos[1]); !ok {
+		return
+	}
 	name, props, ok := registry.StateProps(state)
 	if !ok || (name != redstoneTorchName && name != redstoneWallTorchName) {
 		return
@@ -1158,6 +1209,9 @@ func (s *Server) pruneTorchTogglesLocked() {
 // torchToggledTooFrequently 统计火把在窗口内的切换次数；add=true 时把本次
 // 切换计入（原版 isToggledTooFrequently）。
 func (s *Server) torchToggledTooFrequently(dim world.Dimension, pos [3]int, add bool) bool {
+	if s == nil {
+		return false
+	}
 	// 坐标已被换成非火把方块时，旧火把的熔断历史不再适用；否则新放下的
 	// 火把会继承同坐标上一只火把的切换次数而提前熔断。
 	if w := s.worldFor(dim); w == nil || !isTorchState(w.BlockAtNoLoad(pos[0], pos[1], pos[2])) {
@@ -1291,6 +1345,12 @@ func (s *Server) notifyObservers(dim world.Dimension, x, y, z int) {
 // tickObserver 处理侦测器计划刻（原版 ObserverBlock.tick）：
 // 未通电→通电并再排一次（构成 2 tick 脉冲）；已通电→断电。
 func (s *Server) tickObserver(w *world.World, dim world.Dimension, pos [3]int, state uint16) {
+	if s == nil || w == nil {
+		return
+	}
+	if _, ok := world.SectionIndex(pos[1]); !ok {
+		return
+	}
 	if info, ok := r2106ObserverInfo(state); ok {
 		if info.powered {
 			if next, ok := r1408ObserverTogglePowered(state); ok {

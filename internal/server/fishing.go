@@ -120,9 +120,14 @@ func (s *Server) tickFishingBobberLocked(a *arrowEntity, players []*session,
 		s.removeFishingBobberLocked(a, owner, removals)
 		return
 	}
+	if !finiteFloat(a.X) || !finiteFloat(a.Y) || !finiteFloat(a.Z) ||
+		!finiteFloat(a.VelX) || !finiteFloat(a.VelY) || !finiteFloat(a.VelZ) {
+		s.removeFishingBobberLocked(a, owner, removals)
+		return
+	}
 	ox, _, oz, _, _ := owner.playerPosition()
 	dxOwner, dzOwner := ox-a.X, oz-a.Z
-	if dxOwner*dxOwner+dzOwner*dzOwner > fishingMaxDistanceSq {
+	if !finiteFloat(dxOwner) || !finiteFloat(dzOwner) || dxOwner*dxOwner+dzOwner*dzOwner > fishingMaxDistanceSq {
 		s.removeFishingBobberLocked(a, owner, removals)
 		return
 	}
@@ -142,7 +147,7 @@ func (s *Server) tickFishingBobberLocked(a *arrowEntity, players []*session,
 				x, y, z, valid = m.X, m.Y, m.Z, true
 			}
 		case a.FishingHookedPlayer != 0:
-			if target := s.playerByEntityID(a.FishingHookedPlayer); target != nil && target.dimensionID() == a.Dim {
+			if target := s.playerByEntityID(a.FishingHookedPlayer); target != nil && target.isJoined() && !target.isDead() && target.dimensionID() == a.Dim {
 				tx, ty, tz, _, _ := target.playerPosition()
 				x, y, z, valid = tx, ty, tz, true
 			}
@@ -298,6 +303,9 @@ func (s *Server) tickFishingBobberLocked(a *arrowEntity, players []*session,
 		}
 	}
 
+	if w == nil {
+		return
+	}
 	startX, startY, startZ := a.X, a.Y, a.Z
 	a.VelY -= fishingBobberGravity
 	a.VelX *= fishingBobberDrag
@@ -580,6 +588,9 @@ func (s *Server) useFishingRod(player *session, slot int, stack item.Stack) {
 
 // castFishingBobber 沿玩家视线抛出浮标并广播 Add Entity。
 func (s *Server) castFishingBobber(player *session, slot int, stack item.Stack) {
+	if s == nil || player == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
+		return
+	}
 	idsCache := fishingIDs()
 	if !idsCache.bobberEntityOK {
 		return
@@ -627,6 +638,9 @@ func (s *Server) castFishingBobber(player *session, slot int, stack item.Stack) 
 // retrieveFishingBobber 收杆：删除浮标，咬钩窗口内则产出战利品并损耗耐久。
 // 浮标不存在（已被 Tick 清理）时返回 false，让调用方继续抛竿。
 func (s *Server) retrieveFishingBobber(player *session, id int32, slot int, stack item.Stack) bool {
+	if s == nil || player == nil {
+		return false
+	}
 	s.entityMu.Lock()
 	bobber := s.arrows[id]
 	if bobber == nil || !bobber.Fishing || bobber.OwnerID != player.entityID {
@@ -644,21 +658,33 @@ func (s *Server) retrieveFishingBobber(player *session, id int32, slot int, stac
 	dim, x, y, z := bobber.Dim, bobber.X, bobber.Y, bobber.Z
 	// 钩住实体时收杆施加一次朝向玩家的拉力（原版 FishingHook.pullEntity）。
 	px, py, pz, _, _ := player.playerPosition()
-	pull := func(ex, ey, ez float64) (float64, float64, float64) {
+	pull := func(ex, ey, ez float64) (float64, float64, float64, bool) {
+		if !finiteFloat(px) || !finiteFloat(py) || !finiteFloat(pz) ||
+			!finiteFloat(ex) || !finiteFloat(ey) || !finiteFloat(ez) {
+			return 0, 0, 0, false
+		}
 		dx, dy, dz := px-ex, py+0.5-ey, pz-ez
 		distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
-		if distance < 1e-3 {
-			return 0, 0.1, 0
+		if !finiteFloat(distance) {
+			return 0, 0, 0, false
 		}
-		return dx / distance * 0.25, dy/distance*0.25 + 0.04, dz / distance * 0.25
+		if distance < 1e-3 {
+			return 0, 0.1, 0, true
+		}
+		vx, vy, vz := dx/distance*0.25, dy/distance*0.25+0.04, dz/distance*0.25
+		if !finiteFloat(vx) || !finiteFloat(vy) || !finiteFloat(vz) {
+			return 0, 0, 0, false
+		}
+		return vx, vy, vz, true
 	}
 	switch {
 	case bobber.FishingHookedItem != 0:
 		if hooked := s.items[bobber.FishingHookedItem]; hooked != nil && hooked.Dim == bobber.Dim {
-			vx, vy, vz := pull(hooked.X, hooked.Y, hooked.Z)
-			hooked.VelX += vx
-			hooked.VelY += vy
-			hooked.VelZ += vz
+			if vx, vy, vz, ok := pull(hooked.X, hooked.Y, hooked.Z); ok {
+				hooked.VelX += vx
+				hooked.VelY += vy
+				hooked.VelZ += vz
+			}
 		}
 	case bobber.FishingHookedMob != 0:
 		if hooked := s.mobs[bobber.FishingHookedMob]; hooked != nil && !hooked.Dead && hooked.Dim == bobber.Dim {
@@ -667,10 +693,11 @@ func (s *Server) retrieveFishingBobber(player *session, id int32, slot int, stac
 			}
 		}
 	case bobber.FishingHookedPlayer != 0:
-		if hooked := s.playerByEntityID(bobber.FishingHookedPlayer); hooked != nil && hooked.dimensionID() == dim {
+		if hooked := s.playerByEntityID(bobber.FishingHookedPlayer); hooked != nil && hooked.isJoined() && !hooked.isDead() && hooked.dimensionID() == dim {
 			hx, hy, hz, _, _ := hooked.playerPosition()
-			vx, vy, vz := pull(hx, hy, hz)
-			hooked.tryWrite(protocol.EncodeEntityVelocity(hooked.entityID, vx, vy, vz))
+			if vx, vy, vz, ok := pull(hx, hy, hz); ok {
+				hooked.tryWrite(protocol.EncodeEntityVelocity(hooked.entityID, vx, vy, vz))
+			}
 		}
 	}
 	delete(s.arrows, id)
@@ -727,7 +754,7 @@ func fishingRetrieveDamage(hookedItem, hookedMob, hookedPlayer int32, caught, on
 // 原版 ItemStack.hurtAndBreak 对 amount 个耐久点分别掷不灭概率，因此多点数
 // 收杆（钩住实体 3/5 点）不能只掷一次。
 func (s *Server) damageFishingRod(player *session, slot int, stack item.Stack, amount int32) {
-	if amount <= 0 || player.gameModeID() == uint8(config.GameModeCreative) {
+	if s == nil || player == nil || amount <= 0 || player.gameModeID() == uint8(config.GameModeCreative) {
 		return
 	}
 	applied := int32(0)
@@ -739,7 +766,10 @@ func (s *Server) damageFishingRod(player *session, slot int, stack item.Stack, a
 	if applied == 0 {
 		return
 	}
-	player.damageInventoryItem(slot, applied)
+	expectedID := stack.ItemID
+	player.damageInventoryItemMatching(slot, applied, func(cur item.Stack) bool {
+		return cur.ItemID == expectedID
+	})
 }
 
 // fishingOpenWaterState 复刻原版 FishingHook.isOpenWater 的单方块谓词：

@@ -1143,7 +1143,10 @@ func isHoeItem(name string) bool {
 
 // tryTillSoil 处理锄头耕地（原版 HoeItem.useOn）。
 func (s *Server) tryTillSoil(player *session, w *world.World, use protocol.UseItemOn, current uint16) bool {
-	if use.Direction == 0 { // 不能点击方块底面
+	if player == nil || w == nil || use.Direction == 0 { // 不能点击方块底面
+		return false
+	}
+	if _, ok := world.SectionIndex(use.Y); !ok {
 		return false
 	}
 	if w.BlockAtNoLoad(use.X, use.Y+1, use.Z) != world.AirBlock {
@@ -1264,12 +1267,19 @@ func (s *Server) tryTrampleFarmlandForMob(m *mob, w *world.World, surface uint16
 
 // tryPlantCrop 处理种子/作物种植（原版 BlockItem.place + CropBlock.canSurvive）。
 func (s *Server) tryPlantCrop(player *session, w *world.World, use protocol.UseItemOn, blockName string) bool {
+	if player == nil || w == nil || use.Direction < 0 || int(use.Direction) >= len(blockFaceOffsets) {
+		return false
+	}
 	offset := blockFaceOffsets[use.Direction]
 	x, y, z := use.X+offset[0], use.Y+offset[1], use.Z+offset[2]
 	if _, ok := world.SectionIndex(y); !ok {
 		return false
 	}
-	if !cropPlantReplaceable(w.BlockAtNoLoad(x, y, z)) {
+	if !s.insideBorder(float64(x)+0.5, float64(z)+0.5) {
+		return false
+	}
+	prevState, loaded := w.BlockAtLoaded(x, y, z)
+	if !loaded || !cropPlantReplaceable(prevState) {
 		return false
 	}
 	belowName, ok := s.blockNameOf(w.BlockAtNoLoad(x, y-1, z))
@@ -1298,10 +1308,13 @@ func (s *Server) tryPlantCrop(player *session, w *world.World, use protocol.UseI
 	if !w.SetBlockLoaded(x, y, z, state) {
 		return false
 	}
+	if !s.consumeHeldItemChecked(player) {
+		_ = w.SetBlockLoaded(x, y, z, prevState)
+		return false
+	}
 	s.broadcastBlockUpdate(player.dimensionID(), x, y, z, int32(state))
 	s.registerCrop(player.dimensionID(), x, y, z)
 	s.playFarmSound(player.dimensionID(), x, y, z, s.soundCropPlant, 1, 0.8)
-	s.consumeHeldItem(player)
 	return true
 }
 
@@ -1337,13 +1350,23 @@ func doublePlantReplaceable(state uint16) bool {
 
 // tryPlantPitcher 种植双格瓶子草：下方 lower、上方 upper，同时登记两格。
 func (s *Server) tryPlantPitcher(player *session, w *world.World, use protocol.UseItemOn) bool {
+	if player == nil || w == nil || use.Direction < 0 || int(use.Direction) >= len(blockFaceOffsets) {
+		return false
+	}
 	offset := blockFaceOffsets[use.Direction]
 	x, y, z := use.X+offset[0], use.Y+offset[1], use.Z+offset[2]
+	if _, ok := world.SectionIndex(y); !ok {
+		return false
+	}
 	if _, ok := world.SectionIndex(y + 1); !ok {
 		return false
 	}
-	prevLower := w.BlockAtNoLoad(x, y, z)
-	if !doublePlantReplaceable(prevLower) || !doublePlantReplaceable(w.BlockAtNoLoad(x, y+1, z)) {
+	if !s.insideBorder(float64(x)+0.5, float64(z)+0.5) {
+		return false
+	}
+	prevLower, loadedLower := w.BlockAtLoaded(x, y, z)
+	prevUpper, loadedUpper := w.BlockAtLoaded(x, y+1, z)
+	if !loadedLower || !loadedUpper || !doublePlantReplaceable(prevLower) || !doublePlantReplaceable(prevUpper) {
 		return false
 	}
 	belowName, ok := s.blockNameOf(w.BlockAtNoLoad(x, y-1, z))
@@ -1372,12 +1395,16 @@ func (s *Server) tryPlantPitcher(player *session, w *world.World, use protocol.U
 		_ = w.SetBlockLoaded(x, y, z, prevLower)
 		return false
 	}
+	if !s.consumeHeldItemChecked(player) {
+		_ = w.SetBlockLoaded(x, y+1, z, prevUpper)
+		_ = w.SetBlockLoaded(x, y, z, prevLower)
+		return false
+	}
 	s.broadcastBlockUpdate(player.dimensionID(), x, y, z, int32(lower))
 	s.broadcastBlockUpdate(player.dimensionID(), x, y+1, z, int32(upper))
 	s.registerCrop(player.dimensionID(), x, y, z)
 	s.registerCrop(player.dimensionID(), x, y+1, z)
 	s.playFarmSound(player.dimensionID(), x, y, z, s.soundCropPlant, 1, 0.8)
-	s.consumeHeldItem(player)
 	return true
 }
 
@@ -1428,7 +1455,7 @@ func (s *Server) pitcherRandomTick(w *world.World, x, y, z int, lower uint16) (u
 // tryPlantCocoa 处理可可豆种植（原版 CocoaBlock.getStateForPlacement）：
 // 只能贴在水平朝向的丛林原木/木块侧面，facing 指向所依附的方块。
 func (s *Server) tryPlantCocoa(player *session, w *world.World, use protocol.UseItemOn) bool {
-	if use.Direction < 2 {
+	if player == nil || w == nil || use.Direction < 2 || int(use.Direction) >= len(blockFaceOffsets) {
 		return false
 	}
 	offset := blockFaceOffsets[use.Direction]
@@ -1436,7 +1463,11 @@ func (s *Server) tryPlantCocoa(player *session, w *world.World, use protocol.Use
 	if _, ok := world.SectionIndex(y); !ok {
 		return false
 	}
-	if !cropPlantReplaceable(w.BlockAtNoLoad(x, y, z)) {
+	if !s.insideBorder(float64(x)+0.5, float64(z)+0.5) {
+		return false
+	}
+	prevState, loaded := w.BlockAtLoaded(x, y, z)
+	if !loaded || !cropPlantReplaceable(prevState) {
 		return false
 	}
 	attached := w.BlockAtNoLoad(use.X, use.Y, use.Z)
@@ -1448,10 +1479,13 @@ func (s *Server) tryPlantCocoa(player *session, w *world.World, use protocol.Use
 	if !ok || !w.SetBlockLoaded(x, y, z, state) {
 		return false
 	}
+	if !s.consumeHeldItemChecked(player) {
+		_ = w.SetBlockLoaded(x, y, z, prevState)
+		return false
+	}
 	s.broadcastBlockUpdate(player.dimensionID(), x, y, z, int32(state))
 	s.registerCrop(player.dimensionID(), x, y, z)
 	s.playFarmSound(player.dimensionID(), x, y, z, s.soundCropPlant, 1, 0.8)
-	s.consumeHeldItem(player)
 	return true
 }
 
@@ -1735,10 +1769,16 @@ func cropPlantReplaceable(state uint16) bool {
 // tryBoneMeal 处理骨粉催熟（原版 BoneMealItem.useOn：先试被点击方块，
 // 再试点击面外侧方块；成功时消耗 1 个骨粉并广播世界事件 1505）。
 func (s *Server) tryBoneMeal(player *session, w *world.World, use protocol.UseItemOn, current uint16) bool {
+	if player == nil || w == nil {
+		return false
+	}
 	dim := player.dimensionID()
 	if s.applyBoneMeal(w, dim, [3]int{use.X, use.Y, use.Z}, current) {
 		s.consumeHeldItem(player)
 		return true
+	}
+	if use.Direction < 0 || int(use.Direction) >= len(blockFaceOffsets) {
+		return false
 	}
 	offset := blockFaceOffsets[use.Direction]
 	target := [3]int{use.X + offset[0], use.Y + offset[1], use.Z + offset[2]}
@@ -1960,6 +2000,9 @@ func (s *Server) applyBambooBoneMeal(w *world.World, dim world.Dimension, pos [3
 
 // applyPitcherBoneMeal 对双格瓶子草使用骨粉，同时更新上下两格。
 func (s *Server) applyPitcherBoneMeal(w *world.World, dim world.Dimension, pos [3]int, state uint16) bool {
+	if w == nil {
+		return false
+	}
 	upper, ok := registry.BlockStateCropUpperHalf(state)
 	if !ok {
 		return false
@@ -1967,6 +2010,12 @@ func (s *Server) applyPitcherBoneMeal(w *world.World, dim world.Dimension, pos [
 	lowerY := pos[1]
 	if upper {
 		lowerY--
+	}
+	if _, ok := world.SectionIndex(lowerY); !ok {
+		return false
+	}
+	if _, ok := world.SectionIndex(lowerY + 1); !ok {
+		return false
 	}
 	lower := w.BlockAtNoLoad(pos[0], lowerY, pos[2])
 	age, ok := registry.BlockStateAge(lower)
@@ -1985,7 +2034,11 @@ func (s *Server) applyPitcherBoneMeal(w *world.World, dim world.Dimension, pos [
 	if !ok {
 		return false
 	}
-	if !w.SetBlockLoaded(pos[0], lowerY, pos[2], nextLower) || !w.SetBlockLoaded(pos[0], lowerY+1, pos[2], nextUpper) {
+	if !w.SetBlockLoaded(pos[0], lowerY, pos[2], nextLower) {
+		return false
+	}
+	if !w.SetBlockLoaded(pos[0], lowerY+1, pos[2], nextUpper) {
+		_ = w.SetBlockLoaded(pos[0], lowerY, pos[2], lower)
 		return false
 	}
 	s.broadcastBlockUpdate(dim, pos[0], lowerY, pos[2], int32(nextLower))
@@ -2097,6 +2150,9 @@ func (s *Server) pickCaveVines(w *world.World, dim world.Dimension, x, y, z int,
 // “物品 useOn 先于方块 useWithoutItem”的顺序处理过，因此这里与手持物品无关。
 // 仅由会话读循环调用。
 func (s *Server) tryPickCaveVines(player *session, w *world.World, use protocol.UseItemOn, current uint16) bool {
+	if player == nil || w == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
+		return false
+	}
 	return s.pickCaveVines(w, player.dimensionID(), use.X, use.Y, use.Z, current)
 }
 
@@ -2207,20 +2263,29 @@ func (s *Server) applyGrowingVinesBoneMeal(w *world.World, dim world.Dimension, 
 
 // consumeHeldItem 消耗选中的 1 个物品并同步槽位（创造模式不消耗）。
 func (s *Server) consumeHeldItem(player *session) {
+	_ = s.consumeHeldItemChecked(player)
+}
+
+// consumeHeldItemChecked 原子消耗选中槽位的 1 个物品并同步槽位；
+// 创造模式直接返回 true 不消耗，槽位为空或并发失效返回 false。
+func (s *Server) consumeHeldItemChecked(player *session) bool {
+	if player == nil {
+		return false
+	}
 	if player.gameModeID() == uint8(config.GameModeCreative) {
-		return
+		return true
 	}
 	slot := player.selectedHotbarSlot()
 	stack := player.inventory.Get(slot)
 	if stack.IsEmpty() {
-		return
+		return false
 	}
-	stack.Count--
-	if stack.Count <= 0 {
-		stack = item.Empty()
+	updated, ok := player.inventory.ConsumeMatching(slot, stack.ItemID, 1)
+	if !ok {
+		return false
 	}
-	player.inventory.Set(slot, stack)
-	player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), stack.AppendSlot(nil)))
+	player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), updated.AppendSlot(nil)))
+	return true
 }
 
 // playFarmSound 向附近玩家播放方块农业音效；音效 ID 缺失时静默跳过。
@@ -2367,6 +2432,9 @@ var sweetBerryPickSound = sync.OnceValue(func() int32 {
 // 掉落 2–3 个甜浆果、播放采摘音效并把年龄改回 1；age 1/2 与其他方块返回
 // false，交给后续交互处理。仅由会话读循环调用。
 func (s *Server) tryPickSweetBerries(player *session, w *world.World, use protocol.UseItemOn, current uint16) bool {
+	if player == nil || w == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
+		return false
+	}
 	if !isSweetBerryBushState(current) {
 		return false
 	}

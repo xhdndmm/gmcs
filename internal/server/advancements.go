@@ -144,11 +144,12 @@ type advancementPosition struct {
 // byTrigger 在加载时按规范化触发器名预索引条件，避免每个触发事件扫描
 // 全部已加载进度。
 type advancementRegistry struct {
-	mu        sync.RWMutex
-	entries   map[string]*advancement
-	byTrigger map[string][]advancementCriterionRef
-	loaded    bool
-	loadErr   error
+	mu          sync.RWMutex
+	entries     map[string]*advancement
+	byTrigger   map[string][]advancementCriterionRef
+	loaded      bool
+	loadErr     error
+	rewardDepth map[*session]int
 }
 
 // advancementProgressRecord 是玩家进度在 players.json 中的持久化条目：
@@ -209,9 +210,15 @@ func normalizeAdvancementID(id string) string {
 }
 
 const (
-	maxAdvancementCriteria  = 256
-	maxAdvancements         = 4096
-	maxAdvancementFileBytes = 4 << 20
+	maxAdvancementCriteria         = 256
+	maxAdvancements                = 4096
+	maxAdvancementFileBytes        = 4 << 20
+	maxAdvancementRequirements     = 4096
+	maxAdvancementRewardExperience = 100000
+	maxAdvancementRewardLootTables = 16
+	maxAdvancementRewardLootStacks = 64
+	maxAdvancementRewardRecipes    = 64
+	maxAdvancementRewardDepth      = 8
 )
 
 // parseAdvancement 解析单个进度文件。criteria 必填；display 存在时要求
@@ -226,6 +233,12 @@ func parseAdvancement(id string, data []byte) (*advancement, error) {
 	}
 	if len(wire.Criteria) > maxAdvancementCriteria {
 		return nil, fmt.Errorf("criteria 数量超过上限 %d", maxAdvancementCriteria)
+	}
+	if len(wire.Rewards.Loot) > maxAdvancementRewardLootTables {
+		return nil, fmt.Errorf("rewards.loot 数量超过上限 %d", maxAdvancementRewardLootTables)
+	}
+	if len(wire.Rewards.Recipes) > maxAdvancementRewardRecipes {
+		return nil, fmt.Errorf("rewards.recipes 数量超过上限 %d", maxAdvancementRewardRecipes)
 	}
 	adv := &advancement{
 		ID:     id,
@@ -359,6 +372,9 @@ func parseAdvancementRequirements(raw json.RawMessage, criteria map[string]advan
 		return requirements, nil
 	}
 	if bytes.HasPrefix(bytes.TrimSpace(items[0]), []byte{'"'}) {
+		if len(items) > maxAdvancementRequirements {
+			return advancementRequirements{}, fmt.Errorf("requirements 数量超过上限 %d", maxAdvancementRequirements)
+		}
 		requirements.All = make([]string, 0, len(items))
 		for _, item := range items {
 			var name string
@@ -373,6 +389,7 @@ func parseAdvancementRequirements(raw json.RawMessage, criteria map[string]advan
 		}
 		return requirements, nil
 	}
+	totalRefs := 0
 	requirements.Groups = make([][]string, 0, len(items))
 	for _, item := range items {
 		var group []string
@@ -381,6 +398,10 @@ func parseAdvancementRequirements(raw json.RawMessage, criteria map[string]advan
 		}
 		if len(group) == 0 {
 			return advancementRequirements{}, fmt.Errorf("requirements 包含空分组")
+		}
+		totalRefs += len(group)
+		if totalRefs > maxAdvancementRequirements {
+			return advancementRequirements{}, fmt.Errorf("requirements 引用总数超过上限 %d", maxAdvancementRequirements)
 		}
 		for i, name := range group {
 			name = strings.TrimSpace(name)
@@ -882,19 +903,54 @@ func (s *Server) awardAdvancementRewards(player *session, adv *advancement) {
 	if s == nil || player == nil || adv == nil {
 		return
 	}
+	if player.isDead() {
+		return
+	}
+	s.advancements.mu.Lock()
+	if s.advancements.rewardDepth == nil {
+		s.advancements.rewardDepth = make(map[*session]int)
+	}
+	depth := s.advancements.rewardDepth[player]
+	if depth >= maxAdvancementRewardDepth {
+		s.advancements.mu.Unlock()
+		return
+	}
+	s.advancements.rewardDepth[player] = depth + 1
+	s.advancements.mu.Unlock()
+	defer func() {
+		s.advancements.mu.Lock()
+		if cur := s.advancements.rewardDepth[player]; cur <= 1 {
+			delete(s.advancements.rewardDepth, player)
+		} else {
+			s.advancements.rewardDepth[player] = cur - 1
+		}
+		s.advancements.mu.Unlock()
+	}()
+
 	if experience := adv.Rewards.Experience; experience > 0 {
+		if experience > maxAdvancementRewardExperience {
+			experience = maxAdvancementRewardExperience
+		}
 		player.addExperience(experience)
 	}
 	for _, recipeID := range adv.Rewards.Recipes {
 		s.unlockRecipeForPlayer(player, recipeID)
 	}
+	lootStacksGiven := 0
 	for _, tableID := range adv.Rewards.Loot {
+		if lootStacksGiven >= maxAdvancementRewardLootStacks {
+			break
+		}
 		table, ok := s.lootTableByID(tableID)
 		if !ok {
 			continue
 		}
 		for _, stack := range rollLootTable(s, table, lootRollContext{}) {
+			if lootStacksGiven >= maxAdvancementRewardLootStacks {
+				break
+			}
 			s.giveAdvancementLoot(player, stack)
+			lootStacksGiven++
 		}
 	}
 	s.runAdvancementRewardFunction(player, adv.Rewards.Function)
@@ -907,6 +963,12 @@ func (s *Server) awardAdvancementRewards(player *session, adv *advancement) {
 // maxCommandChainLength 预算，与原版每次奖励执行的函数一致。
 func (s *Server) runAdvancementRewardFunction(player *session, functionID string) {
 	if s == nil || player == nil {
+		return
+	}
+	s.advancements.mu.Lock()
+	depth := s.advancements.rewardDepth[player]
+	s.advancements.mu.Unlock()
+	if depth > maxAdvancementRewardDepth {
 		return
 	}
 	id := normalizeFunctionID(functionID)
@@ -1180,6 +1242,9 @@ func advancementTriggerPosition(server *Server, player *session, dim world.Dimen
 	if server == nil || player == nil {
 		return
 	}
+	if math.IsNaN(x) || math.IsInf(x, 0) || math.IsNaN(y) || math.IsInf(y, 0) || math.IsNaN(z) || math.IsInf(z, 0) {
+		return
+	}
 	bx, by, bz := int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))
 	player.stateMu.Lock()
 	previous, tracked := player.advancementPosition, player.advancementPositionValid
@@ -1234,11 +1299,16 @@ func advancementTriggerPosition(server *Server, player *session, dim world.Dimen
 	}
 	gameWorld := server.worldFor(dim)
 	if gameWorld != nil {
-		if len(enterRefs) > 0 {
-			blockState, blockOK = gameWorld.BlockAt(bx, by, bz), true
+		loaded := gameWorld.ChunkLoaded(bx, bz)
+		if len(enterRefs) > 0 && loaded {
+			blockState, blockOK = gameWorld.BlockAtNoLoad(bx, by, bz), true
 		}
 		if len(locationRefs) > 0 && (changedDimension || !biomeOK || previous.x != bx || previous.z != bz) {
-			biomeID, biomeOK = gameWorld.BiomeAt(bx, bz)
+			if loaded {
+				biomeID, biomeOK = gameWorld.BiomeAt(bx, bz)
+			} else {
+				biomeID, biomeOK = 0, false
+			}
 		}
 	}
 	player.stateMu.Lock()
@@ -1567,6 +1637,9 @@ func advancementPositionPredicateMatches(raw json.RawMessage, x, y, z float64) b
 
 // advancementPositionAxisMatches 匹配单轴位置边界。
 func advancementPositionAxisMatches(raw json.RawMessage, value float64) bool {
+	if math.IsNaN(value) || math.IsInf(value, 0) {
+		return false
+	}
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
 		return false
@@ -1574,6 +1647,9 @@ func advancementPositionAxisMatches(raw json.RawMessage, value float64) bool {
 	if trimmed[0] != '{' {
 		var exact float64
 		if err := json.Unmarshal(trimmed, &exact); err != nil {
+			return false
+		}
+		if math.IsNaN(exact) || math.IsInf(exact, 0) {
 			return false
 		}
 		return value == exact
@@ -1594,13 +1670,13 @@ func advancementPositionAxisMatches(raw json.RawMessage, value float64) bool {
 	}
 	if rawMin, ok := bounds["min"]; ok {
 		var minValue float64
-		if err := json.Unmarshal(rawMin, &minValue); err != nil || value < minValue {
+		if err := json.Unmarshal(rawMin, &minValue); err != nil || math.IsNaN(minValue) || math.IsInf(minValue, 0) || value < minValue {
 			return false
 		}
 	}
 	if rawMax, ok := bounds["max"]; ok {
 		var maxValue float64
-		if err := json.Unmarshal(rawMax, &maxValue); err != nil || value > maxValue {
+		if err := json.Unmarshal(rawMax, &maxValue); err != nil || math.IsNaN(maxValue) || math.IsInf(maxValue, 0) || value > maxValue {
 			return false
 		}
 	}

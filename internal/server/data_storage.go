@@ -25,8 +25,37 @@ import (
 const (
 	dataStorageFileName = "data_storage.json"
 	// maxDataStorageBytes 限制所有 /data storage 命名空间序列化后的总大小，防止内存与磁盘耗尽。
-	maxDataStorageBytes = 4 << 20
+	maxDataStorageBytes      = 4 << 20
+	maxDataStorageNamespaces = 1024
+	maxDataStorageSNBTNodes  = 8192
 )
+
+// isValidDataStorageID validates a normalized resource-location storage ID against traversal and control chars.
+func isValidDataStorageID(id string) bool {
+	if id == "" || len(id) > 256 {
+		return false
+	}
+	colon := strings.IndexByte(id, ':')
+	if colon <= 0 || colon >= len(id)-1 || strings.IndexByte(id[colon+1:], ':') >= 0 {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if c <= ' ' || c >= 0x7f || c == '\\' {
+			return false
+		}
+	}
+	pathPart := id[colon+1:]
+	if strings.HasPrefix(pathPart, "/") || strings.HasSuffix(pathPart, "/") || strings.Contains(pathPart, "//") {
+		return false
+	}
+	for _, seg := range strings.Split(pathPart, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return false
+		}
+	}
+	return true
+}
 
 // normalizeDataStorageID 把 /data storage 的命名空间 ID 归一化（无冒号时补 minecraft:）。
 func normalizeDataStorageID(raw string) string {
@@ -84,6 +113,13 @@ func (s *Server) loadDataStorage() error {
 		return fmt.Errorf("读取 %s：%w", path, err)
 	}
 	defer func() { _ = f.Close() }()
+	fi, err := f.Stat()
+	if err != nil {
+		return fmt.Errorf("读取 %s：%w", path, err)
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("拒绝读取非常规文件 %s", path)
+	}
 	content, err := io.ReadAll(io.LimitReader(f, maxDataStorageBytes+1))
 	if err != nil {
 		return fmt.Errorf("读取 %s：%w", path, err)
@@ -95,13 +131,20 @@ func (s *Server) loadDataStorage() error {
 	if err := json.Unmarshal(content, &loaded); err != nil {
 		return fmt.Errorf("解析 %s：%w", path, err)
 	}
+	if len(loaded) > maxDataStorageNamespaces {
+		return fmt.Errorf("%s 命名空间数量超过上限 %d", path, maxDataStorageNamespaces)
+	}
 	s.dataStorageMu.Lock()
 	s.dataStorage = make(map[string]map[string]any, len(loaded))
 	for id, comp := range loaded {
+		nid := normalizeDataStorageID(id)
+		if !isValidDataStorageID(nid) {
+			continue
+		}
 		if comp == nil {
 			comp = make(map[string]any)
 		}
-		s.dataStorage[normalizeDataStorageID(id)] = comp
+		s.dataStorage[nid] = cloneStorageValue(comp).(map[string]any)
 	}
 	s.dataStorageMu.Unlock()
 	return nil
@@ -221,6 +264,10 @@ func (s *Server) handleDataGetStorage(player *session, fields []string) {
 		return
 	}
 	id := normalizeDataStorageID(fields[2])
+	if !isValidDataStorageID(id) {
+		player.tryWrite(protocol.EncodeSystemChat("Storage ID 无效：" + fields[2]))
+		return
+	}
 	path := ""
 	if len(fields) >= 4 {
 		path = fields[3]
@@ -283,6 +330,10 @@ func (s *Server) handleDataStorageMutation(player *session, source commandSource
 		return true
 	}
 	id := normalizeDataStorageID(fields[2])
+	if !isValidDataStorageID(id) {
+		player.tryWrite(protocol.EncodeSystemChat("Storage ID 无效：" + fields[2]))
+		return true
+	}
 	switch action {
 	case "merge":
 		if len(fields) != 4 {
@@ -304,6 +355,11 @@ func (s *Server) handleDataStorageMutation(player *session, source commandSource
 			s.dataStorage = make(map[string]map[string]any)
 		}
 		oldRoot, existed := s.dataStorage[id]
+		if !existed && len(s.dataStorage) >= maxDataStorageNamespaces {
+			s.dataStorageMu.Unlock()
+			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("Storage 命名空间数量超过上限（%d），修改已拒绝。", maxDataStorageNamespaces)))
+			return true
+		}
 		var candidate map[string]any
 		if oldRoot != nil {
 			candidate = cloneStorageValue(oldRoot).(map[string]any)
@@ -419,6 +475,11 @@ func (s *Server) handleDataStorageMutation(player *session, source commandSource
 			s.dataStorage = make(map[string]map[string]any)
 		}
 		oldRoot, existed := s.dataStorage[id]
+		if !existed && len(s.dataStorage) >= maxDataStorageNamespaces {
+			s.dataStorageMu.Unlock()
+			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("Storage 命名空间数量超过上限（%d），修改已拒绝。", maxDataStorageNamespaces)))
+			return true
+		}
 		var candidate map[string]any
 		if oldRoot != nil {
 			candidate = cloneStorageValue(oldRoot).(map[string]any)
@@ -521,6 +582,9 @@ func parseStoragePath(path string) ([]storagePathSeg, error) {
 		}
 		rem := part
 		for rem != "" {
+			if len(segs) >= maxDataStorageDepth {
+				return nil, fmt.Errorf("路径深度超过上限 %d：%s", maxDataStorageDepth, path)
+			}
 			lb := strings.IndexByte(rem, '[')
 			if lb < 0 {
 				segs = append(segs, storagePathSeg{key: rem})
@@ -848,12 +912,19 @@ func storageAsFloat64(v any) (float64, bool) {
 
 // parseStorageSNBTValue 解析简化的 SNBT 值（Compound、List、引号字符串、布尔与数值）。
 func parseStorageSNBTValue(raw string) (any, error) {
-	return parseStorageSNBTValueDepth(raw, 0)
+	remaining := maxDataStorageSNBTNodes
+	return parseStorageSNBTValueDepth(raw, 0, &remaining)
 }
 
-func parseStorageSNBTValueDepth(raw string, depth int) (any, error) {
+func parseStorageSNBTValueDepth(raw string, depth int, remaining *int) (any, error) {
 	if depth > maxDataStorageDepth {
 		return nil, fmt.Errorf("SNBT 嵌套深度超过上限 %d", maxDataStorageDepth)
+	}
+	if remaining != nil {
+		if *remaining <= 0 {
+			return nil, fmt.Errorf("SNBT 节点数超过上限 %d", maxDataStorageSNBTNodes)
+		}
+		*remaining--
 	}
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -879,7 +950,7 @@ func parseStorageSNBTValueDepth(raw string, depth int) (any, error) {
 				return nil, fmt.Errorf("无效 Compound 字段：%s", entry)
 			}
 			key := unquoteSNBTKey(strings.TrimSpace(entry[:colon]))
-			val, err := parseStorageSNBTValueDepth(entry[colon+1:], depth+1)
+			val, err := parseStorageSNBTValueDepth(entry[colon+1:], depth+1, remaining)
 			if err != nil {
 				return nil, err
 			}
@@ -900,7 +971,7 @@ func parseStorageSNBTValueDepth(raw string, depth int) (any, error) {
 			if elem == "" {
 				continue
 			}
-			val, err := parseStorageSNBTValueDepth(elem, depth+1)
+			val, err := parseStorageSNBTValueDepth(elem, depth+1, remaining)
 			if err != nil {
 				return nil, err
 			}

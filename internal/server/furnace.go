@@ -105,10 +105,10 @@ func (s *Server) registerFurnace(dim world.Dimension, x, y, z int) *furnaceState
 		pos:           [3]int{x, y, z},
 		typeID:        typeID,
 		kind:          s.cookKindOf(typeID),
-		burnRemaining: entity.BurnRemaining,
-		burnTotal:     entity.BurnTotal,
-		cookProgress:  entity.CookProgress,
-		cookTotal:     entity.CookTotal,
+		burnRemaining: max(entity.BurnRemaining, 0),
+		burnTotal:     max(entity.BurnTotal, 0),
+		cookProgress:  max(entity.CookProgress, 0),
+		cookTotal:     max(entity.CookTotal, 0),
 		lit:           furnaceLitOf(blockState),
 		dirty:         true,
 	}
@@ -240,7 +240,7 @@ func (s *Server) applyFurnaceLit(state *furnaceState) {
 	if !ok || next == current {
 		return
 	}
-	if w.SetBlock(pos[0], pos[1], pos[2], next) {
+	if w.SetBlockLoaded(pos[0], pos[1], pos[2], next) {
 		s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))
 	}
 }
@@ -575,7 +575,7 @@ func (s *Server) flushFurnace(state *furnaceState) {
 	state.mu.Unlock()
 
 	w := s.worldFor(state.dim)
-	if w == nil {
+	if w == nil || !w.ChunkLoaded(state.pos[0], state.pos[2]) {
 		return
 	}
 	if err := w.SetBlockEntity(state.pos[0], state.pos[1], state.pos[2], entity); err != nil {
@@ -602,12 +602,15 @@ func (s *Server) awardFurnaceXP(player *session, state *furnaceState) {
 	total := state.cookXP
 	state.cookXP = 0
 	state.mu.Unlock()
-	if total <= 0 {
+	if math.IsNaN(total) || total <= 0 {
 		return
+	}
+	if math.IsInf(total, 1) || total > math.MaxInt32 {
+		total = math.MaxInt32
 	}
 	// 整数部分固定发放，小数部分按概率发放（原版算法）。
 	points := int32(math.Floor(total))
-	if frac := total - float64(points); frac > 0 && s.nextRandom()%1000 < uint64(frac*1000) {
+	if frac := total - float64(points); frac > 0 && points < math.MaxInt32 && s.nextRandom()%1000 < uint64(frac*1000) {
 		points++
 	}
 	if points > 0 {
@@ -688,6 +691,9 @@ func (b furnaceSlotBacking) afterSharedCommit(committed []int, working []item.St
 
 // Get 返回槽位内容。
 func (b furnaceSlotBacking) Get(index int) item.Stack {
+	if index < 0 || index >= b.SlotCount() {
+		return item.Empty()
+	}
 	if index < 3 {
 		b.state.mu.Lock()
 		defer b.state.mu.Unlock()
@@ -698,6 +704,9 @@ func (b furnaceSlotBacking) Get(index int) item.Stack {
 
 // Set 设置槽位内容。
 func (b furnaceSlotBacking) Set(index int, stack item.Stack) {
+	if index < 0 || index >= b.SlotCount() {
+		return
+	}
 	if index < 3 {
 		b.state.mu.Lock()
 		b.state.slots[index] = stack
@@ -744,7 +753,7 @@ func (s *Server) furnaceResultClick(player *session, b furnaceSlotBacking, worki
 		case cursor.IsEmpty():
 			working[2] = item.Empty()
 			return result, true, item.Empty()
-		case cursor.SameKind(result) && cursor.Count+result.Count <= cursor.MaxStack():
+		case cursor.SameKind(result) && int64(cursor.Count)+int64(result.Count) <= int64(cursor.MaxStack()):
 			working[2] = item.Empty()
 			cursor.Count += result.Count
 			return cursor, true, item.Empty()

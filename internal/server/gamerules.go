@@ -897,12 +897,25 @@ func (r *gameRuleState) set(name, value string) error {
 
 // 语义辅助读取器（保证零值 gameRuleState 也能读出原版默认值）。
 
+func clampGameRuleInt64(val, minVal, maxVal int64) int32 {
+	if val < minVal {
+		return int32(minVal)
+	}
+	if val > maxVal {
+		return int32(maxVal)
+	}
+	return int32(val)
+}
+
 func (r *gameRuleState) fireSpreadRadiusValue() int32 {
 	if delta := r.fireSpreadRadiusDelta.Load(); delta != 0 {
-		return int32(defaultFireSpreadRadiusAroundPlayer + delta)
+		return clampGameRuleInt64(int64(defaultFireSpreadRadiusAroundPlayer)+delta, -1, math.MaxInt32)
 	}
 	// 兼容直接对 fireSpreadRadiusAroundPlayer.Store(...) 赋值的旧测试。
 	if mirror := r.fireSpreadRadiusAroundPlayer.Load(); mirror != 0 {
+		if mirror < -1 {
+			return -1
+		}
 		return mirror
 	}
 	return defaultFireSpreadRadiusAroundPlayer
@@ -911,48 +924,48 @@ func (r *gameRuleState) fireSpreadRadiusValue() int32 {
 // maxCommandChainLengthLimit 返回命令序列长度上限（minecraft:max_command_sequence_length）。
 // 下限为 0（0 表示禁止命令序列执行）；未调用 reset 的零值状态返回默认值 65536。
 func (r *gameRuleState) maxCommandChainLengthLimit() int {
-	return int(defaultMaxCommandChainLength + r.maxCommandSequenceLengthDelta.Load())
+	return int(clampGameRuleInt64(int64(defaultMaxCommandChainLength)+r.maxCommandSequenceLengthDelta.Load(), 0, 1048576))
 }
 
 // commandModificationBlockLimitValue 返回 /fill、/clone 等批量方块修改命令的上限。
 func (r *gameRuleState) commandModificationBlockLimitValue() int64 {
-	return defaultCommandModificationBlockLimit + r.maxBlockModificationsDelta.Load()
+	return int64(clampGameRuleInt64(int64(defaultCommandModificationBlockLimit)+r.maxBlockModificationsDelta.Load(), 1, 1048576))
 }
 
 func (r *gameRuleState) playersSleepingPercentageValue() int32 {
-	return int32(defaultPlayersSleepingPercentage + r.playersSleepingPercentageDelta.Load())
+	return clampGameRuleInt64(int64(defaultPlayersSleepingPercentage)+r.playersSleepingPercentageDelta.Load(), 0, math.MaxInt32)
 }
 
 func (r *gameRuleState) randomTickSpeedValue() int32 {
-	return int32(defaultRandomTickSpeed + r.randomTickSpeedDelta.Load())
+	return clampGameRuleInt64(int64(defaultRandomTickSpeed)+r.randomTickSpeedDelta.Load(), 0, 4096)
 }
 
 func (r *gameRuleState) maxSnowAccumulationHeightValue() int32 {
-	return int32(defaultMaxSnowAccumulationHeight + r.maxSnowAccumulationHeightDelta.Load())
+	return clampGameRuleInt64(int64(defaultMaxSnowAccumulationHeight)+r.maxSnowAccumulationHeightDelta.Load(), 0, 8)
 }
 
 func (r *gameRuleState) respawnRadiusValue() int32 {
-	return int32(defaultRespawnRadius + r.respawnRadiusDelta.Load())
+	return clampGameRuleInt64(int64(defaultRespawnRadius)+r.respawnRadiusDelta.Load(), 0, 10000)
 }
 
 func (r *gameRuleState) maxEntityCrammingValue() int32 {
-	return int32(defaultMaxEntityCramming + r.maxEntityCrammingDelta.Load())
+	return clampGameRuleInt64(int64(defaultMaxEntityCramming)+r.maxEntityCrammingDelta.Load(), 0, 1024)
 }
 
 func (r *gameRuleState) maxCommandForksValue() int32 {
-	return int32(defaultMaxCommandForks + r.maxCommandForksDelta.Load())
+	return clampGameRuleInt64(int64(defaultMaxCommandForks)+r.maxCommandForksDelta.Load(), 0, 65536)
 }
 
 func (r *gameRuleState) playersNetherPortalCreativeDelayValue() int32 {
-	return int32(defaultPlayersNetherPortalCreativeWait + r.playersNetherPortalCreativeDelta.Load())
+	return clampGameRuleInt64(int64(defaultPlayersNetherPortalCreativeWait)+r.playersNetherPortalCreativeDelta.Load(), 0, math.MaxInt32)
 }
 
 func (r *gameRuleState) playersNetherPortalDefaultDelayValue() int32 {
-	return int32(defaultPlayersNetherPortalDefaultWait + r.playersNetherPortalDefaultDelta.Load())
+	return clampGameRuleInt64(int64(defaultPlayersNetherPortalDefaultWait)+r.playersNetherPortalDefaultDelta.Load(), 0, math.MaxInt32)
 }
 
 func (r *gameRuleState) maxMinecartSpeedValue() int32 {
-	return int32(defaultMaxMinecartSpeed + r.maxMinecartSpeedDelta.Load())
+	return clampGameRuleInt64(int64(defaultMaxMinecartSpeed)+r.maxMinecartSpeedDelta.Load(), 1, 1000)
 }
 
 func (r *gameRuleState) raidsEnabled() bool { return !r.raidsDisabled.Load() }

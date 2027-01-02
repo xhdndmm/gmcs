@@ -85,6 +85,26 @@ func (st *grindstoneState) setInputs(first, second item.Stack) {
 	st.mu.Unlock()
 }
 
+// setInput atomically sets a single input slot under st.mu.
+func (st *grindstoneState) setInput(index int, stack item.Stack) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if index < 0 || index >= len(st.inputs) {
+		return
+	}
+	st.inputs[index] = stack
+}
+
+// takeInputs atomically returns and clears both input slots and cached result.
+func (st *grindstoneState) takeInputs() [2]item.Stack {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	inputs := st.inputs
+	st.inputs = [2]item.Stack{}
+	st.result = item.Empty()
+	return inputs
+}
+
 // snapshotInputs 返回两个输入槽的快照。
 func (st *grindstoneState) snapshotInputs() [2]item.Stack {
 	st.mu.Lock()
@@ -400,27 +420,7 @@ func (s *Server) openGrindstone(player *session, x, y, z int) {
 		return
 	}
 	// 关闭上一个窗口（原版同一时间只允许一个活动窗口）。
-	if player.connContainer() != nil {
-		s.closeContainer(player, false)
-	}
-	if player.getOpenCraft() != nil {
-		s.closeCrafting(player, false)
-	}
-	if player.getStonecutter() != nil {
-		s.closeStonecutter(player, false)
-	}
-	if player.getSmithing() != nil {
-		s.closeSmithing(player, false)
-	}
-	if player.getAnvil() != nil {
-		s.closeAnvil(player, false)
-	}
-	if player.getEnchanting() != nil {
-		s.closeEnchanting(player, false)
-	}
-	if player.getGrindstone() != nil {
-		s.closeGrindstone(player, false)
-	}
+	s.closeAllWindows(player)
 	menuType, ok := registry.StaticEntryID("minecraft:menu", "minecraft:grindstone")
 	if !ok {
 		return
@@ -429,6 +429,7 @@ func (s *Server) openGrindstone(player *session, x, y, z int) {
 	player.windowID = player.nextWindowID()
 	player.windowState = 0
 	if err := player.writePacket(protocol.EncodeOpenScreen(player.windowID, menuType, grindstoneTitle)); err != nil {
+		player.setGrindstone(nil)
 		return
 	}
 	s.sendGrindstoneContent(player)
@@ -461,8 +462,9 @@ func (s *Server) closeGrindstone(player *session, sendClose bool) {
 	player.setGrindstone(nil)
 	windowID := player.windowID
 	s.releaseCursor(player)
+	inputs := state.takeInputs()
 	for i := 0; i < 2; i++ {
-		stack := state.inputStack(i)
+		stack := inputs[i]
 		if stack.IsEmpty() {
 			continue
 		}
@@ -498,7 +500,10 @@ func (s *Server) grindstoneStillValid(player *session, state *grindstoneState) b
 	if w == nil {
 		return false
 	}
-	current := w.BlockAt(pos[0], pos[1], pos[2])
+	current, loaded := w.BlockAtLoaded(pos[0], pos[1], pos[2])
+	if !loaded {
+		return false
+	}
 	if name, ok := s.blockNameOf(current); !ok || name != grindstoneBlockName {
 		return false
 	}
@@ -543,6 +548,9 @@ func (b grindstoneSlotBacking) SlotCount() int { return grindstoneSlots }
 
 // Get 返回槽位内容（结果槽为最近一次计算的结果）。
 func (b grindstoneSlotBacking) Get(index int) item.Stack {
+	if index < 0 || index >= grindstoneSlots {
+		return item.Empty()
+	}
 	switch index {
 	case grindstoneInputSlot, grindstoneAdditionSlot:
 		return b.state.inputStack(index)
@@ -555,11 +563,12 @@ func (b grindstoneSlotBacking) Get(index int) item.Stack {
 
 // Set 设置槽位内容（结果槽忽略）。
 func (b grindstoneSlotBacking) Set(index int, stack item.Stack) {
+	if index < 0 || index >= grindstoneSlots {
+		return
+	}
 	switch index {
 	case grindstoneInputSlot, grindstoneAdditionSlot:
-		inputs := b.state.snapshotInputs()
-		inputs[index] = stack
-		b.state.setInputs(inputs[0], inputs[1])
+		b.state.setInput(index, stack)
 	case grindstoneResultSlot:
 	default:
 		b.player.inventory.Set(containerPlayerInvSlot(index-3), stack)
@@ -617,16 +626,23 @@ func (s *Server) grindstoneResultClick(player *session, b grindstoneSlotBacking,
 	case protocol.ClickModeQuickMove:
 		// 结果移入背包（原版 move(3, 39, true)，反向）；放不下时整体失败。
 		// quickMoveArea 会先部分并入同类堆叠，因此整栈成功后才写回（避免
-		// 部分装包但输入未清空导致复制）。
+		// 部分装包但输入未清空导致复制）；若并发取走失败则回滚 working。
+		var saved [36]item.Stack
 		for i := 0; i < 64; i++ {
 			result := state.currentResult()
 			if result.IsEmpty() {
 				break
 			}
+			if len(working) >= 39 {
+				copy(saved[:], working[3:39])
+			}
 			if !quickMoveAreaWhole(b, working, result, 3, 39, true) {
 				break
 			}
 			if _, ok := s.grindstoneTake(player, state); !ok {
+				if len(working) >= 39 {
+					copy(working[3:39], saved[:])
+				}
 				break
 			}
 			syncWorking()

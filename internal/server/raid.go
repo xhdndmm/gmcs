@@ -140,7 +140,7 @@ func (s *Server) tryStartRaidFromBell(player *session, dim world.Dimension, x, y
 	if !player.hasEffect(registry.MobEffectBadOmen) {
 		return false
 	}
-	level := player.effectLevel(registry.MobEffectBadOmen)
+	level := min(max(player.effectLevel(registry.MobEffectBadOmen), 1), 5)
 	cx, cz, cy := float64(x)+0.5, float64(z)+0.5, float64(y)
 	const maxActiveRaids = 64
 	s.raidMu.Lock()
@@ -188,7 +188,7 @@ func (s *Server) tryStartRaidFromBell(player *session, dim world.Dimension, x, y
 // spawnRaidWave 生成指定波次的袭击者并记录实体 ID。生成在 raidMu 之外
 // 完成；记录前通过 Spawning 标记阻止 tick 把空 MobIDs 误判为“全部死亡”。
 func (s *Server) spawnRaidWave(raid *raidState, wave int) {
-	if raid == nil || wave < 0 || wave >= len(raidWaves) {
+	if s == nil || raid == nil || wave < 0 || wave >= len(raidWaves) {
 		return
 	}
 	kinds := raidWaves[wave]
@@ -252,6 +252,9 @@ func raidCaptainKillerLocked(m *mob, players []*session) *session {
 // tickRaids 推进全部袭击：波次切换、无玩家失败与清空胜利。巡逻队没有
 // 独立的 tick 入口，随袭击系统一起在实体模拟阶段推进（见 patrol.go）。
 func (s *Server) tickRaids(players []*session) {
+	if s == nil {
+		return
+	}
 	s.tickPatrols(players)
 	if !s.mobsEnabled {
 		return
@@ -265,6 +268,10 @@ func (s *Server) tickRaids(players []*session) {
 	}
 	s.entityMu.Lock()
 	for id, raid := range s.raids {
+		if raid == nil {
+			delete(s.raids, id)
+			continue
+		}
 		if raidNearbyPlayers(players, raid) == 0 {
 			raid.EmptyTicks++
 		} else {
@@ -278,12 +285,18 @@ func (s *Server) tickRaids(players []*session) {
 		if raid.Spawning {
 			continue
 		}
+		if raid.Delay < 0 {
+			raid.Delay = 0
+		}
 		if raid.Delay > 0 {
 			raid.Delay--
 			if raid.Delay == 0 {
 				raid.SpawnPending = true
 			}
 			continue
+		}
+		if raid.Wave < 0 {
+			raid.Wave = 0
 		}
 		if raid.SpawnPending {
 			raid.SpawnPending = false
@@ -340,7 +353,7 @@ func raidWaveAliveLocked(s *Server, raid *raidState) bool {
 
 // raidNearbyPlayers 统计袭击现场内已加入且存活的玩家数量。
 func raidNearbyPlayers(players []*session, raid *raidState) int {
-	if raid == nil {
+	if raid == nil || !isFiniteFloat64(raid.CenterX) || !isFiniteFloat64(raid.CenterZ) {
 		return 0
 	}
 	count := 0
@@ -349,8 +362,12 @@ func raidNearbyPlayers(players []*session, raid *raidState) int {
 			continue
 		}
 		px, _, pz, _, _ := player.playerPosition()
+		if !isFiniteFloat64(px) || !isFiniteFloat64(pz) {
+			continue
+		}
 		dx, dz := px-raid.CenterX, pz-raid.CenterZ
-		if dx*dx+dz*dz > r1706RaidPlayerRadiusSq {
+		distSq := dx*dx + dz*dz
+		if !isFiniteFloat64(distSq) || distSq > r1706RaidPlayerRadiusSq {
 			continue
 		}
 		count++
@@ -362,19 +379,24 @@ func raidNearbyPlayers(players []*session, raid *raidState) int {
 // 剩余袭击者，并向附近玩家发送标题与系统消息。
 func (s *Server) finishRaid(ending raidEnding) {
 	raid := ending.raid
-	if raid == nil {
+	if s == nil || raid == nil {
 		return
 	}
 	players := s.playerSnapshot()
 	if ending.victory {
-		amplifier := max(ending.raid.BadOmenLevel-1, 0)
+		amplifier := min(max(ending.raid.BadOmenLevel-1, 0), 4)
 		for _, player := range players {
 			if player == nil || !player.isJoined() || player.isDead() || player.dimensionID() != raid.Dim {
 				continue
 			}
 			px, _, pz, _, _ := player.playerPosition()
+			if !isFiniteFloat64(px) || !isFiniteFloat64(pz) ||
+				!isFiniteFloat64(raid.CenterX) || !isFiniteFloat64(raid.CenterZ) {
+				continue
+			}
 			dx, dz := px-raid.CenterX, pz-raid.CenterZ
-			if dx*dx+dz*dz > r1706RaidPlayerRadiusSq {
+			distSq := dx*dx + dz*dz
+			if !isFiniteFloat64(distSq) || distSq > r1706RaidPlayerRadiusSq {
 				continue
 			}
 			player.awardCustomStat(protocol.CustomStatRaidWin, 1)
@@ -419,6 +441,9 @@ func (s *Server) broadcastRaidTitleTo(dim world.Dimension, x, z float64, text st
 // 汇总不同，这里只统计数量，避免为血条引入逐只生命值缓存。调用方不得持有
 // entityMu 或 raidMu；锁顺序与 tickRaids 一致（raidMu → entityMu）。
 func (s *Server) raidBossBarViews() []bossBarView {
+	if s == nil {
+		return nil
+	}
 	s.raidMu.Lock()
 	if len(s.raids) == 0 {
 		s.raidMu.Unlock()
@@ -427,6 +452,9 @@ func (s *Server) raidBossBarViews() []bossBarView {
 	s.entityMu.Lock()
 	bars := make([]bossBarView, 0, len(s.raids))
 	for _, raid := range s.raids {
+		if raid == nil {
+			continue
+		}
 		total := 0
 		if raid.Wave >= 0 && raid.Wave < len(raidWaves) {
 			total = len(raidWaves[raid.Wave])

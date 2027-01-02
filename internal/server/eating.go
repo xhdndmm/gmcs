@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"gmcs/internal/config"
-	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 )
@@ -139,6 +138,9 @@ func (s *session) completeEating() {
 	if s.server != nil {
 		s.server.syncLivingFlags(s)
 	}
+	if s.isDead() || s.gameModeID() == uint8(config.GameModeSpectator) {
+		return
+	}
 	stack := s.inventory.Get(slot)
 	if stack.IsEmpty() || stack.ItemID != itemID {
 		return // 物品已被移动/替换
@@ -147,16 +149,18 @@ func (s *session) completeEating() {
 	switch itemID {
 	case ids.potion:
 		potionID := stack.PotionID
-		if potionID > 0 {
+		if potionID > 0 && s.server != nil {
 			for _, packet := range s.server.applyPotionEffects(s, registry.PotionEffectList(potionID-1)) {
 				s.tryWrite(packet)
 			}
 		}
 	case ids.milkBucket:
+		if !s.replaceGlassBottleWithMatching(slot, itemID, "minecraft:bucket") {
+			return
+		}
 		for _, packet := range s.clearEffects() {
 			s.tryWrite(packet)
 		}
-		s.replaceConsumedWith(slot, "minecraft:bucket")
 		s.r1808EmitConsumeVibrationByID(itemID)
 		// 原版 CriteriaTriggers.CONSUME_ITEM 在 finishUsingItem 消耗前触发。
 		advancementTriggerConsumeItem(s.server, s, stack)
@@ -164,11 +168,13 @@ func (s *session) completeEating() {
 		s.tryWrite(protocol.EncodeUpdateHealth(health, food, saturation))
 		return
 	case ids.honeyBottle:
+		if !s.replaceGlassBottleWithMatching(slot, itemID, "minecraft:glass_bottle") {
+			return
+		}
 		if packet := s.removeEffect(registry.MobEffectPoison); packet != nil {
 			s.tryWrite(packet)
 		}
 		s.eatFoodAllowFull(stack.ItemID, true)
-		s.replaceConsumedWith(slot, "minecraft:glass_bottle")
 		s.r1808EmitConsumeVibrationByID(itemID)
 		advancementTriggerConsumeItem(s.server, s, stack)
 		return
@@ -199,6 +205,9 @@ func (s *session) completeEating() {
 	case ids.ominousBottle:
 		// 原版不祥之瓶：不祥之兆持续 120000 tick，等级来自
 		// ominous_bottle_amplifier（0–4）；组件损坏时按 0 级处理。
+		if !s.replaceGlassBottleWithMatching(slot, itemID, "minecraft:glass_bottle") {
+			return
+		}
 		amplifier, ok := stack.OminousBottleAmplifier()
 		if !ok {
 			amplifier = 0
@@ -206,7 +215,6 @@ func (s *session) completeEating() {
 		if packet := s.applyEffect(registry.MobEffectBadOmen, 120000, amplifier, false); packet != nil {
 			s.tryWrite(packet)
 		}
-		s.replaceConsumedWith(slot, "minecraft:glass_bottle")
 		s.r1808EmitConsumeVibrationByID(itemID)
 		advancementTriggerConsumeItem(s.server, s, stack)
 		return
@@ -222,11 +230,11 @@ func (s *session) completeEating() {
 		// on_consume_effects：腐肉/生鸡肉/蜘蛛眼/毒马铃薯/河豚与鱼桶的
 		// 饥饿、中毒、反胃；普通食物没有条目。
 		s.applyFoodConsumeEffects(stack)
-		if isGoldenApple {
+		if isGoldenApple && s.server != nil {
 			for _, packet := range s.server.applyPotionEffects(s, goldenAppleEffects) {
 				s.tryWrite(packet)
 			}
-		} else if isEnchantedGoldenApple {
+		} else if isEnchantedGoldenApple && s.server != nil {
 			for _, packet := range s.server.applyPotionEffects(s, enchantedGoldenAppleEffects) {
 				s.tryWrite(packet)
 			}
@@ -239,16 +247,17 @@ func (s *session) completeEating() {
 	profile, hasProfile := foodConsumeProfileFor(stack.ItemID)
 	if hasProfile && profile.Remainder != "" {
 		// use_remainder：鱼桶等 max_stack_size=1 的容器替换为空桶；
-		// replaceGlassBottleWith 同时处理异常堆叠（数量 >1 时拆分返还）。
-		s.replaceGlassBottleWith(slot, profile.Remainder)
-	} else {
-		stack.Count--
-		if stack.Count <= 0 {
-			stack = item.Empty()
+		// replaceGlassBottleWithMatching 同时处理异常堆叠（数量 >1 时拆分返还）。
+		if !s.replaceGlassBottleWithMatching(slot, itemID, profile.Remainder) {
+			return
 		}
-		s.inventory.Set(slot, stack)
+	} else {
+		updated, ok := s.inventory.ConsumeMatching(slot, itemID, 1)
+		if !ok {
+			return
+		}
 		var slotBuf [64]byte
-		s.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), stack.AppendSlot(slotBuf[:0])))
+		s.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), updated.AppendSlot(slotBuf[:0])))
 	}
 	health, food, saturation := s.healthStatus()
 	s.tryWrite(protocol.EncodeUpdateHealth(health, food, saturation))
