@@ -15,11 +15,19 @@ import (
 func r1501PutVarInt(dst []byte, offset int, value int32) int {
 	u := uint32(value)
 	for u >= 0x80 {
-		dst[offset] = byte(u) | 0x80
+		chunk := u & 0x7f
+		if chunk > math.MaxUint8 {
+			return offset
+		}
+		dst[offset] = byte(chunk) | 0x80
 		u >>= 7
 		offset++
 	}
-	dst[offset] = byte(u)
+	tail := u & 0x7f
+	if tail > math.MaxUint8 {
+		return offset
+	}
+	dst[offset] = byte(tail)
 	return offset + 1
 }
 

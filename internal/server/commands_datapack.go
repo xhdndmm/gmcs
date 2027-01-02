@@ -117,6 +117,10 @@ func (s *Server) handleDatapackCreate(player *session, rest string) commandResul
 	}
 	id := r1910TrimSpace(rest[:sep])
 	name := parseDatapackCreateName(rest[sep+1:])
+	if strings.Contains(id, "..") {
+		player.tryWrite(protocol.EncodeSystemChat("无效的数据包 ID：" + id))
+		return commandFailure()
+	}
 	if !isValidDatapackID(id) {
 		player.tryWrite(protocol.EncodeSystemChat("无效的数据包 ID：" + id))
 		return commandFailure()

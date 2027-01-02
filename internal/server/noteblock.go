@@ -114,18 +114,18 @@ var r1807NoteBlockTable = sync.OnceValue(func() *r1807NoteBlockTableData {
 				}
 				instName := props["instrument"]
 				instID := noteBlockInstrumentIDs[instName]
-				note, err := strconv.Atoi(props["note"])
-				if err != nil || note < 0 || note > 24 {
-					note = 0
+				note := uint8(0)
+				if parsed, err := strconv.ParseUint(props["note"], 10, 8); err == nil && parsed <= 24 {
+					note = uint8(parsed)
 				}
 				powered := props["powered"] == "true"
 				entry := r1807NoteBlockStateEntry{
 					instrumentID: instID,
-					note:         uint8(note),
+					note:         note,
 					powered:      powered,
 					valid:        true,
 				}
-				nextNote := (note + 1) % 25
+				nextNote := (int(note) + 1) % 25
 				if nextSt, ok := registry.BlockStateWithProps(noteBlockName, map[string]string{
 					"instrument": instName, "note": strconv.Itoa(nextNote), "powered": boolString(powered),
 				}); ok {
@@ -133,7 +133,7 @@ var r1807NoteBlockTable = sync.OnceValue(func() *r1807NoteBlockTableData {
 					entry.hasNextNote = true
 				}
 				if togSt, ok := registry.BlockStateWithProps(noteBlockName, map[string]string{
-					"instrument": instName, "note": strconv.Itoa(note), "powered": boolString(!powered),
+					"instrument": instName, "note": strconv.Itoa(int(note)), "powered": boolString(!powered),
 				}); ok {
 					entry.togglePowerState = togSt
 					entry.hasTogglePower = true

@@ -51,7 +51,7 @@ func TestSecurityR3CmdRedstoneFetchProfileValidationAndRedirect(t *testing.T) {
 		t.Fatalf("expected redirect status code error, got %q", out)
 	}
 
-	if _, err := instance.fetchProfileLookup("file:///etc/passwd"); err == nil {
+	if _, err := instance.fetchProfileLookup("file:///etc/passwd", "/x"); err == nil {
 		t.Fatalf("expected non-http(s) scheme to be rejected")
 	}
 }

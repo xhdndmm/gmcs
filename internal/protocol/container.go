@@ -4,7 +4,10 @@
 
 package protocol
 
-import "fmt"
+import (
+	"encoding/binary"
+	"fmt"
+)
 
 // 1.21.11（协议 774）容器相关的包 ID。
 const (
@@ -183,8 +186,7 @@ func EncodeSetContainerSlot(windowID, stateID int32, slot int16, slotData []byte
 	packet[0] = PlayPacketIDSetContainerSlot
 	off := r1501PutVarInt(packet, 1, windowID)
 	off = r1501PutVarInt(packet, off, stateID)
-	packet[off] = byte(uint16(slot) >> 8)
-	packet[off+1] = byte(slot)
+	binary.BigEndian.PutUint16(packet[off:], uint16(slot))
 	copy(packet[off+2:], slotData)
 	return packet
 }
@@ -203,10 +205,8 @@ func EncodeSetContainerProperty(windowID int32, property int16, value int16) []b
 	packet := make([]byte, 1+varIntSize(windowID)+4)
 	packet[0] = PlayPacketIDSetContainerProperty
 	off := r1501PutVarInt(packet, 1, windowID)
-	packet[off] = byte(uint16(property) >> 8)
-	packet[off+1] = byte(property)
-	packet[off+2] = byte(uint16(value) >> 8)
-	packet[off+3] = byte(value)
+	binary.BigEndian.PutUint16(packet[off:], uint16(property))
+	binary.BigEndian.PutUint16(packet[off+2:], uint16(value))
 	return packet
 }
 

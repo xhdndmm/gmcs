@@ -133,8 +133,8 @@ var r1607RedstoneTables = sync.OnceValue(func() *r1607RedstoneData {
 			switch {
 			case name == wireName:
 				r1607BitSet(&data.wire, state)
-				power, _ := parseIntProp(props, "power")
-				if power > 0 {
+				power, err := strconv.ParseUint(props["power"], 10, 8)
+				if err == nil && power > 0 {
 					if power > 15 {
 						power = 15
 					}

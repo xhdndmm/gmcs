@@ -97,14 +97,7 @@ func (s *Server) fetchProfileByName(name string) (string, [16]byte, error) {
 		return "", uuid, fmt.Errorf("无效的玩家名：%s", name)
 	}
 	// isValidMinecraftProfileName only allows [a-zA-Z0-9_], all URL-unreserved.
-	const path = "/users/profiles/minecraft/"
-	base := s.profileAPIBase()
-	var b strings.Builder
-	b.Grow(len(base) + len(path) + len(name))
-	b.WriteString(base)
-	b.WriteString(path)
-	b.WriteString(name)
-	response, err := s.fetchProfileLookup(b.String())
+	response, err := s.fetchProfileLookup(s.profileAPIBase(), "/users/profiles/minecraft/"+name)
 	if err != nil {
 		return "", uuid, err
 	}
@@ -119,16 +112,9 @@ func (s *Server) fetchProfileByName(name string) (string, [16]byte, error) {
 }
 
 func (s *Server) fetchProfileByUUID(uuid [16]byte) (string, error) {
-	const path = "/session/minecraft/profile/"
-	base := s.sessionServerBase()
 	var hexBuf [32]byte
 	hex.Encode(hexBuf[:], uuid[:])
-	var b strings.Builder
-	b.Grow(len(base) + len(path) + len(hexBuf))
-	b.WriteString(base)
-	b.WriteString(path)
-	b.Write(hexBuf[:])
-	response, err := s.fetchProfileLookup(b.String())
+	response, err := s.fetchProfileLookup(s.sessionServerBase(), "/session/minecraft/profile/"+string(hexBuf[:]))
 	if err != nil {
 		return "", err
 	}
@@ -162,11 +148,22 @@ var (
 	}
 )
 
-// fetchProfileLookup 执行一次档案查询并解析公共字段。
-func (s *Server) fetchProfileLookup(endpoint string) (profileLookupResponse, error) {
+// fetchProfileLookup 以可信的 base 为源站，拼接固定 lookupPath 后执行一次档案查询。
+// 请求前显式校验目标 scheme/host 与 base 完全一致，防止查询输入改变请求目标。
+func (s *Server) fetchProfileLookup(base, lookupPath string) (profileLookupResponse, error) {
 	var response profileLookupResponse
-	parsedURL, err := url.Parse(endpoint)
-	if err != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") || parsedURL.Host == "" {
+	baseURL, err := url.Parse(base)
+	if err != nil || (baseURL.Scheme != "http" && baseURL.Scheme != "https") || baseURL.Host == "" {
+		return response, fmt.Errorf("构建档案请求失败：无效的档案服务地址")
+	}
+	target := *baseURL
+	target.Path = strings.TrimSuffix(baseURL.Path, "/") + lookupPath
+	target.RawPath = ""
+	target.RawQuery = ""
+	target.Fragment = ""
+	parsedURL, err := url.Parse(target.String())
+	if err != nil || parsedURL.Scheme != baseURL.Scheme || parsedURL.Host != baseURL.Host ||
+		(parsedURL.Scheme != "http" && parsedURL.Scheme != "https") || parsedURL.Host == "" {
 		return response, fmt.Errorf("构建档案请求失败：无效的档案服务地址")
 	}
 	select {
@@ -175,7 +172,7 @@ func (s *Server) fetchProfileLookup(endpoint string) (profileLookupResponse, err
 	default:
 		return response, fmt.Errorf("档案查询并发已达上限，请稍后重试")
 	}
-	request, err := http.NewRequest(http.MethodGet, endpoint, nil)
+	request, err := http.NewRequest(http.MethodGet, parsedURL.String(), nil)
 	if err != nil {
 		return response, fmt.Errorf("构建档案请求失败：%w", err)
 	}

@@ -280,7 +280,11 @@ func (s *Server) displayMetadataPacket(d *displayEntity) []byte {
 	case displayInteraction:
 		capHint = 32
 	case displayText:
-		capHint = 192 + len(d.TextJSON)
+		if len(d.TextJSON) <= maxDisplayTextJSONSize {
+			capHint = 192 + len(d.TextJSON)
+		} else {
+			capHint = 192 + maxDisplayTextJSONSize
+		}
 	}
 	packet := make([]byte, 0, capHint)
 	packet = protocol.AppendVarInt(packet, int32(protocol.PlayPacketIDEntityMetadata))
