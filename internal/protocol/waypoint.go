@@ -218,6 +218,7 @@ func DecodeTrackedWaypoint(packet []byte) (WaypointOperation, TrackedWaypoint, e
 		if wp.Z, n, err = DecodeVarInt(packet[pos:]); err != nil {
 			return 0, wp, err
 		}
+		pos += n
 	case WaypointTypeChunk:
 		if wp.ChunkX, n, err = DecodeVarInt(packet[pos:]); err != nil {
 			return 0, wp, err
@@ -226,6 +227,7 @@ func DecodeTrackedWaypoint(packet []byte) (WaypointOperation, TrackedWaypoint, e
 		if wp.ChunkZ, n, err = DecodeVarInt(packet[pos:]); err != nil {
 			return 0, wp, err
 		}
+		pos += n
 	case WaypointTypeAzimuth:
 		if pos+4 > len(packet) {
 			return 0, wp, fmt.Errorf("waypoint azimuth truncated")

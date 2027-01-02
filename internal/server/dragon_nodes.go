@@ -77,11 +77,17 @@ var mthSinTable = func() [65536]float32 {
 }()
 
 func mthSin(value float64) float32 {
+	if math.IsNaN(value) || math.IsInf(value, 0) {
+		return 0
+	}
 	index := int64(value*mthSinScale) & 65535
 	return mthSinTable[index]
 }
 
 func mthCos(value float64) float32 {
+	if math.IsNaN(value) || math.IsInf(value, 0) {
+		return 0
+	}
 	index := int64(value*mthSinScale+16384.0) & 65535
 	return mthSinTable[index]
 }
@@ -177,6 +183,13 @@ func dragonHoldingTargetNode(current int, clockwise, innerOnly bool) int {
 // dragonFindClosestNode 返回离 (x,y,z) 最近的节点索引；minIndex=12 用于
 // 无存活水晶时只在 12..23 中搜索。原版初始最近距离为 10000.0。
 func (d *dragonEntity) dragonFindClosestNode(x, y, z float64, minIndex int) int {
+	if d == nil || math.IsNaN(x) || math.IsNaN(y) || math.IsNaN(z) ||
+		math.IsInf(x, 0) || math.IsInf(y, 0) || math.IsInf(z, 0) {
+		return 0
+	}
+	if !d.NodesReady {
+		d.ensureDragonNodes(nil)
+	}
 	if minIndex < 0 {
 		minIndex = 0
 	}
@@ -217,8 +230,11 @@ func dragonNodeAdaptiveDistance(a, b dragonNode) float64 {
 // 起点独自可达（closest == from）时返回 nil。minIndex=12 时忽略外层节点作为
 // 后继（原版无水晶的最小节点索引）。
 func (d *dragonEntity) dragonFindPath(startIndex, endIndex, minIndex int) []int {
-	if startIndex < 0 || startIndex >= dragonNodeCount || endIndex < 0 || endIndex >= dragonNodeCount {
+	if d == nil || startIndex < 0 || startIndex >= dragonNodeCount || endIndex < 0 || endIndex >= dragonNodeCount {
 		return nil
+	}
+	if !d.NodesReady {
+		d.ensureDragonNodes(nil)
 	}
 	if minIndex < 0 {
 		minIndex = 0
@@ -298,17 +314,23 @@ func (d *dragonEntity) dragonFindPath(startIndex, endIndex, minIndex int) []int 
 }
 
 func dragonReconstructNodePath(cameFrom [dragonNodeCount]int, start, end int) []int {
+	if start < 0 || start >= dragonNodeCount || end < 0 || end >= dragonNodeCount {
+		return nil
+	}
 	var buf [dragonNodeCount]int
 	pos := dragonNodeCount - 1
 	buf[pos] = end
-	for node := end; node != start; {
+	node := end
+	steps := 0
+	for node != start && steps < dragonNodeCount {
 		parent := cameFrom[node]
-		if parent < 0 || pos == 0 {
+		if parent < 0 || parent >= dragonNodeCount || pos == 0 {
 			break
 		}
 		node = parent
 		pos--
 		buf[pos] = node
+		steps++
 	}
 	length := dragonNodeCount - pos
 	path := make([]int, length)
