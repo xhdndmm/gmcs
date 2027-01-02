@@ -6,7 +6,6 @@ package vanilla
 
 import (
 	"encoding/json"
-	"strings"
 
 	"gmcs/internal/registry"
 )
@@ -254,9 +253,18 @@ func (s springConfiguration) matches(block SurfaceBlock) bool {
 	if _, ok := s.validBlocks[block.Name]; ok {
 		return true
 	}
+	var state uint16
+	var stateLoaded bool
+	var stateOK bool
 	for key := range s.validBlocks {
-		if strings.HasPrefix(key, "#") {
-			if state, err := registry.BlockStateID(block.Name); err == nil && registry.BlockTagContains(strings.TrimPrefix(key, "#"), state) {
+		if len(key) > 0 && key[0] == '#' {
+			if !stateLoaded {
+				stateLoaded = true
+				var err error
+				state, err = registry.BlockStateID(block.Name)
+				stateOK = err == nil
+			}
+			if stateOK && registry.BlockTagContains(key[1:], state) {
 				return true
 			}
 		}

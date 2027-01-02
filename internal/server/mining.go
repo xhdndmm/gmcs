@@ -929,18 +929,43 @@ func (s *Server) completeDelayedDestroy(player *session, held item.Stack, dim wo
 	if player.gameModeID() == uint8(config.GameModeCreative) {
 		return
 	}
-	dropAllowed := true
-	if name, ok := s.blockNameOf(state); ok {
-		if half, ok := doorHalfOf(name, state); ok && half == 1 {
-			dropAllowed = false
-		}
-	}
+	dropAllowed := !r2308IsUpperDoorState(state)
 	if dropAllowed && miningHasCorrectToolForDrops(state, held) && s.rules.doTileDrops.Load() {
 		s.dropBlockItem(dim, state, pos[0], pos[1], pos[2], held)
 	}
 	if damage := miningToolDamage(held, state); damage > 0 {
 		player.miningPendingDamage.Add(damage)
 	}
+}
+
+var r2308UpperDoorStateTable = sync.OnceValue(func() []bool {
+	var maxState uint16
+	for _, def := range registry.BlockStateIDs {
+		if r, ok := registry.BlockStateRangeOf(def); ok && r.End > maxState {
+			maxState = r.End
+		}
+	}
+	table := make([]bool, int(maxState)+1)
+	for name, def := range registry.BlockStateIDs {
+		r, ok := registry.BlockStateRangeOf(def)
+		if !ok || r.End < r.Start {
+			continue
+		}
+		for st := int(r.Start); st <= int(r.End); st++ {
+			if half, ok := doorHalfOf(name, uint16(st)); ok && half == 1 {
+				table[st] = true
+			}
+		}
+	}
+	return table
+})
+
+func r2308IsUpperDoorState(state uint16) bool {
+	if state == world.AirBlock {
+		return false
+	}
+	table := r2308UpperDoorStateTable()
+	return int(state) < len(table) && table[state]
 }
 
 var r2106WindowHookStateTable = sync.OnceValue(func() []uint8 {

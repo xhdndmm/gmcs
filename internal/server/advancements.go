@@ -202,6 +202,27 @@ type advancementRewardsJSON struct {
 // normalizeAdvancementID 规范化进度 ID：去除空白、转小写；缺少命名空间
 // 时补 minecraft:。空字符串保持空（表示没有 parent）。
 func normalizeAdvancementID(id string) string {
+	// Fast path: already trimmed, lowercase ASCII.
+	if len(id) > 0 && id[0] > ' ' && id[len(id)-1] > ' ' {
+		hasColon := false
+		allClean := true
+		for i := 0; i < len(id); i++ {
+			c := id[i]
+			if c >= 'A' && c <= 'Z' || c >= 0x80 {
+				allClean = false
+				break
+			}
+			if c == ':' {
+				hasColon = true
+			}
+		}
+		if allClean {
+			if hasColon {
+				return id
+			}
+			return "minecraft:" + id
+		}
+	}
 	id = strings.ToLower(strings.TrimSpace(id))
 	if id == "" || strings.Contains(id, ":") {
 		return id

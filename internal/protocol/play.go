@@ -5,6 +5,7 @@
 package protocol
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"math"
@@ -182,17 +183,21 @@ func EncodeLoginPlay(play LoginPlayData) []byte {
 // 0x01 invulnerable、0x02 flying、0x04 allow flying、0x08 creative。
 // 与 1.21.11 ClientboundPlayerAbilitiesPacket 的字段顺序一致。
 func EncodePlayerAbilities(flags uint8, flyingSpeed, walkingSpeed float32) []byte {
-	packet := make([]byte, 0, 10)
-	packet = append(packet, PlayPacketIDPlayerAbilities, flags)
-	packet = AppendFloat32(packet, flyingSpeed)
-	return AppendFloat32(packet, walkingSpeed)
+	packet := make([]byte, 10)
+	packet[0] = PlayPacketIDPlayerAbilities
+	packet[1] = flags
+	binary.BigEndian.PutUint32(packet[2:], math.Float32bits(flyingSpeed))
+	binary.BigEndian.PutUint32(packet[6:], math.Float32bits(walkingSpeed))
+	return packet
 }
 
 // EncodeGameEvent 编码 Game Event 包（13 = 开始等待区块）。
 func EncodeGameEvent(event uint8, value float32) []byte {
-	packet := make([]byte, 0, 6)
-	packet = append(packet, PlayPacketIDGameEvent, event)
-	return AppendFloat32(packet, value)
+	packet := make([]byte, 6)
+	packet[0] = PlayPacketIDGameEvent
+	packet[1] = event
+	binary.BigEndian.PutUint32(packet[2:], math.Float32bits(value))
+	return packet
 }
 
 // PackPosition 将方块坐标打包为协议的 Position 类型（x 26 位、z 26 位、y 12 位）。
@@ -205,70 +210,85 @@ func EncodeBlockChangedAck(sequence int32) []byte {
 	if sequence >= 0 && sequence < 128 {
 		return []byte{PlayPacketIDBlockChangedAck, byte(sequence)}
 	}
-	packet := make([]byte, 0, 1+varIntLen(sequence))
-	packet = append(packet, PlayPacketIDBlockChangedAck)
-	return AppendVarInt(packet, sequence)
+	packet := make([]byte, 1+varIntLen(sequence))
+	packet[0] = PlayPacketIDBlockChangedAck
+	putVarIntAt(packet, 1, sequence)
+	return packet
 }
 
 // EncodeBlockDestruction 编码 Block Destruction（方块破坏进度动画）包。
 // progress 为 0–10 的破坏阶段；-1 表示移除动画（原版 destroyBlockProgress）。
 func EncodeBlockDestruction(entityID int32, x, y, z int, progress int8) []byte {
-	packet := make([]byte, 0, 10+varIntLen(entityID))
-	packet = append(packet, PlayPacketIDBlockDestruction)
-	packet = AppendVarInt(packet, entityID)
-	packet = AppendInt64(packet, PackPosition(x, y, z))
-	return append(packet, byte(progress))
+	packet := make([]byte, 10+varIntLen(entityID))
+	packet[0] = PlayPacketIDBlockDestruction
+	pos := putVarIntAt(packet, 1, entityID)
+	binary.BigEndian.PutUint64(packet[pos:], uint64(PackPosition(x, y, z)))
+	packet[pos+8] = byte(progress)
+	return packet
 }
 
 // EncodeSetDefaultSpawnPosition 编码 Set Default Spawn Position 包。
 func EncodeSetDefaultSpawnPosition(dimension string, x, y, z int, yaw, pitch float32) []byte {
-	packet := make([]byte, 0, 17+varIntLen(int32(len(dimension)))+len(dimension))
-	packet = append(packet, PlayPacketIDSetDefaultSpawn)
-	packet = appendString(packet, dimension)
-	packet = AppendInt64(packet, PackPosition(x, y, z))
-	packet = AppendFloat32(packet, yaw)
-	return AppendFloat32(packet, pitch)
+	size := 17 + varIntLen(int32(len(dimension))) + len(dimension)
+	packet := make([]byte, size)
+	packet[0] = PlayPacketIDSetDefaultSpawn
+	pos := putVarIntAt(packet, 1, int32(len(dimension)))
+	pos += copy(packet[pos:], dimension)
+	binary.BigEndian.PutUint64(packet[pos:], uint64(PackPosition(x, y, z)))
+	binary.BigEndian.PutUint32(packet[pos+8:], math.Float32bits(yaw))
+	binary.BigEndian.PutUint32(packet[pos+12:], math.Float32bits(pitch))
+	return packet
 }
 
 // EncodeSynchronizePlayerPosition 编码 Synchronize Player Position 包。
 // 所有轴均为绝对坐标，flags 为 0。
 func EncodeSynchronizePlayerPosition(teleportID int32, x, y, z, dx, dy, dz float64, yaw, pitch float32) []byte {
-	packet := make([]byte, 0, 61+varIntLen(teleportID))
-	packet = append(packet, PlayPacketIDSynchronizePlayerPos)
-	packet = AppendVarInt(packet, teleportID)
-	packet = AppendFloat64(packet, x)
-	packet = AppendFloat64(packet, y)
-	packet = AppendFloat64(packet, z)
-	packet = AppendFloat64(packet, dx)
-	packet = AppendFloat64(packet, dy)
-	packet = AppendFloat64(packet, dz)
-	packet = AppendFloat32(packet, yaw)
-	packet = AppendFloat32(packet, pitch)
-	return AppendInt32(packet, 0) // Teleport Flags
+	packet := make([]byte, 61+varIntLen(teleportID))
+	packet[0] = PlayPacketIDSynchronizePlayerPos
+	pos := putVarIntAt(packet, 1, teleportID)
+	binary.BigEndian.PutUint64(packet[pos:], math.Float64bits(x))
+	binary.BigEndian.PutUint64(packet[pos+8:], math.Float64bits(y))
+	binary.BigEndian.PutUint64(packet[pos+16:], math.Float64bits(z))
+	binary.BigEndian.PutUint64(packet[pos+24:], math.Float64bits(dx))
+	binary.BigEndian.PutUint64(packet[pos+32:], math.Float64bits(dy))
+	binary.BigEndian.PutUint64(packet[pos+40:], math.Float64bits(dz))
+	binary.BigEndian.PutUint32(packet[pos+48:], math.Float32bits(yaw))
+	binary.BigEndian.PutUint32(packet[pos+52:], math.Float32bits(pitch))
+	// Teleport Flags (4 bytes) already zeroed
+	return packet
 }
 
 // EncodeSetCenterChunk 编码 Set Center Chunk（区块缓存中心）包。
 func EncodeSetCenterChunk(x, z int32) []byte {
-	packet := make([]byte, 0, 1+varIntLen(x)+varIntLen(z))
-	packet = append(packet, PlayPacketIDSetCenterChunk)
-	packet = AppendVarInt(packet, x)
-	return AppendVarInt(packet, z)
+	if uint32(x) <= 0x7f && uint32(z) <= 0x7f {
+		return []byte{PlayPacketIDSetCenterChunk, byte(x), byte(z)}
+	}
+	packet := make([]byte, 1+varIntLen(x)+varIntLen(z))
+	packet[0] = PlayPacketIDSetCenterChunk
+	pos := putVarIntAt(packet, 1, x)
+	putVarIntAt(packet, pos, z)
+	return packet
 }
 
 // EncodeForgetLevelChunk 编码 Forget Level Chunk 包（卸载客户端区块缓存）。
 // 注意字段顺序为 Z、X（与 Set Center Chunk 的 X、Z 相反）。
 func EncodeForgetLevelChunk(x, z int32) []byte {
-	packet := make([]byte, 0, 9)
-	packet = append(packet, PlayPacketIDForgetLevelChunk)
-	packet = AppendInt32(packet, z)
-	return AppendInt32(packet, x)
+	uz, ux := uint32(z), uint32(x)
+	return []byte{
+		PlayPacketIDForgetLevelChunk,
+		byte(uz >> 24), byte(uz >> 16), byte(uz >> 8), byte(uz),
+		byte(ux >> 24), byte(ux >> 16), byte(ux >> 8), byte(ux),
+	}
 }
 
 // EncodeKeepAlivePlay 编码 Play 阶段的 Keep Alive 包。
 func EncodeKeepAlivePlay(id int64) []byte {
-	packet := make([]byte, 0, 9)
-	packet = append(packet, PlayPacketIDKeepAlive)
-	return AppendInt64(packet, id)
+	u := uint64(id)
+	return []byte{
+		PlayPacketIDKeepAlive,
+		byte(u >> 56), byte(u >> 48), byte(u >> 40), byte(u >> 32),
+		byte(u >> 24), byte(u >> 16), byte(u >> 8), byte(u),
+	}
 }
 
 // EncodePlayerInfoAddPlayer 编码 Player Info Update 包，包含 Add Player 与
@@ -603,48 +623,57 @@ func EncodeChangeDifficulty(difficulty uint8, locked bool) []byte {
 
 // EncodeBlockUpdate 编码 Block Update 包（单个方块状态变更）。
 func EncodeBlockUpdate(x, y, z int, state int32) []byte {
-	packet := make([]byte, 0, 9+varIntLen(state))
-	packet = append(packet, PlayPacketIDBlockUpdate)
-	packet = AppendInt64(packet, PackPosition(x, y, z))
-	return AppendVarInt(packet, state)
+	packet := make([]byte, 9+varIntLen(state))
+	packet[0] = PlayPacketIDBlockUpdate
+	binary.BigEndian.PutUint64(packet[1:], uint64(PackPosition(x, y, z)))
+	putVarIntAt(packet, 9, state)
+	return packet
 }
 
 // EncodeUpdateTime 编码 Update Time 包：age 是世界存在的时间（tick），
 // time 是当前时刻（0–23999），tickDayTime 表示客户端应推进时间。
 func EncodeUpdateTime(age, time int64, tickDayTime bool) []byte {
-	packet := make([]byte, 0, 18)
-	packet = append(packet, PlayPacketIDUpdateTime)
-	packet = AppendInt64(packet, age)
-	packet = AppendInt64(packet, time)
-	return AppendBool(packet, tickDayTime)
+	packet := make([]byte, 18)
+	packet[0] = PlayPacketIDUpdateTime
+	binary.BigEndian.PutUint64(packet[1:], uint64(age))
+	binary.BigEndian.PutUint64(packet[9:], uint64(time))
+	if tickDayTime {
+		packet[17] = 1
+	}
+	return packet
 }
 
 // EncodeSetCooldown 编码 Set Cooldown（cooldown group Identifier + 持续 tick）。
 func EncodeSetCooldown(group string, ticks int32) []byte {
 	size := 1 + varIntLen(int32(len(group))) + len(group) + varIntLen(ticks)
-	packet := make([]byte, 0, size)
-	packet = append(packet, PlayPacketIDCooldown)
-	packet = appendString(packet, group)
-	return AppendVarInt(packet, ticks)
+	packet := make([]byte, size)
+	packet[0] = PlayPacketIDCooldown
+	pos := putVarIntAt(packet, 1, int32(len(group)))
+	pos += copy(packet[pos:], group)
+	putVarIntAt(packet, pos, ticks)
+	return packet
 }
 
 // EncodeSetExperience 编码 Set Experience 包（经验条、等级与总经验）。
 func EncodeSetExperience(bar float32, level, total int32) []byte {
-	packet := make([]byte, 0, 5+varIntLen(level)+varIntLen(total))
-	packet = append(packet, PlayPacketIDSetExperience)
-	packet = AppendFloat32(packet, bar)
-	packet = AppendVarInt(packet, level)
-	return AppendVarInt(packet, total)
+	packet := make([]byte, 5+varIntLen(level)+varIntLen(total))
+	packet[0] = PlayPacketIDSetExperience
+	binary.BigEndian.PutUint32(packet[1:], math.Float32bits(bar))
+	pos := putVarIntAt(packet, 5, level)
+	putVarIntAt(packet, pos, total)
+	return packet
 }
 
 // EncodeBlockAction 编码 Block Action 包（方块动画与事件，如箱子开合）。
 // blockID 是方块注册表 ID（不是方块状态 ID）。
 func EncodeBlockAction(x, y, z int, paramA, paramB uint8, blockID int32) []byte {
-	packet := make([]byte, 0, 11+varIntLen(blockID))
-	packet = append(packet, PlayPacketIDBlockAction)
-	packet = AppendInt64(packet, PackPosition(x, y, z))
-	packet = append(packet, paramA, paramB)
-	return AppendVarInt(packet, blockID)
+	packet := make([]byte, 11+varIntLen(blockID))
+	packet[0] = PlayPacketIDBlockAction
+	binary.BigEndian.PutUint64(packet[1:], uint64(PackPosition(x, y, z)))
+	packet[9] = paramA
+	packet[10] = paramB
+	putVarIntAt(packet, 11, blockID)
+	return packet
 }
 
 // WorldEventBrewingStandBrew 是酿造完成的世界事件（音效与粒子）。
@@ -652,18 +681,21 @@ const WorldEventBrewingStandBrew = 1035
 
 // EncodeWorldEvent 编码 World Event 包（effectID、位置、数据与全局标志）。
 func EncodeWorldEvent(effectID int32, x, y, z int, data int32, global bool) []byte {
-	packet := make([]byte, 0, 18)
-	packet = append(packet, PlayPacketIDWorldEvent)
-	packet = AppendInt32(packet, effectID)
-	packet = AppendInt64(packet, PackPosition(x, y, z))
-	packet = AppendInt32(packet, data)
-	return AppendBool(packet, global)
+	packet := make([]byte, 18)
+	packet[0] = PlayPacketIDWorldEvent
+	binary.BigEndian.PutUint32(packet[1:], uint32(effectID))
+	binary.BigEndian.PutUint64(packet[5:], uint64(PackPosition(x, y, z)))
+	binary.BigEndian.PutUint32(packet[13:], uint32(data))
+	if global {
+		packet[17] = 1
+	}
+	return packet
 }
 
 // ParsePlayerInput 解析 Player Input 包，返回原始输入位标志。
 // 位定义（低位在前）：0 前进、1 后退、2 左、3 右、4 跳跃、5 潜行、6 冲刺。
 func ParsePlayerInput(packet []byte) (uint8, error) {
-	packetID, offset, err := DecodeVarInt(packet)
+	packetID, offset, err := r2301ReadVarIntAt(packet, 0)
 	if err != nil || packetID != PlayServerboundPacketIDPlayerInput {
 		return 0, fmt.Errorf("invalid player input packet")
 	}
@@ -686,13 +718,17 @@ const PlayerInputSprint = 1 << 6
 func EncodeRemoveEntities(ids []int32) []byte {
 	size := 1 + varIntLen(int32(len(ids)))
 	for _, id := range ids {
-		size += varIntLen(id)
+		if uint32(id) <= 0x7f {
+			size++
+		} else {
+			size += varIntLen(id)
+		}
 	}
-	packet := make([]byte, 0, size)
-	packet = append(packet, PlayPacketIDRemoveEntities)
-	packet = AppendVarInt(packet, int32(len(ids)))
+	packet := make([]byte, size)
+	packet[0] = PlayPacketIDRemoveEntities
+	pos := putVarIntAt(packet, 1, int32(len(ids)))
 	for _, id := range ids {
-		packet = AppendVarInt(packet, id)
+		pos = putVarIntAt(packet, pos, id)
 	}
 	return packet
 }
@@ -708,24 +744,25 @@ type PlayerAction struct {
 // ParsePlayerAction 解析 Player Action（block_dig）包。
 func ParsePlayerAction(packet []byte) (PlayerAction, error) {
 	var action PlayerAction
-	packetID, offset, err := DecodeVarInt(packet)
+	packetID, offset, err := r2301ReadVarIntAt(packet, 0)
 	if err != nil || packetID != PlayServerboundPacketIDPlayerAction {
 		return action, fmt.Errorf("invalid player action packet")
 	}
-	if action.Status, offset, err = decodeVarIntAt(packet, offset); err != nil {
+	if action.Status, offset, err = r2301ReadVarIntAt(packet, offset); err != nil {
 		return action, err
 	}
-	position, offset, err := DecodeInt64(packet, offset)
-	if err != nil {
-		return action, err
+	if offset+8 > len(packet) {
+		return action, fmt.Errorf("truncated int64")
 	}
+	position := int64(binary.BigEndian.Uint64(packet[offset:]))
+	offset += 8
 	action.X, action.Y, action.Z = UnpackPosition(position)
 	if len(packet) <= offset {
 		return action, fmt.Errorf("player action packet missing face")
 	}
 	action.Face = int8(packet[offset])
 	offset++
-	action.Sequence, _, err = decodeVarIntAt(packet, offset)
+	action.Sequence, _, err = r2301ReadVarIntAt(packet, offset)
 	return action, err
 }
 
@@ -742,45 +779,61 @@ type UseItemOn struct {
 // ParseUseItemOn 解析 Use Item On（block_place）包。
 func ParseUseItemOn(packet []byte) (UseItemOn, error) {
 	var use UseItemOn
-	packetID, offset, err := DecodeVarInt(packet)
+	packetID, offset, err := r2301ReadVarIntAt(packet, 0)
 	if err != nil || packetID != PlayServerboundPacketIDUseItemOn {
 		return use, fmt.Errorf("invalid use item on packet")
 	}
-	if use.Hand, offset, err = decodeVarIntAt(packet, offset); err != nil {
+	if use.Hand, offset, err = r2301ReadVarIntAt(packet, offset); err != nil {
 		return use, err
 	}
 	if use.Hand != 0 && use.Hand != 1 {
 		return use, fmt.Errorf("invalid hand %d", use.Hand)
 	}
-	position, offset, err := DecodeInt64(packet, offset)
-	if err != nil {
-		return use, err
+	if offset+8 > len(packet) {
+		return use, fmt.Errorf("truncated int64")
 	}
+	position := int64(binary.BigEndian.Uint64(packet[offset:]))
+	offset += 8
 	use.X, use.Y, use.Z = UnpackPosition(position)
-	if use.Direction, offset, err = decodeVarIntAt(packet, offset); err != nil {
+	if use.Direction, offset, err = r2301ReadVarIntAt(packet, offset); err != nil {
 		return use, err
 	}
-	if use.CursorX, offset, err = DecodeFloat32(packet, offset); err != nil {
-		return use, err
+	if offset+14 > len(packet) {
+		if use.CursorX, offset, err = DecodeFloat32(packet, offset); err != nil {
+			return use, err
+		}
+		if use.CursorY, offset, err = DecodeFloat32(packet, offset); err != nil {
+			return use, err
+		}
+		if use.CursorZ, offset, err = DecodeFloat32(packet, offset); err != nil {
+			return use, err
+		}
+		if !isFinite32(use.CursorX) || !isFinite32(use.CursorY) || !isFinite32(use.CursorZ) {
+			return use, fmt.Errorf("use item on has non-finite cursor position")
+		}
+		if use.InsideBlock, offset, err = DecodeBool(packet, offset); err != nil {
+			return use, err
+		}
+		if _, offset, err = DecodeBool(packet, offset); err != nil { // worldBorderHit
+			return use, err
+		}
+	} else {
+		use.CursorX = math.Float32frombits(binary.BigEndian.Uint32(packet[offset:]))
+		use.CursorY = math.Float32frombits(binary.BigEndian.Uint32(packet[offset+4:]))
+		use.CursorZ = math.Float32frombits(binary.BigEndian.Uint32(packet[offset+8:]))
+		if !isFinite32(use.CursorX) || !isFinite32(use.CursorY) || !isFinite32(use.CursorZ) {
+			return use, fmt.Errorf("use item on has non-finite cursor position")
+		}
+		if packet[offset+12] > 1 {
+			return use, fmt.Errorf("invalid bool byte %d", packet[offset+12])
+		}
+		use.InsideBlock = packet[offset+12] == 1
+		if packet[offset+13] > 1 {
+			return use, fmt.Errorf("invalid bool byte %d", packet[offset+13])
+		}
+		offset += 14
 	}
-	if use.CursorY, offset, err = DecodeFloat32(packet, offset); err != nil {
-		return use, err
-	}
-	if use.CursorZ, offset, err = DecodeFloat32(packet, offset); err != nil {
-		return use, err
-	}
-	if math.IsNaN(float64(use.CursorX)) || math.IsInf(float64(use.CursorX), 0) ||
-		math.IsNaN(float64(use.CursorY)) || math.IsInf(float64(use.CursorY), 0) ||
-		math.IsNaN(float64(use.CursorZ)) || math.IsInf(float64(use.CursorZ), 0) {
-		return use, fmt.Errorf("use item on has non-finite cursor position")
-	}
-	if use.InsideBlock, offset, err = DecodeBool(packet, offset); err != nil {
-		return use, err
-	}
-	if _, offset, err = DecodeBool(packet, offset); err != nil { // worldBorderHit
-		return use, err
-	}
-	if use.Sequence, _, err = decodeVarIntAt(packet, offset); err != nil {
+	if use.Sequence, _, err = r2301ReadVarIntAt(packet, offset); err != nil {
 		return use, err
 	}
 	return use, nil
@@ -799,27 +852,25 @@ type UseItem struct {
 // hand（VarInt）、sequence（VarInt）、rotation（两个 float32）。
 func ParseUseItem(packet []byte) (UseItem, error) {
 	var use UseItem
-	packetID, offset, err := DecodeVarInt(packet)
+	packetID, offset, err := r2301ReadVarIntAt(packet, 0)
 	if err != nil || packetID != PlayServerboundPacketIDUseItem {
 		return use, fmt.Errorf("invalid use item packet")
 	}
-	if use.Hand, offset, err = decodeVarIntAt(packet, offset); err != nil {
+	if use.Hand, offset, err = r2301ReadVarIntAt(packet, offset); err != nil {
 		return use, err
 	}
 	if use.Hand != 0 && use.Hand != 1 {
 		return use, fmt.Errorf("invalid hand %d", use.Hand)
 	}
-	if use.Sequence, offset, err = decodeVarIntAt(packet, offset); err != nil {
+	if use.Sequence, offset, err = r2301ReadVarIntAt(packet, offset); err != nil {
 		return use, err
 	}
-	if use.Yaw, offset, err = DecodeFloat32(packet, offset); err != nil {
-		return use, err
+	if offset+8 > len(packet) {
+		return use, fmt.Errorf("truncated use item rotation")
 	}
-	if use.Pitch, _, err = DecodeFloat32(packet, offset); err != nil {
-		return use, err
-	}
-	if math.IsNaN(float64(use.Yaw)) || math.IsInf(float64(use.Yaw), 0) ||
-		math.IsNaN(float64(use.Pitch)) || math.IsInf(float64(use.Pitch), 0) {
+	use.Yaw = math.Float32frombits(binary.BigEndian.Uint32(packet[offset:]))
+	use.Pitch = math.Float32frombits(binary.BigEndian.Uint32(packet[offset+4:]))
+	if !isFinite32(use.Yaw) || !isFinite32(use.Pitch) {
 		return use, fmt.Errorf("use item has non-finite rotation")
 	}
 	return use, nil
@@ -867,7 +918,7 @@ const potionContentsComponentID = 49
 // 返回槽位、物品 ID、数量与可保留的组件；数量为 0 表示清空槽位。
 func ParseSetCreativeSlot(packet []byte) (CreativeSlot, error) {
 	var result CreativeSlot
-	packetID, offset, err := DecodeVarInt(packet)
+	packetID, offset, err := r2301ReadVarIntAt(packet, 0)
 	if err != nil || packetID != PlayServerboundPacketIDSetCreativeSlot {
 		return result, fmt.Errorf("invalid set creative slot packet")
 	}
@@ -876,16 +927,16 @@ func ParseSetCreativeSlot(packet []byte) (CreativeSlot, error) {
 		return result, err
 	}
 	result.Slot = int(rawSlot)
-	if result.Count, offset, err = decodeVarIntAt(packet, offset); err != nil {
+	if result.Count, offset, err = r2301ReadVarIntAt(packet, offset); err != nil {
 		return result, err
 	}
 	if result.Count <= 0 {
 		return result, nil
 	}
-	if result.ItemID, offset, err = decodeVarIntAt(packet, offset); err != nil {
+	if result.ItemID, offset, err = r2301ReadVarIntAt(packet, offset); err != nil {
 		return result, err
 	}
-	added, offset, err := decodeVarIntAt(packet, offset)
+	added, offset, err := r2301ReadVarIntAt(packet, offset)
 	if err != nil {
 		return result, err
 	}
@@ -894,7 +945,7 @@ func ParseSetCreativeSlot(packet []byte) (CreativeSlot, error) {
 	}
 	// 1.21.11 的 DataComponentPatch 顺序为：添加数量、移除数量、添加的组件、
 	// 移除的组件 ID（与 item.Stack.AppendSlot 及官方抓包负载一致）。
-	removed, offset, err := decodeVarIntAt(packet, offset)
+	removed, offset, err := r2301ReadVarIntAt(packet, offset)
 	if err != nil {
 		return result, err
 	}
@@ -923,7 +974,7 @@ func ParseSetCreativeSlot(packet []byte) (CreativeSlot, error) {
 	}
 	totalBytes := 0
 	for i := int32(0); i < added; i++ {
-		componentID, next, err := decodeVarIntAt(packet, offset)
+		componentID, next, err := r2301ReadVarIntAt(packet, offset)
 		if err != nil {
 			return result, err
 		}

@@ -101,7 +101,8 @@ const (
 // appendLpVec3 追加低精度向量（1.21.2+：全零为单字节 0x00，否则
 // 6 字节打包值，尺度 >3 时追加一个 VarInt）。
 // 字段布局参考 node-minecraft-protocol 的 lpVec3 实现。
-func appendLpVec3(dst []byte, x, y, z float64) []byte {
+// writeLpVec3 writes a 1.21.2+ low-precision vector into buf and returns its byte length.
+func writeLpVec3(buf *[11]byte, x, y, z float64) int {
 	x, y, z = sanitizeLpVec3(x), sanitizeLpVec3(y), sanitizeLpVec3(z)
 	maxValue := x
 	if maxValue < 0 {
@@ -122,7 +123,8 @@ func appendLpVec3(dst []byte, x, y, z float64) []byte {
 		maxValue = az
 	}
 	if maxValue < lpVec3MinValue {
-		return append(dst, 0x00)
+		buf[0] = 0x00
+		return 1
 	}
 	scale := math.Ceil(maxValue)
 	var markers uint64
@@ -137,18 +139,23 @@ func appendLpVec3(dst []byte, x, y, z float64) []byte {
 		packLpVec3(y*invScale)*0x40000 +
 		packLpVec3(z*invScale)*0x200000000
 	p32 := uint32(packed >> 16)
-	dst = append(dst,
-		byte(packed),
-		byte(packed>>8),
-		byte(p32>>24),
-		byte(p32>>16),
-		byte(p32>>8),
-		byte(p32),
-	)
+	buf[0] = byte(packed)
+	buf[1] = byte(packed >> 8)
+	buf[2] = byte(p32 >> 24)
+	buf[3] = byte(p32 >> 16)
+	buf[4] = byte(p32 >> 8)
+	buf[5] = byte(p32)
 	if scale > 3 {
-		dst = AppendVarInt(dst, int32(math.Floor(scale/4)))
+		v := AppendVarInt(buf[:6], int32(math.Floor(scale/4)))
+		return len(v)
 	}
-	return dst
+	return 6
+}
+
+func appendLpVec3(dst []byte, x, y, z float64) []byte {
+	var buf [11]byte
+	n := writeLpVec3(&buf, x, y, z)
+	return append(dst, buf[:n]...)
 }
 
 func packLpVec3(value float64) uint64 {
@@ -170,7 +177,7 @@ func sanitizeLpVec3(value float64) float64 {
 
 // angleByte 把角度（度）转换为 1/256 圈的字节角度。
 func angleByte(degrees float32) byte {
-	if math.IsNaN(float64(degrees)) || math.IsInf(float64(degrees), 0) {
+	if !isFinite32(degrees) {
 		return 0
 	}
 	return byte(int8(math.Round(float64(degrees) * 256 / 360)))
@@ -189,55 +196,66 @@ func AppendAddEntity(dst []byte, id int32, uuid [16]byte, typeID int32, x, y, z,
 		velocityX, velocityY, velocityZ, yaw, pitch, 0)
 }
 
-func r2101LpVec3Len(x, y, z float64) int {
-	x, y, z = sanitizeLpVec3(x), sanitizeLpVec3(y), sanitizeLpVec3(z)
-	maxValue := x
-	if maxValue < 0 {
-		maxValue = -maxValue
+func putVarIntAt(dst []byte, pos int, value int32) int {
+	encoded := uint32(value)
+	if encoded <= 0x7f {
+		dst[pos] = byte(encoded)
+		return pos + 1
 	}
-	if ay := y; ay < 0 {
-		if -ay > maxValue {
-			maxValue = -ay
-		}
-	} else if ay > maxValue {
-		maxValue = ay
+	for encoded > 0x7f {
+		dst[pos] = byte(encoded&0x7f) | 0x80
+		pos++
+		encoded >>= 7
 	}
-	if az := z; az < 0 {
-		if -az > maxValue {
-			maxValue = -az
-		}
-	} else if az > maxValue {
-		maxValue = az
-	}
-	if maxValue < lpVec3MinValue {
-		return 1
-	}
-	scale := math.Ceil(maxValue)
-	if scale > 3 {
-		return 6 + varIntLen(int32(math.Floor(scale/4)))
-	}
-	return 6
+	dst[pos] = byte(encoded & 0x7f)
+	return pos + 1
 }
 
 // EncodeAddEntityWithData 编码带对象数据（object data，VarInt）的 Add Entity 包。
 // 对象数据的语义由实体类型决定：落方块（FallingBlockEntity）用方块状态 ID。
 func EncodeAddEntityWithData(id int32, uuid [16]byte, typeID int32, x, y, z, velocityX, velocityY, velocityZ float64, yaw, pitch float32, objectData int32) []byte {
-	capHint := 44 + varIntLen(id) + varIntLen(typeID) + varIntLen(objectData) + r2101LpVec3Len(velocityX, velocityY, velocityZ)
-	return AppendAddEntityWithData(make([]byte, 0, capHint), id, uuid, typeID, x, y, z,
-		velocityX, velocityY, velocityZ, yaw, pitch, objectData)
+	var velBuf [11]byte
+	velLen := writeLpVec3(&velBuf, velocityX, velocityY, velocityZ)
+	size := 1 + varIntLen(id) + 16 + varIntLen(typeID) + 24 + velLen + 3 + varIntLen(objectData)
+	packet := make([]byte, size)
+	pos := 0
+	packet[pos] = PlayPacketIDAddEntity
+	pos++
+	pos = putVarIntAt(packet, pos, id)
+	copy(packet[pos:], uuid[:])
+	pos += 16
+	pos = putVarIntAt(packet, pos, typeID)
+	binary.BigEndian.PutUint64(packet[pos:], math.Float64bits(x))
+	binary.BigEndian.PutUint64(packet[pos+8:], math.Float64bits(y))
+	binary.BigEndian.PutUint64(packet[pos+16:], math.Float64bits(z))
+	pos += 24
+	copy(packet[pos:], velBuf[:velLen])
+	pos += velLen
+	yb := angleByte(yaw)
+	packet[pos] = angleByte(pitch)
+	packet[pos+1] = yb
+	packet[pos+2] = yb
+	pos += 3
+	putVarIntAt(packet, pos, objectData)
+	return packet
 }
 
 // AppendAddEntityWithData 把带对象数据的 Add Entity 包追加到 dst。
 func AppendAddEntityWithData(dst []byte, id int32, uuid [16]byte, typeID int32, x, y, z, velocityX, velocityY, velocityZ float64, yaw, pitch float32, objectData int32) []byte {
+	var velBuf [11]byte
+	velLen := writeLpVec3(&velBuf, velocityX, velocityY, velocityZ)
 	packet := AppendVarInt(dst, int32(PlayPacketIDAddEntity))
 	packet = AppendVarInt(packet, id)
 	packet = append(packet, uuid[:]...)
 	packet = AppendVarInt(packet, typeID)
-	packet = AppendFloat64(packet, x)
-	packet = AppendFloat64(packet, y)
-	packet = AppendFloat64(packet, z)
-	packet = appendLpVec3(packet, velocityX, velocityY, velocityZ)
-	packet = append(packet, angleByte(pitch), angleByte(yaw), angleByte(yaw)) // head yaw
+	var coords [24]byte
+	binary.BigEndian.PutUint64(coords[0:], math.Float64bits(x))
+	binary.BigEndian.PutUint64(coords[8:], math.Float64bits(y))
+	binary.BigEndian.PutUint64(coords[16:], math.Float64bits(z))
+	packet = append(packet, coords[:]...)
+	packet = append(packet, velBuf[:velLen]...)
+	yb := angleByte(yaw)
+	packet = append(packet, angleByte(pitch), yb, yb) // head yaw
 	return AppendVarInt(packet, objectData)
 }
 
@@ -255,30 +273,38 @@ func EncodeEntityPositionSync(id int32, x, y, z, velocityX, velocityY, velocityZ
 // AppendEntityPositionSync 把 Entity Position Sync 包追加到 dst
 // （调用方可传池化/栈上缓冲，实现移动广播零堆分配）。
 func AppendEntityPositionSync(dst []byte, id int32, x, y, z, velocityX, velocityY, velocityZ float64, yaw, pitch float32, onGround bool) []byte {
-	packet := AppendVarInt(dst, int32(PlayPacketIDEntityPositionSync))
-	packet = AppendVarInt(packet, id)
-	packet = AppendFloat64(packet, x)
-	packet = AppendFloat64(packet, y)
-	packet = AppendFloat64(packet, z)
-	packet = AppendFloat64(packet, velocityX)
-	packet = AppendFloat64(packet, velocityY)
-	packet = AppendFloat64(packet, velocityZ)
-	packet = AppendFloat32(packet, yaw)
-	packet = AppendFloat32(packet, pitch)
-	return AppendBool(packet, onGround)
+	var buf [EntityPositionSyncMaxSize]byte
+	buf[0] = PlayPacketIDEntityPositionSync
+	pos := putVarIntAt(buf[:], 1, id)
+	binary.BigEndian.PutUint64(buf[pos:], math.Float64bits(x))
+	binary.BigEndian.PutUint64(buf[pos+8:], math.Float64bits(y))
+	binary.BigEndian.PutUint64(buf[pos+16:], math.Float64bits(z))
+	binary.BigEndian.PutUint64(buf[pos+24:], math.Float64bits(velocityX))
+	binary.BigEndian.PutUint64(buf[pos+32:], math.Float64bits(velocityY))
+	binary.BigEndian.PutUint64(buf[pos+40:], math.Float64bits(velocityZ))
+	binary.BigEndian.PutUint32(buf[pos+48:], math.Float32bits(yaw))
+	binary.BigEndian.PutUint32(buf[pos+52:], math.Float32bits(pitch))
+	if onGround {
+		buf[pos+56] = 1
+	}
+	return append(dst, buf[:pos+57]...)
 }
 
 // EncodeEntityDestroy 编码 Remove Entities 包。
 func EncodeEntityDestroy(ids []int32) []byte {
 	size := 1 + varIntLen(int32(len(ids)))
 	for _, id := range ids {
-		size += varIntLen(id)
+		if uint32(id) <= 0x7f {
+			size++
+		} else {
+			size += varIntLen(id)
+		}
 	}
-	packet := make([]byte, 0, size)
-	packet = append(packet, PlayPacketIDEntityDestroy)
-	packet = AppendVarInt(packet, int32(len(ids)))
+	packet := make([]byte, size)
+	packet[0] = PlayPacketIDEntityDestroy
+	pos := putVarIntAt(packet, 1, int32(len(ids)))
 	for _, id := range ids {
-		packet = AppendVarInt(packet, id)
+		pos = putVarIntAt(packet, pos, id)
 	}
 	return packet
 }
@@ -623,18 +649,17 @@ func EncodeEntityMetadataSkinParts(id int32, parts uint8) []byte {
 
 // EncodeEntityEvent 编码 Entity Event 包（entityId 为 int32）。
 func EncodeEntityEvent(id int32, status uint8) []byte {
-	packet := make([]byte, 0, 6)
-	packet = append(packet, PlayPacketIDEntityEvent)
-	packet = AppendInt32(packet, id)
-	return append(packet, status)
+	u := uint32(id)
+	return []byte{PlayPacketIDEntityEvent, byte(u >> 24), byte(u >> 16), byte(u >> 8), byte(u), status}
 }
 
 // EncodeHurtAnimation 编码 Hurt Animation 包（受伤闪红与音效）。
 func EncodeHurtAnimation(id int32, yaw float32) []byte {
-	packet := make([]byte, 0, 5+varIntLen(id))
-	packet = append(packet, PlayPacketIDHurtAnimation)
-	packet = AppendVarInt(packet, id)
-	return AppendFloat32(packet, yaw)
+	packet := make([]byte, 5+varIntLen(id))
+	packet[0] = PlayPacketIDHurtAnimation
+	pos := putVarIntAt(packet, 1, id)
+	binary.BigEndian.PutUint32(packet[pos:], math.Float32bits(yaw))
+	return packet
 }
 
 // EncodeAnimate 编码 Animate 包（实体挥手动画；玩家攻击时广播）。
@@ -642,10 +667,11 @@ func EncodeAnimate(id int32, animation uint8) []byte {
 	if id >= 0 && id < 128 {
 		return []byte{PlayPacketIDAnimate, byte(id), animation}
 	}
-	packet := make([]byte, 0, 2+varIntLen(id))
-	packet = append(packet, PlayPacketIDAnimate)
-	packet = AppendVarInt(packet, id)
-	return append(packet, animation)
+	packet := make([]byte, 2+varIntLen(id))
+	packet[0] = PlayPacketIDAnimate
+	pos := putVarIntAt(packet, 1, id)
+	packet[pos] = animation
+	return packet
 }
 
 // EncodeDamageEvent 编码 Damage Event 包。
@@ -656,28 +682,31 @@ func EncodeDamageEvent(victimID int32, damageTypeID, sourceCauseID, sourceDirect
 	if position != nil {
 		size += 24
 	}
-	packet := make([]byte, 0, size)
-	packet = append(packet, PlayPacketIDDamageEvent)
-	packet = AppendVarInt(packet, victimID)
-	packet = AppendVarInt(packet, damageTypeID)
-	packet = AppendVarInt(packet, sourceCauseID+1)
-	packet = AppendVarInt(packet, sourceDirectID+1)
+	packet := make([]byte, size)
+	packet[0] = PlayPacketIDDamageEvent
+	pos := putVarIntAt(packet, 1, victimID)
+	pos = putVarIntAt(packet, pos, damageTypeID)
+	pos = putVarIntAt(packet, pos, sourceCauseID+1)
+	pos = putVarIntAt(packet, pos, sourceDirectID+1)
 	if position == nil {
-		return AppendBool(packet, false)
+		return packet
 	}
-	packet = AppendBool(packet, true)
-	packet = AppendFloat64(packet, position[0])
-	packet = AppendFloat64(packet, position[1])
-	return AppendFloat64(packet, position[2])
+	packet[pos] = 1
+	pos++
+	binary.BigEndian.PutUint64(packet[pos:], math.Float64bits(position[0]))
+	binary.BigEndian.PutUint64(packet[pos+8:], math.Float64bits(position[1]))
+	binary.BigEndian.PutUint64(packet[pos+16:], math.Float64bits(position[2]))
+	return packet
 }
 
 // EncodeUpdateHealth 编码 Set Health 包。
 func EncodeUpdateHealth(health float32, food int32, saturation float32) []byte {
-	packet := make([]byte, 0, 9+varIntLen(food))
-	packet = append(packet, PlayPacketIDUpdateHealth)
-	packet = AppendFloat32(packet, health)
-	packet = AppendVarInt(packet, food)
-	return AppendFloat32(packet, saturation)
+	packet := make([]byte, 9+varIntLen(food))
+	packet[0] = PlayPacketIDUpdateHealth
+	binary.BigEndian.PutUint32(packet[1:], math.Float32bits(health))
+	pos := putVarIntAt(packet, 5, food)
+	binary.BigEndian.PutUint32(packet[pos:], math.Float32bits(saturation))
+	return packet
 }
 
 // EncodeRespawn 编码 Respawn 包（世界状态 + 保留元数据标志）。
@@ -695,14 +724,15 @@ func EncodeRespawn(spawn SpawnInfo, copyMetadata uint8) []byte {
 // 协议中的 Holder 编码为 ID+1（0 表示内联数据）。
 func EncodeEntitySoundEffect(soundID, category, entityID int32, volume, pitch float32, seed int64) []byte {
 	size := 17 + varIntLen(soundID+1) + varIntLen(category) + varIntLen(entityID)
-	packet := make([]byte, 0, size)
-	packet = append(packet, PlayPacketIDEntitySoundEffect)
-	packet = AppendVarInt(packet, soundID+1)
-	packet = AppendVarInt(packet, category)
-	packet = AppendVarInt(packet, entityID)
-	packet = AppendFloat32(packet, volume)
-	packet = AppendFloat32(packet, pitch)
-	return AppendInt64(packet, seed)
+	packet := make([]byte, size)
+	packet[0] = PlayPacketIDEntitySoundEffect
+	pos := putVarIntAt(packet, 1, soundID+1)
+	pos = putVarIntAt(packet, pos, category)
+	pos = putVarIntAt(packet, pos, entityID)
+	binary.BigEndian.PutUint32(packet[pos:], math.Float32bits(volume))
+	binary.BigEndian.PutUint32(packet[pos+4:], math.Float32bits(pitch))
+	binary.BigEndian.PutUint64(packet[pos+8:], uint64(seed))
+	return packet
 }
 
 func clampSoundCoord(value float64) int32 {
@@ -723,16 +753,17 @@ func clampSoundCoord(value float64) int32 {
 // soundID 使用与 EncodeEntitySoundEffect 相同的 Holder 编码（ID+1）。
 func EncodeSoundEffect(soundID, category int32, x, y, z float64, volume, pitch float32, seed int64) []byte {
 	size := 29 + varIntLen(soundID+1) + varIntLen(category)
-	packet := make([]byte, 0, size)
-	packet = append(packet, PlayPacketIDSoundEffect)
-	packet = AppendVarInt(packet, soundID+1)
-	packet = AppendVarInt(packet, category)
-	packet = AppendInt32(packet, clampSoundCoord(x))
-	packet = AppendInt32(packet, clampSoundCoord(y))
-	packet = AppendInt32(packet, clampSoundCoord(z))
-	packet = AppendFloat32(packet, volume)
-	packet = AppendFloat32(packet, pitch)
-	return AppendInt64(packet, seed)
+	packet := make([]byte, size)
+	packet[0] = PlayPacketIDSoundEffect
+	pos := putVarIntAt(packet, 1, soundID+1)
+	pos = putVarIntAt(packet, pos, category)
+	binary.BigEndian.PutUint32(packet[pos:], uint32(clampSoundCoord(x)))
+	binary.BigEndian.PutUint32(packet[pos+4:], uint32(clampSoundCoord(y)))
+	binary.BigEndian.PutUint32(packet[pos+8:], uint32(clampSoundCoord(z)))
+	binary.BigEndian.PutUint32(packet[pos+12:], math.Float32bits(volume))
+	binary.BigEndian.PutUint32(packet[pos+16:], math.Float32bits(pitch))
+	binary.BigEndian.PutUint64(packet[pos+20:], uint64(seed))
+	return packet
 }
 
 // InteractDetails 是 Interact（serverbound）包的完整字段。
@@ -761,17 +792,38 @@ func ParseInteract(packet []byte) (targetID int32, action int32, err error) {
 // 攻击包不含手字段；交互/交互于位置的动作按客户端实际发送的布局解析。
 func ParseInteractDetails(packet []byte) (InteractDetails, error) {
 	var details InteractDetails
-	packetID, offset, err := DecodeVarInt(packet)
-	if err != nil || packetID != PlayServerboundPacketIDInteract {
+	if len(packet) == 0 {
 		return details, fmt.Errorf("invalid interact packet")
 	}
-	details.TargetID, offset, err = decodeVarIntAt(packet, offset)
-	if err != nil {
-		return details, err
+	var packetID int32
+	var offset int
+	var err error
+	if packet[0] < 0x80 {
+		packetID, offset = int32(packet[0]), 1
+	} else {
+		packetID, offset, err = DecodeVarInt(packet)
+		if err != nil {
+			return details, fmt.Errorf("invalid interact packet")
+		}
 	}
-	details.Action, offset, err = decodeVarIntAt(packet, offset)
-	if err != nil {
-		return details, err
+	if packetID != PlayServerboundPacketIDInteract {
+		return details, fmt.Errorf("invalid interact packet")
+	}
+	if offset < len(packet) && packet[offset] < 0x80 {
+		details.TargetID, offset = int32(packet[offset]), offset+1
+	} else {
+		details.TargetID, offset, err = decodeVarIntAt(packet, offset)
+		if err != nil {
+			return details, err
+		}
+	}
+	if offset < len(packet) && packet[offset] < 0x80 {
+		details.Action, offset = int32(packet[offset]), offset+1
+	} else {
+		details.Action, offset, err = decodeVarIntAt(packet, offset)
+		if err != nil {
+			return details, err
+		}
 	}
 	switch details.Action {
 	case InteractActionAttack:
@@ -783,16 +835,18 @@ func ParseInteractDetails(packet []byte) (InteractDetails, error) {
 		details.TargetX = math.Float32frombits(binary.BigEndian.Uint32(packet[offset:]))
 		details.TargetY = math.Float32frombits(binary.BigEndian.Uint32(packet[offset+4:]))
 		details.TargetZ = math.Float32frombits(binary.BigEndian.Uint32(packet[offset+8:]))
-		if math.IsNaN(float64(details.TargetX)) || math.IsInf(float64(details.TargetX), 0) ||
-			math.IsNaN(float64(details.TargetY)) || math.IsInf(float64(details.TargetY), 0) ||
-			math.IsNaN(float64(details.TargetZ)) || math.IsInf(float64(details.TargetZ), 0) {
+		if !isFinite32(details.TargetX) || !isFinite32(details.TargetY) || !isFinite32(details.TargetZ) {
 			return details, fmt.Errorf("interact target position contains non-finite value")
 		}
 		offset += 12
 		fallthrough
 	case InteractActionInteract:
-		if details.Hand, offset, err = decodeVarIntAt(packet, offset); err != nil {
-			return details, err
+		if offset < len(packet) && packet[offset] < 0x80 {
+			details.Hand, offset = int32(packet[offset]), offset+1
+		} else {
+			if details.Hand, offset, err = decodeVarIntAt(packet, offset); err != nil {
+				return details, err
+			}
 		}
 		if details.Hand != 0 && details.Hand != 1 {
 			return details, fmt.Errorf("invalid interact hand %d", details.Hand)

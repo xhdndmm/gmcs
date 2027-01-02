@@ -72,7 +72,17 @@ func clockwiseDir(dir string) string {
 }
 
 func counterClockwiseDir(dir string) string {
-	return clockwiseDir(clockwiseDir(clockwiseDir(dir)))
+	switch dir {
+	case "north":
+		return "west"
+	case "west":
+		return "south"
+	case "south":
+		return "east"
+	case "east":
+		return "north"
+	}
+	return dir
 }
 
 // yawToFacing 把玩家朝向（yaw）转换为水平朝向名（0=南、90=西、180=北、270=东）。
@@ -360,11 +370,14 @@ func (s *Server) diodeShouldPrioritize(w *world.World, pos [3]int, props map[str
 		return false
 	}
 	outputDir := oppositeDir(facing)
-	name, frontProps, ok := registry.StateProps(s.blockIfLoaded(w, offsetDir(pos, outputDir)))
-	if !ok || (name != repeaterName && name != comparatorName) {
-		return false
+	frontState := s.blockIfLoaded(w, offsetDir(pos, outputDir))
+	if info, ok := r2106RepeaterInfo(frontState); ok {
+		return info.facing != outputDir
 	}
-	return frontProps["facing"] != outputDir
+	if info, ok := r2106ComparatorInfo(frontState); ok {
+		return info.facing != outputDir
+	}
+	return false
 }
 
 // repeaterDelay 解析中继器的 delay 属性（1–4，缺省 1）。
@@ -660,39 +673,65 @@ func (s *Server) comparatorInputSignalFacing(w *world.World, pos [3]int, facing 
 }
 
 var r2106CauldronAnalogTable = sync.OnceValue(func() struct {
-	emptyState uint16
-	emptyOK    bool
-	lavaState  uint16
-	lavaOK     bool
-	waterMin   uint16
-	waterMax   uint16
-	waterOK    bool
-	snowMin    uint16
-	snowMax    uint16
-	snowOK     bool
+	emptyState  uint16
+	emptyOK     bool
+	lavaState   uint16
+	lavaOK      bool
+	waterMin    uint16
+	waterMax    uint16
+	waterOK     bool
+	waterLevels []int8
+	snowMin     uint16
+	snowMax     uint16
+	snowOK      bool
+	snowLevels  []int8
 } {
 	var t struct {
-		emptyState uint16
-		emptyOK    bool
-		lavaState  uint16
-		lavaOK     bool
-		waterMin   uint16
-		waterMax   uint16
-		waterOK    bool
-		snowMin    uint16
-		snowMax    uint16
-		snowOK     bool
+		emptyState  uint16
+		emptyOK     bool
+		lavaState   uint16
+		lavaOK      bool
+		waterMin    uint16
+		waterMax    uint16
+		waterOK     bool
+		waterLevels []int8
+		snowMin     uint16
+		snowMax     uint16
+		snowOK      bool
+		snowLevels  []int8
 	}
 	t.emptyState, t.emptyOK = registry.BlockStateIDs["minecraft:cauldron"]
 	t.lavaState, t.lavaOK = registry.BlockStateIDs["minecraft:lava_cauldron"]
 	if def, ok := registry.BlockStateIDs["minecraft:water_cauldron"]; ok {
 		if r, ok := registry.BlockStateRangeOf(def); ok && r.End >= r.Start {
 			t.waterMin, t.waterMax, t.waterOK = r.Start, r.End, true
+			t.waterLevels = make([]int8, int(r.End-r.Start)+1)
+			for st := r.Start; ; st++ {
+				if level, ok := cauldronLevel(st); ok {
+					t.waterLevels[st-r.Start] = int8(level)
+				} else {
+					t.waterLevels[st-r.Start] = -1
+				}
+				if st == r.End {
+					break
+				}
+			}
 		}
 	}
 	if def, ok := registry.BlockStateIDs["minecraft:powder_snow_cauldron"]; ok {
 		if r, ok := registry.BlockStateRangeOf(def); ok && r.End >= r.Start {
 			t.snowMin, t.snowMax, t.snowOK = r.Start, r.End, true
+			t.snowLevels = make([]int8, int(r.End-r.Start)+1)
+			for st := r.Start; ; st++ {
+				if level, ok := powderSnowCauldronLevel(st); ok {
+					t.snowLevels[st-r.Start] = int8(level)
+				} else {
+					t.snowLevels[st-r.Start] = -1
+				}
+				if st == r.End {
+					break
+				}
+			}
 		}
 	}
 	return t
@@ -710,18 +749,18 @@ func cauldronAnalogSignal(state uint16) (int, bool) {
 		return 3, true
 	}
 	if tab.waterOK && state >= tab.waterMin && state <= tab.waterMax {
-		level, ok := cauldronLevel(state)
-		if !ok {
+		level := tab.waterLevels[state-tab.waterMin]
+		if level < 0 {
 			return 0, false
 		}
-		return level, true
+		return int(level), true
 	}
 	if tab.snowOK && state >= tab.snowMin && state <= tab.snowMax {
-		level, ok := powderSnowCauldronLevel(state)
-		if !ok {
+		level := tab.snowLevels[state-tab.snowMin]
+		if level < 0 {
 			return 0, false
 		}
-		return level, true
+		return int(level), true
 	}
 	if tab.emptyOK && tab.lavaOK && tab.waterOK && tab.snowOK {
 		return 0, false
@@ -758,11 +797,57 @@ const (
 	beeNestBlockName = "minecraft:bee_nest"
 )
 
+type r2309BeehiveRange struct {
+	min    uint16
+	max    uint16
+	valid  bool
+	levels []int8
+}
+
+var r2309BeehiveAnalogTable = sync.OnceValue(func() [2]r2309BeehiveRange {
+	build := func(blockName string) r2309BeehiveRange {
+		def, ok := registry.BlockStateIDs[blockName]
+		if !ok {
+			return r2309BeehiveRange{}
+		}
+		r, ok := registry.BlockStateRangeOf(def)
+		if !ok || r.End < r.Start {
+			return r2309BeehiveRange{}
+		}
+		levels := make([]int8, int(r.End-r.Start)+1)
+		for st := r.Start; ; st++ {
+			levels[st-r.Start] = -1
+			if name, props, ok := registry.StateProps(st); ok && name == blockName {
+				if level, err := strconv.Atoi(props["honey_level"]); err == nil && level >= 0 && level <= 5 {
+					levels[st-r.Start] = int8(level)
+				}
+			}
+			if st == r.End {
+				break
+			}
+		}
+		return r2309BeehiveRange{min: r.Start, max: r.End, valid: true, levels: levels}
+	}
+	return [2]r2309BeehiveRange{build(beehiveBlockName), build(beeNestBlockName)}
+})
+
 // beehiveAnalogSignal 返回蜂箱/蜂巢的比较器模拟输出（原版 1.21.11
 // BeehiveBlock.getAnalogOutputSignal，即 BeehiveBlockEntity.getAnalogOutput）：
 // 直接取 honey_level 方块状态值 0–5，与蜜蜂数量、蜂蜜存量无关。非蜂箱/蜂巢
 // 或状态缺少合法 honey_level 时 ok=false。
 func beehiveAnalogSignal(state uint16) (int, bool) {
+	tbl := r2309BeehiveAnalogTable()
+	if tbl[0].valid && state >= tbl[0].min && state <= tbl[0].max {
+		level := tbl[0].levels[state-tbl[0].min]
+		return int(level), level >= 0
+	}
+	if tbl[1].valid && state >= tbl[1].min && state <= tbl[1].max {
+		level := tbl[1].levels[state-tbl[1].min]
+		return int(level), level >= 0
+	}
+	if tbl[0].valid && tbl[1].valid {
+		return 0, false
+	}
 	name, props, ok := registry.StateProps(state)
 	if !ok {
 		return 0, false

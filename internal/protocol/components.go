@@ -4,7 +4,10 @@
 
 package protocol
 
-import "fmt"
+import (
+	"fmt"
+	"unicode/utf8"
+)
 
 // 数据组件网络编解码（仅覆盖服务器需要理解或原样转发的组件）。
 //
@@ -62,19 +65,54 @@ const (
 	maxComponentTotalNodes   = 4096
 )
 
+// skipStringAtUTF8 validates VarInt length + UTF-8 without allocating a Go string.
+func skipStringAtUTF8(data []byte, offset int) (int, error) {
+	if offset < 0 || offset > len(data) {
+		return offset, fmt.Errorf("string offset out of range")
+	}
+	var length int32
+	var size int
+	if offset < len(data) && data[offset] < 0x80 {
+		length = int32(data[offset])
+		size = 1
+	} else {
+		var err error
+		length, size, err = DecodeVarInt(data[offset:])
+		if err != nil {
+			return offset, err
+		}
+	}
+	if length < 0 || int(length) > len(data)-offset-size {
+		return offset, fmt.Errorf("string length out of range")
+	}
+	start := offset + size
+	end := start + int(length)
+	if !utf8.Valid(data[start:end]) {
+		return offset, fmt.Errorf("string is not valid UTF-8")
+	}
+	return end, nil
+}
+
+func r2301ReadVarIntAt(packet []byte, offset int) (int32, int, error) {
+	if offset >= 0 && offset < len(packet) && packet[offset] < 0x80 {
+		return int32(packet[offset]), offset + 1, nil
+	}
+	return decodeVarIntAt(packet, offset)
+}
+
 // decodeComponentPayload 解析一个组件负载并返回结束偏移。当前只解析
 // 能够安全跳过的组件；其他组件返回 errorUnsupportedComponent。
 func decodeComponentPayload(packet []byte, offset int, id int32) (int, error) {
 	switch id {
 	case 3, 19, componentMapID, componentMapPostProcessing, componentBaseColor:
-		_, next, err := decodeVarIntAt(packet, offset)
+		_, next, err := r2301ReadVarIntAt(packet, offset)
 		return next, err
 	case 54: // trim：material Holder + pattern Holder
-		_, next, err := decodeVarIntAt(packet, offset)
+		_, next, err := r2301ReadVarIntAt(packet, offset)
 		if err != nil {
 			return offset, err
 		}
-		_, end, err := decodeVarIntAt(packet, next)
+		_, end, err := r2301ReadVarIntAt(packet, next)
 		return end, err
 	case componentDyedColor, componentMinimumAttackCharge:
 		if offset+4 > len(packet) {
@@ -91,6 +129,48 @@ func decodeComponentPayload(packet []byte, offset int, id int32) (int, error) {
 	case potionContentsComponentID:
 		_, next, err := decodePotionContents(packet, offset)
 		return next, err
+	case 74: // block_state：map<String, String>
+		count, next, err := r2301ReadVarIntAt(packet, offset)
+		if err != nil {
+			return next, err
+		}
+		if count < 0 || count > 128 {
+			return next, fmt.Errorf("invalid block state property count %d", count)
+		}
+		offset = next
+		for i := int32(0); i < count; i++ {
+			if offset, err = skipStringAtUTF8(packet, offset); err != nil {
+				return offset, err
+			}
+			if offset, err = skipStringAtUTF8(packet, offset); err != nil {
+				return offset, err
+			}
+		}
+		return offset, nil
+	case componentLodestoneTracker:
+		if offset >= len(packet) || packet[offset] > 1 {
+			return offset, fmt.Errorf("invalid lodestone tracker target flag")
+		}
+		if packet[offset] == 1 {
+			offset++
+			next, err := skipStringAtUTF8(packet, offset)
+			if err != nil {
+				return offset, err
+			}
+			offset = next
+			if offset+8 > len(packet) {
+				return offset, fmt.Errorf("truncated lodestone tracker position")
+			}
+			offset += 8
+		} else {
+			offset++
+		}
+		if offset >= len(packet) || packet[offset] > 1 {
+			return offset, fmt.Errorf("invalid lodestone tracker tracked flag")
+		}
+		return offset + 1, nil
+	case componentCustomModelData:
+		return decodeCustomModelData(packet, offset)
 	}
 	nodes := 0
 	nbtBudget := maxNBTSkipNodes
@@ -107,12 +187,12 @@ func decodeComponentPayloadDepth(packet []byte, offset int, id int32, depth int,
 	}
 	switch id {
 	case 3, 19: // damage / repair_cost：单个 VarInt
-		_, next, err := decodeVarIntAt(packet, offset)
+		_, next, err := r2301ReadVarIntAt(packet, offset)
 		return next, err
 	case 6: // custom_name：网络 NBT 文本组件
 		return skipNBTWithBudget(packet, offset, nbtBudget)
 	case 13, 41: // enchantments / stored_enchantments：map<Holder, VarInt>
-		count, offset, err := decodeVarIntAt(packet, offset)
+		count, offset, err := r2301ReadVarIntAt(packet, offset)
 		if err != nil {
 			return offset, err
 		}
@@ -120,20 +200,20 @@ func decodeComponentPayloadDepth(packet []byte, offset int, id int32, depth int,
 			return offset, fmt.Errorf("invalid enchantment count %d", count)
 		}
 		for i := int32(0); i < count; i++ {
-			if _, offset, err = decodeVarIntAt(packet, offset); err != nil {
+			if _, offset, err = r2301ReadVarIntAt(packet, offset); err != nil {
 				return offset, err
 			}
-			if _, offset, err = decodeVarIntAt(packet, offset); err != nil {
+			if _, offset, err = r2301ReadVarIntAt(packet, offset); err != nil {
 				return offset, err
 			}
 		}
 		return offset, nil
 	case 54: // trim：material Holder + pattern Holder
-		_, next, err := decodeVarIntAt(packet, offset)
+		_, next, err := r2301ReadVarIntAt(packet, offset)
 		if err != nil {
 			return offset, err
 		}
-		_, end, err := decodeVarIntAt(packet, next)
+		_, end, err := r2301ReadVarIntAt(packet, next)
 		return end, err
 	case potionContentsComponentID:
 		_, next, err := decodePotionContents(packet, offset)
@@ -146,10 +226,10 @@ func decodeComponentPayloadDepth(packet []byte, offset int, id int32, depth int,
 		}
 		return offset + 4, nil
 	case componentMapID, componentMapPostProcessing, componentBaseColor:
-		_, next, err := decodeVarIntAt(packet, offset)
+		_, next, err := r2301ReadVarIntAt(packet, offset)
 		return next, err
 	case componentBannerPatterns:
-		count, offset, err := decodeVarIntAt(packet, offset)
+		count, offset, err := r2301ReadVarIntAt(packet, offset)
 		if err != nil {
 			return offset, err
 		}
@@ -157,7 +237,7 @@ func decodeComponentPayloadDepth(packet []byte, offset int, id int32, depth int,
 			return offset, fmt.Errorf("invalid banner pattern count %d", count)
 		}
 		for i := int32(0); i < count; i++ {
-			holder, next, err := decodeVarIntAt(packet, offset)
+			holder, next, err := r2301ReadVarIntAt(packet, offset)
 			if err != nil {
 				return offset, err
 			}
@@ -167,7 +247,7 @@ func decodeComponentPayloadDepth(packet []byte, offset int, id int32, depth int,
 			if holder <= 0 {
 				return offset, errUnsupportedComponents
 			}
-			if _, next, err := decodeVarIntAt(packet, offset); err != nil {
+			if _, next, err := r2301ReadVarIntAt(packet, offset); err != nil {
 				return offset, err
 			} else {
 				offset = next
@@ -175,7 +255,7 @@ func decodeComponentPayloadDepth(packet []byte, offset int, id int32, depth int,
 		}
 		return offset, nil
 	case componentSuspiciousStewEffect:
-		count, offset, err := decodeVarIntAt(packet, offset)
+		count, offset, err := r2301ReadVarIntAt(packet, offset)
 		if err != nil {
 			return offset, err
 		}
@@ -183,12 +263,12 @@ func decodeComponentPayloadDepth(packet []byte, offset int, id int32, depth int,
 			return offset, fmt.Errorf("invalid stew effect count %d", count)
 		}
 		for i := int32(0); i < count; i++ {
-			if _, next, err := decodeVarIntAt(packet, offset); err != nil {
+			if _, next, err := r2301ReadVarIntAt(packet, offset); err != nil {
 				return offset, err
 			} else {
 				offset = next
 			}
-			if _, next, err := decodeVarIntAt(packet, offset); err != nil {
+			if _, next, err := r2301ReadVarIntAt(packet, offset); err != nil {
 				return offset, err
 			} else {
 				offset = next
@@ -198,7 +278,7 @@ func decodeComponentPayloadDepth(packet []byte, offset int, id int32, depth int,
 	case componentWrittenBookContent:
 		return decodeWrittenBookContent(packet, offset, nbtBudget)
 	case componentPotDecorations:
-		count, offset, err := decodeVarIntAt(packet, offset)
+		count, offset, err := r2301ReadVarIntAt(packet, offset)
 		if err != nil {
 			return offset, err
 		}
@@ -206,7 +286,7 @@ func decodeComponentPayloadDepth(packet []byte, offset int, id int32, depth int,
 			return offset, fmt.Errorf("invalid pot decorations count %d", count)
 		}
 		for i := int32(0); i < count; i++ {
-			if _, offset, err = decodeVarIntAt(packet, offset); err != nil {
+			if _, offset, err = r2301ReadVarIntAt(packet, offset); err != nil {
 				return offset, err
 			}
 		}
@@ -214,12 +294,12 @@ func decodeComponentPayloadDepth(packet []byte, offset int, id int32, depth int,
 	case componentFireworkExplosion:
 		return decodeFireworkExplosion(packet, offset)
 	case componentFireworks:
-		flight, offset, err := decodeVarIntAt(packet, offset)
+		flight, offset, err := r2301ReadVarIntAt(packet, offset)
 		if err != nil {
 			return offset, err
 		}
 		_ = flight
-		count, offset, err := decodeVarIntAt(packet, offset)
+		count, offset, err := r2301ReadVarIntAt(packet, offset)
 		if err != nil {
 			return offset, err
 		}
@@ -234,7 +314,7 @@ func decodeComponentPayloadDepth(packet []byte, offset int, id int32, depth int,
 		}
 		return offset, nil
 	case componentChargedProjectiles, componentContainer:
-		count, offset, err := decodeVarIntAt(packet, offset)
+		count, offset, err := r2301ReadVarIntAt(packet, offset)
 		if err != nil {
 			return offset, err
 		}
@@ -249,7 +329,7 @@ func decodeComponentPayloadDepth(packet []byte, offset int, id int32, depth int,
 		}
 		return offset, nil
 	case 74: // block_state：map<String, String>
-		count, offset, err := decodeVarIntAt(packet, offset)
+		count, offset, err := r2301ReadVarIntAt(packet, offset)
 		if err != nil {
 			return offset, err
 		}
@@ -257,10 +337,10 @@ func decodeComponentPayloadDepth(packet []byte, offset int, id int32, depth int,
 			return offset, fmt.Errorf("invalid block state property count %d", count)
 		}
 		for i := int32(0); i < count; i++ {
-			if _, offset, err = readStringAt(packet, offset); err != nil {
+			if offset, err = skipStringAtUTF8(packet, offset); err != nil {
 				return offset, err
 			}
-			if _, offset, err = readStringAt(packet, offset); err != nil {
+			if offset, err = skipStringAtUTF8(packet, offset); err != nil {
 				return offset, err
 			}
 		}
@@ -269,7 +349,7 @@ func decodeComponentPayloadDepth(packet []byte, offset int, id int32, depth int,
 		// 收纳袋内容（BundleContents 的 list codec）：VarInt 条目数 + 该数量个
 		// 嵌套 ItemStack，与 container 组件的嵌套结构相同。条目上限 64 来自原版
 		// 权重上限（最轻的单件权重为 1/64）。
-		count, offset, err := decodeVarIntAt(packet, offset)
+		count, offset, err := r2301ReadVarIntAt(packet, offset)
 		if err != nil {
 			return offset, err
 		}
@@ -287,19 +367,19 @@ func decodeComponentPayloadDepth(packet []byte, offset int, id int32, depth int,
 		// Holder<Instrument>：VarInt 1（引用）+ VarInt（同步注册表 ID + 1）。
 		// 首值 0 表示内联值（客户端不会发送内联 instrument），与
 		// banner_patterns 的处理一致：拒绝而不是误解析。
-		kind, offset, err := decodeVarIntAt(packet, offset)
+		kind, offset, err := r2301ReadVarIntAt(packet, offset)
 		if err != nil {
 			return offset, err
 		}
 		if kind != 1 {
 			return offset, errUnsupportedComponents
 		}
-		_, next, err := decodeVarIntAt(packet, offset)
+		_, next, err := r2301ReadVarIntAt(packet, offset)
 		return next, err
 	case componentProfile:
 		return decodeResolvableProfile(packet, offset)
 	case 58: // block_entity_data：block_entity_type registry id + 网络 NBT compound
-		_, next, err := decodeVarIntAt(packet, offset)
+		_, next, err := r2301ReadVarIntAt(packet, offset)
 		if err != nil {
 			return offset, err
 		}
@@ -312,7 +392,7 @@ func decodeComponentPayloadDepth(packet []byte, offset int, id int32, depth int,
 		}
 		if packet[offset] == 1 {
 			offset++
-			_, next, err := readStringAt(packet, offset)
+			next, err := skipStringAtUTF8(packet, offset)
 			if err != nil {
 				return offset, err
 			}
@@ -350,11 +430,10 @@ func decodeComponentPayloadDepth(packet []byte, offset int, id int32, depth int,
 		isHolder := packet[offset] == 1
 		offset++
 		if isHolder {
-			_, next, err := decodeVarIntAt(packet, offset)
+			_, next, err := r2301ReadVarIntAt(packet, offset)
 			return next, err
 		}
-		_, next, err := readStringAt(packet, offset)
-		return next, err
+		return skipStringAtUTF8(packet, offset)
 	case componentAttackRange:
 		// AttackRange.STREAM_CODEC: 6 * float32 (24 bytes)
 		if offset+24 > len(packet) {
@@ -367,11 +446,11 @@ func decodeComponentPayloadDepth(packet []byte, offset int, id int32, depth int,
 		return decodeKineticWeapon(packet, offset)
 	case componentSwingAnimation:
 		// SwingAnimation.STREAM_CODEC: VarInt type + VarInt duration
-		_, next, err := decodeVarIntAt(packet, offset)
+		_, next, err := r2301ReadVarIntAt(packet, offset)
 		if err != nil {
 			return offset, err
 		}
-		_, end, err := decodeVarIntAt(packet, next)
+		_, end, err := r2301ReadVarIntAt(packet, next)
 		return end, err
 	}
 	return offset, errUnsupportedComponents
@@ -386,13 +465,13 @@ func decodeOptionalSoundEvent(packet []byte, offset int) (int, error) {
 	if !present {
 		return offset, nil
 	}
-	holder, next, err := decodeVarIntAt(packet, offset)
+	holder, next, err := r2301ReadVarIntAt(packet, offset)
 	if err != nil {
 		return offset, err
 	}
 	offset = next
 	if holder == 0 {
-		if _, offset, err = readStringAt(packet, offset); err != nil {
+		if offset, err = skipStringAtUTF8(packet, offset); err != nil {
 			return offset, err
 		}
 		if offset >= len(packet) || packet[offset] > 1 {
@@ -432,7 +511,7 @@ func decodeOptionalKineticCondition(packet []byte, offset int) (int, error) {
 		return offset, nil
 	}
 	var err error
-	if _, offset, err = decodeVarIntAt(packet, offset); err != nil {
+	if _, offset, err = r2301ReadVarIntAt(packet, offset); err != nil {
 		return offset, err
 	}
 	if offset+8 > len(packet) {
@@ -443,10 +522,10 @@ func decodeOptionalKineticCondition(packet []byte, offset int) (int, error) {
 
 func decodeKineticWeapon(packet []byte, offset int) (int, error) {
 	var err error
-	if _, offset, err = decodeVarIntAt(packet, offset); err != nil {
+	if _, offset, err = r2301ReadVarIntAt(packet, offset); err != nil {
 		return offset, err
 	}
-	if _, offset, err = decodeVarIntAt(packet, offset); err != nil {
+	if _, offset, err = r2301ReadVarIntAt(packet, offset); err != nil {
 		return offset, err
 	}
 	for i := 0; i < 3; i++ {
@@ -504,7 +583,7 @@ func decodeResolvableProfile(packet []byte, offset int) (int, error) {
 			offset += 16
 		}
 	}
-	count, offset, err := decodeVarIntAt(packet, offset)
+	count, offset, err := r2301ReadVarIntAt(packet, offset)
 	if err != nil {
 		return offset, err
 	}
@@ -546,7 +625,7 @@ func decodeResolvableProfile(packet []byte, offset int) (int, error) {
 }
 
 func r1501SkipStringAt(packet []byte, offset int) (int, int, error) {
-	length, next, err := decodeVarIntAt(packet, offset)
+	length, next, err := r2301ReadVarIntAt(packet, offset)
 	if err != nil {
 		return 0, offset, err
 	}
@@ -567,7 +646,7 @@ func r1501ReadProfileBool(packet []byte, offset int) (bool, int, error) {
 // list<Float>、list<Bool>、list<String>、list<Int>，每个列表是 VarInt 条目数
 // 加对应元素（float 4 字节、bool 1 字节、string 带 VarInt 长度、int 为 VarInt）。
 func decodeCustomModelData(packet []byte, offset int) (int, error) {
-	count, offset, err := decodeVarIntAt(packet, offset)
+	count, offset, err := r2301ReadVarIntAt(packet, offset)
 	if err != nil {
 		return offset, err
 	}
@@ -579,7 +658,7 @@ func decodeCustomModelData(packet []byte, offset int) (int, error) {
 	}
 	offset += int(count) * 4
 
-	count, offset, err = decodeVarIntAt(packet, offset)
+	count, offset, err = r2301ReadVarIntAt(packet, offset)
 	if err != nil {
 		return offset, err
 	}
@@ -588,7 +667,7 @@ func decodeCustomModelData(packet []byte, offset int) (int, error) {
 	}
 	offset += int(count)
 
-	count, offset, err = decodeVarIntAt(packet, offset)
+	count, offset, err = r2301ReadVarIntAt(packet, offset)
 	if err != nil {
 		return offset, err
 	}
@@ -596,12 +675,12 @@ func decodeCustomModelData(packet []byte, offset int) (int, error) {
 		return offset, fmt.Errorf("invalid custom model data string count %d", count)
 	}
 	for i := int32(0); i < count; i++ {
-		if _, offset, err = readStringAt(packet, offset); err != nil {
+		if offset, err = skipStringAtUTF8(packet, offset); err != nil {
 			return offset, err
 		}
 	}
 
-	count, offset, err = decodeVarIntAt(packet, offset)
+	count, offset, err = r2301ReadVarIntAt(packet, offset)
 	if err != nil {
 		return offset, err
 	}
@@ -609,7 +688,7 @@ func decodeCustomModelData(packet []byte, offset int) (int, error) {
 		return offset, fmt.Errorf("invalid custom model data color count %d", count)
 	}
 	for i := int32(0); i < count; i++ {
-		if _, offset, err = decodeVarIntAt(packet, offset); err != nil {
+		if _, offset, err = r2301ReadVarIntAt(packet, offset); err != nil {
 			return offset, err
 		}
 	}
@@ -701,7 +780,7 @@ func skipNBTWithBudget(data []byte, offset int, budget *int) (int, error) {
 // decodeFilterableString 解析 Filterable<String>：
 // 原始字符串 + bool +（为 true 时）过滤后字符串。
 func decodeFilterableString(packet []byte, offset int) (int, error) {
-	_, next, err := readStringAt(packet, offset)
+	next, err := skipStringAtUTF8(packet, offset)
 	if err != nil {
 		return offset, err
 	}
@@ -715,7 +794,7 @@ func decodeFilterableString(packet []byte, offset int) (int, error) {
 		return offset, fmt.Errorf("invalid filterable flag")
 	}
 	if filtered == 1 {
-		_, next, err := readStringAt(packet, offset)
+		next, err := skipStringAtUTF8(packet, offset)
 		if err != nil {
 			return offset, err
 		}
@@ -758,16 +837,16 @@ func decodeWrittenBookContent(packet []byte, offset int, nbtBudget *int) (int, e
 	if err != nil {
 		return offset, err
 	}
-	_, offset, err = readStringAt(packet, offset)
+	offset, err = skipStringAtUTF8(packet, offset)
 	if err != nil {
 		return offset, err
 	}
-	if _, next, err := decodeVarIntAt(packet, offset); err != nil {
+	if _, next, err := r2301ReadVarIntAt(packet, offset); err != nil {
 		return offset, err
 	} else {
 		offset = next
 	}
-	pages, offset, err := decodeVarIntAt(packet, offset)
+	pages, offset, err := r2301ReadVarIntAt(packet, offset)
 	if err != nil {
 		return offset, err
 	}

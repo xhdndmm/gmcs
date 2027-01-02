@@ -266,16 +266,20 @@ func (c *GeneratedChunk) setBlockIDInRange(x, y, z int, id uint16) {
 		return
 	}
 	c.blocks[idx] = id
-	entry := blockEntryByID(id)
+	snap := blockInternSnap.Load()
+	var entry internedBlock
+	if snap != nil && int(id) < len(snap.entries) {
+		entry = snap.entries[id]
+	} else {
+		entry = blockEntryByID(id)
+	}
 	slot := (z-c.MinZ)*16 + (x - c.MinX)
-	var snap *blockInternSnapshot
 	// WORLD_SURFACE_WG：任何非空气方块。
 	if !entry.isAir {
 		if y > c.heights[slot] {
 			c.heights[slot] = y
 		}
 	} else if y == c.heights[slot] {
-		snap = blockInternSnap.Load()
 		top := c.MinY - 1
 		step := 256
 		pos := idx - step
@@ -294,9 +298,6 @@ func (c *GeneratedChunk) setBlockIDInRange(x, y, z int, id uint16) {
 			c.oceanHeights[slot] = y
 		}
 	} else if y == c.oceanHeights[slot] {
-		if snap == nil {
-			snap = blockInternSnap.Load()
-		}
 		top := c.MinY - 1
 		step := 256
 		pos := idx - step
@@ -1072,20 +1073,24 @@ func (r *Router) fillBaseChunkCells(chunk *GeneratedChunk, sampler *ChunkSampler
 					m001 > 0 && m101 > 0 && m011 > 0 && m111 > 0 {
 					if !cellCheckOre {
 						if cw == 4 {
+							colBase0 := localZ0*16 + localX0
+							yBase := (cellY0 - minY) * 256
 							for ly := 0; ly < ch; ly++ {
-								yBase := (cellY0 + ly - minY) * 256
+								row := yBase + colBase0
 								for lz := 0; lz < 4; lz++ {
-									row := yBase + (localZ0+lz)*16 + localX0
 									s := blocks[row : row+4]
 									s[0], s[1], s[2], s[3] = stoneID, stoneID, stoneID, stoneID
+									row += 16
 								}
+								yBase += 256
 							}
+							colBase := colBase0
 							for lz := 0; lz < 4; lz++ {
-								colBase := (localZ0+lz)*16 + localX0
 								h := chunk.heights[colBase : colBase+4]
 								h[0], h[1], h[2], h[3] = cellYMax, cellYMax, cellYMax, cellYMax
 								oh := chunk.oceanHeights[colBase : colBase+4]
 								oh[0], oh[1], oh[2], oh[3] = cellYMax, cellYMax, cellYMax, cellYMax
+								colBase += 16
 							}
 						} else {
 							for ly := 0; ly < ch; ly++ {

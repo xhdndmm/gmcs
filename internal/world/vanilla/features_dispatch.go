@@ -1155,7 +1155,7 @@ func blockStateIDForPredicate(block SurfaceBlock) (uint16, bool) {
 }
 
 func isLeafBlock(name string) bool {
-	return strings.HasSuffix(name, "_leaves") || name == "minecraft:azalea_leaves" || name == "minecraft:flowering_azalea_leaves"
+	return len(name) >= 7 && name[len(name)-7:] == "_leaves"
 }
 
 func (r *Router) blockPredicateMatches(chunk *GeneratedChunk, predicate *blockPredicate, x, y, z int) bool {
@@ -2128,14 +2128,17 @@ func r2103ReleasePosSet(m map[[3]int]struct{}) {
 //	}
 //	return true;
 func (r *Router) placeVegetationGround(world *featureWorld, configuration vegetationPatchConfiguration, random *legacyRandom, cursor featurePosition, depth, direction int) bool {
-	tag := strings.TrimPrefix(configuration.replaceable, "#")
+	tag := configuration.replaceable
+	if len(tag) > 0 && tag[0] == '#' {
+		tag = tag[1:]
+	}
 	for i := 0; i < depth; i++ {
 		ground := configuration.ground.sample(random)
 		existing := world.BlockAt(cursor.x, cursor.y, cursor.z)
 		if ground.Name == existing.Name {
 			continue
 		}
-		if !r.vegetationReplaceable(tag, existing) {
+		if !r.vegetationReplaceableTrimmed(tag, existing) {
 			return i != 0
 		}
 		world.SetBlock(cursor.x, cursor.y, cursor.z, ground)
@@ -2145,9 +2148,16 @@ func (r *Router) placeVegetationGround(world *featureWorld, configuration vegeta
 }
 
 func (r *Router) vegetationReplaceable(tag string, block SurfaceBlock) bool {
+	if len(tag) > 0 && tag[0] == '#' {
+		tag = tag[1:]
+	}
+	return r.vegetationReplaceableTrimmed(tag, block)
+}
+
+func (r *Router) vegetationReplaceableTrimmed(tag string, block SurfaceBlock) bool {
 	if tag == "" {
 		return !block.IsAir() && !block.HasFluid()
 	}
 	state, err := registry.BlockStateID(block.Name)
-	return err == nil && registry.BlockTagContains(strings.TrimPrefix(tag, "#"), state)
+	return err == nil && registry.BlockTagContains(tag, state)
 }

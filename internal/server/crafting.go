@@ -140,13 +140,33 @@ func (b craftSlotBacking) Supported(index int) bool {
 	return index != 0
 }
 
-// windowZeroEquipSlots 是玩家物品栏窗口（window 0）的盔甲槽：菜单槽位 → 装备槽名
-// （原版 InventoryMenu：5..8 头/胸/腿/脚；45 副手）。
-var windowZeroEquipSlots = map[int]string{5: "head", 6: "chest", 7: "legs", 8: "feet"}
+func windowZeroEquipSlotName(slot int) (string, bool) {
+	switch slot {
+	case 5:
+		return "head", true
+	case 6:
+		return "chest", true
+	case 7:
+		return "legs", true
+	case 8:
+		return "feet", true
+	}
+	return "", false
+}
 
-// equipSlotMenuSlot 是装备槽名 → 玩家物品栏窗口中的盔甲槽位
-// （原版 InventoryMenu 的 8 - EquipmentSlot.getIndex()）。
-var equipSlotMenuSlot = map[string]int{"head": 5, "chest": 6, "legs": 7, "feet": 8}
+func equipSlotMenuIndex(equip string) (int, bool) {
+	switch equip {
+	case "head":
+		return 5, true
+	case "chest":
+		return 6, true
+	case "legs":
+		return 7, true
+	case "feet":
+		return 8, true
+	}
+	return 0, false
+}
 
 // CanPlace 实现原版各槽位的 Slot.mayPlace：玩家物品栏窗口的盔甲槽只接受
 // 对应部位的装备（原版 ArmorSlot：物品 mincraft:equippable 组件的 slot 必须匹配），
@@ -158,7 +178,7 @@ func (b craftSlotBacking) CanPlace(slot int, stack item.Stack) bool {
 	if !b.windowZero {
 		return true
 	}
-	if equip, ok := windowZeroEquipSlots[slot]; ok {
+	if equip, ok := windowZeroEquipSlotName(slot); ok {
 		return registry.PlayerEquippableSlot(stack.ItemID) == equip
 	}
 	return true
@@ -170,7 +190,7 @@ func (b craftSlotBacking) CanPickup(slot int, player *session) bool {
 	if !b.windowZero || player.gameModeID() == uint8(config.GameModeCreative) {
 		return true
 	}
-	if _, ok := windowZeroEquipSlots[slot]; !ok {
+	if slot < 5 || slot > 8 {
 		return true
 	}
 	return !hasBindingCurse(b.Get(slot))
@@ -179,10 +199,8 @@ func (b craftSlotBacking) CanPickup(slot int, player *session) bool {
 // SlotLimit 实现原版 Slot.getMaxStackSize：玩家物品栏窗口的盔甲槽为 1
 // （原版 ArmorSlot.getMaxStackSize 恒为 1；头颅/南瓜等可堆叠装备因此只能放 1 个）。
 func (b craftSlotBacking) SlotLimit(slot int) int32 {
-	if b.windowZero {
-		if _, ok := windowZeroEquipSlots[slot]; ok {
-			return 1
-		}
+	if b.windowZero && slot >= 5 && slot <= 8 {
+		return 1
 	}
 	return 0
 }
@@ -195,7 +213,7 @@ func equipQuickMoveTarget(working []item.Stack, stack item.Stack) int {
 	if equip == "" {
 		return 0
 	}
-	if target, ok := equipSlotMenuSlot[equip]; ok && working[target].IsEmpty() {
+	if target, ok := equipSlotMenuIndex(equip); ok && working[target].IsEmpty() {
 		return target
 	}
 	if equip == "offhand" && working[45].IsEmpty() {
@@ -240,17 +258,13 @@ func craftingResultOfGrid(grid []item.Stack, width int) item.Stack {
 
 func craftingResultOfGridWithServer(s *Server, grid []item.Stack, width int) item.Stack {
 	var (
-		idsBuf    [9]int32
-		windowBuf [10]item.Stack
-		ids       []int32
-		window    []item.Stack
+		idsBuf [9]int32
+		ids    []int32
 	)
 	if len(grid) <= len(idsBuf) {
 		ids = idsBuf[:len(grid)]
-		window = windowBuf[:1+len(grid)]
 	} else {
 		ids = make([]int32, len(grid))
-		window = make([]item.Stack, 1+len(grid))
 	}
 	nonEmpty := 0
 	for i, stack := range grid {
@@ -262,17 +276,14 @@ func craftingResultOfGridWithServer(s *Server, grid []item.Stack, width int) ite
 	if nonEmpty == 0 {
 		return item.Empty()
 	}
-	// 修复/药箭配方按合成窗口的布局读取（下标 0 是结果槽占位，合成格从 1 开始），
-	// 仅在非空格数量满足条件时构造窗口切片并调用。
+	// 修复/药箭配方直接读取合成格，避免构造带下标偏移 1 的临时窗口副本。
 	if nonEmpty == 2 {
-		copy(window[1:], grid)
-		if result, ok := repairCraftingResult(grid, window, width); ok {
+		if result, ok := repairCraftingResult(grid, nil, width); ok {
 			return result
 		}
 	}
 	if width == 3 && nonEmpty == 9 {
-		copy(window[1:], grid)
-		if result, ok := tippedArrowCraftingResult(grid, window, width); ok {
+		if result, ok := tippedArrowCraftingResult(grid, nil, width); ok {
 			return result
 		}
 	}
@@ -382,14 +393,21 @@ func tippedArrowCraftingResult(grid, working []item.Stack, width int) (item.Stac
 	if width != 3 {
 		return item.Stack{}, false
 	}
-	stacks := working
-	if stacks == nil {
+	var (
+		stacks []item.Stack
+		offset int
+	)
+	if working != nil {
+		stacks = working
+		offset = 1
+	} else {
 		stacks = grid
+		offset = 0
 	}
-	if len(stacks) < 10 {
+	if len(stacks) < offset+9 {
 		return item.Stack{}, false
 	}
-	center := stacks[1+4]
+	center := stacks[offset+4]
 	if center.IsEmpty() {
 		return item.Stack{}, false
 	}
@@ -409,7 +427,7 @@ func tippedArrowCraftingResult(grid, working []item.Stack, width int) (item.Stac
 		if i == 4 {
 			continue
 		}
-		stack := stacks[1+i]
+		stack := stacks[offset+i]
 		if stack.IsEmpty() || stack.ItemID != arrowID {
 			return item.Stack{}, false
 		}

@@ -1163,10 +1163,11 @@ func (t *biomeTree) queryLower(nodeIdx int, target *climateTarget, best *int, be
 
 	var childDist [rTreeBranch]int64
 	var order [rTreeBranch]int
+	var orderMinIdx [rTreeBranch]int32
 	active := 0
 	bd := *bestDistance
 	bi := *best
-	for i := 0; i < count; i++ {
+	for i := range children {
 		c := &children[i]
 		d, pruned := c.boxDistancePruned(target, bd, bi)
 		if pruned {
@@ -1188,10 +1189,12 @@ func (t *biomeTree) queryLower(nodeIdx int, target *climateTarget, best *int, be
 		for pos > 0 && childDist[pos-1] > d {
 			childDist[pos] = childDist[pos-1]
 			order[pos] = order[pos-1]
+			orderMinIdx[pos] = orderMinIdx[pos-1]
 			pos--
 		}
 		childDist[pos] = d
 		order[pos] = start + i
+		orderMinIdx[pos] = c.minPointIdx
 		active++
 	}
 	for i := 0; i < active; i++ {
@@ -1200,59 +1203,61 @@ func (t *biomeTree) queryLower(nodeIdx int, target *climateTarget, best *int, be
 		if d > bd {
 			break
 		}
-		idx := order[i]
-		if d == bd && int(t.nodes[idx].minPointIdx) >= *best {
+		if d == bd && int(orderMinIdx[i]) >= *best {
 			continue
 		}
-		t.queryLower(idx, target, best, bestDistance)
+		t.queryLower(order[i], target, best, bestDistance)
 	}
 }
 
 func (e *biomeRNode) boxDistancePruned(target *climateTarget, bestDist int64, bestIdx int) (int64, bool) {
-	tiePrune := int(e.minPointIdx) >= bestIdx
+	limit := bestDist
+	if int(e.minPointIdx) >= bestIdx {
+		limit--
+	}
 	d := e.minOffsetSq
-	if d > bestDist || (d == bestDist && tiePrune) {
+	if d > limit {
 		return d, true
 	}
 	t0 := target.values[0]
 	if g := max(int64(e.min[0])-t0, t0-int64(e.max[0]), 0); g != 0 {
 		d += g * g
-		if d > bestDist || (d == bestDist && tiePrune) {
+		if d > limit {
 			return d, true
 		}
 	}
 	t1 := target.values[1]
 	if g := max(int64(e.min[1])-t1, t1-int64(e.max[1]), 0); g != 0 {
 		d += g * g
-		if d > bestDist || (d == bestDist && tiePrune) {
+		if d > limit {
 			return d, true
 		}
 	}
 	t2 := target.values[2]
 	if g := max(int64(e.min[2])-t2, t2-int64(e.max[2]), 0); g != 0 {
 		d += g * g
-		if d > bestDist || (d == bestDist && tiePrune) {
+		if d > limit {
 			return d, true
 		}
 	}
 	t3 := target.values[3]
 	if g := max(int64(e.min[3])-t3, t3-int64(e.max[3]), 0); g != 0 {
 		d += g * g
-		if d > bestDist || (d == bestDist && tiePrune) {
+		if d > limit {
 			return d, true
 		}
 	}
 	t4 := target.values[4]
 	if g := max(int64(e.min[4])-t4, t4-int64(e.max[4]), 0); g != 0 {
 		d += g * g
-		if d > bestDist || (d == bestDist && tiePrune) {
+		if d > limit {
 			return d, true
 		}
 	}
 	t5 := target.values[5]
 	if g := max(int64(e.min[5])-t5, t5-int64(e.max[5]), 0); g != 0 {
 		d += g * g
-		if d > bestDist || (d == bestDist && tiePrune) {
+		if d > limit {
 			return d, true
 		}
 	}

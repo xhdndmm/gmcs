@@ -112,7 +112,27 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 			} else if i+2 == len(tokens) {
 				command = tokens[i+1]
 			} else if i+1 < len(tokens) {
-				command = strings.Join(tokens[i+1:], " ")
+				contiguous := true
+				for j := i + 1; j < len(spans); j++ {
+					sp := spans[j]
+					if sp.end-sp.start != len(sp.text) {
+						contiguous = false
+						break
+					}
+					if j > i+1 && sp.start-spans[j-1].end != 1 {
+						contiguous = false
+						break
+					}
+					if j > i+1 && argument[spans[j-1].end] != ' ' {
+						contiguous = false
+						break
+					}
+				}
+				if contiguous {
+					command = argument[spans[i+1].start:spans[len(spans)-1].end]
+				} else {
+					command = strings.Join(tokens[i+1:], " ")
+				}
 			}
 			if command == "" {
 				actor.tryWrite(protocol.EncodeSystemChat("用法：/execute ... run <命令>"))

@@ -138,7 +138,9 @@ func (a *trackedAliveIndex) reset() {
 func (a *trackedAliveIndex) set(dim world.Dimension, id int32, x, z float64) {
 	a.count++
 	if id >= 0 && id < trackedIDBitsetSize {
-		a.ensureLowSlot(id)
+		if int(id) >= len(a.low) {
+			a.ensureLowSlot(id)
+		}
 		word := int(id >> 6)
 		if word+1 > a.clearWords {
 			a.clearWords = word + 1
@@ -419,7 +421,8 @@ func (s *Server) sendPlayerEntityAdd(player *session, dim world.Dimension, x, z 
 	if len(targets) == 0 {
 		return
 	}
-	packets := make([][]byte, 0, 8)
+	var packetsBuf [8][]byte
+	packets := packetsBuf[:0]
 	packets = append(packets, s.playerSpawnPacket(player))
 	packets = append(packets, s.playerEntityMetadataPackets(player)...)
 	// 装备包可能为 nil（无装备），放在最后避免提前截断后续元数据。
@@ -736,9 +739,11 @@ func (s *Server) tickEntityTracking(players []*session) {
 		}
 		cx := int(math.Floor(m.X)) >> 6
 		cz := int(math.Floor(m.Z)) >> 6
+		dimBits := uint64(uint8(m.Dim)) << 56
 		for dx := -1; dx <= 1; dx++ {
+			bxBits := dimBits | (uint64(uint32(cx+dx)&0x0FFFFFFF) << 28)
 			for dz := -1; dz <= 1; dz++ {
-				for _, idx := range playerBuckets[trackBucketKey(m.Dim, cx+dx, cz+dz)] {
+				for _, idx := range playerBuckets[bxBits|uint64(uint32(cz+dz)&0x0FFFFFFF)] {
 					tp := &tracked[idx]
 					if tp.tr.ids.has(m.ID) || !inTrackingRangeSq(tp.x, tp.z, m.X, m.Z, entityTrackingRangeSq) {
 						continue
@@ -805,8 +810,9 @@ func (s *Server) tickEntityTracking(players []*session) {
 					continue
 				}
 				if !built {
+					var slotBuf [64]byte
 					p1 = protocol.EncodeAddEntity(e.ID, e.UUID, s.itemTypeID, e.X, e.Y, e.Z, e.VelX, e.VelY, e.VelZ, 0, 0)
-					p2 = protocol.EncodeEntityMetadataItem(e.ID, e.Stack.AppendSlot(nil))
+					p2 = protocol.EncodeEntityMetadataItem(e.ID, e.Stack.AppendSlot(slotBuf[:0]))
 					built = true
 				}
 				tp.tr.ids.add(e.ID)
@@ -816,16 +822,19 @@ func (s *Server) tickEntityTracking(players []*session) {
 		}
 		cx := int(math.Floor(e.X)) >> 6
 		cz := int(math.Floor(e.Z)) >> 6
+		dimBits := uint64(uint8(e.Dim)) << 56
 		for dx := -1; dx <= 1; dx++ {
+			bxBits := dimBits | (uint64(uint32(cx+dx)&0x0FFFFFFF) << 28)
 			for dz := -1; dz <= 1; dz++ {
-				for _, idx := range playerBuckets[trackBucketKey(e.Dim, cx+dx, cz+dz)] {
+				for _, idx := range playerBuckets[bxBits|uint64(uint32(cz+dz)&0x0FFFFFFF)] {
 					tp := &tracked[idx]
 					if tp.tr.ids.has(e.ID) || !inTrackingRangeSq(tp.x, tp.z, e.X, e.Z, entityTrackingRangeSq) {
 						continue
 					}
 					if !built {
+						var slotBuf [64]byte
 						p1 = protocol.EncodeAddEntity(e.ID, e.UUID, s.itemTypeID, e.X, e.Y, e.Z, e.VelX, e.VelY, e.VelZ, 0, 0)
-						p2 = protocol.EncodeEntityMetadataItem(e.ID, e.Stack.AppendSlot(nil))
+						p2 = protocol.EncodeEntityMetadataItem(e.ID, e.Stack.AppendSlot(slotBuf[:0]))
 						built = true
 					}
 					tp.tr.ids.add(e.ID)
@@ -1106,16 +1115,33 @@ func (s *Server) tickEntityTracking(players []*session) {
 	// 本帧不可能产生移除，跳过该玩家的逐实体扫描（O(玩家 × 实体)）。
 	scanAll := alive.changed()
 	removeIDs := scratch.trackRemoveIDs[:0]
+	alivePresent := alive.present
+	aliveLow := alive.low
 	for i := range tracked {
 		tp := &tracked[i]
-		if !scanAll && tp.tr.lastScanValid && tp.x == tp.tr.lastScanX && tp.z == tp.tr.lastScanZ {
+		tpDim := tp.dim
+		tpX, tpZ := tp.x, tp.z
+		if !scanAll && tp.tr.lastScanValid && tpX == tp.tr.lastScanX && tpZ == tp.tr.lastScanZ {
 			continue
 		}
 		removeIDs = removeIDs[:0]
 		ids := tp.tr.ids.list
 		for j := 0; j < len(ids); {
 			id := ids[j]
-			pos, ok := alive.get(tp.dim, id)
+			var px, pz float64
+			var ok bool
+			if id >= 0 && id < trackedIDBitsetSize {
+				if alivePresent != nil && alivePresent[id>>6]&(uint64(1)<<uint(id&63)) != 0 {
+					entry := aliveLow[id]
+					if entry.dim == tpDim {
+						px, pz, ok = entry.x, entry.z, true
+					}
+				}
+			} else {
+				var pos trackPos
+				pos, ok = alive.get(tpDim, id)
+				px, pz = pos.x, pos.z
+			}
 			if !ok {
 				// 实体已销毁/已离开该维度：其销毁路径已向所有玩家广播
 				// Remove Entities，这里补发一次幂等移除并清理跟踪集
@@ -1125,7 +1151,7 @@ func (s *Server) tickEntityTracking(players []*session) {
 				scratch.trackPlayerJoinsSettled = false
 				continue
 			}
-			if !inTrackingRangeSq(tp.x, tp.z, pos.x, pos.z, entityTrackingRemoveRangeSq) {
+			if !inTrackingRangeSq(tpX, tpZ, px, pz, entityTrackingRemoveRangeSq) {
 				removeIDs = append(removeIDs, id)
 				ids = shrinkTrackedIDs(tp.tr.ids, ids, j, id)
 				scratch.trackPlayerJoinsSettled = false
@@ -1134,7 +1160,7 @@ func (s *Server) tickEntityTracking(players []*session) {
 			j++
 		}
 		tp.tr.ids.list = ids
-		tp.tr.lastScanX, tp.tr.lastScanZ, tp.tr.lastScanValid = tp.x, tp.z, true
+		tp.tr.lastScanX, tp.tr.lastScanZ, tp.tr.lastScanValid = tpX, tpZ, true
 		if len(removeIDs) > 0 {
 			removes = append(removes, trackRemoveOp{player: tp.player, packet: protocol.EncodeRemoveEntities(removeIDs)})
 		}

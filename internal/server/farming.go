@@ -1002,9 +1002,71 @@ func cropLightLevel(w *world.World, x, y, z int) int {
 	return localRawBrightness(w, x, y, z, 0)
 }
 
+type r2308CropAgeEntry struct {
+	nextState uint16
+	age       uint8
+	maxAge    uint8
+	hasAge    bool
+	canGrow   bool
+}
+
+var r2308CropAgeTable = sync.OnceValue(func() []r2308CropAgeEntry {
+	var maxState uint16
+	for _, def := range registry.BlockStateIDs {
+		if r, ok := registry.BlockStateRangeOf(def); ok && r.End > maxState {
+			maxState = r.End
+		}
+	}
+	table := make([]r2308CropAgeEntry, int(maxState)+1)
+	for st := 0; st <= int(maxState); st++ {
+		state := uint16(st)
+		age, ok := registry.BlockStateAge(state)
+		if !ok || age < 0 || age > 255 {
+			continue
+		}
+		entry := r2308CropAgeEntry{
+			age:    uint8(age),
+			hasAge: true,
+		}
+		if maxAge, ok := registry.BlockStateMaxAge(state); ok && maxAge >= 0 && maxAge <= 255 {
+			entry.maxAge = uint8(maxAge)
+			if age < maxAge {
+				if next, ok := registry.BlockStateWithAge(state, age+1); ok {
+					entry.nextState = next
+					entry.canGrow = true
+				}
+			}
+		} else if age < 3 {
+			if next, ok := registry.BlockStateWithAge(state, age+1); ok {
+				entry.nextState = next
+			}
+		}
+		table[st] = entry
+	}
+	return table
+})
+
 // cropRandomTick 是原版 CropBlock.randomTick 的随机数判定部分：
 // 要求光照 >= 9、未成熟，并按 getGrowthSpeed 计算概率（nextInt(25/speed+1) == 0）。
 func (s *Server) cropRandomTick(w *world.World, x, y, z int, state uint16) (uint16, bool) {
+	table := r2308CropAgeTable()
+	if int(state) < len(table) {
+		e := table[state]
+		if !e.canGrow {
+			return 0, false
+		}
+		if cropLightLevel(w, x, y, z) < cropGrowthLight {
+			return 0, false
+		}
+		speed := s.cropGrowthSpeed(w, x, y, z, state)
+		if speed <= 0 {
+			return 0, false
+		}
+		if s.nextInt(int(float32(25.0)/speed)+1) != 0 {
+			return 0, false
+		}
+		return e.nextState, true
+	}
 	age, ok := registry.BlockStateAge(state)
 	if !ok {
 		return 0, false
@@ -1029,6 +1091,20 @@ func (s *Server) cropRandomTick(w *world.World, x, y, z int, state uint16) (uint
 // netherWartRandomTick 是原版 NetherWartBlock.randomTick：不看光照，
 // 每随机刻以 1/10 概率提升一级年龄。
 func (s *Server) netherWartRandomTick(state uint16) (uint16, bool) {
+	table := r2308CropAgeTable()
+	if int(state) < len(table) {
+		e := table[state]
+		if !e.hasAge || e.age >= 3 {
+			return 0, false
+		}
+		if s.nextInt(10) != 0 {
+			return 0, false
+		}
+		if e.nextState != 0 {
+			return e.nextState, true
+		}
+		return registry.BlockStateWithAge(state, int(e.age)+1)
+	}
 	age, ok := registry.BlockStateAge(state)
 	if !ok || age >= 3 {
 		return 0, false

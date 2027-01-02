@@ -5,6 +5,7 @@
 package item
 
 import (
+	"encoding/binary"
 	"fmt"
 	"math"
 	"slices"
@@ -342,11 +343,11 @@ func (s Stack) WithWrittenBookGeneration(gen int32) (Stack, bool) {
 	if !present {
 		return s, false
 	}
-	_, offset, err := readFilterableString(payload, 0)
+	_, offset, err := skipFilterableString(payload, 0)
 	if err != nil {
 		return s, false
 	}
-	_, genStart, err := readString(payload, offset)
+	_, _, genStart, err := skipString(payload, offset)
 	if err != nil {
 		return s, false
 	}
@@ -458,8 +459,8 @@ func (s Stack) BookPageCount() (int32, bool) {
 			return 0, false
 		}
 		for i := int32(0); i < count; i++ {
-			page, next, err := readFilterableString(payload, offset)
-			if err != nil || utf8.RuneCountInString(page) > MaxBookPageLength {
+			rawBytes, next, err := skipFilterableString(payload, offset)
+			if err != nil || utf8.RuneCount(rawBytes) > MaxBookPageLength {
 				return 0, false
 			}
 			offset = next
@@ -649,19 +650,19 @@ func (s Stack) WithLodestoneTracker(tracker LodestoneTracker) Stack {
 // x 26 位 | z 26 位 | y 12 位（BlockPos.asLong）。
 func appendPackedBlockPos(dst []byte, x, y, z int32) []byte {
 	packed := (uint64(x)&0x3FFFFFF)<<38 | (uint64(z)&0x3FFFFFF)<<12 | (uint64(y) & 0xFFF)
-	return protocol.AppendInt64(dst, int64(packed))
+	return binary.BigEndian.AppendUint64(dst, packed)
 }
 
 // readPackedBlockPos 解析打包方块坐标，按原版 BlockPos.getX/getY/getZ 展开。
 func readPackedBlockPos(data []byte, offset int) (x, y, z int32, next int, ok bool) {
-	packed, next, err := protocol.DecodeInt64(data, offset)
-	if err != nil {
+	if offset < 0 || offset+8 > len(data) {
 		return 0, 0, 0, offset, false
 	}
+	packed := int64(binary.BigEndian.Uint64(data[offset:]))
 	x = int32(packed >> 38)
 	y = int32(packed << 52 >> 52)
 	z = int32(packed << 26 >> 38)
-	return x, y, z, next, true
+	return x, y, z, offset + 8, true
 }
 
 // DyedColor 返回皮革护甲染色（RGB）。
@@ -932,42 +933,60 @@ func readVarInt(data []byte, offset int) (int32, int, error) {
 	return value, offset + size, nil
 }
 
-// readString 读取一个 UTF-8 字符串（VarInt 长度前缀）。
-func readString(data []byte, offset int) (string, int, error) {
+// skipString validates a UTF-8 VarInt-prefixed string without allocating a Go string.
+func skipString(data []byte, offset int) (start, end, next int, err error) {
 	length, offset, err := readVarInt(data, offset)
 	if err != nil {
-		return "", offset, err
+		return 0, 0, offset, err
 	}
 	if length < 0 || int(length) > len(data)-offset {
-		return "", offset, fmt.Errorf("string length out of range")
+		return 0, 0, offset, fmt.Errorf("string length out of range")
 	}
-	value := data[offset : offset+int(length)]
-	if !utf8.Valid(value) {
-		return "", offset, fmt.Errorf("invalid utf-8 string")
+	end = offset + int(length)
+	if !utf8.Valid(data[offset:end]) {
+		return 0, 0, offset, fmt.Errorf("invalid utf-8 string")
 	}
-	return string(value), offset + int(length), nil
+	return offset, end, end, nil
 }
 
-// readFilterableString 读取 Filterable<String>，返回原始字符串。
-func readFilterableString(data []byte, offset int) (string, int, error) {
-	raw, offset, err := readString(data, offset)
+// readString 读取一个 UTF-8 字符串（VarInt 长度前缀）。
+func readString(data []byte, offset int) (string, int, error) {
+	start, end, next, err := skipString(data, offset)
 	if err != nil {
-		return "", offset, err
+		return "", next, err
+	}
+	return string(data[start:end]), next, nil
+}
+
+// skipFilterableString validates a Filterable<String> without allocating and returns the raw bytes.
+func skipFilterableString(data []byte, offset int) ([]byte, int, error) {
+	start, end, offset, err := skipString(data, offset)
+	if err != nil {
+		return nil, offset, err
 	}
 	if offset >= len(data) {
-		return "", offset, fmt.Errorf("truncated filterable flag")
+		return nil, offset, fmt.Errorf("truncated filterable flag")
 	}
 	filtered := data[offset]
 	offset++
 	if filtered > 1 {
-		return "", offset, fmt.Errorf("invalid filterable flag")
+		return nil, offset, fmt.Errorf("invalid filterable flag")
 	}
 	if filtered == 1 {
-		if _, offset, err = readString(data, offset); err != nil {
-			return "", offset, err
+		if _, _, offset, err = skipString(data, offset); err != nil {
+			return nil, offset, err
 		}
 	}
-	return raw, offset, nil
+	return data[start:end], offset, nil
+}
+
+// readFilterableString 读取 Filterable<String>，返回原始字符串。
+func readFilterableString(data []byte, offset int) (string, int, error) {
+	raw, next, err := skipFilterableString(data, offset)
+	if err != nil {
+		return "", next, err
+	}
+	return string(raw), next, nil
 }
 
 // maxContainerSlots 是 container 组件的槽位上限（原版 ItemContainerContents.MAX_SIZE）。
@@ -1135,12 +1154,15 @@ func (s Stack) WithRawComponents(entries []RawComponent) Stack {
 	}
 	baseLen := len(s.Components)
 	totalNewBytes := 0
-	var newFlagsStack [16]bool
-	var newFlags []bool
-	if len(entries) <= len(newFlagsStack) {
-		newFlags = newFlagsStack[:len(entries)]
+	var newIdxStack [16]int
+	var newIdx []int
+	if len(entries) <= len(newIdxStack) {
+		newIdx = newIdxStack[:len(entries)]
 	} else {
-		newFlags = make([]bool, len(entries))
+		newIdx = make([]int, len(entries))
+	}
+	for i := range newIdx {
+		newIdx[i] = -1
 	}
 	for i, entry := range entries {
 		if !rawComponentSafe(entry) {
@@ -1154,6 +1176,13 @@ func (s Stack) WithRawComponents(entries []RawComponent) Stack {
 						baseLen--
 					}
 					merged = slices.Delete(merged, j, j+1)
+					for k := 0; k < i; k++ {
+						if newIdx[k] == j {
+							newIdx[k] = -1
+						} else if newIdx[k] > j {
+							newIdx[k]--
+						}
+					}
 					break
 				}
 			}
@@ -1168,44 +1197,41 @@ func (s Stack) WithRawComponents(entries []RawComponent) Stack {
 		}
 		if idx >= 0 {
 			merged[idx] = RawComponent{ID: entry.ID, Data: entry.Data}
-			newFlags[i] = true
+			newIdx[i] = idx
 			totalNewBytes += len(entry.Data)
 			continue
 		}
 		if len(merged) >= 64 {
 			continue
 		}
+		idx = len(merged)
 		merged = append(merged, RawComponent{ID: entry.ID, Data: entry.Data})
-		newFlags[i] = true
+		newIdx[i] = idx
 		totalNewBytes += len(entry.Data)
 	}
 	if totalNewBytes > 0 {
 		backing := make([]byte, totalNewBytes)
 		pos := 0
 		for i, entry := range entries {
-			if !newFlags[i] || len(entry.Data) == 0 {
+			dst := newIdx[i]
+			if dst < 0 {
 				continue
 			}
-			for j := len(merged) - 1; j >= 0; j-- {
-				if merged[j].ID == entry.ID {
-					n := len(entry.Data)
-					data := backing[pos : pos+n : pos+n]
-					copy(data, entry.Data)
-					pos += n
-					merged[j].Data = data
-					break
-				}
+			if len(entry.Data) == 0 {
+				merged[dst].Data = nil
+				continue
 			}
+			n := len(entry.Data)
+			data := backing[pos : pos+n : pos+n]
+			copy(data, entry.Data)
+			pos += n
+			merged[dst].Data = data
 		}
-	}
-	for i, entry := range entries {
-		if !newFlags[i] || len(entry.Data) != 0 {
-			continue
-		}
-		for j := range merged {
-			if merged[j].ID == entry.ID && len(merged[j].Data) == 0 {
-				merged[j].Data = nil
-				break
+	} else {
+		for i, entry := range entries {
+			dst := newIdx[i]
+			if dst >= 0 && len(entry.Data) == 0 {
+				merged[dst].Data = nil
 			}
 		}
 	}
@@ -1259,6 +1285,25 @@ func (s Stack) WithRawComponents(entries []RawComponent) Stack {
 	return clone.normalizeTypedComponents()
 }
 
+// validLodestoneTrackerPayload validates LodestoneTracker without allocating the dimension string.
+func validLodestoneTrackerPayload(payload []byte) bool {
+	if len(payload) < 2 || payload[0] > 1 {
+		return false
+	}
+	offset := 1
+	if payload[0] == 1 {
+		start, end, next, err := skipString(payload, offset)
+		if err != nil || start == end {
+			return false
+		}
+		if next+8 > len(payload) {
+			return false
+		}
+		offset = next + 8
+	}
+	return offset < len(payload) && payload[offset] <= 1 && offset+1 == len(payload)
+}
+
 // rawComponentSafe 报告一个由客户端提交的组件负载是否可以安全保存与转发。
 //
 // 目前只校验服务器会解析的旗帜组件：banner_patterns 必须能被
@@ -1290,8 +1335,7 @@ func rawComponentSafe(entry RawComponent) bool {
 		_, ok := parseInstrumentPayload(entry.Data)
 		return ok
 	case ComponentLodestoneTracker:
-		_, ok := parseLodestoneTrackerPayload(entry.Data)
-		return ok
+		return validLodestoneTrackerPayload(entry.Data)
 	}
 	return true
 }
@@ -2094,6 +2138,9 @@ func (s Stack) OminousBottleAmplifier() (int32, bool) {
 	payload, present := s.Component(ComponentOminousBottleAmplifier)
 	if !present {
 		return 0, true
+	}
+	if len(payload) == 1 && payload[0] <= 4 {
+		return int32(payload[0]), true
 	}
 	value, n, err := protocol.DecodeVarInt(payload)
 	if err != nil || n != len(payload) || value < 0 || value > 4 {

@@ -250,7 +250,18 @@ func buildPermissionIndex(cfg config.Config) map[string][]string {
 func (s *Server) opLevel(name string) int {
 	s.opsMu.Lock()
 	defer s.opsMu.Unlock()
-	for _, entry := range s.config.Ops {
+	ops := s.config.Ops
+	if len(ops) == 0 {
+		return 0
+	}
+	for _, entry := range ops {
+		if strings.IndexByte(entry, ':') < 0 {
+			entryName := r1510TrimSpace(entry)
+			if entryName != "" && strings.EqualFold(entryName, name) {
+				return 4
+			}
+			continue
+		}
 		entryName, level := splitOpEntry(entry)
 		if entryName != "" && strings.EqualFold(entryName, name) {
 			return level
@@ -328,6 +339,65 @@ func rawCommandArgument(commandLine string) string {
 	return s[i:j]
 }
 
+// splitCommandNameAndArgFast extracts the command name and argument string
+// without allocating token slices or joining strings for simple ASCII
+// single-space-separated commands with no quotes or escapes.
+func splitCommandNameAndArgFast(commandLine string) (rawName, argument string, ok bool) {
+	if len(commandLine) > maxCommandLineLen {
+		return "", "", false
+	}
+	s := commandLine
+	// Trim leading/trailing ASCII spaces.
+	start := 0
+	for start < len(s) && s[start] == ' ' {
+		start++
+	}
+	end := len(s)
+	for end > start && s[end-1] == ' ' {
+		end--
+	}
+	if start >= end {
+		return "", "", true
+	}
+	s = s[start:end]
+	if s[0] == '/' {
+		s = s[1:]
+		if len(s) == 0 {
+			return "", "", true
+		}
+	}
+	firstSpace := -1
+	tokenCount := 1
+	prevSpace := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 0x80 || c < ' ' || c == '\'' || c == '"' || c == '\\' {
+			return "", "", false
+		}
+		if c == ' ' {
+			if prevSpace {
+				return "", "", false
+			}
+			if firstSpace < 0 {
+				firstSpace = i
+			}
+			prevSpace = true
+		} else {
+			if prevSpace {
+				tokenCount++
+				if tokenCount > maxCommandTokens {
+					return "", "", false
+				}
+				prevSpace = false
+			}
+		}
+	}
+	if firstSpace < 0 {
+		return s, "", true
+	}
+	return s[:firstSpace], s[firstSpace+1:], true
+}
+
 // handleCommandWithSource 执行一条命令，允许 /execute 指定不同于执行者的
 // 命令来源（位置/朝向/维度）与 actor（默认操作对象）。
 // executor 用于权限、审计和命令树过滤；actor 是命令默认作用对象。
@@ -335,27 +405,37 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 	if s == nil || executor == nil || player == nil {
 		return
 	}
-	fields, err := splitCommandTokens(commandLine)
-	if err != nil {
-		player.tryWrite(protocol.EncodeSystemChat("命令语法错误：" + err.Error()))
-		return
-	}
-	if len(fields) == 0 {
-		return
-	}
-	rawName := fields[0]
-	if len(rawName) > 0 && rawName[0] == '/' {
-		rawName = rawName[1:]
+	var fields []string
+	var rawName, argument string
+	if fastName, fastArg, ok := splitCommandNameAndArgFast(commandLine); ok {
+		if fastName == "" {
+			return
+		}
+		rawName = fastName
+		argument = fastArg
+	} else {
+		var err error
+		fields, err = splitCommandTokens(commandLine)
+		if err != nil {
+			player.tryWrite(protocol.EncodeSystemChat("命令语法错误：" + err.Error()))
+			return
+		}
+		if len(fields) == 0 {
+			return
+		}
+		rawName = fields[0]
+		if len(rawName) > 0 && rawName[0] == '/' {
+			rawName = rawName[1:]
+		}
+		if len(fields) == 2 {
+			argument = fields[1]
+		} else if len(fields) > 2 {
+			argument = strings.Join(fields[1:], " ")
+		}
 	}
 	name := toLowerIfNeeded(rawName)
 	if name == "" {
 		return
-	}
-	var argument string
-	if len(fields) == 2 {
-		argument = fields[1]
-	} else if len(fields) > 2 {
-		argument = strings.Join(fields[1:], " ")
 	}
 	command, ok := commandByName(name)
 	if !ok {
@@ -404,7 +484,7 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 	case "seed":
 		// 原版 /seed 是无参数命令；多写的参数必须在解析阶段拒绝，
 		// 不能静默忽略后照常输出种子。
-		if len(fields) > 1 {
+		if len(fields) > 1 || (fields == nil && argument != "") {
 			player.tryWrite(protocol.EncodeSystemChat("用法：/seed"))
 			return
 		}
@@ -431,17 +511,38 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 	case "teammsg", "tm":
 		s.handleTeamMsgCommand(player, argument)
 	case "msg", "tell", "w":
-		if len(fields) < 3 {
-			player.tryWrite(protocol.EncodeSystemChat("用法：/msg <玩家> <消息>"))
-			return
+		if fields == nil {
+			target, rest, ok := strings.Cut(argument, " ")
+			if !ok || target == "" || rest == "" {
+				player.tryWrite(protocol.EncodeSystemChat("用法：/msg <玩家> <消息>"))
+				return
+			}
+			s.executeMsgCommand(player, target, rest)
+		} else {
+			if len(fields) < 3 {
+				player.tryWrite(protocol.EncodeSystemChat("用法：/msg <玩家> <消息>"))
+				return
+			}
+			s.executeMsgCommand(player, fields[1], strings.Join(fields[2:], " "))
 		}
-		s.executeMsgCommand(player, fields[1], strings.Join(fields[2:], " "))
 	case "spawn":
 		player.teleportToSpawn()
 	case "spawnpoint":
-		s.executeSpawnpointCommand(executor, player, source, fields[1:])
+		var args []string
+		if fields != nil {
+			args = fields[1:]
+		} else if argument != "" {
+			args = strings.Split(argument, " ")
+		}
+		s.executeSpawnpointCommand(executor, player, source, args)
 	case "setworldspawn":
-		s.executeSetWorldSpawnCommand(player, source, fields[1:])
+		var args []string
+		if fields != nil {
+			args = fields[1:]
+		} else if argument != "" {
+			args = strings.Split(argument, " ")
+		}
+		s.executeSetWorldSpawnCommand(player, source, args)
 	case "playsound":
 		s.handlePlaySoundCommand(player, source, argument)
 	case "stopsound":

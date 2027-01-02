@@ -491,12 +491,216 @@ func isDoublePlant(name string) bool {
 	return false
 }
 
+const (
+	r2308DropFlagValid uint8 = 1 << iota
+	r2308DropFlagDoublePlant
+	r2308DropFlagPitcherCrop
+	r2308DropFlagNever
+	r2308DropFlagGlassOrIce
+	r2308DropFlagLeaves
+	r2308DropFlagOakLeaves
+	r2308DropFlagPlayerHead
+)
+
+const (
+	r2308DropKindDefault uint8 = iota
+	r2308DropKindSugarCane
+	r2308DropKindTurtleEgg
+	r2308DropKindChorusPlant
+	r2308DropKindChorusFlower
+	r2308DropKindGravel
+	r2308DropKindSnowBlock
+	r2308DropKindSnowLayer
+	r2308DropKindAmethystBud
+	r2308DropKindCaveVinesNoBerries
+	r2308DropKindCaveVinesBerries
+	r2308DropKindSelfOnly
+	r2308DropKindOverride
+	r2308DropKindSlow // crops, candles, potted, sea pickle, grass/fern/vine, ores, etc.
+)
+
+type r2308DropEntry struct {
+	selfIdx     uint16 // 1-based index into specs slice (0 = none)
+	overrideIdx uint16 // 1-based index into specs slice (0 = none)
+	lowerState  uint16 // for double plants: canonical lower-half state
+	flags       uint8
+	kind        uint8
+	extra       uint8 // snow layers (1-8)
+}
+
+type r2308BlockDropLUT struct {
+	entries []r2308DropEntry
+	specs   [][]blockDropSpec
+}
+
+var r2308BlockDropTable = sync.OnceValue(func() r2308BlockDropLUT {
+	selfMap := r2106SelfDropSlices()
+	overrideMap := r2106OverrideDropSlices()
+
+	var maxState uint16
+	for _, def := range registry.BlockStateIDs {
+		if r, ok := registry.BlockStateRangeOf(def); ok && r.End > maxState {
+			maxState = r.End
+		}
+	}
+
+	specs := make([][]blockDropSpec, 1, len(selfMap)+len(overrideMap)+1)
+	selfIdxByName := make(map[string]uint16, len(selfMap))
+	overrideIdxByName := make(map[string]uint16, len(overrideMap))
+
+	for name, sp := range selfMap {
+		if len(specs) >= int(^uint16(0)) {
+			break
+		}
+		selfIdxByName[name] = uint16(len(specs))
+		specs = append(specs, sp)
+	}
+	for name, sp := range overrideMap {
+		if len(specs) >= int(^uint16(0)) {
+			break
+		}
+		overrideIdxByName[name] = uint16(len(specs))
+		specs = append(specs, sp)
+	}
+
+	entries := make([]r2308DropEntry, int(maxState)+1)
+	for name, def := range registry.BlockStateIDs {
+		r, ok := registry.BlockStateRangeOf(def)
+		if !ok || r.End < r.Start {
+			continue
+		}
+
+		var baseFlags uint8 = r2308DropFlagValid
+		if isDoublePlant(name) {
+			baseFlags |= r2308DropFlagDoublePlant
+		} else if name == "minecraft:pitcher_crop" {
+			baseFlags |= r2308DropFlagPitcherCrop
+		}
+		if blocksNeverDropping(name) {
+			baseFlags |= r2308DropFlagNever
+		}
+		if isPlayerHeadBlockName(name) {
+			baseFlags |= r2308DropFlagPlayerHead
+		}
+
+		isLeaves := strings.HasSuffix(name, "_leaves")
+		if isLeaves {
+			baseFlags |= r2308DropFlagLeaves
+			if name == "minecraft:oak_leaves" || name == "minecraft:dark_oak_leaves" {
+				baseFlags |= r2308DropFlagOakLeaves
+			}
+		}
+		isGlassOrIce := name == "minecraft:glass" || strings.HasSuffix(name, "_glass") ||
+			name == "minecraft:glass_pane" || strings.HasSuffix(name, "_glass_pane") ||
+			name == "minecraft:ice" || name == "minecraft:packed_ice" || name == "minecraft:blue_ice"
+		if isGlassOrIce {
+			baseFlags |= r2308DropFlagGlassOrIce
+		}
+
+		_, isCandle := candleBlockNames[name]
+		isPotted := strings.HasPrefix(name, "minecraft:potted_")
+		_, isOre := oreDropKindOf(name)
+
+		var baseKind uint8 = r2308DropKindDefault
+		switch {
+		case baseFlags&r2308DropFlagNever != 0:
+			baseKind = r2308DropKindDefault
+		case name == sugarCaneBlockName:
+			baseKind = r2308DropKindSugarCane
+		case isCandle || isPotted || isLeaves ||
+			name == "minecraft:wheat" || name == "minecraft:beetroots" ||
+			name == "minecraft:carrots" || name == "minecraft:potatoes" ||
+			name == "minecraft:nether_wart" || name == "minecraft:sweet_berry_bush" ||
+			name == "minecraft:torchflower_crop" || name == "minecraft:cocoa" ||
+			name == "minecraft:pitcher_crop" || name == "minecraft:melon_stem" ||
+			name == "minecraft:pumpkin_stem" ||
+			name == "minecraft:sea_pickle" ||
+			name == "minecraft:short_grass" || name == "minecraft:fern" ||
+			name == "minecraft:tall_grass" || name == "minecraft:large_fern" ||
+			name == "minecraft:dead_bush" ||
+			name == "minecraft:vine" || name == "minecraft:glow_lichen" ||
+			name == "minecraft:hanging_roots" || name == "minecraft:seagrass" ||
+			name == "minecraft:tall_seagrass" ||
+			name == amethystClusterName ||
+			name == "minecraft:redstone_ore" || name == "minecraft:deepslate_redstone_ore" ||
+			name == "minecraft:copper_ore" || name == "minecraft:deepslate_copper_ore" ||
+			name == "minecraft:nether_gold_ore" ||
+			name == "minecraft:lapis_ore" || name == "minecraft:deepslate_lapis_ore" ||
+			name == "minecraft:melon" ||
+			isOre:
+			baseKind = r2308DropKindSlow
+		case name == turtleEggBlockName:
+			baseKind = r2308DropKindTurtleEgg
+		case name == "minecraft:chorus_plant":
+			baseKind = r2308DropKindChorusPlant
+		case name == "minecraft:chorus_flower":
+			baseKind = r2308DropKindChorusFlower
+		case name == "minecraft:gravel":
+			baseKind = r2308DropKindGravel
+		case name == "minecraft:snow_block":
+			baseKind = r2308DropKindSnowBlock
+		case name == "minecraft:snow":
+			baseKind = r2308DropKindSnowLayer
+		case name == smallAmethystBudName || name == mediumAmethystBudName || name == largeAmethystBudName:
+			baseKind = r2308DropKindAmethystBud
+		case name == caveVinesBlockName || name == caveVinesPlantBlockName:
+			baseKind = r2308DropKindCaveVinesNoBerries
+		case overrideIdxByName[name] != 0:
+			baseKind = r2308DropKindOverride
+		case selfIdxByName[name] != 0:
+			baseKind = r2308DropKindSelfOnly
+		}
+
+		selfIdx := selfIdxByName[name]
+		overrideIdx := overrideIdxByName[name]
+
+		for st := int(r.Start); st <= int(r.End); st++ {
+			state := uint16(st)
+			e := r2308DropEntry{
+				selfIdx:     selfIdx,
+				overrideIdx: overrideIdx,
+				lowerState:  state,
+				flags:       baseFlags,
+				kind:        baseKind,
+			}
+			if baseFlags&r2308DropFlagDoublePlant != 0 && r.End-r.Start == 1 {
+				if upper, ok := registry.BlockStateHalfUpper(state); ok && upper {
+					e.lowerState = r.Start + 1
+				}
+			}
+			if baseKind == r2308DropKindCaveVinesNoBerries {
+				if berries, ok := caveVinesBerries(state); ok && berries {
+					e.kind = r2308DropKindCaveVinesBerries
+				}
+			}
+			if baseKind == r2308DropKindSnowLayer {
+				if layers, ok := snowLayerCount(state); ok && layers >= 1 && layers <= 8 {
+					e.extra = uint8(layers)
+				}
+			}
+			entries[st] = e
+		}
+	}
+
+	return r2308BlockDropLUT{
+		entries: entries,
+		specs:   specs,
+	}
+})
+
 // removeDoublePlantPair 在破坏双格植物的一格后移除另一半（不掉落）。
 // 原版由 DoublePlantBlock 的邻居更新完成；gmcs 的方块更新模型不处理
 // “另一半缺失导致本格消失”，因此显式移除，避免留下悬空的半格。
 func (s *Server) removeDoublePlantPair(w *world.World, dim world.Dimension, x, y, z int, state uint16) {
-	if w == nil {
+	if w == nil || state == world.AirBlock {
 		return
+	}
+	lut := r2308BlockDropTable()
+	if int(state) < len(lut.entries) {
+		e := lut.entries[state]
+		if e.flags&r2308DropFlagValid != 0 && e.flags&(r2308DropFlagDoublePlant|r2308DropFlagPitcherCrop) == 0 {
+			return
+		}
 	}
 	name, ok := s.blockNameOf(state)
 	if !ok {
@@ -541,6 +745,76 @@ func (s *Server) removeDoublePlantPair(w *world.World, dim world.Dimension, x, y
 
 // blockDrops 返回破坏方块后的全部掉落物。held 用于精准采集/时运/剪刀判定。
 func (s *Server) blockDrops(state uint16, held item.Stack) []blockDropSpec {
+	if state == world.AirBlock {
+		return nil
+	}
+	lut := r2308BlockDropTable()
+	if int(state) < len(lut.entries) {
+		e := lut.entries[state]
+		if e.flags&r2308DropFlagValid != 0 {
+			if e.flags&r2308DropFlagDoublePlant != 0 && e.lowerState != state {
+				state = e.lowerState
+				e = lut.entries[state]
+			}
+			if e.flags&r2308DropFlagNever != 0 {
+				return nil
+			}
+			switch e.kind {
+			case r2308DropKindSugarCane:
+				return sugarCaneDropSpec[:]
+			case r2308DropKindTurtleEgg:
+				return turtleEggDropSpec[:]
+			case r2308DropKindCaveVinesBerries:
+				return glowBerriesDropSpec[:]
+			case r2308DropKindCaveVinesNoBerries:
+				return nil
+			case r2308DropKindChorusPlant:
+				if s.nextRandom()%2 == 0 {
+					return chorusFruitDropSpec[:]
+				}
+				return nil
+			case r2308DropKindChorusFlower:
+				return chorusFlowerDropSpec[:]
+			case r2308DropKindSelfOnly:
+				if e.flags&r2308DropFlagGlassOrIce != 0 && hasSilkTouch(held) <= 0 {
+					return nil
+				}
+				return lut.specs[e.selfIdx]
+			case r2308DropKindOverride:
+				if hasSilkTouch(held) > 0 && e.selfIdx != 0 {
+					return lut.specs[e.selfIdx]
+				}
+				return lut.specs[e.overrideIdx]
+			case r2308DropKindAmethystBud:
+				if hasSilkTouch(held) > 0 && e.selfIdx != 0 {
+					return lut.specs[e.selfIdx]
+				}
+				return nil
+			case r2308DropKindGravel:
+				if hasSilkTouch(held) > 0 && e.selfIdx != 0 {
+					return lut.specs[e.selfIdx]
+				}
+				fortune := clampFortuneLevel(fortuneLevel(held))
+				if s.tableBonus(fortune, gravelFlintChances[:]) {
+					return gravelFlintDropSpec[:]
+				}
+				return gravelSelfDropSpec[:]
+			case r2308DropKindSnowBlock:
+				if hasSilkTouch(held) > 0 && e.selfIdx != 0 {
+					return lut.specs[e.selfIdx]
+				}
+				return snowBlockDropSpec[:]
+			case r2308DropKindSnowLayer:
+				if hasSilkTouch(held) > 0 && e.selfIdx != 0 {
+					return lut.specs[e.selfIdx]
+				}
+				if e.extra >= 1 && e.extra <= 8 {
+					return snowLayerDropSpecs[e.extra][:]
+				}
+			}
+		}
+	}
+
 	name, ok := s.blockNameOf(state)
 	if !ok {
 		return nil
@@ -877,7 +1151,16 @@ func (s *Server) dropBlockItem(dim world.Dimension, state uint16, x, y, z int, h
 	}
 	var headEntity world.BlockEntity
 	hasHeadEntity := false
-	if name, ok := s.blockNameOf(state); ok && isPlayerHeadBlockName(name) {
+	isHead := false
+	if state != world.AirBlock {
+		lut := r2308BlockDropTable()
+		if int(state) < len(lut.entries) && lut.entries[state].flags&r2308DropFlagValid != 0 {
+			isHead = lut.entries[state].flags&r2308DropFlagPlayerHead != 0
+		} else if name, ok := s.blockNameOf(state); ok && isPlayerHeadBlockName(name) {
+			isHead = true
+		}
+	}
+	if isHead {
 		if w := s.worldFor(dim); w != nil {
 			if entity, err := w.BlockEntityAt(x, y, z); err == nil {
 				headEntity = entity

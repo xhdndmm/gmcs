@@ -49,6 +49,7 @@ type r1607SignalEntry struct {
 
 type r1607RedstoneData struct {
 	conductor     [1024]uint64
+	fullCube      [1024]uint64
 	signalSource  [1024]uint64
 	diode         [1024]uint64
 	redstoneBlock [1024]uint64
@@ -109,7 +110,11 @@ var r1607RedstoneTables = sync.OnceValue(func() *r1607RedstoneData {
 	for id := 1; id < 65536; id++ {
 		state := uint16(id)
 		bname, bOK := registry.BlockNameByState(state)
-		if bOK && registry.IsRedstoneConductor(prefixlessName(bname), fullCubeState(state)) {
+		isFull := fullCubeState(state)
+		if isFull {
+			r1607BitSet(&data.fullCube, state)
+		}
+		if bOK && registry.IsRedstoneConductor(prefixlessName(bname), isFull) {
 			r1607BitSet(&data.conductor, state)
 		}
 
@@ -322,11 +327,21 @@ func dirBetween(from, to [3]int) (string, bool) {
 
 // offsetDir 返回沿方向 dir 的单位偏移。
 func offsetDir(pos [3]int, dir string) [3]int {
-	offset, ok := facingOffsets[dir]
-	if !ok {
-		return pos
+	switch dir {
+	case "north":
+		return [3]int{pos[0], pos[1], pos[2] - 1}
+	case "south":
+		return [3]int{pos[0], pos[1], pos[2] + 1}
+	case "west":
+		return [3]int{pos[0] - 1, pos[1], pos[2]}
+	case "east":
+		return [3]int{pos[0] + 1, pos[1], pos[2]}
+	case "up":
+		return [3]int{pos[0], pos[1] + 1, pos[2]}
+	case "down":
+		return [3]int{pos[0], pos[1] - 1, pos[2]}
 	}
-	return [3]int{pos[0] + offset[0], pos[1] + offset[1], pos[2] + offset[2]}
+	return pos
 }
 
 // fullCubeState 报告方块状态的碰撞形状是否为完整方块（原版
@@ -334,6 +349,14 @@ func offsetDir(pos [3]int, dir string) [3]int {
 func fullCubeState(state uint16) bool {
 	boxes := registry.BlockStateShape(state)
 	return len(boxes) == 1 && boxes[0] == registry.ShapeBox{X1: 0, Y1: 0, Z1: 0, X2: 16, Y2: 16, Z2: 16}
+}
+
+// fullCubeStateFast 通过预计算位图 O(1) 判定方块状态是否为完整碰撞箱方块。
+func fullCubeStateFast(state uint16) bool {
+	if state == world.AirBlock {
+		return false
+	}
+	return r1607BitTest(&r1607RedstoneTables().fullCube, state)
 }
 
 // conductorState 报告方块状态是否导强充能（原版 isRedstoneConductor）。
@@ -427,8 +450,11 @@ func (s *Server) r1607BlockOwnSignalIdx(w *world.World, pos [3]int, state uint16
 	if state == world.AirBlock {
 		return 0
 	}
-	tbl := r1607RedstoneTables()
-	if int(state) >= len(tbl.entries) {
+	return s.r1607BlockOwnSignalIdxTbl(w, pos, state, dir, dirIdx, r1607RedstoneTables())
+}
+
+func (s *Server) r1607BlockOwnSignalIdxTbl(w *world.World, pos [3]int, state uint16, dir string, dirIdx uint8, tbl *r1607RedstoneData) int {
+	if state == world.AirBlock || int(state) >= len(tbl.entries) {
 		return 0
 	}
 	entry := tbl.entries[state]
@@ -563,8 +589,11 @@ func (s *Server) r1607BlockDirectSignalIdx(w *world.World, pos [3]int, state uin
 	if state == world.AirBlock {
 		return 0
 	}
-	tbl := r1607RedstoneTables()
-	if int(state) >= len(tbl.entries) {
+	return s.r1607BlockDirectSignalIdxTbl(w, pos, state, dirIdx, r1607RedstoneTables())
+}
+
+func (s *Server) r1607BlockDirectSignalIdxTbl(w *world.World, pos [3]int, state uint16, dirIdx uint8, tbl *r1607RedstoneData) int {
+	if state == world.AirBlock || int(state) >= len(tbl.entries) {
 		return 0
 	}
 	entry := tbl.entries[state]
@@ -664,8 +693,11 @@ func (s *Server) directSignalTo(w *world.World, pos [3]int) int {
 	if w == nil {
 		return 0
 	}
+	return s.directSignalToTbl(w, pos, r1607RedstoneTables())
+}
+
+func (s *Server) directSignalToTbl(w *world.World, pos [3]int, tbl *r1607RedstoneData) int {
 	best := 0
-	tbl := r1607RedstoneTables()
 	entries := tbl.entries
 	for _, offset := range r1607NeighborDirOffsets6 {
 		ny := pos[1] + offset.dy
@@ -677,7 +709,7 @@ func (s *Server) directSignalTo(w *world.World, pos [3]int) int {
 		if state == world.AirBlock || int(state) >= len(entries) || entries[state].dirKind == r1607DirSigNone {
 			continue
 		}
-		if signal := s.r1607BlockDirectSignalIdx(w, [3]int{nx, ny, nz}, state, offset.dirIdx); signal > best {
+		if signal := s.r1607BlockDirectSignalIdxTbl(w, [3]int{nx, ny, nz}, state, offset.dirIdx, tbl); signal > best {
 			best = signal
 			if best >= 15 {
 				return 15
@@ -692,6 +724,10 @@ func (s *Server) r1607EmittedSignalIdx(w *world.World, pos [3]int, dir string, d
 	if w == nil {
 		return 0
 	}
+	return s.r1607EmittedSignalIdxTbl(w, pos, dir, dirIdx, r1607RedstoneTables())
+}
+
+func (s *Server) r1607EmittedSignalIdxTbl(w *world.World, pos [3]int, dir string, dirIdx uint8, tbl *r1607RedstoneData) int {
 	if _, ok := world.SectionIndex(pos[1]); !ok {
 		return 0
 	}
@@ -699,9 +735,9 @@ func (s *Server) r1607EmittedSignalIdx(w *world.World, pos [3]int, dir string, d
 	if state == world.AirBlock {
 		return 0
 	}
-	own := s.r1607BlockOwnSignalIdx(w, pos, state, dir, dirIdx)
-	if r1607BitTest(&r1607RedstoneTables().conductor, state) {
-		if redirect := s.directSignalTo(w, pos); redirect > own {
+	own := s.r1607BlockOwnSignalIdxTbl(w, pos, state, dir, dirIdx, tbl)
+	if r1607BitTest(&tbl.conductor, state) {
+		if redirect := s.directSignalToTbl(w, pos, tbl); redirect > own {
 			return redirect
 		}
 	}
@@ -720,10 +756,11 @@ func (s *Server) bestNeighborSignal(w *world.World, pos [3]int) int {
 	if w == nil {
 		return 0
 	}
+	tbl := r1607RedstoneTables()
 	best := 0
 	for _, offset := range r1607NeighborDirOffsets6 {
 		neighbor := [3]int{pos[0] + offset.dx, pos[1] + offset.dy, pos[2] + offset.dz}
-		if signal := s.r1607EmittedSignalIdx(w, neighbor, offset.dir, offset.dirIdx); signal > best {
+		if signal := s.r1607EmittedSignalIdxTbl(w, neighbor, offset.dir, offset.dirIdx, tbl); signal > best {
 			best = signal
 			if best >= 15 {
 				return 15

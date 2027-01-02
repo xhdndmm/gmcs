@@ -18,12 +18,15 @@ import (
 // zombieFamily 报告该生物是否属于原版 Zombie 家族。原版 Zombie.hurtServer
 // 在困难难度下按 spawn_reinforcements 属性概率呼叫同类增援；这里保留
 // gmcs 既有的 16 格群体仇恨近似，并在下面实现可观察的增援生成与破门。
+var zombieFamilyTable = [mobKindCount]bool{
+	mobZombie:         true,
+	mobHusk:           true,
+	mobDrowned:        true,
+	mobZombieVillager: true,
+}
+
 func zombieFamily(kind mobKind) bool {
-	switch kind {
-	case mobZombie, mobHusk, mobDrowned, mobZombieVillager:
-		return true
-	}
-	return false
+	return kind < mobKindCount && zombieFamilyTable[kind]
 }
 
 // alertZombieGroupLocked 让 16 格内的僵尸家族记住攻击者并加入追击。
@@ -325,8 +328,9 @@ func (s *Server) zombieDoorToBreakLocked(w *world.World, m *mob, targetX, target
 	baseZ := int(math.Floor(m.Z))
 	var reader aiChunkReader
 	reader.reset(w)
-	lowY := int(math.Floor(m.Y)) - 3
-	highY := int(math.Floor(m.Y)) + 2
+	myFloor := int(math.Floor(m.Y))
+	lowY := myFloor - 3
+	highY := myFloor + 2
 	flags := getAIStateFlags()
 	flagsLen := len(flags)
 	var colBuf [6]uint16
@@ -343,11 +347,15 @@ func (s *Server) zombieDoorToBreakLocked(w *world.World, m *mob, targetX, target
 			}
 			// 门必须夹在生物与目标之间：投影在 0..length 内，垂直距离
 			// 不超过 0.8 格，且目标在门后至少 0.5 格。
-			projection := (wx*vx + wz*vz) / length
+			dot := wx*vx + wz*vz
+			if dot <= 0 || dot >= lenSq {
+				continue
+			}
+			projection := dot / length
 			if projection <= 0 || projection >= length || length < projection+0.5 {
 				continue
 			}
-			if math.Abs(wx*vz-wz*vx)/length > 0.8 {
+			if math.Abs(wx*vz-wz*vx) > 0.8*length {
 				continue
 			}
 			if math.Abs(float64(pos[1])-m.Y) > 1 {
@@ -966,12 +974,15 @@ func (s *Server) alertPolarBearParentsLocked(baby *mob, attacker string) {
 
 // isZombiePrey 报告僵尸家族会主动攻击的非玩家生物。原版 Zombie 会攻击
 // 村民、流浪商人、铁傀儡与雪傀儡；这里不包含其他僵尸，避免同类内耗。
+var zombiePreyTable = [mobKindCount]bool{
+	mobVillager:        true,
+	mobWanderingTrader: true,
+	mobIronGolem:       true,
+	mobSnowGolem:       true,
+}
+
 func isZombiePrey(kind mobKind) bool {
-	switch kind {
-	case mobVillager, mobWanderingTrader, mobIronGolem, mobSnowGolem:
-		return true
-	}
-	return false
+	return kind < mobKindCount && zombiePreyTable[kind]
 }
 
 // nearestZombiePreyLocked 查找僵尸附近最近的村民/傀儡目标。调用方必须
@@ -1366,13 +1377,22 @@ func (s *Server) tickFoxSleep(w *world.World, m *mob, playerNear bool, envs *[]m
 }
 
 // mobBodyHeight 返回寻路所需的近似身体高度（脚部往上占用的方块数）。
+var mobBodyHeightTable = func() [mobKindCount]uint8 {
+	var t [mobKindCount]uint8
+	for i := range t {
+		t[i] = 2
+	}
+	t[mobEnderman] = 3
+	t[mobWarden] = 3
+	t[mobGhast] = 3
+	return t
+}()
+
 func mobBodyHeight(kind mobKind) int {
-	switch kind {
-	case mobEnderman, mobWarden, mobGhast:
-		return 3
-	default:
+	if kind >= mobKindCount {
 		return 2
 	}
+	return int(mobBodyHeightTable[kind])
 }
 
 // mobBodyWidth 返回寻路碰撞盒宽度（方块数，至少 1）。恶魂体积远大于

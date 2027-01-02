@@ -849,6 +849,23 @@ func (s *Server) notePlayerItemUse(sess *session) {
 	s.emitVibration(sess.dimensionID(), x, y+1.0, z, vibrationItemInteractFinish)
 }
 
+var r2308OccludesVibrationLUT = sync.OnceValue(func() []bool {
+	var maxState uint16
+	for _, def := range registry.BlockStateIDs {
+		if r, ok := registry.BlockStateRangeOf(def); ok && r.End > maxState {
+			maxState = r.End
+		}
+	}
+	table := make([]bool, int(maxState)+1)
+	for st := 0; st <= int(maxState); st++ {
+		state := uint16(st)
+		if state != world.AirBlock && registry.BlockTagContains("minecraft:occludes_vibration_signals", state) {
+			table[st] = true
+		}
+	}
+	return table
+})
+
 // sculkVibrationOccluded 使用精确三维体素 DDA 射线遍历（对应原版
 // VibrationSystem.Listener.isOccluded / BlockGetter.traverseBlocks）检查
 // 振动起点到监听方块之间是否穿过任意 #occludes_vibration_signals 方块。
@@ -904,14 +921,20 @@ func (s *Server) sculkVibrationOccluded(w *world.World, fromX, fromY, fromZ, toX
 		tMaxZ = (sz - math.Floor(sz)) * tDeltaZ
 	}
 
+	occludesLUT := r2308OccludesVibrationLUT()
 	startX, startY, startZ := x, y, z
 	const maxSteps = 128
 	for step := 0; step < maxSteps; step++ {
 		if (x != startX || y != startY || z != startZ) &&
 			(x != endX || y != endY || z != endZ) {
-			if state := s.blockIfLoaded(w, [3]int{x, y, z}); state != world.AirBlock &&
-				registry.BlockTagContains("minecraft:occludes_vibration_signals", state) {
-				return true
+			if state := s.blockIfLoaded(w, [3]int{x, y, z}); state != world.AirBlock {
+				if int(state) < len(occludesLUT) {
+					if occludesLUT[state] {
+						return true
+					}
+				} else if registry.BlockTagContains("minecraft:occludes_vibration_signals", state) {
+					return true
+				}
 			}
 		}
 		if x == endX && y == endY && z == endZ {

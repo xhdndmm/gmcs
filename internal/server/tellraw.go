@@ -171,8 +171,8 @@ func (b *tellrawResolveBudget) consume() error {
 }
 
 func (s *Server) resolveTellrawValue(value any, sender *session, source commandSource, recipient *session) (any, error) {
-	budget := &tellrawResolveBudget{}
-	return s.resolveTellrawValueDepth(value, sender, source, recipient, 0, 0, budget)
+	var budget tellrawResolveBudget
+	return s.resolveTellrawValueDepth(value, sender, source, recipient, 0, 0, &budget)
 }
 
 func (s *Server) resolveTellrawValueDepth(value any, sender *session, source commandSource, recipient *session, depth, interpretDepth int, budget *tellrawResolveBudget) (any, error) {
@@ -573,7 +573,15 @@ func checkTellrawEncodedSize(size int) error {
 }
 
 func appendTellrawValue(dst []byte, value any, root bool) ([]byte, error) {
-	return appendTellrawValueDepth(dst, value, root, 0, &tellrawEncodeBudget{})
+	if dst == nil {
+		if m, ok := value.(map[string]any); ok {
+			dst = make([]byte, 0, 16+len(m)*32)
+		} else {
+			dst = make([]byte, 0, 64)
+		}
+	}
+	var budget tellrawEncodeBudget
+	return appendTellrawValueDepth(dst, value, root, 0, &budget)
 }
 
 func appendTellrawValueDepth(dst []byte, value any, root bool, depth int, budget *tellrawEncodeBudget) ([]byte, error) {
@@ -634,7 +642,11 @@ func appendTellrawValueDepth(dst []byte, value any, root bool, depth int, budget
 }
 
 func appendTellrawCompound(dst []byte, fields map[string]any) ([]byte, error) {
-	return appendTellrawCompoundDepth(dst, fields, 0, &tellrawEncodeBudget{})
+	if dst == nil {
+		dst = make([]byte, 0, 16+len(fields)*32)
+	}
+	var budget tellrawEncodeBudget
+	return appendTellrawCompoundDepth(dst, fields, 0, &budget)
 }
 
 func appendTellrawCompoundDepth(dst []byte, fields map[string]any, depth int, budget *tellrawEncodeBudget) ([]byte, error) {

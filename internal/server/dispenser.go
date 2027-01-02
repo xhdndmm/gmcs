@@ -141,6 +141,28 @@ func isDispenserBlockName(name string) bool {
 // refreshDispenser 处理发射器/投掷器的邻居变化（原版 DispenserBlock.neighborChanged）：
 // 电源上升沿调度 4 tick 后的发射计划刻并置 triggered；下降沿清除 triggered。
 func (s *Server) refreshDispenser(w *world.World, pos [3]int, state uint16) {
+	if name, info, ok := r2309DispenserStateLookup(state); ok {
+		above := [3]int{pos[0], pos[1] + 1, pos[2]}
+		powered := s.bestNeighborSignal(w, pos) > 0 || s.bestNeighborSignal(w, above) > 0
+		if powered == info.triggered {
+			return
+		}
+		_, props, pok := registry.StateProps(state)
+		if !pok {
+			return
+		}
+		next := cloneProps(props)
+		if powered {
+			next["triggered"] = "true"
+			if s.setRedstoneBlock(w, pos[0], pos[1], pos[2], name, next) {
+				s.rescheduleRedstoneTick(w.Dimension(), pos, dispenserTriggerDelay)
+			}
+		} else {
+			next["triggered"] = "false"
+			s.setRedstoneBlock(w, pos[0], pos[1], pos[2], name, next)
+		}
+		return
+	}
 	name, props, ok := registry.StateProps(state)
 	if !ok || !isDispenserBlockName(name) {
 		return
@@ -180,9 +202,69 @@ func (s *Server) rescheduleRedstoneTick(dim world.Dimension, pos [3]int, ticks i
 	s.redstoneMu.Unlock()
 }
 
+type r2309DispenserStateInfo struct {
+	facing    string
+	triggered bool
+	valid     bool
+}
+
+type r2309DispenserRange struct {
+	start uint16
+	end   uint16
+	items []r2309DispenserStateInfo
+}
+
+var r2309DispenserTables = sync.OnceValue(func() [2]r2309DispenserRange {
+	build := func(blockName string) r2309DispenserRange {
+		def, ok := registry.BlockStateIDs[blockName]
+		if !ok {
+			return r2309DispenserRange{}
+		}
+		r, ok := registry.BlockStateRangeOf(def)
+		if !ok || r.End < r.Start {
+			return r2309DispenserRange{}
+		}
+		items := make([]r2309DispenserStateInfo, int(r.End-r.Start)+1)
+		for st := r.Start; ; st++ {
+			if name, props, ok := registry.StateProps(st); ok && name == blockName {
+				items[st-r.Start] = r2309DispenserStateInfo{
+					facing:    props["facing"],
+					triggered: props["triggered"] == "true",
+					valid:     true,
+				}
+			}
+			if st == r.End {
+				break
+			}
+		}
+		return r2309DispenserRange{start: r.Start, end: r.End, items: items}
+	}
+	return [2]r2309DispenserRange{build(dispenserBlockName), build(dropperBlockName)}
+})
+
+func r2309DispenserStateLookup(state uint16) (name string, info r2309DispenserStateInfo, ok bool) {
+	tabs := r2309DispenserTables()
+	if len(tabs[0].items) > 0 && state >= tabs[0].start && state <= tabs[0].end {
+		info = tabs[0].items[state-tabs[0].start]
+		return dispenserBlockName, info, info.valid
+	}
+	if len(tabs[1].items) > 0 && state >= tabs[1].start && state <= tabs[1].end {
+		info = tabs[1].items[state-tabs[1].start]
+		return dropperBlockName, info, info.valid
+	}
+	return "", r2309DispenserStateInfo{}, false
+}
+
 // tickDispenser 处理发射器的到期计划刻（原版 DispenserBlock.tick）：
 // triggered 为 true 时执行一次发射。
 func (s *Server) tickDispenser(w *world.World, dim world.Dimension, pos [3]int, state uint16) {
+	if name, info, ok := r2309DispenserStateLookup(state); ok {
+		if !info.triggered {
+			return
+		}
+		s.dispenseFrom(w, dim, pos, name, info.facing)
+		return
+	}
 	name, props, ok := registry.StateProps(state)
 	if !ok || !isDispenserBlockName(name) || props["triggered"] != "true" {
 		return

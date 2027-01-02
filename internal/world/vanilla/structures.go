@@ -589,8 +589,8 @@ func isInlineStepStructure(entry chunkStructureEntry) bool {
 	if entry.step != 4 && entry.step != 7 {
 		return false
 	}
-	adapt := strings.TrimPrefix(entry.definition.TerrainAdaptation, "minecraft:")
-	return adapt == "" || adapt == "none"
+	adapt := entry.definition.TerrainAdaptation
+	return adapt == "" || adapt == "none" || adapt == "minecraft:none"
 }
 
 var r2103StructRandomMapPool = sync.Pool{

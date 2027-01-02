@@ -558,10 +558,6 @@ func (r *Router) prefetchBaseNeighborhoodAt(chunkX, chunkZ int) {
 }
 
 func (r *Router) applyRegionFeaturesOrdered(chunk *GeneratedChunk, biomes *BiomeSource) {
-	type item struct {
-		dx, dz int
-		result *featureResult
-	}
 	var beardedBase *GeneratedChunk
 	if chunk.bearded && !chunk.featuresApplied {
 		beardedBase = chunk.cloneTerrain()
@@ -572,7 +568,7 @@ func (r *Router) applyRegionFeaturesOrdered(chunk *GeneratedChunk, biomes *Biome
 		// 单遍因果区域地物：按 (x,z) 递增顺序依次计算 3×3 邻域的 causal
 		// 结果。causal 的 prior 来自与调用顺序无关的独立地物结果，因此
 		// 同一区块无论冷生成还是先由邻域预热，结果都保持一致。
-		var itemsBuf [9]item
+		var itemsBuf [9]featureReplayItem
 		items := itemsBuf[:0]
 		for dx := -1; dx <= 1; dx++ {
 			for dz := -1; dz <= 1; dz++ {
@@ -584,7 +580,7 @@ func (r *Router) applyRegionFeaturesOrdered(chunk *GeneratedChunk, biomes *Biome
 				} else {
 					res = r.ensureCausalNetherFeatureResult(x, z, biomes)
 				}
-				items = append(items, item{dx: dx, dz: dz, result: res})
+				items = append(items, featureReplayItem{dx: dx, dz: dz, result: res})
 			}
 		}
 		if beardedBase != nil {
@@ -600,34 +596,14 @@ func (r *Router) applyRegionFeaturesOrdered(chunk *GeneratedChunk, biomes *Biome
 		} else if baseSnap := r.baseChunkCache.getCompact(chunkCoord{x: chunk.ChunkX, z: chunk.ChunkZ}); baseSnap != nil {
 			baseSnap.restoreBaseInto(chunk)
 		}
-		r1603ReplayItems := func() {
-			minX, minY, minZ := chunk.MinX, chunk.MinY, chunk.MinZ
-			height := uint(chunk.Height)
-			for _, it := range items {
-				if it.result == nil {
-					continue
-				}
-				for _, write := range it.result.writes {
-					x, y, z := int(write.x), int(write.y), int(write.z)
-					if uint(x-minX) < 16 && uint(z-minZ) < 16 && uint(y-minY) < height {
-						chunk.setBlockIDInRange(x, y, z, write.blockID)
-					}
-				}
-				for pos, entity := range it.result.entities {
-					if uint(pos[0]-minX) < 16 && uint(pos[2]-minZ) < 16 && uint(pos[1]-minY) < height {
-						chunk.SetBlockEntity(pos[0], pos[1], pos[2], entity)
-					}
-				}
-			}
-		}
-		r1603ReplayItems()
+		replayFeatureItems(chunk, items)
 		chunk.featuresApplied = true
 		return
 	}
-	var itemsBuf [9]item
+	var itemsBuf [9]featureReplayItem
 	items := itemsBuf[:0]
 	center := r.ensureFeatureResult(chunk.ChunkX, chunk.ChunkZ, chunk, biomes)
-	items = append(items, item{result: center})
+	items = append(items, featureReplayItem{result: center})
 	var neighborOffsets [8][2]int
 	nIdx := 0
 	for dz := -1; dz <= 1; dz++ {
@@ -645,7 +621,7 @@ func (r *Router) applyRegionFeaturesOrdered(chunk *GeneratedChunk, biomes *Biome
 		neighborResults[idx] = session.ensureFeatureResult(chunk.ChunkX+dx, chunk.ChunkZ+dz, nil, nil)
 	})
 	for idx, off := range neighborOffsets {
-		items = append(items, item{dx: off[0], dz: off[1], result: neighborResults[idx]})
+		items = append(items, featureReplayItem{dx: off[0], dz: off[1], result: neighborResults[idx]})
 	}
 	// 用顺序语义下（能看到更早邻区写入）的 refined 结果替换 9 个来源的
 	// 独立结果；中心区块先恢复为基础地形，再统一按来源区块顺序重放所有
@@ -690,31 +666,112 @@ func (r *Router) applyRegionFeaturesOrdered(chunk *GeneratedChunk, biomes *Biome
 	// 原版 /forceload add 按 chunkX 外层、chunkZ 内层递增登记；地物写入
 	// 覆盖顺序与区块生成顺序一致。9 个来源区块按 (x,z) 全局排序重放，
 	// 而不是“中心先、邻区后”，保证跨区块重叠写入与顺序生成一致。
-	slices.SortStableFunc(items, func(a, b item) int {
+	slices.SortStableFunc(items, func(a, b featureReplayItem) int {
 		if a.dx != b.dx {
 			return cmp.Compare(a.dx, b.dx)
 		}
 		return cmp.Compare(a.dz, b.dz)
 	})
+	replayFeatureItems(chunk, items)
+	chunk.featuresApplied = true
+}
+
+type featureReplayItem struct {
+	dx, dz int
+	result *featureResult
+}
+
+func replayFeatureItems(chunk *GeneratedChunk, items []featureReplayItem) {
 	minX, minY, minZ := chunk.MinX, chunk.MinY, chunk.MinZ
 	height := uint(chunk.Height)
 	for _, it := range items {
 		if it.result == nil {
 			continue
 		}
-		for _, write := range it.result.writes {
-			x, y, z := int(write.x), int(write.y), int(write.z)
-			if uint(x-minX) < 16 && uint(z-minZ) < 16 && uint(y-minY) < height {
-				chunk.setBlockIDInRange(x, y, z, write.blockID)
-			}
-		}
+		replayFeatureWrites(chunk, it.result.writes)
 		for pos, entity := range it.result.entities {
 			if uint(pos[0]-minX) < 16 && uint(pos[2]-minZ) < 16 && uint(pos[1]-minY) < height {
 				chunk.SetBlockEntity(pos[0], pos[1], pos[2], entity)
 			}
 		}
 	}
-	chunk.featuresApplied = true
+}
+
+func replayFeatureWrites(chunk *GeneratedChunk, writes []compactFeatureWrite) {
+	if len(writes) == 0 {
+		return
+	}
+	minX, minY, minZ := chunk.MinX, chunk.MinY, chunk.MinZ
+	height := uint(chunk.Height)
+	blocks := chunk.blocks
+	heights := &chunk.heights
+	oceanHeights := &chunk.oceanHeights
+	snap := blockInternSnap.Load()
+	var entries []internedBlock
+	if snap != nil {
+		entries = snap.entries
+	}
+	for _, write := range writes {
+		lx := int(write.x) - minX
+		if uint(lx) >= 16 {
+			continue
+		}
+		lz := int(write.z) - minZ
+		if uint(lz) >= 16 {
+			continue
+		}
+		ly := int(write.y) - minY
+		if uint(ly) >= height {
+			continue
+		}
+		id := write.blockID
+		slot := (lz << 4) | lx
+		idx := (ly << 8) | slot
+		if idx >= len(blocks) {
+			continue
+		}
+		blocks[idx] = id
+		if int(id) >= len(entries) {
+			snap = blockInternSnap.Load()
+			if snap != nil {
+				entries = snap.entries
+			}
+		}
+		entry := entries[id]
+		y := int(write.y)
+		if !entry.isAir {
+			if y > heights[slot] {
+				heights[slot] = y
+			}
+		} else if y == heights[slot] {
+			top := minY - 1
+			pos := idx - 256
+			for candidate := y - 1; candidate >= minY; candidate-- {
+				if !entries[blocks[pos]].isAir {
+					top = candidate
+					break
+				}
+				pos -= 256
+			}
+			heights[slot] = top
+		}
+		if entry.oceanFloor {
+			if y > oceanHeights[slot] {
+				oceanHeights[slot] = y
+			}
+		} else if y == oceanHeights[slot] {
+			top := minY - 1
+			pos := idx - 256
+			for candidate := y - 1; candidate >= minY; candidate-- {
+				if entries[blocks[pos]].oceanFloor {
+					top = candidate
+					break
+				}
+				pos -= 256
+			}
+			oceanHeights[slot] = top
+		}
+	}
 }
 
 // computeRefined2OnChunk 在给定的基础区块（例如已应用 Beardifier 的中心区块）上

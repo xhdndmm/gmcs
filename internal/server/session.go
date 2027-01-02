@@ -829,7 +829,8 @@ func (s *session) handleMove(x, y, z float64, yaw, pitch float32, rotate bool, n
 	if !s.moveBudget.allow(now, moveRate, moveBurst) {
 		return // 移动包洪泛：静默丢弃（服务器位置保持不变）
 	}
-	prevX, prevY, prevZ, prevYaw, prevPitch := s.playerPosition()
+	pose := s.loadPose()
+	prevX, prevY, prevZ, prevYaw, prevPitch := pose.x, pose.y, pose.z, pose.yaw, pose.pitch
 	if !rotate {
 		yaw, pitch = prevYaw, prevPitch
 	}
@@ -838,7 +839,7 @@ func (s *session) handleMove(x, y, z float64, yaw, pitch float32, rotate bool, n
 	if s.mountedVehicle.Load() != 0 {
 		return
 	}
-	w := s.playerWorld()
+	w := s.server.worldFor(pose.dim)
 	if !s.server.insideBorder(x, z) {
 		s.resyncPosition()
 		return
@@ -1004,6 +1005,9 @@ type moveCheckResult struct {
 	waterKnown      bool
 	hasLevitation   bool
 	levitationKnown bool
+	hasSlowFalling  bool
+	jumpBoost       int32
+	riseKnown       bool
 }
 
 func (s *session) acceptRise(w *world.World, prevX, prevY, x, y, z float64) bool {
@@ -1063,7 +1067,11 @@ func (s *session) acceptRiseChecked(w *world.World, prevX, prevY, x, y, z float6
 	// 只在弧顶有 1–2 个近零点，正常下落会立即清零；缓降效果本身可能接近
 	// 零速下降，不参与该检测。
 	deltaY := y - prevY
-	if s.effectLevel(registry.MobEffectSlowFalling) == 0 {
+	hasSlowFalling := check.hasSlowFalling
+	if !check.riseKnown {
+		hasSlowFalling = s.effectLevel(registry.MobEffectSlowFalling) > 0
+	}
+	if !hasSlowFalling {
 		if math.Abs(deltaY) <= hoverVerticalEpsilon && !s.landedOnEntity(x, y, z) {
 			s.airHoverTicks++
 			if s.airHoverTicks > hoverMaxTicks {
@@ -1090,6 +1098,9 @@ func (s *session) acceptRiseChecked(w *world.World, prevX, prevY, x, y, z float6
 		}
 	}
 	s.airRise += rise
+	if check.riseKnown {
+		return s.airRise <= maxJumpRise+0.35*float64(check.jumpBoost)
+	}
 	return s.airRise <= s.jumpRiseLimit()
 }
 
@@ -1108,6 +1119,11 @@ const movementSpeedMultiplierFloor = 0.01
 // attribute under a single stateMu lock to avoid repeated lock acquisitions on
 // every move packet.
 func (s *session) movementState() (multiplier, attribute float64, hasLevitation bool) {
+	multiplier, attribute, hasLevitation, _, _ = s.movementStateWithRise()
+	return multiplier, attribute, hasLevitation
+}
+
+func (s *session) movementStateWithRise() (multiplier, attribute float64, hasLevitation, hasSlowFalling bool, jumpBoost int32) {
 	s.stateMu.Lock()
 	var speed, slowness float64
 	if e := s.effects[registry.MobEffectSpeed]; e.active {
@@ -1117,6 +1133,10 @@ func (s *session) movementState() (multiplier, attribute float64, hasLevitation 
 		slowness = float64(e.amplifier + 1)
 	}
 	hasLevitation = s.effects[registry.MobEffectLevitation].active
+	hasSlowFalling = s.effects[registry.MobEffectSlowFalling].active
+	if e := s.effects[registry.MobEffectJumpBoost]; e.active {
+		jumpBoost = int32(e.amplifier) + 1
+	}
 	attribute = s.attributeValueLocked(attrMovementSpeed)
 	s.stateMu.Unlock()
 	multiplier = 1 + 0.2*speed - 0.15*slowness
@@ -1129,13 +1149,13 @@ func (s *session) movementState() (multiplier, attribute float64, hasLevitation 
 		multiplier *= playerUsingItemSpeedMultiplier
 	}
 	if attribute <= 0 {
-		return movementSpeedMultiplierFloor, attribute, hasLevitation
+		return movementSpeedMultiplierFloor, attribute, hasLevitation, hasSlowFalling, jumpBoost
 	}
 	multiplier *= attribute / movementSpeedAttributeBaseline
 	if multiplier < movementSpeedMultiplierFloor {
-		return movementSpeedMultiplierFloor, attribute, hasLevitation
+		return movementSpeedMultiplierFloor, attribute, hasLevitation, hasSlowFalling, jumpBoost
 	}
-	return multiplier, attribute, hasLevitation
+	return multiplier, attribute, hasLevitation, hasSlowFalling, jumpBoost
 }
 
 func (s *session) movementSpeedMultiplier() float64 {
@@ -1240,7 +1260,7 @@ func (s *session) acceptMoveAtChecked(w *world.World, px, py, pz, x, y, z float6
 	}
 	// 灵魂疾行在灵魂沙/灵魂土上提高移动速度（原版 movement_speed 修饰），
 	// 不把合法的高速移动误判为超速。
-	baseSpeed, attribute, hasLevitation := s.movementState()
+	baseSpeed, attribute, hasLevitation, hasSlowFalling, jumpBoost := s.movementStateWithRise()
 	speed := baseSpeed
 	if w != nil {
 		speed *= s.soulSpeedMovementMultiplierAt(w, x, y, z)
@@ -1269,6 +1289,9 @@ func (s *session) acceptMoveAtChecked(w *world.World, px, py, pz, x, y, z float6
 					waterKnown:      true,
 					hasLevitation:   hasLevitation,
 					levitationKnown: true,
+					hasSlowFalling:  hasSlowFalling,
+					jumpBoost:       jumpBoost,
+					riseKnown:       true,
 				}
 			}
 		} else if distanceSq > allowed*allowed {
@@ -1278,6 +1301,9 @@ func (s *session) acceptMoveAtChecked(w *world.World, px, py, pz, x, y, z float6
 				waterKnown:      true,
 				hasLevitation:   hasLevitation,
 				levitationKnown: true,
+				hasSlowFalling:  hasSlowFalling,
+				jumpBoost:       jumpBoost,
+				riseKnown:       true,
 			}
 		}
 	} else if distanceSq > allowed*allowed {
@@ -1285,6 +1311,9 @@ func (s *session) acceptMoveAtChecked(w *world.World, px, py, pz, x, y, z float6
 			accepted:        false,
 			hasLevitation:   hasLevitation,
 			levitationKnown: true,
+			hasSlowFalling:  hasSlowFalling,
+			jumpBoost:       jumpBoost,
+			riseKnown:       true,
 		}
 	}
 	accepted := s.acceptMoveAccelerationWith(dx, dz, elapsedTicks, inWater, baseSpeed, attribute, hasLevitation)
@@ -1294,6 +1323,9 @@ func (s *session) acceptMoveAtChecked(w *world.World, px, py, pz, x, y, z float6
 		waterKnown:      waterKnown,
 		hasLevitation:   hasLevitation,
 		levitationKnown: true,
+		hasSlowFalling:  hasSlowFalling,
+		jumpBoost:       jumpBoost,
+		riseKnown:       true,
 	}
 }
 

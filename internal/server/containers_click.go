@@ -6,6 +6,7 @@ package server
 
 import (
 	"math"
+	"sync"
 
 	"gmcs/internal/config"
 	"gmcs/internal/item"
@@ -404,6 +405,19 @@ func canItemQuickReplace(target item.Stack, carried item.Stack, ignoreCount bool
 //   - 结束：只经过一个槽位时等价于对该槽位的一次普通点击（原版回退到 PICKUP）；
 //     否则按原版 getQuickCraftPlaceCount 分摊（左键 floor(数量/槽位数)、右键 1、
 //     中键整栈），每个槽位再按 min(物品上限, 槽位上限) 截断。
+var r2309DragStatePool = sync.Pool{
+	New: func() any { return new(dragState) },
+}
+
+func r2309ReleaseDrag(d *dragState) {
+	if d == nil {
+		return
+	}
+	d.kind = 0
+	d.slots = nil
+	r2309DragStatePool.Put(d)
+}
+
 func (s *Server) applyQuickCraft(player *session, backing slotBacking, working []item.Stack, cursor item.Stack, click protocol.ContainerClick) item.Stack {
 	stage := quickCraftStage(click.MouseButton)
 	kind := quickCraftKind(click.MouseButton)
@@ -412,21 +426,32 @@ func (s *Server) applyQuickCraft(player *session, backing slotBacking, working [
 		previous = 1
 	}
 	if (previous != 1 || stage != 2) && previous != stage {
+		old := player.drag
 		player.drag = nil
+		r2309ReleaseDrag(old)
 		return cursor
 	}
 	if cursor.IsEmpty() {
+		old := player.drag
 		player.drag = nil
+		r2309ReleaseDrag(old)
 		return cursor
 	}
 	switch stage {
 	case 0: // 开始
 		if kind == 2 && player.gameModeID() != uint8(config.GameModeCreative) {
 			// 原版 canQuickCraftStart：中键拖拽要求 hasInfiniteMaterials。
+			old := player.drag
 			player.drag = nil
+			r2309ReleaseDrag(old)
 			return cursor
 		}
-		d := &dragState{kind: kind}
+		if old := player.drag; old != nil {
+			player.drag = nil
+			r2309ReleaseDrag(old)
+		}
+		d := r2309DragStatePool.Get().(*dragState)
+		d.kind = kind
 		d.slots = d.inlineBuf[:0]
 		player.drag = d
 		return cursor
@@ -456,6 +481,7 @@ func (s *Server) applyQuickCraft(player *session, backing slotBacking, working [
 	default: // 结束
 		drag := player.drag
 		player.drag = nil
+		defer r2309ReleaseDrag(drag)
 		if drag == nil || len(drag.slots) == 0 {
 			return cursor
 		}
