@@ -337,9 +337,58 @@ func wallSignVariant(name string) (string, bool) {
 	return "", false
 }
 
+var r2206ReplaceableForPlacementTable = sync.OnceValue(func() []bool {
+	var tmp [65536]bool
+	maxID := 0
+	for st := uint32(0); st < 65536; st++ {
+		s := uint16(st)
+		if s == world.AirBlock || registry.IsWaterState(s) || registry.IsLavaState(s) {
+			tmp[st] = true
+			if int(st) > maxID {
+				maxID = int(st)
+			}
+		}
+	}
+	if maxID == 0 {
+		return nil
+	}
+	out := make([]bool, maxID+1)
+	copy(out, tmp[:maxID+1])
+	return out
+})
+
+var r2206ReplaceableClickedNameTable = sync.OnceValue(func() []string {
+	var tmp [65536]string
+	maxID := 0
+	for st := uint32(1); st < 65536; st++ {
+		s := uint16(st)
+		if !registry.BlockTagContains("minecraft:replaceable", s) {
+			continue
+		}
+		if name, ok := registry.BlockNameByState(s); ok {
+			tmp[st] = name
+		} else {
+			tmp[st] = "\x00"
+		}
+		if int(st) > maxID {
+			maxID = int(st)
+		}
+	}
+	if maxID == 0 {
+		return nil
+	}
+	out := make([]string, maxID+1)
+	copy(out, tmp[:maxID+1])
+	return out
+})
+
 // replaceableForPlacement 报告该状态是否可被放置覆盖（空气/水/岩浆）。
 func replaceableForPlacement(state uint16) bool {
-	return state == world.AirBlock || registry.IsWaterState(state) || registry.IsLavaState(state)
+	if state == world.AirBlock {
+		return true
+	}
+	tbl := r2206ReplaceableForPlacementTable()
+	return int(state) < len(tbl) && tbl[state]
 }
 
 // replaceableClickedBlock 报告放置方块时点击的方块能否被直接替换
@@ -354,13 +403,15 @@ func replaceableClickedBlock(state uint16, heldName string) bool {
 	if state == world.AirBlock {
 		return false
 	}
-	if !registry.BlockTagContains("minecraft:replaceable", state) {
+	tbl := r2206ReplaceableClickedNameTable()
+	if int(state) >= len(tbl) {
 		return false
 	}
-	if name, ok := registry.BlockNameByState(state); ok && name == heldName {
+	name := tbl[state]
+	if name == "" {
 		return false
 	}
-	return true
+	return name == "\x00" || name != heldName
 }
 
 // snowLayerStackingItem 报告手持物品能否叠高雪层。
@@ -404,7 +455,7 @@ func (s *Server) tryStackSnowLayer(player *session, w *world.World, dim world.Di
 // supportedBelow 报告 (x, y, z) 下方是否有可支撑的方块（用于床的 canSurvive 近似）。
 func supportedBelow(w *world.World, x, y, z int) bool {
 	below := w.BlockAtNoLoad(x, y-1, z)
-	if below == world.AirBlock || registry.IsWaterState(below) || registry.IsLavaState(below) {
+	if replaceableForPlacement(below) {
 		return false
 	}
 	return len(registry.BlockStateShape(below)) > 0
@@ -696,17 +747,33 @@ func hangingSignPlacement(w *world.World, name string, yaw float32, use protocol
 	return state - 32, true // attached=true 对应区间前半部分
 }
 
+var r2206FullBlockSupportTable = sync.OnceValue(func() []bool {
+	var tmp [65536]bool
+	maxID := 0
+	for st := uint32(1); st < 65536; st++ {
+		for _, box := range registry.BlockStateShape(uint16(st)) {
+			if box.X1 == 0 && box.Y1 == 0 && box.Z1 == 0 &&
+				box.X2 == 16 && box.Y2 == 16 && box.Z2 == 16 {
+				tmp[st] = true
+				maxID = int(st)
+				break
+			}
+		}
+	}
+	if maxID == 0 {
+		return nil
+	}
+	out := make([]bool, maxID+1)
+	copy(out, tmp[:maxID+1])
+	return out
+})
+
 // fullBlockSupportAt 报告该位置是否有完整 1×1×1 碰撞面，可提供中心向下支撑。
 func fullBlockSupportAt(w *world.World, x, y, z int) bool {
 	state := w.BlockAtNoLoad(x, y, z)
 	if state == world.AirBlock {
 		return false
 	}
-	for _, box := range registry.BlockStateShape(state) {
-		if box.X1 == 0 && box.Y1 == 0 && box.Z1 == 0 &&
-			box.X2 == 16 && box.Y2 == 16 && box.Z2 == 16 {
-			return true
-		}
-	}
-	return false
+	tbl := r2206FullBlockSupportTable()
+	return int(state) < len(tbl) && tbl[state]
 }

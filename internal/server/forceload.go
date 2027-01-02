@@ -174,16 +174,44 @@ func (s *Server) forceLoadedChunk(dim world.Dimension, pos world.ChunkPos) bool 
 }
 
 func (s *Server) ensureForcedChunks() {
-	forced := s.forceLoadSnapshot()
-	for dim, chunks := range forced {
-		w := s.worldFor(dim)
-		if w == nil {
+	type forcedEntry struct {
+		dim world.Dimension
+		pos world.ChunkPos
+	}
+	s.forceLoadMu.Lock()
+	total := 0
+	for _, chunks := range s.forceLoaded {
+		total += len(chunks)
+	}
+	if total == 0 {
+		s.forceLoadMu.Unlock()
+		return
+	}
+	var stackBuf [32]forcedEntry
+	entries := stackBuf[:0]
+	if total > len(stackBuf) {
+		entries = make([]forcedEntry, 0, total)
+	}
+	for dim, chunks := range s.forceLoaded {
+		for pos := range chunks {
+			entries = append(entries, forcedEntry{dim: dim, pos: pos})
+		}
+	}
+	s.forceLoadMu.Unlock()
+	var cachedDim world.Dimension
+	var cachedWorld *world.World
+	hasWorld := false
+	for _, entry := range entries {
+		if !hasWorld || entry.dim != cachedDim {
+			cachedDim = entry.dim
+			cachedWorld = s.worldFor(entry.dim)
+			hasWorld = true
+		}
+		if cachedWorld == nil {
 			continue
 		}
-		for pos := range chunks {
-			if _, err := w.Chunk(pos.X, pos.Z); err != nil {
-				slog.Debug("forceload chunk failed", "dimension", dim, "x", pos.X, "z", pos.Z, "error", err)
-			}
+		if _, err := cachedWorld.Chunk(entry.pos.X, entry.pos.Z); err != nil {
+			slog.Debug("forceload chunk failed", "dimension", entry.dim, "x", entry.pos.X, "z", entry.pos.Z, "error", err)
 		}
 	}
 }
@@ -326,14 +354,14 @@ func (s *Server) handleForceloadCommand(player *session, source commandSource, a
 			}
 			return
 		}
-		forced := s.forceLoadSnapshot()
+		s.forceLoadMu.Lock()
 		total := 0
-		for _, chunks := range forced {
+		for _, chunks := range s.forceLoaded {
 			total += len(chunks)
 		}
 		lines := make([]string, 0, total)
 		var lineBuf [64]byte
-		for dim, chunks := range forced {
+		for dim, chunks := range s.forceLoaded {
 			name := dimensionName(dim)
 			for pos := range chunks {
 				b := append(lineBuf[:0], name...)
@@ -344,6 +372,7 @@ func (s *Server) handleForceloadCommand(player *session, source commandSource, a
 				lines = append(lines, string(b))
 			}
 		}
+		s.forceLoadMu.Unlock()
 		slices.Sort(lines)
 		if len(lines) == 0 {
 			player.tryWrite(protocol.EncodeSystemChat("没有 forceload 区块"))

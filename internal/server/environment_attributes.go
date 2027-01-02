@@ -90,26 +90,42 @@ type envAttributeEntry struct {
 	Argument json.RawMessage `json:"argument,omitempty"`
 	Raw      json.RawMessage `json:"-"`
 
-	hasBool  bool
-	boolVal  bool
-	hasFloat bool
-	floatVal float64
+	hasBool    bool
+	boolVal    bool
+	hasFloat   bool
+	floatVal   float64
+	hasBedRule bool
+	bedRule    envBedRuleConfig
 }
 
 func (e *envAttributeEntry) cacheScalars() {
 	if len(e.Raw) == 0 {
 		return
 	}
-	var b bool
-	if err := json.Unmarshal(e.Raw, &b); err == nil {
-		e.hasBool = true
-		e.boolVal = b
+	trimmed := bytes.TrimSpace(e.Raw)
+	if len(trimmed) == 0 {
 		return
 	}
-	var f float64
-	if err := json.Unmarshal(e.Raw, &f); err == nil {
-		e.hasFloat = true
-		e.floatVal = f
+	switch trimmed[0] {
+	case 't', 'f':
+		var b bool
+		if err := json.Unmarshal(trimmed, &b); err == nil {
+			e.hasBool = true
+			e.boolVal = b
+		}
+	case '{':
+		var rule envBedRuleConfig
+		if err := json.Unmarshal(trimmed, &rule); err == nil &&
+			(rule.CanSleep != "" || rule.CanSetSpawn != "" || rule.Explodes) {
+			e.hasBedRule = true
+			e.bedRule = rule
+		}
+	default:
+		var f float64
+		if err := json.Unmarshal(trimmed, &f); err == nil {
+			e.hasFloat = true
+			e.floatVal = f
+		}
 	}
 }
 
@@ -864,6 +880,17 @@ func (s *Server) forEachActiveTimelineID(dim world.Dimension, fn func(tlID strin
 		}
 	}
 	s.timelinesMu.RLock()
+	hasCustom := false
+	for id := range s.timelines {
+		if id != "minecraft:day" && id != "minecraft:early_game" && id != "minecraft:moon" && id != "minecraft:villager_schedule" {
+			hasCustom = true
+			break
+		}
+	}
+	if !hasCustom {
+		s.timelinesMu.RUnlock()
+		return
+	}
 	var custom []string
 	for id := range s.timelines {
 		if id != "minecraft:day" && id != "minecraft:early_game" && id != "minecraft:moon" && id != "minecraft:villager_schedule" {
@@ -871,9 +898,6 @@ func (s *Server) forEachActiveTimelineID(dim world.Dimension, fn func(tlID strin
 		}
 	}
 	s.timelinesMu.RUnlock()
-	if len(custom) == 0 {
-		return
-	}
 	sort.Strings(custom)
 	for _, id := range custom {
 		fn(id)
@@ -1012,9 +1036,13 @@ func (s *Server) envFastLava(dim world.Dimension) bool {
 }
 
 func (s *Server) envBedRule(dim world.Dimension) envBedRuleConfig {
-	if raw, ok := s.envRawAt(dim, "", envAttrBedRule); ok {
+	dimCfg := s.dimensionEnvConfig(dim)
+	if entry, ok := dimCfg.Attributes[envAttrBedRule]; ok {
+		if entry.hasBedRule {
+			return entry.bedRule
+		}
 		var rule envBedRuleConfig
-		if err := json.Unmarshal(raw, &rule); err == nil {
+		if err := json.Unmarshal(entry.Raw, &rule); err == nil {
 			return rule
 		}
 	}

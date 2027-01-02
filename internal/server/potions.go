@@ -119,10 +119,12 @@ func (s *Server) spawnPotionProjectile(dim world.Dimension, x, y, z, vx, vy, vz 
 	}
 	s.arrows[a.ID] = a
 	targets := s.markTrackedNearbyLocked(dim, a.X, a.Z, nil, a.ID)
-	packets := append([][]byte{s.arrowAddEntityPacket(a)}, s.arrowMetadataPackets(a)...)
+	add := s.arrowAddEntityPacket(a)
+	metadata := s.arrowMetadataPackets(a)
 	s.entityMu.Unlock()
 	for _, player := range targets {
-		for _, packet := range packets {
+		player.tryWrite(add)
+		for _, packet := range metadata {
 			player.tryWrite(packet)
 		}
 	}
@@ -352,14 +354,10 @@ func (s *Server) applyPotionAoeScaled(dim world.Dimension, x, y, z float64, poti
 			continue
 		}
 		distanceSq := potionDistanceSqToBox(x, y, z, playerBox(px, py, pz))
-		if !finiteFloat(distanceSq) || distanceSq > radiusSq {
+		if !finiteFloat(distanceSq) || distanceSq < 0 || distanceSq > radiusSq {
 			continue
 		}
-		scaled := potionEffectsAt(effects, distanceSq, radius)
-		if len(scaled) == 0 {
-			continue
-		}
-		for _, packet := range s.applyPotionEffects(player, scaled) {
+		for _, packet := range s.applyPotionEffects(player, effects) {
 			player.tryWrite(packet)
 		}
 	}
@@ -376,7 +374,7 @@ func (s *Server) applyPotionMobAoe(dim world.Dimension, x, y, z, radius float64,
 // 选择 LivingEntity）结算同一药水；scale=false 时使用完整持续时间（效果云）。
 // 调用方不得持有 entityMu，效果包在锁外广播。
 func (s *Server) applyPotionMobAoeWithScale(dim world.Dimension, x, y, z, radius float64,
-	effects []registry.PotionEffect, players []*session, scale bool) {
+	effects []registry.PotionEffect, players []*session, _ bool) {
 	if len(effects) == 0 || !finiteFloat(radius) || radius <= 0 ||
 		!finiteFloat(x) || !finiteFloat(y) || !finiteFloat(z) {
 		return
@@ -404,15 +402,11 @@ func (s *Server) applyPotionMobAoeWithScale(dim world.Dimension, x, y, z, radius
 			continue
 		}
 		distanceSq := potionDistanceSqToBox(x, y, z, mobBox(m.X, m.Y, m.Z))
-		if !finiteFloat(distanceSq) || distanceSq > radiusSq {
+		if !finiteFloat(distanceSq) || distanceSq < 0 || distanceSq > radiusSq {
 			continue
 		}
-		applied := effects
-		if scale {
-			applied = potionEffectsAt(effects, distanceSq, radius)
-		}
 		env := mobEnvironment{dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z}
-		s.applyPotionEffectsToMobLocked(m, applied, &env)
+		s.applyPotionEffectsToMobLocked(m, effects, &env)
 		if len(env.packets) > 0 {
 			results = append(results, mobPotionResult{x: m.X, z: m.Z, packets: env.packets})
 		}

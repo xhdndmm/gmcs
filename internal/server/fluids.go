@@ -632,6 +632,37 @@ func (s *Server) updateFluidsAround(dim world.Dimension, x, y, z int) {
 // fluidShouldSpread 对应原版 LiquidBlock.shouldSpreadLiquid：岩浆遇到上方或
 // 水平的流体水时凝固为黑曜石（源）/圆石（流动），灵魂土旁的蓝冰转为玄武岩；
 // 返回 false 表示本次已转换、不再安排扩散。水恒返回 true（正常调度扩散）。
+var r2205FluidConvertStates = sync.OnceValue(func() struct {
+	cobble, obsidian, basalt       uint16
+	cobbleOK, obsidianOK, basaltOK bool
+} {
+	var out struct {
+		cobble, obsidian, basalt       uint16
+		cobbleOK, obsidianOK, basaltOK bool
+	}
+	out.cobble, out.cobbleOK = registry.BlockStateIDs["minecraft:cobblestone"]
+	out.obsidian, out.obsidianOK = registry.BlockStateIDs["minecraft:obsidian"]
+	out.basalt, out.basaltOK = registry.BlockStateIDs["minecraft:basalt"]
+	return out
+})
+
+func (s *Server) r2205SetFluidState(w *world.World, dim world.Dimension, pos [3]int, state uint16, ok bool, fallbackName string) bool {
+	if !ok {
+		return s.setFluidBlock(w, dim, pos, fallbackName)
+	}
+	if w == nil {
+		return false
+	}
+	if _, ok := world.SectionIndex(pos[1]); !ok {
+		return false
+	}
+	if !w.SetBlockLoaded(pos[0], pos[1], pos[2], state) {
+		return false
+	}
+	s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(state))
+	return true
+}
+
 func (s *Server) fluidShouldSpread(w *world.World, dim world.Dimension, pos [3]int, state uint16, info fluidInfo) bool {
 	if w == nil {
 		return false
@@ -660,17 +691,20 @@ func (s *Server) fluidShouldSpread(w *world.World, dim world.Dimension, pos [3]i
 			soulSoilBelow = true
 		}
 	}
+	converts := r2205FluidConvertStates()
 	for _, candidate := range candidates {
 		if _, ok := world.SectionIndex(candidate[1]); !ok {
 			continue
 		}
 		candidateState := w.BlockAtNoLoad(candidate[0], candidate[1], candidate[2])
 		if candidateInfo, ok := fluidInfoForFlow(candidateState); ok && candidateInfo.name == waterBlockName {
-			target := "minecraft:cobblestone"
+			var setOK bool
 			if info.source {
-				target = "minecraft:obsidian"
+				setOK = s.r2205SetFluidState(w, dim, pos, converts.obsidian, converts.obsidianOK, "minecraft:obsidian")
+			} else {
+				setOK = s.r2205SetFluidState(w, dim, pos, converts.cobble, converts.cobbleOK, "minecraft:cobblestone")
 			}
-			if !s.setFluidBlock(w, dim, pos, target) {
+			if !setOK {
 				return true // 无法写回（区块未加载）：保留原状态
 			}
 			s.broadcastWorldEvent(dim, pos, 1501, 0)
@@ -684,7 +718,7 @@ func (s *Server) fluidShouldSpread(w *world.World, dim world.Dimension, pos [3]i
 				isBlueIce = true
 			}
 			if isBlueIce {
-				if !s.setFluidBlock(w, dim, pos, "minecraft:basalt") {
+				if !s.r2205SetFluidState(w, dim, pos, converts.basalt, converts.basaltOK, "minecraft:basalt") {
 					return true
 				}
 				s.broadcastWorldEvent(dim, pos, 1501, 0)
@@ -853,7 +887,7 @@ func (s *Server) fluidSpread(w *world.World, dim world.Dimension, pos [3]int, st
 	belowInfo, belowIsFluid := fluidInfoOf(belowState)
 	if belowOK && s.fluidCanSpreadTo(w, dim, pos, state, info, "down", below, belowState, belowInfo, belowIsFluid) {
 		newLiquid, ok := s.fluidNewLiquid(w, dim, below, info.name)
-		if ok && newLiquid != 0 && s.fluidCanBeReplacedWith(belowState, fluidNameOfState(newLiquid), "down") {
+		if ok && newLiquid != 0 && (!belowIsFluid || belowInfo.name == fluidNameOfState(newLiquid)) && (belowIsFluid || s.fluidReplaceable(belowState)) {
 			s.fluidSpreadTo(w, dim, below, belowState, newLiquid)
 			if s.fluidSourceNeighborCount(w, pos, info.name) >= 3 {
 				s.fluidSpreadToSides(w, dim, pos, state, info)
@@ -861,7 +895,7 @@ func (s *Server) fluidSpread(w *world.World, dim world.Dimension, pos [3]int, st
 			return
 		}
 	}
-	if info.source || !s.fluidIsWaterHole(w, dim, pos, state, below, belowState, belowOK) {
+	if info.source || !s.r2205FluidIsWaterHole(w, pos, info.name, below, belowState, belowOK) {
 		s.fluidSpreadToSides(w, dim, pos, state, info)
 	}
 }
@@ -878,20 +912,24 @@ func (s *Server) fluidCanSpreadTo(w *world.World, dim world.Dimension, pos [3]in
 	return s.fluidCanPassThroughWall(w, pos, target, dir)
 }
 
-// fluidIsWaterHole 对应原版 isWaterHole：共享面可穿过，且下方可被本流体
-// 填充（已有同流体或可替换）时为“水孔”，此时本方块不向侧面扩散
-// （水柱下落不散开）。含水方块按其实体方块形状参与面遮挡。
-func (s *Server) fluidIsWaterHole(w *world.World, dim world.Dimension, pos [3]int, state uint16, below [3]int, belowState uint16, belowOK bool) bool {
+func (s *Server) r2205FluidIsWaterHole(w *world.World, pos [3]int, fluidName string, below [3]int, belowState uint16, belowOK bool) bool {
 	if !belowOK {
 		return false
 	}
 	if !s.fluidCanPassThroughWall(w, pos, below, "down") {
 		return false
 	}
-	if belowInfo, ok := fluidInfoForFlow(belowState); ok && belowInfo.name == fluidNameOfState(state) {
+	if belowInfo, ok := fluidInfoForFlow(belowState); ok && belowInfo.name == fluidName {
 		return true
 	}
 	return s.fluidReplaceable(belowState)
+}
+
+// fluidIsWaterHole 对应原版 isWaterHole：共享面可穿过，且下方可被本流体
+// 填充（已有同流体或可替换）时为“水孔”，此时本方块不向侧面扩散
+// （水柱下落不散开）。含水方块按其实体方块形状参与面遮挡。
+func (s *Server) fluidIsWaterHole(w *world.World, dim world.Dimension, pos [3]int, state uint16, below [3]int, belowState uint16, belowOK bool) bool {
+	return s.r2205FluidIsWaterHole(w, pos, fluidNameOfState(state), below, belowState, belowOK)
 }
 
 // fluidSpreadToSides 对应原版 spreadToSides：按 getSpread 选出的方向写入
@@ -957,7 +995,13 @@ func (s *Server) fluidGetSpreadInto(w *world.World, dim world.Dimension, pos [3]
 			result = result[:0]
 		}
 		if distance <= minDistance {
-			if s.fluidCanBeReplacedWith(targetState, info.name, direction.dir) {
+			canReplace := false
+			if targetIsFluid {
+				canReplace = targetInfo.name == info.name
+			} else {
+				canReplace = s.fluidReplaceable(targetState)
+			}
+			if canReplace {
 				result = append(result, fluidSpreadEntry{dx: direction.dx, dz: direction.dz, newState: newLiquid})
 			}
 			minDistance = distance
@@ -1239,6 +1283,24 @@ func (c *fluidSpreadContext) isHole(pos [3]int) bool {
 // dropFluidReplacedBlock 为被流动流体覆盖的小方块生成掉落物。
 // 原版由方块自身的 getDrops 决定；这里优先使用与方块同名的物品，
 // 找不到物品的方块（火、红石线等）保持静默，避免生成错误物品。
+var r2205FluidReplaceableNameTable = sync.OnceValue(func() []string {
+	table := make([]string, len(fluidReplaceableStateTable))
+	for name := range fluidReplaceableNames {
+		defaultID, ok := registry.BlockStateIDs[name]
+		if !ok {
+			continue
+		}
+		if r, ok := registry.BlockStateRangeOf(defaultID); ok {
+			for id := int(r.Start); id <= int(r.End) && id < len(table); id++ {
+				table[id] = name
+			}
+		} else if int(defaultID) < len(table) {
+			table[defaultID] = name
+		}
+	}
+	return table
+})
+
 func (s *Server) dropFluidReplacedBlock(dim world.Dimension, pos [3]int, targetState uint16) {
 	if targetState == world.AirBlock || isWaterState(targetState) || isLavaState(targetState) {
 		return
@@ -1246,8 +1308,18 @@ func (s *Server) dropFluidReplacedBlock(dim world.Dimension, pos [3]int, targetS
 	if int(targetState) < len(fluidReplaceableStateTable) && !fluidReplaceableStateTable[targetState] {
 		return
 	}
-	name, ok := s.blockNameOf(targetState)
-	if !ok || !fluidReplaceableNames[name] {
+	var name string
+	names := r2205FluidReplaceableNameTable()
+	if int(targetState) < len(names) {
+		name = names[targetState]
+	} else {
+		var ok bool
+		name, ok = s.blockNameOf(targetState)
+		if !ok || !fluidReplaceableNames[name] {
+			return
+		}
+	}
+	if name == "" {
 		return
 	}
 	stack, err := item.FromName(name, 1)

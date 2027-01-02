@@ -159,20 +159,23 @@ func mapStateBaseColor(state uint16) byte {
 	return colors[state]
 }
 
+const mapBrightBaseColorMask uint64 = (1 << 5) | (1 << 8) | (1 << 12)
+
 // mapPixelColor 返回顶面方块的 MapColor 编码（低 2 位明暗）。
 func mapPixelColor(state uint16, y int) byte {
 	base := mapStateBaseColor(state)
 	if base == 0 {
 		return 0
 	}
-	shade := byte(1)
-	if y >= 100 {
-		shade = 2
-	} else if y < 40 {
-		shade = 0
-	}
-	if base == 12 || base == 8 || base == 5 {
-		shade = 0 // 水面/雪/冰使用最亮色
+	var shade byte
+	if mapBrightBaseColorMask&(uint64(1)<<(base&63)) == 0 {
+		if y >= 100 {
+			shade = 2
+		} else if y < 40 {
+			shade = 0
+		} else {
+			shade = 1
+		}
 	}
 	return base<<2 | shade
 }
@@ -270,7 +273,7 @@ func (s *Server) saveMaps() error {
 	// 仅增量写出脏地图或尚未落盘的原版 data/map_<id>.dat，避免每次保存全量重写所有地图。
 	for _, state := range file.Maps {
 		if !dirtyIDs[state.ID] {
-			datPath := filepath.Join(s.config.WorldDir, "data", fmt.Sprintf("map_%d.dat", state.ID))
+			datPath := filepath.Join(s.config.WorldDir, "data", "map_"+strconv.FormatInt(int64(state.ID), 10)+".dat")
 			if _, err := os.Stat(datPath); err == nil {
 				continue
 			}
@@ -456,8 +459,11 @@ func writeVanillaMapDat(worldDir string, state *mapState) error {
 	if worldDir == "" || state == nil || state.ID < 0 {
 		return nil
 	}
-	colors := make([]byte, mapFilePixels*mapFilePixels)
-	copy(colors, state.Colors)
+	colors := state.Colors
+	if len(colors) != mapFilePixels*mapFilePixels {
+		colors = make([]byte, mapFilePixels*mapFilePixels)
+		copy(colors, state.Colors)
+	}
 	data := mcnbt.Compound{
 		"scale":             int8(clampMapScale(state.Scale)),
 		"dimension":         mapDimensionName(state.Dimension),
@@ -510,7 +516,7 @@ func writeVanillaMapDat(worldDir string, state *mapState) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("创建地图数据目录：%w", err)
 	}
-	path := filepath.Join(dir, fmt.Sprintf("map_%d.dat", state.ID))
+	path := filepath.Join(dir, "map_"+strconv.FormatInt(int64(state.ID), 10)+".dat")
 	if err := writeAtomicFile(path, raw, 0o644); err != nil {
 		return fmt.Errorf("写入 %s：%w", path, err)
 	}
@@ -742,14 +748,15 @@ func (s *Server) renderMapLocked(state *mapState) {
 				dst[x] = 0
 				continue
 			}
-			shade := byte(1)
-			if col.TopY >= 100 {
-				shade = 2
-			} else if col.TopY < 40 {
-				shade = 0
-			}
-			if base == 12 || base == 8 || base == 5 {
-				shade = 0 // 水面/雪/冰使用最亮色
+			var shade byte
+			if mapBrightBaseColorMask&(uint64(1)<<(base&63)) == 0 {
+				if col.TopY >= 100 {
+					shade = 2
+				} else if col.TopY < 40 {
+					shade = 0
+				} else {
+					shade = 1
+				}
 			}
 			dst[x] = base<<2 | shade
 		}

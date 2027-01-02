@@ -125,13 +125,19 @@ const (
 	maxTrialSpawnerTicks   = 72000
 )
 
+// hasTrialSpawnerEntityState reports whether the block entity holds any persisted
+// trial spawner state without allocating.
+func hasTrialSpawnerEntityState(entity world.BlockEntity) bool {
+	return entity.TrialSpawnerStarting || entity.TrialSpawnerActive ||
+		entity.TrialSpawnerOminous || entity.TrialSpawnerOminousReward ||
+		entity.TrialSpawnerCooldown != 0 || entity.TrialSpawnerRewardTicks != 0 ||
+		entity.TrialSpawnerEjectTicks != 0 || len(entity.TrialSpawnerMobIDs) != 0
+}
+
 // trialSpawnerRuntimeFromEntity 从方块实体构建运行时状态；没有持久化状态时
 // 返回 nil。
 func trialSpawnerRuntimeFromEntity(entity world.BlockEntity) *trialSpawnerRuntime {
-	if !entity.TrialSpawnerStarting && !entity.TrialSpawnerActive &&
-		!entity.TrialSpawnerOminous && !entity.TrialSpawnerOminousReward &&
-		entity.TrialSpawnerCooldown == 0 && entity.TrialSpawnerRewardTicks == 0 &&
-		entity.TrialSpawnerEjectTicks == 0 && len(entity.TrialSpawnerMobIDs) == 0 {
+	if !hasTrialSpawnerEntityState(entity) {
 		return nil
 	}
 	runtime := &trialSpawnerRuntime{
@@ -243,7 +249,7 @@ func (s *Server) persistTrialSpawner(key trialChamberBlockKey, runtime *trialSpa
 		entity.TypeID = typeID
 	}
 	if runtime == nil {
-		if trialSpawnerRuntimeFromEntity(entity) == nil {
+		if !hasTrialSpawnerEntityState(entity) {
 			return
 		}
 		entity.TrialSpawnerStarting = false
@@ -487,11 +493,21 @@ func (s *Server) scanTrialChambers() {
 			if err != nil {
 				continue
 			}
-			name, _ := s.blockNameOf(loaded.world.BlockAtNoLoad(pos[0], pos[1], pos[2]))
-			if trialType != 0 && entity.TypeID == trialType && name == trialSpawnerBlockName {
+			blockState := loaded.world.BlockAtNoLoad(pos[0], pos[1], pos[2])
+			isTrial := trialType != 0 && entity.TypeID == trialType && s.r1609IsTrialSpawnerState(blockState)
+			isVault := false
+			if vaultType != 0 && entity.TypeID == vaultType {
+				if _, _, ok := vaultStateOf(blockState); ok {
+					isVault = true
+				} else if _, _, rangeOK := vaultStateRange(); !rangeOK {
+					name, ok := s.blockNameOf(blockState)
+					isVault = ok && name == vaultBlockName
+				}
+			}
+			if isTrial {
 				s.restoreTrialSpawner(loaded.dim, pos, entity)
 			}
-			if vaultType != 0 && entity.TypeID == vaultType && name == vaultBlockName {
+			if isVault {
 				s.restoreVault(loaded.dim, pos, entity)
 			}
 		}
@@ -578,8 +594,10 @@ func (s *Server) tickTrialSpawners() {
 		s.trialMu.Unlock()
 		return
 	}
-	var rewards []trialSpawnerReward
-	var stateChanges []trialSpawnerStateChange
+	var rewardsBuf [8]trialSpawnerReward
+	var stateChangesBuf [8]trialSpawnerStateChange
+	rewards := rewardsBuf[:0]
+	stateChanges := stateChangesBuf[:0]
 	var (
 		lastDim    world.Dimension
 		lastWorld  *world.World

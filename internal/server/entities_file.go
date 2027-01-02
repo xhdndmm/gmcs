@@ -1191,7 +1191,7 @@ func (s *Server) saveEntities() error {
 			MannequinDescription:       storedMannequinDescription(m),
 			MannequinHideDesc:          m.MannequinHideDesc,
 			MannequinProfileName:       m.MannequinProfileName,
-			MannequinProfileUUID:       hex.EncodeToString(m.MannequinProfileUUID[:]),
+			MannequinProfileUUID:       r1509FormatUUIDHex(m.MannequinProfileUUID),
 			MannequinProfileProperties: append([]profileProperty(nil), m.mannequinProfileProperties()...),
 			Trades:                     storedMerchantOffers(m.TradeOffers),
 			TradeXP:                    m.TradeXP,
@@ -1240,7 +1240,7 @@ func (s *Server) saveEntities() error {
 		file.items = append(file.items, itemRecord{
 			Item:  name,
 			Count: e.Stack.Count,
-			UUID:  hex.EncodeToString(e.UUID[:]),
+			UUID:  r1509FormatUUIDHex(e.UUID),
 			X:     e.X,
 			Y:     e.Y,
 			Z:     e.Z,
@@ -1257,7 +1257,7 @@ func (s *Server) saveEntities() error {
 	for _, a := range s.arrows {
 		file := get(a.Dim)
 		file.arrows = append(file.arrows, arrowRecord{
-			UUID:     hex.EncodeToString(a.UUID[:]),
+			UUID:     r1509FormatUUIDHex(a.UUID),
 			X:        a.X,
 			Y:        a.Y,
 			Z:        a.Z,
@@ -1272,7 +1272,7 @@ func (s *Server) saveEntities() error {
 	for _, o := range s.xpOrbs {
 		file := get(o.Dim)
 		file.xpOrbs = append(file.xpOrbs, xpOrbRecord{
-			UUID:     hex.EncodeToString(o.UUID[:]),
+			UUID:     r1509FormatUUIDHex(o.UUID),
 			X:        o.X,
 			Y:        o.Y,
 			Z:        o.Z,
@@ -1294,7 +1294,7 @@ func (s *Server) saveEntities() error {
 		}
 		file := get(f.Dim)
 		file.falling = append(file.falling, fallingBlockRecord{
-			Block: name, UUID: hex.EncodeToString(f.UUID[:]),
+			Block: name, UUID: r1509FormatUUIDHex(f.UUID),
 			X: f.X, Y: f.Y, Z: f.Z, VelY: f.VelY, AgeTicks: f.Age,
 			HurtEntities:          f.HurtEntities,
 			FallDamagePerDistance: f.FallDamagePerDistance,
@@ -1307,7 +1307,7 @@ func (s *Server) saveEntities() error {
 		}
 		file := get(v.Dim)
 		record := vehicleRecord{
-			Item: v.ItemName, UUID: hex.EncodeToString(v.UUID[:]),
+			Item: v.ItemName, UUID: r1509FormatUUIDHex(v.UUID),
 			X: v.X, Y: v.Y, Z: v.Z, Yaw: v.Yaw, Pitch: v.Pitch,
 			VelX: v.VelX, VelY: v.VelY, VelZ: v.VelZ, OnGround: v.OnGround,
 			Fuel: v.Fuel, PushX: v.PushX, PushZ: v.PushZ,
@@ -1322,7 +1322,7 @@ func (s *Server) saveEntities() error {
 			continue
 		}
 		record := frameRecord{
-			UUID: hex.EncodeToString(f.UUID[:]), X: f.X, Y: f.Y, Z: f.Z,
+			UUID: r1509FormatUUIDHex(f.UUID), X: f.X, Y: f.Y, Z: f.Z,
 			Direction: int(f.Direction), Rotation: f.Rotation & 7, Glow: f.Glow,
 			Passengers: storedMobPassengers(s.entityPassengers[f.ID]),
 		}
@@ -1349,7 +1349,7 @@ func (s *Server) saveEntities() error {
 			continue
 		}
 		record := displayRecord{
-			Type: displayTypeName(d.Kind), UUID: hex.EncodeToString(d.UUID[:]),
+			Type: displayTypeName(d.Kind), UUID: r1509FormatUUIDHex(d.UUID),
 			DisplayConfigured: true,
 			Passengers:        storedMobPassengers(s.entityPassengers[d.ID]),
 			X:                 d.X, Y: d.Y, Z: d.Z,
@@ -1369,13 +1369,13 @@ func (s *Server) saveEntities() error {
 			record.InteractionResponse = d.InteractionResponse
 			if d.Attack != nil {
 				record.Attack = &interactionActionRecord{
-					Player:    hex.EncodeToString(d.Attack.PlayerUUID[:]),
+					Player:    r1509FormatUUIDHex(d.Attack.PlayerUUID),
 					Timestamp: d.Attack.Timestamp,
 				}
 			}
 			if d.Interaction != nil {
 				record.Interaction = &interactionActionRecord{
-					Player:    hex.EncodeToString(d.Interaction.PlayerUUID[:]),
+					Player:    r1509FormatUUIDHex(d.Interaction.PlayerUUID),
 					Timestamp: d.Interaction.Timestamp,
 				}
 			}
@@ -1407,7 +1407,7 @@ func (s *Server) saveEntities() error {
 			continue
 		}
 		record := areaEffectCloudRecord{
-			UUID: hex.EncodeToString(cloud.UUID[:]), X: cloud.x, Y: cloud.y, Z: cloud.z,
+			UUID: r1509FormatUUIDHex(cloud.UUID), X: cloud.x, Y: cloud.y, Z: cloud.z,
 			Radius: cloud.radius, Age: cloud.age, Remaining: cloud.remaining,
 			OwnerID: cloud.ownerID, Configured: cloud.configured, MaxRadius: cloud.maxRadius,
 			RadiusPerTick: cloud.radiusPerTick, WaitTicks: cloud.waitTicks,
@@ -1434,7 +1434,7 @@ func (s *Server) saveEntities() error {
 			beamTarget = &bt
 		}
 		file.crystals = append(file.crystals, crystalRecord{
-			UUID: hex.EncodeToString(crystal.UUID[:]), X: crystal.X, Y: crystal.Y, Z: crystal.Z,
+			UUID: r1509FormatUUIDHex(crystal.UUID), X: crystal.X, Y: crystal.Y, Z: crystal.Z,
 			ShowBottom: &showBottom,
 			BeamTarget: beamTarget,
 			Passengers: storedMobPassengers(s.entityPassengers[crystal.ID]),
@@ -1454,7 +1454,7 @@ func (s *Server) saveEntities() error {
 		}
 		file := get(p.Dim)
 		file.paintings = append(file.paintings, paintingRecord{
-			UUID: hex.EncodeToString(p.UUID[:]), X: p.X, Y: p.Y, Z: p.Z,
+			UUID: r1509FormatUUIDHex(p.UUID), X: p.X, Y: p.Y, Z: p.Z,
 			Direction: int(p.Direction), Variant: variant,
 			Passengers: storedMobPassengers(s.entityPassengers[p.ID]),
 		})

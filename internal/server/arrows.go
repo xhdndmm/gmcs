@@ -167,6 +167,61 @@ var explosionResistantBlocks = map[string]bool{
 	"minecraft:reinforced_deepslate": true,
 }
 
+const (
+	explosionBlockResistant uint8 = 1 << 0
+	explosionBlockTnt       uint8 = 1 << 1
+)
+
+var r2207ExplosionBlockFlagsLUT = sync.OnceValue(func() []uint8 {
+	var maxState uint16
+	mark := func(name string, flag uint8, table *[]uint8) {
+		base, ok := registry.BlockStateIDs[name]
+		if !ok {
+			return
+		}
+		if r, ok := registry.BlockStateRangeOf(base); ok && r.End >= r.Start {
+			if table == nil {
+				if r.End > maxState {
+					maxState = r.End
+				}
+				return
+			}
+			for st := int(r.Start); st <= int(r.End); st++ {
+				(*table)[st] |= flag
+			}
+			return
+		}
+		if table == nil {
+			if base > maxState {
+				maxState = base
+			}
+			return
+		}
+		(*table)[base] |= flag
+	}
+	for name := range explosionResistantBlocks {
+		mark(name, explosionBlockResistant, nil)
+	}
+	mark(tntBlockName, explosionBlockTnt, nil)
+	if maxState == 0 {
+		return nil
+	}
+	table := make([]uint8, int(maxState)+1)
+	for name := range explosionResistantBlocks {
+		mark(name, explosionBlockResistant, &table)
+	}
+	mark(tntBlockName, explosionBlockTnt, &table)
+	return table
+})
+
+func explosionBlockFlags(state uint16) uint8 {
+	lut := r2207ExplosionBlockFlagsLUT()
+	if int(state) < len(lut) {
+		return lut[state]
+	}
+	return 0
+}
+
 // spawnArrow 创建一个飞行中的箭并广播 Add Entity。
 // ownerID 为 0 表示生物/环境箭矢。
 func (s *Server) spawnArrow(dim world.Dimension, x, y, z, vx, vy, vz float64,
@@ -731,6 +786,7 @@ func fireworkBurstLineOfSight(w *world.World, bx, by, bz, tx, ty, tz, halfHeight
 
 func (s *Server) damageFireworkBurst(burst fireworkBurst, players []*session) {
 	const radius = 5.0
+	const radiusSq = radius * radius
 	if s == nil || burst.explosions <= 0 || !finiteFloat(burst.x) || !finiteFloat(burst.y) || !finiteFloat(burst.z) {
 		return
 	}
@@ -759,17 +815,21 @@ func (s *Server) damageFireworkBurst(burst fireworkBurst, players []*session) {
 		x, z   float64
 		packet []byte
 	}
-	var kills []killed
-	var knocks []knockPacket
+	var killsBuf [4]killed
+	kills := killsBuf[:0]
+	var knocksBuf [4]knockPacket
+	knocks := knocksBuf[:0]
 	for _, m := range s.mobs {
 		if m == nil || m.Dead || m.Dim != burst.dim {
 			continue
 		}
 		halfHeight := float64(mobBodyHeight(m.Kind)) * 0.5
-		distance := math.Hypot(math.Hypot(m.X-burst.x, m.Y+halfHeight-burst.y), m.Z-burst.z)
-		if distance >= radius {
+		dx, dy, dz := m.X-burst.x, m.Y+halfHeight-burst.y, m.Z-burst.z
+		distSq := dx*dx + dy*dy + dz*dz
+		if distSq >= radiusSq {
 			continue
 		}
+		distance := math.Sqrt(distSq)
 		if !fireworkBurstLineOfSight(w, burst.x, burst.y, burst.z, m.X, m.Y, m.Z, halfHeight) {
 			continue
 		}
@@ -805,10 +865,12 @@ func (s *Server) damageFireworkBurst(burst fireworkBurst, players []*session) {
 			continue
 		}
 		px, py, pz, _, _ := player.playerPosition()
-		distance := math.Hypot(math.Hypot(px-burst.x, py+0.9-burst.y), pz-burst.z)
-		if distance >= radius {
+		dx, dy, dz := px-burst.x, py+0.9-burst.y, pz-burst.z
+		distSq := dx*dx + dy*dy + dz*dz
+		if distSq >= radiusSq {
 			continue
 		}
+		distance := math.Sqrt(distSq)
 		if !fireworkBurstLineOfSight(w, burst.x, burst.y, burst.z, px, py, pz, 0.9) {
 			continue
 		}
@@ -821,8 +883,8 @@ func (s *Server) damageFireworkBurst(burst fireworkBurst, players []*session) {
 		if !s.damagePlayer(player, damage, "fireworks", 0, damageType, &position) {
 			continue
 		}
-		knockX, knockZ := px-burst.x, pz-burst.z
-		norm := math.Hypot(knockX, knockZ)
+		knockX, knockZ := dx, dz
+		norm := math.Sqrt(knockX*knockX + knockZ*knockZ)
 		if norm < 1e-3 {
 			knockX, knockZ, norm = 0, 1, 1
 		}
@@ -832,17 +894,32 @@ func (s *Server) damageFireworkBurst(burst fireworkBurst, players []*session) {
 	}
 }
 
+var (
+	r2207WindBurstSoundID = sync.OnceValue(func() (id int32) {
+		id, _ = registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.wind_charge.wind_burst")
+		return id
+	})
+	r2207GustEmitterLargeID = sync.OnceValue(func() (id int32) {
+		id, _ = registry.StaticEntryID("minecraft:particle_type", "minecraft:gust_emitter_large")
+		return id
+	})
+	r2207GustEmitterSmallID = sync.OnceValue(func() (id int32) {
+		id, _ = registry.StaticEntryID("minecraft:particle_type", "minecraft:gust_emitter_small")
+		return id
+	})
+)
+
 // playWindChargeBurstEffects 广播风弹爆炸的原版音效与 gust 粒子（仅表现，
 // 不参与伤害/击退结算）。
 func (s *Server) playWindChargeBurstEffects(dim world.Dimension, x, y, z float64, players []*session) {
-	if id, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.wind_charge.wind_burst"); ok {
+	if id := r2207WindBurstSoundID(); id != 0 {
 		s.broadcastToNearby(dim, protocol.EncodeSoundEffect(id, protocol.SoundCategoryBlock,
 			x, y, z, 1, 1, 0), x, z, players)
 	}
-	if id, ok := registry.StaticEntryID("minecraft:particle_type", "minecraft:gust_emitter_large"); ok {
+	if id := r2207GustEmitterLargeID(); id != 0 {
 		s.broadcastToNearby(dim, protocol.EncodeLevelParticles(x, y, z, 0, 0, 0, 0, 1, id, false), x, z, players)
 	}
-	if id, ok := registry.StaticEntryID("minecraft:particle_type", "minecraft:gust_emitter_small"); ok {
+	if id := r2207GustEmitterSmallID(); id != 0 {
 		s.broadcastToNearby(dim, protocol.EncodeLevelParticles(x, y, z, 0.5, 0.5, 0.5, 0.1, 8, id, false), x, z, players)
 	}
 }
@@ -917,6 +994,11 @@ func (s *Server) tickArrows(players []*session) {
 
 	var fishingSounds []fishingSound
 	var fishingParticles []fishingParticle
+	var (
+		lastDim   world.Dimension
+		lastWorld *world.World
+		haveWorld bool
+	)
 	for id, a := range s.arrows {
 		if a == nil {
 			delete(s.arrows, id)
@@ -1026,7 +1108,12 @@ func (s *Server) tickArrows(players []*session) {
 		// 静默消失（原版 tickDespawn discard，不生成掉落物）；插着的方块
 		// 变成空气时脱出并恢复下落。
 		if a.Stuck {
-			if w := s.worldFor(a.Dim); w != nil &&
+			if !haveWorld || a.Dim != lastDim {
+				lastDim = a.Dim
+				lastWorld = s.worldFor(a.Dim)
+				haveWorld = true
+			}
+			if w := lastWorld; w != nil &&
 				w.BlockAtNoLoad(a.StuckBlock[0], a.StuckBlock[1], a.StuckBlock[2]) != 0 {
 				a.StuckTicks++
 				if a.StuckTicks >= arrowStuckDespawnTicks {
@@ -1074,7 +1161,12 @@ func (s *Server) tickArrows(players []*session) {
 			removals = append(removals, arrowRemoval{id: id, dim: a.Dim, x: a.X, y: a.Y, z: a.Z, trident: a.TypeID == s.tridentTypeID})
 			continue
 		}
-		w := s.worldFor(a.Dim)
+		if !haveWorld || a.Dim != lastDim {
+			lastDim = a.Dim
+			lastWorld = s.worldFor(a.Dim)
+			haveWorld = true
+		}
+		w := lastWorld
 		if w == nil {
 			continue
 		}
@@ -1096,20 +1188,14 @@ func (s *Server) tickArrows(players []*session) {
 		} else {
 			a.Y += a.VelY
 		}
-		box = world.Box{
-			MinX: a.X - 0.15, MinY: a.Y - 0.15, MinZ: a.Z - 0.15,
-			MaxX: a.X + 0.15, MaxY: a.Y + 0.15, MaxZ: a.Z + 0.15,
-		}
+		box.MinY, box.MaxY = a.Y-0.15, a.Y+0.15
 		if clipped := w.ClipMove(box, 0, a.VelX); clipped != a.VelX {
 			a.X += clipped
 			hitBlock = true
 		} else {
 			a.X += a.VelX
 		}
-		box = world.Box{
-			MinX: a.X - 0.15, MinY: a.Y - 0.15, MinZ: a.Z - 0.15,
-			MaxX: a.X + 0.15, MaxY: a.Y + 0.15, MaxZ: a.Z + 0.15,
-		}
+		box.MinX, box.MaxX = a.X-0.15, a.X+0.15
 		if clipped := w.ClipMove(box, 2, a.VelZ); clipped != a.VelZ {
 			a.Z += clipped
 			hitBlock = true
@@ -1718,7 +1804,7 @@ func (s *Server) tickArrows(players []*session) {
 		if w == nil {
 			continue
 		}
-		if name, ok := s.blockNameOf(w.BlockAtNoLoad(ignite.x, ignite.y, ignite.z)); !ok || name != "minecraft:tnt" {
+		if !isTntBlockState(w.BlockAtNoLoad(ignite.x, ignite.y, ignite.z)) {
 			continue
 		}
 		s.primeTntBlock(ignite.dim, w, ignite.x, ignite.y, ignite.z)
@@ -2027,17 +2113,30 @@ func (s *Server) explode(dim world.Dimension, x, y, z float64, radius float32, p
 	var updates [][]byte
 	var destroyedCells [][3]int
 	var destroyedStates []uint16
+	players := s.playerSnapshot()
+	blockFlagsLUT := r2207ExplosionBlockFlagsLUT()
+	lutLen := len(blockFlagsLUT)
 	destroyed := 0
 	for dx := -rangeInt; dx <= rangeInt; dx++ {
+		dx2 := float64(dx * dx)
+		if dx2 > radiusSquared {
+			continue
+		}
+		bx := baseX + dx
 		for dy := -rangeInt; dy <= rangeInt; dy++ {
+			dx2dy2 := dx2 + float64(dy*dy)
+			if dx2dy2 > radiusSquared {
+				continue
+			}
+			by := baseY + dy
+			if _, ok := world.SectionIndex(by); !ok {
+				continue
+			}
 			for dz := -rangeInt; dz <= rangeInt; dz++ {
-				if float64(dx*dx+dy*dy+dz*dz) > radiusSquared {
+				if dx2dy2+float64(dz*dz) > radiusSquared {
 					continue
 				}
-				bx, by, bz := baseX+dx, baseY+dy, baseZ+dz
-				if _, ok := world.SectionIndex(by); !ok {
-					continue
-				}
+				bz := baseZ + dz
 				state := w.BlockAtNoLoad(bx, by, bz)
 				if state == world.AirBlock || isWaterState(state) || isLavaState(state) {
 					continue
@@ -2045,13 +2144,16 @@ func (s *Server) explode(dim world.Dimension, x, y, z float64, radius float32, p
 				if !destroyBlocks {
 					continue
 				}
-				name, hasName := s.blockNameOf(state)
-				if hasName && explosionResistantBlocks[name] {
+				var flags uint8
+				if int(state) < lutLen {
+					flags = blockFlagsLUT[state]
+				}
+				if flags&explosionBlockResistant != 0 {
 					continue
 				}
 				// 原版 TntBlock.onExplosionHit：被爆炸波及的 TNT 不直接消失，
 				// 而是生成 10 + random(20) tick 引信的点燃 TNT（连锁引爆）。
-				if hasName && name == tntBlockName {
+				if flags&explosionBlockTnt != 0 {
 					if s.primeTntBlockFromExplosion(dim, w, bx, by, bz) {
 						destroyed++
 						updates = append(updates, protocol.EncodeBlockUpdate(bx, by, bz, int32(world.AirBlock)))
@@ -2067,6 +2169,7 @@ func (s *Server) explode(dim world.Dimension, x, y, z float64, radius float32, p
 				// 的概率掉落自身战利品；容器内容物仍由 destroyBlockByExplosion
 				// 额外掉落。
 				if power > 0 && float64(s.nextRandom()%1_000_000)/1_000_000 < 1/float64(power) {
+					name, hasName := s.blockNameOf(state)
 					if hasName && name == decoratedPotName {
 						if potStack, ok := decoratedPotDropStack(w, bx, by, bz); ok {
 							vx := (float64(s.nextRandom()%1000)/1000 - 0.5) * 0.2
@@ -2084,7 +2187,7 @@ func (s *Server) explode(dim world.Dimension, x, y, z float64, radius float32, p
 				updates = append(updates, protocol.EncodeBlockUpdate(bx, by, bz, int32(world.AirBlock)))
 				// 容器/处理型方块被炸毁：注销运行时状态、关闭观察窗口并把
 				// 内容物掉落到世界（原版爆炸摧毁容器会掉落内容物）。
-				s.destroyBlockByExplosion(dim, w, bx, by, bz, state)
+				s.destroyBlockByExplosionWithPlayers(dim, w, bx, by, bz, state, players)
 			}
 		}
 	}
@@ -2113,13 +2216,14 @@ func (s *Server) explode(dim world.Dimension, x, y, z float64, radius float32, p
 		lightPackets = w.EncodeLightUpdatesAround(baseX, baseZ)
 	}
 	explosionPacket := protocol.EncodeExplosion(x, y, z, radius, int32(destroyed), protocol.ParticleExplosionEmitter)
-	players := s.playerSnapshot()
+	const moveRangeSq = mobMoveBroadcastRange * mobMoveBroadcastRange
 	for _, player := range players {
 		if player.dimensionID() != dim || !player.isJoined() {
 			continue
 		}
 		px, _, pz, _, _ := player.playerPosition()
-		if math.Hypot(px-x, pz-z) > mobMoveBroadcastRange {
+		dx, dz := px-x, pz-z
+		if dx*dx+dz*dz > moveRangeSq {
 			continue
 		}
 		player.tryWrite(explosionPacket)
@@ -2133,15 +2237,18 @@ func (s *Server) explode(dim world.Dimension, x, y, z float64, radius float32, p
 
 	// 伤害与击退：半径 2 倍内线性衰减。
 	damageRadius := float64(radius) * 2
+	damageRadiusSq := damageRadius * damageRadius
 	for _, player := range players {
 		if player.dimensionID() != dim || !player.canBeAttacked() {
 			continue
 		}
 		px, py, pz, _, _ := player.playerPosition()
-		distance := math.Hypot(math.Hypot(px-x, py-(y-0.5)), pz-z)
-		if distance > damageRadius {
+		dx, dy, dz := px-x, py-(y-0.5), pz-z
+		distSq := dx*dx + dy*dy + dz*dz
+		if distSq > damageRadiusSq {
 			continue
 		}
+		distance := math.Sqrt(distSq)
 		damage := float32(1-distance/damageRadius) * power
 		if damage < 1 {
 			continue
@@ -2154,8 +2261,8 @@ func (s *Server) explode(dim world.Dimension, x, y, z float64, radius float32, p
 		if chargedCreeper && sourceName == "Creeper" && player.isDead() {
 			s.spawnPlayerHead(dim, px, py, pz, player)
 		}
-		knockX, knockZ := px-x, pz-z
-		norm := math.Hypot(knockX, knockZ)
+		knockX, knockZ := dx, dz
+		norm := math.Sqrt(knockX*knockX + knockZ*knockZ)
 		if norm < 1e-3 {
 			knockX, knockZ, norm = 0, 1, 1
 		}
@@ -2167,7 +2274,7 @@ func (s *Server) explode(dim world.Dimension, x, y, z float64, radius float32, p
 			float64(knockX/norm)*float64(scale), float64(scale)*0.5, float64(knockZ/norm)*float64(scale)))
 	}
 	// 范围内的生物同样受到爆炸伤害；掉落物被炸飞（不销毁）。
-	s.damageMobsInExplosion(dim, x, y, z, float32(damageRadius), power, chargedCreeper)
+	s.damageMobsInExplosionWithPlayers(dim, x, y, z, float32(damageRadius), power, chargedCreeper, players)
 	s.damageVehiclesInExplosion(dim, x, y, z, float32(damageRadius), power)
 	s.knockbackItemsInExplosion(dim, x, y, z, float32(damageRadius))
 }
@@ -2176,11 +2283,15 @@ func (s *Server) explode(dim world.Dimension, x, y, z float64, radius float32, p
 // 关闭打开中的窗口并把内容物掉落到世界（原版爆炸摧毁容器会掉落内容物；
 // 此处不再写回方块实体，因为方块已被置为空气）。
 func (s *Server) destroyBlockByExplosion(dim world.Dimension, w *world.World, x, y, z int, state uint16) {
+	s.destroyBlockByExplosionWithPlayers(dim, w, x, y, z, state, s.playerSnapshot())
+}
+
+func (s *Server) destroyBlockByExplosionWithPlayers(dim world.Dimension, w *world.World, x, y, z int, state uint16, players []*session) {
 	name, hasName := s.blockNameOf(state)
 	if !hasName {
 		return
 	}
-	s.closeExplosionBlockWindows(dim, x, y, z)
+	s.closeExplosionBlockWindowsWithPlayers(players, dim, x, y, z)
 	// 营火/合成器的内容物由运行时状态或专属掉落函数管理，必须在通用
 	// 方块实体移除前结算，否则 Items 会被丢弃。
 	if isCampfireBlockName(name) {
@@ -2311,7 +2422,11 @@ func (s *Server) destroyBlockByExplosion(dim world.Dimension, w *world.World, x,
 // 正在查看该坐标的窗口，并把可返还物写回/通知客户端。容器窗口由
 // destroyBlockByExplosion 的容器分支单独处理。
 func (s *Server) closeExplosionBlockWindows(dim world.Dimension, x, y, z int) {
-	for _, player := range s.playerSnapshot() {
+	s.closeExplosionBlockWindowsWithPlayers(s.playerSnapshot(), dim, x, y, z)
+}
+
+func (s *Server) closeExplosionBlockWindowsWithPlayers(players []*session, dim world.Dimension, x, y, z int) {
+	for _, player := range players {
 		if player == nil || player.dimensionID() != dim {
 			continue
 		}
@@ -2371,6 +2486,10 @@ func (s *Server) closeExplosionBlockWindows(dim world.Dimension, x, y, z int) {
 // 充能苦力怕最多额外掉落一个对应头颅（原版 Creeper.killedEntity 的
 // charged_creeper/root 掉落表）。
 func (s *Server) damageMobsInExplosion(dim world.Dimension, x, y, z float64, damageRadius, power float32, chargedCreeper bool) {
+	s.damageMobsInExplosionWithPlayers(dim, x, y, z, damageRadius, power, chargedCreeper, s.playerSnapshot())
+}
+
+func (s *Server) damageMobsInExplosionWithPlayers(dim world.Dimension, x, y, z float64, damageRadius, power float32, chargedCreeper bool, players []*session) {
 	type result struct {
 		dim     world.Dimension
 		kind    mobKind
@@ -2382,23 +2501,28 @@ func (s *Server) damageMobsInExplosion(dim world.Dimension, x, y, z float64, dam
 		lootY   float64
 		lootZ   float64
 	}
-	var results []result
+	var resultsBuf [8]result
+	results := resultsBuf[:0]
 	headDropped := false
 	if !finiteFloat(x) || !finiteFloat(y) || !finiteFloat(z) ||
 		!finiteFloat(float64(damageRadius)) || !finiteFloat(float64(power)) ||
 		damageRadius <= 0 || power <= 0 {
 		return
 	}
+	damageRadiusF := float64(damageRadius)
+	damageRadiusSq := damageRadiusF * damageRadiusF
 	s.entityMu.Lock()
 	for _, m := range s.mobs {
 		if m == nil || m.Dim != dim || m.Dead {
 			continue
 		}
-		distance := math.Hypot(math.Hypot(m.X-x, m.Y-(y-0.5)), m.Z-z)
-		if distance > float64(damageRadius) {
+		dx, dy, dz := m.X-x, m.Y-(y-0.5), m.Z-z
+		distSq := dx*dx + dy*dy + dz*dz
+		if distSq > damageRadiusSq {
 			continue
 		}
-		damage := float32(1-distance/float64(damageRadius)) * power
+		distance := math.Sqrt(distSq)
+		damage := float32(1-distance/damageRadiusF) * power
 		if damage < 1 {
 			continue
 		}
@@ -2432,7 +2556,7 @@ func (s *Server) damageMobsInExplosion(dim world.Dimension, x, y, z float64, dam
 	s.entityMu.Unlock()
 	for _, entry := range results {
 		for _, packet := range entry.packets {
-			s.broadcastToNearby(entry.dim, packet, x, z, s.playerSnapshot())
+			s.broadcastToNearby(entry.dim, packet, x, z, players)
 		}
 		if entry.drop {
 			s.dropMobLoot(entry.kind, entry.dim, entry.lootX, entry.lootY, entry.lootZ, 0, entry.baby, false)
@@ -2449,6 +2573,8 @@ func (s *Server) knockbackItemsInExplosion(dim world.Dimension, x, y, z float64,
 		!finiteFloat(float64(damageRadius)) || damageRadius <= 0 {
 		return
 	}
+	damageRadiusF := float64(damageRadius)
+	damageRadiusSq := damageRadiusF * damageRadiusF
 	s.entityMu.Lock()
 	defer s.entityMu.Unlock()
 	for _, e := range s.items {
@@ -2456,11 +2582,12 @@ func (s *Server) knockbackItemsInExplosion(dim world.Dimension, x, y, z float64,
 			continue
 		}
 		dx, dy, dz := e.X-x, e.Y-y, e.Z-z
-		distance := math.Hypot(math.Hypot(dx, dy), dz)
-		if distance > float64(damageRadius) || distance < 1e-3 {
+		distSq := dx*dx + dy*dy + dz*dz
+		if distSq > damageRadiusSq || distSq < 1e-6 {
 			continue
 		}
-		scale := 0.4 * (1 - distance/float64(damageRadius))
+		distance := math.Sqrt(distSq)
+		scale := 0.4 * (1 - distance/damageRadiusF)
 		e.VelX += dx / distance * scale
 		e.VelY += scale * 0.8
 		e.VelZ += dz / distance * scale

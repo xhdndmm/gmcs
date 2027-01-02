@@ -185,13 +185,18 @@ func (s *Server) scoreboardAutoObjectives() map[string][]string {
 	defer s.scoreboardMu.Unlock()
 	var objectives map[string][]string
 	for name, objective := range s.objectives {
-		if objective == nil || !autoScoreboardCriteria(objective.criteria) {
+		if objective == nil {
+			continue
+		}
+		key := normalizedScoreboardCriteria(objective.criteria)
+		switch key {
+		case "health", "food", "air", "armor", "xp", "level":
+		default:
 			continue
 		}
 		if objectives == nil {
 			objectives = make(map[string][]string, 6)
 		}
-		key := normalizedScoreboardCriteria(objective.criteria)
 		objectives[key] = append(objectives[key], name)
 	}
 	return objectives
@@ -325,16 +330,18 @@ func (s *Server) tickScoreboardCriteria(players []*session) {
 	}
 }
 
+var r1410ScoreboardCriteriaNames = [6]string{"health", "food", "air", "armor", "xp", "level"}
+
 func (s *Server) r1410ApplyScoreboardCriteriaArray(owner string, mask uint8, vals [6]int32, objectives map[string][]string) {
-	if s == nil || owner == "" {
+	if s == nil || owner == "" || mask == 0 || len(objectives) == 0 {
 		return
 	}
 	type update struct {
 		objective string
 		score     int32
 	}
-	names := [6]string{"health", "food", "air", "armor", "xp", "level"}
-	var updates []update
+	var updateBuf [6]update
+	updates := updateBuf[:0]
 	s.scoreboardMu.Lock()
 	if s.scores == nil {
 		s.scores = make(map[string]map[string]int32)
@@ -344,7 +351,7 @@ func (s *Server) r1410ApplyScoreboardCriteriaArray(owner string, mask uint8, val
 			continue
 		}
 		value := vals[i]
-		for _, objective := range objectives[names[i]] {
+		for _, objective := range objectives[r1410ScoreboardCriteriaNames[i]] {
 			objScores := s.scores[objective]
 			if objScores == nil {
 				objScores = make(map[string]int32)
@@ -366,14 +373,15 @@ func (s *Server) r1410ApplyScoreboardCriteriaArray(owner string, mask uint8, val
 // applyScoreboardCriteriaSnapshot 把一组 criteria 数值写入对应记分项；只有
 // 分数变化时才广播 Set Score。
 func (s *Server) applyScoreboardCriteriaSnapshot(owner string, values map[string]int32, objectives map[string][]string) {
-	if s == nil || owner == "" {
+	if s == nil || owner == "" || len(values) == 0 || len(objectives) == 0 {
 		return
 	}
 	type update struct {
 		objective string
 		score     int32
 	}
-	var updates []update
+	var updateBuf [6]update
+	updates := updateBuf[:0]
 	s.scoreboardMu.Lock()
 	if s.scores == nil {
 		s.scores = make(map[string]map[string]int32)
@@ -418,7 +426,8 @@ func (s *Server) incrementScoreboardCriteria(owner, criteria string, delta int32
 		objective string
 		score     int32
 	}
-	var updates []update
+	var updateBuf [4]update
+	updates := updateBuf[:0]
 	s.scoreboardMu.Lock()
 	if len(s.objectives) == 0 {
 		s.scoreboardMu.Unlock()

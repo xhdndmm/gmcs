@@ -455,9 +455,16 @@ func (c *Chunk) computeLocalLight() {
 			}
 			for ly := 0; ly < SectionSize; ly++ {
 				dy := baseDY + ly
+				yEdge := ly == 0 || ly == SectionSize-1
 				for z := 0; z < SectionSize; z++ {
-					for x := 0; x < SectionSize; x++ {
-						queue = append(queue, packLightCell(x, dy, z, emission))
+					yzEdge := yEdge || z == 0 || z == SectionSize-1
+					if yzEdge {
+						for x := 0; x < SectionSize; x++ {
+							queue = append(queue, packLightCell(x, dy, z, emission))
+						}
+					} else {
+						queue = append(queue, packLightCell(0, dy, z, emission))
+						queue = append(queue, packLightCell(SectionSize-1, dy, z, emission))
 					}
 				}
 			}
@@ -1235,7 +1242,7 @@ func (w *World) prepareLightUpdate(x, y, z int, oldState, newState uint16) *ligh
 	chunk.EnsureLight()
 
 	updater := acquireLightUpdater(w, pos, chunk)
-	for _, sky := range []bool{true, false} {
+	for _, sky := range [2]bool{true, false} {
 		if sky && !opacityChanged {
 			continue // 只有发光属性变化时不会改变天空光
 		}
@@ -1563,10 +1570,11 @@ func (u *lightUpdater) removeCell(cell lightCellWorld) {
 			if neighbor == 0 {
 				continue
 			}
-			opacity := selfChunk.r2008OpacityAtLocked(lx, ndy, lz)
 			remove := neighbor < cell.level
-			if sky && direction[1] < 0 && opacity == 0 && neighbor == cell.level {
-				remove = true
+			if !remove && sky && direction[1] < 0 && neighbor == cell.level {
+				if selfChunk.r2008OpacityAtLocked(lx, ndy, lz) == 0 {
+					remove = true
+				}
 			}
 			if remove {
 				u.removeQueue = append(u.removeQueue, lightCellWorld{x: nx, y: ny, z: nz, level: neighbor, sky: sky})
@@ -1597,12 +1605,13 @@ func (u *lightUpdater) removeCell(cell lightCellWorld) {
 		if neighbor == 0 {
 			continue
 		}
-		opacity := lightPropertyOf(chunk.BlockStateAt(lx, ny, lz)).opacity
 		remove := neighbor < cell.level
-		if sky && direction[1] < 0 && opacity == 0 && neighbor == cell.level {
+		if !remove && sky && direction[1] < 0 && neighbor == cell.level {
 			// 天空光向下穿过透明方块时不衰减，移除时必须继续清空
 			// 下方同值的光，否则放置屋顶后地下仍保持全亮。
-			remove = true
+			if lightPropertyOf(chunk.BlockStateAt(lx, ny, lz)).opacity == 0 {
+				remove = true
+			}
 		}
 		if remove {
 			u.removeQueue = append(u.removeQueue, lightCellWorld{x: nx, y: ny, z: nz, level: neighbor, sky: sky})
@@ -1649,12 +1658,6 @@ func (u *lightUpdater) propagateCell(cell lightCellWorld) {
 				continue
 			}
 			lx, lz := clx+direction[0], clz+direction[2]
-			opacity := selfChunk.r2008OpacityAtLocked(lx, ndy, lz)
-			cost := lightCost(sky, dyDir, opacity)
-			if level <= cost {
-				continue
-			}
-			next := level - cost
 			nsec := ndy >> 4
 			nv := ((ndy & 15) << 8) | (lz << 4) | lx
 			nidx := nsec*lightSectionValues + (nv >> 1)
@@ -1668,6 +1671,15 @@ func (u *lightUpdater) propagateCell(cell lightCellWorld) {
 			} else {
 				prev = b >> 4
 			}
+			if prev >= level || ((!sky || dyDir >= 0) && prev+1 >= level) {
+				continue
+			}
+			opacity := selfChunk.r2008OpacityAtLocked(lx, ndy, lz)
+			cost := lightCost(sky, dyDir, opacity)
+			if level <= cost {
+				continue
+			}
+			next := level - cost
 			if next <= prev {
 				continue
 			}
@@ -1734,7 +1746,7 @@ func (u *lightUpdater) stepBudget(budget int) int {
 		if u.removeHead < len(u.removeQueue) {
 			cell := u.removeQueue[u.removeHead]
 			u.removeHead++
-			if u.removeHead >= 64 && u.removeHead*2 >= len(u.removeQueue) {
+			if u.removeHead >= 256 && u.removeHead*2 >= len(u.removeQueue) {
 				u.removeQueue = append(u.removeQueue[:0], u.removeQueue[u.removeHead:]...)
 				u.removeHead = 0
 			}
@@ -1753,7 +1765,7 @@ func (u *lightUpdater) stepBudget(budget int) int {
 		}
 		cell := u.queue[u.queueHead]
 		u.queueHead++
-		if u.queueHead >= 64 && u.queueHead*2 >= len(u.queue) {
+		if u.queueHead >= 256 && u.queueHead*2 >= len(u.queue) {
 			u.queue = append(u.queue[:0], u.queue[u.queueHead:]...)
 			u.queueHead = 0
 		}

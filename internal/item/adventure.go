@@ -25,39 +25,10 @@ const (
 	maxAdventureNBTEntries = 256
 )
 
-// propertyMatcher 对应原版 StatePropertiesPredicate 的单个属性匹配：
-// exact 非空表示精确值；hasRange 表示 [min,max] 闭区间（min/max 可空）。
-type propertyMatcher struct {
-	exact    string
-	min, max string
-	hasRange bool
-}
-
 // AdventureBlockContext 提供冒险模式谓词校验所需的目标方块实体 NBT 与数据组件快照。
 type AdventureBlockContext struct {
 	NBT        map[string]string
 	Components map[int32][]byte
-}
-
-type adventureExactComponent struct {
-	id      int32
-	payload []byte
-}
-
-type adventurePartialPredicate struct {
-	typeID int32
-	nbt    map[string]string
-}
-
-type adventurePredicate struct {
-	blocks            map[string]bool
-	blockTags         map[string]bool
-	wildBlocks        bool
-	props             map[string]propertyMatcher
-	nbt               map[string]string
-	hasNBT            bool
-	exactComponents   []adventureExactComponent
-	partialPredicates []adventurePartialPredicate
 }
 
 // parseHolderSet 解析原版 HolderSet<Block>：VarInt(size+1)，0 表示标签名
@@ -104,246 +75,274 @@ func parseHolderSet(payload []byte, offset int) (blocks map[string]bool, tags ma
 	return blocks, nil, false, off, true
 }
 
-// parseStateProperties 解析 StatePropertiesPredicate：VarInt 数量 + 每项
-// （属性名、布尔/字符串数量匹配）。
-func parseStateProperties(payload []byte, offset int) (map[string]propertyMatcher, int, bool) {
-	count, off, err := readVarInt(payload, offset)
-	if err != nil || count < 0 || count > 64 {
-		return nil, 0, false
+func readStringSpan(data []byte, offset int) ([]byte, int, error) {
+	length, next, err := readVarInt(data, offset)
+	if err != nil || length < 0 || int(length) > len(data)-next {
+		return nil, 0, errStringTruncated
 	}
-	props := make(map[string]propertyMatcher, count)
-	for i := int32(0); i < count; i++ {
-		name, off2, err := readString(payload, off)
-		if err != nil || len(name) > maxAdventureStringLen {
-			return nil, 0, false
-		}
-		if off2 >= len(payload) {
-			return nil, 0, false
-		}
-		mode := payload[off2]
-		off2++
-		off = off2
-		var m propertyMatcher
-		switch mode {
-		case 1: // Either.left：精确字符串
-			value, next, err := readString(payload, off)
-			if err != nil || len(value) > maxAdventureStringLen {
-				return nil, 0, false
-			}
-			m.exact = value
-			m.hasRange = false
-			off = next
-		case 0: // Either.right：Optional<String> min + Optional<String> max
-			m.hasRange = true
-			if off >= len(payload) {
-				return nil, 0, false
-			}
-			if payload[off] != 0 {
-				off++
-				value, next, err := readString(payload, off)
-				if err != nil || len(value) > maxAdventureStringLen {
-					return nil, 0, false
-				}
-				m.min = value
-				off = next
-			} else {
-				off++
-			}
-			if off >= len(payload) {
-				return nil, 0, false
-			}
-			if payload[off] != 0 {
-				off++
-				value, next, err := readString(payload, off)
-				if err != nil || len(value) > maxAdventureStringLen {
-					return nil, 0, false
-				}
-				m.max = value
-				off = next
-			} else {
-				off++
-			}
-		default:
-			return nil, 0, false
-		}
-		props[name] = m
-	}
-	return props, off, true
+	end := next + int(length)
+	return data[next:end], end, nil
 }
 
-// parseAdventurePredicates 解析 AdventureModePredicate（can_place_on/can_break
-// 组件负载）：Predicate 列表；每项 blocks 可选 HolderSet、state 可选属性谓词、
-// NBT 可选（不支持的负载返回 ok=false，避免错误放行）。
-func parseAdventurePredicates(payload []byte) ([]adventurePredicate, bool) {
+var errStringTruncated = errAdventureInvalid{}
+
+type errAdventureInvalid struct{}
+
+func (errAdventureInvalid) Error() string { return "invalid adventure string" }
+
+// matchAdventurePredicates 流式校验并匹配 AdventureModePredicate 负载。
+// 无论是否已命中，都会完整校验剩余谓词与尾部字节，保证与原版一致的畸形包拒绝语义；
+// 常用路径（方块列表、标签、属性匹配）零堆分配。
+func matchAdventurePredicates(payload []byte, state uint16, ctx *AdventureBlockContext) bool {
 	count, off, err := readVarInt(payload, 0)
 	if err != nil || count < 0 || count > 1024 {
-		return nil, false
+		return false
 	}
-	preds := make([]adventurePredicate, 0, count)
+	blockName, okName := registry.BlockNameByState(state)
+	var stateProps map[string]string
+	statePropsLoaded := false
+	matched := false
+
 	for i := int32(0); i < count; i++ {
 		if off >= len(payload) {
-			return nil, false
+			return false
 		}
-		var pred adventurePredicate
+		predMatch := okName && !matched
+
+		// 1. Optional HolderSet<Block>
 		if payload[off] != 0 {
 			off++
-			blocks, tags, wild, next, ok := parseHolderSet(payload, off)
-			if !ok {
-				return nil, false
+			countPlus, next, err := readVarInt(payload, off)
+			if err != nil || countPlus < 0 {
+				return false
 			}
 			off = next
-			pred.blocks = blocks
-			pred.blockTags = tags
-			pred.wildBlocks = wild
+			if countPlus == 0 {
+				tagBytes, next2, err := readStringSpan(payload, off)
+				if err != nil || len(tagBytes) > maxAdventureStringLen {
+					return false
+				}
+				off = next2
+				if predMatch && !registry.BlockNameInTag(string(tagBytes), blockName) {
+					predMatch = false
+				}
+			} else {
+				holderCount := int(countPlus - 1)
+				if holderCount <= 0 || holderCount > 1024 {
+					return false
+				}
+				blockMatched := false
+				for j := 0; j < holderCount; j++ {
+					id, next2, err := readVarInt(payload, off)
+					if err != nil || id < 0 {
+						return false
+					}
+					off = next2
+					rawID := id
+					if id == 0 {
+						rawID, off, err = readVarInt(payload, off)
+						if err != nil || rawID < 0 {
+							return false
+						}
+					} else {
+						rawID = id - 1
+					}
+					name, exists := registry.StaticEntryName("minecraft:block", rawID)
+					if !exists {
+						return false
+					}
+					if predMatch && !blockMatched && name == blockName {
+						blockMatched = true
+					}
+				}
+				if predMatch && !blockMatched {
+					predMatch = false
+				}
+			}
 		} else {
 			off++
-			pred.wildBlocks = true
 		}
+
+		// 2. Optional StatePropertiesPredicate
 		if off >= len(payload) {
-			return nil, false
+			return false
 		}
 		hasState := payload[off] != 0
 		off++
 		if hasState {
-			props, next, ok := parseStateProperties(payload, off)
-			if !ok {
-				return nil, false
+			propCount, next, err := readVarInt(payload, off)
+			if err != nil || propCount < 0 || propCount > 64 {
+				return false
 			}
-			pred.props = props
 			off = next
+			if propCount > 0 && predMatch && !statePropsLoaded {
+				_, stateProps, statePropsLoaded = registry.StateProps(state)
+				if !statePropsLoaded {
+					statePropsLoaded = true
+					predMatch = false
+				}
+			}
+			for j := int32(0); j < propCount; j++ {
+				nameBytes, next2, err := readStringSpan(payload, off)
+				if err != nil || len(nameBytes) > maxAdventureStringLen {
+					return false
+				}
+				if next2 >= len(payload) {
+					return false
+				}
+				mode := payload[next2]
+				off = next2 + 1
+				var actual string
+				var exists bool
+				if predMatch && stateProps != nil {
+					actual, exists = stateProps[string(nameBytes)]
+					if !exists {
+						predMatch = false
+					}
+				}
+				switch mode {
+				case 1: // Either.left: exact string
+					valBytes, next3, err := readStringSpan(payload, off)
+					if err != nil || len(valBytes) > maxAdventureStringLen {
+						return false
+					}
+					off = next3
+					if predMatch && !bytesEqualString(valBytes, actual) {
+						predMatch = false
+					}
+				case 0: // Either.right: Optional<String> min + Optional<String> max
+					if off >= len(payload) {
+						return false
+					}
+					if payload[off] != 0 {
+						off++
+						minBytes, next3, err := readStringSpan(payload, off)
+						if err != nil || len(minBytes) > maxAdventureStringLen {
+							return false
+						}
+						off = next3
+						if predMatch && len(minBytes) > 0 && comparePropertyValue(actual, string(minBytes)) < 0 {
+							predMatch = false
+						}
+					} else {
+						off++
+					}
+					if off >= len(payload) {
+						return false
+					}
+					if payload[off] != 0 {
+						off++
+						maxBytes, next3, err := readStringSpan(payload, off)
+						if err != nil || len(maxBytes) > maxAdventureStringLen {
+							return false
+						}
+						off = next3
+						if predMatch && len(maxBytes) > 0 && comparePropertyValue(actual, string(maxBytes)) > 0 {
+							predMatch = false
+						}
+					} else {
+						off++
+					}
+				default:
+					return false
+				}
+			}
 		}
+
+		// 3. Optional NBT predicate
 		if off >= len(payload) {
-			return nil, false
+			return false
 		}
 		hasNBT := payload[off] != 0
 		off++
 		if hasNBT {
 			end, err := protocol.SkipNBT(payload, off)
 			if err != nil {
-				return nil, false
+				return false
 			}
-			pred.hasNBT = true
-			pred.nbt = parseNetworkNBTFlat(payload[off:end])
+			if predMatch {
+				if ctx == nil || !matchFlatNBTSubset(parseNetworkNBTFlat(payload[off:end]), ctx.NBT) {
+					predMatch = false
+				}
+			}
 			off = end
 		}
-		// DataComponentMatcher: exact list (componentID + payload) + partial predicate map (predicateID + NBT)。
+
+		// 4. DataComponentMatcher: exact list
 		exactCount, next, err := readVarInt(payload, off)
 		if err != nil || exactCount < 0 || exactCount > 64 {
-			return nil, false
+			return false
 		}
 		off = next
 		for j := int32(0); j < exactCount; j++ {
 			compID, nextOff, err := readVarInt(payload, off)
 			if err != nil || compID < 0 {
-				return nil, false
+				return false
 			}
 			off = nextOff
 			compEnd, err := protocol.SkipNBT(payload, off)
 			if err != nil {
-				// 非 NBT 编码的精确组件按长度前缀字节回退读取；失败则拒绝。
 				byteLen, lenOff, lenErr := readVarInt(payload, off)
 				if lenErr != nil || byteLen < 0 || int(byteLen) > len(payload)-lenOff {
-					return nil, false
+					return false
 				}
-				pred.exactComponents = append(pred.exactComponents, adventureExactComponent{
-					id:      compID,
-					payload: payload[lenOff : lenOff+int(byteLen)],
-				})
+				if predMatch {
+					if ctx == nil {
+						predMatch = false
+					} else if got, ok := ctx.Components[compID]; !ok || !bytes.Equal(got, payload[lenOff:lenOff+int(byteLen)]) {
+						predMatch = false
+					}
+				}
 				off = lenOff + int(byteLen)
 				continue
 			}
-			pred.exactComponents = append(pred.exactComponents, adventureExactComponent{
-				id:      compID,
-				payload: payload[off:compEnd],
-			})
+			if predMatch {
+				if ctx == nil {
+					predMatch = false
+				} else if got, ok := ctx.Components[compID]; !ok || !bytes.Equal(got, payload[off:compEnd]) {
+					predMatch = false
+				}
+			}
 			off = compEnd
 		}
+
+		// 5. DataComponentMatcher: partial predicate map
 		partialCount, next, err := readVarInt(payload, off)
 		if err != nil || partialCount < 0 || partialCount > 64 {
-			return nil, false
+			return false
 		}
 		off = next
 		for j := int32(0); j < partialCount; j++ {
 			predTypeID, nextOff, err := readVarInt(payload, off)
 			if err != nil || predTypeID < 0 {
-				return nil, false
+				return false
 			}
 			off = nextOff
 			nbtEnd, err := protocol.SkipNBT(payload, off)
 			if err != nil {
-				return nil, false
+				return false
 			}
-			pred.partialPredicates = append(pred.partialPredicates, adventurePartialPredicate{
-				typeID: predTypeID,
-				nbt:    parseNetworkNBTFlat(payload[off:nbtEnd]),
-			})
+			if predMatch {
+				if ctx == nil || !matchFlatNBTSubset(parseNetworkNBTFlat(payload[off:nbtEnd]), ctx.NBT) {
+					predMatch = false
+				}
+			}
 			off = nbtEnd
 		}
-		preds = append(preds, pred)
+
+		if predMatch {
+			matched = true
+		}
 	}
-	if off != len(payload) {
-		return nil, false
-	}
-	return preds, true
+	return off == len(payload) && matched
 }
 
-func (p adventurePredicate) matches(state uint16, ctx *AdventureBlockContext) bool {
-	name, ok := registry.BlockNameByState(state)
-	if !ok {
+func bytesEqualString(b []byte, s string) bool {
+	if len(b) != len(s) {
 		return false
 	}
-	if len(p.blocks) > 0 || len(p.blockTags) > 0 {
-		match := p.blocks[name]
-		if !match {
-			for tag := range p.blockTags {
-				if registry.BlockNameInTag(tag, name) {
-					match = true
-					break
-				}
-			}
-		}
-		if !match {
-			return false
-		}
-	}
-	if len(p.props) > 0 {
-		_, props, ok := registry.StateProps(state)
-		if !ok {
-			return false
-		}
-		for key, matcher := range p.props {
-			value, exists := props[key]
-			if !exists {
-				return false
-			}
-			if matcher.hasRange {
-				if matcher.min != "" && comparePropertyValue(value, matcher.min) < 0 {
-					return false
-				}
-				if matcher.max != "" && comparePropertyValue(value, matcher.max) > 0 {
-					return false
-				}
-			} else if value != matcher.exact {
-				return false
-			}
-		}
-	}
-	if p.hasNBT {
-		if ctx == nil || !matchFlatNBTSubset(p.nbt, ctx.NBT) {
-			return false
-		}
-	}
-	for _, exact := range p.exactComponents {
-		if ctx == nil {
-			return false
-		}
-		got, ok := ctx.Components[exact.id]
-		if !ok || !bytes.Equal(got, exact.payload) {
-			return false
-		}
-	}
-	for _, partial := range p.partialPredicates {
-		if ctx == nil || !matchFlatNBTSubset(partial.nbt, ctx.NBT) {
+	for i := 0; i < len(b); i++ {
+		if b[i] != s[i] {
 			return false
 		}
 	}
@@ -362,16 +361,7 @@ func (s Stack) AdventureCanPlaceOnWithContext(state uint16, ctx *AdventureBlockC
 	if !present {
 		return false
 	}
-	preds, ok := parseAdventurePredicates(payload)
-	if !ok {
-		return false
-	}
-	for _, p := range preds {
-		if p.matches(state, ctx) {
-			return true
-		}
-	}
-	return false
+	return matchAdventurePredicates(payload, state, ctx)
 }
 
 // AdventureCanBreak 报告冒险模式下手持物品能否破坏方块 state。
@@ -386,16 +376,7 @@ func (s Stack) AdventureCanBreakWithContext(state uint16, ctx *AdventureBlockCon
 	if !present {
 		return false
 	}
-	preds, ok := parseAdventurePredicates(payload)
-	if !ok {
-		return false
-	}
-	for _, p := range preds {
-		if p.matches(state, ctx) {
-			return true
-		}
-	}
-	return false
+	return matchAdventurePredicates(payload, state, ctx)
 }
 
 // matchFlatNBTSubset 按原版 NbtUtils.compareNbt 子集语义比较扁平化 NBT 键值。
@@ -584,13 +565,12 @@ func ApplyBlockStateProperties(state uint16, props map[string]string) (uint16, b
 	}
 	changed := false
 	for k, v := range props {
-		if _, exists := existing[k]; !exists {
-			continue
-		}
-		if existing[k] == v {
+		cur, exists := existing[k]
+		if !exists || cur == v {
 			continue
 		}
 		changed = true
+		break
 	}
 	if !changed {
 		return state, true

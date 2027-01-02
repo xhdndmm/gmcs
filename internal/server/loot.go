@@ -514,11 +514,11 @@ func rollLootTable(server *Server, table lootTable, ctx lootRollContext) []item.
 			if len(drops) >= maxLootTableTotalStacks {
 				break
 			}
-			entry, ok := r2010SelectLootEntryFromPool(server, pool, ctx)
+			entry, ok := r2010SelectLootEntryFromPoolPtr(server, pool, ctx)
 			if !ok {
 				continue
 			}
-			stacks := appendLootEntryStacks(entryBuf[:0], server, entry, ctx)
+			stacks := appendLootEntryStacksPtr(entryBuf[:0], server, entry, ctx)
 			for _, stack := range stacks {
 				if len(drops) >= maxLootTableTotalStacks {
 					break
@@ -536,6 +536,14 @@ func rollLootTable(server *Server, table lootTable, ctx lootRollContext) []item.
 }
 
 func r2010SelectLootEntryFromPool(server *Server, pool *lootPool, ctx lootRollContext) (lootEntry, bool) {
+	entry, ok := r2010SelectLootEntryFromPoolPtr(server, pool, ctx)
+	if !ok {
+		return lootEntry{}, false
+	}
+	return *entry, true
+}
+
+func r2010SelectLootEntryFromPoolPtr(server *Server, pool *lootPool, ctx lootRollContext) (*lootEntry, bool) {
 	entries := pool.Entries
 	if ctx.Luck == 0 && len(pool.r2010PrefixWeights) == len(entries) && pool.r2010TotalWeight > 0 {
 		roll := int64(server.nextInt(int(pool.r2010TotalWeight)))
@@ -543,10 +551,10 @@ func r2010SelectLootEntryFromPool(server *Server, pool *lootPool, ctx lootRollCo
 		if len(prefix) <= 8 {
 			for i, p := range prefix {
 				if roll < p {
-					return entries[i], true
+					return &entries[i], true
 				}
 			}
-			return entries[len(entries)-1], true
+			return &entries[len(entries)-1], true
 		}
 		lo, hi := 0, len(prefix)-1
 		for lo < hi {
@@ -557,9 +565,9 @@ func r2010SelectLootEntryFromPool(server *Server, pool *lootPool, ctx lootRollCo
 				lo = mid + 1
 			}
 		}
-		return entries[lo], true
+		return &entries[lo], true
 	}
-	return selectLootEntry(server, entries, ctx)
+	return selectLootEntryPtr(server, entries, ctx)
 }
 
 // rollLootNumber 把数值提供器求值为非负整数：小数向下取整，uniform 在闭区间
@@ -654,6 +662,10 @@ func lootNumberValue(value float64) int32 {
 // weight + quality*luck；参与抽取的条目权重至少为 1（因此全 empty 的池会
 // 选中 empty 而不是无结果）。
 func lootEntryWeight(entry lootEntry, luck int32) int64 {
+	return lootEntryWeightPtr(&entry, luck)
+}
+
+func lootEntryWeightPtr(entry *lootEntry, luck int32) int64 {
 	weight := int64(entry.Weight) + int64(entry.Quality)*int64(luck)
 	if weight < 1 {
 		weight = 1
@@ -666,13 +678,21 @@ func lootEntryWeight(entry lootEntry, luck int32) int64 {
 
 // selectLootEntry 按权重选择一个条目；entries 非空时总会返回一个条目。
 func selectLootEntry(server *Server, entries []lootEntry, ctx lootRollContext) (lootEntry, bool) {
-	if len(entries) == 0 {
+	entry, ok := selectLootEntryPtr(server, entries, ctx)
+	if !ok {
 		return lootEntry{}, false
 	}
+	return *entry, true
+}
+
+func selectLootEntryPtr(server *Server, entries []lootEntry, ctx lootRollContext) (*lootEntry, bool) {
+	if len(entries) == 0 {
+		return nil, false
+	}
 	if len(entries) == 1 {
-		total := lootEntryWeight(entries[0], ctx.Luck)
+		total := lootEntryWeightPtr(&entries[0], ctx.Luck)
 		_ = server.nextInt(int(total))
-		return entries[0], true
+		return &entries[0], true
 	}
 	var total int64
 	if ctx.Luck == 0 {
@@ -698,25 +718,25 @@ func selectLootEntry(server *Server, entries []lootEntry, ctx lootRollContext) (
 			}
 			roll -= w
 			if roll < 0 {
-				return entries[i], true
+				return &entries[i], true
 			}
 		}
-		return entries[len(entries)-1], true
+		return &entries[len(entries)-1], true
 	}
 	for i := range entries {
-		total += lootEntryWeight(entries[i], ctx.Luck)
+		total += lootEntryWeightPtr(&entries[i], ctx.Luck)
 	}
 	if total > int64(lootMaxInt32) {
 		total = int64(lootMaxInt32)
 	}
 	roll := int64(server.nextInt(int(total)))
 	for i := range entries {
-		roll -= lootEntryWeight(entries[i], ctx.Luck)
+		roll -= lootEntryWeightPtr(&entries[i], ctx.Luck)
 		if roll < 0 {
-			return entries[i], true
+			return &entries[i], true
 		}
 	}
-	return entries[len(entries)-1], true
+	return &entries[len(entries)-1], true
 }
 
 // lootConditionJSON 是受支持条件的字段子集；未知字段忽略。
@@ -925,20 +945,28 @@ func lootEntityTypeSpecificMatch(raw json.RawMessage, entityType string) bool {
 
 // lootEntryStacks 生成一个条目的物品堆栈；先判定条目自身条件。
 func lootEntryStacks(server *Server, entry lootEntry, ctx lootRollContext) []item.Stack {
-	return appendLootEntryStacks(nil, server, entry, ctx)
+	return appendLootEntryStacksPtr(nil, server, &entry, ctx)
 }
 
 func appendLootEntryStacks(dst []item.Stack, server *Server, entry lootEntry, ctx lootRollContext) []item.Stack {
+	return appendLootEntryStacksPtr(dst, server, &entry, ctx)
+}
+
+func appendLootEntryStacksPtr(dst []item.Stack, server *Server, entry *lootEntry, ctx lootRollContext) []item.Stack {
 	if !lootConditionsPass(server, entry.Conditions, ctx) {
 		return dst
 	}
-	return appendLootEntryStacksAfterConditions(dst, server, entry, ctx)
+	return appendLootEntryStacksAfterConditionsPtr(dst, server, entry, ctx)
 }
 
 // appendLootEntryStacksAfterConditions 在条目自身条件已判定后展开条目并追加到 dst。
 // alternatives 取第一个条件满足的 child（child 条件只判定一次）；group 产出
 // 所有条件满足的 child。容器条目的函数会应用到其产出的每个堆栈。
 func appendLootEntryStacksAfterConditions(dst []item.Stack, server *Server, entry lootEntry, ctx lootRollContext) []item.Stack {
+	return appendLootEntryStacksAfterConditionsPtr(dst, server, &entry, ctx)
+}
+
+func appendLootEntryStacksAfterConditionsPtr(dst []item.Stack, server *Server, entry *lootEntry, ctx lootRollContext) []item.Stack {
 	start := len(dst)
 	switch entry.Type {
 	case lootEntryItem:
@@ -969,7 +997,7 @@ func appendLootEntryStacksAfterConditions(dst []item.Stack, server *Server, entr
 			if !lootConditionsPass(server, child.Conditions, ctx) {
 				continue
 			}
-			dst = appendLootEntryStacksAfterConditions(dst, server, *child, ctx)
+			dst = appendLootEntryStacksAfterConditionsPtr(dst, server, child, ctx)
 			break
 		}
 		if len(dst) == start {
@@ -977,7 +1005,7 @@ func appendLootEntryStacksAfterConditions(dst []item.Stack, server *Server, entr
 		}
 	case lootEntryGroup:
 		for i := range entry.Children {
-			dst = appendLootEntryStacks(dst, server, entry.Children[i], ctx)
+			dst = appendLootEntryStacksPtr(dst, server, &entry.Children[i], ctx)
 		}
 		if len(dst) == start {
 			return dst
@@ -1056,11 +1084,11 @@ type lootSetNameJSON struct {
 
 func applyLootFunctionsCtx(server *Server, functions []lootFunction, stack item.Stack, ctx lootRollContext) item.Stack {
 	for i := range functions {
-		fn := functions[i]
+		fn := &functions[i]
 		if (!fn.preParsed || fn.hasConditions) && !lootFunctionConditionsPass(server, fn.Raw, ctx) {
 			continue
 		}
-		stack = applyLootFunctionCtx(server, fn, stack, ctx)
+		stack = applyLootFunctionCtxPtr(server, fn, stack, ctx)
 	}
 	return stack
 }
@@ -1072,6 +1100,10 @@ func applyLootFunctionsCtx(server *Server, functions []lootFunction, stack item.
 // （仅 custom_name 纯文本近似）；looting_enchant 等其它函数在解析时保留，
 // 抽取时忽略，即不修改堆栈。set_count 的结果数量<=0 时返回空堆栈。
 func applyLootFunctionCtx(server *Server, function lootFunction, stack item.Stack, ctx lootRollContext) item.Stack {
+	return applyLootFunctionCtxPtr(server, &function, stack, ctx)
+}
+
+func applyLootFunctionCtxPtr(server *Server, function *lootFunction, stack item.Stack, ctx lootRollContext) item.Stack {
 	switch function.Type {
 	case lootFunctionSetCount:
 		if function.preParsed {
@@ -1095,7 +1127,7 @@ func applyLootFunctionCtx(server *Server, function lootFunction, stack item.Stac
 		}
 		return applyLootSetName(function.Raw, stack)
 	default:
-		return applyLootFunctionExtended(server, function, stack, ctx)
+		return applyLootFunctionExtended(server, *function, stack, ctx)
 	}
 }
 
@@ -1264,7 +1296,8 @@ func applyLootEnchantRandomly(server *Server, raw json.RawMessage, stack item.St
 		onlyCompatible = *wire.OnlyCompatible
 	}
 	options, restricted := lootEnchantOptionsForServer(server, wire.Options)
-	candidates := lootEnchantCandidates(options, restricted, stack.ItemID, onlyCompatible)
+	var candBuf [64]int32
+	candidates := appendLootEnchantCandidates(candBuf[:0], options, restricted, stack.ItemID, onlyCompatible)
 	if len(candidates) == 0 {
 		return stack
 	}
@@ -1367,7 +1400,13 @@ func lootEnchantCandidates(options []int32, restricted bool, itemID int32, onlyC
 	if !restricted {
 		options = allEnchantmentIDs()
 	}
-	candidates := make([]int32, 0, len(options))
+	return appendLootEnchantCandidates(make([]int32, 0, len(options)), options, true, itemID, onlyCompatible)
+}
+
+func appendLootEnchantCandidates(dst []int32, options []int32, restricted bool, itemID int32, onlyCompatible bool) []int32 {
+	if !restricted {
+		options = allEnchantmentIDs()
+	}
 	for _, id := range options {
 		if _, ok := registry.EnchantmentMaxLevel(id); !ok {
 			continue
@@ -1375,9 +1414,9 @@ func lootEnchantCandidates(options []int32, restricted bool, itemID int32, onlyC
 		if onlyCompatible && !lootEnchantCompatible(id, itemID) {
 			continue
 		}
-		candidates = append(candidates, id)
+		dst = append(dst, id)
 	}
-	return candidates
+	return dst
 }
 
 // lootEnchantCompatible 报告附魔能否作用于物品。附魔书携带

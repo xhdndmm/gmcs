@@ -125,10 +125,16 @@ var r1708VaultIDs = sync.OnceValue(func() r1708VaultIDTable {
 	return t
 })
 
+// hasVaultEntityState reports whether the block entity holds any persisted
+// vault state without allocating.
+func hasVaultEntityState(entity world.BlockEntity) bool {
+	return entity.VaultOminous || entity.VaultUnlockTicks != 0 ||
+		entity.VaultPlayerUUID != [16]byte{} || len(entity.VaultRewarded) != 0
+}
+
 // vaultRuntimeFromEntity 从方块实体构建运行时状态；没有持久化状态时返回 nil。
 func vaultRuntimeFromEntity(entity world.BlockEntity) *vaultRuntime {
-	if !entity.VaultOminous && entity.VaultUnlockTicks == 0 &&
-		entity.VaultPlayerUUID == [16]byte{} && len(entity.VaultRewarded) == 0 {
+	if !hasVaultEntityState(entity) {
 		return nil
 	}
 	unlockTicks := int(entity.VaultUnlockTicks)
@@ -216,7 +222,7 @@ func (s *Server) persistVault(key trialChamberBlockKey, runtime *vaultRuntime) {
 		entity.TypeID = typeID
 	}
 	if runtime == nil {
-		if vaultRuntimeFromEntity(entity) == nil {
+		if !hasVaultEntityState(entity) {
 			return
 		}
 		entity.VaultOminous = false
@@ -230,11 +236,14 @@ func (s *Server) persistVault(key trialChamberBlockKey, runtime *vaultRuntime) {
 		if len(runtime.Rewarded) == 0 {
 			entity.VaultRewarded = nil
 		} else {
+			rewarded := entity.VaultRewarded[:0]
 			capLen := len(runtime.Rewarded)
 			if capLen > maxVaultRewardedPlayers {
 				capLen = maxVaultRewardedPlayers
 			}
-			rewarded := make([][16]byte, 0, capLen)
+			if cap(rewarded) < capLen {
+				rewarded = make([][16]byte, 0, capLen)
+			}
 			for id := range runtime.Rewarded {
 				if len(rewarded) >= maxVaultRewardedPlayers {
 					break
@@ -423,8 +432,25 @@ func (s *Server) tickVaults() {
 	ejects := ejectsBuf[:0]
 	stateChanges := stateChangesBuf[:0]
 	s.vaultMu.Lock()
+	if len(s.vaults) == 0 {
+		s.vaultMu.Unlock()
+		return
+	}
+	var (
+		lastDim    world.Dimension
+		lastWorld  *world.World
+		hasLastDim bool
+	)
 	for key, runtime := range s.vaults {
-		w := s.worldFor(key.dim)
+		var w *world.World
+		if hasLastDim && key.dim == lastDim {
+			w = lastWorld
+		} else {
+			w = s.worldFor(key.dim)
+			lastDim = key.dim
+			lastWorld = w
+			hasLastDim = true
+		}
 		if w == nil || !w.ChunkLoaded(key.x, key.z) {
 			// 区块已卸载：丢弃内存状态，重载后由方块实体恢复。
 			delete(s.vaults, key)

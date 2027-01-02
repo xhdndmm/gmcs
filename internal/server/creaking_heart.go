@@ -353,9 +353,6 @@ func (s *Server) nearestCreakingHeart(m *mob) (containerKey, bool) {
 	found := false
 	for _, pos := range positions {
 		state := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
-		if !isCreakingHeartState(state) {
-			continue
-		}
 		if stateValue, ok := creakingHeartStateOf(state); !ok || stateValue == 0 {
 			continue
 		}
@@ -394,17 +391,20 @@ func (s *Server) bindCreakingHeart(m *mob) {
 // updateCreakingState：无原木且无绑定时 uprooted；否则按 CREAKING_ACTIVE
 // 在 dormant/awake 之间切换。状态变化写回世界并广播。
 func (s *Server) updateCreakingHeartBlockState(key containerKey) {
-	w := s.worldFor(key.dim)
+	s.updateCreakingHeartBlockStateWith(s.worldFor(key.dim), key)
+}
+
+func (s *Server) updateCreakingHeartBlockStateWith(w *world.World, key containerKey) (uint16, bool) {
 	if w == nil {
-		return
+		return 0, false
 	}
 	state := w.BlockAtNoLoad(key.x, key.y, key.z)
 	if !isCreakingHeartState(state) {
-		return
+		return state, false
 	}
 	bound := s.creakingHeartHasProtector(key)
 	if !creakingHeartNeighborsLoaded(w, key.x, key.y, key.z) {
-		return
+		return state, bound
 	}
 	hasLogs := creakingHeartSurroundedByLogs(w, key.x, key.y, key.z, state)
 	target := 0
@@ -417,11 +417,13 @@ func (s *Server) updateCreakingHeartBlockState(key containerKey) {
 	}
 	next, ok := creakingHeartStateWith(state, target)
 	if !ok || next == state {
-		return
+		return state, bound
 	}
 	if w.SetBlockLoaded(key.x, key.y, key.z, next) {
 		s.broadcastBlockUpdate(key.dim, key.x, key.y, key.z, int32(next))
+		return next, bound
 	}
+	return state, bound
 }
 
 // tickCreakingHearts 在每 20 tick 扫描玩家附近的已加载心脏：更新方块状态，
@@ -485,15 +487,11 @@ func (s *Server) tickCreakingHearts(players []*session) {
 				continue
 			}
 			seen[key] = struct{}{}
-			s.updateCreakingHeartBlockState(key)
-			if !canSpawn {
+			state, bound := s.updateCreakingHeartBlockStateWith(w, key)
+			if !canSpawn || bound {
 				continue
 			}
-			state := w.BlockAtNoLoad(key.x, key.y, key.z)
 			if stateValue, ok := creakingHeartStateOf(state); !ok || stateValue != 2 {
-				continue
-			}
-			if s.creakingHeartHasProtector(key) {
 				continue
 			}
 			s.trySpawnCreakingProtector(w, chunk.dim, key)
@@ -585,9 +583,6 @@ func (s *Server) restoreCreakingHeartBindings() {
 	s.creakingRestorePending.Store(true)
 	radius := int(math.Ceil(creakingHeartBindDistance))
 	isNonUprootedHeart := func(state uint16) bool {
-		if !isCreakingHeartState(state) {
-			return false
-		}
 		value, ok := creakingHeartStateOf(state)
 		return ok && value != 0
 	}

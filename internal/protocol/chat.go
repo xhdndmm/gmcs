@@ -8,6 +8,7 @@ import (
 	"crypto"
 	"crypto/rsa"
 	"crypto/sha256"
+	"encoding/binary"
 	"fmt"
 	"math/bits"
 )
@@ -101,18 +102,22 @@ func EncodePlayerInfoChatSession(uuid [16]byte, session ChatSession) []byte {
 	size := varIntSize(int32(PlayPacketIDPlayerInfoUpdate)) + 1 + 1 + 16 + 1 + 16 + 8 +
 		varIntSize(int32(len(session.PublicKey))) + len(session.PublicKey) +
 		varIntSize(int32(len(session.KeySignature))) + len(session.KeySignature)
-	packet := make([]byte, 0, size)
-	packet = AppendVarInt(packet, int32(PlayPacketIDPlayerInfoUpdate))
-	packet = append(packet, actionInitializeChat)
-	packet = AppendVarInt(packet, 1) // 玩家数量
-	packet = append(packet, uuid[:]...)
-	packet = append(packet, 0x01) // 存在聊天会话
-	packet = append(packet, session.SessionUUID[:]...)
-	packet = AppendInt64(packet, session.ExpireTime)
-	packet = AppendVarInt(packet, int32(len(session.PublicKey)))
-	packet = append(packet, session.PublicKey...)
-	packet = AppendVarInt(packet, int32(len(session.KeySignature)))
-	return append(packet, session.KeySignature...)
+	packet := make([]byte, size)
+	off := r1501PutVarInt(packet, 0, int32(PlayPacketIDPlayerInfoUpdate))
+	packet[off] = actionInitializeChat
+	packet[off+1] = 1 // 玩家数量
+	off += 2
+	off += copy(packet[off:], uuid[:])
+	packet[off] = 0x01 // 存在聊天会话
+	off++
+	off += copy(packet[off:], session.SessionUUID[:])
+	binary.BigEndian.PutUint64(packet[off:off+8], uint64(session.ExpireTime))
+	off += 8
+	off = r1501PutVarInt(packet, off, int32(len(session.PublicKey)))
+	off += copy(packet[off:], session.PublicKey)
+	off = r1501PutVarInt(packet, off, int32(len(session.KeySignature)))
+	copy(packet[off:], session.KeySignature)
+	return packet
 }
 
 // SignedChatMessage 是 Serverbound Chat Message 包的解析结果。
@@ -248,18 +253,19 @@ func ChatSignaturePayload(senderUUID, sessionUUID [16]byte, index int32, salt, t
 	for _, signature := range lastSeen {
 		lastSeenBytes += len(signature)
 	}
-	payload := make([]byte, 0, 4+16+16+4+8+8+4+len(content)+4+lastSeenBytes)
-	payload = AppendInt32(payload, chatSignatureVersion)
-	payload = append(payload, senderUUID[:]...)
-	payload = append(payload, sessionUUID[:]...)
-	payload = AppendInt32(payload, index)
-	payload = AppendInt64(payload, salt)
-	payload = AppendInt64(payload, timestampMillis/1000)
-	payload = AppendInt32(payload, int32(len(content)))
-	payload = append(payload, content...)
-	payload = AppendInt32(payload, int32(len(lastSeen)))
+	payload := make([]byte, 4+16+16+4+8+8+4+len(content)+4+lastSeenBytes)
+	binary.BigEndian.PutUint32(payload[0:4], uint32(chatSignatureVersion))
+	copy(payload[4:20], senderUUID[:])
+	copy(payload[20:36], sessionUUID[:])
+	binary.BigEndian.PutUint32(payload[36:40], uint32(index))
+	binary.BigEndian.PutUint64(payload[40:48], uint64(salt))
+	binary.BigEndian.PutUint64(payload[48:56], uint64(timestampMillis/1000))
+	binary.BigEndian.PutUint32(payload[56:60], uint32(len(content)))
+	off := 60 + copy(payload[60:], content)
+	binary.BigEndian.PutUint32(payload[off:off+4], uint32(len(lastSeen)))
+	off += 4
 	for _, signature := range lastSeen {
-		payload = append(payload, signature...)
+		off += copy(payload[off:], signature)
 	}
 	return payload
 }

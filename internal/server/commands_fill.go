@@ -28,7 +28,14 @@ func sendFillFeedback(player *session, message string) {
 
 // splitFillArgs 按空白拆分 /fill 参数，保留 [...]、{...} 及引号内的空格。
 func splitFillArgs(raw string) ([]string, error) {
-	tokens := make([]string, 0, 10)
+	return splitFillArgsInto(raw, nil)
+}
+
+func splitFillArgsInto(raw string, dst []string) ([]string, error) {
+	tokens := dst[:0]
+	if dst == nil {
+		tokens = make([]string, 0, 10)
+	}
 	start := -1
 	bracketDepth := 0
 	braceDepth := 0
@@ -104,7 +111,8 @@ func splitFillArgs(raw string) ([]string, error) {
 // handleFillCommand 实现原版 1.21.11 /fill <x1> <y1> <z1> <x2> <y2> <z2> <方块状态>
 // [keep|replace [过滤方块]|destroy|hollow|outline] [strict]。
 func (s *Server) handleFillCommand(player *session, source commandSource, argument string) commandResult {
-	fields, err := splitFillArgs(argument)
+	var argBuf [10]string
+	fields, err := splitFillArgsInto(argument, argBuf[:])
 	if err != nil {
 		sendFillFeedback(player, "语法无效："+err.Error())
 		return commandFailure()
@@ -143,7 +151,7 @@ func (s *Server) handleFillCommand(player *session, source commandSource, argume
 	switch len(tail) {
 	case 0:
 	case 1:
-		mode = strings.ToLower(tail[0])
+		mode = r1610LowerASCII(tail[0])
 		switch mode {
 		case "replace", "keep", "destroy", "hollow", "outline":
 		default:
@@ -151,7 +159,7 @@ func (s *Server) handleFillCommand(player *session, source commandSource, argume
 			return commandFailure()
 		}
 	case 2:
-		mode = strings.ToLower(tail[0])
+		mode = r1610LowerASCII(tail[0])
 		if mode != "replace" {
 			sendFillFeedback(player, "只有 replace 模式支持过滤方块")
 			return commandFailure()
@@ -275,13 +283,13 @@ func (s *Server) handleFillCommand(player *session, source commandSource, argume
 				if filterSet && !filter.matches(old) {
 					continue
 				}
+				// 原版 destroy 即使 old == target 也会先破坏旧方块并产生掉落（非空气时）。
+				if !isDestroy && old == target {
+					continue
+				}
 				oldIsAir := s.isAirState(old)
 				// 原版 keep 使用 blockInWorld.getState().isAir()，同时匹配 air / cave_air / void_air。
 				if isKeep && !oldIsAir {
-					continue
-				}
-				// 原版 destroy 即使 old == target 也会先破坏旧方块并产生掉落（非空气时）。
-				if !isDestroy && old == target {
 					continue
 				}
 				if isDestroy && !oldIsAir && doTileDrops {

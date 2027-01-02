@@ -265,10 +265,10 @@ func (s *Server) loadCommandState() error {
 	}
 	s.scoreboardMu.Lock()
 	if s.objectives == nil {
-		s.objectives = make(map[string]*scoreboardObjective)
+		s.objectives = make(map[string]*scoreboardObjective, len(disk.Objectives))
 	}
 	if s.scores == nil {
-		s.scores = make(map[string]map[string]int32)
+		s.scores = make(map[string]map[string]int32, len(disk.Scores))
 	}
 	for _, objective := range disk.Objectives {
 		if objective.Name == "" {
@@ -284,7 +284,7 @@ func (s *Server) loadCommandState() error {
 			continue
 		}
 		if s.scores[objective] == nil {
-			s.scores[objective] = make(map[string]int32)
+			s.scores[objective] = make(map[string]int32, len(scores))
 		}
 		for owner, score := range scores {
 			if owner == "" {
@@ -300,7 +300,7 @@ func (s *Server) loadCommandState() error {
 		}
 	}
 	if s.teams == nil {
-		s.teams = make(map[string]*scoreboardTeam)
+		s.teams = make(map[string]*scoreboardTeam, len(disk.Teams))
 	}
 	for _, saved := range disk.Teams {
 		if saved.Name == "" {
@@ -327,15 +327,13 @@ func (s *Server) loadCommandState() error {
 	s.scoreboardMu.Unlock()
 	s.tagMu.Lock()
 	if s.entityTags == nil {
-		s.entityTags = make(map[[16]byte][]string)
+		s.entityTags = make(map[[16]byte][]string, len(disk.Tags))
 	}
 	for encoded, tags := range disk.Tags {
-		decoded, err := hex.DecodeString(encoded)
-		if err != nil || len(decoded) != 16 {
+		uuid, ok := r2210DecodeHex16(encoded)
+		if !ok {
 			continue
 		}
-		var uuid [16]byte
-		copy(uuid[:], decoded)
 		s.entityTags[uuid] = append([]string(nil), tags...)
 	}
 	s.tagMu.Unlock()
@@ -357,26 +355,22 @@ func (s *Server) loadCommandState() error {
 	if len(disk.BossBars) > 0 {
 		s.customBossMu.Lock()
 		if s.customBossBars == nil {
-			s.customBossBars = make(map[string]*customBossBar)
+			s.customBossBars = make(map[string]*customBossBar, len(disk.BossBars))
 		}
 		for _, saved := range disk.BossBars {
 			id := normalizeBossBarID(saved.ID)
 			title, titleErr := base64.StdEncoding.DecodeString(saved.Title)
-			uuidBytes, uuidErr := hex.DecodeString(saved.UUID)
-			if id == "" || saved.Title == "" || titleErr != nil || len(title) > maxCommandBossBarTitleLen || uuidErr != nil || len(uuidBytes) != 16 ||
+			uuid, uuidOK := r2210DecodeHex16(saved.UUID)
+			if id == "" || saved.Title == "" || titleErr != nil || len(title) > maxCommandBossBarTitleLen || !uuidOK ||
 				saved.Color < 0 || saved.Color > 6 || saved.Overlay < 0 || saved.Overlay > 4 {
 				continue
 			}
-			var uuid [16]byte
-			copy(uuid[:], uuidBytes)
 			players := make(map[[16]byte]string, len(saved.Players))
 			for raw, name := range saved.Players {
-				decoded, err := hex.DecodeString(raw)
-				if err != nil || len(decoded) != 16 {
+				playerUUID, ok := r2210DecodeHex16(raw)
+				if !ok {
 					continue
 				}
-				var playerUUID [16]byte
-				copy(playerUUID[:], decoded)
 				players[playerUUID] = name
 			}
 			maxValue := saved.Max
@@ -399,7 +393,11 @@ func (s *Server) loadCommandState() error {
 		s.customBossMu.Unlock()
 	}
 	s.scheduledMu.Lock()
-	s.scheduledFunctions = s.scheduledFunctions[:0]
+	if cap(s.scheduledFunctions) < len(disk.ScheduledFunctions) {
+		s.scheduledFunctions = make([]scheduledFunction, 0, len(disk.ScheduledFunctions))
+	} else {
+		s.scheduledFunctions = s.scheduledFunctions[:0]
+	}
 	for _, item := range disk.ScheduledFunctions {
 		if item.Target == "" {
 			continue
@@ -412,4 +410,16 @@ func (s *Server) loadCommandState() error {
 	}
 	s.scheduledMu.Unlock()
 	return nil
+}
+
+// r2210DecodeHex16 decodes a 32-character hex UUID into a [16]byte without heap allocations.
+func r2210DecodeHex16(s string) ([16]byte, bool) {
+	var out [16]byte
+	if len(s) != 32 {
+		return out, false
+	}
+	var src [32]byte
+	copy(src[:], s)
+	n, err := hex.Decode(out[:], src[:])
+	return out, err == nil && n == 16
 }

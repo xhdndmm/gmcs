@@ -483,25 +483,74 @@ func (s *Server) scheduleRedstoneTick(dim world.Dimension, pos [3]int, ticks int
 // redstoneBlockPriority 返回方块计划刻的原版 TickPriority：火把 EXTREMELY_HIGH；
 // 中继器/比较器按 DiodeBlock.checkTickOnNeighbor 的三档规则（见
 // diodeTickPriority）；其余方块 NORMAL。数值越小越先结算。
+const (
+	r2205RedstoneKindNone uint8 = iota
+	r2205RedstoneKindTorch
+	r2205RedstoneKindRepeater
+	r2205RedstoneKindComparator
+	r2205RedstoneKindObserver
+	r2205RedstoneKindPiston
+	r2205RedstoneKindTripwire
+	r2205RedstoneKindDetectorRail
+	r2205RedstoneKindDispenser
+	r2205RedstoneKindFire
+	r2205RedstoneKindButton
+	r2205RedstoneKindCauldron
+)
+
+var r2205RedstoneTickKindTable = sync.OnceValue(func() *[65536]uint8 {
+	table := new([65536]uint8)
+	count := registry.BlockWaterloggedStateCount
+	if count > len(table) {
+		count = len(table)
+	}
+	for id := 0; id < count; id++ {
+		name, ok := registry.BlockNameByState(uint16(id))
+		if !ok {
+			continue
+		}
+		switch {
+		case name == redstoneTorchName || name == redstoneWallTorchName:
+			table[id] = r2205RedstoneKindTorch
+		case name == repeaterName:
+			table[id] = r2205RedstoneKindRepeater
+		case name == comparatorName:
+			table[id] = r2205RedstoneKindComparator
+		case name == observerName:
+			table[id] = r2205RedstoneKindObserver
+		case name == pistonName || name == stickyPistonName:
+			table[id] = r2205RedstoneKindPiston
+		case name == tripwireName:
+			table[id] = r2205RedstoneKindTripwire
+		case name == detectorRailName:
+			table[id] = r2205RedstoneKindDetectorRail
+		case isDispenserBlockName(name):
+			table[id] = r2205RedstoneKindDispenser
+		case name == fireBlockName || name == soulFireBlockName:
+			table[id] = r2205RedstoneKindFire
+		case isButtonName(name):
+			table[id] = r2205RedstoneKindButton
+		case name == "minecraft:cauldron" || name == "minecraft:water_cauldron":
+			table[id] = r2205RedstoneKindCauldron
+		}
+	}
+	return table
+})
+
 func (s *Server) redstoneBlockPriority(dim world.Dimension, pos [3]int) int {
 	w := s.worldFor(dim)
 	if w == nil {
 		return redstonePriorityNormal
 	}
 	state := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
-	name, props, ok := registry.StateProps(state)
-	if !ok {
-		if fallback, hasName := registry.BlockNameByState(state); hasName {
-			name = fallback
-		} else {
-			return redstonePriorityNormal
-		}
-	}
-	switch name {
-	case redstoneTorchName, redstoneWallTorchName:
+	kind := r2205RedstoneTickKindTable()[state]
+	switch kind {
+	case r2205RedstoneKindTorch:
 		return redstonePriorityExtremelyHigh
-	case repeaterName, comparatorName:
-		return s.diodeTickPriority(w, pos, props)
+	case r2205RedstoneKindRepeater, r2205RedstoneKindComparator:
+		if _, props, ok := registry.StateProps(state); ok {
+			return s.diodeTickPriority(w, pos, props)
+		}
 	}
 	return redstonePriorityNormal
 }
@@ -838,7 +887,8 @@ func (s *Server) fireRedstoneTick(key scheduledTickKey) {
 	}
 	// 炼药锅滴水计划刻（AbstractCauldronBlock.tick）；必须在 StateProps
 	// 分派前处理，避免属性表缺失的回退分支吞掉该计划刻。
-	if nameOK && (blockName == "minecraft:cauldron" || blockName == "minecraft:water_cauldron") {
+	kind := r2205RedstoneTickKindTable()[state]
+	if kind == r2205RedstoneKindCauldron {
 		s.tickCauldronDripScheduled(w, key.dim, pos, state)
 		return
 	}
@@ -852,8 +902,39 @@ func (s *Server) fireRedstoneTick(key scheduledTickKey) {
 		s.tickCoral(w, key.dim, pos[0], pos[1], pos[2], state)
 		return
 	}
-	name, _, ok := registry.StateProps(state)
-	if !ok {
+	switch kind {
+	case r2205RedstoneKindRepeater:
+		s.tickRepeater(w, key.dim, pos, state)
+		return
+	case r2205RedstoneKindComparator:
+		s.tickComparator(w, key.dim, pos, state)
+		return
+	case r2205RedstoneKindTorch:
+		s.tickTorch(w, key.dim, pos, state)
+		return
+	case r2205RedstoneKindObserver:
+		s.tickObserver(w, key.dim, pos, state)
+		return
+	case r2205RedstoneKindPiston:
+		s.tickPiston(w, key.dim, pos, state)
+		return
+	case r2205RedstoneKindTripwire:
+		s.updateTripwireAt(w, key.dim, pos)
+		return
+	case r2205RedstoneKindDetectorRail:
+		s.tickDetectorRail(w, key.dim, pos, state)
+		return
+	case r2205RedstoneKindDispenser:
+		s.tickDispenser(w, key.dim, pos, state)
+		return
+	case r2205RedstoneKindFire:
+		s.tickFire(w, key.dim, pos, state)
+		return
+	case r2205RedstoneKindButton:
+		s.tickButton(w, key.dim, pos, state)
+		return
+	}
+	if _, _, ok := registry.StateProps(state); !ok {
 		// 标靶/合成器不在属性状态表中，先用状态反解识别再单独分派。
 		if _, isTarget := targetBlockPowerOfState(state); isTarget {
 			s.tickTargetBlock(w, key.dim, pos, state)
@@ -865,26 +946,6 @@ func (s *Server) fireRedstoneTick(key scheduledTickKey) {
 		return
 	}
 	switch {
-	case name == repeaterName:
-		s.tickRepeater(w, key.dim, pos, state)
-	case name == comparatorName:
-		s.tickComparator(w, key.dim, pos, state)
-	case name == redstoneTorchName || name == redstoneWallTorchName:
-		s.tickTorch(w, key.dim, pos, state)
-	case name == observerName:
-		s.tickObserver(w, key.dim, pos, state)
-	case name == pistonName || name == stickyPistonName:
-		s.tickPiston(w, key.dim, pos, state)
-	case name == tripwireName:
-		s.updateTripwireAt(w, key.dim, pos)
-	case name == detectorRailName:
-		s.tickDetectorRail(w, key.dim, pos, state)
-	case isDispenserBlockName(name):
-		s.tickDispenser(w, key.dim, pos, state)
-	case name == fireBlockName || name == soulFireBlockName:
-		s.tickFire(w, key.dim, pos, state)
-	case isButtonName(name):
-		s.tickButton(w, key.dim, pos, state)
 	case isLampState(state):
 		s.tickLamp(w, key.dim, pos, state)
 	case isNoteBlockState(state):
@@ -1546,6 +1607,11 @@ func wireConnIndex(conn string) int {
 	}
 }
 
+var (
+	r2205WireDirBitByIdx    = [4]uint8{1 << 0, 1 << 1, 1 << 2, 1 << 3} // north, south, west, east
+	r2205FaceSturdyBitByIdx = [4]uint8{1 << 4, 1 << 5, 1 << 2, 1 << 3} // north, south, west, east
+)
+
 // wireStateFor 构造红石线在指定供电强度下的方块状态（含原版连接方向规则）。
 func (s *Server) wireStateFor(w *world.World, pos [3]int, power int) uint16 {
 	if power < 0 {
@@ -1555,12 +1621,13 @@ func (s *Server) wireStateFor(w *world.World, pos [3]int, power int) uint16 {
 		power = 15
 	}
 	initWireStateTable()
+	r2010InitPropTables()
 	aboves := s.blockIfLoaded(w, [3]int{pos[0], pos[1] + 1, pos[2]})
 	canConnectUp := !s.conductorState(aboves)
 	// redstoneDirections order: 0=north, 1=south, 2=west, 3=east
 	var conns [4]int
 	for i, direction := range redstoneDirections {
-		conns[i] = wireConnIndex(s.wireConnectionTo(w, pos, direction, canConnectUp))
+		conns[i] = s.wireConnectionIndexTo(w, pos, i, direction, canConnectUp)
 	}
 	// 原版 getConnectionState 的“直线贯通”规则：若南北方向都未连接，
 	// 则东西方向强制连接；反之亦然（这让线段的端点也能指向机构方块）。
@@ -1589,16 +1656,15 @@ func (s *Server) wireStateFor(w *world.World, pos [3]int, power int) uint16 {
 	return world.AirBlock
 }
 
-// wireConnectionTo 返回红石线对某水平方向的连接类型（none/side/up），
-// 对应原版 RedStoneWireBlock.getConnectingSide。
-func (s *Server) wireConnectionTo(w *world.World, pos [3]int, direction struct {
+// wireConnectionIndexTo 返回红石线对某水平方向的连接类型索引（0=none, 1=side, 2=up）。
+func (s *Server) wireConnectionIndexTo(w *world.World, pos [3]int, dirIdx int, direction struct {
 	prop string
 	dx   int
 	dz   int
-}, canConnectUp bool) string {
+}, canConnectUp bool) int {
 	neighbor := [3]int{pos[0] + direction.dx, pos[1], pos[2] + direction.dz}
 	if _, ok := world.SectionIndex(neighbor[1]); !ok {
-		return "none"
+		return 0
 	}
 	neighborState := w.BlockAtNoLoad(neighbor[0], neighbor[1], neighbor[2])
 	if canConnectUp && s.canSurviveWireOn(neighborState) {
@@ -1606,24 +1672,66 @@ func (s *Server) wireConnectionTo(w *world.World, pos [3]int, direction struct {
 		aboveState := s.blockIfLoaded(w, aboveNeighbor)
 		if isWireState(aboveState) {
 			// 邻居上方的线让本线“爬升”过去：面完整时为 up，否则为 side。
-			if s.faceSturdy(neighborState, direction.prop) {
-				return "up"
+			if int(neighborState) < len(r2010FaceSturdyMask) {
+				if r2010FaceSturdyMask[neighborState]&r2205FaceSturdyBitByIdx[dirIdx] != 0 {
+					return 2
+				}
+				return 1
 			}
-			return "side"
+			if s.faceSturdy(neighborState, direction.prop) {
+				return 2
+			}
+			return 1
 		}
 	}
-	if s.shouldConnectWireTo(neighborState, direction.prop) {
-		return "side"
+	if neighborState != world.AirBlock {
+		if isWireState(neighborState) {
+			return 1
+		}
+		if int(neighborState) < len(r2010WireConnectMask) {
+			if r2010WireConnectMask[neighborState]&r2205WireDirBitByIdx[dirIdx] != 0 {
+				return 1
+			}
+		} else if s.shouldConnectWireTo(neighborState, direction.prop) {
+			return 1
+		}
 	}
 	if s.conductorState(neighborState) {
-		return "none"
+		return 0
 	}
 	belowNeighbor := [3]int{neighbor[0], neighbor[1] - 1, neighbor[2]}
 	if isWireState(s.blockIfLoaded(w, belowNeighbor)) {
 		// 邻居下方有红石线：连接（side 也表示向下连接）。
-		return "side"
+		return 1
 	}
-	return "none"
+	return 0
+}
+
+// wireConnectionTo 返回红石线对某水平方向的连接类型（none/side/up），
+// 对应原版 RedStoneWireBlock.getConnectingSide。
+func (s *Server) wireConnectionTo(w *world.World, pos [3]int, direction struct {
+	prop string
+	dx   int
+	dz   int
+}, canConnectUp bool) string {
+	dirIdx := 0
+	switch direction.prop {
+	case "south":
+		dirIdx = 1
+	case "west":
+		dirIdx = 2
+	case "east":
+		dirIdx = 3
+	}
+	r2010InitPropTables()
+	switch s.wireConnectionIndexTo(w, pos, dirIdx, direction, canConnectUp) {
+	case 1:
+		return "side"
+	case 2:
+		return "up"
+	default:
+		return "none"
+	}
 }
 
 // shouldConnectWireTo 对应原版 RedStoneWireBlock.shouldConnectTo（带方向版本）：
@@ -1789,7 +1897,7 @@ func (s *Server) refreshRedstoneConsumers(w *world.World, dim world.Dimension, p
 		case isHeadBlockState(state):
 			s.refreshHeadPowered(w, dim, candidate, state)
 		default:
-			if name, _, ok := registry.StateProps(state); ok && isDispenserBlockName(name) {
+			if r2205RedstoneTickKindTable()[state] == r2205RedstoneKindDispenser {
 				s.refreshDispenser(w, candidate, state)
 			}
 		}

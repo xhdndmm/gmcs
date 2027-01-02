@@ -580,6 +580,13 @@ func encodeCompressedChunkPayload(chunk *Chunk) ([]byte, error) {
 func zlibCompress(data []byte) ([]byte, error) {
 	buffer := storageBufferPool.Get().(*bytes.Buffer)
 	buffer.Reset()
+	if buffer.Cap() == 0 && len(data) > 0 {
+		grow := len(data) >> 2
+		if grow < 4096 {
+			grow = 4096
+		}
+		buffer.Grow(grow)
+	}
 	writer := storageWriterPool.Get().(*zlib.Writer)
 	writer.Reset(buffer)
 	_, err := writer.Write(data)

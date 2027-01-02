@@ -5,10 +5,11 @@
 package server
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"math/rand/v2"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -31,11 +32,11 @@ func (s *Server) resolveCommandTargets(source *session, text string) ([]*session
 
 // parseCommandGameModeOption 解析 gamemode 选择器选项（支持 ! 取反）。
 func parseCommandGameModeOption(value string) (uint8, bool, error) {
-	spec := strings.ToLower(strings.TrimSpace(value))
+	spec := r1101LowerASCII(r1101TrimSpaceASCII(value))
 	negate := false
 	if strings.HasPrefix(spec, "!") {
 		negate = true
-		spec = strings.TrimSpace(strings.TrimPrefix(spec, "!"))
+		spec = r1101TrimSpaceASCII(strings.TrimPrefix(spec, "!"))
 	}
 	var id uint8
 	switch spec {
@@ -71,7 +72,7 @@ func parseCommandLevelOption(value string) (float64, float64, error) {
 // resolveCommandTargetsFrom 使用显式命令来源解析玩家目标；
 // 供 /execute positioned/at 后的 distance/nearest 过滤使用。
 func (s *Server) resolveCommandTargetsFrom(sourceSession *session, source commandSource, text string) ([]*session, error) {
-	text = strings.TrimSpace(text)
+	text = r1101TrimSpaceASCII(text)
 	if text == "" {
 		return nil, fmt.Errorf("缺少目标")
 	}
@@ -275,10 +276,15 @@ func (s *Server) resolveCommandTargetsFrom(sourceSession *session, source comman
 	}
 	var (
 		joined     []*session
+		distBuf    [8]distCandidate
 		distJoined []distCandidate
 	)
 	if wantDistSort {
-		distJoined = make([]distCandidate, 0, len(candidates))
+		if len(candidates) <= len(distBuf) {
+			distJoined = distBuf[:0]
+		} else {
+			distJoined = make([]distCandidate, 0, len(candidates))
+		}
 	} else {
 		joined = make([]*session, 0, len(candidates))
 	}
@@ -329,29 +335,6 @@ func (s *Server) resolveCommandTargetsFrom(sourceSession *session, source comman
 		}
 	}
 
-	if kind == 's' {
-		var matched *session
-		if wantDistSort {
-			for _, dc := range distJoined {
-				if dc.player == sourceSession {
-					matched = dc.player
-					break
-				}
-			}
-		} else {
-			for _, candidate := range joined {
-				if candidate == sourceSession {
-					matched = candidate
-					break
-				}
-			}
-		}
-		if matched == nil {
-			return nil, fmt.Errorf("命令执行者不在目标集合中")
-		}
-		return []*session{matched}, nil
-	}
-
 	switch kind {
 	case 'p':
 		if limit < 0 {
@@ -389,12 +372,12 @@ func (s *Server) resolveCommandTargetsFrom(sourceSession *session, source comman
 		}
 		if len(distJoined) > 1 {
 			if sortMode == "nearest" {
-				sort.SliceStable(distJoined, func(i, j int) bool {
-					return distJoined[i].distSq < distJoined[j].distSq
+				slices.SortStableFunc(distJoined, func(a, b distCandidate) int {
+					return cmp.Compare(a.distSq, b.distSq)
 				})
 			} else {
-				sort.SliceStable(distJoined, func(i, j int) bool {
-					return distJoined[i].distSq > distJoined[j].distSq
+				slices.SortStableFunc(distJoined, func(a, b distCandidate) int {
+					return cmp.Compare(b.distSq, a.distSq)
 				})
 			}
 		}
@@ -417,8 +400,8 @@ func (s *Server) resolveCommandTargetsFrom(sourceSession *session, source comman
 			rand.Shuffle(len(joined), func(i, j int) { joined[i], joined[j] = joined[j], joined[i] })
 		}
 	} else if len(joined) > 1 {
-		sort.SliceStable(joined, func(i, j int) bool {
-			return compareNamesCaseInsensitive(joined[i].name, joined[j].name) < 0
+		slices.SortStableFunc(joined, func(a, b *session) int {
+			return compareNamesCaseInsensitive(a.name, b.name)
 		})
 	}
 	if limit >= 0 && len(joined) > limit {
@@ -470,12 +453,12 @@ func compareNamesCaseInsensitive(a, b string) int {
 
 // parseSelectorDistance 解析 distance=..N、N..M、N.. 或 N。
 func parseSelectorDistance(text string) (float64, float64, error) {
-	text = strings.TrimSpace(text)
+	text = r1101TrimSpaceASCII(text)
 	if text == "" {
 		return 0, 0, fmt.Errorf("distance 不能为空")
 	}
 	parse := func(raw string) (float64, error) {
-		raw = strings.TrimSpace(raw)
+		raw = r1101TrimSpaceASCII(raw)
 		if raw == "" {
 			return 0, nil
 		}
@@ -530,8 +513,8 @@ func (b *selectorSpatial) init(x, y, z float64) {
 }
 
 func (b *selectorSpatial) set(key, value string) error {
-	key = strings.ToLower(strings.TrimSpace(key))
-	value = strings.TrimSpace(value)
+	key = r1101LowerASCII(r1101TrimSpaceASCII(key))
+	value = r1101TrimSpaceASCII(value)
 	switch key {
 	case "x", "y", "z":
 		base := b.x
@@ -584,7 +567,7 @@ func (b selectorSpatial) contains(x, y, z float64) bool {
 }
 
 func parseSelectorCoordinate(value string, base float64) (float64, error) {
-	value = strings.TrimSpace(value)
+	value = r1101TrimSpaceASCII(value)
 	if value == "" || strings.HasPrefix(value, "^") {
 		return 0, fmt.Errorf("坐标无效：%s", value)
 	}

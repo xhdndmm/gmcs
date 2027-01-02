@@ -273,9 +273,11 @@ func (s *Server) tickTnts(players []*session) {
 		move := &moves[i]
 		s.broadcastToNearby(move.dim, move.packet, move.x, move.z, players)
 	}
+	var idBuf [1]int32
 	for i := 0; i < blastCount; i++ {
 		blast := blastsBuf[i]
-		s.broadcastToNearby(blast.dim, protocol.EncodeEntityDestroy([]int32{blast.id}), blast.x, blast.z, players)
+		idBuf[0] = blast.id
+		s.broadcastToNearby(blast.dim, protocol.EncodeEntityDestroy(idBuf[:]), blast.x, blast.z, players)
 		s.explode(blast.dim, blast.x, blast.y+0.06125, blast.z, tntExplosionRadius, tntExplosionPower, "TNT", false)
 	}
 }

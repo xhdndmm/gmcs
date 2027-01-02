@@ -259,6 +259,11 @@ func (e *Evaluator) ResetInterpolationCache() {
 		clear(e.once)
 	}
 	if len(e.allCells) > 0 {
+		for _, buf := range e.allCells {
+			if len(e.allCellFree) < 64 {
+				e.allCellFree = append(e.allCellFree, buf)
+			}
+		}
 		clear(e.allCells)
 	}
 }
@@ -797,15 +802,23 @@ func (e *Evaluator) allInCellValue(node *Node, ctx Context) float64 {
 		} else {
 			values = make([]float64, e.allCellVolume)
 		}
-		for localY := 0; localY < e.cellHeight; localY++ {
-			for localX := 0; localX < e.cellWidth; localX++ {
-				for localZ := 0; localZ < e.cellWidth; localZ++ {
-					index := ((e.cellHeight-1-localY)*e.cellWidth+localX)*e.cellWidth + localZ
-					values[index] = e.child(node, 0, Context{
-						X: cellX + localX,
-						Y: cellY + localY,
-						Z: cellZ + localZ,
-					})
+		cw, ch := e.cellWidth, e.cellHeight
+		var child0 *Node
+		if len(node.Children) > 0 {
+			child0 = node.Children[0]
+		}
+		for localY := 0; localY < ch; localY++ {
+			yBase := (ch - 1 - localY) * cw
+			cy := cellY + localY
+			for localX := 0; localX < cw; localX++ {
+				xBase := (yBase + localX) * cw
+				cx := cellX + localX
+				for localZ := 0; localZ < cw; localZ++ {
+					if child0 != nil {
+						values[xBase+localZ] = e.Evaluate(child0, Context{X: cx, Y: cy, Z: cellZ + localZ})
+					} else {
+						values[xBase+localZ] = e.child(node, 0, Context{X: cx, Y: cy, Z: cellZ + localZ})
+					}
 				}
 			}
 		}
@@ -881,8 +894,18 @@ func (e *Evaluator) evaluateFindTopSurface(node *Node, ctx Context) float64 {
 	if top <= node.LowerBound {
 		return float64(node.LowerBound)
 	}
+	var child0 *Node
+	if len(node.Children) > 0 {
+		child0 = node.Children[0]
+	}
 	for y := top; y >= node.LowerBound; y -= cellHeight {
-		if e.child(node, 0, Context{X: ctx.X, Y: y, Z: ctx.Z}) > 0 {
+		var val float64
+		if child0 != nil {
+			val = e.Evaluate(child0, Context{X: ctx.X, Y: y, Z: ctx.Z})
+		} else {
+			val = e.child(node, 0, Context{X: ctx.X, Y: y, Z: ctx.Z})
+		}
+		if val > 0 {
 			return float64(y)
 		}
 	}

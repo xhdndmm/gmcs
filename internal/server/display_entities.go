@@ -263,7 +263,11 @@ func (s *Server) displayPackets(d *displayEntity) [][]byte {
 	if typeID == 0 {
 		return nil
 	}
-	packets := make([][]byte, 0, 2)
+	capHint := 2
+	if d.Kind == displayMarker {
+		capHint = 1
+	}
+	packets := make([][]byte, 0, capHint)
 	packets = append(packets, protocol.EncodeAddEntity(d.ID, d.UUID, typeID, d.X, d.Y, d.Z, 0, 0, 0, 0, 0))
 	if metadata := s.displayMetadataPacket(d); metadata != nil {
 		packets = append(packets, metadata)
@@ -275,16 +279,18 @@ func (s *Server) displayMetadataPacket(d *displayEntity) []byte {
 	if d == nil || d.Kind == displayMarker {
 		return nil
 	}
-	capHint := 160
+	capHint := 128
 	switch d.Kind {
 	case displayInteraction:
-		capHint = 32
+		capHint = 24
+	case displayBlock:
+		capHint = 112
 	case displayText:
-		if len(d.TextJSON) <= maxDisplayTextJSONSize {
-			capHint = 192 + len(d.TextJSON)
-		} else {
-			capHint = 192 + maxDisplayTextJSONSize
+		textLen := len(d.TextJSON)
+		if textLen > maxDisplayTextJSONSize {
+			textLen = maxDisplayTextJSONSize
 		}
+		capHint = 144 + textLen
 	}
 	packet := make([]byte, 0, capHint)
 	packet = protocol.AppendVarInt(packet, int32(protocol.PlayPacketIDEntityMetadata))
@@ -438,21 +444,21 @@ func appendDisplayMetadataFloat(packet *[]byte, index byte, value float32) {
 
 func appendDisplayMetadataVector3(packet *[]byte, index byte, value [3]float32) {
 	appendDisplayMetadataEntry(packet, index, displayMetadataVector3Type)
-	var buf [12]byte
-	binary.BigEndian.PutUint32(buf[0:4], math.Float32bits(value[0]))
-	binary.BigEndian.PutUint32(buf[4:8], math.Float32bits(value[1]))
-	binary.BigEndian.PutUint32(buf[8:12], math.Float32bits(value[2]))
-	*packet = append(*packet, buf[:]...)
+	b := *packet
+	b = binary.BigEndian.AppendUint32(b, math.Float32bits(value[0]))
+	b = binary.BigEndian.AppendUint32(b, math.Float32bits(value[1]))
+	b = binary.BigEndian.AppendUint32(b, math.Float32bits(value[2]))
+	*packet = b
 }
 
 func appendDisplayMetadataQuaternion(packet *[]byte, index byte, value [4]float32) {
 	appendDisplayMetadataEntry(packet, index, displayMetadataQuaternionType)
-	var buf [16]byte
-	binary.BigEndian.PutUint32(buf[0:4], math.Float32bits(value[0]))
-	binary.BigEndian.PutUint32(buf[4:8], math.Float32bits(value[1]))
-	binary.BigEndian.PutUint32(buf[8:12], math.Float32bits(value[2]))
-	binary.BigEndian.PutUint32(buf[12:16], math.Float32bits(value[3]))
-	*packet = append(*packet, buf[:]...)
+	b := *packet
+	b = binary.BigEndian.AppendUint32(b, math.Float32bits(value[0]))
+	b = binary.BigEndian.AppendUint32(b, math.Float32bits(value[1]))
+	b = binary.BigEndian.AppendUint32(b, math.Float32bits(value[2]))
+	b = binary.BigEndian.AppendUint32(b, math.Float32bits(value[3]))
+	*packet = b
 }
 
 func (s *Server) setDisplayCommandField(entity commandEntity, key, value, action string) error {
@@ -843,28 +849,47 @@ func parseSNBTUUID(value string) ([16]byte, error) {
 	var uuid [16]byte
 	value = strings.Trim(strings.TrimSpace(value), `"'`)
 	if strings.HasPrefix(value, "[I;") && strings.HasSuffix(value, "]") {
-		parts := strings.Split(value[3:len(value)-1], ",")
-		if len(parts) != 4 {
-			return uuid, fmt.Errorf("需要 4 个 int")
-		}
-		for i, part := range parts {
+		rest := value[3 : len(value)-1]
+		for i := 0; i < 4; i++ {
+			var part string
+			if i < 3 {
+				comma := strings.IndexByte(rest, ',')
+				if comma < 0 {
+					return uuid, fmt.Errorf("需要 4 个 int")
+				}
+				part = rest[:comma]
+				rest = rest[comma+1:]
+			} else {
+				if strings.IndexByte(rest, ',') >= 0 {
+					return uuid, fmt.Errorf("需要 4 个 int")
+				}
+				part = rest
+			}
 			number, err := strconv.ParseInt(strings.TrimSpace(part), 10, 64)
 			if err != nil || number < math.MinInt32 || number > math.MaxUint32 {
 				return uuid, fmt.Errorf("第 %d 个 int 无效", i)
 			}
-			value := uint32(number)
-			uuid[i*4] = byte(value >> 24)
-			uuid[i*4+1] = byte(value >> 16)
-			uuid[i*4+2] = byte(value >> 8)
-			uuid[i*4+3] = byte(value)
+			binary.BigEndian.PutUint32(uuid[i*4:i*4+4], uint32(number))
 		}
 		return uuid, nil
 	}
-	value = strings.ReplaceAll(value, "-", "")
-	if len(value) != 32 {
+	var stripped [32]byte
+	n := 0
+	for i := 0; i < len(value); i++ {
+		ch := value[i]
+		if ch == '-' {
+			continue
+		}
+		if n >= 32 {
+			return uuid, fmt.Errorf("UUID 长度必须是 32 或 36")
+		}
+		stripped[n] = ch
+		n++
+	}
+	if n != 32 {
 		return uuid, fmt.Errorf("UUID 长度必须是 32 或 36")
 	}
-	if _, err := hex.Decode(uuid[:], []byte(value)); err != nil {
+	if _, err := hex.Decode(uuid[:], stripped[:]); err != nil {
 		return uuid, err
 	}
 	return uuid, nil

@@ -259,74 +259,102 @@ func railAt(w *world.World, x, y, z, dx, dz int) (uint16, string, bool) {
 	return state, name, true
 }
 
-// desiredRailShape 根据同层邻居与上下层坡道邻居计算铁轨应使用的 shape。
-func desiredRailShape(w *world.World, x, y, z int) string {
+// desiredRailShapeIndex 根据同层邻居与上下层坡道邻居计算铁轨应使用的 shape 索引（0..9）。
+func desiredRailShapeIndex(w *world.World, x, y, z int) uint8 {
 	// 索引顺序对应 railDirections：0=north, 1=south, 2=west, 3=east。
+	// shape 索引对应 r1704RailShapeNames：
+	// 0=north_south, 1=east_west, 2=ascending_east, 3=ascending_west,
+	// 4=ascending_north, 5=ascending_south, 6=south_east, 7=south_west,
+	// 8=north_west, 9=north_east.
+	table := r1704RailTable()
 	var connected, above, below [4]bool
 	for i, dir := range railDirections {
-		if _, _, ok := railAt(w, x, y, z, dir.dx, dir.dz); ok {
+		nx, nz := x+dir.dx, z+dir.dz
+		if st := w.BlockAtNoLoad(nx, y, nz); st != world.AirBlock && table[st].valid {
 			connected[i] = true
 			continue
 		}
-		if _, _, ok := railAt(w, x, y+1, z, dir.dx, dir.dz); ok {
+		if st := w.BlockAtNoLoad(nx, y+1, nz); st != world.AirBlock && table[st].valid {
 			above[i] = true
 		}
-		if _, _, ok := railAt(w, x, y-1, z, dir.dx, dir.dz); ok {
+		if st := w.BlockAtNoLoad(nx, y-1, nz); st != world.AirBlock && table[st].valid {
 			below[i] = true
 		}
 	}
 	// 单方向高一层：该方向为坡道上升端。
 	if above[0] && !above[1] {
-		return "ascending_north"
+		return 4 // ascending_north
 	}
 	if above[1] && !above[0] {
-		return "ascending_south"
+		return 5 // ascending_south
 	}
 	if above[3] && !above[2] {
-		return "ascending_east"
+		return 2 // ascending_east
 	}
 	if above[2] && !above[3] {
-		return "ascending_west"
+		return 3 // ascending_west
 	}
 	// 反向坡道：当前轨道比该方向邻居高，从邻居向上进入当前轨道。
 	if below[0] && !below[1] {
-		return "ascending_south"
+		return 5 // ascending_south
 	}
 	if below[1] && !below[0] {
-		return "ascending_north"
+		return 4 // ascending_north
 	}
 	if below[3] && !below[2] {
-		return "ascending_west"
+		return 3 // ascending_west
 	}
 	if below[2] && !below[3] {
-		return "ascending_east"
+		return 2 // ascending_east
 	}
 	n, s := connected[0], connected[1]
 	wst, e := connected[2], connected[3]
 	switch {
 	case n && s && e && wst:
 		// 四向交叉优先保持直轨（南北），避免退化成弯轨。
-		return "north_south"
+		return 0 // north_south
 	case n && s && !e && !wst:
-		return "north_south"
+		return 0 // north_south
 	case e && wst && !n && !s:
-		return "east_west"
+		return 1 // east_west
 	case n && e:
-		return "north_east"
+		return 9 // north_east
 	case n && wst:
-		return "north_west"
+		return 8 // north_west
 	case s && e:
-		return "south_east"
+		return 6 // south_east
 	case s && wst:
-		return "south_west"
+		return 7 // south_west
 	case n || s:
-		return "north_south"
+		return 0 // north_south
 	case e || wst:
-		return "east_west"
+		return 1 // east_west
 	default:
-		return "north_south"
+		return 0 // north_south
 	}
 }
+
+// desiredRailShape 根据同层邻居与上下层坡道邻居计算铁轨应使用的 shape。
+func desiredRailShape(w *world.World, x, y, z int) string {
+	return r1704RailShapeNames[desiredRailShapeIndex(w, x, y, z)]
+}
+
+var r2205RailSupportBits = sync.OnceValue(func() *[1024]uint64 {
+	bits := new([1024]uint64)
+	count := registry.BlockWaterloggedStateCount
+	if count > 65536 {
+		count = 65536
+	}
+	for id := 0; id < count; id++ {
+		if id == int(world.AirBlock) {
+			continue
+		}
+		if len(registry.BlockStateShape(uint16(id))) > 0 {
+			bits[id>>6] |= 1 << (id & 63)
+		}
+	}
+	return bits
+})
 
 // railCanSurvive 报告铁轨下方是否有可提供支撑的方块。
 func (s *Server) railCanSurvive(w *world.World, x, y, z int) bool {
@@ -337,7 +365,7 @@ func (s *Server) railCanSurvive(w *world.World, x, y, z int) bool {
 	if below == world.AirBlock {
 		return false
 	}
-	return len(registry.BlockStateShape(below)) > 0
+	return r2205RailSupportBits()[below>>6]&(1<<(below&63)) != 0
 }
 
 // railPlacementState 返回玩家放置铁轨时应使用的状态。
@@ -345,11 +373,19 @@ func (s *Server) railPlacementState(w *world.World, x, y, z int, name string, cu
 	if s == nil || w == nil {
 		return current
 	}
-	state := railStateWithShape(name, current, desiredRailShape(w, x, y, z))
+	sh := desiredRailShapeIndex(w, x, y, z)
+	table := r1704RailTable()
+	e := table[current]
+	var state uint16
+	if sh < 10 && e.valid && e.name == name && e.hasShape&(uint16(1)<<sh) != 0 {
+		state = e.byShape[sh]
+	} else {
+		state = railStateWithShape(name, current, desiredRailShape(w, x, y, z))
+	}
 	if name == "minecraft:powered_rail" || name == "minecraft:activator_rail" {
 		if s.bestNeighborSignal(w, [3]int{x, y, z}) > 0 ||
 			s.bestNeighborSignal(w, [3]int{x, y + 1, z}) > 0 {
-			e := r1704RailTable()[state]
+			e := table[state]
 			if e.valid && e.hasPow&(1<<1) != 0 {
 				state = e.byPowered[1]
 			} else if _, props, ok := registry.StateProps(state); ok {
@@ -391,6 +427,22 @@ func (s *Server) refreshRail(w *world.World, pos [3]int, state uint16) {
 	s.r1408SetRedstoneState(w, pos[0], pos[1], pos[2], e.byPowered[idx])
 }
 
+type r2205RailPos struct{ x, y, z int }
+
+type r2205RailUpdateScratch struct {
+	visited map[r2205RailPos]struct{}
+	queue   []r2205RailPos
+}
+
+var r2205RailUpdateScratchPool = sync.Pool{
+	New: func() any {
+		return &r2205RailUpdateScratch{
+			visited: make(map[r2205RailPos]struct{}, 32),
+			queue:   make([]r2205RailPos, 0, 64),
+		}
+	},
+}
+
 // updateRailNeighbors 递归重算 (x,y,z) 附近铁轨的 shape，包括上下层
 // 坡道邻居；使用 visited 避免多段坡道/环路重复更新。
 func (s *Server) updateRailNeighbors(dim world.Dimension, w *world.World, x, y, z int) {
@@ -400,17 +452,24 @@ func (s *Server) updateRailNeighbors(dim world.Dimension, w *world.World, x, y, 
 	if _, ok := world.SectionIndex(y); !ok {
 		return
 	}
-	type railPos struct{ x, y, z int }
+	sc := r2205RailUpdateScratchPool.Get().(*r2205RailUpdateScratch)
+	visited := sc.visited
+	queue := append(sc.queue[:0], r2205RailPos{x, y, z})
+	defer func() {
+		clear(visited)
+		sc.queue = queue[:0]
+		if cap(queue) <= 4096 {
+			r2205RailUpdateScratchPool.Put(sc)
+		}
+	}()
 	const maxVisitedRails = 512
-	visited := make(map[railPos]bool, 32)
-	var stackQueue [64]railPos
-	start := railPos{x, y, z}
-	visited[start] = true
-	stackQueue[0] = start
-	queue := stackQueue[:1]
 	table := r1704RailTable()
 	for head := 0; head < len(queue); head++ {
 		current := queue[head]
+		if _, seen := visited[current]; seen || len(visited) >= maxVisitedRails {
+			continue
+		}
+		visited[current] = struct{}{}
 		for _, dx := range [3]int{-1, 0, 1} {
 			for _, dy := range [3]int{-1, 0, 1} {
 				for _, dz := range [3]int{-1, 0, 1} {
@@ -426,9 +485,8 @@ func (s *Server) updateRailNeighbors(dim world.Dimension, w *world.World, x, y, 
 					if !e.valid {
 						continue
 					}
-					shape := desiredRailShape(w, nx, ny, nz)
+					sh := desiredRailShapeIndex(w, nx, ny, nz)
 					updatedState := state
-					sh := r1704RailShapeIndex(shape)
 					if sh < 10 && e.shape != sh && e.hasShape&(uint16(1)<<sh) != 0 {
 						next := e.byShape[sh]
 						if next != state && w.SetBlockLoaded(nx, ny, nz, next) {
@@ -436,9 +494,8 @@ func (s *Server) updateRailNeighbors(dim world.Dimension, w *world.World, x, y, 
 							updatedState = next
 						}
 					}
-					npos := railPos{nx, ny, nz}
-					if !visited[npos] && len(visited) < maxVisitedRails {
-						visited[npos] = true
+					npos := r2205RailPos{nx, ny, nz}
+					if _, seen := visited[npos]; !seen && len(visited) < maxVisitedRails {
 						queue = append(queue, npos)
 					}
 					s.refreshRail(w, [3]int{nx, ny, nz}, updatedState)

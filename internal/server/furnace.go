@@ -252,8 +252,9 @@ type r1409FurnaceLitEntry struct {
 	valid      bool
 }
 
-var r1409FurnaceLitTable = sync.OnceValue(func() map[uint16]r1409FurnaceLitEntry {
-	table := make(map[uint16]r1409FurnaceLitEntry, 24)
+var r1409FurnaceLitTable = sync.OnceValue(func() []r1409FurnaceLitEntry {
+	var tmp [65536]r1409FurnaceLitEntry
+	maxID := 0
 	for _, blockName := range [3]string{"minecraft:furnace", "minecraft:blast_furnace", "minecraft:smoker"} {
 		base, ok := registry.BlockStateIDs[blockName]
 		if !ok {
@@ -276,11 +277,14 @@ var r1409FurnaceLitTable = sync.OnceValue(func() map[uint16]r1409FurnaceLitEntry
 				nextProps["lit"] = "false"
 				unlitSt, ok2 := registry.BlockStateWithProps(name, nextProps)
 				if ok1 && ok2 {
-					table[st] = r1409FurnaceLitEntry{
+					tmp[st] = r1409FurnaceLitEntry{
 						lit:        lit,
 						litState:   litSt,
 						unlitState: unlitSt,
 						valid:      true,
+					}
+					if int(st) > maxID {
+						maxID = int(st)
 					}
 				}
 			}
@@ -289,13 +293,20 @@ var r1409FurnaceLitTable = sync.OnceValue(func() map[uint16]r1409FurnaceLitEntry
 			}
 		}
 	}
+	if maxID == 0 {
+		return nil
+	}
+	table := make([]r1409FurnaceLitEntry, maxID+1)
+	copy(table, tmp[:maxID+1])
 	return table
 })
 
 // furnaceLitOf 报告熔炉方块状态是否为 lit=true。
 func furnaceLitOf(state uint16) bool {
-	if entry, ok := r1409FurnaceLitTable()[state]; ok && entry.valid {
-		return entry.lit
+	if tbl := r1409FurnaceLitTable(); int(state) < len(tbl) {
+		if entry := tbl[state]; entry.valid {
+			return entry.lit
+		}
 	}
 	name, props, ok := registry.StateProps(state)
 	if !ok || !strings.HasPrefix(name, "minecraft:") {
@@ -306,11 +317,13 @@ func furnaceLitOf(state uint16) bool {
 
 // furnaceStateWithLit 返回熔炉方块状态把 lit 设为指定值后的状态。
 func furnaceStateWithLit(state uint16, lit bool) (uint16, bool) {
-	if entry, ok := r1409FurnaceLitTable()[state]; ok && entry.valid {
-		if lit {
-			return entry.litState, true
+	if tbl := r1409FurnaceLitTable(); int(state) < len(tbl) {
+		if entry := tbl[state]; entry.valid {
+			if lit {
+				return entry.litState, true
+			}
+			return entry.unlitState, true
 		}
-		return entry.unlitState, true
 	}
 	name, props, ok := registry.StateProps(state)
 	if !ok {
@@ -672,16 +685,24 @@ func (b furnaceSlotBacking) commitShared(before, working []item.Stack) ([]int, b
 			return nil, false
 		}
 	}
-	var committed []int
+	changed := false
 	for i := 0; i < len(b.state.slots) && i < len(working); i++ {
 		if !working[i].Equal(before[i]) {
 			b.state.slots[i] = working[i]
 			b.state.dirty = true
-			committed = append(committed, i)
+			changed = true
 		}
 	}
-	return committed, true
+	if !changed {
+		return nil, true
+	}
+	return r2206FurnaceCommitted, true
 }
+
+// r2206FurnaceCommitted is a read-only sentinel returned by
+// furnaceSlotBacking.commitShared to signal that at least one slot changed
+// without allocating a per-click slice (afterSharedCommit checks len only).
+var r2206FurnaceCommitted = []int{0}
 
 func (b furnaceSlotBacking) afterSharedCommit(committed []int, working []item.Stack) {
 	if len(committed) > 0 && b.server != nil {

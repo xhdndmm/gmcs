@@ -135,7 +135,8 @@ func (s *Server) tryUseLeashOnFence(player *session, w *world.World, dim world.D
 	centerZ := float64(use.Z) + 0.5
 
 	s.entityMu.Lock()
-	var targets []*mob
+	var targetsBuf [8]*mob
+	targets := targetsBuf[:0]
 	for _, m := range s.mobs {
 		if m == nil || m.Dead || m.Dim != dim || m.LeashHolder != player.uuid {
 			continue
@@ -227,7 +228,7 @@ func (s *Server) tickLeashes(players []*session) {
 	}
 
 	var byUUID map[[16]byte]*session
-	if len(players) > 0 {
+	if len(players) > 8 {
 		byUUID = make(map[[16]byte]*session, len(players))
 		for _, player := range players {
 			if player != nil && player.isJoined() {
@@ -235,14 +236,30 @@ func (s *Server) tickLeashes(players []*session) {
 			}
 		}
 	}
+	findPlayer := func(uuid [16]byte) *session {
+		if len(players) == 0 {
+			return nil
+		}
+		if byUUID != nil {
+			return byUUID[uuid]
+		}
+		for _, player := range players {
+			if player != nil && player.isJoined() && player.uuid == uuid {
+				return player
+			}
+		}
+		return nil
+	}
 
 	var (
-		knots      []*leashKnot
+		knotsBuf   [8]*leashKnot
+		knots      = knotsBuf[:0]
 		knotByUUID map[[16]byte]*leashKnot
 	)
 	if hasKnots {
-		knots = make([]*leashKnot, 0, len(table.knots))
-		knotByUUID = make(map[[16]byte]*leashKnot, len(table.knots))
+		if len(table.knots) > 8 {
+			knotByUUID = make(map[[16]byte]*leashKnot, len(table.knots))
+		}
 		// 锁顺序固定为 entityMu → 绳结表。
 		for _, knot := range table.knots {
 			if knot.Leashed == nil {
@@ -251,26 +268,47 @@ func (s *Server) tickLeashes(players []*session) {
 				clear(knot.Leashed)
 			}
 			knots = append(knots, knot)
-			knotByUUID[knot.UUID] = knot
+			if knotByUUID != nil {
+				knotByUUID[knot.UUID] = knot
+			}
 		}
+	}
+	findKnot := func(uuid [16]byte) *leashKnot {
+		if len(knots) == 0 {
+			return nil
+		}
+		if knotByUUID != nil {
+			return knotByUUID[uuid]
+		}
+		for _, knot := range knots {
+			if knot.UUID == uuid {
+				return knot
+			}
+		}
+		return nil
 	}
 
 	// mobByUUID 仅在出现非玩家/非绳结牵引者时才惰性构建。
 	var mobByUUID map[[16]byte]*mob
 	mobByUUIDBuilt := false
 	nowTick := s.worldAge.Load()
-	var moves []pendingMove
-	var links []pendingPacket
-	var leashDrops []leashDrop
+	var (
+		movesBuf   [8]pendingMove
+		moves      = movesBuf[:0]
+		linksBuf   [8]pendingPacket
+		links      = linksBuf[:0]
+		dropsBuf   [4]leashDrop
+		leashDrops = dropsBuf[:0]
+	)
 	const maxKnotDistSq = leashKnotMaxDistance * leashKnotMaxDistance
 	const playerSlackDistSq = 6.0 * 6.0
 	for _, m := range s.mobs {
-		if m == nil || m.Dead || m.LeashHolder == ([16]byte{}) {
+		if m == nil || m.Dead || m.LeashHolder == r1609ZeroUUID {
 			continue
 		}
-		if holder := byUUID[m.LeashHolder]; holder != nil {
+		if holder := findPlayer(m.LeashHolder); holder != nil {
 			if holder.isDead() || holder.dimensionID() != m.Dim || holder.gameModeID() == uint8(config.GameModeSpectator) {
-				m.LeashHolder = [16]byte{}
+				m.LeashHolder = r1609ZeroUUID
 				m.LeashHolderID = 0
 				links = append(links, pendingPacket{dim: m.Dim, packet: protocol.EncodeSetEntityLink(m.ID, 0), x: m.X, z: m.Z})
 				leashDrops = append(leashDrops, leashDrop{dim: m.Dim, x: m.X, y: m.Y, z: m.Z})
@@ -291,7 +329,7 @@ func (s *Server) tickLeashes(players []*session) {
 			m.X += dx / distance * step
 			m.Z += dz / distance * step
 			m.Y += (py + 1 - m.Y) * 0.2
-			m.Yaw = float32(math.Atan2(-dx, dz) * 180 / math.Pi)
+			m.Yaw = float32(math.Atan2(-dx, dz) * r1609RadToDeg)
 			moves = append(moves, pendingMove{id: m.ID, dim: m.Dim, x: m.X, y: m.Y, z: m.Z, yaw: m.Yaw, pitch: m.Pitch})
 			continue
 		}
@@ -306,7 +344,7 @@ func (s *Server) tickLeashes(players []*session) {
 		}
 		if holderMob := mobByUUID[m.LeashHolder]; holderMob != nil {
 			if holderMob.Dead || holderMob.Dim != m.Dim {
-				m.LeashHolder = [16]byte{}
+				m.LeashHolder = r1609ZeroUUID
 				m.LeashHolderID = 0
 				links = append(links, pendingPacket{dim: m.Dim, packet: protocol.EncodeSetEntityLink(m.ID, 0), x: m.X, z: m.Z})
 				leashDrops = append(leashDrops, leashDrop{dim: m.Dim, x: m.X, y: m.Y, z: m.Z})
@@ -315,7 +353,7 @@ func (s *Server) tickLeashes(players []*session) {
 			dx, dz := holderMob.X-m.X, holderMob.Z-m.Z
 			distSq := dx*dx + dz*dz
 			if distSq > 100 && nowTick > m.LeashAttachTick {
-				m.LeashHolder = [16]byte{}
+				m.LeashHolder = r1609ZeroUUID
 				m.LeashHolderID = 0
 				links = append(links, pendingPacket{dim: m.Dim, packet: protocol.EncodeSetEntityLink(m.ID, 0), x: m.X, z: m.Z})
 				leashDrops = append(leashDrops, leashDrop{dim: m.Dim, x: m.X, y: m.Y, z: m.Z})
@@ -326,19 +364,19 @@ func (s *Server) tickLeashes(players []*session) {
 				step := math.Min(distance-6, leashKnotMoveStep)
 				m.X += dx / distance * step
 				m.Z += dz / distance * step
-				m.Yaw = float32(math.Atan2(-dx, dz) * 180 / math.Pi)
+				m.Yaw = float32(math.Atan2(-dx, dz) * r1609RadToDeg)
 				moves = append(moves, pendingMove{id: m.ID, dim: m.Dim, x: m.X, y: m.Y, z: m.Z, yaw: m.Yaw, pitch: m.Pitch})
 			}
 			continue
 		}
-		knot := knotByUUID[m.LeashHolder]
+		knot := findKnot(m.LeashHolder)
 		if knot == nil {
 			// 玩家离线时保留 UUID（重连后继续牵引）；本 Tick 新建的绳结
 			// 也可能尚未进入快照，下一 Tick 再解析。
 			continue
 		}
 		if knot.Broken || knot.Dim != m.Dim {
-			m.LeashHolder = [16]byte{}
+			m.LeashHolder = r1609ZeroUUID
 			m.LeashHolderID = 0
 			links = append(links, pendingPacket{dim: m.Dim, packet: protocol.EncodeSetEntityLink(m.ID, 0), x: m.X, z: m.Z})
 			leashDrops = append(leashDrops, leashDrop{dim: m.Dim, x: m.X, y: m.Y, z: m.Z})
@@ -359,13 +397,14 @@ func (s *Server) tickLeashes(players []*session) {
 		m.X += dx / distance * step
 		m.Z += dz / distance * step
 		m.Y += (knot.Y - m.Y) * 0.2
-		m.Yaw = float32(math.Atan2(-dx, dz) * 180 / math.Pi)
+		m.Yaw = float32(math.Atan2(-dx, dz) * r1609RadToDeg)
 		moves = append(moves, pendingMove{id: m.ID, dim: m.Dim, x: m.X, y: m.Y, z: m.Z, yaw: m.Yaw, pitch: m.Pitch})
 	}
 
 	// 没有活生物或栅栏已破坏的绳结在本 Tick 删除。删除时 mob 的持有者
 	// 已在上面清空并排队返还拴绳。
-	var removed []*leashKnot
+	var removedBuf [4]*leashKnot
+	removed := removedBuf[:0]
 	if hasKnots {
 		for _, knot := range knots {
 			if !knot.Broken && len(knot.Leashed) > 0 {
@@ -384,7 +423,10 @@ func (s *Server) tickLeashes(players []*session) {
 	if len(links) == 0 && len(moves) == 0 && len(leashDrops) == 0 && len(knots) == 0 && len(removed) == 0 {
 		return
 	}
-	playersSnapshot := s.playerSnapshot()
+	playersSnapshot := players
+	if playersSnapshot == nil {
+		playersSnapshot = s.playerSnapshot()
+	}
 	for _, link := range links {
 		s.broadcastToNearby(link.dim, link.packet, link.x, link.z, playersSnapshot)
 	}
@@ -452,12 +494,15 @@ func (s *Server) sendLeashKnotToNearby(knot *leashKnot, players []*session) {
 	if players == nil {
 		players = s.playerSnapshot()
 	}
-	type knotTarget struct {
-		player *session
-		mobs   []int32
-	}
-	var targets []knotTarget
-	var removed []*session
+	var (
+		targetsBuf [8]*session
+		targets    = targetsBuf[:0]
+		removedBuf [4]*session
+		removed    = removedBuf[:0]
+		mobsBuf    [8]int32
+		mobs       []int32
+		mobsBuilt  bool
+	)
 
 	table.mu.Lock()
 	if knot.Broken {
@@ -485,19 +530,25 @@ func (s *Server) sendLeashKnotToNearby(knot *leashKnot, players []*session) {
 			continue
 		}
 		knot.Seen[player] = struct{}{}
-		var mobs []int32
-		if len(knot.Leashed) > 0 {
-			mobs = make([]int32, 0, len(knot.Leashed))
+		if !mobsBuilt && len(knot.Leashed) > 0 {
+			mobsBuilt = true
+			if len(knot.Leashed) <= len(mobsBuf) {
+				mobs = mobsBuf[:0]
+			} else {
+				mobs = make([]int32, 0, len(knot.Leashed))
+			}
 			for id := range knot.Leashed {
 				mobs = append(mobs, id)
 			}
 		}
-		targets = append(targets, knotTarget{player: player, mobs: mobs})
+		targets = append(targets, player)
 	}
 	table.mu.Unlock()
 
 	if len(removed) > 0 {
-		destroy := protocol.EncodeEntityDestroy([]int32{knot.ID})
+		var idBuf [1]int32
+		idBuf[0] = knot.ID
+		destroy := protocol.EncodeEntityDestroy(idBuf[:])
 		for _, player := range removed {
 			player.tryWrite(destroy)
 		}
@@ -507,10 +558,10 @@ func (s *Server) sendLeashKnotToNearby(knot *leashKnot, players []*session) {
 	}
 	add := protocol.EncodeAddEntity(knot.ID, knot.UUID, typeID,
 		knot.X, knot.Y, knot.Z, 0, 0, 0, 0, 0)
-	for _, target := range targets {
-		target.player.tryWrite(add)
-		for _, id := range target.mobs {
-			target.player.tryWrite(protocol.EncodeSetEntityLink(id, knot.ID))
+	for _, player := range targets {
+		player.tryWrite(add)
+		for _, id := range mobs {
+			player.tryWrite(protocol.EncodeSetEntityLink(id, knot.ID))
 		}
 	}
 }
@@ -534,14 +585,17 @@ func (s *Server) destroyLeashKnot(knot *leashKnot) {
 		table.mu.Unlock()
 		return
 	}
-	seen := make([]*session, 0, len(knot.Seen))
+	var seenBuf [8]*session
+	seen := seenBuf[:0]
 	for player := range knot.Seen {
 		seen = append(seen, player)
 	}
 	knot.Seen = nil
 	table.mu.Unlock()
 
-	packet := protocol.EncodeEntityDestroy([]int32{knot.ID})
+	var idBuf [1]int32
+	idBuf[0] = knot.ID
+	packet := protocol.EncodeEntityDestroy(idBuf[:])
 	for _, player := range seen {
 		if player != nil {
 			player.tryWrite(packet)

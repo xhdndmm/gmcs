@@ -350,60 +350,69 @@ func (s *RegionScheduler) Reconcile(active map[world.Dimension][]world.ChunkPos)
 		}
 	}
 
-	// 计算每个新分量与旧区域的重叠度，支持稳定的 ID 继承以及 Split/Merge 统计。
-	type overlapPair struct {
-		compIdx int
-		oldID   RegionID
-		overlap int
-	}
-	compOverlaps := make([]map[RegionID]int, len(components))
-	oldHitComps := make(map[RegionID]int)
-	var pairs []overlapPair
-	for i, comp := range components {
-		overlaps := make(map[RegionID]int)
-		for _, pos := range comp.chunks {
-			if oldID, ok := s.chunkIndex[RegionChunkKey{Dim: comp.dim, Pos: pos}]; ok {
-				overlaps[oldID]++
+	assignedID := make([]RegionID, len(components))
+	var oldHitComps map[RegionID]int
+	var stats RegionReconcileStats
+	if len(s.chunkIndex) > 0 && len(components) > 0 {
+		// 计算每个新分量与旧区域的重叠度，支持稳定的 ID 继承以及 Split/Merge 统计。
+		type overlapPair struct {
+			compIdx int
+			oldID   RegionID
+			overlap int
+		}
+		compOverlaps := make([]map[RegionID]int, len(components))
+		oldHitComps = make(map[RegionID]int)
+		var pairs []overlapPair
+		for i, comp := range components {
+			overlaps := make(map[RegionID]int)
+			for _, pos := range comp.chunks {
+				if oldID, ok := s.chunkIndex[RegionChunkKey{Dim: comp.dim, Pos: pos}]; ok {
+					overlaps[oldID]++
+				}
+			}
+			compOverlaps[i] = overlaps
+			for oldID, cnt := range overlaps {
+				oldHitComps[oldID]++
+				pairs = append(pairs, overlapPair{compIdx: i, oldID: oldID, overlap: cnt})
 			}
 		}
-		compOverlaps[i] = overlaps
-		for oldID, cnt := range overlaps {
-			oldHitComps[oldID]++
-			pairs = append(pairs, overlapPair{compIdx: i, oldID: oldID, overlap: cnt})
-		}
-	}
-	// 重叠区块越多越优先继承旧 ID；平手时按旧 ID 升序、分量索引升序保证确定性。
-	slices.SortFunc(pairs, func(a, b overlapPair) int {
-		if c := cmp.Compare(b.overlap, a.overlap); c != 0 {
-			return c
-		}
-		if c := cmp.Compare(a.oldID, b.oldID); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.compIdx, b.compIdx)
-	})
+		// 重叠区块越多越优先继承旧 ID；平手时按旧 ID 升序、分量索引升序保证确定性。
+		slices.SortFunc(pairs, func(a, b overlapPair) int {
+			if c := cmp.Compare(b.overlap, a.overlap); c != 0 {
+				return c
+			}
+			if c := cmp.Compare(a.oldID, b.oldID); c != 0 {
+				return c
+			}
+			return cmp.Compare(a.compIdx, b.compIdx)
+		})
 
-	assignedID := make([]RegionID, len(components))
-	usedOld := make(map[RegionID]bool)
-	var stats RegionReconcileStats
-	for _, p := range pairs {
-		if assignedID[p.compIdx] != 0 || usedOld[p.oldID] {
-			continue
+		usedOld := make(map[RegionID]bool)
+		for _, p := range pairs {
+			if assignedID[p.compIdx] != 0 || usedOld[p.oldID] {
+				continue
+			}
+			assignedID[p.compIdx] = p.oldID
+			usedOld[p.oldID] = true
+			stats.Preserved++
 		}
-		assignedID[p.compIdx] = p.oldID
-		usedOld[p.oldID] = true
-		stats.Preserved++
-	}
-	for _, hitCount := range oldHitComps {
-		if hitCount > 1 {
-			stats.SplitCount += hitCount - 1
+		for _, hitCount := range oldHitComps {
+			if hitCount > 1 {
+				stats.SplitCount += hitCount - 1
+			}
 		}
-	}
-	for i := range components {
-		if len(compOverlaps[i]) > 1 {
-			stats.MergeCount += len(compOverlaps[i]) - 1
+		for i := range components {
+			if len(compOverlaps[i]) > 1 {
+				stats.MergeCount += len(compOverlaps[i]) - 1
+			}
+			if assignedID[i] == 0 {
+				s.nextID++
+				assignedID[i] = RegionID(s.nextID)
+				stats.Created++
+			}
 		}
-		if assignedID[i] == 0 {
+	} else {
+		for i := range components {
 			s.nextID++
 			assignedID[i] = RegionID(s.nextID)
 			stats.Created++

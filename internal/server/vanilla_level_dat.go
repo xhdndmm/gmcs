@@ -911,7 +911,8 @@ func (s *Server) loadVanillaScoreboardDat() error {
 					team.collisionRule = id
 				}
 			}
-			if members, ok := nbtList(compound["Players"]); ok {
+			if members, ok := nbtList(compound["Players"]); ok && len(members) > 0 {
+				team.members = make(map[string]struct{}, len(members))
 				for _, member := range members {
 					if len(team.members) >= maxVanillaScoreboardTeamMembers {
 						break
@@ -929,7 +930,7 @@ func (s *Server) loadVanillaScoreboardDat() error {
 			if !strings.HasPrefix(key, "slot_") {
 				continue
 			}
-			id, err := strconv.ParseInt(strings.TrimPrefix(key, "slot_"), 10, 32)
+			id, err := strconv.ParseInt(key[5:], 10, 32)
 			if err != nil || id < 0 || id > protocol.ScoreboardSlotTeamWhite {
 				continue
 			}

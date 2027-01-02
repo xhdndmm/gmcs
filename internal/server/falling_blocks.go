@@ -105,12 +105,79 @@ func fallingBlockHurtDamage(fallDistance, perBlock, maxDamage float64) float32 {
 // fallingBlockImpactDamage 返回落方块落地时对落点实体的伤害：普通落方块
 // 返回 0，铁砧按 fallingAnvilDamage 结算。
 func (s *Server) fallingBlockImpactDamage(state uint16, fallDistance float64) float32 {
-	name, ok := s.blockNameOf(state)
-	if !ok || !fallingAnvilNames[name] {
+	if r2205FallingStateTable()[state].flags&r2205FallFlagAnvil == 0 {
 		return 0
 	}
 	return fallingAnvilDamage(fallDistance)
 }
+
+const (
+	r2205FallFlagFalling uint8 = 1 << iota
+	r2205FallFlagAnvil
+	r2205FallFlagFree
+	r2205FallFlagAnvilShatter
+	r2205FallFlagHasDegrade
+)
+
+type r2205FallingStateEntry struct {
+	flags       uint8
+	_           uint8
+	degradeNext uint16
+}
+
+var r2205FallingStateTable = sync.OnceValue(func() *[65536]r2205FallingStateEntry {
+	table := new([65536]r2205FallingStateEntry)
+	count := registry.BlockWaterloggedStateCount
+	if count > len(table) {
+		count = len(table)
+	}
+	for id := 0; id < count; id++ {
+		st := uint16(id)
+		var entry r2205FallingStateEntry
+		name, props, propOK := registry.StateProps(st)
+		hasName := propOK
+		if !propOK {
+			name, hasName = registry.BlockNameByState(st)
+		}
+		if st == world.AirBlock || registry.IsFireState(st) ||
+			registry.IsWaterState(st) || registry.IsLavaState(st) ||
+			(hasName && (name == "minecraft:air" || name == "minecraft:cave_air" || name == "minecraft:void_air")) ||
+			registry.BlockTagContains("minecraft:replaceable", st) {
+			entry.flags |= r2205FallFlagFree
+		}
+		if hasName && fallingBlockNames[name] {
+			entry.flags |= r2205FallFlagFalling
+		}
+		if hasName && fallingAnvilNames[name] {
+			entry.flags |= r2205FallFlagAnvil
+			var target string
+			switch name {
+			case "minecraft:anvil":
+				target = chippedAnvilBlockName
+			case chippedAnvilBlockName:
+				target = damagedAnvilBlockName
+			case damagedAnvilBlockName:
+				entry.flags |= r2205FallFlagAnvilShatter
+			}
+			if target != "" {
+				if propOK {
+					if next, ok := registry.BlockStateWithProps(target, map[string]string{"facing": props["facing"]}); ok {
+						entry.degradeNext = next
+						entry.flags |= r2205FallFlagHasDegrade
+					}
+				}
+				if entry.flags&r2205FallFlagHasDegrade == 0 {
+					if next, ok := registry.BlockStateIDs[target]; ok {
+						entry.degradeNext = next
+						entry.flags |= r2205FallFlagHasDegrade
+					}
+				}
+			}
+		}
+		table[id] = entry
+	}
+	return table
+})
 
 // fallingBlockImpactDamageFor 额外支持实体自带 hurtEntities 参数（坠落石钟乳）。
 func (s *Server) fallingBlockImpactDamageFor(f *fallingBlock) float32 {
@@ -146,32 +213,12 @@ func anvilFallDegradeChance(fallDistance float64) float64 {
 // degradeFallingAnvilState 对应 AnvilBlock.getFallingState：anvil → chipped_anvil
 // → damaged_anvil → nil（破碎不放置、不掉落）。保留 FACING 属性。
 func (s *Server) degradeFallingAnvilState(state uint16) (newState uint16, shatter bool, ok bool) {
-	name, props, propOK := registry.StateProps(state)
-	if !propOK {
-		var hasName bool
-		name, hasName = s.blockNameOf(state)
-		if !hasName {
-			return 0, false, false
-		}
-	}
-	var target string
-	switch name {
-	case "minecraft:anvil":
-		target = chippedAnvilBlockName
-	case chippedAnvilBlockName:
-		target = damagedAnvilBlockName
-	case damagedAnvilBlockName:
+	entry := r2205FallingStateTable()[state]
+	if entry.flags&r2205FallFlagAnvilShatter != 0 {
 		return 0, true, true
-	default:
-		return 0, false, false
 	}
-	if propOK {
-		if next, ok := registry.BlockStateWithProps(target, map[string]string{"facing": props["facing"]}); ok {
-			return next, false, true
-		}
-	}
-	if next, ok := registry.BlockStateIDs[target]; ok {
-		return next, false, true
+	if entry.flags&r2205FallFlagHasDegrade != 0 {
+		return entry.degradeNext, false, true
 	}
 	return 0, false, false
 }
@@ -202,8 +249,7 @@ func (s *Server) tryStartFallingAt(w *world.World, dim world.Dimension, x, y, z 
 		return false
 	}
 	state := w.BlockAtNoLoad(x, y, z)
-	name, ok := s.blockNameOf(state)
-	if !ok || !fallingBlockNames[name] {
+	if r2205FallingStateTable()[state].flags&r2205FallFlagFalling == 0 {
 		return false
 	}
 	if y <= world.WorldMinY || !fallingStateIsFree(w.BlockAtNoLoad(x, y-1, z)) {
@@ -241,17 +287,10 @@ func (s *Server) tryStartFallingAt(w *world.World, dim world.Dimension, x, y, z 
 // fallingStateIsFree 对应原版 FallingBlock.isFree：
 // 空气、火、液体与 #minecraft:replaceable 方块可以穿过下落。
 func fallingStateIsFree(state uint16) bool {
-	if state == world.AirBlock || registry.IsFireState(state) ||
-		registry.IsWaterState(state) || registry.IsLavaState(state) {
+	if state == world.AirBlock {
 		return true
 	}
-	if name, ok := registry.BlockNameByState(state); ok {
-		switch name {
-		case "minecraft:air", "minecraft:cave_air", "minecraft:void_air":
-			return true
-		}
-	}
-	return registry.BlockTagContains("minecraft:replaceable", state)
+	return r2205FallingStateTable()[state].flags&r2205FallFlagFree != 0
 }
 
 // fallingBlockAddPackets 返回落方块的 Add Entity 包。原版 FallingBlockEntity
@@ -329,11 +368,16 @@ func (s *Server) tickFallingBlocks() {
 		r1406FallingMovesPool.Put(movesPtr)
 	}()
 	var (
-		updates []fallingBlockUpdate
-		removes []fallingRemoval
-		drops   []fallingDrop
-		impacts []fallingAnvilImpact
-		mobHits []fallingMobHit
+		updatesBuf [8]fallingBlockUpdate
+		removesBuf [8]fallingRemoval
+		dropsBuf   [8]fallingDrop
+		impactsBuf [4]fallingAnvilImpact
+		mobHitsBuf [4]fallingMobHit
+		updates    = updatesBuf[:0]
+		removes    = removesBuf[:0]
+		drops      = dropsBuf[:0]
+		impacts    = impactsBuf[:0]
+		mobHits    = mobHitsBuf[:0]
 	)
 
 	const maxFallingBlocksPerTick = 256

@@ -98,7 +98,7 @@ func readPredicateDatapack(root string) (map[string]json.RawMessage, error) {
 					return err
 				}
 				id := strings.ToLower(namespace.Name() + ":" + strings.TrimSuffix(filepath.ToSlash(rel), ".json"))
-				preds[id] = append(json.RawMessage(nil), data...)
+				preds[id] = data
 				return nil
 			})
 			if err != nil {
@@ -216,9 +216,15 @@ func (s *Server) evaluatePredicateJSONDepth(raw json.RawMessage, actor *session,
 			}
 			return true, nil
 		case "minecraft:random_chance":
-			var chance float64
-			if v, ok := object["chance"]; !ok || json.Unmarshal(v, &chance) != nil {
+			v, ok := object["chance"]
+			if !ok {
 				return false, nil
+			}
+			chance, ok := predicateJSONNumber(v)
+			if !ok {
+				if json.Unmarshal(v, &chance) != nil {
+					return false, nil
+				}
 			}
 			if !finiteFloat64(chance) || chance <= 0 {
 				return false, nil
@@ -388,8 +394,13 @@ func (s *Server) predicateLocationMatches(raw json.RawMessage, source commandSou
 				return false
 			}
 			if name, ok := biomeNameByID(int32(biome)); ok {
-				var want string
-				if err := json.Unmarshal(value, &want); err == nil {
+				want, strOK := r1609ParseSimpleJSONString(value)
+				if !strOK {
+					if err := json.Unmarshal(value, &want); err == nil {
+						strOK = true
+					}
+				}
+				if strOK {
 					if strings.HasPrefix(want, "#") {
 						return false
 					}
@@ -655,13 +666,19 @@ func (s *Server) predicateEntityPropertiesMatches(raw json.RawMessage, entity co
 	for key, value := range fields {
 		switch key {
 		case "type":
-			var typeName string
-			if err := json.Unmarshal(value, &typeName); err != nil || !advancementEntityTypeMatches(typeName, predicateEntityName(entity)) {
+			typeName, ok := r1609ParseSimpleJSONString(value)
+			if !ok && json.Unmarshal(value, &typeName) != nil {
+				return false
+			}
+			if !advancementEntityTypeMatches(typeName, predicateEntityName(entity)) {
 				return false
 			}
 		case "tag":
-			var tag string
-			if err := json.Unmarshal(value, &tag); err != nil || !advancementEntityTagMatches(tag, predicateEntityName(entity)) {
+			tag, ok := r1609ParseSimpleJSONString(value)
+			if !ok && json.Unmarshal(value, &tag) != nil {
+				return false
+			}
+			if !advancementEntityTagMatches(tag, predicateEntityName(entity)) {
 				return false
 			}
 		case "nbt":
@@ -729,7 +746,8 @@ func (s *Server) predicateHasNBT(entity commandEntity, object map[string]json.Ra
 	data := commandEntityData(entity)
 	path := ""
 	if raw, ok := object["path"]; ok {
-		if json.Unmarshal(raw, &path) != nil {
+		var strOK bool
+		if path, strOK = r1609ParseSimpleJSONString(raw); !strOK && json.Unmarshal(raw, &path) != nil {
 			return false
 		}
 	}
@@ -768,6 +786,9 @@ func (s *Server) predicateHasNBT(entity commandEntity, object map[string]json.Ra
 }
 
 func predicateNBTExpression(raw json.RawMessage) (string, bool) {
+	if text, ok := r1609ParseSimpleJSONString(raw); ok {
+		return strings.TrimSpace(text), true
+	}
 	var text string
 	if json.Unmarshal(raw, &text) == nil {
 		return strings.TrimSpace(text), true

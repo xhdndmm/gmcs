@@ -881,7 +881,6 @@ func appendPackedHeightmapData(dst []byte, values []uint16, bits int) []byte {
 	dst = slices.Grow(dst, longCount*8)[:start+longCount*8]
 	out := dst[start:]
 	var accumulator uint64
-	outOff := 0
 	slot := 0
 	shift := uint(0)
 	ubits := uint(bits)
@@ -890,15 +889,15 @@ func appendPackedHeightmapData(dst []byte, values []uint16, bits int) []byte {
 		slot++
 		shift += ubits
 		if slot == perLong {
-			binary.BigEndian.PutUint64(out[outOff:], accumulator)
-			outOff += 8
+			binary.BigEndian.PutUint64(out, accumulator)
+			out = out[8:]
 			accumulator = 0
 			slot = 0
 			shift = 0
 		}
 	}
 	if slot != 0 {
-		binary.BigEndian.PutUint64(out[outOff:], accumulator)
+		binary.BigEndian.PutUint64(out, accumulator)
 	}
 	return dst
 }
@@ -1212,13 +1211,14 @@ func appendBlockStatesChecked(dst []byte, storage *sectionStorage, mayBeUniform 
 		nbytes := len(storage.data) * 8
 		dst = slices.Grow(dst, nbytes)[:start+nbytes]
 		out := dst[start:]
-		for i, word := range storage.data {
-			first := word & 0xFFFF
-			second := (word >> 16) & 0xFFFF
-			third := (word >> 32) & 0xFFFF
-			fourth := word >> 48
-			packed := (first & 0x7FFF) | (second&0x7FFF)<<15 | (third&0x7FFF)<<30 | (fourth&0x7FFF)<<45
-			binary.BigEndian.PutUint64(out[i*8:], packed)
+		for _, word := range storage.data {
+			first := word & 0x7FFF
+			second := (word >> 16) & 0x7FFF
+			third := (word >> 32) & 0x7FFF
+			fourth := (word >> 48) & 0x7FFF
+			packed := first | second<<15 | third<<30 | fourth<<45
+			binary.BigEndian.PutUint64(out, packed)
+			out = out[8:]
 		}
 		return dst
 	}
@@ -1236,8 +1236,9 @@ func appendBlockStatesChecked(dst []byte, storage *sectionStorage, mayBeUniform 
 		nbytes := len(storage.data) * 8
 		dst = slices.Grow(dst, nbytes)[:start+nbytes]
 		out := dst[start:]
-		for i, word := range storage.data {
-			binary.BigEndian.PutUint64(out[i*8:], word)
+		for _, word := range storage.data {
+			binary.BigEndian.PutUint64(out, word)
+			out = out[8:]
 		}
 		return dst
 	}
@@ -1263,7 +1264,6 @@ func appendPackedIndices(dst []byte, storage *sectionStorage, bits int) []byte {
 		current uint64
 		filled  int
 		shift   uint
-		outOff  int
 	)
 	ubits := uint(bits)
 	srcPerWord := 64 / sourceBits
@@ -1275,14 +1275,14 @@ func appendPackedIndices(dst []byte, storage *sectionStorage, bits int) []byte {
 			filled++
 			shift += ubits
 			if filled == valuesPerLong {
-				binary.BigEndian.PutUint64(out[outOff:], current)
-				outOff += 8
+				binary.BigEndian.PutUint64(out, current)
+				out = out[8:]
 				current, filled, shift = 0, 0, 0
 			}
 		}
 	}
 	if filled > 0 {
-		binary.BigEndian.PutUint64(out[outOff:], current)
+		binary.BigEndian.PutUint64(out, current)
 	}
 	return dst
 }

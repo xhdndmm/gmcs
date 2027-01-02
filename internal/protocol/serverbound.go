@@ -387,18 +387,38 @@ func MarshalSignedChatCommand(command SignedChatCommand) ([]byte, error) {
 		}
 		size += varIntSize(int32(len(arg.Name))) + len(arg.Name) + MaxChatSignatureLength
 	}
-	packet := make([]byte, 0, size)
-	packet = AppendVarInt(packet, PlayServerboundPacketIDChatCommandSigned)
-	packet = AppendString(packet, command.Command)
-	packet = AppendInt64(packet, command.Timestamp)
-	packet = AppendInt64(packet, command.Salt)
-	packet = AppendVarInt(packet, int32(len(command.ArgumentSignatures)))
+	packet := make([]byte, size)
+	off := r1501PutVarInt(packet, 0, PlayServerboundPacketIDChatCommandSigned)
+	off = r1501PutString(packet, off, command.Command)
+	ts := uint64(command.Timestamp)
+	packet[off] = byte(ts >> 56)
+	packet[off+1] = byte(ts >> 48)
+	packet[off+2] = byte(ts >> 40)
+	packet[off+3] = byte(ts >> 32)
+	packet[off+4] = byte(ts >> 24)
+	packet[off+5] = byte(ts >> 16)
+	packet[off+6] = byte(ts >> 8)
+	packet[off+7] = byte(ts)
+	off += 8
+	salt := uint64(command.Salt)
+	packet[off] = byte(salt >> 56)
+	packet[off+1] = byte(salt >> 48)
+	packet[off+2] = byte(salt >> 40)
+	packet[off+3] = byte(salt >> 32)
+	packet[off+4] = byte(salt >> 24)
+	packet[off+5] = byte(salt >> 16)
+	packet[off+6] = byte(salt >> 8)
+	packet[off+7] = byte(salt)
+	off += 8
+	off = r1501PutVarInt(packet, off, int32(len(command.ArgumentSignatures)))
 	for _, arg := range command.ArgumentSignatures {
-		packet = AppendString(packet, arg.Name)
-		packet = append(packet, arg.Signature...)
+		off = r1501PutString(packet, off, arg.Name)
+		off += copy(packet[off:], arg.Signature)
 	}
-	packet = AppendVarInt(packet, command.LastSeenOffset)
-	packet = append(packet, command.LastSeenAcknowledged[:]...)
-	packet = append(packet, command.LastSeenChecksum)
+	off = r1501PutVarInt(packet, off, command.LastSeenOffset)
+	packet[off] = command.LastSeenAcknowledged[0]
+	packet[off+1] = command.LastSeenAcknowledged[1]
+	packet[off+2] = command.LastSeenAcknowledged[2]
+	packet[off+3] = command.LastSeenChecksum
 	return packet, nil
 }

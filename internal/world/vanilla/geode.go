@@ -43,7 +43,7 @@ type r1701GeodeIDAccess interface {
 
 type r1701GeodeTagCache struct {
 	tag   string
-	small [256]uint8 // 0=unknown, 1=false (or air), 2=true (in tag)
+	small [512]uint8 // 0=unknown, 1=false (or air), 2=true (in tag)
 }
 
 func (c *r1701GeodeTagCache) hit(id uint16) bool {
@@ -515,15 +515,29 @@ func (r *Router) placeGeodeExactWithView(chunk *GeneratedChunk, view geodeBlockA
 		_, hasFacing := state.Properties["facing"]
 		for dirIdx, direction := range geodeDirections {
 			nx, ny, nz := point.x+direction[0], point.y+direction[1], point.z+direction[2]
-			neighbor := view.BlockAt(nx, ny, nz)
-			if !geodeCanClusterGrow(neighbor) {
-				continue
+			var neighbor SurfaceBlock
+			isAir := false
+			if hasIDView {
+				nid := idView.BlockIDAt(nx, ny, nz)
+				if r1701GeodeIsAirID(nid) {
+					isAir = true
+				} else {
+					neighbor = SurfaceBlockByID(nid)
+					if !geodeCanClusterGrow(neighbor) {
+						continue
+					}
+				}
+			} else {
+				neighbor = view.BlockAt(nx, ny, nz)
+				if !geodeCanClusterGrow(neighbor) {
+					continue
+				}
 			}
 			if propLen == 0 || (propLen == 1 && hasFacing) {
 				state.Properties = r1701GeodeFacingProps[dirIdx]
 			} else if hasWaterlogged && (propLen == 1 || (propLen == 2 && hasFacing)) {
 				wl := 0
-				if geodeWaterSource(neighbor) {
+				if !isAir && geodeWaterSource(neighbor) {
 					wl = 1
 				}
 				state.Properties = r1701GeodeFacingWaterProps[dirIdx][wl]
@@ -534,11 +548,15 @@ func (r *Router) placeGeodeExactWithView(chunk *GeneratedChunk, view geodeBlockA
 				}
 				properties["facing"] = geodeFacingNames[dirIdx]
 				if hasWaterlogged {
-					properties["waterlogged"] = strconv.FormatBool(geodeWaterSource(neighbor))
+					properties["waterlogged"] = strconv.FormatBool(!isAir && geodeWaterSource(neighbor))
 				}
 				state.Properties = properties
 			}
-			view.SetBlock(nx, ny, nz, state)
+			if hasIDView {
+				idView.SetBlockID(nx, ny, nz, internBlock(state))
+			} else {
+				view.SetBlock(nx, ny, nz, state)
+			}
 			break
 		}
 	}

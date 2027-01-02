@@ -155,6 +155,53 @@ func nearestLookingDirection(yaw, pitch float32) string {
 	return look
 }
 
+type r2206PlacementKind uint8
+
+const (
+	r2206PlacePlain r2206PlacementKind = iota
+	r2206PlaceFaceAttached
+	r2206PlaceStairs
+	r2206PlaceStandingSign
+	r2206PlaceSlab
+	r2206PlaceTrapdoor
+	r2206PlaceFacing
+	r2206PlaceAxis
+)
+
+var r2206PlacementKindMap = sync.OnceValue(func() map[string]r2206PlacementKind {
+	m := make(map[string]r2206PlacementKind,
+		len(registry.PlacementFaceAttached)+
+			len(registry.PlacementStairs)+
+			len(registry.PlacementStandingSigns)+
+			len(registry.PlacementSlabs)+
+			len(registry.PlacementTrapdoors)+
+			len(registry.PlacementFacing)+
+			len(registry.PlacementAxis))
+	// Populate in reverse priority order so earlier checks in orientPlacement win.
+	for name := range registry.PlacementAxis {
+		m[name] = r2206PlaceAxis
+	}
+	for name := range registry.PlacementFacing {
+		m[name] = r2206PlaceFacing
+	}
+	for name := range registry.PlacementTrapdoors {
+		m[name] = r2206PlaceTrapdoor
+	}
+	for name := range registry.PlacementSlabs {
+		m[name] = r2206PlaceSlab
+	}
+	for name := range registry.PlacementStandingSigns {
+		m[name] = r2206PlaceStandingSign
+	}
+	for name := range registry.PlacementStairs {
+		m[name] = r2206PlaceStairs
+	}
+	for name := range registry.PlacementFaceAttached {
+		m[name] = r2206PlaceFaceAttached
+	}
+	return m
+})
+
 // orientPlacement 按原版放置规则返回放置状态与放置出的方块名。
 // ok=false 表示该点击方式下不能放置（原版 getStateForPlacement 返回 null）。
 func orientPlacement(name string, state uint16, yaw, pitch float32, use protocol.UseItemOn) (uint16, string, bool) {
@@ -200,7 +247,9 @@ func orientPlacement(name string, state uint16, yaw, pitch float32, use protocol
 		facing := oppositeDir(faceNames[use.Direction])
 		return table[horizontalFacingIndex(facing)], name, true
 	}
-	if table, ok := registry.PlacementFaceAttached[name]; ok {
+	switch r2206PlacementKindMap()[name] {
+	case r2206PlaceFaceAttached:
+		table := registry.PlacementFaceAttached[name]
 		// 拉杆/按钮：按点击面决定附着面（原版 getNearestLookingDirection 的
 		// 常见情形等价于“附着在被点击的表面上”）。
 		face := 1 // wall
@@ -214,38 +263,38 @@ func orientPlacement(name string, state uint16, yaw, pitch float32, use protocol
 			facing = yawToFacing(yaw)
 		}
 		return table[face][horizontalFacingIndex(facing)], name, true
-	}
-	if table, ok := registry.PlacementStairs[name]; ok {
+	case r2206PlaceStairs:
+		table := registry.PlacementStairs[name]
 		facing := horizontalFacingIndex(yawToFacing(yaw))
 		return table[placementHalfIndex(use)][facing], name, true
-	}
-	if _, ok := registry.PlacementStandingSigns[name]; ok {
+	case r2206PlaceStandingSign:
 		// 告示牌：贴墙时改用墙式变体（见 placement_extra.go）。
 		return signPlacement(name, yaw, use)
-	}
-	if table, ok := registry.PlacementSlabs[name]; ok {
+	case r2206PlaceSlab:
+		table := registry.PlacementSlabs[name]
 		return table[placementHalfIndex(use)], name, true
-	}
-	if table, ok := registry.PlacementTrapdoors[name]; ok {
+	case r2206PlaceTrapdoor:
+		table := registry.PlacementTrapdoors[name]
 		half := 1
 		if use.Direction == 1 {
 			half = 0
 		}
 		facing := horizontalFacingIndex(oppositeDir(yawToFacing(yaw)))
 		return table[half][facing], name, true
-	}
-	if table, ok := registry.PlacementFacing[name]; ok {
+	case r2206PlaceFacing:
+		table := registry.PlacementFacing[name]
 		index := directionIndex(oppositeDir(nearestLookingDirection(yaw, pitch)))
 		if table[index] == 0 {
 			// 水平四向方块不能使用上下朝向：按水平朝向处理。
 			index = directionIndex(oppositeDir(yawToFacing(yaw)))
 		}
 		return table[index], name, true
-	}
-	if table, ok := registry.PlacementAxis[name]; ok {
+	case r2206PlaceAxis:
+		table := registry.PlacementAxis[name]
 		return table[axisIndexFromFace(use.Direction)], name, true
+	default:
+		return state, name, true
 	}
-	return state, name, true
 }
 
 type trapdoorLookupEntry struct {

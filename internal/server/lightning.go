@@ -427,11 +427,34 @@ func (s *Server) trackLightningRod(dim world.Dimension, x, y, z int, state uint1
 func (s *Server) findLightningRod(dim world.Dimension, x, y, z int) (int, int, int, bool) {
 	s.lightningMu.Lock()
 	defer s.lightningMu.Unlock()
+	if len(s.lightningRods) == 0 {
+		return 0, 0, 0, false
+	}
 	bestDist := math.MaxInt
 	best := [3]int{}
 	found := false
 	minCX, maxCX := (x-128)>>4, (x+128)>>4
 	minCZ, maxCZ := (z-128)>>4, (z+128)>>4
+	if len(s.lightningRods) <= 32 {
+		for ck, bucket := range s.lightningRods {
+			if ck.dim != dim || ck.cx < minCX || ck.cx > maxCX || ck.cz < minCZ || ck.cz > maxCZ {
+				continue
+			}
+			for key := range bucket {
+				if absInt(key.x-x) > 128 || absInt(key.y-y) > 128 || absInt(key.z-z) > 128 {
+					continue
+				}
+				dx, dy, dz := key.x-x, key.y-y, key.z-z
+				dist := dx*dx + dy*dy + dz*dz
+				if dist < bestDist {
+					bestDist = dist
+					best = [3]int{key.x, key.y, key.z}
+					found = true
+				}
+			}
+		}
+		return best[0], best[1], best[2], found
+	}
 	for cx := minCX; cx <= maxCX; cx++ {
 		for cz := minCZ; cz <= maxCZ; cz++ {
 			bucket := s.lightningRods[lightningChunkKey{dim: dim, cx: cx, cz: cz}]
@@ -473,15 +496,18 @@ func (s *Server) damageEntitiesInLightning(bolt *lightningBolt, ownerID int32) {
 		drop    bool
 		baby    bool
 	}
-	var victims []string
-	var results []mobResult
+	var victimsBuf [8]string
+	victims := victimsBuf[:0]
+	var resultsBuf [8]mobResult
+	results := resultsBuf[:0]
 	type lightningTransform struct {
 		id      int32
 		kind    mobKind
 		dim     world.Dimension
 		x, y, z float64
 	}
-	var transforms []lightningTransform
+	var transformsBuf [4]lightningTransform
+	transforms := transformsBuf[:0]
 	s.entityMu.Lock()
 	for _, m := range s.mobs {
 		if m == nil || m.Dead || m.Dim != bolt.Dim {

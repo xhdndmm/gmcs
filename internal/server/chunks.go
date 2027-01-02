@@ -319,8 +319,12 @@ func (s *session) syncChunks(centerX, centerZ int) error {
 		s.chunkMu.Lock()
 		for _, pos := range toForget {
 			delete(s.sentChunks, pos)
-			delete(s.pendingBlockUpdates, pos)
-			delete(s.pendingBlockUpdatesFrame, pos)
+			if len(s.pendingBlockUpdates) > 0 {
+				delete(s.pendingBlockUpdates, pos)
+			}
+			if len(s.pendingBlockUpdatesFrame) > 0 {
+				delete(s.pendingBlockUpdatesFrame, pos)
+			}
 		}
 		s.chunkMu.Unlock()
 		forgot = true
@@ -977,7 +981,7 @@ func (s *Server) unloadFarChunks() error {
 	s.chunkUnloadMu.Lock()
 	defer s.chunkUnloadMu.Unlock()
 	players := s.playerSnapshot()
-	centers := make(map[world.Dimension][]world.ChunkPos)
+	centers := make(map[world.Dimension][]world.ChunkPos, 3)
 	for _, player := range players {
 		if !player.isJoined() {
 			continue
@@ -1078,7 +1082,14 @@ func (s *Server) dropFurnacesInChunks(dim world.Dimension, unloaded []world.Chun
 	if empty {
 		return
 	}
-	chunks := unloadedChunkSet(unloaded)
+	var chunks map[[2]int]struct{}
+	single := len(unloaded) == 1
+	var sx, sz int
+	if single {
+		sx, sz = unloaded[0].X, unloaded[0].Z
+	} else {
+		chunks = unloadedChunkSet(unloaded)
+	}
 	// 先快照打开的容器，避免持有 furnaceMu 时再取 containerMu（锁顺序）。
 	var open map[containerKey]struct{}
 	s.containerMu.Lock()
@@ -1094,7 +1105,11 @@ func (s *Server) dropFurnacesInChunks(dim world.Dimension, unloaded []world.Chun
 		if key.dim != dim {
 			continue
 		}
-		if _, ok := chunks[[2]int{key.x >> 4, key.z >> 4}]; !ok {
+		if single {
+			if key.x>>4 != sx || key.z>>4 != sz {
+				continue
+			}
+		} else if _, ok := chunks[[2]int{key.x >> 4, key.z >> 4}]; !ok {
 			continue
 		}
 		if _, opened := open[key]; opened {
@@ -1116,7 +1131,14 @@ func (s *Server) dropBrewingsInChunks(dim world.Dimension, unloaded []world.Chun
 	if empty {
 		return
 	}
-	chunks := unloadedChunkSet(unloaded)
+	var chunks map[[2]int]struct{}
+	single := len(unloaded) == 1
+	var sx, sz int
+	if single {
+		sx, sz = unloaded[0].X, unloaded[0].Z
+	} else {
+		chunks = unloadedChunkSet(unloaded)
+	}
 	var open map[containerKey]struct{}
 	s.containerMu.Lock()
 	if len(s.containers) > 0 {
@@ -1131,7 +1153,11 @@ func (s *Server) dropBrewingsInChunks(dim world.Dimension, unloaded []world.Chun
 		if key.dim != dim {
 			continue
 		}
-		if _, ok := chunks[[2]int{key.x >> 4, key.z >> 4}]; !ok {
+		if single {
+			if key.x>>4 != sx || key.z>>4 != sz {
+				continue
+			}
+		} else if _, ok := chunks[[2]int{key.x >> 4, key.z >> 4}]; !ok {
 			continue
 		}
 		if _, opened := open[key]; opened {
@@ -1153,12 +1179,23 @@ func (s *Server) dropCompostersInChunks(dim world.Dimension, unloaded []world.Ch
 		s.composterMu.Unlock()
 		return
 	}
-	chunks := unloadedChunkSet(unloaded)
+	var chunks map[[2]int]struct{}
+	single := len(unloaded) == 1
+	var sx, sz int
+	if single {
+		sx, sz = unloaded[0].X, unloaded[0].Z
+	} else {
+		chunks = unloadedChunkSet(unloaded)
+	}
 	for key := range s.composterDue {
 		if key.dim != dim {
 			continue
 		}
-		if _, ok := chunks[[2]int{key.x >> 4, key.z >> 4}]; ok {
+		if single {
+			if key.x>>4 == sx && key.z>>4 == sz {
+				delete(s.composterDue, key)
+			}
+		} else if _, ok := chunks[[2]int{key.x >> 4, key.z >> 4}]; ok {
 			delete(s.composterDue, key)
 		}
 	}
@@ -1181,10 +1218,20 @@ func (s *Server) dropBlockTicksInChunks(dim world.Dimension, unloaded []world.Ch
 	if redstoneEmpty && fluidEmpty {
 		return
 	}
-	chunks := unloadedChunkSet(unloaded)
+	var chunks map[[2]int]struct{}
+	single := len(unloaded) == 1
+	var sx, sz int
+	if single {
+		sx, sz = unloaded[0].X, unloaded[0].Z
+	} else {
+		chunks = unloadedChunkSet(unloaded)
+	}
 	inChunk := func(key containerKey) bool {
 		if key.dim != dim {
 			return false
+		}
+		if single {
+			return key.x>>4 == sx && key.z>>4 == sz
 		}
 		_, ok := chunks[[2]int{key.x >> 4, key.z >> 4}]
 		return ok

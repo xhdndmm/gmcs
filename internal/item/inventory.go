@@ -62,7 +62,7 @@ func (inv *Inventory) Add(stack Stack) (remaining int32, changed []int) {
 	// 先并入同类未满堆栈，同时记录首个空槽位避免第二轮重扫前缀。
 	firstEmpty := -1
 	for slot := SlotHotbarStart; slot <= SlotMainEnd && remaining > 0; slot++ {
-		existing := inv.slots[slot]
+		existing := &inv.slots[slot]
 		if existing.IsEmpty() {
 			if firstEmpty < 0 {
 				firstEmpty = slot
@@ -74,7 +74,6 @@ func (inv *Inventory) Add(stack Stack) (remaining int32, changed []int) {
 		}
 		moved := min(limit-existing.Count, remaining)
 		existing.Count += moved
-		inv.slots[slot] = existing
 		remaining -= moved
 		if changed == nil && changedCount < len(changedBuf) {
 			changedBuf[changedCount] = slot

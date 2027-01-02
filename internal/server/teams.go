@@ -6,7 +6,7 @@ package server
 
 import (
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 
 	"gmcs/internal/protocol"
@@ -57,7 +57,7 @@ func (t *scoreboardTeam) memberNames() []string {
 	for name := range t.members {
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	return names
 }
 
@@ -332,7 +332,7 @@ func (s *Server) handleTeamList(player *session, fields []string) {
 			names = append(names, name)
 		}
 		s.scoreboardMu.Unlock()
-		sort.Strings(names)
+		slices.Sort(names)
 		if len(names) == 0 {
 			player.tryWrite(protocol.EncodeSystemChat("没有队伍。"))
 			return
@@ -528,8 +528,44 @@ var teamColorIDs = map[string]int32{
 
 func teamColorID(value string) (int32, bool) {
 	value = normalizeScoreboardLowerTrim(strings.TrimPrefix(value, "minecraft:"))
-	color, ok := teamColorIDs[value]
-	return color, ok
+	switch value {
+	case "black":
+		return 0, true
+	case "dark_blue":
+		return 1, true
+	case "dark_green":
+		return 2, true
+	case "dark_aqua":
+		return 3, true
+	case "dark_red":
+		return 4, true
+	case "dark_purple":
+		return 5, true
+	case "gold":
+		return 6, true
+	case "gray":
+		return 7, true
+	case "dark_gray":
+		return 8, true
+	case "blue":
+		return 9, true
+	case "green":
+		return 10, true
+	case "aqua":
+		return 11, true
+	case "red":
+		return 12, true
+	case "light_purple":
+		return 13, true
+	case "yellow":
+		return 14, true
+	case "white":
+		return 15, true
+	case "reset":
+		return -1, true
+	default:
+		return 0, false
+	}
 }
 
 func teamVisibilityID(value string) (byte, bool) {
