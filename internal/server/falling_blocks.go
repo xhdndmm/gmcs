@@ -485,7 +485,7 @@ func (s *Server) tickFallingBlocks() {
 	// 受击/死亡包与掉落留到解锁后处理。
 	for _, impact := range impacts {
 		for _, m := range s.mobs {
-			if m.Dead || m.Dim != impact.dim || !fallingBlockHitsBox(mobBox(m.X, m.Y, m.Z), impact.bx, impact.by, impact.bz) {
+			if m == nil || m.Dead || m.Dim != impact.dim || !fallingBlockHitsBox(mobBox(m.X, m.Y, m.Z), impact.bx, impact.by, impact.bz) {
 				continue
 			}
 			env := mobEnvironment{dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z}
@@ -545,7 +545,7 @@ func (s *Server) tickFallingBlocks() {
 func (s *Server) damageFallingAnvilPlayers(impact fallingAnvilImpact) {
 	position := [3]float64{impact.x, float64(impact.by), impact.z}
 	for _, player := range s.playerSnapshot() {
-		if !player.isJoined() || player.dimensionID() != impact.dim || player.isDead() {
+		if player == nil || !player.isJoined() || player.dimensionID() != impact.dim || player.isDead() {
 			continue
 		}
 		px, py, pz, _, _ := player.playerPosition()

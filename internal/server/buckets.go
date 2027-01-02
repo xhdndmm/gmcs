@@ -216,6 +216,9 @@ func (s *Server) playBucketSound(dim world.Dimension, x, y, z int, name string) 
 // ultraWarmDim 为 true（下界）时不放置水（返回 fizz=true, placed=false）。
 // 返回 (placed, fizz)。
 func (s *Server) placeFluidSource(w *world.World, dim world.Dimension, x, y, z int, name string) (bool, bool) {
+	if w == nil {
+		return false, false
+	}
 	if _, ok := world.SectionIndex(y); !ok {
 		return false, false
 	}
@@ -228,7 +231,7 @@ func (s *Server) placeFluidSource(w *world.World, dim world.Dimension, x, y, z i
 			if registry.IsWaterloggedState(state) {
 				return false, false
 			}
-			if !w.SetBlock(x, y, z, next) {
+			if !w.SetBlockLoaded(x, y, z, next) {
 				return false, false
 			}
 			s.broadcastBlockUpdate(dim, x, y, z, int32(next))
@@ -245,7 +248,7 @@ func (s *Server) placeFluidSource(w *world.World, dim world.Dimension, x, y, z i
 	if !ok {
 		return false, false
 	}
-	if !w.SetBlock(x, y, z, source) {
+	if !w.SetBlockLoaded(x, y, z, source) {
 		return false, false
 	}
 	s.broadcastBlockUpdate(dim, x, y, z, int32(source))
@@ -257,6 +260,12 @@ func (s *Server) placeFluidSource(w *world.World, dim world.Dimension, x, y, z i
 // tryUseBucket 处理玩家右键方块时的桶逻辑（放在容器交互之后、方块放置之前）。
 // 返回 true 表示已处理（调用方跳过后续放置流程）。
 func (s *Server) tryUseBucket(player *session, w *world.World, use protocol.UseItemOn) bool {
+	if player == nil || w == nil || player.isDead() {
+		return false
+	}
+	if mode := player.gameModeID(); mode == uint8(config.GameModeSpectator) || mode == uint8(config.GameModeAdventure) {
+		return false
+	}
 	stack := player.inventory.Get(player.selectedHotbarSlot())
 	if stack.IsEmpty() {
 		return false
@@ -269,9 +278,6 @@ func (s *Server) tryUseBucket(player *session, w *world.World, use protocol.UseI
 		return false
 	}
 	if use.Direction < 0 || int(use.Direction) >= len(blockFaceOffsets) {
-		return false
-	}
-	if player.gameModeID() == uint8(config.GameModeAdventure) {
 		return false
 	}
 	dim := w.Dimension()
@@ -289,16 +295,16 @@ func (s *Server) tryUseBucket(player *session, w *world.World, use protocol.UseI
 		targetState := w.BlockAtNoLoad(use.X, use.Y, use.Z)
 		info, isFluid := fluidInfoOf(targetState)
 		if !isFluid && registry.IsWaterloggedState(targetState) {
-			next, ok := registry.WaterloggedState(targetState, false)
-			if !ok || !w.SetBlock(use.X, use.Y, use.Z, next) {
-				return false
-			}
-			s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(next))
 			if tbl.waterBucketID < 0 {
 				return false
 			}
+			next, ok := registry.WaterloggedState(targetState, false)
+			if !ok || !w.SetBlockLoaded(use.X, use.Y, use.Z, next) {
+				return false
+			}
+			s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(next))
 			s.r1607PlayBucketSoundID(dim, use.X, use.Y, use.Z, tbl.soundFillWater)
-			s.replaceHeldItemWithRemainder(player, tbl.waterBucketID)
+			s.replaceHeldItemWithRemainder(player, stack.ItemID, tbl.waterBucketID)
 			advancementTriggerFilledBucket(s, player, item.Stack{ItemID: tbl.waterBucketID, Count: 1})
 			return true
 		}
@@ -314,13 +320,13 @@ func (s *Server) tryUseBucket(player *session, w *world.World, use protocol.UseI
 		if filled < 0 {
 			return false
 		}
-		if !w.SetBlock(use.X, use.Y, use.Z, world.AirBlock) {
+		if !w.SetBlockLoaded(use.X, use.Y, use.Z, world.AirBlock) {
 			return false
 		}
 		s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(world.AirBlock))
 		s.updateFluidsAround(dim, use.X, use.Y, use.Z)
 		s.r1607PlayBucketSoundID(dim, use.X, use.Y, use.Z, soundID)
-		s.replaceHeldItemWithRemainder(player, filled)
+		s.replaceHeldItemWithRemainder(player, stack.ItemID, filled)
 		advancementTriggerFilledBucket(s, player, item.Stack{ItemID: filled, Count: 1})
 		return true
 	}
@@ -355,10 +361,10 @@ func (s *Server) tryUseBucket(player *session, w *world.World, use protocol.UseI
 	}
 	s.r1607PlayBucketSoundID(dim, tx, ty, tz, emptySound)
 	// 生存模式消耗水桶并退还空桶；创造模式保留当前桶（原版创造不消耗）。
-	if player.gameModeID() == 1 || tbl.bucketID < 0 {
+	if player.gameModeID() == uint8(config.GameModeCreative) || tbl.bucketID < 0 {
 		return true
 	}
-	s.replaceHeldItemWithRemainder(player, tbl.bucketID)
+	s.replaceHeldItemWithRemainder(player, stack.ItemID, tbl.bucketID)
 	return true
 }
 
@@ -366,12 +372,20 @@ func (s *Server) tryUseBucket(player *session, w *world.World, use protocol.UseI
 // Mob.interact 路径，cti.a 要求手持 minecraft:water_bucket）。
 // 返回 true 表示本次交互已被处理。
 func (s *Server) tryBucketAxolotl(player *session, details protocol.InteractDetails) bool {
+	if player == nil || player.isDead() {
+		return false
+	}
+	mode := player.gameModeID()
+	if mode == uint8(config.GameModeSpectator) || mode == uint8(config.GameModeAdventure) {
+		return false
+	}
 	handSlot := player.selectedHotbarSlot()
 	if details.Hand == 1 {
 		handSlot = item.SlotOffhand
 	}
 	tbl := r1607BucketTables()
-	if held := player.inventory.Get(handSlot); tbl.waterBucketID < 0 || held.ItemID != tbl.waterBucketID || held.IsEmpty() {
+	held := player.inventory.Get(handSlot)
+	if tbl.waterBucketID < 0 || held.ItemID != tbl.waterBucketID || held.IsEmpty() {
 		return false
 	}
 	px, py, pz, _, _ := player.playerPosition()
@@ -399,11 +413,27 @@ func (s *Server) tryBucketAxolotl(player *session, details protocol.InteractDeta
 	var removeIDs [1]int32
 	removeIDs[0] = id
 	s.broadcastToNearby(dim, protocol.EncodeRemoveEntities(removeIDs[:]), x, z, s.playerSnapshot())
-	if player.gameModeID() == 1 { // 创造模式保留水桶
+	if mode == uint8(config.GameModeCreative) { // 创造模式保留水桶
 		return true
 	}
-	player.inventory.Set(handSlot, bucket)
-	player.syncInventorySlot(handSlot)
+	remaining, ok := player.inventory.ConsumeMatching(handSlot, held.ItemID, 1)
+	if !ok {
+		return true
+	}
+	if remaining.IsEmpty() {
+		player.inventory.Set(handSlot, bucket)
+		player.syncInventorySlot(handSlot)
+	} else {
+		player.syncInventorySlot(handSlot)
+		left, changed := player.inventory.Add(bucket)
+		for _, changedSlot := range changed {
+			player.syncInventorySlot(changedSlot)
+		}
+		if left > 0 {
+			bucket.Count = left
+			s.dropItemFromPlayerStack(player, bucket)
+		}
+	}
 	advancementTriggerFilledBucket(s, player, bucket)
 	return true
 }
@@ -411,6 +441,12 @@ func (s *Server) tryBucketAxolotl(player *session, details protocol.InteractDeta
 // releaseAxolotlBucket 处理美西螈桶右键水面：在点击面外侧生成生物并变回空桶
 // （原版 FishBucketItem.use；gmcs 以点击水面作为释放条件）。
 func (s *Server) releaseAxolotlBucket(player *session, w *world.World, use protocol.UseItemOn) bool {
+	if player == nil || w == nil || player.isDead() {
+		return false
+	}
+	if mode := player.gameModeID(); mode == uint8(config.GameModeSpectator) || mode == uint8(config.GameModeAdventure) {
+		return false
+	}
 	if use.Direction < 0 || int(use.Direction) >= len(blockFaceOffsets) {
 		return false
 	}
@@ -423,6 +459,9 @@ func (s *Server) releaseAxolotlBucket(player *session, w *world.World, use proto
 		return false
 	}
 	held := player.inventory.Get(player.selectedHotbarSlot())
+	if !isItem(held, axolotlBucketItemName) {
+		return false
+	}
 	dim := w.Dimension()
 	m := s.addMob(dim, mobAxolotl, float64(tx)+0.5, float64(ty), float64(tz)+0.5)
 	if m == nil {
@@ -431,10 +470,10 @@ func (s *Server) releaseAxolotlBucket(player *session, w *world.World, use proto
 	tbl := r1607BucketTables()
 	s.applyAxolotlBucketState(m, axolotlBucketVariant(held), axolotlBucketAge(held))
 	s.r1607PlayBucketSoundID(dim, tx, ty, tz, tbl.soundEmptyAxolotl)
-	if player.gameModeID() == 1 || tbl.bucketID < 0 { // 创造模式保留美西螈桶
+	if player.gameModeID() == uint8(config.GameModeCreative) || tbl.bucketID < 0 { // 创造模式保留美西螈桶
 		return true
 	}
-	s.replaceHeldItemWithRemainder(player, tbl.bucketID)
+	s.replaceHeldItemWithRemainder(player, held.ItemID, tbl.bucketID)
 	return true
 }
 
@@ -559,20 +598,24 @@ func bucketEmptySound(fluidName string) string {
 	return "minecraft:item.bucket.empty"
 }
 
-// replaceHeldItemWithRemainder 消耗手中 1 个物品并把 result 放回（原版
+// replaceHeldItemWithRemainder 消耗手中 1 个预期物品并把 result 放回（原版
 // consumeWithRemainder 的玩家版本）：数量归零时直接替换槽位物品，
 // 否则把 result 放入背包（放不下时掉落）。
-func (s *Server) replaceHeldItemWithRemainder(player *session, resultItemID int32) {
+func (s *Server) replaceHeldItemWithRemainder(player *session, expectedItemID, resultItemID int32) {
+	if player == nil {
+		return
+	}
 	slot := player.selectedHotbarSlot()
-	stack := player.inventory.Get(slot)
-	stack.Count--
-	if stack.Count <= 0 {
+	stack, ok := player.inventory.ConsumeMatching(slot, expectedItemID, 1)
+	if !ok {
+		return
+	}
+	if stack.IsEmpty() {
 		replacement := item.Stack{ItemID: resultItemID, Count: 1}
 		player.inventory.Set(slot, replacement)
 		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), replacement.AppendSlot(nil)))
 		return
 	}
-	player.inventory.Set(slot, stack)
 	player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), stack.AppendSlot(nil)))
 	remainder := item.Stack{ItemID: resultItemID, Count: 1}
 	remaining, changed := player.inventory.Add(remainder)
@@ -653,7 +696,7 @@ func (s *Server) dispenserFillBucket(w *world.World, dim world.Dimension, pos [3
 	if filledID < 0 {
 		return stack, item.Empty(), false
 	}
-	if !w.SetBlock(x, y, z, world.AirBlock) {
+	if !w.SetBlockLoaded(x, y, z, world.AirBlock) {
 		return stack, item.Empty(), false
 	}
 	s.broadcastBlockUpdate(dim, x, y, z, int32(world.AirBlock))
@@ -702,18 +745,28 @@ func (s *Server) tryUseCauldronBucket(player *session, w *world.World, use proto
 }
 
 func (s *Server) r1607TryUseCauldronBucketID(player *session, w *world.World, use protocol.UseItemOn, heldID int32, tbl *r1607BucketData) bool {
+	if player == nil || w == nil || player.isDead() {
+		return false
+	}
+	if mode := player.gameModeID(); mode == uint8(config.GameModeSpectator) || mode == uint8(config.GameModeAdventure) {
+		return false
+	}
+	if _, ok := world.SectionIndex(use.Y); !ok || !s.insideBorder(float64(use.X)+0.5, float64(use.Z)+0.5) {
+		return false
+	}
 	current := w.BlockAtNoLoad(use.X, use.Y, use.Z)
 	meta := r1607CauldronMetaOf(tbl, current)
 	if meta == r1607CauldronNone || !tbl.emptyCauldronOK {
 		return false
 	}
 	dim := w.Dimension()
-	setCauldron := func(next uint16, soundID int32) {
-		if !w.SetBlock(use.X, use.Y, use.Z, next) {
-			return
+	setCauldron := func(next uint16, soundID int32) bool {
+		if !w.SetBlockLoaded(use.X, use.Y, use.Z, next) {
+			return false
 		}
 		s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(next))
 		s.r1607PlayBucketSoundID(dim, use.X, use.Y, use.Z, soundID)
+		return true
 	}
 	switch {
 	case heldID == tbl.bucketID && (meta&0xf0) == r1607CauldronWater:
@@ -721,51 +774,63 @@ func (s *Server) r1607TryUseCauldronBucketID(player *session, w *world.World, us
 		if (meta & 0x0f) != 3 {
 			return false
 		}
-		setCauldron(tbl.emptyCauldron, tbl.soundFillWater)
-		if player.gameModeID() != 1 && tbl.waterBucketID >= 0 {
-			s.replaceHeldItemWithRemainder(player, tbl.waterBucketID)
+		if !setCauldron(tbl.emptyCauldron, tbl.soundFillWater) {
+			return false
+		}
+		if player.gameModeID() != uint8(config.GameModeCreative) && tbl.waterBucketID >= 0 {
+			s.replaceHeldItemWithRemainder(player, heldID, tbl.waterBucketID)
 		}
 		return true
 	case heldID == tbl.waterBucketID && (meta == r1607CauldronEmpty || (meta&0xf0) == r1607CauldronWater):
 		if !tbl.waterCauldronOK {
 			return false
 		}
-		setCauldron(tbl.waterCauldronFull, tbl.soundEmptyWater)
-		if player.gameModeID() != 1 && tbl.bucketID >= 0 {
-			s.replaceHeldItemWithRemainder(player, tbl.bucketID)
+		if !setCauldron(tbl.waterCauldronFull, tbl.soundEmptyWater) {
+			return false
+		}
+		if player.gameModeID() != uint8(config.GameModeCreative) && tbl.bucketID >= 0 {
+			s.replaceHeldItemWithRemainder(player, heldID, tbl.bucketID)
 		}
 		return true
 	case heldID == tbl.bucketID && meta == r1607CauldronLava:
-		setCauldron(tbl.emptyCauldron, tbl.soundFillLava)
-		if player.gameModeID() != 1 && tbl.lavaBucketID >= 0 {
-			s.replaceHeldItemWithRemainder(player, tbl.lavaBucketID)
+		if !setCauldron(tbl.emptyCauldron, tbl.soundFillLava) {
+			return false
+		}
+		if player.gameModeID() != uint8(config.GameModeCreative) && tbl.lavaBucketID >= 0 {
+			s.replaceHeldItemWithRemainder(player, heldID, tbl.lavaBucketID)
 		}
 		return true
 	case heldID == tbl.lavaBucketID && meta == r1607CauldronEmpty:
 		if !tbl.lavaCauldronOK {
 			return false
 		}
-		setCauldron(tbl.lavaCauldron, tbl.soundEmptyLava)
-		if player.gameModeID() != 1 && tbl.bucketID >= 0 {
-			s.replaceHeldItemWithRemainder(player, tbl.bucketID)
+		if !setCauldron(tbl.lavaCauldron, tbl.soundEmptyLava) {
+			return false
+		}
+		if player.gameModeID() != uint8(config.GameModeCreative) && tbl.bucketID >= 0 {
+			s.replaceHeldItemWithRemainder(player, heldID, tbl.bucketID)
 		}
 		return true
 	case heldID == tbl.bucketID && (meta&0xf0) == r1607CauldronPowderSnow:
 		if (meta & 0x0f) != 3 {
 			return false
 		}
-		setCauldron(tbl.emptyCauldron, tbl.soundFillPowderSnow)
-		if player.gameModeID() != 1 && tbl.powderSnowBucketID >= 0 {
-			s.replaceHeldItemWithRemainder(player, tbl.powderSnowBucketID)
+		if !setCauldron(tbl.emptyCauldron, tbl.soundFillPowderSnow) {
+			return false
+		}
+		if player.gameModeID() != uint8(config.GameModeCreative) && tbl.powderSnowBucketID >= 0 {
+			s.replaceHeldItemWithRemainder(player, heldID, tbl.powderSnowBucketID)
 		}
 		return true
 	case heldID == tbl.powderSnowBucketID && meta == r1607CauldronEmpty:
 		if !tbl.snowCauldronOK {
 			return false
 		}
-		setCauldron(tbl.snowCauldronFull, tbl.soundEmptyPowder)
-		if player.gameModeID() != 1 && tbl.bucketID >= 0 {
-			s.replaceHeldItemWithRemainder(player, tbl.bucketID)
+		if !setCauldron(tbl.snowCauldronFull, tbl.soundEmptyPowder) {
+			return false
+		}
+		if player.gameModeID() != uint8(config.GameModeCreative) && tbl.bucketID >= 0 {
+			s.replaceHeldItemWithRemainder(player, heldID, tbl.bucketID)
 		}
 		return true
 	}
@@ -788,7 +853,17 @@ func powderSnowCauldronLevel(state uint16) (int, bool) {
 // tryUseCauldronBottle 处理玻璃瓶从水炼药锅取水：水位 -1，玻璃瓶变为水瓶；
 // 取完最后一格后炼药锅变为空锅。
 func (s *Server) tryUseCauldronBottle(player *session, w *world.World, use protocol.UseItemOn) bool {
-	held := player.inventory.Get(player.selectedHotbarSlot())
+	if player == nil || w == nil || player.isDead() {
+		return false
+	}
+	if mode := player.gameModeID(); mode == uint8(config.GameModeSpectator) || mode == uint8(config.GameModeAdventure) {
+		return false
+	}
+	if _, ok := world.SectionIndex(use.Y); !ok || !s.insideBorder(float64(use.X)+0.5, float64(use.Z)+0.5) {
+		return false
+	}
+	slot := player.selectedHotbarSlot()
+	held := player.inventory.Get(slot)
 	if held.IsEmpty() {
 		return false
 	}
@@ -806,23 +881,36 @@ func (s *Server) tryUseCauldronBottle(player *session, w *world.World, use proto
 		return false
 	}
 	next, ok := cauldronWaterState(level - 1)
-	if !ok || !w.SetBlock(use.X, use.Y, use.Z, next) {
+	if !ok || !w.SetBlockLoaded(use.X, use.Y, use.Z, next) {
 		return false
 	}
-	dim := player.dimensionID()
+	dim := w.Dimension()
 	s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(next))
 	if tbl.potionID < 0 {
 		return true
 	}
 	bottle := item.Stack{ItemID: tbl.potionID, Count: 1, PotionID: tbl.waterPotionID + 1}
-	slot := player.selectedHotbarSlot()
-	if held.Count <= 1 {
+	if player.gameModeID() == uint8(config.GameModeCreative) {
+		remaining, changed := player.inventory.Add(bottle)
+		for _, changedSlot := range changed {
+			player.tryWrite(protocol.EncodeSetPlayerInventory(int32(changedSlot), player.inventory.Get(changedSlot).AppendSlot(nil)))
+		}
+		if remaining > 0 {
+			bottle.Count = remaining
+			s.dropItemFromPlayerStack(player, bottle)
+		}
+		s.r1607PlayBucketSoundID(dim, use.X, use.Y, use.Z, tbl.soundBottleFill)
+		return true
+	}
+	remainingStack, ok := player.inventory.ConsumeMatching(slot, held.ItemID, 1)
+	if !ok {
+		return true
+	}
+	if remainingStack.IsEmpty() {
 		player.inventory.Set(slot, bottle)
 		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), bottle.AppendSlot(nil)))
 	} else {
-		held.Count--
-		player.inventory.Set(slot, held)
-		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), held.AppendSlot(nil)))
+		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), remainingStack.AppendSlot(nil)))
 		remaining, changed := player.inventory.Add(bottle)
 		for _, changedSlot := range changed {
 			player.tryWrite(protocol.EncodeSetPlayerInventory(int32(changedSlot), player.inventory.Get(changedSlot).AppendSlot(nil)))

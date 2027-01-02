@@ -253,7 +253,10 @@ func (s *Server) evaluatePredicateJSONDepth(raw json.RawMessage, actor *session,
 			if w == nil {
 				return false, nil
 			}
-			state := w.BlockAt(int(source.x), int(source.y), int(source.z))
+			state, loaded := w.BlockAtLoaded(int(math.Floor(source.x)), int(math.Floor(source.y)), int(math.Floor(source.z)))
+			if !loaded {
+				return false, nil
+			}
 			name, _ := s.blockNameOf(state)
 			return advancementBlockIDMatches(blockName, name), nil
 		case "minecraft:value_check":
@@ -364,7 +367,10 @@ func (s *Server) predicateLocationMatches(raw json.RawMessage, source commandSou
 			if w == nil {
 				return false
 			}
-			state := w.BlockAt(int(source.x), int(source.y), int(source.z))
+			state, loaded := w.BlockAtLoaded(int(math.Floor(source.x)), int(math.Floor(source.y)), int(math.Floor(source.z)))
+			if !loaded {
+				return false
+			}
 			blockName, _ := s.blockNameOf(state)
 			if !advancementBlockPredicateMatches(value, blockName) {
 				return false
@@ -373,7 +379,11 @@ func (s *Server) predicateLocationMatches(raw json.RawMessage, source commandSou
 			if w == nil {
 				return false
 			}
-			biome, ok := w.BiomeAt(int(source.x), int(source.z))
+			bx, bz := int(math.Floor(source.x)), int(math.Floor(source.z))
+			if !w.ChunkLoaded(bx, bz) {
+				return false
+			}
+			biome, ok := w.BiomeAt(bx, bz)
 			if !ok {
 				return false
 			}
@@ -454,12 +464,22 @@ func (s *Server) executeFunctionCondition(executor, actor *session, source comma
 	if player == nil {
 		return false, nil
 	}
-	execution := newFunctionExecution(s.rules.maxCommandChainLengthLimit())
+	depth := source.funcDepth
+	if depth >= maxFunctionRecursionDepth {
+		return false, nil
+	}
+	execution := source.funcExec
+	if execution == nil {
+		execution = newFunctionExecution(s.rules.maxCommandChainLengthLimit())
+	}
+	lineSource := source
+	lineSource.funcDepth = depth + 1
+	lineSource.funcExec = execution
 	for _, line := range lines {
 		if !execution.allow(player) {
 			break
 		}
-		s.executeFunctionLine(executor, player, source, line, 1, execution)
+		s.executeFunctionLine(executor, player, lineSource, line, depth+1, execution)
 	}
 	return true, nil
 }
@@ -467,6 +487,9 @@ func (s *Server) executeFunctionCondition(executor, actor *session, source comma
 // predicateNumberRangeContains 判断数值是否落在原版 NumberRange 形状中：
 // 直接数值为精确匹配，{min,max} 为闭区间。
 func predicateNumberRangeContains(raw json.RawMessage, value float64) bool {
+	if !finiteFloat64(value) {
+		return false
+	}
 	if number, ok := predicateJSONNumber(raw); ok {
 		return value == number
 	}
@@ -480,10 +503,10 @@ func predicateNumberRangeContains(raw json.RawMessage, value float64) bool {
 	if bounds.Min == nil && bounds.Max == nil {
 		return false
 	}
-	if bounds.Min != nil && value < *bounds.Min {
+	if bounds.Min != nil && (!finiteFloat64(*bounds.Min) || value < *bounds.Min) {
 		return false
 	}
-	if bounds.Max != nil && value > *bounds.Max {
+	if bounds.Max != nil && (!finiteFloat64(*bounds.Max) || value > *bounds.Max) {
 		return false
 	}
 	return true
@@ -773,6 +796,9 @@ func jsonValueToSNBT(value any) (string, bool) {
 	case json.Number:
 		return typed.String(), true
 	case float64:
+		if !finiteFloat64(typed) {
+			return "", false
+		}
 		return strconv.FormatFloat(typed, 'g', -1, 64), true
 	case bool:
 		if typed {

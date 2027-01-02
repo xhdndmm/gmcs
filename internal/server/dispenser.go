@@ -569,10 +569,10 @@ func (s *Server) damageDispenserItem(stack item.Stack) item.Stack {
 	if !ok {
 		return stack
 	}
-	stack.Damage++
-	if stack.Damage >= limit {
+	if stack.Damage >= math.MaxInt32 || int64(stack.Damage)+1 >= int64(limit) {
 		return item.Empty()
 	}
+	stack.Damage++
 	return stack
 }
 
@@ -797,6 +797,10 @@ func (s *Server) dispenserLaunchFirework(dim world.Dimension, pos [3]int, facing
 		FireworkExplosions: explosions,
 	}
 	s.entityMu.Lock()
+	if len(s.arrows) >= maxActiveThrownProjectiles {
+		s.entityMu.Unlock()
+		return false
+	}
 	s.arrows[projectile.ID] = projectile
 	targets := s.markTrackedNearbyLocked(dim, x, z, nil, projectile.ID)
 	add := s.arrowAddEntityPacket(projectile)
@@ -855,6 +859,10 @@ func (s *Server) shootDispenserArrow(dim world.Dimension, pos [3]int, facing str
 	}
 	arrow.Yaw, arrow.Pitch = projectileRotFromVelocity(vx, vy, vz)
 	s.entityMu.Lock()
+	if len(s.arrows) >= maxActiveThrownProjectiles {
+		s.entityMu.Unlock()
+		return false
+	}
 	s.arrows[arrow.ID] = arrow
 	targets := s.markTrackedNearbyLocked(dim, x, z, nil, arrow.ID)
 	add := protocol.EncodeAddEntity(arrow.ID, arrow.UUID, s.arrowTypeIDFor(arrow),
@@ -942,7 +950,7 @@ func (s *Server) dispenserPlaceBlock(w *world.World, dim world.Dimension, pos [3
 	if existing != world.AirBlock && !isWaterState(existing) && !isLavaState(existing) {
 		return false
 	}
-	if !w.SetBlock(x, y, z, state) {
+	if !w.SetBlockLoaded(x, y, z, state) {
 		return false
 	}
 	if isShulkerBoxBlockName(blockName) {
@@ -1010,7 +1018,7 @@ func (s *Server) dispenserBoneMeal(w *world.World, dim world.Dimension, pos [3]i
 			if !ok {
 				continue
 			}
-			if !w.SetBlock(x, ty+1, z, plantState) {
+			if !w.SetBlockLoaded(x, ty+1, z, plantState) {
 				continue
 			}
 			s.broadcastBlockUpdate(dim, x, ty+1, z, int32(plantState))

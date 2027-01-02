@@ -182,6 +182,15 @@ func (s *Server) executeLootGive(executor *session, source commandSource, target
 
 // executeLootSpawn 在指定位置抽取一次战利品表并生成带拾取延迟的掉落实体。
 func (s *Server) executeLootSpawn(player *session, dim world.Dimension, x, y, z float64, tableID string) {
+	w := s.worldFor(dim)
+	if w == nil {
+		player.tryWrite(protocol.EncodeSystemChat("当前维度不可用"))
+		return
+	}
+	if !w.ChunkLoaded(int(math.Floor(x)), int(math.Floor(z))) {
+		player.tryWrite(protocol.EncodeSystemChat("目标区块未加载"))
+		return
+	}
 	table, err := s.lootCommandTable(tableID)
 	if err != nil {
 		player.tryWrite(protocol.EncodeSystemChat(err.Error()))
@@ -308,7 +317,11 @@ func (s *Server) lootBlockContainer(dim world.Dimension, x, y, z int) (*transfer
 	if w == nil {
 		return nil, "", r1810ErrLootDimUnavailable
 	}
-	_, blockName, ok := s.containerForState(w.BlockAt(x, y, z))
+	state, loaded := w.BlockAtLoaded(x, y, z)
+	if !loaded {
+		return nil, "", errors.New("目标区块未加载")
+	}
+	_, blockName, ok := s.containerForState(state)
 	if !ok {
 		if blockName == "" {
 			var buf [64]byte

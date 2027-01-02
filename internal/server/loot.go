@@ -493,7 +493,11 @@ func rollLootTable(server *Server, table lootTable, ctx lootRollContext) []item.
 		drops = make([]item.Stack, 0, len(table.Pools))
 	}
 	var entryBuf [4]item.Stack
+	const maxLootTableTotalStacks = 4096
 	for i := range table.Pools {
+		if len(drops) >= maxLootTableTotalStacks {
+			break
+		}
 		pool := &table.Pools[i]
 		if !lootConditionsPass(server, pool.Conditions, ctx) {
 			continue
@@ -507,14 +511,24 @@ func rollLootTable(server *Server, table lootTable, ctx lootRollContext) []item.
 			rolls = maxLootPoolRolls
 		}
 		for roll := int32(0); roll < int32(rolls); roll++ {
+			if len(drops) >= maxLootTableTotalStacks {
+				break
+			}
 			entry, ok := r2010SelectLootEntryFromPool(server, pool, ctx)
 			if !ok {
 				continue
 			}
 			stacks := appendLootEntryStacks(entryBuf[:0], server, entry, ctx)
 			for _, stack := range stacks {
+				if len(drops) >= maxLootTableTotalStacks {
+					break
+				}
 				stack = applyLootFunctionsCtx(server, pool.Functions, stack, ctx)
 				drops = appendSplitLootStack(drops, stack)
+				if len(drops) > maxLootTableTotalStacks {
+					drops = drops[:maxLootTableTotalStacks]
+					break
+				}
 			}
 		}
 	}
@@ -616,10 +630,10 @@ func rollLootBonusRolls(server *Server, provider lootNumberProvider, luck int32)
 	return int32(extra)
 }
 
-// lootNumberFloatValue 把 NaN 归一为 0，其余值（含负数）原样返回，交由
+// lootNumberFloatValue 把 NaN/Inf 归一为 0，其余值（含负数）原样返回，交由
 // 调用方按各自语义裁剪。
 func lootNumberFloatValue(value float64) float64 {
-	if math.IsNaN(value) {
+	if math.IsNaN(value) || math.IsInf(value, 0) {
 		return 0
 	}
 	return value
@@ -748,7 +762,7 @@ func lootConditionPassDepth(server *Server, condition lootCondition, ctx lootRol
 			}
 			chance = wire.Chance
 		}
-		if chance <= 0 {
+		if !finiteFloat64(chance) || chance <= 0 {
 			return false
 		}
 		if chance >= 1 {

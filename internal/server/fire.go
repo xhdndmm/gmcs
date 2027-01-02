@@ -239,7 +239,7 @@ func (s *Server) placeFireAt(w *world.World, dim world.Dimension, x, y, z int) b
 	if !ok || !s.fireCanSurvive(w, name, [3]int{x, y, z}) {
 		return false
 	}
-	if !w.SetBlock(x, y, z, state) {
+	if !w.SetBlockLoaded(x, y, z, state) {
 		return false
 	}
 	s.broadcastBlockUpdate(dim, x, y, z, int32(state))
@@ -267,7 +267,7 @@ func (s *Server) tryUseFlintAndSteelFire(player *session, w *world.World, use pr
 	tbl := r1607FireTables()
 	if r1607BitTest(&tbl.campfire, current) && !campfireLitOf(current) {
 		next, ok := campfireLitState(current, true)
-		if !ok || !w.SetBlock(use.X, use.Y, use.Z, next) {
+		if !ok || !w.SetBlockLoaded(use.X, use.Y, use.Z, next) {
 			return false
 		}
 		s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(next))
@@ -455,7 +455,7 @@ func (s *Server) fireCheckBurnOutWithTarget(w *world.World, dim world.Dimension,
 			newAge = fireMaxAge
 		}
 		if state, name, ok := s.firePlacementState(w, pos[0], pos[1], pos[2], newAge); ok {
-			if w.SetBlock(pos[0], pos[1], pos[2], state) {
+			if w.SetBlockLoaded(pos[0], pos[1], pos[2], state) {
 				modified = true
 				_ = w.RemoveBlockEntity(pos[0], pos[1], pos[2])
 				s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(state))
@@ -470,7 +470,7 @@ func (s *Server) fireCheckBurnOutWithTarget(w *world.World, dim world.Dimension,
 				}
 			}
 		}
-	} else if w.SetBlock(pos[0], pos[1], pos[2], world.AirBlock) {
+	} else if w.SetBlockLoaded(pos[0], pos[1], pos[2], world.AirBlock) {
 		modified = true
 		_ = w.RemoveBlockEntity(pos[0], pos[1], pos[2])
 		s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(world.AirBlock))
@@ -489,6 +489,9 @@ func (s *Server) fireCheckBurnOutWithTarget(w *world.World, dim world.Dimension,
 
 // tickFire 是普通火方块的一次计划刻（原版 FireBlock.tick 的完整移植）。
 func (s *Server) tickFire(w *world.World, dim world.Dimension, pos [3]int, state uint16) {
+	if w == nil {
+		return
+	}
 	tbl := r1607FireTables()
 	meta := r1607FireMetaOf(tbl, state)
 	if meta == 0 || (meta&0x80) != 0 {
@@ -517,6 +520,9 @@ func (s *Server) tickFire(w *world.World, dim world.Dimension, pos [3]int, state
 // fireTickBody 执行一次火焰推进（原版 FireBlock.tick 在 canSurvive/年龄/
 // 燃烧判定/蔓延部分的行为；区块与玩家半径门控在 tickFire 中）。
 func (s *Server) fireTickBody(w *world.World, dim world.Dimension, pos [3]int, props map[string]string) {
+	if w == nil {
+		return
+	}
 	ageStr := props["age"]
 	var age int
 	if len(ageStr) == 1 && ageStr[0] >= '0' && ageStr[0] <= '9' {
@@ -530,6 +536,9 @@ func (s *Server) fireTickBody(w *world.World, dim world.Dimension, pos [3]int, p
 }
 
 func (s *Server) r1607FireTickBodyAge(w *world.World, dim world.Dimension, pos [3]int, age int, tbl *r1607FireData) {
+	if w == nil {
+		return
+	}
 	// 预读 5x8x5 区域（覆盖 3x3x6 蔓延目标、自身六邻域及其六邻域），
 	// 把 fireCanSurvive/fireNearFuel/checkBurnOut/蔓延循环的数百次单格锁查询合并为 1 次。
 	// 若后续燃烧判定或蔓延实际写入了方块，则失效并回退实时读取。
@@ -583,7 +592,7 @@ func (s *Server) r1607FireTickBodyAge(w *world.World, dim world.Dimension, pos [
 		newAge = fireMaxAge
 	}
 	if newAge != age {
-		if updated, ok := fireStateForAge(fireBlockName, newAge); ok && w.SetBlock(pos[0], pos[1], pos[2], updated) {
+		if updated, ok := fireStateForAge(fireBlockName, newAge); ok && w.SetBlockLoaded(pos[0], pos[1], pos[2], updated) {
 			spreadBox[selfIdx] = updated
 			s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(updated))
 		}
@@ -683,7 +692,7 @@ func (s *Server) r1607FireTickBodyAge(w *world.World, dim world.Dimension, pos [
 					targetAge = fireMaxAge
 				}
 				if state, name, ok := s.firePlacementState(w, tx, ty, tz, targetAge); ok {
-					if w.SetBlock(tx, ty, tz, state) {
+					if w.SetBlockLoaded(tx, ty, tz, state) {
 						boxValid = false
 						s.broadcastBlockUpdate(dim, tx, ty, tz, int32(state))
 						s.updateRedstoneAround(dim, tx, ty, tz)
@@ -700,11 +709,14 @@ func (s *Server) r1607FireTickBodyAge(w *world.World, dim world.Dimension, pos [
 
 // removeFire 移除火方块并广播（水流灌入、燃料耗尽或失去支撑时）。
 func (s *Server) removeFire(w *world.World, dim world.Dimension, pos [3]int) {
+	if w == nil {
+		return
+	}
 	current := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
 	if r1607FireMetaOf(r1607FireTables(), current) == 0 {
 		return
 	}
-	if !w.SetBlock(pos[0], pos[1], pos[2], world.AirBlock) {
+	if !w.SetBlockLoaded(pos[0], pos[1], pos[2], world.AirBlock) {
 		return
 	}
 	s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(world.AirBlock))

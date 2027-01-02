@@ -85,7 +85,7 @@ func (s *Server) primeTntBlock(dim world.Dimension, w *world.World, x, y, z int)
 	if !s.tntsEnabled || w == nil || !s.rules.tntExplodesEnabled() {
 		return false
 	}
-	if !w.SetBlock(x, y, z, world.AirBlock) {
+	if !w.SetBlockLoaded(x, y, z, world.AirBlock) {
 		return false
 	}
 	s.broadcastBlockUpdate(dim, x, y, z, int32(world.AirBlock))
@@ -318,7 +318,7 @@ func (s *Server) primeTntBlockFromExplosion(dim world.Dimension, w *world.World,
 	if !s.tntsEnabled || w == nil {
 		return false
 	}
-	if !w.SetBlock(x, y, z, world.AirBlock) {
+	if !w.SetBlockLoaded(x, y, z, world.AirBlock) {
 		return false
 	}
 	s.updateRedstoneAround(dim, x, y, z)

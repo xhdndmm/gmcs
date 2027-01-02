@@ -69,6 +69,9 @@ func (s *Server) resolveFunctionWithSource(player *session, source commandSource
 		if w == nil {
 			return "", nil, false, fmt.Errorf("目标维度不可用")
 		}
+		if !w.ChunkLoaded(x, z) {
+			return "", nil, false, fmt.Errorf("目标区块未加载")
+		}
 		entity, err := w.BlockEntityAt(x, y, z)
 		if err != nil {
 			return "", nil, false, fmt.Errorf("读取方块实体失败：%v", err)

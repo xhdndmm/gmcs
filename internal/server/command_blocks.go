@@ -6,6 +6,7 @@ package server
 
 import (
 	"io"
+	"strings"
 	"sync"
 
 	"gmcs/internal/registry"
@@ -96,6 +97,9 @@ func (s *Server) refreshCommandBlock(w *world.World, dim world.Dimension, pos [3
 	if _, ok := world.SectionIndex(pos[1]); !ok {
 		return
 	}
+	if !w.ChunkLoaded(pos[0], pos[2]) {
+		return
+	}
 	entity, err := w.BlockEntityAt(pos[0], pos[1], pos[2])
 	if err != nil {
 		return
@@ -125,7 +129,7 @@ func (s *Server) refreshCommandBlock(w *world.World, dim world.Dimension, pos [3
 
 // tickCommandBlocks 每 tick 推进重复型命令方块并保持传送门/红石兼容。
 func (s *Server) tickCommandBlocks() {
-	if s == nil {
+	if s == nil || !s.rules.commandBlocksWorkEnabled() {
 		return
 	}
 	var worldBuf [4]*world.World
@@ -222,7 +226,7 @@ func (s *Server) executeCommandBlockChain(dim world.Dimension, pos [3]int, state
 		commandText = r1202TrimSpaceASCII(commandText[1:])
 	}
 	success := int32(0)
-	if commandText != "" && len(commandText) <= maxCommandBlockCommandLen {
+	if commandText != "" && len(commandText) <= maxCommandBlockCommandLen && !strings.ContainsAny(commandText, "\r\n\x00") {
 		executor := &session{server: s, name: "CommandBlock", writer: io.Discard, system: true, systemLevel: 2}
 		source := commandSource{
 			x: float64(pos[0]) + 0.5, y: float64(pos[1]), z: float64(pos[2]) + 0.5, dim: dim,

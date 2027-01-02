@@ -110,6 +110,13 @@ func (s *Server) spawnPotionProjectile(dim world.Dimension, x, y, z, vx, vy, vz 
 		ItemID:    itemID,
 	}
 	s.entityMu.Lock()
+	if s.arrows == nil {
+		s.arrows = make(map[int32]*arrowEntity)
+	}
+	if len(s.arrows) >= maxArrows {
+		s.entityMu.Unlock()
+		return false
+	}
 	s.arrows[a.ID] = a
 	targets := s.markTrackedNearbyLocked(dim, a.X, a.Z, nil, a.ID)
 	packets := append([][]byte{s.arrowAddEntityPacket(a)}, s.arrowMetadataPackets(a)...)
@@ -159,7 +166,7 @@ type potionCloud struct {
 // addPotionCloud 在药水碎裂位置创建滞留效果云。原版水瓶走
 // AbstractThrownPotion 的灭火分支，不生成 AreaEffectCloud。
 func (s *Server) addPotionCloud(shatter potionShatter) {
-	if shatter.potionID == registry.PotionWater+1 ||
+	if shatter.potionID <= 0 || shatter.potionID == registry.PotionWater+1 ||
 		!finiteFloat(shatter.x) || !finiteFloat(shatter.y) || !finiteFloat(shatter.z) {
 		return
 	}
@@ -294,6 +301,9 @@ func (s *Server) applyPotionCloudAoe(dim world.Dimension, x, y, z float64, potio
 		return
 	}
 	radiusSq := radius * radius
+	if !finiteFloat(radiusSq) {
+		return
+	}
 	for _, player := range players {
 		if player == nil || !player.isJoined() || player.dimensionID() != dim || player.isDead() ||
 			player.gameModeID() == uint8(config.GameModeSpectator) {
@@ -329,6 +339,9 @@ func (s *Server) applyPotionAoeScaled(dim world.Dimension, x, y, z float64, poti
 		return
 	}
 	radiusSq := radius * radius
+	if !finiteFloat(radiusSq) {
+		return
+	}
 	for _, player := range players {
 		if player == nil || !player.isJoined() || player.dimensionID() != dim || player.isDead() ||
 			player.gameModeID() == uint8(config.GameModeSpectator) {
@@ -375,6 +388,9 @@ func (s *Server) applyPotionMobAoeWithScale(dim world.Dimension, x, y, z, radius
 	var resultsBuf [4]mobPotionResult
 	results := resultsBuf[:0]
 	radiusSq := radius * radius
+	if !finiteFloat(radiusSq) {
+		return
+	}
 	s.entityMu.Lock()
 	if len(s.mobs) == 0 {
 		s.entityMu.Unlock()
@@ -504,12 +520,13 @@ func (s *Server) throwEnderPearl(player *session, slot int, stack item.Stack) {
 	if !s.arrowsEnabled || s.enderPearlTypeID == 0 {
 		return
 	}
-	if player.enderPearlCooldown.Load() > 0 {
+	if !player.enderPearlCooldown.CompareAndSwap(0, enderPearlCooldownTicks) {
 		return
 	}
 	x, y, z, yaw, pitch := player.playerPosition()
 	if !finiteFloat(x) || !finiteFloat(y) || !finiteFloat(z) ||
 		!finiteFloat(float64(yaw)) || !finiteFloat(float64(pitch)) {
+		player.enderPearlCooldown.Store(0)
 		return
 	}
 	yawRad := float64(yaw) * math.Pi / 180
@@ -520,12 +537,14 @@ func (s *Server) throwEnderPearl(player *session, slot int, stack item.Stack) {
 	dirZ := math.Cos(pitchRad) * math.Cos(yawRad)
 	itemID := r1707EnderPearlItemID()
 	if !s.consumeItemMatching(player, slot, itemID) {
+		player.enderPearlCooldown.Store(0)
 		return
 	}
 	projectile := s.spawnProjectile(player.dimensionID(), x, y+player.eyeHeight()-0.1, z,
 		dirX*speed, dirY*speed, dirZ*speed, 0, player.entityID, 0, false, 0,
 		s.enderPearlTypeID, itemID, "")
 	if projectile == nil {
+		player.enderPearlCooldown.Store(0)
 		if player.gameModeID() != uint8(config.GameModeCreative) {
 			refund := stack
 			refund.Count = 1
@@ -539,6 +558,5 @@ func (s *Server) throwEnderPearl(player *session, slot int, stack item.Stack) {
 	s.entityMu.Unlock()
 	// 原版 use_cooldown 组件在物品使用后应用 20 tick 冷却（创造模式同样生效）；
 	// 客户端据此禁用快捷栏。
-	player.enderPearlCooldown.Store(enderPearlCooldownTicks)
 	player.tryWrite(protocol.EncodeSetCooldown("minecraft:ender_pearl", enderPearlCooldownTicks))
 }

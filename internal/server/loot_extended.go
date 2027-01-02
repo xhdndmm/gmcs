@@ -283,9 +283,10 @@ func (s *Server) resolveDatapackTagMembers(category, tagName string) []string {
 	seen := make(map[string]bool)
 	var result []string
 
-	var walk func(cur string)
-	walk = func(cur string) {
-		if visited[cur] {
+	const maxDatapackTagDepth = 64
+	var walk func(cur string, depth int)
+	walk = func(cur string, depth int) {
+		if depth > maxDatapackTagDepth || visited[cur] {
 			return
 		}
 		visited[cur] = true
@@ -300,7 +301,7 @@ func (s *Server) resolveDatapackTagMembers(category, tagName string) []string {
 		}
 		for _, member := range rawMembers {
 			if strings.HasPrefix(member, "#") {
-				walk(normalizeNamespacedID(strings.TrimPrefix(member, "#")))
+				walk(normalizeNamespacedID(strings.TrimPrefix(member, "#")), depth+1)
 				continue
 			}
 			if !seen[member] {
@@ -309,7 +310,7 @@ func (s *Server) resolveDatapackTagMembers(category, tagName string) []string {
 			}
 		}
 	}
-	walk(tagID)
+	walk(tagID, 0)
 	return result
 }
 
@@ -743,7 +744,7 @@ func lootConditionPassExtended(server *Server, condition lootCondition, ctx loot
 				chance = linear.Base + float64(ctx.Luck-1)*linear.PerLevelAbove1
 			}
 		}
-		if chance <= 0 {
+		if !finiteFloat64(chance) || chance <= 0 {
 			return false
 		}
 		if chance >= 1 {
@@ -766,7 +767,7 @@ func lootConditionPassExtended(server *Server, condition lootCondition, ctx loot
 			idx = len(wire.Chances) - 1
 		}
 		chance := wire.Chances[idx]
-		if chance <= 0 {
+		if !finiteFloat64(chance) || chance <= 0 {
 			return false
 		}
 		if chance >= 1 {
@@ -1017,6 +1018,9 @@ func applyLootFunctionExtended(server *Server, function lootFunction, stack item
 			}
 			stack.Count = int32(next)
 		case "minecraft:binomial_with_bonus_count":
+			if !finiteFloat64(wire.Parameters.Probability) || wire.Parameters.Probability <= 0 {
+				return stack
+			}
 			trials := int64(lvl) + int64(wire.Parameters.Extra)
 			if trials < 0 {
 				trials = 0
@@ -1130,6 +1134,9 @@ func applyLootFunctionExtended(server *Server, function lootFunction, stack item
 			var enchs map[string]int32
 			if err := json.Unmarshal(rawEnch, &enchs); err == nil {
 				for enchName, lvl := range enchs {
+					if lvl > 255 {
+						lvl = 255
+					}
 					if id, ok := registry.EnchantmentID(normalizeNamespacedID(enchName)); ok && lvl > 0 {
 						stack = stack.WithEnchantment(id, lvl)
 					}

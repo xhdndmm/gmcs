@@ -97,10 +97,16 @@ func (s *Server) swapItemWithOffhand(player *session) {
 	}
 	player.cancelUseItem()
 	slot := player.selectedHotbarSlot()
-	main := player.inventory.Get(slot)
-	off := player.inventory.Get(item.SlotOffhand)
-	player.inventory.Set(slot, off)
-	player.inventory.Set(item.SlotOffhand, main)
+	if slot < 0 || slot >= item.InventorySlots {
+		return
+	}
+	var main, off item.Stack
+	player.inventory.WithLock(func(slots *[item.InventorySlots]item.Stack) {
+		main = slots[slot]
+		off = slots[item.SlotOffhand]
+		slots[slot] = off
+		slots[item.SlotOffhand] = main
+	})
 	player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), off.AppendSlot(nil)))
 	player.tryWrite(protocol.EncodeSetPlayerInventory(int32(item.SlotOffhand), main.AppendSlot(nil)))
 }
@@ -519,6 +525,9 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	// 右键容器方块：打开窗口（潜行时改为放置，与原版一致）。
 	dim := player.dimensionID()
 	w := s.worldFor(dim)
+	if w == nil {
+		return
+	}
 	offset := blockFaceOffsets[use.Direction]
 	placeX := use.X + offset[0]
 	placeY := use.Y + offset[1]
@@ -799,6 +808,10 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	if replaceableClickedBlock(current, name) {
 		placeX, placeY, placeZ = use.X, use.Y, use.Z
 		placeProtected = targetProtected
+	}
+	if !s.insideBorder(float64(placeX)+0.5, float64(placeZ)+0.5) {
+		player.sendBlockCorrection(placeX, placeY, placeZ)
+		return
 	}
 	// 物品展示框：在点击面相邻空气方块生成空展示框。
 	if name == "minecraft:item_frame" || name == "minecraft:glow_item_frame" {
@@ -1181,9 +1194,9 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	if player.gameModeID() != uint8(config.GameModeCreative) {
 		// 生存模式消耗一个物品并同步槽位（创意模式不消耗）。
 		slot := player.selectedHotbarSlot()
-		stack.Count--
-		player.inventory.Set(slot, stack)
-		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), stack.AppendSlot(nil)))
+		if remaining, ok := player.inventory.ConsumeMatching(slot, stack.ItemID, 1); ok {
+			player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), remaining.AppendSlot(nil)))
+		}
 	}
 	// 告示牌：放置成功后打开正面编辑器（原版 SignItem.updateCustomBlockEntityTag
 	// → SignBlock.openTextEdit(front=true)）。
@@ -3186,9 +3199,11 @@ func (s *Server) tryUseLodestoneCompass(player *session, dim world.Dimension, x,
 	locked.Count = 1
 	locked = locked.WithLodestoneTracker(tracker)
 	if !infinite {
-		stack.Count--
-		player.inventory.Set(slot, stack)
-		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), stack.AppendSlot(nil)))
+		remaining, ok := player.inventory.ConsumeMatching(slot, stack.ItemID, 1)
+		if !ok {
+			return true
+		}
+		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), remaining.AppendSlot(nil)))
 	}
 	remaining, changed := player.inventory.Add(locked)
 	for _, changedSlot := range changed {

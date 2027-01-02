@@ -175,12 +175,19 @@ func (s *Server) spawnArrow(dim world.Dimension, x, y, z, vx, vy, vz float64,
 		potionID, 0, 0, "")
 }
 
+const maxArrows = 512
+
 // spawnProjectile 创建箭矢/三叉戟投射物；typeID、itemID 非 0 时覆盖
 // 实体类型并下发物品元数据，damageName 用于命中玩家的死亡消息。
 func (s *Server) spawnProjectile(dim world.Dimension, x, y, z, vx, vy, vz float64,
 	damage float32, ownerID int32, knockback int32, flame bool, potionID int32,
 	typeID, itemID int32, damageName string) *arrowEntity {
-	if !s.arrowsEnabled {
+	if s == nil || !s.arrowsEnabled {
+		return nil
+	}
+	if !finiteFloat(x) || !finiteFloat(y) || !finiteFloat(z) ||
+		!finiteFloat(vx) || !finiteFloat(vy) || !finiteFloat(vz) ||
+		!finiteFloat(float64(damage)) {
 		return nil
 	}
 	if itemID != 0 {
@@ -212,6 +219,13 @@ func (s *Server) spawnProjectile(dim world.Dimension, x, y, z, vx, vy, vz float6
 		Pitch:      pitch,
 	}
 	s.entityMu.Lock()
+	if s.arrows == nil {
+		s.arrows = make(map[int32]*arrowEntity)
+	}
+	if len(s.arrows) >= maxArrows {
+		s.entityMu.Unlock()
+		return nil
+	}
 	s.arrows[arrow.ID] = arrow
 	targets := s.markTrackedNearbyLocked(dim, arrow.X, arrow.Z, nil, arrow.ID)
 	// 包体必须在同一把锁内构造：tickArrows 会在锁内推进 X/Y/Z/Vel，
@@ -333,6 +347,11 @@ func (s *Server) arrowMetadataPackets(a *arrowEntity) [][]byte {
 
 // fireArrow 生成一支由骷髅射出的箭，并广播生成包与射击音效。
 func (s *Server) fireArrow(p pendingArrow) {
+	if s == nil || !finiteFloat(p.x) || !finiteFloat(p.y) || !finiteFloat(p.z) ||
+		!finiteFloat(p.targetX) || !finiteFloat(p.targetY) || !finiteFloat(p.targetZ) ||
+		!finiteFloat(p.speed) || !finiteFloat(p.spread) || !finiteFloat(float64(p.damage)) {
+		return
+	}
 	dx, dy, dz := p.targetX-p.x, p.targetY-p.y, p.targetZ-p.z
 	distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
 	if distance < 1e-3 {
@@ -712,13 +731,17 @@ func fireworkBurstLineOfSight(w *world.World, bx, by, bz, tx, ty, tz, halfHeight
 
 func (s *Server) damageFireworkBurst(burst fireworkBurst, players []*session) {
 	const radius = 5.0
-	if burst.explosions <= 0 {
+	if s == nil || burst.explosions <= 0 || !finiteFloat(burst.x) || !finiteFloat(burst.y) || !finiteFloat(burst.z) {
 		return
+	}
+	explosions := burst.explosions
+	if explosions > 100 {
+		explosions = 100
 	}
 	// 原版 1.21.11 FireworkRocketEntity.dealExplosionDamage：
 	// baseDamage = 5.0 + 2.0 * explosions（1 颗烟花之星最高 7 点，每多 1 颗 +2 点），
 	// 按 (radius - distance) / radius 线性衰减，并附带向外爆炸击退。
-	baseDamage := float32(5 + burst.explosions*2)
+	baseDamage := float32(5 + explosions*2)
 	damageType := s.fireworkDamageTypeID
 	if damageType == 0 {
 		damageType = s.magicDamageTypeID
@@ -895,6 +918,10 @@ func (s *Server) tickArrows(players []*session) {
 	var fishingSounds []fishingSound
 	var fishingParticles []fishingParticle
 	for id, a := range s.arrows {
+		if a == nil {
+			delete(s.arrows, id)
+			continue
+		}
 		a.AgeTicks++
 		if a.Fishing {
 			s.tickFishingBobberLocked(a, players, &moves, &removals, &fishingSounds, &fishingParticles)
@@ -1100,7 +1127,7 @@ func (s *Server) tickArrows(players []*session) {
 			shatter := hitBlock || a.Y < float64(world.WorldMinY)-16
 			if !shatter {
 				for _, m := range s.mobs {
-					if m.Dim != a.Dim || m.Dead {
+					if m == nil || m.Dim != a.Dim || m.Dead {
 						continue
 					}
 					if m.X < segMinX || m.X > segMaxX || m.Z < segMinZ || m.Z > segMaxZ || m.Y > segMaxY || m.Y+1.95 < segMinY {
@@ -1115,7 +1142,7 @@ func (s *Server) tickArrows(players []*session) {
 			}
 			if !shatter {
 				for _, player := range players {
-					if player.dimensionID() != a.Dim || !player.canBeAttacked() || player.entityID == a.OwnerID {
+					if player == nil || player.dimensionID() != a.Dim || !player.canBeAttacked() || player.entityID == a.OwnerID {
 						continue
 					}
 					px, py, pz, _, _ := player.playerPosition()
@@ -1163,7 +1190,7 @@ func (s *Server) tickArrows(players []*session) {
 		// 生物命中（在玩家之前检查；跳过死亡生物）。
 		hitMob := false
 		for _, m := range s.mobs {
-			if m.Dim != a.Dim || m.Dead || m.ID == a.ShooterMobID {
+			if m == nil || m.Dim != a.Dim || m.Dead || m.ID == a.ShooterMobID {
 				continue
 			}
 			if m.X < segMinX || m.X > segMaxX || m.Z < segMinZ || m.Z > segMaxZ || m.Y > segMaxY || m.Y+1.95 < segMinY {
@@ -1333,7 +1360,7 @@ func (s *Server) tickArrows(players []*session) {
 			if a.DeflectedPlayerID != 0 {
 				stillIntersecting := false
 				for _, player := range players {
-					if player.entityID != a.DeflectedPlayerID || player.dimensionID() != a.Dim {
+					if player == nil || player.entityID != a.DeflectedPlayerID || player.dimensionID() != a.Dim {
 						continue
 					}
 					px, py, pz, _, _ := player.playerPosition()
@@ -1346,7 +1373,7 @@ func (s *Server) tickArrows(players []*session) {
 				}
 			}
 			for _, player := range players {
-				if player.dimensionID() != a.Dim || !player.canBeAttacked() || player.entityID == a.OwnerID {
+				if player == nil || player.dimensionID() != a.Dim || !player.canBeAttacked() || player.entityID == a.OwnerID {
 					continue
 				}
 				if player.entityID == a.DeflectedPlayerID {
@@ -1891,6 +1918,10 @@ func (s *Server) deflectArrowFromShieldLocked(a *arrowEntity, playerID int32) {
 // 返回 false，因此这些效果全部跳过。gmcs 的 damagePlayer 在格挡成功时也
 // 返回 true，需要先用 canBlockDamage 区分“格挡”与“实际受伤”。
 func (s *Server) applyArrowPlayerHit(hit arrowHit) {
+	if s == nil || hit.player == nil || !finiteFloat(float64(hit.damage)) ||
+		!finiteFloat(hit.srcX) || !finiteFloat(hit.srcY) || !finiteFloat(hit.srcZ) {
+		return
+	}
 	position := [3]float64{hit.srcX, hit.srcY, hit.srcZ}
 	name := hit.name
 	if name == "" {
@@ -1975,12 +2006,18 @@ func (s *Server) broadcastArrowHurtAnimation(player *session, sourcePosition [3]
 		player.dimensionID(), px, pz, nil)
 }
 
+const maxExplosionRadius = 32
+
 // explode 结算一次爆炸：销毁方块、广播爆炸包与更新，并对玩家造成伤害与击退。
 // 方块销毁为简化模型：无掉落、跳过爆炸抗性方块（见 explosionResistantBlocks）。
 func (s *Server) explode(dim world.Dimension, x, y, z float64, radius float32, power float32, sourceName string, chargedCreeper bool) {
 	w := s.worldFor(dim)
-	if w == nil || radius <= 0 {
+	if w == nil || !finiteFloat(x) || !finiteFloat(y) || !finiteFloat(z) ||
+		!finiteFloat(float64(radius)) || !finiteFloat(float64(power)) || radius <= 0 {
 		return
+	}
+	if radius > maxExplosionRadius {
+		radius = maxExplosionRadius
 	}
 	// mobGriefing=false 时苦力怕仍造成伤害/击退，但不破坏方块（原版 Creeper）。
 	destroyBlocks := (sourceName != "Creeper" && sourceName != "Ghast") || s.rules.mobGriefing.Load()
@@ -2347,7 +2384,9 @@ func (s *Server) damageMobsInExplosion(dim world.Dimension, x, y, z float64, dam
 	}
 	var results []result
 	headDropped := false
-	if damageRadius <= 0 {
+	if !finiteFloat(x) || !finiteFloat(y) || !finiteFloat(z) ||
+		!finiteFloat(float64(damageRadius)) || !finiteFloat(float64(power)) ||
+		damageRadius <= 0 || power <= 0 {
 		return
 	}
 	s.entityMu.Lock()
@@ -2406,7 +2445,8 @@ func (s *Server) damageMobsInExplosion(dim world.Dimension, x, y, z float64, dam
 
 // knockbackItemsInExplosion 对爆炸范围内的掉落物施加击飞速度（不销毁物品）。
 func (s *Server) knockbackItemsInExplosion(dim world.Dimension, x, y, z float64, damageRadius float32) {
-	if damageRadius <= 0 {
+	if !finiteFloat(x) || !finiteFloat(y) || !finiteFloat(z) ||
+		!finiteFloat(float64(damageRadius)) || damageRadius <= 0 {
 		return
 	}
 	s.entityMu.Lock()

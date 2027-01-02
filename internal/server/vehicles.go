@@ -331,6 +331,9 @@ func (s *Server) broadcastPaddles(dim world.Dimension, id int32, x, z float64, l
 // 注册表缺少实体类型时返回 nil。owner 非 nil 时也会直接收到生成包
 // （玩家自身不在附近跟踪结果里）。玩家放置与发射器共用该路径。
 func (s *Server) spawnVehicleEntity(dim world.Dimension, name string, kind vehicleKind, x, y, z float64, yaw float32, owner *session) *vehicle {
+	if s == nil || !finiteFloat(x) || !finiteFloat(y) || !finiteFloat(z) || !finiteFloat(float64(yaw)) {
+		return nil
+	}
 	typeID, ok := s.vehicleTypeID(vehicleEntityName(name))
 	if !ok {
 		return nil
@@ -369,7 +372,8 @@ func (s *Server) spawnVehicleEntity(dim world.Dimension, name string, kind vehic
 
 // tryPlaceVehicleItem 处理船/矿车物品右键。成功时消耗物品并返回 true。
 func (s *Server) tryPlaceVehicleItem(player *session, w *world.World, dim world.Dimension, name string, use protocol.UseItemOn) bool {
-	if w == nil {
+	if s == nil || player == nil || w == nil || player.isDead() ||
+		player.gameModeID() == uint8(config.GameModeSpectator) || player.dimensionID() != dim {
 		return false
 	}
 	kind, ok := vehicleSpec(name)
@@ -398,21 +402,20 @@ func (s *Server) tryPlaceVehicleItem(player *session, w *world.World, dim world.
 		}
 		y = float64(use.Y) + 0.0625
 	}
-	if s.spawnVehicleEntity(dim, name, kind, x, y, z, 0, player) == nil {
+	itemName := name
+	if !strings.Contains(itemName, ":") {
+		itemName = "minecraft:" + itemName
+	}
+	expectedID, _ := registry.ItemID(itemName)
+	slot := player.selectedHotbarSlot()
+	if !s.consumeItemMatching(player, slot, expectedID) {
 		return false
 	}
-	// 生存模式消耗一个物品。
-	if player.gameModeID() != uint8(config.GameModeCreative) {
-		slot := player.selectedHotbarSlot()
-		stack := player.inventory.Get(slot)
-		if !stack.IsEmpty() {
-			stack.Count--
-			if stack.Count <= 0 {
-				stack = item.Empty()
-			}
-			player.inventory.Set(slot, stack)
-			player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), stack.AppendSlot(nil)))
+	if s.spawnVehicleEntity(dim, name, kind, x, y, z, 0, player) == nil {
+		if player.gameModeID() != uint8(config.GameModeCreative) && expectedID != 0 {
+			s.givePlayerItem(player, item.Stack{ItemID: expectedID, Count: 1})
 		}
+		return false
 	}
 	return true
 }
@@ -473,7 +476,7 @@ func (s *Server) tryOpenVehicleContainer(player *session, vehicleID int32) bool 
 // 优先，再处理箱子物品并最终 doPlayerRide。此处按需求只对已装备箱子的
 // 驴/骡/羊驼打开窗口。
 func (s *Server) tryChestedMobInteraction(player *session, targetID int32, hand int32) bool {
-	if player == nil || player.isDead() {
+	if s == nil || player == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
 		return false
 	}
 	handSlot := player.selectedHotbarSlot()
@@ -504,13 +507,29 @@ func (s *Server) tryChestedMobInteraction(player *session, targetID int32, hand 
 		s.entityMu.Unlock()
 		return false
 	}
+	s.entityMu.Unlock()
+
+	// 原版 ItemStack.consume：先原子消耗箱子再挂载，并发失败时返还。
+	if !s.consumeItemMatching(player, handSlot, held.ItemID) {
+		return false
+	}
+	s.entityMu.Lock()
+	m = s.mobs[targetID]
+	if m == nil || m.Dead || !mobHasChestKind(m.Kind) || m.Baby || !m.Tamed || m.Chest ||
+		m.Dim != player.dimensionID() {
+		s.entityMu.Unlock()
+		if player.gameModeID() != uint8(config.GameModeCreative) {
+			refund := held
+			refund.Count = 1
+			s.givePlayerItem(player, refund)
+		}
+		return false
+	}
 	m.Chest = true
 	m.Storage = make([]item.Stack, mobChestStorageSlots(m))
 	id, dim, x, z := m.ID, m.Dim, m.X, m.Z
 	s.entityMu.Unlock()
 
-	// 原版 ItemStack.consume：生存模式消耗一个箱子，创造模式不消耗。
-	s.consumeItemAt(player, handSlot)
 	s.broadcastToNearby(dim, protocol.EncodeEntityMetadataBool(
 		id, protocol.EntityMetadataChestedHorseChestIndex, true), x, z, s.playerSnapshot())
 	return true
@@ -576,7 +595,7 @@ func (s *Server) openChestedMobContainer(player *session, mobID int32) bool {
 // minecraft:furnace_minecart_fuel 标签，每件 +3600 tick，上限 32000；
 // 推力方向为“从玩家指向矿车”的水平单位向量。
 func (s *Server) tryFuelFurnaceMinecart(player *session, vehicleID int32, hand int32) bool {
-	if player == nil || player.isDead() {
+	if s == nil || player == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
 		return false
 	}
 	slot := player.selectedHotbarSlot()
@@ -599,6 +618,22 @@ func (s *Server) tryFuelFurnaceMinecart(player *session, vehicleID int32, hand i
 		s.entityMu.Unlock()
 		return false
 	}
+	s.entityMu.Unlock()
+	if !s.consumeItemMatching(player, slot, held.ItemID) {
+		return false
+	}
+	s.entityMu.Lock()
+	v = s.vehicles[vehicleID]
+	if v == nil || v.ItemName != "minecraft:furnace_minecart" || v.Dim != player.dimensionID() ||
+		v.Fuel+furnaceMinecartFuelTicks > furnaceMinecartMaxFuel {
+		s.entityMu.Unlock()
+		if player.gameModeID() != uint8(config.GameModeCreative) {
+			refund := held
+			refund.Count = 1
+			s.givePlayerItem(player, refund)
+		}
+		return false
+	}
 	v.Fuel += furnaceMinecartFuelTicks
 	dx, dz := v.X-px, v.Z-pz
 	if math.Hypot(dx, dz) < 1e-4 {
@@ -609,7 +644,6 @@ func (s *Server) tryFuelFurnaceMinecart(player *session, vehicleID int32, hand i
 		v.PushX, v.PushZ = dx/length, dz/length
 	}
 	s.entityMu.Unlock()
-	s.consumeItemAt(player, slot)
 	return true
 }
 
@@ -849,7 +883,9 @@ func (s *Server) damageVehiclesInExplosion(dim world.Dimension, x, y, z float64,
 	}
 	var destroyed []destroyedVehicle
 	damageRadius := float64(radius)
-	if damageRadius <= 0 || power <= 0 {
+	if !finiteFloat(x) || !finiteFloat(y) || !finiteFloat(z) ||
+		!finiteFloat(damageRadius) || !finiteFloat(float64(power)) ||
+		damageRadius <= 0 || power <= 0 {
 		return
 	}
 	s.entityMu.Lock()
@@ -1041,6 +1077,9 @@ func (s *session) acceptVehicleRise(w *world.World, prevX, prevY, x, y, z, maxRi
 // handleMoveVehicle 处理客户端载具位置包：服务端接受座位载具的位置并由
 // 骑手同步给附近玩家；玩家实体位置跟随载具。
 func (s *Server) handleMoveVehicle(player *session, move protocol.MoveVehicle) {
+	if s == nil || player == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
+		return
+	}
 	id := player.mountedVehicle.Load()
 	if id == 0 || !finitePose(move.X, move.Y, move.Z, move.Yaw, move.Pitch) || !validPlayerY(move.Y) {
 		return
@@ -1051,6 +1090,9 @@ func (s *Server) handleMoveVehicle(player *session, move protocol.MoveVehicle) {
 	}
 	now := time.Now()
 	w := player.playerWorld()
+	if w == nil {
+		return
+	}
 	s.entityMu.Lock()
 	v := s.vehicles[id]
 	if v == nil {
@@ -1694,7 +1736,8 @@ func (s *Server) handlePlayerCommand(player *session, entityID, action, data int
 // （chv.getJumpCooldown 默认 0），这里同样不额外加冷却。服务端额外按
 // LivingEntity.getJumpPower 推进竖直速度，水平位置仍以客户端 Move Vehicle 为准。
 func (s *Server) handleStartRidingJump(player *session, _ int32, rawScale int32) {
-	if player == nil || player.isDead() || rawScale <= 0 {
+	if s == nil || player == nil || player.isDead() ||
+		player.gameModeID() == uint8(config.GameModeSpectator) || rawScale <= 0 {
 		return
 	}
 	id := player.mountedVehicle.Load()

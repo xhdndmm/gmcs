@@ -162,6 +162,10 @@ var (
 func blocksNeverDropping(name string) bool {
 	switch name {
 	case "minecraft:water", "minecraft:lava", "minecraft:bedrock",
+		"minecraft:barrier", "minecraft:light",
+		"minecraft:command_block", "minecraft:repeating_command_block", "minecraft:chain_command_block",
+		"minecraft:structure_block", "minecraft:structure_void", "minecraft:jigsaw",
+		"minecraft:end_portal_frame", "minecraft:end_portal", "minecraft:nether_portal", "minecraft:end_gateway",
 		"minecraft:spawner", "minecraft:trial_spawner", "minecraft:vault",
 		"minecraft:frosted_ice", "minecraft:budding_amethyst",
 		"minecraft:reinforced_deepslate":
@@ -492,7 +496,7 @@ func (s *Server) removeDoublePlantPair(w *world.World, dim world.Dimension, x, y
 	if !known || otherUpper == upper {
 		return
 	}
-	if w.SetBlock(x, ny, z, world.AirBlock) {
+	if w.SetBlockLoaded(x, ny, z, world.AirBlock) {
 		s.broadcastBlockUpdate(dim, x, ny, z, int32(world.AirBlock))
 	}
 }

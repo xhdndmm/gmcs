@@ -467,6 +467,9 @@ func (s *Server) handleFunctionCommand(executor, player *session, source command
 // 非宏函数收到参数对象时忽略参数（保守选择：不报错，避免破坏已有调用方）；
 // 函数标签不接受宏参数。
 func (s *Server) handleFunctionCommandWithExecution(executor, player *session, source commandSource, argument string, depth int, execution *functionExecution) (out commandResult) {
+	if execution == nil {
+		execution = newFunctionExecution(s.rules.maxCommandChainLengthLimit())
+	}
 	if depth >= maxFunctionRecursionDepth {
 		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
 			"函数递归深度超过限制（%d），已停止执行", maxFunctionRecursionDepth)))
@@ -664,6 +667,9 @@ func expandFunctionMacroLine(line string, args map[string]string) (string, error
 		if !ok {
 			return "", fmt.Errorf("缺少宏参数：%s", name)
 		}
+		if strings.ContainsAny(value, "\r\n\x00") {
+			return "", fmt.Errorf("宏参数 %s 包含非法控制字符", name)
+		}
 		if expanded.Len()+len(value) > maxFunctionMacroLineBytes {
 			return "", fmt.Errorf("宏展开单行长度超过上限（%d 字节）", maxFunctionMacroLineBytes)
 		}
@@ -724,7 +730,7 @@ func (s *Server) executeFunctionLine(executor, player *session, source commandSo
 	// 函数文件允许一行以一个 '/' 开头（parseFunctionFile 已去掉一层）；
 	// 这里再容忍残留的 '/'，避免绕过递归深度限制。
 	trimmedName := name
-	if len(trimmedName) > 0 && trimmedName[0] == '/' {
+	for len(trimmedName) > 0 && trimmedName[0] == '/' {
 		trimmedName = trimmedName[1:]
 	}
 	if !strings.EqualFold(trimmedName, "function") {
