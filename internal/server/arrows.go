@@ -924,20 +924,33 @@ func (s *Server) playWindChargeBurstEffects(dim world.Dimension, x, y, z float64
 	}
 }
 
+type r2404ArrowPlayerSnap struct {
+	player        *session
+	entityID      int32
+	dim           world.Dimension
+	x, y, z       float64
+	canAttack     bool
+	canPickGround bool
+}
+
 type r2009ArrowScratch struct {
-	moves    []arrowMove
-	removals []arrowRemoval
-	hits     []arrowHit
-	mobHits  []arrowMobHit
+	moves       []arrowMove
+	removals    []arrowRemoval
+	hits        []arrowHit
+	mobHits     []arrowMobHit
+	playerSnaps []r2404ArrowPlayerSnap
+	liveMobs    []*mob
 }
 
 var r2009ArrowScratchPool = sync.Pool{
 	New: func() any {
 		return &r2009ArrowScratch{
-			moves:    make([]arrowMove, 0, 16),
-			removals: make([]arrowRemoval, 0, 8),
-			hits:     make([]arrowHit, 0, 4),
-			mobHits:  make([]arrowMobHit, 0, 4),
+			moves:       make([]arrowMove, 0, 16),
+			removals:    make([]arrowRemoval, 0, 8),
+			hits:        make([]arrowHit, 0, 4),
+			mobHits:     make([]arrowMobHit, 0, 4),
+			playerSnaps: make([]r2404ArrowPlayerSnap, 0, 16),
+			liveMobs:    make([]*mob, 0, 64),
 		}
 	},
 }
@@ -953,21 +966,68 @@ func (s *Server) tickArrows(players []*session) {
 		s.entityMu.Unlock()
 		return
 	}
+	s.entityMu.Unlock()
+
 	scratch := r2009ArrowScratchPool.Get().(*r2009ArrowScratch)
 	moves := scratch.moves[:0]
 	removals := scratch.removals[:0]
 	hits := scratch.hits[:0]
 	mobHits := scratch.mobHits[:0]
+	playerSnaps := scratch.playerSnaps[:0]
+	liveMobs := scratch.liveMobs[:0]
+	liveMobsBuilt := false
 	defer func() {
 		clear(moves)
 		clear(hits)
 		clear(mobHits)
+		clear(playerSnaps)
+		clear(liveMobs)
 		scratch.moves = moves[:0]
 		scratch.removals = removals[:0]
 		scratch.hits = hits[:0]
 		scratch.mobHits = mobHits[:0]
+		scratch.playerSnaps = playerSnaps[:0]
+		scratch.liveMobs = liveMobs[:0]
 		r2009ArrowScratchPool.Put(scratch)
 	}()
+	for _, player := range players {
+		if player == nil {
+			continue
+		}
+		dim := player.dimensionID()
+		px, py, pz, _, _ := player.playerPosition()
+		playerSnaps = append(playerSnaps, r2404ArrowPlayerSnap{
+			player:        player,
+			entityID:      player.entityID,
+			dim:           dim,
+			x:             px,
+			y:             py,
+			z:             pz,
+			canAttack:     player.canBeAttacked(),
+			canPickGround: !player.isDead() && player.gameModeID() != uint8(config.GameModeSpectator),
+		})
+	}
+	s.entityMu.Lock()
+	if len(s.arrows) == 0 {
+		s.entityMu.Unlock()
+		return
+	}
+	getLiveMobs := func() []*mob {
+		if !liveMobsBuilt {
+			liveMobsBuilt = true
+			if len(s.mobs) > 0 {
+				if cap(liveMobs) < len(s.mobs) {
+					liveMobs = make([]*mob, 0, len(s.mobs))
+				}
+				for _, m := range s.mobs {
+					if m != nil && !m.Dead {
+						liveMobs = append(liveMobs, m)
+					}
+				}
+			}
+		}
+		return liveMobs
+	}
 	var (
 		tridentReturns         []fishingSound
 		tridentStuckSounds     []fishingSound
@@ -1126,18 +1186,18 @@ func (s *Server) tickArrows(players []*session) {
 				// 骷髅/溺尸箭为 DISALLOWED）。
 				if a.OwnerID != 0 {
 					picked := false
-					for _, player := range players {
-						if player == nil || player.dimensionID() != a.Dim || player.isDead() ||
-							player.gameModeID() == uint8(config.GameModeSpectator) {
+					for i := range playerSnaps {
+						ps := &playerSnaps[i]
+						if !ps.canPickGround || ps.dim != a.Dim {
 							continue
 						}
-						px, py, pz, _, _ := player.playerPosition()
+						px, py, pz := ps.x, ps.y, ps.z
 						if a.X < px-1.3 || a.X > px+1.3 || a.Z < pz-1.3 || a.Z > pz+1.3 ||
 							a.Y < py-0.5 || a.Y > py+2.3 {
 							continue
 						}
 						groundPickups = append(groundPickups, arrowGroundPickup{
-							player: player, arrowID: a.ID, dim: a.Dim,
+							player: ps.player, arrowID: a.ID, dim: a.Dim,
 							x: a.X, y: a.Y, z: a.Z,
 							potionID: a.PotionID, itemID: a.ItemID, stack: a.ItemStack,
 						})
@@ -1212,8 +1272,8 @@ func (s *Server) tickArrows(players []*session) {
 		if a.Splash || a.Lingering {
 			shatter := hitBlock || a.Y < float64(world.WorldMinY)-16
 			if !shatter {
-				for _, m := range s.mobs {
-					if m == nil || m.Dim != a.Dim || m.Dead {
+				for _, m := range getLiveMobs() {
+					if m.Dim != a.Dim || m.Dead {
 						continue
 					}
 					if m.X < segMinX || m.X > segMaxX || m.Z < segMinZ || m.Z > segMaxZ || m.Y > segMaxY || m.Y+1.95 < segMinY {
@@ -1227,11 +1287,12 @@ func (s *Server) tickArrows(players []*session) {
 				}
 			}
 			if !shatter {
-				for _, player := range players {
-					if player == nil || player.dimensionID() != a.Dim || !player.canBeAttacked() || player.entityID == a.OwnerID {
+				for i := range playerSnaps {
+					ps := &playerSnaps[i]
+					if ps.dim != a.Dim || !ps.canAttack || ps.entityID == a.OwnerID {
 						continue
 					}
-					px, py, pz, _, _ := player.playerPosition()
+					px, py, pz := ps.x, ps.y, ps.z
 					if px < segMinX || px > segMaxX || pz < segMinZ || pz > segMaxZ ||
 						py+1.8 < segMinY || py > segMaxY {
 						continue
@@ -1275,8 +1336,8 @@ func (s *Server) tickArrows(players []*session) {
 
 		// 生物命中（在玩家之前检查；跳过死亡生物）。
 		hitMob := false
-		for _, m := range s.mobs {
-			if m == nil || m.Dim != a.Dim || m.Dead || m.ID == a.ShooterMobID {
+		for _, m := range getLiveMobs() {
+			if m.Dim != a.Dim || m.Dead || m.ID == a.ShooterMobID {
 				continue
 			}
 			if m.X < segMinX || m.X > segMaxX || m.Z < segMinZ || m.Z > segMaxZ || m.Y > segMaxY || m.Y+1.95 < segMinY {
@@ -1445,32 +1506,34 @@ func (s *Server) tickArrows(players []*session) {
 			// 其的重复命中；一旦当前扫掠线段不再与目标相交则清除标记。
 			if a.DeflectedPlayerID != 0 {
 				stillIntersecting := false
-				for _, player := range players {
-					if player == nil || player.entityID != a.DeflectedPlayerID || player.dimensionID() != a.Dim {
+				for i := range playerSnaps {
+					ps := &playerSnaps[i]
+					if ps.entityID != a.DeflectedPlayerID || ps.dim != a.Dim {
 						continue
 					}
-					px, py, pz, _, _ := player.playerPosition()
 					stillIntersecting = segmentIntersectsBox(startX, startY, startZ, a.X, a.Y, a.Z,
-						expandBox(playerBox(px, py, pz), arrowHitRadius))
+						expandBox(playerBox(ps.x, ps.y, ps.z), arrowHitRadius))
 					break
 				}
 				if !stillIntersecting {
 					a.DeflectedPlayerID = 0
 				}
 			}
-			for _, player := range players {
-				if player == nil || player.dimensionID() != a.Dim || !player.canBeAttacked() || player.entityID == a.OwnerID {
+			for i := range playerSnaps {
+				ps := &playerSnaps[i]
+				if ps.dim != a.Dim || !ps.canAttack || ps.entityID == a.OwnerID {
 					continue
 				}
-				if player.entityID == a.DeflectedPlayerID {
+				if ps.entityID == a.DeflectedPlayerID {
 					continue
 				}
 				if a.Piercing > 0 && a.HitEntities != nil {
-					if _, seen := a.HitEntities[player.entityID]; seen {
+					if _, seen := a.HitEntities[ps.entityID]; seen {
 						continue
 					}
 				}
-				px, py, pz, _, _ := player.playerPosition()
+				player := ps.player
+				px, py, pz := ps.x, ps.y, ps.z
 				if px < segMinX || px > segMaxX || pz < segMinZ || pz > segMaxZ ||
 					py+1.8 < segMinY || py > segMaxY {
 					continue

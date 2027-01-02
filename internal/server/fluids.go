@@ -682,15 +682,8 @@ func (s *Server) fluidShouldSpread(w *world.World, dim world.Dimension, pos [3]i
 		{pos[0] - 1, pos[1], pos[2]},
 		{pos[0] + 1, pos[1], pos[2]},
 	}
+	soulSoilChecked := false
 	soulSoilBelow := false
-	if _, ok := world.SectionIndex(pos[1] - 1); ok {
-		belowState := w.BlockAtNoLoad(pos[0], pos[1]-1, pos[2])
-		if soulSoilStateOK {
-			soulSoilBelow = belowState == soulSoilStateID
-		} else if name, ok := s.blockNameOf(belowState); ok && name == "minecraft:soul_soil" {
-			soulSoilBelow = true
-		}
-	}
 	converts := r2205FluidConvertStates()
 	for _, candidate := range candidates {
 		if _, ok := world.SectionIndex(candidate[1]); !ok {
@@ -710,14 +703,25 @@ func (s *Server) fluidShouldSpread(w *world.World, dim world.Dimension, pos [3]i
 			s.broadcastWorldEvent(dim, pos, 1501, 0)
 			return false
 		}
-		if soulSoilBelow {
-			isBlueIce := false
-			if blueIceStateOK {
-				isBlueIce = candidateState == blueIceStateID
-			} else if name, ok := s.blockNameOf(candidateState); ok && name == "minecraft:blue_ice" {
-				isBlueIce = true
+		isBlueIce := false
+		if blueIceStateOK {
+			isBlueIce = candidateState == blueIceStateID
+		} else if name, ok := s.blockNameOf(candidateState); ok && name == "minecraft:blue_ice" {
+			isBlueIce = true
+		}
+		if isBlueIce {
+			if !soulSoilChecked {
+				soulSoilChecked = true
+				if _, ok := world.SectionIndex(pos[1] - 1); ok {
+					belowState := w.BlockAtNoLoad(pos[0], pos[1]-1, pos[2])
+					if soulSoilStateOK {
+						soulSoilBelow = belowState == soulSoilStateID
+					} else if name, ok := s.blockNameOf(belowState); ok && name == "minecraft:soul_soil" {
+						soulSoilBelow = true
+					}
+				}
 			}
-			if isBlueIce {
+			if soulSoilBelow {
 				if !s.r2205SetFluidState(w, dim, pos, converts.basalt, converts.basaltOK, "minecraft:basalt") {
 					return true
 				}
@@ -802,15 +806,16 @@ func (s *Server) tickFluid(w *world.World, dim world.Dimension, pos [3]int, stat
 func (s *Server) fluidNewLiquid(w *world.World, dim world.Dimension, pos [3]int, name string) (uint16, bool) {
 	sourceCount := 0
 	maxAmount := 0
-	for _, direction := range horizontalDirections {
+	for i, direction := range horizontalDirections {
 		target := [3]int{pos[0] + direction.dx, pos[1], pos[2] + direction.dz}
 		if _, ok := world.SectionIndex(target[1]); !ok {
 			continue
 		}
-		if !s.fluidCanPassThroughWall(w, pos, target, direction.dir) {
+		targetState := s.blockIfLoaded(w, target)
+		if s.faceSturdy(targetState, horizontalOppDirs[i]) {
 			continue
 		}
-		targetInfo, ok := fluidInfoForFlow(s.blockIfLoaded(w, target))
+		targetInfo, ok := fluidInfoForFlow(targetState)
 		if !ok || targetInfo.name != name {
 			continue
 		}
@@ -839,7 +844,7 @@ func (s *Server) fluidNewLiquid(w *world.World, dim world.Dimension, pos [3]int,
 	above := [3]int{pos[0], pos[1] + 1, pos[2]}
 	if _, ok := world.SectionIndex(above[1]); ok {
 		aboveState := w.BlockAtNoLoad(above[0], above[1], above[2])
-		if s.fluidCanPassThroughWall(w, pos, above, "up") {
+		if !s.faceSturdy(aboveState, "down") {
 			if aboveInfo, ok := fluidInfoForFlow(aboveState); ok && aboveInfo.name == name {
 				if falling, ok := fluidFallingState(name); ok {
 					return falling, true
@@ -870,6 +875,8 @@ var horizontalDirections = [4]struct {
 	{-1, 0, "west"},
 	{1, 0, "east"},
 }
+
+var horizontalOppDirs = [4]string{"south", "north", "east", "west"}
 
 // fluidSpread 对应原版 FlowingFluid.spread：优先向下方扩散；否则在
 // “源方块或下方不是水孔”时向侧面扩散。
@@ -909,14 +916,20 @@ func (s *Server) fluidCanSpreadTo(w *world.World, dim world.Dimension, pos [3]in
 	if !s.fluidReplaceable(targetState) {
 		return false
 	}
-	return s.fluidCanPassThroughWall(w, pos, target, dir)
+	if w == nil {
+		return false
+	}
+	if _, ok := world.SectionIndex(target[1]); !ok {
+		return false
+	}
+	return !s.faceSturdy(targetState, oppositeDir(dir))
 }
 
 func (s *Server) r2205FluidIsWaterHole(w *world.World, pos [3]int, fluidName string, below [3]int, belowState uint16, belowOK bool) bool {
-	if !belowOK {
+	if !belowOK || w == nil {
 		return false
 	}
-	if !s.fluidCanPassThroughWall(w, pos, below, "down") {
+	if s.faceSturdy(belowState, "up") {
 		return false
 	}
 	if belowInfo, ok := fluidInfoForFlow(belowState); ok && belowInfo.name == fluidName {
@@ -974,7 +987,10 @@ func (s *Server) fluidGetSpreadInto(w *world.World, dim world.Dimension, pos [3]
 		}
 		targetState := s.blockIfLoaded(w, target)
 		targetInfo, targetIsFluid := fluidInfoOf(targetState)
-		if !s.fluidCanSpreadTo(w, dim, pos, state, info, direction.dir, target, targetState, targetInfo, targetIsFluid) {
+		if targetIsFluid && targetInfo.name == info.name && targetInfo.source {
+			continue
+		}
+		if !s.fluidReplaceable(targetState) || s.faceSturdy(targetState, horizontalOppDirs[dirIdx]) {
 			continue
 		}
 		newLiquid, ok := s.fluidNewLiquid(w, dim, target, info.name)
@@ -1046,7 +1062,7 @@ func (s *Server) r2010FluidSlopeDistanceTo(w *world.World, pos [3]int, distance 
 		} else {
 			passable = s.fluidReplaceable(targetState)
 		}
-		if !passable || !s.fluidCanPassThroughWall(w, pos, target, direction.dir) {
+		if !passable || s.faceSturdy(targetState, horizontalOppDirs[i]) {
 			continue
 		}
 		if ctx.isHole(target) {
@@ -1251,20 +1267,17 @@ func (c *fluidSpreadContext) isHole(pos [3]int) bool {
 			return hole
 		}
 	}
-	state := c.blockState(pos)
 	below := [3]int{pos[0], pos[1] - 1, pos[2]}
 	hole := false
 	if _, ok := world.SectionIndex(below[1]); ok {
 		belowState := c.blockState(below)
 		belowInfo, belowIsFluid := fluidInfoForFlow(belowState)
-		stateInfo, stateIsFluid := fluidInfoForFlow(state)
-		switch {
-		case belowIsFluid && stateIsFluid && belowInfo.name == stateInfo.name:
-			hole = true
-		case belowIsFluid:
-			hole = false
-		default:
+		if !belowIsFluid {
 			hole = c.server.fluidReplaceable(belowState)
+		} else {
+			state := c.blockState(pos)
+			stateInfo, stateIsFluid := fluidInfoForFlow(state)
+			hole = stateIsFluid && belowInfo.name == stateInfo.name
 		}
 	}
 	if inWin {

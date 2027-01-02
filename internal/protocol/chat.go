@@ -300,9 +300,24 @@ func ChatLastSeenChecksum(entries [][]byte) uint8 {
 // javaByteArrayHash 对应 java.util.Arrays.hashCode(byte[])：
 // 初始值 1，逐个累加 31 * h + b[i]（byte 为有符号值，int 溢出按二补码回绕）。
 func javaByteArrayHash(value []byte) int32 {
+	const (
+		p1 = int32(31)
+		p2 = int32(961)    // 31^2
+		p3 = int32(29791)  // 31^3
+		p4 = int32(923521) // 31^4
+	)
 	h := int32(1)
-	for _, b := range value {
-		h = 31*h + int32(int8(b))
+	i := 0
+	for n := len(value); i+4 <= n; i += 4 {
+		chunk := value[i : i+4]
+		h = p4*h +
+			p3*int32(int8(chunk[0])) +
+			p2*int32(int8(chunk[1])) +
+			p1*int32(int8(chunk[2])) +
+			int32(int8(chunk[3]))
+	}
+	for ; i < len(value); i++ {
+		h = 31*h + int32(int8(value[i]))
 	}
 	return h
 }

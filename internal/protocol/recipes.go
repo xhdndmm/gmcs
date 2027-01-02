@@ -133,7 +133,7 @@ func slotDisplayIngredientSize(items []int32) int {
 	}
 }
 
-func recipeDisplaySize(display RecipeDisplay) int {
+func recipeDisplaySize(display *RecipeDisplay) int {
 	n := varIntSize(display.Type)
 	resultSize := 1 + varIntSize(display.ResultCount) + varIntSize(display.ResultItem) + 2
 	stationSize := 1
@@ -199,14 +199,16 @@ type StonecutterRecipeEntry struct {
 // 的顺序与数组一致（Container Button Click 的按钮编号即过滤后下标）。
 func EncodeUpdateRecipes(propertySets []PropertySetEntry, stonecutter []StonecutterRecipeEntry) []byte {
 	size := varIntSize(int32(PlayPacketIDUpdateRecipes)) + varIntSize(int32(len(propertySets)))
-	for _, set := range propertySets {
+	for i := range propertySets {
+		set := &propertySets[i]
 		size += varIntSize(int32(len(set.Name))) + len(set.Name) + varIntSize(int32(len(set.Items)))
 		for _, item := range set.Items {
 			size += varIntSize(item)
 		}
 	}
 	size += varIntSize(int32(len(stonecutter)))
-	for _, entry := range stonecutter {
+	for i := range stonecutter {
+		entry := &stonecutter[i]
 		size += varIntSize(int32(len(entry.Input)) + 1)
 		for _, id := range entry.Input {
 			size += varIntSize(id)
@@ -216,7 +218,8 @@ func EncodeUpdateRecipes(propertySets []PropertySetEntry, stonecutter []Stonecut
 	packet := make([]byte, size)
 	off := r1501PutVarInt(packet, 0, int32(PlayPacketIDUpdateRecipes))
 	off = r1501PutVarInt(packet, off, int32(len(propertySets)))
-	for _, set := range propertySets {
+	for i := range propertySets {
+		set := &propertySets[i]
 		off = r1501PutString(packet, off, set.Name)
 		off = r1501PutVarInt(packet, off, int32(len(set.Items)))
 		for _, item := range set.Items {
@@ -224,7 +227,8 @@ func EncodeUpdateRecipes(propertySets []PropertySetEntry, stonecutter []Stonecut
 		}
 	}
 	off = r1501PutVarInt(packet, off, int32(len(stonecutter)))
-	for _, entry := range stonecutter {
+	for i := range stonecutter {
+		entry := &stonecutter[i]
 		// ID Set（HolderSet）：显式列表为 VarInt(数量+1) + 每项注册表 ID。
 		// 0 保留给标签（Tag）形式，物品 ID 本身不带偏移。
 		off = r1501PutVarInt(packet, off, int32(len(entry.Input))+1)
@@ -276,7 +280,7 @@ type RecipeDisplay struct {
 }
 
 func appendRecipeDisplay(dst []byte, display RecipeDisplay) []byte {
-	n := recipeDisplaySize(display)
+	n := recipeDisplaySize(&display)
 	base := len(dst)
 	if cap(dst)-base < n {
 		next := make([]byte, base+n)
@@ -285,11 +289,11 @@ func appendRecipeDisplay(dst []byte, display RecipeDisplay) []byte {
 	} else {
 		dst = dst[:base+n]
 	}
-	putRecipeDisplay(dst, base, display)
+	putRecipeDisplay(dst, base, &display)
 	return dst
 }
 
-func putRecipeDisplay(dst []byte, off int, display RecipeDisplay) int {
+func putRecipeDisplay(dst []byte, off int, display *RecipeDisplay) int {
 	off = r1501PutVarInt(dst, off, display.Type)
 	switch display.Type {
 	case RecipeDisplayCraftingShapeless:
@@ -351,8 +355,9 @@ func putRecipeDisplay(dst []byte, off int, display RecipeDisplay) int {
 // EncodeRecipeBookAdd 编码 Recipe Book Add（0x48）。
 func EncodeRecipeBookAdd(entries []RecipeBookAddItem, replace bool) []byte {
 	size := 1 + varIntSize(int32(len(entries))) + 1
-	for _, entry := range entries {
-		size += varIntSize(entry.DisplayID) + recipeDisplaySize(entry.Display) + 1 + varIntSize(entry.Category) + 1 + 1
+	for i := range entries {
+		entry := &entries[i]
+		size += varIntSize(entry.DisplayID) + recipeDisplaySize(&entry.Display) + 1 + varIntSize(entry.Category) + 1 + 1
 		if entry.HasRequirements {
 			size += varIntSize(int32(len(entry.Requirements)))
 			for _, ingredient := range entry.Requirements {
@@ -366,9 +371,10 @@ func EncodeRecipeBookAdd(entries []RecipeBookAddItem, replace bool) []byte {
 	packet := make([]byte, size)
 	packet[0] = PlayPacketIDRecipeBookAdd
 	off := r1501PutVarInt(packet, 1, int32(len(entries)))
-	for _, entry := range entries {
+	for i := range entries {
+		entry := &entries[i]
 		off = r1501PutVarInt(packet, off, entry.DisplayID)
-		off = putRecipeDisplay(packet, off, entry.Display)
+		off = putRecipeDisplay(packet, off, &entry.Display)
 		packet[off] = 0 // group：无分组
 		off++
 		off = r1501PutVarInt(packet, off, entry.Category)
@@ -523,11 +529,11 @@ func ParseRecipeBookChangeSettings(packet []byte) (bookID int32, open, filtering
 // VarInt 窗口 ID + RecipeDisplay 流编码（1.21.11 客户端
 // ClientboundPlaceGhostRecipePacket 的字段是 RecipeDisplay，不是显示编号）。
 func EncodePlaceGhostRecipe(windowID int32, display RecipeDisplay) []byte {
-	size := varIntSize(PlayPacketIDPlaceGhostRecipe) + varIntSize(windowID) + recipeDisplaySize(display)
+	size := varIntSize(PlayPacketIDPlaceGhostRecipe) + varIntSize(windowID) + recipeDisplaySize(&display)
 	packet := make([]byte, size)
 	packet[0] = PlayPacketIDPlaceGhostRecipe
 	off := r1501PutVarInt(packet, 1, windowID)
-	putRecipeDisplay(packet, off, display)
+	putRecipeDisplay(packet, off, &display)
 	return packet
 }
 

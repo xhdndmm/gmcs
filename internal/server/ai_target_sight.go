@@ -34,6 +34,7 @@ func aiTargetSightSegmentClear(w *world.World, fromX, fromY, fromZ, toX, toY, to
 	dirX, tMaxX, tDeltaX := aiTargetSightAxis(toX-fromX, fromX, x)
 	dirY, tMaxY, tDeltaY := aiTargetSightAxis(toY-fromY, fromY, y)
 	dirZ, tMaxZ, tDeltaZ := aiTargetSightAxis(toZ-fromZ, fromZ, z)
+	yOK := y >= world.WorldMinY && y < world.WorldMinY+world.WorldHeight
 	for steps := 0; steps < aiTargetSightMaxSteps; steps++ {
 		// 选出下一个跨越的体素轴（t 最小者）；三者都超过 1 说明线段已经走完。
 		axis, next := 0, tMaxX
@@ -43,7 +44,7 @@ func aiTargetSightSegmentClear(w *world.World, fromX, fromY, fromZ, toX, toY, to
 		if tMaxZ < next {
 			axis, next = 2, tMaxZ
 		}
-		if !isFiniteFloat64(next) || next > 1 {
+		if next > 1 || math.IsNaN(next) {
 			return true
 		}
 		switch axis {
@@ -53,11 +54,12 @@ func aiTargetSightSegmentClear(w *world.World, fromX, fromY, fromZ, toX, toY, to
 		case 1:
 			y += dirY
 			tMaxY += tDeltaY
+			yOK = y >= world.WorldMinY && y < world.WorldMinY+world.WorldHeight
 		default:
 			z += dirZ
 			tMaxZ += tDeltaZ
 		}
-		if _, ok := world.SectionIndex(y); ok && registry.BlockStateCollides(w.BlockAtNoLoad(x, y, z)) {
+		if yOK && registry.BlockStateCollides(w.BlockAtNoLoad(x, y, z)) {
 			return false
 		}
 		if x == endX && y == endY && z == endZ {

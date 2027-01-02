@@ -72,14 +72,33 @@ func biomeSimplexCorner(permutation int, x, y, z, factor float64) float64 {
 	return value * value * (g[0]*x + g[1]*y + g[2]*z)
 }
 
+func fastFloorWithFloat(v float64) (int, float64) {
+	i := int(v)
+	fi := float64(i)
+	if v < fi {
+		return i - 1, fi - 1
+	}
+	return i, fi
+}
+
+func biomeSimplexCorner2D(permutation int, x, z float64) float64 {
+	value := 0.5 - x*x - z*z
+	if value < 0 {
+		return 0
+	}
+	value *= value
+	g := &r1503SimplexGrad[permutation&15]
+	return value * value * (g[0]*x + g[1]*z)
+}
+
 // Value2D 对应 SimplexNoise.getValue(double,double)。
 func (s *SimplexNoise) Value2D(x, z float64) float64 {
 	sum := (x + z) * simplexF2
-	i := fastFloor(x + sum)
-	j := fastFloor(z + sum)
+	i, fi := fastFloorWithFloat(x + sum)
+	j, fj := fastFloorWithFloat(z + sum)
 	origin := float64(i+j) * simplexG2
-	x0 := x - (float64(i) - origin)
-	z0 := z - (float64(j) - origin)
+	x0 := x - (fi - origin)
+	z0 := z - (fj - origin)
 	var i1, j1 int
 	if x0 > z0 {
 		i1, j1 = 1, 0
@@ -94,9 +113,9 @@ func (s *SimplexNoise) Value2D(x, z float64) float64 {
 	p0 := int(s.r1503Mod12[(ii+s.p[jj])&0xFF])
 	p1 := int(s.r1503Mod12[(ii+i1+s.p[jj+j1])&0xFF])
 	p2 := int(s.r1503Mod12[(ii+1+s.p[jj+1])&0xFF])
-	return 70 * (biomeSimplexCorner(p0, x0, z0, 0, 0.5) +
-		biomeSimplexCorner(p1, x1, z1, 0, 0.5) +
-		biomeSimplexCorner(p2, x2, z2, 0, 0.5))
+	return 70 * (biomeSimplexCorner2D(p0, x0, z0) +
+		biomeSimplexCorner2D(p1, x1, z1) +
+		biomeSimplexCorner2D(p2, x2, z2))
 }
 
 // Value3D 对应 SimplexNoise.getValue(double,double,double)。
@@ -201,6 +220,16 @@ func newPerlinSimplexNoise(random *legacyRandom, octaves []int) *PerlinSimplexNo
 
 // Value 对应 PerlinSimplexNoise.getValue(x,z,useOrigin)。
 func (n *PerlinSimplexNoise) Value(x, z float64, useOrigin bool) float64 {
+	if len(n.levels) == 1 {
+		level := n.levels[0]
+		if level == nil {
+			return 0
+		}
+		if useOrigin {
+			return level.Value2D(x*n.highestInputFactor+level.xo, z*n.highestInputFactor+level.yo) * n.highestValueFactor
+		}
+		return level.Value2D(x*n.highestInputFactor, z*n.highestInputFactor) * n.highestValueFactor
+	}
 	var result float64
 	inputFactor := n.highestInputFactor
 	valueFactor := n.highestValueFactor

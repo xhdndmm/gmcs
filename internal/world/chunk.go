@@ -1252,8 +1252,60 @@ func appendBlockStatesChecked(dst []byte, storage *sectionStorage, mayBeUniform 
 // （ceil(SectionVolume / valuesPerLong)）；若按连续位流（允许跨 long）打包，
 // 5/6/7 位宽会少发 long，客户端读取数据数组时越过包尾并直接断开连接
 // （IndexOutOfBoundsException: readLong exceeds writerIndex）。
+func expand1To4(v uint64) uint64 {
+	v &= 0xFFFF
+	v = (v | (v << 24)) & 0x000000FF000000FF
+	v = (v | (v << 12)) & 0x000F000F000F000F
+	v = (v | (v << 6)) & 0x0303030303030303
+	v = (v | (v << 3)) & 0x1111111111111111
+	return v
+}
+
+func expand2To4(v uint64) uint64 {
+	v &= 0xFFFFFFFF
+	v = (v | (v << 16)) & 0x0000FFFF0000FFFF
+	v = (v | (v << 8)) & 0x00FF00FF00FF00FF
+	v = (v | (v << 4)) & 0x0F0F0F0F0F0F0F0F
+	v = (v | (v << 2)) & 0x3333333333333333
+	return v
+}
+
 func appendPackedIndices(dst []byte, storage *sectionStorage, bits int) []byte {
 	sourceBits := int(storage.bits)
+	if bits == 4 && sourceBits == 1 {
+		longCount := len(storage.data) * 4
+		start := len(dst)
+		dst = slices.Grow(dst, longCount*8)[:start+longCount*8]
+		out := dst[start:]
+		for _, word := range storage.data {
+			if word == 0 {
+				clear(out[:32])
+			} else {
+				binary.BigEndian.PutUint64(out, expand1To4(word))
+				binary.BigEndian.PutUint64(out[8:], expand1To4(word>>16))
+				binary.BigEndian.PutUint64(out[16:], expand1To4(word>>32))
+				binary.BigEndian.PutUint64(out[24:], expand1To4(word>>48))
+			}
+			out = out[32:]
+		}
+		return dst
+	}
+	if bits == 4 && sourceBits == 2 {
+		longCount := len(storage.data) * 2
+		start := len(dst)
+		dst = slices.Grow(dst, longCount*8)[:start+longCount*8]
+		out := dst[start:]
+		for _, word := range storage.data {
+			if word == 0 {
+				clear(out[:16])
+			} else {
+				binary.BigEndian.PutUint64(out, expand2To4(word))
+				binary.BigEndian.PutUint64(out[8:], expand2To4(word>>32))
+			}
+			out = out[16:]
+		}
+		return dst
+	}
 	mask := uint64(1)<<uint(sourceBits) - 1
 	valuesPerLong := 64 / bits
 	longCount := (SectionVolume + valuesPerLong - 1) / valuesPerLong

@@ -49,7 +49,7 @@ func (s *Server) mobFluidPush(mobWorld *world.World, m *mob) bool {
 	box := mobBox(m.X, m.Y, m.Z)
 	// 绝大多数生物在陆地上：先用少量方块读取排除干燥碰撞盒，避免对每只
 	// 生物每 tick 都进入 fluidFlowVector/碰撞盒遍历。
-	if !mobBoxHasWater(mobWorld, box) {
+	if box.MaxY < float64(world.WorldMinY) || box.MinY >= float64(world.WorldMinY+world.WorldHeight) || !boxInWater(mobWorld, box) {
 		return false
 	}
 	dx, _, dz := s.itemWaterFlowPush(mobWorld, box, 0, 0)

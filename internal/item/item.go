@@ -437,29 +437,131 @@ const (
 // 附魔书使用 stored_enchantments（41），其余物品使用 enchantments（13）。
 func (s Stack) AppendSlot(dst []byte) []byte {
 	if s.IsEmpty() {
-		return protocol.AppendVarInt(dst, 0)
+		return append(dst, 0)
+	}
+	if !s.hasAnyComponent() {
+		if s.Count < 0x80 && s.ItemID >= 0 && s.ItemID < 0x80 {
+			return append(dst, byte(s.Count), byte(s.ItemID), 0, 0)
+		}
+		if s.Count < 0x80 && s.ItemID >= 0x80 && s.ItemID < 0x4000 {
+			return append(dst, byte(s.Count), byte(s.ItemID|0x80), byte(s.ItemID>>7), 0, 0)
+		}
+		dst = protocol.AppendVarInt(dst, s.Count)
+		dst = protocol.AppendVarInt(dst, s.ItemID)
+		return append(dst, 0, 0) // 添加/移除的组件数均为 0
 	}
 	dst = protocol.AppendVarInt(dst, s.Count)
 	dst = protocol.AppendVarInt(dst, s.ItemID)
-	if !s.hasAnyComponent() {
-		dst = protocol.AppendVarInt(dst, 0)  // 添加的组件数
-		return protocol.AppendVarInt(dst, 0) // 移除的组件数
-	}
 	if len(s.Components) == 0 {
 		return s.appendTypedComponents(dst)
 	}
+	return s.appendMixedComponents(dst)
+}
+
+func (s Stack) appendMixedComponents(dst []byte) []byte {
+	var hasStoredEnch bool
+	if len(s.Enchantments) > 0 {
+		hasStoredEnch = registry.HasStoredEnchantments(s.ItemID)
+	}
+	var trimMaterialID, trimPatternID int32
+	var hasTrim bool
+	if s.TrimPattern != "" && s.TrimMaterial != "" {
+		trimMaterialID, trimPatternID, hasTrim = s.trimHolders()
+	}
 	var idsBuf [16]int32
-	ids := s.appendComponentIDs(idsBuf[:0])
+	ids := idsBuf[:0]
+	if s.Damage > 0 {
+		ids = append(ids, damageComponentID)
+	}
+	if s.CustomName != "" {
+		ids = append(ids, customNameComponentID)
+	}
+	if len(s.Enchantments) > 0 {
+		if hasStoredEnch {
+			ids = append(ids, storedEnchantmentsComponentID)
+		} else {
+			ids = append(ids, enchantmentsComponentID)
+		}
+	}
+	if s.RepairCost > 0 {
+		ids = append(ids, repairCostComponentID)
+	}
+	if s.PotionID > 0 {
+		ids = append(ids, potionContentsComponentID)
+	}
+	if hasTrim {
+		ids = append(ids, trimComponentID)
+	}
+	for _, entry := range s.Components {
+		ids = append(ids, entry.ID)
+	}
 	if len(ids) == 0 {
-		dst = protocol.AppendVarInt(dst, 0)  // 添加的组件数
-		return protocol.AppendVarInt(dst, 0) // 移除的组件数
+		return append(dst, 0, 0)
+	}
+	if len(ids) > 1 {
+		slices.Sort(ids)
+		out := ids[:1]
+		for _, id := range ids[1:] {
+			if id != out[len(out)-1] {
+				out = append(out, id)
+			}
+		}
+		ids = out
 	}
 	dst = protocol.AppendVarInt(dst, int32(len(ids)))
 	dst = protocol.AppendVarInt(dst, 0) // 移除的组件数
 	for _, id := range ids {
-		dst = s.appendComponent(dst, id)
+		if s.hasDedicatedComponent(id, hasStoredEnch, hasTrim) {
+			switch id {
+			case damageComponentID:
+				dst = protocol.AppendVarInt(dst, id)
+				dst = protocol.AppendVarInt(dst, s.Damage)
+			case customNameComponentID:
+				dst = protocol.AppendVarInt(dst, id)
+				dst = protocol.AppendNBTString(dst, s.CustomName)
+			case enchantmentsComponentID:
+				dst = appendEnchantments(dst, enchantmentsComponentID, s.Enchantments)
+			case storedEnchantmentsComponentID:
+				dst = appendEnchantments(dst, storedEnchantmentsComponentID, s.Enchantments)
+			case repairCostComponentID:
+				dst = protocol.AppendVarInt(dst, id)
+				dst = protocol.AppendVarInt(dst, s.RepairCost)
+			case potionContentsComponentID:
+				dst = appendPotionContents(dst, s.PotionID-1)
+			case trimComponentID:
+				dst = protocol.AppendVarInt(dst, trimComponentID)
+				dst = protocol.AppendVarInt(dst, trimMaterialID+1) // Holder：注册表 ID + 1
+				dst = protocol.AppendVarInt(dst, trimPatternID+1)  // Holder：注册表 ID + 1
+			}
+			continue
+		}
+		if payload, ok := s.Component(id); ok {
+			dst = protocol.AppendVarInt(dst, id)
+			dst = append(dst, payload...)
+		}
 	}
 	return dst
+}
+
+func (s Stack) hasDedicatedComponent(id int32, hasStoredEnch, hasTrim bool) bool {
+	switch id {
+	case damageComponentID:
+		return s.Damage > 0
+	case customNameComponentID:
+		return s.CustomName != ""
+	case enchantmentsComponentID:
+		return len(s.Enchantments) > 0 && !hasStoredEnch
+	case storedEnchantmentsComponentID:
+		return len(s.Enchantments) > 0 && hasStoredEnch
+	case repairCostComponentID:
+		return s.RepairCost > 0
+	case potionContentsComponentID:
+		return s.PotionID > 0
+	case trimComponentID:
+		return hasTrim
+	default:
+		return false
+	}
 }
 
 // appendTypedComponents writes the component patch (added count, removed count=0,

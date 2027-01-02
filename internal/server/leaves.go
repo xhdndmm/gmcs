@@ -148,6 +148,13 @@ func isNaturalLeafState(state uint16) bool {
 	return leafStateFlags(state)&leafFlagIsNatural != 0
 }
 
+var r2405LeafPosPool = sync.Pool{
+	New: func() any {
+		s := make([][3]int, 0, 256)
+		return &s
+	},
+}
+
 // decayLeavesAround 处理方块被移除后的树叶衰减：只有被移除的方块是原木或
 // 树叶时才扫描周围；6 格内没有原木的自然树叶立即衰减。
 func (s *Server) decayLeavesAround(dim world.Dimension, w *world.World, x, y, z int, removed uint16) {
@@ -157,7 +164,7 @@ func (s *Server) decayLeavesAround(dim world.Dimension, w *world.World, x, y, z 
 	if _, ok := world.SectionIndex(y); !ok {
 		return
 	}
-	if w == nil || removed == world.AirBlock {
+	if removed == world.AirBlock {
 		return
 	}
 	table := leafStateFlagsTable()
@@ -177,36 +184,67 @@ func (s *Server) decayLeavesAround(dim world.Dimension, w *world.World, x, y, z 
 	if minBY > maxBY {
 		return
 	}
-	var leavesBuf [128][3]int
+	const boxSpan = leafDecayRadius*2 + 1
+	sizeY := maxBY - minBY + 1
+	var box [boxSpan * boxSpan * boxSpan]uint16
+	minBX := x - r
+	minBZ := z - r
+	w.BlockBoxNoLoad(minBX, minBY, minBZ, boxSpan, sizeY, boxSpan, box[:boxSpan*sizeY*boxSpan])
+
+	leavesPtr := r2405LeafPosPool.Get().(*[][3]int)
+	leaves := (*leavesPtr)[:0]
 	var logsBuf [64][3]int
-	leaves := leavesBuf[:0]
 	logs := logsBuf[:0]
-	hasLastChunk := false
-	lastCX, lastCZ := 0, 0
-	lastLoaded := false
-	for dx := -r; dx <= r; dx++ {
-		bx := x + dx
-		cx := bx >> 4
-		for dz := -r; dz <= r; dz++ {
-			bz := z + dz
-			cz := bz >> 4
-			if !hasLastChunk || cx != lastCX || cz != lastCZ {
-				lastCX, lastCZ = cx, cz
-				lastLoaded = w.ChunkLoaded(bx, bz)
-				hasLastChunk = true
-			}
-			if !lastLoaded {
-				continue
-			}
-			for by := minBY; by <= maxBY; by++ {
-				state := w.BlockAtNoLoad(bx, by, bz)
+	defer func() {
+		if cap(leaves) <= 4096 {
+			*leavesPtr = leaves[:0]
+			r2405LeafPosPool.Put(leavesPtr)
+		}
+	}()
+
+	var minLX, maxLX, minLY, maxLY, minLZ, maxLZ int
+	hasLog := false
+	for dx := 0; dx < boxSpan; dx++ {
+		bx := minBX + dx
+		xOff := dx * boxSpan * sizeY
+		for dz := 0; dz < boxSpan; dz++ {
+			bz := minBZ + dz
+			base := xOff + dz*sizeY
+			for dy := 0; dy < sizeY; dy++ {
+				state := box[base+dy]
 				if state == world.AirBlock {
 					continue
 				}
 				flags := r1306FlagsOf(table, state)
+				if flags&(r1306LeafFlagIsLog|leafFlagIsNatural) == 0 {
+					continue
+				}
+				by := minBY + dy
 				if flags&r1306LeafFlagIsLog != 0 {
 					logs = append(logs, [3]int{bx, by, bz})
-				} else if flags&leafFlagIsNatural != 0 {
+					if !hasLog {
+						minLX, maxLX = bx, bx
+						minLY, maxLY = by, by
+						minLZ, maxLZ = bz, bz
+						hasLog = true
+					} else {
+						if bx < minLX {
+							minLX = bx
+						} else if bx > maxLX {
+							maxLX = bx
+						}
+						if by < minLY {
+							minLY = by
+						} else if by > maxLY {
+							maxLY = by
+						}
+						if bz < minLZ {
+							minLZ = bz
+						} else if bz > maxLZ {
+							maxLZ = bz
+						}
+					}
+				} else {
 					leaves = append(leaves, [3]int{bx, by, bz})
 				}
 			}
@@ -221,7 +259,17 @@ func (s *Server) decayLeavesAround(dim world.Dimension, w *world.World, x, y, z 
 		}
 		return
 	}
+	minLX -= r
+	maxLX += r
+	minLY -= r
+	maxLY += r
+	minLZ -= r
+	maxLZ += r
 	for _, pos := range leaves {
+		if pos[0] < minLX || pos[0] > maxLX || pos[1] < minLY || pos[1] > maxLY || pos[2] < minLZ || pos[2] > maxLZ {
+			s.decayLeafAt(dim, w, pos[0], pos[1], pos[2])
+			continue
+		}
 		supported := false
 		for _, log := range logs {
 			if absInt(pos[0]-log[0]) <= r && absInt(pos[1]-log[1]) <= r && absInt(pos[2]-log[2]) <= r {

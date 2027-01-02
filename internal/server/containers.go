@@ -1239,12 +1239,14 @@ func (s *Server) broadcastContainerAction(container *containerState, open bool, 
 	// 只发给同维度附近的玩家（距离与方块更新一致）。
 	cx := float64(container.pos[0]) + 0.5
 	cz := float64(container.pos[2]) + 0.5
+	const maxRangeSq = mobMoveBroadcastRange * mobMoveBroadcastRange
 	for _, other := range s.playerSnapshot() {
 		if other == except || !other.isJoined() || other.dimensionID() != container.dim {
 			continue
 		}
 		px, _, pz, _, _ := other.playerPosition()
-		if math.Hypot(px-cx, pz-cz) > mobMoveBroadcastRange {
+		dx, dz := px-cx, pz-cz
+		if dx*dx+dz*dz > maxRangeSq {
 			continue
 		}
 		other.tryWrite(packet)
@@ -1709,6 +1711,19 @@ func (b containerSlotBacking) Get(index int) item.Stack {
 	return b.player.inventory.Get(containerPlayerInvSlot(index - len(b.container.slots)))
 }
 
+type slotSnapshotter interface {
+	snapshotInto(dst []item.Stack)
+}
+
+func (b containerSlotBacking) snapshotInto(dst []item.Stack) {
+	b.container.mu.Lock()
+	n := copy(dst, b.container.slots)
+	b.container.mu.Unlock()
+	for i := n; i < len(dst); i++ {
+		dst[i] = b.player.inventory.Get(containerPlayerInvSlot(i - n))
+	}
+}
+
 // Set 设置槽位内容；容器部分立即写回区块。
 func (b containerSlotBacking) Set(index int, stack item.Stack) {
 	if index < len(b.container.slots) {
@@ -2021,8 +2036,12 @@ func (s *Server) handleContainerClick(player *session, click protocol.ContainerC
 		before = make([]item.Stack, slotCount)
 		working = make([]item.Stack, slotCount)
 	}
-	for i := range before {
-		before[i] = backing.Get(i)
+	if snap, ok := backing.(slotSnapshotter); ok {
+		snap.snapshotInto(before)
+	} else {
+		for i := range before {
+			before[i] = backing.Get(i)
+		}
 	}
 	copy(working, before)
 	cursor := player.getCursor()

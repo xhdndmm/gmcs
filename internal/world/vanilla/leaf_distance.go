@@ -103,6 +103,17 @@ func getBlockTreeMeta(id uint16) blockTreeMeta {
 	return computeBlockTreeMeta(id)
 }
 
+func getBlockTreeMetaCached(snap **[]blockTreeMeta, id uint16) blockTreeMeta {
+	if s := *snap; s != nil && int(id) < len(*s) {
+		if m := (*s)[id]; m.known {
+			return m
+		}
+	}
+	m := computeBlockTreeMeta(id)
+	*snap = blockTreeMetaSnap.Load()
+	return m
+}
+
 func computeBlockTreeMeta(id uint16) blockTreeMeta {
 	blockTreeMetaMu.Lock()
 	defer blockTreeMetaMu.Unlock()
@@ -235,6 +246,7 @@ func finishTreePlacementBitset(chunk *GeneratedChunk, world *featureWorld, lo, h
 	}
 	pending := &scratch.pending
 	pending[0] = append(pending[0], logs...)
+	metaSnap := blockTreeMetaSnap.Load()
 	for distance := 0; distance < len(pending); {
 		if len(pending[distance]) == 0 {
 			distance++
@@ -250,7 +262,7 @@ func finishTreePlacementBitset(chunk *GeneratedChunk, world *featureWorld, lo, h
 			if occBits[w]&b != 0 {
 				continue
 			}
-			setLeafDistanceID(chunk, world, pos, distance)
+			setLeafDistanceIDCached(chunk, world, pos, distance, &metaSnap)
 		}
 		if occBits[w]&b == 0 {
 			occBits[w] |= b
@@ -270,7 +282,7 @@ func finishTreePlacementBitset(chunk *GeneratedChunk, world *featureWorld, lo, h
 			if id == blockIDAir {
 				continue
 			}
-			meta := getBlockTreeMeta(id)
+			meta := getBlockTreeMetaCached(&metaSnap, id)
 			if !meta.isLeaf && !meta.isLog {
 				continue
 			}
@@ -285,7 +297,7 @@ func finishTreePlacementBitset(chunk *GeneratedChunk, world *featureWorld, lo, h
 	}
 	scratch.occBits = occBits
 	scratch.occList = occList
-	updateTreeVineEdgesBitset(chunk, world, lo, hi, sx, strideY, occBits, occList, &scratch.faces)
+	updateTreeVineEdgesBitset(chunk, world, lo, hi, sx, strideY, occBits, occList, &scratch.faces, &metaSnap)
 }
 
 func finishTreePlacementMap(chunk *GeneratedChunk, world *featureWorld, lo, hi featurePosition,
@@ -299,6 +311,7 @@ func finishTreePlacementMap(chunk *GeneratedChunk, world *featureWorld, lo, hi f
 	}
 	pending := &scratch.pending
 	pending[0] = append(pending[0], logs...)
+	metaSnap := blockTreeMetaSnap.Load()
 	for distance := 0; distance < len(pending); {
 		if len(pending[distance]) == 0 {
 			distance++
@@ -311,7 +324,7 @@ func finishTreePlacementMap(chunk *GeneratedChunk, world *featureWorld, lo, hi f
 			if occupied[pos] {
 				continue
 			}
-			setLeafDistanceID(chunk, world, pos, distance)
+			setLeafDistanceIDCached(chunk, world, pos, distance, &metaSnap)
 		}
 		occupied[pos] = true
 		nextDistance := distance
@@ -324,7 +337,7 @@ func finishTreePlacementMap(chunk *GeneratedChunk, world *featureWorld, lo, hi f
 			if id == blockIDAir {
 				continue
 			}
-			meta := getBlockTreeMeta(id)
+			meta := getBlockTreeMetaCached(&metaSnap, id)
 			if !meta.isLeaf && !meta.isLog {
 				continue
 			}
@@ -337,7 +350,7 @@ func finishTreePlacementMap(chunk *GeneratedChunk, world *featureWorld, lo, hi f
 		}
 		distance = nextDistance
 	}
-	updateTreeVineEdges(chunk, world, occupied, &scratch.faces)
+	updateTreeVineEdges(chunk, world, occupied, &scratch.faces, &metaSnap)
 }
 
 func treeVineFaceOrder(pos featurePosition, dir multifaceDirection) [4]int {
@@ -353,11 +366,11 @@ func treeVineFaceOrder(pos featurePosition, dir multifaceDirection) [4]int {
 }
 
 func updateTreeVineEdgesBitset(chunk *GeneratedChunk, world *featureWorld, lo, hi featurePosition,
-	sx, strideY int, occBits []uint64, occList []featurePosition, facesBuf *[]treeVineFace) {
+	sx, strideY int, occBits []uint64, occList []featurePosition, facesBuf *[]treeVineFace, metaSnap **[]blockTreeMeta) {
 	faces := (*facesBuf)[:0]
 	for _, pos := range occList {
 		id := treeViewBlockIDAt(chunk, world, pos.x, pos.y, pos.z)
-		insideVine := id != blockIDAir && getBlockTreeMeta(id).isVine
+		insideVine := id != blockIDAir && getBlockTreeMetaCached(metaSnap, id).isVine
 		for _, dir := range multifaceDirections {
 			nx, ny, nz := pos.x+dir.dx, pos.y+dir.dy, pos.z+dir.dz
 			if nx >= lo.x && nx <= hi.x && ny >= lo.y && ny <= hi.y && nz >= lo.z && nz <= hi.z {
@@ -371,7 +384,7 @@ func updateTreeVineEdgesBitset(chunk *GeneratedChunk, world *featureWorld, lo, h
 				continue
 			}
 			nid := treeViewBlockIDAt(chunk, world, nx, ny, nz)
-			if nid != blockIDAir && getBlockTreeMeta(nid).isVine {
+			if nid != blockIDAir && getBlockTreeMetaCached(metaSnap, nid).isVine {
 				faces = append(faces, treeVineFace{pos: pos, dir: dir, order: treeVineFaceOrder(pos, dir)})
 			}
 		}
@@ -382,11 +395,11 @@ func updateTreeVineEdgesBitset(chunk *GeneratedChunk, world *featureWorld, lo, h
 
 // TreeFeature 最后对 voxel shape 的边缘调用 StructureTemplate.updateShapeAtEdge。
 // VineBlock 在非下方的邻居更新中重新校验连接，包括从上面的藤蔓继承侧面。
-func updateTreeVineEdges(chunk *GeneratedChunk, world *featureWorld, occupied map[featurePosition]bool, facesBuf *[]treeVineFace) {
+func updateTreeVineEdges(chunk *GeneratedChunk, world *featureWorld, occupied map[featurePosition]bool, facesBuf *[]treeVineFace, metaSnap **[]blockTreeMeta) {
 	faces := (*facesBuf)[:0]
 	for pos := range occupied {
 		id := treeViewBlockIDAt(chunk, world, pos.x, pos.y, pos.z)
-		insideVine := id != blockIDAir && getBlockTreeMeta(id).isVine
+		insideVine := id != blockIDAir && getBlockTreeMetaCached(metaSnap, id).isVine
 		for _, dir := range multifaceDirections {
 			near := featurePosition{pos.x + dir.dx, pos.y + dir.dy, pos.z + dir.dz}
 			if occupied[near] {
@@ -397,7 +410,7 @@ func updateTreeVineEdges(chunk *GeneratedChunk, world *featureWorld, occupied ma
 				continue
 			}
 			nid := treeViewBlockIDAt(chunk, world, near.x, near.y, near.z)
-			if nid != blockIDAir && getBlockTreeMeta(nid).isVine {
+			if nid != blockIDAir && getBlockTreeMetaCached(metaSnap, nid).isVine {
 				faces = append(faces, treeVineFace{pos: pos, dir: dir, order: treeVineFaceOrder(pos, dir)})
 			}
 		}
@@ -489,6 +502,22 @@ func leafBlockDistance(block SurfaceBlock) int {
 		}
 	}
 	return 7
+}
+
+// setLeafDistanceIDCached 直接通过预加载的元数据快照写入树叶 distance 属性。
+func setLeafDistanceIDCached(chunk *GeneratedChunk, world *featureWorld, pos featurePosition, distance int, metaSnap **[]blockTreeMeta) {
+	if distance < 1 || distance > 7 {
+		return
+	}
+	id := treeViewBlockIDAt(chunk, world, pos.x, pos.y, pos.z)
+	if id == blockIDAir {
+		return
+	}
+	meta := getBlockTreeMetaCached(metaSnap, id)
+	if !meta.isLeaf || int(meta.curDistProp) == distance {
+		return
+	}
+	setTreeBlockID(chunk, world, pos.x, pos.y, pos.z, meta.distID[distance])
 }
 
 // setLeafDistanceID 直接通过驻留方块 ID 写入树叶 distance 属性，跳过 SurfaceBlock 解码与 internBlock。

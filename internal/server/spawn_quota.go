@@ -252,10 +252,10 @@ func (s *Server) vanillaMobChunkDensityExceededLocked(dim world.Dimension, x, z 
 	minZ, maxZ := float64(chunkZ<<4), float64((chunkZ+1)<<4)
 	count := 0
 	for _, m := range s.mobs {
-		if !mobCountsTowardCap(m) || m.Dim != dim || mobVanillaCategoryOf(m.Kind) != category {
+		if m == nil || m.Dead || m.Dim != dim || !(m.X >= minX && m.X < maxX && m.Z >= minZ && m.Z < maxZ) {
 			continue
 		}
-		if !(m.X >= minX && m.X < maxX && m.Z >= minZ && m.Z < maxZ) {
+		if mobVanillaCategoryOf(m.Kind) != category || !mobCountsTowardCap(m) {
 			continue
 		}
 		count++
@@ -281,10 +281,10 @@ func (s *Server) mobChunkDensityExceededLocked(dim world.Dimension, x, z int, ca
 	limit := mobPerChunkDensityCap(category)
 	count := 0
 	for _, m := range s.mobs {
-		if !mobCountsTowardCap(m) || m.Dim != dim || mobCategoryOf(m.Kind) != category {
+		if m == nil || m.Dead || m.Dim != dim || !(m.X >= minX && m.X < maxX && m.Z >= minZ && m.Z < maxZ) {
 			continue
 		}
-		if !(m.X >= minX && m.X < maxX && m.Z >= minZ && m.Z < maxZ) {
+		if mobCategoryOf(m.Kind) != category || !mobCountsTowardCap(m) {
 			continue
 		}
 		count++
@@ -315,10 +315,10 @@ func (s *Server) naturalMobChunkDensityExceededLocked(dim world.Dimension, x, z 
 	catCount := 0
 	vanillaCount := 0
 	for _, m := range s.mobs {
-		if !mobCountsTowardCap(m) || m.Dim != dim {
+		if m == nil || m.Dead || m.Dim != dim || !(m.X >= minX && m.X < maxX && m.Z >= minZ && m.Z < maxZ) {
 			continue
 		}
-		if !(m.X >= minX && m.X < maxX && m.Z >= minZ && m.Z < maxZ) {
+		if !mobCountsTowardCap(m) {
 			continue
 		}
 		if mobCategoryOf(m.Kind) == cat {

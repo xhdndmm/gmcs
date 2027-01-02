@@ -281,6 +281,19 @@ var r1406OrbMovesPool = sync.Pool{New: func() any {
 	return &s
 }}
 
+type r2404OrbPlayerSnap struct {
+	player    *session
+	entityID  int32
+	dim       world.Dimension
+	x, y, z   float64
+	canPickup bool
+}
+
+var r2404OrbPlayersPool = sync.Pool{New: func() any {
+	s := make([]r2404OrbPlayerSnap, 0, 16)
+	return &s
+}}
+
 // tickXPOrbs 推进全部经验球：物理、追踪、合并、拾取与生命周期。
 // 拾取的经验在锁外结算（发送 Set Experience / Take Item Entity 包）。
 // 由 tick() 每帧调用。
@@ -292,11 +305,16 @@ func (s *Server) tickXPOrbs(players []*session) {
 	scratch := &s.tickScratch
 	movesPtr := r1406OrbMovesPool.Get().(*[]r1406OrbMove)
 	moves := (*movesPtr)[:0]
+	playerSnapsPtr := r2404OrbPlayersPool.Get().(*[]r2404OrbPlayerSnap)
+	playerSnaps := (*playerSnapsPtr)[:0]
 	removals := scratch.orbRemovals[:0]
 	pickups := scratch.orbPickups[:0]
 	insides := scratch.orbInsides[:0]
 	mergeIndexBuilt := false
 	defer func() {
+		clear(playerSnaps)
+		*playerSnapsPtr = playerSnaps[:0]
+		r2404OrbPlayersPool.Put(playerSnapsPtr)
 		*movesPtr = moves
 		r1406OrbMovesPool.Put(movesPtr)
 	}()
@@ -311,16 +329,49 @@ func (s *Server) tickXPOrbs(players []*session) {
 		s.entityMu.Unlock()
 		return
 	}
+	s.entityMu.Unlock()
+
+	// 在锁外一次性快照符合条件的玩家，避免在 entityMu 内反复 O(orbs×players) 读取位置/状态。
+	for _, player := range players {
+		if player == nil || !player.isJoined() || player.isDead() {
+			continue
+		}
+		mode := player.gameModeID()
+		if mode == uint8(config.GameModeSpectator) {
+			continue
+		}
+		dim := player.dimensionID()
+		x, y, z, _, _ := player.playerPosition()
+		playerSnaps = append(playerSnaps, r2404OrbPlayerSnap{
+			player:    player,
+			entityID:  player.entityID,
+			dim:       dim,
+			x:         x,
+			y:         y,
+			z:         z,
+			canPickup: mode == uint8(config.GameModeCreative) || mode == uint8(config.GameModeSurvival),
+		})
+	}
+
+	s.entityMu.Lock()
+	if len(s.xpOrbs) == 0 {
+		s.entityMu.Unlock()
+		return
+	}
 	for id, orb := range s.xpOrbs {
 		if orb == nil ||
 			!isFiniteFloat64(orb.X) || !isFiniteFloat64(orb.Y) || !isFiniteFloat64(orb.Z) ||
 			!isFiniteFloat64(orb.VelX) || !isFiniteFloat64(orb.VelY) || !isFiniteFloat64(orb.VelZ) {
+			if orb != nil {
+				orb.Count = 0
+			}
 			delete(s.xpOrbs, id)
 			removals = append(removals, id)
 			continue
 		}
 		orb.AgeTicks++
 		if orb.AgeTicks >= xpOrbLifetime {
+			orb.Count = 0
 			delete(s.xpOrbs, id)
 			removals = append(removals, id)
 			continue
@@ -366,8 +417,8 @@ func (s *Server) tickXPOrbs(players []*session) {
 			orb.VelZ = (vz1 - vz2) * 0.2
 		}
 
-		// 追踪最近的玩家，然后按追踪方向加速（复用目标与坐标，避免重复扫描与读锁）。
-		target, tx, ty, tz := s.updateXPOrbFollowTarget(orb, players)
+		// 追踪最近的玩家，然后按追踪方向加速（复用玩家快照，避免重复扫描与读锁）。
+		target, tx, ty, tz := updateXPOrbFollowTargetSnap(orb, playerSnaps)
 		if target != nil {
 			applyXPOrbFollowVelocityAt(orb, tx, ty, tz)
 		}
@@ -405,6 +456,7 @@ func (s *Server) tickXPOrbs(players []*session) {
 			orb.VelY = -deltaYBefore * xpOrbBounceFactor
 		}
 		if orb.Y < float64(world.WorldMinY)-16 {
+			orb.Count = 0
 			delete(s.xpOrbs, id)
 			removals = append(removals, id)
 			continue
@@ -420,23 +472,19 @@ func (s *Server) tickXPOrbs(players []*session) {
 		}
 	}
 	// 拾取检查：复用 2×2 空间分桶索引，将 O(players × orbs) 降至 O(players × local_orbs)。
-	if len(s.xpOrbs) > 0 && len(players) > 0 {
+	if len(s.xpOrbs) > 0 && len(playerSnaps) > 0 {
 		if !mergeIndexBuilt {
 			s.rebuildXPOrbMergeIndex()
 			mergeIndexBuilt = true
 		}
 		orbBuckets := s.tickScratch.orbBuckets
-		for _, player := range players {
-			if !player.isJoined() || player.isDead() {
-				continue
-			}
-			switch player.gameModeID() {
-			case uint8(config.GameModeCreative), uint8(config.GameModeSurvival):
-			default:
+		for i := range playerSnaps {
+			ps := &playerSnaps[i]
+			if !ps.canPickup {
 				continue // 旁观/冒险模式不拾取经验球
 			}
-			dim := player.dimensionID()
-			x, y, z, _, _ := player.playerPosition()
+			dim := ps.dim
+			x, y, z := ps.x, ps.y, ps.z
 			box := playerBox(x, y, z)
 			box.MinX -= 1.0
 			box.MaxX += 1.0
@@ -449,7 +497,7 @@ func (s *Server) tickXPOrbs(players []*session) {
 				for dcz := -1; dcz <= 1; dcz++ {
 					bucket := orbBuckets[entityBucketKey(dim, bcx+dcx, bcz+dcz)]
 					for _, orb := range bucket {
-						if orb.Dim != dim || orb.PickupCooldown > 0 {
+						if orb.Count <= 0 || orb.Dim != dim || orb.PickupCooldown > 0 {
 							continue
 						}
 						if orb.X+xpOrbHalfWidth <= box.MinX || orb.X-xpOrbHalfWidth >= box.MaxX ||
@@ -464,7 +512,7 @@ func (s *Server) tickXPOrbs(players []*session) {
 						orb.Count--
 						orb.PickupCooldown = xpOrbPickupCooldownTicks
 						pickups = append(pickups, xpOrbPickup{
-							player: player, entityID: id, value: orb.Value, x: orb.X, y: orb.Y, z: orb.Z,
+							player: ps.player, entityID: id, value: orb.Value, x: orb.X, y: orb.Y, z: orb.Z,
 						})
 						if orb.Count <= 0 {
 							delete(s.xpOrbs, id)
@@ -550,7 +598,7 @@ func (s *Server) mergeXPOrbs(orb *xpOrb, removals []int32) []int32 {
 		for dcz := -1; dcz <= 1; dcz++ {
 			key := entityBucketKey(orb.Dim, baseX+dcx, baseZ+dcz)
 			for _, other := range index[key] {
-				if other == orb || other.Dim != orb.Dim || other.Value != orb.Value {
+				if other == orb || other.Count <= 0 || other.Dim != orb.Dim || other.Value != orb.Value {
 					continue
 				}
 				if other.ID%xpOrbGroupsPerArea != group {
@@ -570,6 +618,7 @@ func (s *Server) mergeXPOrbs(orb *xpOrb, removals []int32) []int32 {
 					continue
 				}
 				orb.Count += other.Count
+				other.Count = 0
 				orb.AgeTicks = min(orb.AgeTicks, other.AgeTicks)
 				delete(s.xpOrbs, other.ID)
 				removals = append(removals, other.ID)
@@ -601,6 +650,50 @@ func (s *Server) rebuildXPOrbMergeIndex() {
 // 平方格）时重新选择 8 格内最近的生存玩家（旁观者除外）。
 func (s *Server) updateXPOrbFollow(orb *xpOrb, players []*session) {
 	s.updateXPOrbFollowTarget(orb, players)
+}
+
+func updateXPOrbFollowTargetSnap(orb *xpOrb, snaps []r2404OrbPlayerSnap) (*session, float64, float64, float64) {
+	if len(snaps) == 0 {
+		orb.FollowPlayerID = 0
+		return nil, 0, 0, 0
+	}
+	if orb.FollowPlayerID != 0 {
+		for i := range snaps {
+			ps := &snaps[i]
+			if ps.entityID != orb.FollowPlayerID {
+				continue
+			}
+			if ps.dim == orb.Dim {
+				dx, dy, dz := ps.x-orb.X, ps.y-orb.Y, ps.z-orb.Z
+				sqr := dx*dx + dy*dy + dz*dz
+				if isFiniteFloat64(sqr) && sqr <= xpOrbFollowBreakSqr {
+					return ps.player, ps.x, ps.y, ps.z
+				}
+			}
+			break
+		}
+		orb.FollowPlayerID = 0
+	}
+	var best *session
+	var bestX, bestY, bestZ float64
+	bestID := int32(0)
+	bestSqr := xpOrbFollowRange * xpOrbFollowRange
+	for i := range snaps {
+		ps := &snaps[i]
+		if ps.dim != orb.Dim {
+			continue
+		}
+		dx, dy, dz := ps.x-orb.X, ps.y-orb.Y, ps.z-orb.Z
+		sqr := dx*dx + dy*dy + dz*dz
+		if isFiniteFloat64(sqr) && sqr < bestSqr {
+			bestSqr = sqr
+			bestID = ps.entityID
+			best = ps.player
+			bestX, bestY, bestZ = ps.x, ps.y, ps.z
+		}
+	}
+	orb.FollowPlayerID = bestID
+	return best, bestX, bestY, bestZ
 }
 
 func (s *Server) updateXPOrbFollowTarget(orb *xpOrb, players []*session) (*session, float64, float64, float64) {

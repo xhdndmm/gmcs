@@ -26,11 +26,37 @@ var (
 	bufPool = sync.Pool{
 		New: func() any { return new(bytes.Buffer) },
 	}
+	encBufPool = sync.Pool{
+		New: func() any {
+			b := make([]byte, 0, 256)
+			return &b
+		},
+	}
 	gzipWriterPool = sync.Pool{
 		New: func() any { return gzip.NewWriter(io.Discard) },
 	}
 	gzipReaderPool sync.Pool
 )
+
+func getEncBuf(hint int) *[]byte {
+	bp := encBufPool.Get().(*[]byte)
+	b := (*bp)[:0]
+	if hint > 0 {
+		h := min(hint, 4096)
+		if cap(b) < h {
+			b = slices.Grow(b, h)
+		}
+	}
+	*bp = b
+	return bp
+}
+
+func putEncBuf(bp *[]byte, b []byte) {
+	if cap(b) <= maxPooledBufCap {
+		*bp = b[:0]
+		encBufPool.Put(bp)
+	}
+}
 
 func getBuf(hint int) *bytes.Buffer {
 	buf := bufPool.Get().(*bytes.Buffer)
@@ -149,20 +175,19 @@ func Encode(root Compound) ([]byte, error) {
 	if root == nil {
 		root = Compound{}
 	}
-	payload := getBuf(len(root)*16 + 16)
-	defer putBuf(payload)
-	payload.WriteByte(TagCompound)
-	if err := writeString(payload, ""); err != nil {
-		return nil, err
-	}
-	if err := encodeCompound(payload, root, 0); err != nil {
+	bp := getEncBuf(len(root)*16 + 16)
+	payload := append(*bp, TagCompound, 0, 0)
+	var err error
+	payload, err = encodeCompound(payload, root, 0)
+	defer putEncBuf(bp, payload)
+	if err != nil {
 		return nil, err
 	}
 	var out bytes.Buffer
-	out.Grow(payload.Len()/2 + 32)
+	out.Grow(len(payload)/2 + 32)
 	writer := gzipWriterPool.Get().(*gzip.Writer)
 	writer.Reset(&out)
-	_, writeErr := writer.Write(payload.Bytes())
+	_, writeErr := writer.Write(payload)
 	closeErr := writer.Close()
 	writer.Reset(io.Discard)
 	gzipWriterPool.Put(writer)
@@ -180,17 +205,16 @@ func EncodeRaw(root Compound) ([]byte, error) {
 	if root == nil {
 		root = Compound{}
 	}
-	buf := getBuf(len(root)*16 + 16)
-	defer putBuf(buf)
-	buf.WriteByte(TagCompound)
-	if err := writeString(buf, ""); err != nil {
+	bp := getEncBuf(len(root)*16 + 16)
+	payload := append(*bp, TagCompound, 0, 0)
+	var err error
+	payload, err = encodeCompound(payload, root, 0)
+	defer putEncBuf(bp, payload)
+	if err != nil {
 		return nil, err
 	}
-	if err := encodeCompound(buf, root, 0); err != nil {
-		return nil, err
-	}
-	out := make([]byte, buf.Len())
-	copy(out, buf.Bytes())
+	out := make([]byte, len(payload))
+	copy(out, payload)
 	return out, nil
 }
 
@@ -201,14 +225,16 @@ func EncodeNetwork(root Compound) ([]byte, error) {
 	if root == nil {
 		return []byte{TagEnd}, nil
 	}
-	buf := getBuf(len(root)*16 + 16)
-	defer putBuf(buf)
-	buf.WriteByte(TagCompound)
-	if err := encodeCompound(buf, root, 0); err != nil {
+	bp := getEncBuf(len(root)*16 + 16)
+	payload := append(*bp, TagCompound)
+	var err error
+	payload, err = encodeCompound(payload, root, 0)
+	defer putEncBuf(bp, payload)
+	if err != nil {
 		return nil, err
 	}
-	out := make([]byte, buf.Len())
-	copy(out, buf.Bytes())
+	out := make([]byte, len(payload))
+	copy(out, payload)
 	return out, nil
 }
 
@@ -455,8 +481,10 @@ func (d *decoder) value(tag byte, depth int) (any, error) {
 			return nil, err
 		}
 		values := make([]int32, length)
+		src = src[:len(values)*4]
 		for i := range values {
-			values[i] = int32(binary.BigEndian.Uint32(src[i*4:]))
+			off := i * 4
+			values[i] = int32(binary.BigEndian.Uint32(src[off : off+4]))
 		}
 		return values, nil
 	case TagLongArray:
@@ -472,8 +500,10 @@ func (d *decoder) value(tag byte, depth int) (any, error) {
 			return nil, err
 		}
 		values := make([]int64, length)
+		src = src[:len(values)*8]
 		for i := range values {
-			values[i] = int64(binary.BigEndian.Uint64(src[i*8:]))
+			off := i * 8
+			values[i] = int64(binary.BigEndian.Uint64(src[off : off+8]))
 		}
 		return values, nil
 	default:
@@ -481,25 +511,23 @@ func (d *decoder) value(tag byte, depth int) (any, error) {
 	}
 }
 
-func writeString(buf *bytes.Buffer, value string) error {
+func appendNBTString(dst []byte, value string) ([]byte, error) {
 	if len(value) > math.MaxUint16 {
-		return fmt.Errorf("NBT 字符串过长：%d", len(value))
+		return nil, fmt.Errorf("NBT 字符串过长：%d", len(value))
 	}
-	var size [2]byte
-	binary.BigEndian.PutUint16(size[:], uint16(len(value)))
-	buf.Write(size[:])
-	buf.WriteString(value)
-	return nil
+	n := len(value)
+	dst = append(dst, byte(n>>8), byte(n))
+	return append(dst, value...), nil
 }
 
-func writeTagHeader(buf *bytes.Buffer, tag byte, name string) error {
-	if err := buf.WriteByte(tag); err != nil {
-		return err
+func appendTagHeader(dst []byte, tag byte, name string) ([]byte, error) {
+	if len(name) > math.MaxUint16 {
+		return nil, fmt.Errorf("NBT 字段名过长：%d", len(name))
 	}
-	return writeString(buf, name)
+	n := len(name)
+	dst = append(dst, tag, byte(n>>8), byte(n))
+	return append(dst, name...), nil
 }
-
-var zeroLen [4]byte
 
 func valueTag(value any) (byte, error) {
 	switch value.(type) {
@@ -532,229 +560,359 @@ func valueTag(value any) (byte, error) {
 	}
 }
 
-func encodeValue(buf *bytes.Buffer, value any, depth int) (byte, error) {
+func appendInt32Slice(dst []byte, v []int32) []byte {
+	base := len(dst)
+	need := 4 + len(v)*4
+	if cap(dst)-base < need {
+		dst = slices.Grow(dst, need)
+	}
+	dst = dst[:base+need]
+	binary.BigEndian.PutUint32(dst[base:base+4], uint32(len(v)))
+	off := base + 4
+	for _, item := range v {
+		binary.BigEndian.PutUint32(dst[off:off+4], uint32(item))
+		off += 4
+	}
+	return dst
+}
+
+func appendInt64Slice(dst []byte, v []int64) []byte {
+	base := len(dst)
+	need := 4 + len(v)*8
+	if cap(dst)-base < need {
+		dst = slices.Grow(dst, need)
+	}
+	dst = dst[:base+need]
+	binary.BigEndian.PutUint32(dst[base:base+4], uint32(len(v)))
+	off := base + 4
+	for _, item := range v {
+		binary.BigEndian.PutUint64(dst[off:off+8], uint64(item))
+		off += 8
+	}
+	return dst
+}
+
+func appendStringList(dst []byte, v []string) ([]byte, error) {
+	if len(v) == 0 {
+		return append(dst, TagEnd, 0, 0, 0, 0), nil
+	}
+	dst = append(dst, TagString)
+	dst = binary.BigEndian.AppendUint32(dst, uint32(len(v)))
+	for _, item := range v {
+		var err error
+		dst, err = appendNBTString(dst, item)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
+}
+
+func appendAnyList(dst []byte, v []any, depth int) ([]byte, error) {
+	if len(v) == 0 {
+		return append(dst, TagEnd, 0, 0, 0, 0), nil
+	}
+	elemTag, err := valueTag(v[0])
+	if err != nil {
+		return nil, err
+	}
+	dst = append(dst, elemTag)
+	dst = binary.BigEndian.AppendUint32(dst, uint32(len(v)))
+	for _, item := range v {
+		var elem byte
+		dst, elem, err = encodeValue(dst, item, depth+1)
+		if err != nil {
+			return nil, err
+		}
+		if elem != elemTag {
+			return nil, fmt.Errorf("NBT 列表元素类型不一致：%d vs %d", elemTag, elem)
+		}
+	}
+	return dst, nil
+}
+
+func appendCompoundList(dst []byte, v []Compound, depth int) ([]byte, error) {
+	if len(v) == 0 {
+		return append(dst, TagEnd, 0, 0, 0, 0), nil
+	}
+	if depth+1 > MaxDepth {
+		return nil, errors.New("NBT 嵌套过深")
+	}
+	dst = append(dst, TagCompound)
+	dst = binary.BigEndian.AppendUint32(dst, uint32(len(v)))
+	for i := range v {
+		var err error
+		dst, err = encodeCompound(dst, v[i], depth+2)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
+}
+
+func encodeValue(dst []byte, value any, depth int) ([]byte, byte, error) {
 	if depth > MaxDepth {
-		return 0, errors.New("NBT 嵌套过深")
+		return nil, 0, errors.New("NBT 嵌套过深")
 	}
 	switch v := value.(type) {
 	case int8:
-		buf.WriteByte(byte(v))
-		return TagByte, nil
+		return append(dst, byte(v)), TagByte, nil
 	case bool:
 		if v {
-			buf.WriteByte(1)
-		} else {
-			buf.WriteByte(0)
+			return append(dst, 1), TagByte, nil
 		}
-		return TagByte, nil
+		return append(dst, 0), TagByte, nil
 	case int16:
-		var b [2]byte
-		binary.BigEndian.PutUint16(b[:], uint16(v))
-		buf.Write(b[:])
-		return TagShort, nil
+		return binary.BigEndian.AppendUint16(dst, uint16(v)), TagShort, nil
 	case int32:
-		var b [4]byte
-		binary.BigEndian.PutUint32(b[:], uint32(v))
-		buf.Write(b[:])
-		return TagInt, nil
+		return binary.BigEndian.AppendUint32(dst, uint32(v)), TagInt, nil
 	case int:
 		if v < math.MinInt32 || v > math.MaxInt32 {
-			return 0, fmt.Errorf("NBT int 溢出：%d", v)
+			return nil, 0, fmt.Errorf("NBT int 溢出：%d", v)
 		}
-		var b [4]byte
-		binary.BigEndian.PutUint32(b[:], uint32(int32(v)))
-		buf.Write(b[:])
-		return TagInt, nil
+		return binary.BigEndian.AppendUint32(dst, uint32(int32(v))), TagInt, nil
 	case int64:
-		var b [8]byte
-		binary.BigEndian.PutUint64(b[:], uint64(v))
-		buf.Write(b[:])
-		return TagLong, nil
+		return binary.BigEndian.AppendUint64(dst, uint64(v)), TagLong, nil
 	case float32:
-		var b [4]byte
-		binary.BigEndian.PutUint32(b[:], math.Float32bits(v))
-		buf.Write(b[:])
-		return TagFloat, nil
+		return binary.BigEndian.AppendUint32(dst, math.Float32bits(v)), TagFloat, nil
 	case float64:
-		var b [8]byte
-		binary.BigEndian.PutUint64(b[:], math.Float64bits(v))
-		buf.Write(b[:])
-		return TagDouble, nil
+		return binary.BigEndian.AppendUint64(dst, math.Float64bits(v)), TagDouble, nil
 	case []byte:
-		var b [4]byte
-		binary.BigEndian.PutUint32(b[:], uint32(len(v)))
-		buf.Write(b[:])
-		buf.Write(v)
-		return TagByteArray, nil
+		dst = binary.BigEndian.AppendUint32(dst, uint32(len(v)))
+		return append(dst, v...), TagByteArray, nil
 	case string:
-		if err := writeString(buf, v); err != nil {
-			return 0, err
-		}
-		return TagString, nil
-	case []string:
-		if len(v) == 0 {
-			buf.WriteByte(TagEnd)
-			buf.Write(zeroLen[:])
-			return TagList, nil
-		}
-		buf.WriteByte(TagString)
-		var b [4]byte
-		binary.BigEndian.PutUint32(b[:], uint32(len(v)))
-		buf.Write(b[:])
-		for _, item := range v {
-			if err := writeString(buf, item); err != nil {
-				return 0, err
-			}
-		}
-		return TagList, nil
-	case []any:
-		if len(v) == 0 {
-			buf.WriteByte(TagEnd)
-			buf.Write(zeroLen[:])
-			return TagList, nil
-		}
-		elemTag, err := valueTag(v[0])
+		var err error
+		dst, err = appendNBTString(dst, v)
 		if err != nil {
-			return 0, err
+			return nil, 0, err
 		}
-		buf.WriteByte(elemTag)
-		var b [4]byte
-		binary.BigEndian.PutUint32(b[:], uint32(len(v)))
-		buf.Write(b[:])
-		for _, item := range v {
-			elem, err := encodeValue(buf, item, depth+1)
-			if err != nil {
-				return 0, err
-			}
-			if elem != elemTag {
-				return 0, fmt.Errorf("NBT 列表元素类型不一致：%d vs %d", elemTag, elem)
-			}
+		return dst, TagString, nil
+	case []string:
+		var err error
+		dst, err = appendStringList(dst, v)
+		if err != nil {
+			return nil, 0, err
 		}
-		return TagList, nil
+		return dst, TagList, nil
+	case []any:
+		var err error
+		dst, err = appendAnyList(dst, v, depth)
+		if err != nil {
+			return nil, 0, err
+		}
+		return dst, TagList, nil
 	case Compound:
-		if err := encodeCompound(buf, v, depth+1); err != nil {
-			return 0, err
+		var err error
+		dst, err = encodeCompound(dst, v, depth+1)
+		if err != nil {
+			return nil, 0, err
 		}
-		return TagCompound, nil
+		return dst, TagCompound, nil
 	case map[string]any:
-		if err := encodeCompound(buf, Compound(v), depth+1); err != nil {
-			return 0, err
+		var err error
+		dst, err = encodeCompound(dst, Compound(v), depth+1)
+		if err != nil {
+			return nil, 0, err
 		}
-		return TagCompound, nil
+		return dst, TagCompound, nil
 	case []Compound:
-		if len(v) == 0 {
-			buf.WriteByte(TagEnd)
-			buf.Write(zeroLen[:])
-			return TagList, nil
+		var err error
+		dst, err = appendCompoundList(dst, v, depth)
+		if err != nil {
+			return nil, 0, err
 		}
-		if depth+1 > MaxDepth {
-			return 0, errors.New("NBT 嵌套过深")
-		}
-		buf.WriteByte(TagCompound)
-		var b [4]byte
-		binary.BigEndian.PutUint32(b[:], uint32(len(v)))
-		buf.Write(b[:])
-		for i := range v {
-			if err := encodeCompound(buf, v[i], depth+2); err != nil {
-				return 0, err
-			}
-		}
-		return TagList, nil
+		return dst, TagList, nil
 	case []int32:
-		buf.Grow(4 + len(v)*4)
-		var b [4]byte
-		binary.BigEndian.PutUint32(b[:], uint32(len(v)))
-		buf.Write(b[:])
-		var chunk [64]byte
-		for i := 0; i < len(v); i += 16 {
-			end := min(i+16, len(v))
-			off := 0
-			for _, item := range v[i:end] {
-				binary.BigEndian.PutUint32(chunk[off:], uint32(item))
-				off += 4
-			}
-			buf.Write(chunk[:off])
-		}
-		return TagIntArray, nil
+		return appendInt32Slice(dst, v), TagIntArray, nil
 	case []int64:
-		buf.Grow(4 + len(v)*8)
-		var b [4]byte
-		binary.BigEndian.PutUint32(b[:], uint32(len(v)))
-		buf.Write(b[:])
-		var chunk [64]byte
-		for i := 0; i < len(v); i += 8 {
-			end := min(i+8, len(v))
-			off := 0
-			for _, item := range v[i:end] {
-				binary.BigEndian.PutUint64(chunk[off:], uint64(item))
-				off += 8
-			}
-			buf.Write(chunk[:off])
-		}
-		return TagLongArray, nil
+		return appendInt64Slice(dst, v), TagLongArray, nil
 	default:
-		return 0, fmt.Errorf("不支持的 NBT 值类型 %T", value)
+		return nil, 0, fmt.Errorf("不支持的 NBT 值类型 %T", value)
 	}
 }
 
-func encodeCompoundEntry(buf *bytes.Buffer, key string, value any, depth int) error {
+func encodeCompoundEntry(dst []byte, key string, value any, depth int) ([]byte, error) {
 	if len(key) > math.MaxUint16 {
-		return fmt.Errorf("NBT 字段名过长：%d", len(key))
+		return nil, fmt.Errorf("NBT 字段名过长：%d", len(key))
 	}
 	if value == nil {
-		return nil
+		return dst, nil
 	}
-	tag, err := valueTag(value)
-	if err != nil {
-		return fmt.Errorf("字段 %q：%w", key, err)
+	if depth > MaxDepth {
+		return nil, fmt.Errorf("字段 %q：%w", key, errors.New("NBT 嵌套过深"))
 	}
-	if err := writeTagHeader(buf, tag, key); err != nil {
-		return err
+	n := len(key)
+	switch v := value.(type) {
+	case int8:
+		dst = append(dst, TagByte, byte(n>>8), byte(n))
+		dst = append(dst, key...)
+		return append(dst, byte(v)), nil
+	case bool:
+		dst = append(dst, TagByte, byte(n>>8), byte(n))
+		dst = append(dst, key...)
+		if v {
+			return append(dst, 1), nil
+		}
+		return append(dst, 0), nil
+	case int16:
+		dst = append(dst, TagShort, byte(n>>8), byte(n))
+		dst = append(dst, key...)
+		return binary.BigEndian.AppendUint16(dst, uint16(v)), nil
+	case int32:
+		dst = append(dst, TagInt, byte(n>>8), byte(n))
+		dst = append(dst, key...)
+		return binary.BigEndian.AppendUint32(dst, uint32(v)), nil
+	case int:
+		if v < math.MinInt32 || v > math.MaxInt32 {
+			return nil, fmt.Errorf("字段 %q：NBT int 溢出：%d", key, v)
+		}
+		dst = append(dst, TagInt, byte(n>>8), byte(n))
+		dst = append(dst, key...)
+		return binary.BigEndian.AppendUint32(dst, uint32(int32(v))), nil
+	case int64:
+		dst = append(dst, TagLong, byte(n>>8), byte(n))
+		dst = append(dst, key...)
+		return binary.BigEndian.AppendUint64(dst, uint64(v)), nil
+	case float32:
+		dst = append(dst, TagFloat, byte(n>>8), byte(n))
+		dst = append(dst, key...)
+		return binary.BigEndian.AppendUint32(dst, math.Float32bits(v)), nil
+	case float64:
+		dst = append(dst, TagDouble, byte(n>>8), byte(n))
+		dst = append(dst, key...)
+		return binary.BigEndian.AppendUint64(dst, math.Float64bits(v)), nil
+	case []byte:
+		dst = append(dst, TagByteArray, byte(n>>8), byte(n))
+		dst = append(dst, key...)
+		dst = binary.BigEndian.AppendUint32(dst, uint32(len(v)))
+		return append(dst, v...), nil
+	case string:
+		if len(v) > math.MaxUint16 {
+			return nil, fmt.Errorf("字段 %q：NBT 字符串过长：%d", key, len(v))
+		}
+		dst = append(dst, TagString, byte(n>>8), byte(n))
+		dst = append(dst, key...)
+		return appendNBTString(dst, v)
+	case []string:
+		dst = append(dst, TagList, byte(n>>8), byte(n))
+		dst = append(dst, key...)
+		var err error
+		dst, err = appendStringList(dst, v)
+		if err != nil {
+			return nil, fmt.Errorf("字段 %q：%w", key, err)
+		}
+		return dst, nil
+	case []any:
+		dst = append(dst, TagList, byte(n>>8), byte(n))
+		dst = append(dst, key...)
+		var err error
+		dst, err = appendAnyList(dst, v, depth)
+		if err != nil {
+			return nil, fmt.Errorf("字段 %q：%w", key, err)
+		}
+		return dst, nil
+	case []Compound:
+		dst = append(dst, TagList, byte(n>>8), byte(n))
+		dst = append(dst, key...)
+		var err error
+		dst, err = appendCompoundList(dst, v, depth)
+		if err != nil {
+			return nil, fmt.Errorf("字段 %q：%w", key, err)
+		}
+		return dst, nil
+	case Compound:
+		dst = append(dst, TagCompound, byte(n>>8), byte(n))
+		dst = append(dst, key...)
+		var err error
+		dst, err = encodeCompound(dst, v, depth+1)
+		if err != nil {
+			return nil, fmt.Errorf("字段 %q：%w", key, err)
+		}
+		return dst, nil
+	case map[string]any:
+		dst = append(dst, TagCompound, byte(n>>8), byte(n))
+		dst = append(dst, key...)
+		var err error
+		dst, err = encodeCompound(dst, Compound(v), depth+1)
+		if err != nil {
+			return nil, fmt.Errorf("字段 %q：%w", key, err)
+		}
+		return dst, nil
+	case []int32:
+		dst = append(dst, TagIntArray, byte(n>>8), byte(n))
+		dst = append(dst, key...)
+		return appendInt32Slice(dst, v), nil
+	case []int64:
+		dst = append(dst, TagLongArray, byte(n>>8), byte(n))
+		dst = append(dst, key...)
+		return appendInt64Slice(dst, v), nil
+	default:
+		return nil, fmt.Errorf("字段 %q：不支持的 NBT 值类型 %T", key, value)
 	}
-	if _, err := encodeValue(buf, value, depth); err != nil {
-		return fmt.Errorf("字段 %q：%w", key, err)
-	}
-	return nil
 }
 
-func encodeCompound(buf *bytes.Buffer, compound Compound, depth int) error {
+type compoundEntry struct {
+	key   string
+	value any
+}
+
+func encodeCompound(dst []byte, compound Compound, depth int) ([]byte, error) {
 	if depth > MaxDepth {
-		return errors.New("NBT 嵌套过深")
+		return nil, errors.New("NBT 嵌套过深")
 	}
 	n := len(compound)
 	if n == 0 {
-		buf.WriteByte(TagEnd)
-		return nil
+		return append(dst, TagEnd), nil
 	}
 	if n == 1 {
 		for key, value := range compound {
-			if err := encodeCompoundEntry(buf, key, value, depth); err != nil {
-				return err
+			var err error
+			dst, err = encodeCompoundEntry(dst, key, value, depth)
+			if err != nil {
+				return nil, err
 			}
 		}
-		buf.WriteByte(TagEnd)
-		return nil
+		return append(dst, TagEnd), nil
 	}
-	// 按 key 排序保证同一状态编码稳定；<=16 键无需堆分配排序切片。
-	var stackKeys [16]string
-	var keys []string
-	if n <= len(stackKeys) {
-		keys = stackKeys[:0]
-		for key := range compound {
-			keys = append(keys, key)
+	// 按 key 排序保证同一状态编码稳定；<=32 键无需堆分配排序切片，
+	// 并同时缓存 value 避免排序后第二次 map 查找。
+	var stackEntries [32]compoundEntry
+	var entries []compoundEntry
+	if n <= len(stackEntries) {
+		entries = stackEntries[:0]
+		for key, value := range compound {
+			entries = append(entries, compoundEntry{key: key, value: value})
+		}
+		for i := 1; i < len(entries); i++ {
+			cur := entries[i]
+			j := i - 1
+			for j >= 0 && entries[j].key > cur.key {
+				entries[j+1] = entries[j]
+				j--
+			}
+			entries[j+1] = cur
 		}
 	} else {
-		keys = make([]string, 0, n)
-		for key := range compound {
-			keys = append(keys, key)
+		entries = make([]compoundEntry, 0, n)
+		for key, value := range compound {
+			entries = append(entries, compoundEntry{key: key, value: value})
+		}
+		slices.SortFunc(entries, func(a, b compoundEntry) int {
+			if a.key < b.key {
+				return -1
+			}
+			if a.key > b.key {
+				return 1
+			}
+			return 0
+		})
+	}
+	for i := range entries {
+		var err error
+		dst, err = encodeCompoundEntry(dst, entries[i].key, entries[i].value, depth)
+		if err != nil {
+			return nil, err
 		}
 	}
-	slices.Sort(keys)
-	for _, key := range keys {
-		if err := encodeCompoundEntry(buf, key, compound[key], depth); err != nil {
-			return err
-		}
-	}
-	buf.WriteByte(TagEnd)
-	return nil
+	return append(dst, TagEnd), nil
 }

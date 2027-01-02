@@ -519,8 +519,13 @@ func (s *Server) broadcastFurnaceUpdate(container *containerState) {
 	container.mu.Unlock()
 	state.mu.Lock()
 	slots := state.slots
+	properties := [4]int16{
+		int16(clampI32(state.burnRemaining, 32767)),
+		int16(clampI32(state.burnTotal, 32767)),
+		int16(clampI32(state.cookProgress, 32767)),
+		int16(clampI32(state.cookTotal, 32767)),
+	}
 	state.mu.Unlock()
-	properties := furnaceWindowProperties(state)
 
 	var slotBuf [64]byte
 	for _, viewer := range viewers {
@@ -721,6 +726,15 @@ func (b furnaceSlotBacking) Get(index int) item.Stack {
 		return b.state.slots[index]
 	}
 	return b.player.inventory.Get(furnaceInvSlot(index))
+}
+
+func (b furnaceSlotBacking) snapshotInto(dst []item.Stack) {
+	b.state.mu.Lock()
+	copy(dst, b.state.slots[:])
+	b.state.mu.Unlock()
+	for i := 3; i < len(dst); i++ {
+		dst[i] = b.player.inventory.Get(furnaceInvSlot(i))
+	}
 }
 
 // Set 设置槽位内容。

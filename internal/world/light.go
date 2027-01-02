@@ -642,6 +642,8 @@ func (c *Chunk) localLightBFS(data []byte, queue []lightCell, sky bool) []lightC
 	var secBits [SectionCount]uint8
 	var secMask [SectionCount]uint64
 	var secUniOp [SectionCount]uint8
+	var secPalOp [SectionCount][256]uint8
+	var secPalOpReady [SectionCount]bool
 	for i := 0; i < SectionCount; i++ {
 		sec := c.sections[i]
 		if sec == nil || sec.storage.allAir() || !sec.storage.validLayout() {
@@ -689,13 +691,17 @@ func (c *Chunk) localLightBFS(data []byte, queue []lightCell, sky bool) []lightC
 			} else {
 				pos := uint((ly<<8)|(nz<<4)|nx) * uint(bitsW)
 				raw := (secData[secIdx][pos>>6] >> (pos & 63)) & secMask[secIdx]
-				var state uint16
 				if bitsW == 16 {
-					state = uint16(raw)
+					opacity = lightPropertyOf(uint16(raw)).opacity
 				} else {
-					state = secPal[secIdx][raw]
+					if !secPalOpReady[secIdx] {
+						for pi, st := range secPal[secIdx] {
+							secPalOp[secIdx][pi] = lightPropertyOf(st).opacity
+						}
+						secPalOpReady[secIdx] = true
+					}
+					opacity = secPalOp[secIdx][byte(raw)]
 				}
-				opacity = lightPropertyOf(state).opacity
 			}
 			var cost uint8
 			if sky && direction[1] < 0 && opacity == 0 {
@@ -2032,23 +2038,23 @@ func (w *World) seedChunkBoundaryLight(chunk *Chunk) {
 						ownByteOff, nbByteOff = 7, 0
 					}
 					ownWorldX, nbWorldX := ownBaseX+ownX, nbBaseX+nbX
-					for along := 0; along < SectionSize; along++ {
-						zOff := rowOff + (along << 3)
-						if hasSky {
+					if hasSky {
+						ownShift := uint(0)
+						if ownByteOff != 0 {
+							ownShift = 4
+						}
+						nbShift := uint(0)
+						if nbByteOff != 0 {
+							nbShift = 4
+						}
+						for along := 0; along < SectionSize; along++ {
+							zOff := rowOff + (along << 3)
 							var ownLevel, nbLevel uint8
-							if len(ownSky) > 0 {
-								if ownByteOff == 0 {
-									ownLevel = ownSky[zOff] & 0x0F
-								} else {
-									ownLevel = ownSky[zOff+7] >> 4
-								}
+							if ownSky != nil {
+								ownLevel = (ownSky[zOff+ownByteOff] >> ownShift) & 0x0F
 							}
-							if len(nbSky) > 0 {
-								if nbByteOff == 0 {
-									nbLevel = nbSky[zOff] & 0x0F
-								} else {
-									nbLevel = nbSky[zOff+7] >> 4
-								}
+							if nbSky != nil {
+								nbLevel = (nbSky[zOff+nbByteOff] >> nbShift) & 0x0F
 							}
 							if ownLevel > nbLevel+1 {
 								updater.queue = append(updater.queue, lightCellWorld{x: ownWorldX, y: y, z: ownBaseZ + along, level: ownLevel, sky: true})
@@ -2056,21 +2062,24 @@ func (w *World) seedChunkBoundaryLight(chunk *Chunk) {
 								updater.queue = append(updater.queue, lightCellWorld{x: nbWorldX, y: y, z: nbBaseZ + along, level: nbLevel, sky: true})
 							}
 						}
-						if hasBlk {
+					}
+					if hasBlk {
+						ownShift := uint(0)
+						if ownByteOff != 0 {
+							ownShift = 4
+						}
+						nbShift := uint(0)
+						if nbByteOff != 0 {
+							nbShift = 4
+						}
+						for along := 0; along < SectionSize; along++ {
+							zOff := rowOff + (along << 3)
 							var ownLevel, nbLevel uint8
-							if len(ownBlk) > 0 {
-								if ownByteOff == 0 {
-									ownLevel = ownBlk[zOff] & 0x0F
-								} else {
-									ownLevel = ownBlk[zOff+7] >> 4
-								}
+							if ownBlk != nil {
+								ownLevel = (ownBlk[zOff+ownByteOff] >> ownShift) & 0x0F
 							}
-							if len(nbBlk) > 0 {
-								if nbByteOff == 0 {
-									nbLevel = nbBlk[zOff] & 0x0F
-								} else {
-									nbLevel = nbBlk[zOff+7] >> 4
-								}
+							if nbBlk != nil {
+								nbLevel = (nbBlk[zOff+nbByteOff] >> nbShift) & 0x0F
 							}
 							if ownLevel > nbLevel+1 {
 								updater.queue = append(updater.queue, lightCellWorld{x: ownWorldX, y: y, z: ownBaseZ + along, level: ownLevel, sky: false})

@@ -1045,11 +1045,18 @@ func (s *Server) releaseChunkCaches(dim world.Dimension, unloaded []world.ChunkP
 	if len(unloaded) == 0 {
 		return
 	}
+	var cachedSet map[[2]int]struct{}
+	chunkSet := func() map[[2]int]struct{} {
+		if cachedSet == nil {
+			cachedSet = unloadedChunkSet(unloaded)
+		}
+		return cachedSet
+	}
 	s.dropHoppersInChunks(dim, unloaded)
-	s.dropFurnacesInChunks(dim, unloaded)
-	s.dropBrewingsInChunks(dim, unloaded)
-	s.dropCompostersInChunks(dim, unloaded)
-	s.dropBlockTicksInChunks(dim, unloaded)
+	s.dropFurnacesInChunksWithSet(dim, unloaded, chunkSet)
+	s.dropBrewingsInChunksWithSet(dim, unloaded, chunkSet)
+	s.dropCompostersInChunksWithSet(dim, unloaded, chunkSet)
+	s.dropBlockTicksInChunksWithSet(dim, unloaded, chunkSet)
 	s.dropFarmBlocksInChunks(dim, unloaded)
 	s.dropLightningRodsInChunks(dim, unloaded)
 	s.evictChunkPackets(dim, unloaded)
@@ -1073,6 +1080,10 @@ func unloadedChunkSet(unloaded []world.ChunkPos) map[[2]int]struct{} {
 // 已写回方块实体并随脏区块保存；保留缓存会让 tickFurnaces 通过写回路径
 // 重新加载区块（与漏斗同理）。仍被玩家打开的容器不丢弃。
 func (s *Server) dropFurnacesInChunks(dim world.Dimension, unloaded []world.ChunkPos) {
+	s.dropFurnacesInChunksWithSet(dim, unloaded, nil)
+}
+
+func (s *Server) dropFurnacesInChunksWithSet(dim world.Dimension, unloaded []world.ChunkPos, chunkSet func() map[[2]int]struct{}) {
 	if len(unloaded) == 0 {
 		return
 	}
@@ -1087,6 +1098,8 @@ func (s *Server) dropFurnacesInChunks(dim world.Dimension, unloaded []world.Chun
 	var sx, sz int
 	if single {
 		sx, sz = unloaded[0].X, unloaded[0].Z
+	} else if chunkSet != nil {
+		chunks = chunkSet()
 	} else {
 		chunks = unloadedChunkSet(unloaded)
 	}
@@ -1122,6 +1135,10 @@ func (s *Server) dropFurnacesInChunks(dim world.Dimension, unloaded []world.Chun
 
 // dropBrewingsInChunks 丢弃已卸载区块的酿造台运行时状态（规则同熔炉）。
 func (s *Server) dropBrewingsInChunks(dim world.Dimension, unloaded []world.ChunkPos) {
+	s.dropBrewingsInChunksWithSet(dim, unloaded, nil)
+}
+
+func (s *Server) dropBrewingsInChunksWithSet(dim world.Dimension, unloaded []world.ChunkPos, chunkSet func() map[[2]int]struct{}) {
 	if len(unloaded) == 0 {
 		return
 	}
@@ -1136,6 +1153,8 @@ func (s *Server) dropBrewingsInChunks(dim world.Dimension, unloaded []world.Chun
 	var sx, sz int
 	if single {
 		sx, sz = unloaded[0].X, unloaded[0].Z
+	} else if chunkSet != nil {
+		chunks = chunkSet()
 	} else {
 		chunks = unloadedChunkSet(unloaded)
 	}
@@ -1171,6 +1190,10 @@ func (s *Server) dropBrewingsInChunks(dim world.Dimension, unloaded []world.Chun
 // dropCompostersInChunks 丢弃已卸载区块的堆肥桶到期表项；堆肥进度保存在
 // 方块状态中，兜底扫描会在区块重新加载后重新登记。
 func (s *Server) dropCompostersInChunks(dim world.Dimension, unloaded []world.ChunkPos) {
+	s.dropCompostersInChunksWithSet(dim, unloaded, nil)
+}
+
+func (s *Server) dropCompostersInChunksWithSet(dim world.Dimension, unloaded []world.ChunkPos, chunkSet func() map[[2]int]struct{}) {
 	if len(unloaded) == 0 {
 		return
 	}
@@ -1184,6 +1207,8 @@ func (s *Server) dropCompostersInChunks(dim world.Dimension, unloaded []world.Ch
 	var sx, sz int
 	if single {
 		sx, sz = unloaded[0].X, unloaded[0].Z
+	} else if chunkSet != nil {
+		chunks = chunkSet()
 	} else {
 		chunks = unloadedChunkSet(unloaded)
 	}
@@ -1206,6 +1231,10 @@ func (s *Server) dropCompostersInChunks(dim world.Dimension, unloaded []world.Ch
 // 随区块卸载丢弃、不会在重新加载后继续执行；保留它们会让 tickRedstoneOnce
 // 通过方块查询重新加载区块。
 func (s *Server) dropBlockTicksInChunks(dim world.Dimension, unloaded []world.ChunkPos) {
+	s.dropBlockTicksInChunksWithSet(dim, unloaded, nil)
+}
+
+func (s *Server) dropBlockTicksInChunksWithSet(dim world.Dimension, unloaded []world.ChunkPos, chunkSet func() map[[2]int]struct{}) {
 	if len(unloaded) == 0 {
 		return
 	}
@@ -1223,6 +1252,8 @@ func (s *Server) dropBlockTicksInChunks(dim world.Dimension, unloaded []world.Ch
 	var sx, sz int
 	if single {
 		sx, sz = unloaded[0].X, unloaded[0].Z
+	} else if chunkSet != nil {
+		chunks = chunkSet()
 	} else {
 		chunks = unloadedChunkSet(unloaded)
 	}

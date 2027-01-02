@@ -470,6 +470,8 @@ func (s *session) landedOnEntity(x, y, z float64) bool {
 		return false
 	}
 	box := playerBox(x, y, z)
+	minTop := box.MinY - entityLandingGap
+	maxTop := box.MinY + entityLandingGap
 	dim := s.dimensionID()
 	// 其他玩家的位置用 stateMu 保护，先在 entityMu 之外取好碰撞盒，避免
 	// 锁嵌套（entityMu 下再读玩家状态）。
@@ -481,6 +483,9 @@ func (s *session) landedOnEntity(x, y, z float64) bool {
 			continue
 		}
 		ox, oy, oz, _, _ := other.playerPosition()
+		if top := oy + 1.8; top < minTop || top > maxTop {
+			continue
+		}
 		if feetOnEntityTop(box, playerBox(ox, oy, oz)) {
 			return true
 		}
@@ -491,7 +496,11 @@ func (s *session) landedOnEntity(x, y, z float64) bool {
 		if m == nil || m.Dead || m.Dim != dim {
 			continue
 		}
-		if feetOnEntityTop(box, mobBox(m.X, m.Y, m.Z)) {
+		if top := m.Y + 1.95; top < minTop || top > maxTop {
+			continue
+		}
+		if box.MinX < m.X+0.3 && box.MaxX > m.X-0.3 &&
+			box.MinZ < m.Z+0.3 && box.MaxZ > m.Z-0.3 {
 			return true
 		}
 	}

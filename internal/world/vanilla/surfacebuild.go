@@ -129,7 +129,11 @@ func (s *SurfaceSystem) buildSurfaceWithPreliminary(chunk *GeneratedChunk, biome
 					}
 				}
 				stoneDepthAbove++
-				ctx.updateY(stoneDepthAbove, y-columnTop+1, stoneDepthBelow, x, y, z)
+				ctx.stoneDepthAbove = stoneDepthAbove
+				ctx.surfaceDepth = y - columnTop + 1
+				ctx.stoneDepthBelow = stoneDepthBelow
+				ctx.blockY = y
+				ctx.hasBiome = false
 				if id != defaultBlockID {
 					continue
 				}

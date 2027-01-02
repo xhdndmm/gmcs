@@ -243,15 +243,23 @@ func (s *path3DScratch) growBuckets() {
 func (s *path3DScratch) findOrInsert(x, y, z int32, parent int32, g float64) (int32, bool) {
 	nodes := s.nodes
 	buckets := s.buckets
-	if len(nodes)*4 >= len(buckets)*3 {
-		s.growBuckets()
-		buckets = s.buckets
-	}
 	mask := uint64(len(buckets) - 1)
 	gen := s.gen
-	for p := path3DHash(x, y, z) & mask; ; p = (p + 1) & mask {
+	hash := path3DHash(x, y, z)
+	for p := hash & mask; ; p = (p + 1) & mask {
 		b := &buckets[p]
 		if b.gen != gen {
+			if len(nodes)*4 >= len(buckets)*3 {
+				s.growBuckets()
+				buckets = s.buckets
+				mask = uint64(len(buckets) - 1)
+				for q := hash & mask; ; q = (q + 1) & mask {
+					if buckets[q].gen != gen {
+						b = &buckets[q]
+						break
+					}
+				}
+			}
 			idx := int32(len(nodes))
 			s.nodes = append(nodes, path3DNode{
 				x: x, y: y, z: z,
