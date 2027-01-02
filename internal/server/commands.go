@@ -214,8 +214,8 @@ func (s *Server) hasNode(name, node string) bool {
 
 // nodeMatches 报告授权节点 granted 是否覆盖目标节点 node（大小写不敏感）。
 func nodeMatches(granted, node string) bool {
-	g := strings.ToLower(granted)
-	n := strings.ToLower(node)
+	g := toLowerIfNeeded(granted)
+	n := toLowerIfNeeded(node)
 	if g == "*" || g == n {
 		return true
 	}
@@ -230,12 +230,12 @@ func nodeMatches(granted, node string) bool {
 func buildPermissionIndex(cfg config.Config) map[string][]string {
 	index := make(map[string][]string, len(cfg.Permissions)+1)
 	for name, nodes := range cfg.Permissions {
-		key := strings.ToLower(strings.TrimSpace(name))
+		key := toLowerIfNeeded(r1510TrimSpace(name))
 		if key == "" {
 			continue
 		}
 		for _, node := range nodes {
-			trimmed := strings.TrimSpace(node)
+			trimmed := r1510TrimSpace(node)
 			if trimmed == "" {
 				continue
 			}
@@ -262,10 +262,10 @@ func (s *Server) opLevel(name string) int {
 // splitOpEntry 解析 ops 列表项：返回玩家名与权限等级（缺省/无效等级按 4，
 // 超出 1–4 时截断）。
 func splitOpEntry(entry string) (string, int) {
-	trimmed := strings.TrimSpace(entry)
+	trimmed := r1510TrimSpace(entry)
 	if index := strings.LastIndex(trimmed, ":"); index >= 0 {
-		if parsed, err := strconv.Atoi(strings.TrimSpace(trimmed[index+1:])); err == nil {
-			name := strings.TrimSpace(trimmed[:index])
+		if parsed, err := strconv.Atoi(r1510TrimSpace(trimmed[index+1:])); err == nil {
+			name := r1510TrimSpace(trimmed[:index])
 			if name == "" {
 				return "", 0
 			}
@@ -894,17 +894,17 @@ func (s *Server) clampTeleportPosition(x, y, z float64) (float64, float64, float
 // resolveItemName 解析命令中的物品名：接受带前缀（minecraft:stone）或
 // 不带前缀（stone）的写法；返回注册表物品 ID。
 func resolveItemName(name string) (int32, string, bool) {
-	trimmed := strings.TrimSpace(strings.ToLower(name))
+	trimmed := toLowerIfNeeded(r1510TrimSpace(name))
 	if trimmed == "" {
 		return 0, "", false
 	}
-	candidates := []string{trimmed}
-	if !strings.Contains(trimmed, ":") {
-		candidates = append(candidates, "minecraft:"+trimmed)
+	if id, err := registry.ItemID(trimmed); err == nil {
+		return id, trimmed, true
 	}
-	for _, candidate := range candidates {
-		if id, err := registry.ItemID(candidate); err == nil {
-			return id, candidate, true
+	if strings.IndexByte(trimmed, ':') < 0 {
+		qualified := "minecraft:" + trimmed
+		if id, err := registry.ItemID(qualified); err == nil {
+			return id, qualified, true
 		}
 	}
 	return 0, "", false
@@ -1579,9 +1579,9 @@ func (s *Server) saveAllWorlds() error {
 // permissionDeniedMessage 返回权限不足的提示（含等级与可选节点信息）。
 func permissionDeniedMessage(command commandSpec) string {
 	if command.Node != "" {
-		return fmt.Sprintf("你没有权限使用该命令（需要权限等级 %d 或节点 %s）", command.Level, command.Node)
+		return "你没有权限使用该命令（需要权限等级 " + strconv.Itoa(command.Level) + " 或节点 " + command.Node + "）"
 	}
-	return fmt.Sprintf("你没有权限使用该命令（需要权限等级 %d）", command.Level)
+	return "你没有权限使用该命令（需要权限等级 " + strconv.Itoa(command.Level) + "）"
 }
 
 // commandDescriptions 是 /help 的命令用法/说明（不带权限过滤）。

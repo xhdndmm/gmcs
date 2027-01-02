@@ -118,11 +118,25 @@ func (s *Server) acquireChestTargetNamed(dim world.Dimension, pos [3]int, name s
 		// 清空，写回会把内容复活到已移除的方块位置。回退到方块实体路径。
 		container.mu.Lock()
 		if !container.closed {
-			target := &transferTarget{
-				kind:         transferChest,
-				items:        append([]item.Stack(nil), container.slots...),
-				isShulkerBox: def.IsShulkerBox,
-				inner:        &chestTransferCommit{server: s, container: container, pos: pos, def: def, locked: locked},
+			var target *transferTarget
+			if len(container.slots) <= len(r2108PooledOpenChestTarget{}.slots) {
+				p := r2108OpenChestTargetPool.Get().(*r2108PooledOpenChestTarget)
+				n := copy(p.slots[:], container.slots)
+				p.commit = chestTransferCommit{server: s, container: container, pos: pos, def: def, locked: locked, pooled: p}
+				p.target = transferTarget{
+					kind:         transferChest,
+					items:        p.slots[:n],
+					isShulkerBox: def.IsShulkerBox,
+					inner:        &p.commit,
+				}
+				target = &p.target
+			} else {
+				target = &transferTarget{
+					kind:         transferChest,
+					items:        append([]item.Stack(nil), container.slots...),
+					isShulkerBox: def.IsShulkerBox,
+					inner:        &chestTransferCommit{server: s, container: container, pos: pos, def: def, locked: locked},
+				}
 			}
 			container.mu.Unlock()
 			return target
@@ -234,6 +248,16 @@ func (s *Server) acquireChestTargetNamed(dim world.Dimension, pos [3]int, name s
 // CrafterBlockEntity 的 WorldlyContainer 只向漏斗暴露输入槽；槽位 9 是
 // 输出槽，不能插入也不能被漏斗抽取）。窗口打开时以 container.slots 为权威，
 // 否则以方块实体为权威，并统一在 containerTransferMu 下串行化。
+type r2108PooledCrafterTarget struct {
+	target transferTarget
+	commit crafterTransferCommit
+	slots  [crafterInputSlots]item.Stack
+}
+
+var r2108CrafterTargetPool = sync.Pool{
+	New: func() any { return new(r2108PooledCrafterTarget) },
+}
+
 func (s *Server) acquireCrafterTarget(dim world.Dimension, pos [3]int, locked bool) *transferTarget {
 	w := s.worldFor(dim)
 	if w == nil {
@@ -249,7 +273,9 @@ func (s *Server) acquireCrafterTarget(dim world.Dimension, pos [3]int, locked bo
 	if container != nil && container.crafter == nil {
 		container = nil
 	}
-	items := make([]item.Stack, crafterInputSlots)
+	p := r2108CrafterTargetPool.Get().(*r2108PooledCrafterTarget)
+	items := p.slots[:]
+	clear(items)
 	var disabledSlots uint16
 	loadedFromWindow := false
 	if container != nil {
@@ -266,6 +292,8 @@ func (s *Server) acquireCrafterTarget(dim world.Dimension, pos [3]int, locked bo
 	if !loadedFromWindow {
 		entity, err := w.BlockEntityAt(pos[0], pos[1], pos[2])
 		if err != nil {
+			clear(items)
+			r2108CrafterTargetPool.Put(p)
 			if !locked {
 				s.containerTransferMu.Unlock()
 			}
@@ -277,14 +305,16 @@ func (s *Server) acquireCrafterTarget(dim world.Dimension, pos [3]int, locked bo
 			}
 		}
 	}
-	return &transferTarget{
+	p.commit = crafterTransferCommit{server: s, dim: dim, pos: pos, container: container, locked: locked, pooled: p}
+	p.target = transferTarget{
 		kind:  transferCrafter,
 		items: items,
 		// 原版 CrafterBlockEntity.canPlaceItem 对禁用槽位返回 false；把
 		// disabled_slots 位掩码带进事务，canPlace 才能跳过禁用输入槽。
 		disabledSlots: disabledSlots,
-		inner:         &crafterTransferCommit{server: s, dim: dim, pos: pos, container: container, locked: locked},
+		inner:         &p.commit,
 	}
+	return &p.target
 }
 
 // f33ContCrafterDisabledMask 返回坐标处合成器的禁用槽位位掩码；没有运行时
@@ -310,6 +340,7 @@ type crafterTransferCommit struct {
 	pos       [3]int
 	container *containerState
 	locked    bool
+	pooled    *r2108PooledCrafterTarget
 }
 
 func (c *crafterTransferCommit) apply(target *transferTarget) {
@@ -339,7 +370,8 @@ func (c *crafterTransferCommit) apply(target *transferTarget) {
 			container = active
 		}
 	}
-	var updates []slotUpdate
+	var updatesBuf [crafterInputSlots]slotUpdate
+	updates := updatesBuf[:0]
 	if container != nil {
 		container.mu.Lock()
 		if !container.closed && len(container.slots) == crafterInputSlots {
@@ -388,6 +420,12 @@ func (c *crafterTransferCommit) setHopperCooldown(int64) {}
 func (c *crafterTransferCommit) close() {
 	if !c.locked {
 		c.server.containerTransferMu.Unlock()
+	}
+	if p := c.pooled; p != nil {
+		clear(p.slots[:])
+		p.target = transferTarget{}
+		p.commit = crafterTransferCommit{}
+		r2108CrafterTargetPool.Put(p)
 	}
 }
 
@@ -565,6 +603,16 @@ func (c *brewingTransferCommit) close() {
 	}
 }
 
+type r2108PooledOpenChestTarget struct {
+	target transferTarget
+	commit chestTransferCommit
+	slots  [54]item.Stack
+}
+
+var r2108OpenChestTargetPool = sync.Pool{
+	New: func() any { return new(r2108PooledOpenChestTarget) },
+}
+
 // chestTransferCommit 提交对“已打开窗口”的箱子类容器事务。
 type chestTransferCommit struct {
 	server    *Server
@@ -573,6 +621,7 @@ type chestTransferCommit struct {
 	def       *containerDef
 	// locked 为 true 时 containerTransferMu 由外层持有，close 不解锁。
 	locked bool
+	pooled *r2108PooledOpenChestTarget
 }
 
 func (c *chestTransferCommit) apply(target *transferTarget) {
@@ -609,6 +658,12 @@ func (c *chestTransferCommit) setHopperCooldown(int64) {}
 func (c *chestTransferCommit) close() {
 	if !c.locked {
 		c.server.containerTransferMu.Unlock()
+	}
+	if p := c.pooled; p != nil {
+		clear(p.target.items)
+		p.target = transferTarget{}
+		p.commit = chestTransferCommit{}
+		r2108OpenChestTargetPool.Put(p)
 	}
 }
 
@@ -749,23 +804,54 @@ func (s *Server) refreshHopperEnabled(w *world.World, pos [3]int, state uint16) 
 	s.setRedstoneBlock(w, pos[0], pos[1], pos[2], hopperBlockName, next)
 }
 
+var r2108HopperPlacementStates = sync.OnceValue(func() [6]struct {
+	state uint16
+	ok    bool
+} {
+	var out [6]struct {
+		state uint16
+		ok    bool
+	}
+	faces := [6]string{"down", "up", "north", "south", "west", "east"}
+	props := make(map[string]string, 2)
+	props["enabled"] = "true"
+	for i, face := range faces {
+		facing := oppositeDir(face)
+		if facing == "up" || facing == "down" {
+			facing = "down"
+		}
+		props["facing"] = facing
+		st, ok := registry.BlockStateWithProps(hopperBlockName, props)
+		out[i] = struct {
+			state uint16
+			ok    bool
+		}{state: st, ok: ok}
+	}
+	return out
+})
+
 // orientHopperPlacement 按点击面设置漏斗朝向（原版 HopperBlock.getStateForPlacement：
 // facing = 点击面反方向，竖直方向退化为 DOWN；enabled 初始为 true）。
 func orientHopperPlacement(clickedFace int) (uint16, bool) {
-	faces := [6]string{"down", "up", "north", "south", "west", "east"}
-	if clickedFace < 0 || clickedFace >= len(faces) {
+	if clickedFace < 0 || clickedFace >= 6 {
 		return 0, false
 	}
-	facing := oppositeDir(faces[clickedFace])
-	if facing == "up" || facing == "down" {
-		facing = "down"
-	}
-	state, ok := registry.BlockStateWithProps(hopperBlockName, map[string]string{
-		"facing":  facing,
-		"enabled": "true",
-	})
-	return state, ok
+	entry := r2108HopperPlacementStates()[clickedFace]
+	return entry.state, entry.ok
 }
+
+type r2108PooledJukeboxTarget struct {
+	target transferTarget
+	commit jukeboxTransferCommit
+	slots  [1]item.Stack
+}
+
+var (
+	r2108JukeboxTargetPool = sync.Pool{New: func() any { return new(r2108PooledJukeboxTarget) }}
+	r2108JukeboxBETypeID   = sync.OnceValues(func() (int32, bool) {
+		return registry.StaticEntryID("minecraft:block_entity_type", jukeboxBlockName)
+	})
+)
 
 // acquireJukeboxTarget 以快照事务方式获取唱片机的单槽内容（原版
 // JukeboxBlockEntity 实现 Container，漏斗可从任意面插入/抽出）。
@@ -789,11 +875,15 @@ func (s *Server) acquireJukeboxTarget(dim world.Dimension, pos [3]int, locked bo
 	if len(entity.Items) > 0 {
 		disc = stackFromContainer(entity.Items[0])
 	}
-	return &transferTarget{
+	p := r2108JukeboxTargetPool.Get().(*r2108PooledJukeboxTarget)
+	p.slots[0] = disc
+	p.commit = jukeboxTransferCommit{server: s, dim: dim, pos: pos, locked: locked, pooled: p}
+	p.target = transferTarget{
 		kind:  transferJukebox,
-		items: []item.Stack{disc},
-		inner: &jukeboxTransferCommit{server: s, dim: dim, pos: pos, locked: locked},
+		items: p.slots[:],
+		inner: &p.commit,
 	}
+	return &p.target
 }
 
 // jukeboxTransferCommit 把唱片机事务写回方块实体与方块状态。
@@ -805,6 +895,7 @@ type jukeboxTransferCommit struct {
 	dim    world.Dimension
 	pos    [3]int
 	locked bool
+	pooled *r2108PooledJukeboxTarget
 }
 
 func (c *jukeboxTransferCommit) apply(target *transferTarget) {
@@ -826,7 +917,7 @@ func (c *jukeboxTransferCommit) apply(target *transferTarget) {
 			return
 		}
 	} else {
-		typeID, ok := registry.StaticEntryID("minecraft:block_entity_type", jukeboxBlockName)
+		typeID, ok := r2108JukeboxBETypeID()
 		if !ok {
 			return
 		}
@@ -861,10 +952,29 @@ func (c *jukeboxTransferCommit) close() {
 	if !c.locked {
 		c.server.containerTransferMu.Unlock()
 	}
+	if p := c.pooled; p != nil {
+		p.slots[0] = item.Empty()
+		p.target = transferTarget{}
+		p.commit = jukeboxTransferCommit{}
+		r2108JukeboxTargetPool.Put(p)
+	}
 }
 
 // lecternBlockName 是讲台方块名；讲台方块实体类型同名。
 const lecternBlockName = "minecraft:lectern"
+
+type r2108PooledLecternTarget struct {
+	target transferTarget
+	commit lecternTransferCommit
+	slots  [1]item.Stack
+}
+
+var (
+	r2108LecternTargetPool = sync.Pool{New: func() any { return new(r2108PooledLecternTarget) }}
+	r2108LecternBETypeID   = sync.OnceValues(func() (int32, bool) {
+		return registry.StaticEntryID("minecraft:block_entity_type", lecternBlockName)
+	})
+)
 
 // acquireLecternTarget 以快照事务方式获取讲台的单槽内容（原版
 // LecternBlockEntity 实现 Container，漏斗可从任意面插入/抽出）。
@@ -887,11 +997,15 @@ func (s *Server) acquireLecternTarget(dim world.Dimension, pos [3]int, locked bo
 	if len(entity.Items) > 0 {
 		book = stackFromContainer(entity.Items[0])
 	}
-	return &transferTarget{
+	p := r2108LecternTargetPool.Get().(*r2108PooledLecternTarget)
+	p.slots[0] = book
+	p.commit = lecternTransferCommit{server: s, dim: dim, pos: pos, locked: locked, pooled: p}
+	p.target = transferTarget{
 		kind:  transferLectern,
-		items: []item.Stack{book},
-		inner: &lecternTransferCommit{server: s, dim: dim, pos: pos, locked: locked},
+		items: p.slots[:],
+		inner: &p.commit,
 	}
+	return &p.target
 }
 
 // lecternTransferCommit 把讲台事务写回方块实体与 has_book 方块状态；
@@ -901,6 +1015,7 @@ type lecternTransferCommit struct {
 	dim    world.Dimension
 	pos    [3]int
 	locked bool
+	pooled *r2108PooledLecternTarget
 }
 
 func (c *lecternTransferCommit) apply(target *transferTarget) {
@@ -916,7 +1031,7 @@ func (c *lecternTransferCommit) apply(target *transferTarget) {
 	if name, ok := c.server.blockNameOf(w.BlockAtNoLoad(c.pos[0], c.pos[1], c.pos[2])); !ok || name != lecternBlockName {
 		return
 	}
-	typeID, ok := registry.StaticEntryID("minecraft:block_entity_type", lecternBlockName)
+	typeID, ok := r2108LecternBETypeID()
 	if !ok {
 		return
 	}
@@ -947,6 +1062,12 @@ func (c *lecternTransferCommit) setHopperCooldown(int64) {}
 func (c *lecternTransferCommit) close() {
 	if !c.locked {
 		c.server.containerTransferMu.Unlock()
+	}
+	if p := c.pooled; p != nil {
+		p.slots[0] = item.Empty()
+		p.target = transferTarget{}
+		p.commit = lecternTransferCommit{}
+		r2108LecternTargetPool.Put(p)
 	}
 }
 
@@ -1042,9 +1163,12 @@ func (c *vehicleContainerTransferCommit) apply(target *transferTarget) {
 		index int
 		stack item.Stack
 	}
-	var updates []slotUpdate
+	var updatesBuf [27]slotUpdate
+	updates := updatesBuf[:0]
 	if !c.container.closed {
-		updates = make([]slotUpdate, 0, len(target.touched))
+		if len(target.touched) > len(updatesBuf) {
+			updates = make([]slotUpdate, 0, len(target.touched))
+		}
 		for _, index := range target.touched {
 			if index >= 0 && index < len(c.container.slots) {
 				updates = append(updates, slotUpdate{index: index, stack: c.container.slots[index]})
@@ -1099,22 +1223,32 @@ type hopperMinecartTransfer struct {
 	gameTick int64
 }
 
+var r2108MinecartHopperStatePool = sync.Pool{
+	New: func() any { return new(hopperState) },
+}
+
 // tickHopperMinecartTransfers 推进漏斗矿车的搬运：向下方容器推出 1 个物品，
 // 再从上方容器/掉落物吸入（复用方块漏斗的 8 tick 冷却与错峰规则）。
 // 搬运在 entityMu 之外执行，避免 acquireVehicleTransfer 重入死锁；完成后
 // 按快照差异写回矿车库存与冷却。
 func (s *Server) tickHopperMinecartTransfers(carts []hopperMinecartTransfer) {
+	if len(carts) == 0 {
+		return
+	}
+	state := r2108MinecartHopperStatePool.Get().(*hopperState)
+	defer func() {
+		*state = hopperState{}
+		r2108MinecartHopperStatePool.Put(state)
+	}()
 	for _, cart := range carts {
 		w := s.worldFor(cart.dim)
 		if w == nil {
 			continue
 		}
-		state := &hopperState{
-			dim:      cart.dim,
-			pos:      cart.pos,
-			slots:    cart.slots,
-			lastTick: cart.gameTick,
-		}
+		state.dim = cart.dim
+		state.pos = cart.pos
+		state.slots = cart.slots
+		state.lastTick = cart.gameTick
 		// 快照状态只在本 goroutine 内可见；加锁只是为了满足搬运辅助函数
 		// “调用方持有 state.mu”的约定。
 		state.mu.Lock()

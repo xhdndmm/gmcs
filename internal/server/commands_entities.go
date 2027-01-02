@@ -98,7 +98,7 @@ func (e commandEntity) commandDisplayKind() displayKind {
 }
 
 func commandNameMatches(actualName, wanted string) bool {
-	wanted = strings.TrimSpace(wanted)
+	wanted = r1101TrimSpaceASCII(wanted)
 	negate := strings.HasPrefix(wanted, "!")
 	if negate {
 		wanted = strings.TrimPrefix(wanted, "!")
@@ -111,7 +111,7 @@ func commandNameMatches(actualName, wanted string) bool {
 }
 
 func parseCommandNBTFilter(expression string) (map[string]string, error) {
-	expression = strings.TrimSpace(expression)
+	expression = r1101TrimSpaceASCII(expression)
 	if len(expression) < 2 || expression[0] != '{' || expression[len(expression)-1] != '}' {
 		return nil, fmt.Errorf("nbt 必须是复合值")
 	}
@@ -728,14 +728,16 @@ func validateActorSelectorDistance(entity commandEntity, source commandSource, o
 	return nil
 }
 
-func commandEntityTypeMatches(entity commandEntity, wanted string) bool {
-	wanted = strings.ToLower(strings.TrimSpace(wanted))
-	negate := strings.HasPrefix(wanted, "!")
-	wanted = strings.TrimPrefix(wanted, "!")
-	if wanted == "" {
-		return false
+func r2110NormalizeSelectorType(wanted string) (normalized string, negate bool) {
+	wanted = toLowerIfNeeded(r1101TrimSpaceASCII(wanted))
+	if strings.HasPrefix(wanted, "!") {
+		negate = true
+		wanted = wanted[1:]
 	}
-	if !strings.Contains(wanted, ":") {
+	if wanted == "" {
+		return "", negate
+	}
+	if strings.IndexByte(wanted, ':') < 0 {
 		switch wanted {
 		case "player":
 			wanted = "minecraft:player"
@@ -745,7 +747,15 @@ func commandEntityTypeMatches(entity commandEntity, wanted string) bool {
 			wanted = "minecraft:" + wanted
 		}
 	}
-	match := strings.EqualFold(entity.typeName, wanted)
+	return wanted, negate
+}
+
+func commandEntityTypeMatches(entity commandEntity, wanted string) bool {
+	normalized, negate := r2110NormalizeSelectorType(wanted)
+	if normalized == "" {
+		return false
+	}
+	match := strings.EqualFold(entity.typeName, normalized)
 	if negate {
 		return !match
 	}
@@ -1287,25 +1297,24 @@ func (s *Server) teleportCommandEntity(entity commandEntity, dim world.Dimension
 
 // parseSelectorFloatRange 解析浮点范围（例如 -45..45、..90、0..、15），用于 x_rotation / y_rotation。
 func parseSelectorFloatRange(raw string) (float64, float64, error) {
-	raw = strings.TrimSpace(raw)
+	raw = r1101TrimSpaceASCII(raw)
 	if raw == "" {
 		return 0, 0, fmt.Errorf("范围不能为空")
 	}
-	if strings.Contains(raw, "..") {
-		parts := strings.SplitN(raw, "..", 2)
+	if loRaw, hiRaw, ok := strings.Cut(raw, ".."); ok {
 		lower := math.Inf(-1)
 		upper := math.Inf(1)
-		if strings.TrimSpace(parts[0]) != "" {
-			v, err := strconv.ParseFloat(strings.TrimSpace(parts[0]), 64)
+		if lo := r1101TrimSpaceASCII(loRaw); lo != "" {
+			v, err := strconv.ParseFloat(lo, 64)
 			if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
-				return 0, 0, fmt.Errorf("无效下界：%s", parts[0])
+				return 0, 0, fmt.Errorf("无效下界：%s", loRaw)
 			}
 			lower = v
 		}
-		if strings.TrimSpace(parts[1]) != "" {
-			v, err := strconv.ParseFloat(strings.TrimSpace(parts[1]), 64)
+		if hi := r1101TrimSpaceASCII(hiRaw); hi != "" {
+			v, err := strconv.ParseFloat(hi, 64)
 			if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
-				return 0, 0, fmt.Errorf("无效上界：%s", parts[1])
+				return 0, 0, fmt.Errorf("无效上界：%s", hiRaw)
 			}
 			upper = v
 		}
@@ -1335,36 +1344,41 @@ const maxSelectorAdvancementEntries = 64
 
 // parseSelectorAdvancements 解析 advancements={id=true/false,...} 条件。
 func parseSelectorAdvancements(raw string) (map[string]bool, error) {
-	raw = strings.TrimSpace(raw)
+	raw = r1101TrimSpaceASCII(raw)
 	if len(raw) < 2 || raw[0] != '{' || raw[len(raw)-1] != '}' {
 		return nil, fmt.Errorf("advancements 必须是花括号对象：%s", raw)
 	}
-	body := strings.TrimSpace(raw[1 : len(raw)-1])
+	body := r1101TrimSpaceASCII(raw[1 : len(raw)-1])
 	out := make(map[string]bool)
 	if body == "" {
 		return out, nil
 	}
-	for _, entry := range splitTopLevel(body, ',') {
-		entry = strings.TrimSpace(entry)
-		if entry == "" {
-			continue
+	start := 0
+	for start <= len(body) {
+		entry, next := r1410NextTopLevel(body, ',', start)
+		entry = r1101TrimSpaceASCII(entry)
+		if entry != "" {
+			if len(out) >= maxSelectorAdvancementEntries {
+				return nil, fmt.Errorf("advancements 条件数量超出上限 %d", maxSelectorAdvancementEntries)
+			}
+			kRaw, vRaw, ok := strings.Cut(entry, "=")
+			if !ok {
+				return nil, fmt.Errorf("advancements 条目无效：%s", entry)
+			}
+			id := strings.Trim(r1101TrimSpaceASCII(kRaw), `"'`)
+			if strings.IndexByte(id, ':') < 0 {
+				id = "minecraft:" + id
+			}
+			val, err := parseSNBTBool(r1101TrimSpaceASCII(vRaw))
+			if err != nil {
+				return nil, fmt.Errorf("advancements 值无效：%s", vRaw)
+			}
+			out[id] = val
 		}
-		if len(out) >= maxSelectorAdvancementEntries {
-			return nil, fmt.Errorf("advancements 条件数量超出上限 %d", maxSelectorAdvancementEntries)
+		if next < 0 {
+			break
 		}
-		kv := strings.SplitN(entry, "=", 2)
-		if len(kv) != 2 {
-			return nil, fmt.Errorf("advancements 条目无效：%s", entry)
-		}
-		id := strings.Trim(strings.TrimSpace(kv[0]), `"'`)
-		if !strings.Contains(id, ":") {
-			id = "minecraft:" + id
-		}
-		val, err := parseSNBTBool(strings.TrimSpace(kv[1]))
-		if err != nil {
-			return nil, fmt.Errorf("advancements 值无效：%s", kv[1])
-		}
-		out[id] = val
+		start = next
 	}
 	return out, nil
 }

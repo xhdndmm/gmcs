@@ -164,6 +164,7 @@ func (s *Server) zombieReinforcementSpawnPointLocked(source *mob, w *world.World
 	baseX := int(math.Floor(source.X))
 	baseY := int(math.Floor(source.Y))
 	baseZ := int(math.Floor(source.Z))
+	players := s.playerSnapshot()
 	const rangeSpan = zombieReinforcementRangeMax - zombieReinforcementRangeMin + 1
 	probe := mob{Kind: source.Kind, Dim: source.Dim}
 	for attempt := 0; attempt < zombieReinforcementAttempts; attempt++ {
@@ -177,7 +178,7 @@ func (s *Server) zombieReinforcementSpawnPointLocked(source *mob, w *world.World
 		if !s.insideBorder(fx, fz) || !w.ChunkLoaded(x, z) {
 			continue
 		}
-		if s.zombieReinforcementNearPlayerLocked(source.Dim, fx, fy, fz) {
+		if r2105ZombieReinforcementNearPlayer(players, source.Dim, fx, fy, fz) {
 			continue
 		}
 		probe.X, probe.Y, probe.Z = fx, fy, fz
@@ -193,7 +194,11 @@ func (s *Server) zombieReinforcementSpawnPointLocked(source *mob, w *world.World
 // zombieReinforcementNearPlayerLocked 报告候选点 7 格内是否有玩家；对应原版
 // ServerLevel.isCloseToPlayer(pos, 7.0)。调用方必须持有 entityMu。
 func (s *Server) zombieReinforcementNearPlayerLocked(dim world.Dimension, x, y, z float64) bool {
-	for _, player := range s.playerSnapshot() {
+	return r2105ZombieReinforcementNearPlayer(s.playerSnapshot(), dim, x, y, z)
+}
+
+func r2105ZombieReinforcementNearPlayer(players []*session, dim world.Dimension, x, y, z float64) bool {
+	for _, player := range players {
 		if player == nil || !player.isJoined() || player.isDead() || player.dimensionID() != dim {
 			continue
 		}
@@ -318,9 +323,17 @@ func (s *Server) zombieDoorToBreakLocked(w *world.World, m *mob, targetX, target
 	length := math.Sqrt(lenSq)
 	baseX := int(math.Floor(m.X))
 	baseZ := int(math.Floor(m.Z))
+	var reader aiChunkReader
+	reader.reset(w)
+	lowY := int(math.Floor(m.Y)) - 3
+	highY := int(math.Floor(m.Y)) + 2
+	flags := getAIStateFlags()
+	flagsLen := len(flags)
+	var colBuf [6]uint16
 	for dx := -1; dx <= 1; dx++ {
 		for dz := -1; dz <= 1; dz++ {
-			pos, state, name, ok := s.mobDoorAt(w, baseX+dx, baseZ+dz, m.Y)
+			bx, bz := baseX+dx, baseZ+dz
+			pos, state, name, ok := s.r2105MobDoorAtWithReader(&reader, bx, bz, lowY, highY, flags, flagsLen, &colBuf)
 			if !ok || isIronDoorName(name) || doorIsOpenState(name, state) {
 				continue
 			}
@@ -342,6 +355,47 @@ func (s *Server) zombieDoorToBreakLocked(w *world.World, m *mob, targetX, target
 			}
 			return pos, state, name, true
 		}
+	}
+	return [3]int{}, 0, "", false
+}
+
+func (s *Server) r2105MobDoorAtWithReader(r *aiChunkReader, x, z, lowY, highY int, flags []uint8, flagsLen int, colBuf *[6]uint16) ([3]int, uint16, string, bool) {
+	n := r.loadedColumn(x, lowY, highY, z, colBuf[:])
+	if n == 0 {
+		return [3]int{}, 0, "", false
+	}
+	for y := highY; y >= highY-4 && y >= world.WorldMinY; y-- {
+		idx := y - lowY
+		if idx < 0 || idx >= n {
+			continue
+		}
+		state := colBuf[idx]
+		if state == world.AirBlock || int(state) >= flagsLen || flags[state]&aiStateFlagDoor == 0 {
+			continue
+		}
+		name, ok := s.blockNameOf(state)
+		if !ok || !isDoorState(state) {
+			continue
+		}
+		half, _ := doorHalfOf(name, state)
+		if half == 1 {
+			y--
+			if y < world.WorldMinY {
+				return [3]int{}, 0, "", false
+			}
+			bidx := y - lowY
+			if bidx < 0 || bidx >= n {
+				return [3]int{}, 0, "", false
+			}
+			state = colBuf[bidx]
+			if state == world.AirBlock || int(state) >= flagsLen || flags[state]&aiStateFlagDoor == 0 {
+				return [3]int{}, 0, "", false
+			}
+		}
+		if name, ok = s.blockNameOf(state); !ok || !isDoorState(state) {
+			return [3]int{}, 0, "", false
+		}
+		return [3]int{x, y, z}, state, name, true
 	}
 	return [3]int{}, 0, "", false
 }
@@ -633,8 +687,9 @@ func (s *Server) parrotImitationSoundLocked(m *mob) (int32, bool) {
 	bestDistSq := mobParrotImitateRange * mobParrotImitateRange
 	bestID := int32(0)
 	bestFound := false
+	mdim, mx, mz := m.Dim, m.X, m.Z
 	for _, candidate := range s.mobs {
-		if candidate == nil || candidate == m || candidate.Dead || candidate.Dim != m.Dim {
+		if candidate == nil || candidate == m || candidate.Dead || candidate.Dim != mdim {
 			continue
 		}
 		if candidate.Kind >= mobKindCount {
@@ -648,7 +703,7 @@ func (s *Server) parrotImitationSoundLocked(m *mob) (int32, bool) {
 		if soundID < 0 {
 			continue
 		}
-		dx, dz := candidate.X-m.X, candidate.Z-m.Z
+		dx, dz := candidate.X-mx, candidate.Z-mz
 		distSq := dx*dx + dz*dz
 		if distSq > bestDistSq {
 			continue
@@ -1160,18 +1215,47 @@ func (s *Server) tickHoglinRepellent(w *world.World, m *mob, stats mobStats) boo
 	if w == nil || m.Kind != mobHoglin {
 		return false
 	}
+	repellents := r1407HoglinRepellentStates()
+	r0, r1 := repellents[0], repellents[1]
+	if r0 == 0 && r1 == 0 {
+		return false
+	}
 	blockX, blockY, blockZ := int(math.Floor(m.X)), int(math.Floor(m.Y)), int(math.Floor(m.Z))
-	for dy := -1; dy <= 1; dy++ {
-		for dx := -hoglinRepellentRadius; dx <= hoglinRepellentRadius; dx++ {
-			for dz := -hoglinRepellentRadius; dz <= hoglinRepellentRadius; dz++ {
-				if !s.hoglinRepellentAt(w, blockX+dx, blockY+dy, blockZ+dz) {
+	var reader aiChunkReader
+	reader.reset(w)
+	var col [3]uint16
+	bestI := 3
+	bestX, bestZ := 0, 0
+	y0, y1 := blockY-1, blockY+1
+	for dx := -hoglinRepellentRadius; dx <= hoglinRepellentRadius && bestI > 0; dx++ {
+		bx := blockX + dx
+		for dz := -hoglinRepellentRadius; dz <= hoglinRepellentRadius; dz++ {
+			bz := blockZ + dz
+			n := reader.loadedColumn(bx, y0, y1, bz, col[:])
+			if n > bestI {
+				n = bestI
+			}
+			for i := 0; i < n; i++ {
+				state := col[i]
+				if state == world.AirBlock {
 					continue
 				}
-				return s.moveMobAway(w, m, float64(blockX+dx)+0.5, float64(blockZ+dz)+0.5, stats.walkSpeed)
+				if (r0 != 0 && state == r0) || (r1 != 0 && state == r1) {
+					bestI = i
+					bestX = bx
+					bestZ = bz
+					break
+				}
+			}
+			if bestI == 0 {
+				break
 			}
 		}
 	}
-	return false
+	if bestI >= 3 {
+		return false
+	}
+	return s.moveMobAway(w, m, float64(bestX)+0.5, float64(bestZ)+0.5, stats.walkSpeed)
 }
 
 // zoglinPreyLocked 查找僵尸疣猪兽附近最近的活体生物。原版 Zoglin 的
@@ -1184,15 +1268,16 @@ func (s *Server) zoglinPreyLocked(source *mob) *mob {
 	var best *mob
 	follow := sourceFollowRange(source)
 	bestDistSq := follow * follow
+	sdim, sx, sz := source.Dim, source.X, source.Z
 	for _, candidate := range s.mobs {
-		if candidate == nil || candidate == source || candidate.Dead || candidate.Dim != source.Dim {
+		if candidate == nil || candidate == source || candidate.Dead || candidate.Dim != sdim {
 			continue
 		}
 		switch candidate.Kind {
 		case mobZoglin, mobCreeper:
 			continue
 		}
-		dx, dz := candidate.X-source.X, candidate.Z-source.Z
+		dx, dz := candidate.X-sx, candidate.Z-sz
 		distSq := dx*dx + dz*dz
 		if distSq <= bestDistSq {
 			best, bestDistSq = candidate, distSq
@@ -1304,15 +1389,39 @@ func (s *Server) mobNodeClear(w *world.World, x, y, z int, kind mobKind) bool {
 	if w == nil {
 		return false
 	}
+	height := mobBodyHeight(kind)
+	if height <= 0 {
+		return true
+	}
+	if _, ok := world.SectionIndex(y); !ok {
+		return false
+	}
+	if _, ok := world.SectionIndex(y + height - 1); !ok {
+		return false
+	}
 	width := mobBodyWidth(kind)
 	half := width / 2
+	var colBuf [8]uint16
 	for dx := -half; dx <= half; dx++ {
+		bx := x + dx
+		cx := bx >> 4
 		for dz := -half; dz <= half; dz++ {
-			for dy := 0; dy < mobBodyHeight(kind); dy++ {
-				if _, ok := world.SectionIndex(y + dy); !ok {
-					return false
+			bz := z + dz
+			chunk := w.LoadedChunk(cx, bz>>4)
+			if chunk == nil {
+				continue
+			}
+			if height <= len(colBuf) {
+				n := chunk.CopyColumn(bx&15, y, y+height-1, bz&15, colBuf[:height])
+				for i := 0; i < n; i++ {
+					if !s.isAirState(colBuf[i]) {
+						return false
+					}
 				}
-				if !s.isAirState(w.BlockAtNoLoad(x+dx, y+dy, z+dz)) {
+				continue
+			}
+			for dy := 0; dy < height; dy++ {
+				if !s.isAirState(w.BlockAtNoLoad(bx, y+dy, bz)) {
 					return false
 				}
 			}
@@ -1928,13 +2037,14 @@ func (s *Server) tickPiglinBarterPickupLocked(m *mob) (pendingPiglinBarter, bool
 		return pendingPiglinBarter{}, false
 	}
 	goldIngot := goldIngotItemID
+	mdim, mx, my, mz := m.Dim, m.X, m.Y, m.Z
 	for id, e := range s.items {
-		if e == nil || e.Dim != m.Dim || e.Stack.IsEmpty() {
+		if e == nil || e.Dim != mdim || e.Stack.IsEmpty() {
 			continue
 		}
-		if math.Abs(e.X-m.X) > piglinBarterPickupRange ||
-			math.Abs(e.Z-m.Z) > piglinBarterPickupRange ||
-			math.Abs(e.Y-m.Y) > piglinBarterPickupVerticalRange {
+		if math.Abs(e.X-mx) > piglinBarterPickupRange ||
+			math.Abs(e.Z-mz) > piglinBarterPickupRange ||
+			math.Abs(e.Y-my) > piglinBarterPickupVerticalRange {
 			continue
 		}
 		isIngot := e.Stack.ItemID == goldIngot
@@ -1964,8 +2074,8 @@ func (s *Server) tickPiglinBarterPickupLocked(m *mob) (pendingPiglinBarter, bool
 		m.PiglinBarterTicks = piglinBarterAdmireTicks
 		m.PiglinBarterResult = reward
 		return pendingPiglinBarter{
-			packet: pendingPacket{dim: m.Dim, packet: packet, x: e.X, z: e.Z},
-			dim:    m.Dim, x: m.X, y: m.Y, z: m.Z,
+			packet: pendingPacket{dim: mdim, packet: packet, x: e.X, z: e.Z},
+			dim:    mdim, x: mx, y: my, z: mz,
 		}, true
 	}
 	return pendingPiglinBarter{}, false

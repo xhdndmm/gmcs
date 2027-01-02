@@ -721,8 +721,8 @@ func isPointedDripstoneStart(w *world.World, x, y, z int, state uint16) bool {
 		return false
 	}
 	above := w.BlockAtNoLoad(x, y+1, z)
-	name, ok := registry.BlockNameByState(above)
-	return !ok || name != pointedDripstoneBlockName
+	_, isDripstone := pointedDripstonePropertiesOf(above)
+	return !isDripstone
 }
 
 // pointedDripstoneRoot 对应原版 findRootBlock：从锥体起点向上穿过同朝向的

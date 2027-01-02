@@ -3369,7 +3369,7 @@ func (s *Server) tickMobs(players []*session) {
 		if m.Dead {
 			// 僵尸在破门过程中死亡/被移除时清除客户端的破坏进度动画。
 			doorBreakPackets = append(doorBreakPackets, s.resetZombieDoorBreakLocked(m)...)
-			for _, passenger := range []*session{m.Passenger, m.Passenger2, m.Passenger3, m.Passenger4} {
+			for _, passenger := range [4]*session{m.Passenger, m.Passenger2, m.Passenger3, m.Passenger4} {
 				if passenger == nil {
 					continue
 				}
@@ -4152,7 +4152,7 @@ func (s *Server) tickMobs(players []*session) {
 		// 漂流条件之外；垂直位移由本函数直接写入 m.Y，AI 的地面吸附在柱内
 		// 不再改高度（见 mobGroundY）。
 		bubbleMoved := false
-		if feetState != world.AirBlock || m.BubbleColumnVelY != 0 {
+		if (feetState != world.AirBlock && r1704IsBubbleColumnState(r1704BubbleRanges(), feetState)) || m.BubbleColumnVelY != 0 {
 			bubbleMoved = mobBubbleColumnStep(mobWorld, m)
 		}
 		if bubbleMoved {

@@ -93,9 +93,9 @@ func r1706InitFireCaches() {
 		}
 		r1706DamageTypeFlags = dmgFlags
 
-		entNames := registry.SyncEntryNames("minecraft:entity_type")
-		breathe := make([]bool, len(entNames))
-		for i := range entNames {
+		entCount := registry.StaticEntryCount("minecraft:entity_type")
+		breathe := make([]bool, entCount)
+		for i := 0; i < entCount; i++ {
 			breathe[i] = registry.EntityTypeInTag("minecraft:can_breathe_under_water", int32(i))
 		}
 		r1706EntityBreatheWater = breathe
@@ -479,6 +479,10 @@ func mobCanBreatheUnderwater(m *mob) bool {
 	}
 	if mobKinds[m.Kind].aquatic {
 		return true
+	}
+	r1706InitFireCaches()
+	if m.TypeID >= 0 && int(m.TypeID) < len(r1706EntityBreatheWater) {
+		return r1706EntityBreatheWater[m.TypeID]
 	}
 	return registry.EntityTypeInTag("minecraft:can_breathe_under_water", m.TypeID)
 }

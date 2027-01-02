@@ -740,6 +740,7 @@ func (c *carvingContext) carveEllipsoid(centerX, centerY, centerZ, radiusX, radi
 	maxYBase := (maxY - chunkMinY) * 256
 	lastID := ^uint16(0)
 	lastReplaceable := false
+	noCapture := c.chunk.capture == nil && c.chunk.captureCompact == nil
 	for x := minX; x <= maxX; x++ {
 		nx := (float64(x) + 0.5 - centerX) / radiusX
 		nx2 := nx * nx
@@ -754,12 +755,12 @@ func (c *carvingContext) carveEllipsoid(centerX, centerY, centerZ, radiusX, radi
 			}
 			index := maxYBase + (z-chunkMinZ)*16 + localX
 			for y := maxY; y > minY; y-- {
-				ny := (float64(y) - 0.5 - centerY) / radiusY
-				if skipFilter.shouldSkip(nx, ny, nz, y) {
+				if mask[index] {
 					index -= 256
 					continue
 				}
-				if mask[index] {
+				ny := (float64(y) - 0.5 - centerY) / radiusY
+				if skipFilter.shouldSkip(nx, ny, nz, y) {
 					index -= 256
 					continue
 				}
@@ -787,28 +788,44 @@ func (c *carvingContext) carveEllipsoid(centerX, centerY, centerZ, radiusX, radi
 					// 原版 NetherWorldCarver.carveBlock：y <= minY+31 放岩浆，否则放
 					// cave_air（不是普通 air）。cave_air 与 air 的碰撞相同，但方块
 					// 状态会随区块数据下发，二者不能互换。
+					var outID uint16
 					if y <= chunkMinY+31 {
-						c.chunk.SetBlockID(x, y, z, blockIDLava)
+						outID = blockIDLava
 					} else {
-						c.chunk.SetBlockID(x, y, z, blockIDCaveAir)
+						outID = blockIDCaveAir
+					}
+					if noCapture {
+						c.chunk.setBlockIDInRange(x, y, z, outID)
+					} else {
+						c.chunk.SetBlockID(x, y, z, outID)
 					}
 					continue
 				}
 				if y <= lavaLevel {
-					c.chunk.SetBlockID(x, y, z, blockIDLava)
+					if noCapture {
+						c.chunk.setBlockIDInRange(x, y, z, blockIDLava)
+					} else {
+						c.chunk.SetBlockID(x, y, z, blockIDLava)
+					}
 					continue
 				}
 				kind, defaultBlock := c.aquifer.ComputeSubstance(x, y, z, 0)
 				if defaultBlock {
 					continue
 				}
+				var outID uint16
 				switch kind {
 				case fluidWater:
-					c.chunk.SetBlockID(x, y, z, blockIDWaterLevel0)
+					outID = blockIDWaterLevel0
 				case fluidLava:
-					c.chunk.SetBlockID(x, y, z, blockIDLava)
+					outID = blockIDLava
 				default:
-					c.chunk.SetBlockID(x, y, z, blockIDAir)
+					outID = blockIDAir
+				}
+				if noCapture {
+					c.chunk.setBlockIDInRange(x, y, z, outID)
+				} else {
+					c.chunk.SetBlockID(x, y, z, outID)
 				}
 				if kind != fluidAir && c.aquifer.ShouldScheduleFluidUpdate() {
 					c.chunk.markTerrainFluid(x, y, z)

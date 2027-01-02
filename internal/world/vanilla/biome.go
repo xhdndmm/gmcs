@@ -643,19 +643,33 @@ func (b *BiomeSource) climateNodes() *[6]*Node {
 // 原版 Climate.Sampler.sample 先把 quart 坐标左移 2 变成方块坐标
 // （QuartPos.fromQuart），再对这些方块坐标求值。
 func (b *BiomeSource) sample(nodes *[6]*Node, quartX, quartY, quartZ int) climateTarget {
+	target, _ := b.r2102SampleWithEntry(nodes, quartX, quartY, quartZ)
+	return target
+}
+
+func (b *BiomeSource) r2102SampleWithEntry(nodes *[6]*Node, quartX, quartY, quartZ int) (climateTarget, *climate2DEntry) {
 	if len(b.climate2DCache) == climate2DCacheSize && b.climate2DMask != 0 {
 		slot := ((quartX & 31) << 5) | (quartZ & 31)
 		entry := &b.climate2DCache[slot]
 		if !entry.valid || int(entry.qx) != quartX || int(entry.qz) != quartZ {
-			ctx2D := Context{X: quartX * 4, Y: 0, Z: quartZ * 4}
+			ctx2D := Context{X: quartX << 2, Y: 0, Z: quartZ << 2}
 			eval := b.router.evaluator
-			for i := 0; i < 6; i++ {
-				if b.climate2DMask&(1<<uint(i)) != 0 {
-					entry.values[i] = quantizeCoord(eval.Evaluate(nodes[i], ctx2D))
-				}
-			}
-			if b.depthLinear {
+			if b.climate2DMask == 0x2F && b.depthLinear {
+				entry.values[0] = quantizeCoord(eval.Evaluate(nodes[0], ctx2D))
+				entry.values[1] = quantizeCoord(eval.Evaluate(nodes[1], ctx2D))
+				entry.values[2] = quantizeCoord(eval.Evaluate(nodes[2], ctx2D))
+				entry.values[3] = quantizeCoord(eval.Evaluate(nodes[3], ctx2D))
+				entry.values[5] = quantizeCoord(eval.Evaluate(nodes[5], ctx2D))
 				entry.depthOffset = eval.Evaluate(b.depthOffsetNode, ctx2D)
+			} else {
+				for i := 0; i < 6; i++ {
+					if b.climate2DMask&(1<<uint(i)) != 0 {
+						entry.values[i] = quantizeCoord(eval.Evaluate(nodes[i], ctx2D))
+					}
+				}
+				if b.depthLinear {
+					entry.depthOffset = eval.Evaluate(b.depthOffsetNode, ctx2D)
+				}
 			}
 			entry.qx = int32(quartX)
 			entry.qz = int32(quartZ)
@@ -665,31 +679,31 @@ func (b *BiomeSource) sample(nodes *[6]*Node, quartX, quartY, quartZ int) climat
 		var target climateTarget
 		target.values = entry.values
 		if b.climate2DMask == 0x3F {
-			return target
+			return target, entry
 		}
 		if b.depthLinear {
 			g := b.depthGradNode
-			depthVal := clampedMap(float64(quartY*4), g.FromY, g.ToY, g.FromValue, g.ToValue) + entry.depthOffset
+			depthVal := clampedMap(float64(quartY<<2), g.FromY, g.ToY, g.FromValue, g.ToValue) + entry.depthOffset
 			target.values[4] = quantizeCoord(depthVal)
 			if b.climate2DMask == 0x2F { // 0,1,2,3,5 均为 2D，4 为 depthLinear
-				return target
+				return target, entry
 			}
 		}
-		ctx := Context{X: quartX * 4, Y: quartY * 4, Z: quartZ * 4}
+		ctx := Context{X: quartX << 2, Y: quartY << 2, Z: quartZ << 2}
 		eval := b.router.evaluator
 		for i := 0; i < 6; i++ {
 			if b.climate2DMask&(1<<uint(i)) == 0 && !(i == 4 && b.depthLinear) {
 				target.values[i] = quantizeCoord(eval.Evaluate(nodes[i], ctx))
 			}
 		}
-		return target
+		return target, entry
 	}
-	ctx := Context{X: quartX * 4, Y: quartY * 4, Z: quartZ * 4}
+	ctx := Context{X: quartX << 2, Y: quartY << 2, Z: quartZ << 2}
 	var target climateTarget
 	for i := range nodes {
 		target.values[i] = quantizeCoord(b.router.evaluator.Evaluate(nodes[i], ctx))
 	}
-	return target
+	return target, nil
 }
 
 func biomeL1Slot(key biomeKey) uint64 {
@@ -717,25 +731,21 @@ func (b *BiomeSource) BiomeAt(quartX, quartY, quartZ int) string {
 			return b.points[set.idx1].biome
 		}
 		nodes := b.climateNodes()
-		target := b.sample(nodes, quartX, quartY, quartZ)
+		target, entry := b.r2102SampleWithEntry(nodes, quartX, quartY, quartZ)
 		best := -1
-		if b.climate2DMask == 0x2F && b.depthLinear && target.values[4] <= 0 &&
-			b.tree != nil && b.tree.minDim[4] >= 0 && len(b.climate2DCache) == climate2DCacheSize {
-			cSlot := ((quartX & 31) << 5) | (quartZ & 31)
-			entry := &b.climate2DCache[cSlot]
-			if entry.valid && int(entry.qx) == quartX && int(entry.qz) == quartZ {
-				if entry.zeroDepthIdx >= 0 {
-					best = int(entry.zeroDepthIdx)
-				} else if entry.zeroDepthIdx == -1 {
-					zeroTarget := target
-					zeroTarget.values[4] = 0
-					zBest := b.queryTree(&zeroTarget)
-					if b.points[zBest].spans[4].min == 0 {
-						entry.zeroDepthIdx = int32(zBest)
-						best = zBest
-					} else {
-						entry.zeroDepthIdx = -2
-					}
+		if entry != nil && b.climate2DMask == 0x2F && b.depthLinear && target.values[4] <= 0 &&
+			b.tree != nil && b.tree.minDim[4] >= 0 {
+			if entry.zeroDepthIdx >= 0 {
+				best = int(entry.zeroDepthIdx)
+			} else if entry.zeroDepthIdx == -1 {
+				zeroTarget := target
+				zeroTarget.values[4] = 0
+				zBest := b.queryTree(&zeroTarget)
+				if b.points[zBest].spans[4].min == 0 {
+					entry.zeroDepthIdx = int32(zBest)
+					best = zBest
+				} else {
+					entry.zeroDepthIdx = -2
 				}
 			}
 		}

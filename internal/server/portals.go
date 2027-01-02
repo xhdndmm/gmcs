@@ -294,7 +294,7 @@ func (s *Server) tryUseFlintAndSteel(player *session, w *world.World, x, y, z in
 		return false
 	}
 	axis, interior, ok := "", portalInterior{}, false
-	for _, alongX := range []bool{true, false} {
+	for _, alongX := range [2]bool{true, false} {
 		if alongX {
 			axis = "x"
 		} else {
@@ -395,33 +395,49 @@ func (s *Server) tryPlaceEnderEye(player *session, w *world.World, x, y, z int, 
 	return true
 }
 
-var r1508EndPortalFrameEyeStates = sync.OnceValue(func() map[uint16]bool {
-	states := make(map[uint16]bool, 4)
+type r2107EndPortalFrameEyeLUTData struct {
+	minID uint16
+	maxID uint16
+	valid bool
+	eye   []bool
+}
+
+var r2107EndPortalFrameEyeLUT = sync.OnceValue(func() r2107EndPortalFrameEyeLUTData {
+	var data r2107EndPortalFrameEyeLUTData
 	id, ok := registry.BlockStateIDs["minecraft:end_portal_frame"]
 	if !ok {
-		return states
+		return data
 	}
 	r, ok := registry.BlockStateRangeOf(id)
-	if !ok || r.Name != "minecraft:end_portal_frame" {
-		return states
+	if !ok || r.Name != "minecraft:end_portal_frame" || r.End < r.Start {
+		return data
 	}
-	for s := r.Start; s <= r.End; s++ {
+	eye := make([]bool, int(r.End-r.Start)+1)
+	for s := r.Start; ; s++ {
 		if name, props, ok := registry.StateProps(s); ok && name == "minecraft:end_portal_frame" && props["eye"] == "true" {
-			states[s] = true
+			eye[s-r.Start] = true
 		}
 		if s == r.End {
 			break
 		}
 	}
-	return states
+	data.minID = r.Start
+	data.maxID = r.End
+	data.eye = eye
+	data.valid = true
+	return data
 })
 
 // endPortalRingComplete 报告以 (centerX, y, centerZ) 为中心的 12 个末地传送门
 // 框是否都已填充眼睛。
 func (s *Server) endPortalRingComplete(w *world.World, centerX, y, centerZ int) bool {
-	eyeStates := r1508EndPortalFrameEyeStates()
+	lut := r2107EndPortalFrameEyeLUT()
+	if !lut.valid {
+		return false
+	}
 	for _, offset := range endPortalFrameOffsets {
-		if !eyeStates[w.BlockAtNoLoad(centerX+offset[0], y, centerZ+offset[1])] {
+		state := w.BlockAtNoLoad(centerX+offset[0], y, centerZ+offset[1])
+		if state < lut.minID || state > lut.maxID || !lut.eye[state-lut.minID] {
 			return false
 		}
 	}
@@ -836,7 +852,7 @@ func (s *Server) travelThroughEndGateway(player *session, x, y, z float64, yaw, 
 	// 生成阶段的 end_gateway 方块实体携带 ExitPortal；有目标时优先使用。
 	var targetY int
 	exact := false
-	for _, dy := range []float64{0, 1} {
+	for _, dy := range [2]float64{0, 1} {
 		bx := int(math.Floor(x))
 		by := int(math.Floor(y + dy))
 		bz := int(math.Floor(z))
@@ -1080,7 +1096,7 @@ func (s *Server) buildNetherPortal(w *world.World, dim world.Dimension, x, y, z 
 	}
 	// 侧面柱与上下横梁（内部宽 2 高 3）。
 	for yy := feetY - 1; yy <= feetY+3; yy++ {
-		for _, du := range []int{-1, 2} {
+		for _, du := range [2]int{-1, 2} {
 			bx, bz := x+ux*du, z+uz*du
 			setPortalBlock(s, w, dim, bx, yy, bz, world.ObsidianBlock)
 		}
@@ -1105,7 +1121,7 @@ func (s *Server) buildNetherPortal(w *world.World, dim world.Dimension, x, y, z 
 // netherPortalHasOpenSide 报告 (x, y, z) 的水平四邻中是否至少有一列在
 // y..y+2 有可站立空气。用于避免把传送门选在四面封闭的 1×4 空气柱里。
 func netherPortalHasOpenSide(w *world.World, x, y, z int) bool {
-	for _, dir := range [][2]int{{1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
+	for _, dir := range [4][2]int{{1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
 		nx, nz := x+dir[0], z+dir[1]
 		open := true
 		for dy := 0; dy <= 2; dy++ {
@@ -1190,6 +1206,14 @@ func (s *Server) playPortalSound(player *session, x, y, z float64) {
 		protocol.SoundCategoryAmbient, x, y, z, 1, 1, 0))
 }
 
+type r2107PortalPoint struct{ x, y, z int }
+
+var r2107PortalVisitedPool = sync.Pool{
+	New: func() any {
+		return make(map[r2107PortalPoint]struct{}, 32)
+	},
+}
+
 // clearPortalsNear 在破坏黑曜石后清除与之相连的传送门方块
 // （近似原版“框架破坏后传送门熄灭”行为）。
 func (s *Server) clearPortalsNear(dim world.Dimension, x, y, z int) {
@@ -1197,7 +1221,6 @@ func (s *Server) clearPortalsNear(dim world.Dimension, x, y, z int) {
 	if w == nil {
 		return
 	}
-	type point struct{ x, y, z int }
 	hasAdjacent := false
 	for _, offset := range neighborOffsets6 {
 		ny := y + offset[1]
@@ -1212,12 +1235,20 @@ func (s *Server) clearPortalsNear(dim world.Dimension, x, y, z int) {
 	if !hasAdjacent {
 		return
 	}
-	queue := make([]point, 0, 16)
-	visited := make(map[point]struct{}, 16)
+	var queueBuf [32]r2107PortalPoint
+	queue := queueBuf[:0]
+	var clearedBuf [32]r2107PortalPoint
+	cleared := clearedBuf[:0]
+	visited := r2107PortalVisitedPool.Get().(map[r2107PortalPoint]struct{})
+	defer func() {
+		if len(visited) <= 2048 {
+			clear(visited)
+			r2107PortalVisitedPool.Put(visited)
+		}
+	}()
 	for _, offset := range neighborOffsets6 {
-		queue = append(queue, point{x + offset[0], y + offset[1], z + offset[2]})
+		queue = append(queue, r2107PortalPoint{x + offset[0], y + offset[1], z + offset[2]})
 	}
-	cleared := make([]point, 0, 16)
 	for head := 0; head < len(queue) && len(visited) < 1024; head++ {
 		pos := queue[head]
 		if _, seen := visited[pos]; seen {
@@ -1232,7 +1263,7 @@ func (s *Server) clearPortalsNear(dim world.Dimension, x, y, z int) {
 		}
 		cleared = append(cleared, pos)
 		for _, offset := range neighborOffsets6 {
-			next := point{pos.x + offset[0], pos.y + offset[1], pos.z + offset[2]}
+			next := r2107PortalPoint{pos.x + offset[0], pos.y + offset[1], pos.z + offset[2]}
 			if _, seen := visited[next]; !seen {
 				queue = append(queue, next)
 			}

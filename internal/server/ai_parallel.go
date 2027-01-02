@@ -239,9 +239,20 @@ func (ps *aiPathScratch) ensureClosures() {
 		feetBlock := ps.feetBlock
 		flags := ps.flags
 		flagsLen := len(flags)
+		lowY := feetBlock - 3
+		highY := feetBlock + 2
+		var colBuf [6]uint16
+		n := ps.reader.loadedColumn(x, lowY, highY, z, colBuf[:])
+		if n == 0 {
+			return false
+		}
 		doorStart := feetBlock + 2
 		for y := doorStart; y >= doorStart-4 && y >= world.WorldMinY; y-- {
-			state := ps.reader.blockAt(x, y, z)
+			idx := y - lowY
+			if idx < 0 || idx >= n {
+				continue
+			}
+			state := colBuf[idx]
 			if state == world.AirBlock || int(state) >= flagsLen || flags[state]&aiStateFlagDoor == 0 {
 				continue
 			}
@@ -251,7 +262,11 @@ func (ps *aiPathScratch) ensureClosures() {
 			}
 			half, _ := doorHalfOf(name, state)
 			if half == 1 {
-				state = ps.reader.blockAt(x, y-1, z)
+				bidx := y - 1 - lowY
+				if bidx < 0 || bidx >= n {
+					break
+				}
+				state = colBuf[bidx]
 				name, ok = s.blockNameOf(state)
 				if !ok || int(state) >= flagsLen || flags[state]&aiStateFlagDoor == 0 {
 					break
@@ -261,7 +276,11 @@ func (ps *aiPathScratch) ensureClosures() {
 		}
 		gateStart := feetBlock + 1
 		for y := gateStart; y >= gateStart-2 && y >= world.WorldMinY; y-- {
-			state := ps.reader.blockAt(x, y, z)
+			idx := y - lowY
+			if idx < 0 || idx >= n {
+				continue
+			}
+			state := colBuf[idx]
 			if state == world.AirBlock || int(state) >= flagsLen || flags[state]&aiStateFlagFenceGate == 0 {
 				continue
 			}
@@ -887,17 +906,22 @@ func computeMobSensesWithReader(s *Server, r *aiChunkReader, m *mob, stats mobSt
 	followRangeSmaller := effectiveFollowRange < stats.followRange
 	isTamedWolf := m.Kind == mobWolf && m.Tamed
 	isUnangryPiglin := m.Kind == mobPiglin && !m.Angry
-	hasHurtBy := m.HurtByName != ""
-	hasTarget := m.TargetName != ""
+	mX, mY, mZ := m.X, m.Y, m.Z
+	hasOwner := m.Tamed && m.Owner != ""
+	mOwner := m.Owner
+	mHurtByName := m.HurtByName
+	mTargetName := m.TargetName
+	hasHurtBy := mHurtByName != ""
+	hasTarget := mTargetName != ""
 	var worldAge int64
 	if isTamedWolf {
 		worldAge = s.worldAge.Load()
 	}
 	for i := range targets {
 		target := &targets[i]
-		dx := target.x - m.X
-		dy := target.y - m.Y
-		dz := target.z - m.Z
+		dx := target.x - mX
+		dy := target.y - mY
+		dz := target.z - mZ
 		horizontalDistanceSq := dx*dx + dz*dz
 		distanceSq := horizontalDistanceSq + dy*dy
 		if horizontalDistanceSq < senses.playerDistanceSq {
@@ -907,7 +931,7 @@ func computeMobSensesWithReader(s *Server, r *aiChunkReader, m *mob, stats mobSt
 		if distanceSq < senses.nearestPlayerDistanceSq {
 			senses.nearestPlayerDistanceSq = distanceSq
 		}
-		if m.Tamed && m.Owner != "" && target.player.name == m.Owner {
+		if hasOwner && target.player.name == mOwner {
 			senses.ownerPlayer = target.player
 		}
 		// 驯服狼的主人的最近攻击者（玩家）优先级高于普通索敌。
@@ -923,13 +947,13 @@ func computeMobSensesWithReader(s *Server, r *aiChunkReader, m *mob, stats mobSt
 				senses.ownerTargetDistanceSq = horizontalDistanceSq
 			}
 		}
-		if hasHurtBy && target.player.name == m.HurtByName && target.attackable &&
+		if hasHurtBy && target.player.name == mHurtByName && target.attackable &&
 			!(horizontalDistanceSq > 4 && target.invisible) {
 			senses.attackerPlayer = target.player
 			senses.attackerDistanceSq = horizontalDistanceSq
 			senses.attackerIdx = i
 		}
-		if hasTarget && target.player.name == m.TargetName && target.attackable &&
+		if hasTarget && target.player.name == mTargetName && target.attackable &&
 			!(horizontalDistanceSq > 4 && target.invisible) {
 			senses.retained = target.player
 			senses.retainedDistanceSq = horizontalDistanceSq
@@ -941,7 +965,7 @@ func computeMobSensesWithReader(s *Server, r *aiChunkReader, m *mob, stats mobSt
 			!(horizontalDistanceSq > 4 && target.invisible) &&
 			!(followRangeSmaller && horizontalDistanceSq > followRangeSq) {
 			if horizontalDistanceSq <= followRangeSq &&
-				!aiTargetSightSegmentClearWithReader(r, m.X, m.Y+mobEyeHeight, m.Z, target.x, target.y+mobEyeHeight, target.z) {
+				!aiTargetSightSegmentClearWithReader(r, mX, mY+mobEyeHeight, mZ, target.x, target.y+mobEyeHeight, target.z) {
 				continue
 			}
 			senses.nearestDistanceSq = horizontalDistanceSq
@@ -1174,9 +1198,20 @@ func (s *Server) aiPathOpenableGrid(r *aiChunkReader, m *mob) world.PathOpenable
 	flags := getAIStateFlags()
 	flagsLen := len(flags)
 	return func(x, z int) bool {
+		lowY := feetBlock - 3
+		highY := feetBlock + 2
+		var colBuf [6]uint16
+		n := r.loadedColumn(x, lowY, highY, z, colBuf[:])
+		if n == 0 {
+			return false
+		}
 		doorStart := feetBlock + 2
 		for y := doorStart; y >= doorStart-4 && y >= world.WorldMinY; y-- {
-			state := r.blockAt(x, y, z)
+			idx := y - lowY
+			if idx < 0 || idx >= n {
+				continue
+			}
+			state := colBuf[idx]
 			if state == world.AirBlock || int(state) >= flagsLen || flags[state]&aiStateFlagDoor == 0 {
 				continue
 			}
@@ -1186,7 +1221,11 @@ func (s *Server) aiPathOpenableGrid(r *aiChunkReader, m *mob) world.PathOpenable
 			}
 			half, _ := doorHalfOf(name, state)
 			if half == 1 {
-				state = r.blockAt(x, y-1, z)
+				bidx := y - 1 - lowY
+				if bidx < 0 || bidx >= n {
+					break
+				}
+				state = colBuf[bidx]
 				name, ok = s.blockNameOf(state)
 				if !ok || int(state) >= flagsLen || flags[state]&aiStateFlagDoor == 0 {
 					break
@@ -1196,7 +1235,11 @@ func (s *Server) aiPathOpenableGrid(r *aiChunkReader, m *mob) world.PathOpenable
 		}
 		gateStart := feetBlock + 1
 		for y := gateStart; y >= gateStart-2 && y >= world.WorldMinY; y-- {
-			state := r.blockAt(x, y, z)
+			idx := y - lowY
+			if idx < 0 || idx >= n {
+				continue
+			}
+			state := colBuf[idx]
 			if state == world.AirBlock || int(state) >= flagsLen || flags[state]&aiStateFlagFenceGate == 0 {
 				continue
 			}

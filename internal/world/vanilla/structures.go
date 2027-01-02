@@ -593,6 +593,24 @@ func isInlineStepStructure(entry chunkStructureEntry) bool {
 	return adapt == "" || adapt == "none"
 }
 
+var r2103StructRandomMapPool = sync.Pool{
+	New: func() any {
+		return make(map[string]*legacyRandom, 8)
+	},
+}
+
+func r2103AcquireStructRandoms() map[string]*legacyRandom {
+	return r2103StructRandomMapPool.Get().(map[string]*legacyRandom)
+}
+
+func r2103ReleaseStructRandoms(m map[string]*legacyRandom) {
+	if m == nil || len(m) > 64 {
+		return
+	}
+	clear(m)
+	r2103StructRandomMapPool.Put(m)
+}
+
 func (r *Router) applyStructuresExceptInlineSurface(chunk *GeneratedChunk, biomes *BiomeSource, skipTerrainAdaptation bool) {
 	if !r.structuresEnabled {
 		return
@@ -603,7 +621,8 @@ func (r *Router) applyStructuresExceptInlineSurface(chunk *GeneratedChunk, biome
 	}
 	decorationRandom := newFeatureWorldgenRandom()
 	decorationSeed := decorationRandom.setDecorationSeed(r.seed, chunk.MinX, chunk.MinZ)
-	structureRandoms := make(map[string]*legacyRandom)
+	structureRandoms := r2103AcquireStructRandoms()
+	defer r2103ReleaseStructRandoms(structureRandoms)
 	var world *featureWorld
 	for step := 0; step <= 10; step++ {
 		entries := byStep[step]
@@ -641,7 +660,8 @@ func (r *Router) applyStructures(chunk *GeneratedChunk, biomes *BiomeSource, ski
 	}
 	decorationRandom := newFeatureWorldgenRandom()
 	decorationSeed := decorationRandom.setDecorationSeed(r.seed, chunk.MinX, chunk.MinZ)
-	structureRandoms := make(map[string]*legacyRandom)
+	structureRandoms := r2103AcquireStructRandoms()
+	defer r2103ReleaseStructRandoms(structureRandoms)
 	var featureWorld *featureWorld
 	for setIndex, set := range runtime.sets {
 		if len(set.Structures) == 0 {

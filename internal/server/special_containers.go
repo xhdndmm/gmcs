@@ -85,14 +85,26 @@ var bannerItemIDSet = sync.OnceValue(func() map[int32]struct{} {
 	return m
 })
 
+var r2108PatternTagCache sync.Map // map[int32]string (empty string means not a pattern item)
+
 // isPatternItem 返回旗帜图案物品提供的图案标签名。
 func isPatternItem(stack item.Stack) (string, bool) {
+	if stack.IsEmpty() {
+		return "", false
+	}
+	if cached, ok := r2108PatternTagCache.Load(stack.ItemID); ok {
+		tag := cached.(string)
+		return tag, tag != ""
+	}
 	name, ok := specialItemName(stack)
 	if !ok || len(name) <= len("_banner_pattern") || name[len(name)-len("_banner_pattern"):] != "_banner_pattern" {
+		r2108PatternTagCache.Store(stack.ItemID, "")
 		return "", false
 	}
 	short := name[len("minecraft:") : len(name)-len("_banner_pattern")]
-	return "minecraft:pattern_item/" + short, true
+	tag := "minecraft:pattern_item/" + short
+	r2108PatternTagCache.Store(stack.ItemID, tag)
+	return tag, true
 }
 
 // isLecternBook 报告物品是否属于 minecraft:lectern_books 标签。
@@ -270,8 +282,11 @@ func (s *Server) sendLecternContent(player *session) {
 		return
 	}
 	book := state.bookStack()
+	var bookBuf [64]byte
+	var cursorBuf [64]byte
+	slots := [1][]byte{book.AppendSlot(bookBuf[:0])}
 	if err := player.writePacket(protocol.EncodeContainerSetContent(
-		player.windowID, player.windowState, [][]byte{book.AppendSlot(nil)}, player.getCursor().AppendSlot(nil))); err != nil {
+		player.windowID, player.windowState, slots[:], player.getCursor().AppendSlot(cursorBuf[:0]))); err != nil {
 		return
 	}
 	if page, ok := state.takePage(); ok {
@@ -327,6 +342,8 @@ func (s *Server) flushLectern(state *lecternState) {
 // gmcs 的 lecternState 持有副本，不同步会让关闭/翻页时的 flushLectern 把旧书
 // 写回方块实体（复制物品）或把已取出的书记回（物品丢失）。
 func (s *Server) syncLecternWindowBook(dim world.Dimension, pos [3]int, book item.Stack) {
+	var bookBuf [64]byte
+	encodedBook := book.AppendSlot(bookBuf[:0])
 	for _, player := range s.playerSnapshot() {
 		state := player.getLectern()
 		if state == nil {
@@ -340,7 +357,7 @@ func (s *Server) syncLecternWindowBook(dim world.Dimension, pos [3]int, book ite
 		}
 		state.setBook(book)
 		page, _ := state.pageInfo()
-		player.tryWrite(protocol.EncodeSetContainerSlot(player.windowID, player.windowState, lecternSlotBook, book.AppendSlot(nil)))
+		player.tryWrite(protocol.EncodeSetContainerSlot(player.windowID, player.windowState, lecternSlotBook, encodedBook))
 		player.tryWrite(protocol.EncodeSetContainerProperty(player.windowID, lecternDataPage, int16(page)))
 	}
 }
@@ -401,7 +418,8 @@ func (s *Server) handleLecternButton(player *session, buttonID int32) {
 		_ = state.removeBook()
 		if book.IsEmpty() {
 			s.lecternMu.Unlock()
-			player.tryWrite(protocol.EncodeSetContainerSlot(player.windowID, player.windowState, lecternSlotBook, item.Empty().AppendSlot(nil)))
+			var emptyBuf [8]byte
+			player.tryWrite(protocol.EncodeSetContainerSlot(player.windowID, player.windowState, lecternSlotBook, item.Empty().AppendSlot(emptyBuf[:0])))
 			s.syncLecternPage(player, state)
 			return
 		}
@@ -414,8 +432,9 @@ func (s *Server) handleLecternButton(player *session, buttonID int32) {
 			left.Count = remaining
 			s.dropFromContainer(player, left)
 		} else {
+			var slotBuf [64]byte
 			for _, slot := range changed {
-				player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), player.inventory.Get(slot).AppendSlot(nil)))
+				player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), player.inventory.Get(slot).AppendSlot(slotBuf[:0])))
 			}
 		}
 		s.syncLecternWindowBook(dim, pos, item.Empty())
@@ -739,16 +758,33 @@ func (s *Server) openLoom(player *session, x, y, z int) {
 	s.sendLoomContent(player)
 }
 
+// r2108EncodeContainerContentPacket encodes a ContainerSetContent packet using the shared slot scratch pool.
+func r2108EncodeContainerContentPacket(windowID, windowState int32, backing slotBacking, cursor item.Stack) []byte {
+	n := backing.SlotCount()
+	sc := r2010AcquireSlotEncodeScratch(n)
+	for i := 0; i < n; i++ {
+		start := len(sc.buf)
+		sc.buf = backing.Get(i).AppendSlot(sc.buf)
+		sc.ranges[i] = [2]int{start, len(sc.buf)}
+	}
+	cursorStart := len(sc.buf)
+	sc.buf = cursor.AppendSlot(sc.buf)
+	carried := sc.buf[cursorStart:]
+	for i, r := range sc.ranges {
+		sc.slots[i] = sc.buf[r[0]:r[1]]
+	}
+	pkt := protocol.EncodeContainerSetContent(windowID, windowState, sc.slots, carried)
+	r2010ReleaseSlotEncodeScratch(sc)
+	return pkt
+}
+
 func (s *Server) sendLoomContent(player *session) {
 	state := player.getLoom()
 	if state == nil {
 		return
 	}
 	backing := loomSlotBacking{player: player, state: state}
-	slots := r1507EncodeSlotBacking(backing)
-	var cursorBuf [64]byte
-	_ = player.writePacket(protocol.EncodeContainerSetContent(
-		player.windowID, player.windowState, slots, player.getCursor().AppendSlot(cursorBuf[:0])))
+	_ = player.writePacket(r2108EncodeContainerContentPacket(player.windowID, player.windowState, backing, player.getCursor()))
 	s.syncLoomSelection(player, state)
 }
 
@@ -766,12 +802,13 @@ func (s *Server) closeLoom(player *session, sendClose bool) {
 	}
 	windowID := player.windowID
 	s.releaseCursor(player)
+	var slotBuf [64]byte
 	for slot := 0; slot < loomResultSlot; slot++ {
 		stack := state.input(slot)
 		if !stack.IsEmpty() {
 			remaining, changed := player.inventory.Add(stack)
 			for _, index := range changed {
-				player.tryWrite(protocol.EncodeSetPlayerInventory(int32(index), player.inventory.Get(index).AppendSlot(nil)))
+				player.tryWrite(protocol.EncodeSetPlayerInventory(int32(index), player.inventory.Get(index).AppendSlot(slotBuf[:0])))
 			}
 			if remaining > 0 {
 				left := stack
@@ -812,7 +849,8 @@ func (s *Server) handleLoomButton(player *session, buttonID int32) {
 func (s *Server) refreshLoomResult(player *session, state *loomState) {
 	player.windowState++
 	result := state.result()
-	player.tryWrite(protocol.EncodeSetContainerSlot(player.windowID, player.windowState, loomResultSlot, result.AppendSlot(nil)))
+	var slotBuf [64]byte
+	player.tryWrite(protocol.EncodeSetContainerSlot(player.windowID, player.windowState, loomResultSlot, result.AppendSlot(slotBuf[:0])))
 }
 
 // loomResultClick 处理结果槽点击（取走产物并消耗输入）。
@@ -926,43 +964,63 @@ func (st *cartographyState) mapDataSnapshot() (scale int32, locked, ok bool) {
 // 原版只看 filled_map 物品，并要求 MapItem.getSavedData 非空；仅携带
 // map_id 组件的其它物品（例如用命令改出的纸）不能进入地图分支，克隆
 // 同样要求地图数据存在。克隆不修改地图数据，结果与输入共享同一 MapID。
+type r2108CartographyItemIDs struct {
+	filledMap int32
+	paper     int32
+	glassPane int32
+	emptyMap  int32
+}
+
+var r2108CartographyIDs = sync.OnceValue(func() r2108CartographyItemIDs {
+	filledMap, _ := registry.ItemID("minecraft:filled_map")
+	paper, _ := registry.ItemID("minecraft:paper")
+	glassPane, _ := registry.ItemID("minecraft:glass_pane")
+	emptyMap, _ := registry.ItemID("minecraft:map")
+	return r2108CartographyItemIDs{
+		filledMap: filledMap,
+		paper:     paper,
+		glassPane: glassPane,
+		emptyMap:  emptyMap,
+	}
+})
+
 func (st *cartographyState) result() item.Stack {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	if st.mapItem.IsEmpty() || st.addition.IsEmpty() {
 		return item.Empty()
 	}
-	mapName, ok := specialItemName(st.mapItem)
-	if !ok || mapName != "minecraft:filled_map" {
+	ids := r2108CartographyIDs()
+	if ids.filledMap == 0 || st.mapItem.ItemID != ids.filledMap {
 		return item.Empty()
 	}
 	if _, ok := st.mapItem.MapID(); !ok {
 		return item.Empty()
 	}
-	additionName, ok := specialItemName(st.addition)
-	if !ok {
+	additionID := st.addition.ItemID
+	if additionID != ids.paper && additionID != ids.glassPane && additionID != ids.emptyMap {
 		return item.Empty()
 	}
 	scale, locked, ok := st.mapDataSnapshot()
 	if !ok {
 		return item.Empty()
 	}
-	switch additionName {
-	case "minecraft:paper":
+	switch additionID {
+	case ids.paper:
 		if locked || scale >= mapMaxScale {
 			return item.Empty()
 		}
 		result := st.mapItem
 		result.Count = 1
 		return result.WithMapPostProcessing(1) // SCALE
-	case "minecraft:glass_pane":
+	case ids.glassPane:
 		if locked {
 			return item.Empty()
 		}
 		result := st.mapItem
 		result.Count = 1
 		return result.WithMapPostProcessing(0) // LOCK
-	case "minecraft:map":
+	case ids.emptyMap:
 		// 克隆只复制物品引用（同一 MapID），不创建或复制 MapState。
 		result := st.mapItem
 		result.Count = 2
@@ -1032,18 +1090,21 @@ func (b cartographySlotBacking) Set(index int, stack item.Stack) {
 func (b cartographySlotBacking) Supported(index int) bool { return index != cartographyResultSlot }
 
 func (b cartographySlotBacking) CanPlace(slot int, stack item.Stack) bool {
+	if stack.IsEmpty() {
+		return true
+	}
+	ids := r2108CartographyIDs()
 	switch slot {
 	case cartographyMapSlot:
 		// 原版地图槽只接受 filled_map，且结果需要 map_id。
-		name, ok := specialItemName(stack)
-		if !ok || name != "minecraft:filled_map" {
+		if ids.filledMap == 0 || stack.ItemID != ids.filledMap {
 			return false
 		}
-		_, ok = stack.MapID()
+		_, ok := stack.MapID()
 		return ok
 	case cartographyAdditionSlot:
-		name, ok := specialItemName(stack)
-		return ok && (name == "minecraft:paper" || name == "minecraft:map" || name == "minecraft:glass_pane")
+		id := stack.ItemID
+		return id != 0 && (id == ids.paper || id == ids.emptyMap || id == ids.glassPane)
 	}
 	return true
 }
@@ -1073,10 +1134,7 @@ func (s *Server) sendCartographyContent(player *session) {
 		return
 	}
 	backing := cartographySlotBacking{player: player, state: state}
-	slots := r1507EncodeSlotBacking(backing)
-	var cursorBuf [64]byte
-	_ = player.writePacket(protocol.EncodeContainerSetContent(
-		player.windowID, player.windowState, slots, player.getCursor().AppendSlot(cursorBuf[:0])))
+	_ = player.writePacket(r2108EncodeContainerContentPacket(player.windowID, player.windowState, backing, player.getCursor()))
 }
 
 // closeCartography 关闭制图台窗口：输入槽归还背包。
@@ -1088,12 +1146,13 @@ func (s *Server) closeCartography(player *session, sendClose bool) {
 	player.setCartography(nil)
 	windowID := player.windowID
 	s.releaseCursor(player)
+	var slotBuf [64]byte
 	for slot := 0; slot < cartographyResultSlot; slot++ {
 		stack := state.input(slot)
 		if !stack.IsEmpty() {
 			remaining, changed := player.inventory.Add(stack)
 			for _, index := range changed {
-				player.tryWrite(protocol.EncodeSetPlayerInventory(int32(index), player.inventory.Get(index).AppendSlot(nil)))
+				player.tryWrite(protocol.EncodeSetPlayerInventory(int32(index), player.inventory.Get(index).AppendSlot(slotBuf[:0])))
 			}
 			if remaining > 0 {
 				left := stack
@@ -1258,7 +1317,8 @@ func (s *Server) tryUseLectern(player *session, w *world.World, dim world.Dimens
 			remaining = item.Empty()
 		}
 		player.inventory.Set(player.selectedHotbarSlot(), remaining)
-		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(player.selectedHotbarSlot()), remaining.AppendSlot(nil)))
+		var slotBuf [64]byte
+		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(player.selectedHotbarSlot()), remaining.AppendSlot(slotBuf[:0])))
 		player.cancelUseItem()
 	}
 	s.openLectern(player, x, y, z)
@@ -1565,28 +1625,54 @@ func signFrontSide(state uint16, player *session, pos [3]int) bool {
 	return diff <= 90
 }
 
+type r2108SignYRotEntry struct {
+	yRot float64
+	ok   bool
+}
+
+var (
+	r2108SignYRotCache sync.Map // map[uint16]r2108SignYRotEntry
+	r2108RotationStrs  = [16]string{
+		"0", "1", "2", "3", "4", "5", "6", "7",
+		"8", "9", "10", "11", "12", "13", "14", "15",
+	}
+	r2108WetStrs    = [2]string{"false", "true"}
+	r2108FacingStrs = [4]string{"north", "south", "west", "east"}
+)
+
 // signOrientationYRot 解析告示牌状态的 rotation/facing。告示牌状态没有进入
 // BlockPropertyStates 的反向属性表，因此用 SignState 对 16 个 rotation 与
 // 4 个 facing 做小范围反查。
 func signOrientationYRot(name string, state uint16) (float64, bool) {
+	if cached, ok := r2108SignYRotCache.Load(state); ok {
+		entry := cached.(r2108SignYRotEntry)
+		return entry.yRot, entry.ok
+	}
+	props := make(map[string]string, 2)
 	for rotation := 0; rotation < 16; rotation++ {
-		for _, wet := range []string{"false", "true"} {
-			if candidate, ok := registry.SignState(name, map[string]string{
-				"rotation": strconv.Itoa(rotation), "waterlogged": wet,
-			}); ok && candidate == state {
-				return float64(rotation) * 22.5, true
+		props["rotation"] = r2108RotationStrs[rotation]
+		for _, wet := range r2108WetStrs {
+			props["waterlogged"] = wet
+			if candidate, ok := registry.SignState(name, props); ok && candidate == state {
+				entry := r2108SignYRotEntry{yRot: float64(rotation) * 22.5, ok: true}
+				r2108SignYRotCache.Store(state, entry)
+				return entry.yRot, true
 			}
 		}
 	}
-	for _, facing := range []string{"north", "south", "west", "east"} {
-		for _, wet := range []string{"false", "true"} {
-			if candidate, ok := registry.SignState(name, map[string]string{
-				"facing": facing, "waterlogged": wet,
-			}); ok && candidate == state {
-				return signFacingYRot(facing)
+	delete(props, "rotation")
+	for _, facing := range r2108FacingStrs {
+		props["facing"] = facing
+		for _, wet := range r2108WetStrs {
+			props["waterlogged"] = wet
+			if candidate, ok := registry.SignState(name, props); ok && candidate == state {
+				yRot, ok := signFacingYRot(facing)
+				r2108SignYRotCache.Store(state, r2108SignYRotEntry{yRot: yRot, ok: ok})
+				return yRot, ok
 			}
 		}
 	}
+	r2108SignYRotCache.Store(state, r2108SignYRotEntry{})
 	return 0, false
 }
 
@@ -1600,17 +1686,28 @@ func signTextHasMessage(lines [4]string) bool {
 	return false
 }
 
+type r2108SignApplicatorItemIDs struct {
+	glowInkSac int32
+	honeycomb  int32
+}
+
+var r2108SignApplicatorIDs = sync.OnceValue(func() r2108SignApplicatorItemIDs {
+	glow, _ := registry.ItemID("minecraft:glow_ink_sac")
+	comb, _ := registry.ItemID("minecraft:honeycomb")
+	return r2108SignApplicatorItemIDs{glowInkSac: glow, honeycomb: comb}
+})
+
 // signApplicator 返回手持物品对应的 SignApplicator 类型与染料颜色。
 // kind 取 "dye"、"glow"、"wax"；非告示牌可用物品时 ok=false。
 func signApplicator(stack item.Stack) (kind string, color uint8, ok bool) {
-	name, ok := registry.ItemName(stack.ItemID)
-	if !ok {
+	if stack.IsEmpty() {
 		return "", 0, false
 	}
-	switch name {
-	case "minecraft:glow_ink_sac":
+	ids := r2108SignApplicatorIDs()
+	if ids.glowInkSac != 0 && stack.ItemID == ids.glowInkSac {
 		return "glow", 0, true
-	case "minecraft:honeycomb":
+	}
+	if ids.honeycomb != 0 && stack.ItemID == ids.honeycomb {
 		return "wax", 0, true
 	}
 	colorID, ok := dyeColorOf(stack)
@@ -1631,14 +1728,20 @@ func (s *Server) playSignSound(dim world.Dimension, pos [3]int, soundName string
 	s.writeToNearbyPlayers(packet, dim, float64(pos[0])+0.5, float64(pos[2])+0.5, nil)
 }
 
+var r2108SignColorNames = [16]string{
+	"white", "orange", "magenta", "light_blue",
+	"yellow", "lime", "pink", "gray",
+	"light_gray", "cyan", "purple", "blue",
+	"brown", "green", "red", "black",
+}
+
 // signColorName 把 DyeColor 序号转成原版 SignText.color 的字符串名（不带
 // minecraft: 前缀与 _dye 后缀）。
 func signColorName(color uint8) string {
-	if int(color) >= len(dyeColorNames) {
+	if int(color) >= len(r2108SignColorNames) {
 		color = signDefaultColor
 	}
-	name := strings.TrimPrefix(dyeColorNames[color], "minecraft:")
-	return strings.TrimSuffix(name, "_dye")
+	return r2108SignColorNames[color]
 }
 
 // signColorIndex 解析 /data 中告示牌文本颜色：接受 DyeColor 字符串（带或不带
@@ -1647,8 +1750,7 @@ func signColorIndex(raw string) (uint8, bool) {
 	trimmed := strings.ToLower(strings.Trim(strings.TrimSpace(raw), `"'`))
 	trimmed = strings.TrimPrefix(trimmed, "minecraft:")
 	trimmed = strings.TrimSuffix(trimmed, "_dye")
-	for i, name := range dyeColorNames {
-		short := strings.TrimSuffix(strings.TrimPrefix(name, "minecraft:"), "_dye")
+	for i, short := range r2108SignColorNames {
 		if trimmed == short {
 			return uint8(i), true
 		}
@@ -1694,21 +1796,21 @@ func appendSignTextNBT(dst []byte, name string, lines, filtered [4]string, meta 
 // NBT 字段对照 SignBlockEntity.saveAdditional/getUpdateTag：
 // id、x、y、z、front_text、back_text、is_waxed。
 func encodeSignBlockEntityData(typeID int32, pos [3]int, front, back, frontFiltered, backFiltered [4]string, state signState) []byte {
-	nbt := []byte{nbtTagCompound}
-	typeName, _ := registry.StaticEntryName("minecraft:block_entity_type", typeID)
-	nbt = appendNBTFieldString(nbt, "id", typeName)
-	nbt = appendNBTFieldInt(nbt, "x", int32(pos[0]))
-	nbt = appendNBTFieldInt(nbt, "y", int32(pos[1]))
-	nbt = appendNBTFieldInt(nbt, "z", int32(pos[2]))
-	nbt = appendSignTextNBT(nbt, "front_text", front, frontFiltered, state.front)
-	nbt = appendSignTextNBT(nbt, "back_text", back, backFiltered, state.back)
-	nbt = appendNBTFieldByte(nbt, "is_waxed", byte(boolByte(state.waxed)))
-	nbt = append(nbt, nbtTagEnd)
-
-	packet := protocol.AppendVarInt(nil, int32(protocol.PlayPacketIDBlockEntityData))
+	packet := make([]byte, 0, 256)
+	packet = protocol.AppendVarInt(packet, int32(protocol.PlayPacketIDBlockEntityData))
 	packet = protocol.AppendInt64(packet, protocol.PackPosition(pos[0], pos[1], pos[2]))
 	packet = protocol.AppendVarInt(packet, typeID)
-	return append(packet, nbt...)
+
+	typeName, _ := registry.StaticEntryName("minecraft:block_entity_type", typeID)
+	packet = append(packet, nbtTagCompound)
+	packet = appendNBTFieldString(packet, "id", typeName)
+	packet = appendNBTFieldInt(packet, "x", int32(pos[0]))
+	packet = appendNBTFieldInt(packet, "y", int32(pos[1]))
+	packet = appendNBTFieldInt(packet, "z", int32(pos[2]))
+	packet = appendSignTextNBT(packet, "front_text", front, frontFiltered, state.front)
+	packet = appendSignTextNBT(packet, "back_text", back, backFiltered, state.back)
+	packet = appendNBTFieldByte(packet, "is_waxed", byte(boolByte(state.waxed)))
+	return append(packet, nbtTagEnd)
 }
 
 // syncSignBlockEntity 把告示牌完整 NBT 发给同维度附近玩家。原版在

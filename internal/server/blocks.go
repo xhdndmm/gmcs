@@ -115,9 +115,10 @@ func (s *Server) swapItemWithOffhand(player *session) {
 // 破坏者打开的窗口关闭），返回 true 表示活塞联动已自行处理破坏。
 // 仅由读循环调用（延迟破坏经 applyDeferredMiningEffects 在读循环补发）。
 func (s *Server) playerBreakHooks(player *session, dim world.Dimension, w *world.World, x, y, z int, current uint16) bool {
+	name, hasName := s.blockNameOf(current)
 	// 试炼刷怪笼/宝库：方块被破坏时清除内存运行时状态（见 trial_spawner.go /
 	// vault.go）。
-	if name, ok := s.blockNameOf(current); ok {
+	if hasName {
 		switch name {
 		case trialSpawnerBlockName:
 			s.removeTrialSpawner(dim, x, y, z)
@@ -137,11 +138,11 @@ func (s *Server) playerBreakHooks(player *session, dim world.Dimension, w *world
 	}
 	// 破坏营火/灵魂营火：内容物掉落到世界中（原版 CampfireBlock.onRemove →
 	// dropAllItems；两种方块共用该逻辑）。
-	if name, ok := s.blockNameOf(current); ok && isCampfireBlockName(name) {
+	if hasName && isCampfireBlockName(name) {
 		s.destroyCampfire(dim, x, y, z)
 	}
 	// 破坏磁石：所有指向该位置的指南针清空目标（见 clearLodestoneTrackers）。
-	if name, ok := s.blockNameOf(current); ok && name == lodestoneBlockName {
+	if hasName && name == lodestoneBlockName {
 		s.clearLodestoneTrackers(dim, x, y, z)
 	}
 	// 破坏容器方块：先关闭观察窗口，再把内容物掉落到世界中（与原版一致）。
@@ -161,20 +162,20 @@ func (s *Server) playerBreakHooks(player *session, dim world.Dimension, w *world
 	s.dropCandleCakeCandle(dim, w, x, y, z, current)
 	// 破坏合成器：9 个输入槽与输出槽的内容掉落到世界并清除方块实体
 	// （原版 BaseContainerBlockEntity.preRemoveSideEffects 的容器内容掉落）。
-	if name, ok := s.blockNameOf(current); ok && name == crafterBlockName {
+	if hasName && name == crafterBlockName {
 		s.dropCrafterContents(dim, x, y, z)
 	}
 	// 破坏唱片机：掉出唱片并删除方块实体（原版 JukeboxBlock.onRemove 的
 	// Containers.dropContents）。不清理方块实体时唱片会留在已破坏的位置。
-	if name, ok := s.blockNameOf(current); ok && name == jukeboxBlockName {
+	if hasName && name == jukeboxBlockName {
 		s.dropJukeboxRecord(dim, w, x, y, z)
 	}
 	// 雕纹书架：掉出 6 个槽位的书并清理方块实体。
-	if name, ok := s.blockNameOf(current); ok && name == chiseledBookshelfName {
+	if hasName && name == chiseledBookshelfName {
 		s.dropChiseledBookshelfContents(dim, x, y, z)
 	}
 	// 架子：掉出 3 个槽位的内容并清理方块实体。
-	if name, ok := s.blockNameOf(current); ok && isShelfBlockName(name) {
+	if hasName && isShelfBlockName(name) {
 		s.dropShelfContents(dim, x, y, z)
 	}
 	// 破坏铁砧：关闭破坏者正在使用的铁砧窗口（其他玩家的窗口在下次交互时
@@ -202,7 +203,7 @@ func (s *Server) playerBreakHooks(player *session, dim world.Dimension, w *world
 	// 讲台：先关闭破坏者的阅读窗口（flush 会把书写回方块实体），再掉出书并
 	// 删除方块实体。顺序反了会在 dropLecternBook 删除实体后又被 flushLectern
 	// 重建一个空/带书的方块实体。
-	if name, ok := s.blockNameOf(current); ok && name == "minecraft:lectern" {
+	if hasName && name == "minecraft:lectern" {
 		if state := player.getLectern(); state != nil {
 			state.mu.Lock()
 			lecternDim, lecternPos := state.dim, state.pos
@@ -321,26 +322,51 @@ func jukeboxSongName(itemName string) (string, bool) {
 	return "minecraft:" + itemName[len(prefix):], true
 }
 
+var r2106JukeboxStates = sync.OnceValue(func() struct {
+	empty  uint16
+	record uint16
+	valid  bool
+} {
+	defaultState, ok := registry.BlockStateIDs[jukeboxBlockName]
+	if !ok {
+		return struct {
+			empty  uint16
+			record uint16
+			valid  bool
+		}{}
+	}
+	stateRange, ok := registry.BlockStateRangeOf(defaultState)
+	if !ok || stateRange.End-stateRange.Start != 1 {
+		return struct {
+			empty  uint16
+			record uint16
+			valid  bool
+		}{}
+	}
+	recordState := stateRange.Start
+	if defaultState == stateRange.Start {
+		recordState = stateRange.End
+	}
+	return struct {
+		empty  uint16
+		record uint16
+		valid  bool
+	}{empty: defaultState, record: recordState, valid: true}
+})
+
 // jukeboxState 返回 has_record 取指定值的唱片机方块状态。
 // 唱片机没有登记在 registry.BlockPropertyStates 中（生成器只收录需要按属性
 // 查询的方块），因此按状态区间派生：唱片机只有 has_record 一个布尔属性、
 // 共两个连续状态，默认状态（registry.BlockStateIDs）是 has_record=false。
 func jukeboxState(hasRecord bool) (uint16, bool) {
-	defaultState, ok := registry.BlockStateIDs[jukeboxBlockName]
-	if !ok {
-		return 0, false
-	}
-	stateRange, ok := registry.BlockStateRangeOf(defaultState)
-	if !ok || stateRange.End-stateRange.Start != 1 {
+	states := r2106JukeboxStates()
+	if !states.valid {
 		return 0, false
 	}
 	if !hasRecord {
-		return defaultState, true
+		return states.empty, true
 	}
-	if defaultState == stateRange.Start {
-		return stateRange.End, true
-	}
-	return stateRange.Start, true
+	return states.record, true
 }
 
 // tryUseJukebox 处理唱片机右键（语义见本段开头的说明）。返回 true 表示交互
@@ -1517,17 +1543,29 @@ const (
 	cakeSliceSaturation = float32(0.4)
 )
 
+var r2106CakeStateRange = sync.OnceValue(func() stateRange {
+	base, ok := registry.BlockStateIDs[cakeBlockName]
+	if !ok {
+		return stateRange{}
+	}
+	r, ok := registry.BlockStateRangeOf(base)
+	if !ok || r.Name != cakeBlockName || r.End-r.Start != cakeMaxBites {
+		return stateRange{}
+	}
+	return stateRange{min: r.Start, max: r.End, valid: true}
+})
+
 // cakeBitesOf 返回蛋糕状态的 bites 值（0–6）；非蛋糕状态返回 false。
 //
 // 蛋糕不在 registry.BlockPropertyStates（没有属性匹配表），但它的 7 个状态在
 // 方块状态区间内按 bites 升序连续排列（默认状态即 bites=0；逐片变窄的碰撞盒
 // 也由该顺序决定），所以用“状态 ID − 区间起点”取值。
 func cakeBitesOf(state uint16) (int, bool) {
-	r, ok := registry.BlockStateRangeOf(state)
-	if !ok || r.Name != cakeBlockName || r.End-r.Start != cakeMaxBites {
+	r := r2106CakeStateRange()
+	if !r.valid || state < r.min || state > r.max {
 		return 0, false
 	}
-	return int(state - r.Start), true
+	return int(state - r.min), true
 }
 
 // cakeStateWithBites 返回蛋糕方块指定 bites 值对应的状态。
@@ -1535,15 +1573,11 @@ func cakeStateWithBites(bites int) (uint16, bool) {
 	if bites < 0 || bites > cakeMaxBites {
 		return 0, false
 	}
-	base, ok := registry.BlockStateIDs[cakeBlockName]
-	if !ok {
+	r := r2106CakeStateRange()
+	if !r.valid {
 		return 0, false
 	}
-	r, ok := registry.BlockStateRangeOf(base)
-	if !ok || r.Name != cakeBlockName || r.End-r.Start != cakeMaxBites {
-		return 0, false
-	}
-	return r.Start + uint16(bites), true
+	return r.min + uint16(bites), true
 }
 
 // tryUseCake 处理空手右键蛋糕：吃掉一片（原版 CakeBlock.useWithoutItem）。
@@ -1961,6 +1995,18 @@ const (
 // turtleEggBreakSound 是原版 TurtleEggBlock 播放的蛋壳破碎音效。
 const turtleEggBreakSound = "minecraft:entity.turtle.egg_break"
 
+var r2106TurtleEggRange = sync.OnceValue(func() stateRange {
+	base, ok := registry.BlockStateIDs[turtleEggBlockName]
+	if !ok {
+		return stateRange{}
+	}
+	r, ok := registry.BlockStateRangeOf(base)
+	if !ok || r.Name != turtleEggBlockName || r.End < r.Start {
+		return stateRange{}
+	}
+	return stateRange{min: r.Start, max: r.End, valid: true}
+})
+
 // turtleEggBlockAt 返回实体脚部坐标（向下取整）处的海龟蛋方块状态与坐标；
 // 脚下不是海龟蛋时 ok=false。实体站在蛋块顶面时脚部 y 落在蛋块所在格内，
 // 因此向下取整后的方块就是被踩的蛋块。
@@ -1973,8 +2019,8 @@ func (s *Server) turtleEggBlockAt(w *world.World, x, y, z float64) (state uint16
 	if state == world.AirBlock {
 		return 0, 0, 0, 0, false
 	}
-	name, found := s.blockNameOf(state)
-	if !found || name != turtleEggBlockName {
+	r := r2106TurtleEggRange()
+	if !r.valid || state < r.min || state > r.max {
 		return 0, 0, 0, 0, false
 	}
 	return state, bx, by, bz, true
@@ -2579,10 +2625,21 @@ func isBeaconBaseState(state uint16) bool {
 	return int(state) < len(table) && table[state]
 }
 
+var r2106BeaconStateID = sync.OnceValue(func() struct {
+	id uint16
+	ok bool
+} {
+	id, ok := registry.BlockStateIDs[beaconBlockName]
+	return struct {
+		id uint16
+		ok bool
+	}{id: id, ok: ok}
+})
+
 // isBeaconState 报告方块状态是否为信标。
 func isBeaconState(state uint16) bool {
-	id, ok := registry.BlockStateIDs[beaconBlockName]
-	return ok && state == id
+	entry := r2106BeaconStateID()
+	return entry.ok && state == entry.id
 }
 
 // isBeaconPaymentItem 报告物品是否为信标支付物品。
@@ -3001,18 +3058,42 @@ func isConduitState(state uint16) bool {
 	return state == states[0] || state == states[1]
 }
 
+var r2106ConduitFrameTable = sync.OnceValue(func() []bool {
+	frameNames := []string{
+		"minecraft:prismarine",
+		"minecraft:prismarine_bricks",
+		"minecraft:dark_prismarine",
+		"minecraft:sea_lantern",
+	}
+	maxState := uint16(0)
+	ranges := make([]registry.BlockStateRange, 0, len(frameNames))
+	for _, name := range frameNames {
+		defaultState, ok := registry.BlockStateIDs[name]
+		if !ok {
+			continue
+		}
+		r, ok := registry.BlockStateRangeOf(defaultState)
+		if !ok {
+			continue
+		}
+		ranges = append(ranges, r)
+		if r.End > maxState {
+			maxState = r.End
+		}
+	}
+	table := make([]bool, int(maxState)+1)
+	for _, r := range ranges {
+		for state := int(r.Start); state <= int(r.End); state++ {
+			table[state] = true
+		}
+	}
+	return table
+})
+
 // isConduitFrameState 报告方块状态是否为合法的潮涌核心框架方块。
 func isConduitFrameState(state uint16) bool {
-	name, ok := registry.BlockNameByState(state)
-	if !ok {
-		return false
-	}
-	switch name {
-	case "minecraft:prismarine", "minecraft:prismarine_bricks",
-		"minecraft:dark_prismarine", "minecraft:sea_lantern":
-		return true
-	}
-	return false
+	table := r2106ConduitFrameTable()
+	return int(state) < len(table) && table[state]
 }
 
 // conduitFrameBlocks 返回 (x, y, z) 处导管周围的框架方块数（0..26）。

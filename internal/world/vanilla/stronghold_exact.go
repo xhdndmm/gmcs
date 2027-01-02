@@ -76,15 +76,22 @@ func (w *shWeight) isValid() bool {
 }
 
 type shGenerator struct {
-	weightsBuf   [11]shWeight
-	weights      []*shWeight
-	totalWeight  int
-	imposedPiece shPieceKind // 0 means none (shStart is never imposed)
-	previous     *shWeight
-	portalRoom   *strongholdPieceData
-	startBox     fortBox
-	pieces       []*strongholdPieceData
-	pending      []*strongholdPieceData
+	weightsBuf      [11]shWeight
+	r2103WeightsPtr [11]*shWeight
+	weights         []*shWeight
+	totalWeight     int
+	imposedPiece    shPieceKind // 0 means none (shStart is never imposed)
+	previous        *shWeight
+	portalRoom      *strongholdPieceData
+	startBox        fortBox
+	pieces          []*strongholdPieceData
+	r2103Boxes      []fortBox
+	pending         []*strongholdPieceData
+}
+
+func (g *shGenerator) r2103AddPiece(p *strongholdPieceData) {
+	g.pieces = append(g.pieces, p)
+	g.r2103Boxes = append(g.r2103Boxes, p.box)
 }
 
 func newShGenerator() *shGenerator {
@@ -102,14 +109,14 @@ func newShGenerator() *shGenerator {
 			{kind: shLibrary, weight: 10, maxPlaceCount: 2, minGenDepth: 4},
 			{kind: shPortalRoom, weight: 20, maxPlaceCount: 1, minGenDepth: 5},
 		},
-		pieces:  make([]*strongholdPieceData, 0, 32),
-		pending: make([]*strongholdPieceData, 0, 32),
+		pieces:     make([]*strongholdPieceData, 0, 32),
+		r2103Boxes: make([]fortBox, 0, 32),
+		pending:    make([]*strongholdPieceData, 0, 32),
 	}
-	weights := make([]*shWeight, len(g.weightsBuf))
 	for i := range g.weightsBuf {
-		weights[i] = &g.weightsBuf[i]
+		g.r2103WeightsPtr[i] = &g.weightsBuf[i]
 	}
-	g.weights = weights
+	g.weights = g.r2103WeightsPtr[:]
 	return g
 }
 
@@ -126,6 +133,14 @@ func (g *shGenerator) updatePieceWeight() bool {
 }
 
 func (g *shGenerator) findCollision(box fortBox) *strongholdPieceData {
+	if len(g.r2103Boxes) == len(g.pieces) {
+		for i := range g.r2103Boxes {
+			if g.r2103Boxes[i].intersects(box) {
+				return g.pieces[i]
+			}
+		}
+		return nil
+	}
 	for _, p := range g.pieces {
 		if p.box.intersects(box) {
 			return p
@@ -342,7 +357,7 @@ func (g *shGenerator) generateAndAddPiece(random *legacyRandom, x, y, z int, dir
 	}
 	p := g.generatePieceFromSmallDoor(random, x, y, z, dir, genDepth+1)
 	if p != nil {
-		g.pieces = append(g.pieces, p)
+		g.r2103AddPiece(p)
 		g.pending = append(g.pending, p)
 	}
 }
@@ -460,7 +475,7 @@ func (r *structureRuntime) buildStronghold(seed int64, originX, originZ int, rou
 			entryDoor: shDoorOpening, isSource: true,
 		}
 		gen.startBox = startBox
-		gen.pieces = append(gen.pieces, startPiece)
+		gen.r2103AddPiece(startPiece)
 		gen.addChildren(startPiece, random)
 		for len(gen.pending) > 0 {
 			idx := random.nextIntBounded(len(gen.pending))

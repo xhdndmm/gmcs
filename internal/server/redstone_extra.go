@@ -164,9 +164,136 @@ func (s *Server) repeaterLocked(w *world.World, pos [3]int, facing string) bool 
 	return false
 }
 
+type r2106RepeaterStateInfo struct {
+	facing  string
+	delay   int
+	locked  bool
+	powered bool
+	valid   bool
+}
+
+type r2106RepeaterLookup struct {
+	start uint16
+	end   uint16
+	items []r2106RepeaterStateInfo
+}
+
+var r2106RepeaterTable = sync.OnceValue(func() r2106RepeaterLookup {
+	def, ok := registry.BlockStateIDs[repeaterName]
+	if !ok {
+		return r2106RepeaterLookup{}
+	}
+	r, ok := registry.BlockStateRangeOf(def)
+	if !ok || r.End < r.Start {
+		return r2106RepeaterLookup{}
+	}
+	items := make([]r2106RepeaterStateInfo, int(r.End-r.Start)+1)
+	for st := r.Start; ; st++ {
+		if name, props, ok := registry.StateProps(st); ok && name == repeaterName {
+			items[st-r.Start] = r2106RepeaterStateInfo{
+				facing:  props["facing"],
+				delay:   repeaterDelay(props),
+				locked:  props["locked"] == "true",
+				powered: props["powered"] == "true",
+				valid:   true,
+			}
+		}
+		if st == r.End {
+			break
+		}
+	}
+	return r2106RepeaterLookup{start: r.Start, end: r.End, items: items}
+})
+
+func r2106RepeaterInfo(state uint16) (r2106RepeaterStateInfo, bool) {
+	tab := r2106RepeaterTable()
+	if len(tab.items) == 0 || state < tab.start || state > tab.end {
+		return r2106RepeaterStateInfo{}, false
+	}
+	info := tab.items[state-tab.start]
+	return info, info.valid
+}
+
+type r2106ComparatorStateInfo struct {
+	facing   string
+	subtract bool
+	powered  bool
+	valid    bool
+}
+
+type r2106ComparatorLookup struct {
+	start uint16
+	end   uint16
+	items []r2106ComparatorStateInfo
+}
+
+var r2106ComparatorTable = sync.OnceValue(func() r2106ComparatorLookup {
+	def, ok := registry.BlockStateIDs[comparatorName]
+	if !ok {
+		return r2106ComparatorLookup{}
+	}
+	r, ok := registry.BlockStateRangeOf(def)
+	if !ok || r.End < r.Start {
+		return r2106ComparatorLookup{}
+	}
+	items := make([]r2106ComparatorStateInfo, int(r.End-r.Start)+1)
+	for st := r.Start; ; st++ {
+		if name, props, ok := registry.StateProps(st); ok && name == comparatorName {
+			items[st-r.Start] = r2106ComparatorStateInfo{
+				facing:   props["facing"],
+				subtract: props["mode"] == "subtract",
+				powered:  props["powered"] == "true",
+				valid:    true,
+			}
+		}
+		if st == r.End {
+			break
+		}
+	}
+	return r2106ComparatorLookup{start: r.Start, end: r.End, items: items}
+})
+
+func r2106ComparatorInfo(state uint16) (r2106ComparatorStateInfo, bool) {
+	tab := r2106ComparatorTable()
+	if len(tab.items) == 0 || state < tab.start || state > tab.end {
+		return r2106ComparatorStateInfo{}, false
+	}
+	info := tab.items[state-tab.start]
+	return info, info.valid
+}
+
 // checkDiodeUpdate 在方块更新后重算中继器/比较器：
 // 中继器补充 locked 状态与延迟切换调度；比较器调度输出刷新。
 func (s *Server) checkDiodeUpdate(w *world.World, dim world.Dimension, pos [3]int, state uint16) {
+	if info, ok := r2106RepeaterInfo(state); ok {
+		locked := s.repeaterLocked(w, pos, info.facing)
+		if locked != info.locked {
+			if next, ok := r1408RepeaterToggleLocked(state); ok {
+				s.r1408SetRedstoneState(w, pos[0], pos[1], pos[2], next)
+				return
+			}
+			if _, props, ok := registry.StateProps(state); ok {
+				next := cloneProps(props)
+				next["locked"] = strconv.FormatBool(locked)
+				s.setRedstoneBlock(w, pos[0], pos[1], pos[2], repeaterName, next)
+			}
+			return // setRedstoneBlock 已重入本函数（locked 更新后收敛）
+		}
+		if locked {
+			return
+		}
+		want := s.diodeInputPower(w, pos, info.facing) > 0
+		if want != info.powered && !s.hasRedstoneTick(dim, pos) {
+			s.scheduleRedstoneTick(dim, pos, info.delay*repeaterTicksPerDelay)
+		}
+		return
+	}
+	if info, ok := r2106ComparatorInfo(state); ok {
+		if s.comparatorShouldTurnOn(w, pos, state) != info.powered && !s.hasRedstoneTick(dim, pos) {
+			s.scheduleRedstoneTick(dim, pos, comparatorDelayTicks)
+		}
+		return
+	}
 	name, props, ok := registry.StateProps(state)
 	if !ok {
 		return
@@ -252,6 +379,37 @@ func repeaterDelay(props map[string]string) int {
 
 // tickRepeater 处理中继器计划刻（原版 DiodeBlock.tick）。
 func (s *Server) tickRepeater(w *world.World, dim world.Dimension, pos [3]int, state uint16) {
+	if info, ok := r2106RepeaterInfo(state); ok {
+		if info.locked {
+			return
+		}
+		want := s.diodeInputPower(w, pos, info.facing) > 0
+		switch {
+		case info.powered && !want:
+			if next, ok := r1408RepeaterTogglePowered(state); ok {
+				s.r1408SetRedstoneState(w, pos[0], pos[1], pos[2], next)
+				return
+			}
+			if _, props, ok := registry.StateProps(state); ok {
+				next := cloneProps(props)
+				next["powered"] = "false"
+				s.setRedstoneBlock(w, pos[0], pos[1], pos[2], repeaterName, next)
+			}
+		case !info.powered:
+			if next, ok := r1408RepeaterTogglePowered(state); ok {
+				s.r1408SetRedstoneState(w, pos[0], pos[1], pos[2], next)
+			} else if _, props, ok := registry.StateProps(state); ok {
+				next := cloneProps(props)
+				next["powered"] = "true"
+				s.setRedstoneBlock(w, pos[0], pos[1], pos[2], repeaterName, next)
+			}
+			if !want {
+				// 原版：导通后再次断电会在延迟后结算（脉冲拉伸）。
+				s.scheduleRedstoneTick(dim, pos, info.delay*repeaterTicksPerDelay)
+			}
+		}
+		return
+	}
 	name, props, ok := registry.StateProps(state)
 	if !ok || name != repeaterName || props["locked"] == "true" {
 		return
@@ -430,6 +588,9 @@ func (s *Server) setDaylightDetectorState(w *world.World, pos [3]int, state uint
 // 与传感器红石强度（按距离 1–15）不同的通道；若 facing 侧是容器则改为读取其填充度；
 // 若 facing 侧是导体方块，则再读取其后方一格的容器信号。
 func (s *Server) comparatorInputSignal(w *world.World, pos [3]int, state uint16) int {
+	if info, ok := r2106ComparatorInfo(state); ok {
+		return s.comparatorInputSignalFacing(w, pos, info.facing)
+	}
 	_, props, ok := registry.StateProps(state)
 	if !ok {
 		return 0
@@ -474,10 +635,73 @@ func (s *Server) comparatorInputSignalFacing(w *world.World, pos [3]int, facing 
 	return signal
 }
 
+var r2106CauldronAnalogTable = sync.OnceValue(func() struct {
+	emptyState uint16
+	emptyOK    bool
+	lavaState  uint16
+	lavaOK     bool
+	waterMin   uint16
+	waterMax   uint16
+	waterOK    bool
+	snowMin    uint16
+	snowMax    uint16
+	snowOK     bool
+} {
+	var t struct {
+		emptyState uint16
+		emptyOK    bool
+		lavaState  uint16
+		lavaOK     bool
+		waterMin   uint16
+		waterMax   uint16
+		waterOK    bool
+		snowMin    uint16
+		snowMax    uint16
+		snowOK     bool
+	}
+	t.emptyState, t.emptyOK = registry.BlockStateIDs["minecraft:cauldron"]
+	t.lavaState, t.lavaOK = registry.BlockStateIDs["minecraft:lava_cauldron"]
+	if def, ok := registry.BlockStateIDs["minecraft:water_cauldron"]; ok {
+		if r, ok := registry.BlockStateRangeOf(def); ok && r.End >= r.Start {
+			t.waterMin, t.waterMax, t.waterOK = r.Start, r.End, true
+		}
+	}
+	if def, ok := registry.BlockStateIDs["minecraft:powder_snow_cauldron"]; ok {
+		if r, ok := registry.BlockStateRangeOf(def); ok && r.End >= r.Start {
+			t.snowMin, t.snowMax, t.snowOK = r.Start, r.End, true
+		}
+	}
+	return t
+})
+
 // cauldronAnalogSignal 返回炼药锅的比较器模拟输出（原版 CauldronBlock 的
 // getAnalogOutputSignal）：空锅 0；水/细雪按 level 1–3；岩浆锅固定 3。
 // 非炼药锅返回 ok=false。
 func cauldronAnalogSignal(state uint16) (int, bool) {
+	tab := r2106CauldronAnalogTable()
+	if tab.emptyOK && state == tab.emptyState {
+		return 0, true
+	}
+	if tab.lavaOK && state == tab.lavaState {
+		return 3, true
+	}
+	if tab.waterOK && state >= tab.waterMin && state <= tab.waterMax {
+		level, ok := cauldronLevel(state)
+		if !ok {
+			return 0, false
+		}
+		return level, true
+	}
+	if tab.snowOK && state >= tab.snowMin && state <= tab.snowMax {
+		level, ok := powderSnowCauldronLevel(state)
+		if !ok {
+			return 0, false
+		}
+		return level, true
+	}
+	if tab.emptyOK && tab.lavaOK && tab.waterOK && tab.snowOK {
+		return 0, false
+	}
 	name, ok := registry.BlockNameByState(state)
 	if !ok {
 		return 0, false
@@ -544,6 +768,20 @@ func (s *Server) comparatorSideSignal(w *world.World, pos [3]int, facing string)
 
 // comparatorOutputSignal 返回比较器计算出的输出强度（原版 calculateOutputSignal）。
 func (s *Server) comparatorOutputSignal(w *world.World, pos [3]int, state uint16) int {
+	if info, ok := r2106ComparatorInfo(state); ok {
+		input := s.comparatorInputSignalFacing(w, pos, info.facing)
+		if input == 0 {
+			return 0
+		}
+		side := s.comparatorSideSignal(w, pos, info.facing)
+		if side > input {
+			return 0
+		}
+		if info.subtract {
+			return input - side
+		}
+		return input
+	}
 	_, props, ok := registry.StateProps(state)
 	if !ok {
 		return 0
@@ -566,6 +804,17 @@ func (s *Server) comparatorOutputSignal(w *world.World, pos [3]int, state uint16
 // comparatorShouldTurnOn 返回比较器是否应处于 powered 状态
 // （原版 shouldTurnOn：输入大于侧输入，或 compare 模式下相等）。
 func (s *Server) comparatorShouldTurnOn(w *world.World, pos [3]int, state uint16) bool {
+	if info, ok := r2106ComparatorInfo(state); ok {
+		input := s.comparatorInputSignalFacing(w, pos, info.facing)
+		if input == 0 {
+			return false
+		}
+		side := s.comparatorSideSignal(w, pos, info.facing)
+		if input > side {
+			return true
+		}
+		return input == side && !info.subtract
+	}
 	_, props, ok := registry.StateProps(state)
 	if !ok {
 		return false
@@ -584,6 +833,33 @@ func (s *Server) comparatorShouldTurnOn(w *world.World, pos [3]int, state uint16
 
 // tickComparator 处理比较器计划刻（原版 DiodeBlock.tick）。
 func (s *Server) tickComparator(w *world.World, dim world.Dimension, pos [3]int, state uint16) {
+	if info, ok := r2106ComparatorInfo(state); ok {
+		want := s.comparatorShouldTurnOn(w, pos, state)
+		switch {
+		case info.powered && !want:
+			if next, ok := r1408ComparatorTogglePowered(state); ok {
+				s.r1408SetRedstoneState(w, pos[0], pos[1], pos[2], next)
+				return
+			}
+			if _, props, ok := registry.StateProps(state); ok {
+				next := cloneProps(props)
+				next["powered"] = "false"
+				s.setRedstoneBlock(w, pos[0], pos[1], pos[2], comparatorName, next)
+			}
+		case !info.powered:
+			if next, ok := r1408ComparatorTogglePowered(state); ok {
+				s.r1408SetRedstoneState(w, pos[0], pos[1], pos[2], next)
+			} else if _, props, ok := registry.StateProps(state); ok {
+				next := cloneProps(props)
+				next["powered"] = "true"
+				s.setRedstoneBlock(w, pos[0], pos[1], pos[2], comparatorName, next)
+			}
+			if !want {
+				s.scheduleRedstoneTick(dim, pos, comparatorDelayTicks)
+			}
+		}
+		return
+	}
 	name, props, ok := registry.StateProps(state)
 	if !ok || name != comparatorName {
 		return
@@ -617,6 +893,21 @@ func (s *Server) tickComparator(w *world.World, dim world.Dimension, pos [3]int,
 // （原版 ComparatorBlock.refreshOutputState，用于右键切换模式后）。
 func (s *Server) refreshComparatorOutput(w *world.World, pos [3]int) {
 	state := s.blockIfLoaded(w, pos)
+	if info, ok := r2106ComparatorInfo(state); ok {
+		want := s.comparatorShouldTurnOn(w, pos, state)
+		if want != info.powered {
+			if next, ok := r1408ComparatorTogglePowered(state); ok {
+				s.r1408SetRedstoneState(w, pos[0], pos[1], pos[2], next)
+				return
+			}
+			if _, props, ok := registry.StateProps(state); ok {
+				next := cloneProps(props)
+				next["powered"] = strconv.FormatBool(want)
+				s.setRedstoneBlock(w, pos[0], pos[1], pos[2], comparatorName, next)
+			}
+		}
+		return
+	}
 	name, props, ok := registry.StateProps(state)
 	if !ok || name != comparatorName {
 		return
@@ -904,6 +1195,52 @@ func (s *Server) torchToggledTooFrequently(dim world.Dimension, pos [3]int, add 
 // 侦测器
 // ---------------------------------------------------------------------------
 
+type r2106ObserverStateInfo struct {
+	facing  string
+	powered bool
+	valid   bool
+}
+
+type r2106ObserverLookup struct {
+	start uint16
+	end   uint16
+	items []r2106ObserverStateInfo
+}
+
+var r2106ObserverTable = sync.OnceValue(func() r2106ObserverLookup {
+	def, ok := registry.BlockStateIDs[observerName]
+	if !ok {
+		return r2106ObserverLookup{}
+	}
+	r, ok := registry.BlockStateRangeOf(def)
+	if !ok || r.End < r.Start {
+		return r2106ObserverLookup{}
+	}
+	items := make([]r2106ObserverStateInfo, int(r.End-r.Start)+1)
+	for st := r.Start; ; st++ {
+		if name, props, ok := registry.StateProps(st); ok && name == observerName {
+			items[st-r.Start] = r2106ObserverStateInfo{
+				facing:  props["facing"],
+				powered: props["powered"] == "true",
+				valid:   true,
+			}
+		}
+		if st == r.End {
+			break
+		}
+	}
+	return r2106ObserverLookup{start: r.Start, end: r.End, items: items}
+})
+
+func r2106ObserverInfo(state uint16) (r2106ObserverStateInfo, bool) {
+	tab := r2106ObserverTable()
+	if len(tab.items) == 0 || state < tab.start || state > tab.end {
+		return r2106ObserverStateInfo{}, false
+	}
+	info := tab.items[state-tab.start]
+	return info, info.valid
+}
+
 // notifyObservers 在方块更新广播前调用：观察该方块的侦测器安排 2 tick 脉冲。
 func (s *Server) notifyObservers(dim world.Dimension, x, y, z int) {
 	w := s.worldFor(dim)
@@ -911,12 +1248,31 @@ func (s *Server) notifyObservers(dim world.Dimension, x, y, z int) {
 		return
 	}
 	changed := [3]int{x, y, z}
+	tab := r2106ObserverTable()
+	hasTable := len(tab.items) > 0
 	for _, offset := range neighborOffsets6 {
 		observer := [3]int{x + offset[0], y + offset[1], z + offset[2]}
 		if _, ok := world.SectionIndex(observer[1]); !ok {
 			continue
 		}
 		state := w.BlockAtNoLoad(observer[0], observer[1], observer[2])
+		if hasTable {
+			if state < tab.start || state > tab.end {
+				continue
+			}
+			info := tab.items[state-tab.start]
+			if !info.valid {
+				continue
+			}
+			if offsetDir(observer, info.facing) != changed {
+				continue // 不是本侦测器观察的方向
+			}
+			if info.powered || s.hasRedstoneTick(dim, observer) {
+				continue // 脉冲期间不重新触发（原版 updateShape 的 powered 检查）
+			}
+			s.scheduleRedstoneTick(dim, observer, observerPulseTicks)
+			continue
+		}
 		name, props, ok := registry.StateProps(state)
 		if !ok || name != observerName {
 			continue
@@ -935,6 +1291,29 @@ func (s *Server) notifyObservers(dim world.Dimension, x, y, z int) {
 // tickObserver 处理侦测器计划刻（原版 ObserverBlock.tick）：
 // 未通电→通电并再排一次（构成 2 tick 脉冲）；已通电→断电。
 func (s *Server) tickObserver(w *world.World, dim world.Dimension, pos [3]int, state uint16) {
+	if info, ok := r2106ObserverInfo(state); ok {
+		if info.powered {
+			if next, ok := r1408ObserverTogglePowered(state); ok {
+				s.r1408SetRedstoneState(w, pos[0], pos[1], pos[2], next)
+				return
+			}
+			if _, props, ok := registry.StateProps(state); ok {
+				next := cloneProps(props)
+				next["powered"] = "false"
+				s.setRedstoneBlock(w, pos[0], pos[1], pos[2], observerName, next)
+			}
+			return
+		}
+		if next, ok := r1408ObserverTogglePowered(state); ok {
+			s.r1408SetRedstoneState(w, pos[0], pos[1], pos[2], next)
+		} else if _, props, ok := registry.StateProps(state); ok {
+			next := cloneProps(props)
+			next["powered"] = "true"
+			s.setRedstoneBlock(w, pos[0], pos[1], pos[2], observerName, next)
+		}
+		s.scheduleRedstoneTick(dim, pos, observerPulseTicks)
+		return
+	}
 	name, props, ok := registry.StateProps(state)
 	if !ok || name != observerName {
 		return

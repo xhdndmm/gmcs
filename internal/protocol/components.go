@@ -65,6 +65,33 @@ const (
 // decodeComponentPayload 解析一个组件负载并返回结束偏移。当前只解析
 // 能够安全跳过的组件；其他组件返回 errorUnsupportedComponent。
 func decodeComponentPayload(packet []byte, offset int, id int32) (int, error) {
+	switch id {
+	case 3, 19, componentMapID, componentMapPostProcessing, componentBaseColor:
+		_, next, err := decodeVarIntAt(packet, offset)
+		return next, err
+	case 54: // trim：material Holder + pattern Holder
+		_, next, err := decodeVarIntAt(packet, offset)
+		if err != nil {
+			return offset, err
+		}
+		_, end, err := decodeVarIntAt(packet, next)
+		return end, err
+	case componentDyedColor, componentMinimumAttackCharge:
+		if offset+4 > len(packet) {
+			return offset, fmt.Errorf("truncated component %d", id)
+		}
+		return offset + 4, nil
+	case componentAttackRange:
+		if offset+24 > len(packet) {
+			return offset, fmt.Errorf("truncated attack_range")
+		}
+		return offset + 24, nil
+	case componentIntangibleProjectile:
+		return offset, nil
+	case potionContentsComponentID:
+		_, next, err := decodePotionContents(packet, offset)
+		return next, err
+	}
 	nodes := 0
 	nbtBudget := maxNBTSkipNodes
 	return decodeComponentPayloadDepth(packet, offset, id, 0, &nodes, &nbtBudget)

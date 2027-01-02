@@ -362,7 +362,11 @@ func (s *Server) unlockRecipeForPlayer(player *session, recipeName string) bool 
 	if len(displayIDs) == 0 {
 		return false
 	}
-	entries := make([]protocol.RecipeBookAddItem, 0, len(displayIDs))
+	var entriesBuf [4]protocol.RecipeBookAddItem
+	entries := entriesBuf[:0]
+	if len(displayIDs) > len(entriesBuf) {
+		entries = make([]protocol.RecipeBookAddItem, 0, len(displayIDs))
+	}
 	for _, displayID := range displayIDs {
 		if displayID < 0 || int(displayID) >= len(book.addItems) {
 			continue
@@ -653,7 +657,14 @@ func (s *Server) placeFurnaceRecipe(player *session, container *containerState, 
 		return
 	}
 	backing := furnaceSlotBacking{player: player, state: container.furnace}
-	working := make([]item.Stack, backing.SlotCount())
+	var workingBuf [39]item.Stack
+	slotCount := backing.SlotCount()
+	var working []item.Stack
+	if slotCount <= len(workingBuf) {
+		working = workingBuf[:slotCount]
+	} else {
+		working = make([]item.Stack, slotCount)
+	}
 	changed := false
 	container.furnace.mu.Lock()
 	player.inventory.WithLock(func(invSlots *[item.InventorySlots]item.Stack) {
@@ -722,7 +733,14 @@ func (s *Server) placeSmithingRecipe(player *session, ref bookRecipe) {
 		return
 	}
 	backing := smithingSlotBacking{player: player, state: state}
-	working := make([]item.Stack, backing.SlotCount())
+	var workingBuf [40]item.Stack
+	slotCount := backing.SlotCount()
+	var working []item.Stack
+	if slotCount <= len(workingBuf) {
+		working = workingBuf[:slotCount]
+	} else {
+		working = make([]item.Stack, slotCount)
+	}
 	committed := false
 	state.mu.Lock()
 	player.inventory.WithLock(func(invSlots *[item.InventorySlots]item.Stack) {
@@ -771,7 +789,14 @@ func (s *Server) placeStonecutterRecipe(player *session, ref bookRecipe) {
 	}
 	recipe := registry.StonecuttingRecipes[ref.index]
 	backing := stonecutterSlotBacking{player: player, state: state}
-	working := make([]item.Stack, backing.SlotCount())
+	var workingBuf [38]item.Stack
+	slotCount := backing.SlotCount()
+	var working []item.Stack
+	if slotCount <= len(workingBuf) {
+		working = workingBuf[:slotCount]
+	} else {
+		working = make([]item.Stack, slotCount)
+	}
 	committed := false
 	var inputItemID int32
 	state.mu.Lock()
@@ -1035,22 +1060,5 @@ func (s *Server) writeBackCraft(player *session, backing craftSlotBacking, worki
 // inventoryContentPacketFor 与 inventoryContentPacket 相同，但使用给定的
 // 合成格 backing（配方书放置后刷新窗口 0 的内容）。
 func (s *Server) inventoryContentPacketFor(player *session, backing craftSlotBacking) []byte {
-	count := backing.SlotCount()
-	buf := make([]byte, 0, count*2+2)
-	type span struct{ start, end int }
-	spans := make([]span, count)
-	for i := range count {
-		start := len(buf)
-		buf = backing.Get(i).AppendSlot(buf)
-		spans[i] = span{start: start, end: len(buf)}
-	}
-	cursorStart := len(buf)
-	buf = player.getCursor().AppendSlot(buf)
-	cursor := buf[cursorStart:]
-	slots := make([][]byte, count)
-	for i, sp := range spans {
-		slots[i] = buf[sp.start:sp.end]
-	}
-	return protocol.EncodeContainerSetContent(
-		protocol.PlayerInventoryWindowID, player.windowState, slots, cursor)
+	return r2108EncodeContainerContentPacket(protocol.PlayerInventoryWindowID, player.windowState, backing, player.getCursor())
 }

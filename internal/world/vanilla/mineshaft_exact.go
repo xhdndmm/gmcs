@@ -687,13 +687,19 @@ func msFaceSturdy(state SurfaceBlock) bool {
 	if state.IsAir() || state.HasFluid() {
 		return false
 	}
-	if templateNonMotionBlocking(state.Name) {
-		return false
-	}
 	switch state.Name {
+	case "minecraft:stone", "minecraft:deepslate", "minecraft:dirt", "minecraft:cobblestone",
+		"minecraft:cobbled_deepslate", "minecraft:oak_planks", "minecraft:dark_oak_planks",
+		"minecraft:granite", "minecraft:diorite", "minecraft:andesite", "minecraft:tuff",
+		"minecraft:terracotta", "minecraft:gravel", "minecraft:sandstone", "minecraft:red_sandstone",
+		"minecraft:sand", "minecraft:red_sand", "minecraft:netherrack":
+		return true
 	case "minecraft:oak_fence", "minecraft:dark_oak_fence", "minecraft:iron_chain",
 		"minecraft:iron_bars", "minecraft:chest", "minecraft:mob_spawner", "minecraft:spawner",
 		"minecraft:cobweb", "minecraft:rail", "minecraft:torch", "minecraft:wall_torch":
+		return false
+	}
+	if templateNonMotionBlocking(state.Name) {
 		return false
 	}
 	if strings.HasSuffix(state.Name, "_slab") && state.Properties["type"] == "bottom" {

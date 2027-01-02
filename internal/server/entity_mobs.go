@@ -10,6 +10,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"gmcs/internal/config"
@@ -25,8 +26,30 @@ func (s *Server) mobDoorAt(w *world.World, x, z int, fromY float64) ([3]int, uin
 		return [3]int{}, 0, "", false
 	}
 	start := int(math.Floor(fromY)) + 2
-	for y := start; y >= start-4 && y >= world.WorldMinY; y-- {
-		state := w.BlockAtNoLoad(x, y, z)
+	loopLow := start - 4
+	if loopLow < world.WorldMinY {
+		loopLow = world.WorldMinY
+	}
+	if start < loopLow {
+		return [3]int{}, 0, "", false
+	}
+	chunk := w.LoadedChunk(x>>4, z>>4)
+	if chunk == nil {
+		return [3]int{}, 0, "", false
+	}
+	readLow := loopLow - 1
+	if readLow < world.WorldMinY {
+		readLow = world.WorldMinY
+	}
+	var colBuf [6]uint16
+	need := start - readLow + 1
+	n := chunk.CopyColumn(x&15, readLow, start, z&15, colBuf[:need])
+	for y := start; y >= loopLow; y-- {
+		idx := y - readLow
+		if idx >= n {
+			continue
+		}
+		state := colBuf[idx]
 		if state == world.AirBlock || aiStateFlagOf(state)&aiStateFlagDoor == 0 {
 			continue
 		}
@@ -40,7 +63,11 @@ func (s *Server) mobDoorAt(w *world.World, x, z int, fromY float64) ([3]int, uin
 			if y < world.WorldMinY {
 				return [3]int{}, 0, "", false
 			}
-			state = w.BlockAtNoLoad(x, y, z)
+			belowIdx := y - readLow
+			if belowIdx < 0 || belowIdx >= n {
+				return [3]int{}, 0, "", false
+			}
+			state = colBuf[belowIdx]
 			if state == world.AirBlock || aiStateFlagOf(state)&aiStateFlagDoor == 0 {
 				return [3]int{}, 0, "", false
 			}
@@ -135,9 +162,30 @@ func (s *Server) closeMobDoor(w *world.World, m *mob, pos [3]int) {
 // mobFenceGateAt 查找 (x,z) 列上脚部附近的栅栏门，返回门坐标、状态与方块名。
 // 栅栏门是单格方块（碰撞盒 1.5 格高），因此只检查脚部上下各 1 格。
 func (s *Server) mobFenceGateAt(w *world.World, x, z int, fromY float64) ([3]int, uint16, string, bool) {
+	if w == nil || !finiteFloat(fromY) {
+		return [3]int{}, 0, "", false
+	}
 	start := int(math.Floor(fromY)) + 1
-	for y := start; y >= start-2 && y >= world.WorldMinY; y-- {
-		state := w.BlockAtNoLoad(x, y, z)
+	low := start - 2
+	if low < world.WorldMinY {
+		low = world.WorldMinY
+	}
+	if start < low {
+		return [3]int{}, 0, "", false
+	}
+	chunk := w.LoadedChunk(x>>4, z>>4)
+	if chunk == nil {
+		return [3]int{}, 0, "", false
+	}
+	var colBuf [3]uint16
+	need := start - low + 1
+	n := chunk.CopyColumn(x&15, low, start, z&15, colBuf[:need])
+	for y := start; y >= low; y-- {
+		idx := y - low
+		if idx >= n {
+			continue
+		}
+		state := colBuf[idx]
 		if state == world.AirBlock || aiStateFlagOf(state)&aiStateFlagFenceGate == 0 {
 			continue
 		}
@@ -175,11 +223,47 @@ func fenceGateIsOpenState(name string, state uint16) bool {
 // 格），返回坐标、状态与方块名。低于脚部的活板门不在此范围（如果生物正
 // 站在关闭的上半格活板门上，它已经是地面而不是障碍）。
 func (s *Server) mobTrapdoorAt(w *world.World, x, z int, fromY float64, height int) ([3]int, uint16, string, bool) {
+	if w == nil || !finiteFloat(fromY) {
+		return [3]int{}, 0, "", false
+	}
 	feet := int(math.Floor(fromY))
 	if height <= 0 {
 		height = 1
 	}
-	for y := feet + height - 1; y >= feet && y >= world.WorldMinY; y-- {
+	top := feet + height - 1
+	low := feet
+	if low < world.WorldMinY {
+		low = world.WorldMinY
+	}
+	if top < low {
+		return [3]int{}, 0, "", false
+	}
+	chunk := w.LoadedChunk(x>>4, z>>4)
+	if chunk == nil {
+		return [3]int{}, 0, "", false
+	}
+	need := top - low + 1
+	var colBuf [8]uint16
+	if need <= len(colBuf) {
+		n := chunk.CopyColumn(x&15, low, top, z&15, colBuf[:need])
+		for y := top; y >= low; y-- {
+			idx := y - low
+			if idx >= n {
+				continue
+			}
+			state := colBuf[idx]
+			if state == world.AirBlock || aiStateFlagOf(state)&aiStateFlagTrapdoor == 0 {
+				continue
+			}
+			name, ok := s.blockNameOf(state)
+			if !ok {
+				continue
+			}
+			return [3]int{x, y, z}, state, name, true
+		}
+		return [3]int{}, 0, "", false
+	}
+	for y := top; y >= low; y-- {
 		state := w.BlockAtNoLoad(x, y, z)
 		if state == world.AirBlock || aiStateFlagOf(state)&aiStateFlagTrapdoor == 0 {
 			continue
@@ -935,8 +1019,16 @@ func (s *Server) waterBodyAt(w *world.World, x, y, z float64) bool {
 		return false
 	}
 	bx, bz := int(math.Floor(x)), int(math.Floor(z))
-	return isWaterState(w.BlockAtNoLoad(bx, int(math.Floor(y)), bz)) &&
-		isWaterState(w.BlockAtNoLoad(bx, int(math.Floor(y+0.5)), bz))
+	chunk := w.LoadedChunk(bx>>4, bz>>4)
+	if chunk == nil {
+		return false
+	}
+	y1, y2 := int(math.Floor(y)), int(math.Floor(y+0.5))
+	var col [2]uint16
+	if y1 == y2 {
+		return chunk.CopyColumn(bx&15, y1, y1, bz&15, col[:1]) == 1 && isWaterState(col[0])
+	}
+	return chunk.CopyColumn(bx&15, y1, y2, bz&15, col[:]) == 2 && isWaterState(col[0]) && isWaterState(col[1])
 }
 
 // mobOnStandableGround 报告生物是否站在可站立的地面上且身体不在水中。
@@ -947,12 +1039,20 @@ func mobOnStandableGround(w *world.World, m *mob) bool {
 		return false
 	}
 	x, z := int(math.Floor(m.X)), int(math.Floor(m.Z))
+	chunk := w.LoadedChunk(x>>4, z>>4)
+	if chunk == nil {
+		return false
+	}
 	y := int(math.Floor(m.Y))
-	below := w.BlockAtNoLoad(x, y-1, z)
+	var col [3]uint16
+	if chunk.CopyColumn(x&15, y-1, y+1, z&15, col[:]) < 3 {
+		return false
+	}
+	below := col[0]
 	if below == world.AirBlock || isWaterState(below) || isLavaState(below) {
 		return false
 	}
-	return !isWaterState(w.BlockAtNoLoad(x, y, z)) && !isWaterState(w.BlockAtNoLoad(x, y+1, z))
+	return !isWaterState(col[1]) && !isWaterState(col[2])
 }
 
 // attackPathClear 粗略检查两点（眼睛高度）之间是否被方块挡住：
@@ -1261,18 +1361,42 @@ func (s *Server) caveSpawnFloor(w *world.World, x, z int) (int, bool) {
 	if !ok || !column.HasSolid {
 		return 0, false
 	}
+	minY := world.WorldMinY + 1
+	maxY := column.SolidY - 1
+	if maxY < minY {
+		return 0, false
+	}
+	chunk := w.LoadedChunk(x>>4, z>>4)
+	if chunk == nil {
+		return 0, false
+	}
 	chosen, count := 0, 0
-	for y := column.SolidY - 1; y >= world.WorldMinY+1; y-- {
-		floor := w.BlockAtNoLoad(x, y-1, z)
-		if floor == world.AirBlock || isWaterState(floor) || isLavaState(floor) {
+	var buf [66]uint16
+	for winHi := maxY; winHi >= minY; winHi -= 64 {
+		winLo := winHi - 63
+		if winLo < minY {
+			winLo = minY
+		}
+		readLo := winLo - 1
+		readHi := winHi + 1
+		need := readHi - readLo + 1
+		n := chunk.CopyColumn(x&15, readLo, readHi, z&15, buf[:need])
+		if n < need {
 			continue
 		}
-		if w.BlockAtNoLoad(x, y, z) != world.AirBlock || w.BlockAtNoLoad(x, y+1, z) != world.AirBlock {
-			continue
-		}
-		count++
-		if s.nextRandom()%uint64(count) == 0 {
-			chosen = y
+		for y := winHi; y >= winLo; y-- {
+			idx := y - readLo
+			floor := buf[idx-1]
+			if floor == world.AirBlock || isWaterState(floor) || isLavaState(floor) {
+				continue
+			}
+			if buf[idx] != world.AirBlock || buf[idx+1] != world.AirBlock {
+				continue
+			}
+			count++
+			if s.nextRandom()%uint64(count) == 0 {
+				chosen = y
+			}
 		}
 	}
 	return chosen, count > 0
@@ -1571,21 +1695,29 @@ func (s *Server) pickCaveHostileKind() (mobKind, bool) {
 	return 0, false
 }
 
+var (
+	r2105SpawnPassiveKinds          = []mobKind{mobCow, mobPig, mobSheep, mobChicken, mobRabbit, mobCat, mobOcelot, mobHorse, mobDonkey, mobCamel, mobMooshroom, mobSniffer, mobArmadillo}
+	r2105SpawnNetherHostileKinds    = []mobKind{mobWitherSkeleton, mobMagmaCube, mobPiglin, mobHoglin, mobZoglin, mobBlaze, mobGhast, mobZombifiedPiglin, mobStrider}
+	r2105SpawnEndHostileKinds       = []mobKind{mobEnderman}
+	r2105SpawnOverworldHostileKinds = []mobKind{mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobHusk, mobStray, mobDrowned, mobZombieVillager, mobSlime, mobZombifiedPiglin}
+	r2105AquaticSpawnKinds          = []mobKind{mobCod, mobSalmon, mobTropicalFish, mobSquid, mobDolphin, mobAxolotl, mobTadpole, mobTurtle, mobPufferfish, mobGlowSquid}
+)
+
 // pickSpawnKind 按权重挑选一种可生成的生物：hostile 为 true 时挑选敌对
 // 生物（僵尸/骷髅/苦力怕/蜘蛛/末影人），否则挑选被动生物（牛/猪/羊）。
 // 无可用种类时返回 false。
 func (s *Server) pickSpawnKind(dim world.Dimension, hostile bool) (mobKind, bool) {
-	kinds := []mobKind{mobCow, mobPig, mobSheep, mobChicken, mobRabbit, mobCat, mobOcelot, mobHorse, mobDonkey, mobCamel, mobMooshroom, mobSniffer, mobArmadillo}
+	kinds := r2105SpawnPassiveKinds
 	if hostile {
 		switch dim {
 		case world.DimensionNether:
 			// 下界：凋灵骷髅与岩浆怪（其余下界生物尚未移植）。
-			kinds = []mobKind{mobWitherSkeleton, mobMagmaCube, mobPiglin, mobHoglin, mobZoglin, mobBlaze, mobGhast, mobZombifiedPiglin, mobStrider}
+			kinds = r2105SpawnNetherHostileKinds
 		case world.DimensionEnd:
 			// 末地：自然敌对生成只有末影人。
-			kinds = []mobKind{mobEnderman}
+			kinds = r2105SpawnEndHostileKinds
 		default:
-			kinds = []mobKind{mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobHusk, mobStray, mobDrowned, mobZombieVillager, mobSlime, mobZombifiedPiglin}
+			kinds = r2105SpawnOverworldHostileKinds
 		}
 	}
 	total := 0
@@ -1634,19 +1766,17 @@ func (s *Server) pickAquaticKind() (mobKind, bool) {
 // pickAquaticKindForBiome 按群系权重挑选一种水生生物（海豚按海洋群系细分权重）。
 // 无可用种类（注册表缺失）时返回 false。
 func (s *Server) pickAquaticKindForBiome(biomeName string, biomeKnown bool) (mobKind, bool) {
-	kinds := []mobKind{mobCod, mobSalmon, mobTropicalFish, mobSquid, mobDolphin, mobAxolotl, mobTadpole, mobTurtle, mobPufferfish, mobGlowSquid}
-	weightOf := func(kind mobKind) int {
-		if kind == mobDolphin && biomeKnown {
-			return dolphinBiomeSpawnWeight(biomeName)
-		}
-		return mobKinds[kind].spawnWeight
-	}
+	kinds := r2105AquaticSpawnKinds
 	total := 0
 	for _, kind := range kinds {
 		if _, ok := s.mobTypeIDs[kind]; !ok {
 			continue
 		}
-		total += weightOf(kind)
+		if kind == mobDolphin && biomeKnown {
+			total += dolphinBiomeSpawnWeight(biomeName)
+		} else {
+			total += mobKinds[kind].spawnWeight
+		}
 	}
 	if total <= 0 {
 		return mobCod, false
@@ -1656,7 +1786,12 @@ func (s *Server) pickAquaticKindForBiome(biomeName string, biomeKnown bool) (mob
 		if _, ok := s.mobTypeIDs[kind]; !ok {
 			continue
 		}
-		weight := weightOf(kind)
+		var weight int
+		if kind == mobDolphin && biomeKnown {
+			weight = dolphinBiomeSpawnWeight(biomeName)
+		} else {
+			weight = mobKinds[kind].spawnWeight
+		}
 		if weight <= 0 {
 			continue
 		}
@@ -1821,13 +1956,19 @@ var catCollarDyeColors = map[string]uint8{
 	"minecraft:black_dye":      15,
 }
 
+var r2105CatCollarDyeIDs = sync.OnceValue(func() map[int32]uint8 {
+	m := make(map[int32]uint8, len(catCollarDyeColors))
+	for name, color := range catCollarDyeColors {
+		if id, err := registry.ItemID(name); err == nil {
+			m[id] = color
+		}
+	}
+	return m
+})
+
 // catCollarColorForStack 返回染料对应的 DyeColor 序号；非染料返回 false。
 func catCollarColorForStack(stack item.Stack) (uint8, bool) {
-	name, ok := registry.ItemName(stack.ItemID)
-	if !ok {
-		return 0, false
-	}
-	color, ok := catCollarDyeColors[name]
+	color, ok := r2105CatCollarDyeIDs()[stack.ItemID]
 	return color, ok
 }
 
@@ -1983,14 +2124,22 @@ const nautilusSaddleEquipmentSlot byte = 7
 // m.Saddle 布尔值只是服务端状态，跟踪玩家需要这个槽位数据。注意猪没有鞍
 // 元数据字段：索引 17 是 DATA_BOOST_TIME（VarInt），向它发送鞍状态会写进
 // 客户端的胡萝卜钓竿加速计时。
-func mobSaddleEquipmentPacket(id int32) []byte {
+var r2105SaddleSlotData = sync.OnceValue(func() []byte {
 	saddle, err := item.FromName("minecraft:saddle", 1)
 	if err != nil {
 		return nil
 	}
+	return saddle.AppendSlot(nil)
+})
+
+func mobSaddleEquipmentPacket(id int32) []byte {
+	data := r2105SaddleSlotData()
+	if data == nil {
+		return nil
+	}
 	return protocol.EncodeSetEquipment(id, []protocol.EquipmentSlotEntry{{
 		Slot: nautilusSaddleEquipmentSlot,
-		Data: saddle.AppendSlot(nil),
+		Data: data,
 	}})
 }
 

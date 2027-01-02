@@ -249,39 +249,44 @@ func itemBoxAt(x, y, z float64) world.Box {
 	}
 }
 
-// itemBlockFriction 返回掉落物脚下方块的摩擦系数（原版 BlockBehaviour 的
-// slipperiness：冰/浮冰/霜冰 0.98、蓝冰 0.989、粘液块 0.8，其余默认 0.6）。
-func itemBlockFriction(s *Server, w *world.World, e *itemEntity) float64 {
-	state := w.BlockAtNoLoad(int(math.Floor(e.X)), int(math.Floor(e.Y))-1, int(math.Floor(e.Z)))
-	name, ok := s.blockNameOf(state)
-	if !ok {
-		return itemGroundFriction
-	}
-	switch name {
-	case "minecraft:ice", "minecraft:packed_ice", "minecraft:frosted_ice":
-		return 0.98
-	case "minecraft:blue_ice":
-		return 0.989
-	case "minecraft:slime_block":
-		return 0.8
-	default:
-		return itemGroundFriction
-	}
-}
+const (
+	r2104ItemBlockIce uint8 = iota + 1
+	r2104ItemBlockBlueIce
+	r2104ItemBlockSlime
+	r2104ItemBlockCactus
+	r2104ItemBlockFireHazard
+)
 
-// itemFireResistant 报告物品是否具备火焰/岩浆免疫（1.21.11 minecraft:damage_resistant
-// 指向 #minecraft:is_fire：全部下界合金装备、工具、长矛、马铠、鹦鹉螺铠与下界合金材料）。
-// 注意：仙人掌伤害不在 #minecraft:is_fire 内，仍会销毁这些物品。
-func itemFireResistant(stack item.Stack) bool {
-	if stack.IsEmpty() {
-		return false
+var r2104ItemBlockFlags = sync.OnceValue(func() *[65536]uint8 {
+	table := new([65536]uint8)
+	markRange := func(name string, flag uint8) {
+		base, ok := registry.BlockStateIDs[name]
+		if !ok {
+			return
+		}
+		if r, ok := registry.BlockStateRangeOf(base); ok && r.End >= r.Start && r.End != 0 {
+			for id := int(r.Start); id <= int(r.End); id++ {
+				table[id] = flag
+			}
+			return
+		}
+		table[base] = flag
 	}
-	name, ok := registry.ItemName(stack.ItemID)
-	if !ok {
-		return false
-	}
-	switch name {
-	case "minecraft:ancient_debris",
+	markRange("minecraft:ice", r2104ItemBlockIce)
+	markRange("minecraft:packed_ice", r2104ItemBlockIce)
+	markRange("minecraft:frosted_ice", r2104ItemBlockIce)
+	markRange("minecraft:blue_ice", r2104ItemBlockBlueIce)
+	markRange("minecraft:slime_block", r2104ItemBlockSlime)
+	markRange("minecraft:cactus", r2104ItemBlockCactus)
+	markRange("minecraft:lava", r2104ItemBlockFireHazard)
+	markRange("minecraft:fire", r2104ItemBlockFireHazard)
+	markRange("minecraft:soul_fire", r2104ItemBlockFireHazard)
+	return table
+})
+
+var r2104FireResistantItems = sync.OnceValue(func() []bool {
+	names := [...]string{
+		"minecraft:ancient_debris",
 		"minecraft:netherite_scrap",
 		"minecraft:netherite_ingot",
 		"minecraft:netherite_block",
@@ -296,24 +301,68 @@ func itemFireResistant(stack item.Stack) bool {
 		"minecraft:netherite_leggings",
 		"minecraft:netherite_boots",
 		"minecraft:netherite_horse_armor",
-		"minecraft:netherite_nautilus_armor":
-		return true
+		"minecraft:netherite_nautilus_armor",
 	}
-	return false
+	ids := make([]int32, 0, len(names))
+	maxID := int32(-1)
+	for _, name := range names {
+		id, err := registry.ItemID(name)
+		if err != nil || id < 0 {
+			continue
+		}
+		ids = append(ids, id)
+		if id > maxID {
+			maxID = id
+		}
+	}
+	if maxID < 0 {
+		return nil
+	}
+	table := make([]bool, maxID+1)
+	for _, id := range ids {
+		table[id] = true
+	}
+	return table
+})
+
+// itemBlockFriction 返回掉落物脚下方块的摩擦系数（原版 BlockBehaviour 的
+// slipperiness：冰/浮冰/霜冰 0.98、蓝冰 0.989、粘液块 0.8，其余默认 0.6）。
+func itemBlockFriction(s *Server, w *world.World, e *itemEntity) float64 {
+	state := w.BlockAtNoLoad(int(math.Floor(e.X)), int(math.Floor(e.Y))-1, int(math.Floor(e.Z)))
+	if state == world.AirBlock {
+		return itemGroundFriction
+	}
+	switch r2104ItemBlockFlags()[state] {
+	case r2104ItemBlockIce:
+		return 0.98
+	case r2104ItemBlockBlueIce:
+		return 0.989
+	case r2104ItemBlockSlime:
+		return 0.8
+	default:
+		return itemGroundFriction
+	}
+}
+
+// itemFireResistant 报告物品是否具备火焰/岩浆免疫（1.21.11 minecraft:damage_resistant
+// 指向 #minecraft:is_fire：全部下界合金装备、工具、长矛、马铠、鹦鹉螺铠与下界合金材料）。
+// 注意：仙人掌伤害不在 #minecraft:is_fire 内，仍会销毁这些物品。
+func itemFireResistant(stack item.Stack) bool {
+	if stack.IsEmpty() || stack.ItemID < 0 {
+		return false
+	}
+	table := r2104FireResistantItems()
+	return int(stack.ItemID) < len(table) && table[stack.ItemID]
 }
 
 // itemHazardState 报告掉落物所在位置的方块状态是否为破坏性方块
 // （岩浆/火/灵魂火/仙人掌）。与是否在水中的判断共用同一次方块读取。
 func (s *Server) itemHazardState(state uint16) bool {
-	name, ok := s.blockNameOf(state)
-	if !ok {
+	if state == world.AirBlock {
 		return false
 	}
-	switch name {
-	case "minecraft:lava", "minecraft:fire", "minecraft:soul_fire", "minecraft:cactus":
-		return true
-	}
-	return false
+	flag := r2104ItemBlockFlags()[state]
+	return flag == r2104ItemBlockCactus || flag == r2104ItemBlockFireHazard
 }
 
 // itemDestroyedByHazard 报告掉落物在当前方块状态中是否会被销毁：
@@ -322,14 +371,10 @@ func (s *Server) itemDestroyedByHazard(state uint16, stack item.Stack) bool {
 	if state == world.AirBlock {
 		return false
 	}
-	name, ok := s.blockNameOf(state)
-	if !ok {
-		return false
-	}
-	switch name {
-	case "minecraft:cactus":
+	switch r2104ItemBlockFlags()[state] {
+	case r2104ItemBlockCactus:
 		return true
-	case "minecraft:lava", "minecraft:fire", "minecraft:soul_fire":
+	case r2104ItemBlockFireHazard:
 		return !itemFireResistant(stack)
 	}
 	return false
@@ -558,7 +603,7 @@ func (s *Server) tickItems(players []*session) {
 		// 柱向上、岩浆柱向下，竖直速度按柱体加速并限制上限。气泡柱分支优先于
 		// 普通水中浮力，避免两个竖直修正互相抵消。
 		var inColumn, upward bool
-		if state != world.AirBlock {
+		if state != world.AirBlock && r1704IsBubbleColumnState(r1704BubbleRanges(), state) {
 			inColumn, upward = bubbleColumnAt(w, e.X, e.Y, e.Z)
 		}
 		// 是否浸在水中按原版 Entity.updateFluidHeightAndDoFluidPushing 的流体
@@ -720,7 +765,8 @@ func (s *Server) tickItems(players []*session) {
 							removals = append(removals, id)
 						} else {
 							e.Stack.Count = remaining
-							updates = append(updates, protocol.EncodeEntityMetadataItem(e.ID, e.Stack.AppendSlot(nil)))
+							var slotBuf [64]byte
+							updates = append(updates, protocol.EncodeEntityMetadataItem(e.ID, e.Stack.AppendSlot(slotBuf[:0])))
 						}
 					}
 				}
@@ -752,8 +798,9 @@ func (s *Server) tickItems(players []*session) {
 	}
 	// 先发拾取动画（引用尚未移除的实体），再广播移除。
 	for _, pickup := range pickups {
+		var slotBuf [64]byte
 		for _, slot := range pickup.slots {
-			pickup.player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), pickup.player.inventory.Get(slot).AppendSlot(nil)))
+			pickup.player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), pickup.player.inventory.Get(slot).AppendSlot(slotBuf[:0])))
 		}
 		dim := pickup.player.dimensionID()
 		s.broadcastToNearby(dim, protocol.EncodeCollect(pickup.entityID, pickup.player.entityID, pickup.added), pickup.x, pickup.z, players)

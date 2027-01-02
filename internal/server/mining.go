@@ -311,6 +311,32 @@ var r1508WaterStateID = sync.OnceValue(func() uint16 {
 	return registry.BlockStateIDs["minecraft:water"]
 })
 
+var r2106GameMasterStateTable = sync.OnceValue(func() []bool {
+	var maxState uint16
+	ranges := make([]registry.BlockStateRange, 0, len(gameMasterBlockNames))
+	for name := range gameMasterBlockNames {
+		def, ok := registry.BlockStateIDs[name]
+		if !ok {
+			continue
+		}
+		r, ok := registry.BlockStateRangeOf(def)
+		if !ok || r.End < r.Start {
+			continue
+		}
+		ranges = append(ranges, r)
+		if r.End > maxState {
+			maxState = r.End
+		}
+	}
+	table := make([]bool, int(maxState)+1)
+	for _, r := range ranges {
+		for st := int(r.Start); st <= int(r.End); st++ {
+			table[st] = true
+		}
+	}
+	return table
+})
+
 func (s *Server) blockBreakDenied(player *session, held item.Stack, state uint16) bool {
 	gm := player.gameModeID()
 	if gm == uint8(config.GameModeAdventure) && !held.AdventureCanBreak(state) {
@@ -321,10 +347,8 @@ func (s *Server) blockBreakDenied(player *session, held item.Stack, state uint16
 			return true
 		}
 	}
-	if name, ok := s.blockNameOf(state); ok && gameMasterBlockNames[name] {
-		return true
-	}
-	return false
+	table := r2106GameMasterStateTable()
+	return int(state) < len(table) && table[state]
 }
 
 // removeBlockAndBroadcast 把方块置为空气并把变化广播给附近玩家、红石与流体系统。
@@ -899,6 +923,41 @@ func (s *Server) completeDelayedDestroy(player *session, held item.Stack, dim wo
 	}
 }
 
+var r2106WindowHookStateTable = sync.OnceValue(func() []uint8 {
+	var maxState uint16
+	for _, def := range registry.BlockStateIDs {
+		if r, ok := registry.BlockStateRangeOf(def); ok && r.End > maxState {
+			maxState = r.End
+		}
+	}
+	// 0 = unknown, 1 = no static hook, 2 = has static hook
+	table := make([]uint8, int(maxState)+1)
+	for name, def := range registry.BlockStateIDs {
+		r, ok := registry.BlockStateRangeOf(def)
+		if !ok || r.End < r.Start {
+			continue
+		}
+		flag := uint8(1)
+		if registry.IsSignName(name) || isCampfireBlockName(name) || isShelfBlockName(name) ||
+			isPlayerHeadBlockName(name) || isCandleCakeBlockName(name) {
+			flag = 2
+		} else {
+			switch name {
+			case grindstoneBlockName, enchantingTableName, chiseledBookshelfName,
+				decoratedPotName, beehiveBlockName, beeNestBlockName,
+				jukeboxBlockName, crafterBlockName, lecternBlockName,
+				trialSpawnerBlockName, vaultBlockName, lodestoneBlockName,
+				"minecraft:loom", "minecraft:cartography_table":
+				flag = 2
+			}
+		}
+		for st := int(r.Start); st <= int(r.End); st++ {
+			table[st] = flag
+		}
+	}
+	return table
+})
+
 // breakHasWindowHooks 报告破坏该方块是否会触碰破坏者会话的窗口状态
 // （容器内容物、铁砧/砂轮机/附魔台/织布机/制图台/讲台窗口关闭、活塞联动），
 // 或需要在读循环完成内容物掉落与方块实体/运行时状态清理：这类方块的延迟
@@ -909,6 +968,15 @@ func (s *Server) breakHasWindowHooks(state uint16) bool {
 	}
 	if isAnvilState(state) || s.isPistonState(state) || s.isPistonHeadState(state) {
 		return true
+	}
+	table := r2106WindowHookStateTable()
+	if int(state) < len(table) {
+		switch table[state] {
+		case 1:
+			return false
+		case 2:
+			return true
+		}
 	}
 	name, ok := s.blockNameOf(state)
 	if !ok {

@@ -640,10 +640,11 @@ func (a *Aquifer) ComputeSubstance(x, y, z int, density float64) (kind fluidKind
 		a.lastGridValid = true
 	}
 
+	cells := a.cachedCells
 	d0, d1, d2, d3 := math.MaxInt32, math.MaxInt32, math.MaxInt32, math.MaxInt32
 	var i0, i1, i2, i3 int
 	for k := 0; k < 12; k++ {
-		c := a.cachedCells[k]
+		c := cells[k]
 		dx := int(c.px) - x
 		dy := int(c.py) - y
 		dz := int(c.pz) - z
@@ -697,37 +698,38 @@ func (a *Aquifer) ComputeSubstance(x, y, z int, density float64) (kind fluidKind
 		return fluidAir, true
 	}
 
-	status3 := a.statusAt(i2)
 	diff13 := d2 - d0
-	if diff13 < 25 {
-		pressure13 := aquiferPressure(d0, d2)
-		p13 := pressure12 * pressure13 * a.calculatePressure(x, y, z, status1, status3, &cached)
-		if density+p13 > 0 {
-			a.shouldScheduleFluidUpdate = false
-			return fluidAir, true
-		}
-	}
-
 	diff23 := d2 - d1
-	if diff23 < 25 {
-		pressure23 := aquiferPressure(d1, d2)
-		p23 := pressure12 * pressure23 * a.calculatePressure(x, y, z, status2, status3, &cached)
-		if density+p23 > 0 {
-			a.shouldScheduleFluidUpdate = false
-			return fluidAir, true
+	var status3 fluidStatus
+	if diff23 <= 44 {
+		status3 = a.statusAt(i2)
+		if diff13 < 25 {
+			pressure13 := aquiferPressure(d0, d2)
+			p13 := pressure12 * pressure13 * a.calculatePressure(x, y, z, status1, status3, &cached)
+			if density+p13 > 0 {
+				a.shouldScheduleFluidUpdate = false
+				return fluidAir, true
+			}
+		}
+		if diff23 < 25 {
+			pressure23 := aquiferPressure(d1, d2)
+			p23 := pressure12 * pressure23 * a.calculatePressure(x, y, z, status2, status3, &cached)
+			if density+p23 > 0 {
+				a.shouldScheduleFluidUpdate = false
+				return fluidAir, true
+			}
 		}
 	}
 
-	status4 := a.statusAt(i3)
 	neighbourDiffers := status1 != status2
 	secondDiffers := diff23 <= 44 && status2 != status3
 	thirdDiffers := diff13 <= 44 && status1 != status3
 	if neighbourDiffers || secondDiffers || thirdDiffers {
 		a.shouldScheduleFluidUpdate = true
+	} else if diff13 <= 44 && d3-d0 <= 44 {
+		a.shouldScheduleFluidUpdate = status1 != a.statusAt(i3)
 	} else {
-		a.shouldScheduleFluidUpdate = diff13 <= 44 &&
-			d3-d0 <= 44 &&
-			status1 != status4
+		a.shouldScheduleFluidUpdate = false
 	}
 	return state, false
 }

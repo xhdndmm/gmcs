@@ -477,9 +477,10 @@ func (s *Server) summonSimpleEntity(player *session, dim world.Dimension, wanted
 					return false, true
 				}
 			} else {
-				switch strings.ToLower(trimmed) {
+				lowered := toLowerIfNeeded(trimmed)
+				switch lowered {
 				case "down", "up", "north", "south", "west", "east":
-					facing = strings.ToLower(trimmed)
+					facing = lowered
 				default:
 					player.tryWrite(protocol.EncodeSystemChat("Facing 无效：" + trimmed))
 					return false, true
@@ -953,7 +954,7 @@ func (s *Server) summonSimpleEntity(player *session, dim world.Dimension, wanted
 		player.tryWrite(protocol.EncodeSystemChat("已生成 " + wanted))
 		return true, true
 	}
-	player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("不支持的实体：%s", wanted)))
+	player.tryWrite(protocol.EncodeSystemChat("不支持的实体：" + wanted))
 	return false, true
 }
 

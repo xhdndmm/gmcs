@@ -7,6 +7,7 @@ package server
 import (
 	"math"
 	"strings"
+	"sync"
 
 	"gmcs/internal/config"
 	"gmcs/internal/item"
@@ -60,6 +61,38 @@ const (
 	// dispenserTriggerDelay 是触发后到发射的计划刻延迟（原版 TRIGGER_DURATION）。
 	dispenserTriggerDelay = 4
 )
+
+type r2107DispenserCacheData struct {
+	sheepShearSoundID      int32
+	hasSheepShearSound     bool
+	mooshroomShearSoundID  int32
+	hasMooshroomShearSound bool
+	spectralArrowItemID    int32
+	hasSpectralArrowItem   bool
+	dandelionStateID       uint16
+	hasDandelion           bool
+	poppyStateID           uint16
+	hasPoppy               bool
+	cornflowerStateID      uint16
+	hasCornflower          bool
+	shortGrassStateID      uint16
+	hasShortGrass          bool
+}
+
+var r2107DispenserCache = sync.OnceValue(func() r2107DispenserCacheData {
+	var c r2107DispenserCacheData
+	c.sheepShearSoundID, c.hasSheepShearSound = registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.sheep.shear")
+	c.mooshroomShearSoundID, c.hasMooshroomShearSound = registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.mooshroom.shear")
+	if id, err := registry.ItemID("minecraft:spectral_arrow"); err == nil {
+		c.spectralArrowItemID = id
+		c.hasSpectralArrowItem = true
+	}
+	c.dandelionStateID, c.hasDandelion = registry.BlockStateIDs["minecraft:dandelion"]
+	c.poppyStateID, c.hasPoppy = registry.BlockStateIDs["minecraft:poppy"]
+	c.cornflowerStateID, c.hasCornflower = registry.BlockStateIDs["minecraft:cornflower"]
+	c.shortGrassStateID, c.hasShortGrass = registry.BlockStateIDs["minecraft:short_grass"]
+	return c
+})
 
 // dispenserFacingOffset 返回 facing 属性对应的方块偏移（协议朝向序号顺序）。
 func dispenserFacingOffset(facing string) [3]int {
@@ -637,12 +670,20 @@ func (s *Server) dispenserShear(dim world.Dimension, pos [3]int, facing string) 
 	s.entityMu.Unlock()
 
 	if kind == mobSheep {
-		s.broadcastDispenserMobSound(dim, id, x, z, "minecraft:entity.sheep.shear")
+		if c := r2107DispenserCache(); c.hasSheepShearSound {
+			s.broadcastToNearby(dim, protocol.EncodeEntitySoundEffect(
+				c.sheepShearSoundID, protocol.SoundCategoryBlock, id, 1, 1, 0), x, z, s.playerSnapshot())
+		}
 		s.spawnMobLootItem(dim, x, y, z, "minecraft:white_wool", woolDrop)
 		return true
 	}
-	s.broadcastDispenserMobSound(dim, id, x, z, "minecraft:entity.mooshroom.shear")
-	s.broadcastToNearby(dim, protocol.EncodeRemoveEntities([]int32{id}), x, z, s.playerSnapshot())
+	players := s.playerSnapshot()
+	if c := r2107DispenserCache(); c.hasMooshroomShearSound {
+		s.broadcastToNearby(dim, protocol.EncodeEntitySoundEffect(
+			c.mooshroomShearSoundID, protocol.SoundCategoryBlock, id, 1, 1, 0), x, z, players)
+	}
+	removeID := [1]int32{id}
+	s.broadcastToNearby(dim, protocol.EncodeRemoveEntities(removeID[:]), x, z, players)
 	s.addMobSpawnConfigured(dim, mobCow, x, y, z, 0, false, func(m *mob) {
 		m.Baby = false
 		m.AgeTicks = 0
@@ -826,8 +867,8 @@ func (s *Server) shootDispenserArrow(dim world.Dimension, pos [3]int, facing str
 	itemID := int32(0)
 	if spectral {
 		typeID = s.spectralArrowTypeID
-		if id, err := registry.ItemID("minecraft:spectral_arrow"); err == nil {
-			itemID = id
+		if c := r2107DispenserCache(); c.hasSpectralArrowItem {
+			itemID = c.spectralArrowItemID
 		}
 	}
 	offset := dispenserFacingOffset(facing)
@@ -987,6 +1028,7 @@ func (s *Server) dispenserBoneMeal(w *world.World, dim world.Dimension, pos [3]i
 		return false
 	}
 	changed := false
+	plantCache := r2107DispenserCache()
 	for dx := -1; dx <= 1; dx++ {
 		for dz := -1; dz <= 1; dz++ {
 			x, z := tx+dx, tz+dz
@@ -998,23 +1040,23 @@ func (s *Server) dispenserBoneMeal(w *world.World, dim world.Dimension, pos [3]i
 				continue
 			}
 			roll := s.nextRandom() % 100
-			var plantName string
+			var plantState uint16
+			var ok bool
 			switch {
 			case roll < 20:
 				switch s.nextRandom() % 3 {
 				case 0:
-					plantName = "minecraft:dandelion"
+					plantState, ok = plantCache.dandelionStateID, plantCache.hasDandelion
 				case 1:
-					plantName = "minecraft:poppy"
+					plantState, ok = plantCache.poppyStateID, plantCache.hasPoppy
 				default:
-					plantName = "minecraft:cornflower"
+					plantState, ok = plantCache.cornflowerStateID, plantCache.hasCornflower
 				}
 			case roll < 70:
-				plantName = "minecraft:short_grass"
+				plantState, ok = plantCache.shortGrassStateID, plantCache.hasShortGrass
 			default:
 				continue
 			}
-			plantState, ok := registry.BlockStateIDs[plantName]
 			if !ok {
 				continue
 			}

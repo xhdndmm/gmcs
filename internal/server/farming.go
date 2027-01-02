@@ -345,6 +345,11 @@ func (s *Server) unregisterFarm(dim world.Dimension, x, y, z int) {
 	s.farmMu.Unlock()
 }
 
+var r2107DirtStateID = sync.OnceValues(func() (uint16, bool) {
+	id, ok := registry.BlockStateIDs["minecraft:dirt"]
+	return id, ok
+})
+
 // dropFarmBlocksInChunks 丢弃已从内存卸载的区块中的作物/耕地登记。
 // 重新加载时由 registerLoadedChunkBlocks 的增量扫描重新登记。
 func (s *Server) dropFarmBlocksInChunks(dim world.Dimension, unloaded []world.ChunkPos) {
@@ -352,16 +357,32 @@ func (s *Server) dropFarmBlocksInChunks(dim world.Dimension, unloaded []world.Ch
 		return
 	}
 	type chunkKey [2]int
-	keys := make(map[chunkKey]struct{}, len(unloaded))
-	for _, pos := range unloaded {
-		keys[chunkKey{pos.X, pos.Z}] = struct{}{}
+	var keys map[chunkKey]struct{}
+	useLinear := len(unloaded) <= 16
+	if !useLinear {
+		keys = make(map[chunkKey]struct{}, len(unloaded))
+		for _, pos := range unloaded {
+			keys[chunkKey{pos.X, pos.Z}] = struct{}{}
+		}
+	}
+	contains := func(cx, cz int) bool {
+		if useLinear {
+			for _, pos := range unloaded {
+				if pos.X == cx && pos.Z == cz {
+					return true
+				}
+			}
+			return false
+		}
+		_, ok := keys[chunkKey{cx, cz}]
+		return ok
 	}
 	s.farmMu.Lock()
 	for key := range s.crops {
 		if key.dim != dim {
 			continue
 		}
-		if _, ok := keys[chunkKey{key.x >> 4, key.z >> 4}]; ok {
+		if contains(key.x>>4, key.z>>4) {
 			delete(s.crops, key)
 		}
 	}
@@ -369,7 +390,7 @@ func (s *Server) dropFarmBlocksInChunks(dim world.Dimension, unloaded []world.Ch
 		if key.dim != dim {
 			continue
 		}
-		if _, ok := keys[chunkKey{key.x >> 4, key.z >> 4}]; ok {
+		if contains(key.x>>4, key.z>>4) {
 			delete(s.farmlands, key)
 		}
 	}
@@ -377,7 +398,7 @@ func (s *Server) dropFarmBlocksInChunks(dim world.Dimension, unloaded []world.Ch
 		if key.dim != dim {
 			continue
 		}
-		if _, ok := keys[chunkKey{key.x >> 4, key.z >> 4}]; ok {
+		if contains(key.x>>4, key.z>>4) {
 			delete(s.copperBlocks, key)
 		}
 	}
@@ -385,7 +406,7 @@ func (s *Server) dropFarmBlocksInChunks(dim world.Dimension, unloaded []world.Ch
 		if section.dim != dim {
 			continue
 		}
-		if _, ok := keys[chunkKey{int(section.x), int(section.z)}]; ok {
+		if contains(int(section.x), int(section.z)) {
 			delete(s.grassSections, section)
 		}
 	}
@@ -393,7 +414,7 @@ func (s *Server) dropFarmBlocksInChunks(dim world.Dimension, unloaded []world.Ch
 		if section.dim != dim {
 			continue
 		}
-		if _, ok := keys[chunkKey{int(section.x), int(section.z)}]; ok {
+		if contains(int(section.x), int(section.z)) {
 			delete(s.randomTickSections, section)
 		}
 	}
@@ -956,7 +977,7 @@ func (s *Server) tickFarmlandAt(key containerKey) {
 	if registry.BlockTagContains("minecraft:maintains_farmland", above) {
 		return
 	}
-	dirt, ok := registry.BlockStateIDs["minecraft:dirt"]
+	dirt, ok := r2107DirtStateID()
 	if !ok || !w.SetBlockLoaded(key.x, key.y, key.z, dirt) {
 		return
 	}
@@ -1202,7 +1223,7 @@ func (s *Server) tryTrampleFarmland(dim world.Dimension, w *world.World, surface
 	if randUnit(s) >= fall-0.5 {
 		return
 	}
-	dirt, ok := registry.BlockStateIDs["minecraft:dirt"]
+	dirt, ok := r2107DirtStateID()
 	if !ok {
 		return
 	}
@@ -1635,6 +1656,67 @@ func caveVinesPickedState(state uint16) (uint16, bool) {
 	return caveVinesPlantStateWith(false)
 }
 
+type r2107CropReplaceableLUTData struct {
+	start uint16
+	table []bool
+}
+
+var r2107CropReplaceableLUT = sync.OnceValue(func() r2107CropReplaceableLUTData {
+	names := [...]string{
+		"minecraft:short_grass", "minecraft:fern", "minecraft:dead_bush",
+		"minecraft:dandelion", "minecraft:poppy", "minecraft:azure_bluet",
+		"minecraft:oxeye_daisy", "minecraft:cornflower", "minecraft:lily_of_the_valley",
+		"minecraft:blue_orchid", "minecraft:allium", "minecraft:white_tulip",
+		"minecraft:orange_tulip", "minecraft:pink_tulip", "minecraft:red_tulip",
+		"minecraft:snow",
+	}
+	var minID, maxID uint16
+	found := false
+	for _, name := range names {
+		id, ok := registry.BlockStateIDs[name]
+		if !ok {
+			continue
+		}
+		r, ok := registry.BlockStateRangeOf(id)
+		if !ok || r.Name != name {
+			if !found || id < minID {
+				minID = id
+			}
+			if !found || id > maxID {
+				maxID = id
+			}
+			found = true
+			continue
+		}
+		if !found || r.Start < minID {
+			minID = r.Start
+		}
+		if !found || r.End > maxID {
+			maxID = r.End
+		}
+		found = true
+	}
+	if !found {
+		return r2107CropReplaceableLUTData{}
+	}
+	table := make([]bool, int(maxID-minID)+1)
+	for _, name := range names {
+		id, ok := registry.BlockStateIDs[name]
+		if !ok {
+			continue
+		}
+		r, ok := registry.BlockStateRangeOf(id)
+		if !ok || r.Name != name {
+			table[id-minID] = true
+			continue
+		}
+		for s := r.Start; s <= r.End; s++ {
+			table[s-minID] = true
+		}
+	}
+	return r2107CropReplaceableLUTData{start: minID, table: table}
+})
+
 // cropPlantReplaceable 报告作物种植目标位置是否可被覆盖。原版 BlockItem
 // 会替换空气与 minecraft:replaceable 标签中的草/花/雪层；这里列出常见
 // 单格可替换方块，避免把双格植物的上半格残留。
@@ -1642,20 +1724,12 @@ func cropPlantReplaceable(state uint16) bool {
 	if state == world.AirBlock {
 		return true
 	}
-	name, ok := registry.BlockNameByState(state)
-	if !ok {
+	lut := r2107CropReplaceableLUT()
+	if len(lut.table) == 0 || state < lut.start {
 		return false
 	}
-	switch name {
-	case "minecraft:short_grass", "minecraft:fern", "minecraft:dead_bush",
-		"minecraft:dandelion", "minecraft:poppy", "minecraft:azure_bluet",
-		"minecraft:oxeye_daisy", "minecraft:cornflower", "minecraft:lily_of_the_valley",
-		"minecraft:blue_orchid", "minecraft:allium", "minecraft:white_tulip",
-		"minecraft:orange_tulip", "minecraft:pink_tulip", "minecraft:red_tulip",
-		"minecraft:snow":
-		return true
-	}
-	return false
+	idx := int(state - lut.start)
+	return idx < len(lut.table) && lut.table[idx]
 }
 
 // tryBoneMeal 处理骨粉催熟（原版 BoneMealItem.useOn：先试被点击方块，

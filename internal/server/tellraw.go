@@ -789,7 +789,8 @@ func appendScoreComponent(value any) ([]byte, error) {
 	if !ok || objective == "" {
 		return nil, errors.New("score 缺少 objective")
 	}
-	encoded := []byte{nbtTagCompound}
+	encoded := make([]byte, 1, 64)
+	encoded[0] = nbtTagCompound
 	encoded = appendNBTFieldString(encoded, "name", name)
 	encoded = appendNBTFieldString(encoded, "objective", objective)
 	for key := range fields {
@@ -810,8 +811,8 @@ func appendClickEvent(value any) ([]byte, error) {
 	if !ok || action == "" {
 		return nil, errors.New("click_event 缺少 action")
 	}
-	var encoded []byte
-	encoded = append(encoded, nbtTagCompound)
+	encoded := make([]byte, 1, 64)
+	encoded[0] = nbtTagCompound
 	encoded = appendNBTFieldString(encoded, "action", action)
 	field := ""
 	switch action {
@@ -891,7 +892,8 @@ func appendHoverEvent(value any, depth int, budget *tellrawEncodeBudget) ([]byte
 	if !ok || action == "" {
 		return nil, errors.New("hover_event 缺少 action")
 	}
-	encoded := []byte{nbtTagCompound}
+	encoded := make([]byte, 1, 64)
+	encoded[0] = nbtTagCompound
 	encoded = appendNBTFieldString(encoded, "action", action)
 	switch action {
 	case "show_text":

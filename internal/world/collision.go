@@ -118,11 +118,11 @@ func (w *World) Collides(b Box) bool {
 	if spanExceeds(x1, x2, maxCollisionSpan) || spanExceeds(y1, y2, maxCollisionSpan) || spanExceeds(z1, z2, maxCollisionSpan) {
 		return false
 	}
-	cx1, cx2 := floorDiv(x1, SectionSize), floorDiv(x2, SectionSize)
-	cz1, cz2 := floorDiv(z1, SectionSize), floorDiv(z2, SectionSize)
+	cx1, cx2 := x1>>4, x2>>4
+	cz1, cz2 := z1>>4, z2>>4
 	s1, s2 := (y1-WorldMinY)>>4, (y2-WorldMinY)>>4
 	for cx := cx1; cx <= cx2; cx++ {
-		baseX := cx * SectionSize
+		baseX := cx << 4
 		localX1 := x1 - baseX
 		if localX1 < 0 {
 			localX1 = 0
@@ -138,7 +138,7 @@ func (w *World) Collides(b Box) bool {
 			if chunk == nil {
 				continue
 			}
-			baseZ := cz * SectionSize
+			baseZ := cz << 4
 			localZ1 := z1 - baseZ
 			if localZ1 < 0 {
 				localZ1 = 0
@@ -160,7 +160,7 @@ func (w *World) Collides(b Box) bool {
 					if len(shapes) == 0 {
 						continue
 					}
-					secBaseY := WorldMinY + si*SectionSize
+					secBaseY := WorldMinY + (si << 4)
 					ly1 := y1 - secBaseY
 					if ly1 < 0 {
 						ly1 = 0
@@ -185,7 +185,7 @@ func (w *World) Collides(b Box) bool {
 					}
 					continue
 				}
-				secBaseY := WorldMinY + si*SectionSize
+				secBaseY := WorldMinY + (si << 4)
 				ly1 := y1 - secBaseY
 				if ly1 < 0 {
 					ly1 = 0
@@ -204,10 +204,10 @@ func (w *World) Collides(b Box) bool {
 					yOff := ly << 8
 					for lz := localZ1; lz <= localZ2; lz++ {
 						bz := baseZ + lz
-						yzOff := yOff | (lz << 4)
+						pos := (yOff | (lz << 4) | localX1) * bits
 						for lx := localX1; lx <= localX2; lx++ {
-							pos := (yzOff | lx) * bits
 							raw := int((data[pos>>6] >> uint(pos&63)) & mask)
+							pos += bits
 							var state uint16
 							if bits == 16 {
 								state = uint16(raw)
@@ -283,11 +283,11 @@ func (w *World) ClipMove(b Box, axis int, delta float64) float64 {
 	if spanExceeds(x1, x2, maxCollisionSpan) || spanExceeds(y1, y2, maxCollisionSpan) || spanExceeds(z1, z2, maxCollisionSpan) {
 		return 0
 	}
-	cx1, cx2 := floorDiv(x1, SectionSize), floorDiv(x2, SectionSize)
-	cz1, cz2 := floorDiv(z1, SectionSize), floorDiv(z2, SectionSize)
+	cx1, cx2 := x1>>4, x2>>4
+	cz1, cz2 := z1>>4, z2>>4
 	s1, s2 := (y1-WorldMinY)>>4, (y2-WorldMinY)>>4
 	for cx := cx1; cx <= cx2; cx++ {
-		baseX := cx * SectionSize
+		baseX := cx << 4
 		localX1 := x1 - baseX
 		if localX1 < 0 {
 			localX1 = 0
@@ -303,7 +303,7 @@ func (w *World) ClipMove(b Box, axis int, delta float64) float64 {
 			if chunk == nil {
 				continue
 			}
-			baseZ := cz * SectionSize
+			baseZ := cz << 4
 			localZ1 := z1 - baseZ
 			if localZ1 < 0 {
 				localZ1 = 0
@@ -325,7 +325,7 @@ func (w *World) ClipMove(b Box, axis int, delta float64) float64 {
 					if len(shapes) == 0 {
 						continue
 					}
-					secBaseY := WorldMinY + si*SectionSize
+					secBaseY := WorldMinY + (si << 4)
 					ly1 := y1 - secBaseY
 					if ly1 < 0 {
 						ly1 = 0
@@ -351,7 +351,7 @@ func (w *World) ClipMove(b Box, axis int, delta float64) float64 {
 					}
 					continue
 				}
-				secBaseY := WorldMinY + si*SectionSize
+				secBaseY := WorldMinY + (si << 4)
 				ly1 := y1 - secBaseY
 				if ly1 < 0 {
 					ly1 = 0
@@ -370,10 +370,10 @@ func (w *World) ClipMove(b Box, axis int, delta float64) float64 {
 					yOff := ly << 8
 					for lz := localZ1; lz <= localZ2; lz++ {
 						bz := baseZ + lz
-						yzOff := yOff | (lz << 4)
+						pos := (yOff | (lz << 4) | localX1) * bits
 						for lx := localX1; lx <= localX2; lx++ {
-							pos := (yzOff | lx) * bits
 							raw := int((data[pos>>6] >> uint(pos&63)) & mask)
+							pos += bits
 							var state uint16
 							if bits == 16 {
 								state = uint16(raw)
@@ -547,7 +547,7 @@ func (w *World) SurfaceBelow(b Box, gap float64) (float64, uint16, bool) {
 				if sec == nil || sec.storage.allAir() || !sec.storage.validLayout() {
 					continue
 				}
-				secBaseY := WorldMinY + si*SectionSize
+				secBaseY := WorldMinY + (si << 4)
 				ly1 := y1 - secBaseY
 				if ly1 < 0 {
 					ly1 = 0
@@ -589,10 +589,10 @@ func (w *World) SurfaceBelow(b Box, gap float64) (float64, uint16, bool) {
 					yOff := ly << 8
 					for lz := lz1; lz <= lz2; lz++ {
 						bz := baseZ + lz
-						yzOff := yOff | (lz << 4)
+						pos := (yOff | (lz << 4) | lx1) * bits
 						for lx := lx1; lx <= lx2; lx++ {
-							pos := (yzOff | lx) * bits
 							raw := int((data[pos>>6] >> uint(pos&63)) & mask)
+							pos += bits
 							var state uint16
 							if bits == 16 {
 								state = uint16(raw)
@@ -638,11 +638,11 @@ func (w *World) CollectLoadedFluids(x0, y0, z0, x1, y1, z1 int, wantMask registr
 	if spanExceeds(x0, x1, maxCollisionSpan) || spanExceeds(y0, y1, maxCollisionSpan) || spanExceeds(z0, z1, maxCollisionSpan) {
 		return 0, nil
 	}
-	cx1, cx2 := floorDiv(x0, SectionSize), floorDiv(x1, SectionSize)
-	cz1, cz2 := floorDiv(z0, SectionSize), floorDiv(z1, SectionSize)
+	cx1, cx2 := x0>>4, x1>>4
+	cz1, cz2 := z0>>4, z1>>4
 	s1, s2 := (y0-WorldMinY)>>4, (y1-WorldMinY)>>4
 	for cx := cx1; cx <= cx2; cx++ {
-		baseX := cx * SectionSize
+		baseX := cx << 4
 		lx1 := x0 - baseX
 		if lx1 < 0 {
 			lx1 = 0
@@ -658,7 +658,7 @@ func (w *World) CollectLoadedFluids(x0, y0, z0, x1, y1, z1 int, wantMask registr
 			if chunk == nil {
 				continue
 			}
-			baseZ := cz * SectionSize
+			baseZ := cz << 4
 			lz1 := z0 - baseZ
 			if lz1 < 0 {
 				lz1 = 0
@@ -674,7 +674,7 @@ func (w *World) CollectLoadedFluids(x0, y0, z0, x1, y1, z1 int, wantMask registr
 			for si := s1; si <= s2; si++ {
 				if sec := chunk.sections[si]; sec != nil && !sec.storage.allAir() && sectionMayContainKind(&sec.storage, wantMask) {
 					secMask |= 1 << uint(si)
-					secBaseY := WorldMinY + si*SectionSize
+					secBaseY := WorldMinY + (si << 4)
 					ly1 := y0 - secBaseY
 					if ly1 < 0 {
 						ly1 = 0
@@ -705,18 +705,19 @@ func (w *World) CollectLoadedFluids(x0, y0, z0, x1, y1, z1 int, wantMask registr
 						if !st.validLayout() {
 							continue
 						}
-						secBaseY := WorldMinY + si*SectionSize
+						secBaseY := WorldMinY + (si << 4)
 						ly1, ly2 := secLY[si][0], secLY[si][1]
 						bits := int(st.bits)
 						data := st.data
 						palette := st.palette
 						mask := uint64(1)<<uint(bits) - 1
+						yStep := bits << 8
+						pos := ((ly2 << 8) | xzOff) * bits
 						for ly := ly2; ly >= ly1; ly-- {
 							var state uint16
 							if bits == 0 {
 								state = st.uniform
 							} else {
-								pos := ((ly << 8) | xzOff) * bits
 								raw := int((data[pos>>6] >> uint(pos&63)) & mask)
 								if bits == 16 {
 									state = uint16(raw)
@@ -725,10 +726,12 @@ func (w *World) CollectLoadedFluids(x0, y0, z0, x1, y1, z1 int, wantMask registr
 								}
 							}
 							if state == AirBlock {
+								pos -= yStep
 								continue
 							}
 							kind := registry.StateKindOf(state)
 							if kind&wantMask == 0 {
+								pos -= yStep
 								continue
 							}
 							var above uint16
@@ -736,8 +739,8 @@ func (w *World) CollectLoadedFluids(x0, y0, z0, x1, y1, z1 int, wantMask registr
 								if bits == 0 {
 									above = st.uniform
 								} else {
-									pos := (((ly + 1) << 8) | xzOff) * bits
-									raw := int((data[pos>>6] >> uint(pos&63)) & mask)
+									upPos := pos + yStep
+									raw := int((data[upPos>>6] >> uint(upPos&63)) & mask)
 									if bits == 16 {
 										above = uint16(raw)
 									} else {
@@ -867,7 +870,7 @@ func (w *World) HasLoadedFluid(minX, minY, minZ, maxX, maxY, maxZ int, wantMask 
 					}
 					continue
 				}
-				baseY := WorldMinY + si*SectionSize
+				baseY := WorldMinY + (si << 4)
 				ly1 := minY - baseY
 				if ly1 < 0 {
 					ly1 = 0
@@ -882,10 +885,10 @@ func (w *World) HasLoadedFluid(minX, minY, minZ, maxX, maxY, maxZ int, wantMask 
 					for ly := ly1; ly <= ly2 && !found; ly++ {
 						yOff := ly << 8
 						for lz := lz1; lz <= lz2 && !found; lz++ {
-							zOff := yOff | (lz << 4)
+							pos := (yOff | (lz << 4) | lx1) << 4
 							for lx := lx1; lx <= lx2; lx++ {
-								pos := (zOff | lx) * 16
 								state := uint16((data[pos>>6] >> uint(pos&63)) & 0xFFFF)
+								pos += 16
 								if registry.StateKindOf(state)&wantMask != 0 {
 									found = true
 									break
@@ -909,10 +912,10 @@ func (w *World) HasLoadedFluid(minX, minY, minZ, maxX, maxY, maxZ int, wantMask 
 				for ly := ly1; ly <= ly2 && !found; ly++ {
 					yOff := ly << 8
 					for lz := lz1; lz <= lz2 && !found; lz++ {
-						zOff := yOff | (lz << 4)
+						pos := (yOff | (lz << 4) | lx1) * bits
 						for lx := lx1; lx <= lx2; lx++ {
-							pos := (zOff | lx) * bits
 							idx := int((data[pos>>6] >> uint(pos&63)) & mask)
+							pos += bits
 							if (matchBits[idx>>6]>>uint(idx&63))&1 != 0 {
 								found = true
 								break

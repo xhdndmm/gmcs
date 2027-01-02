@@ -638,12 +638,7 @@ func (s *Server) openCraftingTable(player *session, x, y, z int) {
 
 // sendCraftContent 把合成窗口的全部槽位内容发送给玩家。
 func (s *Server) sendCraftContent(player *session, b craftSlotBacking) {
-	slots := make([][]byte, 0, b.SlotCount())
-	for i := 0; i < b.SlotCount(); i++ {
-		slots = append(slots, b.Get(i).AppendSlot(nil))
-	}
-	_ = player.writePacket(protocol.EncodeContainerSetContent(
-		player.windowID, player.windowState, slots, player.getCursor().AppendSlot(nil)))
+	_ = player.writePacket(r2108EncodeContainerContentPacket(player.windowID, player.windowState, b, player.getCursor()))
 }
 
 // closeCrafting 关闭工作台合成窗口：合成格内容归还到背包（放不下则掉落）。
@@ -958,8 +953,10 @@ func (s *Server) tickCrafter(w *world.World, dim world.Dimension, pos [3]int) {
 func (s *Server) dropCrafterContents(dim world.Dimension, x, y, z int) {
 	key := containerKey{dim: dim, x: x, y: y, z: z}
 	s.containerTransferMu.Lock()
-	var dropped []item.Stack
-	var viewers []*session
+	var droppedBuf [crafterSlots]item.Stack
+	dropped := droppedBuf[:0]
+	var viewersBuf [8]*session
+	viewers := viewersBuf[:0]
 	hasActive := false
 	s.containerMu.Lock()
 	if container := s.containers[key]; container != nil && container.crafter != nil {
@@ -1161,7 +1158,7 @@ func (s *Server) flushCrafterState(container *containerState, clearSlots bool) {
 		return
 	}
 	changed := false
-	items := make([]world.ContainerItem, crafterSlots)
+	var itemsBuf [crafterSlots]world.ContainerItem
 	for i := 0; i < crafterInputSlots; i++ {
 		existing := item.Empty()
 		if i < len(entity.Items) {
@@ -1170,17 +1167,19 @@ func (s *Server) flushCrafterState(container *containerState, clearSlots bool) {
 		if !existing.Equal(inputs[i]) {
 			changed = true
 		}
-		items[i] = containerItemFromStack(inputs[i])
+		itemsBuf[i] = containerItemFromStack(inputs[i])
 	}
 	if !changed {
 		return
 	}
 	if len(entity.Items) > crafterOutputSlot {
-		items[crafterOutputSlot] = entity.Items[crafterOutputSlot]
+		itemsBuf[crafterOutputSlot] = entity.Items[crafterOutputSlot]
 	}
 	if entity.TypeID == 0 {
 		entity.TypeID = crafterBlockEntityTypeID()
 	}
+	items := make([]world.ContainerItem, crafterSlots)
+	copy(items, itemsBuf[:])
 	entity.Items = items
 	if err := w.SetBlockEntity(pos[0], pos[1], pos[2], entity); err != nil {
 		slog.Error("写回合成器窗口内容失败", "x", pos[0], "y", pos[1], "z", pos[2], "error", err)

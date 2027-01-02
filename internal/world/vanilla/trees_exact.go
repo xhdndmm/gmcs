@@ -6,6 +6,7 @@ package vanilla
 
 import (
 	"math"
+	"sync"
 
 	"gmcs/internal/registry"
 )
@@ -1078,6 +1079,12 @@ func (r *Router) placeRandomSpreadFoliage(chunk *GeneratedChunk, world *featureW
 	}
 }
 
+var r2103TreeLeafSetPool = sync.Pool{
+	New: func() any {
+		return make(map[[3]int]struct{}, 256)
+	},
+}
+
 func (r *Router) placeCherryFoliage(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, configuration treeConfiguration, attachment treeAttachment, foliageHeight, radius int, leaves *[]featurePosition) {
 	// CherryFoliagePlacer.createFoliage（fbl）：
 	// public FoliagePlacer.createFoliage 先采样 offset（在树干之后、每个
@@ -1088,7 +1095,13 @@ func (r *Router) placeCherryFoliage(chunk *GeneratedChunk, world *featureWorld, 
 	offset := configuration.foliageOffset.sample(random)
 	baseX, baseY, baseZ := attachment.x, attachment.y+offset, attachment.z
 	rowBaseRadius := radius + attachment.radiusOffset - 1
-	leafSet := make(map[[3]int]struct{}, len(*leaves)+96)
+	leafSet := r2103TreeLeafSetPool.Get().(map[[3]int]struct{})
+	defer func() {
+		if len(leafSet) <= 4096 {
+			clear(leafSet)
+			r2103TreeLeafSetPool.Put(leafSet)
+		}
+	}()
 	for _, p := range *leaves {
 		leafSet[[3]int{p.x, p.y, p.z}] = struct{}{}
 	}

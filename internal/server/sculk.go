@@ -381,6 +381,65 @@ func isSculkBlockState(state uint16) bool {
 	return sculkBlockKindOf(state) != sculkBlockNone
 }
 
+type r2107SculkIDsData struct {
+	sculkID               uint16
+	hasSculk              bool
+	catalystFalseID       uint16
+	hasCatalystFalse      bool
+	catalystTrueID        uint16
+	hasCatalystTrue       bool
+	waterStart            uint16
+	waterEnd              uint16
+	hasWaterRange         bool
+	waterSourceID         uint16
+	hasWaterSource        bool
+	soundShriekID         int32
+	hasSoundShriek        bool
+	soundWardenEmergeID   int32
+	hasSoundWardenEmerge  bool
+	soundCatalystBloomID  int32
+	hasSoundCatalystBloom bool
+	soundSculkSpreadID    int32
+	hasSoundSculkSpread   bool
+}
+
+var r2107SculkIDs = sync.OnceValue(func() r2107SculkIDsData {
+	var c r2107SculkIDsData
+	c.sculkID, c.hasSculk = registry.BlockStateIDs[sculkBlockName]
+	if base, ok := registry.BlockStateIDs[sculkCatalystBlockName]; ok {
+		c.catalystFalseID = base
+		c.hasCatalystFalse = true
+		if base > 0 {
+			if name, ok := registry.BlockNameByState(base - 1); ok && name == sculkCatalystBlockName {
+				c.catalystTrueID = base - 1
+				c.hasCatalystTrue = true
+			}
+		}
+	}
+	if waterID, ok := registry.BlockStateIDs[waterBlockName]; ok {
+		c.waterSourceID = waterID
+		c.hasWaterSource = true
+		if r, ok := registry.BlockStateRangeOf(waterID); ok && r.Name == waterBlockName {
+			c.waterStart = r.Start
+			c.waterEnd = r.End
+			c.hasWaterRange = true
+		}
+	}
+	c.soundShriekID, c.hasSoundShriek = registry.StaticEntryID("minecraft:sound_event", "minecraft:block.sculk_shrieker.shriek")
+	c.soundWardenEmergeID, c.hasSoundWardenEmerge = registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.warden.emerge")
+	c.soundCatalystBloomID, c.hasSoundCatalystBloom = registry.StaticEntryID("minecraft:sound_event", "minecraft:block.sculk_catalyst.bloom")
+	c.soundSculkSpreadID, c.hasSoundSculkSpread = registry.StaticEntryID("minecraft:sound_event", "minecraft:block.sculk.spread")
+	return c
+})
+
+func r2107IsSculkWaterState(state uint16) bool {
+	c := r2107SculkIDs()
+	if !c.hasWaterRange {
+		return sculkBlockNameOf(state) == "minecraft:water"
+	}
+	return state >= c.waterStart && state <= c.waterEnd
+}
+
 // sculkSensorStateWithPhase 返回保留 power/waterlogged、只改 phase 的传感器
 // 状态（reports/blocks.json：power 外层、phase 中层、waterlogged 内层）。
 func sculkSensorStateWithPhase(state uint16, phase sculkSensorPhase) (uint16, bool) {
@@ -924,7 +983,8 @@ func (s *Server) deliverSculkVibrations(dim world.Dimension, x, y, z float64, ki
 	if frequency == 0 {
 		return
 	}
-	var activated [][3]int
+	var activatedBuf [8][3]int
+	activated := activatedBuf[:0]
 	s.scanSculkBlocks(dim, x, y, z, sculkMaxListenerRadius, func(pos [3]int, sensorKind sculkBlockKind, state uint16) {
 		radius := sculkSensorListenerRadius
 		switch sensorKind {
@@ -1039,7 +1099,8 @@ func (s *Server) deliverShrieks(dim world.Dimension, x, y, z float64) {
 		pos   [3]int
 		state uint16
 	}
-	var hits []shriekerHit
+	var hitsBuf [4]shriekerHit
+	hits := hitsBuf[:0]
 	s.scanSculkBlocks(dim, x, y, z, sculkShriekerListenerRadius, func(pos [3]int, kind sculkBlockKind, state uint16) {
 		if kind != sculkBlockShrieker {
 			return
@@ -1117,8 +1178,8 @@ func (s *Server) playerSculkWarningLevel(player *session) int {
 
 func (s *Server) respondToShrieker(dim world.Dimension, pos [3]int, state uint16) {
 	x, y, z := float64(pos[0])+0.5, float64(pos[1])+0.5, float64(pos[2])+0.5
-	if sound, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:block.sculk_shrieker.shriek"); ok {
-		s.playSculkSound(dim, x, y, z, sound, protocol.SoundCategoryBlock)
+	if ids := r2107SculkIDs(); ids.hasSoundShriek {
+		s.playSculkSound(dim, x, y, z, ids.soundShriekID, protocol.SoundCategoryBlock)
 	}
 	triggerPlayer := s.sculkNearestWarningPlayer(dim, pos)
 	s.sculkMu.Lock()
@@ -1202,8 +1263,8 @@ func (s *Server) summonWarden(dim world.Dimension, pos [3]int) {
 	if s.addMob(dim, mobWarden, x, y, z) == nil {
 		return
 	}
-	if sound, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.warden.emerge"); ok {
-		s.playSculkSound(dim, x, y, z, sound, protocol.SoundCategoryHostile)
+	if ids := r2107SculkIDs(); ids.hasSoundWardenEmerge {
+		s.playSculkSound(dim, x, y, z, ids.soundWardenEmergeID, protocol.SoundCategoryHostile)
 	}
 }
 
@@ -1490,19 +1551,14 @@ func (s *Server) nearestSculkCatalyst(dim world.Dimension, x, y, z float64) ([3]
 // （原版此时会调用 skipDropExperience，调用方不应再生成经验球）。
 // sculkCatalystBloomState 返回 minecraft:sculk_catalyst 的 bloom=true/false 状态 ID。
 func sculkCatalystBloomState(bloom bool) (uint16, bool) {
-	base, ok := registry.BlockStateIDs[sculkCatalystBlockName]
-	if !ok {
+	ids := r2107SculkIDs()
+	if !ids.hasCatalystFalse {
 		return 0, false
 	}
-	if bloom {
-		// 1.21.11 注册表中 bloom=true 在 bloom=false（默认态）之前紧邻 1 个状态 ID。
-		if base > 0 {
-			if name, ok := registry.BlockNameByState(base - 1); ok && name == sculkCatalystBlockName {
-				return base - 1, true
-			}
-		}
+	if bloom && ids.hasCatalystTrue {
+		return ids.catalystTrueID, true
 	}
-	return base, true
+	return ids.catalystFalseID, true
 }
 
 // tickSculkCatalystBloomTimers 递减幽匿催发体的 bloom 动画计时，到期恢复 bloom=false。
@@ -1560,9 +1616,9 @@ func (s *Server) bloomSculkCatalyst(dim world.Dimension, x, y, z float64, charge
 	}
 	s.broadcastParticleF45(dim, float64(catalyst[0])+0.5, float64(catalyst[1])+1.15, float64(catalyst[2])+0.5,
 		0.0, 0.0, 0.0, 0.0, 1, "minecraft:sculk_soul")
-	if sound, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:block.sculk_catalyst.bloom"); ok {
+	if ids := r2107SculkIDs(); ids.hasSoundCatalystBloom {
 		pitch := 0.6 + float64(s.nextRandom()%1000)/1000*0.4
-		packet := protocol.EncodeSoundEffect(sound, protocol.SoundCategoryBlock,
+		packet := protocol.EncodeSoundEffect(ids.soundCatalystBloomID, protocol.SoundCategoryBlock,
 			float64(catalyst[0])+0.5, float64(catalyst[1])+0.5, float64(catalyst[2])+0.5, 2, float32(pitch), 0)
 		s.writeToNearbyPlayers(packet, dim, float64(catalyst[0])+0.5, float64(catalyst[2])+0.5, nil)
 	}
@@ -1629,7 +1685,7 @@ func sculkBlockNameOf(state uint16) string {
 }
 
 func isSculkWater(state uint16) bool {
-	return sculkBlockNameOf(state) == "minecraft:water"
+	return r2107IsSculkWaterState(state)
 }
 
 // veinFacesAt 返回在 target 单元格放置幽匿脉络时可用的朝向：邻居在朝向
@@ -1677,11 +1733,11 @@ func (b *sculkBloom) putVein(target [3]int, faces [6]bool) bool {
 		return false
 	}
 	waterlogged := false
-	switch sculkBlockNameOf(current) {
-	case "minecraft:air":
-	case "minecraft:water":
+	switch {
+	case current == world.AirBlock:
+	case r2107IsSculkWaterState(current):
 		waterlogged = true
-	case sculkVeinBlockName:
+	case sculkBlockKindOf(current) == sculkBlockVein:
 		existing, wl, ok := sculkVeinFaces(current)
 		if !ok {
 			return false
@@ -1716,8 +1772,7 @@ func (b *sculkBloom) spreadVeinsAround(center [3]int) {
 			if !ok {
 				continue
 			}
-			name := sculkBlockNameOf(state)
-			if name != "minecraft:air" && name != "minecraft:water" && name != sculkVeinBlockName {
+			if state != world.AirBlock && !r2107IsSculkWaterState(state) && sculkBlockKindOf(state) != sculkBlockVein {
 				continue
 			}
 			faces, any := b.veinFacesAt(target)
@@ -1730,16 +1785,16 @@ func (b *sculkBloom) spreadVeinsAround(center [3]int) {
 }
 
 func (b *sculkBloom) convertToSculk(pos [3]int) bool {
-	sculk, ok := registry.BlockStateIDs[sculkBlockName]
-	if !ok {
+	c := r2107SculkIDs()
+	if !c.hasSculk {
 		return false
 	}
-	if !b.setBlock(pos, sculk) {
+	if !b.setBlock(pos, c.sculkID) {
 		return false
 	}
-	if sound, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:block.sculk.spread"); ok {
+	if c.hasSoundSculkSpread {
 		pitch := 1.0
-		packet := protocol.EncodeSoundEffect(sound, protocol.SoundCategoryBlock,
+		packet := protocol.EncodeSoundEffect(c.soundSculkSpreadID, protocol.SoundCategoryBlock,
 			float64(pos[0])+0.5, float64(pos[1])+0.5, float64(pos[2])+0.5, 1, float32(pitch), 0)
 		b.s.writeToNearbyPlayers(packet, b.dim, float64(pos[0])+0.5, float64(pos[2])+0.5, nil)
 	}
@@ -1814,8 +1869,7 @@ func (b *sculkBloom) canPlaceGrowth(pos [3]int) bool {
 	if !ok {
 		return false
 	}
-	name := sculkBlockNameOf(state)
-	if name != "minecraft:air" && name != "minecraft:water" {
+	if state != world.AirBlock && !r2107IsSculkWaterState(state) {
 		return false
 	}
 	count := 0
@@ -1968,8 +2022,7 @@ func (b *sculkBloom) hasSubstrateAccess(pos [3]int, state uint16) bool {
 // 时向周围铺脉络。
 func (b *sculkBloom) attemptSpreadVein(pos [3]int, state *uint16, kind *sculkBlockKind) {
 	if b.nilFaces {
-		name := sculkBlockNameOf(*state)
-		if name != "minecraft:air" && name != "minecraft:water" {
+		if *state != world.AirBlock && !r2107IsSculkWaterState(*state) {
 			return
 		}
 		faces, any := b.veinFacesAt(pos)

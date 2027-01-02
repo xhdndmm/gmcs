@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"gmcs/internal/item"
 	"gmcs/internal/registry"
@@ -267,6 +268,20 @@ func (s *Server) resolveDatapackTagMembers(category, tagName string) []string {
 	if !nested {
 		if len(initial) <= 1 {
 			return initial
+		}
+		if len(initial) <= 16 {
+			hasDup := false
+			for i := 1; i < len(initial) && !hasDup; i++ {
+				for j := 0; j < i; j++ {
+					if initial[j] == initial[i] {
+						hasDup = true
+						break
+					}
+				}
+			}
+			if !hasDup {
+				return initial
+			}
 		}
 		seen := make(map[string]bool, len(initial))
 		result := make([]string, 0, len(initial))
@@ -581,10 +596,14 @@ func parseSNBTFlatMap(src string) (map[string]string, bool) {
 		return nil, false
 	}
 	inner := strings.TrimSpace(s[1 : len(s)-1])
-	out := make(map[string]string)
 	if inner == "" {
-		return out, true
+		return map[string]string{}, true
 	}
+	hint := strings.Count(inner, ":")
+	if hint > 32 {
+		hint = 32
+	}
+	out := make(map[string]string, hint)
 	i := 0
 	for i < len(inner) {
 		for i < len(inner) && (inner[i] == ' ' || inner[i] == '\t' || inner[i] == ',') {
@@ -939,6 +958,18 @@ var lootFurnaceSmeltMap = map[string]string{
 	"minecraft:netherrack":  "minecraft:nether_brick",
 }
 
+var r2108FurnaceSmeltByID = sync.OnceValue(func() map[int32]int32 {
+	m := make(map[int32]int32, len(lootFurnaceSmeltMap))
+	for rawName, cookedName := range lootFurnaceSmeltMap {
+		rawID, okRaw := registry.ItemIDs[rawName]
+		cookedID, okCooked := registry.ItemIDs[cookedName]
+		if okRaw && okCooked {
+			m[rawID] = cookedID
+		}
+	}
+	return m
+})
+
 // applyLootFunctionExtended 处理扩展的 1.21.11 战利品表函数。
 func applyLootFunctionExtended(server *Server, function lootFunction, stack item.Stack, ctx lootRollContext) item.Stack {
 	if stack.IsEmpty() {
@@ -1077,14 +1108,8 @@ func applyLootFunctionExtended(server *Server, function lootFunction, stack item
 		return stack
 
 	case lootFunctionFurnaceSmelt:
-		name, ok := registry.ItemName(stack.ItemID)
-		if !ok {
-			return stack
-		}
-		if cooked, ok := lootFurnaceSmeltMap[name]; ok {
-			if cookedID, ok := registry.ItemIDs[cooked]; ok {
-				stack.ItemID = cookedID
-			}
+		if cookedID, ok := r2108FurnaceSmeltByID()[stack.ItemID]; ok {
+			stack.ItemID = cookedID
 		}
 		return stack
 

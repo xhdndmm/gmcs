@@ -302,7 +302,7 @@ func (s *Server) tryPigInteraction(player *session, targetID int32) bool {
 		s.entityMu.Unlock()
 		if player.gameModeID() != uint8(config.GameModeCreative) {
 			cur := player.inventory.Get(slot)
-			if isItem(cur, "minecraft:saddle") && cur.Count > 0 {
+			if isItemID(cur, mobInteractIDs().saddle) && cur.Count > 0 {
 				cur.Count--
 				if cur.Count <= 0 {
 					cur = item.Empty()
@@ -1037,7 +1037,7 @@ func (s *Server) tryCureZombieVillager(player *session, details protocol.Interac
 	// 原版 ItemStack.consume：生存模式消耗一个金苹果，创造模式不消耗。
 	if player.gameModeID() != uint8(config.GameModeCreative) {
 		held := player.inventory.Get(handSlot)
-		if isItem(held, "minecraft:golden_apple") && held.Count > 0 {
+		if isItemID(held, ids.goldenApple) && held.Count > 0 {
 			held.Count--
 			if held.Count <= 0 {
 				held = item.Empty()

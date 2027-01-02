@@ -1259,25 +1259,26 @@ func (s *Server) minecartRailAt(w *world.World, v *vehicle) (railInfo, bool) {
 	if v.OnGround {
 		count = len(levels)
 	}
+	railTable := r1704RailTable()
 	for i := 0; i < count; i++ {
 		y := levels[i]
 		state := w.BlockAtNoLoad(x, y, z)
 		if state == world.AirBlock {
 			continue
 		}
-		name, ok := registry.BlockNameByState(state)
-		if !ok || !isRailBlockName(name) {
+		e := railTable[state]
+		if !e.valid {
 			continue
 		}
-		_, props, ok := registry.StateProps(state)
-		if !ok {
-			continue
+		shape := ""
+		if int(e.shape) < len(r1704RailShapeNames) {
+			shape = r1704RailShapeNames[e.shape]
 		}
 		return railInfo{
 			baseY:   y,
-			shape:   props["shape"],
-			name:    name,
-			powered: props["powered"] == "true",
+			shape:   shape,
+			name:    e.name,
+			powered: e.powered,
 		}, true
 	}
 	return railInfo{}, false
@@ -2437,6 +2438,32 @@ type r1406VehicleSync struct {
 	onGround   bool
 }
 
+const (
+	r2104BoatFlagIce uint8 = iota + 1
+	r2104BoatFlagBlueIce
+)
+
+var r2104BoatIceFlags = sync.OnceValue(func() *[65536]uint8 {
+	table := new([65536]uint8)
+	for name, base := range registry.BlockStateIDs {
+		if !strings.Contains(name, "ice") {
+			continue
+		}
+		flag := r2104BoatFlagIce
+		if name == "minecraft:blue_ice" {
+			flag = r2104BoatFlagBlueIce
+		}
+		if r, ok := registry.BlockStateRangeOf(base); ok && r.End >= r.Start && r.End != 0 {
+			for id := int(r.Start); id <= int(r.End); id++ {
+				table[id] = flag
+			}
+			continue
+		}
+		table[base] = flag
+	}
+	return table
+})
+
 var (
 	r1406VehicleListPool = sync.Pool{New: func() any {
 		s := make([]*vehicle, 0, 16)
@@ -2507,6 +2534,8 @@ func (s *Server) tickVehicles(players []*session) {
 		}
 	}
 	gameTick := s.gameTicks.Load()
+	iceFlags := r2104BoatIceFlags()
+	bubbleRanges := r1704BubbleRanges()
 	defer func() {
 		s.tickScratch.vehicleUpdates = updates
 		*mobPushesPtr = mobPushes
@@ -2541,19 +2570,33 @@ func (s *Server) tickVehicles(players []*session) {
 		prevYaw, prevPitch := v.Yaw, v.Pitch
 		bx, by, bz := int(math.Floor(v.X)), int(math.Floor(v.Y)), int(math.Floor(v.Z))
 		boatOnFluid := false
+		var (
+			railChecked bool
+			onRail      bool
+			railBX      int
+			railBZ      int
+			lastRail    railInfo
+		)
 		if v.Kind == vehicleBoat {
 			waterState := w.BlockAtNoLoad(bx, by, bz)
 			inWater := isWaterState(waterState)
-			waterAbove := isWaterState(w.BlockAtNoLoad(bx, int(math.Floor(v.Y+0.6)), bz))
-			belowName, _ := registry.BlockNameByState(w.BlockAtNoLoad(bx, by-1, bz))
-			inBubble, bubbleUp := bubbleColumnAt(w, v.X, v.Y, v.Z)
-			onIce := strings.Contains(belowName, "ice")
+			belowState := w.BlockAtNoLoad(bx, by-1, bz)
+			iceFlag := uint8(0)
+			if belowState != world.AirBlock {
+				iceFlag = iceFlags[belowState]
+			}
+			onIce := iceFlag != 0
+			var inBubble, bubbleUp bool
+			if int(math.Floor(v.Y+bubbleColumnFeetOffset)) != by ||
+				(waterState != world.AirBlock && r1704IsBubbleColumnState(bubbleRanges, waterState)) {
+				inBubble, bubbleUp = bubbleColumnAt(w, v.X, v.Y, v.Z)
+			}
 			if inWater || inBubble || onIce {
 				boatOnFluid = true
 				boatFriction, boatSpeedCap := boatWaterFriction, maxBoatSpeed
 				if onIce {
 					boatFriction, boatSpeedCap = boatIceFriction, maxBoatIceSpeed
-					if belowName == "minecraft:blue_ice" {
+					if iceFlag == r2104BoatFlagBlueIce {
 						boatFriction, boatSpeedCap = boatBlueIceFriction, maxBoatBlueIceSpeed
 					}
 				}
@@ -2575,7 +2618,7 @@ func (s *Server) tickVehicles(players []*session) {
 					} else {
 						v.VelY = math.Max(-boatBubbleCap, v.VelY-boatBubbleAccel)
 					}
-				} else if waterAbove {
+				} else if isWaterState(w.BlockAtNoLoad(bx, int(math.Floor(v.Y+0.6)), bz)) {
 					// 完全浸没水下：下沉并累计失控计时，满 60 tick 弹出乘客。
 					v.VelY = math.Max(-boatBubbleCap, v.VelY-boatUnderwaterSink)
 					v.OutOfControlTicks++
@@ -2661,7 +2704,11 @@ func (s *Server) tickVehicles(players []*session) {
 				v.VelX = v.VelX*0.8 + v.PushX
 				v.VelZ = v.VelZ*0.8 + v.PushZ
 			}
+			railChecked = true
 			if rail, ok := s.minecartRailAt(w, v); ok {
+				onRail = true
+				railBX, railBZ = bx, bz
+				lastRail = rail
 				v.Y = float64(rail.baseY) + minecartRailHeight
 				v.VelY = 0
 				v.OnGround = true
@@ -2892,17 +2939,17 @@ func (s *Server) tickVehicles(players []*session) {
 					m.Y+1.95 <= box.MinY || m.Y >= box.MaxY {
 					continue
 				}
-				if !f26VehicleBoxesOverlap(box, mobBox(m.X, m.Y, m.Z)) {
-					continue
-				}
 				dx, dz := f26VehiclePushOffset(v.X, v.Z, m.X, m.Z)
 				if dx == 0 && dz == 0 {
 					continue
 				}
-				if d := w.ClipMove(mobBox(m.X, m.Y, m.Z), 0, dx); d != 0 {
+				mBox := mobBox(m.X, m.Y, m.Z)
+				if d := w.ClipMove(mBox, 0, dx); d != 0 {
 					m.X += d
+					mBox.MinX += d
+					mBox.MaxX += d
 				}
-				if d := w.ClipMove(mobBox(m.X, m.Y, m.Z), 2, dz); d != 0 {
+				if d := w.ClipMove(mBox, 2, dz); d != 0 {
 					m.Z += d
 				}
 				mobPushes = append(mobPushes, r1406VehicleSync{
@@ -2929,7 +2976,11 @@ func (s *Server) tickVehicles(players []*session) {
 			}
 		}
 		if v.Kind == vehicleMinecart && v.Passenger != nil {
-			if rail, ok := s.minecartRailAt(w, v); ok && rail.name == "minecraft:activator_rail" && rail.powered {
+			if railChecked && int(math.Floor(v.X)) == railBX && int(math.Floor(v.Z)) == railBZ && (!onRail || int(math.Floor(v.Y)) == lastRail.baseY) {
+				if onRail && lastRail.name == "minecraft:activator_rail" && lastRail.powered {
+					activatorEjects = append(activatorEjects, v.Passenger)
+				}
+			} else if rail, ok := s.minecartRailAt(w, v); ok && rail.name == "minecraft:activator_rail" && rail.powered {
 				activatorEjects = append(activatorEjects, v.Passenger)
 			}
 		}

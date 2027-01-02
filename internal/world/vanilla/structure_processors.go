@@ -872,15 +872,22 @@ func applyRules(clone *structureTemplate, rules []encodedRule, random *legacyRan
 			clone.Palette = append(clone.Palette, output)
 			stateIndex = len(clone.Palette) - 1
 		}
+		var r2103MatchBuf [64]bool
+		var r2103Matches []bool
+		if len(clone.Palette) <= len(r2103MatchBuf) {
+			r2103Matches = r2103MatchBuf[:len(clone.Palette)]
+		} else {
+			r2103Matches = make([]bool, len(clone.Palette))
+		}
+		for i, block := range clone.Palette {
+			r2103Matches[i] = processorInputMatches(inputType, inputBlock, inputTag, inputProperties, block)
+		}
 		for i := range clone.Blocks {
 			if limit > 0 && applied >= limit {
 				return
 			}
-			if clone.Blocks[i].State < 0 || clone.Blocks[i].State >= len(clone.Palette) {
-				continue
-			}
-			block := clone.Palette[clone.Blocks[i].State]
-			if !processorInputMatches(inputType, inputBlock, inputTag, inputProperties, block) {
+			state := clone.Blocks[i].State
+			if state < 0 || state >= len(r2103Matches) || !r2103Matches[state] {
 				continue
 			}
 			if probability > 0 && random.nextFloat() >= probability {
@@ -920,9 +927,18 @@ func processorMatches(blocks map[string]struct{}, name string) bool {
 	if _, ok := blocks[name]; ok {
 		return true
 	}
+	var r2103State uint16
+	var r2103StateLoaded bool
+	var r2103StateOK bool
 	for key := range blocks {
 		if strings.HasPrefix(key, "#") {
-			if state, err := registry.BlockStateID(name); err == nil && registry.BlockTagContains(strings.TrimPrefix(key, "#"), state) {
+			if !r2103StateLoaded {
+				r2103StateLoaded = true
+				var err error
+				r2103State, err = registry.BlockStateID(name)
+				r2103StateOK = err == nil
+			}
+			if r2103StateOK && registry.BlockTagContains(key[1:], r2103State) {
 				return true
 			}
 		}
@@ -1248,20 +1264,23 @@ func ruinedPortalBlackstoneState(state SurfaceBlock) SurfaceBlock {
 	if !ok {
 		return state
 	}
-	properties := map[string]string{}
+	var properties map[string]string
 	switch {
 	case strings.HasSuffix(name, "_stairs"):
 		// BlackstoneReplaceProcessor 只复制 FACING/HALF；默认状态补齐
 		// SHAPE=straight、WATERLOGGED=false。
+		properties = make(map[string]string, 4)
 		properties["shape"] = "straight"
 		properties["waterlogged"] = "false"
-		for _, key := range [...]string{"facing", "half"} {
-			if value, ok := state.Properties[key]; ok {
-				properties[key] = value
-			}
+		if value, ok := state.Properties["facing"]; ok {
+			properties["facing"] = value
+		}
+		if value, ok := state.Properties["half"]; ok {
+			properties["half"] = value
 		}
 	case strings.HasSuffix(name, "_slab"):
 		// 只复制 TYPE；WATERLOGGED 保持默认 false。
+		properties = make(map[string]string, 2)
 		properties["waterlogged"] = "false"
 		if value, ok := state.Properties["type"]; ok {
 			properties["type"] = value

@@ -268,13 +268,14 @@ func (c *GeneratedChunk) setBlockIDInRange(x, y, z int, id uint16) {
 	c.blocks[idx] = id
 	entry := blockEntryByID(id)
 	slot := (z-c.MinZ)*16 + (x - c.MinX)
+	var snap *blockInternSnapshot
 	// WORLD_SURFACE_WG：任何非空气方块。
 	if !entry.isAir {
 		if y > c.heights[slot] {
 			c.heights[slot] = y
 		}
 	} else if y == c.heights[slot] {
-		snap := blockInternSnap.Load()
+		snap = blockInternSnap.Load()
 		top := c.MinY - 1
 		step := 256
 		pos := idx - step
@@ -293,7 +294,9 @@ func (c *GeneratedChunk) setBlockIDInRange(x, y, z int, id uint16) {
 			c.oceanHeights[slot] = y
 		}
 	} else if y == c.oceanHeights[slot] {
-		snap := blockInternSnap.Load()
+		if snap == nil {
+			snap = blockInternSnap.Load()
+		}
 		top := c.MinY - 1
 		step := 256
 		pos := idx - step
@@ -1177,12 +1180,18 @@ func (r *Router) fillBaseChunkCells(chunk *GeneratedChunk, sampler *ChunkSampler
 						mz1 := my10 + dz*(my11-my10)
 
 						var tz0, tz1, kz0, kz1, az0, az1, bz0, bz1 float64
+						var tzDelta, kzDelta, azDelta, bzDelta float64
 						if noodleActive {
 							tz0, tz1 = ty00+dz*(ty01-ty00), ty10+dz*(ty11-ty10)
 							kz0, kz1 = ky00+dz*(ky01-ky00), ky10+dz*(ky11-ky10)
 							az0, az1 = ay00+dz*(ay01-ay00), ay10+dz*(ay11-ay10)
 							bz0, bz1 = by00+dz*(by01-by00), by10+dz*(by11-by10)
+							tzDelta = tz1 - tz0
+							kzDelta = kz1 - kz0
+							azDelta = az1 - az0
+							bzDelta = bz1 - bz0
 						}
+						mzDelta := mz1 - mz0
 
 						colBase := (localZ0+lz)*16 + localX0
 						row := yBase + colBase
@@ -1190,7 +1199,7 @@ func (r *Router) fillBaseChunkCells(chunk *GeneratedChunk, sampler *ChunkSampler
 						for lx := 0; lx < cw; lx++ {
 							x := cellX0 + lx
 							dx := deltaX[lx]
-							mainVal := mz0 + dx*(mz1-mz0)
+							mainVal := mz0 + dx*mzDelta
 
 							var density float64
 							if plan.kind == fastDensityDirect {
@@ -1205,11 +1214,11 @@ func (r *Router) fillBaseChunkCells(chunk *GeneratedChunk, sampler *ChunkSampler
 								}
 							} else {
 								density = squeezeFast(plan.mainScale * mainVal)
-								tVal := tz0 + dx*(tz1-tz0)
+								tVal := tz0 + dx*tzDelta
 								if tVal < plan.noodleMin || tVal >= plan.noodleMax {
-									kVal := kz0 + dx*(kz1-kz0)
-									aVal := math.Abs(az0 + dx*(az1-az0))
-									bVal := math.Abs(bz0 + dx*(bz1-bz0))
+									kVal := kz0 + dx*kzDelta
+									aVal := math.Abs(az0 + dx*azDelta)
+									bVal := math.Abs(bz0 + dx*bzDelta)
 									if bVal > aVal {
 										aVal = bVal
 									}

@@ -7,6 +7,7 @@ package server
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha1"
 	"crypto/subtle"
@@ -22,7 +23,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -540,6 +541,14 @@ func writeWSFrame(w io.Writer, opcode byte, payload []byte) error {
 	return nil
 }
 
+var r2109MSMPBatchBufPool = sync.Pool{
+	New: func() any {
+		return bytes.NewBuffer(make([]byte, 0, 1024))
+	},
+}
+
+const r2109MaxMSMPPooledBufCap = 256 << 10
+
 // dispatchMSMPPayload 解析单个或批量 JSON-RPC 2.0 请求并返回序列化响应。
 func (s *Server) dispatchMSMPPayload(raw []byte) []byte {
 	trimmed := bytes.TrimSpace(raw)
@@ -554,7 +563,9 @@ func (s *Server) dispatchMSMPPayload(raw []byte) []byte {
 		if len(batch) > msmpMaxBatchSize {
 			return mustMarshalMSMP(msmpErrorResp(nil, msmpErrInvalidReq, fmt.Sprintf("batch size exceeds limit (%d)", msmpMaxBatchSize)))
 		}
-		var buf bytes.Buffer
+		buf := r2109MSMPBatchBufPool.Get().(*bytes.Buffer)
+		buf.Reset()
+		buf.Grow(len(batch) * 64)
 		buf.WriteByte('[')
 		count := 0
 		for _, item := range batch {
@@ -565,6 +576,9 @@ func (s *Server) dispatchMSMPPayload(raw []byte) []byte {
 					nextLen++ // +1 for ','
 				}
 				if nextLen > msmpMaxBatchResponseBytes {
+					if buf.Cap() <= r2109MaxMSMPPooledBufCap {
+						r2109MSMPBatchBufPool.Put(buf)
+					}
 					return mustMarshalMSMP(msmpErrorResp(nil, msmpErrInternal, "batch response exceeds size limit"))
 				}
 				if count > 0 {
@@ -575,10 +589,17 @@ func (s *Server) dispatchMSMPPayload(raw []byte) []byte {
 			}
 		}
 		if count == 0 {
+			if buf.Cap() <= r2109MaxMSMPPooledBufCap {
+				r2109MSMPBatchBufPool.Put(buf)
+			}
 			return nil
 		}
 		buf.WriteByte(']')
-		return buf.Bytes()
+		out := bytes.Clone(buf.Bytes())
+		if buf.Cap() <= r2109MaxMSMPPooledBufCap {
+			r2109MSMPBatchBufPool.Put(buf)
+		}
+		return out
 	}
 	if resp, hasResp := s.handleSingleMSMP(trimmed); hasResp {
 		return mustMarshalMSMP(resp)
@@ -803,7 +824,7 @@ func (s *Server) msmpOnlinePlayers() []msmpPlayerDTO {
 		})
 	}
 	s.mu.Unlock()
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	slices.SortFunc(out, func(a, b msmpPlayerDTO) int { return cmp.Compare(a.Name, b.Name) })
 	return out
 }
 
@@ -1049,7 +1070,7 @@ func (s *Server) msmpGetBans() []msmpBanDTO {
 		})
 	}
 	s.banMu.Unlock()
-	sort.Slice(out, func(i, j int) bool { return out[i].Player.Name < out[j].Player.Name })
+	slices.SortFunc(out, func(a, b msmpBanDTO) int { return cmp.Compare(a.Player.Name, b.Player.Name) })
 	return out
 }
 
@@ -1142,7 +1163,7 @@ func (s *Server) msmpGetIPBans() []msmpIPBanDTO {
 		out = append(out, msmpIPBanDTO{IP: ip, Reason: reason, Source: "MSMP"})
 	}
 	s.banIPMu.Unlock()
-	sort.Slice(out, func(i, j int) bool { return out[i].IP < out[j].IP })
+	slices.SortFunc(out, func(a, b msmpIPBanDTO) int { return cmp.Compare(a.IP, b.IP) })
 	return out
 }
 
@@ -1249,7 +1270,7 @@ func (s *Server) msmpGetOperators() []msmpOperatorDTO {
 		})
 	}
 	s.opsMu.Unlock()
-	sort.Slice(out, func(i, j int) bool { return out[i].Player.Name < out[j].Player.Name })
+	slices.SortFunc(out, func(a, b msmpOperatorDTO) int { return cmp.Compare(a.Player.Name, b.Player.Name) })
 	return out
 }
 

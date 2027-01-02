@@ -3166,8 +3166,9 @@ func (s *Server) setMobEquipmentField(entity commandEntity, value, action string
 
 // armorStandPoseIndex 返回 Pose 复合值键对应的姿态下标；大小写不敏感。
 func armorStandPoseIndex(name string) (int, bool) {
+	trimmed := r1101TrimSpaceASCII(name)
 	for index, candidate := range armorStandPoseNBTNames {
-		if strings.EqualFold(r1101TrimSpaceASCII(name), candidate) {
+		if strings.EqualFold(trimmed, candidate) {
 			return index, true
 		}
 	}
@@ -3452,18 +3453,31 @@ func parseCommandFloatList(value string, want int) ([]float64, error) {
 	if len(value) < 2 || value[0] != '[' || value[len(value)-1] != ']' {
 		return nil, fmt.Errorf("需要 [%d 个数值]", want)
 	}
-	parts := splitTopLevel(value[1:len(value)-1], ',')
-	if len(parts) != want {
-		return nil, fmt.Errorf("需要 %d 个数值", want)
-	}
+	body := value[1 : len(value)-1]
 	out := make([]float64, want)
-	for i, part := range parts {
+	start := 0
+	for i := 0; i < want; i++ {
+		if start > len(body) {
+			return nil, fmt.Errorf("需要 %d 个数值", want)
+		}
+		part, next := r1410NextTopLevel(body, ',', start)
+		if i < want-1 && next < 0 {
+			return nil, fmt.Errorf("需要 %d 个数值", want)
+		}
+		if i == want-1 && next >= 0 {
+			return nil, fmt.Errorf("需要 %d 个数值", want)
+		}
 		part = r1101TrimSpaceASCII(strings.TrimSuffix(strings.TrimSuffix(part, "d"), "f"))
 		number, err := strconv.ParseFloat(part, 64)
 		if err != nil || math.IsNaN(number) || math.IsInf(number, 0) {
 			return nil, fmt.Errorf("数值无效：%s", part)
 		}
 		out[i] = number
+		if next < 0 {
+			start = len(body) + 1
+		} else {
+			start = next
+		}
 	}
 	return out, nil
 }

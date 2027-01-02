@@ -405,7 +405,7 @@ func flattenFunctionTags(functions, rawTags map[string][]string) map[string][]st
 		hadCycle := false
 		truncated := false
 		for _, value := range rawTags[id] {
-			value = strings.TrimSpace(value)
+			value = r1510TrimSpace(value)
 			if value == "" {
 				continue
 			}
@@ -442,8 +442,9 @@ func flattenFunctionTags(functions, rawTags map[string][]string) map[string][]st
 		}
 		return lines, hadCycle, truncated
 	}
+	stack := make(map[string]struct{})
 	for id := range rawTags {
-		lines, _, _ := expand(id, make(map[string]struct{}), maxFunctionTagExpandedLines)
+		lines, _, _ := expand(id, stack, maxFunctionTagExpandedLines)
 		flattened[id] = lines
 	}
 	return flattened
@@ -479,7 +480,7 @@ func (s *Server) handleFunctionCommandWithExecution(executor, player *session, s
 		player.tryWrite(protocol.EncodeSystemChat("加载数据包函数失败：" + err.Error()))
 		return
 	}
-	raw := strings.TrimSpace(argument)
+	raw := r1510TrimSpace(argument)
 	if raw == "" {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/function <命名空间:路径> [JSON 宏参数] 或 /function #<命名空间:标签>"))
 		return
@@ -516,7 +517,7 @@ func (s *Server) handleFunctionCommandWithExecution(executor, player *session, s
 			// 保证缺少参数时函数不会执行任何一行。
 			expanded := make([]string, 0, len(lines))
 			for _, line := range lines {
-				line = strings.TrimSpace(line)
+				line = r1510TrimSpace(line)
 				if !strings.HasPrefix(line, "$") {
 					continue
 				}
@@ -525,7 +526,7 @@ func (s *Server) handleFunctionCommandWithExecution(executor, player *session, s
 					player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("函数 %s 宏替换失败：%v", target, err)))
 					return
 				}
-				if line = strings.TrimSpace(line); line != "" {
+				if line = r1510TrimSpace(line); line != "" {
 					expanded = append(expanded, line)
 				}
 			}
@@ -549,7 +550,7 @@ func (s *Server) handleFunctionCommandWithExecution(executor, player *session, s
 // 结尾 JSON 对象。参数值转换为字符串（字符串原样，数字/布尔值按 JSON
 // 文本），嵌套对象、数组与 null 会被拒绝。hasArgs 表示是否提供了对象。
 func parseFunctionMacroCall(argument string) (string, map[string]string, bool, error) {
-	raw := strings.TrimSpace(argument)
+	raw := r1510TrimSpace(argument)
 	if raw == "" {
 		return "", nil, false, nil
 	}
@@ -560,7 +561,7 @@ func parseFunctionMacroCall(argument string) (string, map[string]string, bool, e
 		}
 		return raw, nil, false, nil
 	}
-	target := strings.TrimSpace(raw[:index])
+	target := r1510TrimSpace(raw[:index])
 	decoder := json.NewDecoder(strings.NewReader(raw[index:]))
 	decoder.UseNumber()
 	var values map[string]any
@@ -869,10 +870,10 @@ func (s *Server) handleScheduleCommand(player *session, argument string) {
 
 // normalizeScheduleTarget 规范化 /schedule 的目标并校验基本形状。
 func normalizeScheduleTarget(raw string) (string, bool) {
-	raw = strings.TrimSpace(raw)
+	raw = r1510TrimSpace(raw)
 	tag := strings.HasPrefix(raw, "#")
 	if tag {
-		raw = strings.TrimSpace(strings.TrimPrefix(raw, "#"))
+		raw = r1510TrimSpace(strings.TrimPrefix(raw, "#"))
 	}
 	id := normalizeFunctionID(raw)
 	namespace, path, ok := strings.Cut(id, ":")
@@ -906,7 +907,7 @@ func scheduleTargetError(target string) string {
 // parseScheduleTime 解析 /schedule 的时间：整数 tick，或带 t/s/d 后缀的
 // 整数（1s=20t，1d=24000t）。拒绝非正数与溢出。
 func parseScheduleTime(text string) (int64, error) {
-	text = strings.ToLower(strings.TrimSpace(text))
+	text = toLowerIfNeeded(r1510TrimSpace(text))
 	if text == "" {
 		return 0, fmt.Errorf("缺少时间")
 	}
@@ -961,13 +962,24 @@ func (s *Server) claimLoadFunctionTag() bool {
 	return true
 }
 
+func r2110FunctionTagArg(tag string) string {
+	switch tag {
+	case "minecraft:load":
+		return "#minecraft:load"
+	case "minecraft:tick":
+		return "#minecraft:tick"
+	default:
+		return "#" + tag
+	}
+}
+
 // runFunctionTag 在标签存在且非空时以服务器来源执行它。
 func (s *Server) runFunctionTag(tag string) {
 	if lines, ok := s.functionTagLines(tag); !ok || len(lines) == 0 {
 		return
 	}
 	executor, source := s.functionExecutionSource("")
-	s.handleFunctionCommand(executor, executor, source, "#"+tag, 0)
+	s.handleFunctionCommand(executor, executor, source, r2110FunctionTagArg(tag), 0)
 }
 
 // runDueScheduledFunctions 取出并执行本帧到期的计划函数；执行在锁外进行。

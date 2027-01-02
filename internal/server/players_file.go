@@ -6,6 +6,7 @@ package server
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,7 +14,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -236,7 +237,7 @@ func itemEnchantments(entries []storedEnchantment) []item.EnchantmentEntry {
 		out = append(out, item.EnchantmentEntry{ID: entry.ID, Level: entry.Level})
 	}
 	if !sorted && len(out) > 1 {
-		sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+		slices.SortFunc(out, func(a, b item.EnchantmentEntry) int { return cmp.Compare(a.ID, b.ID) })
 	}
 	return out
 }
@@ -478,7 +479,7 @@ func (s *Server) writePlayersJSONLocked() ([]playerRecord, error) {
 		sanitizePlayerRecord(&record)
 		records = append(records, record)
 	}
-	sort.Slice(records, func(i, j int) bool { return records[i].UUID < records[j].UUID })
+	slices.SortFunc(records, func(a, b playerRecord) int { return cmp.Compare(a.UUID, b.UUID) })
 	buf := r1509PlayerJSONBufPool.Get().(*bytes.Buffer)
 	buf.Reset()
 	enc := json.NewEncoder(buf)
@@ -786,7 +787,7 @@ func sanitizeStoredRecipeOverrides(entries []recipeOverrideRecord) ([]recipeOver
 	for name := range byName {
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	out := make([]recipeOverrideRecord, 0, len(names))
 	for _, name := range names {
 		out = append(out, recipeOverrideRecord{Name: name, Unlocked: byName[name]})
@@ -865,7 +866,7 @@ func sanitizeStoredAdvancementProgress(entries []advancementProgressRecord) ([]a
 	for id := range byID {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	out := make([]advancementProgressRecord, 0, len(ids))
 	for _, id := range ids {
 		criteria := byID[id]
@@ -877,7 +878,7 @@ func sanitizeStoredAdvancementProgress(entries []advancementProgressRecord) ([]a
 		for name := range criteria {
 			names = append(names, name)
 		}
-		sort.Strings(names)
+		slices.Sort(names)
 		out = append(out, advancementProgressRecord{ID: id, Criteria: names})
 	}
 	if len(out) == 0 {
@@ -946,11 +947,11 @@ func sanitizeStoredStats(entries []storedStat) ([]storedStat, bool) {
 	if len(out) == 0 {
 		return nil, changed
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Category != out[j].Category {
-			return out[i].Category < out[j].Category
+	slices.SortFunc(out, func(a, b storedStat) int {
+		if c := cmp.Compare(a.Category, b.Category); c != 0 {
+			return c
 		}
-		return out[i].Stat < out[j].Stat
+		return cmp.Compare(a.Stat, b.Stat)
 	})
 	return out, changed
 }
