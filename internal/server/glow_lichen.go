@@ -107,6 +107,12 @@ func glowLichenMergeFace(existing uint16, face string) (uint16, bool) {
 // 对发光地衣使用骨粉时，在 7×7×7 范围内选择空气或已有发光地衣方块，把新单面
 // 贴到相邻实体方块面上（已有发光地衣则合并新面并保留原有面与含水属性）。
 func (s *Server) applyGlowLichenBoneMeal(w *world.World, dim world.Dimension, pos [3]int) bool {
+	if s == nil || w == nil {
+		return false
+	}
+	if _, ok := world.SectionIndex(pos[1]); !ok {
+		return false
+	}
 	r := r1907GlowLichenRangeCached()
 	if !r.ok {
 		return false

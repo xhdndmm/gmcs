@@ -56,6 +56,15 @@ func isSugarCaneState(state uint16) bool {
 }
 
 func sugarCaneCanSurvive(w *world.World, x, y, z int) bool {
+	if w == nil {
+		return false
+	}
+	if _, ok := world.SectionIndex(y); !ok {
+		return false
+	}
+	if _, ok := world.SectionIndex(y - 1); !ok {
+		return false
+	}
 	below := w.BlockAtNoLoad(x, y-1, z)
 	if below == world.AirBlock {
 		return false
@@ -81,6 +90,12 @@ func sugarCaneCanSurvive(w *world.World, x, y, z int) bool {
 // tickSugarCaneAt 实现甘蔗随机刻：最多三格高；age<15 时增加 age，
 // age=15 时在顶部长出新甘蔗并把当前 age 重置为 0（原版 SugarCaneBlock）。
 func (s *Server) tickSugarCaneAt(w *world.World, key containerKey, state uint16) {
+	if s == nil || w == nil {
+		return
+	}
+	if _, ok := world.SectionIndex(key.y); !ok {
+		return
+	}
 	info := r1907SugarCaneInfoCached()
 	if !info.ok || state < info.start || state > info.end {
 		return
@@ -144,6 +159,12 @@ func (s *Server) tickSugarCaneAt(w *world.World, key containerKey, state uint16)
 // applySugarCaneBoneMeal 对甘蔗使用骨粉：最多补到三格高。原版
 // SugarCaneBlock 的 Bonemealable 分支会在顶部追加新甘蔗。
 func (s *Server) applySugarCaneBoneMeal(w *world.World, dim world.Dimension, pos [3]int, state uint16) bool {
+	if s == nil || w == nil {
+		return false
+	}
+	if _, ok := world.SectionIndex(pos[1]); !ok {
+		return false
+	}
 	info := r1907SugarCaneInfoCached()
 	if !info.ok {
 		return false

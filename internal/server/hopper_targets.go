@@ -425,7 +425,7 @@ type hopperTransferCommit struct {
 func (c *hopperTransferCommit) apply(target *transferTarget) {
 	c.state.mu.Lock()
 	for _, index := range target.touched {
-		if index < len(c.state.slots) {
+		if index >= 0 && index < len(c.state.slots) && index < len(target.items) {
 			c.state.slots[index] = target.items[index]
 		}
 	}
@@ -490,7 +490,7 @@ type furnaceTransferCommit struct {
 func (c *furnaceTransferCommit) apply(target *transferTarget) {
 	c.state.mu.Lock()
 	for _, index := range target.touched {
-		if index < len(c.state.slots) {
+		if index >= 0 && index < len(c.state.slots) && index < len(target.items) {
 			c.state.slots[index] = target.items[index]
 		}
 	}
@@ -544,7 +544,7 @@ type brewingTransferCommit struct {
 func (c *brewingTransferCommit) apply(target *transferTarget) {
 	c.state.mu.Lock()
 	for _, index := range target.touched {
-		if index < len(c.state.slots) {
+		if index >= 0 && index < len(c.state.slots) && index < len(target.items) {
 			c.state.slots[index] = target.items[index]
 		}
 	}

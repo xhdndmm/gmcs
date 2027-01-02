@@ -53,6 +53,15 @@ func (s *Server) tickIronGolemPatrol(w *world.World, m *mob, stats mobStats) (ha
 	if s == nil || w == nil || m == nil || m.Kind != mobIronGolem || m.Dead {
 		return false, false
 	}
+	if !isFiniteFloat64(m.X) || !isFiniteFloat64(m.Y) || !isFiniteFloat64(m.Z) {
+		return false, false
+	}
+	if m.IronGolemPatrolSet && (!isFiniteFloat64(m.IronGolemPatrolX) || !isFiniteFloat64(m.IronGolemPatrolZ)) {
+		m.IronGolemPatrolX, m.IronGolemPatrolZ = m.X, m.Z
+		m.WanderTicks = 0
+		m.clearPath()
+		m.PathStep = 0
+	}
 	if !m.IronGolemPatrolSet {
 		m.IronGolemPatrolSet = true
 		m.IronGolemPatrolX, m.IronGolemPatrolZ = m.X, m.Z

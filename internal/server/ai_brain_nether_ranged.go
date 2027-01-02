@@ -4,7 +4,10 @@
 
 package server
 
-import "math"
+import (
+	"gmcs/internal/config"
+	"math"
+)
 
 // Phase 6.2：下界远程敌对 Blaze / Ghast Brain/Activity 迁移。
 //
@@ -57,6 +60,8 @@ func init() {
 
 func brainRangedTargetInRange(ctx *aiContext) bool {
 	return ctx != nil && ctx.m != nil && ctx.senses.nearest != nil &&
+		ctx.senses.nearest.gameModeID() != uint8(config.GameModeSpectator) &&
+		isFiniteFloat64(ctx.senses.nearestDistance) && isFiniteFloat64(ctx.stats.followRange) &&
 		ctx.senses.nearestDistance <= ctx.stats.followRange
 }
 
@@ -136,6 +141,12 @@ func ghastFightTick(ctx *aiContext) {
 }
 
 func ghastIdleTick(ctx *aiContext) {
+	if ctx == nil || ctx.m == nil {
+		return
+	}
+	if !isFiniteFloat32(ctx.m.Yaw) {
+		ctx.m.Yaw = 0
+	}
 	ctx.m.Yaw += 2
 	finishBrainAction(ctx, false, false)
 }

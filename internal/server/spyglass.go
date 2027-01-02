@@ -7,6 +7,7 @@ package server
 import (
 	"sync"
 
+	"gmcs/internal/config"
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
@@ -59,6 +60,12 @@ var spyglassSounds = sync.OnceValue(func() spyglassSoundTable {
 
 // useSpyglass 开始（或保持）使用望远镜。重复的 Use Item 包不会重复广播。
 func (s *Server) useSpyglass(player *session, slot int, stack item.Stack) {
+	if s == nil || player == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) || stack.IsEmpty() {
+		return
+	}
+	if slot < 0 || slot >= item.InventorySlots {
+		return
+	}
 	player.useMu.Lock()
 	already := player.scoping && player.scopingSlot == slot && player.scopingItemID == stack.ItemID
 	var flags byte
@@ -81,6 +88,9 @@ func (s *Server) useSpyglass(player *session, slot int, stack item.Stack) {
 // stopSpyglass 结束使用望远镜（松开使用键/切换物品/换手/死亡）。
 // 返回原本是否正在使用。
 func (s *Server) stopSpyglass(player *session) bool {
+	if s == nil || player == nil {
+		return false
+	}
 	player.useMu.Lock()
 	active := player.scoping
 	player.scoping = false
@@ -102,6 +112,9 @@ func (s *Server) stopSpyglass(player *session) bool {
 
 // isScoping 返回是否正在使用望远镜（并发安全）。
 func (s *session) isScoping() bool {
+	if s == nil {
+		return false
+	}
 	s.useMu.Lock()
 	active := s.scoping
 	s.useMu.Unlock()
@@ -110,6 +123,9 @@ func (s *session) isScoping() bool {
 
 // scopingState 返回进行中的望远镜使用状态：槽位、物品 ID 与是否进行中。
 func (s *session) scopingState() (slot int, itemID int32, active bool) {
+	if s == nil {
+		return 0, 0, false
+	}
 	s.useMu.Lock()
 	slot, itemID, active = s.scopingSlot, s.scopingItemID, s.scoping
 	s.useMu.Unlock()
@@ -134,6 +150,9 @@ func (s *Server) broadcastLivingFlags(player *session, flags byte) {
 }
 
 func (s *session) r1908LivingFlagsLocked() byte {
+	if s == nil {
+		return 0
+	}
 	flags := byte(0)
 	if s.scoping {
 		flags |= livingFlagForSlot(s.scopingSlot)
@@ -166,6 +185,9 @@ func (s *session) r1908LivingFlagsLocked() byte {
 // 其余三项只由读循环与测试在会话 goroutine 中访问，与 cancelUseItem
 // 同一约定。
 func (s *session) livingFlags() byte {
+	if s == nil {
+		return 0
+	}
 	s.useMu.Lock()
 	flags := s.r1908LivingFlagsLocked()
 	s.useMu.Unlock()

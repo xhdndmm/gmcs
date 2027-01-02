@@ -110,6 +110,12 @@ func r1306KelpColumnHeightAtMost(w *world.World, x, y, z int, r registry.BlockSt
 
 // kelpColumnHeight 返回海带列总高度。
 func kelpColumnHeight(w *world.World, x, y, z int) int {
+	if w == nil {
+		return 0
+	}
+	if _, ok := world.SectionIndex(y); !ok {
+		return 0
+	}
 	c := r1907KelpCacheVal()
 	if !c.ok {
 		return 0
@@ -119,6 +125,12 @@ func kelpColumnHeight(w *world.World, x, y, z int) int {
 
 // kelpRandomTick 推进一次海带随机刻。
 func (s *Server) kelpRandomTick(w *world.World, dim world.Dimension, x, y, z int, state uint16) bool {
+	if s == nil || w == nil {
+		return false
+	}
+	if _, ok := world.SectionIndex(y); !ok {
+		return false
+	}
 	if state == world.AirBlock {
 		return false
 	}

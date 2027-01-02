@@ -4,7 +4,10 @@
 
 package server
 
-import "math"
+import (
+	"gmcs/internal/config"
+	"math"
+)
 
 // Phase 5.3：Parched Brain/Activity 迁移。
 //
@@ -39,6 +42,8 @@ func init() {
 
 func parchedFightCanUse(ctx *aiContext) bool {
 	return ctx != nil && ctx.m != nil && ctx.senses.nearest != nil &&
+		ctx.senses.nearest.gameModeID() != uint8(config.GameModeSpectator) &&
+		isFiniteFloat64(ctx.senses.nearestDistance) && isFiniteFloat64(ctx.stats.followRange) &&
 		ctx.senses.nearestDistance <= ctx.stats.followRange
 }
 

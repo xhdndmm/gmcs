@@ -6,6 +6,7 @@ package vanilla
 
 import (
 	"encoding/json"
+	"math"
 	"sync"
 
 	"gmcs/internal/registry"
@@ -53,6 +54,27 @@ func parseSculkPatchConfiguration(raw json.RawMessage) (*sculkPatchConfiguration
 	}
 	if config.spreadRounds <= 0 {
 		config.spreadRounds = 1
+	}
+	if config.chargeCount > 128 {
+		config.chargeCount = 128
+	}
+	if config.amountPerCharge > 256 {
+		config.amountPerCharge = 256
+	}
+	if config.spreadAttempts > 512 {
+		config.spreadAttempts = 512
+	}
+	if config.spreadRounds > 16 {
+		config.spreadRounds = 16
+	}
+	if config.growthRounds < 0 {
+		config.growthRounds = 0
+	}
+	if config.growthRounds > 16 {
+		config.growthRounds = 16
+	}
+	if config.catalystChance < 0 || config.catalystChance > 1 || math.IsNaN(config.catalystChance) || math.IsInf(config.catalystChance, 0) {
+		config.catalystChance = 0
 	}
 	// extra_rare_growths 是 int provider：原版 SculkPatchFeature 在放置时用
 	// context.random() 采样；此前按 int 读取，provider 配置会被折叠成固定值。

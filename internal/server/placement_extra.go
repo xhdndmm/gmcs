@@ -5,6 +5,8 @@
 package server
 
 import (
+	"gmcs/internal/config"
+
 	"math"
 	"strconv"
 	"strings"
@@ -201,7 +203,11 @@ func (s *Server) updateStairsAround(dim world.Dimension, w *world.World, x, y, z
 // BedBlock.getStateForPlacement + BedBlock.canSurvive 的两格校验）。
 // 返回 true 表示已放置（调用方负责消耗物品）。
 func (s *Server) placeBed(player *session, w *world.World, dim world.Dimension, x, y, z int, name string, yaw float32) bool {
-	if player == nil || w == nil || !isFiniteFloat32(yaw) {
+	if player == nil || w == nil || !isFiniteFloat32(yaw) || player.isDead() {
+		return false
+	}
+	mode := player.gameModeID()
+	if mode == uint8(config.GameModeAdventure) || mode == uint8(config.GameModeSpectator) {
 		return false
 	}
 	table, ok := registry.PlacementBeds[name]
@@ -554,6 +560,12 @@ func r1408PutScaffoldingRemoval(sc *r1408ScaffoldingRemovalScratch) {
 // 原版通过 neighborChanged/updateShape 逐格传播；这里对最多 512 个连通
 // 脚手架做广度收集，再迭代 8 轮（distance 上限 7），只广播真正变化的格。
 func (s *Server) propagateScaffoldingDistances(dim world.Dimension, w *world.World, start [3]int) {
+	if s == nil || w == nil {
+		return
+	}
+	if _, ok := world.SectionIndex(start[1]); !ok {
+		return
+	}
 	cache := scaffoldingCache()
 	sc := r1408ScaffoldingScratchPool.Get().(*r1408ScaffoldingScratch)
 	seen := sc.seen
@@ -610,6 +622,12 @@ const maxScaffoldingCascade = 4096
 // 仍可支撑的连通网络重算 distance；失去支撑的脚手架移除并掉落自身，
 // 再以有界 BFS 队列检查它支撑的其他脚手架。visited 防止环状网络重复处理。
 func (s *Server) updateScaffoldingAfterRemoval(dim world.Dimension, w *world.World, x, y, z int) {
+	if s == nil || w == nil {
+		return
+	}
+	if _, ok := world.SectionIndex(y); !ok {
+		return
+	}
 	cache := scaffoldingCache()
 	sc := r1408ScaffoldingRemovalPool.Get().(*r1408ScaffoldingRemovalScratch)
 	visited := sc.visited

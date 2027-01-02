@@ -181,6 +181,15 @@ func r1907MegaMushroomTemplateFor(spec megaMushroomSpec) (r1907MegaMushroomTempl
 // growMegaMushroom 把 pos 处的小蘑菇长成巨型蘑菇；返回是否成功。体积内只
 // 允许空气或树叶、跨区块范围必须已全部加载，否则保留小蘑菇且不写入任何方块。
 func (s *Server) growMegaMushroom(w *world.World, dim world.Dimension, pos [3]int, spec megaMushroomSpec) bool {
+	if s == nil || w == nil {
+		return false
+	}
+	if _, ok := world.SectionIndex(pos[1]); !ok {
+		return false
+	}
+	if _, ok := world.SectionIndex(pos[1] - 1); !ok {
+		return false
+	}
 	x, y, z := pos[0], pos[1], pos[2]
 	if !w.ChunkLoaded(x, z) {
 		return false
@@ -217,6 +226,12 @@ func (s *Server) growMegaMushroom(w *world.World, dim world.Dimension, pos [3]in
 // 体积内只有空气/树叶时生成巨型蘑菇；成功时广播世界事件 1505 与骨粉音效。
 // 失败时不生成任何方块（返回 false 表示不消耗骨粉）。
 func (s *Server) applyMushroomBoneMeal(w *world.World, dim world.Dimension, pos [3]int, name string) bool {
+	if s == nil || w == nil {
+		return false
+	}
+	if _, ok := world.SectionIndex(pos[1] - 1); !ok {
+		return false
+	}
 	if w == nil {
 		return false
 	}

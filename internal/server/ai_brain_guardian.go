@@ -4,6 +4,8 @@
 
 package server
 
+import "gmcs/internal/config"
+
 // Phase 4.2.2：Guardian / ElderGuardian Brain/Activity 迁移。
 //
 //   - FIGHT（priority 0）：有可攻击玩家时，若视线畅通且在 20 格内则按
@@ -37,6 +39,8 @@ func init() {
 
 func guardianFightCanUse(ctx *aiContext) bool {
 	return ctx != nil && ctx.m != nil && ctx.senses.nearest != nil &&
+		ctx.senses.nearest.gameModeID() != uint8(config.GameModeSpectator) &&
+		isFiniteFloat64(ctx.senses.nearestDistance) && isFiniteFloat64(ctx.stats.followRange) &&
 		ctx.senses.nearestDistance <= ctx.stats.followRange
 }
 

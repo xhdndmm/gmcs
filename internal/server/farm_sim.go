@@ -32,6 +32,9 @@ func (s *Server) farmSimBoxes(players []*session, limit float64) []farmSimBox {
 	if s == nil {
 		return nil
 	}
+	if s == nil {
+		return nil
+	}
 	tick := s.gameTicks.Load()
 	if s.farmBoxesValid && tick-s.farmBoxesTick < farmSimRefreshTicks {
 		return s.farmBoxes

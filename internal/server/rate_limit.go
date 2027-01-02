@@ -78,6 +78,7 @@ func (t *ipBucketTable) allow(ip string, now time.Time) bool {
 	if ip == "" || t.r1803Disabled.Load() {
 		return true
 	}
+	ip = remoteIPKey(ip)
 	t.mu.Lock()
 	if t.burst <= 0 || t.perSec <= 0 {
 		t.mu.Unlock()
@@ -162,6 +163,7 @@ func (t *ipBucketTable) isDepleted(ip string, now time.Time) bool {
 	if ip == "" || t.r1803Disabled.Load() || t.r1803Count.Load() == 0 {
 		return false
 	}
+	ip = remoteIPKey(ip)
 	t.mu.Lock()
 	if t.burst <= 0 || t.perSec <= 0 {
 		t.mu.Unlock()
@@ -241,16 +243,21 @@ func remoteIPKey(remoteAddr string) string {
 	if addr == "" {
 		return ""
 	}
-	if host, _, err := net.SplitHostPort(addr); err == nil {
-		if len(host) >= 2 && host[0] == '[' && host[len(host)-1] == ']' {
-			return host[1 : len(host)-1]
+	host := addr
+	if h, _, err := net.SplitHostPort(addr); err == nil {
+		host = h
+	} else if len(addr) >= 2 && addr[0] == '[' && addr[len(addr)-1] == ']' {
+		host = addr[1 : len(addr)-1]
+	}
+	if strings.Contains(host, ":") {
+		if ip := net.ParseIP(host); ip != nil {
+			if v4 := ip.To4(); v4 != nil {
+				return v4.String()
+			}
+			return ip.String()
 		}
-		return host
 	}
-	if len(addr) >= 2 && addr[0] == '[' && addr[len(addr)-1] == ']' {
-		return addr[1 : len(addr)-1]
-	}
-	return addr
+	return host
 }
 
 // mgmtAuthAllowed 检查来源 IP 是否因连续管理接口鉴权失败而处于限流状态。

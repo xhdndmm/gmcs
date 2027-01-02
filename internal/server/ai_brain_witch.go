@@ -5,6 +5,7 @@
 package server
 
 import (
+	"gmcs/internal/config"
 	"math"
 	"sync"
 
@@ -52,6 +53,8 @@ func init() {
 
 func witchFightCanUse(ctx *aiContext) bool {
 	return ctx != nil && ctx.m != nil && ctx.senses.nearest != nil &&
+		ctx.senses.nearest.gameModeID() != uint8(config.GameModeSpectator) &&
+		isFiniteFloat64(ctx.senses.nearestDistance) && isFiniteFloat64(ctx.stats.followRange) &&
 		ctx.senses.nearestDistance <= ctx.stats.followRange
 }
 

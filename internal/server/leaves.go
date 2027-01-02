@@ -151,6 +151,12 @@ func isNaturalLeafState(state uint16) bool {
 // decayLeavesAround 处理方块被移除后的树叶衰减：只有被移除的方块是原木或
 // 树叶时才扫描周围；6 格内没有原木的自然树叶立即衰减。
 func (s *Server) decayLeavesAround(dim world.Dimension, w *world.World, x, y, z int, removed uint16) {
+	if s == nil || w == nil {
+		return
+	}
+	if _, ok := world.SectionIndex(y); !ok {
+		return
+	}
 	if w == nil || removed == world.AirBlock {
 		return
 	}
@@ -294,6 +300,12 @@ func r1807IsLeafLitterSupportState(state uint16) bool {
 // 原版 LeafLitterBlock 通过 updateShape 在支撑消失时立即破坏并掉落；
 // gmcs 没有通用方块 updateShape，因此在破坏/爆炸路径显式检查。
 func (s *Server) updateLeafLitterAbove(dim world.Dimension, w *world.World, x, y, z int) {
+	if s == nil || w == nil {
+		return
+	}
+	if _, ok := world.SectionIndex(y); !ok {
+		return
+	}
 	if w == nil {
 		return
 	}
@@ -316,6 +328,12 @@ func (s *Server) updateLeafLitterAbove(dim world.Dimension, w *world.World, x, y
 // decayLeafAt 让单个树叶位置衰减：按方块战利品表掉落并移除。
 // 由 Tick goroutine（爆炸）或读循环（破坏方块）调用。
 func (s *Server) decayLeafAt(dim world.Dimension, w *world.World, x, y, z int) {
+	if s == nil || w == nil {
+		return
+	}
+	if _, ok := world.SectionIndex(y); !ok {
+		return
+	}
 	state := w.BlockAtNoLoad(x, y, z)
 	if !isNaturalLeafState(state) {
 		return

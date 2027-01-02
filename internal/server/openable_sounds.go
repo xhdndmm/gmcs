@@ -58,6 +58,9 @@ func (s *Server) resolveOpenableSounds() {
 	if s == nil {
 		return
 	}
+	if s == nil {
+		return
+	}
 	var zero [openableSoundGroups]int32
 	s.soundDoorOpen, s.soundDoorClose = zero, zero
 	s.soundTrapdoorOpen, s.soundTrapdoorClose = zero, zero
@@ -98,6 +101,9 @@ func (s *Server) playDoorSound(dim world.Dimension, pos [3]int, name string, ope
 	if s == nil {
 		return
 	}
+	if s == nil {
+		return
+	}
 	group := openableSoundGroupOf(name)
 	sound := s.soundDoorClose[group]
 	if open {
@@ -108,6 +114,9 @@ func (s *Server) playDoorSound(dim world.Dimension, pos [3]int, name string, ope
 
 // playTrapdoorSound 广播活板门的开合音效。
 func (s *Server) playTrapdoorSound(dim world.Dimension, pos [3]int, name string, open bool) {
+	if s == nil {
+		return
+	}
 	if s == nil {
 		return
 	}
@@ -124,6 +133,9 @@ func (s *Server) playFenceGateSound(dim world.Dimension, pos [3]int, open bool) 
 	if s == nil {
 		return
 	}
+	if s == nil {
+		return
+	}
 	sound := s.soundFenceGateClose
 	if open {
 		sound = s.soundFenceGateOpen
@@ -134,6 +146,9 @@ func (s *Server) playFenceGateSound(dim world.Dimension, pos [3]int, open bool) 
 // playBlockOpenSound 在方块中心播发音效（音高 0.9–1.0，与原版
 // nextFloat() * 0.1F + 0.9F 一致）。
 func (s *Server) playBlockOpenSound(dim world.Dimension, pos [3]int, sound int32) {
+	if s == nil {
+		return
+	}
 	if s == nil || sound <= 0 {
 		return
 	}

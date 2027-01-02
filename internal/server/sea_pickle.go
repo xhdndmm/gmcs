@@ -89,6 +89,12 @@ func (s *Server) applySeaPickleBoneMeal(w *world.World, dim world.Dimension, pos
 	if _, ok := world.SectionIndex(pos[1]); !ok {
 		return false
 	}
+	if s == nil || w == nil {
+		return false
+	}
+	if _, ok := world.SectionIndex(pos[1]); !ok {
+		return false
+	}
 	pickles, waterlogged, ok := seaPickleInfo(state)
 	if !ok || !waterlogged || pickles >= 4 {
 		return false

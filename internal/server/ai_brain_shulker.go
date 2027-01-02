@@ -5,6 +5,7 @@
 package server
 
 import (
+	"gmcs/internal/config"
 	"math"
 
 	"gmcs/internal/protocol"
@@ -61,7 +62,9 @@ func senseShulker(ctx *aiContext) {
 	for i := range targets {
 		t := &targets[i]
 		if t.player == nil || !t.attackable || t.player.isDead() ||
-			t.player.dimensionID() != dim {
+			t.player.dimensionID() != dim || t.player.gameModeID() == uint8(config.GameModeSpectator) ||
+			!isFiniteFloat64(t.x) || !isFiniteFloat64(t.y) || !isFiniteFloat64(t.z) ||
+			!isFiniteFloat64(mx) || !isFiniteFloat64(mz) {
 			continue
 		}
 		dx, dz := t.x-mx, t.z-mz
@@ -91,7 +94,8 @@ func senseShulker(ctx *aiContext) {
 }
 
 func shulkerFightCanUse(ctx *aiContext) bool {
-	return ctx != nil && ctx.m != nil && ctx.senses.nearest != nil
+	return ctx != nil && ctx.m != nil && ctx.senses.nearest != nil &&
+		ctx.senses.nearest.gameModeID() != uint8(config.GameModeSpectator)
 }
 
 func shulkerSetPeek(ctx *aiContext, peek byte) {
@@ -111,6 +115,9 @@ func shulkerSetPeek(ctx *aiContext, peek byte) {
 
 func shulkerFightTick(ctx *aiContext) {
 	m := ctx.m
+	if m.ShulkerPeek > 100 {
+		m.ShulkerPeek = 100
+	}
 	if m.ShulkerPeek < 100 {
 		shulkerSetPeek(ctx, m.ShulkerPeek+1)
 	}

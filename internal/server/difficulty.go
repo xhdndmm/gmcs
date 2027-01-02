@@ -31,16 +31,29 @@ func r1006DifficultyPacket(difficulty uint8, locked bool) []byte {
 
 // difficultyID 返回当前世界难度（原版 Difficulty 序号：0–3）。
 func (s *Server) difficultyID() uint8 {
-	return uint8(s.difficulty.Load())
+	if s == nil {
+		return 0
+	}
+	d := uint8(s.difficulty.Load())
+	if d > uint8(config.DifficultyHard) {
+		return 0
+	}
+	return d
 }
 
 // difficultyLocked 返回客户端是否不能修改难度。
 func (s *Server) difficultyLocked() bool {
+	if s == nil {
+		return false
+	}
 	return s.difficultyLockFlag.Load()
 }
 
 // difficultyPacket 构造 Change Difficulty 包。
 func (s *Server) difficultyPacket() []byte {
+	if s == nil {
+		return nil
+	}
 	return r1006DifficultyPacket(s.difficultyID(), s.difficultyLocked())
 }
 
@@ -48,6 +61,9 @@ func (s *Server) difficultyPacket() []byte {
 // 测试等需要一次写入两项状态的调用方使用该入口；Play 阶段的两个 serverbound
 // 包分别使用 trySetWorldDifficulty / setDifficultyLockFlag，避免改动另一项状态。
 func (s *Server) setDifficulty(difficulty config.Difficulty, locked bool) []byte {
+	if s == nil || uint8(difficulty) > uint8(config.DifficultyHard) {
+		return nil
+	}
 	s.difficultyMu.Lock()
 	s.difficulty.Store(uint32(difficulty))
 	s.difficultyLockFlag.Store(locked)
@@ -61,6 +77,9 @@ func (s *Server) setDifficulty(difficulty config.Difficulty, locked bool) []byte
 // false) 的锁定判断）。锁定检查与写入在同一临界区完成，避免同一 tick 内
 // 其他玩家的 Lock Difficulty 被本次写入覆盖。
 func (s *Server) trySetWorldDifficulty(difficulty config.Difficulty) ([]byte, bool) {
+	if s == nil || uint8(difficulty) > uint8(config.DifficultyHard) {
+		return nil, false
+	}
 	s.difficultyMu.Lock()
 	if s.difficultyLockFlag.Load() {
 		s.difficultyMu.Unlock()
@@ -75,6 +94,9 @@ func (s *Server) trySetWorldDifficulty(difficulty config.Difficulty) ([]byte, bo
 // setDifficultyLockFlag 只更新难度锁定标志并返回 Change Difficulty 包
 // （原版 MinecraftServer.setDifficultyLocked）。
 func (s *Server) setDifficultyLockFlag(locked bool) []byte {
+	if s == nil {
+		return nil
+	}
 	s.difficultyMu.Lock()
 	s.difficultyLockFlag.Store(locked)
 	difficulty := uint8(s.difficulty.Load())
@@ -85,5 +107,5 @@ func (s *Server) setDifficultyLockFlag(locked bool) []byte {
 
 // peaceful 报告当前是否为和平难度。
 func (s *Server) peaceful() bool {
-	return s.difficultyID() == uint8(config.DifficultyPeaceful)
+	return s != nil && s.difficultyID() == uint8(config.DifficultyPeaceful)
 }

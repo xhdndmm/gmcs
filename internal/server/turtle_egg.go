@@ -54,6 +54,18 @@ type pendingTurtleEggLay struct {
 // gmcs 没有归巢/沙滩记忆，只检查脚下是否为沙子标签方块、目标格是否为
 // 空气，并且每个周期只尝试脚下这一格。
 func (s *Server) turtleEggLayFor(w *world.World, m *mob) (pendingTurtleEggLay, bool) {
+	if s == nil || w == nil || m == nil {
+		return pendingTurtleEggLay{}, false
+	}
+	if !isFiniteFloat64(m.X) || !isFiniteFloat64(m.Y) || !isFiniteFloat64(m.Z) {
+		return pendingTurtleEggLay{}, false
+	}
+	if _, ok := world.SectionIndex(int(math.Floor(m.Y))); !ok {
+		return pendingTurtleEggLay{}, false
+	}
+	if _, ok := world.SectionIndex(int(math.Floor(m.Y)) - 1); !ok {
+		return pendingTurtleEggLay{}, false
+	}
 	if w == nil || m == nil || m.Kind != mobTurtle || m.Baby {
 		return pendingTurtleEggLay{}, false
 	}
@@ -74,6 +86,15 @@ func (s *Server) turtleEggLayFor(w *world.World, m *mob) (pendingTurtleEggLay, b
 // applyTurtleEggLay 放置一次产卵的蛋块并广播/登记随机刻。目标格在锁外
 // 已被其它方块占用时静默放弃，避免覆盖并发写入的方块。
 func (s *Server) applyTurtleEggLay(lay pendingTurtleEggLay) bool {
+	if s == nil {
+		return false
+	}
+	if _, ok := world.SectionIndex(lay.y); !ok {
+		return false
+	}
+	if _, ok := world.SectionIndex(lay.y - 1); !ok {
+		return false
+	}
 	w := s.worldFor(lay.dim)
 	if w == nil || w.BlockAtNoLoad(lay.x, lay.y, lay.z) != world.AirBlock {
 		return false
@@ -148,6 +169,12 @@ func turtleEggState(eggs, hatch int) (uint16, bool) {
 
 // turtleEggRandomTick 推进一次海龟蛋随机刻。返回是否发生了状态变化。
 func (s *Server) turtleEggRandomTick(w *world.World, dim world.Dimension, x, y, z int, state uint16) bool {
+	if s == nil || w == nil {
+		return false
+	}
+	if _, ok := world.SectionIndex(y); !ok {
+		return false
+	}
 	if state == world.AirBlock {
 		return false
 	}
